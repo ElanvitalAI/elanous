@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELAY-OVERLAP-HANDOVER-PROOF-ON-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-RELAY-OVERLAP-HANDOVER",
+      "reason": "Proves C1, C2, C3, E1, E2, E3, and U1 of RELAY-OVERLAP-HANDOVER on HQ through shipped entries (installRelayAgent, relayBaseline, startBrainRelay, makeHqRelayProvider)."
+    }
+  }
+}

@@ -627,6 +627,42 @@ function chunkUpdate(sessionId: string, update: Record<string, unknown>): AcpFra
 }
 
 describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
+  it('sends and retries LAN chat without randomUUID using distinct stable message IDs', async () => {
+    const savedCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    let randomCalls = 0;
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: { getRandomValues: (bytes: Uint8Array) => { bytes.fill(++randomCalls); return bytes; } },
+    });
+    try {
+      const first = makeProgrammableAcp();
+      const replacement = makeProgrammableAcp();
+      const attempted: unknown[] = [];
+      first.acp = {
+        ...first.acp,
+        state: 'CLOSED',
+        send: async (_method, params) => { attempted.push(params); throw new Error('socket closed'); },
+      };
+      replacement.programNext('session/prompt', [], { stopReason: 'end_turn', _meta: { elanousAnswer: 'Recovered' } });
+      const result = await runChatTurnAcp(first.acp, 'hello', makeAcpCtx('sess-lan'), { reconnect: async () => replacement.acp });
+      expect(result.message.text).toBe('Recovered');
+      expect(replacement.sentRpcs).toHaveLength(1);
+      expect(replacement.sentRpcs[0]?.method).toBe('session/prompt');
+      expect(replacement.sentRpcs[0]?.params).toEqual(attempted[0]);
+      const firstParams = attempted[0] as { _meta: { elanous: { messageId: string } } };
+      expect(firstParams._meta.elanous.messageId).toMatch(/^s-[0-9a-z]+-0101010101010101$/);
+
+      const next = makeProgrammableAcp();
+      next.programNext('session/prompt', [], { stopReason: 'end_turn' });
+      await runChatTurnAcp(next.acp, 'hello again', makeAcpCtx('sess-lan'));
+      const nextParams = next.sentRpcs[0]?.params as { _meta: { elanous: { messageId: string } } };
+      expect(nextParams._meta.elanous.messageId).toMatch(/^s-[0-9a-z]+-0202020202020202$/);
+      expect(randomCalls).toBe(2);
+    } finally {
+      if (savedCrypto) Object.defineProperty(globalThis, 'crypto', savedCrypto);
+      else delete (globalThis as { crypto?: unknown }).crypto;
+    }
+  });
   it('keeps progress running and counts the eventual result on the local turn', async () => {
     const handle = makeProgrammableAcp();
     handle.programNext('session/prompt', [
@@ -758,7 +794,7 @@ describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
     expect(handle.sentRpcs).toHaveLength(1);
     expect(handle.sentRpcs[0]).toEqual({
       method: 'session/prompt',
-      params: { sessionId: 'sess-A', prompt: [{ type: 'text', text: 'hello' }], _meta: { elanous: { chatWidgets: true } } },
+      params: { sessionId: 'sess-A', prompt: [{ type: 'text', text: 'hello' }], _meta: { elanous: { chatWidgets: true, messageId: expect.any(String) } } },
     });
     expect(partials).toEqual(['Hello ', 'Hello world']);
     expect(result.message.text).toBe('Hello world');
@@ -883,7 +919,7 @@ describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
     expect(handle.sentRpcs[0]!.params).toEqual({
       sessionId: 'sess-E',
       prompt: userContent,
-      _meta: { elanous: { chatWidgets: true } },
+      _meta: { elanous: { chatWidgets: true, messageId: expect.any(String) } },
     });
   });
 

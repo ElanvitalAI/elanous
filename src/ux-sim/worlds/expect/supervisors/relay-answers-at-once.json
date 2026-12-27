@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/relay-answers-at-once": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A question reads the lease ledger only after it changed and a revoked key is shut at once; a swap does not start beside a relay that lives but is busy, and a generation that ends removes only its own address."
+    }
+  }
+}

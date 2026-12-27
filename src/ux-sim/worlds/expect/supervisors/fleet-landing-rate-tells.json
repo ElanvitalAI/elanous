@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-LANDING-RATE-TELLS": {
+      "expect": "green",
+      "greenSince": "2026-12-25 FLEET-LANDING-RATE-TELLS",
+      "reason": "fleet-road.py monitors 3h fleet PR landing rate (<30%) and 1h assignments (<30), notifies owner once with numbers and top reason, handles insufficient_sample and unreadable ledgers without zeroing, and auto-clears on recovery."
+    }
+  }
+}

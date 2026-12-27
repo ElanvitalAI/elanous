@@ -38,6 +38,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             consent: { granted: () => false, grant: () => {} },
             acp: { send: async (_method, params) => {
               actions.push(String(params.action));
+              if (params.action === 'stop') return { ok: true };
               assert.equal(params.action, 'prepare');
               return phase === 'prepare' ? prepare.promise : { ok: true, approvalId: 'a', planHash: 'h' };
             } },
@@ -73,6 +74,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         await act(async () => { await tick(); });
         assert.equal(cards.length, 1);
         assert.equal(actions.includes('run'), false);
+        if (phase === 'prepare' || phase === 'start approval') assert.equal(actions.filter(action => action === 'stop').length, 1);
         ctx.recorder.event('chat.screen.cancelled', { phase, cards: cards.length, actions });
         await act(async () => { tree!.unmount(); });
         tree = undefined;

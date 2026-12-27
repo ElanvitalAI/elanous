@@ -53,7 +53,7 @@ test('a GREEN part without risk installs at once while the risky tail waits', as
   expect(s.ledger.list({ status: 'open' })).toEqual([]);
 }, 60000);
 
-test('after a reject the next landing gets its own question', async () => {
+test('after a reject the same reason waits until the next regular question', async () => {
   const s = scene();
   s.land(0, SECRET);
   await s.tick(due);
@@ -63,6 +63,8 @@ test('after a reject the next landing gets its own question', async () => {
   await s.tick(due + 2);
   expect(s.decisions()).toEqual(['reject']);
   await s.tick(due + 4);
+  expect(s.ledger.list({ status: 'open' })).toHaveLength(0);
+  await s.tick(2 * due);
   const open = s.ledger.list({ status: 'open' });
   expect(open).toHaveLength(1);
   expect(open[0]!.id).not.toBe(first!.id);
@@ -116,3 +118,36 @@ test('a design token is not a login token', async () => {
   await s.tick(due);
   expect(s.decisions()).toEqual(['auto']);
 }, 60000);
+
+// INSTALL-GATE-DESKTOP-SECURITY-FILES: the files of #51488 and #51489, which went out on 12-23 without a question, and one of each other kind.
+for (const file of ['apps/desktop/src/browser-pane.ts', 'apps/desktop/src/supervised-hand.ts', 'src/rtcu/approved-window.ts', 'src/rtcu/screen-entry.ts',
+  'apps/desktop/src/native-hand-win.ps1', 'src/nexus/api/merge-approvals.ts', 'apps/desktop/src/win-sign-update.ts'])
+  test('desktop security: a vault page, input on the screen or an update signature asks the council · ' + file, async () => {
+    const s = scene();
+    s.land(0, file);
+    await s.tick(due);
+    const [card] = s.ledger.list({ status: 'open' });
+    expect(s.ledger.show(card!.id).scqa.c).toContain(file);
+    expect(s.calls).toEqual([]);
+  }, 60000);
+
+test('desktop security: a layout file does not ask', async () => {
+  const s = scene();
+  s.land(0, 'apps/desktop/src/browser-pane-layout.ts');
+  await s.tick(due);
+  expect(s.decisions()).toEqual(['auto']);
+}, 60000);
+
+test('desktop security: every file the list names exists, so a rename cannot silently leave it', () => {
+  const result = Bun.spawnSync(['git', 'ls-files', 'apps', 'src']);
+  expect(result.exitCode).toBe(0);
+  const files = result.stdout.toString().split('\n');
+  const named = p.risky.security4_extra!.filter(g => !g.startsWith('{') && !g.includes('**/*') && /^(apps|src)\//.test(g)).flatMap(g => {
+    const braces = /\{(.*)\}/.exec(g);
+    return braces ? braces[1]!.split(',').map(n => g.replace(braces[0], n)) : [g];
+  });
+  expect(named).toContain('apps/desktop/src/browser-pane.ts');
+  expect(named).toContain('apps/desktop/src/supervised-hand.ts');
+  expect(named).toContain('apps/desktop/src/win-sign-update.ts');
+  expect(named.filter(g => !files.some(f => new Bun.Glob(g).match(f)))).toEqual([]);
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-GREEN-CLOSE-RECIPE-TEST-C1-5": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "ELAN-ASK-RUN-3ACC56E2-E75B-4FDB-88EF-D7286A8176EC-5: src/task-agent/green-close-recipe.test.ts passes (8 pass, 0 fail) with all existing test names and assertions intact for both old-form and Weave graphs/work/green-close.yaml. Changes: tests only — adapt the graph contract test for both forms and add simulation coverage; no product code changes."
+    }
+  }
+}

@@ -201,6 +201,20 @@ test('the boardable queue = the train queue file minus repair-lane parked lines 
   expect(boardableQueue(root, {})).toBe(2);
 }));
 
+test('the boardable queue excludes PRs parked in train.jsonl unless the queue line carries a newer head', () => scene('queue-parked', root => {
+  mkdirSync(join(root, 'land-graph', 'train'), { recursive: true });
+  writeFileSync(join(root, 'land-graph', 'train', 'hq-lane.queue'), [
+    '45159|p0 head=0574c39f0fe7 receipt=45159-0574c39f0fe7-msb1',
+    '45087|p1 head=0f824b229b9d receipt=45087-0f824b229b9d-minim5',
+    '45088|p1 head=bbbbbbbbbbbb receipt=45088-bbbbbbbbbbbb-r2',
+  ].join('\n') + '\n');
+  writeFileSync(join(root, 'land-graph', 'train.jsonl'), [
+    JSON.stringify({ at: '2026-12-25T02:00:00Z', event: 'train.parked', pr: 45087, head: '0f824b229b9d'.padEnd(40, '0'), why: 'review hold (queued): review fail by gpt-6.1-terra' }),
+    JSON.stringify({ at: '2026-12-25T02:00:00Z', event: 'train.parked', pr: 45088, head: 'aaaaaaaaaaaa'.padEnd(40, '0'), why: 'review hold (queued): review fail by gpt-6.1-terra' }),
+  ].join('\n') + '\n');
+  expect(boardableQueue(root, {})).toBe(2);
+}));
+
 
 test('failure and empty queue inputs retain honest observations and tick verdicts', async () => {
   for (const mode of ['unreadable', 'empty'] as const) {

@@ -44,6 +44,7 @@ describe('CODEX-MIRROR-TARGETS-DROP-TAGGED-HOST-2 scene driver', () => {
       recorder,
       random: () => { throw new Error('No random inputs expected'); },
       device: () => { throw new Error('No devices expected'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     });
     expect(outcome).toEqual({ ok: true });
     expect(readFileSync(SHARD_YAML, 'utf8')).toContain('CODEX-MIRROR-TAGGED-ALL');

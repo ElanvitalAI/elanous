@@ -2,24 +2,30 @@
 # owner · goal (the pulse snapshot last-pulse.json) — is defined ONLY in graphs/loop-agents/guardian/agent.yaml `wake:`; the trigger
 # registry builds it from there (src/loop-agent/v3/agent-trigger.ts). The Git hygiene code node runs before the pulse.
 # Do not add loop.trigger here.
-graph_id: guardian
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: guardian
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 loop:
   from_agent: guardian
-entry_node: git-ref-hygiene
-terminal_nodes: [done, failed]
+entry: git-ref-hygiene
+terminal: [ done, failed ]
 nodes:
-  - { node_id: git-ref-hygiene, kind: "kit:git-ref-hygiene", recipe: none, max_visits: 1 }
+  - { id: git-ref-hygiene, type: "kit:git-ref-hygiene", max_visits: 1 }
   # GRAPH-ADOPTION-CHOKEPOINT d): once a day (graph-adoption.yaml detect.every_hours · stamp) — «declared but 0 real runs» ·
   # «replaces an old path that still runs live» → an incident to the graph owner · observation rows the judge door reads.
-  - { node_id: graph-adoption, kind: agent, recipe: 'cmd:graph-adoption', max_visits: 1 }
+  - { id: graph-adoption, type: agent, recipe: 'cmd:graph-adoption', max_visits: 1 }
 
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:guardian-pulse'
     max_visits: 1
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: git-ref-hygiene, on: outcome, map: { ok: graph-adoption, fail: graph-adoption, error: graph-adoption } }
   - { from: graph-adoption, on: outcome, map: { ok: tick, fail: tick, error: tick } }

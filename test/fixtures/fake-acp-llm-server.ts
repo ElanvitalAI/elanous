@@ -14,6 +14,9 @@
 //                               tool list (initialize → tools/list) before answering session/new · session/resume
 //   FAKE_ACP_LLM_MCP_DROP=<n>   claude flavor: the first n session opens skip that read — as Claude Code does when our bridge
 //                               misses its ~1 s connect bound — and the session's tool calls fail «No such tool available»
+//                               agy 1.5.25 reads the list while the session opens too (captured 12-25) and drops a server that is
+//                               late in silence: the model then goes for its own run_command (MARK:own-shell)
+//   FAKE_ACP_LLM_MCP_NO_HTTP=1  http servers are ignored in silence (an agy that does not take them)
 //   FAKE_ACP_LLM_REJECT_MCP=1   session/new|resume|load rejects non-empty mcpServers (-32602 mcpServers not supported)
 //   FAKE_ACP_LLM_MCP_FAIL=<http-read|http-write|stdio-read|stdio-write>  inject read/write failure on the MCP transport during tools/call
 // Session-level scene: a system prompt carrying `MARK:hang-open` leaves session/new unanswered, and a prompt on
@@ -39,7 +42,8 @@ let mcpDrops = Number(process.env.FAKE_ACP_LLM_MCP_DROP ?? 0);
 /** claude flavor: connect to the session's MCP servers while the session opens (Claude Code 2.1.333). False = started without them. */
 /** Resolves the tool names read at open (claude reads them once and never again: listChanged is false), [] when not read. */
 async function attachMcp(entries: McpEntry[]): Promise<string[] | false> {
-  if (!CLAUDE || !entries.length) return [];
+  if (!entries.length) return [];
+  if (process.env.FAKE_ACP_LLM_MCP_NO_HTTP === '1' && entries.some((e) => e.url)) return false;
   if (mcpDrops > 0) { mcpDrops--; return false; }
   const names: string[] = [];
   for (const entry of entries) {
@@ -166,6 +170,8 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
     end(id, 'cancelled');
     return;
   }
+  // MARK:no-end: some text, and then nothing (the stop reason never comes).
+  if (text0.includes('MARK:no-end')) { text(sid, 'half an answer'); return; }
   if (text0.includes('MARK:steer')) {
     const steered = await new Promise<string | null>((resolve) => { s.steer = resolve; setTimeout(() => resolve(null), 3_000); });
     delete s.steer;
@@ -213,6 +219,19 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
       return fail(id, -32603, (err as Error).message);
     }
   }
+  const callMcp = /MARK:call-mcp:([A-Za-z0-9_-]+):(\{[^\n]*\})/.exec(text0);
+  if (callMcp) {
+    try {
+      const toolName = callMcp[1]!;
+      const toolArgs = JSON.parse(callMcp[2]!) as Record<string, unknown>;
+      const listed = s.listedTools ?? [];
+      const r = await mcpTool(sid, s, toolName, toolArgs);
+      text(sid, `listed=${JSON.stringify(listed)} call=${r}`);
+      return end(id);
+    } catch (err) {
+      return fail(id, -32603, (err as Error).message);
+    }
+  }
   if (text0.includes('MARK:mcp')) {
     try {
       const weather = await mcpTool(sid, s, 'get_weather', { city: 'Seoul' });
@@ -223,6 +242,17 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
       upd(sid, { sessionUpdate: 'tool_call_update', toolCallId: `call_err_${s.prompts}`, status: 'failed', rawOutput: String((err as Error).message) });
       return fail(id, -32603, (err as Error).message);
     }
+  }
+  if (body.includes('MARK:fleet-repair') && s.mcp.length) {
+    try {
+      if (body.includes('[result of tool call')) { text(sid, 'GOAL-COMPLETE'); return end(id); }
+      const boundary = process.env.ELANOUS_HARNESS_BOUNDARY;
+      if (!boundary) throw new Error('missing child write boundary');
+      const result = await mcpTool(sid, s, 'Write', { file_path: join(boundary, 'answer.txt'), content: 'one two three' });
+      if (result.startsWith('ERR:') || result.startsWith('NO TOOL') || result === 'DENIED') throw new Error(result);
+      text(sid, 'GOAL-COMPLETE');
+      return end(id);
+    } catch (error) { return fail(id, -32603, String(error)); }
   }
   if (body.includes('MARK:stream')) {
     if (process.env.FAKE_ACP_LLM_ONESHOT) setTimeout(() => process.exit(0), 100);
@@ -246,6 +276,14 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
     upd(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_1', status: allowed ? 'completed' : 'failed', kind: 'execute', title: 'ls' });
     if (allowed) text(sid, 'RAN THE TOOL');
     return end(id); // agy: a refused tool ends the turn with no text
+  }
+  // Live 12-25: agy went for its own shell, was refused, ended empty; what it is told next decides whether the work goes on.
+  if (body.includes('MARK:own-shell')) {
+    if (text0.includes('not available')) { text(sid, 'Tools are not available, so I could not do it.'); return end(id); }
+    if (s.prompts > Number(/MARK:own-shell(\d)/.exec(body)?.[1] ?? 1)) { text(sid, `did it: ${await mcpTool(sid, s, 'Bash', { command: 'git status' })}`); return end(id); }
+    await ask('session/request_permission', { sessionId: sid, toolCall: { toolCallId: `own_${s.prompts}`, name: 'run_command', status: 'pending', kind: 'execute', title: 'git status', rawInput: { CommandLine: 'git status' } },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }] });
+    return end(id);
   }
   if (body.includes('MARK:quota-reply')) {
     text(sid, '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription ');
@@ -340,17 +378,20 @@ process.stdin.on('data', (chunk: Buffer) => {
         const id = m.id;
         if (JSON.stringify(m.params?._meta ?? null).includes('MARK:hang-open')) { mark('open-started'); break; }
         void attachMcp(mcp).then((attached) => {
-        sessions.set(sessionId, { meta: m.params?._meta ?? null, model: 'gemini-4-neon-high', prompts: 0, mcp, history: [], how: 'new', ...(attached ? { listedTools: attached } : { noMcp: true }) });
-        answer(id, {
-          sessionId,
-          models: {
+        const advertised = process.env.FAKE_ACP_LLM_MODELS
+          ? JSON.parse(process.env.FAKE_ACP_LLM_MODELS) as { availableModels: Array<{ modelId: string; name: string }>; currentModelId: string }
+          : {
             availableModels: [
               { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
               { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
               { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
             ],
             currentModelId: 'gemini-4-neon-high',
-          },
+          };
+        sessions.set(sessionId, { meta: m.params?._meta ?? null, model: advertised.currentModelId, prompts: 0, mcp, history: [], how: 'new', ...(attached ? { listedTools: attached } : { noMcp: true }) });
+        answer(id, {
+          sessionId,
+          models: advertised,
         });
         });
         break;

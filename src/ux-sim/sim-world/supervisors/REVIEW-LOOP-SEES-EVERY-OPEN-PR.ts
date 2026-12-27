@@ -28,7 +28,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         pr(1, 5),                       // GREEN receipt: first, however young
         pr(2, 600), pr(3, 300),         // nobody asked, not in the roster: oldest first
         pr(4, 60),                      // nobody asked, in the roster: before 2 and 3
-        pr(5, 10),                      // opened too recently
+        pr(5, 10),                      // newly opened, eligible without a GREEN receipt
+        pr(10, 0),                      // eligible immediately, together with checks
         pr(6, 600, 'src/a.ts', true),   // a draft
         pr(7, 600, 'docs/a.md'),        // documents only
         pr(9, 40, 'apps/desktop/src/main.ts'), // nobody asked, changes what a customer opens: before the roster, though the youngest
@@ -51,12 +52,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         release() {}, heartbeat() {}, stop: () => true, writeTriage: () => false, post: () => null,
       };
       const body = createReviewLoopBody({ stateRoot, card }, deps);
-      for (let tick = 0; tick < 7; tick++) await withPolicies(card.policies, async () => {
+      for (let tick = 0; tick < 8; tick++) await withPolicies(card.policies, async () => {
         const ctx = { now, card } as BodyCtx;
         const obs = await body.observe(ctx) as Observation;
         for (const a of body.plan(obs, ctx)) await body.actions[a.action]!.run(a.target ?? '', { ...ctx, obs, by: 'test' });
       });
-      return started.join() === '1,9,4,2,3' ? { ok: true } : { ok: false, reason: 'GREEN first, then every open PR nobody asked about: customer, roster, oldest', diff: JSON.stringify({ started }) };
+      return started.join() === '1,9,4,2,3,5,10' ? { ok: true } : { ok: false, reason: 'GREEN first, then every open PR nobody asked about: customer, roster, oldest, including newly opened heads', diff: JSON.stringify({ started }) };
     } finally { rmSync(stateRoot, { recursive: true, force: true }); }
   },
 }];

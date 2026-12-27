@@ -6,6 +6,8 @@ import { Menu, MoreHorizontal, X } from 'lucide-react';
 import type { ShellActivitySnapshot } from './activity-snapshot';
 import { SIDEBAR_NAV_ITEMS, navItemActive } from './sidebar-nav-items';
 import { NavSearchProbe } from './NavSearchProbe';
+import { onHeadquarters } from '@/components/hq/HeadquartersEntry';
+import { useWords } from '@/lib/screen-words';
 import { TopBar, useTopBarWakeLock, type TopBarWakeLock } from './TopBar';
 
 interface Props {
@@ -25,7 +27,8 @@ export function CompactTopBar({ onToggleSidebar, sidebarOpen, activity, setWide,
   const path = (pathname ?? '/').replace(/\/+$/, '') || '/';
   const [search, setSearch] = useState('');
   const routeScreen = SIDEBAR_NAV_ITEMS.find((item) => navItemActive(item, path, search, SIDEBAR_NAV_ITEMS))?.label;
-  const screen = routeScreen ?? 'elanous';
+  const words = useWords();
+  const screen = routeScreen ?? (onHeadquarters(path) ? words('Headquarters') : 'elanous');
 
   useEffect(() => {
     if (!open) return;

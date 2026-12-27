@@ -192,13 +192,18 @@ export async function runReversibly(task: RiskyTask, ref: OutputRunRef, deps: Re
     ok: out.restore.ok, state: clean(out.restore.state), ms: out.restore.ms,
     withinTarget: out.restore.ok && out.restore.ms <= policy.restoreTargetMs,
   };
-  const snapshot = { ok: out.before.switched, state: clean(out.before.state) };
+  // A switch that landed is not a verified snapshot: the status query after it must also succeed.
+  const snapshot = { ok: out.before.ok, state: clean(out.before.state) };
   if (task.fileToOpen && restore.ok && (!fileView || fileView.guestBack)) openThereUnavailable.delete(guestKey);
   if ('error' in out) {
     if (out.error === 'pre-start') {
       if (!restore.ok) return stop('snapshot-restore', 'the guest did not return to its snapshot', 'Inspect and reset the guest before using it again', { snapshot, restore });
       return card('rolled-back', 'task', 'The guest network could not be confirmed off. The file was not opened.', { snapshot, restore });
     }
+    // A failed initial switch is not a rollback. A later rollback that did not land is reported first:
+    // generic VM guidance would hide it.
+    if (out.error !== 'snapshot-switch' && !restore.ok) return stop('snapshot-restore', 'the VM did not verify rollback, so the result is void',
+      'Reset the VM to its clean snapshot, then ask again. Your PC was not touched', { snapshot, restore });
     // The guest never opened: the real PC is NOT the fallback.
     const step = out.error === 'snapshot-switch' ? 'snapshot-switch' : 'resume';
     return stop(step, out.error === 'snapshot-switch' ? 'the VM snapshot could not be switched' : 'the VM did not start',
@@ -209,6 +214,9 @@ export async function runReversibly(task: RiskyTask, ref: OutputRunRef, deps: Re
     return stop('snapshot-restore', `the VM did not verify rollback within the time budget (${clean(restore.state)}), so the result is void`,
       'Reset the VM to its clean snapshot, then ask again. Your PC was not touched', { snapshot, restore });
   }
+  // The initial status query failed (state unknown). A later task and restore cannot make that a pass.
+  if (!snapshot.ok) return stop('snapshot-switch', 'the VM snapshot state could not be verified',
+    'Check the VM host, then ask again. Your PC was not touched', { snapshot, restore });
   if (out.value.unavailable) {
     return stop('task', 'the VM could not verify task execution', 'Check guest connectivity and shared folders before retrying', { snapshot, restore });
   }

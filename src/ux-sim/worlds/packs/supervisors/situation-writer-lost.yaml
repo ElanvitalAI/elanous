@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SITUATION-WRITER-LOST
+    module: src/ux-sim/sim-world/supervisors/situation-writer-lost.ts

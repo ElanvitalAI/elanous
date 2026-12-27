@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HANDS-OFF-ONE-FINISHER": {
+      "expect": "green",
+      "greenSince": "2026-12-24 HANDS-OFF-ONE-FINISHER partial",
+      "reason": "The repair runner retains its assigned process identity when authorization fails; the remaining cell conditions are not measured by this partial scene."
+    }
+  }
+}

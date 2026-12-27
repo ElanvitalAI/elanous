@@ -1,7 +1,7 @@
 // Runs on the host that owns the Git common directory. Keep this module
 // dependency-free so the heartbeat can send the same code to remote hosts.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -13,6 +13,7 @@ export interface GitHygienePolicy {
   deletion: { min_age_days: number; first_run: number; max_per_run: number; every_hours: number; retry_hours: number; from_hour_kst: number; keep_prefixes: string[]; scratch_prefixes: string[]; permanent_refs: string };
   forge_branches: import('./forge-branches.js').ForgeBranchRule;
   transport: { command_timeout_ms: number; host_timeout_ms: number; connect_timeout_sec: number; max_output_bytes: number; hq_max_load: number };
+  pack_refs?: { loose_threshold: number };
   repos: Record<string, { paths: string[]; open_prs: boolean; allow_no_remote?: boolean; forge_repo?: string; ref_budget: number }>;
 }
 
@@ -38,6 +39,9 @@ export interface HygieneRow {
   expired_cut_turn?: ExpiredCutTurnRef[];
   refs_before: number | null;
   refs_after: number | null;
+  loose_refs_before?: number | null;
+  loose_refs_after?: number | null;
+  packed_refs?: boolean;
   fetch_ms: number | null;
   git_refs_over_budget: number | null;
   /** names this pass deleted (or, when only looking, would delete) · names left because the forge does not hold their commit */
@@ -50,6 +54,21 @@ export interface HygieneRow {
 
 const lines = (out: string) => out.trim().split('\n').filter(Boolean);
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+function countLooseRefs(commonGitDir: string): number {
+  const refsDir = join(commonGitDir, 'refs');
+  if (!existsSync(refsDir)) return 0;
+  let count = 0;
+  const stack = [refsDir];
+  while (stack.length) {
+    const dir = stack.pop()!;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) stack.push(join(dir, entry.name));
+      else if (entry.isFile() && !entry.name.endsWith('.lock')) count++;
+    }
+  }
+  return count;
+}
 
 function repositorySlug(url: string, host: string): string | undefined {
   const ssh = url.match(/^[^@]+@([^:]+):(.+)$/u);
@@ -99,6 +118,8 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
       seen.add(common);
       const before = refs();
       row.refs_before = row.refs_after = before.length;
+      row.loose_refs_before = row.loose_refs_after = countLooseRefs(common);
+      row.packed_refs = false;
 
       const remotes = lines(git(['remote'])).filter(remote => git(['config', '--get', `remote.${remote}.url`], undefined, true).trim()); // a section without an address (msb1, 12-24) is none
       if (!remotes.length && !spec.allow_no_remote) return skip('no-configured-remote');
@@ -354,6 +375,22 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
       if (updates.length) git(['update-ref', '--no-deref', '--stdin'], updates.join('\n') + '\n');
       const checkable = wayBack.filter(ref => !ownLifetime(ref) || forgeTips().has(ref.oid)).map(ref => ref.oid);
       writeFileSync(trustFile, JSON.stringify({ at: today ? trust.at : now, right, count: lost.length ? 0 : today + wayBack.length, oids: lost.length ? [] : [...new Set([...today ? trust.oids : [], ...checkable])] }));
+      if (!look && policy.pack_refs && Number.isSafeInteger(policy.pack_refs.loose_threshold) && policy.pack_refs.loose_threshold > 0) {
+        const looseNow = countLooseRefs(common);
+        if (looseNow > policy.pack_refs.loose_threshold && git(['config', '--get', 'gc.auto'], undefined, true).trim() === '0') {
+          const beforePack = refs();
+          git(['pack-refs', '--all']);
+          const afterPack = refs();
+          const beforeMap = new Map(beforePack.map(ref => [ref.name, ref.oid]));
+          if (afterPack.length !== beforeMap.size || afterPack.some(ref => beforeMap.get(ref.name) !== ref.oid)) {
+            throw new Error('pack-refs changed reference names or commits');
+          }
+          row.packed_refs = true;
+          row.loose_refs_after = countLooseRefs(common);
+        } else {
+          row.loose_refs_after = looseNow;
+        }
+      }
       row.refs_after = refs().length;
       saveAges();
     } catch (error) {

@@ -13,7 +13,7 @@ import type { AttachmentMeta } from './upload-attachment';
 export const LOCAL_NOTE_MAX_BYTES = 100 * 1024;
 export const LOCAL_NOTE_TOTAL_MAX_BYTES = 300 * 1024;
 export const LOCAL_NOTE_EXT = /\.(txt|md|docx)$/i;
-export const LOCAL_NOTE_LIMIT_NOTICE = 'txt·md·docx 알려진 형식만 · 파일당 100KB · 합계 300KB까지';
+export const LOCAL_NOTE_LIMIT_NOTICE = 'Only txt, md and docx · 100 KB each · 300 KB together';
 export const DOCX_MAX_INPUT_BYTES = 2 * 1024 * 1024;
 export const DOCX_MAX_XML_BYTES = 5 * 1024 * 1024;
 const MASK = '[가림]';
@@ -133,17 +133,17 @@ export async function ingestLocalNotes(files: readonly File[], usedBytes = 0): P
   for (const file of files) {
     const refuse = (reason: string): void => { result.refused.push({ filename: file.name, reason }); };
     if (!LOCAL_NOTE_EXT.test(file.name)) {
-      refuse(/\.pdf$/i.test(file.name) ? 'pdf는 지원하지 않습니다 (txt·md·docx만)' : 'txt·md·docx 알려진 형식만 첨부할 수 있습니다');
+      refuse(/\.pdf$/i.test(file.name) ? 'PDF files cannot be attached here, only txt, md and docx' : 'Only txt, md and docx files can be attached here');
     } else if (/\.docx$/i.test(file.name)) {
-      if (file.size > DOCX_MAX_INPUT_BYTES) { refuse('docx 원본은 최대 2MB입니다'); continue; }
+      if (file.size > DOCX_MAX_INPUT_BYTES) { refuse('A docx file can be 2 MB at most'); continue; }
       let text: string;
       try { text = await readDocxText(await file.arrayBuffer()); } catch (e) {
-        refuse(e instanceof Error && /too-large/.test(e.message) ? 'docx 내용이 너무 큽니다' : 'docx를 읽지 못했습니다 (손상되었거나 지원하지 않는 형식)');
+        refuse(e instanceof Error && /too-large/.test(e.message) ? 'The text of this docx is too long' : 'This docx could not be read');
         continue;
       }
       const size = new TextEncoder().encode(text).length;
-      if (size > LOCAL_NOTE_MAX_BYTES) { refuse('파일당 최대 100KB입니다'); continue; }
-      if (used + size > LOCAL_NOTE_TOTAL_MAX_BYTES) { refuse('첨부 합계 300KB를 넘습니다'); continue; }
+      if (size > LOCAL_NOTE_MAX_BYTES) { refuse('A file can be 100 KB at most'); continue; }
+      if (used + size > LOCAL_NOTE_TOTAL_MAX_BYTES) { refuse('Together the files are over 300 KB'); continue; }
       used += size;
       seq += 1;
       result.accepted.push({
@@ -151,13 +151,13 @@ export async function ingestLocalNotes(files: readonly File[], usedBytes = 0): P
         meta: { id: `local-${Date.now().toString(36)}-${seq}`, filename: file.name, mediaType: 'text/plain', size, downloadUrl: '' },
       });
     } else if (file.size > LOCAL_NOTE_MAX_BYTES) {
-      refuse('파일당 최대 100KB입니다');
+      refuse('A file can be 100 KB at most');
     } else if (used + file.size > LOCAL_NOTE_TOTAL_MAX_BYTES) {
-      refuse('첨부 합계 300KB를 넘습니다');
+      refuse('Together the files are over 300 KB');
     } else {
       let raw: string;
-      try { raw = await file.text(); } catch { refuse('파일을 읽지 못했습니다'); continue; }
-      if (raw.includes('\u0000')) { refuse('텍스트 파일이 아닙니다'); continue; }
+      try { raw = await file.text(); } catch { refuse('The file could not be read'); continue; }
+      if (raw.includes('\u0000')) { refuse('This is not a text file'); continue; }
       used += file.size;
       seq += 1;
       result.accepted.push({

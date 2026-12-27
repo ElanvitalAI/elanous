@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELAN-LEASE-KEEPS-WORKING-BODY, module: src/ux-sim/sim-world/supervisors/ELAN-LEASE-KEEPS-WORKING-BODY.ts }

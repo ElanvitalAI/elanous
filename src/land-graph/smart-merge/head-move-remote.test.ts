@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { TYPE_CHECKER } from './tests-here.js';
 import { GitWorld } from '../../kit/smart-merge/fixture.js';
 import { pushHeadMoveReceipt } from './head-move-receipt.js';
 
@@ -11,6 +13,7 @@ test('the offload entry runs the shipped graph without a relay and returns its p
     const head = w.onBranch('feature', { 'story.txt': 'base\nauthor\n' }, 'author', base);
     const main = w.onMain({ 'story.txt': 'base\nmain fix\n' });
     w.l(['fetch', '-q', 'origin', 'main', 'feature']);
+    mkdirSync(dirname(join(w.land, TYPE_CHECKER)), { recursive: true }); writeFileSync(join(w.land, TYPE_CHECKER), 'process.exit(0);\n'); // a checker that finds nothing
     const pr = { number: 1, head, headRef: 'feature', body: '' }; // not-policy: fixture PR number
     const child = spawnSync(process.execPath, [join(import.meta.dir, 'head-move-remote.ts'), JSON.stringify({ pr, main, green: false })],
       { cwd: w.land, encoding: 'utf8', env: { ...process.env, ELANOUS_BRAIN_RELAY_URL: '' } });

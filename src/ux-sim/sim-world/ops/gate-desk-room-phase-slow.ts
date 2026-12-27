@@ -44,11 +44,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (let i = 0; i < 199; i++) appendFileSync(path, policies.repeat(1000));
     appendFileSync(path, policies.repeat(998));
     const live = resolve(import.meta.dir, '../../../kit/gate-desk/live.ts');
+    // The tick runs with counted file reads. A tick that reuses the view reads the end of the ledger only, whatever its size.
+    const tailBytes = 16 * 1024;
     const tick = (step: string, expected: number, reuse: boolean) => {
       ctx.recorder.step(step);
       const before = reuse && statSync(memo).ino;
-      const child = spawnSync(process.execPath, ['-e', `import {liveScaleTick} from ${JSON.stringify(live)};
-        liveScaleTick(process.env.ELANOUS_STATE_DIR, { nowMs: ${now} });`], {
+      const child = spawnSync(process.execPath, ['-e', `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+        const ledger = process.env.RESOURCE_FACTS_LEDGER, open = new Set(); let read = 0;
+        const { openSync, closeSync, readSync, readFileSync } = fs;
+        fs.openSync = (p, ...a) => { const fd = openSync(p, ...a); if (String(p) === ledger) open.add(fd); return fd; };
+        fs.closeSync = fd => { open.delete(fd); return closeSync(fd); };
+        fs.readSync = (fd, ...a) => { const n = readSync(fd, ...a); if (open.has(fd)) read += n; return n; };
+        fs.readFileSync = (p, ...a) => { const out = readFileSync(p, ...a); if (String(p) === ledger || open.has(p)) read += Buffer.byteLength(out); return out; };
+        syncBuiltinESMExports();
+        const { liveScaleTick } = await import(${JSON.stringify(live)});
+        liveScaleTick(process.env.ELANOUS_STATE_DIR, { nowMs: ${now} });
+        fs.writeFileSync(process.env.ELANOUS_STATE_DIR + '/ledger-bytes', String(read));`], {
         env: { ...process.env, HOME: root, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', RESOURCE_FACTS_LEDGER: path, RESOURCE_FACTS_POLICY: policy },
         encoding: 'utf8',
       });
@@ -59,9 +70,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const room = scale.lanes.find((l: { lane: string; kind?: string }) => l.lane === 'pregate' && !l.kind)?.room;
       const seconds = progress.phasesSec.room;
       const bytes = statSync(memo).size;
-      const detail = { step, room, expected, seconds, bytes };
+      const ledgerBytes = Number(readFileSync(join(root, 'ledger-bytes'), 'utf8')), whole = statSync(path).size;
+      const detail = { step, room, expected, seconds, bytes, ledgerBytes, whole };
       ctx.recorder.event('desk.room', detail);
       if (progress.phase !== 'done' || seconds !== scale.budget.phasesSec.room || room !== expected ||
+          ledgerBytes === 0 || (reuse ? ledgerBytes > tailBytes : ledgerBytes < whole) ||
           (reuse && (!(seconds <= 5) || before !== statSync(memo).ino))) throw new Error(JSON.stringify(detail));
     };
     const expected = fullRoom(path, now);

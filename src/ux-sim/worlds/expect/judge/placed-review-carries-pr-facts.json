@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/PLACED-REVIEW-CARRIES-PR-FACTS": {
+      "expect": "green",
+      "greenSince": "PLACED-REVIEW-CARRIES-PR-FACTS",
+      "reason": "A placed review with missing facts and an unavailable REST endpoint does not fall back to GraphQL."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-47097-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The remaining supervisor scene carries a capped review PASS or routes FAIL to delegation and lands only the admitted same head."
+    }
+  }
+}

@@ -1,0 +1,18 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: green-command, version: 1.0.0, layer: flow, purpose: Read the green board and plan a round }
+entry: read
+nodes:
+  - { id: read, type: agent, recipe: 'handler:green-read' }
+  - { id: collect, type: agent, recipe: 'handler:green-collect' }
+  - { id: step, type: agent, recipe: 'handler:green-step' }
+  - { id: start, type: agent, recipe: 'handler:green-start' }
+  - { id: plan, type: agent, recipe: 'handler:green-plan' }
+  - { id: say, type: agent, recipe: 'handler:green-say' }
+edges:
+  - { from: read, on: outcome, map: { ok: collect, failed: failed } }
+  - { from: collect, on: outcome, map: { ok: step, failed: failed } }
+  - { from: step, on: outcome, map: { ok: start, failed: failed } }
+  - { from: start, on: outcome, map: { ok: plan, failed: failed } }
+  - { from: plan, on: outcome, map: { ok: say, failed: failed } }
+  - { from: say, on: outcome, map: { ok: done, failed: failed } }
+terminal: [done, failed]

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GREEN-STATUS-SHOWS
+    module: src/ux-sim/sim-world/green-grid/GREEN-STATUS-SHOWS.ts

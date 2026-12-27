@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/APPROVAL-CARD-ENDS-WITH-ITS-QUESTION": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "An approval card closes when its question is over, stays away once the person went on without it, and comes back only while the work still waits."
+    }
+  }
+}

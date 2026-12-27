@@ -1,5 +1,5 @@
 import { loadGrokCliPolicy } from '../grok/cli-policy.js';
-import { describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,11 @@ import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-di
 import { knownGithubCaller } from '../../test/known-github-caller.js';
 
 knownGithubCaller();
+
+// The spot check reads this machine's own seat state. A test host may have half of one, so the tests run with none.
+const seatState = process.env.ELANOUS_SEAT_STATE;
+beforeEach(() => { process.env.ELANOUS_SEAT_STATE = '/nonexistent/seat-state'; });
+afterEach(() => { if (seatState === undefined) delete process.env.ELANOUS_SEAT_STATE; else process.env.ELANOUS_SEAT_STATE = seatState; });
 
 const TARGET: ParentHostConfig = { host: 'msb1', cwd: '/Users/me/source/elanous' };
 const GOOD_FACTS = 'version=0.2.20-dev.0\nconfig=1\npodPool=1\nrepo=1\nkubectl=1\ngrokCli=1\ncodexCli=1\n';

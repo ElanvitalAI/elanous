@@ -15,10 +15,10 @@
 // 세 얼굴: 관측 = the choice carries `skipped` (every candidate with its reason) ⊕ `why` · 판단 근거 = brain-door.yaml ⊕ the facts
 //          passed in (ledger book · usage snapshot · caps · pace · veto · route health) · 수복과 인계 = a failure re-asked with the
 //          error moves to the next brain (failover cap per run) · all-out → the live layer raises one card.
-import { codexRefusedAccount } from '../resource-facts/codex-account-refusal.js';
+import { codexRefusedAccount, hostCouldNotRead } from '../resource-facts/codex-account-refusal.js';
 import { classifyFailure } from '../../llm-route/router.js';
 import { parseResetAt } from '../../llm/quota-reset.js';
-import { ALL_MODELS, cellKey, brainFaults, successRates, UNREAD_LOGIN, type BrainBook, type BrainCell, type LoginUsage } from './ledger.js';
+import { ALL_MODELS, cellKey, brainFaults, successRates, successSince, UNREAD_LOGIN, type BrainBook, type BrainCell, type LoginUsage } from './ledger.js';
 import { curveFactorFor, loadMix, type MixPolicy } from '../resource-facts/llm-mix.js';
 import type { BrainDoorPolicy, HoldClass, PaceOrderState } from './policy.js';
 
@@ -55,13 +55,16 @@ export interface BrainCandidate {
 export interface BrainNeeds {
   readonly difficulty?: 'high' | 'medium' | 'low'; readonly work?: 'implement' | 'write' | 'judge'; readonly contextTokens?: number;
   readonly fast?: boolean; readonly vision?: boolean; /** the usage provider that wrote the work under review — it does not judge itself */ readonly notAuthor?: string; readonly body?: string; readonly tokens?: number;
+  /** the goal names a security class (money · secret · delete · permission · customer): a family with `never: [guarded]` does not take it */ readonly guarded?: boolean;
 }
 export interface UsageRowIn { readonly provider: string; readonly account: string; readonly usedPercent: number | null; readonly resetsAt?: number; readonly leftUsd?: number; readonly status: string;
+  /** used percent of the running five-hour window, when the vendor tells it apart from the week */ readonly shortPercent?: number;
   /** when the window was measured (ms) — absent = unknown, it clears no hold */ readonly observedAtMs?: number; readonly fullSinceMs?: number }
 export interface DoorFacts {
   /** LLM-CURVE-BYPASS-PATHS: the usage-curve policy (absent = live mix.yaml · null = no curve). */
   readonly curvePolicy?: Pick<MixPolicy, 'usageCurve' | 'payers'> | null;
   readonly book: BrainBook;
+  /** when the newest install on this host ended (ms) · absent = none on file */ readonly installedAtMs?: number;
   readonly usage: readonly UsageRowIn[];
   /** Vendor accounts measured through their own login (absent = none said: `usage` ⊕ `usageHost` decide). */
   readonly logins?: readonly LoginUsage[];
@@ -112,7 +115,9 @@ const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T',
 export function classifyBrainError(text: string, policy: BrainDoorPolicy, now: Date): { class: HoldClass; resetAt: string | null } {
   let cls: HoldClass | null = null;
   // The refusal quotes the ban's own words, and those can hold a number that reads as an error code (12-23: «20,401» → sign-in fault).
-  if (codexRefusedAccount(text)) return { class: 'policy', resetAt: null };
+  // A server that could not read the owner's numbers refuses for itself: that says nothing about the account (12-25 19:09: one spot's refusals
+  // held `default` for the whole fleet for eight hours, and with Gemini full no brain was left).
+  if (codexRefusedAccount(text)) return { class: hostCouldNotRead(text) ? 'unknown' : 'policy', resetAt: null };
   if (policy.patterns.unknown?.some(r => r.test(text))) return { class: 'unknown', resetAt: null };
   for (const [c, res] of Object.entries(policy.patterns) as [HoldClass, RegExp[]][]) if (res.some(r => r.test(text))) { cls = c; break; }
   if (!cls) {
@@ -330,11 +335,20 @@ function windowOf(c: BrainCandidate, facts: DoorFacts): { atCap: string | null; 
   return { atCap: null, used: used.length ? Math.max(...used) : null, account, ratio: p?.ratio ?? null, paceRank: -1, endMs: p?.endMs ?? Infinity, order: p ? [p.state] : ['unknown'] };
 }
 
+/** Pure: BRAIN-SHARE-BEFORE-FULL — the used % of this brain's five-hour window, once it is high and the brain holds its share of the running work.
+ *  12-25 19:34: every new body went to Gemini until its window closed; twelve of them ended at once and other brains started from zero. */
+function mixedAt(c: BrainCandidate, facts: DoorFacts, inBody: BrainAsk['inBody'], policy: BrainDoorPolicy): number | null {
+  const rule = policy.shortWindow, used = Math.max(-1, ...facts.usage.filter(u => u.provider === c.provider && (!c.pool || u.account === c.pool)).map(u => u.shortPercent ?? -1));
+  if (!rule || used < rule.mixAtPercent) return null;
+  const all = Object.entries(inBody ?? {}).reduce((n, [k, v]) => n + (k.includes('@') ? 0 : v), 0); // `<payer>@<host>` counts the same goals again
+  return (inBody?.[c.provider] ?? 0) >= rule.share * (all + 1) ? used : null;
+}
+
 /** Pure: why this brain cannot do this work at all (null = it can). An unlisted family is not known to see or to be fast. */
 export function unfitFor(c: BrainCandidate, needs: BrainNeeds | undefined, role: string, policy: BrainDoorPolicy): string | null {
   const traits = policy.fit?.families[c.family ?? ''];
-  const work = [needs?.work, role].find(w => w && traits?.never.includes(w));
-  if (work) return `${c.family} is never used for ${work}`;
+  const work = [needs?.guarded ? 'guarded' : undefined, needs?.work, role].find(w => w && traits?.never.includes(w));
+  if (work) return `${c.family} is never used for ${work === 'guarded' ? 'work that names a security class' : work}`;
   if (!needs) return null;
   if (needs.notAuthor && needs.notAuthor === c.provider) return `${c.provider} wrote this work — another vendor judges it`;
   if (needs.contextTokens && c.context && needs.contextTokens > c.context) return `needs ${needs.contextTokens} tokens of context, ${c.model} has ${c.context}`;
@@ -352,7 +366,7 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
   }
   const triedIds = new Set(tried.map(t => t.id));
   const ruleOf = policy.roles[role];
-  type Live = { c: BrainCandidate; idx: number; account: string | null; pace: number; endMs: number; ratio: number | null; /** the pace once the runs already sent have used their share */ load: number | null; /** too full for a long job, and how full */ nearFull: number | null; /** no result lately: only when no other brain can take the work */ braked: string | null };
+  type Live = { c: BrainCandidate; idx: number; account: string | null; pace: number; endMs: number; ratio: number | null; /** the pace once the runs already sent have used their share */ load: number | null; /** too full for a long job, and how full */ nearFull: number | null; /** its five-hour window fills up and it already has its share of the running work: how full */ mixed: number | null; /** no result lately: only when no other brain can take the work */ braked: string | null };
   const live: Live[] = [];
   const suspects = paidSuspects(facts, policy, nowMs);
   // How much more of the window is spoken for than the snapshot says (1 = nothing sent since).
@@ -413,7 +427,7 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
     if (vetoed) { skipped.push({ id: c.id, why: `account policy: ${vetoed}` }); return; }
     const state = w.order[0] ?? 'unknown';
     const rank = policy.paceOrder.indexOf(state);
-    live.push({ c, idx, account: w.account, pace: rank < 0 ? policy.paceOrder.length : rank, endMs: w.endMs, ratio: w.ratio, load: w.ratio === null ? null : w.ratio * reserved(c.provider, w.account), nearFull: ruleOf?.long && w.used !== null && w.used >= (policy.nearFullPercent ?? Infinity) ? w.used : null, braked });
+    live.push({ c, idx, account: w.account, pace: rank < 0 ? policy.paceOrder.length : rank, endMs: w.endMs, ratio: w.ratio, load: w.ratio === null ? null : w.ratio * reserved(c.provider, w.account), nearFull: ruleOf?.long && w.used !== null && w.used >= (policy.nearFullPercent ?? Infinity) ? w.used : null, mixed: ruleOf?.long ? mixedAt(c, paying, ask.inBody, policy) : null, braked });
   });
   const over = (l: Live): boolean => overPace(l.load);
   // rotation: inside a group (same provider ⊕ model) the window to spend first takes the group's first slot
@@ -433,7 +447,7 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
   // Fit (after the hard filters): the asked speed · a window with spare that resets soon (it would be lost) · then more spare · then the
   // measured success rate for this kind of work, only on enough runs and a real gap · else the listed order.
   const fit = ruleOf?.fit ? policy.fit : undefined;
-  const rates = fit && ask.needs?.work ? successRates(facts.book, ask.needs.work, nowMs - fit.success.windowDays * 86_400_000) : null;
+  const rates = fit && ask.needs?.work ? successRates(facts.book, ask.needs.work, successSince(fit.success.windowDays, nowMs, facts.installedAtMs)) : null;
   const rate = (l: Live): number | null => { const s = rates?.get(l.c.provider); return s && s.runs >= fit!.success.minRuns ? s.ok / s.runs * 100 : null; };
   const spareSoon = (l: Live): number => Number(l.ratio !== null && l.ratio < 1 && l.endMs - nowMs <= fit!.nearResetHours * 3_600_000);
   const slow = (l: Live): number => Number(!!ask.needs?.fast && !fit!.families[l.c.family ?? '']?.has.includes('fast'));
@@ -444,7 +458,7 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
     const ra = rate(a), rb = rate(b);
     return ra !== null && rb !== null && Math.abs(ra - rb) >= fit.success.gapPct ? rb - ra : 0;
   };
-  const ordered = slotted.map((l, i) => ({ l, i })).sort((a, b) => Number(a.l.braked !== null) - Number(b.l.braked !== null) || billRank(a.l.c.billing) - billRank(b.l.c.billing) || Number(a.l.nearFull !== null) - Number(b.l.nearFull !== null) || (ruleOf?.overPaceLast ? Number(over(a.l)) - Number(over(b.l)) : 0) || byFit(a.l, b.l) || a.i - b.i).map(x => x.l);
+  const ordered = slotted.map((l, i) => ({ l, i })).sort((a, b) => Number(a.l.braked !== null) - Number(b.l.braked !== null) || billRank(a.l.c.billing) - billRank(b.l.c.billing) || Number(a.l.nearFull !== null) - Number(b.l.nearFull !== null) || Number(a.l.mixed !== null) - Number(b.l.mixed !== null) || (ruleOf?.overPaceLast ? Number(over(a.l)) - Number(over(b.l)) : 0) || byFit(a.l, b.l) || a.i - b.i).map(x => x.l);
   while (ask.admit && ordered[0]) {
     const refused = ask.admit(ordered[0].c);
     if (!refused) break;
@@ -459,12 +473,12 @@ export function brainFor(ask: BrainAsk, facts: DoorFacts, policy: BrainDoorPolic
     return { ok: false, role, host, refused: `no brain can think on ${host} for ${role}: ${skipped.map(s => `${s.id} — ${s.why}`).join(' · ') || 'no candidates'}`, skipped, allOut: supply > 0, ...(ask.needs ? { needs: ask.needs } : {}) };
   }
   // 12-24 04:40: every other subscription was used up, the brake held the one that was left, and 13 servers with room stood still for 20 minutes.
-  for (const l of ordered.slice(1)) skipped.push({ id: l.c.id, why: l.braked && !pick.braked ? l.braked : l.nearFull !== null && pick.nearFull === null ? `ranked after ${pick.c.id} (${l.nearFull}% used: long work goes to an emptier account)` : `ranked after ${pick.c.id}${policy.paceOrder[l.pace] && policy.paceOrder[l.pace] !== 'unknown' ? ` (${policy.paceOrder[l.pace]}${l.ratio !== null ? `, pace ${l.ratio}` : ''})` : ''}` });
+  for (const l of ordered.slice(1)) skipped.push({ id: l.c.id, why: l.braked && !pick.braked ? l.braked : l.nearFull !== null && pick.nearFull === null ? `ranked after ${pick.c.id} (${l.nearFull}% used: long work goes to an emptier account)` : l.mixed !== null && pick.mixed === null ? `ranked after ${pick.c.id} (${l.mixed}% of its five-hour window used: part of the new work goes to other brains before it is empty)` : `ranked after ${pick.c.id}${policy.paceOrder[l.pace] && policy.paceOrder[l.pace] !== 'unknown' ? ` (${policy.paceOrder[l.pace]}${l.ratio !== null ? `, pace ${l.ratio}` : ''})` : ''}` });
   const rotated = live.some(l => l !== pick && l.idx < pick.idx && l.c.provider === pick.c.provider && l.c.model === pick.c.model && ordered.includes(l));
   const why = [
     `${pick.c.id} (${pick.c.provider}${pick.account ? `:${pick.account}` : ''} · ${pick.c.billing}) on ${host}`,
     fit ? [slotted[0] !== pick && live.length > 1 ? 'ranked by fit' : null, spareSoon(pick) ? `spare window resets ${iso(pick.endMs)}` : null,
-      rate(pick) !== null ? `${Math.round(rate(pick)!)}% of ${rates!.get(pick.c.provider)!.runs} ${ask.needs!.work} runs` : null].filter(Boolean).join(' · ') || null : null,
+      rate(pick) !== null ? `${Math.round(rate(pick)!)}% of ${rates!.get(pick.c.provider)!.runs} ${ask.needs!.work} runs${facts.installedAtMs !== undefined ? ' since the newest install' : ''}` : null].filter(Boolean).join(' · ') || null : null,
     pick.braked ? `no other brain can take this work (${pick.braked})` : null,
     pick.nearFull !== null ? `${pick.nearFull}% used, and no other subscription can take this long job` : null,
     rotated ? `rotation: ${policy.paceOrder[pick.pace] ?? 'unknown'} window${pick.ratio !== null ? ` at pace ${pick.ratio}` : ''}${Number.isFinite(pick.endMs) ? ` (resets ${iso(pick.endMs)})` : ''} spent first` : null,

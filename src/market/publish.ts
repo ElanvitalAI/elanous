@@ -64,10 +64,23 @@ function unpackLocal(archive: Uint8Array, destination: string): void {
   }
 }
 
-function scanArchiveInternalRefs(archive: Uint8Array): InternalRefHit[] {
+const PRIVATE_BOT_DATA_PATH_RE = /(?:^|\/)(?:(?:bot[-_])?(?:memory|notes)|vault)(?:\/|\.|$)/i;
+const VAULT_TOKEN_SHAPE_RE = /\b(?:sk|pk|xai|gh[pousr]|github_pat|xox[baprs]|ems|emt)[_-][A-Za-z0-9_-]{12,}\b|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)?\b|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+const VAULT_VALUE_ASSIGNMENT_RE = /(?:(?:^|[\s,{])["'](?:vault[_ -]?(?:value|secret|token|key)|api[_ -]?key|secret|token|password|passwd|credential)["']\s*:\s*|(?:^|[\s,{])(?:vault[_ -]?(?:value|secret|token|key)|api[_ -]?key|secret|token|password|passwd|credential)(?:\s*:\s+|\s*=\s*))(?!(?:["']?(?:true|false|null|undefined|string|number|boolean|env|process\.env\.|YOUR[_-]|\$\{|\{\{|<)|\/[^/\s]+\/|[A-Za-z_$][\w$.]*(?:\(|$|[,}\s])))(?!.*YOUR[_-]?(?:API[_-]?)?(?:KEY|TOKEN|SECRET))["']?[^\s"',}]+["']?/i;
+const PRIVATE_BOT_FIELD_RE = /(?:^|[\s,{])["']?(?:bot[-_]?(?:notes|memory)|vault)["']?\s*:\s*(?!(?:true|false|null|undefined|\[\]|\{\})\s*(?:[,}\r\n]|$))(?:\S|$)/im;
+const CODE_FILE_RE = /\.(?:[cm]?[jt]s|tsx?|jsx?|py)$/i;
+
+function hasPrivateBotDataContent(path: string, text: string): boolean {
+  if (VAULT_TOKEN_SHAPE_RE.test(text) || PRIVATE_BOT_FIELD_RE.test(text)) return true;
+  if (CODE_FILE_RE.test(path)) return false;
+  return text.split(/\r?\n/).some(line => VAULT_VALUE_ASSIGNMENT_RE.test(line));
+}
+
+function scanArchiveInternalRefs(archive: Uint8Array, botTemplate: boolean): { hits: InternalRefHit[]; privateBotData: boolean } {
   const tar = gunzipSync(archive);
   const field = (part: Buffer) => part.toString('utf8').replace(/\0.*$/, '');
   const files: { path: string; text: string }[] = [];
+  let privateBotData = false;
   for (let offset = 0; offset + 512 <= tar.length;) {
     const header = tar.subarray(offset, offset + 512);
     if (header.every(byte => byte === 0)) break;
@@ -75,17 +88,41 @@ function scanArchiveInternalRefs(archive: Uint8Array): InternalRefHit[] {
     const name = field(header.subarray(0, 100));
     const prefix = field(header.subarray(345, 500));
     const path = prefix ? `${prefix}/${name}` : name;
+    if (PRIVATE_BOT_DATA_PATH_RE.test(path)) privateBotData = true;
     const contents = tar.subarray(offset + 512, offset + 512 + size);
     // Recognized text formats remain scannable even if they contain a NUL byte.
     const textFile = /(?:^|\/)(?:README|LICENSE|Dockerfile)(?:\.[^/]*)?$|\.(?:md|mdx|txt|json|jsonc|ya?ml|toml|xml|html?|css|scss|svg|mmd|sh|bash|py|js|jsx|mjs|cjs|ts|tsx|mts|cts|sql|csv)$/i.test(path);
     if (textFile || !contents.includes(0)) {
       // A known text format is decoded leniently — one invalid byte must not hide the rest of the file from the scan.
-      try { files.push({ path, text: new TextDecoder('utf-8', { fatal: !textFile }).decode(contents) }); }
-      catch { /* Binary files are not scanned as text. */ }
+      try {
+        const text = new TextDecoder('utf-8', { fatal: !textFile }).decode(contents);
+        files.push({ path, text });
+        if (!privateBotData && hasPrivateBotDataContent(path, text)) privateBotData = true;
+        // Structured private payloads can be hidden under otherwise innocuous file names.
+        if (botTemplate) {
+          try {
+            const data: unknown = parseYaml(text);
+            const seen = new WeakSet<object>();
+            const containsPrivate = (value: unknown): boolean => {
+              if (!value || typeof value !== 'object') return false;
+              if (seen.has(value)) return false;
+              seen.add(value);
+              const record = value as Record<string, unknown>;
+              // The on-disk bot note has these fields even when its file is renamed.
+              if (typeof record.id === 'string' && typeof record.text === 'string' &&
+                  typeof record.source === 'string' && typeof record.roomOk === 'boolean') return true;
+              return Object.entries(record).some(([key, item]) =>
+                (/^(?:notes|vault|secrets)$/i.test(key) && item != null && item !== '' &&
+                  (typeof item !== 'object' || Object.keys(item).length > 0)) || containsPrivate(item));
+            };
+            if (containsPrivate(data)) privateBotData = true;
+          } catch { /* Other scanners still inspect malformed structured files. */ }
+        }
+      } catch { /* Binary files are not scanned as text. */ }
     }
     offset += 512 + Math.ceil(size / 512) * 512;
   }
-  return scanPackInternalRefs(files);
+  return { hits: scanPackInternalRefs(files), privateBotData };
 }
 
 export interface PublishResult {
@@ -292,7 +329,9 @@ export function publishMarket(input: {
         if (message.startsWith('bundle-conflict')) { skip('bundle-conflict'); continue; }
         throw error;
       }
-      const hits = scanArchiveInternalRefs(archive);
+      const bots = (manifest.contributes as { bots?: unknown } | undefined)?.bots;
+      const { hits, privateBotData } = scanArchiveInternalRefs(archive, Array.isArray(bots) && bots.length > 0);
+      if (privateBotData) { skip('private-bot-data'); continue; }
       if (hits.length) { skip('internal-reference', hits.slice(0, 20)); continue; }
       let sha256 = createHash('sha256').update(archive).digest('hex');
       const recorded = recordedHashes.get(JSON.stringify([manifest.name, manifest.version]));
@@ -384,7 +423,7 @@ export function publishMarket(input: {
       signatureText: readFileSync(join(input.outDir, 'index.sig'), 'utf8'), trustedKeys });
     if (!verified.ok) throw new Error(`index verification failed: ${verified.reason}: ${verified.detail}`);
     for (const item of published) debug.log('market.publish', 'published', { name: item.name, version: item.version, sequence });
-    return { ok: !skipped.some(item => item.reason === 'internal-reference'), sequence, published, kept, skipped, warnings, retired };
+    return { ok: !skipped.some(item => item.reason === 'internal-reference' || item.reason === 'private-bot-data'), sequence, published, kept, skipped, warnings, retired };
   } catch (error) {
     const rawReason = error instanceof Error ? error.message : 'unknown-error';
     const reason = input.key.privateKeyPem && rawReason.includes(input.key.privateKeyPem) ? 'invalid signing key' : rawReason;

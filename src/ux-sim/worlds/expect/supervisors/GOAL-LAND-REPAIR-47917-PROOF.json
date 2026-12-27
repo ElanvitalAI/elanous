@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47917-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18 LAND-REPAIR-47917",
+      "reason": "PR #47917 distinguishes RED scene failure runs, carries baseline waivers past unrelated patch receipts, and admits same-head green land ticks."
+    }
+  }
+}

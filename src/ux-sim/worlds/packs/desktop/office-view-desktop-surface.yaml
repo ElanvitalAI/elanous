@@ -1,0 +1,12 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-VIEW-DESKTOP-SURFACE-PROOF
+    module: src/ux-sim/sim-world/desktop/office-view-desktop-surface.ts
+    packages: [apps/pwa]
+  - id: OFFICE-VIEW-EMPTY-LEDGER
+    module: src/ux-sim/sim-world/desktop/office-view-desktop-surface.ts
+    packages: [apps/pwa]
+  - id: OFFICE-VIEW-NEEDS-HUMAN
+    module: src/ux-sim/sim-world/desktop/office-view-desktop-surface.ts
+    packages: [apps/pwa]

@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: PROMISE-KEPT-JUDGE-FACTS-STAMPED-CELLS-FIRST
+    module: src/ux-sim/sim-world/judge/promise-kept-judge-facts-stamped-cells-first.ts

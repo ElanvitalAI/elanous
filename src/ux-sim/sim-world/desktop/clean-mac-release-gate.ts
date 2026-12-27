@@ -34,6 +34,21 @@ const mac: DesktopMacReleaseReceipt = {
 const otherReceipts: PublicLaunchReceipt[] = [
   {
     ...common, id: 'ZERO-BASE-CODEX-REAL-TEST', receiptId: 'synthetic-zero-base',
+    // Test data only: the gate validates the claimed source, not its authenticity.
+    realRunEvidence: {
+      source: 'real',
+      runs: (['mac', 'windows'] as const).map(os => ({
+        os, machine: os === 'windows' ? 'ELN-BARE-W11' : 'synthetic-mac',
+        cleanProvenance: 'synthetic/clean-machine',
+        account: { purpose: 'test', membership: 'ordinary' },
+        installation: { version: releaseId, sha: candidate.head },
+        recording: `synthetic/${os}.mp4`,
+        stages: ['install', 'codex-login', 'first-task', 'elan-operation'].map(name => ({
+          name, completed: true, minutes: 1, clicks: 1, commands: [{ command: 'synthetic', exitCode: 0 }],
+        })),
+        defects: [],
+      })),
+    },
     machines: (['mac', 'windows'] as const).map(os => ({
       os, cleanMachine: true, freshAccount: true, blockers: 0, recordingRef: `synthetic/${os}.mp4`,
       steps: ['install', 'codex-login', 'first-task', 'elan-operation'],

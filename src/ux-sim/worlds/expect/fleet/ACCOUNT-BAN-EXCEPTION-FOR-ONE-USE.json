@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ACCOUNT-BAN-EXCEPTION-FOR-ONE-USE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 ACCOUNT-BAN-EXCEPTION-FOR-ONE-USE",
+      "reason": "A banned login's exception opens the relay alone, for one model, until a time and a weekly share."
+    }
+  }
+}

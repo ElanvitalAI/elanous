@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { generateIndexKeyPair, signIndex } from '../../../market/signed-index.js';
 import { packDirDeterministic } from '../../../market/tgz.js';
@@ -26,9 +26,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(join(dir, 'plugin.json'), JSON.stringify(value));
       if (code) writeFileSync(join(dir, 'plugin.ts'), code);
     };
-    make('unknown-pack', { ...atelier, id: 'unknown-pack', studio: { ...atelier.studio, packs: ['missing-pack'] } });
-    make('bad-mode', { ...atelier, id: 'bad-mode', studio: { ...atelier.studio, access: { mode: 'freemium' } } });
-    make('legacy', { id: 'legacy', name: 'Legacy' }, 'export default { name: "Legacy" };');
+    const code = (name: string) => `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(join(root, `${name}.loaded`))}, 'loaded'); export default { name: ${JSON.stringify(name)} };`;
+    // An invalid pack ID is rejected at discovery; a valid but absent pack remains visible.
+    make('unknown-pack', { ...atelier, id: 'unknown-pack', studio: { ...atelier.studio, id: 'unknown-pack-studio', packs: ['missing-pack '] } }, code('unknown-pack'));
+    make('missing-pack-visible', { ...atelier, id: 'missing-pack-visible', studio: { ...atelier.studio, id: 'missing-pack-visible-studio', packs: ['missing-pack'] } });
+    make('bad-mode', { ...atelier, id: 'bad-mode', studio: { ...atelier.studio, id: 'bad-mode-studio', access: { mode: 'freemium' } } }, code('bad-mode'));
+    make('legacy', { id: 'legacy', name: 'Legacy' }, code('legacy'));
     const messages: string[] = [];
     const host = new PluginHost({ log: m => messages.push(m), hudSet: () => {}, requestRender: () => {}, focusPane: () => {} }, null, { userDir: root, packsDir: join(root, 'packs') });
     await host.discover();
@@ -38,9 +41,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('inspect shows declaration', card.studio, atelier.studio);
     check('list starts with basic', studios[0]?.id, 'basic');
     check('atelier declared', studio && { packs: studio.packs, look: studio.look, home: studio.home, menu: studio.menu.map(row => row.open), elans: studio.elans, weaves: studio.weaves, access: studio.access }, { packs: ['pavilion', 'motion'], look: { theme: 'atelier', icon: 'atelier' }, home: 'canvas', menu: ['canvas', 'storyboard', 'pavilion'], elans: [], weaves: ['motion/*'], access: { mode: 'free' } });
-    check('unknown pack remains visible', studios.find(s => s.id === 'atelier' && s.missingPacks.includes('missing-pack'))?.missingPacks, ['missing-pack']);
+    check('unknown pack remains visible', studios.find(s => s.id === 'missing-pack-visible-studio')?.missingPacks, ['missing-pack']);
     check('unknown access refused', messages.some(m => m.includes('studio.access.mode') && m.includes('freemium')), true);
+    for (const id of ['unknown-pack', 'bad-mode']) {
+      check(`${id} not listed`, host.list().some(entry => entry.manifest.id === id), false);
+      check(`${id} code not loaded`, existsSync(join(root, `${id}.loaded`)), false);
+    }
     check('legacy plugin loaded', host.list().some(entry => entry.manifest.id === 'legacy'), true);
+    check('legacy code loaded', existsSync(join(root, 'legacy.loaded')), true);
     return failures.length ? simWorldFailure(failures.join('\n')) : { ok: true };
   },
 }, {
@@ -79,12 +87,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     const messages: string[] = [];
     const studios = async () => {
-      const host = new PluginHost({ log: m => messages.push(m), hudSet: () => {}, requestRender: () => {}, focusPane: () => {} }, null, { userDir: join(base, 'user'), packsDir: join(base, 'packs') });
-      // The host finds installed plugins in the state folder of this process. For the scan that is the scene's own folder.
-      const before = process.env.ELANOUS_STATE_DIR;
-      process.env.ELANOUS_STATE_DIR = root;
-      try { await host.discover(); }
-      finally { if (before === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = before; }
+      const host = new PluginHost({ log: m => messages.push(m), hudSet: () => {}, requestRender: () => {}, focusPane: () => {} }, null, { userDir: join(base, 'user'), packsDir: join(base, 'packs'), stateRoot: root });
+      await host.discover();
       return host.listStudios().map(studio => studio.id).filter(id => id.endsWith('-studio'));
     };
     const installed = () => listInstalledPlugins(root).map(plugin => plugin.name).sort();

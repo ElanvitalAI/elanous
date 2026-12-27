@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-HOST-CHECK-OF-SPOT-GCP-12241522-B8858C1D-2612262246
+    module: src/ux-sim/sim-world/supervisors/heal-fix-host-check-of-spot-gcp-12241522-b8858c1d-2612262246.ts

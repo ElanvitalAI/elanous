@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-CLEAN-SWITCH-STOPS-EVERY-DOOR": {
+      "expect": "green",
+      "reason": "The removal command refuses without a yes from the clean switch and reports the refusing value.",
+      "greenSince": "2026-12-25 PROMISE-KEPT-CLEAN-SWITCH-STOPS-EVERY-DOOR"
+    }
+  }
+}

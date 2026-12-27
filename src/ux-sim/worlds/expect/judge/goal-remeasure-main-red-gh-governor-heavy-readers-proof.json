@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GOAL-REMEASURE-MAIN-RED-GH-GOVERNOR-HEAVY-READERS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Heavy-reader entrances (readLandTickSnapshot, readAllOpenPrs, readIssueCommentRows, landReadDeps) go through the governed gh door, snapshot, and budget on main."
+    }
+  }
+}

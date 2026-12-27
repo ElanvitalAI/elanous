@@ -5,6 +5,7 @@
  * REL/RES) is re-registered from the real graphs/triggers/*.yaml; the merged release-traffic (⊕ res-reservation) and
  * res-burst-lease (⊕ res-ready-pool) graphs are walked on a virtual clock. Seeds ≥ 3; expectations are literals (rule 11).
  */
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -83,7 +84,7 @@ describe('the audit verdict on the real declarations', () => {
   // Caller-driven helper graphs live outside graphs/triggers/ and carry no loop: block.
   const files = readdirSync(join(REPO, 'graphs', 'triggers')).filter(f => {
     if (!/\.ya?ml$/.test(f) || f === 'recipes.yaml' || f.endsWith('.rhythm.yaml')) return false;
-    const doc = parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', f), 'utf8')) as { loop?: unknown } | null;
+    const doc = readGraphFile(join(REPO, 'graphs', 'triggers', f)) as { loop?: unknown } | null;
     return doc?.loop !== undefined;
   }).sort();
 
@@ -127,7 +128,7 @@ describe('the audit verdict on the real declarations', () => {
 describe.each(SEEDS)('SIM release-traffic absorbs res-reservation · seed %i', (seed) => {
   const V = '0.3.40';
   const shift = (iso: string) => new Date(Date.parse(iso) + seed * 7 * 60_000);
-  const graph = parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', 'release-traffic.yaml'), 'utf8')) as { entry_node: string; nodes: { node_id: string; recipe?: string }[]; edges: { from: string; map: Record<string, string> }[] };
+  const graph = readGraphFile(join(REPO, 'graphs', 'triggers', 'release-traffic.yaml')) as { entry_node: string; nodes: { node_id: string; recipe?: string }[]; edges: { from: string; map: Record<string, string> }[] };
   let config: Record<string, number>; let releaseState: Record<string, unknown>; let walked: string[];
   const flush = () => {
     mkdirSync(join(state(), 'release-graph', V), { recursive: true });
@@ -143,7 +144,7 @@ describe.each(SEEDS)('SIM release-traffic absorbs res-reservation · seed %i', (
         const recipe = graph.nodes.find(n => n.node_id === node)!.recipe!;
         const ctx = { graphId: 'release-traffic', runId, input: { window: input.window, stage: 'live', vars: { stateRoot: state(), seatState: seat() } } };
         const out = recipe === 'cmd:release-traffic-tick'
-          ? runTrafficNode(ctx, { getSlots: h => config[h] ?? null, setSlots: (h, n) => { config[h] = n; return true; }, hostUp: () => true, requestCapacity: () => 'ok', updateAll: () => true,
+          ? runTrafficNode(ctx, { getSlots: h => config[h] ?? null, setSlots: (h, n) => { config[h] = n; return true; }, hostUp: () => true, hostLoad: () => 0, requestCapacity: () => 'ok', updateAll: () => true,
             card: () => {}, owner: () => 'OP', root: resRoot(), live: true, now: () => clock, facts: () => liveFacts(state(), seat(), clock) })
           : runNode('reservation-sync', ctx, { now: () => clock } as NodeDeps);
         walked.push(`${node}=${String(out.outcome)}`);
@@ -174,13 +175,13 @@ describe.each(SEEDS)('SIM release-traffic absorbs res-reservation · seed %i', (
     expect(walked.filter(step => step.startsWith('reserve=')).length).toBe(walked.filter(step => step.startsWith('tick=')).length);
     const fires = listFires(db, 'release-traffic', 100);
     expect(fires.every(f => f.status !== 'exception')).toBe(true);
-    expect(fires.length).toBeLessThanOrEqual(7);
+    expect(fires.length).toBe(9); // the nine distinct poll times above each remeasure load
   });
 });
 
 // ── res-burst-lease ⊕ res-ready-pool: no lease due → the pool chain makes one stale host ready ─────────────────────────
 describe.each(SEEDS)('SIM res-burst-lease absorbs res-ready-pool · seed %i', (seed) => {
-  const graph = parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', 'res-burst-lease.yaml'), 'utf8')) as { entry_node: string; nodes: { node_id: string; recipe?: string }[]; edges: { from: string; map: Record<string, string> }[] };
+  const graph = readGraphFile(join(REPO, 'graphs', 'triggers', 'res-burst-lease.yaml')) as { entry_node: string; nodes: { node_id: string; recipe?: string }[]; edges: { from: string; map: Record<string, string> }[] };
   const recipes = parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', 'recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
   const nodeCmd = (recipe: string) => recipes[recipe.replace(/^cmd:/, '')]!.command.split('res-nodes.ts ')[1]!;
   let calls: string[];

@@ -56,7 +56,6 @@ export async function exerciseVmLeaseContention(root: string, first: 'extend' | 
     const secrets = new Map<string, string>();
     const requested = requestVm(root, policy, { provider: 'azure', os: 'windows11', ttlMin: 120, reason: 'contention test', requester: 'OP', subscription: cloud.subscription(), egressIp: cloud.egressIp() }, now);
     assert.equal(requested.ok, true);
-    if (!requested.ok) throw new Error(requested.message);
     tickVmLeases(root, { cloud, policy, now: () => now, card: () => {}, secrets: {
       set: (id, value) => { secrets.set(id, value); }, get: id => secrets.get(id), delete: id => { secrets.delete(id); },
     } });

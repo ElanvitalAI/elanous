@@ -26,7 +26,7 @@ import { higgsfieldAdapter, meshyAdapter, runpodAdapter, runpodServerlessAdapter
 import { makeLlmRelay } from './llm-relay.js';
 import { applyClaudeCode, toolPlan, undoClaudeCode } from './tool-connect.js';
 import { qrPng, qrText } from './qr.js';
-import { makeGrantRelay } from './relay.js';
+import { buildInstructorSessions, makeGrantRelay } from './relay.js';
 import { expectSpot, spotStatus, revokeSpot } from './spot.js';
 import { serveGrantRelay } from './relay-peer.js';
 import { registerRunpodGpuCommands } from '../runpod-gpu/cli.js';
@@ -257,20 +257,22 @@ export interface EndClassSessionDeps {
 
 /** CLI `eln grant end <grant>` core: grant withdrawn · every code closed · every live key switched off · one session-end audit row.
  *  Run again = safe (already-closed codes and switched-off keys are skipped) — it retries only the keys still on. Exit 1 while any key is on. */
-export async function endClassSession(deps: EndClassSessionDeps): Promise<{ exitCode: 0 | 1; message: string; codes: number; keys: { disabled: number; failed: number } }> {
+export async function endClassSession(deps: EndClassSessionDeps): Promise<{ exitCode: 0 | 1; message: string; codes: number; seatsRevoked: number; keys: { disabled: number; failed: number }; resetSignal: boolean }> {
   const { store, grantId } = deps;
   const ids = new ClassBundles(store).grantIds(grantId);
   if (!ids.length) {
     const message = `no grant or code ${grantId}`;
     deps.out?.(message);
-    return { exitCode: 1, message, codes: 0, keys: { disabled: 0, failed: 0 } };
+    return { exitCode: 1, message, codes: 0, seatsRevoked: 0, keys: { disabled: 0, failed: 0 }, resetSignal: false };
   }
-  // Close all local access before waiting for any external key provider.
+  // Close all local access (grants, codes, and every seat) before waiting for any external key provider.
+  let seatsRevoked = 0;
   const codes = store.db.transaction(() => {
     let closed = 0;
     for (const id of ids) {
       store.revokeGrant(id);
       for (const code of store.codes(id)) if (store.revokeCode(id, code.code)) closed++;
+      for (const seat of store.seats(id)) if (store.revokeSeat(id, seat.id)) seatsRevoked++;
     }
     return closed;
   }).immediate();
@@ -285,10 +287,10 @@ export async function endClassSession(deps: EndClassSessionDeps): Promise<{ exit
     keys.failed += stopped.failed;
   }
   const seats = ids.reduce((count, id) => count + store.seats(id).length, 0);
-  appendAuditSafe(deps.auditPath, 'compute-grant.audit.v1', { event: 'session-end', grant: ids[0], outcome: keys.failed ? 'error' : 'ok', seats, codes, keysDisabled: keys.disabled, keysFailed: keys.failed }, { mode: 0o600 });
+  appendAuditSafe(deps.auditPath, 'compute-grant.audit.v1', { event: 'session-end', grant: ids[0], outcome: keys.failed ? 'error' : 'ok', seats, codes, keysDisabled: keys.disabled, keysFailed: keys.failed, resetSignal: true }, { mode: 0o600 });
   const message = `session ended · ${ids.length === 1 ? `grant ${ids[0]}` : `${ids.length} grants`} withdrawn · seats ${seats} stopped · codes closed ${codes} · keys switched off ${keys.disabled}${keys.failed ? ` · ${keys.failed} NOT switched off — run again (eln secret ${store.grant(ids[0]!)!.secret_ref})` : ''}`;
   deps.out?.(message);
-  return { exitCode: keys.failed ? 1 : 0, message, codes, keys };
+  return { exitCode: keys.failed ? 1 : 0, message, codes, seatsRevoked, keys, resetSignal: true };
 }
 
 async function secretPresent(id: string): Promise<boolean> {
@@ -744,16 +746,18 @@ export function registerGrantCommands(program: Command): void {
 
   g.command('usage <grant>').description('Who used how much (per seat) · codes · what is left').option('--json').action((grantId: string, o) => {
     const store = openStore();
-    const grant = store.grant(grantId) ?? fail(`no grant ${grantId}`);
-    const runs = store.runs(grantId);
-    const seats = store.seats(grantId).map((s) => ({ seat: s.id, name: s.name, redeemed: s.redeemed_at, revoked: !!s.revoked_at, runs: runs.filter((r) => r.seat_id === s.id).length, spent: usd(store.spent(grantId, s.id)) }));
-    const codes = store.codes(grantId).map((c) => ({ code: c.code, seats: c.seats, used: store.seatsUsed(c.code), revoked: !!c.revoked_at, until: c.expires_at }));
-    const view = { grant: grant.id, label: grant.label, status: grant.status, budget: usd(grant.budget_micros), spent: usd(store.spent(grantId)), held: usd(store.committed(grantId) - store.spent(grantId)), left: usd(Math.max(0, grant.budget_micros - store.committed(grantId))), runs: runs.length, seats, codes };
+    const policy = loadGrantPolicy();
+    const session = buildInstructorSessions(store, policy, grantId).sessions[0];
+    if (!session) { store.close(); return fail(`no grant ${grantId}`); }
+    const runs = store.runs(session.grant);
+    const seats = session.seats.map((s) => ({ seat: s.seatId, name: s.name, redeemed: s.redeemedAt, revoked: s.revoked, runs: s.totalRuns, spent: s.totalUsed, remaining: s.totalRemaining, providers: s.providers }));
+    const view = { grant: session.grant, label: session.label, status: session.status, budget: session.budget, spent: session.spent, held: usd(Math.max(0, session.totalCommittedMicros - session.totalSpentMicros)), left: session.remainingShare, remainingShare: session.remainingShare, perSeatShare: session.perSeatShare, providers: session.providers, runs: runs.length, seats, codes: session.codes };
     store.close();
     if (o.json) { out(JSON.stringify(view, null, 2)); return; }
-    out(`${view.grant} · ${view.label} · ${view.status} · spent ${view.spent} · held ${view.held} · left ${view.left} of ${view.budget} · runs ${view.runs}`);
-    for (const c of codes) out(`  code ${c.code}  ${c.used}/${c.seats} seats${c.revoked ? ' · revoked' : ''}`);
-    for (const s of seats) out(`  seat ${s.seat}  ${s.name.padEnd(16)} runs ${String(s.runs).padStart(3)}  spent ${s.spent}${s.revoked ? ' · revoked' : ''}`);
+    out(`${view.grant} · ${view.label} · ${view.status} · spent ${view.spent} · held ${view.held} · left ${view.left} of ${view.budget} · per-seat ${view.perSeatShare} · runs ${view.runs}`);
+    for (const p of view.providers) out(`  provider ${p.provider}  left ${p.remainingShare} / ${p.budget}  (per seat ${p.perSeatShare} · spent ${p.spent})`);
+    for (const c of view.codes) out(`  code ${c.code}  ${c.used}/${c.seats} seats${c.revoked ? ' · revoked' : ''}`);
+    for (const s of seats) out(`  seat ${s.seat}  ${s.name.padEnd(16)} runs ${String(s.runs).padStart(3)}  spent ${s.spent}  left ${s.remaining}${s.revoked ? ' · revoked' : ''}`);
   });
 
   g.command('keys <grant>').description('Key grants dashboard: per-seat used · left · totals (pulled from the provider) · expired/withdrawn keys switched off')
@@ -1004,10 +1008,10 @@ export function registerGrantCommands(program: Command): void {
       // GRANT-CLASS-LLM-ALL-TOOLS — `/llm/<surface>/…` for `delivery: relay` grants (seat token in · seat key only in this memory)
       const llm = makeLlmRelay({ store, policy: () => policy, llmKeysFor: (grant) => llmKeysClientFor(policy, grant), record });
       const { relayUrlHere } = await import('../../llm/brain-relay/serve-facts.js');
-      const { createMemberStore } = await import('../../nexus/members/member-store.js');
-      let orgMembers: ReturnType<typeof createMemberStore> | undefined;
+      const { openMemberServerStore } = await import('../../nexus/members/open-member-store.js');
+      let orgMembers: ReturnType<typeof openMemberServerStore> | undefined;
       const relay = makeGrantRelay({
-        orgMembers: () => orgMembers ??= createMemberStore(),
+        orgMembers: () => orgMembers ??= openMemberServerStore(),
         spot: { url: relayUrlHere, token: async () => (await getSecretAsync('brain-relay')) ?? null },
         store, policy: () => policy, adapters: { runpod: runpodAdapter(), meshy: meshyAdapter(), higgsfield: higgsfieldAdapter(), 'runpod-serverless': runpodServerlessAdapter({ host: policy.runpodServerlessHost }) }, llm,
         keyFor: async (grant) => (await getSecretAsync(grant.secret_ref)) ?? null,
@@ -1043,7 +1047,7 @@ export function registerGrantCommands(program: Command): void {
       const p = await previewCode(input, { relay: bareCodeRelay(o.relay), seatsPath: seatsPath() }); // bare code → policy relay
       if (!p.ok) fail(p.message);
       const ok = p as Extract<typeof p, { ok: true }>;
-      out(ok.held ? `This device already has a seat on this code — Credit by ${ok.offer.from} · until ${untilLocal(ok.offer.until)}`
+      out(ok.held ? `This device already has a seat on this code — Credit by ${ok.offer.from}${ok.offer.until ? ` · until ${untilLocal(ok.offer.until)}` : ''}`
         : `Use ${ok.offer.from} for ${ok.offer.jobs.join(', ')} · up to ${ok.offer.perSeat} · until ${untilLocal(ok.offer.until)}`);
       if (ok.offers) out(`Benefits: ${ok.offers.map((offer) => `${offer.provider} (up to ${offer.perSeat})`).join(' · ')}`);
       if (!o.yes) {

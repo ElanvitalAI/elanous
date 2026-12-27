@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-FROM-THE-MARKET-REST-C1": {
+      "expect": "green",
+      "reason": "A studio is found on a signed market, taken with its signature checked, opened, updated to a newer edition and removed, on the market screen.",
+      "greenSince": "2026-12-26 STUDIO-FROM-THE-MARKET-REST-C1"
+    }
+  }
+}

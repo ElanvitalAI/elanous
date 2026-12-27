@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { appendLedger, classifyLandExit, readLedger } from '../../../land-graph/land-graph.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
@@ -43,7 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const { root, run, repo, git, write, commit } = guardFixture(ctx);
     // Run the archive too. Calling detectStaleBaseRevert alone misses a bad archive pathspec.
-    const graph = parse(readFileSync(join(root, 'graphs/ops/direct-land.yaml'), 'utf8')) as {
+    const graph = readGraphFile(join(root, 'graphs/ops/direct-land.yaml')) as {
       nodes: Array<{ node_id: string; input?: { run: string } }>;
     };
     function node(id: string, pr: number, head: string) {

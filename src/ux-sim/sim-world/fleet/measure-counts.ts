@@ -9,6 +9,7 @@ import { cellNames, measuresOn } from '../../../kit/fleet-conductor/measures.js'
 import { MEMORY_STOP } from '../../../worker/batch-room.js';
 import { place } from './ask-share.js';
 import { world } from './asked-goal-terms.js';
+import { goal } from './fleet-place-in-two-minutes.js';
 import type { SimWorldScenario } from '../types.js';
 
 const BOARD = [{ id: 'OPEN-1', status: 'yellow' }, { id: 'OPEN-2', status: 'red' }, { id: 'MET', status: 'green' }];
@@ -42,6 +43,16 @@ const CASES: Record<string, { title: string; run(root: string): Promise<unknown>
       nodeHarvest(w.deps(2)); const ends = ['run-six', 'run-nine'].map(run => { const g = w.goal(run); return g.status === 'failed' ? [run, g.status, g.why] : [run, g.status]; });
       put(l => { for (const g of Object.values(l.goals)) if (g.askRunId === 'run-one') g.status = 'failed'; });
       return { first, twice, other, chunk: taken, over, six, waits, same, ends, free: await w.ask('SEVEN', { measures: on('OPEN-1') }) };
+    } },
+  'BOARD-GOAL-WAITS': { title: "The board's own goal for a cell waits while a goal sent by hand works on it, another cell goes on, and it starts when that one ended",
+    want: { first: ['OPEN-2', 'ask'], held: ['same-failure', 'a goal sent by hand works on this cell already'], later: ['OPEN-1'] },
+    async run(root) {
+      const w = await world(root), ledger = join(w.dir, 'ledger.json'), put = (fn: (l: { goals: Record<string, unknown> }) => void): void => { const l = JSON.parse(readFileSync(ledger, 'utf8')); fn(l); writeFileSync(ledger, JSON.stringify(l)); };
+      const run = await w.ask('BY-HAND', { commitOnly: true, measures: on('OPEN-1') }); put(l => { for (const c of ['OPEN-1', 'OPEN-2']) l.goals[c] = goal(c, 'verified'); });
+      const names = (from = 0): string[] => w.launched.slice(from).map(x => String(x.goal.id)).map(id => id === w.goal(run).id ? 'ask' : id).sort();
+      for (const min of [1, 2, 3]) nodePlace(w.deps(min)); const first = names(), wait = readLedger(w.deps(3)).goals['OPEN-1']!.wait;
+      put(l => { for (const g of Object.values(l.goals) as { askRunId?: string; status: string }[]) if (g.askRunId === run) g.status = 'done'; const b = (l as unknown as { batches: Record<string, unknown> }).batches; for (const k of Object.keys(b)) delete b[k]; });
+      const n = w.launched.length; nodePlace(w.deps(4)); return { first, held: [wait?.code, wait?.why], later: names(n) };
     } },
   'ANSWER-COMES-BACK': { title: 'The last words of the body are at HQ under the number of the goal', want: [null, 'stopped|true|line one\nline two', 'stopped|true|line one\nline two'],
     async run(root) {

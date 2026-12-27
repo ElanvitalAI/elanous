@@ -36,6 +36,18 @@ describe('VERB-REMEMBER: production ta-remember handler + 3-layer GRAPH-MEMORY-S
     expect(() => requireInProcessHandler('handler:ta-remember', 'remember', {})).toThrow('unknown in-process handler');
   });
 
+  test('ta-remember refuses an unbound request even when the caller omits a state root', async () => {
+    const handler = createTaRememberHandler();
+    const result = await handler({
+      graphId: 'verb-remember',
+      runId: 'run-unbound',
+      nodeId: 'remember',
+      input: { ask: 'must not persist without a member session', context: { write: [{ key: 'blocked', text: 'blocked' }] } },
+      outputs: {},
+    });
+    expect(result).toEqual({ ok: false, outcome: 'failed', error: 'Remember requires a verified member session and bound memory' });
+  });
+
   test('graphs/units/verbs/remember.yaml runs through production runGraph without custom inProcessHandlers and persists into 3-layer SQLite memory', async () => {
     const binding = createTestBinding(workDir);
     const rememberGraph = join(process.cwd(), 'graphs/units/verbs/remember.yaml');

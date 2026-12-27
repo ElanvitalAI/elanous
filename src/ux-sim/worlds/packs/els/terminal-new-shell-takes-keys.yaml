@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: TERMINAL-NEW-SHELL-TAKES-KEYS
+    module: src/ux-sim/sim-world/els/terminal-new-shell-takes-keys.ts

@@ -9,7 +9,7 @@ import type { SimWorldScenario } from '../scenario.js';
 const scene: SimWorldScenario = {
   id: 'DR-REPAIR-WAITS-BEFORE-VERIFIED',
   title: 'DR repair waits for the longer deadline on the real pulse',
-  run(ctx) {
+  async run(ctx) {
     const errors: string[] = [];
     const check = (part: string, label: string, expected: unknown, observed: unknown) => {
       if (expected !== observed) errors.push(`${part}: ${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);

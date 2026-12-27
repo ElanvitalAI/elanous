@@ -7,6 +7,7 @@ import { parse } from 'yaml';
 import { sweepStep } from '../../../../graphs/loop-agents/guardian/nodes/host-readiness.js';
 import { emptyPoolReason } from '../../../kit/gate-desk/capacity.js';
 import { liveReadinessGate, readinessCurrent } from '../../../kit/host-readiness/index.js';
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { liveSsh, liveWriteRows } from '../../../kit/host-readiness/live.js';
 import { resourceFacts } from '../../../kit/resource-facts/facts.js';
 import { eligibility, PURPOSE_ROLE } from '../../../kit/resource-facts/route.js';
@@ -34,11 +35,15 @@ function answer(native = 'ok') {
     'os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok',
     'repo=/work', 'modules=/work', 'native=' + native, 'disk_free_kb=209715200', 'mem_total_kb=33554432',
     'root_free_kb=209715200', 'data_disk=ok', 'tailnet_name=ok', 'remote_peer=ok', 'gate_mirror=ok', 'pty_spawn=ok', 'gate_runtime=ok', 'work_tree=true', 'git_name=sim', 'git_email=sim@example.invalid',
+    'gate_mirror_main=0123456789abcdef0123456789abcdef01234567', 'gate_mirror_main_epoch=' + epoch, 'gate_mirror_now=' + epoch,
     'epoch=' + epoch, 'head_epoch=' + epoch,
   ].join('\n') };
 }
 
 const THINK_CHILDREN = 6;
+const readinessContract = loadReadinessContract();
+const simulatedRole = { hqGeneration: null, hqVersion: null, maxPatchLag: readinessContract.maxPatchLag,
+  mirrorMaxMainAgeS: readinessContract.mirrorMaxMainAgeS, main: null };
 
 function clock(root: string, start: () => void) {
   const db = openTriggerRegistry(root);
@@ -80,9 +85,11 @@ async function scene(off: boolean, native = 'ok') {
   const policyFile = join(root, 'facts.json');
   const live = liveDeps({ input: { vars: { stateRoot: root, seatState: root } } });
   expect(live.readiness?.ssh).toBe(liveSsh);
-  const d = spotWorld(root, { now: new Date(), worldLedgerPath: ledgerPath }).deps();
+  const world = spotWorld(root, { now: new Date(), worldLedgerPath: ledgerPath });
+  const d = world.deps();
   const offer = d.policy.offers.find(o => o.market === 'spot')!;
   const host = d.newHost!(offer);
+  world.cloud[host] = { state: 'running' };
   const facts = () => resourceFacts({ ledgerPath, policyFile, fresh: true }).hosts.find(f => f.host === host)!;
   const gate = liveReadinessGate();
   const refusal = () => emptyPoolReason({ lane: 'pregate' }, { gate, hosts: [facts()],
@@ -90,7 +97,7 @@ async function scene(off: boolean, native = 'ok') {
   d.onboardSafety = { sourceTree: d.onboardSafety!.sourceTree };
   d.facts.register = (name, row) => editFactsPolicy(policyFile, rows => { rows[name] = row; });
   const observed: string[] = [];
-  if (!off) d.readiness = { policyFile, tipEpoch: Math.floor(Date.now() / 1000), ssh: async name => {
+  if (!off) d.readiness = { policyFile, role: simulatedRole, tipEpoch: Math.floor(Date.now() / 1000), ssh: async name => {
     observed.push(name, facts().registryHealth!, refusal().cls);
     return answer(native);
   } };
@@ -99,7 +106,7 @@ async function scene(off: boolean, native = 'ok') {
     tailnetIp: null, hourlyUsd: offer.maxHourlyUsd, state: 'onboarding', launchedAt: at, stateAt: at }] });
   // The periodic run takes its snapshot before the new worker registers. Only the same-pass probe can admit it.
   let sweep: Promise<unknown> | undefined;
-  const tick = clock(root, () => { sweep = sweepStep(root, { hosts: [], tipEpoch: null }); });
+  const tick = clock(root, () => { sweep = sweepStep(root, { hosts: [], tipEpoch: null, role: simulatedRole }); });
   await tick.saturate();
   const events = await tick.fire(undefined, off ? 'think' : undefined);
   await sweep;
@@ -121,6 +128,9 @@ test('6/6 think children: reflex sweep launches and a later onboarding enters pr
   const prior = { ...s.row!, verdict: 'not-ready' as const, probeHealthRevision: s.placement.fact.registryHealthRevision! - 1 };
   expect(readinessCurrent({ ...s.placement.fact, readiness: prior })).toBeUndefined();
   expect(liveWriteRows([{ host: s.host, row: prior }], s.ledgerPath)).toBe(0);
+  expect(liveWriteRows([{ host: s.host, row: prior }], s.ledgerPath)).toBe(0);
+  const current = resourceFacts({ ledgerPath: s.ledgerPath, fresh: true }).hosts.find(f => f.host === s.host);
+  expect(current && readinessCurrent(current)?.verdict).toBe('ready');
 });
 
 test('mutation: think sweep and no onboard probe leave the same worker unmeasured', async () => {
@@ -155,7 +165,7 @@ test('reflex timeout stops the launch, keeps completed verdicts and rotates the 
   const tick = clock(root, () => {
     const calls: string[] = [];
     starts.push(calls);
-    run = sweepStep(root, { policy, hosts, tipEpoch: null,
+    run = sweepStep(root, { policy, hosts, tipEpoch: null, role: simulatedRole,
       ssh: async host => {
         calls.push(host);
         if (starts.length === 1 && host !== hosts[0]!.host) return new Promise(() => {});

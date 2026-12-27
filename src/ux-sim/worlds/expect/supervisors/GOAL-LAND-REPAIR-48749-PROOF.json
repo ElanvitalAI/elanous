@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48749-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-48749-CLASH-1226",
+      "reason": "The original PR and main gate contracts pass, and landing holds invalid evidence while accepting a same-head green receipt."
+    }
+  }
+}

@@ -27,6 +27,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { catalogFamilyIfReadable } from '../kit/resource-facts/llm-catalog.js';
 
 /** 사람용 별칭 접두. `bedrock/claude-sonnet-5-5` → `anthropic.claude-sonnet-5-5`. */
 const BEDROCK_ALIAS_PREFIX = 'bedrock/';
@@ -77,7 +78,7 @@ function openaiRow(id: string, tier: BedrockModelEntry['tier'], openaiPath: Bedr
  *  · mantle 이 «실제로 내는» 모델(`GET /v1/models` 실측: sonnet-5)은 mantle 그대로.
  *  사람 별칭(`claude-sonnet-5-5`·`bedrock/claude-sonnet-5-5`·접두 없는 `anthropic.claude-sonnet-5-5`)은 canonical 로 이 표를 찾아 `id` 로 푼다.
  *  표 밖 id: 지역/전역 접두(`us.`·`apac.`·`global.`…)가 붙었으면 runtime, 아니면 종전대로 mantle(엔드포인트가 판정). */
-export const BEDROCK_MODELS: readonly BedrockModelEntry[] = [
+const WRITTEN_MODELS: readonly BedrockModelEntry[] = [
   { id: 'global.anthropic.claude-sonnet-5-5', canonical: 'claude-sonnet-5-5', tier: 'balanced', supportsThinking: true, route: 'runtime' },
   { id: 'global.anthropic.claude-haiku-5-5', canonical: 'claude-haiku-5-5', tier: 'cheap', supportsThinking: true, route: 'runtime' },
   { id: 'global.anthropic.claude-opus-5-5', canonical: 'claude-opus-5-5', tier: 'flagship', supportsThinking: true, route: 'runtime' },
@@ -93,6 +94,14 @@ export const BEDROCK_MODELS: readonly BedrockModelEntry[] = [
   openaiRow('minimax.minimax-m2.5', 'cheap', '/v1/chat/completions'),
   openaiRow('mistral.devstral-2-123b', 'balanced', '/v1/chat/completions'),
 ];
+
+/** A Claude model that graphs/policies/llm/catalog.yaml gives a Bedrock route, and the table above does not know yet. */
+export const BEDROCK_MODELS: readonly BedrockModelEntry[] = [...WRITTEN_MODELS, ...catalogFamilyIfReadable('claude').flatMap((m): BedrockModelEntry[] => {
+  const route = m.routes.find((r) => r.provider === 'bedrock' && r.modelId.startsWith('global.'));
+  if (!route || m.status === 'retired' || WRITTEN_MODELS.some((w) => w.canonical === m.id)) return [];
+  const tier = m.brainGrade === 'apex' ? 'flagship' : m.brainGrade === 'high' ? 'balanced' : 'cheap';
+  return [{ id: route.modelId, canonical: m.id, tier, supportsThinking: m.thinking, route: 'runtime' }];
+})];
 
 export const BEDROCK_DEFAULT_MODEL = 'global.anthropic.claude-sonnet-5-5';
 

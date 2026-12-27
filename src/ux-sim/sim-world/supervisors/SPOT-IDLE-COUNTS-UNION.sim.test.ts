@@ -18,6 +18,7 @@ for (const scenario of [...spotIdleCountsUnion, ...spotKeyBackends]) {
         random: () => 0,
         device: () => { throw new Error('unexpected device'); },
         recorder: { event() {} } as never,
+        readProduct: () => { throw new Error('Unexpected product read'); },
       });
       expect(result).toEqual({ ok: true });
     } finally {

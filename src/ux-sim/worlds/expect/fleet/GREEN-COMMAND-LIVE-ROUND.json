@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/GREEN-COMMAND-LIVE-ROUND":{"expect":"green","greenSince":"2026-12-25","reason":"A live round plans a chunk, the lending loop runs it, and other servers judge it before a stamp is written."}}}

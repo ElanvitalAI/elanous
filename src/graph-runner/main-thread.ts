@@ -17,8 +17,9 @@
 //   consumed-late · sub-timeout · sub-lost · mainMs) — the KPI source for main-tick p95 / timeouts per hour · `debug.log
 //   graph.main-thread` / 판단 근거 = the recipe's declared numbers only / 수복과 인계 = a lost sub-thread is re-run, a hung one is
 //   bounded by sub_timeout_ms; placement on another host is the GUARDIAN door's next step (doc §5), not this module.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { killTree, needsShellMessage, runnerShell, spawnScript, treeOptions, type ProcessTreeDeps } from '../platform/process-tree.js';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -88,10 +89,11 @@ function readMeta(dir: string): SubThreadMeta | null {
   } catch { return null; }
 }
 
-function consume(dir: string): BashResult {
+function consume(dir: string, nextRoot?: string): BashResult {
   const code = Number.parseInt(readText(join(dir, 'exit')).trim(), 10);
   const result = { stdout: readText(join(dir, 'out')), stderr: readText(join(dir, 'err')), exitCode: Number.isFinite(code) ? code : 1 };
   rmSync(dir, { recursive: true, force: true });
+  if (nextRoot) { try { rmdirSync(nextRoot); } catch { /* non-empty or gone */ } }
   return result;
 }
 
@@ -163,6 +165,8 @@ export function mainThreadRunBash(o: {
 
   async function tick(body: string, opts: BashOpts): Promise<BashResult> {
     const t0 = deps.now();
+    const nextRoot = `${dir}.next`;
+    const cleanupNextRoot = (): void => { try { rmdirSync(nextRoot); } catch { /* non-empty or gone */ } };
     // SUB-TIMEOUT-NO-LOST-TICK: the tick that finds a timed-out predecessor still starts its own command, then fails for the predecessor.
     // Failing alone cost two windows for one overrun (12-22: gate-desk, 5–9 of 30 passes an hour failed this way with 209 jobs queued).
     let overrun: Error | null = null;
@@ -170,34 +174,43 @@ export function mainThreadRunBash(o: {
     // (12-23: the gate desk's passes take 40 to 80 s of a 30 s budget, so every second tick only read a result and placed no check).
     let late: BashResult | null = null;
     // 1. adopt what an earlier tick left behind
-    if (existsSync(dir)) {
-      const meta = readMeta(dir);
-      const ageMs = meta ? t0 - Date.parse(meta.startedAt) : t0 - statSync(dir).mtimeMs;
+    const slots: string[] = [];
+    if (existsSync(dir)) slots.push(dir);
+    if (existsSync(nextRoot)) {
+      for (const name of readdirSync(nextRoot).sort()) slots.push(join(nextRoot, name));
+    }
+    for (const slot of slots) {
+      const meta = readMeta(slot);
+      const ageMs = meta ? t0 - Date.parse(meta.startedAt) : t0 - statSync(slot).mtimeMs;
       const timedOut = (): Error => {
-        const stderr = readText(join(dir, 'err'));
-        rmSync(dir, { recursive: true, force: true });
+        const stderr = readText(join(slot, 'err'));
+        rmSync(slot, { recursive: true, force: true });
+        if (slot !== dir) cleanupNextRoot();
         row('sub-timeout', { mainMs: deps.now() - t0, pid: meta?.pid ?? null, ageMs, sinceRunId: meta?.runId ?? null });
         return Object.assign(new Error(`Command failed: sub-thread timed out after ${meta?.subTimeoutMs ?? spec.subTimeoutMs} ms`),
           { killed: true, signal: 'SIGKILL', code: null, stdout: '', stderr });
       };
       // the wrapper's watchdog hit the cap: whatever receipt exists is not a result
-      if (existsSync(join(dir, 'exit.timeout'))) overrun = timedOut();
-      else if (existsSync(join(dir, 'exit'))) {
-        const r = consume(dir);
+      if (existsSync(join(slot, 'exit.timeout'))) { overrun = timedOut(); break; }
+      if (existsSync(join(slot, 'exit'))) {
+        const r = consume(slot, slot !== dir ? nextRoot : undefined);
         row('consumed-late', { mainMs: deps.now() - t0, exitCode: r.exitCode, sinceRunId: meta?.runId ?? null, ageMs });
         late = { ...r, stderr: `${r.stderr}${r.stderr && !r.stderr.endsWith('\n') ? '\n' : ''}[main-thread] consumed the sub-thread result of run ${meta?.runId ?? '?'}\n` };
         if (!spec.startNext) return late;
+        break;
       }
-      const who = overrun || late ? 'settled' : meta ? identity(meta) : 'gone';
+      const who = meta ? identity(meta) : 'gone';
       const overdue = ageMs > (meta?.subTimeoutMs ?? spec.subTimeoutMs);
       if (who === 'live') {
         if (!overdue) {
+          if (spec.startNext) continue;
           row('still-running', { mainMs: deps.now() - t0, pid: meta!.pid, ageMs, sinceRunId: meta!.runId });
           return offloadedResult('still-running', meta!, ageMs, spec);
         }
         // the in-wrapper watchdog should have fired; it did not (clock jump · stopped process) — kill, confirm, then fail
         if (!(await killConfirmed(meta!))) throw new Error(`main-thread: overdue sub-thread ${meta!.pid} of ${graphId}/${nodeId} did not die — kept`);
         overrun = timedOut();
+        break;
       }
       if (who === 'unknown' && !overdue) {
         // identity unprovable: never signal it and never start a second copy while it may still be working
@@ -205,25 +218,33 @@ export function mainThreadRunBash(o: {
         return offloadedResult('still-running', meta!, ageMs, spec);
       }
       if (who === 'unknown') throw timedOut(); // it may still be alive, so no second copy · past its cap — the wrapper's own watchdog bounds it; we only stop waiting
-      if (!overrun && !late) {
-        rmSync(dir, { recursive: true, force: true });
-        row('sub-lost', { mainMs: deps.now() - t0, pid: meta?.pid ?? null, ageMs, sinceRunId: meta?.runId ?? null });
-      }
+      rmSync(slot, { recursive: true, force: true });
+      if (slot !== dir) cleanupNextRoot();
+      row('sub-lost', { mainMs: deps.now() - t0, pid: meta?.pid ?? null, ageMs, sinceRunId: meta?.runId ?? null });
     }
     // A detached POSIX watchdog must outlive this tick. Never start an unbounded substitute.
     const shell = runnerShell('bash', deps.shellDeps);
     if (!shell.found) throw new Error(`${shell.reason}: ${needsShellMessage()}`);
     if (!treeOptions(deps.shellDeps).detached) throw new Error(`needs-sh: ${needsShellMessage('wrapper')}`);
-    // 2. start it
-    mkdirSync(dir, { recursive: true });
+    // 2. start it (use primary dir when free; otherwise a sibling slot so running predecessors keep their own receipt dir)
+    let targetDir = dir;
+    if (existsSync(dir)) {
+      targetDir = join(nextRoot, `${t0}-${SAFE(runId)}`);
+      for (let i = 1; existsSync(targetDir); i++) targetDir = join(nextRoot, `${t0}-${SAFE(runId)}-${i}`);
+    }
+    mkdirSync(targetDir, { recursive: true });
     const capSec = String(Math.max(1, Math.ceil(spec.subTimeoutMs / 1000)));
     const child = spawnScript(shell, WRAP, { cwd: opts.cwd, env: opts.env, stdio: 'ignore' }, deps.shellDeps,
-      ['main-thread-sub', body, join(dir, 'out'), join(dir, 'err'), join(dir, 'exit'), capSec, shell.path, ...shell.args]);
-    if (!child.pid) { rmSync(dir, { recursive: true, force: true }); throw new Error('main-thread: spawn failed'); }
+      ['main-thread-sub', body, join(targetDir, 'out'), join(targetDir, 'err'), join(targetDir, 'exit'), capSec, shell.path, ...shell.args]);
+    if (!child.pid) {
+      rmSync(targetDir, { recursive: true, force: true });
+      if (targetDir !== dir) cleanupNextRoot();
+      throw new Error('main-thread: spawn failed');
+    }
     const pid = child.pid;
     const meta: SubThreadMeta = { v: 1, graphId, nodeId, runId, pid, pidStartedAtMs: deps.processStartMs(pid), startedAt: new Date(t0).toISOString(),
       host: deps.host(), subTimeoutMs: spec.subTimeoutMs };
-    writeFileSync(join(dir, 'meta.json'), `${JSON.stringify(meta)}\n`);
+    writeFileSync(join(targetDir, 'meta.json'), `${JSON.stringify(meta)}\n`);
     let exited = false;
     child.on('exit', () => { exited = true; });
     child.unref();
@@ -234,28 +255,31 @@ export function mainThreadRunBash(o: {
     }
     // 3. wait on the main thread for at most budget_ms
     const aborted = (): boolean => opts.signal?.aborted === true;
-    while (!exited && !existsSync(join(dir, 'exit')) && deps.now() - t0 < spec.budgetMs && !aborted()) {
+    while (!exited && !existsSync(join(targetDir, 'exit')) && deps.now() - t0 < spec.budgetMs && !aborted()) {
       await new Promise((r) => setTimeout(r, deps.pollMs));
     }
     if (aborted()) {
       deps.killGroup(pid, 'SIGKILL');
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(targetDir, { recursive: true, force: true });
+      if (targetDir !== dir) cleanupNextRoot();
       throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' });
     }
-    if (exited || existsSync(join(dir, 'exit'))) {
+    if (exited || existsSync(join(targetDir, 'exit'))) {
       // the wrapper renames the receipt before it exits; a short grace covers the exit-event-before-stat race
-      for (let i = 0; i < 20 && !existsSync(join(dir, 'exit')); i++) await new Promise((r) => setTimeout(r, deps.pollMs));
-      if (existsSync(join(dir, 'exit.timeout'))) {
-        rmSync(dir, { recursive: true, force: true });
+      for (let i = 0; i < 20 && !existsSync(join(targetDir, 'exit')); i++) await new Promise((r) => setTimeout(r, deps.pollMs));
+      if (existsSync(join(targetDir, 'exit.timeout'))) {
+        rmSync(targetDir, { recursive: true, force: true });
+        if (targetDir !== dir) cleanupNextRoot();
         row('sub-timeout', { mainMs: deps.now() - t0, pid, ageMs: deps.now() - t0, sinceRunId: runId });
         throw Object.assign(new Error(`Command failed: sub-thread timed out after ${spec.subTimeoutMs} ms`), { killed: true, signal: 'SIGKILL', code: null, stdout: '', stderr: '' });
       }
-      if (existsSync(join(dir, 'exit'))) {
-        const r = consume(dir);
+      if (existsSync(join(targetDir, 'exit'))) {
+        const r = consume(targetDir, targetDir !== dir ? nextRoot : undefined);
         row('inline-done', { mainMs: deps.now() - t0, exitCode: r.exitCode });
         return r;
       }
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(targetDir, { recursive: true, force: true });
+      if (targetDir !== dir) cleanupNextRoot();
       row('sub-lost', { mainMs: deps.now() - t0, pid, ageMs: deps.now() - t0, sinceRunId: runId });
       throw new Error('main-thread: the command exited without a receipt');
     }
@@ -263,6 +287,12 @@ export function mainThreadRunBash(o: {
     row('offloaded', { mainMs: ageMs, pid });
     return offloadedResult('offloaded', meta, ageMs, spec);
   }
+}
+
+const mainThreadDepsScope = new AsyncLocalStorage<Partial<MainThreadDeps>>();
+
+export function withMainThreadDeps<T>(overrides: Partial<MainThreadDeps>, fn: () => T): T {
+  return mainThreadDepsScope.run(overrides, fn);
 }
 
 export function liveMainThreadDeps(processStartMs: (pid: number) => number | null, startToleranceMs: number, shellDeps?: ProcessTreeDeps): MainThreadDeps {
@@ -274,5 +304,6 @@ export function liveMainThreadDeps(processStartMs: (pid: number) => number | nul
     killGroup: (pid, signal) => { try { killTree(pid, signal, shellDeps); } catch { /* already gone */ } },
     pollMs: 100, // not-policy: receipt poll cadence of the main-thread wait, not a tunable knob
     startToleranceMs,
+    ...mainThreadDepsScope.getStore(),
   };
 }

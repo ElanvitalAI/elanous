@@ -35,6 +35,7 @@ export interface ClaudeAcpVoiceTurnOpts {
   readonly signal?: AbortSignal;
   readonly site?: string;
   readonly noTools?: boolean;
+  readonly onAnswer?: (provider: string, model: string, sessionId: string) => void;
 }
 
 const VOICE_TEXT_ONLY_PREAMBLE = [
@@ -163,6 +164,7 @@ export async function runClaudeAcpVoiceTurn(
     if (!result.text.trim()) {
       throw new Error(`loop-voice claude-acp/${opts.model}: empty response`);
     }
+    if (result.pickedModel && result.sessionId) opts.onAnswer?.('claude', result.pickedModel, result.sessionId);
     debug.log('loop-voice.claude-acp', 'done', {
       model: opts.model,
       pickedModel: result.pickedModel ?? null,

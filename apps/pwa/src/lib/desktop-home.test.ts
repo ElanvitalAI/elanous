@@ -53,6 +53,8 @@ test('health strip: Elanous, each subscription window, panels that failed', () =
   expect(healthStrip(body(0, [], [], true), usage, 15).map((item) => `${item.label}:${item.status}`)).toEqual([
     'Elanous is running:ok', 'Codex 1 64% left:ok', 'Codex 2 9% left:need', 'Claude 80% left:ok', '1 panel could not load:need',
   ]);
+  expect(healthStrip(null, null, 15, 'loading').map((item) => `${item.label}:${item.status}`)).toEqual(['Looking at what is going on…:idle']);
+  expect(healthStrip(null, null, 15, 'refused').map((item) => `${item.label}:${item.status}`)).toEqual(['Can\'t reach Elanous:need']);
   expect(healthStrip(null, null, 15).map((item) => `${item.label}:${item.status}`)).toEqual(['Can\'t reach Elanous:need']);
 });
 

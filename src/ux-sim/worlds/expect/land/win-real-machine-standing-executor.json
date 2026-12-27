@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/WIN-REAL-MACHINE-STANDING-EXECUTOR": { "expect": "green", "reason": "No Windows host is a wait for the receipt runner, not a handoff; a held PR is picked up once a host is registered.", "greenSince": "WIN-REAL-MACHINE-STANDING-EXECUTOR" }
+  }
+}

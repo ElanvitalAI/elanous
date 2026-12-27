@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { publishedPageQrDataUrl } from '@/lib/published-page-qr';
 import type { MiniBoardCard } from '@/lib/mini-board-projection';
 import type { MemberMiniBoardApi, VerifiedMemberOwner } from '@/lib/member-mini-board-api';
 import { MEMBER_WEBCHAT_LABEL, MEMBER_WEBCHAT_PATH } from '@/lib/member-webchat-entry';
@@ -11,7 +12,7 @@ import {
 } from './member-board-model';
 
 export function MemberMiniBoardView({
-  briefings, cards, versions = [], installedVersionId = null, refreshedAt, loading, error, onRefresh,
+  briefings, cards, versions = [], installedVersionId = null, refreshedAt, loading, error, onRefresh, onTakeDown,
 }: {
   briefings: readonly BriefingCard[];
   cards: readonly MemberBoardCard[];
@@ -21,6 +22,7 @@ export function MemberMiniBoardView({
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
+  onTakeDown?: (appSlug: string) => Promise<void>;
 }) {
   const columns = projectMemberBoardCards(cards);
   const attachmentsById = new Map(cards.map(card => [card.id, card.attachments]));
@@ -81,7 +83,7 @@ export function MemberMiniBoardView({
           return <section key={column.id} aria-label={`${column.label} 열`} className="min-w-0 space-y-2 rounded-xl border border-border bg-muted/20 p-3">
             <h3 className="flex items-center justify-between text-sm font-semibold">{column.label}<span className="text-xs text-muted-foreground">{rows.length}</span></h3>
             {rows.length === 0 && <p className="py-2 text-xs text-muted-foreground">카드 없음</p>}
-            {rows.map((card) => <MemberMiniBoardCard key={card.taskId} card={card} attachments={attachmentsById.get(card.taskId)} />)}
+            {rows.map((card) => <MemberMiniBoardCard key={card.taskId} card={card} attachments={attachmentsById.get(card.taskId)} onTakeDown={onTakeDown} />)}
           </section>;
         })}
       </div>
@@ -121,19 +123,36 @@ export function MemberMiniBoardView({
   </main>;
 }
 
-function MemberMiniBoardCard({ card, attachments }: { card: MiniBoardCard; attachments?: MemberBoardAttachment[] }) {
+function MemberMiniBoardCard({ card, attachments, onTakeDown }: { card: MiniBoardCard; attachments?: MemberBoardAttachment[]; onTakeDown?: (appSlug: string) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [closed, setClosed] = useState(false);
+  const [qrUrl, setQrUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    if (!card.resultUrl) { setQrUrl(null); return () => { active = false; }; }
+    void publishedPageQrDataUrl(card.resultUrl).then(value => { if (active) setQrUrl(value); }).catch(() => { if (active) setQrUrl(null); });
+    return () => { active = false; };
+  }, [card.resultUrl]);
   return <article className="space-y-2 rounded-lg border border-border bg-card p-3 text-sm">
     <h4 className="font-medium">{card.title}</h4>
-    {card.summary && <p className="text-xs text-muted-foreground">{card.summary}</p>}
+    {card.summary && <p className="text-xs text-muted-foreground">{closed ? 'The published page is taken down.' : card.summary}</p>}
+    {card.resultUrl && !closed && <div className="grid gap-3 sm:grid-cols-[1fr_220px]" data-published-card>
+      <div><p className="text-xs font-medium text-muted-foreground">Live link</p><a href={card.resultUrl} target="_blank" rel="noreferrer" className="break-all font-medium text-primary underline-offset-4 hover:underline">{card.resultUrl} ↗</a>
+        <div className="mt-3 overflow-hidden rounded-lg border bg-white p-2" style={{ width: 180, aspectRatio: '9 / 16' }}><iframe title="Phone preview of the published page" src={card.resultUrl} className="h-full w-full border-0" /></div>
+      </div>
+      {qrUrl && <img src={qrUrl} alt="QR code for the live page" width={220} height={220} />}
+    </div>}
     {!!attachments?.length && <ul aria-label="카드 첨부" className="space-y-1 text-xs">
       {attachments.filter(item => /^https:\/\//.test(item.url)).map((item, index) =>
         <li key={`${item.sha256}-${index}`}><a href={item.url} target="_blank" rel="noreferrer"
           className="break-all font-medium text-primary underline-offset-4 hover:underline">{item.title} · {item.kind} ↗</a></li>)}
     </ul>}
     {card.runId && <p className="text-xs text-muted-foreground">run {card.runId.slice(0, 8)}</p>}
-    {card.resultUrl && <a href={card.resultUrl} target="_blank" rel="noreferrer" className="block break-all text-xs font-medium text-primary underline-offset-4 hover:underline">
-      {card.resultUrl} ↗
-    </a>}
+    {card.resultUrl && !closed && <button type="button" disabled={busy || !onTakeDown} onClick={() => {
+      if (!onTakeDown || !card.taskId.startsWith('app-')) return;
+      setBusy(true); void onTakeDown(card.taskId.slice('app-'.length)).then(() => setClosed(true)).finally(() => setBusy(false));
+    }} className="rounded-lg border border-destructive/40 px-3 py-2 text-xs font-medium text-destructive disabled:opacity-60">{busy ? 'Taking it down…' : 'Take it down'}</button>}
+    {closed && <p role="status" className="text-xs font-medium text-destructive">Taken down — this address is no longer available.</p>}
   </article>;
 }
 
@@ -217,5 +236,5 @@ export function MemberMiniBoardScreen({ api }: { api: MemberMiniBoardApi | null 
   </main>;
   const installedVersionId = resolveInstalledVersionId(versions);
   return <MemberMiniBoardView briefings={briefings} cards={cards} versions={versions} installedVersionId={installedVersionId}
-    refreshedAt={refreshedAt} loading={loading} error={error} onRefresh={refresh} />;
+    refreshedAt={refreshedAt} loading={loading} error={error} onRefresh={refresh} onTakeDown={api.takeDownApp} />;
 }

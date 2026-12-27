@@ -39,6 +39,7 @@ export interface Observation {
 export interface PlannedAction { readonly action: string; readonly target: string; readonly why: string }
 export interface ActionResult {
   readonly ok: boolean; readonly line: string; readonly ref?: string; readonly undo?: string; readonly before?: string; readonly after?: string;
+  readonly expectedImprovement?: string;
   /** LOOP-AGENT-V4: deferred inside the tick due to decision/thread budget — recorded without advancing failStreak or acted. */
   readonly deferred?: boolean;
   /** LOOP-AGENT-V3-CLOSED-LOOP: the receipt this action expects (assign → claimed · wake → turn opened · request → reply/ack).

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FIRST-MESSAGE-AFTER-APP-START-KEPT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real chat layout keeps the startup line until the fake service connects and sends it once."
+    }
+  }
+}

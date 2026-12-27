@@ -80,10 +80,12 @@ export async function measureHandPool(opts: ImplOpenLimit & { now?: number; wind
   // The ledger window = what the rules look back at: today (the day budget) · quarantine_h · the usage window.
   const d = new Date(now);
   const since = Math.min(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), now - policy.quarantineH * 3_600_000, now - (opts.windowMin ?? policy.lowUtilWindowMin) * 60_000);
-  // One read (readFacts parses every line anyway): the window's rows ⊕ the scale's rows of hands still open at its start
-  // (HAND-POOL-BUDGET-CARRYOVER — yesterday's still-running hand is charged today's hours).
-  const all = readFacts({ until: new Date(now + 1), ...(opts.ledger ? { path: opts.ledger } : {}) }).facts;
-  const facts = [...carryOpenHands(all, since), ...all.filter((f) => Date.parse(f.ts) >= since)];
+  // DSP-TICK-READS-ONCE: only `hand` rows before the window are needed for carryover; the window itself uses the
+  // reverse-tail / day-segment reader so measureHandPool never slurps the whole fed-state ledger into memory.
+  const ledgerOpt = opts.ledger ? { path: opts.ledger } : {};
+  const priorHands = readFacts({ until: new Date(since), only: { types: ['hand'] }, ...ledgerOpt }).facts;
+  const recent = readFacts({ since: new Date(since), until: new Date(now + 1), ...ledgerOpt }).facts;
+  const facts = [...carryOpenHands(priorHands, since), ...recent];
   const pool = opts.pool ?? await (await import('../../seat/hand-pool-live.js')).liveHandPool({ now });
   const implCap = opts.implCap !== undefined ? opts.implCap : (liveImplSlots({ now, ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}) })?.cap ?? null);
   return tickFrom({ now, ...(opts.windowMin !== undefined ? { windowMin: opts.windowMin } : {}), policy, costPerHandHourUsd: await liveHandCostPerHour(), facts, events: handUsageEvents(facts), pool, implCap,
@@ -143,7 +145,7 @@ export function liveHandScaleHosts(now: Date, opts: { ledgerPath?: string; inven
       if (!ledgerHosts.has(host) || actor.kind === 'host') ledgerHosts.set(host, actor);
     }
     const reservations = new Set(activeReservations(liveReservations(), now).map(r => r.host));
-    const { hosts, retiredHosts } = resourceFacts({ now, fresh: true, tagSchema: schema, ...(opts.ledgerPath ? { ledgerPath: opts.ledgerPath } : {}) });
+    const { hosts, retiredHosts } = resourceFacts({ now, fresh: true, allowFallback: false, tagSchema: schema, ...(opts.ledgerPath ? { ledgerPath: opts.ledgerPath } : {}) });
     const cloudCandidates = new Map<string, string | undefined>();
     for (const h of hosts) {
       const row = ledgerHosts.get(h.host)?.meta;

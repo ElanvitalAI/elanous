@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INSTALL-LIMIT-IS-NOT-THE-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "HQ's own install limit allows one same-commit retry when another server installed the commit, and refuses non-limit, un-installed, or second-limit failures until a newer commit."
+    }
+  }
+}

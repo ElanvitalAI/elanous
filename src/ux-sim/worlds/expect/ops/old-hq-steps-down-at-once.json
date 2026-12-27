@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OLD-HQ-STEPS-DOWN-AT-ONCE": {
+      "expect": "green",
+      "reason": "An old HQ fences on a newer observed generation even when the arbiter is unreachable.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

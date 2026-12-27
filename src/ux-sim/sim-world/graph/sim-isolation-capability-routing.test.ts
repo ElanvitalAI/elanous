@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -83,6 +84,7 @@ test('shipped policies route live jobs using registry facts without consuming wa
     const [unsupported, supported] = DEFAULT_HOSTS.filter((h) => h.roles.includes('test')).map((h) => h.host);
     const schema = loadHostTagSchema();
     const kinds = loadJobKinds();
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
     for (const tag of ['capability:userns', 'capability:no-userns']) expect(tagError(tag, schema)).toBeNull();
     recordWorldEvents([unsupported!, supported!].map((host) => ({ event: 'world-actor' as const, at: new Date().toISOString(), by: 'loop:heal/readiness', actor: {
       id: `host:${host}`, kind: 'host' as const, mode: 'owner' as const, registered: true, host, owner: 'RES',
@@ -92,7 +94,7 @@ test('shipped policies route live jobs using registry facts without consuming wa
     for (const kind of ['sim-scene', 'e4-evidence', 'pr-facts']) {
       const state = join(root, kind);
       const store = liveDeskStore(state);
-      const params: Record<string, string> = kind === 'sim-scene' ? { world: 'graph', scene: 'example', pr: '1', head: 'example' }
+      const params: Record<string, string> = kind === 'sim-scene' ? { world: 'graph', scene: 'SIM-ISOLATION-CAPABILITY-ROUTING', pr: '1', head }
         : kind === 'e4-evidence' ? { cell: 'SIM', build: 'example' }
           : { pr: '1', head: 'example', old: 'example', policy: 'example' };
       const job = submit(store, kinds, { kind, by: 'SIM', params }, Date.now()).job;
@@ -109,7 +111,7 @@ test('shipped policies route live jobs using registry facts without consuming wa
         expect(empty.launched).toEqual([]);
         if (kind === 'e4-evidence') {
           expect(empty.capabilityWaiting).toBeUndefined();
-          expect(empty.waiting).toEqual([{ key: job.key, kind, why: 'no room hosts' }]);
+          expect(empty.waiting).toEqual([{ key: job.key, kind, why: 'no room hosts, minim5 seats unread, msb1 seats unread' }]);
         } else expect(empty.capabilityWaiting?.[0]?.why).toContain('capability:userns');
         const missing = dispatch([DEFAULT_HOSTS.find((host) => host.host !== unsupported && host.host !== supported)!.host]);
         expect(missing.launched).toEqual([]);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-OPERATOR-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The headquarters gives the desktop app an owner token only for a listed device and a one-time ticket of this company's operator."
+    }
+  }
+}

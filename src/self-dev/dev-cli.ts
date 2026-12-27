@@ -2318,6 +2318,8 @@ export function buildDevCliSpec(
   }
 
   if (path === 'self-mission') {
+    const fakeDespiteReal = (require('../cli/llm-mode-flag.js') as typeof import('../cli/llm-mode-flag.js')).fakeBrainDespiteRealAsk();
+    if (fakeDespiteReal) throw new DevPipelineError(fakeDespiteReal);
     const requestedChildLlm = buildChildLlmSelection({ ...opts, readPreference: () => getUserConfig() });
     // 주간 상한 재배분(grok → codex)을 먼저, 과부하 페일오버(codex → grok)를 그 뒤에 — 과부하는 «지금 실패 중»이라 더 강한 신호다.
     const capped = requestedChildLlm?.provider === 'grok'

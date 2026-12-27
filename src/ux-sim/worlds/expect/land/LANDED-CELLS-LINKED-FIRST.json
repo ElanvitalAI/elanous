@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LANDED-CELLS-LINKED-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "One sweep links every merge and only then asks the judge; a judge that never answers costs no link."
+    }
+  }
+}

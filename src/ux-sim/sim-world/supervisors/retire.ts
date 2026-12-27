@@ -12,6 +12,7 @@
 //                      graph this install never had retires nothing · an agent.yaml (dsp) asking for executor @4 is refused.
 // Literal expectations (OPS-RULES 11); real registry (temp sqlite) · real shell (tickAgent) · fake beats.
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { listTriggers, openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers } from '../../../loops/trigger-registry.js';
@@ -114,7 +115,7 @@ async function faults(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   cpSync(join(REPO, 'graphs', 'triggers'), join(tree, 'triggers'), { recursive: true });
   // LOOP-AGENT-DEMOTE (대표 11-29): watchers-check is a demoted graph body — its absorbs row is the graph's own loop.absorbs
   const graphYaml = join(tree, 'triggers', 'watchers-check-agent.yaml');
-  const original = readFileSync(graphYaml, 'utf8');
+  const original = oldFormText(readFileSync(graphYaml, 'utf8'), graphYaml);
   const out: Record<string, string> = {};
   // (a) garbled absorbs → the registry refuses the declaration (never a silent half-registration)
   const block = /^  absorbs: \["watchers-check"\]\n/mu;

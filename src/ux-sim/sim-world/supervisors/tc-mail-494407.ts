@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-mail.js';
 // Replay the filed request and the persisted old WATCH episode; only external devices are faked.
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,13 +19,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const root = ctx.universeRoot, start = Date.UTC(2026, 11, 23), file = join(root, 'loop-agents/fed-auditor/catch/heal.json');
     const body = 'Change repair strategy for watch:PR inventory below target:open-prs; RECOVERY did not restore the signal. {"open_prs":897,"open_prs_decrease_per_h":-19.799017968708753,"idle_2h_prs":755,"new_untriaged_prs":881,"placed_per_30m":55,"outcome_fail_ratio_1h":0.0273972602739726,"done_1h":71,"failed_1h":2,"canary_pass_ratio":0.3333333333333333,"stale_owned_cells":783,"loop_windows_folded_30m":103,"canary_decided_open":1}';
-    let unread = true; const filed: string[] = [];
+    let unread = true; let replies = 0; const filed: string[] = [];
     const port: OrganMailPort = { unread: () => unread ? [{ id: 494407, from: 'FED-AUDITOR', kind: 'request', intent: 'request', body }] : [],
-      ack: () => { unread = false; }, reply: () => {}, fileGoal: (cell, _title, _owner, _mail, text) => { if (text === body) filed.push(cell); return cell; } };
+      ack: () => { unread = false; }, reply: () => { replies++; }, fileGoal: (cell) => { filed.push(cell); return cell; } };
     const tc = loadOrgans().find(o => o.name === 'tc')?.spec;
     if (!tc) return simWorldFailure('TC organ missing');
     intakeOrganMail(tc, 'tc-super-agent', root, new Date(start), port);
     intakeOrganMail(tc, 'tc-super-agent', root, new Date(start), port);
+    const mailRows = readRx(prescriptionsPath(root, tc.id)).filter(r => r.id === 'tc:mail#494407');
+    if (!unread || replies || filed.length || mailRows.length !== 1 || mailRows[0]?.status !== 'open' || !mailRows[0]?.why?.includes('cause not known')) return simWorldFailure(`mail intake: ${JSON.stringify({ unread, replies, filed, mailRows })}`);
     const wakes: Array<{ graph: string; reason: string }> = [];
     const tick = (minutes: number, count: number | null, inventory?: PrInfo[]) => {
       const at = start + minutes * 60000;
@@ -44,7 +48,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const episode = readJson<typeof state>(file)?.episodes['PR inventory below target:open-prs'];
     const observed = { filed, unread, wakes, status: episode?.status };
     ctx.recorder.event('reroute', observed);
-    if (filed.join(',') !== 'TC-MAIL-494407' || unread || wakes.map(w => w.graph).join(',') !== 'landing-repair' || episode?.status !== 'open')
+    if (wakes.map(w => w.graph).join(',') !== 'landing-repair' || episode?.status !== 'open')
       return simWorldFailure(`C1 reroute: expected one landing repair wake and open episode on unknown, observed ${JSON.stringify(observed)}`);
     // The real conductor can place a prepared goal, but placing work is not opening a PR.
     // Keep the GitHub device unchanged until that external operation actually happens.

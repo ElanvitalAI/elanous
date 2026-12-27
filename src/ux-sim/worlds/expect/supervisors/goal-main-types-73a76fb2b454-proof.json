@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-73A76FB2B454-PROOF": {
+      "expect": "green",
+      "reason": "GOAL-MAIN-TYPES-73A76FB2B454-PROOF: union-proves-three-real-jobs.sim.test.ts and WEAVE-FROM-OLD-FORM.ts typecheck with zero diagnostics under strict tsconfig.",
+      "greenSince": "2026-12-27",
+      "productFiles": [
+        "src/instance/spawn-elanous.ts",
+        "tsconfig.json"
+      ]
+    }
+  }
+}

@@ -115,7 +115,8 @@ test('C3 · a roster cell the fleet finished says where its PR stands; a closed 
   const w = world({
     boardList: () => Object.keys(cells).map(id => ({ id, title: id, status: 'yellow', priority: 'P0', doneCriterion: `${id} works` })),
     roster: () => Object.keys(cells),
-    openPrsStrict: () => ({ prs: [{ number: 12, title: 'OPEN' }], fetchedAt: +now }), mergedPrs: () => new Set([11]),
+    openPrsStrict: () => ({ prs: [{ number: 12, title: 'OPEN' }], fetchedAt: +now - 1_000 }), mergedPrs: () => new Set([11]),
+    prView: pr => pr === 13 ? { state: 'CLOSED', isDraft: false, head: 'closed-head' } : null,
   });
   try {
     const d = w.c.d(now), l = readLedger(d), base = l.goals['GOAL-A']!;
@@ -128,6 +129,6 @@ test('C3 · a roster cell the fleet finished says where its PR stands; a closed 
     expect(why.OPEN).toBe('roster-blocked:fleet-done:PR #12 open · TRAIN-MANAGER lands it');
     expect(why.NOPR).toContain('ended without a PR');
     expect(JSON.stringify(why)).not.toContain('fleet-done:small cell');
-    expect(why.CLOSED ?? 'returns to the queue').toContain('returns to the queue');
+    expect(why.CLOSED).toContain('returns to the queue');
   } finally { rmSync(w.root, { recursive: true, force: true }); }
 });

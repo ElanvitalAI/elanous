@@ -7,6 +7,7 @@ import { PROVIDERS, type LLMProvider } from '../llm.js';
 import { resetAutoCompactStateForTest } from '../compact/auto-state.js';
 import { appendMessage, createSession, loadSession } from './index.js';
 import { runTurn } from './chat.js';
+import { CHART_BLOCK_GUIDE } from '../ui/chart-spec.js';
 import { saveTokens } from '../oauth/store.js';
 import { installCodexOwnerTestWorld } from '../../test/fixtures/codex-owner-test-world.js';
 import { createRequestSizeGuard } from './request-size-guard.js';
@@ -558,6 +559,8 @@ describe.serial('Codex TUI request-size compact', () => {
     const codex = PROVIDERS['openai-codex']!;
     let sessionId = '';
     let historyUnchangedDuringCandidate = false;
+    // 2,000 characters for the conversation, plus the chart guide every terminal turn's prompt now carries.
+    const cap = 2_000 + CHART_BLOCK_GUIDE.length + 2;
     const provider: LLMProvider = {
       ...codex,
       // Test-only cap injection at the provider boundary. Keep the production
@@ -565,7 +568,7 @@ describe.serial('Codex TUI request-size compact', () => {
       streamChat(messages, opts = {}) {
         const guard = opts.requestSizeGuard;
         if (!guard) throw new Error('runTurn did not attach the Codex request-size guard');
-        guard.maxChars = 2_000;
+        guard.maxChars = cap;
         const compact = guard.compactMessages;
         guard.compactMessages = async (current, info) => {
           const before = JSON.stringify(loadSession(sessionId)?.messages);
@@ -618,12 +621,12 @@ describe.serial('Codex TUI request-size compact', () => {
     const wire = request!.wireJson;
     expect(wire.split(latestText)).toHaveLength(2);
     expect(wire.split(imageBase64)).toHaveLength(2);
-    expect(wire.length).toBeLessThanOrEqual(2_000);
-    const measuredLine = statusLines.find(line => line.includes('/ 2,000 · compact'));
+    expect(wire.length).toBeLessThanOrEqual(cap);
+    const measuredLine = statusLines.find(line => line.includes(`/ ${cap.toLocaleString('en-US')} · compact`));
     expect(measuredLine).toBeDefined();
     const measuredChars = Number(measuredLine!.match(/^ctx ([\d,]+)/)?.[1]?.replaceAll(',', ''));
     expect(measuredChars).toBe(request!.wireJson.length);
-    expect(measuredChars).toBeLessThanOrEqual(2_000);
+    expect(measuredChars).toBeLessThanOrEqual(cap);
   });
 
   test('keeps a user row appended before the compaction snapshot on the wire', async () => {

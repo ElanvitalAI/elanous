@@ -1,0 +1,20 @@
+schema: elan-sim-scene@1
+id: COS-HEALTH-FOLDED-STAGE-STARVED-1213
+title: All stages wait 0 with land output 4/h vs target 50/h -> stage_balance_breaches nonzero and 1 OP cause card for most under-supplied stage
+agent: steward-mail
+assumptions: { seed: 1, clock: "2026-12-13T08:00:00Z", llm: stub }
+tick_min: 10
+world:
+  ticks: 2
+  targets:
+    lands_per_hour: 50
+    greens_per_hour: 10
+  stages:
+    pregate: { queue: 0, rate_per_h: 2 }
+    review:  { queue: 0, rate_per_h: 12 }
+    land:    { queue: 0, rate_per_h: 4 }
+    judge:   { queue: 0, rate_per_h: 8 }
+expect:
+  - { tick: 1, kind: acted, row: balance-breach, count: 1 }
+  - { tick: 1, kind: card, to: OP, count: 1 }
+  - { tick: 2, kind: card, to: OP, none: true }

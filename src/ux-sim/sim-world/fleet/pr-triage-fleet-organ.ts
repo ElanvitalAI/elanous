@@ -7,6 +7,7 @@ import { livePrTriagePolicy, prAgingPolicyPath, type TriagePr } from '../../../k
 import { fleetFactsCommand, parseFleetFacts, parseFleetTriagePolicy } from '../../../kit/pr-aging/fleet-triage.js';
 import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import type { PrInfo } from '../../../land-graph/land-graph.js';
 
 function repository(root: string) {
   const cwd = join(root, 'clone');
@@ -36,10 +37,55 @@ function repository(root: string) {
   return { stdout, head: (n: number) => git('rev-parse', 'p' + n) };
 }
 
+// U1 / E1: a full conductor cannot block reads, and a moved head cannot consume an old verdict.
+export async function prLeadReadSeatProof(root: string): Promise<string | null> {
+  const now = new Date();
+  const conductor = join(root, 'loop-agents', 'fleet-conductor');
+  const home = join(root, 'land-graph');
+  const queue = join(home, 'queue');
+  mkdirSync(conductor, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(conductor, 'candidates.json'), JSON.stringify({ at: now.toISOString(), capacity: { room: 0, queued: 0 } }));
+  writeFileSync(queue, '');
+  const fleet = parseFleetTriagePolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
+  const prs: PrInfo[] = [1, 2, 3].map(n => ({ number: n, head: String(n).repeat(40), base: 'main', state: 'OPEN',
+    draft: false, headRef: fleet.agentBranchPrefixes[0] + n, author: fleet.agentAuthors[0]!, title: 'Change ' + n, files: ['src/change.ts'] }));
+  writeFileSync(join(home, 'train.jsonl'), prs.map(p => JSON.stringify({ event: 'train.parked', pr: p.number, head: p.head, why: 'conflict' })).join('\n'));
+  const originalHeads = prs.map(p => p.head);
+  const cells = new Set<string>();
+  const prompts: string[] = [];
+  let finished = false;
+  const source = { seatRoot: root, cellOf: () => null, reviewFail: () => false, reviewMust: () => null };
+  const run = () => triageRunOnce({ stateRoot: root, listPrs: async () => prs,
+    headTimes: () => new Map(prs.map(p => [p.head, +now - 100 * 3600_000])) }, livePrTriagePolicy()!, now,
+    { enabled: true, force: true, started: Date.now() },
+    () => ({ close: () => { throw Error('unexpected close'); }, ready: () => ({ ok: false }), alive: () => false, incidents: () => null }),
+    { board: [], queue, facts: new Map(), decide: () => 'keep',
+      leadBoard: { has: id => cells.has(id), add: c => { cells.add(c.id); } }, jobPorts: { door: () => ({ ok: false }) },
+      judge: { dispatch: prompt => { prompts.push(prompt); return { ok: true, missionId: 'read-mission' }; },
+        readOut: () => finished ? JSON.stringify(originalHeads.map((head, i) => ({ pr: i + 1, head, action: 're-implement', reason: 'checked exact head' }))) : null } }, source);
+  const first = await run();
+  const book = JSON.parse(readFileSync(join(home, 'pr-triage-fleet.json'), 'utf8')).book;
+  if (prompts.length !== 1 || !prompts[0]!.includes('PR-LEAD read-only triage') ||
+      JSON.parse(prompts[0]!.split('\n').at(-1)!).length !== 3 || Object.values(book.jobs).length !== 1 ||
+      !first.r.ledger.every(r => r.lead?.goal && !r.lead?.wait) || readFileSync(join(home, 'pr-triage.json'), 'utf8').includes('"unanswered"'))
+    return 'Room zero did not dispatch and record one read mission for the parked heads';
+  prs[2] = { ...prs[2]!, head: 'f'.repeat(40) };
+  finished = true;
+  const second = await run();
+  if (second.r.ledger.filter(r => r.state === 'recarded').map(r => r.pr).join() !== '1,2' ||
+      second.r.ledger.find(r => r.pr === 3)?.lead?.verdict || cells.size !== 2 ||
+      prompts.filter(p => p.includes('PR-LEAD read-only triage')).length !== 1)
+    return 'Read verdict was lost or applied to a moved head';
+  return null;
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'PR-TRIAGE-FLEET-ORGAN', title: 'Remote facts and bounded read-only PR judges',
   async run(ctx) {
     const root = ctx.universeRoot;
+    const readFailure = await prLeadReadSeatProof(join(root, 'lead-read'));
+    if (readFailure) return simWorldFailure(readFailure);
     const home = join(root, 'land-graph');
     mkdirSync(home, { recursive: true });
     const queue = join(home, 'queue');
@@ -160,6 +206,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           result.ok || result.why !== 'Fleet facts unavailable' || closed.length) failures.push(skip);
     }
     if (failures.length) return simWorldFailure('Legacy failure did not hold pending verdict and close: ' + failures);
+    // checkoutScript in host-readiness must reject an empty directory, not treat it as a checkout.
+    mkdirSync(join(remote, paths[0]!), { recursive: true });
     // Old installations have a recent failure incorrectly marked as a completed scan.
     writeFileSync(state, JSON.stringify({ at: new Date(now - retry).toISOString(), facts: { status: 'command-failed' } }));
     const first = await run(0);
@@ -224,21 +272,59 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const failRoot = join(root, 'close-failure');
     const failHome = join(failRoot, 'land-graph');
     mkdirSync(failHome, { recursive: true });
-    let closeAttempts = 0;
-    await triageRunOnce({ stateRoot: failRoot, listPrs: async () => [pr],
-      headTimes: () => new Map([[head, now - 90 * 3600000]]) }, livePrTriagePolicy()!, new Date(now),
+    let closeAttempts = 0, failRoutes = 0;
+    const priorSuccess = new Date(now - (pol.everyHours + 1) * 3600000).toISOString();
+    writeFileSync(join(failHome, 'pr-triage-fleet.json'), JSON.stringify({ at: priorSuccess, facts: { status: 'ok' } }));
+    const closeRun = async (offset: number) => triageRunOnce({ stateRoot: failRoot, listPrs: async () => [pr],
+      headTimes: () => new Map([[head, now - 90 * 3600000]]) }, livePrTriagePolicy()!, new Date(now + offset),
       { enabled: true, force: false, started: Date.now() },
       () => ({ close: () => { closeAttempts++; return { ok: false, why: 'command-failed' }; }, ready: () => ({ ok: false }),
         alive: () => false, incidents: () => null, notifySuperseded: () => ({ ok: true }) }),
       { board: [], queue: join(failHome, 'queue'), decide: () => ({ choice: 'keep', rationale: 'fixture', confidence: 1 }),
         judge: { dispatch: () => ({ ok: false }), readOut: () => null },
         route(command) {
+          failRoutes++;
           const result = spawnSync('sh', ['-c', command], { cwd: remote, env: { ...process.env, HOME: remote }, encoding: 'utf8' });
           return { status: result.status === 0 ? 'ok' : 'command-failed', host: 'fixture', exitCode: result.status, stdout: result.stdout };
         } }, { seatRoot: failRoot, cellOf: () => null, reviewMust: () => null, reviewFail: () => false });
+    // A second pending judge must be read on the next run even when PR 1's close fails.
+    const secondHead = repo.head(2);
+    const secondPr = { ...pr, number: 2, head: secondHead, files: ['c'], headRef: pol.agentBranchPrefixes[0] + 'second' };
+    const pendingRoot = join(root, 'pending-isolation');
+    const pendingHome = join(pendingRoot, 'land-graph');
+    mkdirSync(pendingHome, { recursive: true });
+    writeFileSync(join(pendingHome, 'pr-triage-fleet.json'), JSON.stringify({ at: priorSuccess, facts: { status: 'ok' }, book: {
+      jobs: { second: { at: new Date(now).toISOString(), missionId: 'second', out: '', prs: [{ pr: 2, head: secondHead }] } }, judged: {} } }));
+    let pendingReads = 0;
+    const pendingRun = async (offset: number) => triageRunOnce({ stateRoot: pendingRoot, listPrs: async () => [pr, secondPr],
+      headTimes: () => new Map([[head, now - 90 * 3600000], [secondHead, now - 90 * 3600000]]) }, livePrTriagePolicy()!, new Date(now + offset),
+      { enabled: true, force: false, started: Date.now() },
+      () => ({ close: () => ({ ok: false, why: 'command-failed' }), ready: () => ({ ok: false }),
+        alive: () => false, incidents: () => null, notifySuperseded: () => ({ ok: true }) }),
+      { board: [], queue: join(pendingHome, 'queue'), decide: () => ({ choice: 'keep', rationale: 'fixture', confidence: 1 }),
+        judge: { dispatch: () => ({ ok: false }), readOut: () => { pendingReads++; return pendingReads === 1 ? null : '[{"pr":2,"verdict":"keep"}]'; } },
+        route(command) {
+          const result = spawnSync('sh', ['-c', command], { cwd: remote, env: { ...process.env, HOME: remote }, encoding: 'utf8' });
+          return { status: result.status === 0 ? 'ok' : 'command-failed', host: 'fixture', exitCode: result.status, stdout: result.stdout };
+        } }, { seatRoot: pendingRoot, cellOf: () => null, reviewMust: () => null, reviewFail: () => false });
+    await pendingRun(0);
+    await pendingRun(1);
+    if (pendingReads !== 2) return simWorldFailure(`Other PR's pending judge was blocked after failed close: ${pendingReads} reads`);
+    const pendingSnapshot = JSON.parse(readFileSync(join(pendingHome, 'pr-triage-fleet.json'), 'utf8'));
+    if (pendingSnapshot.book.judged[`2@${secondHead}`]?.verdict !== 'keep' || pendingSnapshot.failedAt)
+      return simWorldFailure(`Other PR's verdict was not processed independently: ${JSON.stringify(pendingSnapshot)}`);
+    await closeRun(0);
     const closeRows = readFileSync(join(failHome, 'pr-triage.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     if (closeAttempts !== 1 || !closeRows.some(row => row.pr === 1 && row.cls === 'absorbed-close' && row.state === 'failed' && row.why.includes('command-failed')))
       return simWorldFailure(`Expected one failed close and its command-failed observation for PR 1; observed ${JSON.stringify({ closeAttempts, closeRows })}`);
+    // A close failure is per PR; successful fleet facts still advance the fleet timestamp.
+    const failedCloseSnapshot = JSON.parse(readFileSync(join(failHome, 'pr-triage-fleet.json'), 'utf8'));
+    if (failedCloseSnapshot.at !== new Date(now).toISOString() || failedCloseSnapshot.failedAt || !failedCloseSnapshot.closeFailures?.[`1@${head}`])
+      return simWorldFailure(`Failed close lost isolated retry state or successful facts timestamp: ${JSON.stringify(failedCloseSnapshot)}`);
+    await closeRun(retry - 1);
+    if (failRoutes !== 1 || closeAttempts !== 1) return simWorldFailure('Failed close retried before the policy delay');
+    await closeRun(retry);
+    if (Number(failRoutes) !== 2 || Number(closeAttempts) !== 2) return simWorldFailure('Failed close was not retried after the policy delay');
     ctx.recorder.event('simkit.metric', { attempts: calls.length, streaks: observations().length, closed });
     return { ok: true };
   },

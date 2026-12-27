@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RESOURCE-FACTS-LAST-HOUR": {
+      "expect": "green",
+      "greenSince": "2026-12-25 (RESOURCE-FACTS-LAST-HOUR)",
+      "reason": "Unreadable world ledger falls back to last-hour persisted cache with age in minutes for allocation, rejects 61-min/absent/corrupt cache, and never serves cached values to lifecycle/purchase ops"
+    }
+  }
+}

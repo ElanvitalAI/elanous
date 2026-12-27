@@ -52,6 +52,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   const spawned: Array<{ pr: number; reviewer: Reviewer }> = [];
   const alive = new Set<number>();
   let pid = 6000;
+  let fleetRoomCalls = 0;
 
   const deps: ReviewLoopDeps = {
     landRows: () => [],
@@ -90,7 +91,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       };
     },
     freeSlots: () => 4,
-    fleetRoom: () => ({ review: [], judge: [] }),
+    fleetRoom: () => { fleetRoomCalls++; return { review: [], judge: [] }; },
     result: () => null,
     alive: (p) => alive.has(p),
     logTail: () => '',
@@ -140,6 +141,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   // Must NOT create any waiver-card, must NOT send waiver mails, must keep all 8 waiting,
   // and must run fleet-scale to help recover reviewers.
   const t1 = await tick(0);
+  const t1FleetRoomCalls = fleetRoomCalls;
   const waiverActed = t1.acted.filter(a => a.startsWith('waiver-card:'));
   const waiverChoices = lastOrganChoices.filter(c => c.action === 'waiver-card');
   const waiverMails = mails.filter(m => m.body.includes('waiver'));
@@ -172,11 +174,11 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   if (!(zeroReviewerInput && noWaiver && pending && recoveryRecorded)) rowFailures.push('C1');
   // E1: the zero-reviewer tick has the same no-waiver, waiting and recovery outcome.
   if (!(zeroReviewerInput && noWaiver && pending && recoveryRecorded && t1.acted.some(a => a.startsWith('fleet-scale:')))) rowFailures.push('E1');
-  // U1: the shipped supervisor tick actually ran fleet-scale and recorded its result.
-  if (!(zeroReviewerInput && noWaiver && pending && recoveryRecorded && t1.acted.some(a => a.startsWith('fleet-scale:')))) rowFailures.push('U1');
+  // U1: the shipped supervisor tick actually called the fleetRoom port once, ran fleet-scale and recorded its result.
+  if (!(zeroReviewerInput && noWaiver && pending && recoveryRecorded && t1FleetRoomCalls === 1 && t1.acted.some(a => a.startsWith('fleet-scale:')))) rowFailures.push('U1');
   if (rowFailures.length) {
-    const message = `${rowFailures.join(', ')} expected 8 unavailable reviews waiting without waiver and one recovery record with Blocked picks 8; observed ${unavailablePicks.size} unavailable, ${t1.kpi} waiting, ${waiverActed.length + waiverChoices.length + waiverMails.length + st1.waived.length} waivers, ${recovery.length} recovery records with evidence ${JSON.stringify(recovery[0]?.evidence ?? null)}`;
-    return fail(message, `${message}\n${JSON.stringify({ recovery, acted: t1.acted, spawned })}`);
+    const message = `${rowFailures.join(', ')} expected 8 unavailable reviews waiting without waiver, 1 fleetRoom port call, and one recovery record with Blocked picks 8; observed ${unavailablePicks.size} unavailable, ${t1.kpi} waiting, ${t1FleetRoomCalls} fleetRoom calls, ${waiverActed.length + waiverChoices.length + waiverMails.length + st1.waived.length} waivers, ${recovery.length} recovery records with evidence ${JSON.stringify(recovery[0]?.evidence ?? null)}`;
+    return fail(message, `${message}\n${JSON.stringify({ recovery, acted: t1.acted, spawned, t1FleetRoomCalls })}`);
   }
 
   // Tick 2: reviewer recovers -> waiting PRs can now be dispatched for review.

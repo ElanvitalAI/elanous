@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-KEEPS-ONE-READER-OPEN
+    module: src/ux-sim/sim-world/land/train-keeps-one-reader-open.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRID-ONE-VIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The run table reads captain books independently and names missing facts."
+    }
+  }
+}

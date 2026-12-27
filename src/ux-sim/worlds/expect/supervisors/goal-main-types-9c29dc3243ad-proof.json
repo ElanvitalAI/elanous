@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-9C29DC3243AD-PROOF": {
+      "expect": "green",
+      "reason": "MAIN-TYPES-9C29DC3243AD: all five desktop win fixtures retain the required readProduct guard and forbidden type escapes are absent.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

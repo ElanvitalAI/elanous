@@ -24,6 +24,15 @@ const pass = (freeMbAfter: number): HandWtAgeReceipt => ({ schema: 'hand-wt-age-
 const answer = (freeMbNow: number, last: HandWtAgeReceipt | null): HandWtAgeAnswer => ({ schema: 'hand-wt-age-answer/1', root: '/Users/x/elanous-hq/hands', freeMbNow, last, running: false, started: true });
 
 describe('HAND-WORKTREE-AGE-HYGIENE — the macrophage holds a full host out of placement and puts it back', () => {
+  test('a repeated host below the disk floor without a receipt is asked and reported once per pass', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'hand-disk-once-')), 'events.jsonl'); writeFileSync(path, '');
+    const calls: string[] = [];
+    const rows = sweep(['minih', 'minih'], new Date('2026-12-05T08:15:00.000Z'), path, host => {
+      calls.push(host); return answer(116, null);
+    });
+    expect(calls).toEqual(['minih']);
+    expect(rows?.map(r => [r.host, r.status, r.facts.lastAt])).toEqual([['minih', 'pressure', null]]);
+  });
   test('minih: first spawn starts the pass (no hold) · second spawn 9000MB after the pass → reserved, out of pregate · recovered 31000MB → back', () => {
     const path = join(mkdtempSync(join(tmpdir(), 'hand-disk-')), 'events.jsonl'); writeFileSync(path, '');
     const t0 = new Date('2026-12-05T08:15:00.000Z'); const t1 = new Date('2026-12-05T08:45:00.000Z'); const t2 = new Date('2026-12-05T10:15:00.000Z');

@@ -52,6 +52,21 @@ export interface LivePortsOpts {
 /** The live ports on one state root (the sim world passes its universe root and overrides the slow / external ones). */
 export function liveRiskPorts(stateRoot: string, o: LivePortsOpts = {}): RiskPorts {
   const policy = o.policy ?? liveRiskPolicy();
+  let respondentAddresses: Map<string, readonly string[]> | undefined;
+  const respondentName = (ms: typeof import('../../msg/msg-store.js'), address: string): string => {
+    if (!respondentAddresses) {
+      const index = new Map<string, string[]>();
+      for (const respondent of policy.report.respondents) {
+        const canonical = ms.canonicalMessageAddress(respondent);
+        const matches = index.get(canonical);
+        if (matches) matches.push(respondent);
+        else index.set(canonical, [respondent]);
+      }
+      respondentAddresses = index;
+    }
+    const matches = respondentAddresses.get(address);
+    return matches?.length === 1 ? matches[0]! : '';
+  };
   return {
     policy,
     rows: () => readRiskRows(stateRoot),
@@ -73,7 +88,10 @@ export function liveRiskPorts(stateRoot: string, o: LivePortsOpts = {}): RiskPor
         const db = join(stateRoot, 'msg', 'messages.db');
         if (!existsSync(db)) return [];
         const store = ms.openMsgStoreReadOnly(db);
-        try { return ids.flatMap(id => store.listReplies(id).map(m => ({ from: m.from, body: m.body, mailId: m.id, at: m.createdAt }))); }
+        try { return ids.flatMap(id => store.listReplies(id).map(m => {
+          // Mail stores canonical addresses; the risk ledger keeps the policy's respondent names.
+          return { from: respondentName(ms, m.from), body: m.body, mailId: m.id, at: m.createdAt };
+        })); }
         finally { try { (store as { close(): void }).close(); } catch { /* closed */ } }
       } catch { return []; }
     },

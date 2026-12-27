@@ -35,6 +35,11 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "HQ still renews the body, so the 180 minute reclaim does not take a goal that may run 240 minutes."
+    },
+    "fleet/BODY-LEASE-SLOW-ROUND": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The shipped refill loop renews a body while a round of 35 minutes holds the turn; the hosts and clocks are synthetic."
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-13CF91A28F16-PROOF": {
+      "expect": "green",
+      "reason": "MAIN-TYPES-13CF91A28F16: all 5 win-native-edges-1215 desktop .sim.test.ts SimWorldScenarioContext fixtures provide a valid productReader readProduct without TS2741 or forbidden type escapes.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

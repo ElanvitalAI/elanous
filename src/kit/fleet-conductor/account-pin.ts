@@ -1,5 +1,5 @@
 import type { FleetConductorPolicy } from './index.js';
-import { PAID_FALLBACK_ENV, paysCredits } from '../resource-facts/paid-provider.js';
+import { PAID_FALLBACK_ENV, paysCredits, surelyPaid } from '../resource-facts/paid-provider.js';
 import type { MissionBrain } from './mission-brain.js';
 
 const SAFE = /^[A-Za-z0-9._-]+$/;
@@ -7,9 +7,22 @@ const SAFE = /^[A-Za-z0-9._-]+$/;
 /** The brain a batch ran on (catalog route ⊕ usage payer) — harvest reports each capsule's result to the host's brain door ·
  *  `relay` = HQ's session thought, so the worker host's record says nothing about it. */
 export interface CapsuleBrain { route: string; payer: string; model?: string; account?: string; relay?: true }
-/** Subscriptions that think for the code subagents already out: `busy` are taken last, `full` not at all. */
-export interface BrainSpread { readonly busy: readonly string[]; readonly full: readonly string[]; /** goals running in capsules now, per payer */ readonly inBody?: Readonly<Record<string, number>> }
+/** Subscriptions that think for the code subagents already out: `full` are not taken at all, `busy` last — but only while the brain door's
+ *  own pick is not behind its pace (spreadBrain). */
+export interface BrainSpread { readonly busy: readonly string[]; readonly full: readonly string[]; /** goals running in capsules now, per payer */ readonly inBody?: Readonly<Record<string, number>>;
+  /** a goal of the batch names a security class (BrainNeeds.guarded) */ readonly guarded?: boolean }
 export const brainKey = (payer: string, account?: string | null): string => account ? `${payer}:${account}` : payer;
+/** GEMINI-KEEPS-ITS-SUBAGENTS: the brain of the next code subagent. S: a subscription with one subagent out came after every one with none, so
+ *  the work spread. C: 12-25 09:44 a fresh codex account opened, and the next 26 subagents all went to codex while the Gemini plan stood at
+ *  8 % with two days left. Q: when is a spread worth more than the door's order? A: only when the door's pick already burns at or over its pace.
+ *  Its plain ceiling (`full`) still holds. Observation: the batch's `brain` and `brainPace`. */
+export function spreadBrain<B extends { readonly pace: number | null } | { readonly wait: string }>(think: (avoid: readonly string[]) => B, spread?: BrainSpread): B {
+  // `think` already walks every subscription past a refused, full or signed-out one, so its `wait` means that nobody can: with more to avoid nobody can either.
+  const first = think(spread?.full ?? []);
+  if (!spread?.busy.length || 'wait' in first || (first.pace !== null && first.pace < 1)) return first;
+  const other = think([...spread.busy, ...spread.full]);
+  return 'wait' in other ? first : other;
+}
 export interface CapsulePin { account: string | null; why: string; env?: Record<string, string>; brain?: CapsuleBrain; pace?: number | null;
   /** the routes the worker may try, in the door's order (its ladder) */ ladder?: readonly string[];
   /** nobody can think there now, with every reason — the goals stay queued */ wait?: string }
@@ -48,7 +61,7 @@ export function accountPinFor(preemptible: boolean, acc: FleetConductorPolicy['p
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { resolveBrain, seedBrainEnv } = require('../brain-supply/live.js') as typeof import('../brain-supply/live.js');
   const entry = resolveBrain(brain.route!);
-  const stays: Record<string, string> = paysCredits(entry?.provider ?? brain.payer!) ? {} : { [PAID_FALLBACK_ENV]: '0' };
+  const stays: Record<string, string> = surelyPaid(entry?.provider ?? brain.payer!) ? {} : { [PAID_FALLBACK_ENV]: '0' };
   // A named account keeps its pin beside the route: the worker refuses a production capsule whose brain it cannot name (#49850).
   if (brain.account) return { account: brain.account, why: brain.why, ...(entry ? { env: { [acc.env]: brain.account, ...seedBrainEnv(entry), ...stays } } : {}), ladder: [brain.route!, ...ladder], ...said };
   if (!entry || !/^[A-Za-z0-9._:/-]+$/.test(entry.model)) { const wait = `${brain.route}: no capsule brain env for this route`; return { account: null, why: wait, wait }; }

@@ -9,6 +9,7 @@
 // tick is caught again. E1 (in the .sim test, via a fresh subprocess): removing the registry gate re-accuses
 // a never-operated organ — the same informational drop returns.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import { join } from 'node:path';
 import { opsNumber } from '../../../kit/ops-values/reader.js';
 import { catchTick } from '../../../kit/director-catch/live.js';
@@ -18,7 +19,7 @@ import type { SimWorldScenario } from '../types.js';
 // PLUGIN-ONLY-RATCHET: a graph id is policy, not code — derive it from the trigger declaration
 // (graphs/triggers/op-ceo-tick.yaml) instead of hardcoding the value inside a src/ file.
 const DECL_PATH = join(import.meta.dirname, '../../../../graphs/triggers/op-ceo-tick.yaml');
-const GRAPH_ID = readFileSync(DECL_PATH, 'utf8').match(/^graph_id:\s*(\S+)/m)?.[1]
+const GRAPH_ID = oldFormText(readFileSync(DECL_PATH, 'utf8'), DECL_PATH).match(/^graph_id:\s*(\S+)/m)?.[1]
   ?? (() => { throw new Error(`op-ceo-tick declaration carries no graph_id: ${DECL_PATH}`); })();
 
 export const ORGAN = 'elan/organs/op/ceo-ticks.jsonl';

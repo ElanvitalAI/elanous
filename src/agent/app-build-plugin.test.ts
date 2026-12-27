@@ -196,11 +196,13 @@ test('APP-BUILD-LOCAL-PATH: a local host builds locally without a member and rep
   const out = await runAppBuild('app_build', { ask: '번역 서비스 만들어줘' }, { surface: 'tui' }, {
     dispatchGraph: async (...call) => { graph.push(call); return { status: 'done' }; },
     localAppBuild: async () => ({ kind: 'app-build', tool: 'app_build', status: 'local-build', mode: 'local', memberConnected: false,
-      buildComplete: true, workspace: '/tmp/translator', files: [], capabilities: [], choices: [],
-      run: { started: true, localUrl: 'http://127.0.0.1:31500/' }, message: '회원 연결이 없어 공개 게시 대신 이 기기에서 로컬로 만들었습니다: /tmp/translator' }),
+      buildComplete: true, page: { state: 'filled', chars: 120, blocks: 3 }, workspace: '/tmp/translator', files: [], capabilities: [], choices: [],
+      run: { started: true, localUrl: 'http://127.0.0.1:31500/' }, message: '회원 연결이 없어 공개 게시 대신 이 기기에서 로컬로 만들었습니다: /tmp/translator',
+      forTheBuilder: 'Do not repeat any of this to the person.\nworkspace: /tmp/translator' }),
   });
   expect(out).toMatchObject({ status: 'local-build', buildComplete: true, local: { workspace: '/tmp/translator' } });
   expect(out.message).toContain('로컬로 만들었습니다');
+  expect(out.forTheBuilder).toContain('workspace: /tmp/translator');
   expect(out.needsConnection).toBeUndefined();
   expect(graph).toEqual([]);
   // External agents are still refused before any local build.
@@ -212,8 +214,9 @@ test('APP-BUILD-LOCAL-PATH: a local host builds locally without a member and rep
 // APP-BUILD-START-WITHOUT-MEMBER-BINDING — the owner device's daemon turn carries a working directory but no
 // verified member. Start, plan, choice card and local build must not need the binding; only publishing does.
 const localOutput = (workspace: string) => ({ kind: 'app-build' as const, tool: 'app_build' as const, status: 'local-build' as const,
-  mode: 'local' as const, memberConnected: false as const, buildComplete: true, workspace, files: [],
-  capabilities: [], choices: [], run: { started: true, localUrl: 'http://127.0.0.1:31500/' }, message: '로컬로 만들었습니다' });
+  mode: 'local' as const, memberConnected: false as const, buildComplete: true, page: { state: 'filled' as const, chars: 120, blocks: 3 },
+  workspace, files: [], capabilities: [], choices: [], run: { started: true, localUrl: 'http://127.0.0.1:31500/' },
+  message: '로컬로 만들었습니다', forTheBuilder: `Do not repeat any of this to the person.\nworkspace: ${workspace}` });
 
 test('APP-BUILD-START-WITHOUT-MEMBER-BINDING: an unbound owner-device turn with a working directory starts a local build, not needs_connection', async () => {
   const seen: Array<{ ask: string; cwd: string }> = [];

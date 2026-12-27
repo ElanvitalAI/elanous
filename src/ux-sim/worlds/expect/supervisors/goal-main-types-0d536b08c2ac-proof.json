@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-0D536B08C2AC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The five scenario test fixtures meet the required context type."
+    }
+  }
+}

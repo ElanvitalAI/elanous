@@ -15,10 +15,11 @@ import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { openMsgStore } from '../msg/msg-store.js';
-import { readResourceLedger, recordResDecision, resourceLedgerPath, type HostReadinessHeartbeat, type ResourceLedgerEvent } from '../resource-ledger/resource-ledger.js';
+import { readResourceLedger, recordResDecision, recordResourceObservations, resourceLedgerPath, type HostReadinessHeartbeat, type ResourceLedgerEvent } from '../resource-ledger/resource-ledger.js';
+import type { HqMemoryObservation, HqMemoryProcessObservation } from '../resource-ledger/resource-observation.js';
 import { applyChainPlan, planReap, readProcessTable, type ChainPlan, type ProcRow } from '../tui/restart-chain.js';
 import { getUserConfig } from '../user-config/reader.js';
-import { evaluatePatrol, EMPTY_PATROL_STATE, patrolCard, type PatrolCredential, type PatrolHost, type PatrolResult, type PatrolSeat, type PatrolSnapshot, type PatrolState, type PatrolVm } from './patrol.js';
+import { evaluatePatrol, EMPTY_PATROL_STATE, measureHqProcesses, patrolCard, processVersionToken, type HqProcessMeasure, type PatrolCredential, type PatrolHost, type PatrolResult, type PatrolSeat, type PatrolSnapshot, type PatrolState, type PatrolVm } from './patrol.js';
 import { logResDecision, resolveResPolicy, vmHourlyUsd, type ResConfigSection, type ResPolicy } from './policy.js';
 import { releaseWindowGuard, shadowCardStep, type ReleaseScheduleLike } from './shadow-cards.js';
 import { readGuardianVms, type GuardianVm } from './guardian-vms.js';
@@ -92,15 +93,18 @@ const parseSwapSizeMb = (match: RegExpExecArray | null): number | undefined => {
 
 /** macOS: `memory_pressure` («System-wide memory free percentage: 91%») · `sysctl vm.swapusage` · kern.memorystatus_vm_pressure_level. */
 export function parseDarwinMemory(memoryPressure: string, swapUsage: string, pressureLevel: string): LocalMemorySignals {
-  const free = /memory free percentage:\s*(\d+(?:\.\d+)?)%/i.exec(memoryPressure)?.[1];
+  const free = Number(/memory free percentage:\s*(\d+(?:\.\d+)?)%/i.exec(memoryPressure)?.[1]);
   const swapMb = parseSwapSizeMb(/used\s*=\s*(\d+(?:\.\d+)?)([KMG])/i.exec(swapUsage));
   const swapTotalMb = parseSwapSizeMb(/total\s*=\s*(\d+(?:\.\d+)?)([KMG])/i.exec(swapUsage));
   const level = Number(pressureLevel.trim());
   const memoryPressureLevel = level === 4 ? 'critical' : level === 2 ? 'warn' : level === 1 ? 'normal' : undefined;
+  const validSwap = swapMb !== undefined && swapTotalMb !== undefined && swapTotalMb > 0 && swapMb >= 0 && swapMb <= swapTotalMb;
+  // Keep the legacy zero-usage signal when macOS reports no swap capacity; without a total it
+  // cannot form an HQ observation, while existing callers still use the explicit zero reading.
+  const zeroCapacity = swapMb === 0 && swapTotalMb === 0;
   return {
-    ...(free !== undefined ? { memoryAvailablePercent: Number(free) } : {}),
-    ...(swapMb !== undefined ? { swapUsedMb: swapMb } : {}),
-    ...(swapTotalMb !== undefined && swapTotalMb > 0 ? { swapTotalMb } : {}),
+    ...(Number.isFinite(free) && free >= 0 && free <= 100 ? { memoryAvailablePercent: free } : {}),
+    ...(validSwap ? { swapUsedMb: swapMb, swapTotalMb } : zeroCapacity ? { swapUsedMb: 0 } : {}),
     ...(memoryPressureLevel ? { memoryPressureLevel } : {}),
   };
 }
@@ -111,10 +115,11 @@ export function parseLinuxMemory(meminfo: string, psi: string): LocalMemorySigna
   const total = kb('MemTotal'), available = kb('MemAvailable'), swapTotal = kb('SwapTotal'), swapFree = kb('SwapFree');
   const some = /^some\b.*\bavg10=(\d+(?:\.\d+)?)/m.exec(psi)?.[1];
   const swapTotalMb = swapTotal !== undefined && swapTotal > 0 ? Math.round(swapTotal / 1024) : undefined;
+  const validMemory = total !== undefined && total > 0 && available !== undefined && available >= 0 && available <= total;
+  const validSwap = swapTotal !== undefined && swapFree !== undefined && swapTotal > 0 && swapFree >= 0 && swapFree <= swapTotal && swapTotalMb !== undefined && swapTotalMb > 0;
   return {
-    ...(total && available !== undefined ? { memoryAvailablePercent: available / total * 100 } : {}),
-    ...(swapTotal !== undefined && swapFree !== undefined ? { swapUsedMb: Math.round((swapTotal - swapFree) / 1024) } : {}),
-    ...(swapTotalMb !== undefined ? { swapTotalMb } : {}),
+    ...(validMemory ? { memoryAvailablePercent: available / total * 100 } : {}),
+    ...(validSwap ? { swapUsedMb: Math.round((swapTotal - swapFree) / 1024), swapTotalMb } : {}),
     ...(some !== undefined ? { memoryPsiSomeAvg10: Number(some) } : {}),
   };
 }
@@ -306,6 +311,12 @@ export interface PatrolRunDeps {
   readonly migrateSeat?: (seat: PatrolSeat) => Promise<{ ok: boolean; detail: string }>;
   /** Persist or clear the heavy-tick / git-concurrency pressure guard state. */
   readonly writePressureGuard?: (guard: PressureGuardState | null) => void;
+  /** Current product version. A long-lived process on an older version is listed as stale. Defaults to this installation’s package version. */
+  readonly currentVersion?: string;
+  /** Age (seconds) past which an older-version process is stale. Defaults to the policy minimum process age used by pressure reclamation. */
+  readonly staleProcessAgeSec?: number;
+  /** Append local `hq-memory-observed` rows. The live dependencies bind this to their shared ledger. */
+  readonly recordObservations?: (events: readonly HqMemoryObservation[]) => void;
   /** Optional isolated observer for simulation tests; absent from production dependencies. */
   readonly simulationObserver?: (now: Date, snapshot: PatrolSnapshot) => void;
   /** Release schedules for the release-window guard; null = unreadable (forces shadow). Absent = none known. */
@@ -350,16 +361,23 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
   let events: ResourceLedgerEvent[] = [];
   try { events = deps.ledger(); } catch (error) { unmeasured.push(`ledger: ${String(error)}`); }
   const hosts = heartbeatHosts(events, now);
-  const rows = deps.processTable();
-  if (rows.length === 0) unmeasured.push('process-table');
+  let rows: ProcRow[] = [];
+  try {
+    rows = deps.processTable();
+    if (rows.length === 0) unmeasured.push('process-table');
+  } catch (error) {
+    unmeasured.push(`process-table: ${String(error)}`);
+  }
   const local = deps.localHost();
   let localMemory: LocalMemorySignals = {};
   try { localMemory = deps.localMemory ? deps.localMemory() : {}; } catch (error) { unmeasured.push(`local-memory: ${String(error)}`); }
   const localUsage = { ...localBunUsage(rows), ...localMemory };
+  const hasMemoryMeasurement = [localMemory.memoryAvailablePercent, localMemory.swapUsedMb, localMemory.swapTotalMb,
+    localMemory.memoryPsiSomeAvg10].some(value => typeof value === 'number' && Number.isFinite(value));
   const localRow = hosts.find((host) => host.host === local);
   const mergedHosts = localRow
     ? hosts.map((host) => host.host === local ? { ...host, ...localUsage } : host)
-    : rows.length ? [...hosts, { host: local, at: now.toISOString(), ...localUsage }] : hosts;
+    : rows.length || hasMemoryMeasurement ? [...hosts, { host: local, at: now.toISOString(), ...localUsage }] : hosts;
 
   let guardianVms: readonly GuardianVm[] = [];
   try { guardianVms = deps.guardianVms ? deps.guardianVms() : []; } catch (error) { unmeasured.push(`guardian-vms: ${String(error)}`); }
@@ -508,11 +526,69 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
     writePatrolState(statePath, { ...result.next, vmSpentTodayUsd: snapshot.vmSpentTodayUsd, ...cardState,
       lastTick: { at: now.toISOString(), mode: observeOnly ? 'shadow' : mode, findings: result.findings, vm: vmOut, ...(forcedShadow ? { forcedShadow } : {}) } });
   }
+  if (!opts.dryRun && deps.recordObservations && deps.localMemory) {
+    // This process table belongs only to this host, never to the remote heartbeat rows.
+    const observed = buildHqMemoryObservations(snapshot.hosts.filter(host => host.host === local), rows,
+      policy.load.swapWarnUsedPercent, now, pressureReclaim, deps.currentVersion, deps.staleProcessAgeSec ?? policy.load.orphanProbeHolderMinAgeMinutes * 60);
+    if (observed.length === 0) unmeasured.push(`hq-memory-observe:${local}: swap unavailable`);
+    for (const event of observed) {
+      if (event.action === 'not-taken' && mode === 'live' && !observeOnly) unmeasured.push(`hq-memory-action:${local}: no successful reclaim or reroute`);
+    }
+    try { deps.recordObservations(observed); }
+    catch (error) { unmeasured.push(`hq-memory-observe: ${error instanceof Error ? error.message : String(error)}`); }
+  }
   debug.log('res.patrol', 'tick', { mode, dormant, findings: result.findings.length, fresh: result.fresh.length, cleared: result.cleared.length,
     reaped: reaped.length, vm: vmOut.length, pressureReclaim: pressureReclaim ? { orphans: pressureReclaim.orphanHoldersReclaimed.length, seats: pressureReclaim.seatsMigrated.length, heavyCap: pressureReclaim.maxConcurrentHeavyTicks, gitCap: pressureReclaim.maxConcurrentGitOps } : null,
     carded, unmeasured: unmeasured.length, dryRun: opts.dryRun === true, observeOnly, forcedShadow });
   return { outcome: unmeasured.length ? 'partial' : 'ok', mode, dormant, findings: result.findings, fresh: result.fresh, cleared: result.cleared,
     reaped, vm: vmOut, pressureReclaim, carded, unmeasured, observeOnly, forcedShadow };
+}
+
+const installedVersion = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+const CURRENT_BOARD_VERSION = processVersionToken(installedVersion);
+
+function asObservationProc(row: HqProcessMeasure): HqMemoryProcessObservation {
+  return { pid: row.pid, rssKb: row.rssKb, version: row.version, ageSec: row.ageSec, command: row.command };
+}
+
+/** Local host facts with one successful pressure-action receipt. No measurement or effect is invented. */
+export function buildHqMemoryObservations(
+  hosts: readonly PatrolHost[],
+  rows: readonly ProcRow[],
+  thresholdPercent: number,
+  now: Date,
+  pressure: PressureReclaimRunSummary | null,
+  currentVersion = CURRENT_BOARD_VERSION,
+  staleProcessAgeSec = resolveResPolicy(undefined).load.orphanProbeHolderMinAgeMinutes * 60,
+): HqMemoryObservation[] {
+  const current = currentVersion;
+  const staleAge = staleProcessAgeSec;
+  const measured = measureHqProcesses(rows, current, staleAge, rows.length);
+  const stale = measured.filter(row => row.stale);
+  const reclaimed = pressure?.orphanHoldersReclaimed.find(row => row.ok);
+  const rerouted = pressure?.seatsMigrated.find(row => row.ok);
+  const events: HqMemoryObservation[] = [];
+  for (const host of hosts) {
+    const used = host.swapUsedMb;
+    const total = host.swapTotalMb;
+    if (used === undefined || total === undefined || !Number.isFinite(used) || !Number.isFinite(total) || !(total > 0) || used < 0 || used > total) continue;
+    const swapUsedPercent = used / total * 100;
+    const over = swapUsedPercent > thresholdPercent;
+    let action: HqMemoryObservation['action'] = 'none';
+    let actionRef: string | undefined;
+    if (over) {
+      if (reclaimed) { action = 'reclaim'; actionRef = `pid=${reclaimed.pid}`; }
+      else if (rerouted) { action = 'reroute'; actionRef = `seat=${rerouted.seat}`; }
+      else action = 'not-taken';
+    }
+    events.push({
+      event: 'hq-memory-observed', at: now.toISOString(), by: 'guardian', host: host.host,
+      swapUsedPercent, swapThresholdPercent: thresholdPercent,
+      topRss: measured.slice(0, 5).map(asObservationProc), staleProcesses: stale.map(asObservationProc),
+      action, ...(actionRef ? { actionRef } : {}),
+    });
+  }
+  return events;
 }
 
 export function credentialsFromUsageCommand(run: { status: number | null; signal: NodeJS.Signals | null; stdout: string | Buffer | null }): PatrolCredential[] {
@@ -542,6 +618,7 @@ export function defaultPatrolRunDeps(
     now: () => new Date(),
     config: () => getUserConfig().res,
     ledger: () => readResourceLedger(resourceLedgerPath(root)),
+    recordObservations: events => { recordResourceObservations(events, resourceLedgerPath(root)); },
     processTable: readProcessTable,
     localMemory: readLocalMemory,
     localHost: () => {

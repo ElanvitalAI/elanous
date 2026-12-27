@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57098-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The PR branch review passes the rules checker; the landing simulation refuses stale, red and conflicting candidates and lands once on a same-head green receipt."
+    }
+  }
+}

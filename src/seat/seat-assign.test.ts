@@ -154,11 +154,51 @@ describe('seatAssign', () => {
     expect(calls.post[0]!.body).toContain('- PR #40101 · HAND-ELN-ELS · LIVE');
   });
 
-  test('an unavailable writer check never blocks; the mail says so', async () => {
-    const { deps, calls } = harness({ writers: () => { throw new Error('gh pr list failed: offline'); } });
-    const result = await seatAssign({ seat: 'HAND-ELN-ELS', cellId: 'IDLE-1', actor: 'OP' }, deps);
-    expect(result.ok).toBe(true);
-    expect(calls.post[0]!.body).toContain('(writer check unavailable: gh pr list failed: offline)');
+  // CELL-PR-LINK-READ-BY-ASSIGN-REST-FAIL-CLOSED — an unreadable PR list is «unknown», and an unknown writer table
+  // must not hand the cell to a second hand: refuse (fail-closed); only a human's --force passes (audited, warned).
+  test('an unreadable PR list blocks the assignment (fail-closed); a human --force passes with the UNKNOWN warning', async () => {
+    const blocked = harness({ writers: () => { throw new Error('gh pr list failed: offline'); } });
+    const refused = await seatAssign({ seat: 'HAND-ELN-ELS', cellId: 'IDLE-1', actor: 'OP' }, blocked.deps);
+    expect(refused).toMatchObject({ ok: false, code: 'writer-check-unknown' });
+    expect(!refused.ok && refused.reason).toContain('PR list is unknown');
+    expect(blocked.calls.assign).toEqual([]);
+    expect(blocked.calls.post).toEqual([]);
+    expect(blocked.calls.wake).toEqual([]);
+    expect(blocked.calls.logs).toContain('seat.assign.refused');
+
+    const forced = harness({ writers: () => { throw new Error('gh pr list failed: offline'); } });
+    const passed = await seatAssign({ seat: 'HAND-ELN-ELS', cellId: 'IDLE-1', actor: 'OP', force: true, why: 'human override: PR list offline' }, forced.deps);
+    expect(passed.ok).toBe(true);
+    expect(forced.calls.post[0]!.body).toContain('writer check UNKNOWN (PR list unknown: gh pr list failed: offline)');
+    expect(forced.calls.post[0]!.body).toContain('re-check open PRs on the paths before writing');
+    expect(forced.calls.logs).toContain('seat.assign.force-past-unknown-writers');
+  });
+
+  test('an unreadable cellPrLink blocks assignment even without target paths or on named-repair; --force passes with UNKNOWN warning', async () => {
+    const noPathsItem = { id: 'NO-PATHS-1', title: 'no paths', priority: 'P1' as const, status: 'yellow' as const, updatedAt: '2026-12-25T00:00:00Z', updatedBy: 'OP' };
+    const blocked = harness({
+      findCell: () => ({ version: '0.4.28', item: noPathsItem }),
+      cellPrLink: () => ({ unchecked: 'open PR list: snapshot missing' }),
+    });
+    const refused = await seatAssign({ seat: 'HAND-ELN-ELS', cellId: 'NO-PATHS-1', actor: 'OP' }, blocked.deps);
+    expect(refused).toMatchObject({ ok: false, code: 'writer-check-unknown' });
+    expect(!refused.ok && refused.reason).toContain('PR list is unknown');
+    expect(blocked.calls.assign).toEqual([]);
+    expect(blocked.calls.post).toEqual([]);
+    expect(blocked.calls.wake).toEqual([]);
+
+    const repairRefused = await seatAssign({ seat: 'HAND-ELN-ELS', cellId: 'NO-PATHS-1', actor: 'OP', caller: 'elan-implement', repairPr: 106 }, blocked.deps);
+    expect(repairRefused).toMatchObject({ ok: false, code: 'writer-check-unknown' });
+    expect(blocked.calls.assign).toEqual([]);
+
+    const forced = harness({
+      findCell: () => ({ version: '0.4.28', item: noPathsItem }),
+      cellPrLink: () => ({ unchecked: 'open PR list: snapshot missing' }),
+    });
+    const passed = await seatAssign({ seat: 'HAND-ELN-ELS', cellId: 'NO-PATHS-1', actor: 'OP', force: true, why: 'human override: PR list offline' }, forced.deps);
+    expect(passed.ok).toBe(true);
+    expect(forced.calls.post[0]!.body).toContain('writer check UNKNOWN (PR list unknown: open PR list: snapshot missing)');
+    expect(forced.calls.logs).toContain('seat.assign.force-past-unknown-writers');
   });
 
   test('a space coordinator may assign; a hand may not; unknown seat / cell are refused', async () => {

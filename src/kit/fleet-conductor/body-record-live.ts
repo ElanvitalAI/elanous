@@ -8,7 +8,38 @@ import { givesNoPr } from './no-pr-goals.js';
 import { catalogCandidate, loadBrainDoorPolicy } from '../brain-door/index.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { defaultHost, projectRail, readRailRows } from '../stage-ledger/rail.js';
+import { fileReviewLedgerStore, parseReviewSubject, REVIEW_STAGE } from '../stage-ledger/review.js';
+import { openCore, readReviewProof } from '../review-loop/proof.js';
 import { gitAt, mergedFiles, mergedOnMain } from '../../land-graph/landed-local.js';
+
+/** Core finding count of each PR's first completed review from `<stateRoot>/stage-ledger/review.jsonl`. Unread, unreviewed, or invalid = null (never 0). */
+function firstReviewCoreCounts(stateRoot: string): ReadonlyMap<number, number | null> {
+  const firstByPr = new Map<number, number | null>();
+  const read = fileReviewLedgerStore(stateRoot).read();
+  if (!read.ok) return firstByPr;
+  const completed: { pr: number; atMs: number; order: number; meta: Record<string, unknown> }[] = [];
+  for (let order = 0; order < read.rows.length; order++) {
+    const row = read.rows[order]!;
+    if (row.stage !== REVIEW_STAGE) continue;
+    const subject = parseReviewSubject(row.subject);
+    if (!subject) continue;
+    const meta = row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta) ? row.meta as Record<string, unknown> : null;
+    if (!meta || meta.state !== 'result' || meta.reviewed !== true || meta.failed === true || meta.overload === true) continue;
+    if (typeof meta.gap === 'string' && meta.gap.trim()) continue;
+    const atMs = Date.parse(row.at);
+    if (!Number.isFinite(atMs)) continue;
+    completed.push({ pr: subject.pr, atMs, order, meta });
+  }
+  completed.sort((a, b) => a.atMs - b.atMs || a.order - b.order);
+  for (const entry of completed) {
+    if (firstByPr.has(entry.pr)) continue;
+    const proof = readReviewProof(entry.meta);
+    if (proof.invalidFindings) { firstByPr.set(entry.pr, null); continue; }
+    const must = Array.isArray(entry.meta.must) ? entry.meta.must.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+    firstByPr.set(entry.pr, new Set([...must, ...openCore(proof).map(f => f.text)]).size);
+  }
+  return firstByPr;
+}
 
 /** `reach` = also the finished runs back to this moment (an install older than the window). */
 export function liveBodyRuns(hours?: number, reach?: string, stateRoot = elanousStateRoot(), now = new Date()): { runs: BodyRun[]; since: string } {
@@ -16,6 +47,7 @@ export function liveBodyRuns(hours?: number, reach?: string, stateRoot = elanous
   const since = new Date(now.getTime() - (hours !== undefined ? hours * 60 : policy.yield.windowMin) * 60_000).toISOString();
   const tasks = goalFactReader(liveGoalFactPorts(stateRoot));
   const git = gitAt(process.cwd()); const onMain = mergedOnMain(stateRoot, git); const files = mergedFiles(stateRoot, git);
+  const firstReviews = firstReviewCoreCounts(stateRoot);
   return { since, runs: bodyRuns(Object.values(readLedger({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor') }).batches), reach && reach < since ? reach : since, {
     kindOf: goal => kindOf(goal, policy),
     environment: reason => policy.environment.patterns.some(p => p.test(reason)),
@@ -29,6 +61,7 @@ export function liveBodyRuns(hours?: number, reach?: string, stateRoot = elanous
     },
     merged: pr => { try { return onMain(pr); } catch { return null; } },
     files: pr => { try { return files(pr); } catch { return null; } },
+    firstReviewCoreCount: pr => firstReviews.get(pr) ?? null,
   }) };
 }
 

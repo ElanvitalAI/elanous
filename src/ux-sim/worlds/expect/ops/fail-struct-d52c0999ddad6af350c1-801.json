@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-D52C0999DDAD6AF350C1-801": {
+      "expect": "green",
+      "reason": "Fixed-tier host B-FLEET capability gap is diagnosed by HEAL intake, repaired, remeasured, and closed without recurrence.",
+      "greenSince": "2026-12-22 FAIL-STRUCT-D52C0999DDAD6AF350C1-801"
+    }
+  }
+}

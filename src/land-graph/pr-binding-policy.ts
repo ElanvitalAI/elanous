@@ -13,7 +13,7 @@ import type { BindingBasis, OwnAuthorRole, OwnEvidencePolicy } from './cell-link
 export interface PrBindingPolicy { readonly bases: readonly BindingBasis[]; readonly ownEvidence: OwnEvidencePolicy }
 const AUTHOR_ROLES: readonly OwnAuthorRole[] = ['owner', 'writer', 'claimant', 'owner-hand', 'unattributed'];
 // Local literal copy (not cell-link's BINDING_BASES value): this module must stay a leaf.
-const KNOWN_BINDING_BASES: readonly BindingBasis[] = ['cell-line', 'title', 'branch', 'pipeline', 'own-evidence'];
+const KNOWN_BINDING_BASES: readonly BindingBasis[] = ['cell-line', 'title', 'branch', 'pipeline', 'own-evidence', 'follow-up'];
 
 /** Built-in fallback — used only when graphs/policies/pr-binding.yaml is missing or malformed. Keep in step with the YAML. */
 export const PR_BINDING_FALLBACK: PrBindingPolicy = {

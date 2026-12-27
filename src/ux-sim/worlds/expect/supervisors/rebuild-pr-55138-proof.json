@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-55138-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The real menu compares three tabs concurrently and preserves partial-read, masking, navigation, space and tab-number boundaries."
+    }
+  }
+}

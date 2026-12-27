@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { runStaticBuild, validateStaticExport } from './static-generation';
 import { WASM_MAGIC_HEADER } from './publish-static-generation';
 import ts from 'typescript';
@@ -16,11 +16,33 @@ function buildFixture(): { root: string; repo: string; appDir: string } {
   roots.push(root);
   const repo = join(root, 'repo');
   const appDir = join(repo, 'apps', 'pwa');
-  for (const directory of ['src', 'scripts', 'skills/omni-crawl', 'scenarios', 'catalog', 'docs/profiles', 'plugins', 'apps/desktop/src/design', 'graphs/policies', 'node_modules']) {
+  for (const directory of ['src', 'scripts', 'skills/omni-crawl', 'scenarios', 'catalog', 'docs/profiles', 'plugins', 'apps/desktop/src/design', 'graphs/policies', 'graphs/hands', 'node_modules']) {
     mkdirSync(join(repo, directory), { recursive: true });
   }
   mkdirSync(appDir, { recursive: true });
   return { root, repo, appDir };
+}
+
+const INSTALLED_BUILD_COMMIT = '0123456789abcdef0123456789abcdef01234567';
+
+function stageInstalledBuildCommit(repo: string): void {
+  mkdirSync(join(repo, 'src', 'version'), { recursive: true });
+  writeFileSync(join(repo, 'src', 'version', 'packed-revision.json'), JSON.stringify({ commit: INSTALLED_BUILD_COMMIT }));
+}
+
+function timedOutBuild(): NodeJS.ErrnoException {
+  const error = new Error('next build exceeded its deadline') as NodeJS.ErrnoException;
+  error.code = 'ETIMEDOUT';
+  return error;
+}
+
+function writeTestStaticExport(stagedApp: string, label: string): void {
+  const out = join(stagedApp, 'out');
+  mkdirSync(join(out, '_next'), { recursive: true });
+  mkdirSync(join(out, 'term'), { recursive: true });
+  writeFileSync(join(out, 'index.html'), `<html>${label}</html>`);
+  writeFileSync(join(out, 'term', 'index.html'), `<html>${label}-term</html>`);
+  writeFileSync(join(out, '_next', 'asset.js'), label);
 }
 
 function writeWasmAssets(directory: string, wasm: Uint8Array = WASM_MAGIC_HEADER): void {
@@ -29,6 +51,106 @@ function writeWasmAssets(directory: string, wasm: Uint8Array = WASM_MAGIC_HEADER
   writeFileSync(join(directory, 'LICENSE.ghostty'), 'license\n');
   writeFileSync(join(directory, 'VERSION'), '1.0.0\n');
 }
+
+describe('runStaticBuild timeout recovery', () => {
+  test('ends a hung export by 120 seconds, removes its partial files, retries once, and installs the packaged commit', async () => {
+    const { repo, appDir } = buildFixture();
+    stageInstalledBuildCommit(repo);
+    mkdirSync(join(appDir, 'out'), { recursive: true });
+    writeFileSync(join(appDir, 'out', 'index.html'), '<html>old-screens</html>');
+    let attempts = 0;
+    const notices: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => notices.push(args.map(String).join(' '));
+    try {
+      await runStaticBuild(appDir, {
+        runBuild(_buildAppDir, _stagedRepo, stagedApp, timeoutMs) {
+          expect(timeoutMs).toBe(120_000);
+          attempts++;
+          if (attempts === 1) {
+            mkdirSync(join(stagedApp, 'out'), { recursive: true });
+            writeFileSync(join(stagedApp, 'out', 'index.html'), '<html>partial-old-build</html>');
+            mkdirSync(join(stagedApp, '.next'), { recursive: true });
+            writeFileSync(join(stagedApp, '.next', 'partial'), 'stale cache');
+            throw timedOutBuild();
+          }
+          expect(existsSync(join(stagedApp, 'out'))).toBe(false);
+          expect(existsSync(join(stagedApp, '.next'))).toBe(false);
+          writeTestStaticExport(stagedApp, 'new-screens');
+          return 0;
+        },
+      });
+    } finally {
+      console.warn = originalWarn;
+    }
+
+    expect(attempts).toBe(2);
+    expect(readFileSync(join(appDir, 'out', 'index.html'), 'utf8')).toContain('new-screens');
+    expect(JSON.parse(readFileSync(join(appDir, 'out', 'elanous-pwa-build.json'), 'utf8')).commit).toBe(INSTALLED_BUILD_COMMIT);
+    expect(notices).toContain('PWA screen build attempt 1 timed out after 120000ms; retrying once');
+  });
+
+  test('a timeout followed by a nonzero exit does not retry again or publish partial screens', async () => {
+    const { repo, appDir } = buildFixture();
+    stageInstalledBuildCommit(repo);
+    mkdirSync(join(appDir, 'out'), { recursive: true });
+    writeFileSync(join(appDir, 'out', 'index.html'), '<html>old-screens</html>');
+    let attempts = 0;
+    let stagedAppPath = '';
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      await expect(runStaticBuild(appDir, {
+        runBuild(_buildAppDir, _stagedRepo, stagedApp) {
+          stagedAppPath = stagedApp;
+          attempts++;
+          if (attempts === 1) throw timedOutBuild();
+          writeTestStaticExport(stagedApp, 'failed-retry');
+          return 7;
+        },
+      })).rejects.toThrow('next build failed (7)');
+    } finally {
+      console.warn = originalWarn;
+    }
+
+    expect(attempts).toBe(2);
+    expect(existsSync(stagedAppPath)).toBe(false);
+    expect(readFileSync(join(appDir, 'out', 'index.html'), 'utf8')).toBe('<html>old-screens</html>');
+  });
+
+  test('when the retry also times out, preserves installed screens and reports why', async () => {
+    const { repo, appDir } = buildFixture();
+    stageInstalledBuildCommit(repo);
+    mkdirSync(join(appDir, 'out'), { recursive: true });
+    writeFileSync(join(appDir, 'out', 'index.html'), '<html>known-good-old-screens</html>');
+    let attempts = 0;
+    const notices: string[] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => notices.push(args.map(String).join(' '));
+    let failure: unknown;
+    try {
+      await runStaticBuild(appDir, {
+        runBuild(_buildAppDir, _stagedRepo, stagedApp, timeoutMs) {
+          expect(timeoutMs).toBe(120_000);
+          attempts++;
+          mkdirSync(join(stagedApp, 'out'), { recursive: true });
+          writeFileSync(join(stagedApp, 'out', 'index.html'), '<html>partial-hung-build</html>');
+          throw timedOutBuild();
+        },
+      });
+    } catch (error) {
+      failure = error;
+    } finally {
+      console.error = originalError;
+    }
+
+    expect(attempts).toBe(2);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('PWA screen build attempt 2 timed out after 120000ms; keeping the previously installed screens');
+    expect(notices).toContain('PWA screen build attempt 2 timed out after 120000ms; keeping the previously installed screens');
+    expect(readFileSync(join(appDir, 'out', 'index.html'), 'utf8')).toBe('<html>known-good-old-screens</html>');
+  });
+});
 
 describe('validateStaticExport', () => {
   test('requires a regular terminal route and rejects the terminal prerender fallback shell', () => {
@@ -126,6 +248,25 @@ test('only the installed build tells Next to skip type checking', async () => {
   }
 });
 
+test('the staged build tells Next to keep no cache: its folder is deleted at the end', async () => {
+  const { repo, appDir } = buildFixture();
+  const nextBin = join(repo, 'node_modules', 'next', 'dist', 'bin');
+  mkdirSync(nextBin, { recursive: true });
+  cpSync(join(import.meta.dir, '..', 'next.config.ts'), join(appDir, 'next.config.ts'));
+  writeFileSync(join(nextBin, 'next.js'), `
+    const { default: config } = await import(process.cwd() + '/next.config.ts');
+    import { mkdirSync, writeFileSync } from 'node:fs';
+    const given = config.webpack({ cache: { type: 'filesystem' }, module: { rules: [] }, resolve: {} });
+    mkdirSync('out/_next', { recursive: true });
+    mkdirSync('out/term');
+    writeFileSync('out/_next/fixture.js', 'asset');
+    writeFileSync('out/term/index.html', '<html>term</html>');
+    writeFileSync('out/index.html', '<html>' + JSON.stringify(given.cache) + '</html>');
+  `);
+  await runStaticBuild(appDir);
+  expect(readFileSync(join(appDir, 'out/index.html'), 'utf8')).toBe('<html>false</html>');
+});
+
 describe('PWA staged repository inputs', () => {
   test('fails the build when Next exits zero with a root prerender error shell', async () => {
     const { appDir } = buildFixture();
@@ -147,7 +288,7 @@ describe('PWA staged repository inputs', () => {
     roots.push(root);
     const repo = join(root, 'checkout');
     const appDir = join(repo, 'apps', 'pwa');
-    const expectedLinks = ['catalog', 'docs/profiles', 'graphs/hands', 'node_modules'];
+    const expectedLinks = ['catalog', 'docs/profiles', 'graphs/hands', 'policies', 'graphs/_schema', 'node_modules'];
     const expectedCopies = ['scenarios', 'plugins', 'apps/desktop/src', 'apps/desktop/src/design', 'graphs/policies', 'graphs/loop-agents'];
     for (const path of [...expectedLinks, ...expectedCopies, 'src', 'scripts', 'skills/omni-crawl', 'catalog/models/openrouter']) {
       mkdirSync(join(repo, path), { recursive: true });
@@ -223,6 +364,29 @@ describe('PWA staged repository inputs', () => {
     expect(inspected).toBe(true);
     expect(existsSync(join(appDir, 'out', 'index.html'))).toBe(true);
   });
+
+  // 12-26: src/boot/daemon-tools/read-excel.ts named policies/excel-read.json, the folder was not staged, and main had no web screen for an hour.
+  test('every data file that src/ imports from another folder of this repository is staged', async () => {
+    const repo = resolve(import.meta.dir, '../../..');
+    const missing: string[] = [];
+    let seen = 0;
+    await expect(runStaticBuild(join(repo, 'apps/pwa'), {
+      runBuild: (_sourceApp, stagedRepo) => {
+        for (const file of new Bun.Glob('src/**/*.ts').scanSync({ cwd: repo })) {
+          if (/\.test\.ts$|^src\/ux-sim\//.test(file)) continue;
+          for (const [, path] of readFileSync(join(repo, file), 'utf8').matchAll(/^import .* from '((?:\.\.\/)+[^']+\.json)'/gm)) {
+            const target = relative(repo, resolve(repo, dirname(file), path!));
+            if (target.startsWith('src/') || !existsSync(join(repo, target))) continue;
+            seen++;
+            if (!existsSync(join(stagedRepo, target))) missing.push(`${file} -> ${target}`);
+          }
+        }
+        return 1; // stop here: Next itself is not run
+      },
+    })).rejects.toThrow('next build failed');
+    expect(seen).toBeGreaterThan(0);
+    expect(missing).toEqual([]);
+  }, 120_000);
 
   for (const nesting of ['direct', 'nested'] as const) test(`runStaticBuild stages an npm-installed app with ${nesting} parent dependencies`, async () => {
     const root = mkdtempSync(join(tmpdir(), 'pwa-installed-stage-test-'));

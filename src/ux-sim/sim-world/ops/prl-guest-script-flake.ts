@@ -26,7 +26,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const bad = fakePrl(); let attempts = 0;
     const ambiguous: PrlRun = (args, ms) => {
       if ((args.at(-1) ?? '').includes("& (Join-Path") && (args.at(-1) ?? '').includes("'probe.ps1'")) {
-        attempts++; return { status: 1, stdout: '', stderr: 'PrlJob_GetRetCode: Invalid argument' };
+        attempts++; return { status: 1, stdout: '', stderr: 'PrlJob_GetResult: Invalid argument' };
       }
       return bad.run(args, ms);
     };

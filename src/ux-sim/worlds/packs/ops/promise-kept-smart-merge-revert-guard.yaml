@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PROMISE-KEPT-SMART-MERGE-REVERT-GUARD
+    module: src/ux-sim/sim-world/ops/promise-kept-smart-merge-revert-guard.ts

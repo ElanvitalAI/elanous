@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LOOP-OK-FROM-PRIMARY-KPI
+    module: src/ux-sim/sim-world/ops/loop-ok-from-primary-kpi.ts

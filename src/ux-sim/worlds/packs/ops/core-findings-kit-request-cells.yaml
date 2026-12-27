@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CORE-FINDINGS-KIT-REQUEST-CELLS
+    module: src/ux-sim/sim-world/ops/core-findings-kit-request-cells.ts

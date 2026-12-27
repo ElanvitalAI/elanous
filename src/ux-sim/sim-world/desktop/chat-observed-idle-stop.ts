@@ -1,0 +1,125 @@
+// Exercise the real ACP server and the PWA's foreign-turn observer through two WebSocket peers.
+import type { AcpConnectionHandler } from '../../../acp/transport/index.js';
+import { runAcpServer } from '../../../acp/server.js';
+import { DaemonClient } from '../../../../apps/pwa/src/lib/daemon-client.js';
+import { runAcpForeignTurnObserver, runChatTurnAcp } from '../../../../apps/pwa/src/lib/chat-runtime.js';
+import { setDebugEnabled } from '../../../../apps/pwa/src/lib/debug.js';
+import type { ChatBlock } from '../../../../apps/pwa/src/lib/chat-message-types.js';
+import type { SimWorldScenario } from '../types.js';
+
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+async function until(predicate: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error(`timed out: ${label}`);
+    await wait(10);
+  }
+}
+
+async function play() {
+  const shutdown = new AbortController();
+  let accept!: (handler: AcpConnectionHandler) => void;
+  const accepting = new Promise<AcpConnectionHandler>(resolve => { accept = resolve; });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let resume!: () => void;
+  const joined = new Promise<void>(resolve => { resume = resolve; });
+  let started = false;
+  let continued = false;
+  let sawCancel = false;
+  const server = runAcpServer({
+    shutdownSignal: shutdown.signal, toolApproval: 'off', hasSession: () => true,
+    runTurn: async turn => {
+      await turn.push('half answer');
+      started = true;
+      await joined;
+      await turn.push(' stays');
+      await wait(3300);
+      if (!turn.isAborted()) { await turn.push(' continues'); continued = true; }
+      await held;
+      sawCancel = turn.isAborted();
+    },
+    transportFactory: async handler => {
+      accept(handler);
+      return { kind: 'websocket', address: 'loopback', close: async () => {} };
+    },
+  });
+  const handler = await accepting;
+  type Peer = { feed: WritableStreamDefaultWriter<Uint8Array> };
+  const socket = Bun.serve<Peer | undefined>({
+    port: 0, hostname: '127.0.0.1',
+    fetch: (req, srv) => srv.upgrade(req, { data: undefined }) ? undefined : new Response('no', { status: 400 }),
+    websocket: {
+      open(ws) {
+        const inbound = new TransformStream<Uint8Array, Uint8Array>();
+        ws.data = { feed: inbound.writable.getWriter() };
+        void handler({ readable: inbound.readable, writable: new WritableStream<Uint8Array>({ write: chunk => { ws.send(chunk); } }), peerId: crypto.randomUUID(), close: async () => ws.close() });
+      },
+      message(ws, frame) { void ws.data!.feed.write(typeof frame === 'string' ? new TextEncoder().encode(frame) : new Uint8Array(frame)); },
+      close(ws) { void ws.data?.feed.close().catch(() => undefined); },
+    },
+  });
+  const clients = () => new DaemonClient({ baseUrl: `http://127.0.0.1:${socket.port}`, token: '', provider: '' } as never);
+  const connections: ReturnType<DaemonClient['connectAcp']>[] = [];
+  let dispose = () => {};
+  try {
+    const first = clients().connectAcp(); connections.push(first);
+    const sessionId = await first.ready;
+    if (!sessionId) throw new Error('first chat did not connect');
+    const prompt = runChatTurnAcp(first, 'question', { sessionId } as never, {});
+    await until(() => started, 'first text');
+    const second = clients().connectAcp({ sessionId }); connections.push(second);
+    let active = false;
+    let blocks: ChatBlock[] = [];
+    let reason: string | undefined;
+    dispose = runAcpForeignTurnObserver(second, sessionId, {
+      onPlaceholder: () => { active = true; return 'observed'; },
+      onPartialBlocks: (_id, value) => { blocks = value; },
+      onFinalize: (_id, info) => { active = false; reason = info?.stopReason; },
+    });
+    if (await second.ready !== sessionId) throw new Error('observer joined the wrong session');
+    await until(() => active, 'observer joined active turn');
+    const joinedText = blocks.find(b => b.kind === 'text');
+    resume();
+    await until(() => blocks.some(b => b.kind === 'text' && b.text === 'half answer stays'), 'first observed delta');
+    await wait(3100);
+    const activeAfterSilence = active;
+    await until(() => continued, 'second words after silence');
+    await second.send('session/cancel', { sessionId });
+    await wait(30);
+    release();
+    await prompt;
+    await until(() => !active, 'observer stop');
+    const text = blocks.filter(b => b.kind === 'text').map(b => b.text).join('');
+    const third = clients().connectAcp({ sessionId }); connections.push(third);
+    let lateActive = false;
+    const disposeLate = runAcpForeignTurnObserver(third, sessionId, {
+      onPlaceholder: () => { lateActive = true; return 'late'; }, onPartialBlocks: () => {},
+    });
+    await third.ready;
+    await wait(50);
+    disposeLate();
+    return { joined: joinedText?.kind === 'text' && joinedText.text === 'half answer', activeAfterSilence, continued, sawCancel, stopped: !active && reason === 'cancelled', text, lateActive };
+  } finally {
+    resume(); release(); dispose();
+    for (const c of connections) c.close();
+    await socket.stop(true); shutdown.abort(); await server;
+  }
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'CHAT-OBSERVED-IDLE-STOP', title: 'A rejoined observer stays active across silence and can stop the answer',
+  async run(ctx) {
+    setDebugEnabled(false);
+    const seen = await play();
+    const checks = {
+      C1: seen.activeAfterSilence === true,
+      C2: seen.sawCancel === true && seen.stopped === true && seen.text === 'half answer stays continues',
+      E1: seen.joined === true,
+      E2: seen.lateActive === false && seen.stopped === true,
+      U1: seen.continued === true,
+    };
+    ctx.recorder.event('chat.observed-idle-stop', { checks, seen });
+    return Object.values(checks).every(Boolean) ? { ok: true } : { ok: false, diff: JSON.stringify({ checks, seen }) };
+  },
+}];

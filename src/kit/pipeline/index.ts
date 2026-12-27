@@ -230,6 +230,8 @@ export interface BoardSources {
    *  the capacity row alone. The A's capacity row sums every lane it runs (GATE-DESK: pregate ⊕ pr-facts ⊕ sim-scene), so a stage
    *  with a lane reads its queue · running · needSlots from that lane, never the whole desk. */
   readonly lane?: (actor: string, stage: string) => LaneDemand | null;
+  /** Active phase targets (e.g. landsPerHour, greensPerHour) used to detect stage starvation when queues are 0. */
+  readonly targets?: { readonly landsPerHour?: number | null; readonly greensPerHour?: number | null } | null;
 }
 /** One demand lane of the stage's A (GATE-DESK scale tick lane row: queued · running · needSlots = slots short of the lane target). */
 export interface LaneDemand { readonly queued: number; readonly running: number | null; readonly needSlots: number | null; readonly at: string }
@@ -301,10 +303,39 @@ export function foldPipelineBoard(c: PipelineContract, src: BoardSources): Pipel
       demand: d ? { queue: n(d.fields.queue), running: n(d.fields.running), queueAgeMin: n(d.fields.queue_age_min), ratePerH: n(d.fields.rate_per_h), executed: n(d.fields.executed), failed: n(d.fields.failed), at: d.at } : null,
       supply: sup, desired: k && s.knob ? { actor: s.knob.actor, name: s.knob.name, value: k.value, desiredId: k.desiredId } : null, derived, lagMin, ...(lane ? { lane } : {}) });
   }
-  const breaches = stages.filter(s => sustainedBalanceBreach(c, src, s.id)).map(s => s.id);
+  const waitBreaches = stages.filter(s => sustainedBalanceBreach(c, src, s.id)).map(s => s.id);
+  const starved = waitBreaches.length === 0 ? starvedStage(c, stages, src.targets ?? null) : null;
+  const breaches = starved ? [starved.id] : waitBreaches;
   const lags = stages.map(s => s.lagMin).filter((x): x is number => x !== null);
   const worst = [...stages].filter(s => s.derived.waitPerSlot !== null).sort((a, b) => b.derived.waitPerSlot! - a.derived.waitPerSlot!)[0];
-  return { v: 1, at: new Date(src.now).toISOString(), phase: src.phase, stages, balanceBreaches: breaches, supplyLagMaxMin: lags.length ? Math.max(...lags) : null, worst: worst && worst.derived.waitPerSlot! > c.balance.waitPerSlotMax ? worst.id : null };
+  return { v: 1, at: new Date(src.now).toISOString(), phase: src.phase, stages, balanceBreaches: breaches, supplyLagMaxMin: lags.length ? Math.max(...lags) : null, worst: worst && worst.derived.waitPerSlot! > c.balance.waitPerSlotMax ? worst.id : starved ? starved.id : null };
+}
+
+/** COS-STAGE-STARVATION-IS-BREACH: when every stage has zero/non-breaching wait, output below target is still a balance breach.
+ *  Returns the most under-supplied stage (lowest measured ratePerH / target, tie-broken by pipeline order), or null when not starved or unmeasured. */
+function starvedStage(c: PipelineContract, stages: readonly BoardStage[], targets: BoardSources['targets']): BoardStage | null {
+  const landTarget = targets?.landsPerHour ?? null;
+  if (landTarget === null || !Number.isFinite(landTarget) || landTarget <= 0) return null;
+  const land = stages.find(s => s.id === 'land');
+  if (!land || land.derived.state === 'silent') return null;
+  const landRate = land.demand?.ratePerH ?? null;
+  if (landRate === null || landRate >= landTarget) return null;
+
+  let best: BoardStage | null = null;
+  let bestRatio = Infinity;
+  for (const id of c.order) {
+    const s = stages.find(st => st.id === id);
+    if (!s || s.derived.state === 'silent') continue;
+    const rate = s.demand?.ratePerH ?? null;
+    const target = id === 'judge' ? (targets?.greensPerHour ?? landTarget) : landTarget;
+    if (rate === null || !Number.isFinite(target) || target <= 0 || rate >= target) continue;
+    const ratio = rate / target;
+    if (ratio < bestRatio) {
+      bestRatio = ratio;
+      best = s;
+    }
+  }
+  return best;
 }
 
 /** Did `pred` hold for the stage over the whole window ending now? The demand row in force at the window start and every row
@@ -341,6 +372,7 @@ export interface StageCapacityContext {
 export type StageCapacityDecision =
   | { readonly stage: string; readonly route: 'auto'; readonly action: 'raise' | 'relax'; readonly actor: string; readonly knob: string; readonly from: number; readonly to: number; readonly needSlots?: number; readonly why: string }
   | { readonly stage: string; readonly route: 'op'; readonly action: 'raise'; readonly actor: string; readonly knob: string; readonly from: number; readonly to: number; readonly cap: number | null; readonly needSlots?: number; readonly why: string }
+  | { readonly stage: string; readonly route: 'op-cause'; readonly actor: string; readonly ratePerH: number; readonly target: number; readonly why: string }
   | { readonly stage: string; readonly route: 'owner'; readonly state: StageState; readonly owner: string; readonly why: string };
 
 /** Pure: what COS does for each stage this tick. saturated (sustained) → one step up inside the signed cap (auto) · above it → OP ·
@@ -381,6 +413,26 @@ export function decideStageCapacity(c: PipelineContract, board: PipelineBoard, s
     const base = ctx.baseOf(s.knob.actor, s.knob.name);
     if (st === 'ok' && base !== null && cur > base && b.desired.desiredId && sustained(c, src, b.id, c.balance.relaxAfterMin, d => d.waitPerSlot !== null && d.waitPerSlot < c.balance.relaxWaitPerSlot))
       out.push({ stage: b.id, route: 'auto', action: 'relax', actor: s.knob.actor, knob: s.knob.name, from: cur, to: base, why: `${b.id} 대기 ÷ 슬롯 < ${c.balance.relaxWaitPerSlot} ${c.balance.relaxAfterMin}분 → 국면 기본값 ${base}` });
+  }
+  for (const stageId of board.balanceBreaches) {
+    if (out.some(d => d.stage === stageId)) continue;
+    const last = ctx.lastDecidedAt(stageId);
+    if (last !== null && src.now - last < c.balance.sustainMin * MS_PER_MINUTE) continue;
+    const b = board.stages.find(st => st.id === stageId);
+    const s = c.stages.get(stageId);
+    if (!b || !s || b.derived.state === 'silent') continue;
+    if (b.derived.waitPerSlot !== null && b.derived.waitPerSlot > c.balance.waitPerSlotMax) continue;
+    const ratePerH = b.demand?.ratePerH ?? null;
+    const target = stageId === 'judge' ? (src.targets?.greensPerHour ?? src.targets?.landsPerHour ?? null) : (src.targets?.landsPerHour ?? null);
+    if (ratePerH === null || target === null || !Number.isFinite(target) || target <= 0 || ratePerH >= target) continue;
+    out.push({
+      stage: stageId,
+      route: 'op-cause',
+      actor: s.A,
+      ratePerH,
+      target,
+      why: `${stageId} starved — waiting 0, output ${ratePerH}/h < target ${target}/h (most under-supplied stage, owner ${s.A})`,
+    });
   }
   return out;
 }

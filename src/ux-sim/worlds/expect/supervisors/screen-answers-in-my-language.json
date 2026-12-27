@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCREEN-ANSWERS-IN-MY-LANGUAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 SCREEN-ANSWERS-IN-MY-LANGUAGE",
+      "reason": "Screen responses and starter cards follow the viewer language."
+    }
+  }
+}

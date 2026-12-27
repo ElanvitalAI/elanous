@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-TRAIN-MANAGER-SUBCOORD-IDLE-2612230931
+    module: src/ux-sim/sim-world/supervisors/heal-fix-train-manager-subcoord-idle-2612230931.ts

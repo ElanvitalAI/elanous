@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { OrgCodeBatches } from './org-batch.js';
 import { browserMemberReady } from './browser-member.js';
 import { spotStatus } from './spot.js';
@@ -31,7 +32,7 @@ function acceptsGrantProvider(job: GrantJobSpec, provider: string): boolean {
   return job.provider === provider || job.acceptsGrantProviders?.includes(provider) === true;
 }
 
-export interface GrantAuditRow { event: 'spot' | 'desktop' | 'preview' | 'redeem' | 'run' | 'me' | 'release' | 'file' | 'recover'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string; request_id?: string }
+export interface GrantAuditRow { event: 'spot' | 'desktop' | 'preview' | 'redeem' | 'run' | 'me' | 'release' | 'file' | 'recover' | 'instructor' | 'session-end'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string; request_id?: string; resetSignal?: boolean; seats?: number; codes?: number; keysDisabled?: number; keysFailed?: number }
 
 export interface GrantRelayDeps {
   orgMembers?: ConstructorParameters<typeof OrgCodeBatches>[1];
@@ -44,7 +45,7 @@ export interface GrantRelayDeps {
   /** the provider key for a grant, read on this machine (eln secret) · null = not stored */
   keyFor(grant: GrantRow): Promise<string | null>;
   peer(request: Request): string | null;
-  record(row: GrantAuditRow): void;
+  record?(row: GrantAuditRow): void;
   /** class code v1 — the provisioning client for a key-issuing grant (OpenRouter), built from the management key on this
    *  machine · null = not stored. Only grants whose provider is a policy `llm_keys` entry use it. */
   llmKeysFor?(grant: GrantRow): Promise<LlmKeysClient | null>;
@@ -54,6 +55,9 @@ export interface GrantRelayDeps {
   feedFetch?: FeedFetch;
   /** GRANT-MESHY-GLB-KEEP — result files copied to this machine after settle (files.ts) · absent = provider links as given */
   files?: GrantFiles;
+  /** GRANT-INSTRUCTOR-CONSOLE — optional bearer token or predicate authorizing desktop instructor view/actions */
+  instructorToken?: string;
+  isInstructor?(request: Request): boolean;
 }
 
 type NamedRefusal = RefusalCode | NonNullable<ProviderRunResult['refusal']>;
@@ -84,7 +88,7 @@ export const RELAY_CODE_REFUSAL_CODES = Object.freeze([
 export type RelayRefusalCode = (typeof RELAY_CODE_REFUSAL_CODES)[number];
 type RelayStoreRefusalCode = Extract<RelayRefusalCode, RefusalCode>;
 // recover-* answer the seat's recovery client (runner-video), not a person — no refusal text, so they stay out of RELAY_CODE_REFUSAL_CODES
-type RelayRuntimeErrorCode = 'release-incomplete' | 'run-unconfirmed' | 'run-failed' | 'recover-unsupported' | 'recover-expired' | 'recover-exhausted';
+type RelayRuntimeErrorCode = 'release-incomplete' | 'run-unconfirmed' | 'run-failed' | 'recover-unsupported' | 'recover-expired' | 'recover-exhausted' | 'unauthorized' | 'bad-request';
 type RelayErrorBody = { error: { code: RelayRefusalCode | RelayRuntimeErrorCode; message?: string }; [key: string]: unknown };
 const _assertStoreRefusalCodesCovered: Exclude<RefusalCode, RelayRefusalCode> extends never ? true : never = true;
 void _assertStoreRefusalCodesCovered;
@@ -150,7 +154,8 @@ export function badge(store: GrantStore, grant: GrantRow, seat?: SeatRow, jobs?:
   const lim = jobs ? jobLimitsFor(grant, jobs) : null;
   const ids = lim ? Object.keys(lim.limits) : [];
   const perJob = lim && ids.length ? { holds: lim.holds, jobLimits: lim.limits, ...(ids.length === 1 ? { max_seconds: lim.limits[ids[0]!]!.maxSeconds } : {}) } : {};
-  return { from: grant.label, provider: grant.provider, jobs: JSON.parse(grant.allow_json) as string[], perSeat: usd(grant.per_seat_micros), left: usd(left), leftMicros: left, until: grant.expires_at, status: grant.status, ...perJob, ...(seat ? { seat: seat.id, revoked: !!seat.revoked_at } : {}) };
+  const resetSignal = grant.status === 'revoked' || !!seat?.revoked_at;
+  return { from: grant.label, provider: grant.provider, jobs: JSON.parse(grant.allow_json) as string[], perSeat: usd(grant.per_seat_micros), left: usd(left), leftMicros: left, until: grant.expires_at, status: grant.status, ...perJob, ...(seat ? { seat: seat.id, revoked: !!seat.revoked_at } : {}), ...(resetSignal ? { resetSignal: true } : {}) };
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -304,7 +309,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
     return true;
   };
   const orgBatch = new OrgCodeBatches(deps.store, deps.orgMembers ?? (() => { throw new Error('Member service unavailable'); }), now);
-  const audit = (row: GrantAuditRow) => { try { deps.record(row); } catch { /* audit never blocks a run */ } };
+  const audit = (row: GrantAuditRow) => { try { deps.record?.(row); } catch { /* audit never blocks a run */ } };
 
   const feed = desktopFeed(deps.feedFetch, now);
   return {
@@ -443,7 +448,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         };
         const code = normalizeShareCode(String(body?.code ?? ''));
         if (!body || !code || bundles.isPrivate(code)) return failed(refuse('unknown-code'));
-        try { if (!orgBatch.permits(request, code)) return failed(refuse('unknown-code')); }
+        try { if (!await orgBatch.permits(request, code)) return failed(refuse('unknown-code')); }
         catch { return failed(refuseError('unavailable', 503)); }
         // A redeem that asks for an app never takes a seat on a credit code (the person pasted it in the wrong place).
         if (body.kind === 'app' && !deps.store.appShare(code)) {
@@ -511,11 +516,11 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
             try {
               prepared = deps.llm ? await deps.llm.prepare(grant, r.seat) : { ok: false as const, code: 'unavailable' };
             } catch (err) {
-              if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+              deps.store.undoRedeem(r);
               throw err;
             }
             if (!prepared.ok) {
-              if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+              deps.store.undoRedeem(r);
               audit({ event, grant: grant.id, seat: r.seat.id, outcome: prepared.code === 'provider-error' || prepared.code === 'unavailable' ? 'error' : 'refused', code: prepared.code, peer });
               if (prepared.code === 'provider-error') return refuseError('key-issue-failed', 502, 'Could not prepare your access right now — try again in a minute.');
               if (prepared.code in STATUS) return refuse(prepared.code as RelayStoreRefusalCode);
@@ -533,7 +538,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
             let client: LlmKeysClient | null = null;
             try { client = (await deps.llmKeysFor?.(grant)) ?? null; } catch { client = null; }
             if (!client) {
-              if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+              deps.store.undoRedeem(r);
               audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'error', code: 'key-missing', peer });
               return refuseError('unavailable', 503, 'The person who shared this credit has to reconnect it.');
             }
@@ -541,11 +546,11 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
             try {
               issued = await issueSeatKey(deps.store, client, spec, grant, r.seat);
             } catch (err) {
-              if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+              deps.store.undoRedeem(r);
               throw err;
             }
             if (!issued.ok) {
-              if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+              deps.store.undoRedeem(r);
               audit({ event, grant: grant.id, seat: r.seat.id, outcome: issued.refusal === 'provider-error' ? 'error' : 'refused', code: issued.refusal, peer, ...(issued.detail ? { detail: issued.detail } : {}) });
               if (issued.refusal === 'provider-error') return refuseError('key-issue-failed', 502, 'Could not make your key right now — try again in a minute.');
               return refuse(issued.refusal);
@@ -620,7 +625,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
           }
         } catch (err) {
           for (const item of planned) {
-            if (item.reserved?.ok && !item.reserved.retried) deps.store.dropFreshSeat(item.reserved.seat.id);
+            if (item.reserved?.ok) deps.store.undoRedeem(item.reserved);
           }
           throw err;
         }
@@ -665,7 +670,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         if (!seat) return refuse('unknown-seat');
         const g = deps.store.grant(seat.grant_id)!;
         // stop the seat first (no new key) · switch its keys off · only then is the seat given back and its place freed
-        deps.store.revokeSeat(g.id, seat.id);
+        deps.store.stopSeat(g.id, seat.id);
         let failed = 0;
         if (deps.store.keys(g.id, { seatId: seat.id, live: true }).length) {
           let client: LlmKeysClient | null = null;
@@ -842,7 +847,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         }
         let result;
         try {
-          result = await adapter!.run(job!, { key, jobRef, deadlineMs: now() + job!.maxSeconds * 1000, signal: job!.serverless ? request.signal : undefined, input: (body?.input && typeof body.input === 'object' ? body.input : undefined) as Record<string, unknown> | undefined });
+          result = await adapter!.run(job!, { key, jobRef, deadlineMs: now() + job!.maxSeconds * 1000, signal: job!.serverless || adapter!.id === 'meshy' ? request.signal : undefined, input: (body?.input && typeof body.input === 'object' ? body.input : undefined) as Record<string, unknown> | undefined });
         } catch (e) {
           result = { ok: false, output: {}, seconds: (now() - started) / 1000, costMicros: holdMicros(job!), detail: maskKey((e as Error)?.message ?? String(e), key) };
         }
@@ -902,6 +907,560 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
       const file = /^\/v1\/grant\/files\/([A-Za-z0-9_]{1,64})$/.exec(url.pathname);
       if (file && request.method === 'GET' && deps.files) { const t = bearer(request); return deps.files.serve(file[1]!, t ? deps.store.seatByToken(t)?.id ?? null : null); }
 
+      // GRANT-INSTRUCTOR-CONSOLE — desktop instructor view: remaining share · per-seat usage across providers · revoke-one · end-session
+      if (url.pathname === '/instructor' || url.pathname === '/v1/grant/instructor'
+          || url.pathname === '/v1/grant/instructor/revoke-seat' || url.pathname === '/v1/grant/instructor/end-session') {
+        const authorized = deps.isInstructor
+          ? deps.isInstructor(request)
+          : deps.instructorToken
+            ? safeTokenEqual(bearerAny(request) ?? '', deps.instructorToken)
+            : isLoopbackPeer(peer);
+        if (!authorized) return json({ error: { code: 'unauthorized', message: 'Instructor access required.' } }, 401);
+
+        if (request.method === 'GET' && (url.pathname === '/instructor' || url.pathname === '/v1/grant/instructor')) {
+          const grantParam = url.searchParams.get('grant') ?? undefined;
+          const targetIds = grantParam ? bundles.grantIds(grantParam) : deps.store.grants().map((g) => g.id);
+          // Best-effort live key usage refresh so the instructor view reflects current provider spend without failing on unreachable upstreams.
+          if (deps.llmKeysFor) {
+            for (const gid of targetIds) {
+              const g = deps.store.grant(gid);
+              if (!g || !policy.llmKeys[g.provider]) continue;
+              const live = deps.store.keys(gid, { live: true });
+              if (!live.length) continue;
+              try {
+                const client = await deps.llmKeysFor(g);
+                if (client) {
+                  for (const k of live) {
+                    const info = k.provider_hash ? await client.get(k.provider_hash) : null;
+                    if (info) deps.store.keyUsage(k.id, Math.round(info.usageUsd * 1e6));
+                  }
+                }
+              } catch { /* last known usage */ }
+            }
+          }
+          const view = buildInstructorSessions(deps.store, policy, grantParam, now());
+          const accept = request.headers.get('accept') ?? '';
+          const wantsHtml = url.pathname === '/instructor' || (accept.includes('text/html') && !accept.includes('application/json'));
+          if (wantsHtml) {
+            return new Response(renderInstructorConsoleHtml(view), {
+              status: 200,
+              headers: {
+                'content-type': 'text/html; charset=utf-8',
+                'cache-control': 'no-store',
+                'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
+              },
+            });
+          }
+          return json({ ...view });
+        }
+
+        if (request.method === 'POST' && url.pathname === '/v1/grant/instructor/revoke-seat') {
+          const body = await readJson(request, policy.relay.maxBodyBytes);
+          const seatId = typeof body?.seat === 'string' ? body.seat.trim() : '';
+          const grantParam = typeof body?.grant === 'string' && body.grant.trim() ? body.grant.trim() : undefined;
+          if (!seatId) return json({ error: { code: 'bad-request', message: 'seat is required.' } }, 400);
+          const scopeIds = grantParam ? bundles.grantIds(grantParam) : deps.store.grants().map((g) => g.id);
+          let targetSeat: SeatRow | null = null;
+          let targetGrantId: string | null = null;
+          for (const gid of scopeIds) {
+            const found = deps.store.seats(gid).find((s) => s.id === seatId);
+            if (found) { targetSeat = found; targetGrantId = gid; break; }
+          }
+          if (!targetSeat || !targetGrantId) return refuse('unknown-seat');
+          const sessionIds = bundles.grantIds(targetGrantId);
+          const matched: Array<{ grant: GrantRow; seat: SeatRow }> = [];
+          for (const gid of sessionIds) {
+            const g = deps.store.grant(gid);
+            if (!g) continue;
+            for (const s of deps.store.seats(gid)) {
+              if (s.id === seatId || (targetSeat.install_hash && s.install_hash === targetSeat.install_hash)) {
+                matched.push({ grant: g, seat: s });
+              }
+            }
+          }
+          let revokedCount = 0;
+          const revokedSeats: string[] = [];
+          deps.store.db.transaction(() => {
+            for (const { grant: g, seat: s } of matched) {
+              if (deps.store.revokeSeat(g.id, s.id)) revokedCount++;
+              revokedSeats.push(s.id);
+              deps.llm?.forget(s.id);
+            }
+          }).immediate();
+          let keysDisabled = 0;
+          let keysFailed = 0;
+          for (const { grant: g, seat: s } of matched) {
+            if (!deps.store.keys(g.id, { seatId: s.id, live: true }).length) continue;
+            let client: LlmKeysClient | null = null;
+            try { client = (await deps.llmKeysFor?.(g)) ?? null; } catch { client = null; }
+            if (client) {
+              const w = await withdrawKeys(deps.store, client, g.id, s.id);
+              keysDisabled += w.disabled;
+              keysFailed += w.failed;
+            } else {
+              keysFailed += deps.store.keys(g.id, { seatId: s.id, live: true }).length;
+            }
+          }
+          audit({ event: 'instructor', grant: sessionIds[0], seat: seatId, outcome: keysFailed ? 'error' : 'ok', detail: 'revoke-seat', keysDisabled, keysFailed, peer });
+          return json({ ok: keysFailed === 0, seat: seatId, revokedSeats, alreadyRevoked: revokedCount === 0, keysDisabled, keysFailed }, keysFailed ? 503 : 200);
+        }
+
+        if (request.method === 'POST' && url.pathname === '/v1/grant/instructor/end-session') {
+          const body = await readJson(request, policy.relay.maxBodyBytes);
+          const grantParam = typeof body?.grant === 'string' ? body.grant.trim() : '';
+          const ids = grantParam ? bundles.grantIds(grantParam) : [];
+          if (!ids.length) return json({ error: { code: 'unknown-code', message: 'Unknown grant or code.' } }, 404);
+          let codesClosed = 0;
+          let seatsRevoked = 0;
+          let totalSeats = 0;
+          deps.store.db.transaction(() => {
+            for (const id of ids) {
+              deps.store.revokeGrant(id);
+              for (const c of deps.store.codes(id)) {
+                if (deps.store.revokeCode(id, c.code)) codesClosed++;
+              }
+              for (const s of deps.store.seats(id)) {
+                totalSeats++;
+                if (deps.store.revokeSeat(id, s.id)) seatsRevoked++;
+                deps.llm?.forget(s.id);
+              }
+            }
+          }).immediate();
+          let keysDisabled = 0;
+          let keysFailed = 0;
+          for (const id of ids) {
+            const live = deps.store.keys(id, { live: true }).length;
+            if (!live) continue;
+            const g = deps.store.grant(id)!;
+            let client: LlmKeysClient | null = null;
+            try { client = (await deps.llmKeysFor?.(g)) ?? null; } catch { client = null; }
+            if (client) {
+              const w = await withdrawKeys(deps.store, client, id);
+              keysDisabled += w.disabled;
+              keysFailed += w.failed;
+            } else {
+              keysFailed += live;
+            }
+          }
+          audit({ event: 'session-end', grant: ids[0], outcome: keysFailed ? 'error' : 'ok', seats: totalSeats, codes: codesClosed, keysDisabled, keysFailed, resetSignal: true, peer });
+          return json({ ok: keysFailed === 0, grant: ids[0], grants: ids, seatsRevoked, totalSeats, codesClosed, keysDisabled, keysFailed, resetSignal: true }, keysFailed ? 503 : 200);
+        }
+      }
+
       return refuseError('not-found', 404);
   }
+}
+
+export interface InstructorProviderSummary {
+  grantId: string;
+  provider: string;
+  label: string;
+  status: GrantRow['status'];
+  budgetMicros: number;
+  perSeatMicros: number;
+  spentMicros: number;
+  committedMicros: number;
+  remainingMicros: number;
+  budget: string;
+  perSeatShare: string;
+  spent: string;
+  remainingShare: string;
+}
+
+export interface InstructorSeatProviderUsage {
+  grantId: string;
+  provider: string;
+  seatId: string;
+  usedMicros: number;
+  committedMicros: number;
+  limitMicros: number;
+  remainingMicros: number;
+  used: string;
+  remaining: string;
+  runs: number;
+  revoked: boolean;
+}
+
+export interface InstructorSeatView {
+  seatId: string;
+  seatIds: string[];
+  name: string;
+  redeemedAt: string;
+  revoked: boolean;
+  released: boolean;
+  providers: InstructorSeatProviderUsage[];
+  totalUsedMicros: number;
+  totalRemainingMicros: number;
+  totalUsed: string;
+  totalRemaining: string;
+  totalRuns: number;
+}
+
+export interface InstructorSessionView {
+  grant: string;
+  label: string;
+  status: GrantRow['status'];
+  resetSignal: boolean;
+  totalBudgetMicros: number;
+  totalSpentMicros: number;
+  totalCommittedMicros: number;
+  totalRemainingMicros: number;
+  perSeatShareMicros: number;
+  budget: string;
+  spent: string;
+  remainingShare: string;
+  perSeatShare: string;
+  providers: InstructorProviderSummary[];
+  codes: Array<{ code: string; seats: number; used: number; revoked: boolean; until: string | null }>;
+  seats: InstructorSeatView[];
+}
+
+export interface InstructorViewResponse {
+  generatedAt: string;
+  sessions: InstructorSessionView[];
+}
+
+function safeTokenEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+}
+
+function bearerAny(request: Request): string | null {
+  const m = /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') ?? '');
+  return m?.[1]?.trim() || null;
+}
+
+function isLoopbackPeer(peer: string | null): boolean {
+  return peer === '127.0.0.1' || peer === '::1';
+}
+
+function seatUsedMicros(store: GrantStore, policy: GrantPolicy, grant: GrantRow, seatId: string): number {
+  if (policy.llmKeys[grant.provider]) {
+    const keys = store.keys(grant.id, { seatId });
+    if (keys.length) {
+      return keys.reduce((sum, k) => sum + (k.disabled_at ? (k.final_usage_micros ?? k.limit_micros) : k.usage_micros), 0);
+    }
+  }
+  return store.spent(grant.id, seatId);
+}
+
+function grantUsedMicros(store: GrantStore, policy: GrantPolicy, grant: GrantRow): number {
+  if (policy.llmKeys[grant.provider]) {
+    const keys = store.keys(grant.id);
+    if (keys.length) {
+      return keys.reduce((sum, k) => sum + (k.disabled_at ? (k.final_usage_micros ?? k.limit_micros) : k.usage_micros), 0);
+    }
+  }
+  return store.spent(grant.id);
+}
+
+/** Build the instructor console snapshot for one session (by grant ID or share code) or all sessions in the store. */
+export function buildInstructorSessions(store: GrantStore, policy: GrantPolicy, grantOrCode?: string, nowMs = Date.now()): InstructorViewResponse {
+  const bundles = new ClassBundles(store);
+  const seenPrimary = new Set<string>();
+  const sessionGroups: string[][] = [];
+
+  if (grantOrCode) {
+    const ids = bundles.grantIds(grantOrCode);
+    if (ids.length) sessionGroups.push(ids);
+  } else {
+    for (const g of store.grants()) {
+      const ids = bundles.grantIds(g.id);
+      const primaryId = ids[0] ?? g.id;
+      if (seenPrimary.has(primaryId)) continue;
+      seenPrimary.add(primaryId);
+      sessionGroups.push(ids);
+    }
+  }
+
+  const sessions: InstructorSessionView[] = [];
+  for (const ids of sessionGroups) {
+    const primary = store.grant(ids[0]!);
+    if (!primary) continue;
+    const providers: InstructorProviderSummary[] = [];
+    const seatMap = new Map<string, {
+      seatId: string;
+      seatIds: string[];
+      name: string;
+      redeemedAt: string;
+      revokedFlags: boolean[];
+      releasedFlags: boolean[];
+      providers: InstructorSeatProviderUsage[];
+    }>();
+
+    for (const gid of ids) {
+      const g = store.grant(gid);
+      if (!g) continue;
+      const spentMicros = grantUsedMicros(store, policy, g);
+      const committedMicros = store.committed(g.id);
+      const remainingMicros = Math.max(0, g.budget_micros - committedMicros);
+      providers.push({
+        grantId: g.id,
+        provider: g.provider,
+        label: g.label,
+        status: g.status,
+        budgetMicros: g.budget_micros,
+        perSeatMicros: g.per_seat_micros,
+        spentMicros,
+        committedMicros,
+        remainingMicros,
+        budget: usd(g.budget_micros),
+        perSeatShare: usd(g.per_seat_micros),
+        spent: usd(spentMicros),
+        remainingShare: usd(remainingMicros),
+      });
+
+      const runs = store.runs(g.id);
+      for (const s of store.seats(g.id)) {
+        const groupKey = s.install_hash || s.id;
+        const usedMicros = seatUsedMicros(store, policy, g, s.id);
+        const seatCommitted = store.committed(g.id, s.id);
+        const seatRemaining = policy.llmKeys[g.provider]
+          ? Math.max(0, g.per_seat_micros - usedMicros)
+          : Math.max(0, g.per_seat_micros - Math.max(usedMicros, seatCommitted));
+        const runCount = runs.filter((r) => r.seat_id === s.id).length;
+        const revoked = !!(s.revoked_at || s.withdrawn_at);
+        const released = !!s.released_at;
+
+        let entry = seatMap.get(groupKey);
+        if (!entry) {
+          entry = {
+            seatId: s.id,
+            seatIds: [],
+            name: s.name,
+            redeemedAt: s.redeemed_at,
+            revokedFlags: [],
+            releasedFlags: [],
+            providers: [],
+          };
+          seatMap.set(groupKey, entry);
+        }
+        entry.seatIds.push(s.id);
+        entry.revokedFlags.push(revoked);
+        entry.releasedFlags.push(released);
+        entry.providers.push({
+          grantId: g.id,
+          provider: g.provider,
+          seatId: s.id,
+          usedMicros,
+          committedMicros: seatCommitted,
+          limitMicros: g.per_seat_micros,
+          remainingMicros: seatRemaining,
+          used: usd(usedMicros),
+          remaining: usd(seatRemaining),
+          runs: runCount,
+          revoked,
+        });
+      }
+    }
+
+    const seats: InstructorSeatView[] = [...seatMap.values()].map((entry) => {
+      const totalUsedMicros = entry.providers.reduce((sum, p) => sum + p.usedMicros, 0);
+      const totalRemainingMicros = entry.providers.reduce((sum, p) => sum + p.remainingMicros, 0);
+      const totalRuns = entry.providers.reduce((sum, p) => sum + p.runs, 0);
+      return {
+        seatId: entry.seatId,
+        seatIds: entry.seatIds,
+        name: entry.name,
+        redeemedAt: entry.redeemedAt,
+        revoked: entry.revokedFlags.length > 0 && entry.revokedFlags.every(Boolean),
+        released: entry.releasedFlags.length > 0 && entry.releasedFlags.every(Boolean),
+        providers: entry.providers,
+        totalUsedMicros,
+        totalRemainingMicros,
+        totalUsed: usd(totalUsedMicros),
+        totalRemaining: usd(totalRemainingMicros),
+        totalRuns,
+      };
+    });
+
+    const totalBudgetMicros = providers.reduce((sum, p) => sum + p.budgetMicros, 0);
+    const totalSpentMicros = providers.reduce((sum, p) => sum + p.spentMicros, 0);
+    const totalCommittedMicros = providers.reduce((sum, p) => sum + p.committedMicros, 0);
+    const totalRemainingMicros = providers.reduce((sum, p) => sum + p.remainingMicros, 0);
+    const perSeatShareMicros = providers.reduce((sum, p) => sum + p.perSeatMicros, 0);
+    const codes = store.codes(primary.id).map((c) => ({
+      code: c.code,
+      seats: c.seats,
+      used: store.seatsUsed(c.code),
+      revoked: !!c.revoked_at,
+      until: c.expires_at,
+    }));
+
+    sessions.push({
+      grant: primary.id,
+      label: primary.label,
+      status: primary.status,
+      resetSignal: primary.status === 'revoked',
+      totalBudgetMicros,
+      totalSpentMicros,
+      totalCommittedMicros,
+      totalRemainingMicros,
+      perSeatShareMicros,
+      budget: usd(totalBudgetMicros),
+      spent: usd(totalSpentMicros),
+      remainingShare: usd(totalRemainingMicros),
+      perSeatShare: usd(perSeatShareMicros),
+      providers,
+      codes,
+      seats,
+    });
+  }
+
+  return { generatedAt: new Date(nowMs).toISOString(), sessions };
+}
+
+export function formatStaleAge(ms: number): string {
+  const clamped = Math.max(0, ms);
+  if (clamped < 1000) return 'stale (just now)';
+  if (clamped < 60_000) return `stale (${Math.floor(clamped / 1000)}s ago)`;
+  if (clamped < 3_600_000) return `stale (${Math.floor(clamped / 60_000)}m ago)`;
+  return `stale (${Math.floor(clamped / 3_600_000)}h ago)`;
+}
+
+export interface InstructorPollResult {
+  ok: boolean;
+  stale: boolean;
+  staleAgeMs: number | null;
+  staleLabel: string | null;
+  snapshot: InstructorViewResponse | null;
+  error?: string;
+}
+
+/** Stateful desktop instructor console poller: keeps the last valid snapshot and surfaces stale age when the relay is unreachable — never zeros. */
+export class InstructorConsolePoller {
+  private lastSnapshot: InstructorViewResponse | null = null;
+  private lastUpdatedMs: number | null = null;
+
+  constructor(private readonly options: { instructorToken?: string } = {}) {}
+
+  current(nowMs = Date.now()): { snapshot: InstructorViewResponse | null; staleAgeMs: number | null; staleLabel: string | null } {
+    if (this.lastUpdatedMs === null) return { snapshot: null, staleAgeMs: null, staleLabel: null };
+    const staleAgeMs = Math.max(0, nowMs - this.lastUpdatedMs);
+    return { snapshot: this.lastSnapshot, staleAgeMs, staleLabel: formatStaleAge(staleAgeMs) };
+  }
+
+  async poll(fetchImpl: (url: string, init?: RequestInit) => Promise<Response>, relayOrigin: string, nowMs = Date.now(), grantOrCode?: string): Promise<InstructorPollResult> {
+    const query = grantOrCode ? `?grant=${encodeURIComponent(grantOrCode)}` : '';
+    const headers: Record<string, string> = { accept: 'application/json' };
+    if (this.options.instructorToken) headers.authorization = `Bearer ${this.options.instructorToken}`;
+    try {
+      const response = await fetchImpl(`${relayOrigin.replace(/\/$/, '')}/v1/grant/instructor${query}`, { method: 'GET', headers });
+      if (!response.ok) {
+        const staleAgeMs = this.lastUpdatedMs !== null ? Math.max(0, nowMs - this.lastUpdatedMs) : null;
+        return {
+          ok: false,
+          stale: true,
+          staleAgeMs,
+          staleLabel: staleAgeMs !== null ? formatStaleAge(staleAgeMs) : 'Relay unreachable',
+          snapshot: this.lastSnapshot,
+          error: `HTTP ${response.status}`,
+        };
+      }
+      const data = await response.json() as Partial<InstructorViewResponse>;
+      if (!data || !Array.isArray(data.sessions)) {
+        const staleAgeMs = this.lastUpdatedMs !== null ? Math.max(0, nowMs - this.lastUpdatedMs) : null;
+        return {
+          ok: false,
+          stale: true,
+          staleAgeMs,
+          staleLabel: staleAgeMs !== null ? formatStaleAge(staleAgeMs) : 'Relay unreachable',
+          snapshot: this.lastSnapshot,
+          error: 'Invalid instructor snapshot',
+        };
+      }
+      const snapshot: InstructorViewResponse = {
+        generatedAt: typeof data.generatedAt === 'string' ? data.generatedAt : new Date(nowMs).toISOString(),
+        sessions: data.sessions,
+      };
+      this.lastSnapshot = snapshot;
+      this.lastUpdatedMs = nowMs;
+      return { ok: true, stale: false, staleAgeMs: 0, staleLabel: null, snapshot };
+    } catch (error) {
+      const staleAgeMs = this.lastUpdatedMs !== null ? Math.max(0, nowMs - this.lastUpdatedMs) : null;
+      return {
+        ok: false,
+        stale: true,
+        staleAgeMs,
+        staleLabel: staleAgeMs !== null ? formatStaleAge(staleAgeMs) : 'Relay unreachable',
+        snapshot: this.lastSnapshot,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+}
+
+export function renderInstructorConsoleHtml(initial?: InstructorViewResponse): string {
+  const initialJson = JSON.stringify(initial ?? { generatedAt: '', sessions: [] }).replace(/</g, '\\u003c');
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<title>Elanous Instructor Console</title>`
+    + `<style>body{font-family:system-ui,sans-serif;max-width:56rem;margin:2rem auto;padding:0 1rem;color:#111}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:1.5rem}.badge{font-size:.85rem;padding:.2rem .6rem;border-radius:999px;background:#eef}.stale{background:#fde68a;color:#92400e}.card{border:1px solid #ddd;border-radius:10px;padding:1rem;margin-bottom:1.25rem}table{width:100%;border-collapse:collapse;margin-top:.75rem}th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid #eee;font-size:.9rem}button{cursor:pointer;padding:.35rem .7rem;border:1px solid #ccc;border-radius:6px;background:#fff}button.danger{background:#b91c1c;color:#fff;border-color:#b91c1c}</style>`
+    + `</head><body>`
+    + `<header><h1>Instructor Console</h1><div><span id="relay-status" class="badge">Live</span> <button id="refresh-btn" type="button">Refresh</button></div></header>`
+    + `<main id="sessions"></main>`
+    + `<script>
+(function(){
+  var lastSnapshot = ${initialJson};
+  var parsedInit = lastSnapshot.generatedAt ? Date.parse(lastSnapshot.generatedAt) : NaN;
+  var lastUpdatedMs = lastSnapshot.sessions && lastSnapshot.sessions.length ? (Number.isFinite(parsedInit) ? parsedInit : Date.now()) : null;
+  function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return '&#'+c.charCodeAt(0)+';'; }); }
+  function staleText(ms){
+    if (ms == null) return 'Relay unreachable';
+    if (ms < 1000) return 'stale (just now)';
+    if (ms < 60000) return 'stale (' + Math.floor(ms/1000) + 's ago)';
+    return 'stale (' + Math.floor(ms/60000) + 'm ago)';
+  }
+  function render(snap, staleLabel){
+    var badge = document.getElementById('relay-status');
+    badge.textContent = staleLabel || 'Live';
+    badge.className = staleLabel ? 'badge stale' : 'badge';
+    var root = document.getElementById('sessions');
+    if (!snap || !snap.sessions || !snap.sessions.length) { root.innerHTML = '<p>No active or recent sessions.</p>'; return; }
+    root.innerHTML = snap.sessions.map(function(sess){
+      var providers = sess.providers.map(function(p){
+        return '<span><strong>' + esc(p.provider) + '</strong>: ' + esc(p.remainingShare) + ' left (used ' + esc(p.spent) + ' / ' + esc(p.budget) + ')</span>';
+      }).join(' · ');
+      var rows = sess.seats.map(function(seat){
+        var perProv = seat.providers.map(function(p){ return esc(p.provider) + ': ' + esc(p.used) + ' (' + esc(p.remaining) + ' left)'; }).join(' · ');
+        var action = seat.revoked ? '<span>Revoked</span>' : '<button type="button" data-revoke="' + esc(seat.seatId) + '" data-grant="' + esc(sess.grant) + '">Revoke now</button>';
+        return '<tr><td>' + esc(seat.name) + '</td><td>' + esc(seat.totalUsed) + '</td><td>' + esc(seat.totalRemaining) + '</td><td>' + perProv + '</td><td>' + action + '</td></tr>';
+      }).join('');
+      var endBtn = sess.status === 'revoked' ? '<span class="badge">Session ended · reset signal sent</span>' : '<button class="danger" type="button" data-end="' + esc(sess.grant) + '">End session</button>';
+      return '<section class="card"><div><strong>' + esc(sess.label) + '</strong> (' + esc(sess.status) + ') — Remaining share: <strong>' + esc(sess.remainingShare) + '</strong> · Per seat: ' + esc(sess.perSeatShare) + ' ' + endBtn + '</div>'
+        + '<div style="margin-top:.4rem;font-size:.9rem">' + providers + '</div>'
+        + '<table><thead><tr><th>Seat</th><th>Used</th><th>Remaining</th><th>Across providers</th><th>Action</th></tr></thead><tbody>' + (rows || '<tr><td colspan="5">No seats redeemed</td></tr>') + '</tbody></table></section>';
+    }).join('');
+  }
+  async function refresh(){
+    try {
+      var res = await fetch('/v1/grant/instructor' + (location.search || ''), { headers: { accept: 'application/json' } });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      var data = await res.json();
+      if (!data || !Array.isArray(data.sessions)) throw new Error('Invalid');
+      lastSnapshot = data;
+      lastUpdatedMs = Date.now();
+      render(lastSnapshot, null);
+    } catch (_e) {
+      render(lastSnapshot, staleText(lastUpdatedMs != null ? Date.now() - lastUpdatedMs : null));
+    }
+  }
+  document.getElementById('refresh-btn').addEventListener('click', refresh);
+  document.getElementById('sessions').addEventListener('click', async function(ev){
+    var t = ev.target;
+    try {
+      if (t && t.getAttribute('data-revoke')) {
+        await fetch('/v1/grant/instructor/revoke-seat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant: t.getAttribute('data-grant'), seat: t.getAttribute('data-revoke') }) });
+        await refresh();
+      } else if (t && t.getAttribute('data-end')) {
+        await fetch('/v1/grant/instructor/end-session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant: t.getAttribute('data-end') }) });
+        await refresh();
+      }
+    } catch (_e) {
+      render(lastSnapshot, staleText(lastUpdatedMs != null ? Date.now() - lastUpdatedMs : null));
+    }
+  });
+  render(lastSnapshot, null);
+})();
+</script></body></html>`;
 }

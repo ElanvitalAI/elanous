@@ -7,7 +7,7 @@ import { pickMeasured } from './kpi-capacity';
 
 const end = new Date('2026-12-04T09:43:00Z');
 const start = new Date('2026-12-04T08:43:00Z');
-const log = (n: number) => Array.from({ length: n }, (_, i) => `2026-12-04T09:${String(i + 1).padStart(2, '0')}:00+00:00\0sha${i}\0feat: thing ${i} (#${42700 + i})\0\0`).join('');
+const log = (n: number) => Array.from({ length: n }, (_, i) => `2026-12-04T09:${String(i + 1).padStart(2, '0')}:00+00:00\0${i.toString(16).padStart(40, '0')}\0feat: thing ${i} (#${42700 + i})\0\0`).join('');
 
 test('git counts all first-parent lands in the window', () => {
   expect(gitLandCount(start, end, () => ({ status: 0, stdout: log(13) }))).toBe(13);

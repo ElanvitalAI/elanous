@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-REMOVED-LINES-GO-TO-REPAIR": {
+      "expect": "green",
+      "reason": "A removed-line clash is handed to one repair cell in the collecting turn, preserves holds and enters the repair fleet.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

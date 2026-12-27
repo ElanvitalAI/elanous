@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { graphLayoutRef, parseGraphLayoutYaml, stringifyGraphLayoutYaml } from '../../graph-v2/layout-file.js';
 import { listActiveGraphVersions, loadGraphPublishPolicy } from '../../graph-runner/graph-publish.js';
+import { recordOwnerSave } from '../../graph-runner/owner-saves.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { debug } from '../../debug/log.js';
 import {
@@ -87,6 +88,8 @@ function why(value: unknown, fallback: string): string {
 }
 
 const BY = 'canvas';
+/** The version that is active now was saved by this door. */
+const savedHere = (id: string, deps: GraphsV2ApiDeps): void => { const now = pinActiveGraph(id, deps); if (now) recordOwnerSave(now.snapshotPath, now.yaml); };
 /** The freeze door is operator-gated (http-server): the one acting is the person at the console. */
 const FREEZE_BY = 'operator';
 
@@ -211,10 +214,11 @@ export async function handleGraphsV2(method: string, pathname: string, req: Requ
       const seeded = seedCanvasGraph(nextYaml, { by: BY, why: reason }, deps);
       debug.log('nexus.graphs-v2', 'seed', { id, ok: seeded.ok });
       if (!seeded.ok) return jsonResponse(seeded, seeded.error === 'checks_failed' ? 422 : 500);
+      savedHere(id, deps);
       return jsonResponse({ ok: true, changed: false, seeded: seeded.seeded, hash: seeded.hash });
     }
     debug.log('nexus.graphs-v2', 'apply', { id, ok: result.ok, ...(result.ok ? { changed: result.changed, hash: result.hash } : { error: result.error }) });
-    if (result.ok) return jsonResponse(result);
+    if (result.ok) { savedHere(id, deps); return jsonResponse(result); }
     const status = result.error === 'checks_failed' ? 422 : result.error === 'stale_base' ? 409 : result.error === 'graph_id_mismatch' ? 400 : 500;
     return jsonResponse(result, status);
   }
@@ -227,8 +231,8 @@ export async function handleGraphsV2(method: string, pathname: string, req: Requ
     if (target === null) return jsonResponse({ error: 'toHash or row is required' }, 400);
     const result = rollbackCanvas(id, target, { by: BY, why: why(parsed.why, 'canvas rollback') }, deps);
     debug.log('nexus.graphs-v2', 'rollback', { id, ok: result.ok, ...(result.ok ? { hash: result.hash } : { error: result.error }) });
-    if (result.ok) return jsonResponse(result);
-    return jsonResponse(result, result.error === 'store_failed' ? 500 : 404);
+    if (result.ok) { savedHere(id, deps); return jsonResponse(result); }
+    return jsonResponse(result, result.error === 'store_failed' ? 500 : result.error === 'checks_failed' ? 422 : 404);
   }
 
   if (pathname === IMPORT) {

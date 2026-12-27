@@ -23,6 +23,28 @@ const REPO_ROOT = resolve(import.meta.dir, '../../..');
 const SAMPLE_APP_DIR = join(REPO_ROOT, 'plugins', 'booth-edit-sample-app');
 
 describe('BOOTH-EDIT-SAMPLE-APP (0.4.17 P0): booth photo mask -> BYOK edit -> GLB -> folder & bucket save', () => {
+  test('empty brush submissions give one notice without touching the bridge, including repeated and concurrent submissions', async () => {
+    const calls: string[] = [];
+    const bridge: BoothDesktopBridge = {
+      async readProjectFile() { calls.push('read'); throw new Error('read failed'); },
+      async writeProjectFile() { calls.push('write'); throw new Error('unexpected write'); },
+      async uploadToOrgBucket() { calls.push('upload'); throw new Error('unexpected upload'); },
+      async invokeAiProxy() { calls.push('proxy'); throw new Error('unexpected proxy'); },
+    };
+    const input = { bridge, sourceRelativePath: 'photo.png', strokes: [], instruction: '', generateGlb: true, outputRelativePath: 'out.png', orgId: 'org', bucketKey: 'out.png' };
+    const first = await runBoothEditWorkflow(input);
+    const second = await runBoothEditWorkflow(input);
+    const concurrent = await Promise.all([runBoothEditWorkflow(input), runBoothEditWorkflow(input)]);
+    for (const result of [first, second, ...concurrent]) {
+      expect(result).toEqual({ mode: 'desktop-bridge', notice: 'Nothing was painted.', loadedFile: 'photo.png', maskStrokeCount: 0, editedImage: null, glbModel: null, savedProjectPath: null, uploadedBucketKey: null });
+    }
+    expect(calls).toEqual([]);
+    const fallback = await runBoothEditWorkflow({ ...input, bridge: null });
+    expect(fallback.mode).toBe('pwa-fallback');
+    expect(fallback.notice).toBe('Nothing was painted.');
+    await expect(runBoothEditWorkflow({ ...input, strokes: [{ x: 1, y: 1, radius: 1 }], instruction: 'edit' })).rejects.toThrow('read failed');
+    expect(calls).toEqual(['read']);
+  });
   test('executes full 5-step desktop workflow with synthetic BYOK proxy, GLB output, folder save, and org bucket upload', async () => {
     const proxyCalls: BoothEditProxyRequest[] = [];
     const savedFiles: Array<{ path: string; bytesBase64: string }> = [];

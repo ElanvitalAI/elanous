@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-REPAIR-MEASURES-BEFORE-LAUNCH": {
+      "expect": "green",
+      "reason": "Open PR touching the named test file holds the repair and is recorded.",
+      "greenSince": "2026-12-24 open PR file hold"
+    }
+  }
+}

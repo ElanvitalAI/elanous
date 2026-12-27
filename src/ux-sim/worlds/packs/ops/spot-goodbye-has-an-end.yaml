@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-GOODBYE-HAS-AN-END
+    module: src/ux-sim/sim-world/ops/spot-goodbye-has-an-end.ts

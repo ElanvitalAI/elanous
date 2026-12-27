@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/FU-EDGE-JUDGE-READS-EDGE-RULING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The default OP ruling is collected, cached and signed; main ruling cases remain adjudicated"
+    }
+  }
+}

@@ -2,17 +2,20 @@
 // Done when: sustained host-room queue pressure starts stopped sim-resume and verifies it running.
 // Done when: a keep-on refusal and a stop-guard lane denial leave their VMs running.
 // Done when: the YAML budget prevents a start when projected spend exceeds the monthly cap.
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { parse } from 'yaml';
-import { loadVmAutoscalePolicy, runAutoscaleNode } from '../../../res-graphs/vm-autoscale.js';
+import { liveDeps as liveAutoscaleDeps, loadVmAutoscalePolicy, runAutoscaleNode } from '../../../res-graphs/vm-autoscale.js';
+import { healing } from '../../../res-graphs/supply-value.js';
+import { writeHost } from '../../../resource-ledger/host-registry.js';
+import { resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import type { AutoscaleDeps, AutoscaleFacts, HostLoad } from '../../../res-graphs/vm-autoscale.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 type Vm = { state: 'running' | 'stopped'; load: number; keepOn?: boolean; guardDeny?: boolean;
   market?: 'spot' | 'fixed'; evidence?: 'missing' | 'expired'; noMajorReason?: boolean };
 type Graph = { entry_node: string; terminal_nodes: string[]; nodes: { node_id: string; recipe?: string; max_visits: number }[]; edges: { from: string; map: Record<string, string> }[] };
-const graph = parse(readFileSync('graphs/triggers/guardian-vm-autoscale.yaml', 'utf8')) as Graph;
+const graph = readGraphFile('graphs/triggers/guardian-vm-autoscale.yaml') as Graph;
 const write = (path: string, value: unknown) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value)); };
 
 function world(ctx: SimWorldScenarioContext, name: string, vms: Record<string, Vm>, pressure = false, spend = 0) {
@@ -144,6 +147,43 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const p = check('cross-month-running-fleet-nodeAct-refuses', [
       crossAct.actions, crossAct.vms['sim-resume']?.state, actDenied.outcome, actDenied.why,
     ], [[], 'stopped', 'fail', 'Fixed start no longer eligible']); if (p) return p;
+    // Real liveDeps.restartBridge: existing VMs without a fleet bridge row still restart, while bridge-backed VMs require an active HEAL bridge.
+    const liveBridge = world(ctx, 'live-bridge', {
+      'sim-idle': { state: 'running', load: 9 }, 'sim-bridged': { state: 'stopped', load: 0.4 },
+    }, true);
+    const live = liveAutoscaleDeps({ input: { vars: { stateRoot: liveBridge.deps.stateRoot, seatState: liveBridge.deps.seatState } } });
+    const ledgerPath = resourceLedgerPath(liveBridge.deps.stateRoot);
+    writeHost({ op: 'add', host: 'recovering', by: 'GUARDIAN', health: 'sanitizing', reason: 'Synthetic HEAL', addTags: ['role:gate'] }, { ledgerPath });
+    for (const h of ['minim5', 'msb1', 'minih']) writeHost({ op: 'add', host: h, by: 'GUARDIAN', health: 'degraded', reason: 'Synthetic unavailable', addTags: ['role:gate'] }, { ledgerPath });
+    for (const h of ['aws1', 'aws2', 'gcp1']) writeHost({ op: 'add', host: h, by: 'GUARDIAN', health: 'retired', reason: 'Synthetic unused', addTags: [] }, { ledgerPath });
+    const eta = new Date(Date.now() + 7_200_000), expiry = new Date(Date.now() + 8_100_000);
+    const bridge = { host: 'recovering', role: 'gate', eta: eta.toISOString(), expiry: expiry.toISOString() };
+    write(join(live.root, 'spot-workers/fleet.json'), {
+      workers: [{ host: 'sim-bridged', offerId: 'o1', provider: 'aws', market: 'on-demand', region: 'ap-northeast-2', zone: '2a',
+        type: 'r7i.4xlarge', instanceId: 'i-bridge', publicIp: null, tailnetIp: null, hourlyUsd: 1.28, state: 'ready',
+        launchedAt: '2026-12-14T20:00:00Z', stateAt: '2026-12-14T20:05:00Z', fixed: true, bridge }],
+      preemptions: [],
+    });
+    liveBridge.put('vm-autoscale/clock.json', { pressureSince: new Date(+liveBridge.deps.now - 1_200_000).toISOString(), idleSince: {}, lastAction: {} });
+    liveBridge.put('vm-roster/snapshot.json', {
+      ts: liveBridge.deps.now.toISOString(),
+      vms: [{ host: 'sim-idle', name: 'elanous-sim-idle', provider: 'aws', status: 'running', type: 'r7i.4xlarge', inMap: true, protect: false, hourlyUsd: 1.28, signal: '' }],
+    });
+    liveBridge.putState('loop-agents/guardian/stage-slots.json', {
+      at: liveBridge.deps.now.toISOString(),
+      stages: { land: { localRoom: 0, queueDepth: 1, kpi: { waitPerSlot: 5 }, blocked: 'host-room' } },
+    });
+    liveBridge.put('vm-autoscale/decision.json', {
+      ts: liveBridge.deps.now.toISOString(), choice: 'start', host: 'sim-bridged', confidence: 0.9,
+      decidedBy: 'rule-fallback', why: 'bridge restart check',
+    });
+    const existingAllowed = live.restartBridge!('sim-resume');
+    const missingHeal = await runAutoscaleNode('act', { ...liveBridge.deps, restartBridge: live.restartBridge }, ['act']);
+    healing(liveBridge.deps.stateRoot, 'recovering', 'capability-restore', eta);
+    const activeHeal = await runAutoscaleNode('act', { ...liveBridge.deps, restartBridge: live.restartBridge }, ['act']);
+    const q = check('live-restart-bridge-judgment', [
+      existingAllowed.allowed, missingHeal.outcome, missingHeal.why, activeHeal.outcome, liveBridge.vms['sim-bridged']?.state,
+    ], [true, 'fail', 'Missing active HEAL bridge', 'ok', 'running']); if (q) return q;
     return { ok: true };
   },
 }];

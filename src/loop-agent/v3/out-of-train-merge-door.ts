@@ -68,7 +68,7 @@ export function liveOutOfTrainDoors(o: OutOfTrainLive): OutOfTrainDoors {
         const gd = require('../../kit/gate-desk/live.js') as typeof import('../../kit/gate-desk/live.js');
         const { submit } = require('../../kit/gate-desk/index.js') as typeof import('../../kit/gate-desk/index.js');
         const { job } = submit(gd.liveDeskStore(o.stateRoot), gd.loadJobKinds(),
-          { kind: 'pregate-light', by: 'out-of-train-merge', params: { pr: String(pr), head: sha, regate: 'out-of-train' } }, Date.now());
+          { kind: 'pregate-light', by: 'out-of-train-merge', params: { pr: String(pr ?? 0), head: sha, regate: 'out-of-train' } }, Date.now());
         return { ok: true, job: job.key };
       } catch (e) { return { ok: false, why: (e instanceof Error ? e.message : String(e)).slice(0, 160) }; }
     }),

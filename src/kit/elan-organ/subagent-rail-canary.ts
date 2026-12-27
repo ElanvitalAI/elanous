@@ -3,7 +3,7 @@
 // Observation: one durable row per rail request. Basis: all three lane receipts.
 // Recovery: an unfinished owner requires reconciliation; failures leave a reason card.
 import { createFleetPool, type FleetPoolPorts, type PoolNotification } from '../../worker/fleet-pool.js';
-import { acceptSubagentCanary, canaryLedger } from '../../worker/fleet-canary-ledger.js';
+import { acceptSubagentCanary, canaryLedger, hostKey } from '../../worker/fleet-canary-ledger.js';
 import type { ResourceFacts } from '../resource-facts/index.js';
 
 export const canaryLanes = ['local', 'remote', 'spot'] as const;
@@ -52,7 +52,7 @@ export function subagentRailInstalled(root: string, event: { kind: 'rail-install
     const bodies = () => {
       const hosts = ports.facts().hosts.filter(h => h.source === 'ledger' && h.health === 'healthy' &&
         (lane === 'local' ? h.hq : !h.hq && Boolean(h.preemptible) === (lane === 'spot')));
-      return ports.pool.bodies().filter(b => b.kind === 'in-process' && hosts.some(h => h.host === b.host));
+      return ports.pool.bodies().filter(b => b.kind === 'in-process' && hosts.some(h => hostKey(h.host) === hostKey(b.host)));
     };
     const token = `canary:${event.request}:${lane}:${row.installSha}`;
     const pool = createFleetPool({ captain: token, ports: { ...ports.pool, bodies,

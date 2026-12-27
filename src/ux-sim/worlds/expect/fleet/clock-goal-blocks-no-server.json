@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CLOCK-GOAL-BLOCKS-NO-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A goal whose clock ran out waits by name on servers without a GitHub login while the goals behind it are placed, and goes on as a mission on the server that has one."
+    }
+  }
+}

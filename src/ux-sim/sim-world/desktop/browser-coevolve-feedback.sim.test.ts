@@ -20,6 +20,7 @@ test('BROWSER-COEVOLVE-FEEDBACK records two browser sessions and recovered provi
     random: () => 0.5,
     device() { throw new Error('This scene declares no SimKit devices'); },
     recorder: { ...recorder, event(name) { events.push(name); } },
+    readProduct: () => { throw new Error('Unexpected product read'); },
   };
   try {
     expect(await scenario.run(ctx)).toEqual({ ok: true });

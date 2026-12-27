@@ -4,24 +4,24 @@
 # burst-actuators.yaml hand_pool. Supervisor identity lives only in agent.yaml (CORE D18): this graph points at it —
 # primary = the guardian (graphs/loop-agents/guardian/agent.yaml supervises: hand-pool) · DSP writes
 # the demand rows this graph reads (signal only · it never scales).
-graph_id: hand-pool
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hand-pool
+  version: 1.0.0
+  layer: flow
+  purpose: 수호자 · 손 풀 — 사용 원장 ⊕ KPI ⊕ 압력 규칙으로 늘림/줄임
+cap: L3
 # authority = the registry's verb vocabulary (src/self-implement/graph-yaml.ts): repair = grow / shrink the pool through the seat
 # door · cleanup = close a low-use or no-first-turn hand. DSP is the demand signal (its rows), not a supervisor here.
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, cleanup] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, cleanup ] }
 loop:
   title: 수호자 · 손 풀 — 사용 원장 ⊕ KPI ⊕ 압력 규칙으로 늘림/줄임
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Every 5 min, LLM 0: sessions per hand from the work events (claimed → blocked | pr-opened | done | the ritual's released)
-    with coordinator · runtime · model · cost · result; usage per coordinator and per hand; KPIs (손 가동률 · 준비 칸/쉬는 손 ·
-    첫 턴 실패율) into {stateRoot}/loop-agents/guardian/hand-pool.json; working-without-cell feeds the stall ledger; cell-multi-writer sends one incident mail to the coordinator per window. Scale (live only): DSP's demand rows say ready ÷ idle
-    above ready_per_hand_default for sustain_up_min → open `step` hands through the burst seat door (max_hands · the day
-    budget); low use for low_util_window_min → close after the ritual's released row; no first turn in readback_min → close
-    and quarantine. Live from registration (11-29 14:0x «시뮬 월드 엣지 테스트 후 바로 실전»): no legacy path to cut
-    over from, so the registry registers it live — the sim world scenes (HAND-POOL-SCALE) are the evidence before landing.
+    Every 5 min, LLM 0: sessions per hand from the work events (claimed → blocked | pr-opened | done | the ritual's released) with coordinator · runtime · model · cost · result; usage per coordinator and per hand; KPIs (손 가동률 · 준비 칸/쉬는 손 · 첫 턴 실패율) into {stateRoot}/loop-agents/guardian/hand-pool.json; working-without-cell feeds the stall ledger; cell-multi-writer sends one incident mail to the coordinator per window. Scale (live only): DSP's demand rows say ready ÷ idle above ready_per_hand_default for sustain_up_min → open `step` hands through the burst seat door (max_hands · the day budget); low use for low_util_window_min → close after the ritual's released row; no first turn in readback_min → close and quarantine. Live from registration (11-29 14:0x «시뮬 월드 엣지 테스트 후 바로 실전»): no legacy path to cut over from, so the registry registers it live — the sim world scenes (HAND-POOL-SCALE) are the evidence before landing.
   owner: OP # failure cards → OP; the scale's write owner is loop:guardian (L0 RES)
   # MEMO-SKIP-KEEPS-SIGNAL-FRESH (12-10 02:5x KST): LLM 0 · ~2 s — the sense clock. As an ordinary think run it sat 45 min in
   # «hq_max − supervisor reserve reached for ordinary runs» (cap-deferred windows coalesced) and memo-skipped its repeats, so the
@@ -35,15 +35,15 @@ loop:
   failure:
     goal_deadline_min: 6
     max_attempts: 2
-    backoff_sec: [60]
-entry_node: tick
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:hand-pool-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

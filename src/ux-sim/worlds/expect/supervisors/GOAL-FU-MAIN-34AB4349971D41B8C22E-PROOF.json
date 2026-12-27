@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-34AB4349971D41B8C22E-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-34AB4349971D41B8C22E",
+      "reason": "The repaired summary literal has zero diagnostics, while removing its const tuple produces TS2322 mentioning SimSummaryIn."
+    }
+  }
+}

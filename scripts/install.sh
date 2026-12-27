@@ -809,6 +809,9 @@ else
   if [ -f "$REPO_ROOT/apps/pwa/out/index.html" ]; then
     (cd "$REPO_ROOT" && bun -e 'import { packPwaOutput } from "./scripts/lib/pack-pwa-output.ts"; packPwaOutput(process.argv[1], process.argv[2]);' "$REPO_ROOT" "$TARBALL")
   fi
+  if [ -d "$REPO_ROOT/src/ux-sim/worlds" ]; then
+    (cd "$REPO_ROOT" && bun -e 'import { packWorldsOutput } from "./scripts/lib/pack-pwa-output.ts"; packWorldsOutput(process.argv[1], process.argv[2]);' "$REPO_ROOT" "$TARBALL")
+  fi
   INSTALL_TARBALL="$TARBALL"
   METADATA_SOURCE="$REPO_ROOT"
   # Only a checkout install is this repo. A missing git or a failed
@@ -912,7 +915,7 @@ if [ -n "${STAGE_DIR:-}" ]; then
   fi
   RETIRED_DIR="$PREFIX/versions/.retired-$VERSION_NAME-$(date -u '+%Y%m%dT%H%M%SZ')-$$"
   # One atomic exchange (macOS renamex_np RENAME_SWAP · Linux renameat2 RENAME_EXCHANGE) so versions/<name>/ is never
-  # absent; where neither exists, two renames back to back in one process (a microsecond gap, not a whole `bun add`).
+  # absent. If the filesystem or OS cannot exchange directories, leave the existing installation untouched.
   if ! SWAP_MODE="$("$BUN_EXEC" -e '
     const { renameSync } = require("node:fs");
     const [live, stage, retired] = process.argv.slice(-3);
@@ -930,11 +933,7 @@ if [ -n "${STAGE_DIR:-}" ]; then
     } catch { swapped = false; }
     // After the exchange the old copy sits at the staging name; a failed rename leaves it there for prune (never deleted here).
     if (swapped) { try { renameSync(stage, retired); } catch {} process.stdout.write("exchange"); }
-    else {
-      renameSync(live, retired);
-      try { renameSync(stage, live); } catch (error) { renameSync(retired, live); throw error; }
-      process.stdout.write("rename");
-    }
+    else { throw new Error("atomic directory exchange unavailable; existing installation was not changed"); }
   ' "$VERSION_DIR" "$STAGE_DIR" "$RETIRED_DIR")"; then
     echo "⛔ could not swap the new copy into $VERSION_DIR — the running copy stays · current was not changed" >&2
     exit 1
@@ -1015,7 +1014,8 @@ bun -e '
   const commit = checkoutCommit || (/^[0-9a-f]{40}$/.test(packed.commit ?? "") ? packed.commit : "");
   const channel = installChannel === "official" && /^\d+\.\d+\.\d+$/.test(version) ? "official" : "dev";
   const builtAt = Number.isSafeInteger(packed.builtAt) && packed.builtAt > 0 && (!checkoutCommit || checkoutCommit === packed.commit) ? packed.builtAt : undefined;
-  console.log(JSON.stringify({version,versionDir,source,installedAt,channel,builtAt,...(commit ? {commit} : {})}));
+  const owner = process.env.ELANOUS_INSTALL_OWNER === "desktop-app" ? "desktop-app" : undefined;
+  console.log(JSON.stringify({version,versionDir,source,installedAt,channel,builtAt,...(commit ? {commit} : {}),...(owner ? {owner} : {})}));
 ' "$VERSION" "versions/$VERSION_NAME" "$METADATA_SOURCE" "$INSTALLED_AT" "${METADATA_COMMIT:-}" "$INSTALL_CHANNEL" \
   "$VERSION_DIR/node_modules/elanous/src/version/packed-revision.json" > "$PREFIX/.install-$$.json"
 # 판 폴더에도 같은 것을 둔다 — `elanous --version` 은 «자기 판»의 것을 읽는다(롤백한 판이 마지막 설치의 커밋을 말하지 않게).
@@ -1038,6 +1038,56 @@ bun -e '
 ' "$PREFIX" "versions/$VERSION_NAME"
 VERSION_ACTIVATED=1
 mv -f "$PREFIX/.install-$$.json" "$PREFIX/install.json"
+# Record the archive identity only after publication. Reinstalling the same
+# archive must not displace the last distinct one. This is provenance, not a
+# license to delete cache entries: other installs and tests may be using them.
+bun -e '
+  const fs = require("node:fs"), crypto = require("node:crypto"), path = require("node:path");
+  const [prefix, archive] = process.argv.slice(-2);
+  const file = path.join(prefix, "cache-archive-history.json"), temp = file + "." + process.pid, lock = file + ".lock";
+  let held = false;
+  try {
+    // Do not guess after an interrupted or concurrent writer: report and leave
+    // the old history intact. A stale lock needs human inspection.
+    fs.mkdirSync(lock); held = true;
+    const hasher = crypto.createHash("sha512");
+    for await (const chunk of Bun.file(archive).stream()) hasher.update(chunk);
+    const digest = hasher.digest("hex");
+    let old = {};
+    try { old = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { if (e.code !== "ENOENT") throw e; }
+    const valid = s => typeof s === "string" && /^[a-f0-9]{128}$/.test(s);
+    if ((old.current !== undefined && !valid(old.current)) || (old.previous !== undefined && !valid(old.previous))) throw new Error("invalid archive history");
+    const previous = old.current === digest ? old.previous : old.current;
+    const history = { current: digest, ...(valid(previous) && previous !== digest ? { previous } : {}) };
+    fs.writeFileSync(temp, JSON.stringify(history) + "\n", { mode: 0o600 });
+    fs.renameSync(temp, file);
+  } catch (e) {
+    console.error(`Could not record cache archive history: ${e.message}`);
+  } finally {
+    try { fs.rmSync(temp, { force: true }); } catch {}
+    if (held) try { fs.rmdirSync(lock); } catch {}
+  }
+' "$PREFIX" "$INSTALL_TARBALL" || echo 'Could not record cache archive history.' >&2
+# Report tarball cache entries whose identity cannot be established. Never remove
+# them: Bun's tarball keys do not identify the package they contain.
+bun -e '
+  const fs = require("node:fs"), path = require("node:path");
+  const root = process.argv.at(-1);
+  let names;
+  try { names = fs.readdirSync(root); } catch (e) {
+    if (e.code !== "ENOENT") console.error(`Could not inspect Bun cache ${root}: ${e.message}`);
+    process.exit(0);
+  }
+  for (const name of names) {
+    if (!name.startsWith("@T@")) continue;
+    const entry = path.join(root, name);
+    try {
+      if (!fs.lstatSync(entry).isDirectory()) throw new Error("not a directory");
+      const pkg = JSON.parse(fs.readFileSync(path.join(entry, "package.json"), "utf8"));
+      if (typeof pkg.name !== "string" || !pkg.name) throw new Error("missing package name");
+    } catch { console.error(`Unrecognized Bun cache entry retained: ${entry}`); }
+  }
+' "${BUN_INSTALL_CACHE_DIR:-${BUN_INSTALL:-$HOME/.bun}/install/cache}" || echo 'Could not inspect Bun cache.' >&2
 [ "$OWN_BUN_READY" -eq 0 ] || [ -z "$EARLIER_BUN" ] || [ "$EARLIER_BUN" = "$BUN_EXEC" ] || repoint_services "$EARLIER_BUN"
 
 # Darwin only: bun blocks dependency lifecycle scripts in the install prefix,
@@ -1049,6 +1099,19 @@ if [ "$(uname -s)" = "Darwin" ]; then
   else
     chmod +x "$PREFIX"/current/node_modules/node-pty/prebuilds/*/spawn-helper 2>/dev/null || true
   fi
+fi
+
+# The guardian's host-baseline may run less often than an upgrade permits.
+# Ask the newly installed relay door now, but do not disturb a pinned relay,
+# a different state directory, or an unknown/unreachable job.
+if [ "$(uname -s)" = "Darwin" ]; then
+  relay_resident="$("$PREFIX/bin/elanous" brain relay resident --hq 2>/dev/null)" || relay_resident=''
+  case "$relay_resident" in
+    'resident=no · '*' · stale, reinstall'*)
+      if ! "$PREFIX/bin/elanous" brain relay install --hq --drain --background; then
+        echo 'Warning: could not start the brain relay replacement; guardian will retry.' >&2
+      fi ;;
+  esac
 fi
 
 if [ "$MODIFY_PATH" -eq 1 ]; then

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-HANDS-OFF-ONE-FINISHER": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-HANDS-OFF-ONE-FINISHER",
+      "reason": "The shipped goal-to-main path exits the opener, lands and confirms through one finisher, removes only its clean owned worktree, and retains dirty or unknown folders."
+    }
+  }
+}

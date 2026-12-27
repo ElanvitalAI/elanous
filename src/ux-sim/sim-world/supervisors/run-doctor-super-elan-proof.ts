@@ -85,7 +85,7 @@ export async function exercise(root: string) {
   assert.equal(repairs.length, 4);
   assert.equal(rows().length, 31);
   assert.equal(new Set(rows().map(r => r.item)).size, 31);
-  const dispatch = (room: string[]) => dispatchOnce(store, kinds, { nowMs: now + 3600000, runnerHost: hq, alive: () => true, kill() {},
+  const dispatch = (room: string[]) => dispatchOnce(store, kinds, { nowMs: now + 60_000, runnerHost: hq, alive: () => true, kill() {},
     room: () => room.map(host => ({ host, free: 20, hq: host === hq })), launch: () => 55 });
   assert.equal(dispatch([source, hq]).launched.length, 0);
   const placed = dispatch([source, other, hq]).launched;

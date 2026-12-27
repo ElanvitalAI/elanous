@@ -13,6 +13,7 @@ for (const scene of simWorldScenarios) {
       expect(await scene.run({
         universeRoot: root, scenarioId: scene.id, seed: 1, world: 'supervisors', engine: 'legacy',
         random: () => 0.5, recorder, device: () => { throw new Error('No devices required'); },
+        readProduct: () => { throw new Error('Unexpected product read'); },
       })).toEqual({ ok: true });
     } finally {
       rmSync(root, { recursive: true, force: true });

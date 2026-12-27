@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RUN-DOCTOR-WALKS-AND-COMPARES": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Partial: shared P0 incident ladder routes RUN-DOCTOR through TC and OP."
+    }
+  }
+}

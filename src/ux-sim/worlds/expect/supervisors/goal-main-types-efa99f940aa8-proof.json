@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-EFA99F940AA8-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 MAIN-TYPES-EFA99F940AA8",
+      "reason": "The supervisor proof supplies the required product reader, verifies its literal type contract, and runs all five affected desktop scenarios through their real product paths.",
+      "productFiles": [
+        "src/cli/self-update.ts"
+      ]
+    }
+  }
+}

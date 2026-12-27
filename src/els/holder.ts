@@ -11,6 +11,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { onPtyEvent, startPty, unregisterPty, type WheelRoute } from '../pty-shell/registry.js';
+import { liveBuildFacts } from '../version/live-build-facts.js';
 import type { ElsPty } from './core.js';
 import { HOLDER_CONNECTION_LOST_REASON } from './space.js';
 import { peerPid, processIdentity, processStartStamp } from './peer-seat.js';
@@ -70,6 +71,10 @@ export interface HolderMeta {
   readonly title: string;
   readonly socketPath: string;
   readonly startedAt: number;
+  /** The holder process is distinct from the PTY child recorded in pid. */
+  readonly holderPid?: number;
+  readonly holderStartedAt?: number;
+  readonly holderSourceHead?: string | null;
   readonly processStart?: string;
   // JUD #128534: 홀더가 bind 시점에 기록하는 세대 nonce — 재결속(reattachHolder)이 이 값을 기대치로
   // 건네 홀더 세대(trusted generation)를 확인한다. 값이 없는 meta(기존 홀더)는 확인 없이 재결속한다(호환 범위).
@@ -104,7 +109,11 @@ export function loadHolderMeta(path: string): HolderMeta | undefined {
       || typeof raw.title !== 'string' || typeof raw.socketPath !== 'string' || typeof raw.startedAt !== 'number'
       || typeof raw.cols !== 'number' || typeof raw.rows !== 'number') return undefined;
     return { paneId: raw.paneId, ptyId: raw.ptyId, pid: raw.pid, cwd: raw.cwd, command: raw.command, title: raw.title,
-      socketPath: raw.socketPath, startedAt: raw.startedAt, ...(typeof raw.processStart === 'string' && raw.processStart ? { processStart: raw.processStart } : {}),
+      socketPath: raw.socketPath, startedAt: raw.startedAt,
+      ...(typeof raw.holderPid === 'number' && Number.isInteger(raw.holderPid) && raw.holderPid > 0 ? { holderPid: raw.holderPid } : {}),
+      ...(typeof raw.holderStartedAt === 'number' && Number.isFinite(raw.holderStartedAt) && raw.holderStartedAt > 0 ? { holderStartedAt: raw.holderStartedAt } : {}),
+      ...(raw.holderSourceHead === null || (typeof raw.holderSourceHead === 'string' && /^[0-9a-f]{7,40}$/iu.test(raw.holderSourceHead)) ? { holderSourceHead: raw.holderSourceHead } : {}),
+      ...(typeof raw.processStart === 'string' && raw.processStart ? { processStart: raw.processStart } : {}),
       ...(typeof raw.generationNonce === 'string' && raw.generationNonce ? { generationNonce: raw.generationNonce } : {}), cols: raw.cols, rows: raw.rows };
   } catch { return undefined; }
 }
@@ -409,8 +418,10 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
   }
   const born = processIdentity(handle.pid);
   const processStart = born?.pid === handle.pid && born.ppid === process.pid && born.startedMs >= beforeSpawn ? born.start : undefined;
+  const build = liveBuildFacts();
   const meta: HolderMeta = { paneId: start.paneId, ptyId: handle.id, pid: handle.pid, cwd: start.cwd, command: [...start.command],
-    title: start.title, socketPath, startedAt: handle.startedAt, ...(processStart ? { processStart } : {}),
+    title: start.title, socketPath, startedAt: handle.startedAt, holderPid: process.pid,
+    holderStartedAt: build.startedAtMs, holderSourceHead: build.runningSha, ...(processStart ? { processStart } : {}),
     ...(start.generationNonce ? { generationNonce: start.generationNonce } : {}), cols: handle.cols, rows: handle.rows };
   const metaPath = holderMetaPath(start.stateRoot, start.paneId);
   try { saveHolderMeta(metaPath, meta); } catch (error) {

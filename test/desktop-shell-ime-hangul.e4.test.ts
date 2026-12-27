@@ -33,23 +33,31 @@ class FakeElement {
   height = 0;
   clientWidth = 0;
   clientHeight = 0;
-  constructor(readonly tag: string, readonly ownerDocument: { createElement(tag: string): FakeElement }) {}
+  constructor(readonly tag: string, readonly ownerDocument: { createElement(tag: string): FakeElement; readonly body: FakeElement }) {}
   setAttribute(): void {}
   append(...nodes: FakeElement[]): void { for (const n of nodes) { n.parentElement = this; this.children.push(n); } }
   remove(): void { this.parentElement = null; }
   addEventListener(type: string, fn: Listener): void { (this.listeners.get(type) ?? this.listeners.set(type, []).get(type)!).push(fn); }
   removeEventListener(): void {}
   focus(): void {}
-  getContext(): unknown { return this.tag === 'canvas' ? { font: '', fillStyle: '', textBaseline: 'top', measureText: () => ({ width: 8 }), setTransform() {}, fillRect() {}, fillText() {} } : null; }
+  getContext(): unknown { return this.tag === 'canvas' ? { font: '', fillStyle: '', textBaseline: 'top', measureText: () => ({ width: 8 }), setTransform() {},
+    fillRect: (x: number, y: number, w: number, h: number) => { if (y === 0 && x === 0 && h > 12) this.drawn = []; this.bars.push([x, y, w, h].join(',')); },
+    fillText: (text: string, x: number, y: number) => { this.drawn.push({ text, x, y }); } } : null; }
+  /** The letters of the last frame, and where each stands. */
+  drawn: { text: string; x: number; y: number }[] = [];
+  bars: string[] = [];
   getBoundingClientRect() { return { left: 0, top: 0, width: parseFloat(this.style.width ?? '0'), height: parseFloat(this.style.height ?? '0') }; }
   fire(type: string, init: Record<string, unknown> = {}): { prevented: boolean } {
+    // A browser puts the typed text into the field before it fires «input».
+    if (type === 'input' && !init.isComposing && init.inputType === 'insertText') this.value += String(init.data ?? '');
     const state = { prevented: false };
     const event = { type, defaultPrevented: false, preventDefault: () => { state.prevented = true; event.defaultPrevented = true; }, ...init };
     for (const fn of this.listeners.get(type) ?? []) fn(event);
     return state;
   }
 }
-const doc = { createElement: (tag: string): FakeElement => new FakeElement(tag, doc) };
+const doc = { createElement: (tag: string): FakeElement => new FakeElement(tag, doc), get body(): FakeElement { return body; } };
+const body: FakeElement = new FakeElement('body', doc);
 
 /** keydown init: key · code · keyCode · isComposing (all modifiers off unless given). */
 const kd = (k: string, code: string, keyCode: number, isComposing: boolean, mods: Record<string, boolean> = {}) =>
@@ -64,7 +72,9 @@ async function surface() {
   await term.whenReady();
   const host = parent.children[0]!;
   const textarea = host.children.find(c => c.tag === 'textarea')!;
-  const preedit = host.children.find(c => c.className === 'ghostty-preedit')!;
+  const canvas = host.children.find(c => c.tag === 'canvas')!;
+  /** The next frame, as a person sees it: every letter with its place. */
+  const frame = async () => { await new Promise(resolve => setTimeout(resolve, 40)); return canvas.drawn.filter(d => d.text.trim()).map(d => `${d.text}@${d.x},${d.y}`); };
   /** One composing step: the IME's 229 keydown, then compositionupdate + its input event. */
   const compose = (text: string) => {
     textarea.fire('keydown', kd('Process', 'KeyG', 229, true));
@@ -72,37 +82,34 @@ async function surface() {
     textarea.fire('input', { inputType: 'insertCompositionText', data: text, isComposing: true });
   };
   const start = () => { textarea.fire('keydown', kd('Process', 'KeyG', 229, false)); textarea.fire('compositionstart', { data: '' }); };
-  return { term, sent, textarea, preedit, compose, start };
+  return { term, sent, textarea, canvas, frame, compose, start };
 }
 
 describe('TERM-IME-HANGUL a — the composing syllable is visible at the cursor', () => {
-  test('ㅎ → 하 → 한 shows over the cursor cell (2 columns), hides on commit, follows the cursor', async () => {
-    const { term, sent, textarea, preedit, compose, start } = await surface();
+  test('ㅎ → 하 → 한 shows over the cursor cell (2 columns), stays in place when it is finished, follows the cursor', async () => {
+    const { term, sent, textarea, canvas, frame, compose, start } = await surface();
     term.write('ls '); // the shell echoed «ls »: cursor at column 3 (cell 8px wide, 12px tall)
     start();
-    expect(preedit.style.display).toBe('none');
+    expect(await frame()).toEqual(['l@0,0', 's@8,0']);
+    canvas.bars = [];
     compose('ㅎ');
-    expect(preedit.textContent).toBe('ㅎ');
-    expect(preedit.style.display).toBe('block');
-    expect(preedit.style.left).toBe('24px');
-    expect(preedit.style.top).toBe('0px');
-    expect(preedit.style.minWidth).toBe('16px');
+    expect(await frame()).toEqual(['l@0,0', 's@8,0', 'ㅎ@24,0']);
+    expect(canvas.bars).toContain('24,0,16,12'); // two columns are covered
     compose('하');
     compose('한');
-    expect(preedit.textContent).toBe('한');
+    const composing = await frame();
+    expect(composing).toEqual(['l@0,0', 's@8,0', '한@24,0']);
     expect(sent).toEqual([]); // nothing reaches the PTY while composing
     textarea.fire('compositionend', { data: '한' });
     expect(sent).toEqual(['한']);
-    expect(preedit.style.display).toBe('none');
-    expect(preedit.textContent).toBe('');
+    expect(await frame()).toEqual(['l@0,0', 's@8,0']);
     term.write('한'); // echo: cursor now at column 5
+    expect(await frame()).toEqual(composing); // the finished syllable stands exactly where the composing one stood
     start();
     compose('ㄱ');
-    expect(preedit.style.left).toBe('40px');
-    term.write('\r\n$ '); // output moved the cursor while composing: the box follows on the next frame
-    await new Promise(resolve => setTimeout(resolve, 40));
-    expect(preedit.style.left).toBe('16px');
-    expect(preedit.style.top).toBe('12px');
+    expect(await frame()).toEqual([...composing, 'ㄱ@40,0']);
+    term.write('\r\n$ '); // output moved the cursor while composing: the letter follows on the next frame
+    expect(await frame()).toContain('ㄱ@16,12');
     term.dispose();
   });
 });
@@ -256,5 +263,21 @@ describe('TERM-IME-HANGUL d — wide characters', () => {
       'key', 'key', 'ime', 'ime',
       'key',
     ]);
+  });
+});
+
+describe("an iPad's on-screen keyboard — no composition events, the letter before the cursor is rewritten", () => {
+  test('ㅎ → 하 → 한 → 한글 joins in the shell; a click between words starts a fresh word', async () => {
+    const { term, sent, textarea } = await surface();
+    const type = (value: string) => { textarea.fire('keydown', kd(value.slice(-1), '', 0, false)); textarea.value = value; textarea.fire('input', { inputType: 'insertText', data: '', isComposing: false }); };
+    for (const value of ['ㅎ', '하', '한', '한ㄱ', '한그', '한글']) type(value);
+    expect(sent.join('')).toBe('ㅎ\x7f하\x7f한ㄱ\x7f그\x7f글');
+    expect(textarea.value).toBe('한글'); // kept: Safari's keyboard reads it to join the next letter
+    body.fire('pointerdown');
+    expect(textarea.value).toBe('');
+    sent.length = 0;
+    type('ㄴ');
+    expect(sent.join('')).toBe('ㄴ');
+    term.dispose();
   });
 });

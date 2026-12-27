@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF": {
+      "expect": "green",
+      "reason": "12-23: two bodies ended with a finished commit and no receipt, so the commit stayed on its host. RED before: not pushed.",
+      "greenSince": "2026-12-23 FLEET-FINISHES-COMMIT"
+    },
+    "fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF-RED": {
+      "expect": "green",
+      "reason": "The fleet never pushes a commit whose own scene is red. RED before: the body was told only that a receipt is missing.",
+      "greenSince": "2026-12-23 FLEET-FINISHES-COMMIT"
+    },
+    "fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF-BLOCKED": {
+      "expect": "green",
+      "reason": "12-23: a body committed a red scene, answered BLOCKED and was counted as done. RED before: done.",
+      "greenSince": "2026-12-23 FLEET-FINISHES-COMMIT"
+    },
+    "fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF-EXISTING-PACK": {
+      "expect": "green",
+      "reason": "A commit that adds a scene to an existing pack YAML runs only the new scene and pushes. RED before: only added pack files were scanned.",
+      "greenSince": "2026-12-23 FLEET-FINISHES-COMMIT"
+    },
+    "fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF-BLOCKED-RED": {
+      "expect": "green",
+      "reason": "An in-process body that says BLOCKED on a red scene is asked once and ends incomplete. RED before: closing was not set when codeGap returned an error.",
+      "greenSince": "2026-12-23 FLEET-FINISHES-COMMIT"
+    },
+    "fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF-STOP-SCENE": {
+      "expect": "green",
+      "reason": "Stopping a capsule while its scene is running aborts the scene without blocking the event loop. RED before: spawnSync blocked the event loop.",
+      "greenSince": "2026-12-23 FLEET-FINISHES-COMMIT"
+    },
+    "fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF-BODY-WRAP-FLEET-STEP": {
+      "expect": "green",
+      "reason": "A body that commits and ends blocked on a fleet step (push/PR) is delivered without a body-wrap work retry. RED before: openWork compared async bodyGap() directly to null.",
+      "greenSince": "2026-12-23 LAND-REPAIR-51342"
+    }
+  }
+}

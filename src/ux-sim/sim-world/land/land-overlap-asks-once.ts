@@ -42,7 +42,59 @@ async function pick(cars: readonly Car[], peers: Map<number, Car>, turn?: (n: nu
 }
 const pair = (a: Car, b: Car, git: ReturnType<typeof world>['git']) => landOverlap({ files: a.files!, head: a.head }, { files: b.files!, head: b.head }, git as never);
 
+// Eight candidates reproduce the size of the stalled pick. Only the queue, resolver and train execution are external ports.
+async function eightAtIntake(x: ReturnType<typeof world>, departAt?: number) {
+  const extra = [5, 6, 7, 8].map(n => x.add(n, `src/own-${n}.ts`, `export const own = ${n}; // ${seq}\n`));
+  x.w.l(['fetch', '-q', 'origin']);
+  const candidates = [...x.cars, ...extra, x.user];
+  const base = parseLandTrainPolicy(loadLandTrainPolicyFile());
+  const policy = { ...base, intake: { ...base.intake, workers: 2 }, train: { ...base.train, minCars: 1, maxCars: 8 } };
+  let lines: QueueLine[] = [{ pr: x.type.pr, note: 'sim' }], turns = 0, ticking = false, finished = false, timedOut = false;
+  const rides: number[][] = [], events: Record<string, unknown>[] = [];
+  let release!: () => void;
+  const firstRide = new Promise<void>(resolve => { release = resolve; });
+  const beat = () => { if (ticking) { turns++; if (turns === departAt) release(); setImmediate(beat); } };
+  const timeout = setTimeout(() => { timedOut = true; finished = true; ticking = false; lines = []; release(); }, 15000);
+  try {
+    await serveQueue({
+      queue: { read: () => lines.slice(), take: prs => { lines = lines.filter(l => !prs.includes(l.pr)); }, requeue: back => { lines.push(...back); } },
+      resolve: async prs => ({ cars: [x.type, ...candidates].filter(c => prs.includes(c.pr)), skipped: [] }),
+      runTrain: async train => {
+        rides.push(train.map(c => c.pr).sort((a, b) => a - b));
+        if (rides.length === 1) { lines.push(...candidates.map(c => ({ pr: c.pr, note: 'sim' }))); ticking = true; setImmediate(beat); await firstRide; }
+        else { finished = true; ticking = false; lines = []; release(); }
+        return { ...emptyTrainResult(), status: 'done' };
+      },
+      ledger: event => { events.push(event); }, wait: () => new Promise(r => setImmediate(r)), stop: () => finished,
+    }, policy);
+  } finally { clearTimeout(timeout); ticking = false; release(); }
+  return { rides, events, turns, timedOut, remaining: lines.map(l => l.pr) };
+}
+
 const CASES: Record<string, (x: ReturnType<typeof world>) => Promise<unknown>> = {
+  // E1: the incident-sized pick must not monopolize the event loop while it asks about eight candidates.
+  'E1-EIGHT-CANDIDATES-YIELD': async x => {
+    const r = await eightAtIntake(x);
+    return (!r.timedOut && r.turns >= 8)
+      || `Expected at least 8 event-loop turns and no timeout while picking 8 candidates; observed ${r.turns} turns and timeout=${r.timedOut}.`;
+  },
+  // U1: observe both the live intake's decisions and its actual train executions, not a separate overlap calculation.
+  'U1-EIGHT-CANDIDATES-REAL-INTAKE': async x => {
+    const r = await eightAtIntake(x);
+    const taken = r.events.filter(e => e.event === 'train.take').map(e => e.prs);
+    const skip = r.events.some(e => e.event === 'train.intake-skip' && Array.isArray(e.skipped)
+      && e.skipped.some((s: { pr?: number; reason?: string }) => s.pr === x.user.pr && s.reason === 'busy-files'));
+    const expected = '[[11],[1,2,3,5,6,7,8]]';
+    return (!r.timedOut && JSON.stringify(r.rides) === expected && JSON.stringify(taken) === expected && skip)
+      || `Expected real intake rides and take events ${expected} and busy-files skip for PR 4; observed rides ${JSON.stringify(r.rides)}, takes ${JSON.stringify(taken)}, skip ${skip}, timeout ${r.timedOut}.`;
+  },
+  'U1-PEER-LEAVES-REAL-INTAKE': async x => {
+    const r = await eightAtIntake(x, 1);
+    const taken = r.events.filter(e => e.event === 'train.take').map(e => Array.isArray(e.prs) ? [...e.prs].sort((a, b) => a - b) : e.prs);
+    const expected = '[[11],[1,2,3,4,5,6,7,8]]';
+    return (!r.timedOut && JSON.stringify(r.rides) === expected && JSON.stringify(taken) === expected)
+      || `Expected real intake rides and takes ${expected} after the peer leaves during a pick; observed rides ${JSON.stringify(r.rides)}, takes ${JSON.stringify(taken)}, timeout ${r.timedOut}.`;
+  },
   // U1: inject the same overlap into the live serve intake, not the pick helper or a shadow calculation.
   'SERVE-INTAKE': async x => {
     const base = parseLandTrainPolicy(loadLandTrainPolicyFile());
@@ -71,7 +123,45 @@ const CASES: Record<string, (x: ReturnType<typeof world>) => Promise<unknown>> =
     } finally { clearTimeout(timeout); ticking = false; }
     const skip = events.find(e => e.event === 'train.intake-skip' && Array.isArray(e.skipped)
       && e.skipped.some((s: { pr?: number; reason?: string }) => s.pr === x.user.pr && s.reason === 'busy-files'));
-    return (JSON.stringify(rides) === '[[11],[1,2,3]]' && turns >= 3 && !!skip) || { rides, turns, events };
+    return (JSON.stringify(rides) === '[[11],[1,2,3]]' && turns >= 3 && !!skip)
+      || `Expected rides [[11],[1,2,3]], at least 3 event-loop turns and busy-files skip for PR ${x.user.pr}; observed rides ${JSON.stringify(rides)}, turns ${turns}, skip ${!!skip}. Events: ${JSON.stringify(events)}`;
+  },
+  // E1: an unreadable commit is not an answer; the real intake must reconsider it after recovery.
+  'SERVE-UNREADABLE-RECOVERS': async x => {
+    const base = parseLandTrainPolicy(loadLandTrainPolicyFile());
+    const policy = { ...base, intake: { ...base.intake, workers: 2 }, train: { ...base.train, minCars: 1, maxCars: 4 } };
+    const candidate = x.cars[0]!;
+    let lines: QueueLine[] = [{ pr: x.type.pr, note: 'sim' }];
+    let recovered = false, finished = false, timedOut = false;
+    const rides: number[][] = [];
+    const skips: string[] = [];
+    let release!: () => void;
+    const firstRide = new Promise<void>(resolve => { release = resolve; });
+    const timeout = setTimeout(() => { timedOut = true; finished = true; lines = []; release(); }, 3000);
+    try {
+      await serveQueue({
+        queue: { read: () => lines.slice(), take: prs => { lines = lines.filter(l => !prs.includes(l.pr)); }, requeue: back => { lines.push(...back); } },
+        resolve: async prs => ({ cars: [x.type, { ...candidate, head: recovered ? candidate.head : '0'.repeat(40) }].filter(c => prs.includes(c.pr)), skipped: [] }),
+        runTrain: async train => {
+          rides.push(train.map(c => c.pr));
+          if (rides.length === 1) { lines.push({ pr: candidate.pr, note: 'sim' }); await firstRide; }
+          else { finished = true; lines = []; release(); }
+          return { ...emptyTrainResult(), status: 'done' };
+        },
+        ledger: e => {
+          if (e.event === 'train.intake-skip' && Array.isArray(e.skipped)) {
+            for (const s of e.skipped as { pr?: number; reason?: string }[]) {
+              if (s.pr === candidate.pr) { skips.push(s.reason ?? 'missing'); recovered = true; }
+            }
+          }
+        },
+        wait: () => new Promise(r => setImmediate(r)), stop: () => finished,
+      }, policy);
+    } finally { clearTimeout(timeout); release(); }
+    const expected = `unreadable candidate deferred busy-files then recovered candidate boards while peer is in flight`;
+    const observed = `skips=${JSON.stringify(skips)} rides=${JSON.stringify(rides)} timedOut=${timedOut}`;
+    return (!timedOut && skips[0] === 'busy-files' && JSON.stringify(rides) === `[[${x.type.pr}],[${candidate.pr}]]`)
+      || `Expected ${expected}; observed ${observed}.`;
   },
   // other work gets the process between two questions, and the type's user still waits for the car that changes the type
   'PICK': async x => { const r = await pick([...x.cars, x.user], new Map([[11, x.type], [12, x.flying]]));

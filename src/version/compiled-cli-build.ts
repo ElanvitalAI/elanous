@@ -5,6 +5,7 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
 import { cpus, hostname, loadavg, setPriority, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { closedParts } from '../closed-folder.js';
 import { debug } from '../debug/log.js';
 import { elanousInvocation } from '../instance/spawn-elanous.js';
 import { withOpsValues } from '../kit/ops-values/reader.js';
@@ -49,6 +50,7 @@ export function entryFiles(pkg: string, patterns: readonly string[]): string[] {
     const dir = p.slice(0, -'/*.ts'.length);
     for (const f of readdirSync(join(pkg, dir))) if (/\.ts$/u.test(f) && !/\.(?:test|d)\.ts$/u.test(f)) out.add(`${dir}/${f}`);
   }
+  for (const part of closedParts(pkg)) out.add(part);
   return [...out].sort();
 }
 
@@ -120,8 +122,9 @@ export function buildCompiledCli(installRoot: string, ports: CompiledCliPorts = 
     // `noCheck` is TypeScript's own switch. Types are checked after landing, so one wrong type anywhere on main would keep every machine on source.
     // The compiler keeps its run-time guards, and the probes below decide. The file stands alone: an installed copy ships no tsconfig.json.
     writeFileSync(config, JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'bundler', jsx: 'react-jsx', esModuleInterop: true, strict: true, skipLibCheck: true, noCheck: true } }));
+    const sources = ports.sources(pkg);
     const built = ports.run(ports.bun, ['compile', '--compile-in-place', '--no-compile-runtime', '--aot-allow-code-from-disk', '--external', '*.html', `--tsconfig-override=${config}`, '--outfile', next,
-      'bin/elanous.mjs', ...ports.sources(pkg)], { cwd: pkg, timeoutMs: Math.max(1, leftMs(policy.timeoutMin * 60_000)) });
+      'bin/elanous.mjs', ...sources], { cwd: pkg, timeoutMs: Math.max(1, leftMs(policy.timeoutMin * 60_000)) });
     if (built.status !== 0) {
       const lines = `${built.stdout}\n${built.stderr}`.replace(/\x1b\[[0-9;]*m/gu, '').split('\n').map(l => l.trim());
       const errors = lines.flatMap((l, i) => l.startsWith('error') ? [`${l.slice(0, 120)} ${lines.slice(i + 1, i + 9).find(x => x.startsWith('at '))?.replace(/^.*node_modules\/elanous\//u, '') ?? ''}`.trim()] : []);
@@ -138,7 +141,7 @@ export function buildCompiledCli(installRoot: string, ports: CompiledCliPorts = 
     }
     if (current() !== dir) return say('source', 'another version was installed during the build');
     renameSync(next, join(dir, COMPILED));
-    writeFileSync(`${ready}.next`, JSON.stringify({ bun: ports.bunVersion, platform: `${process.platform}-${process.arch}`, roots: policy.roots, bytes: statSync(join(dir, COMPILED)).size } satisfies CompiledReady));
+    writeFileSync(`${ready}.next`, JSON.stringify({ bun: ports.bunVersion, platform: `${process.platform}-${process.arch}`, roots: policy.roots, bytes: statSync(join(dir, COMPILED)).size, scripts: sources } satisfies CompiledReady));
     renameSync(`${ready}.next`, ready);
     isReady = true;
     return say('ready', `${policy.probes.length} probes answer the same`);

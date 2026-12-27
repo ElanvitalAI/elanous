@@ -31,6 +31,7 @@ import { saveMaintState } from '../../../guardian-agent/maintenance.js';
 import { readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
 import { foldWorld } from '../../../resource-ledger/world-registry.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
+import { liveHostSpreadPolicy } from '../../../kit/resource-facts/host-spread.js';
 import { eligibility, hostsFor } from '../../../kit/resource-facts/route.js';
 import { planRemoteLane } from '../../../kit/stage-slots/index.js';
 import { isMaintenanceDrop } from '../../../kit/stage-slots/live.js';
@@ -257,8 +258,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const pool = resolveFacts({ actors: [], policy: null, now }).hosts.filter(f => f.roles.includes('gate') && !f.paid && !f.hq).map(f => f.host);
         const target = pool.at(-1);
         if (!target || pool.length < 2) return fail('fixture', `seed ${seed}: gate hosts ${pool}`);
-        const probe = (when: Date) => writeHostFacts(pool.map(h => ({ host: h, reachable: true, load1: 2, ncpu: 16, diskFreeMb: 50_000 })), when, ledger);
-        const hostProbe = (h: string) => ({ host: h, reachable: true, load1: 2, ncpu: 16, diskFreeMb: 50_000 });
+        const probe = (when: Date) => writeHostFacts(pool.map(h => ({ host: h, reachable: true, load1: 2, ncpu: 16, diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb })), when, ledger);
+        const hostProbe = (h: string) => ({ host: h, reachable: true, load1: 2, ncpu: 16, diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb });
         const factsAt = (when: Date) => resolveFacts({ actors: foldWorld(readResourceLedger(ledger), when).actors, policy: null, now: when });
         const laneRoom = (when: Date, prevOpen: readonly string[]) => planRemoteLane({ hosts: factsAt(when).hosts.filter(f => f.roles.includes('gate'))
           .map(f => { const e = eligibility(f, 'tsc'); return { host: f.host, ok: e.ok, why: e.why, capacity: null, active: 0 }; }),
@@ -269,6 +270,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const start = new Date(now.getTime() + 60_000); const end = new Date(start.getTime() + (120 + seed) * 60_000);
         saveMaintState(target, { phase: 'maintenance', defers: 0, windowStart: start.toISOString(), windowEnd: end.toISOString() }, start.toISOString(), ledger);
         const inside = new Date(start.getTime() + 30 * 60_000);
+        probe(inside); // Keep the other hosts fresh while the target is reserved.
         const input = { ...tp(seed, { lands: 20, ready: 30 }), now: inside.toISOString() };
         const situation = writeSituation(root, input, dir, { reviewCap: () => 2, resourceLedger: ledger });
         const block = situationBlock(dir);

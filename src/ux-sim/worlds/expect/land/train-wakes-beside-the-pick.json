@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-WAKES-BESIDE-THE-PICK-GOES": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TRAIN-WAKES-BESIDE-THE-PICK",
+      "reason": "While a parked PR is read for long, the PRs in line ride; the parked one rides after it, once."
+    },
+    "land/TRAIN-WAKES-BESIDE-THE-PICK-GONE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TRAIN-WAKES-BESIDE-THE-PICK",
+      "reason": "A parked PR that ended while it was read leaves no row and does not ride."
+    },
+    "land/TRAIN-WAKES-BESIDE-THE-PICK-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TRAIN-WAKES-BESIDE-THE-PICK",
+      "reason": "Two callers never read twice at the same time."
+    },
+    "land/TRAIN-WAKES-BESIDE-THE-PICK-STUCK": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TRAIN-WAKES-BESIDE-THE-PICK",
+      "reason": "A read that never ends is seen by the watchdog."
+    },
+    "land/TRAIN-WAKES-BESIDE-THE-PICK-DRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TRAIN-WAKES-BESIDE-THE-PICK",
+      "reason": "An upgrade while a parked PR is read leaves every line exactly once."
+    },
+    "land/TRAIN-WAKES-BESIDE-THE-PICK-SHORT": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TRAIN-WAKES-BESIDE-THE-PICK",
+      "reason": "A short read is waited for: what it wakes is in this pick."
+    },
+    "land/TRAIN-WAKES-BESIDE-THE-PICK-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TRAIN-WAKES-BESIDE-THE-PICK",
+      "reason": "A GREEN that comes while the train picks is taken in at once, not after the idle wait."
+    }
+  }
+}

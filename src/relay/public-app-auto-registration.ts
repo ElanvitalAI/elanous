@@ -570,47 +570,12 @@ export function createRelayAutoAppRegistrar(options: {
       throw error;
     }
   };
-  return {
-    register(
-      authenticatedServerId: string,
-      authenticatedOwnerId: string,
-      input: AutoPublicAppRegistration,
-    ) {
-      const row = validRegistration(input, now());
-      if (
-        !row ||
-        row.serverId !== authenticatedServerId ||
-        row.ownerId !== authenticatedOwnerId
-      ) {
-        throw new Error("auto registration authenticated binding refused");
-      }
-      const staticPolicy = options.staticPolicy();
-      if (
-        staticPolicy.hostOwnerMemberIds.get(authenticatedServerId) !==
-          authenticatedOwnerId ||
-        !staticPolicy.trustedHostKeys.has(authenticatedServerId) ||
-        staticPolicy.publicDispatchRoutes.get(row.user)?.serverId !==
-          authenticatedServerId
-      ) {
-        throw new Error("auto registration host or handle is not pinned");
-      }
-      const store = loadRows();
-      const rows = [...store.apps];
-      const existing = rows.find(
-        (item) => item.user === row.user && item.app === row.app,
-      );
-      if (existing) {
-        if (JSON.stringify(existing) === JSON.stringify(row)) return;
-        throw new Error("auto registration app collision");
-      }
-      rows.push(row);
-      applyRows(rows, false, store.pins);
-    },
-    pinHandle(
+  const pinHandle = (
       authenticatedServerId: string,
       authenticatedOwnerId: string,
       input: { user: string; memberId: string },
-    ) {
+      verified: boolean,
+    ) => {
       if (
         typeof input.memberId !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(input.memberId)
@@ -624,7 +589,7 @@ export function createRelayAutoAppRegistrar(options: {
       const claimOwnerId = staticPolicy.publicHandleClaimOwners?.get(
         input.user,
       );
-      if (claimOwnerId !== authenticatedOwnerId)
+      if (!verified && claimOwnerId !== authenticatedOwnerId)
         throw new Error("auto handle pin member has not claimed the handle");
       const pin = validHandlePin({
         user: input.user,
@@ -661,15 +626,57 @@ export function createRelayAutoAppRegistrar(options: {
         (item) => item.serverId === pin.serverId,
       );
       if (serverCollision) {
-        // A current, independently verified claim may replace a stale pin only
-        // after the policy authority has withdrawn the previous claim.
+        // A live authority check can replace a stale pin immediately. Legacy
+        // callers must wait until the static policy withdraws the previous claim.
         if (serverCollision.ownerId !== authenticatedOwnerId ||
-            staticPolicy.publicHandleClaimOwners?.has(serverCollision.user))
+            (!verified && staticPolicy.publicHandleClaimOwners?.has(serverCollision.user)))
           throw new Error("auto handle pin server already routes a handle");
         applyRows(store.apps, false, [...store.pins.filter((item) => item !== serverCollision), pin]);
         return;
       }
       applyRows(store.apps, false, [...store.pins, pin]);
+    };
+  return {
+    register(
+      authenticatedServerId: string,
+      authenticatedOwnerId: string,
+      input: AutoPublicAppRegistration,
+    ) {
+      const row = validRegistration(input, now());
+      if (
+        !row ||
+        row.serverId !== authenticatedServerId ||
+        row.ownerId !== authenticatedOwnerId
+      ) {
+        throw new Error("auto registration authenticated binding refused");
+      }
+      const staticPolicy = options.staticPolicy();
+      if (
+        staticPolicy.hostOwnerMemberIds.get(authenticatedServerId) !==
+          authenticatedOwnerId ||
+        !staticPolicy.trustedHostKeys.has(authenticatedServerId) ||
+        staticPolicy.publicDispatchRoutes.get(row.user)?.serverId !==
+          authenticatedServerId
+      ) {
+        throw new Error("auto registration host or handle is not pinned");
+      }
+      const store = loadRows();
+      const rows = [...store.apps];
+      const existing = rows.find(
+        (item) => item.user === row.user && item.app === row.app,
+      );
+      if (existing) {
+        if (JSON.stringify(existing) === JSON.stringify(row)) return;
+        throw new Error("auto registration app collision");
+      }
+      rows.push(row);
+      applyRows(rows, false, store.pins);
+    },
+    pinHandle(serverId: string, ownerId: string, input: { user: string; memberId: string }) {
+      return pinHandle(serverId, ownerId, input, false);
+    },
+    pinVerifiedHandle(serverId: string, ownerId: string, input: { user: string; memberId: string }) {
+      return pinHandle(serverId, ownerId, input, true);
     },
     // OP #105017 ⓐ①③ — 인증된 «핀 읽기»: store.pins 에서 이 인증 호스트가
     // 회원 M 소유로 핀한 라이브 라우트인지만 불리언으로 답한다(남의 핸들 → false).
@@ -704,6 +711,11 @@ export function createRelayAutoAppRegistrar(options: {
       const claims = [...(staticPolicy.publicHandleClaimOwners ?? [])]
         .filter(([, owner]) => owner === authenticatedOwnerId)
         .map(([handle]) => ({ handle, memberId: authenticatedOwnerId }));
+      // A live-verified pin may be newer than the independently refreshed policy file.
+      for (const pin of loadRows().pins) {
+        if (pin.serverId === authenticatedServerId && pin.ownerId === authenticatedOwnerId && !claims.some(claim => claim.handle === pin.user))
+          claims.push({ handle: pin.user, memberId: authenticatedOwnerId });
+      }
       if (claims.length === 0)
         debug.log("relay.claims", "claims-query-empty", { reason: "no-owner-claims" });
       return claims;
@@ -727,10 +739,11 @@ export function createRelayAutoAppRegistrar(options: {
       )
         return true;
       const staticPolicy = options.staticPolicy();
-      return (
-        staticPolicy.publicHandleClaimOwners?.get(input.user) ===
-        input.memberId
-      );
+      const route = staticPolicy.publicDispatchRoutes.get(input.user);
+      return staticPolicy.publicHandleClaimOwners?.get(input.user) === input.memberId
+        && route?.ownerMemberId === input.memberId
+        && staticPolicy.trustedHostKeys.has(route.serverId)
+        && staticPolicy.hostOwnerMemberIds.get(route.serverId) === input.memberId;
     },
     unregister(
       authenticatedServerId: string,

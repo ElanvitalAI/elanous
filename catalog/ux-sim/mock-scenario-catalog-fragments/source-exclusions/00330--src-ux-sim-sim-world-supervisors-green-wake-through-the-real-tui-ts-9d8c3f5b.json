@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/supervisors/GREEN-WAKE-THROUGH-THE-REAL-TUI.ts",
+  "reason": "Supervisor proof scene exercises wake and mail through the real TUI using the existing mock seat PTY and fake-LLM devices; it is not a reusable device."
+}

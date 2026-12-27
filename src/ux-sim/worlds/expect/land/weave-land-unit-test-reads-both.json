@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/WEAVE-LAND-UNIT-TEST-READS-BOTH": {
+      "expect": "green",
+      "greenSince": "2026-12-25 ELAN-ASK-RUN-6D087153-5B94-4EFF-94F9-EC4E71E25779-1",
+      "reason": "bun test graphs/units/land.test.ts passes both when graphs/units/land/land.yaml is in old YAML form and when temporarily converted to Weave v2 form."
+    }
+  }
+}

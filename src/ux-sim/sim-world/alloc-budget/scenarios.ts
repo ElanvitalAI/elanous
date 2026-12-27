@@ -100,7 +100,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'ALLOC-NEAR-CAP',
-    title: 'account at its cap → step down; nothing below → queue with the refill ETA; P0 overridden, never stalled',
+    title: 'account at its cap → step down; nothing below → queue with the refill ETA; P0/cut queue at zero curve, override while curve > 0',
     devices: [DEVICE],
     async run(ctx) {
       const d = ctx.device<AllocLedgerDevice>(DEVICE);
@@ -110,10 +110,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const q = grantLlm({ provider: 'codex', purpose: between(ctx.random, 0, 1) ? 'review' : 'voice' }, d.deps('UX', T0, dry));
       const p0 = grantLlm({ provider: 'codex', purpose: 'p0-cell' }, d.deps('OP', T0, dry));
       const cut = grantLlm({ provider: 'codex', purpose: 'cut' }, d.deps('REL', T0, dry));
-      ctx.recorder.event('alloc:near-cap', { used, down: [down.mode, llmProvider(down)], queued: [q.status, q.etaAt], p0: p0.mode, cut: cut.mode });
+      const curveUsed = between(ctx.random, 85, 94);
+      d.writePolicy({ providers: { codex: { windowCapPct: 80, stepDownTo: 'openrouter' } } });
+      const curveDry = snap(curveUsed, 0);
+      const p0Over = grantLlm({ provider: 'codex', purpose: 'p0-cell' }, d.deps('OP', T0, curveDry));
+      const cutOver = grantLlm({ provider: 'codex', purpose: 'cut' }, d.deps('REL', T0, curveDry));
+      ctx.recorder.event('alloc:near-cap', { used, down: [down.mode, llmProvider(down)], queued: [q.status, q.etaAt], p0: [p0.status, p0.etaAt], cut: [cut.status, cut.etaAt], curveUsed, p0Over: p0Over.mode, cutOver: cutOver.mode });
       if (down.mode !== 'stepped-down' || llmProvider(down) !== 'openrouter') return fail('no-step-down', `${down.status}/${down.mode} → ${llmProvider(down)}`);
       if (q.status !== 'queued' || q.etaAt !== '2026-11-27T04:00:00.000Z') return fail('no-queue-eta', `${q.status} eta ${q.etaAt}`);
-      if (p0.mode !== 'override' || cut.mode !== 'override') return fail('urgent-stalled', `p0 ${p0.mode} · cut ${cut.mode}`);
+      if (p0.status !== 'queued' || p0.etaAt !== '2026-11-27T04:00:00.000Z' || cut.status !== 'queued' || cut.etaAt !== '2026-11-27T04:00:00.000Z') return fail('zero-curve-urgent-not-queued', `p0 ${p0.status}/${p0.etaAt} · cut ${cut.status}/${cut.etaAt}`);
+      if (p0Over.status !== 'granted' || p0Over.mode !== 'override' || cutOver.status !== 'granted' || cutOver.mode !== 'override') return fail('urgent-stalled', `p0 ${p0Over.status}/${p0Over.mode} · cut ${cutOver.status}/${cutOver.mode}`);
       return { ok: true };
     },
   },

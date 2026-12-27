@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-CD38D67F04C3A1DAAB37-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic row with the historical ID follows its linked goal through retry and closure. The original diagnostic and complete runtime test inventory remain unverified."
+    }
+  }
+}

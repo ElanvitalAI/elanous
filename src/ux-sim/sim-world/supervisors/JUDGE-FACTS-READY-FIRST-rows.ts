@@ -8,7 +8,7 @@ import { fileMemory } from '../../../judge-butler/memory.js';
 import { fileDeskStore } from '../../../kit/gate-desk/index.js';
 import { judgeMirror } from '../../../kit/pr-facts/judge-mirror.js';
 import { collectLocalFacts } from '../../../kit/pr-facts/local-batch.js';
-import { orderedFactsRead } from '../../../kit/pr-facts/read-order.js';
+import { liveOrderedFactsRead, orderedFactsRead } from '../../../kit/pr-facts/read-order.js';
 import { signingCache } from '../../../kit/pr-facts/sign-cache.js';
 
 /** A real tick and local reader; only the external git repository and time are fixtures. */
@@ -56,6 +56,13 @@ export async function measureRows(root: string, capacity: number): Promise<strin
   // C1: the actual tick must request every PR exactly once, even when cells share PRs.
   const badC1 = all.find(pr => count(pr) !== 1);
   if (badC1 !== undefined || asked.length !== all.length) return `C1 expected each of ${all.length} PRs requested once, observed PR ${badC1} ${badC1 === undefined ? 'unknown' : count(badC1)} times and ${asked.length} requests`;
+  // Inspect the hand-off order, not the cache's unordered set of published facts.
+  // Both PRs of SHARED are ready too; no non-ready job may precede any of them.
+  const readySet = new Set(ready);
+  const firstOther = asked.findIndex(pr => !readySet.has(pr));
+  const lastReady = asked.reduce((last, pr, i) => readySet.has(pr) ? i : last, -1);
+  if (firstOther !== -1 && firstOther < lastReady)
+    return `C1 expected every ready PR before any other PR; observed other PR ${asked[firstOther]} at ${firstOther} before ready PR ${asked[lastReady]} at ${lastReady}`;
   const after = open(), read = all.filter(pr => after.cache.tier(pr, after.sources) === 'reuse');
   const missingC1 = ready.slice(0, 2).find(pr => !read.includes(pr));
   if (missingC1 !== undefined) return `C1 expected ready PR ${missingC1} read first, observed it unread in ${read.length} reads`;
@@ -65,5 +72,13 @@ export async function measureRows(root: string, capacity: number): Promise<strin
   // E1: both bounded examples request all PRs once and actually read exactly their capacity.
   const badE1 = all.find(pr => count(pr) !== 1);
   if (badE1 !== undefined || asked.length !== all.length || read.length !== capacity || capacity >= all.length || ready.some(pr => !read.includes(pr))) return `E1 expected ${capacity} of ${all.length} reads with ready PRs first and every PR requested once, observed ${read.length} reads, ${asked.length} requests, PR ${badE1 ?? 'none'} count ${badE1 === undefined ? 1 : count(badE1)}`;
+  // Exercise the production-wired entry separately; the existing tick above keeps its own input.
+  let liveJobs: readonly number[] = [];
+  liveOrderedFactsRead({ cells, pending: new Set(), due: new Set(), stateRoot: root, sources, batch,
+    handOff: jobs => { liveJobs = [...jobs]; } })(new Set(all));
+  const prefix = liveJobs.slice(0, capacity);
+  const missingLive = ready.filter(pr => !prefix.includes(pr));
+  if (missingLive.length || liveJobs.length !== all.length || new Set(liveJobs).size !== all.length)
+    return `live entry expected all 24 ready PRs in first ${capacity} and ${all.length} unique requests; observed ${24 - missingLive.length} ready, ${liveJobs.length} requests, ${new Set(liveJobs).size} unique`;
   return null;
 }

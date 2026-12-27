@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-C1E20C7C08EC-PROOF": {
+      "expect": "green",
+      "reason": "Both affected scenes typecheck and run their real paths.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

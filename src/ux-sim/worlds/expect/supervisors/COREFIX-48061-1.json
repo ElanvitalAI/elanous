@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48061-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Invalid requests fail closed."
+    }
+  }
+}

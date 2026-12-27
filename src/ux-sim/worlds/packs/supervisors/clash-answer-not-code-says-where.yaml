@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLASH-ANSWER-NOT-CODE-SAYS-WHERE
+    module: src/ux-sim/sim-world/supervisors/clash-answer-not-code-says-where.ts

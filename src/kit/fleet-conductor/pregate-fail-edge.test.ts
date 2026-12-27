@@ -27,12 +27,12 @@ test('a timed-out pregate reaches pass, notify and report, then the next tick re
 
 test('all nonterminal fleet conductor nodes map ok, error and fail', () => {
   const graph = parse(readFileSync(fleetConductorGraphPath(), 'utf8')) as {
-    nodes: { node_id: string }[]; terminal_nodes: string[];
+    nodes: { id: string }[]; terminal: string[];
     edges: { from: string; map: Record<string, string> }[];
   };
-  const missing = graph.nodes.filter(node => !graph.terminal_nodes.includes(node.node_id)).flatMap(({ node_id }) => {
-    const edge = graph.edges.find(entry => entry.from === node_id);
-    return ['ok', 'error', 'fail'].filter(outcome => !edge?.map[outcome]).map(outcome => `${node_id}:${outcome}`);
+  const missing = graph.nodes.filter(node => !graph.terminal.includes(node.id)).flatMap(({ id }) => {
+    const edge = graph.edges.find(entry => entry.from === id);
+    return ['ok', 'error', 'fail'].filter(outcome => !edge?.map[outcome]).map(outcome => `${id}:${outcome}`);
   });
   expect(missing).toEqual([]);
 });

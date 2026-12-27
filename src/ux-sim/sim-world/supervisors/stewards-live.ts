@@ -20,8 +20,8 @@
 // Two engines: legacy = the node list in order · graph = graphs/steward/space.yaml walked by its own entry_node and edges.
 // Expected values are literals or counted from how the world was built (rule 11 · never from product constants).
 import { readFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { loadIncidentPolicy, raise, readIncidents, resolve as resolveIncident, type IncidentIo } from '../../../kit/incident/index.js';
 import { claimForHand } from '../../../kit/work-pull/claim-for.js';
 import { loadPullPolicy, recentDeclaredPr } from '../../../kit/work-pull/index.js';
@@ -144,12 +144,12 @@ type World = ReturnType<typeof world>;
 /** The node order an engine walks: legacy = the list · graph = graphs/steward/space.yaml entry_node → edges (outcome ok). */
 function nodeOrder(engine: string): StewardSpaceNode[] {
   if (engine !== 'graph') return [...STEWARD_SPACE_NODES];
-  const g = parse(readFileSync(join(import.meta.dir, '../../../../graphs/steward/space.yaml'), 'utf8')) as { entry_node: string; nodes: { node_id: string; recipe?: string }[]; edges: { from: string; map: Record<string, string> }[] };
+  const g = readGraphFile(join(import.meta.dir, '../../../../graphs/steward/space.yaml')) as { entry_node: string; nodes: { node_id: string; recipe?: string }[]; edges: { from: string; map: Record<string, string> }[] };
   const out: StewardSpaceNode[] = [];
   for (let at = g.entry_node, guard = 0; guard < 20; guard++) {
     const n = g.nodes.find((x) => x.node_id === at);
     const recipe = n?.recipe?.replace(/^cmd:steward-space-/u, '');
-    if (!recipe) break;
+    if (!recipe || recipe === 'none') break;
     out.push(recipe as StewardSpaceNode);
     const next = g.edges.find((e) => e.from === at)?.map.ok;
     if (!next) break;

@@ -48,6 +48,7 @@ rail:
   # ⌘K command palette — DESKTOP-COMMAND-K (0.4.6) builds the screen; until then there is no route to show.
   - { id: search, label: Search, route: /search, visible: false, requires: [advanced] }
   - { id: chats, label: Chat, route: /chat, emoji: "💬", visible: true, requires: [] }
+  - { id: bots, label: Bots, route: /bots, emoji: "🤖", inside: chats, visible: true, requires: [] }
   - { id: project, label: Project, route: /project, inside: chats, visible: true, requires: [], edits: own }
   - { id: runs, label: Runs, route: /live-run, visible: false, requires: [advanced] }
   - { id: board, label: Board, route: /board, visible: false, requires: [advanced] }

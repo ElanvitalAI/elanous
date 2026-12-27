@@ -11,6 +11,7 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { isDeepStrictEqual } from 'node:util';
+import { withFileLockSync } from '../../storage/file-lock.js';
 import { readCases } from '../case-ledger/index.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { agentHome } from '../../loop-agent/memory.js';
@@ -62,9 +63,48 @@ export function recordMemory(row: MemoryRow, stateRoot = effectiveInstanceRoot()
   appendFileSync(path, `${line}\n`, { mode: 0o600, flush: true });
 }
 
-export function readMemory(stateRoot = effectiveInstanceRoot()): MemoryRow[] {
+function readLedger(stateRoot: string): MemoryRow[] {
   return (readIfPresent(ledgerPath(stateRoot)) ?? '').split('\n').filter(line => line.trim())
     .map(line => JSON.parse(line) as MemoryRow);
+}
+
+/** Active rows only; a lesson is invalid if any of its supporting keys is withdrawn. */
+export function readMemory(stateRoot = effectiveInstanceRoot()): MemoryRow[] {
+  const rows = readLedger(stateRoot);
+  // An invalidation withdraws the evidence that preceded it. A later receipt is
+  // independent evidence and must be available for the next guardian recall.
+  const invalidatedAt = new Map<string, number>();
+  for (const [index, row] of rows.entries()) {
+    if (row.kind === 'invalidation') invalidatedAt.set(row.key, index);
+  }
+  const withdrawn = new Set(invalidatedAt.keys());
+  const invalidLessons = new Set<string>();
+  let changed: boolean;
+  do {
+    changed = false;
+    for (const row of rows) {
+      if (!invalidLessons.has(row.key) && row.body.type === 'subagent-lesson' && Array.isArray(row.body.evidence) &&
+          row.body.evidence.some((key: unknown) => typeof key === 'string' && (withdrawn.has(key) || invalidLessons.has(key)))) {
+        invalidLessons.add(row.key);
+        changed = true;
+      }
+    }
+  } while (changed);
+  return rows.filter((row, index) => row.kind !== 'invalidation' && !invalidLessons.has(row.key) &&
+    (!invalidatedAt.has(row.key) || index > invalidatedAt.get(row.key)!));
+}
+
+/** Withdraw a key without rewriting the ledger. Repeating the request is idempotent. */
+export function withdrawMemory(key: string, reason: string, stateRoot = effectiveInstanceRoot()): void {
+  if (!key.trim() || !reason.trim()) throw new Error('A memory key and reason are required');
+  const path = ledgerPath(stateRoot);
+  mkdirSync(dirname(path), { recursive: true });
+  withFileLockSync(`${path}.withdraw.lock`, () => {
+    const rows = readLedger(stateRoot);
+    if (!rows.some(row => row.kind !== 'invalidation' && row.key === key)) throw new Error(`Unknown immune memory key: ${key}`);
+    if (rows.some(row => row.kind === 'invalidation' && row.key === key)) return;
+    recordMemory({ kind: 'invalidation', key, at: new Date().toISOString(), body: { reason } }, stateRoot);
+  }, { breakDeadHolder: true });
 }
 
 export type ReResolveReason = 'new edge' | 'hidden prerequisite' | 'core misjudged';

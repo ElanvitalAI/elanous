@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "supervisors/GOAL-TRAIN-INTAKE-RED-RECEIPT-CHECK-PROOF": {
-      "expect": "red",
-      "reason": "GOAL-TRAIN-INTAKE-RED-RECEIPT-CHECK-PROOF: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
-      "redReason": "scaffold: scene not implemented"
+      "expect": "green",
+      "reason": "The real land-graph decision path accepts only RED receipts with a literal A244 empty-new-failures baseline and requests pregate for an unverified RED.",
+      "greenSince": "2026-12-27T11:18:30Z"
     }
   }
 }

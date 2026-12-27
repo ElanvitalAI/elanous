@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-MACHINE-LIFECYCLE-SCALE-OUT
+    module: src/ux-sim/sim-world/supervisors/promise-kept-machine-lifecycle-scale-out.ts

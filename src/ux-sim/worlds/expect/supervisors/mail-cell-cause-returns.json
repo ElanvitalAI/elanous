@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/MAIL-CELL-CAUSE-RETURNS":{"expect":"green","reason":"A recurring cause opens a successor after a signed cell.","greenSince":"2026-12-25"}}}

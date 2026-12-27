@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-RUNS-DECLARED-COMMANDS": {
+      "expect": "green",
+      "reason": "A shipped weave runs its declared command and rejects a command hidden in ext.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -7,6 +7,7 @@ import { taExecuteHandler } from './ta-execute-handler.js';
 import type { InProcessHandler } from './in-process-registry.js';
 import { openTriggerRegistry } from '../loops/trigger-registry.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
+import { oldFormText } from '../graph-v2/graph-document.js';
 
 type Verb = 'execute' | 'remember';
 const verbs: readonly Verb[] = ['execute', 'remember'];
@@ -42,7 +43,8 @@ edges:
 function world(verb: Verb): { root: string; parent: string } {
   const root = mkdtempSync(join(tmpdir(), `ta-${verb}-unit-sim-`));
   mkdirSync(join(root, 'units'));
-  copyFileSync(join(process.cwd(), 'graphs/units/verbs', `${verb}.yaml`), join(root, 'units', `verb-${verb}.yaml`));
+  const unit = join(process.cwd(), 'graphs/units/verbs', `${verb}.yaml`);
+  writeFileSync(join(root, 'units', `verb-${verb}.yaml`), oldFormText(readFileSync(unit, 'utf8'), unit));
   writeFileSync(join(root, 'recipes.yaml'), '{}\n');
   copyFileSync(join(process.cwd(), 'graphs/units/verbs/recipes.yaml'), join(root, 'units', 'recipes.yaml'));
   const parent = join(root, 'parent.yaml');

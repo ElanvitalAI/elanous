@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SERVER-LEARNS-THE-HQ-NUMBER": {
+      "expect": "green",
+      "reason": "A work server learns the HQ generation from its readiness check, a higher number stays, and a pick reads the measured row.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

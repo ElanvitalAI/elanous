@@ -19,18 +19,20 @@ const MAIN_RATCHET: CheckResult = { verdict: 'red', detail: 'ratchet red', signa
 
 const list = (...all: CheckResult[]) => { let n = 0; return () => all[Math.min(n++, all.length - 1)]!; };
 const once = (first: CheckResult, then: CheckResult) => { let n = 0; return () => n++ ? then : first; };
-interface World { onMain?: CheckResult; prs?: number; check?: (cars: readonly number[]) => CheckResult; behind?: number; pretsc?: () => typeof TIMEOUT; off?: boolean; stop?: boolean; again?: boolean; moves?: boolean }
+interface World { onMain?: CheckResult; prs?: number; check?: (cars: readonly number[], excluded: ReadonlySet<string>) => CheckResult; behind?: number; pretsc?: () => typeof TIMEOUT; off?: boolean; stop?: boolean; again?: boolean; moves?: boolean }
 export async function train(w: World, root: string) {
   const file = loadLandTrainPolicyFile(), policy: LandTrainPolicy = parseLandTrainPolicy(file), shipped = policy.check.unmeasuredLands === true;
   if (w.off) policy.check.unmeasuredLands = false;
   let receipt = '';
+  const receipts: { pr: number; unmeasured?: string }[] = [];
+  const checks: { excluded: string[]; landed: number[] }[] = [];
   let now = Date.UTC(2026, 11, 22, 22, 9), main = 0, asked = 0; const rows: Record<string, unknown>[] = [], landed: number[] = [], stop = new AbortController();
   const cars: Car[] = Array.from({ length: w.prs ?? 3 }, (_, i) => ({ pr: i + 1, head: `h${i + 1}`, files: [`src/own/${i + 1}.ts`], changedLines: 9, priorRefusals: 0, receipt: 'GREEN' }));
   const ports: TrainPorts = {
     now: () => now, async main() { return `m${main}`; },
     async build(base, merged) { return { commit: `${base}+${merged.map(c => c.pr).join('+')}`, merged: [...merged], conflicts: [] }; },
-    async check(_c, _m, on) { asked++; now += 1000; if (w.stop) stop.abort(); return on.length ? (w.check ?? (() => NO_HOST))(on.map(c => c.pr)) : w.onMain ?? GREEN; },
-    async land(car, on) { main++; receipt = on.unmeasured ?? ''; landed.push(car.pr); return { landed: true, detail: 'landed', mergeSha: `s${main}` }; },
+    async check(_c, _m, on, opts) { asked++; checks.push({ excluded: [...opts.excluded ?? []], landed: [...landed] }); now += 1000; if (w.stop) stop.abort(); return on.length ? (w.check ?? (() => NO_HOST))(on.map(c => c.pr), opts.excluded ?? new Set()) : w.onMain ?? GREEN; },
+    async land(car, on) { main++; receipt = on.unmeasured ?? ''; receipts.push({ pr: car.pr, unmeasured: on.unmeasured }); landed.push(car.pr); return { landed: true, detail: 'landed', mergeSha: `s${main}` }; },
     ledger: e => { rows.push(e); }, predictor: () => ({ cars: {}, paths: {} }),
     ...(w.moves ? { async verifyReceipt(car: Car) { return { reviewRequired: false, head: asked ? `${car.head}-new` : car.head }; } } : {}),
     ...(w.behind ? { freshness: { async inspect() { return { base: 'b', behind: w.behind!, ageH: 1, conflict: false }; }, async pretsc() { return w.pretsc!(); }, divert() {} } } : {}),
@@ -39,7 +41,7 @@ export async function train(w: World, root: string) {
   const first = landed.slice().sort().join();
   if (w.again) await runLandTrain(cars.filter(c => !landed.includes(c.pr) && !r.culprits.some(x => x.pr === c.pr)), ports, policy, { root: mkdtempSync(join(root, 'train-')), signal: stop.signal });
   const lands = rows.filter(e => e.event === 'train.unmeasured-lands');
-  return { shipped, first, status: r.status, resultLanded: r.landed.map(c => c.pr).sort().join(), culprits: r.culprits.map(c => c.pr).join(), receipt, asked, mainTypes: rows.some(e => e.event === 'train.main-types-red'), landed: landed.sort().join(), back: [...new Set([...r.sentBack, ...r.culprits].map(s => s.pr))].sort().join(), named: [...new Set(lands.flatMap(e => e.cars as number[]))].sort().join(), what: [...new Set(lands.map(e => e.what))].join() };
+  return { rows, receipts, checks, shipped, first, status: r.status, resultLanded: r.landed.map(c => c.pr).sort().join(), culprits: r.culprits.map(c => c.pr).join(), receipt, asked, mainTypes: rows.some(e => e.event === 'train.main-types-red'), landed: landed.sort().join(), back: [...new Set([...r.sentBack, ...r.culprits].map(s => s.pr))].sort().join(), named: [...new Set(lands.flatMap(e => e.cars as number[]))].sort().join(), what: [...new Set(lands.map(e => e.what))].join() };
 }
 type Ran = Awaited<ReturnType<typeof train>>;
 const CASES: Record<string, { world: World; ok: (r: Ran) => boolean }> = {
@@ -61,7 +63,7 @@ const CASES: Record<string, { world: World; ok: (r: Ran) => boolean }> = {
   // edge: after a red of the three, a missing result for a part of them clears nobody in this train; the next train takes them
   'RED-THEN-UNMEASURED': { world: { again: true, check: on => on.includes(2) ? RED : NO_HOST }, ok: r => r.first === '' && r.culprits === '2' && r.landed === '1,3' },
   // edge: the check of a car far behind main timed out
-  'PRE-CHECK-TIMEOUT': { world: { behind: 500, pretsc: () => TIMEOUT, check: () => GREEN }, ok: r => r.landed === '1,2,3' && r.what === 'pre-tsc' && r.named === '1,2,3' },
+  'PRE-CHECK-TIMEOUT': { world: { behind: 500, pretsc: () => TIMEOUT, check: () => GREEN }, ok: r => r.landed === '1,2,3' && r.what === 'pre-tsc' && r.named === '1,2,3' && r.receipt === 'pre-tsc: timeout' },
   // edge: a check that is still running is waited for, not passed over
   'STILL-RUNNING': { world: { prs: 1, check: () => ({ verdict: 'unmeasured', detail: 'job queued', waiting: { 1: 'job' } }) }, ok: r => r.landed === '' && r.back === '1' && r.named === '' },
   // edge: the train was told to stop during the check

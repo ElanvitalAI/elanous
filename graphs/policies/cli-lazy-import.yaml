@@ -129,13 +129,14 @@ routes:
   - { id: usage, argv: [usage], argv0: true, special: true }
   - { id: gateway, argv: [git], aliases: [gh], argv0: true, module: src/cli/git-gh-cli.ts, register: registerGitGhCommands, mount: root }
   - { id: q, argv: [q], aliases: [shell-init], special: true, module: src/cli/q-cli.ts, register: registerQCommands, mount: root }
-  - { id: job, argv: [job], subs: [status, submit, collect, cancel, dispatch, capacity, run], isolated: true, module: src/kit/gate-desk/cli.ts, register: registerJobCommands, mount: root }
+  - { id: job, argv: [job], subs: [status, submit, collect, cancel, dispatch, capacity, run, losses], isolated: true, module: src/kit/gate-desk/cli.ts, register: registerJobCommands, mount: root }
   - { id: bus, argv: [bus], subs: [post, ack, tail, since, digest, search, spaces, watch], isolated: true, module: src/cli/bus-cli.ts, register: registerBusCommands, mount: root }
   - { id: world-facts-get, argv: [world, facts, get], isolated: true, module: src/resource-ledger/world-cli.ts, register: registerWorldCommands, mount: root }
   - { id: mission, argv: [mission], subs: [handoff, run, status, get, reply, correct, cancel, __worker], isolated: true, module: src/agent-mission/mission-out.ts, register: registerLightMissionOutCommand, mount: root }
   - { id: brain, argv: [brain], subs: [status, for, report, probe], isolated: true, module: src/kit/brain-door/cli.ts, register: registerBrainCommands, mount: root }
   - { id: self-utterance, argv: [self, utterance], isolated: true, module: src/cli/self-utterances-cli.ts, register: registerSelfUtteranceCommand, mount: self }
   - { id: cli-kpi, argv: [cli, kpi], isolated: true, module: src/cli/cli-spawn-kpi.ts, register: registerCliSpawnKpiCommand, mount: root }
+  - { id: graph-play, argv: [graph, play], isolated: true, module: src/graph-v2/play/play-cli.ts, register: registerGraphPlayCommand, mount: graph, description: Graph runner and lifecycle commands }
 
 kpi:
   windowsStartupBudgetMs: 1500 # WIN-CLI-STARTUP-LATENCY, inclusive for --version and doctor --help

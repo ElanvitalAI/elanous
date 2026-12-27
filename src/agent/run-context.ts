@@ -119,6 +119,10 @@ export function childLlmSelectionEnv(selection?: ChildLlmSelection): Record<stri
       ...childLocalEndpointEnv(provider),
       ...childBedrockEnv(provider),
       ...childZaiEnv(provider),
+      // A test-folder boot forces fake unless harness ask kept --real-llm.
+      // The named brain only reaches the child when that real mode is copied too.
+      ...(process.env.ELANOUS_LLM_MODE === 'real'
+        ? { ELANOUS_LLM_MODE: 'real', ELANOUS_REAL_LLM_REQUESTED: '1' } : {}),
     };
   }
   // ⛔⭐ 상속 갈래도 local 이면 «주소»를 같이 넘긴다(BACKLOG B12 · 2026-09-25).

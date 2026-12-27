@@ -620,6 +620,8 @@ export class MsgStore {
       last_id INTEGER NOT NULL DEFAULT 0 CHECK(last_id >= 0)
     );
     CREATE TABLE IF NOT EXISTS msg_message_acks (message_id INTEGER NOT NULL REFERENCES msg_messages(id), recipient TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('acked','done')), PRIMARY KEY(message_id, recipient));
+    CREATE TABLE IF NOT EXISTS msg_inbox_durable_retries (message_id INTEGER NOT NULL REFERENCES msg_messages(id), recipient TEXT NOT NULL, PRIMARY KEY(message_id, recipient));
+    CREATE INDEX IF NOT EXISTS idx_msg_inbox_durable_retries_recipient ON msg_inbox_durable_retries(recipient, message_id);
     CREATE TABLE IF NOT EXISTS msg_request_posts (
       request_id TEXT PRIMARY KEY NOT NULL,
       payload TEXT NOT NULL,
@@ -1777,7 +1779,7 @@ export class MsgStore {
       if (message.to !== 'ALL') {
         // HAND-RAISE-DOMAIN-ROUTING — the same ✋ ask again inside the window (any recipient: a reroute may differ) is
         // answered by reference to the first row: no new row, no new wake, no new rung.
-        const refusedSign = options.dedupe === true ? this.repeatSignOrder(message, now) : null;
+        const refusedSign = this.repeatSignOrder(message, now);
         if (refusedSign) return refusedSign;
         const sameAsk = options.dedupe === true ? this.findRepeatHandAsk(message) : null;
         if (sameAsk) return sameAsk;
@@ -2633,28 +2635,60 @@ export function readUnreadMailBadges(
 export function readUnreadMailBadgesOn(db: Database, recipients: Iterable<string>): { badges: Map<string, UnreadMailBadge | null>; error: string | null } {
   const seats = [...new Set(recipients)];
   const out = new Map<string, UnreadMailBadge | null>(seats.map((seat) => [seat, null]));
-  let failure: string | null = null;
+  const byRecipient = new Map<string, string[]>();
+  for (const seat of seats) {
+    try {
+      const recipient = canonicalMessageAddress(seat);
+      if (recipient === 'ALL') continue;
+      const aliases = byRecipient.get(recipient);
+      if (aliases === undefined) byRecipient.set(recipient, [seat]);
+      else aliases.push(seat);
+    } catch { /* a bad address only skips that seat */ }
+  }
+  const recipientsToRead = [...byRecipient.keys()];
+  if (recipientsToRead.length === 0) return { badges: out, error: null };
+
   // MAIL-INFO-AUTO-CONSUME — the els ls badge leaves out named information (info · report · bulletin … — consumed on delivery,
   // never «미확인»); requests and kindless conversation still count. One schema probe per listing (the 5 ms line · #128692).
-  let pred: string;
-  try { pred = `NOT ${consumedByDeliverySql({ intent: columnPresent(db, 'intent'), needsAck: columnPresent(db, 'needs_ack') })}`; }
-  catch (error) { return { badges: out, error: error instanceof Error ? error.message : String(error) }; }
-  for (const seat of seats) {
-    let to: string;
-    try { to = canonicalMessageAddress(seat); } catch { continue; /* a bad address only skips that seat */ }
-    if (to === 'ALL') continue;
-    try {
-      const arms = unreadArmsOn(db, to);
-      const row = db.query(`SELECT COUNT(*) AS count, MIN(u.created_at) AS oldest_created_at FROM (${arms.sql}) u JOIN msg_messages m ON m.id = u.id WHERE ${pred}`)
-        .get(...arms.params) as { count: number; oldest_created_at: string | null };
-      out.set(seat, { count: row.count, oldestCreatedAt: row.oldest_created_at ?? null });
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-      // A busy/locked ledger stays so for the rest of this listing — stop asking (ls stays fast).
-      if (/busy|locked/i.test(failure)) return { badges: out, error: failure };
+  try {
+    const hasAcks = hasMessageAckTable(db);
+    const hasMetadata = hasEnvelopeMetadata(db);
+    const hasGroups = hasGroupMembershipTable(db);
+    const pred = `NOT ${consumedByDeliverySql({ intent: columnPresent(db, 'intent'), needsAck: columnPresent(db, 'needs_ack') })}`;
+    const expiry = hasMetadata ? "AND (m.expires_at IS NULL OR julianday(m.expires_at) > julianday('now'))" : '';
+    const ack = hasAcks ? 'AND NOT EXISTS (SELECT 1 FROM msg_message_acks a WHERE a.message_id = m.id AND a.recipient = r.seat)' : '';
+    const cursor = 'm.id > COALESCE((SELECT last_id FROM msg_cursors WHERE recipient = r.seat), 0)';
+    const arms = [
+      `SELECT r.seat AS seat, m.id AS id, m.created_at AS created_at FROM requested r
+        JOIN msg_messages m ON m.recipient = r.seat
+        WHERE ${cursor} ${expiry} ${ack}`,
+      `SELECT r.seat AS seat, m.id AS id, m.created_at AS created_at FROM requested r
+        JOIN msg_messages m ON m.recipient = 'ALL'
+        WHERE m.sender <> r.seat AND ${cursor} ${expiry} ${ack}`,
+    ];
+    if (hasGroups) arms.push(`SELECT r.seat AS seat, m.id AS id, m.created_at AS created_at FROM requested r
+      JOIN msg_group_memberships gm ON gm.seat = r.seat
+      JOIN msg_messages m ON m.recipient = gm.address
+      WHERE m.id > gm.joined_after_id AND (gm.left_after_id IS NULL OR m.id <= gm.left_after_id)
+        AND ${cursor} ${expiry} ${ack}`);
+    const values = recipientsToRead.map(() => '(?)').join(', ');
+    const rows = db.query(`WITH requested(seat) AS (VALUES ${values}), unread(seat, id, created_at) AS (
+      ${arms.join(' UNION ')}
+    )
+    SELECT u.seat AS seat, COUNT(*) AS count, MIN(u.created_at) AS oldest_created_at
+    FROM unread u JOIN msg_messages m ON m.id = u.id
+    WHERE ${pred}
+    GROUP BY u.seat`).all(...recipientsToRead) as Array<{ seat: string; count: number; oldest_created_at: string | null }>;
+    const badges = new Map<string, UnreadMailBadge>(recipientsToRead.map((recipient) => [recipient, { count: 0, oldestCreatedAt: null }]));
+    for (const row of rows) badges.set(row.seat, { count: row.count, oldestCreatedAt: row.oldest_created_at ?? null });
+    for (const [recipient, aliases] of byRecipient) {
+      const badge = badges.get(recipient)!;
+      for (const seat of aliases) out.set(seat, badge);
     }
+    return { badges: out, error: null };
+  } catch (error) {
+    return { badges: out, error: error instanceof Error ? error.message : String(error) };
   }
-  return { badges: out, error: failure };
 }
 
 /** The single agent seat the unread set came from (see `UnreadSource`), or null. Read-only; absent ledger = null. */

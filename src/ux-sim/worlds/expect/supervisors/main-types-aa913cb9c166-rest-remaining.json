@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-AA913CB9C166-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Five fixture diagnostics and synthetic removals pass while previous desktop scenarios remain intact.",
+      "greenSince": "2026-12-26",
+      "productFiles": ["package.json"]
+    }
+  }
+}

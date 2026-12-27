@@ -3,10 +3,16 @@
 # re-recorded never rewrites it); this condition fires the repair run at once instead of waiting for landing-heal's */10 clock. The run
 # puts the woken PR·head first (after roster P0) — same lock (repair-lane.lock), same ledger and the same rules as the clock run, so a
 # woken PR is repaired once (a repaired head leaves the queue · a tick holding the lock → this fire is skipped, the clock takes it).
-graph_id: landing-repair
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: landing-repair
+  version: 1.0.0
+  layer: flow
+  purpose: 수리 레인 · 이벤트 입구
+cap: L3
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: 수리 레인 · 이벤트 입구
   root: 판정국
@@ -15,7 +21,7 @@ loop:
   owner: TC # org duty «landing»
   trigger:
     condition:
-      predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/land-graph/repair-wake.json' }, { file: '{stateRoot}/land-graph/pre-rebase.jsonl' }] }
+      predicate: { kind: state-changed, parts: [ { file: '{stateRoot}/land-graph/repair-wake.json' }, { file: '{stateRoot}/land-graph/pre-rebase.jsonl' } ] }
       cooldown_min: 1
       max_wait_min: 1440
       on_max_wait: fire
@@ -25,12 +31,12 @@ loop:
   failure:
     goal_deadline_min: 70
     max_attempts: 1
-    backoff_sec: [120]
-entry_node: repair
-terminal_nodes: [done, failed]
+    backoff_sec: [ 120 ]
+entry: repair
+terminal: [ done, failed ]
 nodes:
-  - { node_id: repair, kind: agent, recipe: 'cmd:land-repair-run', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: repair, type: agent, recipe: 'cmd:land-repair-run', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: repair, on: outcome, map: { ok: done, fail: failed, error: failed } }

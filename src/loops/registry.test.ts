@@ -13,6 +13,13 @@ import { listAllLoops, listLoops, loopCronCommand, loopCronLogPath, loopRecentRu
   type LoopRegistryOptions } from './registry.js';
 import { LOOP_MESSAGE_ROUTES } from './msg-address.js';
 import { MsgStore } from '../msg/msg-store.js';
+import { oldFormText } from '../graph-v2/graph-document.js';
+
+/** A shipped graph as text for a copy in a test's own root: a copy is not ours, so it is written in the old form. */
+function shippedText(...parts: string[]): string {
+  const file = join(import.meta.dir, '..', '..', 'graphs', ...parts);
+  return oldFormText(readFileSync(file, 'utf8'), file);
+}
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -262,7 +269,7 @@ test('intake cron entry script is counted once and start toggles that job instea
   const f = fixture();
   mkdirSync(join(f.root, 'graphs', 'intake'));
   writeFileSync(join(f.root, 'graphs', 'intake', 'intake-daily.yaml'),
-    readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'intake', 'intake-daily.yaml')));
+    shippedText('intake', 'intake-daily.yaml'));
   const line = '0 7 * * * zsh $HOME/.claude/skills/yt-vault/scripts/intake-cron.sh';
   const db = openSchedulesDb(join(f.root, 'intake.db'));
   const refresh = (cron: string) => {
@@ -303,7 +310,7 @@ test('cron_entry only matches the executed script, not a similarly named script 
   const f = fixture();
   mkdirSync(join(f.root, 'graphs', 'intake'));
   writeFileSync(join(f.root, 'graphs', 'intake', 'intake-daily.yaml'),
-    readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'intake', 'intake-daily.yaml'), 'utf8')
+    shippedText('intake', 'intake-daily.yaml')
       .replace('loop:\n', 'loop:\n  root: 수호자\n'));
   const db = openSchedulesDb(join(f.root, 'entry-decoys.db'));
   try {
@@ -327,7 +334,7 @@ test('retro-daily graph declares 조율자 root and OP owner so a new cron can b
   const f = fixture();
   mkdirSync(join(f.root, 'graphs', 'retro'));
   writeFileSync(join(f.root, 'graphs', 'retro', 'daily.yaml'),
-    readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'retro', 'daily.yaml'), 'utf8'));
+    shippedText('retro', 'daily.yaml'));
   const opts: LoopRegistryOptions = { ...f.opts, schedules: [], scheduleAction: async () => { throw new Error('dry run must not register'); } };
   expect(loopStatus('retro-daily', opts)).toMatchObject({ root: '조율자', owner: 'OP', ownerSource: 'header', enabled: false, jobs: [] });
   expect(await setLoopEnabled('retro-daily', true, false, opts)).toMatchObject({

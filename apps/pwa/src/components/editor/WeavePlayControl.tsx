@@ -168,7 +168,7 @@ export function WeavePlayControl({ context, client, session, onSession, onStatus
     </>}
     {timeline && <div role="status" data-el="weave.play.chaos.result" className="text-xs">
       <strong className="text-2xl">Training self-heal {timeline.selfHealPct}%</strong>
-      {timeline.cards.map(card => <div key={card.drill} className={card.verdict === 'PASS' ? 'text-emerald-700' : 'text-red-700'}>
+      {timeline.cards.map((card, index) => <div key={`${card.node}:${card.drill}:${index}`} className={card.verdict === 'PASS' ? 'text-emerald-700' : 'text-red-700'}>
         {card.node} · {card.monkey} · {card.verdict} · Injection → Detection: {card.detectedBy ?? 'unknown'} → Healing: {card.healedBy ?? 'unknown'} → MTTR: {card.mttrMin == null ? 'unknown' : `${card.mttrMin} min`}
       </div>)}
     </div>}

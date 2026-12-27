@@ -284,6 +284,17 @@ describe('ci-isolation-hardcode-gate on the real tree (pr land full-tree mode)',
     expect(errors).toEqual([]);
     expect(code).toBe(0);
   }, WHOLE_TREE_SCAN_TIMEOUT_MS);
+
+  test('the executable entrypoint accepts the merged repository tree', () => {
+    const result = Bun.spawnSync([process.execPath, 'scripts/ci-isolation-hardcode-gate.ts'], {
+      cwd: join(import.meta.dir, '..'),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr.toString()).toBe('');
+    expect(result.stdout.toString()).toContain('[isolation-gate] PASS');
+  }, WHOLE_TREE_SCAN_TIMEOUT_MS);
 });
 
 describe('TEST-ISOLATION-HOLES (12-03) — forms the one-line rule missed', () => {

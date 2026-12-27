@@ -1,9 +1,11 @@
+import { SUITE_PROCESS_KILLED } from '../src/kit/gate-desk/failure-compare.js';
 import { setDefaultTimeout, afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import type { Readable } from 'node:stream';
 import {
   cleanupTemporaryRoot,
   classifyExplicitTestFiles,
@@ -16,6 +18,7 @@ import {
   isLivePid,
   isLiveProcessGroup,
   killProcessGroup,
+  markHandWork,
   partitionBunTestArguments,
   planDeterministicTestCommands,
   prepareIsolatedTestEnv,
@@ -232,7 +235,8 @@ import { test } from 'bun:test';
 import { writeFileSync } from 'node:fs';
 test('deterministic runner probe', async () => {
   const path = process.env.DETERMINISTIC_RUNNER_PROBE_PATH;
-  if (path) {
+  const mode = process.env.DETERMINISTIC_RUNNER_PROBE_MODE ?? 'exit-0';
+  if (path && mode !== 'hang-grandchild') {
     writeFileSync(path, JSON.stringify({
       pid: process.pid,
       ppid: process.ppid,
@@ -249,7 +253,6 @@ test('deterministic runner probe', async () => {
       APIFY_TOKEN: process.env.APIFY_TOKEN ?? null,
     }));
   }
-  const mode = process.env.DETERMINISTIC_RUNNER_PROBE_MODE ?? 'exit-0';
   if (mode === 'hang-grandchild') {
     const g = Bun.spawn({ cmd: ['sleep', '60'], stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
     if (path) {
@@ -316,15 +319,26 @@ function startRunner(
 }
 
 async function collect(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }> {
-  let stdout = '';
-  let stderr = '';
-  child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk; });
-  child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk; });
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return { code: child.exitCode, signal: child.signalCode, stdout, stderr };
-  }
-  const [code, signal] = await once(child, 'close') as [number | null, NodeJS.Signals | null];
-  return { code, signal, stdout, stderr };
+  const output = (stream: Readable | null | undefined): Promise<string> => {
+    if (!stream || stream.readableEnded) return Promise.resolve('');
+    if (stream.destroyed) return Promise.reject(new Error('Child output stream closed before ending'));
+    let text = '';
+    return new Promise((resolve, reject) => {
+      stream.on('data', (chunk: Buffer) => { text += chunk; });
+      stream.once('end', () => resolve(text));
+      stream.once('error', reject);
+      stream.once('close', () => {
+        if (!stream.readableEnded) reject(new Error('Child output stream closed before ending'));
+      });
+    });
+  };
+  const stdout = output(child.stdout);
+  const stderr = output(child.stderr);
+  const closed = child.exitCode !== null || child.signalCode !== null
+    ? Promise.resolve([child.exitCode, child.signalCode] as [number | null, NodeJS.Signals | null])
+    : once(child, 'close') as Promise<[number | null, NodeJS.Signals | null]>;
+  const [[code, signal], collected] = await Promise.all([closed, Promise.all([stdout, stderr])]);
+  return { code, signal, stdout: collected[0], stderr: collected[1] };
 }
 
 describe('scripts/test-deterministic.ts preservation', () => {
@@ -1145,6 +1159,9 @@ describe('mock.module process isolation', () => {
     writeFileSync(join(root, '.gitignore'), 'mock.test.ts\n');
     writeFileSync(mock, "import { mock, test } from 'bun:test'; mock.module('virtual-test-module', () => ({}));\ntest('mock', () => {});\n");
     writeFileSync(plain, "import { test } from 'bun:test'; test('plain', () => {});\n");
+    expect(classifyExplicitTestFiles([mock, plain], process.cwd())).toEqual({
+      files: [mock, plain], mockFiles: [mock],
+    });
     expect(classifyExplicitTestFiles([mock, plain], cwd)).toEqual({
       files: [mock, plain], mockFiles: [mock],
     });
@@ -1222,6 +1239,26 @@ describe('mock.module process isolation', () => {
     expect(merged).toContain(mockFile);
     expect(merged).toContain(plainFile);
     expect(merged).toContain('tests="2"');
+  });
+
+  test('names a child that a signal ended, even when the next child finishes', async () => {
+    const root = makeRoot();
+    expect(spawnSync('git', ['init', '-q'], { cwd: root }).status).toBe(0);
+    for (const file of ['a.test.ts', 'b.test.ts']) writeFileSync(join(root, file), 'export {};\n');
+    const exits = [137, 0];
+    const messages: string[] = [];
+    const code = await runDeterministicTestsOriginal({
+      argv: ['a.test.ts', 'b.test.ts'],
+      cwd: root,
+      deriveMockModuleFiles: () => ['a.test.ts'],
+      deriveTestFiles: () => ['a.test.ts', 'b.test.ts'],
+      report: (message) => messages.push(message),
+      spawn: () => ({ pid: process.pid, exited: Promise.resolve(exits.shift()!), kill: () => true }),
+      waitForSignal: () => new Promise<ShutdownSignal>(() => {}),
+    });
+    expect(code).toBe(137);
+    expect(exits).toEqual([]);
+    expect(messages.filter((message) => message.startsWith(SUITE_PROCESS_KILLED))).toEqual([`${SUITE_PROCESS_KILLED} (exit 137): process 1 of 2`]);
   });
 
   test('merges JUnit XML emitted by real Bun children', () => {
@@ -1567,6 +1604,11 @@ describe('mock.module process isolation', () => {
     }
   });
 
+  test('lists each repository import-only alias once', () => {
+    expect(repositoryImportOnlyAliases.length).toBe(6);
+    expect(new Set(repositoryImportOnlyAliases).size).toBe(6);
+  });
+
   test('keeps Bun preload values while excluding CDP and isolating mock files', async () => {
     const cdp = 'test/browser.test.ts';
     const mock = 'src/dashboard/slash-runtime/dashboard-handlers.test.ts';
@@ -1605,10 +1647,12 @@ describe('mock.module process isolation', () => {
       return long ? [long, ...(line.match(/^\s*(-[A-Za-z]),/)?.slice(1) ?? [])] : [];
     });
     expect(options).toContain('--env-file');
-    // Bun 1.5 requires this launcher option before the command, so it cannot
-    // occur among arguments passed to `bun test`.
+    // AOT must precede the command itself; Bun rejects it after `test`.
     if (options.includes('--aot-program-file')) {
-      const result = spawnSync('bun', ['test', '--aot-program-file', 'value.test.ts'], { encoding: 'utf8' });
+      const aot = spawnSync('bun', ['test', '--aot-program-file', 'value.test.ts'], { encoding: 'utf8' });
+      expect(aot.status).toBe(1);
+      expect(aot.stderr).toContain('--aot-program-file has to be the first argument');
+      const result = aot;
       expect(result.status).toBe(1);
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain('--aot-program-file has to be the first argument');
@@ -1934,6 +1978,16 @@ describe('runDeterministicTests lifecycle', () => {
 });
 
 describe('runtime entrypoint', () => {
+  test('collect handles streams that ended before collection starts', async () => {
+    const child = spawn(process.execPath, ['-e', 'process.exit(7)'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    await once(child, 'close');
+    const result = await collect(child);
+    expect(result.code).toBe(7);
+    expect(result.signal).toBeNull();
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
+  }, 2_000);
+
   test('does not let inherited GIT_DIR redirect a bare init into the shared clone', async () => {
     const root = makeRoot('elanous-deterministic-bare-child-');
     const source = join(root, 'source');
@@ -2142,5 +2196,22 @@ describe('runtime entrypoint', () => {
     expect(messages.join('\n')).toContain('failed to remove temporary root');
     expect(messages.join('\n')).toContain('EBUSY: resource busy');
     expect(existsSync(testRoot)).toBe(true);
+  });
+
+  test('markHandWork cleanup does not throw when the mark directory cannot be written', () => {
+    const home = makeRoot('elanous-spot-mark-');
+    mkdirSync(join(home, '.elanous', 'spot'), { recursive: true });
+    writeFileSync(join(home, '.cache'), 'not-a-directory');
+    const cleanup = markHandWork(home, 424242);
+    expect(() => cleanup()).not.toThrow();
+
+    const writableHome = makeRoot('elanous-spot-mark-ok-');
+    mkdirSync(join(writableHome, '.elanous', 'spot'), { recursive: true });
+    const remove = markHandWork(writableHome, 424242);
+    const markPath = join(writableHome, '.cache', 'elanous-hand-work', '424242');
+    expect(existsSync(markPath)).toBe(true);
+    expect(() => remove()).not.toThrow();
+    expect(existsSync(markPath)).toBe(false);
+    expect(() => remove()).not.toThrow();
   });
 });

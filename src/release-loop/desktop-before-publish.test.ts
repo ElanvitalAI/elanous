@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { createRun, loadRun, readLedger, resumeFrom, runDir, saveRun, stepsFor, tickRelease, type ExecDeps } from './release-graph-exec.js';
+import { createRun, loadRun, markDone, readLedger, resumeFrom, runDir, saveRun, skipStep, stepsFor, tickRelease, type ExecDeps } from './release-graph-exec.js';
 
 const V = '0.4.27', SHA = 'a'.repeat(40), EXE = 'signed installer';
 const CLOCK = { rehearsalAt: '2026-12-24T13:00:00.000Z', cutAt: '2026-12-24T19:00:00.000Z', publishAt: '2026-12-24T21:00:00.000Z' };
@@ -83,9 +83,31 @@ test('the apps are signed before publish and public within minutes of its end, b
   // Windows first (its file was ready), then Mac: both write one pointer file.
   expect(DESKTOP.map(id => state().steps[id]!.status)).toEqual(['done', 'done', 'done', 'done', 'done']);
   expect(began['desktop-win-feed-stage']).toBe('04:46');
-  expect(PUBLIC.map(id => began[id])).toEqual(['06:20', '06:22']);
+  expect(PUBLIC.map(id => began[id])).toEqual(['06:21', '06:23']);
   expect(state().steps.docs!.status).not.toBe('done');
   expect(state().steps.verify!.status).not.toBe('done');
+});
+
+for (const profile of ['quick-surgery', 'normal'] as const) test(`CLI verification failure holds both desktop feeds while the release continues (${profile})`, async () => {
+  preparedAt0412();
+  const run = state(); run.profile = profile; saveRun(root, run);
+  exits['cli-version'] = 1;
+  await until('07:00');
+  expect(state().hardStop).toBeNull();
+  expect(state().profile).toBe(profile);
+  expect(readLedger(root, version).some(row => row.kind === 'hard-stop')).toBe(false);
+  expect(state().steps['cli-version']?.exit).toBe(1);
+  expect(PUBLIC.map(id => state().steps[id]?.status)).toEqual(['skipped', 'skipped']);
+  expect(PUBLIC.filter(id => began[id])).toEqual([]);
+  expect(['notes-land', 'docs', 'rail'].every(id => !!began[id])).toBe(true);
+  const checks = runs.filter(id => id === 'cli-version').length;
+  await until('07:03');
+  expect(runs.filter(id => id === 'cli-version')).toHaveLength(checks);
+  exits = {}; runs = [];
+  resumeFrom(root, version, 'cli-version', 'REL', now, OPTS);
+  await until('07:20');
+  expect(PUBLIC.map(id => state().steps[id]?.status)).toEqual(['done', 'done']);
+  expect(runs.filter(id => id === 'desktop-build' || id === 'desktop-win-sign')).toEqual([]);
 });
 
 test('Windows feed is staged by 05:00 without starting either public upload', async () => {
@@ -142,11 +164,24 @@ for (const [name, failed, held, other] of [
   expect(runs.filter(id => DESKTOP.includes(id)).sort()).toEqual([failed, ...held].sort());
 });
 
+test('a healed build cannot be marked, skipped or invented by mark-rest', async () => {
+  preparedAt0412();
+  resumeFrom(root, version, 'prepare', 'release-supervisor', now, OPTS);
+  expect(state().healedSigningGate).toBe(true);
+  for (const id of ['desktop-build', 'publish']) {
+    expect(() => markDone(root, version, id, 'REL', 'fixture', now, OPTS)).toThrow('must run');
+    expect(() => skipStep(root, version, id, 'REL', 'fixture', now, OPTS)).toThrow('must run');
+  }
+  resumeFrom(root, version, 'dev-bump', 'REL', now, OPTS, { markRest: true });
+  expect(state().steps['desktop-build']!.status).toBe('pending');
+  expect(state().steps.publish!.status).toBe('pending');
+});
+
 test('a signing slower than the release delays its own app only', async () => {
   preparedAt0412();
   minutes['desktop-win-sign'] = 145;
   await until('06:29');
-  expect(began['desktop-mac-feed']).toBe('06:20');
+  expect(began['desktop-mac-feed']).toBe('06:21');
   expect(state().steps['desktop-win-sign']!.status).toBe('running');
   await until('06:45');
   expect(state().steps['desktop-feed-publish']!.status).toBe('done');
@@ -186,12 +221,21 @@ test('a new cut waits for the signing of the old one to end before it signs', as
   expect(runs.filter(id => id === 'desktop-win-sign').length).toBe(2);
 });
 
-test('0.4.26 keeps its order: nothing is built before verify, and there is no Mac feed step', async () => {
-  preparedAt0412('0.4.26');
+test('0.4.24 keeps its order: nothing is built before verify, and there is no Mac feed step', async () => {
+  preparedAt0412('0.4.24');
   await until('06:29');
   expect(DESKTOP.filter(id => began[id])).toEqual([]);
   expect(state().steps['desktop-mac-feed']).toBeUndefined();
   expect(existsSync(join(logs(), 'verify.desktop-gate.json'))).toBe(false);
+});
+
+test('0.4.26 starts the desktop build after the CLI check while notes are pending', async () => {
+  preparedAt0412('0.4.26');
+  await until('06:29');
+  expect(began['cli-version']).toBe('06:20');
+  expect(began['desktop-build']).toBe('06:21');
+  expect(state().steps.verify!.status).not.toBe('done');
+  expect(state().steps['desktop-mac-feed']).toBeUndefined();
 });
 
 test('a run that was made before the Mac feed step existed gets it', async () => {

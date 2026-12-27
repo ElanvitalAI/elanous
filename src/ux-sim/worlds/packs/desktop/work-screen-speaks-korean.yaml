@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WORK-SCREEN-SPEAKS-KOREAN
+    module: src/ux-sim/sim-world/desktop/work-screen-speaks-korean.ts

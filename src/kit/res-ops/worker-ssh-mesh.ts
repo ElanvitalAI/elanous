@@ -2,7 +2,7 @@ import { hostname as osHostname } from 'node:os';
 import type { HostExecDeps } from '../host-exec/index.js';
 import { resourceFacts, type ReadOptions } from '../resource-facts/facts.js';
 import type { HostRole } from '../resource-facts/types.js';
-import { runHostMaintMeshCheck, type HostMaintMeshResult } from './host-maint-mesh.js';
+import { runHostMaintMeshCheck, runHostMaintMeshRepair, type HostMaintMeshRepairResult, type HostMaintMeshResult } from './host-maint-mesh.js';
 
 export interface WorkerMeshPolicy {
   readonly roles: readonly HostRole[];
@@ -162,6 +162,7 @@ export async function reconcileWorkerSshMesh(
 
 /** The CLI words after the installed binary that name the shared mesh check. */
 export const SHARED_MESH_COMMAND = ['res', 'mesh-check'] as const;
+export const SHARED_MESH_REPAIR_COMMAND = ['res', 'mesh-repair'] as const;
 
 export interface SharedMeshCheckRequest {
   readonly stateRoot?: string;
@@ -177,6 +178,12 @@ const meshValue = /^[^\s{}-][^\s{}]*$/u;
 export function isSharedMeshCheckArgv(argv: readonly string[] | undefined): boolean {
   return !!argv && argv.length > SHARED_MESH_COMMAND.length &&
     SHARED_MESH_COMMAND.every((word, i) => argv[i + 1] === word);
+}
+
+/** True when a YAML argv (binary first) names the shared mesh repair. */
+export function isSharedMeshRepairArgv(argv: readonly string[] | undefined): boolean {
+  return !!argv && argv.length > SHARED_MESH_REPAIR_COMMAND.length &&
+    SHARED_MESH_REPAIR_COMMAND.every((word, i) => argv[i + 1] === word);
 }
 
 /** Sanitize the flags a YAML row passes to the shared mesh check. Throws on anything the op must not receive. */
@@ -212,4 +219,14 @@ export function runSharedMeshCheck(
   // Exact match only: a host that differs by domain alone (worker-a.lan vs worker-a) is another machine → remote run.
   const onSourceHost = request.host === (options.localHost ?? meshLocalHost());
   return runHostMaintMeshCheck({ ...request, stateRoot: request.stateRoot ?? options.stateRoot, onSourceHost }, options.deps);
+}
+
+/** Run the shared mesh repair (res-ops host-maint mesh-repair) for sanitized YAML args using only existing rights and keys. */
+export function runSharedMeshRepair(
+  args: readonly string[],
+  options: { readonly stateRoot: string; readonly deps?: HostExecDeps; readonly localHost?: string },
+): HostMaintMeshRepairResult {
+  const request = sanitizeMeshCheckArgs(args);
+  const onSourceHost = request.host === (options.localHost ?? meshLocalHost());
+  return runHostMaintMeshRepair({ ...request, stateRoot: request.stateRoot ?? options.stateRoot, onSourceHost }, options.deps);
 }

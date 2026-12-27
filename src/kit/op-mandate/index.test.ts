@@ -50,7 +50,8 @@ test('live: revive acts start detached (every dead Elan in roll-call order) — 
     ]);
     expect(row.deviations).toContainEqual(expect.objectContaining({ key: 'elans-down:RUN-DOCTOR', severity: 1, owner: 'RUN-DOCTOR' }));
     expect(started.length).toBe(loadMandate().revival.roll_call.length);
-    expect((row as { rc?: number | null }).rc).toBe(0);
+    // every revive started, but the orders beside them were cut: the tick says so
+    expect((row as { rc?: number | null }).rc).toBe(143);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -142,6 +143,17 @@ test('C1: tests/gates dominate → GATE-DESK offload door · nothing over its mi
   const none = ceoTick({ facts: { ...healthy, hq: { loadPerCpu: 2.1, rebooting: false, causes: [] } }, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
   expect([none.heal?.symptom, none.heal?.search, none.heal?.held]).toEqual(['hq-overload', 'cause-search:hq-overload', 'first-sight']);
   expect(none.heal!.argv.join(' ')).not.toMatch(PROMOTE);
+});
+
+test('HQ-LOAD-WATCH-HEALS: the guardian measured where the load comes from → an order that names the largest origin, no search', () => {
+  const r = ceoTick({ facts: { ...healthy, hq: { loadPerCpu: 3.9, rebooting: false, causes: [], origins: ['pool.py 23s cpu 42 starts', 'trigger green-command 22s cpu 7 starts'] } }, mandate: loadMandate(), prev: [], nowMs: 0, version: '0.4.10' });
+  expect(r.heal?.search).toBeUndefined();
+  expect(r.heal?.orders?.map(o => [o.cause, o.order.includes('pool.py 23s cpu 42 starts')])).toEqual([['measured-cpu', true]]);
+  expect(r.heal!.argv.join(' ')).toContain('trigger green-command');
+  // a ranked cause does not hide the measured origins
+  const both = ceoTick({ facts: { ...healthy, hq: { loadPerCpu: 3.9, rebooting: false, causes: [{ cause: 'file-watch', value: 8 }], origins: ['pool.py 23s cpu 42 starts'] } }, mandate: loadMandate(), prev: [], nowMs: 0, version: '0.4.10' });
+  expect([both.heal?.orders?.[0]?.cause, both.heal!.argv.join(' ').includes('pool.py 23s cpu 42 starts')]).toEqual(['file-watch', true]);
+  expect(r.heal!.argv.join(' ')).not.toMatch(PROMOTE);
 });
 
 test('C1: only an unresponsive or rebooting HQ earns the standby promotion (load irrelevant)', () => {

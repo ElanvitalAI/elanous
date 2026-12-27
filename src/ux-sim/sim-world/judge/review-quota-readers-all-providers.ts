@@ -75,7 +75,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(ledger.snapshotPath, JSON.stringify({ schema: 'llm-allocation/v1', writtenBy: 'GUARDIAN', writtenAt: new Date(now).toISOString(),
       reviewRouting: { forbid: ['glm'], mix, whenBlocked: [] },
       claudeRotation: [{ account: 'third', reviewEligible: true, resetAt: later, sevenDayUsed: 0.4 }] }));
-    check('Guardian Claude rotation', 'allow block allow allow');
+    check('Identity-free Guardian Claude rotation', 'block block allow allow');
     return errors.length ? { ok: false, diff: errors.join('\n') } : { ok: true };
   },
 }];

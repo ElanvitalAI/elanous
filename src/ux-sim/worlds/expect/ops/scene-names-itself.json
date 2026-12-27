@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCENE-NAMES-ITSELF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-NAMES-ITSELF",
+      "reason": "A new scene is found by the scene runner, the judge and the goal check because its own file names it, with no edit of world-registry.ts."
+    }
+  }
+}

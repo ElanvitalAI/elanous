@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { Database } from 'bun:sqlite';
+import { parse as parseYaml } from 'yaml';
+import { weaveFromOldForm } from '../graph-v2/from-old-form.js';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1119,7 +1122,7 @@ test('08:30 compose reaches requirement funnel and shows P0 oldest directive; ot
 
 test('DEMO1104-ABSORB-BRIEFING: intake-daily 그래프 브리핑 단계가 requirement-funnel의 briefItems를 08:30 구성 경로로 전달한다', () => {
   const root = mkdtempSync(join(tmpdir(), 'brief-intake-daily-'));
-  const graph = readFileSync('graphs/intake/intake-daily.yaml', 'utf8');
+  const graph = oldFormText(readFileSync('graphs/intake/intake-daily.yaml', 'utf8'), 'graphs/intake/intake-daily.yaml');
   const funnelItem = { text: '일일 흡수 브리핑', domain: '흡수' as const, priority: 'P1' as const, source: 'intake-daily' };
   let receivedAt: Date | undefined;
   const brief = composeIntakeDailyBrief({
@@ -1132,10 +1135,12 @@ test('DEMO1104-ABSORB-BRIEFING: intake-daily 그래프 브리핑 단계가 requi
     },
   });
   try {
-    expect(graph).toContain('node_id: briefing-0830');
-    expect(graph).toContain('recipe: cmd:brief-compose-0830');
-    expect(graph).toContain('entrypoint: src/briefing/brief-items.ts#composeIntakeDailyBrief');
-    expect(graph).toContain('orchestration_id: orchestrationId()');
+    for (const text of [graph, weaveFromOldForm(graph).text]) {
+      const document = parseYaml(text) as { nodes: Array<Record<string, unknown>> };
+      const node = document.nodes.find(item => (item.node_id ?? item.id) === 'briefing-0830');
+      expect(node).toMatchObject({ recipe: 'cmd:brief-compose-0830',
+        entrypoint: 'src/briefing/brief-items.ts#composeIntakeDailyBrief', orchestration_id: 'orchestrationId()' });
+    }
     expect(brief.orchestrationId).not.toBe('');
     expect(brief.markdown).toContain('[P1] 일일 흡수 브리핑');
     expect(receivedAt?.toISOString()).toBe('2026-10-04T23:29:59.999Z');

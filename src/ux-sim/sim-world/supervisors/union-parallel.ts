@@ -90,7 +90,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => 
         return 'refused' in handle ? handle : { body: handle.elan, host: handle.host, handle }; },
         release(_organ, lease) { assert.ok(leases.delete(lease), 'released once'); } },
       pr: async (_b, _c, _g, why) => { prs++; note = why; return 42; }, autopsy: async () => 'retry',
-      accept: async (pr, pin) => ({ pr, head: pin, url: world.prUrl, checks: 'unmeasured', landed: false }),
+      accept: async (pr, pin) => ({ pr, head: pin, url: world.prUrl, mergeSha: pin, checks: 'unmeasured', landed: true }),
     }, `together-${mode}`);
     assert.equal(leases.size, 0);
     if (mode === 'NO-ROOM') { assert.equal(result.status, 'QUEUED'); assert.equal(prs, 0); assert.equal(serial, 0); return { ok: true }; }

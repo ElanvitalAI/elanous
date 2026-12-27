@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57506-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 LAND-REPAIR-57506",
+      "reason": "The merged diagnosis path is present, merge conflicts and pregate red stay pinned, stale receipts are rejected, and the repaired head lands once on a same-head green receipt."
+    }
+  }
+}

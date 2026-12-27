@@ -1,3 +1,4 @@
+import { timeoutShellPrefix } from '../process/timeout.js';
 // 수호자 — rotating maintenance windows (임대관 schedules · 대식세포 sanitizes) · CEO 11-27 11:3x
 // «머신 자원들은 정비 작업을 위해 2시간씩 유휴 시간을 갖춰야 한다 · 이 케이던스는 수호자가 가져야 할 덕목».
 //
@@ -204,7 +205,7 @@ export const MAINT_STEPS: readonly MaintStep[] = [
   { id: 'worktrees', label: 'git worktree prune (missing dirs only)', cmd: `${REPOS} git -C "$R" worktree prune -v 2>&1 | wc -l | tr -d ' '; done`, dry: `${REPOS} git -C "$R" worktree prune -n -v 2>&1 | wc -l | tr -d ' '; done` },
   // WORKTREE-REF-DELETE-GUARD (12-15): the checkout match is case-insensitive (grep -i) — on APFS `op/x` ≡ a checked-out `OP/x`.
   { id: 'branches', label: 'merged local branches (-d · not main · not checked out)', cmd: `${REPOS} cur=$(git -C "$R" symbolic-ref -q --short HEAD); for b in $(git -C "$R" branch --merged refs/remotes/origin/main --format='%(refname:short)'); do [ "$b" = main ] || [ "$b" = "$cur" ] || git -C "$R" worktree list | grep -qiF "[$b]" || git -C "$R" branch -d "$b" >/dev/null 2>&1 && echo x; done | wc -l | tr -d ' '; done`, dry: `${REPOS} git -C "$R" branch --merged refs/remotes/origin/main --format='%(refname:short)' | grep -vx main | wc -l | tr -d ' '; done` },
-  { id: 'docker', label: 'docker stopped containers · dangling images · build cache · anonymous volumes', cmd: 'command -v docker >/dev/null && timeout 20 docker info >/dev/null 2>&1 && { docker container prune -f; docker image prune -f; docker builder prune -f; docker volume prune -f; } 2>&1 | grep -i "reclaimed" | tr "\\n" " " || echo "no docker"', dry: 'command -v docker >/dev/null && timeout 20 docker info >/dev/null 2>&1 && docker system df --format "{{.Type}} {{.Reclaimable}}" | tr "\\n" " " || echo "no docker"' },
+  { id: 'docker', label: 'docker stopped containers · dangling images · build cache · anonymous volumes', cmd: `command -v docker >/dev/null && ${timeoutShellPrefix('20')} docker info >/dev/null 2>&1 && { docker container prune -f; docker image prune -f; docker builder prune -f; docker volume prune -f; } 2>&1 | grep -i "reclaimed" | tr "\\n" " " || echo "no docker"`, dry: `command -v docker >/dev/null && ${timeoutShellPrefix('20')} docker info >/dev/null 2>&1 && docker system df --format "{{.Type}} {{.Reclaimable}}" | tr "\\n" " " || echo "no docker"` },
   { id: 'build-cache', label: 'bun install cache', cmd: 'command -v bun >/dev/null && bun pm cache rm >/dev/null 2>&1 && echo cleared || echo "no bun"', dry: 'du -sh "$HOME/.bun/install/cache" 2>/dev/null | cut -f1 || echo 0' },
   { id: 'tmp', label: 'stale /tmp logs · raws (> 3 days)', cmd: "find /tmp -maxdepth 1 -mtime +3 \\( -name '*.log' -o -name '*.raw' -o -name '*.out' -o -name '*.bundle' \\) -print -delete 2>/dev/null | wc -l | tr -d ' '", dry: "find /tmp -maxdepth 1 -mtime +3 \\( -name '*.log' -o -name '*.raw' -o -name '*.out' -o -name '*.bundle' \\) 2>/dev/null | wc -l | tr -d ' '" },
   { id: 'logs', label: 'oversized logs (> 200 MB · report)', cmd: "find \"$HOME/.elanous\" \"$HOME/Library/Logs\" -maxdepth 3 -name '*.log' -size +200M 2>/dev/null | wc -l | tr -d ' '" },
@@ -212,8 +213,8 @@ export const MAINT_STEPS: readonly MaintStep[] = [
   // CODEX-VERSION-PIN-ALL-HOSTS — sanitize detects codex version drift (report only, never destructive):
   // PATH `codex --version` vs the highest pinned version in ~/.local/share/codex-pin. Drift is one digest line;
   // re-pinning is an owner action (brew auto-update stays blocked at the source).
-  { id: 'codex-version', label: 'codex version drift (PATH codex vs highest codex-pin · report only)', cmd: 'v=$(command -v codex >/dev/null 2>&1 && timeout 10 codex --version 2>/dev/null | head -1); p=$(ls -1 "$HOME/.local/share/codex-pin" 2>/dev/null | sort -V | tail -1); if [ -z "$v" ]; then echo "no codex"; elif [ -z "$p" ]; then echo "no codex-pin"; elif [ "$v" = "codex-cli $p" ] || [ "$v" = "$p" ]; then echo "pinned $p"; else echo "DRIFT pin=$p actual=$v"; fi' },
-  { id: 'rail', label: 'pending update (read-only · install stays OP/HITL)', cmd: 'command -v elanous >/dev/null && timeout 30 elanous update --auto status 2>&1 | head -1 || echo "no elanous"' },
+  { id: 'codex-version', label: 'codex version drift (PATH codex vs highest codex-pin · report only)', cmd: `v=$(command -v codex >/dev/null 2>&1 && ${timeoutShellPrefix('10')} codex --version 2>/dev/null | head -1); p=$(ls -1 "$HOME/.local/share/codex-pin" 2>/dev/null | sort -V | tail -1); if [ -z "$v" ]; then echo "no codex"; elif [ -z "$p" ]; then echo "no codex-pin"; elif [ "$v" = "codex-cli $p" ] || [ "$v" = "$p" ]; then echo "pinned $p"; else echo "DRIFT pin=$p actual=$v"; fi` },
+  { id: 'rail', label: 'pending update (read-only · install stays OP/HITL)', cmd: `command -v elanous >/dev/null && ${timeoutShellPrefix('30')} elanous update --auto status 2>&1 | head -1 || echo "no elanous"` },
 ];
 
 export interface StepResult { readonly id: string; readonly ok: boolean; readonly out: string; readonly dry: boolean }
@@ -268,11 +269,11 @@ export function runMaintenanceTick(ports: MaintPorts, now: Date): { actions: Mai
       steps = runMaintenanceSteps(a.host, p, ports.run);
       if (ports.reap) {
         try { steps.push({ id: 'orphans', ok: true, out: ports.reap(a.host), dry: false }); }
-        catch (error) { steps.push({ id: 'orphans', ok: false, out: String(error).slice(0, 80), dry: false }); }
+        catch (error) { steps.push({ id: 'orphans', ok: false, out: (error instanceof Error ? error.message : String(error)).slice(0, 80), dry: false }); }
       }
       if (ports.reclaimWorktrees) {
         try { steps.push({ id: 'worktree-reclaim', ok: true, out: ports.reclaimWorktrees(a.host, p.apply), dry: !p.apply }); }
-        catch (error) { steps.push({ id: 'worktree-reclaim', ok: false, out: String(error).slice(0, 80), dry: !p.apply }); }
+        catch (error) { steps.push({ id: 'worktree-reclaim', ok: false, out: (error instanceof Error ? error.message : String(error)).slice(0, 80), dry: !p.apply }); }
       }
       if (ports.complete && steps.every(step => step.ok)) ports.save(a.host, { ...a.next, workSucceeded: true }, at);
     }

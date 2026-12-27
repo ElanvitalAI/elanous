@@ -1,6 +1,8 @@
 version: 1
 undo_records:
   real_universe_terms: ['실제 앱', '설치본', '실기기', '고객', 'real app', 'installed app', 'real device', 'customer']
+  sealed_read_timeout_ms: 5000
+  sealed_read_cache_bytes: 8388608
 split:
   must:
     - 데이터 손실
@@ -181,7 +183,11 @@ judge_llm:
 # A merged PR whose landed head and land/review ledger rows did not change is served from it (receipt · security · review
 # refreshed by fleet jobs) and read fresh once per `inactive_refresh_ticks` sweep passes · 1 = every pass.
 pr_facts_cache:
+  scene_migrations_per_round: 500 # bounds first-round writes; clears ~3,861 rows in eight walks
   inactive_refresh_ticks: 6
+  sweep_slice_rows: 50
+  sweep_slice_sec: 10
+  cut_collect_sec: 15
   # JUDGE-FACTS-LOCAL-BATCH (src/kit/pr-facts/local-batch.ts): after signing, one tick reads missing facts of merged PRs from the local
   # git mirror for at most this long (12-22: 846 unread PRs · ~0.5 s each) · at most local_rest_max PRs whose title/body
   # is not cached are asked of GitHub, many per call; the first refusal ends the pass (12-22 19:55 KST: 200 single reads, none answered).

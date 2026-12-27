@@ -1,14 +1,37 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { runGraph } from '../../graph-runner/runner.js';
 import { situationDir } from '../liaison/live.js';
 import type { Facts } from '../bottleneck-doctor/index.js';
-import { refreshSituation, runStageMeterNode, stageMeterLogPath } from './node.js';
+import { meterOnce, refreshSituation, runStageMeterNode, stageMeterLogPath } from './node.js';
+import { writeSituation } from '../liaison/live.js';
+import { mergedFiles } from '../../loops/throughput-controller-live.js';
+import { stepBudget } from '../../loops/step-budget.js';
 
 const facts = (at: number): Facts => ({ at, metrics: { lands_per_hour: 12, greens_per_hour: 7, 'target:lands_per_hour': 30 }, risk: {} as Facts['risk'], overloadedHosts: [], throughputAt: null });
+
+test('an observation killed mid-tick is recorded once on recovery', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'meter-interrupted-'));
+  const script = `import { meterOnce } from ${JSON.stringify(join(import.meta.dir, 'node.ts'))}; await meterOnce(process.argv[1], Date.now(), { observe: async () => { console.log('observing'); return await new Promise(() => {}); } });`;
+  const child = Bun.spawn([process.execPath, '-e', script, root], { stdout: 'pipe', stderr: 'pipe' });
+  try {
+    const reader = child.stdout.getReader();
+    const ready = await reader.read();
+    expect(new TextDecoder().decode(ready.value)).toContain('observing');
+    expect(JSON.parse(readFileSync(join(root, 'stage-meter', 'last-tick.json'), 'utf8'))).toMatchObject({ outcome: 'unmeasured', cause: null, degraded: 'tick-incomplete' });
+    child.kill('SIGKILL');
+    await child.exited;
+    const at = Date.parse('2026-12-13T09:20:00Z');
+    await meterOnce(root, at, { observe: async () => facts(at) });
+    await meterOnce(root, at + 1, { observe: async () => facts(at + 1) });
+    const rows = readFileSync(stageMeterLogPath(root), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(rows.filter(row => row.event === 'observation-failure')).toEqual([expect.objectContaining({ cause: null, outcome: 'unmeasured' })]);
+    expect(rows).toHaveLength(3);
+  } finally { child.kill('SIGKILL'); await child.exited; rmSync(root, { recursive: true, force: true }); }
+}, 30000);
 
 test('the TC stage meter measures without the doctor follow-up and appends one row per tick', async () => {
   const root = mkdtempSync(join(tmpdir(), 'stage-meter-'));
@@ -102,3 +125,69 @@ test('the meter trigger is TC-owned and wired to its recipe', () => {
   expect(recipes['stage-meter-node']!.command).toContain('src/kit/stage-meter/node.ts');
   for (const n of graph.nodes.filter(x => x.input)) expect(n.recipe).toBe('cmd:stage-meter-node');
 });
+
+test('writeSituation defaults to situationDir(stateRoot) so isolated roots never write to the global snapshot dir', () => {
+  const root = mkdtempSync(join(tmpdir(), 'stage-meter-sit-dir-'));
+  try {
+    const now = new Date('2026-12-25T08:00:00Z');
+    const sit = writeSituation(root, {
+      now: now.toISOString(),
+      targets: { landsPerH: 20, greensPerH: 10 },
+      landsLastHour: 0,
+      greensLastHour: 0,
+      land: null,
+      hands: null,
+      frozen: [],
+      readyCells: 0,
+      awaitingPregate: [],
+    });
+    expect(sit).not.toBeNull();
+    const written = JSON.parse(readFileSync(join(situationDir(root), 'situation.json'), 'utf8')) as { at?: string };
+    expect(written.at).toBe(now.toISOString());
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('real situation node bounds a stalled repository read and writes unknowns', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'meter-read-bound-'));
+  const bin = join(root, 'bin'); mkdirSync(bin);
+  const git = join(bin, 'git');
+  const calls = join(root, 'git-calls');
+  writeFileSync(git, `#!/bin/sh\necho "$*" >> '${calls}'\nsleep 0.15\ncase "$*" in *rev-parse*) exit 0;; *) exec sleep 30;; esac\n`); chmodSync(git, 0o755);
+  const path = join(root, 'context.json');
+  writeFileSync(path, JSON.stringify({ input: { vars: { stateRoot: root } }, nodeInput: { operation: 'situation', refresh_min: 12, read_budget_ms: 6000 } }));
+  const start = Date.now();
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, 'node.ts')], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELANOUS_GRAPH_CONTEXT: path, ELANOUS_REPO: root }, stdout: 'pipe', stderr: 'pipe' });
+  try {
+    const stdout = await new Response(child.stdout).text();
+    const stderr = await new Response(child.stderr).text();
+    expect(await child.exited).toBe(0);
+    expect(stderr).toBe('');
+    expect(JSON.parse(stdout.trim().split('\n').at(-1)!)).toEqual({ outcome: 'ok', situation: 'written' });
+    expect(Date.now() - start).toBeLessThan(15000);
+    const situation = JSON.parse(readFileSync(join(situationDir(root), 'situation.json'), 'utf8'));
+    expect(situation.landsPerH).toBeNull();
+    expect(situation.greensPerH).toBeNull();
+    expect(readFileSync(calls, 'utf8')).toContain('rev-parse');
+    expect(readFileSync(calls, 'utf8')).toContain('log');
+  } finally { child.kill(); await child.exited; rmSync(root, { recursive: true, force: true }); }
+}, 20000);
+
+test('merged file lookup skips an exhausted budget and clamps a slow git call', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'meter-merged-budget-'));
+  const bin = join(root, 'bin'); mkdirSync(bin);
+  const marker = join(root, 'calls');
+  const git = join(bin, 'git');
+  writeFileSync(git, `#!/bin/sh\necho called >> '${marker}'\nexec sleep 30\n`); chmodSync(git, 0o755);
+  const original = process.env.PATH;
+  process.env.PATH = `${bin}:${original}`;
+  try {
+    let clock = 0;
+    const expired = stepBudget(10, () => clock); clock = 11;
+    expect(mergedFiles(root, Date.now(), expired).size).toBe(0);
+    expect(() => readFileSync(marker)).toThrow();
+    const start = Date.now();
+    expect(mergedFiles(root, Date.now(), stepBudget(250)).size).toBe(0);
+    expect(Date.now() - start).toBeLessThan(3000);
+    expect(readFileSync(marker, 'utf8')).toContain('called');
+  } finally { process.env.PATH = original; rmSync(root, { recursive: true, force: true }); }
+}, 10000);

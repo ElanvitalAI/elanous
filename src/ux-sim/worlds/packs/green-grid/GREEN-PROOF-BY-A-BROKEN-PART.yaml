@@ -1,0 +1,5 @@
+schema: 1
+world: green-grid
+scenarios:
+  - id: GREEN-PROOF-BY-A-BROKEN-PART
+    module: src/ux-sim/sim-world/green-grid/GREEN-PROOF-BY-A-BROKEN-PART.ts

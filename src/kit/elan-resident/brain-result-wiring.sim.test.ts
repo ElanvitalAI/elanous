@@ -102,7 +102,7 @@ describe('ELAN-BRAIN-RESULT-WIRING', () => {
   test('SHIPPED: TC brain is on (apex) and its two actions name their body nodes', () => {
     const c = compiled();
     expect(c.elan?.brain?.model).toBe('apex');
-    expect(c.actions.map(a => [a.id, a.node ?? null])).toEqual([['prescribe-front-red', 'organ'], ['scale-dispatch', null]]);
+    expect(c.actions.map(a => [a.id, a.node ?? null])).toEqual([['prescribe-front-red', 'organ'], ['scale-dispatch', 'dispatch']]);
     const jb = lintAgentDir(join(import.meta.dir, '../../../graphs/loop-agents/judge-butler'), { triggersDir: join(import.meta.dir, '../../../graphs/triggers') }).compiled!;
     expect(jb.actions.find(a => a.id === 'yellow-green-sign')?.node).toBe('tick');
   });
@@ -242,9 +242,9 @@ describe('ELAN-BRAIN-RESULT-WIRING', () => {
     const dir = join(mk(join(tmpdir(), 'brain-lint-')), AGENT); roots.push(dirname(dir));
     cpSync(join(import.meta.dir, '../../../graphs/loop-agents', AGENT), dir, { recursive: true });
     const y = join(dir, 'agent.yaml');
-    wf(y, rf(y, 'utf8').replace('cost: $policies.cost_act }\n', 'cost: $policies.cost_act, node: dispatch }\n'));
+    wf(y, rf(y, 'utf8').replace('node: dispatch }', 'node: risk-respond }'));
     const r = lintAgentDir(dir, { triggersDir: join(import.meta.dir, '../../../graphs/triggers') });
-    expect(r.errors.some(e => e.includes('node dispatch is kind loop-scale-out.dispatch — its runner does not take brain picks'))).toBe(true);
+    expect(r.errors.some(e => e.includes('node risk-respond is kind risk-report.respond — its runner does not take brain picks'))).toBe(true);
   });
 
   test('NO-NODE · GRAPH-ORGAN: an unbound pick is a not-run result · a graph organ pick is left to its graph', () => {

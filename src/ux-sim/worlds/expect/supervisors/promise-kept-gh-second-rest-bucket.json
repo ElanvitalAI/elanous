@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-GH-SECOND-REST-BUCKET": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-GH-SECOND-REST-BUCKET",
+      "reason": "The shipped gh door keeps both REST buckets separate, holds second-bucket reads at 500, and writes rt and b='core2' on every locally refused ledger row."
+    }
+  }
+}

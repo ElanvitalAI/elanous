@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FOLDER-REMOVAL-WRITES-THE-COMMIT": {
+      "expect": "green",
+      "greenSince": "0.4.28",
+      "reason": "Every completed-task folder removal path in src/kit/reap records folder, 40-char commit, and retention location in removed-folders.jsonl before deletion, refuses removal if the line cannot be written or HEAD changed, and deduplicates failed retries."
+    }
+  }
+}

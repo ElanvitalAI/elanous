@@ -102,6 +102,11 @@ export async function runFleetAssignment(input: Assignment, signal: AbortSignal,
       await new Promise<void>((resolve, reject) => child.once('error', reject).once('close', () => resolve()));
       const done = parseBatchOut(output)?.envelopes.find(e => e.id === goal.id);
       branch = done && shipBranchOf(done.summary, policy);
+      const reply = done && 'reply' in done && typeof done.reply === 'string' ? done.reply : '';
+      const answer = `${done?.summary ?? ''}\n${reply}`;
+      if (!branch && job.kind === 'land-repair' && answer.includes('PROOF_ONLY_ANSWER:')) {
+        return { receipt: { id: goal.id, head: job.head, answer: answer.slice(-16000) } };
+      }
     }
     if (!branch) throw Error('Fleet worker produced no branch');
     const head = git('rev-parse', '--verify', 'refs/heads/' + branch + '^{commit}');

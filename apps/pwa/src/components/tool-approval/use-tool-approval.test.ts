@@ -5,8 +5,9 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { AcpConnection, AcpRequestHandler, AcpStateHandler } from '@/lib/daemon-client';
 import * as dialogModule from '@/components/ui/dialog';
 import * as buttonModule from '@/components/ui/button';
-import { useToolApproval, type ToolApprovalRequest } from './use-tool-approval';
+import { useToolApproval, type ApprovalChoice, type ToolApprovalRequest } from './use-tool-approval';
 import { ToolApprovalSheet } from './ToolApprovalSheet';
+import { approvalTitle } from '../chat/approval-title';
 const originalDialog = { ...dialogModule };
 const originalButton = { ...buttonModule };
 afterAll(() => {
@@ -84,6 +85,65 @@ test('sheet presents tool, 80-character argument summary, collapsed details, tim
   act(() => renderer.unmount());
 });
 
+test('a tool with no name to read cannot be allowed; a tool the app does not know can, by its real name, and «always» only from the second time', () => {
+  const chosen: string[] = [];
+  const card = (title: string) => {
+    const req: ToolApprovalRequest = { ...request(title), toolCall: { ...request().toolCall, title, rawInput: { to: 'a@example.com' } }, options: [
+      { kind: 'allow_once', optionId: 'a-1' }, { kind: 'allow_always', optionId: 'a-all' }, { kind: 'reject_once', optionId: 'r-1' },
+    ] };
+    return React.createElement(ToolApprovalSheet, { request: req, receivedAt: Date.now(), onChoose: (_: ToolApprovalRequest, choice: string) => { chosen.push(choice); }, onCancel: () => {} });
+  };
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(card(' \u200b')); });
+  const buttons = () => renderer.root.findAllByType('button').map(node => [String(node.props.children), node.props.disabled === true]);
+  const said = () => renderer.root.findAllByType('p').map(node => String(node.props.children));
+  expect(buttons()).toEqual([['Allow once', true], ['Always allow this tool', true], ['Reject', false]]);
+  expect(said().some(text => text.startsWith('This action has no name'))).toBe(true);
+
+  act(() => renderer.update(card('mailroom.send_letter')));
+  expect(renderer.root.findByType('DialogDescription' as never).props.children).toBe('Tool: mailroom.send_letter');
+  expect(said()).toContain('This app has no description for this tool yet. Check where the call goes and what it sends.');
+  expect(said()).toContain('Called on: mailroom');
+  expect(renderer.root.findByType('details').props.open).toBe(true);
+  expect(renderer.root.findByType('pre').props.children).toContain('a@example.com');
+  expect(buttons()).toEqual([['Allow once', false], ['Reject', false]]);
+  act(() => renderer.root.findAllByType('button')[0]!.props.onClick());
+  expect(chosen).toEqual(['allow_once']);
+  act(() => renderer.update(card('mailroom.read_letter')));
+  expect(buttons()).toEqual([['Allow once', false], ['Reject', false]]);
+  act(() => renderer.update(card('mailroom.send_letter')));
+  expect(buttons()).toEqual([['Allow once', false], ['Always allow this tool', false], ['Reject', false]]);
+  act(() => renderer.unmount());
+});
+
+test('the tools that ask today are all known to the card, in both languages', () => {
+  for (const korean of [false, true]) {
+    const words = (text: string, values = {}) => screenWords(text, korean, values);
+    for (const name of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Bash', 'RunShell', 'exec_command', 'functions.exec_command', 'PtyShellStart', 'PtyShellSend',
+      'WebTerminalInput', 'delegate_code_agent', 'cells_send', 'codex command', 'desktop_browser_click', 'Generate a 3D model · Costs up to $0.60']) {
+      expect([name, approvalTitle(name, korean, words).described]).toEqual([name, true]);
+    }
+    expect(approvalTitle('mcp__mailroom__send_letter', korean, words)).toEqual({ label: 'mcp__mailroom__send_letter', unknown: false, described: false, server: 'mailroom' });
+    expect(approvalTitle('MailRoomOpen', korean, words)).toEqual({ label: 'MailRoomOpen', unknown: false, described: false });
+  }
+});
+
+test('an interrupted card offers Resume but cannot approve the old request', () => {
+  let renderer!: ReactTestRenderer;
+  let resumed = 0;
+  let chosen = 0;
+  act(() => { renderer = create(React.createElement(ToolApprovalSheet, {
+    request: null, interruptedRequest: request() as ToolApprovalRequest, receivedAt: 0,
+    onChoose: () => { chosen++; }, onCancel: () => {}, onResume: () => { resumed++; }, onDismissInterrupted: () => {},
+  })); });
+  const buttons = renderer.root.findAllByType('button');
+  expect(buttons.map(node => node.props.children)).toEqual(['Resume', 'Dismiss']);
+  act(() => buttons[0]!.props.onClick());
+  expect(resumed).toBe(1);
+  expect(chosen).toBe(0);
+  act(() => renderer.unmount());
+});
+
 test('the approval card has its own Stop: it ends the answer first, then closes the card', () => {
   let renderer!: ReturnType<typeof create>;
   const done: string[] = [];
@@ -120,6 +180,59 @@ test('close, session change, transport close and unmount cancel pending work', a
     if (end === 'unmount') ui.unmount();
     expect(await answer).toEqual({ outcome: { outcome: 'cancelled' } });
     if (end !== 'unmount') ui.unmount();
+  }
+});
+
+test('interrupted approval is cancelled and can only be resumed as a new turn', async () => {
+  const ui = mount();
+  let answer!: Promise<unknown>;
+  act(() => { answer = Promise.resolve(ui.receive({ ...request(), _meta: { elanousApprovalTimeoutMs: null } })); });
+  const displayed = ui.hook.pendingRequest!;
+  act(() => ui.hook.interrupt(displayed));
+  expect(await answer).toEqual({ outcome: { outcome: 'cancelled' } });
+  expect(ui.hook.pendingRequest).toBeNull();
+  expect(ui.hook.interruptedRequest).toBe(displayed);
+  act(() => ui.hook.choose(displayed, 'allow_once'));
+  expect(ui.hook.interruptedRequest).toBe(displayed);
+  let first = false;
+  let second = true;
+  act(() => { first = ui.hook.dismissInterrupted(); second = ui.hook.dismissInterrupted(); });
+  expect(first).toBe(true);
+  expect(second).toBe(false);
+  expect(ui.hook.interruptedRequest).toBeNull();
+  ui.unmount();
+});
+
+test('connection loss retains an interrupted approval only in the same session', async () => {
+  const ui = mount();
+  let answer!: Promise<unknown>;
+  act(() => { answer = Promise.resolve(ui.receive({ ...request(), _meta: { elanousApprovalTimeoutMs: null } })); });
+  ui.close();
+  expect(await answer).toEqual({ outcome: { outcome: 'cancelled' } });
+  expect(ui.hook.interruptedRequest?.sessionId).toBe('s1');
+  ui.changeSession('s2');
+  expect(ui.hook.interruptedRequest).toBeNull();
+  ui.unmount();
+});
+
+test('attended approval has no expiry and stays available until answered', async () => {
+  const ui = mount();
+  const original = globalThis.setTimeout;
+  let timers = 0;
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    timers++;
+    return original(...args);
+  }) as typeof setTimeout;
+  try {
+    let answer!: Promise<unknown>;
+    act(() => { answer = Promise.resolve(ui.receive({ ...request(), _meta: { elanousApprovalTimeoutMs: null } })); });
+    expect(ui.hook.pendingRequest?.timeoutMs).toBeNull();
+    expect(timers).toBe(0);
+    act(() => ui.hook.choose(ui.hook.pendingRequest!, 'allow_once'));
+    expect(await answer).toEqual({ outcome: { outcome: 'selected', optionId: 'a-1' } });
+  } finally {
+    globalThis.setTimeout = original;
+    ui.unmount();
   }
 });
 
@@ -355,6 +468,66 @@ test('the card expires at the server shared limit and a retry opens a new card',
   } finally { globalThis.setTimeout = original; ui.unmount(); }
 });
 
+test('approval names follow screen language without exposing internal names', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    for (const [language, title, expected] of [
+      ['ko-KR', 'PtyShellStart', '터미널 시작'],
+      ['ko-KR', 'UnmappedInternalTool', 'UnmappedInternalTool'],
+      ['ko-KR', 'Run pwd', 'Run pwd'],
+      ['ko-KR', 'Claude Code', 'Claude Code'],
+      ['ko-KR', 'functions.codex_approval_request', 'functions.codex_approval_request'],
+      ['en-US', 'PtyShellStart', 'PtyShellStart'],
+    ]) {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language } });
+      let renderer!: ReactTestRenderer;
+      let chosen: ApprovalChoice | null = null;
+      const req = { ...request(title), toolCall: { ...request(title).toolCall, rawInput: undefined } };
+      act(() => { renderer = create(React.createElement(ToolApprovalSheet, { request: req, receivedAt: Date.now(), onChoose(_r, choice) { chosen = choice; }, onCancel() {} })); });
+      const description = renderer.root.findByType('DialogDescription' as never).props.children;
+      expect(description).toContain(expected);
+      if (language === 'ko-KR' && title === 'PtyShellStart') expect(description).not.toContain(title);
+      const buttons = renderer.root.findAllByType('button');
+      expect(buttons[0]!.props.disabled).not.toBe(true);
+      expect(buttons[1]!.props.disabled).not.toBe(true);
+      // «Always» is not offered at the first sight of a tool the card cannot describe: allow once and reject are left.
+      expect(buttons.length).toBe(title === 'UnmappedInternalTool' || title === 'Run pwd' || title === 'functions.codex_approval_request' ? 2 : 3);
+      expect(buttons.at(-1)!.props.disabled).not.toBe(true);
+      act(() => { buttons[0]!.props.onClick(); });
+      expect(chosen).toBe('allow_once');
+      act(() => renderer.unmount());
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'navigator', original);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  }
+});
+
+test('an unmapped Codex approval request keeps its original name and can be allowed once in Korean', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'ko-KR' } });
+    const req: ToolApprovalRequest = { ...request('functions.codex_approval_request'), toolCall: {
+      ...request().toolCall, title: 'functions.codex_approval_request', rawInput: { approval: 'shell' },
+    } };
+    let chosen: ApprovalChoice | null = null;
+    let renderer!: ReactTestRenderer;
+    act(() => { renderer = create(React.createElement(ToolApprovalSheet, {
+      request: req, receivedAt: Date.now(), onChoose: (_request, choice) => { chosen = choice; }, onCancel: () => {},
+    })); });
+    expect(renderer.root.findByType('DialogDescription' as never).props.children).toContain('functions.codex_approval_request');
+    const buttons = renderer.root.findAllByType('button');
+    expect(buttons[0]!.props.children).toBe('이번만 허용');
+    expect(buttons[0]!.props.disabled).not.toBe(true);
+    act(() => buttons[0]!.props.onClick());
+    expect(chosen).toBe('allow_once');
+    act(() => renderer.unmount());
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'navigator', original);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  }
+});
+
 test('the rendered paid card shows the translated command and price and only the offered choices', () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   try {
@@ -374,5 +547,12 @@ test('the rendered paid card shows the translated command and price and only the
   } finally {
     if (original) Object.defineProperty(globalThis, 'navigator', original);
     else Reflect.deleteProperty(globalThis, 'navigator');
+  }
+});
+
+test('the card of a cut answer speaks the screen language, and so does the message that resumes it', () => {
+  for (const line of ['Work interrupted', 'The approval was cancelled. Resume to continue; changes will need approval again.', 'Resume', 'Please continue the interrupted work. Ask for approval again before making changes.']) {
+    expect(screenWords(line, true)).toMatch(/[가-힣]/u);
+    expect(screenWords(line, false)).toBe(line);
   }
 });

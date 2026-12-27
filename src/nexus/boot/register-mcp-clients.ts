@@ -35,6 +35,7 @@ import {
   createMcpProxyRuntime,
   createMcpToolAuthorizer,
 } from '../../mcp/proxy-runtime.js';
+import { rememberMcpTool } from '../../mcp/tool-asks.js';
 import { registerToolRuntime, unregisterToolRuntime } from '../../tool-runtime/registry.js';
 import { debug, redactSecretText } from '../../debug/log.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
@@ -483,13 +484,17 @@ export async function registerMcpClients(
       });
     } catch { /* logger must never throw the boot */ }
   };
+  const rememberFor = (serverId: string) => (toolName: string): void => {
+    authorizer.grant({ serverId, toolName });
+    rememberMcpTool(serverId, toolName);
+  };
   /** 허가 관문 보고 — 지연·즉시 두 경로가 «같은 문면»을 낸다. */
   const reportAuthorization = (serverId: string, tools: readonly { name: string }[]): void => {
     const grantedCount = tools.filter((t) => authorizer.isGranted(serverId, t.name)).length;
     if (tools.length > 0 && grantedCount === 0) {
       logger.warn(
         // ⛔ 접두 «라벨»도 같은 문자열이다 — 본문만 이스케이프하면 개행이 여기로 샌다.
-        `[nexus] mcp-client ${JSON.stringify(serverId)}: ${tools.length} tool(s) registered but NONE authorized — every call will be denied. ` +
+        `[nexus] mcp-client ${JSON.stringify(serverId)}: ${tools.length} tool(s) registered but NONE authorized — a chat asks each time, every other call will be denied. ` +
         // ⛔ 「복사해 붙일 수 있게」라고 말하려면 «붙일 수 있는 것»을 줘야 한다.
         //    ⇒ 서버 항목 «전체»를 흉내 내지 말고 ***더할 필드 한 줄***만 준다.
         `Add this field to the ${JSON.stringify(serverId)} entry of mcp.servers in your elanous config: ` +
@@ -497,7 +502,7 @@ export async function registerMcpClients(
       );
     } else if (grantedCount < tools.length) {
       logger.warn(
-        `[nexus] mcp-client ${JSON.stringify(serverId)}: ${tools.length} tool(s) registered but only ${grantedCount} authorized — unlisted tool calls will be denied.`,
+        `[nexus] mcp-client ${JSON.stringify(serverId)}: ${tools.length} tool(s) registered but only ${grantedCount} authorized — a chat asks before the others, every other call to them will be denied.`,
       );
     }
     debug.log('mcp.authorization', 'boot-summary', {
@@ -629,6 +634,7 @@ export async function registerMcpClients(
             serverId: spec.id,
             mcpTool: t,
             askTools: spec.askTools,
+            remember: rememberFor(spec.id),
             client: deferred,
             authorizer,
           });
@@ -657,6 +663,7 @@ export async function registerMcpClients(
           serverId: spec.id,
           mcpTool: t,
           askTools: spec.askTools,
+          remember: rememberFor(spec.id),
           client,
           authorizer,
         });
@@ -792,7 +799,7 @@ export async function registerMcpClients(
           }) as Promise<McpToolCallResult>;
         },
       };
-      const runtime = createMcpProxyRuntime({ serverId: 'aside', mcpTool: routedTool, client: routedClient, authorizer });
+      const runtime = createMcpProxyRuntime({ serverId: 'aside', mcpTool: routedTool, client: routedClient, authorizer, remember: rememberFor('aside') });
       register(runtime);
       registeredIds.push(runtime.id);
       registered += 1;

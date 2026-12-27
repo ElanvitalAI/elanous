@@ -15,7 +15,7 @@ export interface ChecklistAmendOpts { contract?: string; proofUniverse?: string;
 export const CONTRACT_OPTION_HELP = '계약 개정(goal-contract@1 YAML · - = stdin) — 칸 id·근거·이력·주인·임대를 그대로 두고 계약만 바꾼다(rm → add 로 다시 만들지 말 것) · add 와 같은 principles-lint · 등록된 계약이면 --reason 필수 · 서명된(green/done) 칸은 yellow 로 되돌아간다';
 export const PROOF_UNIVERSE_OPTION_HELP = '완료 증명 우주(합성 E4) — test|ops-synthetic|sim · live 는 principles-lint 예외 줄이 있어야 한다';
 export const PROOF_COMMAND_OPTION_HELP = '완료 증명 명령 — 그 우주에서 완료를 재는 한 줄';
-export const REASON_OPTION_HELP = 'CHECKLIST-PROOF-AMEND · CHECKLIST-CONTRACT-AMEND: 증명·계약을 왜 바꾸나 (이력 행에 남는다 · 등록된 계약 개정엔 필수)';
+export const REASON_OPTION_HELP = '변경 사유 — 변경 이력 행에 남는다 (등록된 계약 개정엔 필수)';
 
 /** `--contract <file>` → the parsed goal-contract@1 (the same parser `add` uses). */
 export function checklistContractOpt(opts: { contract?: string }): { contract?: ReturnType<typeof requireChecklistContract> } {
@@ -42,6 +42,7 @@ export interface ChecklistAmendPlan {
 
 /** Read and guard the amend options before the write: a registered contract is replaced only with a reason. */
 export function prepareChecklistAmend(version: string, ids: string[], opts: ChecklistAmendOpts): ChecklistAmendPlan {
+  if (opts.reason !== undefined && !opts.reason.trim()) throw new CliUserError('--reason must not be blank');
   const amends = opts.contract !== undefined || opts.proofUniverse !== undefined || opts.proofCommand !== undefined;
   if (!amends) return { patch: opts.reason?.trim() ? { reason: opts.reason.trim() } : {} };
   const rows = listChecklist(version).items;
@@ -54,7 +55,8 @@ export function prepareChecklistAmend(version: string, ids: string[], opts: Chec
   const rejected = new Map<string, CliUserError>();
   if (contract.contract) for (const id of ids) {
     const old = rows.find((row) => row.id === id)?.contract;
-    const moved = [old?.edges[0] && old.edges[0].case !== contract.contract.edges[0]?.case && 'first edge', old?.universe?.[0] && old.universe[0].event !== contract.contract.universe?.[0]?.event && 'first event'].filter(Boolean);
+    const moved = [old?.edges[0] && old.edges[0].case !== contract.contract.edges[0]?.case && 'first edge', old?.universe?.[0] && old.universe[0].event !== contract.contract.universe?.[0]?.event && 'first event',
+      (old?.fault_without_edge ?? '') !== (contract.contract.fault_without_edge ?? '') && 'reason for having no edge'].filter(Boolean);
     if (moved.length) rejected.set(id, new CliUserError(`${id}: --contract cannot change the ${moved.join(' and the ')} of a registered cell`, `Keep both as they are here. To change them: eln release checklist rows ${id} --file <rows.json>`));
   }
   const proof = doneProofOpt(opts);

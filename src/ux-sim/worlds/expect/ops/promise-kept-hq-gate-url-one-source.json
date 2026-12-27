@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PROMISE-KEPT-HQ-GATE-URL-ONE-SOURCE": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-HQ-GATE-URL-ONE-SOURCE",
+      "reason": "Hand wrapper and live mail client follow ledger hqGateUrl changes and fall back to ELANOUS_HQ_GATE_URL then pinned default when empty."
+    }
+  }
+}

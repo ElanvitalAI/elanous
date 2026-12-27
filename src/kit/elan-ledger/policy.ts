@@ -31,9 +31,18 @@ export function parseElanLedgerPolicy(raw: unknown): ElanLedgerPolicy {
   need(rx.default, 'paths.rx.default');
   const tail = Array.isArray(raw.rx.succession_tail) ? raw.rx.succession_tail.map(String) : [];
   if (!tail.length) throw new Error('elan-ledger.yaml rx.succession_tail: at least one address');
+  const noReader = raw.rx.no_reader === undefined || raw.rx.no_reader === null
+    ? undefined
+    : (() => {
+      const v = raw.rx.no_reader;
+      if (!Array.isArray(v) || !v.every(x => typeof x === 'string' && x.trim().length > 0)) {
+        throw new Error('elan-ledger.yaml rx.no_reader: a list of non-empty addresses required');
+      }
+      return v.map(x => x.trim());
+    })();
   return {
     paths: { rx, knob: need(typeof raw.paths.knob === 'string' ? raw.paths.knob : null, 'paths.knob') },
-    rx: { handoffDueMin: num(raw.rx.handoff_due_min, 'rx.handoff_due_min'), successionTail: tail,
+    rx: { handoffDueMin: num(raw.rx.handoff_due_min, 'rx.handoff_due_min'), successionTail: tail, ...(noReader ? { noReader } : {}),
       probes: (() => { const v = raw.rx.probes; if (!Array.isArray(v) || !v.length || !v.every(x => typeof x === 'string' && /^[a-z][a-z0-9-]*$/u.test(x))) throw new Error('elan-ledger.yaml rx.probes: a list of probe kinds required'); return v as string[]; })() },
     knob: {
       ...(raw.knob.stage_min_valid_demand === undefined ? {} : {

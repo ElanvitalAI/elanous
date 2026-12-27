@@ -1,8 +1,8 @@
 // COST-CAP-NOTICE-CLOSES-AFTER-MIDNIGHT — A cap notice opened before midnight while the closing door is unavailable is closed by the first tick after the door is back
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { deepStrictEqual, ok } from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
 import { resRoot } from '../../../res-graphs/burst.js';
 import { runNode } from '../../../res-graphs/res-nodes.js';
@@ -16,7 +16,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const seatState = join(ctx.universeRoot, 'seat-state');
       const root = resRoot(seatState);
       const stateRoot = join(ctx.universeRoot, 'state');
-      const graphId = (parseYaml(readFileSync(resolve(import.meta.dir, '../../../../graphs/triggers/vm-roster.yaml'), 'utf8')) as { graph_id: string }).graph_id;
+      const graphId = (readGraphFile(resolve(import.meta.dir, '../../../../graphs/triggers/vm-roster.yaml')) as { graph_id: string }).graph_id;
       mkdirSync(join(root, 'vm-roster'), { recursive: true });
       ok((await setOpsValue({ key: 'guardian-spot-workers.yaml#budget.stage_daily_cap_usd', value: 200, by: 'DIRECTOR', why: 'CEO «synthetic»' }, { stateRoot })).ok);
 
@@ -69,6 +69,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       deepStrictEqual(e1Shadow, { open: [near23], capNotice: near23 });
       deepStrictEqual(e1OverNoResolve, { open: [near23, over24], capNotice: near23 });
       deepStrictEqual(e1DoorBack, { open: [over24], capNotice: null });
+
+      // U1: Next day reaches warning threshold while raise is available and resolve is unavailable -> keep prior capNotice.
+      open.clear();
+      const near25 = 'vm-roster-cap-near:2026-12-25';
+      const near26 = 'vm-roster-cap-near:2026-12-26';
+      const u1Open = tick(161, '2026-12-25T14:50:00.000Z', 'raise-only');
+      const u1NextDayWarnNoResolve = tick(161, '2026-12-25T15:10:00.000Z', 'raise-only');
+      const u1DoorBack = tick(20, '2026-12-25T15:20:00.000Z', 'full');
+
+      ctx.recorder.event('u1-next-day-warn-raise-only', { u1Open, u1NextDayWarnNoResolve, u1DoorBack });
+      deepStrictEqual(u1Open, { open: [near25], capNotice: near25 });
+      deepStrictEqual(u1NextDayWarnNoResolve, { open: [near25, near26], capNotice: near25 });
+      deepStrictEqual(u1DoorBack, { open: [near26], capNotice: null });
 
       return { ok: true };
     },

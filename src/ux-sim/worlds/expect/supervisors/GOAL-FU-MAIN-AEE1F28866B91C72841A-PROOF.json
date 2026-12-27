@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-AEE1F28866B91C72841A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The named state-directory provenance ratchet passes on main and fails when a real provenance stamp is removed."
+    }
+  }
+}

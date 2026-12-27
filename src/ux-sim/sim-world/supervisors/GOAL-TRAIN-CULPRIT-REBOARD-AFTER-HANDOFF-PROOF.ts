@@ -27,28 +27,45 @@ export async function replayUpgrade(root: string) {
   const rows: Record<string, unknown>[] = [];
   const now = new Date('2026-12-20T02:25:59.000Z');
   const queue = fileQueueStore(file);
-  async function serve(identity: string, head: string, incoming?: Transfer) {
+  // Single writer in this universe; avoids external flock dependency on macOS.
+  queue.take = prs => writeFileSync(file, queue.read().filter(q => !prs.includes(q.pr))
+    .map(q => `${q.pr}|${q.note}\n`).join(''));
+  queue.requeue = lines => {
+    const existing = new Set(queue.read().map(q => q.pr));
+    const add = lines.filter(l => !existing.has(l.pr)).map(l => `${l.pr}|${l.note}\n`).join('');
+    if (add) appendFileSync(file, add);
+  };
+  let resolveRetiring!: () => void;
+  const retired = new Promise<void>(resolve => { resolveRetiring = resolve; });
+  let resolveDrain!: () => void;
+  const drained = new Promise<void>(resolve => { resolveDrain = resolve; });
+  let releaseB!: () => void;
+  let bReserveDuringDrain: { files: string[]; prs: number[] } | undefined;
+
+  async function serve(identity: string, head: string, incoming?: Transfer, opts?: { holdRelease?: boolean; reuseHandoff?: ReturnType<typeof trainWorker> }) {
     const ledger = (row: Record<string, unknown>) => {
       rows.push({ identity, ...row });
       appendFileSync(ledgerFile, JSON.stringify({ at: now.toISOString(), ...row }) + '\n');
     };
     let receive!: Receive;
-    const handoff = trainWorker({
+    const handoff = opts?.reuseHandoff ?? trainWorker({
       identity, installed: () => ({ id: 'B', versionDir: 'B' }), retryMs: 0, ledger,
       channel: {
         listen(fn) { receive = fn; },
         send(message) {
           if (message.kind === 'ready') receive({ kind: 'start', transfer: incoming });
-          if (message.kind === 'started') receive({ kind: 'released' });
+          if (message.kind === 'started' && !opts?.holdRelease) receive({ kind: 'released' });
           if (message.kind === 'retiring') {
             transfer = message.transfer;
             // The operator drops the second car after the snapshot, before the successor starts.
             assert.ok(dropQueueLine(queue, queueDropFile(file), { pr: 2, head: h1.slice(0, 12), by: 'OP', why: 'review failed' }, () => now));
             receive({ kind: 'commit' });
+            resolveRetiring();
           }
         },
       },
     });
+    if (opts?.holdRelease) releaseB = () => receive({ kind: 'released' });
     await handoff.ready;
     let ticks = 0;
     await serveLandTrain(policy, paths, {
@@ -56,31 +73,50 @@ export async function replayUpgrade(root: string) {
       upgrade: { pending: () => handoff.pending(null), restart: handoff.retired },
       resolve: async prs => {
         if (identity === 'race') writeFileSync(file, `1|p1 head=${h2}\n`);
-        return { cars: prs.map(pr => ({ pr, head, files: [`src/${pr}.ts`], changedLines: 1, priorRefusals: 0, receipt: 'green' })), skipped: [] };
+        return {
+          cars: prs.map(pr => ({
+            pr, head,
+            files: [pr === 3 && (identity === 'B' || identity === 'B-after-release') ? 'src/1.ts' : `src/${pr}.ts`],
+            changedLines: 1, priorRefusals: 0, receipt: 'green',
+          })),
+          skipped: [],
+        };
       },
-      runTrain: async cars => {
+      runTrain: async (cars, hooks) => {
+        if (identity === 'B') bReserveDuringDrain = handoff.reserve();
         if (identity !== 'A') return { ...emptyTrainResult(), status: 'done', landed: cars.map(c => ({ pr: c.pr, head, train: 1 })) };
         const culprit = { pr: 1, head, why: 'combined check red with this car alone' };
         ledger({ event: 'train.culprit', ...culprit });
+        hooks?.checking?.(true);
         receive({ kind: 'retire', upgrade });
-        // Release follows drain. Only a parked car still has a reservation at handoff.
+        await drained;
+        hooks?.checking?.(false);
         return { ...emptyTrainResult(), status: 'done', culprits: [culprit], sentBack: [{ pr: 2, why: 'held', park: { head, backoff: true } }] };
       },
-    }, { async wait() { if (++ticks > 10) throw new Error('worker did not drain'); await Bun.sleep(0); } }, undefined, env);
+    }, { async wait() { if (++ticks > (identity === 'A' ? 500 : 50)) throw new Error('worker did not drain'); await Bun.sleep(identity === 'A' ? 20 : 0); } }, undefined, env);
+    return handoff;
   }
 
   writeFileSync(file, '1|p1\n2|p1\n');
-  await serve('A', h1);
+  const serveA = serve('A', h1);
+  await Promise.race([retired, serveA.then(() => { throw new Error('worker A exited before retirement'); })]);
   assert.ok(transfer);
-  const stale = () => writeFileSync(file, `1|requeued after crash\n2|p1 head=${h1}\n3|p1\n`);
+  const stale = () => writeFileSync(file, `1|requeued after crash\n2|p1 head=${h1}\n3|p1\n4|p1\n`);
   stale();
-  // A stale transfer can still name X. Only the disk facts cross into the fresh serve.
-  await serve('B', h1, { ...transfer, reserved: { files: [], prs: [1, 2], identities: { 1: { head: h1 }, 2: { head: h1 } } } });
+  // Keep A alive in drain and pass the real transfer (with PR and file reservations) into B.
+  const handoffB = await serve('B', h1, transfer, { holdRelease: true });
+  assert.deepEqual(bReserveDuringDrain, { files: ['src/1.ts', 'src/2.ts'], prs: [] });
+  // A finishes draining and releases the baton; B now releases the file reservation and takes PR 3.
+  resolveDrain();
+  await serveA;
+  releaseB!();
+  assert.deepEqual(handoffB.reserve(), { files: [], prs: [] });
+  await serve('B-after-release', h1, undefined, { reuseHandoff: handoffB });
   // Replay the crash cut with only the culprit row and the drop file on disk.
   const verdict = readFileSync(ledgerFile, 'utf8').split('\n').find(line => line.includes('"train.culprit"'));
   assert.ok(verdict);
   writeFileSync(ledgerFile, verdict + '\n');
-  stale();
+  writeFileSync(file, `1|requeued after crash\n2|p1 head=${h1}\n3|p1\n`);
   await serve('cold', h1);
   writeFileSync(file, `1|p1 head=${h1}\n`);
   await serve('race', h1);
@@ -92,8 +128,9 @@ export async function replayUpgrade(root: string) {
   writeFileSync(file, `2|p0 head=${h1} queuedAt=${after}\n`);
   await serve('explicit', h1);
   const takes = rows.filter(r => r.event === 'train.take').map(r => [r.identity, r.prs]);
-  assert.deepEqual(takes, [['A', [1, 2]], ['B', [3]], ['cold', [3]], ['push', [1, 2]], ['explicit', [2]]]);
+  assert.deepEqual(takes, [['A', [1, 2]], ['B', [4]], ['B-after-release', [3]], ['cold', [3]], ['push', [1, 2]], ['explicit', [2]]]);
   assert.deepEqual(transfer.reserved.prs, [2]);
+  assert.deepEqual(transfer.reserved.files, ['src/1.ts', 'src/2.ts']);
   for (const event of ['train.upgrade-handoff', 'train.upgrade-restart']) {
     assert.deepEqual(rows.filter(r => r.event === event).map(r => r.inFlightPrs), [[]], event);
   }

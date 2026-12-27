@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCENE-LOOKS-RAIL-ASKS-AFTER-ROLLBACK-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/scene-looks-rail-asks-after-rollback-rest-remaining.ts

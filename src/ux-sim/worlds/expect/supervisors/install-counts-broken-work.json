@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INSTALL-COUNTS-BROKEN-WORK": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "INSTALL-COUNTS-BROKEN-WORK: real rail graph persists before/after work snapshots, compares per-host between switch and heartbeat, and reports cut=1 with killed hand name and unknown=1 in rail ledger --json."
+    }
+  }
+}

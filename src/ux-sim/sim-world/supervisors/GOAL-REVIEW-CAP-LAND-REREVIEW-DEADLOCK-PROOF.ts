@@ -1,6 +1,6 @@
 import { landRereviewHead } from '../../../agent-substrate/self-review-cli.js';
 import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT } from '../../../agent-substrate/review-cap-policy.js';
-import { FAIL_HISTORY_REREVIEW_CODE, loadReviewHoldPolicy, reviewAdmission, type ReviewHoldFacts, type ReviewRecord } from '../../../land-graph/review-hold.js';
+import { loadReviewHoldPolicy, reviewAdmission, type ReviewHoldFacts, type ReviewRecord } from '../../../land-graph/review-hold.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { failHistoryCase } from './REVIEW-FAIL-HISTORY-CORE-REREVIEW-PROOF.js';
 import { measureReviewDoors } from './review-cap-land-door-proof.js';
@@ -19,7 +19,7 @@ export function deadlockScene(mutation = false) {
   const release = mutation ? undefined : landRereviewHead(rows, String(pr), head, [old], false);
   const door = decideReviewCapPolicy({ pr: String(pr), head, previousReviewCount: REVIEW_CAP_R5_LIMIT, opAllowlisted: false, r1CoreOpen: false, landRereviewHead: release });
   const after = door.allowed ? reviewAdmission({ ...facts, reviews: [fail, { head, verdict: 'pass', reviewer: 'reviewer', at: new Date(now).toISOString(), security: 0, must: 0 }] }, policy) : before;
-  return { before: !before.admit && before.cls === 'review-required' && before.why.includes(FAIL_HISTORY_REREVIEW_CODE), allowed: door.allowed, after: after.admit };
+  return { before: !before.admit && before.cls === 'review-required' && before.why.includes('FAIL-HISTORY-CORE-REREVIEW: core fix awaiting delta verdict'), allowed: door.allowed, after: after.admit };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -37,11 +37,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (history.c1 !== 'review-required' || !history.c1Code) return simWorldFailure(
       `A core PR with an earlier FAIL needs a fail-history review; expected review-required with its code, observed ${history.c1} with code ${history.c1Code}.`,
     );
+    if (history.c1s !== 'review-required' || !history.c1sCode) return simWorldFailure(
+      `A security PR with an earlier FAIL needs a fail-history review; expected review-required with its security code, observed ${history.c1s} with code ${history.c1sCode}.`,
+    );
+    if (history.c2 !== 'admit:clear' || history.c3 !== 'admit:carried' || history.c3head !== 'review-required') return simWorldFailure(
+      `A clear review and an unchanged diff must admit, but head-scoped review must not carry; observed ${JSON.stringify({ clear: history.c2, carried: history.c3, head: history.c3head })}.`,
+    );
     if (history.e2 !== 'admit:not-required') return simWorldFailure(
       `The same core PR without a FAIL must not need review; expected admit:not-required, observed ${history.e2}.`,
     );
     if (history.e1 !== 'admit:not-required') return simWorldFailure(
       `An edge-only PR with an earlier FAIL must not need a core rereview; expected admit:not-required, observed ${history.e1}.`,
+    );
+    if (history.e3 !== 'review-required' || !history.e3Code) return simWorldFailure(
+      `Unreadable files with an earlier FAIL must require review with its fail-history code; observed ${history.e3} with code ${history.e3Code}.`,
+    );
+    if (history.e4 !== 'fail-closed') return simWorldFailure(
+      `A policy missing the fail-history rule must fail closed; expected fail-closed, observed ${history.e4}.`,
     );
     try { await measureReviewDoors(); } catch (error) {
       return simWorldFailure(error instanceof Error ? error.message : String(error));

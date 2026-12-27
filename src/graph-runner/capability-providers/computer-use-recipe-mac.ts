@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import policy from '../../../graphs/policies/computer-use.yaml';
 import { proposeRecipeApi, type RecipeApiCard } from '../../decide/recipe.js';
+import type { NativeHostOptions } from './computer-use-host-native.js';
 import type { Recipe, ScreenView } from './computer-use-recipe.js';
 
 export interface MacRecipeRuntime {
@@ -13,6 +14,37 @@ export interface MacRecipeRuntime {
   listBoundary?: { platform: string; list: ListShortcuts };
   /** Synthetic process boundary for SimKit; production uses the system Shortcuts executable. */
   execute?: (name: string, signal: AbortSignal) => Promise<void>;
+}
+
+export interface MacRecipeReplayConfig {
+  readonly runId: string;
+  readonly allowedApps: readonly string[];
+  readonly signal: AbortSignal;
+  readonly shortcut: MacRecipeRuntime['shortcut'];
+  readonly observe: MacRecipeRuntime['observe'];
+  readonly approve: (card: RecipeApiCard) => Promise<boolean>;
+  readonly host: Omit<NativeHostOptions, 'backend'>;
+  readonly check?: MacRecipeRuntime['check'];
+  readonly listBoundary?: MacRecipeRuntime['listBoundary'];
+  readonly execute?: MacRecipeRuntime['execute'];
+}
+
+/** Construct the Mac Shortcuts replay dependency from mapping, observation, approval, and native host wiring. */
+export function createMacRecipeReplay(config: MacRecipeReplayConfig) {
+  return {
+    runId: config.runId,
+    allowedApps: [...config.allowedApps],
+    signal: config.signal,
+    approve: config.approve,
+    host: config.host,
+    runtime: {
+      shortcut: { ...config.shortcut },
+      observe: config.observe,
+      ...(config.check && { check: config.check }),
+      ...(config.listBoundary && { listBoundary: config.listBoundary }),
+      ...(config.execute && { execute: config.execute }),
+    },
+  };
 }
 
 export function proposeMacRecipeApi(recipe: Recipe, runId: string, runtime: MacRecipeRuntime) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-49619": {
+      "expect": "green",
+      "reason": "The real mission worker rejects a measured empty turn and never publishes a rejected correction answer.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

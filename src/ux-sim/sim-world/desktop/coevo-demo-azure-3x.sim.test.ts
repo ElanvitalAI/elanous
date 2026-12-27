@@ -40,6 +40,7 @@ test('mutation: disabling the secret-frame RED gate makes the scene fail', async
     const ctx: SimWorldScenarioContext = {
       universeRoot: root, scenarioId: 'COEVO-DEMO-REHEARSAL-AZURE-3X', world: 'desktop', engine: 'legacy', seed: 1,
       random: () => 0, device: () => { throw Error('No physical device'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder: createSimWorldRecorder({ dir: root, world: 'desktop', scenario: 'COEVO-DEMO-REHEARSAL-AZURE-3X', engine: 'legacy', seed: 1 }),
     };
     const res = await (simWorldScenarios[0]!.run as (c: SimWorldScenarioContext, r: typeof runCoevoAzureRehearsal) => Promise<{ ok: boolean }>)(ctx, runCoevoAzureRehearsal);

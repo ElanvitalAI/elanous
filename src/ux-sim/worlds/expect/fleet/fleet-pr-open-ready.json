@@ -4,7 +4,10 @@
     "fleet/FLEET-PR-OPEN-READY": {
       "expect": "green",
       "greenSince": "0.4.24",
-      "reason": "Fleet capsule PRs open ready (draft: false) when own pregate is GREEN, open as draft with a clear Draft reason when pregate is absent/skipped, and gate nested checkouts before cleanup."
+      "reason": "Fleet capsule PRs open ready (draft: false) when own pregate is GREEN, open as draft with a clear Draft reason when pregate is absent/skipped, and gate nested checkouts before cleanup.",
+      "productFiles": [
+        "graphs/policies/fleet-conductor.yaml"
+      ]
     }
   }
 }

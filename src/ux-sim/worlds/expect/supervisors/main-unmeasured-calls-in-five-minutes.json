@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-UNMEASURED-CALLS-IN-FIVE-MINUTES": {
+      "expect": "green",
+      "greenSince": "2026-12-25 MAIN-UNMEASURED-CALLS-IN-FIVE-MINUTES",
+      "reason": "Three consecutive unmeasured runs of main within seconds send one OP alert within five minutes with the server reason line and preserve it in the ledger, while an isolated unmeasured run sends nothing and a long outage sends one alert."
+    }
+  }
+}

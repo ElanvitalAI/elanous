@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: FINISHED-DRAFT-LANDS-BY-ITSELF
+    module: src/ux-sim/sim-world/land/FINISHED-DRAFT-LANDS-BY-ITSELF.ts

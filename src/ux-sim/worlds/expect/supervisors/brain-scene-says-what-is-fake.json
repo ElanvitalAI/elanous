@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRAIN-SCENE-SAYS-WHAT-IS-FAKE": {
+      "expect": "green",
+      "greenSince": "BRAIN-SCENE-SAYS-WHAT-IS-FAKE",
+      "reason": "Kernel receipts identify declared and undeclared brain paths."
+    }
+  }
+}

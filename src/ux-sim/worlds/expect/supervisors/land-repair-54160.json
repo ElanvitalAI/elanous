@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54160-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LAND-REPAIR-54160",
+      "reason": "The repaired supervisor runs and the landing tick rejects stale, red and conflicting attempts before a same-head green receipt."
+    }
+  }
+}

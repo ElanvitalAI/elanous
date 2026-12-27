@@ -240,7 +240,7 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
   /** OWNER-LIVENESS-GATE (B4): the liveness reader (the live runner passes liveOwnerLiveness · scenes inject) · absent / false = off */
   liveness?: import('../elan-ledger/owner-liveness.js').OwnerLiveness | false;
   /** TC-ACT-DOORS: the act port (tests inject · absent = the live cell door) · `false` = acts off (dry body) */
-  railProbe?: import('./rail-install.js').RailProbe;
+  railProbe?: import('./rail-install.js').RailProbe | false;
   actPort?: import('./act-doors.js').ActPort | false;
   /** ELAN-BRAIN-RESULT-WIRING: the resident brain's pick for this node — the front red already prescribed on this head is re-issued once
    *  (a fresh row · fresh due) instead of waiting silently; no front red = the pick is answered with why (never dropped) */
@@ -253,7 +253,9 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
   subTicks?: () => Readonly<Record<string, import('./subcoord-watch.js').SubTick | null>>;
   /** OWNER-BODY-RESOLVE: the «대행 요청» OP card port for a dead owner chain (the live runner passes liveProxyCardPort · absent = the
    *  ledger row only, its card retried by a later tick that has a port) */
-  proxyCard?: import('../owner-body/index.js').ProxyCardPort }): Promise<CoordinatorObservation> {
+  proxyCard?: import('../owner-body/index.js').ProxyCardPort;
+  /** PROMISE-KEPT-ONE-BAD-DOOR-STOPS-ONLY-ITSELF: authority YAML path (scenes inject · absent = shipped coordinator-authority.yaml) */
+  authorityPath?: string }): Promise<CoordinatorObservation> {
   const now = o.now ?? new Date();
   const organs = o.organs ?? loadOrgans().flatMap(x => (x.spec ? [x.spec] : []));
   const spec = organOfCoordinator(organs, o.agentId);
@@ -435,7 +437,7 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
       if (wrote) obs = { ...obs, prescribedNew: true };
       if (brain) obs = { ...obs, brainPick: brain };
     } else if (o.brainPick) obs = { ...obs, brainPick: { pick: `${o.brainPick.action}:${o.brainPick.target}`, row: null, why: j.outcome === 'breach' ? 'no front red unit' : `no breach (${j.outcome})` } };
-    if (spec.id === 'tc' && j.outcome !== 'off') {
+    if (spec.id === 'tc' && j.outcome !== 'off' && o.railProbe !== false) {
       try {
         const { checkRailInstall } = await import('./rail-install.js');
         const { liveCellActPort } = await import('./act-doors.js');
@@ -447,8 +449,8 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
     if (j.outcome !== 'off' && o.actPort !== false && !halt) {
       try {
         const ad = await import('./act-doors.js');
-        const { doors, leftOut } = ad.readActDoors(spec.id);
-        if (leftOut.length) obs = { ...obs, why: `${obs.why} · act door left out: ${leftOut.map(x => x.id).join(' ')}` };
+        const { doors, leftOut } = ad.readActDoors(spec.id, o.authorityPath);
+        if (leftOut.length) obs = { ...obs, why: `${obs.why} · act door left out: ${leftOut.map(x => `${x.id} (${x.why})`).join('; ')}` };
         const door = doors.find(d => d.id === 'mail-drain');
         if (door) {
           // m4: the query selects only cells whose title names a machine sender (no head-of-queue starvation by person cells)

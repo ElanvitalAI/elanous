@@ -68,10 +68,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       l.batches = { B: { id: 'B', host: 'worker-1', kind: 'child-harness', at: new Date().toISOString(), state: 'placed', goals: ['LAND-REPAIR-2'] } };
     } });
     assert.equal(busy.w.row(ID).status, 'done', busy.log().slice(-1500));
-    // «held» says where two pull requests stand, not one failure that they share; neither does the name of the red step. A broken test still is one.
-    const facts = goalFactReader({ failureFacts: () => new Map(['held', 'held', 'a.test.ts > one', 'a.test.ts > one', 'The gate of #50085 is red: baseline-ratchets-red', 'The gate of #50739 is red: baseline-ratchets-red', 'changed-tsc exit 1', 'changed-tsc exit 1'].map((line, i) => [`LAND-REPAIR-${i + 1}`, { status: 'routed', line, ref: String(i + 1), goalId: `LAND-REPAIR-${i + 1}` }])) as never });
+    // «held» says where two pull requests stand, not one failure that they share; neither does the name of the red step, nor «proof only». A broken test still is one.
+    const facts = goalFactReader({ failureFacts: () => new Map(['held', 'held', 'a.test.ts > one', 'a.test.ts > one', 'The gate of #50085 is red: baseline-ratchets-red', 'The gate of #50739 is red: baseline-ratchets-red', 'changed-tsc exit 1', 'changed-tsc exit 1', 'proof only: PART-50085 asks for a repair and this changes no product line.', 'proof only: PART-50739 asks for a repair and this changes no product line.'].map((line, i) => [`LAND-REPAIR-${i + 1}`, { status: 'routed', line, ref: String(i + 1), goalId: `LAND-REPAIR-${i + 1}` }])) as never });
     const cause = (n: number) => facts.cause(`LAND-REPAIR-${n}`);
-    assert.deepEqual([cause(1) === cause(2), cause(3) === cause(4), cause(5) === cause(6), cause(7) === cause(8)], [false, true, false, false]);
+    assert.deepEqual([cause(1) === cause(2), cause(3) === cause(4), cause(5) === cause(6), cause(7) === cause(8), cause(9) === cause(10)], [false, true, false, false, false]);
     // A repair that only a server with a login may do says so.
     const seat = await round(at('seat'), { 1: { branch: 'UX/one' } }, 0), wait = seat.w.row(ID).wait;
     assert.equal(wait?.code, 'repair-refused', seat.log().slice(-1500));

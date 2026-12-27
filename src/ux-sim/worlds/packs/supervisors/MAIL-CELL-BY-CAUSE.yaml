@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIL-CELL-BY-CAUSE
+    module: src/ux-sim/sim-world/supervisors/mail-cell-by-cause.ts
+  - id: UNKNOWN-MAIL-TOLD-BEFORE-READ
+    module: src/ux-sim/sim-world/supervisors/mail-cell-by-cause.ts

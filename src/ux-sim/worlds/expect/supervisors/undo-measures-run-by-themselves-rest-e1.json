@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-MEASURES-RUN-BY-THEMSELVES-REST-E1": {
+      "expect": "green",
+      "greenSince": "UNDO-MEASURES-RUN-BY-THEMSELVES-REST-E1",
+      "reason": "The running preparation remains single, the existing supervisor scene remains green, and stale undo remeasurement counts absent servers. Other E1 cases remain unmeasured."
+    }
+  }
+}

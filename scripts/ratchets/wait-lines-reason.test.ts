@@ -78,6 +78,38 @@ test('legacy unreasoned wait lines stay green while new or modified wait lines w
   }
 });
 
+test('scripts/ratchets gate preserves old waits but rejects added and modified unreasoned waits', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wait-reason-ratchets-'));
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const file = 'scripts/ratchets/worker.ts';
+  const source = (waits: string, result: number) => `export async function run() {\n${waits}\n  return ${result};\n}\n`;
+  try {
+    git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't'); git('config', 'commit.gpgsign', 'false');
+    mkdirSync(join(dir, 'scripts/ratchets'), { recursive: true });
+    writeFileSync(join(dir, file), source('  await sleep(10);', 1));
+    git('add', '-A'); git('commit', '-qm', 'legacy wait');
+
+    const check = (expected: number) => {
+      const logs: string[] = [];
+      expect(runWaitLinesReasonGate({ cwd: dir, base: 'main', log: m => logs.push(m) })).toBe(expected);
+      return logs.join('\n');
+    };
+    writeFileSync(join(dir, file), source('  await sleep(10);', 2));
+    expect(check(0)).toContain('ok');
+
+    writeFileSync(join(dir, file), source('  await sleep(10);\n  await sleep(20);', 2));
+    expect(check(1)).toContain(`${file}:3`);
+
+    writeFileSync(join(dir, file), source('  await sleep(25);', 2));
+    expect(check(1)).toContain(`${file}:2`);
+
+    writeFileSync(join(dir, file), source('  await sleep(25); // Allow the worker to settle before retrying.', 2));
+    expect(check(0)).toContain('ok');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a reason below a template with a substitution counts, and a wait inside or below one still needs its own', () => {
   const tpl = 'const say = (a: string) => `run ${a}: `;\nconst word = `x ${say("1")} // not a reason ${say("2")}`;\n';
   const lines = (body: string) => scanTsWaitLinesWithoutReason(tpl + body, 'src/a.ts').map(o => o.line);
@@ -101,6 +133,17 @@ test('main verification deadline carries a reason recognized by the gate', () =>
   expect(source).toContain(reason);
   expect(source).toContain('timer = setTimeout(');
   const line = source.split('\n').findIndex(s => s.includes('timer = setTimeout(')) + 1;
+  expect(scanTsWaitLinesWithoutReason(source, file).some(row => row.line === line)).toBe(false);
+  expect(scanTsWaitLinesWithoutReason(source.replace(reason, ''), file).some(row => row.line === line)).toBe(true);
+});
+
+test('fleet scene deadline carries a reason recognized by the gate', () => {
+  const file = 'src/worker/fleet-child-harness.ts';
+  const source = readFileSync(file, 'utf8');
+  const reason = '// Bound the scene process lifetime so a hung scene cannot stall the fleet worker.';
+  expect(source).toContain(reason);
+  expect(source).toContain('const timer = setTimeout(');
+  const line = source.split('\n').reduce((last, s, i) => s.includes('const timer = setTimeout(') ? i + 1 : last, 0);
   expect(scanTsWaitLinesWithoutReason(source, file).some(row => row.line === line)).toBe(false);
   expect(scanTsWaitLinesWithoutReason(source.replace(reason, ''), file).some(row => row.line === line)).toBe(true);
 });

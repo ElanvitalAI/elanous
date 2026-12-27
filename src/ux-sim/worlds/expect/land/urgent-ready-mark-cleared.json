@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/URGENT-READY-MARK-CLEARED": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Tests only: main already clears the review wait; this scenario protects the fresh hand-back clock and repeated observations."
+    }
+  }
+}

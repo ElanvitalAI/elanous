@@ -1,0 +1,30 @@
+schema: grid-envelope@1
+kind: green
+verb: make
+gives: code
+do: |
+  Turn the assigned red or yellow test or scene green without weakening assertions.
+  Keep existing checks strict; if an assertion is genuinely outdated by a newer main commit, cite that commit and show the cut.
+done:
+  - id: D1
+    text: Assigned test or scene runs green.
+    show: [own]
+  - id: D2
+    text: Existing tests and scenes are not weakened.
+    show: [kept]
+  - id: D3
+    text: Neighbouring tests stay green.
+    show: [neighbours]
+inputs: []
+write: [src/ux-sim]
+skills: []
+brain: code
+limits:
+  minutes: 60
+  gb: 4
+  tries: 2
+result: commit
+never:
+  - Do not loosen a number, share, or limit in a test or scene.
+  - Do not skip or delete assertions to make a check pass.
+ask: run-doctor

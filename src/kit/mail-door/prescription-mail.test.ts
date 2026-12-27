@@ -12,7 +12,8 @@ import { parse as parseYaml } from 'yaml';
 import { simWorldScenarios } from '../../ux-sim/sim-world/supervisors/COORD-OP-REQUEST-NO-REPLY.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { join } from 'node:path';
-import { fanoutDoor, fanoutOwners, overdueAsks, readPrescriptionMailPolicy, requestDuty, unansweredRows } from './prescription-mail.js';
+import { fanoutDoor, fanoutOwners, overdueAsks, ownerBodyResolverFrom, readPrescriptionMailPolicy, requestDuty, unansweredRows } from './prescription-mail.js';
+import { loadOwnerBodyPolicy, type OwnerBodyFacts } from '../owner-body/index.js';
 
 test('coordinator request scene executes its registered shard and records replies, KPI and L0 card', async () => {
   const slug = 'COORD-OP-REQUEST-NO-REPLY';
@@ -209,5 +210,34 @@ describe('prescription-mail fan-out door', () => {
     const second = fanoutDoor(store as never, 'COS', m, known, policy, now)!;
     expect(second.retry).toBeUndefined();
     expect(second.rows).toEqual([{ to: 'DSP', id: 100 }, { to: 'GUARDIAN', id: 101 }]);
+  });
+});
+
+describe('COS-NOREPLY-ECHO-TO-SENDER: unansweredRows reassignment', () => {
+  const obPolicy = loadOwnerBodyPolicy();
+  const facts: OwnerBodyFacts = {
+    act: a => (a === 'TC' ? 'observe-only' : a === 'DSP' || a === 'GUARDIAN' ? 'act' : 'not-a-loop'),
+    ticking: a => a === 'DSP' || a === 'GUARDIAN',
+    deputy: a => (a === 'TC' ? 'COS' : null),
+    up: a => (a === 'TC' || a === 'COS' ? 'OP' : a === 'OP' ? 'CROWN' : null),
+  };
+  const resolver = ownerBodyResolverFrom(facts, obPolicy);
+  const base = { from: 'OP', deadlineAt: '2026-12-11T02:00:00.000Z', createdAt: '2026-12-11T01:00:00.000Z', kind: 'request' };
+
+  test('unavailable TC (observe-only) and ack-failed HAND-CC reassign to alternate owner instead of echoing to OP', () => {
+    const rows = unansweredRows([
+      { ...base, id: 10, to: 'TC', body: 'diagnose stall' },
+      { ...base, id: 11, to: 'HAND-CC-1', body: 'fix cell', ackFailed: true },
+      { ...base, id: 12, to: 'GUARDIAN', body: 'live acting recipient' },
+    ], policy, 'COS', now, undefined, resolver);
+    expect(rows.map(r => ({ to: r.to, key: r.key, reassigned: r.reassigned?.to }))).toEqual([
+      { to: 'CLAUDE-OP-PROXY', key: 'cos:unanswered:reassign:10:CLAUDE-OP-PROXY', reassigned: 'CLAUDE-OP-PROXY' },
+      { to: 'DSP', key: 'cos:unanswered:reassign:11:DSP', reassigned: 'DSP' },
+      { to: 'OP', key: 'cos:unanswered:12', reassigned: undefined },
+    ]);
+  });
+
+  test('empty asks returns [] and respects rowsPerTickMax', () => {
+    expect(unansweredRows([], policy, 'COS', now, undefined, resolver)).toEqual([]);
   });
 });

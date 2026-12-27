@@ -19,6 +19,7 @@
 //   unobservable family = an elan contradiction to OP (the brain turn runs with the incident in its causes).
 import { parse } from 'yaml';
 import type { Row } from '../../loop-agent/v3/resource-check.js';
+import type { CapsuleTerminationRecord, HostAccountReading } from '../resource-facts/llm-account-self-check.js';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -169,7 +170,13 @@ export interface HostView {
 }
 export interface AccountUse { readonly provider: string; readonly account: string; readonly usedPct: number | null }
 export interface HostLease { readonly host: string; readonly provider: string; readonly account: string; readonly expiresAt: string }
-export interface AccountsView { readonly usage: readonly AccountUse[]; readonly leases: readonly HostLease[]; readonly usageAt: string }
+export interface AccountsView {
+  readonly usage: readonly AccountUse[];
+  readonly leases: readonly HostLease[];
+  readonly usageAt: string;
+  /** Optional host/capsule account readings (including unleased accounts) for live self-check. */
+  readonly readings?: readonly HostAccountReading[];
+}
 export interface ClampView {
   readonly stage: string; readonly cap: number; readonly from: number | null; readonly at: string; readonly until: string; readonly why: string;
   /** age of the cap reading the clamp was cut from, at cut time (null = unknown) */
@@ -191,6 +198,8 @@ export interface WorldInput {
   readonly bodies?: Seen<BodiesView>;
   /** the worktree count of the repo (git worktree list) */
   readonly worktrees?: Seen<{ readonly total: number; readonly byRoot: Readonly<Record<string, number>> }>;
+  /** Optional recent capsule termination records for no-change termination spike self-check. */
+  readonly capsuleTerminations?: readonly CapsuleTerminationRecord[];
   readonly nowMs: number;
 }
 export interface PipelineView { readonly at: string; readonly measures: Readonly<Record<string, number | null>> }

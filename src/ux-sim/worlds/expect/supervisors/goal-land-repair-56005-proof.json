@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56005-PROOF": {
+      "expect": "green",
+      "reason": "The real budget refusal sends one GUARDIAN-to-OP card, with no actions, and rejects a wrong sender.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

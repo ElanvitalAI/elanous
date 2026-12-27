@@ -29,6 +29,30 @@ test('write, read and clear keep the discovery line under <root>/msg/sse.json', 
   expect(readPostOffice(dir)).toBeNull();
 });
 
+test('the running post office publishes its startup build facts without changing discovery', () => {
+  const dir = root();
+  const before = Date.now();
+  const written = writePostOffice(dir, { port: 47823 });
+  const record = new ResourceLedger(dir).list({ kind: 'instance', name: 'msg-sse' })[0]!;
+  expect(written).toEqual({ port: 47823, pid: process.pid, url: 'http://127.0.0.1:47823' });
+  expect(typeof record.attrs.startedAtMs).toBe('number');
+  expect(record.attrs.startedAtMs as number).toBeLessThanOrEqual(before);
+  expect(record.attrs.runningSha === null || typeof record.attrs.runningSha === 'string').toBe(true);
+  expect(writePostOffice(dir, { port: 47823 })).toEqual(written);
+  const refreshed = new ResourceLedger(dir).list({ kind: 'instance', name: 'msg-sse' })[0]!;
+  expect(refreshed.attrs.startedAtMs).toBe(record.attrs.startedAtMs);
+  expect(refreshed.attrs.runningSha).toBe(record.attrs.runningSha);
+  expect(clearPostOffice(dir, process.pid, 47823)).toBe(true);
+});
+
+test('a different process is not attributed this process startup facts', () => {
+  const dir = root();
+  writePostOffice(dir, { port: 47824, pid: 987654 });
+  const record = new ResourceLedger(dir).list({ kind: 'instance', name: 'msg-sse' })[0]!;
+  expect(record.attrs.runningSha).toBeNull();
+  expect(record.attrs.startedAtMs).toBeNull();
+});
+
 test('the control resource ledger discovers a registered post office after the legacy file is removed', () => {
   const dir = root();
   const written = writePostOffice(dir, { port: 47823, pid: 4243 });

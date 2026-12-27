@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-OTHER-5-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The scene measures the original head and checks published liaison summaries in isolated intake."
+    }
+  }
+}

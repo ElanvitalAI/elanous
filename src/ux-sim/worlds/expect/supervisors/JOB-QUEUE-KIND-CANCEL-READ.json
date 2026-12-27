@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/JOB-QUEUE-KIND-CANCEL-READ":{"expect":"green","greenSince":"JOB-QUEUE-KIND-CANCEL-READ","reason":"The desk observes cancellation distribution and raises an owner incident."}}}

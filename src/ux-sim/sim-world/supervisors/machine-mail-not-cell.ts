@@ -1,7 +1,8 @@
 // MACHINE-MAIL-NOT-CELL (B5 · 내부 문서 `TC-SUPER-ELAN` §3 · crown 12-17 03:0x) — the shipped TC organ's real intake on a replay
 // of the 12-17 TC mailbox shape: five machine event mails (one per machine sender) ⊕ two people/coordinator requests in one tick.
 // Expected: machine mail = ack ⊕ seen only (no cell · no Rx row · no receipt reply) counted per lane · the two requests = one fleet
-// goal each with one receipt. A second tick re-reads nothing (every mail was acked). Expected values are independent literals.
+// row each and no cell: a cell is made for a known cause only (MAIL-CELL-BY-CAUSE), so the one request that names a known cause gets the one
+// cell and the one receipt. A later tick does no work on the waiting ones. Expected values are independent literals.
 import { intakeOrganMail, prescriptionsPath } from '../../../kit/elan-organ/coordinator-observe.js';
 import { convenerOf, loadOrgans } from '../../../kit/elan-organ/spec.js';
 import { readRx } from '../../../kit/elan-ledger/index.js';
@@ -31,11 +32,12 @@ const MAILS = [
   // the failure inbox escalates a failure that already has its cell · a person's word on the same failure still files
   { id: 26, from: 'RECOVERY', kind: 'request', at, needsAck: true, intent: 'request', refs: ['failure:BA99-681:Escalate'], body: 'Escalate failure BA99-681. Inspect with eln fail show BA99-681 and close with evidence.' },
   { id: 27, from: 'RECOVERY', kind: 'request', at, crownDirective: 'crown-1223-0640', refs: ['failure:BA99-681:Escalate'], body: 'BA99-681 을 오늘 안에 고쳐 주세요' },
+  { id: 28, from: 'LANDING-AUDIT', kind: 'request', at, refs: ['incident:landing-audit-door:pregate-head:review-must-open'], body: 'PR #46512 waits for a receipt' },
 ];
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'MACHINE-MAIL-NOT-CELL',
-  title: 'TC intake: machine event mail → incident lane (ack ⊕ seen · durable lane line) · people requests and a person behind a machine id → one fleet goal each',
+  title: 'TC intake: machine event mail → incident lane (ack ⊕ seen · durable lane line) · people requests and a person behind a machine id → one row each · a known cause → one cell',
   async run(ctx) {
     const organ = loadOrgans().find(entry => entry.spec?.id === 'tc')?.spec;
     if (!organ) return { ok: false, diff: 'TC organ did not load' };
@@ -53,10 +55,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const second = intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, new Date('2026-12-16T16:55:00.000Z'), port);
     const third = intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, new Date('2026-12-16T17:05:00.000Z'), port);
     const rows = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).map(r => r.id);
-    const want = { goals: ['TC-MAIL-13', 'TC-MAIL-17', 'TC-MAIL-18', 'TC-MAIL-19', 'TC-MAIL-22', 'TC-MAIL-23', 'TC-MAIL-24', 'TC-MAIL-27'],
-      replies: ['BRD', 'GUARDIAN', 'GUARDIAN', 'JUDGE-BUTLER', 'LAND-GRAPH', 'RECOVERY', 'RUN-DOCTOR', 'UX'],
-      seen: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
-      rows: ['tc:mail#13', 'tc:mail#17', 'tc:mail#18', 'tc:mail#19', 'tc:mail#22', 'tc:mail#23', 'tc:mail#24', 'tc:mail#27'],
+    const want = { goals: ['TC-CAUSE-LANDING-PREGATE-REVIEW-1'],
+      replies: ['LANDING-AUDIT'],
+      seen: [11, 12, 14, 15, 16, 20, 21, 25, 26, 28],
+      rows: ['tc:mail#13', 'tc:mail#17', 'tc:mail#18', 'tc:mail#19', 'tc:mail#22', 'tc:mail#23', 'tc:mail#24', 'tc:mail#27', 'tc:mail#28'],
       lanes: { 'TRAIN-MANAGER': 2, 'trigger-owner': 2, 'cell-owner': 1, 'RUN-DOCTOR': 3, GUARDIAN: 1 }, laneLog: [11, 12, 14, 15, 16, 20, 21, 25, 26], secondRead: 0 };
     const { existsSync, readFileSync } = await import('node:fs');
     const { dirname, join } = await import('node:path');

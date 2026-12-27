@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A drain timeout and a control stall both restore the assigned work through the worker retry path."
+    }
+  }
+}

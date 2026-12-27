@@ -51,10 +51,13 @@ export function resolveBrain(name: string, catalog: LlmCatalog = loadLlmCatalog(
     // the provider may be the provider's own route — it rides as that route's model id, never as the raw route name.
     const hit = resolveCatalog(id, catalog);
     if (hit?.route?.provider === provider) return acpBrain(name, hit.route.modelId, hit.route.billing, hit.route);
-    // A provider without quota pools takes any id its CLI knows; a pooled one needs a catalog route to know which pool pays.
     if (!routes.some(r => r.pool)) return { name, model: name, billing: 'subscription' };
     const own = hit && !hit.route ? hit.model.routes.find(r => r.provider === provider && r.billing === 'subscription') : undefined;
-    return own ? acpBrain(name, own.modelId, own.billing, own) : null;
+    if (own) return acpBrain(name, own.modelId, own.billing, own);
+    // Preserve ad-hoc ACP model IDs without inventing a pool. Known foreign
+    // catalog names are not valid routes for this provider.
+    if (hit || routes.some(r => r.pool === id)) return null;
+    return { name, model: name, billing: 'subscription' };
   }
   let route;
   try { route = catalogRoute(name, catalog); } catch {

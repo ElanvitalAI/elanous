@@ -5,12 +5,12 @@ import { loadavg } from 'node:os';
 import { Database } from 'bun:sqlite';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { readJsonlTail } from '../kit/qa-ledger/ledger-live.js';
 import { runGitCommand } from '../git-fs/runner.js';
 import { landingPolicy, policies } from './rail-landing-policy.js';
 import { fastAncestors } from '../land-graph/train/main-status.js';
-import { desktopBuilt, webScreenBroken } from '../land-graph/train/main-web-build.js';
+import { desktopBuilt, webScreenBroken, webBuildPath, type WebBuildRow } from '../land-graph/train/main-web-build.js';
 import { railHeld, type Held } from './rail-held.js';
 import { lastRailEnd } from '../kit/stage-ledger/rail-last-end.js';
 import type { Facts } from './trigger-facts.js';
@@ -142,7 +142,14 @@ export function inspectLanding(repo: string, installed: string, main: string): L
 
 export const receipts = (root: string) => join(root, 'loops/rail-on-condition.jsonl');
 export const decisions = (root: string) => join(root, 'loops/rail-on-landing.jsonl');
-interface Receipt { held?: string; cardError?: string; urgentMerge?: string; authorized?: boolean; at: string; urgent?: string; recovery?: string; batch: string; pair: string; decision?: string; card?: string; lag?: boolean; delivered?: boolean }
+interface Receipt { held?: string; cardError?: string; urgentMerge?: string; authorized?: boolean; veto?: string; at: string; urgent?: string; recovery?: string; batch: string; pair: string; decision?: string; card?: string; lag?: boolean; delivered?: boolean; reason?: string }
+
+/** A started install answers only the commit it actually targets. */
+export function approvedRunStarted(root: string, sha: string, since: number): boolean {
+  const { projectRail, readRailRows } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
+  return projectRail(readRailRows(root)).entries.some(e => e.kind === 'rail' && e.target === sha && !e.namedHosts
+    && Date.parse(e.requestedAt) >= since && e.outcome !== 'refused' && e.outcome !== 'up-to-date');
+}
 export function rows(path: string): Receipt[] {
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8').split('\n').filter(Boolean).map(s => JSON.parse(s));
@@ -150,6 +157,31 @@ export function rows(path: string): Receipt[] {
 export function verdict(root: string, l: Landing) {
   const decision = rows(decisions(root)).filter(r => r.batch === l.batch && r.decision).at(-1)?.decision; // a veto follows the answer it stops
   return ['council-timeout-default', 'release-decided'].includes(decision ?? '') && l.risks.includes('security4') ? undefined : decision;
+}
+
+/** A rejection holds the rejected commit until somebody asks for a commit by name after it, and what landed since until the next regular time.
+ *  An ask made before the rejection is answered by it: on 12-25 16:50 the same commit came back two minutes after a «no», from the ask it had answered. */
+export function rejectedInstall(root: string, l: Landing, now: number, lastAt?: string | null, target?: string) {
+  const base = l.pair.split('..')[0]! + '..';
+  const history = rows(decisions(root));
+  const row = history.filter(r => r.batch?.startsWith(base) && r.decision === 'reject' && r.card
+    && history.filter(later => later.batch === r.batch && later.decision).at(-1) === r).at(-1);
+  if (!row?.card) return undefined;
+  const boundary = l.shas.indexOf(row.batch.slice(base.length));
+  if (boundary < 0) return undefined;
+  // A new security change is a different question, even if it adds to the rejected range.
+  if ((l.securityChanges ?? []).some(c => { const i = l.shas.indexOf(c.sha); return i >= 0 && i < boundary; })) return undefined;
+  const { DecisionLedger } = require('../decisions/decision-ledger.js') as typeof import('../decisions/decision-ledger.js');
+  const entry = new DecisionLedger({ stateDir: root }).show(row.card);
+  const rejectedAt = Date.parse(row.veto ? row.at : entry.decidedAt ?? row.at);
+  if (!Number.isFinite(rejectedAt)) throw new Error('Unknown install rejection time');
+  const interval = landingPolicy(root).spacing_min * minute;
+  const last = Date.parse(lastAt ?? '');
+  const first = Number.isFinite(last) && last + interval >= l.oldest ? last + interval : l.oldest + interval;
+  const until = first > rejectedAt ? first : first + (Math.floor((rejectedAt - first) / interval) + 1) * interval;
+  const ask = askedNow(root, base.slice(0, -2), now, lastAt);
+  const askedAgain = !!ask?.sha && ask.at > rejectedAt;
+  return { card: row.card, until, held: !askedAgain && (row.batch === (target ? base + target : l.batch) || now < until) };
 }
 /** RAIL-ASKS-AFTER-ROLLBACK: this commit was approved, failed to install and was rolled back. The rail never installs it again, so its answer
  *  must not hold the question: on 12-23 every later landing waited behind such a card, with no way to ask about the commit that had the repair. */
@@ -165,11 +197,16 @@ export function askedRange(root: string, l: Landing, history = rows(receipts(roo
   const row = history.filter(r => r.card && r.batch?.startsWith(base)).at(-1);
   const pin = askedNow(root, base.slice(0, -2), now)?.sha;
   if (pin && row?.pair !== base + pin) return l; // an ask for one commit is a question of its own
-  if (!row || row.batch === l.batch || verdict(root, { ...l, batch: row.batch }) === 'reject' || rolledBack(root, row.pair.slice(base.length))) return l;
+  if (!row || row.batch === l.batch || ['reject', 'superseded'].includes(verdict(root, { ...l, batch: row.batch }) ?? '') || rolledBack(root, row.pair.slice(base.length))) return l;
   const boundary = l.shas.indexOf(row.batch.slice(base.length));
   if (boundary < 0) return l;
   const older = new Set((l.securityChanges ?? []).filter(c => l.shas.indexOf(c.sha) >= boundary).flatMap(c => c.files));
-  if ((l.securityChanges ?? []).some(c => l.shas.indexOf(c.sha) < boundary && c.files.some(f => older.has(f)))) return l;
+  // APPROVAL-SURVIVES-A-LATER-LANDING (12-26 16:40): 21 seconds after a yes, main changed one of the read files again. The approved commit does not hold
+  // that change, yet the yes was dropped and the same files were asked a second time. Only an unanswered question gives way.
+  if ((l.securityChanges ?? []).some(c => l.shas.indexOf(c.sha) < boundary && c.files.some(f => older.has(f)))) {
+    const { DecisionLedger } = require('../decisions/decision-ledger.js') as typeof import('../decisions/decision-ledger.js');
+    if (new DecisionLedger({ stateDir: root }).show(row.card!).choice !== 'a') return l;
+  }
   return { ...l, pair: row.pair, batch: row.batch, shas: l.shas.slice(boundary) };
 }
 /** RAIL-ASK-ONE-COMMIT: the commit an install may use now. An ask that names a commit gets that one or nothing: a newer GREEN commit may be the
@@ -249,31 +286,51 @@ function leverage(root: string, l: Landing, history: Receipt[], p: ReturnType<ty
   }
 }
 
+/** A CEO install request is trusted only when the authenticated surface says so; a display name is never identity. */
+export function isVerifiedCeoInstallNow(event: Record<string, unknown>): boolean {
+  const actor = String(event.actor ?? '').toUpperCase();
+  const source = String(event.source ?? event.channel ?? '').toLowerCase();
+  const verified = event.verified === true || event.ceo_verified === true || event.identity_verified === true;
+  return actor === 'CEO' && verified && (source === 'chat' || source === 'telegram');
+}
+
 /** INSTALL-ANY-TIME: the newest `rail.now` with which a seat of `ask_now.actors` asked for an install of everything since the installed build
  *  was started. An ask that the installed build already answered, one that names hosts, and an old one do not count. The tab update after an install (`update-all`)
  *  names the installed build too and answers nothing: on 12-24 an approved ask was lost to it. `sha` = it names one commit. */
 export function askedNow(root: string, base: string, now = Date.now(), lastAt?: string | null, replaced?: { id: string; sha: string; by: string }[]): { at: number; actor: string; id: string; sha?: string } | null {
   const p = landingPolicy(root).ask_now;
-  const { projectRail, readRailRows } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
+  const { hqInstalled, projectRail, readRailRows } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
   const install = projectRail(readRailRows(root)).entries.filter(e => e.kind !== 'update-all' && !!e.target?.startsWith(base) && !['refused', 'up-to-date'].includes(e.outcome ?? '')).at(-1);
   const since = Date.parse(install?.requestedAt ?? lastAt ?? '');
-  const asks = readJsonlTail<Record<string, unknown>>(join(root, 'loops/trigger-events.jsonl'), 2000).filter(e => e.topic === 'rail.now'
-    && p.actors.includes(String(e.actor)) && !e.hosts && !e.urgent_sha);
-  let row = asks.at(-1);
+  const all = readJsonlTail<Record<string, unknown>>(join(root, 'loops/trigger-events.jsonl'), 2000);
+  const asks = all.filter(e => e.topic === 'rail.now' && p.actors.includes(String(e.actor)) && !e.hosts && !e.urgent_sha);
+  for (const e of all.filter(e => e.topic === 'rail.now'
+    && ((String(e.actor).toUpperCase() !== 'CROWN' && p.actors.includes(String(e.actor))) || isVerifiedCeoInstallNow(e))
+    && !e.hosts && !e.urgent_sha)) if (!asks.includes(e)) asks.push(e);
+  for (let i = asks.length - 1; i >= 0; i--) if (String(asks[i].actor).toUpperCase() === 'CROWN') asks.splice(i, 1);
+  asks.sort((a, b) => all.indexOf(a) - all.indexOf(b));
+  const answered = (e: Record<string, unknown>) => e.expected_sha
+    ? approvedRunStarted(root, String(e.expected_sha), Date.parse(String(e.at))) : Date.parse(String(e.at)) <= since;
+  const passed = readJson<{ passed?: string[] }>(join(root, 'land-rail/installable-main.json'))?.passed ?? [];
+  const place = (e: Record<string, unknown>) => passed.indexOf(String(e.expected_sha));
+  // ASK-ENDS-WITH-THE-INSTALL-THAT-HOLDS-IT (12-27): an ask of 17:07 whose commit went in with a later install had no run of its own, so it
+  // came back at 23:18 and every hourly install was refused for it. A finished install that began after the ask and is newer than its commit ends it.
+  const built = install?.target ? passed.indexOf(install.target) : -1;
+  const held = (e: Record<string, unknown>) => !!install && hqInstalled(install) && Date.parse(String(e.at)) <= since && place(e) < built;
+  const delivered = (e: Record<string, unknown>) => e.expected_sha && !held(e) && all.some(d => d.approved_sha === e.expected_sha && d.actor === actor && Date.parse(String(d.at)) >= Date.parse(String(e.at)));
+  let row = asks.filter(e => e.expected_sha && delivered(e) && !answered(e) || now - Date.parse(String(e.at)) < p.valid_min * minute).at(-1);
   if (row?.expected_sha && !row.replace) {
     // OLDER-ASK-DOES-NOT-REPLACE (12-24 12:02): eleven seconds after an ask with an open card, another hand asked for a commit that the first one
     // contains, and nobody answered the first any more. Among open asks the newest named commit wins; `replace` asks for the older one on purpose.
-    const passed = readJson<{ passed?: string[] }>(join(root, 'land-rail/installable-main.json'))?.passed ?? [];
     const since0 = asks.map(e => !!e.replace).lastIndexOf(true); // what was asked before a replacement on purpose is over
-    const open = asks.slice(Math.max(0, since0)).filter(e => { const t = Date.parse(String(e.at)); return t <= now && now - t < p.valid_min * minute && !(t <= since); });
-    const place = (e: Record<string, unknown>) => passed.indexOf(String(e.expected_sha));
+    const open = asks.slice(Math.max(0, since0)).filter(e => { const t = Date.parse(String(e.at)); return t <= now && (now - t < p.valid_min * minute || !!delivered(e)) && !answered(e); });
     const newest = place(row) < 0 ? row : open.reduce((best, e) => place(e) > place(best) ? e : best, row);
     if (newest !== row) for (const e of open.slice(open.indexOf(newest) + 1)) if (place(e) >= 0 && place(e) < place(newest))
       replaced?.push({ id: String(e.id), sha: String(e.expected_sha), by: String(newest.expected_sha) });
     row = newest;
   }
   const at = Date.parse(String(row?.at ?? ''));
-  return row && at <= now && now - at < p.valid_min * minute && !(at <= since) ? { at, actor: String(row.actor), id: String(row.id), ...(row.expected_sha ? { sha: String(row.expected_sha) } : {}) } : null;
+  return row && at <= now && (now - at < p.valid_min * minute || !!delivered(row)) && !answered(row) ? { at, actor: String(row.actor), id: String(row.id), ...(row.expected_sha ? { sha: String(row.expected_sha) } : {}) } : null;
 }
 
 /** When the next install may start, and what decided it. */
@@ -292,9 +349,13 @@ function nextDue(root: string, l: Landing, now: number, history: Receipt[], p: R
 }
 
 export const railWhy = (sha: string, retry: boolean) => 'leverage ' + (retry ? 'retry ' : '') + sha;
-function recoveryFacts(root: string, urgent: { sha: string; at: number }, history: Receipt[], now: number, slo: number): Facts {
+function recoveryFacts(root: string, urgent: { sha: string; at: number }, history: Receipt[], now: number, slo: number, repo?: string): Facts {
   const watched = history.filter(r => r.urgent === urgent.sha);
-  if (now < urgent.at + slo) return {};
+  const { projectRail, readRailRows } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
+  const active = projectRail(readRailRows(root)).entries.some(e => e.kind === 'rail' && e.outcome === 'open'
+    && !!e.target && /^[a-f0-9]{12,40}$/i.test(e.target)
+    && (urgent.sha.startsWith(e.target) || !!repo && runGitCommand(repo, ['merge-base', '--is-ancestor', urgent.sha, e.target]).status === 0));
+  if (active || now < urgent.at + slo) return {};
   const retry = watched.find(r => r.recovery === 'retry');
   type Step = { recoveryKey: string; builtin?: string; nodeId: string; outcome: string; blocker?: string };
   const why = railWhy(urgent.sha, !!retry);
@@ -318,7 +379,7 @@ export function newHeld(root: string, l: Landing, now: number, history = rows(re
   return held && !history.some(r => r.held === held.key) ? held : null;
 }
 
-export function landingFacts(l: Landing, now: Date, root?: string, lastAt?: string | null): Facts {
+export function landingFacts(l: Landing, now: Date, root?: string, lastAt?: string | null, repo?: string): Facts {
   const ahead = !!l.shas.length;
   const lag = ahead ? Math.floor((+now - l.oldest) / minute) : 0;
   const facts: Facts = { 'rail.opsAhead': ahead, 'rail.opsDueAt': ahead ? new Date(l.due).toISOString() : undefined,
@@ -327,14 +388,22 @@ export function landingFacts(l: Landing, now: Date, root?: string, lastAt?: stri
   const history = rows(receipts(root));
   const p = landingPolicy(root);
   // After an idle interval the first pending landing starts a fresh window.
-  const { due, asked, high, why } = nextDue(root, l, +now, history, p, lastAt);
+  const schedule = nextDue(root, l, +now, history, p, lastAt);
+  const { asked, high, why } = schedule;
+  const rejection = rejectedInstall(root, l, +now, lastAt);
+  const due = rejection?.held ? Math.max(schedule.due, rejection.until) : schedule.due;
   if (ahead) facts['rail.opsDueAt'] = new Date(due).toISOString();
   const urgent = +now >= due ? high : undefined;
   const q = askedRange(root, l, history, +now);
   const card = history.filter(r => r.batch === q.batch && r.card).at(-1)?.card;
-  const decided = verdict(root, q);
+  const recorded = verdict(root, q);
+  const decided = recorded === 'superseded' || rejection && (!rejection.held || !!asked?.sha) && recorded === 'reject' ? undefined : recorded;
+  const delivery = history.find(r => r.batch === q.batch && r.delivered);
+  const approvedSha = q.pair.split('..')[1]!;
+  const retry = !!delivery && !!asked?.sha && asked.sha === approvedSha && Number.isFinite(Date.parse(delivery.at)) && +now >= Date.parse(delivery.at) + p.install_slo_min * minute
+    && !approvedRunStarted(root, approvedSha, Date.parse(delivery.at));
   const undelivered = decided && decided !== 'reject' && decided !== 'skipped-docs-only'
-    && !history.some(r => r.batch === q.batch && r.delivered);
+    && (!delivery || retry && !history.some(r => r.batch === q.batch && (r.reason === 'approval-retry' || r.recovery === 'retry')));
   let pending = !decided, late = false, answered = false, deadlineEdge = '', dueMs = 0;
   if (pending && card) {
     const { DecisionLedger } = require('../decisions/decision-ledger.js') as typeof import('../decisions/decision-ledger.js');
@@ -352,15 +421,18 @@ export function landingFacts(l: Landing, now: Date, root?: string, lastAt?: stri
   // A security range needs an answer whatever the canary says, so its card comes out meanwhile (CANARY-GIVES-WAY: two waits at once).
   const { installedCanary } = require('../worker/fleet-canary-ledger.js') as typeof import('../worker/fleet-canary-ledger.js');
   const waiting = !asked && !answered && !undelivered && !q.risks.includes('security4') && installedCanary(root, l.pair.split('..')[0]!, +now) === 'running';
-  // Keep the prior authorization's deadline even if a newer batch is still awaiting council.
-  const recovery = urgent && history.some(r => r.urgent === urgent.sha && r.delivered && r.authorized)
-    ? recoveryFacts(root, { ...urgent, at: Math.max(urgent.at, due) }, history, +now, p.install_slo_min * minute) : {};
+  // The SLO begins when this urgent request is authorized and delivered, not while its card awaits an answer.
+  // Preserve the first authorization even if a newer batch is awaiting council; an unreadable timestamp is not a deadline.
+  const authorization = urgent && history.find(r => r.urgent === urgent.sha && r.delivered && r.authorized);
+  const authorizedAt = Date.parse(authorization?.at ?? '');
+  const recovery = urgent && Number.isFinite(authorizedAt)
+    ? recoveryFacts(root, { ...urgent, at: Math.max(urgent.at, due, authorizedAt) }, history, +now, p.install_slo_min * minute, repo) : {};
   const held = ahead ? newHeld(root, l, +now, history, lastAt) : null;
-  const edge = l.pair + '/' + (card ?? 'initial') + (undelivered ? '/deliver' : pending && late ? '/answered' : waiting ? '/canary' : '') + deadlineEdge + (held ? '/held' + held.key.slice(held.key.indexOf('/')) : '');
+  const edge = l.pair + '/' + (card ?? 'initial') + (rejection && (!rejection.held || asked?.sha) ? '/after-reject-' + rejection.until : '') + (undelivered ? retry ? '/deliver-retry' : '/deliver' : pending && late ? '/answered' : waiting ? '/canary' : '') + deadlineEdge + (held ? '/held' + held.key.slice(held.key.indexOf('/')) : '');
   const reported = history.some(r => (r.batch === l.batch && r.urgent) || (r.pair === q.pair && r.lag));
   return { ...facts, ...recovery, 'rail.dueWhy': why, 'rail.urgent': urgent?.sha, 'rail.edge': edge + (recovery['rail.recovery'] ?? ''),
     'rail.askSpacing': !!asked && !asked.sha && due > +now,
-    'rail.installPending': (pending || !!undelivered) && ahead && !waiting, 'rail.docsOnly': pending && l.docs, 'rail.heldDue': !!held,
+    'rail.approvalRetry': !!undelivered && retry, 'rail.installPending': (pending || !!undelivered) && ahead && !waiting, 'rail.docsOnly': pending && l.docs, 'rail.heldDue': !!held,
     'rail.lagDue': ahead && !reported && lag >= p.lag_card_min && (+now > due || p.lag_card_min < p.spacing_min) };
 }
 
@@ -368,7 +440,7 @@ export function landingRefusalOwner(): string {
   try { return landingPolicy().owner; }
   catch {
     // The landing policy itself may be unreadable. Ask the supervising graph's owner.
-    return parse(readFileSync(join(policies, '../triggers/rail-on-condition.yaml'), 'utf8')).loop.owner;
+    return readGraphFile(join(policies, '../triggers/rail-on-condition.yaml')).loop.owner;
   }
 }
 
@@ -380,7 +452,7 @@ export class LandingDecisionRefusal extends Error {
 }
 
 /** This commit itself was measured well, or fast landings link it to one that was (land-graph/train/main-status.ts recordFastMain). */
-function measuredGreen(root: string): (sha: string) => boolean {
+export function measuredGreen(root: string): (sha: string) => boolean {
   const passed = new Set(readJson<{ passed?: string[] }>(join(root, 'land-rail/installable-main.json'))?.passed);
   return sha => [...fastAncestors(root, sha)].some(c => passed.has(c));
 }
@@ -390,19 +462,32 @@ export function verifiedGreenMain(root: string, repo?: string): string | null {
   const newest = newestGreenMain(root);
   if (!repo || !newest || !screenBroken(root, repo, newest)) return newest;
   const passed = readJson<{ passed?: string[] }>(join(root, 'land-rail/installable-main.json'))?.passed ?? [];
-  return passed.filter(sha => /^[a-f0-9]{40}$/.test(sha) && !screenBroken(root, repo, sha)).at(-1) ?? null;
+  // From the newest one back, and stop at the first that fits: each question is several git calls, and asking all 200 took more than the two minutes of a round (12-26 21:24-21:36).
+  return [...passed].reverse().find(sha => /^[a-f0-9]{40}$/.test(sha) && !screenBroken(root, repo, sha)) ?? null;
 }
 const olderIn = (repo: string) => (older: string, newer: string) => {
   try { git(repo, 'merge-base', '--is-ancestor', older, newer); return true; } catch { return false; }
 };
-const screenBroken = (root: string, repo: string, sha: string) => webScreenBroken(root, sha, olderIn(repo));
+const screenBroken = (root: string, repo: string, sha: string) => {
+  const ancestor = olderIn(repo);
+  if (webScreenBroken(root, sha, ancestor)) return true;
+  const row = readJson<WebBuildRow>(webBuildPath(root, 'start'));
+  // No answer for this long means the check itself does not run: only the commit it saw fail stays out, and a repair that nobody measured goes on.
+  if (row && Date.now() - Date.parse(row.at) > opsNumber('main-red.yaml#start_silent_min', root) * 60_000) return !row.ok && row.commit === sha;
+  if (webScreenBroken(root, sha, ancestor, 'start')) return true;
+  if (!row || row.commit === sha || !ancestor(row.commit, sha)) return false;
+  try { return !!git(repo, 'diff', '--name-only', row.commit, sha, '--', 'src/').trim(); }
+  catch { return true; }
+};
 /** CUT-TAKES-THE-MEASURED-COMMIT: the newest commit an install may use, whose desktop program was also built: a release ships both. */
 export function cuttableMain(root: string, repo: string): string | null {
   const passed = readJson<{ passed?: string[] }>(join(root, 'land-rail/installable-main.json'))?.passed ?? [];
   for (const sha of [newestGreenMain(root), ...passed.reverse()])
-    if (sha && /^[a-f0-9]{40}$/.test(sha) && !screenBroken(root, repo, sha) && desktopBuilt(root, sha, olderIn(repo))) return sha;
+    if (sha && /^[a-f0-9]{40}$/.test(sha) && appsBuild(root, repo, sha)) return sha;
   return null;
 }
+/** The web screen and the desktop program of `sha` are known to build. */
+export const appsBuild = (root: string, repo: string, sha: string): boolean => !screenBroken(root, repo, sha) && desktopBuilt(root, sha, olderIn(repo));
 function newestGreenMain(root: string): string | null {
   // A merged repair writes green without a measurement and leaves checkedAt absent (closeRatchetIncident).
   const row = readJson<{ status?: string; head?: string; checkedAt?: string; failingChecks?: unknown[] }>(mainRedStatePath(root));
@@ -436,7 +521,7 @@ export function decidedMain(root: string, repo: string, installed: string, main:
   for (const row of history) {
     if (typeof row?.pair !== 'string' || typeof row.batch !== 'string'
       || !row.pair.startsWith(base + '..') || !row.batch.startsWith(base + '..')) continue;
-    if (!['auto', 'council-approve', 'council-timeout-default', 'release-decided', 'reject', 'skipped-docs-only'].includes(row.decision ?? '')) continue;
+    if (!['auto', 'council-approve', 'council-timeout-default', 'release-decided', 'reject', 'skipped-docs-only', 'superseded'].includes(row.decision ?? '')) continue;
     byHead.set(row.pair.slice(base.length + 2), { batch: row.batch, decision: row.decision!, at: row.at });
   }
   // The immediate PR event arrives before the scheduled landing decision. Recheck
@@ -453,9 +538,8 @@ export function decidedMain(root: string, repo: string, installed: string, main:
     const confirmed = history.some(row => row.urgentMerge === urgentMerge);
     const pending = git(repo, 'rev-list', '--first-parent', base + '..' + main).trim().split('\n');
     if (!confirmed || !pending.includes(urgentMerge)) throw new LandingDecisionRefusal(base, main, 'unverified urgent merge');
-    if (freshDecision()) return main;
   }
-  // Only a commit whose own ratchet run passed. The newest verified one is installed, not the unverified tip. An urgent merge (above) is the exception.
+  // Only a commit whose own ratchet run passed. Urgent requests do not replace the main measurement.
   // RAIL-APPROVAL-IS-NOT-A-CHECK: «older than a GREEN commit» is no measurement. On 12-23 51d47879 and on 12-24 a6d7b81075d5 were approved
   // seconds after they landed, and a later GREEN commit let them through unmeasured. The approval now brings the newest measured part.
   let verified: string[] = [];
@@ -468,6 +552,12 @@ export function decidedMain(root: string, repo: string, installed: string, main:
     if (green && path.includes(green)) verified = pin ? [green] : path.slice(path.indexOf(green)).filter(sha => (sha === green || measured(sha)) && !screenBroken(root, repo, sha));
   } catch { throw new LandingDecisionRefusal(base, main, 'unmeasured landing range'); }
   const green = verified[0];
+  try {
+    const current = inspectLanding(repo, base, main);
+    const lastEnd = lastRailEnd(root);
+    const hold = rejectedInstall(root, current, now, lastEnd === null ? undefined : new Date(lastEnd).toISOString(), green);
+    if (hold?.held) return base;
+  } catch { throw new LandingDecisionRefusal(base, main, 'unmeasured rejection hold'); }
   if (!byHead.size) {
     // RAIL-DECIDES-AT-RUN: rail-on-condition decides only spacing_min after the last install, and every install starts a new base. With an
     // install each hour no base was ever decided: 45 rail runs refused in 36 h (12-20 15:22Z on). The rail has its own clock and
@@ -493,6 +583,7 @@ export function decidedMain(root: string, repo: string, installed: string, main:
       if (waits && ['auto', 'council-timeout-default'].includes(receipt.decision)) continue; // nobody chose it
       if (receipt.decision === 'auto' && Date.parse(receipt.at) <= askedAt) { ended = true; continue; }
       if (['council-timeout-default', 'release-decided'].includes(receipt.decision) && range.risks.includes('security4')) continue;
+      if (receipt.decision === 'superseded') continue;
       if (receipt.decision === 'reject' || receipt.decision === 'skipped-docs-only') {
         if (receipt.decision === 'reject' || range.docs) heldBatch ??= range.batch;
         continue;
@@ -500,9 +591,12 @@ export function decidedMain(root: string, repo: string, installed: string, main:
       if (!range.risks.length || receipt.decision !== 'auto') {
         if (!green) { unverified = true; break; }
         if (verified.includes(sha)) return batchRun && sha !== green && !heldBatch && freshDecision(green) ? green : sha;
-        // Decided, but its own check has not passed yet: the verified part of the decided range, if it adds no risk of its own.
+        // Decided, but its own check has not passed yet, or an ask names another commit: the verified part of the decided range, if it adds no risk of its own.
+        // APPROVAL-ENDS-AT-ITS-COMMIT (12-26 09:51): a commit after the decided one needs more than the same kind of risk. A security file that came
+        // later was in no question, and an ask by name for that commit would have installed it on the answer to the older card.
         const part = [green, ...verified.filter(c => c !== green && commits.indexOf(c) > commits.indexOf(sha))]
-          .find(c => { const r = inspectLanding(repo, base, c); return !r.docs && r.risks.every(risk => range.risks.includes(risk)); });
+          .find(c => commits.indexOf(c) < commits.indexOf(sha) ? !inspectLanding(repo, sha, c).risks.length && !inspectLanding(repo, base, c).docs
+            : (r => !r.docs && r.risks.every(risk => range.risks.includes(risk)))(inspectLanding(repo, base, c)));
         if (part) return part;
       }
     }

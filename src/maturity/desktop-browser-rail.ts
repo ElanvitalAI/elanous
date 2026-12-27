@@ -51,10 +51,10 @@ export interface RailBrowserStep {
 /**
  * A rail click on the cells page. Browser already a docked cell with a page → focus it. Closed, empty or popped out →
  * ask main to open it (main docks a popped-out browser back: same view, same partition) and focus it when it arrives.
+ * `mainReported` false: main has not said yet what is open, so the kept cells are not believed and it is asked.
  */
-export function railBrowserRequest(state: CellState): RailBrowserStep {
-  const cell = state.cells.find((c) => c.id === BROWSER_CELL_ID);
-  if (cell && !cell.poppedOut && !cell.empty) return { state: focusCell(state, BROWSER_CELL_ID), line: null, awaitingFocus: false };
+export function railBrowserRequest(state: CellState, mainReported = true): RailBrowserStep {
+  if (mainReported && browserDocked(state)) return { state: focusCell(state, BROWSER_CELL_ID), line: null, awaitingFocus: false };
   return { state, line: 'open browser', awaitingFocus: true };
 }
 

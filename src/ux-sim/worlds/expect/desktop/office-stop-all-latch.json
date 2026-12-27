@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "desktop/OFFICE-RUN-IS-KNOWN-TO-THE-STOP": {
+      "expect": "green",
+      "greenSince": "OFFICE-RUN-IS-KNOWN-TO-THE-STOP",
+      "reason": "Telegram reports an absent office run without passing stop into a turn"
+    },
     "desktop/GOAL-OFFICE-STOP-ALL-LATCH-PROOF": {
       "expect": "green",
       "greenSince": "OFFICE-STOP-ALL-LATCH",

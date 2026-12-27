@@ -1,4 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - { id: SIGNUP-PROVISIONING, module: src/ux-sim/sim-world/supervisors/signup-provisioning.ts }

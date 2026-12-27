@@ -8,6 +8,7 @@ import { useWords } from '@/lib/screen-words';
 import { surfaceForwards } from '@/lib/daemon-config';
 import { resolveSpeechRecognition, startVoiceRecognition } from '@/lib/voice-intake';
 import { startVoiceCapture } from '@/voice/voice-capture';
+import { LOCAL_STT_MISSING } from '@/lib/chat-screen-gate';
 import type { KoreanDictationProps } from './korean-dictation-contract';
 
 const KOREAN = 'ko-KR';
@@ -50,7 +51,7 @@ export function KoreanDictation({ disabled, onTranscript, onStart, label: custom
     setActive(true);
     setError('');
     setOfferAlternatives(false);
-    const unavailable = 'On-device speech recognition is unavailable.';
+    const unavailable = t(LOCAL_STT_MISSING);
     const session = startVoiceRecognition({
       lang: language,
       localDictation: true,

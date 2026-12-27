@@ -36,6 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(c => ({
   async run(ctx) {
     const rows: OfficeRow[] = [], calls: string[] = [];
     const result = await runOfficeJob(c.plan, {
+      owner: 'fixture', target: { handle: 'fixture', stopInputs: async () => true, cancelJobs: async () => true, onReconnect: () => () => {} },
       layers: () => ['api', 'dom', 'ax', 'pixel'], guard: c.guard ?? (async () => 'ready'),
       async execute(step, layer) {
         calls.push(`${step}:${layer}`);

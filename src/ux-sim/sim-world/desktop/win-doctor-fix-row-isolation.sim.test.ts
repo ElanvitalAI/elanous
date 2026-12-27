@@ -8,7 +8,7 @@ test('WIN-DOCTOR-FIX-ROW-ISOLATION scene passes through the real --fix loop', as
   for (const scenario of simWorldScenarios) {
     const res = await scenario.run({
       world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed: 1, universeRoot: '',
-      random: () => 0, device: () => { throw new Error('no device'); }, recorder,
+      random: () => 0, device: () => { throw new Error('no device'); }, readProduct: () => { throw new Error('Unexpected product read'); }, recorder,
     });
     expect(res).toEqual({ ok: true });
   }

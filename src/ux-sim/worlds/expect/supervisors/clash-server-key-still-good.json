@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-SERVER-KEY-STILL-GOOD": {
+      "expect": "green",
+      "reason": "The shared clash scene rejects an expired key before asking brains, avoids its host after earlier answers, and does not count rejected rounds toward the PR budget.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

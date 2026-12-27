@@ -10,12 +10,16 @@ test('judge fails closed for a blind provider, missing or mismatched inventory',
     const dir = join(root, 'host-registry', 'reconcile');
     mkdirSync(dir, { recursive: true });
     const at = '2026-12-11T01:00:00.000Z';
-    writeFileSync(join(dir, 'last.json'), JSON.stringify({ at, measured: ['aws'], unavailable: [], applied: [], drift: [], escalationFailures: [] }));
+    writeFileSync(join(dir, 'pools.json'), JSON.stringify({ at, results: [] }));
+    const report = (measured: string[]) => writeFileSync(join(dir, 'last.json'), JSON.stringify({ at, measured, unavailable: [], applied: [], drift: [], escalationFailures: [] }));
+    report(['aws']);
+    expect(autopsyCause(root)).toEqual({ cls: 'census-unavailable:gcp', detail: 'required census incomplete: gcp' });
+    report(['aws', 'gcp']);
     expect(verifyStep(root, 0).outcome).toBe('fail');
     expect(autopsyCause(root).cls).toBe('inventory-report-invalid');
     const put = (value: unknown) => writeFileSync(join(dir, 'inventory.json'), JSON.stringify(value));
     put({ at, incidents: [{ kind: 'census-blind', provider: 'gcp' }] });
-    expect(verifyStep(root, 0)).toMatchObject({ outcome: 'fail', why: 'cloud census blind: gcp' });
+    expect(verifyStep(root, 0)).toMatchObject({ outcome: 'fail', why: 'cloud census incomplete for reconcile providers: gcp' });
     expect(autopsyCause(root)).toEqual({ cls: 'census-unavailable:gcp', detail: 'cloud census blind: gcp' });
     put({ at: 'old', incidents: [{ kind: 'census-blind', provider: 'gcp' }] });
     expect(autopsyCause(root).cls).toBe('inventory-report-invalid');

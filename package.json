@@ -1,7 +1,7 @@
 {
   "name": "elanous",
   "mcpName": "io.github.ElanvitalAI/elanous",
-  "version": "0.4.27",
+  "version": "0.4.30",
   "description": "Self-healing coding harness where eyes, hands, and memory all turn on one sentence — it authors its own goals, implements them in isolated worktrees, and reviews its own work.",
   "license": "Apache-2.0",
   "author": "Elanvital AI",
@@ -27,6 +27,7 @@
     "packages/elanous-browser/",
     "policies/",
     "seats/OP-ELN/ROLE-PACK.md",
+    "proprietary/",
     "src/",
     "src/version/packed-revision.json",
     "scripts/",
@@ -83,6 +84,7 @@
     "apps/desktop/src/first-run-setup.ts",
     "apps/desktop/src/first-run-win-native.ts",
     "apps/desktop/src/first-run-win.ts",
+    "apps/desktop/src/member-api.ts",
     "apps/desktop/src/health-doctor.ts",
     "apps/desktop/src/win-schtask-elevate.ts",
     "apps/desktop/src/win-setup-task.ps1",
@@ -135,6 +137,8 @@
     "docs/mission-requests/",
     "docs/ad-presets/",
     "!**/*.test.ts",
+    "!src/nexus/members/fixtures/**",
+    "!src/ux-sim/worlds/**",
     "!**/__snapshots__/**",
     "!**/*.log",
     "!**/*.pyc",
@@ -146,6 +150,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
+    "prepublishOnly": "bun scripts/assert-publish-open.ts",
     "prepack": "bun -e \"import { writePackagedRevision } from './src/version/code-revision.ts'; writePackagedRevision()\"",
     "postpack": "bun -e \"import { rmSync } from 'node:fs'; rmSync('src/version/packed-revision.json', { force: true })\"",
     "dev": "bun run src/index.ts",
@@ -158,6 +163,7 @@
     "search:eval": "bun run src/tool-search-eval.ts",
     "check:tool-wiring": "bun run scripts/check-native-tool-wiring.ts",
     "check:plugin-yaml": "bun scripts/plugins/generate-plugin-json.ts --check --plugin-root plugins",
+    "lint": "bun scripts/browser-surface-import-lint.ts",
     "test": "bun scripts/test-npm.ts",
     "test:deterministic": "bun run scripts/test-deterministic.ts --dots",
     "test:install:nightly": "ELANOUS_INSTALL_TEST_TIER=nightly bun test scripts/install.test.ts",
@@ -221,6 +227,7 @@
     "semver": "^7.7.4",
     "sharp": "^0.34.5",
     "shiki": "^4.0.2",
+    "three": "0.170.0",
     "typescript": "^5.7.0",
     "unified": "^11.0.5",
     "web-push": "^3.6.7",
@@ -228,15 +235,14 @@
     "xlsx": "^0.18.5",
     "yaml": "^2.8.3"
   },
-  "optionalDependencies": {
-    "telegram": "^2.26.22"
-  },
   "elanousOptionalIntegrations": {
     "node-pty": "^1.1.0"
   },
   "devDependencies": {
     "@copilotkit/aimock": "1.45.1",
     "@getpaseo/relay": "0.19.3",
+    "@napi-rs/canvas": "0.1.80",
+    "@sparticuz/chromium": "158.0.1",
     "@types/bun": "^1.2.0",
     "@types/diff": "^8.0.0",
     "@types/jsdom": "21.1.7",
@@ -244,6 +250,8 @@
     "@types/semver": "^7.7.1",
     "@types/web-push": "^3.6.4",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
-    "devtools-protocol": "^0.0.1619965"
+    "devtools-protocol": "^0.0.1619965",
+    "playwright-core": "1.58.2",
+    "telegram": "^2.26.22"
   }
 }

@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readCases } from '../../../kit/case-ledger/index.js';
+import { fileMemory } from '../../../judge-butler/memory.js';
+import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView } from '../../../guardian-agent/body.js';
+import { runResidentPulse, type PulseDeps } from '../../../guardian-agent/pulse.js';
 import { convergeEvents, gradeTreatmentRows, loadMemoryPolicy, readMemory, readQueueTreatmentEvents, recall, recordMemory, rememberTreatment } from '../../../kit/immune/memory-ledger.js';
 import { runQueueImmunePatrol } from '../../../kit/immune/queue-patrol.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -77,6 +80,38 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(control.patrol('2026-12-22T00:02:01.000Z'), {
         recovered: [], refused: [{ pr: 101, reason: 'requeue-unverified' }], skipped: null,
       });
+      // Exercise the shipped guardian entry, not a scene-authored convergence pipeline.
+      const liveRoot = join(root, 'guardian-application');
+      const live = fixture(liveRoot);
+      live.inject('2026-12-22T00:01:00.000Z');
+      assert.deepEqual(live.patrol('2026-12-22T00:01:01.000Z'), first);
+      const now = new Date('2026-12-22T00:02:00.000Z');
+      const guardianMemory = fileMemory(liveRoot, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
+      const view: GuardianView = { now, probes: [], procs: new Map(), registry: new Map(), ready: { total: 0, p0: 0 }, hands: [] };
+      const ports: GuardianPorts = { memory: guardianMemory, kill: () => ({ killed: [], skipped: [] }), writeRoute: () => {}, post: () => 1, audit: () => {} };
+      const deps: PulseDeps = { stateRoot: liveRoot, now, memory: guardianMemory, probes: () => [], fuelSnapshot: () => null,
+        credentials: () => [], scanSecrets: () => [], refreshFuel: () => {}, supervisors: () => [], post: () => 1,
+        heavy: () => ({ view, ports, close: () => {} }), beat: () => {}, onlySub: 'patrol',
+        treatmentEvents: () => readQueueTreatmentEvents(liveRoot) };
+      runResidentPulse(deps);
+      const liveLearned = readMemory(liveRoot).filter(row => row.body.result === 'failure');
+      live.inject('2026-12-22T00:02:00.000Z');
+      assert.deepEqual(live.patrol('2026-12-22T00:02:01.000Z'), second, 'guardian lesson must prevent the repeated failed treatment');
+      assert.equal(liveLearned.length, 1, 'guardian must persist the first failure lesson');
+      assert.equal(readQueueTreatmentEvents(liveRoot).filter(row => row.outcome === 'failure').length, 1);
+
+      // A retry of one graded receipt must remain idempotent even after a
+      // different receipt with the same grade. Both grades come from production.
+      const dedupRoot = join(root, 'receipt-retry');
+      const retryHistory = readMemory(liveRoot);
+      const other = rememberTreatment({ signature, treatment, reason: 'Independent recovery', simReplaySha: replay },
+        { at: '2026-12-22T00:00:30.000Z', eventId: 'independent-retry', result: 'success' });
+      const [gradedOther] = gradeTreatmentRows([other], retryHistory, policy, now.getTime());
+      assert.equal(gradedOther!.body.grade, learned[0]!.body.grade);
+      recordMemory(learned[0]!, dedupRoot);
+      recordMemory(gradedOther!, dedupRoot);
+      recordMemory(learned[0]!, dedupRoot);
+      assert.equal(readMemory(dedupRoot).length, 2, 'expected two independent receipts after retry, observed ledger count');
       ctx.recorder.event('immune.same-failure-lesson', {
         injections: 2, first, second, recordedFailures: failures.length,
         repeatFailures: failures.length - firstFailures.length, lessonGrade: learned[0]!.body.grade,

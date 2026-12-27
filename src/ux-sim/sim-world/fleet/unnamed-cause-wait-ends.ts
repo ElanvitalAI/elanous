@@ -39,8 +39,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
       }
       const row = w.goals().G!;
-      if (mode === 'one' && (row.status !== 'carded' || row.cls !== 'no other server: first last line' || row.why !== 'no other server: first last line')) return fail('one server closes with its cause and last line', 'carded: no other server: first last line', { status: row.status, cls: row.cls, why: row.why });
-      if ((mode === 'two' || mode === 'full') && (row.status !== 'carded' || row.cls !== 'second last line' || !w.seen.launched.includes('h2:G'))) return fail('the other server runs and its last line closes the goal', 'h2:G; carded; second last line', { status: row.status, cls: row.cls, launched: w.seen.launched });
+      if (mode === 'one' && (row.status !== 'carded' || row.cls !== 'no-other-server' || row.why !== 'no other server: first last line')) return fail('one server closes with its cause and last line', 'carded: no-other-server', { status: row.status, cls: row.cls, why: row.why });
+      if ((mode === 'two' || mode === 'full') && (row.status !== 'carded' || row.cls !== 'cause-unnamed' || row.why !== 'second last line' || !w.seen.launched.includes('h2:G'))) return fail('the other server runs and its last line closes the goal', 'h2:G; carded; cause-unnamed', { status: row.status, cls: row.cls, why: row.why, launched: w.seen.launched });
       if ((mode === 'doctor-one' || mode === 'doctor-full') && (row.status !== 'failed' || row.cls !== 'disk-full' || row.unnamedRetry || row.doctored?.[0]?.cause !== 'disk-full' || w.seen.launched.length)) return fail('the doctor queue wins over absence or fullness without a blind retry', 'failed; disk-full; doctored; no unnamed retry or launch', { status: row.status, cls: row.cls, doctored: row.doctored, retry: row.unnamedRetry, launched: w.seen.launched });
       if (mail.filter(id => id.startsWith('cause-unnamed:G:')).length !== 1) return fail('the doctor is asked once', 1, mail);
     }

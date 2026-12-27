@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-2DF10EA97F8D50385756-PROOF": {
+      "expect": "green",
+      "greenSince": "160af8ecb6604506004c0d0ce84236f3becd4172",
+      "reason": "The named long-command shell test passes on this checkout. No repair was made, so taking a repair out is not measured."
+    }
+  }
+}

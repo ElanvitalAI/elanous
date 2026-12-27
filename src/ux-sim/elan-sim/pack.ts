@@ -11,7 +11,7 @@ import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { loadElanSimPolicy, ELAN_SIM_POLICY_FILE, REPO_ROOT, type ElanSimPolicy } from './policy.js';
-import { parseElanSimScene } from './scene.js';
+import { folderAgent, parseElanSimScene, sceneFolder } from './scene.js';
 import { renderElanSim, runElanSimScene, type ElanSimReceipt } from './run.js';
 
 export interface ElanSimPackPolicy { readonly world: string; readonly shard: string }
@@ -33,8 +33,8 @@ export function allRegisteredElanScenes(policy: ElanSimPolicy = loadElanSimPolic
   const root = join(repoRoot, policy.scenesRoot);
   if (!existsSync(root)) return [];
   const out: RegisteredElanScene[] = [];
-  for (const agent of readdirSync(root).sort()) {
-    const dir = join(root, agent);
+  for (const agent of readdirSync(root).map(folderAgent).sort()) {
+    const dir = join(root, sceneFolder(agent));
     if (!statSync(dir).isDirectory()) continue;
     for (const f of readdirSync(dir).filter(x => /\.ya?ml$/u.test(x)).sort()) {
       const file = join(dir, f);

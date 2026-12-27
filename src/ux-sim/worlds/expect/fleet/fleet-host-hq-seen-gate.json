@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-HOST-HQ-SEEN-GATE": {
+      "expect": "green",
+      "reason": "Fleet placement refuses hosts without a known observed HQ generation.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

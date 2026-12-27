@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,28 +9,6 @@ import type { PtyHandle } from '../pty-shell/registry.js';
 import { debug } from '../debug/log.js';
 import { resetLlmAccountPackCache } from '../kit/resource-facts/llm-accounts.js';
 import { llmAccountsViewYaml } from '../kit/resource-facts/llm-pack.js';
-
-// A codex launch needs an account policy and a verified login (#49927); the preload hides the operator's pack,
-// so this file runs on its own copy of the shipped pack with the subscription account `team` signed in.
-const ACCOUNT_ENV = ['LLM_ACCOUNT_POLICY_PACK', 'ELANOUS_CODEX_ACCOUNT', 'ELANOUS_CODEX_ACCOUNT_HOME'] as const;
-const savedAccountEnv = ACCOUNT_ENV.map((key) => [key, process.env[key]] as const);
-let accountDir = '';
-beforeAll(() => {
-  accountDir = mkdtempSync(join(tmpdir(), 'mission-recover-account-'));
-  const login = join(accountDir, 'codex-team');
-  mkdirSync(login, { recursive: true });
-  writeFileSync(join(login, 'auth.json'), '{}');
-  writeFileSync(join(accountDir, 'llm-accounts.yaml'), llmAccountsViewYaml());
-  process.env.LLM_ACCOUNT_POLICY_PACK = join(accountDir, 'llm-accounts.yaml');
-  process.env.ELANOUS_CODEX_ACCOUNT = 'team';
-  process.env.ELANOUS_CODEX_ACCOUNT_HOME = login;
-  resetLlmAccountPackCache();
-});
-afterAll(() => {
-  for (const [key, value] of savedAccountEnv) if (value === undefined) delete process.env[key]; else process.env[key] = value;
-  resetLlmAccountPackCache();
-  rmSync(accountDir, { recursive: true, force: true });
-});
 
 type Fixture = { result: Awaited<ReturnType<typeof runAgentMission>>; writes: string[]; events: PtyDecision[]; calls: number; kills: number; terminatedPids: number[]; clockReads: number; readyCapturedAt: number | undefined };
 
@@ -52,6 +30,16 @@ async function fakeMission(mode: 'unlock' | 'stuck' | 'prompt-after-interrupt' |
   const terminatedPids: number[] = [];
   let changingFrame = 0;
   let progressDelivered = false;
+  // CODEX-MISSION-NAMED: a codex launch needs an account policy and a named account with a login — give the fixture its own.
+  const envKeys = ['LLM_ACCOUNT_POLICY_PACK', 'ELANOUS_CODEX_ACCOUNT', 'ELANOUS_CODEX_ACCOUNT_HOME', 'CODEX_HOME', 'HOME'] as const;
+  const savedEnv = Object.fromEntries(envKeys.map(k => [k, process.env[k]]));
+  writeFileSync(join(dir, 'llm-pack.yaml'), llmAccountsViewYaml());
+  mkdirSync(join(dir, 'codex-team'), { recursive: true });
+  writeFileSync(join(dir, 'codex-team', 'auth.json'), '{}');
+  // The fixture HOME keeps this host's own codex mirror (HOME/.elanous/...) out of the account choice.
+  Object.assign(process.env, { LLM_ACCOUNT_POLICY_PACK: join(dir, 'llm-pack.yaml'), ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_CODEX_ACCOUNT_HOME: join(dir, 'codex-team'), HOME: dir });
+  delete process.env.CODEX_HOME;
+  resetLlmAccountPackCache();
   const restoreTiming = setAgentMissionTimingForTest({
     now: () => { clockReads++; return now; },
     sleep: async (ms) => { now += ms; },
@@ -108,6 +96,8 @@ async function fakeMission(mode: 'unlock' | 'stuck' | 'prompt-after-interrupt' |
     return { result, writes, events, calls, kills, terminatedPids, clockReads, readyCapturedAt };
   } finally {
     restoreTiming();
+    for (const k of envKeys) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
+    resetLlmAccountPackCache();
     rmSync(dir, { recursive: true, force: true });
   }
 }

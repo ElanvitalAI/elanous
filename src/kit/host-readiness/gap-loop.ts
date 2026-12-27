@@ -52,8 +52,10 @@ export async function handoffGaps(root: string, host: string, gaps: CapabilityGa
   for (const gap of gaps) {
     const line = message(gap.bundle);
     const evidence = JSON.stringify(gap);
-    // Record every observation in 'observe' mode: count stays 1, while observationRevision advances.
-    recordFailure(line, { kind: 'host', ref: 'fleet-capacity', by: 'HEAL', evidence }, root, now, 'observe');
+    // Gaps with recipes stay in 'observe' mode (count stays 1, observationRevision advances);
+    // recipe-less gaps record occurrences so repeated sweeps promote one structural recovery.
+    recordFailure(line, { kind: 'host', ref: 'fleet-capacity', by: 'HEAL', evidence }, root, now,
+      gap.recipes.length ? 'observe' : 'occurrence');
   }
   for (const row of open) {
     const bundle = restored.find(id => row.line === message(id));

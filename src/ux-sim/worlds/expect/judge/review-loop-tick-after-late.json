@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-TICK-STARTS-AFTER-LATE-RESULT": {
+      "expect": "green",
+      "greenSince": "REVIEW-TICK-STARTS-AFTER-LATE-RESULT",
+      "reason": "Each review wake starts a tick after consuming a late predecessor; a late failure remains that wake's failure."
+    }
+  }
+}

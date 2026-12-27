@@ -9,9 +9,9 @@
 // 읽을 수 없으면 null(«모름») — 절대 기본 등급을 지어내지 않는다(«모름»을 free 로 바꾸는 건 resolver 의 폭백
 // 단계에서만 일어난다).
 
-import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { readVerifiedEntitlementDocument } from './entitlement-sync.js';
 import { paidPlansOpen } from './paid-plans.js';
 import type { MembershipResolver } from '../plugins/smart-router/consumer.js';
 
@@ -33,17 +33,21 @@ export interface MemberTierStoreOptions {
   fixture?: string;
   /** 원장 파일 경로(기본 elanousStateRoot()/member-tier.json — 운영 ~/.elanous/member-tier.json). */
   ledgerPath?: string;
+  /** Verification public keys keyed by keyId (defaults to memberDevicePolicy.publicKeys). */
+  publicKeys?: Readonly<Record<string, string>>;
+  /** Expected member fingerprint when verifying signed evidence. */
+  memberFingerprint?: string;
+  /** Clock override for expiry checks (defaults to Date.now). */
+  now?: () => number;
 }
 
-/** 원장 파일 읽기 — 스키마 {"tier":"free|pro|advanced"}. 없으면·깨지면 null. */
-function readTierFromLedger(path: string): string | null {
-  try {
-    if (!existsSync(path)) return null;
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { tier?: unknown };
-    return typeof parsed.tier === 'string' ? parsed.tier : null;
-  } catch {
-    return null;
-  }
+/** 원장 파일 읽기 — 서명된 entitlement 문서만 신뢰한다. 서명 없거나 깨지거나 만료되면 null. */
+function readTierFromLedger(path: string, options: MemberTierStoreOptions = {}): string | null {
+  return readVerifiedEntitlementDocument(path, {
+    publicKeys: options.publicKeys,
+    memberFingerprint: options.memberFingerprint,
+    now: options.now,
+  })?.plan ?? null;
 }
 
 /** 실제 회원 등급 원천 스토어 — 원장 파일(또는 시험 fixture)에서 등급을 읽는다. */
@@ -53,7 +57,7 @@ export function createMemberTierStore(options: MemberTierStoreOptions = {}): Mem
     return { currentTier: () => options.fixture as string };
   }
   const path = options.ledgerPath ?? defaultMemberTierLedgerPath();
-  return { currentTier: () => readTierFromLedger(path) };
+  return { currentTier: () => readTierFromLedger(path, options) };
 }
 
 /**

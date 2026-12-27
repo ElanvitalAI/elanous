@@ -17,16 +17,20 @@ function makeElectronChrome(opts: { withDebugger?: boolean } = {}) {
   const createdTabs: Array<{ url?: string }> = [];
   const store: Record<string, unknown> = {};
   let sidePanelConfigured = false;
+  let connectListeners = 0;
+  let storageProtected = false;
 
   const chrome: Record<string, unknown> = {
     runtime: {
       getManifest: () => ({ version: '0.4.6' }),
+      onConnect: { addListener: () => { connectListeners++; } },
       onMessage: { addListener: (fn: (msg: unknown, sender: unknown, reply: (res: unknown) => void) => boolean | void) => messageListeners.push(fn) },
       sendMessage: async () => undefined,
     },
     storage: {
       local: {
         get: async (k: string) => ({ [k]: store[k] }),
+        setAccessLevel: async ({ accessLevel }: { accessLevel: string }) => { storageProtected = accessLevel === 'TRUSTED_CONTEXTS'; },
         set: async (o: Record<string, unknown>) => { Object.assign(store, o); },
       },
     },
@@ -61,6 +65,7 @@ function makeElectronChrome(opts: { withDebugger?: boolean } = {}) {
     detachListeners,
     createdTabs,
     isSidePanelConfigured: () => sidePanelConfigured,
+    snippetPortReady: () => connectListeners === 1 && storageProtected,
   };
 }
 
@@ -91,7 +96,7 @@ async function bootWorker(
     if (exercise) await exercise(env);
     return { ok: true as const, env };
   } catch (err) {
-    return { ok: false as const, error: err instanceof Error ? err.message : String(err), env };
+    return { ok: false as const, error: `expected successful startup, observed ${err instanceof Error ? err.message : String(err)}`, env };
   } finally {
     if (hadChrome) g.chrome = prevChrome; else delete g.chrome;
     if (hadNav) Object.defineProperty(g, 'navigator', { value: prevNav, configurable: true }); else delete g.navigator;
@@ -134,6 +139,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         check('Windows worker responds to status noop', reply.ok === true && (reply.status as { browser?: string })?.browser === 'Chrome');
       });
       check('Windows built-in browser starts service-worker.js with zero errors', winBoot.ok, winBoot.ok ? undefined : winBoot.error);
+      check('macOS snippet port registered with protected storage', macBoot.env.snippetPortReady(), `expected protected snippet port, observed ${macBoot.env.snippetPortReady()}`);
+      check('Windows snippet port registered with protected storage', winBoot.env.snippetPortReady(), `expected protected snippet port, observed ${winBoot.env.snippetPortReady()}`);
 
       const chromeBoot = await bootWorker(ctx.universeRoot, worker, macUa, { withDebugger: true });
       check('Chrome with chrome.debugger and sidePanel registers detach and sidePanel listeners', chromeBoot.ok && chromeBoot.env.detachListeners.length === 1 && chromeBoot.env.isSidePanelConfigured());

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-ATTACHED-FILE-SURVIVES-RESTART": {
+      "expect": "green",
+      "reason": "The shipped ACP chat path restores the conversation attachment authority after a fresh service process and refuses edited or replaced records.",
+      "productFiles": [
+        "src/boot/daemon-tools/read.ts",
+        "src/browser-shared/browser-file-authority.ts"
+      ],
+      "greenSince": "2026-12-25"
+    }
+  }
+}

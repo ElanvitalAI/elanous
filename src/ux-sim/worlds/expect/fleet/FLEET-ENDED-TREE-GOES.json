@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-ENDED-TREE-GOES": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FLEET-ENDED-TREE-GOES",
+      "reason": "A saved ended fleet tree is archived and removed after listing; unsafe trees stay."
+    }
+  }
+}

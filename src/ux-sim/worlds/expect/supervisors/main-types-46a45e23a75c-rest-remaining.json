@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-46A45E23A75C-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "An unavailable full-main check remains unmeasured and the delivered readiness repair keeps its existing real-path checks. Full main diagnostics and PR integration are not established by this scene."
+    }
+  }
+}

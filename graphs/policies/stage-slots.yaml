@@ -330,3 +330,10 @@ test_run:
 
 # Uniform external failures are an incident cause, not evidence against a slot raise.
 outside_failure_classes: [infra, lost, overload, host-loss, preflight]
+
+# Guardian automatic stage-slot ceiling raise and rollback bounds (STAGE-CEILING-RAISES-ITSELF).
+ceiling_auto:
+  ttl_min: 60
+  eval_window_min: 20
+  max_timeout_share: 0.5
+  gh_min_share_left: 0.05

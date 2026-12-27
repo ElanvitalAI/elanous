@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { compileUnionMap, reduceUnionMap, pickUnionMapBody, loadUnionMapPolicy } from './map-reduce.js';
+import { compileUnionMap, reduceUnionMap, pickUnionMapBody, loadUnionMapPolicy, runUnionMap, type UnionLaunchPort } from './map-reduce.js';
 import { parseUnionSpec } from './schema.js';
 import type { UnionSpec } from './types.js';
 import { loadBodyPickPolicy, type BodyManifestRow } from '../../worker/body-picker.js';
@@ -37,6 +37,32 @@ test('vote ignores foreign members and duplicate deliveries', () => {
   const plan = compileUnionMap(parse({ pattern: 'vote', map: { body: 'maker', replicas: 3 }, reduce: { strategy: 'k-of-n', k: 2, judge: 'maker' } }));
   expect(reduceUnionMap(plan, [row('test:s1', 'yes'), row('test:s1', 'yes'), row('foreign', 'yes')]).outcome).toBe('no-quorum');
 });
+test('vote does not count empty answers from members', () => {
+  const plan = compileUnionMap(parse({ pattern: 'vote', map: { body: 'maker', replicas: 3 }, reduce: { strategy: 'k-of-n', k: 2, judge: 'maker' } }));
+  const reduced = reduceUnionMap(plan, [row('test:s1', ''), row('test:s2', ''), row('test:s3', 'yes')]);
+  expect(reduced.outcome).toBe('no-quorum');
+  expect(reduced.owners).toEqual([]);
+  expect(reduced.failed).toEqual(['test:s1', 'test:s2']);
+  const retried = reduceUnionMap(plan, [row('test:s1', '  '), row('test:s1', 'yes'), row('test:s2', 'yes')]);
+  expect([retried.outcome, retried.output, retried.owners]).toEqual(['done', 'yes', ['test:s1', 'test:s2']]);
+});
+
+test('running a vote marks silent members failed rather than reaching quorum', async () => {
+  const s = parse({ pattern: 'vote', map: { body: 'maker', replicas: 3 }, reduce: { strategy: 'k-of-n', k: 2, judge: 'maker' } });
+  s.spec.failure.retry = 0;
+  const picks: ReturnType<typeof pickUnionMapBody>[] = [];
+  const manifest: BodyManifestRow[] = [{ body: 'subagent', rank: 0, memoryMb: null, operations: ['make'], measured: [], capability: {
+    verbs: ['make'], levels: [3], maxRuntimeMs: Number.MAX_SAFE_INTEGER, idleTimeoutMs: null, checkpoint: true, resume: true, relay: true, brains: ['code'], paths: ['.'],
+    hosts: [{ host: 'fake-host', os: 'linux', spot: false, available: true, brains: ['code'], tools: [], expiresAt: Number.MAX_SAFE_INTEGER }],
+  } }];
+  const port: UnionLaunchPort = { manifest: () => manifest, policy: loadBodyPickPolicy(), ledger: () => picks, now: () => 1,
+    picked: pick => { picks.push(pick); }, launch: async (_pick, env) => ({ ok: true, output: env.taskId.includes(':s3#') ? 'yes' : '' }), release: async () => {} };
+  const result = await runUnionMap(s, port);
+  expect(result.reduction.outcome).toBe('no-quorum');
+  expect(result.reduction.failed).toEqual(['test:s1', 'test:s2']);
+  expect([result.map.ok, result.map.failed]).toEqual([1, 2]);
+});
+
 test('implicit verb floor and wall units reach the picker', () => {
   const s = map({ items: ['a'] }); s.spec.budgets.wall = '1m';
   const manifest: BodyManifestRow[] = [{ body: 'subagent', rank: 0, memoryMb: null, operations: [], measured: [], capability: {
@@ -58,4 +84,13 @@ test('first-ok uses successful completion order across failed attempts', () => {
   const reduced = reduceUnionMap(plan, [{ ...row('test:s1', 'failed'), ok: false }, row('test:s2', 'winner'), row('test:s1', 'retry')]);
   expect(reduced.output).toBe('winner');
   expect(reduced.owners).toEqual(['test:s2']);
+});
+
+test('missing map results are named alongside failed deliveries', () => {
+  const spec = parse({ pattern: 'map-reduce', map: { body: 'maker', over: { items: ['a', 'b', 'c'] }, shardSize: 1 }, reduce: { strategy: 'concat' } });
+  const plan = compileUnionMap(spec);
+  const result = reduceUnionMap(plan, [row('test:s1', 'ok'), { ...row('test:s2', 'failed'), ok: false }]);
+  expect(result.outcome).toBe('needs-human');
+  expect(result.failed).toEqual(['test:s2', 'test:s3']);
+  expect(result.output).toEqual(['ok']);
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FINDING-REPAIR-REBUILD-GOAL-CARRY-CORE-MUSTFIX": {
+      "expect": "green",
+      "greenSince": "2026-12-18 FINDING-REPAIR-REBUILD-GOAL-CARRY-CORE-MUSTFIX",
+      "reason": "Rebuild dispatch reconciles stale queued input and launches a new head with its findings."
+    }
+  }
+}

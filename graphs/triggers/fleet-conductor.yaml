@@ -1,5 +1,10 @@
-graph_id: fleet-conductor
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: fleet-conductor
+  version: 1.0.0
+  layer: flow
+  purpose: Fleet conductor — board cells → capsule goals → fleet batch → light pregate → ready ⊕ evidence (resident · live)
+cap: L3
 # FLEET-CONDUCTOR-AS-ELAN (0.4.5 P0 · 대표 12-04 «지휘자를 엘란으로 — 상주 · 그래프 · 시뮬 먼저 · 그다음 바로 live»).
 # KPI-OWNERS: FLEET-LEAD supervises repair through harvest. DSP supplies work.
 # Node kinds: code (agent) = read · place · harvest · pregate · pass · notify · report · decision = route · llm (prompt) = write
@@ -7,19 +12,13 @@ version: 1
 # Code: src/kit/fleet-conductor/ (pure verbs index.ts · node bodies graph-nodes.ts) · numbers: graphs/policies/fleet-conductor.yaml.
 # Sim: eln sim run fleet/FLEET-CONDUCTOR-AS-ELAN --cell FLEET-CONDUCTOR-AS-ELAN.
 supervisors:
-  - { ref: 'loop:fleet-lead@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:fleet-lead@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Fleet conductor — board cells → capsule goals → fleet batch → light pregate → ready ⊕ evidence (resident · live)
   root: 조율자
   managed_by: trigger-registry
   description: >-
-    Every window the conductor (one run at a time — a held lock = busy) reads the release board, routes each candidate cell
-    (small → goal · organ/live/umbrella → decompose card · design → human card), writes the goal from the policy template with a
-    2–4 line brief from the authoring door, checks the goal contract, harvests finished batches first (a finished batch frees its host this tick), routes verified goals by measured yield, then places hand missions or capsule batches on each host up to its batch room
-    (resource-facts route purpose · account pin from the llm-accounts route) — the harvest: CHILD_RESULT → pregate
-    queue · no slots → the next host · failures → autopsy — then runs light pregates on gate hosts (timeout → the next host), and on
-    LIGHT_PASS readies the PR at the same head, writes the cell's evidence command onto the board and tells the landing lane.
-    Every number lives in graphs/policies/fleet-conductor.yaml. Live by default — no shadow mode.
+    Every window the conductor (one run at a time — a held lock = busy) reads the release board, routes each candidate cell (small → goal · organ/live/umbrella → decompose card · design → human card), writes the goal from the policy template with a 2–4 line brief from the authoring door, checks the goal contract, harvests finished batches first (a finished batch frees its host this tick), routes verified goals by measured yield, then places hand missions or capsule batches on each host up to its batch room (resource-facts route purpose · account pin from the llm-accounts route) — the harvest: CHILD_RESULT → pregate queue · no slots → the next host · failures → autopsy — then runs light pregates on gate hosts (timeout → the next host), and on LIGHT_PASS readies the PR at the same head, writes the cell's evidence command onto the board and tells the landing lane. Every number lives in graphs/policies/fleet-conductor.yaml. Live by default — no shadow mode.
   owner: FLEET-LEAD
   # BODY-WRAP-SHIP: a body that ended (body-ended.ts, noticed by the minute node of spot-checkpoint.yaml) starts a tick, at most one per
   # cooldown; with no such row the tick comes every max_wait_min as it did by cron. An edge met during a tick waits for its end.
@@ -36,33 +35,35 @@ loop:
   failure:
     goal_deadline_min: 30
     max_attempts: 1
-    backoff_sec: [60]
-entry_node: read
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: read
+terminal: [ done, failed ]
 nodes:
-  - { node_id: read, kind: agent, recipe: 'cmd:fleet-conductor-read', max_visits: 1 }
-  - { node_id: route, kind: decision, recipe: 'cmd:fleet-conductor-route', max_visits: 1 }
-  - { node_id: write, kind: prompt, recipe: 'cmd:fleet-conductor-write', max_visits: 1 }
-  - { node_id: verify, kind: gate, recipe: 'cmd:fleet-conductor-verify', max_visits: 1 }
-  - { node_id: execution, kind: decision, recipe: 'cmd:fleet-conductor-execution', max_visits: 1 }
-  - { node_id: place, kind: agent, recipe: 'cmd:fleet-conductor-place', max_visits: 1 }
-  - { node_id: harvest, kind: agent, recipe: 'cmd:fleet-conductor-harvest', max_visits: 1 }
-  - { node_id: autopsy, kind: agent, recipe: 'cmd:fleet-conductor-autopsy', max_visits: 1 }
-  - { node_id: cards, kind: hitl, recipe: 'cmd:fleet-conductor-cards', max_visits: 1 }
-  - { node_id: pregate, kind: agent, recipe: 'cmd:fleet-conductor-pregate', max_visits: 1 }
-  - { node_id: pass, kind: agent, recipe: 'cmd:fleet-conductor-pass', max_visits: 1 }
-  - { node_id: notify, kind: agent, recipe: 'cmd:fleet-conductor-notify', max_visits: 1 }
-  - { node_id: report, kind: agent, recipe: 'cmd:fleet-conductor-report', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: read, type: agent, recipe: 'cmd:fleet-conductor-read', max_visits: 1 }
+  - { id: route, type: decision, recipe: 'cmd:fleet-conductor-route', max_visits: 1 }
+  - { id: write, type: prompt, recipe: 'cmd:fleet-conductor-write', max_visits: 1 }
+  - { id: verify, type: gate, recipe: 'cmd:fleet-conductor-verify', max_visits: 1 }
+  - { id: execution, type: decision, recipe: 'cmd:fleet-conductor-execution', max_visits: 1 }
+  - { id: place, type: agent, recipe: 'cmd:fleet-conductor-place', max_visits: 1 }
+  - { id: harvest, type: agent, recipe: 'cmd:fleet-conductor-harvest', max_visits: 1 }
+  - { id: pr-book, type: agent, recipe: 'cmd:fleet-conductor-pr-book', max_visits: 1 }
+  - { id: autopsy, type: agent, recipe: 'cmd:fleet-conductor-autopsy', max_visits: 1 }
+  - { id: cards, type: hitl, recipe: 'cmd:fleet-conductor-cards', max_visits: 1 }
+  - { id: pregate, type: agent, recipe: 'cmd:fleet-conductor-pregate', max_visits: 1 }
+  - { id: pass, type: agent, recipe: 'cmd:fleet-conductor-pass', max_visits: 1 }
+  - { id: notify, type: agent, recipe: 'cmd:fleet-conductor-notify', max_visits: 1 }
+  - { id: report, type: agent, recipe: 'cmd:fleet-conductor-report', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
-  - { from: read, on: outcome, map: { candidates: route, none: route, busy: done, ok: route, error: route, fail: route } }   # route also re-cards fixed failures (FLEET-AUTOPSY-RECARD)
+  - { from: read, on: outcome, map: { candidates: route, none: route, busy: done, ok: route, error: route, fail: route } } # route also re-cards fixed failures (FLEET-AUTOPSY-RECARD)
   # FLEET-HOST-MULTI-BATCH ⊕ CONDUCTOR-HARVEST-BEFORE-PLACE (#43208's intent): harvest runs before execution ⊕ place, so a batch
   # that finished frees its host's batch room (and a retried goal is verified again) in the same tick — not one tick later.
-  - { from: route, on: outcome, map: { goals: write, cards: harvest, none: harvest, ok: harvest, error: harvest, fail: harvest } }   # ROUND-SURVIVES-ONE-ERROR: a node that fails never skips the placement of what is ready
+  - { from: route, on: outcome, map: { goals: write, cards: harvest, none: harvest, ok: harvest, error: harvest, fail: harvest } } # ROUND-SURVIVES-ONE-ERROR: a node that fails never skips the placement of what is ready
   - { from: write, on: outcome, map: { ok: verify, none: harvest, error: verify, fail: verify } }
   - { from: verify, on: outcome, map: { pass: harvest, ok: harvest, fail: harvest, error: harvest } }
-  - { from: harvest, on: outcome, map: { failures: autopsy, cause-due: autopsy, ok: execution, none: execution, error: execution, fail: execution } }
+  - { from: harvest, on: outcome, map: { failures: pr-book, cause-due: pr-book, ok: pr-book, none: pr-book, error: pr-book, fail: pr-book } }
+  - { from: pr-book, on: outcome, map: { failures: autopsy, ok: execution, none: execution, error: autopsy, fail: autopsy } }   # the harvest may have left failures: autopsy finds none when there are none
   - { from: autopsy, on: outcome, map: { ok: execution, error: execution, fail: execution } }
   - { from: execution, on: outcome, map: { ok: place, error: place, fail: place } }
   - { from: place, on: outcome, map: { placed: cards, none: cards, refused: cards, ok: cards, error: cards, fail: cards } }

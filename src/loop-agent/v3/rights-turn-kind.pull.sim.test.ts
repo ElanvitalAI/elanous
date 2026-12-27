@@ -16,6 +16,19 @@ describe('BRD-SUPPLY-PULL-HONEST-KPI · the flow decides kpiOk · the policy pul
     expect(w.calls).toContain('record rights supply-pull 0.4.10 | ready_to_claim_per_hour 12 < 50 · readyCells 110 · 모자람 0 · 당김 0 0.4.11→0.4.10');
     expect(w.calls.at(-1)).toBe('mail DSP request [BRD · 배정 요청] CUR-P0-A 준비됨 — 준비 칸 110(당김 0) · ready_to_claim_per_hour 12 < 50 — 배정(claim)을 늘려 주세요');
   });
+  test('supply breach on consecutive turns still reaches the LLM after pull cooldown', async () => {
+    const boards: Record<string, Cell[]> = { '0.4.10': [], '0.4.11': next40() };
+    const answer = JSON.stringify({ summary: 'LLM turn', commands: [{ cmd: 'cell-body', version: '0.4.12', cell: 'GRAPH-NODE-A', body: 'src/x.ts · bun test x' }] });
+    const w = world({ ready: 0, claims: 0, pull: true, boards, turn: [answer, answer] });
+    const firstNow = new Date('2026-12-10T00:30:00Z');
+    const obs = await w.body.observe({ now: firstNow } as never);
+    const action = w.body.actions['rights-turn']!;
+    await action.run('supply:breach', { now: firstNow, obs, by: 'sim' } as never);
+    await action.run('supply:breach', { now: new Date('2026-12-10T00:31:00Z'), obs, by: 'sim' } as never);
+    expect(w.log.length).toBe(2);
+    expect(w.log[1]!.user).toContain('The policy pull is on cooldown; continue with the LLM decision without running another pull.');
+    expect(w.calls.filter(c => c.includes('GRAPH-NODE-A')).length).toBe(2);
+  });
   test('scene: current ready 0 · next ready 40 · target 50 → 30 then 10 moved (≤ deficit 50 · ≤ max 30 a turn · P2 never) · DSP asked · kpiOk false → true after claims rise', async () => {
     const boards: Record<string, Cell[]> = { '0.4.10': [], '0.4.11': [...next40(), { id: 'NEXT-P2-X', priority: 'P2' }] };
     const w = world({ ready: 0, claims: 0, noLlm: true, pull: true, boards });

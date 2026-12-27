@@ -75,6 +75,11 @@ entries:                   # files whose path is built at run time, besides the 
   - src/kit/elan-organ/organ-run-nodes.ts
   - src/kit/fleet-conductor/graph-nodes.ts
   - src/kit/flow-council/node.ts
+  - src/kit/grid/green-collect.ts        # the three parts of the green command: the round and the doors it starts on its own
+  - src/kit/grid/green-command-main.ts
+  - src/kit/grid/green-hands-live.ts
+  - src/kit/grid/green-triage-live.ts
+  - src/kit/grid/green-verify-live.ts
   - src/kit/hand-pool-scale/node.ts
   - src/kit/hand-spawn/converge-tick.ts
   - src/kit/homeostasis/nodes.ts

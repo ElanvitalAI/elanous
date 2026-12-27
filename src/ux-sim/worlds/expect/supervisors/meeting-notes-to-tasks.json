@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MEETING-NOTES-TO-TASKS": {
+      "expect": "green",
+      "reason": "MEETING-NOTES-TO-TASKS: meeting transcript extracts summary, decisions, and action items with unstated owner/dueDate left null; sensitive items require iPhone approval; only explicitly approved items register one task each.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

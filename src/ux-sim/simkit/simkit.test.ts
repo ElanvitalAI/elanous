@@ -74,7 +74,7 @@ describe('SIMKIT-PORT-FIXTURES isolation', () => {
     expect(a.stateRoot).toBe(join(parent, 'run-one', 'state'));
     expect(b.configDir).toBe(join(parent, 'run-two', 'config'));
     expect(existsSync(a.configDir)).toBe(true);
-    expect(a.env().ELANOUS_CONFIG_DIR).toBe(join(parent, 'run-one', 'config'));
+    expect(a.env().ELANOUS_CONFIG_DIR).toBeUndefined();
     expect(simkitPorts(a.env() as NodeJS.ProcessEnv)).toEqual(a.ports);
     a.release(); b.release();
   });

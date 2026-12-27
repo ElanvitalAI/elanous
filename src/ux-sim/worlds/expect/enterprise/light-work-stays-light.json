@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/LIGHT-WORK-STAYS-LIGHT": {
+      "expect": "green",
+      "reason": "Light isolation preserves outcomes and standalone document envelope checks.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

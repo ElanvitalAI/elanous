@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-DDBB3752DF99-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-DDBB3752DF99",
+      "reason": "The resource-facts load-order test passes and its stale historical version fails; the unnamed ratchet refusal remains unattributed."
+    }
+  }
+}

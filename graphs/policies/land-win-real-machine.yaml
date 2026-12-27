@@ -1,5 +1,5 @@
 enabled: true
-carry: receipt-carry
+carry: receipt-carry  # Same patch and no Windows changes between main bases. Waivers require paired baseline failures.
 # Relative to the active instance (~/.elanous by default).
 receipt_dir: land-graph/win-real-machine
 actor: OP

@@ -28,7 +28,7 @@ const CONTRACT = {
   universe: [{ id: 'U1', universe: 'test', event: 'one run from wrap to confirm', proof }],
   proof_budget: { scenes_max: 3, seeds: 1 },
 };
-const GOAL = `Fix the red check.\n\n## CONTRACT\n\n\`\`\`yaml\n${JSON.stringify(CONTRACT, null, 1)}\n\`\`\`\n`;
+const GOAL = `Fix the red check in src/ux-sim/sim-world/land/GOAL-TO-MAIN-WRAPPED.test.ts.\n\n## CONTRACT\n\n\`\`\`yaml\n${JSON.stringify(CONTRACT, null, 1)}\n\`\`\`\n`;
 
 interface Spawned { args: string[]; cwd: string; prompt: string }
 

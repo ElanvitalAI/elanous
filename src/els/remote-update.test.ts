@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHostRegistry, registeredHostAtExecution, type FederatedHost } from './hosts.js';
 import { invokeCliRemoteUpdate } from '../cli/els-cli.js';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { remoteProgressLines, remoteRefusal, remoteUpdateActor, remoteUpdateCommand, runRemoteUpdate, translateRemoteRows } from './remote-update.js';
 import { loadUpdateAllPolicy, updateRemoteHost, updateResultsTable, updateSummary } from './update-all.js';
 import { MIGRATE_SLICE_MS } from './update-all-graph.js';
@@ -304,9 +305,8 @@ test('a silent remote host times out within the policy budget (named) instead of
 });
 
 test('the per-host remote budget stays under the rail update-all node cap with room for the local migrate slice', () => {
-  const rail = readFileSync(join(import.meta.dir, '../../graphs/ops/rail.yaml'), 'utf8');
-  const node = rail.slice(rail.indexOf('node_id: update-all'));
-  const cap = Number(/timeout_ms: (\d+)/u.exec(node)![1]);
+  const rail = readGraphFile(join(import.meta.dir, '../../graphs/ops/rail.yaml')) as { nodes: { node_id: string; input: { timeout_ms: number } }[] };
+  const cap = rail.nodes.find(n => n.node_id === 'update-all')!.input.timeout_ms;
   const budget = loadUpdateAllPolicy().remoteUpdateTimeoutMs;
   expect(budget).toBe(480_000);
   expect(budget + MIGRATE_SLICE_MS).toBeLessThan(cap);

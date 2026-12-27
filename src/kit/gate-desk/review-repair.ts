@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import { liveRepairConductorFleet } from '../elan-implement/live.js';
-import { landRepairUnitGoal } from '../elan-organ/form-source.js';
+import { landRepairAsk } from '../elan-organ/form-source.js';
 import { readPrReviewRows } from '../review-loop/r1-eval.js';
 import { directionRowOf, loadReviewRoundsPolicy, readRoundsLedger } from '../review-rounds/index.js';
 import { finish, submit } from './index.js';
@@ -29,7 +29,7 @@ export async function runReviewRepair(root: string, key: string, attempt?: numbe
     const j = store.read(key);
     if (!j?.host || j.kind !== 'review-repair' || j.status !== 'running' || (attempt !== undefined && j.attempt !== attempt)
       || (j.runner?.pid && j.runner.pid !== process.pid)) return;
-    store.write({ ...j, runner: { host: hostname(), pid: process.pid } });
+    store.write({ ...j, runner: { ...j.runner, host: hostname(), pid: process.pid } });
     return j;
   });
   if (!job) return store.read(key);
@@ -42,7 +42,7 @@ export async function runReviewRepair(root: string, key: string, attempt?: numbe
       || d.head !== head || heads?.get(pr) !== head || latest?.head !== head || !/^[a-f0-9]{40}$/u.test(head)
       || latest.file !== `pr-${pr}-${head.slice(0, 12)}.json` || latest.row.verdict !== 'fail' || !Array.isArray(latest.row.mustFix) || !latest.row.mustFix.length)
       throw new Error('Repair no longer authorized for this head');
-    const goal = landRepairUnitGoal(pr, head, 'review-must-fix', latest.row.mustFix.join(' '));
+    const goal = landRepairAsk(pr, head, 'review-must-fix', latest.row.mustFix.join(' '));
     const r = await liveRepairConductorFleet(root).spawn({ owner: d.by, target: 'child-harness', goal, params: { deskHost: job.host } });
     if (!r.ok) throw new Error(r.refused);
     return finish(store, key, job.attempt, { rc: 0, outTail: r.workerId }, Date.now());

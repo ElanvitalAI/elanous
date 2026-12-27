@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-SHORT-PROCESSES-FEWER": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Partial evidence only: concurrent first refresh refuses duplicate fetch and failure is not success; remaining cell requirements are not covered."
+    }
+  }
+}

@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-mail.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -40,12 +42,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const filed: Array<{ cell: string; body: string }> = [];
     const acked: number[] = [];
     const body = '[scene-missing] CLEAR-FU-49169@622ee13ecf76b26c6452398cf7deb8dabe7be7b1 — supply and register src/ux-sim/sim-world/supervisors/GOAL-CLEAR-FU-49169-PROOF.test.ts as a hand cell. E4 resumes when the scene appears or the head changes.';
-    const intake = intakeOrganMail(tc, 'tc-super-agent', join(ctx.universeRoot, `intake-${ctx.seed}-${ctx.engine}`), new Date('2026-12-23T00:00:00Z'), {
-      unread: () => [{ id: 492186, from: 'REVIEW-LOOP', kind: 'request', body }],
-      reply() {}, ack(_address, id) { acked.push(id); },
-      fileGoal(cell, _title, _owner, _mail, goalBody) { filed.push({ cell, body: goalBody }); return cell; },
-    });
-    if (filed.length !== 1 || filed[0]?.cell !== 'TC-MAIL-492186' || !filed[0]?.body.includes(body) || !acked.includes(492186)) return { ok: false, reason: 'synthetic mail intake', diff: JSON.stringify({ filed, acked, intake }) };
+    const mailRoot = join(ctx.universeRoot, `mail-492186-intake-${ctx.seed}-${ctx.engine}`);
+    let replies = 0;
+    const port = {
+      unread: () => acked.length ? [] : [{ id: 492186, from: 'REVIEW-LOOP', kind: 'request', body }],
+      reply() { replies++; }, ack(_address: string, id: number) { acked.push(id); },
+      fileGoal(cell: string, _title: string, _owner: string, mail: number | string, goalBody: string) { filed.push({ cell, body: goalBody }); return cell; },
+    };
+    const intake = intakeOrganMail(tc, 'tc-super-agent', mailRoot, new Date('2026-12-23T00:00:00Z'), port);
+    intakeOrganMail(tc, 'tc-super-agent', mailRoot, new Date('2026-12-23T00:00:00Z'), port);
+    const mailRows = readRx(prescriptionsPath(mailRoot, tc.id)).filter(r => r.id === 'tc:mail#492186');
+    if (filed.length || acked.length || replies || mailRows.length !== 1 || mailRows[0]?.status !== 'open' || !mailRows[0]?.why?.includes('cause not known')) return { ok: false, reason: 'synthetic mail intake', diff: JSON.stringify({ filed, acked, replies, mailRows, intake }) };
     ctx.recorder.event('mail-492186.e4', { result, intake });
     const f = result.first;
     if (f.runs !== 1 || f.breakerOpen || f.supply !== 1 || f.receipts !== 1 || f.verdict !== 'scene-missing' || f.counted !== 0 || f.signs !== 0 || result.newHead !== 'scene-missing' || result.supplied !== 'door-failed' || result.supply !== 2) return { ok: false, reason: 'E4 did not resume', diff: JSON.stringify(result) };

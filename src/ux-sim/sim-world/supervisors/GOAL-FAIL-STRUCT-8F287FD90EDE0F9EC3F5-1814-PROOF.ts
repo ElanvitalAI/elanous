@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { capabilityView } from '../../../kit/host-readiness/capability.js';
-import { loadReadinessPolicy, type ReadinessRow } from '../../../kit/host-readiness/index.js';
+import { loadReadinessPolicy, withDiskLine, type ReadinessRow } from '../../../kit/host-readiness/index.js';
 import { liveWriteRows, sweepReadiness, type SweepDeps } from '../../../kit/host-readiness/live.js';
 import { repairs } from '../../../kit/host-readiness/normalize.js';
 import { resourceProbes } from '../../../kit/host-readiness/resource-probes.js';
@@ -80,6 +80,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           }).stdout.trim();
         };
 
+        const spotFloorKb = withDiskLine(policy, spotGate).minFreeGb * 1048576;
         const makeProbe = (gateRuntime: boolean, diskLines: string) => {
           time += 1000;
           const base: Record<string, string> = {
@@ -93,7 +94,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             modules: '/synthetic/work',
             native: 'ok',
             disk_free_kb: '209715200',
-            root_free_kb: '209715200',
+            root_free_kb: existsSync(join(home, 'fleet-work')) ? '209715200' : String(spotFloorKb - 1),
             mem_total_kb: '33554432',
             epoch: String(time / 1000),
             gate_runtime: gateRuntime ? 'ok' : 'missing',

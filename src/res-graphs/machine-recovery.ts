@@ -33,7 +33,7 @@ export function enrolledLive(f: HostFact | undefined): boolean {
 }
 
 export async function recoverMachines(root: string, d: SpotDeps, hosts: () => readonly HostFact[], protect: readonly string[],
-  dry: boolean, plan: { host: string; reason: string; failures: number; action: string }[], failed: string[]) {
+  dry: boolean, plan: { host: string; reason: string; failures: number; action: string }[], failed: string[], reasons?: string[]) {
   const dir = join(root, 'machine-lifecycle');
   const pending = new Set<string>();
   const file = join(dir, 'ledger.jsonl');
@@ -101,8 +101,10 @@ export async function recoverMachines(root: string, d: SpotDeps, hosts: () => re
           if (!joined) d.askOp?.('machine:' + host, 'Failed enrollment of ' + host + ': ' + step);
         },
       }, () => action);
-    } catch {
+    } catch (error) {
       failed.push(host);
+      const message = error instanceof Error ? error.message.trim() : String(error ?? '').trim();
+      reasons?.push(`${host}: ${message || 'failed without a reason'}`);
       const tries = run.tries + 1;
       if (joined && escalated && tries >= opsNumber('machine-lifecycle.yaml#recovery_ask_after', root)) {
         const why = loadFleet(d.root).workers.find(w => w.host === host)?.why ?? worker.why ?? 'no reason recorded';

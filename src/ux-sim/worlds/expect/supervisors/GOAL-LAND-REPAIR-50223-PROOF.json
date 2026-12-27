@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50223-PROOF": {
+      "expect": "green",
+      "reason": "Recovery redelivery keeps the latest pinned files and the landing simulation requires a green same-head receipt.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

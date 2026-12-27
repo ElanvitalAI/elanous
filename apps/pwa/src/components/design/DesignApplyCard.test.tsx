@@ -38,6 +38,26 @@ async function click(name: string) {
   await act(async () => { q(name)!.dispatchEvent(new window.Event('click', { bubbles: true })); });
 }
 
+test('English code review shows no fixed Korean', async () => {
+  Object.defineProperty(navigator, 'language', { configurable: true, value: 'en-US' });
+  const client = { fetchResponse: async () => ready('card') };
+  await act(async () => root.render(<DesignApplyCard client={client} boardId="board" dataEl="button" properties={{ fill: 'red' }} disabled={false} />));
+  await click('preview');
+  expect(q('confirm')?.getAttribute('aria-label')).toBe('Review code changes');
+  expect(q('approve')?.textContent).toBe('Approve and create goal');
+  expect(q('reject')?.textContent).toBe('Reject');
+  expect(host.textContent).not.toMatch(/[가-힣]/u);
+});
+
+test('Korean code review retains Korean', async () => {
+  Object.defineProperty(navigator, 'language', { configurable: true, value: 'ko-KR' });
+  const client = { fetchResponse: async () => ready('card') };
+  await act(async () => root.render(<DesignApplyCard client={client} boardId="board" dataEl="button" properties={{ fill: 'red' }} disabled={false} />));
+  await click('preview');
+  expect(q('confirm')?.getAttribute('aria-label')).toBe('코드 변경 확인');
+  expect(q('approve')?.textContent).toBe('승인하고 골 생성');
+});
+
 test('refreshes only after successful CSS write and reports the measured value', async () => {
   let refreshes = 0;
   let fail = false;
@@ -99,7 +119,7 @@ test('reload restores the approval receipt and keeps conditional rollback availa
   root = (await import('react-dom/client')).createRoot(host);
   await act(async () => root.render(card));
   expect(host.textContent).toContain('goal.md');
-  expect(host.textContent).toContain('CSS 조건부 되돌리기');
+  expect(host.textContent).toContain('Conditionally roll back CSS');
   await act(async () => host.querySelector('button:last-of-type')?.dispatchEvent(new window.Event('click', { bubbles: true })));
   expect(calls).toEqual(['preview', 'approve', 'status', 'rollback']);
   expect(storage.has('design-apply:board')).toBe(false);

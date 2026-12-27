@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-observe.js';
 // Synthetic replay only: the suffix is fictional and is not evidence about the real PR head.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,10 +23,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!organ) return { ok: false, diff: 'TC organ missing' };
     const mail = { id: 483294, from: 'REVIEW-LOOP', kind: 'request', at: WHEN.toISOString(), body: '[판정 집사 · 필수 반송] TC-MAIL-425266: 필수 1 반송: Complete review_core — missing r1 core review clear on #48110@96fcb8cd521e. 서명하지 않음 — 채우면 다음 틱에 다시 판정.' };
     const goals: string[] = [];
-    const port = ctx.recorder.wrapSeams({ unread: () => [mail], ack: () => {}, reply: () => {}, fileGoal: (id: string) => { goals.push(id); return id; } });
+    let acked = false; let replies = 0;
+    const port = ctx.recorder.wrapSeams({ unread: () => acked ? [] : [mail], ack: () => { acked = true; }, reply: () => { replies++; }, fileGoal: (id: string) => { goals.push(id); return id; } });
     intakeOrganMail(organ, convenerOf(organ).agent!, root, WHEN, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, root, WHEN, port);
-    if (goals.join(',') !== 'TC-MAIL-483294') return { ok: false, diff: `mail intake: ${goals.join(',')}` };
+    const mailRows = readRx(prescriptionsPath(root, organ.id)).filter(r => r.id === 'tc:mail#483294');
+    if (acked || replies || goals.length || mailRows.length !== 1 || mailRows[0]?.status !== 'open' || !mailRows[0]?.why?.includes('cause not known')) return { ok: false, diff: 'mail must remain unread with one open row' };
     mkdirSync(join(root, 'loop-agents', 'judge-butler'), { recursive: true });
     mkdirSync(join(root, 'land-graph'), { recursive: true });
     const why = 'Complete review_core — missing r1 core review clear on #48110@96fcb8cd521e';

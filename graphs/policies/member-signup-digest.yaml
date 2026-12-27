@@ -27,4 +27,7 @@ source:
   project: pearlplaygroud
   zone: asia-northeast3-a
   db_path: ~/.elanous/nexus/members/members.sqlite   # home-relative on the member host (IAP login = the HQ account) · the collector resolves ~/
+  # Asked first when it is there: the member database's own command. It says 3 while the members are still in the file above;
+  # any other failure stops the digest, because the old file would then report «0 new» for ever.
+  db_command: ~/.elanous/members-db
   timeout_sec: 90

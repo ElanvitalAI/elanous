@@ -6,10 +6,6 @@ import { collectPriorDraftFindings, goalTitleFromTargetGoalFile, type PriorDraft
 import { runSelfImplement, type ReviewDiffContext } from './orchestrator.js';
 import { format } from '../agent-substrate/pr-comment-meta.js';
 import { seams as testSeams } from './test-seams.js';
-import { knownGithubCaller } from '../../test/known-github-caller.js';
-
-knownGithubCaller();
-
 const now = new Date().toISOString();
 const base = { title: '같은 골', state: 'OPEN', isDraft: true, createdAt: now, mergedAt: null } as const;
 const reviewer = (run: string, round: number, items: string[]) => ({
@@ -277,7 +273,8 @@ if (args[0] === 'repo' && args[1] === 'view') {
   });
 
   test('lookup failure returns an empty list without blocking review', async () => {
-    expect(await collectPriorDraftFindings({ goalTitle: '같은 골', currentRunId: 'run-new', listPrs: () => { throw new Error('offline'); } })).toEqual([]);
+    // Both lookup failures remain covered without invoking the unused default GitHub lookup.
+    expect(await collectPriorDraftFindings({ goalTitle: '같은 골', currentRunId: 'run-new', listPrs: () => { throw new Error('offline'); }, listComments: () => [] })).toEqual([]);
     expect(await collectPriorDraftFindings({ goalTitle: '같은 골', currentRunId: 'run-new', listPrs: () => [{ ...base, number: 1 }], listComments: () => { throw new Error('offline'); } })).toEqual([]);
   });
 });

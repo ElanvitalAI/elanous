@@ -6,9 +6,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  cachePathUnderHome, diskHoldStep, handDiskRow, handWtCutoffMs, handWtMode, liveHandWtAgeDeps, loadHandWtAgePolicy, parseHandWtAgePolicy,
-  isOrphanTree, planHandTrees, runHandWtAge, salvageOrphan, type HandWtAgeAnswer, type HandWtAgeDeps, type HandWtAgeReceipt,
+  cachePathUnderHome, diskHoldStep, handDiskRow, handWtAgeReceiptLogPath, handWtAgeReceiptPath, handWtCutoffMs, handWtMode,
+  liveHandWtAgeDeps, loadHandWtAgePolicy, parseHandWtAgePolicy, isOrphanTree, planHandTrees, readHandWtAgeReceiptLog,
+  runHandWtAge, salvageOrphan, writeHandWtAgeReceipt, type HandWtAgeAnswer, type HandWtAgeDeps, type HandWtAgeReceipt,
 } from './hand-wt-age.js';
+import { openMsgStoreReadOnly } from '../../msg/msg-store.js';
 import { DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH } from './hygiene.js';
 
 const temps: string[] = [];
@@ -348,15 +350,36 @@ describe('HAND-WT-ORPHAN-REAP r1c — real passes', () => {
     const noGit = join(fw, 'fc-202612112035-7'); mkdirSync(join(noGit, 'tree'), { recursive: true }); writeFileSync(join(noGit, 'tree', 'work.ts'), 'edit');
     writeFileSync(join(noGit, 'launch.pid'), '999999\n');
     for (const c of [done, dirty, live, join(fw, 'fc-202612112035-4'), badPid, wordPid, noGit]) age(c, new Date('2026-12-01T00:00:00Z'));
-    const r = runHandWtAge({ root: h.root, apply: true, homeDir: home }, deps({ freeMb: [111, 111] }));
-    expect(r.removed).toEqual([done]);
-    expect(existsSync(done)).toBe(false); expect(existsSync(dirty) && existsSync(live)).toBe(true);
+    const capsuleDeps = deps({ freeMb: [111, 111] });
+    const r = runHandWtAge({ root: h.root, apply: true, homeDir: home }, { ...capsuleDeps,
+      git: (args, cwd, timeout, env) => args[0] === 'remote' && args[1] === 'get-url'
+        ? { status: 0, stdout: 'https://github.com/scene/repo.git' } : capsuleDeps.git(args, cwd, timeout, env) });
+    expect(r.removed).toEqual([]);
+    expect(existsSync(done)).toBe(true); expect(existsSync(dirty) && existsSync(live)).toBe(true);
     expect(existsSync(badPid) && existsSync(wordPid)).toBe(true);
     expect(readFileSync(join(noGit, 'tree', 'work.ts'), 'utf8')).toBe('edit');
-    expect(git(h.repo, 'worktree', 'list')).not.toContain('fc-202612112035-1');
-    expect(r.kept).toMatchObject({ 'fleet-checkout-dirty': 1, busy: 1, 'fleet-layout-unknown': 1, 'fleet-pid-unreadable': 2, 'fleet-tree-unreadable': 1 });
-    expect(readdirSync(join(h.root, '_salvage', '20261205'))).toEqual(expect.arrayContaining(['fleet__fc-202612112035-1.receipt.json', 'fleet__fc-202612112035-1.result.md']));
+    expect(git(h.repo, 'worktree', 'list')).toContain('fc-202612112035-1');
+    expect(r.kept).toMatchObject({ 'not-listed-before': 1, 'fleet-checkout-dirty': 1, 'fleet-pid-in-use': 1, 'fleet-layout-unknown': 1, 'fleet-pid-unreadable': 2, 'fleet-tree-unreadable': 1 });
+    expect(readFileSync(join(done, 'receipt.json'), 'utf8')).toBe('{"status":"running"}');
   });
+});
+
+test('fleet capsule keeps a key in the installed-tool cache', () => {
+  const h = handRoot(); const home = tmp('fleet-key-home-');
+  writeFileSync(join(h.repo, '.gitignore'), 'node_modules/\n'); git(h.repo, 'add', '.gitignore'); git(h.repo, 'commit', '-qm', 'ignore installed tools');
+  const tree = join(home, 'fleet-work', 'fc-key', 'tree'); mkdirSync(join(tree, '..'), { recursive: true });
+  git(h.repo, 'worktree', 'add', '-q', '-b', 'key-case', tree);
+  writeFileSync(join(tree, '..', 'launch.pid'), '999999999\n');
+  mkdirSync(join(tree, 'node_modules', '.cache', 'tool'), { recursive: true });
+  writeFileSync(join(tree, 'node_modules', '.cache', 'tool', 'server.pem'), 'synthetic key');
+  const sha = git(tree, 'rev-parse', 'HEAD').trim(); age(join(tree, '..'), new Date('2026-11-01T00:00:00Z'));
+  const d = deps({ freeMb: [111, 111] });
+  const r = runHandWtAge({ root: h.root, homeDir: home, apply: false, policy: P }, { ...d,
+    git: (args, cwd, timeout, env) => args[0] === 'remote' && args[1] === 'get-url' ? { status: 0, stdout: 'https://github.com/scene/repo.git' }
+      : args[0] === 'ls-remote' ? { status: 0, stdout: `${sha}\trefs/heads/main\n` } : d.git(args, cwd, timeout, env) });
+  expect(r.kept['login or key file']).toBe(1);
+  expect(r.removed).not.toContain(tree);
+  expect(existsSync(join(tree, 'node_modules', '.cache', 'tool', 'server.pem'))).toBe(true);
 });
 
 test('real pass preserves tag-only commits and commits behind stale remote-tracking refs', () => {
@@ -397,4 +420,53 @@ test('a folder whose commits or stash exist nowhere else stays, and so does the 
   expect([...r.removed].sort()).toEqual([pushed]);
   expect(r.kept).toEqual({ 'never-remove': 1, 'commits-only-here': 4 });
   for (const t of [site, unpushed, stashed, onBranch, detached]) expect(existsSync(t)).toBe(true);
+});
+
+test('REAP-UNKNOWN-NAMED-AND-KEPT: two runs preserve receipt lines with folder names and commits, and truncated tail is ignored', () => {
+  const h = handRoot(); const stateRoot = tmp('hand-wt-state-'); const old = new Date('2026-11-01T00:00:00Z');
+  const t1 = h.tree('HAND-01', 'run1'); age(t1, old); const c1 = git(t1, 'rev-parse', 'HEAD').trim();
+  const receiptFile = handWtAgeReceiptPath(stateRoot);
+  const logFile = handWtAgeReceiptLogPath(stateRoot);
+  const r1 = runHandWtAge({ root: h.root, stateRoot, apply: true, policy: P }, deps({ freeMb: [900_000] }));
+  writeHandWtAgeReceipt(receiptFile, r1);
+  const t2 = h.tree('HAND-01', 'run2'); age(t2, old); const c2 = git(t2, 'rev-parse', 'HEAD').trim();
+  const r2 = runHandWtAge({ root: h.root, stateRoot, apply: true, policy: { ...P } }, { ...deps({ freeMb: [900_000] }), now: () => new Date(NOW.getTime() + 60_000) });
+  writeHandWtAgeReceipt(receiptFile, r2);
+  writeFileSync(logFile, `${readFileSync(logFile, 'utf8')}{"schema":"hand-wt-age-receipt/1","cut":`);
+  const lines = readHandWtAgeReceiptLog(logFile);
+  expect(lines.length).toBe(2);
+  expect(lines[0]!.removedCommits).toEqual([{ folder: t1, commit: c1 }]);
+  expect(lines[1]!.removedCommits).toEqual([{ folder: t2, commit: c2 }]);
+});
+
+test('REAP-UNKNOWN-NAMED-AND-KEPT: origin-unasked at threshold stays silent, above threshold notifies GUARDIAN with all folder names', () => {
+  const h = handRoot(); const stateRoot = tmp('hand-wt-guard-'); const old = new Date('2026-11-01T00:00:00Z');
+  const policy = { ...P, originUnaskedNotifyAbove: 2 };
+  const baseDir = join(h.root, '..');
+  const originDir = join(baseDir, 'origin.git');
+  const mkClone = (name: string) => {
+    const t = join(h.root, 'HAND-01', 'worktrees', name);
+    mkdirSync(join(h.root, 'HAND-01', 'worktrees'), { recursive: true });
+    git(h.repo, 'clone', '-q', originDir, t);
+    age(t, old);
+    return t;
+  };
+  const a = mkClone('u-a'); const b = mkClone('u-b');
+  execFileSync('mv', [originDir, `${originDir}.away`]);
+  runHandWtAge({ root: h.root, stateRoot, apply: true, policy }, deps({ freeMb: [900_000] }));
+  expect(existsSync(join(stateRoot, 'msg', 'messages.db'))).toBe(false);
+  execFileSync('mv', [`${originDir}.away`, originDir]);
+  const c = mkClone('u-c');
+  execFileSync('mv', [originDir, `${originDir}.away`]);
+  // Run twice with the exact same state/timestamp -> idempotent single message
+  runHandWtAge({ root: h.root, stateRoot, apply: true, policy }, deps({ freeMb: [900_000] }));
+  runHandWtAge({ root: h.root, stateRoot, apply: true, policy }, deps({ freeMb: [900_000] }));
+  const store = openMsgStoreReadOnly(join(stateRoot, 'msg', 'messages.db'));
+  try {
+    const inbox = store.listByRecipient('GUARDIAN', 0, 20, { includeAcked: true });
+    expect(inbox.length).toBe(1);
+    for (const f of [a, b, c]) expect(inbox[0]!.body).toContain(f);
+  } finally {
+    store.close();
+  }
 });

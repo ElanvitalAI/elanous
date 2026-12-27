@@ -383,7 +383,8 @@ export function payerFactors(rows: readonly PaceRow[], policy: MixPolicy, opPhas
   const out: Record<string, number> = {};
   for (const r of rows) {
     out[r.provider] = Math.max(out[r.provider] ?? 0, r.factor);
-    out[r.id] = r.state === 'unknown' ? policy.pacing.unknownPoolFactor ?? 0 : r.factor;
+    // A used percent that was read is a fact, also when the vendor left out the reset time: only a pool nobody could read stays shut.
+    out[r.id] = r.state === 'unknown' && r.usedPercent === null ? policy.pacing.unknownPoolFactor ?? 0 : r.factor;
   }
   for (const payer of Object.keys(policy.planWindows ?? {})) {
     const own = planRows(rows, payer, policy);

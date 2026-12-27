@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CHECKPOINT-STORE-ROLLED-UP
+    module: src/ux-sim/sim-world/fleet/CHECKPOINT-STORE-ROLLED-UP.ts

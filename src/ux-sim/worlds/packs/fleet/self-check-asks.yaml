@@ -1,0 +1,19 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BODY-WRAP-ASKS-CALLER-LEFT-OUT
+    module: src/ux-sim/sim-world/fleet/self-check-asks.ts
+  - id: BODY-WRAP-ASKS-CALLER-BROKEN
+    module: src/ux-sim/sim-world/fleet/self-check-asks.ts
+  - id: BODY-WRAP-ASKS-CALLER-WAVED
+    module: src/ux-sim/sim-world/fleet/self-check-asks.ts
+  - id: BODY-WRAP-ASKS-NO-RACE
+    module: src/ux-sim/sim-world/fleet/self-check-asks.ts
+  - id: BODY-WRAP-ASKS-NO-STALE
+    module: src/ux-sim/sim-world/fleet/self-check-asks.ts
+  - id: BODY-WRAP-ASKS-ALL-ANSWERED
+    module: src/ux-sim/sim-world/fleet/self-check-asks.ts
+  - id: BODY-WRAP-ASKS-METHOD-CALLER
+    module: src/ux-sim/sim-world/fleet/self-check-asks.ts
+  - id: BODY-WRAP-ASKS-CHANGED-WHILE-IT-RAN
+    module: src/ux-sim/sim-world/fleet/self-check-asks.ts

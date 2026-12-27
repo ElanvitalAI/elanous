@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { debug } from '../../src/debug/log.js';
 import { parseGraphTemplateYaml, type LandUnitTrainPolicySpec } from '../../src/self-implement/graph-yaml.js';
 
@@ -91,7 +91,8 @@ export function observeLandPolicyDrift(
 
 function observeEnvelopePolicy(context: RecordValue, emit?: Parameters<typeof observeLandPolicyDrift>[2]): void {
   if (context.landTrainObservation === undefined) return;
-  const parsed = parseGraphTemplateYaml(readFileSync(new URL('../../graphs/units/land/land.yaml', import.meta.url), 'utf8'), 'land.yaml');
+  const file = join(import.meta.dir, '../../graphs/units/land/land.yaml');
+  const parsed = parseGraphTemplateYaml(readFileSync(file, 'utf8'), 'land.yaml', file);
   const policy = parsed.template?.policy;
   if (!policy) throw new Error(`land policy unavailable: ${parsed.errors.map((issue) => issue.message).join('; ')}`);
   // Runtime envelopes are untrusted; the comparator treats absent fields as drift evidence.

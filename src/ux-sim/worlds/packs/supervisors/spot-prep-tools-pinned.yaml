@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPOT-PREP-TOOLS-PINNED
+    module: src/ux-sim/sim-world/supervisors/spot-prep-tools-pinned.ts

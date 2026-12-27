@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HQ-ASKS-GIT-ONCE": {
+      "expect": "green",
+      "greenSince": "0.4.29 HQ-ASKS-GIT-ONCE",
+      "reason": "One Git search for each word of a goal, and a head whose size Git could not say after a long look rests before it is asked again."
+    }
+  }
+}

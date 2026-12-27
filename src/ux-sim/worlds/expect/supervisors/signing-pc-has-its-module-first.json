@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SIGNING-PC-HAS-ITS-MODULE-FIRST": {
+      "expect": "green",
+      "reason": "Both signing routes gate the build on preparation; the real preparation process retries fake PowerShell installers and checks discovery.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

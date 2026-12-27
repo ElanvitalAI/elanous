@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-54688-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Synthetic landing entrypoint rejects stale receipts and failing checks and admits a same-head green receipt; this does not verify the actual repair or HQ pregate."
+    }
+  }
+}

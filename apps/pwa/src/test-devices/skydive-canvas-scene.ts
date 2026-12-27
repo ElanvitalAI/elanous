@@ -82,10 +82,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await say('create');
       check(cardCount() === 2, 'Initial canvas did not mount');
       await act(async () => { root!.root.findByType(ReactFlow).props.onNodeClick({}, { id: 'fetch', type: 'canvas' }); });
+      const beforePointedEdit = structuredClone(context!.graph);
       reply = context!.yaml.replace('cmd:fetch', 'cmd:updated');
       labels = { fetch: 'Wait ten minutes' };
       await hear('Make this wait ten minutes');
       check(JSON.stringify(calls.at(-1)?.body).includes('선택 범위 노드: fetch'), 'Pointed card was not included in the voice request');
+      const expectedPointedGraph = structuredClone(beforePointedEdit);
+      expectedPointedGraph.nodes.find(item => item.id === 'fetch')!.recipe = 'cmd:updated';
+      check(JSON.stringify(context!.graph.nodes) === JSON.stringify(expectedPointedGraph.nodes), `Pointed voice edit: expected cards ${JSON.stringify(expectedPointedGraph.nodes)}, observed ${JSON.stringify(context!.graph.nodes)}`);
       check(node('fetch').recipe === 'cmd:updated' && node('send').recipe === 'cmd:send', 'Pointed voice edit did not change only the chosen card');
       check(name('fetch') === 'Wait ten minutes' && name('send') === 'Send', 'Pointed voice edit did not rename only the chosen card');
       await act(async () => { root!.root.findByType(ReactFlow).props.onNodesChange([{ type: 'position', id: 'send', position: { x: 713, y: 519 }, dragging: true }]); });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/PLAY-BUTTONS-ONLY-FOR-THE-OPERATOR": {
+      "expect": "green",
+      "reason": "Graph Play visibility follows the operator response while editing and saving remain available.",
+      "greenSince": "PLAY-BUTTONS-ONLY-FOR-THE-OPERATOR"
+    }
+  }
+}

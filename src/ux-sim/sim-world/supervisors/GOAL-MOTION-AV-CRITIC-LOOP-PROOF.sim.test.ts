@@ -1,5 +1,6 @@
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
-import { parse } from 'yaml';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { expect, test } from 'bun:test';
 import { criticFixture } from './GOAL-MOTION-AV-CRITIC-LOOP-PROOF.js';
 import { ALL_RECIPES } from '../../../video-pipeline/walk-line.js';
@@ -95,7 +96,7 @@ test('film budget, out-of-scope cards and flagged spans use the adapter boundary
     && JSON.stringify(e.data.spans) === JSON.stringify([{ start: 6, end: 7 }]))).toBe(true);
 });
 test('Motion graph selects the registered recipe and routes handoff', () => {
-  const graph = parse(readFileSync(new URL('../../../../graphs/video/motion-av-review.yaml', import.meta.url), 'utf8'));
+  const graph = readGraphFile(fileURLToPath(new URL('../../../../graphs/video/motion-av-review.yaml', import.meta.url)));
   expect(ALL_RECIPES[graph.nodes[0].recipe]).toBeFunction();
   expect(graph.edges[0].map).toEqual({ pass: 'reviewed', 'needs-human': 'needs-human' });
 });

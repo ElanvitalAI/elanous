@@ -114,6 +114,7 @@ const ALLOWED_CLOCKS: Readonly<Record<string, readonly string[]>> = {
   'src/llm/brain-relay/cli.ts': ['8000'],
   'src/llm/brain-relay/client.ts': ['ms', '5000', '(deps.turnTimeoutMs ?? relayTurnTimeoutMs)()'],
   'src/llm/brain-relay/mission-shipping.ts': ['policy.shipMs'],
+  'src/llm/brain-relay/serve.ts': ['overlapMaxMs', 'takeConfirmMs', 'residentPolicy().takeConfirm'],
   // Seat lending is distinct from the parked-tool and turn limits.
   'src/llm/brain-relay/server.ts': ['deps.policy().toolResultWaitSec * 1000', 'deps.policy().turnTimeoutSec * 1000', 'deps.policy().toolSeatKeepSec * 1000'],
 };

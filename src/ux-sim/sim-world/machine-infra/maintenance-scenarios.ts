@@ -129,9 +129,9 @@ const worldRow: SimWorldScenario = {
   async run(ctx) {
     const dir = join(ctx.universeRoot, 'resource-ledger'); mkdirSync(dir, { recursive: true });
     const path = join(dir, 'events.jsonl'); writeFileSync(path, '');
-    const host = (['msb1', 'minim5', 'mbp'] as const)[Math.floor(ctx.random() * 3) % 3]!;
+    const host = (['msb1', 'minim5', 'minih'] as const)[Math.floor(ctx.random() * 3) % 3]!;
     const at = '2026-11-27T04:00:00.000Z';
-    const pool0 = ['minim5', 'mbp', 'msb1']; // resource-facts gate order (policy defaults)
+    const pool0 = ['minim5', 'msb1', 'minih']; // resource-facts gate order (policy defaults; mbp removed in #48014)
     // the 임대관 already wrote every host's facts row (as each pulse does)
     writeHostFacts(pool0.map(h => ({ host: h, reachable: true, load1: 2, ncpu: 16 })), new Date(at), path);
     const seen: string[][] = [];
@@ -139,7 +139,12 @@ const worldRow: SimWorldScenario = {
       saveMaintState(host, phase === 'pool' ? { phase, defers: 0, lastDoneAt: at } : { phase, defers: 0, windowStart: at, windowEnd: at }, at, path);
       if (phase === 'pool') writeHostFacts(pool0.map(h => ({ host: h, reachable: true, load1: 2, ncpu: 16 })), new Date(Date.parse(at) + 2 * 60_000), path); // the next pulse
       const now = new Date(Date.parse(at) + 3 * 60_000);
-      seen.push(hostsFor('pregate', { facts: resolveFacts({ actors: foldWorld(readResourceLedger(path), now).actors, policy: null, now }) }).filter(h => pool0.includes(h)));
+      seen.push(hostsFor('pregate', {
+        facts: resolveFacts({ actors: foldWorld(readResourceLedger(path), now).actors, policy: null, now }),
+        capacity: null,
+        nowMs: now.getTime(),
+        probe: h => ({ host: h, reachable: true, load1: 2, ncpu: 16, diskFreeMb: 30_000 }),
+      }).filter(h => pool0.includes(h)));
     }
     const out = pool0.filter(h => h !== host);
     ctx.recorder.event('maint-world-row', { host, seen });

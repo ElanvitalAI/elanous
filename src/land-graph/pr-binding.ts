@@ -21,7 +21,7 @@ export { BINDING_UNKNOWN_WHY } from './binding-unknown.js';
 export interface PrMetaIn { readonly title?: string; readonly body?: string | null; readonly headRef?: string | null }
 export interface BindingContext {
   /** The release's cells (ids for «칸»/title/branch · `source` «PR #N» = registered from it · evidence/owner for own-evidence). */
-  readonly cells: ReadonlyArray<OwnCell & { readonly source?: string }>;
+  readonly cells: ReadonlyArray<OwnCell & { readonly source?: string; readonly body?: string; readonly contract?: ChecklistItem['contract'] }>;
   /** Cells the PR's own post-merge sweep bound it to (cell-link.jsonl · pipelineCellsByPr). */
   readonly pipeline?: (pr: number) => readonly string[];
   /** Evidence writes ⊕ the seats that held a cell (features.sqlite · every release). Absent → no own-evidence basis. */
@@ -61,8 +61,19 @@ export function bindingOf(pr: number, meta: PrMetaIn | null | undefined, ctx: Bi
       if (v.kind === 'cites') evidence.push(c.id);
     }
   }
-  return prCellBinding({ title: meta.title ?? '', body: meta.body, headRef: meta.headRef ?? null }, ctx.cells,
-    [...(ctx.pipeline?.(pr) ?? []), ...(index.sources.get(`PR #${pr}`) ?? [])], evidence, index.board);
+  // Landed PR text and sweep rows are immutable. Match their original names, then
+  // resolve each basis to the current ID using the same ledger snapshot as the evidence.
+  const aliases = new Map<string, string>();
+  if (ctx.trail) for (const cell of ctx.cells) {
+    for (const oldId of ctx.trail(cell.id)?.previousIds ?? []) aliases.set(oldId, cell.id);
+  }
+  const names = aliases.size ? [...ctx.cells, ...Array.from(aliases.keys(), id => ({ id }))] : ctx.cells;
+  const binding = prCellBinding({ title: meta.title ?? '', body: meta.body, headRef: meta.headRef ?? null }, names,
+    [...(ctx.pipeline?.(pr) ?? []), ...(index.sources.get(`PR #${pr}`) ?? [])], evidence, aliases.size ? undefined : index.board);
+  if (!aliases.size) return binding;
+  const current = (ids: readonly string[]) => [...new Set(ids.map(id => aliases.get(id) ?? id))];
+  return { ...binding, declared: current(binding.declared), title: current(binding.title),
+    branch: current(binding.branch), pipeline: current(binding.pipeline) };
 }
 
 export interface BoundPrs { readonly bound: number[]; readonly notMine: string[] }
@@ -111,7 +122,7 @@ export function liveBindingContext(stateRoot: string, items: readonly ChecklistI
   const pipeline = (() => { try { return sweep.pipelineCellsByPr(sweep.readSweepRows(stateRoot)); } catch { return new Map<number, string[]>(); } })();
   const ids = items.filter(i => i.status === 'yellow' && /#\d{3,7}/u.test(i.evidence ?? '')).map(i => i.id);
   const trails = (() => {
-    try { return (require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js')).checklistTrails(ids); } catch { return new Map<string, CellTrail>(); }
+    try { return (require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js')).checklistTrails(ids, stateRoot); } catch { return new Map<string, CellTrail>(); }
   })();
   return { cells: items, pipeline: pr => pipeline.get(pr) ?? [], trail: id => trails.get(id), policy };
 }

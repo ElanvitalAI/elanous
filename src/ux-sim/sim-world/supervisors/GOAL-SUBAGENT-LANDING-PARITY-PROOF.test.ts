@@ -13,6 +13,7 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
       universeRoot: root, random: () => 0,
       recorder: createSimWorldRecorder({ dir: root, world: 'supervisors', scenario: scene.id, engine: 'graph', seed: 1 }),
       device() { throw new Error('No device required'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     })).toEqual({ ok: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 2 * 30_000); // Source: train/claim-busy.sim.test.ts gives one graph run 30s; each parity scene runs two.

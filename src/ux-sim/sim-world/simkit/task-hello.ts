@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { getElanousConfigDir } from '../../../elanous-config-dir.js';
 import { SIMKIT_ENV, simkitPorts } from '../../simkit/isolation.js';
 import { SIMKIT_METRIC_EVENT } from '../../simkit/receipt.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -64,9 +65,10 @@ function variantOf(world: HelloWorld): { id: string; variant: HelloVariant } {
 
 function isolationCheck(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   if (process.env[SIMKIT_ENV.portBase] === undefined) { ctx.recorder.event('task-hello.isolation', { kit: false }); return null; }
+  if (process.env.ELANOUS_CONFIG_DIR !== undefined) return { ok: false, diff: 'isolation: retired config environment variable leaked', reason: 'isolation' };
   const ports = simkitPorts();
   if (ports.length === 0 || new Set(ports).size !== ports.length) return { ok: false, diff: 'isolation: kit port block is empty or repeats a port', reason: 'isolation' };
-  const configDir = process.env[SIMKIT_ENV.configDir];
+  const configDir = getElanousConfigDir();
   if (!configDir || !existsSync(configDir)) return { ok: false, diff: 'isolation: kit config dir is missing', reason: 'isolation' };
   ctx.recorder.event('task-hello.isolation', { kit: true });
   ctx.recorder.event(SIMKIT_METRIC_EVENT, { isolated: 1 });

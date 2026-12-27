@@ -9,13 +9,21 @@ import { useDaemon } from '@/components/providers/DaemonProvider';
 import { DESKTOP_APPS, redeemSharedApp, searchApps } from '@/lib/apps-client';
 import type { AppRow } from '../../../../../src/maturity/desktop-apps';
 import { RunnableAppCard } from './RunnableAppCard';
+import { mayUseFeature } from '../../../../../src/members/feature-access-rules';
+import type { FeatureViewer } from '../../../../../src/members/feature-access-rules';
+import { useWords } from '@/lib/screen-words';
+import { useFeatureViewer } from '@/lib/use-feature-viewer';
 
 export interface AppsViewProps {
+  readonly viewer?: FeatureViewer;
   /** Where the page goes after Run (tests replace it). */
   readonly go?: (url: string) => void;
 }
 
-export function AppsView({ go }: AppsViewProps) {
+export function AppsView({ go, viewer }: AppsViewProps) {
+  const sessionViewer = useFeatureViewer();
+  viewer ??= sessionViewer;
+  const t = useWords();
   const { client } = useDaemon();
   const [query, setQuery] = useState('');
   const [rows, setRows] = useState<AppRow[]>([]);
@@ -35,7 +43,7 @@ export function AppsView({ go }: AppsViewProps) {
     const timer = setTimeout(() => {
       void searchApps(client, query).then((found) => {
         if (ticket !== asked.current) return;
-        setRows(found);
+        setRows(found.map(row => row.id === 'market' ? { ...row, apps: row.apps.filter(app => mayUseFeature(app.id, viewer).allowed) } : row));
         setState('ready');
       }).catch(() => {
         if (ticket !== asked.current) return;
@@ -44,7 +52,7 @@ export function AppsView({ go }: AppsViewProps) {
       });
     }, query ? 150 : 0);
     return () => clearTimeout(timer);
-  }, [client, query, reload]);
+  }, [client, query, reload, viewer]);
 
   /** A code or link someone shared → «Shared with you» (one clear line either way). */
   const add = async (): Promise<void> => {
@@ -84,7 +92,10 @@ export function AppsView({ go }: AppsViewProps) {
             ? <p className="text-sm text-muted-foreground">{query.trim() ? `No apps match «${query.trim()}».` : row.empty}</p>
             : <ul className="grid gap-3 md:grid-cols-2">
               {row.apps.map((app) => (
-                <li key={app.id}><RunnableAppCard app={app} {...(go ? { go } : {})} /></li>
+                <li key={app.id}><RunnableAppCard app={app} {...(go ? { go } : {})} />
+                  {row.id === 'market' && mayUseFeature(app.id, viewer).state === 'preview' && <span>{t('Preview')}</span>}
+                  {row.id === 'market' && mayUseFeature(app.id, viewer).state === 'hidden' && <span>{t('Not yet public')}</span>}
+                </li>
               ))}
             </ul>}
         </section>

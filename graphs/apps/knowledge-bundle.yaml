@@ -1,10 +1,15 @@
-graph_id: knowledge-bundle
-version: 1
-entry_node: index
-terminal_nodes: [done, failed]
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: knowledge-bundle
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: index
+terminal: [ done, failed ]
 nodes:
-  - { node_id: index, kind: gate, recipe: 'handler:knowledge-bundle-index', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: index, type: gate, recipe: 'handler:knowledge-bundle-index', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: index, on: outcome, map: { ok: done, fail: failed } }

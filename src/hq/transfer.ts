@@ -1,15 +1,19 @@
-import { appendFileSync, mkdirSync, readSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { hostname, userInfo } from 'node:os';
+import { parse } from 'yaml';
 import { arbiterTransferEvents } from './transfer-events.js';
 import type { HqTransferEvents } from './transfer-events.contract.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { defaultSshRunner, localShellRunner, parseLease, sshLeaseStore, type LeaseRecord, type LeaseStore, type SshRunner } from './lease.js';
 import { declaredHqHost, declaredStandby } from './declaration.js';
-import { checkPromotionMirror, hostNamesFor, installStandbyServiceUnits, prepareStandbyServiceUnits, promoteHq, type PlannedPromotionHandoff, type PromoteLine, type PromoteResult } from './promote.js';
+import { distributeStandbyHostKeyOverRunner, ensureHqHostKeySigner, type HostKeySigner } from './hostkey-trust.js';
+import { leaveHostKeyNames, sshToMany, workServersFor, type LeftHostKey, type LeftServer, type SendToMany } from './hostkey-reach.js';
+import { resourceFacts } from '../kit/resource-facts/facts.js';
+import { checkPromotionMirror, hostNamesFor, installStandbyServiceUnits, prepareStandbyServiceUnits, promoteHq, state as promotedState, type PlannedPromotionHandoff, type PromoteLine, type PromoteResult } from './promote.js';
 import { cronFenceVerdict, type HostTriggerRef } from './fence-audit.js';
 import { checkStandbyServicePlists, handoffPromoteNexusToLaunchd } from './standby-services.js';
 export { ensureStandbyServicePlists } from './standby-services.js';
@@ -242,6 +246,27 @@ export interface TransferDeps {
   ensureStandbyPlists?: (host: string) => { ok: boolean; measurement: string };
   /** HQ-MOVE-SERVICES-ON-STANDBY: stop temporary promote-started nexus (exact PID) before launchd bootstraps com.elanous.nexus on port 31416. */
   handoffPromoteNexus?: (host: string) => { ok: boolean; measurement: string };
+  /** DR-HQ-HOSTKEY-TRUST: servers to receive the prepared standby HQ host key before promotion. */
+  servers?: readonly string[];
+  /** DR-HQ-HOSTKEY-TRUST: Ed25519 signer used for signed host-key distribution. */
+  hostKeySigner?: HostKeySigner;
+  /** Which of `servers` are our live work servers; the rest are only named with the reason (default: all of them get the key). */
+  sortServers?: (servers: readonly string[]) => { send: readonly string[]; left: readonly LeftServer[] };
+  /** Sends the host key side by side under the policy's limits (default: one by one through `run`). */
+  sendToMany?: SendToMany;
+}
+
+/** Read declared non-local hosts from `<configDir>/federation.yaml` for advance host-key distribution. */
+export function declaredFederationServers(configDir: string = getElanousConfigDir()): string[] {
+  const path = join(configDir, 'federation.yaml');
+  if (!existsSync(path)) return [];
+  try {
+    const doc = parse(readFileSync(path, 'utf8')) as { hosts?: Record<string, unknown> } | null;
+    if (!doc || typeof doc !== 'object' || !doc.hosts || typeof doc.hosts !== 'object') return [];
+    return Object.keys(doc.hosts).filter((h) => h && h !== 'local');
+  } catch {
+    return [];
+  }
 }
 
 /** The standby a planned transfer moves to: config hq.standby, else federation.yaml hq.standby (CLOUD-HQ-FORMAL · no host
@@ -397,6 +422,13 @@ export function defaultTransferDeps(): TransferDeps {
     },
     ensureStandbyPlists: (host) => installStandbyServiceUnits(host, run),
     handoffPromoteNexus: (host) => handoffPromoteNexusToLaunchd(host, defaultSshRunner),
+    servers: declaredFederationServers(),
+    sortServers: (servers) => {
+      // A ledger that cannot be read names nobody as ours: write to none of them and still move.
+      try { return workServersFor(servers, resourceFacts({ fresh: true }).hosts); }
+      catch (error) { return { send: [], left: servers.map((server) => ({ server, why: `ledger unread: ${error instanceof Error ? error.message : String(error)}` })) }; }
+    },
+    sendToMany: sshToMany,
   };
 }
 
@@ -444,6 +476,11 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
     if (r.status !== 0) throw new Error(`${host}: ${r.stderr.trim() || r.stdout.trim() || `exit=${r.status}`}`);
     return r.stdout.trim();
   };
+  const sorted = () => {
+    const servers = (deps.servers ?? []).filter((s) => s !== to);
+    return deps.sortServers?.(servers) ?? { send: servers, left: [] };
+  };
+  const namesLeft = (left: readonly LeftServer[]) => left.length ? ` · not sent: ${left.map((l) => `${l.server} (${l.why})`).join(', ')}` : '';
   try {
     const before = lease();
     if (!before.current || !valid(from, before.current.holder) || before.current.renewedAt + before.current.ttlSeconds < before.now) {
@@ -498,6 +535,10 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       if (!record('④ mirror freshness', mirror.ok ? 'done' : 'failed', mirror.measurement)) return result(false);
     }
     if (!apply) {
+      if (direction === 'promote' && deps.servers?.length) {
+        const { send, left } = sorted();
+        record('⑤a distribute standby host key', 'ready', `dry-run: would distribute signed host key for ${to} to ${send.length} server(s)${namesLeft(left)}`);
+      }
       record('⑤ human confirmation', 'ready', 'dry-run: no writes; --apply requires interactive TRANSFER confirmation');
       return result(true);
     }
@@ -512,6 +553,26 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       const units = prepareStandbyServiceUnits({ host: to, controller: deps.services }, true,
         installUnits && (() => installUnits(to)), record);
       if (!units.ok) return result(false);
+    }
+    let leftKey: LeftHostKey | null = null;
+    if (direction === 'promote' && deps.servers?.length) {
+      const { send, left } = sorted();
+      const dist = distributeStandbyHostKeyOverRunner({
+        standbyHost: to,
+        hostAliases: hostNamesFor(to),
+        generation: before.current.generation,
+        servers: send,
+        run: deps.run,
+        sendToMany: deps.sendToMany,
+        signer: deps.hostKeySigner ?? ensureHqHostKeySigner(getElanousConfigDir()),
+      });
+      const missed = [...left, ...dist.left];
+      // Only an unreadable key of the new HQ stops here. A server that is off or late is named, and gets the key when it is back.
+      if (!record('⑤a distribute standby host key', dist.ok ? 'done' : 'failed', `${dist.measurement}${namesLeft(missed)}`)) return result(false);
+      if (dist.bundle) {
+        const { host, hostAliases, publicKey, generation: at } = dist.bundle.payload;
+        leftKey = { host, hostAliases, publicKey, generation: at, left: missed };
+      }
     }
     const generation = before.current.generation;
     const switched: { current?: LeaseRecord; eventRecorded: boolean } = { eventRecorded: true };
@@ -605,6 +666,13 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
     if (!current) {
       record('⑦ acquire new lease', 'failed', 'promotion did not transfer the lease');
       return result(false);
+    }
+    if (leftKey) {
+      // The promotion has filled the new HQ's state folder, so the names stay there for its health tick. An empty list is written
+      // too: it replaces what an earlier move left.
+      const kept = leaveHostKeyNames(to, leftKey, promotedState, deps.run);
+      record('⑧ servers still without the host key', 'done', kept.ok ? `${leftKey.left.length} name(s) left on ${to}; each gets the key when it is a live work server again`
+        : `the names could not be left on ${to} (${kept.detail}); send by hand to: ${leftKey.left.map((l) => l.server).join(', ')}`);
     }
     if (direction === 'promote') {
       const reassigned = deps.reallocatePools(from, to);

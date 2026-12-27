@@ -8,8 +8,10 @@ export const MADE_PAGE_SANDBOX = 'allow-scripts';
 export const MADE_PAGE_POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; "
   + "connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
 
-/** Links stay inside the page: «#menu» goes there (a page without an address cannot do it alone), any other link does nothing. */
-const LINKS = "<script>addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href],area[href]');if(!a)return;e.preventDefault();"
+/** Links stay inside the page: «#menu» goes there (a page without an address cannot do it alone), any other link does nothing.
+ *  The closed frame lets no form go, and does not even tell the page that «Send» was pressed: this tells it, so the page can answer in words. */
+const LINKS = "<script>addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('button,input');if(b&&b.form&&b.type==='submit'&&!e.defaultPrevented){e.preventDefault();"
+  + "if(b.form.reportValidity())b.form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));return}var a=e.target&&e.target.closest&&e.target.closest('a[href],area[href]');if(!a)return;e.preventDefault();"
   + "var h=a.getAttribute('href')||'';if(h.charAt(0)!=='#')return;var id=h.slice(1);try{id=decodeURIComponent(id)}catch(_){}"
   + "var to=id&&id!=='top'?document.getElementById(id):document.documentElement;if(to)to.scrollIntoView({behavior:'smooth'})})</script>";
 
@@ -38,7 +40,12 @@ export function ownPath(page: string, ref: string): string | null {
   return parts.length ? parts.join('/') : null;
 }
 
-const MAX_OWN_BYTES = 12 * 1024 * 1024;
+/** All own files of one page together: a home page with a dozen phone photos is drawn whole. */
+const MAX_OWN_BYTES = 60 * 1024 * 1024;
+
+const PICTURE = /\.(?:png|jpe?g|gif|webp|svg|avif|ico)$/i;
+/** A picture the page may use though the run did not make it: the person's own photo in the same folder. */
+export const isPicture = (path: string): boolean => PICTURE.test(path);
 const TYPES: Readonly<Record<string, string>> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', avif: 'image/avif', ico: 'image/x-icon',
   woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf', mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg',

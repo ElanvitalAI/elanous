@@ -9,6 +9,7 @@ import { phaseLedgerPath } from '../../../kit/op-phase/live.js';
 import { stageSlotsSnapshotPath } from '../../../kit/stage-slots/live.js';
 import { cardsRoot, loadCard } from '../../../loop-agent/card.js';
 import { agentHome, fileAgentMemory } from '../../../loop-agent/memory.js';
+import { withPolicies } from '../../../loop-agent/policy-context.js';
 import { createReviewLoopBody, liveReviewLoopDeps, type ReviewLoopDeps } from '../../../loop-agent/v3/review-loop-kind.js';
 import { supervisorDef, supervisorTick } from '../../../loop-agent/v3/supervisor.js';
 import type { SimWorldScenario } from '../types.js';
@@ -16,6 +17,7 @@ import type { SimWorldScenario } from '../types.js';
 export async function runReviewCeilingTick(stateRoot: string, options: {
   slots: number; waits?: number; knob?: number; event?: boolean; completed?: number; expireAfterStart?: boolean;
   slowAuthor?: boolean; recovery?: boolean; details?: boolean; full?: boolean; hostRoom?: number; priority?: boolean; phase?: 'ACCEL' | 'MAINT';
+  priorityCase?: 'unreadable' | 'disabled' | 'normal';
 }) {
   const now = new Date('2026-12-14T00:00:00Z');
   const at = now.toISOString();
@@ -83,8 +85,8 @@ export async function runReviewCeilingTick(stateRoot: string, options: {
   const deps: ReviewLoopDeps = {
     nowMs: () => clock,
     landRows: options.event ? slots.landRows : () => rows,
-    landQueueP0: () => new Set(options.priority ? [51025] : []),
-    mustToday: () => new Set(options.priority ? [51024] : []),
+    landQueueP0: () => options.priorityCase === 'unreadable' ? null : new Set(options.priority ? [51025] : []),
+    mustToday: () => new Set(options.priority ? [51024] : options.priorityCase && options.priorityCase !== 'normal' ? [51002] : []),
     ...(options.hostRoom !== undefined ? { hostRoom: () => options.hostRoom! } : {}),
     decide: pr => ({ pr, primary: 'terra', reviewer: 'terra', order: ['terra'], fallback: [], blocked: {},
       claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: 'fixture reviewer available' }),
@@ -109,7 +111,10 @@ export async function runReviewCeilingTick(stateRoot: string, options: {
   const tick = async (at: Date) => {
     const realBody = createReviewLoopBody(env, deps);
     const body = { ...realBody, async observe(ctx: Parameters<typeof realBody.observe>[0]) {
-      const observation = await realBody.observe(ctx);
+      const observation = options.priorityCase ? await withPolicies({ ...supervisorDef(card, root).policies,
+        priority_p0_first: options.priorityCase === 'disabled' ? 0 : 1,
+        priority_train_asks_first: options.priorityCase === 'disabled' ? 0 : 1,
+      }, async () => realBody.observe(ctx)) : await realBody.observe(ctx);
       observedFacts = observation.facts ?? [];
       return observation;
     } };
@@ -131,8 +136,8 @@ export async function runReviewCeilingTick(stateRoot: string, options: {
       memory, post: () => null, beat: () => {}, speak: () => {}, llm: null,
     }, at, root);
   };
-  const saved = { ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR, ELANOUS_PHASE_OFF: process.env.ELANOUS_PHASE_OFF };
-  if (options.phase) { process.env.ELANOUS_STATE_DIR = stateRoot; delete process.env.ELANOUS_PHASE_OFF; }
+  const saved = { ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR, ELANOUS_STATE_DIR_SOURCE: process.env.ELANOUS_STATE_DIR_SOURCE, ELANOUS_PHASE_OFF: process.env.ELANOUS_PHASE_OFF };
+  if (options.phase) { process.env.ELANOUS_STATE_DIR = stateRoot; process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit'; delete process.env.ELANOUS_PHASE_OFF; }
   const { def, report } = await tick(now).finally(() => {
     for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   });

@@ -60,7 +60,7 @@ async function onClassCodeOnlyPc(universe: string, seed: number): Promise<string
   const put = await handleDesignBoards(new Request(`http://pc/v1/design/boards/${board.id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(next) }), `/v1/design/boards/${board.id}`, { resolveRepository: () => ({ repoRoot: project, repoSource: 'config' }) });
   const saved = ((await put.json()) as { board?: DesignBoard }).board;
   const paint = saved && saved.frames.map(f => f.layers.map(l => [layerPaint(saved, l).color, layerPaint(saved, l).fill]));
-  if (put.status !== 200 || JSON.stringify(paint) !== JSON.stringify([[['#2563EB', null], ['#171717', null]], ...[0, 1].map(() => [['#171717', null], ['#171717', null]])])) return `more or less than the title changed: ${put.status} ${JSON.stringify(paint)}`;
+  if (put.status !== 200 || JSON.stringify(paint) !== JSON.stringify([[['#2563EB', null], ['#ffffff', '#2f6feb']], [['#111111', null], ['#ffffff', '#2f6feb']], [['#111111', null], ['#ffffff', '#2f6feb']]])) return `more or less than the title changed: ${put.status} ${JSON.stringify(paint)}`;
   const undone = await call(`/v1/design/boards/${board.id}`, { action: 'undo' });
   if (!undone.body.board || JSON.stringify(undone.body.board.frames) !== JSON.stringify(board.frames)) return `undo did not bring the board back: ${JSON.stringify(undone.body).slice(0, 200)}`;
 

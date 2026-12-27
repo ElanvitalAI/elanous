@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LANDED-RED-WAIT-ENDS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A synthetic desk keeps a job waiting beyond an hour, then the real landing pass reads the next answer."
+    }
+  }
+}

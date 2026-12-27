@@ -479,4 +479,21 @@ describe('DebugForwarder · WEBCHAT-BARE-DEBUG-SKIP-COUNTER', () => {
       },
     );
   });
+
+  // 2026-12-25: a full queue flushed on every push, and the fallback's own send was one more push. An iPad tab wrote
+  // 497,000 lines in minutes and froze both itself and the daemon.
+  it('a full queue does not flush on every push while uploads fail, even when the fallback itself logs', async () => {
+    let sends = 0;
+    const f = new DebugForwarder(async () => false, 'debug', 1_000, 50);
+    // Forwarders of earlier cases still retry on the shared fallback: count this one's records only.
+    setDebugForwardFallback(async (body) => { if (body.includes('own.first')) { sends += 1; f.push(rec('webterm.acp.send')); } return true; });
+    try {
+      for (let i = 0; i < 150; i += 1) f.push(rec('own.first'));
+      await f.flush();
+      for (let i = 0; i < 150; i += 1) f.push(rec('a.c'));
+      await new Promise((r) => setTimeout(r, 400));
+      expect(sends).toBeLessThanOrEqual(3);
+      expect(f.pending).toBeGreaterThanOrEqual(100);
+    } finally { setDebugForwardFallback(null); }
+  });
 });

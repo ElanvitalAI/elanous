@@ -73,7 +73,7 @@ checks:
   root_disk: { probe: probeRootDisk, pass: 'Free /, home, work and temp volumes each ≥ the stop line of its class in host-room.yaml', fail: 'root_disk failed', owner: GUARDIAN, fix: 'Grow root or reclaim space' }
   root_scratch: { probe: probeRootScratch, pass: 'Work and temp share the root filesystem', fail: 'root_scratch failed', owner: GUARDIAN, fix: 'Check the work and temp mounts' }
   data_disk: { probe: probeDataDisk, pass: 'Work and temp share a non-root device', fail: 'data_disk failed', owner: GUARDIAN, fix: 'Move fleet-work and TMPDIR to the data volume' }
-  gate_mirror: { probe: probeGateMirror, pass: 'Writable bare ~/mirror/elanous-agent.git accepts push', fail: 'gate_mirror failed', owner: HEAL, fix: 'Seed the mirror and restore receive permissions (push-failed rc=128)' }
+  gate_mirror: { probe: probeGateMirror, max_main_age_s: 14400, pass: 'Writable mirror accepts push and main is fresh', fail: 'gate_mirror failed or main is stale', owner: HEAL, fix: 'Send HQ main and restore receive permissions' }
   pty_spawn: { probe: probePtySpawn, pass: 'node-pty child exits 0 in preflight worktree', fail: 'pty_spawn failed', owner: GUARDIAN, fix: 'Reinstall native bindings in the worktree (TSC_PREFLIGHT terminal.ts:147)' }
   gate_role: { registry: true, probe: probeGateRole, pass: 'Gate pool has role:gate', fail: 'gate_role failed', owner: GUARDIAN, fix: 'Correct registry gate tags' }
   impl_role: { registry: true, probe: probeImplRole, pass: 'Implementation pool has role:hand', fail: 'impl_role failed', owner: GUARDIAN, fix: 'Correct registry hand tags' }

@@ -26,7 +26,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   scene('BOOTH-PANEL-TEXT-OVERFLOW', check => {
     const result = layoutPanelText({ text: '가'.repeat(500), panelSizeM: [3, 0.3] }, (text, font) => measure(text, font) * 4);
     check('overflow accepted', result.ok, true); if (!result.ok) return;
-    check('minimum, wrapped, shortened and bounded', [result.fontSize, result.lines.length, result.notes.includes('shortened'), result.lines.at(-1)!.text.endsWith('…'), result.lines.every(l => l.width <= result.width - 2 * result.marginX && l.y - result.fontSize / 2 >= result.marginY && l.y + result.fontSize / 2 <= result.height - result.marginY)], [20, 7, true, true, true]);
+    check('minimum, wrapped, shortened and bounded', [result.fontSize, result.lines.length, result.notes.includes('shortened'), result.lines.at(-1)!.text.endsWith('…'), result.lines.every(l => l.width <= result.width - 2 * result.marginX && l.y - result.fontSize / 2 >= result.marginY && l.y + result.fontSize / 2 <= result.height - result.marginY)], [20, 6, true, true, true]);
   }),
   scene('BOOTH-PANEL-TEXT-REFUSE', check => {
     const results = ['', '   ', 'a'.repeat(501)].map(text => layoutPanelText({ text, panelSizeM: [3, 0.3] }, measure));

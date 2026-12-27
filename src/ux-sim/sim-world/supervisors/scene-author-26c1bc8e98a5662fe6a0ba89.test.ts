@@ -1,11 +1,13 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SimWorldEngine, SimWorldScenarioContext } from '../types.js';
-import { simWorldScenarios } from './HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76.js';
+import { brdSplitScene, simWorldScenarios } from './HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76.js';
+import { defaultScenes } from '../../elan-sim/run.js';
 
 import { simWorldScenarios as repair } from './GOAL-LAND-REPAIR-48894-PROOF.js';
+import { simWorldScenarios as clear } from './GOAL-ELAN-TRAIN-MANAGER-CLEAR-48894-8BF8744FF7C8-PROOF.js';
 
 const SLUG = 'HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76';
 const root = resolve(import.meta.dir, '../../../..');
@@ -50,8 +52,82 @@ for (const engine of ['legacy', 'graph'] as const) {
   }, 60_000);
 }
 
+// Regression: a substitute scene that passes, flips to its own row under the card KPI and stays distinct used to keep the
+// scenario green — only the count and the distinct rows were checked. The scenario must name the three BRD scene IDs.
+const substitute = (mutate: (yaml: string) => string, name: string) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sim-hot-split-sub-'));
+  const files = defaultScenes('brd');
+  const target = files.findIndex((f) => f.endsWith('/BRD-DENY-LIST-CARD.yaml'));
+  expect(target).toBeGreaterThanOrEqual(0);
+  const swapped = join(dir, `${name}.yaml`);
+  writeFileSync(swapped, mutate(readFileSync(files[target]!, 'utf8')));
+  return { dir, scenario: { ...simWorldScenarios[0]!, run: brdSplitScene(() => files.map((f, i) => (i === target ? swapped : f))) } };
+};
+
+test(`supervisors/${SLUG} fails when a BRD scene is replaced by another passing scene`, async () => {
+  const { dir, scenario } = substitute((y) => y.replace(/^id: BRD-DENY-LIST-CARD$/mu, 'id: BRD-DENY-LIST-CARD-ALT'), 'BRD-DENY-LIST-CARD-ALT');
+  try {
+    const { result } = await runOn('graph', scenario);
+    expect(result.ok).toBe(false);
+    expect((result as { reason?: string }).reason).toContain('exactly the three split scenes by ID');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+test(`supervisors/${SLUG} fails when a scene file keeps the BRD name but carries another ID`, async () => {
+  const { dir, scenario } = substitute((y) => y.replace(/^id: BRD-DENY-LIST-CARD$/mu, 'id: BRD-DENY-LIST-CARD-ALT'), 'BRD-DENY-LIST-CARD');
+  try {
+    const { result } = await runOn('graph', scenario);
+    expect(result.ok).toBe(false);
+    expect((result as { reason?: string }).reason).toContain('must carry its own ID');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+test(`supervisors/${SLUG} rejects an oversized split test module`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sim-hot-split-size-'));
+  try {
+    const source = join(root, 'src/ux-sim/elan-sim');
+    for (const file of ['elan-sim.sim.test.ts', 'elan-sim.worlds.test.ts', 'elan-sim.cli.test.ts', 'elan-sim.detectors.test.ts', 'elan-sim.negative.test.ts']) {
+      copyFileSync(join(source, file), join(dir, file));
+    }
+    // not-policy: enough lines to exceed the scene's existing 200-line split limit.
+    appendFileSync(join(dir, 'elan-sim.sim.test.ts'), '\n'.repeat(200));
+    const scenario = { ...simWorldScenarios[0]!, run: brdSplitScene(defaultScenes, dir) };
+    const { result } = await runOn('graph', scenario);
+    expect(result.ok).toBe(false);
+    expect((result as { reason?: string }).reason).toContain('must be shorter after split');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+test(`supervisors/${SLUG} rejects a missing split-out worlds module`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sim-hot-split-missing-'));
+  try {
+    const source = join(root, 'src/ux-sim/elan-sim');
+    for (const file of ['elan-sim.sim.test.ts', 'elan-sim.cli.test.ts', 'elan-sim.detectors.test.ts', 'elan-sim.negative.test.ts']) {
+      copyFileSync(join(source, file), join(dir, file));
+    }
+    const scenario = { ...simWorldScenarios[0]!, run: brdSplitScene(defaultScenes, dir) };
+    const { result } = await runOn('graph', scenario);
+    expect(result.ok).toBe(false);
+    expect((result as { reason?: string }).reason).toContain('split elan-sim test modules must exist');
+    expect(JSON.stringify(result)).toContain('elan-sim.worlds.test.ts');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000); // not-policy: the real scenes need time to run before checking the split.
+
 test('supervisors/GOAL-LAND-REPAIR-48894-PROOF admits only the current BRD head once', async () => {
   expect(repair[0]!.id).toBe('GOAL-LAND-REPAIR-48894-PROOF');
   const { result } = await runOn('graph', repair[0]!);
   expect(result).toEqual({ ok: true });
 }, 60_000);
+
+const CLEAR = 'GOAL-ELAN-TRAIN-MANAGER-CLEAR-48894-8BF8744FF7C8-PROOF';
+test(`supervisors/${CLEAR} is registered and green`, async () => {
+  expect(readFileSync(join(root, `src/ux-sim/worlds/packs/supervisors/${CLEAR}.yaml`), 'utf8')).toContain(`id: ${CLEAR}`);
+  const doc = JSON.parse(readFileSync(join(root, `src/ux-sim/worlds/expect/supervisors/${CLEAR}.json`), 'utf8')) as { entries?: Record<string, { expect?: string }> };
+  expect(doc.entries?.[`supervisors/${CLEAR}`]?.expect).toBe('green');
+  expect(clear.map((s) => s.id)).toEqual([CLEAR]);
+  for (const engine of ['legacy', 'graph'] as const) {
+    const { result, events } = await runOn(engine, clear[0]!);
+    expect(result, JSON.stringify(events)).toEqual({ ok: true });
+    expect(events.some((e) => e.kind === 'brd-substitute-red')).toBe(true);
+  }
+}, 120_000);

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: UNION-PROVES-THREE-REAL-JOBS
+    module: src/ux-sim/sim-world/fleet/union-proves-three-real-jobs.ts

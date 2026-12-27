@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PICKED-CELL-STARTS-ON-THE-FLEET": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial: contractless generic TC leases fail closed and are returned to waiting with a reason."
+    },
+    "supervisors/PICKED-CELL-FLEET-LAUNCH-EVIDENCE": {
+      "expect": "red",
+      "reason": "Fleet submission and the cell contract remain unverified; generic assignments are now refused without a contracted fleet goal.",
+      "redReason": "assignment refused: generic cell dispatch requires a contracted fleet goal"
+    }
+  }
+}

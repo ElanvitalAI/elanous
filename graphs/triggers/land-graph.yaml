@@ -1,5 +1,10 @@
-graph_id: land-graph
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: land-graph
+  version: 1.0.0
+  layer: flow
+  purpose: 착지 그래프 — 기차 매니저의 착지 몸 (옛 착지 집사 흡수 12-01) · lane order · finisher · cell link · KPI · voice
+cap: L3
 ops:
   owner: TRAIN-MANAGER
   purpose: 착지 줄 단일 작성자 그래프 — 열린 PR 판정·착지(land-one)·거절 다음행동 소유 · 옛 착지 작성선 흡수 (LAND-WRITERS-ONE)
@@ -17,26 +22,14 @@ ops:
   effect: 착지 쓰기 주체 1(land-graph) 유지 · 시간당 착지 비감소 · 미등록 착지 스크립트 사건 0
 # LOOP-AGENT-DEMOTE (D18): the land graph names its owner supervisor — train-manager keeps lands_per_hour · landable_ratio (its agent.yaml supervises:)
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: 착지 그래프 — 기차 매니저의 착지 몸 (옛 착지 집사 흡수 12-01) · lane order · finisher · cell link · KPI · voice
   root: 판정국
   managed_by: trigger-registry
-  absorbs: [cron-land-feed-a38f]
+  absorbs: [ cron-land-feed-a38f ]
   description: >-
-    Condition-driven landing: fires when a new pregate receipt appears (PREGATE-GREEN changed) or every 10 min.
-    One tick decides every open non-draft PR (same-head receipt · focused 0 fail · security-4 · hold) and, in live,
-    lands up to land.graph.slots through op-direct-land-v2.sh (ratchet · tsc · isolation on the merge result) with a
-    post-notice to OP and a COACH-ACTIONS row. Refusals → one typed card to the author with the exact fix.
-    Shadow (config land.graph.mode ≠ live) records would-land / would-refuse only. Done-when = last-tick.json rewritten.
-    TRAIN-MANAGER-ABSORBS-LAND-STEWARD (12-01): the tick runs `eln land steward tick` (alias of the land-graph.tick kind) on the
-    train manager's land card (graphs/loop-agents/train-manager/land-graph) — the body with the lane order and TRAIN-MANAGER as
-    terminal owner of refusals (no land mail to TC/OP except security-4), KPI (lands/h ≥ 10 · landable ≥ 50% · finisher wait
-    p50 ≤ 30 m · refusals without next action 0) and one channel line per breach (loop:train-manager). This trigger is the ONLY
-    firer of the land body; the train manager wakes it by changing runtime lane pins. Each real fire stamps <stateRoot>/land-graph/fired.json
-    (rail canary land-tick-age). Level: eln land steward level shadow|off → the plain body.
-    TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT · CEO 12-02): live lands are GATE-DESK land-run jobs — the tick collects finished lands,
-    settles them, then decides and submits only (never waits on a land · train-manager agent.yaml tick_budget_sec).
+    Condition-driven landing: fires when a new pregate receipt appears (PREGATE-GREEN changed) or every 10 min. One tick decides every open non-draft PR (same-head receipt · focused 0 fail · security-4 · hold) and, in live, lands up to land.graph.slots through op-direct-land-v2.sh (ratchet · tsc · isolation on the merge result) with a post-notice to OP and a COACH-ACTIONS row. Refusals → one typed card to the author with the exact fix. Shadow (config land.graph.mode ≠ live) records would-land / would-refuse only. Done-when = last-tick.json rewritten. TRAIN-MANAGER-ABSORBS-LAND-STEWARD (12-01): the tick runs `eln land steward tick` (alias of the land-graph.tick kind) on the train manager's land card (graphs/loop-agents/train-manager/land-graph) — the body with the lane order and TRAIN-MANAGER as terminal owner of refusals (no land mail to TC/OP except security-4), KPI (lands/h ≥ 10 · landable ≥ 50% · finisher wait p50 ≤ 30 m · refusals without next action 0) and one channel line per breach (loop:train-manager). This trigger is the ONLY firer of the land body; the train manager wakes it by changing runtime lane pins. Each real fire stamps <stateRoot>/land-graph/fired.json (rail canary land-tick-age). Level: eln land steward level shadow|off → the plain body. TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT · CEO 12-02): live lands are GATE-DESK land-run jobs — the tick collects finished lands, settles them, then decides and submits only (never waits on a land · train-manager agent.yaml tick_budget_sec).
   owner: TRAIN-MANAGER # OP 12-15 05:1x — A = TRAIN-MANAGER (org duty «landing» · 착지 R&R) · C = TC (code repair) · veto stays JUD
   # BLOCK-AUTO-ANSWER ① — the machine address this graph's mail speaks as (refusal cards · land notices): a declared system
   # sender (src/kit/mail-route/system-senders.ts), trusted at the seat-mail frame.
@@ -44,7 +37,7 @@ loop:
   trigger:
     condition:
       # TRAIN-MANAGER v4: the desk rings the requester bell after a land-run or finisher job ends
-      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }, { file: '{stateRoot}/gate-desk/done/land-graph.bell' }, { file: '{stateRoot}/gate-desk/done/land-graph-finisher.bell' }, { file: '{stateRoot}/land-graph/parked.bell' }, { file: '{stateRoot}/land-steward/runtime-pins.json' }] }
+      predicate: { kind: state-changed, parts: [ { file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }, { file: '{stateRoot}/gate-desk/done/land-graph.bell' }, { file: '{stateRoot}/gate-desk/done/land-graph-finisher.bell' }, { file: '{stateRoot}/land-graph/parked.bell' }, { file: '{stateRoot}/land-steward/runtime-pins.json' } ] }
       cooldown_min: 2
       max_wait_min: 10
       on_max_wait: fire
@@ -52,20 +45,20 @@ loop:
     kind: file-mtime
     path: '{stateRoot}/land-graph/last-tick.json'
   failure:
-    goal_deadline_min: 30   # LAND-TICK-CELL-LINK-SWEEP-BUDGET: = run_timeout.per_graph land-graph 1800 s (bounded tick · reserve member)
+    goal_deadline_min: 30 # LAND-TICK-CELL-LINK-SWEEP-BUDGET: = run_timeout.per_graph land-graph 1800 s (bounded tick · reserve member)
     max_attempts: 2
-    backoff_sec: [120]
+    backoff_sec: [ 120 ]
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/land-graph'
-entry_node: tick
-terminal_nodes: [done, failed]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:land-steward-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

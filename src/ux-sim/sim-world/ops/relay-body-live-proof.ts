@@ -51,6 +51,7 @@ const scripted = (name: string, script: Script): LLMProvider => ({ name, default
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'RELAY-BODY-LIVE-PROOF',
+  brainPath: { door: 'real', network: 'scripted', provider: 'scripted' },
   title: 'The live BRAIN-DOOR receipt: HQ relay resident under launchd, remote and HQ TA goals on claude·codex·agy, audit·usage, relay-stopped fallback',
   async run(ctx) {
     const mismatches: { step: string; expected: string; observed: string }[] = [];
@@ -70,6 +71,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ports = {
       probe: () => loaded ? { ...relayBuild(), pid: process.pid, busy: false, startedAt: new Date().toISOString() } : null,
       platform: 'darwin' as NodeJS.Platform,
+      token: TOKEN,
       uid: () => 501,
       launchctl: (args: string[]): { status: number | null; stderr: string; stdout?: string } => {
         if (args[0] === 'bootout') { loaded = false; return { status: 0, stderr: '' }; }
@@ -77,7 +79,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return loaded ? { status: 0, stderr: '', stdout: printOut } : { status: 113, stderr: 'Could not find service' };
       },
     };
-    const inst = installRelayAgent({ stateDir: hqState, home, execPath: '/opt/homebrew/bin/bun', cliPath: '/opt/elanous/bin/elanous.mjs' }, ports);
+    const inst = await installRelayAgent({ stateDir: hqState, home, execPath: '/opt/homebrew/bin/bun', cliPath: '/opt/elanous/bin/elanous.mjs' }, ports);
     must('install-hq', inst.ok && inst.detail.includes('loaded in gui/501'), 'install --hq writes the plist and loads it in gui/501',
       `ok=${inst.ok} · loaded-in-gui/501=${inst.detail.includes('loaded in gui/501')}`);
     const plistPath = join(home, 'Library', 'LaunchAgents', `${BRAIN_RELAY_LABEL}.plist`);

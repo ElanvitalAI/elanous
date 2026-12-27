@@ -6,6 +6,7 @@
 //   POST /v1/copilot/runs                     {goal, dir, mode?} → starts one run in-process → 202 {run}
 //   GET  /v1/copilot/runs/<run>/events?after=N  the run's events with seq > N (the view follows by seq) · active · error
 //   GET  /v1/copilot/runs/<run>/preview?seq=N   the preview copy of the `artifact-landed` event N (inside the run's folder only)
+//   GET  /v1/copilot/runs/<run>/preview?picture=<path>  a picture of the goal's own folder, for the page made there (never outside it)
 //   POST /v1/copilot/runs/<run>/cancel        stops a run this daemon started
 //   POST /v1/copilot/runs/<run>/answer        {card, note} or {card, later:true} — a question this daemon's run asks in the chat (ask-here.ts)
 //   GET  /v1/copilot/practice                 the Practice tracks (graphs/policies/copilot-practice.yaml · KD-PRACTICE-SIMPLE-TRACKS)
@@ -22,7 +23,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 import { debug } from '../../debug/log.js';
-import { daemonFolderFromInput } from '../../copilot/folder.js';
+import { daemonFolderFromInput, folderPicture } from '../../copilot/folder.js';
 import { copilotEventsPath, readCopilotEvents, type CopilotCheck, type CopilotEvent } from '../../copilot/events.js';
 import { loadCopilotPractice, seedPractice, type CopilotPracticeTrack } from '../../copilot/practice.js';
 import type { DraftAnswer } from '../../copilot/entry.js';
@@ -297,6 +298,15 @@ export async function handleCopilot(req: Request, deps: CopilotRouteDeps): Promi
     const after = Number(url.searchParams.get('after') ?? '0');
     const from = Number.isFinite(after) && after > 0 ? after : 0;
     return jsonResponse({ run, events: events.filter((e) => e.seq > from), active: state?.active ?? false, error: state?.error ?? null });
+  }
+
+  const picture = url.searchParams.get('picture');
+  if (m[2] === 'preview' && picture !== null) {
+    const goal = events.find((e) => e.type === 'goal');
+    const { loadCopilotPolicy } = await import('../../copilot/goal.js');
+    const found = goal?.type === 'goal' ? folderPicture(goal.workdir, picture, loadCopilotPolicy().drive.pictureMaxBytes) : null;
+    if (!found) return jsonResponse({ error: 'no-preview' }, 404);
+    return new Response(new Uint8Array(found.bytes), { status: 200, headers: { 'content-type': found.mime, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'access-control-allow-origin': '*' } });
   }
 
   // preview: only the copy the conductor made for that event, and only inside this run's folder

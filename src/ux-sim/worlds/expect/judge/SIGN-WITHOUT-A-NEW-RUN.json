@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SIGN-WITHOUT-A-NEW-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A proof of the last three hours signs a cell whose place on main did not move; the signature is measured again or taken back."
+    }
+  }
+}

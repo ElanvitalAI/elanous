@@ -1,0 +1,4 @@
+# MEMBER-LEAVE-UNDO — leaving ends every sign-in at once; until this many days have passed, signing in again brings the account back.
+undo_days: 7
+# How often the member server deletes what has come due. Nobody waits for it: the day is what was promised.
+erase_every_minutes: 60

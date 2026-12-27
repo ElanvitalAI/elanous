@@ -1,30 +1,36 @@
+import { resolveReaderPool } from './resolve-reader-pool.js';
+import { noProduct, proofOnly, type ProofOnly } from './proof-only.js';
+import { proofFacts } from './proof-facts.js';
 import { liveMergePacing, waitForMergeSlot, reserveMergeSlot, type MergePacing } from '../../kit/gh-governor/merge-pacing.js';
-import { DESKTOP_BUILD_SCRIPT, RUN_ON_MAIN_COPY, WEB_BUILD_SCRIPT, webBuildVerdict, type WebBuildIo } from './main-web-build.js';
+import { DESKTOP_BUILD_SCRIPT, START_BUILD_SCRIPT, RUN_ON_MAIN_COPY, WEB_BUILD_SCRIPT, webBuildVerdict, type WebBuildIo } from './main-web-build.js';
+import { screenBeforeLand, screenChanged } from './screen-before-land.js';
 import { MAIN_TYPES_SCRIPT, mainTypesBun, mainTypesVerdict, type MainTypesIo } from './main-types.js';
 import { parseLandingBody } from '../../kit/land-attribution/body.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import { hostEnvironment, retryHost } from './host-environment.js';
 import { receiptRepair, type Repair } from './regate-repair.js';
-import { landOverlap, mainOverlap } from '../../kit/land-overlap/index.js';
+import { landOverlap } from '../../kit/land-overlap/index.js';
+import { standsAcrossMain, type AcrossMain } from '../../kit/receipt-carry/across-main.js';
 // LAND-TRAIN-BUNDLE v1 — live ports of graphs/land/train.yaml. They wrap what the landing lane proved by hand on 12-04 05:59–06:13
 // (scratch train.sh: 4 trains · 17 lands): merge-tree train commit on main · ONE ratchet ⊕ tsc ⊕ isolation preflight on it ·
 // op-direct-land-v2.sh per car with LAND_BATCH_RECEIPT (its TRAIN-LIGHT branch skips the per-PR preflights when the receipt names
 // this PR@head, a main that is an ancestor of the current main, and is younger than the policy age). Every other guard of the land
 // command (base · stale-base revert · name diff · waiver · JUD hold at merge · squash --match-head-commit) still runs per car.
 // v2 absorbs the preflight scripts into graph nodes (map-reduce check units on the worker pool).
+import { missingDependencies, observeMissingDependency } from './host-env.js';
 import { reportTests } from './known-tests.js';
 import { observeTestOutcomes, unsteadyTestNames } from './unsteady-tests.js';
 import { recordPrelandVerdict, type PrelandEvidence } from './preland-verdict.js';
 import { baselineRatchet, ratchetNames, ratchetMeasurementIssue, type RatchetRun } from './ratchet-baseline.js';
 import { mainStatus, recordFastMain } from './main-status.js';
 import { closeFixed, qualifiedName, repairIo, repairKey } from './repair-pr.js';
-import { recordGreen, mainRepairPolicy, closeRatchetIncident, ratchetIncident, retryableRepair, saveIncident, type Incident } from './main-red-state.js';
+import { recordGreen, mainRepairPolicy, closeRatchetIncident, ratchetIncident, pendingRatchetIncident, retryableRepair, saveIncident, type Incident } from './main-red-state.js';
 import { fileURLToPath } from 'node:url';
 import { recordBatchLandOrder } from '../../task-agent/land-order-ledger.js';
 import { taskAgentStatePath } from '../../task-agent/task-card-state.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { keepMergedPrs, readMergedPrs, type MergedPr } from './merged-prs.js';
 import { spotDrain, trackSpotBody, watchSpotDrain } from '../../worker/spot-park.js';
 import { opsNumber } from '../../kit/ops-values/reader.js';
@@ -35,14 +41,17 @@ import { readableRelease, readMustLandList } from './must-land.js';
 import { readUrgent } from './urgent.js';
 import { askDesk, deskTickets, openCheck } from './desk-ticket.js';
 import { handGreens } from './hand-green.js';
+import { BIG_GREEN_KEY, bigGreen, bigRedAt, resetBigGreenCache } from './big-green.js';
+import { goalOfPr, redTestOf } from '../../kit/gate-desk/main-repair-proof.js';
 import { liveMain } from './hand-compare.js';
 import { askClashRepairs, CLASH, clashWithMain } from './clash-before-boarding.js';
+import { brokenByMerge } from './parse-before-land.js';
 import { keptForPerson, readByDirector, READ_KINDS, reviewIsClear, reviewOnFile } from './director-read.js';
 import { askHandBack, HANDED_BACK, handedBack, urgentHandedBack, urgentHandBack, workerStands } from './hand-back.js';
 import { fleetHead, handPath } from './fleet-lands.js';
 import { activeResourcePools, readResourceLedgerShared, resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 import { parse as parseYaml } from 'yaml';
-import { loadavg, cpus, hostname } from 'node:os';
+import { loadavg, cpus, hostname, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { defaultLandDeps, liveReviewHoldFor } from '../../cli/land-graph-cli.js';
 import { checkLanded, postFailure } from './post-pregate.js';
@@ -51,10 +60,11 @@ import { liveIncidentIo, msgStoreMail } from '../../kit/incident/live.js';
 import { opCoreWaiverFile } from '../op-core-waiver.js';
 import { opTickets } from './pregate-waiver.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
+import { carriedHold, heldCommitsOnFile, heldOpenPrs, withoutEnded, type PrState, type PullsWith, type StatesOf } from '../carried-hold.js';
 import { assessLocalGitLatest, lastOpenPrSnapshotFile, readOpenPrSnapshotFile, type SnapshotTarget } from '../../kit/gh-governor/open-pr-snapshot.js';
 import { endedPrs, ledgerWaits, type OpenList } from './ended-prs.js';
-import { activeCooldown, liveGhGovernorPolicy, type GhGovernorPolicy } from '../../kit/gh-governor/index.js';
-import { appendLedger, graphLandingClaims, holdKind, holdVerdict, pidAlive, readHolds, readLedger, reviewHoldOf, security4Hits, vetoFor, withClaimLock, type LandDeps, type LedgerRow, type PrInfo } from '../land-graph.js';
+import { activeCooldown, detectRateLimit, liveGhGovernorPolicy, type GhGovernorPolicy } from '../../kit/gh-governor/index.js';
+import { appendLedger, graphLandingClaims, holdKind, holdVerdict, holdsUnreadable, pidAlive, readHolds, readLedger, reviewHoldOf, security4Hits, vetoFor, withClaimLock, type LandDeps, type LedgerRow, type PrInfo } from '../land-graph.js';
 import { PREGATE_RATCHET_STEPS, launchKey, TERMINAL, type JobKind } from '../../kit/gate-desk/index.js';
 import { cheapConflict, validCheapReceipt } from '../../kit/gate-desk/cheap-check.js';
 import { liveDeskStore, loadJobKinds } from '../../kit/gate-desk/live.js';
@@ -63,7 +73,7 @@ import { carryAcrossMain, carryReceipt, KEEP_KEY } from '../../kit/receipt-carry
 import { appendRepairRow, noteRepairWake, readRepairRows, readRepairWake, repairLedgerPath, repairWakePath } from '../../kit/smart-merge/repair-lane.js';
 import { readRepairCellClaims, type FleetBatchLiveness } from '../../worker/assign.js';
 import { liveSecurityReviewState } from '../security-review-policy.js';
-import { FAST_CHECKS, heavyReason, inCut } from './fast-lane.js';
+import { CUT_WAIT, FAST_CHECKS, heavyReason, inCut, refusals, releaseCuts, type LandDoor } from './fast-lane.js';
 import { deskAlone, fastParts, withRatchets } from './fast-parts.js';
 import { benchLimits, trainShardHealth } from './shard-health.js';
 import { gatePlacement, type PlacementRoom } from '../../kit/gate-desk/placement.js';
@@ -91,10 +101,11 @@ import { requestReview, fileReviewLedgerStore, projectReviewLedger, REVIEW_STAGE
 import { stageLedgerPath } from '../../kit/stage-ledger/index.js';
 import { REVIEW_PLACEMENT_FAILED } from '../../agent-substrate/review-placement.js';
 import { liveSelfLevers } from '../../kit/elan-organ/self-breach-act.js';
-import { REVIEW_FAIL_AFTER_BOARDING, LAND_TRAIN_GRAPH, LAND_TRAIN_SITUATIONS, type CheckResult, type ReviewResult, type ShardResult, type TrainPorts, type TrainPredictor, type TrainAutopsyCard, type TrainClassifyMemory } from './body.js';
+import { LEASE_OVER, type PreparedLand, REVIEW_FAIL_AFTER_BOARDING, LAND_TRAIN_GRAPH, LAND_TRAIN_SITUATIONS, type CheckResult, type ReviewResult, type ShardResult, type TrainPorts, type TrainPredictor, type TrainAutopsyCard, type TrainClassifyMemory } from './body.js';
 import { landTrainQueuePath, parseQueue, trainAsidesPath, type QueueStore, type TrainAsides } from './queue.js';
 import { withTrainMergeLock } from './upgrade-handoff.js';
 import { stackHeadInMain, type StackDeps } from './stacks.js';
+import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 
 import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
 import { appendGoalContract, appendReceiptRow, indexPregateReceiptDirs, readPregateRedReceipts, readPregateReceipt, readReceiptRows } from '../../kit/receipt/index.js';
@@ -113,7 +124,82 @@ import { liveTrainRepo, portableHostPathLive } from '../../kit/host-paths/live.j
 
 /** TRAIN-REGATE-ROW-ONCE: the last train.receipt-regate row written per PR (serve process lifetime). */
 const lastKeptRow = new Map<string, string>();
-const lastRegateRow = new Map<string, string>();
+
+type RegateFacts = { main: string | null; base: string | null; shared: { files: readonly string[]; count: number } | null };
+type RegateRequest = Record<string, unknown> & { event: 'train.receipt-regate'; pr: number; head: string; job?: string; at: number };
+type RegateResult = Record<string, unknown> & { event: 'train.receipt-regate-result'; pr: number; head: string; job: string; attempt: number; at: number };
+type RegateEntry = { key: string; request: RegateRequest; attempts: Record<string, RegateResult> };
+type RegateState = { version: 1; entries: RegateEntry[] };
+type RegateCache = { ino: number; size: number; mtime: number; state: RegateState };
+const regateCache = new Map<string, RegateCache>();
+
+function regateStateFile(paths: Pick<LivePaths, 'ledgerFile'>): string { return join(dirname(paths.ledgerFile), 'train-regate.json'); }
+function validRegateState(value: unknown): value is RegateState {
+  return !!value && typeof value === 'object' && (value as RegateState).version === 1 && Array.isArray((value as RegateState).entries);
+}
+function cacheRegateState(file: string, state: RegateState): void {
+  try { const st = statSync(file); regateCache.set(file, { ino: st.ino, size: st.size, mtime: st.mtimeMs, state }); } catch { regateCache.delete(file); }
+}
+function loadRegateState(paths: Pick<LivePaths, 'ledgerFile'>): RegateState {
+  const file = regateStateFile(paths);
+  try {
+    const st = statSync(file), hit = regateCache.get(file);
+    if (hit && hit.ino === st.ino && hit.size === st.size && hit.mtime === st.mtimeMs) return hit.state;
+    const state = readJson<RegateState>(file);
+    if (!validRegateState(state)) return { version: 1, entries: [] };
+    cacheRegateState(file, state); return state;
+  } catch { return { version: 1, entries: [] }; }
+}
+/** These rows only tell the story of a check. A record that is locked or cannot be written never keeps a pull request from boarding. */
+function tryRegate<T>(run: () => T, otherwise: T): T { try { return run(); } catch { return otherwise; } }
+function updateRegateState<T>(paths: Pick<LivePaths, 'ledgerFile'>, now: number, update: (state: RegateState) => T): T {
+  const file = regateStateFile(paths); mkdirSync(dirname(file), { recursive: true });
+  return withFileLockSync(file + '.lock', () => {
+    const loaded = loadRegateState(paths), state: RegateState = { version: 1, entries: loaded.entries.map(e => ({ ...e, request: { ...e.request }, attempts: { ...e.attempts } })) };
+    const before = JSON.stringify(state.entries);
+    state.entries = state.entries.filter(e => Number.isFinite(e.request.at) && now - e.request.at <= 7 * 24 * 60 * 60 * 1000); // not-policy: a week of rows is enough to read back
+    const result = update(state);
+    if (before !== JSON.stringify(state.entries)) writeJsonAtomic(file, state);
+    else cacheRegateState(file, state);
+    return result;
+  }, { breakDeadHolder: true });
+}
+function recordRegateRequest(paths: Pick<LivePaths, 'ledgerFile'>, row: RegateRequest, ledger: (row: Record<string, unknown>) => void): void {
+  const key = `${row.pr}@${row.head}@${row.job ?? `${String(row.action)}:${String(row.why)}`}`;
+  if (loadRegateState(paths).entries.some(e => e.key === key)) return;
+  const inserted = tryRegate(() => updateRegateState(paths, row.at, state => {
+    if (state.entries.some(e => e.key === key)) return false;
+    state.entries.push({ key, request: row, attempts: {} }); return true;
+  }), true);
+  if (inserted) { ledger(row); }
+}
+function recordRegateResults(paths: Pick<LivePaths, 'ledgerFile' | 'stateRoot'>, pr: number, head: string, cause: string | null, now: number,
+  ledger: (row: Record<string, unknown>) => void): void {
+  if (!loadRegateState(paths).entries.some(e => e.request.pr === pr && e.request.head === head)) return;
+  const rows = tryRegate(() => updateRegateState(paths, now, state => {
+    const out: RegateResult[] = [];
+    for (const entry of state.entries.filter(e => e.request.pr === pr && e.request.head === head && typeof e.request.job === 'string')) {
+      try {
+        const job = liveDeskStore(paths.stateRoot).read(entry.request.job as string);
+        if (!job || !TERMINAL.has(job.status) || typeof job.result?.rc !== 'number') continue;
+        const attempt = Number.isInteger(job.attempt) && job.attempt > 0 ? job.attempt : 1;
+        const key = String(attempt);
+        if (entry.attempts[key]) continue;
+        const result: RegateResult = { event: 'train.receipt-regate-result', pr, head, job: job.key,
+          main: entry.request.main ?? null, base: entry.request.base ?? null, shared: entry.request.shared ?? null,
+          result: job.result.rc === 0 ? 'green' : 'red', cause: job.result.rc === 0 ? null : cause, attempt, at: now };
+        entry.attempts[key] = result; out.push(result);
+      } catch { /* a desk result that cannot be read remains unmeasured */ }
+    }
+    return out;
+  }), []);
+  for (const row of rows) ledger(row);
+}
+function dropRegateEntries(paths: Pick<LivePaths, 'ledgerFile'>, pr: number, head: string | undefined, now: number): void {
+  // asked for every pull request of every look: no lock unless there is something to drop
+  const old = (e: RegateEntry): boolean => e.request.pr === pr && (head === undefined || e.request.head !== head);
+  if (loadRegateState(paths).entries.some(old)) tryRegate(() => updateRegateState(paths, now, state => { state.entries = state.entries.filter(e => !old(e)); }), undefined);
+}
 
 /** TRAIN-READS-THE-LIST-IT-HAS (12-24): one refresh of the list of 1,230 open PRs takes 44 to 80 s and every push of a repair sets the list aside, so each
  *  look waited for a new one, two or three times. The head comes from git all the same, and the merge asks GitHub again. */
@@ -184,6 +270,16 @@ export function liveGreenSource(paths: LivePaths, githubIn?: GreenGitHub, env = 
   }
   return {
     hostRetryRoot: paths.stateRoot,
+    // The snapshot is a cheap independent witness, never a substitute for an unread facts answer.
+    parkedInputs: () => {
+      const list = sharedOpenList(paths);
+      if (!list || Date.now() - (list.askedAt ?? list.fetchedAt) > 60_000) return null;
+      const holds = readHolds(paths.stateRoot);
+      if (holdsUnreadable(holds)) return null;
+      const skipped = new Set((list.skipped ?? []).map(row => row.number));
+      return new Map(list.prs.filter(row => !skipped.has(row.number) && /^[a-f0-9]{40}$/i.test(row.headRefOid))
+        .map(row => [row.number, { head: row.headRefOid, hold: holdVerdict(holds[String(row.number)]).block }]));
+    },
     op: { ticket: (pr: number, head: string) => tickets.ticket(pr, head) ?? desk.ticket(pr, head) ?? hand.ticket(pr, head), scan: (since: number) => [...tickets.scan(since), ...desk.scan(since), ...hand.scan(since)] },
     dir: liveGreenDir(paths.seatState, env),
     readCurrent,
@@ -245,6 +341,7 @@ function intakeReview(pr: number, head: string, info: Partial<PrInfo>, gate: () 
 
 /** REVIEW-ROUND-BY-DIFF: one identity door per train repo ⊕ state root (the shared disk store the intake and verifyReceipt read). */
 const roundDoors = new Map<string, ReturnType<typeof createReceiptIdentity>>();
+export function resetResolveReaderCaches(): void { roundDoors.clear(); lastKeptRow.clear(); regateCache.clear(); keeps.clear(); lanePolicy = undefined; resetBigGreenCache(); }
 function roundDoor(paths: LivePaths): ReturnType<typeof createReceiptIdentity> {
   const key = `${paths.repo}\0${paths.stateRoot}`;
   let door = roundDoors.get(key);
@@ -304,8 +401,8 @@ export function livePaths(env: NodeJS.ProcessEnv = process.env): LivePaths {
 
 const gitEnv = () => { const e = { ...process.env }; delete e.GIT_DIR; delete e.GIT_WORK_TREE; delete e.GIT_COMMON_DIR; return e; };
 // HQ-GIT-FETCH-OFFLOAD ②: merge-base · diff · rev-list --count of the same (main, head) every wake ride the shared cache.
-const gitRead = memoizeGit((repo: string, args: readonly string[]) => {
-  const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: gitEnv(), maxBuffer: 64 * 1024 * 1024 });
+const gitRead = memoizeGit((repo: string, args: readonly string[], timeoutMs?: number) => {
+  const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: gitEnv(), ...(timeoutMs ? { timeout: timeoutMs } : {}), maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 });
 function git(repo: string, args: string[]): { ok: boolean; out: string; status: number | null } {
@@ -332,11 +429,12 @@ export function fetchedMain(repo: string, run: typeof gitRead = gitRead): string
  *  to the zsh runner only, its ssh/tsc children kept the pipes open and 'close' waited for them. The child now leads its own process
  *  group: at the cap the whole group gets SIGTERM, after killGraceMs SIGKILL, and the answer (rc=124) does not wait for the pipes. */
 export type ShDevices = { spawn: typeof spawn; setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout; kill: typeof process.kill };
-export function sh(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number; killGraceMs?: number; signal?: AbortSignal; lockFd?: number; onStarted?: () => void }, devices: ShDevices = { spawn, setTimeout, clearTimeout, kill: process.kill }): Promise<{ rc: number; out: string }> {
+export function sh(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number; killGraceMs?: number; signal?: AbortSignal; lockFd?: number; onStarted?: () => void }, devices: ShDevices = { spawn, setTimeout, clearTimeout, kill: process.kill }): Promise<{ rc: number; out: string; truncated?: boolean }> {
   if (opts.signal?.aborted) return Promise.resolve({ rc: 124, out: '' });
   return new Promise((done) => {
     const child = devices.spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: opts.lockFd === undefined ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', opts.lockFd], detached: true });
     let out = '';
+    let truncated = false;
     let settled = false;
     let timedOut = false;
     let grace: ReturnType<typeof setTimeout> | null = null;
@@ -358,14 +456,14 @@ export function sh(cmd: string, args: string[], opts: { cwd?: string; env?: Node
       if (timer) devices.clearTimeout(timer);
       if (grace) devices.clearTimeout(grace);
       opts.signal?.removeEventListener('abort', killGroup);
-      done(r);
+      done(truncated ? { ...r, truncated } : r);
     };
     let started = false;
     const take = (b: Buffer) => {
       const chunk = b.toString();
       if (!started && chunk.includes('TSC_SLOT_STARTED')) { started = true; opts.onStarted?.(); }
       out += chunk;
-      if (out.length > 400_000) out = out.slice(-200_000);
+      if (out.length > 400_000) { truncated = true; out = out.slice(-200_000); }
     };
     child.stdout?.on('data', take); child.stderr?.on('data', take);
     timer = devices.setTimeout(killGroup, opts.timeoutMs);
@@ -399,6 +497,32 @@ function greenAfterDiversion(paths: LivePaths): (pr: PrInfo, at: number) => bool
   };
 }
 
+const CARRY_WALL_MS = 45_000, CARRY_CALL_MS = 20_000; // not-policy: how long one question may keep the merge lock
+/** One question for all of them. A number GitHub does not know makes the call fail, and the others are answered all the same. */
+const statesOnGitHub = (repo: string, left: () => number): StatesOf => prs => {
+  const query = `query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){${prs.map(n => `p${n}:pullRequest(number:${n}){state}`).join(' ')}}}`;
+  const r = runGhCliWithResult(['api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-f', `query=${query}`], { cwd: repo, timeoutMs: Math.min(left(), 10_000) });
+  try {
+    const rows = (JSON.parse(String(r.stdout)) as { data?: { repository?: Record<string, { state?: PrState } | null> } }).data?.repository;
+    return rows ? new Map(Object.entries(rows).flatMap(([k, v]) => v?.state ? [[Number(k.slice(1)), v.state] as const] : [])) : null;
+  } catch { return null; }
+};
+/** CARRIED-HOLD: the held pull request whose commits this head brings along · null = none. */
+export function carriedHere(paths: Pick<LivePaths, 'stateRoot' | 'repo'>, pr: number, head: string, files = ownPaths(paths.repo, head), pullsWith?: PullsWith, statesOf?: StatesOf): string | null {
+  const end = Date.now() + CARRY_WALL_MS, left = () => Math.min(end - Date.now(), CARRY_CALL_MS);
+  const held = withoutEnded(paths.stateRoot, heldOpenPrs(paths.stateRoot, snapshotTarget(paths.repo)), statesOf ?? statesOnGitHub(paths.repo, left));
+  if (!held.length) return null;
+  if (!files) return 'its files cannot be read, so nobody can tell whether it carries a held pull request';
+  const known = heldCommitsOnFile(paths.stateRoot, held);
+  // It is asked under the merge lock: past its time nothing more is started, and a question without an answer is a hold that is read again.
+  const git = (args: readonly string[]) => left() > 0 ? gitRead(paths.repo, [...args], left()) : { status: null, stdout: '' };
+  const onGitHub: PullsWith = commit => {
+    const r = left() > 0 ? runGhCliWithResult(['api', `repos/{owner}/{repo}/commits/${commit}/pulls`], { cwd: paths.repo, timeoutMs: left() }) : null;
+    try { return r?.ok ? (JSON.parse(String(r.stdout)) as { number: number; state: string; merged_at: string | null }[]).filter(p => p.state === 'open' || p.merged_at).map(p => p.number) : null; } catch { return null; }
+  };
+  try { return carriedHold(git, 'origin/main', pr, head, files, held, known, pullsWith ?? onGitHub); } finally { known.save(); }
+}
+
 function boardingBlock(repo: string, d: LandDeps, pr: PrInfo, diverted: ReadonlyMap<string, number>, newerGreen: (pr: PrInfo, at: number) => boolean) {
   if (pr.state !== 'OPEN') return { why: `state ${pr.state}` };
   if (pr.draft) return { why: 'draft' };
@@ -406,6 +530,8 @@ function boardingBlock(repo: string, d: LandDeps, pr: PrInfo, diverted: Readonly
   const heavy = liveLane(ownPaths(repo, pr.head), d.stateRoot, d.now?.() ?? new Date());
   const veto = vetoFor(heavy ? d : { ...d, judHold: undefined }, readHolds(d.stateRoot), pr);
   if (veto) return { why: `held: ${veto}`.slice(0, 200), hold: { head: pr.head } };
+  const carried = carriedHere({ stateRoot: d.stateRoot, repo }, pr.number, pr.head);
+  if (carried) return { why: `held: ${carried}`.slice(0, 260), hold: { head: pr.head } };
   const divertedAt = diverted.get(`${pr.number}@${pr.head}`);
   if (divertedAt !== undefined && !newerGreen(pr, divertedAt)) return { why: 'freshness diverted this head to the repair lane', hold: { head: pr.head } };
   return null;
@@ -424,9 +550,8 @@ export const handGreenGit = (repo: string) => (args: string[]) => gitRead(repo, 
 export const liveHandGreens = (paths: Pick<LivePaths, 'stateRoot' | 'repo'> & { ledgerFile?: string }) => { const read = trainPolicyReader(paths.stateRoot); return handGreens(paths, args => gitRead(paths.repo, args), () => read().freshness.handGreenLandsMs ?? 0, (pr, head) => liveDeskTickets(paths.stateRoot).isRed(pr, head), Date.now,
   key => { const j = liveDeskStore(paths.stateRoot).read(key); return j && validCheapReceipt(j) ? (j.result?.rc === 0 ? 'green' : cheapConflict(j) ? 'conflict' : 'red') : undefined; }); };
 let lanePolicy: LandTrainPolicy | undefined;
-function liveLane(files: Car['files'], root: string, now: Date) {
-  lanePolicy ??= parseLandTrainPolicyText(loadLandTrainPolicyFile());
-  return heavyReason(files, lanePolicy, inCut(root, now));
+export function liveLane(files: Car['files'], root: string, now: Date, policy: LandTrainPolicy = (lanePolicy ??= parseLandTrainPolicyText(loadLandTrainPolicyFile(undefined, root)))) {
+  return heavyReason(files, policy, inCut(root, now, policy));
 }
 
 function ownPaths(repo: string, head: string) {
@@ -450,7 +575,8 @@ export function boardingEnvelope(d: LandDeps, paths: LivePaths, pr: PrInfo, sele
   const base = green === null ? null : git(repo, ['merge-base', 'origin/main', pr.head]);
   const mergeBase = base?.ok ? base.out : null;
   const files = ownPaths(repo, pr.head);
-  const heavy = liveLane(files, paths.stateRoot, d.now?.() ?? new Date());
+  const lanePolicy = parseLandTrainPolicyText(loadLandTrainPolicyFile(undefined, paths.stateRoot));
+  const heavy = liveLane(files, paths.stateRoot, d.now?.() ?? new Date(), lanePolicy);
   // The fallback security-only review must use the same policy reader as land-graph decide.
   const reviewAt = d.now?.() ?? new Date();
   const securityReview = d.securityReview?.(reviewAt) ?? liveSecurityReviewState(reviewAt);
@@ -540,6 +666,23 @@ function releaseOrphanLandingClaim(stateRoot: string, prs: readonly number[], no
 export type ResolveSkip = { workerBody?: string; repair?: Repair; pr: number; why: string; transient?: boolean; hold?: { head: string }; lane?: string; reviewFail?: true; wait?: string; regate?: { head: string; jobKey: string } };
 
 /** NEW-RATCHET-ALONE: how long a car waits for the check of the one test main gained. */
+/** RECEIPT-CROSSES-CHECK-KINDS: a GREEN is judged by what main changed since, not by which check gave it or by half an hour. 0 = as before. */
+const greensCross = (paths: Pick<LivePaths, 'stateRoot'>): boolean => opsNumber(BIG_GREEN_KEY, paths.stateRoot) > 0;
+/** A repair of a red test of main is measured by the landing check: only that one says whether the red test ran. */
+const redOf = (paths: LivePaths) => (car: { pr: number; head: string }) => bigRedAt(paths.seatState, car, Date.now());
+const bigOf = (paths: LivePaths) => (car: { pr: number; head: string; files?: string[] | null }) => {
+  const big = bigGreen(paths.seatState, car, Date.now());
+  return big && !redTestOf(goalOfPr(paths.stateRoot, car.pr)) ? big : undefined;
+};
+/** What stands written for this head when its car is about to land. A ride the big check answered was refused here («cheap-check row is none»): on 12-25,
+ *  09:23~10:15, ten of eleven such rides came back and waited for the landing check they had just been spared. A red landing check and a later red big check stand. */
+export function landingVerdict(paths: LivePaths, car: { pr: number; head: string; files?: string[] | null }): 'green' | 'red' | 'none' {
+  const desk = (require('../../kit/gate-desk/cheap-check.js') as typeof import('../../kit/gate-desk/cheap-check.js')).headVerdict(liveDeskStore(paths.stateRoot), car.pr, car.head);
+  if (desk !== 'none') return desk;
+  if (liveHandGreens(paths).ticket(car.pr, car.head)) return 'green';
+  const big = greensCross(paths) ? bigOf(paths)(car) : undefined;
+  return big && big.at >= redOf(paths)(car) ? 'green' : 'none';
+}
 const gainedOf = ({ freshness: f }: Pick<LandTrainPolicy, 'freshness'>) => f.gainedWaitMs === undefined ? undefined : { waitMs: f.gainedWaitMs, waitingMax: f.deskWaitingMax ?? Infinity };
 const AHEAD_MS = 10_000;        // not-policy: a guard for the pick; the cars it did not reach are asked for by their ride, as before
 /** A PR that carries commits of another open PR waits while that one is known to be held, in review or a draft. The first form asked git twice for each open PR
@@ -633,16 +776,22 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
     // absent from the open list gets ONE direct read: not OPEN = a definitive skip (the line leaves the queue) · read failed = transient.
     if (!pr) {
       const state = (await openList()).has(n) ? null : stateDirect(n);
-      if (state && state !== 'OPEN') { skipped.push({ pr: n, why: `state ${state}` }); continue; }
+      if (state && state !== 'OPEN') { dropRegateEntries(paths, n, undefined, d.now().getTime()); skipped.push({ pr: n, why: `state ${state}` }); continue; }
       skipped.push({ pr: n, why: 'pr unreadable', transient: true }); continue;
     }
-    if (pr.state !== 'OPEN') { skipped.push({ pr: n, why: `state ${pr.state}` }); continue; }
+    if (pr.state !== 'OPEN') { dropRegateEntries(paths, n, undefined, d.now().getTime()); skipped.push({ pr: n, why: `state ${pr.state}` }); continue; }
     if (pr.draft) { skipped.push({ pr: n, why: 'draft' }); continue; }
     if (pr.base !== 'main') { skipped.push({ pr: n, why: `base ${pr.base}` }); continue; }
     // The head is the shared snapshot's (a cached PR view may be minutes old). A miss is not fetched here.
     const head = fetched.get(n) ?? null;
     if (head === null) { skipped.push({ pr: n, why: 'PR head ref unreadable (fetch failed)', transient: true }); continue; }
     if (head !== pr.head) pr = { ...pr, head };
+    dropRegateEntries(paths, n, pr.head, d.now().getTime());
+    const proof = systemDoor(paths, { pr: n, head }, trainPolicyReader(paths.stateRoot)()).proof;
+    if (proof) {
+      skipped.push({ pr: n, why: proof.reason, wait: 'repair-handoff', repair: { pr: n, head, cls: proof.reason, core: [proof.reason] } });
+      continue;
+    }
     const workerBody = parseLandingBody(pr.body ?? '') ?? undefined;
     const blocked = boardingBlock(paths.repo, d, pr, diverted, newerGreen);
     if (blocked) { skipped.push({ pr: n, ...blocked }); continue; }
@@ -660,6 +809,7 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
         const red = readPregateRedReceipts(redIndex.get(n) ?? [], pr.head, n)[0];
         if (red?.mtimeMs && red.mtimeMs > selection.regateSince) measured = red;
       }
+      if (selection.regateSince !== undefined) recordRegateResults(paths, n, pr.head, measured ? receiptRepair(n, pr.head, measured)?.cls ?? null : null, d.now().getTime(), effects.ledger);
       if (measured && hostEnvironment(measured, pr.head)) {
         retryHost(paths.stateRoot, n, measured, d.now().getTime(), effects.ledger);
         skipped.push({ pr: n, why: 'host-environment', wait: 'receipt-regate' });
@@ -678,12 +828,12 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
         : effects.rehome && await rehomeCurrent(effects.rehome, n, pr.head, requested,
           async () => (await prListed(d, n))?.head ?? null, undefined, selection.carry.why, true, selection.carry.why === RATCHET_MISSING);
       if (outcome?.action === 'requested') requested++;
-      const regateRow = { event: 'train.receipt-regate', pr: n, head: pr.head, from: selection.from,
+      const regateRow: RegateRequest = { event: 'train.receipt-regate', at: d.now().getTime(), pr: n, head: pr.head, from: selection.from,
+        main: selection.regateFacts?.main ?? null, base: selection.regateFacts?.base ?? null, shared: selection.regateFacts?.shared ?? null,
         queue: outcome?.reviewCore ? 'repair-handoff' : 'retained-for-reboard', action: outcome?.action ?? 'desk-unavailable', why: outcome?.why ?? selection.carry.why, job: outcome?.key };
       // TRAIN-REGATE-ROW-ONCE (12-22): a re-gate still in flight wrote the same row every pass (16 PRs → 59 rows in an hour, read as
       // «47 pregate-light re-checks» by the audit). The same PR@head · job · action · why is written once per serve process.
-      const regateKey = JSON.stringify([paths.stateRoot, n, pr.head, regateRow.job ?? null, regateRow.action, regateRow.why, regateRow.queue]);
-      if (lastRegateRow.get(`${paths.stateRoot}#${n}`) !== regateKey) { lastRegateRow.set(`${paths.stateRoot}#${n}`, regateKey); effects.ledger(regateRow); }
+      recordRegateRequest(paths, regateRow, effects.ledger);
       if (outcome?.reviewCore) {
         skipped.push({ pr: n, why: outcome.why, wait: 'repair-handoff',
           repair: { pr: n, head: pr.head, cls: 'review-must-fix', core: outcome.reviewCore } });
@@ -701,6 +851,7 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
         ...(outcome?.key && (outcome.action === 'requested' || outcome.action === 'in-flight') ? { regate: { head: pr.head, jobKey: outcome.key } } : {}) });
       continue;
     }
+    if (effects && selection.regateSince === undefined && !('why' in verdict)) recordRegateResults(paths, n, pr.head, null, d.now().getTime(), effects.ledger);
     if (selection.kept && !('why' in verdict) && effects && lastKeptRow.get(`${paths.stateRoot}#${n}`) !== pr.head) {
       lastKeptRow.set(`${paths.stateRoot}#${n}`, pr.head);
       effects.ledger({ event: 'train.receipt-kept', pr: n, head: pr.head, shared: 0, importers: selection.kept.slice(0, 3), why: '이어 씀, 겹친 파일 0' });
@@ -777,16 +928,38 @@ type ResolveOut = { cars: Car[]; skipped: ResolveSkip[] };
  * (`eln land train resolve --json`) is an await: shards, lands and their children are served while it runs. A child that fails
  * or overruns = every PR a transient skip (it stays queued · ≥ verify.outage_min_prs of them = one outage, no strikes).
  */
-export function childResolve(o: { timeoutMs: number; /** how many children read one window at once */ parts?: () => number; /** asks repair for the clashes of the whole window, in the order of the queue */ clashes?: (found: Repair[]) => Promise<void>; bin?: string; run?: typeof sh; env?: NodeJS.ProcessEnv }): (prs: readonly number[]) => Promise<ResolveOut> {
+export function childResolve(o: { timeoutMs: number; /** how many children read one window at once */ parts?: () => number; /** asks repair for the clashes of the whole window, in the order of the queue */ clashes?: (found: Repair[]) => Promise<void>; bin?: string; run?: typeof sh; env?: NodeJS.ProcessEnv; observe?: (event: { event: 'started' | 'ready' | 'question' | 'answer' | 'replaced'; pid?: number; ms?: number; questions?: number }) => void }): ((prs: readonly number[]) => Promise<ResolveOut>) & { close(): void; stats(): { started: number; replaced: number; pids: number[] } | undefined } {
   const bin = o.bin ?? resolve(import.meta.dir, '../../../bin/elanous.mjs');
   const run = o.run ?? sh;
+  const pool = !o.bin && !o.run ? resolveReaderPool({ timeoutMs: o.timeoutMs, env: o.env, size: Math.max(1, Math.floor(o.parts?.() ?? 1)) }) : undefined;
   const one = async (prs: readonly number[], share: number): Promise<ResolveOut> => {
+    if (pool) {
+      const before = pool.stats();
+      const reading = pool.read(prs, share);
+      const active = pool.stats();
+      if (active.started > before.started) o.observe?.({ event: 'started', pid: active.pids.at(-1) });
+      o.observe?.({ event: 'question', pid: active.pids.at(-1) });
+      const answer = await reading;
+      const after = pool.stats();
+      if (after.started > active.started) o.observe?.({ event: 'started', pid: after.pids.at(-1) });
+      if (after.replaced > before.replaced) o.observe?.({ event: 'replaced' });
+      if (answer) return answer as ResolveOut;
+    }
     const r = await run(process.execPath, [bin, 'land', 'train', 'resolve', '--json', ...(share > 1 ? ['--share', String(share)] : []), ...prs.map(String)], { timeoutMs: o.timeoutMs, ...(o.env ? { env: o.env } : {}) });
     const line = r.out.split('\n').reverse().find((l) => l.startsWith('{"cars"')) ?? '';
     if (r.rc === 0 && line) {
       try {
         const j = JSON.parse(line) as ResolveOut;
-        if (Array.isArray(j.cars) && Array.isArray(j.skipped)) return j;
+        // A syntactically valid but partial (or duplicated) reply is not a verdict on the window.
+        // Never let an unread PR disappear from the queue or authorize a car from another request.
+        if (Array.isArray(j.cars) && Array.isArray(j.skipped)) {
+          const answers = [...j.cars, ...j.skipped];
+          const requested = new Set(prs);
+          if (requested.size === prs.length && answers.length === prs.length
+            && answers.every(a => a && Number.isInteger(a.pr) && requested.has(a.pr))
+            && new Set(answers.map(a => a.pr)).size === prs.length
+            && j.skipped.every(s => typeof s.why === 'string' && s.why.length > 0)) return j;
+        }
       } catch { /* the transient answer below */ }
     }
     const tail = r.out.split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 160) ?? '';
@@ -796,14 +969,36 @@ export function childResolve(o: { timeoutMs: number; /** how many children read 
   // A-LOOK-IN-PARTS (12-24 22:14 to 23:14: 9 looks in an hour, 4 to 8 minutes each, and 23 landings of the system from 135 GREENs). S: a look asks git some
   // 25 questions per PR, one after the other, and on the busy HQ each waits its turn: 45 to 87 s for 24 PRs. A: a few children read a part of the window
   // each. The answer is the same and in the same order; one that fails leaves only its own PRs for the next look. What a look may order stays one budget.
-  return async (prs) => {
-    if (!prs.length) return { cars: [], skipped: [] };
+  const look = async (prs: readonly number[]): Promise<ResolveOut> => {
     const count = Math.max(1, Math.min(o.parts?.() ?? 1, Math.ceil(prs.length / PART_MIN))), size = Math.ceil(prs.length / count);
     const parts = await Promise.all(Array.from({ length: count }, (_, i) => prs.slice(i * size, (i + 1) * size)).filter(p => p.length).map(p => one(p, count)));
     const skipped = parts.flatMap(p => p.skipped), found = skipped.flatMap(s => s.wait === CLASH && s.hold ? [{ pr: s.pr, head: s.hold.head, cls: CLASH, core: [s.why] }] : []);
     if (count > 1 && found.length) await o.clashes?.(found);   // a single child has asked by itself
     return { cars: parts.flatMap(p => p.cars), skipped };
   };
+  // Batch only questions from the same turn. A later question always gets a fresh read.
+  let pending: { prs: readonly number[]; resolve: (result: ResolveOut) => void; reject: (error: unknown) => void }[] = [];
+  const read = (prs: readonly number[]) => {
+    if (!prs.length) return Promise.resolve({ cars: [], skipped: [] });
+    return new Promise<ResolveOut>((resolve, reject) => {
+      pending.push({ prs, resolve, reject });
+      if (pending.length !== 1) return;
+      queueMicrotask(() => {
+        const batch = pending; pending = [];
+        const all = [...new Set(batch.flatMap(question => [...question.prs]))];
+        const startedAt = performance.now();
+        void look(all).then(result => {
+          o.observe?.({ event: 'answer', questions: batch.length, ms: performance.now() - startedAt });
+          for (const question of batch) {
+            const cars = new Map(result.cars.map(car => [car.pr, car]));
+            const skipped = new Map(result.skipped.map(skip => [skip.pr, skip]));
+            question.resolve({ cars: question.prs.flatMap(pr => cars.has(pr) ? [cars.get(pr)!] : []), skipped: question.prs.flatMap(pr => skipped.has(pr) ? [skipped.get(pr)!] : []) });
+          }
+        }, error => { for (const question of batch) question.reject(error); });
+      });
+    });
+  };
+  return Object.assign(read, { close: () => pool?.close(), stats: () => pool?.stats() });
 }
 /** The clashes of a look that several children read: asked for once, in the order of the queue. */
 export async function askLookClashes(paths: Pick<LivePaths, 'stateRoot'>, found: readonly Repair[], ledger: (row: Record<string, unknown>) => void): Promise<void> {
@@ -848,7 +1043,7 @@ function mainRegateState(stateRoot: string, pr: number, head: string) {
 const RATCHET_MISSING = 'light GREEN missing ratchet step';
 function selectTrainReceipt<R extends { dir: string }>(
   d: { stateRoot: string; receipt(pr: number, head: string): R | null }, pr: number, head: string, paths?: LivePaths,
-): { receipt: R | { dir: string } | null; regateSince?: number; carry?: ReturnType<typeof classifyTrainPregateCarry>; from?: string; aside?: string; /** GREEN-KEEPS: the files that import both */ kept?: string[] } {
+): { receipt: R | { dir: string } | null; regateSince?: number; carry?: ReturnType<typeof classifyTrainPregateCarry>; from?: string; aside?: string; /** GREEN-KEEPS: the files that import both */ kept?: string[]; regateFacts?: RegateFacts } {
   const selection = selectTrainReceiptRaw(d, pr, head, paths);
   if (!paths || !selection.receipt || ('red' in selection.receipt && selection.receipt.red)) return selection;
   const receipt = readPregateReceipt(selection.receipt.dir, { expectedPr: pr });
@@ -862,16 +1057,16 @@ function selectTrainReceipt<R extends { dir: string }>(
  *  only a third file that imports from both, and each waited over an hour for a server. Q: does the GREEN keep? A: yes, for `receipt_keep_h` hours, because the
  *  car is checked on today's main before it lands all the same. Not when that third file, or what it imports from main, is one a person lands (handPath).
  *  Observation: `train.receipt-kept`. Decision: the files that import both. Recovery: landed-red-live.ts puts the old rule back after its new reds. */
-function greenKeeps(paths: LivePaths, head: string, impact: NonNullable<ReturnType<typeof mainOverlap>>, at: number): string[] | null {
+function greenKeeps(paths: LivePaths, head: string, impact: AcrossMain, at: number): string[] | null {
   const hours = opsNumber(KEEP_KEY, paths.stateRoot);
-  if (!(hours > 0) || !(Date.now() - at < hours * 3_600_000) || impact.paths.length || !impact.types?.length) return null;
+  if (!(hours > 0) || !(Date.now() - at < hours * 3_600_000) || impact.shared.length || !impact.importers?.length) return null;
   const git = gitAt(paths.repo), main = git(['rev-parse', '--verify', loadReceiptIdentityPolicy().mainRef + '^{commit}']).stdout.trim();
   if (!/^[a-f0-9]{40}$/.test(main)) return null;
   const key = `${head} ${main} ${impact.mainFiles.length}`, known = keeps.get(key);
   if (known !== undefined) return known;
   const theirs = impact.mainFiles.filter(file => handPath([file])), own = { head, files: impact.ownFiles };
   const near = !theirs.length || (answer => answer.types !== null && !answer.types.length)(landOverlap(own, { head: main, files: theirs }, git));
-  const kept = near && !handPath(impact.ownFiles) && !handPath(impact.types) ? impact.types : null;
+  const kept = near && !handPath(impact.ownFiles) && !handPath(impact.importers) ? [...impact.importers] : null;
   if (keeps.size > 2000) keeps.clear(); // not-policy: a memory bound, a forgotten pair is asked again
   keeps.set(key, kept);
   return kept;
@@ -880,18 +1075,25 @@ const keeps = new Map<string, string[] | null>();
 
 function selectTrainReceiptRaw<R extends { dir: string }>(
   d: { stateRoot: string; receipt(pr: number, head: string): R | null }, pr: number, head: string, paths?: LivePaths,
-): { receipt: R | { dir: string } | null; regateSince?: number; carry?: ReturnType<typeof classifyTrainPregateCarry>; from?: string; aside?: string; /** GREEN-KEEPS: the files that import both */ kept?: string[] } {
+): { receipt: R | { dir: string } | null; regateSince?: number; carry?: ReturnType<typeof classifyTrainPregateCarry>; from?: string; aside?: string; /** GREEN-KEEPS: the files that import both */ kept?: string[]; regateFacts?: RegateFacts } {
   const existing = d.receipt(pr, head);
   if (paths && existing && 'base' in existing && typeof existing.base === 'string' && !('red' in existing && existing.red)) {
-    const impact = mainOverlap(gitAt(paths.repo), head, loadReceiptIdentityPolicy().mainRef, existing.base);
+    const run = gitAt(paths.repo); let judgedMain: string | null = null;
+    const impact = standsAcrossMain((args, opts) => {
+      const out = run(args, opts);
+      if (args[0] === 'rev-parse' && out.status === 0 && /^[a-f0-9]{40}$/.test(out.stdout.trim())) judgedMain = out.stdout.trim();
+      return out;
+    }, 'train-green', head, loadReceiptIdentityPolicy().mainRef, existing.base);
+    const regateFacts: RegateFacts = { main: judgedMain ?? (/^[a-f0-9]{40}$/.test(impact.main) ? impact.main : null), base: impact.since ?? null,
+      shared: impact.measured === 'unmeasured' ? null : { files: impact.shared.slice(0, 20), count: impact.shared.length } };
     // SMART-RECEIPT-COMMON: carry · rerun (one cheap re-gate) · aside — kit/receipt-carry decides; the train only follows.
-    const across = carryAcrossMain(impact?.verdict, () => mainRegateState(paths.stateRoot, pr, head));
+    const across = carryAcrossMain(impact, () => mainRegateState(paths.stateRoot, pr, head));
     // TRAIN-REVIEW-FAIL-OUT-TO-REPAIR: an overlapping main may have re-gated this head — resolveCars reads a newer same-head RED once.
-    const regateSince = impact?.verdict === 'overlapping' && 'mtimeMs' in existing && typeof existing.mtimeMs === 'number' ? existing.mtimeMs : undefined;
+    const regateSince = !impact.stands && 'mtimeMs' in existing && typeof existing.mtimeMs === 'number' ? existing.mtimeMs : undefined;
     const since = regateSince === undefined ? {} : { regateSince };
-    const kept = across.verdict === 'rerun' && impact ? greenKeeps(paths, head, impact, 'mtimeMs' in existing ? Number(existing.mtimeMs) : NaN) : null;
+    const kept = across.verdict === 'rerun' ? greenKeeps(paths, head, impact, 'mtimeMs' in existing ? Number(existing.mtimeMs) : NaN) : null;
     if (kept) return { receipt: existing, ...since, kept };
-    if (across.verdict === 'rerun') return { receipt: null, ...since, carry: { kind: 'regate', why: across.why } };
+    if (across.verdict === 'rerun') return { receipt: null, ...since, regateFacts, carry: { kind: 'regate', why: across.why } };
     if (across.verdict === 'aside') return { receipt: null, ...since, aside: across.why };
     if (regateSince !== undefined) return { receipt: existing, regateSince };
   }
@@ -922,7 +1124,7 @@ function selectTrainReceiptRaw<R extends { dir: string }>(
  *  focused on remote hosts) carries the same-head GREEN receipt of the head it merged into — the PR's own diff was proven there
  *  and the merge was verified on top (receipt survives a main merge · 대표 11-28). The train's combined check still runs on it. */
 export function smartMergeCarried(d: { stateRoot: string; receipt(pr: number, head: string): { dir: string } | null }, pr: number, head: string, repo?: string): { dir: string } | null {
-  const eligible = (old: string) => !repo || mainOverlap(gitAt(repo), old, loadReceiptIdentityPolicy().mainRef)?.verdict === 'disjoint';
+  const eligible = (old: string) => !repo || standsAcrossMain(gitAt(repo), 'merged-parent', old, loadReceiptIdentityPolicy().mainRef).stands;
   const root = join(d.stateRoot, 'land-graph');
   const parent = readGreenSmartMergeParent(root, pr, head);
   if (!parent || !eligible(parent)) return null;
@@ -1193,7 +1395,35 @@ export function landHeld(out: string, rc: number): boolean {
     // A per-PR preflight that ran because the batch receipt was refused (missing · expired · main not an ancestor) and came back
     // unmeasured (no slot · host down · ssh drop) — not a verdict on the car.
     || /^STOP (preflight|tsc-preflight|isolation-gate) rc=(2|124|127|255)\b/m.test(out)
-    || rc === 124 || rc === 127;
+    || rc === 124 || rc === 127 || rc > 128;
+}
+
+type PreparedChild = { ready: { pr: string; head: string; main: string }; finish(answer: string): Promise<{ rc: number; out: string }> };
+
+/** Start guards outside the lock. The deadline also bounds an abandoned prepared child. */
+async function startPreparedChild(argv: string[], env: NodeJS.ProcessEnv, timeoutMs: number, signal?: AbortSignal): Promise<PreparedChild | { result: { rc: number; out: string } }> {
+  const dir = mkdtempSync(join(tmpdir(), 'land-go-'));
+  let ended: { rc: number; out: string } | undefined;
+  const child = sh(argv[0]!, argv.slice(1), { env: { ...env, LAND_GO_DIR: dir, LAND_GO_PARENT: String(process.pid), LAND_GO_UNTIL: String(Date.now() + timeoutMs) }, timeoutMs, signal });
+  void child.then(r => { ended = r; });
+  // The child says it is ready through a file; its end or the run's own limit stops this look.
+  while (!ended && !existsSync(join(dir, 'ready'))) await new Promise(resolve => setTimeout(resolve, 25));
+  if (ended) { rmSync(dir, { recursive: true, force: true }); return { result: ended }; }
+  let ready: PreparedChild['ready'] | undefined;
+  while (!ready && !ended) {
+    // The file may be half written: read it once more a moment later.
+    try { ready = JSON.parse(readFileSync(join(dir, 'ready'), 'utf8')); } catch { await new Promise(resolve => setTimeout(resolve, 25)); }
+  }
+  if (!ready) { const result = await child; rmSync(dir, { recursive: true, force: true }); return { result }; }
+  void child.then(() => rmSync(dir, { recursive: true, force: true }));
+  let finishPromise: Promise<{ rc: number; out: string }> | undefined;
+  return { ready, finish(answer) {
+    if (!finishPromise) {
+      if (!ended) writeFileSync(join(dir, 'go'), answer);
+      finishPromise = child.finally(() => rmSync(dir, { recursive: true, force: true }));
+    }
+    return finishPromise;
+  } };
 }
 
 /** RAIL-WAIT-TRAIN-MERGE-IDLE: the ONE locked merge step (the land port and the sims call this). Single writer across workers = the
@@ -1203,37 +1433,53 @@ export function landHeld(out: string, rc: number): boolean {
  *  `landHeld` (rc=1 = a verdict → refused). */
 export async function landMergeLocked(o: {
   lockFile: string; argv: string[]; env: NodeJS.ProcessEnv; timeoutMs: number; retryMs: number; signal?: AbortSignal;
-  beforeLand?: () => boolean; killGraceMs?: number; governed?: boolean; pacing?: MergePacing;
+  beforeLand?: LandDoor; killGraceMs?: number; governed?: boolean; pacing?: MergePacing; spacingMs?: () => number;
+  prepared?: PreparedChild;
 }): Promise<{ landed: boolean; held?: boolean; guardInfra?: boolean; refLock?: boolean; detail: string }> {
   let locked: Awaited<ReturnType<typeof withTrainMergeLock<{ rc: number; out: string }>>>;
   const now = o.pacing?.now ?? Date.now;
   const deadline = now() + o.timeoutMs;
   try {
-    const pacing = o.pacing ?? (o.governed ? liveMergePacing() : undefined);
+    const basePacing = o.pacing ?? (o.governed ? liveMergePacing() : undefined);
+    const pacing = basePacing && o.spacingMs ? { ...basePacing, spacingMs: o.spacingMs() } : basePacing;
     const slot = o.lockFile + '.pace.json';
     locked = await withTrainMergeLock(o.lockFile, async (lockFd) => {
       if (pacing) await waitForMergeSlot(slot, pacing, deadline, o.signal);
-      if (o.beforeLand && !o.beforeLand()) throw new Error('DR train admission expired while waiting for merge lock');
+      const shut = refusals(o.beforeLand, 'the admission of this landing ended');
+      if (shut.length) {
+        if (o.prepared) return await o.prepared.finish('no: ' + shut.join(' · '));
+        throw new Error(`refused at the merge: ${shut.join(' · ')}`);
+      }
       const remaining = deadline - now();
       if (remaining <= 0) throw new Error('merge deadline expired before spawn');
       if (pacing) reserveMergeSlot(slot, pacing); // a crashed child still leaves a paced retry
       try {
-        return await sh(o.argv[0]!, o.argv.slice(1), { env: o.env, timeoutMs: remaining, signal: o.signal, lockFd, ...(o.killGraceMs !== undefined ? { killGraceMs: o.killGraceMs } : {}) });
+        return o.prepared ? await o.prepared.finish(JSON.stringify(o.prepared.ready)) : await sh(o.argv[0]!, o.argv.slice(1), { env: o.env, timeoutMs: remaining, signal: o.signal, lockFd, ...(o.killGraceMs !== undefined ? { killGraceMs: o.killGraceMs } : {}) });
       } finally { if (pacing) reserveMergeSlot(slot, pacing); }
     }, { retryMs: o.retryMs, timeoutMs: o.timeoutMs, signal: o.signal, now });
   } catch (error) {
+    if (o.prepared) await o.prepared.finish('no: merge lock failed');
     return { landed: false, held: true, detail: `merge lock: ${String(error)}` };
   }
-  if (!locked.ok) return { landed: false, held: true, detail: `merge lock: ${locked.reason}` };
-  const r = locked.value;
+  if (!locked.ok) {
+    if (o.prepared) await o.prepared.finish('no: merge lock unavailable');
+    return { landed: false, held: true, detail: `merge lock: ${locked.reason}` };
+  }
+  return classifyLand(locked.value);
+}
+
+function classifyLand(r: { rc: number; out: string }): { landed: boolean; held?: boolean; guardInfra?: boolean; refLock?: boolean; detail: string } {
   const last = r.out.split('\n').filter((l) => /STOP|REFUSE|OK batch-preflight/.test(l)).slice(-1)[0] ?? r.out.split('\n').filter(Boolean).slice(-1)[0] ?? '';
   // The merge API failing (GitHub transport · rate limit) or our timeout is not a verdict on the car → HOLD and requeue.
   if (r.rc !== 0) {
-    const guardHold = guardCrashed(r.out);
+    const mergeStage = /STOP merge rc|graph stopped at merge: failed: gh failed \(rc=/i.test(r.out);
+    const guardHold = guardCrashed(r.out)
+      || ((r.rc === 124 || r.rc > 128) && !/^REFUSE stale-base-revert:/m.test(r.out) && !mergeStage);
+    const held = guardHold || landHeld(r.out, r.rc);
     const verdict = r.out.match(/^REFUSE stale-base-revert:.*$/m)?.[0];
     const tail = r.out.trim().slice(-2000);
-    const detail = verdict && !tail.includes(verdict) ? `${verdict}\n${tail}` : guardHold || verdict ? tail : last;
-    return { landed: false, held: landHeld(r.out, r.rc),
+    const detail = verdict && !tail.includes(verdict) ? `${verdict}\n${tail}` : held || verdict ? tail : last;
+    return { landed: false, held,
       guardInfra: guardHold,
       refLock: isOriginMainRefLock(r.out), detail: `rc=${r.rc}${verdict ? '\n' : ' '}${detail}` };
   }
@@ -1243,6 +1489,14 @@ export async function landMergeLocked(o: {
 /** Only a failed gh call in the merge node permits the train to leave that car behind. */
 export function isGhMergeFailure(result: { landed: boolean; detail: string; guardInfra?: boolean; refLock?: boolean }): boolean {
   return !result.landed && !result.guardInfra && !result.refLock && /graph stopped at merge: failed: gh failed \(rc=/i.test(result.detail);
+}
+
+/** A merge that failed on a GitHub quota or rate-limit response waits and retries rather than halting or sending back the car. */
+export function isGhQuotaMergeFailure(result: { landed: boolean; detail: string; guardInfra?: boolean; refLock?: boolean }): boolean {
+  if (result.landed || result.guardInfra || result.refLock) return false;
+  if (/\brequeue:\s*HOLD\b/i.test(result.detail)) return false;
+  return /gh-quota-wait|gh 한도|gh-governor.*(?:REFUSED|SKIPPED|rc=75)|(?:rate limit|RESOURCE_LIMITS_EXCEEDED|HTTP\s*429\b|was submitted too quickly|abuse detection)/i.test(result.detail)
+    || !!detectRateLimit(result.detail);
 }
 
 /** Lines the PR adds (a `git diff -U0 base head` text) that are merge conflict markers — such a head never boards. */
@@ -1291,13 +1545,13 @@ function gateHosts(facts: readonly HostFact[]): string[] {
 }
 
 /** One gate snapshot for placement, confirmation and remote fallback. Capacity is a ranking, not membership. */
-export function ratchetPool(paths: LivePaths, policy: LandTrainPolicy, cars: readonly Car[], facts = liveGateFacts(), ranked = capacityHosts(), lane: 'train' | 'main' = 'train') {
+export function ratchetPool(paths: LivePaths, policy: LandTrainPolicy, cars: readonly Car[], facts = liveGateFacts(), ranked = capacityHosts(), lane: 'train' | 'main' = 'train', nowMs = Date.now()) {
   let lines = '';
   try { lines = readFileSync(paths.ledgerFile, 'utf8'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  const repeated = repeatedUnmeasuredHosts(lines, 'ratchet', cars);
-  const cold = benchedColdHosts(lines, 'ratchet', policy.check.hostUnmeasuredBench, Date.now());
-  const suspect = disagreementHosts(lines, 'ratchet', policy.check.hostUnmeasuredBench?.windowMin ?? policy.check.timeoutSec / 60, Date.now());
+  const repeated = repeatedUnmeasuredHosts(lines, 'ratchet', cars, false, nowMs, policy.check.hostUnmeasuredBench?.windowMin ?? policy.check.timeoutSec / 60);
+  const cold = benchedColdHosts(lines, 'ratchet', policy.check.hostUnmeasuredBench, nowMs);
+  const suspect = disagreementHosts(lines, 'ratchet', policy.check.hostUnmeasuredBench?.windowMin ?? policy.check.timeoutSec / 60, nowMs);
   const lanes = gateLanes(paths.stateRoot, facts, new Set([...cold, ...suspect]));
   const rank = (hosts: readonly string[]) => [...new Set([...ranked, ...hosts])].filter(h => hosts.includes(h));
   // MAIN-STATUS-LIVE-WIRING: the reserved gate goes first, never alone. A reserved host short on memory or placement
@@ -1471,15 +1725,21 @@ export function disagreementHosts(lines: string, kind: ShardKind, windowMin: num
   return result;
 }
 
-/** Repeated unmeasured attempts are scoped to the exact cars and shard; a green attempt resets the count. */
-export function repeatedUnmeasuredHosts(lines: string, kind: ShardKind, cars: readonly Car[]): Set<string> {
+/** Repeated unmeasured attempts are scoped to the exact cars and shard; a green attempt resets the count.
+ *  A host/native-module failure excludes the host within hostEnvWindowMin so a recovered host automatically re-tests. */
+export function repeatedUnmeasuredHosts(lines: string, kind: ShardKind, cars: readonly Car[], hostEnvOnly = false, nowMs = Date.now(), hostEnvWindowMin = 0): Set<string> {
   const key = JSON.stringify(cars.map(c => [c.pr, c.head]).sort((a, b) => Number(a[0]) - Number(b[0])));
+  const since = nowMs - hostEnvWindowMin * 60_000;
   const counts = new Map<string, number>();
   for (const line of lines.split('\n')) {
     try {
-      const row = JSON.parse(line) as { event?: string; shard?: string; carsKey?: string; host?: string; verdict?: string; slotsFull?: boolean };
+      const row = JSON.parse(line) as { at?: string; event?: string; shard?: string; carsKey?: string; host?: string; verdict?: string; reason?: string; slotsFull?: boolean };
       if (row.event !== 'train.shard-attempt' || row.shard !== kind || row.carsKey !== key || !row.host || row.slotsFull) continue;
-      counts.set(row.host, row.verdict === 'unmeasured' ? (counts.get(row.host) ?? 0) + 1 : 0);
+      if (row.verdict !== 'unmeasured') counts.delete(row.host);
+      else if (row.reason === 'host/native-module') {
+        const at = Date.parse(row.at ?? '');
+        if (hostEnvWindowMin > 0 && Number.isFinite(at) && at > since) counts.set(row.host, 2);
+      } else if (!hostEnvOnly) counts.set(row.host, (counts.get(row.host) ?? 0) + 1);
     } catch { /* ignore incomplete ledger lines */ }
   }
   return new Set([...counts].filter(([, n]) => n >= 2).map(([host]) => host));
@@ -1656,23 +1916,26 @@ export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: 
       ? { verdict: 'unmeasured', detail: 'ratchet: no gate host', signature: 'ratchet:no-gate-host' }
       : { verdict: 'unmeasured', detail: `${kind}: no eligible shard host`, signature: `${kind}:no-eligible-host` };
   };
+  const now = runtime?.now ?? Date.now;
   let chosen: string | undefined;
   let pretscOrder: string[] | undefined;
   let ranked: () => string[];
   let gates: readonly string[] | undefined;
   if (kind === 'ratchet') {
-    const pool = runtime?.gates ?? ratchetPool(paths, policy, cars, resources.facts).map(h => h.host);
-    const capable = pool.filter(h => !runtime?.excluded?.has(h) && admits(h));
+    // The gate snapshot predates this check's first attempt. Never waive its host fault on fallback.
+    const excluded = repeatedUnmeasuredHosts(lines, kind, cars, true, now(), policy.check.hostUnmeasuredBench?.windowMin ?? policy.check.timeoutSec / 60);
+    const pool = runtime?.gates ?? ratchetPool(paths, policy, cars, resources.facts, undefined, 'train', now()).map(h => h.host);
+    const capable = pool.filter(h => !excluded.has(h) && !runtime?.excluded?.has(h) && admits(h));
     gates = capable;
     chosen = capable.includes(host.host) ? host.host : capable[0];
     if (!chosen) return empty();
     ranked = () => capable;
   } else {
-    const excluded = repeatedUnmeasuredHosts(lines, kind, cars);
-    const lanes = gateLanes(paths.stateRoot, resources.facts, benchedColdHosts(lines, 'ratchet', policy.check.hostUnmeasuredBench, Date.now()));
+    const excluded = repeatedUnmeasuredHosts(lines, kind, cars, false, now(), policy.check.hostUnmeasuredBench?.windowMin ?? policy.check.timeoutSec / 60);
+    const lanes = gateLanes(paths.stateRoot, resources.facts, benchedColdHosts(lines, 'ratchet', policy.check.hostUnmeasuredBench, now()));
     for (const h of lanes.main) if (!lanes.train.includes(h)) excluded.add(h);
     // SHARD-HOST-COLD-BENCH: a cold host is skipped while any other host is eligible — never the reason a shard has no host at all
-    const cold = benchedColdHosts(lines, kind, policy.check.hostUnmeasuredBench, Date.now());
+    const cold = benchedColdHosts(lines, kind, policy.check.hostUnmeasuredBench, now());
     const base = (h: string) => Boolean(h) && !runtime?.excluded?.has(h) && !excluded.has(h) && !ledgerRulesOutIn(h, resources.facts) && admits(h);
     const warmLeft = [host.host, ...(pretscHosts ?? []), ...resources.ranked].some(h => base(h) && !cold.has(h));
     if (cold.size) try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-cold-bench', shard: kind, hosts: [...cold], applied: warmLeft }) + '\n'); } catch { /* observation only */ }
@@ -1688,7 +1951,7 @@ export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: 
     ranked = () => shardRanked(pretscOrder, () => [...resources.ranked], eligible);
   }
   const candidates = [...new Set([chosen, ...ranked()])];
-  const order = gatePlacement(Date.now(), undefined, paths.stateRoot, runtime?.resources)({
+  const order = gatePlacement(now(), undefined, paths.stateRoot, runtime?.resources)({
     kind, purpose: 'tsc', action: 'test-shard', first: runtime?.first,
     candidates: candidates.filter(h => !spotDrain(paths.stateRoot, h)).map(host => ({ host })) });
   if (!order.length) return { verdict: 'unmeasured', measuredHost: chosen, detail: kind + ': queued for guardian capacity', signature: kind + ':no-free-slot' };
@@ -1700,7 +1963,6 @@ export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: 
   })() : order;
   ranked = () => ratchetOrder;
   if (gates) gates = ratchetOrder;
-  const now = runtime?.now ?? Date.now;
   const defaultTimeoutMs = (pretscOrder ? policy.freshness.pretscTimeoutSec : policy.check.timeoutSec) * 1000;
   const timeoutMs = Math.max(1, Math.min(defaultTimeoutMs, runtime?.timeoutMs ?? defaultTimeoutMs));
   const deadlineAt = now() + timeoutMs;
@@ -1750,7 +2012,9 @@ export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: 
     const done = trackSpotBody(paths.stateRoot, chosen!, { kind: 'test-shard', shard: kind, commit, main });
     const unwatch = watchSpotDrain(paths.stateRoot, chosen!, () => stop.abort());
     try {
-      return await (runtime?.execute ?? sh)(cmd, argv, { env: { ...process.env, LAND_TSC_NO_CACHE: '1', LAND_RATCHET_FALLBACK: '', ...(slotReservationId ? { LAND_TSC_SLOT_ID: slotReservationId, ...(rest().length ? { [SLOT_WAIT_ENV]: String(Math.ceil(resources.slots?.pollSec ?? 15)) } : {}) } : {}), ...extra }, timeoutMs: runTimeoutMs, killGraceMs: graceMs, signal, onStarted: confirmSlotStarted });
+      const result = await (runtime?.execute ?? sh)(cmd, argv, { env: { ...process.env, LAND_TSC_NO_CACHE: '1', LAND_RATCHET_FALLBACK: '', ...(slotReservationId ? { LAND_TSC_SLOT_ID: slotReservationId, ...(rest().length ? { [SLOT_WAIT_ENV]: String(Math.ceil(resources.slots?.pollSec ?? 15)) } : {}) } : {}), ...extra }, timeoutMs: runTimeoutMs, killGraceMs: graceMs, signal, onStarted: confirmSlotStarted });
+      // An interrupted process can exit with any code; it did not complete a measurement.
+      return stop.signal.aborted ? { ...result, rc: 124 } : result;
     } finally { unwatch(); done(); }
   };
   const normalize = (run: RatchetRun) => ({ ...run, out: run.out.replace(/^TSC_ERR RATCHET_TEST /gm, 'RATCHET_TEST ') });
@@ -1784,7 +2048,7 @@ export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: 
   // PRETSC-TIMEOUT-MEASURED (12-08): the attempt row carries its wall time, so a host's p50 and its tail are read from the ledger.
   const sec = Math.round((now() - startedAt) / 1000);
   const placed = chosen === host.host ? host : { host: chosen!, spot: policy.check.spotHosts.includes(chosen!) };
-  const result = finishShard(paths, kind, placed, chosen!, cars, !!pretscOrder, timeoutMs, sec, r, { main, commit, fast: !!runtime?.fast, policy });
+  const result = finishShard(paths, kind, placed, chosen!, cars, !!pretscOrder, timeoutMs, sec, r, { main, fast: !!runtime?.fast, policy, commit, now });
   // The crash may be outside the two-line tail and signature.
   if (result.verdict !== 'green' && infraRedOf(r.out, policy)) result.infra = true;
   for (const refused of refusedHosts(r.out, chosen!))
@@ -1798,15 +2062,31 @@ export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: 
   return result;
 }
 
+export function unmeasuredReasonLine(out: string): string | undefined {
+  const lines = out.split(/\r?\n/u).map(l => l.trim()).filter(Boolean);
+  const preflight = lines.filter(l => /^\w+_PREFLIGHT result=unmeasured\b/u.test(l));
+  if (preflight.length) return preflight.filter(l => !/\breason=all-gate-hosts-unmeasured\b/u.test(l)).at(-1) ?? preflight.at(-1);
+  return lines.find(l => /\bRATCHET_INCOMPLETE\b/u.test(l))
+    ?? lines.filter(l => /^RATCHET_HOST\b.*\bresult=unmeasured\b/u.test(l)).at(-1)
+    ?? lines.at(-1)?.slice(0, 300);
+}
+
 export function finishShard(paths: LivePaths, kind: ShardKind, host: { host: string; spot: boolean }, chosen: string,
-  cars: readonly Car[], pretscOrder: boolean, timeoutMs: number, sec: number, r: { rc: number; out: string },
-  meta?: { main?: string; commit?: string; fast?: boolean; policy?: LandTrainPolicy }): ShardResult {
+  cars: readonly Car[], pretscOrder: boolean, timeoutMs: number, sec: number, r: { rc: number; out: string; truncated?: boolean },
+  metaOrCommit?: string | { main?: string; fast?: boolean; policy?: LandTrainPolicy; commit?: string; now?: () => number }): ShardResult {
+  const meta = typeof metaOrCommit === 'string' ? { commit: metaOrCommit } : metaOrCommit;
   const runs = kind === 'ratchet' ? ratchetRuns(r.out, r.rc) : [];
+  const last = runs.at(-1);
   const preflight = kind === 'ratchet' ? undefined : r.out.split('\n').filter(line => line.startsWith(`${says(kind)}_PREFLIGHT `)).at(-1);
   const remote = preflight && /\shost=(\S+)/.exec(preflight)?.[1];
-  const actual = runs.at(-1)?.host ?? (remote && remote !== '-' ? remote : chosen);
+  const identified = Boolean(kind === 'ratchet' ? last?.host && last.host !== '-' && last.verdict === 'red' && last.rc === r.rc : remote && remote !== '-');
+  const nonMeasuredTsc = (kind === 'tsc' || kind === 'gates') && r.rc !== 0 && (r.rc !== 1 || !/^TSC_PREFLIGHT result=failed\b/m.test(r.out));
+  let verdict: ShardResult['verdict'] = r.rc === 0 ? 'green' : unmeasuredRc(r.rc) || (pretscOrder && nonMeasuredTsc) ? 'unmeasured' : 'red';
+  // A measured failure can follow an internal fallback. Never attribute it to the placement by default.
+  const actual = verdict === 'red' && kind !== 'isolation' && !identified ? null
+    : last?.host ?? (remote && remote !== '-' ? remote : chosen);
   const scope = { ...(meta?.main ? { main: meta.main } : {}), ...(meta?.fast ? { fast: true } : {}), ...(pretscOrder ? { pretsc: true } : {}) };
-  if (r.rc !== 0 && spotDrain(paths.stateRoot, actual)?.signal === 'interrupt') {
+  if (actual && r.rc !== 0 && spotDrain(paths.stateRoot, actual)?.signal === 'interrupt') {
     appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-attempt',
       shard: kind, host: actual, sec, rc: r.rc, partial: true, verdict: 'unmeasured', outcome: 'infra-retry',
       carsKey: JSON.stringify(cars.map(c => [c.pr, c.head])), ...scope }) + '\n');
@@ -1816,11 +2096,12 @@ export function finishShard(paths: LivePaths, kind: ShardKind, host: { host: str
   // Only explicitly named, independently proven flaky tests are excluded; incomplete or unnamed reds stay red.
   if (kind === 'ratchet' && cars.length && r.rc === 1 && !ratchetMeasurementIssue(r.out) && !/terminated by signal|\brc=124\b|timed out after/i.test(r.out) && !(meta?.policy && infraRedOf(r.out, meta.policy))) {
     r = baselineRatchet(r, unsteadyTestNames(paths.stateRoot));
+    if (r.rc === 0) verdict = 'green';
   }
   const errors = failLines(r.out);
-  const detail = `${pretscOrder ? 'pre-' : ''}${kind}@${actual} rc=${r.rc}${r.rc === 0 && r.out.includes('ratchet preexisting-only') ? ' preexisting-only' : ''} · ${r.out.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 300)}`;
-  const nonMeasuredTsc = (kind === 'tsc' || kind === 'gates') && r.rc !== 0 && (r.rc !== 1 || !/^TSC_PREFLIGHT result=failed\b/m.test(r.out));
-  const verdict = r.rc === 0 ? 'green' : unmeasuredRc(r.rc) || (pretscOrder && nonMeasuredTsc) ? 'unmeasured' : 'red';
+  const detail = `${pretscOrder ? 'pre-' : ''}${kind}@${actual ?? 'unknown'} rc=${r.rc}${r.rc === 0 && r.out.includes('ratchet preexisting-only') ? ' preexisting-only' : ''} · ${r.out.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 300)}`;
+  const missing = verdict === 'red' && r.rc === 1 && meta?.commit && identified && !r.truncated
+    ? missingDependencies(kind, r.out, cars, () => git(paths.repo, ['show', meta.commit + ':package.json']).out) : [];
   let infra = false;
   if (verdict !== 'green') {
     let policy = meta?.policy;
@@ -1831,14 +2112,24 @@ export function finishShard(paths: LivePaths, kind: ShardKind, host: { host: str
     try { observeTestOutcomes(paths.stateRoot, meta.commit, raw.out, new Date()); }
     catch (error) { console.error('LAND unsteady test observation unavailable', error); }
   }
-  const slotsFull = verdict === 'unmeasured' && !infra && slotsOnly(r.out, actual) ? { slotsFull: true } : {};
+  const slotsFull = verdict === 'unmeasured' && !infra && actual && slotsOnly(r.out, actual) ? { slotsFull: true } : {};
+  const unmeasuredReason = verdict === 'unmeasured' || infra ? unmeasuredReasonLine(r.out) : undefined;
   const attemptVerdict = verdict === 'green' ? 'green' : (infra || nonMeasuredTsc) ? 'unmeasured' : verdict;
   const carsKey = JSON.stringify(cars.map(c => [c.pr, c.head]).sort((a, b) => Number(a[0]) - Number(b[0])));
   const attemptRuns = runs.length
     ? runs.map((run, idx) => idx === runs.length - 1 && run.verdict === 'red' && infra ? { ...run, verdict: 'unmeasured' } : run)
     : [{ host: actual, verdict: attemptVerdict, sec, rc: r.rc }];
+  const attemptMs = (meta?.now ?? Date.now)();
+  const attemptAt = new Date(attemptMs).toISOString();
   for (const run of attemptRuns)
-    try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-attempt', shard: kind, ...run, carsKey, timeoutSec: timeoutMs / 1000, ...scope, ...(infra ? { infra: true } : {}), ...slotsFull }) + '\n'); } catch { /* next attempt starts without this history */ }
+    try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: attemptAt, event: 'train.shard-attempt', shard: kind, ...run, ...(missing.length && run.host === actual ? { verdict: 'unmeasured', reason: 'host/native-module' } : {}), carsKey, timeoutSec: timeoutMs / 1000, ...scope, ...(infra ? { infra: true } : {}), ...slotsFull, ...(run.verdict === 'unmeasured' && unmeasuredReason && !missing.length ? { reason: unmeasuredReason } : {}) }) + '\n'); } catch { /* next attempt starts without this history */ }
+  if (missing.length && actual) {
+    const reason = `${kind}@${actual} rc=${r.rc} · host/native-module · ${missing.join(', ')}`;
+    try { observeMissingDependency(paths.stateRoot, actual, reason, attemptMs); } catch (e) {
+      console.error('train host observation failed', actual, String(e));
+    }
+    return { verdict: 'unmeasured', detail: reason, signature: `${kind}:host-env:native-module`, measuredHost: actual };
+  }
   if (verdict === 'green') return { verdict, detail, measuredHost: actual };
   if (verdict === 'unmeasured') return { verdict: host.spot && actual === host.host && r.rc !== 2 ? 'preempted' : verdict, detail, measuredHost: actual, signature: `${kind}:${r.rc}`, ...(infra ? { infra: true } : {}), ...slotsFull };
   return { verdict, detail: pretscOrder ? `${detail} · ${errors.join(' | ').slice(0, 600)}` : detail, signature: JSON.stringify([kind, r.rc, errors]), failingTests: ratchetNames(r.out), measuredHost: actual, failingFiles: [...new Set(namedFiles(r.out))], ...(infra ? { infra: true } : {}) };
@@ -2118,12 +2409,12 @@ export function mainRatchetGate(root: string, tip: () => string,
     async measured(main: string, run: RatchetRun, ancestor = false) {
       if ((ancestor ? run.rc !== 1 : tip() !== main) || ratchetMeasurementIssue(run.out)) return;
       if (run.rc === 0) {
-        const red = read();
-        recordGreen(root, main, clock());
+        const red = pendingRatchetIncident(root);
+        recordGreen(root, main, clock(), red);
         if (red?.goalId) {
-          const { failures, closeFailure } = await import('../../kit/failure-inbox/index.js');
+          const { failures, closeMainRatchetFixed } = await import('../../kit/failure-inbox/index.js');
           const row = failures(root).find(r => r.goalId === red.goalId && !r.closed);
-          if (row) await closeFailure(row.id, 'test green ' + main, root, +clock());
+          if (row) await closeMainRatchetFixed(row.id, main, root, +clock());
         }
       }
       if (run.rc === 1) await observe({ event: 'train.main-red', main, ancestor, names: ratchetNames(run.out),
@@ -2188,6 +2479,34 @@ function gateLanes(root: string, facts: readonly HostFact[], cold: Set<string>) 
   return splitGates(root, healthy.length ? healthy : all);
 }
 
+/** Where the next start check begins: after the servers that gave no answer. */
+let startTurn = 0;
+
+export async function startOnServers(hosts: readonly string[], run: (host: string) => Promise<{ out: string }>, note: (host: string, line: string) => void, most = opsNumber('main-red.yaml#start_servers_max')) {
+  // One check holds back every later one, so it ends after a few silent servers.
+  const asked = [...new Set(hosts)].slice(0, most);
+  let first: { host: string; error: string; command?: string } | undefined;
+  for (const host of asked) {
+    try {
+      const result = await run(host);
+      const lines = result.out.split('\n');
+      for (const line of lines.filter(line => line.startsWith('START_NOTE '))) note(host, line);
+      const verdict = webBuildVerdict(result.out);
+      if (!verdict || verdict.rc >= 128) { note(host, `No start verdict: ${[...lines].reverse().find(line => line.trim()) ?? 'no output'}`); continue; }
+      if (verdict.rc === 0) return first ? { ...verdict, startFailures: [first] } : verdict;
+      const error = lines.find(line => line && !line.startsWith('START_')) ?? 'No error line';
+      const command = lines.find(line => line.startsWith('START_FAILED '))?.slice('START_FAILED '.length);
+      const failure = { host, error, ...(command ? { command } : {}) };
+      note(host, `Start red: ${error}${command ? ` (${command})` : ''}`);
+      if (first) return { ...verdict, out: `${first.error}\n${first.command ?? ''}\n${first.host}, ${host}\n${verdict.out}`, startFailures: [first, failure] };
+      first = failure;
+    } catch (error) { note(host, `Start failed: ${String(error)}`); }
+  }
+  if (asked.length) note(asked.at(-1)!, `Unmeasured: ${asked.length} of ${new Set(hosts).size} servers were asked`);
+  if (first) note(first.host, `Unmeasured after red: ${first.error}${first.command ? ` (${first.command})` : ''}`);
+  return undefined;
+}
+
 export function mainVerifier(root: string, prs: readonly PrInfo[], repo = liveTrainRepo(process.env)) {
   const paths = { ...livePaths(), repo, stateRoot: root, ledgerFile: join(root, 'land-graph', 'train.jsonl') };
   const gate = managerRatchetGate(root, prs, repo);
@@ -2213,11 +2532,30 @@ export function mainVerifier(root: string, prs: readonly PrInfo[], repo = liveTr
       return undefined;
     },
   };
+  let reached: { key: string; value: boolean | null } | undefined;
   const builds = (name: string, script: string): WebBuildIo => ({
     clock: () => new Date(),
     changed: (from: string, to: string) => { const r = git(repo, ['diff', '--no-renames', '--name-only', from, to]); return r.ok ? r.out.split('\n').filter(Boolean) : null; },
+    reaches: (from, to) => {
+      if (reached?.key !== `${from} ${to}`) reached = { key: `${from} ${to}`, value: screenChanged(repo, from, to) };
+      return reached.value;
+    },
+    commits: (from, to) => {
+      if (!git(repo, ['merge-base', '--is-ancestor', from, to]).ok) return null;
+      const r = git(repo, ['log', '--first-parent', '--reverse', '--format=%H%x09%s', `${from}..${to}`]);
+      return r.ok ? r.out.split('\n').filter(Boolean).map(line => { const [commit = '', ...title] = line.split('\t'); return { commit, title: title.join('\t') }; }) : null;
+    },
     async build(head: string) {
       const policy = parseLandTrainPolicyText(loadLandTrainPolicyFile(undefined, root));
+      if (name === 'start-build') {
+        const pool = ratchetPool(paths, policy, [], liveGateFacts(), capacityHosts(), 'main').reverse().map(row => row.host);
+        const from = pool.length ? startTurn % pool.length : 0, most = opsNumber('main-red.yaml#start_servers_max', root);
+        const verdict = await startOnServers([...pool.slice(from), ...pool.slice(0, from)], host => sh('bash', ['-c', RUN_ON_MAIN_COPY, name, repo, head, host, script], { timeoutMs: 15 * 60_000 }), (host, line) => {
+          try { mkdirSync(dirname(paths.ledgerFile), { recursive: true }); appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.start-build-note', head, host, line }) + '\n'); } catch { /* Logging must not stop the check. */ }
+        }, most);
+        startTurn = verdict ? 0 : from + most;
+        return verdict;
+      }
       const host = ratchetPool(paths, policy, [], liveGateFacts(), capacityHosts(), 'main').at(-1)?.host; // the main check itself takes the first
       if (!host) return undefined;
       const run = await sh('bash', ['-c', RUN_ON_MAIN_COPY, name, repo, head, host, script], { timeoutMs: 15 * 60_000 });
@@ -2242,6 +2580,7 @@ export function mainVerifier(root: string, prs: readonly PrInfo[], repo = liveTr
         first: true, gates, signal, timeoutMs, execute: async (...args) => measured = await sh(...args),
       });
       if (result.verdict === 'green' || result.verdict === 'red') return measured;
+      return measured ?? (result.detail ? { rc: 2, out: result.detail } : undefined);
     },
     /** MAIN-ASKS-FOR-A-GATE: every server with the gate role and why it does not run the check of main, asked at the placement itself. */
     refusals(): Record<string, string> {
@@ -2254,6 +2593,7 @@ export function mainVerifier(root: string, prs: readonly PrInfo[], repo = liveTr
     },
     web: builds('web-build', WEB_BUILD_SCRIPT),
     desktop: builds('desktop-build', DESKTOP_BUILD_SCRIPT),
+    start: builds('start-build', `START_STEP_SEC=${opsNumber('main-red.yaml#start_step_sec', root)}\nSTART_INSTALL_SEC=${opsNumber('main-red.yaml#start_install_sec', root)}\n` + START_BUILD_SCRIPT),
     types,
   };
 }
@@ -2262,7 +2602,9 @@ export function managerRatchetGate(root: string, prs: readonly PrInfo[], repo = 
   return mainRatchetGate(root, () => git(repo, ['rev-parse', '--verify', 'origin/main']).out, async () => prs, console.error, repo);
 }
 
-export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(), log: (line: string) => void = (l) => console.error(l), d = defaultLandDeps(), pacing?: MergePacing): TrainPorts & { mainRatchet: ReturnType<typeof mainRatchetGate>; asides(state: TrainAsides): void } {
+type Rendezvous = { publish(): void; wait: Promise<void> };
+
+export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(), log: (line: string) => void = (l) => console.error(l), d = defaultLandDeps(), pacing?: MergePacing, ledgerNow: () => number = Date.now): TrainPorts & { mainRatchet: ReturnType<typeof mainRatchetGate>; asides(state: TrainAsides): void } {
   const mainRatchet = mainRatchetGate(paths.stateRoot, () => {
     const result = git(paths.repo, ['rev-parse', '--verify', 'origin/main']);
     return result.ok ? result.out : '';
@@ -2294,6 +2636,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       ownDiffId: r.ownDiffId, patch: r.patch, patchSha256: r.patchSha256, reviewRequired: r.reviewRequired,
     });
   };
+  let unreadReleases = '';
   const sharePolicy = trainPolicyReader(paths.stateRoot);
   const covers = (car: Car, from: string, to: string, alone = false): boolean => {
     if (from === to) return true;
@@ -2303,20 +2646,285 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
     return carryReceipt({ repo: paths.repo, stateRoot: paths.stateRoot, pr: car.pr, kind: 'cheap-check',
       oldHead: car.head, newHead: car.head, readsLater: alone, mainRange: { from, to } }).verdict === 'carry';
   };
+  /** On two servers at most: one that does not answer is asked again once, on another. */
+  const screenOf = (car: Pick<Car, 'pr' | 'head' | 'files'>, main: string) => screenBeforeLand(paths.stateRoot, paths.repo, main, car, async commit => {
+    for (const { host } of ratchetPool(paths, policy, [car as Car], liveGateFacts(), capacityHosts(), 'main').slice(0, 2)) {
+      const run = await sh('bash', ['-c', RUN_ON_MAIN_COPY, 'screen-before-land', paths.repo, commit, host, WEB_BUILD_SCRIPT], { timeoutMs: 15 * 60_000 });
+      const result = webBuildVerdict(run.out);
+      if (result) return result;
+    }
+    return undefined;
+  });
+  async function performLand(this: TrainPorts, car: Parameters<TrainPorts['land']>[0], receipt: Parameters<TrainPorts['land']>[1], signal?: AbortSignal, beforeLand?: LandDoor, drillAdmission?: Parameters<TrainPorts['land']>[4], rendezvous?: Rendezvous) {
+      const resolved = patchFor(car, receipt.main);
+      if (resolved) {
+        const plain = git(paths.repo, ['merge-tree', '--write-tree', receipt.main, car.head]);
+        const tree = git(paths.repo, ['rev-parse', `${resolved}^{tree}`]);
+        if (!plain.ok || !tree.ok || plain.out.split('\n')[0] !== tree.out) {
+          return { landed: false, held: true, detail: 'The squash landing endpoint cannot apply the verified resolution patch' };
+        }
+      }
+      const screen = screenOf(car, receipt.main);
+      if (!screen.go) return { landed: false, held: true, detail: 'red' in screen ? screen.red : screen.wait };
+      if (screen.note) this.ledger({ event: 'train.screen-unmeasured', pr: car.pr, head: car.head, why: screen.note });
+      const changesScreen = car.files?.some(f => f.startsWith('apps/pwa/')) ?? false;
+      const lifeLedger = join(paths.stateRoot, 'land-graph', 'receipts.jsonl');
+      let life: ReturnType<typeof trainLifeIdentity> = null;
+      if (existsSync(lifeLedger)) {
+        try {
+          const measured = identity.of(car.head);
+          if (measured.ok) life = trainLifeIdentity(readReceiptRows(lifeLedger), car.pr, car.head, measured.patchId, (from, to) => identity.same(from, to).same);
+          if (life) appendReceiptRow(lifeLedger, { ...life, kind: 'train', head: car.head, at: new Date().toISOString(), state: 'boarded' });
+        } catch (error) { log(`LAND_TRAIN #${car.pr} life ledger train write failed: ${String(error)}`); }
+      }
+      const receiptPayload = { status: 'passed', main: receipt.main, commit: receipt.commit, epoch: Date.now() / 1000, prs: receipt.prs, checks: receipt.checks, ...(receipt.unmeasured ? { unmeasured: receipt.unmeasured } : {}), by: 'land-train' };
+      const file = join(paths.stateRoot, 'land-graph', 'train-receipts', `${receipt.commit.slice(0, 12)}.json`);
+      writeFileSync(file, JSON.stringify(receiptPayload) + '\n');
+      const extra = join(paths.stateRoot, 'land-graph', 'train-receipts', 'extra-empty.json');
+      writeFileSync(extra, '{}\n');
+      const why = `land-train (12-04 05:57 bundled landing) — combined ${receipt.checks} ${receipt.unmeasured ? `NOT MEASURED (${receipt.unmeasured})` : 'passed'} on main ${receipt.main.slice(0, 12)} ⊕ train ${receipt.commit.slice(0, 12)} · ${car.receipt.startsWith('opwaiver-') ? 'pregate:post-land' : 'GREEN'} ${car.receipt}`;
+      // Single writer: every lane that lands (this graph · other trains · the land graph) takes the same lock around the land command.
+      const skipLine = skippedReviews.get(car.pr);
+      const skipWhy = skipLine ? `${skipLine} · land-train` : null;
+      if (skipWhy) appendLedger(paths.stateRoot, {
+        at: new Date().toISOString(), pr: car.pr, head: car.head, mode: 'live', event: 'post-land-review-intent', why: skipWhy,
+      });
+      const landArgv = receipt.checks === FAST_CHECKS
+        ? [...(paths.landDirect ?? [process.execPath, resolve(import.meta.dir, '../../../bin/elanous.mjs'), 'land', 'direct']), '--pr', String(car.pr),
+          '--head', car.head, '--reason', why, '--extra', extra, '--batch-receipt', file]
+        : ['zsh', join(paths.tools, 'op-direct-land-v2.sh'), String(car.pr), car.head, skipLine ? `${why} · ${skipLine}` : why, extra];
+      const early = refusals(beforeLand, LEASE_OVER);
+      if (early.length) { this.ledger({ event: 'train.refused-at-merge', pr: car.pr, head: car.head, main: receipt.main, why: early }); return { landed: false, held: true, detail: `refused before the merge: ${early.join(' · ')}` }; }
+      let guarded = drillAdmission
+        ? ['sh', '-c', 'bun "$1" guard >/dev/null || exit 75; shift; exec "$@"', 'train-land',
+          fileURLToPath(new URL('./serve-fence.ts', import.meta.url)), ...landArgv]
+        : landArgv;
+      if (drillAdmission?.drillLockPath) {
+        const watchdog = fileURLToPath(new URL('../../../scripts/train/train-serve-watchdog.py', import.meta.url));
+        guarded = ['python3', watchdog, 'assigned-child', drillAdmission.drillLockPath.replace(/\.worker\.lock$/, ''), ...guarded];
+      }
+      // MERGED-FILES-PARSE: this check may be older than what main took since. No answer lands nothing.
+      const unparsed = (tip: string) => {
+        const at = gitAt(paths.repo);
+        if (at(['cat-file', '-e', `${tip}^{commit}`]).status !== 0) at(['fetch', '-q', '--no-tags', 'origin', tip]);
+        try { return brokenByMerge(at, tip, car.head).map(b => `the merged file does not parse, ${b}`); } catch (error) { return [`the merged files cannot be read: ${String(error).slice(0, 160)}`]; }
+      };
+      const current = () => {
+        const ref = gitAt(paths.repo, { timeoutMs: policy.check.timeoutSec * 1000 })(['ls-remote', 'origin', 'refs/heads/main']);
+        const tip = ref.status === 0 ? ref.stdout.split(/\s/)[0]! : '';
+        return [...(!tip ? ['main cannot be read'] : covers(car, receipt.main, tip, Object.keys(receipt.prs).length === 1) ? [] : [`main moved to ${tip.slice(0, 12)} over what this check read`]),
+          ...(tip && !resolved ? unparsed(tip) : []),
+          // The screen was built on receipt.main: landings beside it are fine, one that changes the screen is not.
+          ...(tip && changesScreen && screenChanged(paths.repo, receipt.main, tip) ? [`main moved to ${tip.slice(0, 12)} with another screen change`] : [])];
+      };
+      // Read once more under the merge lock: the tip re-check and the wait for this lock take minutes, and a review can end in them.
+      let reviewFail: string | null = null, heldNow: string | null = null;
+      const failedReview = () => {
+        const info = { number: car.pr, head: car.head, title: '', files: car.files ?? [] };
+        // a person can hold the PR in the same minutes (CANARY-DOORS)
+        heldNow = vetoFor(d, readHolds(paths.stateRoot), info as unknown as PrInfo) ?? carriedHere(paths, car.pr, car.head);
+        const review = reviewHoldOf(d, info as unknown as PrInfo, null);
+        reviewFail = review && !review.admit && review.cls === 'review-fail' ? review.why : null;
+        return !!heldNow || reviewFail !== null;
+      };
+      let shut: string[] = [], refused = '', fleet = null as ReturnType<typeof systemLandings> | null, read: string[] | undefined;
+      const takeLanding = () => {
+        // An operator who writes 0 must stop a car that already waits here, so the share and the kinds are read under this lock too.
+        const door = systemDoor(paths, car, sharePolicy());
+        refused = door.proof?.reason ?? '';
+        if (refused) return false;
+        if (drillAdmission) return true;
+        fleet = door.fleet ? door.count : null; read = door.read;
+        refused = notOurs(car, door.sharePct, door.unnamed, () => door.count.take(car.pr) || door.left());
+        if (!refused) sayLandingsLow(door.count, sharePolicy().systemLands?.warnLeftPct ?? 0, row => this.ledger(row), paths.tell);
+        return !refused;
+      };
+      const headMoved = () => {
+        const ref = gitAt(paths.repo, { timeoutMs: policy.check.timeoutSec * 1000 })(['ls-remote', 'origin', `refs/pull/${car.pr}/head`]);
+        return ref.status !== 0 ? ['the head cannot be read'] : ref.stdout.split(/\s/)[0] === car.head ? [] : ['the head moved'];
+      };
+      // SYSTEM-LANDS-THROUGH-THE-CUT: every condition is asked and each that refuses is named (one sentence stood for five of them, and for a night nobody
+      // knew which). The share is asked last and only when nothing else refuses: its answer takes one landing off the count.
+      const atMerge: LandDoor = Object.assign(() => {
+        const why = [...refusals(beforeLand, LEASE_OVER), ...(!changesScreen && receipt.checks !== FAST_CHECKS && !car.boarding && !prepared ? [] : current()),
+          ...(heavyReason(car.files, policy, inCut(paths.stateRoot, new Date(), policy)) === 'release-cut' ? [CUT_WAIT] : []),
+          ...(failedReview() ? [...(heldNow ? [`held: ${String(heldNow)}`] : []), ...(reviewFail ? [`${REVIEW_FAIL_AFTER_BOARDING}: ${String(reviewFail)}`] : [])] : []), ...(prepared ? headMoved() : [])];
+        if (!why.length && !takeLanding()) why.push(refused);
+        shut = why;
+        return !why.length;
+      }, { why: () => (atMerge() ? [] : shut) });
+      const env = { ...process.env, LAND_BATCH_RECEIPT: file, ELANOUS_ACTOR: process.env.ELANOUS_ACTOR ?? 'land-train',
+        ...(drillAdmission ? { ELANOUS_TRAIN_DR_ADMISSION: JSON.stringify(drillAdmission) } : {}) };
+      let prepared: PreparedChild | undefined;
+      if (rendezvous) {
+        const started = await startPreparedChild(guarded, env, policy.check.timeoutSec * 1000, signal);
+        if ('result' in started) return classifyLand(started.result);
+        prepared = started;
+        if (String(prepared.ready.pr) !== String(car.pr) || prepared.ready.head !== car.head) {
+          return classifyLand(await prepared.finish('no: guard identity mismatch'));
+        }
+        rendezvous.publish();
+        await rendezvous.wait;
+      }
+      const mergeSpacingMs = () => (sharePolicy().mergeSpacingSec ?? 15) * 1000;
+      const runMergeAttempt = (attemptPrepared: PreparedChild | undefined, attemptArgv: string[], attemptEnv: NodeJS.ProcessEnv) => landMergeLocked({
+        prepared: attemptPrepared, governed: true, pacing, ...(!pacing && { spacingMs: mergeSpacingMs }),
+        lockFile: paths.landLock, argv: attemptArgv, timeoutMs: policy.check.timeoutSec * 1000, retryMs: policy.intake.idleSec * 1000, signal,
+        beforeLand: atMerge,
+        env: attemptEnv,
+      });
+      let merged = await runMergeAttempt(prepared, guarded, env);
+      const waitLimitMs = (policy.verify?.readPauseMaxMin ?? 20) * 60_000;
+      const clock = pacing?.now ?? Date.now;
+      const waitForQuota = async (ms: number): Promise<void> => {
+        if (pacing) { await pacing.wait(ms, signal); return; }
+        await new Promise<void>((resolve, reject) => {
+          if (signal?.aborted) { reject(new Error('aborted')); return; }
+          // Wait for the GitHub quota cooldown / retry-after window before retrying the merge.
+          const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+          const onAbort = () => { clearTimeout(timer); reject(new Error('aborted')); };
+          signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      };
+      let waitedMs = 0, quotaAttempt = 0;
+      while (!merged.landed && !shut.length && !refused && !heldNow && !reviewFail && isGhQuotaMergeFailure(merged)) {
+        const remainingMs = waitLimitMs - waitedMs;
+        const cooldownUntil = pacing?.cooldownUntil() ?? (activeCooldown({ stateRoot: paths.stateRoot, now: clock }, 'graphql')?.until ?? 0);
+        const cooldownMs = Math.max(0, cooldownUntil - clock());
+        const retryAfterMs = (detectRateLimit(merged.detail)?.retryAfterSec ?? 0) * 1000;
+        const defaultStepMs = Math.min(Math.max(1000, (policy.verify?.readRetrySec ?? 45) * 1000), 60_000);
+        const stepMs = Math.max(cooldownMs, retryAfterMs) || defaultStepMs;
+        if (waitLimitMs <= 0 || remainingMs <= 0 || cooldownMs > remainingMs || retryAfterMs > remainingMs) {
+          this.ledger({ event: 'train.merge-quota-timeout', pr: car.pr, head: car.head, waitedMs, limitMs: waitLimitMs, detail: merged.detail.slice(0, 240) });
+          return {
+            ...merged,
+            held: true,
+            stopTrain: true,
+            detail: `GitHub quota wait limit exceeded (${Math.round(waitedMs / 1000)}s/${Math.round(waitLimitMs / 1000)}s): ${merged.detail}`,
+          };
+        }
+        const sleepMs = Math.min(stepMs, remainingMs);
+        quotaAttempt++;
+        this.ledger({ event: 'train.merge-quota-wait', pr: car.pr, head: car.head, attempt: quotaAttempt, waitMs: sleepMs, waitedMs, limitMs: waitLimitMs, detail: merged.detail.slice(0, 240) });
+        try { await waitForQuota(sleepMs); }
+        catch {
+          return { landed: false, held: true, stopTrain: true, detail: 'aborted while waiting for GitHub quota' };
+        }
+        waitedMs += sleepMs;
+        const preRetryRefusals = refusals(beforeLand, LEASE_OVER);
+        if (signal?.aborted || preRetryRefusals.length) {
+          return { landed: false, held: true, stopTrain: true, detail: signal?.aborted ? 'aborted while waiting for GitHub quota' : `refused while waiting for GitHub quota: ${preRetryRefusals.join(' · ')}` };
+        }
+        let retryFile = file;
+        if (receipt.checks === FAST_CHECKS) {
+          retryFile = join(paths.stateRoot, 'land-graph', 'train-receipts', `${receipt.commit.slice(0, 12)}-${car.pr}-q${quotaAttempt}.json`);
+          writeFileSync(retryFile, JSON.stringify(receiptPayload) + '\n');
+        }
+        const retryLandArgv = receipt.checks === FAST_CHECKS
+          ? [...(paths.landDirect ?? [process.execPath, resolve(import.meta.dir, '../../../bin/elanous.mjs'), 'land', 'direct']), '--pr', String(car.pr),
+            '--head', car.head, '--reason', why, '--extra', extra, '--batch-receipt', retryFile]
+          : landArgv;
+        const retryGuarded = drillAdmission
+          ? ['sh', '-c', 'bun "$1" guard >/dev/null || exit 75; shift; exec "$@"', 'train-land',
+            fileURLToPath(new URL('./serve-fence.ts', import.meta.url)), ...retryLandArgv]
+          : retryLandArgv;
+        const retryGuardedWithWatchdog = drillAdmission?.drillLockPath
+          ? ['python3', fileURLToPath(new URL('../../../scripts/train/train-serve-watchdog.py', import.meta.url)), 'assigned-child', drillAdmission.drillLockPath.replace(/\.worker\.lock$/, ''), ...retryGuarded]
+          : retryGuarded;
+        merged = await runMergeAttempt(undefined, retryGuardedWithWatchdog, { ...env, LAND_BATCH_RECEIPT: retryFile });
+      }
+      if (shut.length) this.ledger({ event: 'train.refused-at-merge', pr: car.pr, head: car.head, main: receipt.main, why: shut.map(w => w.slice(0, 240)) });
+      if (refused) return { landed: false, held: true, detail: refused };
+      if (heldNow) {
+        this.ledger({ event: 'train.held-at-merge', pr: car.pr, head: car.head, why: String(heldNow).slice(0, 240) });
+        return { landed: false, held: true, stopTrain: true, detail: `held: ${String(heldNow)}` };
+      }
+      if (reviewFail) {
+        this.ledger({ event: 'train.review-fail-at-merge', pr: car.pr, head: car.head, why: String(reviewFail).slice(0, 240) });
+        return { landed: false, held: true, stopTrain: true, detail: `${REVIEW_FAIL_AFTER_BOARDING}: ${String(reviewFail)}` };
+      }
+      if (shut.length) return { landed: false, held: true, ...(receipt.checks === FAST_CHECKS ? { stopTrain: true } : {}), detail: `refused at the merge: ${shut.join(' · ')}` };
+      if (!merged.landed) {
+        if (isGhMergeFailure(merged)) return { ...merged, held: true, stopTrain: true, mergeFailed: true };
+        return receipt.checks === FAST_CHECKS && !/^REFUSE stale-base-revert:/m.test(merged.detail) ? { ...merged, held: true, stopTrain: true } : merged;
+      }
+      const last = merged.detail;
+      try {
+        const files = expectChanges(gitAt(paths.repo, { timeoutMs: 30_000 }), car.head, receipt.main);
+        if (files.length) this.ledger({ event: 'train.expect-changed', pr: car.pr, head: car.head, files });
+      } catch (error) { log(`LAND_TRAIN #${car.pr} expected results not read: ${String(error)}`); }
+      if (read) this.ledger({ event: 'train.read-head-landed', pr: car.pr, head: car.head, kinds: read });
+      if (fleet) {
+        this.ledger({ event: 'train.fleet-landed', pr: car.pr, head: car.head, left: fleet.left() });
+        if (!fleet.left()) this.ledger({ event: 'train.fleet-stopped', prs: fleet.took(), next: `read the wide checks of these, then eln ops-value set ${FLEET_LEFT_KEY}` });
+      }
+      // Recording is observational: a ledger failure must not turn a completed merge into a failure.
+      try { recordBatchLandOrder(taskAgentStatePath(paths.stateRoot), { pr: car.pr, head: car.head, base: receipt.main, at: new Date().toISOString() }); }
+      catch (error) { log(`LAND_TRAIN #${car.pr} land-order ledger write failed: ${String(error)}`); }
+      // The graph observes this receipt for every merge, including cars without a security review.
+      const doneAt = new Date().toISOString();
+      try {
+        appendLedger(paths.stateRoot, { at: doneAt, doneAt, pr: car.pr, head: car.head, mode: 'live', event: 'landed', landedFiles: car.files ?? [], ...(receipt.lane ? { lane: receipt.lane } : {}), ...(car.receipt.startsWith('opwaiver-') ? { pregate: 'post-land' } : {}), why: skipWhy ?? why });
+      } catch (error) {
+        log(`LAND_TRAIN #${car.pr} merged; failed to record the landing: ${String(error)}`);
+      }
+      skippedReviews.delete(car.pr);
+      // A prepared car already checked the remote tip under the lock. Read the new tip by identity and fetch only a missing object;
+      // never move the shared remote-tracking ref backwards if another fetch has passed us.
+      let landedRef = 'origin/main';
+      if (prepared) {
+        const remote = await gitAsync(paths.repo, ['ls-remote', 'origin', 'refs/heads/main'], policy.check.timeoutSec * 1000);
+        const tip = remote.ok ? remote.out.split(/\s/)[0] ?? '' : '';
+        if (/^[0-9a-f]{40}$/.test(tip)) {
+          const exists = await gitAsync(paths.repo, ['cat-file', '-e', `${tip}^{commit}`], policy.check.timeoutSec * 1000);
+          const fetched = exists.ok || (await gitAsync(paths.repo, ['fetch', '-q', '--no-tags', 'origin', tip], policy.check.timeoutSec * 1000)).ok;
+          if (fetched) {
+            landedRef = tip;
+            const old = git(paths.repo, ['rev-parse', '--verify', 'refs/remotes/origin/main']);
+            if (old.ok && git(paths.repo, ['merge-base', '--is-ancestor', old.out, tip]).ok)
+              git(paths.repo, ['update-ref', 'refs/remotes/origin/main', tip, old.out]);
+          }
+        }
+      } else await gitAsync(paths.repo, ['fetch', '-q', 'origin', 'main'], policy.check.timeoutSec * 1000);
+      const sha = await gitAsync(paths.repo, ['log', landedRef, '-n', '1', '--format=%H', `--grep=(#${car.pr})`], policy.check.timeoutSec * 1000);
+      if (sha.ok && sha.out) {
+        try {
+          if (receipt.checks === FAST_CHECKS) {
+            const parent = git(paths.repo, ['show', '-s', '--format=%P', sha.out]);
+            if (parent.ok && parent.out === receipt.main) recordFastMain(paths.stateRoot, sha.out, parent.out);
+          }
+          await mainRatchet.landed(car.pr, sha.out);
+        }
+        catch (error) { log(`LAND_TRAIN #${car.pr} recovery failed: ${String(error)}`); }
+      }
+      if (life) {
+        try {
+          appendReceiptRow(lifeLedger, { ...life, kind: 'land', head: car.head, at: new Date().toISOString(), ...(sha.ok && sha.out ? { merged: sha.out } : {}) });
+        } catch (error) { log(`LAND_TRAIN #${car.pr} life ledger land write failed: ${String(error)}`); }
+      }
+      return { landed: true, detail: last, ...(sha.ok && sha.out ? { mergeSha: sha.out } : {}) };
+  }
   return {
     mainRatchet,
+    proofOnly: car => systemDoor(paths, car, sharePolicy()).proof,
     systemSharePct: car => car ? systemDoor(paths, car, sharePolicy()).sharePct : sharePolicy().systemSharePct,
     unnamedKinds: car => systemDoor(paths, car, sharePolicy()).unnamed(),
     landsLeft: (pr, car) => car ? systemDoor(paths, car, sharePolicy()).left() : systemLandings(paths.stateRoot).leftFor(pr),
     covers,
     deskTicket: (pr, head) => liveDeskTickets(paths.stateRoot).ticket(pr, head) ?? liveHandGreens(paths).ticket(pr, head),
-    headVerdict(car) {
-      const desk = (require('../../kit/gate-desk/cheap-check.js') as typeof import('../../kit/gate-desk/cheap-check.js')).headVerdict(liveDeskStore(paths.stateRoot), car.pr, car.head);
-      return desk === 'none' && liveHandGreens(paths).ticket(car.pr, car.head) ? 'green' : desk;
-    },
+    headVerdict: car => landingVerdict(paths, car),
     fast: {
-      cut: () => inCut(paths.stateRoot, new Date()),
+      cut() {
+        const { cutting, unread } = releaseCuts(paths.stateRoot, new Date(), policy.cutHoldMaxMs ?? 0), said = unread.join(' ');
+        if (said !== unreadReleases) { unreadReleases = said; if (said) appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.release-unread', releases: unread, landing: 'goes on' }) + '\n'); }
+        return cutting.length > 0;
+      },
       async check(commit, main, cars, signal, excluded) {
+        // Asked here first, so that the build runs while the car is measured. A red one is the car's own: it leaves the line and its owner reads the error.
+        for (const car of cars) {
+          const screen = screenOf(car, main);
+          if ('red' in screen) return { verdict: 'red', detail: `#${car.pr} ${screen.red}` };
+        }
         let carriedFrom: Record<number, string> | undefined, deskGreen: CheckResult['deskGreen'], ratchetsAtDesk: (() => CheckResult) | undefined;
         if (cars.length) {
           const one = cars.length === 1 ? cars[0]! : undefined, measured = one && liveHandGreens(paths).get(one.pr, one.head, main);
@@ -2325,13 +2933,17 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
             return { verdict: 'green', detail: `the hand line measured it on ${measured.host}`, unmeasured: 'types and build: left to the checks after landing' };
           }
           const { cheapChecks } = await import('../../kit/gate-desk/cheap-check.js');
-          const young = cars.length === 1 ? sharePolicy().freshness.deskGreenLandsMs ?? 0 : 0;
+          const young = cars.length === 1 ? sharePolicy().freshness.deskGreenLandsMs ?? 0 : 0, crosses = greensCross(paths), age = crosses && young ? sharePolicy().freshness.maxGreenAgeMs : young;
           const ask = (newRatchetMs?: number) => cheapChecks(liveDeskStore(paths.stateRoot), loadJobKinds(), main, cars, Date.now(), {
-            repo: paths.repo, stateRoot: paths.stateRoot, maxAgeMs: young || sharePolicy().freshness.maxGreenAgeMs, readsLater: young > 0, newRatchetMs, front: young > 0, gained: gainedOf(sharePolicy()) });
+            repo: paths.repo, stateRoot: paths.stateRoot, maxAgeMs: age || sharePolicy().freshness.maxGreenAgeMs, ...(crosses ? { big: bigOf(paths), redAt: redOf(paths), ageBounded: young > 0 } : {}), readsLater: young > 0, newRatchetMs, front: young > 0, gained: gainedOf(sharePolicy()) });
           // One PR lands on the desk's word alone, so an older GREEN or one without main's new ratchet is measured there again.
           const stage = ask(young ? undefined : sharePolicy().freshness.newRatchetGreenMs);
-          const alone = deskAlone(stage, cars.length, Date.now(), young);
-          if (alone) return alone;
+          const alone = deskAlone(stage, cars.length, Date.now(), age);
+          if (alone) {
+            const from = alone.deskGreen?.[one!.pr], big = !!from?.job.startsWith('pregate-');
+            if (big || Date.now() - (stage.greenAt ?? 0) > young) appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.big-green-used', pr: one!.pr, head: one!.head, main, measuredMain: from?.main, by: from?.job, kind: big ? 'big check' : 'older landing check', ageMin: Math.round((Date.now() - (stage.greenAt ?? 0)) / 60_000) }) + '\n');
+            return alone;
+          }
           carriedFrom = stage.carriedFrom; deskGreen = stage.deskGreen;
           // The gates below run every ratchet on the new main. When they did not, the desk measures the new ratchet as before.
           if (stage.overRatchet) ratchetsAtDesk = () => ask();
@@ -2355,12 +2967,12 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         const { cheapChecks } = require('../../kit/gate-desk/cheap-check.js') as typeof import('../../kit/gate-desk/cheap-check.js');
         const now = Date.now(), desk = liveDeskStore(paths.stateRoot), rows = desk.list('cheap-check-'), store = { ...desk, list: () => rows }, kinds = loadJobKinds();
         let room = (freshness.deskWaitingMax ?? Infinity) - rows.filter(j => j.status === 'queued' && j.params.front === '1').length;
-        const hand = alone ? liveHandGreens(paths) : undefined;
+        const hand = alone ? liveHandGreens(paths) : undefined, crosses = greensCross(paths);
         for (const car of cars) {
           if (hand?.get(car.pr, car.head, main)) continue;
           if (Date.now() - now > AHEAD_MS) break; // the ride itself asks for the rest
           try {
-            const { waiting } = cheapChecks(store, kinds, main, [car], now, { repo: paths.repo, stateRoot: paths.stateRoot, maxAgeMs: young, readsLater: alone, ...(alone ? {} : { newRatchetMs: freshness.newRatchetGreenMs }), front: order, gained: gainedOf({ freshness }), mayAsk: () => order && room-- > 0 });
+            const { waiting } = cheapChecks(store, kinds, main, [car], now, { repo: paths.repo, stateRoot: paths.stateRoot, maxAgeMs: crosses ? freshness.maxGreenAgeMs : young, ...(crosses ? { big: bigOf(paths), redAt: redOf(paths), ageBounded: alone } : {}), readsLater: alone, ...(alone ? {} : { newRatchetMs: freshness.newRatchetGreenMs }), front: order, gained: gainedOf({ freshness }), mayAsk: () => order && room-- > 0 });
             if (waiting?.[car.pr] !== undefined) out.set(car.pr, waiting[car.pr]!);
           } catch { /* the ride asks again and says why */ }
         }
@@ -2386,7 +2998,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       return fetchedMain(paths.repo);
     },
     freshness: {
-      mainStatus: main => mainStatus(paths.stateRoot, new Date(), main),
+      mainStatus: main => { const result = mainStatus(paths.stateRoot, new Date(), main); return { ...result, status: result.checkStatus }; },
       async inspect(car, main) {
         const base = git(paths.repo, ['merge-base', main, car.head]);
         if (!base.ok) throw new Error('freshness merge-base unavailable');
@@ -2404,9 +3016,9 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
             resolved = patchFor(car, main) !== null;
           }
         }
-        const impact = mainOverlap(gitAt(paths.repo), car.head, main);
-        const touched = impact?.verdict === 'disjoint' ? 0 : Number(count.out);
-        return { overlap: impact?.verdict ?? 'unmeasured', base: base.out, behind: Number(count.out), ageH: Math.max(0, (Date.now() - Number(date.out) * 1000) / 3_600_000), conflict: tree.status === 1 && !resolved, touched };
+        const impact = standsAcrossMain(gitAt(paths.repo), 'freshness', car.head, main);
+        const touched = impact.stands ? 0 : Number(count.out);
+        return { overlap: impact.measured, base: base.out, behind: Number(count.out), ageH: Math.max(0, (Date.now() - Number(date.out) * 1000) / 3_600_000), conflict: tree.status === 1 && !resolved, touched };
       },
       async pretsc(car, commit, main, signal) {
         const deadlineMs = Date.now() + policy.freshness.pretscTimeoutSec * 1000;
@@ -2513,135 +3125,19 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       }, { cars, commit, gate: 'ratchet' }) : ratchet;
       return classifyCheck({ ratchet: checked, tsc, isolation: iso });
     },
-    async land(car, receipt, signal, beforeLand, drillAdmission) {
-      const resolved = patchFor(car, receipt.main);
-      if (resolved) {
-        const plain = git(paths.repo, ['merge-tree', '--write-tree', receipt.main, car.head]);
-        const tree = git(paths.repo, ['rev-parse', `${resolved}^{tree}`]);
-        if (!plain.ok || !tree.ok || plain.out.split('\n')[0] !== tree.out) {
-          return { landed: false, held: true, detail: 'The squash landing endpoint cannot apply the verified resolution patch' };
-        }
-      }
-      const lifeLedger = join(paths.stateRoot, 'land-graph', 'receipts.jsonl');
-      let life: ReturnType<typeof trainLifeIdentity> = null;
-      if (existsSync(lifeLedger)) {
-        try {
-          const measured = identity.of(car.head);
-          if (measured.ok) life = trainLifeIdentity(readReceiptRows(lifeLedger), car.pr, car.head, measured.patchId, (from, to) => identity.same(from, to).same);
-          if (life) appendReceiptRow(lifeLedger, { ...life, kind: 'train', head: car.head, at: new Date().toISOString(), state: 'boarded' });
-        } catch (error) { log(`LAND_TRAIN #${car.pr} life ledger train write failed: ${String(error)}`); }
-      }
-      const file = join(paths.stateRoot, 'land-graph', 'train-receipts', `${receipt.commit.slice(0, 12)}.json`);
-      writeFileSync(file, JSON.stringify({ status: 'passed', main: receipt.main, commit: receipt.commit, epoch: Date.now() / 1000, prs: receipt.prs, checks: receipt.checks, ...(receipt.unmeasured ? { unmeasured: receipt.unmeasured } : {}), by: 'land-train' }) + '\n');
-      const extra = join(paths.stateRoot, 'land-graph', 'train-receipts', 'extra-empty.json');
-      writeFileSync(extra, '{}\n');
-      const why = `land-train (12-04 05:57 bundled landing) — combined ${receipt.checks} ${receipt.unmeasured ? `NOT MEASURED (${receipt.unmeasured})` : 'passed'} on main ${receipt.main.slice(0, 12)} ⊕ train ${receipt.commit.slice(0, 12)} · ${car.receipt.startsWith('opwaiver-') ? 'pregate:post-land' : 'GREEN'} ${car.receipt}`;
-      // Single writer: every lane that lands (this graph · other trains · the land graph) takes the same lock around the land command.
-      const skipLine = skippedReviews.get(car.pr);
-      const skipWhy = skipLine ? `${skipLine} · land-train` : null;
-      if (skipWhy) appendLedger(paths.stateRoot, {
-        at: new Date().toISOString(), pr: car.pr, head: car.head, mode: 'live', event: 'post-land-review-intent', why: skipWhy,
-      });
-      const landArgv = receipt.checks === FAST_CHECKS
-        ? [...(paths.landDirect ?? [process.execPath, resolve(import.meta.dir, '../../../bin/elanous.mjs'), 'land', 'direct']), '--pr', String(car.pr),
-          '--head', car.head, '--reason', why, '--extra', extra, '--batch-receipt', file]
-        : ['zsh', join(paths.tools, 'op-direct-land-v2.sh'), String(car.pr), car.head, skipLine ? `${why} · ${skipLine}` : why, extra];
-      if (beforeLand && !beforeLand()) return { landed: false, held: true, detail: 'DR train admission expired before landing' };
-      let guarded = drillAdmission
-        ? ['sh', '-c', 'bun "$1" guard >/dev/null || exit 75; shift; exec "$@"', 'train-land',
-          fileURLToPath(new URL('./serve-fence.ts', import.meta.url)), ...landArgv]
-        : landArgv;
-      if (drillAdmission?.drillLockPath) {
-        const watchdog = fileURLToPath(new URL('../../../scripts/train/train-serve-watchdog.py', import.meta.url));
-        guarded = ['python3', watchdog, 'assigned-child', drillAdmission.drillLockPath.replace(/\.worker\.lock$/, ''), ...guarded];
-      }
-      const current = () => {
-        const ref = gitAt(paths.repo, { timeoutMs: policy.check.timeoutSec * 1000 })(['ls-remote', 'origin', 'refs/heads/main']);
-        const tip = ref.status === 0 ? ref.stdout.split(/\s/)[0]! : '';
-        return covers(car, receipt.main, tip, Object.keys(receipt.prs).length === 1) &&
-          (receipt.checks !== FAST_CHECKS || !inCut(paths.stateRoot, new Date()));
-      };
-      // Read once more under the merge lock: the tip re-check and the wait for this lock take minutes, and a review can end in them.
-      let reviewFail: string | null = null, heldNow: string | null = null;
-      const failedReview = () => {
-        const info = { number: car.pr, head: car.head, title: '', files: car.files ?? [] };
-        // a person can hold the PR in the same minutes (CANARY-DOORS)
-        heldNow = vetoFor(d, readHolds(paths.stateRoot), info as unknown as PrInfo);
-        if (heldNow) return true;
-        const review = reviewHoldOf(d, info as unknown as PrInfo, null);
-        reviewFail = review && !review.admit && review.cls === 'review-fail' ? review.why : null;
-        return reviewFail !== null;
-      };
-      let refused = '', fleet = null as ReturnType<typeof systemLandings> | null, read: string[] | undefined;
-      const takeLanding = () => {
-        if (drillAdmission) return true;
-        // An operator who writes 0 must stop a car that already waits here, so the share and the kinds are read under this lock too.
-        const door = systemDoor(paths, car, sharePolicy());
-        fleet = door.fleet ? door.count : null; read = door.read;
-        refused = notOurs(car, door.sharePct, door.unnamed, () => door.count.take(car.pr) || door.left());
-        if (!refused) sayLandingsLow(door.count, sharePolicy().systemLands?.warnLeftPct ?? 0, row => this.ledger(row), paths.tell);
-        return !refused;
-      };
-      const merged = await landMergeLocked({
-        governed: true, pacing,
-        lockFile: paths.landLock, argv: guarded, timeoutMs: policy.check.timeoutSec * 1000, retryMs: policy.intake.idleSec * 1000, signal,
-        beforeLand: () => (!beforeLand || beforeLand()) && ((receipt.checks !== FAST_CHECKS && !car.boarding) || current()) && !failedReview() && takeLanding(), // last: the tip check itself takes time
-        env: { ...process.env, LAND_BATCH_RECEIPT: file, ELANOUS_ACTOR: process.env.ELANOUS_ACTOR ?? 'land-train',
-          ...(drillAdmission ? { ELANOUS_TRAIN_DR_ADMISSION: JSON.stringify(drillAdmission) } : {}) },
-      });
-      if (refused) return { landed: false, held: true, detail: refused };
-      if (heldNow) {
-        this.ledger({ event: 'train.held-at-merge', pr: car.pr, head: car.head, why: String(heldNow).slice(0, 240) });
-        return { landed: false, held: true, stopTrain: true, detail: `held: ${String(heldNow)}` };
-      }
-      if (reviewFail) {
-        this.ledger({ event: 'train.review-fail-at-merge', pr: car.pr, head: car.head, why: String(reviewFail).slice(0, 240) });
-        return { landed: false, held: true, stopTrain: true, detail: `${REVIEW_FAIL_AFTER_BOARDING}: ${String(reviewFail)}` };
-      }
-      if (!merged.landed) {
-        if (isGhMergeFailure(merged)) return { ...merged, held: true, stopTrain: true, mergeFailed: true };
-        return receipt.checks === FAST_CHECKS && !/^REFUSE stale-base-revert:/m.test(merged.detail) ? { ...merged, held: true, stopTrain: true } : merged;
-      }
-      const last = merged.detail;
-      try {
-        const files = expectChanges(gitAt(paths.repo, { timeoutMs: 30_000 }), car.head, receipt.main);
-        if (files.length) this.ledger({ event: 'train.expect-changed', pr: car.pr, head: car.head, files });
-      } catch (error) { log(`LAND_TRAIN #${car.pr} expected results not read: ${String(error)}`); }
-      if (read) this.ledger({ event: 'train.read-head-landed', pr: car.pr, head: car.head, kinds: read });
-      if (fleet) {
-        this.ledger({ event: 'train.fleet-landed', pr: car.pr, head: car.head, left: fleet.left() });
-        if (!fleet.left()) this.ledger({ event: 'train.fleet-stopped', prs: fleet.took(), next: `read the wide checks of these, then eln ops-value set ${FLEET_LEFT_KEY}` });
-      }
-      // Recording is observational: a ledger failure must not turn a completed merge into a failure.
-      try { recordBatchLandOrder(taskAgentStatePath(paths.stateRoot), { pr: car.pr, head: car.head, base: receipt.main, at: new Date().toISOString() }); }
-      catch (error) { log(`LAND_TRAIN #${car.pr} land-order ledger write failed: ${String(error)}`); }
-      // The graph observes this receipt for every merge, including cars without a security review.
-      const doneAt = new Date().toISOString();
-      try {
-        appendLedger(paths.stateRoot, { at: doneAt, doneAt, pr: car.pr, head: car.head, mode: 'live', event: 'landed', landedFiles: car.files ?? [], ...(receipt.lane ? { lane: receipt.lane } : {}), ...(car.receipt.startsWith('opwaiver-') ? { pregate: 'post-land' } : {}), why: skipWhy ?? why });
-      } catch (error) {
-        log(`LAND_TRAIN #${car.pr} merged; failed to record the landing: ${String(error)}`);
-      }
-      skippedReviews.delete(car.pr);
-      await gitAsync(paths.repo, ['fetch', '-q', 'origin', 'main'], policy.check.timeoutSec * 1000);
-      const sha = await gitAsync(paths.repo, ['log', 'origin/main', '-n', '1', '--format=%H', `--grep=(#${car.pr})`], policy.check.timeoutSec * 1000);
-      if (sha.ok && sha.out) {
-        try {
-          if (receipt.checks === FAST_CHECKS) {
-            const parent = git(paths.repo, ['show', '-s', '--format=%P', sha.out]);
-            if (parent.ok && parent.out === receipt.main) recordFastMain(paths.stateRoot, sha.out, parent.out);
-          }
-          await mainRatchet.landed(car.pr, sha.out);
-        }
-        catch (error) { log(`LAND_TRAIN #${car.pr} recovery failed: ${String(error)}`); }
-      }
-      if (life) {
-        try {
-          appendReceiptRow(lifeLedger, { ...life, kind: 'land', head: car.head, at: new Date().toISOString(), ...(sha.ok && sha.out ? { merged: sha.out } : {}) });
-        } catch (error) { log(`LAND_TRAIN #${car.pr} life ledger land write failed: ${String(error)}`); }
-      }
-      return { landed: true, detail: last, ...(sha.ok && sha.out ? { mergeSha: sha.out } : {}) };
+    land(car, receipt, signal, beforeLand, drillAdmission) { return performLand.call(this, car, receipt, signal, beforeLand, drillAdmission); },
+    async prepareLand(car, receipt, signal, beforeLand, drillAdmission) {
+      let publish!: (value: PreparedLand) => void;
+      const ready = new Promise<PreparedLand>(resolve => { publish = resolve; });
+      let proceed!: () => void;
+      const wait = new Promise<void>(resolve => { proceed = resolve; });
+      const rendezvous: Rendezvous = { publish: () => publish({ merge: () => { proceed(); return result; } }), wait };
+      const result = performLand.call(this, car, receipt, signal, beforeLand, drillAdmission, rendezvous);
+      void result.then(value => publish({ result: value }), error => publish({ result: { landed: false, held: true, detail: String(error) } }));
+      return ready;
     },
+    mergeBundle: () => sharePolicy().mergeBundle ?? 0,
+    mergeRides: () => sharePolicy().mergeRides ?? 1,
     // Map-reduce shards: placed round robin on the policy's tsc hosts · empty = the capacity ranking (no facts = one pseudo host).
     shards: {
       health: policy.check.hostUnmeasuredBench && trainShardHealth(paths.stateRoot, policy.check.hostUnmeasuredBench),
@@ -2817,7 +3313,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       } else if (event.event === 'train.review' && typeof event.pr === 'number') {
         skippedReviews.delete(event.pr);
       }
-      const line = JSON.stringify({ at: new Date().toISOString(), ...event, ...(LOADED_REVISION ? { rev: LOADED_REVISION } : {}) });
+      const line = JSON.stringify({ at: new Date(ledgerNow()).toISOString(), ...event, ...(LOADED_REVISION ? { rev: LOADED_REVISION } : {}) });
       try { writeFileSync(paths.ledgerFile, line + '\n', { flag: 'a' }); }
       catch (error) {
         // A stale-head row is the durable deduplication record: do not mark the receipt seen if it was not written.
@@ -2916,10 +3412,16 @@ export function mustWaits(paths: Pick<LivePaths, 'stateRoot' | 'repo'> & { seatS
 
 /** The terms of one PR now. A PR of the fleet that brings more than the named kinds, or whose number is outside the share, rides on the fleet's
  *  own kinds and count, unless it touches a path a person lands. Everything else keeps the ordinary terms. */
-export function systemDoor(paths: Pick<LivePaths, 'stateRoot' | 'repo' | 'release'> & { seatState?: string }, car: Pick<Car, 'pr' | 'head'>, policy: Pick<LandTrainPolicy, 'systemSharePct' | 'systemLands' | 'urgentFirst'>, /** the hand line only asks whose it is: a review still to come is waited for by the ordinary gate */ asking = false, urgentRows?: readonly { pr: number; head: string }[]) {
+export function systemDoor(paths: Pick<LivePaths, 'stateRoot' | 'repo' | 'release'> & { seatState?: string }, car: Pick<Car, 'pr' | 'head'>, policy: Pick<LandTrainPolicy, 'systemSharePct' | 'systemLands' | 'urgentFirst'> & Partial<Pick<LandTrainPolicy, 'proofOnly'>>, /** the hand line only asks whose it is: a review still to come is waited for by the ordinary gate */ asking = false, urgentRows?: readonly { pr: number; head: string }[]) {
   const { systemLands: lands } = policy, sharePct = shareOf(paths, car.pr, policy.systemSharePct, car.head, policy.urgentFirst?.on, urgentRows), changed = changedFiles(paths.repo, car.head);
   const unnamed = changed === 'unread' ? changed : unnamedOf(changed, lands, paths.repo, car.head, () => reviewIsClear(paths.stateRoot, car.pr, car.head) || (asking && !reviewOnFile(paths.stateRoot, car.pr, car.head)));
-  const own = systemLandings(paths.stateRoot), plain = { fleet: false, read: undefined as string[] | undefined, sharePct, unnamed: () => unnamed, count: own, left: () => own.leftFor(car.pr) };
+  const config = policy.proofOnly;
+  let proof: ProofOnly | null = null;
+  if (config?.on && changed !== 'unread' && noProduct(changed, { ...config, kinds: lands?.kinds ?? [] })) {
+    const said = proofFacts(paths.stateRoot, car.head, sharedOpenList(paths)?.prs.find(p => p.number === car.pr));
+    proof = said && proofOnly(changed, { ...config, kinds: lands?.kinds ?? [], ...said });
+  }
+  const own = systemLandings(paths.stateRoot), plain = { proof, fleet: false, read: undefined as string[] | undefined, sharePct, unnamed: () => unnamed, count: own, left: () => own.leftFor(car.pr) };
   // HAND-BACK: the hand line took this head back. No share, count or fleet rule gives it to the system again.
   // HAND-GREEN-IS-A-TICKET: with the hand line's own GREEN in hand there is nothing left to wait for.
   if (handedBack(paths.stateRoot, car.pr, car.head) && (urgentHandedBack(paths.stateRoot, car.pr, car.head) || !liveHandGreens(paths).ticket(car.pr, car.head))) return { ...plain, unnamed: () => [HANDED_BACK] };
@@ -2929,15 +3431,15 @@ export function systemDoor(paths: Pick<LivePaths, 'stateRoot' | 'repo' | 'releas
   const over = unnamed.filter(kind => !lands.fleet!.kinds.includes(kind));
   if (over.length || handPath(changed.map(f => f.path)) || !fleetHead(paths.stateRoot, car.pr, car.head)) return plain;
   const count = systemLandings(paths.stateRoot, lands.fleet.open);
-  return { fleet: true, read: undefined, sharePct: 100, unnamed: () => [] as string[], count, left: () => count.leftFor(car.pr) || -1 };
+  return { ...plain, fleet: true, read: undefined, sharePct: 100, unnamed: () => [] as string[], count, left: () => count.leftFor(car.pr) || -1 };
 }
 
 /** Milliseconds until the governor lets a PR be read again; `pr view` is a GraphQL call. */
 export const githubPauseMs = (stateRoot: string, now = Date.now()): number => Math.max(0, (activeCooldown({ stateRoot, now: () => now }, 'graphql')?.until ?? 0) - now);
 
-/** The PRs in the train's queue that no lane has parked. No queue file = none. */
+/** The PRs in the train's queue that no lane has parked and that could be read. No queue file = none. */
 function boardable(stateRoot: string): ReadonlySet<number> {
-  try { return new Set(parseQueue(readFileSync(landTrainQueuePath(stateRoot), 'utf8')).filter(l => !/\bparked:/i.test(l.note)).map(l => l.pr)); } catch { return new Set(); }
+  try { return new Set(parseQueue(readFileSync(landTrainQueuePath(stateRoot), 'utf8')).filter(l => !/\bparked:|expired; read unknown/i.test(l.note)).map(l => l.pr)); } catch { return new Set(); }
 }
 
 /** READ-HEAD-WAKES: what may have changed since this head was set aside for a person. The door itself decides again when it boards. */
@@ -2979,6 +3481,7 @@ export const LANDED_WHY = 'it has landed';
 export function systemTakes(paths: Pick<LivePaths, 'stateRoot' | 'repo' | 'release'> & { seatState?: string }, pr: number, head: string, /** HAND-BACK: the hand line asks, before it measures or merges this PR */ hand?: { ledgerFile: string; now?: number; /** a receipt this head can board on now */ holds?: (pr: number, head: string) => boolean }, urgentRows?: readonly { pr: number; head: string }[]): string {
   // The hand line names a head by its first 12 digits, and the reader of the tests takes 40: 22 of 26 PRs were «less-tests» for that alone (12-24).
   const full = git(paths.repo, ['rev-parse', '--verify', '-q', head + '^{commit}']), car = { pr, head: full.ok ? full.out : head }, policy = trainPolicyReader(paths.stateRoot)(), door = systemDoor(paths, car, policy, true, urgentRows);
+  if (door.proof) return door.proof.reason;
   const why = notOurs(car, door.sharePct, door.unnamed, door.left);
   if (why || !hand) return why;
   // 12-24: 7 of 10 PRs handed back with «the system said nothing about it» had landed the day before. One that landed is nobody's: no check, no row.

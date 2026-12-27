@@ -67,7 +67,7 @@ runnerFields:
   graph: [unit, terminal_status, max_parallel_nodes, journey_stages, state, docs_only_gate_skip, allowance, run_contract, gates]
   loop: [title, description]
   node: [needs, resource_locks, journey_stage, progress, phases, terminal_stages, fan_out, skip_when, emits, subscribes, supervisors, decision, allowance]
-  edge: [branches, join, warning_branches, fallback, observed, when]
+  edge: [branches, join, warning_branches, fallback, observed]
 # readerFields are read from the file itself by our other tools (trigger registry, guardian, release loop). The runner never gets them.
 readerFields:
   graph: [launcher, body, runner_inputs, ops, dry_run_await_approval, triggers, heal_edges, phases, schema, recipes, stem, owner, progenitors, pool, cytokines, cron_entry, push_to_pr, roles, schedule]
@@ -83,6 +83,7 @@ nodeFields:
     - id
   optional:
     - type
+    # Shipped graphs may name handler:<registered-name>; recipes cannot share a node with a capability or memory action.
     - recipe
     - title
     - description
@@ -120,13 +121,19 @@ edgeFields:
   required:
     - from
   optional:
+    - when
     - to
     - on
     - map
+    - fallback
+    - branches
+    - join
+    - warning_branches
     - title
     - description
     - lane
     - legacy
+    - reason   # why an edge whose successor reads nothing from its predecessor waits (wait-reason-lint)
     - ext
   triggers:
     - outcome

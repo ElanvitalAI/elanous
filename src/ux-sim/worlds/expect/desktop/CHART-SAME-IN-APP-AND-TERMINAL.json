@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHART-SAME-IN-APP-AND-TERMINAL": {
+      "expect": "green",
+      "reason": "A chart block of an answer has the same head, ticks, key numbers and labels in the app and in the terminal; only a chat page that draws is told about it; an address or a tag in a title stays words; a wrong or cut block stays code.",
+      "greenSince": "2026-12-26",
+      "productFiles": [
+        "src/ui/chart-spec.example.json",
+        "src/ui/chart-spec.ts"
+      ]
+    }
+  }
+}

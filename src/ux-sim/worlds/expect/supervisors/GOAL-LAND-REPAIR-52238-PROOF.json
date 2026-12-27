@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52238-PROOF": {
+      "expect": "green",
+      "reason": "The repaired OP-ELAN-DECIDES-FIRST scene passes; stale, red and conflicting receipts are rejected before a same-head green receipt lands PR 52238 once.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

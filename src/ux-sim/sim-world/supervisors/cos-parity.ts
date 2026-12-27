@@ -38,7 +38,7 @@ interface World { store: MsgStore; storePath: string; stateRoot: string; T0: num
 
 /** `policies` = scene-scoped overrides of the shipped agent.yaml numbers (scene-agent-root.ts) (e.g. a flood scene lifts items_per_tick_max — the per-tick
  *  item cap itself is the COS-V4-E* scenes' subject, cos-mail-tick-v4.ts). */
-function world(ctx: SimWorldScenarioContext, tag: string, o: { jev: Jev; hands: readonly string[]; policies?: Readonly<Record<string, number>> }): World {
+export function world(ctx: Pick<SimWorldScenarioContext, 'universeRoot'>, tag: string, o: { jev: Jev; hands: readonly string[]; policies?: Readonly<Record<string, number>> }): World {
   const root = join(ctx.universeRoot, tag); mkdirSync(join(root, 'msg'), { recursive: true });
   const stateRoot = join(root, 'state'); mkdirSync(stateRoot, { recursive: true });
   const storePath = join(root, 'msg', 'messages.db');

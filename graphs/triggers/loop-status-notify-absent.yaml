@@ -1,17 +1,21 @@
 # PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — replaces the legacy `loop status --all --notify` cron (LOOP-CHECK1 5분 점검기 · 승인 대기·MK).
 # Condition `absent`: no fresh loop-status check artifact written within 10 min -> wakes RUN-DOCTOR once per absence episode.
-graph_id: loop-status-notify-absent
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: loop-status-notify-absent
+  version: 1.0.0
+  layer: flow
+  purpose: loop status notify — no fresh loop-check artifact in 10 min (absent · replaces loop status --notify cron)
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: loop status notify — no fresh loop-check artifact in 10 min (absent · replaces loop status --notify cron)
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Condition `absent`: `{stateRoot}/logs/loop-check.json` has not updated within 10 min. Replaces the legacy
-    `eln loop status --all --notify --json` 5-minute cron (LOOP-CHECK1 · 승인 대기·MK) with a declarative trigger.
-    Live from the first tick; the cutover marker disables the legacy cron and writes a durable receipt.
+    Condition `absent`: `{stateRoot}/logs/loop-check.json` has not updated within 10 min. Replaces the legacy `eln loop status --all --notify --json` 5-minute cron (LOOP-CHECK1 · 승인 대기·MK) with a declarative trigger. Live from the first tick; the cutover marker disables the legacy cron and writes a durable receipt.
   owner: OP
   trigger:
     condition:
@@ -29,24 +33,24 @@ loop:
   failure:
     goal_deadline_min: 5
     max_attempts: 2
-    backoff_sec: [60]
+    backoff_sec: [ 60 ]
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/loop-status-notify-absent'
-entry_node: wake
-terminal_nodes: [done, failed]
+entry: wake
+terminal: [ done, failed ]
 nodes:
-  - node_id: wake
-    kind: agent
+  - id: wake
+    type: agent
     recipe: 'cmd:trigger-wake'
     max_visits: 1
-    input:
+    with:
       from: trigger-absent
-      to: RUN-DOCTOR   # OP-SENDERS-REROUTE: a stale loop-check is the run doctor's (멈춘 루프) · no tab reads OP
+      to: RUN-DOCTOR # OP-SENDERS-REROUTE: a stale loop-check is the run doctor's (멈춘 루프) · no tab reads OP
       kind: alert
       receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
       body: '[Loop status stale] loop-check.json has not updated in 10 minutes. Check eln loop trigger list and the approval queue.'
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

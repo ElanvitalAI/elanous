@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-X86-IMAGE-TREE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A clean x86 image tree is adopted and reaches ready; a dirty or foreign-origin tree is refused before admission."
+    }
+  }
+}

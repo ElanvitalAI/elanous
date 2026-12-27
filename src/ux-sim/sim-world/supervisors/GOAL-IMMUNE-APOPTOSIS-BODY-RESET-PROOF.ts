@@ -16,6 +16,54 @@ const envelope = (taskId: string) => ({ taskId, description: taskId, prompt: tas
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
+    id: 'COREFIX-50136',
+    title: 'Concurrent leases retain only their own reset outcomes',
+    async run(ctx) {
+      const { policy, cell } = setup();
+      const cells = ['a', 'b', 'direct'].map(id => ({ ...cell, id, host: `host-${id}` }));
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const started: string[] = [];
+      const adapter = createLiveStemPool({
+        policy, universe: 'test', getCells: () => cells,
+        runCell: async c => { started.push(c.id); await gate; return { ok: true, output: c.id }; },
+        resetStep: async () => {},
+      });
+      const waitFor = async (n: number) => {
+        for (let i = 0; i < 100 && started.length < n; i++) await new Promise(resolve => setTimeout(resolve, 1));
+        if (started.length < n) throw new Error(`U1: expected ${n} real launches, observed ${started.length}`);
+      };
+      let first: ReturnType<typeof adapter.leaseCells> | undefined;
+      let second: ReturnType<typeof adapter.leaseCells> | undefined;
+      try {
+        first = adapter.leaseCells({ ...job('first'), signals: { needs_merge: 3 } });
+        await waitFor(1);
+        second = adapter.leaseCells({ ...job('second'), signals: { needs_merge: 3 } });
+        await waitFor(2);
+        const direct = adapter.pool.launch({ ...envelope('direct'), avoidHosts: ['host-a', 'host-b'] });
+        await waitFor(3);
+        release();
+        const [a, b] = await Promise.all([first, second]);
+        const ordinary = await adapter.leaseCells({ ...job('ordinary'), signals: { needs_merge: 3 } });
+        const ids = (r: typeof a) => r.resets.map(reset => `${reset.cellId}:${reset.outcome}`).sort();
+        const failures: string[] = [];
+        const check = (part: string, expected: unknown, observed: unknown) => {
+          if (JSON.stringify(expected) !== JSON.stringify(observed)) failures.push(`${part}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+        };
+        check('C1', ['a:reused'], ids(a));
+        check('E1', { concurrent: ['b:reused'], direct: true, ordinary: ['a:reused'] }, { concurrent: ids(b), direct: direct.accepted, ordinary: ids(ordinary) });
+        check('U1', { started: ['a', 'b', 'direct'], first: ['a:reused'], second: ['b:reused'] }, { started: started.slice(0, 3), first: ids(a), second: ids(b) });
+        if (failures.length) throw new Error(failures.join('\u2028'));
+        ctx.recorder.event('immune.reset.attribution', { first: ids(a), second: ids(b), direct: direct.accepted });
+        return { ok: true };
+      } finally {
+        release();
+        adapter.pool.cancel('Scene complete');
+        await Promise.all([first, second]);
+      }
+    },
+  },
+  {
     id: 'GOAL-IMMUNE-APOPTOSIS-BODY-RESET-PROOF',
     title: 'Treatment body resets before completion and reuses with zero residue',
     async run(ctx) {

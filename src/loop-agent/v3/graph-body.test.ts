@@ -1,4 +1,5 @@
 // LOOP-AGENT-DEMOTE — demoted graph bodies and the supervises ⇄ supervisors pair (D18). Expected values are literals (rule 11).
+import { readGraphFile, oldFormText } from '../../graph-v2/graph-document.js';
 import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -41,12 +42,12 @@ describe('demoted graph bodies', () => {
 
   test('refused: identity keys in body · no primary supervisor · a from_agent shim', () => {
     const dir = mkdtempSync(join(tmpdir(), 'graph-body-refuse-'));
-    const base = readFileSync(join(TRIGGERS, 'macrophage-agent.yaml'), 'utf8');
-    writeFileSync(join(dir, 'macrophage-agent.yaml'), base.replace('body:   #', 'body:\n  soul: x\n  #'));
+    const base = oldFormText(readFileSync(join(TRIGGERS, 'macrophage-agent.yaml'), 'utf8'), join(TRIGGERS, 'macrophage-agent.yaml'));
+    writeFileSync(join(dir, 'macrophage-agent.yaml'), base.replace(/^body:.*\n/mu, 'body:\n  soul: x\n'));
     expect(() => readGraphBody('macrophage-agent', dir)).toThrow('body.soul is identity');
     writeFileSync(join(dir, 'macrophage-agent.yaml'), base.replace("role: primary", 'role: observer'));
     expect(() => readGraphBody('macrophage-agent', dir)).toThrow('needs exactly one primary');
-    writeFileSync(join(dir, 'run-doctor-agent.yaml'), readFileSync(join(TRIGGERS, 'run-doctor-agent.yaml'), 'utf8'));
+    writeFileSync(join(dir, 'run-doctor-agent.yaml'), oldFormText(readFileSync(join(TRIGGERS, 'run-doctor-agent.yaml'), 'utf8'), join(TRIGGERS, 'run-doctor-agent.yaml')));
     expect(() => readGraphBody('run-doctor-agent', dir)).toThrow('a from_agent shim is a loop agent');
     expect(() => readGraphBody('nope', dir)).toThrow('no ');
   });
@@ -59,7 +60,7 @@ describe('D18 pair: a graph names its supervisor · the supervisor lists the gra
   test('every graphs/triggers graph whose primary supervisor is a shipped agent is in that agent\'s supervises:', () => {
     const missing: string[] = [];
     for (const f of readdirSync(TRIGGERS).filter(n => n.endsWith('.yaml') && n !== 'recipes.yaml')) {
-      const g = parse(readFileSync(join(TRIGGERS, f), 'utf8')) as { graph_id?: string; supervisors?: Array<{ ref?: string; role?: string }> } | null;
+      const g = readGraphFile(join(TRIGGERS, f)) as { graph_id?: string; supervisors?: Array<{ ref?: string; role?: string }> } | null;
       for (const s of g?.supervisors ?? []) {
         const m = /^loop:([a-z][a-z0-9-]*)@\d+$/u.exec(s.ref ?? '');
         if (s.role === 'primary' && m && supervises.has(m[1]!) && !supervises.get(m[1]!)!.includes(String(g?.graph_id))) missing.push(`${g?.graph_id} → ${m[1]}`);

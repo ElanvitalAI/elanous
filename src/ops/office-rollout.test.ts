@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { resetOpsValuesMemo, setOpsValue } from '../kit/ops-values/live.js';
 import {
   formatRetryBudgetExhaustedCard,
@@ -31,6 +32,13 @@ afterEach(() => {
 });
 
 describe('OFFICE-ROLLOUT-RETRY-FROM-STAGE', () => {
+  test('an unknown device response cannot become a completed stage', async () => {
+    const result = await runOfficeRollout({ rolloutId: 'unknown-device', pcIds: ['pc-1'], stateRoot: root,
+      runner: { runStage: () => ({ ok: 'unknown' } as unknown as StageOutcome) } });
+    expect(result.ledger?.pcs['pc-1']?.status).toBe('failed');
+    expect(result.ledger?.pcs['pc-1']?.receipts.install).toBeUndefined();
+    expect(result.ledger?.pcs['pc-1']?.lastReason).toBe('Invalid device stage outcome');
+  });
   test('C1 + C2: retrying two failed PCs resumes both from their failed stages, skips succeeded PC/stages, and emits one retry-budget-exhausted card', async () => {
     const calls: string[] = [];
     let doctorPassForPc2 = false;
@@ -307,6 +315,82 @@ describe('OFFICE-ROLLOUT-RETRY-FROM-STAGE', () => {
     const firstResult = await firstPromise;
     expect(firstResult.ok).toBe(true);
     expect(calls).toEqual(['first:pc-1:install', 'first:pc-1:doctor', 'first:pc-1:code']);
+  });
+
+  test('concurrent retry in another process is refused without losing the winning record', async () => {
+    const initial = await runOfficeRollout({
+      rolloutId: 'cross-process', pcIds: ['pc-1'], stateRoot: root, runId: 'initial',
+      runner: { runStage: () => ({ ok: false, reason: 'offline' }) },
+    });
+    expect(initial.ok).toBe(true);
+    const ready = join(root, 'ready');
+    const release = join(root, 'release');
+    const moduleUrl = new URL('./office-rollout.ts', import.meta.url).href;
+    const script = `import { existsSync, writeFileSync } from 'node:fs';
+      import { retryOfficeRollout } from ${JSON.stringify(moduleUrl)};
+      const result = await retryOfficeRollout({ rolloutId: 'cross-process', stateRoot: process.argv[1], runId: 'winner', runner: {
+        async runStage(_pc, stage) {
+          if (stage === 'install') {
+            writeFileSync(process.argv[2], 'ready');
+            const until = Date.now() + 5000;
+            while (!existsSync(process.argv[3]) && Date.now() < until) await Bun.sleep(10);
+            if (!existsSync(process.argv[3])) return { ok: false, reason: 'test timeout' };
+          }
+          return { ok: true };
+        }
+      } });
+      if (!result.ok) process.exit(1);`;
+    const child = Bun.spawn([process.execPath, '--eval', script, root, ready, release], { stdout: 'ignore', stderr: 'ignore' });
+    try {
+      const deadline = Date.now() + 5000;
+      while (!existsSync(ready) && Date.now() < deadline) await Bun.sleep(10);
+      expect(existsSync(ready)).toBe(true);
+      let calls = 0;
+      const loser = await retryOfficeRollout({
+        rolloutId: 'cross-process', stateRoot: root, runId: 'loser',
+        runner: { runStage: () => { calls++; return { ok: true }; } },
+      });
+      expect(loser.refused).toBe('run-already-live');
+      expect(loser.activeRunId).toBe('winner');
+      expect(calls).toBe(0);
+      writeFileSync(release, 'release');
+      expect(await child.exited).toBe(0);
+      const saved = readOfficeRollout('cross-process', root);
+      expect(saved?.lastRunId).toBe('winner');
+      expect(saved?.pcs['pc-1']?.status).toBe('succeeded');
+      expect(saved?.pcs['pc-1']?.retriesUsed).toBe(1);
+    } finally {
+      child.kill();
+      await child.exited;
+    }
+  }, 15000);
+
+  test('initial rollout refuses a ledger created after its first read and before the run lock', async () => {
+    const stamp = '2026-12-22T01:00:00.000Z';
+    let calls = 0;
+    let inserted = false;
+    const result = await runOfficeRollout({
+      rolloutId: 'rollout-race', pcIds: ['pc-1'], stateRoot: root, runId: 'loser',
+      now: () => {
+        if (!inserted) {
+          inserted = true;
+          const moduleUrl = new URL('./office-rollout.ts', import.meta.url).href;
+          const script = `import { runOfficeRollout } from ${JSON.stringify(moduleUrl)};
+            const result = await runOfficeRollout({ rolloutId: 'rollout-race', pcIds: ['pc-2'], stateRoot: process.argv[1], runId: 'winner', runner: { runStage: () => ({ ok: true }) } });
+            if (!result.ok) process.exit(1);`;
+          const child = spawnSync(process.execPath, ['--eval', script, root], { encoding: 'utf8', timeout: 30000 });
+          expect(child.status).toBe(0);
+        }
+        return new Date(stamp);
+      },
+      runner: { runStage: () => { calls++; return { ok: true }; } },
+    });
+    expect(result.refused).toBe('rollout-already-exists');
+    expect(calls).toBe(0);
+    const winner = readOfficeRollout('rollout-race', root);
+    expect(winner?.lastRunId).toBe('winner');
+    expect(Object.keys(winner?.pcs ?? {})).toEqual(['pc-2']);
+    expect(winner?.pcs['pc-2']?.status).toBe('succeeded');
   });
 
   test('loadOfficeRolloutPolicy fails closed on malformed policy', () => {

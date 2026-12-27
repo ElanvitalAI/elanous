@@ -203,7 +203,7 @@ export function registerReleaseChecklistSetCommand(
           opts.proofCommand === undefined
         )
           throw new CliUserError(
-            '갱신할 칸을 지정하라',
+            opts.reason !== undefined ? '--reason requires an option that changes the cell; nothing was written' : '갱신할 칸을 지정하라',
             '--ref · --status · --evidence · --owner · --disposition · --kind · --priority · --deadline-version · --predecessor · --ceo-minutes · --ceo-date · --accelerator · --no-accelerator · --reserve · --no-reserve · --body · --done · --source · --contract · --proof-universe · --proof-command 중 하나',
           );
         // #134310 ① ⊕ CEO 11-23 relaxation ⊕ JUD-GREEN-CREDENTIAL: the server-confirmed seat is preferred; when els cannot

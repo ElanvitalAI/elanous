@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { recordStudioInstall } from '../../kit/studio-measures/installs.js';
 import { nativeFilePath, platformPaths } from '../../platform/win-path.js';
 import { readMarketTgz } from '../../market/tgz.js';
 import { spawnSync } from 'node:child_process';
-import { closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, constants } from 'node:fs';
+import { closeSync, copyFileSync, linkSync, unlinkSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { dlopen, FFIType } from 'bun:ffi';
@@ -20,6 +21,9 @@ import { manifestOrgans } from '../../kit/elan-organ/organ-packs.js';
 import { enforcePluginLoopAgentAdmission, type AdmissionIndexUnit } from './loop-agent-admission.js';
 import { findForbiddenOrderCapabilities } from '../../domains/market-playbook-pack.js';
 import { debug } from '../../debug/log.js';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { parsePersonaYaml } from '../../persona/loader.js';
+import { resolveStatePersonaDir } from '../../persona/global-registry.js';
 
 const NAME = /^[a-z0-9][a-z0-9-]{1,39}$/;
 const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.-]+)?$/;
@@ -802,6 +806,7 @@ interface DependencyInstallContext {
   created: InstalledPlugin[];
   createdPacks: Array<{ path: string; dev: number; ino: number }>;
   bundleId?: string;
+  rootStudio?: string;
 }
 
 class DependencyReplan extends Error {}
@@ -939,6 +944,19 @@ function rollbackDependencyInstall(context: DependencyInstallContext, root: stri
 
 export async function installPlugin(spec: string, opts: InstallOptions = {}): Promise<InstalledPlugin> {
   const root = nativeFilePath(resolve(opts.root ?? elanousStateRoot()));
+  let studio: string | undefined;
+  try {
+    const installed = await installPluginAttempt(spec, opts, id => { studio = id; });
+    if (studio) { try { recordStudioInstall(root, studio, true); } catch { debug.log('plugin.install', 'studio-measurement-unavailable', {}); } }
+    return installed;
+  } catch (error) {
+    if (studio && !(error instanceof RootAlreadyInstalled)) { try { recordStudioInstall(root, studio, false); } catch { debug.log('plugin.install', 'studio-measurement-unavailable', {}); } }
+    throw error;
+  }
+}
+
+async function installPluginAttempt(spec: string, opts: InstallOptions, identify: (id: string) => void): Promise<InstalledPlugin> {
+  const root = nativeFilePath(resolve(opts.root ?? elanousStateRoot()));
   type ExclusionPlan = Map<string, Set<string>>;
   const pending: ExclusionPlan[] = [new Map()];
   const seen = new Set<string>(['[]']);
@@ -950,8 +968,13 @@ export async function installPlugin(spec: string, opts: InstallOptions = {}): Pr
     const excludedVersions = pending.pop()!;
     // Constraints are scoped to this candidate graph; another version may declare different transitive requirements.
     const context: DependencyInstallContext = { stack: [], selected: new Map(), constraints: new Map(), excludedVersions, created: [], createdPacks: [] };
-    try { return await installPluginInternal(spec, opts, context); }
+    try {
+      const result = await installPluginInternal(spec, opts, context);
+      if (context.rootStudio) identify(context.rootStudio);
+      return result;
+    }
     catch (error) {
+      if (context.rootStudio) identify(context.rootStudio);
       try { rollbackDependencyInstall(context, root); }
       catch (rollbackError) { fail('io', `plugin dependency rollback failed: ${String(rollbackError)}`); }
       if (error instanceof RootAlreadyInstalled) throw error;
@@ -1022,6 +1045,7 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     catch (error) { fail('io', `loop agent bundle failed: ${error instanceof Error ? error.message : String(error)}`); }
     const loaded = loadPluginManifestFromDir(join(stage, 'package'), { id: source.expectedName ?? basename(spec) });
     const manifest: PluginManifest = loaded.manifest;
+    if (isRootRequest && manifest.studio) context.rootStudio = manifest.studio.id;
     if (!NAME.test(manifest.id) || !VERSION.test(manifest.version)) fail('io', 'invalid plugin name or version');
     if (source.expectedName && (manifest.id !== source.expectedName || manifest.version !== source.expectedVersion)) fail('conflict', 'market name or version differs from manifest');
     const replacedBy = retiredReplacement(join(stage, 'package'));
@@ -1035,7 +1059,7 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     const mainPath = inside(packageRoot, manifest.main);
     // A skills/graphs-only pack (official `elanous-basics`) declares no `main` — the default `./plugin.ts` is not a promise.
     // …but only a pack that ships something to install (skills or graphs) may omit it.
-    const shipsAssets = hasSkill(join(packageRoot, 'skills')) || Boolean(manifest.contributes.nodeDeclarations?.length) || (manifest.contributes.graphs?.length ?? 0) > 0 || manifestLoopAgents(packageRoot).length > 0
+    const shipsAssets = Boolean(manifest.contributes.bots?.length) || hasSkill(join(packageRoot, 'skills')) || Boolean(manifest.contributes.nodeDeclarations?.length) || (manifest.contributes.graphs?.length ?? 0) > 0 || manifestLoopAgents(packageRoot).length > 0
       || manifestOrgans(packageRoot).length > 0 // an organ pack ships its organ and templates (ELAN-ORGAN-PLUGIN-PACK)
       || manifest.studio !== undefined; // a studio may be a declaration alone (STUDIO-DECLARED)
     if (existsSync(mainPath) || loaded.inferred || loaded.mainDeclared || !shipsAssets) {
@@ -1043,6 +1067,27 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     }
     const name = manifest.id;
     const version = manifest.version;
+    const botTemplates: Array<{ id: string; yaml: string }> = [];
+    if (manifest.contributes.bots?.length) {
+      if (source.signature !== 'ok' || !source.sha256) fail('signature', 'bot templates require a signed market artifact');
+      for (const asset of manifest.contributes.bots) {
+        const path = inside(packageRoot, asset);
+        if (!existsSync(path) || !realpathSync(path).startsWith(`${realpathSync(packageRoot)}${sep}`) || !lstatSync(path).isFile()) fail('io', `bot template not found or unsafe: ${asset}`);
+        const text = readFileSync(path, 'utf8');
+        const parsed = parsePersonaYaml(text, asset);
+        if (!parsed.ok || !parsed.profile.bot) fail('io', `invalid bot template: ${asset}`);
+        const data = parseYaml(text) as Record<string, unknown>;
+        const bot = data.bot as Record<string, unknown>;
+        // Permissions are never inherited from a pack.
+        const { workplace: _workplace, ...safeBot } = bot;
+        data.bot = { ...safeBot, connections: [], from: { pack: name, version } };
+        const yaml = stringifyYaml(data, { lineWidth: 0 });
+        if (!parsePersonaYaml(yaml, asset).ok) fail('io', `invalid bot template: ${asset}`);
+        if (botTemplates.some(template => template.id.toLowerCase() === parsed.profile.personaId.toLowerCase())) fail('conflict', 'duplicate bot template id');
+        botTemplates.push({ id: parsed.profile.personaId, yaml });
+      }
+    }
+
     if (context.stack.includes(name)) fail('conflict', `plugin dependency cycle: ${[...context.stack, name].join(' -> ')}`);
     context.stack.push(name);
     stackPushed = true;
@@ -1149,6 +1194,21 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
         // LOOP-AGENTS-AS-PLUGINS P3: the plugin's loop agents join the trigger registry (live) — a refused registration rolls back
         const loopAgents = registerPluginLoopAgents(root, destination);
         if (loopAgents.length) debug.log('plugin.install', 'loop-agents', { plugin: name, loopAgents });
+        const personaDir = !opts.root || root === elanousStateRoot() ? resolveStatePersonaDir() : join(root, 'personas');
+        if (botTemplates.length && !isRootRequest) fail('io', 'bot template packs cannot be installed as dependencies');
+        for (const bot of botTemplates) {
+          const path = join(personaDir, `${bot.id}.yaml`);
+          // The default persona override may live outside the plugin root; inspect it separately.
+          assertInstallParents(personaDir, path);
+          mkdirSync(personaDir, { recursive: true });
+          assertInstallParents(personaDir, path);
+          const temp = join(personaDir, `.${randomUUID()}.tmp`);
+          try {
+            writeFileSync(temp, bot.yaml, { flag: 'wx', mode: 0o600 });
+            linkSync(temp, path);
+            moved.push(path);
+          } finally { try { unlinkSync(temp); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+        }
         const movedPackIdentities = packs.filter(pack => moved.includes(pack.destination)).map(pack => {
           const identity = lstatSync(pack.destination);
           return { path: pack.destination, dev: identity.dev, ino: identity.ino };
@@ -1163,7 +1223,7 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
         return item;
       } catch (error) {
         for (const path of moved.reverse()) {
-          assertInstallParents(root, path);
+          assertInstallParents(path.startsWith(`${root}${sep}`) ? root : dirname(path), path);
           rmSync(path, { recursive: true, force: true });
         }
         throw error;

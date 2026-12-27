@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HAND-COMPARE-OUTLIVES-ITS-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Hand comparisons retain pinned commits and finish after PR closure or a changed head."
+    }
+  }
+}

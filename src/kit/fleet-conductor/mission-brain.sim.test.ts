@@ -4,6 +4,7 @@
 // an explicit agent is respected · the brain that really ran goes back to the door.
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { RELAY_OFF } from '../../llm/brain-relay/policy.js';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -84,6 +85,7 @@ function place(o: O = {}) {
       launch: (_h, _b, batchGoals, env) => { capsules.push({ env, brains: batchGoals[0]!.brains }); return { ok: true, detail: 'launched' }; },
       accountPin: (host, spread) => accountPinFor(false, policy.placement.account, provider => ({ verdict: 'credits', provider, account: null, model: 'fixture/fallback', why: 'sim' }), undefined,
         missionBrainFor(door, { backends: BACKENDS, hqHost: 'hq', probe: o.probe ?? READY, relay: o.capsule! }, { host, native: true, relay: true, capsule: true, needs: { work: 'implement', body: 'capsule' }, ...(spread?.inBody ? { inBody: spread.inBody } : {}) })),
+      relaySeats: () => ({ errors: [], policy: { ...RELAY_OFF, enabled: true, order: BACKENDS.map(b => b.id), backends: Object.fromEntries(BACKENDS.map(b => [b.id, { ...b, route: b.id, payer: b.provider, enabled: true, maxSessions: 32 }])) } }),
       missionAvailable: () => o.relay ? { door: 'relay', why: 'sim' } : { door: 'native', why: 'sim' },
       relayDoor: () => o.relay || o.hqRelay ? { door: 'relay', why: 'sim' } : { door: 'none', why: 'HQ relay is not serving' },
       prepareRelayMission: () => ({ ok: true, url: 'http://relay.example' }),
@@ -93,7 +95,7 @@ function place(o: O = {}) {
       readMission: () => mission,
       launchMission: (h, _b, _g, launch) => { launched.push(launch); on.push(h); return { ok: true, id: 'sim-mission' }; },
     };
-    const d = { now, dir, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, forcedCapsule: false } }, ports, runId: 'sim-run' };
+    const d = { now, dir, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, forcedCapsule: !!o.capsule } }, ports, runId: 'sim-run' };
     const result = nodePlace(d);
     const ledger = readLedger(d);
     const events = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
@@ -107,6 +109,15 @@ function place(o: O = {}) {
     return { result, launched, on, capsules, ledger, events, batch, reports, worked, ran };
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
+
+test('an unseeded requested base does not silently start a mission from main', () => {
+  for (const relay of [false, true]) {
+    const r = place({ relay, goals: [{ base: 'feature/only-there' }] });
+    expect(r.launched).toEqual([]);
+    expect(r.ledger.goals['G-0']!.status).toBe('verified');
+    expect(r.events).toContainEqual(expect.objectContaining({ kind: 'asked-base-wait', base: 'feature/only-there' }));
+  }
+});
 
 test('agy (hydrogen) first · the batch and the event carry the brain, its pace and every skip', () => {
   const r = place();
@@ -212,7 +223,7 @@ test('the brain that really ran is recorded and its success goes back to the doo
 const noRelay: MissionBodies['relay'] = () => ({ why: 'no usable brain-relay token for this host' });
 test('a capsule asks the same door: agy on the host itself · its order is the worker ladder · the record says who and why', () => {
   const r = place({ capsule: noRelay });
-  expect(r.capsules).toEqual([{ env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_MODEL: 'agy:gemini-4-hydrogen-medium' }, brains: ['gemini-acp-medium', 'claude-acp', 'glm', 'grok'] }]);
+  expect(r.capsules).toEqual([{ env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CAPSULE_RELAY: '1', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_MODEL: 'agy:gemini-4-hydrogen-medium' }, brains: ['gemini-acp-medium', 'claude-acp', 'glm', 'grok'] }]);
   expect(r.batch).toMatchObject({ executionPath: 'capsule', account: null, brain: { route: 'gemini-acp-medium', payer: 'agy' }, brainPace: 0.4 });
   expect(r.events.find(e => e.kind === 'placed')).toMatchObject({ brain: r.batch!.brain, brainPace: 0.4 });
   expect(r.batch!.brainWhy).toMatch(/ranked after: .*terra-(?:team|third) \(hot, pace 1\.[56]\)/); // codex was a candidate, and why it came later
@@ -222,10 +233,10 @@ test('a capsule: agy not signed in there → HQ relay agy · no relay token eith
   const relayed = place({ capsule: () => ({ url: 'http://relay.example' }), probe: missing('agy') });
   expect(relayed.capsules[0]!.env).toMatchObject({ ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_MODEL: 'hq:agy', ELANOUS_BRAIN_RELAY_URL: 'http://relay.example' });
   expect(relayed.batch!.brain).toMatchObject({ payer: 'agy', relay: true });
-  expect(place({ capsule: noRelay, probe: missing('agy') }).capsules[0]!.env).toEqual({ ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_MODEL: 'claude:opus' });
+  expect(place({ capsule: noRelay, probe: missing('agy') }).capsules[0]!.env).toEqual({ ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CAPSULE_RELAY: '1', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_MODEL: 'claude:opus' });
   expect(place({ capsule: noRelay, probe: missing('agy', 'claude') }).batch!.brain).toMatchObject({ route: 'glm', payer: 'zai' });
   const noKey = place({ capsule: noRelay, use: { grok: 80 }, probe: missing('agy', 'claude', 'zai') });
-  expect(noKey.capsules).toEqual([{ env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: 'gpt-6.1-terra' }, brains: ['terra-team'] }]);
+  expect(noKey.capsules).toEqual([{ env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CAPSULE_RELAY: '1', ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: 'gpt-6.1-terra' }, brains: ['terra-team'] }]);
   expect(noKey.batch).toMatchObject({ account: 'team', brainWhy: expect.stringContaining('glm: binary not installed') });
 });
 

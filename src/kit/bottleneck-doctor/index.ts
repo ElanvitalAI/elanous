@@ -287,7 +287,8 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
     return { ignite: !owner, candidates: [{
       stage: 'resources', owner, metric: 'consecutive_capacity_refusals', bound: 0, below: false,
       cause_key: 'consecutive-capacity-refusals', score: count,
-      action: broken ? 'Repair failing infrastructure before adding hosts.' : 'Check the guardian catalog and spot supply.',
+      action: ratio == null ? 'Restore land refusal observation before choosing infrastructure or capacity action.'
+        : broken ? 'Repair failing infrastructure before adding hosts.' : 'Check the guardian catalog and spot supply.',
       cause_reason: `${facts.refusalPurpose} · ${count} consecutive capacity refusals · infra-RED ratio ${ratio ?? 'unknown'}`,
     }] };
   }

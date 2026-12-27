@@ -65,3 +65,67 @@ test('the desk infra requeue logs each failing host (two failures on one host = 
   expect(j.params.avoid_hosts).toBe('spot1');
   expect(j.params.avoid_log).toBe('spot1');
 });
+
+test('a running landed trip owns its queued riders until it ends', () => {
+  const store = world(0);
+  const params = { merged: 'true', on_main: 'b'.repeat(40) };
+  const leader = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { ...params, pr: '20', head: 'a'.repeat(40) } }, 0).job;
+  const rider = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { ...params, pr: '21', head: 'c'.repeat(40) } }, 0).job;
+  store.write({ ...leader, status: 'running', host: 'minim5', startedAt: new Date(0).toISOString(), remoteRun: { id: 'active', delta: null }, riders: [{ key: rider.key, pr: '21', head: rider.params.head! }] });
+  const launched: string[] = [];
+  dispatchOnce(store, kinds, deps(1_000, launched));
+  dispatchOnce(store, kinds, deps(2_000, launched));
+  expect(launched).toEqual([]);
+  expect(store.read(rider.key)?.status).toBe('queued');
+  store.write({ ...store.read(leader.key)!, status: 'failed' });
+  dispatchOnce(store, kinds, deps(3_000, launched));
+  expect(launched).toEqual(['spot1']);
+  expect(store.read(rider.key)?.status).toBe('running');
+});
+
+test('landed main second measurement never dispatches to its first host after soft avoidance expires', () => {
+  const store = world(0);
+  const sub = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '10', head: 'a'.repeat(40), merged: 'true', on_main: 'b'.repeat(40), avoid_hosts: 'spot1' } }, 0);
+  store.write({ ...sub.job, mainMeasurements: [{ host: 'SPOT1' }] } as typeof sub.job);
+  const launched: string[] = [];
+  dispatchOnce(store, kinds, deps(min(30), launched));
+  expect(launched).toEqual([]);
+  expect(store.read(sub.job.key)?.status).toBe('queued');
+  const available = { ...deps(min(30), launched), room: () => [{ host: 'spot1', free: 4 }, { host: 'minim5', free: 4 }] };
+  dispatchOnce(store, kinds, available);
+  expect(launched).toEqual(['minim5']);
+});
+
+test('GATE-DESK-PLATFORM-AWARE-DISPATCH-1: submit normalizes legacy params.avoid into avoid_hosts across edges and resubmit', () => {
+  const store = world(0);
+  const head = 'd'.repeat(40);
+  const first = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '4', head, avoid: 'spot1', avoid_hosts: 'minim5' } }, 0);
+  expect('avoid' in first.job.params).toBe(false);
+  expect(first.job.params.avoid_hosts).toBe('minim5,spot1');
+
+  const repeated = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '4', head, avoid: 'spot1', avoid_hosts: 'minim5' } }, 1_000);
+  expect(repeated.reused).toBe(true);
+  expect(repeated.job.key).toBe(first.job.key);
+
+  const cleared = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '4', head, avoid: '', avoid_hosts: '' } }, 2_000);
+  expect('avoid' in cleared.job.params).toBe(false);
+  expect(cleared.job.params.avoid_hosts).toBe('');
+
+  const updated = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '4', head, avoid: 'spot1, spot1' } }, 2_500);
+  expect(updated.reused).toBe(true);
+  expect('avoid' in updated.job.params).toBe(false);
+  expect(updated.job.params.avoid_hosts).toBe('spot1');
+
+  const emptyOnly = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '5', head, avoid: '' } }, 3_000);
+  expect('avoid' in emptyOnly.job.params).toBe(false);
+  expect('avoid_hosts' in emptyOnly.job.params).toBe(false);
+
+  const legacyStore = world(0);
+  const legacyOnly = submit(legacyStore, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '6', head, avoid: 'spot1' } }, 4_000);
+  expect('avoid' in legacyOnly.job.params).toBe(false);
+  expect(legacyOnly.job.params.avoid_hosts).toBe('spot1');
+  const launched: string[] = [];
+  const early = dispatchOnce(legacyStore, kinds, deps(4_000 + min(5), launched));
+  expect(launched).toEqual([]);
+  expect(early.avoidOnlyRoom?.some(j => j.key === legacyOnly.job.key)).toBe(true);
+});

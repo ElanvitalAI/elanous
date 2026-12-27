@@ -961,6 +961,23 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
     return { prefix, packageRoot };
   }
 
+  test('an app ownership marker protects even a URL release source without invoking an installer', async () => {
+    const inst = installed('https://github.com/ElanvitalAI/elanous/releases/latest/download/elanous.tgz');
+    const record = JSON.stringify({ version: '1.0.0', source: 'https://github.com/ElanvitalAI/elanous/releases/latest/download/elanous.tgz', owner: 'desktop-app' });
+    writeFileSync(join(inst.prefix, 'install.json'), record);
+    const lines: string[] = [];
+    let fetched = false;
+    try {
+      const result = await runUpdateForInstallation({}, { cliRoot: inst.packageRoot,
+        checkout: { out: { log: line => lines.push(line), error: () => {} } },
+        release: { fetchInstaller: async () => { fetched = true; return ''; } } });
+      expect(result.exitCode).toBe(0);
+      expect(lines).toEqual(['Update from the app: Elanous → Check for Updates… / 앱에서 업데이트: Elanous → 업데이트 확인…']);
+      expect(fetched).toBe(false);
+      expect(readFileSync(join(inst.prefix, 'install.json'), 'utf8')).toBe(record);
+    } finally { rmSync(inst.prefix, { recursive: true, force: true }); }
+  });
+
   test('installed --dry-run does not invoke either installer or change install.json/current for release and checkout sources', async () => {
     for (const source of ['https://github.com/ElanvitalAI/elanous/releases/latest/download/elanous.tgz', checkout]) {
       const inst = installed(source);
@@ -1553,6 +1570,16 @@ describe('planVersionPrune', () => {
     const r = planVersionPrune(list, '1.0.0-666666666666', '111111111', 2);
     expect(r.kept.sort()).toEqual(['1.0.0-111111111111', '1.0.0-555555555555', '1.0.0-666666666666']);
     expect(r.removed.sort()).toEqual(['1.0.0-222222222222', '1.0.0-333333333333-dirty', '1.0.0-444444444444']);
+  });
+  test('does not delete interrupted deletion folders when the daemon version is unknown', () => {
+    const root = mkdtempSync(join(tmpdir(), 'elanous-prune-interrupted-'));
+    const interrupted = join(root, '.deleting-old-copy');
+    mkdirSync(interrupted);
+    try {
+      const outcome = defaultPruneVersions({ current: 'missing', daemonSha: '', keep: 1 }, root);
+      expect(outcome.removed).toEqual([]);
+      expect(existsSync(interrupted)).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
   test('removes nothing when the daemon version is unknown or absent', () => {
     expect(planVersionPrune(list, '1.0.0-666666666666', '', 2)).toMatchObject({ removed: [], skipped: expect.stringContaining('데몬 판 모름') });

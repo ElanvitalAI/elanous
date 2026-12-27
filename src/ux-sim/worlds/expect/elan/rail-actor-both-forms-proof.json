@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/RAIL-ACTOR-BOTH-FORMS-PROOF": {
+      "expect": "green",
+      "reason": "ELAN-ASK-RUN-BA9C072C-EBFF-44AB-A8DC-B79C6507AA36-1: rail-graph-actor tests and reader handle both old-form and Weave-lowered graphs/ops/rail.yaml.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

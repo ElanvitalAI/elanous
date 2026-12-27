@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GREEN-COMMAND-LISTS-FIRST
+    module: src/ux-sim/sim-world/green-grid/GREEN-COMMAND-LISTS-FIRST.ts

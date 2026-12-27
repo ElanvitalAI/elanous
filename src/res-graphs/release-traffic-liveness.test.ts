@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS } from '../kit/resource-facts/defaults.js';
+import { DEFAULT_HOSTS } from '../kit/resource-facts/defaults.js';
 import { resolveFacts } from '../kit/resource-facts/facts.js';
 import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
 import {
@@ -18,11 +18,10 @@ function makeTempDir(prefix: string): string {
 }
 
 describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first fallback', () => {
-  const [localFirst, localSecond, localThird] = DEFAULT_RETRY_HOSTS;
+  const [localFirst, localSecond, localThird] = ['local-a', 'local-b', 'local-c'];
   const absorbHost = DEFAULT_HOSTS.find((h) => h.paid)!.host;
   // HOSTS-FROM-REGISTRY-TAGS: the pair the registry would tag role:release-host / role:release-absorb.
   const trafficHosts = trafficHostsOf(localFirst!, absorbHost);
-  const RESERVE = trafficHosts.reserve;
   // CLOUD-HQ-FORMAL: no default host is the HQ any more — the test declares its own HQ row.
   const hqHost = DEFAULT_HOSTS.find((h) => h.hq)?.host ?? 'hq-under-test';
 
@@ -31,8 +30,9 @@ describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first 
     const offlineFacts = resolveFacts({
       now,
       actors: null,
+      ledger: null,
       policy: {
-        retryHosts: [...DEFAULT_RETRY_HOSTS],
+        retryHosts: ['local-a', 'local-b', 'local-c'],
         hosts: {
           [absorbHost]: { health: 'unhealthy', note: 'tailscale offline 2d', paid: true, paidApproved: true, roles: ['gate'] },
         },
@@ -43,8 +43,9 @@ describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first 
     const unapprovedFacts = resolveFacts({
       now,
       actors: null,
+      ledger: null,
       policy: {
-        retryHosts: [...DEFAULT_RETRY_HOSTS],
+        retryHosts: ['local-a', 'local-b', 'local-c'],
         hosts: {
           [absorbHost]: { health: 'healthy', paid: true, paidApproved: false, roles: ['gate'] },
         },
@@ -55,8 +56,9 @@ describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first 
     const healthyFacts = resolveFacts({
       now,
       actors: null,
+      ledger: null,
       policy: {
-        retryHosts: [...DEFAULT_RETRY_HOSTS],
+        retryHosts: ['local-a', 'local-b', 'local-c'],
         hosts: {
           [absorbHost]: { health: 'healthy', paid: true, paidApproved: true, roles: ['gate'] },
         },
@@ -71,9 +73,11 @@ describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first 
     const facts = resolveFacts({
       now,
       actors: null,
+      ledger: null,
       policy: {
-        retryHosts: [...DEFAULT_RETRY_HOSTS],
+        retryHosts: ['local-a', hqHost, absorbHost, 'local-b', 'local-dead', 'local-c'],
         hosts: {
+          'local-dead': { health: 'unhealthy', roles: ['gate'] },
           [localFirst!]: { health: 'healthy', roles: ['test', 'gate'] },
           [localSecond!]: { health: 'healthy', roles: ['test', 'gate'] },
           [localThird!]: { health: 'healthy', roles: ['gate'] },
@@ -83,13 +87,13 @@ describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first 
       },
     });
     const order = rankLocalFallbackHosts(facts, () => true);
-    expect(order.slice(0, 3)).toEqual([localFirst!, localSecond!, localThird!]);
+    expect(order).toEqual(['local-a', 'local-b', 'local-c']);
     expect(order).not.toContain(hqHost);
     expect(order).not.toContain(absorbHost);
 
     // When localSecond is unreachable, localThird moves right after localFirst
     const orderSecondDown = rankLocalFallbackHosts(facts, (h) => h !== localSecond);
-    expect(orderSecondDown.slice(0, 2)).toEqual([localFirst!, localThird!]);
+    expect(orderSecondDown).toEqual(['local-a', 'local-c']);
   });
 
   test('reserve sets offline paid absorb host to 0, routes to local fallback, and re-admits on recovery', () => {
@@ -119,8 +123,9 @@ describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first 
         hostFacts: () => resolveFacts({
           now,
           actors: null,
+          ledger: null,
           policy: {
-            retryHosts: [...DEFAULT_RETRY_HOSTS],
+            retryHosts: ['local-a', 'local-b', 'local-c'],
             hosts: {
               [localFirst!]: { health: 'healthy', roles: ['test', 'gate'] },
               [localSecond!]: { health: 'healthy', roles: ['test', 'gate'] },
@@ -138,6 +143,7 @@ describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first 
         getSlots: (h) => slots[h] ?? null,
         setSlots: (h, n) => { slots[h] = n; return true; },
         hostUp: (h) => (h === absorbHost ? !offline : true),
+        hostLoad: () => 0,
         requestCapacity: () => 'ok: local fallback',
         updateAll: () => true,
         card: () => {},
@@ -147,15 +153,15 @@ describe('RELEASE-TRAFFIC-HOST-LIVENESS · guardian host liveness + local-first 
       const r1 = tick();
       expect(r1.outcome).toBe('ok');
       expect(slots[absorbHost]).toBe(0);
-      expect(slots[localFirst!]).toBe(RESERVE[localFirst!]);
-      expect(slots[localSecond!]).toBe(RESERVE[absorbHost]);
+      expect(slots[localFirst!]).toBe(5);
+      expect(slots[localSecond!]).toBe(5);
       expect(r1.fallbackHost).toBe(localSecond);
       expect(r1.offlineHosts).toEqual([absorbHost]);
 
       offline = false;
       const r2 = tick();
       expect(r2.outcome).toBe('ok');
-      expect(slots[absorbHost]).toBe(RESERVE[absorbHost]);
+      expect(slots[absorbHost]).toBe(5);
       expect(slots[localSecond!]).toBe(2);
       expect(r2.fallbackHost).toBeNull();
       expect(r2.offlineHosts).toEqual([]);

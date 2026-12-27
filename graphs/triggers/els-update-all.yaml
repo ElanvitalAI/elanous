@@ -1,5 +1,10 @@
-graph_id: els-update-all
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: els-update-all
+  version: 1.0.0
+  layer: flow
+  purpose: els update-all — install catch-up · remote hosts · seat moves at the turn boundary (resumable wave)
+cap: L3
 # UPDATE-ALL-GRAPH (대표 12-01 09:4x «update all 도 그래프러너로 변환해주세요» · 09:5x «REL 이 하게 해주세요»): `els update-all` was one
 # TS command (install catch-up → remote hosts → seat moves at the turn boundary → table · incidents) that lost its waiting seats at
 # the rail's 7 min cap (12-01 09:1x rc 124), refused without an actor, and reported «unknown number of seats» as success. Now it is
@@ -8,21 +13,13 @@ version: 1
 # R&R: rnr 레일 A = RELEASE-ROCKET (graphs/policies/liaison-map.yaml) — supervisor here, owner of every update-all incident
 # (liaison-map events.els-update-all · subscribers GUARDIAN(C) · OP) and of the recipe L-UPDATEALL-NO-ACTOR.
 supervisors:
-  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: els update-all — install catch-up · remote hosts · seat moves at the turn boundary (resumable wave)
   root: 발행국
   managed_by: trigger-registry
   description: >-
-    One wave per desired build. actor (rail ledger door — no actor = refused ⊕ rail-actor-missing incident) → install (OP guarded
-    catch-up with the CLI's terminal approval or the standing approval) → enumerate (desired = installed · listing valid · local
-    els owner present · target count known, else failed ⊕ incident) → remote (registered hosts in parallel, each its own rows;
-    a host already updated in the wave is not caught up twice) → migrate (seat-control migrate door, ≤ 4 min slice; seats not
-    yet at their turn boundary stay in the wave ledger as carried waits) → baton (every migrate exit: the automatic OP acting
-    lease goes back once OP is live on the desired build — the els server's own probe does the same without this graph) → report (rows · incidents raise/resolve · rail row
-    closed · lock released). This trigger fires while the wave is waiting and its ledger changed (each tick rewrites it), so the
-    next tick verifies the carried seats without asking them twice. ≥ 20 ticks or 3 h → failed ⊕ incident
-    els-update-all:turn-boundary-wait-exhausted. Single flight: a wave held by a live run → busy.
+    One wave per desired build. actor (rail ledger door — no actor = refused ⊕ rail-actor-missing incident) → install (OP guarded catch-up with the CLI's terminal approval or the standing approval) → enumerate (desired = installed · listing valid · local els owner present · target count known, else failed ⊕ incident) → remote (registered hosts in parallel, each its own rows; a host already updated in the wave is not caught up twice) → migrate (seat-control migrate door, ≤ 4 min slice; seats not yet at their turn boundary stay in the wave ledger as carried waits) → baton (every migrate exit: the automatic OP acting lease goes back once OP is live on the desired build — the els server's own probe does the same without this graph) → report (rows · incidents raise/resolve · rail row closed · lock released). This trigger fires while the wave is waiting and its ledger changed (each tick rewrites it), so the next tick verifies the carried seats without asking them twice. ≥ 20 ticks or 3 h → failed ⊕ incident els-update-all:turn-boundary-wait-exhausted. Single flight: a wave held by a live run → busy.
   owner: RELEASE-ROCKET
   trigger:
     condition:
@@ -32,11 +29,11 @@ loop:
           - kind: all
             of:
               - { kind: json-field, path: '{stateRoot}/els/update-all/pending.json', field: pending, equals: 'yes' }
-              - { kind: state-changed, parts: [{ file: '{stateRoot}/els/update-all/pending.json' }] }
+              - { kind: state-changed, parts: [ { file: '{stateRoot}/els/update-all/pending.json' } ] }
           - kind: all
             of:
               - { kind: json-field, path: '{stateRoot}/els/update-all/wave.json', field: phase, equals: waiting }
-              - { kind: state-changed, parts: [{ file: '{stateRoot}/els/update-all/wave.json' }] }
+              - { kind: state-changed, parts: [ { file: '{stateRoot}/els/update-all/wave.json' } ] }
       cooldown_min: 2
   goal:
     kind: file-mtime
@@ -44,18 +41,18 @@ loop:
   failure:
     goal_deadline_min: 45
     max_attempts: 1
-entry_node: actor
-terminal_nodes: [done, failed]
+entry: actor
+terminal: [ done, failed ]
 nodes:
-  - { node_id: actor, kind: agent, recipe: 'cmd:els-update-all-actor', max_visits: 1 }
-  - { node_id: install, kind: agent, recipe: 'cmd:els-update-all-install', max_visits: 1 }
-  - { node_id: enumerate, kind: agent, recipe: 'cmd:els-update-all-enumerate', max_visits: 1 }
-  - { node_id: remote, kind: agent, recipe: 'cmd:els-update-all-remote', max_visits: 1 }
-  - { node_id: migrate, kind: agent, recipe: 'cmd:els-update-all-migrate', max_visits: 1 }
-  - { node_id: baton, kind: agent, recipe: 'cmd:els-update-all-baton', max_visits: 1 }
-  - { node_id: report, kind: agent, recipe: 'cmd:els-update-all-report', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: actor, type: agent, recipe: 'cmd:els-update-all-actor', max_visits: 1 }
+  - { id: install, type: agent, recipe: 'cmd:els-update-all-install', max_visits: 1 }
+  - { id: enumerate, type: agent, recipe: 'cmd:els-update-all-enumerate', max_visits: 1 }
+  - { id: remote, type: agent, recipe: 'cmd:els-update-all-remote', max_visits: 1 }
+  - { id: migrate, type: agent, recipe: 'cmd:els-update-all-migrate', max_visits: 1 }
+  - { id: baton, type: agent, recipe: 'cmd:els-update-all-baton', max_visits: 1 }
+  - { id: report, type: agent, recipe: 'cmd:els-update-all-report', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: actor, on: outcome, map: { ok: install, busy: done, idle: done, exhausted: report, refused: failed, fail: failed, error: failed } }
   - { from: install, on: outcome, map: { ok: enumerate, fail: report, error: report } }

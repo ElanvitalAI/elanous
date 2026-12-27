@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-LIST-IS-LOCKED": {
+      "expect": "green",
+      "reason": "Real copilot graph: open list fails verify in round 1 with repair guidance, locked list passes in round 2.",
+      "greenSince": "2026-12-25 APP-LIST-IS-LOCKED"
+    }
+  }
+}

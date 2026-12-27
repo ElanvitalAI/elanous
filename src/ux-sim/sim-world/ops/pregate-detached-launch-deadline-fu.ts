@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { launchScript } from '../../../kit/gate-desk/detached.js';
 import { join } from 'node:path';
 import { submit } from '../../../kit/gate-desk/index.js';
 import { liveDeskStore, liveDispatch, loadJobKinds, runJobOnce } from '../../../kit/gate-desk/live.js';
@@ -25,6 +26,49 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       while (!existsSync(file) && Date.now() < until) await Bun.sleep(10);
       assert.ok(existsSync(file), file);
     };
+    // Pause the launcher immediately before its guarded run-directory mkdir. A file-backed clock lets each
+    // child resume immediately before, exactly at, and just after the deadline.
+    // No collector runs here: it must not hide a missing launch deadline fence.
+    const clockLib = join(root, 'clock-lib', 'Time');
+    mkdirSync(clockLib, { recursive: true });
+    writeFileSync(join(clockLib, 'HiRes.pm'), `package Time::HiRes;
+sub import { no strict 'refs'; *{caller().'::time'} = \\&time; }
+sub time () { open my $f, '<', $ENV{SIM_CLOCK} or die $!; return scalar(<$f>) / 1000; }
+1;\n`);
+    try {
+    for (const [index, ms] of [90_001, 90_000, 89_999].entries()) {
+      const dir = join(root, `boundary-${index}`), clock = join(dir, 'clock');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(clock, '0');
+      const id = String(index + 1).repeat(32);
+      const script = launchScript(id, 'echo started', { keepDays: 1, deadlineMs: 90_000, box: null });
+      const child = spawn('sh', ['-c', `perl() {
+  touch "$SIM_DIR/paused"
+  while [ ! -e "$SIM_DIR/go" ]; do sleep 0.01; done
+  command perl "$@"
+}
+${script}`], { env: { ...process.env, HOME: dir, ELANOUS_GATE_RUNS_DIR: join(dir, 'runs'),
+        PERL5LIB: join(root, 'clock-lib'), SIM_CLOCK: clock, SIM_DIR: dir }, stdio: ['ignore', 'ignore', 'pipe'], timeout: 10000 });
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      const exit = new Promise<number | null>((resolve, reject) => child.once('exit', resolve).once('error', reject));
+      await waitFor(join(dir, 'paused'));
+      writeFileSync(clock, String(ms));
+      writeFileSync(join(dir, 'go'), '');
+      const rc = await exit;
+      const runDir = join(dir, 'runs', id);
+      if (ms < 90_000) {
+        assert.equal(rc, 0, `launch before deadline must start: ${stderr}`);
+        await waitFor(join(runDir, 'receipt'));
+      } else {
+        assert.notEqual(rc, 0, 'launch at or after deadline must be refused');
+        assert.equal(existsSync(runDir), false, `launch at ${ms}ms must not create its remote directory`);
+      }
+      ctx.recorder.event('launch-deadline', { ms, rc, created: existsSync(runDir) });
+    }
+    } catch (error) {
+      return { ok: false, reason: 'remote launch deadline boundary', diff: String(error) };
+    }
     let resumed!: Promise<number | null>;
     const runner: GateRemoteRunner = {
       local: (_, args) => ({ rc: 0, stdout: args[0] === 'cat-file' ? 'commit' : head, stderr: '' }),

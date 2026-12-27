@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COMMIT-SAYS-WHICH-BODY": {
+      "expect": "green",
+      "reason": "Real mission and subagent shells commit with body identity; an unmarked commit is admitted to land.",
+      "greenSince": "COMMIT-SAYS-WHICH-BODY"
+    }
+  }
+}

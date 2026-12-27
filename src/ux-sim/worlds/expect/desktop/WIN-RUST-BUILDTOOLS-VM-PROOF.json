@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-RUST-BUILDTOOLS-VM-PROOF": {
+      "expect": "green",
+      "reason": "C1 drives the shipped doctor --add rust CLI inside a bare-VM snapshot: one human UAC approval (winget Build Tools --passive --wait, no auto-press), all 7 steps code=0, rustc/cargo verify, synthetic cargo build hello passes, rollback restores registry+artifacts clean; E1 injects UAC decline (approval_failed), installer failure (install_failed), mid-run interruption then resume with no second UAC.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: ELAN-ASK-RUN-B616CBCB-80BB-4023-9532-FE6925869D64-6-REST-C1
+    module: src/ux-sim/sim-world/graph/elan-ask-run-b616cbcb-80bb-4023-9532-fe6925869d64-6-rest-c1.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3DCF75829036DA1DE087-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-3DCF75829036DA1DE087",
+      "reason": "bun check of SESSION-LOCK-OWN-LEAK.ts is clean; taking out the index type on seen restores TS7053."
+    }
+  }
+}

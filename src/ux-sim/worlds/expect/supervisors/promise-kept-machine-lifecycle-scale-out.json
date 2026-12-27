@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-MACHINE-LIFECYCLE-SCALE-OUT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Shipped spot-workers facts tick and machineTrigger drive scale-out for gate and test-shard excess demand within authorized limits, keep when capacity covers demand, escalate with zero provisions on buy_fixed=0 or budget/VM caps, and preserve all GOAL-MACHINE-LIFECYCLE-SCALE-OUT-PROOF checks."
+    }
+  }
+}

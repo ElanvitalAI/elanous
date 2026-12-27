@@ -1,8 +1,8 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { gitAt } from '../../../git-fs/smart-run.js';
 import { crownRecordInput, decisionBusPolicyOf, syncDecisionBus } from '../../../kit/decision-bus/index.js';
 import { DecisionLedger } from '../../../decisions/decision-ledger.js';
@@ -22,7 +22,7 @@ for (const engine of ['legacy', 'graph'] as const) test(`bulk decision bus drain
     const rows = Array.from({ length: 83 }, (_, i) => `| ${i} | unique decision ${i} | «quote ${i}» |\n`).join('');
     writeFileSync(join(repo, 'docs/conductor/BULK.md'), `# Test\n\n## 변경 이력\n\n| ID | 무엇 | 왜 |\n|---|---|---|\n${rows}`);
     must(['add', 'docs']); must(['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'bulk']);
-    const graph = parse(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/decision-bus.yaml'), 'utf8')) as { nodes: Array<{ input?: Record<string, unknown> }> };
+    const graph = readGraphFile(join(import.meta.dir, '../../../../graphs/triggers/decision-bus.yaml')) as { nodes: Array<{ input?: Record<string, unknown> }> };
     const input: Record<string, unknown> = { ...graph.nodes.find(n => n.input)!.input!, ref: 'main' };
     expect(input.max_per_tick).toBe(40);
     const policy = decisionBusPolicyOf(input);

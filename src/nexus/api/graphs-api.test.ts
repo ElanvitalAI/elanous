@@ -16,6 +16,10 @@ import { handleGraphRunRoute } from '../../graph-runner/graph-run-api.js';
 import { installedGraphs } from '../../exec-requests/planner.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
 import { resetUserConfig } from '../../user-config.js';
+import { oldFormText } from '../../graph-v2/graph-document.js';
+
+/** The text a person gets in a graph of their own that began as ours. */
+const researchLoopToCopy = (): string => { const file = join(defaultGraphsDir(), 'research-loop.yaml'); return oldFormText(readFileSync(file, 'utf8'), file); };
 
 const headers = { authorization: 'Bearer owner-secret', 'sec-fetch-site': 'cross-site' };
 
@@ -35,7 +39,7 @@ test('W9c graph access grant changes another credential’s actual GET/PUT API r
   try {
     const mineDir = join(root, 'graphs');
     mkdirSync(mineDir, { recursive: true });
-    const original = readFileSync(join(defaultGraphsDir(), 'research-loop.yaml'), 'utf8')
+    const original = researchLoopToCopy()
       .replace(/^graph_id:.*$/m, 'graph_id: w9c-peer');
     writeFileSync(join(mineDir, 'w9c-peer.yaml'), original);
     const peer = `eg_${randomBytes(32).toString('hex')}`;
@@ -308,7 +312,7 @@ test('PUT of a core id is refused and a clone can be saved then listed as mine',
   }), deps);
   expect(cloned.status).toBe(201);
   const copied = readFileSync(join(mineDir, 'research-loop-mine.yaml'), 'utf8');
-  expect(copied.replace('graph_id: research-loop-mine', 'graph_id: research-loop')).toBe(original);
+  expect(copied.replace('graph_id: research-loop-mine', 'graph_id: research-loop')).toBe(researchLoopToCopy());
 
   const savedText = copied.replace('max_visits: 7', 'max_visits: 8');
   const saved = await handleGraphsPut('/v1/graphs/research-loop-mine/yaml', new Request('http://localhost/v1/graphs/research-loop-mine/yaml', {
@@ -449,7 +453,7 @@ test('CGE-SAVE: versions and revert routes require auth', async () => {
 test('CGE-SAVE: POST /v1/graphs creates a new «mine» graph with version v1; exists 409, core 403, id mismatch 400', async () => {
   const deps = { coreDir: defaultGraphsDir(), mineDir: join(mkdtempSync(join(tmpdir(), 'elanous-mine-graphs-')), 'not-yet') };
   const coreText = readFileSync(join(deps.coreDir, 'research-loop.yaml'), 'utf8');
-  const fresh = coreText.replace(/^graph_id:.*$/m, 'graph_id: cge-new');
+  const fresh = researchLoopToCopy().replace(/^graph_id:.*$/m, 'graph_id: cge-new');
   const create = (id: unknown, yaml: unknown) => handleGraphsCreate(new Request('http://localhost/v1/graphs', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, yaml }),
   }), deps);
@@ -524,4 +528,16 @@ test('CGE-SAVE: files under .versions never appear as graphs', async () => {
   expect(ids).toContain('cge-hidden');
   expect(ids).not.toContain('ghost-version');
   expect((await handleGraphsGet('/v1/graphs/ghost-version/yaml', deps.coreDir, deps)).status).toBe(404);
+});
+
+test('a clone of a graph of a person that is written as Weave stays Weave', async () => {
+  const coreDir = mkdtempSync(join(tmpdir(), 'elanous-core-graphs-')), mineDir = mkdtempSync(join(tmpdir(), 'elanous-mine-graphs-')), deps = { coreDir, mineDir };
+  const weave = "apiVersion: elanous.dev/graph/v2\ngraph: { id: my-note, version: 1.0.0, layer: flow, purpose: A note }   # mine\nentry: look\nterminal: [done]\nnodes:\n  - { id: look, type: gate, max_visits: 1 }\n  - { id: done, type: gate, max_visits: 1 }\nedges:\n  - { from: look, to: done }\n";
+  writeFileSync(join(mineDir, 'my-note.yaml'), weave);
+  const clone = (id: string, newId: string) => handleGraphsClone(`/v1/graphs/${id}/clone`, new Request(`http://localhost/v1/graphs/${id}/clone`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ newId }) }), deps);
+  const made = await clone('my-note', 'my-note-2');
+  expect([made.status, await made.json()]).toEqual([201, { id: 'my-note-2', source: 'mine', editable: true, clonedFrom: 'my-note' }]);
+  expect(readFileSync(join(mineDir, 'my-note-2.yaml'), 'utf8')).toContain('id: my-note-2');
+  expect(readFileSync(join(mineDir, 'my-note-2.yaml'), 'utf8')).toContain('apiVersion: elanous.dev/graph/v2');
 });

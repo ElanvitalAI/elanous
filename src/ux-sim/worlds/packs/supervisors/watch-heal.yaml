@@ -13,3 +13,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts
   - id: watch-heal-no-recipe
     module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts
+  - id: watch-heal-late-meter
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts

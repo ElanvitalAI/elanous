@@ -17,6 +17,7 @@ import { SPACE_HOME_PATH } from '../../../../src/nexus/members/space-home-contra
 import { reportAuthRequired } from './auth-required';
 import { buildAcpWsUrl, buildVoiceWsUrl, surfaceForwards, type DaemonConfig } from './daemon-config';
 import { debugLog } from './debug';
+import { ELANOUS_APPROVAL_ENDED_METHOD } from './elanous-ask-extensions';
 import { progressFramesPath } from './progress-frames-path';
 import type { AttachmentMeta } from './upload-attachment';
 import {
@@ -146,6 +147,8 @@ export interface PromptRequest {
   projectId?: string;
   /** The page draws a table and a page of an answer (src/acp/chat-shows.ts). */
   chatWidgets?: boolean;
+  /** Ephemeral turn: do not persist a separate session on disk. */
+  ephemeral?: boolean;
 }
 
 export interface PromptResponse {
@@ -366,7 +369,7 @@ export type AcpStateHandler = (state: AcpConnectionState, error?: Error) => void
 export type AcpRequestHandler = (params: unknown) => Promise<unknown> | unknown;
 
 export interface AcpConnection {
-  send(method: string, params: unknown): Promise<unknown>;
+  send(method: string, params: unknown, options?: { signal?: AbortSignal }): Promise<unknown>;
   on(kind: NonNullable<AcpFrame['kind']>, cb: AcpFrameHandler): () => void;
   onAny(cb: AcpFrameHandler): () => void;
   /** M4 — register an inbound request handler for a specific method
@@ -838,6 +841,7 @@ export class DaemonClient {
         ...(req.personaId !== undefined ? { personaId: req.personaId } : {}),
         ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
         ...(req.chatWidgets === true ? { chatWidgets: true } : {}),
+        ...(req.ephemeral === true ? { ephemeral: true } : {}),
       }),
     };
     if (handlers.signal) init.signal = handlers.signal;
@@ -1614,6 +1618,7 @@ export class DaemonClient {
     personas: Array<{
       personaId: string;
       displayName: string;
+      bot?: { connections: readonly string[]; automations: readonly string[] };
       description?: string;
       brand?: string;
       primaryModel?: string;
@@ -1718,6 +1723,8 @@ class AcpConnectionImpl implements AcpConnection {
    *  token. A shared core serves many consumer leases, so a lease disposer
    *  must remove only the handler it registered. */
   private requestHandlers = new Map<string, Map<symbol, AcpRequestHandler>>();
+  // A replay can arrive while React is attaching the card handler after session/load.
+  private earlyPermissions: Array<{ id: string | number; params: unknown; /** null = the question waits for the person */ deadline: number | null }> = [];
   private readyPromise: Promise<string>;
   private readonly sessionHandlers = new Set<(id: string) => void>();
   private readonly stateHandlers = new Set<AcpStateHandler>();
@@ -1776,7 +1783,7 @@ class AcpConnectionImpl implements AcpConnection {
           terminal: false,
           _meta: {
             elanous: {
-              ui: { showModal: true, showToast: true, updateStatusPill: true, usage: false },
+              ui: { showModal: true, showToast: true, updateStatusPill: true, usage: true },
               term: { terminalOutput: true, terminalExit: true, terminalFrame: true },
               // M4 of PLAN-ask-user-question-cross-surface-2026-05-13 —
               // PWA renders the native AskUserQuestion modal (shadcn
@@ -1836,20 +1843,34 @@ class AcpConnectionImpl implements AcpConnection {
     });
   }
 
-  private sendRaw(method: string, params: unknown): Promise<unknown> {
+  private sendRaw(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(new Error('ACP request cancelled'));
     if (this.stateValue === 'FAILED' || this.stateValue === 'CLOSED' || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(this.stateError ?? new Error(`socket is ${this.stateValue}`));
     }
     const id = this.nextId++;
     const frame: AcpFrame = { jsonrpc: '2.0', id, method, params };
-    debugLog('webterm.acp.send', { method, id });
+    if (method !== 'elanous/debug-logs/ingest') debugLog('webterm.acp.send', { method, id }); // sending the log is not itself logged
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const finish = () => signal?.removeEventListener('abort', abort);
+      const abort = () => {
+        if (!this.pending.has(id)) return;
+        const pending = this.pending.get(id)!;
+        this.pending.delete(id);
+        pending.reject(new Error('ACP request cancelled'));
+        this.closeIfUnused();
+      };
+      this.pending.set(id, {
+        resolve: (value) => { finish(); resolve(value); },
+        reject: (error) => { finish(); reject(error); },
+      });
+      signal?.addEventListener('abort', abort, { once: true });
       // ndjson framing — daemon-side ndJsonStream parses by '\n'.
       // Without the terminator, the server-side parser holds the frame
       // in its buffer indefinitely (no handler dispatch, no response).
       try { this.ws.send(JSON.stringify(frame) + '\n'); } catch (e) {
         this.pending.delete(id);
+        finish();
         reject(e);
         this.closeIfUnused();
       }
@@ -1934,6 +1955,7 @@ class AcpConnectionImpl implements AcpConnection {
   private rejectPending(error: Error): void {
     this.pending.forEach((pending) => pending.reject(error));
     this.pending.clear();
+    this.earlyPermissions.length = 0;
   }
 
   private notifyTerminal(): void {
@@ -1962,17 +1984,19 @@ class AcpConnectionImpl implements AcpConnection {
     }
   }
 
-  async send(method: string, params: unknown): Promise<unknown> {
+  async send(method: string, params: unknown, options?: { signal?: AbortSignal }): Promise<unknown> {
+    const signal = options?.signal;
     // WT-S-1.5 — public sends wait for handshake. Internal handshake
     // sends use sendRaw to avoid recursion.
     await this.readyPromise.catch(() => undefined);
+    if (signal?.aborted) throw new Error('ACP request cancelled');
     // CHAT-STOP-REALLY-STOPS — ACP defines cancel as a notification: no id, no reply. As a request the server refused it.
     if (method === 'session/cancel') {
       if (this.isTerminal || this.ws.readyState !== WebSocket.OPEN) throw this.stateError ?? new Error(`socket is ${this.stateValue}`);
       this.ws.send(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
       return undefined;
     }
-    return this.sendRaw(method, params);
+    return this.sendRaw(method, params, signal);
   }
 
   on(kind: NonNullable<AcpFrame['kind']>, cb: AcpFrameHandler): () => void {
@@ -1998,6 +2022,14 @@ class AcpConnectionImpl implements AcpConnection {
       this.requestHandlers.set(method, handlers);
     }
     handlers.set(token, handler);
+    if (method === 'session/request_permission') {
+      for (const request of this.earlyPermissions.splice(0)) {
+        const remaining = request.deadline === null ? null : request.deadline - Date.now();
+        if (remaining !== null && remaining <= 0) { this.sendResponse({ jsonrpc: '2.0', id: request.id, result: { outcome: { outcome: 'cancelled' }, _meta: { reason: 'timeout' } } }, method); continue; }
+        const params = request.params as Record<string, unknown>;
+        void this.handleInboundRequest(request.id, method, { ...params, _meta: { ...(params._meta as object), elanousApprovalTimeoutMs: remaining } }, handler);
+      }
+    }
     return () => {
       const current = this.requestHandlers.get(method);
       if (!current) return;
@@ -2125,7 +2157,7 @@ class AcpConnectionImpl implements AcpConnection {
       });
     }
     // Resolve pending RPC
-    if (frame.id !== undefined && this.pending.has(frame.id)) {
+    if (frame.id !== undefined && !frame.method && this.pending.has(frame.id)) {
       const p = this.pending.get(frame.id)!;
       this.pending.delete(frame.id);
       if (frame.error) p.reject(Object.assign(new Error(frame.error.message), { data: frame.error.data }));
@@ -2151,7 +2183,26 @@ class AcpConnectionImpl implements AcpConnection {
       frame.id !== undefined
       && frame.method
     ) {
-      void this.sendErrorResponse(frame.id, -32601, `method not found: ${frame.method}`);
+      if (frame.method === 'session/request_permission' && this.earlyPermissions.length < 32) {
+        const params = frame.params as { _meta?: { elanousApprovalTimeoutMs?: unknown } } | null;
+        const timeout = params?._meta?.elanousApprovalTimeoutMs;
+        if (timeout === null) this.earlyPermissions.push({ id: frame.id, params: frame.params, deadline: null });
+        else if (typeof timeout === 'number' && Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 2_147_483_647) {
+          this.earlyPermissions.push({ id: frame.id, params: frame.params, deadline: Date.now() + timeout });
+        } else {
+          void this.sendErrorResponse(frame.id, -32602, 'invalid approval timeout');
+        }
+      } else {
+        void this.sendErrorResponse(frame.id, -32601, `method not found: ${frame.method}`);
+      }
+    }
+    // The question ended before the card had anywhere to open: it does not open afterwards.
+    if (frame.id === undefined && frame.method === ELANOUS_APPROVAL_ENDED_METHOD) {
+      const ended = frame.params as { sessionId?: unknown; toolCallId?: unknown } | null;
+      this.earlyPermissions = this.earlyPermissions.filter(({ params }) => {
+        const asked = params as { sessionId?: unknown; toolCall?: { toolCallId?: unknown } } | null;
+        return asked?.sessionId !== ended?.sessionId || asked?.toolCall?.toolCallId !== ended?.toolCallId;
+      });
     }
     // Notification dispatch
     if (frame.kind) {
@@ -2182,8 +2233,8 @@ class AcpConnectionLease implements AcpConnection {
   get ready(): Promise<string> { return this.core.ready; }
   get readyState(): number { return this.core.readyState; }
   get state(): AcpConnectionState { return this.core.state; }
-  send(method: string, params: unknown): Promise<unknown> {
-    return this.closed ? Promise.reject(new Error('ACP lease released')) : this.core.send(method, params);
+  send(method: string, params: unknown, options?: { signal?: AbortSignal }): Promise<unknown> {
+    return this.closed ? Promise.reject(new Error('ACP lease released')) : this.core.send(method, params, options);
   }
   on(kind: NonNullable<AcpFrame['kind']>, cb: AcpFrameHandler): () => void {
     return this.closed ? () => {} : this.track(this.core.on(kind, cb));

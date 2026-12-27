@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PWA-HOME-LOADING-NOT-OFFLINE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 PWA-HOME-LOADING-NOT-OFFLINE",
+      "reason": "Until the first home answer the health strip says it is loading. Only a refused connection says Can't reach Elanous."
+    }
+  }
+}

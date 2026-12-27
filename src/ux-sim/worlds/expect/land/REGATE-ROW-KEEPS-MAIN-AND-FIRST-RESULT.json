@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/REGATE-ROW-KEEPS-MAIN-AND-FIRST-RESULT": {
+      "expect": "green",
+      "reason": "The train records its re-gate facts and immutable observed results across retries.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

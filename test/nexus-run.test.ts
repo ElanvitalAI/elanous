@@ -27,8 +27,8 @@ beforeEach(() => {
   process.env.ELANOUS_NEXUS_DIR = tmpRoot;
 });
 
-afterEach(() => {
-  drainNexusBoots();
+afterEach(async () => {
+  await drainNexusBoots();
   if (prevEnv === undefined) delete process.env.ELANOUS_NEXUS_DIR;
   else process.env.ELANOUS_NEXUS_DIR = prevEnv;
   try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -55,16 +55,16 @@ describe('runNexus (detachForTesting)', () => {
     const order: string[] = [];
     const releaseFirst = first!.release;
     const releaseSecond = second!.release;
-    first!.release = () => { order.push('first'); releaseFirst(); };
-    second!.release = () => { order.push('second'); releaseSecond(); throw new Error('release probe'); };
+    first!.release = async () => { order.push('first'); await releaseFirst(); };
+    second!.release = async () => { order.push('second'); await releaseSecond(); throw new Error('release probe'); };
 
     expect(existsSync(nexusLockPath())).toBe(true);
     expect(existsSync(nexusRuntimePath())).toBe(true);
-    expect(() => drainNexusBoots()).toThrow(AggregateError);
+    await expect(drainNexusBoots()).rejects.toThrow(AggregateError);
     expect(order).toEqual(['second', 'first']);
     expect(existsSync(nexusLockPath())).toBe(false);
     expect(existsSync(nexusRuntimePath())).toBe(false);
-    expect(() => drainNexusBoots()).not.toThrow();
+    await expect(drainNexusBoots()).resolves.toBeUndefined();
     expect(order).toEqual(['second', 'first']);
   });
 
@@ -92,7 +92,7 @@ describe('runNexus (detachForTesting)', () => {
     expect(handle!.registry.has('webterm:1')).toBe(false);
     expect(handle!.registry.list()).toHaveLength(1);
 
-    handle!.release();
+    await handle!.release();
     expect(existsSync(nexusLockPath())).toBe(false);
     expect(existsSync(nexusRuntimePath())).toBe(false);
   });
@@ -110,7 +110,7 @@ describe('runNexus (detachForTesting)', () => {
       // manually after pushing the PR.
       expect(handle).toBeDefined();
     } finally {
-      handle!.release();
+      await handle!.release();
     }
   });
 
@@ -120,11 +120,11 @@ describe('runNexus (detachForTesting)', () => {
       const second = await bootNexus({ detachForTesting: true, force: true });
       expect(second).toBeDefined();
       expect(readNexusLock()!.pid).toBe(process.pid);
-      second!.release();
+      await second!.release();
     } finally {
       // first.release is now a no-op (lock points at second's identity
       // before that called release). Either way: cleanup is best-effort.
-      first!.release();
+      await first!.release();
     }
   });
 });

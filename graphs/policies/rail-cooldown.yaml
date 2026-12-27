@@ -1,0 +1,2 @@
+# Default for the rail trigger; operators can override it through ops-value.
+cooldown_min: 1

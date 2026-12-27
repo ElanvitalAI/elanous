@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-SIGN-TIME-STARTS-AFTER-PLANNING": {
+      "expect": "green",
+      "greenSince": "JUDGE-SIGN-TIME-STARTS-AFTER-PLANNING",
+      "reason": "A round after a cut one signs for its whole recovery time, counted from the end of planning, and never into the time of the report."
+    }
+  }
+}

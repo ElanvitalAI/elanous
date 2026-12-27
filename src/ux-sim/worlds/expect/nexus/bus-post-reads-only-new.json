@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/BUS-POST-READS-ONLY-NEW": {
+      "expect": "green",
+      "reason": "busPost, busAck, msg post, and DecisionCardService.tick() parse only newly added stream lines, preserve keys/conflicts/ID order across cross-process writes, torn lines, rollups, replacements, and read failures, and keep the daemon responsive over a 32 MB stream.",
+      "greenSince": "2026-12-25 SCENE-WRITE-BUS-POST-READS-ONLY-NEW"
+    }
+  }
+}

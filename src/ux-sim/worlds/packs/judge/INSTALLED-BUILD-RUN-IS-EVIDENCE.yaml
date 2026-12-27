@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: INSTALLED-BUILD-RUN-IS-EVIDENCE
+    module: src/ux-sim/sim-world/judge/INSTALLED-BUILD-RUN-IS-EVIDENCE.ts

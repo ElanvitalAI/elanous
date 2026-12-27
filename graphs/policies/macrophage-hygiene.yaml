@@ -62,6 +62,7 @@ hand_wt_age:
   salvage_dir: _salvage
   salvage_max_mb: 256                    # a dirty tree whose patch is bigger is kept (reported), never removed unsaved
   origin_ask_sec: 30                     # one listing of origin per pass; no answer in time = every folder that needs it is kept
+  origin_unasked_notify_above: 10        # notify GUARDIAN with folder names when a pass leaves more than this many folders origin could not answer for
   host_timeout_sec: 40                   # host call budget (held hosts return the current pass)
   run_stale_min: 60                      # a pass lock older than this (its pid gone) is taken over
   pressure:
@@ -79,7 +80,7 @@ hand_wt_age:
 # whose receipt stays. Any other name is somebody's work and is never looked at.
 test_folders:
   roots: [/tmp, /var/tmp]
-  name_prefixes: [elanous-test-, elanous-deterministic-test-, lg-nonrepo-, elanous-install-, brain-route-cli-, brain-door-, code-brain-cache-]
+  name_prefixes: [elanous-test-, elanous-deterministic-test-, lg-nonrepo-, elanous-install-, brain-route-cli-, brain-door-, code-brain-cache-, elanous-gate-remote-, elt-]
   idle_hours: 4
   max_seconds: 1200
   batch: 200                           # processes are read again before each batch is removed

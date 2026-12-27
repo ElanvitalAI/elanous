@@ -44,8 +44,8 @@ export function sendOrder(door: OrderDoor, argv: readonly string[], symptom: str
   const add = door(['release', 'checklist', 'add', cell, title,
     // owner = the seat accountable for it (the hand that takes it holds the lease) · due = the release it is on
     ...(o.version ? ['--version', o.version] : []), '--priority', 'P0', '--kind', 'code', '--owner', route?.owner ?? routes.default_owner,
-    // the cell door refuses a code cell that names no path (12-22: every such order was lost and the CEO tick ended rc 1)
-    '--ref', 'graphs/policies/order-routes.yaml', '--body', body,
+    // The cell door requires both a source path and a runnable proof scene.
+    '--ref', 'graphs/policies/order-routes.yaml', '--body', `${body}\n대상 경로: graphs/policies/order-routes.yaml`, '--proof-universe', 'sim', '--proof-command', `eln sim run 'supervisors/GOAL-${cell}-PROOF'`,
     '--done', done]);
   // The cell from an earlier order is the same outcome.
   return add.rc === 0 || add.out.includes(`이미 있는 칸: ${cell}`) ? { rc: 0, out: `${symptom}→cell ${cell}`, routed } : add;

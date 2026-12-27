@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/hand-tui-wedged-after-enospc.ts",
+  "reason": "Scenario helper consumed by the registered HAND-TUI-WEDGED-AFTER-ENOSPC world; the supervisor scene is the catalog entry point."
+}

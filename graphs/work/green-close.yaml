@@ -1,19 +1,25 @@
 # GREEN-CLOSE-RECIPE: deterministic evidence walk; no checklist writes.
-graph_id: green-close
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: green-close
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 launcher: graph-run
-entry_node: e1
-terminal_nodes: [done, failed]
+entry: e1
+terminal: [ done, failed ]
 nodes:
-  - { node_id: e1, kind: observe, recipe: 'cmd:e1', max_visits: 1 }
-  - { node_id: e2, kind: gate, recipe: 'cmd:e2', max_visits: 1 }
-  - { node_id: e3, kind: judge, recipe: 'cmd:e3', max_visits: 1 }
-  - { node_id: produce, kind: observe, recipe: 'cmd:produce', max_visits: 1 }
-  - { node_id: boundary, kind: gate, recipe: 'cmd:boundary', max_visits: 1 }
-  - { node_id: make-test, kind: agent, recipe: 'cmd:make-test', max_visits: 1 }
-  - { node_id: result, kind: observe, recipe: 'cmd:result', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: e1, type: observe, recipe: 'cmd:e1', max_visits: 1 }
+  - { id: e2, type: gate, recipe: 'cmd:e2', max_visits: 1 }
+  - { id: e3, type: judge, recipe: 'cmd:e3', max_visits: 1 }
+  - { id: produce, type: observe, recipe: 'cmd:produce', max_visits: 1 }
+  - { id: boundary, type: gate, recipe: 'cmd:boundary', max_visits: 1 }
+  - { id: make-test, type: agent, recipe: 'cmd:make-test', max_visits: 1 }
+  - { id: result, type: observe, recipe: 'cmd:result', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - from: e1
     on: outcome

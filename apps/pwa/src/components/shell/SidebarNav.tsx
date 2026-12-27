@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, Suspense, useEffect, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { ChevronDown, X } from 'lucide-react';
@@ -8,9 +8,10 @@ import { cn } from '@/lib/utils';
 import { usePwaRole } from '@/lib/pwa-role';
 import { routeMaturity } from '@/lib/route-maturity';
 import { useShowBeta } from '@/lib/show-beta';
-import { NAV_SHOW_HIDDEN_KEY, NAV_SHOW_LABS_KEY, NAV_GROUPS, SIDEBAR_NAV_ITEMS, navItemActive, visibleNavGroups, type NavGroupId } from './sidebar-nav-items';
+import { NAV_SHOW_HIDDEN_KEY, NAV_SHOW_LABS_KEY, NAV_GROUPS, SIDEBAR_NAV_ITEMS, navItemActive, sidebarRoutePath, visibleNavGroups, type NavGroupId } from './sidebar-nav-items';
 import { NavSearchProbe } from './NavSearchProbe';
 import { useHitlDecisions } from '@/components/hitl/hitl-store';
+import { HeadquartersEntry } from '@/components/hq/HeadquartersEntry';
 import { hitlBadgeCount } from '@/lib/hitl-card';
 import { NAV_PREFS_EVENT, readFlag } from './nav-visibility-prefs';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
@@ -20,6 +21,10 @@ import { desktopModeEntry, desktopModeView, DESKTOP_MODE_EVENT, DESKTOP_MODE_QUE
 import { PinnedApps } from '@/components/apps/PinnedApps';
 import { useLimitedMode, WslBadge, wslBadgeText } from './LimitedModeBanner';
 import { DesktopRail } from './DesktopRail';
+import { mayUseFeature } from '../../../../../src/members/feature-access-rules';
+import type { FeatureViewer } from '../../../../../src/members/feature-access-rules';
+import { useWords } from '@/lib/screen-words';
+import { useFeatureViewer } from '@/lib/use-feature-viewer';
 
 const NAV_ITEMS = SIDEBAR_NAV_ITEMS;
 
@@ -33,6 +38,8 @@ function normalizePath(p: string): string {
 }
 
 interface Props {
+  /** Facts supplied by the authenticated account service, when available. */
+  viewer?: FeatureViewer;
   /** Mobile drawer dismissal — fires after a nav click so the drawer
    *  doesn't stay open over the destination. md+ inline mode also
    *  benefits (auto-collapse on navigate keeps content area maximal). */
@@ -46,7 +53,10 @@ interface Props {
   compact?: boolean;
 }
 
-export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {}) {
+export function SidebarNav({ onNavigate, onClose, compact = false, viewer }: Props = {}) {
+  const sessionViewer = useFeatureViewer();
+  viewer ??= sessionViewer;
+  const t = useWords();
   const { mode, locale } = useLimitedMode();
   const pathname = usePathname();
   const current = normalizePath(pathname ?? '/');
@@ -91,7 +101,7 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
   // Settings at the bottom, advanced routes under Settings → Advanced.
   // DESKTOP-HITL-CARD — the rail badge on Work: open decisions whose tier earns a badge.
   const needsYou = hitlBadgeCount(useHitlDecisions().decisions);
-  const webGroups = visibleNavGroups(NAV_ITEMS, prefs, role, { showBeta });
+  const webGroups = visibleNavGroups(NAV_ITEMS, prefs, role, { showBeta, viewer });
   // DESKTOP-BROWSER-RAIL — action items (Browser): not a screen — they act on the cells page (their route).
   const router = useRouter();
   const runRailAction = (entry: DesktopRailEntry): void => {
@@ -117,6 +127,7 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
     const Icon = item.icon;
     const wslBadge = wslBadgeText(mode, locale, item.href);
     const experimental = role === 'general' && showBeta && item.href !== '/settings' && routeMaturity(item.href) === 'beta';
+    const featureState = mayUseFeature(sidebarRoutePath(item.href).slice(1), viewer).state; // 출처: sidebar href is an absolute route.
     return (
       <li key={item.href} className="group/nav relative">
         <Link
@@ -146,6 +157,8 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
             )}
           />
           {!compact && item.label}
+          {!compact && featureState === 'preview' && <span>{t('Preview')}</span>}
+          {!compact && featureState === 'hidden' && <span>{t('Not yet public')}</span>}
           {wslBadge && <WslBadge label={wslBadge} compact={compact} />}
           {item.href === '/work' && needsYou > 0 && (
             <span data-elanous-rail-badge="work" aria-label={`${needsYou} need you`} title={`${needsYou} need you`}
@@ -187,33 +200,38 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
       {onClose && !compact && (
         <div className="flex items-center justify-between px-3 pt-3 pb-1">
           <span className="text-[10px] font-medium uppercase tracking-wide text-sidebar-foreground/50">
-            menu
+            {t('Menu')}
           </span>
           <button
             type="button"
             onClick={onClose}
-            aria-label="close menu"
-            title="close menu"
+            aria-label={t('close menu')}
+            title={t('close menu')}
             className="rounded-md p-1.5 text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
       )}
+      {/* In a low window the whole list scrolls here, the groups at the bottom with it: the page itself never does. */}
+      <div data-elanous-menu-scroll className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       {shell.desktop ? (
         // DESKTOP-RAIL-EMOJI-MENU — the desktop rail is the policy's ten emoji rows, in its order (DesktopRail).
         <DesktopRail current={current} search={search} compact={compact} advanced={shell.advanced} enterprise={shell.enterprise}
-          desktopMode={desktopMode} needsYou={needsYou} onNavigate={onNavigate} onAction={runRailAction} />
+          desktopMode={desktopMode} needsYou={needsYou} onNavigate={onNavigate} onAction={runRailAction} viewer={viewer} />
       ) : (<>
       <div className={cn('flex-1 space-y-2', compact ? 'px-1 py-2' : 'px-2 py-3')}>
         {NAV_GROUPS.map((group) => {
           const items = groups.main.filter((item) => item.group === group.id);
-          if (items.length === 0) return null;
+          // HQ-MENU — «Headquarters» stands right under Chat.
+          const headquarters = group.id === 'talk' ? <HeadquartersEntry variant={compact ? 'rail' : 'row'} onNavigate={onNavigate} /> : null;
+          if (items.length === 0) return headquarters && <div key={group.id}>{headquarters}</div>;
           const Icon = group.icon;
           const first = items[0]!;
           const wslBadge = wslBadgeText(mode, locale, first.href);
           return (
-            <section key={group.id} aria-label={group.label}>
+            <Fragment key={group.id}>
+            <section aria-label={group.label}>
               {/* The desktop rail is short (Home · Chats · Settings): every item is its own icon, never a group. */}
               {(!compact && items.length === 1) || shell.desktop ? (
                 <ul className="space-y-1">{items.map(renderItem)}</ul>
@@ -239,6 +257,8 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
                 </>
               )}
             </section>
+            {headquarters}
+            </Fragment>
           );
         })}
       </div>
@@ -249,6 +269,7 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
       {groups.hidden.length > 0 && (
         <NavGroup label="Hidden" compact={compact}>{groups.hidden.map(renderItem)}</NavGroup>
       )}
+      </div>
     </nav>
   );
 }

@@ -47,6 +47,7 @@ export type CriterionSide = Partial<Pick<ButlerPorts, 'decomposeCriterion' | 'ju
   readonly fus?: FuLedger;
   /** JUDGE-SIM-RECEIPT: the sim world summaries on this board (the live reads <root>/sim-world/<runId>/summary.json). */
   readonly simSummaries?: ButlerPorts['simSummaries'];
+  readonly simSourceAt?: ButlerPorts['simSourceAt'];
 };
 
 /** One wake over one universe: cells ⊕ merged PRs ⊕ (optional) land-steward sweep rows. */
@@ -93,6 +94,7 @@ export async function wake(ctx: SimWorldScenarioContext, tag: string, engine: Si
       ...(criterion.decomposeCriterion ? { decomposeCriterion: criterion.decomposeCriterion } : {}),
       ...(criterion.judgeCriterion ? { judgeCriterion: criterion.judgeCriterion } : {}),
       ...(criterion.simSummaries ? { simSummaries: criterion.simSummaries } : {}),
+      ...(criterion.simSourceAt ? { simSourceAt: criterion.simSourceAt } : {}),
     } : {}),
     ...(more?.ports ?? {}),
   };

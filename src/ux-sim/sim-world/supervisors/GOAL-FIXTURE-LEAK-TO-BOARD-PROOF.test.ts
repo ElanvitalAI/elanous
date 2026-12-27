@@ -31,6 +31,7 @@ test('SimKit refuses live writes across restart and work next skips owned and un
     expect(await scene.run({ ...options, universeRoot, scenarioId: scene.id, random: () => 0.5,
       recorder: createSimWorldRecorder({ ...options, dir: universeRoot, scenario: scene.id }),
       device: () => { throw new Error('No device required'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     })).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 35000);

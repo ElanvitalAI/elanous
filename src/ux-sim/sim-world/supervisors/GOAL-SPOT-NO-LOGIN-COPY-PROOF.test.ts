@@ -4,9 +4,10 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mirrorTargets } from '../../../../graphs/loop-agents/guardian/nodes/codex-mirror.js';
+import { mirrorTargets, runNode, type NodeDeps } from '../../../../graphs/loop-agents/guardian/nodes/codex-mirror.js';
 import { loadHostTagSchema, type ResourceFacts } from '../../../kit/resource-facts/index.js';
-import { issueCodexLease, type CodexLeaseDeps } from '../../../secret/codex-lease.js';
+import { CODEX_LEASE_REMOTE_DIR, issueCodexLease, revokeCodexLease, type CodexLeaseDeps } from '../../../secret/codex-lease.js';
+import { readLeaseRecords, secretLeaseStorePath } from '../../../secret/lease-store.js';
 import { installRemoteCodexAccess, installRemoteCodexAccessBatch, installRemoteCodexCliMirror, installRemoteGrokAccess, installRemoteProviderAccessMirrors,
   type SshRunner } from '../../../task-agent/parent-host.js';
 
@@ -42,7 +43,7 @@ test('no door sends a login to a spot, by any of its names; a server we keep sti
   const { ledger, state } = seat(); const sent: string[] = [];
   const ssh: SshRunner = host => { sent.push(host); return { status: 0, stdout: '', stderr: '' }; };
   for (const [name, door] of Object.entries(doors)) {
-    for (const host of ['rented', 'RENTED', 'ubuntu@rented', 'rented.tail.example', '100.64.0.7', '192.0.2.7']) expect(() => door(host, ssh), `${name} → ${host}`).toThrow(REFUSED);
+    for (const host of ['rented', 'RENTED', 'ubuntu@rented', 'rented.', ' Rented.tail.example. ', '100.64.0.7', '192.0.2.7']) expect(() => door(host, ssh), `${name} → ${host}`).toThrow(REFUSED);
     expect(sent).toEqual([]);
     door('fixed', ssh); door('100.64.0.70', ssh); expect(sent.splice(0)).toEqual(['fixed', '100.64.0.70']);
   }
@@ -63,7 +64,17 @@ test('the Codex lease refuses a spot on issue and on renewal, before the owner l
   for (const renew of [false, true]) await expect(issueCodexLease({ to: 'rented', renew }, deps)).rejects.toMatchObject({ reason: 'spot-host' });
   expect([read, sent]).toEqual([0, []]);
   await expect(issueCodexLease({ to: 'fixed' }, deps)).rejects.not.toMatchObject({ reason: 'spot-host' });   // passes this door, stops at the empty owner store
+  // A spot that already holds a lease can still be made to give it back, with or without a readable fleet ledger.
+  const store = secretLeaseStorePath(root), row = (leaseId: string) => ({ leaseId, kind: 'oauth', provider: 'codex', account: 'team', owner: 'hq', issuedAt: 1, expiresAt: until,
+    target: { kind: 'host', host: 'rented', remoteDir: CODEX_LEASE_REMOTE_DIR } });
+  writeFileSync(store, JSON.stringify({ version: 1, leases: [row('old-1')] })); sent.length = 0;
+  const back = { ...deps, ssh: (host: string) => { sent.push(host); return { status: 0, stdout: 'ok', stderr: '' }; } };
+  expect(revokeCodexLease({ to: 'rented' }, back).revoked).toMatchObject([{ leaseId: 'old-1' }]);
   rmSync(ledger);
+  writeFileSync(store, JSON.stringify({ version: 1, leases: [row('old-2')] }));
+  expect(revokeCodexLease({ leaseId: 'old-2' }, back).revoked).toMatchObject([{ leaseId: 'old-2' }]);
+  expect(sent).toEqual(['rented', 'rented']);
+  expect(readLeaseRecords(store).every(r => r.revokedAt !== undefined)).toBe(true);
   await expect(issueCodexLease({ to: 'fixed' }, deps)).rejects.toMatchObject({ reason: 'spot-host' });
 });
 
@@ -72,6 +83,13 @@ test('the 30-min mirror leaves a spot with the hand role out and says why', () =
   const host = (name: string) => ({ host: name, state: 'active', health: 'healthy', registryHealth: 'ready', roles: ['hand', 'gate'], tags: ['role:hand', 'role:gate'], hq: false, source: 'ledger' });
   const facts = { hosts: [host('rented'), host('fixed')] } as unknown as ResourceFacts;
   expect(mirrorTargets(facts, loadHostTagSchema())).toMatchObject({ targets: ['fixed'], skipped: [{ host: 'rented', reason: 'spot' }] });
-  rmSync(ledger);
-  expect(mirrorTargets(facts, loadHostTagSchema()).targets).toEqual([]);
+  // An unread ledger is a failed run with a cause, not a quiet run that mirrored nobody. No login goes out.
+  const root = temp(); let pushed = 0;
+  const deps: NodeDeps = { stateRoot: root, now: () => new Date(), facts: () => facts, schema: loadHostTagSchema, renewRelay: () => [], push: () => { pushed++; return { rc: 0, line: 'ok' }; } };
+  expect(runNode('targets', deps)).toMatchObject({ outcome: 'ok', targets: ['fixed'] });
+  expect([runNode('push', deps).outcome, pushed]).toEqual(['ok', 1]);
+  writeFileSync(ledger, '{');
+  expect(() => runNode('targets', deps)).toThrow();
+  expect([runNode('push', deps).outcome, pushed]).toEqual(['error', 1]);
+  expect(JSON.stringify(runNode('autopsy', deps))).toContain('targets-failed');
 });

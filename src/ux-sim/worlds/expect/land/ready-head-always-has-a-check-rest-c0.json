@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/READY-HEAD-ALWAYS-HAS-A-CHECK-REST-C0": {
+      "expect": "green",
+      "reason": "The delivered receipt supply scene stays green and a fresh ready head receives exactly one check before landing.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

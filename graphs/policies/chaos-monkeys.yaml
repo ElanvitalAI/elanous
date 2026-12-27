@@ -16,7 +16,7 @@ policy:
   reinject: true              # every drill runs twice in the same universe → MTTR change ⊕ memory update are measured
   ledger: chaos/drills.jsonl  # under the universe state root
   healer_class:               # who healed → class (self-heal % counts `elan` only)
-    elan: [NEXUS, GUARDIAN, OP-ORGAN, COS, RUN-DOCTOR, TRAIN-MANAGER, JUDGE-BUTLER, REVIEW-LOOP, LIAISON, IMMUNE, MACROPHAGE, FED-AUDITOR]
+    elan: [NEXUS, GUARDIAN, OP-ORGAN, COS, RUN-DOCTOR, TRAIN-MANAGER, JUDGE-BUTLER, REVIEW-LOOP, LIAISON, IMMUNE, MACROPHAGE, FED-AUDITOR, FLEET-AUDIT, BRD, INCIDENT-LEDGER, SERVE-UPGRADE-WATCH, BOTTLENECK-DOCTOR]
     claude-op: [CLAUDE-OP]
     crown: [CROWN]
   live:
@@ -458,6 +458,79 @@ monkeys:
     expect: { detect_by: [IMMUNE], heal_by: [IMMUNE] }
     mttr_budget_min: 4          # two measured false positives = two ticks
     universes: [sim]
+    live: { allowed: false, reversible: true }
+
+  # ── Alive-but-lying diagnosis drills (CHAOS-LYING-DIAGNOSIS-DRILLS) ────────────────────────────────────────────────────
+  - id: lying.control-kpi-ok
+    family: lying-diagnosis-monkey
+    stage: 1
+    antigen: diagnosis.false-green-control-kpi
+    title: "제어 KPI ok 이지만 주 KPI 6h 위반 · 행동 0 → 거짓 초록 · 아픔 감지"
+    door: lying-diagnosis
+    inject: { kind: control-kpi-ok }
+    expect: { detect_by: [FLEET-AUDIT], heal_by: [FLEET-AUDIT] }
+    mttr_budget_min: 2
+    universes: [sim, test]
+    live: { allowed: false, reversible: true }
+
+  - id: lying.green-inventory
+    family: lying-diagnosis-monkey
+    stage: 1
+    antigen: diagnosis.green-inventory-flow-miss
+    title: "재고 초록(52) 이지만 흐름 11/h 미달 → 두뇌 조치 없음 거절 · ask-dsp 대체"
+    door: lying-diagnosis
+    inject: { kind: green-inventory }
+    expect: { detect_by: [BRD], heal_by: [BRD] }
+    mttr_budget_min: 2
+    universes: [sim, test]
+    live: { allowed: false, reversible: true }
+
+  - id: lying.ledger-rotation
+    family: lying-diagnosis-monkey
+    stage: 1
+    antigen: diagnosis.ledger-rotation-amnesia
+    title: "원장 회전 뒤에도 낡은 사건 시계·폭주 횟수·해결 상태가 유지된다"
+    door: lying-diagnosis
+    inject: { kind: ledger-rotation }
+    expect: { detect_by: [INCIDENT-LEDGER], heal_by: [INCIDENT-LEDGER] }
+    mttr_budget_min: 2
+    universes: [sim, test]
+    live: { allowed: false, reversible: true }
+
+  - id: lying.old-version-process
+    family: lying-diagnosis-monkey
+    stage: 1
+    antigen: diagnosis.old-version-process
+    title: "설치본 current 가 바뀐 뒤에도 옛 판 프로세스가 살아 있으면 드레인·재기동을 감지한다"
+    door: lying-diagnosis
+    inject: { kind: old-version-process }
+    expect: { detect_by: [SERVE-UPGRADE-WATCH], heal_by: [SERVE-UPGRADE-WATCH] }
+    mttr_budget_min: 2
+    universes: [sim, test]
+    live: { allowed: false, reversible: true }
+
+  - id: lying.swap-pressure
+    family: lying-diagnosis-monkey
+    stage: 1
+    antigen: diagnosis.swap-pressure-self-mail
+    title: "가용 메모리 87% 이지만 스왑 94% 자기 우편 → 깨어나 확인 1회 · OP 카드 1건"
+    door: lying-diagnosis
+    inject: { kind: swap-pressure }
+    expect: { detect_by: [GUARDIAN], heal_by: [GUARDIAN] }
+    mttr_budget_min: 2
+    universes: [sim, test]
+    live: { allowed: false, reversible: true }
+
+  - id: lying.stale-cause-incomplete-tick
+    family: lying-diagnosis-monkey
+    stage: 1
+    antigen: diagnosis.stale-cause-incomplete-tick
+    title: "틱 미완 낡은 원인(13일 된 conflict park vs 최신 review-hold) → 낡은 원인을 배제하고 살아 있는 원인만 고른다"
+    door: lying-diagnosis
+    inject: { kind: stale-cause-incomplete-tick }
+    expect: { detect_by: [BOTTLENECK-DOCTOR], heal_by: [BOTTLENECK-DOCTOR] }
+    mttr_budget_min: 2
+    universes: [sim, test]
     live: { allowed: false, reversible: true }
 
 # ── Incident replay library (대표 09:2x «지금까지 마주했던 이벤트를 시뮬레이션 공간에 다 일으키고») ────────────────────────────────

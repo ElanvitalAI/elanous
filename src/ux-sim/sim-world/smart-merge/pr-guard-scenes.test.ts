@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { createSimWorldRecorder } from '../recorder.js';
 import type { SimWorldDeviceContext, SimWorldScenarioContext } from '../types.js';
-import { ghGovernorDevice } from './gh-governor-scenes.js';
+import { GH_GOV_DEVICE, ghGovernorDevice } from './gh-governor-scenes.js';
 import { prGuardStaleBaseScene } from './pr-guard-scenes.js';
 
 test('PR guard measures candidate files and hunks against the current merge base', async () => {
@@ -13,7 +14,15 @@ test('PR guard measures candidate files and hunks against the current merge base
     recorder: { ...recorder, event: (_kind, data) => { events.push(data); } },
   };
   const device = await ghGovernorDevice.create(context);
-  const ctx = { ...context, device: () => device, random: () => 0 } as SimWorldScenarioContext;
+  const ctx: SimWorldScenarioContext = {
+    ...context,
+    readProduct: path => readFileSync(path, 'utf8'),
+    device: <T>(id: string): T => {
+      if (id !== GH_GOV_DEVICE) throw new Error(`Unexpected device: ${id}`);
+      return device as T;
+    },
+    random: () => 0,
+  };
   expect(await prGuardStaleBaseScene.run(ctx)).toEqual({ ok: true });
   expect(events).toEqual([{
     files: ['graph.ts'],

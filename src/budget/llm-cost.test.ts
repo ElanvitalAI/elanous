@@ -567,12 +567,22 @@ describe('Bedrock non-Anthropic classification (BEDROCK-COST-LEDGER 0.2.38)', ()
     }
   });
 
-  it('the landed Claude 5.5 Bedrock table is byte-identical (preservation contract)', () => {
-    expect(JSON.stringify(BEDROCK_PRICING_USD)).toBe(
+  it('the landed Claude 5.5 Bedrock entries are byte-identical and 5.6 entries match official pricing', () => {
+    expect(JSON.stringify({
+      'claude-haiku-5-5': BEDROCK_PRICING_USD['claude-haiku-5-5'],
+      'claude-sonnet-5-5': BEDROCK_PRICING_USD['claude-sonnet-5-5'],
+      'claude-opus-5-5': BEDROCK_PRICING_USD['claude-opus-5-5'],
+    })).toBe(
       '{"claude-haiku-5-5":{"inputPerM":0.1,"outputPerM":0.5,"cacheWritePerM":0.125,"cacheReadPerM":0.01},'
       + '"claude-sonnet-5-5":{"inputPerM":2,"outputPerM":10,"cacheWritePerM":2.5,"cacheReadPerM":0.1},'
       + '"claude-opus-5-5":{"inputPerM":4,"outputPerM":20,"cacheWritePerM":5,"cacheReadPerM":0.2}}',
     );
+    expect(BEDROCK_PRICING_USD['claude-sonnet-5-6']).toEqual({ inputPerM: 2, outputPerM: 10, cacheWritePerM: 2.5, cacheReadPerM: 0.1 });
+    expect(BEDROCK_PRICING_USD['claude-opus-5-6']).toEqual({ inputPerM: 4, outputPerM: 20, cacheWritePerM: 5, cacheReadPerM: 0.2 });
+    expect(llmUsageCostFields('global.anthropic.claude-sonnet-5-6', { inputTokens: MILLION, outputTokens: 0 }, noOverlay, 'api').cost)
+      .toMatchObject({ kind: 'known', usd: 2, source: 'bedrock-catalog' });
+    expect(llmUsageCostFields('global.anthropic.claude-opus-5-6', { inputTokens: MILLION, outputTokens: 0 }, noOverlay, 'api').cost)
+      .toMatchObject({ kind: 'known', usd: 4, source: 'bedrock-catalog' });
   });
 
   it('date suffixes and us./global. prefixes do not open the Claude-only Bedrock gate', () => {

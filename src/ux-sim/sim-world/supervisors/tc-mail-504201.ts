@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-mail.js';
 import { join } from 'node:path';
 import { MsgStore } from '../../../msg/msg-store.js';
 import { appendOnce } from '../../../msg/append-once.js';
@@ -27,7 +29,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const message = store.post({ from: 'REVIEW-LOOP', to: 'TC', kind: 'request', intent: 'request', body }, { dedupe: false });
       const filed: Array<{ cell: string; title: string; owner: string; mail: number | string; body: string; claim: string }> = [];
       const port: OrganMailPort = {
-        unread: (address, max) => store.listByRecipient(address, 0, max).map(organMailOf),
+        unread: (address, max) => store.listByRecipient(address, 0, Math.min(max, 1000)).map(organMailOf),
         reply: (to, from, text, replyTo) => { appendOnce(store, organReplyKey(from, replyTo), () => ({ from, to, kind: 'reply', body: text, replyTo })); },
         ack: (address, id) => { store.recordReceipt({ messageId: id, recipient: address, state: 'seen', source: 'loop-agent' }); store.ackMessage(address, id, 'acked'); },
         fileGoal: (cell, title, owner, mail, text, claim) => { filed.push({ cell, title, owner, mail, body: text, claim }); return cell; },
@@ -38,11 +40,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const retry = intakeOrganMail(spec, 'tc-super-agent', root, now, port);
       const observed = { id: message.id, first, retry, filed, unread: store.listByRecipient('TC', 0, 10).length };
       ctx.recorder.event('tc-mail-504201.intake', observed);
-      if (message.id !== 504201 || first.read !== 1 || first.routed?.['fleet-goal'] !== 1 || retry.read !== 0 || filed.length !== 1 ||
-          filed[0]?.cell !== 'TC-MAIL-504201' || filed[0]?.owner !== 'TC' || filed[0]?.mail !== 504201 ||
-          filed[0]?.title !== `[REVIEW-LOOP mail#504201] ${body}`.slice(0, 200) || filed[0]?.body !== body ||
-          filed[0]?.claim !== `[REVIEW-LOOP mail#504201] ${body}` || store.listByRecipient('TC', 0, 10).length !== 0) {
-        return { ok: false, reason: 'mail 504201 intake mismatch', diff: JSON.stringify(observed) };
+      const mailRows = readRx(prescriptionsPath(root, spec.id)).filter(r => r.id === 'tc:mail#504201');
+      const replies = store.listByRecipient('REVIEW-LOOP', 0, 10).filter(m => m.replyTo === 504201);
+      if (message.id !== 504201 || first.read !== 1 || first.routed?.['fleet-goal'] !== 1 || retry.read !== 0 || filed.length !== 0 ||
+          store.listByRecipient('TC', 0, 10).length !== 1 || replies.length !== 0 || mailRows.length !== 1 || mailRows[0]?.status !== 'open' || !mailRows[0]?.why?.includes('cause not known') || store.listReceipts({ messageId: 504201 }).some(r => r.state === 'seen')) {
+        return { ok: false, reason: 'mail 504201 intake mismatch', diff: JSON.stringify({ ...observed, mailRows, replies }) };
       }
     } finally { store.close(); }
     const result = await exercise(join(ctx.universeRoot, `mail-504201-${ctx.seed}-${ctx.engine}`), ctx.seed, {

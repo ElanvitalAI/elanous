@@ -53,9 +53,11 @@ function preflight(root: string, cwd: string, paths: readonly string[]) {
   }, false);
 }
 
-async function launchScene(ctx: SimWorldScenarioContext, files: readonly string[], expectedTraced: number) {
+async function launchScene(ctx: SimWorldScenarioContext, files: readonly string[]) {
   const root = ctx.universeRoot;
   const f = fixture(root, files);
+  // The goal names at most as many paths as the policy lets it.
+  const expectedTraced = Math.min(files.length, f.policy.maxTargetPaths);
   // Control: the same authored goal would be refused in the old checkout.
   const oldDecision = preflight(root, f.checkout, files);
   const queued = await f.queue();
@@ -89,7 +91,7 @@ async function launchScene(ctx: SimWorldScenarioContext, files: readonly string[
     localMainMoved: f.must(f.checkout, 'rev-parse', f.policy.base) !== f.old,
   };
   ctx.recorder.event('rebuild.launch-cwd', evidence);
-  const ok = evidence.oldMissing === expectedTraced && !evidence.oldLaunch && exactCheckout
+  const ok = evidence.oldMissing === files.length && !evidence.oldLaunch && exactCheckout
     && traced === expectedTraced && missing === 0 && launches === 1 && tick.outcome === 'launched' && !evidence.localMainMoved;
   return ok ? { ok: true as const } : { ok: false as const, diff: JSON.stringify(evidence) };
 }
@@ -98,7 +100,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'REBUILD-LAUNCH-CWD-STALE',
     title: 'Rebuild dispatch uses a checkout from the freshly fetched base',
-    run: ctx => launchScene(ctx, ['src/target.ts'], 1),
+    run: ctx => launchScene(ctx, ['src/target.ts']),
   },
   {
     id: 'REBUILD-LAUNCH-CWD-STALE-EDGES',
@@ -137,7 +139,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'REBUILD-LAUNCH-CWD-STALE-EVENT',
-    title: 'A stale main and sixteen upstream paths yield sixteen traced paths and one fake launch',
-    run: ctx => launchScene(ctx, Array.from({ length: 16 }, (_, index) => `src/target-${index}.ts`), 16),
+    title: 'A stale main and sixteen upstream paths yield the traced paths the policy allows and one fake launch',
+    run: ctx => launchScene(ctx, Array.from({ length: 16 }, (_, index) => `src/target-${index}.ts`)),
   },
 ];

@@ -5,6 +5,7 @@ import {
   beginAsideRemoteTargetsConfiguration,
   getAsideRemoteRouter,
   resolveAsideTarget,
+  validateAsideAbilityRows,
   validateAsideTargets,
   setAsideRemoteRouter,
   setAsideRemoteTargetsConfigured,
@@ -155,5 +156,26 @@ describe('ASIDE-REMOTE-TARGET selection and MCP roundtrip', () => {
     setAsideRemoteTargetsConfigured(false, newerOwner);
     setAsideRemoteRouter(undefined, newer, newerOwner);
     setAsideRemoteTargetsConfigured(false, disabledOwner);
+  });
+
+  it('accepts aside ability rows only when their named command is available and names the row on refusal', () => {
+    const available = new Set(['our-open', 'our-click']);
+    expect(validateAsideAbilityRows([
+      { name: 'open-tab', command: 'our-open' },
+      { name: 'click-el', command: ['our-click', '--wait'] },
+    ], { availableCommands: available })).toEqual([
+      { name: 'open-tab', command: 'our-open' },
+      { name: 'click-el', command: 'our-click' },
+    ]);
+    expect(() => validateAsideAbilityRows([
+      { name: 'missing-ability-row', command: 'missing-cmd' },
+    ], { availableCommands: available })).toThrow('missing-ability-row');
+    expect(() => validateAsideAbilityRows([
+      { name: 'empty-cmd', command: '   ' },
+    ], { availableCommands: available })).toThrow('empty-cmd');
+    expect(() => validateAsideAbilityRows([
+      { name: 'dup-row', command: 'our-open' },
+      { name: 'dup-row', command: 'our-click' },
+    ], { availableCommands: available })).toThrow('dup-row');
   });
 });

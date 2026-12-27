@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: OUR-WEAVES-ASK-BEFORE-THEY-PUBLISH
+    module: src/ux-sim/sim-world/fleet/our-weaves-ask-before-they-publish.ts

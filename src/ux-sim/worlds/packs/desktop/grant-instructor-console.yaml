@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GRANT-INSTRUCTOR-CONSOLE
+    module: src/ux-sim/sim-world/desktop/grant-instructor-console.ts

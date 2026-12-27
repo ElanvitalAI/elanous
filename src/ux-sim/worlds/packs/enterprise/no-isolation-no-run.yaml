@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: NO-ISOLATION-NO-RUN
+    module: src/ux-sim/sim-world/enterprise/no-isolation-no-run.ts

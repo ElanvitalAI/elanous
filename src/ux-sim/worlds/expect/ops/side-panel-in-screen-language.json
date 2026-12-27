@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIDE-PANEL-IN-SCREEN-LANGUAGE": {
+      "expect": "green",
+      "reason": "Partial evidence: the shipped side panel strip runs on a Korean fake device and the approval card displays localized or safe unknown tool names; the 360px design layout remains unmeasured.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

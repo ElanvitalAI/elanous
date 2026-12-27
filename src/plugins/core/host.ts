@@ -1,7 +1,12 @@
+import { recordStudioStartup } from '../../kit/studio-measures/startup.js';
 import { withCapabilityDiscoveryDescription } from './capability-discovery.js';
 import { knownPackIds } from './known-packs.js';
-import { isDeclarationOnlyStudio, listStudios, type StudioDeclaration } from './studio.js';
+import { isDeclarationOnlyStudio, listStudios, unknownStudioPacks, type StudioDeclaration } from './studio.js';
 import { mayUseStudio, type StudioAccessQuestion } from '../../members/studio-access.js';
+class StudioCodeFailure extends Error {
+  constructor(cause: unknown) { super(cause instanceof Error ? cause.message : String(cause), { cause }); }
+}
+
 // ── Plugin host — discovery, lifecycle, slash contribution ──
 // Loads plugins from `<repo>/plugins/<name>/plugin.ts` (built-in) and
 // `~/.claude/plugins/<name>/plugin.ts` (user). User-scope plugins with
@@ -21,7 +26,8 @@ import { mayUseStudio, type StudioAccessQuestion } from '../../members/studio-ac
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { basename, dirname, join, resolve } from 'path';
 import { listInstalledPlugins, parseDeclaredPluginRef } from '../install/plugin-install.js';
-import { satisfies as satisfiesSemver } from 'semver';
+import { studioFailed, studioQuarantinedVersion, studioSucceeded } from '../install/studio-health.js';
+import { compare as compareSemver, satisfies as satisfiesSemver } from 'semver';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { homedir } from 'os';
 import type {
@@ -530,12 +536,16 @@ export class PluginHost {
   }
 
   /** Scan built-in and user directories, then ledger-listed installations and declared nodes from plugins and packs. */
+  /** Newest ledgered version per installed plugin name — installed rows race by version, the host shows the newest edition. */
+  private installedMinVersions = new Map<string, string>();
+
   async discover(): Promise<void> {
     for (const owner of this.discoveredNodeKinds.values()) {
       if (owner.plugin) unregisterPluginNodeKind(owner.graph, owner.kind, owner.plugin, owner);
     }
     this.discoveredNodeKinds.clear();
     this.available.clear();
+    this.installedMinVersions.clear();
     await this.scanDir(BUILTIN_DIR, 'builtin');
     await this.scanDir(this.userDir, 'user');
     try {
@@ -546,8 +556,30 @@ export class PluginHost {
         if (!Array.isArray(ledger) || !ledger.every(row => row && typeof row === 'object'
           && typeof row.name === 'string' && typeof row.version === 'string' && typeof row.market === 'string')) throw new Error('invalid plugin ledger');
         const registered = new Set(ledger.map(row => `${row.market}/${row.name}/${row.version}`));
-        for (const installed of listInstalledPlugins(root)) {
+        // Studio updates must be discoverable without changing selection of other plugins.
+        const installations = listInstalledPlugins(root);
+        const studioNames = new Set(installations.filter(item => {
+          try { return !!loadPluginManifestFromDir(item.path, { id: item.name, version: item.version }).manifest.studio; }
+          catch { return false; }
+        }).map(item => `${item.market}/${item.name}`));
+        for (const key of studioNames) {
+          const indices = installations.flatMap((item, index) => `${item.market}/${item.name}` === key ? [index] : []);
+          const versions = indices.map(index => installations[index]!).sort((a, b) => {
+            try { return compareSemver(b.version, a.version); } catch { return b.version.localeCompare(a.version); }
+          });
+          indices.forEach((index, i) => { installations[index] = versions[i]!; });
+        }
+        const quarantined = new Map<string, string>();
+        for (const key of studioNames) {
+          const [market, name] = key.split('/') as [string, string];
+          const version = studioQuarantinedVersion(root, market, name);
+          if (version) quarantined.set(key, version);
+        }
+        for (const installed of installations) {
+          if (quarantined.get(`${installed.market}/${installed.name}`) === installed.version) continue;
           if (!registered.has(`${installed.market}/${installed.name}/${installed.version}`)) continue;
+          const min = this.installedMinVersions.get(installed.name);
+          if (min === undefined || compareSemver(installed.version, min) > 0) this.installedMinVersions.set(installed.name, installed.version);
           await this.scanDir(dirname(installed.path), 'installed', basename(installed.path), installed.name);
         }
       }
@@ -649,7 +681,17 @@ export class PluginHost {
         continue;
       }
       if (expectedId && manifestLoad.manifest.id !== expectedId) continue;
-      if (source === 'installed' && this.available.has(manifestLoad.manifest.id)) continue;
+      const existing = this.available.get(manifestLoad.manifest.id);
+      // Installed rows race by version — the host shows the newest edition; every other source keeps its priority.
+      const newerInstalledRow = source === 'installed' && existing?.source === 'installed'
+        && compareSemver(manifestLoad.manifest.version, existing.manifest.version) > 0;
+      const userOverridesBuiltin = source === 'user' && existing?.source === 'builtin';
+      if (existing && !newerInstalledRow && !userOverridesBuiltin) continue;
+      // The ledger scan may reach an older edition first — skip rows below the newest ledgered version.
+      if (source === 'installed' && !existing) {
+        const min = this.installedMinVersions.get(manifestLoad.manifest.id);
+        if (min !== undefined && compareSemver(manifestLoad.manifest.version, min) < 0) continue;
+      }
       const entry = join(pluginDir, manifestLoad.manifest.main);
       if (!existsSync(entry)) {
         if (isDeclarationOnlyStudio(manifestLoad, hasLegacyEntry)) {
@@ -791,8 +833,40 @@ export class PluginHost {
     try {
       for (const entry of ordered) {
         if (this.activeEntries.has(entry.manifest.id)) continue;
-        await this.activateNow(entry.manifest.id);
+        const started = performance.now();
+        try {
+          await this.activateNow(entry.manifest.id);
+        } catch (error) {
+          if (!(error instanceof StudioCodeFailure)) throw error;
+          if (entry.source !== 'installed' || !entry.manifest.studio) throw error.cause;
+          const root = this.stateRoot ?? elanousStateRoot();
+          const market = installedPluginMarketFromPath(entry.path);
+          const restored = studioFailed(root, market, entry.manifest.id, entry.manifest.version);
+          if (!restored) throw error.cause;
+          // Replace only this studio, without rebuilding another active plugin's node registrations.
+          const candidate = listInstalledPlugins(root).find(item => item.market === market && item.name === entry.manifest.id && item.version === restored);
+          if (!candidate) throw error.cause;
+          this.available.delete(entry.manifest.id);
+          // The broken update set the floor of what may be shown; the restored version is below it.
+          this.installedMinVersions.set(entry.manifest.id, restored);
+          await this.scanDir(dirname(candidate.path), 'installed', basename(candidate.path), candidate.name);
+          const selected = this.available.get(entry.manifest.id);
+          if (!selected || selected.source !== 'installed' || selected.manifest.version !== restored ||
+              installedPluginMarketFromPath(selected.path) !== market || !selected.manifest.studio) throw error.cause;
+          await this.activateNow(selected.manifest.id);
+          studioSucceeded(root, market, selected.manifest.id, restored);
+          this.hooks.log(`Restored studio ${entry.manifest.studio.name.en} to version ${restored}.`);
+          newlyActive.push(selected.manifest.id);
+          continue;
+        }
         newlyActive.push(entry.manifest.id);
+        if (entry.manifest.studio) {
+          try { recordStudioStartup(this.stateRoot ?? elanousStateRoot(), entry.manifest.studio.id, performance.now() - started); }
+          catch { this.hooks.log('Studio startup measurement could not be saved.'); }
+        }
+        if (entry.source === 'installed' && entry.manifest.studio) {
+          studioSucceeded(this.stateRoot ?? elanousStateRoot(), installedPluginMarketFromPath(entry.path), entry.manifest.id, entry.manifest.version);
+        }
       }
     } catch (error) {
       for (const id of newlyActive.reverse()) await this.deactivateNow(id);
@@ -806,7 +880,8 @@ export class PluginHost {
     if (entry.manifest.studio) {
       const known = new Set(knownPackIds(this.packsDir, this.stateRoot));
       const missing = entry.manifest.studio.packs.filter(pack => !known.has(pack));
-      if (missing.length) throw new Error(`This studio needs a pack that is not installed: ${missing.join(', ')}`);
+      if (missing.length) throw new Error(`This studio needs a pack that is not installed: ${missing.join(', ')}
+${unknownStudioPacks(entry.manifest.studio, known).join('\n')}`);
     }
     if (this.activeEntries.has(entry.manifest.id)) return;
     const peers = this.activePlugins().map(active => this.available.get(active.name)!.manifest);
@@ -892,7 +967,7 @@ export class PluginHost {
 
     let state: unknown;
     try {
-      state = plugin.initialState();
+      try { state = plugin.initialState(); } catch (error) { throw new StudioCodeFailure(error); }
     } catch (err) {
       for (const type of loadedWidgetTypes) this.widgetHost?.unregisterType(type);
       throw err;
@@ -973,7 +1048,7 @@ export class PluginHost {
     }
     const ctx = this.buildContext(activating);
     try {
-      await plugin.onActivate?.(ctx);
+      try { await plugin.onActivate?.(ctx); } catch (error) { throw new StudioCodeFailure(error); }
       for (const adapter of plugin.channelAdapters ?? []) {
         if (!entry.manifest.contributes.connectors?.some(connector => connector.id === adapter.type)) {
           throw new Error(`channel connector ${adapter.type} must be declared in contributes.connectors`);

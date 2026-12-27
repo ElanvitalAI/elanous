@@ -266,7 +266,8 @@ export function runGuardian(view: GuardianView, ports: GuardianPorts, steps: Rea
     const defaultHours = gp('paid_vm_standing_default_h');
     let standing: ReturnType<typeof ledger.paidVmStanding> = null;
     try {
-      standing = ledger.paidVmStanding(now, defaultHours);
+      const localOverload = view.probes.some(p => plan.kpi.overloaded.includes(p.host) && !isPaid(p.host) && !p.hq && !p.reserved);
+      if (vmCond && localOverload) standing = ledger.paidVmStanding(now, defaultHours);
     } catch (error) {
       if (hourly('paid-standing-read-error')) {
         const why = error instanceof Error ? error.message : String(error);
@@ -274,20 +275,29 @@ export function runGuardian(view: GuardianView, ports: GuardianPorts, steps: Rea
         state.sent['paid-standing-read-error'] = now.toISOString();
       }
     }
-    if (standing) {
-      if (hourly('paid-spot')) {
-        const { openTriggerRegistry, requestFire } = require('../loops/trigger-registry.js') as typeof import('../loops/trigger-registry.js');
-        const graph = 'guardian-spot-workers';
+    let spotUnavailable = false;
+    if (standing && hourly('paid-spot')) {
+      const { openTriggerRegistry, requestFire } = require('../loops/trigger-registry.js') as typeof import('../loops/trigger-registry.js');
+      const graph = 'guardian-spot-workers';
+      try {
         const db = openTriggerRegistry(stateRoot);
         try {
-          const queued = requestFire(db, graph, now, `paid-escalate:standing-no → spot (${standing.ref})`);
-          if (queued) {
-            state.sent['paid-spot'] = now.toISOString();
-            mem.appendCase(kase('paid-escalate', 'standing-no → spot', plan.paidEscalation, now, [standing.ref, `${graph}:${queued.window}`]));
+          const trigger = db.query('SELECT stage FROM graph_trigger_registry WHERE graph_id = ?').get(graph) as { stage: string } | null;
+          if (!trigger || trigger.stage === 'retired') spotUnavailable = true;
+          else {
+            const queued = requestFire(db, graph, now, `paid-escalate:standing-no → spot (${standing.ref})`);
+            if (queued) {
+              state.sent['paid-spot'] = now.toISOString();
+              mem.appendCase(kase('paid-escalate', 'standing-no → spot', plan.paidEscalation, now, [standing.ref, `${graph}:${queued.window}`]));
+            }
           }
         } finally { db.close(); }
+      } catch (error) {
+        spotUnavailable = true;
+        mem.appendCase(kase('paid-escalate', 'spot-trigger-error', error instanceof Error ? error.message : String(error), now));
       }
-    } else if (vmCond && held.ok && hourly('paid') && dayCount(state.sent, now) < gate.perDayMax) {
+    }
+    if ((!standing || spotUnavailable) && vmCond && held.ok && hourly('paid') && dayCount(state.sent, now) < gate.perDayMax) {
       const id = ports.post(`paid-vm:${now.toISOString().slice(0, 13)}`, 'OP', `[수호자 → OP · 유료 VM 판단] ${plan.paidEscalation}. 수호자는 유료 VM 을 켜지 않는다 — eln res lease request --host <vm> 은 OP 결정.`, 'request');
       if (id !== null) { state.sent['paid'] = now.toISOString(); countCard(state.sent, now); report.escalations.push(`paid#${id}`); mem.appendCase(kase('paid-escalate', 'OP', plan.paidEscalation, now, [`msg:${id}`])); }
     }

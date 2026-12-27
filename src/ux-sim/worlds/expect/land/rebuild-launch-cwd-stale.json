@@ -14,7 +14,7 @@
     "land/REBUILD-LAUNCH-CWD-STALE-EVENT": {
       "expect": "green",
       "greenSince": "2026-12-14",
-      "reason": "Sixteen upstream paths are traced and trigger one fake launch."
+      "reason": "Of sixteen upstream paths the policy's most are traced and trigger one fake launch."
     }
   }
 }

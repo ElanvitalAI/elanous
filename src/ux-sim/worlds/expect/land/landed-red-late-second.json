@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LANDED-RED-LATE-SECOND": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Real after-landing pass reads independent desk answers and expires a waiting job."
+    }
+  }
+}

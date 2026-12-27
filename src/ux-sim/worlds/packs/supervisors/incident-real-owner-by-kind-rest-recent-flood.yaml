@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: INCIDENT-REAL-OWNER-BY-KIND-REST-RECENT-FLOOD
+    module: src/ux-sim/sim-world/supervisors/incident-real-owner-by-kind-rest-recent-flood.ts

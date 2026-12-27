@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/CORE-FINDING-48204": {"expect": "green", "greenSince": "2026-12-25", "reason": "Grouped policies preserve full supervisor reservation after starvation-relief forced starts without weakening force_max."}}}

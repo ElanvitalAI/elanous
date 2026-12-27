@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLEAN-UP-REMOVES-LEFT-DELETION-RED-1226-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Retention excludes interrupted deletions and the existing cleanup scene verifies recovery and installation.",
+      "greenSince": "CLEAN-UP-REMOVES-LEFT-DELETION-RED-1226-REST-REMAINING"
+    }
+  }
+}

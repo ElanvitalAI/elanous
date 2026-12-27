@@ -7,4 +7,4 @@ common:
   always_ask: [돈이 드는 일, 밖으로 보내는 일(메일·게시·공유), 지우는 일, 다른 사람의 연락처·사진]
   memory: 이 페르소나와의 대화와 맡긴 일만 · 다른 페르소나와 나누려면 사용자가 켠다
   title: 기본 없음 · 사용자가 붙일 수 있다(예 마케터에 «CMO»)
-presets: [haru, mira, sora, kai, dana, yuna, leo, nari]
+presets: [secretary, haru, mira, sora, kai, dana, yuna, leo, nari, writer, empty]

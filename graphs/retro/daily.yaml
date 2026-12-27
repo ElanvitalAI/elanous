@@ -1,5 +1,10 @@
-graph_id: retro-daily
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: retro-daily
+  version: 1.0.0
+  layer: flow
+  purpose: 매일 회고
+cap: L3
 loop:
   title: 매일 회고
   root: 조율자
@@ -7,17 +12,17 @@ loop:
   description: 지난 24시간 사실(retro facts)을 묶어 반복·«초록 뒤 재발»을 먼저 올리고, 사실 id 를 단 인사이트와 조치 초안(≤3)을 낸다 — 늘 live(08:30 브리핑이 세 줄을 싣는다 · 체크리스트 쓰기·메시지 0)
   trigger:
     cron: '40 22 * * *'
-entry_node: collect
-terminal_nodes: [done, failed]
+entry: collect
+terminal: [ done, failed ]
 nodes:
-  - { node_id: collect, kind: agent, recipe: 'cmd:collect', max_visits: 1 }
-  - { node_id: cluster, kind: agent, recipe: 'cmd:cluster', max_visits: 1 }
-  - { node_id: recur, kind: agent, recipe: 'cmd:recur', max_visits: 1 }
-  - { node_id: insight, kind: agent, recipe: 'cmd:insight', max_visits: 1 }
-  - { node_id: act, kind: agent, recipe: 'cmd:act', max_visits: 1 }
-  - { node_id: report, kind: agent, recipe: 'cmd:report', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: collect, type: agent, recipe: 'cmd:collect', max_visits: 1 }
+  - { id: cluster, type: agent, recipe: 'cmd:cluster', max_visits: 1 }
+  - { id: recur, type: agent, recipe: 'cmd:recur', max_visits: 1 }
+  - { id: insight, type: agent, recipe: 'cmd:insight', max_visits: 1 }
+  - { id: act, type: agent, recipe: 'cmd:act', max_visits: 1 }
+  - { id: report, type: agent, recipe: 'cmd:report', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: collect, on: outcome, map: { ok: cluster, fail: failed } }
   - { from: cluster, on: outcome, map: { ok: recur, fail: failed } }

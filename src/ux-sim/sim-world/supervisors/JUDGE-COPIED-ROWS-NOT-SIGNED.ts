@@ -11,6 +11,7 @@ import type { SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.j
 import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
 import { withPolicies } from '../../../loop-agent/policy-context.js';
 import type { SimWorldScenario } from '../types.js';
+import { quotingReader } from '../judge/SCENE-READ-WHERE-IT-STANDS.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');
 const SCENE = 'JUDGE-COPIED-ROWS-NOT-SIGNED';
@@ -21,7 +22,7 @@ const proof = { kind: 'sim', ref: `supervisors/${SCENE}`, status: 'exists' } as 
 const contractWith = (edge: string, event: string): GoalContract => {
   const parsed = parseGoalContract({
     contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
-    core: [{ id: 'C1', claim: 'The run finishes', security4: 'none', proof }],
+    core: [{ id: 'C1', claim: 'The run finishes', security4: 'authz', proof }],
     edges: [{ id: 'E1', case: edge, expect: 'pinned', proof }],
     universe: [{ id: 'U1', universe: 'test', event, proof }],
   });
@@ -93,7 +94,7 @@ async function scene(ctx: Parameters<SimWorldScenario['run']>[0]): ReturnType<Si
       runEvidence: cell => { ran.push(cell); return { rc: 0, out: '' }; },
       freshFacts: cell => { judging.add(cell.id); const pr = Number(/#(\d+)/u.exec(cell.evidence!)![1]); return new Map([[pr, facts.get(pr)!]]); },
       decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
-      judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
+      judgeCriterion: quotingReader,
       simSummaries: () => disk, prSimSummaries: () => [],
       simSourceAt: (_h, path) => readFileSync(join(REPO, path), 'utf8'),
       expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
@@ -120,5 +121,5 @@ async function scene(ctx: Parameters<SimWorldScenario['run']>[0]): ReturnType<Si
       ?? is('evidence runs', [ran, first.e4.copiedRows], [['RUN-OWN', 'LATE'], 2]) ?? is('judged', judged, ['LATE', 'OWN', 'PAIR-A', 'PAIR-B', 'RUN-OWN']) ?? is('refused', first.signRefused, []) ?? is('late on the board', lateNow().status, 'yellow')
       ?? is('signed after new rows', [...after.signed].sort(), ['EDGE-A', 'EDGE-B', 'EDGE-C'])
       ?? is('held after new rows', held(after), ['EVENT-A', 'EVENT-B', 'LATE', 'RUN-A']);
-    return diff === null ? { ok: true } : { ok: false, diff };
+    return diff === null ? { ok: true } : { ok: false, diff: `${diff} · refused ${JSON.stringify([...first.signRefused, ...first.notSigned]).slice(0, 900)}` };
 }

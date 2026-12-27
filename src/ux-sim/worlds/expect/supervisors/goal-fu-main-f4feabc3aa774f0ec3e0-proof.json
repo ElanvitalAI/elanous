@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-F4FEABC3AA774F0EC3E0-PROOF": {
+      "expect": "green",
+      "reason": "subagent-code-member push-wrap-undo and push-wrap-mixed pass after supplying cellBodies in placedWrap, and push-wrap-mixed fails when the repair is removed in an isolated copy.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

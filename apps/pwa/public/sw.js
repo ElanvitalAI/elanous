@@ -29,13 +29,26 @@
 
 importScripts('sw-strategies.js');
 
-const CACHE_VERSION = 'v4-phase-4-offline-cache';
+/** Where storage is not allowed at all, only reading `self.caches` can already throw. */
+function pageStorage() {
+  try { return self.caches; } catch { return undefined; }
+}
+
+// A page that is already open hears of the first refusal; one that opens later asks (register-sw.ts).
+onStorageFailure = (trouble) => {
+  void self.clients.matchAll({ includeUncontrolled: true })
+    .then((pages) => { for (const page of pages) page.postMessage({ type: 'elanous-storage-trouble', trouble }); })
+    .catch(() => { /* no page to tell */ });
+};
+
+const CACHE_VERSION = 'v5-fonts-asked-about';
 const CACHE_PREFIX = 'elanous-pwa-';
 // Phase 2 — dedicated cache for incoming share-target POST payloads.
 // Each share gets a unique key (`shared-${id}`) under this cache so
 // multiple in-flight shares don't clobber each other. The Share page
 // reads + drains entries during its onMount.
-const SHARE_CACHE = `${CACHE_PREFIX}share-target-${CACHE_VERSION}`;
+// Its name does not change with the version: something shared just before an update still arrives.
+const SHARE_CACHE = `${CACHE_PREFIX}share-target-v4-phase-4-offline-cache`;
 // Phase 4 — runtime + precache. The runtime cache holds /_next/static/*
 // and similar fingerprinted assets at first hit; offline fallback
 // shells live in the precache. Both bump on CACHE_VERSION change so
@@ -78,12 +91,14 @@ self.addEventListener('activate', (event) => {
     // Drop caches from older elanous SW versions. Defensive — Phase 1
     // doesn't create any, but if we land Phase 1 + 4 in quick
     // succession the cleanup runs once and never gets in the way.
-    const keys = await self.caches.keys();
-    await Promise.all(
-      keys
-        .filter((k) => k.startsWith(CACHE_PREFIX) && !k.endsWith(CACHE_VERSION))
-        .map((k) => self.caches.delete(k)),
-    );
+    try {
+      const keys = await self.caches.keys();
+      await Promise.all(
+        keys
+          .filter((k) => k.startsWith(CACHE_PREFIX) && !k.endsWith(CACHE_VERSION) && k !== SHARE_CACHE)
+          .map((k) => self.caches.delete(k)),
+      );
+    } catch { /* no storage: nothing old to drop */ }
     // Take control of pages already open before this SW activated so
     // the registration helper sees `controller` immediately instead
     // of after a manual reload.
@@ -105,10 +120,12 @@ self.addEventListener('fetch', (event) => {
 
   // Phase 4 — caching strategies. Three buckets:
   //
-  // 1. Static fingerprinted assets (/_next/static/* + /app/fonts/*):
+  // 1. Static fingerprinted assets (/_next/static/*):
   //    Cache First with runtime backfill. These never change byte-for-
   //    byte without a URL change (Next builds emit hashed filenames),
   //    so a cache hit is always correct + saves a network round-trip.
+  //    /app/fonts/* have no hash in the name: the browser's own cache asks
+  //    the server whether they changed, so they are left alone here.
   //
   // 2. PWA shell (anything under /app/ that's a navigation request):
   //    Network First with offline fallback. Live data wins when the
@@ -122,15 +139,14 @@ self.addEventListener('fetch', (event) => {
 
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.startsWith('/app/_next/static/')
-      || url.pathname.startsWith('/app/fonts/')) {
-    event.respondWith(cacheFirst(req, self.caches, fetch, RUNTIME_CACHE));
+  if (url.pathname.startsWith('/app/_next/static/')) {
+    event.respondWith(cacheFirst(req, pageStorage(), fetch, RUNTIME_CACHE));
     return;
   }
   if (req.mode === 'navigate'
       || (req.headers.get('accept') || '').includes('text/html')) {
     if (url.pathname.startsWith('/app/')) {
-      event.respondWith(networkFirstWithOfflineFallback(req, self.caches, fetch, RUNTIME_CACHE, PRECACHE));
+      event.respondWith(networkFirstWithOfflineFallback(req, pageStorage(), fetch, RUNTIME_CACHE, PRECACHE));
       return;
     }
   }
@@ -209,6 +225,10 @@ self.addEventListener('message', (event) => {
   const data = event.data;
   if (data === 'elanous-app-frame-guard') {
     event.ports[0]?.postMessage(data);
+    return;
+  }
+  if (data === 'elanous-storage-trouble') {
+    event.ports[0]?.postMessage(storageTrouble());
     return;
   }
   if (data && typeof data === 'object' && data.type === 'SKIP_WAITING') {

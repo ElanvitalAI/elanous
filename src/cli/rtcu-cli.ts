@@ -1,5 +1,6 @@
 // `eln rtcu` — Realtime computer use (screen hand, stop, and supervisor KPIs).
-import type { Command } from 'commander';
+import { Command } from 'commander';
+export { Command as RtcuCommand };
 import policy from '../../graphs/policies/computer-use.yaml';
 import { cellLines } from '../rtcu/cells-plan.js';
 import type { WindowObservation } from '../rtcu/modal-stack.js';

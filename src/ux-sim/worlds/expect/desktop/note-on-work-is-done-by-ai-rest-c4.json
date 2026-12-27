@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/NOTE-ON-WORK-IS-DONE-BY-AI-REST-C4": {
+      "expect": "green",
+      "reason": "Failed notes remain open with their persisted reason while successful notes still execute and undo",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,8 +1,34 @@
 export { BROWSER_CHAT_APPROVAL_TIMEOUT_MS } from './browser-chat-approval-policy.js';
 // English source, Korean beside it; shared by the app, daemon and screen-words.
 export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
+  'Use Aside': 'Aside 사용',
+  'New browser box name': '새 브라우저 상자 이름',
+  'Rename browser box': '브라우저 상자 이름 바꾸기',
+  'This browser box name is not allowed.': '브라우저 상자 이름을 사용할 수 없습니다.',
+  'That browser box name is already taken.': '브라우저 상자 이름이 이미 사용 중입니다.',
+  'This browser box belongs to another person.': '이 브라우저 상자는 다른 사용자의 것입니다.',
+  'This browser box name was retired and cannot be reused.': '이 브라우저 상자 이름은 폐기되어 다시 사용할 수 없습니다.',
+  'The browser box limit has been reached.': '브라우저 상자 수가 한도에 도달했습니다.',
   'Not now': '허용하지 않음',
+  'Let Elanous open {host}?': '엘라누스가 {host} 을(를) 열어도 될까요?',
+  'Which browser box should sign in to {host}?': '{host}에 로그인할 브라우저 상자를 고르세요.',
+  'None of these': '이 중 없음',
+  'It is working on {sites} and asked for another site.': '지금 {sites} 에서 일하고 있고, 다른 사이트를 열려고 합니다.',
+  'Open this site': '이 사이트 열기',
+  'Nothing opens until you answer. The same question is on the computer; one answer is enough.': '답하기 전에는 열지 않습니다. 컴퓨터에도 같은 물음이 있고, 한 곳에서만 답하면 됩니다.',
+  'Let Elanous give this file to {host}?': '엘라누스가 이 파일을 {host} 에 전달해도 될까요?',
+  'this page': '이 페이지',
+  'The site can receive it as soon as it is chosen.': '전달하면 그 사이트가 바로 받을 수 있습니다.',
+  'Fill the authenticator code for {host}?': '{host} 의 인증 코드를 채울까요?', 'Fill once': '한 번 채우기', 'Cancel': '취소',
+  'Open the site in a new tab.': '새 탭에서 그 사이트를 여세요.',
+  'A button without a name': '이름 없는 버튼',
   'No file was transferred.': '파일을 전달하거나 저장하지 않았습니다.',
+  'The page changed while the question was open. No file was given.': '묻는 동안 화면이나 파일 칸이 바뀌었습니다. 파일을 전달하지 않았습니다.',
+  'The attached file changed. Ask again.': '붙인 파일이 그사이 바뀌었습니다. 다시 요청해 주세요.',
+  'The button did not open a file selector.': '버튼을 눌렀지만 파일 고르는 창이 열리지 않았습니다. 파일을 전달하지 않았습니다.',
+  'The file selector belongs to another site.': '파일 고르는 칸이 다른 사이트의 것입니다. 파일을 전달하지 않았습니다.',
+  'The page did not accept the dropped file.': '페이지가 파일을 받지 않았습니다.',
+  'Payment actions need the person. No file was given.': '결제와 관련된 버튼은 직접 눌러 주세요. 파일을 전달하지 않았습니다.',
   'Download timed out.': '다운로드 시간이 초과되었습니다.',
   'Download stopped.': '다운로드가 중단되었습니다.',
   'The file content or size is not allowed.': '이 파일의 내용이나 크기는 허용되지 않습니다.',
@@ -26,11 +52,16 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
   'New Tab': '새 탭', 'New Window': '새 창', 'Find in Page': '페이지에서 찾기',
   'Show Bookmarks': '북마크 보기', 'Bookmark This Page': '이 페이지 북마크',
   'History': '방문 기록', 'Downloads': '다운로드', 'Site Settings': '사이트 설정',
+  'A signed-in page contains text that appears in this address.': '로그인한 페이지의 글자가 이 주소에 들어 있습니다.',
+  'This address has a long or encoded part.': '이 주소에는 길거나 알아보기 어려운 부분이 있습니다.',
+  'Reset browser opening approval': '브라우저 열기 승인을 초기화',
   'site': '사이트', 'tab': '탭', 'command': '명령', 'project': '프로젝트', 'decision': '결정', 'recipe': '레시피',
   'Search commands': '명령 검색', 'Results': '검색 결과',
   'Search commands, projects, and decisions': '명령, 프로젝트, 결정 검색',
   'Search commands, projects, utilities, and decisions': '명령, 프로젝트, 도구, 결정 검색',
   'Some results could not be loaded.': '일부 결과를 불러오지 못했습니다.',
+  'Could not load {sources}.': '{sources}을(를) 불러오지 못했습니다.',
+  'projects': '프로젝트', 'decisions': '결정', 'browser': '브라우저',
   'Run saved page recipe': '저장한 페이지 레시피 실행',
 
   'The approval card is in this chat. Use its button to continue.': '이 대화에 승인 카드가 있습니다. 카드의 버튼을 눌러 계속해 주세요.',
@@ -69,6 +100,14 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
   'Approval expired': '승인 만료',
   'Completed through chat permission': '대화에서 승인받아 완료했습니다.',
   'Click': '클릭', 'Submit': '제출', 'Completed': '완료', 'Failed': '실패', 'Not allowed': '허용되지 않음', 'Declined': '거절됨',
+  'The page confirms: “{line}”': '페이지 확인: “{line}”',
+  'The form was sent, but the result was not seen.': '양식은 전송했지만 결과를 확인하지 못했습니다.',
+  'The browser is waiting for you. Nothing was sent.': '브라우저가 사용자의 동작을 기다리고 있습니다. 아무것도 전송하지 않았습니다.',
+  'The browser handoff timed out. Nothing was sent.': '브라우저 인계 시간이 끝났습니다. 아무것도 전송하지 않았습니다.',
+  'Finish sign-in in the Elanous browser': 'Elanous 브라우저에서 로그인을 마치세요',
+  'Finish the sign-in in the Elanous browser, then press Done.': 'Elanous 브라우저에서 로그인한 뒤 «완료»를 누르세요.',
+  'The job waits here and continues once the browser shows that sign-in is complete.': '브라우저에서 로그인이 끝난 것이 확인되면 작업이 이어집니다.',
+  'I finished and pressed Done': '로그인하고 «완료»를 눌렀습니다',
   'Run this action?': '이 작업을 실행할까요?',
   'Tool: {tool}': '도구: {tool}',
   'Details': '자세히',
@@ -76,6 +115,10 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
   'Allow once': '이번만 허용',
   'Always allow this tool': '이 도구는 항상 허용',
   'Reject': '거절',
+  'This action has no name, so it cannot be allowed. Reject it and ask again.': '이 작업은 이름을 확인할 수 없어 승인할 수 없습니다. 거절한 뒤 다시 요청해 주세요.',
+  'This app has no description for this tool yet. Check where the call goes and what it sends.': '이 앱이 아직 설명을 모르는 도구입니다. 부른 곳과 내용을 확인하세요.',
+  'Called on: {server}': '부른 곳: {server}',
+  'not said': '적혀 있지 않음',
   'Stop answer': '답 멈추기',
   'the page to stop changing': '페이지 변경이 끝나기',
   '{target} to appear': '{target}이(가) 나타나기',
@@ -95,6 +138,15 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
 };
 export function browserApprovalWords(text: string, locale = 'en'): string {
   return /^ko(?:$|[-_])/i.test(locale) ? BROWSER_APPROVAL_KO[text] ?? text : text;
+}
+export function browserBoxRefusalWords(code: string, locale = 'en'): string {
+  const text = code === 'bad-name' ? 'This browser box name is not allowed.'
+    : code === 'shared-box' ? 'That browser box name is already taken.'
+    : code === 'owned' ? 'This browser box belongs to another person.'
+    : code === 'retired' ? 'This browser box name was retired and cannot be reused.'
+    : code === 'limit' ? 'The browser box limit has been reached.'
+    : code;
+  return browserApprovalWords(text, locale);
 }
 export function browserReceiptStatus(status: string, locale: string): string {
   const sources: Readonly<Record<string, string>> = { waiting: 'Waiting for the chat approval', ok: 'Completed', failed: 'Failed', refused: 'Not allowed', declined: 'Declined' };

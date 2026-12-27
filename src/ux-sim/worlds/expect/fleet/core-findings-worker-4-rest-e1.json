@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CORE-FINDINGS-WORKER-4-REST-E1": {
+      "expect": "green",
+      "greenSince": "0.4.30",
+      "reason": "Existing fleet PR ready gate remains enforced without widening permissions.",
+      "productFiles": [
+        "src/worker/capsule-salvage-push.ts"
+      ]
+    }
+  }
+}

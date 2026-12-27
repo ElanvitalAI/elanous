@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PREGATE-ASKS-THE-HOST-LIST-AGAIN-REST-U1
+    module: src/ux-sim/sim-world/supervisors/pregate-asks-the-host-list-again-rest-u1.ts

@@ -12,7 +12,7 @@ import { join, win32 } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { ResourceFacts } from '../../src/kit/resource-facts/types.js';
 import { loadFeedPolicy } from './desktop-feed-publish.js';
-import { FeedKeyMismatch, readWindowsFeedKey, runWindowsFeedNode, stageWindowsFeed, systemCaBundle } from './desktop-win-feed-stage.js';
+import { FeedKeyMismatch, readWindowsFeedKey, runWindowsFeedNode, stageWindowsFeed, stageWindowsFeedWithKey, systemCaBundle } from './desktop-win-feed-stage.js';
 import { fixtureFeedKey } from './desktop-win-feed-key.fixture.js';
 import type { GraphContext } from './node-verdict.js';
 import {
@@ -502,7 +502,7 @@ describe('DESKTOP-WIN-SIGN-RAIL node execution paths', () => {
         ELANOUS_DESKTOP_FEED_SIGNING_KID: feedKey.kid, ELANOUS_DESKTOP_FEED_SIGNING_KEY: feedKey.publicPem };
       const policy = loadFeedPolicy();
       for (const publisherCn of [undefined, 'Untrusted']) {
-        expect(() => stageWindowsFeed({ ...result, verification: { ...result.verification!, publisherCn } },
+        expect(() => stageWindowsFeedWithKey({ ...result, verification: { ...result.verification!, publisherCn } },
           policy, 'elanous', env, feedKey.signer)).toThrow('Invalid Windows signing receipt');
       }
       const caBundle = join(root, 'fixture-ca.pem');
@@ -510,18 +510,18 @@ describe('DESKTOP-WIN-SIGN-RAIL node execution paths', () => {
       const badPolicy = loadFeedPolicy();
       const auth = badPolicy.windows_authenticode;
       auth.trust_bundle = { ...auth.trust_bundle, sha256: auth.trust_bundle.sha256.replace(/^../, '00') };
-      expect(() => stageWindowsFeed(result, badPolicy, 'elanous', env, feedKey.signer, undefined, undefined, {
+      expect(() => stageWindowsFeedWithKey(result, badPolicy, 'elanous', env, feedKey.signer, undefined, undefined, {
         platform: 'darwin', caBundle, run: () => { throw new Error('Verifier must not run'); },
       })).toThrow('Root certificate fingerprint mismatch');
       // a signer that did not come through the vault check is refused — the public entry never signs with a PEM
       const forged = { kid: feedKey.kid, publicKey: feedKey.publicPem, sign: () => 'x' } as unknown as typeof feedKey.signer;
-      expect(() => stageWindowsFeed(result, policy, 'elanous', env, forged)).toThrow('Feed signing needs the vault key');
+      expect(() => stageWindowsFeedWithKey(result, policy, 'elanous', env, forged)).toThrow('Feed signing needs the vault key');
       // no trust set → no signer: the trust gate cannot be skipped to mint one; the publish-side public key cannot sign
       const vaultRun = () => { throw new Error('vault must not be asked without a trust set'); };
       for (const none of [null, []] as const) expect(() => readWindowsFeedKey(vaultRun, none as never)).toThrow(FeedKeyMismatch);
-      expect(() => stageWindowsFeed(result, policy, 'elanous', env, { kid: feedKey.kid, publicKey: feedKey.publicPem } as never))
+      expect(() => stageWindowsFeedWithKey(result, policy, 'elanous', env, { kid: feedKey.kid, publicKey: feedKey.publicPem } as never))
         .toThrow('Feed signing needs the vault key');
-      const staged = stageWindowsFeed(result, policy, 'elanous', env, feedKey.signer, undefined, undefined, {
+      const staged = stageWindowsFeedWithKey(result, policy, 'elanous', env, feedKey.signer, undefined, undefined, {
         platform: 'darwin', caBundle, run: () => ({ status: 0, stderr: '', stdout: validProof.replace('Fixture Publisher', env.ELANOUS_WINDOWS_SIGNING_PUBLISHER!) }),
       });
       expect(readdirSync(join(staged, policy.windows_stable_path)).filter(name => name.endsWith('.exe'))).toEqual([fx.exeName]);

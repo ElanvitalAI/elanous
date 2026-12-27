@@ -7,7 +7,9 @@
 // RightPanelTabs «Open a surface» · OpenInPicker) were the reference — see DESKTOP-SHELL-REDESIGN §5e.
 import { useEffect, useRef } from 'react';
 import { LauncherIcon } from '@/components/terminal/LauncherIcon';
-import { launcherFixLine, menuKeyPick, type DesktopTerminalLauncherStatus } from '@/lib/terminal-pane-tree';
+import { launcherLine, useWords } from '@/lib/screen-words';
+import { sshLauncher } from '../../../../../src/maturity/ssh-launchers';
+import { menuKeyPick, type DesktopTerminalLauncherStatus } from '@/lib/terminal-pane-tree';
 
 export function AgentMenu({ launchers, defaultId, onPick, onClose, label = 'New terminal with' }: {
   launchers: readonly DesktopTerminalLauncherStatus[];
@@ -16,6 +18,9 @@ export function AgentMenu({ launchers, defaultId, onPick, onClose, label = 'New 
   onClose: () => void;
   label?: string;
 }) {
+  const t = useWords();
+  // The other computers are in the new pane's own list; here only the one Enter would open.
+  const shown = launchers.filter((launcher) => !sshLauncher(launcher.id) || launcher.id === defaultId);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { ref.current?.focus?.(); }, []);
   useEffect(() => {
@@ -32,7 +37,7 @@ export function AgentMenu({ launchers, defaultId, onPick, onClose, label = 'New 
     <div
       ref={ref}
       role="menu"
-      aria-label={label}
+      aria-label={t(label)}
       tabIndex={-1}
       data-agent-menu
       onKeyDown={(event) => {
@@ -45,7 +50,7 @@ export function AgentMenu({ launchers, defaultId, onPick, onClose, label = 'New 
       }}
       className="absolute left-0 right-0 top-full z-40 mt-1 rounded-lg border border-border bg-background p-1 shadow-lg outline-none"
     >
-      {launchers.map((launcher) => (
+      {shown.map((launcher) => (
         <button
           key={launcher.id}
           type="button"
@@ -54,16 +59,16 @@ export function AgentMenu({ launchers, defaultId, onPick, onClose, label = 'New 
           onClick={() => onPick(launcher.id)}
           data-agent-menu-item={launcher.id}
           data-agent-menu-default={launcher.id === defaultId ? 'true' : undefined}
-          title={launcherFixLine(launcher) ?? `Run ${launcher.command || 'a shell'} in a new pane`}
+          title={launcherLine(launcher, t) ?? t('Run {name} in a new pane', { name: launcher.command || t('a shell') })}
           className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-45 ${launcher.id === defaultId ? 'bg-primary/5' : ''}`}
         >
           <LauncherIcon name={launcher.icon} />
           <span className="font-medium">{launcher.label}</span>
-          {!launcher.installed && <span className="truncate text-[11px] text-muted-foreground" title={launcher.install}>Install: {launcher.install}</span>}
-          {launcher.installed && launcher.signedIn === false && <span className="truncate text-[11px] text-amber-600">{launcherFixLine(launcher)}</span>}
+          {!launcher.installed && <span className="truncate text-[11px] text-muted-foreground" title={launcher.install}>{t('Install: {line}', { line: launcher.install ?? '' })}</span>}
+          {launcher.installed && launcher.signedIn === false && <span className="truncate text-[11px] text-amber-600">{launcherLine(launcher, t)}</span>}
           <span className="ml-auto flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
             {launcher.id === defaultId && <span>⏎</span>}
-            <kbd className="rounded border border-border px-1 font-mono">{launcher.key}</kbd>
+            {launcher.key && <kbd className="rounded border border-border px-1 font-mono">{launcher.key}</kbd>}
           </span>
         </button>
       ))}

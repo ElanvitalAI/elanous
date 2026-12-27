@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FAULT-GONE-WITHOUT-A-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A repair cell promises its recorded failure; when the named test passes on two servers without a repair the door ends the cell as done, and refuses every weaker record."
+    }
+  }
+}

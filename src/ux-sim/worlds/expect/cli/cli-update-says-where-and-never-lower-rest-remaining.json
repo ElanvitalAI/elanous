@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/CLI-UPDATE-SAYS-WHERE-AND-NEVER-LOWER-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CLI-UPDATE-SAYS-WHERE-AND-NEVER-LOWER-REST-REMAINING",
+      "reason": "The real installer creates a local app-package install; its CLI refuses updates in English and Korean without changing files. A synthetic release install refuses implicit downgrade. Legacy URL-only app provenance remains unmeasured."
+    }
+  }
+}

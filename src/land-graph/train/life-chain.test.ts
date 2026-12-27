@@ -58,7 +58,7 @@ test('live land port records a batch landing only when the land command succeeds
       predictorFile: join(root, 'predictor.json'), knowhowFile: join(root, 'knowhow.md'),
     }, () => {}, deps);
     const car = { pr: 17, head, files: ['own'], changedLines: 1, priorRefusals: 0, receipt: 'green' };
-    const receipt = { main, commit: head, prs: { '17': head }, checks: 'fixture' };
+    const receipt = { main, commit: head, prs: { '17': head }, checks: 'fixture', unmeasured: 'pre-tsc: timeout' };
     if (!ports.verifyReceipt) throw new Error('live receipt verification unavailable');
     expect(await ports.verifyReceipt(car)).not.toHaveProperty('why');
     expect(await ports.verifyReceipt(car)).not.toHaveProperty('why');
@@ -66,8 +66,11 @@ test('live land port records a batch landing only when the land command succeeds
     expect((await ports.land(car, receipt)).landed).toBe(false);
     expect(existsSync(orderLedger)).toBe(false);
     expect(readReceiptRows<{ kind: string }>(ledger).map(row => row.kind)).toEqual(['contract', 'train']);
-    writeFileSync(tool, 'exit 0\n');
+    const argsFile = join(root, 'landing-args.json');
+    writeFileSync(tool, `printf '%s' "$3" > '${argsFile}'\nexit 0\n`);
     expect((await ports.land(car, receipt)).landed).toBe(true);
+    expect(readFileSync(argsFile, 'utf8')).toContain('NOT MEASURED (pre-tsc: timeout)');
+    expect(JSON.parse(readFileSync(join(stateRoot, 'land-graph', 'train-receipts', `${head.slice(0, 12)}.json`), 'utf8')).unmeasured).toBe('pre-tsc: timeout');
     expect(readFileSync(orderLedger, 'utf8').trim().split('\n').map(line => JSON.parse(line))).toEqual([{
       pr: 17,
       head,

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SEAT-CONTROL-WAKE-LOST": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SEAT-CONTROL-WAKE-LOST",
+      "reason": "watchPtyControlRequests falls back to a low-frequency 1.5s poll when file wake notifications are missed or the watcher disconnects, so live seat tabs migrate without owner-unreachable or idle CPU regression."
+    }
+  }
+}

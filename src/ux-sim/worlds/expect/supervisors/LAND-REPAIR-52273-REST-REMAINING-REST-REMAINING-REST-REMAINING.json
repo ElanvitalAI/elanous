@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-52273-REST-REMAINING-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-52273-REST-REMAINING-REST-REMAINING-REST-REMAINING",
+      "reason": "Synthetic barrier exercises concurrency through healServers; reachable-server timing remains unmeasured."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TUI-SCREEN-TESTS-SEE-AGAIN": {
+      "expect": "green",
+      "reason": "Partial: the real TUI displays one submitted turn and its fake provider response; the full PTY test file inventory is not yet verified.",
+      "greenSince": "TUI-SCREEN-TESTS-SEE-AGAIN"
+    }
+  }
+}

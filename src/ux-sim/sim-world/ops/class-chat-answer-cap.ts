@@ -50,6 +50,39 @@ async function cases(root: string): Promise<Record<string, unknown>> {
     assert.deepEqual(minted, [0.1]);                                    // both paths spend one key, so one limit counts them together
     surface.maxOutputTokens = null;
     facts.withoutTheCap = await ask('chat/completions', hi); assert.equal(facts.withoutTheCap, 402);
+    const policy2 = parseGrantPolicy(parse(readFileSync(COMPUTE_GRANT_POLICY_PATH, 'utf8')));
+    const store2 = new GrantStore(join(root, 'grants-shared.sqlite'), () => new Date('2027-01-04T04:00:00Z'));
+    try {
+      const grant2 = store2.createGrant({ provider: PROVIDER, label: 'Simulation shared limit', secretRef: 'sim', budgetMicros: 150_000, perSeatMicros: 150_000, model: catalogRouteModelId('terra-openrouter'),
+        expiresAt: '2027-01-04T14:59:59.000Z', allow: ['llm-key'], runsPerHour: 0, concurrent: 0 });
+      const seat2 = store2.redeem(store2.share(grant2.id, 1, null).code, 'install-simulation-0002', 'Desktop');
+      assert.ok(seat2.ok);
+      const balances = new Map<string, number>();
+      const seenAuth: Array<string | null> = [];
+      const relay2 = makeLlmRelay({ store: store2, policy: () => policy2, now: () => Date.parse('2027-01-04T04:00:00Z'), record: () => {},
+        llmKeysFor: async () => ({ async create(k: { limitUsd: number }) { const key = `synthetic-${balances.size + 1}`; balances.set(`Bearer ${key}`, k.limitUsd); return { hash: 'sim', key }; }, async list() { return []; }, async get() { return null; }, async disable() {}, async enable() {} }),
+        async fetch(url, init) {
+          const auth = new Headers(init.headers).get('authorization');
+          seenAuth.push(auth);
+          const left = auth ? balances.get(auth) : undefined;
+          if (left === undefined) return new Response('Invalid key', { status: 401 });
+          const reqBody = await new Response(init.body).json() as Record<string, unknown>;
+          const named = url.endsWith('/chat/completions') ? [reqBody.max_tokens, reqBody.max_completion_tokens] : [reqBody.max_output_tokens];
+          const limit = Math.min(...[...named, MODEL_MAX].filter((x): x is number => typeof x === 'number'));
+          const cost = limit * USD_PER_TOKEN;
+          if (cost > left) return new Response('Insufficient credit', { status: 402 });
+          balances.set(auth!, left - cost);
+          return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+        } });
+      const ask2 = async (path: string, body: Record<string, unknown>) => {
+        const r = await relay2.handle(new Request(`https://relay.test/llm/openai/v1/${path}`, { method: 'POST', headers: { authorization: `Bearer ${seat2.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'any', stream: true, ...body }) }));
+        return r!.status;
+      };
+      assert.equal(await ask2('chat/completions', hi), 200);
+      assert.equal(await ask2('responses', { input: 'Hello' }), 402);
+      assert.deepEqual(seenAuth, ['Bearer synthetic-1', 'Bearer synthetic-1']);
+      assert.equal(balances.size, 1);
+    } finally { store2.close(); }
     return facts;
   } finally { store.close(); }
 }

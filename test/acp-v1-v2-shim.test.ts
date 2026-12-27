@@ -351,7 +351,7 @@ describe('AcpAgent with a v1 peer and a vendor sign-in check', () => {
       id: 'fake-acp-shape', label: 'fake ACP shape server (test only)', command: 'bun',
       args: [join(import.meta.dir, 'fixtures', 'fake-acp-shape-server.ts')], npmPackage: '', npmVersion: '', transport: 'acp',
       protocolVersions: [2, 1],
-      authStatus: { args: ['-e', 'console.error("Error: Please sign in to view account usage."); process.exit(1)'], signedOutPattern: 'sign in' },
+      authStatus: { args: ['-e', 'console.error("Error: Please sign in to view account usage."); process.exit(1)'], signedOutPattern: 'sign in', probeMs: 45_000 },
     };
     const states: string[] = [];
     const agent = new AcpAgent({ backendId: 'fake-acp-shape', backendSpec: spec, cwd: process.cwd(), env: { ...process.env as Record<string, string>, ACP_FAKE_SHAPE: 'v1' }, log: () => {}, onTurnState: (_sid, s) => states.push(s.state) });

@@ -15,7 +15,7 @@ export type KeyAction =
   | 'voice' | 'sidechat' | 'obsidian' | 'cycle-focus' | 'memo' | 'files' | 'popup-term' | 'escape' | 'move-layer' | 'quit'
   | 'right-toggle' | 'right-cycle' | 'right-shell' | 'right-files' | 'right-obsidian' | 'right-wider' | 'right-narrower' | 'right-follow'
   | 'right-attach' | 'right-attach-screen' | 'right-approve' | 'right-reject'
-  | 'capsule-steer' | 'capsule-promote';
+  | 'capsule-steer' | 'capsule-promote' | 'split-right' | 'split-down';
 
 /** What a key means on the tile grid (no ctrl+b: the grid is read-only, so plain keys are free). */
 export type TileAction =
@@ -75,6 +75,8 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
   row({ keys: ['m'], action: 'move-tab', label: 'Move the tab to a workspace', group: 'Panes & tabs' }),
   row({ keys: ['x'], action: 'close', label: 'Close the tab', group: 'Panes & tabs' }),
   // ELS-RIGHTCLICK-SPLIT (대표 12-03 · herdr): the split lives on the mouse — display rows only.
+  row({ keys: ['%'], action: 'split-right', label: 'Split right', group: 'Panes & tabs' }),
+  row({ keys: ['"'], action: 'split-down', label: 'Split down', group: 'Panes & tabs' }),
   row({ keys: [], chord: 'Right click', action: 'mouse-split', label: 'Split right / down · close the pane', group: 'Panes & tabs', prefix: false, parse: false }),
   row({ keys: [], chord: 'Mouse drag', action: 'mouse-split-resize', label: 'Resize at a split border (double click: equal)', group: 'Panes & tabs', prefix: false, parse: false }),
   row({ keys: ['S'], action: 'capsule-steer', label: 'Steer capsule tab', group: 'Panes & tabs' }),

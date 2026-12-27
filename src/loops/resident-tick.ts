@@ -61,7 +61,7 @@ export async function serveTicks(db: Database, stateRoot: string, first: string,
   const rev = row && revision(pinned, row);
   let config: ReturnType<typeof policy> | undefined;
   try {
-    if (row && rev && process.platform !== 'win32' && readGraphFile(row.graphPath)?.loop?.from_agent) {
+    if (row && rev && process.env.ELANOUS_TICK_NO_RESIDENT !== '1' && process.platform !== 'win32' && readGraphFile(row.graphPath)?.loop?.from_agent) {
       config = policy(stateRoot);
     }
   } catch (error) { console.warn('resident tick unavailable', error); }

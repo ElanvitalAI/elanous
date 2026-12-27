@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import type { Command } from 'commander';
 import { compare, valid } from 'semver';
 import feedPolicy from '../../graphs/policies/desktop-update-feed.yaml';
+import { elanousStateRoot } from '../autopilot/state-paths.js';
 import type { FeedFetch, verifiedFeedPointer } from '../platform/desktop-update-verify.js';
 import type { InstallerSignatureVerifier } from '../office/elanous-rollout.js';
 
@@ -24,6 +25,8 @@ export interface DesktopUpdateDeps {
   launch?: (installer: string) => Promise<void>;
   tempRoot?: string;
   write?: (line: string) => void;
+  probeBundle?: (capabilityFile: string) => Promise<unknown>;
+  defaultCapabilityFile?: string;
 }
 
 const WORDS = {
@@ -136,10 +139,29 @@ export async function runDesktopUpdate(options: { check?: boolean }, deps: Deskt
   return 0;
 }
 
+export async function runDesktopProbe(capabilityFile: string | undefined, deps: DesktopUpdateDeps = {}): Promise<number> {
+  const write = deps.write ?? ((line: string) => console.log(line));
+  const file = capabilityFile ?? deps.defaultCapabilityFile ?? process.env.ELANOUS_DESKTOP_SNAPSHOT_FILE ?? join(elanousStateRoot(), 'desktop-snapshot.json');
+  try {
+    const probe = deps.probeBundle ?? (await import('../../apps/desktop/src/daemon-probe.js')).probeDesktopBundle;
+    const bundle = await probe(file);
+    write(JSON.stringify(bundle));
+    return 0;
+  } catch (error) {
+    write(`Desktop probe failed: ${reason(error)}`);
+    return 1;
+  }
+}
+
 export function registerDesktopCommand(program: Command, deps: DesktopUpdateDeps = {}): void {
-  program.command('desktop').description('The Elanous desktop app on this computer')
+  const desktop = program.command('desktop').description('The Elanous desktop app on this computer');
+  desktop
     .command('update')
     .description('Download the newest signed desktop app, check its signature and install it (Windows · no administrator approval)')
     .option('--check', 'only say whether a new version exists')
     .action(async (options: { check?: boolean }) => { process.exitCode = await runDesktopUpdate(options, deps); });
+  desktop
+    .command('probe [capabilityFile]')
+    .description('Collect the five-artifact diagnostic bundle from the running development desktop shell')
+    .action(async (capabilityFile?: string) => { process.exitCode = await runDesktopProbe(capabilityFile, deps); });
 }

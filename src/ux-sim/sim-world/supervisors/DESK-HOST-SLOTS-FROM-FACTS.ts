@@ -30,7 +30,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       [null, size(4), null, 2, 'no-cores'], [8, size(4, true), null, 4, 'spot'], [8, size(4), null, 4, 'guardian'],
       [8, size(1, true), null, 1, 'profile'], [8, size(4, true), null, 4, 'profile'], [8, size(0, true), null, 0, 'profile'],
     ] as const;
-    const failures = [];
+    const failures: { mode?: string; ncpu: number | null; memGb: number | null; expected: number; actual: number; free?: number; defaults: Record<string, unknown>[] }[] = [];
     for (const [ncpu, memGb, override, expected, mode] of cases) {
       events.length = 0;
       const facts: HostFact[] = ncpu == null && memGb == null ? [] : [{ host, ncpu: mode === 'guardian' ? null : ncpu,
@@ -51,8 +51,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         || defaults.some(e => e.slotCap !== expected)) failures.push(sample);
     }
     if (failures.length) {
-      const f = failures[0]!;
-      return simWorldFailure(`Host ${host} (${f.mode ?? 'measured'}, cores ${f.ncpu}, memory ${f.memGb}) seats or default events are wrong: expected ${f.expected} seats and ${Number(f.ncpu == null || (f.memGb == null && f.mode !== 'fresh'))} events, observed ${f.actual} seats and ${f.defaults.length} events.\n${JSON.stringify(failures)}`, 'desk slot cap or fallback event');
+      const events = (f: typeof failures[number]) => Number(f.ncpu == null || (f.memGb == null && f.mode !== 'fresh'));
+      const at = (f: typeof failures[number]) => `on a new host (${f.mode ?? 'measured'}, ${f.ncpu ?? 'unknown'} cores, ${f.memGb ?? 'unknown'} GB)`;
+      const seats = failures.find(f => f.actual !== f.expected), free = failures.find(f => f.actual === f.expected && f.expected === 4 && (f.free ?? 0) <= 2);
+      const count = failures.find(f => f.defaults.length !== events(f)), cap = failures.find(f => f.defaults.some(e => e.slotCap !== f.expected));
+      return simWorldFailure([
+        seats && `C1 U1 desk seats ${at(seats)}: expected ${seats.expected}, observed ${seats.actual}.`,
+        free && `C1 U1 free desk seats ${at(free)}: expected more than 2, observed ${free.free ?? 0}.`,
+        count && `C1 E1 host-slots-defaulted events ${at(count)}: expected ${events(count)}, observed ${count.defaults.length}.`,
+        cap && `C1 E1 seats named by the host-slots-defaulted event ${at(cap)}: expected ${cap.expected}, observed ${JSON.stringify(cap.defaults.map(e => e.slotCap))}.`,
+      ].filter(Boolean).join('\u2028'));
     }
     return { ok: true };
   },

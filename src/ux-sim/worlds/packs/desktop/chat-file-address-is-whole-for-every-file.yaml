@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-FILE-ADDRESS-IS-WHOLE-FOR-EVERY-FILE
+    module: src/ux-sim/sim-world/desktop/chat-file-address-is-whole-for-every-file.ts

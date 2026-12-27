@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/AI-KEY-ASKS-FIRST": {
+      "expect": "green",
+      "reason": "The isolated consent and undo scene passed on both simulation engines.",
+      "greenSince": "2026-12-26 AI-KEY-ASKS-FIRST"
+    }
+  }
+}

@@ -11,6 +11,7 @@ export interface SessionStoreCard {
   origin?: string;         // 'cli' | 'pwa' | 'tg' | 'dc' — 세밀 라벨(PWA 챗 구분)
   sourceKind?: string;
   projectId?: string;
+  chatPersonaId?: string;
   createdAt: string;
   updatedAt: string;
   messageCount: number;
@@ -43,6 +44,82 @@ export interface ChatPlaceView {
   running: boolean;      // 진행 중 여부(updatedAt < 10m)
 }
 
+const FILE_CHANGE_TOOL_NAMES = new Set([
+  'Write',
+  'Edit',
+  'MultiEdit',
+  'NotebookEdit',
+  'ApplyPatch',
+  'write_file',
+  'edit_file',
+]);
+
+function extractToolChangedFile(toolName: unknown, toolArgs: unknown, failed: boolean): string | null {
+  if (failed) return null;
+  if (typeof toolName !== 'string' || !toolName.trim()) return null;
+  const normalized = toolName.trim().replace(/^functions\./, '');
+  if (!FILE_CHANGE_TOOL_NAMES.has(normalized)) return null;
+  let args: Record<string, unknown> | null = null;
+  if (typeof toolArgs === 'string') {
+    try {
+      const parsed = JSON.parse(toolArgs);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  } else if (toolArgs && typeof toolArgs === 'object' && !Array.isArray(toolArgs)) {
+    args = toolArgs as Record<string, unknown>;
+  }
+  if (!args) return null;
+  const raw = args.file_path ?? args.path ?? args.filePath ?? args.target_file ?? args.notebook_path;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
+export function changedFilesSinceMessage(
+  storedMessages: readonly { role: string; content: unknown; toolName?: unknown; toolArgs?: unknown; toolFailure?: unknown }[],
+  beforeUser: number,
+  shownTail?: readonly { blocks?: readonly { kind: string; name?: unknown; args?: unknown; status?: unknown }[] }[],
+): string[] {
+  const seen = new Set<string>();
+  const files: string[] = [];
+  const push = (path: string | null) => {
+    if (path && !seen.has(path)) {
+      seen.add(path);
+      files.push(path);
+    }
+  };
+  if (Number.isInteger(beforeUser) && beforeUser >= 1) {
+    let userCount = 0;
+    let boundary = -1;
+    for (let i = 0; i < storedMessages.length; i++) {
+      const m = storedMessages[i]!;
+      if (m.role === 'user' && typeof m.content === 'string' && m.content.trim()) {
+        userCount++;
+        if (userCount === beforeUser) {
+          boundary = i;
+          break;
+        }
+      }
+    }
+    if (boundary >= 0) {
+      for (let i = boundary; i < storedMessages.length; i++) {
+        const m = storedMessages[i]!;
+        push(extractToolChangedFile(m.toolName, m.toolArgs, Boolean(m.toolFailure)));
+      }
+    }
+  }
+  if (shownTail) {
+    for (const msg of shownTail) {
+      for (const block of msg.blocks ?? []) {
+        if (block.kind === 'tool_use') {
+          push(extractToolChangedFile(block.name, block.args, block.status === 'error'));
+        }
+      }
+    }
+  }
+  return files;
+}
+
 export class SessionsStoreApi {
   constructor(private client: DaemonClient) {}
 
@@ -63,7 +140,7 @@ export class SessionsStoreApi {
   async fork(
     id: string,
     opts: { beforeUser?: number } = {},
-  ): Promise<{ ok: boolean; id?: string; meta?: SessionStoreCard; draft?: string; error?: string }> {
+  ): Promise<{ ok: boolean; id?: string; meta?: SessionStoreCard; draft?: string; changedFiles?: string[]; error?: string }> {
     return this.client.fetchJson(`/v1/sessions/store/${encodeURIComponent(id)}/fork`, {
       method: 'POST',
       ...(opts.beforeUser !== undefined

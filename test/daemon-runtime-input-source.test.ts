@@ -52,6 +52,7 @@ function makeTurnCtx(over: Partial<AcpTurnContext> = {}): AcpTurnContext {
   return {
     sessionId: over.sessionId ?? 'sess-1',
     cwd: over.cwd ?? '/tmp',
+    codexArgs: over.codexArgs ?? [],
     userText,
     promptBlocks: over.promptBlocks ?? [{ type: 'text', text: userText }],
     promptMeta: over.promptMeta,

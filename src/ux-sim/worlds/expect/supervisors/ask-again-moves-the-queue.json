@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ASK-AGAIN-MOVES-THE-QUEUE": {
+      "expect": "green",
+      "reason": "An urgent re-ask through the job door promotes the existing queued receipt in the live desk pass.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

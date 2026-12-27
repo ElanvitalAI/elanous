@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
+import { oldFormText } from '../../src/graph-v2/graph-document.js';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -508,7 +509,7 @@ test('stage observation reports the lecture note counts', async () => {
 });
 
 test('graph runner template validates and requires an approval before rendering', () => {
-  const source = readFileSync(graphPath, 'utf8');
+  const source = oldFormText(readFileSync(graphPath, 'utf8'), graphPath);
   const parsed = parseGraphTemplateYaml(source, graphPath);
   expect(parsed.errors).toEqual([]);
   expect(parsed.template?.graphId).toBe('lecture-note');

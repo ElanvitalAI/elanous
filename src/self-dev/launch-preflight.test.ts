@@ -3367,12 +3367,7 @@ describe('도는 런의 작업 트리 실제 변경 관측 — decideAskPrefligh
 
   test('[rename-and-typechange-observations-remain-touched-through-outer-entry] 실제 Git rename·typechange 출력은 observer의 두 축에서 touched다', () => {
     const root = mkdtempSync(join(tmpdir(), 'launch-preflight-git-observer-'));
-    const runGit = (...args: string[]) => {
-      const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
-      if (result.error) throw new Error(`git spawn 실패: ${result.error.message}`);
-      if (result.status !== 0) throw new Error(`git ${args.join(' ')} 종료 ${result.status}: ${result.stderr}`);
-      return result.stdout ?? '';
-    };
+    const runGit = gitIn(root);
     try {
       runGit('init', '-b', 'main');
       runGit('config', 'user.name', 'GOALAUTH fixture');
@@ -4184,3 +4179,25 @@ describe('sibling context', () => {
     ]);
   });
 });
+
+test('PREFLIGHT-NAMES-LIVE-MAIN: a change that landed is not this run\'s, also when our own main stands still', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'preflight-main-'));
+  const git = gitIn(repo);
+  const write = (file: string) => { writeFileSync(join(repo, file), 'new\n'); git('add', file); git('commit', '-qm', file); };
+  try {
+    git('init', '-q', '-b', 'main'); git('config', 'user.name', 'GOALAUTH fixture'); git('config', 'user.email', 'goalauth-fixture@example.invalid'); write('first.ts');
+    git('checkout', '-q', '-b', 'run'); write('landed.ts');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD'); write('mine.ts');
+    const seen = observeWorktreePathTouches({ runId: 'r', worktreePath: repo } as Parameters<typeof observeWorktreePathTouches>[0], ['landed.ts', 'mine.ts']);
+    expect([seen['landed.ts']!.committed, seen['mine.ts']!.committed]).toEqual(['untouched', 'touched']);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+function gitIn(root: string) {
+  return (...args: string[]) => {
+    const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+    if (result.error) throw new Error(`git spawn 실패: ${result.error.message}`);
+    if (result.status !== 0) throw new Error(`git ${args.join(' ')} 종료 ${result.status}: ${result.stderr}`);
+    return result.stdout ?? '';
+  };
+}

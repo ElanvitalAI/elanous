@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PLACE-ZERO-NAMES-EVERY-HOST-PROOF": {
+      "expect": "green",
+      "reason": "A zero-placement tick names closed and refused hosts, pending missions, and the capable hosts' room.",
+      "greenSince": "2026-12-22 PLACE-ZERO-NAMES-EVERY-HOST"
+    }
+  }
+}

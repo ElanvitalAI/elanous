@@ -71,8 +71,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const cacheOpts = { file: cacheFile, epoch: () => 'sim-epoch', inactiveRefreshTicks: 3 }; // rows persist across the tick processes
     const land = (pr: number) => ({ pr, landed: true }); // the scene's land ledger: one stable row per PR
     type PassRow = { prs: number; fresh: number; carried: number; deferred: number; cached: number };
-    let passRow: PassRow | undefined;
-    const onPass = (r: PassRow) => { passRow = { ...r }; };
+    const passRows: PassRow[] = [];
+    const onPass = (r: PassRow) => { passRows.push({ ...r }); };
 
     // Tick 1 — the first pass over the unchanged lane: 3 PRs, one listing, all three read fresh into the persisted cache.
     const sc1 = signingCache(root, land, () => {}, cacheOpts);
@@ -80,8 +80,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const idx1 = makeIndex(0, () => laneGen);
     const d1 = deps(KEEP, receiptThrough(idx1));
     collectPrFacts(KEEP, { ...d1, signingCache: sc1, budget: { ...d1.budget!, onPass } });
-    if (!passRow) throw new Error('onPass was not called for pass 1');
-    const p1 = { ...passRow, lists: lists[0]! };
+    if (!passRows[0]) throw new Error('onPass was not called for pass 1');
+    const p1 = { ...passRows[0], lists: lists[0]! };
 
     // Between the ticks the lane changes: a receipt dir is added, one is replaced in place at the same size (tag length
     // equal, content different), one is removed. Merged heads (the land ledger) do not move — only the evidence does.
@@ -96,8 +96,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const idx2 = makeIndex(1, () => laneGen);
     const d2 = deps(view2, receiptThrough(idx2));
     const f2 = collectPrFacts(view2, { ...d2, signingCache: sc2, budget: { ...d2.budget!, onPass } });
-    if (!passRow) throw new Error('onPass was not called for pass 2');
-    const p2 = { ...passRow, lists: lists[1]! };
+    if (!passRows[1]) throw new Error('onPass was not called for pass 2');
+    const p2 = { ...passRows[1], lists: lists[1]! };
 
     // U1 — a tick asked about 106 PRs (100 with receipts on file, added between the ticks) lists the lane exactly as often: once.
     const many = Array.from({ length: 100 }, (_, i) => 7100 + i);

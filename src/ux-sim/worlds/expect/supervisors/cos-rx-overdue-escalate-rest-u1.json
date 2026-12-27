@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COS-RX-OVERDUE-ESCALATE-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 COS-RX-OVERDUE-ESCALATE-REST-U1",
+      "reason": "Overdue rx judge-greens with no owner response escalates along the ladder across observePrescription, elan-ledger op sweep, core4 board/council, and pipeline-council reviewRx, while in-deadline RX stays pinned at 0 escalations."
+    }
+  }
+}

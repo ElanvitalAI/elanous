@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-STATE-HUB-V1-FU": {
+      "expect": "green",
+      "reason": "views.ts matchesPreviousEnd probe reads (<=4 KiB) are counted in stats.bytesRead",
+      "greenSince": "HQ-STATE-HUB-V1-FU"
+    }
+  }
+}

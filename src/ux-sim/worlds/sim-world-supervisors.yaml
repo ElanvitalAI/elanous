@@ -7,8 +7,6 @@
 schema: 1
 world: supervisors
 scenarios:
-  - id: GOAL-IMMUNE-TRIGGER-STEWARD-DRIFT-HEAL-PROOF
-    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-TRIGGER-STEWARD-DRIFT-HEAL-PROOF.ts
   # REL-LOOP-STABLE (0.4.2 P0) — unmanned release loop (cut -> rehearsal-hard -> preauth-go -> publish -> board-flip -> update-all) + auto surgery + fault recovery
   - { id: SUP-REL-LOOP-STABLE, module: src/ux-sim/sim-world/supervisors/rel-loop-stable.ts }
   - { id: SUP-REL-LOOP-FAULTS, module: src/ux-sim/sim-world/supervisors/rel-loop-stable.ts }

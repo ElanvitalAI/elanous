@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: DROPPED-VALUE-IS-SAID-TO-ITS-WRITER, module: src/ux-sim/sim-world/supervisors/DROPPED-VALUE-IS-SAID-TO-ITS-WRITER.ts }

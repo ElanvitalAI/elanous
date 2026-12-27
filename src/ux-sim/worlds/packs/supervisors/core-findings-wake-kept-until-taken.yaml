@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CORE-FINDINGS-WAKE-KEPT-UNTIL-TAKEN
+    module: src/ux-sim/sim-world/supervisors/core-findings-wake-kept-until-taken.ts

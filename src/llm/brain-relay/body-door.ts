@@ -79,6 +79,8 @@ export function inheritedRelayPin(env: Readonly<Record<string, string | undefine
   { env: Record<string, string>; backend: string; why: string } | { env: null; why: string } {
   const pin = parseHqRelayRef(env.ELANOUS_LLM_MODEL?.trim());
   if (!pin) return { env: null, why: 'no hq relay pin in this env' };
+  if (!Object.hasOwn(policy.backends, pin.backend) || !policy.backends[pin.backend]?.enabled)
+    return { env: null, why: `hq:${pin.backend} is not an enabled relay backend` };
   const url = env.ELANOUS_BRAIN_RELAY_URL?.trim();
   if (!url) return { env: null, why: `hq:${pin.backend} pinned but no ELANOUS_BRAIN_RELAY_URL` };
   const fallback = env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL?.trim();
@@ -156,6 +158,15 @@ export function liveRelayBodyEnv(kind: string, priorModel: string | null | undef
     const inherited = placed.onHq === null ? p.env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL?.trim() : undefined;
     const own = inherited && !parseHqRelayRef(inherited) ? inherited : ownBrainFor(priorModel, p.env);
     const r = relayBodyEnv({ policy, kind, onHq: where.onHq, url, hasToken: p.hasToken(), priorModel: own });
+    // A launcher pin is already a choice, not another request to draw from the policy order.
+    // Only preserve a declared, enabled backend, and only when the normal door admits this body.
+    const pinned = parseHqRelayRef(p.env.ELANOUS_LLM_MODEL);
+    if (r.env.ELANOUS_LLM_MODEL && pinned) {
+      // Do not replace an unknown pin with an unrelated backend. The inherited-pin
+      // launch check refuses it with its name; an already running body keeps it.
+      if (!Object.hasOwn(policy.backends, pinned.backend) || !policy.backends[pinned.backend]?.enabled) return {};
+      r.env.ELANOUS_LLM_MODEL = p.env.ELANOUS_LLM_MODEL!;
+    }
     debug.log('brain.relay', 'body-door', { kind, onHq: where.onHq, relayed: !!r.env.ELANOUS_LLM_MODEL, placement: where.why, why: r.why }, { level: 'info' });
     return r.env;
   } catch (e) {

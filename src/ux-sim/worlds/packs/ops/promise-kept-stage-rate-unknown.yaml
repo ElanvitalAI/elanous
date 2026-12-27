@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PROMISE-KEPT-STAGE-RATE-UNKNOWN
+    module: src/ux-sim/sim-world/ops/promise-kept-stage-rate-unknown.ts

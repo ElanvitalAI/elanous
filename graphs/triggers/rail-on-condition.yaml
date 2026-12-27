@@ -1,8 +1,14 @@
 # GUARDIAN rechecks the current range at dispatch. The regular rail keeps its own clock.
-graph_id: rail-on-condition
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: rail-on-condition
+  version: 1.0.0
+  layer: flow
+  purpose: Install landed operations changes
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Install landed operations changes
   root: 발행국
@@ -36,12 +42,12 @@ loop:
   failure:
     goal_deadline_min: 5
     max_attempts: 2
-    backoff_sec: [60]
-entry_node: evaluate
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: evaluate
+terminal: [ done, failed ]
 nodes:
-  - { node_id: evaluate, kind: agent, recipe: 'cmd:rail-on-landing', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: evaluate, type: agent, recipe: 'cmd:rail-on-landing', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: evaluate, on: outcome, map: { ok: done, fail: failed, error: failed } }

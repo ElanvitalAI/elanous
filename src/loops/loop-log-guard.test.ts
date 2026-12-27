@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { userHomeDir } from '../instance/resolve.js';
 import { join } from 'node:path';
 import { appendLoopLog, ensureLoopLogsDir, graphJobMatches, LoopLogTargetError, loopCronCommand, loopCronLogPath, openLoopLogFile, runLoopCron, setLoopEnabled,
   type LoopRegistryOptions } from './registry.js';
@@ -85,7 +86,8 @@ test('loop-logs parent replaced by a symlink is rejected before anything escapes
 });
 
 test('a stateRoot symlink to an other-writable directory is rejected by the registration barrier', () => {
-  const { root } = stateFixture();
+  const root = mkdtempSync(join(userHomeDir(), 'loop-log-guard-'));
+  dirs.push(root);
   const real = join(root, 'real-state');
   mkdirSync(real);
   chmodSync(real, 0o702);

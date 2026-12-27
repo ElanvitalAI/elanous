@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SLACK-NOTIFY-WEAVE-STILL-ANSWERS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A Slack requester sees how to fix a weave refused before an unapproved send."
+    }
+  }
+}

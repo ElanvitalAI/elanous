@@ -1,0 +1,25 @@
+schema: elan-sim-scene@1
+id: ELAN-SIM-BIND-ORGAN
+title: Three departments prepare one exhibition proposal
+agent: organ:event-prep
+start: "2026-12-12T00:00:00Z"
+tick_min: 1
+world:
+  units:
+    - { id: brief, role: mice, goal: Read the requirements }
+    - { id: booth, role: design, goal: Design the booth }
+    - { id: cost, role: admin, goal: Price the proposal }
+  members:
+    mice: { artifact: mice.requirements, facts: { booth_area_m2: 36, budget_cap_krw: 10000000, weeks: 4 } }
+    design: { artifact: design.booth-3d, facts: { booth_area_m2: 36 } }
+    admin: { artifact: admin.budget, facts: { booth_area_m2: 36, total_krw: 9000000, weeks: 4 } }
+  sign_off: approve
+expect:
+  - { kind: acted, row: organ.formed, count: 1 }
+  - { kind: acted, row: member.joined, count: 4 }
+  - { kind: acted, row: node.started, count: 3 }
+  - { kind: acted, row: node.done, count: 3 }
+  - { kind: acted, row: aggregate, count: 1 }
+  - { kind: acted, row: consistency-check, count: 4 }
+  - { kind: acted, row: organ.dissolved, count: 1 }
+  - { kind: acted, row: memory.saved, count: 1 }

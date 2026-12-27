@@ -33,7 +33,7 @@ const c3Esc: SimWorldScenario = {
         args: [join(import.meta.dir, '../../../../bin/elanous.mjs'), '--test={root}', '--config-dir', '{root}', '--test-state-dir', '{root}', '--tui', 'next'],
         root, rows: 40, cols: 100,
         artifactPath: join(ctx.universeRoot, 'c3-esc-seat-pty.json'),
-        env: { ELANOUS_SESSION_ROOT: join(root, 'sessions'), ELANOUS_CONFIG_DIR: root,
+        env: { ELANOUS_SESSION_ROOT: join(root, 'sessions'),
           ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1',
           ELANOUS_TEST_FAKE_LLM_RESPONSE: 'C3_ESC_REPLY', ELANOUS_TEST_FAKE_LLM_CAPTURE: capture,
           ELANOUS_TEST_FAKE_LLM_DELAY_MS: '20000', ELANOUS_TEST_FAKE_LLM_DELAY_WHEN: 'c3-esc-busy-turn',

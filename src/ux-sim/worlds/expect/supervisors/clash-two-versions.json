@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-TWO-VERSIONS-ONE-LINE": {
+      "expect": "green",
+      "reason": "Both sides add a name to one plain list and the device writes the list with both, no brain; a list named for a right stays word for word; where no joined line exists the brain gets one order with both lines and never two opposite ones",
+      "greenSince": "2026-12-26"
+    },
+    "supervisors/CLASH-BRANCH-EDITS-WHAT-MAIN-REMOVED": {
+      "expect": "green",
+      "reason": "A branch that rewrote a line main removed ends as soon as one answer was refused for having the line and another for losing it (two turns, not six), both sides are named in the repair row, nothing is pushed; a removed line the branch left alone is solved as before",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

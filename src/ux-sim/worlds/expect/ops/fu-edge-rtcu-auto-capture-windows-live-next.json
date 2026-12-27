@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-EDGE-RTCU-AUTO-CAPTURE-WINDOWS-LIVE-NEXT": {
+      "expect": "green",
+      "greenSince": "2026-12-27 FU-EDGE-RTCU-AUTO-CAPTURE-WINDOWS-LIVE-NEXT",
+      "reason": "A completed run requires both a non-empty encoded capture.mp4 and a capture.md document; either missing artifact fails completion."
+    }
+  }
+}

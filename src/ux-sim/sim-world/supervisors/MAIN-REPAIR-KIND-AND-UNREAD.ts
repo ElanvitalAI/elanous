@@ -28,7 +28,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const save = (goals: Record<string, GoalRow>) => writeFileSync(file, JSON.stringify({ ...seeded, goals, batches: {} }));
     save(seeded.goals);
     const full = Array.from({ length: repairCap(root) }, (_, i): Repair => ({ number: 100 + i, branch: `fleet/main-red-${i}`, head: 'a'.repeat(40), draft: true, body: '' }));
-    const failureFacts = () => new Map([[cell.slice('FU-MAIN-'.length), { status: 'new', line: 'src/c.test.ts > three', evidence: 'Expected 1, received 2' }]]);
+    const failureFacts = () => new Map([
+      [a!.slice('FU-MAIN-'.length), { status: 'new', line: 'src/a.test.ts > one', evidence: 'Expected 1, received 2' }],
+      [b!.slice('FU-MAIN-'.length), { status: 'new', line: 'src/b.test.ts > two', evidence: 'Expected 1, received 2' }],
+      [cell.slice('FU-MAIN-'.length), { status: 'new', line: 'src/c.test.ts > three', evidence: 'Expected 1, received 2' }],
+    ]);
     const hosts = () => ['x', 'y', 'z', 'w'].map(h => 'fixture-' + h);
     const told: string[] = [];
     const tick = (at: Date, openRepairs: (() => Repair[]) | undefined, change: (goals: Record<string, GoalRow>) => void = () => {}, from = seeded.goals) => {

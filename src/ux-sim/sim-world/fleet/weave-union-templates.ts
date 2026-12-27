@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { stringify } from 'yaml';
 import { parseUnionSpec, loadUnionPolicy } from '../../../kit/union-spec/schema.js';
-import { runUnionWeave } from '../../../kit/union-spec/weave.js';
+import { startShippedUnion } from '../../../kit/union-spec/weave.js';
 import { loadBodyPickPolicy, type BodyManifestRow } from '../../../worker/body-picker.js';
 import type { UnionLaunchPort } from '../../../kit/union-spec/map-reduce.js';
 import type { SimWorldScenario } from '../types.js';
@@ -26,15 +26,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const launched: string[] = [];
       const port: UnionLaunchPort = { manifest: () => manifest, policy: loadBodyPickPolicy(), ledger: () => [], now: () => 0,
         picked() {}, async launch(_pick, env) { launched.push(env.taskId); return { ok: true, output: 'same' }; }, async release() {} };
-      const state = await runUnionWeave(union, `${ctx.universeRoot}/${pattern}`, port);
+      const state = await startShippedUnion(union, `${ctx.universeRoot}/${pattern}`, port);
       assert.deepEqual(state.path, ['run', 'done']);
       assert.ok(launched.length >= 1);
       if (pattern !== 'race') assert.equal(launched.length, 2);
       const failedPort: UnionLaunchPort = { ...port, async launch() { return { ok: false, output: 'failed' }; } };
-      const failed = await runUnionWeave(union, `${ctx.universeRoot}/${pattern}-failed`, failedPort);
+      const failed = await startShippedUnion(union, `${ctx.universeRoot}/${pattern}-failed`, failedPort);
       assert.deepEqual(failed.path, ['run', pattern === 'map-reduce' ? 'needs-human' : 'no-quorum']);
       ctx.recorder.event('union-weave', { pattern, path: state.path, failure: failed.path, launched });
     }
+    const pipelineManifest: BodyManifestRow[] = [{ body: 'synthetic', rank: 0, memoryMb: null, measured: [], operations: [],
+      capability: { verbs: ['make', 'verify'], levels: Object.values(loadUnionPolicy().levels), maxRuntimeMs: Number.MAX_SAFE_INTEGER,
+        idleTimeoutMs: null, checkpoint: true, resume: true, relay: true, brains: ['synthetic'], paths: [],
+        hosts: [{ host: 'host', os: process.platform, spot: false, available: true, brains: ['synthetic'], tools: [], expiresAt: Number.MAX_SAFE_INTEGER }] } }];
+    const pipelineUnion = parseUnionSpec(stringify({ apiVersion: 'elanous/v1', kind: 'Union', metadata: { name: 'weave-pipeline' },
+      spec: { goal: 'Build and verify', bodies: { maker: { needs: { verbs: ['make'], level: 'L1' } }, checker: { needs: { verbs: ['verify'], level: 'L1' } } },
+        topology: { pattern: 'pipeline', stages: [{ name: 'make', body: 'maker' }, { name: 'verify', body: 'checker' }] }, failure: { retry: 0 } } }));
+    assert.ok(!Array.isArray(pipelineUnion));
+    const pipelineLaunched: string[] = [];
+    const pipelinePort: UnionLaunchPort = { manifest: () => pipelineManifest, policy: loadBodyPickPolicy(), ledger: () => [], now: () => 0,
+      picked() {}, async launch(_pick, env) { pipelineLaunched.push(env.taskId); return { ok: true, output: 'same' }; }, async release() {} };
+    const pipelineState = await startShippedUnion(pipelineUnion, `${ctx.universeRoot}/pipeline`, pipelinePort);
+    assert.deepEqual(pipelineState.path, ['run', 'done']);
+    assert.deepEqual(pipelineLaunched, ['weave-pipeline:make#1', 'weave-pipeline:verify#1']);
+    const pipelineFailedPort: UnionLaunchPort = { ...pipelinePort, async launch() { return { ok: false, output: 'failed' }; } };
+    const pipelineFailed = await startShippedUnion(pipelineUnion, `${ctx.universeRoot}/pipeline-failed`, pipelineFailedPort);
+    assert.deepEqual(pipelineFailed.path, ['run', 'failed']);
+    ctx.recorder.event('union-weave', { pattern: 'pipeline', path: pipelineState.path, failure: pipelineFailed.path, launched: pipelineLaunched });
     return { ok: true };
   },
 }];

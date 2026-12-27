@@ -71,6 +71,7 @@ function world(root: string, seed: number) {
     judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
     expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
     simSummaries: () => [],
+    simSourceAt: (_head, path) => readFileSync(resolve(REPO, path), 'utf8'),
   });
   const view = (): ButlerView => ({ now: new Date(nowMs), version: '0.4.18', build, cells: [...cells.values()], prFacts: facts, holds: [], blocks: [], hands: [] });
   const blocks = (): Array<{ at: string; fp: string }> =>

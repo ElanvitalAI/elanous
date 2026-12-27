@@ -79,7 +79,7 @@ describe('capacityOrder (the land command LAND_TSC_HOSTS)', () => {
 describe('policy', () => {
   test('the repo file loads · a missing key throws naming it', () => {
     // 출처: #42361 — graphs/policies/land-checks-remote.yaml capacity (literal copy, independent of the loader)
-    expect(loadCapacityPolicy()).toEqual({ minFreeCores: 4, maxLoadPerCpu: 0.85, maxFactAgeMin: 15, minMemAvailGb: 12 });
+    expect(loadCapacityPolicy()).toEqual({ minFreeCores: 4, maxLoadPerCpu: 0.85, maxFactAgeMin: 20, remeasureAfterMin: 3, cpuSpanMinSec: 20, minMemAvailGb: 12, localBonusCores: 8 });
     expect(() => parseCapacityPolicy('schema: 1\ncapacity:\n  min_free_cores: 4\n  max_load_per_cpu: 0.85\n')).toThrow('capacity.max_fact_age_min');
     expect(() => parseCapacityPolicy('schema: 1\n')).toThrow('capacity must be a mapping');
   });
@@ -101,6 +101,7 @@ desk:
   lost_grace_min: 2
   keep_done_min: 1440
   submit_per_tick_max: 40
+  overrun_multiplier: 2
 `);
   const store = fileDeskStore(mkdtempSync(join(tmpdir(), 'land-host-gone-')));
   const head = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -128,6 +129,7 @@ desk:
   lost_grace_min: 2
   keep_done_min: 1440
   submit_per_tick_max: 40
+  overrun_multiplier: 2
 `);
   const store = fileDeskStore(mkdtempSync(join(tmpdir(), 'land-host-gone-token-')));
   const head = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -136,4 +138,16 @@ desk:
   store.write({ ...original, status: 'done', host: 'gcp3', result: { rc: 0 }, endedAt: '2026-12-06T00:00:00.000Z' });
   const requeued = submit(store, kinds, { kind: 'pregate-light', by: 'land-graph-rehome', params: { pr: '39922', head, regate: 'host-gone' } }, now);
   expect([requeued.requeued, requeued.job.status, requeued.job.params.regate]).toEqual([true, 'queued', 'host-gone']);
+});
+
+test('gate desk rejects duplicate policy keys instead of accepting an ambiguous kind pack', () => {
+  expect(() => parseJobKinds(`version: 1
+kinds: {}
+desk:
+  lost_grace_min: 2
+  keep_done_min: 1440
+  submit_per_tick_max: 40
+  overrun_multiplier: 2
+  overrun_multiplier: 2
+`)).toThrow('Map keys must be unique');
 });

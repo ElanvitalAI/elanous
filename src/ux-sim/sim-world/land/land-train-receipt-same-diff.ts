@@ -84,7 +84,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       run('update-ref', `refs/pull/${pr}/head`, info.head);
       publish(pr, measured);
     }
-    const snapshot = localGitLatestPath(root, { slug: null });
+    const snapshot = localGitLatestPath(root, { slug: null, cwd: root });
     mkdirSync(dirname(snapshot), { recursive: true });
     writeFileSync(snapshot, JSON.stringify({ v: 1, slug: null, repo: root, mainRef: 'refs/remotes/origin/main', mainSha: main,
       prRefPrefix: 'refs/remotes/origin/pr', prHeads: Object.fromEntries([...prs].map(([pr, info]) => [pr, info.head])),

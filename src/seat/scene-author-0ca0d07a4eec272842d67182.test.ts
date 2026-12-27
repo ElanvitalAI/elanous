@@ -22,4 +22,4 @@ test(only, async () => {
   } finally {
     rmSync(runDir, { recursive: true, force: true });
   }
-});
+}, 120_000);

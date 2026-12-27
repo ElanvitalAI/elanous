@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/CLI-UPDATE-SAYS-WHERE-AND-NEVER-LOWER": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CLI-UPDATE-SAYS-WHERE-AND-NEVER-LOWER",
+      "reason": "App-installed CLI points in one line (ko/en) to the real desktop menu (Elanous › Check for Updates… / Elanous › 업데이트 확인…) with 0 files changed; web-source implicit downgrade is refused with both versions and 0 files changed; web-source upgrade and explicit --version downgrade succeed."
+    }
+  }
+}

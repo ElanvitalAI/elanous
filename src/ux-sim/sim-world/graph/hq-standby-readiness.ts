@@ -5,6 +5,7 @@
 //   engine legacy = the trigger node functions called directly (the same ports)
 // The incident is the real kit/incident ledger in the universe. Every expected value below is a literal, not product output.
 //   eln --test sim world run graph --seed 1 --engine both --only HQ-STANDBY-READINESS
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runGraph } from '../../../graph-runner/runner.js';
@@ -23,7 +24,7 @@ const REPO = join(import.meta.dir, '../../../..');
 const PEER = 'standby-host';
 // Literal synthetic inputs (the shell's formats: LEDGER.tsv t1 row · DRILL.tsv row · the remote probe line).
 const GREEN_PROBE = 'agy✓ claude✓ codex✓|✓|promote --partial';
-const T1_ROW = '20261205-120000\tt1\tt1\tOK\t40\t1\t1\t5/5\tevent=- dbs_ok=5/5 mirror=applied dbs=13/13 lint=0 offsite=skipped';
+const T1_ROW = '20261205-120000\tt1\tt1\tOK\t40\t1\t1\t5/5\tevent=- dbs_ok=5/5 standby=standby-host mirror=applied dbs=13/13 lint=0 offsite=skipped';
 // Node ids passed as identifiers, not object-literal properties (PLUGIN-ONLY-RATCHET identity-field rule · same as graph-when-if-else.ts).
 const READY_NODE = 'ready';
 const DRILL_NODE = 'drill';
@@ -75,11 +76,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const notices: IncidentNotice[] = [];
       const io: IncidentIo = { stateRoot: root, policy: incidentPolicy, notify: (n) => { notices.push(n); } };
       const mails: string[] = []; const ledger: string[] = []; const ready = { r: null as HqReadinessRecord | null };
-      const drillOk = (d: Date): string => `ts\tresult\tpromote_s\treturn_s\tdetail\n${stamp(d)}\tOK\t18\t25\tmirror_age=3m\n`;
+      const drillOk = (d: Date): string => `ts\tresult\tpromote_s\treturn_s\tdetail\n${stamp(d)}\tOK\t18\t25\tstandby=standby-host mirror_age=3m\n`;
       const world: World = { lagMin: 45, drill: drillOk(at(seed, 4, 5, 30)), probe: GREEN_PROBE, now: at(seed, 6, 9, 0) };
       const fake = fakeReadinessIo(world, root, io, mails, ledger, ready);
-      const graphYaml = readFileSync(join(REPO, 'graphs/triggers/hq-standby.yaml'), 'utf8');
-      const drillYaml = readFileSync(join(REPO, 'graphs/triggers/hq-standby-drill.yaml'), 'utf8');
+      const graphYaml = oldFormText(readFileSync(join(REPO, 'graphs/triggers/hq-standby.yaml'), 'utf8'), join(REPO, 'graphs/triggers/hq-standby.yaml'));
+      const drillYaml = oldFormText(readFileSync(join(REPO, 'graphs/triggers/hq-standby-drill.yaml'), 'utf8'), join(REPO, 'graphs/triggers/hq-standby-drill.yaml'));
       writeFileSync(join(root, 'recipes.yaml'), 'hq-standby-ready:\n  command: hq-standby-ready\nhq-standby-drill:\n  command: hq-standby-drill\n');
       writeFileSync(join(root, 'hq-standby.yaml'), graphYaml);
       writeFileSync(join(root, 'hq-standby-drill.yaml'), drillYaml);
@@ -155,13 +156,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         for (const [name, when] of probes) {
           if (!decl.cron || !cronMatches(decl.cron, when, { timeZone: tz })) continue;
           fired.push(name); world.now = when; let ci = 0;
-          drillIo = { peer: PEER, promote: () => { promotes++; return PROMOTE_OUT; }, back: (u) => (u === '/tmp/hqsim-abc123' ? 1 : null),
+          drillIo = { peer: PEER, selectStandby: () => ({ selected: PEER, appliedSec: 1, rejected: [] }), promote: () => { promotes++; return PROMOTE_OUT; }, back: (u) => (u === '/tmp/hqsim-abc123' ? 1 : null),
             clockMs: () => clock[Math.min(ci++, 2)]!, appendDrill: (row) => { drillRows.push(row); }, appendLedger: (row) => { ledger.push(row.split('\t').slice(2, 4).join(' ')); }, mail: (_k, b) => { mails.push(b); } };
           const d = await tick('hq-standby-drill.yaml');
           if (d.result !== 'OK') return fail('drill-run', `⑥ ${JSON.stringify(d)}`);
         }
         if (JSON.stringify(fired) !== '["Sun 05:30"]' || promotes !== 1) return fail('drill-trigger', `⑥ fired ${JSON.stringify(fired)} promotes ${promotes}`);
-        const wantDrill = `${stamp(at(seed, 13, 5, 30))}\tOK\t18\t25\tmirror_age=3m write=0 1 lease=1 return_rows=1 checklist=0.4.3 items=2 green=2`;
+        const wantDrill = `${stamp(at(seed, 13, 5, 30))}\tOK\t18\t25\tstandby=standby-host mirror_age=3m write=0 1 lease=1 return_rows=1 checklist=0.4.3 items=2 green=2`;
         if (drillRows.length !== 1 || drillRows[0] !== wantDrill) return fail('drill-row', `⑥ ${JSON.stringify(drillRows)}`);
         rows.push({ step: 6, fired, promotes });
         // ⑦ after the drill (DRILL.tsv fed back) → 연습 green again · every part green → the incident resolves

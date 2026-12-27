@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-SHARE-A-WORK": {
+      "expect": "green",
+      "reason": "STUDIO-SHARE-A-WORK: previews exact public HTML, displays work with Made with Elanous, and closes link on demand.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

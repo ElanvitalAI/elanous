@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45596-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "A timeout-salvaged draft passes the rules gate, its red result reaches batch continuation, and a green draft still continues."
+    }
+  }
+}

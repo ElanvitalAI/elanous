@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COS-DOWNLINE-SILENCE-DEPUTY": {
+      "expect": "green",
+      "reason": "COS-DOWNLINE-SILENCE-DEPUTY: COS observe reads down 4 owners' last-tick.json (primary KPI, acted, age) and hands off to liaison deputy on 3 breach+silence ticks.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

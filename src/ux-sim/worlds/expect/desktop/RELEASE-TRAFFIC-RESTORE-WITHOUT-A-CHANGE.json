@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"desktop/RELEASE-TRAFFIC-RESTORE-WITHOUT-A-CHANGE":{"expect":"green","greenSince":"RELEASE-TRAFFIC-RESTORE-WITHOUT-A-CHANGE","reason":"The real release tick restores traffic or reports a proven no-op; missing receipts remain failures when needed."}}}

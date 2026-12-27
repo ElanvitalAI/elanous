@@ -1,19 +1,71 @@
-// PersonaCard mount, create, and edit behavior with an injected Nexus client.
-
 import { afterAll, describe, expect, test } from 'bun:test';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { create, act } from 'react-test-renderer';
 import type { NexusClient, PersonaWireEntry } from '@/nexus/client';
 import { NexusProvider } from '@/nexus/hooks/use-nexus-context';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { PersonaCard, PersonaEditor } from './PersonaCard';
 
-import { PersonaCard } from './PersonaCard';
+test('settings leads to the single bot home without a second persona editor', () => {
+  const html = renderToStaticMarkup(<PersonaCard />);
+  expect(html).toContain('href="/bots"');
+  expect(html).toContain('Make and look after bots');
+  expect(html).not.toContain('<form');
+});
 
 const reactActEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 const originalActEnvironment = reactActEnvironment.IS_REACT_ACT_ENVIRONMENT;
 reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
 afterAll(() => { reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = originalActEnvironment; });
 
+test('settings link and bot editor retain preparation details together', async () => {
+  const client = {
+    getPersonas: async () => ({ personas: [{ personaId: 'worker', displayName: 'Worker', botPreparation: { status: 'in preparation', fields: ['workplace', 'watch'] } }], count: 1 }),
+    getPersonaPresets: async () => ({ presets: [] }),
+  } as unknown as NexusClient;
+  let tree: ReturnType<typeof create>;
+  await act(async () => { tree = create(<NexusProvider client={client}><PersonaCard /><PersonaEditor /></NexusProvider>); });
+  expect(tree!.root.findByType(PersonaCard).findByType('a').props.href).toBe('/bots');
+  const lines = tree!.root.findByProps({ 'data-testid': 'persona-row-worker' }).findAllByType('p').map(p => p.children.join(''));
+  expect(lines).toContain('In preparation: workplace');
+  expect(lines).toContain('In preparation: watch');
+  await act(async () => { tree!.unmount(); });
+});
+
+test('preparation details stay with their own bot and absent details stay empty', async () => {
+  const client = {
+    getPersonas: async () => ({ personas: [
+      { personaId: 'first', displayName: 'First', botPreparation: { status: 'in preparation', fields: ['workplace'] } },
+      { personaId: 'second', displayName: 'Second', botPreparation: { status: 'in preparation', fields: ['watch'] } },
+      { personaId: 'third', displayName: 'Third' },
+    ], count: 3 }),
+    getPersonaPresets: async () => ({ presets: [] }),
+  } as unknown as NexusClient;
+  let tree: ReturnType<typeof create>;
+  await act(async () => { tree = create(<NexusProvider client={client}><PersonaCard /><PersonaEditor /></NexusProvider>); });
+  const lines = (id: string) => tree!.root.findByProps({ 'data-testid': `persona-row-${id}` }).findAllByType('p').map(p => p.children.join(''));
+  expect(tree!.root.findByType(PersonaCard).findByType('a').props.href).toBe('/bots');
+  expect(lines('first')).toEqual(['In preparation: workplace']);
+  expect(lines('second')).toEqual(['In preparation: watch']);
+  expect(lines('third')).toEqual([]);
+  await act(async () => { tree!.unmount(); });
+});
+
 describe('PersonaCard — mount surface', () => {
+  const PersonaCard = PersonaEditor;
+  test('shows each pending field on its bot', async () => {
+    const client = {
+      getPersonas: async () => ({ personas: [{ personaId: 'worker', displayName: 'Worker', botPreparation: { status: 'in preparation', fields: ['workplace', 'watch'] } }], count: 1 }),
+      getPersonaPresets: async () => ({ presets: [] }),
+    } as unknown as NexusClient;
+    let tree: ReturnType<typeof create>;
+    await act(async () => { tree = create(<NexusProvider client={client}><PersonaCard /></NexusProvider>); });
+    const row = tree!.root.findByProps({ 'data-testid': 'persona-row-worker' });
+    const lines = row.findAllByType('p').map(p => p.children.join(''));
+    expect(lines).toContain('In preparation: workplace');
+    expect(lines).toContain('In preparation: watch');
+    await act(async () => { tree!.unmount(); });
+  });
+
   test('exports a component', () => {
     expect(typeof PersonaCard).toBe('function');
   });

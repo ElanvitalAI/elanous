@@ -76,3 +76,10 @@ describe('relay app kill-switch CLI', () => {
     expect((error as Error).message).toContain("unknown option '--operator-id'");
   });
 });
+
+test('managed host issuer file option is opt-in and registered next to static pins',()=>{
+ const program=command(':memory:',[],[],[]);const serve=program.commands.find(c=>c.name()==='relay')!.commands.find(c=>c.name()==='serve')!;
+ expect(serve.options.some(o=>o.long==='--trusted-host-keys')).toBe(true);
+ expect(serve.options.some(o=>o.long==='--managed-host-issuers')).toBe(true);
+ expect(serve.opts().managedHostIssuers).toBeUndefined();
+});

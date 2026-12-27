@@ -18,19 +18,19 @@ export const SETUP_LINKS: readonly SetupLinkCard[] = [
   {
     anchor: 'channels',
     label: 'Channels',
-    description: 'Telegram / Discord 봇 연결',
+    description: 'Connect Telegram / Discord bots',
     primary: true,
   },
   {
     anchor: 'voice',
     label: 'Voice',
-    description: 'TTS · STT 모델 + voice 환경설정',
+    description: 'TTS · STT models and voice settings',
     primary: true,
   },
   {
     anchor: 'ios',
     label: 'iOS / mobile',
-    description: 'PWA install · iOS companion 페어링',
+    description: 'PWA install and iOS companion pairing',
     primary: true,
   },
   // Optional — 안 쓰는 사람 많음
@@ -43,19 +43,19 @@ export const SETUP_LINKS: readonly SetupLinkCard[] = [
   {
     anchor: 'personas',
     label: 'Personas',
-    description: '4 인격 (default · contrarian · pragmatist · sage) 편집',
+    description: 'Edit 4 personas (default · contrarian · pragmatist · sage)',
     primary: false,
   },
   {
     anchor: 'tools',
     label: 'Tool surface',
-    description: 'chat 이 사용할 tool 셋 (readonly / chat / webterm / all)',
+    description: 'Tools available to chat (readonly / chat / webterm / all)',
     primary: false,
   },
   {
     anchor: 'advanced',
     label: 'Advanced',
-    description: 'Model tier · budget guard · OCR · 기타 카드 17 종',
+    description: 'Model tier · budget guard · OCR · 17 other cards',
     primary: false,
   },
 ];

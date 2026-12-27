@@ -273,6 +273,7 @@ export function WeavePlayPanel({ session, client, graph, onSession, onStatus }: 
       <div className="min-w-[16rem] flex-1">
         <h3 className="mb-1 font-semibold">출력{session.shown ? <> · 엣지 플레이 <span className="font-mono">{session.shown.playId}</span>{' '}
           <button type="button" data-el="weave.play.show-main" onClick={showMain} className="underline">본 플레이로</button></> : ''}</h3>
+        {shown.advice && <p role="note" className="mb-2 text-sm">{shown.advice}</p>}
         <WeavePlayOutputs outputs={shown.outputs} graph={graph} />
       </div>
       {result && result.status === 'paused' && draft && !session.shown && <div className="min-w-[16rem] flex-1">

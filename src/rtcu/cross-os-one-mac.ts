@@ -328,13 +328,13 @@ async function runCrossOsPair(
           return 'failed';
         }
         if (!stepOutcome.ok) return 'failed';
-        const rawArtifact: ScreenArtifactRef = stepOutcome.artifact ?? {
-          id: `${ref.run}-win-artifact`,
-          what: instruction.windows.artifactWhat,
-          app: winApp,
-          where: `${target.vm}:${winApp}`,
-          os: 'windows',
-        };
+        const rawArtifact = stepOutcome.artifact;
+        if (!rawArtifact || !rawArtifact.id?.trim() || !rawArtifact.where?.trim()
+          || rawArtifact.os !== 'windows' || rawArtifact.app !== winApp
+          || rawArtifact.what !== instruction.windows.artifactWhat) {
+          stepOutcome = { ok: false, step: 'artifact-ref', reason: 'The Windows hand did not provide a valid artifact reference' };
+          return 'failed';
+        }
         // Place the Windows result file where macOS can read it before `withSnapshot` restores the snapshot.
         let macPath = rawArtifact.where;
         if (deps.stageWindowsArtifact) {
@@ -548,7 +548,7 @@ async function runCrossOsPair(
   const macRanOn = clean(macOutcome.host ?? '') || macHost;
 
   let macLeg: CrossOsLegResult;
-  if (focusChanged && !deps.focusChangeAllowed?.(beforeFocus, afterFocus)) {
+  if (focusChanged && macLedgerReason !== 'Applied but not recorded' && !deps.focusChangeAllowed?.(beforeFocus, afterFocus)) {
     macLeg = {
       os: 'macos',
       host: macRanOn,
@@ -594,9 +594,11 @@ async function runCrossOsPair(
     ...(macLeg.status !== 'done' ? {
       blocked: {
         what: `${macLeg.step} — ${macLeg.reason}`,
-        humanAction: macLeg.step === 'focus'
-          ? 'Return to the original window and report this run as a defect'
-          : 'Review the Mac failure in replay, then retry',
+        humanAction: macLedgerReason === 'Applied but not recorded'
+          ? 'Review the applied action and its missing record; do not repeat this run.'
+          : macLeg.step === 'focus'
+            ? 'Return to the original window and report this run as a defect'
+            : 'Review the Mac failure in replay, then retry',
       },
     } : {}),
     focus: { before: beforeFocus, after: afterFocus, changed: focusChanged },

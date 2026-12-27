@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CONDUCTOR-LEDGER-WITHOUT-DONE-TEXT
+    module: src/ux-sim/sim-world/fleet/conductor-ledger-without-done-text.ts

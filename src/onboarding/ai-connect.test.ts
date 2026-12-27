@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { Command } from 'commander';
+import { registerAiConnectCommand } from '../cli/ai-connect-cli.js';
 import { classifyKey, detectConnections, formatConnectReport, loadAiConnectPolicy, planConnect, type AiConnectDeps } from './ai-connect.js';
 
 const policy = loadAiConnectPolicy();
@@ -52,13 +54,16 @@ test('mac clean user: tools the doctor found are on their rows («here — sign 
   expect(r.device).toBe('Mac');
   const codex = r.providers.find((p) => p.id === 'codex')!;
   expect(codex.connected).toBe(false);
-  expect(codex.tools!.map((t) => t.tool)).toEqual(['codex-cli', 'codex-desktop']);
+  const cli = r.providers.find((p) => p.id === 'codex-cli')!;
+  expect(cli.connected).toBe(false);
+  expect(cli.tools!.map((t) => t.tool)).toEqual(['codex-cli', 'codex-desktop']);
   expect(r.providers.find((p) => p.id === 'claude')!.tools!.map((t) => t.tool)).toEqual(['claude-code']);
   expect(r.providers.find((p) => p.id === 'agy')!.tools!.map((t) => t.tool)).toEqual(['antigravity-cli']); // the app is not installed
   expect(r.providers.find((p) => p.id === 'grok')!.tools).toBeUndefined();
   const human = formatConnectReport(r);
   expect(human[0]).toBe('Connect your AI — 0 found on this Mac (values stay hidden)');
-  expect(human.find((l) => l.includes('ChatGPT · Codex'))).toContain('Codex CLI · Codex desktop (ChatGPT app) here — sign in only:  eln ai login codex');
+  expect(human.find((l) => l.includes('ChatGPT sign-in (Elanous)'))).toContain('eln ai login codex');
+  expect(human.find((l) => l.includes('Codex CLI sign-in'))).toContain('Codex CLI · Codex desktop (ChatGPT app) here — sign in only:  eln ai login codex');
   expect(human.some((l) => /✗|not connected|missing/i.test(l))).toBe(false); // a choice, not a problem
 });
 
@@ -75,4 +80,73 @@ test('one spelling for the special code on the whole screen · «this PC» off m
 test('no doctor rows (old desktop · probe failed) → the list as before', async () => {
   const r = await detectConnections({ ...macClean(), toolsHere: async () => { throw new Error('probe failed'); } }, policy);
   for (const p of r.providers) expect(p.tools).toBeUndefined();
+});
+
+test('every program is asked at once, before the slower look at this computer — a silent one says so instead of «not found»', async () => {
+  const asked: string[] = [];
+  const release: (() => void)[] = [];
+  const everyone = policy.providers.filter((p) => !p.keyOnly).map((p) => p.id);
+  const answer = detectConnections({ ...macClean(), unanswered: new Set(['agy']),
+    loginState: (p) => { asked.push(p.id); return new Promise((resolve) => { release.push(() => resolve(p.id === 'claude' ? 'signed-in' : 'unknown')); }); },
+    vaultIds: async () => { expect(asked).toEqual(everyone); return []; } }, policy);
+  await Promise.resolve();
+  expect(asked).toEqual(everyone);
+  for (const go of release) go();
+  const r = await answer;
+  expect(r.connected).toEqual(['claude']);
+  expect(r.providers.find((p) => p.id === 'agy')!.notes![0]).toContain('did not answer in time');
+});
+
+// not-policy: a short limit keeps this isolated timeout case fast.
+test('a silent Elanous account lookup starts alongside program probes and cannot hold the report', async () => {
+  const asked: string[] = [];
+  const r = await detectConnections({ ...macClean(),
+    chatgptLoginState: () => { asked.push('chatgpt-elanous'); return new Promise(() => {}); },
+    loginState: async (p) => { asked.push(p.id); return p.id === 'claude' ? 'signed-in' : 'out'; },
+    vaultIds: async () => { expect(asked).toEqual([...policy.providers.filter((p) => !p.keyOnly).map((p) => p.id), 'chatgpt-elanous']); return []; },
+  }, { ...policy, probeTimeoutMs: 10 });
+  expect(r.connected).toEqual(['claude']);
+  expect(r.providers.find((p) => p.id === 'chatgpt-elanous')!.notes![0]).toContain('did not answer in time');
+});
+
+// not-policy: a short limit keeps this isolated timeout case fast.
+test('a silent program is bounded while the other program results survive', async () => {
+  const asked: string[] = [];
+  const r = await detectConnections({ ...macClean(),
+    loginState: (p) => { asked.push(p.id); return p.id === 'agy' ? new Promise(() => {}) : Promise.resolve(p.id === 'claude' ? 'signed-in' : 'out'); },
+  }, { ...policy, probeTimeoutMs: 10 });
+  expect(asked).toEqual(policy.providers.filter((p) => !p.keyOnly).map((p) => p.id));
+  expect(r.connected).toEqual(['claude']);
+  expect(r.providers.find((p) => p.id === 'agy')!.notes![0]).toContain('did not answer in time');
+});
+
+test('Elanous ChatGPT remains connected when the separate Codex CLI is signed out', async () => {
+  const r = await detectConnections({ ...macClean(), chatgptLoginState: async () => 'signed-in' }, policy);
+  expect(r.connected).toEqual(['chatgpt-elanous']);
+  expect(r.providers.find((p) => p.id === 'codex-cli')!.connected).toBe(false);
+  expect(r.plan.ready).toBe(true);
+});
+
+test('eln ai login codex ends with 0 when either sign-in succeeded, and with 1 when none did, also beside an older CLI login', async () => {
+  const ends = async (through: 'cli' | 'elanous' | 'nobody', before = false): Promise<number> => {
+    let done = false; let code = 0;
+    const program = new Command().exitOverride();
+    registerAiConnectCommand(program, { out: () => {}, setExitCode: (c) => { code = c; }, signIn: async () => { done = true; return { ok: through !== 'nobody' }; },
+      detect: () => ({ ...macClean(),
+        loginState: async (p) => p.id !== 'codex' ? 'not-installed' : before || (done && through === 'cli') ? 'signed-in' : 'out',
+        chatgptLoginState: async () => done && through === 'elanous' ? 'signed-in' : 'out' }) });
+    await program.parseAsync(['ai', 'login', 'codex'], { from: 'user' });
+    return code;
+  };
+  expect(await ends('cli')).toBe(0);
+  expect(await ends('elanous')).toBe(0);
+  expect(await ends('nobody')).toBe(1);
+  expect(await ends('nobody', true)).toBe(1);
+  expect(await ends('cli', true)).toBe(0);
+});
+
+test('the saved OpenAI key names stand on the «OpenAI API key» row and on neither sign-in row', async () => {
+  const r = await detectConnections({ ...macClean(), vaultIds: async () => ['OPENAI_API_KEY', 'OPENAI_API_KEY_2'] }, policy);
+  expect(r.providers.find((p) => p.id === 'codex')).toMatchObject({ label: 'OpenAI API key', vaultKeyNames: ['OPENAI_API_KEY', 'OPENAI_API_KEY_2'] });
+  for (const id of ['chatgpt-elanous', 'codex-cli']) expect(r.providers.find((p) => p.id === id)!.vaultKeyNames ?? []).toEqual([]);
 });

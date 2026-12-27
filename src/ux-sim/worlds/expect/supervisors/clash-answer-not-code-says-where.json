@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-ANSWER-NOT-CODE-SAYS-WHERE": {
+      "expect": "green",
+      "reason": "The next brain hears the parser's line and message, markers and empty answers are named, and a file already invalid on main goes to the checker",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

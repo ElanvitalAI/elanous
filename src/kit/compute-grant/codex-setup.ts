@@ -91,7 +91,7 @@ const sectionLines = (s: Pick<ClassLlmSetup, 'providerId' | 'apiBase' | 'envKey'
 ];
 const hasLine = (text: string, marker: string) => text.split('\n').some((l) => l.trimEnd() === marker);
 /** A line the setup writes inside its section (fallback when no recorded section lines are available). */
-const OUR_SECTION_LINE = /^(?:\[model_providers\.[^\]]+\]|name = "Class credit \(via Elanous\)")$/;
+const OUR_SECTION_LINE = /^(?:\[model_providers\.[^\]]+\]|name = "Class credit \(via Elanous\)"|(?:base_url|env_key|wire_api) = ".*")$/;
 /** Someone's own key inside our provider table: it cannot stay live once the table is gone, so it stays as a comment. */
 const KEPT_TAG = '# kept from the class code section # ';
 
@@ -434,7 +434,21 @@ export function eraseClassKey(deps: CodexSetupDeps, owner?: string, envKey?: str
   if (owner && state?.owner && state.owner !== owner) return;
   const envPath = codexEnvPath(deps.home, deps.env);
   const env = readOrNull(envPath);
-  if (env !== null && hasLine(env, ENV_START)) eraseKeyValue(envPath, env, state?.env ?? null);
+  if (env !== null && hasLine(env, ENV_START)) {
+    // Legacy records can prove the original block even after an append. Persist its line hashes
+    // before blanking, so the subsequent undo can still recognize the blanked line after a cut.
+    if (state?.env && !state.env.lineHash) {
+      const index = managedEnvIndex(env, state.env);
+      if (index >= 0) {
+        const line = env.split(/(?<=\n)/)[index]!.replace(/\r?\n$/, '');
+        const equals = line.indexOf('=');
+        state.env.lineHash = sha(line);
+        state.env.blankHash = sha(line.slice(0, equals + 1) + ' '.repeat(Buffer.byteLength(line.slice(equals + 1))));
+        writeAtomic(codexClassStatePath(deps.home, deps.env), `${JSON.stringify(state)}\n`);
+      }
+    }
+    eraseKeyValue(envPath, env, state?.env ?? null);
+  }
 }
 
 /** Blank the value where it lies: same length, same file (its ACL stays), no temp file and no child process. */
@@ -448,7 +462,14 @@ function managedEnvIndex(env: string, record: EnvRecord): number {
   const line = lines[index];
   if (!line || !isKeyLine(line, record.name)) return -1;
   const hash = sha(line.replace(/\r?\n$/, ''));
-  return hash === record.lineHash || hash === record.blankHash || sha(env) === record.written ? index : -1;
+  if (hash === record.lineHash || hash === record.blankHash || sha(env) === record.written) return index;
+  // Legacy setup always appended its complete block at EOF. Verify that exact prefix, not
+  // merely the markers or the key name, before treating an edited file as ours.
+  if (!record.lineHash) {
+    const end = lines.findIndex((line, i) => i > index && line.trimEnd() === ENV_END);
+    if (end === index + 1 && sha(lines.slice(0, end + 1).join('')) === record.written) return index;
+  }
+  return -1;
 }
 
 function eraseKeyValue(envPath: string, env: string, record: EnvRecord): void {

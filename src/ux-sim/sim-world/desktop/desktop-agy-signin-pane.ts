@@ -10,11 +10,10 @@ const oauthPrefix = oauthUrl.slice(0, -4);
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-AGY-SIGNIN-PANE',
-  title: 'Google sign-in recovers from a partial browser URL and returns without terminal input from the person',
+  title: 'Google sign-in waits for a complete browser URL and returns without terminal input from the person',
   async run(ctx) {
     const agy = join(ctx.universeRoot, 'agy');
     const approved = join(ctx.universeRoot, 'approved');
-    const prefixSeen = join(ctx.universeRoot, 'prefix-seen');
     writeFileSync(agy, `#!/bin/sh
 if [ "$1" = -p ]; then
   if [ -f "$TEST_APPROVAL" ]; then
@@ -30,8 +29,7 @@ read -r selection
 [ -z "$selection" ] || exit 4
 printf '%s' 'Visit ${oauthPrefix}'
 sleep 0.25
-while [ ! -f "$TEST_PREFIX_SEEN" ]; do sleep 0.02; done
-printf '%s' '${oauthUrl.slice(-4)}'
+printf '%s\\n' '${oauthUrl.slice(-4)}'
 while [ ! -f "$TEST_APPROVAL" ]; do sleep 0.02; done
 printf '\\rVisit %s\\r\\033[32mSigned in successfully\\033[0m' '${oauthUrl}'
 read -r command
@@ -44,7 +42,6 @@ read -r command
       PATH: `${ctx.universeRoot}:/usr/bin:/bin`,
       HOME: ctx.universeRoot,
       TEST_APPROVAL: approved,
-      TEST_PREFIX_SEEN: prefixSeen,
     };
     const policy = loadSubscriptionSignInPolicy();
     try {
@@ -55,7 +52,6 @@ read -r command
         emit(event) {
           ctx.recorder.event('desktop.sign-in', event);
           if (event.t === 'choose') input.write(JSON.stringify({ id: event.id, answer: 'agy' }) + '\n');
-          if (event.t === 'open-url' && event.url === oauthPrefix) writeFileSync(prefixSeen, '');
           if (event.t === 'open-url' && event.url === oauthUrl) writeFileSync(approved, '');
           if (event.t === 'open-url' || event.t === 'done') observed.push(event);
         },
@@ -73,7 +69,6 @@ read -r command
       input.end();
     }
     const expected: SignInEvent[] = [
-      { t: 'open-url', url: oauthPrefix },
       { t: 'open-url', url: oauthUrl },
       { t: 'done', ok: true, vendor: 'agy', model: 'agy:gemini' },
     ];

@@ -1,5 +1,5 @@
 /** Shared persisted recipe contract. Payload validation and execution stay with each owner. */
-export type RecipeKind = 'web' | 'screen' | 'credential' | 'office';
+export type RecipeKind = 'web' | 'screen' | 'credential' | 'office' | 'test';
 export type RecipeHeader<K extends RecipeKind = RecipeKind> = { schema: 'recipe@1'; kind: K };
 
 /** One guide for every entrance: an old recipe never runs and is never written over. */

@@ -1,7 +1,12 @@
 // RTCU-ELEMENT-ANCHOR-STABLE — Element anchoring succeeds across three UI layout variations
 import { join } from 'node:path';
-import { createRecipeStore, runWithRecipe, type ScreenElement, type ScreenView } from '../../../graph-runner/capability-providers/computer-use-recipe.js';
+import { createRecipeStore, runWithRecipe, type RecipeStep, type ScreenElement, type ScreenView } from '../../../graph-runner/capability-providers/computer-use-recipe.js';
 import { recipeToWeave, weaveToRecipe } from '../../../rtcu/recipe-weave.js';
+import { createComputerUseProvider } from '../../../graph-runner/capability-providers/computer-use.js';
+import { runScenario } from '../../../land-graph/win-scenario-runner.js';
+import { winStore } from '../../../land-graph/win-real-machine.js';
+import { Command } from 'commander';
+import { registerRemoteSupport } from '../../../cli/browser-remote-support.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const ID = 'RTCU-ELEMENT-ANCHOR-STABLE';
@@ -60,9 +65,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           driver: {
             mode: 'dry-run',
             observe: async () => view(),
-            perform: async line => {
+            perform: async (line: string, _step: RecipeStep) => {
               clicks.push(line);
-              done = true;
+              const target = view().elements.find(e => e.role === 'button' && e.name.trim().replace(/\s+/g, ' ') === 'Save draft' && e.box.y === 160 * scale + shift);
+              if (target && line === `click ${target.box.x + target.box.w / 2} ${target.box.y + target.box.h / 2}`) done = true;
             },
           },
         },
@@ -91,8 +97,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           && result.path === 'recipe'
           && result.modelCalls === 0
           && JSON.stringify(clicks) === JSON.stringify([v.click]);
-        if (pass) anchored += 1;
         check(`variation ${i + 1}`, pass);
+
+        // Replay the same signed recipe through the shipped graph capability entry.
+        done = false;
+        clicks = [];
+        const entry = createComputerUseProvider({
+          gateway: { key: 'synthetic', baseUrl: 'https://example.invalid', model: 'synthetic' },
+          policy: { timeoutMs: 1000, pollMs: 100 },
+          async bind() { throw new Error('Unexpected standard computer-use path'); },
+          recipeStore: store,
+          recipeDriver: {
+            mode: 'dry-run', observe: async () => view(), perform: async (line: string, _step: RecipeStep) => {
+              clicks.push(line);
+              const target = view().elements.find(e => e.role === 'button' && e.name.trim().replace(/\s+/g, ' ') === 'Save draft' && e.box.y === 160 * scale + shift);
+              if (target && line === `click ${target.box.x + target.box.w / 2} ${target.box.y + target.box.h / 2}`) done = true;
+            },
+          },
+        });
+        const step = 'anchor';
+        const replay = await entry({ graphId: ID, nodeId: step, runId: `anchor-${i}`, outputs: {}, input: {},
+          stateRoot: ctx.universeRoot, nodeInput: { type: 'computer-use', recipe: recorded.recipe!.key } });
+        const shippedPass = replay.outcome === 'done' && done && JSON.stringify(clicks) === JSON.stringify([v.click]);
+        if (pass && shippedPass) anchored += 1;
+        check(`shipped variation ${i + 1}`, shippedPass);
       }
 
       for (edge of ['missing', 'duplicate-reference', 'duplicate-target', 'covered', 'renamed']) {
@@ -107,6 +135,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             && !!result.mismatch,
         );
       }
+
+      const hosts = [0, 1].map(index => ({ host: `sim-anchor-${index}`, tags: ['os:windows', 'role:win-test', 'arch:x86_64'],
+        roles: [], hq: false, paid: false, paidApproved: false, health: 'healthy' as const }));
+      const root = join(ctx.universeRoot, 'failover');
+      const head = 'b'.repeat(40);
+      const deployed: string[] = [], started: string[] = [];
+      const failover = await runScenario({ root, store: winStore(root, () => head), head, pr: ctx.seed,
+        scenario: 'first-run-no-wsl', hosts, transport(host) { return {
+          async deploy() { deployed.push(host); if (host === hosts[0]!.host) throw Object.assign(Error('unreachable'), { code: 'ECONNREFUSED' }); },
+          async *run() { started.push(host); yield JSON.stringify({ id: 'install', result: 'needs-human', reason: 'uac', ms: 1 }); },
+          async stop() { return true; }, async fetch() { throw Error('No frames expected'); },
+        }; } });
+      check('unreachable host failover', JSON.stringify(deployed) === JSON.stringify(hosts.map(h => h.host))
+        && JSON.stringify(started) === JSON.stringify([hosts[1]!.host]) && failover.result === 'needs-human' && failover.reason === 'uac');
+
+      let connections = 0;
+      const output: string[] = [];
+      const cli = new Command();
+      registerRemoteSupport(cli, text => output.push(text), () => {}, {
+        consent: async () => false,
+        probe: { sshHostname: async () => '100.64.0.1', peers: async () => [{ dnsName: 'sim-anchor.tailnet.invalid', ips: ['100.64.0.1'] }] },
+        fetch: Object.assign(async () => { connections++; return new Response(null, { status: 200 }); }, { preconnect: fetch.preconnect }) as typeof fetch,
+      });
+      await cli.parseAsync(['remote-support', '--host', 'sim-anchor'], { from: 'user' });
+      check('remote support without consent', connections === 0 && JSON.parse(output[0]!).code === 'consent-denied');
 
       ctx.recorder.event('simkit.metric', { tasks: variants.length, completed: anchored, hints: 0, calls: 0, costUsd: 0, timeMs: 0 });
 

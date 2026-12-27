@@ -20,6 +20,7 @@ export async function renderExportedStoryboard(board: Shotlist, folder: string, 
         kind: shot.capture ? (shot.capture.kind ?? 'capture') : 'generated',
         duration: Math.round(shot.dur_s * policy.fps) / policy.fps,
         caption: shot.vo || shot.action,
+        color: shot.color,
       })),
     }));
   } catch {

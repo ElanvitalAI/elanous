@@ -19,8 +19,19 @@ import { prevScheduledFire } from './cron-match.js';
 import { debug } from '../debug/log.js';
 import { listSources } from '../intake-plane/intake-sources.js';
 import { getUserConfig } from '../user-config/reader.js';
-import { effectiveInstanceRoot, effectiveStateRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, effectiveStateRoot, prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
 import { deriveScheduleName, ensureScheduleRunsSchema, recordScheduleRun } from './schedule-runs.js';
+
+function isLegitimateProdAlias(root: string, prod: string): boolean {
+  try {
+    if (!lstatSync(prod).isSymbolicLink()) return false;
+    if (lstatSync(root).isSymbolicLink()) return false;
+    if (lstatSync(dirname(root)).isSymbolicLink()) return false;
+    return realpathSync(root) === realpathSync(prod);
+  } catch {
+    return false;
+  }
+}
 
 /** 스케줄 레지스트리 DB 정본 경로 — state-dir 존중(lazy · Phase B). prod(ELANOUS_STATE_DIR
  *  미설정)=`~/.elanous/schedules.db`(무변경) · 격리 test 인스턴스=자기 루트(빈 시작). 종전
@@ -36,7 +47,11 @@ function scheduleStateRoot(): string {
     let realProd = prod;
     try { realProd = realpathSync(prod); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    if (realRoot === realProd || realRoot.startsWith(`${realProd}${sep}`)) {
+    if (realRoot === realProd) {
+      if (isLegitimateProdAlias(root, prod)) return root;
+      throw new Error('격리 schedule 루트가 운영 집을 가리킴');
+    }
+    if (realRoot.startsWith(`${realProd}${sep}`)) {
       throw new Error('격리 schedule 루트가 운영 집을 가리킴');
     }
   } catch (error) {
@@ -91,7 +106,7 @@ export interface ScheduleRow {
 export function openSchedulesDb(path: string = schedulesDbPath()): Database {
   if (path !== ':memory:') {
     const root = scheduleStateRoot();
-    if (root !== prodInstanceRoot() && path === join(root, 'schedules.db')) {
+    if (!sameInstanceRoot(root, prodInstanceRoot()) && path === join(root, 'schedules.db')) {
       mkdirSync(root, { recursive: true, mode: 0o700 });
       scheduleStateRoot(); // 생성 뒤 실경로를 다시 확인한다(부모 symlink 포함).
       for (const suffix of ['', '-wal', '-shm', '-journal']) assertScheduleLeaf(`${path}${suffix}`);
@@ -405,7 +420,7 @@ function isolatedCrontabPath(): string | null {
   // The crontab view must share the same state root as schedules.db, including
   // a programmatic config override paired with an isolated state stamp.
   const root = scheduleStateRoot();
-  return root === prodInstanceRoot() ? null : join(root, 'crontab');
+  return sameInstanceRoot(root, prodInstanceRoot()) ? null : join(root, 'crontab');
 }
 
 function readIsolatedCrontab(path: string): string {

@@ -30,6 +30,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readArtifactEnvelopes } from '../../kit/elan-organ/artifact.js';
+import { legacyElanRole } from '../../kit/elan-organ/store.js';
 import { appendJsonl, missingOrgansPath } from '../../kit/elan-resident/contract.js';
 import { isTransientExecutionFailure } from '../../self-dev/execution-transient.js';
 import { capChangeAllowed, CAP_REQUIREMENT, type CapLevel } from '../../graph-runner/cap-inherit.js';
@@ -181,11 +182,19 @@ export interface ElanCleanseReceipt {
 export interface ElanDeviceCalls {
   world: number; secrets: number; memoryRead: number; memoryWrite: number; promote: number; packGrowth: number; signals: number; skills: number;
 }
+export interface ElanAppliedLesson {
+  readonly text: string;
+  /** The first same-kind job that produced the lesson: batch/envelope. */
+  readonly sourceJob: string;
+}
+
 export interface ElanResult {
   readonly id: string;
   readonly template: string;
   readonly generation: number;
   readonly warm: boolean;
+  /** Elan's execution engine dispatches organs rather than running a shadow plan. */
+  readonly mode: 'live';
   readonly verdict: 'done' | 'failed';
   /** More precise outcome while preserving the binary verdict consumed by fleet callers. */
   readonly outcome?: 'blocked';
@@ -202,6 +211,8 @@ export interface ElanResult {
   readonly recalled: readonly string[];
   /** A recalled lesson changed what this instance did (lesson apply KPI). */
   readonly lessonApplied: boolean;
+  /** The lesson supplied by the captain and the first job that supplied it. */
+  readonly appliedLesson?: ElanAppliedLesson;
   readonly recipes: readonly string[];
   readonly skillsRun: readonly string[];
   readonly needsApproval: readonly string[];
@@ -269,6 +280,19 @@ const worldCache = new Map<string, { world: ElanWorld; reason: string }>();
 export function resetElanWorldCache(): void { worldCache.clear(); }
 
 const RUNG_LESSON = /(?:^|\s)rung=([a-z][a-z0-9-]*)/u;
+const APPLIED_LESSON = /^Applied lesson:\s*(\{[^\n]+\})$/mu;
+
+/** Read the captain's explicit same-kind lesson handoff. Invalid or incomplete records fail closed. */
+export function parseAppliedLesson(goal: string): ElanAppliedLesson | null {
+  const raw = APPLIED_LESSON.exec(goal)?.[1];
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as { text?: unknown; sourceJob?: unknown };
+    return typeof value.text === 'string' && value.text.trim() && typeof value.sourceJob === 'string' && value.sourceJob.trim()
+      ? { text: value.text, sourceJob: value.sourceJob }
+      : null;
+  } catch { return null; }
+}
 
 /** Operational directions embedded in the request are help, not world-guide facts. Keep their original source and wording. */
 export function goalInstructionHints(goal: string, from: string): ElanHint[] {
@@ -367,7 +391,9 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   // the liveness lease = the template's own tick budget (a live holder heartbeats every third of it · ELAN-LEDGER-STALE-CLAIM)
   const leaseMs = spec.tick.budgetSec * 1000;
   const claim = ledger.claim({ template: t.id, area: area.id, goal, owner: req.owner, parent: req.parent ?? null, holder: deps.holder,
-    maxActive: spec.pool.maxActive, staleMs: wallMin * 60_000, reuse: req.reuse ?? null, holderPid: process.pid, leaseMs, lane: req.lane ?? null });
+    maxActive: spec.pool.maxActive, staleMs: wallMin * 60_000, reuse: req.reuse ?? null, holderPid: process.pid, leaseMs, lane: req.lane ?? null,
+    role: req.parent?.startsWith('organ:') ? req.area?.role ?? null : null,
+    legacyRole: row => legacyElanRole(world.stateRoot, row) });
   if (!claim.ok) return { refused: `${claim.refused}: ${claim.detail}` };
   if (claim.orphansRetired.length) deps.log('elan.ledger.orphans-retired', { template: t.id, retired: claim.orphansRetired });
   const row = claim.row;
@@ -438,7 +464,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     }
     let verdict: 'done' | 'failed' = 'failed'; let reason = ''; let selfDestruct = false;
     let transientBlocked = false;
-    const needsApproval: string[] = []; const skillsRun: string[] = []; const recalled: string[] = []; let lessonApplied = false;
+    const needsApproval: string[] = []; const skillsRun: string[] = []; const recalled: string[] = []; const appliedLesson = parseAppliedLesson(goal); let lessonApplied = appliedLesson !== null;
     const organs: { unit: string; organ: string; ok: boolean | null; refused?: string }[] = [];
     const cleanups: FleetCleanup[] = [];
     const leases: ElanLease[] = [];
@@ -499,7 +525,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
       if (deps.remote) memory = deps.remote.memory(address, spec.memory.forgetAfterD);
       else {
         const port = deps.memoryPort(world);
-        if (port) memory = createElanMemory({ ...address, port, tenant: world.memory.tenant, forgetAfterD: spec.memory.forgetAfterD });
+        if (port) memory = createElanMemory({ ...address, port, tenant: world.memory.tenant, forgetAfterD: spec.memory.forgetAfterD, strictRecall: true });
       }
     }
     if (!memory && deps.remote) await syncRemote();
@@ -507,6 +533,8 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
       devices.memoryRead += 1;
       const rows = await memory.recall(goal, spec.memory.recallTopK, spec.memory.maxLessons).catch(error => {
         deps.log('elan.memory.recall-unavailable', { elan: id, error: String(error) });
+        devices.signals += 1;
+        signals.emit('state.health', 'Memory is unavailable; continuing without memory.');
         remoteRecallUnavailable = true;
         return [];
       });
@@ -593,9 +621,11 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
             }
           }
           if (!('refused' in c) && !c.final) continue;
+          if ('refused' in c) {
+            const stopped = await fleet.stop(wid, `collect refused: ${c.refused}`);
+            if (!stopped.ok) throw new Error(`collect refused; stop ${wid} refused: ${stopped.refused}`);
+          } else if (c.cleanup) cleanups.push(c.cleanup);
           live.delete(u.unit); acted = true;
-          if ('refused' in c) await fleet.stop(wid, `collect refused: ${c.refused}`);
-          else if (c.cleanup) cleanups.push(c.cleanup);
           const result = 'refused' in c ? { ok: false, summary: c.refused } : c.result ?? { ok: false, summary: 'no result' };
           let pass = result.ok; const ev: string[] = [];
           if (pass) for (const check of doneWhen) {
@@ -657,6 +687,8 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
           // ELAN-ENVELOPE-JUDGE: this attempt's envelopes are the ones written from here on (wall clock — file times are wall clock)
           u.since = Date.now();
           const before = new Set(runBodyDirs(workdir?.runDir));
+          // Persist the uncertainty before starting the worker, including a crash during spawn itself.
+          if (!ledger.update(id, deps.holder, { cleanupPending: true })) throw new Error('cannot record pending worker cleanup');
           const r = await fleet.spawn({ target: rung, goal: composeGoal(u.unit), owner: id, parent: `elan:${id}`,
             ...(rung === 'ta' ? { cellId: u.unit } : {}),
             // ELAN-ORGAN-REPO-PARAM (12-03 land-repair-task on gcp3: 8 child-harness spawns refused «a child harness needs
@@ -781,14 +813,14 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     // ── collect → cleanse ──
     stage = 'cleanse';
     let stopped = 0;
-    for (const [, wid] of live) {
+    for (const [unit, wid] of live) {
       const s = await fleet.stop(wid, reason || 'elan ended');
-      stopped += 1;
       const c = await fleet.collect(wid);
+      if (!s.ok && ('refused' in c || !c.final)) throw new Error(`stop ${wid} refused: ${s.refused}`);
+      if (s.ok) stopped += 1;
       if (!('refused' in c) && c.cleanup) cleanups.push(c.cleanup);
-      if (!s.ok) deps.log('elan.cleanse.stop-refused', { elan: id, wid, refused: s.refused });
+      live.delete(unit);
     }
-    live.clear();
     const residue: string[] = cleanups.flatMap(c => c.left.map(l => `${l.path} (${l.reason})`));
     let revoked = 0;
     for (const l of leases) { if (port && await port.revoke(l)) revoked += 1; else residue.push(`lease ${l.leaseId} not revoked`); }
@@ -851,9 +883,9 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     if (verdict === 'failed' && !blocked && !pushApprovalStopped) recordFailure(reason);
     stage = 'dormant';
     const result: ElanResult = {
-      id, template: t.id, generation: gen, warm: claim.warm, verdict, ...(blocked ? { outcome: 'blocked' as const } : {}), reason, weight, weights,
+      id, template: t.id, generation: gen, warm: claim.warm, mode: 'live', verdict, ...(blocked ? { outcome: 'blocked' as const } : {}), reason: remoteRecallUnavailable ? `${reason} · Memory was unavailable; execution proceeded without it.` : reason, weight, weights,
       world: { name: world.name, minimal: world.minimal, reason: worldReason }, area: area.id, steps, ticks, organs,
-      units: units.map(u => ({ unit: u.unit, done: u.done, evidence: u.evidence })), recalled, lessonApplied,
+      units: units.map(u => ({ unit: u.unit, done: u.done, evidence: u.evidence })), recalled, lessonApplied, ...(appliedLesson ? { appliedLesson } : {}),
       recipes: recipes.map(r => r.id), skillsRun, needsApproval, packVersion: pack.version,
       cleanse: { organsStopped: stopped, worktreesLeft: cleanups.reduce((n, c) => n + c.left.length, 0), leases: leases.length, revoked, values: 0, residue,
         autopsyKept: cleanups.flatMap(c => (c.kept ?? []).map(k => k.path)) },
@@ -866,8 +898,21 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     return result;
   };
   // a thrown life still ends its row (failed) — an exception must not leave «active» behind for a live pid (ELAN-LEDGER-STALE-CLAIM)
-  const done = life().catch((e: unknown) => {
+  const done = life().catch(async (e: unknown) => {
     const why = `crashed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400);
+    const refused: string[] = [];
+    for (const wid of live.values()) {
+      try {
+        const stopped = await fleet.stop(wid, why);
+        if (!stopped.ok) refused.push(`${wid}: ${stopped.refused}`);
+      } catch (error) { refused.push(`${wid}: ${String(error)}`); }
+    }
+    if (refused.length) {
+      const detail = `crash cleanup refused: ${refused.join(' · ')}`;
+      deps.log('elan.cleanse.stop-refused', { elan: id, refused: detail });
+      ledger.update(id, deps.holder, { reason: `${why} · ${detail}`.slice(0, 400) });
+      throw new Error(`${why} · ${detail}`, { cause: e });
+    }
     ledger.end(id, deps.holder, 'failed', why, null, spec.pool.maxWarm);
     deps.log('elan.crashed', { elan: id, why });
     throw e;

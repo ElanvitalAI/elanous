@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-F98747276B62-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The reported type diagnostics are absent, recovery status matches the failure-inbox type, COREFIX-52038 returns the promised asynchronous result, and the GCP and recovery proofs typecheck with the repository configuration."
+    }
+  }
+}

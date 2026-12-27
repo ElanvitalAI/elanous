@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-B57D5757392989BC79BB-344-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "An interrupted steward-mail max-wait resumes on restart; disabling restart leaves the organ stale."
+    }
+  }
+}

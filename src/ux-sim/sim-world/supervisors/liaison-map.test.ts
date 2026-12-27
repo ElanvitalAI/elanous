@@ -3,6 +3,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { isInsideOpsRoot } from '../../../instance/test-write-guard.js';
 import { join } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './liaison-map.js';
@@ -19,7 +20,7 @@ for (const scene of simWorldScenarios) {
   test(`${scene.id} · seeds 1–5 × legacy/graph green`, async () => {
     const out: string[] = [];
     for (const engine of ['legacy', 'graph'] as const) for (const seed of [1, 2, 3, 4, 5]) {
-      const universeRoot = mkdtempSync(join(tmpdir(), `sim-liaison-${scene.id}-`)); dirs.push(universeRoot);
+      const universeRoot = mkdtempSync(join(isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir(), `sim-liaison-${scene.id}-`)); dirs.push(universeRoot);
       const ctx = { world: 'supervisors', scenarioId: scene.id, seed, engine, universeRoot, recorder: { event: () => {} },
         random: () => 0.5, device: () => { throw new Error('no device'); } } as unknown as SimWorldScenarioContext;
       const r = await scene.run(ctx);

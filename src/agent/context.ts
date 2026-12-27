@@ -28,7 +28,7 @@ function policy() {
     if (typeof raw[key] !== 'number' || !Number.isFinite(raw[key])) throw new Error(`Invalid subagent context policy: ${key}`);
     return Math.max(min, Math.min(max, raw[key]));
   };
-  return { ratio: clamp('trigger_ratio', 0.1, 0.9), stateChars: Math.floor(clamp('state_chars', 256, 16000)),
+  return { ratio: clamp('trigger_ratio', 0.1, 0.9), recentShare: clamp('recent_share', 0, 0.5), stateChars: Math.floor(clamp('state_chars', 256, 16000)),
     outputChars: Math.floor(clamp('output_chars', 1024, 50000)) };
 }
 
@@ -37,6 +37,18 @@ export interface SubagentContextState { readonly plan: string; readonly decision
 export function subagentContextState(messages: readonly LLMMessage[]): SubagentContextState | null {
   const m = messages.find(x => x.role === 'system' && typeof x.content === 'string' && x.content.startsWith(MARKER));
   return m ? JSON.parse(String(m.content).slice(MARKER.length)) as SubagentContextState : null;
+}
+
+/** Where the last whole steps begin that fit in `room` tokens. A step is an answer of the brain with the results of its tools, so no result is ever
+ *  left without its call. */
+function recentFrom(history: readonly LLMMessage[], room: number): number {
+  let from = history.length, tokens = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    tokens += estimateMessagesTokens([history[i]!]);
+    if (tokens > room) break;
+    if (history[i]!.role === 'assistant') from = i;
+  }
+  return from;
 }
 
 /** One capsule owns its checkpoint and archive namespace. No summary-model call or second transcript in memory. */
@@ -103,8 +115,11 @@ export function createSubagentContext(sessionId: string, messages: LLMMessage[])
         ratio: usedTokens / window, usedTokens, beforeTokens, afterTokens: beforeTokens };
       if (!base.fired) return base;
       // Keep instructions verbatim; archive complete tool rounds together, never leave orphan results.
-      const keep = history.flatMap(m => {
-        if (m.role === 'system') return [m];
+      // The last steps stay as they are. Without them a body that had saved no notes began again: on 12-26 one read for 191 turns, was cut back to its
+      // task 13 times and changed nothing.
+      const recent = recentFrom(history, window * p.recentShare);
+      const keep = history.flatMap((m, i) => {
+        if (m.role === 'system' || i >= recent) return [m];
         if (m.role !== 'user') return [];
         if (typeof m.content === 'string' || !m.content.some(b => b.type === 'tool_result')) return [m];
         const content = m.content.filter(b => b.type !== 'tool_result');

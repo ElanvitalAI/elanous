@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRAIN-WORK-RECORD-PER-GOAL": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Each ended goal records brain, body, toolCalls, peakRssMb, and post-completion firstReviewCoreCount, using 'unmeasured' (never 0) when missing or unreadable, with finally cleanup."
+    }
+  }
+}

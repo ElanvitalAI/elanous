@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-QUOTA-MERGE-FAILURE-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A GitHub quota error on the first merge waits and resumes without sending back checked cars, and sends the car back with a clear explanation when the wait limit is exceeded."
+    }
+  }
+}

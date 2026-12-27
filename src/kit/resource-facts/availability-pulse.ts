@@ -94,7 +94,9 @@ function scanFacts(hosts: readonly HostFact[], answers: readonly HostProbe[], no
   const deadline = Date.now() + freshness.timeoutMs;
   for (const h of active) {
     if (!missing.has(h.host)) continue;
-    const timeoutMs = Math.max(1, Math.floor((deadline - Date.now()) / missing.size));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const timeoutMs = Math.max(1, Math.floor(remaining / missing.size));
     missing.delete(h.host);
     const probe = probeFact(h, { ...ports.probeDeps, timeoutMs });
     seen.set(h.host, probe);
@@ -137,7 +139,8 @@ export function runHostAvailabilityPulse(
     try { prev = JSON.parse(readFileSync(file, 'utf8')); } catch { /* bootstrap from registry */ }
     const latest = active.map(h => h.factsAt).filter((s): s is string => !!s && Number.isFinite(Date.parse(s)))
       .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
-    const last = prev.lastWrite ?? latest;
+    const last = [prev.lastWrite, latest].filter((s): s is string => !!s && Number.isFinite(Date.parse(s)))
+      .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
     const started = prev.started ?? at;
     const silent = (now.getTime() - Date.parse(last ?? started)) / 60_000 >= factsSlaMin(stateRoot);
     const stalled = active.length > 0 && (silent || count > freshness.staleShare * reachable.length);

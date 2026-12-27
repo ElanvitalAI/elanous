@@ -2,11 +2,11 @@
 // Verifies 8→1 convergence onto `land-graph` (`graphs/triggers/land-graph.yaml`), trigger `absorbs` of `cron-land-feed-a38f`,
 // `ops-script-census` zero-incident coverage via `ops.replaces`, reversible retirement receipts, hourly throughput
 // non-regression guard, and fail-closed safety invariants in isolated temp universes.
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { censusFindings, collectSightings, registeredPaths } from '../kit/ops-work/census.js';
 import { liaisonActorKinds, lintOpsHeader, listOpsWork, loadOpsWorkPolicy } from '../kit/ops-work/index.js';
 import { listTriggers, openTriggerRegistry, readTriggerDecl, registerTrigger } from '../loops/trigger-registry.js';
@@ -98,7 +98,7 @@ describe('LAND-WRITERS-ONE (8→1 convergence onto land-graph)', () => {
   test('land-graph.yaml ops header lints cleanly, absorbs cron-land-feed-a38f, and clears ops-script-census findings', () => {
     const actors = liaisonActorKinds()!;
     const opsPolicy = loadOpsWorkPolicy(join(REPO, 'graphs', 'policies', 'ops-work.yaml'));
-    const doc = parse(readFileSync(join(REPO, 'graphs', 'triggers', 'land-graph.yaml'), 'utf8')) as Record<string, unknown>;
+    const doc = readGraphFile(join(REPO, 'graphs', 'triggers', 'land-graph.yaml')) as Record<string, unknown>;
     expect(lintOpsHeader('graphs/triggers/land-graph.yaml', doc, actors, opsPolicy, '2026-12-02').filter((f) => f.level === 'red')).toEqual([]);
 
     const { root, stateRoot } = makeUniverse();

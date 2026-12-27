@@ -8,6 +8,9 @@ import { handoffMission, loginCard, missionDiff, waitForHumanLogin, type Handoff
 import { runPtyControlLoop } from '../autopilot/pty-control-loop.js';
 import { runAgentMission, codexBackend, createMissionControlBrain, setAgentMissionTimingForTest } from './driver.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
+import { useSignedInCodexAccount } from './codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 // Bun runs tests in this file serially; the fake clock and mission timing are process-global.
 async function withFakeMissionClock<T>(run: () => Promise<T>): Promise<T> {

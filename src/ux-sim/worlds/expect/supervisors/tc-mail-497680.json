@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-497680": {
+      "expect": "green",
+      "reason": "Synthetic TC mail intake, escalation and guarded incident resolution.",
+      "greenSince": "TC-MAIL-497680"
+    }
+  }
+}

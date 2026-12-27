@@ -109,6 +109,24 @@ describe('copilot daemon door', () => {
     expect((await call('/v1/copilot/runs/copilot-evil/preview?seq=2')).status).toBe(404);
   });
 
+  test('the page may show a picture of its own folder; another kind of file, or anything outside the folder, is refused', async () => {
+    const { call, root, deps } = setup();
+    const dir = join(root, 'bakery');
+    mkdirSync(join(dir, 'photos'), { recursive: true });
+    writeFileSync(join(dir, 'photos', '빵 1.JPG'), 'photo');
+    writeFileSync(join(dir, 'notes.txt'), 'private');
+    writeFileSync(join(root, 'outside.png'), 'outside');
+    symlinkSync(join(root, 'outside.png'), join(dir, 'link.png'));
+    symlinkSync(join(dir, 'notes.txt'), join(dir, 'notes.png'));
+    writeFileSync(join(dir, 'big.png'), Buffer.alloc(loadCopilotPolicy().drive.pictureMaxBytes + 1));
+    mkdirSync(join(deps.stateRoot, 'copilot', 'copilot-pic'), { recursive: true });
+    writeFileSync(join(deps.stateRoot, 'copilot', 'copilot-pic', 'events.jsonl'), `${JSON.stringify({ v: 1, seq: 1, at: new Date().toISOString(), run: 'copilot-pic', type: 'goal', goal: 'x', workdir: dir, mode: 'auto' })}\n`);
+    const get = (path: string) => call(`/v1/copilot/runs/copilot-pic/preview?picture=${encodeURIComponent(path)}`);
+    const shown = await get('photos/빵 1.JPG');
+    expect([shown.status, shown.headers.get('content-type'), await shown.text()]).toEqual([200, 'image/jpeg', 'photo']);
+    for (const path of ['../outside.png', join(root, 'outside.png'), 'link.png', 'notes.txt', 'notes.png', 'big.png', 'photos', 'none.png', '']) expect([path, (await get(path)).status]).toEqual([path, 404]);
+  });
+
   test('a run that dies before its first event keeps its error; cancel aborts a live run', async () => {
     const dead = setup(async () => { throw new Error('no brain for role planning'); });
     const r1 = await (await dead.call('/v1/copilot/runs', { method: 'POST', body: JSON.stringify({ goal: 'x', dir: dead.world.dir }) })).json() as { run: string };

@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: TRIO-LAYER-PICKER
-    module: src/ux-sim/sim-world/desktop/trio-layer-picker.ts

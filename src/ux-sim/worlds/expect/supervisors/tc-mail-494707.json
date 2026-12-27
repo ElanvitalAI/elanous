@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-494707": {
+      "expect": "green",
+      "reason": "A saturated door stays open until a successful delivery.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

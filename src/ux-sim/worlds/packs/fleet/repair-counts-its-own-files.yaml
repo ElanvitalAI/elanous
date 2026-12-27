@@ -11,3 +11,5 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts
   - id: REPAIR-COUNTS-ITS-OWN-FILES-HOST
     module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts
+  - id: REPAIR-COUNTS-ITS-OWN-FILES-GOES-ON
+    module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts

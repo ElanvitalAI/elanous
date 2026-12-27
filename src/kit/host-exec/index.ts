@@ -41,6 +41,8 @@ export interface HostExecRawResult {
 export type HostExecTransport = (input: {
   readonly host: string;
   readonly command: string;
+  /** Bytes delivered to the remote command's standard input; kept out of argv. */
+  readonly stdin?: string | Uint8Array;
   readonly timeoutMs: number;
   readonly connectTimeoutSec: number;
   readonly sshArgs: readonly string[];
@@ -56,6 +58,8 @@ export interface HostExecDeps {
 export interface HostExecRequest {
   readonly host: string;
   readonly command: string;
+  /** Optional standard input for the host command. Large payloads must use this, never command text. */
+  readonly stdin?: string | Uint8Array;
   readonly kind?: HostExecKind;
   readonly purpose?: RoutePurpose;
   readonly timeoutMs?: number;
@@ -193,9 +197,10 @@ export function buildSshArgs(host: string, command: string, connectTimeoutSec?: 
 }
 
 /** Default synchronous OpenSSH transport (injectable in tests and sim-world). */
-export const defaultSshTransport: HostExecTransport = ({ timeoutMs, sshArgs }) => {
+export const defaultSshTransport: HostExecTransport = ({ timeoutMs, sshArgs, stdin }) => {
   const out = spawnSync('ssh', [...sshArgs], {
     encoding: 'utf8',
+    input: stdin,
     timeout: timeoutMs,
     killSignal: 'SIGTERM',
   });
@@ -308,7 +313,7 @@ export function execOnHost(req: HostExecRequest, deps: HostExecDeps = {}): HostE
 
   const transport = deps.transport ?? defaultSshTransport;
   const sshArgs = buildSshArgs(req.host, req.command, connectTimeoutSec);
-  const raw = transport({ host: req.host, command: req.command, timeoutMs, connectTimeoutSec, sshArgs });
+  const raw = transport({ host: req.host, command: req.command, ...(req.stdin !== undefined ? { stdin: req.stdin } : {}), timeoutMs, connectTimeoutSec, sshArgs });
   const endMs = now();
   const classified = classifyHostExecOutcome(raw, timeoutMs);
   const outClamped = clampOutput(raw.stdout, maxOutputBytes);

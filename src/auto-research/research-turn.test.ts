@@ -48,6 +48,30 @@ test('grounding source counts use successful distinct engine and market evidence
     row('web-search:exa', 'https://example.org/c'),
   ])).toEqual({ firecrawl: 1, grok: 1, market: 2 });
 });
+
+test('a caller stop during preparation stays stopped and never becomes a search-refusal answer', async () => {
+  const controller = new AbortController();
+  let preparationStarted!: () => void;
+  const started = new Promise<void>(resolve => { preparationStarted = resolve; });
+  const pending = runResearchQuestionLadder('내년 주식 전망은 어때?', {
+    signal: controller.signal,
+    generatePreparation: async (_prompt, signal) => {
+      preparationStarted();
+      await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+      return '{}';
+    },
+  });
+  await started;
+  controller.abort();
+  const result = await pending;
+  expect(result.stopped).toBe(true);
+  expect(result.error).toBe('research aborted');
+  expect(result.output).toBe('');
+  const grounding = researchTurnForGrounding(result);
+  expect(grounding.output).toBe('Stopped here');
+  expect(grounding.output).not.toContain('외부 검색을 사용할 수 없거나');
+  expect(grounding.stopped).toBe(true);
+});
 const { routeResearchOutput } = await import('../research/output-router.js');
 
 const questions: BloomResearchQuestion[] = Array.from({ length: 6 }, (_, index) => ({

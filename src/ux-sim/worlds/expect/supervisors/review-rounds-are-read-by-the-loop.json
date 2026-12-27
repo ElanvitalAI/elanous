@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-ROUNDS-ARE-READ-BY-THE-LOOP": {
+      "expect": "green",
+      "greenSince": "REVIEW-ROUNDS-ARE-READ-BY-THE-LOOP",
+      "reason": "The review loop reads the review ledger distribution and publishes same-turn prescription rows without closing findings."
+    }
+  }
+}

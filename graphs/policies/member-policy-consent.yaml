@@ -1,0 +1,8 @@
+# CONSENT-WHEN-TURNING-ON — a member who joined under the earlier privacy policy is asked once, when a feature is turned on.
+version: 1
+# The date on https://elanous.ai/privacy. New members agree to it while joining.
+privacy: "2026-12-25"
+# Nobody is asked before this moment. null: not asked at all (the member server must first stop writing consents at sign-in).
+askFrom: null
+# From here the new policy applies to every member (the notice of 2026-12-25), so nothing is asked any more.
+forEveryoneFrom: "2027-01-24T00:00:00+09:00"

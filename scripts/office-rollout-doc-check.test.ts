@@ -11,7 +11,13 @@ test('doc-check CLI rejects unsupported commands and private literals', () => {
   const dir = mkdtempSync(join(tmpdir(), 'office-doc-cli-'));
   const manual = readFileSync(join(root, officeManual), 'utf8');
   try {
-    for (const suffix of ['', '\nCustomer: Synthetic Fixture\n', '\n```sh\nelanous synthetic-missing-office-command\n```']) {
+    for (const suffix of [
+      '',
+      '\nCustomer: Synthetic Fixture\n',
+      '\nSee customer Acme for details.\n',
+      '\n```sh\nelanous --nonsense\n```',
+      '\n```sh\nelanous synthetic-missing-office-command\n```',
+    ]) {
       const path = join(dir, 'manual.md');
       writeFileSync(path, manual + suffix);
       const result = spawnSync('bun', ['scripts/office-rollout-doc-check.ts', path],

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-6FE139ED5274-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-6FE139ED5274",
+      "reason": "The real restart supervisor passes and its failure branch compiles against the actual outcome type; failed source reads remain visible."
+    }
+  }
+}

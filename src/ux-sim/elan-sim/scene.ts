@@ -72,7 +72,10 @@ export interface ElanSimScene {
 const SCENE_KEYS = new Set(['schema', 'id', 'title', 'agent', 'brain', 'cassette', 'start', 'tick_min', 'overlay', 'ticks', 'trace', 'expect', 'assumptions', 'world', 'known_defect']);
 const TICK_KEYS = new Set(['wake', 'measures', 'boards', 'tabs', 'context', 'situation', 'brain', 'mail', 'note']);
 const ID_RE = /^[A-Z][A-Z0-9-]{1,79}$/u;
-const AGENT_RE = /^[a-z][a-z0-9-]{0,62}$/u;
+export const AGENT_RE = /^(?:organ:)?[a-z][a-z0-9-]{0,62}$/u;
+// Windows cannot make a folder with «:» in its name, and the package that ships these scenes is unpacked there.
+export const sceneFolder = (agent: string): string => agent.replace(':', '~');
+export const folderAgent = (folder: string): string => folder.replace('~', ':');
 const ADDR_RE = /^[A-Z][A-Z0-9_-]{0,63}$/u;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -90,12 +93,12 @@ export function parseElanSimScene(text: string, where = 'scene'): { scene: ElanS
   const agent = typeof d.agent === 'string' ? d.agent : '';
   if (!AGENT_RE.test(agent)) errors.push(`${where}: agent must be a loop agent id (${AGENT_RE})`);
   // assumptions: ONE set of the Weave Play assumption shape (simkit-assumptions@1 = elanous.dev/simkit-assumptions/v1 · 내부 문서 `WEAVE-PLAY` §4) — the
-  // same key names, no new shape. M0 reads seed · clock · llm; every other key is one warning line and ignored. A `<file>#<set>`
-  // reference waits for the Weave Play parser (not on main yet) — a warning, never a guess.
+  // same key names, no new shape. M0 reads seed · clock · llm; every other key is one warning line and ignored. The file
+  // runner resolves `<file>#<set>` via the shared parser before calling this pure parser.
   let seed: number | null = null; let clock: string | null = null; let llm: string | null = null;
   if (d.assumptions !== undefined) {
     const a = d.assumptions;
-    if (typeof a === 'string') warnings.push(`assumptions: «${a.slice(0, 80)}» 참조(<file>#<set>)는 위브 Play 파서가 들어온 뒤 읽는다 — M0 는 무시`);
+    if (typeof a === 'string') errors.push(`${where}: assumptions reference requires the file runner`);
     else if (!isObj(a)) errors.push(`${where}: assumptions must be one Weave Play set (mapping) or a <file>#<set> reference`);
     else {
       if (a.seed !== undefined) { if (typeof a.seed === 'number' && Number.isInteger(a.seed)) seed = a.seed; else errors.push(`${where}: assumptions.seed must be an integer`); }

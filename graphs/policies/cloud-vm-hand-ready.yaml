@@ -44,3 +44,17 @@ golden_image:
     - bubblewrap
   rebuild_node_pty: true
   enable_els_systemd: true
+
+native_bundle:
+  modules:
+    - node-pty
+    - keytar
+    - utf-8-validate
+    - bufferutil
+  architectures:
+    - linux-arm64
+    - linux-x64
+  bucket: gs://elanous-spot-cells
+  signed_url_ttl_sec: 900
+  min_signed_url_ttl_sec: 60
+  max_signed_url_ttl_sec: 900

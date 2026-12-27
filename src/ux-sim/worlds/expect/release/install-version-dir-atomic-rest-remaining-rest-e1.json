@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/INSTALL-VERSION-DIR-ATOMIC-REST-REMAINING-REST-E1": {
+      "expect": "green",
+      "greenSince": "INSTALL-VERSION-DIR-ATOMIC-REST-REMAINING-REST-E1",
+      "reason": "Same-version reinstall via scripts/install.sh preserves atomic staging/swap, .retired-* preservation, and pinned current symlink, and refuses unsupported directory exchange with exit 1 while leaving the live tree intact.",
+      "main": {
+        "reason": "The delivered atomic reinstall and trigger behavior remains intact, including refusal when exchange is unavailable."
+      }
+    }
+  }
+}

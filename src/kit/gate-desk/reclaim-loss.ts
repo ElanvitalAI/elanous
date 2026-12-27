@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { DeskStore } from './index.js';
-import { eventsSince } from './live.js';
+import { eventsSince } from './events-since.js';
 
 const KST_OFFSET_MS = 9 * 3_600_000; // not-policy: UTC+9 offset in ms
 const DAY_MS = 24 * 3_600_000; // not-policy: ms per day

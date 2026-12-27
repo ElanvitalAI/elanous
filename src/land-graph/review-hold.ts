@@ -20,7 +20,7 @@ import { dispositionSummary, judgeOpCoreWaiver, readOpCoreWaiver, selectOpCoreSt
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
-import { security4Hits } from '../judge-butler/done-when.js';
+import { isNonExecutablePath, security4Hits } from '../judge-butler/done-when.js';
 import { DEFAULT_CORE_PATHS } from '../agent-mission/review-depth.js';
 import { legacyReviewSecurityCount } from './land-graph.js';
 import { liveSecurityReviewState } from './security-review-policy.js';
@@ -49,7 +49,7 @@ export function weakerTestsDiff(git: GitRun, head: string, mainRef: string, path
     for (const line of diff.stdout.split('\n')) {
       if (!/^[+-]/.test(line) || /^(\+\+\+|---)/.test(line)) continue;
       const count = [...line.matchAll(/\b(?:test|it|expect|assert\w*)(?:\.[\w]+)*\s*\(|\bassert\s+(?!\()/g)].length;
-      const skips = [...line.matchAll(/\b(?:test|it|describe)\.(?:skip|todo)\s*\(|\b(?:xit|xtest|xdescribe)\s*\(|@(?:pytest\.mark\.)?skip\b|\bpytest\.skip\s*\(/g)].length;
+      const skips = [...line.matchAll(/\b(?:test|it|describe)\.(?:skip|todo)\s*\(|\b(?:xit|xtest|xdescribe)\s*\(|@(?:pytest\.mark\.|unittest\.)?skip(?:If|Unless)?\b|\bpytest\.skip\s*\(/g)].length;
       const side = line[0] === '-' ? -1 : 1;
       values += side * [...line.matchAll(VALUE_CHECK)].length; loose += side * [...line.matchAll(LOOSE_CHECK)].length;
       if (side < 0) before += count;
@@ -143,6 +143,9 @@ export interface ReviewHoldPolicy {
   /** LAND-REVIEW-FIRST-PATHS (require_review.review_first): product paths that need a clearing review whatever the absence delegation
    *  says · `skip` = files that never count (tests, scenes, docs) · null / absent = no such scope (the live load refuses that). */
   readonly reviewFirst?: { readonly paths: readonly RegExp[]; readonly skip: readonly RegExp[] } | null;
+  /** KEY-CODE-READ-BEFORE-LANDING (require_review.director_first): files DIRECTOR reads before they land, on exactly the head that lands.
+   *  null / absent = no such scope (the live load refuses that). */
+  readonly directorFirst?: readonly RegExp[] | null;
   /** REVIEW-BUDGET-STOPS-ONE-PR: a changed file on one of these paths keeps waiting for its review when the rounds are used up
    *  (security-4 paths and the gate code always do) · null / absent = no PR passes on a spent budget. */
   readonly budgetSpentExcept?: readonly RegExp[] | null;
@@ -319,6 +322,12 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
       };
       return { paths: list('paths'), skip: list('skip') };
     })(),
+    directorFirst: (() => {
+      if (req.director_first === undefined || req.director_first === null) return null;
+      const list = strs(req, 'director_first', 'require_review.').filter(x => x.trim() !== '');
+      if (!list.length) throw new Error('land-review-hold policy: require_review.director_first must list at least one path regex');
+      return list.map(x => new RegExp(x, 'iu'));
+    })(),
     landedRecheck: (() => {
       if (req.landed_recheck === undefined || req.landed_recheck === 'off') return false;
       if (req.landed_recheck !== 'once') throw new Error('land-review-hold policy: require_review.landed_recheck must be once or off');
@@ -393,6 +402,7 @@ export function loadReviewHoldPolicy(path = process.env.ELANOUS_LAND_REVIEW_HOLD
   // GATE-CODE-REVIEW-IN-ABSENCE: the delegation never covers the gate's own code — a dropped scope must never let it land unreviewed.
   if (!policy.gateCodePaths?.length) throw new Error('land-review-hold policy: require_review.gate_code_paths missing (fail closed)');
   if (!policy.reviewFirst) throw new Error('land-review-hold policy: require_review.review_first missing (fail closed)');
+  if (!policy.directorFirst) throw new Error('land-review-hold policy: require_review.director_first missing (fail closed)');
   // #47545: a dropped repair-push rule must never let an auto-repaired head land unreviewed inside the window.
   if (!policy.absenceRepairPush) throw new Error('land-review-hold policy: require_review.absence_excludes_repair_push missing (fail closed)');
   // REVIEW-FAIL-HISTORY-CORE-REREVIEW: a dropped rule must never let a core / security head land on an earlier head's receipt after a FAIL.
@@ -573,6 +583,8 @@ export interface ReviewHoldFacts {
   /** #47545: does this head carry the auto-repair push mark (policy absence_excludes_repair_push)? true · false · null = unreadable ·
    *  absent = unreadable (asked only for a PR with a FAIL on another head inside the absence window — fail closed). */
   readonly repairPush?: () => boolean | null;
+  /** KEY-CODE-READ-BEFORE-LANDING: did DIRECTOR read exactly this head? Asked only for a file of `director_first` · absent = no. */
+  readonly directorRead?: () => boolean;
 }
 
 /** The receipt an admission rests on when it was measured on an older head of the same identity (→ `receipt.carried`). */
@@ -721,6 +733,12 @@ export function reviewFirstNeed(files: readonly string[], policy: Pick<ReviewHol
   return hit ? `review (review-first path ${hit})` : null;
 }
 
+/** KEY-CODE-READ-BEFORE-LANDING: the first file that waits for DIRECTOR's own reading · null = none. Unknown files wait for a review already. */
+export function directorFirstHit(files: readonly string[], policy: Pick<ReviewHoldPolicy, 'directorFirst'>): string | null {
+  return files.map(f => f.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, ''))
+    .find(f => !isNonExecutablePath(f) && (policy.directorFirst ?? []).some(r => r.test(f))) ?? null;
+}
+
 /** DOCS-ONLY-EXEMPT: every changed file is a doc by the policy (prefix ∧ suffix) · an empty list is never docs-only (fail closed). */
 export function docsOnly(files: readonly string[], policy: Pick<ReviewHoldPolicy, 'docsOnlyExempt'>): boolean {
   const d = policy.docsOnlyExempt;
@@ -812,6 +830,9 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
   const marked = markedHeld(f, policy);
   if (marked) return marked;
   if (f.landHold) return { admit: false, cls: 'held', why: `held (land hold: ${f.landHold})` };
+  // KEY-CODE-READ-BEFORE-LANDING: before any waiver, clear or carried receipt — none of them is DIRECTOR's reading of this head
+  const readFirst = directorFirstHit(f.files, policy);
+  if (readFirst && f.directorRead?.() !== true) return { admit: false, cls: 'held', why: `held (DIRECTOR reads ${readFirst} before it lands: row REVIEW-${f.pr}-EDGE «@${f.head.slice(0, 12)} …»)` };
   // #47545 r1c: an auto-repair head (mark in its PR range) on a PR with a FAIL on file admits only on its own clear / waiver — a clear or
   // waiver of an earlier head never carries to it (a FAIL still does: it blocks)
   // REVIEW-FAIL-HISTORY-CORE-REREVIEW: a core / security PR with a FAIL on an earlier head — the need stands in any window (an earlier
@@ -1555,6 +1576,8 @@ export function createLiveReviewHold(o: {
   readonly onCarried?: (pr: number, head: string, c: CarriedReceipt) => void;
   /** REVIEW-BUDGET-STOPS-ONE-PR: put this head on the post-check list (idempotent · throws when it could not) · absent = no such pass. */
   readonly onPostCheck?: (pr: number, head: string) => void;
+  /** KEY-CODE-READ-BEFORE-LANDING: DIRECTOR's reading of one head (train/director-read.ts readByDirector) · absent = never read. */
+  readonly directorRead?: (pr: number, head: string) => boolean;
   /** Is the security-review policy post-land this tick? (absent = graphs/policies/security-review.yaml, live) */
   readonly postLand?: () => boolean;
 }): LiveReviewHold {
@@ -1657,6 +1680,7 @@ export function createLiveReviewHold(o: {
         opCoreWaiver: carries => selectOpCoreStamp(reviews.coreStamps(pr.number), carries),
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
         ...(o.repairPushMark ? { repairPush: () => o.repairPushMark!(pr.head, policy) } : {}),
+        ...(o.directorRead ? { directorRead: () => o.directorRead!(pr.number, pr.head) } : {}),
         ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),
       }, policy);
       if (a.carried) try { o.onCarried?.(pr.number, pr.head, a.carried); } catch { /* observation only */ }
@@ -1679,7 +1703,8 @@ export function createLiveReviewHold(o: {
       const stamps = reviews.coreStamps(pr.number);
       const op = stamps.length ? `op:${createHash('sha256').update(JSON.stringify(stamps)).digest('hex').slice(0, 16)}:${scopeKey}/` : policy.opCoreScope ? '' : 'op:off/';
       const stop = o.onPostCheck && pr.head ? readBudgetStop(o.configRoot, pr.number, pr.head) : null;
-      return op + (stop ? `budget:${stop.head}/` : '') + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
+      const read = pr.head && pr.files && directorFirstHit(pr.files, policy) ? `read:${o.directorRead?.(pr.number, pr.head) === true}/` : '';
+      return op + read + (stop ? `budget:${stop.head}/` : '') + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         ...(pr.files ? { files: pr.files } : {}), ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}) }, policy);
     },
   };

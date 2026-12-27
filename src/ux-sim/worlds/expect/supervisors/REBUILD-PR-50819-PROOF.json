@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-50819-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-50819-PROOF",
+      "reason": "Read-only immune metrics preserve the ledger and direct, train, legacy and unavailable landing attribution boundaries remain distinct."
+    }
+  }
+}

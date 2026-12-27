@@ -581,6 +581,27 @@ describe('hq-cloud-startup.sh (G4 · scene ② unattended)', () => {
   });
 });
 
+describe('worker script preparation', () => {
+  test('scans the staged tools before emitting setup; missing or secret tools fail closed', () => {
+    const script = join(import.meta.dir, 'golden-worker.sh');
+    const call = () => spawnSync('bash', ['-c', 'source "$1"; worker_script "$2"', 'bash', script, import.meta.dir], {
+      encoding: 'utf8', env: { ...process.env, ELANOUS_SEAT_STATE: dir },
+    });
+    const clean = call();
+    expect(clean.status).toBe(0);
+    expect(clean.stdout).toContain('set -eo pipefail');
+    const tool = join(dir, 'OP/tools/hq-find-guard/bin/bun');
+    writeFileSync(tool, 'AGE-SECRET-KEY-1QWERTYUIOPASDFGHJKLZXCVBNM');
+    const secret = call();
+    expect(secret.status).not.toBe(0);
+    expect(secret.stdout).toBe('');
+    rmSync(tool);
+    const missing = call();
+    expect(missing.status).not.toBe(0);
+    expect(missing.stdout).toBe('');
+  });
+});
+
 describe('golden-secret-scan.sh', () => {
   test('a read error from grep is a scan error (exit 3), never clean', () => {
     const d = join(dir, 'scan-err');

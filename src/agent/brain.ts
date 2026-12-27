@@ -74,13 +74,19 @@ export class SubagentBrain {
     incomplete: (text: string) => boolean, canRetry: () => boolean, continueStep: () => void): Promise<string> {
     for (let attempt = 0; attempt < this.policy.attemptsMax; attempt++) {
       const level = Math.min(levels.length - 1, levels.indexOf(this.difficulty) + Math.floor(this.failures / this.policy.failuresBeforePromotion));
-      const candidates = levels.slice(level).flatMap(k => this.policy.levels[k].flatMap(id => {
+      const ranked = levels.slice(level).flatMap(k => this.policy.levels[k].flatMap(id => {
         const c = this.world.candidate(id);
         const pace = c ? this.world.pace(c.provider) : null;
         return c?.billing === 'subscription' && !this.tried.has(id) ? [{ c, tier: levels.indexOf(k), pace: pace !== null && Number.isFinite(pace) ? pace : this.policy.unknownPace }] : [];
-      })).sort((a, b) => a.tier - b.tier || a.pace - b.pace || a.c.id.localeCompare(b.c.id)).map(x => x.c);
-      const choice = this.world.door.ask({ role: 'subagent', candidates });
+      })).sort((a, b) => a.tier - b.tier || a.pace - b.pace || a.c.id.localeCompare(b.c.id));
+      const choice = this.world.door.ask({ role: 'subagent', candidates: ranked.map(x => x.c) });
       if (!choice.ok) throw new Error(`Subagent brain unavailable: ${choice.refused}`);
+      const picked = ranked.find(x => x.c.id === choice.id);
+      debug.log('agent.brain', 'pace', {
+        task: this.task, brain: choice.id, provider: choice.provider, difficulty: this.difficulty,
+        tier: picked ? levels[picked.tier] : null, pace: picked?.pace ?? this.policy.unknownPace,
+        why: `lowest pace (${picked?.pace ?? this.policy.unknownPace}) in ${picked ? levels[picked.tier] : 'unknown'} tier`,
+      });
       const consumer = `subagent:${this.difficulty}:${this.task}`;
       const outcome = (ok: boolean, error?: string) => {
         this.world.door.report({ candidate: choice, consumer, result: ok ? { ok: true } : { ok: false, error: error ?? 'incomplete step' } });

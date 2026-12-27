@@ -87,3 +87,88 @@ test('APP-PUBLISH-RENDER-ENTRY renders an immutable app-scoped share with saniti
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('STUDIO-SHARE-A-WORK previews exact public HTML, states Made with Elanous, and closes the link on demand', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'app-publish-share-work-'));
+  let authorized = false;
+  const entry = createAppPublishRenderEntry({
+    getManifest: slug => manifests.get(slug),
+    authorizeOwner: (_request, slug) => authorized && slug === 'voice-notes',
+    rootForApp: slug => join(root, slug),
+    originForApp: slug => `https://${slug}--kaist-demo.elanous.app`,
+    now: () => Date.parse('2026-12-25T00:00:00.000Z'),
+  });
+  try {
+    const payload = {
+      title: 'Finished Pavilion',
+      markdown: '# Finished Pavilion\n\nReady for the client.',
+      lang: 'en',
+    };
+
+    const unauthPreview = await entry.handleApiRequest(new Request('http://nexus.invalid/v1/apps/voice-notes/publish/preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    }));
+    expect(unauthPreview?.status).toBe(401);
+
+    authorized = true;
+    const previewRes = await entry.handleApiRequest(new Request('http://nexus.invalid/v1/apps/voice-notes/publish/preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'owner-session' },
+      body: JSON.stringify(payload),
+    }));
+    expect(previewRes?.status).toBe(200);
+    expect(previewRes?.headers.get('cache-control')).toBe('no-store');
+    const preview = await previewRes!.json() as { html: string; title: string | null };
+    expect(preview.title).toBe('Finished Pavilion');
+    expect(preview.html).toContain('Ready for the client.');
+    expect(preview.html).toContain('Made with Elanous');
+
+    const publishedRes = await entry.handleApiRequest(publishRequest('voice-notes', payload));
+    expect(publishedRes?.status).toBe(201);
+    const published = await publishedRes!.json() as { id: string; shareUrl: string };
+
+    const shareRes = entry.handleShareRequest(new Request(`http://voice-notes.app.localhost/share/${published.id}`, {
+      headers: { host: 'voice-notes.app.localhost' },
+    }));
+    expect(shareRes?.status).toBe(200);
+    const publicHtml = await shareRes!.text();
+    expect(publicHtml).toBe(preview.html);
+
+    const wrongCloseMethod = await entry.handleApiRequest(new Request(`http://nexus.invalid/v1/apps/voice-notes/publish/${published.id}`, {
+      method: 'POST',
+      headers: { authorization: 'owner-session' },
+    }));
+    expect(wrongCloseMethod?.status).toBe(405);
+
+    authorized = false;
+    const unauthClose = await entry.handleApiRequest(new Request(`http://nexus.invalid/v1/apps/voice-notes/publish/${published.id}`, {
+      method: 'DELETE',
+    }));
+    expect(unauthClose?.status).toBe(401);
+
+    authorized = true;
+    const closeRes = await entry.handleApiRequest(new Request(`http://nexus.invalid/v1/apps/voice-notes/publish/${published.id}`, {
+      method: 'DELETE',
+      headers: { authorization: 'owner-session' },
+    }));
+    expect(closeRes?.status).toBe(200);
+    expect(await closeRes!.json()).toEqual({ id: published.id, closed: true });
+
+    // Idempotent second close
+    const closeAgain = await entry.handleApiRequest(new Request(`http://nexus.invalid/v1/apps/voice-notes/publish/${published.id}`, {
+      method: 'DELETE',
+      headers: { authorization: 'owner-session' },
+    }));
+    expect(closeAgain?.status).toBe(200);
+
+    const afterClose = entry.handleShareRequest(new Request(`http://voice-notes.app.localhost/share/${published.id}`, {
+      headers: { host: 'voice-notes.app.localhost' },
+    }));
+    expect(afterClose?.status).toBe(404);
+    expect(afterClose?.headers.get('cache-control')).toBe('no-store');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

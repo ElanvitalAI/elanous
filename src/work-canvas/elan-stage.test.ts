@@ -310,3 +310,10 @@ test('the stage reducer delegates checklist folding and renderer projections', (
   const source = readFileSync(join(import.meta.dir, 'elan-stage.ts'), 'utf8');
   expect(source.match(/\bfunction (?:checkItemsOf|mergeChecks|interactionText|stageWires|visibleTiles|tileElapsedMs)\s*\(/g) ?? []).toEqual([]);
 });
+
+test('switching to another organ accepts its first sequence', () => {
+  const policy = POLICY;
+  const previous = foldStage([{ seq: 10, organ: 'old', gen: 1, type: 'organ.formed', depts: { captain: { elan: 'old-cap' } } }], policy);
+  const next = reduceStage(previous, { seq: 1, organ: 'new', gen: 1, type: 'organ.formed', depts: { captain: { elan: 'new-cap' } } }, policy);
+  expect([next.organ, next.lastSeq, next.captain]).toEqual(['new', 1, 'new-cap']);
+});

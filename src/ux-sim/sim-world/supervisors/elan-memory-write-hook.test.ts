@@ -99,6 +99,20 @@ v2: {}
     });
   }
 
+  test('memory read failure keeps the elan running and says it is continuing without memory', () => {
+    const message: string[] = [];
+    const unavailable = {
+      lessons() { throw new Error('EACCES: lessons.jsonl'); },
+    } as unknown as Parameters<typeof recallOutcomeLesson>[0];
+
+    expect(() => recallOutcomeLesson(unavailable, 'queue-stuck', text => message.push(text))).not.toThrow();
+    expect(recallOutcomeLesson(unavailable, 'queue-stuck', text => message.push(text))).toBeNull();
+    expect(message).toEqual([
+      'Memory is unavailable; operation is continuing without it.',
+      'Memory is unavailable; operation is continuing without it.',
+    ]);
+  });
+
   test('direct afterOutcomeWriteHook invocation and isolated bin/elanous.mjs --test --config-dir smoke', async () => {
     const root = fresh('mem-hook-direct-');
     const mem = fileAgentMemory(root, 'train-manager', 'OP');

@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseServiceKeyEnv, serviceKeyStatus, storeServiceKeys, verifyServiceKey } from './service-keys.js';
+import { SERVICE_KEY_CATALOG, UNCHECKED_SERVICE_IDS } from './service-key-catalog.js';
 import { buildUserConfig } from '../user-config.js';
 import { importServiceKeys, renderServiceKeyStatus } from '../cli/setup-keys.js';
 import { getProviderForConfig } from '../llm.js';
@@ -216,4 +217,14 @@ describe('service key setup storage boundary', () => {
     expect(await verifyServiceKey('timelyrouter', key, { baseUrl: 'https://timely.mock.invalid/v1', fetchImpl })).toEqual({ result: 'verified', httpStatus: 200 });
     expect(requests).toEqual([{ url: 'https://timely.mock.invalid/v1/models', auth: `Bearer ${key}`, redirect: 'manual' }]);
   });
+});
+
+test('the services named as unchecked are exactly those without a request', async () => {
+  const asked = new Set<string>();
+  for (const entry of SERVICE_KEY_CATALOG.filter((item) => item.kind === 'api-key' && item.envNames.length)) {
+    const { result } = await verifyServiceKey(entry.id, 'made-up', { env: { TIMELYROUTER_BASE_URL: 'https://router.invalid', ELANOUS_TELEGRAM_BOT_TOKEN: 'made-up' }, fetchImpl: (async () => new Response('{}', { status: 401 })) as unknown as typeof fetch });
+    if (result !== 'unsupported') asked.add(entry.id);
+    expect([entry.id, result === 'unsupported']).toEqual([entry.id, UNCHECKED_SERVICE_IDS.has(entry.id)]);
+  }
+  expect(asked.size).toBeGreaterThan(0);
 });

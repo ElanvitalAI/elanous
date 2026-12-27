@@ -44,6 +44,20 @@ describe('ASI boundary between independently valid appends', () => {
       expect(w.remoteHead('b')).toBe(h);
     });
   }
+  test('sync: comment line after a semicolon-terminated statement still allows append-union, while unterminated code with trailing comment refuses', () => {
+    const base = 'export const s0 = 0;\n// registry\n';
+    const w = world({ 'src/entry.ts': base });
+    const h = w.onBranch('pr', { 'src/entry.ts': `${base}register('pr1');\n` }, 'pr', 'main');
+    w.onMain({ 'src/entry.ts': `${base}register('pr0');\n` });
+    const ok = refreshSync(req(w, 91, h, 'pr'));
+    expect(ok.result).toBe('merged');
+    expect(w.show('pr', 'src/entry.ts')).toBe(`${base}register('pr0');\nregister('pr1');`);
+
+    const w2 = world({ 'src/asi-comment.js': 'foo() // ;\n' });
+    const h2 = w2.onBranch('pr', { 'src/asi-comment.js': 'foo() // ;\n(bar)();\n' }, 'pr', 'main');
+    w2.onMain({ 'src/asi-comment.js': 'foo() // ;\nbaz();\n' });
+    expect(refreshSync(req(w2, 92, h2, 'pr')).result).toBe('needs-llm');
+  });
 });
 
 describe('#40165 shape — both sides add the same test, one line different', () => {

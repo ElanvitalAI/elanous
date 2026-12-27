@@ -17,6 +17,14 @@ export const alertProof: SimWorldScenario = {
     try {
       const ns = liveNoSpin({ stateRoot: ctx.universeRoot, repo: ctx.universeRoot });
       const rows: Record<string, unknown>[] = [];
+      const failures: string[] = [];
+      const measurements: string[] = [];
+      const measure = (label: string, expected: unknown, run: () => void) => {
+        try { run(); } catch (error) {
+          const observed = error instanceof assert.AssertionError ? error.actual : String(error);
+          measurements.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+        }
+      };
       const ledgerFile = join(ctx.universeRoot, 'train.jsonl');
       const ledger = (row: Record<string, unknown>) => { rows.push(row); appendFileSync(ledgerFile, JSON.stringify(row) + '\n'); };
       const deps = { breaker: ns.breaker, card: ns.card, loopOwner: ns.loopOwner, ledger };
@@ -30,15 +38,15 @@ export const alertProof: SimWorldScenario = {
       strikeLoop(deps, 7, 'failure', t + 1);
       assert.equal(rows.filter(r => r.event === 'train.loop-card').length, 0);
       strikeLoop(deps, 7, 'failure', t + 2);
-      assert.equal(read().length, 1);
+      measure('C1 message count after the third matching failure', 1, () => assert.equal(read().length, 1));
       strikeLoop(deps, 7, 'failure', t + 3);
-      assert.equal(rows.filter(r => r.event === 'train.loop-card').length, 1);
-      assert.equal(read().length, 1);
+      measure('C1 loop-card ledger count after the fourth matching failure', 1, () => assert.equal(rows.filter(r => r.event === 'train.loop-card').length, 1));
+      measure('C1 message count after the fourth matching failure', 1, () => assert.equal(read().length, 1));
       // A changed cause resets the streak; two more occurrences are not three consecutive failures.
       strikeLoop(deps, 8, 'first', t);
       strikeLoop(deps, 8, 'second', t + 1);
       strikeLoop(deps, 8, 'second', t + 2);
-      assert.equal(read().length, 1);
+      measure('E1 message count after a change of cause', 1, () => assert.equal(read().length, 1));
       const head = 'cccccccccccccccccccccccccccccccccccccccc';
       const dir = join(ctx.universeRoot, 'GREEN');
       const receipt = '9-cccccccccccc-sim';
@@ -55,14 +63,39 @@ export const alertProof: SimWorldScenario = {
       await createGreenIntake(intakeDeps, limits).sweep();
       const messages = read();
       ctx.recorder.event('land-alert-events', { messages });
-      assert.deepEqual(messages, [
+      const check = (label: string, correlation: string, requestOnly = false) => {
+        const row = (messages as Record<string, unknown>[]).find(m => m.correlation_id === correlation);
+        const observed = requestOnly ? Object.entries({ kind: row?.kind, intent: row?.intent, 'waits for an answer': row?.needs_ack }).filter(([, value]) => value === 'request' || value === 1) : row && { kind: row.kind, intent: row.intent, needs_ack: row.needs_ack };
+        const expected = requestOnly ? [] : { kind: 'event', intent: 'info', needs_ack: 0 };
+        if (!Bun.deepEquals(expected, observed)) failures.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+      };
+      for (const [name, correlation] of [['car 7', 'land-no-spin:car:7'], ['round cap 9', 'land-no-spin:round-cap:9:cccccccccccc']]) {
+        const sent = (messages as Record<string, unknown>[]).filter(m => m.correlation_id === correlation).length;
+        if (sent !== 1) failures.push(`U1 letters sent for ${name}: expected 1, observed ${sent}.`);
+      }
+      const unanswered = (messages as Record<string, unknown>[]).filter(m => m.needs_ack === 1).length;
+      if (unanswered) failures.push(`E1 letters left waiting for an answer: expected 0, observed ${unanswered}.`);
+      check('C1 kind, intent and acknowledgement flag for car 7', 'land-no-spin:car:7');
+      check('E1 fields that ask for an answer, letter for car 7', 'land-no-spin:car:7', true);
+      check('U1 kind, intent and acknowledgement flag for car 7', 'land-no-spin:car:7');
+      check('C1 kind, intent and acknowledgement flag for round cap 9', 'land-no-spin:round-cap:9:cccccccccccc');
+      check('E1 fields that ask for an answer, letter for round cap 9', 'land-no-spin:round-cap:9:cccccccccccc', true);
+      check('U1 kind, intent and acknowledgement flag for round cap 9', 'land-no-spin:round-cap:9:cccccccccccc');
+      try { assert.deepEqual(messages, [
         { sender: 'LAND-GRAPH', recipient: 'TRAIN-MANAGER', kind: 'event', intent: 'info', needs_ack: 0, correlation_id: 'land-no-spin:car:7' },
         { sender: 'LAND-GRAPH', recipient: 'BRD', kind: 'event', intent: 'info', needs_ack: 0, correlation_id: 'land-no-spin:round-cap:9:cccccccccccc' },
-      ]);
-      assert.equal(rows.filter(r => r.event === 'train.round-cap-verdict').length, 1);
+      ]); } catch (error) {
+        if (!(error instanceof assert.AssertionError)) throw error;
+        failures.push(`whole result: expected ${JSON.stringify(error.expected)}, observed ${JSON.stringify(error.actual)}.`);
+      }
+      try { assert.equal(rows.filter(r => r.event === 'train.round-cap-verdict').length, 1); } catch (error) {
+        if (!(error instanceof assert.AssertionError)) throw error;
+        failures.push(`C1 round-cap verdict ledger count after two sweeps: expected ${JSON.stringify(error.expected)}, observed ${JSON.stringify(error.actual)}.`);
+      }
+      if (failures.length || measurements.length) return simWorldFailure([...failures, ...measurements].join('\u2028'), 'Land alert delivery mismatch');
       return { ok: true };
     } catch (error) {
-      if (error instanceof assert.AssertionError) return simWorldFailure(error.message, 'Land alert delivery mismatch');
+      if (error instanceof assert.AssertionError) return simWorldFailure(`C1 loop-card ledger count after two matching failures: expected ${JSON.stringify(error.expected)}, observed ${JSON.stringify(error.actual)}.`, 'Land alert delivery mismatch');
       throw error;
     } finally { if (old === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = old; }
   },

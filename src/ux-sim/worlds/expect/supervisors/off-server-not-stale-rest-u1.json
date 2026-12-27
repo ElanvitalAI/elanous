@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OFF-SERVER-NOT-STALE-REST-U1": {
+      "expect": "green",
+      "greenSince": "OFF-SERVER-NOT-STALE-REST-U1",
+      "reason": "Synthetic ledger events drive the production facts pulse and preserve the existing standby checks."
+    }
+  }
+}

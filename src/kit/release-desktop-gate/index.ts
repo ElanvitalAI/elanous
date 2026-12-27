@@ -17,7 +17,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type DesktopVerifyBasis = 'ok' | 'soft-fail' | 'mark' | 'blocked';
+export type DesktopVerifyBasis = 'ok' | 'soft-fail' | 'mark' | 'blocked' | 'held';
 
 export interface DesktopVerifyGatePolicy {
   /** Non-clean verify states the desktop tail accepts (`soft-fail` · `mark`). Empty = the old exit-0-only rule. */
@@ -31,6 +31,7 @@ export interface VerifyStepView {
   readonly exit?: number | null;
   readonly by?: string;
   readonly ref?: string;
+  readonly held?: { readonly by: string; readonly reason: string };
 }
 
 export interface VerifyReceiptView {
@@ -77,6 +78,8 @@ export function desktopPublishGate(publish: VerifyStepView | undefined, receipt:
   if (publish?.status !== 'done') return { pass: false, basis: 'blocked', reason: `publish is ${publish?.status ?? 'missing'}` };
   const hard = (receipt?.causes ?? []).filter(cause => policy.desktop_hard_causes.includes(cause));
   if (hard.length) return { pass: false, basis: 'blocked', reason: `verify reported a desktop hard failure: ${hard.join(', ')}` };
+  // PUBLIC-COPY-CAN-WAIT: the update feed is our own address. The verdict says that the public copy did not go out.
+  if (publish.held) return { pass: true, basis: 'held', reason: `nothing went to the public repository or npm (held by ${publish.held.by}: ${publish.held.reason}); the update feed goes on` };
   if (publish.exit == null || publish.exit === 0) return { pass: true, basis: 'ok', reason: 'publish exited 0' };
   return isHandMark(publish) ? { pass: true, basis: 'mark', reason: `publish exit ${publish.exit} marked by ${publish.by}: ${publish.ref}` }
     : { pass: false, basis: 'blocked', reason: `publish exit ${publish.exit} (by ${publish.by ?? 'unknown'})` };

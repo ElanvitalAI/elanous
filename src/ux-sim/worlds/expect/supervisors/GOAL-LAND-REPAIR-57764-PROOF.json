@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57764-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The repaired studio route passes focused ratchets and synthetic landing rejects conflict, red, missing and stale receipts; this does not prove a live pregate."
+    }
+  }
+}

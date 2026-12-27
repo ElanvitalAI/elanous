@@ -22,6 +22,7 @@ export type HealthTestUniverse = boolean | typeof UNKNOWN;
 /** Bind identity the HTTP server selected for Bun.listen. */
 export interface HealthBindContext {
   bindHost?: string;
+  bindPort?: number;
   /**
    * 기동 때 한 번 정한 셋업 상태. `handleHealth` 의 선택 셋업 인자다.
    * mode 가 참일 때만 health JSON 에 setupMode·setupMissing 을 싣는다.
@@ -148,6 +149,7 @@ export function handleHealth(
     universeRoot: safeUniverseRoot(),
     testUniverse: safeTestUniverse(),
     bindHost: safeBindHost(bind),
+    ...(Number.isInteger(bind?.bindPort) && bind!.bindPort! > 0 && bind!.bindPort! <= 65535 ? { bindPort: bind!.bindPort } : {}),
     // W4 — POST /v1/workflows/:name/run understands onlyNode · fromNode+fromRunId · mode (PWA enables its run-mode buttons on this).
     workflowRunModes: true as const,
     ...(setup?.mode === true

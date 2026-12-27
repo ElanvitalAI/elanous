@@ -12,9 +12,12 @@ schema: order-routes@1
 default_owner: TC
 symptoms:
   hand-tuis:    { act: stuck-hand-reap }
+  breach:BRD:   { act: brd-breach-check }
   ssh-fallback: { cell: HQ-REMOTE-HANDS-403-SSH-FALLBACK }
   file-watch:   { cell: GUARDIAN-FILE-WATCH-RESTART, owner: GUARDIAN }
   tests-gates:  { act: tests-gates-offload }
+  worktrees:    { act: worktree-reclaim }
+  measured-cpu: { act: measured-cpu-space }
   unobserved:   { cell: HQ-OVERLOAD-CAUSE-UNKNOWN, find: true }
   # `find: true` = the cell asks for the cause of what stayed red, not for a missing act (CEO-TICK-READS-THE-STAGES).
   cause-search:hq-overload: { cell: HQ-OVERLOAD-CAUSE-UNKNOWN, find: true }

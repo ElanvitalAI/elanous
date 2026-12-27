@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/PROMISE-KEPT-RX-SUB-NO-DOOR-STRUCT-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-RX-SUB-NO-DOOR-STRUCT-CARD",
+      "reason": "Doorless TC Rx rows in stage-jam, subcoord, and stage-capacity families are marked no_act_door and carded once per (family, cause) even when council execution is disabled, without enabling council lever actions."
+    }
+  }
+}

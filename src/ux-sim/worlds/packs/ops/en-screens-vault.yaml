@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  - id: EN-SCREENS-VAULT
+    module: src/ux-sim/sim-world/ops/en-screens-vault.ts
+    packages: [apps/pwa]

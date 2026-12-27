@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/NO-ISOLATION-NO-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Strict isolation setup failures refuse execution; worktree Git works without permitting worktree config writes."
+    }
+  }
+}

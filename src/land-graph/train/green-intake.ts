@@ -151,6 +151,8 @@ type GreenIntakeDeps = Pick<ServeDeps, 'ledger' | 'card' | 'loopOwner'> & {
   dir: string;
   op?: ReturnType<typeof import('./pregate-waiver.js').opTickets>; // and the desk's own tickets (desk-ticket.ts)
   facts(prs: readonly number[], checkRounds?: boolean): Promise<ReadonlyMap<number, GreenPr>>;
+  /** Cheap independently refreshed head and hold evidence; missing means unknown, never unchanged. */
+  parkedInputs?(): ReadonlyMap<number, { head: string; hold: string | null }> | null;
   readCurrent(pr: number): Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined | Promise<Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined>;
   /**
    * GREEN-INTAKE-NO-STALE-OVERWRITE: commit time (epoch ms) keyed by full sha for each asked name — a full sha or a
@@ -286,6 +288,9 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
   // Keep the parsed receipt so a head probe can rejudge it without rereading its contents.
   const staleSeen = new Map<string, { receipt: Receipt; heads: Set<string> }>();
   const staleLogged = new Map<string, number>();
+  // One bound for unrecorded changes (review, draft, etc.); never extended by a cache hit.
+  const parkedKeyMs = 60_000;   // not-policy: the same minute the shared open list may be old; after it the facts are read again
+  const parkedKeys = new Map<number, { head: string; hold: string | null; receipts: string; until: number }>();
   // Serialize the ledger check and append across processes. A killed holder releases the OS lock.
   const logStale = (r: Receipt, head: string, identity: IdentityMatch, at: number): boolean => {
     const release = tryAdvisoryFileLock(`${d.ledgerFile}.stale-head.lk`);
@@ -399,14 +404,41 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       }
     }
     const read = [...(d.op?.scan(lookback) ?? []).filter(r => seen.get(r.receipt) !== r.at),
-      ...receipts(d.dir, seen, lookback, greenIndex)].filter(r => !busy.has(r.pr) && parked.get(r.pr) !== r.head);
-    // the newest `orphanPerSweep` out-of-window receipts per sweep (receipts() is newest first) — one sweep stays inside one tick
-    const orphans = read.filter(r => r.at < since).slice(0, policy.orphanPerSweep ?? Infinity);
-    const candidates = [...read.filter(r => r.at >= since), ...orphans];
+      ...receipts(d.dir, seen, lookback, greenIndex)].filter(r => !busy.has(r.pr) && parked.get(r.pr) !== r.head)
+      .sort((a, b) => b.at - a.at); // tickets and GREEN receipts share the same newest-first ordering
     const probes = [...staleSeen.values()].filter(({ receipt: r }) => r.at >= since && !busy.has(r.pr) && parked.get(r.pr) !== r.head);
     const handled = new Set<number>();
-    if (!candidates.length && !probes.length) return handled;
-    const facts = await d.facts([...new Set([...candidates.map(r => r.pr), ...probes.map(({ receipt }) => receipt.pr)])]);
+    if (!read.length && !probes.length) return handled;
+    let inputs: ReturnType<NonNullable<GreenIntakeDeps['parkedInputs']>> = null;
+    try { inputs = d.parkedInputs?.() ?? null; } catch { /* unknown inputs require a fresh answer */ }
+    const available = [...read, ...probes.map(p => p.receipt)];
+    const receiptsByPr = new Map<number, string>();
+    const grouped = new Map<number, [string, string, number][]>();
+    for (const r of available) grouped.set(r.pr, [...grouped.get(r.pr) ?? [], [r.receipt, r.head, r.at]]);
+    for (const [pr, rs] of grouped) receiptsByPr.set(pr, JSON.stringify(rs.sort((a, b) => a[0].localeCompare(b[0]))));
+    for (const pr of parkedKeys.keys()) if (!grouped.has(pr)) parkedKeys.delete(pr);
+    const skipped = new Set<number>();
+    for (const [pr, receiptKey] of receiptsByPr) {
+      const key = parkedKeys.get(pr), input = inputs?.get(pr);
+      if (key && input && at < key.until && key.head === input.head && key.hold === input.hold && key.receipts === receiptKey) skipped.add(pr);
+      else parkedKeys.delete(pr);
+    }
+    // Cached orphans do not consume the budget for receipts that need a facts read.
+    const orphans = read.filter(r => r.at < since && !skipped.has(r.pr)).slice(0, policy.orphanPerSweep ?? Infinity);
+    const candidates = [...read.filter(r => r.at >= since && !skipped.has(r.pr)), ...orphans];
+    const all = [...candidates, ...probes.map(p => p.receipt).filter(r => !skipped.has(r.pr))];
+    const numbers = [...new Set(all.map(r => r.pr))].filter(pr => !skipped.has(pr));
+    if (d.parkedInputs) d.ledger({ event: 'train.green-intake-facts', asked: numbers, skipped: [...skipped] });
+    if (!numbers.length) return handled;
+    // Clear before the await: a failed call or missing entry can never leave a reusable key.
+    for (const pr of numbers) parkedKeys.delete(pr);
+    const facts = await d.facts(numbers);
+    for (const pr of numbers) {
+      const fact = facts.get(pr), input = inputs?.get(pr);
+      if (!fact || !input || fact.head !== input.head || (fact.held ?? null) !== input.hold) continue;
+      const reason = fact.held ? 'held' : fact.reviewFail && !/unread|unknown|unavailable/i.test(fact.reviewFail) ? 'review-fail' : fact.draft ? 'draft' : fact.roundCap ? 'round-cap' : undefined;
+      if (reason) parkedKeys.set(pr, { head: input.head, hold: input.hold, receipts: receiptsByPr.get(pr)!, until: at + parkedKeyMs });
+    }
     for (const { receipt: r, heads } of probes) {
       const pr = facts.get(r.pr);
       // Missing facts are unknown, not a head change. Retry the probe on the next sweep.
@@ -708,7 +740,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     } finally {
       // GREEN-ORPHAN-LOOKBACK: an out-of-window receipt is judged once per sweep budget — boarded or not, the next sweep reads the next ones
       // (an eligible orphan the queue lock never judged stays unseen and is read again next sweep)
-      for (const r of orphans) if (!seen.has(r.receipt) && !heldReceipts.has(r.receipt) && (!eligible.has(r.receipt) || judged.has(r.receipt))) seen.set(r.receipt, r.at);
+      for (const r of orphans) if (facts.has(r.pr) && !skipped.has(r.pr) && !seen.has(r.receipt) && !heldReceipts.has(r.receipt) && (!eligible.has(r.receipt) || judged.has(r.receipt))) seen.set(r.receipt, r.at);
     }
   };
   return { sweep, departure };

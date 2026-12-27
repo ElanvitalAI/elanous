@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { requestEls } from '../els/client.js';
 import { attachRemote } from '../els/remote-attach-client.js';
 import { elsSocketPath } from '../els/server.js';
+import { reapStateRootHolders } from '../els/test-support/els-process-guard.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
 
 // 출처: a fresh `elanous` process boots, loads the journal and binds the socket in a few seconds on the gate hosts.
@@ -16,9 +17,14 @@ const SERVE_LIFETIME_MS = 120_000;
 
 const dirs: string[] = [];
 const stops: AbortController[] = [];
-afterEach(() => {
+const serves: Promise<unknown>[] = [];
+afterEach(async () => {
   for (const stop of stops.splice(0)) stop.abort();
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  await Promise.allSettled(serves.splice(0));
+  for (const dir of dirs.splice(0)) {
+    await reapStateRootHolders(dir);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // A Unix socket path is limited (~104 bytes): under a long TMPDIR the state dirs go to /tmp.
@@ -37,6 +43,7 @@ async function serve(state: string, extra: string[] = [], env: Record<string, st
   });
   let exitCode: number | undefined;
   const exited = run.then((result) => { text += result.stderr; exitCode = result.exitCode; return result.exitCode; });
+  serves.push(exited);
   const deadline = Date.now() + SERVE_READY_MS;
   while (Date.now() < deadline && !text.includes('listening on') && exitCode === undefined) await Bun.sleep(50);
   return { kill: () => stop.abort(), exited, output: () => text };
@@ -219,7 +226,12 @@ async function panesRunHere(): Promise<boolean> {
     }
     return false;
   } catch { return false; }
-  finally { stop.abort(); await run.catch(() => undefined); rmSync(state, { recursive: true, force: true }); }
+  finally {
+    stop.abort();
+    await run.catch(() => undefined);
+    await reapStateRootHolders(state);
+    rmSync(state, { recursive: true, force: true });
+  }
 }
 const PANES_RUN_HERE = await panesRunHere();
 if (!PANES_RUN_HERE) console.warn('SKIP stage 5: host cannot run pane processes (pregate PTY) — FU ELS-PREGATE-PTY');
@@ -562,6 +574,7 @@ Options:
   -h, --help                                   display help for command
 
 Commands:
+  feature                                      기능 공개 상태 보기 / Inspect feature availability
   preview [options] <target>                   Isolated PR/branch-head TUI + PWA preview; publish the TUI-COMFORT friction table to a PR
   pty                                          PTY control — <ref> is an id, nickname, or unique prefix (see 'pty list')
   pane                                         Pane compatibility entry via els
@@ -571,6 +584,7 @@ Commands:
   repo                                         명시적 로컬 저장소 GitHub 비공개 발행
   role                                         관제부 Primary 임대 조회 및 수동 넘김
   machine                                      기계 식별자 · 맡은 일 · 자리 후보 순위
+  playbook                                     checked YAML test playbooks
   image                                        하니스 이미지 원장 — 신분 표지(역할·보존·출신) · 원장 없는 레지스트리 태그 = transient
   agent-env                                    에이전트 CLI 환경의 비밀 없는 프로필
   where [options]                              지금 이 프로세스가 어느 인스턴스(prod/test)에 속하는지와 그 이유를 보여준다 (READ-ONLY)
@@ -637,6 +651,7 @@ Commands:
   phase                                        OP phase ledger — one desired row (CEO «가속» · 숫자) every supervisor converges on · observed ⊕ capacity · COS calibration (sim-world) → OP decision
   readiness                                    Resource readiness policy
   ops-value                                    Operating values (hand ceilings · active pool · mix shares …) — the ledger overlay on the YAML default · one audited write door, never a PR
+  green                                        The graph that conducts the green cells: what it does now, how wide it may go, and stop
   capsule                                      Capsule workspace lifecycle
   fail                                         Submit and track failures owned by RECOVERY
   risk                                         Risk-phase protocol (COS) — when the speed drops: one precise snapshot · one report request to every sub-coordinator · one observe-only dry-run · one diagnosis card to OP
@@ -757,7 +772,7 @@ Commands:
   autopilot                                    Session autopilot (seat goal)
   announce                                     Federation announces — how far each seat took one in (uptake levels)
   chaos                                        Chaos army — inject org/trigger/host faults and measure who heals and how fast (CHAOS-ARMY-HARNESS)
-  immune                                       Immune system observations
+  immune                                       Immune system observations and HITL bundle handling
   commitment                                   Commitment ledger (beta) — list commitments and close them done or blocked with evidence
   statusline                                   Check and preview your status-line definition (statusline.yaml)
   shell-init <shell>                           Print optional shell integration for command-line suggestions

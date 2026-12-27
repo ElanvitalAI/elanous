@@ -644,7 +644,7 @@ export async function hqStandbyDrill(ctx: NodeContext, deps: { now?: Date; io?: 
   if (ctx.input?.stage === 'shadow' && !deps.io) return { outcome: 'ok', shadow: true };
   const { loadHqReadinessPolicy } = await import('../hq/standby-policy.js');
   const { runDrill } = await import('../hq/standby-readiness.js');
-  const io = deps.io ?? (await import('../hq/standby-readiness-live.js')).liveDrillIo({ ...p, simScript: expandTemplate(str(ctx.nodeInput?.sim_script, 'sim_script'), vars(ctx.input ?? {}), p.window) }, loadHqReadinessPolicy());
+  const io = deps.io ?? (await import('../hq/standby-readiness-live.js')).liveDrillIo({ ...p, simScript: expandTemplate(str(ctx.nodeInput?.sim_script, 'sim_script'), vars(ctx.input ?? {}), p.window) }, loadHqReadinessPolicy(), { now });
   const r = runDrill(io, now);
   const { hqStandbyHome } = await import('../hq/standby-readiness-live.js');
   try { mkdirSync(hqStandbyHome(p.stateRoot), { recursive: true }); writeFileSync(join(hqStandbyHome(p.stateRoot), 'drill.json'), JSON.stringify({ at: now.toISOString(), result: r.result, row: r.row })); } catch { /* the DRILL.tsv row is the fact */ }

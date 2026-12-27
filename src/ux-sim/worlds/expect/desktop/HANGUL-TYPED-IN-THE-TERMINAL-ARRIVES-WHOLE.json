@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/HANGUL-TYPED-IN-THE-TERMINAL-ARRIVES-WHOLE": {
+      "expect": "green",
+      "greenSince": "2026-12-27 HANGUL-TYPED-IN-THE-TERMINAL-ARRIVES-WHOLE",
+      "reason": "Terminal input preserves Korean syllables across input method event orders."
+    }
+  }
+}

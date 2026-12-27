@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-SOURCE-WITHOUT-LOGIN, module: src/ux-sim/sim-world/supervisors/SPOT-SOURCE-WITHOUT-LOGIN.ts }
+  - { id: SPOT-SOURCE-BUNDLE-MISSING, module: src/ux-sim/sim-world/supervisors/SPOT-SOURCE-WITHOUT-LOGIN.ts }
+  - { id: SPOT-SOURCE-BUNDLE-HASH, module: src/ux-sim/sim-world/supervisors/SPOT-SOURCE-WITHOUT-LOGIN.ts }

@@ -2,7 +2,7 @@
 //   - C1 (zero & nonzero): Every canonical `review-results/pr-<PR>-<head12>.json` carries explicit `securityFindings`
 //     (`[]` when 0, items when >= 1) plus `ledgerId` and `reviewId` matching the committed `stage-ledger/review.jsonl` row.
 //   - E1: Out-of-condition inputs (unreviewed failure `reviewed: false`, custom `--save` side artifact) preserve `origin/main` behavior.
-import { fixtureSource } from '../../../agent-substrate/self-review-cli-test-fixture.js';
+import { fixtureSource } from '../../../agent-substrate/self-review-cli-repo-fixture.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

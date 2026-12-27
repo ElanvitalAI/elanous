@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-GOODBYE-HAS-AN-END": {
+      "expect": "green",
+      "reason": "Terminate proceeds after a bounded hanging status, an unreadable answer, or the peer leaving.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

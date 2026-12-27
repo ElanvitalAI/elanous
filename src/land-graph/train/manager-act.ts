@@ -1,6 +1,9 @@
 // Observation: durable prescriptions. Judgment: existing refusal taxonomy + ops policy.
 // Repair: execute a door, carry pending work, escalate the unchanged leader to its owner's up.
 import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { loadAuditPolicy } from '../../kit/landing-audit/index.js';
+import { waitOf } from '../../kit/landing-audit/waits.js';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { appendJsonl, readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
@@ -121,6 +124,7 @@ export function liveManagerDoors(root: string, now: Date, headFor?: (pr: number)
   };
   return { escalate: mail, async execute(task) {
     const evidence = JSON.stringify({ reason: task.reason, count: task.count, prs: task.act.prIds, hosts: task.act.hosts, next: task.act.next });
+    if (task.door === 'hold-owner') return mail(task.id, task.owner, `Expired hold requires reassessment. ${evidence}`);
     if (task.door === 'fail-host' || task.door === 'fail-repair') {
       const { submitFailure } = await import('../../kit/failure-inbox/index.js');
       const refs = task.door === 'fail-host' ? (task.act.hosts.length ? task.act.hosts : ['fleet-capacity']) : (task.act.prIds ?? []).map(String);
@@ -215,5 +219,39 @@ export async function managerLedgerTick(root: string, now: Date, doors?: Manager
   });
   const s = superviseRefusals({ rows, history: [], t, nowMs: +now, accountable: 'TRAIN-MANAGER', upOf: id => managerPolicy(root).up(id) ?? null });
   await managerAct(root, s.remedies, s.now.top, now, doors);
+  await reassessExpiredHolds(root, rows, now, doors ?? liveManagerDoors(root, now));
   return { decisions: s.remedies, counts: s.now.top, waits: s.now.waits };
+}
+
+/** Only the latest standing, finite hold can be reassessed. The lock and stable identity make retries safe. */
+async function reassessExpiredHolds(root: string, rows: readonly Record<string, unknown>[], now: Date, doors: ManagerDoors) {
+  const file = join(root, 'land-graph', 'manager-prescriptions.jsonl');
+  const release = tryAdvisoryFileLock(join(root, 'land-graph', 'manager-act.json.lock'));
+  if (!release) return;
+  try {
+    const standing = new Map<number, Record<string, unknown>>();
+    for (const row of rows) {
+      if (row.event === 'train.take' && Array.isArray(row.prs)) for (const pr of row.prs) if (typeof pr === 'number') standing.delete(pr);
+      if (row.event === 'train.serve-done' && Array.isArray(row.landed)) for (const pr of row.landed) if (typeof pr === 'number') standing.delete(pr);
+      if (typeof row.pr !== 'number') continue;
+      if (row.event === 'train.unpark' || row.event === 'train.unpark-drop' || row.event === 'train.queue-drop' || row.event === 'train.landed') standing.delete(row.pr);
+      if (row.event === 'train.parked' || row.event === 'train.park-renew') standing.set(row.pr, row);
+    }
+    const rules = loadAuditPolicy().waits?.rules ?? [];
+    const recorded = existsSync(file) ? readTailRows(file, managerTailBytes(root)) : [];
+    for (const [pr, row] of standing) {
+      const until = typeof row.until === 'string' ? Date.parse(row.until) : NaN;
+      const rule = rules.find(r => r.id === row.reasonCode && r.owner === row.owner);
+      if (!rule || !Number.isFinite(until) || until > +now || typeof row.head !== 'string' || !row.head || typeof row.why !== 'string' || waitOf(null, row.why, { rules: [rule], ended_by: [] }) !== rule) continue;
+      const id = 'tm:hold:' + createHash('sha256').update(JSON.stringify([pr, row.head, row.reasonCode, row.owner, row.until])).digest('hex');
+      if (recorded.some(r => r.id === id && r.event === 'prescription')) continue;
+      const act: SuperviseAct = { act: 'repair', code: rule.id, category: 'hold', to: rule.owner, step: 0, count: 1, prs: 1, prIds: [pr], hosts: [], reason: row.why };
+      const task: Task = { id, door: 'hold-owner', owner: rule.owner, reason: rule.id, count: 1, deadline: row.until as string, act };
+      try {
+        const requestId = await untilDeadline(doors.execute(task), managerPolicy(root).timeout);
+        if (typeof requestId !== 'string' || !requestId) throw Error('Door returned no receipt');
+        appendJsonl(file, { at: now.toISOString(), id, event: 'prescription', reason: rule.id, owner: rule.owner, door: task.door, pr, head: row.head, expiry: row.until, requestId });
+      } catch (error) { appendJsonl(file, { at: now.toISOString(), event: 'door-error', reason: rule.id, owner: rule.owner, pr, error: String(error) }); }
+    }
+  } finally { release(); }
 }

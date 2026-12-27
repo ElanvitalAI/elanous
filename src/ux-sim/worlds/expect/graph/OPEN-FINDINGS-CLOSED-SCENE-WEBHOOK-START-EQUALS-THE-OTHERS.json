@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/OPEN-FINDINGS-CLOSED-SCENE-WEBHOOK-START-EQUALS-THE-OTHERS": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Nexus webhook and other start paths save equivalent normalized execution records; unknown routes do not start runs."
+    }
+  }
+}

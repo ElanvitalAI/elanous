@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-LAND-GRAPH-CLI-C0C3B2-R2
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-LAND-GRAPH-CLI-C0C3B2-R2.ts
+fixture:
+  hosts: [lane-a, lane-b]
+  attempt: 1
+  pr: 42
+  incomplete: "starting"
+  completed: "· rc=0 · MERGED"

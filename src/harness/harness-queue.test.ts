@@ -1295,14 +1295,14 @@ test('CLI queue tick runs the durable author-depth shadow at 0 and 31 minutes, n
   let clock = stamps[0]!;
   const ledger = new AuthorLedger({ path: join(dir, 'orchestrator', 'author-ledger.sqlite'), now: () => clock });
   const baseline = fixture(dir, launches);
-  const deps: HarnessQueueDeps = { ...baseline, now: () => clock, authorShadow: (stateRoot, now) =>
+  const deps: HarnessQueueDeps = { ...baseline, now: () => clock, authorShadow: (stateRoot, now) => {
     runAuthorDepthShadow(stateRoot, now, options => {
       seen.push(options!.now!.toISOString());
       return collectAuthorDepth({ ...options, seats: ['MK'], caps: () => ({ MK: 2 }), running: () => ({ MK: 2 }),
         queued: () => listHarnessQueue({ root: dir }), versions: () => ['0.2.16', '0.2.17'],
         cells: version => version === '0.2.16' ? [{ id: 'CELL', title: 'Search history', owner: 'MK', status: 'yellow',
           evidence: 'Users can search their history', version }] : [], overlaps: () => [], ledger, log: () => {} });
-    }) };
+    }); } };
   const program = new Command().exitOverride();
   installHarnessCliCommand(program, { registerSink: async () => {}, resolveSurface: async () => 'cli', queue: deps });
   const lines: string[] = [], oldLog = console.log;
@@ -1332,11 +1332,11 @@ test('shadow throw and logging throw leave 0/10/31-minute launch, wait and skip 
     const dir = root(), launches: string[][] = [], attempted: string[] = [];
     let clock = stamps[0]!;
     const deps = { ...fixture(dir, launches), now: () => clock,
-      authorShadow: (stateRoot: string, now: Date) => runAuthorDepthShadow(stateRoot, now, options => {
+      authorShadow: (stateRoot: string, now: Date) => { runAuthorDepthShadow(stateRoot, now, options => {
         attempted.push(options!.now!.toISOString());
         if (fail) throw Error('shadow offline');
         return { proposals: [], seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 }, receiptFailures: 0 };
-      }) };
+      }); } };
     await addHarnessQueue({ seat: 'TC', say: 'launch me' }, deps);
     await addHarnessQueue({ seat: 'TC', say: 'wait behind me' }, deps);
     clock = stamps[0]!;

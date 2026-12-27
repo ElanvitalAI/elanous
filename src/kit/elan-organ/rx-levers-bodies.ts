@@ -20,8 +20,8 @@
 //   the registry fire row) / 판단 근거 = the sub's own facts (land ledger ⊕ repair rows · review-loop state ⊕ its policies · the row's
 //   kpi `subcoord_silent:<SUB>`) / 수복과 인계 = the pull → closeRx done → the TC sweep verifies on the row's KPI · a failed pull →
 //   the hook hands the row up (COS → OP) with the reason.
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Lever } from './rx-sub-hook.js';
 // #47893 pregate release-build-gate: never sources.ts (its main-guarded await breaks a require() in the bundle)
 import { loadCoordinatorOrganPolicy } from './coordinator-organ-policy.js';
@@ -132,11 +132,19 @@ export function landRepairLaneLever(ports: LandRepairPorts, prIds?: readonly num
       if (pruned.size) ports.writeWake(kept);
       return { ok: false, why: `nothing for the repair lane — churn heads in the hour: excluded ${plan.skipped.excluded} · held ${plan.skipped.held} · already taken ${plan.skipped.taken} · refusals in the hour: ${top} (the jam is not the lane's)${prunedNote}` };
     }
-    const pick = plan.heads.slice(0, LIST_MAX);
+    // Preserve unrelated pending entries: the live wake writer keeps at most 50.
+    // Replacing an entry for the same PR costs no additional slot.
+    let slots = Math.max(0, 50 - kept.length);
+    const pick = plan.heads.filter(h => {
+      if (kept.some(w => w.pr === h.pr)) return true;
+      if (slots === 0) return false;
+      slots--; return true;
+    }).slice(0, LIST_MAX);
+    if (!pick.length) return { ok: false, why: `repair wake at capacity — no head admitted · refusals in the hour: ${top}` };
     const at = now.toISOString();
     const keep = kept.filter(w => !pick.some(h => h.pr === w.pr));
     ports.writeWake([...keep, ...pick.map(h => ({ pr: h.pr, head: h.head, at }))]);
-    return { ok: true, why: `repair lane woken for ${pick.length} head(s) (${pick.map(h => `#${h.pr}${h.again ? ' again' : ''}`).join(', ')}${plan.heads.length > pick.length ? ' …' : ''}) · refusals in the hour: ${top}${prunedNote}` };
+    return { ok: true, why: `repair lane woken for ${pick.length} head(s) (${pick.map(h => `#${h.pr}${h.again ? ' again' : ''}`).join(', ')}${plan.heads.length > pick.length ? ' …' : ''}) · refusals in the hour: ${top}${plan.heads.length > pick.length ? ' · remaining heads await capacity or next pull' : ''}${prunedNote}` };
   };
 }
 
@@ -484,5 +492,125 @@ export function handTabRestartLever(ports: Pick<RelaunchPorts, 'fire'> & { reado
     const r = ports.fire(ports.graph, `TC Rx ${rx.id} — stalled hands (restart unhealthy hand tabs now)`, now);
     return r.ok ? { ok: true, why: `${ports.graph} re-fired (${r.line}) — unhealthy hand tabs restart on their same session` }
       : { ok: false, why: `${ports.graph} re-fire refused: ${r.line}` };
+  };
+}
+
+// ── guardian-hands-supply (GUARDIAN) · TC-NO-DOOR-HANDS-GUARDIAN ─────────────────────────────────────────────────────────────────
+// Guarded hands act door for GUARDIAN: claim-for idle hands on ready cells when idle_with_work_seats exist, and append an
+// idempotent capacity-request Rx row in GUARDIAN's own ledger when live/working hands are insufficient against the stage target.
+export interface GuardianHandsPorts {
+  table(now: Date): {
+    readonly at: string;
+    readonly stages: ReadonlyArray<{ readonly id: string; readonly value: number | null; readonly target: number | null; readonly red: boolean | null; readonly why?: string; readonly unreachable?: string }>;
+    readonly requests: ReadonlyArray<{ readonly stage: string; readonly kind: string; readonly to?: string; readonly why?: string }>;
+    readonly aux: Readonly<Record<string, unknown>>;
+  } | null;
+  claimFor(now: Date, value: number | null, target: number): { readonly ok: boolean; readonly why: string };
+  requestCapacity(input: {
+    readonly rxId: string;
+    readonly at: string;
+    readonly kpi: string;
+    readonly symptom: string;
+    readonly due: string;
+    readonly verify: string;
+    readonly now: Date;
+  }): { readonly ok: boolean; readonly id: string; readonly why?: string };
+}
+
+export function guardianHandsSupplyLever(ports: GuardianHandsPorts): Lever {
+  return (rx, now) => {
+    const table = ports.table(now);
+    if (!table) return { ok: false, why: 'stage-capacity table missing, stale or unreadable' };
+    const hands = table.stages.find(s => s.id === 'hands');
+    if (!hands) return { ok: false, why: 'stage-capacity table has no hands stage' };
+
+    const idleSeats = Array.isArray(table.aux.idle_with_work_seats)
+      ? table.aux.idle_with_work_seats.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      : [];
+    const handsLive = typeof table.aux.hands_live === 'number' && Number.isFinite(table.aux.hands_live)
+      ? table.aux.hands_live
+      : null;
+    const target = typeof hands.target === 'number' && Number.isFinite(hands.target) ? hands.target : 0;
+    const hasResourceRequest = table.requests.some(q => q.stage === 'hands' && q.kind === 'resource');
+    const handsInsufficient = hasResourceRequest
+      || Boolean(hands.unreachable)
+      || (hands.target !== null && (handsLive !== null ? handsLive < hands.target : (hands.value !== null ? hands.value < hands.target : hands.red === true)))
+      || (idleSeats.length === 0 && hands.red === true);
+
+    const actions: string[] = [];
+    let claimOk = false;
+    let claimWhy = '';
+    if (idleSeats.length > 0) {
+      const claimed = ports.claimFor(now, hands.value, target);
+      claimOk = claimed.ok;
+      claimWhy = claimed.why;
+      if (claimed.ok) actions.push(claimed.why);
+    }
+
+    let capOk = false;
+    let capWhy = '';
+    if (handsInsufficient) {
+      const symptom = `Hands insufficient (${hands.value ?? '?'}/${hands.target ?? '?'}${handsLive !== null ? ` · live ${handsLive}` : ''}) — ${hands.why || rx.symptom}`.slice(0, 400);
+      const cap = ports.requestCapacity({
+        rxId: rx.id,
+        at: table.at,
+        kpi: rx.kpi || 'stage_throughput:hands',
+        symptom,
+        due: rx.due,
+        verify: rx.verify,
+        now,
+      });
+      capOk = cap.ok;
+      if (cap.ok) actions.push(`capacity-request ${cap.id} -> GUARDIAN`);
+      else capWhy = cap.why ?? 'guardian capacity request failed';
+    }
+
+    if (actions.length > 0 && (!handsInsufficient || capOk)) {
+      return {
+        ok: true,
+        why: actions.join(' · ') + (idleSeats.length > 0 && !claimOk ? ` · claim-for failed: ${claimWhy}` : ''),
+      };
+    }
+    const errors = [
+      ...(idleSeats.length > 0 && !claimOk ? [claimWhy] : []),
+      ...(handsInsufficient && !capOk ? [capWhy] : []),
+    ].filter(Boolean);
+    return {
+      ok: false,
+      why: errors.length ? errors.join(' · ') : 'no idle hands to claim-for and hands are not insufficient',
+    };
+  };
+}
+
+export function liveGuardianHandsPorts(stateRoot: string): GuardianHandsPorts {
+  return {
+    table: (now) => (require('../stage-capacity/live.js') as typeof import('../stage-capacity/live.js')).readLatestTable(stateRoot, now.getTime(), 30),
+    claimFor: (now, value, target) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js'))
+      .liveIdleHandClaimFor(stateRoot)
+      .pull({ now, actor: 'GUARDIAN', flow: { kpi: 'stage_throughput:hands', value, target } as never }),
+    requestCapacity: (input) => {
+      const id = `tc:stage-capacity:request:resource:hands@${input.at}`;
+      try {
+        const ledgerMod = require('../elan-ledger/index.js') as typeof import('../elan-ledger/index.js');
+        const ledger = ledgerMod.loadElanLedgerPolicy();
+        const path = ledgerMod.rxPath(stateRoot, 'guardian', {}, ledger);
+        mkdirSync(dirname(path), { recursive: true });
+        const row = ledgerMod.rxRow({
+          id,
+          elan: 'TC',
+          kpi: input.kpi,
+          symptom: input.symptom,
+          actor: 'GUARDIAN',
+          door: 'Check available slots and expand hand capacity within policy',
+          due: input.due,
+          verify: input.verify,
+          succession: ['OP'],
+        }, input.now, ledger);
+        ledgerMod.appendRxOnce(path, [row], () => ({ organ: 'tc', owner: 'GUARDIAN', council: 'stage-capacity' }));
+        return { ok: true, id };
+      } catch (e) {
+        return { ok: false, id, why: `guardian capacity request failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}` };
+      }
+    },
   };
 }

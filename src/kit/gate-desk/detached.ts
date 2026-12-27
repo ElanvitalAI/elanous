@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { checkBox, type CheckBox } from '../../land-graph/check-box.js';
 import { loadLandChecksPolicy } from '../../land-graph/land-checks-remote.js';
 import { decodeRemoteRun, type GateRemoteRunner, type RemoteRunOutcome, type SshResult } from '../../self-implement/gate-remote.js';
+import { parseStepCheckpointsFromStdout, STEP_CHECKPOINT_PREFIX, type PregateStepCheckpoint } from './pregate-step-checkpoints.js';
 
 export interface RemoteHandle {
   host: string;
@@ -25,7 +26,18 @@ export function launchScript(id: string, script: string, { keepDays, deadlineMs,
   return `{
 umask 077
 d=${directory(id)}
-mkdir -p "${'${ELANOUS_GATE_RUNS_DIR:-$HOME/.elanous/gate-runs}'}" && mkdir "$d" && cd "$d" || exit 1
+mkdir -p "${'${ELANOUS_GATE_RUNS_DIR:-$HOME/.elanous/gate-runs}'}" || exit 1
+# An already-expired arrival leaves a tombstone, without touching an existing run.
+# A timely arrival must still pass the atomic deadline check immediately before mkdir.
+command perl -MTime::HiRes=time -e 'exit(time * 1000 >= $ARGV[0] ? 2 : 0)' '${deadlineMs}'
+initial=$?
+if [ "$initial" -eq 2 ]; then
+  mkdir "$d" && printf expired > "$d/lease"
+  exit 1
+fi
+[ "$initial" -eq 0 ] || exit 1
+perl -MTime::HiRes=time -e 'exit 1 if time * 1000 >= $ARGV[0]; mkdir $ARGV[1] or exit 1' '${deadlineMs}' "$d" &&
+cd "$d" || exit 1
 cat > run <<'${delimiter}' || exit 1
 ${script}
 ${delimiter}
@@ -64,7 +76,7 @@ ${box ? `cat > box <<'${delimiter}' || exit 1\n${box.program}\n${delimiter}\n` :
 `;
 }
 
-export type Pending = { kind: 'pending'; why: string; confirmed?: boolean };
+export type Pending = { kind: 'pending'; why: string; confirmed?: boolean; stepCheckpoints?: readonly PregateStepCheckpoint[] };
 export function launchRemote(h: RemoteHandle, script: string, policy: LaunchPolicy): Pending | Extract<RemoteRunOutcome, {kind: 'infra'}> {
   const r = h.ssh(h.host, launchScript(h.id, script, policy), h.timeoutMs);
   // A dropped acknowledgement is ambiguous. The desk saved the id before sending the script.
@@ -104,7 +116,7 @@ export function runStates(byHost: ReadonlyMap<string, readonly string[]>, sshSec
   return new Map(String(r.stdout ?? '').split('\n').map(l => l.split(' ') as [string, RunState]).filter(([id, state]) => known.has(id) && (state === 'running' || state === 'ended')));
 }
 
-export function pollRemote(h: RemoteHandle & { retireMissing: boolean }, head: string): Pending | { kind: 'missing' } | RemoteRunOutcome {
+export function pollRemote(h: RemoteHandle & { retireMissing: boolean }, head: string): Pending | { kind: 'missing'; stepCheckpoints?: readonly PregateStepCheckpoint[] } | (RemoteRunOutcome & { stepCheckpoints?: readonly PregateStepCheckpoint[] }) {
   // Reserve an absent directory against late mkdir. If mkdir already won, mark the
   // lease under the same lock as launch so even a slow remote clock cannot revive it.
   const script = `{
@@ -115,10 +127,18 @@ perl -MFcntl=:flock -e '
   use strict;
   if (!-e "receipt") {
     open my $f, ">>", "lease" or die $!;
-    unless (flock($f, LOCK_EX | LOCK_NB)) { print "running\\n"; exit }
+    unless (flock($f, LOCK_EX | LOCK_NB)) {
+      print "running\\n";
+      if (open my $s, "<", "stdout") {
+        while (<$s>) { print if /^${STEP_CHECKPOINT_PREFIX}/; }
+      }
+      exit;
+    }
     unless (-e "receipt") {
       ${h.retireMissing ? 'print $f "expired" or die $!; close $f or die $!;' : ''}
-      print "missing\\n"; exit
+      print "missing\\n";
+      if (open my $s, "<", "stdout") { while (<$s>) { print if /^${STEP_CHECKPOINT_PREFIX}/; } }
+      exit
     }
   }
   open my $r, "<", "receipt" or die $!;
@@ -136,11 +156,18 @@ perl -MFcntl=:flock -e '
   const header = bytes.subarray(0, 100).toString();
   const retry = { kind: 'pending' as const, why: `infra poll: ${r.error ?? r.rc}` };
   if (r.rc !== 0 || r.error) return retry;
-  if (header === 'running\n') return { kind: 'pending', why: 'running', confirmed: true };
-  if (header === 'missing\n') return { kind: 'missing' };
+  if (header === 'running\n' || header.startsWith(`running\n${STEP_CHECKPOINT_PREFIX}`)) {
+    const stepCheckpoints = parseStepCheckpointsFromStdout(bytes.subarray('running\n'.length).toString('utf8'));
+    return { kind: 'pending', why: 'running', confirmed: true, ...(stepCheckpoints.length ? { stepCheckpoints } : {}) };
+  }
+  if (header === 'missing\n' || header.startsWith(`missing\n${STEP_CHECKPOINT_PREFIX}`)) {
+    return { kind: 'missing', stepCheckpoints: parseStepCheckpointsFromStdout(bytes.subarray('missing\n'.length).toString('utf8')) };
+  }
   const m = /^(\d+) (\d+)\n(\d+) (\d+)\n/u.exec(header);
   if (!m) return retry;
   const end = m[0].length + Number(m[3]);
   if (end + Number(m[4]) !== bytes.length) return retry;
-  return decodeRemoteRun({ rc: Number(m[1]), stdout: bytes.subarray(m[0].length, end), stderr: bytes.subarray(end) }, head, h.host, Number(m[2]));
+  const stdout = bytes.subarray(m[0].length, end);
+  const outcome = decodeRemoteRun({ rc: Number(m[1]), stdout, stderr: bytes.subarray(end) }, head, h.host, Number(m[2]));
+  return { ...outcome, stepCheckpoints: parseStepCheckpointsFromStdout(stdout.toString('utf8')) };
 }

@@ -345,8 +345,14 @@ export class ProjectContextReceptor {
       const file = folder && hit.path ? this.relativeName(folder, hit.path) : hit.name;
       if (!files.includes(file)) files.push(file);
     }
+    let panelInstructions: string | undefined;
+    try { panelInstructions = this.knowledgeStore().instructionsBlock(projectId); }
+    catch (error) {
+      debug.log('project.context', 'instructions-unavailable', { reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+    }
     const block = [
       ...instructions.map((f) => `Project instructions (${f.file}):\n${f.text}`),
+      ...(panelInstructions ? [panelInstructions] : []),
       ...(passagesBlock ? [passagesBlock] : []),
     ].join('\n\n');
     const reading: ProjectContextReading = {

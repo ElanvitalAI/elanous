@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56815-PROOF": {
+      "expect": "green",
+      "reason": "PR #56815 includes product change in src/land-graph/land-graph.ts, keeps NOT-SEEN-PR-COUNTS-TWICE green on both engines, and clears proof-only gate without editing the PR body.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

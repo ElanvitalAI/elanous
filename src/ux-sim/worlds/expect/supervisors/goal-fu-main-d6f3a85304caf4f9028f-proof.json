@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D6F3A85304CAF4F9028F-PROOF": {
+      "expect": "green",
+      "reason": "The recorded ledger scene passes on main and detects removal of the original departure observation repair.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

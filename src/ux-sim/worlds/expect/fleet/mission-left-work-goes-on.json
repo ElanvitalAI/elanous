@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MISSION-LEFT-WORK-GOES-ON": {
+      "expect": "green",
+      "greenSince": "MISSION-LEFT-WORK-GOES-ON",
+      "reason": "Mission harvest names two work-left causes; autopsy keeps a checkpoint or reports an unsaved copy and never repeats the original goal. Follow-up goal creation remains open."
+    }
+  }
+}

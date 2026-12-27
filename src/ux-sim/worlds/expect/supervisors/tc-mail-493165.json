@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493165": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A silent repair incident remains open until a response is verified."
+    }
+  }
+}

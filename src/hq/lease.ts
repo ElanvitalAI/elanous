@@ -19,6 +19,8 @@ export interface LeaseRecord {
   acquiredAt: number;
   renewedAt: number;
   ttlSeconds: number;
+  /** Optional HQ gate URL published in the lease ledger. */
+  hqGateUrl?: string;
   /** Each observer's latest view of the holder (arbiter and standby). */
   views?: Record<string, HostView>;
   /** Consecutive arbiter checks in which both arbiter and standby could not reach the holder. */
@@ -31,6 +33,7 @@ export function parseLease(raw: string | null): LeaseRecord | null {
   if (!raw || !raw.trim()) return null;
   const data = JSON.parse(raw) as LeaseRecord;
   if (typeof data.holder !== 'string' || !Number.isSafeInteger(data.generation) || typeof data.renewedAt !== 'number') throw new Error('invalid lease record');
+  if (data.hqGateUrl !== undefined && typeof data.hqGateUrl !== 'string') throw new Error('invalid lease record');
   return data;
 }
 export const serializeLease = (record: LeaseRecord): string => `${JSON.stringify(record)}\n`;
@@ -122,6 +125,7 @@ export function decideFence(input: {
     return { run: true, reason: 'holder', generation: record.generation, holder: me };
   }
   if (local.holder !== me || local.generation === undefined) return { run: false, reason: 'not-holder', holder: local.holder, generation: local.generation };
+  if (input.seenGeneration !== undefined && input.seenGeneration > local.generation) return { run: false, reason: 'stale-generation', generation: input.seenGeneration };
   if (input.standbyGeneration !== undefined && input.standbyGeneration > local.generation) return { run: false, reason: 'stale-generation', generation: input.standbyGeneration };
   if (input.standbyReachable) return { run: true, reason: 'quorum-standby', generation: local.generation, holder: me };
   const ttl = local.ttlSeconds ?? DEFAULT_TTL_SECONDS;
@@ -169,7 +173,7 @@ export type SshRunner = (host: string, script: string, input?: string) => { stat
 export const defaultSshRunner: SshRunner = (host, script, input) => {
   // ssh joins its arguments into one remote shell line — hand bash a single-quoted script.
   const quoted = `'${script.replaceAll("'", "'\\''")}'`;
-  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `bash -c ${quoted}`],
+  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8', host, `bash -c ${quoted}`],
     { input: input ?? '', encoding: 'utf8', timeout: 30_000 });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 };

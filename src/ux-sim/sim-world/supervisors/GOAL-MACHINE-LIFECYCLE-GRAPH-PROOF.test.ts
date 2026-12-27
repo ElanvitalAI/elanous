@@ -1,3 +1,4 @@
+import { healing } from '../../../res-graphs/supply-value.js';
 import { spawnSync } from 'node:child_process';
 import { tailnet } from '../../../res-graphs/machine-live.js';
 import { expect, test } from 'bun:test';
@@ -122,10 +123,13 @@ test('fixed launch uses the golden offer and publishes an approved on-demand VM 
     await machineSwitchesOn(stateRoot);
     justifyExpansion(d, stateRoot, 'test');
     d.newWorkHold = () => null;
-    d.machineScale = { stateRoot, world: () => ({ hosts: Object.keys(w.registry).map(host => ({
+    healing(stateRoot, 'recovering', 'capability-restore', new Date(+w.now + 7200000));
+    d.machineScale = { stateRoot, world: () => ({ hosts: [{ host: 'recovering', roles: ['gate'], paid: false, paidApproved: false, health: 'unhealthy',
+      registryHealth: 'degraded', source: 'ledger', priority: 1, ncpu: 8, hq: false, note: null,
+      readiness: { verdict: 'not-ready', failed: ['base'], at: w.now.toISOString() } }, ...Object.keys(w.registry).map((host): import('../../../kit/resource-facts/types.js').HostFact => ({
       host, roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 1,
       ncpu: null, note: null, source: 'ledger', readiness: { verdict: 'ready', at: w.now.toISOString(), failed: [] },
-    })) }) };
+    }))] }) };
     await runSpotNode('facts', d);
     expect(w.calls.some(call => call.startsWith('launch:'))).toBe(false);
     await consumeScale(d);

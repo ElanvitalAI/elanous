@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RATCHET-TIMEOUT-MEASURED-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The desk retries a timeout on another server and finishes green."
+    }
+  }
+}

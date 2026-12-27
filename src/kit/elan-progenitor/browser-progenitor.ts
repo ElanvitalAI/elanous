@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { constants, readFileSync } from 'node:fs';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
 import type { WorkerRegistryStore } from '../../nexus/worker-registry/store.js';
 import { CHROME_NO_KEYCHAIN_FLAGS } from '../../browser-cdp/chrome-flags.js';
 import { lineageTarget } from '../elan-stem/index.js';
@@ -19,7 +19,7 @@ export interface BrowserPolicy {
 }
 
 export function loadBrowserPolicy(): BrowserPolicy {
-  const p = parse(readFileSync(new URL('../../../graphs/elans/hematopoiesis.yaml', import.meta.url), 'utf8'));
+  const p = readGraphFile(fileURLToPath(new URL('../../../graphs/elans/hematopoiesis.yaml', import.meta.url)));
   return {
     hosts: p.pool.hosts,
     refuseHosts: p.pool.refuse_hosts,

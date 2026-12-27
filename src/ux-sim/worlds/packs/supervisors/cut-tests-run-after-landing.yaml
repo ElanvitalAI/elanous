@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CUT-TESTS-RUN-AFTER-LANDING
+    module: src/ux-sim/sim-world/supervisors/cut-tests-run-after-landing.ts

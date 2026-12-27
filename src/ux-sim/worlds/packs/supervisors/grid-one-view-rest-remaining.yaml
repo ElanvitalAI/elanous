@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GRID-ONE-VIEW-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/grid-one-view-rest-remaining.ts

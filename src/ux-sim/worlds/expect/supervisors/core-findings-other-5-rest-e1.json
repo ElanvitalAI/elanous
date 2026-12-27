@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-OTHER-5-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-OTHER-5-REST-E1",
+      "reason": "Changes: tests only — reruns existing liaison-map ownership and TRAIN-MANAGER action-door checks; no production behavior or action path is added. Existing liaison and landing door scenes remain enforced, including foreign door refusal at both sender gates."
+    }
+  }
+}

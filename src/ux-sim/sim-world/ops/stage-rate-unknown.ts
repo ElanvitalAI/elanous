@@ -69,7 +69,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   if (latest1.stages.find(s => s.id === 'land')?.target !== 50) {
     fails.push(`u1 land target expected 50, got ${latest1.stages.find(s => s.id === 'land')?.target}`);
   }
-  for (const id of ['train', 'hands', 'supply'] as const) {
+  for (const id of ['train', 'pregate', 'impl', 'hands', 'supply'] as const) {
     const row = latest1.stages.find(s => s.id === id);
     if (row?.target !== null) fails.push(`u1 ${id} target expected null, got ${row?.target}`);
     if (!latest1.verdict.unmeasured.includes(id)) fails.push(`u1 verdict.unmeasured missing ${id}`);
@@ -80,8 +80,20 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   mkdirSync(u2, { recursive: true });
   writeTrainLedger(u2, [Array.from({ length: 10 }, (_, i) => 60000 + i)], Array.from({ length: 8 }, (_, i) => 60000 + i));
   writeReviewLedger(u2, 10, 5);
-  writeGateDeskLedger(u2, 2, 2);
-  stageCapacityTick(u2, NOW, 50, { idleWithWork: 0, pregateWaiting: 4, pregateRoom: 3, landsPerHour: 10, trainQueue: 20 });
+  writeGateDeskLedger(u2, 10, 6);
+  stageCapacityTick(u2, NOW, 50, {
+    idleWithWork: 0,
+    pregateWaiting: 4,
+    pregateRoom: 3,
+    landsPerHour: 10,
+    trainQueue: 20,
+    output: {
+      pulls: () => [{ number: 70001, created_at: iso(10) }],
+      closed: () => Array.from({ length: 20 }, (_, i) => ({ closed_at: iso(10 + i), merged_at: i < 17 ? iso(10 + i) : null })),
+      git: () => null,
+      commits: () => Array.from({ length: 8 }, (_, i) => ({ sha: `deadbeef${i}`, pr: 60000 + i })),
+    },
+  });
   const latest2 = JSON.parse(readFileSync(join(u2, 'stage-capacity', 'latest.json'), 'utf8')) as StageTable;
 
   const expectedNumeric: Record<string, number> = { land: 50, train: 62.5, review: 100, pregate: 100, impl: 58.8 };
@@ -97,6 +109,28 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     if (row?.target !== null) fails.push(`u2 ${id} target expected null, got ${row?.target}`);
     if (!latest2.verdict.unmeasured.includes(id)) fails.push(`u2 verdict.unmeasured missing ${id}`);
   }
+
+  // U3: independently remove the closed-PR sample while keeping the other rates measured.
+  // This isolates pr_lands from the unmeasured rates in U1.
+  const u3 = join(ctx.universeRoot, 'u3');
+  mkdirSync(u3, { recursive: true });
+  writeTrainLedger(u3, [Array.from({ length: 10 }, (_, i) => 60000 + i)], Array.from({ length: 8 }, (_, i) => 60000 + i));
+  writeReviewLedger(u3, 10, 5);
+  writeGateDeskLedger(u3, 10, 6);
+  stageCapacityTick(u3, NOW, 50, {
+    idleWithWork: 0, pregateWaiting: 4, pregateRoom: 3, landsPerHour: 10, trainQueue: 20,
+    output: {
+      pulls: () => [{ number: 70001, created_at: iso(10) }],
+      closed: () => [],
+      git: () => null,
+      commits: () => Array.from({ length: 8 }, (_, i) => ({ sha: `deadbeef${i}`, pr: 60000 + i })),
+    },
+  });
+  const latest3 = JSON.parse(readFileSync(join(u3, 'stage-capacity', 'latest.json'), 'utf8')) as StageTable;
+  if (latest3.rates.pr_lands.source !== 'default') fails.push(`u3 pr_lands expected source=default, got ${JSON.stringify(latest3.rates.pr_lands)}`);
+  const impl3 = latest3.stages.find(s => s.id === 'impl')?.target;
+  if (impl3 !== null) fails.push(`u3 impl target expected null, got ${impl3}`);
+  if (!latest3.verdict.unmeasured.includes('impl')) fails.push(`u3 verdict.unmeasured expected impl, got ${JSON.stringify(latest3.verdict.unmeasured)}`);
 
   ctx.recorder.event('stage-rate-unknown', {
     u1Unmeasured: latest1.verdict.unmeasured,

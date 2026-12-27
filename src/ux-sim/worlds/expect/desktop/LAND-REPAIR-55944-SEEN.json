@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LAND-REPAIR-55944-SEEN": {
+      "expect": "green",
+      "reason": "Korean screen allows unmapped tools (including Codex approval requests) with their original name and shows the Korean reason when Split is disabled.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

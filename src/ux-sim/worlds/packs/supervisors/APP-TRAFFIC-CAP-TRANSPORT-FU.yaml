@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APP-TRAFFIC-CAP-TRANSPORT-FU
+    module: src/ux-sim/sim-world/supervisors/APP-TRAFFIC-CAP-TRANSPORT-FU.ts

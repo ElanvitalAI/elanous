@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: UNDO-RECORD-LINE-SAYS-WHAT-WAS-READ
+    module: src/ux-sim/sim-world/judge/undo-record-line-says-what-was-read.ts

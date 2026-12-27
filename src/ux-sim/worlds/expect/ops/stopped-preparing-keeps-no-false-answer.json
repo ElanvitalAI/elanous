@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/STOPPED-PREPARING-KEEPS-NO-FALSE-ANSWER": {
+      "expect": "green",
+      "greenSince": "2026-12-25 STOPPED-PREPARING-KEEPS-NO-FALSE-ANSWER",
+      "reason": "A caller stop during preparation persists as the literal Stopped here line and never reopens with a search refusal."
+    }
+  }
+}

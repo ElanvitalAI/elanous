@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-5D759BA6EBC5EF6EAB8B-268-PROOF": {
+      "expect": "green",
+      "reason": "A real owner renewal repairs an injected invalid mirror; the unrenewed control remains red.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

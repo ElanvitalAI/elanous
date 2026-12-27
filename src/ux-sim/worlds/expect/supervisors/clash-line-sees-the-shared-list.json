@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-LINE-SEES-THE-SHARED-LIST": {
+      "expect": "green",
+      "reason": "With 1,200 open PRs and 550 clashes on the shared list the line sees all 550, measures only the heads that moved, and a failed sync empties nothing",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

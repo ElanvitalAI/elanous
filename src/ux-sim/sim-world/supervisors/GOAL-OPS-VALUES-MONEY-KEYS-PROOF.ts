@@ -9,6 +9,7 @@ import { liveHandPoolScalePolicy } from '../../../kit/hand-pool-scale/live.js';
 import { liveCaps, livePhasePolicy } from '../../../kit/op-phase/live.js';
 import { loadOpsRegistry, resetOpsValuesMemo, resolveOpsValues } from '../../../kit/ops-values/reader.js';
 import { OpsValueStore } from '../../../kit/ops-values/store.js';
+import { syncSnapshot } from '../../../kit/ops-values/door.js';
 import { getPath } from '../../../kit/ops-values/index.js';
 import { readLlmPackRaw } from '../../../kit/resource-facts/llm-pack-reader.js';
 import { loadGatePoolElasticPolicy } from '../../../res-graphs/gate-pool-elastic.js';
@@ -40,6 +41,7 @@ export async function moneyScene(root: string) {
     assert.ok(rankOffers(initial, input).usable.some(x => x.offer.id === offer.id));
     const request = `eln vm start synthetic-vm --planned-krw ${cap + 1}`;
     assert.equal(evaluateVmBudgetGuard(root, request).deny, false);
+    syncSnapshot({ stateRoot: root });
     await write('CROWN', cap, 0);
     assert.equal(evaluateVmBudgetGuard(root, request).deny, true);
     await write('OP', fallback, 3);

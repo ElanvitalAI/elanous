@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49713-1": {
+      "expect": "green",
+      "reason": "The browser run CLI preserves validation and handoff failure evidence.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

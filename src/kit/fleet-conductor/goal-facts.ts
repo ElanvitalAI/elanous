@@ -20,11 +20,12 @@ import { maskNames, parseDenylist } from '../customer-name-guard/index.js';
 import { coverLine, hasFailureDetail } from '../failure-inbox/detail.js';
 import { readTar, redRaw } from '../../land-graph/autofix.js';
 import { loadRepairCellPolicy } from '../../land-graph/repair-cell.js';
+import { waitingWhy } from '../../land-graph/train/system-share.js';
 import { pregateLaneDir } from '../receipt/index.js';
 import { redText } from './pregate-red.js';
 import { product } from './predecessor-files.js';
 
-export interface FailureFact { readonly status: string; readonly line: string; readonly ref?: string; readonly head?: string; readonly evidence?: string; readonly proof?: string; readonly goalId?: string; readonly cell?: string; readonly structCell?: string;
+export interface FailureFact { readonly kind?: string; readonly status: string; readonly line: string; readonly ref?: string; readonly head?: string; readonly evidence?: string; readonly proof?: string; readonly goalId?: string; readonly cell?: string; readonly structCell?: string;
   /** the other cases of the same test file, or the other places of the same failure, that this goal repairs too */
   readonly covers?: readonly { readonly line: string; readonly ref?: string }[] }
 export interface GoalFactPorts {
@@ -34,6 +35,7 @@ export interface GoalFactPorts {
   cellBodies?(version: string): ReadonlyMap<string, string>;
   /** The boards that ever held the cell, newest first. A cell moves to the next version when a release closes. */
   cellVersions?(cell: string): readonly string[];
+  cellVersionsMany?(cells: readonly string[]): ReadonlyMap<string, readonly string[]>;
   /** Product files a landed PR changed · null = not landed or unreadable. */
   mergedFiles?(pr: number): readonly string[] | null;
   /** The core findings of the latest review of a PR that has any. */
@@ -48,8 +50,10 @@ const failureId = (cell: string): string | null => /^FU-(?:RECOVERY|MAIN)-(.+)$/
 
 /** The reason a failure goal has nothing left to repair · null = open, unknown, or not a failure goal. */
 export function closedFailure(cell: string, failures: ReadonlyMap<string, FailureFact>): string | null {
-  const row = failures.get(failureId(cell) ?? '');
-  return row?.status === 'closed' ? `Failure record closed: ${(row.proof ?? 'no proof written').slice(0, 200)}` : null;
+  const row = failures.get(cell) ?? failures.get(failureId(cell) ?? '');
+  if (row?.status === 'closed') return `Failure record closed: ${(row.proof ?? 'no proof written').slice(0, 200)}`;
+  if (row?.kind === 'pr' && waitingWhy(row.line)) return `Not a repair: PR ${row.ref ?? 'unknown'} waiting reason ${row.line}`;
+  return null;
 }
 
 /** The pull request a repair goal is about · null = another goal. */
@@ -90,7 +94,7 @@ export function goalFactReader(ports: GoalFactPorts, note: (row: Record<string, 
   };
   const recordOf = (cell: string): FailureFact | undefined =>
     [...inbox().values()].find(row => row.status !== 'closed' && [row.goalId, row.cell, row.structCell].includes(cell)) ??
-    inbox().get(failureId(cell) ?? /^FAIL-STRUCT-(.+)$/.exec(cell)?.[1] ?? '');
+    inbox().get(cell) ?? inbox().get(failureId(cell) ?? /^FAIL-STRUCT-(.+)$/.exec(cell)?.[1] ?? '');
   const boardOf = (version: string): ReadonlyMap<string, string> => {
     if (!boards.has(version)) {
       let rows: ReadonlyMap<string, string> = new Map();
@@ -148,7 +152,7 @@ export function goalFactReader(ports: GoalFactPorts, note: (row: Record<string, 
       const hide = customers();
       return hide ? bodyParts(g, raw => maskNames(redactSecretText(raw), hide)).join('\n') : '';
     },
-    closed: cell => failureId(cell) ? closedFailure(cell, inbox()) : null,
+    closed: cell => closedFailure(cell, inbox()),
     detail: cell => {
       const linked = [...inbox().values()].filter(row => row.status !== 'closed' && [row.goalId, row.cell, row.structCell].includes(cell));
       if (linked.length) return linked.every(hasFailureDetail);
@@ -161,7 +165,8 @@ export function goalFactReader(ports: GoalFactPorts, note: (row: Record<string, 
       const line = recordOf(cell)?.line?.replace(/\b[0-9a-f]{7,}\b|\b\d{5,}\b/gi, '#').replace(/\s+/g, ' ').trim();
       // One word says where a pull request stands («held», «busy-files»), not what broke in it: 62 repairs waited behind one of the same word on 12-24.
       // So does the name of the step that went red: 64 more waited behind «baseline-ratchets-red» and «changed-tsc exit 1», with eleven different rules broken in the 31 read.
-      const own = line && /^(?:The gate of \S+ is red: )?[\w.-]+(?: exit \d+)?$/.test(line) ? repairedPr(cell) : null;
+      // And so does «proof only»: it says that this one pull request lacks its product change (12-25: four stood behind the repair of another).
+      const own = line && /^(?:(?:The gate of \S+ is red: )?[\w.-]+(?: exit \d+)?$|proof only: )/.test(line) ? repairedPr(cell) : null;
       return own ? `${line} of #${own}` : line || null;
     },
     failing: cell => recordOf(cell)?.line ?? null,
@@ -185,7 +190,12 @@ export function goalFactReader(ports: GoalFactPorts, note: (row: Record<string, 
         if (red) add('red receipt', `What the failed gate of #${pr} said at ${red.head.slice(0, 12)}. This is the receipt: do not look for its file, it is on another server`, clean(red.text));
         else if (/receipt\.json/u.test(said)) parts.push(`The receipt of the failed gate of #${pr} is not at HQ and not on this server. Do not look for it and do not end for it: merge origin/main, run the checks this goal names and repair what they show.`);
       }
-      const id = failureId(g.id); const row = id ? inbox().get(id) : undefined;
+      if (pr !== null && /\breview-(?:fail|must-fix)\b/u.test(said)) {
+        let found: readonly string[] = [];
+        try { found = ports.reviewFindings?.(pr) ?? []; } catch (e) { note({ kind: 'goal-facts-unread', source: `review of #${pr}`, why: String(e).slice(0, 160) }); }
+        if (found.length) add('review', `Core findings of the last review of #${pr} that has any: these are what to repair`, clean(found.join('\n')));
+      }
+      const row = recordOf(g.id); const id = failureId(g.id) ?? g.id;
       if (row) {
         // Intake embeds a one-line snapshot. A repeated report can update evidence before re-placement.
         goal = goal.replace(/^Task: RECOVERY inbox\. Failure data only: [^\r\n]*/m, 'Task: Investigate the failure record below.');
@@ -214,6 +224,7 @@ export function liveGoalFactPorts(stateRoot: string, seatState?: string): Requir
       const all = failures(stateRoot), carried = new Map<string, typeof all>();
       for (const row of all) { const into = mergedInto(row); if (into) carried.set(into, [...carried.get(into) ?? [], row]); }
       return new Map(all.map(r => ({ ...r, covers: carried.get(r.id) })).flatMap(row => [[row.id, row] as const,
+        ...(row.goalId ? [[row.goalId, row] as const] : []),
         ...(row.goalId?.startsWith('FU-MAIN-') ? [[row.goalId.slice('FU-MAIN-'.length), row] as const] : [])]));
     },
     redReceipt: (pr, commits) => {
@@ -242,6 +253,10 @@ export function liveGoalFactPorts(stateRoot: string, seatState?: string): Requir
         const source = typeof item.source === 'string' && /#\d/.test(item.source) ? `Source: ${item.source}` : '';
         return [item.id, [item.body ?? '', source].filter(Boolean).join('\n')];
       }));
+    },
+    cellVersionsMany: cells => {
+      const { historyVersions } = require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js');
+      return historyVersions(cells);
     },
     cellVersions: cell => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports

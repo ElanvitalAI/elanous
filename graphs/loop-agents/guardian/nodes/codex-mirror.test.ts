@@ -1,5 +1,6 @@
 // HOSTS-FROM-REGISTRY-TAGS — the codex mirror graph's nodes resolve targets from the registry (test universe · fake push).
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { readGraphFile } from '../../../../src/graph-v2/graph-document.js';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,8 +11,11 @@ import { ledgerPath, mirrorTargets, relayRows, runNode, type NodeDeps } from './
 
 const schema = loadHostTagSchema();
 let root: string;
-beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'codex-mirror-node-')); });
-afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+// The spot check reads this machine's own seat state. A test host may have half of one, so the tests run with none.
+const seatState = process.env.ELANOUS_SEAT_STATE;
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'codex-mirror-node-')); process.env.ELANOUS_SEAT_STATE = join(root, 'no-seat-state'); });
+afterEach(() => { rmSync(root, { recursive: true, force: true });
+  if (seatState === undefined) delete process.env.ELANOUS_SEAT_STATE; else process.env.ELANOUS_SEAT_STATE = seatState; });
 
 const deps = (hosts: Record<string, unknown>, fail: string[] = [], hqHost: string | null = null): NodeDeps & { pushed: string[] } => {
   const pushed: string[] = [];
@@ -79,7 +83,7 @@ test('CODEX-MIRROR-HAND-HOSTS: every ready hand host is a target with no codex-m
 
 // BRAIN-RELAY-LEASE-RENEW — the shipped graph walked with these nodes: the relay renewal runs first and is judged on every path.
 const walk = (d: NodeDeps): { path: string[]; last: Record<string, unknown> } => {
-  const g = Bun.YAML.parse(readFileSync(join(import.meta.dir, '../../../triggers/codex-mirror.yaml'), 'utf8')) as {
+  const g = readGraphFile(join(import.meta.dir, '../../../triggers/codex-mirror.yaml')) as {
     entry_node: string; terminal_nodes: string[]; nodes: Array<{ node_id: string; recipe?: string }>; edges: Array<{ from: string; map: Record<string, string> }> };
   const path: string[] = []; let at = g.entry_node; let last: Record<string, unknown> = {};
   while (!g.terminal_nodes.includes(at)) {

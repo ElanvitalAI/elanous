@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GIT-ANSWERS-KEPT-PRUNED": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "GIT-ANSWERS-KEPT-PRUNED: a commit seen in a pack fails exactly like plain git once its pack is removed."
+    }
+  }
+}

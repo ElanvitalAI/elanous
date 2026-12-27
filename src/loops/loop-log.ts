@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, writeSync, type Stats } from 'node:fs';
-import { basename, dirname, isAbsolute, join } from 'node:path';
-import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { effectiveInstanceRoot, userHomeDir } from '../instance/resolve.js';
 
 export function loopCronLogPath(id: string, stateRoot = effectiveInstanceRoot()): string {
   if (!stateRoot.trim() || !isAbsolute(stateRoot) || /[\r\n%\0]/.test(stateRoot)) throw new Error('invalid loop cron stateRoot');
@@ -52,6 +52,11 @@ export function ensureLoopLogsDir(stateRoot: string): string {
     assertOwnedByCurrentUser(rootStats, stateRoot);
     stateRoot = realpathSync(stateRoot);
     assertSafeDirectory(stateRoot, lstatSync(stateRoot));
+    const home = realpathSync(userHomeDir());
+    const fromHome = relative(home, stateRoot);
+    if (fromHome === '..' || fromHome.startsWith(`..${sep}`) || isAbsolute(fromHome)) {
+      throw new LoopLogTargetError(`${stateRoot} is outside the current user's home`);
+    }
   } else if (rootStats) {
     assertSafeDirectory(stateRoot, rootStats);
   }

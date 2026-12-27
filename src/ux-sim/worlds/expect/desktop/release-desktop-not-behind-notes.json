@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RELEASE-DESKTOP-NOT-BEHIND-NOTES": {
+      "expect": "green",
+      "reason": "The real release executor starts desktop within five minutes of publish with notes pending and blocks a failed CLI version check.",
+      "greenSince": "2026-12-23 RELEASE-DESKTOP-NOT-BEHIND-NOTES"
+    }
+  }
+}

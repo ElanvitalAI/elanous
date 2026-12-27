@@ -1,0 +1,6 @@
+schema: 1
+world: fleet
+scenarios:
+  - { id: URGENT-IS-A-RULE, module: src/ux-sim/sim-world/fleet/dsp-urgent.ts }
+  - { id: URGENT-MARKS-CHECKED, module: src/ux-sim/sim-world/fleet/dsp-urgent.ts }
+  - { id: URGENT-HOLDS-STAND, module: src/ux-sim/sim-world/fleet/dsp-urgent.ts }

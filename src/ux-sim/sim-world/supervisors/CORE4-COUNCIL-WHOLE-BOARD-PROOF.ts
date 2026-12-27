@@ -13,15 +13,27 @@
 // REAL path: shipped policies (liaison-map · pipeline-council · stage-slots routes as facts · core4-council) · buildTerrain ·
 // computePressure · foldBoard · recheckBoard · core4Council · boardCard · cardHoldsStage · the graph runner. Fakes: the world facts
 // (synthetic · seeds 1..3 shuffle host order and add healthy hosts). Literal expectations · No shadow mode.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { writeHost } from '../../../resource-ledger/host-registry.js';
+import { spawnElanousBun } from '../../../instance/spawn-elanous.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { runGraph } from '../../../graph-runner/runner.js';
 import { boardCard, cardHoldsStage, core4Council, foldBoard, recheckBoard, type BoardInputs, type BodyFact, type LaneHostRoom } from '../../../coordination/board.js';
-import { loadCore4Policy } from '../../../coordination/board-live.js';
+import { loadCore4Policy, writeBoard } from '../../../coordination/board-live.js';
 import { computePressure, resolveTarget, type StageFacts } from '../../../coordination/pressure.js';
 import { buildTerrain, loadTerrainInputs, ownersOf, REPO } from '../../../coordination/terrain-live.js';
+import { KIND_RUNNERS, elanOrganObserveWith } from '../../../loop-agent/v3/kind-runners.js';
+import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
+import { runListedTick } from '../../../loop-agent/v3/listed-tick.js';
+import { budget } from '../../../kit/tick-clock/index.js';
+import { runResidentPulse, type PulseDeps } from '../../../guardian-agent/pulse.js';
+import { GUARDIAN_ID, GUARDIAN_SUPERVISOR, GUARDIAN_DEMOTERS } from '../../../guardian-agent/body.js';
+import { fileMemory } from '../../../judge-butler/memory.js';
+import { activeClamps, activeHostClamps } from '../../../kit/res-organs/index.js';
+import { fireReceiptsPath } from '../../../kit/fire/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const NOW = new Date('2026-12-16T17:50:00Z');
@@ -76,8 +88,118 @@ export function councilReadings(): Record<string, unknown> {
   };
 }
 
+// Exercise the actual CLI in a new isolated universe. Only source devices are populated; the board and cards are produced by the CLI.
+async function boardCliScene(root: string): Promise<string | null> {
+  const state = join(root, 'state'), seat = join(root, 'seats'), home = join(root, 'home');
+  const put = (base: string, path: string, value: unknown) => { const file = join(base, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); };
+  const now = new Date().toISOString();
+  put(state, 'stage-meter/observations.jsonl', `${JSON.stringify({ at: now, metrics: { ready_to_claim_per_hour: 60, claim_requests_unanswered: 0, stalled_hands: 0, pregate_waiting: 59, pregate_desk_room: 0, test_run_queued: 0, test_run_running: 4, lands_per_hour: 34, green_receipts_per_hour: 12 } })}\n`);
+  put(state, 'loop-agents/guardian/stage-slots.json', { at: now, stages: { test: { cap: 20, room: 20, blocked: 'host-room', queueDepth: 59, lane: { open: [{ host: 'sim-g1' }, { host: 'sim-spot1' }] } } } });
+  put(state, 'gate-desk/last-scale.json', { at: now, lanes: [{ lane: 'pregate', queued: 59, running: 4, room: 0, needSlots: 30, action: 'over' }] });
+  const leaseRows = [1, 2].flatMap(i => [{ type: 'request', id: `q${i}`, by: 'GATE-DESK' }, { type: 'response', requestId: `q${i}`, at: now, lane: 'pregate', by: 'GUARDIAN', decision: 'refused', grantedSlots: 0, why: '빈 후보 호스트 없음 · 카탈로그 검사 통과 0' }]);
+  put(state, 'gate-desk/capacity.jsonl', `${leaseRows.map(row => JSON.stringify(row)).join('\n')}\n`);
+  put(state, 'cos/council/state.json', { rx: [{ id: 'sim-rx', stage: 'pregate', owner: 'TC', holder: 'TC', due: '2027-01-01T00:00:00Z', status: 'open' }] });
+  put(seat, 'RES/graph-state/spot-workers/fleet.json', { workers: [{ host: 'sim-spot1', state: 'ready' }] });
+  put(seat, 'RES/graph-state/spot-workers/decision.json', { ts: now, choice: 'launch', why: 'synthetic', decidedBy: 'jev' });
+  put(state, 'resource-ledger/events.jsonl', '');
+  const ledgerPath = join(state, 'resource-ledger/events.jsonl');
+  for (const [host, billing] of [['sim-g1', 'owned'], ['sim-spot1', 'spot']] as const) {
+    const added = writeHost({ op: 'add', host, by: 'GUARDIAN', reason: 'synthetic', addTags: ['role:gate', `billing:${billing}`] }, { ledgerPath });
+    const ready = writeHost({ op: 'set', host, by: 'GUARDIAN', reason: 'synthetic', health: 'ready', capacity: { cores: 16, memGb: 128 } }, { ledgerPath });
+    if (added.result !== 'applied' || ready.result !== 'applied') return `synthetic host device failed: ${JSON.stringify({ added, ready })}`;
+  }
+  mkdirSync(home, { recursive: true });
+  const env = { ...process.env, HOME: home, ELANOUS_CONFIG_DIR: state, ELANOUS_SEAT_STATE: seat,
+    RESOURCE_FACTS_LEDGER: ledgerPath, RESOURCE_FACTS_POLICY: join(state, 'resource-facts/policy.json') };
+  const cli = async (...args: string[]) => {
+    const child = spawnElanousBun(['fed', 'board', ...args], { stateDir: state, env, stdout: 'pipe', stderr: 'pipe' });
+    const [stdout, stderr, status] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    if (status !== 0) throw new Error(`board CLI ${status}: ${stderr}`);
+    return stdout;
+  };
+  const b = JSON.parse(await cli('--json', '--write')) as import('../../../coordination/board.js').Board;
+  const p = b.stages.find(s => s.id === 'pregate'); const spot = b.hosts.rows.find(h => h.id === 'sim-spot1'); const rx = b.rx.find(r => r.id === 'sim-rx');
+  if (b.schema !== 'board@1' || !b.id || !p || p.demand !== 59 || p.running !== 4 || p.deskRoom !== 0 || p.cap !== 20 || p.laneRoom !== 20 || p.blocked !== 'host-room' || p.owner !== 'GATE-DESK' || p.ownerAlive !== false ||
+      !spot || spot.host1 !== 'active/ready' || spot.registry !== 'active/ready' || spot.spot !== 'ready' || !spot.lanes.includes('test') || spot.measured === null || spot.slotCap === null ||
+      b.capacity.refusals.length !== 2 || b.capacity.refusals.some(r => r.requestBy !== 'GATE-DESK') || b.capacity.spot?.choice !== 'launch' ||
+      !rx || rx.ownerAlive !== false || rx.deputy !== (map.actors.TC?.deputy ?? map.actors.TC?.up) || rx.due !== '2027-01-01T00:00:00Z' ||
+      b.kpi.id !== 'landing.lands_per_hour' || b.kpi.value !== 34 || !b.kpi.children.some(c => c.id === 'stage.pregate') ||
+      !b.contradictions.some(c => c.kind === 'rx-owner-no-body') || b.bottleneck?.kind !== 'unmeasured' || b.bottleneck.stage !== 'pregate' || b.bottleneck.owner !== 'GUARDIAN' || !b.hosts.mismatches.length)
+    return `whole board CLI fields: ${JSON.stringify({ bottleneck: b.bottleneck, p, spot, capacity: b.capacity, rx, kpi: b.kpi, contradictions: b.contradictions, mismatches: b.hosts.mismatches })}`;
+  const persisted = JSON.parse(readFileSync(join(state, 'cos/board/board.json'), 'utf8')) as { id: string };
+  if (persisted.id !== b.id) return `--write board id ${persisted.id} != --json ${b.id}`;
+  const card = JSON.parse(readFileSync(join(state, 'loop-agents/tc-super-agent/board-card.json'), 'utf8')) as { board: string };
+  if (card.board !== b.id) return `--write TC card ${card.board} != board ${b.id}`;
+  unlinkSync(join(state, 'gate-desk/capacity.jsonl'));
+  const unread = JSON.parse(await cli('--json')) as import('../../../coordination/board.js').Board;
+  if (unread.measurable || !unread.sources.some(s => s.id === 'leases' && !s.ok) || !unread.contradictions.some(c => c.kind === 'source-unreadable' && c.evidence.includes('gate-desk/capacity.jsonl')))
+    return `missing ledger must be unmeasurable: ${JSON.stringify({ measurable: unread.measurable, sources: unread.sources, contradictions: unread.contradictions })}`;
+  return null;
+}
+
+// Only the external refresh process is replaced: it never exits, so a waiting tick cannot finish.
+async function tcEntry(root: string): Promise<string | null> {
+  const { compiled, errors } = lintAgentDir(join(REPO, 'graphs/loop-agents/tc-super-agent'), { triggersDir: join(REPO, 'graphs/triggers') });
+  if (!compiled) return `TC agent did not compile: ${errors.join('; ')}`;
+  const starts: string[][] = []; let unrefs = 0; let organ = 0;
+  const original = Bun.spawn;
+  try {
+    Bun.spawn = ((opts: { cmd: string[] }) => { starts.push(opts.cmd); return { unref: () => { unrefs++; }, exited: new Promise(() => {}) }; }) as typeof Bun.spawn;
+    const observe = elanOrganObserveWith({ mail: () => undefined, organs: () => [], liveness: () => false, railProbe: () => false });
+    const run = async () => (await runListedTick({ agentId: 'tc-super-agent', stateRoot: root, home: join(root, 'loop-agents/tc-super-agent'),
+      compiled, level: compiled.levels.start, supervisor: 'OP', wall: budget('none', {}), startedMs: NOW.getTime(), nowMs: NOW.getTime(), now: () => NOW,
+      deps: async () => ({ agentId: 'tc-super-agent', existence: 'TC', build: () => null,
+        brain: () => ({ complete: async () => ({ model: 'sim', text: '{"picks":[],"missing":[]}' }) }),
+        contract: { write: () => undefined, missing: () => undefined } }),
+      runners: { ...KIND_RUNNERS, 'elan-organ.observe': async args => { organ++; return observe(args); } } })).walked;
+    const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 2000));
+    const first = await Promise.race([run(), timeout]);
+    const second = await Promise.race([run(), timeout]);
+    const observed = { first: first?.runs.slice(0, 2), second: second?.runs.slice(0, 2), starts, unrefs, organ, failed: [first?.failed?.message, second?.failed?.message] };
+    const a = first?.runs[0]; const b = second?.runs[0];
+    if (a?.kind !== 'board.read' || b?.kind !== 'board.read' || first?.runs[1]?.kind !== 'elan-organ.observe' || second?.runs[1]?.kind !== 'elan-organ.observe' ||
+        (a.summary as { fresh?: boolean; refreshing?: boolean })?.fresh !== false || (a.summary as { refreshing?: boolean })?.refreshing !== true ||
+        (b.summary as { refreshing?: boolean })?.refreshing !== false || starts.length !== 1 || !starts[0]?.slice(-3).every((v, i) => v === ['fed', 'board', '--write'][i]) || unrefs !== 1 || organ !== 2 || first?.failed || second?.failed)
+      return `expected first board.read, stale detached single refresh and two unblocked organ visits; observed ${JSON.stringify(observed)}`;
+    return null;
+  } finally { Bun.spawn = original; }
+}
+
+// Exercise the actual pulse ladder, with only its outside host/clock/ledger observations synthetic.
+function guardianCut(root: string, board: ReturnType<typeof foldBoard>, confirmed: string[], policy: ReturnType<typeof loadCore4Policy>, hold = true): string | null {
+  const tick = core4Council(board, policy, confirmed);
+  writeBoard(root, { board, tick, confirmed, transient: [] }, { GUARDIAN: GUARDIAN_ID });
+  const res = join(root, 'res'); mkdirSync(res, { recursive: true });
+  writeFileSync(join(res, 'host-catalog.json'), '[]'); writeFileSync(join(res, 'leases.json'), '[]');
+  const home = join(root, 'loop-agents', GUARDIAN_ID); mkdirSync(home, { recursive: true });
+  const host = 'synthetic-hot';
+  for (let m = 0; m <= 12; m += 2) {
+    const now = new Date(NOW.getTime() + m * 60_000);
+    writeFileSync(join(home, 'world-guide.json'), JSON.stringify({ at: now.toISOString(), ageMin: 0 }));
+    writeFileSync(join(home, 'hand-pool.json'), JSON.stringify({ waiting: { ready: 0 } }));
+    const memory = fileMemory(root, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
+    const probes = [{ host, reachable: true, load1: 30, ncpu: 10 }];
+    const post = () => 0;
+    const deps: PulseDeps = { stateRoot: root, now, memory, probes: () => probes, fuelSnapshot: () => null, refreshFuel: () => {}, credentials: () => [], scanSecrets: () => [], supervisors: () => [], post,
+      heavy: () => ({ view: { now, probes, procs: new Map(), registry: new Map(), ready: null, hands: null }, ports: { memory, kill: () => ({ killed: [], skipped: [] }), writeRoute: () => {}, post, audit: () => {} }, close: () => {} }), beat: () => {},
+      resRoot: () => res, cloudStates: () => new Map(), census: () => null, spawnElan: () => ({ ok: false, line: 'offline' }),
+      worldFacts: { ledgerPath: join(root, 'world.jsonl'), policyFile: join(root, 'facts.json') }, stageCap: () => 20, stageQueue: () => 59, stageHosts: () => [host] };
+    runResidentPulse(deps);
+  }
+  const path = fireReceiptsPath(root, GUARDIAN_ID);
+  const receipts = existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(l => JSON.parse(l) as { action?: string; line?: string }) : [];
+  const cut = receipts.find(r => r.action === 'input-cut');
+  const clamps = activeClamps(root, NOW.getTime() + 12 * 60_000); const hostClamps = activeHostClamps(root, NOW.getTime() + 12 * 60_000);
+  if (!cut?.line?.includes(board.id) || (hold ? !cut.line.includes('test 판 보류') || 'test' in clamps || 'test' in hostClamps : cut.line.includes('test 판 보류') || !('test' in clamps)))
+    return `expected input-cut ${hold ? 'hold test without a clamp' : 'cut unconfirmed test'}, board ${board.id}; observed ${JSON.stringify({ cut, clamps, hostClamps, receipts })}`;
+  return null;
+}
+
 async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const policy = loadCore4Policy();
+  const cliRoot = mkdtempSync(join(tmpdir(), 'sim-core4-cli-'));
+  try { const error = await boardCliScene(cliRoot); if (error) return fail('C1 shipped board CLI', error); }
+  finally { rmSync(cliRoot, { recursive: true, force: true }); }
   for (const seed of [1, 2, 3]) {
     // ── S1 · the OLD one-dimensional answers, then the board
     const w = world(seed);
@@ -103,12 +225,15 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     const root = mkdtempSync(join(tmpdir(), 'sim-core4-'));
     try {
       writeFileSync(join(root, 'readings.json'), JSON.stringify(councilReadings()));
-      writeFileSync(join(root, 'board-inputs.json'), JSON.stringify([w, world(seed)]));
+      // The second outside reading changes a healthy host, so an accidental citation of the first board cannot pass.
+      const second = world(seed + 1);
+      writeFileSync(join(root, 'board-inputs.json'), JSON.stringify([w, second]));
       const run = await runGraph(resolve(REPO, 'graphs/triggers/pipeline-council.yaml'), {
         input: { vars: { stateRoot: root, readingsFile: join(root, 'readings.json'), boardInputsFile: join(root, 'board-inputs.json') } }, deps: { root }, pinChildUniverse: true, quiet: true,
       } as never) as { status: string };
       if (run.status !== 'done') return fail(`seed ${seed} S1: the council graph must finish`, run);
       const doc = JSON.parse(readFileSync(join(root, 'cos/board/board.json'), 'utf8')) as { id: string; recheck: { confirmed: string[]; transient: string[] } };
+      if (doc.id !== foldBoard(second).id || doc.id === b1.id) return fail(`seed ${seed} S1: the board must be the distinct second reading`, { actual: doc.id, first: b1.id, second: foldBoard(second).id });
       if (!doc.recheck.confirmed.some(k => k.startsWith('per-host-slot-cap:pregate'))) return fail(`seed ${seed} S1: the decision node must route to the whole re-read and confirm`, doc.recheck);
       const minutes = readFileSync(join(root, 'cos/council/minutes.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { board: string; core4: string | null });
       if (minutes.length !== 1 || minutes[0]!.board !== doc.id || !minutes[0]!.core4?.startsWith(doc.id)) return fail(`seed ${seed} S1: minutes cite the board id`, { minutes, id: doc.id });
@@ -123,6 +248,25 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
       ctx.recorder.event(`s1-seed-${seed}`, { board: doc.id, old, bottleneck: b1.bottleneck, core4: core4.length });
     } finally { rmSync(root, { recursive: true, force: true }); }
 
+    const tcRoot = mkdtempSync(join(tmpdir(), 'sim-core4-tc-'));
+    try {
+      // The card is real but stale at the tick clock; the council wrote it on an earlier reading.
+      const old = foldBoard({ ...w, at: new Date(NOW.getTime() - 24 * 60 * 60_000).toISOString() });
+      const checked = recheckBoard(old, old);
+      writeBoard(tcRoot, { board: old, tick: core4Council(old, policy, checked.confirmed), confirmed: checked.confirmed, transient: checked.transient }, { TC: 'tc-super-agent' });
+      const error = await tcEntry(tcRoot); if (error) return fail(`seed ${seed} C4 TC`, error);
+    } finally { rmSync(tcRoot, { recursive: true, force: true }); }
+    for (const split of [false, true]) {
+      const cutRoot = mkdtempSync(join(tmpdir(), 'sim-core4-cut-'));
+      try {
+        const reading = foldBoard(world(seed, { split })); const checked = recheckBoard(reading, foldBoard(world(seed, { split })));
+        const error = guardianCut(cutRoot, reading, checked.confirmed, policy); if (error) return fail(`seed ${seed} C4 guardian ${split ? 'ledger split' : 'host cap'}`, error);
+      } finally { rmSync(cutRoot, { recursive: true, force: true }); }
+    }
+    const unconfirmedRoot = mkdtempSync(join(tmpdir(), 'sim-core4-unconfirmed-'));
+    try {
+      const error = guardianCut(unconfirmedRoot, b1, [], policy, false); if (error) return fail(`seed ${seed} C4 guardian unconfirmed`, error);
+    } finally { rmSync(unconfirmedRoot, { recursive: true, force: true }); }
     const tick = core4Council(b1, policy, recheckBoard(b1, foldBoard(world(seed))).confirmed);
     if (!tick.conflicts.some(c => c.startsWith('pregate:'))) return fail(`seed ${seed} S1: the flow share and the supply share are named a conflict`, tick);
     const card = boardCard(b1, tick, 'GUARDIAN');

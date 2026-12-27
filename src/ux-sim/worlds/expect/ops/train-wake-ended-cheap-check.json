@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-WAKE-ENDED-CHEAP-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "TRAIN-WAKE-ENDED-CHEAP-CHECK: waiting train wakes on next tick after cheap-check ends across program replacement"
+    }
+  }
+}

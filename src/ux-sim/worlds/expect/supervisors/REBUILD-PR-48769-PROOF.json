@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-48769-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "PR #48769 rebuild: settling refused train rows preserves concurrent pushed/appended rows while retaining culprit/drop handoff boundaries."
+    }
+  }
+}

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pinProductFiles, productReader } from './product-files.js';
-import type { SimWorldRecorder } from './types.js';
+import { createSimWorldRecorder } from './recorder.js';
 
 test('checkout reads record the exact hash and reject escapes, tests, sim and missing files', () => {
   const root = mkdtempSync(join(tmpdir(), 'product-reader-'));
@@ -18,7 +18,8 @@ test('checkout reads record the exact hash and reject escapes, tests, sim and mi
     symlinkSync('/etc/passwd', join(root, 'link'));
     const events: unknown[] = [];
     const seen = new Set<string>();
-    const read = productReader(root, { event: (kind: string, data: unknown) => events.push({ kind, data }) } as SimWorldRecorder, seen);
+    const recorder = createSimWorldRecorder({ dir: root, world: 'supervisors', scenario: 'fixture', engine: 'legacy', seed: 1 });
+    const read = productReader(root, { ...recorder, event: (kind, data) => { events.push({ kind, data }); } }, seen);
     expect(read('source.ts')).toBe('product');
     expect([...seen]).toEqual(['source.ts']);
     expect(events).toEqual([{ kind: 'product.read', data: { path: 'source.ts', sha256: createHash('sha256').update('product').digest('hex') } }]);

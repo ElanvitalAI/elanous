@@ -23,6 +23,7 @@ meeting:
   improve_ratio: 0.2           # «went down» = the red gap closed by at least this share (or the stage is green)
   hold_when_improving: 1       # meetings an improving-but-red Rx may stay on its step before it steps up
   autopsy_after_steps: 2       # an Rx that stepped up this many times (owner → COS → OP) gets one autopsy@1 pass
+  unmeasured_escalate_after: 2 # consecutive unmeasured meetings before an open Rx climbs the ladder
   unmeasured_notice_to: COS    # a source that cannot be read → one notice per source per day (never green, never red)
   source_timeout_ms: 45000     # one cli source (fed kpi · job capacity) — the whole gather stays under the recipe timeout
   tail_bytes: 4000000          # jsonl sources read their tail only (the train ledger: 60 min ≈ 1 MB at HQ · 12-10)
@@ -42,9 +43,9 @@ acts:
   run_by_min: 20               # a lever nobody ran, or a cell nobody took, by then is «not-run»
   org_after: 3                 # a stage not better in this many meetings is a question of owner, role or target: OP
 
-# The ladder: who holds an Rx on each step. owner = the stage's rnr A (filled at run time) · the next two are fixed seats by the
-# 대표 order «주인 → COS → OP». A step change = one mail to the new holder; the OP step is one first-class card (human node).
-ladder: [owner, COS, OP]
+# The ladder: who holds an Rx on each step. owner = the stage's rnr A (filled at run time) · the next seats follow the
+# 대표 order «주인 → COS → OP → DIRECTOR». COS nudges owner ⊕ deputy; OP is one first-class card; DIRECTOR is a joint-ledger P0.
+ladder: [owner, COS, OP, DIRECTOR]
 
 # Selection favors direct throughput constraints. Stage order breaks ties among other binding reds.
 selection:
@@ -335,22 +336,40 @@ signals:
     domain: rail-install
     all: [{ measure: { source: situation, path: lastInstall.outcome, equals: failed, freshness: *situation_fresh }, red: { at_least: 1 } }]
     action: Read the failed install (lastInstall host · target) and rerun the rail after the fix
-  # 용량 (A = TC · GUARDIAN supplies pool room per lane · stage slots · supply lag)
+  # 용량 (A = TC · GUARDIAN supplies pool room per lane · stage slots · supply lag · triad capacity request)
   - id: pool_room_zero
     stage: capacity
     domain: TC 기술 파이프라인 조율
+    capacity: true
     all: [{ measure: { source: job_capacity, count: { at: last.lanes, where: { room: 0, empty: false } }, freshness: { path: last.at, max_age_min: *fresh_min } }, red: { at_least: 1 } }]
     action: Open room on the lanes with work and zero room (gate · test-run · ta-launch) — spot or host per the servable demand
   - id: stage_slot_zero
     stage: capacity
     domain: TC 기술 파이프라인 조율
+    capacity: true
     all: [{ measure: { source: stage_slots, count: { at: stages, where: { cap: 0 } }, freshness: { path: at, max_age_min: *fresh_min } }, red: { at_least: 1 } }]
     action: Restore the zero-cap stage slots (review · land · impl) from their last good cap
   - id: supply_lag_min
     stage: capacity
     domain: TC 기술 파이프라인 조율
+    capacity: true
     all: [{ measure: { source: situation, path: pipelineSupplyLagMaxMin, freshness: *situation_fresh }, red: { want: supply_lag_min } }]
     action: Close the gap between the desired and observed stage caps (GUARDIAN supply)
+  # Output rows (served nexus · memory floor) get their own Rx and send the triad capacity request to GUARDIAN.
+  - id: served_nexus
+    stage: capacity
+    domain: 파이프라인 공급
+    own_rx: true
+    capacity: true
+    all: [{ measure: { source: doctor, path: metrics.served_nexus }, red: { at_most: 0 } }]
+    action: Restore served nexus and verify host readiness (GUARDIAN)
+  - id: memory_floor
+    stage: capacity
+    domain: 자원-부하
+    own_rx: true
+    capacity: true
+    all: [{ measure: { source: doctor, path: metrics.memory_floor_breach }, red: { at_least: 1 } }]
+    action: Free host memory or shed load above the memory floor (GUARDIAN)
 
 # The bottleneck doctor's stage words → this table's stages. An open doctor episode on the same stage = the council folds into it
 # (verifies it at the meeting · no second prescription to the same owner).

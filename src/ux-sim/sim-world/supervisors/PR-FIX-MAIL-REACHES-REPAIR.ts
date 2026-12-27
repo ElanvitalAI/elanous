@@ -1,10 +1,9 @@
 // PR-FIX-MAIL-REACHES-REPAIR (12-23): 960 mails of one day about pull requests of ended writers went to COS, and 60 open pull requests with
 // open findings had no repair. Shipped policy, real incident ledger, real mail store.
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { strict as assert } from 'node:assert';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { readFileSync } from 'node:fs';
-import { parse as parseYaml } from 'yaml';
 import { cronMatches } from '../../../domains/cron-match.js';
 import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { runAudit } from '../../../kit/landing-audit/live.js';
@@ -70,7 +69,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const observed = 'reason' in result ? result : result.told;
       assert.deepEqual(observed, wanted, `C1 hourly audit ${hour} has the wrong repair count: expected ${JSON.stringify(wanted)}, observed ${JSON.stringify(observed)}.`);
     }
-    const graph = parseYaml(readFileSync(join(repoDir, 'graphs/triggers/op-landing-auditor.yaml'), 'utf8'));
+    const graph = readGraphFile(join(repoDir, 'graphs/triggers/op-landing-auditor.yaml'));
     const cron = graph.loop.trigger.cron as string;
     const fires = Array.from({ length: 48 * 60 }, (_, minute) => T0 + minute * 60_000)
       .filter(ms => cronMatches(cron, new Date(ms), { timeZone: 'UTC' }));

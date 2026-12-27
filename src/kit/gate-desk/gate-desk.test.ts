@@ -13,14 +13,15 @@ import type { CellIn, PrFacts } from '../../judge-butler/done-when.js';
 import { makeInputFp, prFactsJobParams } from '../pr-facts/envelope.js';
 import { PR_FACTS_BEGIN, PR_FACTS_END } from '../pr-facts/worker.js';
 import { fileMemory } from '../../judge-butler/memory.js';
+import { simWorldScenarios } from '../../ux-sim/sim-world/land/ready-head-always-has-a-check-rest-c2.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const kinds = parseJobKinds(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
 
-test('shipped kinds: pr-repair, review-repair, pregate-light, cheap-check, pr-facts, land-facts, e4-evidence, sim-scene, phase-dryrun, land-run, land-finisher, risk-dryrun, offload-run with their dedupe fields', () => {
-  expect([...kinds.kinds.keys()]).toEqual(['pr-repair', 'review-repair', 'pregate-light', 'receipt-probe', 'cheap-check', 'pr-facts', 'land-facts', 'e4-evidence', 'sim-scene', 'phase-dryrun', 'land-run', 'land-finisher', 'risk-dryrun', 'offload-run']);
-  expect([...kinds.kinds.values()].map((k) => `${k.id}:${k.wired}:${k.room}`)).toEqual(['pr-repair:true:lane', 'review-repair:true:lane', 'pregate-light:true:lane', 'receipt-probe:true:lane', 'cheap-check:true:lane', 'pr-facts:true:lane', 'land-facts:true:lane', 'e4-evidence:true:lane', 'sim-scene:true:lane', 'phase-dryrun:false:lane', 'land-run:true:requester', 'land-finisher:true:requester', 'risk-dryrun:true:requester', 'offload-run:true:lane']);
+test('shipped kinds: pr-repair, review-repair, pregate-light, cheap-check, pr-facts, land-facts, e4-evidence, sim-scene, land-run, land-finisher, risk-dryrun, offload-run with their dedupe fields', () => {
+  expect([...kinds.kinds.keys()]).toEqual(['pr-repair', 'review-repair', 'pregate-light', 'receipt-probe', 'cheap-check', 'pr-facts', 'land-facts', 'e4-evidence', 'sim-scene', 'land-run', 'land-finisher', 'risk-dryrun', 'offload-run']);
+  expect([...kinds.kinds.values()].map((k) => `${k.id}:${k.wired}:${k.room}`)).toEqual(['pr-repair:true:lane', 'review-repair:true:lane', 'pregate-light:true:lane', 'receipt-probe:true:lane', 'cheap-check:true:lane', 'pr-facts:true:lane', 'land-facts:true:lane', 'e4-evidence:true:lane', 'sim-scene:true:lane', 'land-run:true:requester', 'land-finisher:true:requester', 'risk-dryrun:true:requester', 'offload-run:true:lane']);
   expect(kinds.kinds.get('review-repair')!.dedupe).toEqual(['pr', 'head']);
   expect(kinds.kinds.get('pr-repair')!.dedupe).toEqual(['pr', 'head']);
   expect(kinds.kinds.get('land-facts')!.dedupe).toEqual(['pr', 'head', 'fp']);
@@ -40,9 +41,9 @@ test('shipped kinds: pr-repair, review-repair, pregate-light, cheap-check, pr-fa
   expect(kinds.kinds.get('sim-scene')!.hostRegistry).toBe(false);
 });
 
-test('a declared seat (wired: false) refuses submit with the reason', () => {
+test('an undeclared kind refuses submit', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-desk-kit-')); dirs.push(dir);
-  expect(() => submit(fileDeskStore(dir, () => 0), kinds, { kind: 'phase-dryrun', by: 'COS', params: { plan: 'p1', build: 'abc' } }, 0)).toThrow('not wired yet');
+  expect(() => submit(fileDeskStore(dir, () => 0), kinds, { kind: 'phase-dryrun', by: 'COS', params: { plan: 'p1', build: 'abc' } }, 0)).toThrow('not declared');
 });
 
 test('a malformed pack throws (no silent default)', () => {
@@ -553,15 +554,15 @@ test('GATE-DESK-INFRA-REQUEUE: the desk puts an infra outcome back in the queue 
   expect(j3.attempt).toBe(3);
   expect(j3.infraAttempts).toBe(2);
   expect(j3.status).toBe('running');
-  // past infra_requeue_max: the desk leaves it · a requester's submit still requeues it (an infra outcome never burns an attempt)
+  // past infra_requeue_max: the desk and every requester leave the final failure in place.
   finish(store, sub.job.key, 3, { rc: null, why: 'infra invalid-commit', failed: true }, t += 1_000);
   const r4 = dispatchOnce(store, kinds, deps(() => 14));
   expect(r4.infraRequeued).toBeUndefined();
   expect(store.read(sub.job.key)!.status).toBe('failed');
   const again = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '43640', head: 'a'.repeat(40) } }, t += 1_000);
-  expect(again.requeued).toBe(true);
-  expect(again.job.infraAttempts).toBe(3);
-  expect(again.job.params.avoid_hosts).toBe('spot1,minim5'); // a re-submit keeps the hosts that failed
+  expect(again.requeued).toBe(false);
+  expect(again.job.infraAttempts).toBe(2);
+  expect(again.job.result?.why).toBe('infra invalid-commit');
 });
 
 test('GATE-DESK-INFRA-REQUEUE: land-run (no infra_requeue) and an old infra outcome stay as they are', () => {
@@ -642,12 +643,19 @@ test('pr-facts accepts a measured remote block, requeues infra and fences stale 
   expect(published).toBe(1);
 });
 
+test('merged ready-head scene exercises both retry contracts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-ready-scene-')); dirs.push(dir);
+  const result = await simWorldScenarios[0]!.run({ universeRoot: dir, recorder: { event: () => {} } } as never);
+  expect(result).toEqual({ ok: true });
+});
+
 test('runner loss burst holds only pregate on that host, survives ticks and expires', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-desk-loss-')); dirs.push(dir);
   let now = 1_000_000;
   const store = fileDeskStore(dir, () => now);
   const add = (pr: string) => submit(store, kinds, { kind: 'pregate-light', by: 'TC', params: { pr, head: 'abc' } }, now);
-  const deps = () => ({ nowMs: now, runnerHost: 'hq', alive: () => false, kill: () => {}, launch: () => 7,
+  let runnersAlive = false;
+  const deps = () => ({ nowMs: now, runnerHost: 'hq', alive: () => runnersAlive, kill: () => {}, launch: () => 7,
     room: () => [{ host: 'minim5', free: 10 }], registryHosts: () => new Set(['minim5']) });
   for (let i = 0; i < 3; i++) add(String(i));
   expect(dispatchOnce(store, kinds, deps()).launched.length).toBe(3);
@@ -659,7 +667,14 @@ test('runner loss burst holds only pregate on that host, survives ticks and expi
   const rows = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map((s) => JSON.parse(s));
   expect(rows.filter((r) => r.ev === 'runner-loss-host-hold').map((r) => r.host)).toEqual(['minim5']);
   now += 29 * 60_000;
-  expect(dispatchOnce(store, kinds, deps()).launched.length).toBe(4);
+  expect(dispatchOnce(store, kinds, deps()).launched.length).toBe(1); // the new job can use the recovered host
+  runnersAlive = true;
+  add('another-new');
+  // The fresh check can run after the hold; the three retries must wait for another host.
+  expect(dispatchOnce(store, kinds, deps()).launched.length).toBe(1);
+  expect(store.list().filter(j => j.status === 'queued').length).toBe(3);
+  const elsewhere = dispatchOnce(store, kinds, { ...deps(), alive: () => true, room: () => [{ host: 'other', free: 10 }], registryHosts: () => new Set(['other', 'minim5']) });
+  expect(elsewhere.launched.length).toBe(3); // the three failed checks need a different host
 });
 
 // HOST-HEALTH-ONE-WRITER-GUARDIAN: the desk reports transport failures to the guardian's observation stream — a refused push
@@ -711,6 +726,13 @@ test('a question about a landed pull request is not ended because that pull requ
   const ended = cancelStaleHeadJobs(store, kinds, () => ({ fetchedAtMs: 1_000, heads: new Map() }), 2_000, 'hq0', () => {});
   expect(ended.map(e => e.key)).toEqual([train]);
   expect(store.read(landed)?.status).toBe('queued');
+  const compareStore = fileDeskStore(mkdtempSync(join(tmpdir(), 'gate-desk-hand-compare-')), () => 0);
+  dirs.push(compareStore.root);
+  const cmp = submit(compareStore, kinds, { kind: 'cheap-check', by: 'hand-line', params: { pr: '3', head: 'c'.repeat(40), main: '1'.repeat(40) } }, 0).job;
+  let reads = 0;
+  expect(cancelStaleHeadJobs(compareStore, kinds, () => { reads += 1; return { fetchedAtMs: 1_000, heads: new Map() }; }, 2_000, 'hq0', () => {})).toEqual([]);
+  expect(reads).toBe(0);
+  expect(compareStore.read(cmp.key)?.status).toBe('queued');
 });
 
 test('cheap-check runs at most one check per server at a time through desk placement', () => {

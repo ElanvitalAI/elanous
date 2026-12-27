@@ -23,7 +23,7 @@ test('release event is emitted only after successful npm publication', async () 
     writeFileSync(file, `graph_id: demo-release\nversion: 1\nentry_node: npm-publish\nterminal_nodes: [done]\nnodes:\n  - { node_id: npm-publish, kind: gate, recipe: 'handler:fixture-npm', max_visits: 1 }\n  - { node_id: published, kind: gate, recipe: 'handler:release-published', max_visits: 1, emits: [release.published] }\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: npm-publish, on: outcome, map: { ok: published } }\n  - { from: published, on: outcome, map: { ok: done } }\n`);
     const bus = createGraphEventBus(); bus.registerType('release.published');
     const events: unknown[] = []; bus.subscribe(event => { if (event.type === 'release.published') events.push(event); });
-    const state = await runGraph(file, { runId: 'r1', eventBus: bus, graphEventTriggerRoot: root, deps: { root, inProcessHandlers: { 'fixture-npm': () => ({ ok: true, outcome: 'ok', result: { outcome: 'ok', npm: 'published' } }) } }, input: { version: '1.2.3' } });
+    const state = await runGraph(file, { madeByUs: true, runId: 'r1', eventBus: bus, graphEventTriggerRoot: root, deps: { root, inProcessHandlers: { 'fixture-npm': () => ({ ok: true, outcome: 'ok', result: { outcome: 'ok', npm: 'published' } }) } }, input: { version: '1.2.3' } });
     expect(state.status).toBe('done');
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ type: 'release.published', data: { releaseRunId: 'r1', version: '1.2.3' } });

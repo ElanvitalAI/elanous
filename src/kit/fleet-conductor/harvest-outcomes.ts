@@ -4,7 +4,9 @@ import type { GoalOutcome } from './execution-yield.js';
 import { BODY, FINE, loadCausePolicy, nameFailures, UNNAMED } from './failure-causes.js';
 
 export function allowsEvidenceClose(g: GoalRow): boolean {
-  return /without (?:opening )?(?:a )?PR|no[- ]PR/i.test(g.done)
+  // Require an affirmative permission and refuse explicit PR requirements, including negated permissions.
+  if (/\b(?:do not|don't|never|cannot|can't|must not|may not|not)\b[^.\n;]*\b(?:without (?:opening )?(?:a )?PR|no[- ]PR)\b|\bPR\s+(?:is\s+)?(?:required|mandatory)\b/i.test(g.done)) return false;
+  return /\b(?:may|can|allowed to)\b[^.\n;]*\bwithout (?:opening )?(?:a )?PR\b|\bno[- ]PR\s+(?:is\s+)?(?:allowed|permitted)\b/i.test(g.done)
     || !!(g.kind === 'main-red' && g.external && g.why?.startsWith('failure-inbox '));
 }
 
@@ -92,9 +94,10 @@ export function harvestOutcomes(b: BatchRow, goals: Record<string, GoalRow>, env
     const cls = environment.has(goal) ? 'environment' : !e ? 'lost' : e.state === 'continue' ? (savedClockCommit(e) ? 'continue' : 'agent-fail') : b.produced?.[goal] || (g?.batch === b.id && g.status === 'done' && g.pr) ? 'pr' : handedOver(g, b.id) ? 'handed-over' : evidenceClose(g, e) ? 'closed-with-evidence' : noChange(e) && (e.state === 'done' || !failure || OPEN_CAUSE.includes(failure.cls)) ? 'no-change'
       : g?.batch === b.id && g.status === 'done' && g.why?.startsWith('not opened:') ? 'verified-elsewhere'
       : e.state === 'timeout' ? 'timeout' : e.state === 'refused' ? 'preflight' : p.autopsy.classes.find(c => c.cls === failure?.cls)?.outcome ?? 'agent-fail';
-    return { goal, ...(e?.graphRunId ? { graphRunId: e.graphRunId } : {}), ...(e?.stageTimings ? { stageTimings: e.stageTimings } : {}), class: cls, reason: e ? e.summary || (e.reason !== 'ok' && e.reason) || `empty envelope summary (${e.state})` : missing,
+    return { goal, ...(e ? { reportedReason: e.reportedReason ?? '', failureStage: e.stage ?? 'unclassified', bodyLastLine: (e.reply || e.summary || '').trim().split(/\r?\n/).at(-1) ?? '' } : {}), ...(e?.graphRunId ? { graphRunId: e.graphRunId } : {}), ...(e?.stageTimings ? { stageTimings: e.stageTimings } : {}), class: cls, reason: e ? e.summary || (e.reason !== 'ok' && e.reason) || `empty envelope summary (${e.state})` : missing,
       wallMin: measured(e?.measurement?.minutes) ?? measured((now.getTime() - Date.parse(b.at)) / 60_000),
       peakRssMb: measured(e?.rssPeakMb) ?? measured(e?.measurement?.rss_mb),
+      ...(measured(e?.toolCalls) !== null || measured(e?.measurement?.tool_calls) !== null ? { toolCalls: measured(e?.toolCalls) ?? measured(e?.measurement?.tool_calls) } : {}),
       ...(e?.measurement?.body_mb !== undefined ? { bodyPeakMb: measured(e.measurement.body_mb), checkPeakMb: measured(e.measurement.check_mb) } : {}),
       body: e?.body === 'subagent' || e?.measurement?.driver === 'subagent' ? 'subagent' : 'child-harness',
       ...(e?.brainRan ? { brainRan: e.brainRan } : {}),

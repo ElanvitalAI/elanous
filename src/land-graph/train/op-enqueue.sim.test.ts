@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { fileQueueStore } from './queue.js';
 import { classifyOpEnqueue, opEnqueueAutopsy, opEnqueueVerify, opEnqueueWrite } from './op-enqueue.js';
 
@@ -76,7 +76,7 @@ test('scene: a lock a killed writer left never blocks · a live writer holding i
 });
 
 test('graph shape: code · decision · hitl · verify · autopsy nodes, and the route rules name the facts words', () => {
-  const g = parse(readFileSync(join(import.meta.dir, '../../../graphs/land/op-emergency-enqueue.yaml'), 'utf8')) as {
+  const g = readGraphFile(join(import.meta.dir, '../../../graphs/land/op-emergency-enqueue.yaml')) as {
     nodes: { node_id: string; kind: string; input?: { action?: string }; decision?: { rules: { when: string; choice: string }[]; default_choice: string } }[];
     edges: { from: string; map: Record<string, string> }[];
   };

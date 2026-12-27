@@ -392,3 +392,22 @@ test('a second maker in the same folder hands over its own files · the earlier 
     expect(third.outcome === 'done' || third.outcome === 'failed').toBe(true); // finished — never hung on /dev/zero
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a timed-out body rotates to the next body unless the parent signal is aborted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'body-timeout-'));
+  try {
+    const h = createBodyHandler({ installed: () => true, fallbackWeights: () => ({ codex: 1 }), doors: {
+      native: async () => ({ ended: 'timeout', text: 'native timed out' }),
+      mission: async (req) => { writeDoc(req.workdir, `${req.body}.md`); return { ended: 'ok', text: 'ok' }; },
+    } });
+    const rotated = await h({ graphId: 'g', runId: 'r1', nodeId: 'n', input: { body: 'elanous', ask: 'x', context: { workdir: dir } }, outputs: {} });
+    expect(rotated.outcome).toBe('done');
+    expect((rotated.evidence?.tried as { body: string; ended: string }[]).map(t => [t.body, t.ended])).toEqual([['elanous', 'timeout'], ['codex', 'ok']]);
+
+    const ac = new AbortController();
+    ac.abort('cancelled');
+    const aborted = await h({ graphId: 'g', runId: 'r2', nodeId: 'n', input: { body: 'elanous', ask: 'x', context: { workdir: dir } }, signal: ac.signal, outputs: {} });
+    expect(aborted.outcome).toBe('failed');
+    expect((aborted.evidence?.tried as { body: string; ended: string }[]).map(t => [t.body, t.ended])).toEqual([['elanous', 'timeout']]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

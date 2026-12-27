@@ -7,6 +7,11 @@
 // C3 the IT request names exactly the blocked domains · mutation — the alternatives dropped from the policy → C2 RED.
 // 🔗 내부 문서 `DESKTOP-APP`
 import type { SimWorldScenario } from '../types.js';
+import { Command } from 'commander';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { registerDoctorCommand } from '../../../cli/doctor-cli.js';
+import { embed, PS1 } from '../../../../scripts/network-preflight-embed.js';
 import { formatPreflightKo, preflightPolicy, runNetworkPreflight, type FetchLike, type PreflightPolicy, type PreflightReport } from '../../../cli/network-preflight.js';
 
 const BLOCKED = ['registry.npmjs.org', 'updates.elanous.ai'];
@@ -29,6 +34,8 @@ export function judge(report: PreflightReport): string | null {
   }
   const named = /Domains: (.*)$/m.exec(report.itRequest?.en ?? '')?.[1]?.split(', ').sort() ?? [];
   if (named.join() !== [...BLOCKED].sort().join()) return `IT request names ${named.join()}`;
+  const korean = /허용 대상 도메인: (.*)$/m.exec(report.itRequest?.ko ?? '')?.[1]?.split(', ').sort() ?? [];
+  if (korean.join() !== [...BLOCKED].sort().join()) return `Korean IT request: expected ${[...BLOCKED].sort().join()}; observed ${korean.join()}`;
   if (!formatPreflightKo(report).includes('고객 IT 요청 문안')) return 'Korean summary has no IT request';
   return null;
 }
@@ -41,6 +48,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const verdict = judge(report);
     ctx.recorder.event('desktop.network-preflight.blocked-two', { blocked: report.blocked, verdict });
     if (verdict) return { ok: false, diff: verdict };
+    // Exercise the shipped command without supplying a precomputed report. Only the network is faked.
+    const originalFetch = globalThis.fetch;
+    const output: string[] = [];
+    const exits: number[] = [];
+    try {
+      globalThis.fetch = firewall as unknown as typeof fetch;
+      const program = new Command();
+      registerDoctorCommand(program, { out: { log: (line) => { output.push(line); } }, setExitCode: (code) => { exits.push(code); } });
+      await program.parseAsync(['doctor', 'network', '--json'], { from: 'user' });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    let commandReport: PreflightReport;
+    try { commandReport = JSON.parse(output.join('\n')) as PreflightReport; }
+    catch { return { ok: false, diff: `doctor network: expected JSON report; observed ${output.join('\n')}` }; }
+    const commandVerdict = judge(commandReport);
+    ctx.recorder.event('desktop.network-preflight.doctor', { blocked: commandReport.blocked, verdict: commandVerdict, exits });
+    if (commandVerdict) return { ok: false, diff: `doctor network: expected both blocked hosts, usable alternatives and IT request; observed ${commandVerdict}` };
+    if (exits.join() !== '1') return { ok: false, diff: `doctor network: expected exit 1; observed ${exits.join() || 'no exit code'}` };
+    const script = readFileSync(PS1, 'utf8');
+    const yaml = readFileSync(join(process.cwd(), 'graphs/policies/network-preflight.yaml'), 'utf8');
+    if (embed(script, yaml) !== script) return { ok: false, diff: 'PowerShell embedded policy differs from YAML; run bun scripts/network-preflight-embed.ts' };
+    // A changed embedded threshold must be caught by the same comparison, without touching the shipped script.
+    const staleScript = script.replace(/"timeout_ms":(\d+)/, (_match, value: string) => `"timeout_ms":${Number(value) + 1}`);
+    if (staleScript === script || embed(staleScript, yaml) === staleScript) {
+      return { ok: false, diff: 'embedded policy mutation: expected mismatch with YAML; observed no mismatch' };
+    }
     // mutation — a policy without alternatives must turn the verdict RED (the scene can tell the fix apart)
     const bare: PreflightPolicy = { ...preflightPolicy(), targets: preflightPolicy().targets.map((t) => ({ ...t, alternatives: [] })) };
     const mutated = judge(await runNetworkPreflight({ policy: bare, fetchImpl: firewall, env: {}, platform: 'linux' }));
@@ -53,6 +87,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('desktop.network-preflight.windows-direct', { proxy: direct.proxy });
     if (direct.proxy.detected || direct.proxy.winhttp !== null) {
       return { ok: false, reason: 'Direct Windows access must not report a proxy', diff: JSON.stringify(direct.proxy) };
+    }
+    for (const host of ['grant.elanous.ai', 'chatgpt.com', 'auth.openai.com', 'api.openai.com']) {
+      const r = await runNetworkPreflight({
+        fetchImpl: async (url) => {
+          if (new URL(url).host === host) throw Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+          return { status: 200 };
+        },
+        env: {},
+        platform: 'linux',
+      });
+      const row = r.results.find((x) => x.host === host);
+      if (!row || row.status !== 'blocked' || !row.alternatives.some((a) => a.available)) {
+        return { ok: false, reason: `${host} has no usable alternative`, diff: JSON.stringify(row?.alternatives ?? []) };
+      }
+      if (!r.itRequest?.ko.includes(`허용 대상 도메인: ${host}`) || !r.itRequest?.en.includes(`Domains: ${host}`)) {
+        return { ok: false, reason: `${host} missing from IT request`, diff: JSON.stringify(r.itRequest) };
+      }
     }
     return { ok: true };
   },

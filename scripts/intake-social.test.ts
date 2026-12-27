@@ -3,6 +3,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { weaveFromOldForm } from '../src/graph-v2/from-old-form.js';
+import { graphDocument, readGraphFile } from '../src/graph-v2/graph-document.js';
 import { buildIntakeDigest, renderDigestMarkdown } from '../src/intake-plane/digest.js';
 import { intakeCheckInvocation, parseCommunityReport, parseOmniCrawlPayload, runIntakeCheckCli, runIntakeSocial } from './intake-social.js';
 
@@ -171,11 +173,23 @@ test('INTAKE-SOCIAL: 하루 상한(8점)을 넘는 동향은 상한까지만 쓴
 });
 
 test('INTAKE-SOCIAL: daily graph 는 news → social → registered sources → ingest 로 배선하고 등록된 명령을 쓴다', () => {
-  const graph = parseYaml(readFileSync(join(import.meta.dir, '../graphs/intake/intake-daily.yaml'), 'utf8'));
+  type DailyGraph = {
+    nodes: Array<{ node_id: string; recipe?: string }>;
+    edges: Array<{ from: string; map?: Record<string, string> }>;
+  };
+  const dailyPath = join(import.meta.dir, '../graphs/intake/intake-daily.yaml');
+  const graph = readGraphFile(dailyPath) as DailyGraph;
+  const weaveGraph = graphDocument(
+    weaveFromOldForm(readFileSync(dailyPath, 'utf8')).text,
+    dailyPath,
+    { justToShow: true },
+  ) as DailyGraph;
   const recipes = parseYaml(readFileSync(join(import.meta.dir, '../graphs/intake/recipes.yaml'), 'utf8'));
-  expect(graph.nodes.find((node: { node_id: string }) => node.node_id === 'social').recipe).toBe('cmd:intake-social');
-  expect(graph.edges.find((edge: { from: string }) => edge.from === 'news').map).toEqual({ ok: 'social', fail: 'social' });
-  expect(graph.edges.find((edge: { from: string }) => edge.from === 'social').map).toEqual({ ok: 'registered-sources', fail: 'registered-sources' });
-  expect(graph.edges.find((edge: { from: string }) => edge.from === 'registered-sources').map).toEqual({ ok: 'ingest', fail: 'ingest' });
+  for (const current of [graph, weaveGraph]) {
+    expect(current.nodes.find((node) => node.node_id === 'social')?.recipe).toBe('cmd:intake-social');
+    expect(current.edges.find((edge) => edge.from === 'news')?.map).toEqual({ ok: 'social', fail: 'social' });
+    expect(current.edges.find((edge) => edge.from === 'social')?.map).toEqual({ ok: 'registered-sources', fail: 'registered-sources' });
+    expect(current.edges.find((edge) => edge.from === 'registered-sources')?.map).toEqual({ ok: 'ingest', fail: 'ingest' });
+  }
   expect(recipes['intake-social'].command).toContain('scripts/intake-social.ts');
 });

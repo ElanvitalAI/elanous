@@ -20,15 +20,30 @@ export interface ArgRule {
 export interface SmartMergeGraphPolicy {
   headMoveCooldownMin: number;
   headMoveBackoffMaxMin: number;
+  /** refusals of one head before its turn ends (a new head starts over) */
+  headMoveTriesMax: number;
   /** the same refusal this many times in a row → one signal to the landing owner */
   headMoveSameRefusalSignal: number;
+  /** words of a hold that says the work itself is not wanted: such a pull request is not solved */
+  headMoveHeldNever: string[];
+  /** a held pull request is solved only when nobody pushed to it for this long */
+  headMoveHeldQuietMin: number;
+  /** the short tick's silence after which the land tick moves the line of clashes itself */
+  headMoveClockAliveMin: number;
+  /** how old the list of open pull requests may be that clashes are handed out from, minutes */ headMoveListMaxMin: number;
+  /** seconds of one turn spent on counting the conflict blocks of heads nobody counted yet */ headMoveSizeSec: number;
+  /** the short clock works every other turn once the 5-minute load, or the length of a turn, has been over these for so many minutes */
+  headMoveBusyLoad: number; headMoveSlowSec: number; headMoveBusyMin: number;
   autoMergeTarget: number;
   merge: { maxMainMoves: number; llmRetries: number; staleBehind: number };
   semantic: { minSharedSymbols: number };
   /** `resolver` = the resolver's version — ARG success facts count only runs of this version (a new resolver starts fresh) */
   llm: { brains: string[]; contextMainCommits: number; contextMaxChars: number; resolver: string;
     /** files at or over this many chars are resolved conflict block by conflict block (bytes outside the blocks untouched) · 0 = always */
-    hunkFirstMinChars: number };
+    hunkFirstMinChars: number;
+    /** on a check server: HQ relay backends asked in this order · the same for files of security, secrets, money, deletion */
+    /** lost imports, comments and sentences another brain may answer for, per file · 0 = every lost line refuses */ goneLinesMax: number;
+    relayBrains: string[]; relayBrainsGuarded: string[]; /** the backend that answers when a named one is off: asked on its own, never in place of a refusal */ relayBrainElse: string; /** dollars one solve may spend on a backend paid per use; 0 = it is never asked */ relayPaidBatchUsd: number; /** seconds a check server waits for one answer of the relay */ relayAnswerSec: number; /** how often one brain is asked for one conflict block, the first time included */ blockTries: number };
   verify: { conflictMarkers: boolean; revertGuardMinLines: number; staleBase: boolean; typecheck: string; focusedTests: string };
   receipt: { maxAgeMin: number };
   arg: { windowH: number; lockTtlMin: number; rules: ArgRule[] };
@@ -39,7 +54,7 @@ export interface SmartMergeGraphPolicy {
   /** «which side wins / combine how» — the owning supervisor, asked when the LLM still drops main lines (before any human card). */
   owner: { waitS: number; fallback: string };
   /** a small follow-up edit the brain proposes when the resolved merge fails tsc / focused tests (adapt one side to the other's API). */
-  fixup: { maxFiles: number; maxChars: number };
+  fixup: { maxFiles: number; maxChars: number; /** lines one follow-up edit may change in one file */ maxLines: number };
 }
 
 const num = (v: unknown, what: string): number => {
@@ -73,17 +88,31 @@ export function parseSmartMergeGraphPolicy(text: string): SmartMergeGraphPolicy 
       ...(r.probe_every_min !== undefined ? { probeEveryMin: num(r.probe_every_min, `arg.rules[${i}].probe_every_min`) } : {}),
     };
   });
+  const names = (v: unknown, at: string): string[] => Array.isArray(v) ? v.map((b: unknown, i: number) => str(b, `${at}[${i}]`)) : [];
   const brains = Array.isArray(y.llm?.brains) ? y.llm.brains.map((b: unknown, i: number) => str(b, `llm.brains[${i}]`)) : [];
   if (!brains.length) throw new Error('smart-merge-graph policy: llm.brains must list at least one brain');
+  // CLASH-THIRD-BRAIN-IS-ASKED: a brain name without a backend was never asked on a check server (12-25: 27 of 29 refusals ended «hard=unavailable»)
+  const relayBrains = names(y.llm?.relay_brains, 'llm.relay_brains'), relayBrainElse = y.llm?.relay_brain_else === undefined ? '' : str(y.llm.relay_brain_else, 'llm.relay_brain_else');
+  if (relayBrains.length < brains.length) throw new Error(`smart-merge-graph policy: llm.relay_brains names ${relayBrains.length} backend(s) for ${brains.length} brains: «${brains[relayBrains.length]}» has none, so no check server could ask it`);
   return {
     headMoveCooldownMin: Math.max(1, Math.min(60, num(y.head_move_cooldown_min, "head_move_cooldown_min"))),
     headMoveBackoffMaxMin: Math.max(60, Math.min(1440, num(y.head_move_backoff_max_min, "head_move_backoff_max_min"))),
+    headMoveTriesMax: Math.max(1, Math.min(20, y.head_move_tries_max === undefined ? 3 : num(y.head_move_tries_max, 'head_move_tries_max'))),
     headMoveSameRefusalSignal: Math.max(2, Math.min(20, y.head_move_same_refusal_signal === undefined ? 3 : num(y.head_move_same_refusal_signal, 'head_move_same_refusal_signal'))),
+    headMoveHeldNever: names(y.head_move_held_never, 'head_move_held_never'),
+    headMoveHeldQuietMin: Math.max(30, Math.min(1440, num(y.head_move_held_quiet_min, 'head_move_held_quiet_min'))),
+    headMoveBusyLoad: num(y.head_move_busy_load, 'head_move_busy_load'), headMoveSlowSec: num(y.head_move_slow_sec, 'head_move_slow_sec'), headMoveBusyMin: num(y.head_move_busy_min, 'head_move_busy_min'),
+    headMoveListMaxMin: Math.max(1, Math.min(14, num(y.head_move_list_max_min, 'head_move_list_max_min'))), // not-policy: under the 900 s the list reader itself keeps (gh-governor.yaml stale_max_sec)
+    headMoveSizeSec: Math.min(120, num(y.head_move_size_sec, 'head_move_size_sec')), // not-policy: a turn holds the lock of the line
+    headMoveClockAliveMin: Math.max(10, Math.min(120, num(y.head_move_clock_alive_min, 'head_move_clock_alive_min'))),
     autoMergeTarget: Math.min(1, num(y.auto_merge_target, 'auto_merge_target')),
     merge: { maxMainMoves: num(y.merge?.max_main_moves, 'merge.max_main_moves'), llmRetries: num(y.merge?.llm_retries, 'merge.llm_retries'), staleBehind: num(y.merge?.stale_behind, 'merge.stale_behind') },
     semantic: { minSharedSymbols: num(y.semantic?.min_shared_symbols, 'semantic.min_shared_symbols') },
     llm: { brains, contextMainCommits: num(y.llm?.context_main_commits, 'llm.context_main_commits'), contextMaxChars: num(y.llm?.context_max_chars, 'llm.context_max_chars'), resolver: str(y.llm?.resolver, 'llm.resolver'),
-      hunkFirstMinChars: y.llm?.hunk_first_min_chars === undefined ? 0 : num(y.llm.hunk_first_min_chars, 'llm.hunk_first_min_chars') },
+      hunkFirstMinChars: y.llm?.hunk_first_min_chars === undefined ? 0 : num(y.llm.hunk_first_min_chars, 'llm.hunk_first_min_chars'),
+      relayBrains, relayBrainElse, relayPaidBatchUsd: y.llm?.relay_paid_batch_usd === undefined ? 0 : Math.max(0, num(y.llm.relay_paid_batch_usd, 'llm.relay_paid_batch_usd')), relayBrainsGuarded: names(y.llm?.relay_brains_guarded, 'llm.relay_brains_guarded'), relayAnswerSec: num(y.llm?.relay_answer_sec, 'llm.relay_answer_sec'),
+      goneLinesMax: Math.max(0, Math.min(2, y.llm?.gone_lines_max === undefined ? 0 : num(y.llm.gone_lines_max, 'llm.gone_lines_max'))),
+      blockTries: Math.max(1, Math.min(6, y.llm?.block_tries === undefined ? 1 : num(y.llm.block_tries, 'llm.block_tries'))) },
     verify: {
       conflictMarkers: y.verify?.conflict_markers !== false, revertGuardMinLines: num(y.verify?.revert_guard_min_lines, 'verify.revert_guard_min_lines'),
       staleBase: y.verify?.stale_base !== false, typecheck: str(y.verify?.typecheck, 'verify.typecheck'), focusedTests: str(y.verify?.focused_tests, 'verify.focused_tests'),
@@ -98,7 +127,7 @@ export function parseSmartMergeGraphPolicy(text: string): SmartMergeGraphPolicy 
       waitS: num(y.intent?.wait_s, 'intent.wait_s'), maxChars: num(y.intent?.max_chars, 'intent.max_chars'), mainBodies: num(y.intent?.main_bodies, 'intent.main_bodies'),
     },
     owner: { waitS: num(y.owner?.wait_s, 'owner.wait_s'), fallback: str(y.owner?.fallback, 'owner.fallback') },
-    fixup: { maxFiles: num(y.fixup?.max_files, 'fixup.max_files'), maxChars: num(y.fixup?.max_chars, 'fixup.max_chars') },
+    fixup: { maxFiles: num(y.fixup?.max_files, 'fixup.max_files'), maxChars: num(y.fixup?.max_chars, 'fixup.max_chars'), maxLines: num(y.fixup?.max_lines, 'fixup.max_lines') },
   };
 }
 
@@ -250,7 +279,7 @@ export interface SmartMergeReceipt {
   main: string;
   status: 'merged' | 'up-to-date';
   state: MergeState;
-  resolutions: { path: string; type: string; brain?: string }[];
+  resolutions: { path: string; type: string; brain?: string; /** lines of the branch that main's stand for, in a test or scene */ gone?: string[]; /** what does the work of the lines in `gone`, by another brain's word */ covered?: string }[];
   verify: { markers: 'ok' | 'skipped'; revertGuard: 'ok'; staleBase: 'ok' | 'skipped'; moved: number; checks: 'green' | 'unmeasured' | 'skipped'; detail: string };
   runId?: string;
   at: string;
@@ -293,14 +322,15 @@ export function parseOwnerAnswer(text: string | null | undefined): OwnerVerdict 
 }
 
 /** A follow-up edit the brain proposed: only files it was shown, no markers, inside the size cap. Pure. */
-export function acceptFixup(shown: readonly string[], edits: Record<string, string> | null, maxChars: number, hasMarkers: (t: string) => boolean): { ok: true; files: string[] } | { ok: false; why: string } {
+export function acceptFixup(shown: readonly string[], edits: Record<string, string> | null, maxChars: number, hasMarkers: (t: string) => boolean,
+  /** what counts against the cap for one file: the text that is new in it · absent = the whole file */ sizeOf: (path: string, text: string) => number = (_, text) => text.length): { ok: true; files: string[] } | { ok: false; why: string } {
   if (!edits) return { ok: false, why: 'no follow-up edit proposed' };
   const files = Object.keys(edits);
   if (!files.length) return { ok: false, why: 'empty follow-up edit' };
   const allowed = new Set(shown);
   const foreign = files.filter((f) => !allowed.has(f));
   if (foreign.length) return { ok: false, why: `edit outside the shown files: ${foreign.join(', ')}` };
-  const total = files.reduce((n, f) => n + edits[f]!.length, 0);
+  const total = files.reduce((n, f) => n + sizeOf(f, edits[f]!), 0);
   if (total > maxChars) return { ok: false, why: `edit ${total} chars over the cap ${maxChars}` };
   const marked = files.filter((f) => hasMarkers(edits[f]!));
   if (marked.length) return { ok: false, why: `conflict markers in the edit: ${marked.join(', ')}` };

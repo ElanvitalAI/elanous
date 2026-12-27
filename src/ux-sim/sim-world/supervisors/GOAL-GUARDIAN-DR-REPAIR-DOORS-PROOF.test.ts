@@ -57,7 +57,11 @@ test('golden RED revives once, survives restart, verifies the new boot test', ()
   expect(s.tick(1)).toContain('awaiting ledger');
   expect(s.fires()).toHaveLength(1);
   expect(s.attempts()).toEqual(['pending']);
-  expect(s.tick(10, drFromTsv(ledger + '2026-12-19 09:09:00\tok\n', golden)!)).toContain('verified');
+  const receipt = drFromTsv(ledger + '2026-12-19 09:09:00\tok\n', golden)!;
+  expect(s.tick(10, receipt)).toContain('awaiting ledger');
+  expect(s.tick(74, receipt)).toContain('awaiting ledger');
+  expect(s.attempts()).toEqual(['pending']);
+  expect(s.tick(75, receipt)).toContain('verified');
   expect(s.attempts()).toEqual(['verified']);
   expect(s.posts.size).toBe(0);
 });
@@ -78,7 +82,12 @@ test('backup RPO queues the tail and verifies a new SAME receipt', () => {
   expect(s.tick(0, red)).toContain('queued');
   expect(s.fires()).toHaveLength(1);
   const receiptAt = tailReceipt('2026-12-19 09:00\ttail\t-\t-\t0\t0\tSAME\n');
-  expect(s.tick(3, { ...red, ok: true, at: new Date(Date.parse(start) + 17000).toISOString(), receiptAt })).toContain('verified');
+  const recovered: DrIn = { ...red, ok: true, at: '2026-12-19T00:00:17.000Z', receiptAt };
+  expect(s.tick(3, recovered)).toContain('awaiting ledger');
+  expect(s.tick(19, recovered)).toContain('awaiting ledger');
+  expect(s.attempts()).toEqual(['pending']);
+  expect(s.tick(20, recovered)).toContain('verified');
+  expect(s.attempts()).toEqual(['verified']);
   expect(s.posts.size).toBe(0);
 });
 

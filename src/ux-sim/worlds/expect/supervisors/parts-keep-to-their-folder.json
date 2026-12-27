@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PARTS-KEEP-TO-THEIR-FOLDER": {
+      "expect": "green",
+      "reason": "Partial evidence: document envelope paths are validated before copying.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

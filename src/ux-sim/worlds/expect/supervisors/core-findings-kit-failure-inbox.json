@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-KIT-FAILURE-INBOX": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "CORE-FINDINGS-KIT-FAILURE-INBOX: all 5 cases verified through shipped entry points (C1, C2, C3a, C3b disproven, C3c)."
+    }
+  }
+}

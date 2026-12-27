@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-HOW-FULL-REST-C1": {
+      "expect": "green",
+      "reason": "The real chat panel displays reported capacity and distinguishes missing data from zero.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

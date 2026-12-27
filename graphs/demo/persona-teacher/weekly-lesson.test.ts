@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../../../src/graph-v2/graph-document.js';
 import { applyDecidedApprovals, raiseApprovalCard } from '../../../src/graph-runner/graph-approval-card.js';
 import { graphTick } from '../../../src/graph-runner/graph-tick.js';
 import { latestGraphRun, type GraphRunState } from '../../../src/graph-runner/runner.js';
@@ -145,15 +145,15 @@ named('SW-PERSONA-TEACHER-WEEKLY-FU: 초 단위 스케줄 지터는 허용하고
 });
 
 named('SW-PERSONA-TEACHER-WEEKLY-FU: weekly-lesson·lesson-pack 선언이 로드되고 일요일 20:00 KST 주간 슬롯과 승인·유닛 호출을 담는다', () => {
-  const weekly = parseGraphTemplateYaml(readFileSync(GRAPH, 'utf8'), 'weekly-lesson.yaml');
+  const weekly = parseGraphTemplateYaml(readFileSync(GRAPH, 'utf8'), 'weekly-lesson.yaml', GRAPH);
   expect(weekly.errors).toEqual([]);
-  const declaration = parseYaml(readFileSync(GRAPH, 'utf8')) as { loop: { trigger: { cron: string; timezone: string } }; graph_id: string };
+  const declaration = readGraphFile(GRAPH) as { loop: { trigger: { cron: string; timezone: string } }; graph_id: string };
   expect(declaration.graph_id).toBe('weekly-lesson');
   expect(declaration.loop.trigger).toEqual({ cron: '0 20 * * 0', timezone: 'Asia/Seoul' });
   expect(weekly.template?.nodes.find((node) => node.nodeId === 'teacher-approval')).toMatchObject({ kind: 'hitl', recipe: 'approval:teacher' });
   expect(weekly.template?.nodes.find((node) => node.nodeId === 'lesson-pack')).toMatchObject({ kind: 'subgraph', call: 'lesson-pack@1' });
 
-  const pack = parseGraphTemplateYaml(readFileSync(LESSON_PACK, 'utf8'), 'lesson-pack.yaml');
+  const pack = parseGraphTemplateYaml(readFileSync(LESSON_PACK, 'utf8'), 'lesson-pack.yaml', LESSON_PACK);
   expect(pack.errors).toEqual([]);
   expect(pack.template?.unit).toEqual({ inputs: ['select-next'], outputs: ['lesson'], exits: ['ok', 'fail'] });
 });

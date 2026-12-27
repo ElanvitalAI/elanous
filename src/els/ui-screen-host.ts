@@ -57,7 +57,7 @@ export function bindValue(uri: string, values: UiValues): unknown {
   return at;
 }
 
-const ARRAY_KEY: Readonly<Record<string, string>> = { list: 'items', table: 'rows', log: 'lines', sparkline: 'values', bar: 'values' };
+const ARRAY_KEY: Readonly<Record<string, string>> = { list: 'items', table: 'rows', log: 'lines', sparkline: 'values', bar: 'values', chart: 'values' };
 
 /** Arrays fill the primitive's data key · objects spread into its config · scalars are `value` · missing = «—» (empty data). */
 export function applyBound(type: string, config: Readonly<Record<string, unknown>>, value: unknown): Record<string, unknown> {

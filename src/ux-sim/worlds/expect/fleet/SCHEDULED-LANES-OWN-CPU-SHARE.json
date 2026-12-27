@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/SCHEDULED-LANES-OWN-CPU-SHARE":{"expect":"green","greenSince":"LATE-01","reason":"Scheduled runs use their own CPU shares without changing admission or single-flight behavior."}}}

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GATE-DESK-AVOID-NORMALIZE
+    module: src/ux-sim/sim-world/ops/gate-desk-avoid-normalize.ts

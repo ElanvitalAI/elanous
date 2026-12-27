@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-UP-SCENE-RED-0-4-25": {
+      "expect": "green",
+      "greenSince": "2026-12-25 JUDGE-UP-SCENE-RED-0-4-25",
+      "reason": "Reproduces scene-red on FU-MAIN-356E3F7B0A8A3C19DE7C and verifies that scoping failure-inbox working-board reads to the universe root keeps ops/FU-MAIN-356E3F7B0A8A3C19DE7C green across release bumps while preserving the scene-red sign check."
+    }
+  }
+}

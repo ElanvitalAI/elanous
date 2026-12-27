@@ -76,6 +76,8 @@ export interface SimWorldScenario {
   /** Literal id from the design table, e.g. 'M01', 'A03', 'B14'. */
   readonly id: string;
   readonly title: string;
+  /** Reality of the brain path exercised by this scene, not a claim that a real turn completed. */
+  readonly brainPath?: { readonly door: 'real' | 'scripted'; readonly network: 'real' | 'scripted'; readonly provider: 'real' | 'scripted' };
   /** Device ids this scenario needs; each must be exported by some loaded module, or the run is `infra-error`. */
   readonly devices?: readonly string[];
   /** Engines this scenario supports. Default ['legacy', 'graph'] (engine-agnostic). */
@@ -98,7 +100,9 @@ export interface SimWorldScenarioContext extends SimWorldDeviceContext {
  */
 /** Name deliberately points missing-diff diagnostics at the authoring helper. */
 export type SimWorldFailureUseSimWorldFailure = { readonly ok: false; readonly diff: string; readonly reason?: string };
-export type SimWorldScenarioOutcome = { readonly ok: true } | SimWorldFailureUseSimWorldFailure;
+export type SimWorldBrainTurn = { readonly status: 'completed'; readonly id: string; readonly provider: string }
+  | { readonly status: 'timeout'; readonly reason: string };
+export type SimWorldScenarioOutcome = ({ readonly ok: true } | SimWorldFailureUseSimWorldFailure) & { readonly brainTurn?: SimWorldBrainTurn };
 
 /** Construct a failure without dropping the required observed-vs-expected diff. */
 export function simWorldFailure(diff: string, reason?: string): SimWorldFailureUseSimWorldFailure {
@@ -187,6 +191,9 @@ export interface SimWorldVerdictRecord {
   readonly diffFirstLine: string | null;
   /** The literal red reason the scenario reported (fail outcomes only), else null. */
   readonly observedReason: string | null;
+  /** Undeclared paths are conservatively scripted; this does not establish a completed real turn. */
+  readonly brainPath?: { readonly door: 'real' | 'scripted'; readonly network: 'real' | 'scripted'; readonly provider: 'real' | 'scripted' };
+  readonly brainTurn?: SimWorldBrainTurn;
 }
 
 /** sim-world-expect.json — one row per `<world>/<scenario>` or `<world>/<scenario>@<engine>`. */

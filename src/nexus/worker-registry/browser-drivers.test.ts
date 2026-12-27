@@ -16,6 +16,7 @@ import {
   type ExecFn,
   type ExecResult,
 } from './browser-drivers.js';
+import type { VisitDriverPort } from '../../browser-contract/contract.js';
 
 const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const dirs: string[] = [];
@@ -74,6 +75,12 @@ describe('ego lite driver', () => {
 });
 
 describe('Aside driver', () => {
+  test('browser drivers satisfy the browser contract visit port', () => {
+    const driver = createAsideDriver({ provider: 'aside', command: 'aside', profile: 'work', account: null, exec: fakeExec({}).exec, which: () => '/bin/aside' });
+    const visitDriver: VisitDriverPort = driver;
+    expect(visitDriver).toBe(driver);
+  });
+
   test('without an explicit profile it refuses and never starts Aside', async () => {
     const f = fakeExec({});
     const d = createAsideDriver({ provider: 'aside', command: 'aside', profile: null, account: null, exec: f.exec, which: () => '/bin/aside' });
@@ -90,6 +97,13 @@ describe('Aside driver', () => {
     expect(f.calls[0]!.args[5]).toContain('openTab(');
     expect(res.session).toEqual({ provider: 'aside', isolation: 'human', profile: 'prof-test', ownership: 'agent-tab', foreignTabs: null });
     expect(existsSync(res.screenshotPath!)).toBe(true);
+  });
+  test('a success line cannot hide a timed out or failed Aside process', async () => {
+    const success = mark({ ok: true, url: 'https://example.test/', title: 'T', text: 'body', shotB64: PNG_1PX });
+    for (const [result, code] of [[{ stdout: success, exitCode: null, timedOut: true }, 'timeout'], [{ stdout: success, exitCode: 1 }, 'provider-error']] as const) {
+      const d = createAsideDriver({ provider: 'aside', command: 'aside', profile: 'p', account: null, exec: fakeExec(result).exec, which: () => 'x' });
+      expect(await d.visit(req(tmp())).then(() => 'ok', (e) => e.code)).toBe(code);
+    }
   });
   test('an old Aside CLI without profile selection is a missing feature', async () => {
     const f = fakeExec({ exitCode: 1, stderr: "error: unknown option '--profile'" });

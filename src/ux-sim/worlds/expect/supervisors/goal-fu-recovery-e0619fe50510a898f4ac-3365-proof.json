@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-E0619FE50510A898F4AC-3365-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Main has none of the #51796 type errors, resumed codex-exec turns stop at account line, and removing #52521 reproduces TS2554/TS2345 and runtime failure."
+    }
+  }
+}

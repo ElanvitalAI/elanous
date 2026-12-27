@@ -3,9 +3,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGraphTemplateYaml } from '../../src/self-implement/graph-yaml.js';
 import { BROLL } from '../../src/video-pipeline/recipes/broll.js';
+import { oldFormText } from '../../src/graph-v2/graph-document.js';
+import { weaveFromOldForm } from '../../src/graph-v2/from-old-form.js';
+import { lowerGraphV2 } from '../../src/graph-v2/lower.js';
 
 const file = join(import.meta.dir, 'broll-line.yaml');
-const parsed = parseGraphTemplateYaml(readFileSync(file, 'utf8'), 'broll-line.yaml');
+const parsed = parseGraphTemplateYaml(oldFormText(readFileSync(file, 'utf8'), file), 'broll-line.yaml', file);
 const spec = parsed.template!;
 
 const recipes = [
@@ -25,6 +28,26 @@ const routes: Record<string, Record<string, string>> = {
 };
 
 describe('broll-line declaration', () => {
+  test('old form and Weave preserve the broll contract', () => {
+    const old = oldFormText(readFileSync(file, 'utf8'), file);
+    const converted = weaveFromOldForm(old, { trusted: true });
+    expect(converted.notCarried).toEqual([]);
+    const results = [parseGraphTemplateYaml(old, file, file), lowerGraphV2(converted.text, { trustedRecipes: true })];
+    for (const result of results) {
+      expect(result.errors).toEqual([]);
+      const graph = result.template!;
+      expect(graph.graphId).toBe('broll-line');
+      expect(graph.entryNode).toBe('align');
+      expect(graph.terminalNodes).toEqual(['delivered', 'skipped', 'blocked', 'unobserved']);
+      expect(Object.fromEntries(graph.edges.map(edge => [edge.from, edge.map]))).toEqual(routes);
+      for (const [id, recipe, tools, inputs, outputs] of recipes) {
+        const node = graph.nodes.find(item => item.nodeId === id)!;
+        expect(node.recipe).toBe(recipe);
+        expect(node.contract).toEqual({ inputs, tools, outputs });
+        expect(node.maxVisits).toBe(2);
+      }
+    }
+  });
   test('parses with the five contract-bearing recipes and four terminal nodes', () => {
     expect(parsed.errors).toEqual([]);
     expect(spec.graphId).toBe('broll-line');

@@ -13,6 +13,7 @@ import type { GoalContract } from '../kit/goal-contract/index.js';
 // · src/land-graph/cell-link.ts bindsCell) — a mention in the evidence alone is never the cell's PR.
 // JUDGE-GREEN-PR-BINDING-LEGACY (11-28): the split is the kit's boundPrs (src/land-graph/pr-binding.ts), the same one green-triage
 // uses · a legacy PR binds by the cell's own evidence (graphs/policies/pr-binding.yaml own_evidence).
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -23,6 +24,7 @@ import { boundPrs } from '../land-graph/pr-binding.js';
 import { PR_BINDING_POLICY } from '../land-graph/pr-binding-policy.js';
 import { loadGreenRules, type FocusedOkRule, type GreenRules } from './cards.js';
 import { loadSimEvidencePolicy, syntheticOrLiveMarker, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
+import type { ProofState } from '../kit/cell-proof/index.js';
 import { loadJudgeStandards } from '../kit/judge-standards/index.js';
 
 export type Security4Class = 'auth' | 'secret' | 'remote-exec' | 'destroy';
@@ -36,6 +38,7 @@ export const SECURITY4_FALLBACK: Security4Table = [
   { cls: 'auth', re: /^src\/(auth|oauth|members)\/|^src\/els\/(server-auth|holder)|(^|\/)(auth(?!or(?!i[sz]))|oauth|login)[^/]*(\/|$)/i },
   { cls: 'auth', re: /^src\/org\/(land-authority|org-map)\.ts$|^seat-state\/OP\/tools\/[^/]*(land|waiver)[^/]*\.(sh|ts|py|mjs)$/i },
   { cls: 'secret', re: /^src\/secret\/|(^|\/)[^/]*(secrets?|credentials?|creds?|keychain|api-?keys?)([-_./]|$)/i },
+  { cls: 'secret', re: /^src\/onboarding\/[^/]*(key|secret|sign-in|connect|wiring|brain-route)[^/]*\.ts$|^src\/cli\/(ai-connect|vault)-|^src\/(nexus\/(api|members)\/vault|setup\/service-key)-|^apps\/desktop\/src\/(vault|key)-/i },
   { cls: 'remote-exec', re: /^src\/(pty|pty-shell|shell-primitive|shell-runner|ssh|exec-requests|skills\/tools\/shell)([-_./]|$)|^scripts\/[^/]*deploy|(^|\/)[^/]*(pty|spawn|remote-exec)[^/]*\.(ts|tsx|sh|py)$/i },
   { cls: 'destroy', re: /^src\/disk-steward\/|(^|\/)[^/]*(purge|wipe|destroy|rm-?rf)[^/]*$/i },
 ];
@@ -115,8 +118,11 @@ export interface PrFacts {
   readonly reviewCarriedFrom?: string;
   readonly reviewCarryWhy?: string;
   readonly reviewSceneAbsent?: readonly string[];
+  /** EARLIER-FINDING-GONE-FROM-MAIN: the findings that alone keep the review of this landing from being clear. */
+  readonly reviewOpenCore?: readonly string[];
+  readonly reviewLeft?: readonly string[];
   /** JUDGE-READS-EDGE-RULING: how many open findings DIRECTOR's ruling closed, and when it was written. */
-  readonly reviewEdgeRuled?: { readonly count: number; readonly at: string; readonly fixed?: { readonly count: number; readonly at: string } };
+  readonly reviewEdgeRuled?: { readonly count: number; readonly at: string; readonly fixed?: { readonly count: number; readonly at: string }; readonly weak?: { readonly count: number; readonly at: string; readonly scenes: readonly string[] } };
   /** JUDGE-GREEN-PR-BINDING: what the PR says about itself (body «칸» · title · branch · its post-merge sweep row);
    *  null = unknown (body not read yet · not merged) → the PR counts for no cell. */
   readonly binding: PrCellBinding | null;
@@ -133,6 +139,10 @@ export interface PrFacts {
   /** QA-UP-JUDGE-SIGN-REFUSED-B5545E: PR body & head branch for writer resolution (avoids coordinator-bypassing OP fallback). */
   readonly body?: string | null;
   readonly headRef?: string | null;
+  /** JUDGE-READS-THE-FILES-THAT-LANDED: landing commit on main whose parent diff populated `files` (absent = PR-page list). */
+  readonly filesLanding?: string;
+  /** JUDGE-READS-THE-FILES-THAT-LANDED: true when the landing commit or its parent could not be read (PR-page `files` kept, never signed on them). */
+  readonly landingFilesUnread?: boolean;
 }
 
 /** The receipt as judged (from the land graph's Receipt · src/cli/land-graph-cli.ts defaultLandDeps().receipt). */
@@ -183,8 +193,15 @@ export const isE4Cell = (id: string): boolean => /-E4$/iu.test(id.trim());
 const e4RunId = (line: string): string => /^(?:E4 sim receipt — )(sim-scene-\w+\/\d+)\b/u.exec(line)?.[1] ?? /runId (\S+)/u.exec(line)?.[1] ?? 'evidence-run';
 
 export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rules: GreenRules = GREEN_RULES,
-  stampedRows?: (cell: CellIn, facts: ReadonlyMap<number, PrFacts>) => boolean | string): Verdict {
+  stampedRows?: (cell: CellIn, facts: ReadonlyMap<number, PrFacts>) => boolean | string,
+  sceneProof?: (cell: CellIn, facts: ReadonlyMap<number, PrFacts>) => ProofState): Verdict {
   const strict = judgeCellResult(cell, facts, rules, false);
+  // GREEN-BY-SCENE-PROOF: the landed change was already measured by the cell's own scene, at its commit and on main, so the bundle
+  // receipt of the pull request is not asked for. Security findings, unknown files and an unknown landing still stand.
+  const proof = strict.kind === 'security' ? undefined : sceneProof?.(cell, facts);
+  if (proof?.state === 'refused') { const why = `scene proof: ${proof.why}`; return { kind: 'missing', why: strict.kind === 'missing' ? `${why} · ${strict.why}` : why, missing: [why, ...(strict.kind === 'missing' ? strict.missing : [])] }; }
+  if (proof?.state === 'accepted') { const proven = judgeCellResult(cell, facts, rules, false, proof.note); if (proven.kind !== 'missing') return proven; }
+  if (proof?.state === 'waits' && strict.kind === 'missing') return { ...strict, why: `${strict.why} · ${proof.why}`, missing: [...strict.missing, proof.why] };
   if (!stampedRows || strict.kind !== 'missing' || !strict.missing.length || strict.missing.some(reason => !/^#\d+ main-receipt-part-lost\b/u.test(reason))) return strict;
   const candidate = judgeCellResult(cell, facts, rules, true);
   if (candidate.kind === 'missing' && candidate.missing.some(reason => /^#\d+ main-receipt-scene-checks-lost\b/u.test(reason))) return candidate;
@@ -196,7 +213,7 @@ export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rul
   return strict;
 }
 
-function judgeCellResult(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rules: GreenRules, useStamps: boolean): Verdict {
+function judgeCellResult(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rules: GreenRules, useStamps: boolean, proven?: string): Verdict {
   const refs = evidencePrRefs(cell.evidence ?? '');
   const sim = simEvidenceLine(cell);
   const e4Cell = isE4Cell(cell.id);
@@ -216,8 +233,10 @@ function judgeCellResult(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rule
   if (!cited.length) return { kind: 'missing', why: refs.length ? `no merged PR among ${refs.map(p => `#${p}`).join(' ')}` : 'no PR in evidence', missing: ['merged PR'] };
   if (!merged.length) return { kind: 'missing', why: `no merged PR of ${cell.id} — ${notMine.join(' · ')} — the PR that does this cell carries «칸: ${cell.id}»`, missing: [`merged PR declaring «칸: ${cell.id}»`] };
   const missing: string[] = []; const evidence: string[] = []; const whys: string[] = []; const hits: string[] = [];
-  const hitPrs: number[] = []; const findings: string[] = []; const reviewed: string[] = [];
+  const hitPrs: number[] = []; const findings: string[] = []; const reviewed: string[] = []; const unreadLandingPrs: number[] = [];
   for (const f of merged) {
+    // What landed is unknown, so an ordinary list of the PR page proves nothing: the cell stays for a person.
+    if (f.landingFilesUnread) { unreadLandingPrs.push(f.pr); hits.push(`unread:#${f.pr} landing files`); hitPrs.push(f.pr); }
     const pathHits = f.files === null ? [] : security4Hits(f.files);
     if (f.files === null) missing.push(`#${f.pr} files unknown (security-4 check needs them)`);
     // JUD-LOOP-STANDARDS (judge-standards.yaml security4.reviewed_clear): a security-4 path reviewed clear on this head binds nothing
@@ -229,6 +248,7 @@ function judgeCellResult(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rule
     if (pathHits.length || f.securityFindings.length) hitPrs.push(f.pr);
     if (!f.landedHead) { missing.push(`#${f.pr} landed head unknown`); continue; }
     const landed12 = f.landedHead.slice(0, 12);
+    if (proven) { evidence.push(`#${f.pr}@${landed12} scene proof`); whys.push(`#${f.pr}@${landed12} ${proven}`); continue; }
     if (!f.receipt) {
       // BUTLER-SIGN-MERGED-PATCHID: an older-head receipt that did not reuse by patch-id = the PR-own delta changed since
       missing.push(f.olderReceiptHead && f.receiptDelta
@@ -279,8 +299,9 @@ function judgeCellResult(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rule
     evidence.push(ref);
     whys.push(f.receipt.reusedFrom ? `${ref} (receipt of ${f.receipt.reusedFrom.slice(0, 12)} · PR-own patch-id equal)` : ref);
   }
-  if (hits.length) return { kind: 'security', why: `security-4: ${[...new Set(hits)].slice(0, 4).join(', ')} — ${findings.length ? '실결함 → 거부권(judge-standards)' : '리뷰 필요(judge-standards)'}`, hits: [...new Set(hits)], prs: [...new Set(hitPrs)], findings: [...new Set(findings)] };
-  if (missing.length) return { kind: 'missing', why: missing.join(' · '), missing };
+  const unreadNote = unreadLandingPrs.length ? ` · ${unreadLandingPrs.map(p => `#${p} landing files unreadable`).join(' · ')}` : '';
+  if (hits.length) return { kind: 'security', why: `security-4: ${[...new Set(hits)].slice(0, 4).join(', ')} — ${findings.length ? '실결함 → 거부권(judge-standards)' : '리뷰 필요(judge-standards)'}${unreadNote}`, hits: [...new Set(hits)], prs: [...new Set(hitPrs)], findings: [...new Set(findings)] };
+  if (missing.length) return { kind: 'missing', why: `${missing.join(' · ')}${unreadNote}`, missing };
   const runId = sim ? e4RunId(sim) : null;
   const ignored = notMine.length ? ` · not this cell's: ${notMine.map(n => n.split(' ')[0]).join(' ')}` : '';
   return { kind: 'sign', why: `${whys.join(' · ')}${reviewed.length ? ` · ${reviewed.join(' · ')}` : ''}${runId ? ` · E4 ${runId} rc 0` : ' · E4 없음 → E4 대기'}${ignored}`, evidence: [...evidence, ...(runId ? [`E4:${runId}`] : [])], e4: runId };
@@ -292,5 +313,5 @@ export const signWithoutE4 = (v: Verdict): boolean => v.kind === 'sign' && v.e4 
 
 export const RULES_VERSION: string = (() => {
   const src = [SECURITY4_PATHS.map(p => `${p.cls}:${p.re.source}`).join('|'), isNonExecutablePath.toString(), judgeCell.toString(), judgeCellResult.toString(), mainReceiptForLanded.toString(), mainReceiptFieldsWhy.toString(), simEvidenceLine.toString(), JSON.stringify(GREEN_RULES), isE4Cell.toString(), bindsCell.toString(), boundPrs.toString(), ownEvidenceCite.toString(), JSON.stringify(PR_BINDING_POLICY), JSON.stringify(SIM_POLICY.syntheticAsLive)].join('\n');
-  return new Bun.CryptoHasher('sha256').update(src).digest('hex').slice(0, 12);
+  return createHash('sha256').update(src).digest('hex').slice(0, 12);
 })();

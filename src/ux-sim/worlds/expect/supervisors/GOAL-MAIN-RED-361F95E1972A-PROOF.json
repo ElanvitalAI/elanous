@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-361F95E1972A-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-361F95E1972A",
+      "reason": "Runs the resource-facts load-order test and removes its test repair in an isolated checkout: 6 pass / 0 fail becomes 1 pass / 5 fail."
+    }
+  }
+}

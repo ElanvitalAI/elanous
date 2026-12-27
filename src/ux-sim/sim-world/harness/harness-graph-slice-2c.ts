@@ -3,8 +3,8 @@
 // Done when: si-pipeline declares both evidence and refine as executable graph nodes.
 // Done when: the graph driver and orchestrator no longer contain the legacy landing-loop state or function.
 import { readFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { runGraph } from '../../../graph-runner/runner.js';
 import { runSelfImplement } from '../../../self-implement/orchestrator.js';
 import { runScenario } from '../../../self-implement/stages/parity.js';
@@ -42,7 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       check('run-recover does not rerun lock race and dependent via decideNextRun', {
         exit: state.path.at(-1), action: result.result?.action, rerunnable: result.result?.rerunnable?.slice().sort(), source: result.evidence?.source,
       }, { exit: 'rerun', action: 'relaunch', rerunnable: ['b', 'c'], source: 'decideNextRun' });
-      const graph = parse(readFileSync(join(process.cwd(), 'graphs/units/si-pipeline/si-pipeline.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; recipe?: string }> };
+      const graph = readGraphFile(join(process.cwd(), 'graphs/units/si-pipeline/si-pipeline.yaml')) as { nodes: Array<{ node_id: string; recipe?: string }> };
       const nodes = graph.nodes.filter(n => ['evidence', 'refine'].includes(n.node_id) && n.recipe && n.recipe !== 'none').map(n => n.node_id).sort();
       check('si-pipeline lacks executable evidence and refine nodes', { nodes, visited: [...new Set(walk.walk.map(s => s.split('@')[0]).filter(s => s === 'evidence' || s === 'refine'))].sort() }, { nodes: ['evidence', 'refine'], visited: ['evidence', 'refine'] });
       const sources = ['src/self-implement/stages/si-engine.ts', 'src/self-implement/orchestrator.ts'].map(p => readFileSync(join(process.cwd(), p), 'utf8')).join('\n');

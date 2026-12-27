@@ -18,6 +18,7 @@ import { openMsgStore } from '../../msg/msg-store.js';
 import { checkLoopNeighbors, SEAT_NEIGHBORS } from '../neighbor-runtime.js';
 import { handleSeatRequests } from '../../nexus/api/seat-requests.js';
 import { CliUserError } from '../../cli/cli-user-error.js';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 
 let realHandTask: NonNullable<TickDeps['handTask']>;
 beforeAll(async () => {
@@ -815,7 +816,7 @@ describe('orchestrator graph command nodes', () => {
     const context = join(root, 'graph-context.json');
     writeFileSync(context, JSON.stringify({ graphId: 'orchestrator', runId: 'cli08' }));
     const graphDir = resolve(import.meta.dir, '../../../graphs/orchestrator');
-    const graph = parseYaml(readFileSync(join(graphDir, 'orchestrator.yaml'), 'utf8'));
+    const graph = readGraphFile(join(graphDir, 'orchestrator.yaml'));
     const recipes = parseYaml(readFileSync(join(graphDir, 'recipes.yaml'), 'utf8'));
     let next = graph.entry_node as string;
     for (const expected of stages) {
@@ -997,7 +998,7 @@ describe('orchestrator graph command nodes', () => {
     expect(state.missing).toContain('k1b-absent');
     expect(logged).toContainEqual({ event: 'node-missing', reason: 'k1b-absent' });
     const repo = resolve(import.meta.dir, '../../..');
-    const graph = parseYaml(readFileSync(join(repo, 'graphs/orchestrator/orchestrator.yaml'), 'utf8'));
+    const graph = readGraphFile(join(repo, 'graphs/orchestrator/orchestrator.yaml'));
     const recipes = parseYaml(readFileSync(join(repo, 'graphs/orchestrator/recipes.yaml'), 'utf8'));
     expect(graph.loop.trigger).toEqual({ cron: '0 8,12,18 * * *', events: ['manual'] });
     expect(graph.nodes.map((row: { node_id: string }) => row.node_id)).toEqual([...stages, 'done', 'failed']);

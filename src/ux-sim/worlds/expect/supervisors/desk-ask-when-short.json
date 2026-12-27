@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESK-ASK-WHEN-SHORT": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-DESK-ASK-WHEN-SHORT",
+      "reason": "Real liveScaleTick desk tick with synthetic jobs and ledger rows; verifies C1, pinned E1, U1, and underfill boundary."
+    }
+  }
+}

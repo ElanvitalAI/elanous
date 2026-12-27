@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/ASIDE-DOES-WHAT-OURS-CANNOT-YET-REST-U1": {
+      "expect": "green",
+      "reason": "Partial U1: real session-import tool names the explicitly selected Aside route and preserves successful import output; does not prove the Aside call or chat answer.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

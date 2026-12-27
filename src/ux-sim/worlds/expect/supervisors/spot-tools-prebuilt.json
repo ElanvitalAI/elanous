@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-TOOLS-PREBUILT": {
+      "expect": "green",
+      "reason": "SPOT-TOOLS-PREBUILT: 10 consecutive spots install prebuilt hash-checked native modules without compiling; missing, tampered, and interrupted bundles fall back with reason recorded.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

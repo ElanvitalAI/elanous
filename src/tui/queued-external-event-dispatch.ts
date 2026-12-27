@@ -28,6 +28,8 @@ export interface QueuedExternalEventDispatchInput {
   /** CAPSULE-C2 (flag on): false once a person took the door during the import — the notice is kept, not opened. */
   readonly held?: () => boolean;
   readonly onSuperseded?: () => void;
+  /** A refused head must not discard other notices already drained with it. */
+  readonly onNotInjected?: () => void;
   /** CAPSULE-C2 (flag on): the chain is over (a turn started, or nothing to start) — the door frees an unstarted hold. */
   readonly afterDispatch?: () => void;
 }
@@ -71,6 +73,7 @@ export function dispatchQueuedExternalEventOne(input: QueuedExternalEventDispatc
       }
       // CAPSULE-C2-FU: afterDispatch in finally — a throw in open/dispatch/startChatTurn still frees an unstarted
       // hold (once), and the chain still rejects.
+      let notInjected = false;
       try {
         const opened = leaf.openExternalEventOne({
           id,
@@ -90,9 +93,11 @@ export function dispatchQueuedExternalEventOne(input: QueuedExternalEventDispatc
           keepOpen: input.keepOpen,
           startChatTurn: input.startChatTurn,
           log: input.log,
+          onNotInjected: () => { notInjected = true; },
         });
       } finally {
         input.afterDispatch?.();
+        if (notInjected) input.onNotInjected?.();
       }
     });
 }

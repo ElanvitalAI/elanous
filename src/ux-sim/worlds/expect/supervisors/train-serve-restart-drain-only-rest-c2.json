@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY-REST-C2": {
+      "expect": "green",
+      "reason": "Manual serve restart requeues recent in-flight and parked PRs without duplicating existing queue work.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

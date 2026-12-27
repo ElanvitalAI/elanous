@@ -1379,7 +1379,9 @@ function failuresOf(run: CommandResult, label: string): SweepFailures {
     ? output.replace(/^\d+ tests? failed:\r?\n(?:\(fail\)[^\r\n]*(?:\r?\n|$))*(?:[ \t]*\r?\n)*/gm, '')
     : failureSummary ? output.slice(0, failureSummary.index) : output;
   const occurrences = [...executionOutput.matchAll(/^[ \t]*\(fail\)[ \t]+.+?(?:[ \t]+\[[\d.]+(?:ms|s)\])?[ \t]*\r?$/gm)].length;
-  const collapsed = collapseGateFailureAttempts(parseFailureAttempts(executionOutput));
+  if (run.junit !== undefined && !run.junit.trimEnd().endsWith('</testsuites>')) throw incomplete('junit incomplete');
+  const rawAttempts = run.validatedFailureIds ?? (run.junit !== undefined ? parseFailureAttempts('', undefined, run.junit).map(podRelative) : parseFailureAttempts(executionOutput));
+  const collapsed = collapseGateFailureAttempts(rawAttempts);
   const failures = collapsed.failures;
   if (collapsed.collapsed > 0) debug.log('release-loop.gate', 'failure-attribution-deduplicated', {
     label, summary: count, observed: occurrences, identified: collapsed.failures.length, collapsed: collapsed.collapsed,
@@ -1403,7 +1405,7 @@ function failuresOf(run: CommandResult, label: string): SweepFailures {
   }
   if (errors.length !== errorCount) throw incomplete(`error attribution identified=${errors.length}`);
   const retryDuplicatesExplainCount = occurrences > count && collapsed.observed === occurrences && failures.length === count;
-  if (Number.isFinite(count) && (failures.length !== count || (occurrences !== count && !retryDuplicatesExplainCount))) {
+  if (Number.isFinite(count) && (failures.length !== count || (run.junit === undefined && run.validatedFailureIds === undefined && occurrences !== count && !retryDuplicatesExplainCount))) {
     throw new GateFailureAttributionMismatch(label, count, occurrences, failures.length, collapsed.collapsed, failures);
   }
   if (!Number.isFinite(count) || (count > 0 && failures.length === 0)
@@ -1471,7 +1473,7 @@ class StalledPodShards extends Error {
 export function partialFailuresOf(runs: readonly (CommandResult & { files: number })[]): SweepFailures {
   return runs.reduce<SweepFailures>((sum, run) => {
     try {
-      const parsed = failuresOf({ rc: run.rc, output: run.output, validatedShards: true }, `pod partial shard ${run.files}`);
+      const parsed = failuresOf({ ...run, validatedShards: true }, `pod partial shard ${run.files}`);
       sum.failures.push(...parsed.failures);
       sum.errors.push(...parsed.errors);
     } catch (error) {
@@ -2379,7 +2381,7 @@ export function createGateRunner(repo: string, remote?: string, commandOverride?
       return { ...(podName ? { podName } : {}), ...(termination ? { termination } : {}), ...(logs?.status === 0 ? { logTail: logs.stdout } : {}),
         ...(errors.length ? { error: `수거 실패 · ${errors.join(' · ')}` } : {}) };
     });
-    type ShardRun = { output: string; rc: number; pass: number; fail: number; errors: number; ran: number; files: number; passedIds: string[];
+    type ShardRun = { output: string; rc: number; pass: number; fail: number; errors: number; ran: number; files: number; passedIds: string[]; junit?: string;
       testedFiles?: string[]; skipped?: number; loadFlaky?: string[]; retryPass?: RetryPassEvidence[]; loadFlakyAttemptedFiles?: string[] };
     type ShardReason = NonNullable<GateResult['stalledShards']>[number]['reason'];
     // 깊이 끝 OOM 조각은 «조각 전체»를 파일 하나씩 격리한다 — 상한 40 이면 나머지가 못 잰 채 남았다(09-30 ① 7번 조각 110 파일).
@@ -2549,7 +2551,7 @@ export function createGateRunner(repo: string, remote?: string, commandOverride?
       let attributed = done.stalled.length === 0 && done.runs.length > 0 && fileCoverageComplete;
       for (const run of done.runs) {
         try {
-          const parsed = failuresOf({ rc: run.rc, output: run.output, validatedShards: true }, `ledger ${id}`);
+          const parsed = failuresOf({ ...run, validatedShards: true }, `ledger ${id}`);
           failureIds.push(...parsed.failures); errorIds.push(...parsed.errors);
         } catch { attributed = false; }
       }
@@ -2801,7 +2803,7 @@ export function createGateRunner(repo: string, remote?: string, commandOverride?
               const complete = !!read && !read.timedOut && read.rc !== undefined && (read.rc === 0 || read.rc === 1)
                 && read.finished.length === paths.length && !!read.output && !!read.junit;
               if (complete) {
-                const attribution = failuresOf({ rc: read!.rc!, output: read!.output! }, `warm pod-${shard} shard`);
+                const attribution = failuresOf({ rc: read!.rc!, output: read!.output!, junit: read!.junit }, `warm pod-${shard} shard`);
                 output = read!.output;
                 junit = read!.junit;
                 rc = read!.rc!;
@@ -3166,7 +3168,7 @@ export function createGateRunner(repo: string, remote?: string, commandOverride?
         || (Number(ran[1]) === 0 && !(errors > 0))) reason = 'incomplete';
       else {
         try {
-          const attributed = failuresOf({ rc, output: clean }, `pod-${shard} shard`);
+          const attributed = failuresOf({ rc, output: clean, ...(junit !== undefined ? { junit } : {}) }, `pod-${shard} shard`);
           if (attributed.failures.length !== fails) reason = 'unattributed';
         } catch (error) {
           reason = 'unattributed';
@@ -3375,7 +3377,7 @@ export function createGateRunner(repo: string, remote?: string, commandOverride?
         return { runs: children.flatMap((child) => child.runs), stalled: children.flatMap((child) => child.stalled) };
       }
       if (reused) debug.log('release-loop.gate', 'pod-shard-resumed', { shard, branch, files: paths.length, rc, durationMs: reused.durationMs ?? null });
-      return { runs: [{ output: clean!, rc: rc!, pass: passes, fail: fails,
+      return { runs: [{ output: clean!, ...(junit !== undefined ? { junit } : {}), rc: rc!, pass: passes, fail: fails,
         errors: Number.isNaN(errors) ? 0 : errors,
         ran: Number(ran![1]), files: Number(ran![2]), passedIds: junit ? junitPassedIds(junit) : [], testedFiles: [...paths],
         ...(Number.isNaN(skipped) ? {} : { skipped }),
@@ -3688,6 +3690,8 @@ export function createGateRunner(repo: string, remote?: string, commandOverride?
     });
     const outputs = measured.map((run) => run.output.replace(/(?:^|\n)\s*\d+ (?:pass|fail|errors?)\s*(?=\n|$)/g, '\n').replace(/Ran \d+ tests? across \d+ files?\.?/g, ''));
     return { rc: total.fail + total.errors ? 1 : 0, output: outputs.join('\n') + `\n${total.pass} pass\n${total.fail} fail\n${total.errors} errors\nRan ${total.ran} tests across ${total.files} files.\n`, validatedShards: true,
+      validatedFailureIds: measured.flatMap((run) => run.junit !== undefined
+        ? parseFailureAttempts('', undefined, run.junit).map(podRelative) : parseFailureAttempts(stripPodRepoRoot(run.output))),
       podSweep: { id: sweepId, invocationId: sweepId, shards: shards.length, files: assignable,
         imageDigests: shards.map((_, shard) => detailsById.get(`pod-${shard}`)?.imageDigest ?? null), disposition: receiptDisposition },
       passedIds: [...new Set(measured.flatMap((run) => run.passedIds))].sort(),
@@ -5237,7 +5241,7 @@ export async function judgeGate(opts: GateOptions, runner?: GateRunner,
       // GATE-INTRO-RECHECK — a new failure that is only bun's «timed out» shape gets one more isolated run with a generous
       // per-test limit, on the same runner (msb1 when the gate is remote). Passing there = flaky under load (warning);
       // an assertion failure, a failure again, or a run that cannot be read stays introduced.
-      const timedOut = cutCheck === undefined ? new Set<string>() : new Set(parseTimedOutFailures(stripPodRepoRoot(cutCheck.output)));
+      const timedOut = cutCheck === undefined ? new Set<string>() : new Set(parseTimedOutFailures(stripPodRepoRoot(cutCheck.output), cutCheck.junit));
       const samePodRetried = new Set(cutRun?.loadFlakyAttemptedFiles ?? []);
       const shaped = candidates.filter((id) => timedOut.has(id) && isolatedCut.failures.includes(id) && !samePodRetried.has(fileOf(id)));
       if (shaped.length) {
@@ -5257,7 +5261,7 @@ export async function judgeGate(opts: GateOptions, runner?: GateRunner,
           } catch { recheck = 'unreadable'; }
         }
         const stillTimedOut = recheck === 'timeout' ? shaped : shaped.filter((id) => {
-          try { return parseTimedOutFailures(stripPodRepoRoot(relaxed.output)).includes(id); } catch { return false; }
+          try { return parseTimedOutFailures(stripPodRepoRoot(relaxed.output), relaxed.junit).includes(id); } catch { return false; }
         });
         if (stillTimedOut.length) {
           const baselineTree = opts.pod && runner.recheckPod ? undefined : await getBaseTree();

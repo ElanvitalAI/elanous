@@ -33,6 +33,8 @@ export interface ChatRuntimeContext {
   /** Current screen message buffer. `:history` summarizes this; it does not
    *  query the server. */
   messages?: readonly ChatMessage[];
+  /** Ephemeral turn (side question): never create a persisted session in the list. */
+  ephemeral?: boolean;
 }
 
 const HISTORY_DEFAULT_N = 10;
@@ -240,6 +242,10 @@ export const META_HANDLERS: Record<
   (args: string[], ctx: ChatRuntimeContext) => Promise<MetaResult>
 > = {
   ':help': async () => ({ text: HELP_TEXT }),
+  ':permissions': async () => {
+    if (typeof window !== 'undefined') window.location.assign('/app/skydive-permissions/');
+    return { text: '스카이다이브 권한 페이지를 열었습니다' };
+  },
   ':session': async (_args, ctx) => ({ text: `session = ${ctx.sessionId}` }),
   ':remaining': async (_args, ctx) => {
     const usage = await readUsage(ctx.daemon);
@@ -353,12 +359,28 @@ Object.defineProperty(META_HANDLERS, ':harness', {
   value: async (args: string[], ctx: ChatRuntimeContext) => submitHarnessAsk(args.join(' '), ctx),
 });
 
+const IN_APP_META_NAMES = new Set(['help', 'session', 'new', 'history', 'clear']);
+
 export function isMetaCommand(line: string): boolean {
   const trimmed = line.trimStart();
   if (trimmed.startsWith(':')) return true;
   if (!trimmed.startsWith('/') || trimmed.length < 2 || /\s/.test(trimmed[1]!)) return false;
   const [entered] = trimmed.split(/\s+/);
   return !entered.slice(1).includes('/');
+}
+
+export function isInAppMetaCommand(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith(':') && !trimmed.startsWith('/')) return false;
+  const [entered] = trimmed.split(/\s+/);
+  if (!entered || (entered.startsWith('/') && !isMetaCommand(line))) return false;
+  const slash = entered.startsWith('/');
+  const name = entered.slice(1);
+  const alias = slash && Object.hasOwn(PWA_MODEL_ALIASES, name) ? PWA_MODEL_ALIASES[name]! : name;
+  if (IN_APP_META_NAMES.has(alias)) return true;
+  if (!slash && alias === 'fork') return true;
+  if (alias === 'harness') return false;
+  return !Object.hasOwn(META_HANDLERS, `:${alias}`);
 }
 
 export async function dispatchMeta(

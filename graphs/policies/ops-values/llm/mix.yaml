@@ -1,0 +1,9 @@
+keys:
+  llm/mix.yaml#hq_relay.backends.paid.enabled: { type: bool, owner: OP }
+  llm/mix.yaml#hq_relay.backends.paid-luna.enabled: { type: bool, owner: OP }
+  llm/mix.yaml#hq_relay.backends.paid-glm.enabled: { type: bool, owner: OP }
+  llm/mix.yaml#hq_relay.backends.paid-terra.enabled: { type: bool, owner: OP }
+  llm/mix.yaml#hq_relay.backends.paid-sonnet.enabled: { type: bool, owner: OP }
+  llm/mix.yaml#hq_relay.paid_batch_max_usd: { type: money, currency: USD, min: 0, max: 50, owner: CROWN }
+  llm/mix.yaml#hq_relay.paid_batches_per_server: { type: int, min: 1, max: 8, owner: OP, reach: headquarters }
+  llm/mix.yaml#hq_relay.brain_start_sec: { type: int, min: 1, max: 300, owner: GUARDIAN }

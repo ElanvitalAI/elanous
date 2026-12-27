@@ -145,6 +145,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.deepEqual(scriptShell({ ...portableDeps, existsSync: (path) => [systemBash, aliasBash].includes(path) }),
         { found: false, reason: 'needs-sh' });
       ctx.recorder.event('shell.adapter.selection', { modern: modern.kind, legacy: legacy.kind, withoutGit, withGit, portable, measured, unavailable });
+      assert.deepEqual(
+        userShell(
+          {
+            platform: 'linux',
+            shellPath: '/bin/zsh',
+            env: { SHELL: '/bin/bash', PATH: '/bin' },
+            existsSync: (p) => ['/bin/zsh', '/bin/bash'].includes(p),
+          },
+          'webterm',
+        ),
+        { path: '/bin/zsh', kind: 'zsh', args: ['-l', '-i'] },
+      );
       return { ok: true };
     },
   },

@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: BUNDLE-HEAD-MOVES, module: src/ux-sim/sim-world/land/BUNDLE-HEAD-MOVES.ts }

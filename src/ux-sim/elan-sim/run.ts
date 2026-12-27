@@ -16,21 +16,23 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { COORD_HOMEOSTASIS_KIND } from '../../loop-agent/v3/coord-homeostasis-kind.js';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { parseAssumptions, pickSet } from '../simkit/assumptions.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { canonicalJson } from '../sim-world/recorder.js';
 import { loadCard, kpiOk, type AgentCard } from '../../loop-agent/card.js';
 import { fileAgentMemory } from '../../loop-agent/memory.js';
 import type { AgentBody, AgentPorts, TickReport } from '../../loop-agent/runtime.js';
 import { lintSupervisor, supervisorDef, supervisorTick } from '../../loop-agent/v3/supervisor.js';
+import { coordinatorKpi, tickKpiLine, withFlowVerdict } from '../../loop-agent/v3/tick-kpi.js';
 import { openLintRefusals } from '../../loop-agent/v3/agent-lint-gate.js';
 import { genGoalYaml } from '../../loop-agent/v3/card-gen.js';
-import { parseRightsTurnSpec, RIGHTS_TURN_KIND } from '../../loop-agent/v3/rights-turn-kind.js';
+import { parseRightsTurnSpec, RIGHTS_TURN_ACTION, RIGHTS_TURN_KIND } from '../../loop-agent/v3/rights-turn-kind.js';
 import { loadRights } from '../../kit/agent-rights/index.js';
 import { loadIncidentPolicy, readIncidents, type IncidentIo } from '../../kit/incident/index.js';
 import { detectAll, type Alarm, type OwnerTick } from './detectors.js';
 import { loadElanSimPolicy, REPO_ROOT, type ElanSimPolicy } from './policy.js';
-import { parseElanSimScene, type ElanSimScene, type SceneTick } from './scene.js';
+import { parseElanSimScene, sceneFolder, type ElanSimScene, type SceneTick } from './scene.js';
 import { behaviorConfig, lintBehavior, matchBehavior } from './behavior.js';
 import { bindJudgeButler, JUDGE_BUTLER_KIND } from './judge-butler-binder.js';
 import { bindRunDoctor } from './run-doctor-binder.js';
@@ -55,6 +57,8 @@ export const ELAN_SIM_RECEIPT_SCHEMA = 'elan-sim-receipt@1';
 export interface ElanSimTickRow {
   readonly tick: number; readonly at: string; readonly woke: boolean;
   readonly kpi: { readonly name: string; readonly value: number | null; readonly ok: boolean | null };
+  readonly kpiOk?: boolean | null;
+  readonly primaryKpi?: { readonly name: string; readonly value: number | null; readonly ok: boolean | null; readonly line: string };
   readonly judgement: string;
   readonly actions: readonly { readonly row: string; readonly line: string }[];
   readonly refused: readonly string[];
@@ -236,8 +240,15 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     if (all.length) return finish({ ...head, kind: null, verdict: 'error', reason: `${scene.agent} 는 세계 장면 — ticks 대신 world: 매핑`, ...empty }, [], scene);
     if (!scene.world) return finish({ ...head, kind: null, verdict: 'error', reason: `${scene.agent} 세계 장면에 world: 매핑이 없다`, ...empty }, [], scene);
     try {
-      const r = await world(opts.ticks !== undefined ? { ...scene, world: { ...scene.world, ticks: opts.ticks } } : scene, { repoRoot, tickMin, maxTicks: policy.maxTicks });
-      const expect = scene.expect.map(e => matchExpect(e, r.events));
+      const r = await world(opts.ticks !== undefined ? { ...scene, world: { ...scene.world, ticks: opts.ticks } } : scene, { repoRoot, tickMin, maxTicks: policy.maxTicks, universeRoot: opts.universeRoot });
+      // Organ behavior expectations must resolve through the declared table, not be mistaken for ordinary events.
+      // Worlds without observable behavior facts remain unresolved rather than claiming a pass.
+      const organDir = scene.agent.startsWith('organ:') ? join(repoRoot, 'graphs', 'loop-agents', '_organs', scene.agent.slice(6)) : null;
+      const config = organDir && scene.expect.some(e => e.kind === 'behavior') ? behaviorConfig(organDir) : null;
+      const behavior = config ? lintBehavior(readFileSync(config.behavior, 'utf8'), scene.agent) : undefined;
+      const expect = scene.expect.map(e => e.kind === 'behavior' && organDir
+        ? matchBehavior(e, behavior, e.tick === null ? undefined : r.ticks[e.tick - 1], undefined, e.tick === null ? undefined : r.behaviorFacts?.[e.tick - 1])
+        : matchExpect(e, r.events));
       return finish({ ...head, kind: r.kind, verdict: expect.every(x => x.pass) ? 'pass' : 'fail', reason: null, lint: null, ticks: r.ticks, expect, alarms: [],
         warnings: [...warnings, ...r.warnings] }, [repoRoot], scene);
     } catch (e) {
@@ -394,6 +405,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
       stateRoot, policy: policyIncident,
       notify: n => { rec.events.push({ tick: rec.tick, kind: n.kind === 'card' ? 'card' : 'mail', to: n.to, detail: `incident ${n.key}: ${n.body}`.slice(0, 300) }); },
     };
+    let tickFlow: ReturnType<typeof coordinatorKpi> | undefined;
     const ports: AgentPorts = {
       ...(binder?.workerWatch ? { elanOrgans: (existence: string) => ({
         agentId: scene.agent,
@@ -410,6 +422,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
       beat: () => {},
       llm: null,
       incidents,
+      flowKpi: () => tickFlow,
     };
     const rowIds = new Set(def.refused ? [] : (() => { try { const s = parseRightsTurnSpec((parseYaml(readFileSync(join(cards, scene.agent, 'agent.yaml'), 'utf8')) as { rights_turn?: unknown }).rights_turn).spec; return s ? loadRights(s.rights, repoRoot).actions.map(a => a.id) : []; } catch { return []; } })());
     const home = join(stateRoot, 'loop-agents', scene.agent);
@@ -417,6 +430,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     let behaviorMatches: boolean | undefined;
     let threw: string | null = null;
     const tickRows: ElanSimTickRow[] = [];
+    const expectationFacts: Array<Readonly<Record<string, number | null>> | undefined> = [];
     const owner: OwnerTick[] = [];
     const incidentCount = () => readIncidents(incidents).reduce((m, i) => m.set(i.key, Number(i.meta.count ?? 1)), new Map<string, number>());
 
@@ -435,9 +449,20 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
       const evBefore = rec.events.length;
       const now = new Date(t0 + i * tickMin * MIN_MS);
       const before = incidentCount();
+      const primaries = lint.compiled?.kpis.filter(k => k.tier === 'primary') ?? [];
+      tickFlow = (() => {
+        if (!primaries.length) return undefined;
+        const bound = binder?.primaryKpi?.(now);
+        if (bound) {
+          const pk = primaries.find(k => k.name === bound.name) ?? primaries[0]!;
+          return { name: pk.name, value: bound.value, line: tickKpiLine(pk, bound.value), target: pk.target, ok: bound.value === null ? null : kpiOk(pk, bound.value) };
+        }
+        return coordinatorKpi(scene.agent, address, stateRoot, now, cards);
+      })();
       let report: TickReport | null = null;
       if (t.wake) {
         try {
+          expectationFacts[i] = binder?.expectationFacts?.();
           if (rowId && behaviorMatches !== false) behaviorMatches = factBehavior?.matches(binder?.behaviorFacts?.() ?? world.measures) ?? false;
           report = (await supervisorTick(card, binder ? counted(binder.body) : inertBody, ports, now, cards, undefined, binder?.nodeRunners, binder?.workerWatch)).report;
           if (kind === 'train-manager.observe' && binder && world.inbox.length) await runVoiceMail(card, binder.body, ports, world, rec, now);
@@ -463,19 +488,24 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
       }
       for (const a of done.rows) rec.events.push({ tick: rec.tick, kind: 'acted', row: a.row, detail: a.line });
       if (report && !done.rows.length) for (const a of report.acted) {
+        if (kind === RIGHTS_TURN_KIND && a.startsWith(`${RIGHTS_TURN_ACTION}:`)) continue;
         const row = binder?.behaviorFacts ? a.split(':', 1)[0] : kind === 'dsp.observe' && a.startsWith('assign:') ? 'assign' : undefined;
         rec.events.push({ tick: rec.tick, kind: 'acted', ...(row ? { row } : {}), detail: a });
       }
       const value = report ? report.kpi : t.wake ? null : binder?.worldKpi() ?? null;
       const ok = report ? report.kpiOk : value === null ? null : kpiOk(def.card.kpi, value);
+      const verdictReport = report && tickFlow ? withFlowVerdict(report, tickFlow) : null;
+      const effectiveOk = verdictReport ? verdictReport.kpiOk : tickFlow ? (tickFlow.ok !== null ? tickFlow.ok : ok === false ? false : null) : ok;
       const tickEvents = rec.events.slice(evBefore);
       const actions = tickEvents.filter(e => e.kind === 'acted' || e.kind === 'mail' || e.kind === 'card').length;
-      owner.push({ t: rec.tick, owner: address, breached: ok === null ? null : !ok, actions });
+      owner.push({ t: rec.tick, owner: address, breached: effectiveOk === null ? null : !effectiveOk, actions });
       tickRows.push({
         tick: rec.tick, at: now.toISOString(), woke: t.wake,
         kpi: { name: def.card.kpi.name, value, ok },
-        judgement: report ? report.kpiLine : t.wake ? 'tick 실패' : '트리거 안 깸 — 틱 없음',
-        actions: binder?.behaviorFacts
+        kpiOk: effectiveOk,
+        ...(tickFlow ? { primaryKpi: { name: tickFlow.name ?? primaries[0]!.name, value: tickFlow.value ?? null, ok: tickFlow.ok, line: tickFlow.line } } : {}),
+        judgement: verdictReport ? verdictReport.kpiLine : report ? report.kpiLine : t.wake ? 'tick 실패' : '트리거 안 깸 — 틱 없음',
+        actions: binder?.behaviorFacts || kind === 'dsp.observe'
           ? tickEvents.flatMap(e => e.kind === 'acted' && e.row ? [{ row: e.row, line: e.detail }] : [])
           : done.rows,
         refused: tickEvents.filter(e => e.kind === 'refused' || e.kind === 'no-action-refused').map(e => e.detail.slice(0, 160)),
@@ -487,7 +517,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     const alarms = detectAll([...rec.trace, ...trace], owner, policy.detectors);
     const events = [...rec.events, ...alarms.map(a => ({ tick: a.t, kind: 'alarm' as const, alarm: a.alarm, detail: a.detail }))];
     const expect = scene.expect.map(e => e.kind === 'behavior'
-      ? matchBehavior(e, behavior ?? undefined, tickRows[e.tick! - 1], all[e.tick! - 1])
+      ? matchBehavior(e, behavior ?? undefined, tickRows[e.tick! - 1], all[e.tick! - 1], expectationFacts[e.tick! - 1])
       : matchExpect(e, events));
     expect.push(...(factBehavior?.expect ?? []).map(e => matchExpect(e, events)));
     // ELAN-SIM-PACK-RUN-DOCTOR (Terra must) — a behavior-table binder with no row named is undefined, never a pass.
@@ -511,7 +541,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
 
 // ── scene lookup · many scenes · rendering · exit code ───────────────────────────────────────────────────────────
 export function scenesDir(agent: string, policy: ElanSimPolicy = loadElanSimPolicy(), repoRoot = REPO_ROOT): string {
-  return join(repoRoot, policy.scenesRoot, agent);
+  return join(repoRoot, policy.scenesRoot, sceneFolder(agent));
 }
 
 /** Registered scene files of one agent (sorted) — [] when none. */
@@ -528,8 +558,10 @@ export function registeredScenes(agent: string, policy?: ElanSimPolicy, repoRoot
 
 /** The card can declare a default suite independently of individually addressable regressions. */
 export function defaultScenes(agent: string, policy?: ElanSimPolicy, repoRoot = REPO_ROOT): string[] {
-  if (!/^[a-z][a-z0-9-]*$/u.test(agent)) return registeredScenes(agent, policy, repoRoot);
-  return behaviorConfig(join(repoRoot, 'graphs', 'loop-agents', agent))?.scenes ?? registeredScenes(agent, policy, repoRoot);
+  const organ = /^organ:([a-z][a-z0-9-]*)$/u.exec(agent);
+  if (!organ && !/^[a-z][a-z0-9-]*$/u.test(agent)) return registeredScenes(agent, policy, repoRoot);
+  const dir = organ ? join(repoRoot, 'graphs', 'loop-agents', '_organs', organ[1]!) : join(repoRoot, 'graphs', 'loop-agents', agent);
+  return behaviorConfig(dir)?.scenes ?? registeredScenes(agent, policy, repoRoot);
 }
 
 /** `--scene <file|id>` → a file: an existing path, else <ID>.yaml in the agent's registered dir. */
@@ -546,7 +578,22 @@ export interface ElanSimFileResult { readonly file: string; readonly receipt: El
 export async function runElanSimFile(file: string, agent: string, opts: ElanSimRunOptions = {}): Promise<ElanSimFileResult> {
   let text: string;
   try { text = readFileSync(file, 'utf8'); } catch (e) { return { file, receipt: null, errors: [`unreadable: ${e instanceof Error ? e.message : String(e)}`] }; }
-  const p = parseElanSimScene(text, file.split('/').pop() ?? file);
+  let sceneText = text;
+  try {
+    const doc = parseYaml(text) as Record<string, unknown>;
+    if (typeof doc.assumptions === 'string') {
+      const match = /^([^#]+)#([^#]+)$/u.exec(doc.assumptions);
+      if (!match) throw new Error('assumptions reference must be <file>#<set>');
+      const assumptions = parseAssumptions(readFileSync(resolve(dirname(file), match[1]!), 'utf8'));
+      if (!assumptions.sets.some(set => set.name === match[2])) throw new Error(`assumption set not found: ${match[2]}`);
+      const set = pickSet(assumptions, match[2]!);
+      const { name: _name, ...sceneSet } = set;
+      if (sceneSet.clock === 'now') throw new Error('assumptions clock now is not deterministic');
+      doc.assumptions = sceneSet;
+      sceneText = stringifyYaml(doc);
+    }
+  } catch (e) { return { file, receipt: null, errors: [`assumptions: ${e instanceof Error ? e.message : String(e)}`] }; }
+  const p = parseElanSimScene(sceneText, file.split('/').pop() ?? file);
   if (!p.scene) return { file, receipt: null, errors: p.errors };
   if (p.scene.agent !== agent) return { file, receipt: null, errors: [`scene agent ${p.scene.agent} ≠ ${agent}`] };
   return { file, receipt: await runElanSimScene(p.scene, opts), errors: [] };
@@ -570,7 +617,10 @@ export function renderElanSim(results: readonly ElanSimFileResult[]): string {
     if (x.lint && !x.lint.ok) out.push(`    lint REFUSED: ${x.lint.errors.slice(0, 2).join(' · ').slice(0, 200)}`);
     for (const t of x.ticks) {
       const acts = t.actions.map(a => a.row).join(',') || '—';
-      out.push(`    틱 ${t.tick} ${t.at.slice(11, 16)}Z ${t.woke ? '' : '(안 깸) '}KPI ${t.kpi.name}=${t.kpi.value ?? '?'} ${t.kpi.ok === null ? '?' : t.kpi.ok ? 'ok' : '위반'} · 행동 ${acts} · 거절 ${t.refused.length} · 두뇌 ${t.resources.brainCalls}`);
+      const kpiText = t.primaryKpi
+        ? `${t.primaryKpi.name}=${t.primaryKpi.value ?? '?'} ${t.primaryKpi.ok === null ? '?' : t.primaryKpi.ok ? 'ok' : '위반'} (control ${t.kpi.name}=${t.kpi.value ?? '?'} ${t.kpi.ok === null ? '?' : t.kpi.ok ? 'ok' : '위반'})`
+        : `${t.kpi.name}=${t.kpi.value ?? '?'} ${t.kpi.ok === null ? '?' : t.kpi.ok ? 'ok' : '위반'}`;
+      out.push(`    틱 ${t.tick} ${t.at.slice(11, 16)}Z ${t.woke ? '' : '(안 깸) '}KPI ${kpiText} · 행동 ${acts} · 거절 ${t.refused.length} · 두뇌 ${t.resources.brainCalls}`);
     }
     for (const a of x.alarms) out.push(`    경보 ${a.alarm} @${a.t}: ${a.detail.slice(0, 160)}`);
     for (const e of x.expect) out.push(`    ${e.pass ? '✓' : '✗'} 기대 ${e.why.slice(0, 200)}`);

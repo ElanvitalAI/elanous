@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-F1FC3D1C74706F1E599B-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-F1FC3D1C74706F1E599B",
+      "reason": "The original scene fails on the old running label and the landed scene passes."
+    }
+  }
+}

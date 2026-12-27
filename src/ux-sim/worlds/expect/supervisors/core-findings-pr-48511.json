@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-PR-48511": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-PR-48511",
+      "reason": "A failed or empty outbox fetch returns EX_TEMPFAIL, merges nothing, and does not delete the outbox."
+    }
+  }
+}

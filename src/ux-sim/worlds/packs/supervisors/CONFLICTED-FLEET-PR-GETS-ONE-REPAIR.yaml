@@ -1,0 +1,1 @@
+{ schema: 1, world: supervisors, scenarios: [{ id: CONFLICTED-FLEET-PR-GETS-ONE-REPAIR, module: src/ux-sim/sim-world/supervisors/CONFLICTED-FLEET-PR-GETS-ONE-REPAIR.ts }] }

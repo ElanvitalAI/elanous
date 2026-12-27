@@ -57,7 +57,7 @@ test('classify: in-train by PR or merge SHA · exempt prefix · pending by ARRIV
 
 const HEAD = sha('9');
 function doors(over: Partial<OutOfTrainDoors> = {}, start: OutOfTrainState = emptyOutOfTrainState()) {
-  const posts: string[] = []; let state = structuredClone(start); const rechecks: number[] = []; const gitCalls: string[][] = [];
+  const posts: string[] = []; let state = structuredClone(start); const rechecks: (number | null)[] = []; const gitCalls: string[][] = [];
   const d: OutOfTrainDoors = {
     git: (args) => {
       gitCalls.push(args);
@@ -69,22 +69,22 @@ function doors(over: Partial<OutOfTrainDoors> = {}, start: OutOfTrainState = emp
     readState: () => structuredClone(state),
     writeState: (s) => { state = structuredClone(s); return null; },
     alert: (key) => { posts.push(key); return 'sent'; },
-    recheck: (pr) => { rechecks.push(pr); return { ok: true, job: `j${pr}` }; },
+    recheck: (pr) => { rechecks.push(pr); return { ok: true, job: `j${pr ?? 0}` }; },
     ...over,
   };
   return { d, posts, rechecks, gitCalls, state: () => state };
 }
 const later = (min: number) => NOW + min * 60_000;
 
-test('tick: first sight starts the grace clock; after grace each outside merge is alerted once, only the PR one re-gated', () => {
+test('tick: first sight starts the grace clock; after grace each outside merge is alerted once and re-gated', () => {
   const t = doors();
   expect(outOfTrainTick(policy, t.d, NOW).acts).toEqual([]);           // arrived now → pending
   expect(t.state().head).toBe(HEAD);
   expect(t.state().pending.map(c => c.sha)).toEqual([sha('b'), sha('d')]);
   const r = outOfTrainTick(policy, t.d, later(policy.graceMin + 1));
   expect(t.posts).toEqual([`out-of-train:${sha('b')}`, `out-of-train:${sha('d')}`]);
-  expect(t.rechecks).toEqual([9]);
-  expect(r.acts.map(a => a.recheck)).toEqual([expect.stringContaining('skipped(no-pr'), 'pregate-light j9']);
+  expect(t.rechecks).toEqual([null, 9]);
+  expect(r.acts.map(a => a.recheck)).toEqual(['pregate-light j0', 'pregate-light j9']);
   expect(outOfTrainTick(policy, t.d, later(policy.graceMin + 2)).acts).toEqual([]);
   expect(t.posts).toHaveLength(2);
 });
@@ -102,16 +102,16 @@ test('after the first run only what ARRIVED since the last head is read (head..r
 test('a failed re-gate or alert is not done: it stays pending and is retried next tick', () => {
   let failRecheck = true; let failAlert = false;
   const t = doors({
-    recheck: (pr) => (failRecheck ? { ok: false, why: 'desk down' } : { ok: true, job: `j${pr}` }),
+    recheck: (pr) => (failRecheck ? { ok: false, why: 'desk down' } : { ok: true, job: `j${pr ?? 0}` }),
     alert: (key) => (failAlert ? 'failed' : (t.posts.push(key), 'sent')),
   });
   outOfTrainTick(policy, t.d, NOW);
   const r1 = outOfTrainTick(policy, t.d, later(policy.graceMin + 1));
-  expect(r1.acts.map(a => [a.sha, a.done])).toEqual([[sha('b'), true], [sha('d'), false]]);
-  expect(t.state().pending.map(c => c.sha)).toEqual([sha('d')]);
+  expect(r1.acts.map(a => [a.sha, a.done])).toEqual([[sha('b'), false], [sha('d'), false]]);
+  expect(t.state().pending.map(c => c.sha)).toEqual([sha('b'), sha('d')]);
   failRecheck = false;
   const r2 = outOfTrainTick(policy, t.d, later(policy.graceMin + 2));
-  expect(r2.acts.map(a => [a.sha, a.done])).toEqual([[sha('d'), true]]);
+  expect(r2.acts.map(a => [a.sha, a.done])).toEqual([[sha('b'), true], [sha('d'), true]]);
   expect(t.state().done.sort()).toEqual([sha('b'), sha('d')].sort());
   const t2 = doors({ alert: () => (failAlert ? 'failed' : 'sent') });
   failAlert = true;

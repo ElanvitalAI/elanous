@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-6811218D12B77746D613-PROOF": {
+      "expect": "green",
+      "reason": "The train gates scene tests and targeted typecheck pass on the checked-out tree; main needed no repair.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

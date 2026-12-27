@@ -72,11 +72,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const got = alerts().map(m => m.key.replace('out-of-train:', '')).sort();
       if (JSON.stringify(got) !== JSON.stringify([direct, old].sort())) return { ok: false, diff: `alerts ${JSON.stringify(got)} want direct+old · trailing=${trailing.slice(0, 8)}` };
       if (alerts().some(m => m.to !== policy.alertTo)) return { ok: false, diff: `alert to ${alerts().map(m => m.to).join(',')}` };
-      if (JSON.stringify(jobs()) !== JSON.stringify([`103@${old}`])) return { ok: false, diff: `ratchet re-gate jobs ${JSON.stringify(jobs())}` };
-      if (!alerts().find(m => m.key.endsWith(direct))!.body.includes('skipped(no-pr')) return { ok: false, diff: 'direct push alert hides the skipped re-gate' };
+      if (JSON.stringify(jobs().sort()) !== JSON.stringify([`0@${direct}`, `103@${old}`].sort())) return { ok: false, diff: `ratchet re-gate jobs ${JSON.stringify(jobs())}` };
+      if (!alerts().find(m => m.key.endsWith(direct))!.body.includes('pregate-light ')) return { ok: false, diff: 'direct push alert hides the re-gate job' };
 
       await tick(1 + policy.graceMin + 2);                   // nothing new: no repeat mail, no second job
-      if (alerts().length !== 2 || jobs().length !== 1) return { ok: false, diff: `repeat: alerts ${alerts().length} jobs ${jobs().length}` };
+      if (alerts().length !== 2 || jobs().length !== 2) return { ok: false, diff: `repeat: alerts ${alerts().length} jobs ${jobs().length}` };
 
       appendFileSync(join(lg, 'ledger.jsonl'), '{broken\n'); // a broken ledger row holds the verdict
       const late = land('hotfix while the ledger is broken', T0 + 30 * MIN);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-LIST-READ-NOT-STARTED": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Where the copy may not be started (Windows, Linux) the source is read: an open list is named, a locked one needs a second reader, the app never runs and nothing is sent."
+    }
+  }
+}

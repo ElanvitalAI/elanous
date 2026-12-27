@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { applyActions, decideLease, loadElanImplementPolicy, nextBody, parseElanImplementPolicy, rxTasks, type CellView, type Lease, type RxTaskInput } from './index.js';
+import { applyActions, bodySelectionStats, decideLease, loadElanImplementPolicy, nextBody, parseElanImplementPolicy, rxTasks, type CellView, type Lease, type RxTaskInput } from './index.js';
 import { subagentRunBody } from './live.js';
 
 const p = loadElanImplementPolicy();
@@ -35,8 +35,24 @@ describe('nextBody', () => {
     expect(nextBody(p, 'implement', ['harness-child'], { claude: 50, codex: 10 }, {})).toMatchObject({ brain: 'claude' });
   });
   test('inside a tier the better recent success rate wins', () => {
-    expect(nextBody(p, 'repair', ['main-thread'], { codex: 1 }, { 'harness-child': { harvest: 0, ended: 4 }, subagent: { harvest: 3, ended: 4 } })).toMatchObject({ body: 'subagent' });
-    expect(nextBody(p, 'repair', ['main-thread'], { codex: 1 }, {})).toMatchObject({ body: 'harness-child' });
+    expect(nextBody(p, 'repair', ['main-thread'], { codex: 1 }, { 'harness-child': { harvest: 0, ended: 4 }, subagent: { harvest: 3, ended: 4 } })).toMatchObject({ body: 'subagent', successRate: 0.75, historyStatus: 'measured', weight: 0.75 });
+    expect(nextBody(p, 'repair', ['main-thread'], { codex: 1 }, {})).toMatchObject({ body: 'harness-child', successRate: null, historyStatus: 'no-history', weight: p.successPrior });
+  });
+  test('samples by recent-success weight across three bodies in a tier and keeps no-history distinct from 0% and 100%', () => {
+    const bodies = ['low', 'mid', 'high'].map(id => ({ id, door: 'main-thread' as const, lineage: id, kinds: ['repair' as const], stallMin: 1 }));
+    const custom = { ...p, bodies, order: { ...p.order, repair: [['low', 'mid', 'high']] } };
+    const rec = { low: { harvest: 1, ended: 5 }, mid: { harvest: 2, ended: 4 }, high: { harvest: 4, ended: 5 } };
+    const counts = { low: 0, mid: 0, high: 0 };
+    for (let i = 0; i < 150; i++) {
+      const pick = nextBody(custom, 'repair', [], null, rec, [], () => (i + 0.5) / 150)!;
+      counts[pick.body as keyof typeof counts]++;
+    }
+    expect(counts.low).toBe(20);
+    expect(counts.mid).toBe(50);
+    expect(counts.high).toBe(80);
+    expect(bodySelectionStats({ poor: { harvest: 0, ended: 2 }, rich: { harvest: 2, ended: 2 } }, 'unknown', 0.5)).toEqual({ successRate: null, historyStatus: 'no-history', weight: 0.5 });
+    expect(bodySelectionStats({ poor: { harvest: 0, ended: 2 } }, 'poor', 0.5)).toEqual({ successRate: 0, historyStatus: 'measured', weight: 0 });
+    expect(bodySelectionStats({ rich: { harvest: 2, ended: 2 } }, 'rich', 0.5)).toEqual({ successRate: 1, historyStatus: 'measured', weight: 1 });
   });
   test('no weights = no subagent', () => {
     expect(nextBody(p, 'repair', ['main-thread', 'harness-child'], null, {})).toBeNull();
@@ -51,9 +67,10 @@ describe('decideLease', () => {
   test('ended with no commit = relet to another body', () => {
     expect(decideLease(lease({ tried: ['main-thread', 'harness-child'], n: 2 }), cell, pr, { state: 'ended', commits: 0, head: pr.head }, i)).toMatchObject({ do: 'relet', pick: { body: 'subagent', brain: 'codex' } });
   });
-  test('working past stall_min with 0 commits = relet', () => {
-    const old = lease({ startedAt: new Date(NOW.getTime() - 61 * 60_000).toISOString() });
-    expect(decideLease(old, cell, pr, { state: 'working', commits: 0, head: pr.head }, i)).toMatchObject({ do: 'relet', why: 'no commit in 60m' });
+  test('working 150 minutes without commits remains leased', () => {
+    const old = lease({ startedAt: new Date(NOW.getTime() - 150 * 60_000).toISOString() });
+    expect(decideLease(old, cell, pr, { state: 'working', commits: 0, head: pr.head }, i).do).toBe('keep');
+    expect(decideLease(old, cell, pr, { state: 'ended', commits: null, head: pr.head }, i).do).toBe('keep');
   });
   test('ended with commits = harvest · someone else holding the cell = yield · own holder is not «taken»', () => {
     expect(decideLease(lease(), cell, pr, { state: 'ended', commits: 2, head: 'b'.repeat(40) }, i)).toMatchObject({ do: 'harvest', commits: 2 });

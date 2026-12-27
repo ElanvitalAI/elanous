@@ -65,7 +65,8 @@ export interface V1ShimOpts {
   /** Effort levels the peer encodes as model-id suffixes, lowest first (agy: low · medium · high · xhigh). */
   effortSuffixes?: readonly string[];
   /** The vendor's own sign-in check (absent = auth status not reported). */
-  authProbe?: () => Promise<AcpAuthState>;
+  /** `fresh` = a prompt just failed: an answer from before it does not count. */
+  authProbe?: (fresh?: boolean) => Promise<AcpAuthState>;
   /** Re-run the check at a prompt start once this long (ms) has passed since the last one (absent = open + failures only). */
   authRecheckMs?: number;
 }
@@ -153,7 +154,7 @@ export class V1AsV2Link implements AcpLink {
     this.authCheckedAt = Date.now();
     const generation = ++this.authGeneration;
     let state: AcpAuthState;
-    try { state = await this.opts.authProbe!(); } catch { state = 'unknown'; }
+    try { state = await this.opts.authProbe!(reason === 'prompt-failed'); } catch { state = 'unknown'; }
     if (generation !== this.authGeneration) return;
     debug.log('acp.client', 'v1-shim-auth', { reason, state });
     if (state === this.auth) return;

@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import type { ModelCatalog, ModelEntry } from './types.js';
+import { catalogFamilyIfReadable } from '../kit/resource-facts/llm-catalog.js';
 import { resolveModelAlias } from './model-alias.js';
 
 // 2026-05-03 snapshot — added Kimi (Moonshot) / Qwen 3.6 (Alibaba) /
@@ -21,7 +22,7 @@ import { resolveModelAlias } from './model-alias.js';
 // hardware budget references — M3 Ultra 512GB unified / M5 Max 128GB
 // unified — drive the per-model `minRamGb` gating.
 
-export const BUILTIN_CATALOG: ModelCatalog = {
+const WRITTEN_CATALOG: ModelCatalog = {
   version: 1,
   updated: Date.UTC(2026, 4, 3),    // 2026-05-03 snapshot timestamp
   models: [
@@ -985,6 +986,20 @@ export const BUILTIN_CATALOG: ModelCatalog = {
     },
   ],
 };
+
+/** A Claude model that only graphs/policies/llm/catalog.yaml names: size and price from there, the rest as the newest model of its line here. */
+function newerClaudeModels(): ModelEntry[] {
+  const line = (id: string): string => id.split('-').slice(0, 2).join('-') + '-';
+  return catalogFamilyIfReadable('claude').flatMap((m): ModelEntry[] => {
+    if (m.status === 'retired' || !m.price || !m.context || WRITTEN_CATALOG.models.some((w) => w.id === m.id)) return [];
+    const last = WRITTEN_CATALOG.models.filter((w) => w.provider === 'anthropic' && w.id.startsWith(line(m.id)))
+      .sort((a, b) => b.id.localeCompare(a.id, 'en', { numeric: true }))[0];
+    if (!last) return [];
+    const { releasedAt: _released, ...shape } = last;
+    return [{ ...shape, id: m.id, contextWindow: m.context, inputPerMtok: m.price.input, outputPerMtok: m.price.output }];
+  });
+}
+export const BUILTIN_CATALOG: ModelCatalog = { ...WRITTEN_CATALOG, models: [...WRITTEN_CATALOG.models, ...newerClaudeModels()] };
 
 // ── Reasoning-effort 상한 SSOT (2026-07-19) ─────────────────────────────
 

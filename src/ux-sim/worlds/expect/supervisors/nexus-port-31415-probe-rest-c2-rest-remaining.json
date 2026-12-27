@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NEXUS-PORT-31415-PROBE-REST-C2-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Denied HQ gate requests cannot bypass authorization through SSH; other SSH paths remain.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

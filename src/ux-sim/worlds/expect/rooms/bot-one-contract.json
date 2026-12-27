@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"rooms/BOT-ONE-CONTRACT":{"expect":"green","greenSince":"BOT-ONE-CONTRACT","reason":"The persona store is the bot's only registry."}}}

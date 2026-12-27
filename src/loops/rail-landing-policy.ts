@@ -7,7 +7,7 @@ export const policies = join(import.meta.dir, '../../graphs/policies');
 export function landingPolicy(stateRoot?: string) {
   const file = 'rail-on-landing.yaml';
   const p = withOpsValues(file, parse(readFileSync(join(policies, file), 'utf8')), { stateRoot }) as {
-    load_wait_graph: string; owner: string; ceo_urgent_mark: string; lag_card_min: number; facts_unknown_min: number; held_say_min: number; ops_paths: string[]; excluded: string[];
+    load_wait_graph: string; no_start?: string; no_start_max_min: number; owner: string; ceo_urgent_mark: string; lag_card_min: number; facts_unknown_min: number; held_say_min: number; ops_paths: string[]; excluded: string[];
     step_tail: number; spacing_min: number; leverage_spacing_min: number; release_step_wait_min: number; ask_now: { actors: string[]; valid_min: number }; install_slo_min: number; handoff: string;
     leverage_threshold: number; leverage_paths: Record<string, string[]>;
     risky: { security4: string; security4_extra?: string[]; irreversible: string[]; 'data-migration': string[] };
@@ -28,4 +28,12 @@ export function landingPolicy(stateRoot?: string) {
   p.install_slo_min = minutes(p.install_slo_min, p.lag_card_min);
   p.leverage_threshold = minutes(p.leverage_threshold, 0, 0, 100);
   return p;
+}
+
+/** NO-INSTALL-IN-A-SET-WINDOW: the end of the window that holds every new install now, else null. The window is one value, `no_start`,
+ *  written as «start/end» with full times, so it ends by itself. Anything else is no window, and one longer than `no_start_max_min` neither. */
+export function noInstallUntil(stateRoot: string | undefined, now: number): number | null {
+  const p = landingPolicy(stateRoot);
+  const [from, to, more] = String(p.no_start ?? '').split('/').map(t => Date.parse(t));
+  return more === undefined && from! <= now && now < to! && to! - from! <= p.no_start_max_min * 60_000 ? to! : null;
 }

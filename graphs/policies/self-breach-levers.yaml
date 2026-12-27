@@ -70,6 +70,7 @@ actors:
     # ask (≤ 30 min) — never suppressed by an upstream red (an asked review that nobody runs is this loop's own). review_throughput (≥ the
     # back-solved target) ⊕ review_requests_missing (0) ride the stage table and the council rows.
     kpi: review_oldest_queued_min
+    rounds_kpi: review_rounds_per_pr_p50
     levers:
       - { lever: review-queued-refire, authority: reviewer-swap, settle_min: 20 }
       - { lever: reviewer-swap, authority: reviewer-swap, settle_min: 30 }

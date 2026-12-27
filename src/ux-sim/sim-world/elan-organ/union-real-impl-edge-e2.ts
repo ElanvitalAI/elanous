@@ -62,7 +62,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       });
       const result = await runUnionImplementation(root, 'fixture-cell', 'A small change', {
         git, start, decompose: async () => ['research', 'make', 'make', 'verify', 'review'].map((role, i) => ({ id: `u${i}`, role, goal: role === 'make' ? `${role}-${i}` : role })),
-        brain: role => ({ family: role === 'review' ? 'review-body' : 'make-body', route: 'synthetic', model: 'fixture' } as ElanBrain),
+        brain: role => ({ family: role === 'review' ? 'review-body' : 'make-body', route: 'synthetic', model: 'synthetic' } as ElanBrain),
         door: { async open(need, _brain, launch) { leases.add(need.lease); const handle = await launch();
           return 'refused' in handle ? handle : { body: handle.elan, host: fault === 'one-host' ? 'alpha' : handle.host, handle }; },
           release(_organ, lease) { leases.delete(lease); } },

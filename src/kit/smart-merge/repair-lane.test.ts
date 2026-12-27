@@ -1,6 +1,8 @@
 // REPAIR-LANE kit rules (policy · targets · unrepairable · board · churn count) — literal expectations (rule 11).
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readAudits, runAudit } from '../landing-audit/live.js';
+import { loadAuditPolicy } from '../landing-audit/index.js';
 import { join } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +17,32 @@ import { repairRun } from '../../land-graph/repair-run.js';
 const P: RepairPolicy = { refusalsMin: 2, refusalsMinByClass: {}, windowH: 2, staleBehind: 300, perTickMax: 3, maxFailures: 3, takeMain: [], mainDeletionWins: [], mainWinsKeys: {}, generators: [], fix: [], reworkOwnerFallback: 'DSP', parallel: 2, focusedRoute: 'test-run', landWaitAlarmPerCap: 3 };
 const NOW = Date.parse('2026-12-01T01:00:00.000Z');
 const at = (min: number) => new Date(NOW - min * 60_000).toISOString();
+
+test('silent door preserves incident without blocking new requests after idle expiry', () => {
+  const root = mkdtempSync(join(tmpdir(), 'audit-idle-'));
+  const head = (pr: number) => pr.toString(16).padStart(40, '0');
+  const basePolicy = loadAuditPolicy();
+  const policy = { ...basePolicy, door_stop: { ...basePolicy.door_stop, after: 1 } };
+  const audit = (minutes: number, prs: number[]) => {
+    const now = NOW + minutes * 60_000;
+    writeFileSync(join(root, 'land-graph/ledger.jsonl'), prs.map(pr => JSON.stringify({
+      at: new Date(now - 60_000).toISOString(), event: 'decision', action: 'refuse', cls: 'merge-conflict', why: 'needs-merge', pr, head: head(pr),
+    })).join('\n') + '\n');
+    const result = runAudit({ stateRoot: root, nowMs: now, policy, branchOf: () => 'OP/fix', incidents: null, run: () => ({ rc: 0, out: 'posted' }) });
+    if ('reason' in result) throw new Error(result.reason);
+    return result;
+  };
+  try {
+    mkdirSync(join(root, 'land-graph'), { recursive: true });
+    audit(0, [201]); audit(70, [201]); audit(130, [201]);
+    expect(readAudits(root).at(-1)?.doors?.find(d => d.cause === 'no-answer')?.all).toBe(true);
+    audit(900, []);
+    expect(readAudits(root).at(-1)?.doors?.find(d => d.cause === 'no-answer')).toMatchObject({ all: false, times: 1, prs: ['201@000000000000'], all_until: '2026-12-01T14:10:00.000Z' });
+    const fresh = audit(910, [301, 302, 303]);
+    expect(fresh.acts.filter(a => a.act === 'repair-one').map(a => [a.pr, a.rc])).toEqual([[301, 0], [302, 0], [303, 0]]);
+    expect(readAudits(root).at(-1)?.doors?.some(d => d.cause === 'no-answer')).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 describe('policy.yaml repair_lane', () => {
   test('the shipped section parses with its numbers', () => {
@@ -173,11 +201,34 @@ describe('④ wake dedupe · ⑤ downstream line', () => {
       expect(readRepairWake(root)?.prs.map(x => `${x.pr}@${x.head}`)).toEqual(['1@b']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+  test('audit requests renew an existing wake without dropping freshness', () => {
+    const root = mkdtempSync(join(tmpdir(), 'repair-wake-request-'));
+    try {
+      expect(noteRepairWake(root, { pr: 1, head: 'a', at: at(3), freshness: true })).toBe(true);
+      expect(noteRepairWake(root, { pr: 1, head: 'a', at: at(2), requested: true })).toBe(true);
+      expect(noteRepairWake(root, { pr: 1, head: 'a', at: at(2), requested: true })).toBe(false);
+      expect(noteRepairWake(root, { pr: 1, head: 'a', at: at(1), requested: true })).toBe(true);
+      expect(readRepairWake(root)?.prs).toEqual([{ pr: 1, head: 'a', at: at(1), freshness: true, requested: true }]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   test('repaired heads still open = waiting for a land slot · the board line names the cap', () => {
     const rows: RepairRow[] = [{ at: at(5), pr: 1, head: 'a', result: 'repaired', why: '', newHead: 'a2' }, { at: at(5), pr: 2, head: 'b', result: 'repaired', why: '', newHead: 'b2' }];
     expect(repairedWaiting(rows, new Map([[1, 'a2'], [2, 'b3']]))).toBe(1);
     const b = { ...boardOf(rows, new Map([[1, 'a2']]), 5, P, new Date(NOW)), landWait: { repairedWaiting: 1, landCap: 10 } };
     expect(repairLaneLine(b)).toBe('수리 레인 대기 5 · 오늘 수리 2 · 수리 불가 0 · 수리됨 → 착지 대기 1 · land slot cap 10');
+  });
+  test('readRepairWake rejects non-object roots and drops malformed entries instead of crashing callers', () => {
+    const root = mkdtempSync(join(tmpdir(), 'repair-wake-bad-'));
+    try {
+      mkdirSync(join(root, 'land-graph'), { recursive: true });
+      writeFileSync(join(root, 'land-graph', 'repair-wake.json'), JSON.stringify(['not-an-object']));
+      expect(readRepairWake(root)).toBeNull();
+      writeFileSync(join(root, 'land-graph', 'repair-wake.json'), JSON.stringify({
+        at: at(1),
+        prs: [null, { pr: 0, head: 'a', at: at(1) }, { pr: 1001, head: '', at: at(1) }, { pr: 1001, head: 'b'.repeat(40), at: at(1) }],
+      }));
+      expect(readRepairWake(root)?.prs).toEqual([{ pr: 1001, head: 'b'.repeat(40), at: at(1) }]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
 
@@ -193,6 +244,7 @@ describe('REPAIR-LANE-SEMANTIC-CACHE-INVALIDATE (Axis 1 registry list_keys settl
   test('loadRepairPolicy parses registryPaths, registryListKeys, and deterministic smartMergeEngineHash that tracks policy + registry-merge changes', () => {
     const loaded = loadRepairPolicy()!;
     expect(loaded.registryPaths).toEqual([
+      'release/public-export.yaml',
       'graphs/policies/ops-values.yaml',
       'graphs/policies/liaison-map.yaml',
       'graphs/policies/tick-spawn.yaml',

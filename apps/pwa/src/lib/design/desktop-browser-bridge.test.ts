@@ -34,6 +34,23 @@ test('refresh waits for the matching computed response and disconnect fails clos
   b.dispose();
 });
 
+test('refresh sends fill through the wire, rejects unsupported properties, and ignores stale answers', async () => {
+  const x = env();
+  const b = createDesktopBrowserBridge(x.e);
+  b.mount!(slot({ left: 0, top: 0, width: 9, height: 9 }));
+  x.fire(DESIGN_BROWSER_EVENT, { kind: 'ready', browserOpen: false });
+  const url = 'http://example.test/preview';
+  const first = b.refreshComputed!('.button', 'background', url);
+  expect(x.said.at(-1)).toContain('"property":"background"');
+  const second = b.refreshComputed!('.button', 'color', url);
+  expect(await first).toBeNull();
+  x.fire(DESIGN_BROWSER_EVENT, { kind: 'refreshed', id: 1, value: 'old' });
+  x.fire(DESIGN_BROWSER_EVENT, { kind: 'refreshed', id: 2, value: 'rgb(1, 2, 3)' });
+  expect(await second).toBe('rgb(1, 2, 3)');
+  expect(await b.refreshComputed!('.button', 'background;evil', url)).toBeNull();
+  b.dispose();
+});
+
 test('mount speaks the cells wire (hello · rect · open) and the design hello; connected only after main answers ready', () => {
   const x = env();
   const b = createDesktopBrowserBridge(x.e);

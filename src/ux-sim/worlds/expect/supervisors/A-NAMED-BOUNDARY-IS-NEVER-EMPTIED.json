@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-NAMED-BOUNDARY-IS-NEVER-EMPTIED": {
+      "expect": "green",
+      "reason": "Named conditions stay until DIRECTOR permits their removal for the cell.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

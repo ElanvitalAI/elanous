@@ -115,7 +115,7 @@ edges:
           ...(context.nodeId === 'gate' ? { executionId: context.executionId } : {}) }), stderr: '', exitCode: 0 };
       };
       const deps = { root, runBash };
-      let result = await runGraph(graphPath, { input: { version: '0.3.9', cutSha, candidatePath: item.candidatePath }, deps });
+      let result = await runGraph(graphPath, { madeByUs: true, input: { version: '0.3.9', cutSha, candidatePath: item.candidatePath }, deps });
       // WIN-AUTO-UPDATE-CHAIN-1218 (#46899): the release graph ends with an owner approval for the signed Windows upload.
       expect(result.pending?.nodeId).toBe('approve-win-signed-upload');
       decideGraphApproval(result.graphId, result.runId, 'approved', 'OP', root);

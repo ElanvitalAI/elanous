@@ -17,7 +17,7 @@ export function liveRelayReach(host: string, backend: string, preemptible = fals
   /* eslint-enable @typescript-eslint/no-require-imports */
   const { policy } = liveRelayPolicy();
   return { facts: liveRelayPinFacts({ kind: preemptible ? 'spot-capsule' : 'fleet-capsule', onHq: false, host }), only: hostKeyBackends(host, policy),
-    known: policy.enabled && policy.order.includes(backend) && policy.backends[backend]?.enabled === true };
+    known: policy.enabled && policy.backends[backend]?.enabled === true && policy.backends[backend]?.billing !== 'credit' };
 }
 
 /** The HQ brains a rented host may be given: what the key it holds opens now. One without a key of its own yet gets what its key will open. */

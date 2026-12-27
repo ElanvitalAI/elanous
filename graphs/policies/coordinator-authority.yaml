@@ -10,6 +10,7 @@
 organs:
   run-doctor:
     decisions:
+      measured-cpu-space: { mode: act, owner: RUN-DOCTOR, door: 'OP-ordered green-command spacing', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'hold expires', verify: 'next trigger tick defers green-command' }
       stuck-hand-reap: { mode: act, owner: RUN-DOCTOR, door: hand-reap, per_hour_floor: 1, per_hour_ceiling: 40, undo: restore from verified harvest, verify: stuck_hands_open == 0 }
       run-retry-other-host: { mode: act, owner: RUN-DOCTOR, door: 'gate desk submit', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel queued attempt', verify: 'stalled_items_over_10m <= 0' }
       run-relaunch: { mode: act, owner: RUN-DOCTOR, door: 'trigger registry retry or conductor goal queue', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel trigger fire or stop the goal', verify: 'stalled_items_over_10m <= 0' }
@@ -56,10 +57,12 @@ organs:
       # brd-ready-refill: predecessors that LANDED are cleared (rx-levers brd-ready-refill) · the old list = elan/rx-levers/undo/brd-ready-refill-*.json
       brd-ready-refill: { mode: prescribe, owner: BRD, door: 'eln release checklist set <cell> --version <v> --no-predecessor', per_hour_max: 2, undo: 'eln release checklist set <cell> --version <v> --predecessor <predecessors>', verify: 'ready_binding <= 0' }
       brd-roster-pull: { mode: act, owner: BRD, door: 'BRD roster refill', per_hour_max: 2, undo: 'move cells back to their source boards and restore the roster', verify: 'ready_to_claim_per_hour >= the target in force (self-breach settle_min)' }
+      brd-breach-check: { mode: act, owner: BRD, door: 'BRD inbox invokes its measured self-breach tick', per_hour_max: 2, undo: 'each selected lever records its own undo', verify: 'ready_to_claim_per_hour >= the target in force (self-breach settle_min)' }
       gate-room-request: { mode: prescribe, owner: GATE-DESK, door: 'gate-desk demand → capacity request rows for GUARDIAN (liveScaleTick · rx-levers gate-room-request)', per_hour_max: 4, undo: 'request rows expire on their own (expiresAt) — nothing to undo', verify: 'pregate_waiting <= 3' }
       # closed-hosts-recheck: the jam was not room, so the servers are measured again now (rx-levers next of gate-room-request)
       closed-hosts-recheck: { mode: prescribe, owner: GATE-DESK, door: 'trigger registry re-fire of host-readiness (rx-levers closed-hosts-recheck)', per_hour_max: 2, undo: 'a re-fire request: nothing to undo', verify: 'pregate_waiting <= 3' }
       dsp-reassign: { mode: prescribe, owner: DSP, door: 'trigger registry re-fire of the fleet conductor (rx-levers dsp-reassign)', per_hour_max: 4, undo: 'a re-fire request — nothing to undo (the conductor run is its own ledger)', verify: 'idle_with_work <= 0' }
+      guardian-hands-supply: { mode: prescribe, owner: GUARDIAN, door: 'claim-for idle hands and request hand capacity in guardian ledger (rx-levers guardian-hands-supply)', per_hour_max: 4, undo: 'unclaim claimed-for cells; guardian capacity request expires at due', verify: 'stage_throughput:hands > 0' }
       fleet-impl-reassign: { mode: prescribe, owner: FLEET-LEAD, door: 'trigger registry re-fire of fleet-conductor (rx-levers fleet-impl-reassign)', per_hour_max: 4, undo: 'a re-fire request — the conductor run is its own ledger', verify: 'stage_throughput:impl > 0' }
       land-repair:   { mode: prescribe, owner: TRAIN-MANAGER, door: 'land repair lane · repair-wake.json re-wake (rx-levers land-repair-lane)', per_hour_max: 10, undo: 'revert the repair commit', verify: 'same-head receipt ⊕ ready' }
       # TRAIN-MANAGER-STACK-REBIND-LEVER — a child waiting on a merged-not-retargeted · closed · stalled (stack_stall_h) base PR: dry
@@ -100,6 +103,7 @@ organs:
       # (graphs/policies/host-liveness.yaml host_heal_act · kit/host-liveness/host-heal-act.ts) — never reboot · kill · OS update
       host-tailnet-reup: { mode: act, owner: GUARDIAN, door: 'ssh over the second path (ledger lanAddress · probe-proved private LAN IP) → host_doctor_tailnet_route.reconnect (tailscale down ⊕ up)', per_hour_max: 4, undo: 'over LAN: tailscale up for reup, or delete only the CGNAT route added by darwin_route on its discovered interface', verify: 'probe:host-health:<host>=ready' }
       host-route-away: { mode: act, owner: GUARDIAN, door: 'res/route.json — new work routed off the down host (the pulse route-away port)', per_hour_max: 4, undo: 'the route row goes stale in 15 min · the next pulse route overwrites it', verify: 'probe:host-health:<host>=ready' }
+      worktree-reclaim: { mode: act, owner: GUARDIAN, door: 'reclaimWorktrees (kit/reap/worktree-reclaim · guardian-world-rows.yaml worktrees:)', per_hour_max: 6, undo: 'git -C <repo> worktree add <path> <branch> (the branch and its commits stay · worktree-reclaim.jsonl)', verify: 'worktrees <= count_max' }
   # OP-ELAN-IDLE-HAND-AUDIT (대표 12-21 01:5x «OP 책임은 OP 엘란»): the OP organ's own stand-in doors (graphs/policies/op-flow-audit.yaml ·
   # kit/op-mandate/flow-audit.ts) — the idle-hand streak past escalate_min runs DSP's own claim-for door once (wake ledger ⊕ `eln work
   # next` — roster order · cells with an open PR or a live lease are skipped by that door) · a high-leverage merge missing from the HQ

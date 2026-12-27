@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROOF-ONLY-ENDS-IN-ONE-REPAIR": {
+      "expect": "green",
+      "greenSince": "PROOF-ONLY-ENDS-IN-ONE-REPAIR",
+      "reason": "HQ judges a no-commit answer against the cell; the walk stops repeated proof-only refusals."
+    }
+  }
+}

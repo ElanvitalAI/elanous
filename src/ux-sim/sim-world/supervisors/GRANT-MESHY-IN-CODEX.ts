@@ -1,8 +1,11 @@
 import grantPolicy from '../../../../graphs/policies/compute-grant.yaml';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { GrantFiles } from '../../../kit/compute-grant/files.js';
 import { holdMicros, parseGrantPolicy, newSeatToken } from '../../../kit/compute-grant/policy.js';
+import { redeemCode } from '../../../kit/compute-grant/client.js';
+import { codexConfigPath, codexEnvPath, configureMeshySeat } from '../../../kit/compute-grant/codex-setup.js';
 import { meshyAdapter } from '../../../kit/compute-grant/providers.js';
 import { makeGrantRelay, type GrantAuditRow } from '../../../kit/compute-grant/relay.js';
 import { GrantStore } from '../../../kit/compute-grant/store.js';
@@ -81,6 +84,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const rows = store.db.query('SELECT kind,job_ref FROM compute_grant_ledger ORDER BY rowid').all();
       assert.deepEqual(rows, ['hold', 'settle', 'release'].map(kind => ({ kind, job_ref: link.split('/').pop() })));
       assert.ok(!JSON.stringify(audit).includes(key));
+
+      // A second seat exercises the same client entry used by redeem, without altering the original MCP journey.
+      const setupCode = store.share(grant.id, 1, null).code;
+      const home = join(ctx.universeRoot, 'codex-home');
+      const codex = { home, platform: process.platform };
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      const configPath = codexConfigPath(home), envPath = codexEnvPath(home);
+      const originalConfig = Buffer.from('# existing config\nmodel = "scene"\n');
+      const originalEnv = Buffer.from('# existing environment\nOTHER=scene\n');
+      writeFileSync(configPath, originalConfig);
+      writeFileSync(envPath, originalEnv);
+      const setup = await redeemCode(setupCode, { install: 'codex-setup-device', name: 'sim',
+        seatsPath: join(home, 'seats.json'), relay: base, now: () => new Date(now()), meshyCodex: codex,
+        fetch: (url, init) => relay.handle(new Request(url, init)) });
+      assert.equal(setup.ok, true, `C2 expected successful redeem, observed ${JSON.stringify(setup)}`);
+      if (!setup.ok) throw new Error('C2 redeem did not return a seat');
+      const setupToken = setup.seats[0]!.token;
+      const config = readFileSync(configPath, 'utf8');
+      const env = readFileSync(envPath, 'utf8');
+      const table = (Bun.TOML.parse(config) as any).mcp_servers?.['elanous-meshy'];
+      assert.deepEqual(table, { url: base + '/mcp', bearer_token_env_var: 'ELANOUS_MESHY_SEAT' },
+        `C2 expected URL and environment variable only, observed ${JSON.stringify(table)}`);
+      assert.ok(!config.includes(key) && !config.includes(setupToken), 'C2 expected no key or seat token in config');
+      assert.ok(env.includes(`ELANOUS_MESHY_SEAT=${setupToken}`), 'C2 expected seat token in environment file');
+      assert.equal(configureMeshySeat(codex), true, 'C2 expected undo to remove Meshy setup');
+      assert.deepEqual(readFileSync(configPath), originalConfig, 'C2 expected byte-exact config restoration');
+      assert.deepEqual(readFileSync(envPath), originalEnv, 'C2 expected byte-exact environment restoration');
       ctx.recorder.event('meshy.download', { status: file.status, calls });
       return { ok: true };
     } finally { store.close(); }

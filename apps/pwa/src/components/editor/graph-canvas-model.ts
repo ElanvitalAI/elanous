@@ -85,6 +85,35 @@ export interface CanvasEdge {
   extra?: Record<string, unknown>;
 }
 
+export interface CanvasOperationsSummary {
+  owner: string | null;
+  trigger: string | null;
+  handlers: string[];
+  commands: string[];
+}
+
+function metadataString(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value && typeof value === 'object') return JSON.stringify(value);
+  return null;
+}
+
+/** Operations-weave facts shown beside the graph without rewriting the source document. */
+export function canvasOperationsSummary(graph: CanvasGraph): CanvasOperationsSummary {
+  const extra = graph.extra ?? {};
+  const loop = extra.loop && typeof extra.loop === 'object' && !Array.isArray(extra.loop) ? extra.loop as Record<string, unknown> : {};
+  const ops = extra.ops && typeof extra.ops === 'object' && !Array.isArray(extra.ops) ? extra.ops as Record<string, unknown> : {};
+  const trigger = ops.trigger ?? loop.trigger ?? extra.trigger;
+  const recipes = graph.nodes.map((node) => node.recipe);
+  return {
+    owner: metadataString(ops.owner ?? loop.owner ?? extra.owner),
+    trigger: metadataString(trigger),
+    handlers: [...new Set(recipes.filter((recipe) => recipe.startsWith('handler:')).map((recipe) => recipe.slice('handler:'.length)))],
+    commands: [...new Set(recipes.filter((recipe) => recipe.startsWith('cmd:')).map((recipe) => recipe.slice('cmd:'.length)))],
+  };
+}
+
 export interface CanvasGraph {
   graphId: string;
   entry: string | null;
@@ -239,7 +268,7 @@ export function addDesignGenNode(graph: CanvasGraph, input: { x?: number; y?: nu
   if (!graph.source && graph.nodes.length === 0 && graph.edges.length === 0) {
     const id = nextNodeId(graph, 'extract');
     const yaml = new Document({ apiVersion: 'elanous.dev/graph/v2', graph: { id: graph.graphId, version: '1.0.0', layer: 'flow', purpose: 'Generate a design' }, entry: id,
-      nodes: [{ id, type: 'extract', requires: 'generation.design@1', with: { kind: 'screen', ask: '$input.ask', ...input.options } }],
+      nodes: [{ id, type: 'extract', requires: 'gen-job.generate@1', with: { provider: 'design', options: input.options ?? {}, result: 'mediaRef' } }],
       edges: [{ from: id, on: 'outcome', map: { ok: 'done', fail: 'failed' } }], terminal: ['done', 'failed'] }).toString();
     const loaded = fromYaml(yaml);
     const at = input.x !== undefined && input.y !== undefined ? { x: input.x, y: input.y } : nextNodePosition(graph, input.flow);
@@ -247,8 +276,27 @@ export function addDesignGenNode(graph: CanvasGraph, input: { x?: number; y?: nu
   }
   const added = addNode(graph, { kind: 'extract', recipe: 'none', ...input });
   return { ...added, graph: { ...added.graph, nodes: added.graph.nodes.map(node => node.id === added.id
-    ? { ...node, extra: { requires: 'generation.design@1', with: { kind: 'screen', ask: '$input.ask', ...input.options } } }
+    ? { ...node, extra: { requires: 'gen-job.generate@1', with: { provider: 'design', options: input.options ?? {}, result: 'mediaRef' } } }
     : node) } };
+}
+
+export function videoGenCard(): { label: string; cost: string; connect: string } {
+  return { label: 'Video', cost: 'cost not told', connect: 'Connect a video compute seat' };
+}
+
+export function addVideoGenNode(graph: CanvasGraph, input: { x?: number; y?: number; flow?: CanvasFlow } = {}): { graph: CanvasGraph; id: string } {
+  if (!graph.source && graph.nodes.length === 0 && graph.edges.length === 0) {
+    const id = nextNodeId(graph, 'extract');
+    const yaml = new Document({ apiVersion: 'elanous.dev/graph/v2', graph: { id: graph.graphId, version: '1.0.0', layer: 'flow', purpose: 'Generate a video' }, entry: id,
+      nodes: [{ id, type: 'extract', requires: 'generation.video@1', with: { ask: '$input.ask', imagePath: '$input.imagePath' } }],
+      edges: [{ from: id, on: 'outcome', map: { ok: 'done', fail: 'failed' } }], terminal: ['done', 'failed'] }).toString();
+    const loaded = fromYaml(yaml);
+    const at = input.x !== undefined && input.y !== undefined ? { x: input.x, y: input.y } : nextNodePosition(graph, input.flow);
+    return { id, graph: { ...loaded, nodes: loaded.nodes.map(node => ({ ...node, ...at })) } };
+  }
+  const added = addNode(graph, { kind: 'extract', recipe: 'none', ...input });
+  return { ...added, graph: { ...added.graph, nodes: added.graph.nodes.map(node => node.id === added.id
+    ? { ...node, extra: { requires: 'generation.video@1', with: { ask: '$input.ask', imagePath: '$input.imagePath' } } } : node) } };
 }
 
 export function moveNode(graph: CanvasGraph, id: string, x: number, y: number): CanvasGraph {
@@ -406,7 +454,7 @@ export function toYaml(graph: CanvasGraph): string {
     const added = graph.nodes.filter(node => !existing.has(node.id));
     const before = { ...graph, nodes: graph.nodes.filter(node => existing.has(node.id)), entry: original.entry };
     if (added.length && semanticSnapshot(before) === semanticSnapshot(original)
-        && added.every(node => node.kind === 'extract' && node.extra?.requires === 'generation.design@1')) {
+        && added.every(node => node.kind === 'extract' && (node.extra?.requires === 'gen-job.generate@1' || node.extra?.requires === 'generation.design@1' || node.extra?.requires === 'generation.video@1'))) {
       const doc = parseDocument(graph.source.yaml);
       const nodes = doc.get('nodes');
       if (!isSeq(nodes)) throw new Error('Graph nodes are not a list');
@@ -476,7 +524,7 @@ export function validateGraph(graph: CanvasGraph, kinds?: readonly string[]): { 
   for (const node of graph.nodes) {
     if (!node.id.trim() || /\s/.test(node.id)) push('노드 id 는 비우거나 공백을 넣을 수 없습니다', { nodeId: node.id });
     if ((seen.get(node.id) ?? 0) > 1) push(`노드 id «${node.id}» 가 겹칩니다`, { nodeId: node.id });
-    if (kinds && !kinds.includes(node.kind) && !(graph.source?.v2 && node.kind === 'extract' && node.extra?.requires === 'generation.design@1')) push(`팔레트에 없는 kind 입니다: ${node.kind}`, { nodeId: node.id });
+    if (kinds && !kinds.includes(node.kind) && !(graph.source?.v2 && node.kind === 'extract' && (node.extra?.requires === 'gen-job.generate@1' || node.extra?.requires === 'generation.design@1' || node.extra?.requires === 'generation.video@1'))) push(`팔레트에 없는 kind 입니다: ${node.kind}`, { nodeId: node.id });
     if (!node.recipe.trim()) push('recipe 가 비었습니다', { nodeId: node.id });
     if (!Number.isInteger(node.maxVisits) || node.maxVisits < 1) push('max_visits 는 1 이상의 정수여야 합니다', { nodeId: node.id });
   }

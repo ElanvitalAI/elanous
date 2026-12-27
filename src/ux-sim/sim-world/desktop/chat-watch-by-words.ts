@@ -1,5 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { elanousStateRoot } from '../../../autopilot/state-paths.js';
+import { getElanousConfigDirOverride } from '../../../elanous-config-dir.js';
 import { createDaemonRunTurn, DaemonSessionHistory } from '../../../boot/daemon-runtime.js';
 import type { AcpTurnContext } from '../../../acp/server.js';
 import { createSession, loadSession } from '../../../session/index.js';
@@ -34,6 +37,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.match(String(missing.error), /nothing to measure/i);
       const target = 'https://example.invalid/status';
       const added = await say('Tell me when this page changes', { verb: 'add', target });
+      const stateRoot = getElanousConfigDirOverride() ?? ctx.universeRoot;
+      assert.equal(elanousStateRoot(), stateRoot, 'explicit config directory must take precedence over the state stamp');
+      const watchDir = join(stateRoot, 'watch-promises');
+      const savedWatch = readdirSync(watchDir).filter(name => name.endsWith('.jsonl'))
+        .flatMap(name => readFileSync(join(watchDir, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)))
+        .find(row => row.id === added.card?.id);
+      assert.equal(savedWatch?.sessionId, session.id, 'chat must save the watch in the effective state root');
+      if (stateRoot !== ctx.universeRoot) assert.equal(existsSync(join(ctx.universeRoot, 'watch-promises')), false);
       assert.equal(added.card?.target, target);
       assert.equal(added.card?.interval, '5 minutes');
       assert.ok(added.card?.end);
@@ -42,12 +53,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(listed.watches[0].id, added.card.id);
       const at = new Date();
       at.setUTCDate(at.getUTCDate() + 1); at.setUTCHours(3, 0, 0, 0);
-      const patrol = createWatchPromise({ stateDir: ctx.universeRoot });
+      const patrol = createWatchPromise();
       await patrol.patrolOnce(at, () => 'Before');
-      const restart = createWatchPromise({ stateDir: ctx.universeRoot });
+      const restart = createWatchPromise();
       const later = new Date(at.getTime() + 10 * 60_000);
       await restart.patrolOnce(later, () => 'After');
-      await createWatchPromise({ stateDir: ctx.universeRoot }).patrolOnce(new Date(later.getTime() + 10 * 60_000), () => 'After');
+      await createWatchPromise().patrolOnce(new Date(later.getTime() + 10 * 60_000), () => 'After');
       const messages = loadSession(session.id)?.messages ?? [];
       const reports = messages.filter(m => m.toolCallId === `watch-promise:${added.card.id}`);
       assert.equal(reports.length, 1);

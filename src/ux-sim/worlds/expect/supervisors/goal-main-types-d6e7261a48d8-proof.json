@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-D6E7261A48D8-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 MAIN-TYPES-D6E7261A48D8",
+      "reason": "MAIN-TYPES-D6E7261A48D8: all 5 sim-world test SimWorldScenarioContext fixtures provide an explicit readProduct without type escapes, strict tsconfig and required readProduct contract remain intact, and TypeScript reports 0 diagnostics."
+    }
+  }
+}

@@ -9,3 +9,13 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts
   - id: CAPSULE-ISOLATION-LADDER-UNKNOWN
     module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts
+  - id: GOAL-CAPSULE-ISOLATION-LADDER-PROOF
+    module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts
+  - id: CAPSULE-ISOLATION-LADDER-VERB-RISK
+    module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts
+  - id: CAPSULE-ISOLATION-LADDER-SOURCE-WRITER
+    module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts
+  - id: CAPSULE-ISOLATION-LADDER-RESEARCH-WRITE
+    module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts
+  - id: CAPSULE-ISOLATION-LADDER-BATCH-RISK
+    module: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.ts

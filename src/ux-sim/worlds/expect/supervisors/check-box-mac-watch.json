@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHECK-BOX-MAC-WATCH": {
+      "expect": "green",
+      "reason": "A Mac without a watcher refuses to run an unboxed check.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

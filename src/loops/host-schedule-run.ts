@@ -27,6 +27,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { expandTemplate, type TriggerRunInput } from './trigger-registry.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { stateDirSourceForChild } from '../instance/state-dir-source.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
 
 export interface HostScheduleRunInput {
@@ -121,10 +122,12 @@ interface NodeContext { graphId?: string; runId?: string; input?: Partial<Trigge
 /** The node: context → expanded input → run (or a dry-run line) → stamp · log · ledger row. Returns the JSON the runner routes on. */
 export async function hostScheduleRun(ctx: NodeContext, o: { shellDeps?: ProcessTreeDeps; dryRun?: boolean; home?: string; runtimeRoot?: string; env?: NodeJS.ProcessEnv } = {}): Promise<Record<string, unknown>> {
   const runInput = ctx.input ?? {};
-  const vars: TriggerRunInput['vars'] = { stateRoot: runInput.vars?.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? effectiveInstanceRoot(),
-    seatState: runInput.vars?.seatState ?? process.env.ELANOUS_SEAT_STATE ?? join(homedir(), ...DEFAULT_SEAT_STATE_SEGMENTS) };
+  const baseEnv = o.env ?? process.env;
+  const home = o.home ?? baseEnv.HOME ?? homedir();
+  const vars: TriggerRunInput['vars'] = { stateRoot: runInput.vars?.stateRoot ?? baseEnv.ELANOUS_STATE_DIR ?? effectiveInstanceRoot(baseEnv, home),
+    seatState: runInput.vars?.seatState ?? baseEnv.ELANOUS_SEAT_STATE ?? join(home, ...DEFAULT_SEAT_STATE_SEGMENTS) };
   const window = runInput.window ?? 'manual';
-  const t = { home: o.home ?? homedir(), runtimeRoot: o.runtimeRoot ?? process.env.ELANOUS_RUNTIME_ROOT ?? resolve(import.meta.dir, '../..'), vars, window };
+  const t = { home, runtimeRoot: o.runtimeRoot ?? baseEnv.ELANOUS_RUNTIME_ROOT ?? resolve(import.meta.dir, '../..'), vars, window };
   const ledger = join(vars.stateRoot, 'loops', 'host-schedule', 'runs.jsonl');
   const base = { graphId: ctx.graphId ?? null, runId: ctx.runId ?? null, window };
   let input: HostScheduleRunInput;
@@ -141,7 +144,17 @@ export async function hostScheduleRun(ctx: NodeContext, o: { shellDeps?: Process
   }
   if (o.dryRun || runInput.stage === 'shadow') return { ...base, outcome: 'ok', dryRun: true, wouldRun: input.command, cwd: input.cwd ?? t.home, timeoutSec: input.timeoutSec };
   if (input.log) appendText(input.log, `--- ${new Date().toISOString()} ${base.graphId ?? '?'} window ${window} run ${base.runId ?? '?'}\n`);
-  const r = await runCommandLine({ ...input, cwd: input.cwd ?? t.home }, { env: o.env, shellDeps: o.shellDeps });
+  const childEnv: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    ...(o.home ? { HOME: o.home } : {}),
+    ...(runInput.vars?.stateRoot || !baseEnv.ELANOUS_STATE_DIR
+      ? {
+          ELANOUS_STATE_DIR: vars.stateRoot,
+          ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(vars.stateRoot, baseEnv),
+        }
+      : {}),
+  };
+  const r = await runCommandLine({ ...input, cwd: input.cwd ?? t.home }, { env: childEnv, shellDeps: o.shellDeps });
   if (input.log && (r.stdoutTail || r.stderrTail)) appendText(input.log, `${r.stdoutTail}${r.stderrTail}${(r.stdoutTail + r.stderrTail).endsWith('\n') ? '' : '\n'}`);
   if (input.stamp && r.outcome === 'ok') touch(input.stamp);
   const row = { ...base, at: new Date().toISOString(), ...r };

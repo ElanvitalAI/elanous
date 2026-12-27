@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CORE-FINDING-51527": {
+      "expect": "green",
+      "greenSince": "CORE-FINDING-51527",
+      "reason": "hasGoalEvidence requires actual file or record evidence rather than a nonempty body, CONTRACT header, or general instruction."
+    }
+  }
+}

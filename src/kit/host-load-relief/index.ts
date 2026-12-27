@@ -116,7 +116,7 @@ export interface ReliefRow {
   readonly at: string;
   readonly kind: 'host-load-facts' | 'host-load-act';
   readonly host: string;
-  readonly action?: 'drain' | 'orphan-reap' | 'human-card' | 'drain-release' | 'drain-renew' | 'act-after' | 'observe-failed';
+  readonly action?: 'drain' | 'orphan-reap' | 'human-card' | 'drain-release' | 'drain-renew' | 'act-after' | 'observe-failed' | 'hq-step' | 'hq-undo';
   readonly ok?: boolean;
   readonly load1: number | null;
   readonly ncpu: number | null;

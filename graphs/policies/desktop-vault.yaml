@@ -1,0 +1,50 @@
+schema: 1
+backup_reminder_interval_ms: 604800000
+backup_question_max_names: 3
+last_characters: 4
+blur_clear_ms: 30000
+# After an antivirus change Windows reads every file of the program again: 95 s for one vault command (12-25, clean Windows 11, 4 cores).
+cli_timeout_ms: 180000
+# The vault program is run once this long after the app's page opened, so that reading is over before a person opens the vault.
+warm_after_open_ms: 5000
+sync_watch_after_open_ms: 5000
+# Every try starts the vault program: a laptop without a network, or a command from before the sync, ends at one start in 15 minutes.
+sync_watch_retry_ms: [1000, 2000, 5000, 15000, 60000, 300000, 900000]
+sync_watch_stop_ms: 5000
+sync_watch_healthy_ms: 300000
+sync_watch_sleep_ms:
+  closed: 21600000
+  off: 21600000
+  update: 21600000
+  signed-out: 21600000
+  blocked: 900000
+sync_watch_event_ms: 250
+sync_argument_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*$'
+sync_time_pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$'
+metadata_commands: [list, sync, choose, history, restore]
+vault_operations: [list, test, remove, save, export, preview, import, backup, keepBackup, clearPending, sync, choose, history, restore]
+sync_states: [synced, closed, off, signed-out, offline, server-behind, paused, blocked, update]
+sync_whys: [both-changed, deleted-there, deleted-here, gone-here, not-on-server]
+sync_hows: [sent, received, removed, returned]
+sync_fields:
+  answer: [state, sent, received, removed, changed, ask, refused, restored]
+  optional: [reason]
+  ask: [name, why, choices]
+  choice: [id, here, deleted, computer, at, last4]
+  computer: [id, name]
+  changed: [name, how]
+  refused: [name, reason]
+  history: [state, items]
+  history_item: [name, deleted, earlier]
+  earlier: [id, at, computer, last4, until]
+sync_requests:
+  sync: [op]
+  choose: [op, name, use]
+  history: [op, name]
+  restore: [op, name, version]
+passphrase_min_length: 12
+expiry_warning_ms: 604800000
+offline_challenge_bytes: 32
+max_cli_output_bytes: 2097152
+next_account_start: 2
+internal_prefixes: ['app/', 'site:', 'oauth:', 'desktop-update-signing-', 'computer-use/', 'telegram:', 'member:', 'nexus.']

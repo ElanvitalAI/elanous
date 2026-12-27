@@ -21,6 +21,7 @@ import { argAuthorizes } from '../graph-runner/arg-authority.js';
 import { argAdjustmentPolicy } from '../graph-runner/arg-node-adjustment.js';
 import type { GraphSubscriptionDispatch } from '../graph-runner/graph-subscriptions.js';
 import type { GraphEdgeSpec, GraphNodeSpec } from '../self-implement/graph-yaml.js';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -318,7 +319,7 @@ export async function runSubagentGraphBody(prompt: string, pick: SubagentBodyPic
   let gap: string | null = null;
   let repairs = 0;
   const supervise: InProcessHandler = async (ctx) => {
-    const row = parseGraphTemplateYaml(readFileSync(template, 'utf8'), template).template?.supervisors?.[0];
+    const row = parseGraphTemplateYaml(oldFormText(readFileSync(template, 'utf8'), template), template).template?.supervisors?.[0];
     // A body that wrote nothing has nothing to repair: the ask is the start of its making, and ARG's one node stays for the repair.
     if (!deps.edited?.()) {
       if (!delivery!.take()) return { ok: true, outcome: 'spent', result: { refusal: 'the shared count of asks is spent', repairs, gap } };

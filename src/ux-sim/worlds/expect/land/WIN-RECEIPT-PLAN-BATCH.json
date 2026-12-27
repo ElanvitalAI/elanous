@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/WIN-RECEIPT-PLAN-BATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-23 WIN-RECEIPT-PLAN-BATCH",
+      "reason": "Sixteen scene files in two worlds are planned with at most five git processes, from the commit only, and an uncovered file is still handed over."
+    }
+  }
+}

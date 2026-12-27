@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TRAIN-SERVE-RESTART-DRAIN-ONLY-REST-C1",
+      "reason": "Guardian prescriptions record a TRAIN-MANAGER drain request, while the rail's real serve-upgrade watch drains and exits to KeepAlive; neither path directly kickstarts land-train-serve.",
+      "productFiles": [
+        "graphs/loop-agents/guardian/homeostasis/service-restart.yaml",
+        "graphs/policies/rail-canary.yaml",
+        "graphs/policies/serve-upgrade-watch.yaml"
+      ]
+    }
+  }
+}

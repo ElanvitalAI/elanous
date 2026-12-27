@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-92251F8D08B8-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial proof: the real DR repair scene returns a Promise and passes, and the FAIL-STRUCT declarations type-check."
+    }
+  }
+}

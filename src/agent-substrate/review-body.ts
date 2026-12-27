@@ -11,9 +11,9 @@ import { liveAdaptivePolicy } from '../kit/review-mix/live.js';
 import { remoteSupervisorScript } from '../self-implement/gate-remote.js';
 import { REVIEW_BRAIN_ENV, placedReviewArgv, reviewBrainRequest, type PlacedReviewBrain } from './review-brain-placement.js';
 import { EX_TEMPFAIL, REVIEW_PLACED_ENV, livePlacementDeps, loadReviewPlacementPolicy, placementUnavailableResult,
-  placeSelfReview, reviewResultsFromStdout, selfReviewOptionsOf, type PlacementRunDeps } from './review-placement.js';
+  placeSelfReview, reviewResultsFromStdout, selfReviewOptionsOf, type PlacementRunDeps, type ReviewPlacementPolicy } from './review-placement.js';
 
-type Ports = PlacementRunDeps & { localHost: string; unavailable?: (reason: string) => void };
+export type ReviewPorts = PlacementRunDeps & { localHost: string; unavailable?: (reason: string) => void };
 type Timing = Parameters<typeof remoteSupervisorScript>[1];
 
 export function publishReview(root: string, host: string, pr: number, head: string, raw: Buffer) {
@@ -66,7 +66,7 @@ export function reviewJobCommands(job: string, command: string, limit: number, t
   return { start: 'sh -c ' + q(launch + '\n' + wait), resume: 'sh -c ' + q(wait) };
 }
 
-export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, root: string, ports: Ports,
+export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, root: string, ports: ReviewPorts,
   local: (args: string[], env: NodeJS.ProcessEnv) => Promise<number>, policy = loadReviewPlacementPolicy(), timing?: Timing) {
   const [, , arg, ...options] = argv;
   const pr = Number(arg);
@@ -82,7 +82,7 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
     new Set(['--model', '--acp', '--acp-model', '--acp-backend']));
   const argsFor = (brain: PlacedReviewBrain) => placedReviewArgv(arg, options, neutral, brain, false);
   const transferMs = policy.sshConnectTimeoutSec * 1000;
-  const ssh: Ports['ssh'] = async (host, cmd, opts) => {
+  const ssh: ReviewPorts['ssh'] = async (host, cmd, opts) => {
     const timeoutMs = Math.min(remaining(), opts.timeoutMs ?? transferMs);
     if (timeoutMs <= 0) return { rc: null };
     try { return await ports.ssh(host, cmd, { ...opts, timeoutMs }); }
@@ -103,7 +103,7 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
     const row = result.stdout && reviewResultsFromStdout(result.stdout)[0];
     if ((result.rc !== 0 && result.rc !== 1) || !row) {
       // The watchdog ends a review that runs past its share with 124. That is not a connection failure.
-      const why = result.rc === 124 || result.rc === null && ports.now() >= end ? `time limit ${seconds}s` : undefined;
+      const why = result.rc === 124 || result.rc === null && ports.now() >= end ? 'time limit' : undefined;
       ports.log('body-lost', { host, job, rc: result.rc, ...(why ? { why } : {}) });
       // A disconnected owner may still be running. Only reap scratch after its atomic terminal marker.
       if (result.rc !== null && result.rc !== 255) await ssh(host, `test -f "${job}/status" && rm -rf "${job}"`, {});
@@ -167,26 +167,31 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
   return code;
 }
 
-if (import.meta.main) {
-  const root = effectiveInstanceRoot();
-  const args = process.argv.slice(2);
+export interface ReviewBodyIo {
+  readonly ports?: ReviewPorts; readonly local?: (args: string[], env: NodeJS.ProcessEnv) => Promise<number>;
+  readonly policy?: ReviewPlacementPolicy;
+  readonly print?: (text: string) => void; readonly err?: (text: string) => void;
+}
+
+/** One review of the loop from its request to its exit code: here, or inside the shared waiter (review-wait-serve.ts). */
+export async function runReviewBody(args: string[], env: NodeJS.ProcessEnv, root: string, io: ReviewBodyIo = {}): Promise<number> {
   let code = EX_TEMPFAIL;
   let refusal = 'review body setup failed';
   try {
-    code = await dispatchReview(args, process.env, root, {
-      ...livePlacementDeps(root, { loopRoute: 'review' }), unavailable: reason => { refusal = reason; },
-    }, (argv, env) => new Promise((resolve, reject) => {
-      const child = spawnElanous(argv, { env, stdio: 'inherit' });
+    code = await dispatchReview(args, env, root, {
+      ...(io.ports ?? livePlacementDeps(root, { loopRoute: 'review' })), unavailable: reason => { refusal = reason; },
+    }, io.local ?? ((argv, childEnv) => new Promise((resolve, reject) => {
+      const child = spawnElanous(argv, { env: childEnv, stdio: 'inherit' });
       const stop = () => child.kill('SIGTERM');
       process.once('SIGTERM', stop);
       child.once('error', reject);
       child.once('exit', rc => { process.off('SIGTERM', stop); resolve(rc ?? EX_TEMPFAIL); });
-    }));
+    })), io.policy);
   } catch (error) {
-    console.error(String(error));
-    console.log(JSON.stringify(placementUnavailableResult(Number(args[2]), undefined)));
+    (io.err ?? (text => { process.stderr.write(text); }))(String(error) + '\n');
+    (io.print ?? (text => { process.stdout.write(text); }))(JSON.stringify(placementUnavailableResult(Number(args[2]), undefined)) + '\n');
   }
-  if (code === EX_TEMPFAIL && process.env.ELANOUS_REVIEW_FLEET_HOST) {
+  if (code === EX_TEMPFAIL && env.ELANOUS_REVIEW_FLEET_HOST) {
     const { recoverFleet } = await import('../kit/review-loop/fleet.js');
     await recoverFleet(root, Date.now(), 'review', 'PR ' + args[2] + ' placement unavailable: ' + refusal);
   }
@@ -196,5 +201,7 @@ if (import.meta.main) {
     const { resolveLandRepo } = await import('../land-graph/land-repo.js');
     livePostLandRepairs(root, resolveLandRepo().root ?? process.cwd());
   } catch (error) { console.error('post-land repair cells not opened (asked again after the next review): ' + String(error)); }
-  process.exitCode = code;
+  return code;
 }
+
+if (import.meta.main) process.exitCode = await runReviewBody(process.argv.slice(2), process.env, effectiveInstanceRoot());

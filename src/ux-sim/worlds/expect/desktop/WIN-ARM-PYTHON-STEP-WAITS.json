@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-ARM-PYTHON-STEP-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The first Python installation waits for a temporarily held staging folder, and an unrelated refusal fails immediately with its path and code."
+    }
+  }
+}

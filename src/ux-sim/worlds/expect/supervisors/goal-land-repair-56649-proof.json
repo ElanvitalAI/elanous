@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56649-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Proof-only wording admits the existing repair and a land tick requires a current green receipt."
+    }
+  }
+}

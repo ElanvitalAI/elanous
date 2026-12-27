@@ -1,18 +1,18 @@
 // SIM pack — KPI-TARGET-CAPACITY-AUTOSCALE (대표 12-04 17:25). Walks the REAL graph (graphs/triggers/kpi-capacity-autoscale.yaml) node by
 // node with the product node bodies over a fake federation on a one-hour virtual clock. Live by default — no shadow stage (대표 12-04):
 // the edges are hardened here. Literal expectations (OPS-RULES 11) · no eln spawn · no cloud · no LLM.
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { kpiCapacityLedgerPath, loadKpiCapacityPolicy, readLedger, readSpotAsk, runKpiCapacityNode, spotAskPath, guardianKpiPath } from './kpi-capacity';
 import type { CardInput, IncidentInput, KpiCapacityDeps, SpotRoom } from './kpi-capacity';
 import { withCapacityAsk } from './spot-workers';
 import { loadCapacityRubricPolicy, runCapacityRubric } from './capacity-rubric';
 import { loadCapacityPolicy } from '../kit/resource-facts/capacity';
 
-const graph = parse(readFileSync('graphs/triggers/kpi-capacity-autoscale.yaml', 'utf8')) as { entry_node: string; terminal_nodes: string[]; nodes: { node_id: string; recipe?: string }[]; edges: { from: string; map: Record<string, string> }[] };
+const graph = readGraphFile('graphs/triggers/kpi-capacity-autoscale.yaml') as { entry_node: string; terminal_nodes: string[]; nodes: { node_id: string; recipe?: string }[]; edges: { from: string; map: Record<string, string> }[] };
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 

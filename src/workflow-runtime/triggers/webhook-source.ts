@@ -4,14 +4,17 @@
 // interface. The daemon hosts the router on `/v1/workflows/webhooks/*`
 // of the NEXUS HTTP server (see `src/nexus/api/http-server.ts`); this
 // module adapts workflow subscriptions → router + collision reporting.
-// TRIGGER-WEBHOOK-ONE-DOOR: graph webhook triggers are retired from
-// webhook-router and routed exclusively through els HOOK-IN (`POST /els/v1/hook/<name>`).
+// Graph webhook declarations are registered in the same router as workflow webhook
+// declarations. Their callback is supplied by the runtime daemon and advances the
+// graph through graphTick, preserving one shipped HTTP entry point.
 
+import { readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { isWebhookTriggerNode } from '../schema.js';
 import type { WebhookTriggerNode, WorkflowEntry } from '../types.js';
 import { findWebhookCollisions } from './registry.js';
-import type { WebhookEntry } from './registry.js';
+import { graphWebhookEntries, type WebhookEntry } from './registry.js';
 import {
   buildWebhookRouter,
   type WebhookRouter,
@@ -65,8 +68,25 @@ export function createWebhookSource(sourceOpts: WebhookSourceOpts = {}): Webhook
 
   return {
     kind: 'webhook',
-    subscribeGraph(_file, _onFire) {
-      throw new Error(RETIRED_GRAPH_WEBHOOK_MSG);
+    subscribeGraph(file, onFire) {
+      const entries = graphWebhookEntries(parseYaml(readFileSync(file, 'utf8')) as unknown);
+      for (const entry of entries) {
+        const workflowEntry = { workflowName: entry.workflowName, nodeId: entry.nodeId, trigger: entry.trigger };
+        const binding: Binding = {
+          entry: { source: { source: 'builtin', path: file }, definition: { name: entry.workflowName, nodes: [] } } as unknown as WorkflowEntry,
+          node: { id: entry.nodeId, webhookTrigger: entry.trigger } as unknown as WebhookTriggerNode,
+          webhookEntry: workflowEntry,
+          onEmit: async (_name, _node, payload) => onFire({
+            method: String((payload as { method?: unknown }).method ?? entry.trigger.method),
+            path: String((payload as { path?: unknown }).path ?? entry.trigger.path),
+            body: String((payload as { body?: unknown }).body ?? ''),
+            deliveryId: typeof (payload as { headers?: Record<string, string> }).headers?.['x-delivery-id'] === 'string'
+              ? (payload as { headers: Record<string, string> }).headers['x-delivery-id'] : undefined,
+          }),
+        };
+        if (!bindings.some(b => b.webhookEntry.workflowName === entry.workflowName && b.webhookEntry.nodeId === entry.nodeId)) bindings.push(binding);
+        if (router !== null) router.register(entry);
+      }
     },
     subscribe(entry, onEmit) {
       // 2026-05-12 — post-start subscribe now wires into the router

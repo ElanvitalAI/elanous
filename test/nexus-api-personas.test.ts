@@ -353,7 +353,7 @@ describe('preset catalog and persona creation', () => {
     expect((await patched!.json() as { persona: { systemPrompt: string } }).persona.systemPrompt).toBe('one\ntwo');
   });
 
-  test('POST clones a preset, reloads the registry, rejects duplicate names and missing presets', async () => {
+  test('POST clones a preset, reloads the registry, allows duplicate names with unique IDs and rejects missing presets', async () => {
     const presetRes = handlePersonaPresets(new Request('http://localhost/v1/persona-presets'));
     const { presets } = await presetRes.json() as { presets: Array<{ personaId: string }> };
     const preset = presets[0]!.personaId;
@@ -369,7 +369,14 @@ describe('preset catalog and persona creation', () => {
     expect(body.persona.displayName).toContain('Custom Friend');
     expect(getGlobalPersonaRegistry().get(body.persona.personaId)?.displayName).toBe(body.persona.displayName);
     expect(readFileSync(join(dir, 'custom-friend.yaml'), 'utf8')).toContain('personaId: custom-friend');
-    expect((await handlePersonaCreate(request())).status).toBe(409);
+    const duplicate = await dispatchPersonaRoute(request(), '/v1/personas');
+    expect(duplicate?.status).toBe(201);
+    const duplicateBody = await duplicate!.json() as { persona: { personaId: string; displayName: string } };
+    expect(duplicateBody.persona.personaId).toBe('custom-friend-2');
+    expect(duplicateBody.persona.displayName).toBe(body.persona.displayName);
+    expect(getGlobalPersonaRegistry().get('custom-friend-2')?.displayName).toBe(body.persona.displayName);
+    expect(readFileSync(join(dir, 'custom-friend-2.yaml'), 'utf8')).toContain('personaId: custom-friend-2');
+    expect(readFileSync(join(dir, 'custom-friend.yaml'), 'utf8')).toContain('personaId: custom-friend');
     const missing = new Request('http://localhost/v1/personas', {
       method: 'POST', body: JSON.stringify({ preset: 'does-not-exist', name: 'Somebody' }),
     });

@@ -32,6 +32,7 @@ export interface HqMaintEventPolicy {
   readonly standbyHost: string;
   readonly drillMarker: string;
   readonly arbiterConfirmCount: number;
+  readonly maxBlipConsecutive?: number;
   readonly requireDualDetection: boolean;
   readonly standbyFederationUp: boolean;
   readonly stopPrimarySeatTabs: boolean;
@@ -89,6 +90,14 @@ export function parseHqMaintEventPolicy(text: string): { policy: HqMaintEventPol
       ? em.arbiter_confirm_count
       : null;
   if (arbiterConfirmCount === null) errors.push('emergency.arbiter_confirm_count must be a positive integer');
+  const maxBlipConsecutive =
+    typeof em.max_blip_consecutive === 'number' && Number.isInteger(em.max_blip_consecutive) && em.max_blip_consecutive >= 0
+      ? em.max_blip_consecutive
+      : null;
+  if (maxBlipConsecutive === null) errors.push('emergency.max_blip_consecutive must be a non-negative integer');
+  if (arbiterConfirmCount !== null && maxBlipConsecutive !== null && maxBlipConsecutive >= arbiterConfirmCount) {
+    errors.push('emergency.max_blip_consecutive must be less than emergency.arbiter_confirm_count');
+  }
 
   const a3 = isObj(doc.a3_full_promote) ? doc.a3_full_promote : {};
   const hb = isObj(doc.handback) ? doc.handback : {};
@@ -103,6 +112,7 @@ export function parseHqMaintEventPolicy(text: string): { policy: HqMaintEventPol
       standbyHost,
       drillMarker,
       arbiterConfirmCount: arbiterConfirmCount!,
+      maxBlipConsecutive: maxBlipConsecutive!,
       requireDualDetection: bool(em.require_dual_detection, true),
       standbyFederationUp: bool(a3.standby_federation_up, true),
       stopPrimarySeatTabs: bool(a3.stop_primary_seat_tabs, true),
@@ -137,6 +147,13 @@ export function classifyHqUnhealthyEvent(event: HqUnhealthyEvent, policy: HqMain
   const count = typeof event.arbiterConfirmedCount === 'number' && Number.isFinite(event.arbiterConfirmedCount)
     ? event.arbiterConfirmedCount
     : 0;
+  const maxBlip = policy.maxBlipConsecutive ?? 0;
+  if (count <= maxBlip) {
+    return {
+      route: 'ignore',
+      reason: `unmarked transient blip (confirms=${count} <= max_blip_consecutive=${maxBlip}) -> 0 promotions`,
+    };
+  }
   const dualOk = !policy.requireDualDetection || (event.primaryProbeFailed === true && event.peerDetected === true);
   if (dualOk && count >= policy.arbiterConfirmCount) {
     return {

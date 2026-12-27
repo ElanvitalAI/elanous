@@ -1,0 +1,7 @@
+# Goal-post recruitment
+
+The signal tick reads `goal-post` signal rows from the actor-resolve signal ledger. A goal post includes a unique `key`, a nonempty `goal`, a `deadline` timestamp, `kpi` with a `name` and finite numeric `target`, and nonempty `roles`. Each role has a unique `role` name and at least one nonempty `verbs`, `domains`, `kpis`, or `doors` list. Door requirements remain hard constraints. Standard signal metadata and routes should also be supplied.
+
+The tick records a `goal-recruitment` signal for each resolved role and a role-gap signal to GENESIS for an unresolved role. The `recruitment` payload carries the goal key, role, actor, fit, KPI, and deadline. Repeating or concurrently invoking recruitment does not duplicate resolved roles; unresolved roles are re-evaluated on later ticks. Unknown health and load use the resolver's unmeasured policy. A post at or past its deadline is reported as expired and is not recruited. Because this path does not yet read KPI observations, it writes one Rx to OP to connect the measurement; it never claims the goal passed or failed. Malformed posts and broken ledger lines fail the recruitment tick.
+
+To run the same recruitment step explicitly, call `bun src/kit/actor-resolve/index.ts recruit --state-root <state-root>`. This step records candidates and gaps; it does not create a temporary organ, issue work prescriptions, execute work, dissolve an organ, or learn from swarm memory.

@@ -18,6 +18,7 @@ import { emptyReviewLoopState, readReviewLoopState, withReviewLoopStateLock, wri
 import { fileReviewLedgerStore } from '../../kit/stage-ledger/review.js';
 import { decideReviewer, loadReviewMixPolicy, reviewerModel, type ReviewDecision } from '../../kit/review-mix/index.js';
 import { livePrHeadRetrySpent, liveReviewFailureBlocks } from '../../kit/review-mix/live.js';
+import { readCoreLoopBeat } from '../../kit/watchdog-plane/index.js';
 
 const policies = loadCard('review-loop').policies;
 const now = new Date('2027-01-04T01:00:00Z');
@@ -196,6 +197,18 @@ describe('stalled review ownership and dispatch', () => {
     expect(w.state().headRuns?.[key]).toBeUndefined();
   });
 
+  test('a head another hand finished during the tick is not reviewed a second time', async () => {
+    const w = world([{ pr, head }], { freeSlots: 1 });
+    await withPolicies(policies, async () => {
+      const ctx = { now, card: w.card } as unknown as BodyCtx, body = createReviewLoopBody(w, w.deps);
+      const obs = await body.observe(ctx) as Observation;
+      expect(body.plan(obs, ctx).some(a => a.action === 'review')).toBe(true);
+      w.save(pr, head, 'fail');
+      expect((await body.actions.review!.run(key, { ...ctx, obs, by: 'test' })).line).toContain('이 틱 도중에 결과가 나왔다 (fail)');
+      expect(w.started).toEqual([]);
+    });
+  });
+
   for (const recovery of [false, true]) test(`crossed ticks cannot duplicate a start or bypass the last stall (recovery=${recovery})`, async () => {
     const w = world([{ pr, head }], { freeSlots: recovery ? 0 : 1 });
     const seed = w.state();
@@ -349,6 +362,23 @@ test('unreadable ledger is recorded in tick observation', async () => {
   const { obs } = await w.tick();
   expect(obs.unreadable).toContain('land-graph ledger unreadable');
   expect(w.started).toEqual([]);
+});
+
+test('review watchdog beat counts both ledger and P0 receipt waits', async () => {
+  const w = world([{ pr: 44822, head: 'a'.repeat(40) }]);
+  const body = createReviewLoopBody({ stateRoot: w.stateRoot, card: w.card }, {
+    ...w.deps,
+    p0GreenWaits: () => [{ pr: 44823, head: 'b'.repeat(40), since: '2027-01-04T00:55:00.000Z' }],
+  });
+
+  await withPolicies(policies, async () => body.observe({ now, card: w.card } as BodyCtx));
+
+  expect(readCoreLoopBeat(w.stateRoot, 'review-loop')).toMatchObject({
+    loop: 'review-loop',
+    at: '2027-01-04T01:00:00.000Z',
+    ok: true,
+    saw: 2,
+  });
 });
 
 test('retry-exhausted wait remains visible after its incident has been recorded', async () => {
@@ -539,10 +569,14 @@ describe('review loop settle — same-head older results without a settle record
     expect(w.started).toEqual([]);
     expect(t.obs.facts.some(f => f.includes(`리뷰 결과 읽기 실패 → 정리·재리뷰 보류: #${bad} @${hb.slice(0, 12)} (corrupt review result (synthetic))`))).toBe(true);
     expect(t.obs.kpi).toBe(1);
-    // a garbled JSON file is «no result» to the real reader (re-review the head), never a crash
+    // A garbled existing result is held, not mistaken for a missing result.
     const g = 51043; const hg = headOf(g);
     const w2 = world([{ pr: g, head: hg }]);
     writeFileSync(join(w2.results, `pr-${g}-${hg.slice(0, 12)}.json`), '{"reviewed": tru');
+    const unreadable = await w2.tick();
+    expect(unreadable.planned).toEqual([]);
+    expect(unreadable.obs.facts.join(' ')).toContain('리뷰 결과 읽기 실패');
+    rmSync(join(w2.results, `pr-${g}-${hg.slice(0, 12)}.json`));
     expect((await w2.tick()).planned).toEqual([`review:${k(g, hg)}`]);
   });
 });

@@ -76,6 +76,55 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const repeat = await tick();
       if (batch !== 2 || held || full || first !== 1 || next !== 2 || repeat !== 2 || started.join() !== '110,1')
         return { ok: false, reason: 'expected roster then ordinary GREEN, one request per pace allowance', diff: JSON.stringify({ batch, held, full, first, next, repeat, started }) };
+      // A separate universe pins the observation-to-dispatch race without changing the backlog above.
+      const raceRoot = join((arguments[0] as { universeRoot: string }).universeRoot, 'green-recheck');
+      mkdirSync(raceRoot, { recursive: true });
+      try {
+        const raceGreen = join(raceRoot, 'green');
+        const raceHead = 'a'.repeat(40);
+        const racePr = { number: 501, headRefOid: raceHead, isDraft: false, state: 'OPEN', body: '칸: GREEN-CELL-501', files: [] };
+        writePregateReceipt(join(raceGreen, `501-${raceHead.slice(0, 12)}-sim`),
+          { pr: 501, head: raceHead, status: 'GATES_PASS_REVIEW_REQUIRED' });
+        writeRoster(raceRoot, { version: '0.4.20', cells: ['GREEN-CELL-501'], by: 'OP', nowMs: now.getTime() });
+        const raceFile = snapshotPath(raceRoot, { slug: null });
+        mkdirSync(dirname(raceFile), { recursive: true });
+        const snapshot = (isDraft: boolean) => writeFileSync(raceFile, JSON.stringify({
+          v: 1, slug: null, fetchedAt: now.getTime(), prs: [{ ...racePr, isDraft }],
+        }));
+        const raceLive = liveReviewLoopDeps({ stateRoot: raceRoot, card },
+          { greenDir: raceGreen, resolveRepo: () => ({ root: raceRoot, slug: null }) });
+        const raceStarted: number[] = [];
+        const raceDeps: ReviewLoopDeps = {
+          ...deps,
+          nowMs: () => now.getTime(),
+          proactiveGreenWaits: raceLive.proactiveGreenWaits,
+          proactiveStillEligible: raceLive.proactiveStillEligible,
+          freeSlots: () => 1,
+          decide: pr => ({ pr, primary: reviewer, reviewer: null, order: [reviewer], fallback: [], blocked: {},
+            claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: '' }),
+          start: pr => { raceStarted.push(pr); return { ok: true, token: String(pr), pid: pr }; },
+        };
+        const raceBody = createReviewLoopBody({ stateRoot: raceRoot, card }, raceDeps);
+        const raceTick = (changeToDraft: boolean) => withPolicies(card.policies, async () => {
+          snapshot(false);
+          const ctx = { now, card } as BodyCtx;
+          const obs = await raceBody.observe(ctx) as Observation;
+          const actions = raceBody.plan(obs, ctx);
+          const reviews = actions.filter(a => a.action === 'review');
+          if (changeToDraft) snapshot(true);
+          for (const a of actions) await raceBody.actions[a.action]!.run(a.target ?? '', { ...ctx, obs, by: 'test' });
+          const readings = reviewReadings(raceRoot, now.getTime(), loadStageCapacity());
+          return { planned: reviews.length, requests: readings.requested?.size ?? 0, started: [...raceStarted] };
+        });
+        const changed = await raceTick(true);
+        if (changed.planned !== 1 || changed.requests !== 0 || changed.started.length !== 0)
+          return { ok: false, reason: 'changed GREEN snapshot must not request or start review',
+            diff: `Expected planned=1 requests=0 started=[]; observed ${JSON.stringify(changed)}` };
+        const fresh = await raceTick(false);
+        if (fresh.planned !== 1 || fresh.requests !== 1 || fresh.started.join() !== '501')
+          return { ok: false, reason: 'fresh eligible GREEN must request and start review',
+            diff: `Expected planned=1 requests=1 started=[501]; observed ${JSON.stringify(fresh)}` };
+      } finally { rmSync(raceRoot, { recursive: true, force: true }); }
       return { ok: true };
     } finally { rmSync(stateRoot, { recursive: true, force: true }); }
   },

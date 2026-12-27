@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D1A5EB3966DB4C8D11D8-PROOF": {
+      "expect": "green",
+      "reason": "JB-SCENE-FAIL-CLOSED passes on main with simSourceAt (#55361) and fails when that repair is removed.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

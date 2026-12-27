@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: KEY-BUTTON-BACK-FROM-THE-MENU
+    module: src/ux-sim/sim-world/desktop/KEY-BUTTON-BACK-FROM-THE-MENU.ts
+    packages: [apps/desktop]

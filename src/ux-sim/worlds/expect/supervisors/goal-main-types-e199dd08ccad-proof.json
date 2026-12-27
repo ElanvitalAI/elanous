@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-E199DD08CCAD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "One exact-cased TEST-BACK-SHIPPED-PLAN-REVIEW-PICK module matches the sim-test import and the pack row, and the shipped scene runs green. A case-only alias is a failure."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE-GUARDIAN
+    module: src/ux-sim/sim-world/guardian/smart-merge-llm-no-push-on-own-change.ts

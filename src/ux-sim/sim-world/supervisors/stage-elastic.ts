@@ -1,6 +1,6 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { parsePredicate, type ConditionProbes } from '../../../loops/trigger-conditions.js';
 import { openTriggerRegistry, registerTrigger, tickTriggers, type TriggerDecl, type TriggerTickDeps } from '../../../loops/trigger-registry.js';
 import { budgetUsd, loadSpotPolicy, runSpotNode, paceUsd, LIVE_SPOT, type SpotFacts, type DecisionCard, type StageSlots } from '../../../res-graphs/spot-workers.js';
@@ -219,7 +219,7 @@ export async function day(ctx: SimWorldScenarioContext, runTick: typeof tickTrig
   spot.setPressure(true);
   // the trigger's identity comes from its own YAML (graph_id), not a literal in this scene
   const spotTriggerFile = 'graphs/triggers/guardian-spot-workers.yaml';
-  const spotGraphId = (parse(readFileSync(resolve(import.meta.dir, '../../../..', spotTriggerFile), 'utf8')) as { graph_id: string }).graph_id;
+  const spotGraphId = (readGraphFile(resolve(import.meta.dir, '../../../..', spotTriggerFile)) as { graph_id: string }).graph_id;
   const decl: TriggerDecl = { graphId: spotGraphId, file: spotTriggerFile, owner: 'SIM-OWNER',
     condition: { predicate: parsePredicate({ kind: 'mismatch', name: 'stall', a: { json: '{stateRoot}/snapshot.json', field: 'v' }, b: { value: 'seats-with-pane' } }), cooldownMin: 0, onMaxWait: 'fire' },
     goal: { kind: 'ledger-line', path: '{stateRoot}/receipts.jsonl', contains: '"window":"{window}"' },
@@ -323,7 +323,7 @@ async function reclaim(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
 }
 
 type GraphDoc = { entry_node: string; terminal_nodes: string[]; nodes: { node_id: string; recipe: string; max_visits: number }[]; edges: { from: string; map: Record<string, string> }[] };
-const graphDoc = (name: string): GraphDoc => parse(readFileSync(resolve(import.meta.dir, `../../../../graphs/triggers/${name}.yaml`), 'utf8')) as GraphDoc;
+const graphDoc = (name: string): GraphDoc => readGraphFile(resolve(import.meta.dir, `../../../../graphs/triggers/${name}.yaml`)) as GraphDoc;
 
 /** The real test-stage (pregate lane) snapshot: queue 40 held for sustain_min with no lane room → blocked host-room. */
 function gateBlockedSnapshot(now: number): StageSlotsSnapshot {

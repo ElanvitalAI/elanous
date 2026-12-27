@@ -242,12 +242,11 @@ profile:
   assign_order: [subscription, flat, metered]
   # which idle workers can take a cell — THE idle count (src/worker/profile.ts isIdleWorker): the census KPI line, its per
   # body/brain/host columns and the assignment order all read this one rule. body = a WorkerBody · family_prefix (optional) =
-  # only brains whose family starts with it. Keep harness children limited to ACP and Codex.
+  # only brains whose family starts with it. All harness children can receive work; subagents share one main thread.
   assignable:
     - { body: hand }
-    - { body: harness-child, family_prefix: 'acp:' }
-    - { body: harness-child, family_prefix: codex }
-    - { body: subagent }
+    - { body: harness-child }
+    - { body: subagent, max_active: 1 }
     - { body: mission }
     - { body: elan }
 

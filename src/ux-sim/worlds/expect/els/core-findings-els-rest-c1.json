@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/CORE-FINDINGS-ELS-REST-C1": {
+      "expect": "green",
+      "greenSince": "0.4.29 CORE-FINDINGS-ELS-REST-C1",
+      "reason": "Main worktree watches only relevant Git paths; actual shared-object and linked-index writes stay quiet while its own tracked-file write refreshes its label."
+    }
+  }
+}

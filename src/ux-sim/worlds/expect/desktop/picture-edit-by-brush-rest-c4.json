@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PICTURE-EDIT-BY-BRUSH-REST-C4": {
+      "expect": "green",
+      "reason": "Partial C4: selected text and button panels explain editing controls; existing image mask behavior remains intact. Brush interaction is not covered.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

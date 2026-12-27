@@ -106,9 +106,8 @@ describe('RAIL-REGULAR-DOWNGRADE · an older main target never installs over a n
 
 describe('RAIL-REGULAR-DOWNGRADE · the rail graph reads rc 3 as a retryable refusal', () => {
   test('install partial_rc [RAIL_OLD_TARGET_RC] → partial → left-hosts stops → unlock-fail', () => {
-    const { parse } = require('yaml') as typeof import('yaml');
-    const { readFileSync } = require('node:fs') as typeof import('node:fs');
-    const g = parse(readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'ops', 'rail.yaml'), 'utf8')) as {
+    const { readGraphFile } = require('../graph-v2/graph-document.js') as typeof import('../graph-v2/graph-document.js');
+    const g = readGraphFile(join(import.meta.dir, '..', '..', 'graphs', 'ops', 'rail.yaml')) as {
       nodes: Array<{ node_id: string; input?: { partial_rc?: number[]; ok_rc?: number[] } }>; edges: Array<{ from: string; map: Record<string, string> }> };
     const install = g.nodes.find(n => n.node_id === 'install')!;
     expect(install.input?.partial_rc).toContain(RAIL_OLD_TARGET_RC);

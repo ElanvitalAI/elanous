@@ -22,6 +22,7 @@ export function createEmptySecretCliMock() {
     },
     getSecret: async (id) => values.get(id),
     listSecrets: async () => [...values.keys()].sort(),
+    listVaultMetadata: () => [],
     removeSecret: async (id) => values.delete(id),
     importSecrets: async (secrets, overwrite, expectedConflicts) => {
       const conflicts = Object.keys(secrets).filter((id) => values.has(id)).sort();

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REPLACED-MACHINE-DELETE-ASKS, module: src/ux-sim/sim-world/supervisors/replaced-machine-delete-asks.ts }

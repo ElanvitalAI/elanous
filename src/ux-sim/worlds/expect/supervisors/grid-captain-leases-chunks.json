@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRID-CAPTAIN-LEASES-CHUNKS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Tests only: this scene verifies existing captain lease ownership, expiry, partial handoff, duplicate-work prevention, and stale result rejection; it does not change product behavior."
+    }
+  }
+}

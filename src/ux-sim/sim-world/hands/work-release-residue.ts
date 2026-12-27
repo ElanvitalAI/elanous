@@ -58,7 +58,7 @@ function replay(root: string) {
   const partial = releaseHand(input, policy, live);
   const afterPartial = snapshot();
 
-  // The simulated folder failure occurs after ledger writes. Restore the workspace and retry the same cell.
+  // The missing folder leaves the ledgers unchanged. Restore the workspace and retry the same cell.
   mkdirSync(currentDir, { recursive: true });
   const dirtyFile = join(currentDir, 'draft.txt');
   writeFileSync(dirtyFile, 'uncommitted heartbeat work\n');
@@ -90,23 +90,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = ctx.universeRoot;
     const child = spawnSync(process.execPath, [import.meta.path, root], {
       encoding: 'utf8', timeout: 20_000,
-      env: { PATH: process.env.PATH, HOME: root, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root) },
+      env: { PATH: process.env.PATH, HOME: root, NODE_ENV: 'production', ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root) },
     });
     if (child.status !== 0) throw new Error(child.stderr || child.error?.message || 'Isolated replay failed');
     const evidence = JSON.parse(child.stdout) as ReturnType<typeof replay>;
     const { before, partial, afterPartial, retry, after, running, dirty, resets, blockRows } = evidence;
-    const retryUnchanged = JSON.stringify(afterPartial) === JSON.stringify(after);
+    const missingUnchanged = JSON.stringify(before) === JSON.stringify(afterPartial);
     const currentUnchanged = JSON.stringify([before.current, before.currentLease]) === JSON.stringify([after.current, after.currentLease]);
     ctx.recorder.event('work.residue.readback', {
       before: { writer: before.old?.writer?.seat, leaseOpen: before.oldLease?.endedAt === null, blockOn: before.block?.on },
       after: { writer: after.old?.writer?.seat ?? null, leaseClosed: !!after.oldLease?.endedAt, blockOn: after.block?.on ?? null },
       partial: partial.status, missingSeatFolder: partial.errors.some(error => error.includes('ENOENT')),
-      retry: retry.status, retryUnchanged, currentUnchanged, running, dirty, resetRequests: resets.length,
+      retry: retry.status, missingUnchanged, currentUnchanged, running, dirty, resetRequests: resets.length,
     });
     if (before.block?.on !== 'RES' || !before.old?.writer || !before.oldLease || !before.current?.writer || !before.currentLease ||
         partial.status !== 'partial' || !partial.errors.some(error => error.includes('no seat directory for')) ||
         after.block || after.old?.writer || !after.oldLease?.endedAt || blockRows.at(-1)?.closeStatus !== 'closed-unanswered' ||
-        retry.status !== 'done' || !retryUnchanged || !currentUnchanged || !running || dirty !== 'uncommitted heartbeat work\n' || resets.length) {
+        retry.status !== 'done' || !missingUnchanged || !currentUnchanged || !running || dirty !== 'uncommitted heartbeat work\n' || resets.length) {
       return { ok: false, diff: 'Expected old RES block and claim closed, missing seat directory reported, retry idempotent, and current WIP, draft and runner preserved' };
     }
     return { ok: true };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LONG-ROOT-SEARCH-ENDED": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Orphaned home/HQ root find and rg searches are ended by exact PID after 90s (no reader) or 300s (with reader) with pid and reason recorded; director terminal, unknown-launcher, and narrow searches remain untouched."
+    }
+  }
+}

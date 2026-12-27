@@ -86,7 +86,7 @@ function graphYaml(id: string, purpose: string, nodes: Node[]) {
 
 // Run-only input carries prior artifacts. It never enters the saved graph or layout.
 export function canvasRunDocument(model: Canvas, { selectedOnly = false } = {}) {
-  const input: Record<string, unknown> = { prompt: model.prompt };
+  const input: Record<string, unknown> = { prompt: model.prompt, ...(model.styleKitUse ? { style_kit_use: model.styleKitUse, style_kit_tokens: model.styleTokens } : {}) };
   const image = model.cards.find(card => card.kind === 'image');
   if (model.photo?.path && image) {
     input.photo = model.photo;
@@ -108,7 +108,9 @@ export function canvasRunDocument(model: Canvas, { selectedOnly = false } = {}) 
       const field = policy.cards.find((c: Card) => c.id === parentId)?.output;
       input[parentId] = field && output?.path ? { ...output, [field]: output.path } : output;
     }
-    return nodeFor(card, parentId, external);
+    const node = nodeFor(card, parentId, external);
+    if (card.kind === 'panel' && model.styleKitUse) node.with!.style_kit_use = '$input.style_kit_use';
+    return node;
   });
   return { yaml: nodes.length ? graphYaml(weave.default_id, weave.default_id, nodes) : '', input };
 }
@@ -125,7 +127,9 @@ export function canvasRunWeave(model: Opened, header: Header) {
   const nodes = order.slice(startIndex).map((card: WeaveCard, idx) => {
     const parent = order[startIndex + idx - 1]!;
     if (!card.external) {
-      return nodeFor(card, parent.id, Boolean(skipImage && imageCard && parent.id === imageCard.id));
+      const node = nodeFor(card, parent.id, Boolean(skipImage && imageCard && parent.id === imageCard.id));
+      if (card.kind === 'panel' && model.styleKitUse) node.with!.style_kit_use = '$input.style_kit_use';
+      return node;
     }
     const rawWith = model[foreignArgs]?.get(card.id);
     const rewrittenWith = skippedFrom && skippedTo && rawWith !== undefined
@@ -133,7 +137,7 @@ export function canvasRunWeave(model: Opened, header: Header) {
       : rawWith;
     return { id: card.id, type: weave.node_type, requires: card.external, with: rewrittenWith };
   });
-  const input: Record<string, unknown> = { prompt: model.prompt };
+  const input: Record<string, unknown> = { prompt: model.prompt, ...(model.styleKitUse ? { style_kit_use: model.styleKitUse, style_kit_tokens: model.styleTokens } : {}) };
   if (skipImage && imageCard && model.photo?.path) {
     input[imageCard.id] = { png_path: model.photo.path };
   }

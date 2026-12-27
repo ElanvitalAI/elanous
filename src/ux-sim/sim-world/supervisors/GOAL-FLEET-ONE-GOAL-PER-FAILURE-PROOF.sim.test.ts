@@ -91,7 +91,7 @@ describe('conflicts with main', () => {
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'capsule' }, spot: {} }, limited: {} }));
     const open = Object.entries(rows).map(([number, r]) => ({ number: Number(number), title: r.title ?? 'x', state: 'OPEN', isDraft: false, headRefName: `b${number}`, headRefOid: 'a'.repeat(40), files: r.files.map(path => ({ path })) }));
     const ports = { hosts: () => ['pad'], preemptible: () => false, batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }), accountPin: () => ({ account: null, why: 'sim' }),
-      prView: () => null, missionAvailable: () => ({ door: 'native', why: 'sim' }), failureFacts: () => records, openPrs: () => open, roster: () => roster,
+      prView: () => null, missionAvailable: () => ({ door: 'native', why: 'sim' }), failureFacts: () => records, openPrs: () => open, boards: () => ['0.4.27'], roster: () => roster,
       launch: (_h: string, _b: string, out: readonly { id: string }[]) => { sent.push(...out.map(g => g.id)); return { ok: true, detail: 'sim' }; } } as unknown as ConductorPorts;
     nodePlace({ dir, runId: 'sim', now: new Date(Date.parse(AT) + 60_000), ports, policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1, ...(max === undefined ? {} : { clashRepairsMax: max }) }, yield: { ...p.yield, explorationShare: 0, subagentShare: 0 } } } as ConductorDeps);
     const events = existsSync(join(dir, 'events.jsonl')) ? readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, any>) : [];

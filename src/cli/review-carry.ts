@@ -1,4 +1,4 @@
-import { mainOverlap } from '../kit/land-overlap/index.js';
+import { standsAcrossMain } from '../kit/receipt-carry/across-main.js';
 import { gitAt } from '../git-fs/smart-run.js';
 /** Prove that a PR's new head is exactly a clean merge of main into its reviewed head. */
 import { createHash } from 'node:crypto';
@@ -182,7 +182,7 @@ export function proveReviewCarry(cwd: string, oldHead: string, newHead: string, 
     if (before.patchId !== after.patchId || JSON.stringify(before.pathsModes) !== JSON.stringify(after.pathsModes)) {
       return { ok: false, reason: 'carry-patch-or-path-mode-changed' };
     }
-    if (mainOverlap(gitAt(cwd), oldHead, main)?.verdict !== 'disjoint') return { ok: false, reason: 'carry-main-impact' };
+    if (!standsAcrossMain(gitAt(cwd), 'review-clear', oldHead, main).stands) return { ok: false, reason: 'carry-main-impact' };
     return { ok: true, oldBase: oldBase.toLowerCase(), newBase, patchId: before.patchId,
       pathsModesHash: createHash('sha256').update(JSON.stringify(before.pathsModes)).digest('hex') };
   } finally { rmSync(temporary, { recursive: true, force: true }); }

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatchToolSearch } from '../skills/tools/tool-search.js';
 import { armWaker, formatExpiredNotice, formatFiredNotice, listWakers, tickWakers, type SelfTimerDeps } from '../msg/self-timer-watch.js';
-import { buildCommitmentCloseTool, closeCommitment, dispatchCommitmentClose, supersededPrEvidence } from './close.js';
+import { buildCommitmentCloseTool, closeCommitment, closeCommitmentChecked, dispatchCommitmentClose, supersededPrEvidence } from './close.js';
 import { CommitmentLedger, CommitmentLifecycleConflict, CommitmentLockTimeout } from './ledger.js';
 
 const roots: string[] = [];
@@ -200,4 +200,20 @@ describe('도구 찾기 — 한국어·영어 낱말', () => {
 test('the exhausted PR close comment identifies each landed cell and its merged PR', () => {
   expect(supersededPrEvidence([{ cell: 'CELL-ONE', pr: 13 }, { cell: 'CELL-TWO', pr: 14 }]))
     .toContain('CELL-ONE landed in #13, CELL-TWO landed in #14');
+});
+
+test('legacy fired merge claim cannot close without a fresh direct read', async () => {
+  const h = harness();
+  const entry = h.ledger.add({ seat: 'REVIEW-1', sessionId: 'legacy', text: 'PR', evidence: 'request', doneWhen: 'pr-merged:47973' }).entry;
+  const w = armWaker({ seat: 'REVIEW-1', commitmentId: entry.id, condition: 'pr-merged:47973' }, h.timer).waker;
+  const path = join(h.ledgerRoot, 'wakers', 'REVIEW-1.json');
+  const stored = JSON.parse(readFileSync(path, 'utf8'));
+  const old = stored.wakers.find((row: { id: string }) => row.id === w.id);
+  old.status = 'fired'; old.evidence = 'PR #47973 merged';
+  writeFileSync(path, JSON.stringify(stored));
+  const timer = { ...h.timer, probes: { ...h.timer.probes!, prMerged: async () => false } };
+  await expect(closeCommitmentChecked({ id: entry.id, status: 'done', evidence: 'old mail' }, { ledger: h.ledger, timer })).rejects.toThrow('done refused');
+  expect(h.ledger.get('REVIEW-1', entry.id)?.status).toBe('open');
+  const result = await closeCommitmentChecked({ id: entry.id, status: 'done', evidence: 'verified' }, { ledger: h.ledger, timer: h.timer });
+  expect(result.entry.doneEvidence).toBe('verified · PR #47973 merged (source=gh pr view, observedAt=2026-11-25T03:00:00.000Z)');
 });

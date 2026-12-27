@@ -5,7 +5,9 @@
 // nothing downstream (verify · autopsy · the view) can tell which body made an artifact except by the receipt's `body` field.
 import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerRegistry } from '../graph-runner/in-process-registry.js';
 import type { WorkerEvent } from '../worker/contract.js';
+import { pageGuide } from '../design/page-guide.js';
 import { readMadePage } from '../kit/made-check/index.js';
+import type { OpenListAnswer } from '../works/open-list-check.js';
 import {
   COPILOT_GOAL_GRAPH_PATH, assignParts, checkOwner, clarifyPrompt, parseCheck, diffSnapshots, ignoredPath, mimeOf, parseClarified, parsePlan, planPrompt, planProblems,
   type Assignment, type Clarified, type CopilotPolicy, type FolderSnapshot, type OutcomeRow, type WorldFacts,
@@ -57,6 +59,8 @@ export interface CopilotPorts {
   readonly recordOutcomes?: (rows: readonly OutcomeRow[]) => void;
   readonly snapshot: (workdir: string) => FolderSnapshot;
   readonly readText: (workdir: string, path: string, maxBytes: number) => string | null;
+  /** Pages the part wrote with the page kit's blocks get their sheet, colors and pictures into the file (src/design/page-kit). */
+  readonly finishPages?: (workdir: string, paths: readonly string[]) => boolean;
   readonly runCommand: (workdir: string, argv: readonly string[], timeoutMs: number) => Promise<{ exit: number; out: string }>;
   /** Drive one part on one body; `onEvent` gets the body's worker-contract events as they happen. */
   readonly runPart: (req: PartRunRequest, onEvent: (e: WorkerEvent) => void) => Promise<PartRunResult>;
@@ -67,6 +71,8 @@ export interface CopilotPorts {
   readonly askHuman: (card: HumanCard, onRaised: (card: string | null) => void) => Promise<{ answered: boolean; card: string | null; answers: Readonly<Record<string, string>> }>;
   /** The bodies installed on this machine (policy bodies.<id>.bin on PATH). Absent = every body counts as present. */
   readonly present?: () => Promise<readonly CopilotBodyId[]>;
+  /** Check whether a made app exposes customer names or phone numbers without a password. */
+  readonly openList?: (workdir: string) => Promise<OpenListAnswer>;
 }
 
 /** panes = the bodies the user has open (the desktop / els copilot view passes its pane set). When given it wins over `present`;
@@ -112,12 +118,13 @@ export interface CopilotState {
   cardOpen: string | null;
   /** bodies open (input.panes) or installed (ports.present) — null = not narrowed */
   available: CopilotBodyId[] | null;
+  unverifiedOpenList?: boolean;
 }
 
 export function newCopilotState(): CopilotState {
   return { input: null, world: null, clarified: null, answers: {}, parts: [], waves: [], replans: 0, planRejected: [], round: 0, bonusRounds: 0,
     assignments: new Map(), receipts: new Map(), sessions: new Map(), tries: new Map(), exhausted: {}, toRun: new Set(), lastResults: [], failing: [],
-    turns: 0, humanAsks: 0, asks: [], asksWork: false, route: '', cls: '', cardOpen: null, available: null };
+    turns: 0, humanAsks: 0, asks: [], asksWork: false, route: '', cls: '', cardOpen: null, available: null, unverifiedOpenList: false };
 }
 
 function inputOf(ctx: InProcessHandlerContext): CopilotGoalInput {
@@ -184,7 +191,7 @@ function briefFor(part: CopilotPart, st: CopilotState, policy: CopilotPolicy): {
     ? `Inputs from earlier parts: ${preds.map((r) => `${r.part} (${r.body}) made ${r.artifacts.map((a) => a.path).join(', ') || 'no files'}`).join(' · ')}`
     : null;
   const prior = st.receipts.get(part.id);
-  const red = st.lastResults.filter((r) => !r.ok && checks.some((x) => x.id === r.check));
+  const red = st.lastResults.filter((r) => !r.ok && (checks.some((x) => x.id === r.check) || !st.clarified!.doneWhen.some((x) => x.id === r.check)));
   const lines = [
     `Goal: ${st.input!.goal}`,
     `Your part (${part.id} · ${part.kind}): ${part.title}`,
@@ -193,6 +200,7 @@ function briefFor(part: CopilotPart, st: CopilotState, policy: CopilotPolicy): {
     c.constraints.length ? `Constraints: ${c.constraints.join(' · ')}` : '',
     checks.length ? `Done when (checked on the files, not on your reply): ${checks.map((x) => x.kind === 'file' ? `${x.path}${x.contains ? ` contains «${x.contains}»` : ' exists'}` : x.kind === 'command' ? `\`${x.argv.join(' ')}\` exits ${x.expectExit ?? 0}` : `${x.paths.join(', ')}: ${x.question}`).join(' · ')}` : '',
     handoff ?? '',
+    pageGuide(st.input!.goal, { chat: st.input!.workdir, goal: true }) ?? '',
     Object.keys(st.answers).length ? `The person said: ${Object.entries(st.answers).map(([q, a]) => `${q} → ${a}`).join(' · ')}` : '',
     prior && red.length ? `Your last try did not meet: ${red.map((r) => `${r.check}: ${r.detail}`).join(' · ')}. Fix exactly that.` : '',
     'If you cannot finish without the person, end your reply with lines starting «QUESTION:» — nothing else is asked of them.',
@@ -342,8 +350,9 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
     st.turns += r.turns;
     const asks = r.asks.length ? [...r.asks] : asksOf(r.text);
     if (r.text.trim()) log.emit({ type: 'pane-message', part: part.id, body: a.body, direction: 'from', kind: 'reply', text: r.text.trim().slice(0, policy.drive.messageMaxChars * 4) });
-    const after = ports.snapshot(workdir);
-    const d = diffSnapshots(before, after);
+    let after = ports.snapshot(workdir);
+    let d = diffSnapshots(before, after);
+    if (ports.finishPages?.(workdir, [...d.added, ...d.changed])) { after = ports.snapshot(workdir); d = diffSnapshots(before, after); }
     const keep = (p: string): boolean => !ignoredPath(p, policy.drive.ignore);
     const diff = { added: d.added.filter(keep), changed: d.changed.filter(keep), removed: d.removed.filter(keep) };
     const artifacts: CopilotArtifact[] = [...diff.added, ...diff.changed].map((path) => {
@@ -386,6 +395,21 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
   const verify: InProcessHandler = async () => {
     const results: CopilotCheckResult[] = [];
     for (const c of st.clarified!.doneWhen) results.push(await runCheck(c, st.input!.workdir, ports, st.input!.goal));
+    if (results.every((r) => r.ok) && ports.openList) {
+      let listAnswer: OpenListAnswer;
+      try { listAnswer = await ports.openList(st.input!.workdir); }
+      catch (e) { listAnswer = { state: 'unknown', why: errText(e) }; }
+      if (listAnswer.state === 'open') {
+        st.unverifiedOpenList = false;
+        results.push({
+          check: 'open-list',
+          ok: false,
+          detail: `names and phone numbers can be read by anybody at ${listAnswer.at.join(', ')}; ask for a password the owner chooses, or use Elanous's own booking part`,
+        });
+      } else {
+        st.unverifiedOpenList = listAnswer.state === 'unknown';
+      }
+    }
     st.lastResults = results;
     const pass = results.every((r) => r.ok);
     log.emit({ type: 'verify', round: st.round, pass, results });
@@ -394,8 +418,8 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
     const lastWave = st.waves.at(-1) ?? [];
     const owners = new Set<string>();
     for (const r of red) {
-      const c = st.clarified!.doneWhen.find((x) => x.id === r.check)!;
-      const o = checkOwner(c, st.parts);
+      const c = st.clarified!.doneWhen.find((x) => x.id === r.check);
+      const o = c ? checkOwner(c, st.parts) : null;
       if (o) owners.add(o); else for (const id of lastWave) owners.add(id);
     }
     // a part that asked is failing too (its question goes to the card)
@@ -513,7 +537,10 @@ export async function runCopilotGoal(input: CopilotGoalInput, ports: CopilotPort
   const last = path.at(-1) ?? '';
   const terminal: CopilotTerminal = last === 'done' ? 'done' : last === 'needs-you' || last === 'card' || last === 'ask' ? 'needs-you' : 'failed';
   const artifacts = [...new Set([...st.receipts.values()].flatMap((r) => r.artifacts.map((a) => a.path)))].sort();
-  const why = terminal === 'done' ? `done-when met (${st.clarified?.doneWhen.length ?? 0} checks)`
+  const note = st.unverifiedOpenList
+    ? ' · 이름과 연락처가 남에게 보이지 않는지는 확인하지 못했습니다 (Could not verify whether names and phone numbers are hidden from others)'
+    : '';
+  const why = terminal === 'done' ? `done-when met (${st.clarified?.doneWhen.length ?? 0} checks)${note}`
     : terminal === 'needs-you' ? `waiting on the person${st.cardOpen ? ` · card ${st.cardOpen}` : ''}` : `stopped: ${reason || path.join(' → ')}`;
   log.emit({ type: 'done', verdict: terminal, rounds: st.round, turns: st.turns, humanAsks: st.humanAsks, artifacts, reason: why });
   try {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-FAILURE-ONE-POOL": {
+      "expect": "green",
+      "greenSince": "ONE-FAILURE-ONE-POOL",
+      "reason": "Known-good kind closes only the failed pool on one failure, while unknown/stale kinds or two same-reason failures stop the kind and cap wait at 2x hold_h."
+    }
+  }
+}

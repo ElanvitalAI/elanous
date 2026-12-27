@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-TRAIN-MANAGER-STAGE-TRAIN-2612271350
+    module: src/ux-sim/sim-world/supervisors/heal-fix-train-manager-stage-train-2612271350.ts

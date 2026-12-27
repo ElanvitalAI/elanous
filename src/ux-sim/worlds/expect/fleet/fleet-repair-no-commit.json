@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-REPAIR-NO-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-21 FLEET-REPAIR-NO-COMMIT",
+      "reason": "The capsule delivers the agy edit, skips empty commits and refuses closed or merged PRs before launch."
+    }
+  }
+}

@@ -142,7 +142,7 @@ describe('seed 5 — backfill and dry run', () => {
 
 describe('seed 6 — CELL-LINK-SWEEP-BUDGET (12-10 02:3x→07:1x: six 45-min land ticks killed inside the sweep)', () => {
   // the 12-10 scene: each live doneWhen cost 144 s and the cursor was written only at the end, so every killed tick
-  // re-listed the same 100+ merges. Here a slow doneWhen (spin) blows a tiny budget after the first PR.
+  // re-listed the same 100+ merges. Here a slow link (spin) blows a tiny budget after the first PR; a slow judge no longer can, it runs after the links.
   const spin = (ms: number) => { const t = Date.now(); while (Date.now() - t < ms) { /* busy */ } };
   test('past the budget the sweep stops · cursor = last finished PR · state persisted · close() called · the next wake finishes the tail once', async () => {
     const s = tmp('mcl-6-');
@@ -156,7 +156,8 @@ describe('seed 6 — CELL-LINK-SWEEP-BUDGET (12-10 02:3x→07:1x: six 45-min lan
       posts: [], attached: [],
     };
     let closed = 0;
-    const slow = deps(s, w, { budgetMs: 5, doneWhen: () => { spin(15); return { kind: 'sign' }; }, close: () => { closed++; } });
+    const link = deps(s, w).attach;
+    const slow = deps(s, w, { budgetMs: 5, attach: (v, id, n) => { link(v, id, n); spin(15); }, close: () => { closed++; } });
     const r1 = await sweepMainCellLinks(slow);
     expect(r1.deferred).toBe(2);
     expect(w.attached).toEqual(['A-ONE #45001']);
@@ -188,7 +189,7 @@ describe('seed 6 — CELL-LINK-SWEEP-BUDGET (12-10 02:3x→07:1x: six 45-min lan
     });
     expect(checkpoint).toEqual({ cursor: merged[0]!.mergedAt, done: { 45001: merged[0]!.mergedAt } });
   });
-  test('the worker deadline interrupts a stuck judge after the linked PR is checkpointed', async () => {
+  test('the worker deadline interrupts a stuck judge after every PR is linked and checkpointed', async () => {
     const s = tmp('mcl-hard-deadline-');
     const worker = join(s, 'worker.ts');
     const mergedAt = '2026-11-27T01:00:00Z';
@@ -209,12 +210,12 @@ describe('seed 6 — CELL-LINK-SWEEP-BUDGET (12-10 02:3x→07:1x: six 45-min lan
     `);
     const stopped = await runCellSweepProcess([worker], 1000);
     expect(stopped.error).toMatch(/wall-clock budget exhausted/u);
-    expect(readSweepRows(s).map(row => row.pr)).toEqual([45001]);
+    expect(readSweepRows(s).map(row => row.pr)).toEqual([45001, 45002]);
     const st = JSON.parse(readFileSync(join(s, 'land-graph', 'cell-link-state.json'), 'utf8'));
-    expect(st).toEqual({ cursor: mergedAt, done: { 45001: mergedAt } });
+    expect(st).toEqual({ cursor: second.mergedAt, done: { 45001: mergedAt, 45002: second.mergedAt } });
     const w: World = { items, merged: [first, second], posts: [], attached: [] };
     await sweepMainCellLinks(deps(s, w));
-    expect(w.attached).toEqual(['B-TWO #45002']);
+    expect(w.attached).toEqual([]);
   });
   test('a throwing listMerged still closes the ports', async () => {
     let closed = 0;

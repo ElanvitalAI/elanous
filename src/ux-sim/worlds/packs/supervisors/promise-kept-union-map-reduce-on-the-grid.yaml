@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-UNION-MAP-REDUCE-ON-THE-GRID
+    module: src/ux-sim/sim-world/supervisors/promise-kept-union-map-reduce-on-the-grid.ts

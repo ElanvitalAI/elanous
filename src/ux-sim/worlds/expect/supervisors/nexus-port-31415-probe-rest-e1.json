@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NEXUS-PORT-31415-PROBE-REST-E1": {
+      "expect": "green",
+      "greenSince": "0.4.28 NEXUS-PORT-31415-PROBE-REST-E1",
+      "reason": "Test-universe Nexus boots (setTestStateRoot, ELANOUS_STATE_DIR_SOURCE=test, .elanous-test, --test) are classified not-production with no port-policy warning, while production mismatch/ok and C2 direct-gate audit stay pinned."
+    }
+  }
+}

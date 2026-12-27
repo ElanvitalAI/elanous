@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/VM-LEASE-EXTEND-DOOR-REST-DEC18-EVIDENCE": {
+      "expect": "green",
+      "reason": "Proves the 11:47 Windows expiry scenario, mutation failure rollback/CLI reporting, and concurrency/stale-lock recovery edges.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

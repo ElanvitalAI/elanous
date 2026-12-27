@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import {
   readUnitRoleDeclarations,
   validateRoleContract,
@@ -20,8 +21,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const authorPath = 'graphs/journey/units/author/author.yaml';
     const dialoguePath = 'graphs/journey/units/author-dialogue/author-dialogue.yaml';
-    const authorYaml = readFileSync(authorPath, 'utf8');
-    const dialogueYaml = readFileSync(dialoguePath, 'utf8');
+    const authorYaml = oldFormText(readFileSync(authorPath, 'utf8'), authorPath);
+    const dialogueYaml = oldFormText(readFileSync(dialoguePath, 'utf8'), dialoguePath);
 
     const authorErrors = validateUnitRoleDeclarations(authorYaml, ['done'], { observationOnly: true });
     const authorRead = readUnitRoleDeclarations(authorYaml);

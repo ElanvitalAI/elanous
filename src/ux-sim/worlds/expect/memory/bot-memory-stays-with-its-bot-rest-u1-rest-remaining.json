@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/BOT-MEMORY-STAYS-WITH-ITS-BOT-REST-U1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "BOT-MEMORY-STAYS-WITH-ITS-BOT-REST-U1-REST-REMAINING",
+      "reason": "Two bots retain isolated notes and room visibility follows provenance and consent; the earlier contract remains intact."
+    }
+  }
+}

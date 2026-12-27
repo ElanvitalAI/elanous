@@ -498,8 +498,8 @@ function remainingSeconds(state: ProviderAuthState | null): number | null {
 }
 
 /** The owner child borrows fresh access from the host store without reconciling or writing either store. */
-function readDerivedOwnerCodexForRun(storePath: string) {
-  const account = resolveCodexAccountForRun(process.env, { storePath });
+function readDerivedOwnerCodexForRun(storePath: string, probe = false) {
+  const account = resolveCodexAccountForRun(process.env, { storePath, observeOnly: probe });
   const { storeKey } = account;
   const readOwned = <T>(path: string, read: () => T): T | null => {
     try {
@@ -532,24 +532,32 @@ function readDerivedOwnerCodexForRun(storePath: string) {
     }
   }
   if (!state || !fresh(state) || (state.chatGPT?.accountId && state.accountUuid && state.chatGPT.accountId !== state.accountUuid)) {
-    observeCodexAuth('no-credential', { storeKey, source });
+    if (!probe) observeCodexAuth('no-credential', { storeKey, source });
     throw new Error(`Codex owner store has no fresh access (storeKey=${storeKey})`);
   }
   const { accessToken, expiresAt, tokenType } = state.tokens;
-  observeCodexAuth('fresh', { storeKey, source, remainingSeconds: remainingSeconds(state), refreshed: false });
+  if (!probe) observeCodexAuth('fresh', { storeKey, source, remainingSeconds: remainingSeconds(state), refreshed: false });
   return { state: { ...state, tokens: { accessToken, expiresAt, tokenType, refreshToken: '' } }, storeKey, storePath };
 }
 
 /** Shared remote consumer for availability probes and every Codex provider request.
  *  `storePath` is the file that supplied `state` (config-dir, default-root, or the mirror). */
 export function readCodexOwnerMirrorForRun(ownerMirrorPath?: string): { state: ProviderAuthState; storeKey: string; storePath: string } {
+  return readCodexOwnerMirror(ownerMirrorPath, false);
+}
+
+/** Availability is observational: do not rotate, pin, notify or spend reset allowances. */
+export function probeCodexOwnerMirror(): boolean {
+  try { readCodexOwnerMirror(undefined, true); return true; } catch { return false; }
+}
+
+function readCodexOwnerMirror(ownerMirrorPath: string | undefined, probe: boolean): { state: ProviderAuthState; storeKey: string; storePath: string } {
   const derivedOwnerStore = ownerMirrorPath ? undefined : derivedCodexOwnerStorePath();
-  if (derivedOwnerStore) return readDerivedOwnerCodexForRun(derivedOwnerStore);
+  if (derivedOwnerStore) return readDerivedOwnerCodexForRun(derivedOwnerStore, probe);
   const mirrorPath = ownerMirrorPath ?? codexOwnerMirrorAuthPath();
-  const account = resolveCodexAccountForRun(process.env, {
-    storePath: (shouldPreferHostCodexMirror() || ownerMirrorPath || process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH)
-      ? mirrorPath : codexAccountReadStorePath(authStorePath()),
-  });
+  const storePath = (shouldPreferHostCodexMirror() || ownerMirrorPath || process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH)
+    ? mirrorPath : codexAccountReadStorePath(authStorePath());
+  const account = resolveCodexAccountForRun(process.env, { storePath, observeOnly: probe });
   // On a fleet nonowner, an isolated store can contain an expired credential
   // with refresh authority. Select the host access mirror before reading it.
   if (!ownerMirrorPath && !shouldPreferHostCodexMirror()) {
@@ -570,7 +578,7 @@ export function readCodexOwnerMirrorForRun(ownerMirrorPath?: string): { state: P
       const leased = source === 'config-dir' ? loadTokens(account.storeKey, path) ?? loadTokens('openai-codex', path) : null;
       if (leased && isCodexLeaseEntry(leased)) {
         assertCodexLeaseUsable(leased, { storeKey: account.storeKey });
-        observeCodexAuth('fresh', { storeKey: account.storeKey, source: 'lease', remainingSeconds: remainingSeconds(leased), refreshed: false });
+        if (!probe) observeCodexAuth('fresh', { storeKey: account.storeKey, source: 'lease', remainingSeconds: remainingSeconds(leased), refreshed: false });
         return { state: leased, storeKey: account.storeKey, storePath: path };
       }
       const state = loadTokens(account.storeKey, path);
@@ -578,13 +586,13 @@ export function readCodexOwnerMirrorForRun(ownerMirrorPath?: string): { state: P
         || state.tokens.expiresAt <= Date.now() + CODEX_REFRESH_BUFFER_MS) continue;
       if (state.authMode !== 'chatgpt' || (source === 'default-root' && !(state.chatGPT?.accountId || state.accountUuid))) continue;
       if (state.chatGPT?.accountId && state.accountUuid && state.chatGPT.accountId !== state.accountUuid) continue;
-      observeCodexAuth('fresh', { storeKey: account.storeKey, source,
+      if (!probe) observeCodexAuth('fresh', { storeKey: account.storeKey, source,
         rootSha256: createHash('sha256').update(dirname(path)).digest('hex').slice(0, 16) });
       return { state, storeKey: account.storeKey, storePath: path };
     }
   }
   const state = readCodexOwnerAccessMirror(account.storeKey, { path: mirrorPath });
-  observeCodexAuth('fresh', { storeKey: account.storeKey, source: 'owner-mirror',
+  if (!probe) observeCodexAuth('fresh', { storeKey: account.storeKey, source: 'owner-mirror',
     rootSha256: createHash('sha256').update(dirname(mirrorPath)).digest('hex').slice(0, 16) });
   return { state, storeKey: account.storeKey, storePath: mirrorPath };
 }

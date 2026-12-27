@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/COREFIX-51614": {
+      "expect": "green",
+      "greenSince": "0.4.27",
+      "reason": "A later unnamed execution does not inherit a refused read."
+    }
+  }
+}

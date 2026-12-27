@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-59252-PROOF": {
+      "expect": "green",
+      "reason": "The original recovery type and loop proof remains green.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

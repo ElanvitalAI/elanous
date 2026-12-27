@@ -1,4 +1,5 @@
 # Host-owned capsule context budget. Model window comes from the model catalog.
 trigger_ratio: 0.65
+recent_share: 0.2      # the last steps that stay word for word when the rest goes to the archive, as a share of the window
 state_chars: 8000
 output_chars: 8000

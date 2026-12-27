@@ -2,39 +2,45 @@
 # Reusable landing subgraph unit composing `main-sync` -> `regate` -> `open-pr` -> `merge`
 # using in-process stage handlers (`handler:si-main-sync`, `handler:si-regate`,
 # `handler:si-open-pr`, `handler:si-merge`) for make-code v1.
-graph_id: si-land
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: si-land
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [ask, context, prior]
-  outputs: [result, evidence]
-  exits: [done, rework, needs-human, failed]
-entry_node: main-sync
-terminal_nodes: [done, rework, needs-human, failed]
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence ]
+  exits: [ done, rework, needs-human, failed ]
+entry: main-sync
+terminal: [ done, rework, needs-human, failed ]
 nodes:
-  - node_id: main-sync
-    kind: git
+  - id: main-sync
+    type: git
     recipe: 'handler:si-main-sync'
     max_visits: 4
-    contract: { inputs: [ask, context, prior], tools: external-write, outputs: [outcome, result, evidence] }
-  - node_id: regate
-    kind: gate
+    contract: { inputs: [ ask, context, prior ], tools: external-write, outputs: [ outcome, result, evidence ] }
+  - id: regate
+    type: gate
     recipe: 'handler:si-regate'
     max_visits: 4
-    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [outcome, result, evidence] }
-  - node_id: open-pr
-    kind: git
+    contract: { inputs: [ ask, context, prior ], tools: read-only, outputs: [ outcome, result, evidence ] }
+  - id: open-pr
+    type: git
     recipe: 'handler:si-open-pr'
     max_visits: 4
-    contract: { inputs: [ask, context, prior], tools: external-write, outputs: [outcome, result, evidence] }
-  - node_id: merge
-    kind: git
+    contract: { inputs: [ ask, context, prior ], tools: external-write, outputs: [ outcome, result, evidence ] }
+  - id: merge
+    type: git
     recipe: 'handler:si-merge'
     max_visits: 4
-    contract: { inputs: [ask, context, prior], tools: external-write, outputs: [outcome, result, evidence] }
-  - { node_id: done, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: rework, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+    contract: { inputs: [ ask, context, prior ], tools: external-write, outputs: [ outcome, result, evidence ] }
+  - { id: done, type: observe, max_visits: 1 }
+  - { id: rework, type: observe, max_visits: 1 }
+  - { id: needs-human, type: hitl, max_visits: 1 }
+  - { id: failed, type: observe, max_visits: 1 }
 edges:
   - from: main-sync
     on: outcome

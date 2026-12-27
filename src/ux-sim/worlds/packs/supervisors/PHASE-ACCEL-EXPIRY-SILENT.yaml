@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PHASE-ACCEL-EXPIRY-SILENT, module: src/ux-sim/sim-world/supervisors/PHASE-ACCEL-EXPIRY-SILENT.ts }

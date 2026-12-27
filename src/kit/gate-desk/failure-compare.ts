@@ -19,6 +19,9 @@ export function closingListRows(lines: readonly string[]): Set<number> {
   return out;
 }
 
+/** scripts/test-deterministic.ts prints this when a signal ended one of its processes: a run with this line did not measure all its files. */
+export const SUITE_PROCESS_KILLED = '[test-deterministic] a test process was killed before its result';
+
 /** One run of bun's tests: its output, the junit file it wrote (only at the end of its own run) and the test files it was given. */
 export interface TestRun { log: string; junit?: string | null; files?: readonly string[] }
 

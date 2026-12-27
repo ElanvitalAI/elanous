@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { runGraph } from '../src/graph-runner/runner.js';
+import { readGraphFile } from '../src/graph-v2/graph-document.js';
 
 const graphPath = resolve(import.meta.dir, '../graphs/demo/solar-scene4.yaml');
 const recipesPath = resolve(import.meta.dir, '../graphs/demo/recipes.yaml');
@@ -38,7 +39,7 @@ test('Solar scene four runs one declared LLM decision and persists its summary r
 test('Solar decision failure blocks publish and the declaration points to the prompt recipe', async () => {
   const root = mkdtempSync(join(tmpdir(), 'solar-scene4-fail-'));
   try {
-    const graph = parseYaml(readFileSync(graphPath, 'utf8')) as {
+    const graph = readGraphFile(graphPath) as {
       nodes: Array<{ node_id: string; kind: string; recipe: string }>;
       edges: Array<{ from: string; map: Record<string, string> }>;
     };

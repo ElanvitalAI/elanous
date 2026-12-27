@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-E199DD08CCAD-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The existing focused casing proof and shipped review-pick path remain green; main-wide typechecking and landing are not measured by this scene."
+    }
+  }
+}

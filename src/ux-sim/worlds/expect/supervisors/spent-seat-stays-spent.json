@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPENT-SEAT-STAYS-SPENT": {
+      "expect": "green",
+      "reason": "A released spent seat is refused without restoring its allocation; a partly spent seat keeps its remaining share.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -37,6 +37,8 @@ import { isHardwareKeyEvidence, readHardwareKeyboard, writeHardwareKeyboard } fr
 
 interface Props {
   terminalId: string;
+  /** Shown because an on-screen keyboard is up: stays open whatever keyboard was seen before, with finger-sized keys. */
+  onScreenKeyboard?: boolean;
 }
 
 interface ButtonSpec {
@@ -59,7 +61,7 @@ const NAV_BUTTONS: ButtonSpec[] = [
 
 const MODIFIER_AUTO_RELEASE_MS = 5000;
 
-export function ModifierBar({ terminalId }: Props) {
+export function ModifierBar({ terminalId, onScreenKeyboard = false }: Props) {
   const { sessionId } = useDaemon();
   const [historyView, setHistoryView] = useState(() => getTerminalHistoryView(terminalId));
   useEffect(() => {
@@ -174,7 +176,7 @@ export function ModifierBar({ terminalId }: Props) {
 
   const navButtonClass = (width: 'narrow' | 'wide'): string =>
     [
-      'flex h-7 shrink-0 items-center justify-center rounded border border-border',
+      `flex ${onScreenKeyboard ? 'h-9' : 'h-7'} shrink-0 items-center justify-center rounded border border-border`,
       'bg-card font-mono text-[11px] text-muted-foreground',
       'hover:bg-muted hover:border-primary hover:text-foreground',
       'active:translate-y-px disabled:opacity-50',
@@ -183,7 +185,7 @@ export function ModifierBar({ terminalId }: Props) {
 
   const modifierButtonClass = (active: boolean): string =>
     [
-      'flex h-7 shrink-0 items-center justify-center rounded border font-mono text-[11px]',
+      `flex ${onScreenKeyboard ? 'h-9' : 'h-7'} shrink-0 items-center justify-center rounded border font-mono text-[11px]`,
       'px-2 min-w-[36px]',
       'active:translate-y-px disabled:opacity-50 transition-colors',
       active
@@ -191,7 +193,7 @@ export function ModifierBar({ terminalId }: Props) {
         : 'border-border bg-card text-muted-foreground hover:bg-muted hover:border-primary hover:text-foreground',
     ].join(' ');
 
-  if (hwKeyboard) {
+  if (hwKeyboard && !onScreenKeyboard) {
     return (
       <div className="flex items-center border-b border-border bg-background/60 px-2 py-0.5" data-testid="modifier-bar-collapsed">
         <button type="button" onClick={showBar} className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground" title="물리 키보드가 잡혀 접었다 — 누르면 Esc·Tab·화살표 키 줄을 다시 편다">
@@ -206,6 +208,7 @@ export function ModifierBar({ terminalId }: Props) {
       className="flex min-w-0 max-w-full flex-nowrap items-center gap-1 overflow-x-auto border-b border-border bg-background/60 px-2 py-1"
       data-testid="modifier-bar"
       role="toolbar"
+      onMouseDown={(event) => event.preventDefault()} // the terminal keeps the focus, so the keyboard stays up
       aria-label="Mobile keyboard modifiers"
     >
       {NAV_BUTTONS.map((btn) => (

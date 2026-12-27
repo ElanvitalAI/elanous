@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-35FCA2FFA76383C8E2F2-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-35FCA2FFA76383C8E2F2",
+      "reason": "The registered pre-land check is green with all individual-lane stub ports; removing unmeasured, roomBeside, and beside reproduces the recorded missing-stub failure."
+    }
+  }
+}

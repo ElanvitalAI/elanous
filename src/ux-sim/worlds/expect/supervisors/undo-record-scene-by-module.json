@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-RECORD-SCENE-BY-MODULE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 UNDO-RECORD-SCENE-BY-MODULE",
+      "reason": "Undo records find a scene that its pack names only through the module of a neighbour"
+    }
+  }
+}

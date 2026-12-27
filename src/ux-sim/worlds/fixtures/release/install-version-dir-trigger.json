@@ -1,0 +1,13 @@
+{
+  "graphId": "sim-reinstall",
+  "file": "graphs/triggers/sim-reinstall.yaml",
+  "owner": "SIM-OWNER",
+  "cron": "* * * * *",
+  "timeZone": "UTC",
+  "goal": { "kind": "file-mtime", "path": "{stateRoot}/goals/sim-reinstall.json" },
+  "goalDeadlineMin": 5,
+  "maxAttempts": 2,
+  "backoffSec": [30],
+  "cutoverAfter": 0,
+  "staleAfterMin": 30
+}

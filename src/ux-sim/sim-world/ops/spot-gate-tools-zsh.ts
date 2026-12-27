@@ -43,13 +43,13 @@ function actuatorRun(home: string, mode: 'locked' | 'missing', aptPackages: read
     'if [[ $cmd == "eln --version" ]]; then echo "0.4.15-dev.0 x 91b5660089593eec2a6b5974ac8925f20f34b71c"; exit 0; fi',
     'if [[ $cmd == "unshare -rn true"* ]]; then exit 0; fi',
     `echo "$cmd" >> "${log}"`,
-    `if [[ $cmd == *"dpkg -s"* ]]; then ${mode === 'missing' ? 'exit 1' : '[[ $cmd == *"DPkg::Lock::Timeout="* ]] && exit 0 || exit 1'}; fi`,
+    `if [[ $cmd == *"check_packages()"* ]]; then ${mode === 'missing' ? 'exit 1' : '[[ $cmd == *"DPkg::Lock::Timeout="* ]] && exit 0 || exit 1'}; fi`,
     'exit 0', ''].join('\n'));
   chmodSync(join(bin, 'ssh'), 0o755);
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
   const r = spawnSync('bash', [join(repo, 'scripts', 'res', 'spot-actuator.sh'), 'version', 'spot-aws-sim', JSON.stringify({ aptPackages: [...aptPackages] })],
     { encoding: 'utf8', env, timeout: 60_000 }); // 출처: R-TST36 장면 한도(actuator version 단계 · fake ssh 즉답)
-  return { status: r.status, out: `${r.stdout}${r.stderr}`, apt: existsSync(log) ? readFileSync(log, 'utf8').split('\n').find(l => l.includes('dpkg -s')) ?? '' : '' };
+  return { status: r.status, out: `${r.stdout}${r.stderr}`, apt: existsSync(log) ? readFileSync(log, 'utf8').split('\n').find(l => l.includes('DPkg::Lock::Timeout=')) ?? '' : '' };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
@@ -58,19 +58,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     const heads = files.map(f => { try { return readFileSync(join(repo, f), 'utf8').slice(0, 160).split('\n')[0] ?? ''; } catch { return ''; } });
     const needed = gateInterpreters(heads);
     const offer = catchupArg(loadSpotPolicy(), null);
+    const names = offer.aptPackages.map(x => x.split('=')[0]!); // every package carries its version since #57614
     const actuator = readFileSync(join(repo, 'scripts/res/spot-actuator.sh'), 'utf8');
     const boot = actuator.split('  launch)')[1]?.split('  version)')[0] ?? '';
     const bootWaits = /apt-get -o DPkg::Lock::Timeout=\d+ .*install -y -qq \$PK/u.test(boot)
-      && boot.includes("pk=$(j '.aptPackages // []");
+      && boot.includes('pk=$(apt_specs)');
     const home = mkdtempSync(join(ctx.universeRoot, 'spot-gate-tools-'));
     try {
       const locked = actuatorRun(home, 'locked', offer.aptPackages);
       const missing = actuatorRun(home, 'missing', offer.aptPackages);
       const synthetic = gateInterpreters([...heads, '#!/usr/bin/env -S fish --login']);
-      const measured = { bootWaits, needed, aptPackages: offer.aptPackages, uncovered: needed.filter(x => !offer.aptPackages.includes(x)),
+      const measured = { bootWaits, needed, aptPackages: offer.aptPackages, uncovered: needed.filter(x => !names.includes(x)),
         locked: { status: locked.status, waits: locked.apt.includes('DPkg::Lock::Timeout=300'), zsh: locked.apt.includes('zsh') },
-        missing: { status: missing.status, says: missing.out.includes('packages missing on spot-aws-sim: ripgrep zsh') },
-        syntheticUncovered: synthetic.filter(x => !offer.aptPackages.includes(x)) };
+        missing: { status: missing.status, says: missing.out.includes(`packages missing on spot-aws-sim: ${offer.aptPackages.join(' ')}`) },
+        syntheticUncovered: synthetic.filter(x => !names.includes(x)) };
       ctx.recorder.event('spot.gate-tools', measured);
       const ok = bootWaits && needed.includes('zsh') && measured.uncovered.length === 0 && locked.status === 0 && measured.locked.waits && measured.locked.zsh
         && missing.status === 1 && measured.missing.says && JSON.stringify(measured.syntheticUncovered) === JSON.stringify(['fish']);

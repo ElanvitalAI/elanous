@@ -47,6 +47,8 @@ console.error('gh: API rate limit exceeded for user ID 19355785. If you reach ou
       assert.deepEqual(readRateWindowFile(root)?.core2, { limit: 5000, remaining: 0, reset: resetB }, 'the true reset, not a guess');
       const held = gh('api', '--paginate', 'repos/{owner}/{repo}/pulls/50888/files');
       assert.equal(held.refused, 'cooldown', 'the same counter holds'); assert.match(held.stderr.toString(), /comments · files · checks/);
+      const heldRow = JSON.parse(readFileSync(ledgerPath(root, now), 'utf8').trim().split('\n').at(-1)!) as { rt?: string; b?: string; o?: string };
+      assert.deepEqual({ rt: heldRow.rt, b: heldRow.b, o: heldRow.o }, { rt: 'pulls/:n/files', b: 'core2', o: 'cooldown' }, 'preflight hold ledger: expected normalized route and core2');
       assert.equal(gh('api', 'repos/o/r/pulls/50888').status, 0, 'a PR read goes on');
       assert.equal(gh('api', `repos/o/r/compare/${'a'.repeat(40)}...${'b'.repeat(40)}`).status, 0, 'a compare goes on');
       assert.equal(gh('pr', 'view', '50888').refused, undefined, 'GraphQL goes on');
@@ -92,6 +94,9 @@ for (let i = 0; i < 20; i++) { currentRateWindow(${JSON.stringify(root)}, ${now}
       const rows = readFileSync(ledgerPath(root, now), 'utf8').trim().split('\n').map(r => JSON.parse(r) as { rt?: string; b?: string; o: string });
       assert.deepEqual(rows[0], { ...rows[0], rt: 'issues/:n/comments', b: 'core2', o: 'rate-limited' }, 'the ledger names the route and the counter');
       assert.deepEqual(rows.find(x => x.rt === 'new-second-route'), { ...rows.find(x => x.rt === 'new-second-route'), b: 'core2', o: 'rate-limited' }, 'the unlisted route too');
+      assert.equal(rows.some(x => x.rt === 'pulls/:n/files' && x.b === 'core2' && x.o === 'cooldown'), true, 'locally held second-bucket call names route and core2');
+      assert.equal(rows.some(x => x.rt === 'issues/:n/comments' && x.b === 'core2' && x.o === 'budget'), true, 'floor-held second-bucket read names route and core2');
+      assert.equal(rows.some(x => x.rt === 'new-second-route' && x.b === 'core2' && x.o === 'cooldown'), true, 'locally held unlisted second-bucket call names route and core2');
       ctx.recorder.event('second-counter', { spawned, rows: rows.length });
       return { ok: true };
     } catch (error) { return { ok: false, reason: 'second REST counter', diff: String(error).replaceAll('\n', ' ') }; }

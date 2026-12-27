@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7893CC42CB54015DE07A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 FU-MAIN-7893CC42CB54015DE07A",
+      "reason": "The subprocess importing land-checks-remote.ts initializes cleanly, reaches the simulated SSH call, times out with rc=124, and records the running gate while excluding the skipped host."
+    }
+  }
+}

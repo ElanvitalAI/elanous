@@ -66,6 +66,21 @@ test('delegates an aged request and reports sustained backlog through the real q
   }
 });
 
+test('unreadable unanswered-request source is reported instead of an empty queue', async () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'mail-queue-unanswered-'));
+  try {
+    const card = loadCard('steward-mail');
+    const live = liveMailQueueDeps({ stateRoot, card }, { storePath: join(stateRoot, 'missing.db') });
+    const body = createMailQueueBody({ stateRoot, card }, { ...live, queue: () => [], depth: () => 0,
+      stewardTick: async () => 'sim', unanswered: () => null });
+    const ctx: BodyCtx = { now: new Date('2026-01-01T01:00:00Z'), card, state: emptyAgentState(), recall: null, level: 'live' };
+    await withPolicies(card.policies, async () => {
+      const obs = await body.observe(ctx);
+      expect(obs.unreadable).toContain('Unanswered requests could not be read');
+    });
+  } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+});
+
 test('delegation includes every request for the owner to answer', async () => {
   const stateRoot = mkdtempSync(join(tmpdir(), 'mail-queue-many-'));
   const storePath = join(stateRoot, 'messages.db');

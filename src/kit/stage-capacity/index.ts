@@ -194,8 +194,9 @@ export interface StageReadings {
   readonly reviewResultsPerHour: number | null;
   readonly trainTakenPerHour: number | null;
   readonly trainQueue?: number | null;
+  /** LAND-KPI-TOTAL-AND-SYSTEM: every PR that reached main in the hour (git first-parent) · null = unmeasured, never the train's own count. */
   readonly landsPerHour: number | null;
-  /** Of those, the ones the train and the single-PR lane merged themselves (train.jsonl) · null = the ledger does not cover the hour. */
+  /** Of those, the ones the train and the single-PR lane merged themselves (train.jsonl) · null = the ledger does not cover the hour; judged against land-train.yaml#system_share_pct, never against the land target. */
   readonly systemLandsPerHour?: number | null;
   /** review waiting (requests with no result on that head ⊕ the doctor's review_waiting · train review waiting — the larger) */
   readonly reviewWaiting?: number | null;
@@ -310,9 +311,9 @@ function capacityPlan(landTarget: number, rates: Readonly<Record<RateId, Rate>>,
   const review = rateUnknown(rates.review_pass) ? null : land / rates.review_pass.value;
   const pass = rates.review_pass;
   const rework = pass.reworkRate ?? (1 - (pass.raw ?? pass.value));
-  const pregate = review === null ? null : land + review * rework;
-  const impl = land / rates.pr_lands.value;
-  const demand = review === null || rateUnknown(rates.hand_pr_cycle_h) ? null : Math.ceil((impl + review * rework) * rates.hand_pr_cycle_h.value);
+  const pregate = review === null || rateUnknown(rates.pregate_green) ? null : land + review * rework;
+  const impl = rateUnknown(rates.pr_lands) ? null : land / rates.pr_lands.value;
+  const demand = review === null || impl === null || rateUnknown(rates.hand_pr_cycle_h) ? null : Math.ceil((impl + review * rework) * rates.hand_pr_cycle_h.value);
   const ceiling = handsLive === null ? null : handsLive + p.rates.headcountExpansionCap;
   const hands = ceiling === null || demand === null ? null : Math.min(demand, ceiling);
   // 12-18 hole ⑧: the loss-multiplied chain inflated claimable to ~110 — the hands alive can consume at most live × cap
@@ -427,8 +428,9 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
     const q = queue === null || queueNeed === null ? '대기 ?' : `대기 ${queue}${queue >= queueNeed ? '≥' : '<'}${queueNeed}${queueAgeMin !== null ? ` · 가장 오래 ${queueAgeMin}분` : ''}`;
     const counts = [...r.causes?.[s.id]?.counts ?? []].filter(c => c.n > 0).sort((a, b) => b.n - a.n);
     const causes: StageCauses | undefined = counts.length ? { of: counts.reduce((n, c) => n + c.n, 0), ...(r.causes?.[s.id]?.gap ? { gap: r.causes[s.id]!.gap } : {}), top: counts.map(c => ({ ...c, label: p.causes[c.id]?.label ?? c.id, owner: p.causes[c.id]?.owner ?? null })) } : undefined;
+    const owner = s.id === 'hands' && causes?.top[0]?.owner ? causes.top[0].owner : s.owner;
     const because = (r.partial?.[s.id] ? ` · ${r.partial[s.id]}` : '') + (causes ? ` · 까닭 ${causeLine(causes)}` : red ? ' · 까닭 모름(적힌 기록 없음)' : '');
-    return { id: s.id, label: s.label, unit: s.unit, owner: s.owner, doctorStage: s.doctorStage, action: blocked ? 'Check test-run capacity and retry unmeasured checks' : s.action, value, target, below,
+    return { id: s.id, label: s.label, unit: s.unit, owner, doctorStage: s.doctorStage, action: blocked ? 'Check test-run capacity and retry unmeasured checks' : s.action, value, target, below,
       running, room, overload, pressureShare, waitP50Min, waitP90Min: percentile(.9),
       throughputPerHour: stock ? sample?.throughput ?? null : value, targetPerHour: stock ? targets.impl : target, lever: p.board.doors[s.id],
       queue, queueNeed, queueAgeMin, red, starved, ...(unreachable ? { unreachable } : {}),

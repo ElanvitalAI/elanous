@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINALS-SPLIT-SIMPLY-REST-U1-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-27 U1 directional split and TERMINALS-SPLIT-SIMPLY preservation",
+      "reason": "The scene checks directional splits by button and keyboard, ready shell views, layout and split-tree persistence, narrow-pane refusal, grid toggle, sidebar resize, close recovery, and Windows Ctrl+D routing."
+    }
+  }
+}

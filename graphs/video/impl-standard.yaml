@@ -1,46 +1,52 @@
 # 표준 «구현» 템플릿 — 외부 프로젝트용 (elanous RFC-graph-engineering-for-external-projects-2026-09-09 §4)
 # ⛔ 이 파일은 «선언»이다. 걷는 것은 scripts/graph-walk.ts 다.
-graph_id: impl-standard
-version: 1
-entry_node: plan
-terminal_nodes: [landed, blocked]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: impl-standard
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: plan
+terminal: [ landed, blocked ]
 nodes:
-  - node_id: plan
-    kind: agent
+  - id: plan
+    type: agent
     recipe: plan-change
     max_visits: 2
-    contract: { inputs: [request], tools: read-only, outputs: [plan] }
-  - node_id: build
-    kind: agent
+    contract: { inputs: [ request ], tools: read-only, outputs: [ plan ] }
+  - id: build
+    type: agent
     recipe: implement-change
     max_visits: 6
-    contract: { inputs: [plan], tools: workspace-write, outputs: [diff] }
-  - node_id: verify
-    kind: gate
+    contract: { inputs: [ plan ], tools: workspace-write, outputs: [ diff ] }
+  - id: verify
+    type: gate
     recipe: project-gate
     max_visits: 8
-    contract: { inputs: [diff], tools: read-and-run, outputs: [passed, log] }
-  - node_id: review
-    kind: judge
+    contract: { inputs: [ diff ], tools: read-and-run, outputs: [ passed, log ] }
+  - id: review
+    type: judge
     recipe: change-review
     max_visits: 6
-    contract: { inputs: [diff, plan], tools: read-only, outputs: [verdict, must_fix] }
-  - node_id: rework
-    kind: agent
+    contract: { inputs: [ diff, plan ], tools: read-only, outputs: [ verdict, must_fix ] }
+  - id: rework
+    type: agent
     recipe: implement-change
     max_visits: 6
-    contract: { inputs: [must_fix, log], tools: workspace-write, outputs: [diff] }
-  - node_id: land
-    kind: git
+    contract: { inputs: [ must_fix, log ], tools: workspace-write, outputs: [ diff ] }
+  - id: land
+    type: git
     recipe: commit-and-push
     max_visits: 2
-    contract: { inputs: [diff], tools: git-write, outputs: [ref] }
-  - node_id: landed
-    kind: judge
+    contract: { inputs: [ diff ], tools: git-write, outputs: [ ref ] }
+  - id: landed
+    type: judge
     max_visits: 1
     recipe: terminal-ok
-  - node_id: blocked
-    kind: judge
+  - id: blocked
+    type: judge
     max_visits: 1
     recipe: terminal-blocked
 edges:

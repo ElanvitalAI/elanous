@@ -44,8 +44,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const store = openMsgStore(storePath);
     let unread: number; let replies: number;
     try { unread = store.listByRecipient('TC').length; replies = store.list('REVIEW-LOOP').filter(m => m.replyTo === 486828).length; } finally { store.close(); }
-    if (first.mail?.read !== 1 || first.mail.routed?.['fleet-goal'] !== 1 || second.mail?.read !== 0 || filed.length !== 1 || filed[0]?.cell !== 'TC-MAIL-486828' || filed[0]?.owner !== 'TC' || filed[0]?.id !== 486828 || filed[0]?.body !== body || !filed[0]?.claim.includes('CLEAR-FU-49193@86a0ba83de37af65f30f2a34ffc243d56bdbb6cc') || rows.length !== 1 || rows[0]?.status !== 'verified' || unread !== 0 || replies !== 1)
-      return { ok: false, reason: 'synthetic mail not processed once', diff: JSON.stringify({ first: first.mail, second: second.mail, filed, rows, unread, replies }) };
+    if (first.mail?.read !== 1 || first.mail.routed?.['fleet-goal'] !== 1 || second.mail?.read !== 0 || filed.length !== 0 || rows.length !== 1 || rows[0]?.status !== 'open' || !rows[0]?.why?.includes('cause not known') || unread !== 1 || replies !== 0)
+      return { ok: false, reason: 'synthetic mail did not remain open', diff: JSON.stringify({ first: first.mail, second: second.mail, filed, rows, unread, replies }) };
     const e4 = await exercise(join(ctx.universeRoot, 'e4'), ctx.seed, { cell: 'CLEAR-FU-49193', head, path });
     if (e4.first.runs !== 1 || e4.first.receipts !== 1 || e4.first.verdict !== 'scene-missing' || e4.first.supply !== 1 || e4.first.counted !== 0 || e4.first.signs !== 0 || e4.first.breakerOpen || e4.newHead !== 'scene-missing' || e4.supplied !== 'door-failed' || e4.supply !== 2)
       return { ok: false, reason: 'E4 did not resume on head change or scene appearance', diff: JSON.stringify(e4) };

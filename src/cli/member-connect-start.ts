@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { generatePkcePair } from '../oauth/pkce.js';
+import { folderOnlyOwnerWrites, type CredentialFileOptions } from '../platform/windows-credential-root.js';
 
 const ORIGIN = 'https://api.elanous.ai';
 const ID = /^[A-Za-z0-9_-]{24}$/;
@@ -18,6 +19,7 @@ export class MemberConnectStageError extends Error {
   }
 }
 
+export type MemberConnectHost = Pick<CredentialFileOptions, 'platform' | 'profile'>;
 export interface MemberConnectStartOptions {
   readonly configDir: string;
   readonly consumeHandoff: (path: string) => Promise<void>;
@@ -25,6 +27,8 @@ export interface MemberConnectStartOptions {
   readonly fetchImpl?: typeof fetch;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly now?: () => number;
+  /** Which system's rules keep the folder private (tests). */
+  readonly host?: MemberConnectHost;
 }
 
 /** Print one approval URL, then consume a private file only after browser approval. */
@@ -36,7 +40,7 @@ export async function startApprovedMemberConnect(options: MemberConnectStartOpti
   }
   const directory = lstatSync(options.configDir);
   if (!directory.isDirectory() || (process.getuid && directory.uid !== process.getuid())
-    || (directory.mode & 0o022) !== 0) throw new Error('unsafe member config directory');
+    || !folderOnlyOwnerWrites(options.configDir, directory.mode, options.host)) throw new Error('unsafe member config directory');
   const fetchImpl = options.fetchImpl ?? fetch;
   const sleep = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const now = options.now ?? Date.now;

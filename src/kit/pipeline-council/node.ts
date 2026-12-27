@@ -1,6 +1,7 @@
 import { readJson as readJsonSafe } from '../homeostasis/ledger.js';
 import { watchNumbers } from '../director-catch/axes.js';
 // PIPELINE COUNCIL — the cmd node of graphs/triggers/pipeline-council.yaml (recipe pipeline-council-node · one operation per node).
+// temporary typecheck probe
 // The I/O half of src/kit/pipeline-council/index.ts: read the declared sources · persist the council ledger · post the ladder mails ·
 // call the COS stage-capacity door (kit/pipeline stageCapacityStep — the existing formal door · GUARDIAN executes the desired row).
 // State: <stateRoot>/cos/council/{state.json · rx.jsonl · minutes.jsonl · last-tick.json}.
@@ -32,16 +33,25 @@ import {
 import { checkActs, councilPage, decideActs, organisational, readActs, type Act, type ActIo } from './acts.js';
 import { launcherFacts, launcherJam } from './launcher.js';
 import { barWhy, leverOutcomes, type LeverSaid, type Meeting } from './bars.js';
+import { verifyHandsOffNoClaudeDay, type HandsOffEvidence } from './hands-off.js';
 
 export const ADDRESS = 'COS';
 const REPO = resolve(import.meta.dir, '../../..');
 
-export function loadCouncil(root = REPO): { policy: CouncilPolicy; owners: Record<string, string> } {
-  const map = parse(readFileSync(join(root, 'graphs', 'policies', 'liaison-map.yaml'), 'utf8')) as { rnr: { domains: Record<string, { A: string }> } };
+export function loadCouncil(root = REPO): { policy: CouncilPolicy; owners: Record<string, string>; deputies: Record<string, string> } {
+  const map = parse(readFileSync(join(root, 'graphs', 'policies', 'liaison-map.yaml'), 'utf8')) as {
+    actors?: Record<string, { deputy?: string }>;
+    rnr: { domains: Record<string, { A: string }> };
+  };
   const owners = Object.fromEntries(Object.entries(map.rnr.domains).map(([k, v]) => [k, v.A]));
+  const deputies = Object.fromEntries(
+    Object.entries(map.actors ?? {})
+      .filter(([, v]) => typeof v?.deputy === 'string' && v.deputy.trim())
+      .map(([k, v]) => [k, v.deputy!.trim()]),
+  );
   const { policy, errors } = parseCouncilPolicy(parse(readFileSync(join(root, 'graphs', 'policies', 'pipeline-council.yaml'), 'utf8')), new Set(Object.keys(owners)));
   if (!policy) throw new Error(`pipeline-council policy: ${errors.join(' · ')}`);
-  return { policy: resolveWants(policy, wantLookup(root)), owners };
+  return { policy: resolveWants(policy, wantLookup(root)), owners, deputies };
 }
 
 /** `want` refs → the KPI owner's own want: `<kpi>` = liaison-map kpi_tree (its $rail refs resolved by kit/liaison) ·
@@ -162,7 +172,7 @@ function liveActingBody(root: string, now: Date, seats: readonly string[]): Acti
       live ??= ol.liveOwnerLiveness(root, now);
       const { resolved } = ol.resolveLiveOwnerBody(owner, live, { exclude: seats });
       return { body: resolved.resolved_body, proxy: resolved.proxy === true, why: resolved.why };
-    } catch { return { body: owner, proxy: false, why: null }; }  // unreadable liveness = the declared owner (never a false card)
+    } catch { return { body: '', proxy: true, why: 'owner body unavailable' }; } // unknown is not an acting body
   };
 }
 
@@ -179,6 +189,34 @@ function wouldProposal(g: Gathered, stage: string, action: string, cause: string
   return { council: 'pipeline', at: new Date(g.at).toISOString(), stage, seen: { value: s?.value, target: s?.target, queue: s?.queue }, cause: s?.why ?? cause, action, ...(g.cannot_tell ? { cannotTell: g.cannot_tell } : {}), expected: s ? `value above ${s.value ?? 'not measured'}` : `${cause} is no longer red`, checkAt };
 }
 
+function postJointLedger(root: string, input: Parameters<typeof import('../fed-health-ledger/live.js').postFedHealth>[1], now: Date, io: Io) {
+  try {
+    const { postFedHealth } = require('../fed-health-ledger/live.js') as typeof import('../fed-health-ledger/live.js');
+    postFedHealth(root, input, now, undefined, {
+      mail: io.post === liveIo.post ? undefined : () => null,
+    });
+  } catch { /* fail-soft: joint ledger policy unreadable or malformed */ }
+}
+
+function appendRxTransition(home: string, rx: import('./index.js').CouncilRx, policy: CouncilPolicy, at: number, boardId: string, event: string, to?: string, depth?: number | null) {
+  const base = rxRow({
+    id: rx.id, elan: ADDRESS, kpi: rx.signal, symptom: `${rx.stage}:${rx.signal}`,
+    actor: rx.owner, door: rx.action, due: rx.due, verify: `probe:council-not-red:${rx.signal}`,
+    succession: policy.ladder.slice(1),
+  }, new Date(at), loadElanLedgerPolicy());
+  append(join(home, 'rx.jsonl'), {
+    ...base,
+    actor: rx.holder,
+    step: rx.step,
+    status: rx.status,
+    stage: rx.stage,
+    board: boardId,
+    event,
+    ...(to ? { to } : {}),
+    ...(depth !== undefined ? { depth } : {}),
+  });
+}
+
 function issueCouncilRx(
   root: string, home: string, boardId: string, policy: CouncilPolicy, stage: StageRow, signalId: string, g: Gathered, acting: boolean, io: Io,
 ) {
@@ -190,6 +228,16 @@ function issueCouncilRx(
       door: opened.action, due: opened.due, verify: `probe:council-not-red:${opened.signal}`, succession: policy.ladder.slice(1) }, new Date(g.at), loadElanLedgerPolicy()), stage: opened.stage, board: boardId });
     io.post(root, `council:rx:${opened.id}`, opened.owner,
       `[COS 파이프라인 회의 · 처방] 맨 앞 빨강 단계 = ${stage.label} (${opened.signal})\n원인: ${opened.signal} 값 ${JSON.stringify(g.verdicts.find(v => v.id === opened.signal)?.values ?? [])}\n행동: ${opened.action}\n기한: ${opened.due} (다음 회의가 다시 잰다 · 안 줄면 ${policy.ladder.slice(1).join(' → ')})`, 'request');
+    const diagId = `fh:diagnose:${ADDRESS}:${opened.id}`;
+    const nowDate = new Date(g.at);
+    postJointLedger(root, {
+      kind: 'diagnose', from: ADDRESS, subject: `${opened.stage}:${opened.signal}`, owner: opened.owner,
+      body: `Stage ${opened.stage} red on ${opened.signal}`, id: diagId,
+    }, nowDate, io);
+    postJointLedger(root, {
+      kind: 'prescribe', from: ADDRESS, to: opened.owner, subject: `${opened.stage}:${opened.signal}`, owner: opened.owner,
+      due: new Date(opened.due), parent: diagId, body: opened.action, id: `fh:prescribe:${ADDRESS}:${opened.id}`,
+    }, nowDate, { ...io, post: () => {} });
   }
   return { opened, folded };
 }
@@ -218,7 +266,7 @@ function liveActs(root: string, now: number, acting = true): ActDoors {
       return new Map(revertedSteps(root, now).filter(r => keys.has(r.key)).map(r => [r.key, r.why]));
     },
     cause: s => { const why = launcherJam(s, launcherFacts(root, now)); return why ? { owner: 'FLEET-LEAD', why } : null; },
-    cell(s, tried, cause) {
+    async cell(s, tried, cause) {
       // The open repair cell of this stage, else a new one: a closed cell is finished work, not a place for the next jam.
       const name = `COUNCIL-UNBLOCK-${s.id.toUpperCase()}-`;
       const open = cells().find(c => c.id.startsWith(name) && /^\d+$/.test(c.id.slice(name.length)) && (c.status === 'yellow' || c.status === 'red'));
@@ -234,7 +282,7 @@ function liveActs(root: string, now: number, acting = true): ActDoors {
       }
       const id = name + new Date(now).toISOString().replace(/\D/g, '').slice(2, 14);
       if (!acting) return { id, taken: false };
-      const { register } = require('../flow-council/levers.js') as typeof import('../flow-council/levers.js');
+      const { register } = await import('../flow-council/levers.js');
       const proof = { kind: 'sim', ref: `supervisors/${id}`, status: 'new' } as const;
       const done = `Replay the stuck ${s.id} stage from the numbers below and show that its queue goes down.`;
       register(root, { id, title: `Unblock the ${s.id} stage`, priority: 'P0', doneCriterion: done,
@@ -279,16 +327,24 @@ interface Context {
   /** the graph run (one meeting) — the runner's context file carries it */
   runId?: string;
   nodeInput: { operation: string };
-  input?: { vars?: { stateRoot?: string; readingsFile?: string } };
+  input?: { vars?: { stateRoot?: string; readingsFile?: string; handsOffEvidenceFile?: string } };
   outputs: Record<string, Record<string, unknown> | undefined>;
 }
 interface Gathered { numbers: ReturnType<typeof watchNumbers>; pipeline: ReturnType<typeof pipelineBoard>; at: number; verdicts: SignalVerdict[]; table: StageRow[]; unreadable: string[]; cannot_tell?: string }
 
 /** One meeting step. Every op reads the gather output (the table is measured once per meeting). */
-export async function runCouncilNode(context: Context, io: Io = liveIo, loaded = loadCouncil()) {
+export async function runCouncilNode(context: Context, io: Io = liveIo, loaded: { policy: CouncilPolicy; owners: Record<string, string>; deputies?: Record<string, string> } = loadCouncil()) {
   const root = context.input?.vars?.stateRoot ?? elanousStateRoot();
-  const { policy, owners } = loaded;
+  const { policy, owners, deputies } = loaded;
   const op = context.nodeInput.operation;
+  // HANDS-OFF-NO-CLAUDE-DAY: this is the shipped command entry for the 24-hour verifier. The scene may replace
+  // only the external fleet evidence file; the report and all pass/fail decisions are made by the product.
+  if (op === 'hands-off-verify') {
+    const evidenceFile = context.input?.vars?.handsOffEvidenceFile;
+    if (!evidenceFile) throw new Error('hands-off-verify requires handsOffEvidenceFile');
+    const verification = verifyHandsOffNoClaudeDay(JSON.parse(readFileSync(evidenceFile, 'utf8')) as HandsOffEvidence);
+    return { outcome: 'ok', ...verification };
+  }
   // COUNCIL-DECIDES-BUT-DOES-NOT-ACT: the meeting measures, decides and writes its minutes, and no door behind it opens.
   let acting = councilExecutes(root);
   if (!acting) io = { ...io, post: () => {}, capacity: () => ['The council does not act'] };
@@ -338,9 +394,27 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
     if (op === 'review') {
       if (!acting) return { outcome: 'ok', op_step: 0, autopsy_due: 0, cards: [], autopsy: [], verified: [] };
       const state = readState(root);
-      const { state: next, actions, autopsy } = reviewRx(state, policy, g.verdicts, g.at);
+      const prevLen = new Map(state.rx.map(r => [r.id, r.history.length]));
+      const { state: next, actions, autopsy } = reviewRx(state, policy, g.verdicts, g.at, deputies,
+        io.actingBody?.(root, new Date(g.at), policy.ladder.slice(1)));
       writeState(root, next);
-      for (const a of actions.filter(x => x.kind === 'mail')) io.post(root, a.key, a.to, a.body, 'request');
+      const boardId = boardIdOf(context);
+      for (const r of next.rx) {
+        if (r.history.length > (prevLen.get(r.id) ?? 0)) {
+          const ev = r.history.at(-1)!;
+          appendRxTransition(home, r, policy, g.at, boardId, ev.event, ev.to, ev.depth);
+        }
+      }
+      for (const a of actions.filter(x => x.kind === 'mail' || x.kind === 'nudge')) io.post(root, a.key, a.to, a.body, 'request');
+      for (const a of actions.filter(x => x.kind === 'joint-p0')) {
+        const r = next.rx.find(x => x.id === a.rx);
+        if (r) {
+          postJointLedger(root, {
+            kind: 'escalate', from: ADDRESS, to: 'OP', subject: `${r.stage}:${r.signal}`, severity: 'P0',
+            owner: r.owner, due: new Date(r.due), body: a.body, id: `fh:escalate:${ADDRESS}:${r.id}`,
+          }, new Date(g.at), io);
+        }
+      }
       const cards = actions.filter(x => x.kind === 'op-card');
       return { outcome: 'ok', op_step: cards.length, autopsy_due: autopsy.length, cards, autopsy,
         verified: next.rx.filter(r => r.status === 'verified' && r.history.at(-1)?.at === new Date(g.at).toISOString()).map(r => r.id) };
@@ -380,15 +454,52 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
       if (!acting) propose(root, orders.flatMap(o => 'due' in o ? [wouldProposal(g, o.stage ?? '', `${o.owner}: ${o.action}`, '', o.due)] : []));
       if (!front) return { outcome: 'ok', acts, orders, opened: '', capacity_bound: false };
       const choice = String((context.outputs.cause as Record<string, unknown> | undefined)?.choice ?? 'front');
-      const signalId = (choice === 'alternate' ? front.red[1] : undefined) ?? front.red[0]!;
-      const { opened, folded } = issueCouncilRx(root, home, boardIdOf(context), policy, front, signalId, g, acting, io);
-      if (!orders.some(o => o.stage === front.id)) orders.push(opened
-        ? { stage: front.id, action: opened.action, owner: opened.owner, due: opened.due }
-        : { stage: front.id, action: 'no action', reason: folded || 'No eligible owner for this signal' });
+      let targetStage = front;
+      let signalId = (choice === 'alternate' ? front.red[1] : undefined) ?? front.red[0]!;
+      let { opened, folded } = issueCouncilRx(root, home, boardIdOf(context), policy, targetStage, signalId, g, acting, io);
+      // C2: a covered front stage never erases the meeting's prescription — the next red stage gets the Rx.
+      if (!opened && folded) {
+        for (const st of g.table) {
+          if (st.id === front.id || st.state !== 'red' || !st.red.length || !st.owner) continue;
+          const nextSig = st.red[0]!;
+          const res = issueCouncilRx(root, home, boardIdOf(context), policy, st, nextSig, g, acting, io);
+          if (res.opened) {
+            targetStage = st;
+            signalId = nextSig;
+            opened = res.opened;
+            folded = null;
+            break;
+          }
+        }
+      }
+      // C2: output rows (served nexus · memory floor) get their own Rx.
+      const ownRxOpened: string[] = [];
+      let ownCapacityBound = false;
+      for (const extraSig of policy.signals.filter(s => s.own_rx)) {
+        if (extraSig.id === opened?.signal) continue;
+        const v = g.verdicts.find(x => x.id === extraSig.id);
+        if (v?.red !== true) continue;
+        const owner = owners[extraSig.domain] ?? null;
+        if (!owner) continue;
+        const st: StageRow = { id: extraSig.stage, label: extraSig.stage, state: 'red', owner, red: [extraSig.id], unmeasured: [] };
+        const res = issueCouncilRx(root, home, boardIdOf(context), policy, st, extraSig.id, g, acting, io);
+        if (res.opened) {
+          ownRxOpened.push(res.opened.id);
+          if (extraSig.capacity) ownCapacityBound = true;
+        }
+      }
+      if (!orders.some(o => o.stage === targetStage.id)) orders.push(opened
+        ? { stage: targetStage.id, action: opened.action, owner: opened.owner, due: opened.due }
+        : { stage: targetStage.id, action: 'no action', reason: folded || 'No eligible owner for this signal' });
       const sig = policy.signals.find(s => s.id === signalId);
-      return { outcome: 'ok', acts, orders, opened: opened?.id ?? '', folded: folded ?? '', signal: signalId, owner: front.owner ?? '', capacity_bound: !!sig?.capacity && !!(opened || folded) };
+      return { outcome: 'ok', acts, orders, opened: opened?.id ?? '', own_rx_opened: ownRxOpened, folded: folded ?? '', signal: signalId, owner: targetStage.owner ?? '', capacity_bound: (!!sig?.capacity && !!(opened || folded)) || ownCapacityBound };
     }
     if (op === 'capacity') {
+      if (acting && context.outputs.prescribe?.capacity_bound) {
+        const sigName = String(context.outputs.prescribe?.signal ?? 'capacity');
+        io.post(root, `council:triad:${g.at}:${sigName}`, 'GUARDIAN',
+          `[COS 파이프라인 회의 · 3인방 용량 요청] ${sigName} 단계 용량 증설/복구 요청 (stage-capacity)`, 'request');
+      }
       return { outcome: 'ok', lines: context.input?.vars?.readingsFile ? ['sim: capacity door not called'] : io.capacity(root, new Date(g.at)) };
     }
     if (op === 'minutes') {
@@ -412,6 +523,11 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
           `[COS pipeline council · cannot decide] ${decision.line}`, 'decision');
       }
       let prescribed = typeof p.opened === 'string' && p.opened ? p.opened : '';
+      if (!prescribed && typeof p.folded === 'string' && p.folded.startsWith('council:')) {
+        const foldedId = p.folded.slice('council:'.length);
+        const existing = state.rx.find(r => r.id === foldedId && r.status === 'open');
+        if (existing) prescribed = existing.id;
+      }
       if (!prescribed && decision?.kind === 'decided') {
         const existing = state.rx.find(r => r.status === 'open' && r.stage === decision.stage);
         if (existing) {
@@ -424,6 +540,7 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
           }
         }
       }
+      const activeRx = prescribed ? state.rx.find(r => r.id === prescribed) : undefined;
       const priorLine = priorResultLine(prior, openNow);
       const coverage = closeAgenda(root, ADDRESS, new Date(g.at).toISOString(), g.pipeline, (p.orders ?? []) as Parameters<typeof closeAgenda>[4],
         g.table.filter(s => s.state === 'red').map(s => s.id));
@@ -434,7 +551,7 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
         `[${policy.meeting.chair} pipeline council] The ${stage} stage did not get better in ${policy.acts!.org_after} meetings. Decide its owner, role or target.\n${page}`, 'decision');
       const row = { ...coverage, numbers: g.numbers, pipeline: g.pipeline, at: new Date(g.at).toISOString(), chair: policy.meeting.chair, recorder: ADDRESS, executed: acting, cannot_tell: g.cannot_tell ?? '', acts: p.acts ?? [], page, line: `${priorLine ? priorLine + ' | ' : ''}${minutesLine(g.table, decision)}\n${coverage.failures.line}`, table: g.table,
         unreadable: g.unreadable, prescribed, folded: p.folded ?? '', signal: (typeof p.signal === 'string' && p.signal) ? p.signal : decision?.signal ?? '',
-        owner: (typeof p.owner === 'string' && p.owner) ? p.owner : decision?.owner ?? '',
+        owner: (activeRx?.holder && activeRx.holder.trim()) ? activeRx.holder : ((typeof p.owner === 'string' && p.owner) ? p.owner : decision?.owner ?? ''),
         red, prior: priorLine, decision: decision?.line ?? '', decision_kind: decision?.kind ?? '',
         verified: context.outputs.review?.verified ?? [], stepped: (context.outputs.review?.cards as unknown[] | undefined)?.length ?? 0,
         capacity: context.outputs.capacity?.lines ?? null, board: boardIdOf(context), core4: context.outputs.core4?.line ?? null };

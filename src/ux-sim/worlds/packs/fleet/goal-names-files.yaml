@@ -1,0 +1,19 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-NAMES-FILES
+    module: src/ux-sim/sim-world/fleet/goal-names-files.ts
+  - id: GOAL-NAMES-FILES-BACKLOG
+    module: src/ux-sim/sim-world/fleet/goal-names-files.ts
+  - id: GOAL-NAMES-FILES-INVENTED
+    module: src/ux-sim/sim-world/fleet/goal-names-files.ts
+  - id: GOAL-NAMES-FILES-MAIN-UNREAD
+    module: src/ux-sim/sim-world/fleet/goal-names-files.ts
+  - id: GOAL-NAMES-TEST-SEARCH-TRUTH
+    module: src/ux-sim/sim-world/fleet/goal-names-files.ts
+  - id: GOAL-NAMES-BACKLOG-UNAVAILABLE
+    module: src/ux-sim/sim-world/fleet/goal-names-files.ts
+  - id: GOAL-NAMES-EMPTY-CANDIDATES
+    module: src/ux-sim/sim-world/fleet/goal-names-files.ts
+  - id: GOAL-NAMES-REAUTHOR-RETRY
+    module: src/ux-sim/sim-world/fleet/goal-names-files.ts

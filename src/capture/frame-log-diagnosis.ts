@@ -19,11 +19,9 @@
 //   1. correlateDrift(input) — pure verdict function (no I/O · unit-tested).
 //   2. createDiagnosisConsumer({record}) — dedup/rate-limit so a standing
 //      drift is flagged once, not every tick.
-//   3. startFrameLogDiagnosisPoller — daemon-side: per framed surface, read
-//      the log window since the last frame, correlate, and on drift record a
-//      HIGH-importance `drift` event into surface_events (recallable via
-//      `elanous self recall`) + observe via debug.log. HITL notification wiring
-//      is a deps injection point, DEFAULT OFF (signal wiring = 대표 decision).
+//   3. pollFrameLogDiagnosis — one synchronous pass a caller can drive. The
+//      daemon interval starter was removed: it had zero production callers
+//      (signal wiring stays a representative decision, not a sleeping timer).
 //
 // Conservative by design: drift findings surface to a human, so the
 // heuristics prefer false negatives (miss) over false positives (cry wolf).
@@ -31,10 +29,8 @@
 // cf. producer `tui-self-report.ts` · frame→memory `frame-memory.ts` ·
 // store `domains/self-awareness.ts` (recordSelfEvent) · logs `mss/logging/log-store.ts`.
 
-import { debug } from '../debug/log.js';
 import { listPtyManifest, type PtyManifestRow } from '../pty-shell/pty-manifest.js';
 import { classifyFrameState, detectAgentFromCmd, type FrameState } from './frame-state-detect.js';
-import { recordSurfaceStateTransition } from '../pty-shell/pty-event-log.js';
 import type { SelfEventInput } from '../domains/self-awareness.js';
 
 /** The drift classes. `blocked-uninstrumented` (#1 state-aware): the screen
@@ -274,14 +270,11 @@ export interface FrameLogDiagnosisDeps {
   /** #1 screen-state classifier. Default `classifyFrameState` (pure). */
   readonly classify?: (frame: string) => { state: FrameState };
   /** #1→#5 sink — record a classified state transition into the event log
-   *  (feeds `waitForSurfaceState`). DEFAULT no-op in the pure poll (avoids DB
-   *  in unit tests); the daemon starter injects `recordSurfaceStateTransition`. */
+   *  (feeds `waitForSurfaceState`). Omitted by default so a pure poll writes
+   *  no database; a caller that wants the event log supplies the sink. */
   readonly recordState?: (input: { instance: string; surfaceId: string; state: FrameState; agent?: string; now: number }) => void;
-  readonly intervalMs?: number;
   readonly minGapMs?: number;
   readonly now?: () => number;
-  readonly setIntervalFn?: (fn: () => void, ms: number) => unknown;
-  readonly clearIntervalFn?: (h: unknown) => void;
 }
 
 /** Per-surface carry-over. `blockSince` = when the CURRENT blocked episode
@@ -399,54 +392,4 @@ export function pollFrameLogDiagnosis(
  *  future instance-tagged log projection. */
 function matchesInstance(_r: LogWindowRecord, _instance: string): boolean {
   return true;
-}
-
-/** Start the daemon-side ReAct diagnosis poller. Reads the shared pty-manifest
- *  for framed surfaces (cross-process), correlates each new frame against its
- *  log window, and records HIGH-importance `drift` events into surface_events.
- *  Returns a stop thunk. No-op when disabled via `ELANOUS_TUI_DIAGNOSIS=0`.
- *
- *  Isolation is STRUCTURAL (same as frame-memory): the manifest, the log store
- *  the caller wires `queryLogsSince` to, and the surface_events db `record`
- *  binds to are ALL scoped to the same `ELANOUS_STATE_DIR`. */
-export function startFrameLogDiagnosisPoller(deps: FrameLogDiagnosisDeps): () => void {
-  if (process.env.ELANOUS_TUI_DIAGNOSIS === '0') {
-    if (debug.enabled) debug.log('capture.react-diagnosis', 'disabled', { reason: 'killswitch' });
-    return () => {};
-  }
-  const intervalMs = deps.intervalMs ?? 5_000;
-  const setIntervalFn: (fn: () => void, ms: number) => unknown = deps.setIntervalFn ?? setInterval;
-  const clearIntervalFn: (h: unknown) => void =
-    deps.clearIntervalFn ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>));
-  const consumerOpts: DiagnosisConsumerOpts = { record: deps.record };
-  if (deps.notify) (consumerOpts as { notify?: (f: DriftFinding) => void }).notify = deps.notify;
-  if (deps.minGapMs !== undefined) (consumerOpts as { minGapMs?: number }).minGapMs = deps.minGapMs;
-  if (deps.now) (consumerOpts as { now?: () => number }).now = deps.now;
-  const consumer = createDiagnosisConsumer(consumerOpts);
-  const prevBySurface = new Map<string, PrevFrame>();
-  // Wire the real #1→#5 sink by default (classified state → event log). A
-  // caller override wins; fail-soft is already inside recordSurfaceStateTransition.
-  const recordState = deps.recordState ?? ((i: { instance: string; surfaceId: string; state: FrameState; agent?: string; now: number }) => {
-    recordSurfaceStateTransition({ instance: i.instance, surfaceId: i.surfaceId, state: i.state, now: i.now, ...(i.agent ? { agent: i.agent } : {}) });
-  });
-  const pollDeps: Pick<FrameLogDiagnosisDeps, 'listManifest' | 'queryLogsSince' | 'classify' | 'recordState' | 'now'> = {
-    queryLogsSince: deps.queryLogsSince, recordState,
-  };
-  if (deps.listManifest) (pollDeps as { listManifest?: () => PtyManifestRow[] }).listManifest = deps.listManifest;
-  if (deps.classify) (pollDeps as { classify?: (f: string) => { state: FrameState } }).classify = deps.classify;
-  if (deps.now) (pollDeps as { now?: () => number }).now = deps.now;
-  let inFlight = false;
-  const handle = setIntervalFn(() => {
-    if (inFlight) return;
-    inFlight = true;
-    try {
-      const found = pollFrameLogDiagnosis(consumer, prevBySurface, pollDeps);
-      if (found.length > 0 && debug.enabled) {
-        for (const f of found) debug.log('capture.react-diagnosis', 'drift', { verdict: f.verdict, surfaceId: f.surfaceId, reason: f.reason, evidence: f.evidence });
-      }
-    } catch { /* fail-soft */ } finally { inFlight = false; }
-  }, intervalMs);
-  (handle as { unref?: () => void }).unref?.();
-  if (debug.enabled) debug.log('capture.react-diagnosis', 'started', { intervalMs });
-  return () => { clearIntervalFn(handle); if (debug.enabled) debug.log('capture.react-diagnosis', 'stopped', {}); };
 }

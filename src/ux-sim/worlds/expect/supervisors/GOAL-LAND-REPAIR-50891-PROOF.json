@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50891-PROOF": {
+      "expect": "green",
+      "reason": "The mirror retains tagged and HQ behavior, fails on unread spot state, and the simulated landing tick admits only a green same-head receipt.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

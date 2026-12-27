@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-NEEDS-NO-LOGIN-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-26 REPAIR-NEEDS-NO-LOGIN-SERVER",
+      "reason": "The login-free body commits on the original head; HQ continues a foreign PR without pushing its branch and preserves holds."
+    }
+  }
+}

@@ -1,17 +1,19 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSelfImplement } from './orchestrator.js';
 import { seams } from './test-seams.js';
 import { buildImplementReport } from './off-diff-evidence.js';
-import { knownGithubCaller } from '../../test/known-github-caller.js';
-
-knownGithubCaller();
-
 test('passing child tool output is transcribed into tdd-green ledger evidence', async () => {
   const root = mkdtempSync(join(tmpdir(), 'orchestrator-tdd-green-warning-'));
+  const previousPath = process.env.PATH;
+  const ghLog = join(root, 'gh.log');
+  const fakeGh = join(root, 'gh');
+  writeFileSync(fakeGh, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(ghLog)}\nexit 1\n`);
+  chmodSync(fakeGh, 0o755);
+  process.env.PATH = `${root}:${previousPath ?? ''}`;
   const goalFile = join(root, 'goal.md');
   const transcript = `⏺ Bash({"command":"bun test -- 'src/self-implement/orchestrator-tdd-warning.test.ts'"})\\n ↳ bun test v1.4.2\\n ↳ 2 pass 0 fail`;
   const goal = [
@@ -69,7 +71,10 @@ test('passing child tool output is transcribed into tdd-green ledger evidence', 
       data: expect.objectContaining({ observed: true, sameCommand: true, missing: [] }),
     }));
     expect(events.some(({ event }) => event === 'implement-abort-reason')).toBe(false);
+    // Ledger evidence remains covered when the unrelated repository lookup fails offline.
+    expect(readFileSync(ghLog, 'utf8').trim()).toBe('repo view --json nameWithOwner');
   } finally {
+    if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);

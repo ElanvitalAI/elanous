@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-CD0039F0C7916776C0B6-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-CD0039F0C7916776C0B6",
+      "reason": "The owner host consumes one due reset ticket per account, rechecks only at the hourly cadence, files the fresh answers, and never looks from a non-owner or simulated universe."
+    }
+  }
+}

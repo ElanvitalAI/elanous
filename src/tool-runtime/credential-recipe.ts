@@ -40,6 +40,7 @@ function load(name: string): Step[] {
   readRecipe(recipe, 'credential');
   check(Array.isArray(recipe.steps));
   check(recipe.steps.length && recipe.steps.length <= clamp(limits.max_steps, 1, 256));
+  check(recipe.steps.some((step: unknown) => step && typeof step === 'object' && 'verb' in step && step.verb === 'capture'));
   let site = '';
   return recipe.steps.map((step: unknown): Step => {
     check(step && typeof step === 'object' && 'verb' in step);
@@ -112,7 +113,7 @@ export async function runCredentialRecipe(input: Record<string, unknown>) {
         reply = await call('desktop_browser_open', { url: action.url });
         // Protected tabs expose only their origin. The desktop checks the exact document grant on transfer.
         check((reply.url === action.url || reply.url === origin) && reply.loading !== true);
-        if (!reply.handoff) continue;
+        if (!reply.handoff || mode(reply) === 'agent' || mode(reply) === 'idle') continue;
       } else {
         reply = await call('desktop_browser_handoff');
       }

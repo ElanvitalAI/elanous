@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48996": {
+      "expect": "green",
+      "greenSince": "SC-1788",
+      "reason": "A desktop-build start failure waits for the independent Windows feed before stopping with its cause."
+    }
+  }
+}

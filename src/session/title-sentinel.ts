@@ -72,7 +72,7 @@ function extractTextFromContent(content: unknown): string {
         if (typeof text === 'string') parts.push(text);
       }
     }
-    return parts.join(' ');
+    return parts.join('\n');
   }
   return '';
 }
@@ -81,7 +81,10 @@ export function deriveSessionTitleFromContent(
   content: unknown,
   policy = loadSessionTitleSentinelPolicy(),
 ): string | null {
-  const collapsed = extractTextFromContent(content).replace(/\s+/g, ' ').trim();
+  // The line that carries an attached file's place on disk is for the assistant. The title is what the person wrote, else the file's name.
+  let attached = '';
+  const text = extractTextFromContent(content).replace(/^\[attached\] (.+)$/gmu, (_line, path: string) => { attached ||= path.trim().split(/[\\/]/).at(-1)!; return ''; });
+  const collapsed = text.replace(/\s+/g, ' ').trim() || attached;
   if (!collapsed) return null;
   return collapsed.slice(0, policy.maxTitleLength).trim() || null;
 }

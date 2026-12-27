@@ -34,7 +34,7 @@ import { useDaemon } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
 import { parseElanousTermEnvelope } from '@/lib/elanous-term-envelope';
 import { getPeerId } from '@/lib/peer-id';
-import { ACP_AUTH_HOWTO, ACP_AUTH_MESSAGE, classifyAcpFailure, reconnectDelayMs } from './acp-failure';
+import { classifyAcpFailure, reconnectDelayMs } from './acp-failure';
 import { dispatchTouchWheel, touchScrollAction, touchScrollLines, touchWheelLines } from './touch-scroll';
 import { createPaneTouches, createPinchZoom } from './pinch-zoom';
 import { createXtermResizeController } from '@/lib/xterm-resize-controller';
@@ -46,8 +46,16 @@ import { TERMINAL_PANES_CHANGED_EVENT } from '@/lib/terminal-pane-tree';
 import { registerTerminalHistoryView, registerTerminalInput, takeStickyModifiers } from './terminal-input-registry';
 import { applyStickyModifiers, canApplyStickyModifiers } from '@/lib/key-sequences';
 import { shouldClear } from './terminal-clear';
-import { clampFontSize, fontStepKey, isFocusToggleKey, publishTermFontSize, readTermFocusStartDisabled, readTermFontSize, subscribeTermFontSize, writeTermFocusStartDisabled, writeTermFontSize } from '@/lib/term-focus';
+import { clampFontSize, fontStepKey, isFocusToggleKey, isPhoneScreen, publishTermFontSize, readTermFocusStartDisabled, readTermFontSize, subscribeTermFontSize, writeTermFocusStartDisabled, writeTermFontSize } from '@/lib/term-focus';
 import { useCompactMode } from '@/lib/compact-mode';
+import { uploadAttachment } from '@/lib/upload-attachment';
+import { sendToTerminal } from './terminal-input-registry';
+import { createTerminalPictureIntake, pictureFromPaste } from './terminal-picture';
+
+/** Terminal control bytes must use the key route so shells receive them as input, not as split UI text. */
+export function isTerminalKeyInput(data: string): boolean {
+  return data.startsWith('\x1b') || data === '\r' || data === '\n' || data === '\x7f' || data === '\t' || data === '\x03' || data === '\x04';
+}
 
 interface Props {
   sessionId: string;
@@ -56,6 +64,8 @@ interface Props {
   cwd?: string;
   /** DESKTOP-TERM-SPLIT — typed into a NEW shell once it is ready (e.g. `codex\r`): the pane's chosen agent. Never on attach. */
   startLine?: string;
+  /** One-shot focus request from an explicit launcher selection. */
+  takeInitialFocus?: () => boolean;
   clearRequest?: number;
   sharedFontSize?: number | null;
   onFontSizeChange?: (size: number) => void;
@@ -77,6 +87,11 @@ export type TerminalViewProps =
   | ({ mode: 'attach' } & AttachProps)
   | ({ mode: 'mirror' } & MirrorProps);
 
+/** Keys typed while the line is away wait this long for the same shell (a phone or tablet coming back needs 1-5 s). */
+const HELD_KEYS_MAX_MS = 10_000;
+/** A line or two of typing; a paste into a lost line is reported instead. */
+const HELD_KEYS_MAX_CHARS = 512;
+
 export function TerminalView(props: TerminalViewProps) {
   switch (props.mode) {
     case 'own': return <XtermView {...props} />;
@@ -85,7 +100,7 @@ export function TerminalView(props: TerminalViewProps) {
   }
 }
 
-export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest = 0, readOnly = false, onForeignInputActivity, sharedFontSize, onFontSizeChange }: Props) {
+export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFocus, clearRequest = 0, readOnly = false, onForeignInputActivity, sharedFontSize, onFontSizeChange }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const termRef = useRef<GhosttyTerminal | null>(null);
   const setFontSizeRef = useRef<(size: number) => void>(() => {});
@@ -107,7 +122,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
   useEffect(() => {
     if (initialFocusChecked.current || !compact) return;
     initialFocusChecked.current = true;
-    if (window.matchMedia?.('(pointer: coarse)').matches) {
+    if (window.matchMedia?.('(pointer: coarse)').matches && isPhoneScreen(window.screen)) {
       let storage: Storage | null = null;
       try { storage = window.localStorage; } catch { /* Default to focus mode when storage is unavailable. */ }
       if (!readTermFocusStartDisabled(storage)) { focusModeRef.current = true; setFocusMode(true); }
@@ -140,6 +155,10 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
   onForeignInputActivityRef.current = onForeignInputActivity;
 
   const { client, config, setSessionId } = useDaemon();
+  const [pictureStatus, setPictureStatus] = useState('');
+  const pictureWritableRef = useRef(false);
+  const pictureTerminalRef = useRef(terminalId);
+  pictureTerminalRef.current = terminalId;
   const [acpStatus, setAcpStatus] = useState<{
     state: 'CONNECTING' | 'OPEN' | 'FAILED' | 'CLOSED';
     terminalId: string;
@@ -150,6 +169,10 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
   // 끊기면 다시 붙는다 — 데몬 재시작 뒤 FAILED/CLOSED 에 멈춰 있던 것(대표 2026-09-28). 값이 바뀌면 연결을 새로 연다.
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const reconnectAttemptRef = useRef(0);
+  /** Keys typed while the line was away, in memory only. They go to the same shell when it is back in time; for a new shell,
+   *  or when it took longer, they are reported and not sent: an Enter must not run something long after it was typed. */
+  const heldKeysRef = useRef<{ terminalId: string; text: string; chunks: string[]; since: number } | null>(null);
+  const comeBackNowRef = useRef<() => void>(() => {});
   // TERMINAL-KEEPS-ITS-SCREEN — the screen outlives the connection: a lost line used to throw it away at every retry.
   const screenRef = useRef<{ term: GhosttyTerminal; catchUp: TerminalCatchUp; attached: boolean } | null>(null);
   const t = useWords();
@@ -157,9 +180,22 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
   wordsRef.current = t;
   const [newShellIn, setNewShellIn] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const [inputError, setInputError] = useState<{ terminalId: string; dropped: number } | null>(null);
+  const [inputError, setInputError] = useState<{ terminalId: string; dropped: number; newShell: boolean } | null>(null);
   const visibleInputError = inputError?.terminalId === terminalId ? inputError : null;
   const acpState = acpStatus.terminalId === terminalId ? acpStatus.state : 'CONNECTING';
+  pictureWritableRef.current = !readOnly && acpState === 'OPEN';
+  useEffect(() => () => { pictureWritableRef.current = false; }, [terminalId]);
+  const pictureIntake = createTerminalPictureIntake({
+    canType: () => pictureWritableRef.current && pictureTerminalRef.current === terminalId,
+    upload: async (file) => {
+      const result = await uploadAttachment({ baseUrl: config.baseUrl, token: config.token, file });
+      if (!result.ok) throw new Error(result.reason);
+      if (!result.meta.path) throw new Error('Missing attachment path');
+      return result.meta.path;
+    },
+    type: (data) => { if (!sendToTerminal(terminalId, data)) throw new Error('Terminal is not connected'); },
+    status: setPictureStatus,
+  });
   const connectingSince = acpStatus.terminalId === terminalId ? acpStatus.connectingSince : now;
 
   useEffect(() => {
@@ -204,6 +240,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       term.open(ref.current);
     }
     termRef.current = term;
+    if (!before && !readOnly && takeInitialFocus?.()) term.focus();
     // Read-only CDP scenario hook: inspect the rendered xterm buffer, not daemon replay or DOM canvas text.
     const screenHost = hostRef.current as (HTMLDivElement & { __elanousTerm?: GhosttyTerminal }) | null;
     if (screenHost) screenHost.__elanousTerm = term;
@@ -259,6 +296,8 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       },
     });
     debugLog('webterm.acp.session.attach', { sessionId, terminalId });
+    let lineLost = false; // may be told at once, before the sender below exists
+    let keysWaitForNextLine: () => void = () => {};
     const offState = acp.onState((state, error) => {
       const observedAt = Date.now();
       setAcpStatus((current) => ({
@@ -268,6 +307,8 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
         ...(error?.message ? { reason: error.message } : {}),
       }));
       if (state === 'OPEN') reconnectAttemptRef.current = 0;
+      // Another try follows, but not on a refused token: there the keys are reported as before.
+      if ((state === 'CLOSED' || state === 'FAILED') && classifyAcpFailure(error?.message) !== 'auth') { lineLost = true; keysWaitForNextLine(); }
       if (state === 'CONNECTING') setNow(observedAt);
       debugLog('webterm.xterm.acp-state', { terminalId, state, reason: error?.message });
     });
@@ -295,9 +336,39 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
     const capShellWait = () => { shellCap = setTimeout(() => openShell(`cap-${SHELL_READY_CAP_MS}ms`), SHELL_READY_CAP_MS); };
     if (!comesBack) capShellWait();
     let discardWaitingKeys: (reason: string) => void = () => {};
+    /** When the first of the keys that came over from the lost line was typed. */
+    let heldSince: number | null = null;
     /** The next connection has the screen now: a late answer to this one must not write on it. */
     let replaced = false;
+    // Bound each unanswered RPC and retire it before asking again. Closing the
+    // view cancels both the pending request and the next appointment.
+    let spawnTimer: ReturnType<typeof setTimeout> | undefined;
+    let spawnAbort: AbortController | undefined;
+    const spawnWithRetry = (params: Record<string, unknown>): Promise<unknown> => new Promise((resolve) => {
+      let failures = 0;
+      const attempt = () => {
+        if (replaced) return;
+        const controller = new AbortController();
+        spawnAbort = controller;
+        // Limit an unanswered spawn request before retrying, with capped backoff to avoid flooding the daemon.
+        spawnTimer = setTimeout(() => { controller.abort(); attempt(); }, Math.min(30_000, 5_000 * 2 ** Math.min(failures++, 3)));
+        void acp.send('terminal/spawn', params, { signal: controller.signal }).then((result) => {
+          if (replaced || controller.signal.aborted) return;
+          const status = (result as { status?: unknown } | null)?.status;
+          if (status !== 'attached' && status !== 'spawned') {
+            debugLog('webterm.spawn.error', { reason: 'invalid spawn response' });
+            return;
+          }
+          if (spawnTimer) clearTimeout(spawnTimer);
+          resolve(result);
+        }).catch((error) => {
+          if (!controller.signal.aborted && !replaced) debugLog('webterm.spawn.error', { reason: String(error) });
+        });
+      };
+      attempt();
+    });
     void acp.ready.then((daemonSid) => {
+      if (replaced) return;
       if (!daemonSid) { openShell('no-session'); return; } // handshake failed — silent
       // A shared ACP transport can already be ready before this view subscribes.
       // Its ready id is a fallback only: a newer onSession announcement wins.
@@ -305,7 +376,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       // The sender's ready listener runs after this callback; confirm once it
       // has recorded readySessionId, without reverting a newer onSession id.
       queueMicrotask(() => confirmInputSession(sessionIdRef.current));
-      return acp.send('terminal/spawn', {
+      return spawnWithRetry({
         sessionId: sessionIdRef.current,
         terminalId,
         ...(cwd ? { cwd } : {}),
@@ -325,10 +396,13 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       screen.attached = true;
       const newShell = comesBack && (r.status === 'spawned' || (r.status === 'attached' && !!readBefore && !!r.shell && r.shell !== readBefore.shell));
       if (newShell) {
+        heldKeysRef.current = null;
         discardWaitingKeys('new-shell');
         term.write(newShellLine(term, wordsRef.current('A new shell started here'), r.fixedRows === true));
         setNewShellIn(terminalId);
       }
+      if (heldSince !== null && Date.now() - heldSince > HELD_KEYS_MAX_MS) discardWaitingKeys('typed-too-long-ago');
+      heldSince = null;
       // 새 탭은 TerminalTabs 가 먼저 만들고 여기서는 «붙는다»(attached) — 그래서 attached 라도 화면이 아직 비어 있으면
       // (프롬프트 전) 새 셸과 같이 첫 출력을 기다린다(09-28 격리 실측: 새 탭이 attached 로 84ms 에 관문을 열었다).
       const blank = typeof r.snapshot !== 'string' || r.snapshot.trim().length === 0;
@@ -406,14 +480,26 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       getSessionId: () => sessionIdRef.current,
       terminalId,
       getPeerId,
+      hold: (data) => {
+        if (readOnly) return false;
+        const held = heldKeysRef.current?.terminalId === terminalId ? heldKeysRef.current : { terminalId, text: '', chunks: [], since: heldSince ?? Date.now() };
+        // Too much: nothing of it goes, a line cut in half is worse than none.
+        if (held.text.length + data.length > HELD_KEYS_MAX_CHARS) { heldKeysRef.current = { terminalId, text: '', chunks: [], since: 0 }; return false; }
+        heldKeysRef.current = { ...held, text: held.text + data, chunks: [...held.chunks, data] };
+        comeBackNowRef.current();
+        return true;
+      },
       log: (event, details) => {
         debugLog(event, details);
-        if (details.dropped > 0) setInputError({ terminalId, dropped: details.dropped });
+        if (details.dropped > 0) setInputError({ terminalId, dropped: details.dropped, newShell: details.reason === 'new-shell' });
       },
     });
     confirmInputSession = inputSender.confirmSession;
     discardWaitingKeys = inputSender.discardWaiting;
+    keysWaitForNextLine = inputSender.lineLost;
+    if (lineLost) inputSender.lineLost();
     pushStartLine = inputSender.push;
+    if (heldKeysRef.current) { const held = heldKeysRef.current; heldKeysRef.current = null; if (held.terminalId === terminalId) { heldSince = held.since; for (const chunk of held.chunks) inputSender.push(chunk); } }
     const unregisterInput = readOnly ? null : registerTerminalInput(terminalId, inputSender.push);
     const unregisterHistoryView = readOnly ? null : registerTerminalHistoryView(terminalId, term);
 
@@ -618,7 +704,9 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       unregisterHistoryView?.();
       unregisterInput?.();
       replaced = true;
-      inputSender.discardWaiting('connection-closed');
+      if (spawnTimer) clearTimeout(spawnTimer);
+      spawnAbort?.abort();
+      inputSender.handOver('connection-closed');
       inputSender.dispose();
       if (shellCap) clearTimeout(shellCap);
       offUpdate();
@@ -640,6 +728,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       const screen = screenRef.current;
       if (!screen) return;
       screenRef.current = null;
+      heldKeysRef.current = null;
       if (termRef.current === screen.term) termRef.current = null;
       if (host?.__elanousTerm === screen.term) delete host.__elanousTerm;
       try { screen.term.dispose(); } catch { /* swallow */ }
@@ -676,6 +765,14 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
     const win = typeof window === 'undefined' ? null : window;
     const onVisible = () => { if (doc?.visibilityState === 'visible') retry('visible'); };
     const onOnline = () => retry('online');
+    // Somebody types: the next try comes at the first interval instead of after the long ones.
+    const failedAt = Date.now();
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    comeBackNowRef.current = () => {
+      if (failureKind !== 'transient' || soon !== undefined) return;
+      reconnectAttemptRef.current = 0;
+      soon = setTimeout(() => retry('keys'), Math.max(0, reconnectDelayMs(0) - (Date.now() - failedAt)));
+    };
     doc?.addEventListener?.('visibilitychange', onVisible);
     win?.addEventListener?.('online', onOnline);
     const timer = failureKind === 'transient'
@@ -684,6 +781,8 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
     return () => {
       doc?.removeEventListener?.('visibilitychange', onVisible);
       win?.removeEventListener?.('online', onOnline);
+      comeBackNowRef.current = () => {};
+      if (soon !== undefined) clearTimeout(soon);
       if (timer !== undefined) clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -728,13 +827,10 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
   }, [clearRequest, terminalId]);
 
   const statusLabel = acpState === 'CONNECTING'
-    ? (reconnectAttemptRef.current > 0 ? `다시 연결 중(${reconnectAttemptRef.current}회)` : '연결 중')
-    : acpState === 'OPEN' ? '연결됨'
-      : failureKind === 'auth' ? '토큰 없음'
-        : acpState === 'FAILED' ? '연결 실패 · 곧 다시 붙습니다' : '연결 끊김 · 곧 다시 붙습니다';
-  const statusTone = acpState === 'OPEN' ? 'text-emerald-300' : acpState === 'CONNECTING' ? 'text-amber-300' : 'text-red-300';
-  const connectionTarget = terminalId.trim() || '대상 미지정';
-  const connectingDurationSeconds = Math.max(0, Math.floor((now - connectingSince) / 1_000));
+    ? t('Connecting')
+    : failureKind === 'auth' ? t('Token missing')
+      : acpState === 'FAILED' ? t('Connection failed · reconnecting') : t('Connection lost · reconnecting');
+  const statusTone = acpState === 'CONNECTING' ? 'text-amber-300' : 'text-red-300';
 
   // TERM2 — Ctrl/⌘+Shift+F 로 켜고 끈다(BT 키보드). 여러 터미널이면 포커스를 가진 것, 없으면 화면의 첫 터미널.
   useEffect(() => {
@@ -780,30 +876,43 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
       ref={hostRef}
       data-xterm-host
       data-terminal-mode="own"
+      onPasteCapture={(event) => {
+        const file = pictureFromPaste(event.clipboardData);
+        if (file) { event.preventDefault(); event.stopPropagation(); void pictureIntake.picture(file); }
+      }}
       data-focus-mode={focusMode ? '1' : undefined}
       className={focusMode ? 'fixed inset-0 z-[90] flex h-[100dvh] w-screen flex-col bg-[#0d0c08]' : 'relative flex h-full w-full flex-col bg-[#0d0c08]'}
     >
-      <div className="flex shrink-0 flex-wrap items-start justify-between gap-1">
-        <div data-share-hide data-zoom-controls className="flex shrink-0 self-start gap-1 rounded bg-black/70 text-[#e9e3d4]">
-          <button type="button" aria-label="터미널 글자 작게" className="min-h-11 min-w-11 px-2" onMouseDown={(event) => event.preventDefault()} onClick={(event) => { setFontSizeRef.current((termRef.current?.options.fontSize ?? 13) - 1); if (event.detail > 0 && !readOnly) termRef.current?.focus(); }}>A−</button>
-          <button type="button" aria-label="터미널 글자 크게" className="min-h-11 min-w-11 px-2" onMouseDown={(event) => event.preventDefault()} onClick={(event) => { setFontSizeRef.current((termRef.current?.options.fontSize ?? 13) + 1); if (event.detail > 0 && !readOnly) termRef.current?.focus(); }}>A+</button>
-        </div>
-        <span data-acp-status className={`pointer-events-none rounded bg-black/70 px-2 py-1 text-xs ${statusTone}`}>
-          ACP: {statusLabel}
-          {acpState === 'CONNECTING' && <span data-share-hide>{' · '}{`${connectingDurationSeconds}초 · ${connectionTarget} · ${config.baseUrl}`}</span>}
-        </span>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1">
+        {acpState !== 'OPEN' && <span data-acp-status className={`rounded px-2 py-1 text-xs ${statusTone}`}>ACP: {statusLabel}</span>}
+        <details data-share-hide data-terminal-controls-menu className="relative ml-auto text-[#e9e3d4]">
+          <summary aria-label={t('Terminal options')} className="cursor-pointer px-3 py-1">…</summary>
+          <div data-zoom-controls className="flex flex-wrap gap-1 bg-black px-2">
+            <button type="button" aria-label={t('Decrease terminal text size')} className="min-h-11 min-w-11 px-2" onClick={() => setFontSizeRef.current((termRef.current?.options.fontSize ?? 13) - 1)}>A−</button>
+            <button type="button" aria-label={t('Increase terminal text size')} className="min-h-11 min-w-11 px-2" onClick={() => setFontSizeRef.current((termRef.current?.options.fontSize ?? 13) + 1)}>A+</button>
+            <button type="button" onClick={toggleFocusMode} aria-pressed={focusMode}>{focusMode ? t('Exit focus mode') : t('Focus mode')}</button>
+          </div>
+        </details>
       </div>
+      {pictureStatus && <div role="status" className="shrink-0 px-2 text-xs text-white">{pictureStatus.startsWith('Picture upload failed: ') ? `${t('Picture upload failed: {reason}').replace('{reason}', pictureStatus.slice('Picture upload failed: '.length))}` : t(pictureStatus)}</div>}
       {failureKind === 'auth' && (
         <div role="alert" className="shrink-0 space-y-1 rounded bg-amber-950/95 px-3 py-2 text-sm text-amber-100" data-webterm-auth-missing>
-          <p>{ACP_AUTH_MESSAGE}</p>
-          <p className="text-xs text-amber-200/90">{ACP_AUTH_HOWTO}</p>
+          <p>{t('The owner token is missing. Add it in settings to connect the terminal.')}</p>
+          <p className="text-xs text-amber-200/90">{t('Create a connection token on a connected device, then paste it into settings on this device.')}</p>
           {/* 일반 링크로 전체 페이지를 다시 읽는다. */}
-          <a href="/app/settings/#bearer-token" className="inline-block font-medium underline" data-webterm-auth-settings>설정 열기 →</a>
+          <a href="/app/settings/#bearer-token" className="inline-block font-medium underline" data-webterm-auth-settings>{t('Open settings')} →</a>
         </div>
       )}
       {visibleInputError && (
         <div role="alert" className="shrink-0 rounded bg-red-950/95 px-3 py-2 text-sm text-red-100">
-          터미널 입력 전송 실패: {visibleInputError.dropped}바이트가 버려졌습니다. 명령이 일부만 실행됐을 수 있습니다. 입력을 확인하고 다시 입력하세요.
+          {visibleInputError.newShell
+            ? t('What you typed while the connection was lost was not run, because a new shell started ({bytes} bytes). Type it again if you still need it.', { bytes: visibleInputError.dropped })
+            : t('Not everything you typed was sent: {bytes} bytes were dropped. A command may have run only in part. Check it and type it again.', { bytes: visibleInputError.dropped })}
+        </div>
+      )}
+      {newShellIn === terminalId && (
+        <div role="status" className="shrink-0 rounded bg-black/70 px-3 py-1 text-xs text-[#e9e3d4]" data-terminal-new-shell>
+          {t('A new shell started. What the old one showed is above it.')}
         </div>
       )}
       {newShellIn === terminalId && (
@@ -812,20 +921,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest 
         </div>
       )}
       <div ref={ref} className="min-h-0 w-full flex-1" />
-      <button
-        type="button"
-        data-share-hide
-        onClick={toggleFocusMode}
-        aria-pressed={focusMode}
-        aria-label={focusMode ? '집중 모드 끄기' : '집중 모드 — 터미널만 크게'}
-        title={focusMode ? '집중 모드 끄기 (Ctrl/⌘+Shift+F)' : '집중 모드 — 터미널만 크게 (Ctrl/⌘+Shift+F · 글자 Ctrl/⌘+Shift+±)'}
-        className={focusMode
-          ? 'absolute bottom-2 right-2 z-40 rounded bg-black/60 px-2 py-1 text-xs text-[#e9e3d4]/70 hover:text-[#e9e3d4]'
-          : 'absolute bottom-2 right-2 z-20 rounded bg-black/60 px-2 py-1 text-xs text-[#e9e3d4]/70 hover:text-[#e9e3d4]'}
-      >
-        {focusMode ? '⤡ 나가기' : '⤢ 집중'}
-      </button>
-      <span aria-live="polite" className="sr-only">ACP: {statusLabel}</span>
+      {acpState !== 'OPEN' && <span aria-live="polite" className="sr-only">ACP: {statusLabel}</span>}
     </div>
   );
 }
@@ -906,7 +1002,7 @@ export function PtyLiveView({ terminal, client, onClose }: AttachProps) {
       if (!session.accepting || session.closed || !data) return;
       // The owning process already answers the program's terminal queries — the viewer's replies stay here.
       if (isXtermCapabilityResponse(data)) return;
-      const key = data.startsWith('\x1b') || data === '\r' || data === '\n' || data === '\x7f' || data === '\t' || data === '\x03';
+      const key = isTerminalKeyInput(data);
       session.queue = session.queue.then(async () => {
         try {
           const result = key

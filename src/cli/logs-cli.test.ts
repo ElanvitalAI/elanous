@@ -293,6 +293,7 @@ describe('eventNameVerdict — 정적 목록은 하한이지 완전한 부재 �
   it('쉼표가 든 값과 빈 값은 이름을 하나로 특정하지 못해 null 이다', () => {
     expect(eventNameVerdict('plan-sizing,ledger')).toBeNull();
     expect(eventNameVerdict('')).toBeNull();
+    expect(eventNameVerdict('   ')).toBeNull();
     expect(eventNameVerdict(undefined)).toBeNull();
     expect(eventNameVerdict('  ,  ')).toBeNull();
     expect(eventNameVerdict('plan-sizing,')).toBeNull();
@@ -3150,7 +3151,11 @@ describe('resolveLogTargets — 인스턴스 타겟 해석 (LF7-b)', () => {
     const r = resolveLogTargets({ test: true }, { cwd: sub });
     expect(r.targets[0]!.name).toBe('test:my-repo');
     expect(r.targets[0]!.dbPath).toBe(join(repo, '.elanous-test', 'logs', 'logs.db'));
-    expect(resolveLogTargets({ test: true }, { cwd: dir }).error).toContain('.elanous-test');
+    // The test temp root can itself be inside a checkout's .elanous-test.
+    // Put the missing case beyond the resolver's 30-level search horizon.
+    const missing = join(dir, ...Array.from({ length: 30 }, () => 'nested'));
+    mkdirSync(missing, { recursive: true });
+    expect(resolveLogTargets({ test: true }, { cwd: missing }).error).toContain('.elanous-test');
     rmSync(dir, { recursive: true, force: true });
   });
 });

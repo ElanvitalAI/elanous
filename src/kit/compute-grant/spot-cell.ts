@@ -80,7 +80,7 @@ export async function runSpotHeartbeat(base: string, nonceUrl: string,
   const now = local.now ?? Date.now;
   let leaseRed = false;
   const subagent = local.subagent ?? createSpotSubagentPort(local.subagentRuntime);
-  const jobs = local.subagents ? remoteSubagentHost(base, seat.token, send, local.subagents) : pullLoop(base, seat.token, send, undefined, subagent);
+  const jobs = local.subagents ? remoteSubagentHost(base, seat.token, send, { ...local.subagents, subagent: local.subagents.subagent ?? subagent }) : pullLoop(base, seat.token, send, undefined, subagent);
   try { while (!jobs.retired() && now() < Math.min(seat.expires, credentialExpiry)) {
     let notice;
     if (local.notice) notice = local.notice();
@@ -90,7 +90,7 @@ export async function runSpotHeartbeat(base: string, nonceUrl: string,
       // A going-away notice drains before the heartbeat (preemption fast path); otherwise the pull follows it.
       if (notice) await jobs.tick(notice, true);
       const count = heal.rows.length;
-      const result = await post(base + '/v1/spot/heartbeat', { ...beat, capabilities: workerCapabilities(), ...jobs.ticket(), subagent: subagentCapacity(health === 'GREEN' ? subagent : undefined, !!jobs.ticket(), !!notice), notice: notice ?? (health === 'retire' ? { reason: 'local-heal-exhausted' } : undefined), heal: heal.rows, load: loadavg()[0] / availableParallelism() }, seat.token);
+      const result = await post(base + '/v1/spot/heartbeat', { ...beat, capabilities: workerCapabilities(), ...jobs.ticket(), subagent: subagentCapacity(health === 'GREEN' ? subagent : undefined, local.subagents ? false : !!jobs.ticket(), !!notice), notice: notice ?? (health === 'retire' ? { reason: 'local-heal-exhausted' } : undefined), heal: heal.rows, load: loadavg()[0] / availableParallelism() }, seat.token);
       heal.ack(count);
       if (leaseRed) { heal.lease('GREEN'); leaseRed = false; }
       seat.expires = result.expires;

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { oldFormText } from '../../src/graph-v2/graph-document.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,7 @@ function writeExe(filePath: string, content: string): void {
 
 describe('RAIL-PIN-DESIRED-SHA · graphs/ops/rail.yaml & isolated script switches', () => {
   test('graphs/ops/rail.yaml parses cleanly and routes install through eln rail run lock+pin+rollback', () => {
-    const raw = readFileSync(join(REPO, 'graphs/ops/rail.yaml'), 'utf8');
+    const raw = oldFormText(readFileSync(join(REPO, 'graphs/ops/rail.yaml'), 'utf8'), join(REPO, 'graphs/ops/rail.yaml'));
     const parsed = parseYaml(raw) as { nodes?: Array<{ node_id?: string; input?: { run?: string } }> };
     const validated = parseGraphTemplateYaml(raw, 'graphs/ops/rail.yaml');
     expect(validated.errors).toEqual([]);

@@ -41,7 +41,7 @@ import { spawnSync as spawnGit } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { liveFacts, parseTimeExpr, resolveTime, type Facts } from './trigger-facts.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { burstPoolHosts as resBurstPoolHosts, READY_MAX_AGE_DAYS as RES_READY_MAX_AGE_DAYS, dueKey, dueLeases, releasePhase, staleHosts } from '../res-graphs/burst.js';
+import { burstPoolHosts as resBurstPoolHosts, READY_MAX_AGE_DAYS as RES_READY_MAX_AGE_DAYS, dueKey, dueLeases, releasePhase, resTickBucket, staleHosts } from '../res-graphs/burst.js';
 import { boardVersion } from '../release-loop/board-version.js';
 
 export type Predicate =
@@ -89,7 +89,7 @@ export type Predicate =
    * verified > maxAgeDays ago (key = the stale set + day) · `lease-due` = a lease to activate or drain · `release-phase` =
    * always met, key = the reservation class (reserved@version | idle) so each phase transition fires once.
    */
-  | { kind: 'res'; check: 'ready-stale' | 'lease-due' | 'service-due' | 'release-phase'; root: string; stateRoot: string; /** null = the registry's burst pool, read at each check */ hosts: string[] | null; maxAgeDays: number }
+  | { kind: 'res'; check: 'ready-stale' | 'lease-due' | 'service-due' | 'release-phase' | 'release-load-tick'; root: string; stateRoot: string; /** null = the registry's burst pool, read at each check */ hosts: string[] | null; maxAgeDays: number }
   /**
    * Compound-trigger atoms (SCHEDULER-TO-GRAPH-RUNNER · src/loops/trigger-facts.ts). Times are fact expressions
    * («release.cutAt - 2h»), so the key is the RESOLVED instant: one fire per release, never per tick.
@@ -371,7 +371,7 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
     case 'pulse-due': return { kind: 'pulse-due', rhythm: str('rhythm') };
     case 'res': {
       const check = str('check');
-      if (!['ready-stale', 'lease-due', 'service-due', 'release-phase'].includes(check)) throw new Error(`${at}.check must be ready-stale|lease-due|service-due|release-phase`);
+      if (!['ready-stale', 'lease-due', 'service-due', 'release-phase', 'release-load-tick'].includes(check)) throw new Error(`${at}.check must be ready-stale|lease-due|service-due|release-phase|release-load-tick`);
       const hosts = p.hosts === undefined ? null : Array.isArray(p.hosts) && p.hosts.every(h => typeof h === 'string') ? p.hosts as string[]
         : (() => { throw new Error(`${at}.hosts must be a list of hosts`); })();
       return { kind: 'res', check: check as 'ready-stale', root: typeof p.root === 'string' ? p.root : '{seatState}/RES/graph-state',
@@ -835,6 +835,8 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
         if (!row || !Object.entries(pred.match).every(([k, v]) => field(row, k) === v)) continue;
         const at = typeof row.at === 'string' ? Date.parse(row.at) : NaN;
         if (since !== null && !(at >= since)) continue;
+        // A commit-only ask waits for the landing decision and its own event.
+        if (pred.match.topic === 'rail.now' && row.expected_sha && !row.hosts) continue;
         // The raw event shares the rail door with named requests; leave an unnamed ask pending while the landing clock holds it.
         if (pred.match.topic === 'rail.now' && !row.hosts && !row.expected_sha && !row.urgent_sha) {
           const ask = (require('./rail-landing-policy.js') as typeof import('./rail-landing-policy.js')).landingPolicy(opts.expand('{stateRoot}')).ask_now;
@@ -845,9 +847,17 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
           seen.add(row.dedupeKey);
         }
         if (pred.namedFirst) {
-          if (at <= lastFire) continue; // the last run answered it, or took a later one
+          if (pred.match.topic === 'rail.now' && typeof row.approved_sha === 'string') {
+            const { approvedRunStarted, decisions, rows } = require('./rail-landing.js') as typeof import('./rail-landing.js');
+            const root = opts.expand('{stateRoot}');
+            const since = Date.parse(String(row.approved_at ?? row.at));
+            const done = probes.mtimeMs(opts.expand('{stateRoot}/ops-graphs/rail.done'));
+            // A successful graph can lack a rail row; a failed graph leaves this mark untouched.
+            if ((at <= lastFire && done !== null && done >= lastFire) || approvedRunStarted(root, row.approved_sha, since)) continue;
+            if (rows(decisions(root)).filter(r => r.pair?.endsWith('..' + row.approved_sha) && r.decision).at(-1)?.decision === 'superseded') continue;
+          } else if (at <= lastFire) continue;
           if (row.urgent_sha && (!row.hosts || row.hosts === 'all')) urgent = { row, line };
-          if (pred.match.topic === 'rail.now' && (!row.hosts || row.hosts === 'all') && !allRail) allRail = { row, line };
+          if (pred.match.topic === 'rail.now' && (!row.hosts || row.hosts === 'all') && (!allRail || row.approved_sha && row.approved_sha === allRail.row.approved_sha)) allRail = { row, line };
           if (names(row)) {
             if (now.getTime() - at < pred.namedFirst.min * 60_000) named = { row, line };
             else gaveWay = ` · the approved request of ${String(row.at)} could not start for ${pred.namedFirst.min} min and gave way`;
@@ -1171,8 +1181,9 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       const eventInput = relevant.find(x => x.eventInput)?.eventInput;
       const blocked = parts.map(x => x.blocked).filter((b): b is string => !!b);
       const alarm = parts.find(x => x.alarm)?.alarm;
-      return { met: met && !blocked.length, key: relevant.map(x => x.key).join('&'), evidence: parts.map(x => `${x.met ? '✓' : '✗'} ${x.evidence}`).join(' · '),
-        ...(eventInput ? { eventInput } : {}), ...(blocked.length ? { blocked: blocked.join(' · ') } : {}), ...(alarm ? { alarm } : {}) };
+      const unknown = parts.some(x => x.unknown);
+      return { met: met && !blocked.length && !unknown, key: relevant.map(x => x.key).join('&'), evidence: parts.map(x => `${x.unknown ? '?' : x.met ? '✓' : '✗'} ${x.evidence}`).join(' · '),
+        ...(eventInput ? { eventInput } : {}), ...(blocked.length ? { blocked: blocked.join(' · ') } : {}), ...(unknown ? { unknown: true } : {}), ...(alarm ? { alarm } : {}) };
     }
     case 'not': {
       const inner = await evaluatePredicate(pred.of, probes, opts);
@@ -1198,7 +1209,9 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
     case 'json-field': {
       const path = opts.expand(pred.path);
       const value = field(probes.readJson(path), pred.field);
-      return { met: value === pred.equals, key: `${path}#${pred.field}=${String(pred.equals)}`, evidence: `${path} ${pred.field}=${JSON.stringify(value) ?? 'undefined'}` };
+      const key = `${path}#${pred.field}=${String(pred.equals)}`;
+      if (value === undefined) return { met: false, unknown: true, key, evidence: `${path} ${pred.field} unreadable or missing` };
+      return { met: value === pred.equals, key, evidence: `${path} ${pred.field}=${JSON.stringify(value)}` };
     }
     case 'cell-count': {
       const count = (await probes.cells()).filter(c => c.status === pred.status).length;
@@ -1296,6 +1309,7 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
         return { met: due.length > 0, key: `res-lease:${dueKey(due, now)}`,
           evidence: due.length ? due.map(d => `${d.action} ${d.lease.id}${d.action === 'drain' ? ` (${d.why})` : ''}`).join(' · ') : 'no lease due' };
       }
+      if (pred.check === 'release-load-tick') return { met: true, key: `release-load:${resTickBucket(now)}`, evidence: 'release host load remeasurement' };
       const ph = releasePhase(opts.expand(pred.stateRoot), now);
       const cls = ph.phase === 'idle' ? 'idle' : `reserved@${ph.version}`;
       return { met: true, key: `res-phase:${cls}`, evidence: `release phase ${ph.phase}${ph.version ? ` ${ph.version} until ${ph.until}` : ''}` };
@@ -1304,20 +1318,22 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
 }
 
 /** Default probes: the COND-WATCH probes (#40074) plus small ledger reads. Every external call is lazy. */
-export function defaultConditionProbes(): ConditionProbes {
+export function defaultConditionProbes(deps: { watchProbes?: import('../msg/self-timer-watch.js').WaitProbes; now?: () => Date } = {}): ConditionProbes {
+  const now = deps.now ?? (() => new Date());
   return {
-    now: () => new Date(),
+    now,
     async watch(watch, sinceIso) {
       const { parseWaitCondition, defaultWaitProbes, measurePredicate } = await import('../msg/self-timer-watch.js');
       const c = parseWaitCondition(watch);
-      const p = defaultWaitProbes();
+      const p = deps.watchProbes ?? defaultWaitProbes();
       switch (c.kind) {
-        case 'kpi': {
-          const result = await measurePredicate(watch, { seat: 'OP', sinceIso });
+        case 'kpi':
+        case 'pr-merged':
+        case 'file': {
+          const result = await measurePredicate(watch, { seat: 'OP', sinceIso }, { probes: p, now });
+          if (result.kind === 'missing') throw new Error(result.reason);
           return result.kind === 'met' ? result.evidence : null;
         }
-        case 'pr-merged': return await p.prMerged(c.pr) ? `PR #${c.pr} merged` : null;
-        case 'file': return await p.fileExists(c.path) ? `file exists ${c.path}` : null;
         case 'pregate-receipt': {
           if (!p.pregateReceipt) return null;
           const res = await p.pregateReceipt(c.pr, c.head, sinceIso, p.hostReachable);

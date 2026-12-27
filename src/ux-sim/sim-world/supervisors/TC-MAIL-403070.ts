@@ -16,22 +16,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const port = ctx.recorder.wrapSeams({
       unread: () => [mail],
       reply: (_to: string, _from: string, _body: string, id: number) => { replies.push(id); },
-      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'TC' && id === mail.id && options?.seenRequired === true; },
+      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'TC' && id === mail.id; },
       fileGoal: (id: string, _title: string, owner: string, source: number, goalBody: string, claim: string) => { goals.push({ id, owner, source, body: goalBody, claim }); return id; },
     });
     const now = new Date('2026-12-15T18:36:00Z');
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    const goal = goals[0]; const claim = `[COS mail#403070] ${body}`;
+    const claim = `[COS mail#403070] ${body}`;
     const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === 'tc:mail#403070');
-    if (!seen || replies.length !== 1 || replies[0] !== mail.id || goals.length !== 1 ||
-        goal?.id !== 'TC-MAIL-403070' || goal.owner !== 'TC' || goal.source !== mail.id || goal.claim !== claim ||
-        row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'verified')
-      return { ok: false, diff: 'mail not delegated exactly once' };
+    if (seen || replies.length || goals.length || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'open' || !row.why?.includes('cause not known'))
+      return { ok: false, diff: 'expected unread mail and an open fleet row without a cell or receipt' };
     if (row.symptom !== claim) return { ok: false, diff: 'ledger lost the HAND-05 worktree request' };
-    const guidance = goal.body.slice(body.length);
-    if (!goal.body.startsWith(body + '\n\n') ||
-        !['발사', '수행선', '결과 좌표', 'worktree', 'HEAD', '영수', '403059', '402988', '한 줄', '칸에 근거', '미결'].every(s => guidance.includes(s)))
+    if (!['발사', '수행선', '결과 좌표', 'worktree', 'HEAD', '영수', '403059', '402988', '한 줄', '칸에 근거', '미결'].every(s => row.why?.includes(s)))
       return { ok: false, diff: 'missing ledger evidence and unresolved decision instructions' };
     return { ok: true };
   },

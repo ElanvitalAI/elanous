@@ -64,14 +64,16 @@ export function screenRunRecipeDraft(recipe: Recipe, maskedSteps: ReadonlySet<nu
   const typedValues = recipe.steps.flatMap(step => step.verb === 'type' && step.text ? [step.text] : []);
   let changed = false;
   for (let i = 0; i < recipe.steps.length; i++) {
-    if (recipe.steps[i]!.verb !== 'type' && !maskedSteps.has(i)) continue;
-    changed = true;
-    const id = doc.nodes[i]!.id;
-    doc.nodes[i] = { id, type: 'hitl', with: { approval: 'The person types this. Continue?' }, hitl: { options: [
-      { key: 'y', exit: 'approved' }, { key: 'N', exit: 'rejected', default: true },
-    ] } };
-    const next = i + 1 < recipe.steps.length ? doc.nodes[i + 1]!.id : 'done';
-    doc.edges[i] = { from: id, on: 'outcome', map: { approved: next, rejected: 'failed' } };
+    const node = doc.nodes[i]!;
+    // Keep one recorded screen node for every visible step. Typed text is input, not
+    // part of the draft: the recorded screen brain supplies it during Play, while
+    // the recipe's password/hidden fields were already refused by recipe@1 storage.
+    if (recipe.steps[i]!.verb === 'type' || maskedSteps.has(i)) {
+      if (node.with?.step && 'text' in node.with.step) {
+        delete node.with.step.text;
+        changed = true;
+      }
+    }
   }
   // The signature is no longer a statement about this edited draft.
   if (changed && doc.nodes[0]?.with) delete doc.nodes[0].with.recipe;

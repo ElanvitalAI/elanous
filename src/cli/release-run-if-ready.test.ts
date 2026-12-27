@@ -116,6 +116,18 @@ test('force-new rechecks readiness after its start marker and does not launch af
   expect(calls).toBe(0);
 }));
 
+test('a six-lines-blocked readiness serialises its missing lines instead of assigning an object to detail', async () => fixture(async (root) => {
+  let calls = 0;
+  const result = await runReleaseIfReady(version, { ledgerRoot: root,
+    readiness: () => ({ ready: false, reason: 'six-lines-blocked', details: {
+      missing: ['mac/build', 'windows/sign'],
+      table: { rows: [] } as unknown as import('../../src/release-loop/rehearsal-six-lines.js').SixLinesTable,
+    } }),
+    run: async () => { calls++; return 'graph'; } });
+  expect(result).toEqual({ skipped: true, reason: 'six-lines-blocked', detail: 'missing: mac/build, windows/sign' });
+  expect(calls).toBe(0);
+}));
+
 test('an EEXIST thrown by the graph remains a graph error', async () => fixture(async (root) => {
   const graphError = Object.assign(new Error('graph file exists'), { code: 'EEXIST' });
   await expect(runReleaseIfReady(version, { ledgerRoot: root, readiness: ready,

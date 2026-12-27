@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-RELEASE-ALREADY-OUT-ASKS-THE-SAME-DOOR": {
+      "expect": "green",
+      "reason": "A detected release checks desktop files before completing without republishing.",
+      "greenSince": "FU-RELEASE-ALREADY-OUT-ASKS-THE-SAME-DOOR"
+    }
+  }
+}

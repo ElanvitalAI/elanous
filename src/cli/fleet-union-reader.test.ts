@@ -15,3 +15,25 @@ test('union receipts includes daily reader counts from the chunk book', async ()
   await fleet.parseAsync(['union', 'receipts'], { from: 'user' });
   expect(output).toEqual([[{ kind: 'grid-reader-daily', batch: 'batch', day: '2026-12-24', maker: 'claude', counts: { questions: 1, agreed: 1, charsIn: 30, charsOut: 10 } }]]);
 });
+
+test('union choose keeps its plan-only CLI behavior without adding a subcommand', async () => {
+  const fleet = new Command(), output: unknown[] = [];
+  registerFleetUnion(fleet, { root: () => '/unused', execute: (() => { throw new Error('not called'); }) as typeof liveUnionImplementation, print: value => output.push(value) });
+  await fleet.parseAsync(['union', 'choose', '--job', 'debate competing explanations'], { from: 'user' });
+  expect(output).toEqual([{
+    ok: true,
+    plan: {
+      pattern: 'group-chat',
+      reason: 'Competing explanations need discussion.',
+      facts: {
+        fixedOrder: false,
+        clearPassTest: false,
+        independentParts: false,
+        needsExpert: false,
+        competingExplanations: true,
+        sharedBoard: false,
+      },
+    },
+    started: false,
+  }]);
+});

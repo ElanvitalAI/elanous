@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-MINIM5-TAILNET-ROUTE-LOST": {
+      "expect": "green",
+      "reason": "Live batch recovery and overdue direct cover through the route-away file.",
+      "greenSince": "2026-12-25 FU-EDGE-MINIM5-TAILNET-ROUTE-LOST"
+    }
+  }
+}

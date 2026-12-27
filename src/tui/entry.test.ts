@@ -51,6 +51,8 @@ import { appendSimWorldWatchEvents } from '../ux-sim/world-watch.js';
 import * as uxSimWorldOriginal from '../ux-sim/world.js';
 import { clearSessionTierOverride } from '../model-tier/session-override.js';
 import { resolveLlmTier } from '../model-tier/tier-resolver.js';
+import { clearSessionProvider, setSessionProvider } from '../tui-client/session-provider.js';
+import { setUserConfigOverlay } from '../user-config/reader.js';
 import { NEXT_TUI_ROUTE_REGISTRY, type NextTuiRoute } from './core/registry.js';
 import type { NextSidetabHandler } from './sidetab/nl-tool.js';
 import type { MessageBlock } from '../conv-substrate/message-block.js';
@@ -112,6 +114,18 @@ function replayPaintWrites(writes: readonly string[]): string[] {
   }
   return snapshots;
 }
+// Busy frames are adaptive: expensive renders or a degraded watchdog can exceed a fixed sleep.
+// Return the last real frame on timeout so the caller's assertions still report the failure.
+async function waitForPaint(predicate: (frame: string) => boolean, timeoutMs = 3000): Promise<string> {
+  const deadline = performance.now() + timeoutMs;
+  let frame = replayPaintWrites(transcript).at(-1) ?? '';
+  while (!predicate(frame) && performance.now() < deadline) {
+    await Bun.sleep(10);
+    frame = replayPaintWrites(transcript).at(-1) ?? '';
+  }
+  return frame;
+}
+
 const turnAbortSignals: AbortSignal[] = [];
 type MockMeasuredUsage = { inputTokens?: number; outputTokens?: number };
 let duringTurnHook: ((signal: AbortSignal, emit?: NonNullable<Parameters<typeof localChatTurnOriginal.runLocalChatTurn>[5]>, onUsage?: (usage: MockMeasuredUsage) => void) => void | Promise<void>) | null = null;
@@ -140,6 +154,9 @@ let recoveryResumeTargetId = '';
 let useRealComposerForRecovery = false;
 let mockBackgroundLine: string | null = null;
 let mockExecutionBadge: string | Error = '🧠 test-model';
+let mockLastAnsweredModel: string | null = 'fake-model';
+let mockExecutionBadgeReads = 0;
+let mockExecutionBadgeObserved: (() => void) | null = null;
 let messageBlocksForTurn: MessageBlock[] = [];
 let selfHealthListener: ((snapshot: import('../tui/chat/self-health-status.js').NextTuiSelfHealthSnapshot | null) => void) | null = null;
 let nextSidetabHandler: NextSidetabHandler | null = null;
@@ -149,6 +166,7 @@ const cliStderrEvents: Array<{ data: { source: string; exitCode: number; text: s
 let isolatedTestStateRoot: string | undefined;
 let priorTestStateRoot: string | undefined;
 let priorStateDir: string | undefined;
+let priorTrack: string | undefined;
 let priorSimWorldId: string | undefined;
 
 function enqueueReadKey(key: Key): void {
@@ -163,8 +181,12 @@ beforeEach(() => {
   recoveryResumeTargetId = '';
   useRealComposerForRecovery = false;
   mockExecutionBadge = '🧠 test-model';
+  mockLastAnsweredModel = 'fake-model';
+  mockExecutionBadgeReads = 0;
   priorTestStateRoot = getTestStateRoot();
   priorStateDir = process.env.ELANOUS_STATE_DIR;
+  priorTrack = process.env.ELANOUS_TRACK;
+  delete process.env.ELANOUS_TRACK;
   priorSimWorldId = process.env.ELANOUS_SIM_WORLD_ID;
   isolatedTestStateRoot = mkdtempSync(join(tmpdir(), 'tui-entry-test-'));
   mkdirSync(join(isolatedTestStateRoot, 'sim'), { recursive: true });
@@ -180,8 +202,13 @@ mock.module('../tui.js', () => ({
   closeTui: () => {},
   setTuiAltScreen: () => {},
   setTuiMouseCapture: () => {},
-  // Real injectKey returns false unless a readKey is waiting. A true with nobody listening opens a turn the loop never takes.
-  injectKey: (key: Key) => { if (!pendingReadKeyResolver && keys.length === 0) return false; enqueueReadKey(key); return true; },
+  // In raw mode the real input queue retains injected keys even between reads.
+  injectKey: (key: Key) => {
+    if (key.name === 'escape' || (key.ctrl && key.name.toLowerCase() === 'q')) return false;
+    if (!key.name && !key.raw && keys.includes(key)) return true;
+    enqueueReadKey(key);
+    return true;
+  },
   // Real pendingKeyCount is the unread queue only. A blocked readKey is not an unread key.
   pendingKeyCount: () => keys.length,
   // The real clock stamps a human key; the door's quiet window then blocks the follow-up this file opens.
@@ -199,14 +226,19 @@ mock.module('../tui.js', () => ({
         timer.callback();
       }
     }
-    timerSnapshots.push(fakeIntervals.filter((timer) => timer.delayMs === 1_000).map((timer) => timer.active));
+    timerSnapshots.push(fakeIntervals.filter((timer) => timer.delayMs === 17_000).map((timer) => timer.active));
     return Promise.resolve(key);
   },
 }));
 
 
 mock.module('../tui-client/local-chat-turn.js', () => ({
+  ...restoreLocalChatTurn,
   setNextSidetabHandler: (handler: NextSidetabHandler | null) => { nextSidetabHandler = handler; },
+  setNextSidetabIpcEnabled: () => {},
+  setNextTuiPublishApprovalHandler: () => {},
+  setNextTuiHarnessAskUserHandler: () => {},
+  setNextMemberBoardSessionSource: () => {},
   setNextTuiShellApprovalHandler: (handler: ((command: string, callId: string) => Promise<boolean | ApprovalOutcome>) | null) => { shellApprovalHandler = handler; },
   setNextRunShellCardHandler: () => {},
   setNextTuiShellApprovalCancelHandler: (handler: typeof shellApprovalCancelHandler) => { shellApprovalCancelHandler = handler; },
@@ -278,7 +310,7 @@ mock.module('../tui-client/local-chat-turn.js', () => ({
     selfHealthListener = listener;
     return () => { selfHealthListener = null; };
   },
-  localChatModel: () => 'fake-model',
+  localChatModel: () => mockLastAnsweredModel,
 }));
 
 mock.module('../tui-client/local-provider-command.js', () => ({
@@ -335,6 +367,8 @@ mock.module('./chat/background-job-status.js', () => ({
 }));
 
 mock.module('./chat/execution-badge.js', () => ({ resolveDashboardExecutionBadge: () => {
+  mockExecutionBadgeReads++;
+  mockExecutionBadgeObserved?.();
   if (mockExecutionBadge instanceof Error) throw mockExecutionBadge;
   return mockExecutionBadge;
 } }));
@@ -389,6 +423,7 @@ afterEach(() => {
   mockLocalChatTurnResult = undefined;
   mockLocalChatTurnError = undefined;
   mockAssistantTextSource = false;
+  mockExecutionBadgeObserved = null;
   mockDeltaText = '첫 응답 델타';
   mockBackgroundLine = null;
   messageBlocksForTurn = [];
@@ -404,6 +439,8 @@ afterEach(() => {
   Object.defineProperty(process.stdout, 'rows', { value: undefined, configurable: true });
   const testRoot = isolatedTestStateRoot;
   setPtyManifestDbPathForTesting(null);
+  if (priorTrack === undefined) delete process.env.ELANOUS_TRACK;
+  else process.env.ELANOUS_TRACK = priorTrack;
   if (priorStateDir === undefined) delete process.env.ELANOUS_STATE_DIR;
   else process.env.ELANOUS_STATE_DIR = priorStateDir;
   if (priorSimWorldId === undefined) delete process.env.ELANOUS_SIM_WORLD_ID;
@@ -412,7 +449,8 @@ afterEach(() => {
   // showNextTui wires a process-global worker-registry bridge (#42099) on this test's state root; drop it (closing its
   // sqlite) before the root is deleted, or the next test renders through a handle to a deleted file (SQLITE_IOERR_VNODE).
   setActiveAgentWorkerBridge(null);
-  if (testRoot) rmSync(testRoot, { recursive: true, force: true });
+  if (testRoot) rmSync(testRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  expect(process.env.ELANOUS_TRACK).toBe(priorTrack);
   expect(process.env.ELANOUS_STATE_DIR).toBe(priorStateDir);
   expect(process.env.ELANOUS_SIM_WORLD_ID).toBe(priorSimWorldId);
   expect(getTestStateRoot()).toBe(priorTestStateRoot);
@@ -440,13 +478,14 @@ test('Bash approval viewport uses the reduced composer width when a sidetab is o
   expect(viewport.lines.slice(viewport.scroll, viewport.scroll + viewport.pageSize).join('').replace(/\s/g, '')).toContain('NT_SW1_END');
 });
 
-test('compact first screen keeps welcome state, model and background graph status in separate rows', async () => {
+test('compact screen keeps welcome state, model and background graph status visible', async () => {
   Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
   Object.defineProperty(process.stdout, 'columns', { value: 80, configurable: true }); // Source: standard PTY width used by adjacent showNextTui viewport tests.
   Object.defineProperty(process.stdout, 'rows', { value: 6, configurable: true }); // Source: compact-height integration case for the TUI first screen.
   const session = createSession({ source: 'tui' });
   setActiveSessionId(session.id);
   mockBackgroundLine = '[graph] triage ok · failed start';
+  setSessionProvider(session.id, { provider: 'openai-codex', model: 'compact-model' });
   keys.push({ name: 'q', ctrl: true, shift: false, raw: '\x11' });
   const output = process.stdout.write;
   process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
@@ -454,10 +493,13 @@ test('compact first screen keeps welcome state, model and background graph statu
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'collapsed', compactHeight: 6 });
     const screen = transcript.join('');
     expect(screen).toContain("Enter send");
-    expect(screen).toContain('🧠 test-model');
+    // A six-row screen keeps attention and work counters before the model.
+    expect(screen).toContain('Queue 0');
+    expect(screen).not.toContain('compact-model');
     expect(screen).toContain(mockBackgroundLine);
     expect(screen).not.toContain('NaN;');
   } finally {
+    clearSessionProvider(session.id);
     process.stdout.write = output;
   }
 });
@@ -512,13 +554,18 @@ test('first-paint boundary matrix: compact sidetab reopen repaints rows overwrit
   }
 });
 
-test('execution model badge refreshes after the model changes during a turn', async () => {
+test('selected model refreshes after the model changes during a turn', async () => {
   Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
   Object.defineProperty(process.stdout, 'columns', { value: 80, configurable: true }); // Source: standard integration viewport used by adjacent showNextTui tests.
   Object.defineProperty(process.stdout, 'rows', { value: 24, configurable: true }); // Source: standard integration viewport used by adjacent showNextTui tests.
   const session = createSession({ source: 'tui' });
   setActiveSessionId(session.id);
-  duringTurnHook = () => { mockExecutionBadge = '🧠 updated-model'; };
+  const previousOverlay = setUserConfigOverlay((config) => ({ ...config, modelTier: undefined }));
+  setSessionProvider(session.id, { provider: 'openai-codex', model: 'first-model' });
+  duringTurnHook = () => {
+    mockExecutionBadge = '🧠 stale-route-model';
+    setSessionProvider(session.id, { provider: 'openai-codex', model: 'updated-model' });
+  };
   keys.push({ name: 'enter', ctrl: false, shift: false, raw: '\r' });
   keysAfterTurn = [{ name: 'q', ctrl: true, shift: false, raw: '\x11' }];
   submittedInputs.push('start a turn');
@@ -526,8 +573,37 @@ test('execution model badge refreshes after the model changes during a turn', as
   process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
-    expect(transcript.join('')).toContain('🧠 updated-model');
+    expect(transcript.join('')).toContain('first-model');
+    expect(transcript.join('')).toContain('updated-model');
+    expect(transcript.join('')).not.toContain('stale-route-model');
   } finally {
+    clearSessionProvider(session.id);
+    setUserConfigOverlay(previousOverlay);
+    process.stdout.write = output;
+  }
+});
+
+test('execution model badge refreshes after the model changes during a turn (gpt-6.1-terra -> gpt-6.1-sol)', async () => {
+  Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+  Object.defineProperty(process.stdout, 'columns', { value: 80, configurable: true }); // Source: standard integration viewport used by adjacent showNextTui tests.
+  Object.defineProperty(process.stdout, 'rows', { value: 24, configurable: true }); // Source: standard integration viewport used by adjacent showNextTui tests.
+  const session = createSession({ source: 'tui' });
+  setActiveSessionId(session.id);
+  const previousOverlay = setUserConfigOverlay((config) => ({ ...config, modelTier: undefined }));
+  setSessionProvider(session.id, { provider: 'openai-codex', model: 'gpt-6.1-terra' });
+  duringTurnHook = () => { setSessionProvider(session.id, { provider: 'openai-codex', model: 'gpt-6.1-sol' }); };
+  keys.push({ name: 'enter', ctrl: false, shift: false, raw: '\r' });
+  keysAfterTurn = [{ name: 'q', ctrl: true, shift: false, raw: '\x11' }];
+  submittedInputs.push('start a turn');
+  const output = process.stdout.write;
+  process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  try {
+    await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
+    expect(transcript.join('')).toContain('gpt-6.1-terra');
+    expect(transcript.join('')).toContain('gpt-6.1-sol');
+  } finally {
+    clearSessionProvider(session.id);
+    setUserConfigOverlay(previousOverlay);
     process.stdout.write = output;
   }
 });
@@ -581,18 +657,75 @@ test('model badge resolver failure does not loop renders and retries after an ex
   Object.defineProperty(process.stdout, 'rows', { value: 24, configurable: true });
   const session = createSession({ source: 'tui' });
   setActiveSessionId(session.id);
+  const previousOverlay = setUserConfigOverlay((config) => ({ ...config, modelTier: undefined, llm: { ...config.llm, provider: 'auto', model: 'auto' } }));
+  // With no selected route or last answer, the recovered execution badge is visible.
+  mockLastAnsweredModel = null;
   mockExecutionBadge = new Error('temporary config read failure');
-  setTimeout(() => {
-    mockExecutionBadge = '🧠 recovered-model';
-    enqueueReadKey({ name: 'down', ctrl: false, shift: false, raw: '\x1b[B' });
-  }, 50);
-  setTimeout(() => enqueueReadKey({ name: 'q', ctrl: true, shift: false, raw: '\x11' }), 100);
+  let readsBeforeRetry = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let quitTimer: ReturnType<typeof setTimeout> | undefined;
+  mockExecutionBadgeObserved = () => {
+    if (retryTimer) return;
+    retryTimer = setTimeout(() => {
+      readsBeforeRetry = mockExecutionBadgeReads;
+      mockExecutionBadge = '🧠 recovered-model';
+      enqueueReadKey({ name: 'down', ctrl: false, shift: false, raw: '\x1b[B' });
+      quitTimer = setTimeout(() => enqueueReadKey({ name: 'q', ctrl: true, shift: false, raw: '\x11' }), 30);
+    }, 30);
+  };
   const output = process.stdout.write;
   process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
-    expect(transcript.join('')).toContain('🧠 recovered-model');
+    expect(readsBeforeRetry).toBeGreaterThan(0);
+    expect(readsBeforeRetry).toBeLessThanOrEqual(2);
+    expect(mockExecutionBadgeReads).toBeGreaterThan(readsBeforeRetry);
+    expect(replayPaintWrites(transcript).some((frame) => frame.includes('recovered-model'))).toBe(true);
   } finally {
+    if (retryTimer) clearTimeout(retryTimer);
+    if (quitTimer) clearTimeout(quitTimer);
+    mockExecutionBadgeObserved = null;
+    setUserConfigOverlay(previousOverlay);
+    process.stdout.write = output;
+  }
+});
+
+test('selected route remains visible after the model badge resolver recovers', async () => {
+  Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+  Object.defineProperty(process.stdout, 'columns', { value: 80, configurable: true }); // not-policy: standard terminal width for this screen fixture.
+  Object.defineProperty(process.stdout, 'rows', { value: 24, configurable: true }); // not-policy: standard terminal height for this screen fixture.
+  const session = createSession({ source: 'tui' });
+  setActiveSessionId(session.id);
+  const previousOverlay = setUserConfigOverlay((config) => ({ ...config, modelTier: undefined }));
+  setSessionProvider(session.id, { provider: 'openai-codex', model: 'selected-model' });
+  mockExecutionBadge = new Error('temporary config read failure');
+  let readsBeforeRetry = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let quitTimer: ReturnType<typeof setTimeout> | undefined;
+  mockExecutionBadgeObserved = () => {
+    if (retryTimer) return;
+    retryTimer = setTimeout(() => {
+      readsBeforeRetry = mockExecutionBadgeReads;
+      mockExecutionBadge = '🧠 recovered-model';
+      enqueueReadKey({ name: 'down', ctrl: false, shift: false, raw: '\x1b[B' });
+      quitTimer = setTimeout(() => enqueueReadKey({ name: 'q', ctrl: true, shift: false, raw: '\x11' }), 30); // not-policy: allow the retry render to complete before quitting.
+    }, 30); // not-policy: allow asynchronous resolver failure to settle.
+  };
+  const output = process.stdout.write;
+  process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  try {
+    await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
+    expect(readsBeforeRetry).toBeGreaterThan(0);
+    expect(readsBeforeRetry).toBeLessThanOrEqual(2);
+    expect(mockExecutionBadgeReads).toBeGreaterThan(readsBeforeRetry);
+    expect(replayPaintWrites(transcript).some((frame) => frame.includes('selected-model'))).toBe(true);
+    expect(transcript.join('')).not.toContain('recovered-model');
+  } finally {
+    if (retryTimer) clearTimeout(retryTimer);
+    if (quitTimer) clearTimeout(quitTimer);
+    mockExecutionBadgeObserved = null;
+    clearSessionProvider(session.id);
+    setUserConfigOverlay(previousOverlay);
     process.stdout.write = output;
   }
 });
@@ -620,7 +753,7 @@ test('narrow live status stays visible while the attachment page hint is active'
         `/attachments/${String.fromCharCode(97 + index).repeat(180)}.md`,
       ] as const),
     });
-    expect(replayPaintWrites(transcript).some((frame) => frame.includes('PgUp/PgDn') && frame.includes('Thinking'))).toBe(true);
+    expect(replayPaintWrites(transcript).some((frame) => frame.includes('PgUp/PgDn') && frame.includes('Working on start a turn'))).toBe(true);
   } finally {
     process.stdout.write = output;
   }
@@ -634,14 +767,22 @@ test('unrelated provider error containing Codex auth words stays generic on scre
   setActiveSessionId(session.id);
   mockLocalChatTurnError = 'unrelated provider: Codex 인증이 준비되지 않았습니다. 주인 호스트에서 접근 미러를 갱신하세요.';
   keys.push({ name: 'enter', ctrl: false, shift: false, raw: '\r' });
-  keysAfterTurn = [{ name: 'q', ctrl: true, shift: false, raw: '\x11' }];
   submittedInputs.push('test failed turn');
   const output = process.stdout.write;
-  process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  let quitQueued = false;
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    const text = String(chunk);
+    transcript.push(text);
+    if (!quitQueued && text.includes('Could not process the request.')) {
+      quitQueued = true;
+      enqueueReadKey({ name: 'q', ctrl: true, shift: false, raw: '\x11' });
+    }
+    return true;
+  }) as typeof process.stdout.write;
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
     const screen = transcript.join('');
-    expect(screen).toContain('요청을 처리하지 못했습니다.');
+    expect(screen).toContain('Could not process the request.');
     expect(screen).not.toContain('Codex 인증이 준비되지 않았습니다');
     expect(screen).toContain('↑ recall input → Enter resend');
     expect(loadSession(session.id)?.messages.some((message) => message.replyFailure === true)).toBe(true);
@@ -650,7 +791,7 @@ test('unrelated provider error containing Codex auth words stays generic on scre
     keys.push({ name: 'q', ctrl: true, shift: false, raw: '\x11' });
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
     const resumed = transcript.join('');
-    expect(resumed).toContain('요청을 처리하지 못했습니다.');
+    expect(resumed).toContain('Could not process the request.');
     expect(resumed).not.toContain('Codex 인증이 준비되지 않았습니다');
   } finally {
     process.stdout.write = output;
@@ -665,16 +806,24 @@ test('partial raw reply and stream disconnect do not expose the delta or error t
   setActiveSessionId(session.id);
   mockLocalChatTurnError = 'stream disconnected after partial reply';
   keys.push({ name: 'enter', ctrl: false, shift: false, raw: '\r' });
-  keysAfterTurn = [{ name: 'q', ctrl: true, shift: false, raw: '\x11' }];
   submittedInputs.push('test interrupted stream');
   const output = process.stdout.write;
-  process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  let quitQueued = false;
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    const text = String(chunk);
+    transcript.push(text);
+    if (!quitQueued && text.includes('Could not process the request.')) {
+      quitQueued = true;
+      enqueueReadKey({ name: 'q', ctrl: true, shift: false, raw: '\x11' });
+    }
+    return true;
+  }) as typeof process.stdout.write;
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
     const screen = transcript.join('');
     expect(turnTextsSeen).toContain('test interrupted stream');
-    expect(screen).toContain('응답을 준비하고 있습니다.');
-    expect(screen).toContain('요청을 처리하지 못했습니다.');
+    expect(screen).toContain('Working on test interrupted stream');
+    expect(screen).toContain('Could not process the request.');
     expect(screen).not.toContain('첫 응답 델타');
     expect(screen).not.toContain('stream disconnected after partial reply');
   } finally {
@@ -692,7 +841,13 @@ test.each(['basic', 'log'] as const)('%s focus paints classified assistant text 
   setActiveSessionId(session.id);
   keys.push({ name: 'enter', ctrl: false, shift: false, raw: '\r' });
   submittedInputs.push('이 폴더에서 콘서트 티케팅 시스템을 만들어줘. 프론트엔드, 백엔드 시스템을 설계하고 실제 배포해줘');
-  keysAfterTurn = [{ name: 'q', ctrl: true, shift: false, raw: '\x11' }];
+  const priorLog = debug.log;
+  debug.log = ((category: string, event: string, data?: unknown) => {
+    if (category === 'turn-life' && event === 'turn-life:idle') {
+      setTimeout(() => enqueueReadKey({ name: 'q', ctrl: true, shift: false, raw: '\x11' }), 0);
+    }
+    return priorLog.call(debug, category, event, data);
+  }) as typeof debug.log;
   let streamingFrames: string[] = [];
   duringTurnHook = async () => {
     if (mode === 'log') {
@@ -707,12 +862,15 @@ test.each(['basic', 'log'] as const)('%s focus paints classified assistant text 
   process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
-    expect(streamingFrames.some((frame) => frame.includes('첫 응답 델타') && frame.includes('Responding'))).toBe(true);
+    const progress = mode === 'basic' ? 'Working on' : 'Responding';
+    expect(streamingFrames.some((frame) => frame.includes('첫 응답 델타') && frame.includes(progress))).toBe(true);
+    expect(streamingFrames.some((frame) => frame.includes('첫 응답 델타') && frame.includes(mode === 'basic' ? 'Working on ' : 'Responding'))).toBe(true);
     expect(transcript.join('')).not.toContain('private-fixture-value-123456');
     expect(transcript.join('')).not.toContain('PRIVATE-CLIPBOARD');
     expect(replayPaintWrites(transcript).at(-1)).not.toContain('첫 응답 델타');
     expect(loadSession(session.id)?.messages.some((message) => message.content.includes('첫 응답 델타'))).toBe(false);
   } finally {
+    debug.log = priorLog;
     process.stdout.write = output;
   }
 });
@@ -748,14 +906,21 @@ test('live assistant output estimates grow on deltas, ignore replace/diagnostics
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
     expect(turns).toBe(2);
-    expect(observed[0]).toContain('est.2t');
-    expect(observed[1]).toContain('est.3t');
-    expect(observed[2]).toContain('est.3t');
+    expect(observed[0]).toContain('↓~2');
+    expect(observed[1]).toContain('↓~3');
+    expect(observed[2]).toContain('↓~3');
     expect(observed[2]).not.toContain('PRIVATE diagnostic');
-    expect(observed[3]).toContain('est.2t');
+    expect(observed[3]).toContain('↓~2');
   } finally {
     process.stdout.write = output;
   }
+});
+
+test('paint wait returns the actual frame when no matching paint arrives', async () => {
+  transcript.push('still pending');
+  const frame = await waitForPaint(value => value.includes('never painted'), 0);
+  expect(frame).toBe('still pending');
+  expect(frame).not.toContain('never painted');
 });
 
 test('streaming partial measured usage keeps the input count and growing output estimate', async () => {
@@ -772,22 +937,21 @@ test('streaming partial measured usage keeps the input count and growing output 
   const observed: string[] = [];
   duringTurnHook = async (_signal, emit, onUsage) => {
     onUsage?.({ inputTokens: 77 });
-    observed.push(replayPaintWrites(transcript).at(-1) ?? '');
+    observed.push(await waitForPaint(frame => frame.includes('↑77 ↓~2')));
     emit?.('efgh ', false, 'assistant-text');
-    await Bun.sleep(40); // Source: #37786 waits beyond the 33ms preview paint throttle.
-    observed.push(replayPaintWrites(transcript).at(-1) ?? '');
+    observed.push(await waitForPaint(frame => frame.includes('↑77 ↓~3')));
     onUsage?.({ inputTokens: 77, outputTokens: 0 });
-    observed.push(replayPaintWrites(transcript).at(-1) ?? '');
+    observed.push(await waitForPaint(frame => frame.includes('↑77 ↓0')));
   };
   const output = process.stdout.write;
   process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
-    expect(observed[0]).toContain('77/est.2t');
-    expect(observed[0]).toContain('Responding');
-    expect(observed[1]).toContain('77/est.3t');
-    expect(observed[2]).toContain('77/0t');
-    expect(observed[2]).not.toContain("est.");
+    expect(observed[0]).toContain('↑77 ↓~2');
+    expect(observed[0]).toContain('Working on stream partial usage');
+    expect(observed[1]).toContain('↑77 ↓~3');
+    expect(observed[2]).toContain('↑77 ↓0');
+    expect(observed[2]).not.toContain('↓~');
   } finally {
     process.stdout.write = output;
   }
@@ -840,12 +1004,13 @@ test('compact Next TUI projects shell and tool activity without internal names',
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off', compactHeight: 18 });
     const screen = transcript.join('');
-    expect(screen).toContain('응답을 준비하고 있습니다.');
+    expect(screen).toContain('Working on test activity boundary');
     expect(screen).not.toContain('Bash 실행 중');
     expect(screen).not.toContain('PRIVATE-tool-diagnostic');
     expect(screen).not.toContain('PRIVATE-agent-command');
     expect(screen).not.toContain('실행 중인 도구');
-    expect(screen).toContain(`${TOOL_DONE_GLYPH} Tool`);
+    expect(screen).toContain('Details folded · ctrl+o for details');
+    expect(screen).toContain('✓ Details folded · ctrl+o for details');
   } finally {
     process.stdout.write = output;
   }
@@ -1374,6 +1539,7 @@ describe('src/tui/entry.ts — showNextTui 턴 경계 recorder 배선', () => {
     try {
       keys.push(
         { name: 'enter', ctrl: false, shift: false, raw: '\r' },
+        ...Array.from({ length: 6 }, () => ({ name: 'pagedown', ctrl: false, shift: false, raw: '\x1b[6~' })),
         { name: 'q', ctrl: true, shift: false, raw: '\x11' },
       );
       submittedInputs.push('/help');
@@ -1697,7 +1863,14 @@ describe('src/tui/entry.ts — showNextTui 턴 경계 recorder 배선', () => {
       { name: 'enter', ctrl: false, shift: false, raw: '\r' },
       { name: 'enter', ctrl: false, shift: false, raw: '\r' },
       { name: 'down', ctrl: false, shift: false, raw: '' },
+      { name: 'enter', ctrl: false, shift: false, raw: '\r' },
       { name: 'down', ctrl: false, shift: false, raw: '' },
+      { name: 'enter', ctrl: false, shift: false, raw: '\r' },
+      { name: '\\', ctrl: true, shift: false, raw: '\x1c' },
+      { name: 's', ctrl: false, shift: false, raw: 's' },
+      { name: 'escape', ctrl: false, shift: false, raw: '\x1b' },
+      { name: 'up', ctrl: false, shift: false, raw: '' },
+      { name: 'enter', ctrl: false, shift: false, raw: '\r' },
       { name: '\\', ctrl: true, shift: false, raw: '\x1c' },
       { name: 'x', ctrl: false, shift: false, raw: 'x' },
       { name: 'enter', ctrl: false, shift: false, raw: '\r' },
@@ -1709,12 +1882,12 @@ describe('src/tui/entry.ts — showNextTui 턴 경계 recorder 배선', () => {
       const { getActiveSessionId } = await import('../session/index.js');
       expect(getActiveSessionId()).toBe(target.id);
       expect(attachRequests).toContainEqual({ ptyId: 'agent:mission-member', host: null });
-      expect(transcript.join('')).toContain('미션 ·');
+      expect(transcript.join('')).toContain('Mission ·');
       expect(transcript.join('')).toContain("Session switched");
-      const workspaceFrame = transcript.find((frame) => frame.includes('미션 ·'));
-      const allFrame = [...transcript].reverse().find((frame) => frame.includes("All sidetab entries"));
+      const workspaceFrame = transcript.find((frame) => frame.includes('Mission ·'));
       expect(workspaceFrame).toBeDefined();
       expect(workspaceFrame).not.toContain('ALL_ONLY');
+      const allFrame = [...transcript].reverse().find((frame) => frame.includes('ALL_ONLY'));
       expect(allFrame).toContain('ALL_ONLY');
       expect(transcript.join('')).toContain('WORKSPACE_SWITCH_TARGET_MARKER');
     } finally {
@@ -1929,6 +2102,7 @@ describe('src/tui/entry.ts — showNextTui 턴 경계 recorder 배선', () => {
     let failFirstSave = true;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(input)).pathname;
+      if (path !== '/v1/graphs/wizard' && path !== '/v1/graphs') return new Response(null, { status: 404 }); // not-policy: unknown fake endpoints return HTTP not found.
       const body = JSON.parse(String(init?.body ?? '{}')) as unknown;
       requests.push({ path, body });
       if (path === '/v1/graphs/wizard') {
@@ -1988,6 +2162,7 @@ describe('src/tui/entry.ts — showNextTui 턴 경계 recorder 배선', () => {
     const requests: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const path = new URL(String(input)).pathname;
+      if (path !== '/v1/graphs/wizard' && path !== '/v1/graphs') return new Response(null, { status: 404 }); // not-policy: unknown fake endpoints return HTTP not found.
       requests.push(path);
       return Response.json({ ok: true, id: 'pending-plugin', yaml: 'name: pending', summary: '초안' });
     }) as typeof fetch;
@@ -2024,7 +2199,7 @@ describe('src/tui/entry.ts — showNextTui 턴 경계 recorder 배선', () => {
     }) as typeof process.stdout.write;
     keys.push(
       { name: 'enter', ctrl: false, shift: false, raw: '\r' },
-      { name: 'pagedown', ctrl: false, shift: false, raw: '\x1b[6~' },
+      ...Array.from({ length: 6 }, () => ({ name: 'pagedown', ctrl: false, shift: false, raw: '\x1b[6~' })),
       { name: 'q', ctrl: true, shift: false, raw: '\x11' },
     );
     submittedInputs.push('/help');
@@ -2072,7 +2247,7 @@ describe('src/tui/entry.ts — showNextTui 턴 경계 recorder 배선', () => {
     submittedInputs.push('/now');
     try {
       await showNextTui({ resumeSessionId: createSession().id, sidetabMode: 'off' });
-      expect(transcript.join('')).toContain('현재 맥락 조회 중');
+      expect(transcript.join('')).toContain('Loading current context…');
       expect(transcript.join('')).toContain('Current-context query cancelled');
       expect(turnsSeen).toEqual([]);
     } finally {
@@ -2141,18 +2316,18 @@ describe('src/tui/entry.ts — showNextTui 턴 경계 recorder 배선', () => {
       { name: 'q', ctrl: true, shift: false, raw: '\x11' },
     );
     submittedInputs.push(
-      '/loop 1s stale-before-new',
+      '/loop 17s stale-before-new',
       '/new',
-      '/loop 1s stale-before-resume',
+      '/loop 17s stale-before-resume',
       `/resume ${resumeTarget.id.slice(0, 8)}`,
-      '/loop 1s stale-after-exit',
+      '/loop 17s stale-after-exit',
     );
     // Tick once before /new and /resume to prove each loop was armed; tick again after each
     // transition and after exit to prove the prior timer was actually unsubscribed.
     readKeyTicks.push(0, 1, 1, 1, 1, 0);
     try {
       await showNextTui({ resumeSessionId: starting.id });
-      const loopTimers = fakeIntervals.filter((timer) => timer.delayMs === 1_000);
+      const loopTimers = fakeIntervals.filter((timer) => timer.delayMs === 17_000);
       expect(loopTimers).toHaveLength(3);
       expect(timerSnapshots[1]).toEqual([true]); // first loop active before /new
       expect(timerSnapshots[2]).toEqual([false]); // /new cleared first loop before next command
@@ -2377,20 +2552,25 @@ afterAll(async () => {
 
 test('basic Next TUI renders Write target activity while the answer is still pending', async () => {
   Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
-  // 출처: #47304 compact display hotfix uses the existing 80×18 screen fixture.
   Object.defineProperty(process.stdout, 'columns', { value: 80, configurable: true });
   Object.defineProperty(process.stdout, 'rows', { value: 18, configurable: true });
   const session = createSession({ source: 'tui' });
   setActiveSessionId(session.id);
   appendMessage(session.id, { role: 'user', content: 'write the ticketing page', ts: new Date().toISOString() });
-  let runningFrame = '';
+  let foldedFrame = '';
+  let expandedFrame = '';
   let finishedFrame = '';
-  duringTurnHook = () => {
+  let detailsPainted: (() => void) | undefined;
+  const expanded = new Promise<void>((resolve) => { detailsPainted = resolve; });
+  duringTurnHook = async () => {
     toolActivityHandler?.({ phase: 'start', id: 'write-page', name: 'Write', target: 'ticketing.html' });
     toolActivityHandler?.({ phase: 'start', id: 'read-page', name: 'read_file', target: 'architecture.md' });
     toolActivityHandler?.({ phase: 'start', id: 'build-page', name: 'Bash', target: 'bun run build' });
     toolActivityHandler?.({ phase: 'start', id: 'publish-page', name: 'app.publish@1' });
-    runningFrame = transcript.join('');
+    foldedFrame = transcript.join('');
+    enqueueReadKey({ name: 'o', ctrl: true, shift: false, raw: '\x0f' });
+    await expanded;
+    expandedFrame = transcript.join('');
     toolActivityHandler?.({ phase: 'finish', id: 'write-page', name: 'Write' });
     finishedFrame = transcript.join('');
   };
@@ -2398,17 +2578,23 @@ test('basic Next TUI renders Write target activity while the answer is still pen
   keysAfterTurn = [{ name: 'q', ctrl: true, shift: false, raw: '\x11' }];
   submittedInputs.push('write the ticketing page');
   const output = process.stdout.write;
-  process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    const text = String(chunk);
+    transcript.push(text);
+    if (text.includes('Write(ticketing.html)')) detailsPainted?.();
+    return true;
+  }) as typeof process.stdout.write;
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off', compactHeight: 18 });
-    expect(runningFrame).toContain('Write(ticketing.html)');
-    expect(runningFrame).toContain(`${TOOL_RUNNING_GLYPH} Write(ticketing.html)`);
+    expect(foldedFrame).not.toContain('Write(ticketing.html)');
+    expect(expandedFrame).toContain('Write(ticketing.html)');
+    expect(expandedFrame).toContain(`${TOOL_RUNNING_GLYPH} Write(ticketing.html)`);
     expect(finishedFrame).toContain(`${TOOL_DONE_GLYPH} Write(ticketing.html)`);
-    expect(runningFrame).toContain('read_file(architecture.md)');
-    expect(runningFrame).toContain('Bash(bun run build)');
-    expect(runningFrame).toContain('app.publish@1');
+    expect(expandedFrame).toContain('read_file(architecture.md)');
+    expect(expandedFrame).toContain('Bash(bun run build)');
+    expect(expandedFrame).toContain('app.publish@1');
     expect(transcript.join('')).toContain(`${TOOL_DONE_GLYPH} Write(ticketing.html)`);
-    expect(runningFrame).not.toContain('PRIVATE-document-body');
+    expect(expandedFrame).not.toContain('PRIVATE-document-body');
   } finally {
     process.stdout.write = output;
   }
@@ -2425,20 +2611,39 @@ test('NEXT-TUI-TOOL-LOG-NOT-PINNED: tool rows stay where they happened, between 
   mockAssistantTextSource = true;
   mockDeltaText = '';
   let liveFrame = '';
+  let resolveLivePaint: (() => void) | undefined;
+  const livePaint = new Promise<void>((resolve) => { resolveLivePaint = resolve; });
   duringTurnHook = async (_signal, emit) => {
     emit?.('BEFORE-TOOL\n', false, 'assistant-text');
     toolActivityHandler?.({ phase: 'start', id: 'read-notes', name: 'Read', target: 'notes.txt' });
     toolActivityHandler?.({ phase: 'finish', id: 'read-notes', name: 'Read' });
     emit?.('AFTER-TOOL\n', false, 'assistant-text');
-    await Bun.sleep(100); // Let the stream frame paint.
+    // Keep the turn running until the real painter has drawn the post-tool delta.
+    await livePaint;
     liveFrame = replayPaintWrites(transcript).at(-1) ?? '';
     appendMessage(session.id, { role: 'assistant', content: 'FINAL-ANSWER', replyFinal: true, ts: new Date().toISOString() });
   };
-  keys.push({ name: 'enter', ctrl: false, shift: false, raw: '\r' });
-  keysAfterTurn = [{ name: 'q', ctrl: true, shift: false, raw: '\x11' }];
+  // Expand the tool log through the same Ctrl+O input a person uses.
+  keys.push({ name: 'o', ctrl: true, shift: false, raw: '\x0f' }, { name: 'enter', ctrl: false, shift: false, raw: '\r' });
+  // Quit at the actual idle edge, after settlement has painted the canonical transcript.
+  const priorLog = debug.log;
+  debug.log = ((category: string, event: string, data?: unknown) => {
+    if (category === 'turn-life' && event === 'turn-life:idle') {
+      setTimeout(() => enqueueReadKey({ name: 'q', ctrl: true, shift: false, raw: '\x11' }), 0);
+    }
+    return priorLog.call(debug, category, event, data);
+  }) as typeof debug.log;
   submittedInputs.push('read then answer');
   const output = process.stdout.write;
-  process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    transcript.push(String(chunk));
+    if (resolveLivePaint && replayPaintWrites(transcript).at(-1)?.includes('AFTER-TOOL')) {
+      const resolve = resolveLivePaint;
+      resolveLivePaint = undefined;
+      resolve();
+    }
+    return true;
+  }) as typeof process.stdout.write;
   const rowOf = (frame: string, needle: string) => frame.split('\n').findIndex((line) => line.includes(needle));
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off', compactHeight: 18 });
@@ -2460,11 +2665,12 @@ test('NEXT-TUI-TOOL-LOG-NOT-PINNED: tool rows stay where they happened, between 
     // One turn, one «Worked for» row: the footer must not repeat the transcript marker at the bottom.
     expect(settled.split('\n').filter((line) => line.includes('Worked for')).length).toBe(1);
   } finally {
+    debug.log = priorLog;
     process.stdout.write = output;
   }
 });
 
-test('Continuing is up once the turn opens, before the first tool (A207)', async () => {
+test.each([false, true])('continuation progress at turn open and tool start (expanded=%s)', async (expanded) => {
   Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
   Object.defineProperty(process.stdout, 'columns', { value: 100, configurable: true });
   Object.defineProperty(process.stdout, 'rows', { value: 24, configurable: true });
@@ -2474,6 +2680,7 @@ test('Continuing is up once the turn opens, before the first tool (A207)', async
   mockLocalChatTurnResult = { goalComplete: false };
   const session = createSession({ source: 'tui' });
   setActiveSessionId(session.id);
+  if (expanded) keys.push({ name: 'o', ctrl: true, shift: false, raw: '\x0f' });
   keys.push({ name: 'enter', ctrl: false, shift: false, raw: '\r' });
   submittedInputs.push('open the door');
   const frames: string[] = [];
@@ -2481,6 +2688,8 @@ test('Continuing is up once the turn opens, before the first tool (A207)', async
   let sawInternal = false;
   duringTurnHook = async (_signal, emit) => {
     if (turnTextsSeen.at(-1) === 'open the door') {
+      // The real chat child persists the submitted user message before its reply.
+      appendMessage(session.id, { role: 'user', content: 'open the door', ts: new Date().toISOString() });
       appendMessage(session.id, { role: 'assistant', content: 'I will run the remaining checks now.', ts: new Date().toISOString() });
       return;
     }
@@ -2502,21 +2711,28 @@ test('Continuing is up once the turn opens, before the first tool (A207)', async
   const output = process.stdout.write;
   process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
   // A207 checks the banner at turn open, not pacing: the 45 s gap after the [plan] turn would outlast the 5 s test.
+  const priorTrack = process.env.ELANOUS_TRACK;
+  delete process.env.ELANOUS_TRACK;
   const pacingEnv = process.env.ELANOUS_TUI_TURN_PACING;
   process.env.ELANOUS_TUI_TURN_PACING = 'off';
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
-    expect(frames[0]).toContain('↻ Continuing');
+    expect(frames).toHaveLength(2);
+    for (const frame of frames) {
+      expect(frame).toContain('↻ Continuing');
+      if (!expanded) expect(frame).toContain('Working on');
+    }
     expect(frames[0]).not.toContain('Read(notes.txt)');
-    expect(frames[1]).toContain('↻ Continuing');
-    expect(frames[1]).toContain('Read(notes.txt)');
+    if (expanded) expect(frames[1]).toContain('Read(notes.txt)');
+    else expect(frames[1]).not.toContain('Read(notes.txt)');
   } finally {
     process.stdout.write = output;
+    if (priorTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = priorTrack;
     if (pacingEnv === undefined) delete process.env.ELANOUS_TUI_TURN_PACING; else process.env.ELANOUS_TUI_TURN_PACING = pacingEnv;
   }
 });
 
-test('a tool-only turn paints Continuing on the tool start, before any text (A207)', async () => {
+test.each([false, true])('tool-only continuation progress before text (expanded=%s)', async (expanded) => {
   Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
   Object.defineProperty(process.stdout, 'columns', { value: 100, configurable: true });
   Object.defineProperty(process.stdout, 'rows', { value: 24, configurable: true });
@@ -2524,6 +2740,7 @@ test('a tool-only turn paints Continuing on the tool start, before any text (A20
   mockLocalChatTurnResult = { goalComplete: false };
   const session = createSession({ source: 'tui' });
   setActiveSessionId(session.id);
+  if (expanded) keys.push({ name: 'o', ctrl: true, shift: false, raw: '\x0f' });
   keys.push({ name: 'enter', ctrl: false, shift: false, raw: '\r' });
   submittedInputs.push('open the door');
   const frames: string[] = [];
@@ -2531,6 +2748,8 @@ test('a tool-only turn paints Continuing on the tool start, before any text (A20
   let sawInternal = false;
   duringTurnHook = () => {
     if (turnTextsSeen.at(-1) === 'open the door') {
+      // The real chat child persists the submitted user message before its reply.
+      appendMessage(session.id, { role: 'user', content: 'open the door', ts: new Date().toISOString() });
       appendMessage(session.id, { role: 'assistant', content: 'I will run the remaining checks now.', ts: new Date().toISOString() });
       return;
     }
@@ -2552,17 +2771,24 @@ test('a tool-only turn paints Continuing on the tool start, before any text (A20
   const output = process.stdout.write;
   process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
   // A207 checks the banner at turn open, not pacing: the 45 s gap after the [plan] turn would outlast the 5 s test.
+  const priorTrack = process.env.ELANOUS_TRACK;
+  delete process.env.ELANOUS_TRACK;
   const pacingEnv = process.env.ELANOUS_TUI_TURN_PACING;
   process.env.ELANOUS_TUI_TURN_PACING = 'off';
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
-    expect(frames[0]).toContain('↻ Continuing');
+    expect(frames).toHaveLength(2);
+    for (const frame of frames) {
+      expect(frame).toContain('↻ Continuing');
+      if (!expanded) expect(frame).toContain('Working on');
+    }
     expect(frames[0]).not.toContain('Read(notes.txt)');
-    expect(frames[1]).toContain('↻ Continuing');
-    expect(frames[1]).toContain('Read(notes.txt)');
+    if (expanded) expect(frames[1]).toContain('Read(notes.txt)');
+    else expect(frames[1]).not.toContain('Read(notes.txt)');
     expect(frames[1]).not.toContain('now open');
   } finally {
     process.stdout.write = output;
+    if (priorTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = priorTrack;
     if (pacingEnv === undefined) delete process.env.ELANOUS_TUI_TURN_PACING; else process.env.ELANOUS_TUI_TURN_PACING = pacingEnv;
   }
 });
@@ -2594,6 +2820,34 @@ test('detail view retains a completed tool activity when no matching result was 
 });
 
 describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real input loop', () => {
+  let previousCwd: string;
+  let previousEnv: Record<string, string | undefined>;
+  beforeEach(() => {
+    const root = isolatedTestStateRoot!;
+    const seat = join(root, 'seats', 'SIM-TEST');
+    const home = join(root, 'home');
+    mkdirSync(seat, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const env: Record<string, string> = {
+      HOME: home, ELANOUS_LLM_MODE: 'fake', ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_SEAT: 'SIM-TEST',
+      ELANOUS_TEST_SEAT_ROOT: root, ELANOUS_STATE_DIR: seat, ELANOUS_CONFIG_DIR: seat,
+      ELANOUS_STATE_DIR_SOURCE: 'test', ELANOUS_NEST_DEPTH: '0',
+    };
+    previousEnv = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+    previousCwd = process.cwd();
+    Object.assign(process.env, env);
+    process.chdir(seat);
+    savedSeatCwd = previousCwd;
+    leaveTestSeat = () => {
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    };
+  });
+  let leaveTestSeat: () => void;
+  let savedSeatCwd: string;
+  afterEach(() => { process.chdir(savedSeatCwd); leaveTestSeat(); });
   const CTRL_Q: Key = { name: 'q', ctrl: true, shift: false, raw: '\x11' };
   const ENTER: Key = { name: 'enter', ctrl: false, shift: false, raw: '\r' };
 
@@ -2634,12 +2888,12 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
     resetExternalEventOneWire();
     const root = isolatedTestStateRoot!;
     const home = join(root, 'home');
-    mkdirSync(join(home, 'elanous-hq', 'seat-state', 'QSTALL'), { recursive: true });
-    const seatCwd = join(root, 'seats', 'QSTALL');
+    mkdirSync(join(home, 'elanous-hq', 'seat-state', 'SIM-TEST'), { recursive: true });
+    const seatCwd = join(root, 'seats', 'SIM-TEST');
     mkdirSync(seatCwd, { recursive: true });
     const planDir = join(elanousStateRoot(), 'seat-plans');
     mkdirSync(planDir, { recursive: true });
-    writeFileSync(join(planDir, 'QSTALL.json'), JSON.stringify({ absorbedUpTo: 0, items: [{
+    writeFileSync(join(planDir, 'SIM-TEST.json'), JSON.stringify({ absorbedUpTo: 0, items: [{
       id: 'task-1', seq: 1, title: '재시작 전에 저장된 항목', priority: 'normal', deps: [], sourceRequestId: 'mail#41',
       sourceText: '재시작 전에 저장된 항목', status: 'active',
     }] }));
@@ -2656,11 +2910,15 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
     resetExternalEventOneWire();
     // The first notice this queue makes is q1 — the ledger already holds q1, so its dispatch is refused as a duplicate.
     noteExternalEventOne({ id: 'q1', text: '이미 받은 알림', source: 'harness-child' });
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    const clock = spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
     duringTurnHook = () => {
       if (turnTextsSeen.length !== 1) return;
       for (const label of ['거부될-자식', '뒤에-선-자식']) {
         globalTaskNotificationQueue.enqueue({ taskId: `qstall-${label}`, agentName: 'worker', label, state: 'done', output: 'ok', truncated: false, durationMs: 1, finishedAt: 1_700_000_000_000 });
       }
+      offset = 120_001;
     };
     try {
       keys.push(ENTER);
@@ -2674,6 +2932,36 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
       // since the one door is always on (R1), its turn-end knock usually beats the 5 s idle watchdog.
       expect(queueEvents).toContain('delivered');
     } finally {
+      clock.mockRestore();
+      globalTaskNotificationQueue.clear();
+      resetExternalEventOneWire();
+    }
+  }, 10_000);
+
+  test('consecutive refused notices do not strand the remaining bundled notice', async () => {
+    resetExternalEventOneWire();
+    noteExternalEventOne({ id: 'q1', text: 'first duplicate', source: 'harness-child' });
+    noteExternalEventOne({ id: 'q2', text: 'second duplicate', source: 'harness-child' });
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    const clock = spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+    duringTurnHook = () => {
+      if (turnTextsSeen.length !== 1) return;
+      for (const label of ['first duplicate', 'second duplicate', 'remaining notice']) {
+        globalTaskNotificationQueue.enqueue({ taskId: `qstall-${label}`, agentName: 'worker', label, state: 'done', output: 'ok', truncated: false, durationMs: 1, finishedAt: 1_700_000_000_000 });
+      }
+      offset = 120_001; // not-policy: advance beyond the queue's quiet window in this fixture.
+    };
+    try {
+      keys.push(ENTER);
+      submittedInputs.push('first typed turn');
+      await runLoop(2, () => {});
+      expect(turnTextsSeen).toHaveLength(2);
+      expect(turnTextsSeen[1]).toContain('remaining notice');
+      expect(turnTextsSeen[1]).not.toContain('first duplicate');
+      expect(turnTextsSeen[1]).not.toContain('second duplicate');
+    } finally {
+      clock.mockRestore();
       globalTaskNotificationQueue.clear();
       resetExternalEventOneWire();
     }
@@ -2681,20 +2969,31 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
 
   test('two notices landing at the same instant just before the turn ends both open, in order', async () => {
     resetExternalEventOneWire();
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    const clock = spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
     duringTurnHook = () => {
-      if (turnTextsSeen.length !== 1) return;
-      for (const label of ['동시-첫째', '동시-둘째']) {
-        globalTaskNotificationQueue.enqueue({ taskId: `qstall-${label}`, agentName: 'worker', label, state: 'done', output: 'ok', truncated: false, durationMs: 1, finishedAt: 1_700_000_000_000 });
+      if (turnTextsSeen.length === 1) {
+        for (const label of ['동시-첫째', '동시-둘째']) {
+          globalTaskNotificationQueue.enqueue({ taskId: `qstall-${label}`, agentName: 'worker', label, state: 'done', output: 'ok', truncated: false, durationMs: 1, finishedAt: 1_700_000_000_000 });
+        }
       }
+      offset += 120_001;
     };
     try {
       keys.push(ENTER);
       submittedInputs.push('typed turn before two notices');
-      await runLoop(3, () => {});
-      expect(turnTextsSeen).toHaveLength(3);
-      expect(turnTextsSeen[1]).toContain('동시-첫째');
-      expect(turnTextsSeen[2]).toContain('동시-둘째');
+      // Passive child results now ripen together into one ordered notice bundle.
+      await runLoop(2, () => {});
+      expect(turnTextsSeen).toHaveLength(2);
+      const bundle = turnTextsSeen[1]!;
+      expect(bundle.split('동시-첫째')).toHaveLength(2);
+      expect(bundle.split('동시-둘째')).toHaveLength(2);
+      expect(bundle).toContain('동시-첫째');
+      expect(bundle).toContain('동시-둘째');
+      expect(bundle.indexOf('동시-첫째')).toBeLessThan(bundle.indexOf('동시-둘째'));
     } finally {
+      clock.mockRestore();
       globalTaskNotificationQueue.clear();
       resetExternalEventOneWire();
     }
@@ -2703,9 +3002,13 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
   test('a failed turn still lets the notice that arrived during it open next', async () => {
     resetExternalEventOneWire();
     mockLocalChatTurnError = 'provider refused the request';
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    const clock = spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
     duringTurnHook = () => {
       if (turnTextsSeen.length !== 1) return;
       globalTaskNotificationQueue.enqueue({ taskId: 'qstall-after-failure', agentName: 'worker', label: '실패-뒤-알림', state: 'done', output: 'ok', truncated: false, durationMs: 1, finishedAt: 1_700_000_000_000 });
+      offset = 120_001;
     };
     try {
       keys.push(ENTER);
@@ -2714,6 +3017,7 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
       expect(turnTextsSeen).toHaveLength(2);
       expect(turnTextsSeen[1]).toContain('실패-뒤-알림');
     } finally {
+      clock.mockRestore();
       globalTaskNotificationQueue.clear();
       resetExternalEventOneWire();
     }

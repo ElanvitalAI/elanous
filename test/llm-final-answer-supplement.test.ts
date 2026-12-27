@@ -26,7 +26,7 @@ test('attachFinalAnswerSupplement appends the supplement after the final answer 
     { onAppendFinalAnswerSupplement: provider },
     { answer: 'the answer', finalText: 'the answer' },
   );
-  expect(out).toBe('the answer\n\n검증 보충: 최신성 확인');
+  expect(out).toEqual({ finalText: 'the answer\n\n검증 보충: 최신성 확인', supplement: '검증 보충: 최신성 확인' });
 });
 
 test('attachFinalAnswerSupplement keeps the final answer unchanged when the handler yields nothing', () => {
@@ -35,13 +35,13 @@ test('attachFinalAnswerSupplement keeps the final answer unchanged when the hand
       { onAppendFinalAnswerSupplement: () => supplement },
       { answer: 'the answer', finalText: 'the answer' },
     );
-    expect(out).toBe('the answer');
+    expect(out).toEqual({ finalText: 'the answer', supplement: null });
   }
 });
 
 test('attachFinalAnswerSupplement keeps the final answer unchanged when the option is omitted', () => {
   const out = attachFinalAnswerSupplement({}, { answer: 'the answer', finalText: 'the answer' });
-  expect(out).toBe('the answer');
+  expect(out).toEqual({ finalText: 'the answer', supplement: null });
 });
 
 test('onAppendFinalAnswerSupplement is invoked after the final answer and its text is appended to the output', async () => {
@@ -69,6 +69,21 @@ test('onAppendFinalAnswerSupplement is invoked after the final answer and its te
   ]);
   // the appended supplement was streamed to the final answer output
   expect(finalTexts).toContain('the answer\n\n루프 마감 문구');
+});
+
+test('supplement callback receives only the built text when the answer has surrounding spaces', async () => {
+  const supplements: { answer: string; supplement: string; finalText: string }[] = [];
+  await streamLLMWithTools(
+    [{ role: 'user', content: 'question' }],
+    {
+      dispatchTool: async () => 'ok',
+      onText: () => {},
+      onFinalAnswerSupplement: (info) => supplements.push(info),
+      onAppendFinalAnswerSupplement: () => 'proof',
+    },
+    { provider: fakeProvider('  the answer  '), tools: [noopTool] },
+  );
+  expect(supplements).toEqual([{ answer: 'the answer', supplement: 'proof', finalText: '  the answer  \n\nproof' }]);
 });
 
 test('omitting onAppendFinalAnswerSupplement preserves prior final-answer behavior', async () => {

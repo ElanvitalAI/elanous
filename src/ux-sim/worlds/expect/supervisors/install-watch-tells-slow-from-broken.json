@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INSTALL-WATCH-TELLS-SLOW-FROM-BROKEN": {
+      "expect": "green",
+      "greenSince": "INSTALL-WATCH-TELLS-SLOW-FROM-BROKEN",
+      "reason": "A passing old build and a recheck distinguish latency from a faulty build; rollback retains each failed reading."
+    }
+  }
+}

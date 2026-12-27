@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PLUGIN-INTERNAL-JOBS-LEAVE-REST-W2": {
+      "expect": "green",
+      "greenSince": "2026-12-26 PLUGIN-INTERNAL-JOBS-LEAVE-REST-W2",
+      "reason": "The live organ body runs the package weave against a synthetic workbook, traverses each component and preserves collector facts; malformed input reaches failed via autopsy."
+    }
+  }
+}

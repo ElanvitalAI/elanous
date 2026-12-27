@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-0C3407F24C5F-PROOF": {
+      "expect": "green",
+      "reason": "Desktop scenario contexts satisfy the product reader contract.",
+      "greenSince": "2026-12-26",
+      "productFiles": [
+        "package.json"
+      ]
+    }
+  }
+}

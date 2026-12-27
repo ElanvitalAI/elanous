@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCENE-LOOKS-MAC-LOGIN-WINDOW-IS-SEEN-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The shipped Mac login scene checks the capture, redaction and vault path and emits its case event.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

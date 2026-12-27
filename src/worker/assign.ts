@@ -28,7 +28,7 @@ import {
   acquireLease, activeLease, activeWipSeats, foldLeases, reclaimSilentWriter, recordLeaseReceipt, releaseLease,
   type CellWriterLease, type LeaseAssignment, type LeaseStore,
 } from '../nexus/cell-writer-lease.js';
-import { workerProfilePolicyPath, type WorkerBilling, type WorkerProfile } from './profile.js';
+import { bodyTakes, parseWorkerProfilePolicy, workerProfilePolicyPath, type AssignableRule, type WorkerBilling, type WorkerBody, type WorkerProfile } from './profile.js';
 import { lookupLlmTierSpec, parseTierArg, TIER_PROVIDERS, type LlmTierProvider } from '../model-tier/llm-tier-map.js';
 
 export type AssignDoor = 'hand-pull' | 'dsp-hand-turn' | 'fleet-spawn' | 'mission' | 'door';
@@ -48,6 +48,9 @@ export interface AssignPolicy {
   readonly goneGraceMin: number;
   /** assign.spawn_brains, in family_order (families without a spawn brain are not listed). */
   readonly spawnBrains: readonly SpawnBrain[];
+  /** WORKER-ASSIGNABLE-ALL-BODIES — profile.assignable (body ⊕ fit kinds ⊕ max_active). Absent = no per-body fit/cap (the census
+   *  idle set alone decides, as before). */
+  readonly assignable?: readonly AssignableRule[];
 }
 
 const BILLINGS: readonly WorkerBilling[] = ['subscription', 'flat', 'metered'];
@@ -93,8 +96,11 @@ export function parseAssignPolicy(text: string): { policy: AssignPolicy | null; 
     spawnBrains.push({ family, model, missionBackend });
   }
   spawnBrains.sort((x, y) => familyOrder.indexOf(x.family) - familyOrder.indexOf(y.family));
+  const profile = parseWorkerProfilePolicy(text);
+  errors.push(...profile.errors);
+  const assignable = profile.policy?.assignable ?? [];
   return errors.length ? { policy: null, errors } : {
-    policy: { assignOrder: order as WorkerBilling[], familyOrder, neverOffer, holderIdleMin: idle as number, releaseGoneHolder: stale.release_gone_holder as boolean, goneGraceMin: grace as number, spawnBrains },
+    policy: { assignOrder: order as WorkerBilling[], familyOrder, neverOffer, holderIdleMin: idle as number, releaseGoneHolder: stale.release_gone_holder as boolean, goneGraceMin: grace as number, spawnBrains , assignable },
     errors,
   };
 }
@@ -229,6 +235,18 @@ export function spawnBrain(policy: Pick<AssignPolicy, 'spawnBrains'>, families?:
 }
 
 /** Workers holding a live lease right now (a worker works one cell — never offered a second). */
+/** WORKER-ASSIGNABLE-ALL-BODIES — busy workers counted per body (the ids the census knows). */
+function activeBodies(busy: ReadonlySet<string>, profiles: readonly Pick<WorkerProfile, 'id' | 'body'>[]): Map<WorkerBody, number> {
+  const out = new Map<WorkerBody, number>();
+  for (const p of profiles) if (busy.has(up(p.id))) out.set(p.body, (out.get(p.body) ?? 0) + 1);
+  return out;
+}
+
+/** The per-body door rule (fit kinds ⊕ max_active) · absent rules = every census-assignable worker fits, as before. */
+function takes(policy: Pick<AssignPolicy, 'assignable'>, w: WorkerProfile, cell: OfferCell, active: ReadonlyMap<WorkerBody, number>): boolean {
+  return !policy.assignable?.length || bodyTakes(w, cell.dispatchKind, active, { assignable: policy.assignable });
+}
+
 function busyWorkers(rows: readonly CellWriterLease[], nowMs: number, silenceMin: number): Set<string> {
   const busy = new Set<string>();
   for (const l of foldLeases(rows).values()) {
@@ -244,7 +262,9 @@ export interface PlannedPair { readonly worker: WorkerProfile; readonly cell: Of
  * caller's rank, distinct cells, one cell per worker, busy workers skipped. Cells refused are named once with why.
  */
 export function planAssignments(input: { readonly workers: readonly WorkerProfile[]; readonly cells: readonly OfferCell[];
-  readonly rows: readonly CellWriterLease[]; readonly nowMs: number; readonly silenceMin: number; readonly policy: AssignPolicy }): {
+  readonly rows: readonly CellWriterLease[]; readonly nowMs: number; readonly silenceMin: number; readonly policy: AssignPolicy;
+  /** every live worker the census knows (busy ones included) — the per-body max_active count · absent = `workers`. */
+  readonly profiles?: readonly WorkerProfile[] }): {
   readonly pairs: PlannedPair[]; readonly refused: { readonly cell: string; readonly why: string; readonly holder?: string }[] } {
   const busy = busyWorkers(input.rows, input.nowMs, input.silenceMin);
   const refused: { cell: string; why: string; holder?: string }[] = [];
@@ -254,10 +274,15 @@ export function planAssignments(input: { readonly workers: readonly WorkerProfil
     if (o.ok) open.push(c); else refused.push({ cell: c.id, why: o.why, ...(o.why === 'lease-held' ? { holder: o.holder } : {}) });
   }
   const pairs: PlannedPair[] = [];
-  let next = 0;
+  const active = activeBodies(busy, input.profiles ?? input.workers);
+  const left = [...open];
   for (const worker of orderWorkers(input.workers.filter((w) => !busy.has(up(w.id))), input.policy)) {
-    if (next >= open.length) break;
-    pairs.push({ worker, cell: open[next++]! });
+    if (left.length === 0) break;
+    const at = left.findIndex((cell) => takes(input.policy, worker, cell, active));
+    if (at < 0) continue;
+    const [cell] = left.splice(at, 1);
+    pairs.push({ worker, cell: cell! });
+    active.set(worker.body, (active.get(worker.body) ?? 0) + 1);
   }
   return { pairs, refused };
 }
@@ -367,7 +392,8 @@ export async function assignWork(req: AssignRequest, deps: AssignDeps): Promise<
 
   if ((via === 'auto' || via === 'wake') && deps.backends.wake && census) {
     const busy = busyWorkers(deps.leases.read(), nowMs, deps.silenceMin);
-    for (const w of orderWorkers(census.assignable.filter((x) => fits(x) && !busy.has(up(x.id))), deps.policy)) {
+    const active = activeBodies(busy, census.profiles);
+    for (const w of orderWorkers(census.assignable.filter((x) => fits(x) && !busy.has(up(x.id)) && takes(deps.policy, x, cell, active)), deps.policy)) {
       const assignment: LeaseAssignment = { worker: w.id, brain: w.brain?.model ?? null, host: w.host, door: req.door };
       const got = claimCell(deps.leases, { cell, seat: w.id, assignment }, ctx);
       if (!got.ok) return { ...got, released };
@@ -503,6 +529,47 @@ export function activeRepairCellClaims(
       out.set(pr, { pr, cell: row.cell.trim().toUpperCase(), seat: up(row.seat), startedAt: row.startedAt, version: row.version });
     }
   }
+  return out;
+}
+
+const RUNS_FRESH_MS = 30 * 60_000; // not-policy: twice the age at which the run page itself is marked late
+/** The steps of a run whose body is out or whose answer is on its way (run-table RunRow.step). Every other word, a finished run's too, holds nobody. */
+const AT_WORK = new Set(['starting', 'working', 'shipping', 'answered, HQ has not taken it']);
+/** The PRs a fleet repair is at work on now, from the conductor's run table: the lease ledger holds the hands' claims only. The table's
+ *  `runs` are the placed batches only (run-table conductorPart; what ended goes to `ended`), so a table the conductor stopped writing names nobody, like an
+ *  unreadable one — the plain push of the repair still refuses the second of two. */
+export function fleetRepairs(stateRoot: string | undefined, nowMs: number): Map<number, Pick<RepairCellClaim, 'seat'>> {
+  const out = new Map<number, Pick<RepairCellClaim, 'seat'>>();
+  if (stateRoot === undefined) return out;
+  try {
+    const { join } = require('node:path') as typeof import('node:path');
+    const t = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'fleet-conductor', 'runs.json'), 'utf8')) as { at?: string; runs?: { goal?: string; batch?: string | null; step?: string }[] };
+    if (!(Math.abs(nowMs - Date.parse(t.at ?? '')) < RUNS_FRESH_MS)) return out;
+    for (const r of t.runs ?? []) {
+      if (!AT_WORK.has(r.step ?? '')) continue;
+      const pr = Number(/^LAND-REPAIR-(\d+)(?:-|$)/iu.exec(r.goal ?? '')?.[1] ?? 0);
+      if (pr) out.set(pr, { seat: `fleet:${r.batch ?? '?'}` });
+    }
+  } catch { /* absent on a host without a conductor */ }
+  return out;
+}
+
+const CLASH_FRESH_MS = 60 * 60_000; // not-policy: a check server's longest solve and one more start; an older row is a line that stopped
+/** CLASH-LINE-IS-SEEN: the PRs whose clash a check server is solving now, from the clash line's own record. The other way round from `fleetRepairs`: the line
+ *  leaves a PR to a fleet repair at work, and a repair starts on none that the line has out. Both push to the same branch, and the second push is lost. */
+export function clashesUnderWay(stateRoot: string | undefined, nowMs: number): ReadonlySet<number> {
+  const out = new Set<number>();
+  if (stateRoot === undefined) return out;
+  try {
+    const { join } = require('node:path') as typeof import('node:path');
+    for (const line of readFileSync(join(stateRoot, 'land-graph', 'head-moves.jsonl'), 'utf8').split('\n')) {
+      if (!line) continue;
+      let r: { at?: number; pr?: number; event?: string };
+      try { r = JSON.parse(line); } catch { continue; } // a torn append hides one row, not the others
+      if (!r.pr) continue;
+      if ((r.event === 'submitted' || r.event === 'attempt') && nowMs - (r.at ?? 0) < CLASH_FRESH_MS) out.add(r.pr); else out.delete(r.pr);
+    }
+  } catch { /* absent on a host that lands nothing */ }
   return out;
 }
 

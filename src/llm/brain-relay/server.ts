@@ -14,7 +14,7 @@
 //       GET  /v1/brain/relay/status → slots per backend (no content, no ids of other capsules).
 // Every request writes one audit row (`record`): capsule · peer · backend · ref · outcome · ms · tokens · tool calls.
 import { isQuotaWording, parseResetAt } from '../quota-reset.js';
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../types.js';
 import type { LLMUsage } from '../../prompt-cache/types.js';
 import { redactSecretText } from '../../debug/log.js';
@@ -23,9 +23,12 @@ import { accountMark, type CodexAccountPick } from './codex-accounts.js';
 import { REVIEW_RELAY_CAPSULE_PREFIX, type RelayPolicy } from './policy.js';
 
 export const BRAIN_RELAY_PATH = '/v1/brain/relay';
+export const RELAY_STATION_PATH = `${BRAIN_RELAY_PATH}/station`;
 export const PREGATE_PULL_PATH = `${BRAIN_RELAY_PATH}/pregate/pull`;
 export const PREGATE_RECEIPT_PATH = `${BRAIN_RELAY_PATH}/pregate/receipt`;
 const CAPSULE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/;
+/** the work a paid batch names: `pr:57749`, `goal:A,B` */
+const ASKER = /^(?:pr|goal):[A-Za-z0-9][A-Za-z0-9._:,+-]{0,240}$/;
 
 export type RelayOutcome = 'ok' | 'refused' | 'error' | 'aborted' | 'timeout' | 'closed';
 export interface RelayAuditRow {
@@ -44,6 +47,11 @@ export interface RelayAuditRow {
   waitedMs?: number;
   inputTokens?: number | null;
   outputTokens?: number | null;
+  batch?: string;
+  /** the work a paid batch was opened for (`goal:<id>…`, `pr:<number>`) · `unnamed` = the caller did not say */ asker?: string;
+  route?: string;
+  costUsd?: number | null;
+  /** the vendor gave no price: what the turn counts for in its batch and day */ countedUsd?: number;
   /** absent = the provider did not say */
   cacheReadInputTokens?: number;
   /** the conversation had lent its seat during its tool · waitedMs = how long it then waited for one */
@@ -65,6 +73,15 @@ export interface BrainRelayDeps {
   token(): string | null;
   /** SPOT-AGY-RELAY: the backends this key may use from this address now · null = not a live spot key */
   spotKey?(bearer: string, peer: string): { backends: readonly string[] } | null;
+  /** Paid turns are closed unless the host installs this batch-scoped authority and budget. */
+  paid?: {
+    pass(bearer: string, peer: string): { batch: string; backend: string; route: string; asker?: string | null } | null;
+    reserve(batch: string, backend: string, messages: LLMMessage[], options: LLMOpts): { ok: true; turn: string } | { ok: false; reason: string } | Promise<{ ok: true; turn: string } | { ok: false; reason: string }>;
+    /** `answer` prices a turn whose vendor gave no price · returns the dollars counted */
+    settle(turn: string, costUsd: number | null, answer?: { route: string; usage: LLMUsage }): number | void;
+    open?(peer: string, route: string, dollars: number, goals: unknown[], asker?: string): { batch: string; backend: string; pass: string };
+    revoke?(batch: string): void;
+  };
   /** tailnet peer address of the request (100.64/10 · fd7a:115c:a1e0::/48) · null = not a tailnet peer → refused */
   tailnetPeer(request: Request): string | null;
   /** backend → the model ref HQ runs ⊕ the runtime provider of its catalog route · null = unknown route */
@@ -75,6 +92,10 @@ export interface BrainRelayDeps {
   account?(routeProvider: string, conversation: string): CodexAccountPick | null;
   /** the provider said this account is full: it alone is left out until then, not the whole brain */
   accountFull?(account: string, until: number): void;
+  /** a turn runs on this account until the answer is called */
+  accountTurn?(account: string): () => void;
+  /** the provider said «too many at once»: the account rests for `restMs` and takes fewer at once for `keepMs`; its window is not full */
+  accountCrowded?(account: string, restMs: number, keepMs: number): void;
   /** The brain door's next relay brain after these could not take the turn, with its reason · null or absent = none. The relay itself
    *  never moves a turn to another brain (12-22: a full agy was answered by codex and nobody was told). */
   next?(tried: readonly { id: string; why: string }[]): { id: string; why: string } | null;
@@ -83,6 +104,8 @@ export interface BrainRelayDeps {
   record(row: RelayAuditRow): void;
   shipMission?(peer: string, body: Record<string, unknown>, signal: AbortSignal): Promise<
     { ok: true; head: string; url: string } | { ok: false; code: string; status: number; detail?: string }>;
+  relayStation?(peer: string, body: Record<string, unknown>, signal: AbortSignal): Promise<
+    import('./relay-station.js').RelayStationResult>;
   /** ASK-THE-DOCTOR: one question about the goal that runs on the asking server → one next step (ask-doctor.ts) */
   askDoctor?(peer: string, body: Record<string, unknown>, signal: AbortSignal, own?: boolean): Promise<
     { ok: true; says: import('../../kit/ask-doctor/index.js').Says } | { ok: false; code: string; status: number }>;
@@ -97,11 +120,20 @@ export interface BrainRelayDeps {
   uploadPregateReceipt?(peer: string, body: Record<string, unknown>, signal: AbortSignal): Promise<
     { ok: true; already: boolean; collected: boolean; status?: string }
     | { ok: false; code: string; status: number; detail?: string }>;
+  generations?: () => { pid: number; gen: number; buildId: string; mainListening: boolean; running: number; parked: number; startedAt: string }[];
+  lookupParkedPeer?: (sessionKey: string) => { pid: number; gen: number; handoverUrl: string; alive: boolean } | null;
+  lookupParkedPeersByPrefix?: (prefix: string) => { pid: number; gen: number; handoverUrl: string; alive: boolean }[];
+  /** is the process at that address the generation the peer file names? Asked before the caller's key is sent there */
+  provePeer?: (peer: { pid: number; gen: number; handoverUrl: string }) => Promise<boolean>;
+  onParkedLost?: (peerPid: number, sessionKey: string) => void;
+  onHandoverProxy?: (toPeer: { pid: number; gen: number; handoverUrl: string }, sessionKey: string) => void;
+  onParkChange?: () => void;
+  proxyFetch?: typeof fetch;
   now?: () => number;
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-const refusalStatus: Record<AdmitRefusal, number> = { 'unknown-backend': 400, disabled: 503, 'payer-at-cap': 503, 'cooling-down': 503, saturated: 429, 'capsule-busy': 409, aborted: 499 };
+const refusalStatus: Record<AdmitRefusal, number> = { 'unknown-backend': 400, disabled: 503, 'account-banned': 503, 'payer-at-cap': 503, 'near-full': 503, 'cooling-down': 503, saturated: 429, 'capsule-busy': 409, aborted: 499 };
 
 function bearerOk(request: Request, token: string | null): boolean {
   if (!token) return false;
@@ -112,7 +144,7 @@ function bearerOk(request: Request, token: string | null): boolean {
 }
 
 /** The body, read as a bounded stream: past `maxBytes` the read stops at once (no length header is trusted). */
-async function readBody(request: Request, maxBytes: number): Promise<Record<string, unknown> | null> {
+async function readBodyRaw(request: Request, maxBytes: number): Promise<{ raw: string; body: Record<string, unknown> } | null> {
   if (Number(request.headers.get('content-length') ?? 0) > maxBytes) return null;
   let text = '';
   if (request.body) {
@@ -129,7 +161,7 @@ async function readBody(request: Request, maxBytes: number): Promise<Record<stri
       }
     } finally { reader.releaseLock(); }
   }
-  try { const v = JSON.parse(text) as unknown; return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
+  try { const v = JSON.parse(text) as unknown; return v && typeof v === 'object' && !Array.isArray(v) ? { raw: text, body: v as Record<string, unknown> } : null; } catch { return null; }
 }
 
 /** Limit and quota answers cool the backend down (the next capsule falls back at once instead of hitting the same wall). */
@@ -139,15 +171,23 @@ export function isLimitError(e: unknown): boolean {
   return /\b(429|rate.?limit|quota|usage limit|limit reached|too many requests)\b/i.test(String((e as Error)?.message ?? e));
 }
 
+/** A limit on how many ask at once, which is over in seconds. A used-up window, or a 429 that does not say which, is not one. */
+export function isMomentLimit(e: unknown): boolean {
+  const said = String((e as Error)?.message ?? e);
+  return isLimitError(e) && /rate.?limit/i.test(said) && !/usage.?limit|quota|exhausted|\b(?:day|week|hour)/i.test(said);
+}
+
 /** The relay session key of a capsule — what the HQ ACP pool keys its parked turns and steering by. Bound to the authenticated
  *  tailnet peer: another peer naming the same capsule reaches a different session (it can neither continue nor close this one). */
 export const relaySessionId = (peer: string, capsule: string, conversation?: string | null): string =>
   `relay:${peer}/${capsule}${conversation ? `#${conversation}` : ''}`;
 
-export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: Request): Promise<Response>; idleTimers: Map<string, ReturnType<typeof setTimeout>> } {
+export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: Request): Promise<Response>; idleTimers: Map<string, ReturnType<typeof setTimeout>>; parkedKeys(): string[]; endAllParked(reason: string): number } {
   const now = deps.now ?? Date.now;
   /** capsule → the timer that ends its parked turn when it does not come back with the tool result */
   const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const paidSettlementFailures = new Set<string>();
+  const runningTurns = new Map<string, { id: string; began: string }>();
   const clearIdle = (key: string) => { const t = idleTimers.get(key); if (t) clearTimeout(t); idleTimers.delete(key); };
   /** relay session → the backend a turn of it is parked on (a move to another backend ends what is parked on the old one) */
   const lastBackend = new Map<string, string>();
@@ -156,7 +196,7 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
   const parkedLeases = new Map<string, { release?: (o?: { toOwn?: boolean }) => void; /** its seat goes to the body's other conversation now */ handOver?: () => void; capsuleKey: string; backend: string; movedWhy: string | null; lent?: boolean; returning?: boolean; lendTimer?: ReturnType<typeof setTimeout> }>();
   /** A conversation whose tool runs gives the body's seat to the other one that waits for it, at once: it may be the body's only seat. */
   const handOverParked = (capsuleKey: string) => { for (const p of parkedLeases.values()) if (p.capsuleKey === capsuleKey && !p.lent && p.handOver && deps.admission.mayHandOver(p.backend, capsuleKey)) return p.handOver(); };
-  const releaseParked = (key: string) => { const p = parkedLeases.get(key); if (p) { parkedLeases.delete(key); if (p.lendTimer) clearTimeout(p.lendTimer); p.release?.(); } };
+  const releaseParked = (key: string) => { const p = parkedLeases.get(key); if (p) { parkedLeases.delete(key); if (p.lendTimer) clearTimeout(p.lendTimer); p.release?.(); deps.onParkChange?.(); } };
   const armIdle = (key: string, peer: string, capsule: string) => {
     clearIdle(key);
     const t = setTimeout(() => {
@@ -184,30 +224,54 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     if (!peer) return refuse('tailnet-required', 403);
     // A spot's own key is asked again wherever a turn would start: the machine may have been told to leave while the turn waited.
     const asSpot = () => { try { return deps.spotKey?.(/^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1] ?? '', peer) ?? null; } catch { return null; } };
-    const spot = bearerOk(request, deps.token()) ? null : asSpot();
-    if (!spot && !bearerOk(request, deps.token())) return refuse('unauthorized', 401);
+    const asPaid = () => { try { return deps.paid?.pass(/^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1] ?? '', peer) ?? null; } catch { return null; } };
+    const paid = asPaid();
+    const spot = paid || bearerOk(request, deps.token()) ? null : asSpot();
+    if (!paid && !spot && !bearerOk(request, deps.token())) return refuse('unauthorized', 401);
     // SPOT-ASKS-THE-DOCTOR: `/ask` answers one question about the goal that runs on that machine, on the spots that ask-doctor.yaml lets in.
     // SPOT-KEY-CARRIES-NOTICE: `/spot` is how the machine says that the cloud takes it back. It opens this one write and no other.
-    if (spot && ![BRAIN_RELAY_PATH, `${BRAIN_RELAY_PATH}/close`, `${BRAIN_RELAY_PATH}/status`, `${BRAIN_RELAY_PATH}/spot`, `${BRAIN_RELAY_PATH}/ask`].includes(url.pathname)) return refuse('spot-scope', 403);
+    if (spot && ![BRAIN_RELAY_PATH, `${BRAIN_RELAY_PATH}/close`, `${BRAIN_RELAY_PATH}/status`, `${BRAIN_RELAY_PATH}/spot`, `${BRAIN_RELAY_PATH}/ask`, `${BRAIN_RELAY_PATH}/batch/open`, RELAY_STATION_PATH].includes(url.pathname)) return refuse('spot-scope', 403);
+    if (paid && ![BRAIN_RELAY_PATH, `${BRAIN_RELAY_PATH}/close`, `${BRAIN_RELAY_PATH}/batch/close`].includes(url.pathname)) return refuse('paid-scope', 403);
     if (url.pathname === `${BRAIN_RELAY_PATH}/status` && request.method === 'GET') {
       const p = deps.policy();
       if (spot) return json({ enabled: p.enabled, order: p.order.filter(id => spot.backends.includes(id)), slots: deps.admission.snapshot().filter(s => spot.backends.includes(s.backend)) });
       deps.record({ event: 'brain-relay', at: new Date(now()).toISOString(), capsule: '-', peer, backend: null, ref: null, outcome: 'ok', code: 'status', ms: 0 });
-      return json({ ...deps.start, enabled: p.enabled, order: p.order, slots: deps.admission.snapshot() });
+      return json({ ...deps.start, enabled: p.enabled, order: p.order, slots: deps.admission.snapshot(), runningTurns: [...runningTurns.values()], ...(deps.generations ? { generations: deps.generations() } : {}) });
     }
     if (request.method !== 'POST') return refuse('method-not-allowed', 405);
     const spotSays = spot && url.pathname === `${BRAIN_RELAY_PATH}/spot` ? deps.policy().spotKey?.notice : undefined;
     const asks = url.pathname === `${BRAIN_RELAY_PATH}/ask` && !!deps.askDoctor;
-    let body: Record<string, unknown> | null;
-    try { body = await readBody(request, spotSays ? spotSays.maxBytes : asks ? deps.askMaxBytes?.() ?? 0 : deps.policy().maxRequestBytes); } catch { return refuse('body-read-failed', 400); }
+    let parsed: { raw: string; body: Record<string, unknown> } | null;
+    try { parsed = await readBodyRaw(request, spotSays ? spotSays.maxBytes : asks ? deps.askMaxBytes?.() ?? 0 : deps.policy().maxRequestBytes); } catch { return refuse('body-read-failed', 400); }
+    const body = parsed?.body ?? null;
     const capsule = typeof body?.capsule === 'string' && CAPSULE.test(body.capsule) ? body.capsule : null;
-    if (!body || !capsule) return refuse('invalid-request', 400);
+    if (!body || !parsed || !capsule) return refuse('invalid-request', 400);
     // the capsule (fairness · per_capsule_max) and its conversation (the parked session) are separate ids
     const conversation = typeof body.conversation === 'string' && CAPSULE.test(body.conversation) ? body.conversation : null;
     const started = now();
     const base = { event: 'brain-relay' as const, at: new Date(started).toISOString(), capsule, peer };
-    const capsuleKey = `${peer}/${capsule}`;
-    const sessionKey = relaySessionId(peer, capsule, conversation);
+    const sessionPeer = paid ? `${peer}/paid:${encodeURIComponent(paid.batch)}` : peer;
+    const capsuleKey = `${sessionPeer}/${capsule}`;
+    const sessionKey = relaySessionId(sessionPeer, capsule, conversation);
+
+    if (url.pathname === `${BRAIN_RELAY_PATH}/batch/open`) {
+      if (!spot || !deps.paid?.open || typeof body.route !== 'string' || typeof body.limit !== 'number' || !Array.isArray(body.goals)) return refuse('paid-batch-invalid', 400, capsule);
+      const b = Object.values(deps.policy().backends).find(x => x.route === body.route && x.billing === 'credit');
+      if (!b || !asSpot()?.backends.includes(b.id)) return refuse('paid-scope', 403, capsule);
+      try {
+        // A spend without a name is a fault: the row says so, and an older caller still gets its answer.
+        const asker = typeof body.asker === 'string' && ASKER.test(body.asker) ? body.asker : undefined;
+        const opened = deps.paid.open(peer, body.route, body.limit, body.goals, asker);
+        deps.record({ ...base, backend: opened.backend, batch: opened.batch, asker: asker ?? 'unnamed', ref: null, outcome: 'ok', code: 'paid-open', ms: now() - started });
+        return json(opened);
+      } catch (e) { return refuse('paid-batch-refused', 403, capsule, { detail: String((e as Error)?.message ?? e) }); }
+    }
+    if (url.pathname === `${BRAIN_RELAY_PATH}/batch/close`) {
+      if (!paid || !deps.paid?.revoke) return refuse('paid-scope', 403, capsule);
+      deps.paid.revoke(paid.batch);
+      deps.record({ ...base, backend: paid.backend, batch: paid.batch, asker: paid.asker ?? 'unnamed', ref: null, outcome: 'closed', code: 'paid-close', ms: now() - started });
+      return json({ ok: true });
+    }
 
     if (url.pathname === `${BRAIN_RELAY_PATH}/spot` && deps.spotNotice) {
       if (spot) {
@@ -225,7 +289,39 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
       return result.ok ? json(result) : refuse(result.code, result.status, capsule);
     }
     if (deps.draining?.() && !parkedLeases.has(sessionKey) && url.pathname !== `${BRAIN_RELAY_PATH}/close` && url.pathname !== PREGATE_RECEIPT_PATH)
-      return refuse('draining', 503, capsule);
+      return refuse('draining', 503, capsule, { retryable: true });
+    // one that another generation handed over is answered here: two generations never pass a turn back and forth
+    const handedOver = request.headers.has('x-elanous-relay-peer');
+    if (!parkedLeases.has(sessionKey) && (url.pathname === BRAIN_RELAY_PATH || (url.pathname === `${BRAIN_RELAY_PATH}/close` && conversation)) && !handedOver && deps.lookupParkedPeer) {
+      const parkedPeer = deps.lookupParkedPeer(sessionKey);
+      if (parkedPeer) {
+        if (!parkedPeer.alive) {
+          deps.onParkedLost?.(parkedPeer.pid, sessionKey);
+          deps.record({ ...base, backend: null, ref: null, outcome: 'refused', code: 'lost', ms: 0 });
+          return json({ error: { code: 'relay-session-lost', status: 503, retryable: true, detail: `previous relay process (pid ${parkedPeer.pid}) exited while session was parked` } }, 503);
+        }
+        try {
+          if (deps.provePeer && !await deps.provePeer(parkedPeer)) throw new Error('that address is not the relay the peer file names');
+          deps.onHandoverProxy?.(parkedPeer, sessionKey);
+          const target = new URL(`${url.pathname}${url.search}`, parkedPeer.handoverUrl);
+          const res = await (deps.proxyFetch ?? fetch)(target, {
+            method: 'POST', signal: request.signal, redirect: 'error', timeout: false,
+            headers: {
+              authorization: request.headers.get('authorization') ?? '',
+              'content-type': 'application/json',
+              'x-elanous-relay-peer': peer,
+            },
+            body: parsed.raw,
+          } as RequestInit);
+          return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') ?? 'application/json', 'cache-control': 'no-store' } });
+        } catch {
+          if (request.signal.aborted) return refuse('aborted', 499, capsule);
+          deps.onParkedLost?.(parkedPeer.pid, sessionKey);
+          deps.record({ ...base, backend: null, ref: null, outcome: 'refused', code: 'lost', ms: 0 });
+          return json({ error: { code: 'relay-session-lost', status: 503, retryable: true, detail: `previous relay process (pid ${parkedPeer.pid}) became unreachable` } }, 503);
+        }
+      }
+    }
     if (url.pathname === PREGATE_PULL_PATH) {
       if (!deps.pullPregateEnvelope) return refuse('not-found', 404, capsule);
       if (!deps.policy().enabled) return refuse('disabled', 503, capsule);
@@ -270,13 +366,48 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
         code: result.ok ? 'mission-shipped' : result.code, ms: now() - started, ...detail });
       return result.ok ? json({ head: result.head, url: result.url }) : json({ error: { code: result.code, ...detail } }, result.status);
     }
+    if (url.pathname === RELAY_STATION_PATH) {
+      if (!deps.relayStation) return refuse('not-found', 404, capsule);
+      if (!deps.policy().enabled) return refuse('disabled', 503, capsule);
+      let result: Awaited<ReturnType<NonNullable<BrainRelayDeps['relayStation']>>>;
+      try { result = await deps.relayStation(peer, body, request.signal); }
+      catch { result = { ok: false, code: 'station-failed', status: 502 }; }
+      const detail = !result.ok && result.detail ? { detail: result.detail } : {};
+      deps.record({ ...base, backend: null, ref: null, outcome: result.ok ? 'ok' : 'refused',
+        code: result.ok ? (result.already ? 'station-already' : 'station-stored') : result.code, ms: now() - started, ...detail });
+      return result.ok
+        ? json({ ok: true, storedName: result.storedName, already: result.already, bytes: result.bytes })
+        : json({ error: { code: result.code, ...detail } }, result.status);
+    }
 
     if (url.pathname === `${BRAIN_RELAY_PATH}/close`) {
       // one conversation, or every conversation this capsule has parked (from this peer only)
-      const prefix = relaySessionId(peer, capsule);
+      const prefix = relaySessionId(sessionPeer, capsule);
       const keys = conversation ? [sessionKey] : [...new Set([prefix, ...[...idleTimers.keys(), ...lastBackend.keys()].filter(k => k.startsWith(`${prefix}#`))])];
       let n = 0;
       for (const k of keys) { clearIdle(k); lastBackend.delete(k); n += deps.endSession(k, 'The capsule closed its relay session.'); releaseParked(k); }
+      if (!conversation && !handedOver && deps.lookupParkedPeersByPrefix) {
+        for (const peerInfo of deps.lookupParkedPeersByPrefix(prefix)) {
+          if (!peerInfo.alive) continue;
+          try {
+            if (deps.provePeer && !await deps.provePeer(peerInfo)) continue;
+            const target = new URL(`${url.pathname}${url.search}`, peerInfo.handoverUrl);
+            const res = await (deps.proxyFetch ?? fetch)(target, {
+              method: 'POST', signal: request.signal, redirect: 'error', timeout: false,
+              headers: {
+                authorization: request.headers.get('authorization') ?? '',
+                'content-type': 'application/json',
+                'x-elanous-relay-peer': peer,
+              },
+              body: parsed.raw,
+            } as RequestInit);
+            if (res.ok) {
+              const data = await res.json().catch(() => null) as { parkedEnded?: number } | null;
+              if (typeof data?.parkedEnded === 'number') n += data.parkedEnded;
+            }
+          } catch { /* peer gone */ }
+        }
+      }
       deps.record({ ...base, backend: null, ref: null, outcome: 'closed', code: 'close', ms: 0, parkedEnded: n });
       return json({ ok: true, parkedEnded: n });
     }
@@ -288,6 +419,11 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
       || !messages.every(m => m && typeof m === 'object' && ['system', 'developer', 'user', 'assistant', 'tool'].includes((m as { role?: string }).role ?? '')))
       return refuse('invalid-request', 400, capsule);
     const asked = backendAsked;
+    if (paid && paid.backend !== asked) return refuse('paid-scope', 403, capsule);
+    if (paid && (!deps.policy().spotKey?.backends.includes(asked) || !deps.policy().backends[asked]?.enabled)) return refuse('paid-disabled', 503, capsule);
+    if (paid && deps.policy().backends[asked]?.route !== paid.route) return refuse('paid-route-changed', 403, capsule);
+    if (deps.policy().backends[asked]?.billing === 'credit' && (!paid || !deps.paid)) return refuse('paid-batch-required', 403, capsule, {}, asked);
+    if (paid && deps.policy().backends[asked]?.billing !== 'credit') return refuse('paid-scope', 403, capsule);
     if (spot && !spot.backends.includes(asked)) return refuse('spot-scope', 403, capsule, {}, Object.hasOwn(deps.policy().backends, asked) ? asked : 'unlisted');
     if (!deps.policy().backends[asked] || !deps.refOf(asked)) {
       deps.record({ ...base, backend: asked, ref: null, outcome: 'refused', code: 'unknown-backend', ms: 0 });
@@ -298,40 +434,50 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     request.signal.addEventListener('abort', onGone, { once: true });
     // Review model identity is part of verdict validity, so a pinned turn takes only the asked slot.
     const policy = deps.policy();
-    const pinned = capsule.startsWith(REVIEW_RELAY_CAPSULE_PREFIX) && policy.bodySpill?.review === 'none';
+    const pinned = !!paid || capsule.startsWith(REVIEW_RELAY_CAPSULE_PREFIX) && policy.bodySpill?.review === 'none';
     let slot: Awaited<ReturnType<RelayAdmission['admit']>> | null = null;
     let backendNow = asked;
     const refused: { id: string; why: string }[] = [];
+    const nearFullDetails = new Map<string, string>();
+    const auditReason = (item: { id: string; why: string }, separator = ' ') => `${item.id}${separator}${item.why}${nearFullDetails.has(item.id) ? ` (${nearFullDetails.get(item.id)})` : ''}`;
     let movedWhy: string | null = null;
     let accountWait: string | null = null;
     let routeNow: { ref: string; provider: string } | null = null;
     let pickedNow: CodexAccountPick | null = null;
     const takeAccount = (id: string): { route: { ref: string; provider: string }; picked: CodexAccountPick | null } | { wait: string } | null => {
+      const current = deps.policy().backends[id];
+      if (!current || (current.billing === 'credit') !== !!paid || paid && (id !== paid.backend || current.route !== policy.backends[asked]?.route)) return null;
       const route = deps.refOf(id);
       if (!route) return null;
       const picked = deps.account?.(route.provider, sessionKey) ?? null;
       if (picked && 'wait' in picked) return picked;
       return { route, picked };
     };
+    // A brain outside the shared order is asked for by name: another brain never answers in its place (12-25: two Sonnet runs ended on Gemini).
+    const byNameOnly = !policy.order.includes(asked);
     const askNext = (): { id: string; why: string } | null => {
       // A spot moves inside its own key only: the door is told that every other brain is shut, and its answer is checked again.
       const shut = spot ? Object.keys(policy.backends).filter(b => !spot.backends.includes(b)).map(b => ({ id: b, why: 'not opened by this spot key' })) : [];
-      try { return spot?.backends.length === 1 ? null : deps.next?.([...refused, ...shut]) ?? null; } catch { return null; }
+      try {
+        const next = paid || spot?.backends.length === 1 || byNameOnly ? null : deps.next?.([...refused, ...shut]) ?? null;
+        return next && policy.backends[next.id]?.billing !== 'credit' ? next : null;
+      } catch { return null; }
     };
     // the conversation comes back to its parked turn: it continues on the slot it holds, where it is parked (no new admission)
     const parked = parkedLeases.get(sessionKey);
     let startId: string | null = asked;
     const lentOut = parked?.lent === true;
     let backWaitedMs = 0;
-    const closedToIt = () => !!parked && (pinned ? parked.backend !== asked : !!spot && !spot.backends.includes(parked.backend));
+    const closedToIt = () => !!parked && (policy.backends[parked.backend]?.billing === 'credit' && !paid
+      || (pinned ? parked.backend !== asked : !!spot && !spot.backends.includes(parked.backend)));
     const canGoOn = () => { const a = takeAccount(parked!.backend); return !!a && !('wait' in a); };
-    if (parked && lentOut && !closedToIt() && !deps.admission.check(parked.backend) && canGoOn()) {
+    if (parked && lentOut && !closedToIt() && !deps.admission.check(parked.backend, capsuleKey) && canGoOn()) {
       // It lent its seat while its tool ran: it waits for one ahead of every new body. An account that is full is told at once, below, without a seat.
       if (parked.returning) slot = { ok: false, refusal: 'capsule-busy', detail: 'this conversation is already coming back' };
       else {
         parked.returning = true;
         clearIdle(sessionKey);
-        const coming = deps.admission.admit(parked.backend, capsuleKey, upstream.signal, { returning: true });
+        const coming = deps.admission.admit(parked.backend, capsuleKey, upstream.signal, { returning: true, deferStart: true });
         handOverParked(capsuleKey);
         const back = await coming;
         parked.returning = false;
@@ -345,9 +491,10 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     if (parked && !slot) {
       if (parked.lendTimer) clearTimeout(parked.lendTimer);
       parkedLeases.delete(sessionKey);
+      deps.onParkChange?.();
       // re-checked on resume: the backend went off / cooled / its payer reached the cap (or lost its route or account) while the turn was parked
       // → the parked session ends and its slot goes back; this turn is admitted afresh below (spill · fallback as for any turn)
-      const now_ = deps.admission.check(parked.backend);
+      const now_ = deps.admission.check(parked.backend, capsuleKey);
       const wrongBackend = closedToIt();
       const taken = !wrongBackend && !now_ ? takeAccount(parked.backend) : null;
       if (wrongBackend || now_ || !taken || 'wait' in taken) {
@@ -355,7 +502,7 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
         clearIdle(sessionKey);
         lastBackend.delete(sessionKey);
         const waitWhy = taken && 'wait' in taken ? taken.wait : null;
-        const why = wrongBackend ? `${pinned ? 'review requested' : 'the spot key opens'} ${pinned ? asked : spot!.backends.join(', ')}`
+        const why = wrongBackend ? `the requested backend or key no longer opens ${parked.backend}`
           : now_?.detail ?? (waitWhy !== null ? `the conversation has no account: ${waitWhy}` : `${parked.backend} has no route now`);
         deps.endSession(sessionKey, `The parked turn ended: ${why}.`);
         if (waitWhy !== null) {
@@ -376,7 +523,7 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
       }
     }
     if (!slot && pinned && startId) {
-      const r = await deps.admission.admit(asked, capsuleKey, upstream.signal, { queue: false });
+      const r = await deps.admission.admit(asked, capsuleKey, upstream.signal, { queue: false, deferStart: true });
       if (!r.ok) slot = r;
       else {
         const taken = takeAccount(asked);
@@ -387,11 +534,12 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     }
     // The asked brain first. When it has no room (or no open account) the brain door is told so and names the next one; no answer = queue on the asked one.
     for (let id: string | null = startId; !slot && id;) {
-      const asking = deps.admission.admit(id, capsuleKey, upstream.signal, { queue: false, behindOwn: true });
+      const asking = deps.admission.admit(id, capsuleKey, upstream.signal, { queue: false, behindOwn: true, deferStart: true });
       handOverParked(capsuleKey);
       const r = await asking;
       if (!r.ok && (r.refusal === 'capsule-busy' || r.refusal === 'aborted' || r.gaveWay)) { slot = r; break; }
       let why: string | null = r.ok ? null : r.refusal;
+      if (!r.ok && r.refusal === 'near-full') nearFullDetails.set(id, r.detail);
       if (r.ok) {
         const taken = takeAccount(id);
         if (taken && !('wait' in taken)) { slot = r; backendNow = id; routeNow = taken.route; pickedNow = taken.picked; break; }
@@ -402,13 +550,13 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
       refused.push({ id, why: why! });
       const next = askNext();
       if (!next || spot && !spot.backends.includes(next.id) || refused.some(x => x.id === next.id) || !deps.refOf(next.id)) break;
-      movedWhy = `${refused.map(x => `${x.id} ${x.why}`).join(' · ')} → ${next.why}`;
+      movedWhy = `${refused.map(x => auditReason(x)).join(' · ')} → ${next.why}`;
       id = next.id;
     }
     // A capsule that says it can wait is told at once that every brain is full and when to ask again; an older one queues here.
     const waits = body.waits === true;
     if (!slot && !refused.some(x => x.id === asked && x.why === 'account-wait')) {
-      const r = await deps.admission.admit(asked, capsuleKey, upstream.signal, { queue: !waits });
+      const r = await deps.admission.admit(asked, capsuleKey, upstream.signal, { queue: !waits, deferStart: true });
       if (!r.ok) slot = r;
       else {
         const taken = takeAccount(asked);
@@ -432,11 +580,14 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     }
     if (!slot.ok) {
       request.signal.removeEventListener('abort', onGone);
-      deps.record({ ...base, backend: asked, asked, ref: null, outcome: 'refused', code: slot.refusal, ms: now() - started, ...(lentOut ? { lent: true as const } : {}) });
+      deps.record({ ...base, backend: asked, asked, ref: null, outcome: 'refused', code: slot.refusal, ...(refused.length ? { why: refused.map(x => auditReason(x, ': ')).join(' · ') } : slot.refusal === 'near-full' ? { why: `near-full (${slot.detail})` } : {}), ms: now() - started, ...(lentOut ? { lent: true as const } : {}) });
       const status = refusalStatus[slot.refusal];
       return json({ error: { code: slot.refusal, status, retryable: pinned && (status === 429 || status === 503), detail: `${slot.detail}${refused.length ? ` · tried ${refused.map(x => `${x.id}:${x.why}`).join(' ')}` : ''}`,
         ...(waits && (slot.refusal === 'saturated' || slot.refusal === 'capsule-busy' || refused.some(x => x.why === 'saturated')) ? { retryAfterSec: policy.fullRetrySec, retryForSec: Math.max(policy.queueWaitSec, pinned ? 0 : policy.bodyFullWaitSec) } : {}) } }, status);
     }
+    deps.admission.confirmStarted(backendNow, capsuleKey);
+    const turnId = randomUUID();
+    runningTurns.set(turnId, { id: turnId, began: new Date(now()).toISOString() });
     const lease = slot;
     // the capsule came back: its parked turn continues (a refused ask above left the idle timer running — no orphan)
     clearIdle(sessionKey);
@@ -459,10 +610,41 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     if (typeof wire.temperature === 'number' && wire.temperature >= 0 && wire.temperature <= 2) opts.temperature = wire.temperature;
     if (typeof wire.reasoningEffort === 'string' && ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(wire.reasoningEffort)) opts.reasoningEffort = wire.reasoningEffort as LLMOpts['reasoningEffort'];
 
+    let paidTurn: string | undefined;
+    if (paid) {
+      const failPaid = (code: string, status: number, detail?: string) => {
+        runningTurns.delete(turnId);
+        lease.release();
+        request.signal.removeEventListener('abort', onGone);
+        deps.endSession(sessionKey, 'The paid turn was not admitted.');
+        return refuse(code, status, capsule, detail ? { detail } : {}, backend);
+      };
+      const renewed = asPaid();
+      if (renewed?.batch !== paid.batch || renewed.backend !== paid.backend || renewed.route !== paid.route) return failPaid('unauthorized', 401);
+      if (paidSettlementFailures.has(paid.batch)) return failPaid('paid-budget', 503, 'turn cost could not be recorded');
+      opts.subscriptionOnly = false;
+      opts.maxTokens = Math.min(opts.maxTokens ?? policy.contextTokens, policy.contextTokens);
+      let reservation: Awaited<ReturnType<NonNullable<BrainRelayDeps['paid']>['reserve']>>;
+      try { reservation = await deps.paid!.reserve(paid.batch, backend, messages as LLMMessage[], opts); }
+      catch { reservation = { ok: false, reason: 'budget unavailable' }; }
+      if (!reservation.ok) return failPaid('paid-budget', 403, reservation.reason);
+      if (!reservation.turn) return failPaid('paid-budget', 503, 'budget unavailable');
+      paidTurn = reservation.turn;
+      const afterWait = asPaid();
+      const latest = deps.policy();
+      if (request.signal.aborted || afterWait?.batch !== paid.batch || afterWait.backend !== paid.backend || afterWait.route !== paid.route
+        || !latest.enabled || !latest.spotKey?.backends.includes(backend) || !latest.backends[backend]?.enabled
+        || latest.backends[backend]?.route !== policy.backends[backend]?.route || latest.backends[backend]?.billing !== 'credit') {
+        try { deps.paid!.settle(paidTurn, null); } catch { paidSettlementFailures.add(paid.batch); }
+        return failPaid('unauthorized', 401);
+      }
+    }
+
     const enc = new TextEncoder();
     const usage: LLMUsage = {};
     let account: string | undefined;
     let toolCalls = 0;
+    const turnOver = picked ? deps.accountTurn?.(picked.account) : undefined;
     let finished = false;
     let upstreamError: string | undefined;
     let ctrl: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -483,13 +665,18 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     let processFree = false;
     const release = (o?: { toOwn?: boolean }) => { if (!released) { released = true; lease.release(o); } };
     const end = (outcome: RelayOutcome, code?: string) => {
-      if (finished) return;
+      if (finished) return false;
       finished = true;
+      runningTurns.delete(turnId);
+      turnOver?.();
       clearTimeout(turnTimer);
+      const costUsd = outcome === 'ok' && typeof usage.reportedCostUsd === 'number' && Number.isFinite(usage.reportedCostUsd) && usage.reportedCostUsd >= 0 ? usage.reportedCostUsd : null;
+      let countedUsd: number | undefined;
+      if (paidTurn) { try { const counted = deps.paid!.settle(paidTurn, costUsd, outcome === 'ok' ? { route: paid!.route, usage } : undefined); if (costUsd === null && typeof counted === 'number') countedUsd = counted; } catch { paidSettlementFailures.add(paid!.batch); outcome = 'error'; code = 'paid-settlement-failed'; } }
       // a failed / timed-out / abandoned turn leaves nothing parked for this session on HQ (its idle timer was cleared on admission)
       if (outcome !== 'ok') { lastBackend.delete(sessionKey); deps.endSession(sessionKey, `The relayed turn ended: ${code ?? outcome}.`); }
       request.signal.removeEventListener('abort', onGone);
-      deps.record({ ...base, backend, ...moved, ...(account ? { account } : {}), ref, outcome, ...(code ? { code } : {}), ms: now() - started, waitedMs: lease.waitedMs, ...(lentOut ? { lent: true as const } : {}),
+      deps.record({ ...base, backend, ...moved, ...(paid ? { batch: paid.batch, asker: paid.asker ?? 'unnamed', route: policy.backends[backend]?.route, costUsd, ...(countedUsd === undefined ? {} : { countedUsd }) } : {}), ...(account ? { account } : {}), ref, outcome, ...(code ? { code } : {}), ms: now() - started, waitedMs: lease.waitedMs, ...(lentOut ? { lent: true as const } : {}),
         inputTokens: usage.inputTokens ?? null, outputTokens: usage.outputTokens ?? null,
         ...(usage.cacheReadInputTokens == null ? {} : { cacheReadInputTokens: usage.cacheReadInputTokens }), toolCalls, ...(upstreamError ? { error: upstreamError } : {}) });
       // a turn that ended on tool calls is parked on HQ — it is ended if the capsule does not come back in time
@@ -499,6 +686,7 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
         const parked = { release: release as ((o?: { toOwn?: boolean }) => void) | undefined, handOver: undefined as (() => void) | undefined, capsuleKey, backend, movedWhy: backend !== asked ? movedWhy : null, lent: false, lendTimer: undefined as ReturnType<typeof setTimeout> | undefined };
         parkedLeases.set(sessionKey, parked);
         armIdle(sessionKey, peer, capsule);
+        deps.onParkChange?.();
         if (processFree && deps.policy().toolSeatLentMax > 0) {
           const lendLater = () => {
             parked.lendTimer = setTimeout(() => lend(), deps.policy().toolSeatKeepSec * 1000);
@@ -512,12 +700,14 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
             const giveBack = parked.release;
             parked.release = undefined;
             giveBack?.({ toOwn });
+              deps.onParkChange?.();
           };
           parked.handOver = () => { if (!mayLend()) return; if (parked.lendTimer) clearTimeout(parked.lendTimer); lend(true); };
           lendLater();
           handOverParked(capsuleKey);
         }
       }
+      return outcome === 'ok';
     };
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -529,7 +719,9 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
           processFree = provider.processFreeBetweenTurns === true;
           if (!provider.streamChat) throw Object.assign(new Error(`${provider.name} cannot stream tool calls`), { status: 501 });
           let reply = '';
-          for await (const event of provider.streamChat(messages as LLMMessage[], { ...opts, onUsage: (u) => Object.assign(usage, u), onResolvedAccount: (name) => { account = accountMark(name); } }) as AsyncIterable<LLMStreamEvent>) {
+          // sealed reasoning opens only for the account that made it, so a moved conversation goes on from its words and tool results
+          const said = picked?.moved ? (messages as LLMMessage[]).map(({ codexReasoningItems: _sealed, ...m }) => m) : messages as LLMMessage[];
+          for await (const event of provider.streamChat(said, { ...opts, onUsage: (u) => Object.assign(usage, u), onResolvedAccount: (name) => { account = accountMark(name); } }) as AsyncIterable<LLMStreamEvent>) {
             if (upstream.signal.aborted) break;
             if (event.type === 'usage') Object.assign(usage, event.usage);
             if (event.type === 'tool_call') toolCalls++;
@@ -551,13 +743,21 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
               end('error', 'quota');
               return;
             }
-            send({ done: { usage, ms: now() - started } });
-            end('ok');
+            if (paid && !toolCalls && !reply.trim() && !usage.outputTokens && typeof usage.reportedCostUsd !== 'number') {
+              // On 12-26 an answer came with no tokens and no price, and it ended a batch that had spent one cent. The body asks once more.
+              end('error', 'empty-answer');
+              send(paidSettlementFailures.has(paid.batch) ? { error: { code: 'paid-settlement-failed', status: 503, retryable: false, detail: 'The turn cost could not be recorded.' } }
+                : { error: { code: 'empty-answer', status: 502, retryable: true, detail: 'The vendor sent an empty answer.' } });
+            } else {
+              if (end('ok')) send({ done: { usage, ms: now() - started } });
+              else send({ error: { code: 'paid-settlement-failed', status: 503, retryable: false, detail: 'The turn cost could not be recorded.' } });
+            }
           }
         } catch (e) {
           upstreamError = redactSecretText(String((e as Error)?.message ?? e)).slice(0, 200);
           const limit = isLimitError(e);
-          if (limit && picked && deps.accountFull) deps.accountFull(picked.account, now() + deps.policy().cooldownSec * 1000);
+          if (limit && picked && deps.accountCrowded && isMomentLimit(e)) deps.accountCrowded(picked.account, deps.policy().fullRetrySec * 1000, deps.policy().cooldownSec * 1000);
+          else if (limit && picked && deps.accountFull) deps.accountFull(picked.account, now() + deps.policy().cooldownSec * 1000);
           else if (limit) deps.admission.coolDown(backend, String((e as Error)?.message ?? e).slice(0, 160));
           const status = typeof (e as { status?: unknown })?.status === 'number' ? (e as { status: number }).status : 502;
           // only a message of our own making goes back — a vendor error text could name an account
@@ -565,15 +765,32 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
           send({ error: { code: limit ? 'limit' : 'upstream-failed', status, retryable: true, detail: limit ? `${backend} answered a usage limit` : `${backend} turn failed (${status})` } });
           end(upstream.signal.aborted ? 'aborted' : 'error', limit ? 'limit' : 'upstream-failed');
         } finally {
-          if (!keepForPark) release();
           try { controller.close(); } catch { /* already closed */ }
+          if (!keepForPark) { release(); deps.onParkChange?.(); }
         }
       },
       cancel() { upstream.abort(); end('aborted', 'capsule-gone'); },
     });
     return new Response(stream, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } });
   }
-  return { handle, idleTimers };
+  return {
+    handle,
+    idleTimers,
+    parkedKeys: () => [...parkedLeases.keys()],
+    endAllParked: (reason: string) => {
+      let n = 0;
+      for (const [k, p] of [...parkedLeases.entries()]) {
+        clearIdle(k);
+        lastBackend.delete(k);
+        parkedLeases.delete(k);
+        if (p.lendTimer) clearTimeout(p.lendTimer);
+        p.release?.();
+        n += deps.endSession(k, reason);
+      }
+      if (n > 0) deps.onParkChange?.();
+      return n;
+    },
+  };
 }
 
 /** Tailnet peer address check (100.64.0.0/10 · fd7a:115c:a1e0::/48 · loopback only when `allowLoopback` — tests and the sim). */

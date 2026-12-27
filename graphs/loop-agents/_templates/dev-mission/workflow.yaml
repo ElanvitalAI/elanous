@@ -1,14 +1,20 @@
 # The dev-mission Elan's own workflow (graph runner v2 YAML · upper supervise layer) — each unit walks the harness graph once (the
 # body · run-doctor supervises inside), then the done-when judge. The supervise tick may add an in-vocabulary node itself (L2).
-graph_id: elan-dev-mission
-version: 1
-entry_node: body
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: elan-dev-mission
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: body
+terminal: [ done, failed ]
 nodes:
-  - { node_id: body, kind: agent, recipe: 'handler:elan-graph', max_visits: 1, input: { graph: graphs/journey/ta-journey.yaml } }
-  - { node_id: judge, kind: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { id: body, type: agent, recipe: 'handler:elan-graph', max_visits: 1, with: { graph: graphs/journey/ta-journey.yaml } }
+  - { id: judge, type: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
+  - { id: done, type: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { id: failed, type: gate, recipe: 'handler:elan-end', max_visits: 1 }
 edges:
   - { from: body, on: outcome, map: { ok: judge, fail: failed } }
   - { from: judge, on: outcome, map: { ok: done, fail: failed } }

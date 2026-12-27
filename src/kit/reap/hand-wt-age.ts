@@ -16,13 +16,16 @@
 //          ⊕ the host's world row (`eln world` · kit resource-facts) / 판단 근거 = hand_wt_age (YAML) — age, pressure, caches,
 //          hold and release are values there / 수복과 인계 = the pass removes (a dirty tree's patch first) · the hold takes the
 //          host out of routing and puts it back · a host still held past the guardian's case SLA → the L0 (detector hand-disk).
-import { checkoutsIn, originAsker, startsOf } from './origin-saved.js';
+import { checkoutsIn, originAsker, originSavedAt, startsOf } from './origin-saved.js';
+import { COMMIT_UNKNOWN, KEPT_COPY, markFolderCommitOutcome, recordFolderCommitBeforeRemove, removedFoldersLedgerPath } from './removed-commit-ledger.js';
 import { salvageTree } from './salvage-tree.js';
 import { ignoredWork } from './worktree-reclaim.js';
 import type { DeletionList } from './listed-first.js';
-import { checkoutHolds, missionIndex, missionProtection, reapMissionWorktrees } from './mission-worktrees.js';
+import { checkoutHolds, missionIndex, reapMissionWorktrees } from './mission-worktrees.js';
+import { reapFleetCapsules } from './fleet-capsule.js';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statfsSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statfsSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -46,6 +49,7 @@ export interface HandWtAgePolicy {
   readonly salvageDir: string;
   readonly salvageMaxMb: number;
   readonly originAskSec: number;
+  readonly originUnaskedNotifyAbove: number;
   readonly hostTimeoutSec: number;
   readonly runStaleMin: number;
   /** a folder stands on the list this long before a pass deletes it */
@@ -84,6 +88,7 @@ export function parseHandWtAgePolicy(yamlText: string): HandWtAgePolicy {
     salvageDir,
     salvageMaxMb: pos(raw.salvage_max_mb, 'salvage_max_mb'),
     originAskSec: pos(raw.origin_ask_sec, 'origin_ask_sec') || fail('origin_ask_sec must be positive'),
+    originUnaskedNotifyAbove: pos(raw.origin_unasked_notify_above, 'origin_unasked_notify_above'),
     hostTimeoutSec: pos(raw.host_timeout_sec, 'host_timeout_sec'),
     runStaleMin: pos(raw.run_stale_min, 'run_stale_min'),
     listedForMin: pos(raw.listed_for_min, 'listed_for_min'),
@@ -176,6 +181,11 @@ export function cachePathUnderHome(entry: string, home: string): string | null {
 
 // ── the host pass ────────────────────────────────────────────────────────────────────────────────────────────────────
 
+export interface RemovedFolderCommit {
+  readonly folder: string;
+  readonly commit: string;
+}
+
 export interface HandWtAgeReceipt {
   readonly schema: 'hand-wt-age-receipt/1';
   readonly at: string;
@@ -185,15 +195,19 @@ export interface HandWtAgeReceipt {
   readonly cutoff: string;
   readonly freeMbBefore: number | null;
   readonly freeMbAfter: number | null;
+  readonly disks?: readonly { readonly path: string; readonly freeMb: number | null }[];
   /** measured by free space (before → after) — the trees' own sizes are never walked */
   readonly freedBytes: number;
   readonly trees: number;
   readonly removed: readonly string[];
+  readonly removedCommits?: readonly RemovedFolderCommit[];
   readonly salvaged: readonly string[];
   readonly kept: Readonly<Record<string, number>>;
   readonly caches: readonly string[];
   /** hand folders kept because origin does not have their commit: somebody must push or fetch it before the space comes back */
   readonly onlyHere?: readonly string[];
+  /** folders kept because origin could not answer for them */
+  readonly originUnasked?: readonly string[];
   /** may go, but no earlier pass named them (LISTED-BEFORE-DELETED): the next pass after listed_for_min may delete them */
   readonly waiting?: readonly string[];
   /** set when the pass refused to remove anything (busy paths unverified …) */
@@ -203,9 +217,14 @@ export interface HandWtAgeReceipt {
 export interface HandWtAgeDeps {
   readonly now: () => Date;
   readonly freeMb: (path: string) => number | null;
+  readonly device?: (path: string) => number;
   readonly busyPaths: () => readonly string[];
   readonly git: (args: readonly string[], cwd: string, timeoutMs?: number, env?: Readonly<Record<string, string>>) => { status: number; stdout: string };
   readonly removeDir: (path: string) => boolean;
+  readonly notifyGuardian?: (folders: readonly string[], info: { readonly at: string; readonly root: string; readonly threshold: number }) => void;
+  /** Injectable network boundary for the HQ bundle receiver. */
+  readonly hqBundleTransport?: import('./fleet-hq-save.js').HqBundleTransport;
+  readonly hqHost?: () => string | null;
 }
 
 export const liveHandWtAgeDeps: HandWtAgeDeps = {
@@ -220,6 +239,40 @@ export const liveHandWtAgeDeps: HandWtAgeDeps = {
 };
 
 const isDir = (p: string): boolean => { try { return lstatSync(p).isDirectory(); } catch { return false; } };
+
+/** Measure each configured place, following missing paths to their nearest existing ancestor. */
+function measureDisks(root: string, home: string, p: HandWtAgePolicy, deps: Pick<HandWtAgeDeps, 'freeMb' | 'device'>) {
+  const fleet = cachePathUnderHome(p.pressure.fleetBatchRoot, home);
+  const places = [...new Set([root, ...(fleet ? [fleet] : []), home])];
+  const readings = places.map(path => {
+    let probe = resolve(path);
+    try {
+      let device: number;
+      for (;;) {
+        try { device = deps.device ? deps.device(probe) : statSync(probe).dev; break; }
+        catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT' || dirname(probe) === probe) throw e;
+          probe = dirname(probe);
+        }
+      }
+      const freeMb = deps.freeMb(probe);
+      return { path, freeMb: typeof freeMb === 'number' && Number.isFinite(freeMb) ? freeMb : null, device };
+    } catch { return { path, freeMb: null, device: null }; }
+  });
+  const valid = readings.flatMap(r => r.freeMb === null ? [] : [r.freeMb]);
+  return { readings, freeMb: valid.length ? Math.min(...valid) : null };
+}
+
+function freedAcrossDisks(before: ReturnType<typeof measureDisks>, after: ReturnType<typeof measureDisks>): number {
+  const seen = new Set<number>(); let freed = 0;
+  for (const b of before.readings) {
+    if (b.device === null || b.freeMb === null || seen.has(b.device)) continue;
+    const a = after.readings.find(r => r.path === b.path && r.device === b.device && r.freeMb !== null);
+    if (!a || a.freeMb === null) continue;
+    seen.add(b.device); freed += Math.max(0, a.freeMb - b.freeMb) * MIB;
+  }
+  return freed;
+}
 
 /** The hand trees under a hand root: <root>/<SEAT>/<tree_dir>/<x> and <root>/<SEAT>/<x> that hold a `.git` (seat folders
  *  starting with `_` or `.` — salvage · job scratch — are not seats). */
@@ -339,8 +392,8 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   const now = deps.now(); const at = now.toISOString();
   const root = resolve(input.root);
   const home = input.homeDir ?? homedir();
-  const disk = (input.stateRoot || input.homeDir) && !existsSync(root) ? home : root;
-  const freeMbBefore = deps.freeMb(disk);
+  const before = measureDisks(root, home, p, deps);
+  const freeMbBefore = before.freeMb;
   const mode = handWtMode(freeMbBefore, p);
   const cutoffMs = handWtCutoffMs(now.getTime(), mode, p);
   const trees = listHandTrees(root, p);
@@ -348,17 +401,19 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   const bump = (why: string) => { kept[why] = (kept[why] ?? 0) + 1; };
   const removed: string[] = []; const salvaged: string[] = []; const caches: string[] = [];
   /** A dry run shows it, a pass deletes it only when an earlier pass named it. */
-  const mayGo = (path: string): boolean => {
-    if (!input.list || input.list.named(path) || !input.apply) return true;
+  const mayGo = (path: string, version?: string): boolean => {
+    if (!input.list || input.list.named(path, version) || !input.apply) return true;
     bump('not-listed-before'); return false;
   };
-  const base = { schema: 'hand-wt-age-receipt/1' as const, at, root, apply: input.apply, mode, cutoff: new Date(cutoffMs).toISOString(), freeMbBefore, trees: trees.length };
+  const base = { schema: 'hand-wt-age-receipt/1' as const, at, root, apply: input.apply, mode, cutoff: new Date(cutoffMs).toISOString(), freeMbBefore, trees: trees.length, disks: before.readings.map(({ path, freeMb }) => ({ path, freeMb })) };
   const ask = originAsker(deps, p.originAskSec * 1_000);   // not-policy: seconds to ms
   let busy: readonly string[];
   try { busy = deps.busyPaths(); } catch (e) {
     return { ...base, freeMbAfter: freeMbBefore, freedBytes: 0, removed, salvaged, kept: { 'busy-unverified': trees.length }, caches, refused: `busy paths unverified (${e instanceof Error ? e.message.slice(0, 120) : String(e)})` };
   }
-  const records = missionIndex(input.stateRoot ?? prodInstanceRoot(home));
+  const stateRoot = input.stateRoot ?? (input.homeDir ? prodInstanceRoot(home) : join(root, '.elanous-reap'));
+  const ledgerPath = removedFoldersLedgerPath(stateRoot);
+  const records = missionIndex(stateRoot);
   const working = [...records ?? []].filter(([, r]) => r.status === 'running').map(([cwd]) => cwd);
   const obs: HandTreeObs[] = trees.map((t) => {
     if (!records || working.some(cwd => cwd === t || cwd.startsWith(`${t}/`))) return { path: t, recent: false, busy: false, dirty: false, mission: records ? true : null };
@@ -374,8 +429,15 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   });
   const salvageDest = join(root, p.salvageDir, at.slice(0, 10).replace(/-/g, ''));
   const onlyHere: string[] = [];
+  const originUnasked: string[] = [];
+  const removedCommits: RemovedFolderCommit[] = [];
   for (const v of planHandTrees(obs, p)) {
-    if (v.verdict === 'keep') { bump(v.why); if (v.why === 'commits-only-here') onlyHere.push(v.path); continue; }
+    if (v.verdict === 'keep') {
+      bump(v.why);
+      if (v.why === 'commits-only-here') onlyHere.push(v.path);
+      if (v.why === 'origin-unasked') originUnasked.push(v.path);
+      continue;
+    }
     // git calls a folder with ignored files clean, and neither the save nor the removal says a word about them. They are not saved: a key or a
     // login would then exist twice. `matching` names an ignored folder once, and `all` finds one inside a new folder too.
     const st = deps.git(['--no-optional-locks', 'status', '--porcelain', '-z', '--ignored=matching', '--untracked-files=all'], v.path);
@@ -387,58 +449,50 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
       const s = salvageOrphan(v.path, root, salvageDest, p);
       if (!s.ok) { bump(s.why); continue; }
       salvaged.push(v.path);
+      const row = { folder: v.path, commit: COMMIT_UNKNOWN }, kept = recordFolderCommitBeforeRemove(ledgerPath, { ...row, where: `${KEPT_COPY}${join(salvageDest, `${relative(root, v.path).split('/').join('__')}.orphan`)}`, by: 'hand-wt-age', at });
+      if (!kept.ok) { bump(kept.why); continue; }
+      const gone = removeTree(v.path, root, deps);
+      markFolderCommitOutcome(ledgerPath, { ...row, ok: gone });
+      if (gone) { removed.push(v.path); removedCommits.push({ folder: v.path, commit: COMMIT_UNKNOWN }); } else bump('remove-failed');
+      continue;
     }
+    const head = deps.git(['rev-parse', '--verify', 'HEAD'], v.path);
+    const commit = head.status === 0 ? head.stdout.trim() : '';
+    const where = commit ? originSavedAt(ask, v.path, commit) : null;
+    if (!commit || !where) { bump('origin-unasked'); originUnasked.push(v.path); continue; }
     if (v.verdict === 'salvage-remove') {
       const s = salvageTree(v.path, root, salvageDest, p.salvageMaxMb * MIB, deps);
       if (!s.ok) { bump(s.why); continue; }
       salvaged.push(v.path);
     }
-    if (removeTree(v.path, root, deps)) removed.push(v.path); else bump('remove-failed');
+    const recorded = recordFolderCommitBeforeRemove(ledgerPath, { folder: v.path, commit, where, by: 'hand-wt-age', at });
+    if (!recorded.ok) { bump(recorded.why); continue; }
+    const headNow = deps.git(['rev-parse', '--verify', 'HEAD'], v.path);
+    if (headNow.status !== 0 || headNow.stdout.trim() !== commit) {
+      markFolderCommitOutcome(ledgerPath, { folder: v.path, commit, ok: false, error: 'head-changed' });
+      bump('head-changed');
+      continue;
+    }
+    const ok = removeTree(v.path, root, deps);
+    markFolderCommitOutcome(ledgerPath, { folder: v.path, commit, ok, ...(ok ? {} : { error: 'remove-failed' }) });
+    if (ok) { removed.push(v.path); removedCommits.push({ folder: v.path, commit }); } else bump('remove-failed');
   }
   const fleet = cachePathUnderHome(p.pressure.fleetBatchRoot, home);
   if (fleet && (input.stateRoot || input.homeDir)) reapMissionWorktrees({
-    fleet, records, apply: input.apply,
+    fleet, stateRoot, records, apply: input.apply,
     cutoff: now.getTime() - p.missionIdleHours * MS_PER_HOUR, cap: p.maxRemovePerRun,
-    busy, deps, ask, removed, keep: bump, mayGo,
+    busy, deps, ask, removed, removedCommits, keep: bump, onOriginUnasked: (folder) => originUnasked.push(folder), mayGo,
     saveToOrigin: p.saveEndedToOrigin, saveMaxBytes: p.salvageMaxMb * MIB, originTimeoutMs: p.originAskSec * 1_000,
+  });
+  if (fleet && (input.stateRoot || input.homeDir)) reapFleetCapsules({
+    // On a nearly full disk the tree of a finished capsule does not wait the quiet hours (#55733 had dropped this by accident).
+    fleet, stateRoot: input.stateRoot ?? prodInstanceRoot(home), cutoff: now.getTime() - (mode === 'pressure' ? p.pressure.fleetBatchMaxAgeHours : p.missionIdleHours) * MS_PER_HOUR,
+    apply: input.apply, cap: p.maxRemovePerRun, maxBytes: p.salvageMaxMb * MIB,
+    busy, deps, ask, removed, removedCommits, keep: bump, onOriginUnasked: (folder) => originUnasked.push(folder), mayGo, listPresent: Boolean(input.list), recent: (tree, cutoff) => hasRecentChange(tree, cutoff, p.mtimeScanDepth, p.mtimeSkipDirs),
   });
   if (mode === 'pressure' || (freeMbBefore !== null && freeMbBefore < (input.fleetBelowMb ?? 0))) {
     // Above the pressure line there is time: a finished folder keeps the same quiet hours as a finished mission.
     const fleetIdleMs = (mode === 'pressure' ? p.pressure.fleetBatchMaxAgeHours : p.missionIdleHours) * MS_PER_HOUR;
-    /** a finished mission capsule (its launcher pid gone): the receipts are kept, a clean tree/ worktree is removed by git, then the
-     *  folder · a dirty or unreadable tree, a live pid, a busy path or a recent change keeps it (never removed unsaved). */
-    const reapMissionCapsule = (batch: string, name: string): void => {
-      if (busy.some((b) => matchesBusyEntry(batch, b))) { bump('busy'); return; }
-      const recent = hasRecentChange(batch, now.getTime() - fleetIdleMs, p.mtimeScanDepth, p.mtimeSkipDirs);
-      if (recent !== false) { bump(recent === null ? 'mtime-unreadable' : 'recent'); return; }
-      // «what we cannot read, we do not delete»: an unreadable · empty · non-numeric pid cannot prove the launcher ended
-      let raw: string;
-      try { raw = readFileSync(join(batch, 'launch.pid'), 'utf8').trim(); } catch { bump('fleet-pid-unreadable'); return; }
-      if (!/^[1-9][0-9]*$/u.test(raw)) { bump('fleet-pid-unreadable'); return; }
-      if (pidAlive(Number(raw))) { bump('busy'); return; }
-      const tree = join(batch, 'tree');
-      const hasTree = existsSync(join(tree, '.git'));
-      // a tree/ folder that is not a checkout git can read (no .git · or git fails) is kept — its files cannot be proven saved
-      if (existsSync(tree) && !hasTree) { bump('fleet-tree-unreadable'); return; }
-      if (hasTree) {
-        try {
-          const why = missionProtection(tree, records, deps, ask);
-          if (why) { bump(why === 'fleet-tree-unreadable' && isOrphanTree(tree) ? 'fleet-tree-orphan' : why); return; }
-        } catch { bump('fleet-tree-unreadable'); return; }
-      }
-      const keep = ['receipt.json', 'result.md', 'prompt.txt', 'launch.log'].filter((f) => statSync(join(batch, f), { throwIfNoEntry: false })?.isFile());
-      try {
-        if (keep.some((f) => statSync(join(batch, f)).size > MIB)) { bump('fleet-receipt-oversized'); return; }
-        if (!mayGo(batch)) return;
-        if (input.apply) {
-          mkdirSync(salvageDest, { recursive: true });
-          for (const f of keep) writeFileSync(join(salvageDest, `fleet__${name}.${f}`), readFileSync(join(batch, f)), { flag: 'wx' });
-          if (hasTree && !removeTree(tree, fleet!, deps)) { bump('remove-failed'); return; }
-          if (!deps.removeDir(batch)) { bump('remove-failed'); return; }
-        }
-        removed.push(batch);
-      } catch { bump('fleet-salvage-failed'); }
-    };
     if (fleet && lstatSync(fleet, { throwIfNoEntry: false })?.isDirectory()) {
       for (const entry of readdirSync(fleet, { withFileTypes: true })) {
         if (!entry.isDirectory() || !/^fc-[a-zA-Z0-9_-]+$/.test(entry.name)) continue;
@@ -449,7 +503,7 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
         // launch.pid · receipt.json · result.md · a linked worktree at tree/) never had goals.json ⊕ batch.rc, so 310 finished capsules
         // (each a full checkout) were skipped without a word while the disk sat at 100 %. Its own branch below · any other layout is
         // counted (fleet-layout-unknown), never silently passed over.
-        if (statSync(join(batch, 'launch.pid'), { throwIfNoEntry: false })?.isFile()) { reapMissionCapsule(batch, entry.name); continue; }
+        if (existsSync(join(batch, 'launch.pid')) || existsSync(join(batch, 'tree'))) continue;
         if (!statSync(goals, { throwIfNoEntry: false })?.isFile() || !statSync(rc, { throwIfNoEntry: false })?.isFile()) { bump('fleet-layout-unknown'); continue; }
         if (busy.some((b) => matchesBusyEntry(batch, b))) { bump('busy'); continue; }
         const fleetCutoffMs = now.getTime() - fleetIdleMs;
@@ -466,16 +520,47 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
           const origin = ask(checkout, startsOf(checkout, isDir(join(checkout, '.git')), deps));
           return origin === 'saved' ? null : origin === 'unasked' ? 'origin-unasked' : 'commits-only-here';
         }).find((w) => w !== null);
-        if (why) { bump(why); continue; }
+        if (why) { if (why === 'origin-unasked') originUnasked.push(batch); bump(why); continue; }
         // Fail closed on oversized or unreadable receipts rather than deleting evidence.
         try {
           if (statSync(goals).size > MIB || statSync(rc).size > MIB) { bump('fleet-receipt-oversized'); continue; }
           if (!mayGo(batch)) continue;
           if (input.apply) {
+            const commits: Array<{ folder: string; commit: string; where: string }> = [];
+            let missing: string | null = null;
+            for (const checkout of checkouts) {
+              const head = deps.git(['rev-parse', '--verify', 'HEAD'], checkout);
+              const commit = head.status === 0 ? head.stdout.trim() : '';
+              const where = commit ? originSavedAt(ask, checkout, commit) : null;
+              if (!commit || !where) { missing = 'origin-unasked'; break; }
+              commits.push({ folder: checkout, commit, where });
+            }
+            if (missing) { if (missing === 'origin-unasked') originUnasked.push(batch); bump(missing); continue; }
+            if (!commits.length) commits.push({ folder: batch, commit: COMMIT_UNKNOWN, where: `${KEPT_COPY}${join(salvageDest, `fleet__${entry.name}.goals.json`)}` });   // it holds no checkout
+            let writeErr: string | null = null;
+            for (const c of commits) {
+              const rec = recordFolderCommitBeforeRemove(ledgerPath, { ...c, by: 'fleet-batch', at });
+              if (!rec.ok) { writeErr = rec.why; break; }
+            }
+            if (writeErr) { bump(writeErr); continue; }
+            let changed = false;
+            for (const c of commits) {
+              if (c.commit === COMMIT_UNKNOWN) continue;
+              const headNow = deps.git(['rev-parse', '--verify', 'HEAD'], c.folder);
+              if (headNow.status !== 0 || headNow.stdout.trim() !== c.commit) { changed = true; break; }
+            }
+            if (changed) {
+              for (const c of commits) markFolderCommitOutcome(ledgerPath, { folder: c.folder, commit: c.commit, ok: false, error: 'head-changed' });
+              bump('head-changed');
+              continue;
+            }
             mkdirSync(salvageDest, { recursive: true });
             writeFileSync(join(salvageDest, `fleet__${entry.name}.goals.json`), readFileSync(goals), { flag: 'wx' });
             writeFileSync(join(salvageDest, `fleet__${entry.name}.batch.rc`), readFileSync(rc), { flag: 'wx' });
-            if (!deps.removeDir(batch)) { bump('remove-failed'); continue; }
+            const ok = deps.removeDir(batch);
+            for (const c of commits) markFolderCommitOutcome(ledgerPath, { folder: c.folder, commit: c.commit, ok, ...(ok ? {} : { error: 'remove-failed' }) });
+            if (!ok) { bump('remove-failed'); continue; }
+            for (const c of commits) removedCommits.push({ folder: c.folder, commit: c.commit });
           }
           removed.push(batch);
         } catch { bump('fleet-salvage-failed'); }
@@ -487,23 +572,92 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
       if (!input.apply || deps.removeDir(abs)) caches.push(abs);
     }
   }
-  const freeMbAfter = deps.freeMb(disk);
-  const freedBytes = input.apply && freeMbBefore !== null && freeMbAfter !== null ? Math.max(0, freeMbAfter - freeMbBefore) * MIB : 0;
-  return { ...base, freeMbAfter, freedBytes, removed, salvaged, kept, caches, ...(onlyHere.length ? { onlyHere } : {}), ...(input.apply && input.list ? { waiting: [...input.list.waiting] } : {}) };
+  const uniqueOriginUnasked = [...new Set(originUnasked)];
+  if (input.apply && uniqueOriginUnasked.length > p.originUnaskedNotifyAbove) {
+    if (deps.notifyGuardian) {
+      deps.notifyGuardian(uniqueOriginUnasked, { at, root, threshold: p.originUnaskedNotifyAbove });
+    } else {
+      try {
+        const { openMsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+        const store = openMsgStore(join(stateRoot, 'msg', 'messages.db'));
+        try {
+          const digest = createHash('sha256').update(JSON.stringify({ at, root, folders: uniqueOriginUnasked })).digest('hex').slice(0, 16);
+          store.postIdempotent(`hand-wt-age:origin-unasked:${digest}`, {
+            from: 'HAND-WT-AGE',
+            to: 'GUARDIAN',
+            kind: 'alert',
+            intent: 'alert',
+            refs: ['hand-wt-age:origin-unasked'],
+            body: `[hand-wt-age] origin could not answer for ${uniqueOriginUnasked.length} folders (threshold ${p.originUnaskedNotifyAbove}) under ${root}: ${uniqueOriginUnasked.join(', ')}`,
+          });
+        } finally {
+          store.close();
+        }
+      } catch { /* mail store unavailable: receipt still records originUnasked */ }
+    }
+  }
+  const after = measureDisks(root, home, p, deps);
+  const freeMbAfter = after.freeMb;
+  const freedBytes = input.apply ? freedAcrossDisks(before, after) : 0;
+  return {
+    ...base,
+    freeMbAfter,
+    freedBytes,
+    removed,
+    ...(input.apply ? { removedCommits } : {}),
+    salvaged,
+    kept,
+    caches,
+    ...(onlyHere.length ? { onlyHere } : {}),
+    ...(uniqueOriginUnasked.length ? { originUnasked: uniqueOriginUnasked } : {}),
+    ...(input.apply && input.list ? { waiting: [...input.list.waiting] } : {}),
+  };
 }
 
 // ── the receipt file ⊕ one pass at a time (the guardian starts it detached and harvests it on its next spawn) ────────────
 
 export const handWtAgeReceiptPath = (instanceRoot: string): string => join(instanceRoot, 'loops', 'hand-wt-age.json');
+export const handWtAgeReceiptLogPath = (instanceRoot: string): string => join(instanceRoot, 'loops', 'hand-wt-age.jsonl');
+export const receiptLogPathFor = (file: string): string => (file.endsWith('.json') ? `${file}l` : `${file}.jsonl`);
 
 export function readHandWtAgeReceipt(file: string): HandWtAgeReceipt | null {
   try { const r = JSON.parse(readFileSync(file, 'utf8')) as HandWtAgeReceipt; return r?.schema === 'hand-wt-age-receipt/1' ? r : null; } catch { return null; }
 }
 
+export function readHandWtAgeReceiptLog(file: string): HandWtAgeReceipt[] {
+  if (!existsSync(file)) return [];
+  const out: HandWtAgeReceipt[] = [];
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const r = JSON.parse(trimmed) as HandWtAgeReceipt;
+      if (r?.schema === 'hand-wt-age-receipt/1') out.push(r);
+    } catch { /* ignore truncated tail line from a mid-write crash */ }
+  }
+  return out;
+}
+
 export function writeHandWtAgeReceipt(file: string, r: HandWtAgeReceipt): void {
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(`${file}.tmp`, `${JSON.stringify(r)}\n`);
-  renameSync(`${file}.tmp`, file);
+  const line = `${JSON.stringify(r)}\n`;
+  const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
+  const tmpFd = openSync(tmp, 'wx', 0o600);
+  try {
+    writeSync(tmpFd, line, undefined, 'utf8');
+    fsyncSync(tmpFd);
+  } finally {
+    closeSync(tmpFd);
+  }
+  renameSync(tmp, file);
+  const logFile = receiptLogPathFor(file);
+  const logFd = openSync(logFile, 'a', 0o600);
+  try {
+    writeSync(logFd, line, undefined, 'utf8');
+    fsyncSync(logFd);
+  } finally {
+    closeSync(logFd);
+  }
 }
 
 const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
@@ -537,7 +691,7 @@ export interface HandWtAgeAnswer {
 }
 
 /** `--last --detach`: read the last receipt, and start the next pass as a detached child of this CLI when none runs. */
-export function answerAndStart(o: { root: string; receiptFile: string; argv: readonly string[]; policy?: HandWtAgePolicy; deps?: Pick<HandWtAgeDeps, 'freeMb' | 'now'>; start?: (argv: readonly string[]) => boolean }): HandWtAgeAnswer {
+export function answerAndStart(o: { root: string; receiptFile: string; argv: readonly string[]; policy?: HandWtAgePolicy; homeDir?: string; deps?: Pick<HandWtAgeDeps, 'freeMb' | 'now' | 'device'>; start?: (argv: readonly string[]) => boolean }): HandWtAgeAnswer {
   const p = o.policy ?? loadHandWtAgePolicy();
   const deps = o.deps ?? liveHandWtAgeDeps;
   const running = handWtAgeRunning(o.receiptFile, p, deps.now().getTime());
@@ -545,7 +699,7 @@ export function answerAndStart(o: { root: string; receiptFile: string; argv: rea
     try { const c = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: 'ignore' }); c.on('error', () => { /* the next answer shows no receipt */ }); c.unref(); return c.pid !== undefined; } catch { return false; }
   });
   const started = running ? false : start(o.argv);
-  return { schema: 'hand-wt-age-answer/1', root: o.root, freeMbNow: existsSync(o.root) ? deps.freeMb(o.root) : null, last: readHandWtAgeReceipt(o.receiptFile), running, started };
+  return { schema: 'hand-wt-age-answer/1', root: o.root, freeMbNow: measureDisks(resolve(o.root), o.homeDir ?? homedir(), p, deps).freeMb, last: readHandWtAgeReceipt(o.receiptFile), running, started };
 }
 
 // ── the guardian's view of one host (pure) ───────────────────────────────────────────────────────────────────────────
@@ -599,7 +753,11 @@ export function askHostHandWtAge(host: string, local: boolean, p: HandWtAgePolic
   run?: (args: readonly string[]) => { status: number; stdout: string; stderr?: string; error?: Error }): HandWtAgeAnswer | { error: string } {
   const { declaredHqHost } = require('../../hq/declaration.js') as typeof import('../../hq/declaration.js');
   const hqHost = declaredHqHost();
-  const args = ['hand', 'workspace', 'gc', '--worktrees', ...(held ? ['--apply'] : ['--last', '--detach']), '--json',
+  const { cleanDecision, loadRoomPolicy } = require('../../guardian/host-room.js') as typeof import('../../guardian/host-room.js');
+  let room: import('../../guardian/host-room.js').RoomPolicy | null = null;
+  try { room = loadRoomPolicy(); } catch { /* fail closed */ }
+  const decision = cleanDecision(room, host);
+  const args = ['hand', 'workspace', 'gc', '--worktrees', ...(decision.allowed ? [...(held ? ['--apply'] : ['--last', '--detach']), '--allowed-by', decision.value] : []), '--json',
     ...(hqHost && /^[a-z0-9][a-z0-9.-]*$/iu.test(hqHost) ? ['--hq-host', hqHost] : [])];
   const r = run ? run(args) : local
     ? spawnSync(process.execPath, [process.argv[1]!, ...args], { encoding: 'utf8', timeout: p.hostTimeoutSec * 1000 })
@@ -607,8 +765,8 @@ export function askHostHandWtAge(host: string, local: boolean, p: HandWtAgePolic
   if (r.status !== 0) return { error: (String(r.stderr ?? '') || String(r.stdout ?? '') || r.error?.message || `exit ${r.status}`).trim().split('\n').pop()?.slice(0, 160) ?? 'failed' };
   try {
     const a = JSON.parse(String(r.stdout ?? '').trim().split('\n').pop() ?? '') as HandWtAgeAnswer | HandWtAgeReceipt;
-    if (held && a?.schema === 'hand-wt-age-receipt/1' && a.apply) {
-      return { schema: 'hand-wt-age-answer/1', root: a.root, last: a, freeMbNow: a.freeMbAfter, running: false, started: true };
+    if (a?.schema === 'hand-wt-age-receipt/1' && (held || !decision.allowed)) {
+      return { schema: 'hand-wt-age-answer/1', root: a.root, last: a, freeMbNow: a.freeMbAfter, running: false, started: decision.allowed };
     }
     return a?.schema === 'hand-wt-age-answer/1' ? a : { error: 'answer unreadable (older install?)' };
   } catch { return { error: 'answer unreadable (older install?)' }; }
@@ -633,21 +791,23 @@ export function sweepHandDisk(hosts: readonly string[], o: {
   try { actors = readWorldView(path, now).actors; } catch { return null; }
   const ask = o.ask ?? ((h, l, held) => askHostHandWtAge(h, l, policy, held));
   const at = now.toISOString();
-  const rows = hosts.map((host) => {
+  const rows = [...new Set(hosts)].map((host) => {
     const a = o.actorOf(host);
     const meta = actors.find(x => x.id === a.id)?.meta;
     const hold = diskHoldOf(meta);
     const row = handDiskRow(host, ask(host, o.isLocal(host), !!hold), hold, policy, at);
     const phase = (meta?.maintenance as { phase?: string } | undefined)?.phase;
     const maintaining = phase === 'draining' || phase === 'maintenance';
-    const reserve = row.change === 'held' && !maintaining && meta?.health !== 'reserved';
+    const diskOwned = meta?.health === 'reserved' && String(meta.healthNote).startsWith('disk pressure');
+    const reserve = !!row.hold && !maintaining && meta?.health !== 'reserved';
     const release = row.change === 'released' && meta?.health === 'reserved'
-      && String(meta.healthNote).startsWith('disk pressure') && !maintaining;
-    return { a, row, reserve, release };
+      && diskOwned && !maintaining;
+    const deferredHold = maintaining && diskOwned && row.change === 'released' ? hold : null;
+    return { a, row, reserve, release, deferredHold };
   });
-  const events: import('../../resource-ledger/world-ledger-events.js').WorldActorEvent[] = rows.map(({ a, row, reserve, release }) => ({ event: 'world-actor' as const, at, by: 'loop:guardian/macrophage',
+  const events: import('../../resource-ledger/world-ledger-events.js').WorldActorEvent[] = rows.map(({ a, row, reserve, release, deferredHold }) => ({ event: 'world-actor' as const, at, by: 'loop:guardian/macrophage',
     actor: { id: a.id, kind: a.kind, mode: 'owner' as const, registered: true, host: row.host,
-      meta: { ...handDiskMeta(row, at),
+      meta: { ...handDiskMeta(row, at), ...(deferredHold ? { diskHold: deferredHold } : {}),
         ...(release ? { health: 'healthy', healthNote: null, diskFreeMb: row.facts.freeMbNow } : {}),
         ...(reserve ? { health: 'reserved', healthNote: `disk pressure — ${row.hold?.why ?? ''}`.slice(0, 160) } : {}) } } }));
   try { rl.recordWorldEvents(events, path); } catch { /* the rows still reach the check · the write is tried again next spawn */ }

@@ -48,7 +48,9 @@ export function hasLiveCapsuleBrain(env: Record<string, string | undefined>, hom
     const key = providerEnvKey(env.ELANOUS_LLM_PROVIDER);
     if (key) {
       const { keyFromCacheOrEnv } = require('../config.js') as typeof import('../config.js');
-      return Boolean(keyFromCacheOrEnv(key));
+      // GLM's Z.ai coding-plan client reads ZAI_API_KEY, while the catalog also
+      // identifies the legacy Zhipu API key. Either credential can boot the route.
+      return Boolean(keyFromCacheOrEnv(key) || (env.ELANOUS_LLM_PROVIDER === 'glm' && keyFromCacheOrEnv('ZAI_API_KEY')));
     }
   }
   try {
@@ -84,6 +86,8 @@ export function rideBrain(env: Record<string, string>, brainEnv: Record<string, 
     const v = brainEnv[k];
     if (typeof v === 'string' && v.trim()) env[k] = v; else delete env[k];
   }
+  if (relayed && typeof brainEnv.ELANOUS_BRAIN_RELAY_TOKEN === 'string' && brainEnv.ELANOUS_BRAIN_RELAY_TOKEN.startsWith('ebp_'))
+    env.ELANOUS_BRAIN_RELAY_TOKEN = brainEnv.ELANOUS_BRAIN_RELAY_TOKEN;
   env[PAID_FALLBACK_ENV] = '0';
 }
 
@@ -107,6 +111,15 @@ export function brainPairRefusal(env: Readonly<Record<string, string | undefined
 export function askedBrain(env: Readonly<Record<string, string | undefined>>): { model?: string; provider?: LLMProvider } {
   const model = env.ELANOUS_LLM_MODEL?.trim();
   if (!model) return {};
+  const { parseHqRelayRef } = require('../llm/brain-relay/policy.js') as typeof import('../llm/brain-relay/policy.js');
+  const ref = parseHqRelayRef(model), token = env.ELANOUS_BRAIN_RELAY_TOKEN;
+  if (ref && token?.startsWith('ebp_')) {
+    const url = env.ELANOUS_BRAIN_RELAY_URL;
+    if (!url) throw new Error('brain: paid relay address is missing');
+    const { makeHqRelayProvider } = require('../llm/brain-relay/client.js') as typeof import('../llm/brain-relay/client.js');
+    const capsule = `paid:${crypto.randomUUID()}`;
+    return { model, provider: makeHqRelayProvider(ref.backend, { url: () => url, token: () => token, capsuleBase: () => capsule, paidOnly: true }) };
+  }
   // `hq:…` and `agy:…` are routes of their own: the provider named beside a relay pin is its fallback's, and must not take the turn over.
   const { acpLlmProviderForModel } = require('../llm/acp-llm/route.js') as typeof import('../llm/acp-llm/route.js');
   if (acpLlmProviderForModel(model)) return { model };

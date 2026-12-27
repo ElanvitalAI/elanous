@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLASH-BOTH-CHANGED-LINE-BY-WORDS
+    module: src/ux-sim/sim-world/supervisors/clash-both-changed-line-by-words.ts

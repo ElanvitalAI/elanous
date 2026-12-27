@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-GOAL-CLEARED-WHEN-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDINGS-GOAL-CLEARED-WHEN-OFF",
+      "reason": "Cleared goal and derived state are removed from persisted file and displayed goal when autopilot is off or on hold, both immediately and after restart."
+    }
+  }
+}

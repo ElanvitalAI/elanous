@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TRAIN-SERVE-RESTART-DRAIN-ONLY-REST-C3
+    module: src/ux-sim/sim-world/supervisors/train-serve-restart-drain-only-rest-c3.ts

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, it, expect, spyOn } from 'bun:test';
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   planDevPipeline, runDevPipeline, toSelfImplementOptions, toAgentMissionSpec,
   resolveDevInputText, applyManualGoalEvidenceRequirement, DevPipelineError, WIRED_DISPATCHES, buildDefaultSelfImplementSeams, devResultOk,
@@ -66,7 +66,8 @@ function expectedGoalFileLintStderrLine<Tag extends keyof typeof GOAL_FILE_LINT_
 ): string {
   return `[dev] goal-file-lint: ${formatGoalFileLintFinding({ level, tag, message })}\n`;
 }
-const CANONICAL_GOAL_FILE = '## PROBLEM\nproblem\n\n## WHAT TO BUILD\nbuild\n\n## ACCEPTANCE CRITERIA\ncriteria\n\n## REQUIRED EVIDENCE\n- [launch] child launch proof\n\n## TRACED PATHS\npaths\n\n## SCOPE BOUNDARY\nboundary\n\n## 답하지 못하는 것\nlimits\n\n## 불변식\nkeep\n\n## 판정 신호\nsignals';
+const GOAL_CONTRACT = '\n\n## CONTRACT\n```yaml\ncontract: goal-contract@1\ncore:\n  - id: C1\n    claim: Dispatch the goal\n    security4: none\n    proof: {kind: sim, ref: supervisors/GOAL-TEST-PROOF, status: new}\nsim: {device: supervisors, status: exists}\nedges:\n  - id: E1\n    case: Empty input\n    expect: pinned\n    proof: {kind: sim, ref: supervisors/GOAL-TEST-PROOF, status: new}\nuniverse:\n  - id: U1\n    universe: test\n    event: Dispatch the goal\n    proof: {kind: sim, ref: supervisors/GOAL-TEST-PROOF, status: new}\n```';
+const CANONICAL_GOAL_FILE = '## PROBLEM\nproblem\n\n## WHAT TO BUILD\nbuild\n\n## ACCEPTANCE CRITERIA\ncriteria\n\n## REQUIRED EVIDENCE\n- [launch] child launch proof\n\n## TRACED PATHS\npaths\n\n## SCOPE BOUNDARY\nboundary\n\n## 답하지 못하는 것\nlimits\n\n## 불변식\nkeep\n\n## 판정 신호\nsignals' + GOAL_CONTRACT;
 
 describe('TA goal done boundary', () => {
   const boundary = '- 완료 경계 코드: src/self-dev/dev-pipeline.ts 에 사전 검사\n- 완료 경계 실물: 실제 발사 시 자식 생성 전 누락을 거부\n- 완료 경계 증거 명령: bun test src/self-dev/dev-pipeline.test.ts';
@@ -513,6 +514,8 @@ describe('어댑터 — 계획 → 기존 성숙 함수 옵션(재발명 0)', ()
     expect(manual).toBe('수동 골 본문');
     expect(applyManualGoalEvidenceRequirement({ file: '/authored-goal.txt' }, supplemented)).toBe(supplemented);
     expect(applyManualGoalEvidenceRequirement({ file: '/listed-authored-goal.txt' }, `${manual}\n- ${required}`)).toBe(`${manual}\n- ${required}`);
+    expect(applyManualGoalEvidenceRequirement({ file: '/star-listed-authored-goal.txt' }, `${manual}\n* ${required}`)).toBe(`${manual}\n* ${required}`);
+    expect(applyManualGoalEvidenceRequirement({ file: '/numbered-authored-goal.txt' }, `${manual}\n1. ${required}`)).toBe(`${manual}\n1. ${required}`);
     expect(applyManualGoalEvidenceRequirement({ text: manual }, manual)).toBe(manual);
   });
 
@@ -1378,6 +1381,7 @@ describe('runDevPipeline — 디스패치 라우팅(주입·무실행)', () => {
     try {
       for (const runId of ['run-goalid-first', 'run-goalid-second']) {
         const result = await runDevPipeline({ input: { file } }, {
+          runGh: () => '[]',
           buildSelfImplementSeams: () => ({
             createWorktree: async ({ branch, base }) => ({ path: `/wt/${branch}`, branch, base, resolvedBase: 'a'.repeat(40), invokedHead: 'a'.repeat(40) }),
             implement: async () => ({ ok: true, summary: 'implemented' }),
@@ -2087,7 +2091,7 @@ describe('runDevPipeline — 디스패치 라우팅(주입·무실행)', () => {
     expect(mission).toBe('외부 미션');
   });
 
-  const validGoalFile = `## PROBLEM\nproblem\n\n## WHAT TO BUILD\nbuild\n\n## ACCEPTANCE CRITERIA\ncriteria\n\n## REQUIRED EVIDENCE\n- [launch] child launch proof\n\n## TRACED PATHS\npaths\n\n## SCOPE BOUNDARY\nboundary\n\n## 답하지 못하는 것\nlimits\n\n## 불변식\nkeep\n\n## 판정 신호\nsignals`;
+  const validGoalFile = `## PROBLEM\nproblem\n\n## WHAT TO BUILD\nbuild\n\n## ACCEPTANCE CRITERIA\ncriteria\n\n## REQUIRED EVIDENCE\n- [launch] child launch proof\n\n## TRACED PATHS\npaths\n\n## SCOPE BOUNDARY\nboundary\n\n## 답하지 못하는 것\nlimits\n\n## 불변식\nkeep\n\n## 판정 신호\nsignals` + GOAL_CONTRACT;
   const persistentChannelEvidenceUnavailable = 'Evidence unavailable — grounding found 1 categorized evidence items, but no persistent evidence; only the persistent channel is empty. Strengthening the ask\'s prose may not resolve this channel gap; inspect or restore persistent grounding evidence instead. See docs/manual/MANUAL-goal-authoring-method-2026-08-03.md';
 
   it('input {file} → 여섯 축 lint 후 저작기와 같은 증거 위치 계약을 디스패치에 전달', async () => {
@@ -2493,6 +2497,33 @@ describe('runDevPipeline — 디스패치 라우팅(주입·무실행)', () => {
       } finally {
         write.mockRestore();
       }
+    }
+  });
+
+  it('zero-contract warning keeps Unicode line separators inside the Original ask block', async () => {
+    let launched = false;
+    const stderr: string[] = [];
+    const write = spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+    const unicodeSeparatedGoal = validGoalFile.replace(
+      '## WHAT TO BUILD\nbuild',
+      '## WHAT TO BUILD\nOriginal ask (verbatim, unmodified):\u2028```\u2028Invariant: Unicode-separated line is not parser-recognized.\u2028```',
+    ) + '\n\n불변식: src/self-implement/goal-author.ts 를 바꾸지 않는다';
+    try {
+      await runDevPipeline(T({ input: { file: '/unicode-zero-contract-goal.txt' } }), {
+        readFile: () => unicodeSeparatedGoal,
+        branch: () => 'main',
+        buildSelfImplementSeams: () => ({} as SelfImplementSeams),
+        runSelfImplement: async () => { launched = true; return selfResult; },
+      });
+      expect(launched).toBe(true);
+      expect(stderr).toContain(
+        '[dev] goal-file-markers: warning: 0 recognized invariant(s), but 2 invariant-looking line(s) appear in the goal file; not counted because 1 invariant-looking line(s) are outside the Original ask block, so they are not counted as judgment candidates; 1 invariant-looking line(s) are inside the Original ask block but did not match the parser-recognized invariant syntax. Launch continues.\n',
+      );
+    } finally {
+      write.mockRestore();
     }
   });
 
@@ -3133,7 +3164,7 @@ describe('runDevPipeline — 디스패치 라우팅(주입·무실행)', () => {
     }
   });
 
-  it('리뷰 폴백은 모델에서 해석한 provider를 streamLLM에 함께 전달하고 unknown 모델은 건너뛴다', async () => {
+  it('unknown review models fail closed and Terra overload fallback passes the inferred Grok provider', async () => {
     const repo = mkdtempSync(join(tmpdir(), 'dev-pipeline-review-provider-'));
     const originalLlmMode = process.env.ELANOUS_LLM_MODE;
     const calls: Array<{ model?: string; provider?: { name: string } }> = [];
@@ -3160,25 +3191,29 @@ describe('runDevPipeline — 디스패치 라우팅(주입·무실행)', () => {
         },
         reviewScopeDiff: async () => 'diff --git a/changed.ts b/changed.ts\n+export const changed = true;\n',
       });
-      await seams.reviewDiff!(repo, { goal: 'review provider fallback' });
-      expect(calls).toHaveLength(1);
-      expect(calls[0]!.model).toBe('grok-4.6');
-      expect(calls[0]!.provider?.name).toBe('grok');
-      expect(events).toContainEqual(expect.objectContaining({
-        event: 'fallback',
-        data: expect.objectContaining({
-          model: 'unregistered-review-model',
-          afterReason: 'unknown-model-provider',
-        }),
-      }));
+      const unknown = await seams.reviewDiff!(repo, { goal: 'review provider fallback' });
+      expect(unknown.reviewed).toBe(false);
+      expect(unknown.failureReason).toContain('unable to infer provider for model unregistered-review-model');
+      expect(calls).toEqual([]);
       expect(events).toContainEqual(expect.objectContaining({
         event: 'primary-unresolved',
         data: expect.objectContaining({ model: 'unregistered-review-model' }),
       }));
-      expect(events).toContainEqual(expect.objectContaining({
-        event: 'resolved',
-        data: expect.objectContaining({ provider: 'grok', resolvedProvider: 'openai-codex' }),
-      }));
+      setUserConfigOverlay((config) => ({ ...config, roleLlm: {}, roleModels: { review: 'gpt-6-terra' },
+        llm: { ...config.llm, provider: 'openai-codex', reviewFallbackModels: ['grok-4.6'] } }));
+      const fallback = await buildDefaultSelfImplementSeams(planDevPipeline(T()), {
+        toolReviewerRate: 0, reviewGrokQuota: () => 'usable',
+        streamLLM: async (_messages, _onChunk, options) => {
+          calls.push({ model: options?.model, provider: options?.provider });
+          if (calls.length <= 2) throw new Error('503 overloaded');
+          return 'VERDICT: PASS';
+        },
+        reviewScopeDiff: async () => 'diff --git a/changed.ts b/changed.ts\n+export const changed = true;\n',
+      });
+      const reviewed = await fallback.reviewDiff!(repo, { goal: 'review provider fallback' });
+      expect(reviewed.reviewed).toBe(true);
+      expect(calls.map((call) => call.model)).toEqual(['gpt-6-terra', 'gpt-6-terra', 'grok-4.6']);
+      expect(calls[2]!.provider?.name).toBe('grok');
     } finally {
       if (originalLlmMode === undefined) delete process.env.ELANOUS_LLM_MODE;
       else process.env.ELANOUS_LLM_MODE = originalLlmMode;
@@ -3190,6 +3225,8 @@ describe('runDevPipeline — 디스패치 라우팅(주입·무실행)', () => {
 
   it('Grok review fallback is skipped when cached weekly usage reaches 70 percent', async () => {
     const repo = mkdtempSync(join(tmpdir(), 'dev-pipeline-grok-cap-'));
+    const originalLlmMode = process.env.ELANOUS_LLM_MODE;
+    const originalXaiApiKey = process.env.XAI_API_KEY;
     const calls: string[] = [];
     const events: Array<{ event: string; data: Record<string, unknown> }> = [];
     const log = spyOn(debug, 'log').mockImplementation((category: string, event: string, data?: Record<string, unknown>) => {
@@ -3197,25 +3234,35 @@ describe('runDevPipeline — 디스패치 라우팅(주입·무실행)', () => {
     });
     try {
       writeFileSync(join(repo, 'changed.ts'), 'export const changed = true;\n');
-      setUserConfigOverlay((config) => ({ ...config, roleLlm: {}, roleModels: { review: 'unregistered-review-model' },
+      process.env.ELANOUS_LLM_MODE = 'real';
+      process.env.XAI_API_KEY = 'test-review-provider-key';
+      setUserConfigOverlay((config) => ({ ...config, roleLlm: {}, roleModels: { review: 'gpt-6-terra' }, roleModelTiers: {},
         llm: { ...config.llm, provider: 'openai-codex', reviewFallbackModels: ['grok-4.6'] } }));
+      let quotaChecks = 0;
       const seams = await buildDefaultSelfImplementSeams(planDevPipeline(T()), {
         toolReviewerRate: 0,
-        reviewGrokQuota: () => 'exhausted',
-        streamLLM: async (_messages, _onChunk, options) => { calls.push(options?.model ?? 'unknown'); return 'VERDICT: PASS'; },
+        reviewGrokQuota: () => { quotaChecks++; return 'exhausted'; },
+        streamLLM: async (_messages, _onChunk, options) => { calls.push(options?.model ?? 'unknown'); throw new Error('503 overloaded'); },
         reviewScopeDiff: async () => 'diff --git a/changed.ts b/changed.ts\n+export const changed = true;\n',
       });
-      try { await seams.reviewDiff!(repo, { goal: 'review quota guard' }); } catch { /* no usable reviewer is expected */ }
-      expect(calls).toEqual([]);
-      expect(events.some(({ data }) => String(data.errorMessage ?? '').includes('quota-threshold'))).toBe(true);
+      const review = await seams.reviewDiff!(repo, { goal: 'review quota guard' });
+      expect(review.reviewed).toBe(false);
+      expect(review.failureReason).toContain('503 overloaded');
+      expect(calls).toEqual(['gpt-6-terra', 'gpt-6-terra']);
+      expect(quotaChecks).toBe(1);
+      expect(events.filter(({ event }) => event === 'attempt')).toHaveLength(3);
     } finally {
+      if (originalLlmMode === undefined) delete process.env.ELANOUS_LLM_MODE;
+      else process.env.ELANOUS_LLM_MODE = originalLlmMode;
+      if (originalXaiApiKey === undefined) delete process.env.XAI_API_KEY;
+      else process.env.XAI_API_KEY = originalXaiApiKey;
       setUserConfigOverlay(null);
       log.mockRestore();
       rmSync(repo, { recursive: true, force: true });
     }
   });
 
-  it('GLM alias를 role source와 무관하게 canonical OpenRouter ID로 review에 전달한다', async () => {
+  it('GLM aliases are replaced by the configured non-GLM reviewer for every role source', async () => {
     const repo = mkdtempSync(join(tmpdir(), 'dev-pipeline-review-provider-pin-'));
     const originalLlmMode = process.env.ELANOUS_LLM_MODE;
     const originalOpenRouterKey = process.env.OPENROUTER_API_KEY;
@@ -3245,7 +3292,7 @@ describe('runDevPipeline — 디스패치 라우팅(주입·무실행)', () => {
           ...config,
           roleLlm: variant.provider ? { review: { provider: variant.provider, model: variant.model } } : {},
           roleModels: variant.provider ? {} : { review: variant.model }, roleModelTiers: {},
-          llm: { ...config.llm, provider: 'openai-codex' },
+          llm: { ...config.llm, provider: 'openai-codex', reviewFallbackModels: ['openrouter/test-non-glm'] },
         }));
         const seams = await buildDefaultSelfImplementSeams(planDevPipeline(T()), {
           toolReviewerRate: 0,
@@ -3253,7 +3300,7 @@ describe('runDevPipeline — 디스패치 라우팅(주입·무실행)', () => {
         });
         const review = await seams.reviewDiff!(repo, { goal: 'review provider pin' });
         expect(review.reviewed).toBe(true);
-        expect(requests).toEqual([{ url: 'https://openrouter.ai/api/v1/chat/completions', model: 'z-ai/glm-5.3' }]);
+        expect(requests).toEqual([{ url: 'https://openrouter.ai/api/v1/chat/completions', model: 'test-non-glm' }]);
       }
       expect(device.calls()).toHaveLength(4);
       expect(device.calls().every(call => call.routeId === 'route-1' && call.status === 200)).toBe(true);
@@ -3390,6 +3437,7 @@ describe('runDevPipeline — 디스패치 라우팅(주입·무실행)', () => {
       }) as never);
       let prompt = '';
       try {
+      execFileSync('git', ['init', '-q', repo]);
       writeFileSync(join(repo, 'context-file.md'), 'file premise');
       writeFileSync(join(repo, 'f.ts'), 'export const a = 1;\n');
       const contextOrder = reviewerContextArgs(['--context', 'context-file.md', '--context-text=provided text']);
@@ -3527,7 +3575,9 @@ describe('dev-pipeline — self-mission target seam forwarding', () => {
   });
 
   it('skips expected Git root probes outside a repository and records cwd plus argv without fatal stderr', async () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'dev-pipeline-no-repo-probe-'));
+    // TMPDIR may itself be inside the checkout; on Unix use the system temp root
+    // so this fixture is not accidentally discovered as part of that repository.
+    const cwd = mkdtempSync(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'dev-pipeline-no-repo-probe-'));
     const gitCalls: string[][] = [];
     const gitProbeLogs: Array<{ cwd?: string; args?: string[]; outcome?: string; reason?: string }> = [];
     let stderrText = '';
@@ -3683,10 +3733,12 @@ describe('dev-pipeline — self-mission target seam forwarding', () => {
   });
 
   it('outside-home retains confirmation-needed status in the plan and prevents seam execution', async () => {
-    const plan = planDevPipeline(T({ target: tmpdir() }));
+    // Home itself is not a strict descendant of home, regardless of TMPDIR placement.
+    const target = homedir();
+    const plan = planDevPipeline(T({ target }));
     expect(plan.target?.status).toBe('outside-home');
     let seamsBuilt = false;
-    await expect(runDevPipeline(T({ target: tmpdir(), humanReadableOutput: false }), {
+    await expect(runDevPipeline(T({ target, humanReadableOutput: false }), {
       buildSelfImplementSeams: () => { seamsBuilt = true; return {} as SelfImplementSeams; },
       runSelfImplement: async () => selfResult,
     })).rejects.toThrow(/target 확인 필요/);

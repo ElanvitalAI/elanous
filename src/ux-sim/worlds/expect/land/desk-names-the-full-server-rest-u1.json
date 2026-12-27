@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DESK-NAMES-THE-FULL-SERVER-REST-U1": {
+      "expect": "green",
+      "reason": "The shipped desk command reports host-a at capacity, keeps the extra request queued without assignment, and preserves four running seats.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

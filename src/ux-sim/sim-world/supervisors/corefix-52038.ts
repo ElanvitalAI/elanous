@@ -5,7 +5,7 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'COREFIX-52038', title: 'Quantized process ages retain one incident', engines: ['graph'],
-  run(ctx) {
+  async run(ctx) {
     const errors: string[] = [];
     for (const part of ['C1', 'E1', 'U1']) {
       const root = join(ctx.universeRoot, part);

@@ -7,7 +7,7 @@
 import type { ChatCardStringKey } from './chat-card';
 
 export const VIEW_CONTRACT = 'view@1' as const;
-export type ViewKind = 'rtcu-replay' | 'fleet' | 'graph-run' | 'table' | 'timeline' | 'html' | 'browser' | 'feed' | 'stock' | 'market' | 'screener';
+export type ViewKind = 'office' | 'rtcu-replay' | 'fleet' | 'graph-run' | 'table' | 'timeline' | 'html' | 'browser' | 'feed' | 'stock' | 'market' | 'screener';
 export type ViewLive = 'poll' | 'sse';
 export type ViewDrill = 'log' | 'node' | 'pr' | 'open';
 export interface ViewDecl {
@@ -27,6 +27,7 @@ export interface ViewDecl {
 export const VIEW_REGISTRY: readonly ViewDecl[] = [
   { kind: 'rtcu-replay', version: 1, title: 'view.rtcu-replay.title', sources: ['rtcu-output-card'],
     live: [], refreshSec: 0, drill: [], params: ['graph', 'run', 'node'] },
+  { kind: 'office', version: 1, title: 'view.office.title', sources: ['host-registry', 'office-jobs'], live: ['poll'], refreshSec: 60, drill: ['open'], params: [] },
   { kind: 'fleet', version: 1, title: 'view.fleet.title', sources: ['worker-registry'], live: ['poll'], refreshSec: 0, drill: [], params: [] },
   { kind: 'graph-run', version: 1, title: 'view.graph-run.title', sources: ['graph-runs', 'release-graph', 'land-graph', 'harness-run'],
     live: ['sse', 'poll'], refreshSec: 15, drill: ['log', 'node'], params: ['graph', 'run'] },

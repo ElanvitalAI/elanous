@@ -121,7 +121,8 @@ export function dispatchOpenPullRequest(
     const msg = res.stderr.trim() || res.stdout.trim() || 'unknown gh failure';
     throw new Error(`OpenPullRequest: gh pr create failed — ${msg}`);
   }
-  const url = extractUrl(res.stdout) ?? res.stdout.trim();
+  const url = extractUrl(res.stdout);
+  if (!url) throw new Error('OpenPullRequest: creation result did not contain a pull request URL');
   const number = extractNumber(url);
   return {
     output: `✓ PR opened: ${url}`,
@@ -131,7 +132,7 @@ export function dispatchOpenPullRequest(
 }
 
 function extractUrl(stdout: string): string | null {
-  const match = stdout.match(/https:\/\/github\.com\/[^\s]+\/pull\/\d+/);
+  const match = stdout.match(/https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9]\d*(?=\s|$)/);
   return match ? match[0] : null;
 }
 

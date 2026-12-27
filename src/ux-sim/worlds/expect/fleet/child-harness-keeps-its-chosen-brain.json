@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-HARNESS-KEEPS-ITS-CHOSEN-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A planned relay brain survives the child door and is recorded; unknown choices are refused and the default is recorded."
+    }
+  }
+}

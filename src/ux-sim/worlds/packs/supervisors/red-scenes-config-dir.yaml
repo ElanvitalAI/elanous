@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RED-SCENES-CONFIG-DIR
+    module: src/ux-sim/sim-world/supervisors/red-scenes-config-dir.ts

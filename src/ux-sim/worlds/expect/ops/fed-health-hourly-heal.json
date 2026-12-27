@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FED-HEALTH-HOURLY-HEAL": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FED-HEALTH-HOURLY-HEAL",
+      "reason": "FED-HEALTH-HOURLY-HEAL proof: council escalation, rx.jsonl transitions, covered front fallthrough, output rows, and GUARDIAN triad."
+    }
+  }
+}

@@ -34,7 +34,7 @@ import { COORDINATOR_DEFERRED_TOOLS } from '../session-runtime/tier-flip.js';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { resolve as resolvePath, isAbsolute, basename } from 'node:path';
+import { resolve as resolvePath, isAbsolute, basename, dirname, join } from 'node:path';
 import { getSessionCwd } from '../session/working-dir.js';
 import * as ui from '../ui.js';
 import { suggestProjectForFolder } from '../project/project-store.js';
@@ -72,6 +72,7 @@ import { parse as parseYaml } from 'yaml';
 import type { PendingTaskNotification } from '../agent/task-notification.js';
 import { dispatchReplMessageTool, isReplMessageTool } from './ops-msg-bridge.js';
 import { buildActiveDirectivesSystemMessages, buildSeatBootSystemMessages, buildSeatMemoryIndexSystemMessages, detectSeatTui, resolveSeatMemoryContext, resolveSessionMemoryStore, type SeatBootDeps } from '../seat/seat-boot-preamble.js';
+import { seatStateRootOf } from '../seat/seat-boot-card.js';
 import { SEAT_HAND_PULL_LINE, SEAT_ZERO_WORK_CONTINUE } from '../seat/seat-turn-prose.js';
 import { seatRole, type SeatRole } from '../seat/seat-role.js';
 import { seatTurnReasoningConfig } from '../seat/coordinator-reasoning.js';
@@ -488,6 +489,13 @@ export function buildReplTools(options: {
   const combineSignals = (a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined =>
     a && b ? AbortSignal.any([a, b]) : (a ?? b);
   const dispatchByName = new Map<string, (args: Record<string, unknown>, callSignal?: AbortSignal) => Promise<unknown>>();
+  // ASIDE-DOES-WHAT-OURS-CANNOT-YET — keep the fallback in the originating REPL turn so its answer is returned by the same chat reply.
+  const aside = require('../tool-runtime/desktop-browser-runtimes.js') as typeof import('../tool-runtime/desktop-browser-runtimes.js');
+  specs.push(aside.ASIDE_REPL_TOOL_SPEC);
+  dispatchByName.set(aside.ASIDE_REPL_TOOL_SPEC.name, (args, callSignal) => aside.asideReplRuntime.run(args, {
+    surface: 'tui',
+    ...(callSignal ? { signal: callSignal } : {}),
+  }));
   if (options.nextTui) {
     const els = require('../els/els-control-tool.js') as typeof import('../els/els-control-tool.js');
     if (els.elsControlSocketPath()) {
@@ -1042,7 +1050,10 @@ function buildReplStableSystemPrompt(ctx: ReplSystemPromptContext): string | und
     const autopilot = require('../session-autopilot/autopilot-tool.js') as typeof import('../session-autopilot/autopilot-tool.js');
     if (ctx.enabledToolNames?.includes(autopilot.AUTOPILOT_TOOL_NAME)) autopilotLine = autopilot.AUTOPILOT_PROMPT_LINE;
   } catch { /* the line only drops out */ }
-  const parts = [skillCatalogText, base ?? '', appCapabilityHint, card, seatMemoryIndex, activeDirectives, autopilotLine].filter(part => part.length > 0);
+  const asideProfileLine = ctx.enabledToolNames?.includes('browser_act')
+    ? 'If the built-in browser has no sign-in for a site and the person has selected an Elanous browser profile, continue with browser_act: action "open", url set to the same page, and profile set to that selected profile. This visits through its mapped Aside profile in one REPL call and returns page text. Use the result to answer in this chat. Do not guess a profile or claim sign-in: if the profile is unknown, ask; if the visit fails or reports a sign-in wall, say so.'
+    : '';
+  const parts = [skillCatalogText, base ?? '', appCapabilityHint, card, seatMemoryIndex, activeDirectives, autopilotLine, asideProfileLine].filter(part => part.length > 0);
   return parts.length > 0 ? parts.join('\n\n') : undefined;
 }
 
@@ -1084,7 +1095,23 @@ function buildReplVolatileContext(ctx: ReplSystemPromptContext): string[] {
   try {
     const seatContext = resolveSeatMemoryContext(ctx.cwd, ctx.seatBootDeps ?? {});
     if (seatContext) {
-      const world = (require('../op-world/op-world.js') as typeof import('../op-world/op-world.js')).worldBlockForSeatTurn(seatContext.seat);
+      const deps = ctx.seatBootDeps;
+      const world = (require('../op-world/op-world.js') as typeof import('../op-world/op-world.js')).worldBlockForSeatTurn(
+        seatContext.seat,
+        deps
+          ? {
+              ...(deps.env ? { env: deps.env } : {}),
+              ...(deps.now ? { now: deps.now() } : {}),
+              ...(deps.home
+                  ? {
+                    hqRoot: dirname(seatStateRootOf(deps.home)),
+                    instanceRoot: join(deps.home, '.elanous'),
+                    ledgerRoot: join(deps.home, '.elanous', 'release'),
+                  }
+                : {}),
+            }
+          : {},
+      );
       if (world) out.push(world);
       // RECIPE-REACH — a seat without the WORLD block (coordinators · eln hands) still carries the recipes for the live signals.
       else {

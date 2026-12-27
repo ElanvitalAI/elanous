@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-REVIEWS-EVERY-MACHINE
+    module: src/ux-sim/sim-world/guardian/GUARDIAN-REVIEWS-EVERY-MACHINE.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INSTALL-BRINGS-THE-INNER-WATCHERS-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "An HQ install starts the outer watch without waiting for it."
+    }
+  }
+}

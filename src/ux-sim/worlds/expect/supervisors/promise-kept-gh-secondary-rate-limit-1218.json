@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-GH-SECONDARY-RATE-LIMIT-1218": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "GraphQL-only cooldown keeps REST running while explicit secondary limits enforce global cooldown, and 30m bypass-gap watch attributes or falls back to 이름 모름."
+    }
+  }
+}

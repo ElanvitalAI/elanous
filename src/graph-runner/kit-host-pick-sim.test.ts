@@ -10,7 +10,7 @@ test('host-pick runs without shell and refuses paid or malformed probes', async 
     const graph = join(root, 'graph.yaml');
     writeFileSync(join(root, 'recipes.yaml'), '{}\n');
     writeFileSync(graph, `graph_id: host-pick-sim\nversion: 1\nentry_node: pick\nterminal_nodes: [done, failed]\nnodes:\n  - { node_id: pick, kind: agent, recipe: 'handler:kit-host-pick', max_visits: 1 }\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\n  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: pick, on: outcome, map: { done: done, error: failed } }\n`);
-    const execute = (probes: unknown) => runGraph(graph, { input: { probes }, deps: { root, runBash: async () => { throw new Error('unexpected shell'); } } });
+    const execute = (probes: unknown) => runGraph(graph, { madeByUs: true, input: { probes }, deps: { root, runBash: async () => { throw new Error('unexpected shell'); } } });
     const run = await execute([
       { host: 'gcp1', reachable: true, load1: 0, ncpu: 32, paid: false },
       { host: 'mshq', reachable: true, load1: 0, ncpu: 32 },

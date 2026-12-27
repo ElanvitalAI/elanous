@@ -3,3 +3,5 @@ world: supervisors
 scenarios:
   - id: CELL-PR-LINK-READ-BY-ASSIGN
     module: src/ux-sim/sim-world/supervisors/cell-pr-link-read-by-assign.ts
+  - id: CELL-PR-LINK-READ-BY-ASSIGN-REST-FAIL-CLOSED
+    module: src/ux-sim/sim-world/supervisors/cell-pr-link-read-by-assign-rest-fail-closed.ts

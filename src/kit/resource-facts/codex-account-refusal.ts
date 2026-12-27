@@ -18,6 +18,10 @@ const BAN_LAYERS: ReadonlySet<string> = new Set(['CEO', 'OP', 'RES', 'GUARDIAN',
 /** Layers of the shipped pack and its rules — everything else is an override somebody set. */
 const RULE_LAYERS: ReadonlySet<string> = new Set(['pack', 'phase', 'level']);
 
+const ROOM_UNREAD = 'subscription room unknown on this host', HQ_UNREAD = 'this account may bill paid credits and this host has not read HQ\'s decision';
+/** Pure: did the server refuse only because it could not read the numbers? The account itself is not banned by that. */
+export const hostCouldNotRead = (refusal: string): boolean => refusal.includes(ROOM_UNREAD) || refusal.includes(HQ_UNREAD);
+
 export interface RefusalFacts {
   /** the guardian's subscription levels are measured and fresh here */
   readonly levelsKnown: boolean;
@@ -31,9 +35,9 @@ export interface RefusalFacts {
 export function codexAccountRefusalOf(a: AccountDecision, f: RefusalFacts): string | null {
   if (a.skip.value && a.skip.winner && BAN_LAYERS.has(a.skip.winner.layer)) return a.skip.winner.why;
   if (!a.credits.value && (a.level === 'L3' || (f.mayBill && !f.levelsKnown)))
-    return `${a.credits.winner?.why ?? 'credits denied'}${a.level === 'L3' ? '' : ' — subscription room unknown on this host'}`;
+    return `${a.credits.winner?.why ?? 'credits denied'}${a.level === 'L3' ? '' : ` — ${ROOM_UNREAD}`}`;
   if (f.hqUnread && f.mayBill && a.credits.value && (!a.credits.winner || RULE_LAYERS.has(a.credits.winner.layer)))
-    return 'this account may bill paid credits and this host has not read HQ\'s decision';
+    return HQ_UNREAD;
   return null;
 }
 
@@ -84,12 +88,12 @@ export function codexOwnerOnlyRefusal(account: string, host?: string): string | 
   return owner || !m.hostOwnsCodexLogins() && codexFleetHost() ? `the login of ${account} stays on its owner host, not on ${host}` : null;
 }
 /** May a run that named no account use `default` here: the owner host, for an account kept there, while nothing refuses it. */
-export function ownerMayUseDefault(): boolean {
+export function ownerMayUseDefault(observeOnly = false): boolean {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const m = require('../../oauth/codex-owner-mirror.js') as typeof import('../../oauth/codex-owner-mirror.js');
   const row = (require('./llm-accounts.js') as typeof import('./llm-accounts.js')).loadLlmAccountPack().pack?.providers[CODEX]?.accounts.default;
   /* eslint-enable @typescript-eslint/no-require-imports */
-  return row?.ownerOnly === true && m.isCodexTokenOwnerHost() && codexAccountRefusal('default') === null;
+  return row?.ownerOnly === true && m.isCodexTokenOwnerHost() && codexAccountRefusal('default', undefined, undefined, observeOnly) === null;
 }
 
 export interface CodexRefusalPorts {
@@ -156,14 +160,14 @@ export const liveCodexRefusalPorts: CodexRefusalPorts = {
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 /** Why `account` may not run on this host now (null = it may · an install without the account pack keeps its config keys). */
-export function codexAccountRefusal(account: string, ports: CodexRefusalPorts = liveCodexRefusalPorts, decided?: LlmAccountDecision): string | null {
+export function codexAccountRefusal(account: string, ports: CodexRefusalPorts = liveCodexRefusalPorts, decided?: LlmAccountDecision, observeOnly = false): string | null {
   const d = decided ?? ports.decision();
   const row = d.accounts.find(a => a.provider === CODEX && a.account === account);
   if (!d.revision || !row) return null;
   const mayBill = ports.mayBill(account);
   const why = ports.elsewhere?.(account) ?? codexAccountRefusalOf(row, { levelsKnown: d.stateAt !== null && !d.stateStale, hqUnread: ports.hqUnread(), mayBill })
     ?? ports.hostBan?.(account, mayBill) ?? null;
-  if (why) { try { debug.log('llm-policy', 'codex-account-refused', { account, why }, { level: 'warn' }); } catch { /* observation only */ } }
+  if (why && !observeOnly) { try { debug.log('llm-policy', 'codex-account-refused', { account, why }, { level: 'warn' }); } catch { /* observation only */ } }
   return why;
 }
 
@@ -173,7 +177,7 @@ export class CodexAccountRefusedError extends Error {
   constructor(readonly account: string, why: string) { super(`Codex account refused: ${account} — ${why}`); this.name = 'CodexAccountRefusedError'; }
 }
 /** Throw instead of running on a banned account. */
-export function assertCodexAccountAllowed(account: string, ports?: CodexRefusalPorts): void {
-  const why = codexAccountRefusal(account, ports);
+export function assertCodexAccountAllowed(account: string, ports?: CodexRefusalPorts, observeOnly = false): void {
+  const why = codexAccountRefusal(account, ports, undefined, observeOnly);
   if (why) throw new CodexAccountRefusedError(account, why);
 }

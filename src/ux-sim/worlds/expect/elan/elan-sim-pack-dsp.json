@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-PACK-DSP": {
+      "expect": "green",
+      "reason": "Partial: DSP assignment actions are included in the real tick receipt and deterministic on replay.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

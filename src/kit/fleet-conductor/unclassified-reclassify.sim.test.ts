@@ -118,7 +118,7 @@ describe('FLEET-UNCLASSIFIED-RECLASSIFY', () => {
 });
 
 describe('FLEET-SPOT-IDLE-LOST-BATCH', () => {
-  const placed = (id: string, over: Record<string, unknown>) => row(id, { status: 'placed', why: 'w', cls: undefined, ...over });
+  const placed = (id: string, over: Record<string, unknown>) => row(id, { status: 'placed', why: 'w', cls: undefined, goal: 'Task: synthetic work', ...over });
 
   test('harvest: a batch on a host gone from placement past lost_after_min is lost (goals placed again, no attempt, host never read) · no slots spends no attempt', () => {
     const dir = conductorTestDir('fc-lost-');

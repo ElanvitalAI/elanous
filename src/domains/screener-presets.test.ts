@@ -38,7 +38,7 @@ describe('parseScreenerJson', () => {
     expect(r.length).toBe(1);
     expect(r[0]!.code).toBe('AAA');
   });
-  test('JSON 없으면 빈 배열', () => {
-    expect(parseScreenerJson('no json here')).toEqual([]);
+  test('JSON 없으면 오류', () => {
+    expect(() => parseScreenerJson('no json here')).toThrow();
   });
 });

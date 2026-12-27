@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-TRAIN-MANAGER-STAGE-TRAIN-2612271350-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Replay proves stage-train rest holds during rest_min, automatically expires after 60m without manual release, links wake to affected PR 201, and advances the other 66 PRs in the same queue while PR 201 loop-backoff expires automatically."
+    }
+  }
+}

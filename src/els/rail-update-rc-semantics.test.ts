@@ -1,8 +1,8 @@
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { loadIncidentPolicy, raise, readIncidents, resolve as resolveIncident, type IncidentIo } from '../kit/incident/index.js';
 import {
   loopViewAgentOf,
@@ -25,7 +25,7 @@ interface Graph {
   terminal_nodes: string[];
   edges: { from: string; map: Record<string, string> }[];
 }
-const graph = parse(readFileSync(GRAPH, 'utf8')) as Graph;
+const graph = readGraphFile(GRAPH) as Graph;
 
 const temps: string[] = [];
 const mkTemp = (prefix: string): string => {

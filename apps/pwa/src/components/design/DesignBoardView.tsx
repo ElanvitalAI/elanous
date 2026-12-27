@@ -12,9 +12,10 @@
 // A failed save keeps the edited board and offers a retry that saves that same board — never a second frame. While an
 // edit is unsaved a frame click only selects (the canvas reads the stored board). Arrows are real `nextStepIds` edges.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import type { DesignBoard, DesignFrame, DesignLayer } from '../../../../desktop/src/design/design-model';
+import { findDesignLayer, layerPaint } from '../../../../desktop/src/design/layer-style-edit';
 import {
   boardFlowLayout,
   canvasHref,
@@ -206,7 +207,7 @@ export function DesignBoardView({ board, onSave, onOpenFrame, locale = 'ko', now
                 <li key={step.id} data-step-id={step.id}>
                   {frame ? (
                     <FrameCard
-                      boardId={draft.id}
+                      board={draft}
                       frame={frame}
                       selected={lit.frameId === frame.id}
                       label={t.openFrame}
@@ -241,7 +242,7 @@ export function DesignBoardView({ board, onSave, onOpenFrame, locale = 'ko', now
             {layout.unassigned.map((frame) => (
               <li key={frame.id} className={`${frame.verification?.screenshot ? 'w-80' : 'w-36'} shrink-0`}>
                 <FrameCard
-                  boardId={draft.id}
+                  board={draft}
                   frame={frame}
                   selected={lit.frameId === frame.id}
                   label={t.openFrame}
@@ -257,13 +258,13 @@ export function DesignBoardView({ board, onSave, onOpenFrame, locale = 'ko', now
 }
 
 function FrameCard({
-  boardId,
+  board,
   frame,
   selected,
   label,
   onOpen,
 }: {
-  boardId: string;
+  board: DesignBoard;
   frame: DesignFrame;
   selected: boolean;
   label: string;
@@ -275,7 +276,7 @@ function FrameCard({
       data-el="design.board.frame"
       data-frame-id={frame.id}
       data-linked-step={frame.stepId ?? ''}
-      data-href={canvasHref(boardId, frame.id)}
+      data-href={canvasHref(board.id, frame.id)}
       aria-pressed={selected}
       aria-label={`${frame.title} · ${label}`}
       title={label}
@@ -293,7 +294,7 @@ function FrameCard({
       <span data-el="design.board.screen-comparison" className="grid min-h-0 flex-1 grid-cols-2 gap-2">
         <span className="flex min-w-0 flex-col gap-1">
           <span className="text-[10px] text-muted-foreground">Mockup</span>
-          <WireframeThumb frame={frame} />
+          <WireframeThumb board={board} frame={frame} />
         </span>
         <span className="flex min-w-0 flex-col gap-1">
           <span className="text-[10px] text-muted-foreground">Captured screen</span>
@@ -309,21 +310,23 @@ function FrameCard({
 }
 
 /**
- * ED3 thumbnail: one grey shape per layer by kind, buttons as pills at the bottom (`wireframeSkeleton`). Heights and
+ * ED3 thumbnail: one shape per layer by kind, in the board's theme (grey while it has none), buttons as pills at the bottom (`wireframeSkeleton`). Heights and
  * gaps come from `WIREFRAME_SHAPE_PX` · `WIREFRAME_GAP_PX`, the same numbers the skeleton is budgeted with, so it fits
  * the smallest card whole — shapes never shrink or get clipped; layers that do not fit are counted («+N»).
  */
-export function WireframeThumb({ frame }: { frame: DesignFrame }) {
+export function WireframeThumb({ board, frame }: { board: DesignBoard; frame: DesignFrame }) {
   const { body, actions, omitted } = wireframeSkeleton(frame);
+  const page = board.themeTokens['--bg'];
+  /** The colors the canvas draws the layer with; none without a theme. */
+  const paint = (id: string, shape: string): CSSProperties => {
+    const layer = page ? findDesignLayer(frame.layers, id) : undefined;
+    if (!layer) return {};
+    const { fill, color } = layerPaint(board, layer);
+    if (shape === 'text') return { backgroundColor: color, opacity: 0.8 };
+    return { ...(fill ? { backgroundColor: fill } : {}), ...(shape === 'action' ? {} : { borderColor: board.themeTokens['--border'] }) };
+  };
   const highlight = (id: string) => {
-    const find = (layers: readonly DesignLayer[]): DesignLayer | undefined => {
-      for (const layer of layers) {
-        if (layer.id === id) return layer;
-        const nested = find(layer.children ?? []);
-        if (nested) return nested;
-      }
-    };
-    const target = find(frame.layers)?.dataEl;
+    const target = findDesignLayer(frame.layers, id)?.dataEl;
     const card = frame.verification?.cards.find(card => card.dataEl === target);
     return card ? { 'data-screen-mismatch': target, title: card.detail,
       style: { outline: '2px solid #d97706', outlineOffset: '2px' } } : {};
@@ -343,14 +346,16 @@ export function WireframeThumb({ frame }: { frame: DesignFrame }) {
     .map(layer => <span key={layer.id} {...highlight(layer.id)} className="mx-1 text-[10px]">{layer.name}</span>);
   const px = (shape: keyof typeof WIREFRAME_SHAPE_PX) => ({ height: `${WIREFRAME_SHAPE_PX[shape]}px` });
   return (
-    <span aria-hidden data-el="design.board.thumb" className="flex min-h-0 flex-1 flex-col" style={{ gap: `${WIREFRAME_GAP_PX}px` }}>
+    <span aria-hidden data-el="design.board.thumb" className="flex min-h-0 flex-1 flex-col" style={{ gap: `${WIREFRAME_GAP_PX}px`,
+      // The page color is drawn around the shapes: the card's height budget has no room for padding.
+      ...(page ? { backgroundColor: page, boxShadow: `0 0 0 4px ${page}` } : {}) }}>
       {markers(containers)}
       {body.map((item) => (
         <span
           key={item.id}
           data-shape={item.shape}
           {...highlight(item.id)}
-          style={{ ...px(item.shape), ...highlight(item.id).style }}
+          style={{ ...px(item.shape), ...paint(item.id, item.shape), ...highlight(item.id).style }}
           className={`shrink-0 ${
             item.shape === 'text'
               ? 'w-2/3 rounded-sm bg-muted'
@@ -363,7 +368,7 @@ export function WireframeThumb({ frame }: { frame: DesignFrame }) {
       {omitted > 0 && (
         <span
           data-part="omitted"
-          style={{ height: `${WIREFRAME_OMITTED_PX}px` }}
+          style={{ height: `${WIREFRAME_OMITTED_PX}px`, ...(page ? { color: board.themeTokens['--fg'] } : {}) }}
           className="shrink-0 text-[10px] leading-none text-muted-foreground"
         >
           +{omitted}{markers(hidden)}
@@ -374,7 +379,7 @@ export function WireframeThumb({ frame }: { frame: DesignFrame }) {
           key={item.id}
           data-shape="action"
           {...highlight(item.id)}
-          style={{ ...px('action'), ...highlight(item.id).style }}
+          style={{ ...px('action'), ...paint(item.id, 'action'), ...highlight(item.id).style }}
           className={`${i === 0 ? 'mt-auto ' : ''}shrink-0 rounded-full bg-foreground`}
         />
       ))}

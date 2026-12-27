@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROMISE-KEPT-CHECK-FOLDER-GOES-WHEN-DONE": {
+      "expect": "green",
+      "reason": "A landing-check folder younger than six hours is retained, even when general policy is shorter.",
+      "greenSince": "PROMISE-KEPT-CHECK-FOLDER-GOES-WHEN-DONE"
+    }
+  }
+}

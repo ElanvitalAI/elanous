@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLASH-RECORDS-AND-MACHINE-FAULTS
+    module: src/ux-sim/sim-world/supervisors/clash-records-and-machine-faults.ts

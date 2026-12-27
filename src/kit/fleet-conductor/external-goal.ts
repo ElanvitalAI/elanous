@@ -17,15 +17,21 @@
 import type { AskCommit, AskStop, AskTerms } from './ask-terms.js';
 import { measuredElsewhere } from './measures.js';
 import type { Park } from '../pr-aging/lead-verdict.js';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { contractDocumentBlock, contractFromDocument, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
+import { debug } from '../../debug/log.js';
 import { dropConductorLock, takeConductorLock } from './conductor-lock.js';
 import { dropGoalQueue, queuedGoalWrites, queueGoalWrite, waitingGoals } from './goal-queue.js';
-import { turnHolder } from './turn.js';
+import { endTurn, tryTurn, turnHolder } from './turn.js';
+import { readConductorLedger } from './ledger-file.js';
 import { landRepairUnitOf } from '../elan-organ/form-source.js';
 import type { LaunchWait } from './launch-wait.js';
 import type { FleetCollect, FleetOpResult, FleetSpawnRequest, FleetSpawnResult, WorkerFleet, WorkerFleetPolicy } from '../../worker/fleet.js';
+import { readLargeJson } from '../large-json.js';
+import { openGoals, packGoals } from './goal-text-store.js';
+import { mergeAcceptedGoalRows } from './ledger-file.js';
+import type { GoalRow } from './graph-nodes.js';
 
 export interface ExternalGoal {
   readonly id: string;
@@ -48,7 +54,7 @@ export interface Row {
   doctored?: { readonly at: string; readonly cause: string; readonly way: string }[];
   external?: true;
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string; route: 'goal'; why: string;
-  status: string; attempts: number; at: string; goal?: string; brain?: 'llm'; repairHead?: string; triedHosts: string[]; pr?: number | null; cls?: string;
+  status: string; attempts: number; at: string; goal?: string; brain?: 'llm'; repairHead?: string; ownPrRefused?: string; triedHosts: string[]; triedBrains?: string[]; repairBrain?: string; pr?: number | null; cls?: string;
   summary?: string; host?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; askHost?: string; requestId?: string;
   repairCheck?: { pr: number; head: string };
   /** ASKED-GOAL-TERMS */ terms?: AskTerms; stopAsked?: AskStop; commit?: AskCommit;
@@ -121,6 +127,11 @@ export interface RepairWrite {
   readonly op: 'repair'; readonly at: string; readonly id: string; /** who asks */ readonly by: string; readonly pr: number; readonly head: string;
   readonly prefix: string; readonly progressMin?: number; readonly row: Row;
 }
+/** What the asker said was refused, whole. Of a very long text (a log) the start and the end stay: the finding stands at one of them. */
+export function askedFor(text: string): string | undefined {
+  const at = text.indexOf('refused '), said = at < 0 ? '' : text.slice(at).trim();
+  return !said ? undefined : said.length <= 8000 ? said : `${said.slice(0, 4000)}\n…\n${said.slice(-4000)}`;   // not-policy: the size of one text
+}
 /** One repair per pull request and head: join the one that runs · wait for another live owner · else write it. The same rule on both ways. */
 export function takeRepair(goals: Record<string, Row>, w: RepairWrite): { at: 'joined' | 'written'; id: string; attempt?: number } | { at: 'busy'; why: string } {
   const progress = { now: new Date(w.at), windowMin: w.progressMin };
@@ -131,7 +142,7 @@ export function takeRepair(goals: Record<string, Row>, w: RepairWrite): { at: 'j
       && !repairGoalForHead(goals, w.pr, w.head, w.prefix)) {
     const row = goals[waiting.id]!;
     Object.assign(row, { title: w.row.title, done: w.row.done, why: w.row.why, contract: w.row.contract,
-      repairHead: w.head, at: w.at, status: 'routed', goal: undefined, progressAt: undefined });
+      repairHead: w.head, ownPrRefused: w.row.ownPrRefused, at: w.at, status: 'routed', goal: undefined, progressAt: undefined });
     row.joiners = [...new Set([...(row.joiners ?? []), w.by])];
     return { at: 'joined', id: row.id, attempt: row.previousRepairs?.length };
   }
@@ -154,7 +165,14 @@ export function takeRepair(goals: Record<string, Row>, w: RepairWrite): { at: 'j
     at: prior.at, status: wasStalled ? 'failed' : prior.status, why: wasStalled ? superseded : prior.why,
     pr: prior.pr, summary: prior.summary, cls: prior.cls, host: prior.host,
   }] : [];
-  goals[w.id] = { ...w.row, attempts: prior?.attempts ?? 0, previousRepairs };
+  // Only the same named refusal is evidence that the last repair did not fix it. A new
+  // finding, missing evidence, or an unfinished/stalled body must not blame a brain.
+  const sameRefusal = prior?.status === 'done' && !!prior.ownPrRefused?.trim()
+    && prior.ownPrRefused.trim() === w.row.ownPrRefused?.trim();
+  const triedBrains = sameRefusal && prior.repairBrain
+    ? [...new Set([...(prior.triedBrains ?? []), prior.repairBrain])]
+    : undefined;
+  goals[w.id] = { ...w.row, attempts: prior?.attempts ?? 0, previousRepairs, ...(triedBrains?.length ? { triedBrains } : {}) };
   return { at: 'written', id: w.id, attempt: previousRepairs.length };
 }
 
@@ -232,27 +250,33 @@ export function elanGoalContract(id: string, done: string, own: OwnRows): GoalCo
 export function mainRedGoalContract(id: string, done: string, own: OwnRows, test: string, file: string): GoalContract {
   const contract = elanGoalContract(id, done, own);
   const proof = { kind: 'synthetic' as const, ref: `bun test ${file}`, status: 'exists' as const };
+  // A failing test names no boundary, and its edge said the same as its event: the reason stands in place of a second copy.
   return { ...contract, red_test: test, core: contract.core.map(row => ({ ...row, proof })),
-    edges: contract.edges.map(row => ({ ...row, proof })), universe: contract.universe?.map(row => ({ ...row, proof })) };
+    edges: [], fault_without_edge: 'The record is one failing test and names no boundary', universe: contract.universe?.map(row => ({ ...row, proof })) };
 }
 
-const readJson = <T>(p: string, fb: T): T => { if (!existsSync(p)) return fb; try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return fb; } };
+const readJson = <T>(p: string, fb: T): T => { if (!existsSync(p)) return fb; try { return readLargeJson<T>(p); } catch { return fb; } };
 const writeJson = (p: string, v: unknown): void => { mkdirSync(dirname(p), { recursive: true }); const t = `${p}.${process.pid}.tmp`; writeFileSync(t, `${JSON.stringify(v, null, 1)}\n`); renameSync(t, p); };
 
 /** One write under the conductor's lock (graph-nodes.ts takeLock semantics: another run's lock younger than staleMin = busy). */
 export function withConductorLock<T>(dir: string, runId: string, now: Date, staleMin: number, fn: (ledger: { goals: Record<string, Row> } & Record<string, unknown>) => T):
   { ok: true; value: T } | { ok: false; busy: string } {
-  const lock = takeConductorLock({ dir, runId, now, staleMin });
+  const lock = takeConductorLock({ dir, runId, now, staleMin, pid: process.pid,
+    onTakeover: (from, ageMin, ended) => debug.log('fleet-conductor', 'lock-takeover', { from, by: runId, ageMin, ended }, { level: 'warn' }) });
   if (!lock.ok) return { ok: false, busy: `conductor run ${lock.holder} holds the ledger` };
   try {
-    const turn = turnHolder({ dir });
-    if (turn) return { ok: false, busy: `fleet refill ${turn.run} holds the ledger` };
-    const path = join(dir, 'ledger.json');
-    const l = readJson<{ goals?: Record<string, Row> } & Record<string, unknown>>(path, {});
-    const ledger = { ...l, goals: l.goals ?? {} };
-    const value = fn(ledger);
-    writeJson(path, ledger);
-    return { ok: true, value };
+    const turn = { dir, runId };
+    if (!tryTurn(turn)) return { ok: false, busy: `fleet turn ${turnHolder(turn)?.run ?? 'unknown'} holds the ledger` };
+    try {
+      const path = join(dir, 'ledger.json');
+      const l = readConductorLedger(path);
+      const ledger = { ...l, goals: (l.goals ?? {}) as unknown as Record<string, Row> };
+      openGoals(dir, ledger.goals as unknown as Record<string, GoalRow>);
+      const value = fn(ledger);
+      const goals = mergeAcceptedGoalRows(path, ledger.goals as unknown as Record<string, GoalRow>);
+      writeJson(path, { ...ledger, goals: packGoals(dir, goals) });
+      return { ok: true, value };
+    } finally { endTurn(turn); }
   } finally { dropConductorLock(dir, runId); }
 }
 
@@ -290,6 +314,10 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       const unit = text.split('\n')[0]!.slice(0, 40);
       const params = req.params as Record<string, unknown> | undefined;
       const askRunId = typeof params?.askRunId === 'string' && params.askRunId ? params.askRunId : undefined;
+      if (askRunId) {
+        const parsed = contractFromDocument(text);
+        if ('error' in parsed && !parsed.missing) return { ok: false, refused: `Invalid goal contract: ${parsed.error}`, selection: null };
+      }
       // ELAN-REPAIR-GOAL-CONTRACT-MISSING: a land repair unit is the PR's one repair goal (the repair kind · its id · its contract) —
       // written `routed`, so the conductor's write node gives it the repair template (the capsule starts on the PR head)
       const repairUnit = o.repair && !askRunId ? landRepairUnitOf(text) : null;
@@ -326,7 +354,8 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
           why: `${why} · repair of #${unit.pr} (${unit.cls})`, status: 'routed', attempts: 0, at: current.toISOString(), triedHosts: [],
           ...(typeof params?.deskHost === 'string' ? { deskHost: params.deskHost } : {}),
           ...(typeof params?.missionAgent === 'string' && /^[a-z][a-z0-9-]*$/u.test(params.missionAgent) ? { missionAgent: params.missionAgent } : {}),
-          repairHead: unit.head, contract: o.repair!.contract(id, unit.pr, unit.cls) } });
+          // WALK-REPAIR-STARTS-LIGHT: no board says why; the asker does, whole, and somebody waits for this repair.
+          ownPrRefused: askedFor(text), repairHead: unit.head, contract: o.repair!.contract(id, unit.pr, unit.cls) } });
       const w = withConductorLock(o.dir, runId, current, o.staleMin, (l): { state: string; id: string; joined: boolean; attempt?: number; refused?: string } => {
         const prior = l.goals[id];
         const join = (g: Row): void => { g.joiners = [...new Set([...(g.joiners ?? []), elan])]; };

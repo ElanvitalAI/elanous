@@ -1,26 +1,31 @@
-graph_id: git
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: git
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [goal, context, feedback, budget, checkpoint]
-  outputs: [commit, pr-number, evidence]
-  exits: [to-regate, to-open-pr, to-merge]
-  entries: [main-sync, open-pr]
-entry_node: main-sync
-terminal_nodes: [to-regate, to-open-pr, to-merge]
+  inputs: [ goal, context, feedback, budget, checkpoint ]
+  outputs: [ commit, pr-number, evidence ]
+  exits: [ to-regate, to-open-pr, to-merge ]
+  entries: [ main-sync, open-pr ]
+entry: main-sync
+terminal: [ to-regate, to-open-pr, to-merge ]
 nodes:
-  - node_id: main-sync
-    kind: git
+  - id: main-sync
+    type: git
     recipe: git-main-sync
     max_visits: 2
-    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: external-write, outputs: [commit, evidence] }
-  - node_id: open-pr
-    kind: git
+    contract: { inputs: [ goal, context, feedback, budget, checkpoint ], tools: external-write, outputs: [ commit, evidence ] }
+  - id: open-pr
+    type: git
     recipe: git-open-pr
     max_visits: 1
-    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: external-write, outputs: [pr-number, evidence] }
-  - { node_id: to-regate, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: to-open-pr, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: to-merge, kind: observe, recipe: none, max_visits: 1 }
+    contract: { inputs: [ goal, context, feedback, budget, checkpoint ], tools: external-write, outputs: [ pr-number, evidence ] }
+  - { id: to-regate, type: observe, max_visits: 1 }
+  - { id: to-open-pr, type: observe, max_visits: 1 }
+  - { id: to-merge, type: observe, max_visits: 1 }
 edges:
   - { from: main-sync, on: outcome, map: { to-regate: to-regate, to-open-pr: to-open-pr } }
   - { from: open-pr, on: outcome, map: { to-merge: to-merge } }

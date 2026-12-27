@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/fake-member-webchat-journey.ts",
+  "reason": "Production journey helper consumed by the member-journey device; it sets a test-only fake response for its caller rather than defining a standalone device."
+}

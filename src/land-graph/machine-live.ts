@@ -1,12 +1,13 @@
 import { loadReviewHoldPolicy } from './review-hold.js';
 import { planCellNew, loadCellDoorPolicy } from '../kit/cell-door/index.js';
-import { spawnSync } from 'node:child_process';
+import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { policy, type BundleDoors } from './machine-bundles.js';
 import { addItem, listChecklist } from '../release-loop/checklist.js';
 import { butlerTarget } from '../judge-butler/live.js';
 import { measureWindows } from './win-receipt-runner.js';
+import { measureAdapter } from './machine-adapter-retry.js';
 
 export function machineDoors(input: Parameters<typeof measureWindows>[0]): BundleDoors {
   const { repo, root } = input;
@@ -40,11 +41,19 @@ export function machineDoors(input: Parameters<typeof measureWindows>[0]): Bundl
       gh('pr', 'create', '--draft', '--head', head, '--title', title, '--body', body);
     },
     async measure(topic, items) {
-      const result = spawnSync(join(root, policy.adapter), [topic], { cwd: repo, input: JSON.stringify(items),
-        encoding: 'utf8', timeout: Math.max(1, Math.min(3600, Number(policy.timeout_sec) || 1)) * 1000 });
-      if (result.status === 0) return JSON.parse(result.stdout);
-      if (policy.topics[topic]?.kind !== 'windows') return {};
-      return measureWindows(input, items.filter(i => i.number));
+      if (policy.topics[topic]?.kind === 'windows') {
+        try { lstatSync(join(root, policy.adapter)); }
+        catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+          return measureWindows(input, items.filter(i => i.number));
+        }
+      }
+      const failed: typeof items = [];
+      const results = measureAdapter(root, repo, topic, items, input.now ?? Date.now, item => failed.push(item));
+      if (policy.topics[topic]?.kind === 'windows' && failed.some(i => i.number)) {
+        return { ...results, ...await measureWindows(input, failed.filter(i => i.number)) };
+      }
+      return results;
     },
     followUp(topic, failures) {
       const target = butlerTarget({ hqRoot: repo });

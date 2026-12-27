@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-COMMAND-WIDTH": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The width caps the book step at the highest step whose chunk count fits."
+    }
+  }
+}

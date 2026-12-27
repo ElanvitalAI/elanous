@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-WALK-HEARS-THE-LANDING": {
+      "expect": "green",
+      "greenSince": "GOAL-WALK-HEARS-THE-LANDING",
+      "reason": "What the landing door refuses goes to a repair body, and a head that passed its gates has its boarding receipt asked for once."
+    }
+  }
+}

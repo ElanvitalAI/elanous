@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/LANDING-AUDIT-DOOR-STOP-REPAIR": {
+      "expect": "green",
+      "reason": "The shipped audit stops a silent lane, ignores a synthetic answer and closes the incident on the original request's late real answer.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "review/STOPPED-CHECK-KEEPS-FINISHED-STEPS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Finished checkpoints survive a stopped detached run."
+    }
+  }
+}

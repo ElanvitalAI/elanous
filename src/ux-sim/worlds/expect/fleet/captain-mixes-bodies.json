@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-MIXES-BODIES": {
+      "expect": "green",
+      "reason": "Mixed-body coordinator runs capable parts side by side, resumes saved work with a recorded tool handoff, and completes around a globally refused body kind.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

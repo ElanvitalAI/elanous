@@ -113,6 +113,23 @@ describe('렌더 정착 판정', () => {
 });
 
 describe('runArchive 관측', () => {
+  test('Chrome 없이도 미러를 보존하고 캡처 실패를 명시한다', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'archive-no-chrome-'));
+    const fakeWget = ((command: string, args: string[]) => {
+      if (command === 'wget') writeFileSync(join(args.at(-2)!, 'index.html'), '<main>mirror</main>');
+      return { status: 0, stdout: '', stderr: '' };
+    }) as typeof nativeSpawnSync;
+    try {
+      const result = await runArchive({ url: 'https://example.test/no-chrome', outRoot: root,
+        dbPath: join(root, 'archive.db'), spawnSync: fakeWget, discoverChromeBinary: () => null });
+      expect(result.mirrorCompletion).toBe('completed');
+      expect(result.mirrorCollapse).toBe('unmeasured');
+      expect(result.notes).toContain('CDP 단계 실패: Chrome 을 못 찾았다 — 미러는 남는다');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('정착 관측을 한 번만 수행하고 같은 최종 DOM을 레코드·스냅샷·캡처에 공유한다', async () => {
     const root = mkdtempSync(join(tmpdir(), 'webclone-archive-settling-'));
     const dbPath = join(root, 'webclone.db');

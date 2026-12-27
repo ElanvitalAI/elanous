@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkCause, judgeCause, parkCause, mayHoldEnded, parkedNow, type CauseIo } from './causes.js';
+import { checkCause, gatherCauses, judgeCause, parkCause, mayHoldEnded, parkedNow, type CauseIo } from './causes.js';
 import { causeLine } from './index.js';
 import { loadStageCapacity, tailSince } from './live.js';
 
@@ -69,7 +69,7 @@ test('judge refusals: the review ledger decides between failed, missing and uncl
 
 test('every reason the code can name has a label and an owner in the shipped policy', () => {
   const { causes } = loadStageCapacity();
-  for (const id of ['no-server', 'check-queued', 'check-running', 'check-lost', 'not-reboarded', 'conflict', 'merge-lock', 'check-red', 'review-failed', 'review-pending', 'review-unclear', 'review-passed', 'new-head', 'held', 'no-proof', 'proof-red'])
+  for (const id of ['no-server', 'check-queued', 'check-running', 'check-lost', 'not-reboarded', 'conflict', 'merge-lock', 'check-red', 'review-failed', 'review-pending', 'review-unclear', 'review-passed', 'new-head', 'held', 'no-proof', 'proof-red', 'hands-stalled', 'hands-idle', 'hands-no-pane', 'hands-pool-blocked', 'dsp-silent', 'launcher-jam'])
     expect([id, causes[id]?.owner]).toEqual([id, expect.stringMatching(/^[A-Z][A-Z-]+$/u)]);
   expect([causes.other?.owner, causes['no-record']?.owner]).toEqual([null, null]);
 });
@@ -106,5 +106,40 @@ test('a ledger that got busier is read further back, and a rotated one is not ta
     expect(tailSince(f, 1_000, since)!.covers).toBe(true);
     writeFileSync(`${f}.1`, '');
     expect(tailSince(f, 1_000, since)!.covers).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('hands shortfall causes are gathered from fresh ledgers and ignore stale or missing snapshots', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hands-causes-'));
+  const now = Date.parse('2026-12-25T01:00:00Z');
+  const freshAt = new Date(now - 60_000).toISOString();
+  const staleAt = new Date(now - 120 * 60_000).toISOString();
+  try {
+    const p = loadStageCapacity();
+    const empty = gatherCauses(dir, now, p, { pregate: [], pregateWhole: true, landed: [], tailSince });
+    expect(empty.hands?.counts).toEqual([]);
+
+    const dspDir = join(dir, 'loop-agents', 'dsp');
+    const guardDir = join(dir, 'loop-agents', 'guardian');
+    const snapDir = join(dir, 'fed-state', 'snapshots');
+    for (const d of [dspDir, guardDir, snapDir]) mkdirSync(d, { recursive: true });
+
+    // Stale snapshots are ignored.
+    writeFileSync(join(dspDir, 'working-hands.json'), JSON.stringify({ at: staleAt, rosterReady: 2251, facet: { working: 22, idle: 0, stalled: 12 } }));
+    expect(gatherCauses(dir, now, p, { pregate: [], pregateWhole: true, landed: [], tailSince }).hands?.counts).toEqual([]);
+
+    // Fresh snapshots report stalled, idle, noPane, pool-blocked, and dsp-silent with exact counts.
+    writeFileSync(join(dspDir, 'working-hands.json'), JSON.stringify({ at: freshAt, rosterReady: 2251, facet: { working: 22, idle: 3, stalled: 12 } }));
+    writeFileSync(join(snapDir, 'latest.json'), JSON.stringify({ at: freshAt, totals: { hands: { working: 22, idle: 3, stalled: 12, noPane: 2 } } }));
+    writeFileSync(join(guardDir, 'hand-pool.json'), JSON.stringify({ at: freshAt, plan: { blocked: 'max' } }));
+    writeFileSync(join(dspDir, 'idle-hands.json'), JSON.stringify({ at: freshAt, 'dsp-silent': true, cause: 'cap' }));
+    const res = gatherCauses(dir, now, p, { pregate: [], pregateWhole: true, landed: [], tailSince }).hands?.counts;
+    expect(res).toEqual([
+      { id: 'hands-stalled', n: 12 },
+      { id: 'hands-idle', n: 3 },
+      { id: 'hands-no-pane', n: 2 },
+      { id: 'hands-pool-blocked', n: 1, detail: 'max' },
+      { id: 'dsp-silent', n: 1, detail: 'cap' },
+    ]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

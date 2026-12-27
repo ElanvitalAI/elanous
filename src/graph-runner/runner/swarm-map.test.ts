@@ -77,7 +77,7 @@ function world(opinions: Record<string, string>, failFirst: ReadonlySet<string>)
 async function swarm(items: string[], opinions: Record<string, string>, failFirst: string[], preset = 'consensus') {
   const { root, graph } = setup(preset);
   const w = world(opinions, new Set(failFirst));
-  const state = await runGraph(graph, { runId: `swarm-${items.length}-${failFirst.length}-${preset}`, quiet: true, input: { items },
+  const state = await runGraph(graph, { madeByUs: true, runId: `swarm-${items.length}-${failFirst.length}-${preset}`, quiet: true, input: { items },
     deps: { root: join(root, 'state'), inProcessHandlers: { ...defaultProductionInProcessHandlers(), 'elan-unit': createElanUnitHandler({ start: w.start }) } } });
   const decide = state.nodes.find((n) => n.nodeId === 'decide');
   const reduced = typeof decide?.output === 'string' ? JSON.parse(decide.output) as { outcome: string; result: Record<string, any> } : null;

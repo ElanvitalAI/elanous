@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINALS-SPLIT-SIMPLY": {
+      "expect": "green",
+      "reason": "Terminal mode has a focused, persistent, full-area split scene with right/down actions and Windows Ctrl+D preservation.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

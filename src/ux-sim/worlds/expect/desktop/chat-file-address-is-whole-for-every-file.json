@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-FILE-ADDRESS-IS-WHOLE-FOR-EVERY-FILE": {
+      "expect": "green",
+      "reason": "Real chat attachment conversion emits encoded Windows and Unix resource links while preserving plain paths.",
+      "productFiles": ["apps/pwa/src/lib/attachment-content.ts"],
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -165,7 +165,26 @@ export function memoMainMergedIndex(git: GitRun, o: MainIndexOpts | string = {})
 interface CacheFile { v: 1; merged: Record<string, PrInfo>; notMerged: Record<string, number> }
 export const landedFactsPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'landed-facts.json');
 export const mainMergedIndexPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'main-merged-index.json');
-/** Did this PR land, by the index the last landing pass saved · no git run · null = not readable. */
+/** What landed, by the merge commits the last landing pass saved: when each PR landed, and on which head. A PR without a merge commit there
+ *  (a long-open or closed one) did not land as far as anyone knows. No API call · null = the index is not readable. */
+export interface Landings { at(pr: number): string | null; heads(prs: readonly number[]): ReadonlyMap<number, string> }
+export function savedLandings(stateRoot: string, git: GitRun): Landings | null {
+  try {
+    const j = JSON.parse(readFileSync(mainMergedIndexPath(stateRoot), 'utf8')) as IndexFile;
+    if (j.v !== 2 || !j.merges || !Number.isFinite(j.oldestPr)) return null;
+    return {
+      at: pr => Object.hasOwn(j.merges, pr) ? j.merges[pr]!.committedAt : null,
+      // GitHub keeps refs/pull/N/head of a merged PR at the head it merged. A PR git does not answer for is absent.
+      heads: prs => {
+        if (!prs.length) return new Map();
+        const r = git(['ls-remote', 'origin', ...prs.map(n => `refs/pull/${n}/head`)]);
+        return new Map(r.status === 0 ? [...(r.stdout ?? '').matchAll(/^([0-9a-f]{40})\trefs\/pull\/(\d+)\/head$/gmu)].map(m => [Number(m[2]), m[1]!] as const) : []);
+      },
+    };
+  } catch { return null; }
+}
+
+/** Compatibility reader for callers that count PRs outside the saved index window. */
 export function savedLanded(stateRoot: string): ((pr: number) => boolean) | null {
   try {
     const j = JSON.parse(readFileSync(mainMergedIndexPath(stateRoot), 'utf8')) as IndexFile;

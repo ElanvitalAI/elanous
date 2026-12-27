@@ -21,7 +21,15 @@ test('policy: forge URL comes from git-hygiene.yaml · both features on · shape
   expect(POLICY.mirror_seed.enabled).toBe(true);
   expect(POLICY.mirror_seed.forge_url).toMatch(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/);
   expect(POLICY.git_memo.enabled).toBe(true);
-  expect(Object.keys(POLICY.git_memo.commands).sort()).toEqual(['diff', 'merge-base', 'rev-list']);
+  expect(Object.keys(POLICY.git_memo.commands).sort()).toEqual(['diff', 'diff-tree', 'log', 'merge-base', 'rev-list', 'rev-parse']);
+});
+
+test('spot bundle advisory preserves a valid policy and does not guess malformed values', () => {
+  expect(POLICY.spot_source?.bundle_advisory_bytes).toBe(2_400_000);
+  expect(parseHqGitOffloadPolicy('spot_source: { bundle_advisory_bytes: 1 }', null).spot_source?.bundle_advisory_bytes).toBe(1);
+  for (const value of ['0', '-1', '1.5', 'unknown', 'null'])
+    expect(parseHqGitOffloadPolicy(`spot_source: { bundle_advisory_bytes: ${value} }`, null).spot_source).toBeUndefined();
+  expect(parseHqGitOffloadPolicy('{}', null).spot_source).toBeUndefined();
 });
 
 test('pure shapes: SHA reads yes · working-tree diff, pathspecs, unknown flags, other commands no', () => {
@@ -73,6 +81,18 @@ test('memo: failures are never stored · `merge-base --is-ancestor` «no» (exit
     { policy: { ...POLICY, git_memo: { ...POLICY.git_memo, enabled: false } }, dir, shallow: () => 'full' });
   off('/r', ['merge-base', A, C]); off('/r', ['merge-base', A, C]);
   expect(runs).toBe(8);
+});
+
+test('memo: a timed-out read is returned and retried, never cached as success', () => {
+  const dir = mk('hq-git-memo-timeout-');
+  let runs = 0;
+  const git = memoizeGit((_cwd: string, _args: readonly string[]) => {
+    runs++;
+    return { status: null, stdout: '', stderr: 'timed out' };
+  }, { policy: POLICY, dir, resolve: (_cwd: string, revs: string[]) => revs, shallow: () => 'full' });
+  expect(git('/r', ['merge-base', A, B])).toEqual({ status: null, stdout: '', stderr: 'timed out' });
+  expect(git('/r', ['merge-base', A, B])).toEqual({ status: null, stdout: '', stderr: 'timed out' });
+  expect(runs).toBe(2);
 });
 
 test('memo on a real repo: merge-base · rev-list --count · diff answers equal a direct git run', () => {
@@ -305,6 +325,34 @@ test('free pin: a commit seen before and then pruned from a pack fails like dire
   expect(git(repo, args).status).toBe(direct(repo, args).status);
 });
 
+// SHOWN-TO-ALL: every look at the pull requests is a process of its own, so what one was shown was forgotten and asked again.
+test('shown to all: the next process starts no git for what the last one saw, follows a moved main, and asks again after a prune', () => {
+  const { repo, g, commit, main, head } = trainRepo();
+  g('gc', '-q');
+  const cache = mk('hq-git-shown-'), file = join(mk('hq-git-shown-s-'), 's.ts');
+  writeFileSync(file, `import { memoizeGit } from ${JSON.stringify(resolve(import.meta.dir, 'index.ts'))};
+import { spawnSync } from 'node:child_process';
+const git = memoizeGit((cwd: string, args: readonly string[]) => { const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }); return { status: r.status, stdout: r.stdout, stderr: r.stderr }; });
+const [repo, head] = process.argv.slice(2);
+console.log(JSON.stringify([['rev-parse', '--verify', 'origin/main^{commit}'], ['rev-parse', '--verify', head + '^{commit}'], ['merge-base', 'origin/main', head]].map(a => { const r = git(repo!, a); return [r.status, r.stdout.trim()]; })));`);
+  const look = (): { said: [number, string][]; git: string[] } => {
+    let said: [number, string][] = [];
+    const git = started(() => {
+      const r = spawnSync(process.execPath, [file, repo, head], { encoding: 'utf8', env: { ...process.env, ELANOUS_GIT_READ_CACHE_DIR: cache } });
+      expect(r.stderr).toBe(''); said = JSON.parse(r.stdout) as [number, string][];
+    });
+    return { said, git };
+  };
+  const first = look();
+  expect(first.said).toEqual([[0, main], [0, head], [0, main]]);
+  expect(first.git).toContain('merge-base');
+  expect(look()).toEqual({ said: first.said, git: [] });
+  const next = commit('c'); g('update-ref', 'refs/remotes/origin/main', next);
+  expect(look().said).toEqual([[0, next], [0, head], [0, main]]);
+  g('update-ref', '-d', 'refs/heads/pr'); g('reflog', 'expire', '--expire=now', '--all'); g('gc', '-q', '--prune=now');
+  expect(look().said.map(x => x[0])).toEqual([0, 128, 128]);
+});
+
 // Review r5 (terra · must-fix) scene.
 test('r5 GIT_CONFIG_GLOBAL: a config named by the environment is never cached (its diff.renames is followed)', () => {
   const { repo, g } = realRepo();
@@ -381,4 +429,188 @@ test('seed script on real repos: the host fetches the forge by SHA and writes th
   expect([...parseSeeded(run.stdout)]).toEqual([sha]);
   expect(g(mirror, 'rev-parse', `refs/elanous/gate/${sha}`).stdout.trim()).toBe(sha);
   expect(g(mirror, 'rev-parse', '--verify', '--quiet', `refs/elanous/gate/${C}`).status).not.toBe(0);
+});
+
+test('new shapes: rev-parse, diff-tree, rev-list --no-merges, log --format=%(trailers) accept only full SHAs without pathspecs and match plain git', () => {
+  const c = POLICY.git_memo.commands;
+  expect(pureShape(['rev-parse', `${A}^{commit}`, `${B}^{commit}`], c)).not.toBeNull();
+  expect(pureShape(['rev-parse', `${A}^`], c)).not.toBeNull();
+  expect(pureShape(['rev-parse', 'HEAD^{commit}'], c)).toBeNull();
+  expect(pureShape(['rev-parse', A], c)).toBeNull();
+  expect(pureShape(['diff-tree', '-r', '--no-commit-id', '--name-only', `${A}^`, A], c)).not.toBeNull();
+  expect(pureShape(['diff-tree', '-r', 'origin/main^', 'origin/main'], c)).toBeNull();
+  expect(pureShape(['diff-tree', '-r', `${A}^`, A, '--', 'src/a.ts'], c)).toBeNull();
+  expect(pureShape(['rev-list', '--no-merges', B, `^${A}`], c)).not.toBeNull();
+  expect(pureShape(['rev-list', '--no-merges', 'origin/main', `^${A}`], c)).toBeNull();
+  expect(pureShape(['rev-list', '--no-merges', B], c)).toBeNull(); // unbounded
+  expect(pureShape(['log', '--format=%(trailers:key=Co-Authored-By,valueonly)', `${A}..${B}`], c)).not.toBeNull();
+  expect(pureShape(['log', '--format=%(trailers)', 'origin/main..HEAD'], c)).toBeNull();
+  expect(pureShape(['log', '--format=%H', `${A}..${B}`], c)).toBeNull();
+  expect(pureShape(['log', '--format=%(trailers)', `${A}..${B}`, '--', 'file.txt'], c)).toBeNull();
+
+  const repo = mk('hq-git-new-shapes-');
+  const g = (a: string[]) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8' });
+  g(['init', '-q', '-b', 'main']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  writeFileSync(join(repo, 'a.txt'), '1\n'); g(['add', '.']); g(['commit', '-qm', 'root\n\nCo-Authored-By: A <a@e>']);
+  const root = g(['rev-parse', 'HEAD']).stdout.trim();
+  writeFileSync(join(repo, 'b.txt'), '2\n'); g(['add', '.']); g(['commit', '-qm', 'c2\n\nCo-Authored-By: B <b@e>']);
+  const c2 = g(['rev-parse', 'HEAD']).stdout.trim();
+  writeFileSync(join(repo, 'c.txt'), '3\n'); g(['add', '.']); g(['commit', '-qm', 'c3\n\nCo-Authored-By: C <c@e>']);
+  const c3 = g(['rev-parse', 'HEAD']).stdout.trim();
+
+  const dir = mk('hq-git-new-cache-');
+  let spawns = 0;
+  const memo = memoizeGit((cwd, args) => {
+    spawns++;
+    const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  }, { policy: POLICY, dir });
+
+  const queries: string[][] = [
+    ['rev-parse', `${c2}^{commit}`, `${c3}^{commit}`],
+    ['rev-parse', `${c3}^`],
+    ['diff-tree', '-r', '--no-commit-id', '--name-only', '--no-renames', `${c3}^`, c3],
+    ['merge-base', c2, c3],
+    ['rev-list', '--no-merges', c3, `^${root}`],
+    ['log', '--format=%(trailers:key=Co-Authored-By,valueonly)', `${root}..${c3}`],
+  ];
+  for (const q of queries) {
+    const plain = g(q);
+    const first = memo(repo, q);
+    expect(first.status).toBe(plain.status);
+    expect(first.stdout).toBe(plain.stdout);
+  }
+  const afterFirst = spawns;
+  expect(afterFirst).toBe(queries.length);
+  for (const q of queries) {
+    const plain = g(q);
+    const second = memo(repo, q);
+    expect(second.status).toBe(plain.status);
+    expect(second.stdout).toBe(plain.stdout);
+  }
+  expect(spawns).toBe(afterFirst);
+
+  // Failures (e.g., root^) are never cached
+  const fail1 = memo(repo, ['rev-parse', `${root}^`]);
+  const fail2 = memo(repo, ['rev-parse', `${root}^`]);
+  expect(fail1.status).not.toBe(0);
+  expect(fail2.status).toBe(fail1.status);
+  expect(spawns).toBe(afterFirst + 2);
+});
+
+test('cross-process: second OS process repeating 100 fixed-commit questions starts 0 git; pruned commit fails like plain git', () => {
+  const repo = mk('hq-git-xproc-repo-');
+  const g = (a: string[]) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8' });
+  g(['init', '-q', '-b', 'main']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
+  const shas: string[] = [];
+  for (let i = 0; i < 20; i++) {
+    writeFileSync(join(repo, `f${i}.txt`), `${i}\n`);
+    g(['add', '.']);
+    g(['commit', '-qm', `commit ${i}\n\nCo-Authored-By: U${i} <u${i}@e>`]);
+    shas.push(g(['rev-parse', 'HEAD']).stdout.trim());
+  }
+  // Pack everything so pack-list rule is exercised
+  g(['repack', '-adq']);
+
+  const cacheDir = mk('hq-git-xproc-cache-');
+  const indexMod = resolve(import.meta.dir, './index.ts');
+  // Build 100 fixed-commit questions across all supported shapes
+  const questions: string[][] = [];
+  for (let i = 1; i < shas.length; i++) {
+    const prev = shas[i - 1]!;
+    const cur = shas[i]!;
+    questions.push(['rev-parse', `${cur}^{commit}`, `${prev}^{commit}`]);
+    questions.push(['rev-parse', `${cur}^`]);
+    questions.push(['diff-tree', '-r', '--no-commit-id', '--name-only', `${cur}^`, cur]);
+    questions.push(['merge-base', prev, cur]);
+    questions.push(['rev-list', '--no-merges', cur, `^${shas[0]!}`]);
+  }
+  questions.push(['log', '--format=%(trailers:key=Co-Authored-By,valueonly)', `${shas[0]!}..${shas[shas.length - 1]!}`]);
+  // Repeat to reach 100 questions
+  while (questions.length < 100) questions.push(questions[questions.length % 10]!);
+  const q100 = questions.slice(0, 100);
+
+  const script = `
+    import { spawnSync } from 'node:child_process';
+    import { memoizeGit, loadHqGitOffloadPolicy } from ${JSON.stringify(indexMod)};
+    const repo = ${JSON.stringify(repo)};
+    const dir = ${JSON.stringify(cacheDir)};
+    const questions = ${JSON.stringify(q100)};
+    let gitCount = 0;
+    const memo = memoizeGit((cwd, args) => {
+      gitCount++;
+      const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    }, { policy: loadHqGitOffloadPolicy(), dir });
+    // Also count any git spawned inside defaultResolve via PATH wrapper if any
+    const answers = questions.map((q) => memo(repo, q));
+    console.log(JSON.stringify({ gitCount, ok: answers.every((a) => a.status === 0) }));
+  `;
+
+  // Process 1: warms the cache
+  const p1 = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+  expect(p1.status).toBe(0);
+  const r1 = JSON.parse(p1.stdout.trim()) as { gitCount: number; ok: boolean };
+  expect(r1.ok).toBe(true);
+  expect(r1.gitCount).toBeGreaterThan(0);
+
+  // Process 2: with a fake `git` shim on PATH that fails if ANY git process is started!
+  const fakeBin = mk('hq-git-nogit-');
+  const gitShim = join(fakeBin, 'git');
+  writeFileSync(gitShim, '#!/bin/sh\necho "UNEXPECTED_GIT_SPAWN" >&2\nexit 99\n');
+  spawnSync('chmod', ['+x', gitShim]);
+
+  const p2 = spawnSync(process.execPath, ['-e', script], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}` },
+  });
+  expect(p2.status).toBe(0);
+  expect(p2.stderr).not.toContain('UNEXPECTED_GIT_SPAWN');
+  const r2 = JSON.parse(p2.stdout.trim()) as { gitCount: number; ok: boolean };
+  expect(r2.ok).toBe(true);
+  expect(r2.gitCount).toBe(0);
+
+  // Now prune an unreachable commit from the pack (orphan commit -> repack -ad -> delete old pack)
+  g(['checkout', '--orphan', 'temp-orphan']);
+  writeFileSync(join(repo, 'orphan.txt'), 'orphan\n');
+  g(['add', '.']); g(['commit', '-qm', 'orphan']);
+  const orphanSha = g(['rev-parse', 'HEAD']).stdout.trim();
+  g(['checkout', '-q', 'main']);
+  g(['branch', '-D', 'temp-orphan']);
+  g(['repack', '-adq']);
+
+  // Process 1 sees orphanSha while it's still in a pack? No, repack -ad without -A? Actually orphanSha was unreachable so repack -ad dropped it unless referenced.
+  // Let's create a referenced commit, pack it, warm it in Process 1, then delete the branch and repack -ad to remove its pack!
+  g(['checkout', '-qb', 'prune-me', shas[0]!]);
+  writeFileSync(join(repo, 'prune.txt'), 'p\n');
+  g(['add', '.']); g(['commit', '-qm', 'prune me']);
+  const pruneSha = g(['rev-parse', 'HEAD']).stdout.trim();
+  g(['checkout', '-q', 'main']);
+  g(['repack', '-adq']);
+
+  const checkPruneScript = (sha: string) => `
+    import { spawnSync } from 'node:child_process';
+    import { memoizeGit, loadHqGitOffloadPolicy } from ${JSON.stringify(indexMod)};
+    const memo = memoizeGit((cwd, args) => {
+      const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    }, { policy: loadHqGitOffloadPolicy(), dir: ${JSON.stringify(cacheDir)} });
+    const r = memo(${JSON.stringify(repo)}, ['rev-parse', ${JSON.stringify(`${sha}^{commit}`)}]);
+    console.log(JSON.stringify({ status: r.status, stderr: r.stderr }));
+  `;
+  const w1 = spawnSync(process.execPath, ['-e', checkPruneScript(pruneSha)], { encoding: 'utf8' });
+  expect((JSON.parse(w1.stdout.trim()) as { status: number }).status).toBe(0);
+
+  // Remove the branch and repack -ad (removes the old pack containing pruneSha)
+  g(['branch', '-D', 'prune-me']);
+  g(['reflog', 'expire', '--expire=now', '--all']);
+  g(['repack', '-adq']);
+
+  const plainPruned = g(['rev-parse', `${pruneSha}^{commit}`]);
+  expect(plainPruned.status).not.toBe(0);
+
+  const w2 = spawnSync(process.execPath, ['-e', checkPruneScript(pruneSha)], { encoding: 'utf8' });
+  const rPruned = JSON.parse(w2.stdout.trim()) as { status: number | null; stderr: string };
+  expect(rPruned.status).toBe(plainPruned.status);
+  expect(rPruned.stderr).toBe(plainPruned.stderr);
 });

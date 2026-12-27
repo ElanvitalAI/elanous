@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-URGENT-ORDER-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The release-order command, eligible next pick, and one-hour observed outcome are checked."
+    }
+  }
+}

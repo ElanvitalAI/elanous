@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-BYOK-KEYS-P3": {
+      "expect": "green",
+      "reason": "Personal Meshy generation without a seat and provider error secrecy.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

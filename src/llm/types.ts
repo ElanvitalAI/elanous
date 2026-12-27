@@ -54,6 +54,8 @@ export type ContentBlock =
 
 export interface LLMMessage {
   role: 'system' | 'user' | 'assistant';
+  /** Runtime check text stored separately from the answer; not sent to model providers. */
+  finalAnswerCheckText?: string;
   /** Plain string for text-only messages; ContentBlock[] when images are mixed in. */
   content: string | ContentBlock[];
   /** Codex Responses message phase, preserved when replaying a stateless turn. */
@@ -140,6 +142,8 @@ export type LLMStreamEvent =
       revisedPrompt?: string;
     }
   | { type: 'usage'; usage: import('../prompt-cache/types.js').LLMUsage }
+  /** Brain-reported session context occupancy, distinct from per-request billing usage. */
+  | { type: 'context_window'; used: number; size: number; breakdown?: Record<string, number> }
   /** OR-DEEPSEEK-TUNE — 도구 호출이 없는 턴의 OpenRouter `reasoning_details`(스트림 끝에 한 번). deepseek/* 에서만 나온다. */
   | { type: 'reasoning_details'; details: Array<Record<string, unknown>> };
 
@@ -177,6 +181,8 @@ export interface LLMOpts extends LLMRequestHooks {
   bodyLoop?: boolean;
   /** Reports the provider and model actually attempted, including fallbacks. */
   onResolvedProvider?(provider: string, model: string): void;
+  /** The actual provider session opened for this answer, when the backend exposes it. */
+  onAnswerSession?(provider: string, model: string, sessionId: string): void;
   /** A provider whose answers normally carry the answering model got one without it: who answered is not known. */
   onUnnamedAnswer?(provider: string): void;
   /** Reports the name of the subscription account whose token this request uses (codex rotation). */
@@ -209,6 +215,7 @@ export interface LLMOpts extends LLMRequestHooks {
   streamTotalTimeoutMs?: number;
   /** Optional per-request usage telemetry from the provider stream. */
   onUsage?(usage: LLMUsage): void;
+  onContextWindow?(window: { used: number; size: number; breakdown?: Record<string, number> }): void;
   /** Optional request-size policy. Providers that expose a serialized request
    *  can compact the normalized conversation before sending it. The callback
    *  is opt-in; providers without a serializer hook preserve their wire path. */
@@ -258,6 +265,9 @@ export interface LLMOpts extends LLMRequestHooks {
   toolResultInlineLimitBytes?: number;
   /** Optional model role attached to this request's usage observation. */
   usageRole?: UsageRole;
+  /** A person reads this answer as it comes (chat window · TUI · messenger). Omitted for a mission, a relay request or any call whose
+   *  answer a program reads: those get the model's words only, never a line meant for a person. */
+  personReads?: boolean;
   /** Optional per-call metering phase; absent calls keep the existing ledger shape. */
   usagePhase?: string;
   /** Optional per-call self-dev job kind; absent calls keep the existing ledger shape. */

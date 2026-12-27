@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHOSEN-MODEL-IS-USED": {
+      "expect": "green",
+      "reason": "The chosen model is used: picked from the list, or named when the session opens if the list does not hold it, also when a conversation changes to it. When it cannot be had, a person reading the turn is told once per conversation and the record names the model that answered; a fleet mission and a relay request get the answer only.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

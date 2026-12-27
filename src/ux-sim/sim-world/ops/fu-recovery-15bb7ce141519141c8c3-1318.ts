@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { failures, sweepFailures } from '../../../kit/failure-inbox/index.js';
 import { loadFleetConductorPolicy, nodeAutopsy, nodeCards, nodeHarvest, nodePlace, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadPipelineCheckPolicy } from '../../../kit/pipeline-check/index.js';
+import { writeJsonAtomic } from '../../../kit/homeostasis/ledger.js';
 import type { SimWorldScenario } from '../types.js';
 
 const id = 'FU-RECOVERY-15BB7CE141519141C8C3-1318';
@@ -35,7 +36,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     const d = { dir, now, ports, policy: loadFleetConductorPolicy(), runId: 'retry' };
     nodePlace(d);
+    // Two earlier completed jobs make this one failure a non-mass case (1 of 3).
+    // An open mass case intentionally holds its source goal until recovery proof.
+    const ledger = readLedger(d);
+    ledger.batches['earlier-a'] = { id: 'earlier-a', host: 'hand-a', goals: ['earlier-a'], at: now.toISOString(), state: 'harvested', account: null };
+    ledger.batches['earlier-b'] = { id: 'earlier-b', host: 'hand-b', goals: ['earlier-b'], at: now.toISOString(), state: 'harvested', account: null };
+    writeJsonAtomic(join(dir, 'ledger.json'), ledger);
     nodeHarvest(d);
+    const outcome = failures(root).find(f => f.ref === 'fleet:outcome');
+    assert.ok(outcome);
+    assert.equal(outcome.line, 'error TS2345');
+    assert.equal(outcome.mass, undefined);
     nodeAutopsy(d);
     nodeCards(d);
     assert.equal(readLedger(d).goals[id]?.host, 'hand-a');

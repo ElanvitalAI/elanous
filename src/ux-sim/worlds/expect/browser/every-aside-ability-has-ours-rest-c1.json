@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/EVERY-ASIDE-ABILITY-HAS-OURS-REST-C1": {
+      "expect": "green",
+      "reason": "Every ability of the Aside parity list has a row, and rows without a green scene never show yes.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

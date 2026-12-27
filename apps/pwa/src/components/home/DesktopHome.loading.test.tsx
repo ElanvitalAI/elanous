@@ -69,10 +69,10 @@ async function mountHome(options?: {
 test('pending home request remains loading after 15 seconds, not offline', async () => {
   const home = await mountHome();
   expect(home.paths).toContain('/v1/desktop/home');
-  expect(home.text()).toContain('Loading Elanous…');
+  expect(home.text()).toContain('Looking at what is going on…');
   await home.advance(15_000);
   expect(home.pending.length).toBe(2); // initial request and four-second refresh
-  expect(home.text()).toContain('Loading Elanous…');
+  expect(home.text()).toContain('Looking at what is going on…');
   expect(home.text()).not.toContain('Elanous is not answering right now.');
   expect(home.text()).not.toContain("Can't reach Elanous");
 });
@@ -91,7 +91,7 @@ test('first response after 15 seconds ends loading while refresh is pending', as
   const home = await mountHome();
   await home.advance(15_000);
   await act(async () => { home.pending[0].resolve(homeResponse); });
-  expect(home.text()).not.toContain('Loading Elanous…');
+  expect(home.text()).not.toContain('Looking at what is going on…');
   expect(home.text()).toContain('Elanous is running');
   expect(home.text()).not.toContain("Can't reach Elanous");
 });
@@ -109,7 +109,7 @@ test('a refused home connection leaves loading and shows the failure', async () 
   const home = await mountHome();
   expect(home.pending.length).toBe(1);
   await act(async () => { home.pending[0].reject(new Error('ECONNREFUSED')); });
-  expect(home.text()).not.toContain('Loading Elanous…');
+  expect(home.text()).not.toContain('Looking at what is going on…');
   expect(home.text()).toContain('Elanous is not answering right now.');
   expect(home.text()).toContain("Can't reach Elanous");
 });
@@ -152,7 +152,7 @@ test('switching destination A to B drops A late response while allowing slow fir
   });
   expect(home.destinationValue()).toBe('proj-b');
   expect(home.text()).not.toContain('Noticed from A');
-  expect(home.text()).toContain('Loading Elanous…');
+  expect(home.text()).toContain('Looking at what is going on…');
 
   // Four-second refresh fires for the same destination B while B's first request is still pending.
   await home.advance(4_000);
@@ -172,5 +172,5 @@ test('switching destination A to B drops A late response while allowing slow fir
   expect(home.destinationValue()).toBe('proj-b');
   expect(home.text()).toContain('Noticed from B');
   expect(home.text()).not.toContain('Noticed from A');
-  expect(home.text()).not.toContain('Loading Elanous…');
+  expect(home.text()).not.toContain('Looking at what is going on…');
 });

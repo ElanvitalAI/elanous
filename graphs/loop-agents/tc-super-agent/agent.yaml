@@ -85,7 +85,7 @@ kpis:
   - { name: orders_closed_ratio, at_least: $policies.orders_closed_ratio_min, unit: ratio, from: { file: organ-observe.json, path: conductor.orders_closed_ratio } }
   - { name: manual_op_interventions_per_day, tier: info, at_least: $policies.manual_op_interventions_min, unit: /day, from: { file: organ-observe.json, path: conductor.manual_op_interventions_per_day } }
   - { name: organ_contract_breaches, at_most: $policies.organ_contract_breaches_max, unit: "건", from: { file: organ-observe.json, path: kpi.breaches } }
-  - { name: capsule_reassignments, at_most: $policies.capsule_reassignments_max, unit: "건" }
+  - { name: capsule_reassignments, at_most: $policies.capsule_reassignments_max, unit: "건", from: { file: last-scale.json, path: reassignments } }
   - { name: seat_cells_waiting, at_most: $policies.seat_cells_waiting_max, unit: "칸", from: { file: organ-observe.json, path: kpi.seatCellsWaiting } }
   - { name: oldest_cell_wait_min, at_most: $policies.oldest_cell_wait_max_min, unit: "분", from: { file: organ-observe.json, path: kpi.oldestCellWaitMin } }
 # ELAN §0k ③④⑤⑥ — the shared elan contract (runListedElan wraps this listed body · no per-agent TS)
@@ -100,10 +100,7 @@ elan:
       organ_contract_breaches: [prescribe-front-red]
       seat_cells_waiting: [prescribe-front-red]
       oldest_cell_wait_min: [prescribe-front-red]
-      # TC-SCALE-DISPATCH-ORGAN (OP 12-19 DECISIONS TC-SCALE-DISPATCH): scale-dispatch has no pick-taking body (no node) — listed here it
-      # showed the brain an «idle organ» it named as missing 98+ min (acted 0). It is out of TC's contract: the supply lever for the waiting
-      # cells is the prescription ladder of prescribe-front-red (_organs/tc rx_ladder · DSP → GUARDIAN → OP · #48137).
-      capsule_reassignments: [prescribe-front-red]
+      capsule_reassignments: [scale-dispatch]
     silence_bus_every_min: $policies.contract_silence_bus_every_min
     activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
 # ELAN-V2 (graphs/_schema/elan-contract.v2.schema.yaml) — the TC loop of 내부 문서 `TC-SUPER-ELAN` §4 as a declaration.
@@ -196,9 +193,7 @@ body:
 actions:
   # node = the body node that runs the action (ELAN-BRAIN-RESULT-WIRING) — a brain pick of it is consumed by that node's next run
   - { id: prescribe-front-red, channel: self, target: self, serves: [organ_contract_breaches], cost: $policies.cost_act, default: true, node: organ }
-  # scale-dispatch has no node: the dispatch node runs its routine every walk and takes no pick (v3/pick-aware.ts) — the brain cannot
-  # choose it (listed-tick offers only node-bound actions) · a pick-aware dispatch is its own cell (DISPATCH-RUNNER-CONSUMES-BRAIN-PICK)
-  - { id: scale-dispatch, channel: self, target: self, serves: [capsule_reassignments], cost: $policies.cost_act }
+  - { id: scale-dispatch, channel: self, target: self, serves: [capsule_reassignments], cost: $policies.cost_act, node: dispatch }
 voice:
   channel: loop:tc-super-agent
   speak_on: [kpi-breach]
@@ -213,7 +208,7 @@ levels:
   values: [L1, live, off]
 # ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
 capabilities:
-  - { verbs: [prescribe, dispatch, decompose], domains: [cells, organs, capsules], doors: [prescribe-front-red], kpis: [organ_contract_breaches, capsule_reassignments] }   # scale-dispatch out (TC-SCALE-DISPATCH-ORGAN)
+  - { verbs: [prescribe, dispatch, decompose], domains: [cells, organs, capsules], doors: [prescribe-front-red, scale-dispatch], kpis: [organ_contract_breaches, capsule_reassignments] }
 
 # Daily mission canary: own the failed/unmeasured sample and its repair handoff.
 supervises:

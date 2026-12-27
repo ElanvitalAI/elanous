@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-PROMISE-KEPT-OPS-VALUES-MONEY-KEYS-REST-REMAINING-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Signed money writes require a current intact snapshot; prior checks remain pinned."
+    }
+  }
+}

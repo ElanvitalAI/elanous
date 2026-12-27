@@ -269,7 +269,7 @@ export interface WakeupSchedulerDeps {
   /** POST-LAND-CORE-48337 ① — the door's `opened` only parks a turn; the input loop may still decline it (a person typed, the
    *  door withdrew it). Given, a one-shot stays scheduled (in memory and on file) until this answers true (the loop took that
    *  turn) and is re-armed on false — `done` is called once, synchronously when already known (taken · never parked).
-   *  Absent = the old rule (dropped at `opened`). */
+   *  Absent = legacy behavior: an opened turn is treated as taken; callers needing intake certainty must provide this callback. */
   confirmStarted?: (turnId: string, done: (started: boolean) => void) => void;
 }
 
@@ -650,7 +650,6 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
     }
     if (result.opened) {
       refusalsById.delete(id);
-      lastFiredByCause.set(wakeCauseKey(entry.reason), { id, at: t });
       entry.lastTurnId = result.turnId;
       entry.fireCount += 1;
       queuedForTurnEnd.delete(id); // 두 번 배출 없음 — 발화됐으니 대기 큐에서 뺀다
@@ -660,6 +659,7 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
       });
       const turnId = result.turnId;
       const settle = (): void => {
+        lastFiredByCause.set(wakeCauseKey(entry.reason), { id, at: t });
         // A lone one-shot keeps its `fired` line as the delivery record; a digest adds one `delivered` line with its count.
         if (!entry.repeatMs && deliveredItems.length > 1) {
           for (const c of companions) removeQuiet(c.id);
@@ -667,8 +667,9 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
         }
         advance(entry, t);
       };
-      // POST-LAND-CORE-48337 ① — `opened` parked the turn; a one-shot is spent only once the input loop really took it.
-      // Until then it stays (and stays on file — a restart restores it) · not taken (declined · withdrawn) → re-armed.
+      // POST-LAND-CORE-48337 ① — when intake confirmation is available, `opened` only parks the turn; a one-shot is spent
+      // only once the input loop took it. Until then it stays on file and a declined/withdrawn turn is re-armed.
+      // Legacy callers without the confirmation port retain the prior behavior: `opened` settles the one-shot.
       if (!entry.repeatMs && deps.confirmStarted) {
         const rearm = (why: string): void => {
           if (entries.get(id) !== entry) return; // cancelled or replaced meanwhile

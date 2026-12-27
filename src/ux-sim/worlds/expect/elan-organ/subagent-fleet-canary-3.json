@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/SUBAGENT-FLEET-CANARY-3": {
+      "expect": "green",
+      "reason": "Rail-installed local, remote, and spot canaries gate fleet access at 3/3, hold failures, and substitute from ledger facts.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

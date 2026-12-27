@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-mail.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadIncidentPolicy, readIncidents, tick, type IncidentNotice } from '../../../kit/incident/index.js';
@@ -38,16 +40,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const tc = loadOrgans().find(o => o.name === 'tc')?.spec;
     if (!tc) return fail('TC organ unavailable', null);
     const body = '[사건 landing-audit-door:wait-notice:receiver-saturated-gate-desk · P1] the landing audit’s «wait-notice» failed 2 audits in a row for one cause: receiver-saturated GATE-DESK. It is stopped for these PRs but for one try per 6 h. Waiting: 49512@7457f67d8a51 51113@7e439ed9e329 — 책임자 TC · 감지 LANDING-AUDIT · 시계 60분(12:27Z) 만료 → OP · 닫기 = 원인 정상화 후 resolve';
-    let unread = true;
+    let unread = true; let replies = 0;
     const filed: unknown[][] = [];
     const port = {
       unread: () => unread ? [{ id: 492701, from: 'LANDING-AUDIT', kind: 'request', body }] : [],
-      reply: () => {}, ack: () => { unread = false; },
+      reply: () => { replies++; }, ack: () => { unread = false; },
       fileGoal: (...args: [string, string, string, number | string, string, string]) => { filed.push(args); return args[0]; },
     };
     const intake = intakeOrganMail(tc, 'tc-super-agent', root, new Date(START), port);
     intakeOrganMail(tc, 'tc-super-agent', root, new Date(START), port);
-    if (unread || filed.length !== 1 || filed[0]?.[0] !== 'TC-MAIL-492701' || filed[0]?.[2] !== 'TC' || filed[0]?.[3] !== 492701 || filed[0]?.[4] !== body || intake.routed?.['fleet-goal'] !== 1) return fail('synthetic mail intake', { intake, filed, unread });
+    const mailRows = readRx(prescriptionsPath(root, tc.id)).filter(r => r.id === 'tc:mail#492701');
+    if (!unread || replies || filed.length || mailRows.length !== 1 || mailRows[0]?.status !== 'open' || !mailRows[0]?.why?.includes('cause not known') || intake.routed?.['fleet-goal'] !== 1) return fail('synthetic mail intake', { intake, filed, unread, replies, mailRows });
     const first = audit(START, 49512);
     const second = audit(START + HOUR, 51113);
     const attempted = [first, second].map(a => a.acts.filter(x => x.act === 'wait-notice').map(x => [x.pr, x.owner, x.out]));

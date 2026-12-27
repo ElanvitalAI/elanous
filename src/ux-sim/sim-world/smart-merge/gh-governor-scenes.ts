@@ -139,11 +139,11 @@ export const ghGovernorScenarios: readonly SimWorldScenario[] = [
       const t2 = await tickLand(deps);
       const tick2File = lastTick();
       ctx.recorder.event('smart-merge:gh-cooldown', { t1: t1.skipped ?? null, t2: t2.error ?? null, calls, refused: seatOuts.map(o => o.refused ?? null), tick1File, tick2File, cooldown: cool });
-      if (t1.skipped !== 'gh-error' || !t1.error?.startsWith('gh-error: ')) return fail('tick1-not-skipped', JSON.stringify(t1));
+      if (t1.skipped !== 'gh-error' || t1.error !== 'No check requested: open pull request list is stale or unavailable: gh pr list rc=1: GraphQL: You have exceeded a secondary rate limit.') return fail('tick1-not-skipped', JSON.stringify(t1));
       // The skipped wake still stamps last-tick.json (at · skipped · lastSkipped with its reason) — never «틱 정지» while cooling.
       const skipWhy = (tick1File?.lastSkipped as { at?: string; why?: string } | undefined);
       if (tick1File?.at !== '2026-11-28T11:00:00.000Z' || tick1File?.skipped !== 'gh-error' || skipWhy?.at !== '2026-11-28T11:00:00.000Z'
-        || !skipWhy?.why?.startsWith('gh-error: gh pr list rc=1: GraphQL: You have exceeded a secondary rate limit.')) return fail('tick1-last-tick', JSON.stringify(tick1File));
+        || skipWhy?.why !== 'No check requested: open pull request list is stale or unavailable: gh pr list rc=1: GraphQL: You have exceeded a secondary rate limit.') return fail('tick1-last-tick', JSON.stringify(tick1File));
       // The next full tick rewrites the file whole: its own time · its numbers · no skip marks.
       if (tick2File?.at !== new Date(now).toISOString() || tick2File?.decisions !== rows.length || 'skipped' in tick2File || 'lastSkipped' in tick2File) return fail('tick2-last-tick', JSON.stringify(tick2File));
       if (!cool || cool.durationSec !== 120 || cool.firstHitBy !== 'LAND-STEWARD' || !cool.reason.includes('possible raw-gh bypass gap: 399 (ledger sum 1, remaining 4600/5000)')) return fail('cooldown', JSON.stringify(cool));

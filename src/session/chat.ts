@@ -37,6 +37,7 @@ import { lookupLlmTierSpec } from '../model-tier/llm-tier-map.js';
 import { isSimpleQuestionFastRoute } from '../model-tier/simple-question-fast-route.js';
 import { recordTurn } from '../status/metrics.js';
 import { createMeasuredTurnUsage, type MeasuredTurnUsage } from './turn-usage.js';
+import { CHART_BLOCK_GUIDE } from '../ui/chart-spec.js';
 import { shouldFireTurnStartCompact, TURN_COMPACT_HISTORY_TOKENS } from './long-session-compact.js';
 import { compactSessionHistory } from './compact-session.js';
 import { resolveModelContextWindow } from '../models/context-window.js';
@@ -543,6 +544,8 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
 
   // Cascade-zyu U1 — capture utterance intent at submission boundary.
   const utteranceSurface = opts.utteranceSurface ?? 'unknown';
+  // A person typed this and reads the answer: `ask`, `chat` and missions are left out, a program may be reading there.
+  const personReads = (utteranceSurface === 'tui' || utteranceSurface === 'telegram') && (opts.from?.kind ?? 'human') === 'human';
   try {
     const { userIntentLogger } = await import('../user-intent/index.js');
     userIntentLogger().emit({
@@ -596,6 +599,12 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
     }, { level: 'info' });
     effectiveSystemPrompt = 'Answer this stable factual question directly and briefly in the user’s language. If uncertain, say so; do not invent.';
     turnVolatileBlocks.length = 0;
+  }
+  // CHART-DRAWN-IN-THE-TERMINAL — the terminal draws ```chart blocks, so its assistant is told. The words go in the
+  // leading system prompt (the same every turn, so the cached prefix stays), never in the per-turn blocks. A terminal
+  // session answered somewhere that does not draw them (a phone) is not told.
+  if (meta.source === 'tui' && opts.utteranceSurface !== 'telegram' && !effectiveSystemPrompt?.includes(CHART_BLOCK_GUIDE)) {
+    effectiveSystemPrompt = [effectiveSystemPrompt, CHART_BLOCK_GUIDE].filter(Boolean).join('\n\n');
   }
   const longAnswer = /설계|아키텍처|RFC|상세|자세히|보고서|design|architecture|detailed|comprehensive/i.test(opts.userText);
   // usageRole 'main'(일반 턴)은 ModelRole 예산 구분이 아니다 — 기본 버킷(4096, longAnswer 8192)을 그대로 쓰도록 undefined 로 좁힌다(타입만 · 의미 변경 0).
@@ -996,6 +1005,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
         // ⭐ 이 턴의 «사람 문장» 운반자. 없으면 표면 판정이 늘 기본값으로 떨어진다
         //   (골 루프가 라운드 사이에 기계 문장을 밀어 넣기 때문 — run-goal-loop.ts 진입 주석).
         userText: opts.userText,
+        ...(personReads ? { personReads } : {}),
         ...(coreTurnOriginOf(opts.from?.kind) ? { turnOrigin: coreTurnOriginOf(opts.from?.kind)! } : {}),
         messages: kept,
         tools: turnTools,
@@ -1113,6 +1123,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
       },
       {
         ...(guardedTurnLlmOpts ?? {}),
+        ...(personReads ? { personReads } : {}),
         maxTokens: guardedTurnLlmOpts?.maxTokens ?? outputTokens,
         // Source of the cap, not its value: a role default may continue once on length; a caller cap may not (#36714).
         maxTokensExplicit: guardedTurnLlmOpts?.maxTokensExplicit ?? guardedTurnLlmOpts?.maxTokens !== undefined,

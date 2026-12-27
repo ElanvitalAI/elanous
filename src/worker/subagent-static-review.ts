@@ -8,12 +8,36 @@ export interface ReviewSnapshotPool {
 export interface ReviewSnapshotLease {
   readonly targetSha: string;
   readonly readOnly: true;
-  readonly sharedHit: boolean;
+  readonly sharedHit: boolean | null;
   /** Implementations must pin both operations to targetSha; no caller git argv. */
   readGit(operation: 'tree' | 'show', path?: string): Promise<string>;
   release(): Promise<void>;
 }
-export interface StaticReviewRequest { verb: 'verify' | 'review'; targetSha: string }
+export const GITHUB_CREDENTIAL_ENV_KEYS = [
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_ENTERPRISE_TOKEN',
+  'GITHUB_ENTERPRISE_TOKEN',
+  'GIT_ASKPASS',
+  'GH_CONFIG_DIR',
+] as const;
+
+export function stripGitHubCredentials(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const clean: Record<string, string | undefined> = {};
+  const blocked = new Set<string>(GITHUB_CREDENTIAL_ENV_KEYS);
+  for (const [k, v] of Object.entries(env)) {
+    if (!blocked.has(k)) clean[k] = v;
+  }
+  return clean;
+}
+
+export interface StaticReviewRequest {
+  verb: 'verify' | 'review';
+  targetSha: string;
+  pr?: number;
+  authorMaker?: string;
+  reviewerMaker?: string;
+}
 export interface StaticReviewScope {
   tools: NonNullable<AgentSpawnOpts['tools']>;
   dispatchTool: NonNullable<AgentSpawnOpts['dispatchTool']>;
@@ -28,6 +52,10 @@ export async function prepareStaticReview(
   if (!request || !['verify', 'review'].includes(request.verb)
     || typeof request.targetSha !== 'string' || !/^[a-f0-9]{40}$/.test(request.targetSha)) {
     throw new Error('L1 requires a static verify/review verb and full target SHA');
+  }
+  if (request.authorMaker && request.reviewerMaker
+    && request.authorMaker.trim().toLowerCase() === request.reviewerMaker.trim().toLowerCase()) {
+    throw new Error('L1 static review requires a reviewer maker different from authorMaker');
   }
   if (!pool) throw new Error('blocked=needs CAPSULE-SNAPSHOT-POOL');
   const lease = await pool.acquire(request.targetSha);
@@ -44,7 +72,7 @@ export async function prepareStaticReview(
       parameters: { type: 'object', properties: { operation: { enum: ['tree', 'show'] }, path: { type: 'string' } }, required: ['operation'], additionalProperties: false } }],
     async dispatchTool(name, args) {
       const path = args.path;
-      if (released || name !== 'SnapshotRead' || !['tree', 'show'].includes(String(args.operation))
+      if (released || name !== 'SnapshotRead' || typeof args.operation !== 'string' || !['tree', 'show'].includes(args.operation)
         || Object.keys(args).some((key) => !['operation', 'path'].includes(key))
         || (args.operation === 'tree' && path !== undefined)
         || (args.operation === 'show' && (typeof path !== 'string' || !path
@@ -54,19 +82,40 @@ export async function prepareStaticReview(
         record({ event: 'snapshot.refused', code: 'EACCES', isolation: 'L1' });
         throw Object.assign(new Error('EACCES: L1 permits only pinned snapshot reads'), { code: 'EACCES' });
       }
-      const output = await lease.readGit(args.operation as 'tree' | 'show', path as string | undefined);
-      reads++;
-      return output;
+      try {
+        const output = await lease.readGit(args.operation as 'tree' | 'show', path as string | undefined);
+        reads++;
+        return output;
+      } catch (error) {
+        refused = true;
+        record({ event: 'snapshot.read_failed', isolation: 'L1' });
+        throw error;
+      }
     },
     finish(ok, text) {
-      let result: { verdict?: unknown; findings?: unknown } = {};
+      let result: { verdict?: unknown; findings?: unknown; coreFindings?: unknown; rationale?: unknown } = {};
       try { result = JSON.parse(text); } catch { /* Missing verdict is not a passing review. */ }
       const valid = reads > 0 && !refused && result && ['pass', 'fail'].includes(String(result.verdict))
         && Array.isArray(result.findings) && result.findings.every((finding) => typeof finding === 'string')
         && (result.verdict !== 'pass' || result.findings.length === 0);
-      const receipt = { event: 'review.receipt', verb: request.verb, targetSha: request.targetSha,
-        isolation: 'L1', sharedHit: lease.sharedHit, reviewed: Boolean(ok && valid),
-        verdict: ok && valid ? result.verdict : 'incomplete', findings: valid ? result.findings : [] };
+      const coreFindings = result && Array.isArray(result.coreFindings) && result.coreFindings.every((f) => typeof f === 'string')
+        ? result.coreFindings : undefined;
+      const rationale = result && typeof result.rationale === 'string' && result.rationale.trim()
+        ? result.rationale.trim() : undefined;
+      const receipt = {
+        event: 'review.receipt',
+        verb: request.verb,
+        targetSha: request.targetSha,
+        ...(request.pr !== undefined ? { pr: request.pr } : {}),
+        ...(request.reviewerMaker ? { reviewerMaker: request.reviewerMaker } : {}),
+        isolation: 'L1',
+        sharedHit: lease.sharedHit,
+        reviewed: Boolean(ok && valid),
+        verdict: ok && valid ? result.verdict : 'incomplete',
+        findings: valid ? result.findings : [],
+        ...(coreFindings !== undefined ? { coreFindings } : {}),
+        ...(rationale !== undefined ? { rationale } : {}),
+      };
       record(receipt);
       return { ok: ok && Boolean(valid) && result.verdict === 'pass', text: JSON.stringify(receipt) };
     },
@@ -74,7 +123,15 @@ export async function prepareStaticReview(
   };
 }
 
-export function staticReviewAgentOptions(base: Omit<AgentSpawnOpts, 'prompt' | 'label'>, scope: StaticReviewScope) {
-  return { ...base, cwd: undefined, tools: scope.tools, dispatchTool: scope.dispatchTool,
-    definition: { ...base.definition, tools: ['SnapshotRead'], disallowedTools: [], permissionMode: 'read-only' as const } };
+export function staticReviewAgentOptions(base: Omit<AgentSpawnOpts, 'prompt' | 'label'> & { prompt?: string; env?: Record<string, string | undefined> }, scope: StaticReviewScope) {
+  const { env, ...rest } = base;
+  return {
+    ...rest,
+    ...(env ? { env: stripGitHubCredentials(env) } : {}),
+    cwd: undefined,
+    tools: scope.tools,
+    dispatchTool: scope.dispatchTool,
+    onUnlistedTool: (name: string, args: Record<string, unknown>) => scope.dispatchTool(name, args),
+    definition: { ...base.definition, tools: ['SnapshotRead'], disallowedTools: [], permissionMode: 'read-only' as const },
+  };
 }

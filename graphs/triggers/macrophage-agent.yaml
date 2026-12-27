@@ -3,32 +3,39 @@
 # 주인 근거: guardian 대식세포(macrophage) 서브와 중복 인스턴스 · 몸은 수호자 reaper 하나.
 # 남은 것 = 결정적 몸(macrophage.observe · src/loop-agent/bodies/macrophage.ts) ⊕ 그 숫자(body:) — 공용 문 `eln loop body macrophage-agent tick` (src/loop-agent/v3/graph-body.ts).
 # graph_id 는 옛 등록 행·목표 파일·주인 kpi_rollup 과 이어지도록 그대로 둔다(옛 shim 과 같은 id).
-graph_id: macrophage-agent
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: macrophage-agent
+  version: 1.0.0
+  layer: flow
+  purpose: 대식세포 (macrophage) — 강등 그래프 · 주인 guardian
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: "대식세포 (macrophage) — 강등 그래프 · 주인 guardian"
   managed_by: trigger-registry
   description: "2시간 넘은 고아 시험 우주 0 (수호자 reaper 계획 기준)"
-  owner: OP   # exception cards (no tick · goal missed) and KPI breach cards
-  trigger: {"condition":{"predicate":{"kind":"state-changed","parts":[{"file":"{stateRoot}/loop-agents/guardian/state.json"}]},"cooldown_min":30,"max_wait_min":1440,"on_max_wait":"fire"}}
+  owner: OP # exception cards (no tick · goal missed) and KPI breach cards
+  trigger: { "condition": { "predicate": { "kind": "state-changed", "parts": [ { "file": "{stateRoot}/loop-agents/guardian/state.json" } ] }, "cooldown_min": 30, "max_wait_min": 1440, "on_max_wait": "fire" } }
   goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/macrophage/last-tick.json' }
-  failure: {"goal_deadline_min":60,"max_attempts":2,"backoff_sec":[60]}
-body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
-  id: macrophage   # state home <stateRoot>/loop-agents/macrophage/ (kept: goal file · cases · the owner's kpi_rollup)
+  failure: { "goal_deadline_min": 60, "max_attempts": 2, "backoff_sec": [ 60 ] }
+body:
+  # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: macrophage # state home <stateRoot>/loop-agents/macrophage/ (kept: goal file · cases · the owner's kpi_rollup)
   kind: macrophage.observe
-  address: MACROPHAGE   # mail «from» of the body's posts (seats.ts)
+  address: MACROPHAGE # mail «from» of the body's posts (seats.ts)
   subject: "본부 호스트 고아 — 수호자 reaper 계획(planReap)이 고르는 것 = 등록 TTL 지난 시험 우주 묶음 ⊕ 등록 없이 2시간 넘은 시험 우주 고아(ppid 1)"
   goal: "2시간 넘은 고아 시험 우주 0 (수호자 reaper 계획 기준)"
-  kpi: {"name":"orphans_over_2h","at_most":0,"unit":"procs"}   # kept by loop:guardian (its agent.yaml supervises:)
-  done_when: ["orphans_over_2h == 0 한 틱","같은 대상에 거두기 1회(수호자 감사 공유)","치운 행동마다 cases 에 undo 줄"]
+  kpi: { "name": "orphans_over_2h", "at_most": 0, "unit": "procs" } # kept by loop:guardian (its agent.yaml supervises:)
+  done_when: [ "orphans_over_2h == 0 한 틱", "같은 대상에 거두기 1회(수호자 감사 공유)", "치운 행동마다 cases 에 undo 줄" ]
   rights:
-    actions: ["reap"]
-    never_auto: ["패턴 kill (pkill · killall)","상주 launchd 서비스(KeepAlive · RunAtLoad · 주기 job) 내리기","더러운 worktree 또는 가지 삭제","stash drop","crontab 편집 (지난 줄은 보고만 → RES)","원격 호스트 프로세스 (수호자 reaper 몫)"]
+    actions: [ "reap" ]
+    never_auto: [ "패턴 kill (pkill · killall)", "상주 launchd 서비스(KeepAlive · RunAtLoad · 주기 job) 내리기", "더러운 worktree 또는 가지 삭제", "stash drop", "crontab 편집 (지난 줄은 보고만 → RES)", "원격 호스트 프로세스 (수호자 reaper 몫)" ]
     max_per_tick: 3
     cooldown_min: 30
-  workers: { kind: [pane-agent, cli, shell, inline-agent], state: [orphan], door: stop, act: reap, after_min: 0 }
+  workers: { kind: [ pane-agent, cli, shell, inline-agent ], state: [ orphan ], door: stop, act: reap, after_min: 0 }
   heartbeat_every_min: 1440
   escalate_after_min: 120
   policies:
@@ -42,14 +49,14 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
     stale_stash_days: 14
     oneshot_grace_h: 24
     recent_reap_min: 30
-entry_node: tick
-terminal_nodes: [done, failed]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:macrophage-graph-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

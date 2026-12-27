@@ -20,6 +20,17 @@ function makeReviewDeps(opts: {
       if (args[1] === 'diff' || (args[0] === 'api' && (args[1] ?? '').includes('/compare/'))) {
         return { status: 0, stdout: 'diff --git a/x b/x\n+1\n', stderr: '' };
       }
+      // PLACED-REVIEW-CARRIES-PR-FACTS (#56137): a placed body may only read PR facts over REST
+      // (repos/{owner}/{repo}/pulls/<pr>). The remote host serves that object so the head
+      // confirmation survives; local reviews keep the GraphQL shape below.
+      if (args[0] === 'api' && /\/pulls\/\d+$/.test(args[1] ?? '') && process.env.ELANOUS_REVIEW_PLACED === '1') {
+        return { status: 0, stdout: JSON.stringify({
+          number: opts.prNum, title: `PR #${opts.prNum}`, body: '', state: 'OPEN', merged: false,
+          merge_commit_sha: null, html_url: `https://github.com/joosung80/elanous-agent/pull/${opts.prNum}`,
+          head: { sha: opts.head, ref: `feature/pr-${opts.prNum}`, repo: { name: 'elanous-agent', full_name: 'joosung80/elanous-agent', owner: { login: 'joosung80' } } },
+          base: { sha: opts.base, ref: 'main', repo: { full_name: 'joosung80/elanous-agent' } },
+        }), stderr: '' };
+      }
       const jsonIdx = args.indexOf('--json');
       const rawFields = jsonIdx >= 0 ? (args[jsonIdx + 1] ?? '').split(',').map((f) => f.trim()).filter(Boolean) : [];
       if (opts.throwOnTitleBody && rawFields.join(',') === 'title,body') {

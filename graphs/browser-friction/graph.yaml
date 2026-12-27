@@ -1,27 +1,32 @@
 # Observations are ledger counts. The decision uses the policy threshold, independent of the partner prose.
 # Failed stages are recorded in the graph run. Retry the CLI after restoring the model or output directory.
-graph_id: browser-friction-absorb
-version: 1
-entry_node: read-ledgers
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: browser-friction-absorb
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: read-ledgers
+terminal: [ done, failed ]
 nodes:
-  - { node_id: read-ledgers, kind: observe, recipe: 'handler:read-ledgers', max_visits: 1 }
-  - { node_id: group, kind: agent, recipe: 'handler:group', max_visits: 1 }
-  - { node_id: partner-report, kind: prompt, recipe: 'prompt:partner-report', max_visits: 1 }
-  - node_id: repeated-gap
-    kind: decision
-    recipe: none
+  - { id: read-ledgers, type: observe, recipe: 'handler:read-ledgers', max_visits: 1 }
+  - { id: group, type: agent, recipe: 'handler:group', max_visits: 1 }
+  - { id: partner-report, type: prompt, recipe: 'prompt:partner-report', max_visits: 1 }
+  - id: repeated-gap
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [draft, report-only]
+      choices: [ draft, report-only ]
       rules:
         - { when: 'group_eligible > 0', choice: draft }
       default_choice: report-only
-  - { node_id: draft, kind: agent, recipe: 'handler:draft', max_visits: 1 }
-  - { node_id: verify, kind: gate, recipe: 'handler:verify', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: draft, type: agent, recipe: 'handler:draft', max_visits: 1 }
+  - { id: verify, type: gate, recipe: 'handler:verify', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: read-ledgers, on: outcome, map: { ok: group, fail: failed } }
   - { from: group, on: outcome, map: { ok: partner-report, fail: failed } }

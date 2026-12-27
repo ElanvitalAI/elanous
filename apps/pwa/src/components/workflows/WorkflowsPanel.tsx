@@ -17,6 +17,7 @@ import { copyWorkflowDraft, newWorkflowNameProblem, withWorkflowName, workflowIs
 import { exportFileName, readonlyExportFileName, readonlyExportYaml } from './workflow-file';
 import { phonePaneFor, type PhonePane } from './phone-pane';
 import { playWeave } from '@/lib/weave-play-api';
+import { useOperator } from '@/lib/use-operator';
 import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import { emptySession } from '../editor/weave-play-model';
 import { afterFreezeApplied, applyV2Draft, canSaveDraft, checkV2Draft, createLayoutSaver, importDroppedFile, listV2, openChatDraft, openV2, plainV2Issue, saveRefusal, saveV2Layout, v2GraphIdOf, type V2Session } from './graph-v2-session';
@@ -145,6 +146,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
   weaveDraftId: string | null;
 }) {
   const GraphCanvas = GraphComponent ?? WorkflowGraph;
+  const operator = useOperator();
   const nexusClientForCredentials = useNexusClient();
   const locale = useKorean() ? 'ko' : 'en';
   const list = useWorkflows();
@@ -158,7 +160,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
   const [screenPlaying, setScreenPlaying] = useState(false);
   const playScreenDraft = async () => {
     const id = v2GraphIdOf(draftYaml);
-    if (!id || !weaveDraftId) return;
+    if (!operator || !id || !weaveDraftId) return;
     setScreenPlaying(true);
     try {
       const defaults = emptySession(id);
@@ -933,8 +935,8 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
                 </span>
               )}
               <EditorModeToggle mode={editorMode} onChange={setEditorMode} />
-              {weaveDraftId && chatDraftNote?.screenRun && v2GraphIdOf(chatDraftNote.yaml) === v2GraphIdOf(draftYaml) && <button type="button" disabled={screenPlaying} onClick={() => void playScreenDraft()}>Play</button>}
-              {screenPlay && <span role="status">{screenPlay}</span>}
+              {operator && weaveDraftId && chatDraftNote?.screenRun && v2GraphIdOf(chatDraftNote.yaml) === v2GraphIdOf(draftYaml) && <button type="button" disabled={screenPlaying} onClick={() => void playScreenDraft()}>Play</button>}
+              {operator && screenPlay && <span role="status">{screenPlay}</span>}
               {v2Session?.hash && (
                 <form className="ml-auto flex items-center gap-1" onSubmit={(event) => { event.preventDefault(); setFreezeRunId(freezeRunInput.trim() || null); }}>
                   <input aria-label="런 ID" value={freezeRunInput} onChange={(event) => setFreezeRunInput(event.target.value)} placeholder="런 ID"

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-PICKS-WHILE-IT-LANDS": { "expect": "green", "greenSince": "2026-12-25", "reason": "The queue, the lane and the policy are the shipped ones; the merge itself is given." }
+  }
+}

@@ -25,11 +25,13 @@ test('workbench editor expands the real API projection and its resolved unit', a
     const agent = join(root, 'agents', 'sample');
     mkdirSync(agent, { recursive: true });
     mkdirSync(join(root, 'triggers', 'units'), { recursive: true });
-    writeFileSync(join(agent, 'agent.yaml'), 'apiVersion: elanous/loop-agent@3\nidentity: { id: sample }\nelan: {}\nsupervises: [{ graph: flow, file: triggers/flow.yaml }]\n');
+    writeFileSync(join(agent, 'agent.yaml'), 'apiVersion: elanous/loop-agent@3\nmode: resident\naudience: product\nidentity: { id: sample }\nelan: {}\nsupervises: [{ graph: flow, file: triggers/flow.yaml }]\n');
     writeFileSync(join(root, 'triggers', 'flow.yaml'), 'nodes: [{ node_id: start, kind: subgraph, call: entry@1 }, { node_id: done, kind: gate }]\nedges: [{ from: start, to: done }]\n');
     writeFileSync(join(root, 'triggers', 'units', 'entry.yaml'), readFileSync('graphs/units/entry/entry.yaml', 'utf8'));
     const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true });
     const result = await response.json();
+    expect(response.status).toBe(200);
+    expect(result.cards.map((card: { id: string; audience: string }) => [card.id, card.audience])).toEqual([['sample', 'product']]);
     const daemon = { config: { baseUrl: 'http://device', token: '' }, client: { fetchJson: async () => result } };
     const client = createNexusClient({ baseUrl: 'http://device', fetchImpl: (async () => Response.json({ kinds: [], graphs: [], workflows: [] })) as unknown as typeof fetch });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -114,7 +116,7 @@ test('the Workbench canvas cell (desktop cell kind canvas) draws and expands the
     const agent = join(root, 'agents', 'sample');
     mkdirSync(agent, { recursive: true });
     mkdirSync(join(root, 'triggers', 'units'), { recursive: true });
-    writeFileSync(join(agent, 'agent.yaml'), 'apiVersion: elanous/loop-agent@3\nidentity: { id: sample }\nelan: {}\nsupervises: [{ graph: flow, file: triggers/flow.yaml }]\n');
+    writeFileSync(join(agent, 'agent.yaml'), 'apiVersion: elanous/loop-agent@3\nmode: resident\naudience: product\nidentity: { id: sample }\nelan: {}\nsupervises: [{ graph: flow, file: triggers/flow.yaml }]\n');
     writeFileSync(join(root, 'triggers', 'flow.yaml'), 'nodes: [{ node_id: start, kind: subgraph, call: entry@1 }, { node_id: done, kind: gate }]\nedges: [{ from: start, to: done }]\n');
     writeFileSync(join(root, 'triggers', 'units', 'entry.yaml'), readFileSync('graphs/units/entry/entry.yaml', 'utf8'));
     const result = await handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true }).json();

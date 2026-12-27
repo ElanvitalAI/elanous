@@ -23,11 +23,12 @@ test('root layout places the route-selected banner before every page', async () 
   visit(file);
   expect(appShellChildren).toBeDefined();
   const children = appShellChildren!.filter((node) => !ts.isJsxText(node) || node.getText(file).trim());
-  // WIN-NATIVE-FALLBACK: the limited-mode banner first, the maturity banner, then the page inside the «WSL 필요» gate.
-  expect(children).toHaveLength(3);
-  expect(ts.isJsxSelfClosingElement(children[0]!) && children[0]!.tagName.getText(file) === 'LimitedModeBanner').toBe(true);
-  expect(ts.isJsxSelfClosingElement(children[1]!) && children[1]!.tagName.getText(file) === 'MaturityBanner').toBe(true);
-  const gate = children[2]!;
+  // The relay traffic notice stands on top; WIN-NATIVE-FALLBACK: then the limited-mode banner, the maturity banner, then the page inside the «WSL 필요» gate.
+  expect(children).toHaveLength(4);
+  expect(ts.isJsxSelfClosingElement(children[0]!) && children[0]!.tagName.getText(file) === 'RelayTrafficNotice').toBe(true);
+  expect(ts.isJsxSelfClosingElement(children[1]!) && children[1]!.tagName.getText(file) === 'LimitedModeBanner').toBe(true);
+  expect(ts.isJsxSelfClosingElement(children[2]!) && children[2]!.tagName.getText(file) === 'MaturityBanner').toBe(true);
+  const gate = children[3]!;
   expect(ts.isJsxElement(gate) && gate.openingElement.tagName.getText(file) === 'WslRequiredGate').toBe(true);
   const inner = ts.isJsxElement(gate) ? gate.children.filter((node) => !ts.isJsxText(node) || node.getText(file).trim()) : [];
   expect(inner.length === 1 && ts.isJsxExpression(inner[0]!) && inner[0]!.expression?.getText(file) === 'children').toBe(true);

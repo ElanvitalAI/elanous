@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-OPS-VALUES-MONEY-KEYS-REST-REMAINING-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial: CEO approval must start a line; unsigned and incidental mentions are audited, prior ledger checks stay green, and money YAML moves are rejected even with an exception. Remote snapshot fail-closed is not yet implemented."
+    }
+  }
+}

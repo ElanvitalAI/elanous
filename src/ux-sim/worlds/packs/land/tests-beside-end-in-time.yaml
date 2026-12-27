@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: TESTS-BESIDE-END-IN-TIME
+    module: src/ux-sim/sim-world/land/tests-beside-end-in-time.ts

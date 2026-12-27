@@ -47,7 +47,7 @@ supervisor:
 card:
   simulation:
     behavior: behavior.yaml
-    scenes: [DSP-READY.yaml]
+    scenes: [DSP-READY.yaml, DSP-NO-IDLE-ASSIGN.yaml, DSP-IDLE-HAND-ASSIGN.yaml]
   control_kpi: idle_hands_with_ready_cells
   name: DSP (배정자)
   role: &purpose 일꾼 종류와 상관없이(로컬 손 탭·원격 손·Claude 손·나중 TA 런) 누가·언제·어떤 칸을 맡을지 정하는 단일 주인 — 놀고 있는 일꾼과 주인 없는 준비 칸을 짝짓는다(pull 힌트 ⊕ 칸 성격·난이도로 일꾼 종류·모델 ⊕ 깨움 한 번) · 안 잡힌 힌트는 그 일꾼 대신 잡는다 · 회수·주차·다음 칸·결과 확인까지
@@ -176,6 +176,8 @@ elan:
     silence_bus_every_min: $policies.contract_silence_bus_every_min
     activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
 phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHASE` §6) — supervisorTick 공용 훅이 국면별 값으로 수렴(런타임 카드 max_per_tick 포함 · phaseCard) · observed ⊕ capacity 행 · RECOVERY payload: 원인의 칸 배정 중지(DspDeps.readRecovery)
+  targets:
+    ready_to_claim_per_hour_min: lands_per_hour   # DSP-KPI-PICKABLE-HONEST: the throughput target follows the phase ledger (eln phase) rather than standing 50 alone
   knobs:
     max_per_tick:         { NORMAL: 7,  ACCEL: 10, SURGE: 12, MAINT: 3,  BUDGET-TIGHT: 4,  RECOVERY: 2 }    # 손잡이=짝짓기 상한(sim_knobs max 12)
     claim_after_hint_min: { NORMAL: 10, ACCEL: 5,  SURGE: 3,  MAINT: 20, BUDGET-TIGHT: 10, RECOVERY: 10 }   # 배정 속도 — an untaken hint is claimed for the hand after this

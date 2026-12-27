@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-59948-PROOF": {
+      "expect": "green",
+      "reason": "The real scenario-validation entrance rejects an orphan GOAL expectation while accepting the valid table.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

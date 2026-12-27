@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-RELEASE-OUTSIDE-UPDATE-CHECK
+    module: src/ux-sim/sim-world/supervisors/promise-kept-release-outside-update-check.ts

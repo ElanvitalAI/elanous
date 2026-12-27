@@ -2,6 +2,10 @@
 // with vault-generated, stored, and handle-filled credentials, an updated vault version, and zero exposed values;
 // cross-origin changes and non-allowlisted URLs reject injection; canary secrets in logs, snapshots, or recordings fail RED.
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { SIM_WORLD_RECORD_FILES } from '../recorder.js';
+import { runSimWorlds } from '../kernel.js';
 import { JSDOM } from 'jsdom';
 import { CompanionHub } from '../../../browser-companion/hub.js';
 import { createCompanion, ExtSocket, fakeChrome, POLICY, waitFor } from '../../../browser-companion/companion-scene-fixture.js';
@@ -20,8 +24,64 @@ export function assertNoCanaryExposure(surfaces: { logs: readonly string[]; resu
   }
 }
 
+const innerId = 'PASSWORD-ROTATION-RECORDING-INNER';
+const recordSecrets = new Map<number, string[]>();
+const recordingFault = new Set<number>();
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'BROWSER-AUTOFILL-NEW-PASSWORD-ROTATE',
+  title: 'Inspect the finalized password rotation recording',
+  async run(ctx) {
+    const root = join(ctx.universeRoot, 'recording-check');
+    const pack = join(root, 'pack');
+    try {
+      // A canary in a finalized event must fail, clean up, and permit the same-process rerun below.
+      if (!recordingFault.has(ctx.seed)) {
+        recordingFault.add(ctx.seed);
+        try {
+          const failed = await simWorldScenarios[0]!.run(ctx);
+          if (!failed || failed.ok !== false || !String(failed.diff).includes('Canary secret exposed')) {
+            throw new Error('Finalized recording canary did not fail');
+          }
+        } finally { recordingFault.delete(ctx.seed); }
+      }
+      mkdirSync(pack, { recursive: true });
+      writeFileSync(join(pack, 'sim-world-browser.yaml'), `schema: 1\nworld: browser\nscenarios:\n  - id: ${innerId}\n    module: src/ux-sim/sim-world/browser/BROWSER-AUTOFILL-NEW-PASSWORD-ROTATE.ts\n`);
+      writeFileSync(join(pack, 'sim-world-expect.json'), JSON.stringify({ schema: 1, entries: { [`browser/${innerId}`]: { expect: 'green', greenSince: '2026-12-23', reason: 'Inspect finalized recording' } } }));
+      const result = await runSimWorlds({ worldId: 'browser', only: innerId, engine: ctx.engine, seed: ctx.seed,
+        runId: 'inner', stateRoot: root, packRoot: pack, expectBaseFile: null, isolate: 'inline' });
+      const row = result.scenarios[0];
+      if (result.scenarios.length !== 1 || row?.verdict !== 'pass') throw new Error(`Inner rotation failed: ${row?.diffFirstLine ?? 'missing verdict'}`);
+      const canaries = recordSecrets.get(ctx.seed);
+      if (!canaries || canaries.length !== 2) throw new Error('Rotation did not supply recording canaries');
+      const files = SIM_WORLD_RECORD_FILES.map(file => readFileSync(join(row.dir, file), 'utf8'));
+      assertNoCanaryExposure({ logs: [], results: [], snapshot: null, recorded: files }, canaries);
+      // The outer kernel finalizes after run returns. Wrap its real finalizer so its own completed
+      // artifact is checked too; report an unreadable or exposed artifact as a recorder failure.
+      const finalize = ctx.recorder.finalize;
+      ctx.recorder.finalize = verdict => {
+        try {
+          const written = finalize(verdict);
+          if (!written.ok) return written;
+          const outerFiles = SIM_WORLD_RECORD_FILES.map(file => readFileSync(join(written.dir, file), 'utf8'));
+          assertNoCanaryExposure({ logs: [], results: [], snapshot: null, recorded: outerFiles }, canaries);
+          return written;
+        } catch {
+          return { ok: false, dir: join(ctx.universeRoot, '..', '..', ctx.scenarioId), error: 'Finalized recording could not be read safely or exposed a canary' };
+        } finally {
+          ctx.recorder.finalize = finalize;
+        }
+      };
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, diff: String(error) };
+    } finally {
+      recordSecrets.delete(ctx.seed);
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+}, {
+  id: innerId,
   title: 'Password rotation rotates fake site and vault with zero exposed values and origin/URL guards',
   async run(ctx) {
     if (process.platform === 'linux') {
@@ -153,6 +213,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       recorded.push(event);
       assertNoCanaryExposure({ logs, results, snapshot, recorded }, [previous, sitePassword]);
       ctx.recorder.event('password-rotation', event);
+      // Record the shipped entry's actual observable surfaces, then inspect the finalized files in the caller.
+      ctx.recorder.event('password-rotation-surfaces', { logs, results, snapshot });
+      if (recordingFault.has(ctx.seed)) ctx.recorder.event('synthetic-exposure', { value: previous });
+      recordSecrets.set(ctx.seed, [previous, sitePassword]);
       return { ok: true };
     } catch (error) {
       return { ok: false, diff: String(error) };

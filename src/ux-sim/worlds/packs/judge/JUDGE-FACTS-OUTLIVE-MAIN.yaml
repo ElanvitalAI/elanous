@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-FACTS-OUTLIVE-MAIN
+    module: src/ux-sim/sim-world/judge/JUDGE-FACTS-OUTLIVE-MAIN.ts

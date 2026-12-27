@@ -18,7 +18,7 @@ export interface TuiMemberSession {
 type Envelope = { session: TuiMemberSession; expiresAtMs: number; dev: number; ino: number };
 
 /** Private envelope rules shared by the reader and the token-free inspector; expiry is the caller's. */
-function readEnvelope(path: string, options: CredentialFileOptions = {}): Envelope | undefined {
+function readEnvelope(path: string, options: CredentialFileOptions & { allowDesktop?: boolean } = {}): Envelope | undefined {
   try {
     const platform = options.platform ?? process.platform;
     const before = lstatSync(path);
@@ -38,7 +38,7 @@ function readEnvelope(path: string, options: CredentialFileOptions = {}): Envelo
     const row = parsed as Record<string, unknown>;
     if (Object.keys(row).some(key => !['nexusUrl', 'sessionToken', 'expiresAt', 'appSlug'].includes(key))) return undefined;
     if (typeof row.nexusUrl !== 'string' || typeof row.sessionToken !== 'string'
-      || typeof row.expiresAt !== 'string' || !/^aps_[A-Za-z0-9_-]+$/.test(row.sessionToken)
+      || typeof row.expiresAt !== 'string' || !(options.allowDesktop ? /^(?:aps|eds)_[A-Za-z0-9_-]+$/ : /^aps_[A-Za-z0-9_-]+$/).test(row.sessionToken)
       || !Number.isFinite(Date.parse(row.expiresAt))) return undefined;
     const url = new URL(row.nexusUrl);
     const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
@@ -52,7 +52,7 @@ function readEnvelope(path: string, options: CredentialFileOptions = {}): Envelo
 }
 
 /** Read only a Nexus-issued app session from a private file. */
-export function readTuiMemberSession(path: string | undefined, now = Date.now(), options: CredentialFileOptions = {}): TuiMemberSession | undefined {
+export function readTuiMemberSession(path: string | undefined, now = Date.now(), options: CredentialFileOptions & { allowDesktop?: boolean } = {}): TuiMemberSession | undefined {
   if (!path || !isAbsolute(path)) return undefined;
   const envelope = readEnvelope(path, options);
   return envelope && envelope.expiresAtMs > now ? envelope.session : undefined;
@@ -65,11 +65,11 @@ export type TuiMemberSessionFileState =
   | { readonly state: 'expired' | 'valid'; readonly appSlug?: string; readonly expiresAtMs: number;
     readonly remainingMs: number; readonly dev: number; readonly ino: number };
 
-export function inspectTuiMemberSessionFile(path: string | undefined, now = Date.now()): TuiMemberSessionFileState {
+export function inspectTuiMemberSessionFile(path: string | undefined, now = Date.now(), options: CredentialFileOptions = {}): TuiMemberSessionFileState {
   if (!path || !isAbsolute(path)) return { state: 'unsafe' };
   try { lstatSync(path); }
   catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { state: 'missing' } : { state: 'unsafe' }; }
-  const envelope = readEnvelope(path);
+  const envelope = readEnvelope(path, options);
   if (!envelope) return { state: 'unsafe' };
   return { state: envelope.expiresAtMs > now ? 'valid' : 'expired',
     ...(envelope.session.appSlug ? { appSlug: envelope.session.appSlug } : {}),

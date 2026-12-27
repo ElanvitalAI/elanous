@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-CAP-FAIL-NEW-HEAD-DEADLOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-25 REVIEW-CAP-FAIL-NEW-HEAD-DEADLOCK",
+      "reason": "A capped PR with an open-core FAIL holds the new head as review-required with FAIL-HISTORY-CORE-REREVIEW, grants exactly one rereview via landRereviewHead, refuses a second rereview, and admits only after a fresh pass verdict."
+    }
+  }
+}

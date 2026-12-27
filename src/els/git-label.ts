@@ -1,5 +1,6 @@
-import { realpathSync, watch } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, realpathSync } from 'node:fs';
+import { liveWatch } from '../util/live-watch.js';
+import { basename, dirname, join } from 'node:path';
 import { execGit } from '../git-fs/dirty.js';
 import { findGitDir } from '../git-fs/locate.js';
 
@@ -36,30 +37,51 @@ function worktreeRoot(cwd: string): string | null {
 const LABEL_FILE = /^(?:HEAD|index|config|config\.worktree|packed-refs|refs\/(?:heads|remotes)(?:\/.*)?)$/;
 
 export interface LabelWatch { readonly dir: string; readonly recursive: boolean; readonly matters: (file: string) => boolean }
+// One watch per top folder, told of everything below it. Not one per folder: a seat keeps hundreds of checkouts under `.claude/wt`, and on 12-26 a watch for
+// every folder of every one of them kept this server in readdir and macOS' file-event service at a full core from the install on. A folder that begins with a dot is
+// looked at itself, not below; what is written there and counts for Git shows with the next write to the index.
+const topFolders = (root: string): string[] => {
+  try { return readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).filter(name => name !== '.git' && name !== 'node_modules'); }
+  catch { return []; }
+};
+const topWatch = (root: string, name: string): LabelWatch => ({ dir: join(root, name), recursive: !name.startsWith('.'), matters: file => file !== '.git' });
+
 /** The folders whose changes can change the label of `root`, each with the paths below it that count. */
 export function labelWatches(root: string, git: { gitDir: string; commonGitDir: string } | null): LabelWatch[] {
   const inGit = (prefix: string) => (file: string): boolean => LABEL_FILE.test(`${prefix}${file}`);
-  const work: LabelWatch = { dir: root, recursive: true, matters: file => !/^\.git(?:\/|$)/.test(file) };
-  if (!git) return [work];
+  // Never recursively watch the checkout root: the main worktree's shared .git folder lives below it.
+  const work: LabelWatch[] = [{ dir: root, recursive: false, matters: file => file !== '.git' }, ...topFolders(root).map(name => topWatch(root, name))];
+  if (!git) return work;
   // `refs` and not `refs/remotes`: a repository gets that folder with its first fetch, after the watch began.
   const ownGit = { dir: git.gitDir, recursive: false, matters: inGit('') };
   const commonGit = { dir: git.commonGitDir, recursive: false, matters: (file: string) => /^(?:config|packed-refs)$/.test(file) };
-  return [work, ownGit, ...(git.gitDir === git.commonGitDir ? [] : [commonGit]),
+  return [...work, ownGit, ...(git.gitDir === git.commonGitDir ? [] : [commonGit]),
     { dir: join(git.commonGitDir, 'refs'), recursive: true, matters: inGit('refs/') }];
 }
 
 // Watch the checkout and the Git metadata its label is made of. A failed watch never
 // falls back to periodic git status; the cached answer remains available.
 function watchWorktree(root: string, changed: () => void): () => void {
-  const watchers: Array<{ close(): void }> = [];
-  for (const { dir, recursive, matters } of labelWatches(root, findGitDir(root))) {
+  const watchers = new Map<string, { close(): void }>();
+  let closed = false;
+  const attach = ({ dir, recursive, matters }: LabelWatch): void => {
+    if (closed || watchers.has(dir)) return;
     try {
-      const watcher = watch(dir, { recursive, persistent: false }, (_event, file) => { if (file === null || matters(String(file))) changed(); });
-      watcher.on('error', () => { watcher.close(); });
-      watchers.push(watcher);
+      const watcher = liveWatch(dir, { recursive, persistent: false }, (_event, file) => {
+        // A top folder made later is watched from then on; one that went away is forgotten, so that it can come back.
+        if (dir === root) {
+          const now = new Set(topFolders(root));
+          for (const [seen, old] of watchers) if (dirname(seen) === root && basename(seen) !== '.git' && !now.has(basename(seen))) { old.close(); watchers.delete(seen); }
+          for (const name of now) attach(topWatch(root, name));
+        }
+        if (file === null || matters(file)) changed();
+      });
+      watcher.on('error', () => { watcher.close(); if (watchers.get(dir) === watcher) watchers.delete(dir); });
+      watchers.set(dir, watcher);
     } catch { /* unsupported or inaccessible watch: keep the cached answer */ }
-  }
-  return () => { for (const watcher of watchers) watcher.close(); };
+  };
+  for (const watch of labelWatches(root, findGitDir(root))) attach(watch);
+  return () => { closed = true; for (const watcher of watchers.values()) watcher.close(); };
 }
 
 interface WorktreeLabel {

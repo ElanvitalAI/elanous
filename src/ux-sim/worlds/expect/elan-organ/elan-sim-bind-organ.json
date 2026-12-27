@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-BIND-ORGAN": {
+      "expect": "green",
+      "reason": "Three recruited members deliver a checked package and leave one dissolution memory.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

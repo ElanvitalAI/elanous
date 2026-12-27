@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-591D3BA4B329-PROOF": {
+      "expect": "green",
+      "reason": "All five desktop fixtures satisfy the required product reader context and typecheck.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

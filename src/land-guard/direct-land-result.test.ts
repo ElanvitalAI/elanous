@@ -1,8 +1,8 @@
 // DIRECT-LAND-GRAPH-UNIFY: a direct-land graph run folds back into the old land command's {rc, text}.
 import { expect, test } from 'bun:test';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { landReguardMax } from './direct-land-git.js';
 import { directLandResult } from './direct-land-result.js';
 
@@ -22,7 +22,7 @@ test('done → rc 0 with every node output · the stopping node gives rc and its
 
 test('the reguard loop fits the graph: every node from fetch-main to merge has max_visits > land.reguard_max (a reguard never hits budget-exceeded)', () => {
   const repo = resolve(import.meta.dir, '../..');
-  const doc = parse(readFileSync(join(repo, 'graphs/ops/direct-land.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; max_visits: number }>; edges: Array<{ from: string; map: Record<string, string> }> };
+  const doc = readGraphFile(join(repo, 'graphs/ops/direct-land.yaml')) as { nodes: Array<{ node_id: string; max_visits: number }>; edges: Array<{ from: string; map: Record<string, string> }> };
   const max = landReguardMax(repo);
   expect(max).toBe(2); // the shipped land.reguard_max
   // the loop = the nodes reachable from the partial edge's target back to its source

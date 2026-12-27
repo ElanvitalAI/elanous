@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INSTALL-ENDS-WHEN-SCREENS-MATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A stale or unreadable checkout screen marker leaves the rail incomplete and names the host. Actual Nexus responses remain a separate check."
+    }
+  }
+}

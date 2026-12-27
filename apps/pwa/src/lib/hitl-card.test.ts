@@ -13,7 +13,7 @@ const d = (id: string, extra: Partial<HitlDecision> = {}): HitlDecision => ({
 
 describe('hitl card rules', () => {
   test('the shipped page numbers parse', () => {
-    expect(hitlPagePolicy()).toEqual({ pollVisibleMs: 10000, pollHiddenMs: 30000, pulseMs: 1600 });
+    expect(hitlPagePolicy()).toEqual({ pollVisibleMs: 10000, pollHiddenMs: 30000, pulseMs: 1600, approvalMaxAgeMs: 86400000 });
   });
   test('the badge counts badge tiers; a decision without surfaces (older daemon) counts', () => {
     expect(hitlBadgeCount([d('1', { surfaces: quiet }), d('2', { surfaces: badge }), d('3', { surfaces: loud }), d('4')])).toBe(3);

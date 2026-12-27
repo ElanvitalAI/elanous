@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-INSTALL-REMOVES-OLD-COPIES-BLIND": {
+      "expect": "green",
+      "reason": "The real rail install invokes guarded cleanup; unreadable process lists and failed installs remove no copies.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

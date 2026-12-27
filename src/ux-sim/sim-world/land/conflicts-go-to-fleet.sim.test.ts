@@ -11,7 +11,7 @@ test('land/CONFLICTS-GO-TO-FLEET', async () => {
   try {
     const at = { world: 'land', seed: 1, engine: 'legacy' as const };
     const ctx: SimWorldScenarioContext = { ...at, scenarioId: s.id, universeRoot: root, random: () => 0.5, device: () => { throw new Error('no devices'); },
-      recorder: createSimWorldRecorder({ dir: join(root, 'rec'), scenario: s.id, ...at }) };
+      recorder: createSimWorldRecorder({ dir: join(root, 'rec'), scenario: s.id, ...at }), readProduct: () => { throw new Error('Unexpected product read'); } };
     expect(await s.run(ctx)).toEqual({ ok: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50099-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Real batch capacity, fail-closed security, workspace events and the ledger agree on cumulative constraints."
+    }
+  }
+}

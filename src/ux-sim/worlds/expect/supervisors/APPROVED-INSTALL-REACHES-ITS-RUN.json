@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APPROVED-INSTALL-REACHES-ITS-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Named approvals start once, wait for a decision, retry delivery, and end when replaced."
+    }
+  }
+}

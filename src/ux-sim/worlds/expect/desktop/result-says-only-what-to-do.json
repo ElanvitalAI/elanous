@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RESULT-SAYS-ONLY-WHAT-TO-DO": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "RESULT-SAYS-ONLY-WHAT-TO-DO: customer-facing app_build result text holds only open, edit, or publish with zero commands, folder paths, ports, or network names."
+    }
+  }
+}

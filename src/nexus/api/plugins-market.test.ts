@@ -13,6 +13,8 @@ import { TabRegistry } from '../state/tab-registry.js';
 import { NexusEventBus } from './event-bus.js';
 import { routeRequest } from './http-server.js';
 import { createDevProxyRuntimeRef } from './admin-dev-proxy.js';
+import { featureTable } from '../../members/feature-access.js';
+import { createFeatureViewerSource, FEATURE_VIEWER_FRESH_MS } from '../../members/feature-viewer-server.js';
 
 const root = mkdtempSync(join(tmpdir(), 'plugins-market-api-'));
 afterEach(() => rmSync(join(root, 'markets'), { recursive: true, force: true }));
@@ -164,7 +166,7 @@ test('install refuses capabilities outside explicit acceptance and streams a fin
     expect(JSON.parse((await partial.text()).trim().split('\n').at(-1)!)).toEqual({ event: 'failed', reason: 'consent-denied', detail: 'plugin capabilities require consent' });
     expect(listInstalledPlugins(root).some(plugin => plugin.name === 'consent-plugin')).toBe(false);
     const accepted = await handlePluginsInstall(request(['network', 'filesystem']), auth, root, configPath);
-    expect(JSON.parse((await accepted.text()).trim().split('\n').at(-1)!)).toEqual({ event: 'done' });
+    expect(JSON.parse((await accepted.text()).trim().split('\n').at(-1)!)).toEqual({ event: 'done', plugin: 'consent-plugin', version: '1.0.0' });
     expect(listInstalledPlugins(root).some(plugin => plugin.name === 'consent-plugin')).toBe(true);
     expect(JSON.stringify(logs)).not.toContain('DO_NOT_EXPOSE');
     expect(JSON.stringify(logs)).not.toContain(pair.publicKey);
@@ -184,7 +186,7 @@ test('refresh and remove enforce owner authentication before mutation', async ()
   const logSpy = spyOn(debugModule.debug, 'log').mockImplementation((...args) => { refreshLogs.push(args); });
   try {
     const refreshed = await handlePluginsMarketRefresh(new Request(post.url, { method: 'POST', headers: { authorization: 'Bearer owner-secret', 'sec-fetch-site': 'cross-site' } }), 'elanous', auth,
-      { root, fetcher: fetcher as typeof fetch, trustedKeys: [{ keyId: pair.keyId, publicKey: pair.publicKey }] });
+      { root, fetcher: fetcher as unknown as typeof fetch, trustedKeys: [{ keyId: pair.keyId, publicKey: pair.publicKey }] });
     expect((await refreshed.json() as { ok: boolean; plugins: unknown[] }).plugins).toHaveLength(1);
     expect(JSON.stringify(refreshLogs)).not.toContain(pair.publicKey);
     expect(JSON.stringify(refreshLogs)).not.toContain(signature);
@@ -196,6 +198,47 @@ test('refresh and remove enforce owner authentication before mutation', async ()
   const del = new Request('http://localhost/v1/plugins/remaining-plugin', { method: 'DELETE', headers: { authorization: 'Bearer wrong', 'sec-fetch-site': 'cross-site' } });
   expect(handlePluginsRemove(del, 'remaining-plugin', auth, root).status).toBe(401);
   expect(await handlePluginsRemove(new Request(del.url, { method: 'DELETE', headers: { authorization: 'Bearer owner-secret', 'sec-fetch-site': 'cross-site' } }), 'remaining-plugin', auth, root).json()).toEqual({ removed: 1 });
+});
+
+test('market refresh and index use the same company viewer', async () => {
+  const row = featureTable.find(item => item.id === 'chat')!;
+  const old = row.state;
+  const pair = generateIndexKeyPair();
+  const index = sample('elanous'); index.plugins[0]!.name = 'chat';
+  const bytes = Buffer.from(JSON.stringify(index));
+  const signature = signIndex(bytes, pair.privateKeyPem, pair.keyId);
+  const fetcher = async (url: string | URL | Request) => new Response(String(url).endsWith('index.sig') ? signature : bytes);
+  const request = () => new Request('http://localhost/v1/plugins/markets/elanous/refresh', { method: 'POST', headers: { authorization: 'Bearer owner-secret', 'sec-fetch-site': 'cross-site' } });
+  try {
+    row.state = 'hidden';
+    const company = { ...auth, featureViewer: () => ({ member: true, company: true }) };
+    const refreshed = await handlePluginsMarketRefresh(request(), 'elanous', company, { root, fetcher: fetcher as unknown as typeof fetch, trustedKeys: [{ keyId: pair.keyId, publicKey: pair.publicKey }] });
+    expect((await refreshed.json() as { plugins: Array<{ name: string; featureState: string }> }).plugins).toEqual([expect.objectContaining({ name: 'chat', featureState: 'hidden' })]);
+    expect(readMarketIndex(root, [{ keyId: pair.keyId, publicKey: pair.publicKey }], { company: true }).markets[0]?.plugins.map(p => p.name)).toContain('chat'); // 출처: the test creates one market.
+    expect(readMarketIndex(root).markets[0]?.plugins).toEqual([]); // 출처: the test creates one market.
+  } finally { row.state = old; }
+});
+
+test('viewer route uses the private session service, not caller claims', async () => {
+  const state = createNexusState({ nexusVersion: 'test', phase: 'test' });
+  const bus = new NexusEventBus(); state.bus = bus;
+  let companyLogin = false, now = Date.parse('2026-12-25T00:00:00Z');
+  const source = createFeatureViewerSource({ configDir: root, now: () => now, session: () => ({ nexusUrl: 'https://member.example', sessionToken: 'aps_test' }),
+    fetch: (async () => Response.json({ memberId: 'member', memberships: [{ companyLogin }] })) as unknown as typeof fetch });
+  const metaApi = { ...auth, featureViewer: () => source.current(), featureViewerRefresh: () => source.refresh() };
+  const opts = { state, registry: new TabRegistry(state), eventBus: bus, metaApi, pluginStateRoot: root };
+  const request = () => new Request('http://localhost/v1/feature-viewer?company=true', { headers: { authorization: 'Bearer owner-secret', 'x-company': 'true', 'sec-fetch-site': 'cross-site' } });
+  const route = () => routeRequest(request(), opts, { requestIP: () => ({ address: '203.0.113.1' }) } as never, null, createDevProxyRuntimeRef());
+  expect(await (await route())!.json()).toMatchObject({ member: true, company: false });
+  // The caller keeps claiming a company; only the member server's own answer, asked again when the kept one ends, says so.
+  companyLogin = true;
+  now += FEATURE_VIEWER_FRESH_MS - 1;
+  expect(await (await route())!.json()).toMatchObject({ member: true, company: false });
+  now += 1;
+  expect(await (await route())!.json()).toMatchObject({ member: true, company: true });
+  companyLogin = false;
+  now += FEATURE_VIEWER_FRESH_MS;
+  expect(await (await route())!.json()).toMatchObject({ member: true, company: false });
 });
 
 test('wizard route stores, lists and regenerates drafts without installing; owner-only', async () => {

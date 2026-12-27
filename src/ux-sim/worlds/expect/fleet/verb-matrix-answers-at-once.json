@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/VERB-MATRIX-ANSWERS-AT-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 VERB-MATRIX-ANSWERS-AT-ONCE",
+      "reason": "The retained summary and the real matrix command report unreadable runs, generation time, captain and bodies, and answer within five seconds."
+    }
+  }
+}

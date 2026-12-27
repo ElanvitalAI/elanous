@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-INSTALL-REMOVES-OLD-COPIES-ROLLBACK": {
+      "expect": "green",
+      "reason": "A failed rail boot restores the previous version without starting old-copy cleanup.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

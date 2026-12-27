@@ -19,8 +19,8 @@ async function run(ctx: SimWorldScenarioContext) {
     // U1: use the registered scene's real run entry point, not a separate reporting implementation.
     const result = await target[0]!.run({ ...ctx, scenarioId: 'RAIL-LEFT-HOSTS', verifyPartialRail } as SimWorldScenarioContext);
     const expected = mode === 'both'
-      ? 'c1: expected healthy result, observed planted fault | e1: expected healthy result, observed planted fault'
-      : 'e1: expected healthy result, observed planted fault';
+      ? 'C1 U1: expected healthy result, observed planted fault | E1: expected healthy result, observed planted fault'
+      : 'E1: expected healthy result, observed planted fault';
     const observed = result.ok ? 'green' : result.diff;
     if (observed !== expected) return simWorldFailure(`${mode}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
     if (JSON.stringify(calls) !== JSON.stringify(expectedInputs)) {

@@ -43,7 +43,8 @@ rights_turn:
   measure: readyToClaimPerH                         # the situation board number (kit/liaison situation.json · flow-measures readyClaimsPerHour)
   pull:                                             # policy pull when the supply brain is unavailable (rights-turn-kind pullSupply)
     contract: contract_intake                      # one prescription before voice regardless of stock KPI, security4 stays in the BRD ledger
-    stock: readyCells                               # ready cells on the working board · deficit = pull target − this
+    stock: readyCells                               # ready cells on the working board · deficit = pv(stock_min) − this
+    stock_min: ready_cells_min                      # yellow-count lower-bound policy key (policies.ready_cells_min / phase.knobs.ready_cells_min)
     action: cell-move                               # «공급이 모자라면 다음 판의 준비된 칸을 지금 판으로 당긴다» (brd.yaml#rights)
     then: ask-dsp                                   # claims are DSP's — one ask after every pull (stock enough → the miss is on the claim side)
     priorities: [P0, P1]

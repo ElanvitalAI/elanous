@@ -1,6 +1,9 @@
 # WEAVE-OWNER-WINDOW — which words a weave may hold when it is saved from this PC's own Elanous window
 # (src/graph-v2/author/owner-save-check.ts). Only what is written here passes; a new word is closed until it is added.
 # The HQ operator door does not read this file: its own checks stay as they are.
+# The runner reads `parts` and `handlers` for every graph that is not ours (src/graph-runner/open-parts.ts): what it may call and name of ours.
+# The number is the step: 1 = always open · 2 = told once · 3 = asked each time · 4 = never. Today only 1 and 4 are used, 2 and 3 count as 4.
+# What is not written here is 4, and it is refused before the first step. No button opens a 4.
 version: 1
 top_fields: [apiVersion, graph, entry, nodes, edges, terminal, cap, loop, policy, allow, observe]
 node_fields: [id, type, call, cap, requires, uses, with, memory, map, post, contract, budget, max_visits, hitl, input]
@@ -11,8 +14,12 @@ node_types: [agent, decision, gate, judge, hitl, prompt, classify, memory, memor
 # `requires` — exactly these handlers. A new one is closed until it is written here.
 requires: [store.read@1, store.write@1, extract.item@1, extract.structured@1, extract.url@1, stt.transcribe@1, ocr.extract@1,
   market-data.quote@1, notify.channel@1, app-publish.action@1, computer-use.run@1]
-# `call: verb-<verb>@…` — these verbs only, never another unit, organ or loop.
-call_verbs: [research, watch, decide, make, remember, verify]
+# `call: <part>@…` — these parts only, never another unit, organ or loop.
+# `owner` = open only in a graph the owner of this PC saved in our own window (src/graph-runner/owner-saves.ts), 4 in every other graph: verify and
+# watch work on a folder or a file the graph names, which is fine when a person names his own.
+parts: { absorb-make: 1, absorb-decide: 1, verb-research: 1, verb-decide: 1, verb-make: 1, verb-remember: 1, autopsy: 1, verb-verify: owner, verb-watch: owner }
+# Handlers of ours a graph of a pack may name in the old form, by the same steps.
+handlers: { organ-html-report: 1 }
 uses: [llm-judge]
 # A key with one of these names is refused at any depth.
 refused_keys: [command, cmd, argv, exec, shell, script, code, handler, recipe, env]

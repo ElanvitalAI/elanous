@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-60037-PROOF": {
+      "expect": "green",
+      "reason": "PR #60037 keeps the real recovery road green, clears proofOnly with a validated tick-card product repair, and lands once after a same-head receipt.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

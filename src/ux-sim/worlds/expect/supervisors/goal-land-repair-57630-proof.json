@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57630-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 LAND-REPAIR-57630",
+      "reason": "Runs the repaired approval scene, pins merge conflict and pregate red, rejects a stale head, and lands once on the repaired head with a green same-head receipt."
+    }
+  }
+}

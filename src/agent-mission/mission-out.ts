@@ -46,7 +46,7 @@ const MISSION_RUNTIME_ENV_KEYS = [
   'PATH', 'TMPDIR', 'ELANOUS_ELN_BIN_DIR', 'ELANOUS_NEXUS_URL', 'ELANOUS_RUN_ID',
 ] as const;
 const MISSION_GENERATED_ENV_KEYS = [
-  MISSION_CONTEXT_ENV, 'ELANOUS_TRACK', 'ELANOUS_NEXUS_URL', 'ELANOUS_RUN_ID', MISSION_PINNED_ELN_BIN,
+  MISSION_CONTEXT_ENV, 'ELANOUS_TRACK', 'ELANOUS_NEXUS_URL', 'ELANOUS_RUN_ID', 'GIT_COMMITTER_NAME', MISSION_PINNED_ELN_BIN,
 ] as const;
 interface MissionContext { missionId: string; storeRoot: string }
 
@@ -71,7 +71,8 @@ export interface MissionHandLine {
   ptyId?: string;
 }
 
-export function missionChildEnv(root: string, missionId: string, base: Readonly<Record<string, string | undefined>> = process.env, line?: MissionHandLine, agent?: MissionAgent): NodeJS.ProcessEnv {
+export function missionChildEnv(root: string, missionId: string, base: Readonly<Record<string, string | undefined>> = process.env, line?: MissionHandLine, agent?: MissionAgent, prompt = ''): NodeJS.ProcessEnv {
+  const goal = prompt.split(/\r?\n/, 1)[0]?.match(/\[([^\]\r\n]+)\]/)?.[1]?.trim();
   const storeRoot = resolve(root);
   const childBase: Record<string, string> = {};
   for (const key of [...loadElanWorkdirPolicy().envKeep, ...MISSION_RUNTIME_ENV_KEYS]) {
@@ -80,6 +81,7 @@ export function missionChildEnv(root: string, missionId: string, base: Readonly<
   }
   const childEnv: Record<string, string> = {
     ...childBase,
+    GIT_COMMITTER_NAME: goal ? `${goal} · mission ${missionId.slice(0, 8)}` : missionId,
     // Each mission is its own seat; never let a child act as its parent seat.
     ELANOUS_TRACK: `MISSION-${missionId}`,
     ELANOUS_STATE_DIR: storeRoot,
@@ -887,7 +889,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     // MISSION-BLOCKED-IS-A-CLAIM: a «blocked» answer is the body's word. Unproven, it is one more turn in the same session (or, for a body
     // that keeps none, in the same folder with what it said) — never the mission's result. The HQ relay judges it inside its own loop.
     blocked = relay ? undefined : missionBlockedJudge(record);
-    const rows = relay ? undefined : missionRowsJudge(record, missionChildEnv(root, missionId, process.env, undefined, record.agent));
+    const rows = relay ? undefined : missionRowsJudge(record, missionChildEnv(root, missionId, process.env, undefined, record.agent, record.prompt));
     const runBody = async (bodyRecord: MissionOutRecord, prompt: string): Promise<MissionAgentResult> => {
       for (let turn = await attemptBody(bodyRecord, prompt); ;) {
         if (turn.code !== 0 || store.read(missionId)?.status !== 'running') return turn;
@@ -970,7 +972,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     // A start failure that used up every body ends here: each body runs once, the last reason goes to a human.
     while (!bodiesExhausted && reruns < rerunBudget) {
       const liveRecord = store.read(missionId);
-      if (!liveRecord || liveRecord.status !== 'running') break;
+      if (!liveRecord || liveRecord.status !== 'running' || (result.failureClass === 'no-progress' && liveRecord.doneReceived)) break;
       const pendingCorrections = readPendingHeadlessCorrections(root, missionId);
       if (pendingCorrections.length === 0) break;
       markHeadlessCorrectionsConsumed(root, missionId, pendingCorrections.map((entry) => entry.lineId));
@@ -1139,7 +1141,7 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
       : record.agent === 'grok'
         ? { command: 'grok', args: [...GROK_MISSION_ARGS] }
         : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'] };
-    const env = missionChildEnv(root, record.missionId, baseEnv, line, record.agent);
+    const env = missionChildEnv(root, record.missionId, baseEnv, line, record.agent, record.prompt);
     env.TMPDIR = env.TMP = env.TEMP = path;
     // CODEX-CLI-BODY-ACCOUNT-HOME: the account (pin · else lowest pace) → its CODEX_HOME (llm/accounts.yaml homes) before the login probe.
     const continued = record.continues?.session;
@@ -1191,6 +1193,8 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     }
     // 0 = proven not started (only pre-provider frames: system init · thread.started · error) · 1 = provider work seen · unknown frames = undefined (never swapped)
     let turns: 0 | 1 = 0;
+    let completedTurns = 0;
+    let reportedTurns: number | undefined;
     // provider work frames (assistant text · item started/completed) — `turn.started` is not work: codex sends it before the provider
     // answers (a 401 run is thread.started · turn.started · error · turn.failed) · a non-JSON line or a JSON frame of an unknown kind
     // makes the count unprovable (null · judgment withheld)
@@ -1221,7 +1225,9 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
         if (sessionId) sessionSaved = createMissionOutStore(root).setSession(record.missionId, { id: sessionId, home, account: picked?.account ?? null })
           .catch((error: unknown) => { debug.log('agent-mission', 'session-not-recorded', { missionId: record.missionId, error: redactSecretText(String(error)) }, { level: 'warn' }); });
         try {
-          const event = JSON.parse(line) as { type?: string; subtype?: string };
+          const event = JSON.parse(line) as { type?: string; subtype?: string; num_turns?: unknown };
+          if (record.agent === 'codex' && event.type === 'turn.completed') completedTurns += 1;
+          if (record.agent === 'claude' && event.type === 'result' && typeof event.num_turns === 'number' && Number.isInteger(event.num_turns) && event.num_turns >= 0) reportedTurns = event.num_turns;
           if (typeof event.type === 'string' && PROVIDER_WORK_FRAMES.has(event.type)) items += 1;
           else if (typeof event.type !== 'string' || !KNOWN_NON_WORK_FRAMES.has(event.type)) itemsKnown = false;
           if (event.type === 'assistant' || event.type === 'stream_event' || event.type === 'item.started' || event.type === 'item.completed' || event.type === 'turn.started') turns = 1;
@@ -1283,7 +1289,8 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     debug.log('agent-mission', 'model-measured', { missionId: record.missionId, agent: record.agent, asked: model ?? null, answered: measured.answered });
     if (modelRefused) throw new Error(modelRefused);
     const code = outcome.code ?? null;
-    return { code, stderr: redactSecretText(stderrTail), ...(code !== 0 ? { turns: turns === 0 && unknownFrame ? undefined : turns, items: itemsKnown ? items : null } : {}) };
+    const successfulTurns = record.agent === 'codex' && completedTurns > 0 ? completedTurns : reportedTurns;
+    return { code, stderr: redactSecretText(stderrTail), ...(code !== 0 ? { turns: turns === 0 && unknownFrame ? undefined : turns, items: itemsKnown ? items : null } : successfulTurns === undefined ? {} : { turns: successfulTurns }) };
   };
 }
 
@@ -1577,7 +1584,7 @@ export function registerMissionOutCommand(program: Command, deps: {
           const entry = process.argv[1];
           if (!entry) throw new Error('Cannot resolve the CLI entry point');
           const stateRoot = await root();
-          const handEnv = missionChildEnv(stateRoot, record.missionId, { ...process.env, ELANOUS_NEXUS_URL: nexusUrl ?? undefined });
+          const handEnv = missionChildEnv(stateRoot, record.missionId, { ...process.env, ELANOUS_NEXUS_URL: nexusUrl ?? undefined }, undefined, record.agent, record.prompt);
           // ELAN-WORKDIR-CONTRACT (mission scope): the hand's `eln mission reply` must reach THIS universe's eln, not the first
           // `eln` on PATH (12-03 gcp4: a test-universe child ran the installed eln). The contract's eln shim dir goes first on PATH;
           // a universe/stamp mismatch refuses the mission before any worker starts.

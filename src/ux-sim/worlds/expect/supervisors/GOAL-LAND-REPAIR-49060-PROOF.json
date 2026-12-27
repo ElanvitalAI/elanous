@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49060-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-49060",
+      "reason": "The repaired rail proof stays green, while missing, stale, red, and conflicting receipts are refused before one same-head green receipt lands the repaired head once."
+    }
+  }
+}

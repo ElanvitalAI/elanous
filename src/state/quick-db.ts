@@ -8,14 +8,21 @@ import { dirname } from 'node:path';
 import { debug } from '../debug/log.js';
 import { refuseProductionLedgerWriteInTest } from '../harness/ledger-write-guard.js';
 import { readRoomLedgerView } from '../resource-ledger/room-view.js';
+import { heldRowsPath } from '../resource-ledger/held-overlay.js';
 import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 import { finishWorld, worldFoldFromJson, worldFoldToJson, type WorldFold } from '../resource-ledger/world-registry.js';
 
 export const quickDbPath = (path: string) => path + policy.database_suffix;
 
-function identity(path: string) {
+function fileIdentity(path: string) {
   const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
   return stat && [stat.dev, stat.ino, stat.size, stat.ctimeNs].join('/');
+}
+
+/** The ledger and its held measurements: either one changing makes the kept world old. */
+function identity(path: string) {
+  const ledger = fileIdentity(path);
+  return ledger && `${ledger}+${fileIdentity(heldRowsPath(path)) ?? ''}`;
 }
 
 function currentFold(path: string): WorldFold {

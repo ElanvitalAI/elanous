@@ -55,7 +55,7 @@ test('a run that ended before its last check still says which file is there, and
   expect(ended.text()).toContain('is used up');
   expect(ended.text()).toContain('index.html');
   expect(ended.text()).toContain('not checked to the end');
-  expect(ended.text()).toContain('/w/p1');
+  expect(ended.text()).not.toContain('/w/p1');
   expect(tree!.root.findAll((n) => n.props['data-elanous-goal-run-open'] !== undefined).length).toBeGreaterThan(0);
   expect(ended.button('again')).toBeDefined();
 });
@@ -84,6 +84,21 @@ test('«Look at it» shows the made page itself, not the first file, and closes 
   expect(bare.button('open')).toBeUndefined();
 });
 
+test('a made page shows the photos that were already in its folder; an address or a place outside is not asked for', async () => {
+  const events = [goal('copilot-1'), line('copilot-1', 2, { type: 'artifact-landed', part: 'p1', body: 'elanous', artifact: landed('site/index.html', 'text/html') }), done('copilot-1', 3, 'done', 'done-when met')];
+  const reads: string[] = [];
+  const at = daemon({ 'copilot-1': { events, active: false } });
+  (at.client as { fetchResponse: unknown }).fetchResponse = async (path: string) => {
+    reads.push(path);
+    return path.includes('seq=') ? new Response('<html><body><img src="../photos/a.jpg"><img src="../../secret.jpg"><img src="https://x.test/b.jpg"><a href="notes.txt">n</a></body></html>', { headers: { 'content-type': 'text/html' } }) : new Response('photo', { headers: { 'content-type': 'image/jpeg' } });
+  };
+  const { button } = await draw(at.client);
+  await act(async () => { button('open')!.props.onClick(); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  expect(reads).toEqual(['/v1/copilot/runs/copilot-1/preview?seq=2', '/v1/copilot/runs/copilot-1/preview?picture=photos%2Fa.jpg']);
+  expect(tree!.root.findByType('iframe').props.srcDoc).toContain(`<img src="data:image/jpeg;base64,${btoa('photo')}">`);
+});
+
 test('a question about the work is answered in the card, in the language of the screen', async () => {
   const ask = line('copilot-1', 2, { type: 'needs-you', card: 'ask:copilot-1:1', questions: ['문 여는 시간은요?'], why: 'inner words' });
   const at = daemon({ 'copilot-1': { events: [goal('copilot-1'), ask], active: true } });
@@ -106,7 +121,7 @@ test('a run in progress shows what was asked and that it is being made, with Sto
   await act(async () => tree!.unmount());
   const made = await draw(daemon({ 'copilot-1': { events: [goal('copilot-1'), done('copilot-1', 2, 'done', 'done-when met')], active: false } }).client);
   expect(made.text()).toContain('It is made.');
-  expect(made.text()).toContain('/w/p1');
+  expect(made.text()).not.toContain('/w/p1');
   await act(async () => made.button('close')!.props.onClick());
   expect(made.closed()).toBe(1);
 });

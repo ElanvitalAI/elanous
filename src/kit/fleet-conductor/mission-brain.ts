@@ -57,7 +57,8 @@ export function missionBrainFor(door: Door, bodies: MissionBodies, ask: MissionA
   });
   // An agent outside the chain (a goal that names `subagent`) is the goal's own choice: nothing to pick, nothing to measure.
   if (ask.named && ask.agent && !candidates.length) return { door: 'native', agent: ask.agent, route: null, payer: null, model: null, account: null, pace: null, why: 'named by the goal' };
-  const spread = (c: BrainCandidate): string | null => ask.avoid?.includes(brainKey(c.provider, c.accounts[0])) ? `${brainKey(c.provider, c.accounts[0])} already thinks for the code subagents that are out` : null;
+  // A relay batch is counted under its vendor alone: HQ picks the account.
+  const spread = (c: BrainCandidate): string | null => ask.avoid?.includes(brainKey(c.provider, c.accounts[0])) || (c.host && ask.avoid?.includes(c.provider)) ? `${brainKey(c.provider, c.accounts[0])} already thinks for the code subagents that are out` : null;
   let relayUrl: string | undefined;
   const choice = door.ask({ role: MISSION_ROLE, host: ask.host, candidates, ...(ask.needs ? { needs: ask.needs } : {}), ...(ask.running ? { running: ask.running } : {}), ...(ask.inBody ? { inBody: ask.inBody } : {}), admit: c => {
     const taken = spread(c); if (taken) return taken;

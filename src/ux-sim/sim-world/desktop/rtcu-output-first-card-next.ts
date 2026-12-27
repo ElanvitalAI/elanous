@@ -63,6 +63,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           assert.ok(html.indexOf('data-output-card-result') < html.indexOf('data-output-card-evidence'));
           assert.ok(html.includes(`Evidence: ${card.evidence.frameHashes.length} frames`));
           assert.ok(html.includes('View process'));
+          const resultMatch = html.match(/<div\b[^>]*\bdata-output-card-result\b[^>]*>([^<]+)<\/div>/);
+          const renderedResult = resultMatch?.[1] ?? '';
+          assert.equal(
+            renderedResult,
+            card.result,
+            `Expected rendered card result "${card.result}", got "${renderedResult}"`,
+          );
+          if (wiring === 'ok') {
+            assert.ok(
+              renderedResult.startsWith('Planned ') && renderedResult.includes('in Notes (preview; no screen input).'),
+              `Expected preview result text for Notes, got "${renderedResult}"`,
+            );
+          } else {
+            const expectedPrefix = wiring === 'offline' ? 'Failed — ' : 'Needs your help — ';
+            assert.ok(
+              renderedResult.startsWith(expectedPrefix),
+              `Expected result starting with "${expectedPrefix}", got "${renderedResult}"`,
+            );
+          }
+          const replayMatch = html.match(/<(?:button|a)\b[^>]*\bdata-output-card-replay\b[^>]*>([^<]+)<\/(?:button|a)>/);
+          const renderedReplayLabel = replayMatch?.[1] ?? '';
+          assert.equal(
+            renderedReplayLabel,
+            'View process',
+            `Expected recording link label "View process", got "${renderedReplayLabel}"`,
+          );
           const link = new URL(card.replay.href);
           assert.equal(link.searchParams.get('run'), card.ref.run);
           assert.equal(link.searchParams.get('graph'), card.ref.graph);

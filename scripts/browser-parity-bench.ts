@@ -6,6 +6,7 @@ interface Policy { schema: number; arms: string[]; timeoutMs: number; tasks: { i
 export interface Receipt {
   arm: string; task: string; completed: boolean; elapsedMs: number;
   tokens: number | null; evidence: string;
+  resultOnPage?: boolean;
   unmeasuredReason?: string; model?: string; fallbackFrom?: string;
 }
 export interface BenchmarkInput {
@@ -38,6 +39,7 @@ export function browserParityReport(input: BenchmarkInput): string {
     if (!r || !p.arms.includes(r.arm) || !p.tasks.some(t => t.id === r.task)
       || typeof r.completed !== 'boolean' || !measured(r.elapsedMs)
       || (r.tokens !== null && !measured(r.tokens)) || !text(r.evidence)
+      || (r.resultOnPage !== undefined && typeof r.resultOnPage !== 'boolean')
       || (r.unmeasuredReason !== undefined && !text(r.unmeasuredReason))
       || (r.model !== undefined && !text(r.model))
       || (r.fallbackFrom !== undefined && (!text(r.fallbackFrom) || !text(r.model) || r.fallbackFrom === r.model))) {
@@ -47,10 +49,10 @@ export function browserParityReport(input: BenchmarkInput): string {
     if (receipts.has(key)) throw new Error(`Duplicate receipt: ${key}`);
     receipts.set(key, r);
   }
-  const passed = (r: Receipt) => r.unmeasuredReason === undefined && r.completed && r.elapsedMs <= p.timeoutMs;
+  const passed = (r: Receipt) => r.unmeasuredReason === undefined && r.completed && r.resultOnPage !== false && r.elapsedMs <= p.timeoutMs;
   const formatCell = (r: Receipt | undefined) => {
-    if (!r) return 'unmeasured';
-    if (r.unmeasuredReason !== undefined) return `unmeasured (${cell(r.unmeasuredReason)})`;
+    if (!r) return 'not measured (no receipt)';
+    if (r.unmeasuredReason !== undefined) return `not measured (${cell(r.unmeasuredReason)})`;
     const modelNote = r.model
       ? `; model ${cell(r.model)}${r.fallbackFrom ? ` (fallback from ${cell(r.fallbackFrom)})` : ''}`
       : '';

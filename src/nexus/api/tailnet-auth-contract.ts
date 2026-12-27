@@ -7,6 +7,23 @@
  * A `listen` gate sits beside the main Nexus port: the main listener keeps its own
  * Serve mount and its bearer-only admin routes (NEXUS-TAILNET-LOOPBACK-GATE).
  */
+/** HQ-MODE-BY-COMPANY-ACCOUNT — the desktop app's door to the headquarters (hq-operator-session.ts). */
+export const HQ_OPERATOR_SESSION_PATH = '/hq/operator/session';
+
+/** Who may get an owner token there, beside the route grant. Missing, empty or malformed = nobody. */
+export interface HqOperatorPolicy {
+  /** Where the one-time ticket is confirmed: an https origin. */
+  member_server: string;
+  /** The member server's short name of the company this machine belongs to. */
+  company: string;
+  /** This machine's own address, as the company told the member server: a ticket made for another address does not open it. */
+  address: string;
+  /** Tailscale stable node ids (`tailscale whois --json <ip>` → Node.StableID). A login or a name is not enough. */
+  devices: readonly string[];
+  /** Devices without the app (a tablet), same ids: there the headquarters' own page `/app/hq` may ask, and only it. Missing = no page may. */
+  browsers?: readonly string[];
+}
+
 export interface TailnetRouteGrant {
   method: string;
   path: string;
@@ -27,4 +44,5 @@ export interface TailnetAccessPolicy {
   socket?: string;
   listen?: TailnetLoopbackListen;
   routes: readonly TailnetRouteGrant[];
+  operator?: HqOperatorPolicy;
 }

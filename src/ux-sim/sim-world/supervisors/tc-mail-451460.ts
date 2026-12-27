@@ -31,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     ctx.recorder.event('baseline-scope', { results: report.results, unreachable: report.unreachable });
     const remote = report.results.find(r => r.target === 'minih' && r.item === 'worker-ssh-mesh');
-    if (remote?.before !== false || remote.status !== 'no-fix') return { ok: false, diff: 'synthetic failed remote probe must be false and no-fix' };
+    if (remote?.before !== false || (remote.status !== 'no-fix' && remote.status !== 'fix-failed')) return { ok: false, diff: 'synthetic failed remote probe must be false and failed' };
     if (report.results.some(r => r.target === 'mshq' && r.item === 'worker-ssh-mesh')) return { ok: false, diff: 'self must not have a remote-only mesh measurement' };
     return { ok: true };
   },

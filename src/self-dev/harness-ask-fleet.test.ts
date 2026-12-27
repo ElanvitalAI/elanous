@@ -5,6 +5,7 @@ import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { conductorOverflowFleet } from '../kit/fleet-conductor/external-goal.js';
+import { contractDocumentBlock } from '../kit/goal-contract/index.js';
 import { batchGoalFromRow, loadFleetConductorPolicy, nodeHarvest, nodePlace, recordAskEnvelope, type BatchGoalRow, type ConductorPorts, type GoalRow } from '../kit/fleet-conductor/graph-nodes.js';
 import { loadRunLedger, runLedgerDir } from '../self-implement/run-ledger.js';
 import { parseFleetBatchPolicy, runFleetBatch, type RunFleetBatchInput } from '../worker/fleet-batch.js';
@@ -207,7 +208,10 @@ test('isolated CLI fleet submission writes one goal and its run ledger', async (
   const root = mkdtempSync('/tmp/ask-fleet-cli-submit-');
   try {
     writeFileSync(join(root, 'config.json'), '{}');
-    const goal = 'Example goal\nwith original body\n';
+    // The door of `harness ask` reads the contract as the server's mission door will (START-REFUSAL-REACHES-HQ): a goal without one never leaves headquarters.
+    const proof = { kind: 'sim' as const, ref: 'fleet/MISSION-WORKSPACE-DEPS', status: 'exists' as const };
+    const goal = `Example goal\nwith original body\n\n${contractDocumentBlock({ contract: 'goal-contract@1', goal: 'EXAMPLE', sim: { device: 'fleet', status: 'exists' }, core: [{ id: 'C1', claim: 'the example is done', security4: 'none', proof }],
+      edges: [{ id: 'E1', case: 'nothing is there', expect: 'pinned', proof }], universe: [{ id: 'U1', universe: 'test', event: 'the example arrives', proof }] })}\n`;
     writeFileSync(join(root, 'goal.md'), goal);
     const registry = new WorkerRegistryStore(join(root, 'nexus', 'worker-registry.sqlite'));
     try {

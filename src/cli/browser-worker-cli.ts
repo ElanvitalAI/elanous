@@ -379,4 +379,12 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
       console.log(out.text);
       process.exitCode = out.ok ? 0 : 1;
     });
+
+  browser.command('aside-parity')
+    .description('Show Aside ability parity table against Elanous equivalents and SimKit green scenes')
+    .action(async () => {
+      const { evaluateAsideAbilityTable, renderAsideAbilityTable } = await import('../browser-world/aside-ability-table.js');
+      const rows = evaluateAsideAbilityTable();
+      console.log(renderAsideAbilityTable(rows));
+    });
 }

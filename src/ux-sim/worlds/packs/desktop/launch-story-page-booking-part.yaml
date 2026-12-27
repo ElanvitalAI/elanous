@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: LAUNCH-STORY-PAGE-BOOKING-PART
+    module: src/ux-sim/sim-world/desktop/launch-story-page-booking-part.ts

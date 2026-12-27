@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-BODY-READS-EACH-THING-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A judge round reuses unchanged sources and rechecks changed inputs before signing."
+    }
+  }
+}

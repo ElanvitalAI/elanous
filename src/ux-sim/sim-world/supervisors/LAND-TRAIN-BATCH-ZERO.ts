@@ -48,7 +48,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const done = new Date(Date.parse(at) + 4 * 60_000).toISOString();
       const prs = Array.from({ length: size }, (_, j) => i * 10 + j + 1);
       return [...prs.map(pr => ({ at, event: 'train.green-intake', pr })),
-        { at, event: 'train.take', prs }, { at: done, event: 'train.serve-done', cars: prs }];
+        { at, event: 'train.take', prs }, ...prs.map(pr => ({ at: done, event: 'train.landed', pr })), { at: done, event: 'train.serve-done', cars: prs }];
     }).map(row => JSON.stringify(row)).join('\n') + '\n';
     const singleFile = join(ctx.universeRoot, 'single.jsonl');
     const multiFile = join(ctx.universeRoot, 'multi.jsonl');

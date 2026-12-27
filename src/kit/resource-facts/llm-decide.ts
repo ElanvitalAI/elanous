@@ -372,11 +372,11 @@ let ledgerCache: { path: string; at: number; events: LlmPolicyLedgerEvent[] } | 
 let ledgerReadAt: string | null = null;
 
 /** The ledger's LLM policy events (cached 30 s; a write by this process drops the cache). Never throws. */
-export function readLocalLlmPolicyEvents(now = Date.now()): { events: LlmPolicyLedgerEvent[]; warning: string | null } {
+export function readLocalLlmPolicyEvents(now = Date.now(), maxAgeMs = LEDGER_TTL_MS): { events: LlmPolicyLedgerEvent[]; warning: string | null } {
   try {
     const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
     const path = process.env.RESOURCE_FACTS_LEDGER?.trim() || r.resourceLedgerPath();
-    if (ledgerCache?.path === path && now - ledgerCache.at < LEDGER_TTL_MS && now >= ledgerCache.at) return { events: ledgerCache.events, warning: null };
+    if (ledgerCache?.path === path && now - ledgerCache.at < Math.min(maxAgeMs, LEDGER_TTL_MS) && now >= ledgerCache.at) return { events: ledgerCache.events, warning: null };
     if (!existsSync(path)) {
       // Never there = nothing set. Gone after a good read = a fault: keep the last good overrides (a CEO deny must not vanish).
       if (ledgerCache?.path === path && ledgerCache.events.length) return { events: ledgerCache.events, warning: `ledger ${path} disappeared — overrides/levels from the last good read` };
@@ -399,8 +399,8 @@ export const latestState = (events: readonly LlmPolicyLedgerEvent[]): LlmStateEv
 
 /** Remote hands keep their local overrides and replace all local guardian samples with HQ's snapshot. Where HQ's own answer is not
  *  at hand (a host without the relay door, or the door is down), the bundle HQ last sent speaks for it (HQ-POLICY-REACH). */
-export function readLlmPolicyEvents(now = Date.now()): ReturnType<typeof readLocalLlmPolicyEvents> & { hqStateUnavailable?: boolean; hqPolicy?: ReachedPolicy['status'] } {
-  const own = readLocalLlmPolicyEvents(now);
+export function readLlmPolicyEvents(now = Date.now(), maxAgeMs = LEDGER_TTL_MS): ReturnType<typeof readLocalLlmPolicyEvents> & { hqStateUnavailable?: boolean; hqPolicy?: ReachedPolicy['status'] } {
+  const own = readLocalLlmPolicyEvents(now, maxAgeMs);
   const hq = remoteHandHqEln();
   const remote = hq ? readHqGuardianState(hq) : null;
   const reached = remote?.overrides ? null : readReachedPolicy(now);

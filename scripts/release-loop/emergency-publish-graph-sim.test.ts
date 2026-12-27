@@ -21,7 +21,7 @@ test('release graph ignores caller timestamps and stays on the normal repair pat
   let gateRuns = 0;
 
   const runBash: NonNullable<NonNullable<GraphRunOptions['deps']>['runBash']> = async (_command, options) => {
-    const env = options.env ?? {};
+    const env: NodeJS.ProcessEnv = options.env ?? { NODE_ENV: 'test' };
     const contextPath = env.ELANOUS_GRAPH_CONTEXT!;
     const contextText = contextPath.trimStart().startsWith('{') ? contextPath : readFileSync(contextPath, 'utf8');
     const context = JSON.parse(contextText) as { nodeId: string; runId: string; input: Record<string, unknown>;

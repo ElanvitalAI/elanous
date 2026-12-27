@@ -496,6 +496,9 @@ console.log(JSON.stringify(process.argv.slice(-4).map(probe)));`;
   test('assertNotTestWritingOps covers the root itself and ignores siblings with a shared prefix', () => {
     expect(() => assertNotTestWritingOps(opsLike, 'probe')).toThrow(TestOpsWriteRefusedError);
     expect(() => assertNotTestWritingOps(`${opsLike}-other/x`, 'probe')).not.toThrow();
+    // HQ capsule/agent git worktrees under `<opsRoot>/worktrees/` are code checkouts, not ops state.
+    expect(isInsideOpsRoot(join(opsLike, 'worktrees', 'capsule-1', '.elanous-test', 'logs', 'logs.db'))).toBe(false);
+    expect(() => assertNotTestWritingOps(join(opsLike, 'worktrees', 'capsule-1', '.elanous-test', 'logs', 'logs.db'), 'probe')).not.toThrow();
   });
 
   // TEST-PROD-LEAK-2 ledger (shard 3/12): call-through wrappers installed over the ORIGINAL spill and send

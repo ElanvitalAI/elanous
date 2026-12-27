@@ -31,7 +31,7 @@ export function kindsOf(files: readonly { path: string; removed: string }[], kin
 }
 
 /** The only door from a passing check to a merge. A PR of the hand line gets a `train.shadow-verdict` row and is never landed. */
-export async function landOwned(ports: Pick<TrainPorts, 'land' | 'ledger' | 'systemSharePct' | 'headVerdict' | 'unnamedKinds' | 'landsLeft'>, ...args: Parameters<TrainPorts['land']>): Promise<Awaited<ReturnType<TrainPorts['land']>> & { shadow?: boolean; unproven?: boolean }> {
+export async function landOwned(ports: Pick<TrainPorts, 'land' | 'ledger' | 'systemSharePct' | 'proofOnly' | 'headVerdict' | 'unnamedKinds' | 'landsLeft'>, ...args: Parameters<TrainPorts['land']>): Promise<Awaited<ReturnType<TrainPorts['land']>> & { shadow?: boolean; unproven?: boolean }> {
   const [car, receipt, , , drill] = args as [Car, LandReceipt, unknown, unknown, unknown];
   // LAND-VERDICT-ROW (#49852 landed on 12-22 while its row was RED: someone listed it as green): the caller's word is not evidence.
   const verdict = !drill && receipt.checks === FAST_CHECKS ? ports.headVerdict?.(car) ?? 'green' : 'green';
@@ -46,10 +46,13 @@ export async function landOwned(ports: Pick<TrainPorts, 'land' | 'ledger' | 'sys
     ports.ledger({ ...event, pr: car.pr, head: car.head });
     return { landed: false, held: true, shadow: true, detail: why };
   };
+  const proof = ports.proofOnly?.(car);
+  if (proof) { ports.ledger({ event: 'train.proof-only', pr: car.pr, head: car.head, cell: proof.cell, reason: proof.reason }); return { landed: false, detail: proof.reason }; }
   const why = drill ? '' : notOurs(car, ports.systemSharePct?.(car) ?? 100, () => ports.unnamedKinds?.(car) ?? [], () => ports.landsLeft?.(car.pr, car) ?? true);
   if (why) return refuse(why);
   const landed = await ports.land(...args);
   // The values are read again under the merge lock, minutes later. The words of that reading say why the car waits.
+  if (landed.detail.startsWith('proof only:')) return { ...landed, held: false };
   return judgedWhy(landed.detail) || landed.detail.startsWith(UNREAD_WHY) ? refuse(landed.detail) : landed;
 }
 /** Why the system may not land this PR now ('' = it may). `count` is asked last: under the merge lock it takes the landing · below 0 = the fleet's own count is used up. */
@@ -69,6 +72,10 @@ export const LEFT_WHY = 'count: no landings are left for the system';
 const FLEET_LEFT_WHY = `${LEFT_WHY} (fleet)`;
 export const LEFT_KEY = 'land-train.yaml#system_lands.left';
 export const FLEET_LEFT_KEY = 'land-train.yaml#system_lands.fleet.left';
+/** Known train waits only. Unknown words and other cheap-check verdicts remain failures. */
+export const waitingWhy = (why: string): boolean =>
+  /^(?:busy-files|held|waits-its-turn)$/u.test(why) || /^cheap-check row for [0-9a-f]{7,40} is queued$/u.test(why);
+
 /** The park reason of a head that passed its check and is not the system's to land. */
 export const judgedWhy = (why: string): boolean => why.startsWith(SHADOW_WHY) || why.startsWith(PERSON_WHY) || why.startsWith(LEFT_WHY);
 /** A judged head waits for a new head, for the share to reach it, for its kinds to be named, or for more landings. It is not measured again on every backoff. */

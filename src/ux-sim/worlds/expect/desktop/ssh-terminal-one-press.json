@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SSH-TERMINAL-ONE-PRESS": {
+      "expect": "green",
+      "reason": "The other computers reach the new-pane list by name only, and one press types a line that starts els or a shell there.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

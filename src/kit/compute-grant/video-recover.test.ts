@@ -239,3 +239,21 @@ test('R2: stale polling row past policy lease is reclaimed via CAS while active 
   expect(f.calls.polls).toBe(pollsBefore + 1);
   expect(f.store.recovery(f.owner.seat, 'req')?.recover_state).toBe('recovered');
 });
+
+test('404 recovery refusal codes are preserved through recoverVideoOnSeat and runner-video while 404 not-found falls through', async () => {
+  const f = await billed();
+  const foreign = { ...f.owner, seat: 'foreign-seat', token: 'foreign-token' };
+  const seatsPath = join(f.root, 'seats.json');
+  writeFileSync(seatsPath, JSON.stringify({ seats: [foreign, f.owner] }));
+  for (const code of ['recover-exhausted', 'recover-unsupported', 'recover-expired', 'recover-failed', 'recover-future']) {
+    const fetch404: typeof fetch = Object.assign(async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const auth = new Headers(init?.headers).get('authorization');
+      if (auth === `Bearer ${foreign.token}`) return Response.json({ error: { code: 'not-found' } }, { status: 404 });
+      return Response.json({ error: { code } }, { status: 404 });
+    }, { preconnect: fetch.preconnect });
+    const clientResult = await recoverVideoOnSeat({ seatsPath, requestId: 'req', outDir: f.root, fetch: fetch404 });
+    expect(clientResult).toEqual({ ok: false, refusal: code, requestId: 'req' });
+    const runner = createSeatVideoRunner({ seatsPath, fetch: fetch404 });
+    expect(await runner.recover({ requestId: 'req', outDir: f.root })).toEqual({ refused: code, request_id: 'req' });
+  }
+});

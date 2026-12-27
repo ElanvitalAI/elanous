@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-RTCU-SCENARIO-AUTHOR-FROM-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-RTCU-SCENARIO-AUTHOR-FROM-RUN",
+      "reason": "Scenario authored from a completed dry-run declares loop.trigger.events [unexpected-screen], starts via dispatchDeclaredGraphExternalEvent, records a dry-run plan row with zero executions, and preserves the event-not-declared guard."
+    }
+  }
+}

@@ -58,13 +58,13 @@ const scenario: SimWorldScenario = {
         return JSON.stringify(row.messages?.filter(m => m.role === 'user').at(-1)?.content ?? '');
       });
       const wakeRows = () => userRows(restartedCapture).filter(s => s.includes(wakeText));
-      const opts = (capture: string) => ({
+      const opts = (capture: string, trigger = 'SC1003_SCHEDULE', reason = wakeText) => ({
         executable: process.execPath, args: [join(tree, 'bin/elanous.mjs'), '--test={root}', '--config-dir', '{root}', '--test-state-dir', '{root}', '--tui', 'next'],
         root, rows: 30, cols: 110, exitTimeoutMs: 15_000,
         env: { HOME: home, ELANOUS_SESSION_ROOT: join(root, 'sessions'), ELANOUS_CONFIG_DIR: root,
           ELANOUS_TEST_SEAT: seat, ELANOUS_TEST_SEAT_ROOT: base, ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1',
           ELANOUS_TEST_FAKE_LLM_RESPONSE: 'SC985_OK', ELANOUS_TEST_FAKE_LLM_CAPTURE: capture,
-          ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'SC1003_SCHEDULE', name: 'ScheduleWakeup', args: { delaySeconds: 60, reason: wakeText } }),
+          ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: trigger, name: 'ScheduleWakeup', args: { delaySeconds: 60, reason } }),
           ELANOUS_TUI_GOAL_CONTINUE: '0', ELANOUS_SEAT_STATE: state },
         ready: { label: 'boot', until: (s: string) => s.includes('○ idle'), timeoutMs: 60_000 },
       });
@@ -83,17 +83,29 @@ const scenario: SimWorldScenario = {
           if (due <= Date.now()) throw new Error(`saved wake expected a future due time; observed ${due} at ${Date.now()}.`);
           stage = 'passive';
           let until = 0;
-          void mockSeatPtySequence({ ...opts(passiveCapture), ready: { label: 'passive boot', until: (s: string) => s.includes('PASSIVE'), timeoutMs: 30_000 },
-            steps: [{ label: 'passive watch', timeoutMs: 15_000, until: () => { until ||= Date.now() + waitMs; return Date.now() >= until; } }] })
+          void mockSeatPtySequence({ ...opts(passiveCapture, 'SC_PASSIVE_SCHEDULE', 'SC_PASSIVE_WAKE'), ready: { label: 'passive boot', until: (s: string) => s.includes('PASSIVE'), timeoutMs: 30_000 },
+            steps: [
+              { label: 'passive schedules its own wake', text: 'SC_PASSIVE_SCHEDULE', timeoutMs: 30_000, until: (screen: string) => screen.includes('SC985_OK') },
+              { label: 'passive watch', timeoutMs: 15_000, until: () => { until ||= Date.now() + waitMs; return Date.now() >= until; } },
+            ] })
             .then(r => { passive = r; passiveDone = true; }, e => { passiveError = e; passiveDone = true; });
         }
         return passiveDone;
       } }] });
       if (passiveError) throw passiveError;
-      const passiveCount = userRows(passiveCapture).length;
+      const passiveRows = userRows(passiveCapture);
+      const passiveCount = passiveRows.filter(row => row.includes(wakeText)).length;
       const unchanged = existsSync(wakeFile) && readFileSync(wakeFile, 'utf8') === saved;
-      if (!passive || passive.exitCode !== 0 || passiveCount !== 0 || !unchanged || first.exitCode !== 0)
-        return simWorldFailure(`passive seat expected 0 turns and unchanged wake file; observed ${passiveCount} turns, unchanged=${unchanged}, exits=${first.exitCode}/${passive?.exitCode}.`);
+      const toolResults = existsSync(passiveCapture) ? readFileSync(passiveCapture, 'utf8').split('\n').filter(Boolean).flatMap(line => {
+        const row = JSON.parse(line) as { messages?: { content?: unknown }[] };
+        return (row.messages ?? []).flatMap(message => Array.isArray(message.content) ? message.content : [])
+          .filter((block: { type?: string }) => block.type === 'tool_result')
+          .flatMap((block: { content?: string }) => { try { return [JSON.parse(block.content ?? '')]; } catch { return []; } });
+      }) : [];
+      const scheduled = toolResults.find(result => result.scheduled?.reason === 'SC_PASSIVE_WAKE');
+      const passiveSchedule = { id: scheduled?.scheduled?.id, saved: scheduled?.saved };
+      if (!passive || passive.exitCode !== 0 || passiveCount !== 0 || !unchanged || first.exitCode !== 0 || passiveSchedule.id !== 'w1' || passiveSchedule.saved !== false)
+        return simWorldFailure(`passive seat expected own wake {id:w1,saved:false}, 0 owner wake turns and unchanged wake file; observed ${JSON.stringify(passiveSchedule)}, owner wakes=${passiveCount}, unchanged=${unchanged}, exits=${first.exitCode}/${passive?.exitCode}.`);
       stage = 'restart wake';
       let early = -1, observedAt = 0, mailId = 0, mailPosted = false, wakeWatch = 0, mailWatch = 0;
       const secondInputs: string[] = [];

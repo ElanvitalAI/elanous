@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: CORE-FINDINGS-LAND-GRAPH-TRAIN
+    module: src/ux-sim/sim-world/land/core-findings-land-graph-train.ts

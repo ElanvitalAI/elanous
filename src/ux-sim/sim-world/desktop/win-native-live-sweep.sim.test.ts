@@ -25,6 +25,7 @@ for (const scenario of simWorldScenarios) {
         random: () => 0,
         recorder,
         device: () => { throw new Error('no device'); },
+        readProduct: () => { throw new Error('Unexpected product read'); },
       })).toEqual({ ok: true });
       expect(events).toEqual([
         scenario.id === 'WIN-NATIVE-LIVE-SWEEP' ? 'win.native-live-sweep.receipt' : 'win.native-live-sweep.edges',

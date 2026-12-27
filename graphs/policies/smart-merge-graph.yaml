@@ -16,6 +16,25 @@ head_move_cooldown_min: 5
 head_move_same_refusal_signal: 3
 # Same-head retries require a new main SHA and exponential delay from the terminal row.
 head_move_backoff_max_min: 60
+# CLASH-LINE-OWN-CLOCK: a held pull request is solved too and its hold stays, unless the hold's reason holds one of these words (the work itself
+# is not wanted) or its branch got a commit in the last quiet minutes (someone is at work on it).
+head_move_held_never: ['착지하지 말', '다시 하지 말', '시험 PR', 'not to be landed', 'do not land', 'test pull request']
+head_move_held_quiet_min: 180
+head_move_clock_alive_min: 30 # the short tick wrote nothing for this long: the land tick moves the line again
+# CLASH-CLOCK-RESTS (DIRECTOR 12-25): the clock has its own lane and starts while the headquarters is busy. Load over this, or a turn longer than
+# this, for this many minutes: every other turn is left out until both are back under.
+head_move_busy_load: 100
+head_move_slow_sec: 60
+head_move_busy_min: 10
+# CLASH-CLOCK-HAS-A-LIST (12-25 16:32): a new list of open pull requests took 260 seconds to read and counted as old after 60, so every turn found
+# «the list is too old» and handed out nothing. A clash does not go away in minutes, the server solves exactly the head it was given, and the pull
+# request is read again before anything is pushed: a list this old is good enough to hand out from.
+head_move_list_max_min: 14
+head_move_size_sec: 60 # of one turn, for counting the conflict blocks of new heads: the smallest clash is handed out first
+# CLASH-PICKS-ANSWERING-SERVERS (12-26): 66 clashes in 6 hours went to one server and 17 to another that hold no brain key and came back, 2 to 4
+# minutes each. A server that gave back more than it answered in this window is asked last; the desk still uses it when no other has room.
+head_move_host_memory_min: 360
+head_move_tries_max: 3 # refusals of one head before its turn ends; the repair lane's cell has it then
 auto_merge_target: 0.6
 
 # The merge loop.
@@ -39,6 +58,24 @@ semantic:
 # brain door for the graph's supervisor (role-llm agentVoiceLlm: guardian route table ⊕ the world ledger's model overlay — no provider here).
 llm:
   brains: [door, difficulty, hard]
+  # CLASH-SERVER-REACHES-BRAINS: on a check server the names above stand for these backends of HQ's relay, one each and in order (llm/mix.yaml
+  # hq_relay): a refused answer goes to the next one. Files of security, secrets, money or deletion go only to the guarded list, and their pull request is held for a reader.
+  # CLASH-THIRD-BRAIN-IS-ASKED: one backend for every name above, or the policy does not load (12-25: «hard» had none and 27 of 29 refusals ended
+  # «hard=unavailable»). `paid` is paid per use (llm/mix.yaml hq_relay.backends.paid, CEO 12-26): the server asks the relay for a batch of at most
+  # relay_paid_batch_usd dollars, the relay counts every answer against that batch and the day's limit, and the key stays at HQ. A backend the relay
+  # says is off, or that refuses the batch, is named, and relay_brain_else answers in its place: a try of its own that hears every earlier refusal.
+  # A guarded file never leaves the guarded list: its last backend answers for the names beyond it.
+  relay_brains: [agy, codex, paid]
+  relay_brains_guarded: [codex]
+  relay_brain_else: codex
+  relay_paid_batch_usd: 1
+  # one answer takes a minute or two (12-25: whole solves 20-260 s). Thirteen of 200 waited on a silent stream for 10 to 40 minutes, each with a solving place.
+  relay_answer_sec: 300
+  # CLASH-BLOCK-ASKED-AGAIN: the same brain gets one conflict block back, with the lines that are wrong, at most this many times in all
+  block_tries: 4
+  # CLASH-NAMED-LINES: this many lost imports, comments or sentences per file may go when a brain other than the solver's says for each that its meaning
+  # still stands (12-25, DIRECTOR). Never a line that decides or checks, never a guarded file. 0 = every lost line refuses the answer.
+  gone_lines_max: 2
   # the LLM sees: the PR body, the PR's own commit subjects, and the main commits that touched each conflicted file
   context_main_commits: 8
   context_max_chars: 6000
@@ -110,3 +147,8 @@ owner:
 fixup:
   max_files: 3
   max_chars: 40000
+  # CLASH-FOLLOW-UP-ON-THE-SERVER: a follow-up edit adapts one side to the other; it does not write the feature again. More changed lines than this
+  # in one file and the edit is refused. In a test or scene it may change an import or add an `await`, nothing else.
+  max_lines: 12
+# Comma-separated PR numbers; only an expiring ops-value override takes effect.
+head_move_first: ''

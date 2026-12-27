@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-MAKES-ELANS": {
+      "expect": "green",
+      "reason": "Runs the existing captain, memory, reuse, cleanup and secret-lesson scenes in isolated universes, including the comparison with the simple captain on two seeds.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

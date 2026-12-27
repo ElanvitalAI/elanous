@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/ROOMS-PAGE-SPEAKS-KOREAN": {
+      "expect": "green",
+      "reason": "The shipped rooms page follows the app language and preserves user content.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

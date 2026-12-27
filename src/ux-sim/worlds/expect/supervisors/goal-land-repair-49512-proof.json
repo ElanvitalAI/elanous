@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49512-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The historical failure follows its LAND-REPAIR-49512 goal through retry and closure with literal green evidence."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/CORE-FINDINGS-GRAPHS": {
+      "expect": "green",
+      "greenSince": "CORE-FINDINGS-GRAPHS",
+      "reason": "The shipped receipt, Windows verifier and landing train paths retain the findings' guarantees."
+    }
+  }
+}

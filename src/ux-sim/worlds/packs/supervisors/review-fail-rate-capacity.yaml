@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-FAIL-RATE-CAPACITY
+    module: src/ux-sim/sim-world/supervisors/review-fail-rate-capacity.ts

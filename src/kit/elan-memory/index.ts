@@ -11,6 +11,7 @@ import { enforceCap, type AgentMemory, type Lesson } from '../../loop-agent/memo
 
 export const ELAN_MEMORY_WRITE_HOOK_ID = 'kit:elan-memory.after-outcome';
 export const V2_OUTCOME_PATTERN_PREFIX = 'v2-outcome:';
+export const MEMORY_UNAVAILABLE_MESSAGE = 'Memory is unavailable; operation is continuing without it.';
 
 export interface ElanV2MemorySpec {
   readonly writeHook: string;
@@ -202,10 +203,22 @@ export function afterOutcomeWriteHook(input: AfterOutcomeWriteHookInput): ElanMe
   };
 }
 
-/** Recall a learned v2 outcome lesson for `incidentKey` so re-injection skips discovery steps and cuts MTTR. */
-export function recallOutcomeLesson(memory: AgentMemory, incidentKey: string): RecalledOutcomeLesson | null {
+/** Recall a learned v2 outcome lesson for `incidentKey` so re-injection skips discovery steps and cuts MTTR.
+ * A memory read is optional: an unreadable ledger is a miss, not an Elan failure. */
+export function recallOutcomeLesson(
+  memory: AgentMemory,
+  incidentKey: string,
+  onMemoryUnavailable?: (message: string) => void,
+): RecalledOutcomeLesson | null {
+  let lessons: Lesson[];
+  try {
+    lessons = memory.lessons();
+  } catch {
+    try { onMemoryUnavailable?.(MEMORY_UNAVAILABLE_MESSAGE); } catch { /* reporting never crashes the elan */ }
+    return null;
+  }
   const pattern = outcomeLessonPattern(incidentKey);
-  const lesson = memory.lessons().find((l) => l.pattern === pattern && l.status === 'active');
+  const lesson = lessons.find((l) => l.pattern === pattern && l.status === 'active');
   if (!lesson) return null;
   const m = /^\[v2:outcome action=([^\s\]]+) target=([^\s\]]+)/u.exec(lesson.text);
   if (!m?.[1] || !m[2]) return null;

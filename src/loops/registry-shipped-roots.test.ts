@@ -1,5 +1,6 @@
 // Every shipped loop graph declares a root the registry accepts. An off-list root is dropped silently
 // (graph-invalid-root) and the trigger never fires — 12-05 fleet-conductor `root: DSP` cut the fleet supply to 0.
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -35,7 +36,7 @@ test('every shipped loop graph header root is one the loop registry accepts', ()
 });
 
 test('fleet conductor stays registered under the coordinator root', () => {
-  const doc = parseYaml(readFileSync(join(repo, 'graphs', 'triggers', 'fleet-conductor.yaml'), 'utf8')) as { loop: { root: string; owner: string } };
+  const doc = readGraphFile(join(repo, 'graphs', 'triggers', 'fleet-conductor.yaml')) as { loop: { root: string; owner: string } };
   expect(doc.loop.root).toBe('조율자');
   expect(doc.loop.owner).toBe('DSP');
 });

@@ -1,0 +1,5 @@
+schema: 1
+world: gate
+scenarios:
+  - id: OPEN-FINDINGS-CLOSED-MAIN-TYPES-B46B0A591348
+    module: src/ux-sim/sim-world/gate/open-findings-closed-main-types-b46b0a591348.ts

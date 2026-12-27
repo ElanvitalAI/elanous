@@ -43,7 +43,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       for (let round = 0; round < 2; round++) {
         write(old);
         scans.length = 0;
-        for (let i = 0; i < 100; i++) if (!isLiveCoordQuestion(mail(old))) return fail('card-not-recognized', { round, i });
+        // A changed card makes the next eligible mail rebuild; ineligible mail must
+        // be rejected before reaching that scan, not merely return false afterwards.
+        for (const rejected of [
+          { ...mail(old), to: 'OTHER' },
+          { ...mail(old), kind: 'notice' },
+        ]) {
+          if (isLiveCoordQuestion(rejected)) return fail('ineligible-mail-accepted', { round, rejected });
+          const rootReads = scans.filter(path => path === dir).length;
+          if (rootReads !== 0) return fail('ineligible-mail-scanned-cards', { round, rejected, rootReads });
+        }
+        for (let i = 0; i < 100; i++) {
+          if (!isLiveCoordQuestion(mail(old))) return fail('card-not-recognized', { round, i });
+          // The fixture was just changed, so the first eligible mail must scan.
+          // This positive control prevents a disconnected filesystem spy going green.
+          if (i === 0 && scans.filter(path => path === dir).length !== 1) return fail('card-scan-not-observed', { round, scans });
+        }
         const rootReads = scans.filter(path => path === dir).length;
         if (rootReads > 1) return fail('folder-reread-per-mail', { round, rootReads });
         write(next);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WORK-PART-CHAT": {
+      "expect": "green",
+      "reason": "The real tool door, folder and rules run in the scene's universe with a made-up chat; no model chooses the tool here, and the card on the screen is not driven.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

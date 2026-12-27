@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56622-PROOF": {
+      "expect": "green",
+      "reason": "The real wait gate detects each removed reason, original PR tests remain intact, and the landing reader admits only a same-head passing review.",
+      "greenSince": "2026-12-26",
+      "productFiles": [
+        "src/works/open-list-check.ts"
+      ]
+    }
+  }
+}

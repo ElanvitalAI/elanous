@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-LANDED-REPOSITORY-ISOLATION": {
+      "expect": "green",
+      "greenSince": "CELL-LANDED-REPOSITORY-ISOLATION",
+      "reason": "Landed-PR confirmation is repository-scoped, malformed facts are rejected, and a held PR cannot follow a stale repair verdict."
+    }
+  }
+}

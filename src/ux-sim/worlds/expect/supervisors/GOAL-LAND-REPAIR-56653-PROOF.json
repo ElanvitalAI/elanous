@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56653-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #56653 wait-lines-reason fix + HQ-TAKES-THE-BUILT-SCREEN scenario pass and landing requires a same-head green receipt."
+    }
+  }
+}

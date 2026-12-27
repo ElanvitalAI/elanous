@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0A2F2730C6E5329C4857-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-0A2F2730C6E5329C4857",
+      "reason": "The security loop passes five seeds on both engines, and the fleet conductor replaces a failed capsule and harvests an open PR in the test universe."
+    }
+  }
+}

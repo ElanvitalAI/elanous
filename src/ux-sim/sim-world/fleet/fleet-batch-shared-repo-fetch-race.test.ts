@@ -37,6 +37,7 @@ test('different branches serialize and live/dead owners are handled in the same 
   try {
     expect(await scenario.run({ ...run, scenarioId: scenario.id, universeRoot, random: () => 0,
       device: () => { throw new Error('no devices'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder: createSimWorldRecorder({ ...run, dir: universeRoot, scenario: scenario.id }),
     })).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }

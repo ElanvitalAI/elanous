@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-SCENE-WRITE-LAND-KPI-TARGET-FROM-TARGETS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The target-derived landing KPI and refusal action are exercised by the proof scene."
+    }
+  }
+}

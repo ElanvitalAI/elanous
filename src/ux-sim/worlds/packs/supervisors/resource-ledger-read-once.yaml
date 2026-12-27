@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RESOURCE-LEDGER-READ-ONCE
+    module: src/ux-sim/sim-world/supervisors/resource-ledger-read-once.ts

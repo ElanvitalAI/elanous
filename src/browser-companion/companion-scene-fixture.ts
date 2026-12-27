@@ -11,6 +11,7 @@ interface ExtCompanion {
   status(): { connected: boolean; paired: boolean; browser: string; error: string; consent: null | { requestId: string; tabId: number; host: string; message: string; detail: string; buttons: { once: string; always: string; deny: string } } };
   subscribe(l: (s: ReturnType<ExtCompanion['status']>) => void): () => void;
   answerConsent(requestId: string, answer: string): Promise<boolean>;
+  disconnect(): void;
   onTabUpdated(tabId: number, info: Record<string, unknown>): void;
 }
 export const EXT_DIR = join(import.meta.dir, '../../apps/browser-extension');

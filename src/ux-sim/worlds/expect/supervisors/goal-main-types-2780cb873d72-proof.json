@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-2780CB873D72-PROOF": {
+      "expect": "green",
+      "reason": "Verify ask-reader.test.ts, scale-dispatch-work.ts, cut-commit.test.ts, and release-graph-exec.ts have zero TS errors, preserve PlanPaths.worktree behavior, and retain the release plan, reader callback, and queue callback type checks.",
+      "greenSince": "MAIN-TYPES-2780CB873D72 (2026-12-24)"
+    }
+  }
+}

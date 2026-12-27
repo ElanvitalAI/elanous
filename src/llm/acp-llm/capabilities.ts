@@ -13,7 +13,7 @@ export function peerCaps(agent: PoolAgent): PeerPromptCaps {
 export function pickMcpTransport(profile: AcpLlmBackendProfile, agent: PoolAgent): McpTransport | null {
   const mcp = agent.getCapabilities()?.mcp;
   for (const t of profile.mcp.transports) {
-    if (t === 'http' && mcp?.http === true) return 'http';
+    if (t === 'http' && (mcp?.http === true || profile.mcp.httpUnadvertised)) return 'http';
     // stdio: the relay is a TypeScript file this runtime (bun) runs directly.
     if (t === 'stdio' && typeof process.versions.bun === 'string') return 'stdio';
   }

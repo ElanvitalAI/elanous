@@ -46,8 +46,8 @@ test('PWA 배포해줘: fake auth/host에서 N은 발행 0건, y는 공개 URL �
       expect(confirmation).toMatchObject({ yes: 'y', no: 'N' });
       expect(confirmation?.question).toContain('sim-pass-1');
       const html = renderToStaticMarkup(<DeployConfirmCard question={confirmation!.question} onYes={() => {}} onNo={() => {}} />);
-      expect(html).toContain('공개 배포 확인');
-      expect(html).toContain('기본값 N');
+      expect(html).toContain('Publish to everyone?');
+      expect(html).toContain('The default is N');
       let selected = '';
       await act(async () => {
         card = create(<DeployConfirmCard question={confirmation!.question}

@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "fleet/CAPSULE-ISOLATION-LADDER-BATCH-RISK": { "expect": "green", "greenSince": "2026-12-22", "reason": "A goal cannot clear a batch security floor." },
+    "fleet/CAPSULE-ISOLATION-LADDER-RESEARCH-WRITE": { "expect": "green", "greenSince": "2026-12-22", "reason": "A refused Write returns to the research body, which completes and releases its lease." },
+    "fleet/CAPSULE-ISOLATION-LADDER-SOURCE-WRITER": { "expect": "green", "greenSince": "2026-12-22", "reason": "Source and document writers keep separate floors while research shares the snapshot." },
+    "fleet/CAPSULE-ISOLATION-LADDER-VERB-RISK": { "expect": "green", "greenSince": "2026-12-22", "reason": "Explicit tags cannot hide execute, sensitive paths, security or long duration." },
+    "fleet/GOAL-CAPSULE-ISOLATION-LADDER-PROOF": { "expect": "green", "greenSince": "2026-12-22", "reason": "Only five of twenty items create worktrees across seven verbs." },
     "fleet/GOAL-CAPSULE-ISOLATION-LADDER-V2-PROOF": { "expect": "green", "greenSince": "2026-12-21", "reason": "Twenty mixed items enter the real fleet batch; only five writable items provision worktrees, and L3 never reaches a subagent." },
     "fleet/CAPSULE-ISOLATION-LADDER-CONCURRENT": { "expect": "green", "greenSince": "2026-12-21", "reason": "Overlapping L2b writers enter the same batch lane and keep independent worktrees." },
     "fleet/CAPSULE-ISOLATION-LADDER-MISSING-VALUES": { "expect": "green", "greenSince": "2026-12-21", "reason": "Missing and below-range operating values cannot downgrade a source-code writer below L2b." },

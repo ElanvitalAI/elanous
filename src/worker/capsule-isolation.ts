@@ -9,7 +9,14 @@ import { readsOnly } from './capsule-tools.js';
 import { runSnapshotTool, snapshotToolSpecs } from './capsule-snapshot-tools.js';
 export type IsolationLevel = 'L0' | 'L1' | 'L2a' | 'L2b' | 'L3';
 export interface CapsuleWorkspace { readonly level: IsolationLevel; readonly tag: string }
-type Bound = { key: string; min: number; max: number; glob?: string };
+const LEVELS: readonly IsolationLevel[] = ['L0', 'L1', 'L2a', 'L2b', 'L3'];
+export function maxIsolationLevel(a?: unknown, b?: unknown): IsolationLevel | undefined {
+  const ia = typeof a === 'string' ? LEVELS.indexOf(a as IsolationLevel) : -1;
+  const ib = typeof b === 'string' ? LEVELS.indexOf(b as IsolationLevel) : -1;
+  const best = Math.max(ia, ib);
+  return best >= 0 ? LEVELS[best] : undefined;
+}
+type Bound = { key: string; min: number; max: number; glob?: string; forVerb?: string; exceptVerbs?: string[] };
 const policy = parse(readFileSync(new URL('../../graphs/policies/capsule-isolation.yaml', import.meta.url), 'utf8')) as {
   levels: IsolationLevel[]; tags: Record<string, Bound>; max_subagent: Bound; duration: Bound;
 };
@@ -27,7 +34,7 @@ export function resolveCapsuleIsolation(tags: readonly string[], read = isolatio
   if (!tags.length) return { level: 'L3', tag: 'missing-tags' };
   for (const tag of tags) {
     const rule = policy.tags[tag];
-    if (!rule) return { level: 'L3', tag: `unknown:${tag}` };
+    if (!Object.hasOwn(policy.tags, tag) || !rule) return { level: 'L3', tag: `unknown:${tag}` };
     const level = policy.levels[bounded(rule, read)]!;
     if (policy.levels.indexOf(level) > policy.levels.indexOf(result.level)) result = { level, tag };
   }
@@ -35,15 +42,19 @@ export function resolveCapsuleIsolation(tags: readonly string[], read = isolatio
 }
 export function isolationTags(params: Readonly<Record<string, unknown>>, read: IsolationReader): string[] {
   const tags = Array.isArray(params.isolationTags) ? params.isolationTags.map(String) : [];
-  if (typeof params.verb === 'string' && params.verb.trim() && !tags.some(t => t.startsWith('verb:'))) {
-    tags.push(`verb:${params.verb.trim()}`);
-  }
+  if (typeof params.verb === 'string' && params.verb.trim() && !tags.some(t => t.startsWith('verb:'))) tags.push(`verb:${params.verb.trim().toLowerCase()}`);
+  const verbs = tags.filter(t => t.startsWith('verb:')).map(t => t.slice(5).toLowerCase());
   if (Array.isArray(params.files)) for (const path of params.files.map(String)) {
-    if (posix.isAbsolute(path) || win32.isAbsolute(path) || path.startsWith('~/') || path.split('/').includes('..')) tags.unshift('risk:host-env');
-    for (const [tag, rule] of Object.entries(policy.tags)) if (rule.glob && new Bun.Glob(rule.glob).match(path)) tags.push(tag);
+    const normalized = path.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
+    if (posix.isAbsolute(path) || win32.isAbsolute(path) || path.startsWith('~/') || normalized.split('/').includes('..') || /^[A-Za-z]:\//.test(normalized)) tags.unshift('risk:host-env');
+    for (const [tag, rule] of Object.entries(policy.tags)) {
+      if (rule.forVerb && !verbs.includes(rule.forVerb)) continue;
+      if (verbs.length && verbs.every(v => rule.exceptVerbs?.includes(v))) continue;
+      if (rule.glob && new Bun.Glob(rule.glob).match(normalized)) tags.push(tag);
+    }
   }
   if (params.security4 !== undefined && params.security4 !== 'none') tags.push('risk:security4');
-  if (typeof params.expectedMinutes === 'number' && params.expectedMinutes > bounded(policy.duration, read)) tags.push('risk:long');
+  if (typeof params.expectedMinutes === 'number' && params.expectedMinutes > bounded(policy.duration, read, policy.duration.max)) tags.push('risk:long');
   return tags;
 }
 /** The conductor's question: may HQ hand this level to a subagent now? No ledger row is the closed answer (the lowest level), so dropping or
@@ -58,7 +69,7 @@ export function validateSubagentWorkspace(w: CapsuleWorkspace, read: IsolationRe
     throw new Error(JSON.stringify({ code: 'workspace-requires-child-harness', ...w }));
 }
 /** Pool boundary: immutable, git-free root pinned until release. On owner loss, retain while a workspace ledger row references its lower. */
-export interface SnapshotLease { root: string; release(): void | Promise<void> }
+export interface SnapshotLease { root: string; snapshotHit?: boolean; release(): void | Promise<void> }
 export type CapsuleWorkspaceRow = CapsuleWorkspace & {
   readonly goal: string;
   readonly root: string | null;
@@ -72,9 +83,8 @@ export type CapsuleWorkspaceRow = CapsuleWorkspace & {
 };
 export interface IsolationPorts {
   read?: IsolationReader;
-  acquireSnapshot?: (repo: string, base: string, stateRoot: string) => Promise<SnapshotLease>;
+  acquireSnapshot?: (repo: string, base: string, stateRoot: string, workspace: CapsuleWorkspace) => Promise<SnapshotLease>;
   record?: (row: CapsuleWorkspaceRow) => void;
-  /** ASK-THE-DOCTOR: what a body asks before it ends blocked (absent: nobody; the live driver asks over the relay) */
   askDoctor?: import('./ask-doctor.js').AskDoctor;
 }
 export function recordCapsuleWorkspace(stateRoot: string, row: CapsuleWorkspaceRow): void {
@@ -123,8 +133,9 @@ export function isolationCatalog(
   }
   const given = (base.tools ?? []).filter(t => readsOnly(t.name));
   const tools = [...(w.level === 'L1' ? snapshotToolSpecs : []), ...given];
-  return { ...base, tools, definition: { ...base.definition, tools: tools.map(t => t.name) }, async dispatchTool(name, args, signal) {
-    const refusal = { code: 'workspace-tool-refused', level: w.level, tool: name };
+  const refuseUnknownTool = (tool: string) => ({ code: 'workspace-tool-refused', level: w.level, tool });
+  return { ...base, tools, refuseUnknownTool, definition: { ...base.definition, tools: tools.map(t => t.name) }, async dispatchTool(name, args, signal) {
+    const refusal = refuseUnknownTool(name);
     if (given.some(t => t.name === name)) return base.dispatchTool!(name, args, signal);
     if (w.level !== 'L1') return refusal;
     try { return runSnapshotTool(root, name, args) ?? refusal; } catch { return refusal; }

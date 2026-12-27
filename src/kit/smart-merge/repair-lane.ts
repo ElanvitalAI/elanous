@@ -1,4 +1,4 @@
-import { mainOverlap } from '../land-overlap/index.js';
+import { standsAcrossMain } from '../receipt-carry/across-main.js';
 /**
  * REPAIR-LANE — landing-heal's repair nodes (대표 12-01 08:5x «기존에 수리 레인을 뒀었다 · 새너타이징하고(헤드나 기타 최신으로 맞추고)
  * 그 내용 고민해 달라» · 09:0x «그림자 없이 시뮬에서 충분한 검증을 하고 바로 실가동»).
@@ -38,7 +38,7 @@ import { ownRevertHeads } from './own-revert.js';
 import { createHash } from 'node:crypto';
 import { debug } from '../../debug/log.js';
 import { checkConcurrentDefinitions, concurrentDefinitionCard } from './semantic-guard.js';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { GitRun } from '../../git-fs/smart-run.js';
@@ -48,7 +48,7 @@ import { llmCapExceeded, type LlmCap } from './smart-refresh.js';
 import { receiptDeltaFacts } from './delta.js';
 import { mergeValue } from './registry-merge.js';
 import { handBusy, refreshSync, type SmartMergeRequest } from './api.js';
-import { readRepairCellClaims, type FleetBatchLiveness, type RepairCellClaim } from '../../worker/assign.js';
+import { clashesUnderWay, fleetRepairs, readRepairCellClaims, type FleetBatchLiveness, type RepairCellClaim } from '../../worker/assign.js';
 
 // ── policy (policy.yaml `repair_lane:`) ─────────────────────────────────────────────────────────────────────────────
 
@@ -233,6 +233,27 @@ export function focusedTests(worktree: string, files: readonly string[]): string
   return [...out].sort();
 }
 
+/** A merge's worktree has no packages of its own: it borrows this checkout's, and the call that comes back takes them out again (the next
+ *  step of a merge stages everything). */
+export function lendPackages(repo: string, wt: string): () => void {
+  const lent = ['node_modules', 'apps/pwa/node_modules'].filter(p => existsSync(join(repo, p)) && existsSync(dirname(join(wt, p))) && !existsSync(join(wt, p)));
+  for (const p of lent) symlinkSync(join(repo, p), join(wt, p));
+  return () => { for (const p of lent) rmSync(join(wt, p), { force: true }); };
+}
+/** The focused tests on this host. A test that cannot load a package measured nothing → transient, never RED. */
+export function focusedHere(repo: string, exec: Exec): Focused {
+  return (wt, files) => {
+    const back = lendPackages(repo, wt);
+    try {
+      const r = exec(['bun', 'test', `--timeout=${FOCUSED_TEST_MS}`, ...files], wt);
+      const unloaded = !r.ok && /Cannot find (?:package|module) '(?![./])/u.exec(r.out);
+      return { ok: r.ok, why: r.out.slice(-600), host: 'here', ...(unloaded ? { transient: true } : {}) };
+    } finally { back(); }
+  };
+}
+/** One test's time: a busy check server takes longer than bun's own 5 s, and a slow test is not a broken one. */
+export const FOCUSED_TEST_MS = 60_000; // not-policy: the same allowance as the check before landing
+
 /** `touched` = the paths the policy resolutions settled · a generator runs only when one of them is among its `when` sources. */
 export function beforePush(policy: RepairPolicy, d: { exec: Exec; focused: Focused }, out: { receipt?: Receipt; red?: string; transient?: string }, touched: readonly string[] = [], fast = false) {
   return (git: GitRun, worktree: string, o: { head: string; main: string; newHead: string }): { ok: true; newHead: string } | { ok: false; why: string } => {
@@ -263,9 +284,9 @@ export function beforePush(policy: RepairPolicy, d: { exec: Exec; focused: Focus
     const head = git(['rev-parse', 'HEAD']).stdout.trim();
     const facts = receiptDeltaFacts(git, o.head, head, o.main);
     if (facts.ownDiffEqual === null || facts.ownFilesChanged === null) return { ok: false, why: 'own diff unreadable — receipt rule cannot judge' };
-    const impact = mainOverlap(git, o.head, o.main);
-    if (!impact) return { ok: false, why: 'Main delta unreadable during repair' };
-    if (facts.ownDiffEqual && impact.verdict === 'disjoint') receipt.kept = true;
+    const impact = standsAcrossMain(git, 'repair-proof', o.head, o.main);
+    if (impact.answer === 'unread') return { ok: false, why: 'Main delta unreadable during repair' };
+    if (facts.ownDiffEqual && impact.stands) receipt.kept = true;
     else {
       receipt.focused = focusedTests(worktree, facts.ownDiffEqual ? [...impact.ownFiles] : facts.ownFilesChanged);
       if (fast) receipt.fast = true;
@@ -290,10 +311,18 @@ export type RepairResultKind = 'repaired' | 'up-to-date' | 'rework' | 'red' | 'f
 export interface RepairOutcome {
   pr: number; head: string; result: RepairResultKind; why: string;
   newHead?: string; receipt?: Receipt; resolved?: string[]; smart?: string;
+  /** This host could not read a commit of the job. That says nothing about the branch: another host is asked once. */
+  unread?: true;
 }
 export const REPAIR_TRAILER = 'Repair-Lane: landing-heal';
 /** Where a host leaves the repair of `head` for HQ to fetch and push. */
 export const repairDoneRef = (head: string): string => `refs/heads/repair-done/${head}`;
+/** The checkout a repair lives in, for both ends. HQ sends the commits to `dir` of the host and starts the command there; the command works
+ *  where it was started. It looked for the host's own `~/elanous-hq/repo.git` before: 22 of 22 commits HQ had sent were not in it (12-25). */
+export const repairCheckout = {
+  sent: (dir: string): { url: (host: string) => string; shell: string; start: string } => ({ url: host => `${host}:${dir}`, shell: `~/${dir}`, start: dir }),
+  worked: (o: { here?: boolean; cwd: string; root: string | null }): string => o.here ? o.cwd : o.root ?? o.cwd,
+};
 
 export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | 'branch' | 'lockDir' | 'mainRef' | 'stillOpen' | 'gitFor' | 'handBusyCheck' | 'push' | 'handed' | 'onPushAttempt'>,
   policy: RepairPolicy, d: { exec: Exec; focused: Focused }, fast = false): RepairOutcome {
@@ -317,6 +346,8 @@ export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | '
     try { debug.log('repair-lane', 'transient', { pr: req.pr, operation: timedOut.operation, why: timedOut.why, next: 'retry next tick' }); } catch { /* logging must not change repair */ }
     return { ...base, result: 'transient', why: timedOut.why };
   }
+  const said = r.result === 'error' ? r.why : r.result === 'guard' ? r.card : '';
+  if (req.handed && /\bunreadable\b/.test(said)) return { ...base, result: 'transient', unread: true, why: `not read on this host — nothing pushed: ${said.slice(0, 300)}` };
   switch (r.result) {
     case 'merged': case 'rebuilt':
       // HQ fetches the repaired head by this name and pushes it.
@@ -464,6 +495,8 @@ export function selectTargets(o: {
   /** ④ PR·heads the event entrance woke the lane for (`pr@head`) — right after roster P0. */
   woken?: ReadonlySet<string>;
   freshness?: ReadonlySet<string>;
+  /** Explicit audit requests remain eligible after their original refusal ages out. */
+  requested?: ReadonlySet<string>;
   preRebase?: { pending: ReadonlyMap<number, { source: number; file: string }>; cap: number };
   /** Explicit active `LAND-REPAIR-<PR>` claims, or resolved automatically when `stateRoot`/`leasePath` is provided. */
   claimedPrs?: ReadonlyMap<number, Pick<RepairCellClaim, 'seat'>>;
@@ -489,7 +522,7 @@ export function selectTargets(o: {
       ...(o.batch ? { batch: o.batch } : {}),
       ...(o.onLeaseReadIssue ? { warn: o.onLeaseReadIssue } : {}),
     });
-    claimed = read.claims;
+    claimed = new Map([...[...clashesUnderWay(o.stateRoot, o.nowMs)].map(pr => [pr, { seat: 'clash-line' }] as const), ...read.claims, ...fleetRepairs(o.stateRoot, o.nowMs)]);
     leaseReadNote = read.error;
   }
   const since = o.nowMs - o.policy.windowH * 3_600_000;
@@ -526,7 +559,7 @@ export function selectTargets(o: {
     const stale = behind !== null && behind >= o.policy.staleBehind;
     const freshness = o.freshness?.has(k);
     const pre = o.preRebase?.pending.get(p.number);
-    if (!pre && !refusedEnough && !triage && !stale && !freshness) continue;
+    if (!pre && !refusedEnough && !triage && !stale && !freshness && !o.requested?.has(k)) continue;
     if (selectedPrs.has(p.number)) continue;
     selectedPrs.add(p.number);
     const activeClaim = claimed?.get(p.number);
@@ -534,7 +567,7 @@ export function selectTargets(o: {
       fleetClaimed.push({ pr: p.number, head: p.head, seat: activeClaim.seat, why: `fleet-claimed ${activeClaim.seat}` });
       continue;
     }
-    const why = [pre ? `Merge origin/main after #${pre.source} (${pre.file})` : '', freshness ? 'train freshness diversion' : '', refusals >= o.policy.refusalsMin ? `refused ${refusals}× in ${o.policy.windowH}h` : clsMet ? `${clsMet[0]} ${clsMet[1]}× in ${o.policy.windowH}h` : '', triage ? 'triage class c' : '', stale ? `${behind} behind main` : ''].filter(Boolean).join(' · ');
+    const why = [pre ? `Merge origin/main after #${pre.source} (${pre.file})` : '', o.requested?.has(k) ? 'landing audit request' : '', freshness ? 'train freshness diversion' : '', refusals >= o.policy.refusalsMin ? `refused ${refusals}× in ${o.policy.windowH}h` : clsMet ? `${clsMet[0]} ${clsMet[1]}× in ${o.policy.windowH}h` : '', triage ? 'triage class c' : '', stale ? `${behind} behind main` : ''].filter(Boolean).join(' · ');
     const first = o.landRows.filter(r => !r.synthetic && r.pr === p.number && r.head === p.head && ((r.event === 'refused' && !!r.cls && CHURN.includes(r.cls)) || (r.event === 'smart-merge' && r.result === 'semantic-conflict')))
       .map(r => r.at).sort()[0];
     const waitedSince = first ?? p.createdAt;
@@ -680,18 +713,26 @@ export const repairLaneLine = (b: RepairBoard | null | undefined): string =>
 /** ④ The event entrance: the land graph writes the newest churn refusal here (one rewrite per new PR·head — a re-recorded row of
  *  the same head never rewrites it) · the landing-repair trigger (condition state-changed) fires on it · the run puts it first. */
 export const repairWakePath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'repair-wake.json');
-interface RepairWakeEntry { pr: number; head: string; at: string; freshness?: true }
+export interface RepairWakeEntry { pr: number; head: string; at: string; freshness?: true; requested?: true }
 export interface RepairWake { at: string; prs: RepairWakeEntry[] }
 export function readRepairWake(stateRoot: string): RepairWake | null {
-  try { const w = JSON.parse(readFileSync(repairWakePath(stateRoot), 'utf8')) as RepairWake; return Array.isArray(w?.prs) ? w : null; } catch { return null; }
+  try {
+    const w = JSON.parse(readFileSync(repairWakePath(stateRoot), 'utf8')) as Partial<RepairWake> | null;
+    if (!w || typeof w !== 'object' || Array.isArray(w) || typeof w.at !== 'string' || !Array.isArray(w.prs)) return null;
+    const prs = w.prs.filter((x): x is RepairWakeEntry =>
+      !!x && typeof x === 'object' && Number.isSafeInteger(x.pr) && x.pr > 0 && typeof x.head === 'string' && x.head.length > 0 && typeof x.at === 'string');
+    return { at: w.at, prs };
+  } catch { return null; }
 }
 /** Record one churn event · true = written (a new PR·head) · false = already there (dedupe) · keeps the newest `keep` entries. */
 export function noteRepairWake(stateRoot: string, ev: RepairWakeEntry, keep = 50): boolean {
   const cur = readRepairWake(stateRoot)?.prs ?? [];
-  if (cur.some(x => x.pr === ev.pr && x.head === ev.head && (!ev.freshness || x.freshness))) return false;
-  const next: RepairWake = { at: ev.at, prs: [...cur.filter(x => x.pr !== ev.pr), ev].slice(-keep) };
+  const old = cur.find(x => x.pr === ev.pr && x.head === ev.head);
+  if (old && (!ev.freshness || old.freshness) && (!ev.requested || (old.requested && old.at === ev.at))) return false;
+  const entry = { ...old, ...ev };
+  const next: RepairWake = { at: ev.at, prs: [...cur.filter(x => x.pr !== ev.pr), entry].slice(-keep) };
   mkdirSync(dirname(repairWakePath(stateRoot)), { recursive: true });
-  const tmp = `${repairWakePath(stateRoot)}.${process.pid}.tmp`;
+  const tmp = `${repairWakePath(stateRoot)}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   writeFileSync(tmp, JSON.stringify(next)); renameSync(tmp, repairWakePath(stateRoot));
   return true;
 }
@@ -721,7 +762,7 @@ export interface RepairHand {
   /** The host's own eln knows a handed head. */
   on(host: string): boolean;
   give(host: string, t: HandTarget): HandGiven;
-  take(host: string, t: HandTarget, newHead: string): { ok: true } | { ok: false; detail: string };
+  take(host: string, t: HandTarget, newHead: string, main: string): { ok: true } | { ok: false; detail: string };
 }
 /** One tick owns the available test-run slots. Lease until SSH finishes, even when
  * workers finish out of order. Retire a lost host for this tick and retry the
@@ -741,8 +782,10 @@ export function repairPlacement(hosts: readonly string[], remote: {
   async function repair(t: Pick<Target, 'pr' | 'head' | 'branch' | 'cls'>): Promise<RepairOutcome> {
     const transient = (why: string): RepairOutcome => ({ pr: t.pr, head: t.head, result: 'transient', why });
     const lost: string[] = [], why: string[] = [];
+    let unread: { host: string; res: RepairOutcome } | undefined;
     while (room.length) {
-      const slot = room.find(h => h.free > 0);
+      if (unread && room.every(h => h.host === unread!.host)) return unread.res;
+      const slot = room.find(h => h.free > 0 && h.host !== unread?.host);
       if (!slot) { await new Promise<void>(resolve => waiting.push(resolve)); continue; }
       slot.free--;
       const { host } = slot;
@@ -761,8 +804,14 @@ export function repairPlacement(hosts: readonly string[], remote: {
             (res.result === 'repaired' && (!res.receipt || !/^[a-f0-9]{40}$/i.test(res.newHead ?? '')))) {
             return transient(`invalid remote repair receipt @${host}`);
           }
-          if (handed && res.result === 'repaired') {
-            const took = hand!.take(host, t, res.newHead!);
+          if (handed && res.unread) {
+            // One more host, once. When that one cannot read it either, the row counts as a failure, so the head is not tried for ever.
+            if (unread) return { ...res, result: 'failed', why: `${res.why} · handed over by HQ · @${unread.host} and @${host}` };
+            unread = { host, res: { ...res, why: `${res.why} · handed over by HQ · @${host}` } };
+            continue;
+          }
+          if (given?.ok && res.result === 'repaired') {
+            const took = hand!.take(host, t, res.newHead!, given.main);
             if (!took.ok) return transient(`${took.detail} · @${host}`);
           }
           return { ...res, why: `${res.why}${handed ? ' · handed over by HQ' : ''} · @${host}${lost.length ? ' after losing ' + lost.join(', ') : ''}` };
@@ -770,7 +819,7 @@ export function repairPlacement(hosts: readonly string[], remote: {
       } catch (e) { why.push(`${host}: ${String(e).slice(0, 160)}`); /* SSH failed, its final outcome line was lost, or the head did not arrive */ }
       finally {
         slot.free++;
-        waiting.shift()?.();
+        waiting.splice(0).forEach(wake => wake()); // all of them: the one at the front may not want this host
       }
       lost.push(host);
       const index = room.indexOf(slot);
@@ -784,7 +833,7 @@ export function repairPlacement(hosts: readonly string[], remote: {
 /** The ssh argv that runs one repair on `host` in its checkout (`dir` · `~`-relative) — the child prints one RepairOutcome line. */
 export function remoteRepairArgv(host: string, dir: string, seat: string, args: readonly string[], connectTimeoutSec: number): string[] {
   const q = (x: string) => `'${x.replace(/'/g, `'\\''`)}'`;
-  const cmd = `cd ${q(dir)} && ELANOUS_TRACK=${q(seat)} elanous ${args.map(q).join(' ')}`;
+  const cmd = `cd ${q(repairCheckout.sent(dir).start)} && ELANOUS_TRACK=${q(seat)} elanous ${args.map(q).join(' ')}`;
   return ['ssh', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${connectTimeoutSec}`, host, `zsh -lc ${q(cmd)}`];
 }
 /** Rotate the host order per repair so the parallel repairs of a tick spread over the hosts (the i-th repair starts at host i). */

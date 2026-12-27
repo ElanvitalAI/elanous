@@ -1,0 +1,11 @@
+# HANDS-OFF-NO-CLAUDE-DAY — 24-hour Claude-free fleet verification thresholds (src/kit/pipeline-council/hands-off.ts).
+# Read by name; change a value here, not in TS.
+version: 1
+# Number of completed contiguous one-hour buckets required in the verification window.
+min_hours: 24
+# Minimum landed pull requests required in each one-hour bucket.
+min_landed_per_hour: 50
+# Minimum share of merged pull requests merged by `system` (0 < share <= 1).
+min_system_share: 0.9
+# Maximum minutes allowed for the flow owner to record cause and action after a shortfall.
+response_limit_min: 20

@@ -20,13 +20,15 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 import { graphDocument } from '../../graph-v2/graph-document.js';
-import type { InProcessHandler, InProcessHandlerRegistry } from '../../graph-runner/in-process-registry.js';
+import type { InProcessHandlerRegistry } from '../../graph-runner/in-process-registry.js';
 import type { GraphRunOptions } from '../../graph-runner/runner-types.js';
 
 const REPO = resolve(import.meta.dir, '..', '..', '..');
 export const HARNESS_BODY_DEFAULT = 'graphs/journey/ta-journey.yaml';
 export const harnessBodyPath = (graph: string, repo = REPO): string => (isAbsolute(graph) ? graph : join(repo, graph));
-const WORLD_NODE_HANDLER = 'body-node'; // not-policy: the in-process handler name of a world-answered unit node (sim/A-B only)
+export { worldBodyYaml } from './harness-body-graph.js';
+import { worldBodyYaml, type GraphDoc } from './harness-body-graph.js';
+import { createBodyWorldHandlers } from './harness-body-world.js';
 
 /** What the world says one node visit did. `death` = the structured failure the autopsy classifies (kind ⊕ cls). */
 export interface BodyNodeAnswer {
@@ -55,6 +57,7 @@ export interface HarnessBodyInput {
   /** Absent = live (the YAML's units as is) · present = every unit node except the autopsy is answered by the world. */
   readonly world?: BodyWorld;
   readonly handlers?: InProcessHandlerRegistry;
+  readonly capabilityProviders?: NonNullable<GraphRunOptions['deps']>['capabilityProviders'];
   readonly runBash?: NonNullable<GraphRunOptions['deps']>['runBash'];
   readonly dryRun?: boolean;
 }
@@ -75,33 +78,10 @@ export interface HarnessBodyResult {
   readonly calls: number;
 }
 
-interface GraphDoc {
-  graph_id: string;
-  terminal_nodes: string[];
-  supervisors?: { ref: string; role: string; scope?: string; authority?: string[] }[];
-  nodes: Record<string, unknown>[];
-  edges: Record<string, unknown>[];
-}
-
-const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-const AUTOPSY_CALL = /^autopsy@\d+$/u; // not-policy: the death-classification unit keeps running for real in a world body
-
-/** The harness graph with its unit nodes answered by the world (topology · edges · max_visits · supervisors kept). */
-export function worldBodyYaml(text: string, file: string, acting: string | null): { yaml: string; graphId: string; units: string[] } {
-  const doc = graphDocument(text, file) as GraphDoc;
-  const units: string[] = [];
-  doc.nodes = doc.nodes.map((n) => {
-    if (typeof n.call !== 'string' || AUTOPSY_CALL.test(n.call)) return n;
-    units.push(String(n.node_id));
-    return { node_id: n.node_id, kind: 'agent', recipe: `handler:${WORLD_NODE_HANDLER}`, max_visits: n.max_visits ?? 1 };
-  });
-  if (acting && doc.supervisors?.length) doc.supervisors = doc.supervisors.map((s, i) => (i === 0 ? { ...s, ref: acting } : s));
-  return { yaml: stringifyYaml(doc), graphId: doc.graph_id, units };
-}
-
 /** Run one harness body (one unit of a mission) — runGraph over the harness graph YAML. */
 export async function runHarnessBody(w: HarnessBodyInput): Promise<HarnessBodyResult> {
   const { runGraph } = await import('../../graph-runner/runner.js');
+  const { inOurGraphs } = await import('../../graph-runner/open-parts.js');
   const { createClassifyFailureHandler } = await import('../../graph-runner/classify-failure-handler.js');
   const src = harnessBodyPath(w.graph ?? HARNESS_BODY_DEFAULT);
   const text = readFileSync(src, 'utf8');
@@ -128,41 +108,20 @@ export async function runHarnessBody(w: HarnessBodyInput): Promise<HarnessBodyRe
     const here = join(dir, 'units');
     if (existsSync(srcUnits) && !existsSync(here)) symlinkSync(resolve(srcUnits), here, 'junction');
   }
-  const autopsies: string[] = [];
-  let lastFailure: { node: string; death: BodyNodeAnswer['death'] | null } = { node: 'unknown', death: null };
-  let summary = ''; let minutes = 0; let calls = 0;
-  const visits = new Map<string, number>();
-  const classifyKit = createClassifyFailureHandler();
-  // the autopsy's classify node runs in the autopsy child run — the failed node's structured death rides into its context
-  const classify: InProcessHandler = async (ctx) => {
-    const env = isObj(ctx.input) ? ctx.input : {};
-    const context = isObj(env.context) ? env.context : {};
-    const d = lastFailure.death;
-    const death = d ? { kind: d.kind, id: w.runId, ref: `${graphId}:${lastFailure.node}`, at: new Date(0).toISOString(), cls: d.cls, text: `${lastFailure.node} failed` } : undefined;
-    const r = await classifyKit({ ...ctx, input: { ...env, context: { ...context, ...(death ? { death } : {}) } } });
-    autopsies.push(`${lastFailure.node} → ${r.outcome}`);
-    return r;
-  };
-  const bodyNode: InProcessHandler = async (ctx) => {
-    const v = (visits.get(ctx.nodeId) ?? 0) + 1; visits.set(ctx.nodeId, v);
-    const a = await w.world!(ctx.nodeId, v, { ask: w.ask, context: w.context });
-    minutes += a.minutes ?? 0; calls += a.calls ?? 0;
-    if (a.summary) summary = a.summary;
-    if (a.death) lastFailure = { node: ctx.nodeId, death: a.death };
-    return { ok: true, outcome: a.outcome, result: { summary: a.summary ?? '', ...(a.death ? { failureClass: a.death.cls } : {}) } };
-  };
-  const state = await runGraph(path, {
+  const worldState = createBodyWorldHandlers(w, graphId, createClassifyFailureHandler());
+  const state = await runGraph(path, { ...(inOurGraphs(src) ? { madeByUs: true as const } : {}),
     runId: w.runId, input: { ask: w.ask, context: w.context, prior: {} }, quiet: true, ...(w.dryRun ? { dryRun: true } : {}),
     deps: {
       root: w.root,
+      ...(w.capabilityProviders ? { capabilityProviders: w.capabilityProviders } : {}),
       ...(w.runBash ? { runBash: w.runBash } : {}),
-      ...(w.world ? { inProcessHandlers: { ...(w.handlers ?? {}), 'classify-failure': classify, [WORLD_NODE_HANDLER]: bodyNode } }
+      ...(w.world ? { inProcessHandlers: { ...(w.handlers ?? {}), ...worldState.handlers } }
         : w.handlers ? { inProcessHandlers: w.handlers } : {}),
     },
   });
   const last = state.path.at(-1) ?? '';
   const outcome = doc.terminal_nodes.includes(last) ? last : state.status;
   const ok = outcome === (doc.terminal_nodes[0] ?? 'done');
-  return { graphId, runId: w.runId, status: state.status, outcome, ok, path: [...state.path], autopsies,
-    supervisor: { declared, acting, fallback }, summary: ok ? `${graphId} done` : summary || `${graphId} ${outcome}`, minutes, calls };
+  return { graphId, runId: w.runId, status: state.status, outcome, ok, path: [...state.path], autopsies: worldState.autopsies,
+    supervisor: { declared, acting, fallback }, summary: ok ? `${graphId} done` : worldState.summary || `${graphId} ${outcome}`, minutes: worldState.minutes, calls: worldState.calls };
 }

@@ -59,7 +59,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const policy = structuredClone(d.policy); policy.onboard.stepTimeoutS.catchup = 0.01;
       const live = liveDeps({ input: { vars: { stateRoot: universeRoot, seatState: d.seatState } }, policy });
       saveFleet(d, { ...emptyFleet(), workers: [workers[0]!] });
-      const timed = await nodeOnboard({ ...d, spotAsync: live.spotAsync }, workers[0]!.host);
+      // Only catchup uses the hanging actuator; failure cleanup still uses the simulated cloud.
+      const timed = await nodeOnboard({ ...d, spotAsync: (step, host, args, signal) =>
+        step === 'version' ? live.spotAsync!(step, host, args, signal) : d.spotAsync!(step, host, args, signal) }, workers[0]!.host);
       assert.equal(timed.outcome, 'fail');
       assert.equal(timed.step, 'catchup');
       assert.equal(readStepRows(file).filter(r => r.step === 'catchup' && r.phase === 'end').at(-1)?.rc, null);
@@ -81,6 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       saveFleet(d, emptyFleet());
       for (const key of ['max_fixed_gate', 'max_fixed_test_shard', 'cooldown_min', 'demand_threshold'])
         assert.equal((await setOpsValue({ key: 'machine-lifecycle.yaml#' + key, value: 2, by: 'GUARDIAN', why: 'SimKit' }, { stateRoot: universeRoot })).ok, true);
+      assert.equal((await setOpsValue({ key: 'machine-lifecycle.yaml#buy_fixed', value: 1, by: 'GUARDIAN', why: 'SimKit' }, { stateRoot: universeRoot })).ok, true);
       let provisioned = false, verified = false, finish!: () => void;
       const verification = new Promise<void>(resolve => { finish = resolve; });
       justifyExpansion(d, universeRoot, 'test');

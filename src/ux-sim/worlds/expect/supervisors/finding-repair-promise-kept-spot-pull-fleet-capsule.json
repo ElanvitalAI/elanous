@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FINDING-REPAIR-PROMISE-KEPT-SPOT-PULL-FLEET-CAPSULE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The queued envelope must reference a started mission."
+    }
+  }
+}

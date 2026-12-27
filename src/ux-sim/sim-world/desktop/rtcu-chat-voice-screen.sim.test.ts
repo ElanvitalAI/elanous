@@ -15,7 +15,7 @@ test('RTCU-CHAT-VOICE-SCREEN: consent gate · one card per run · Esc twice stop
     for (const seed of [1, 2]) {
       expect(await scenario.run({
         world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed, universeRoot,
-        random: () => 0, device: () => { throw new Error('no device'); }, recorder,
+        random: () => 0, device: () => { throw new Error('no device'); }, readProduct: () => { throw new Error('Unexpected product read'); }, recorder,
       })).toEqual({ ok: true });
     }
     expect(events.slice(0, 6)).toEqual([

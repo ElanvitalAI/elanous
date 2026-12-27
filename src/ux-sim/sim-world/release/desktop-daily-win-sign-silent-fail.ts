@@ -8,6 +8,8 @@ import { desktopReleasePolicy, runDesktopBuild } from '../../../../scripts/relea
 import { runDailyDesktopCli } from '../../../../scripts/release-loop/desktop-daily.js';
 import { loadFeedPolicy } from '../../../../scripts/release-loop/desktop-feed-publish.js';
 import { runWindowsFeedNode } from '../../../../scripts/release-loop/desktop-win-feed-stage.js';
+import type { DesktopWinSignDeps, DesktopWinSignResult } from '../../../../scripts/release-loop/desktop-win-sign-node.js';
+import type { GraphContext } from '../../../../scripts/release-loop/node-verdict.js';
 import type { SimWorldScenario } from '../types.js';
 
 // The chain comes from graphs/policies/release-desktop-steps.yaml — no step id literals on properties (PLUGIN-ONLY-RATCHET).
@@ -19,12 +21,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Daily release fails loudly with masked cause and blocker card when desktop-build or Windows signing fails',
   async run(ctx) {
     const legacyFailures: string[] = [];
-    const checks = assert;
-    const assertAll = new Proxy(checks, { get(target, name) {
+    type CapturedAssertion = {
+      ok(value: unknown, message?: string): void;
+      equal(actual: unknown, expected: unknown, message?: string): void;
+      notEqual(actual: unknown, expected: unknown, message?: string): void;
+      match(value: string, regexp: RegExp, message?: string): void;
+    };
+    const checks: CapturedAssertion = assert;
+    const assertAll: CapturedAssertion = new Proxy(checks, { get(target, name) {
       const fn = Reflect.get(target, name);
       if (typeof fn !== 'function') return fn;
-      return (...args: unknown[]) => { try { return fn(...args); } catch (error) { legacyFailures.push(String(error)); } };
-    } }) as typeof assert;
+      return (...args: unknown[]) => { try { fn(...args); } catch (error) { legacyFailures.push(String(error)); } };
+    } }) as CapturedAssertion;
     const root = ctx.universeRoot;
     const policy = desktopReleasePolicy();
     const feed = loadFeedPolicy();
@@ -189,7 +197,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const e1ReceiptPath = join(e1Logs, BUILD + '.receipt.json');
     const e1Exit = await runDailyDesktopCli([BUILD, version, prepared, cut], e1ReceiptPath, {
       build: async () => { throw new Error(`keychain unlock error credential-${secretPassword}`); },
-      secrets: { APPLE_SIGN_KEYCHAIN_PASSWORD: secretPassword }, env: {},
+      secrets: { APPLE_SIGN_KEYCHAIN_PASSWORD: secretPassword }, env: { ...process.env, NODE_ENV: 'test' },
       logError: line => e1Lines.push(line),
     });
     const e1Receipt = JSON.parse(readFileSync(e1ReceiptPath, 'utf8')) as Record<string, unknown>;
@@ -204,9 +212,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const label = labels[i]!;
       const digest = 'e'.repeat(64);
       signedExits.push(await runDailyDesktopCli([SIGN, version, prepared, cut], join(logs, SIGN + '.receipt.json'), {
-        sign: async () => ({ outcome: 'ok', verdict: 'pass', version, commit, signed: true, signing: label,
+        sign: async (_context: GraphContext, _deps?: DesktopWinSignDeps): Promise<DesktopWinSignResult> => ({ outcome: 'ok', verdict: 'pass', version, commit, signed: true, signing: label as DesktopWinSignResult['signing'],
           hostRole: 'role:win-sign', host: 'win-host', assetsDir: logs, unsignedAssetsDir: logs,
-          assets: [{ name: 'fixture.exe', path: join(logs, 'fixture.exe'), sha256: digest }], unsignedAssets: [],
+          assets: [{ name: 'fixture.exe', sha256: digest }], unsignedAssets: [],
           verification: { signature: 'valid', timestamped: true, publisherCn: 'Elanous', sha256: digest },
           remoteCleaned: true, summary: 'fixture' }),
         logError() {},

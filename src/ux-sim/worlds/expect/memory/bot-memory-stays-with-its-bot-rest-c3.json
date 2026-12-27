@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/BOT-MEMORY-STAYS-WITH-ITS-BOT-REST-C3": {
+      "expect": "green",
+      "greenSince": "BOT-MEMORY-STAYS-WITH-ITS-BOT-REST-C3",
+      "reason": "Removed, expired and disconnected notes stay absent after reload, reconnect and restart; prior bot memory checks remain green."
+    }
+  }
+}

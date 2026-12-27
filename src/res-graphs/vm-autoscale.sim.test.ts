@@ -1,15 +1,15 @@
 // SIM pack — GUARDIAN-VM-AUTOSCALE-ONOFF. Walks the REAL graph (graphs/triggers/guardian-vm-autoscale.yaml) node by node with the
 // product node bodies over a fake cloud (actuator) on a 10-minute virtual clock. Live by default — no shadow stage (대표 12-04 01:30):
 // the edges are hardened here instead. Literal expectations (OPS-RULES 11) · no ssh · no cloud CLI · no LLM.
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { parse } from 'yaml';
 import { loadVmAutoscalePolicy, runAutoscaleNode } from './vm-autoscale';
 import type { AutoscaleDeps, AutoscaleFacts, HostLoad, JevAsk } from './vm-autoscale';
 
-const graph = parse(readFileSync('graphs/triggers/guardian-vm-autoscale.yaml', 'utf8')) as { entry_node: string; terminal_nodes: string[]; nodes: { node_id: string; recipe?: string; max_visits: number }[]; edges: { from: string; on: string; map: Record<string, string> }[] };
+const graph = readGraphFile('graphs/triggers/guardian-vm-autoscale.yaml') as { entry_node: string; terminal_nodes: string[]; nodes: { node_id: string; recipe?: string; max_visits: number }[]; edges: { from: string; on: string; map: Record<string, string> }[] };
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const write = (path: string, value: unknown) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value)); };

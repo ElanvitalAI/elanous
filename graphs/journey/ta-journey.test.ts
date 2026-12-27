@@ -1,9 +1,10 @@
 import { expect, setDefaultTimeout, test } from 'bun:test';
+import { oldFormText, readGraphFile } from '../../src/graph-v2/graph-document.js';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { resolveUnit } from '../../src/graph-runner/runner.js';
+import { resolveUnit, runGraph } from '../../src/graph-runner/runner.js';
 import { observeDialogueNode } from './units/author-dialogue/observe.js';
 import { runArrivalElaboration } from '../../src/self-implement/goal-elaborate.js';
 import { runFirstRoundRefine } from '../../src/self-implement/goal-refine.js';
@@ -25,6 +26,12 @@ async function runGraphCli(temp: string, args: string[], env: Record<string, str
   return { status: result.exitCode, stdout: result.stdout, stderr: result.stderr };
 }
 
+/** A unit beside a graph of the test. Our own calls run only in a graph of our tree, so the copy is in the old form. */
+function copyUnit(from: string, to: string, id: string): void {
+  cpSync(from, to, { recursive: true });
+  writeFileSync(join(to, `${id}.yaml`), oldFormText(readFileSync(join(from, `${id}.yaml`), 'utf8'), join(from, `${id}.yaml`)));
+}
+
 test('TA journey dry-run traverses the entire declared success path without effects', async () => {
   const temp = mkdtempSync(join(tmpdir(), 'ta-journey-dry-'));
   try {
@@ -39,7 +46,7 @@ test('TA journey dry-run traverses the entire declared success path without effe
 });
 
 test('HARNESS-TO-GRAPH-COMPLETE 2b — every failure exit goes to autopsy, and autopsy picks the next move', async () => {
-  const graph = parseYaml(await Bun.file(graphPath).text()) as {
+  const graph = readGraphFile(graphPath) as {
     nodes: Array<{ node_id: string; call?: string; max_visits?: number }>;
     terminal_nodes: string[];
     supervisors: Array<{ ref: string; role: string }>;
@@ -79,14 +86,14 @@ test('HARNESS-TO-GRAPH-COMPLETE 2b — every failure exit goes to autopsy, and a
 });
 
 test('TA journey harvest resolves the shared verb-harvest unit instead of a journey-local stub', async () => {
-  const graph = parseYaml(await Bun.file(graphPath).text()) as { nodes: Array<{ node_id: string; call?: string }> };
+  const graph = readGraphFile(graphPath) as { nodes: Array<{ node_id: string; call?: string }> };
   const harvest = graph.nodes.find(node => node.node_id === 'harvest');
   expect(harvest?.call).toBe('verb-harvest@1');
   expect(resolveUnit(harvest!.call!, graphPath).path).toBe(join(resolve(import.meta.dir, '../units/harvest'), 'harvest.yaml'));
 });
 
 test('TA journey resolves the shared entry and dispatch-pod units with the implement-loop nodes', async () => {
-  const graph = parseYaml(await Bun.file(graphPath).text()) as { nodes: Array<{ node_id: string; call?: string }> };
+  const graph = readGraphFile(graphPath) as { nodes: Array<{ node_id: string; call?: string }> };
   const expected = [
     { id: 'entry', nodes: ['intake', 'queue', 'launch-gate'], recipes: ['harness-entrance', 'harness-queue', 'pre-launch-gate'] },
     { id: 'dispatch-pod', nodes: ['pool-admit', 'image-sync', 'credential-refresh'], recipes: ['pod-pool-admission', 'pod-pool-image-sync', 'pod-credential-prerefresh'] },
@@ -131,7 +138,7 @@ test('entry and dispatch-pod original recipes execute only read-only commands an
       mkdirSync(graphDir, { recursive: true });
       const sourceDir = join(repoRoot, 'graphs', 'units', fixture.id);
       const graphPathCopy = join(graphDir, `${fixture.id}.yaml`);
-      writeFileSync(graphPathCopy, readFileSync(join(sourceDir, `${fixture.id}.yaml`), 'utf8'));
+      writeFileSync(graphPathCopy, oldFormText(readFileSync(join(sourceDir, `${fixture.id}.yaml`), 'utf8'), join(sourceDir, `${fixture.id}.yaml`)));
       cpSync(join(sourceDir, 'recipes.yaml'), join(graphDir, 'recipes.yaml'));
       const cli = await runGraphCli(temp, [
         `--test=${join(temp, `config-${fixture.id}-${index}`)}`,
@@ -185,7 +192,7 @@ test('journey branch scenarios preserve harvest done, rework, and needs-human ou
       const graphDir = join(temp, `case-${index}`, 'graphs', 'journey');
       const unitsDir = join(graphDir, 'units');
       mkdirSync(unitsDir, { recursive: true });
-      const graph = parseYaml(readFileSync(graphPath, 'utf8')) as {
+      const graph = readGraphFile(graphPath) as {
         entry_node: string;
         nodes: Array<{ node_id: string }>;
         edges: Array<{ from: string; map: Record<string, string> }>;
@@ -198,7 +205,7 @@ test('journey branch scenarios preserve harvest done, rework, and needs-human ou
       writeFileSync(join(graphDir, 'ta-journey.yaml'), stringifyYaml(graph));
       writeFileSync(join(graphDir, 'recipes.yaml'), '{}\n');
       for (const id of ['entry', 'author', 'author-dialogue', 'dispatch-pod', 'pr', 'harvest', 'land', 'reflect', 'green', 'remember']) {
-        cpSync(journeyUnitSource(repoRoot, id), join(unitsDir, id), { recursive: true });
+        copyUnit(journeyUnitSource(repoRoot, id), join(unitsDir, id), id);
       }
       if (fixture.id === 'harvest') {
         const recipePath = join(unitsDir, 'harvest', 'recipes.yaml');
@@ -208,24 +215,21 @@ test('journey branch scenarios preserve harvest done, rework, and needs-human ou
       }
       if ('autopsyExit' in fixture && fixture.autopsyExit) {
         mkdirSync(join(unitsDir, 'autopsy'), { recursive: true });
-        const autopsy = parseYaml(readFileSync(join(repoRoot, 'graphs', 'units', 'autopsy.yaml'), 'utf8')) as { unit: { exits: string[] } };
+        const autopsy = readGraphFile(join(repoRoot, 'graphs', 'units', 'autopsy.yaml')) as { unit: { exits: string[] } };
         autopsy.unit.exits = [fixture.autopsyExit, ...autopsy.unit.exits.filter(exit => exit !== fixture.autopsyExit)];
         writeFileSync(join(unitsDir, 'autopsy', 'autopsy.yaml'), stringifyYaml(autopsy));
         writeFileSync(join(unitsDir, 'autopsy', 'recipes.yaml'), '{}\n');
       }
       if (fixture.id !== 'harvest') {
         const unitPath = join(unitsDir, fixture.id, `${fixture.id}.yaml`);
-        const unit = parseYaml(readFileSync(unitPath, 'utf8')) as { unit: { exits: string[] } };
+        const unit = readGraphFile(join(journeyUnitSource(repoRoot, fixture.id), `${fixture.id}.yaml`)) as { unit: { exits: string[] } };
         unit.unit.exits = [fixture.exit, ...unit.unit.exits.filter(exit => exit !== fixture.exit)];
         writeFileSync(unitPath, stringifyYaml(unit));
       }
 
-      const cli = await runGraphCli(temp, [
-        `--test=${join(temp, `config-${index}`)}`,
-        'graph', 'run', join(graphDir, 'ta-journey.yaml'), ...(fixture.id === 'harvest' ? ['--input', JSON.stringify({ ask: 'isolated harvest exit fixture', context: {}, prior: {} })] : ['--dry-run']), '--json',
-      ]);
-      expect(cli.status, `${fixture.id}/${fixture.exit}: ${cli.stderr} ${cli.stdout}`).toBe(fixture.exit === 'done' ? 0 : 1);
-      const state = JSON.parse(cli.stdout) as { status: string; reason?: string; path: string[]; executed: number };
+      // In process: from the command line a changed copy of our graph is somebody else's, and may not call these parts.
+      const state = await runGraph(join(graphDir, 'ta-journey.yaml'), { madeByUs: true, quiet: true, deps: { root: join(temp, `state-${index}`) },
+        ...(fixture.id === 'harvest' ? { input: { ask: 'isolated harvest exit fixture', context: {}, prior: {} } } : { dryRun: true }) });
       expect(state.status).toBe(fixture.exit === 'done' ? 'done' : 'failed');
       if (fixture.reason) expect(state.reason).toBe(fixture.reason);
       expect(state.path.slice(-fixture.suffix.length)).toEqual(fixture.suffix);
@@ -242,7 +246,7 @@ test('reflect wait re-enters with prior result attempts and reaches needs-human 
   const tracePath = join(temp, 'reflect-attempts.jsonl');
   const fixtureScript = join(temp, 'journey-unit-fixture.ts');
   mkdirSync(unitsDir, { recursive: true });
-  const graph = parseYaml(readFileSync(graphPath, 'utf8')) as {
+  const graph = readGraphFile(graphPath) as {
     entry_node: string;
     nodes: Array<{ node_id: string; kind: string; recipe: string; max_visits: number; budget?: { inner_steps: number }; contract?: Record<string, unknown> }>;
     edges: Array<{ from: string; on: string; map: Record<string, string> }>;
@@ -271,8 +275,8 @@ if (unit === 'reflect') {
 `);
   try {
     const unitDir = join(unitsDir, 'reflect');
-    cpSync(journeyUnitSource(repoRoot, 'reflect'), unitDir, { recursive: true });
-    const reflectUnit = parseYaml(readFileSync(join(unitDir, 'reflect.yaml'), 'utf8')) as {
+    copyUnit(journeyUnitSource(repoRoot, 'reflect'), unitDir, 'reflect');
+    const reflectUnit = readGraphFile(join(journeyUnitSource(repoRoot, 'reflect'), 'reflect.yaml')) as {
       entry_node: string;
       nodes: Array<{ node_id: string; recipe: string }>;
     };
@@ -295,7 +299,7 @@ if (unit === 'reflect') {
 });
 
 test('author-dialogue sits between author and dispatch-pod and declares the four dialogue edges', async () => {
-  const graph = parseYaml(await Bun.file(graphPath).text()) as {
+  const graph = readGraphFile(graphPath) as {
     nodes: Array<{ node_id: string; call?: string }>;
     edges: Array<{ from: string; map: Record<string, string> }>;
   };
@@ -305,7 +309,7 @@ test('author-dialogue sits between author and dispatch-pod and declares the four
   expect(caller.call).toBe('author-dialogue@1');
   const resolved = resolveUnit(caller.call!, graphPath);
   expect(resolved.path).toBe(join(import.meta.dir, 'units', 'author-dialogue', 'author-dialogue.yaml'));
-  const unit = parseYaml(readFileSync(resolved.path, 'utf8')) as {
+  const unit = readGraphFile(resolved.path) as {
     unit: { exits: string[] };
     entry_node: string;
     nodes: Array<{ node_id: string; max_visits: number }>;
@@ -377,7 +381,7 @@ test('graph runner executes author-dialogue: E1 success reaches dispatch-pod wit
     expect(Object.keys(observations)).toEqual(['goal-elaborated']);
 
     // The real journey node and the real unit (recipes + observer) run; neighbours are one-line stubs.
-    const journey = parseYaml(readFileSync(graphPath, 'utf8')) as {
+    const journey = readGraphFile(graphPath) as {
       graph_id: string; version: number; launcher: string; terminal_nodes: string[];
       nodes: Array<Record<string, unknown> & { node_id: string }>;
       edges: Array<{ from: string; on: string; map: Record<string, string> }>;
@@ -400,7 +404,7 @@ test('graph runner executes author-dialogue: E1 success reaches dispatch-pod wit
     writeFileSync(join(graphDir, 'ta-journey.yaml'), stringifyYaml(graph));
     const done = (id: string) => `${id}:\n  command: "printf '{\\"outcome\\":\\"done\\",\\"result\\":{\\"stub\\":\\"${id}\\"},\\"evidence\\":{}}'"\n`;
     writeFileSync(join(graphDir, 'recipes.yaml'), done('seed') + done('dispatch-pod') + done('autopsy'));
-    cpSync(join(repoRoot, 'graphs', 'journey', 'units', 'author-dialogue'), join(unitsDir, 'author-dialogue'), { recursive: true });
+    copyUnit(join(repoRoot, 'graphs', 'journey', 'units', 'author-dialogue'), join(unitsDir, 'author-dialogue'), 'author-dialogue');
 
     const cli = await runGraphCli(temp, [
       `--test=${join(temp, 'config')}`,
@@ -467,7 +471,7 @@ test('graph runner executes the refine back-edge once: first-round findings -> a
     const context = { observations: { ...observations, judge: { data: { rounds: ['findings', 'pass'] } } } };
     expect(Object.keys(observations)).toEqual(['goal-elaborated', 'goal-refined']);
 
-    const journey = parseYaml(readFileSync(graphPath, 'utf8')) as {
+    const journey = readGraphFile(graphPath) as {
       terminal_nodes: string[];
       nodes: Array<Record<string, unknown> & { node_id: string }>;
       edges: Array<{ from: string; on: string; map: Record<string, string> }>;
@@ -487,7 +491,7 @@ test('graph runner executes the refine back-edge once: first-round findings -> a
     writeFileSync(join(graphDir, 'ta-journey.yaml'), stringifyYaml(graph));
     const done = (id: string) => `${id}:\n  command: "printf '{\\"outcome\\":\\"done\\",\\"result\\":{\\"stub\\":\\"${id}\\"},\\"evidence\\":{}}'"\n`;
     writeFileSync(join(graphDir, 'recipes.yaml'), done('seed') + done('dispatch-pod') + done('autopsy'));
-    cpSync(join(repoRoot, 'graphs', 'journey', 'units', 'author-dialogue'), join(unitsDir, 'author-dialogue'), { recursive: true });
+    copyUnit(join(repoRoot, 'graphs', 'journey', 'units', 'author-dialogue'), join(unitsDir, 'author-dialogue'), 'author-dialogue');
 
     const cli = await runGraphCli(temp, [
       `--test=${join(temp, 'config')}`,

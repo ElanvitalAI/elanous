@@ -29,6 +29,17 @@ test('last matching receipt block overrides an earlier quoted block', () => {
   expect(r.lines[0]).toEqual({ id: 'D1', state: 'not-done', by: 'new' });
   expect(r.complete).toBe(false);
 });
+test('an oversized data answer is not silently shortened into a result', () => {
+  const e = envelope({ gives: 'data', write: [], done: [{ id: 'D1', text: 'Result is complete' }] });
+  const r = readReceipt(e, `GRID_RECEIPT ${envelopeId(e)}\nD1 proven answer is ready\nanswer ${'x'.repeat(2001)}\nlesson {"text":"Check first","evidence":"proof"}\nGRID_END`);
+  expect(r.lessons).toEqual([{ text: 'Check first', evidence: 'proof' }]);
+  expect(r.answer).toBeUndefined();
+  expect(r.complete).toBe(false);
+  expect(r.lines[0]).toEqual({ id: 'D1', state: 'not-measured', by: 'data answer exceeds the allowed length' });
+  const atCap = readReceipt(e, `GRID_RECEIPT ${envelopeId(e)}\nD1 proven ready\nanswer ${'x'.repeat(2000)}\nGRID_END`);
+  expect(atCap.answer?.length).toBe(2000);
+  expect(atCap.complete).toBe(true);
+});
 test('different verbs and result kinds never share a body', async () => {
   const base = envelope({ write: ['src/dir'] });
   const work = [base, { ...base, do: 'other verb', verb: 'verify' as const }, { ...base, do: 'other kind', gives: 'data' as const }];

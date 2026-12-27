@@ -7,6 +7,7 @@ import { bodyCommand, loadBodyLoginPolicy } from '../body-login/index.js';
 import { loadClaudeHandsPolicy } from '../claude-hands/index.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
 import { claudeFuelPath, liveClaudeAccounts, readFuel, rememberedIdentity, saveFuel } from './claude-fuel.js';
+import { llmAllocationPaths } from '../llm-allocation/index.js';
 import { loadReviewMixPolicy, pickClaudeAccount } from './index.js';
 
 const now = 1_800_000_000_000;
@@ -123,6 +124,89 @@ test('weekly placement rejects an org-only switch and missing identity even with
     expect(usable(login)).toBe(true);
     expect(usable({ ...login, orgId: 'replacement' })).toBe(false);
     expect(usable(null)).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a failed first-home post-probe verification does not poison the healthy second home', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fuel-two-homes-'));
+  try {
+    const login = { email: 'same@example.test', orgId: 'same-org' };
+    const both = { ...loadClaudeHandsPolicy(), accounts: {
+      default: { hands: false, review: true, resetHint: null },
+      third: { hands: false, review: true, resetHint: null },
+    } };
+    let probedDefault = false;
+    const out = liveClaudeAccounts({ stateRoot: root, door: null, loggedIn: () => true, loginBan: () => null,
+      identity: (_home, isDefault) => isDefault && probedDefault ? null : login,
+      probe: account => {
+        if (account === 'default') probedDefault = true;
+        return { account, at: now, status: 'allowed', overage: false,
+          windows: { seven_day: { used: account === 'third' ? 0.2 : 0.1, resetsAt: now + 3600000, status: 'allowed' } } };
+      } }, policy, both, now);
+    expect(out[0]?.sample).toBeNull();
+    expect(out[0]?.unavailableReason).toContain('identity unavailable');
+    expect(out[1]?.sample?.windows.seven_day?.used).toBe(0.2);
+    expect(pickClaudeAccount({ accounts: out, fuel: both.fuel, maxAgeMin: both.fuel.sampleMaxAgeMin, now }).account).toBe('third');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('missing fuel blocks both weekly reader orders even with a permissive Guardian fallback', () => {
+  const makeRoot = () => mkdtempSync(join(tmpdir(), 'weekly-reader-order-'));
+  const login = { email: 'current@example.test', orgId: 'current-org' };
+  const sample = (account: string) => ({ account, at: now, status: 'allowed', overage: false,
+    windows: { seven_day: { used: 0.2, resetsAt: now + 3600000, status: 'allowed' } }, identity: login });
+  const writeFallback = (root: string) => {
+    const paths = llmAllocationPaths(root); mkdirSync(paths.dir, { recursive: true });
+    writeFileSync(paths.snapshotPath, JSON.stringify({ schema: 'llm-allocation/v1', writtenBy: 'GUARDIAN', writtenAt: new Date(now).toISOString(),
+      reviewRouting: { forbid: ['glm'], mix: {}, whenBlocked: [] },
+      claudeRotation: [{ account: 'default', reviewEligible: true, resetAt: now + 3600000, sevenDayUsed: 0.2 }] }));
+  };
+  const usable = (root: string, identity: typeof login | null) => liveWeeklyUsableAt({
+    stateRoot: root, claudeIdentity: () => identity, cached: () => 'unknown', accountCapPercent: () => 100,
+    rows: () => [{ provider: 'claude', usedPercent: 0, status: 'ok' }],
+  }, now, 'default')(50, 'claude');
+  const first = makeRoot();
+  try {
+    mkdirSync(join(first, 'review-mix'), { recursive: true });
+    writeFileSync(claudeFuelPath(first), JSON.stringify({ default: sample('default') })); writeFallback(first);
+    // Reader order 1: live account refresh deletes the switched sample, then weekly reads fallback.
+    const replacement = { email: 'replacement@example.test', orgId: 'replacement-org' };
+    liveClaudeAccounts({ stateRoot: first, door: null, loggedIn: () => true, identity: () => replacement, probe: () => null }, policy, hands, now + 1);
+    expect(readFuel(claudeFuelPath(first))).toEqual({});
+    expect(usable(first, replacement)).toBe(false);
+  } finally { rmSync(first, { recursive: true, force: true }); }
+  const second = makeRoot();
+  try {
+    mkdirSync(join(second, 'review-mix'), { recursive: true });
+    writeFileSync(claudeFuelPath(second), JSON.stringify({ default: sample('default') })); writeFallback(second);
+    // Reader order 2: weekly saw the old measurement, then login loss is read; the post-loss read must not fall back.
+    expect(usable(second, login)).toBe(true);
+    liveClaudeAccounts({ stateRoot: second, door: null, loggedIn: () => false, identity: () => null, probe: () => null }, policy, hands, now + 1);
+    expect(usable(second, null)).toBe(false);
+  } finally { rmSync(second, { recursive: true, force: true }); }
+});
+
+test('weekly requires a fresh identity-bound measurement, even if a stale matching sample and usage row exist', () => {
+  const root = mkdtempSync(join(tmpdir(), 'weekly-measurement-'));
+  try {
+    const login = { email: 'fixture@example.test', orgId: 'org' };
+    const file = claudeFuelPath(root);
+    mkdirSync(join(root, 'review-mix'), { recursive: true });
+    const io = { stateRoot: root, claudeIdentity: () => login, cached: () => 'unknown' as const,
+      accountCapPercent: () => 100, rows: () => [{ provider: 'claude', usedPercent: 0, status: 'ok' }] };
+    const read = () => liveWeeklyUsableAt(io, now, 'default')(50, 'claude');
+    expect(read()).toBe(false);
+    const sample = { account: 'default', identity: login, at: now, overage: false, status: 'allowed',
+      windows: { seven_day: { used: 0, resetsAt: now + 1, status: 'allowed' } } };
+    writeFileSync(file, JSON.stringify({ default: sample }));
+    expect(read()).toBe(true);
+    expect(liveWeeklyUsableAt(io, now, 'default')(0, 'claude')).toBe(false);
+    writeFileSync(file, JSON.stringify({ default: { ...sample, at: now - loadClaudeHandsPolicy().fuel.sampleMaxAgeMin * 60_000 - 1 } }));
+    expect(read()).toBe(false);
+    writeFileSync(file, JSON.stringify({ default: { ...sample, windows: { seven_day: { ...sample.windows.seven_day, resetsAt: now } } } }));
+    expect(read()).toBe(false);
+    writeFileSync(file, '{broken');
+    expect(read()).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

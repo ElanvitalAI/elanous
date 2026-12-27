@@ -1,30 +1,35 @@
-graph_id: rhythm-daily
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: rhythm-daily
+  version: 1.0.0
+  layer: flow
+  purpose: 데일리 리뷰
+cap: L3
 loop:
   title: 데일리 리뷰
   description: 어제 착지·판·루프·그리드·결정·위험·외부 동향을 한 장으로 읽는다
   trigger:
     cron: '30 8 * * *'
-version: 1
-entry_node: collect
-terminal_nodes: [done, failed]
+entry: collect
+terminal: [ done, failed ]
 nodes:
-  - node_id: collect
-    kind: agent
+  - id: collect
+    type: agent
     recipe: cmd:collect
     max_visits: 1
-  - node_id: compose
-    kind: agent
+  - id: compose
+    type: agent
     recipe: cmd:compose
     max_visits: 1
-  - node_id: deliver
-    kind: agent
+  - id: deliver
+    type: agent
     recipe: cmd:deliver
     max_visits: 1
-  - node_id: done
-    kind: gate
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
+  - id: failed
+    type: gate
     max_visits: 1
 edges:
   - from: collect

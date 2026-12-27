@@ -1,0 +1,14 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: weave-undeclared-command-probe
+  version: 1.0.0
+  layer: flow
+  purpose: Verify an undeclared command is refused before dispatch.
+entry: first
+nodes:
+  - { id: first, type: agent, recipe: 'cmd:declared' }
+  - { id: second, type: agent, recipe: 'cmd:not-declared' }
+edges:
+  - { from: first, on: ok, to: second }
+  - { from: second, on: ok, to: done }
+terminal: [done]

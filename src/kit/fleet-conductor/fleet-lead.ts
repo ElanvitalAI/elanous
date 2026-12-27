@@ -7,8 +7,19 @@ import { canaryPolicy } from '../pr-steward/fleet-canary.js';
 import { hqInstalledSha, projectRail, readRailRows } from '../stage-ledger/rail.js';
 import { landingPolicy } from '../../loops/rail-landing-policy.js';
 import { RAIL_LOCK_FILENAME } from '../stage-ledger/rail-desired.js';
+import { appendJournal, type JournalRow } from '../../loop-agent/journal.js';
+import { PARK_AFTER_FAILS, PARK_RETRY_H } from '../../loop-agent/runtime.js';
 import type { ConductorDeps, Ledger } from './graph-nodes.js';
 import type { BoardItem } from './index.js';
+
+interface PendingVerify {
+  door: string;
+  target: string;
+  expectedImprovement: string;
+  at: string;
+  context: { blocker: string | null; lastProgress: number; sha: string; fact?: string };
+}
+interface NoEffectStreak { n: number; since: number; parkedAt?: number; escalated?: boolean }
 
 const yaml = (path: string) => parse(readFileSync(new URL('../../../graphs/' + path + '.yaml', import.meta.url), 'utf8'));
 const minute = 60_000;
@@ -75,14 +86,12 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
     const prev = previous && JSON.parse(previous.row);
     const recent = db.query('SELECT row FROM chain WHERE at>?').all(now - 60 * minute) as {row: string}[];
     const actions: string[] = [], errors: string[] = [];
-    const pull = async (door: string, demand: number, act: () => boolean | Promise<boolean>) => {
-      const rule = limits[door];
-      if (rule?.owner !== lead || rule.mode !== 'act' || !demand) return;
-      const used = recent.filter(r => JSON.parse(r.row).actions.includes(door)).length;
-      const cap = Math.min(bounded(rule.per_hour_ceiling, 60), Math.max(bounded(rule.per_hour_floor, 60), demand));
-      if (used >= cap) { errors.push(door + ' capped at ' + cap); return; }
-      actions.push(door);
-      try { if (!await act()) errors.push(door + ' refused'); } catch (e) { errors.push(door + String(e)); }
+    const journalRows: JournalRow[] = [];
+    const pendingVerify: PendingVerify[] = [];
+    const streaks: Record<string, NoEffectStreak> = { ...(prev?.noEffectStreaks ?? {}) };
+    const isEffectParked = (door: string, target: string) => {
+      const s = streaks[`${door}:${target}`];
+      return !!s?.parkedAt && now - s.parkedAt < PARK_RETRY_H * 60 * minute;
     };
     if (install && !db.query('SELECT 1 FROM events WHERE request=?').get(install.id)) queueCanary(root, install.id);
     const installed = db.query('SELECT started, fact, at FROM installs WHERE installSha=?').get(sha) as
@@ -95,7 +104,7 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
           JSON.stringify({ goal: 'lease', stage: 'timeout', reason: 'lease expired', owner: lead }));
       }).immediate();
     }
-    const results = read(), expected = bounded(probe.goals.length, 3);
+    const results = read();
     const identities = probe.goals.map((g: {kind: string}, i: number) => g.kind + '-' + sha.slice(0, 12) + '-' + (i + 1));
     const failed = results.find(r => r.stage !== probe.pass.stage || r.reason !== probe.pass.reason);
     // FLEET-CANARY-ONE-PROBE: the ops-value rule (bulk_open.required gating probes) or an OP decision row decides the fact ·
@@ -117,6 +126,77 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
       !locked && !cell && !fix && install ? Date.parse(install.endedAt!) : 0) || now;
     const same = unchanged && since === prev.since;
     const age = blocker ? Math.max(0, (now - since) / minute) : 0;
+    const factNow = installed?.fact;
+    for (const pv of (prev?.pendingVerify ?? []) as PendingVerify[]) {
+      const met = pv.door === 'fleet-chain-push'
+        ? (blocker !== pv.context.blocker || lastProgress > pv.context.lastProgress || !blocker)
+        : pv.door === 'fleet-canary-run'
+          ? Boolean(installed?.started || results.length > 0 || sha !== pv.context.sha)
+          : (pv.door === 'fleet-bulk-open' || pv.door === 'fleet-bulk-hold')
+            ? Boolean(factNow === pv.context.fact || sha !== pv.context.sha)
+            : true;
+      journalRows.push({
+        v: 1, at: d.now.toISOString(), agent: 'fleet-lead',
+        status: met ? 'acted' : 'failed',
+        action: pv.door, target: pv.target,
+        what: `verified ${met ? 'met' : 'no-effect'}: ${pv.door}:${pv.target}`,
+        why: pv.expectedImprovement,
+        before: pv.context.blocker ?? null,
+        after: met ? (blocker ?? 'cleared') : 'no-effect',
+        expectedImprovement: pv.expectedImprovement,
+        verification: met ? 'met' : 'no-effect',
+        evidence: [`chain:${d.runId}`],
+        undo: null, source: 'tick', by: lead,
+        ...(met ? {} : { reason: `no-effect: ${pv.expectedImprovement}` }),
+      });
+      const key = `${pv.door}:${pv.target}`;
+      if (met) delete streaks[key];
+      else {
+        const cur = streaks[key];
+        const n = (cur?.n ?? 0) + 1;
+        const streakSince = cur?.since ?? now;
+        const parked = n >= PARK_AFTER_FAILS;
+        streaks[key] = { n, since: streakSince, ...(parked ? { parkedAt: cur?.parkedAt ?? now } : {}), ...(cur?.escalated ? { escalated: true } : {}) };
+        if (parked && !cur?.escalated) {
+          const escTo = owner === lead ? 'OP' : owner;
+          const sent = d.ports.mail(`fleet-no-effect:${key}:${streakSince}`, lead, escTo,
+            `[${lead} → ${escTo}] ${key} had no effect ${n} times in a row — stopping repeated action and escalating (${pv.expectedImprovement})`);
+          if (sent) streaks[key]!.escalated = true;
+        }
+      }
+    }
+    const pull = async (door: string, demand: number, act: () => boolean | Promise<boolean>, target = blocker ?? sha ?? 'fleet', expectedImprovement = `${door} improves ${target}`) => {
+      const rule = limits[door];
+      if (rule?.owner !== lead || rule.mode !== 'act' || !demand) return;
+      if (isEffectParked(door, target)) { errors.push(door + ' parked after 3 no-effect outcomes on ' + target); return; }
+      const used = recent.filter(r => JSON.parse(r.row).actions.includes(door)).length;
+      const cap = Math.min(bounded(rule.per_hour_ceiling, 60), Math.max(bounded(rule.per_hour_floor, 60), demand));
+      if (used >= cap) { errors.push(door + ' capped at ' + cap); return; }
+      actions.push(door);
+      let okAct = false;
+      try { okAct = await act(); if (!okAct) errors.push(door + ' refused'); } catch (e) { errors.push(door + String(e)); }
+      journalRows.push({
+        v: 1, at: d.now.toISOString(), agent: 'fleet-lead',
+        status: okAct ? 'acted' : 'failed',
+        action: door, target,
+        what: okAct ? `${door} on ${target}` : `${door} failed on ${target}`,
+        why: expectedImprovement,
+        before: blocker ?? null, after: okAct ? expectedImprovement : null,
+        expectedImprovement,
+        evidence: [`chain:${d.runId}`],
+        undo: null, source: 'tick', by: lead,
+        ...(okAct ? {} : { reason: errors[errors.length - 1] ?? `${door} refused` }),
+      });
+      if (okAct) {
+        pendingVerify.push({
+          door, target, expectedImprovement, at: d.now.toISOString(),
+          context: {
+            blocker, lastProgress, sha,
+            ...(door === 'fleet-bulk-open' ? { fact: 'fleet-canary-open' } : door === 'fleet-bulk-hold' ? { fact: 'fleet-canary-pending' } : {}),
+          },
+        });
+      }
+    };
     const chain = { blocker, owner, age, since, sha, request: install?.id, cells: cells.map(x => ({
       id: x.id, owner: x.claim?.seat ?? x.writer?.seat ?? x.owner, pr: l.goals[x.id]?.pr, evidence: x.evidence?.slice(0, 160),
     })), failed, actions, errors };
@@ -128,13 +208,13 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
           const current = read();
           if (current.length !== results.length || JSON.stringify(current) !== JSON.stringify(results)) return false;
           return !!db.query('UPDATE installs SET fact=? WHERE installSha=?').run(fact, sha).changes;
-        }).immediate());
+        }).immediate(), sha || 'none', `install ${sha.slice(0, 12)} fact becomes ${fact}`);
       if (failed && (prev?.sha !== sha || prev?.failed?.goal !== failed.goal || prev?.errors.includes('autopsy refused'))) {
         const to = failed.owner === lead ? 'TC' : failed.owner ?? 'TC';
         if (!d.ports.mail('fleet-autopsy:' + sha, lead, to, summary())) errors.push('autopsy refused');
       }
       if (!locked && !fix && sha.startsWith(here) && !installed.started && !results.length && install)
-        await pull('fleet-canary-run', 1, async () => { await ports.canary(install.id); return true; });
+        await pull('fleet-canary-run', 1, async () => { await ports.canary(install.id); return true; }, sha || install.id, `canary starts for ${sha.slice(0, 12)}`);
     }
     let spacingHeld = false;
     if (!locked && fix) {
@@ -145,22 +225,25 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
     }
     if (!locked && (fix || cell) && !spacingHeld && (!same || !prev.pushed || now - prev.pushed >= stall * minute))
       await pull('fleet-chain-push', cells.length + Number(!!fix), () => fix ? ports.railNow(fix) :
-        d.ports.mail('fleet-priority:' + cell!.id + ':' + since, lead, 'TRAIN-MANAGER', 'Prioritize fleet repair or re-pregate ' + summary()));
+        d.ports.mail('fleet-priority:' + cell!.id + ':' + since, lead, 'TRAIN-MANAGER', 'Prioritize fleet repair or re-pregate ' + summary()),
+        fix ?? cell!.id, fix ? `install ${fix} clears blocker` : `cell ${cell!.id} progresses`);
     if (age > stall && !(same && prev.escalated))
-      await pull('fleet-escalate', 1, () => d.ports.mail('fleet-stall:' + since, lead, 'OP', summary()));
+      await pull('fleet-escalate', 1, () => d.ports.mail('fleet-stall:' + since, lead, 'OP', summary()), `${blocker ?? 'stall'}:${since}`, `escalate ${blocker ?? 'stall'} to OP`);
     const ok = (door: string) => actions.includes(door) && !errors.some(e => e.startsWith(door));
     const fact = (db.query('SELECT fact FROM installs WHERE installSha=?').get(sha) as {fact: string} | null)?.fact;
     const held = fact === 'fleet-bulk-hold';
     const heldSince = held ? prev?.heldSince ?? Date.parse(install!.endedAt!) : null;
     const health = { ...throughput(l, now), bulk_hold_hours: held ? Math.max(0, now - heldSince) / (60 * minute) : 0,
-      canary_pass_ratio: installed ? results.filter(r => r.stage === probe.pass.stage && r.reason === probe.pass.reason).length / expected : null,
+      // Gating and observation probes finish separately. Pending probes have no outcome yet.
+      canary_pass_ratio: installed && results.length ? results.filter(r => r.stage === probe.pass.stage && r.reason === probe.pass.reason).length / results.length : null,
       // FLEET-CANARY-OPEN-DECIDED: the fleet is open for this install by an audited decision. The ratio stays what was measured.
       canary_decided_open: fact === 'fleet-canary-open',
       repair_chain_stall_min: age };
-    const row = { ...chain, health, fact, heldSince, pushed: ok('fleet-chain-push') ? now : same && prev.pushed,
-      escalated: ok('fleet-escalate') || (same && prev.escalated) };
+    const row = { ...chain, lastProgress, health, fact, heldSince, pushed: ok('fleet-chain-push') ? now : same && prev.pushed,
+      escalated: ok('fleet-escalate') || (same && prev.escalated), pendingVerify, noEffectStreaks: streaks };
     db.query('INSERT INTO chain VALUES (?, ?, ?)').run(d.runId, now, JSON.stringify(row));
     mkdirSync(home, { recursive: true });
+    if (journalRows.length) { try { appendJournal(home, journalRows); } catch { /* fail-soft */ } }
     writeFileSync(join(home, 'health.tmp'), JSON.stringify({ ...health, at: now, kpiLine: 'fleet_goals_done_per_hour ' + health.fleet_goals_done_per_hour }));
     renameSync(join(home, 'health.tmp'), join(home, 'last-tick.json'));
   } finally { db.close(); }

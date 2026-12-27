@@ -38,6 +38,8 @@ export interface RunTable {
   readonly at: string; readonly tookMs: number; readonly runs: readonly (RunRow & { readonly quiet: boolean; readonly alsoOnPr: readonly string[] })[];
   readonly waits: readonly RunWait[]; readonly ended: readonly RunEnd[]; readonly hosts: readonly RunHost[]; readonly brains: readonly RunBrain[]; readonly checks: readonly RunCheck[];
   /** free seats of the fleet (null = not measured) */ readonly seats: number | null; readonly mainRed: string | null;
+  /** Per-server empty places and blocked servers; a missing explanation is explicitly unread. */
+  readonly emptySeats: readonly { readonly host: string; readonly seats: number; readonly why: string }[];
   /** what the bodies that ended did on their graph (null = not read) */ readonly walks: Walked | null;
   readonly parts: Readonly<Record<string, RunPart>>;
 }
@@ -154,9 +156,21 @@ export function readRunTable(stateRoot: string, now: Date, p: RunTablePolicy = r
   const missions = part<RunRow[]>('missions', [], () => ({ at: read, rows: missionRuns(stateRoot, now, p) }));
   const checks = part<RunCheck[]>('checks', [], () => ({ at: read, rows: deskChecks(stateRoot) }));
   const hosts = part<RunHost[]>('hosts', [], () => hostFacts(stateRoot)), brains = part<RunBrain[]>('brains', [], () => brainRoom(stateRoot));
-  const seats = part<number | null>('seats', null, () => {
+  const room = part<Record<string, number> | null>('seats', null, () => {
     const r = json<{ at?: string; room?: Record<string, number> }>(join(dir, REFILL_FILE));
-    return { at: r.at ?? null, rows: r.room ? Object.values(r.room).reduce((n, x) => n + Math.max(0, x), 0) : null };
+    return { at: r.at ?? null, rows: r.room ?? null };
+  });
+  const seats = room ? Object.values(room).reduce((n, x) => n + Math.max(0, x), 0) : null;
+  const reasons = part<Record<string, string>>('empty-seat-reasons', {}, () => {
+    const r = json<{ at?: string; hosts?: Record<string, unknown> }>(join(dir, 'empty-seat-reasons.json'));
+    if (!r.hosts || typeof r.hosts !== 'object' || Array.isArray(r.hosts)) throw new Error('empty seat reasons not read');
+    if (!r.at || !Number.isFinite(Date.parse(r.at))) throw new Error('empty seat reason time not read');
+    return { at: r.at, rows: Object.fromEntries(Object.entries(r.hosts).filter((row): row is [string, string] => typeof row[1] === 'string' && !!row[1].trim())) };
+  });
+  const currentReasons = parts['empty-seat-reasons']?.late ? {} : reasons;
+  const emptySeats = [...new Set([...Object.keys(room ?? {}), ...Object.keys(currentReasons)])].flatMap(host => {
+    const n = room?.[host] ?? 0, why = currentReasons[host];
+    return n > 0 || why ? [{ host, seats: n, why: why ?? 'reason not read' }] : [];
   });
   const mainRed = part<string | null>('main', null, () => {
     const m = json<{ checkedAt?: string; breaches?: string[]; why?: string }>(join(stateRoot, 'land-graph', 'main-red-kpi.json'));
@@ -172,5 +186,5 @@ export function readRunTable(stateRoot: string, now: Date, p: RunTablePolicy = r
     return s?.at && r.startedAt && s.at > r.startedAt ? { ...r, progressAt: later(r.progressAt, s.at), head: s.head ?? r.head } : r;
   });
   const runs = all.map(r => ({ ...r, quiet: r.progressAt !== null && +now - Date.parse(r.progressAt) > p.quietMs, alsoOnPr: r.pr === null ? [] : all.filter(o => o !== r && o.pr === r.pr).map(o => o.goal) }));
-  return { at: read, tookMs: Math.round(performance.now() - began), runs, waits: fleet?.waits ?? [], ended: fleet?.ended ?? [], hosts, brains, checks, seats, mainRed, walks, parts };
+  return { at: read, tookMs: Math.round(performance.now() - began), runs, waits: fleet?.waits ?? [], ended: fleet?.ended ?? [], hosts, brains, checks, seats, emptySeats, mainRed, walks, parts };
 }

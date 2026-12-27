@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-M5-BODY-ROTATE-LADDER
+    module: src/ux-sim/sim-world/supervisors/promise-kept-m5-body-rotate-ladder.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-KEEPS-ITS-READING-LIST
+    module: src/ux-sim/sim-world/supervisors/JUDGE-KEEPS-ITS-READING-LIST.ts

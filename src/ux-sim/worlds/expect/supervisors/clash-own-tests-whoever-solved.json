@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-OWN-TESTS-WHOEVER-SOLVED": {
+      "expect": "green",
+      "reason": "A merge the device solves without a brain runs the branch's tests and scenes before the push: red goes to the branch's repair, red on main for the same reason is said and pushed",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

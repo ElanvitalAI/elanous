@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47158": {
+      "expect": "green",
+      "greenSince": "SC-2082",
+      "reason": "An old CLOSED answer cannot release a subsequently merged PR; a currently CLOSED PR may return to routing."
+    }
+  }
+}

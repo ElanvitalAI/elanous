@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54044-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LAND-REPAIR-54044",
+      "reason": "Simulated landing rejects stale, failing and conflicting repairs and lands once with a matching green receipt."
+    }
+  }
+}

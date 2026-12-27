@@ -11,17 +11,20 @@ test('the cell scene runs both registered fleet PR state proof scenes', async ()
     const scenario = simWorldScenarios[0];
     expect(scenario).toBeDefined();
     if (!scenario) return;
+    const events: string[] = [];
     const context = {
       world: 'fleet',
       scenarioId: scenario.id,
       seed: 1,
       engine: 'legacy',
       universeRoot,
+      readProduct: () => { throw new Error('unexpected product read'); },
       random: () => 0.5,
-      recorder: { event: () => {} } as unknown as SimWorldScenarioContext['recorder'],
+      recorder: { event: (name: string) => { events.push(name); } } as unknown as SimWorldScenarioContext['recorder'],
       device: () => { throw new Error('no devices expected'); },
     } satisfies SimWorldScenarioContext;
     expect(await scenario.run(context)).toEqual({ ok: true });
+    expect(events).toContain('fleet.pr-open-ready');
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

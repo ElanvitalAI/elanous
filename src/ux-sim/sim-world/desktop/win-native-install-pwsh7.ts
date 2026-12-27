@@ -8,6 +8,8 @@ import { firstRunPolicy } from '../../../../apps/desktop/src/first-run-setup.js'
 import { createNativeHost, nativeFallbackPolicy, type Spawn } from '../../../../apps/desktop/src/first-run-win-native.js';
 import type { SimWorldScenario } from '../types.js';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../../../nexus/default-port.js';
+import bunPin from '../../../../.bun-version' with { type: 'text' };
+import bunPinText from '../../../../.bun-version' with { type: 'text' };
 
 const installerLines = [
   'Installed elanous 0.4.16 at C:\\테스트\\bin\\elanous.cmd',
@@ -19,6 +21,15 @@ const installerLines = [
 
 async function install(mode: 'present' | 'missing' | 'blocked', lines = installerLines, startupDiagnostics: string[] = []) {
   const home = mkdtempSync(join(tmpdir(), 'win-native-install-'));
+  // This scene exercises installer progress with the pinned runtime already present, not repair mirrors.
+  {
+    const runtime = join(home, 'Elanous', 'runtime', 'bun', bunPinText.trim());
+    assert.equal(runtime, join(home, 'Elanous', 'runtime', 'bun', bunPin.trim()));
+  }
+  // This scenario exercises installer output, not the external Bun remedy catalog.
+  const runtime = join(home, 'Elanous', 'runtime', 'bun', bunPin.trim());
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, 'bun.exe'), 'fixture');
   const commands: string[] = [];
   const progress: number[] = [];
   const atLine: number[] = [];

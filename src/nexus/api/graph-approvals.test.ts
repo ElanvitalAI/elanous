@@ -152,7 +152,12 @@ test('HTTP dispatcher uses owner checkAuth for both routes', async () => {
   try {
     expect((await request('/v1/graph-approvals', 'GET', undefined, false))?.status).toBe(401);
     expect((await request('/v1/graph-approvals/release-loop/waiting', 'POST', { decision: 'approved' }, false))?.status).toBe(401);
-    expect((await (await request('/v1/graph-approvals'))?.json() as { items: unknown[] }).items).toHaveLength(1);
+    const ask = async () => await (await request('/v1/graph-approvals'))?.json() as { items: unknown[]; counting?: boolean };
+    let first = await ask();
+    expect(first).toMatchObject({ items: [], counting: true });
+    for (const end = Date.now() + 10_000; first.counting && Date.now() < end; first = await ask()) await Bun.sleep(20);
+    expect(first.items).toHaveLength(1);
+    expect(first).not.toHaveProperty('counting');
     const approved = await request('/v1/graph-approvals/release-loop/waiting', 'POST', { decision: 'approved' });
     expect(approved?.status).toBe(200);
     expect(await approved?.json()).toEqual({ graphId: 'release-loop', runId: 'waiting', decision: 'approved' });

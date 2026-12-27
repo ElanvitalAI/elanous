@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-ROUNDS-PER-PR-METRIC": {
+      "expect": "green",
+      "greenSince": "SCENE-WRITE-REVIEW-ROUNDS-PER-PR-METRIC",
+      "reason": "C1 (from_round: 1 core/edge classification and edge-only closing), C2 (stage-ledger/review.jsonl per-PR rounds p50/p90/max as REVIEW-LOOP rounds_kpi and same-tick prove/split/delegate prescription for >3 round PRs), E1 (delta +1 round), and U1 (12-12 5-8 round replay) all pass."
+    }
+  }
+}

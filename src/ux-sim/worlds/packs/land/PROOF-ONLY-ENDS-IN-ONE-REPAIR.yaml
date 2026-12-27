@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: PROOF-ONLY-ENDS-IN-ONE-REPAIR
+    module: src/ux-sim/sim-world/land/PROOF-ONLY-ENDS-IN-ONE-REPAIR.ts

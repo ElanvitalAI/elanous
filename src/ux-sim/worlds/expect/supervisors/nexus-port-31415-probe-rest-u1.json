@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NEXUS-PORT-31415-PROBE-REST-U1": {
+      "expect": "green",
+      "greenSince": "0.4.28 NEXUS-PORT-31415-PROBE-REST-U1",
+      "reason": "Production Nexus boots on retired port 31416 for both default and HQ-state production roots with port-policy mismatch warning and healthy /v1/health; policy port, test-universe isolation, and C2 direct-gate audit stay pinned."
+    }
+  }
+}

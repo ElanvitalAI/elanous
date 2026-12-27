@@ -8,9 +8,13 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { goalFactReader, liveGoalFactPorts } from '../../../kit/fleet-conductor/goal-facts.js';
-import { loadFleetConductorPolicy, nodePregate, readLedger, type ConductorDeps, type ConductorPorts, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { loadFleetConductorPolicy, nodeHarvest, nodePlace, nodePregate, readCheckpointState, readLedger, type ConductorDeps, type ConductorPorts, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { repairPin } from '../../../kit/fleet-conductor/light-repair.js';
 import { askRefusedShipsAgain } from '../../../kit/fleet-conductor/refused-ship-again.js';
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
+import { checkpointPass, type CheckpointRow } from '../../../kit/fleet-conductor/spot-checkpoint-hq.js';
 import { getTestStateRoot, setTestStateRoot } from '../../../nexus/paths.js';
+import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
 import type { SimWorldScenario } from '../types.js';
 import { git, world } from './repair-goals-go-to-subagents.js';
 
@@ -101,11 +105,41 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
     // The 25 refusals of 12-23 as the ledger of HQ kept them (a copy, servers renamed): two in a round, each once.
     const l = JSON.parse(readFileSync(join(import.meta.dir, 'refused-repairs-1223.json'), 'utf8')) as Ledger, rounds: string[][] = [];
-    for (let n = 0; n < 40; n++) { const now = askRefusedShipsAgain(l, NEW, '51103|green'); rounds.push(now); for (const id of now) { l.goals[id]!.status = 'verified'; delete l.goals[id]!.ship; } }
+    for (let n = 0; n < 40; n++) { const now = askRefusedShipsAgain(l, NEW, '51103|green'); rounds.push(now); for (const id of now) { l.goals[id]!.status = 'verified'; l.goals[id]!.toldTest = 'the ship node judged it'; delete l.goals[id]!.ship; } }
     const all = rounds.flat(), prs = all.map(x => Number(x.split('-').at(-1))).sort();
     assert.ok(rounds.every(x => x.length <= 2) && new Set(all).size === all.length, JSON.stringify(rounds));
     assert.deepEqual([[51152, 50744, 52029, 51259, 51565, 51301, 50930, 51270, 51271, 52106, 49282, 50749].filter(x => !prs.includes(x)), [51103, 52156, 51075, 52623, 52425, 52773, 53198].filter(x => prs.includes(x))], [[], []], 'in line, being checked, finished or in work: not asked');
     return went;
+  }),
+  scene('GOES-ON', 'A repair that dropped a test line is handed on once with its commit and the name of the line, and the second time a heavier body takes it', async root => {
+    const TEST = 'src/both.test.ts', policy = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(join(import.meta.dir, '../../../..')));
+    const refused = async (name: string, on: boolean) => {
+      const w = await world(join(root, name), { 42: { branch: BRANCH } }), seeded: CheckpointRow[] = [];
+      Object.assign(w.d().ports, { seedResume: (_h: string, ck: CheckpointRow) => { seeded.push(ck); return { ok: true, ref: 'sim' }; } });
+      const at = () => ({ ...w.d(), checkpoint: on ? policy : undefined }), launched = () => { const n = w.launches.length; nodePlace(at()); return w.launches.slice(n); };
+      const lose = async (x: ReturnType<typeof launched>[number]) => { w.answer(x, f => { repair(f); writeFileSync(join(f, TEST), ''); git(f, ['commit', '-qam', 'repair']); }); nodeHarvest(at()); await nodeShipRound(at()); };
+      return { w, seeded, at, launched, lose, before: w.tip(BRANCH) };
+    };
+    const a = await refused('a', true), [x] = a.launched(); await a.lose(x!);
+    const actualRefusedHead = git(join(root, 'a/stray'), ['rev-parse', 'HEAD']).trim();
+    const first = a.w.row(), tip = first.toldTest!, told = [a.w.tip(BRANCH) === a.before, first.status, first.attempts, first.isolationLevel, first.goesOn];
+    assert.deepEqual(told, [true, 'verified', 0, undefined, true], JSON.stringify(first).slice(0, 900));
+    // An older copy of the same work that the server still has does not take the place of the finished commit.
+    const saved = readCheckpointState(a.at()); checkpointPass({ ledger: { goals: { [first.id]: { ...first, host: 'worker-1' } }, batches: { B: { host: 'worker-1', state: 'placed', executionPath: 'subagent', goals: [first.id], at: first.at } } } as never, state: saved, policy: policy!.hq, now: new Date('2026-12-26T00:00:00Z'),
+      ports: { goingAway: () => true, fetchCheckpoints: () => ({ ok: true, refs: [{ goal: first.id, head: 'a'.repeat(40), base: null, reason: 'interval' }] }) } });
+    assert.equal(saved.goals[first.id]?.head, tip);
+    // The next light body gets the commit and hears the line.
+    const [y] = a.launched(), text = y?.goals[0]?.goal ?? '';
+    assert.deepEqual(a.seeded.map(c => c.head), [actualRefusedHead], `continuation expected actual refused commit ${actualRefusedHead}, observed ${JSON.stringify(a.seeded.map(c => c.head))}`);
+    assert.deepEqual([y?.kind, a.seeded.map(c => c.head), text.includes(tip), text.includes(`what a test asks: ${TEST}`) || text.includes(`a test that is gone: ${TEST}`)], ['subagent', [tip], true, true], text.slice(0, 1200) + a.w.log().slice(-900));
+    git(join(root, 'a/host'), ['worktree', 'remove', '--force', join(root, 'a/stray')]); await a.lose(y!);
+    assert.deepEqual([a.w.row().isolationLevel, a.w.row().attempts, a.w.tip(BRANCH) === a.before], ['L3', 1, true], a.w.log().slice(-900));
+    // The 43 of 12-25: refused by a build that told nobody, and asked again since. They are asked once more, and then told.
+    const b = await refused('b', false), [z] = b.launched(); await b.lose(z!);
+    const path = join(b.w.d().dir, 'ledger.json'), l = JSON.parse(readFileSync(path, 'utf8')) as Ledger, old = l.goals[b.w.row().id]!; old.askedAgain = repairPin(old.summary!, false)!.tip; delete old.toldTest; writeFileSync(path, JSON.stringify(l));
+    assert.deepEqual([askRefusedShipsAgain(l, '2026-12-24T00:00:00.000Z', ''), old.status], [[old.id], 'ship']); writeFileSync(path, JSON.stringify(l)); await nodeShipRound({ ...b.at(), checkpoint: policy });
+    assert.deepEqual([b.w.row().goesOn, b.w.row().attempts, askRefusedShipsAgain(readLedger(b.at()), '2026-12-27T00:00:00.000Z', '')], [true, 0, []], b.w.log().slice(-900));
+    return told;
   }),
   scene('RECEIPT', 'The goal carries what the failed gate said: the names that fail here and not on main, and how the log ends, without secrets and not without end', async root => {
     const seat = join(root, 'seat'), log = `noise\n`.repeat(4000) + `(fail) old > red on main [1.00ms]\nerror: expected 3, got 2\n(fail) list > counts the rows [2.00ms]\ntoken ${KEY}\n`;

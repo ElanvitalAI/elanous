@@ -15,84 +15,118 @@
 # register_accelerator: false = the page owns the key; the menu only shows it.
 # platforms: [win32 | darwin | linux] = the action item shows only there (absent = everywhere).
 # cap: <id> = capability in desktop-win-native-caps.yaml for an action without a screen route.
+# Review annotations: plan: menu-tree refers to 내부 문서 `DESKTOP-APP` §10; plan: sign-in
+# refers to 내부 문서 `desktop-signin-door`. Otherwise give a row-specific reason.
+# requires_sign_in: true also needs sign_in_reason. These annotations are checked in tests, not at startup.
 # Accelerators declared here are reserved: a route of the menu tree may not take one (menu-accelerators.ts drops it).
 version: 1
+capture:
+  filename_attempts: 1000
+  status_duration_ms: 10000
 menus:
   - id: elanous
+    reason: Application-wide commands and routes.
     label: Elanous
     items:
+      # HQ-MODE-BY-COMPANY-ACCOUNT — «Switch to headquarters» / «Back to my computer», only for a headquarters operator.
+      - { slot: hq-mode, reason: "Headquarters operators switch computer context." }
       # graphs/policies/desktop-menu-tree.yaml `menu:` (shown routes · their fixed shortcuts).
-      - { slot: routes }
-      - { separator: true }
+      - { slot: routes, plan: menu-tree }
+      - { separator: true, reason: "Separate adjacent menu groups." }
       # DESKTOP-UTILITIES-MENU — graphs/policies/desktop-utilities.yaml.
-      - { slot: utilities }
-      - { slot: installed-apps }
+      - { slot: utilities, reason: "Utilities are supplied by the desktop utilities policy." }
+      - { slot: installed-apps, reason: "Installed apps need a launch entry." }
       # BOOTH-STUDIO-M1 — Booth Studio (내부 문서 `BOOTH-STUDIO`): its own window, one at a time.
-      - { action: booth-studio.open, label: "{atelier.display}" }
-      - { action: settings.my-info, label: "Settings › Browser › My details…", label_ko: "설정 › 브라우저 › 내 정보…" }
-      - { action: credits.redeem, label: "Settings › Connections & codes…" }
+      - { action: booth-studio.open, label: "{atelier.display}", reason: "Open the booth studio window." }
+      - { action: settings.my-info, label: "Settings › Browser › My details…", label_ko: "설정 › 브라우저 › 내 정보…", reason: "Browser details are edited in settings." }
+      - { action: credits.redeem, label: "Settings › Connections & codes…", reason: "Connect subscriptions and codes." }
       # DESKTOP-UPDATE-CHECK-BEFORE-SETUP — always there, also while the setup screen is up; it always answers (features/updates).
-      - { action: updates.check, label: "Check for Updates…", label_ko: "업데이트 확인…", platforms: [win32, darwin] }
+      - { action: updates.check, label: "Check for Updates…", label_ko: "업데이트 확인…", platforms: [win32, darwin], reason: "Updates must be available before setup completes." }
       # DESKTOP-WIN-UPDATE-404-FIRSTRUN-MODAL — «Update check failed · Try again» after a failed update check, else nothing (features/updates).
-      - { slot: update-status }
-      - { slot: whats-new }
-      - { separator: true }
-      - { slot: show-advanced }
+      - { slot: update-status, reason: "Offer a retry after an update failure." }
+      - { slot: whats-new, reason: "Show changes after updating." }
+      - { separator: true, reason: "Separate adjacent menu groups." }
+      - { slot: show-advanced, reason: "Restore advanced routes on request." }
       # An explicit label: the role's default reads the package name («Quit @elanous/desktop»).
-      - { role: quit, label: Quit Elanous }
+      - { role: quit, label: Quit Elanous, reason: "Quit the application." }
+  - id: help
+    reason: Help and permission recovery commands.
+    label: Help
+    items:
+      - { action: skydive-permissions.open, label: "Skydive Permissions…", label_ko: "스카이다이브 권한…", reason: "Show and guide through native permissions." }
   - id: file
+    reason: Project and environment commands.
     label: File
     items:
-      - { action: project.open-folder, cap: open-project-folder, label: "Open Folder as Project…", accelerator: CmdOrCtrl+O }
-      - { action: design.project-link, label: "Link Folder to Design…" }
-      - { separator: true }
+      - { action: project.open-folder, cap: open-project-folder, label: "Open Folder as Project…", accelerator: CmdOrCtrl+O, reason: "Open a project folder." }
+      - { action: design.project-link, label: "Link Folder to Design…", reason: "Link a project to its design." }
+      - { separator: true, reason: "Separate adjacent menu groups." }
       # DESKTOP-ZERO-SETUP-DAEMON — add a subscription or sign in again later, in the same pane-based sign-in.
-      - { action: first-run.connect-subscription, label: "Connect AI Subscription…" }
+      - { action: first-run.connect-subscription, label: "Connect AI Subscription…", reason: "Connect an AI subscription from the menu." }
       # DESKTOP-MEMBER-RESTORE — «Settings › Account» of the design: the only place a «Not now» person signs in later.
-      - { action: first-run.sign-in, label: "Sign in to Elanous…" }
-      - { action: first-run.sign-in, label: "Vault" }
+      - { action: first-run.sign-in, label: "Sign in to Elanous…", reason: "Offer sign-in after skipping first run." }
+      - { action: settings.account, label: "Account", reason: "Open account settings." }
+      - { action: settings.vault, label: "Vault", reason: "Open the account vault." }
       # ONBOARD-WSL-PRECHECK-ADD-LATER — Settings › Environment › WSL: the precondition checklist · Add WSL · Windows Update guide.
-      - { action: office.jea.onboard, platforms: [win32] }
+      - { action: office.jea.onboard, platforms: [win32], reason: "Set up the Windows office connection." }
       - label: Development environment
+        reason: Group development environment setup actions.
         label_ko: 개발 환경
         items:
-          - { action: doctor.add.rust, label: "Add Rust development environment…", label_ko: "Rust 개발 환경 추가…", platforms: [win32] }
-          - { action: first-run.wsl, label: "Linux side (WSL)…", platforms: [win32] }
-  - { id: edit, role: editMenu }
+          - { action: doctor.add.rust, label: "Add Rust development environment…", label_ko: "Rust 개발 환경 추가…", platforms: [win32], reason: "Install the Rust development environment." }
+          - { action: first-run.wsl, label: "Linux side (WSL)…", platforms: [win32], reason: "Offer the optional Linux environment." }
+  - id: edit
+    role: editMenu
+    reason: Native editing commands.
   - id: browser
+    reason: Browser panel commands.
     label: Browser
     items:
       # Labels and keys come from the one browser keymap (apps/desktop/src/browser-keymap.ts).
-      - { action: browser.toggle, cap: browser }
-      - { action: browser.open-location, cap: browser }
+      - { action: browser.toggle, cap: browser, reason: "Show or hide the browser panel." }
+      - { action: browser.open-location, cap: browser, reason: "Navigate the browser." }
       # ELANOUS-BROWSER-POPOUT — the browser in its own window (same session) · again = back beside the chat.
-      - { action: browser.popout, cap: browser }
-      - { separator: true }
-      - { action: browser.shortcuts, cap: browser, label: Keyboard Shortcuts }
+      - { action: browser.popout, cap: browser, reason: "Move the browser into its own window." }
+      - { separator: true, reason: "Separate adjacent menu groups." }
+      - { action: browser.shortcuts, cap: browser, label: Keyboard Shortcuts, reason: "Show browser keyboard shortcuts." }
   # DESKTOP-PANELS-LAYOUT — the right panel (Browser | Files | Work) and the center terminal shortcut.
   - id: view
+    reason: Panel and layout commands.
     label: View
     items:
-      - { action: panels.toggle-files, label: Show or Hide Files, accelerator: CmdOrCtrl+Shift+E }
+      - { action: desktop-view.toggle, label: Switch Simple or Full View, label_ko: 심플 또는 전체 보기 전환, accelerator: CmdOrCtrl+Alt+S, register_accelerator: false, reason: "Switch the desktop view without closing the workspace." }
+      - { action: capture.app, label: Capture App, label_ko: 앱 화면 찍기, accelerator: CmdOrCtrl+Shift+1, reason: "Capture the app window." }
+      - { action: capture.part, label: Capture Part of App, label_ko: 일부 찍기, accelerator: CmdOrCtrl+Shift+2, reason: "Capture a part of the app window." }
+      - { separator: true, reason: "Separate capture and panel commands." }
+      - { slot: capture-hq, reason: "Send a clipboard picture to headquarters." }
+      - { action: panels.toggle-files, label: Show or Hide Files, accelerator: CmdOrCtrl+Shift+E, reason: "Show or hide the files panel." }
       # DESKTOP-WORK-RIGHT-TAB — the Work canvas (board · canvas · artifacts) as the right panel's third tab.
-      - { action: panels.toggle-work, label: Show or Hide Work, accelerator: CmdOrCtrl+Shift+W }
-      - { action: panels.toggle-layout, label: Split or Tab the Right Panel, accelerator: CmdOrCtrl+Shift+S }
-      - { action: panels.close-all, label: Close the Right Panel }
-      - { separator: true }
+      - { action: panels.toggle-work, label: Show or Hide Work, accelerator: CmdOrCtrl+Shift+W, reason: "Show or hide the work panel." }
+      - { action: panels.toggle-layout, label: Split or Tab the Right Panel, accelerator: CmdOrCtrl+Shift+S, reason: "Change the right panel layout." }
+      - { action: panels.close-all, label: Close the Right Panel, reason: "Close the right panel." }
+      - { separator: true, reason: "Separate adjacent menu groups." }
       # The page owns Ctrl+` (it has the keys while the chat is focused); the menu item only shows the shortcut.
-      - { action: panels.switch-mode, cap: terminal-workbench, label: Switch Chat or Terminal mode, accelerator: "Ctrl+`", register_accelerator: false }
+      - { action: panels.switch-mode, cap: terminal-workbench, label: Switch Chat or Terminal mode, accelerator: "Ctrl+`", register_accelerator: false, reason: "Switch between chat and terminal." }
       # DESKTOP-SIDE-HIDE — each mode (Chat · Terminal) hides / shows its own left list and right side; nothing closes.
-      - { action: sides.toggle-left, label: Show or Hide the Left Side }
-      - { action: sides.toggle-right, label: Show or Hide the Right Side }
+      - { action: sides.toggle-left, label: Show or Hide the Left Side, reason: "Show or hide the left side." }
+      - { action: sides.toggle-right, label: Show or Hide the Right Side, reason: "Show or hide the right side." }
 
 # DESKTOP-CHAT-MENU-KOREAN — the menu on a Korean computer: English label → Korean. Also used for what features put in a
 # slot (screens of desktop-menu-tree.yaml, utilities) and for browser-keymap.ts. A `label_ko` on an item wins; a label
 # without a row here stays in English.
 ko:
   File: 파일
+  Help: 도움말
+  "Skydive Permissions…": 스카이다이브 권한…
   Edit: 편집
   Browser: 브라우저
   View: 보기
+  "Saved to {path}": "저장 위치: {path}"
+  "Copied to clipboard; could not save the file": "클립보드에 복사했지만 파일을 저장하지 못했습니다"
+  Show in folder: 폴더에서 보기
+  Put into chat: 채팅에 넣기
+  Shortcuts…: 단축키…
+  This part could not be captured: 이 부분을 캡처하지 못했습니다
   Overview: 한눈에 보기
   Chat: 대화
   Space: 스페이스
@@ -117,7 +151,8 @@ ko:
   "Link Folder to Design…": 폴더를 디자인에 연결…
   "Connect AI Subscription…": AI 구독 연결…
   "Sign in to Elanous…": 엘라누스 로그인…
-  Vault: 보관함
+  Account: 계정
+  Vault: 금고
   Windows office connection: Windows 사무 연결
   "Linux side (WSL)…": 리눅스 환경 (WSL)…
   Undo: 실행 취소
@@ -139,3 +174,156 @@ ko:
   Switch Chat or Terminal mode: 대화와 터미널 바꾸기
   Show or Hide the Left Side: 왼쪽 보이기 또는 숨기기
   Show or Hide the Right Side: 오른쪽 보이기 또는 숨기기
+  # DESKTOP-POPUP-MENUS-KOREAN — the menus outside the menu bar (menu-words.ts). «{x}» = a changing part.
+  Home: 홈
+  Work: 작업
+  Search: 검색
+  Runs: 실행 기록
+  Board: 보드
+  Design: 디자인
+  Check: 점검
+  Rooms: 룸
+  Graph: 그래프
+  Apps: 앱
+  Automations: 자동 실행
+  Voice notes: 음성 메모
+  Credentials: 로그인 정보
+  Settings: 설정
+  Live sessions: 진행 중인 세션
+  Share capture: 공유받은 내용
+  Voice: 음성
+  Window: 창
+  Minimize: 최소화
+  Close Window: 창 닫기
+  Hide Others: 다른 앱 숨기기
+  Show All: 모두 보이기
+  About Elanous: 엘라누스 정보
+  Hide Elanous: 엘라누스 숨기기
+  New Tab: 새 탭
+  New Window: 새 창
+  Reopen Closed Tab: 닫은 탭 다시 열기
+  Close Tab: 탭 닫기
+  Close Other Tabs: 다른 탭 닫기
+  Pin Tab: 탭 고정
+  Unpin Tab: 탭 고정 풀기
+  Duplicate Tab: 탭 복제
+  Reload: 새로고침
+  Reload This Page: 이 페이지 새로고침
+  Back: 뒤로
+  Forward: 앞으로
+  Find…: 찾기…
+  Find in Page…: 페이지에서 찾기…
+  Print…: 인쇄…
+  "Zoom ({percent})": "화면 크기 ({percent})"
+  Zoom In: 확대
+  Zoom Out: 축소
+  Actual Size: 원래 크기
+  Developer Tools: 개발자 도구
+  Task Manager: 작업 관리자
+  No tabs: 탭 없음
+  End: 끝내기
+  "{page} (shared process) — {use}": "{page} (같이 쓰는 프로세스) — {use}"
+  History: 방문 기록
+  No pages yet: 아직 연 페이지가 없습니다
+  Clear History: 방문 기록 지우기
+  Bookmarks: 북마크
+  No bookmarks yet: 아직 북마크가 없습니다
+  Show Bookmarks: 북마크 보기
+  Bookmark This Page: 이 페이지 북마크
+  Bookmark This Page…: 이 페이지 북마크…
+  Downloads: 다운로드
+  No downloads yet: 아직 다운로드가 없습니다
+  Open Downloads Folder: 다운로드 폴더 열기
+  Allow Agent Downloads…: 에이전트 다운로드 허용…
+  "{file} — downloading": "{file} — 받는 중"
+  "{file} — cancelled": "{file} — 취소됨"
+  "{file} — interrupted": "{file} — 중단됨"
+  Copy Address: 주소 복사
+  Send Page to Chat: 페이지를 대화로 보내기
+  Compare First Three Web Tabs: 앞의 웹 탭 세 개 비교
+  Extensions…: 확장 프로그램…
+  Pop Out into Its Own Window: 따로 창으로 열기
+  Dock Back: 다시 붙이기
+  Dock Back into Elanous: 엘라누스에 다시 붙이기
+  Play the Browser Tour: 브라우저 둘러보기
+  Picked Element: 고른 요소
+  "Picked Element ({selector})": "고른 요소 ({selector})"
+  Send to Canvas: 캔버스로 보내기
+  "Send {count} Picks to Canvas (group)": "고른 {count}개를 캔버스로 보내기 (묶음)"
+  Copy Color: 색 복사
+  Copy Font: 글꼴 복사
+  Inspect Styles: 스타일 보기
+  Copy as CSS: CSS로 복사
+  Save Component: 컴포넌트 저장
+  Screenshot: 스크린샷
+  Site settings: 사이트 설정
+  No saved permissions: 저장된 권한이 없습니다
+  "Reset {permission} ({answer})": "{permission} 되돌리기 ({answer})"
+  Camera: 카메라
+  Microphone: 마이크
+  Location: 위치
+  Notifications: 알림
+  Clipboard: 클립보드
+  Allowed: 허용됨
+  Blocked: 차단됨
+  Stay Signed In: 로그인 유지
+  Account boxes: 계정 상자
+  No account boxes: 계정 상자가 없습니다
+  "New box…": "새 상자…"
+  "Rename…": "이름 바꾸기…"
+  "Sign out…": "로그아웃…"
+  "signed in": 로그인됨
+  "needs sign-in": 로그인 필요
+  "not used": 사용 안 함
+  "{name} — signed in": "{name} — 로그인됨"
+  "{name} — needs sign-in": "{name} — 로그인 필요"
+  "{name} — not used": "{name} — 사용 안 함"
+  "✓ {name} — signed in": "✓ {name} — 로그인됨"
+  "✓ {name} — needs sign-in": "✓ {name} — 로그인 필요"
+  "✓ {name} — not used": "✓ {name} — 사용 안 함"
+  "This browser box name is not allowed.": 브라우저 상자 이름을 사용할 수 없습니다.
+  "That browser box name is already taken.": 브라우저 상자 이름이 이미 사용 중입니다.
+  No sites yet: 아직 사이트가 없습니다
+  Not visited yet: 아직 방문하지 않았습니다
+  "Visited {when} — {result}": "{when} 방문 — {result}"
+  "Bank and payment sites are skipped, but some may be missed. Turn those off here.": 은행과 결제 사이트는 건너뜁니다. 빠진 곳이 있을 수 있으니 여기서 꺼 주세요.
+  Turn On: 켜기
+  Turn Off: 끄기
+  Remove: 제거
+  Manifest unreadable: 확장 프로그램 정보를 읽지 못했습니다
+  "{name} — not loaded": "{name} — 불러오지 못함"
+  "{name} — off": "{name} — 꺼짐"
+  "{name} — on": "{name} — 켜짐"
+  "{name} — not approved by enterprise policy": "{name} — 회사 규칙에서 허용하지 않음"
+  Elanous (built in): 엘라누스 (기본)
+  "{permission} — works": "{permission} — 됩니다"
+  "{permission} — Elanous does it": "{permission} — 엘라누스가 대신합니다"
+  "{permission} — not available here": "{permission} — 여기서는 안 됩니다"
+  "{permission} — not available here — {why}": "{permission} — 여기서는 안 됩니다 — {why}"
+  "{permission} — Elanous drives this browser's tabs itself — the extension's own debugger calls do not run here": "{permission} — 탭은 엘라누스가 직접 다룹니다. 확장 프로그램의 디버거 호출은 여기서 돌지 않습니다"
+  "{permission} — its panel opens as one of your tabs": "{permission} — 패널이 탭으로 열립니다"
+  "Ad blocking is unverified in this browser; a DNR polyfill is a candidate, not installed": "이 브라우저에서 광고 막기는 아직 확인하지 않았습니다"
+  "Can read and change: {sites}": "읽고 바꿀 수 있는 곳: {sites}"
+  Open Extension: 확장 프로그램 열기
+  Open Its Panel: 패널 열기
+  Install from Folder…: 폴더에서 설치…
+  Install from .crx File…: ".crx 파일에서 설치…"
+  Add This Extension from the Chrome Web Store: Chrome 웹 스토어의 이 확장 프로그램 추가
+  "Install {name} (recommended)": "{name} 설치 (추천)"
+  Open Link in New Tab: 새 탭에서 링크 열기
+  Copy Link Address: 링크 주소 복사
+  Copy Image: 이미지 복사
+  Save Image As…: 이미지를 다른 이름으로 저장…
+  Ask Elanous about This: 이것을 엘라누스에게 묻기
+  Inspect Element: 요소 검사
+  "Screen run {id}": "화면 실행 {id}"
+  Make Weave: 위브로 만들기
+  Screen run unavailable. Retry after checking the ledger.: 화면 실행 기록을 읽지 못했습니다. 잠시 뒤 다시 해 주세요.
+  Split right (vertical): 오른쪽으로 나누기
+  Split down (horizontal): 아래로 나누기
+  Split Terminal Right: 터미널 오른쪽으로 나누기
+  Split Terminal Down: 터미널 아래로 나누기
+  Close pane: 칸 닫기
+  Rename tab: 탭 이름 바꾸기
+  Stop screen control: 화면 조작 멈추기
+  "Elanous is controlling {app}": "엘라누스가 {app} 을(를) 조작하고 있습니다"

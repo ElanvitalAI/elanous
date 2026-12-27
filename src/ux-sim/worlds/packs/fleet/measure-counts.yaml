@@ -15,3 +15,5 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/measure-counts.ts
   - id: MEASURE-COUNTS-ANSWER-COMES-BACK
     module: src/ux-sim/sim-world/fleet/measure-counts.ts
+  - id: MEASURE-COUNTS-BOARD-GOAL-WAITS
+    module: src/ux-sim/sim-world/fleet/measure-counts.ts

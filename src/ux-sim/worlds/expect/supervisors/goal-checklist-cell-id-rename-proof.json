@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHECKLIST-CELL-ID-RENAME-PROOF": {
+      "expect": "green",
+      "reason": "E1 and U1 proof for CHECKLIST-CELL-ID-RENAME: atomic rename of row, history, 2 PR links, and predecessor; collision refused; old id answers renamed",
+      "greenSince": "CHECKLIST-CELL-ID-RENAME"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CORE-FINDINGS-LAND-GRAPH-2
+    module: src/ux-sim/sim-world/desktop/core-findings-land-graph-2.ts

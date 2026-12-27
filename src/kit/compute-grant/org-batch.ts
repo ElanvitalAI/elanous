@@ -1,9 +1,9 @@
 // Organization rollout: server-bound benefit, member session, one-use assignment, redacted receipt.
-import type { MemberStore } from '../../nexus/members/member-store.js';
+import type { MemberServerStore } from '../../nexus/members/member-store.js';
 import { sha256, newId } from './policy.js';
 import type { GrantStore } from './store.js';
 
-type Members = Pick<MemberStore, 'memberForSession' | 'activeForAuth' | 'listOrgsForMember' | 'getOrg'>;
+type Members = Pick<MemberServerStore, 'memberForSession' | 'activeForAuth' | 'listOrgsForMember' | 'getOrg'>;
 type Assignment = { batch: string; member: string; code: string; org: string; applied: number };
 const reply = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
 
@@ -14,34 +14,34 @@ export class OrgCodeBatches {
     if (!this.store.grant(grant) || this.store.codes(grant).length) throw new Error('Bind an unused grant');
     this.store.db.query('INSERT INTO org_code_grants VALUES (?,?)').run(grant, org);
   }
-  private member(request: Request): string | null {
+  private async member(request: Request): Promise<string | null> {
     const token = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
-    return token ? this.members().memberForSession(token)?.id ?? null : null;
+    return token ? (await this.members().memberForSession(token))?.id ?? null : null;
   }
-  private role(member: string, org: string): string | null {
+  private async role(member: string, org: string): Promise<string | null> {
     const members = this.members();
-    if (!members.activeForAuth(member) || members.getOrg(org)?.status !== 'active') return null;
-    return members.listOrgsForMember(member).find(row => row.orgId === org && !row.leftAt)?.role ?? null;
+    if (!await members.activeForAuth(member) || (await members.getOrg(org))?.status !== 'active') return null;
+    return (await members.listOrgsForMember(member)).find(row => row.orgId === org && !row.leftAt)?.role ?? null;
   }
   assignment(code: string): Assignment | null {
     return this.store.db.query<Assignment, [string]>(`SELECT a.*, g.org FROM org_code_assignments a
       JOIN compute_grant_codes c ON c.code=a.code JOIN org_code_grants g ON g.grant_id=c.grant_id WHERE a.code=?`).get(code);
   }
-  permits(request: Request, code: string): boolean {
+  async permits(request: Request, code: string): Promise<boolean> {
     const row = this.assignment(code);
     if (!row) return true;
-    const member = this.member(request);
-    return member === row.member && !!this.role(member, row.org);
+    const member = await this.member(request);
+    return member === row.member && !!await this.role(member, row.org);
   }
   async handle(request: Request, read: () => Promise<Record<string, unknown> | null>): Promise<Response> {
     if (request.method !== 'POST') return reply({ error: 'method-not-allowed' }, 405);
-    const member = this.member(request);
+    const member = await this.member(request);
     if (!member) return reply({ error: 'sign-in-required' }, 401);
     const body = await read();
     if (body && new URL(request.url).pathname.endsWith('/applied')) {
       const row = typeof body.code === 'string' ? this.assignment(body.code) : null;
       const seat = typeof body.token === 'string' ? this.store.seatByToken(body.token) : null;
-      if (!row || row.member !== member || !this.role(member, row.org) || !seat || seat.code !== row.code ||
+      if (!row || row.member !== member || !await this.role(member, row.org) || !seat || seat.code !== row.code ||
           this.store.codeRefusal(row.code) !== 'seats-full' || seat.revoked_at || seat.released_at)
         return reply({ error: 'invalid-application' }, 409);
       this.store.db.query('UPDATE org_code_assignments SET applied=1 WHERE code=?').run(row.code);
@@ -49,7 +49,7 @@ export class OrgCodeBatches {
     }
     if (!body || typeof body.grant !== 'string') return reply({ error: 'invalid-batch' }, 400);
     const binding = this.store.db.query<{ org: string }, [string]>('SELECT org FROM org_code_grants WHERE grant_id=?').get(body.grant);
-    if (!binding || this.role(member, binding.org) !== 'org-admin') return reply({ error: 'forbidden' }, 403);
+    if (!binding || await this.role(member, binding.org) !== 'org-admin') return reply({ error: 'forbidden' }, 403);
     const grant = this.store.grant(body.grant)!;
     if (new URL(request.url).pathname.endsWith('/receipt')) {
       const rows = this.store.db.query<Assignment, [string]>('SELECT a.* FROM org_code_assignments a JOIN compute_grant_codes c ON c.code=a.code WHERE c.grant_id=?').all(grant.id);
@@ -66,7 +66,7 @@ export class OrgCodeBatches {
     const ids = body.members;
     const until = typeof body.expiresAt === 'string' ? Date.parse(body.expiresAt) : NaN;
     if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
-        ids.some(id => typeof id !== 'string' || !this.role(id, binding.org)) ||
+        !(await Promise.all(ids.map(async id => typeof id === 'string' && !!await this.role(id, binding.org)))).every(Boolean) ||
         !Number.isFinite(until) || until <= this.now() || until > Date.parse(grant.expires_at) || grant.status !== 'active') {
       return reply({ error: 'invalid-batch' }, 400);
     }

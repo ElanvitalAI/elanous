@@ -1,3 +1,4 @@
+import { enrollmentPolicy } from './enrollment-policy.js';
 import { createPublicKey, verify } from "node:crypto";
 import type { PublicDispatchRoute } from "./public-dispatch.js";
 
@@ -39,6 +40,7 @@ export interface ManagedHostRouteAttestationPayload {
   readonly ownerMemberId: string;
   readonly user: string;
   readonly app: string;
+  readonly takeover?: boolean;
   readonly nonce: string;
   readonly issuedAt: string;
   readonly expiresAt: string;
@@ -146,7 +148,7 @@ function validLabel(part: string, minLen: number, maxLen: number): boolean {
 function validPublicAppSlot(user: string, app: string): boolean {
   return (
     validLabel(user, 3, 20) &&
-    validLabel(app, 1, 24) &&
+    (app === "" || validLabel(app, 1, 24)) &&
     !/-pr\d+$/.test(app) &&
     !RESERVED_APP_LABELS.has(app) &&
     !RESERVED_APP_LABELS.has(user)
@@ -158,6 +160,7 @@ export function managedHostAttestationMessage(
   payload: ManagedHostRouteAttestationPayload,
 ): Uint8Array {
   const canonical = JSON.stringify({
+    ...(payload.takeover === undefined ? {} : { takeover: payload.takeover }),
     app: payload.app,
     expiresAt: payload.expiresAt,
     hostSigningPublicKey: payload.hostSigningPublicKey,
@@ -190,6 +193,7 @@ export function managedHostKeyProofMessage(
       payload.app,
       payload.nonce,
       payload.expiresAt,
+      ...(payload.takeover === undefined ? [] : [String(payload.takeover)]),
     ].join(":"),
     "utf8",
   );
@@ -224,12 +228,13 @@ function parseEnrollmentRequest(
   if (!att || typeof att !== "object" || Array.isArray(att)) return undefined;
   const row = att as Record<string, unknown>;
   if (
-    Object.keys(row).sort().join() !==
+    Object.keys(row).filter(key => key !== 'takeover').sort().join() !==
     "app,expiresAt,hostSigningPublicKey,issuedAt,issuerId,nonce,ownerMemberId,schema,serverId,user"
   ) {
     return undefined;
   }
   if (
+    (row.takeover !== undefined && typeof row.takeover !== 'boolean') ||
     row.schema !== "elanous-relay-host-enroll/v1" ||
     typeof row.issuerId !== "string" ||
     typeof row.serverId !== "string" ||
@@ -251,6 +256,7 @@ function parseEnrollmentRequest(
 }
 
 interface MutableEnrolledHost {
+  issuedAtMs: number;
   readonly serverId: string;
   readonly hostSigningPublicKey: string;
   readonly ownerMemberId: string;
@@ -273,6 +279,8 @@ export class ManagedHostEnrollmentRegistry {
   private readonly hosts = new Map<string, MutableEnrolledHost>();
   private readonly userToServer = new Map<string, string>();
   private readonly usedNonces = new Map<string, number>();
+  private readonly accepted = new Map<string, { fingerprint: string; outcome: ManagedHostEnrollmentOutcome }>();
+  private readonly revoked = new Map<string, { before: number; until: number }>();
 
   constructor(config: ManagedHostEnrollmentConfig) {
     if (!config.issuerPublicKeys.size) {
@@ -285,8 +293,8 @@ export class ManagedHostEnrollmentRegistry {
       }
       this.issuerKeys.set(issuerId, decoded);
     }
-    const defaultTtlMs = 24 * 60 * 60 * 1000;
-    const defaultSkewMs = 60 * 1000;
+    const defaultTtlMs = enrollmentPolicy.maxAttestationTtlMs;
+    const defaultSkewMs = enrollmentPolicy.clockSkewMs;
     const maxTtl = config.maxAttestationTtlMs ?? defaultTtlMs;
     const skew = config.clockSkewMs ?? defaultSkewMs;
     if (!Number.isSafeInteger(maxTtl) || maxTtl <= 0) {
@@ -307,8 +315,9 @@ export class ManagedHostEnrollmentRegistry {
   /** Prune expired app slots, hosts, and expired nonces so active lookups are always fresh. */
   pruneExpired(now = this.nowFn()): string[] {
     for (const [nonce, expiresAt] of this.usedNonces) {
-      if (expiresAt <= now) this.usedNonces.delete(nonce);
+      if (expiresAt <= now) { this.usedNonces.delete(nonce); this.accepted.delete(nonce); }
     }
+    for (const [key, value] of this.revoked) if (value.until <= now) this.revoked.delete(key);
     const expiredServers: string[] = [];
     for (const [serverId, host] of this.hosts) {
       for (const [app, appExp] of host.apps) {
@@ -461,6 +470,13 @@ export class ManagedHostEnrollmentRegistry {
       );
     }
 
+    const revoked = this.revoked.get(`${attestation.issuerId}:${attestation.serverId}:${attestation.ownerMemberId}`);
+    if (revoked && issuedAtMs <= revoked.before) return reject("attestation-expired", 401, "computer enrollment was revoked");
+    // Identical live requests are idempotent; a different use of a nonce is refused.
+    const fingerprint = Buffer.from(managedHostAttestationMessage(attestation)).toString("base64url") + ":" + issuerSignature + ":" + hostKeyProof;
+    const accepted = this.accepted.get(`${attestation.issuerId}:${attestation.nonce}`);
+    if (accepted?.fingerprint === fingerprint && this.hosts.get(attestation.serverId)?.user === attestation.user)
+      return accepted.outcome;
     // 4) Single-use nonce replay check.
     const nonceKey = `${attestation.issuerId}:${attestation.nonce}`;
     if (this.usedNonces.has(nonceKey)) {
@@ -539,7 +555,7 @@ export class ManagedHostEnrollmentRegistry {
       }
     }
 
-    const existingHost = this.hosts.get(attestation.serverId);
+    let existingHost = this.hosts.get(attestation.serverId);
     if (existingHost) {
       if (existingHost.hostSigningPublicKey !== attestation.hostSigningPublicKey) {
         return reject(
@@ -555,30 +571,33 @@ export class ManagedHostEnrollmentRegistry {
           "serverId is already enrolled by a different owner",
         );
       }
-      if (existingHost.user !== attestation.user) {
-        return reject(
-          "route-slot-conflict",
-          409,
-          "serverId is already enrolled under a different public handle",
-        );
+      if (existingHost.user !== attestation.user && issuedAtMs <= existingHost.issuedAtMs) {
+        return reject("route-slot-conflict", 409, "new handle requires a newer attestation");
       }
     }
 
     const existingUserServer = this.userToServer.get(attestation.user);
     if (
       existingUserServer !== undefined &&
-      existingUserServer !== attestation.serverId
+      existingUserServer !== attestation.serverId &&
+      !(attestation.takeover === true && this.hosts.get(existingUserServer)?.ownerMemberId === attestation.ownerMemberId)
     ) {
       return reject(
         "route-slot-conflict",
         409,
-        "public handle is already enrolled by another host",
+        "another computer already answers this address",
       );
     }
 
+    if (existingHost && existingHost.user !== attestation.user) {
+      if (this.userToServer.get(existingHost.user) === attestation.serverId) this.userToServer.delete(existingHost.user);
+      this.hosts.delete(attestation.serverId); existingHost = undefined;
+    }
+    if (existingUserServer && existingUserServer !== attestation.serverId) this.hosts.delete(existingUserServer);
     // 6) Record nonce and activate host + owner<->app slot binding.
     this.usedNonces.set(nonceKey, expiresAtMs);
     if (existingHost) {
+      existingHost.issuedAtMs = Math.max(existingHost.issuedAtMs, issuedAtMs);
       existingHost.expiresAtMs = Math.max(
         existingHost.expiresAtMs,
         expiresAtMs,
@@ -590,6 +609,7 @@ export class ManagedHostEnrollmentRegistry {
     } else {
       const apps = new Map<string, number>([[attestation.app, expiresAtMs]]);
       this.hosts.set(attestation.serverId, {
+        issuedAtMs,
         serverId: attestation.serverId,
         hostSigningPublicKey: attestation.hostSigningPublicKey,
         ownerMemberId: attestation.ownerMemberId,
@@ -601,7 +621,7 @@ export class ManagedHostEnrollmentRegistry {
       this.userToServer.set(attestation.user, attestation.serverId);
     }
 
-    return {
+    const outcome: ManagedHostEnrollmentOutcome = {
       ok: true,
       serverId: attestation.serverId,
       ownerMemberId: attestation.ownerMemberId,
@@ -610,11 +630,45 @@ export class ManagedHostEnrollmentRegistry {
       expiresAt: attestation.expiresAt,
       expiresAtMs,
     };
+    this.accepted.set(nonceKey, { fingerprint, outcome });
+    return outcome;
+  }
+
+  revoke(raw: unknown): { ok: boolean; status: number; serverId?: string } {
+    this.pruneExpired();
+    try {
+      const { revocation: p, issuerSignature } = raw as { revocation: ManagedHostRevocationPayload; issuerSignature: string };
+      const issuer = this.issuerKeys.get(p.issuerId);
+      const signature = decodeEd25519Signature(issuerSignature);
+      const issued = Date.parse(p.issuedAt), expires = Date.parse(p.expiresAt), before = Date.parse(p.issuedBefore), now = this.nowFn();
+      if (p.schema !== 'elanous-relay-host-revoke/v1' || !HEX_SERVER_ID.test(p.serverId) || !OWNER_MEMBER_ID.test(p.ownerMemberId) || !ENROLL_NONCE.test(p.nonce) || !issuer || !signature || !Number.isFinite(before) || !Number.isFinite(issued) || !Number.isFinite(expires) || issued > now + this.clockSkewMs || expires <= now || expires <= issued || expires - issued > enrollmentPolicy.revokeTtlMs || before > issued + this.clockSkewMs || !verifyEd25519(issuer, managedHostRevokeMessage(p), signature)) return { ok: false, status: 401 };
+      const nonce = `revoke:${p.issuerId}:${p.nonce}`;
+      if (this.usedNonces.has(nonce)) return { ok: false, status: 409 };
+      this.usedNonces.set(nonce, expires);
+      const key = `${p.issuerId}:${p.serverId}:${p.ownerMemberId}`;
+      this.revoked.set(key, { before: Math.max(before, this.revoked.get(key)?.before ?? before), until: now + this.maxTtlMs + this.clockSkewMs });
+      const host = this.hosts.get(p.serverId);
+      if (host?.issuerId === p.issuerId && host.ownerMemberId === p.ownerMemberId) {
+        // The registry records latest issue time to avoid a delayed revoke cutting a newer lease.
+        if ((host.issuedAtMs ?? 0) <= before) {
+          this.hosts.delete(p.serverId);
+          if (this.userToServer.get(host.user) === p.serverId) this.userToServer.delete(host.user);
+          return { ok: true, status: 200, serverId: p.serverId };
+        }
+      }
+      return { ok: true, status: 200 };
+    } catch { return { ok: false, status: 400 }; }
   }
 
   getHost(serverId: string): EnrolledManagedHostRecord | undefined {
     this.pruneExpired();
     return this.hosts.get(serverId);
+  }
+
+  /** One cleaning for all sockets, however many computers are connected. */
+  liveServerIds(): ReadonlySet<string> {
+    this.pruneExpired();
+    return new Set(this.hosts.keys());
   }
 
   getHostKey(serverId: string): string | undefined {
@@ -639,7 +693,7 @@ export class ManagedHostEnrollmentRegistry {
     const serverId = this.userToServer.get(user);
     if (!serverId) return undefined;
     const host = this.hosts.get(serverId);
-    return host?.apps.get(app);
+    return app ? host?.apps.get(app) : undefined;
   }
 
   listPublicReadableAppsForUser(user: string): string[] {
@@ -648,6 +702,15 @@ export class ManagedHostEnrollmentRegistry {
     if (!serverId) return [];
     const host = this.hosts.get(serverId);
     if (!host) return [];
-    return [...host.apps.keys()].map((app) => `${user}/${app}`);
+    return [...host.apps.keys()].filter(Boolean).map((app) => `${user}/${app}`);
   }
+}
+
+export interface ManagedHostRevocationPayload {
+ readonly schema: 'elanous-relay-host-revoke/v1'; readonly issuerId:string;
+ readonly serverId:string; readonly ownerMemberId:string; readonly issuedBefore:string;
+ readonly nonce:string; readonly issuedAt:string; readonly expiresAt:string;
+}
+export function managedHostRevokeMessage(p: ManagedHostRevocationPayload): Uint8Array {
+ return Buffer.from('elanous-relay-host-revoke-v1:'+JSON.stringify({schema:p.schema,issuerId:p.issuerId,serverId:p.serverId,ownerMemberId:p.ownerMemberId,issuedBefore:p.issuedBefore,nonce:p.nonce,issuedAt:p.issuedAt,expiresAt:p.expiresAt}));
 }

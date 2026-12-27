@@ -58,10 +58,11 @@ export function observeWorktreePathTouches(run: PreflightUnfinishedRun, paths: r
     return Object.fromEntries(paths.map((path) => [path, { state: 'worktree-unknown' as const, uncommitted: null, committed: null }]));
   }
   let mergeBase: string | null = null;
-  try {
+  // Our own `main` can stand still for days (12-24: 4,436 commits), and then every landed change looks like this run's. `origin/main` moves with each fetch.
+  for (const main of ['refs/remotes/origin/main', 'main']) try {
     // git-spawn-allow: Reads the run worktree merge-base and does not modify repository state.
-    mergeBase = execFileSync('git', ['-C', run.worktreePath, 'merge-base', 'HEAD', 'main'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
-  } catch { /* committed axis records unreadable below */ }
+    mergeBase ??= execFileSync('git', ['-C', run.worktreePath, 'merge-base', 'HEAD', main], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+  } catch { /* no such ref: the next one · none = the committed axis records unreadable below */ }
   return Object.fromEntries(paths.map((path) => {
     let uncommitted: WorktreePathTouchAxis;
     try {

@@ -67,7 +67,7 @@ doors:
   disk-reclaim:
     undo: "정리만(되돌릴 것 없음) · 지운 손 트리의 패치는 _salvage 에 남는다"
     steps:
-      - { argv: [ssh, '{target}', 'bash -lc "eln hand workspace gc --worktrees --last --detach --json"'], timeout_sec: 60 }
+      - { argv: [ssh, '{target}', 'bash -lc "eln hand workspace gc --worktrees --json"'], timeout_sec: 60 }
   body-sweep:
     undo: "읽기만(발견 sweep) — 되돌릴 것 없음"
     steps:

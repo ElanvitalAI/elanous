@@ -27,7 +27,7 @@ export interface GrantRow {
   model?: string | null;
 }
 export interface CodeRow { code: string; grant_id: string; seats: number; expires_at: string | null; created_at: string; revoked_at: string | null }
-export interface SeatRow { id: string; grant_id: string; code: string; install_hash: string; name: string; token_sha256: string; redeemed_at: string; revoked_at: string | null; redeem_key_sha256: string | null; released_at?: string | null; first_used_at?: string | null }
+export interface SeatRow { id: string; grant_id: string; code: string; install_hash: string; name: string; token_sha256: string; redeemed_at: string; revoked_at: string | null; redeem_key_sha256: string | null; released_at?: string | null; withdrawn_at?: string | null; first_used_at?: string | null }
 
 export type RefusalCode =
   | 'unknown-code' | 'code-revoked' | 'code-expired' | 'seats-full' | 'already-redeemed'
@@ -96,6 +96,14 @@ export class GrantStore {
     try { this.db.exec('ALTER TABLE compute_grants ADD COLUMN model TEXT'); } catch { /* already there */ }
     // a seat its holder gave back (a paid account of their own) frees its place on the code
     try { this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN released_at TEXT'); } catch { /* already there */ }
+    // ONE-PC-CODE-COMES-BACK: a seat the sharer withdrew never comes back, even when its device also gives it back afterwards.
+    // Seats already stopped and not given back count as withdrawn: who stopped them was not kept before.
+    this.db.transaction(() => {
+      const seats = this.db.query<{ name: string }, []>('PRAGMA table_info(compute_grant_seats)').all();
+      if (seats.some(c => c.name === 'withdrawn_at')) return;
+      this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN withdrawn_at TEXT');
+      this.db.exec('UPDATE compute_grant_seats SET withdrawn_at = revoked_at WHERE revoked_at IS NOT NULL AND released_at IS NULL');
+    }).immediate();
     // the redeemer's retry key (sha256) — a lost redeem answer can be asked again by the same device, never by another
     try { this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN redeem_key_sha256 TEXT'); } catch { /* already there */ }
     // CLASS-REDEEM-REBIND-UNUSED — when the seat's token or key was first presented. Seats made before this column count as used.
@@ -250,7 +258,7 @@ export class GrantStore {
 
   /** One seat for one install · returns the seat token (only its hash is kept). Atomic against the last free seat.
    *  The same install asking again with the same retry key (its answer was lost) gets the same seat with a fresh token. */
-  redeem(code: string, installId: string, name: string, redeemKey?: string, rebindMs = 0): { ok: true; seat: SeatRow; token: string; retried: boolean; rebound?: boolean } | { ok: false; refusal: RefusalCode } {
+  redeem(code: string, installId: string, name: string, redeemKey?: string, rebindMs = 0): { ok: true; seat: SeatRow; token: string; retried: boolean; returned?: boolean; rebound?: boolean } | { ok: false; refusal: RefusalCode } {
     return this.db.transaction(() => {
       const c = this.code(code);
       if (!c) return { ok: false as const, refusal: 'unknown-code' as const };
@@ -265,26 +273,22 @@ export class GrantStore {
       const mine = this.db.query<SeatRow, [string, string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? AND install_hash = ?').get(c.grant_id, installHash);
       const refusal = this.codeRefusal(code);
       if (mine) {
+        if (refusal === null && mine.released_at && !mine.withdrawn_at && mine.code === code && this.committed(c.grant_id, mine.id) >= this.grant(c.grant_id)!.per_seat_micros)
+          return { ok: false as const, refusal: 'seat-cap-reached' as const };
         const sameKey = !!redeemKey && mine.redeem_key_sha256 === sha256(`redeem:${redeemKey}`) && mine.code === code;
         // CLASS-CODE-MANY-PCS: a PC that comes back (app put in again, code taken off and on) gets its place again. It adds no money.
-        // A place the sharer withdrew stays withdrawn.
-        if (this.oneShare(c.grant_id) && mine.code === code && (mine.released_at ? refusal === null : !mine.revoked_at && (refusal === null || refusal === 'seats-full'))) {
+        // ONE-PC-CODE-COMES-BACK: a place given back in the app comes back to that PC on every kind of code. It is the same seat, so what
+        // it spent stays on it. A place the sharer withdrew stays withdrawn.
+        if (!mine.withdrawn_at && mine.code === code && (mine.released_at ? refusal === null : this.oneShare(c.grant_id) && !mine.revoked_at && (refusal === null || refusal === 'seats-full'))) {
           const token = newSeatToken();
           this.db.query('UPDATE compute_grant_seats SET token_sha256 = ?, redeem_key_sha256 = ?, revoked_at = NULL, released_at = NULL WHERE id = ?')
             .run(sha256(token), redeemKey ? sha256(`redeem:${redeemKey}`) : null, mine.id);
-          return { ok: true as const, seat: this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE id = ?').get(mine.id)!, token, retried: true };
-        }
-        // given back after its device setup failed (not revoked by the sharer): the same install with the same retry key takes
-        // the same seat back while one is free — its earlier keys' spend stays on it (no refill)
-        if (sameKey && mine.released_at && refusal === null) {
-          const token = newSeatToken();
-          this.db.query('UPDATE compute_grant_seats SET token_sha256 = ?, revoked_at = NULL, released_at = NULL WHERE id = ?').run(sha256(token), mine.id);
-          return { ok: true as const, seat: this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE id = ?').get(mine.id)!, token, retried: true };
+          return { ok: true as const, seat: this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE id = ?').get(mine.id)!, token, retried: true, ...(mine.released_at ? { returned: true } : {}) };
         }
         // checked again inside the write lock: a first use that landed meanwhile keeps the seat where it is
         const rebind = !sameKey && !!redeemKey && rebindMs > 0 && (refusal === null || refusal === 'seats-full') && this.rebindable(code, installId, rebindMs)?.id === mine.id;
         const retry = rebind || (sameKey && !mine.revoked_at && (refusal === null || refusal === 'seats-full'));
-        if (!retry) return { ok: false as const, refusal: refusal && refusal !== 'seats-full' ? refusal : 'already-redeemed' as const };
+        if (!retry) return { ok: false as const, refusal: refusal && (refusal !== 'seats-full' || (mine.released_at && !mine.withdrawn_at)) ? refusal : 'already-redeemed' as const };
         const token = newSeatToken();
         this.db.query('UPDATE compute_grant_seats SET token_sha256 = ? WHERE id = ?').run(sha256(token), mine.id);
         if (rebind) this.db.query('UPDATE compute_grant_seats SET redeem_key_sha256 = ? WHERE id = ?').run(sha256(`redeem:${redeemKey}`), mine.id);
@@ -321,7 +325,13 @@ export class GrantStore {
   /** No new run until `resume` (a run could not confirm its GPU stopped). */
   pauseGrant(id: string): boolean { return this.db.query(`UPDATE compute_grants SET status='paused' WHERE id=? AND status='active'`).run(id).changes > 0; }
   resumeGrant(id: string): boolean { return this.db.query(`UPDATE compute_grants SET status='active' WHERE id=? AND status='paused'`).run(id).changes > 0; }
-  revokeSeat(grantId: string, seatId: string): boolean { return this.db.query('UPDATE compute_grant_seats SET revoked_at=? WHERE id=? AND grant_id=? AND revoked_at IS NULL').run(this.iso(), seatId, grantId).changes > 0; }
+  /** The sharer withdraws the seat: it stops and its device cannot come back. */
+  revokeSeat(grantId: string, seatId: string): boolean {
+    const iso = this.iso();
+    return this.db.query('UPDATE compute_grant_seats SET revoked_at=COALESCE(revoked_at,?), withdrawn_at=? WHERE id=? AND grant_id=? AND withdrawn_at IS NULL').run(iso, iso, seatId, grantId).changes > 0;
+  }
+  /** The holder is giving the seat back: it stops now, `releaseSeat` follows once its keys are off. */
+  stopSeat(grantId: string, seatId: string): boolean { return this.db.query('UPDATE compute_grant_seats SET revoked_at=? WHERE id=? AND grant_id=? AND revoked_at IS NULL').run(this.iso(), seatId, grantId).changes > 0; }
   revokeCode(grantId: string, code: string): boolean { return this.db.query('UPDATE compute_grant_codes SET revoked_at=? WHERE code=? AND grant_id=? AND revoked_at IS NULL').run(this.iso(), code, grantId).changes > 0; }
 
   /** Money committed: settled cost ⊕ holds still open (a hold is open until its settle or release row lands). */
@@ -529,6 +539,12 @@ export class GrantStore {
   /** A seat with no key and no money on it, taken just now, is given back (its key could not be reserved). */
   dropFreshSeat(seatId: string): void {
     this.db.query('DELETE FROM compute_grant_seats WHERE id = ? AND NOT EXISTS (SELECT 1 FROM compute_grant_keys WHERE seat_id = ? AND disabled_at IS NULL) AND NOT EXISTS (SELECT 1 FROM compute_grant_ledger WHERE seat_id = ?)').run(seatId, seatId, seatId);
+  }
+  /** The device got nothing for this redeem: a seat made for it goes, a seat that had come back is given back again (it would
+   *  hold the place of the code with no token anywhere). One whose key may still work stays, like a give-back that is not done. */
+  undoRedeem(r: { seat: SeatRow; retried: boolean; returned?: boolean }): void {
+    if (!r.retried) return this.dropFreshSeat(r.seat.id);
+    if (r.returned && !this.keys(r.seat.grant_id, { seatId: r.seat.id, live: true }).length) this.releaseSeat(r.seat.id);
   }
   /** A seat for a printed key sheet (no code · no device) — the sheet itself is the ticket. */
   sheetSeat(grantId: string, name: string): SeatRow {

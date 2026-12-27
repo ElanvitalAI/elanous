@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-ORGAN-TICK-STALE-2612250522": {
+      "expect": "green",
+      "greenSince": "2026-12-25 HEAL-FIX-ORGAN-TICK-STALE-2612250522",
+      "reason": "Replays the 2026-12-25T03:18:23.092Z cos/council/last-tick.json Organ tick stale evidence and WATCH waking pipeline-council; unrelated triggers and capacity-council continue, the failed wake expires automatically within goal_deadline_min/max_attempts, and the stale-tick signal remains visible until refreshed."
+    }
+  }
+}

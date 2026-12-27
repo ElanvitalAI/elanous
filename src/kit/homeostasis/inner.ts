@@ -13,6 +13,7 @@
 import type { HealAction, HomeostasisSpec, Observe } from './spec.js';
 import { dutyLagRatio, emptyHealState, judgeDuty, judgeVitals, nextHealState, nextHistory, pickHeal, type DutyRow, type FactRead, type HealState } from './judge.js';
 import { statusOf, type Heartbeat } from './ledger.js';
+import { TEST_USER_HOME_PID_ENV } from '../../instance/resolve.js';
 
 export interface InnerState { readonly seq: number; readonly startedAt: string; readonly heal: HealState; readonly history: Readonly<Record<string, readonly number[]>>; readonly duties: ReadonlyArray<Pick<DutyRow, 'id' | 'state'>> }
 export interface InnerPorts {
@@ -92,6 +93,15 @@ const abortableSleep = (ms: number, signal?: AbortSignal): Promise<void> => {
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 };
+
+/** TEST-SIDECARS-END-WITH-THEIR-TEST: a sidecar outlives whoever started it on purpose, so one started inside a test run stayed for hours after it
+ *  (12-27: up to 311 on one server, 200 MB each, and the checks of landings ran out of memory). A test run names its own process
+ *  (TEST_USER_HOME_PID_ENV); once that process is gone there is nothing to watch. Outside a test run this is always false. */
+export function testRunOver(env: Readonly<Record<string, string | undefined>>, alive: (pid: number) => boolean): boolean {
+  if (env.NODE_ENV !== 'test') return false;
+  const pid = Number(env[TEST_USER_HOME_PID_ENV]);
+  return Number.isSafeInteger(pid) && pid > 1 && !alive(pid);
+}
 
 /** The sidecar loop: sample every sample_sec until max_runtime_h (the outer pass respawns it), `stop()`, or a pending upgrade drain.
  *  A stop/drain request observed mid-sample never cuts the in-flight sample short: it completes state + heartbeat first, then exits. */

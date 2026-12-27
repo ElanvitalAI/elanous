@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-41EF075482E3-PROOF": {
+      "expect": "green",
+      "reason": "The real rail test uses the fixture's actual host.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

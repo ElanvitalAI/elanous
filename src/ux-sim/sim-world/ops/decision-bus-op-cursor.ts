@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { parse } from 'yaml';
 import { registerBusCommands } from '../../../cli/bus-cli.js';
 import { decisionBusPolicyOf, unreadDecisionCard } from '../../../kit/decision-bus/index.js';
 import { decisionBusSync } from '../../../loops/trigger-nodes.js';
@@ -12,7 +13,7 @@ const NOW = new Date('2026-12-14T12:00:00Z');
 const TRIGGER = new URL('../../../../graphs/triggers/decision-bus.yaml', import.meta.url);
 
 function fixture(ctx: SimWorldScenarioContext) {
-  const graph = parse(readFileSync(TRIGGER, 'utf8')) as {
+  const graph = readGraphFile(fileURLToPath(TRIGGER)) as {
     entry_node: string;
     nodes: Array<{ node_id: string; input?: Record<string, unknown> }>;
   };

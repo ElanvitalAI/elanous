@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PHASE-ACCEL-EXPIRY-SILENT": {
+      "expect": "green",
+      "greenSince": "2026-12-21 PHASE-ACCEL-EXPIRY-SILENT",
+      "reason": "An expired ACCEL window records expiry-warning and expired before the gate ceiling drops 27 to 8 and judge parallelism drops 12 to 8. Repair off stays silent."
+    }
+  }
+}

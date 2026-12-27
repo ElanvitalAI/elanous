@@ -43,7 +43,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const root = mkdtempSync(join(ctx.universeRoot, 'postland-'));
     try {
-      const { observed: o } = await harvestScene(root);
+      const { observed: o, retryStates } = await harvestScene(root);
+      for (const [failure, state] of Object.entries(retryStates)) {
+        if (state !== 'pass') return { ok: false, reason: `${failure} must remain retryable`, diff: `expected pass after failed write; observed ${JSON.stringify(state)}` };
+      }
       const merge = mergeLanding(root);
       const lookup = openPrNumberOf(false, '[]', 'unavailable');
       const checks = {

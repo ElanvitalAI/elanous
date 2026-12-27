@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
+import { readCssRootTokens } from './css-root-tokens.js';
 
 export interface DesignSystem {
   id: string;
@@ -14,6 +15,12 @@ export interface DesignSystem {
 
 export function defaultDesignSystemsDir(): string {
   return resolve(import.meta.dir, '..', '..', 'docs', 'design', 'systems');
+}
+
+/** Every token of one system, as a board keeps them (`--name` → value). */
+export function readDesignSystemTokens(systemsDir: string, id: string): Record<string, string> {
+  const groups = readCssRootTokens(readFileSync(join(systemsDir, id, 'tokens.css'), 'utf8'));
+  return Object.fromEntries([...groups.palette, ...groups.typography, ...groups.motion, ...groups.other].map(({ name, value }) => [name, value]));
 }
 
 export function listDesignSystems(systemsDir: string): DesignSystem[] {

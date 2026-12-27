@@ -44,16 +44,16 @@ test('shipped fleet policy covers each boundary and matches files exactly', () =
   expect(resolveRequiredScenes(policy, ['docs/a.md', 'scripts/a.ts'], () => true).tests).toEqual([]);
 });
 
-const rule = { id: 'test', paths: ['src/'], scenes: ['z.test.ts', 'a.test.ts'] };
+const rule = { id: 'test', paths: ['src/'], scenes: [scene, 'a.test.ts'] };
 const parseRules = (rules: unknown[], pending: unknown[] = []) =>
   parsePathRequiredScenesPolicy(JSON.stringify({ schema: 1, rules, pending }));
 
 test('overlapping rules deduplicate and sort, pending is scoped to one scene', () => {
   const policy = parseRules([rule, { ...rule, id: 'also' }],
-    [{ scene: 'z.test.ts', cell: 'NEXT', on_missing: 'skip-until-present' }]);
+    [{ scene, cell: 'FLEET-E2E-INTEGRATION-SCENE', on_missing: 'skip-until-present' }]);
   const changed = ['src/a.ts', 'src/b.ts'];
-  expect(resolveRequiredScenes(policy, changed, () => true).tests).toEqual(['a.test.ts', 'z.test.ts']);
-  expect(resolveRequiredScenes(policy, changed, file => file !== 'z.test.ts').skipped).toEqual(['z.test.ts']);
+  expect(resolveRequiredScenes(policy, changed, () => true).tests).toEqual(['a.test.ts', scene]);
+  expect(resolveRequiredScenes(policy, changed, file => file !== scene).skipped).toEqual([scene]);
   expect(() => resolveRequiredScenes(policy, changed, () => false)).toThrow('Missing required scene: a.test.ts');
 });
 
@@ -75,29 +75,30 @@ test('changed-from reads CRLF and pending never permits a symlink', () => {
   try {
     const policy = join(root, PATH_REQUIRED_SCENES_POLICY_PATH);
     mkdirSync(dirname(policy), { recursive: true });
-    writeFileSync(policy, JSON.stringify(parseRules([{ ...rule, paths: ['src/a.ts'], scenes: ['z.test.ts'] }],
-      [{ scene: 'z.test.ts', cell: 'NEXT', on_missing: 'skip-until-present' }])));
+    writeFileSync(policy, JSON.stringify(parseRules([{ ...rule, paths: ['src/a.ts'], scenes: [scene] }],
+      [{ scene, cell: 'FLEET-E2E-INTEGRATION-SCENE', on_missing: 'skip-until-present' }])));
     const list = join(root, 'changed');
     writeFileSync(list, 'README.md\r\nsrc/a.ts\r\n');
     const lines: string[] = [];
     const run = () => runPathRequiredScenesCli(['--json', '--changed-from', list], root,
       { log: line => lines.push(line), error: line => lines.push(line) });
     expect(run()).toBe(0);
-    expect(JSON.parse(lines[0]!)).toMatchObject({ tests: [], skipped: ['z.test.ts'] });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ tests: [], skipped: [scene] });
     // git diff -z: raw non-ASCII bytes, NUL-separated. The only matching path is non-ASCII and deleted (never on disk):
     // the resolver matches changed names, it never stats them.
-    writeFileSync(policy, JSON.stringify(parseRules([{ ...rule, paths: ['src/'], scenes: ['z.test.ts'] }],
-      [{ scene: 'z.test.ts', cell: 'NEXT', on_missing: 'skip-until-present' }])));
+    writeFileSync(policy, JSON.stringify(parseRules([{ ...rule, paths: ['src/'], scenes: [scene] }],
+      [{ scene, cell: 'FLEET-E2E-INTEGRATION-SCENE', on_missing: 'skip-until-present' }])));
     writeFileSync(list, 'docs/x.md\0src/한글/지운 파일.ts\0');
     lines.length = 0;
     expect(run()).toBe(0);
-    expect(JSON.parse(lines[0]!)).toMatchObject({ matched: ['test'], skipped: ['z.test.ts'] });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ matched: ['test'], skipped: [scene] });
     lines.length = 0;
     writeFileSync(list, 'docs/title\nsrc/worker/fake.ts\0');
     expect(run()).toBe(0);
     expect(JSON.parse(lines[0]!)).toMatchObject({ matched: [], skipped: [] });
     lines.length = 0;
-    symlinkSync('missing', join(root, 'z.test.ts'));
+    mkdirSync(dirname(join(root, scene)), { recursive: true });
+    symlinkSync('missing', join(root, scene));
     expect(run()).toBe(1);
     expect(lines[0]).toContain('Symlink');
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -112,3 +113,13 @@ test('supervisors proof exercises the real resolver CLI in an isolated checkout'
     expect(events).toEqual(['missing', 'pending', 'unsafe', 'fleet', 'unrelated', 'worker', 'policy', 'unrelated', 'missing', 'delta', 'mixed', 'rename']);
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, loadRatchetPerTestTimeoutMs(resolve(import.meta.dir, '../..')));
+
+test('pending rejects an unrelated owner or scene', () => {
+  const chain = 'src/ux-sim/sim-world/fleet/capsule-e2e-chain.sim.test.ts';
+  for (const entry of [
+    { scene: chain, cell: 'NEXT', on_missing: 'skip-until-present' },
+    { scene: 'z.test.ts', cell: 'FLEET-E2E-INTEGRATION-SCENE', on_missing: 'skip-until-present' },
+  ]) {
+    expect(() => parseRules([{ ...rule, scenes: [entry.scene] }], [entry])).toThrow('Invalid pending scene');
+  }
+});

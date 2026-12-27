@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LLM-ACCOUNT-SELF-CHECK-LIVE-REST-C2": {
+      "expect": "green",
+      "reason": "BRD next and next-next round pull triggers on the explicit yellow-count lower-bound policy key ready_cells_min (NORMAL 20, ACCEL 25), settles directive-conformance row ts:2026-12-08T22:33:54Z, and fails loudly if the policy key is missing.",
+      "greenSince": "2026-12-25 LLM-ACCOUNT-SELF-CHECK-LIVE-REST-C2"
+    }
+  }
+}

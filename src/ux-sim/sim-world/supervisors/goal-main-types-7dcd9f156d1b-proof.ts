@@ -34,6 +34,7 @@ function contextTypeErrors(checkout: string): string[] {
     const modulePath = (name: string) => JSON.stringify(join(checkout, 'src/ux-sim/sim-world', `${name}.js`));
     virtual.set(join(checkout, `.sim-context-${index}.ts`), `
 import type { SimWorldScenario, SimWorldEngine } from ${modulePath('types')};
+import { join } from 'node:path';
 import { productReader } from ${modulePath('product-files')};
 import { createSimWorldRecorder } from ${modulePath('recorder')};
 declare const root: string, universeRoot: string, seed: number, world: string, engine: SimWorldEngine;

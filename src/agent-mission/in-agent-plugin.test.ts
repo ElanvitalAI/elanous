@@ -10,6 +10,9 @@ import { installPluginInsideAgent, parsePluginRef, type PluginDeps } from './in-
 import { runAgentMissionCliCommand } from './mission-cli.js';
 import { planDevPipeline, toAgentMissionSpec, type DevPipelineSpec, type ResolvedDevPlan } from '../self-dev/dev-pipeline.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
+import { useSignedInCodexAccount } from './codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 const req = { agent: 'codex' as const, plugin: 'job-coach', marketplace: 'elanous-test' };
 const ready = 'Codex\n› Ask a question';

@@ -19,7 +19,7 @@ export function judgeQueueObservation(input: {
   current: { queued: ReadonlySet<number>; inFlight: ReadonlySet<number> | null; completionRows: readonly string[] | null };
   now: number;
   treg: TregContext;
-}): { kind: 'approved'; treatment: Treatment; evidence: Evidence } | { kind: 'refused'; reason: string; signal?: TregOwnerSignal } {
+}): { kind: 'approved'; treatment: Treatment; evidence: Evidence } | { kind: 'refused'; reason: string; signal?: TregOwnerSignal; memorySignal?: boolean } {
   const { signature, evidence } = input.observation;
   const target = Number(signature.target);
   const source = observeRequeuedCar({ line: evidence.line, door: evidence.door, queued: new Set(), inFlight: new Set() }, target);
@@ -52,7 +52,18 @@ export function judgeQueueObservation(input: {
   if (!input.current.completionRows.includes(evidence.line)) return { kind: 'refused', reason: 'source-unavailable' };
   const memory = recall(signature, input.memory, input.memoryPolicy, input.now);
   if (memory.kind !== 'hit') return { kind: 'refused', reason: `memory-${memory.kind}` };
-  if (memory.row.body.grade !== 'auto') return { kind: 'refused', reason: 'memory-not-auto' };
+  const prior = memory.row.body.falsePositives === 1 && input.memoryPolicy.false_positive_demote > 1
+    ? recall(signature, input.memory.filter(row => {
+      const treatment = row.body.treatment as Partial<Treatment> | undefined;
+      return row.key !== memory.row.key || row.body.result !== 'false-positive'
+        || (treatment !== undefined && (treatment.action !== memory.row.body.treatment.action || treatment.undo !== memory.row.body.treatment.undo));
+    }), input.memoryPolicy, input.now)
+    : undefined;
+  if (memory.row.body.grade !== 'auto' && !(prior?.kind === 'hit' && prior.row.body.grade === 'auto'
+      && prior.row.body.treatment.action === memory.row.body.treatment.action
+      && prior.row.body.treatment.undo === memory.row.body.treatment.undo)) {
+    return { kind: 'refused', reason: 'memory-not-auto', ...(memory.row.body.grade === 'signal-only' && { memorySignal: true }) };
+  }
   if (!memory.row.body.simReplaySha || input.verifyReplay(memory.row.body.simReplaySha) !== true) return { kind: 'refused', reason: 'replay-unverified' };
   if (signature.zone !== 'queue' || memory.row.body.treatment.action !== 'requeue') return { kind: 'refused', reason: 'wrong-treatment' };
   const treatment: Treatment = { ...memory.row.body.treatment, target: signature.target, grade: 'auto' };
@@ -127,6 +138,9 @@ function deliverPendingAlerts(p: QueueImmunePorts, attempted: Set<string>): void
       if (c.meta.kind === 'failure-signature' && c.state !== 'resolved' && c.meta.alertSuppressed !== true && match && p.supervisor) {
         owner = p.supervisor;
         body = `Guardian could not verify requeue for PR #${match[1]}. Inspect the immune-queue receipt.`;
+      } else if (c.meta.memorySignal === true) {
+        const pr = (c.meta.signature as { target?: unknown } | undefined)?.target;
+        if (typeof pr === 'string') { owner = c.owner; body = `Immune memory is signal-only for PR #${pr}; automatic requeue was not attempted.`; }
       } else if (signal && typeof signal.owner === 'string' && typeof signal.reason === 'string') {
         const pr = (c.meta.signature as { target?: unknown } | undefined)?.target;
         if (typeof pr === 'string') { owner = signal.owner; body = `Treg blocked requeue for PR #${pr}: ${signal.reason}`; }
@@ -302,7 +316,7 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
       const { signal } = verdict;
       write(refusalId, `PR #${pr} requeue refused`, verdict.reason, {
         signature: observation.signature, evidence: observation.evidence, decision: 'refused', reason: verdict.reason,
-        ...(signal && { signal }),
+        ...(signal && { signal }), ...(verdict.memorySignal && { memorySignal: true }),
       });
       continue;
     }
@@ -320,8 +334,6 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
     const eventId = verified ? id : `${failureSignature}:${p.now.toISOString()}`;
     const memoryKey = signatureKey(observation.signature);
     const prior = cases.find(c => c.id === failureSignature);
-    const recentResolution = cases.some(c => c.meta.memoryKey === memoryKey && c.state === 'resolved'
-      && c.meta.kind === 'failure-signature' && Date.parse(c.updatedAt) >= sinceMs && Date.parse(c.updatedAt) <= nowMs);
     const meta = {
       failureSignature, memoryKey, memory: 'hit', llmCalls: 0,
       detectedAt: observation.evidence.observedAt,
@@ -338,7 +350,7 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
     } else if (!verified && !prior) {
       openCase(p.stateRoot, { domain: CASE_DOMAIN, id: failureSignature,
         subject: `PR #${pr} queue recovery failure`, owner: p.supervisor ?? qp.owner, slaMin: 60,
-        by: p.by, why: 'Requeue readback failed', meta: { kind: 'failure-signature', memoryKey, failureSignature, alertSuppressed: recentResolution } }, p.now);
+        by: p.by, why: 'Requeue readback failed', meta: { kind: 'failure-signature', memoryKey, failureSignature } }, p.now);
     }
     if (verified) res.recovered.push(pr); else res.refused.push({ pr, reason: 'requeue-unverified' });
   }

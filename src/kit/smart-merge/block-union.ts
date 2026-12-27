@@ -28,7 +28,7 @@ export function unionModeFor(path: string): UnionMode | null {
 export interface UnionBlock { lines: string[]; key: string }
 
 /** Per line: code with strings / comments removed, and whether the line ends at depth 0 in plain code · null = unbalanced. */
-function scanCode(lines: readonly string[]): { code: string[]; closed: boolean[] } | null {
+export function scanCode(lines: readonly string[]): { code: string[]; closed: boolean[] } | null {
   let depth = 0; let mode: 'code' | 'comment' | 'tpl' = 'code'; const tpl: number[] = [];
   const code: string[] = []; const closed: boolean[] = [];
   for (const line of lines) {

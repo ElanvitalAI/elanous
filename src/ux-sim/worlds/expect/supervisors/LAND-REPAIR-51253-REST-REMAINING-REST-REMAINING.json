@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-51253-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LAND-REPAIR-51253-REST-REMAINING-REST-REMAINING",
+      "reason": "The existing real landing tick proof remains valid for synthetic sealed receipts; this does not establish the remote pregate result."
+    }
+  }
+}

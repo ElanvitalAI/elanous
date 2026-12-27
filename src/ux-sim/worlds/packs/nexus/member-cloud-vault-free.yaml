@@ -1,5 +1,0 @@
-schema: 1
-world: nexus
-scenarios:
-  - id: MEMBER-CLOUD-VAULT-FREE
-    module: src/ux-sim/sim-world/nexus/member-cloud-vault-free.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BRD-FEEDS-THE-READY-LIST
+    module: src/ux-sim/sim-world/fleet/brd-feeds-the-ready-list.ts

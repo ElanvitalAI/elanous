@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5FA3A7D366503E9F7418-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-5FA3A7D366503E9F7418",
+      "reason": "The target test runs and typechecks; removing its readProduct context member reproduces the missing-property diagnostic."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: PROMISE-KEPT-CLEAR-SUITE-LARGE-HOST
+    module: src/ux-sim/sim-world/land/promise-kept-clear-suite-large-host.ts

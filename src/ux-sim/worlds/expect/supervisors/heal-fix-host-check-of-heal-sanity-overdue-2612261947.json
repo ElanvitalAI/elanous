@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-HEAL-SANITY-OVERDUE-2612261947": {
+      "expect": "green",
+      "greenSince": "2026-12-26 incident ledger busy replay",
+      "reason": "The host check retains a refused incident and visits another host; a stale empty ledger lock is reclaimed on retry."
+    }
+  }
+}

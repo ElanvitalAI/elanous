@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SAME-SERVER-BY-ITS-OTHER-NAME": {
+      "expect": "green",
+      "reason": "Unnamed retries compare machines through the server ledger; operator holds retain full names.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

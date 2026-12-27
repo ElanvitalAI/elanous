@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GITHUB-CALLING-TESTS-ZERO": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial: repair event, TDD ledger, preflight, and failure notification tests isolate gh, and prior draft tests inject offline lookups. Other GitHub caller tests remain."
+    }
+  }
+}

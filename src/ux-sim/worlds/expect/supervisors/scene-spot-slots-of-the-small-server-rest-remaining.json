@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-SPOT-SLOTS-OF-THE-SMALL-SERVER-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "SCENE-SPOT-SLOTS-OF-THE-SMALL-SERVER-REST-REMAINING",
+      "reason": "Real spot onboarding follows policy and memory; tracked shipped configuration and deployment files are checked for concrete generated spot names."
+    }
+  }
+}

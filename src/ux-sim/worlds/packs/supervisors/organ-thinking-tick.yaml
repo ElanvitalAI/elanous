@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ORGAN-THINKING-TICK
+    module: src/ux-sim/sim-world/supervisors/organ-thinking-tick.ts

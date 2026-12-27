@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CRED-RECIPE-CAPTURE-REQUIRED": {
+      "expect": "green",
+      "reason": "Recipes require capture and handle immediate handoff states.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

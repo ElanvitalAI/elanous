@@ -123,6 +123,7 @@ function lowerNodeToPwa(node: UiNodeSpec, snapshot: Readonly<Record<string, unkn
       };
     case 'sparkline':
     case 'bar':
+    case 'chart':
     case 'gauge':
     case 'canvas':
       return {

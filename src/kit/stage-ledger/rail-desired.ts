@@ -255,6 +255,8 @@ export interface RollbackDesiredShaOpts {
   readonly staleMs?: number;
   readonly lockHeld?: boolean;
   readonly fsOps?: RailFsOps;
+  /** The server stopped the install, not the commit: the same commit may be asked for again. */
+  readonly mayTryAgain?: boolean;
 }
 
 export type RollbackDesiredShaResult =
@@ -290,7 +292,7 @@ export function rollbackDesiredSha(opts: RollbackDesiredShaOpts): RollbackDesire
       startedAt: now.toISOString(),
       by: actor,
       hosts: prev.hosts,
-      ...(current?.sha ? { rolledBackFrom: current.sha } : {}),
+      ...(current?.sha && !opts.mayTryAgain ? { rolledBackFrom: current.sha } : {}),
     };
 
     try {
@@ -313,10 +315,18 @@ export function rollbackDesiredSha(opts: RollbackDesiredShaOpts): RollbackDesire
   }
 }
 
+export interface BuiltScreenPool {
+  offer(host: string): void;
+  decline(host: string): void;
+  reject(host: string): void;
+  nextOffer(): Promise<string | null>;
+}
+
 export interface HostInstallCall {
   readonly host: string;
   readonly sha: string;
   readonly env: Readonly<Record<string, string>>;
+  readonly screenPool?: BuiltScreenPool;
 }
 
 export interface HostInstallOutcome {

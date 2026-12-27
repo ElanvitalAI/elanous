@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { packPwaOutput } from './lib/pack-pwa-output.js';
+import { CLOSED_FOLDER, closedNames } from '../src/closed-folder.js';
 
 const checkoutRoot = resolve(import.meta.dir, '..');
 
@@ -69,6 +70,14 @@ export function buildRelease(opts: ReleaseOptions): ReleaseResult {
     // Re-verify after bun pm pack because a prepack hook may have altered apps/pwa/out before it is copied into elanous.tgz.
     assertOwnScreen(root);
     packPwaOutput(root, join(out, 'elanous.tgz'));
+    const listed = spawnSync('tar', ['-tzf', 'elanous.tgz'], { cwd: out, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    if (listed.status !== 0) throw new Error(`the packed files could not be listed: ${listed.error?.message ?? listed.stderr.trim()}`);
+    const closed = closedNames(listed.stdout.split('\n')).filter((name) => !name.endsWith('/'));
+    if (closed.length) throw new Error(`${CLOSED_FOLDER}/ never ships, but the package holds ${closed.length} of its files: ${closed.slice(0, 3).join(', ')}`);
+    const worlds = listed.stdout.split('\n')
+      .map((name) => name.replace(/^\.\//, ''))
+      .filter((name) => name.startsWith('package/src/ux-sim/worlds/') && !name.endsWith('/'));
+    if (worlds.length) throw new Error(`src/ux-sim/worlds/ never ships to customers, but the package holds ${worlds.length} of its files: ${worlds.slice(0, 3).join(', ')}`);
   } catch (error) {
     if (!hadOut) rmSync(out, { recursive: true, force: true });
     else rmSync(join(out, 'elanous.tgz'), { force: true });

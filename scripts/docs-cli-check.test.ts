@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { oldFormText } from '../src/graph-v2/graph-document.js';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -151,7 +152,7 @@ describe('docs-cli-check — 문서의 elanous 호출을 실제 CLI 에 대조',
     const repo = resolve(import.meta.dir, '..');
     const file = 'release/public/docs/loop-agents.md';
     const doc = readFileSync(resolve(repo, file), 'utf8');
-    const graph = readFileSync(resolve(repo, 'graphs/orchestrator/orchestrator.yaml'), 'utf8');
+    const graph = oldFormText(readFileSync(resolve(repo, 'graphs/orchestrator/orchestrator.yaml'), 'utf8'), resolve(repo, 'graphs/orchestrator/orchestrator.yaml'));
     const stages = ['intake', 'split', 'place', 'delegate', 'reconcile', 'report'];
     for (const stage of stages) expect(graph).toContain(`node_id: ${stage}`);
     expect(doc).toContain(`**${stages.join(' → ')}**`);

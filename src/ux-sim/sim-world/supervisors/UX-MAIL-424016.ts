@@ -21,7 +21,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const port = ctx.recorder.wrapSeams({
       unread: () => [mail, other],
       reply: (_to: string, _from: string, _body: string, id: number) => { replies.push(id); },
-      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'UX' && id === mail.id && options?.seenRequired === true; },
+      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'UX' && id === mail.id; },
       fileGoal: (id: string, _title: string, owner: string, source: number, goalBody: string, claim: string) => { goals.push({ id, owner, source, body: goalBody, claim }); return id; },
     });
     const now = new Date('2026-12-17T20:44:00Z');
@@ -41,12 +41,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!opened.opened.length || opened.holes[0]?.owner !== 'UX') return { ok: false, diff: 'UX incident missing' };
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    const goal = goals[0];
-    const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === 'ux:mail#424016');
-    if (!seen || replies.filter(id => id === mail.id).length !== 1 || goals.length !== 2 || goal?.id !== 'UX-MAIL-424016' || goal.owner !== 'UX' || goal.source !== mail.id || goal.claim !== `[WORK-STIMULUS-PULL mail#424016] ${body}` || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'verified') return { ok: false, diff: 'incident not delegated exactly once' };
-    if (goals[1]?.body !== other.body) return { ok: false, diff: 'guidance leaked to unrelated incident' };
-    const guidance = goal.body.slice(body.length);
-    if (!goal.body.startsWith(body + '\n\n') || !['msg:424016', 'SOLAR-ONBOARDING-OPENROUTER', '원장', '0.4.19', 'DSP', '자극', '온보딩', '원인 정상화를 확인한 뒤에만', 'resolve', '미결'].every(s => guidance.includes(s))) return { ok: false, diff: 'missing recovery and safe resolution guidance' };
+    const rows = readRx(prescriptionsPath(ctx.universeRoot, organ.id));
+    const row = rows.find(r => r.id === 'ux:mail#424016');
+    const otherRow = rows.find(r => r.id === `ux:mail#${other.id}`);
+    if (seen || replies.includes(mail.id) || goals.length || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'open' || row.symptom !== `mail #424016 from WORK-STIMULUS-PULL: ${body.slice(0, 160)}` || !row.why?.includes('cause not known')) return { ok: false, diff: 'expected unread mail and an open fleet row without a cell' };
+    if (otherRow?.status !== 'open' || otherRow.door !== 'fleet-goal' || otherRow.symptom !== `mail #${other.id} from WORK-STIMULUS-PULL: ${other.body.slice(0, 160)}` || otherRow.why !== 'cause not known') return { ok: false, diff: 'guidance leaked to unrelated incident' };
+    const guidance = row.why ?? '';
+    if (!['msg:424016', 'SOLAR-ONBOARDING-OPENROUTER', '원장', '0.4.19', 'DSP', '자극', '온보딩', '원인 정상화를 확인한 뒤에만', 'resolve', '미결'].every(s => guidance.includes(s))) return { ok: false, diff: 'missing recovery and safe resolution guidance' };
     // A verified handoff and an incomplete board read must both leave the incident open.
     sync(io, [], now, stimulus, false);
     const incident = () => readIncidents(io).find(row => row.key === key);

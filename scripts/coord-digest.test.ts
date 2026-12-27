@@ -33,9 +33,18 @@ function fixture(version = devVersion().replace(/-dev\.\d+$/, '')) {
   return { home, coord, history, at };
 }
 
+function childEnv(home: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
+  delete env.ELANOUS_STATE_DIR;
+  delete env.ELANOUS_STATE_DIR_SOURCE;
+  delete env.ELANOUS_HQ_UNIVERSE;
+  delete env.ELANOUS_CONFIG_DIR;
+  return env;
+}
+
 function run(home: string, ...args: string[]) {
   return Bun.spawnSync(['bun', join(import.meta.dir, 'coord-digest.ts'), '--track', 'MK', ...args], {
-    cwd: home, env: { ...process.env, HOME: home }, stdout: 'pipe', stderr: 'pipe',
+    cwd: home, env: childEnv(home), stdout: 'pipe', stderr: 'pipe',
   });
 }
 
@@ -203,14 +212,17 @@ describe('coord digest', () => {
     expect(digest.cells.map((cell: { id: string }) => cell.id)).not.toContain('K14');
     expect(digest.cells.map((cell: { id: string }) => cell.id)).not.toContain('K16');
     expect(existsSync(join(coord, 'MK-digest-cursor'))).toBe(true);
-    const logs = readFileSync(join(home, '.elanous', 'debug', 'latest'), 'utf8');
+    const logPath = existsSync(join(home, '.elanous', 'debug', 'latest'))
+      ? join(home, '.elanous', 'debug', 'latest')
+      : join(home, 'log', 'latest');
+    const logs = readFileSync(logPath, 'utf8');
     expect(logs.split('\n').filter(Boolean).map((line) => JSON.parse(line)).find((row) => row.category === 'coord.digest' && row.event === 'built')?.data).toMatchObject({ track: 'MK', reports: 2, cells: 3, statusChanges: 1 });
   });
 
   test('같은 자리 요약 둘이 동시에 돌아도 보고를 두 번 세지 않는다 (round 2 must-fix · 실행 간 잠금)', async () => {
     const { home } = fixture();
     const spawn = () => Bun.spawn(['bun', join(import.meta.dir, 'coord-digest.ts'), '--track', 'MK', '--json'], {
-      cwd: home, env: { ...process.env, HOME: home }, stdout: 'pipe', stderr: 'pipe',
+      cwd: home, env: childEnv(home), stdout: 'pipe', stderr: 'pipe',
     });
     const [a, b] = [spawn(), spawn()];
     const [outA, outB] = await Promise.all([new Response(a.stdout).text(), new Response(b.stdout).text()]);

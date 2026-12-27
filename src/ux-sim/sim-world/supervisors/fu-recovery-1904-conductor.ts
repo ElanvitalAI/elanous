@@ -12,7 +12,7 @@ export async function conductorProof(root: string, cell: string = CELL): Promise
   const now = new Date('2026-12-23T12:00:00Z');
   const goal: GoalRow = { id: cell, version: '0.4.25', kind: 'implement', world: 'ops', priority: 'P0', title: cell,
     done: 'Investigate the reported failure, repair its cause and verify with a regression test.', route: 'goal', why: 'failure',
-    status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [], goal: 'Repair the reported failure.', brain: 'template' };
+    status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [], files: ['src/kit/review-loop/fleet.ts'], goal: 'Repair the reported failure.', brain: 'template' };
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [cell]: goal }, batches: {}, pregates: {} }));
   const launched: { host: string; batch: string; ids: string[] }[] = [];
   let reply: string | null = null;

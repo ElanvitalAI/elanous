@@ -1,0 +1,78 @@
+# EVERY-ASIDE-ABILITY-HAS-OURS (0.4.30 · P0)
+# Canonical comparison list of Aside abilities vs Elanous equivalents.
+# ONE reader: src/browser-world/aside-ability-table.ts.
+# A row is marked demonstrated=yes ONLY when its named command exists AND its named SimKit scene has expect=green.
+version: 1
+
+abilities:
+  - id: user-signin-session
+    aside: "User signed-in browser session"
+    ours: "Per-site session import & isolated profile box"
+    command: "browser import_session"
+    scene: "browser/BROWSER-SAVED-SIGNIN-ASKS-IN-THE-CHAT"
+
+  - id: agent-workspace-isolation
+    aside: "Per-session agent workspace isolation"
+    ours: "Separate human and agent tabs with space isolation"
+    command: "browser open"
+    scene: "browser/BROWSER-AGENT-PROFILE-ISOLATION-DEFAULT"
+
+  - id: live-view-handoff
+    aside: "Live view and person handoff / takeover"
+    ours: "BrowserPane Take over / Done and automatic wall handoff"
+    command: "browser handoff"
+    scene: "browser/BROWSER-SIGN-IN-IS-THE-PERSONS-TURN"
+
+  - id: secrets-vault
+    aside: "Vault secret injection without exposing values"
+    ours: "capture_secret and fill_credential in isolated world"
+    command: "browser capture_secret"
+    scene: "browser/BROWSER-CAPTURE-SECRET-MASK"
+
+  - id: task-memory
+    aside: "Visit memory per task"
+    ours: "Local task-labelled site recall"
+    command: "browser recall"
+    scene: "browser/BROWSER-BOOKMARK-HISTORY-MEMORY"
+
+  - id: remote-host
+    aside: "Remote host execution (--host)"
+    ours: "Fleet parallel browser workers across registered hosts"
+    command: "work browser fleet"
+    scene: "browser/BROWSER-OFFICE-REMOTE-WIN-DOOR"
+
+  - id: developer-surface
+    aside: "CLI, MCP, and scriptable REPL"
+    ours: "browser run / steps CLI and MCP tools"
+    command: "browser run"
+    scene: "browser/BROWSER-RUN-SCRIPT-ONE-SHOT"
+
+  - id: extensions
+    aside: "Chrome extension support"
+    ours: "Extension allow/block policy and companion bridge"
+    command: "work browser companion"
+    scene: "browser/BROWSER-EXT-ALLOW-BLOCK-LIST"
+
+  - id: download-upload
+    aside: "File download and upload"
+    ours: "Consent-gated file upload and tracked downloads"
+    command: "browser upload"
+    scene: "browser/BROWSER-FILES-IN-AND-OUT"
+
+  - id: multi-tab
+    aside: "Multi-tab orchestration"
+    ours: "Multi-tab agent orchestration and comparison"
+    command: "browser tabs"
+    scene: "browser/BROWSER-MULTI-TAB-ORCHESTRATE"
+
+  - id: task-control
+    aside: "Steer, queue, stop, and resume a running task"
+    ours: "Pending task control implementation"
+    command: null
+    scene: null
+
+  - id: private-window
+    aside: "Private window leaving no cookie, history, or saved sign-in"
+    ours: "Pending ephemeral private window implementation"
+    command: null
+    scene: null

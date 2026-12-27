@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -677,7 +678,7 @@ test('SIM GRAPH-HEAL-EVIDENCE-FU: a repair node that fails never reaches reverif
 
 test('GRAPH-HEAL-EVIDENCE-FU: the heal standard declares collect breakage to the human observer', () => {
   const file = join(import.meta.dir, '../../graphs/heal/heal-loop.yaml');
-  const source = readFileSync(file, 'utf8');
+  const source = oldFormText(readFileSync(file, 'utf8'), file);
   const parsed = parseGraphTemplateYaml(source, 'heal-loop.yaml');
   expect(parsed.errors).toEqual([]);
   const manifest = graphHealManifest(file, 'heal-loop');

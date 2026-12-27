@@ -14,6 +14,7 @@ test('one voice → one card through the live dictation entry', async () => {
       expect(await scenario.run({
         world: 'supervisors', scenarioId: scenario.id, engine: 'legacy', seed, universeRoot,
         random: () => 0, device: () => { throw new Error('no device'); },
+        readProduct: () => { throw new Error('Unexpected product read'); },
         recorder: { event(name: string) { events.push(name); } } as unknown as SimWorldScenarioContext['recorder'],
       })).toEqual({ ok: true });
     }

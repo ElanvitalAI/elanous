@@ -1,0 +1,18 @@
+# MEMBER-WEB-PUBLISH — a member's page on <page>--<handle>.elanous.app, its versions, and what visitors send.
+# Pages, monthly transfer and days kept are plan values (perk site_*), not here.
+version: 1
+max_bundle_bytes: 26214400       # one version, 25 MB
+max_files: 200
+max_header_bytes: 262144         # list of files and parts in front of the bytes
+max_message_bytes: 8192          # one booking or request, before it is locked
+messages_per_minute: 20          # one page
+messages_per_day: 500            # one page
+message_keep_days: 30            # locked message the owner's computer has not fetched
+remind_after_hours: 24           # unread that long: one mail a day with the number only
+last_reminder_days: 7            # said again this long before a message ends
+trash_days: 7                    # a removed page can come back this long
+reservation_hours: 24            # an upload that never finished
+report_window_hours: 24          # reports are counted over this long
+report_places_to_pause: 5        # that many different networks close the page until a person looks; service_setting 'site' overrides it
+report_mail_gap_minutes: 60      # one page: at most one mail in this long
+large_file_bytes: 5242880        # 5 MB: what waits until tomorrow once all members together sent service_setting 'egress'.dailyBytes; small pages stay open

@@ -50,9 +50,9 @@ test('the rail is ten emoji items in order — Rooms disabled, Settings at the b
 test('older destinations stay inside Home · Chat · Design · Apps · Settings (Figma E) and light their owner', () => {
   const rows = desktopRailRows(tree, { advanced: false });
   const inside = Object.fromEntries([...rows.top, ...rows.bottom].filter((row) => row.inside.length > 0).map((row) => [row.entry.id, row.inside.map((e) => e.route)]));
-  expect(inside).toEqual({ home: ['/overview', '/work', '/copilot'], chats: ['/project'], design: ['/design-check'], apps: ['/agents'], settings: ['/space'] });
-  expect(['/overview', '/work', '/copilot', '/project', '/design-check', '/agents', '/space', '/home', '/rooms', '/design'].map((route) => desktopRailOwner(tree, route)?.id))
-    .toEqual(['home', 'home', 'home', 'chats', 'design', 'apps', 'settings', 'home', 'rooms', 'design']);
+  expect(inside).toEqual({ home: ['/overview', '/work', '/copilot'], chats: ['/bots', '/project'], design: ['/design-check'], apps: ['/agents'], settings: ['/space'] });
+  expect(['/overview', '/work', '/copilot', '/bots', '/project', '/design-check', '/agents', '/space', '/home', '/rooms', '/design'].map((route) => desktopRailOwner(tree, route)?.id))
+    .toEqual(['home', 'home', 'home', 'chats', 'chats', 'design', 'apps', 'settings', 'home', 'rooms', 'design']);
   expect(desktopRailOwner(tree, '/ops/release')).toBeUndefined();
   // Advanced adds the hidden routes as their own rows after the ten, never inside another item.
   const advanced = desktopRailRows(tree, { advanced: true });

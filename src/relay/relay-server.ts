@@ -1,3 +1,7 @@
+import { visitorAddress } from "./published-sites.js";
+import { enrollmentPolicy } from './enrollment-policy.js';
+import capacityPolicy from '../../graphs/policies/relay-capacity.yaml';
+import { handleVisitorPage } from './handle-visitor-page.js';
 import { OTP_RELAY_PATH } from "../browser-shared/otp-relay.js";
 import { createBrowserOtpFeed } from "./browser-otp-feed.js";
 import { isBareForwardedApiPath } from "./bare-surface.js";
@@ -28,7 +32,6 @@ import {
 } from "./mux.js";
 import {
   buildPublicDispatchRoutes,
-  type createPublicHomeDispatch,
   type PublicDispatchRoute,
 } from "./public-dispatch.js";
 import { isAnonymousPublicAppRead } from "./public-app-read.js";
@@ -78,6 +81,34 @@ const MAX_CLIENTS_PER_SERVER = 8;
 // Keep the independent private WebSocket client limit at eight.
 // Source: OP #92435 approves a bounded 64-slot public cap for KAIST-APP-SERVE-LOAD-50.
 const MAX_PUBLIC_REQUESTS_PER_SERVER = 64;
+// Per request: at most 1 MiB input plus a 256 KiB response-stream allowance.
+// 128 global and 8 per member bound these allowances to 160 MiB and 10 MiB respectively.
+const relayCapacity = capacityPolicy as unknown as { version: number; publicStreams: number; publicStreamsPerMember: number; publicFrameBytes: number;
+  pausedIngressBytes: number; pausedIngressPerMember: number; legacyOutboundBytes: number; legacyOutboundPerMember: number;
+  socketBufferBytes: number; sockets: number; socketsPerMember: number; hostBufferBytes: number; hostSlots: number; hostsPerMember: number; hostControlHeadroomBytes: number };
+if (relayCapacity.version !== 1 || ![relayCapacity.publicStreams, relayCapacity.publicStreamsPerMember, relayCapacity.publicFrameBytes,
+  relayCapacity.pausedIngressBytes, relayCapacity.pausedIngressPerMember, relayCapacity.legacyOutboundBytes, relayCapacity.legacyOutboundPerMember,
+  relayCapacity.socketBufferBytes, relayCapacity.sockets, relayCapacity.socketsPerMember, relayCapacity.hostBufferBytes,
+  relayCapacity.hostSlots, relayCapacity.hostsPerMember, relayCapacity.hostControlHeadroomBytes].every(value => Number.isSafeInteger(value) && value > 0)
+  || relayCapacity.socketBufferBytes < MAX_FRAME_BYTES || relayCapacity.hostControlHeadroomBytes >= relayCapacity.hostBufferBytes)
+  throw new Error('invalid relay capacity policy');
+const MAX_PACED_PUBLIC_STREAMS = relayCapacity.publicStreams;
+const MAX_PACED_PUBLIC_STREAMS_PER_MEMBER = relayCapacity.publicStreamsPerMember;
+const MAX_PACED_PUBLIC_FRAME_BYTES = relayCapacity.publicFrameBytes;
+// Separate allowance for already-received client ciphertext while TCP is paused.
+const MAX_PAUSED_INGRESS_BYTES = relayCapacity.pausedIngressBytes;
+const MAX_PAUSED_INGRESS_PER_MEMBER = relayCapacity.pausedIngressPerMember;
+const MAX_LEGACY_OUTBOUND_BYTES = relayCapacity.legacyOutboundBytes;
+const MAX_LEGACY_OUTBOUND_PER_MEMBER = relayCapacity.legacyOutboundPerMember;
+// A legacy encrypted frame cannot be split by the relay. Reserve one maximum
+// frame per client while bounding the aggregate independently of host sockets.
+const MAX_PACED_SOCKET_BUFFER = relayCapacity.socketBufferBytes;
+const MAX_PACED_SOCKETS = relayCapacity.sockets;
+const MAX_PACED_SOCKETS_PER_MEMBER = relayCapacity.socketsPerMember;
+const MAX_PACED_HOST_BUFFER = relayCapacity.hostBufferBytes;
+const MAX_PACED_HOST_SLOTS = relayCapacity.hostSlots;
+const MAX_PACED_HOSTS_PER_MEMBER = relayCapacity.hostsPerMember;
+const HOST_CONTROL_HEADROOM = relayCapacity.hostControlHeadroomBytes;
 // Source: #36294 relay member gate; the cap covers the existing public burst,
 // eight private clients and one host without unbounded Nexus introspection.
 const MAX_MEMBER_CHECKS =
@@ -90,9 +121,17 @@ const AUTH_TIMEOUT_MS = 10_000;
 
 export type RelayTrafficCapConfig =
   | {
+      readonly localizedRefusals?: true;
+      readonly exemptListedOwners?: true;
+      readonly pacedHostFrames?: true;
       readonly free: {
         readonly memberBytesPerMinute: number;
         readonly connectionBytesPerMinute: number;
+        readonly monthBytes?: number;
+        readonly slowBytesPerSecond?: number;
+        readonly slowBurstBytes?: number;
+        readonly slowDayBytes?: number;
+        readonly slowestBytesPerSecond?: number;
       };
     }
   | { readonly mode: "measure-only" };
@@ -113,6 +152,11 @@ export interface RelayTrafficUsage {
   readonly egressBytes: number;
 }
 export interface RelayTrafficStore {
+  combinedMonthUsage?(memberId: string, month: string): number;
+  slowDayUsage?(memberId: string, minute: number): number;
+  claimNear?(memberId: string, month: string): boolean;
+  stageNear?(memberId: string, month: string): boolean;
+  useNonblockingWrites?(): void;
   read(
     memberId: string,
     minute: number,
@@ -125,8 +169,13 @@ export interface RelayTrafficStore {
       readonly minute: number;
       readonly direction: RelayTrafficDirection;
       readonly bytes: number;
+      readonly trafficClass?: "text" | "bulk";
+      /** Count accepted bytes toward the Korean day spent in monthly slow mode. */
+      readonly monthlySlow?: boolean;
     },
     memberLimit?: number,
+    connectionLimit?: number,
+    textLimit?: number,
   ): {
     readonly status: "allowed" | "limited";
     readonly usage: {
@@ -285,20 +334,45 @@ export function loadRelayTrafficCap(path: string): RelayTrafficCapConfig {
   ) {
     return { mode: "measure-only" };
   }
-  if (Object.keys(parsed).join() !== "free")
+  const keys = Object.keys(parsed);
+  if (!keys.includes("free") || keys.some(key => !["free", "localizedRefusals", "exemptListedOwners", "pacedHostFrames"].includes(key)))
+    throw new Error("invalid relay traffic cap config");
+  const flags = parsed as { localizedRefusals?: unknown; exemptListedOwners?: unknown; pacedHostFrames?: unknown };
+  if ((keys.includes("localizedRefusals") && flags.localizedRefusals !== true) ||
+      (keys.includes("exemptListedOwners") && flags.exemptListedOwners !== true) ||
+      (keys.includes("pacedHostFrames") && flags.pacedHostFrames !== true))
     throw new Error("invalid relay traffic cap config");
   const free = (parsed as { free?: unknown }).free;
   if (
     !free ||
     typeof free !== "object" ||
     Array.isArray(free) ||
-    Object.keys(free).sort().join() !==
-      "connectionBytesPerMinute,memberBytesPerMinute"
+    Object.keys(free).some(key => !["connectionBytesPerMinute", "memberBytesPerMinute", "monthBytes", "slowBytesPerSecond", "slowBurstBytes", "slowDayBytes", "slowestBytesPerSecond"].includes(key))
   ) {
     throw new Error("invalid relay traffic cap config");
   }
+  const rawFree = free as Record<string, unknown>;
+  const monthKeys = ["monthBytes", "slowBytesPerSecond", "slowBurstBytes", "slowDayBytes", "slowestBytesPerSecond"] as const;
+  const enabled = flags.pacedHostFrames === true || monthKeys.some(key => key in rawFree);
+  const monthly = {
+    monthBytes: 'monthBytes' in rawFree ? rawFree.monthBytes : enrollmentPolicy.freeMonthlyBytes,
+    slowBytesPerSecond: 'slowBytesPerSecond' in rawFree ? rawFree.slowBytesPerSecond : enrollmentPolicy.freeSlowBytesPerSecond,
+    slowBurstBytes: 'slowBurstBytes' in rawFree ? rawFree.slowBurstBytes : enrollmentPolicy.freeSlowBurstBytes,
+    slowDayBytes: 'slowDayBytes' in rawFree ? rawFree.slowDayBytes : enrollmentPolicy.freeSlowDayBytes,
+    slowestBytesPerSecond: 'slowestBytesPerSecond' in rawFree ? rawFree.slowestBytesPerSecond : enrollmentPolicy.freeSlowestBytesPerSecond,
+  };
+  const monthValid = enabled && monthKeys.every(key => typeof monthly[key] === "number" && Number.isSafeInteger(monthly[key]) && (monthly[key] as number) > 0)
+    && (monthly.slowestBytesPerSecond as number) <= (monthly.slowBytesPerSecond as number);
+  if (!monthValid) debug.log("relay.traffic", "month-limit-disabled", {});
   const config = {
-    free: free as Extract<RelayTrafficCapConfig, { free: unknown }>["free"],
+    free: {
+      memberBytesPerMinute: rawFree.memberBytesPerMinute as number,
+      connectionBytesPerMinute: rawFree.connectionBytesPerMinute as number,
+      ...(monthValid ? monthly as Record<typeof monthKeys[number], number> : {}),
+    },
+    ...(flags.localizedRefusals === true ? { localizedRefusals: true as const } : {}),
+    ...(flags.exemptListedOwners === true ? { exemptListedOwners: true as const } : {}),
+    ...(flags.pacedHostFrames === true || monthValid ? { pacedHostFrames: true as const } : {}),
   };
   createRelayTrafficMeter(config);
   return config;
@@ -309,10 +383,14 @@ export function createRelayTrafficMeter(
   config: RelayTrafficCapConfig,
   now: () => number = Date.now,
   store?: RelayTrafficStore,
+  failureTolerant = false,
+  deferNear = false,
 ) {
   const limits = "free" in config ? config.free : undefined;
   const memberBytesPerMinute = limits?.memberBytesPerMinute;
   const connectionBytesPerMinute = limits?.connectionBytesPerMinute;
+  const paced = "free" in config && config.pacedHostFrames === true;
+  const textShare = paced && memberBytesPerMinute !== undefined ? Math.max(1, Math.floor(memberBytesPerMinute / 20)) : undefined;
   if (
     limits &&
     ![memberBytesPerMinute, connectionBytesPerMinute].every(
@@ -322,6 +400,9 @@ export function createRelayTrafficMeter(
   ) {
     throw new Error("invalid relay traffic cap config");
   }
+  // A text share must fit at least one ordinary encrypted control frame.
+  if (paced && (memberBytesPerMinute === undefined || memberBytesPerMinute < 5120 || connectionBytesPerMinute === undefined || connectionBytesPerMinute < 256))
+    throw new Error("paced relay traffic limits are too small");
   if (
     !limits &&
     (!("mode" in config) || config.mode !== "measure-only" || !store)
@@ -329,8 +410,21 @@ export function createRelayTrafficMeter(
     throw new Error("measure-only relay traffic requires a ledger");
   }
   let minute = -1;
+  const monthTiers = new Map<string, "free" | "unlimited">();
+  type MonthlyState = { month: string; total: number; day: number; dayBytes: number; tokens: number; at: number; refreshed: number; slow: boolean };
+  const monthly = new Map<string, MonthlyState>();
+  const reservations = new Map<string, { memberId: string; connectionId: string; direction: RelayTrafficDirection; month: string; bytes: number; reserved: number; touched: number }>();
+  const monthEnabled = !!(limits?.monthBytes && limits.slowBytesPerSecond && limits.slowBurstBytes && limits.slowDayBytes && limits.slowestBytesPerSecond && store?.combinedMonthUsage && store.slowDayUsage);
+  if (failureTolerant || monthEnabled) store?.useNonblockingWrites?.();
+  const deferredCharges = new Map<string, Parameters<RelayTrafficStore["charge"]>[0]>();
+  let ledgerFailed = false;
+  const lastNotice = new Map<string, string>();
+  const noticeRetry = new Set<string>();
+  let noticeFailureLogged = false;
+  let noticeListener: ((memberId: string, state: "ok" | "near" | "slow", endsAt: string) => void) | undefined;
   const members = new Map<string, number>();
   const connections = new Map<string, number>();
+  const textUsage = new Map<string, number>();
   const usage = new Map<
     string,
     { ingressBytes: number; egressBytes: number }
@@ -342,51 +436,198 @@ export function createRelayTrafficMeter(
       minute = current;
       members.clear();
       connections.clear();
+      textUsage.clear();
       usage.clear();
     }
   };
+  const publishStatus = (memberId: string, state: MonthlyState) => {
+    const shifted = new Date(now() + 9 * 60 * 60_000);
+    if (shifted.toISOString().slice(0, 7) !== state.month) return;
+    const status = monthTiers.get(memberId) === "unlimited" ? "ok"
+      : state.total >= limits!.monthBytes! ? "slow"
+      : state.total >= limits!.monthBytes! * 0.8 ? "near" : "ok";
+    const noticeKey = `${state.month}:${status}`;
+    if (lastNotice.get(memberId) === noticeKey) return;
+    let announce = true;
+    let noticeRecorded = true;
+    if (status === "near" && deferNear && store?.stageNear) {
+      try { store.stageNear(memberId, state.month); announce = false; }
+      catch { announce = false; noticeRecorded = false; }
+    } else if (status === "near" && store?.claimNear) {
+      try { announce = store.claimNear(memberId, state.month); }
+      catch { announce = false; noticeRecorded = false; }
+    }
+    if (announce) {
+      const endsAt = new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, 1) - 9 * 60 * 60_000).toISOString();
+      noticeListener?.(memberId, status, endsAt);
+    }
+    if (noticeRecorded) {
+      noticeRetry.delete(memberId);
+      if (noticeRetry.size === 0) noticeFailureLogged = false;
+      lastNotice.set(memberId, noticeKey);
+    } else {
+      noticeRetry.add(memberId);
+      if (!noticeFailureLogged) debug.log("relay.traffic", "notice-ledger-unavailable", {});
+      noticeFailureLogged = true;
+    }
+  };
   return {
+    flushDeferred(): void {
+      if (!store || (deferredCharges.size === 0 && noticeRetry.size === 0)) return;
+      try {
+        const recovered = new Set<string>();
+        for (const [key, deferred] of deferredCharges) {
+          store.charge(deferred);
+          deferredCharges.delete(key);
+          recovered.add(deferred.memberId);
+        }
+        ledgerFailed = false;
+        for (const memberId of new Set([...recovered, ...noticeRetry])) {
+          const state = monthly.get(memberId);
+          if (state) publishStatus(memberId, state);
+        }
+      } catch {
+        if (!ledgerFailed) debug.log("relay.traffic", "ledger-unavailable", {});
+        ledgerFailed = true;
+      }
+    },
+    onNotice(listener: (memberId: string, state: "ok" | "near" | "slow", endsAt: string) => void): void {
+      noticeListener = listener;
+    },
+    deliverClaimedNear(memberId: string, monthKey: string): void {
+      const shifted = new Date(now() + 9 * 60 * 60_000);
+      if (shifted.toISOString().slice(0, 7) !== monthKey) return;
+      const endsAt = new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, 1) - 9 * 60 * 60_000).toISOString();
+      noticeListener?.(memberId, "near", endsAt);
+      const state = monthly.get(memberId);
+      if (monthTiers.get(memberId) === "unlimited") noticeListener?.(memberId, "ok", endsAt);
+      else if (state && limits?.monthBytes && state.total >= limits.monthBytes) noticeListener?.(memberId, "slow", endsAt);
+    },
+    /** The end of the slow state, for a computer that connects while its member is already in it. */
+    slowUntil(memberId: string): string | undefined {
+      if (!monthEnabled || monthTiers.get(memberId) === "unlimited") return undefined;
+      const shifted = new Date(now() + 9 * 60 * 60_000);
+      try {
+        if (store!.combinedMonthUsage!(memberId, shifted.toISOString().slice(0, 7)) < limits!.monthBytes!) return undefined;
+      } catch { return undefined; } // An unreadable ledger never tells a person that the limit is reached.
+      return new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, 1) - 9 * 60 * 60_000).toISOString();
+    },
+    setMonthLimit(memberId: string, tier: "free" | "unlimited"): void {
+      monthTiers.set(memberId, tier);
+    },
     charge(
       memberId: string | null | undefined,
       connectionId: string,
       bytes: number,
       direction: RelayTrafficDirection = "ingress",
+      trafficClass: "text" | "bulk" = "bulk",
     ): "allowed" | "limited" | "member-required" | "ledger-unavailable" {
       if (!memberId) return "member-required";
       if (
         !connectionId ||
         !Number.isSafeInteger(bytes) ||
         bytes < 0 ||
-        !["ingress", "egress"].includes(direction)
+        !["ingress", "egress"].includes(direction) ||
+        !["text", "bulk"].includes(trafficClass)
       ) {
         throw new Error("invalid relay traffic measurement");
       }
       rollWindow();
+      const current = now();
+      const shifted = new Date(current + 9 * 60 * 60_000);
+      const monthKey = shifted.toISOString().slice(0, 7);
+      const day = Math.floor((current + 9 * 60 * 60_000) / 86_400_000);
+      let state = monthly.get(memberId);
+      if (monthEnabled && (!state || state.month !== monthKey)) {
+        try {
+          state = { month: monthKey, total: store!.combinedMonthUsage!(memberId, monthKey), day,
+            dayBytes: store!.slowDayUsage!(memberId, minute), tokens: limits!.slowBurstBytes!, at: current, refreshed: current, slow: false };
+          monthly.set(memberId, state);
+        } catch { state = undefined; }
+      }
+      if (monthEnabled && state) {
+        if (state.day !== day) {
+          try { state.dayBytes = store!.slowDayUsage!(memberId, minute); state.day = day; state.at = current; state.tokens = Math.min(state.tokens, limits!.slowBurstBytes!); }
+          catch { /* Retain the last known daily total until the ledger recovers. */ }
+        }
+        if (current - state.refreshed >= 1000) {
+          try { state.total = Math.max(state.total, store!.combinedMonthUsage!(memberId, monthKey)); state.refreshed = current; }
+          catch { /* Retain the last known monthly total until the ledger recovers. */ }
+        }
+      }
+      const monthlySlow = !!(monthEnabled && state && state.total >= limits!.monthBytes! && monthTiers.get(memberId) !== "unlimited");
+      if (state && state.slow !== monthlySlow) {
+        state.slow = monthlySlow;
+        state.tokens = limits!.slowBurstBytes!;
+        state.at = current;
+      }
+      const reservationKey = JSON.stringify([memberId, connectionId, direction]);
+      let reservation = reservations.get(reservationKey);
+      if (reservation && (!monthlySlow || reservation.month !== monthKey || reservation.bytes !== bytes || Date.now() - reservation.touched > 5000)) {
+        reservations.delete(reservationKey);
+        reservation = undefined;
+      }
+      if (monthlySlow && state) {
+        const rate = state.dayBytes > limits!.slowDayBytes! ? limits!.slowestBytesPerSecond! : limits!.slowBytesPerSecond!;
+        state.tokens = Math.min(limits!.slowBurstBytes!, state.tokens + Math.max(0, current - state.at) * rate / 1000);
+        state.at = current;
+        if (bytes > limits!.slowBurstBytes!) {
+          reservation ??= { memberId, connectionId, direction, month: monthKey, bytes, reserved: 0, touched: Date.now() };
+          const contribution = Math.min(state.tokens, bytes - reservation.reserved);
+          reservation.reserved += contribution;
+          reservation.touched = Date.now();
+          state.tokens -= contribution;
+          reservations.set(reservationKey, reservation);
+          if (reservation.reserved < bytes) return "limited";
+        } else if (state.tokens < bytes) return "limited";
+      }
       const connectionTotal = connections.get(connectionId) ?? 0;
       if (
         connectionBytesPerMinute !== undefined &&
         connectionTotal + bytes > connectionBytesPerMinute
       )
         return "limited";
+      const effectiveMemberLimit = !monthlySlow && textShare !== undefined && trafficClass === "bulk" && memberBytesPerMinute !== undefined
+        ? Math.max(1, memberBytesPerMinute - textShare) : memberBytesPerMinute;
       if (store) {
         let result: ReturnType<RelayTrafficStore["charge"]>;
+        const event = { memberId, connectionId, minute, direction, bytes, ...(!monthlySlow && textShare !== undefined ? { trafficClass } : {}), ...(monthlySlow ? { monthlySlow: true } : {}) };
         try {
+          // Replay accumulated charges before accepting fresh data after a transient ledger failure.
+          for (const [key, deferred] of deferredCharges) {
+            store.charge(deferred);
+            deferredCharges.delete(key);
+          }
           result = store.charge(
-            { memberId, connectionId, minute, direction, bytes },
-            memberBytesPerMinute,
+            event,
+            effectiveMemberLimit,
+            connectionBytesPerMinute,
+            !monthlySlow && trafficClass === "text" ? textShare : undefined,
           );
+          ledgerFailed = false;
         } catch {
-          return "ledger-unavailable";
+          if (!failureTolerant && !monthEnabled) return "ledger-unavailable";
+          if (!ledgerFailed) debug.log("relay.traffic", "ledger-unavailable", {});
+          ledgerFailed = true;
+          const key = JSON.stringify([memberId, connectionId, minute, direction, monthlySlow]);
+          const previous = deferredCharges.get(key);
+          deferredCharges.set(key, previous ? { ...previous, bytes: previous.bytes + bytes } : event);
+          const prior = usage.get(memberId) ?? { ingressBytes: 0, egressBytes: 0 };
+          result = { status: "allowed", usage: {
+            ingressBytes: prior.ingressBytes + (direction === "ingress" ? bytes : 0),
+            egressBytes: prior.egressBytes + (direction === "egress" ? bytes : 0),
+          } };
         }
         if (result.status === "limited") return "limited";
         usage.set(memberId, { ...result.usage });
       } else {
         const memberTotal = members.get(memberId) ?? 0;
         if (
-          memberBytesPerMinute !== undefined &&
-          memberTotal + bytes > memberBytesPerMinute
+          (effectiveMemberLimit !== undefined && memberTotal + bytes > effectiveMemberLimit) ||
+          (trafficClass === "text" && textShare !== undefined && (textUsage.get(memberId) ?? 0) + bytes > textShare)
         )
           return "limited";
+        if (trafficClass === "text" && textShare !== undefined) textUsage.set(memberId, (textUsage.get(memberId) ?? 0) + bytes);
         members.set(memberId, memberTotal + bytes);
         const currentUsage = usage.get(memberId) ?? {
           ingressBytes: 0,
@@ -396,6 +637,15 @@ export function createRelayTrafficMeter(
           direction === "ingress" ? "ingressBytes" : "egressBytes"
         ] += bytes;
         usage.set(memberId, currentUsage);
+      }
+      if (state) {
+        state.total += bytes;
+        if (monthlySlow) {
+          if (reservation) reservations.delete(reservationKey);
+          else state.tokens -= bytes;
+          state.dayBytes += bytes;
+        }
+        publishStatus(memberId, state);
       }
       connections.set(connectionId, connectionTotal + bytes);
       return "allowed";
@@ -411,20 +661,28 @@ export function createRelayTrafficMeter(
     },
     forgetConnection(connectionId: string): void {
       connections.delete(connectionId);
+      for (const [key, value] of reservations) if (value.connectionId === connectionId) reservations.delete(key);
     },
   };
 }
 
-type SocketData = {
+type FrameCredit = { bytes: number; minute: number; trafficClass: "text" | "bulk"; requestId: string };
+export type SocketData = {
   role: "host" | "client";
   serverId: string;
   clientId?: number;
+  inboundCredit?: FrameCredit;
+  inboundWait?: { frames: Array<{ bytes: Uint8Array; credit?: FrameCredit }>; bytes: number; startedAt: number; paused?: boolean; timer?: ReturnType<typeof setTimeout> };
+  outboundWait?: { host: Socket; frames: Array<{ bytes: Uint8Array; credit?: FrameCredit }>; bytes: number; startedAt: number; timer?: ReturnType<typeof setTimeout> };
   challenge?: string;
   authenticated: boolean;
   lastSeen: number;
   tokens: number;
   refillAt: number;
   memberId?: string;
+  pacedHostSlot?: boolean;
+  pacedSocketSlot?: boolean;
+  preferKorean?: boolean;
   /** (출처: #39104) 회원 서버 서비스 자격(ems_)으로 승인된 연결 — 핀 읽기 게이트만 읽는다. */
   memberService?: boolean;
   /** (출처: #106092) ⓑ — 정책 member-service 결속 키로 온 연결(ems_ 서비스 자격 필수). */
@@ -486,16 +744,49 @@ const BARE_WEBCHAT_LOGIN_GUIDE_HTML = `<!doctype html>
 const isBareWebchatDocumentRequest = (request: Request) =>
   request.method === "GET" &&
   (request.headers.get("accept") ?? "").includes("text/html");
+/** Localized refusal is opt-in; older traffic-cap files retain their previous responses. */
+export function relayTrafficRefusal(accept: string | null, acceptLanguage: string | null): Response {
+  const preferences = (acceptLanguage ?? "").split(",").map((entry, order) => {
+    const [tag, ...parameters] = entry.trim().toLowerCase().split(";");
+    const quality = parameters.find((parameter) => parameter.trim().startsWith("q="));
+    const q = quality === undefined ? 1 : Number(quality.trim().slice(2));
+    return { tag, q: Number.isFinite(q) && q >= 0 && q <= 1 ? q : 0, order };
+  }).filter(({ tag, q }) => q > 0 && /^(ko|en)(-|$)/.test(tag ?? ""))
+    .sort((a, b) => b.q - a.q || a.order - b.order);
+  const korean = preferences[0]?.tag?.split("-")[0] === "ko";
+  const sentence = korean
+    ? "지금은 전송량이 많아 잠시 뒤에 이어집니다. 1분 뒤 다시 열어 주세요."
+    : "A lot of data is moving right now. Please open this again in a minute.";
+  const html = (accept ?? "").split(",").some((entry) => {
+    const [mediaType, ...parameters] = entry.trim().toLowerCase().split(";");
+    if (mediaType?.trim() !== "text/html") return false;
+    const quality = parameters.find((parameter) => parameter.trim().startsWith("q="));
+    if (quality === undefined) return true;
+    const q = Number(quality.trim().slice(2));
+    return Number.isFinite(q) && q > 0 && q <= 1;
+  });
+  return new Response(html ? `<!doctype html><html lang="${korean ? "ko" : "en"}"><meta charset="utf-8"><title>Traffic</title><p>${sentence}</p></html>` : JSON.stringify({ message: sentence }), {
+    status: 429,
+    headers: { "content-type": html ? "text/html; charset=utf-8" : "application/json; charset=utf-8",
+      "content-language": korean ? "ko" : "en", "retry-after": "60", "cache-control": "no-store", "vary": "Accept, Accept-Language" },
+  });
+}
+
 type PublicRequest = {
   channel: import("./channel.js").EncryptedChannel;
   decoder: MuxDecoder;
   resolve: (response: Response) => void;
   timer: ReturnType<typeof setTimeout>;
+  touchTimeout?: () => void;
   publicHost: string;
   internalHost: string;
   memberId?: string;
   connectionId: string;
   releaseSlot: () => void;
+  trafficRefusal: () => Response;
+  cancelStream: () => void;
+  pacedPublic: boolean;
+  outboundWait?: { host: Socket; serverId: string; clientId: number; frames: Array<{ bytes: Uint8Array; credit?: FrameCredit }>; bytes: number; startedAt: number; timer?: ReturnType<typeof setTimeout> };
   response?: PublicResponse;
   /**
    * 출처: #39009 — 스트리밍 scaffold Response 의 바디 컨트롤러. `stream:true`
@@ -519,6 +810,8 @@ type Room = {
   services: Set<Socket>;
   clients: Map<number, Socket>;
   publicRequests: Map<number, PublicRequest>;
+  /** At most one charged frame per live client; no ciphertext is buffered here. */
+  hostFrameCredits: Map<number, { bytes: number; minute: number; trafficClass: "text" | "bulk"; requestId: string }>;
   publicSlots: number;
   nextId: number;
   bytes: number;
@@ -542,7 +835,10 @@ export interface RelayServerOptions {
   validateMemberToken?: (
     token: string,
     serverId: string,
-  ) => Promise<{ memberId: string } | null>;
+  ) => Promise<{ memberId: string; monthLimit?: "free" | "unlimited" } | null>;
+  /** A fresh authority check, used before updating a handle pin. */
+  verifyCurrentHandle?: (token: string, serverId: string, handle: string) => Promise<boolean>;
+  readCurrentHandle?: (token: string, serverId: string) => Promise<string | null>;
   /**
    * (출처: #39104) 회원 서버 역할 서비스 토큰(ems_ 접두 단일 시크릿). 회전은
    * env(ELANOUS_RELAY_MEMBER_SERVICE_TOKEN) 또는 0600 권한 파일
@@ -555,6 +851,8 @@ export interface RelayServerOptions {
   trafficCap?: RelayTrafficCapConfig;
   /** Optional synchronous private usage store; read/write failure rejects the measured frame. */
   trafficStore?: RelayTrafficStore;
+  /** Coordinate the near notice through idempotent service reports when configured. */
+  globalNearCoordination?: boolean;
   /** @internal Deterministic clock for traffic-window simulations. */
   trafficNowForTesting?: () => number;
   /** APP-TRAFFIC-CAP-TRANSPORT-FU — transport-level drop guard for repeated over-cap 429s. */
@@ -566,6 +864,8 @@ export interface RelayServerOptions {
     Partial<Pick<AppKillSwitch, "close">>;
   /** Apps whose owner explicitly opted in to public search; the default is empty. */
   publicListedApps?: ReadonlySet<string>;
+  /** Pages members published: asked of the member server, so they open while the member's computer is off. */
+  publishedSites?: (req: Request, site: { user: string; app: string }, visitor: string) => Promise<Response>;
   /** Explicit user/app pairs allowed anonymous GET/HEAD; absent means private. */
   publicReadableApps?: ReadonlySet<string>;
   /** Dynamic public read expiry checked on each request, independent of reload health. */
@@ -590,6 +890,7 @@ export interface RelayServerOptions {
       ownerId: string,
       input: { user: string; memberId: string },
     ): void | Promise<void>;
+    pinVerifiedHandle?(serverId: string, ownerId: string, input: { user: string; memberId: string }): void | Promise<void>;
     /** OP #105017 ⓐ① — 인증된 «핀 읽기» 질의: 살아 있는 핀 여부만 불리언으로 답한다(다른 값 노출 없음). */
     queryHandlePin?(
       serverId: string,
@@ -617,7 +918,6 @@ export interface RelayServerOptions {
   publicServerId?: string;
   /** Legacy single-user public label. */
   publicUserId?: string;
-  publicHomeDispatch?: ReturnType<typeof createPublicHomeDispatch>;
   /** Operator-pinned public labels for multiple authenticated Nexus hosts. */
   publicDispatchRoutes?: ReadonlyMap<string, PublicDispatchRoute>;
   /** Verified custom hostnames from the domain/certificate control plane; absent entries fail closed. */
@@ -694,6 +994,8 @@ function responseFromPublicEnvelope(
   // 출처: #39009 — 스트리밍 scaffold 의 바디 컨트롤러를 돌려받을 싱크.
   streamSink?: {
     streamController?: ReadableStreamDefaultController<Uint8Array>;
+    pacedPublic?: boolean;
+    cancelStream?: () => void;
   },
 ): Response {
   if (
@@ -782,7 +1084,8 @@ function responseFromPublicEnvelope(
         if (streamSink) streamSink.streamController = controller;
         else controller.close();
       },
-    });
+      cancel() { streamSink?.cancelStream?.(); },
+    }, streamSink?.pacedPublic ? { highWaterMark: 64 * 1024, size: (chunk?: Uint8Array) => chunk?.byteLength ?? 0 } : undefined);
     return new Response(body, { status: value.status, headers });
   }
   const body = Buffer.from(value.body, "base64");
@@ -872,13 +1175,37 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     throw new Error("relay traffic cap requires a durable traffic ledger");
   if (options.trafficStore && !options.trafficCap)
     throw new Error("relay traffic store requires traffic cap");
+  const legacyMinutePacing = !!(options.trafficCap && "free" in options.trafficCap && options.trafficCap.pacedHostFrames !== true);
+  const monthlyPacing = !!(options.trafficCap && "free" in options.trafficCap && options.trafficCap.free.monthBytes);
   const trafficMeter = options.trafficCap
     ? createRelayTrafficMeter(
         options.trafficCap,
         options.trafficNowForTesting,
         options.trafficStore,
+        monthlyPacing,
+        options.globalNearCoordination === true,
       )
     : null;
+  // Only the operator's static owner map grants this traffic exemption. Managed
+  // enrollment is deliberately excluded; authentication remains unchanged.
+  const exemptListedOwners = options.trafficCap && "free" in options.trafficCap && (options.trafficCap.exemptListedOwners === true || options.trafficCap.pacedHostFrames === true);
+  let listedOwnerIds = new Set(hostOwnerMemberIds?.values());
+  const ownerTrafficMeter = exemptListedOwners
+    ? createRelayTrafficMeter({ mode: "measure-only" }, options.trafficNowForTesting, options.trafficStore, monthlyPacing)
+    : null;
+  // Retry volatile charges after a transient ledger failure even when traffic stops.
+  const ledgerRetry = monthlyPacing ? setInterval(() => {
+    trafficMeter?.flushDeferred();
+    ownerTrafficMeter?.flushDeferred();
+  }, 1000) : undefined;
+  ledgerRetry?.unref();
+  const meterFor = (memberId: string | null | undefined) =>
+    memberId && ownerTrafficMeter && listedOwnerIds.has(memberId)
+      ? ownerTrafficMeter : trafficMeter;
+  const forgetTrafficConnection = (connectionId: string) => {
+    trafficMeter?.forgetConnection(connectionId);
+    ownerTrafficMeter?.forgetConnection(connectionId);
+  };
   const multiUser = options.publicDispatchRoutes !== undefined;
   if (
     multiUser &&
@@ -1026,6 +1353,82 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     customDomainRoutes.set(hostname, { ...route });
   }
   const rooms = new Map<string, Room>();
+  let pacedPublicStreams = 0;
+  let pacedSockets = 0;
+  let pacedHosts = 0;
+  const pacedHostsByMember = new Map<string, number>();
+  const pacedSocketsByMember = new Map<string, number>();
+  let pausedIngressBytes = 0;
+  let legacyOutboundBytes = 0;
+  let peakLegacyOutboundBytes = 0;
+  let peakLegacyOutboundPerMember = 0;
+  const legacyOutboundByMember = new Map<string, number>();
+  let retainedPublicBodyBytes = 0;
+  let peakWaitingBytes = 0;
+  const publicBodyBytesByMember = new Map<string, number>();
+  const pausedIngressByMember = new Map<string, number>();
+  const pacedPublicStreamsByMember = new Map<string, number>();
+  const slowing = new Map<string, { clients: Map<string, number>; longestWaitMs: number }>();
+  const streamWaitingBytes = (memberId: string): number => {
+    let bytes = 0;
+    for (const room of rooms.values()) {
+      if (room.host?.data.memberId === memberId && room.host.data.pacedHostSlot && room.host.readyState === WebSocket.OPEN)
+        bytes += room.host.getBufferedAmount();
+      for (const client of room.clients.values())
+        if (client.data.memberId === memberId && client.data.pacedSocketSlot && client.readyState === WebSocket.OPEN)
+          bytes += client.getBufferedAmount();
+    }
+    for (const room of rooms.values()) for (const request of room.publicRequests.values()) {
+      if (request.memberId === memberId && request.pacedPublic && request.streamController) {
+        const desired = request.streamController.desiredSize;
+        if (desired !== null) bytes += Math.max(0, 64 * 1024 - desired);
+      }
+    }
+    return bytes + (pausedIngressByMember.get(memberId) ?? 0) + (legacyOutboundByMember.get(memberId) ?? 0) + (publicBodyBytesByMember.get(memberId) ?? 0);
+  };
+  const currentWaitingBytes = (): number => {
+    let total = pausedIngressBytes + legacyOutboundBytes + retainedPublicBodyBytes;
+    for (const room of rooms.values()) {
+      if (room.host?.data.pacedHostSlot && room.host.readyState === WebSocket.OPEN) total += room.host.getBufferedAmount();
+      for (const client of room.clients.values())
+        if (client.data.pacedSocketSlot && client.readyState === WebSocket.OPEN) total += client.getBufferedAmount();
+    }
+    for (const room of rooms.values()) for (const request of room.publicRequests.values()) {
+      if (request.pacedPublic && request.streamController) {
+        const desired = request.streamController.desiredSize;
+        if (desired !== null) total += Math.max(0, 64 * 1024 - desired);
+      }
+    }
+    return total;
+  };
+  const observeWaitingPeak = () => { peakWaitingBytes = Math.max(peakWaitingBytes, currentWaitingBytes()); };
+  const recordSlowWait = (memberId: string | undefined, key: string) => {
+    if (!memberId) return;
+    let entry = slowing.get(memberId);
+    if (!entry) {
+      entry = { clients: new Map(), longestWaitMs: 0 };
+      slowing.set(memberId, entry);
+      debug.log("relay.traffic", "slow-start", { memberId, waitingBytes: streamWaitingBytes(memberId), longestWaitMs: 0 });
+    }
+    if (!entry.clients.has(key)) entry.clients.set(key, Date.now());
+  };
+  const finishSlowWait = (memberId: string | undefined, key: string) => {
+    if (!memberId) return;
+    const entry = slowing.get(memberId);
+    const started = entry?.clients.get(key);
+    if (!entry || started === undefined) return;
+    entry.longestWaitMs = Math.max(entry.longestWaitMs, Date.now() - started);
+    entry.clients.delete(key);
+    if (!entry.clients.size) {
+      debug.log("relay.traffic", "slow-stop", { memberId, waitingBytes: streamWaitingBytes(memberId), longestWaitMs: entry.longestWaitMs });
+      slowing.delete(memberId);
+    }
+  };
+  // Without this door a computer that sends its token could never pin its address: say so at start, not at the first pin.
+  if (options.verifyCurrentHandle && options.autoAppRegistration?.pinHandle && !options.autoAppRegistration.pinVerifiedHandle)
+    throw new Error("relay handle verification needs pinVerifiedHandle");
+  const pendingHandlePins = new Map<string, Promise<unknown>>();
+  const pendingHandlePinCounts = new Map<string, number>();
   const sockets = new Set<Socket>();
   const reloadPublicPolicySnapshot = (
     input: RelayPublicPolicySnapshot,
@@ -1073,6 +1476,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     );
     trustedHostKeys = nextKeys;
     hostOwnerMemberIds = nextOwners;
+    listedOwnerIds = new Set(nextOwners.values());
     memberServiceServerIds = nextMemberServiceServerIds;
     publicRoutes = candidate.publicDispatchRoutes;
     publicReadableApps = new Set(candidate.publicReadableApps);
@@ -1146,6 +1550,11 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         }
       }
     }
+    if (outcome.ok) for (const ws of [...sockets]) {
+      if (!trustedHostKeys.has(ws.data.serverId) && !managedEnrollment.getHost(ws.data.serverId)) {
+        drop(ws); ws.close(1008, "computer enrollment ended");
+      }
+    }
     return outcome;
   };
   let activeMemberChecks = 0;
@@ -1157,6 +1566,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         services: new Set(),
         clients: new Map(),
         publicRequests: new Map(),
+        hostFrameCredits: new Map(),
         publicSlots: 0,
         nextId: 1,
         bytes: 0,
@@ -1206,7 +1616,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       const ownerId = resolveHostOwnerMemberId(serverId);
       if (!ownerId) return { status: "denied", consumed: [] };
       for (const credential of credentials) {
-        let member: { memberId: string } | null = null;
+        let member: { memberId: string; monthLimit?: "free" | "unlimited" } | null = null;
         try {
           member = await options.validateMemberToken!(
             credential.token,
@@ -1215,7 +1625,10 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         } catch {
           /* fail closed */
         }
-        if (member?.memberId === ownerId) consumed.push(credential);
+        if (member?.memberId === ownerId) {
+          trafficMeter?.setMonthLimit(ownerId, member.monthLimit === "unlimited" ? "unlimited" : "free");
+          consumed.push(credential);
+        }
         else if (member) foreignMember = true;
       }
     } finally {
@@ -1226,11 +1639,407 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       : { status: foreignMember ? "foreign" : "denied", consumed: [] };
   };
   const sendControl = (ws: Socket, value: object) => {
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(value));
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const encoded = JSON.stringify(value);
+    if ((ws.data.pacedSocketSlot && ws.getBufferedAmount() + Buffer.byteLength(encoded) + 32 > MAX_PACED_SOCKET_BUFFER) ||
+        (ws.data.pacedHostSlot && ws.getBufferedAmount() + Buffer.byteLength(encoded) + 32 > MAX_PACED_HOST_BUFFER)) {
+      ws.close(1013, "relay waiting capacity reached");
+      return;
+    }
+    ws.send(encoded);
+    if (ws.data.pacedSocketSlot || ws.data.pacedHostSlot) observeWaitingPeak();
+  };
+  trafficMeter?.onNotice((memberId, state, endsAt) => {
+    const notice = { type: "relay-traffic-state", state, endsAt };
+    for (const room of rooms.values()) {
+      if (room.host?.data.memberId === memberId) sendControl(room.host, notice);
+      for (const client of room.clients.values()) if (client.data.memberId === memberId) sendControl(client, notice);
+    }
+  });
+  type PausableSocket = Socket & { pause?: () => void; resume?: () => void };
+  const clearPausedIngress = (ws: Socket) => {
+    const state = ws.data.inboundWait;
+    if (!state) return;
+    if (state.timer) clearTimeout(state.timer);
+    pausedIngressBytes -= state.bytes;
+    const memberId = ws.data.memberId;
+    if (memberId) {
+      const left = (pausedIngressByMember.get(memberId) ?? 0) - state.bytes;
+      if (left > 0) pausedIngressByMember.set(memberId, left);
+      else pausedIngressByMember.delete(memberId);
+    }
+    ws.data.inboundWait = undefined;
+    if (ws.data.clientId !== undefined) finishSlowWait(memberId, `${ws.data.serverId}:${ws.data.clientId}:in`);
+  };
+  const refusePausedIngress = (ws: Socket) => {
+    sendControl(ws, { type: "traffic-refused", retryAfter: 60, message: ws.data.preferKorean
+      ? "지금은 전송량이 많아 잠시 뒤에 이어집니다. 1분 뒤 다시 열어 주세요."
+      : "A lot of data is moving right now. Please open this again in a minute." });
+    clearPausedIngress(ws);
+    ws.close(1013, "relay waiting capacity reached");
+  };
+  const drainPausedIngress = (ws: Socket) => {
+    const data = ws.data;
+    const state = data.inboundWait;
+    const room = rooms.get(data.serverId);
+    if (!state || ws.readyState !== WebSocket.OPEN || !room?.host || data.clientId === undefined) {
+      clearPausedIngress(ws); return;
+    }
+    if (!monthlyPacing && Date.now() - state.startedAt >= 65_000) { refusePausedIngress(ws); return; }
+    while (state.frames.length) {
+      const frame = state.frames[0]!;
+      if (room.host.data.pacedHostSlot && room.host.getBufferedAmount() + frame.bytes.byteLength + 36 > MAX_PACED_HOST_BUFFER - HOST_CONTROL_HEADROOM) {
+        state.timer = setTimeout(() => drainPausedIngress(ws), 250);
+        return;
+      }
+      const minute = Math.floor((options.trafficNowForTesting?.() ?? Date.now()) / 60_000);
+      const result = frame.credit && frame.credit.bytes === frame.bytes.byteLength && frame.credit.minute === minute
+        ? "allowed" : meterFor(data.memberId)?.charge(data.memberId, data.connectionId, frame.bytes.byteLength, "ingress", frame.credit?.trafficClass ?? "bulk");
+      if (result === "limited") {
+        state.timer = setTimeout(() => drainPausedIngress(ws), 250);
+        return;
+      }
+      if (result && result !== "allowed") {
+        clearPausedIngress(ws);
+        ws.close(1011, "usage ledger unavailable");
+        return;
+      }
+      state.frames.shift();
+      state.bytes -= frame.bytes.byteLength;
+      pausedIngressBytes -= frame.bytes.byteLength;
+      if (data.memberId) {
+        const left = (pausedIngressByMember.get(data.memberId) ?? 0) - frame.bytes.byteLength;
+        if (left > 0) pausedIngressByMember.set(data.memberId, left);
+        else pausedIngressByMember.delete(data.memberId);
+      }
+      if (monthlyPacing && state.paused && data.memberId &&
+          pausedIngressBytes + MAX_FRAME_BYTES <= MAX_PAUSED_INGRESS_BYTES &&
+          (pausedIngressByMember.get(data.memberId) ?? 0) + MAX_FRAME_BYTES <= MAX_PAUSED_INGRESS_PER_MEMBER) {
+        (ws as PausableSocket).resume?.();
+        state.paused = false;
+      }
+      room.bytes += frame.bytes.byteLength;
+      room.host.send(encodeClientId(data.clientId, frame.bytes));
+      if (room.host.data.pacedHostSlot) observeWaitingPeak();
+    }
+    clearPausedIngress(ws);
+    (ws as PausableSocket).resume?.();
+    sendControl(ws, { type: "traffic-resume" });
+  };
+  const waitForIngress = (ws: Socket, bytes: Uint8Array, credit?: FrameCredit): boolean => {
+    const memberId = ws.data.memberId;
+    const socket = ws as PausableSocket;
+    if (!memberId || typeof socket.pause !== "function" || typeof socket.resume !== "function") return false;
+    const previous = ws.data.inboundWait;
+    if (options.trafficCap && "free" in options.trafficCap && !(ownerTrafficMeter && listedOwnerIds.has(memberId))) {
+      const limits = options.trafficCap.free;
+      const textShare = Math.max(1, Math.floor(limits.memberBytesPerMinute / 20));
+      const memberLimit = legacyMinutePacing ? limits.memberBytesPerMinute : credit?.trafficClass === "text" ? textShare : Math.max(1, limits.memberBytesPerMinute - textShare);
+      if (bytes.byteLength > memberLimit || bytes.byteLength > limits.connectionBytesPerMinute) return false;
+    }
+    if (pausedIngressBytes + bytes.byteLength > MAX_PAUSED_INGRESS_BYTES ||
+        (pausedIngressByMember.get(memberId) ?? 0) + bytes.byteLength > MAX_PAUSED_INGRESS_PER_MEMBER) return false;
+    const state: NonNullable<SocketData["inboundWait"]> = previous ?? { frames: [], bytes: 0, startedAt: Date.now() };
+    state.frames.push({ bytes: Uint8Array.from(bytes), credit });
+    state.bytes += bytes.byteLength;
+    pausedIngressBytes += bytes.byteLength;
+    pausedIngressByMember.set(memberId, (pausedIngressByMember.get(memberId) ?? 0) + bytes.byteLength);
+    observeWaitingPeak();
+    ws.data.inboundWait = state;
+    if (!previous) {
+      recordSlowWait(memberId, `${ws.data.serverId}:${ws.data.clientId}:in`);
+      sendControl(ws, { type: "traffic-wait" });
+      state.timer = setTimeout(() => drainPausedIngress(ws), 250);
+    }
+    // Keep control frames readable while there is room for another full data frame.
+    if (!state.paused && (!monthlyPacing || pausedIngressBytes + MAX_FRAME_BYTES > MAX_PAUSED_INGRESS_BYTES ||
+        (pausedIngressByMember.get(memberId) ?? 0) + MAX_FRAME_BYTES > MAX_PAUSED_INGRESS_PER_MEMBER)) {
+      socket.pause();
+      state.paused = true;
+    }
+    return true;
+  };
+  const clearLegacyOutbound = (client: Socket) => {
+    const state = client.data.outboundWait;
+    if (!state) return;
+    if (state.timer) clearTimeout(state.timer);
+    legacyOutboundBytes -= state.bytes;
+    const memberId = client.data.memberId;
+    if (memberId) {
+      const left = (legacyOutboundByMember.get(memberId) ?? 0) - state.bytes;
+      if (left > 0) legacyOutboundByMember.set(memberId, left); else legacyOutboundByMember.delete(memberId);
+    }
+    client.data.outboundWait = undefined;
+    if (client.data.clientId !== undefined) finishSlowWait(memberId, `${client.data.serverId}:${client.data.clientId}:out`);
+  };
+  const drainLegacyOutbound = (client: Socket) => {
+    const state = client.data.outboundWait;
+    const data = client.data;
+    const room = rooms.get(data.serverId);
+    if (!state || client.readyState !== WebSocket.OPEN || !room || room.host !== state.host || data.clientId === undefined) {
+      clearLegacyOutbound(client); return;
+    }
+    if (!monthlyPacing && Date.now() - state.startedAt >= 65_000) { clearLegacyOutbound(client); refusePausedIngress(client); return; }
+    while (state.frames.length) {
+      const frame = state.frames[0]!;
+      if (client.getBufferedAmount() + frame.bytes.byteLength + 32 > MAX_PACED_SOCKET_BUFFER) {
+        state.timer = setTimeout(() => drainLegacyOutbound(client), 250); return;
+      }
+      const minute = Math.floor((options.trafficNowForTesting?.() ?? Date.now()) / 60_000);
+      const result = frame.credit && frame.credit.bytes === frame.bytes.byteLength && frame.credit.minute === minute
+        ? "allowed" : meterFor(data.memberId)?.charge(data.memberId, data.connectionId, frame.bytes.byteLength, "egress", frame.credit?.trafficClass ?? "bulk");
+      if (result === "limited") { state.timer = setTimeout(() => drainLegacyOutbound(client), 250); return; }
+      if (result && result !== "allowed") { clearLegacyOutbound(client); client.close(1011, "usage ledger unavailable"); return; }
+      state.frames.shift();
+      state.bytes -= frame.bytes.byteLength;
+      legacyOutboundBytes -= frame.bytes.byteLength;
+      if (data.memberId) {
+        const left = (legacyOutboundByMember.get(data.memberId) ?? 0) - frame.bytes.byteLength;
+        if (left > 0) legacyOutboundByMember.set(data.memberId, left); else legacyOutboundByMember.delete(data.memberId);
+      }
+      room.bytes += frame.bytes.byteLength;
+      client.send(frame.bytes);
+      observeWaitingPeak();
+    }
+    clearLegacyOutbound(client);
+    if (room.host) sendControl(room.host, { type: "client-traffic-resume", clientId: data.clientId });
+  };
+  const waitForLegacyOutbound = (client: Socket, host: Socket, bytes: Uint8Array, credit?: FrameCredit): boolean => {
+    const memberId = client.data.memberId;
+    if (!memberId || bytes.byteLength + 32 > MAX_PACED_SOCKET_BUFFER ||
+        legacyOutboundBytes + bytes.byteLength > MAX_LEGACY_OUTBOUND_BYTES ||
+        (legacyOutboundByMember.get(memberId) ?? 0) + bytes.byteLength > MAX_LEGACY_OUTBOUND_PER_MEMBER) return false;
+    if (options.trafficCap && "free" in options.trafficCap && !(ownerTrafficMeter && listedOwnerIds.has(memberId))) {
+      const limits = options.trafficCap.free;
+      const textShare = Math.max(1, Math.floor(limits.memberBytesPerMinute / 20));
+      const memberLimit = legacyMinutePacing ? limits.memberBytesPerMinute : credit?.trafficClass === "text" ? textShare : Math.max(1, limits.memberBytesPerMinute - textShare);
+      if (bytes.byteLength > memberLimit || bytes.byteLength > limits.connectionBytesPerMinute) return false;
+    }
+    const previous = client.data.outboundWait;
+    const state: NonNullable<SocketData["outboundWait"]> = previous ?? { host, frames: [], bytes: 0, startedAt: Date.now() };
+    if (state.host !== host) return false;
+    state.frames.push({ bytes: Uint8Array.from(bytes), credit });
+    state.bytes += bytes.byteLength;
+    legacyOutboundBytes += bytes.byteLength;
+    legacyOutboundByMember.set(memberId, (legacyOutboundByMember.get(memberId) ?? 0) + bytes.byteLength);
+    peakLegacyOutboundBytes = Math.max(peakLegacyOutboundBytes, legacyOutboundBytes);
+    peakLegacyOutboundPerMember = Math.max(peakLegacyOutboundPerMember, legacyOutboundByMember.get(memberId) ?? 0);
+    client.data.outboundWait = state;
+    observeWaitingPeak();
+    if (!previous) {
+      recordSlowWait(memberId, `${client.data.serverId}:${client.data.clientId}:out`);
+      sendControl(host, { type: "client-traffic-wait", clientId: client.data.clientId });
+      state.timer = setTimeout(() => drainLegacyOutbound(client), 250);
+    }
+    return true;
+  };
+  const deliverPublicFrame = (room: Room, ws: Socket, clientId: number, pending: PublicRequest, frame: Uint8Array) => {
+    const opened = pending.channel.open(frame);
+    if (!opened.ok) {
+      try { pending.streamController?.error(new Error("invalid relay ciphertext")); } catch { /* already closed */ }
+      clearTimeout(pending.timer);
+      room.publicRequests.delete(clientId);
+      pending.releaseSlot();
+      pending.resolve(new Response("Bad gateway", { status: 502 }));
+      return;
+    }
+    const decoded = pending.decoder.decode(opened.value);
+    if (!decoded.ok) {
+      try { pending.streamController?.error(new Error("invalid relay frame")); } catch { /* already closed */ }
+      clearTimeout(pending.timer);
+      room.publicRequests.delete(clientId);
+      pending.releaseSlot();
+      pending.resolve(new Response("Bad gateway", { status: 502 }));
+      return;
+    }
+    if (decoded.value.kind === "data") {
+      if (pending.pacedPublic && pending.response?.stream && decoded.value.data[0] === 0 && pending.streamController) {
+        // Raw chunk form is only requested by paced public HTTP requests.
+        pending.streamController.enqueue(decoded.value.data.subarray(1));
+        observeWaitingPeak();
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(new TextDecoder().decode(decoded.value.data));
+      } catch {
+        try { pending.streamController?.error(new Error("invalid relay response")); } catch { /* already closed */ }
+        clearTimeout(pending.timer);
+        room.publicRequests.delete(clientId);
+        pending.releaseSlot();
+        pending.resolve(new Response("Bad gateway", { status: 502 }));
+        return;
+      }
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        "chunk" in parsed &&
+        typeof (parsed as { chunk?: unknown }).chunk === "string"
+      ) {
+        // 출처: #39009 — 스트리밍 chunk 프레임: scaffold 바디에 도착
+        // 순서대로 base64 디코드해 이어 붙인다.
+        if (pending.streamController) {
+          pending.streamController.enqueue(
+            new Uint8Array(
+              Buffer.from((parsed as { chunk: string }).chunk, "base64"),
+            ),
+          );
+          if (pending.pacedPublic) observeWaitingPeak();
+        }
+        return;
+      }
+      pending.response = parsed as PublicResponse;
+      if (pending.response && pending.response.stream) {
+        // 출처: #39009 — 헤더-only `stream:true` envelope: scaffold
+        // Response 로 지금 바로 조기 resolve 하되, pending 은 뒤따르는
+        // `{chunk}`/close 프레임을 받기 위해 등록 상태로 남긴다.
+        const scaffold = responseFromPublicEnvelope(
+          pending.response,
+          pending.publicHost,
+          pending.internalHost,
+          pending,
+        );
+        if (pending.streamController) {
+          clearTimeout(pending.timer);
+          pending.resolve(scaffold);
+          return;
+        }
+        // 출처: #39009 — scaffold 를 못 만든 잘못된 envelope — 기존 502 정리.
+        clearTimeout(pending.timer);
+        room.publicRequests.delete(clientId);
+        pending.releaseSlot();
+        pending.resolve(scaffold);
+        return;
+      }
+    } else if (decoded.value.kind === "close") {
+      clearTimeout(pending.timer);
+      room.publicRequests.delete(clientId);
+      pending.releaseSlot();
+      if (pending.streamController) {
+        // 출처: #39009 — 스트리밍 응답 종료: scaffold 바디에 EOF 를
+        // 보내 소비자 fetch 가 정상 끝맺음을 읽게 한다.
+        try {
+          pending.streamController.close();
+        } catch {
+          // 이미 닫혔으면 무시한다.
+        }
+      }
+      pending.resolve(
+        responseFromPublicEnvelope(
+          pending.response,
+          pending.publicHost,
+          pending.internalHost,
+        ),
+      );
+      sendControl(ws, { type: "client-disconnected", clientId });
+    }
+  };
+  const clearPublicLegacy = (pending: PublicRequest) => {
+    const state = pending.outboundWait;
+    if (!state) return;
+    if (state.timer) clearTimeout(state.timer);
+    legacyOutboundBytes -= state.bytes;
+    if (pending.memberId) {
+      const left = (legacyOutboundByMember.get(pending.memberId) ?? 0) - state.bytes;
+      if (left > 0) legacyOutboundByMember.set(pending.memberId, left); else legacyOutboundByMember.delete(pending.memberId);
+    }
+    state.frames.length = 0;
+    pending.outboundWait = undefined;
+    finishSlowWait(pending.memberId, `${state.serverId}:${state.clientId}:out`);
+  };
+  const refusePublicLegacy = (room: Room, host: Socket, id: number, pending: PublicRequest, ledgerUnavailable = false) => {
+    clearTimeout(pending.timer);
+    room.publicRequests.delete(id);
+    clearPublicLegacy(pending);
+    try { pending.streamController?.error(new Error("relay waiting capacity reached")); } catch { /* already closed */ }
+    pending.releaseSlot();
+    if (!ledgerUnavailable) options.overCapTransportGuard?.recordOverCap429(
+      `app:${pending.publicHost}`, options.trafficNowForTesting?.() ?? Date.now(),
+    );
+    pending.resolve(ledgerUnavailable ? new Response("Bad gateway", { status: 503 }) : pending.trafficRefusal());
+    sendControl(host, { type: "client-disconnected", clientId: id });
+  };
+  const drainPublicLegacy = (room: Room, id: number, pending: PublicRequest) => {
+    const state = pending.outboundWait;
+    if (!state || room.publicRequests.get(id) !== pending || room.host !== state.host) { clearPublicLegacy(pending); return; }
+    if (!monthlyPacing && Date.now() - state.startedAt >= 65_000) { refusePublicLegacy(room, state.host, id, pending); return; }
+    if (monthlyPacing) pending.touchTimeout?.();
+    while (state.frames.length) {
+      const frame = state.frames[0]!;
+      if (pending.streamController && (pending.streamController.desiredSize ?? 0) <= 0) {
+        state.timer = setTimeout(() => drainPublicLegacy(room, id, pending), 250); return;
+      }
+      const minute = Math.floor((options.trafficNowForTesting?.() ?? Date.now()) / 60_000);
+      const result = frame.credit && frame.credit.bytes === frame.bytes.byteLength && frame.credit.minute === minute
+        ? "allowed" : meterFor(pending.memberId)?.charge(pending.memberId, pending.connectionId, frame.bytes.byteLength, "egress", frame.credit?.trafficClass ?? "bulk");
+      if (result === "limited") { state.timer = setTimeout(() => drainPublicLegacy(room, id, pending), 250); return; }
+      if (result && result !== "allowed") { refusePublicLegacy(room, state.host, id, pending, true); return; }
+      state.frames.shift();
+      state.bytes -= frame.bytes.byteLength;
+      legacyOutboundBytes -= frame.bytes.byteLength;
+      if (pending.memberId) {
+        const left = (legacyOutboundByMember.get(pending.memberId) ?? 0) - frame.bytes.byteLength;
+        if (left > 0) legacyOutboundByMember.set(pending.memberId, left); else legacyOutboundByMember.delete(pending.memberId);
+      }
+      room.bytes += frame.bytes.byteLength;
+      deliverPublicFrame(room, state.host, id, pending, frame.bytes);
+      if (pending.outboundWait !== state) return;
+    }
+    clearPublicLegacy(pending);
+    if (room.host) sendControl(room.host, { type: "client-traffic-resume", clientId: id });
+  };
+  const waitForPublicLegacy = (room: Room, host: Socket, id: number, pending: PublicRequest, bytes: Uint8Array, credit?: FrameCredit): boolean => {
+    const memberId = pending.memberId;
+    if (!memberId || (pending.streamController && bytes.byteLength > MAX_PACED_PUBLIC_FRAME_BYTES) ||
+        legacyOutboundBytes + bytes.byteLength > MAX_LEGACY_OUTBOUND_BYTES ||
+        (legacyOutboundByMember.get(memberId) ?? 0) + bytes.byteLength > MAX_LEGACY_OUTBOUND_PER_MEMBER) return false;
+    if (options.trafficCap && "free" in options.trafficCap && !(ownerTrafficMeter && listedOwnerIds.has(memberId))) {
+      const limits = options.trafficCap.free;
+      const textShare = Math.max(1, Math.floor(limits.memberBytesPerMinute / 20));
+      const memberLimit = legacyMinutePacing ? limits.memberBytesPerMinute : credit?.trafficClass === "text" ? textShare : Math.max(1, limits.memberBytesPerMinute - textShare);
+      if (bytes.byteLength > memberLimit || bytes.byteLength > limits.connectionBytesPerMinute) return false;
+    }
+    const previous = pending.outboundWait;
+    const state: NonNullable<PublicRequest["outboundWait"]> = previous ?? { host, serverId: host.data.serverId, clientId: id, frames: [], bytes: 0, startedAt: Date.now() };
+    if (state.host !== host) return false;
+    state.frames.push({ bytes: Uint8Array.from(bytes), credit });
+    state.bytes += bytes.byteLength;
+    legacyOutboundBytes += bytes.byteLength;
+    legacyOutboundByMember.set(memberId, (legacyOutboundByMember.get(memberId) ?? 0) + bytes.byteLength);
+    peakLegacyOutboundBytes = Math.max(peakLegacyOutboundBytes, legacyOutboundBytes);
+    peakLegacyOutboundPerMember = Math.max(peakLegacyOutboundPerMember, legacyOutboundByMember.get(memberId) ?? 0);
+    pending.outboundWait = state;
+    observeWaitingPeak();
+    if (!previous) {
+      recordSlowWait(memberId, `${host.data.serverId}:${id}:out`);
+      sendControl(host, { type: "client-traffic-wait", clientId: id });
+      state.timer = setTimeout(() => drainPublicLegacy(room, id, pending), 250);
+    }
+    return true;
   };
   const drop = (ws: Socket) => {
     const data = ws.data;
-    trafficMeter?.forgetConnection(data.connectionId);
+    clearPausedIngress(ws);
+    clearLegacyOutbound(ws);
+    if (data.pacedHostSlot) {
+      data.pacedHostSlot = false;
+      pacedHosts -= 1;
+      if (data.memberId) {
+        const left = (pacedHostsByMember.get(data.memberId) ?? 1) - 1;
+        if (left > 0) pacedHostsByMember.set(data.memberId, left);
+        else pacedHostsByMember.delete(data.memberId);
+      }
+    }
+    if (data.pacedSocketSlot) {
+      data.pacedSocketSlot = false;
+      pacedSockets -= 1;
+      if (data.memberId) {
+        const left = (pacedSocketsByMember.get(data.memberId) ?? 1) - 1;
+        if (left > 0) pacedSocketsByMember.set(data.memberId, left);
+        else pacedSocketsByMember.delete(data.memberId);
+      }
+    }
+    forgetTrafficConnection(data.connectionId);
     if (data.authTimer) clearTimeout(data.authTimer);
     sockets.delete(ws);
     const room = rooms.get(data.serverId);
@@ -1254,13 +2063,20 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     if (data.role === "host" && room.host === ws) {
       room.host = undefined;
       room.hostPublicKey = undefined;
+      room.hostFrameCredits.clear();
       for (const request of room.publicRequests.values()) {
         clearTimeout(request.timer);
+        try { request.streamController?.error(new Error("relay host disconnected")); } catch { /* already closed */ }
         request.releaseSlot();
         request.resolve(new Response("Host unavailable", { status: 502 }));
       }
       room.publicRequests.clear();
       const clients = [...room.clients.values()];
+      for (const client of clients) if (client.data.clientId !== undefined) {
+        clearLegacyOutbound(client);
+        finishSlowWait(client.data.memberId, `${data.serverId}:${client.data.clientId}:out`);
+        finishSlowWait(client.data.memberId, `${data.serverId}:${client.data.clientId}:in`);
+      }
       room.clients.clear();
       for (const client of clients) client.close(1012, "host disconnected");
     } else if (
@@ -1269,6 +2085,9 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       room.clients.get(data.clientId) === ws
     ) {
       room.clients.delete(data.clientId);
+      finishSlowWait(data.memberId, `${data.serverId}:${data.clientId}:out`);
+      finishSlowWait(data.memberId, `${data.serverId}:${data.clientId}:in`);
+      room.hostFrameCredits.delete(data.clientId);
       if (room.host)
         sendControl(room.host, {
           type: "client-disconnected",
@@ -1294,19 +2113,39 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     data.tokens -= length;
     return true;
   };
-  const publicFetch = async (req: Request): Promise<Response> => {
+  const publicFetch = async (req: Request, socket?: string): Promise<Response> => {
     const hostHeader = req.headers.get("host") ?? "";
     const normalizedHost = hostHeader
       .trim()
       .toLowerCase()
       .replace(/:\d+$/, "")
       .replace(/\.$/, "");
+    // A browser gets a fixed relay-owned page whenever its bare host is not connected.
+    // Check the live room immediately before deciding; do not consult member services.
+    const visitorSuffix = `.elanous.app`;
+    const visitorHandle = options.publicDomain === "elanous.app" && normalizedHost.endsWith(visitorSuffix)
+      ? normalizedHost.slice(0, -visitorSuffix.length) : "";
+    if (req.method === "GET" && /(?:^|,)\s*text\/html(?:\s*;|\s*,|\s*$)/i.test(req.headers.get("accept") ?? "")
+      && /^[a-z][a-z0-9]{2,19}$/.test(visitorHandle)
+      && !["www", "docs", "api", "admin", "relay", "mail"].includes(visitorHandle)) {
+      const route = resolvePublicRoute(visitorHandle);
+      const live = route && rooms.get(route.serverId);
+      // Under /app/ is the owner's own door: the one-time hand-over arrives without a cookie, and an ended session needs the sign-in page.
+      const ownerDoor = /^\/app(?:\/|$)/.test(new URL(req.url).pathname);
+      if (!live?.host || !live.hostPublicKey || (!ownerDoor && !memberCredentials(req).length && !WEBCHAT_SESSION_COOKIE.test(req.headers.get("cookie") ?? "")))
+        return handleVisitorPage(visitorHandle, req.headers.get("accept-language"));
+    }
     const customRoute = customDomainRoutes.get(normalizedHost);
     let publicApp =
       parsePublicAppHost(hostHeader, options.publicDomain) ??
       (customRoute
         ? { app: customRoute.app, user: customRoute.user }
         : undefined);
+    // An app that runs on a member's computer and was opened by hand keeps its address; every other app address is a published page.
+    if (options.publishedSites && publicApp && !customRoute && !publicReadableApps.has(`${publicApp.user}/${publicApp.app}`)
+      && !managedEnrollment?.listPublicReadableAppsForUser(publicApp.user).includes(publicApp.app)
+      && !memberCredentials(req).length && !WEBCHAT_SESSION_COOKIE.test(req.headers.get("cookie") ?? ""))
+      return options.publishedSites(req, publicApp, visitorAddress(req, socket));
     // HANDLE-BARE-HOST-WEBCCHAT-PROXY: marks a bare-handle hit so forwarding keeps
     // the member's own public host instead of a synthesized app origin.
     let bareHit = false;
@@ -1339,10 +2178,6 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       // that single public app (the member webchat) instead of 308-redirecting, so the
       // member's own address serves the chat directly and write routes flow through
       // the same per-method gates as the app host.
-      if (multiUser && options.publicDomain === "elanous.app" && options.publicHomeDispatch) {
-        const home = await options.publicHomeDispatch(req, user => !!resolvePublicRoute(user));
-        if (home) return home;
-      }
       const suffix = `.${options.publicDomain}`;
       const bareUser =
         options.publicDomain && normalizedHost.endsWith(suffix)
@@ -1571,7 +2406,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         bareSessionStoreRead ||
         bareSessionStoreWrite ||
         (req.method === "GET" &&
-          (bareEntryPath === "/app/chat" || bareEntryPath === "/app/chat/"))) &&
+          (bareEntryPath === "/app/chat" || bareEntryPath === "/app/chat/" || bareEntryPath === "/app/chat/relay-status"))) &&
       !memberCredentials(req).length &&
       WEBCHAT_SESSION_COOKIE.test(req.headers.get("cookie") ?? "");
     // MK #109530: wcs_ 쿠키는 Path=/app/chat 라 /app/_next/* 에 실리지 않는다 →
@@ -1694,6 +2529,10 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       if (room) fail(room, "public-host-offline");
       return new Response("Host unavailable", { status: 503 });
     }
+    const localizedRefusals = options.trafficCap && "free" in options.trafficCap && (options.trafficCap.localizedRefusals === true || options.trafficCap.pacedHostFrames === true);
+    const trafficRefusal = () => localizedRefusals
+      ? relayTrafficRefusal(req.headers.get("accept"), req.headers.get("accept-language"))
+      : new Response("Traffic limited", { status: 429 });
     const overCapKey = `app:${publicHost}`;
     const transportNow = options.trafficNowForTesting
       ? options.trafficNowForTesting()
@@ -1705,6 +2544,12 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       );
       if (dropDecision.blocked) {
         options.onOverCapTransportDrop?.(dropDecision);
+        if (localizedRefusals) {
+          const refusal = trafficRefusal();
+          refusal.headers.set("Connection", "close");
+          refusal.headers.set("X-Elanous-Transport-Reject", "over-cap");
+          return refusal;
+        }
         return new Response(null, {
           status: 429,
           headers: {
@@ -1714,19 +2559,47 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         });
       }
     }
+    const pacedPublic = options.trafficCap && "free" in options.trafficCap && options.trafficCap.pacedHostFrames === true;
     if (room.publicSlots >= MAX_PUBLIC_REQUESTS_PER_SERVER)
-      return new Response("Public request capacity reached", { status: 429 });
-    room.publicSlots += 1;
+      return pacedPublic ? trafficRefusal() : new Response("Public request capacity reached", { status: 429 });
     const connectionId = randomUUID();
     const memberId = options.memberRequired
       ? resolveHostOwnerMemberId(serverId)
       : undefined;
+    if (pacedPublic && (!memberId || pacedPublicStreams >= MAX_PACED_PUBLIC_STREAMS ||
+        (pacedPublicStreamsByMember.get(memberId) ?? 0) >= MAX_PACED_PUBLIC_STREAMS_PER_MEMBER)) {
+      return trafficRefusal();
+    }
+    room.publicSlots += 1;
+    if (pacedPublic && memberId) {
+      pacedPublicStreams += 1;
+      pacedPublicStreamsByMember.set(memberId, (pacedPublicStreamsByMember.get(memberId) ?? 0) + 1);
+    }
     let slotHeld = true;
+    let requestBodyBytes = 0;
+    let allocatedPending: PublicRequest | undefined;
+    let allocatedClientId: number | undefined;
     const releaseSlot = () => {
       if (slotHeld) {
         slotHeld = false;
+        if (allocatedPending) clearPublicLegacy(allocatedPending);
+        if (allocatedClientId !== undefined) {
+          room.hostFrameCredits.delete(allocatedClientId);
+          finishSlowWait(memberId, `${serverId}:${allocatedClientId}:out`);
+          finishSlowWait(memberId, `${serverId}:${allocatedClientId}:in`);
+        }
+        if (pacedPublic && memberId) {
+          retainedPublicBodyBytes -= requestBodyBytes;
+          const bodyLeft = (publicBodyBytesByMember.get(memberId) ?? 0) - requestBodyBytes;
+          if (bodyLeft > 0) publicBodyBytesByMember.set(memberId, bodyLeft);
+          else publicBodyBytesByMember.delete(memberId);
+          pacedPublicStreams -= 1;
+          const left = (pacedPublicStreamsByMember.get(memberId) ?? 1) - 1;
+          if (left) pacedPublicStreamsByMember.set(memberId, left);
+          else pacedPublicStreamsByMember.delete(memberId);
+        }
         room.publicSlots = Math.max(0, room.publicSlots - 1);
-        trafficMeter?.forgetConnection(connectionId);
+        forgetTrafficConnection(connectionId);
       }
     };
     try {
@@ -1735,6 +2608,12 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         return new Response("Request cancelled", { status: 499 });
       }
       const body = visitorBody ?? new Uint8Array(await req.arrayBuffer());
+      if (pacedPublic && memberId) {
+        requestBodyBytes = body.byteLength;
+        retainedPublicBodyBytes += requestBodyBytes;
+        publicBodyBytesByMember.set(memberId, (publicBodyBytesByMember.get(memberId) ?? 0) + requestBodyBytes);
+        observeWaitingPeak();
+      }
       if (req.signal.aborted) {
         releaseSlot();
         return new Response("Request cancelled", { status: 499 });
@@ -1765,35 +2644,52 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       }
       const phone = phoneResult.value;
       const clientId = room.nextId++;
+      allocatedClientId = clientId;
       const streams = new MuxStreamState();
       const encoder = new MuxEncoder(streams);
       let resolve!: (response: Response) => void;
       const response = new Promise<Response>((done) => {
         resolve = done;
       });
+      const requestTimeout = () => {
+        room.publicRequests.delete(clientId);
+        releaseSlot();
+        if (room.host) sendControl(room.host, { type: "client-disconnected", clientId });
+        resolve(new Response("The request timed out. Please try again.", { status: 504 }));
+      };
+      const requestTimeoutMs = options.publicRequestTimeoutMsForTesting ?? (pacedPublic ? 75_000 : 30_000);
       const pending: PublicRequest = {
         channel: phone.channel,
         decoder: new MuxDecoder(streams),
         resolve,
-        timer: setTimeout(() => {
-          room.publicRequests.delete(clientId);
-          releaseSlot();
-          if (room.host)
-            sendControl(room.host, { type: "client-disconnected", clientId });
-          resolve(new Response("Gateway timeout", { status: 504 }));
-        }, options.publicRequestTimeoutMsForTesting ?? 30_000),
+        timer: setTimeout(requestTimeout, requestTimeoutMs),
         publicHost,
         internalHost,
         memberId,
         connectionId,
         releaseSlot,
+        trafficRefusal,
+        cancelStream: () => {
+          clearTimeout(pending.timer);
+          room.publicRequests.delete(clientId);
+          releaseSlot();
+          if (room.host) sendControl(room.host, { type: "client-disconnected", clientId });
+        },
+        pacedPublic: !!pacedPublic,
       };
+      pending.touchTimeout = () => {
+        if (pending.streamController) return;
+        clearTimeout(pending.timer);
+        pending.timer = setTimeout(requestTimeout, requestTimeoutMs);
+      };
+      allocatedPending = pending;
       room.publicRequests.set(clientId, pending);
       req.signal.addEventListener(
         "abort",
         () => {
           clearTimeout(pending.timer);
           room.publicRequests.delete(clientId);
+          try { pending.streamController?.error(new Error("request cancelled")); } catch { /* already closed */ }
           releaseSlot();
           if (room.host)
             sendControl(room.host, { type: "client-disconnected", clientId });
@@ -1808,25 +2704,40 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         return new Response("Request cancelled", { status: 499 });
       }
       let trafficFailure: "limited" | "ledger-unavailable" | undefined;
-      const send = (bytes: Uint8Array): boolean => {
-        if (!room.host || room.host.readyState !== WebSocket.OPEN) return false;
-        if (trafficMeter) {
-          const result = trafficMeter.charge(
-            memberId,
-            connectionId,
-            bytes.byteLength,
-          );
-          if (result !== "allowed") {
-            trafficFailure =
-              result === "ledger-unavailable" ? result : "limited";
+      const ingressDeadline = Date.now() + 60_000;
+      const send = async (bytes: Uint8Array, trafficClass: "text" | "bulk" = "bulk"): Promise<boolean> => {
+        const targetHost = room.host;
+        for (;;) {
+          if (!targetHost || room.host !== targetHost || targetHost.readyState !== WebSocket.OPEN ||
+              req.signal.aborted || room.publicRequests.get(clientId) !== pending) return false;
+          if (pacedPublic && targetHost.data.pacedHostSlot && targetHost.getBufferedAmount() + bytes.byteLength + 36 > MAX_PACED_HOST_BUFFER - HOST_CONTROL_HEADROOM) {
+            if (!monthlyPacing && Date.now() >= ingressDeadline) { trafficFailure = "limited"; return false; }
+            if (monthlyPacing) pending.touchTimeout?.();
+            recordSlowWait(memberId, `${serverId}:${clientId}:in`);
+            // Leave room for control frames while the host's socket drains.
+            await new Promise<void>(done => setTimeout(done, 250));
+            continue;
+          }
+          const result = meterFor(memberId)?.charge(memberId, connectionId, bytes.byteLength, "ingress", trafficClass) ?? "allowed";
+          if (result === "allowed") {
+            finishSlowWait(memberId, `${serverId}:${clientId}:in`);
+            room.bytes += bytes.byteLength;
+            targetHost.send(encodeClientId(clientId, bytes));
+            if (targetHost.data.pacedHostSlot) observeWaitingPeak();
+            return true;
+          }
+          if (result !== "limited" || !pacedPublic || (!monthlyPacing && Date.now() >= ingressDeadline)) {
+            trafficFailure = result === "ledger-unavailable" ? result : "limited";
             return false;
           }
+          if (monthlyPacing) pending.touchTimeout?.();
+          recordSlowWait(memberId, `${serverId}:${clientId}:in`);
+          // Credit must refill before this frame can be sent without cutting the request.
+          await new Promise<void>(done => setTimeout(done, 250));
         }
-        room.bytes += bytes.byteLength;
-        room.host.send(encodeClientId(clientId, bytes));
-        return true;
       };
       const forwardedHeaders = new Headers(req.headers);
+      forwardedHeaders.delete("x-elanous-pacing-stream");
       const connectionTokens = (forwardedHeaders.get("connection") ?? "")
         .split(",")
         .map((token) => token.trim().toLowerCase())
@@ -1844,6 +2755,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       ]) {
         forwardedHeaders.delete(name);
       }
+      if (pacedPublic) forwardedHeaders.set("x-elanous-pacing-stream", "1");
       // 출처: #39024 — 허용된 회원 채팅 API 2경로(/v1/chat/events,
       // /v1/prompt/stream)는 회원 게이트가 소비한 Authorization 을 지우지
       // 않고 그대로 전달한다(회원 Nexus 의 checkAuth/SSE 구독이 원본 bearer
@@ -1913,7 +2825,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         path: `${new URL(req.url).pathname}${new URL(req.url).search}`,
         headers: Object.fromEntries(forwardedHeaders.entries()),
       });
-      if (!opened.ok || !send(phone.phonePublicKey)) {
+      if (!opened.ok || !await send(phone.phonePublicKey, "text")) {
         clearTimeout(pending.timer);
         room.publicRequests.delete(clientId);
         releaseSlot();
@@ -1925,34 +2837,32 @@ export function startRelayServer(options: RelayServerOptions = {}) {
               : Date.now(),
           );
         }
-        return new Response(
-          trafficFailure === "limited" ? "Traffic limited" : "Bad gateway",
-          {
-            status:
-              trafficFailure === "limited" ? 429 : trafficFailure ? 503 : 502,
-          },
-        );
+        if (trafficFailure === "limited") return trafficRefusal();
+        return new Response("Bad gateway", { status: trafficFailure ? 503 : 502 });
       }
       const sendFrame = (
         frame: Parameters<typeof encoder.encode>[0],
-      ): boolean => {
+      ): Promise<boolean> => {
         const encoded = encoder.encode(frame);
-        if (!encoded.ok) return false;
+        if (!encoded.ok) return Promise.resolve(false);
         const sealed = phone.channel.seal(encoded.value);
-        return sealed.ok && send(sealed.value);
+        const contentType = req.headers.get("content-type") ?? "";
+        const trafficClass = frame.kind !== "data" || /^(text\/|application\/json(?:;|$))/i.test(contentType) ? "text" : "bulk";
+        return sealed.ok ? send(sealed.value, trafficClass) : Promise.resolve(false);
       };
       const sealedOpen = phone.channel.seal(opened.value);
-      if (
-        !sealedOpen.ok ||
-        !send(sealedOpen.value) ||
-        (body.byteLength > 0 &&
-          !sendFrame({ streamId: 1, kind: "data", data: body })) ||
-        !sendFrame({ streamId: 1, kind: "end" })
-      ) {
+      let forwarded = sealedOpen.ok && await send(sealedOpen.value, "text");
+      if (forwarded && body.byteLength > 0) {
+        const chunkSize = pacedPublic ? 16 * 1024 : body.byteLength;
+        for (let offset = 0; offset < body.byteLength && forwarded; offset += chunkSize)
+          forwarded = await sendFrame({ streamId: 1, kind: "data", data: body.subarray(offset, offset + chunkSize) });
+      }
+      if (forwarded) forwarded = await sendFrame({ streamId: 1, kind: "end" });
+      if (!forwarded) {
         clearTimeout(pending.timer);
         room.publicRequests.delete(clientId);
         releaseSlot();
-        sendControl(room.host, { type: "client-disconnected", clientId });
+        if (room.host) sendControl(room.host, { type: "client-disconnected", clientId });
         if (trafficFailure === "limited") {
           options.overCapTransportGuard?.recordOverCap429(
             overCapKey,
@@ -1961,16 +2871,20 @@ export function startRelayServer(options: RelayServerOptions = {}) {
               : Date.now(),
           );
         }
-        return new Response(
-          trafficFailure === "limited" ? "Traffic limited" : "Bad gateway",
-          {
-            status:
-              trafficFailure === "limited" ? 429 : trafficFailure ? 503 : 502,
-          },
-        );
+        if (trafficFailure === "limited") return trafficRefusal();
+        return new Response("Bad gateway", { status: trafficFailure ? 503 : 502 });
       }
       return response;
     } catch {
+      if (allocatedClientId !== undefined) {
+        const pending = room.publicRequests.get(allocatedClientId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          room.publicRequests.delete(allocatedClientId);
+          try { pending.streamController?.error(new Error("relay request failed")); } catch { /* already closed */ }
+          if (room.host) sendControl(room.host, { type: "client-disconnected", clientId: allocatedClientId });
+        }
+      }
       releaseSlot();
       return new Response("Bad gateway", { status: 502 });
     }
@@ -2032,6 +2946,23 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         }
         return browserOtp.handle(req, JSON.stringify([serverId, owner]));
       }
+      if (managedEnrollment && !isWebSocket && !isPublicAppTarget && url.pathname === "/v1/relay/host-revoke") {
+        if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+        let raw: unknown;
+        try {
+          const reader = req.body?.getReader(); if (!reader) throw new Error();
+          let size = 0; const chunks: Uint8Array[] = [];
+          try { while (true) { const part = await reader.read(); if (part.done) break;
+            size += part.value.length; if (size > enrollmentPolicy.maxBodyBytes) { await reader.cancel(); throw new Error(); } chunks.push(part.value);
+          } } finally { reader.releaseLock(); }
+          raw = JSON.parse(Buffer.concat(chunks).toString());
+        } catch { return Response.json({ error: "invalid-request" }, { status: 400 }); }
+        const result = managedEnrollment.revoke(raw);
+        if (result.ok && result.serverId && !trustedHostKeys.has(result.serverId)) for (const ws of [...sockets]) {
+          if (ws.data.serverId === result.serverId) { drop(ws); ws.close(1008, "computer revoked"); }
+        }
+        return Response.json({ revoked: result.ok }, { status: result.status, headers: { "cache-control": "no-store" } });
+      }
       if (
         managedEnrollment &&
         !isWebSocket &&
@@ -2090,11 +3021,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             },
           );
         }
-        debug.log("relay.enroll", "host-enrolled", {
-          serverId: outcome.serverId,
-          user: outcome.user,
-          app: outcome.app,
-        });
+        debug.log("relay.enroll", "host-enrolled", { outcome: "accepted" });
         return new Response(
           JSON.stringify({
             enrolled: true,
@@ -2113,7 +3040,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
           },
         );
       }
-      if (options.publicDomain && !isWebSocket) return publicFetch(req);
+      if (options.publicDomain && !isWebSocket) return publicFetch(req, server.requestIP(req)?.address);
       if (url.pathname !== "/host" && url.pathname !== "/client") {
         return new Response("not found", { status: 404 });
       }
@@ -2187,6 +3114,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             // (출처: #106092) ⓑ — 결속 키로 온 연결 표식(ems_ 없으면 open() 4401).
             memberServiceBound: memberServiceBound || undefined,
             connectionId: randomUUID(),
+            preferKorean: /^\s*ko(?:-|;|,|$)/i.test(req.headers.get("accept-language") ?? ""),
           },
         })
       ) {
@@ -2236,11 +3164,21 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             );
             return;
           }
+          const paced = legacyMinutePacing || (options.trafficCap && "free" in options.trafficCap && options.trafficCap.pacedHostFrames === true);
+          if (paced && (!data.memberId || pacedSockets >= MAX_PACED_SOCKETS ||
+              (pacedSocketsByMember.get(data.memberId) ?? 0) >= MAX_PACED_SOCKETS_PER_MEMBER)) {
+            refusePausedIngress(ws); return;
+          }
+          if (paced && data.memberId) {
+            data.pacedSocketSlot = true;
+            pacedSockets += 1;
+            pacedSocketsByMember.set(data.memberId, (pacedSocketsByMember.get(data.memberId) ?? 0) + 1);
+          }
           const id = room.nextId++;
           data.clientId = id;
           data.authenticated = true;
           room.clients.set(id, ws);
-          sendControl(ws, { type: "connected", clientId: id });
+          sendControl(ws, paced && !legacyMinutePacing ? { type: "connected", clientId: id, capabilities: ["client-frame-credit-v1"] } : { type: "connected", clientId: id });
           sendControl(room.host, { type: "client-connected", clientId: id });
         }
         if (!data.authenticated)
@@ -2316,6 +3254,16 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             ws.close(1008, "invalid host signature");
             return;
           }
+          const hostPacing = (legacyMinutePacing || (options.trafficCap && "free" in options.trafficCap && options.trafficCap.pacedHostFrames === true)) && !data.memberService;
+          if (hostPacing && (!data.memberId || pacedHosts >= MAX_PACED_HOST_SLOTS ||
+              (pacedHostsByMember.get(data.memberId) ?? 0) >= MAX_PACED_HOSTS_PER_MEMBER)) {
+            refusePausedIngress(ws); return;
+          }
+          if (hostPacing && data.memberId) {
+            data.pacedHostSlot = true;
+            pacedHosts += 1;
+            pacedHostsByMember.set(data.memberId, (pacedHostsByMember.get(data.memberId) ?? 0) + 1);
+          }
           data.authenticated = true;
           data.challenge = undefined;
           if (data.authTimer) clearTimeout(data.authTimer);
@@ -2328,15 +3276,111 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             room.host = ws;
             room.hostPublicKey = undefined;
           }
-          sendControl(
-            ws,
-            options.publicDomain
-              ? { type: "authenticated", capabilities: ["public-http-v1"] }
-              : { type: "authenticated" },
-          );
+          const hostFramePacing = options.trafficCap && "free" in options.trafficCap && options.trafficCap.pacedHostFrames === true;
+          const capabilities = [
+            ...(options.publicDomain ? ["public-http-v1"] : []),
+            ...(hostFramePacing && !data.memberService ? ["host-frame-credit-v1"] : []),
+            ...(monthlyPacing && !data.memberService ? ["monthly-pacing-v1"] : []),
+          ];
+          sendControl(ws, capabilities.length ? { type: "authenticated", capabilities } : { type: "authenticated" });
+          if (monthlyPacing && !data.memberService && data.memberId && !listedOwnerIds.has(data.memberId)) {
+            const endsAt = trafficMeter?.slowUntil(data.memberId);
+            if (endsAt) sendControl(ws, { type: "relay-traffic-state", state: "slow", endsAt });
+          }
           return;
         }
         if (typeof message === "string") {
+          if (data.role === "client" && data.clientId !== undefined && options.trafficCap &&
+              "free" in options.trafficCap && options.trafficCap.pacedHostFrames === true && message.length <= 512) {
+            let request: { type?: unknown; bytes?: unknown; requestId?: unknown; trafficClass?: unknown } = {};
+            try { request = JSON.parse(message); } catch { /* existing control path rejects malformed input */ }
+            if (request.type === "client-frame-credit-cancel") {
+              if (!capacity(ws, Buffer.byteLength(message))) { ws.close(1008, "rate limit exceeded"); return; }
+              if (typeof request.requestId === "string" && data.inboundCredit?.requestId === request.requestId)
+                data.inboundCredit = undefined;
+              return;
+            }
+            if (request.type === "client-frame-credit") {
+              if (!capacity(ws, Buffer.byteLength(message))) { ws.close(1008, "rate limit exceeded"); return; }
+              const length = request.bytes;
+              const requestId = request.requestId;
+              if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 1 || length > MAX_FRAME_BYTES ||
+                  typeof requestId !== "string" || !/^[a-f0-9-]{36}$/.test(requestId)) {
+                ws.close(1008, "invalid traffic credit request"); return;
+              }
+              if (data.inboundCredit || !room.host) {
+                sendControl(ws, { type: "client-frame-credit-result", requestId, status: "unavailable" }); return;
+              }
+              const trafficClass = request.trafficClass === "text" ? "text" : "bulk";
+              const result = meterFor(data.memberId)?.charge(data.memberId, data.connectionId, length, "ingress", trafficClass) ?? "allowed";
+              const status = result === "allowed" ? "granted" : result === "limited" ? "wait" : "unavailable";
+              const slowKey = `${data.serverId}:${data.clientId}:in`;
+              if (status === "wait") recordSlowWait(data.memberId, slowKey);
+              else finishSlowWait(data.memberId, slowKey);
+              if (status === "granted") data.inboundCredit = { bytes: length, trafficClass, requestId,
+                minute: Math.floor((options.trafficNowForTesting?.() ?? Date.now()) / 60_000) };
+              sendControl(ws, { type: "client-frame-credit-result", requestId, status });
+              return;
+            }
+          }
+          if (room.host === ws && options.trafficCap && "free" in options.trafficCap && options.trafficCap.pacedHostFrames === true && message.length <= 512) {
+            let request: { type?: unknown; clientId?: unknown; bytes?: unknown; requestId?: unknown; trafficClass?: unknown } = {};
+            try { request = JSON.parse(message); } catch { /* existing control path handles malformed input */ }
+            if (request.type === "host-frame-credit-cancel") {
+              if (!capacity(ws, Buffer.byteLength(message))) { ws.close(1008, "rate limit exceeded"); return; }
+              if (typeof request.clientId === "number" && Number.isInteger(request.clientId) &&
+                  typeof request.requestId === "string" && room.hostFrameCredits.get(request.clientId)?.requestId === request.requestId)
+                room.hostFrameCredits.delete(request.clientId);
+              return;
+            }
+            if (request.type === "host-frame-credit") {
+              if (!capacity(ws, Buffer.byteLength(message))) { ws.close(1008, "rate limit exceeded"); return; }
+              const id = request.clientId;
+              const length = request.bytes;
+              const requestId = request.requestId;
+              if (!Number.isInteger(id) || typeof id !== "number" || typeof length !== "number" ||
+                  !Number.isSafeInteger(length) || length < 1 || length > MAX_FRAME_BYTES ||
+                  typeof requestId !== "string" || !/^[a-f0-9-]{36}$/.test(requestId)) {
+                ws.close(1008, "invalid traffic credit request"); return;
+              }
+              const client = room.clients.get(id);
+              const pending = room.publicRequests.get(id);
+              if ((!client && !pending) || room.hostFrameCredits.has(id)) {
+                sendControl(ws, { type: "host-frame-credit-result", requestId, status: "unavailable" }); return;
+              }
+              if (client?.data.outboundWait || pending?.outboundWait) {
+                sendControl(ws, { type: "host-frame-credit-result", requestId, status: "wait" }); return;
+              }
+              if (client && length + 32 > MAX_PACED_SOCKET_BUFFER) {
+                sendControl(ws, { type: "host-frame-credit-result", requestId, status: "unavailable" }); return;
+              }
+              if (client && client.getBufferedAmount() + length + 32 > MAX_PACED_SOCKET_BUFFER) {
+                recordSlowWait(client.data.memberId, `${data.serverId}:${id}:out`);
+                sendControl(ws, { type: "host-frame-credit-result", requestId, status: "wait" }); return;
+              }
+              if (pending?.streamController && length > MAX_PACED_PUBLIC_FRAME_BYTES) {
+                sendControl(ws, { type: "host-frame-credit-result", requestId, status: "unavailable" }); return;
+              }
+              const memberId = client ? client.data.memberId : pending?.memberId;
+              const slowKey = `${data.serverId}:${id}:out`;
+              if (pending?.streamController && (pending.streamController.desiredSize ?? 0) <= 0) {
+                recordSlowWait(memberId, slowKey);
+                sendControl(ws, { type: "host-frame-credit-result", requestId, status: "wait" }); return;
+              }
+              const connectionId = client ? client.data.connectionId : (pending?.connectionId ?? "");
+              const trafficClass = request.trafficClass === "text" ? "text" : "bulk";
+              const result = meterFor(memberId)?.charge(memberId, connectionId, length, "egress", trafficClass) ?? "allowed";
+              const status = result === "allowed" ? "granted" : result === "limited" ? "wait" : "unavailable";
+              if (monthlyPacing && pending && status === "wait") pending.touchTimeout?.();
+              if (status === "wait") recordSlowWait(memberId, slowKey);
+              else finishSlowWait(memberId, slowKey);
+              if (status === "granted") room.hostFrameCredits.set(id, {
+                bytes: length, trafficClass, requestId, minute: Math.floor((options.trafficNowForTesting?.() ?? Date.now()) / 60_000),
+              });
+              sendControl(ws, { type: "host-frame-credit-result", requestId, status });
+              return;
+            }
+          }
           // (출처: #39104) ⓑ1 수리 — app-control 프레임은 공개 도메인 relay
           // 뿐 아니라 앱 등록·핀 원장(autoAppRegistration)을 운영하는 relay
           // 에서도 유효하다. #39104 실경로 시험은 publicDomain 없이
@@ -2519,12 +3563,16 @@ export function startRelayServer(options: RelayServerOptions = {}) {
                 return;
               }
               void Promise.resolve()
-                .then(() =>
-                  options.autoAppRegistration!.queryHandleClaims!(
-                    data.serverId,
-                    ownerId,
-                  ),
-                )
+                .then(async () => {
+                  const token = (value.registration as { token?: unknown } | undefined)?.token;
+                  if (!options.readCurrentHandle || token === undefined) return options.autoAppRegistration!.queryHandleClaims!(data.serverId, ownerId);
+                  if (typeof token !== "string") throw new Error("claim verification unavailable");
+                  const member = await options.validateMemberToken!(token, data.serverId);
+                  if (member?.memberId !== ownerId) throw new Error("claim verification refused");
+                  const handle = await options.readCurrentHandle(token, data.serverId);
+                  if (room.host !== ws || resolveHostOwnerMemberId(data.serverId) !== ownerId) throw new Error("host changed");
+                  return handle ? [{ handle, memberId: ownerId }] : [];
+                })
                 .then(
                   (handles) =>
                     sendControl(ws, {
@@ -2540,6 +3588,16 @@ export function startRelayServer(options: RelayServerOptions = {}) {
                     }),
                 );
               return;
+            }
+            if (managedEnrollment && room.host === ws && value.type === "public-handle-pin-query" &&
+              typeof value.requestId === "string" && /^[a-f0-9-]{36}$/.test(value.requestId)) {
+              const host = managedEnrollment.getHost(data.serverId);
+              if (host && !trustedHostKeys.has(data.serverId)) {
+                const registration = value.registration as { user?: unknown; memberId?: unknown } | undefined;
+                sendControl(ws, { type: "public-app-accepted", requestId: value.requestId,
+                  result: registration?.user === host.user && registration?.memberId === host.ownerMemberId && data.memberId === host.ownerMemberId });
+                return;
+              }
             }
             if (
               options.autoAppRegistration?.queryHandlePin &&
@@ -2631,15 +3689,27 @@ export function startRelayServer(options: RelayServerOptions = {}) {
                 });
                 return;
               }
-              void Promise.resolve()
-                .then(() =>
-                  options.autoAppRegistration!.pinHandle!(
-                    data.serverId,
-                    ownerId,
-                    value.registration as { user: string; memberId: string },
-                  ),
-                )
-                .then(
+              const pinCount = pendingHandlePinCounts.get(data.serverId) ?? 0;
+              if (pinCount >= MAX_PUBLIC_REQUESTS_PER_SERVER) {
+                sendControl(ws, { type: "public-app-rejected", requestId: value.requestId });
+                return;
+              }
+              pendingHandlePinCounts.set(data.serverId, pinCount + 1);
+              const previousPin = pendingHandlePins.get(data.serverId) ?? Promise.resolve();
+              const pendingPin = previousPin.catch(() => {}).then(async () => {
+                  const registration = value.registration as { user: string; memberId: string; token?: unknown };
+                  const input = { user: registration.user, memberId: registration.memberId };
+                  // A computer that is not updated yet sends no token; it keeps the older check against the claim file.
+                  if (!options.verifyCurrentHandle || registration.token === undefined) return options.autoAppRegistration!.pinHandle!(data.serverId, ownerId, input);
+                  if (typeof registration.token !== "string" || !options.autoAppRegistration!.pinVerifiedHandle) throw new Error("claim verification unavailable");
+                  const member = await options.validateMemberToken!(registration.token, data.serverId);
+                  if (member?.memberId !== ownerId || !(await options.verifyCurrentHandle(registration.token, data.serverId, input.user)))
+                    throw new Error("claim verification refused");
+                  if (room.host !== ws || resolveHostOwnerMemberId(data.serverId) !== ownerId) throw new Error("host changed");
+                  return options.autoAppRegistration!.pinVerifiedHandle!(data.serverId, ownerId, input);
+                });
+              pendingHandlePins.set(data.serverId, pendingPin);
+              void pendingPin.then(
                   () => {
                     sendControl(ws, {
                       type: "public-app-accepted",
@@ -2652,7 +3722,12 @@ export function startRelayServer(options: RelayServerOptions = {}) {
                       requestId: value.requestId,
                     });
                   },
-                );
+                ).finally(() => {
+                  if (pendingHandlePins.get(data.serverId) === pendingPin) pendingHandlePins.delete(data.serverId);
+                  const remaining = (pendingHandlePinCounts.get(data.serverId) ?? 1) - 1;
+                  if (remaining) pendingHandlePinCounts.set(data.serverId, remaining);
+                  else pendingHandlePinCounts.delete(data.serverId);
+                });
               return;
             }
           }
@@ -2679,12 +3754,36 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             ws.close(1012, "host offline");
             return;
           }
-          const traffic = trafficMeter?.charge(
-            data.memberId,
-            data.connectionId,
-            bytes.length,
-          );
+          const credit = data.inboundCredit;
+          data.inboundCredit = undefined;
+          const pacing = legacyMinutePacing || (options.trafficCap && "free" in options.trafficCap && options.trafficCap.pacedHostFrames === true);
+          if (pacing && data.inboundWait) {
+            if (!waitForIngress(ws, bytes, credit)) refusePausedIngress(ws);
+            return;
+          }
+          if (pacing && room.host.data.pacedHostSlot && room.host.getBufferedAmount() + bytes.byteLength + 36 > MAX_PACED_HOST_BUFFER - HOST_CONTROL_HEADROOM) {
+            if (!waitForIngress(ws, bytes, credit)) refusePausedIngress(ws);
+            return;
+          }
+          const minute = Math.floor((options.trafficNowForTesting?.() ?? Date.now()) / 60_000);
+          const traffic = credit && credit.bytes === bytes.length && credit.minute === minute
+            ? "allowed" : meterFor(data.memberId)?.charge(
+              data.memberId, data.connectionId, bytes.length, "ingress", credit?.trafficClass ?? "bulk",
+            );
           if (traffic && traffic !== "allowed") {
+            if (traffic === "limited" && pacing) {
+              const limits = options.trafficCap && "free" in options.trafficCap ? options.trafficCap.free : undefined;
+              // A frame larger than the entire minute allowance can never be resumed.
+              // Preserve the policy-violation close rather than reporting temporary congestion.
+              if (limits && (bytes.byteLength > limits.memberBytesPerMinute || bytes.byteLength > limits.connectionBytesPerMinute)) {
+                fail(room, "traffic-cap");
+                ws.close(1008, "traffic limited");
+                return;
+              }
+              if (waitForIngress(ws, bytes, credit)) return;
+              refusePausedIngress(ws);
+              return;
+            }
             fail(
               room,
               traffic === "ledger-unavailable"
@@ -2701,6 +3800,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
           }
           room.bytes += bytes.length;
           room.host.send(encodeClientId(data.clientId, bytes));
+          if (room.host.data.pacedHostSlot) observeWaitingPeak();
         } else {
           if (room.host !== ws) {
             ws.close(1008, "host replaced");
@@ -2717,13 +3817,40 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             fail(room, "unknown-client");
             return;
           }
-          const traffic = trafficMeter?.charge(
-            client ? client.data.memberId : pending?.memberId,
-            client ? client.data.connectionId : (pending?.connectionId ?? ""),
-            bytes.length - 4,
-            "egress",
-          );
+          const credit = room.hostFrameCredits.get(clientId);
+          if (credit) room.hostFrameCredits.delete(clientId);
+          const pacingHost = legacyMinutePacing || (options.trafficCap && "free" in options.trafficCap && options.trafficCap.pacedHostFrames === true);
+          if (pacingHost && pending?.outboundWait) {
+            if (!waitForPublicLegacy(room, ws, clientId, pending, bytes.subarray(4), credit)) refusePublicLegacy(room, ws, clientId, pending);
+            return;
+          }
+          if (pacingHost && client && (client.data.outboundWait || client.getBufferedAmount() + bytes.length - 4 + 32 > MAX_PACED_SOCKET_BUFFER)) {
+            if (!waitForLegacyOutbound(client, ws, bytes.subarray(4), credit)) refusePausedIngress(client);
+            return;
+          }
+          if (options.trafficCap && "free" in options.trafficCap && options.trafficCap.pacedHostFrames &&
+              pending?.streamController && ((pending.streamController.desiredSize ?? 0) <= 0 || bytes.length - 4 > MAX_PACED_PUBLIC_FRAME_BYTES)) {
+            if (!waitForPublicLegacy(room, ws, clientId, pending, bytes.subarray(4), credit)) refusePublicLegacy(room, ws, clientId, pending);
+            return;
+          }
+          const currentMinute = Math.floor((options.trafficNowForTesting?.() ?? Date.now()) / 60_000);
+          const traffic = credit && credit.bytes === bytes.length - 4 && credit.minute === currentMinute
+            ? "allowed" : meterFor(client ? client.data.memberId : pending?.memberId)?.charge(
+              client ? client.data.memberId : pending?.memberId,
+              client ? client.data.connectionId : (pending?.connectionId ?? ""),
+              bytes.length - 4,
+              "egress",
+              credit?.trafficClass ?? "bulk",
+            );
           if (traffic && traffic !== "allowed") {
+            if (traffic === "limited" && pacingHost && client) {
+              if (!waitForLegacyOutbound(client, ws, bytes.subarray(4), credit)) refusePausedIngress(client);
+              return;
+            }
+            if (traffic === "limited" && pacingHost && pending) {
+              if (!waitForPublicLegacy(room, ws, clientId, pending, bytes.subarray(4), credit)) refusePublicLegacy(room, ws, clientId, pending);
+              return;
+            }
             fail(
               room,
               traffic === "ledger-unavailable"
@@ -2733,6 +3860,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             if (pending) {
               clearTimeout(pending.timer);
               room.publicRequests.delete(clientId);
+              try { pending.streamController?.error(new Error("relay traffic unavailable")); } catch { /* already closed */ }
               pending.releaseSlot();
               if (traffic !== "ledger-unavailable") {
                 options.overCapTransportGuard?.recordOverCap429(
@@ -2742,14 +3870,9 @@ export function startRelayServer(options: RelayServerOptions = {}) {
                     : Date.now(),
                 );
               }
-              pending.resolve(
-                new Response(
-                  traffic === "ledger-unavailable"
-                    ? "Bad gateway"
-                    : "Traffic limited",
-                  { status: traffic === "ledger-unavailable" ? 503 : 429 },
-                ),
-              );
+              pending.resolve(traffic === "ledger-unavailable"
+                ? new Response("Bad gateway", { status: 503 })
+                : pending.trafficRefusal());
             } else
               client?.close(
                 traffic === "ledger-unavailable" ? 1011 : 1008,
@@ -2761,99 +3884,17 @@ export function startRelayServer(options: RelayServerOptions = {}) {
           }
           room.bytes += bytes.length - 4;
           if (client) {
+            if (client.data.pacedSocketSlot && client.getBufferedAmount() + bytes.length - 4 + 32 > MAX_PACED_SOCKET_BUFFER) {
+              // A sender that does not honor credit cannot be allowed to fill the relay.
+              refusePausedIngress(client);
+              return;
+            }
             client.send(bytes.subarray(4));
+            if (client.data.pacedSocketSlot) observeWaitingPeak();
             return;
           }
           if (!pending) return;
-          const opened = pending.channel.open(bytes.subarray(4));
-          if (!opened.ok) {
-            clearTimeout(pending.timer);
-            room.publicRequests.delete(clientId);
-            pending.releaseSlot();
-            pending.resolve(new Response("Bad gateway", { status: 502 }));
-            return;
-          }
-          const decoded = pending.decoder.decode(opened.value);
-          if (!decoded.ok) {
-            clearTimeout(pending.timer);
-            room.publicRequests.delete(clientId);
-            pending.releaseSlot();
-            pending.resolve(new Response("Bad gateway", { status: 502 }));
-            return;
-          }
-          if (decoded.value.kind === "data") {
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(new TextDecoder().decode(decoded.value.data));
-            } catch {
-              clearTimeout(pending.timer);
-              room.publicRequests.delete(clientId);
-              pending.releaseSlot();
-              pending.resolve(new Response("Bad gateway", { status: 502 }));
-              return;
-            }
-            if (
-              parsed &&
-              typeof parsed === "object" &&
-              "chunk" in parsed &&
-              typeof (parsed as { chunk?: unknown }).chunk === "string"
-            ) {
-              // 출처: #39009 — 스트리밍 chunk 프레임: scaffold 바디에 도착
-              // 순서대로 base64 디코드해 이어 붙인다.
-              if (pending.streamController) {
-                pending.streamController.enqueue(
-                  new Uint8Array(
-                    Buffer.from((parsed as { chunk: string }).chunk, "base64"),
-                  ),
-                );
-              }
-              return;
-            }
-            pending.response = parsed as PublicResponse;
-            if (pending.response && pending.response.stream) {
-              // 출처: #39009 — 헤더-only `stream:true` envelope: scaffold
-              // Response 로 지금 바로 조기 resolve 하되, pending 은 뒤따르는
-              // `{chunk}`/close 프레임을 받기 위해 등록 상태로 남긴다.
-              const scaffold = responseFromPublicEnvelope(
-                pending.response,
-                pending.publicHost,
-                pending.internalHost,
-                pending,
-              );
-              if (pending.streamController) {
-                clearTimeout(pending.timer);
-                pending.resolve(scaffold);
-                return;
-              }
-              // 출처: #39009 — scaffold 를 못 만든 잘못된 envelope — 기존 502 정리.
-              clearTimeout(pending.timer);
-              room.publicRequests.delete(clientId);
-              pending.releaseSlot();
-              pending.resolve(scaffold);
-              return;
-            }
-          } else if (decoded.value.kind === "close") {
-            clearTimeout(pending.timer);
-            room.publicRequests.delete(clientId);
-            pending.releaseSlot();
-            if (pending.streamController) {
-              // 출처: #39009 — 스트리밍 응답 종료: scaffold 바디에 EOF 를
-              // 보내 소비자 fetch 가 정상 끝맺음을 읽게 한다.
-              try {
-                pending.streamController.close();
-              } catch {
-                // 이미 닫혔으면 무시한다.
-              }
-            }
-            pending.resolve(
-              responseFromPublicEnvelope(
-                pending.response,
-                pending.publicHost,
-                pending.internalHost,
-              ),
-            );
-            sendControl(ws, { type: "client-disconnected", clientId });
-          }
+          deliverPublicFrame(room, ws, clientId, pending, bytes.subarray(4));
         }
       },
       pong(ws) {
@@ -2864,6 +3905,13 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       },
     },
   });
+  const enrollmentExpiry = managedEnrollment ? setInterval(() => {
+    const live = managedEnrollment.liveServerIds();
+    for (const ws of [...sockets]) if (!trustedHostKeys.has(ws.data.serverId) && !live.has(ws.data.serverId)) {
+      drop(ws); ws.close(1008, "host enrollment expired");
+    }
+  }, enrollmentPolicy.expiryPollMs) : undefined;
+  enrollmentExpiry?.unref();
   const heartbeat = setInterval(() => {
     if (managedEnrollment) {
       const expired = new Set(managedEnrollment.pruneExpired());
@@ -2879,7 +3927,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       }
     }
     for (const ws of sockets) {
-      if (Date.now() - ws.data.lastSeen > DEAD_PEER_MS)
+      if (Date.now() - ws.data.lastSeen > DEAD_PEER_MS && !(monthlyPacing && ws.data.inboundWait?.paused))
         ws.close(1001, "heartbeat timeout");
       else ws.ping();
     }
@@ -2889,8 +3937,18 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     server,
     reloadPublicPolicySnapshot,
     enrollManagedHost,
+    canNotifyNear(memberId: string): boolean {
+      return [...rooms.values()].some(room => room.host?.data.memberId === memberId && room.host.readyState === WebSocket.OPEN);
+    },
+    notifyClaimedNear(memberId: string, month: string): void {
+      trafficMeter?.deliverClaimedNear(memberId, month);
+    },
     get port() {
       return server.port;
+    },
+    publicHostReady(serverId: string): boolean {
+      const room = rooms.get(serverId);
+      return !!room?.host && !!room.hostPublicKey;
     },
     stats(serverId: string) {
       const room = rooms.get(serverId);
@@ -2915,9 +3973,14 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     trafficUsage(memberId: string): RelayTrafficUsage | undefined {
       return trafficMeter?.usage(memberId);
     },
+    trafficPacingStats() {
+      return { waitingBytes: currentWaitingBytes(), peakWaitingBytes, pausedIngressBytes, legacyOutboundBytes, peakLegacyOutboundBytes, peakLegacyOutboundPerMember, retainedPublicBodyBytes };
+    },
     stop() {
       browserOtp?.stop();
+      if (ledgerRetry) clearInterval(ledgerRetry);
       clearInterval(heartbeat);
+      if (enrollmentExpiry) clearInterval(enrollmentExpiry);
       for (const ws of sockets) ws.close(1001, "relay stopping");
       for (const room of rooms.values()) {
         for (const pending of room.publicRequests.values()) {

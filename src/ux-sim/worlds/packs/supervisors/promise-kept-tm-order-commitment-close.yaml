@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-TM-ORDER-COMMITMENT-CLOSE
+    module: src/ux-sim/sim-world/supervisors/promise-kept-tm-order-commitment-close.ts

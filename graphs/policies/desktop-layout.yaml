@@ -61,6 +61,10 @@ grid:
     - { min_window_px: 1200, columns: 2 }
     - { min_window_px: 0, columns: 1 }
   max_rows: 2
+terminal_split:
+  # A split is refused when either half would be unusable; the current pane stays untouched.
+  min_width_px: 240
+  min_height_px: 160
 # Who keeps a mini preview (and a grid slot) first when there is no room for every cell: the focus cell is always kept,
 # then these, in order. Folded cells stay in the strip as one line; a folded chat keeps a one-line input.
 collapse_priority: [attention, terminal, chat, screen, app, canvas, browser, files]

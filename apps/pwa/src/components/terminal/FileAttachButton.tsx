@@ -17,6 +17,7 @@ import { FilePlus2, Loader2 } from 'lucide-react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { toast } from 'sonner';
 import { debugLog } from '@/lib/debug';
+import { useWords } from '@/lib/screen-words';
 import { uploadAttachments, type AttachmentMeta } from '@/lib/upload-attachment';
 import { NEXUS_URL_MISSING } from '@/lib/nexus-url-missing';
 import { LOCAL_NOTE_LIMIT_NOTICE } from '@/lib/local-note-attach';
@@ -32,6 +33,7 @@ interface Props {
 
 export function FileAttachButton({ onAttached, chatLimits = false, onLocalFiles }: Props) {
   const { config } = useDaemon();
+  const t = useWords();
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -89,8 +91,8 @@ export function FileAttachButton({ onAttached, chatLimits = false, onLocalFiles 
         type="button"
         onClick={() => inputRef.current?.click()}
         disabled={busy}
-        aria-label="attach files"
-        title={onLocalFiles ? `attach notes (${LOCAL_NOTE_LIMIT_NOTICE})` : 'attach files (Files.app · iCloud · multi-select)'}
+        aria-label={t('attach files')}
+        title={onLocalFiles ? t('attach notes ({limit})', { limit: t(LOCAL_NOTE_LIMIT_NOTICE) }) : t('Attach files')}
         className="flex min-h-11 min-w-11 items-center justify-center rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
       >
         {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FilePlus2 className="h-3.5 w-3.5" />}

@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { recordPaperRule } from './finance-paper-ledger.js';
+import { recordPaperRule, reopenPaperRules, getPaperRuleState } from './finance-paper-ledger.js';
 
 const rule = { symbol: 'ABC', side: 'buy', when: 'at-or-below', price: 100, quantity: 2 };
 const event = { id: 'event', symbol: 'ABC', price: 90 };
@@ -36,5 +36,43 @@ test('unreadable database does not become a successful decision', () => {
   try {
     writeFileSync(join(root, 'finance'), 'not a directory');
     expect(() => recordPaperRule(root, rule, event)).toThrow();
+    expect(() => reopenPaperRules(root)).toThrow();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('daily limit durably stops rules across days until explicitly reopened', () => {
+  const root = mkdtempSync(join(tmpdir(), 'paper-daily-'));
+  try {
+    const limits = { dailyOrderLimit: 2 };
+    expect(recordPaperRule(root, rule, { ...event, id: 'd1', day: '2026-12-25' }, limits).matched).toBe(true);
+    expect(getPaperRuleState(root).stopped).toBe(false);
+    expect(recordPaperRule(root, rule, { ...event, id: 'd2', day: '2026-12-25' }, limits).matched).toBe(true);
+    expect(getPaperRuleState(root)).toMatchObject({ stopped: true, stopReason: 'daily_limit' });
+    // Remains stopped on the same day AND on a subsequent day until reopened.
+    expect(() => recordPaperRule(root, rule, { ...event, id: 'd3', day: '2026-12-25' }, limits)).toThrow('Paper rules are stopped (daily_limit)');
+    expect(() => recordPaperRule(root, rule, { ...event, id: 'd4', day: '2026-12-26' }, limits)).toThrow('Paper rules are stopped (daily_limit)');
+    // Already-recorded event still replays idempotently without creating a new order.
+    expect(recordPaperRule(root, rule, { ...event, id: 'd1', day: '2026-12-25' }, limits).replayed).toBe(true);
+    // Explicit reopen resumes execution.
+    expect(reopenPaperRules(root)).toMatchObject({ reopened: true, stopped: false });
+    expect(recordPaperRule(root, rule, { ...event, id: 'd5', day: '2026-12-26' }, limits).matched).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('loss limit durably stops rules until explicitly reopened and rejects invalid limit inputs', () => {
+  const root = mkdtempSync(join(tmpdir(), 'paper-loss-'));
+  try {
+    const limits = { lossLimit: 100 };
+    expect(recordPaperRule(root, rule, { ...event, id: 'l1', loss: 60 }, limits).matched).toBe(true);
+    expect(getPaperRuleState(root).stopped).toBe(false);
+    expect(recordPaperRule(root, rule, { ...event, id: 'l2', loss: 40 }, limits).matched).toBe(true);
+    expect(getPaperRuleState(root)).toMatchObject({ stopped: true, stopReason: 'loss_limit' });
+    expect(() => recordPaperRule(root, rule, { ...event, id: 'l3', loss: 0 }, limits)).toThrow('Paper rules are stopped (loss_limit)');
+    expect(reopenPaperRules(root)).toMatchObject({ reopened: true, stopped: false });
+    expect(recordPaperRule(root, rule, { ...event, id: 'l4', loss: 10 }, limits).matched).toBe(true);
+    // Edge: zero daily limit refuses immediately; invalid loss/limit throws instead of becoming 0.
+    expect(() => recordPaperRule(root, rule, { ...event, id: 'l-bad-loss', loss: 'unknown' }, limits)).toThrow('Invalid event loss');
+    expect(() => recordPaperRule(root, rule, { ...event, id: 'l-bad-limit' }, { dailyOrderLimit: -1 })).toThrow('Invalid daily limit');
+    expect(() => recordPaperRule(root, rule, { ...event, id: 'l-zero-cap' }, { dailyOrderLimit: 0 })).toThrow('Paper rules are stopped (daily_limit)');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

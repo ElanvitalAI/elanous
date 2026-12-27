@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-ASKS-THE-HOST-LIST-AGAIN-REST-U1": {
+      "expect": "green",
+      "greenSince": "0.4.29",
+      "reason": "A timed-out host list request is retried through admission."
+    }
+  }
+}

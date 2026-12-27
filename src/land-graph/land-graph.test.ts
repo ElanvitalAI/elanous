@@ -305,11 +305,11 @@ describe('tickLand', () => {
   test('incident card names the single notified writer or repair owner across retries', async () => {
     const incident = loadIncidentPolicy()!;
     const policy = loadRepairCellPolicy();
-    // OP remains the incident owner; COS intake forwards its land-graph mail to TRAIN-MANAGER.
+    // OP remains the card ledger owner; #54864 replaces an unmapped OP incident owner with the detector (land-graph).
     for (const [body, author, owner, recipient] of [
       ['작성: UX', 'MK', 'UX', 'UX'],
       ['', 'MK', 'MK', 'MK'],
-      ['', 'DSP', 'OP', 'TRAIN-MANAGER'],
+      ['', 'DSP', 'OP', 'land-graph'],
     ] as const) {
       const root = mkdtempSync(join(tmpdir(), 'lg-recipient-'));
       try {

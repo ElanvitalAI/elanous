@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BRAIN-SHARE-BEFORE-FULL
+    module: src/ux-sim/sim-world/supervisors/BRAIN-SHARE-BEFORE-FULL.ts
+  - id: TOO-MANY-AT-ONCE-IS-NOT-USED-UP
+    module: src/ux-sim/sim-world/supervisors/BRAIN-SHARE-BEFORE-FULL.ts

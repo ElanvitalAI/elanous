@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: GOAL-REMEASURE-SESSION-LOCK-OWN-LEAK-PROOF
+    module: src/ux-sim/sim-world/judge/goal-remeasure-session-lock-own-leak-proof.ts

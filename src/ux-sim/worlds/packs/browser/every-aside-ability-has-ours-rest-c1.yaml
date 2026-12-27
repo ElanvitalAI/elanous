@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: EVERY-ASIDE-ABILITY-HAS-OURS-REST-C1
+    module: src/ux-sim/sim-world/browser/every-aside-ability-has-ours-rest-c1.ts

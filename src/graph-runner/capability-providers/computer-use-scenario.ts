@@ -14,6 +14,7 @@ export function authorComputerUseScenario(run: {
     lines: [...run.lines], frames: [...run.frames], inputsInjected: 0 }];
   const yaml = stringify({ apiVersion: 'elanous.dev/graph/v2',
     graph: { id, version: '1.0.0', layer: 'flow', purpose: 'Replay a recorded screen plan' },
+    loop: { trigger: { events: ['unexpected-screen'] } },
     entry: 'screen', terminal: ['done', 'failed', 'needs-human'],
     nodes: [{ id: 'screen', type: 'computer-use', requires: 'computer-use.run@1',
       with: { goal: 'Replay the recorded screen plan', target_app: targetApp, mode: 'dry-run' } }],

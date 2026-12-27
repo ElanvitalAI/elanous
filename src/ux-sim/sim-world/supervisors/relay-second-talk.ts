@@ -156,10 +156,10 @@ async function sealedParts(): Promise<void> {
     return { statuses: [first.status, second.status], order: r.order, held: r.held() };
   };
   const rows = [
-    { part: 'C1.1 The conversation refused first gets the next turn', event: nextTurn, expect: { statuses: [200, 200, 200], order: ['one', 'two', 'one'] } },
-    { part: 'E1.1 The other conversation is not held for the refused conversation that never comes back', event: gone, expect: { status: 200, order: ['one', 'one'] } },
-    { part: 'E2.1 A body with one conversation is served exactly as before', event: single, expect: { statuses: [200, 200], order: ['one', 'one'], held: 0 } },
-    { part: 'U1.1 The synthetic conversation refused first gets the next turn', event: nextTurn, expect: { statuses: [200, 200, 200], order: ['one', 'two', 'one'] } },
+    { part: 'C1.1 response statuses and provider order after a queued retry', event: nextTurn, expect: { statuses: [200, 200, 200], order: ['one', 'two', 'one'] } },
+    { part: 'E1.1 response status and provider order after cancellation', event: gone, expect: { status: 200, order: ['one', 'one'] } },
+    { part: 'E2.1 response statuses, provider order and held seats for two sequential requests', event: single, expect: { statuses: [200, 200], order: ['one', 'one'], held: 0 } },
+    { part: 'U1.1 response statuses and provider order after a queued retry', event: nextTurn, expect: { statuses: [200, 200, 200], order: ['one', 'two', 'one'] } },
   ];
   const failures: string[] = [];
   for (const row of rows) {
@@ -177,6 +177,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'RELAY-SECOND-TALK-GETS-NEXT-TURN', title: 'Two conversations of one body take turns on its one relay seat',
   async run(ctx) {
     try { await sealedParts(); ctx.recorder.event('relay-second-talk', await cases()); return { ok: true }; }
-    catch (e) { const said = (e instanceof Error ? e.stack ?? e.message : String(e)).replace(/\s*\n\s*/g, ' '); return simWorldFailure(said, said); }
+    catch (e) { const said = (e instanceof Error ? e.message : String(e)).replace(/\s*\n\s*/g, ' '); return simWorldFailure(said, said); }
   },
 }];

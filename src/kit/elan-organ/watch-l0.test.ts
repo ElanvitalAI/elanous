@@ -11,7 +11,8 @@ for (const scene of simWorldScenarios) test(scene.title, async () => {
   try {
     const recorder = createSimWorldRecorder({ dir: root, world: 'elan-organ', scenario: scene.id, engine: 'legacy', seed: 1 });
     const result = await scene.run({ world: 'elan-organ', scenarioId: scene.id, seed: 1, engine: 'legacy', universeRoot: root,
-      readProduct: productReader(process.cwd(), recorder, new Set()), random: () => 0, recorder, device: () => { throw new Error('No UI device required'); } });
+      random: () => 0, recorder, device: () => { throw new Error('No UI device required'); },
+      readProduct: productReader(join(import.meta.dir, '../../..'), recorder, new Set()) });
     expect(result).toEqual({ ok: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

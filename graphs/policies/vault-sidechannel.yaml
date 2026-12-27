@@ -1,0 +1,4 @@
+# Mandatory privacy floor; callers cannot opt out of masking, or of confirmation while a capture is known to run.
+confirmation_timeout_ms: 60000
+warning: "Microphone, camera, screen sharing or recording may be active. Pause capture before entering a secret, or confirm to continue."
+sim_origin: "https://vault.example.test"

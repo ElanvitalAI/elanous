@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LOOP-OK-FROM-PRIMARY-KPI": {
+      "expect": "green",
+      "reason": "v3 loop last-tick kpiOk is computed from agent.yaml tier: primary KPIs while control KPIs stay informational",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

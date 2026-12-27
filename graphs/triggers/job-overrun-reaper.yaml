@@ -7,11 +7,17 @@
 # 세 얼굴: 관측 = {stateRoot}/job-overrun/{ledger.jsonl · last-pass.json} · 판단 근거 = graphs/policies/job-overrun-reaper.yaml ⊕
 #   job-kinds.yaml ⊕ 원장 knob overrun_factor · 수복과 인계 = 정확한 그룹 수거 ⊕ verdicts.jsonl(RUN-DOCTOR) ⊕ holds.json · unmeasured.json(데스크).
 # ⛔ 대량 종료 명령 0(잡이 기록한 pid/pgid 만) · No shadow mode. Handlers = src/kit/job-overrun/node.ts.
-graph_id: job-overrun-reaper
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: job-overrun-reaper
+  version: 1.0.0
+  layer: flow
+  purpose: 잡 벽시계 상한 수거 — 모든 호스트 · 모든 잡 종류 · 정확한 프로세스 그룹만
+cap: L3
 supervisors:
-  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair] }
-  - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [repair] }
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [ repair ] }
+  - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [ repair ] }
 loop:
   title: 잡 벽시계 상한 수거 — 모든 호스트 · 모든 잡 종류 · 정확한 프로세스 그룹만
   managed_by: trigger-registry
@@ -19,45 +25,43 @@ loop:
   owner: GATE-DESK
   trigger:
     cron: '* * * * *'
-    events: [manual]
+    events: [ manual ]
   goal:
     kind: file-mtime
     path: '{stateRoot}/job-overrun/last-pass.json'
   failure:
     goal_deadline_min: 10
     max_attempts: 1
-    backoff_sec: [60]
-entry_node: observe
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: observe
+terminal: [ done, failed ]
 nodes:
-  - { node_id: observe, kind: observe, recipe: 'cmd:job-overrun-node', input: { operation: observe }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, pass, hosts, hosts_error, overruns, search_overruns, search_active, running, no_cap, refused, orphaned, ungrouped, unmeasured] } }
-  - node_id: route
-    kind: decision
-    recipe: none
+  - { id: observe, type: observe, recipe: 'cmd:job-overrun-node', with: { operation: observe }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [ outcome, pass, hosts, hosts_error, overruns, search_overruns, search_active, running, no_cap, refused, orphaned, ungrouped, unmeasured ] } }
+  - id: route
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [reap, record]
+      choices: [ reap, record ]
       rules:
         - { when: 'observe_overruns >= 1', choice: reap, rationale: 'a registered job is past its kind cap × factor — end exactly its group' }
         - { when: 'observe_search_overruns >= 1', choice: reap, rationale: 'an orphaned HQ-wide search with no output receiver is past max_age_sec — end only that PID' }
       default_choice: record
-    contract: { inputs: [observe_overruns, observe_search_overruns], tools: none, outputs: [outcome, choice, rationale] }
-  - { node_id: reap, kind: agent, recipe: 'cmd:job-overrun-node', input: { operation: reap }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, reaped, refused] } }
-  - { node_id: verify, kind: judge, recipe: 'cmd:job-overrun-node', input: { operation: verify }, max_visits: 1, contract: { inputs: [], tools: 'judge', outputs: [outcome, verified, kill_failed] } }
-  - { node_id: record, kind: agent, recipe: 'cmd:job-overrun-node', input: { operation: record }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, reaped, kill_failed, verdicts, no_cap_kinds] } }
-  - node_id: autopsy-unit
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ observe_overruns, observe_search_overruns ], tools: none, outputs: [ outcome, choice, rationale ] }
+  - { id: reap, type: agent, recipe: 'cmd:job-overrun-node', with: { operation: reap }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [ outcome, reaped, refused ] } }
+  - { id: verify, type: judge, recipe: 'cmd:job-overrun-node', with: { operation: verify }, max_visits: 1, contract: { inputs: [], tools: 'judge', outputs: [ outcome, verified, kill_failed ] } }
+  - { id: record, type: agent, recipe: 'cmd:job-overrun-node', with: { operation: record }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [ outcome, reaped, kill_failed, verdicts, no_cap_kinds ] } }
+  - id: autopsy-unit
+    type: subgraph
     call: autopsy@1
     max_visits: 1
     budget: { inner_steps: 2 }
-    input: { ask: 'Diagnose job-overrun-reaper red (kill failed · cap undeclared · node error)', context: { graph: job-overrun-reaper } }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+    with: { ask: 'Diagnose job-overrun-reaper red (kill failed · cap undeclared · node error)', context: { graph: job-overrun-reaper } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
-  - { from: observe, on: outcome, map: { ok: route, busy: done, fail: autopsy-unit, error: autopsy-unit } }   # busy = another pass holds the lease (no interleaving)
+  - { from: observe, on: outcome, map: { ok: route, busy: done, fail: autopsy-unit, error: autopsy-unit } } # busy = another pass holds the lease (no interleaving)
   - { from: route, on: outcome, map: { reap: reap, record: record, failed: record, hitl: record } }
   - { from: reap, on: outcome, map: { ok: verify, fail: verify, error: autopsy-unit } }
   - { from: verify, on: outcome, map: { ok: record, fail: record, error: record } }
@@ -65,4 +69,4 @@ edges:
   - from: autopsy-unit
     on: outcome
     map: { recover: failed, re-author: failed, split: failed, land-repair: failed, needs-human: failed, no-action: failed }
-    fallback: [{ node: failed, requires: [] }]
+    fallback: [ { node: failed, requires: [] } ]

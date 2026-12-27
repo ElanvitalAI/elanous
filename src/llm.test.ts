@@ -531,7 +531,7 @@ import { anthropicTemperatureField } from './llm.js';
 setDefaultTimeout(60_000);
 
 test('adaptive thinking contract stays on 4.7+ and 5.x, not legacy 3.7/4.5', () => {
-  for (const model of ['claude-opus-5', 'claude-sonnet-5-5', 'claude-opus-4-7']) {
+  for (const model of ['claude-opus-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-opus-4-7']) {
     expect(_usesAdaptiveThinkingForContractTest(model)).toBe(true);
   }
   for (const model of ['claude-3-7-sonnet', 'claude-sonnet-4-5-20250929', 'claude-3-5-haiku']) {
@@ -541,6 +541,8 @@ test('adaptive thinking contract stays on 4.7+ and 5.x, not legacy 3.7/4.5', () 
 
 test('anthropic temperature field: adaptive models never get temperature, even with thinking off', () => {
   expect(anthropicTemperatureField('claude-sonnet-5', false, undefined)).toEqual({});
+  expect(anthropicTemperatureField('claude-sonnet-5-6', false, undefined)).toEqual({});
+  expect(anthropicTemperatureField('claude-opus-5-6', false, 0.7)).toEqual({});
   expect(anthropicTemperatureField('claude-opus-5', false, 0.7)).toEqual({});
   expect(anthropicTemperatureField('claude-sonnet-4-7', false, undefined)).toEqual({});
   expect(anthropicTemperatureField('claude-haiku-4-5-20251001', false, undefined)).toEqual({ temperature: 0.3 });
@@ -1125,3 +1127,17 @@ for (const kind of ['size', 'retry', 'length', 'terminal'] as const) {
     expect(await boundaryHookReplay(kind)).toEqual(boundaryHookExpected[kind]);
   });
 }
+
+test('acp:claude keeps Claude-family model names without claude: prefix and warns when dropping another family', async () => {
+  const { debug } = await import('./debug/log.js');
+  const claudePicked = getProviderForConfig({ llm: { provider: 'acp:claude', model: 'claude-sonnet-5-6' } } as never);
+  expect(claudePicked.name).toBe('acp:claude');
+  expect(claudePicked.defaultModel).toBe('claude:claude-sonnet-5-6');
+
+  const otherPicked = getProviderForConfig({ llm: { provider: 'acp:claude', model: 'gpt-6.1-terra' } } as never);
+  expect(otherPicked.name).toBe('acp:claude');
+  expect(otherPicked.defaultModel).toBe('claude:');
+  const warn = debug.events(200).find((e) => e.category === 'llm.router' && e.event === 'acp-claude-non-claude-model-dropped');
+  expect(warn?.level).toBe('warn');
+  expect((warn?.data as { model?: string } | undefined)?.model).toBe('gpt-6.1-terra');
+});

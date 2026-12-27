@@ -680,10 +680,13 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
       const receipt = readReceipt(id);
       if (receipt !== null) {
         let reason = '';
+        let reopenReason = 'all fleet rows failed without a batch or pull request';
         if (!deps.readFleetRows) reason = 'fleet reader unavailable';
         else try {
           const rows = deps.readFleetRows(id);
-          if (rows.length === 0) reason = 'no fleet rows for request';
+          // A receipt is durable evidence that the door accepted this request. A
+          // missing fleet row is a recoverable intake gap, not a duplicate.
+          if (rows.length === 0) reopenReason = 'no fleet rows for request; retrying the accepted request';
           else if (rows.some(row => row.status !== 'failed' || row.started || row.pr != null)) reason = 'an earlier run waits, ran or has a pull request';
         } catch (error) { reason = `fleet ledger unreadable: ${error instanceof Error ? error.message : String(error)}`; }
         if (reason) {
@@ -692,7 +695,6 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
           appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), receiptId: receipt.receiptId, reason: detail });
           return { status: 'refused', reason: detail };
         }
-        const reopenReason = 'all fleet rows failed without a batch or pull request';
         if (!appendRow({ event: 'reopened-no-start', requestId: id, at, ...(source ? { source } : {}), receiptId: receipt.receiptId, reason: reopenReason })) {
           release();
           return { status: 'refused', reason: 'cannot record reopening in launch ledger' };

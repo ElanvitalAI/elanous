@@ -31,6 +31,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (installRoot.status !== 0) return { ok: false, diff: `root install failed (${installRoot.status}): ${installRoot.log}` };
       const installPwa = await command([process.execPath, 'install', '--frozen-lockfile', '--prefer-offline', '--ignore-scripts'], pwa);
       if (installPwa.status !== 0) return { ok: false, diff: `PWA install failed (${installPwa.status}): ${installPwa.log}` };
+      const cli = await command([process.execPath, join(root, 'bin', 'elanous.cjs'), 'desktop', '--help'], root);
+      ctx.recorder.event('pwa-installed.cli-start', { status: cli.status, desktopHelp: /Usage:.*desktop/i.test(cli.log) });
+      if (cli.status !== 0 || !/Usage:.*desktop/i.test(cli.log)) return { ok: false, diff: `installed CLI: expected exit 0 and desktop help, observed exit=${cli.status} ${cli.log.slice(-4000).replaceAll('\n', ' | ')}` };
       const build = await command([process.execPath, join(root, 'bin', 'elanous.mjs'), 'nexus', 'build'], pwa);
       writeFileSync(join(ctx.universeRoot, 'pwa-build.log'), build.log);
       const exported = existsSync(join(pwa, 'out', 'index.html'));

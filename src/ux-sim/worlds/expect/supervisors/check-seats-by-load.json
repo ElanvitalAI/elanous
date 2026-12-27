@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHECK-SEATS-BY-LOAD": {
+      "expect": "green",
+      "greenSince": "CHECK-SEATS-BY-LOAD",
+      "reason": "The registered trigger remeasures host load without a release; the controller follows load across release phases, preserves baselines across concurrent runs and crashes, and reports unreadable input. Release-seat accounting and release priority remain separate work."
+    }
+  }
+}

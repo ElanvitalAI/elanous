@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-RTCU": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDINGS-RTCU",
+      "reason": "Browser runs propagate actual execution mode to the output card instead of defaulting to dry-run, and PC reversible script execution runs validated PowerShell content in file context ($PSScriptRoot / $PSCommandPath)."
+    }
+  }
+}

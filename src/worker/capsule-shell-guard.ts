@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { inspectHarnessCommandWriteTargets } from '../harness/harness-write-boundary.js';
 
 export interface CapsuleShellConfinement {
+  readonly committerName?: string;
   readonly artifactsDir?: string;
   /** The temp folder of the body. Inside the sandbox it is /tmp. */
   readonly scratchDir?: string;
@@ -69,6 +70,17 @@ function extractExplicitPathTokens(command: string, cwd: string): string[] {
   return paths;
 }
 
+/** Reject native file-tool writes outside the capsule or into protected Git settings. */
+export function capsuleFileWriteReject(target: string, cwd: string, confinement: CapsuleShellConfinement): string | null {
+  const path = canonicalPath(target);
+  const roots = [cwd, confinement.artifactsDir, confinement.scratchDir].filter((p): p is string => !!p).map(canonicalPath);
+  const protectedPaths = [join(cwd, '.git', 'hooks'), join(cwd, '.git', 'capsule-hooks'), join(cwd, '.git', 'config'), join(cwd, '.git', 'config.worktree'), ...(confinement.hookDirs ?? [])].map(canonicalPath);
+  if (protectedPaths.some(root => isWithin(path, root)) || !roots.some(root => isWithin(path, root))) {
+    return `${REFUSED_PREFIX}: capsule file write refused: ${path}`;
+  }
+  return null;
+}
+
 /** Confines a subagent capsule's Bash command to its workspace and artifactsDir, blocking hook edits and push-gate bypasses. */
 export function capsuleShellCommandReject(
   command: string,
@@ -96,7 +108,7 @@ export function capsuleShellCommandReject(
   const isOwnTemp = (target: string): boolean => {
     if (!confinement.scratchDir || !isWithin(target, TEMP)) return false;
     const first = target.slice(TEMP.length + 1).split(sep);
-    return first.length < 2 || existsSync(join(confinement.scratchDir, first[0]!)) || !existsSync(join(TEMP, first[0]!));
+    return existsSync(join(confinement.scratchDir, first[0]!)) || !existsSync(join(TEMP, first[0]!));
   };
   const isAllowedWrite = (target: string) =>
     DEVICE_PATHS.has(target)

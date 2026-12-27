@@ -37,7 +37,13 @@ workers:
     - { id: codex-hand, status: active, match: { runtime: [codex] } }             # codex CLI hand (대표 12-01: paused in llm/hands.yaml runtimes.pause)
     - { id: hand-tab, status: active, match: { runtime: [eln], host: local } }    # local eln hand tab (GLM by llm/hands.yaml tiers)
     - { id: remote-hand, status: active, match: { runtime: [eln], host: remote } } # remote eln hand (HND pool on another host)
-    - { id: ta-run, status: reserved }   # a TA run (harness / graph runner) — WORKER-UNIFY: a worker kind once the run takes a cell
+    - { id: ta-run, status: reserved }   # legacy hand-kind compatibility; no fleet body seat is reserved for it
+
+# FLEET-BODY-SEATS: the seats DSP counts in line-answer.json. Retired ta-run has no reserve.
+bodies:
+  - { id: subagent, seats: [subagent] }
+  - { id: child-harness, seats: [child-harness] }
+  - { id: mission, seats: [codex-mission] }
 
 # Cell → worker kinds, in order (the first kind with an idle worker gets the cell) = graphs/policies/llm/hands.yaml `runtimes`
 # (LLM-ROUTING-POLICY-PACK 대표 12-01 08:0x — the hand runtime allocation lives in the LLM policy pack: tiers · P0 rows · pauses).
@@ -77,3 +83,30 @@ boundaries:
   tech_block: TC               # a worker stuck on how to build it
   run_failed: RUN-DOCTOR       # a run that failed (DOC)
   landing: TRAIN-MANAGER       # a finished cell's PR on its way to main
+
+# FLEET-PLACES-BY-THE-DSP-LINE (대표 12-26 «배정을 BRD 와 DSP 가 · 함대는 협업» · 내부 문서 `DISPATCH-LINE` §4): the line DSP writes for the
+# fleet every tick (<state>/loop-agents/dsp/fleet-line.json · fleet-line@1) and the conductor reads once a placing round. The front stands right
+# behind a broken main and a body that was taken back; every hold, room, budget and security check still counts for it. A line past its time,
+# broken or gone: the conductor goes on with the last one and its own order and says so once. ONE reader: src/kit/dispatch/fleet-line.ts.
+# The numbers are operating values (graphs/policies/ops-values/dispatch.yaml · `eln ops-value set`).
+fleet_line:
+  ttl_min: 45                  # the line's own time: older than this = late (DSP wakes at most 10 min apart; a tick may take as long again)
+  front_max: 6                 # goals named for the front at once
+  front_ttl_min: 60            # a named goal keeps its front place this long
+  front_rules: [urgent, relay, longest-wait, roster]   # why a goal may be named (urgent = URGENT-IS-A-RULE-NOT-AN-ASK)
+  host_room_rounds: 3          # a front goal that found no server for more rounds in a row than this asks GUARDIAN for servers
+  # URGENT-IS-A-RULE-NOT-AN-ASK (대표 12-26): whoever submits a goal may mark it urgent (`eln harness ask … --urgent "<why>"` · `eln harness urgent
+  # <goal or run> --seat <seat> --reason "<why>"`). The mark is a request. DSP names the goal in the front, before the board's P0 goals, when the
+  # mark comes from one of `from`; at most `max` urgent goals stand in front at once (the next enters when one got its seat) and a mark counts
+  # for `ttl_min`. No hold, room, budget, rights or security check is passed over for an urgent goal.
+  urgent: { from: [KING, DIRECTOR, OP], max: 4, ttl_min: 120 }
+  # The current board's P0 goals stand in front without anybody marking them: first what unblocks landing, green proofs and conflicts with
+  # main, then the longest waiting. At most `max` at once and `per_kind` of one kind (`other` = a kind not named); they hold `share` of the
+  # places while they pass, so the rest of the line still moves. Kinds = graphs/policies/fleet-conductor.yaml board.kinds.
+  board_p0:
+    no_front_codes: [repair-refused] # refusals waiting for a seat cannot cure
+    no_front_min: 60             # retry after this many minutes
+    max: 12
+    share: 0.7
+    per_kind: { main-red: 3, land-repair: 4, judge-evidence: 2, sim-scene: 2, implement: 4, other: 2 }
+    unblocks: [main-red, land-repair, judge-evidence, sim-scene]

@@ -37,11 +37,11 @@ const toolThenAnswer = (tag: string): Script => async function* (m) {
 };
 
 const doorOf = (policy: RelayPolicy) => (tried: readonly { id: string }[]) => { const id = policy.order.find(x => !tried.some(t => t.id === x)); return id ? { id, why: 'door order' } : null; };
-function world(o: { policy?: Partial<RelayPolicy>; max?: Record<string, number>; providers: Record<string, LLMProvider>; payerFactor?: (p: string) => number | null; peer?: string | null; next?: 'none' }) {
+function world(o: { policy?: Partial<RelayPolicy>; max?: Record<string, number>; providers: Record<string, LLMProvider>; payerFactor?: (p: string) => number | null; payerUsagePercent?: (p: string) => number | null; nearFullPercent?: () => number | null; peer?: string | null; next?: 'none' }) {
   const max = o.max ?? { claude: 2, codex: 1 };
   const policy: RelayPolicy = { ...RELAY_OFF, enabled: true, order: Object.keys(max), queueWaitSec: 0.05, fullRetrySec: 0.01, toolResultWaitSec: 0.08, turnTimeoutSec: 5, cooldownSec: 60,
     backends: Object.fromEntries(Object.entries(max).map(([id, m]) => [id, { id, route: id, payer: id, maxSessions: m, enabled: m > 0 }])), ...o.policy };
-  const admission = new RelayAdmission(policy, { payerFactor: o.payerFactor });
+  const admission = new RelayAdmission(policy, { payerFactor: o.payerFactor, payerUsagePercent: o.payerUsagePercent, nearFullPercent: o.nearFullPercent });
   const audit: RelayAuditRow[] = [];
   const ended: string[] = [];
   const frames: string[] = [];
@@ -75,6 +75,47 @@ function world(o: { policy?: Partial<RelayPolicy>; max?: Record<string, number>;
 }
 
 describe('HQ-ACP-RELAY scenes', () => {
+  test('a slot without an available account does not establish a payer for the capsule', async () => {
+    let usage = 88;
+    let agyAccountAvailable = false;
+    const policy: RelayPolicy = { ...RELAY_OFF, enabled: true, order: ['agy', 'codex'], queueWaitSec: 0,
+      backends: {
+        agy: { id: 'agy', route: 'agy', payer: 'agy', enabled: true, maxSessions: 1 },
+        codex: { id: 'codex', route: 'codex', payer: 'codex', enabled: true, maxSessions: 1 },
+      } };
+    const admission = new RelayAdmission(policy, { payerFactor: () => 1, payerUsagePercent: payer => payer === 'agy' ? usage : 10, nearFullPercent: () => 90 });
+    const rows: RelayAuditRow[] = [];
+    const provider = scripted('fixture', async function* () { yield { type: 'text', delta: 'ok' }; yield { type: 'finish', reason: 'stop' }; });
+    const handler = makeBrainRelayHandler({ policy: () => policy, admission, token: () => TOKEN, tailnetPeer: () => '100.64.0.7',
+      refOf: id => ({ ref: id, provider: id }), provider: () => provider,
+      account: id => id === 'agy' && !agyAccountAvailable ? { wait: 'account unavailable' } : null,
+      next: doorOf(policy), endSession: () => 0, record: row => rows.push(row) });
+    const ask = async () => {
+      const res = await handler.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` },
+        body: JSON.stringify({ capsule: 'route-later', backend: 'agy', messages: [{ role: 'user', content: 'go' }] }) }));
+      await res.text();
+      return res.status;
+    };
+    expect(await ask()).toBe(200);
+    expect(rows.at(-1)?.backend).toBe('codex');
+    usage = 90;
+    agyAccountAvailable = true;
+    expect(await ask()).toBe(200);
+    expect(rows.at(-1)).toMatchObject({ backend: 'codex', why: expect.stringContaining('near-full') });
+  });
+  test('routes a new capsule away from a pinned near-full payer and records the reason', async () => {
+    const other = scripted('codex', async function* () { yield { type: 'text', delta: 'other' }; yield { type: 'finish', reason: 'stop' }; });
+    const w = world({ max: { agy: 1, codex: 1 }, providers: { codex: other },
+      payerUsagePercent: payer => payer === 'agy' ? 90 : 10, nearFullPercent: () => 90, payerFactor: () => 1 });
+    const response = await w.relay.handle(new Request('http://hq/v1/brain/relay', {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ capsule: 'new-pinned', backend: 'agy', messages: [{ role: 'user', content: 'go' }] }),
+    }));
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(other.calls).toBe(1);
+    expect(w.audit.at(-1)).toMatchObject({ asked: 'agy', backend: 'codex', outcome: 'ok', why: expect.stringContaining('brain-door near_full.percent 90%') });
+  });
   test('a saturated review refuses instead of admitting the free Terra route', async () => {
     const terra = scripted('terra', toolThenAnswer('terra'));
     const w = world({ max: { agy: 1, codex: 1 }, providers: { codex: terra },

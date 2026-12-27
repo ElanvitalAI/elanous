@@ -1,8 +1,11 @@
 import rawPolicy from '../../graphs/policies/office-helpdesk-location.yaml';
+import { debug } from '../debug/log.js';
+import { listOffice } from '../resource-ledger/office-roster.js';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { mayWrite } from '../resource-ledger/world-types.js';
 
 /** OFFICE-DEVICE-GROUP-LEDGER owns storage, authorization and membership.
- * The caller supplies its authenticated user/org scope, never a sentence-derived scope.
- * Adapter pending that cell: no guessed meta schema or second device registry here. */
+ * The caller supplies its authenticated user/org scope, never a sentence-derived scope. */
 export interface DeviceGroup {
   readonly id: string;
   readonly tags: readonly string[];
@@ -82,4 +85,54 @@ export async function resolveHelpdeskLocation(
   if (deviceIds.length > policy.maxAutomaticDevices)
     return finish({ kind: 'confirm-card', reason: 'policy-max', groupIds, deviceCount: deviceIds.length }, 1, deviceIds.length);
   return finish({ kind: 'resolved', deviceIds, groupIds }, 1, deviceIds.length);
+}
+
+/** Authorized, scoped adapter over OFFICE-DEVICE-GROUP-LEDGER (`office-group` and `office-device` rows). */
+export function createWorldLedgerDeviceGroupPort(
+  ledgerPath: () => string = resourceLedgerPath,
+): DeviceGroupLedgerPort {
+  return {
+    async readGroups(scope: string) {
+      if (typeof scope !== 'string' || !scope.trim()) throw new Error('Authorized scope required');
+      const actors = listOffice(ledgerPath());
+      const activeGroups = actors.filter(
+        a => a.kind === 'office-group' && a.registered && a.declaredState !== 'off' && mayWrite(scope, a.owner),
+      );
+      const activeDevices = actors.filter(
+        a => a.kind === 'office-device' && a.registered && a.declaredState !== 'off' && mayWrite(scope, a.owner),
+      );
+      const devicesByGroup = new Map<string, string[]>();
+      for (const device of activeDevices) {
+        const groupId = device.meta.groupId;
+        if (typeof groupId !== 'string' || !groupId) continue;
+        const list = devicesByGroup.get(groupId) ?? [];
+        list.push(device.id);
+        devicesByGroup.set(groupId, list);
+      }
+      const groups: DeviceGroup[] = activeGroups.map(g => ({
+        id: g.id,
+        tags: Array.isArray(g.meta.locationTags)
+          ? g.meta.locationTags.filter((t): t is string => typeof t === 'string')
+          : [],
+        deviceIds: [...new Set(devicesByGroup.get(g.id) ?? [])].sort(),
+      }));
+      return { scope, groups };
+    },
+  };
+}
+
+/** Shipped desktop target flow entry: resolves a location phrase through the scoped world-ledger adapter. */
+export async function resolveDesktopHelpdeskLocation(
+  request: { scope: string; sentence: string },
+  observe?: (event: ResolutionObservation) => void,
+  ledgerPath: () => string = resourceLedgerPath,
+): Promise<LocationResolution> {
+  return resolveHelpdeskLocation(
+    request,
+    createWorldLedgerDeviceGroupPort(ledgerPath),
+    event => {
+      debug.log('office.helpdesk.location', 'verdict', event);
+      observe?.(event);
+    },
+  );
 }

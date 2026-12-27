@@ -176,6 +176,7 @@ function setupGitUniverse(opts: UniverseOptions) {
   gitExec(repo, 'push', '-u', 'origin', 'main');
 
   const bunPath = join(binDir, 'bun');
+  // The fake uses require; do not inherit an enclosing checkout's ESM package type.
   writeFileSync(join(binDir, 'package.json'), '{"type":"commonjs"}\n');
   writeFileSync(bunPath, FAKE_BUN);
   chmodSync(bunPath, 0o755);

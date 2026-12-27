@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59427-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 GOAL-LAND-REPAIR-59427-PROOF",
+      "reason": "Repair preserves both parents and existing red and green cases; landing reads the reviewed repaired head."
+    }
+  }
+}

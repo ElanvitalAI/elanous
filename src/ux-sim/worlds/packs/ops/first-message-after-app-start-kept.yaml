@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  - id: FIRST-MESSAGE-AFTER-APP-START-KEPT
+    module: src/ux-sim/sim-world/ops/first-message-after-app-start-kept.ts
+    packages: [apps/pwa]

@@ -12,6 +12,17 @@ repairs_turns: 4        # body turns all repairs of one goal may use; the turns 
 author_wall_min: 3      # writing the conditions of a goal; past it the work starts with the ones there are
 author_big_files: 6     # a goal that declares this many files gets a second look at its conditions
 check_run_min: 8        # one run of the scene in the check node; it runs once whole and once per cut line
+# What the check node asks of a change before its pull request opens. The list is the shapes of the first-review failures of 12-23 (292 findings
+# on 134 pull requests); a new shape is a new row here. by: cut = a line whose removal turns the scene red · callers = an answer for every place
+# that uses a function the change edited (the runner searches them). `must` = no reason can stand in for the cut.
+asks:
+  - { name: fix, by: cut, must: true, ask: "the line that makes the goal true. A scene that does not start where production starts stays green without it" }
+  - { name: unread, by: cut, ask: "the line that says «could not read» when a file, git, the network or a ledger fails, instead of an empty list, 0 or «yes»" }
+  - { name: stuck, by: cut, ask: "the line that lets the other items go on when one fails or hangs" }
+  - { name: race, by: cut, ask: "the line that holds when two do this at once, when the value changes between the read and the write, or when the time runs out" }
+  - { name: stale, by: cut, ask: "the line that looks whose a stored value is and how old: another PR's, an earlier try's, an old format's" }
+  - { name: callers, by: callers, ask: "every place that uses a function you edited: was it changed too, is it the same as before, or which test covers it" }
+callers_max: 40         # more places than this are asked per file instead of per function
 # act: body = the same session repairs the same folder · retry = ask the step once more, nothing else · seat = another host or a
 # lighter body · prepare = repair the folder or the host set-up · continue = go on in the same session · evidence = one node that
 # collects the missing facts · author = the condition is wrong, not the work: it changes once · collect = HQ fetches the branch the host kept · up = a person.

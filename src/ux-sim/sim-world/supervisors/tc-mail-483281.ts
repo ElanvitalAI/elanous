@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-observe.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { liveSelfBreachTick, selfBreachLogPath, type SelfRow } from '../../../kit/elan-organ/self-breach-act.js';
@@ -26,11 +28,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!organ) return { ok: false, reason: 'TC organ missing', diff: 'TC organ missing' };
     const body = '[AUD · owner-card] train-manager (L0 TC) — Area breach: land_per_hour · Repeated action without effect · KPI breach 6h40m · actions 6 · unanswered mail 1072 · lever land-repair-lane failed ×4 · check action authority and rejection reasons';
     const mail = { id: 483281, from: 'AUD', kind: 'request', body };
-    let acked = false; const filed: Array<{ cell: string; body: string }> = [];
-    const mailPort = { unread: () => acked ? [] : [mail], reply: () => {}, ack: () => { acked = true; }, fileGoal: (cell: string, _title: string, _owner: string, _mail: number, original: string) => { filed.push({ cell, body: original }); return cell; } };
+    let acked = false; let replies = 0; const filed: Array<{ cell: string; body: string }> = [];
+    const mailPort = { unread: () => acked ? [] : [mail], reply: () => { replies++; }, ack: () => { acked = true; }, fileGoal: (cell: string, _title: string, _owner: string, _mail: number, original: string) => { filed.push({ cell, body: original }); return cell; } };
     intakeOrganMail(organ, convenerOf(organ).agent!, root, at, mailPort);
     intakeOrganMail(organ, convenerOf(organ).agent!, root, at, mailPort);
-    if (!acked || filed.length !== 1 || filed[0]?.cell !== 'TC-MAIL-483281' || filed[0]?.body !== body) return { ok: false, reason: 'synthetic mail was not filed exactly once', diff: JSON.stringify({ acked, filed }) };
+    const mailRows = readRx(prescriptionsPath(root, organ.id)).filter(r => r.id === 'tc:mail#483281');
+    if (acked || replies !== 1 || filed.length || mailRows.length !== 1 || mailRows[0]?.status !== 'open' || !mailRows[0]?.why?.includes('cause not known')) return { ok: false, reason: 'synthetic mail did not remain open', diff: JSON.stringify({ acked, replies, filed, mailRows }) };
     const ledger = [-40, -20].map(m => ({ at: new Date(at.getTime() + m * 60000).toISOString(), pr: 101, head: 'h101', event: 'landing' }));
     const prs = Array.from({ length: 60 }, (_, i) => 101 + i).map(number => ({ number, head: `h${number}`, base: 'main', draft: false, state: 'OPEN', title: `PR ${number}`, files: [file] })) as never;
     const order = { ...liveOrderPinPorts(root), ledger: () => ledger as never, prs: () => prs, pack: () => new Set<string>(), limits: () => ({ activeMax: 4, ttlMin: 90 }) };
@@ -101,7 +104,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const rows = readFileSync(log, 'utf8').trim().split('\n').map(x => JSON.parse(x) as SelfRow);
     ctx.recorder.event('train.land-recovery', { before: before.verdict, first, pins, ordered, single: single.landed, withoutPin, withPin, flowAfter, after: after.stages.find(s => s.id === 'land'), second });
     const land = after.stages.find(s => s.id === 'land');
-    if (before.verdict.front !== 'land' || before.stages.find(s => s.id === 'land')?.value !== 4 || first.why || first.result?.failed[0]?.lever !== 'land-repair-lane' || !first.result.failed[0].why.startsWith('nothing for the repair lane') || first.result.pulled[0]?.lever !== 'land-order-pin' || ordered?.length !== 60 || ordered?.[0] !== 102 || ordered?.at(-1) !== 101 || withoutPin.measured !== 0 || withPin.measured !== 59 || land?.value !== 59 || land.target !== 50 || land.below !== false || second.why || second.result?.verified[0]?.ok !== true || rows.filter(x => x.result === 'failed' && x.lever === 'land-repair-lane').length !== 5 || rows.filter(x => x.result === 'pulled' && x.lever === 'land-order-pin').length !== 1)
+    if (before.verdict.state !== 'held' || before.verdict.front !== null || before.stages.find(s => s.id === 'land')?.value !== 4 || first.why || first.result?.failed.length !== 0 || first.result.pulled[0]?.lever !== 'land-order-pin' || ordered?.length !== 60 || ordered?.[0] !== 102 || ordered?.at(-1) !== 101 || withoutPin.measured !== 0 || withPin.measured !== 59 || land?.value !== 59 || land.target !== 50 || land.below !== false || second.why || second.result?.verified[0]?.ok !== true || rows.filter(x => x.result === 'failed' && x.lever === 'land-repair-lane').length !== 4 || rows.filter(x => x.result === 'pulled' && x.lever === 'land-order-pin').length !== 1)
       return { ok: false, reason: 'land recovery failed', diff: JSON.stringify({ first, ordered, land, second, without: withoutPin.measured, with: withPin.measured, attempts: withPin.attempts }) };
     return { ok: true };
   },

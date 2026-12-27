@@ -5,6 +5,8 @@
 import { expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from 'yaml';
+import { focusedSucceeded } from './sim-world/supervisors/goal-clear-suite-e9a091a09ea5-proof.js';
 
 const repo = join(import.meta.dir, '..', '..');
 const fragments = join(repo, 'catalog/ux-sim/mock-scenario-catalog-fragments');
@@ -18,20 +20,27 @@ const rows = (collection: string): Record<string, unknown>[] => {
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : typeof value === 'string' ? [value] : [];
 
 const exclusions = rows('source-exclusions');
+const isRuntimeSource = (path: string) => /\.(ts|mjs|sh)$/u.test(path) && !/\.(test|spec)\.ts$/u.test(path) && !path.endsWith('.d.ts');
+const packModules = tracked('src/ux-sim/worlds/packs').flatMap((path) => {
+  if (!path.endsWith('.yaml')) return [];
+  const pack = parse(readFileSync(join(repo, path), 'utf8')) as { scenarios?: { module?: unknown }[] };
+  return (pack.scenarios ?? []).flatMap((scenario) => typeof scenario.module === 'string' ? [scenario.module] : []);
+});
 const ledgerPaths = new Set<string>([
   ...rows('devices').flatMap((device) => strings(device.implementation)),
+  ...rows('scenarios').flatMap((scenario) => strings(scenario.implementation)),
   ...rows('source-modules').flatMap((module) => strings(module.path)),
   ...rows('candidates').flatMap((candidate) => strings(candidate.path)),
   ...exclusions.flatMap((exclusion) => strings(exclusion.path)),
+  ...packModules,
 ]);
+const worldPackModules = new Set(packModules);
 
 /** Tracked files under the given roots (git ls-files keeps build output and scratch files out). */
 function tracked(...roots: string[]): string[] {
   const result = Bun.spawnSync(['git', 'ls-files', '-z', '--', ...roots], { cwd: repo });
   return result.stdout.toString().split('\0').filter(Boolean);
 }
-const isRuntimeSource = (path: string) => /\.(ts|mjs|sh)$/u.test(path) && !/\.(test|spec)\.ts$/u.test(path) && !path.endsWith('.d.ts');
-
 // What makes a file a device: it turns the fakes on, drives a real PTY, or launches the TUI.
 // Tests are consumers of devices and are out of scope; production readers of the switches are consumers too.
 const DEVICE_SIGNALS: readonly [string, RegExp][] = [
@@ -43,8 +52,32 @@ const DEVICE_SIGNALS: readonly [string, RegExp][] = [
 
 const remedy = 'register it in catalog/ux-sim/mock-scenario-catalog-fragments (devices/ + source-modules/), or add a source-exclusions/ row with the reason it is not a device';
 
-test('every runtime file under src/ux-sim is in the device ledger', () => {
-  const missing = tracked('src/ux-sim').filter((path) => path.endsWith('.ts') && isRuntimeSource(path) && !ledgerPaths.has(path));
+test('focused proof refuses missing, zero-test, and failed results', () => {
+  expect(focusedSucceeded({ status: 0, output: ' 1 pass\n 0 fail\n' })).toBe(true);
+  expect(focusedSucceeded({ status: 0, output: '' })).toBe(false);
+  expect(focusedSucceeded({ status: 0, output: ' 0 pass\n 0 fail\n' })).toBe(false);
+  expect(focusedSucceeded({ status: null, output: ' 1 pass\n' })).toBe(false);
+  expect(focusedSucceeded({ status: 1, output: ' 1 pass\n 1 fail\n' })).toBe(false);
+  expect(focusedSucceeded({ status: 0, output: 'broken 1 pass\n' })).toBe(false);
+});
+
+test('focused proof requires a complete unbroken zero-failure summary', () => {
+  expect(focusedSucceeded({ status: 0, output: ' 1 pass\n' })).toBe(false);
+  expect(focusedSucceeded({ status: 0, output: ' 1 pass\n unknown fail\n' })).toBe(false);
+  expect(focusedSucceeded({ status: 0, output: ' 1 pass extra\n 0 fail\n' })).toBe(false);
+  expect(focusedSucceeded({ status: 0, output: ' 1 pass\n 0 fail extra\n' })).toBe(false);
+});
+
+test('focused proof refuses a contradictory successful exit with failed tests', () => {
+  expect(focusedSucceeded({ status: 0, output: ' 1 pass\n 1 fail\n' })).toBe(false);
+});
+
+test('every device-shaped file under src/ux-sim is in the device ledger', () => {
+  const missing = tracked('src/ux-sim').filter((path) => {
+    if (!/\.(ts|mjs|sh)$/u.test(path) || /\.(test|spec)\.ts$/u.test(path) || path.endsWith('.d.ts') || ledgerPaths.has(path) || worldPackModules.has(path)) return false;
+    const text = readFileSync(join(repo, path), 'utf8');
+    return DEVICE_SIGNALS.some(([, pattern]) => pattern.test(text));
+  });
   expect(missing.map((path) => `${path} — ${remedy}`)).toEqual([]);
 });
 

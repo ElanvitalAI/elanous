@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLASH-BLOCK-ASKED-AGAIN
+    module: src/ux-sim/sim-world/supervisors/clash-block-asked-again.ts
+  - id: CLASH-HEARS-EVERY-REFUSAL
+    module: src/ux-sim/sim-world/supervisors/clash-block-asked-again.ts
+  - id: CLASH-NAMED-LINES
+    module: src/ux-sim/sim-world/supervisors/clash-block-asked-again.ts
+  - id: CLASH-NAMES-ONLY-DECLARED
+    module: src/ux-sim/sim-world/supervisors/clash-block-asked-again.ts
+  - id: CLASH-SECOND-READ
+    module: src/ux-sim/sim-world/supervisors/clash-block-asked-again.ts

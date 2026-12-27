@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-TOOL-ROUTED-BEFORE-RUN-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A scene job carries its pack tools into the desk before a host is chosen."
+    }
+  }
+}

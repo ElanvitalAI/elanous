@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import raw from '../../../../graphs/policies/compute-grant.yaml';
@@ -49,17 +49,32 @@ export function secondAdmission(id: string, settleFirst: boolean) {
   }
 }
 
-export async function runVideoSeat(refused: boolean, seconds = input.seconds) {
-  const root = mkdtempSync(join(tmpdir(), 'video-seat-'));
+type VideoSeatOptions = { concurrent?: boolean; root?: string };
+type VideoResponse = {
+  output?: { videoUrl?: string; format?: string };
+  error?: { code: string; message?: string };
+};
+
+export async function runVideoSeat(refused: boolean, seconds = input.seconds, options: VideoSeatOptions = {}) {
+  const parent = options.root ?? tmpdir();
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(join(parent, 'video-seat-'));
   const store = new GrantStore(join(root, 'store.db'));
   try {
     const grant = store.createGrant({
       label: 'NURION', provider: 'higgsfield', secretRef: 'fixture', allow: [job],
       budgetMicros: price * 2, perSeatMicros: price * 2, expiresAt: '2099-01-01T00:00:00Z',
-      runsPerHour: policy.defaults.runsPerSeatPerHour, concurrent: policy.defaults.concurrentPerSeat,
+      runsPerHour: policy.defaults.runsPerSeatPerHour, concurrent: options.concurrent ? 2 : policy.defaults.concurrentPerSeat,
     });
     const audit: GrantAuditRow[] = [];
     const calls: string[] = [];
+    const providerCallsBySeat = new Map<string, number>();
+    let seatId = '';
+    let releaseProvider = () => {};
+    let providerEnteredResolve = () => {};
+    const providerBarrier = new Promise<void>(resolve => { releaseProvider = resolve; });
+    const providerEntered = new Promise<void>(resolve => { providerEnteredResolve = resolve; });
+    const submissions: unknown[] = [];
     let refuseNext = refused;
     let held = 0;
     let copies = 0;
@@ -72,8 +87,16 @@ export async function runVideoSeat(refused: boolean, seconds = input.seconds) {
         return Response.json({ upload_url: 'https://media.test/upload', public_url: 'https://media.test/photo' });
       }
       if (path === '/upload') return new Response(null);
-      if (path === api.video.path) return refuseNext ? Response.json({ message: key }, { status: 422 })
-        : Response.json({ status: 'queued', request_id: 'tour', status_url: new URL(statusPath, api.apiBase).href });
+      if (path === api.video.path) {
+        submissions.push({ authorization: new Headers(init.headers).get('authorization') === 'Key ' + key, body: JSON.parse(String(init.body)) });
+        providerCallsBySeat.set(seatId, (providerCallsBySeat.get(seatId) ?? 0) + 1);
+        if (options.concurrent && providerCallsBySeat.get(seatId) === 1) {
+          providerEnteredResolve();
+          await providerBarrier;
+        }
+        return refuseNext ? Response.json({ message: key }, { status: 422 })
+          : Response.json({ status: 'queued', request_id: 'tour', status_url: new URL(statusPath, api.apiBase).href });
+      }
       if (path === statusPath) return Response.json({ status: 'completed', video: { url: movie }, debug: key });
       throw new Error('unexpected request');
     } });
@@ -90,35 +113,55 @@ export async function runVideoSeat(refused: boolean, seconds = input.seconds) {
       method: 'POST', body: JSON.stringify({ code, install: 'fixture-install-video', name: 'NURION' }),
     }));
     if (!redeem.ok) throw new Error('fixture seat refused');
-    const { token } = await redeem.json() as { token: string };
+    const redeemed = await redeem.json() as { token: string; seat: string };
+    const { token } = redeemed;
+    seatId = redeemed.seat;
     const headers = { authorization: 'Bearer ' + token };
-    const run = async () => {
+    const run = async (requestKey: string): Promise<VideoResponse> => {
       const response = await relay.handle(new Request(origin + '/v1/grant/run', {
-        method: 'POST', headers, body: JSON.stringify({ job, input: { ...input, seconds } }),
+        method: 'POST', headers: { ...headers, 'idempotency-key': requestKey },
+        body: JSON.stringify({ job, input: { ...input, seconds } }),
       }));
-      return await response.json() as { output?: { videoUrl?: string; format?: string }; error?: { code: string; message?: string } };
+      return await response.json() as VideoResponse;
     };
-    const first = await run();
+    let concurrentSecond: VideoResponse | undefined;
+    const first = options.concurrent
+      ? await (async () => {
+        const firstRun = run('same-moment-video-key');
+        await providerEntered;
+        try {
+          concurrentSecond = await run('other-moment-video-key');
+        } finally {
+          releaseProvider();
+        }
+        return await firstRun;
+      })()
+      : await run('first-video-key');
     const url = first.output?.videoUrl;
     const downloaded = url?.startsWith(origin + '/v1/grant/files/') &&
       await (await relay.handle(new Request(url, { headers }))).text() === 'fixture movie';
     const firstCalls = calls.length;
+    const firstProviderCalls = providerCallsBySeat.get(seatId) ?? 0;
     const ledger = store.db.query<{ kind: string; delta_micros: number }, []>(
       'SELECT kind, delta_micros FROM compute_grant_ledger ORDER BY rowid',
     ).all();
     const committed = store.committed(grant.id);
     const firstCopies = copies;
     refuseNext = false;
-    const second = refused || !first.error ? await run() : undefined;
+    const second = refused || !first.error ? await run('second-video-key') : undefined;
     const secondCalls = calls.length - firstCalls;
+    const secondProviderCalls = (providerCallsBySeat.get(seatId) ?? 0) - firstProviderCalls;
+    const sameKey = first.output?.videoUrl ? await run('first-video-key') : undefined;
+    const sameKeyProviderCalls = providerCallsBySeat.get(seatId) ?? 0;
     const holds = store.db.query<{ n: number }, []>(
       "SELECT COUNT(*) n FROM compute_grant_ledger WHERE kind='hold'",
     ).get()!.n;
     store.revokeGrant(grant.id);
-    const revoked = await run();
-    const secretFree = !JSON.stringify([first, second, revoked, audit, ledger]).includes(key);
+    const revoked = await run('revoked-video-key');
+    const secretFree = !JSON.stringify([first, second, sameKey, concurrentSecond, revoked, audit, ledger]).includes(key);
     return {
-      held, committed, ledger, secretFree, calls, copies: firstCopies,
+      held, committed, ledger, secretFree, calls, submissions: submissions.slice(0, firstCalls ? 1 : 0), copies: firstCopies,
+      firstProviderCalls, afterSecondProviderCalls: firstProviderCalls + secondProviderCalls, sameKeyProviderCalls,
       secondCalls, holds, retried: !!second?.output?.videoUrl, detail: first.error?.message,
       video: !!downloaded && first.output?.format === 'mp4', failure: first.error?.code,
       second: second?.error?.code, revoked: revoked.error?.code,
@@ -129,15 +172,67 @@ export async function runVideoSeat(refused: boolean, seconds = input.seconds) {
   }
 }
 
+type Observation = Awaited<ReturnType<typeof runVideoSeat>>;
+
+type Part = { part: string; event: Observation; expect: string; observed: (r: Observation) => unknown; wanted: unknown };
+function checkParts(parts: Part[]): string | undefined {
+  const failed: string[] = [];
+  for (const { part, event, expect, observed, wanted } of parts) {
+    let value: unknown;
+    try { value = observed(event); } catch (error) { value = String(error); }
+    if (JSON.stringify(value) !== JSON.stringify(wanted)) {
+      failed.push(`${part} ${expect}: expected ${JSON.stringify(wanted)}, observed ${JSON.stringify(value)}`);
+    }
+  }
+  return failed.length ? failed.join('\u2028') : undefined;
+}
+const settled = (r: Observation) => r.ledger.filter(x => x.kind === 'settle').map(x => -x.delta_micros);
+const heldRows = (r: Observation) => r.ledger.filter(x => x.kind === 'hold').map(x => -x.delta_micros);
+const videoResult = (r: Observation) => [r.video, r.copies, r.calls.filter(x => x === 'POST ' + api.video.path).length, r.submissions];
+const expectedVideo = [true, 1, 1, [{ authorization: true, body: { image_url: 'https://media.test/photo', prompt: input.prompt, duration: input.seconds, resolution: api.video.resolution } }]];
+const admission = (r: Observation) => [r.video, r.second, r.secondCalls];
+const settlement = (r: Observation) => [heldRows(r), settled(r)];
+
 export const simWorldScenarios: SimWorldScenario[] = [
   {
     id: core, title: 'One paid seat run retains one tour video',
     async run(ctx) {
-      const r = await runVideoSeat(false);
-      ctx.recorder.event('grant.video.settlement', r);
-      return r.video && r.copies === 1 && r.secretFree && r.held === price && r.committed === price &&
-        r.ledger.some(row => row.kind === 'settle' && row.delta_micros === -price) && r.second === 'seat-cap-reached'
-        ? { ok: true } : { ok: false, reason: 'video-settlement', diff: 'Check retained video and seat ledger' };
+      const r = await runVideoSeat(false, input.seconds, { root: ctx.universeRoot });
+      const concurrent = await runVideoSeat(false, input.seconds, { concurrent: true, root: ctx.universeRoot });
+      ctx.recorder.event('grant.video.settlement', { ...r, concurrent });
+      const checks: Array<[string, number, number]> = [
+        ['first run provider calls', 1, r.firstProviderCalls],
+        ['second run provider calls', 1, r.afterSecondProviderCalls],
+        ['same request key provider calls', 1, r.sameKeyProviderCalls],
+        ['concurrent provider calls', 1, concurrent.firstProviderCalls],
+        ['concurrent holds', 1, concurrent.holds],
+        ['concurrent held amount', 400000, concurrent.held],
+        ['concurrent committed amount', 400000, concurrent.committed],
+      ];
+      const failures = checks.filter(([, expected, observed]) => expected !== observed)
+        .map(([name, expected, observed]) => `${name}: expected ${expected}, observed ${observed}`);
+      if (failures.length) return { ok: false, reason: 'video-provider-calls', diff: failures.join('; ') };
+      const parts: Part[] = [
+        { part: 'C1.1', event: r, expect: 'one seat render becomes one video', observed: videoResult, wanted: expectedVideo },
+        { part: 'C1.2', event: r, expect: 'first run admitted and second capped without provider call', observed: admission, wanted: [true, 'seat-cap-reached', 0] },
+        { part: 'C1.3', event: r, expect: 'fixed price in micro-dollars', observed: settled, wanted: [400000] },
+        { part: 'C1.4', event: r, expect: 'one hold equals one settlement', observed: settlement, wanted: [[400000], [400000]] },
+        { part: 'U1.1', event: r, expect: 'fake Higgsfield receives one render and returns one video', observed: videoResult, wanted: expectedVideo },
+        { part: 'U1.2', event: r, expect: 'first fake-provider run admitted and second capped', observed: admission, wanted: [true, 'seat-cap-reached', 0] },
+        { part: 'U1.3', event: r, expect: 'fake-provider run fixed price in micro-dollars', observed: settled, wanted: [400000] },
+        { part: 'U1.4', event: r, expect: 'fake-provider hold equals settlement', observed: settlement, wanted: [[400000], [400000]] },
+      ];
+      const failure = checkParts(parts);
+      if (failure) return { ok: false, reason: failure, diff: failure };
+      const finalChecks: Array<[string, unknown, unknown]> = [
+        ['video', true, r.video], ['copies', 1, r.copies], ['secret free', true, r.secretFree],
+        ['held', 400000, r.held], ['committed', 400000, r.committed],
+        ['settlement exists', true, r.ledger.some(row => row.kind === 'settle' && row.delta_micros === -400000)],
+        ['second refusal', 'seat-cap-reached', r.second],
+      ];
+      const finalFailures = finalChecks.filter(([, expected, observed]) => expected !== observed)
+        .map(([name, expected, observed]) => `${name}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+      return finalFailures.length ? { ok: false, reason: 'video-settlement', diff: finalFailures.join('; ') } : { ok: true };
     },
   },
   {
@@ -148,6 +243,15 @@ export const simWorldScenarios: SimWorldScenario[] = [
       const invalid = await Promise.all([12, 15].map(seconds => runVideoSeat(false, seconds)));
       const uncapped = ['image-to-3d-meshy', 'gpu-probe'].map(id => secondAdmission(id, true));
       ctx.recorder.event('grant.video.edges', { paid, denied, invalid, uncapped });
+      const parts: Part[] = [
+        { part: 'E1.1', event: paid, expect: 'first run admitted and second seat capped', observed: admission, wanted: [true, 'seat-cap-reached', 0] },
+        { part: 'E1.2', event: paid, expect: 'active grant admitted and revoked grant refused', observed: r => [r.video, r.revoked], wanted: [true, 'grant-revoked'] },
+        { part: 'E1.3', event: denied, expect: 'provider refusal releases the held amount', observed: r => [r.failure, r.held, r.committed, r.ledger.filter(x => x.kind === 'release').map(x => x.delta_micros)], wanted: ['run-failed', 400000, 0, [400000]] },
+        { part: 'E1.4', event: paid, expect: 'no raw key exposed', observed: r => r.secretFree, wanted: true },
+        { part: 'E1.4', event: denied, expect: 'no raw key exposed on provider failure', observed: r => r.secretFree, wanted: true },
+      ];
+      const failure = checkParts(parts);
+      if (failure) return { ok: false, reason: failure, diff: failure };
       return uncapped.every(result => result === 'admitted') &&
         paid.video && paid.secondCalls === 0 && paid.holds === 1 && paid.second === 'seat-cap-reached' && paid.revoked === 'grant-revoked' && paid.secretFree &&
         denied.retried && denied.failure === 'run-failed' && denied.held === price && denied.committed === 0 && denied.copies === 0 &&

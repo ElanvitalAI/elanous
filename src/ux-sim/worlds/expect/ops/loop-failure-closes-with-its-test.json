@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LOOP-FAILURE-CLOSES-WITH-ITS-TEST": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Only a later completed live run of the failed loop closes the incident and preserves its receipt."
+    }
+  }
+}

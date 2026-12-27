@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-SEES-CHECK-RECEIPT": {
+      "expect": "green",
+      "greenSince": "REVIEW-SEES-CHECK-RECEIPT",
+      "reason": "The reviewer is told which tests the landing gate ran on this very head, and nothing when none did."
+    }
+  }
+}

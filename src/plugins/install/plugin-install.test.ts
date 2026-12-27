@@ -14,6 +14,7 @@ import { addMarket } from './market-fetch.js';
 import { composeMissionGraph, composePluginMission } from '../../graph-wizard/mission-compose.js';
 import { getNodeKind, registerNodeKind, unregisterPluginNodeKind, getNodeKindRegistration } from '../../graph-kinds/registry.js';
 import { handTask, selectTaskComposition } from '../../task-agent/task-hand.js';
+import { oldFormText } from '../../graph-v2/graph-document.js';
 
 const dirs: string[] = [];
 const fixture = () => { const root = mkdtempSync(join(tmpdir(), 'elanous-plugin-install-test-')); dirs.push(root); return root; };
@@ -997,7 +998,7 @@ describe('smart plugin wizard — 도구 없음 → 마켓 → 손 둘 개발 �
 
   test('composeMissionGraph 가 마법사 접합부를 지나 채택 플러그인을 기존 조합·검증 경로에 넣는다', async () => {
     const repo = join(import.meta.dir, '..', '..', '..');
-    const standardYaml = readFileSync(join(repo, 'graphs/work/research-report.yaml'), 'utf8');
+    const standardYaml = oldFormText(readFileSync(join(repo, 'graphs/work/research-report.yaml'), 'utf8'), join(repo, 'graphs/work/research-report.yaml'));
     const dir = fixture();
     const wizardRoot = fixture();
     const pkg = packageAt(join(wizardRoot, 'maker', 'wiring-plugin'), 'wiring-plugin');
@@ -1035,7 +1036,8 @@ describe('smart plugin wizard — 도구 없음 → 마켓 → 손 둘 개발 �
     const compositionRoot = join(taskRoot, 'compositions');
     const workGraphs = join(compositionRoot, 'graphs', 'work');
     mkdirSync(workGraphs, { recursive: true });
-    const standardYaml = readFileSync(join(import.meta.dir, '../../..', 'graphs/work/research-report.yaml'), 'utf8');
+    const standardFile = join(import.meta.dir, '../../..', 'graphs/work/research-report.yaml');
+    const standardYaml = oldFormText(readFileSync(standardFile, 'utf8'), standardFile);
     writeFileSync(join(workGraphs, 'research-report.yaml'), standardYaml);
     writeFileSync(join(workGraphs, 'csv-export.yaml'), standardYaml.replace('work-research-report', 'work-csv-export'));
     const pkg = packageAt(join(taskRoot, 'maker', 'task-plugin'), 'task-plugin', '0.1.0');

@@ -1,17 +1,25 @@
 import { expect, test } from 'bun:test';
+import { graphDocument, oldFormText, readGraphFile } from '../../../graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { parse } from 'yaml';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSimWorlds } from '../kernel.js';
 import { simWorldScenarios } from './rail-hosts-from-world-facts.js';
 
-test('rail graph install uses the world hosts binding', () => {
-  const graph = parse(readFileSync(new URL('../../../../graphs/ops/rail.yaml', import.meta.url), 'utf8')) as {
-    nodes: Array<{ node_id: string; input?: { run?: string } }>;
-  };
-  const install = graph.nodes.find(node => node.node_id === 'install');
-  expect(install?.input?.run).toContain('eln rail run --world-hosts');
+const RAIL_GRAPH = fileURLToPath(new URL('../../../../graphs/ops/rail.yaml', import.meta.url));
+
+type RailGraph = { nodes: Array<{ node_id: string; input?: { run?: string } }> };
+
+function installRun(graph: unknown): string {
+  return (graph as RailGraph).nodes.find(node => node.node_id === 'install')?.input?.run ?? '';
+}
+
+test('rail graph install uses the world hosts binding in both graph forms', () => {
+  const weave = readFileSync(RAIL_GRAPH, 'utf8');
+  const old = oldFormText(weave, RAIL_GRAPH);
+  expect(installRun(readGraphFile(RAIL_GRAPH))).toContain('eln rail run --world-hosts');
+  expect(installRun(graphDocument(old, RAIL_GRAPH))).toContain('eln rail run --world-hosts');
 });
 
 test('RAIL-HOSTS-FROM-WORLD-FACTS-1 done-when', async () => {

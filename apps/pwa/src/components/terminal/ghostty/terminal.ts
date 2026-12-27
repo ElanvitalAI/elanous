@@ -9,8 +9,8 @@
 // animation frame per batch of output.
 
 import { GhosttyTerminalCore, loadGhosttyRuntime, type GhosttyColor, type GhosttyRuntime, type GhosttySnapshot } from './core';
-import { cellWidthOf, encodeMouse, encodePaste, GhosttyKeyEncoder, imeKeyDisposition, type MouseReportKind } from './input';
-import { emptyBelowPx, renderGhosttyFrame, type GhosttyCellMetrics } from './renderer';
+import { encodeMouse, encodePaste, GhosttyKeyEncoder, halfOfAStop, imeKeyDisposition, IME_RETAIN_MS, plainSpaces, typedDelta, type MouseReportKind } from './input';
+import { emptyBelowPx, renderGhosttyFrame, renderGhosttyPreedit, type GhosttyCellMetrics } from './renderer';
 
 export interface GhosttyTerminalOptions {
   fontFamily?: string;
@@ -61,10 +61,6 @@ function afterPrefix(data: string, prefix: string): string {
   return prefix && data.startsWith(prefix) ? data.slice(prefix.length) : data;
 }
 
-function cssRgb(c: GhosttyColor): string {
-  return `rgb(${c.r},${c.g},${c.b})`;
-}
-
 function trackingMode(core: GhosttyTerminalCore): MouseTrackingMode {
   if (core.mode(1003)) return 'any';
   if (core.mode(1002)) return 'drag';
@@ -82,8 +78,6 @@ export class GhosttyTerminal {
   /** The canvas: its client rect is the cell grid (cellFromPoint / touch scroll read it). */
   screenElement: HTMLCanvasElement | undefined;
   textarea: HTMLTextAreaElement | undefined;
-  /** The IME preedit ("ㅎ → 하 → 한" while composing), drawn over the cursor cell until the text commits. */
-  preeditElement: HTMLDivElement | undefined;
   readonly options: { fontSize: number; disableStdin: boolean; fontFamily: string };
 
   private core: GhosttyTerminalCore | null = null;
@@ -101,6 +95,7 @@ export class GhosttyTerminal {
   private committedPrefix = '';
   /** A keydown already sent this key's bytes: its default-action input (Safari IME line break) is not resent. */
   private keySent = false;
+  /** The IME preedit ("ㅎ → 하 → 한" while composing), drawn over the cursor cell until the text commits. */
   private preedit = '';
   private selection: { anchor: Cell; head: Cell } | null = null;
   private selecting = false;
@@ -200,16 +195,11 @@ export class GhosttyTerminal {
     textarea.readOnly = this.options.disableStdin;
     textarea.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:1em;opacity:0;padding:0;border:0;resize:none;overflow:hidden;white-space:nowrap;z-index:-1;';
     // The textarea is invisible, so the composing text needs its own visible box (xterm's composition-view).
-    const preedit = doc.createElement('div');
-    preedit.className = 'ghostty-preedit';
-    preedit.setAttribute('aria-hidden', 'true');
-    preedit.style.cssText = 'position:absolute;left:0;top:0;display:none;pointer-events:none;white-space:pre;z-index:2;text-decoration:underline;';
-    host.append(canvas, textarea, preedit);
+    host.append(canvas, textarea);
     parent.append(host);
     this.element = host;
     this.screenElement = canvas;
     this.textarea = textarea;
-    this.preeditElement = preedit;
     this.bindInput(host, canvas, textarea);
     this.remeasure();
     const fonts = (doc as Document & { fonts?: { ready?: Promise<unknown> } }).fonts;
@@ -374,6 +364,7 @@ export class GhosttyTerminal {
     const dpr = canvas.width / Math.max(1, this.cols * this.metrics.cellWidth);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     renderGhosttyFrame(ctx, snap, this.metrics);
+    renderGhosttyPreedit(ctx, snap, this.metrics, this.preedit);
     canvas.style.setProperty?.('--term-empty-below', `${emptyBelowPx(snap, this.metrics.cellHeight)}px`);
     const sel = this.orderedSelection();
     if (sel) {
@@ -389,39 +380,12 @@ export class GhosttyTerminal {
       this.textarea.style.left = `${snap.cursorX * this.metrics.cellWidth}px`;
       this.textarea.style.top = `${snap.cursorY * this.metrics.cellHeight}px`;
     }
-    if (this.preedit) this.placePreedit(snap);
   }
 
   /** Shows (or hides, for '') the composing text over the cursor cell, in the terminal's font and colours. */
   private showPreedit(text: string): void {
     this.preedit = text;
-    const el = this.preeditElement;
-    if (!el) return;
-    if (!text) { el.style.display = 'none'; el.textContent = ''; return; }
-    el.textContent = text;
-    // Fresh grid: output may have moved the cursor since the last frame.
-    const snap = this.core?.snapshot() ?? this.lastSnapshot;
-    if (snap) this.placePreedit(snap);
-  }
-
-  private placePreedit(snap: GhosttySnapshot): void {
-    const el = this.preeditElement;
-    if (!el || !this.preedit) return;
-    const { cellWidth: cw, cellHeight: ch } = this.metrics;
-    const x = Math.max(0, Math.min(this.cols - 1, snap.cursorX));
-    const y = Math.max(0, Math.min(this.rows - 1, snap.cursorY));
-    const cells = [...this.preedit].reduce((n, c) => n + cellWidthOf(c), 0);
-    const s = el.style;
-    s.left = `${x * cw}px`;
-    s.top = `${y * ch}px`;
-    s.minWidth = `${cells * cw}px`;
-    s.height = `${ch}px`;
-    s.lineHeight = `${ch}px`;
-    s.fontFamily = this.metrics.fontFamily;
-    s.fontSize = `${this.metrics.fontSize}px`;
-    s.color = cssRgb(snap.foreground);
-    s.background = cssRgb(snap.background);
-    s.display = 'block';
+    this.schedule();
   }
 
   private cellAt(event: { clientX: number; clientY: number }): Cell | null {
@@ -473,6 +437,29 @@ export class GhosttyTerminal {
   }
 
   private bindInput(host: HTMLDivElement, canvas: HTMLCanvasElement, textarea: HTMLTextAreaElement): void {
+    // The field keeps what was typed since the last key, click or pause. Emptying it after every letter made iPad Safari
+    // drop letters typed fast and never join Hangul: its keyboard reads the letters before the cursor.
+    let held = '';
+    let compositionStart = '';
+    let compositionSelectionStart = 0;
+    let compositionSelectionEnd = 0;
+    let compositionInputSeen = false;
+    let clearAfterComposition = false;
+    let pause: ReturnType<typeof setTimeout> | undefined;
+    const cancelPause = (): void => { if (pause !== undefined) clearTimeout(pause); pause = undefined; };
+    const forget = (): void => { if (this.composing) return; cancelPause(); held = ''; textarea.value = ''; };
+    const scheduleForget = (): void => { cancelPause(); pause = setTimeout(forget, IME_RETAIN_MS); };
+    this.cleanups.push(cancelPause);
+    const sendValue = (now: string): void => {
+      const bytes = typedDelta(held, now);
+      held = now;
+      if (bytes) this.emit(bytes);
+    };
+    this.listen(textarea, 'blur', () => {
+      if (this.composing) clearAfterComposition = true;
+      else forget();
+    });
+    this.listen(host.ownerDocument.body, 'pointerdown', forget, { capture: true }); // a key-row button or a click moves the cursor
     this.listen(textarea, 'keydown', (e) => {
       this.keySent = false;
       if (this.options.disableStdin) return;
@@ -484,7 +471,11 @@ export class GhosttyTerminal {
         const text = this.preedit;
         this.committedPrefix += text;
         this.showPreedit('');
-        if (text) this.emit(text);
+        if (text) {
+          const now = compositionInputSeen ? plainSpaces(textarea.value) : compositionStart.slice(0, compositionSelectionStart) + text + compositionStart.slice(compositionSelectionEnd);
+          sendValue(now);
+        }
+        clearAfterComposition = true;
       }
       // ⌘C with a selection copies; other ⌘ shortcuts (paste, browser keys) stay with the browser.
       if (e.metaKey && !e.ctrlKey) {
@@ -494,6 +485,7 @@ export class GhosttyTerminal {
       const bytes = this.keys?.encode(e) ?? null;
       if (bytes) {
         e.preventDefault();
+        forget();
         // Cleared on keyup, or after this task if the keyup never comes (focus moved mid-press).
         this.keySent = true;
         setTimeout(() => { this.keySent = false; }, 0);
@@ -501,24 +493,43 @@ export class GhosttyTerminal {
       }
     });
     this.listen(textarea, 'keyup', () => { this.keySent = false; });
-    this.listen(textarea, 'compositionstart', () => { this.composing = true; this.committedPrefix = ''; this.showPreedit(''); });
+    this.listen(textarea, 'compositionstart', () => {
+      cancelPause();
+      this.composing = true;
+      this.committedPrefix = '';
+      compositionStart = textarea.value;
+      compositionSelectionStart = textarea.selectionStart;
+      compositionSelectionEnd = textarea.selectionEnd;
+      compositionInputSeen = false;
+      clearAfterComposition = false;
+      this.showPreedit('');
+    });
     this.listen(textarea, 'compositionupdate', (e) => { this.showPreedit(afterPrefix(e.data ?? '', this.committedPrefix)); });
     this.listen(textarea, 'compositionend', (e) => {
       this.composing = false;
       this.showPreedit('');
       const text = afterPrefix(e.data ?? '', this.committedPrefix);
+      if (!this.committedPrefix) {
+        const now = compositionInputSeen ? plainSpaces(textarea.value) : compositionStart.slice(0, compositionSelectionStart) + text + compositionStart.slice(compositionSelectionEnd);
+        sendValue(now);
+      } else if (text) {
+        this.emit(text);
+      }
       this.committedPrefix = '';
-      if (text) this.emit(text);
-      textarea.value = '';
+      if (clearAfterComposition) forget(); else scheduleForget();
     });
     this.listen(textarea, 'input', (e) => {
       const input = e as InputEvent;
-      if (this.composing || input.isComposing) return;
-      if (this.keySent) { textarea.value = ''; return; }
-      if (input.inputType === 'insertLineBreak') this.emit('\r');
-      else if (input.inputType === 'deleteContentBackward') this.emit('\x7f');
-      else if (input.data && input.inputType !== 'insertFromPaste') this.emit(input.data);
-      textarea.value = '';
+      if (this.composing || input.isComposing) { if (this.composing) compositionInputSeen = true; return; }
+      if (this.keySent) { forget(); return; }
+      if (input.inputType === 'insertLineBreak') { this.emit('\r'); forget(); return; }
+      if (input.inputType === 'insertFromPaste') { forget(); return; }
+      const now = plainSpaces(textarea.value);
+      if (halfOfAStop(input.inputType, held, now)) return;
+      const before = held;
+      sendValue(now);
+      if (before === now && input.inputType === 'deleteContentBackward') this.emit('\x7f');
+      scheduleForget();
     });
     this.listen(textarea, 'paste', (e) => {
       const text = e.clipboardData?.getData('text/plain') ?? '';

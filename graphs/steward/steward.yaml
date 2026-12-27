@@ -1,50 +1,55 @@
-graph_id: steward
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: steward
+  version: 1.0.0
+  layer: flow
+  purpose: 스튜어드
+cap: L3
 loop:
   title: 스튜어드
   trigger:
     cron: '*/15 8-23 * * *'
-    events: [directive, linear-webhook]
-version: 1
-entry_node: resync
-terminal_nodes: [done, failed]
+    events: [ directive, linear-webhook ]
+entry: resync
+terminal: [ done, failed ]
 nodes:
   # SMART-MERGE-LIVE-TICK — update eligible PR heads before TA inspects them on this tick.
-  - node_id: resync
-    kind: agent
+  - id: resync
+    type: agent
     recipe: cmd:steward-resync
     max_visits: 1
   # TA-REJUDGE-PERIODIC — `tasks rejudge --all` on a cadence (off unless taskAgent.rejudgeEveryMinutes > 0).
   # First so a Linear outage in sync cannot starve it; either outcome continues to sync.
-  - node_id: rejudge
-    kind: agent
+  - id: rejudge
+    type: agent
     recipe: cmd:steward-rejudge
     max_visits: 1
   # TA-SWEEP-PERIODIC — recycle 15-min-no-progress TA launches on a cadence (off unless taskAgent.sweepEveryMinutes > 0).
-  - node_id: ta-sweep
-    kind: agent
+  - id: ta-sweep
+    type: agent
     recipe: cmd:steward-ta-sweep
     max_visits: 1
-  - node_id: sync
-    kind: agent
+  - id: sync
+    type: agent
     recipe: cmd:steward-sync
     max_visits: 1
-  - node_id: triage
-    kind: agent
+  - id: triage
+    type: agent
     recipe: cmd:steward-triage
     max_visits: 1
-  - node_id: schedule
-    kind: agent
+  - id: schedule
+    type: agent
     recipe: cmd:steward-schedule
     max_visits: 1
-  - node_id: report
-    kind: agent
+  - id: report
+    type: agent
     recipe: cmd:steward-report
     max_visits: 1
-  - node_id: done
-    kind: gate
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
+  - id: failed
+    type: gate
     max_visits: 1
 edges:
   - from: resync

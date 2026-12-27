@@ -1,0 +1,19 @@
+# DESKTOP-SIGNIN-DOOR — native loopback callback and short-lived handoff policy.
+version: 1
+callbackPath: /member-return
+minimumPort: 1024
+maximumPort: 65535
+codeTtlMs: 120000
+randomBytes: 32
+maxBodyBytes: 16384
+maxStateChars: 512
+maxLabelChars: 80
+maxBindingChars: 8192
+emailMaxAttempts: 5
+# What the app shows until the next code may be sent; the e-mail module enforces it (resendIntervalMs).
+emailResendSeconds: 60
+millisecondsPerSecond: 1000
+# RFC 7636 S256 wire-format bounds.
+verifierMinChars: 43
+verifierMaxChars: 128
+challengeChars: 43

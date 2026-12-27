@@ -19,10 +19,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       failure: legacy.aux.review_failure_rate, rework: legacy.aux.review_rework_rate,
     };
     const expected = {
-      staffing: [[null, null, null], [null, null, null]], ceiling: null, demand: 24,
+      staffing: [[null, null, null], [null, null, null]], ceiling: null, demand: null,
       verdict: 'held', front: null, unknown: ['supply', 'hands', 'pregate', 'judge', 'rail-install'], requests: [],
-      // main #48699: judge · rail-install stages read null here and pregate pressure is unmeasured without a room sample (red null)
-      output: [[8, 8, false, false], [8, 8, false, null]], review: 16, failure: 0.5, rework: null,
+      // Missing hand-output and landing samples keep demand unmeasured; the policy's independent 0.85 landing share makes impl 8 / 0.85 = 9.4.
+      output: [[8, 9.4, true, true], [8, 8, false, null]], review: 16, failure: 0.5, rework: null,
     };
     ctx.recorder.event('capacity-ledger', { actual, expected });
     return JSON.stringify(actual) === JSON.stringify(expected) ? { ok: true }

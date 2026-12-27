@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: PERSONAL-APP-SPACE
-    module: src/ux-sim/sim-world/ops/personal-app-space.ts

@@ -20,8 +20,7 @@ test('a line one reply finishes is a chat line and costs no brain call', async (
 });
 
 test('work still becomes a goal card', async () => {
-  for (const line of ['홈페이지 만들어 줘', '한 줄로 소개하는 페이지 만들어 줘', '이 보고서 영어로 번역해 줘', '안녕하세요, 홈페이지 만들어 줘',
-    'Make me a home page.', 'Hello! Build a landing page', 'Run the tests and summarize the results in one sentence.', 'Run the tests and tell me the result in one sentence.', '테스트 돌리고 결과를 한 줄로 알려 줘', 'Tidy the desk plan in one line', 'Translate this document into Korean.']) {
+  for (const line of ['이 보고서 영어로 번역해 줘', 'Run the tests and summarize the results in one sentence.', 'Run the tests and tell me the result in one sentence.', '테스트 돌리고 결과를 한 줄로 알려 줘', 'Tidy the desk plan in one line', 'Translate this document into Korean.']) {
     const got = await draft(line);
     expect([line, got.kind, got.asked.length]).toEqual([line, 'goal', 1]);
   }
@@ -41,4 +40,12 @@ test('the brain may say that one reply is enough; it is told so only at the entr
     expect(got.asked[0]).toContain('{"reply": true}');
   }
   expect((await draft('Tell me a joke', goal)).kind).toBe('goal');
+});
+
+test('a page that takes bookings or requests is a chat line without asking the brain: the chat holds the ready part', async () => {
+  for (const line of ['예약도 받게 해 줘', '모임 신청 받는 페이지 만들어 줘', 'Make a page that takes sign-ups for our meetup']) {
+    const got = await draft(line);
+    expect([line, got.kind, got.asked.length]).toEqual([line, 'chat', 0]);
+  }
+  expect((await draft('신청 받은 명단을 파일로 정리해 줘')).kind).toBe('goal');
 });

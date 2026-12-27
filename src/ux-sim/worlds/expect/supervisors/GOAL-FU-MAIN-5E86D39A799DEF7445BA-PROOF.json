@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5E86D39A799DEF7445BA-PROOF": {
+      "expect": "green",
+      "greenSince": "d62cd9a03023d031b99c03d6ae3df9dc13ae4cbe",
+      "reason": "test/pregate-light-ratchet-parity.test.ts does not exist on main; the named PREGATE-LIGHT-RATCHET-PARITY test in scripts/ratchets/always-ratchets.test.ts runs and passes on this checkout."
+    }
+  }
+}

@@ -182,8 +182,13 @@ export async function runCapacityCouncil(context: CouncilContext, io: CouncilIo 
     if (op === 'minutes') {
       const act = context.outputs.act ?? {};
       const coverage = closeAgenda(root, policy.council.chair, agenda.at, agenda.table, (act.orders ?? []) as Order[]);
+      let supply = 'Supply measurements unavailable';
+      try {
+        const last = JSON.parse(readFileSync(join(root, 'supply-value/latest.json'), 'utf8'));
+        if (nowMs >= last.at && nowMs - last.at <= policy.council.tableMaxAgeMin * MIN && typeof last.line === 'string') supply = last.line;
+      } catch { /* A missing WATCH reading must not suppress the rest of the minutes. */ }
       const row = { ...coverage, failureKpi: agenda.failureKpi, at: agenda.at, chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda,
-        line: tableLine(agenda.table) + "\n" + coverage.failures.line +
+        line: tableLine(agenda.table) + "\n" + coverage.failures.line + "\n" + supply +
           (agenda.failureKpi ? `\n${agenda.failureKpi.kpi}: ${agenda.failureKpi.value} (target <= ${agenda.failureKpi.target})` : ''), front: agenda.table.verdict.front, verdict: agenda.table.verdict.state,
         brains: agenda.brains, rates: agenda.table.rates, organs_breached: agenda.table.organs.filter(o => o.breached).map(o => `${o.actor}.${o.kpi}`),
         requests: agenda.table.requests, opened: act.opened ?? [], rows: act.rows || coverage.decisions.length };

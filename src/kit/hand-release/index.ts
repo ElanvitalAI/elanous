@@ -250,6 +250,15 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
   const base = { at, seat, cell, event: input.event };
   if (!policy.on.includes(input.event)) return { ...base, status: 'skipped', reason: `event ${input.event} not in policy on`, errors: [] };
   if (!isReleasableHand(seat, policy)) return { ...base, status: 'skipped', reason: `${seat} is not a shared pool hand`, errors: [] };
+  // Resolve the seat before any destructive step. A missing or inaccessible seat must not
+  // release the board claim, forward mail, reset the session, or touch existing files.
+  let dir: string;
+  try { dir = deps.seatDir(seat); } catch (e) {
+    const reason = `seat dir: ${err(e)}`;
+    const report: HandReleaseReport = { ...base, status: 'partial', reason, worktrees: [], errors: [reason] };
+    try { deps.record(report); } catch { /* the ledger never blocks the return */ }
+    return report;
+  }
   const errors: string[] = [];
 
   // ① restore the previous owner and drop borrowed tags.
@@ -306,8 +315,6 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
   }
 
   // ④ then ② — stop what runs inside the hand's worktrees, then archive and remove them.
-  let dir = '';
-  try { dir = deps.seatDir(seat); } catch (e) { errors.push(`seat dir: ${err(e)}`); }
   let trees: readonly HandWorktree[] = [];
   // A hand still holding another cell keeps that cell's trees (and the processes in them): only trees naming this cell go.
   let othersHeld: readonly string[] = [];

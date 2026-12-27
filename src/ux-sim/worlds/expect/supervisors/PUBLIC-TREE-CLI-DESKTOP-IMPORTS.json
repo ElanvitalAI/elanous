@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PUBLIC-TREE-CLI-DESKTOP-IMPORTS": {
+      "expect": "green",
+      "greenSince": "PUBLIC-TREE-CLI-DESKTOP-IMPORTS",
+      "reason": "The packaged CLI starts and Nexus builds the PWA in the installed tree."
+    }
+  }
+}

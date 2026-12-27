@@ -18,7 +18,7 @@ const MIN = 60_000;
 const rng = (seed: number) => { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
 
 type Acc = `${string}:${string}`;
-const ALL_ACCOUNTS: readonly Acc[] = ['codex:default', 'codex:team', 'codex:third', 'claude:default', 'grok:default', 'openrouter:default', 'zai:plan-5h', 'zai:plan-week'];
+const ALL_ACCOUNTS: readonly Acc[] = ['codex:default', 'codex:team', 'codex:third', 'claude:default', 'agy:default', 'grok:default', 'openrouter:default', 'zai:plan-5h', 'zai:plan-week'];
 type Setting = number | 'error';
 
 export interface FakeWorld {
@@ -95,8 +95,8 @@ function scenario(id: string, title: string, check: Check): SimWorldScenario {
 
 const eq = (what: string, got: unknown, want: unknown) => (JSON.stringify(got) === JSON.stringify(want) ? null : `${what}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
 const first = (...xs: (string | null)[]) => xs.find(x => x !== null) ?? null;
-// Today's picture (status line 11-27 10:0x): codex team/third 95 % · default 69 % · claude ✗ · grok 7 % · zai week 100 %.
-const TODAY: Partial<Record<Acc, Setting>> = { 'codex:default': 69, 'codex:team': 95, 'codex:third': 95, 'claude:default': 'error', 'grok:default': 7, 'zai:plan-week': 100 };
+// Today's picture (status line 11-27 10:0x): codex team/third 95 % · default 69 % · claude/agy ✗ · grok 7 % · zai week 100 %.
+const TODAY: Partial<Record<Acc, Setting>> = { 'codex:default': 69, 'codex:team': 95, 'codex:third': 95, 'claude:default': 'error', 'agy:default': 'error', 'grok:default': 7, 'zai:plan-week': 100 };
 
 export const SCENARIOS: readonly { id: string; title: string; check: (seed: number, mk: typeof fakeWorld) => string | null }[] = [
   { id: 'LR-PHASE-DWELL', title: 'phase dwell', check: phaseDwell },
@@ -108,7 +108,7 @@ export const SCENARIOS: readonly { id: string; title: string; check: (seed: numb
     return first(eq('route', d.route, 'terra-default'), eq('via', d.via, 'policy'), eq('mail', w.mail.length, 0));
   } },
   { id: 'LR-TERRA-OVERLOAD-GROK', title: 'Terra overload ×2 for the same review → grok (7 %)', check: (seed, mk) => {
-    const w = mk(seed, { 'codex:default': 96, 'codex:team': 40, 'codex:third': 40, 'claude:default': 'error', 'grok:default': 7 });
+    const w = mk(seed, { 'codex:default': 96, 'codex:team': 40, 'codex:third': 40, 'claude:default': 'error', 'agy:default': 'error', 'grok:default': 7 });
     const ref = '40386@bbbbbbbbbbbb';
     const a = decideRoute(w.ports, 'review', { ref });
     reportResult(w.ports, a.route!, { ok: false, error: 'stream error: server_is_overloaded (529)', ref });
@@ -120,7 +120,7 @@ export const SCENARIOS: readonly { id: string; title: string; check: (seed: numb
     return first(eq('first', a.route, 'terra-third'), eq('second', b.route, 'terra-team'), eq('third', c.route, 'grok'));
   } },
   { id: 'LR-TERRA-OVERLOAD-GROK-HOT', title: 'Terra overload ×2 but grok 75 % → no grok · waiver path with one 🚨', check: (seed, mk) => {
-    const w = mk(seed, { 'codex:default': 96, 'codex:team': 40, 'codex:third': 40, 'claude:default': 'error', 'grok:default': 75 });
+    const w = mk(seed, { 'codex:default': 96, 'codex:team': 40, 'codex:third': 40, 'claude:default': 'error', 'agy:default': 'error', 'grok:default': 75 });
     const ref = '40386@cccccccccccc';
     reportResult(w.ports, 'terra-third', { ok: false, error: 'server_is_overloaded', ref });
     reportResult(w.ports, 'terra-team', { ok: false, error: 'server_is_overloaded', ref });
@@ -134,7 +134,7 @@ export const SCENARIOS: readonly { id: string; title: string; check: (seed: numb
     return first(eq('route', d.route, 'grok'), eq('via', d.via, 'policy'), eq('alarms', w.mail.length, 0), eq('terra still first when one is up', decideRoute(terraLeft.ports, 'review').route, 'terra-default'));
   } },
   { id: 'LR-GROK-70-NEVER', title: 'grok at exactly 70 % is not a review fallback', check: (seed, mk) => {
-    const w = mk(seed, { 'codex:default': 99, 'codex:team': 99, 'codex:third': 99, 'claude:default': 'error', 'grok:default': 70 });
+    const w = mk(seed, { 'codex:default': 99, 'codex:team': 99, 'codex:third': 99, 'claude:default': 'error', 'agy:default': 'error', 'grok:default': 70 });
     const ref = '1@dddddddddddd';
     reportResult(w.ports, 'terra-default', { ok: false, error: 'overloaded', ref });
     reportResult(w.ports, 'terra-default', { ok: false, error: 'overloaded', ref });
@@ -145,7 +145,7 @@ export const SCENARIOS: readonly { id: string; title: string; check: (seed: numb
     for (let k = 0; k < 40; k++) {
       const down = r() < 0.5;
       const pct = () => (down ? 96 + Math.floor(r() * 5) : Math.floor(r() * 100));
-      const w = mk(seed * 100 + k, { 'codex:default': pct(), 'codex:team': pct(), 'codex:third': pct(), 'claude:default': down || r() < 0.5 ? 'error' : 10, 'grok:default': down ? 90 : Math.floor(r() * 100), 'zai:plan-5h': 0, 'zai:plan-week': 0, 'openrouter:default': 0 });
+      const w = mk(seed * 100 + k, { 'codex:default': pct(), 'codex:team': pct(), 'codex:third': pct(), 'claude:default': down || r() < 0.5 ? 'error' : 10, 'agy:default': down || r() < 0.5 ? 'error' : 10, 'grok:default': down ? 90 : Math.floor(r() * 100), 'zai:plan-5h': 0, 'zai:plan-week': 0, 'openrouter:default': 0 });
       const d = decideRoute(w.ports, 'review');
       if (d.def && d.def.engine === 'glm') return `world ${k}: review routed to ${d.route}`;
       if (down && d.route !== null) return `world ${k}: all non-GLM down but review took ${d.route}`;
@@ -158,7 +158,7 @@ export const SCENARIOS: readonly { id: string; title: string; check: (seed: numb
     return first(eq('review', decideRoute(w.ports, 'review').route, 'terra-default'), eq('hand-hard', decideRoute(w.ports, 'hand-hard').route, 'terra-default'));
   } },
   { id: 'LR-ALL-CODEX-95-OPENROUTER', title: 'every codex ≥ 95 % · zai week 100 % → OpenRouter credits for work · review on grok (every Terra unavailable), never OpenRouter', check: (seed, mk) => {
-    const w = mk(seed, { 'codex:default': 97, 'codex:team': 95, 'codex:third': 99, 'zai:plan-week': 100, 'claude:default': 'error', 'grok:default': 7 });
+    const w = mk(seed, { 'codex:default': 97, 'codex:team': 95, 'codex:third': 99, 'zai:plan-week': 100, 'claude:default': 'error', 'agy:default': 'error', 'grok:default': 7 });
     const work = ['hand-hard', 'hand-medium', 'hand-easy', 'capsule', 'compaction'].map(u => decideRoute(w.ports, u).route);
     const review = decideRoute(w.ports, 'review');
     return first(eq('work', work, ['glm-openrouter', 'glm-openrouter', 'glm-openrouter', 'glm-openrouter', 'glm-openrouter']), eq('review', review.route, 'grok'));
@@ -168,7 +168,7 @@ export const SCENARIOS: readonly { id: string; title: string; check: (seed: numb
     const f = reportResult(w.ports, 'terra-default', { ok: false, error: 'policy: OP78110 subscription authority expired06KST' });
     reportResult(w.ports, 'terra-default', { ok: false, error: 'policy: OP78110 subscription authority expired06KST' });
     const next = decideRoute(w.ports, 'hand-hard');
-    const cards = w.mail.filter(m => m.to === 'RES' && m.text.includes('정책 고정값'));
+    const cards = w.mail.filter(m => m.to === 'GUARDIAN' && m.text.includes('정책 고정값'));
     return first(eq('class', f.class, 'policy'), eq('next', next.route, 'luna-default'), eq('cards', cards.length, 1));
   } },
   { id: 'LR-EXPIRED-AUTH-REPAIR', title: 'expired auth → unhealthy · re-check auth + refresh attempted · repair budget spent → card', check: (seed, mk) => {

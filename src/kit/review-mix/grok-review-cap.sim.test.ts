@@ -20,9 +20,10 @@ import { capOf } from '../resource-facts/index.js';
 import { loadReviewMixPolicy } from './index.js';
 import { grokReviewUsable, liveReviewDecision, resetReviewSignalsMemo, type GrokQuotaIo } from './live.js';
 import { pinFixedReviewColumn } from './fixed-column.fixture.js';
-// MAIN-RED-INDEX-RESOURCE-AND-GROK-CAP: the grok cap is one shipped value (graphs/policies/llm/accounts.yaml providers.grok.weekly_cap_percent
-// · OPS-VALUE-DIVERGENT-COPIES 12-18 merged the old review copy 70 into it) — read here, never copied as a literal.
-const SHIPPED_GROK_CAP = (parseYaml(readFileSync(join(import.meta.dir, '../../../graphs/policies/llm/accounts.yaml'), 'utf8')) as { providers: { grok: { weekly_cap_percent: number } } }).providers.grok.weekly_cap_percent;
+// The review decision is limited by both shipped ceilings.
+const ACCOUNT_GROK_CAP = (parseYaml(readFileSync(join(import.meta.dir, '../../../graphs/policies/llm/accounts.yaml'), 'utf8')) as { providers: { grok: { weekly_cap_percent: number } } }).providers.grok.weekly_cap_percent;
+const REVIEW_GROK_CAP = (parseYaml(readFileSync(join(import.meta.dir, '../../../graphs/policies/llm/review.yaml'), 'utf8')) as { review: { blocked: { grok: { weekly_cap_percent: number } } } }).review.blocked.grok.weekly_cap_percent;
+const SHIPPED_GROK_CAP = Math.min(ACCOUNT_GROK_CAP, REVIEW_GROK_CAP);
 // REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
 const restoreFixedReviewColumn = pinFixedReviewColumn();
 afterAll(restoreFixedReviewColumn);
@@ -161,4 +162,8 @@ test('a confirmed weekly reset admits Grok fallback until the first refresh', ()
   };
   expect(grokReviewUsable({ ...verdict, now: now + LLM_USAGE_REFRESH_MS })).toBe(false);
   expect(grokReviewUsable({ ...verdict, cached: 'exhausted', now })).toBe(false);
+});
+
+test('review policy ships the independent Grok ceiling', () => {
+  expect(loadReviewMixPolicy().grokCapPercent).toBe(70);
 });

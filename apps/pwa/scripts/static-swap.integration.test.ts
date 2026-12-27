@@ -58,14 +58,13 @@ test('production entry pins one complete generation through copy failure and pre
   }
 });
 
-test('startup resolver pins the real generation while explicit paths keep their original value', async () => {
+test('startup resolver preserves the generation pointer while explicit paths keep their original value', async () => {
   const f = await fixture();
   try {
     const explicit = join(f.root, 'explicit-link');
     symlinkSync(f.out, explicit, 'dir');
     const resolved = resolvePwaStaticDir({ candidates: [f.out], exists: () => true, env: { NODE_ENV: process.env.NODE_ENV ?? 'test' } });
-    expect(resolved).toBe(pinStaticGeneration(f.out));
-    expect(resolved).not.toBe(f.out);
+    expect(resolved).toBe(f.out);
     expect(resolvePwaStaticDir({ argvBin: '', env: { NODE_ENV: process.env.NODE_ENV ?? 'test', ELANOUS_PWA_STATIC_DIR: explicit } })).toBe(explicit);
   } finally {
     rmSync(f.root, { recursive: true, force: true });

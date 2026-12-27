@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REJECTED-INSTALL-COMES-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-25 REJECTED-INSTALL-COMES-BACK",
+      "reason": "A rejected install reason waits for the next regular time, while new security changes and named asks get their own questions."
+    }
+  }
+}

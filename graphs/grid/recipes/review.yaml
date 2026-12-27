@@ -1,0 +1,26 @@
+schema: grid-envelope@1
+kind: review
+verb: verify
+gives: document
+do: |
+  Review the named commit or change against its requirements and repository rules.
+  Inspect every changed file, check edge cases, failure paths, and test coverage.
+  Do not modify files or commit. State the verdict (pass, warn, or fail) and any must-fix findings in answer.
+done:
+  - id: D1
+    text: Every changed file and finding is backed by path:line and exact source quotes.
+  - id: D2
+    text: A clear verdict (pass, warn, or fail) with must-fix items is stated in answer.
+inputs: []
+write: []
+skills: []
+brain: deep
+limits:
+  minutes: 30
+  gb: 2
+  tries: 2
+result: answer
+never:
+  - Do not modify files or create a commit.
+  - Do not claim pass without reading the changed lines.
+ask: run-doctor

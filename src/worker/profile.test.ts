@@ -49,12 +49,11 @@ describe('profile policy (graphs/policies/worker-fleet.yaml profile)', () => {
 
   test('the live assignable rule: hands, ACP and Codex children, subagents, missions and Elans', () => {
     expect(policy.assignable).toEqual([
-      { body: 'hand', familyPrefix: null },
-      { body: 'harness-child', familyPrefix: 'acp:' },
-      { body: 'harness-child', familyPrefix: 'codex' },
-      { body: 'subagent', familyPrefix: null },
-      { body: 'mission', familyPrefix: null },
-      { body: 'elan', familyPrefix: null },
+      { body: 'hand', familyPrefix: null, maxActive: null, kinds: null },
+      { body: 'harness-child', familyPrefix: null, maxActive: null, kinds: null },
+      { body: 'subagent', familyPrefix: null, maxActive: 1, kinds: null }, // 출처: #48393 one body of this kind at a time
+      { body: 'mission', familyPrefix: null, maxActive: null, kinds: null },
+      { body: 'elan', familyPrefix: null, maxActive: null, kinds: null },
     ]);
   });
 });
@@ -162,6 +161,19 @@ describe('every body in one list — Elan · harness child · hand tab deduped',
   test('an els pane row of a seat that is not a hand (OP) stays a seat-tab worker', () => {
     const [p] = workerProfiles({ now: NOW, policy, hands: [], registry: [row({ id: 'worker-pa49', owner: 'OP', actualState: 'idle' })] });
     expect(p).toMatchObject({ id: 'worker-pa49', body: 'seat-tab', area: 'OP', state: 'idle', stalled: false });
+  });
+
+  test('a deduped hand inherits an explicit stalled state from its pane row', () => {
+    const [p] = workerProfiles({
+      now: NOW,
+      policy,
+      // This is the legacy hand-pool shape: the pane is present, but the pool
+      // did not include the origin server\'s stalled bit yet.
+      hands: [{ seat: 'HAND-49', home: 'OP', state: 'working', host: 'gcp3' }],
+      registry: [row({ id: 'worker-p499', owner: 'HAND-49', actualState: 'stalled' })],
+    });
+    expect(p).toMatchObject({ id: 'HAND-49', registryId: 'worker-p499', state: 'stalled', stalled: true, reportedState: 'stalled' });
+    expect(idleWorkers([p!], policy)).toEqual([]);
   });
 });
 

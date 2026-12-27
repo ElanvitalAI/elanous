@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PLUGIN-INTERNAL-JOBS-LEAVE-REST-W2
+    module: src/ux-sim/sim-world/supervisors/plugin-internal-jobs-leave-rest-w2.ts

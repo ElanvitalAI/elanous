@@ -7,3 +7,5 @@ scenarios:
     module: src/ux-sim/sim-world/land/land-rehome-resurrects-cancelled.ts
   - id: LAND-REHOME-RESURRECTS-CANCELLED-EVENT
     module: src/ux-sim/sim-world/land/land-rehome-resurrects-cancelled.ts
+  - id: DESK-CANCEL-WAS-MISTAKEN
+    module: src/ux-sim/sim-world/land/land-rehome-resurrects-cancelled.ts

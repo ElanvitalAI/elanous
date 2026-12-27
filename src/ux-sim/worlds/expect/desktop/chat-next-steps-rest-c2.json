@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-NEXT-STEPS-REST-C2": {
+      "expect": "green",
+      "reason": "A selected next-step button sends its visible text through the chat transport.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

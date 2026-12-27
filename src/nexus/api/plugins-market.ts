@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { compare as compareSemver } from 'semver';
 import { listWizardDrafts, saveWizardDraft, type WizardResearchDraft } from '../../plugins/maker/wizard-generate.js';
 import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
@@ -6,7 +7,7 @@ import { loadPluginManifestFromDir } from '../../plugins/core/manifest.js';
 import { knownPackIds } from '../../plugins/core/known-packs.js';
 import { isDeclarationOnlyStudio, listStudios } from '../../plugins/core/studio.js';
 import { BUILTIN_DIR, USER_DIR } from '../../plugins/core/host.js';
-import { mayUseStudio } from '../../members/studio-access.js';
+import { mayUseFeature, type FeatureViewer } from '../../members/feature-access.js';
 import { debug } from '../../debug/log.js';
 import { OFFICIAL_INDEX_KEYS } from '../../market/official-keys.js';
 import { verifyIndex, type MarketplaceIndex } from '../../market/signed-index.js';
@@ -28,12 +29,16 @@ export interface MarketPlugin {
   graphs?: string[];
   pricing: MarketplaceIndex['plugins'][number]['ai.elanous']['pricing'];
   sha256: string;
+  featureState?: 'open' | 'preview' | 'hidden' | 'invalid';
 }
 export interface MarketIndexResponse {
   markets: Array<{ name: string; signature: MarketSignature; detail?: string; plugins: MarketPlugin[] }>;
 }
 
-function projectPlugins(index: unknown, market: string): MarketPlugin[] {
+// These are built-in jobs, while their installed packages remain available to the runtime.
+const INTERNAL_JOBS = new Set(['plugin-gap', 'market-chain-steward', 'weekly-rnd-rollup']);
+
+function projectPlugins(index: unknown, market: string, viewer?: FeatureViewer): MarketPlugin[] {
   if (!index || typeof index !== 'object') return [];
   const value = index as Partial<MarketplaceIndex>;
   if (value.name !== market || !Array.isArray(value.plugins)) return [];
@@ -42,6 +47,9 @@ function projectPlugins(index: unknown, market: string): MarketPlugin[] {
       typeof plugin.artifact?.sha256 !== 'string' || !plugin['ai.elanous'] ||
       !Array.isArray(plugin['ai.elanous'].capabilities) || !Array.isArray(plugin['ai.elanous'].connectors) ||
       !plugin['ai.elanous'].pricing || typeof plugin['ai.elanous'].pricing.model !== 'string') return [];
+    if (INTERNAL_JOBS.has(plugin.name)) return [];
+    const decision = mayUseFeature(plugin.name, viewer);
+    if (!decision.allowed) return [];
     const ai = plugin['ai.elanous'];
     return [{
       name: plugin.name, version: plugin.version,
@@ -61,12 +69,12 @@ function projectPlugins(index: unknown, market: string): MarketPlugin[] {
         ...(typeof ai.pricing.currency === 'string' ? { currency: ai.pricing.currency } : {}),
         ...(typeof ai.pricing.period === 'string' ? { period: ai.pricing.period } : {}),
       },
-      sha256: plugin.artifact.sha256,
+      sha256: plugin.artifact.sha256, featureState: decision.state,
     }];
   });
 }
 
-export function readMarketIndex(root = elanousStateRoot(), trustedKeys: ReadonlyArray<{ keyId: string; publicKey: string }> = []): MarketIndexResponse {
+export function readMarketIndex(root = elanousStateRoot(), trustedKeys: ReadonlyArray<{ keyId: string; publicKey: string }> = [], viewer?: FeatureViewer): MarketIndexResponse {
   const base = join(root, 'markets');
   const markets: MarketIndexResponse['markets'] = [];
   if (existsSync(base)) for (const entry of readdirSync(base, { withFileTypes: true })) {
@@ -96,7 +104,7 @@ export function readMarketIndex(root = elanousStateRoot(), trustedKeys: Readonly
       signature = 'malformed';
       detail = 'marketplace.json or index.sig could not be read';
     }
-    const plugins = projectPlugins(index, entry.name);
+    const plugins = projectPlugins(index, entry.name, viewer);
     if (!index || !Array.isArray((index as MarketplaceIndex).plugins) || (index as MarketplaceIndex).name !== entry.name) {
       signature = 'malformed';
       detail = 'marketplace.json: invalid market index';
@@ -124,7 +132,7 @@ function configuredTrustedKeys(path = userConfigPath()): Array<{ keyId: string; 
 
 export function handlePluginsIndexGet(req: Request, opts: MetaApiOpts, root?: string, configPath?: string): Response {
   if (!checkAuth(req, opts)) return jsonResponse({ error: 'unauthorized' }, 401);
-  return jsonResponse(readMarketIndex(root, configuredTrustedKeys(configPath)));
+  return jsonResponse(readMarketIndex(root, configuredTrustedKeys(configPath), opts.featureViewer?.(req)));
 }
 
 export function handlePluginWizardList(req: Request, opts: MetaApiOpts, root = elanousStateRoot()): Response {
@@ -152,7 +160,7 @@ export async function handlePluginWizardSave(req: Request, opts: MetaApiOpts, ro
 
 export function handlePluginsGet(req: Request, opts: MetaApiOpts, root?: string): Response {
   if (!checkAuth(req, opts)) return jsonResponse({ error: 'unauthorized' }, 401);
-  return jsonResponse(listInstalledPlugins(root));
+  return jsonResponse(listInstalledPlugins(root).filter(plugin => !INTERNAL_JOBS.has(plugin.name)));
 }
 
 export async function handleStudiosGet(req: Request, opts: MetaApiOpts, root?: string, pluginDirs: readonly string[] = [BUILTIN_DIR, USER_DIR]): Promise<Response> {
@@ -166,13 +174,21 @@ export async function handleStudiosGet(req: Request, opts: MetaApiOpts, root?: s
     if (!Array.isArray(ledger) || !ledger.every(row => row && typeof row.market === 'string' && typeof row.name === 'string' && typeof row.version === 'string')) throw new Error('invalid plugin ledger');
     const registered = new Set(ledger.map(row => `${row.market}/${row.name}/${row.version}`));
     const manifests = new Map<string, ReturnType<typeof loadPluginManifestFromDir>['manifest']>();
+    const editions = new Map<string, string>();
     const scan = (path: string, id: string, installed = false) => {
       try {
         if (!statSync(path).isDirectory()) return;
         const loaded = loadPluginManifestFromDir(path, { id, main: './plugin.ts', allowClaudeManifest: installed });
         if (!loaded.manifest.studio || (installed && loaded.manifest.id !== id)) return;
         if (!existsSync(join(path, loaded.manifest.main)) && !isDeclarationOnlyStudio(loaded, existsSync(join(path, 'plugin.ts')))) return;
-        if (!installed || !manifests.has(loaded.manifest.id)) manifests.set(loaded.manifest.id, loaded.manifest);
+        const held = editions.get(loaded.manifest.id);
+        // An update installs the new edition beside the old one. The screen opens the newest, as the host does.
+        let newer = false;
+        if (installed && held !== undefined) { try { newer = compareSemver(loaded.manifest.version, held) > 0; } catch { newer = false; } }
+        if (!installed || held === undefined || newer) {
+          manifests.set(loaded.manifest.id, loaded.manifest);
+          editions.set(loaded.manifest.id, loaded.manifest.version);
+        }
       } catch { /* invalid declarations are not offered */ }
     };
     for (const dir of pluginDirs) {
@@ -185,10 +201,13 @@ export async function handleStudiosGet(req: Request, opts: MetaApiOpts, root?: s
       if (registered.has(`${item.market}/${item.name}/${item.version}`)) scan(item.path, item.name, true);
     }
     const known = new Set(knownPackIds(undefined, root));
-    return jsonResponse({ studios: listStudios(manifests.values()).map(studio => ({
-      ...studio, accessDecision: mayUseStudio(studio.access),
-      ...studio, missingPacks: studio.packs.filter(pack => !known.has(pack)),
-    })) });
+    const studios = listStudios(manifests.values()).map(studio => {
+      const accessDecision = mayUseFeature(studio.id, { ...opts.featureViewer?.(req), studio: studio.access });
+      return { ...studio, accessDecision, missingPacks: studio.packs.filter(pack => !known.has(pack)) };
+    }).filter(studio => studio.accessDecision.state !== 'invalid' && (studio.accessDecision.state !== 'hidden' || studio.accessDecision.allowed)
+      // a studio that declares itself hidden is not named to anyone it is not open for
+      && (studio.access.mode !== 'hidden' || studio.accessDecision.allowed));
+    return jsonResponse({ studios });
   } catch {
     return jsonResponse({ error: 'studio discovery failed' }, 500);
   }
@@ -215,7 +234,7 @@ export async function handlePluginsMarketRefresh(req: Request, name: string, opt
   if (!MARKET_NAME.test(name)) return jsonResponse({ ok: false, reason: 'invalid-market' }, 400);
   try {
     const result = await updateMarket(name, fetchOptions);
-    const plugins = projectPlugins(result.index, name);
+    const plugins = projectPlugins(result.index, name, opts.featureViewer?.(req));
     debug.log('nexus.plugins-market', 'refresh', { name, ok: true, count: plugins.length });
     return jsonResponse({ ok: true, plugins });
   } catch (error) {
@@ -235,6 +254,7 @@ export async function handlePluginsInstall(req: Request, opts: MetaApiOpts, root
     return jsonResponse({ error: 'bad_request' }, 400);
   }
   const spec = input.spec;
+  if (!mayUseFeature(spec.split('@')[0]!, opts.featureViewer?.(req)).allowed) return jsonResponse({ error: '기능을 사용할 수 없습니다. / Feature unavailable.' }, 404); // 출처: marketplace spec is name@market; 404 means unavailable.
   const accepted = new Set(input.acceptedCapabilities as string[]);
   const trustedKeys = configuredTrustedKeys(configPath);
   const stream = new ReadableStream<Uint8Array>({
@@ -244,6 +264,8 @@ export async function handlePluginsInstall(req: Request, opts: MetaApiOpts, root
       const onEvent = (event: InstallEvent) => {
         if (event.event === 'consent') send({ event: 'consent', capabilities: event.capabilities, required: event.required });
         else if (event.event === 'credentials') send({ event: 'credentials', required: event.connectors.some(c => c.fields.length > 0) });
+        // The screen that takes a studio needs the edition that landed: a bare «done» cannot tell an update from a repeat.
+        else if (event.event === 'done') send({ event: 'done', plugin: event.plugin, version: event.version });
         else send({ event: event.event });
       };
       try {

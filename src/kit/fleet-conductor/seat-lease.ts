@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import type { RunningBody } from '../gate-desk/placement.js';
 import { withTurn } from './turn.js';
-import { atTurn, event, heldHosts, hostBatchRoom, hostTier, lightBatchRoom, readLedger, saveLedger, type ConductorDeps, type Ledger } from './graph-nodes.js';
+import { atTurn, event, heldHosts, hostBatchRoom, hostTier, lightBatchRoom, readLedger, runningBodies, saveLedger, type ConductorDeps, type Ledger } from './graph-nodes.js';
 
 export interface LentSeat {
   readonly seat: string; readonly host: string; readonly residence: string; readonly captain: string; readonly batch: string;
@@ -43,18 +43,27 @@ export function lendOnLedger(d: ConductorDeps, l: Ledger, captain: string, ask: 
   if (!(until > now)) return { seats: [], short: 'the chunk is over' };
   if (ask.check && lentRows(l).some(s => s.captain === captain && s.check)) return { seats: [], short: 'the captain already has a check seat' };
   const held = heldHosts(d, l), mine = new Set(lentRows(l).filter(s => s.captain === captain).map(s => s.residence)), without = new Set(ask.without ?? []);
+  // Only sibling chunks of the same shared job need separate failure domains.
+  // Independent and legacy chunks may use the remaining room on a host.
+  const chunks = Object.values(l.chunks ?? {});
+  const ownChunk = ask.nextCaptain ? chunks.find(c => `${c.batch}-captain` === ask.batch && c.captain === captain) : undefined;
+  const siblings = new Set(ownChunk?.job ? chunks.filter(c => c.job === ownChunk.job && c.batch !== ownChunk.batch).map(c => `${c.batch}-captain`) : []);
+  const captainHosts = new Set(lentRows(l).filter(s => siblings.has(s.batch)).map(s => s.host));
+  const pool = new Set(d.ports.poolSpots?.().map(s => s.host));
   let free = 0, unfit = 0;
   const offers = d.ports.hosts(d.policy.placement.purpose).flatMap(host => {
-    if (d.ports.gateway?.(host) || held.has(host) || leaving(d, host) || d.ports.poolSpots?.().some(s => s.host === host)) return [];
+    if (d.ports.gateway?.(host) || held.has(host) || leaving(d, host) || pool.has(host)) return [];
     const placed = hostBatchRoom(d, l, host).placed, room = lightBatchRoom(d, l, host, placed)?.left ?? 0;   // null = no sandbox or no measured facts: no tools for a body
     free += room;
     // A place without a brain is no seat.
     let brain = false; try { brain = !d.ports.accountPin(host).wait; } catch { /* not known = no */ }
     if (!brain) unfit++;
-    return room > 0 && brain && (ask.nextCaptain || ask.check || !mine.has(residenceOf(host))) && !without.has(residenceOf(host)) ? [{ host, room, tier: hostTier(d, host) }] : [];
+    return room > 0 && brain && (ask.nextCaptain || ask.check || !mine.has(residenceOf(host))) && !without.has(residenceOf(host)) && (!ask.nextCaptain || !captainHosts.has(host)) ? [{ host, room, tier: hostTier(d, host) }] : [];
   }).sort((a, b) => a.tier - b.tier || b.room - a.room || a.host.localeCompare(b.host));
-  // Shares of all light seats: the free ones and the ones that are out.
-  const all = free + lentPlaces(l), own = Math.floor(all * p.captainShare) - lentPlaces(l, captain), every = Math.floor(all * p.allShare) - lentPlaces(l);
+  // Shares of all light seats: the free ones, the ones that are out, and the ones where a goal of the fleet runs. Without the last, a full fleet
+  // of 30 light bodies with 2 free seats was «3 seats», a quarter of it was none, and a captain that waited got nothing (12-25 19:34).
+  const running = d.ports.hosts(d.policy.placement.purpose).reduce((n, host) => n + runningBodies(l, host).filter(b => (typeof b === 'string' ? b : b.body) === 'subagent').length, 0);
+  const all = free + running, own = Math.floor(all * p.captainShare) - lentPlaces(l, captain), every = Math.floor(all * p.allShare) - lentPlaces(l);
   const allowance = ask.nextCaptain || ask.check ? Math.max(1, own) : own;
   let left = Math.min(ask.want, ask.check ? 1 : ask.want, Math.max(0, allowance), Math.max(0, every));
   const cut = left < ask.want ? (allowance <= every ? `one captain has at most ${p.captainShare} of all ${all} seats` : `the captains have at most ${p.allShare} of all ${all} seats`) : undefined;
@@ -114,7 +123,21 @@ async function inTurn<T>(d: ConductorDeps, change: (l: Ledger) => T): Promise<T>
   if (!r.ok) throw new Error(`the ledger stayed with ${r.late}`);
   return r.value;
 }
-export const lendSeats = (d: ConductorDeps, captain: string, ask: SeatWant): Promise<SeatsGiven> => inTurn(d, l => lendOnLedger(atTurn(d), l, captain, ask));
+/** LOAN-READS-BEFORE-ITS-TURN (12-26 17:23 to 19:09: every ten minutes one loan of the green proofs held the ledger for 100 to 320 s and no body started
+ *  meanwhile. It read the facts of all servers twice for each server, inside the turn). What the servers and the accounts say is read once, before the turn. */
+export function readBeforeLoan(d: ConductorDeps): ConductorDeps {
+  const { ports } = d, held = heldHosts(d, readLedger(d)), hosts = [...ports.hosts(d.policy.placement.purpose)], room = ports.roomReader?.(), pool = ports.poolSpots?.();
+  const asked = hosts.filter(h => !ports.gateway?.(h) && !held.has(h) && !leaving(d, h));
+  const early = <T>(ask: (host: string) => T): ((host: string) => T) => {
+    const said = new Map<string, T>();
+    for (const h of asked) try { said.set(h, ask(h)); } catch { /* asked again in the turn, where a fault has its meaning */ }
+    return h => said.has(h) ? said.get(h)! : ask(h);
+  };
+  return { ...d, ports: { ...ports, hosts: (purpose, placement) => !placement && purpose === d.policy.placement.purpose ? hosts : ports.hosts(purpose, placement),
+    accountPin: early(h => ports.accountPin(h)), ...(ports.missionAvailable ? { missionAvailable: early(h => ports.missionAvailable!(h)) } : {}),
+    ...(room ? { resourceRoom: room } : {}), ...(pool ? { poolSpots: () => pool } : {}) } };
+}
+export const lendSeats = async (live: ConductorDeps, captain: string, ask: SeatWant): Promise<SeatsGiven> => { const d = readBeforeLoan(live); return inTurn(d, l => lendOnLedger(atTurn(d), l, captain, ask)); };
 export const renewSeats = (d: ConductorDeps, captain: string, batch: string): Promise<SeatRow[]> => inTurn(d, l => renewOnLedger(atTurn(d), l, captain, batch));
 export const returnSeats = (d: ConductorDeps, captain: string, back: readonly Pick<LentSeat, 'seat' | 'epoch'>[]): Promise<number> => inTurn(d, l => returnOnLedger(atTurn(d), l, captain, back));
 /** Where HQ puts the work of a seat · null = this seat is not to be used (past its time, an older epoch, unknown). */

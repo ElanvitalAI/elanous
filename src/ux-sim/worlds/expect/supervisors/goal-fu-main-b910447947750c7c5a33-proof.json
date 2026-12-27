@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B910447947750C7C5A33-PROOF": {
+      "expect": "green",
+      "reason": "The focused desktop test and typecheck pass, and removing readProduct reproduces the missing-property diagnostic.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

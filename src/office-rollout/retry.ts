@@ -34,7 +34,9 @@ export interface RolloutRetryPort {
   save(pc: RolloutPC): Promise<void>;
   /** Existing runner executes only these stages, sequentially, stops on failure,
    * and awaits receipt persistence before proceeding. It probes partial installs and
-   * treats redeemed codes as receipts, without passing codes through this API. */
+   * treats redeemed codes as receipts, without passing codes through this API.
+   * A rejection after a successfully persisted failed receipt is a reported stage failure;
+   * all other rejections (including receipt/save failures) propagate to the caller. */
   resume(pcHandle: string, stages: readonly RolloutStage[], receipt: (stage: RolloutStage, value: StageReceipt) => Promise<void>): Promise<void>;
   observe(event: string, data: Record<string, unknown>): void;
 }
@@ -47,6 +49,10 @@ export async function retryOfficeRollout(rolloutHandle: string, port: RolloutRet
     const cards: RetryCard[] = [];
     let retried = 0;
     for (const pc of pcs) {
+      if (pc.state === 'needs-human') {
+        cards.push({ kind: 'needs-human', pcHandle: pc.handle, reason: pc.lastReason });
+        continue;
+      }
       if (pc.state !== 'failed') continue;
       const stages = rolloutStages.filter(stage => !completed(stage, pc.receipts[stage]));
       if (!stages.length) { pc.state = 'complete'; await port.save(pc); continue; }
@@ -63,12 +69,20 @@ export async function retryOfficeRollout(rolloutHandle: string, port: RolloutRet
       await port.save(pc); // Reserve budget durably before dispatch, including crashes.
       retried++;
       port.observe('office.rollout.retry.started', { pcHandle: pc.handle, stages, attempt: pc.retries });
-      await port.resume(pc.handle, stages, async (stage, receipt) => {
-        if (!stages.includes(stage)) throw Error('unexpected stage receipt');
-        pc.receipts[stage] = receipt;
-        if (receipt.state === 'failed') pc.lastReason = receipt.reason ?? 'stage-failed';
-        await port.save(pc);
-      });
+      let failedReceiptSaved = false;
+      try {
+        await port.resume(pc.handle, stages, async (stage, receipt) => {
+          failedReceiptSaved = false;
+          if (!stages.includes(stage)) throw Error('unexpected stage receipt');
+          pc.receipts[stage] = receipt;
+          if (receipt.state === 'failed') pc.lastReason = receipt.reason ?? 'stage-failed';
+          await port.save(pc);
+          failedReceiptSaved = receipt.state === 'failed';
+        });
+      } catch (error) {
+        if (!failedReceiptSaved) throw error;
+        port.observe('office.rollout.retry.failed', { pcHandle: pc.handle, reason: pc.lastReason });
+      }
       if (rolloutStages.every(stage => completed(stage, pc.receipts[stage]))) {
         pc.state = 'complete'; await port.save(pc);
       } else if (pc.retries >= policy.maxRetriesPerPC) await handoff();

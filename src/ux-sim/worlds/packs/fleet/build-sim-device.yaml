@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: TUNER-KEEPS-A-VALUE-A-PERSON-SET
+    module: src/ux-sim/sim-world/fleet/tuner-keeps-a-value-a-person-set.ts
+  - id: FLEET-BUILD-SIM-DEVICE
+    module: src/ux-sim/sim-world/fleet/build-sim-device.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-64FC676E1E722AB9BDC6-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FU-MAIN-64FC676E1E722AB9BDC6",
+      "reason": "The relay quota supervisor typechecks with NODE_ENV including the PWA environment, and removing both repair literals reproduces TS2741."
+    }
+  }
+}

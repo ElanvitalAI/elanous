@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-SAYS-IT-WAITS-FOR-A-PERSON
+    module: src/ux-sim/sim-world/judge/JUDGE-SAYS-IT-WAITS-FOR-A-PERSON.ts

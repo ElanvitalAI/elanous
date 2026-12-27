@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOTS-ARE-READY-BEFORE-THE-WORK": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The guardian buys a wave, observes placement history, warms a hand spot, and respects the daily budget and idle rule."
+    }
+  }
+}

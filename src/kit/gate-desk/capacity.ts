@@ -254,7 +254,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     // A wall-clock rollback must not leave hysteresis anchored in the future indefinitely.
     const m: LaneMemory = { overSince: over ? Math.min(prev.overSince ?? now, now) : null, emptySince: laneIdle ? Math.min(prev.emptySince ?? now, now) : null };
     const eligibleHosts = Object.entries(groupFree ?? {}).filter(([host, free]) => free > 0 && queuedJobs.some(job => (hostFree || taggedFree?.[job.kind]?.[host] !== undefined) && !jobAvoidNow(job, i.kinds.desk, now).avoid.has(host))).map(([host]) => host);
-    const reason: ScaleReason = { ...(heldWaiting ? { heldWaiting } : {}), eligibleHosts, hostRoom, capRoom: capLeft, roomZero: i.roomZero?.[lane], queued: queuedJobs.length, oldestAgeMin: Math.round(oldest * 10) / 10, estMin: Math.round(estMax * 10) / 10, targetMin: Number.isFinite(targetMin) ? targetMin : 0, running, room, needSlots, requiredSlots: Math.ceil(load + activeSlots), ...(avoidedRoom > 0 ? { avoidedRoom } : {}) };
+    const reason: ScaleReason = { ...(heldWaiting ? { heldWaiting } : {}), eligibleHosts, hostRoom, capRoom: capLeft, roomZero: kind ? i.kindRoomZero?.[kind.id] ?? i.roomZero?.[lane] : i.roomZero?.[lane], queued: queuedJobs.length, oldestAgeMin: Math.round(oldest * 10) / 10, estMin: Math.round(estMax * 10) / 10, targetMin: Number.isFinite(targetMin) ? targetMin : 0, running, room, needSlots, requiredSlots: Math.ceil(load + activeSlots), ...(avoidedRoom > 0 ? { avoidedRoom } : {}) };
     const held = (roomRow?.lanes[lane] ?? []);
     const heldSlots = held.reduce((s, h) => s + h.slots, 0);
     const busy = [...pending, ...requests].some((r) => r.lane === lane);

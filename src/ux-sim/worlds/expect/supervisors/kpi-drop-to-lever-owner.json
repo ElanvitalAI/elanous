@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/KPI-DROP-TO-LEVER-OWNER": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-KPI-DROP-TO-LEVER-OWNER",
+      "reason": "KPI drop event owner follows pipeline-check bottleneck owner (TRAIN-MANAGER/REVIEW-LOOP/BRD/GUARDIAN) or pinned COS when undecided, OP summary carries no (주인 OP), why-card produces cause/action/owner/deadline within 15 min, and no-action requires a reason."
+    }
+  }
+}

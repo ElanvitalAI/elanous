@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { runSimKit } from '../../ux-sim/simkit/run.js';
 import { makeMissionShipper } from '../../llm/brain-relay/mission-shipping.js';
 import { loadShipToHqPolicy } from '../../worker/capsule-ship-to-hq.js';
 import { parseFleetConductorPolicyText } from './index.js';
@@ -27,10 +28,10 @@ test('conflicting GitHub login evidence is not recorded as a usable native capab
   try {
     const dir = join(root, 'state', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
     const now = new Date('2026-12-07T00:25:00Z'), id = 'EDIT';
-    const goal: GoalRow = { id, title: id, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal', done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [] }; // 출처: 내부 문서 `WORKER-CONTRACT` · a fresh goal has no attempts
+    const goal: GoalRow = { id, title: id, goal: 'Task: synthetic work', version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal', done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [] }; // 출처: 내부 문서 `WORKER-CONTRACT` · a fresh goal has no attempts
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [id]: goal }, batches: {}, pregates: {} }));
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'capsule' }, spot: {} }, limited: {} }));
-    const loaded = loadFleetConductorPolicy(), policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0 } };
+    const loaded = loadFleetConductorPolicy(), policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0.05 } };
     const ports = { hosts: () => ['synthetic'], preemptible: () => false, githubLogin: () => false,
       missionAvailable: () => ({ door: 'native', why: 'synthetic capability' }),
       launchMission: () => ({ ok: true, id: 'synthetic' }), accountPin: () => ({ account: null, why: 'synthetic' }),
@@ -216,4 +217,84 @@ test('spot relay mission rides the guardian onboarding lease when the renewal is
   expect(relayPreparationFor({ ...base, leases: [lease({ target: 'spot-other' })] })).toEqual(refused);
   expect(relayPreparationFor({ ...base, leases: [lease({ id: 'openrouter' })] })).toEqual(refused);
   expect(relayPreparationFor({ ...base, url: null, renewed: true, leases: [lease()] })).toEqual({ ok: false, why: 'HQ relay is not serving' });
+});
+
+test('exploration_share=0 does not stop capsules when mission ports or execution plan are absent', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-capsule-no-ports-'));
+  try {
+    const now = new Date('2026-12-23T12:00:00Z');
+    const loaded = loadFleetConductorPolicy();
+    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, forcedCapsule: false } };
+    const mkGoal = (id: string): GoalRow => ({
+      id, title: id, goal: 'Task: synthetic work', version: 'sim', kind: 'implement', world: 'fleet',
+      priority: 'P0', route: 'goal', done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [],
+    });
+
+    // 1. Without missionAvailable / launchMission ports (capsule-only rig), placement and launch stay on capsule.
+    const noPortsDir = join(root, 'no-ports', 'fleet-conductor');
+    mkdirSync(noPortsDir, { recursive: true });
+    writeFileSync(join(noPortsDir, 'ledger.json'), JSON.stringify({ goals: { CAP1: mkGoal('CAP1') }, batches: {}, pregates: {} }));
+    const capLaunches: string[] = [];
+    const noPorts = {
+      hosts: () => ['cap-host'], preemptible: () => false, accountPin: () => ({ account: null, why: 'sim' }),
+      launch: (_host: string, batch: string) => { capLaunches.push(batch); return { ok: true, detail: 'sim' }; },
+    } as unknown as ConductorPorts;
+    const d1 = { dir: noPortsDir, now, policy, ports: noPorts, runId: 'sim-1' };
+    nodePlace(d1);
+    const b1 = Object.values(readLedger(d1).batches)[0];
+    expect(capLaunches.length).toBe(1);
+    expect(b1?.executionPath).toBe('capsule');
+
+    // 2. With mission ports present but no execution plan for this runId, placement does not hold without reading the door.
+    const noPlanDir = join(root, 'no-plan', 'fleet-conductor');
+    mkdirSync(noPlanDir, { recursive: true });
+    writeFileSync(join(noPlanDir, 'ledger.json'), JSON.stringify({ goals: { CAP2: mkGoal('CAP2') }, batches: {}, pregates: {} }));
+    const planLaunches: string[] = [];
+    const withPorts = {
+      hosts: () => ['door-host'], preemptible: () => false, accountPin: () => ({ account: null, why: 'sim' }),
+      missionAvailable: () => ({ door: 'none', why: 'sim' }),
+      launchMission: () => ({ ok: true, id: 'm1' }),
+      launch: (_host: string, batch: string) => { planLaunches.push(batch); return { ok: true, detail: 'sim' }; },
+    } as unknown as ConductorPorts;
+    const d2 = { dir: noPlanDir, now, policy, ports: withPorts, runId: 'sim-2' };
+    nodePlace(d2);
+    const b2 = Object.values(readLedger(d2).batches)[0];
+    expect(planLaunches.length).toBe(1);
+    expect(b2?.executionPath).toBe('capsule');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('post-land zero exploration scene remains green', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'fleet-zero-scene-'));
+  try {
+    const result = await runSimKit({ ref: 'land/GOAL-POST-LAND-CORE-51698-PROOF', seeds: [1], isolate: 'inline', isolationDeps: { lockParent: parent, portFree: async () => true }, parent, publish: () => null, sourceHead: null });
+    expect(result.receipt.why).toEqual([]);
+    expect(result.receipt.verdict).toBe('green');
+  } finally { rmSync(parent, { recursive: true, force: true }); }
+}, 120_000);
+
+test('zero exploration preserves split retry placement and child harness launch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-split-zero-'));
+  try {
+    const dir = join(root, 'state', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
+    const now = new Date('2026-12-23T12:00:00Z');
+    const loaded = loadFleetConductorPolicy();
+    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, forcedCapsule: false } };
+    const goal: GoalRow = { id: 'SPLIT', title: 'SPLIT', goal: 'Task: synthetic work', version: 'sim', kind: 'implement', world: 'fleet', priority: 'P0', route: 'goal', done: '', why: '', status: 'verified', attempts: 1, splitTried: now.toISOString(), at: now.toISOString(), triedHosts: [] };
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { SPLIT: goal }, batches: {}, pregates: {} }));
+    writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'mission' }, spot: {} }, limited: {} }));
+    const launches: Array<{ kind: string; goals: any[] }> = [];
+    const ports = { hosts: () => ['worker'], preemptible: () => false, accountPin: () => ({ account: null, why: 'sim' }),
+      missionAvailable: () => ({ door: 'native', why: 'sim' }), launchMission: () => ({ ok: true, id: 'mission' }),
+      launch: (_host: string, _batch: string, goals: any[], _env: unknown, kind: string) => { launches.push({ kind, goals }); return { ok: true, detail: 'sim' }; },
+    } as unknown as ConductorPorts;
+    const deps = { dir, now, policy, ports, runId: 'sim' };
+    nodePlace(deps); nodePlace(deps);
+    const batches = Object.values(readLedger(deps).batches);
+    expect(batches.length).toBe(1);
+    expect(batches[0]?.executionPath).toBe('capsule');
+    expect(launches.length).toBe(1);
+    expect(launches[0]?.kind).toBe('child-harness');
+    expect(launches[0]?.goals[0]?.pastFailures).toBe(3);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

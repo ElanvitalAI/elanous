@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PICTURE-EDIT-BY-BRUSH-REST-E1": {
+      "expect": "green",
+      "reason": "The booth workflow refuses an empty brush and preserves the painted flow; desktop UI wiring is not covered.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

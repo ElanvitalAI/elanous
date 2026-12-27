@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { submit } from '../../../kit/gate-desk/index.js';
 import { liveDeskStore, liveDispatch, loadJobKinds } from '../../../kit/gate-desk/live.js';
@@ -18,7 +19,7 @@ export function usernsEvidence(ok: boolean) {
   return {
     factsAt: at, ncpu: 8, load1: 1, memAvailGb: 64,
     tags: [ok ? capability : 'capability:no-userns'],
-    readiness: { at, verdict: 'ready', passed: ['base', 'root_disk', 'unheld', 'tailnet_name', ...(ok ? ['userns'] : [])], failed: ok ? [] : ['userns'] },
+    readiness: { at, verdict: 'ready', passed: ['base', 'root_disk', 'unheld', 'tailnet_name', 'gate_mirror', ...(ok ? ['userns'] : [])], failed: ok ? [] : ['userns'] },
     capability: { userns: { ok, at, last_pass: ok ? at : null, probe: 'probeUserns', detail: ok ? 'passed' : 'unavailable' } },
   };
 }
@@ -45,6 +46,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         resetResourceFactsCache();
       };
       const kinds = loadJobKinds();
+      const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
       // A test-only host cannot lend pregate or hand slots to the judge fleet.
       const run = (state: string, room: string[]) => liveDispatch(state, Date.now(), {
         room: lane => lane === 'test-run' ? room.map((host) => ({ host, free: 1 })) : [],
@@ -52,7 +54,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       });
       setFacts(false);
       const cliRoot = join(root, 'cli'); mkdirSync(cliRoot, { recursive: true });
-      const cli = await simCli(['--test', '--config-dir', cliRoot, 'job', 'submit', '--kind', 'sim-scene', '--by', 'SIM', '--param', 'world=graph', '--param', 'scene=example', '--param', 'pr=1', '--param', 'head=example', '--json'],
+      const cli = await simCli(['--test', '--config-dir', cliRoot, 'job', 'submit', '--kind', 'sim-scene', '--by', 'SIM', '--param', 'world=graph', '--param', 'scene=SIM-ISOLATION-CAPABILITY-ROUTING', '--param', 'pr=1', '--param', `head=${head}`, '--json'],
         { mode: 'spawn', stateRoot: cliRoot, configRoot: cliRoot, allowPaths: [['job', 'submit']] });
       const cliStore = liveDeskStore(cliRoot);
       const before = cliStore.list()[0];
@@ -70,7 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       for (const kind of ['sim-scene', 'e4-evidence']) {
         const unknownState = join(root, `unknown-${kind}`);
         const unknownStore = liveDeskStore(unknownState);
-        const params: Record<string, string> = kind === 'sim-scene' ? { world: 'graph', scene: 'unknown', pr: '1', head: 'example' } : { cell: 'SIM', build: 'unknown' };
+        const params: Record<string, string> = kind === 'sim-scene' ? { world: 'graph', scene: 'SIM-ISOLATION-CAPABILITY-ROUTING', pr: '1', head } : { cell: 'SIM', build: 'unknown' };
         const unknown = submit(unknownStore, kinds, { kind, by: 'SIM', params }, Date.now()).job;
         const unknownReport = run(unknownState, [hosts[2]!]);
         const after = unknownStore.read(unknown.key);
@@ -81,7 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       actual.mixed = mixed.launched.map((x) => x.host);
       const onlyState = join(root, 'sim-supported');
       const onlyStore = liveDeskStore(onlyState);
-      submit(onlyStore, kinds, { kind: 'sim-scene', by: 'SIM', params: { world: 'graph', scene: 'supported', pr: '1', head: 'example' } }, Date.now());
+      submit(onlyStore, kinds, { kind: 'sim-scene', by: 'SIM', params: { world: 'graph', scene: 'SIM-ISOLATION-CAPABILITY-ROUTING', pr: '1', head } }, Date.now());
       actual.simSupported = run(onlyState, [supported!]).launched.map((x) => x.host);
       for (const kind of ['e4-evidence', 'pr-facts']) {
         const state = join(root, kind); const store = liveDeskStore(state);

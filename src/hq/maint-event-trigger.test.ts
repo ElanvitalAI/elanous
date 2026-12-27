@@ -14,6 +14,7 @@ import {
   HQ_UNHEALTHY_TRIGGER_PATH,
   hqMaintEventReceiptPath,
   loadHqMaintEventPolicy,
+  parseHqMaintEventPolicy,
   readLatestHqUnhealthyEvent,
   runHqMaintEventFromTriggerContext,
   runHqMaintEventGraph,
@@ -37,6 +38,7 @@ describe('HQ-MAINT-EVENT-TRIGGER', () => {
     expect(policy.topic).toBe('hq.unhealthy');
     expect(policy.drillMarker).toBe('maint-drill');
     expect(policy.arbiterConfirmCount).toBe(3);
+    expect(policy.maxBlipConsecutive).toBe(2);
 
     const g1 = parseGraphTemplateYaml(readFileSync(HQ_MAINT_EVENT_GRAPH_PATH, 'utf8'), HQ_MAINT_EVENT_GRAPH_PATH);
     expect(g1.errors).toEqual([]);
@@ -58,13 +60,25 @@ describe('HQ-MAINT-EVENT-TRIGGER', () => {
         policy,
       ).route,
     ).toBe('emergency-transfer');
-    // 3. Unmarked short latency blip (<3 confirmations) -> 0 promotions (ignore)
+    // 3. Unmarked short latency blip (<= maxBlipConsecutive=2) -> 0 promotions (ignore)
     expect(
       classifyHqUnhealthyEvent(
         { topic: 'hq.unhealthy', host: PRIMARY, primaryProbeFailed: true, peerDetected: true, arbiterConfirmedCount: 2 },
         policy,
       ).route,
     ).toBe('ignore');
+    // 3b. Custom policy max_blip_consecutive=1 allows emergency-transfer at count=2 when arbiter_confirm_count=2
+    const tighter = parseHqMaintEventPolicy(
+      readFileSync(join(REPO_ROOT, 'graphs/policies/hq-maint-event.yaml'), 'utf8')
+        .replace('arbiter_confirm_count: 3', 'arbiter_confirm_count: 2')
+        .replace('max_blip_consecutive: 2', 'max_blip_consecutive: 1'),
+    ).policy!;
+    expect(
+      classifyHqUnhealthyEvent(
+        { topic: 'hq.unhealthy', host: PRIMARY, primaryProbeFailed: true, peerDetected: true, arbiterConfirmedCount: 2 },
+        tighter,
+      ).route,
+    ).toBe('emergency-transfer');
     // 4. Single-source failure without peer dual detection -> 0 promotions (ignore)
     expect(
       classifyHqUnhealthyEvent(
@@ -282,5 +296,23 @@ describe('HQ-MAINT-EVENT-TRIGGER', () => {
     expect(out.ignored).toBe(true);
     expect(out.promoteResult).toBeNull();
     expect(readFileSync(hqMaintEventReceiptPath(stateRoot), 'utf8')).toContain(`"window":"${win}"`);
+  });
+
+  test('omitted maxBlipConsecutive on manually constructed policy defaults to 0', () => {
+    const base = loadHqMaintEventPolicy();
+    const { maxBlipConsecutive: _omitted, ...withoutBlip } = base;
+    const manualPolicy = { ...withoutBlip, arbiterConfirmCount: 1 };
+    expect(
+      classifyHqUnhealthyEvent(
+        { topic: 'hq.unhealthy', host: PRIMARY, primaryProbeFailed: true, peerDetected: true, arbiterConfirmedCount: 1 },
+        manualPolicy,
+      ).route,
+    ).toBe('emergency-transfer');
+    expect(
+      classifyHqUnhealthyEvent(
+        { topic: 'hq.unhealthy', host: PRIMARY, primaryProbeFailed: true, peerDetected: true, arbiterConfirmedCount: 0 },
+        manualPolicy,
+      ).route,
+    ).toBe('ignore');
   });
 });

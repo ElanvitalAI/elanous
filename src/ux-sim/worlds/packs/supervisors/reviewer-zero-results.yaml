@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEWER-ZERO-RESULTS-1
+    module: src/ux-sim/sim-world/supervisors/reviewer-zero-results.ts
+  - id: REVIEWER-ZERO-RESULTS-2
+    module: src/ux-sim/sim-world/supervisors/reviewer-zero-results.ts
+  - id: REVIEWER-ZERO-RESULTS
+    module: src/ux-sim/sim-world/supervisors/reviewer-zero-results.ts

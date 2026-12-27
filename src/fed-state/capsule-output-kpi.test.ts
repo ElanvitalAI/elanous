@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { capsuleOutputKpi, formatCapsuleOutputKpi, readCapsuleOutputKpi, type CapsuleOutputBatch } from './capsule-output-kpi.js';
+import { fleetKpi, formatFleetKpi, readFleetEvidence } from './fleet-kpi.js';
 
 const START = Date.parse('2026-12-20T11:00:00.000Z');
 const END = Date.parse('2026-12-20T12:00:00.000Z');
@@ -176,6 +177,58 @@ test('unavailable ledger stays unmeasured', () => {
     expect(kpi.provenance).toBe('unavailable');
     expect(kpi.total.outputPerMemoryGbHour).toBeNull();
     expect(formatCapsuleOutputKpi(kpi)).toBe('Usable output per GB·h: UNMEASURED (capsule ledger unavailable)');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.each([false, true])('preserves subagent completion counts and hourly trends when fleet and subagent ledgers coexist (fleet event: %s)', hasFleetEvent => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-coexist-'));
+  try {
+    const fleetDir = join(root, 'loop-agents', 'fleet-conductor');
+    mkdirSync(fleetDir, { recursive: true });
+    mkdirSync(join(root, 'subagents'), { recursive: true });
+    const batches = hasFleetEvent ? { b1: { finishedAt: '2026-12-20T10:30:00.000Z', outcomes: [{ goal: 'fleet-goal', class: 'pr', body: 'child-harness' }] } } : {};
+    writeFileSync(join(fleetDir, 'ledger.json'), JSON.stringify({ batches }));
+    writeFileSync(join(root, 'subagents', 'kpi.jsonl'), JSON.stringify({ at: START + 30 * 60_000, ev: 'end', session: 's', taskId: 't', where: 'local', ok: true }) + '\n');
+    const evidence = readFleetEvidence(root);
+    const kpi = fleetKpi(evidence, END);
+    expect(kpi.jobs).toBe(hasFleetEvent ? 2 : 1);
+    expect(kpi.trend[23]?.jobs).toBe(1);
+    expect(kpi.trend[23]?.status).toBe('observed');
+    expect(kpi.trend[22]?.jobs).toBe(hasFleetEvent ? 1 : 0);
+    if (hasFleetEvent) expect(evidence.jobs).toContainEqual({ id: 'b1/fleet-goal', at: START - 30 * 60_000, subagent: false, usable: true });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('keeps measured fleet KPIs when a completion-only subagent row coexists', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-measured-coexist-'));
+  try {
+    const fleetDir = join(root, 'loop-agents', 'fleet-conductor');
+    mkdirSync(fleetDir, { recursive: true });
+    mkdirSync(join(root, 'subagents'), { recursive: true });
+    writeFileSync(join(fleetDir, 'ledger.json'), JSON.stringify({ batches: {
+      b1: {
+        finishedAt: '2026-12-20T11:30:00.000Z',
+        outcomes: [{ goal: 'fleet-goal', class: 'pr', body: 'subagent', level: 'L1', usableOutputs: 1, memoryGbHours: 2, diskGbHours: 4 }],
+      },
+    } }));
+    writeFileSync(join(fleetDir, 'scheduler-ledger.json'), JSON.stringify({ samples: {
+      'b1/fleet-goal': { escalated: false },
+    } }));
+    writeFileSync(join(root, 'subagents', 'kpi.jsonl'), JSON.stringify({ at: Date.parse('2026-12-20T11:45:00.000Z'), ev: 'end', session: 's', taskId: 't', where: 'local', ok: true }) + '\n');
+
+    const kpi = fleetKpi(readFleetEvidence(root), END);
+    expect(kpi.jobs).toBe(2);
+    expect(kpi.usableOutputs).toBe(1);
+    expect(kpi.usablePerMemoryGbHour).toBe(0.5);
+    expect(kpi.usablePerDiskGbHour).toBe(0.25);
+    expect(kpi.subagentShare).toBe(1);
+    expect(kpi.promotionRate).toBe(0);
+    expect(kpi.overIsolationRate).toBe(0);
+    expect(formatFleetKpi(kpi)).not.toContain('UNMEASURED');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

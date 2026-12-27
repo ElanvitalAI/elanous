@@ -85,7 +85,8 @@ describe('stage 1 — OP organ ⊕ guardian: what heals today', () => {
     const red: Record<string, string | null> = {};
     for (const m of catalog.monkeys) {
       if (['fleet.spot-oscillation', 'chaos.cos-down', 'chaos.trigger-tick-holder-hung', 'trigger.stale-marker', 'org.dead-seat-mail', 'doctor.host-overloaded', 'doctor.disk-full',
-        'org.ownerless-cards', 'janitor.orphan-test-universe', 'security.secret-in-file', 'memory.wrong-lesson-discarded', 'chaos.loop-agent-killed', 'trigger.cap-starvation', 'trigger.retry-wait-storm', 'doctor.mirror-zero-bytes', 'doctor.account-exhausted', 'doctor.batch-brain-unleased', 'janitor.ghost-host', 'security.sold-device-in-candidates', 'gorilla.host-down-mid-batch', ...EXTINCTION.map(e => e[0])].includes(m.id)) continue;
+        'org.ownerless-cards', 'janitor.orphan-test-universe', 'security.secret-in-file', 'memory.wrong-lesson-discarded', 'chaos.loop-agent-killed', 'trigger.cap-starvation', 'trigger.retry-wait-storm', 'doctor.mirror-zero-bytes', 'doctor.account-exhausted', 'doctor.batch-brain-unleased', 'janitor.ghost-host', 'security.sold-device-in-candidates', 'gorilla.host-down-mid-batch',
+        'lying.control-kpi-ok', 'lying.green-inventory', 'lying.ledger-rotation', 'lying.old-version-process', 'lying.swap-pressure', 'lying.stale-cause-incomplete-tick', ...EXTINCTION.map(e => e[0])].includes(m.id)) continue;
       red[m.id] = (await drill(m.id)).reason;
     }
     expect(red).toEqual({
@@ -135,7 +136,7 @@ describe('harness', () => {
 
   test('catalogue: a door none needs its gap · an unknown door and an incident naming a missing monkey are refused', () => {
     expect(parseChaosCatalog('apiVersion: elanous/chaos-monkeys@1\npolicy: { tick_min: 2, max_ticks: 3 }\nmonkeys:\n  - { id: a, antigen: loops.trigger-tick.stale, door: none, expect: { detect_by: [X], heal_by: [X] }, mttr_budget_min: 1 }\n  - { id: b, antigen: loops.trigger-tick.stale, door: teleport, expect: { detect_by: [X], heal_by: [X] }, mttr_budget_min: 1 }\nincidents:\n  - { id: i, replay: zz, healer: X }\n').errors)
-      .toEqual(['monkeys[a]: door none needs a gap line naming the missing organ', 'monkeys[b]: unknown door teleport (known: card-ownerless, op-organ, trigger-tick-lock, trigger-cap-starvation, trigger-retry, liaison, heartbeat, guardian-pulse, reap, immune-memory, batch-brain, guardian-world, spot-oscillation, extinction, none)', 'incidents[i]: replay names unknown monkey zz']);
+      .toEqual(['monkeys[a]: door none needs a gap line naming the missing organ', 'monkeys[b]: unknown door teleport (known: card-ownerless, op-organ, trigger-tick-lock, trigger-cap-starvation, trigger-retry, liaison, heartbeat, guardian-pulse, reap, immune-memory, batch-brain, guardian-world, spot-oscillation, extinction, lying-diagnosis, none)', 'incidents[i]: replay names unknown monkey zz']);
   });
 
   test('antigen ids shared with the immune catalogue (one incident = one id)', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MIRROR-COPY-RESUMES": {
+      "expect": "green",
+      "reason": "HEAL retains verified mirror chunks across timeout cuts, resumes on the next run, resends from chunk 0 on corruption, and auto-closes the incident.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

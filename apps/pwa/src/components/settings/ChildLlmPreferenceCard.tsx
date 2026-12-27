@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useWords } from '@/lib/screen-words';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
@@ -20,10 +21,10 @@ export interface ChildLlmCardClient {
 }
 
 const ON_SHORTFALL: ReadonlyArray<{ value: ChildLlmOnShortfall; label: string }> = [
-  { value: 'decompose', label: '쪼개기' },
-  { value: 'wait-reset', label: '리셋까지 기다리기' },
-  { value: 'next-provider', label: '다음 프로바이더' },
-  { value: 'proceed', label: '그대로 진행' },
+  { value: 'decompose', label: 'Decompose' },
+  { value: 'wait-reset', label: 'Wait until reset' },
+  { value: 'next-provider', label: 'Next provider' },
+  { value: 'proceed', label: 'Proceed' },
 ];
 
 export interface ChildLlmDraft {
@@ -65,6 +66,7 @@ function errorMessage(error: unknown): string {
 }
 
 export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; initialDraft?: ChildLlmDraft } = {}) {
+  const t = useWords();
   const contextClient = useOptionalNexusClient();
   const client = props.client ?? contextClient;
   const [mounted, setMounted] = useState(props.initialDraft ? true : false);
@@ -115,7 +117,7 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
         },
       });
       setDraft(draftFromResolved({ resolved: saved.resolved, providers }));
-      setMessage('저장했습니다.');
+      setMessage('Saved.');
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -127,7 +129,7 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
     return (
       <section className="space-y-2 rounded border border-border bg-card p-4" data-testid="child-llm-preference-card">
         {error && <p role="alert" className="text-xs text-destructive" data-testid="child-llm-error">{error}</p>}
-        {loading && <p className="text-xs text-muted-foreground">불러오는 중…</p>}
+        {loading && <p className="text-xs text-muted-foreground">{t('Loading…')}</p>}
       </section>
     );
   }
@@ -138,12 +140,12 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
   return (
     <section className="space-y-4 rounded border border-border bg-card p-4" data-testid="child-llm-preference-card">
       <header>
-        <h2 className="text-sm font-semibold">자식 LLM 선호</h2>
-        <p className="text-xs text-muted-foreground">구현에 쓸 모델 순서와, 예산이 모자랄 때의 행동.</p>
+        <h2 className="text-sm font-semibold">{t('Child LLM preferences')}</h2>
+        <p className="text-xs text-muted-foreground">{t('Model order for implementation and what to do when budget is low.')}</p>
       </header>
 
       <div className="space-y-1">
-        <label htmlFor="child-llm-mode" className="text-sm font-medium">모드</label>
+        <label htmlFor="child-llm-mode" className="text-sm font-medium">{t('Mode')}</label>
         <select
           id="child-llm-mode"
           data-testid="child-llm-mode"
@@ -151,18 +153,18 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
           onChange={(event) => setDraft({ ...draft, mode: event.target.value as ChildLlmMode })}
           className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
         >
-          <option value="pinned">고정</option>
-          <option value="auto">자동</option>
+          <option value="pinned">{t('Pinned')}</option>
+          <option value="auto">{t('Automatic')}</option>
         </select>
       </div>
 
       {draft.mode === 'auto' && (
         <div className="space-y-2" data-testid="child-llm-chain">
-          <p className="text-sm font-medium">순서</p>
+          <p className="text-sm font-medium">{t('Order')}</p>
           {draft.chain.map((entry, index) => (
             <div key={`${entry.provider}-${index}`} className="flex items-center gap-2" data-testid="child-llm-chain-row">
               <select
-                aria-label={`프로바이더 ${index + 1}`}
+                aria-label={t('Provider {number}', { number: index + 1 })}
                 value={entry.provider}
                 onChange={(event) => {
                   const chain = draft.chain.slice();
@@ -175,11 +177,11 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
               </select>
               {orderVisible && (
                 <span className="flex gap-1" data-testid="child-llm-order">
-                  <Button type="button" size="sm" variant="outline" aria-label={`${index + 1} 위로`} disabled={index === 0} onClick={() => setDraft({ ...draft, chain: move(draft.chain, index, -1) })}>위</Button>
-                  <Button type="button" size="sm" variant="outline" aria-label={`${index + 1} 아래로`} disabled={index === draft.chain.length - 1} onClick={() => setDraft({ ...draft, chain: move(draft.chain, index, 1) })}>아래</Button>
+                  <Button type="button" size="sm" variant="outline" aria-label={t('Move {number} up', { number: index + 1 })} disabled={index === 0} onClick={() => setDraft({ ...draft, chain: move(draft.chain, index, -1) })}>{t('Up')}</Button>
+                  <Button type="button" size="sm" variant="outline" aria-label={t('Move {number} down', { number: index + 1 })} disabled={index === draft.chain.length - 1} onClick={() => setDraft({ ...draft, chain: move(draft.chain, index, 1) })}>{t('Down')}</Button>
                 </span>
               )}
-              <Button type="button" size="sm" variant="outline" aria-label={`${index + 1} 빼기`} onClick={() => setDraft({ ...draft, chain: draft.chain.filter((_, i) => i !== index) })}>빼기</Button>
+              <Button type="button" size="sm" variant="outline" aria-label={t('Remove {number}', { number: index + 1 })} onClick={() => setDraft({ ...draft, chain: draft.chain.filter((_, i) => i !== index) })}>{t('Remove')}</Button>
             </div>
           ))}
           <Button
@@ -188,12 +190,12 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
             variant="outline"
             data-testid="child-llm-add"
             onClick={() => setDraft({ ...draft, chain: [...draft.chain, { provider: providerChoices[0] ?? 'grok' }] })}
-          >추가</Button>
+          >{t('Add')}</Button>
         </div>
       )}
 
       <div className="space-y-1">
-        <label htmlFor="child-llm-headroom" className="text-sm font-medium">예산 여유 %</label>
+        <label htmlFor="child-llm-headroom" className="text-sm font-medium">{t('Budget headroom %')}</label>
         <Input
           id="child-llm-headroom"
           data-testid="child-llm-headroom"
@@ -204,7 +206,7 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
       </div>
 
       <div className="space-y-1">
-        <label htmlFor="child-llm-shortfall" className="text-sm font-medium">모자랄 때</label>
+        <label htmlFor="child-llm-shortfall" className="text-sm font-medium">{t('When budget is low')}</label>
         <select
           id="child-llm-shortfall"
           data-testid="child-llm-shortfall"
@@ -212,12 +214,12 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
           onChange={(event) => setDraft({ ...draft, onShortfall: event.target.value as ChildLlmOnShortfall })}
           className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
         >
-          {ON_SHORTFALL.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          {ON_SHORTFALL.map((item) => <option key={item.value} value={item.value}>{t(item.label)}</option>)}
         </select>
       </div>
 
-      <Button type="button" size="sm" data-testid="child-llm-save" onClick={() => void save()} disabled={saving}>저장</Button>
-      {message && <p role="status" className="text-xs" data-testid="child-llm-saved">{message}</p>}
+      <Button type="button" size="sm" data-testid="child-llm-save" onClick={() => void save()} disabled={saving}>{t('Save')}</Button>
+      {message && <p role="status" className="text-xs" data-testid="child-llm-saved">{t(message)}</p>}
       {error && <p role="alert" className="text-xs text-destructive" data-testid="child-llm-error">{error}</p>}
     </section>
   );

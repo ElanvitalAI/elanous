@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/GIT-LABEL-LEAVES-NESTED-CHECKOUTS": {
+      "expect": "green",
+      "greenSince": "0.4.29 GIT-LABEL-LEAVES-NESTED-CHECKOUTS",
+      "reason": "The number of watches does not grow with the checkouts kept below a seat; a deep change and a folder made later still reach the label."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-LANDS-WHAT-IT-MADE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A saved independent grid measurement is not written again on a later carrying round; this is partial cell evidence."
+    }
+  }
+}

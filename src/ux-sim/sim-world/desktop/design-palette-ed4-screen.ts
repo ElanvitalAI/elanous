@@ -39,10 +39,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(link?.props.href, '/design/board?id=palette-board#palette');
     await renderer.act(async () => home.unmount());
     let view!: { root: Node; unmount(): void };
-    await renderer.act(async () => { view = renderer.create(createElement(DesignBoardScreen, { id: board.id, client, onOpenFrame: () => {} })); });
-    for (let i = 0; i < 3; i++) await renderer.act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    const previousDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { documentElement: { lang: 'en' } };
     try {
+      await renderer.act(async () => { view = renderer.create(createElement(DesignBoardScreen, { id: board.id, client, onOpenFrame: () => {} })); });
+      for (let i = 0; i < 3; i++) await renderer.act(async () => { await new Promise(r => setTimeout(r, 0)); });
       assert.ok(find(view, 'design.palette'));
+      assert.equal(find(view, 'design.check.tab')?.props.children, 'Check', 'board checks use the browser document language');
       await renderer.act(async () => { find(view, 'design.palette.bundle').props.onChange({ target: { value: 'Night' } }); });
       assert.equal(find(view, 'design.palette.roles').findAll(n => n.type === 'dd')[0]?.props.children, '#171923');
       await renderer.act(async () => { find(view, 'design.palette.hex').props.onChange({ target: { value: '#ffffff, #ffffff, #ffffff, #cccccc, #ff0000' } }); });
@@ -59,6 +62,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(resolveLayerVisual(saved, saved.frames[0]!.layers[0]!).fill, '#FFFFFF');
       ctx.recorder.event('palette.applied', { roles: 5, confirmed: true, canvasMatches: true });
       return { ok: true };
-    } finally { await renderer.act(async () => view.unmount()); }
+    } finally {
+      try { if (view) await renderer.act(async () => view.unmount()); }
+      finally {
+        if (previousDocument === undefined) delete (globalThis as { document?: unknown }).document;
+        else (globalThis as { document?: unknown }).document = previousDocument;
+      }
+    }
   },
 }];

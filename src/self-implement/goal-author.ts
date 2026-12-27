@@ -4756,7 +4756,8 @@ function genericSearchScopeNotice(facts: CodebaseGrounding | null, groundingErro
 export function appendEvidenceLocationRequirement(document: string): string {
   const hasRequirement = document.split(/\r?\n/).some((line) => {
     const trimmed = line.trim();
-    return trimmed === EVIDENCE_LOCATION_REQUIREMENT || trimmed === `- ${EVIDENCE_LOCATION_REQUIREMENT}`;
+    const withoutListMarker = trimmed.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, '');
+    return withoutListMarker === EVIDENCE_LOCATION_REQUIREMENT;
   });
   if (hasRequirement) return document;
   const newline = document.includes('\r\n') ? '\r\n' : '\n';

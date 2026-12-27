@@ -1,4 +1,5 @@
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { oldFormText, readGraphFile } from '../../../graph-v2/graph-document.js';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { hostScheduleRun } from '../../../loops/host-schedule-run.js';
@@ -34,7 +35,7 @@ export async function exerciseBackupChainTail(base: string, mode: Mode) {
   const seatState = join(targetHome, 'seat-state');
   for (const root of new Set([sourceRoot, targetRoot])) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
-    copyFileSync(join(repo, file), join(root, file));
+    writeFileSync(join(root, file), oldFormText(readFileSync(join(repo, file), 'utf8'), join(repo, file)));   // the copy stands outside the package
   }
   // The launcher reads timeouts from the pinned install when realpath changes the root.
   const targetPolicy = triggerRegistryPolicyPath(targetRoot);
@@ -78,7 +79,7 @@ export async function exerciseBackupChainTail(base: string, mode: Mode) {
         start: async launch => {
           await runLaunchChild(db, launch.runId, stateRoot, async (graphPath, launchInput) => {
             launchedGraph = graphPath;
-            const graph = parse(readFileSync(graphPath, 'utf8'));
+            const graph = readGraphFile(graphPath);
             const result = await hostScheduleRun({
               input: launchInput as TriggerRunInput,
               nodeInput: graph.nodes.find((node: { node_id: string }) => node.node_id === graph.entry_node).input,

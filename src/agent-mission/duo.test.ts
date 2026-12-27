@@ -8,6 +8,9 @@ import type { PtyHandle } from '../pty-shell/registry.js';
 import { runAgentMissionDuo } from './duo.js';
 import { emitPtyDecision, type DecisionInput, type PtyDecision } from './pty-decision.js';
 import type { AgentMissionResult, AgentMissionSpec } from './driver.js';
+import { useSignedInCodexAccount } from './codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 const success = (spec: AgentMissionSpec): AgentMissionResult => ({
   ok: true, worktree: `/worktrees/${spec.branch}`, branch: spec.branch!, rounds: 2,

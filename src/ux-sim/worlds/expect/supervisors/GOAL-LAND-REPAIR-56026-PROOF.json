@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-LAND-REPAIR-56026-PROOF":{"expect":"green","greenSince":"2026-12-26","reason":"A simulated release merge keeps the newer manifests and draft; the land tick requires review and a green same-head receipt."}}}

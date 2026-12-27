@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-EEFC704D9D98-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.30",
+      "reason": "GOAL-MAIN-TYPES-EEFC704D9D98-PROOF: traffic-transition.test.ts and desktop-feed-publish.sim.test.ts have zero TypeScript semantic diagnostics under ProcessEnv with required NODE_ENV."
+    }
+  }
+}

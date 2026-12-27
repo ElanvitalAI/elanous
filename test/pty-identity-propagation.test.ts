@@ -10,6 +10,9 @@ import {
 } from '../src/agent/pty-identity.js';
 import { runHeadlessGoalLoopPty } from '../src/self-implement/headless-elanous-driver.js';
 import { codexBackend, runAgentMission } from '../src/agent-mission/driver.js';
+import { useSignedInCodexAccount } from '../src/agent-mission/codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 const saved = {
   pty: process.env.ELANOUS_PTY_ID,

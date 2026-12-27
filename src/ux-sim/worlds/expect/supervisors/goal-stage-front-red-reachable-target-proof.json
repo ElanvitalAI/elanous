@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-STAGE-FRONT-RED-REACHABLE-TARGET-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-STAGE-FRONT-RED-REACHABLE-TARGET",
+      "reason": "12-18 09:26Z replay via stageCapacityTick, readLatestTable, stageFlowRead, and selfBreachTick: unreachable hands target (aux_demand=250, expansion-capped target=31 > 29 live hands) is resource info only, REVIEW-LOOP and GATE-DESK throughput are suppressed upstream:hands (value null, held row), TRAIN-MANAGER train stage is red (queue 25 >= 15) so TM remains unsuppressed with breached=true, and failed latest.json reads return null/held."
+    }
+  }
+}

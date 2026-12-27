@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58743-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The real money door preserves signature and snapshot checks; simulated review and receipt inputs drive the real landing decision."
+    }
+  }
+}

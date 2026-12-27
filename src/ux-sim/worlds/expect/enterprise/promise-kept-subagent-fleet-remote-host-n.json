@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/PROMISE-KEPT-SUBAGENT-FLEET-REMOTE-HOST-N": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "One remote host runs 4 concurrent fleet-goal subagents through runSpotHeartbeat, recovers all 4 once on host loss without burning attempts (both spot_jobs and FleetPool), waits unleased on memory admission refusal, and preserves L0 review guards."
+    }
+  }
+}

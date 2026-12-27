@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CELL-LANDED-SORTS-ITS-OTHER-PRS": {
+      "expect": "green",
+      "greenSince": "CELL-LANDED-SORTS-ITS-OTHER-PRS",
+      "reason": "Current git facts classify landed cell siblings without entering action doors; held siblings are recorded only."
+    }
+  }
+}

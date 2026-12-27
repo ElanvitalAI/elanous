@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47621-PROOF": {
+      "expect": "green",
+      "reason": "The sealed LAND-REPAIR-47621 head passes the organ lifecycle proof.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-SUBKPI-MISJUDGE-BRD": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-SUBKPI-MISJUDGE-BRD",
+      "reason": "BRD tick records the phase flow verdict and TC watch checks its line."
+    }
+  }
+}

@@ -1,7 +1,7 @@
 // HQ-WIDE-SEARCH-WATCH-LIVES — drives the real job-overrun-reaper + search_watch + absent-trigger predicate against fake devices in ctx.universeRoot.
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { chmodSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import type { Proc, Registration } from '../../../kit/reap/index.js';
 import { parseKillOutput, singlePidKillScript, type SearchOverrunFinding } from '../../../kit/job-overrun/index.js';
 import * as live from '../../../kit/job-overrun/live.js';
@@ -72,10 +72,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ctx.recorder.event('sup:hq-wide-search-watch-pass', { observe, reap, verify, record, killedPids, raised });
 
         // Check periodic trigger + 2 missed periods alert using real trigger YAMLs and evaluatePredicate
-        const reaperTrigger = parseYaml(readFileSync(join(REPO, 'graphs/triggers/job-overrun-reaper.yaml'), 'utf8')) as {
+        const reaperTrigger = readGraphFile(join(REPO, 'graphs/triggers/job-overrun-reaper.yaml')) as {
           loop: { trigger: { cron: string } };
         };
-        const absentTrigger = parseYaml(readFileSync(join(REPO, 'graphs/triggers/job-overrun-reaper-absent.yaml'), 'utf8')) as {
+        const absentTrigger = readGraphFile(join(REPO, 'graphs/triggers/job-overrun-reaper-absent.yaml')) as {
           loop: { trigger: { condition: { predicate: unknown } } };
         };
         const pred = parsePredicate(absentTrigger.loop.trigger.condition.predicate, 'job-overrun-reaper-absent');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56242-PROOF": {
+      "expect": "green",
+      "reason": "Merged #56242 preserves the #54889 readiness proof without conflict markers and requires a green same-head receipt.",
+      "greenSince": "LAND-REPAIR-56242"
+    }
+  }
+}

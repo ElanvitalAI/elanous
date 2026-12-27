@@ -39,13 +39,13 @@ test('small next TUI shows the selected slash row and ignores Tab while the pick
     }
   };
   try {
-    expect((await waitFor('Enter 전송')).split('\n')).toContain(NEXT_TUI_TITLE);
+    expect((await waitFor('Enter send')).split('\n')).toContain(NEXT_TUI_TITLE);
     pty.write('/mo');
     expect(await waitFor('▸ /model')).toContain('❯ /mo');
     pty.write('\x1b[B');
     expect(await waitFor('▸ /memory')).toContain('❯ /mo');
     terminal.resize(30, 5); pty.resize(30, 5);
-    expect(await waitFor('터미널이 너무 작습니다')).not.toContain('/memory');
+    expect(await waitFor('Terminal too small · q quit')).not.toContain('/memory');
     pty.write('\t');
     await Bun.sleep(200);
     terminal.resize(30, 8); pty.resize(30, 8);

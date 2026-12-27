@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-PR-TRIAGE-DOES-NOT-FINISH-2612230520": {
+      "expect": "green",
+      "reason": "An exceptional dispatch is recorded and later PRs continue.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

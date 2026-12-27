@@ -84,7 +84,7 @@
     "machine-infra/RF-MAINTENANCE": {
       "expect": "green",
       "greenSince": "2026-11-27 (RESOURCE-FACTS-FROM-LEDGER)",
-      "reason": "minim5 under maintenance (owner off · RES policy reserved) → gone from every caller; back after"
+      "reason": "All six resource-facts rows pass, including approval-free guidance, unreadable facts, all-unhealthy and msb1 recovery"
     },
     "machine-infra/RF-PAID-NOT-APPROVED": {
       "expect": "green",
@@ -94,7 +94,7 @@
     "machine-infra/RF-LEDGER-DOWN": {
       "expect": "green",
       "greenSince": "2026-11-27 (RESOURCE-FACTS-FROM-LEDGER)",
-      "reason": "corrupt ledger ⊕ garbage policy → defaults with «default used», no throw, never HQ for heavy work"
+      "reason": "corrupt ledger ⊕ garbage policy → defaults noted, routing fails closed when registry unreadable, no throw or HQ"
     },
     "machine-infra/RF-LEDGER-RECOVERS": {
       "expect": "green",

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/KEY-BUTTON-BACK-FROM-THE-MENU": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "After No or Undo, first setup does not ask again while menu-opened list offers Use it in Claude Code too again (when a vault key exists)."
+    }
+  }
+}

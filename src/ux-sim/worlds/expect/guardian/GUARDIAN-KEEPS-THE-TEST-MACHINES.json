@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-KEEPS-THE-TEST-MACHINES": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Test machines are registered, observed without changes, and exclusively leased to appropriate tests."
+    }
+  }
+}

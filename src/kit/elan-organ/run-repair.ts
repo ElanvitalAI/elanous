@@ -5,6 +5,7 @@ import { registryProfile } from '../../worker/profile.js';
 import { loadStallDoorPolicy } from '../../worker/stall-door.js';
 import { hostname } from 'node:os';
 import type { Case } from '../case-ledger/index.js';
+import { actDoorHourCap } from './act-door-cap.js';
 import { actsPath, loadActDoors, readActs, runActDoor } from './act-doors.js';
 import { cancel, launchKey, submit, type DeskStore, type Job, type JobKinds } from '../gate-desk/index.js';
 import { liveDeskStore, loadJobKinds } from '../gate-desk/live.js';
@@ -55,6 +56,8 @@ function runnerGone({ runner }: Job): boolean {
 }
 
 const terminal = new Set(['done', 'failed', 'cancelled', 'exited']);
+
+
 type Worker = ReturnType<WorkerRegistryStore['listWorkers']>[number];
 function silentMission(db: WorkerRegistryStore, rows: Worker[], mission: Worker, cutoff: number): number | { descendant: string } | null {
   if (mission.actualState !== 'working' && mission.actualState !== 'stalled') return null;
@@ -238,7 +241,7 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
     const queue = [...pending.values()].sort((a, b) => a.at - b.at);
     marks['doctor:queue'] = JSON.stringify(queue.map(({ action, target, signature, at }) => ({ action, target, signature, at })));
     // Keep overflow in the checkpoint, without spending the tick re-reading a full ledger per capped plan.
-    const room = new Map([...doors].map(([id, door]) => [id, (door.ceiling ?? 0) - (used.get(id) ?? 0)]));
+    const room = new Map([...doors].map(([id, door]) => [id, actDoorHourCap(door) - (used.get(id) ?? 0)]));
     const admitted = queue.filter(p => {
       const n = room.get(p.action) ?? 0;
       room.set(p.action, n - 1);
@@ -251,8 +254,7 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
     const door = doors.get(action);
     if (!p || p.action !== action || !door) return { ok: false, deferred: true, line: 'No matching authorized repair' };
     if (p.waiting?.()) return { ok: false, deferred: true, line: 'Pregate still running for this head' };
-    const perHourMax = Math.min(door.ceiling ?? 0, Math.max(door.perHourMax, pending.size + (used.get(action) ?? 0)));
-    const result = runActDoor({ stateRoot: root, organ, door: { ...door, perHourMax }, now: ctx.now,
+    const result = runActDoor({ stateRoot: root, organ, door, now: ctx.now,
       items: [{ id: p.item, version: p.signature, why: p.why }], port: { run: p.perform } });
     const row = result.acted[0];
     if (!row) return { ok: false, deferred: true, line: 'Repair queued for the next available slot' };

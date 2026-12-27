@@ -1,8 +1,10 @@
 // Who may open a studio: the plugin host, its tools and the command line give the answer of mayUseStudio, and nobody is asked for a
 // plan until paid plans open. The studios here are made up; the plugin host, the router table and the plan file are the real ones.
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { authorizeRouterFeature, savingsHistoryDays } from '../../../plugins/smart-router/consumer.js';
+import { canonicalEntitlementPayload } from '../../../members/entitlement-sync.js';
 import { createMemberTierStore, memberTierResolver } from '../../../members/tier-store.js';
 import { mayUseStudio } from '../../../members/studio-access.js';
 import { PluginHost, type PluginHostOptions } from '../../../plugins/core/host.js';
@@ -61,11 +63,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const text = shown.stdout.toString();
     check('the command line gives the same answer and no word about money', [shown.exitCode, text.includes('Open to everyone.'), /\b(paid|price|payment|plan|lock)/i.test(text)], [0, true, false]);
 
-    // The day paid plans open: the plan file on this computer decides, and a broken one leaves the free part.
+    // The day paid plans open: only a server-signed plan file decides, and an unsigned or broken one leaves the free part.
+    const signing = generateKeyPairSync('ed25519');
+    const publicKeys = { 'sim-key': signing.publicKey.export({ type: 'spki', format: 'pem' }).toString() };
+    const now = () => Date.parse('2026-12-25T00:00:00.000Z');
     const file = join(ctx.universeRoot, 'member-tier.json');
-    const answers = () => ['open', 'partly', 'sold', 'firm', 'soon'].map(id => mayUseStudio(parseStudio(declare(id, STUDIOS[id]!)).access, { feature: tool(id), paidOpen: true, plan: createMemberTierStore({ ledgerPath: file }) }).allowed);
+    const answers = () => ['open', 'partly', 'sold', 'firm', 'soon'].map(id => mayUseStudio(parseStudio(declare(id, STUDIOS[id]!)).access, { feature: tool(id), paidOpen: true, plan: createMemberTierStore({ ledgerPath: file, publicKeys, now }) }).allowed);
+    const signPlan = (plan: string) => {
+      const unsigned = { schema: 'member-entitlements@1' as const, keyId: 'sim-key', memberFingerprint: 'sim-member', plan, entitlements: {}, issuedAt: '2026-12-25T00:00:00.000Z', refreshAfter: '2026-12-25T01:00:00.000Z', expiresAt: '2026-12-26T00:00:00.000Z' };
+      return JSON.stringify({ ...unsigned, sig: sign(null, Buffer.from(canonicalEntitlementPayload(unsigned)), signing.privateKey).toString('base64') });
+    };
     const plans: Record<string, boolean[]> = {};
-    for (const plan of ['free', 'pro', 'advanced', '{broken']) { writeFileSync(file, plan === '{broken' ? plan : JSON.stringify({ tier: plan })); plans[plan] = answers(); }
+    for (const plan of ['free', 'pro', 'advanced', '{broken']) { writeFileSync(file, plan === '{broken' ? plan : signPlan(plan)); plans[plan] = answers(); }
     check('with paid plans open', plans, { free: [true, false, false, false, false], pro: [true, false, true, false, false], advanced: [true, true, true, false, false], '{broken': [true, false, false, false, false] });
 
     const shut = { firm: 'firm: This studio opens in a company workspace.', soon: 'soon: This studio is not open yet.' };

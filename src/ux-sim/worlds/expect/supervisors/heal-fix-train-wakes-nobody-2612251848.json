@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/HEAL-FIX-TRAIN-WAKES-NOBODY-2612251848":{"expect":"green","cell":"HEAL-FIX-TRAIN-WAKES-NOBODY-2612251848","reason":"The queued check wakes after a long wait while the rest of the line lands.","greenSince":"2026-12-25 HEAL-FIX-TRAIN-WAKES-NOBODY-2612251848"}}}

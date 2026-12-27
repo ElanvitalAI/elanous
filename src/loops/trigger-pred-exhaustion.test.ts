@@ -1,11 +1,11 @@
 // TRIGGER-PRED-EXHAUSTION (0.4.3 P1 · predicate C · unit 13: gh budget · disk · quota):
 // Verifies declarative YAML triggers under graphs/triggers/, guardian agent.yaml supervises back-references,
 // live gh-governor budget-snapshot.json updates, and 15-minute pre-exhaustion alerting.
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import {
   budgetSnapshotPath,
   governGhRun,
@@ -37,7 +37,7 @@ describe('TRIGGER-PRED-EXHAUSTION (unit 13: gh budget · disk · quota under gua
     for (const rel of files) {
       const full = join(REPO_ROOT, rel);
       expect(existsSync(full)).toBe(true);
-      const doc = parseYaml(readFileSync(full, 'utf8')) as {
+      const doc = readGraphFile(full) as {
         graph_id?: string;
         supervisors?: Array<{ ref?: string }>;
         loop?: { trigger?: { condition?: { predicate?: Record<string, unknown> } } };
@@ -77,9 +77,7 @@ describe('TRIGGER-PRED-EXHAUSTION (unit 13: gh budget · disk · quota under gua
     const okRun = () => ({ status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) });
 
     // Load declarative trigger YAML and override cap to match small test policy (100/h)
-    const rawDoc = parseYaml(
-      readFileSync(join(REPO_ROOT, 'graphs/triggers/gh-budget-exhaustion-forecast.yaml'), 'utf8'),
-    ) as { loop: { trigger: { condition: { predicate: Record<string, unknown> } } } };
+    const rawDoc = readGraphFile(join(REPO_ROOT, 'graphs/triggers/gh-budget-exhaustion-forecast.yaml')) as { loop: { trigger: { condition: { predicate: Record<string, unknown> } } } };
     const pred = parsePredicate({ ...rawDoc.loop.trigger.condition.predicate, cap: 100 }); // 출처: 내부 문서 `CONDUCTOR`
 
     const baseProbes = defaultConditionProbes();

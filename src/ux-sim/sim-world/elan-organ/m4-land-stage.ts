@@ -1,10 +1,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import type { SimWorldScenario } from '../types.js';
 
 // The captain unit's receipt node id is read from its YAML (the node whose kind is kit:receipt) — not named here.
-const RECEIPT_NODE = (parse(readFileSync(join(import.meta.dir, '../../../../graphs/units/land-stage-captain/land-stage-captain.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; kind: string }> })
+const RECEIPT_NODE = (readGraphFile(join(import.meta.dir, '../../../../graphs/units/land-stage-captain/land-stage-captain.yaml')) as { nodes: Array<{ node_id: string; kind: string }> })
   .nodes.find(n => n.kind === 'kit:receipt')?.node_id;
 async function runDay(ctx: Parameters<SimWorldScenario['run']>[0], ownership = false): ReturnType<SimWorldScenario['run']> {
   const root = ctx.universeRoot;

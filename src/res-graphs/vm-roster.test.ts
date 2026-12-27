@@ -1,8 +1,8 @@
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { resRoot } from './burst.js';
 import { runNode } from './res-nodes.js';
 
@@ -17,7 +17,7 @@ function setup(workers: unknown[], rosterRows: string[], preOpen: string[] = [])
   const seatState = join(base, 'seat-state');
   const stateRoot = join(base, 'state');
   const root = resRoot(seatState);
-  const graphId = (parseYaml(readFileSync(resolve(import.meta.dir, '../../graphs/triggers/vm-roster.yaml'), 'utf8')) as { graph_id: string }).graph_id;
+  const graphId = (readGraphFile(resolve(import.meta.dir, '../../graphs/triggers/vm-roster.yaml')) as { graph_id: string }).graph_id;
   mkdirSync(join(root, 'spot-workers'), { recursive: true });
   writeFileSync(join(root, 'spot-workers', 'fleet.json'), JSON.stringify({ workers }));
 

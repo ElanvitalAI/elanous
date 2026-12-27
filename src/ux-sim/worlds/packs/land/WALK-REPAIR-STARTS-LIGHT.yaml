@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: WALK-REPAIR-STARTS-LIGHT
+    module: src/ux-sim/sim-world/land/WALK-REPAIR-STARTS-LIGHT.ts

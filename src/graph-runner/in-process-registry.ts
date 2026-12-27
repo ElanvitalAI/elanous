@@ -219,6 +219,11 @@ export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
     'rail-canary': async ctx => (await import('../worker/rail-canary-nodes.js')).liveRailCanaryNode(ctx),
     'spot-watch': async ctx => (await import('../res-graphs/spot-workers.js')).spotWatchStep('watch')(ctx),
     'spot-watch-verify': async ctx => (await import('../res-graphs/spot-workers.js')).spotWatchStep('watch-verify')(ctx),
+    'spot-end-orders': async ctx => {
+      const mod = await import('../res-graphs/spot-workers.js');
+      const out = await mod.runSpotNode('spot-end-orders', mod.liveDeps({ input: (ctx.graphInput ?? ctx.input) as { vars?: { stateRoot?: string; seatState?: string } } }));
+      return { ok: out.outcome !== 'error' && out.outcome !== 'fail', outcome: String(out.outcome), result: out };
+    },
     // ELAN-ORGAN-AGGREGATE — graphs/units/aggregate.yaml (the organ captain's merge ⊕ consistency checks)
     'organ-aggregate': organAggregateHandler,
     // WEAVE-ORGAN-NODE — a weave node `call: organ:<id>@^1` (runner/organ-unit.ts · the live organ driver over boundary units)

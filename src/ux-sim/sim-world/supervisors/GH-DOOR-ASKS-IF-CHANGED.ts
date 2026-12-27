@@ -32,7 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const put = (body: string, tag: string) => { writeFileSync(join(state, 'body'), body); writeFileSync(join(state, 'tag'), tag); };
     const calls = () => { try { return readFileSync(join(state, 'calls'), 'utf8').trim().split('\n'); } catch { return []; } };
     const fresh: { ELN_GH_FRESH?: string } = {};
-    const ask = async (...args: string[]) => { let out = '', err = ''; const rc = await runGhDoor(args, { env: { PATH: `${bin}:/usr/bin:/bin`, STATE: state, ...fresh }, cwd: root, governor, policy, local: null, asker: () => ({ by: 'land.sh', of: 5 }), sleep: async () => {},
+    const ask = async (...args: string[]) => { let out = '', err = ''; const rc = await runGhDoor(args, { env: { PATH: `${bin}:/usr/bin:/bin`, STATE: state, NODE_ENV: 'test', ...fresh }, cwd: root, governor, policy, local: null, asker: () => ({ by: 'land.sh', of: 5 }), sleep: async () => {},
       io: { stdoutIsTTY: false, out: b => { out += b.toString(); }, err: b => { err += b.toString(); } } }); return { rc, out, err }; };
     const rows = () => readdirSync(join(root, 'gh-governor', 'ledger')).flatMap(f => readFileSync(join(root, 'gh-governor', 'ledger', f), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { l: string; o: string; by?: string; of?: number }));
     const PR = ['api', 'repos/o/r/pulls/7', '--jq', '.head.sha'];

@@ -79,6 +79,7 @@ export function registerFederationUp(fed: Command): void {
             ...(eagerSeats.length ? { eagerSeats } : {}),
           },
           ledger: upLedgerPath(stateRoot),
+          stateRoot,
           ...(opts.lazyHands ? { lazyStatePath: lazyPath } : {}),
           ...(opts.afterRestart ? { recordRestart: true } : {}),
         });
@@ -104,8 +105,10 @@ async function observeLive(config: WorkspaceConfig, stateRoot: string): Promise<
     services[name] = pid === undefined ? { up: false, detail: `${s.launchd} not loaded` } : /^\d+$/.test(pid) ? { up: true } : { up: false, detail: `${s.launchd} loaded · not running` };
   }
   const { TRIGGER_TICK_MARKER } = await import('../loops/trigger-cli.js');
+  const { findTickDriverLine } = await import('../kit/judge-queue/presence.js');
   const cron = spawnSync('crontab', ['-l'], { encoding: 'utf8', timeout: 10_000 });
-  const tickDriver = (cron.stdout ?? '').split('\n').some(l => !l.trim().startsWith('#') && l.includes(TRIGGER_TICK_MARKER));
+  const tickDriverLine = cron.status === 0 ? findTickDriverLine(cron.stdout ?? '', stateRoot, TRIGGER_TICK_MARKER) : null;
+  const tickDriver = tickDriverLine !== null;
   const { readAgents } = await import('../kit/supervisor-index/owners.js');
   const agents = readAgents(REPO);
   const { loopRowsForListing } = await import('../els/federation-client.js');
@@ -122,5 +125,5 @@ async function observeLive(config: WorkspaceConfig, stateRoot: string): Promise<
     loops[a.id] = { registered: !!t && t.stage !== 'retired', state: row?.state ?? 'unknown', ageMin: row?.lastTickAgeMin ?? null, names: [a.address, ...(a.voices ?? [])] };
   }
   const localHost = listing.hosts?.find(h => h.reach === 'local')?.name ?? (await import('../els/server.js')).elsHostName();
-  return { localHost, services, tickDriver, loops, workspaces: (listing.workspaces ?? []).map(w => ({ id: w.id, name: w.name, ...(w.host ? { host: w.host } : {}) })), panes: listing.panes ?? [] };
+  return { localHost, services, tickDriver, ...(tickDriverLine ? { tickDriverLine } : {}), loops, workspaces: (listing.workspaces ?? []).map(w => ({ id: w.id, name: w.name, ...(w.host ? { host: w.host } : {}) })), panes: listing.panes ?? [] };
 }

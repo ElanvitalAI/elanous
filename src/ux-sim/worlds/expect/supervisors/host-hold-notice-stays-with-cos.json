@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-HOLD-NOTICE-STAYS-WITH-COS": {
+      "expect": "green",
+      "greenSince": "2026-12-23 HOST-HOLD-NOTICE-STAYS-WITH-COS",
+      "reason": "Reachability exclusion and return are recorded in COS without a host exclusion card."
+    }
+  }
+}

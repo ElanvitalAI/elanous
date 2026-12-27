@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-BACK-TO-LAST-GOOD": {
+      "expect": "green",
+      "reason": "Installs and activates a good studio, fails its update twice through PluginHost, checks restoration, notice, peer and app versions, and restart persistence.",
+      "greenSince": "2026-12-24 STUDIO-BACK-TO-LAST-GOOD"
+    }
+  }
+}

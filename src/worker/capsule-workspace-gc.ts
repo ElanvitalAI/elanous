@@ -32,7 +32,7 @@ export interface WorkspaceGcPort {
   observe(summary: GcSummary): void;
 }
 export interface GcPolicy { yellow: number; red: number; grace: number; ttl: number; quota: number; evictionOrder: readonly string[]; rebuildable?: readonly string[] }
-export interface GcSummary { freedBytes: number; orphans: number; evictions: number; refusals: number; skippedBusy?: boolean }
+export interface GcSummary { freedBytes: number; orphans: number; evictions: number; refusals: number; removed?: string[]; skippedBusy?: boolean }
 export function workspaceGcPolicy(stateRoot?: string): GcPolicy {
   const n = (key: string) => opsNumber('capsule-workspace-gc.yaml#' + key, stateRoot);
   const yellow = n('yellow_bytes');
@@ -83,7 +83,7 @@ export function sweepWorkspaceGc(port: WorkspaceGcPort, policy: GcPolicy, now: n
         row.tombstone = true; row.keepReason = undefined;
         try {
           for (const mount of [...row.mounts].sort((a, b) => b.length - a.length)) { port.unmount(mount); row.mounts = row.mounts.filter(m => m !== mount); port.put(row); }
-          const before = port.freeBytes(); port.remove(row); out.freedBytes += Math.max(0, port.freeBytes() - before);
+          const before = port.freeBytes(); port.remove(row); (out.removed ??= []).push(row.path); out.freedBytes += Math.max(0, port.freeBytes() - before);
         } catch (e) { port.refusal(row.path, String(e)); out.refusals++; }
         continue;
       }
@@ -98,6 +98,7 @@ export function sweepWorkspaceGc(port: WorkspaceGcPort, policy: GcPolicy, now: n
         if (!row.salvageBeforeUnmount) port.salvage(row);
         const before = port.freeBytes();
         port.remove(row);
+        (out.removed ??= []).push(row.path);
         out.freedBytes += Math.max(0, port.freeBytes() - before);
         if (evict) out.evictions++;
       } catch (e) { port.refusal(row.path, String(e)); out.refusals++; }

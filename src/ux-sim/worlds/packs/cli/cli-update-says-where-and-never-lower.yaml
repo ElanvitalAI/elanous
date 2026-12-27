@@ -1,0 +1,5 @@
+schema: 1
+world: cli
+scenarios:
+  - id: CLI-UPDATE-SAYS-WHERE-AND-NEVER-LOWER
+    module: src/ux-sim/sim-world/cli/cli-update-says-where-and-never-lower.ts

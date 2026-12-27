@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59273-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-59273",
+      "reason": "Both supervisor assertions run after the merge and landing reads the current head review."
+    }
+  }
+}

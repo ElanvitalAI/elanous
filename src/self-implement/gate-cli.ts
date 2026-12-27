@@ -1660,7 +1660,24 @@ function runSelfGateCliCore(cwd: string, options: SelfGateCliOptions, deps: Self
   }
 
   if (ledgerWriter?.required) throw new Error('remote train self-gate refused: execution bypassed the HQ shard ledger');
-  const test = (deps.runTests ?? ((dir, files) => (deps.runCommand ?? defaultRunCommand)('bun', ['test', '--preserve-symlinks', ...files], dir)))(cwd, testFiles);
+  let worktreeJUnit: string | undefined;
+  const runUnsharded = (dir: string, files: readonly string[]) => {
+    let reportDir: string;
+    try {
+      reportDir = mkdtempSync(join(tmpdir(), 'elanous-self-gate-junit-'));
+    } catch {
+      return (deps.runCommand ?? defaultRunCommand)('bun', ['test', '--preserve-symlinks', ...files], dir);
+    }
+    const reportPath = join(reportDir, 'worktree.junit.xml');
+    try {
+      const result = (deps.runCommand ?? defaultRunCommand)('bun', ['test', '--preserve-symlinks', '--reporter=junit', `--reporter-outfile=${reportPath}`, ...files], dir);
+      if (existsSync(reportPath)) worktreeJUnit = readFileSync(reportPath, 'utf8');
+      return result;
+    } finally {
+      rmSync(reportDir, { recursive: true, force: true });
+    }
+  };
+  const test = (deps.runTests ?? runUnsharded)(cwd, testFiles);
   const worktreeLog = formatProcessOutput(test);
   Object.assign(capture, { unshardedRc: test.status, artifactsUnavailable: 'unsharded' } satisfies GateArtifactCapture);
   if (test.status === 0 && !test.error) {
@@ -1678,7 +1695,7 @@ function runSelfGateCliCore(cwd: string, options: SelfGateCliOptions, deps: Self
   // An injected runner can represent a virtual checkout; only the real runner may use this host's file tree.
   const currentFileExists = deps.runTests ? undefined : (file: string) => existsSync(resolve(cwd, file));
   const timeoutReport = recheckTimeoutOnlyIntroducedFailures(cwd,
-    buildGateBaselineReport(worktreeLog, baseline, undefined, 0, currentFileExists), deps.runTimeoutRecheck);
+    buildGateBaselineReport(worktreeLog, baseline, undefined, 0, currentFileExists, worktreeJUnit), deps.runTimeoutRecheck);
   const report = deps.runTests
     ? deps.runInterferenceRecheck?.(cwd, timeoutReport, selection.baseRef, relatedTestFiles) ?? timeoutReport
     : (deps.runInterferenceRecheck ?? recheckOutsideScopeFailures)(cwd, timeoutReport, selection.baseRef, relatedTestFiles);

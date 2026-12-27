@@ -14,7 +14,7 @@ export function sameFileGroups(items: readonly WorkEnvelope[]): WorkEnvelope[][]
   const groups: WorkEnvelope[][] = [];
   const overlaps = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
   for (const item of items) {
-    const matches = groups.filter(g => item.kind !== 'part-lists' && g[0]?.kind !== 'part-lists' && !item.measurement && !g[0]?.measurement && (g[0]?.verb ?? 'make') === (item.verb ?? 'make') && (g[0]?.gives ?? 'code') === (item.gives ?? 'code') && g[0]?.from?.pr === item.from?.pr && g.some(e => e.write.some(a => item.write.some(b => overlaps(a.replace(/\/+$/u, ''), b.replace(/\/+$/u, ''))))));
+    const matches = groups.filter(g => item.kind !== 'part-lists' && g[0]?.kind !== 'part-lists' && item.gives !== 'ops-action' && g[0]?.gives !== 'ops-action' && !item.measurement && !g[0]?.measurement && (g[0]?.verb ?? 'make') === (item.verb ?? 'make') && (g[0]?.gives ?? 'code') === (item.gives ?? 'code') && g[0]?.from?.pr === item.from?.pr && g.some(e => e.write.some(a => item.write.some(b => overlaps(a.replace(/\/+$/u, ''), b.replace(/\/+$/u, ''))))));
     const merged = [item];
     for (const g of matches) { merged.unshift(...g); groups.splice(groups.indexOf(g), 1); }
     groups.push(merged);

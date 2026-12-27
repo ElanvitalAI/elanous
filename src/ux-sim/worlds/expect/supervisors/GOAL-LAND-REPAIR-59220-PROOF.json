@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59220-PROOF": {
+      "expect": "green",
+      "reason": "Both histories and recovery assertions are retained; a simulated passing review and same-head receipt permit one landing.",
+      "greenSince": "LAND-REPAIR-59220"
+    }
+  }
+}

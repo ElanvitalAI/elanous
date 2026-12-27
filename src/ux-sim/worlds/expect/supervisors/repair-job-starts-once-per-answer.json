@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-JOB-STARTS-ONCE-PER-ANSWER": {
+      "expect": "green",
+      "greenSince": "SCENE-WRITE-REPAIR-JOB-STARTS-ONCE-PER-ANSWER",
+      "reason": "REPAIR-JOB-STARTS-ONCE-PER-ANSWER: exercises liveSubmitAsk, liveDispatch, runJobOnce, and liveRepairConductorFleet across C1, E1, and U1 (20 ticks with 1 waiting repair, 1 running repair, no snapshot)."
+    }
+  }
+}

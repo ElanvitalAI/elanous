@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50563-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A resolved merge preserves both changes, rejects a stale receipt and a red train, then boards and lands with a green same-head receipt."
+    }
+  }
+}

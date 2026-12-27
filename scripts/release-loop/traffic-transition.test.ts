@@ -35,7 +35,8 @@ test('named release graph lowers traffic after gate and restores it only after v
   expect(graph.nodes.find((node) => node.node_id === 'pre-prepare-join')?.needs).toEqual(['mac-smoke', 'pwa', 'export-check']);
   // RELEASE-DESKTOP-ASSETS-IN-GRAPH (#45405): verify → desktop build · assets upload · feed release → the verify traffic event.
   expect(edge('verify')).toMatchObject({ ok: 'desktop-build', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
-  expect(edge('desktop-feed-release')).toMatchObject({ ok: verifyTraffic, fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(edge('desktop-feed-release')).toMatchObject({ ok: 'release-outside-update-check', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(edge('release-outside-update-check')).toMatchObject({ ok: verifyTraffic, fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(edge(verifyTraffic)).toEqual({ ok: 'pwa-formal-update', fail: 'pwa-formal-update', error: 'pwa-formal-update' });
   expect(edge('pwa-formal-update')).toEqual({ ok: 'vault-note', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
 
@@ -60,7 +61,7 @@ test('named release graph lowers traffic after gate and restores it only after v
       deps: {
         root,
         runBash: async (command, options) => {
-          const env = options.env ?? {};
+          const env = options.env ?? { NODE_ENV: 'test' as const };
           const contextPath = env.ELANOUS_GRAPH_CONTEXT!;
           const context = JSON.parse(contextPath.trimStart().startsWith('{') ? contextPath : readFileSync(contextPath, 'utf8')) as GraphContext;
           if (context.nodeId === gateTraffic || context.nodeId === verifyTraffic) {
@@ -125,7 +126,7 @@ test('traffic writer failure reports to OP and records fail while graph warning 
   console.log = (line?: unknown) => output.push(String(line ?? ''));
   try {
     const exitCode = await runTrafficNode(context.nodeId, {
-      ELANOUS_GRAPH_CONTEXT: JSON.stringify(context), ELANOUS_STATE_DIR: root,
+      NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context), ELANOUS_STATE_DIR: root,
     }, {
       options: { trafficFile: join(root, 'missing-traffic.json') },
       report: (body) => reports.push(body),
@@ -158,7 +159,7 @@ test('an ignored gate event reports that the traffic reduction was not applied',
   const reports: string[] = [];
   try {
     expect(await runTrafficNode('traffic-gate-passed', {
-      ELANOUS_GRAPH_CONTEXT: JSON.stringify(stale), ELANOUS_STATE_DIR: root,
+      NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(stale), ELANOUS_STATE_DIR: root,
     }, {
       options: { trafficFile }, report: (body) => reports.push(body),
     })).toBe(1);
@@ -207,7 +208,7 @@ test('a same-version retry replaces an incomplete gate run and rejects its late 
 });
 
 test('legacy traffic policy overrides do not change fixed rates', () => {
-  const options = trafficOptionsFromConfig({}, {
+  const options = trafficOptionsFromConfig({ NODE_ENV: 'test' }, {
     trafficFile: '/tmp/release-traffic-fixed-rates.json', trafficHalfPerCycle: 1, trafficFullPerCycle: 2,
   } as Parameters<typeof trafficOptionsFromConfig>[1]);
   expect(options).toEqual({ trafficFile: '/tmp/release-traffic-fixed-rates.json' });
@@ -215,21 +216,21 @@ test('legacy traffic policy overrides do not change fixed rates', () => {
 
 test('blank traffic path values fall through and nonblank values are trimmed', () => {
   for (const envValue of ['', '   ']) {
-    expect(trafficOptionsFromConfig({ ELANOUS_RELEASE_TRAFFIC_FILE: envValue }, {
+    expect(trafficOptionsFromConfig({ NODE_ENV: 'test', ELANOUS_RELEASE_TRAFFIC_FILE: envValue }, {
       trafficFile: '/config/traffic.json',
     } as Parameters<typeof trafficOptionsFromConfig>[1])).toEqual({ trafficFile: '/config/traffic.json' });
   }
-  expect(trafficOptionsFromConfig({ ELANOUS_RELEASE_TRAFFIC_FILE: ' /env/traffic.json ' }, {
+  expect(trafficOptionsFromConfig({ NODE_ENV: 'test', ELANOUS_RELEASE_TRAFFIC_FILE: ' /env/traffic.json ' }, {
     trafficFile: '/config/traffic.json',
   } as Parameters<typeof trafficOptionsFromConfig>[1])).toEqual({ trafficFile: '/env/traffic.json' });
-  expect(trafficOptionsFromConfig({}, { trafficFile: ' /config/traffic.json ' } as Parameters<typeof trafficOptionsFromConfig>[1]))
+  expect(trafficOptionsFromConfig({ NODE_ENV: 'test' }, { trafficFile: ' /config/traffic.json ' } as Parameters<typeof trafficOptionsFromConfig>[1]))
     .toEqual({ trafficFile: '/config/traffic.json' });
-  expect(trafficOptionsFromConfig({}, { trafficFile: '   ' } as Parameters<typeof trafficOptionsFromConfig>[1])).toEqual({});
-  expect(trafficOptionsFromConfig({}, { trafficFile: { unexpected: true } } as unknown as Parameters<typeof trafficOptionsFromConfig>[1])).toEqual({});
+  expect(trafficOptionsFromConfig({ NODE_ENV: 'test' }, { trafficFile: '   ' } as Parameters<typeof trafficOptionsFromConfig>[1])).toEqual({});
+  expect(trafficOptionsFromConfig({ NODE_ENV: 'test' }, { trafficFile: { unexpected: true } } as unknown as Parameters<typeof trafficOptionsFromConfig>[1])).toEqual({});
 });
 
 test('traffic transition has no implicit production file path and records a skipped node', async () => {
-  expect(trafficOptionsFromConfig({}, {})).toEqual({});
+  expect(trafficOptionsFromConfig({ NODE_ENV: 'test' }, {})).toEqual({});
   const context: GraphContext = {
     nodeId: 'traffic-gate-passed', runId: 'unconfigured-run',
     input: { version: '0.2.34', previousVersion: '0.2.33' }, outputs: {},
@@ -239,7 +240,7 @@ test('traffic transition has no implicit production file path and records a skip
   const originalLog = console.log;
   console.log = (...args: unknown[]) => { output.push(args.map(String).join(' ')); };
   try {
-    expect(await runTrafficNode(context.nodeId, { ELANOUS_GRAPH_CONTEXT: JSON.stringify(context) }, {
+    expect(await runTrafficNode(context.nodeId, { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context) }, {
       options: {}, report: (body) => reports.push(body),
     })).toBe(1);
   } finally { console.log = originalLog; }
@@ -269,7 +270,7 @@ test('a verified run recovers traffic after OP clears an earlier gate write lock
     mkdirSync(`${trafficFile}.lock.d`);
     writeFileSync(`${trafficFile}.lock.d/pid`, `${process.pid}\n`);
     expect(await runTrafficNode('traffic-gate-passed', {
-      ELANOUS_GRAPH_CONTEXT: JSON.stringify({ ...current, nodeId: 'traffic-gate-passed' }), ELANOUS_STATE_DIR: root,
+      NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify({ ...current, nodeId: 'traffic-gate-passed' }), ELANOUS_STATE_DIR: root,
     }, {
       options: { trafficFile, lockTimeoutMs: 20 },
       report: (body) => reports.push(body),
@@ -411,7 +412,7 @@ test('the live traffic node writes into its universe ledger (ELANOUS_STATE_DIR) 
   const originalLog = console.log;
   console.log = () => {};
   try {
-    const env = (f: typeof on) => ({ ELANOUS_GRAPH_CONTEXT: JSON.stringify(phaseContext('traffic-cut-start')), ELANOUS_STATE_DIR: f.root,
+    const env = (f: typeof on) => ({ NODE_ENV: 'test' as const, ELANOUS_GRAPH_CONTEXT: JSON.stringify(phaseContext('traffic-cut-start')), ELANOUS_STATE_DIR: f.root,
       ELANOUS_RELEASE_TRAFFIC_FILE: f.trafficFile });
     expect(await runTrafficNode('traffic-cut-start', env(on), { report: () => {} })).toBe(0);
     expect(phaseRows(on.ledger)).toMatchObject([{ state: 'gate-window', source: 'graph:release-loop', ref: phaseRef('0.4.16', 'phase-run') }]);
@@ -493,7 +494,7 @@ test('traffic unset · unreadable · lock timeout: the event still writes its ow
       .rejects.toThrow('traffic file path is not configured');
     expect(phaseRows(unset.ledger)).toMatchObject([{ state: 'gate-window', source: 'graph:release-loop', ref: phaseRef('0.4.16', 'phase-run') }]);
     const reports: string[] = [];
-    expect(await runTrafficNode('traffic-verify-complete', { ELANOUS_GRAPH_CONTEXT: JSON.stringify(phaseContext('traffic-verify-complete', 'phase-run', published)) },
+    expect(await runTrafficNode('traffic-verify-complete', { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(phaseContext('traffic-verify-complete', 'phase-run', published)) },
       { options: { worldPhase: { path: unset.ledger } }, report: (body) => reports.push(body) })).toBe(1);
     expect(reports[0]).toContain('world.phase → dev-normal');
     expect(phaseRows(unset.ledger).map((row) => row.state)).toEqual(['gate-window', 'dev-normal']);

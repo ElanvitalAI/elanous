@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { productReader } from '../product-files.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './win-native-brain-scene.js';
 
@@ -13,7 +14,9 @@ for (const scenario of simWorldScenarios) {
     try {
       expect(await scenario.run({
         world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed: 1, universeRoot, random: () => 0,
-        device: () => { throw new Error('Unexpected external device'); }, recorder,
+        device: () => { throw new Error('Unexpected external device'); },
+        readProduct: productReader(join(import.meta.dir, '../../../..'), recorder, new Set()),
+        recorder,
       })).toEqual({ ok: true });
       expect(events).toEqual([scenario.id.endsWith('-EDGES')
         ? 'desktop.native-brain.retry'

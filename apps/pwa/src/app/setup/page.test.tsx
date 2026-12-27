@@ -44,7 +44,7 @@ const snapshot: LlmProvidersResponse = {
   activeProvider: 'auto',
   providers: [
     { provider: 'openai', label: 'OpenAI', description: 'API key', apiKeyLabel: 'key', flow: 'apiKey', recommended: true, hasSavedKey: false },
-    { provider: 'openai-codex', label: 'OpenAI Codex', description: '구독 로그인', apiKeyLabel: '', flow: 'codex', recommended: false, hasSavedKey: false },
+    { provider: 'openai-codex', label: 'OpenAI Codex', description: 'Subscription sign-in', apiKeyLabel: '', flow: 'codex', recommended: false, hasSavedKey: false },
   ],
 };
 
@@ -82,7 +82,7 @@ function setupBrowser(hostname: string, blockPopup = false, search = '') {
 async function selectCodex() {
   await act(async () => { tree = mount(async () => snapshot); });
   await act(async () => { tree!.root.findByProps({ 'data-testid': 'provider-card-openai-codex' }).props.onClick(); });
-  return tree!.root.findAllByType('button').find(node => node.props.children === 'ChatGPT 로 로그인')!;
+  return tree!.root.findAllByType('button').find(node => node.props.children === 'Sign in with ChatGPT')!;
 }
 
 test('loopback opens the returned browser URL in a new tab, then polls ok to the next step', async () => {
@@ -100,7 +100,7 @@ test('loopback opens the returned browser URL in a new tab, then polls ok to the
   await act(async () => { await login.props.onClick(); });
   expect(modes).toEqual(['browser']);
   expect(tabs[0]?.location.href).toContain('https://auth.openai.com/oauth/authorize');
-  expect(JSON.stringify(tree!.toJSON())).toContain('로그인을 마치면 이 화면이 다음으로 넘어갑니다');
+  expect(JSON.stringify(tree!.toJSON())).toContain('This screen will advance when sign-in is complete');
   state = { state: 'ok', mode: 'browser' };
   await act(async () => { await intervals.get(1)!(); });
   expect(navigated).toContain('/setup/done');
@@ -137,10 +137,10 @@ test('blocked popup exposes the pending authorization URL as a clickable recover
   expect(tabs).toHaveLength(0);
   expect(tree!.root.findByType('a').props.href).toBe(url);
   expect(tree!.root.findByType('a').props.target).toBe('_blank');
-  expect(JSON.stringify(tree!.toJSON())).toContain('새 탭이 차단되었습니다');
+  expect(JSON.stringify(tree!.toJSON())).toContain('The new tab was blocked');
   // Recovery while the browser login is pending: switch to the device code (no waiting for the 5-minute timeout).
-  expect(tree!.root.findAllByType('button').some(node => node.props.children === '기기 코드로 바꾸기')).toBe(true);
-  expect(tree!.root.findAllByType('button').some(node => String(node.props.children).includes('다른 방식으로'))).toBe(false);
+  expect(tree!.root.findAllByType('button').some(node => node.props.children === 'Switch to device code')).toBe(true);
+  expect(tree!.root.findAllByType('button').some(node => String(node.props.children).includes('Another way'))).toBe(false);
   await act(async () => { await intervals.get(1)!(); });
   expect(tree!.root.findByType('a').props.href).toBe(url);
   expect(modes).toEqual(['browser']);
@@ -153,7 +153,7 @@ test('returning to setup restores the browser login URL without starting a secon
   DaemonClient.prototype.startCodexLogin = async () => { throw new Error('unexpected second attempt'); };
   await act(async () => { tree = mount(async () => snapshot); });
   expect(tree!.root.findByType('a').props.href).toBe(url);
-  expect(tree!.root.findAllByType('button').some(node => String(node.props.children).includes('다른 방식으로'))).toBe(false);
+  expect(tree!.root.findAllByType('button').some(node => String(node.props.children).includes('Another way'))).toBe(false);
 });
 
 test('returning to setup resumes an in-progress daemon login and advances on completion', async () => {
@@ -186,14 +186,14 @@ test('remote HTTP device without Clipboard API shows manual-copy guidance and of
   expect(tabs).toHaveLength(0);
   expect(tree!.root.findByProps({ 'data-testid': 'codex-user-code' }).props.children).toBe('ABCD-EFGH');
   expect(tree!.root.findByType('a').props.href).toBe('https://auth.openai.com/codex/device');
-  await act(async () => { await tree!.root.findAllByType('button').find(node => node.props.children === '복사')!.props.onClick(); });
-  expect(JSON.stringify(tree!.toJSON())).toContain('위 코드를 직접 선택해 복사해주세요.');
+  await act(async () => { await tree!.root.findAllByType('button').find(node => node.props.children === 'Copy')!.props.onClick(); });
+  expect(JSON.stringify(tree!.toJSON())).toContain('Select and copy the code above.');
   state = { state: 'error', mode: 'device', error: 'timeout' };
   await act(async () => { await intervals.get(1)!(); });
-  expect(JSON.stringify(tree!.toJSON())).toContain('5분 안에 로그인이 끝나지 않았습니다');
+  expect(JSON.stringify(tree!.toJSON())).toContain('Sign-in did not finish within 5 minutes');
   // Remote device: the browser login's callback would land on this phone's own localhost, so no browser alternative.
-  expect(tree!.root.findAllByType('button').some(node => String(node.props.children).includes('다른 방식으로'))).toBe(false);
-  await act(async () => { await tree!.root.findAllByType('button').find(node => node.props.children === '다시 시도')!.props.onClick(); });
+  expect(tree!.root.findAllByType('button').some(node => String(node.props.children).includes('Another way'))).toBe(false);
+  await act(async () => { await tree!.root.findAllByType('button').find(node => node.props.children === 'Try again')!.props.onClick(); });
   expect(modes).toEqual(['device', 'device']);
   expect(tabs).toHaveLength(0);
 });
@@ -211,13 +211,13 @@ test('device code copies with Clipboard API and offers manual copy when clipboar
   });
   DaemonClient.prototype.getCodexLogin = async () => ({ state: 'pending', mode: 'device', userCode: 'COPY-1234', verificationUrl: 'https://auth.openai.com/codex/device' });
   await act(async () => { tree = mount(async () => snapshot); });
-  const copy = tree!.root.findAllByType('button').find(node => node.props.children === '복사')!;
+  const copy = tree!.root.findAllByType('button').find(node => node.props.children === 'Copy')!;
   await act(async () => { await copy.props.onClick(); });
   expect(copied).toEqual(['COPY-1234']);
-  expect(JSON.stringify(tree!.toJSON())).toContain('코드를 복사했습니다.');
+  expect(JSON.stringify(tree!.toJSON())).toContain('Code copied.');
   rejectCopy = true;
   await act(async () => { await copy.props.onClick(); });
-  expect(JSON.stringify(tree!.toJSON())).toContain('위 코드를 직접 선택해 복사해주세요.');
+  expect(JSON.stringify(tree!.toJSON())).toContain('Select and copy the code above.');
 });
 
 test('loading reserves three provider cards and updates elapsed seconds every second', async () => {
@@ -235,10 +235,10 @@ test('loading reserves three provider cards and updates elapsed seconds every se
     await act(async () => { tree = mount(() => new Promise(() => {})); });
     const status = tree!.root.findByProps({ role: 'status' });
     expect(status.findAllByProps({ className: 'h-24 animate-pulse rounded border border-border bg-card p-3' })).toHaveLength(3);
-    expect(status.findByType('p').props.children.join('')).toContain('공급자 확인 중 · 0초');
+    expect(String(status.findByType('p').props.children)).toContain('Checking providers · 0s');
     expect(callbacks.size).toBe(1);
     await act(async () => { callbacks.values().next().value!(); });
-    expect(status.findByType('p').props.children.join('')).toContain('공급자 확인 중 · 1초');
+    expect(String(status.findByType('p').props.children)).toContain('Checking providers · 1s');
     await act(async () => { tree!.unmount(); });
     tree = undefined;
     expect(callbacks.size).toBe(0);
@@ -255,11 +255,11 @@ test('subscription shortcut selects the catalog codex flow and child preferences
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { getElementById: () => null } });
   await act(async () => { tree = mount(async () => snapshot); });
   expect(tree!.root.findAllByType('details')).toHaveLength(2);
-  const shortcut = tree!.root.findAllByType('button').find((button) => String(button.props.children).includes('구독 로그인 보기'))!;
+  const shortcut = tree!.root.findAllByType('button').find((button) => String(button.props.children).includes('subscription sign-in'))!;
   expect(shortcut).toBeDefined();
   await act(async () => { shortcut.props.onClick(); });
   expect(tree!.root.findByProps({ 'data-testid': 'provider-card-openai-codex' }).props['aria-pressed']).toBe(true);
-  const advanced = tree!.root.findAllByType('details').find((node) => node.findAllByType('summary').some((summary) => summary.props.children === '고급 · 자식 LLM 선호'))!;
+  const advanced = tree!.root.findAllByType('details').find((node) => node.findAllByType('summary').some((summary) => summary.props.children === 'Advanced · child LLM preferences'))!;
   expect(advanced.props.open).toBeUndefined();
   expect(advanced.findAllByProps({ 'data-testid': 'child-llm-preference-card' })).toHaveLength(1);
 });
@@ -279,7 +279,7 @@ test('SSH setup offers masked browser paste-back and advances after Nexus saves 
     return state = { state: 'ok', mode: 'paste' };
   };
   await selectCodex();
-  const alternate = tree!.root.findAllByType('button').find(node => node.props.children === '브라우저 로그인 후 주소 붙여넣기')!;
+  const alternate = tree!.root.findAllByType('button').find(node => node.props.children === 'Paste address after browser sign-in')!;
   await act(async () => { await alternate.props.onClick(); });
   expect(tabs[0]?.location.href).toBe(authorizeUrl);
   const input = tree!.root.findAllByType('input').find(node => node.props.type === 'password')!;
@@ -288,4 +288,14 @@ test('SSH setup offers masked browser paste-back and advances after Nexus saves 
   expect(input.props.value).toBe('');
   await act(async () => { await intervals.get(1)!(); });
   expect(navigated).toContain('/setup/done');
+});
+
+test.each(['en', 'ko'])('provider selection and timeout follow the screen language (%s)', async (locale) => {
+  setupBrowser('localhost');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: locale, platform: 'Win32' } });
+  DaemonClient.prototype.getCodexLogin = async () => ({ state: 'error', error: 'timeout' });
+  await act(async () => { tree = mount(async () => snapshot); });
+  const text = JSON.stringify(tree!.toJSON());
+  expect(text).toContain(locale === 'ko' ? '5분 안에 로그인이 끝나지 않았습니다' : 'Sign-in did not finish within 5 minutes');
+  expect(text).toContain(locale === 'ko' ? '주요 provider' : 'Main providers');
 });

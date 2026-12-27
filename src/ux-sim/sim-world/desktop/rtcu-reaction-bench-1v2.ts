@@ -66,7 +66,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       [2, { plan: 0, observe: 9, perform: 14 }, 23, 0],
     ]);
     assert(rows.every(r => r.screenFallback === 'No supported API promotion; screen steps retained.'));
-    assert.equal(readFileSync(join(dir, 'reaction-bench.md'), 'utf8'), renderReactionBench(rows));
+    const savedBench = readFileSync(join(dir, 'reaction-bench.md'), 'utf8');
+    assert.deepEqual(rows.map(r => r.wrongTargets), [0, 0]);
+    assert(savedBench.includes('| 1 | model | 100 | 9 | 14 | 123 | 1 | 0 | 0 | 100% (1/1) | No supported API promotion; screen steps retained. |'));
+    assert(savedBench.includes('| 2 | recipe | 0 | 9 | 14 | 23 | 0 | 0 | 0 | 100% (1/1) | No supported API promotion; screen steps retained. |'));
+    assert.equal(savedBench, renderReactionBench(rows));
     const table = renderReactionBench(rows.map(r => ({ ...r, wrongTargets })));
     assert(table.includes('| 2 | recipe | 0 | 9 | 14 | 23 | 0 | 0 | 0 | 100% (1/1) |'));
     ctx.recorder.event('rtcu.reaction.bench', { clock: 'synthetic-ms', table, samples: rows.length, wrongTargets });

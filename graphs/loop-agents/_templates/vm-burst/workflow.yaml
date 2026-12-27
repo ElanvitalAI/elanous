@@ -1,19 +1,25 @@
 # The VM burst life (graph runner v2 YAML) — every failure still walks to ttl-stop: a burst never ends with its VM left running.
 # No approval card: the money decision was the guardian's ladder rung ③ (inside res-budget.yaml ⊕ fire_vm_burst_per_day_max). Step
 # texts = pack.yaml recipes. cap L1 — no self-grown graph change while a paid VM runs.
-graph_id: elan-vm-burst
-version: 1
-entry_node: lease-active
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: elan-vm-burst
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: lease-active
+terminal: [ done, failed ]
 nodes:
-  - { node_id: lease-active, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [lease-active] } }
-  - { node_id: host-ready, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [host-ready] } }
-  - { node_id: hand-onboard, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [hand-onboard] } }
-  - { node_id: ttl-stop, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [ttl-stop] } }
-  - { node_id: receipt, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [receipt] } }
-  - { node_id: judge, kind: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { id: lease-active, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ lease-active ] } }
+  - { id: host-ready, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ host-ready ] } }
+  - { id: hand-onboard, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ hand-onboard ] } }
+  - { id: ttl-stop, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ ttl-stop ] } }
+  - { id: receipt, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ receipt ] } }
+  - { id: judge, type: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
+  - { id: done, type: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { id: failed, type: gate, recipe: 'handler:elan-end', max_visits: 1 }
 edges:
   - { from: lease-active, on: outcome, map: { ok: host-ready, fail: ttl-stop } }
   - { from: host-ready, on: outcome, map: { ok: hand-onboard, fail: ttl-stop } }

@@ -265,12 +265,30 @@ export interface LayerPaint {
   readonly singleLine: true;
 }
 
+/** The theme's own page: what a frame is drawn on, and the text color of a layer that names none. */
+export function framePaint(board: Pick<DesignBoard, 'themeTokens'>): { readonly background: string; readonly color: string } {
+  return { background: board.themeTokens['--bg'] ?? '#ffffff', color: board.themeTokens['--fg'] ?? DESIGN_PREVIEW_TEXT_COLOR };
+}
+
+/** The system's font first, Pretendard for the Korean letters it does not have. */
+function themeFont(board: DesignBoard): string {
+  const font = board.themeTokens['--font-body'];
+  if (!font) return 'sans-serif';
+  const names = font.split(',').map((name) => name.trim());
+  return [...names.slice(0, -1), '"Pretendard Variable"', 'Pretendard', names.at(-1)!].join(', ');
+}
+
+function themeRadius(board: DesignBoard, kind: DesignLayer['kind']): number | null {
+  const px = /^(\d+(?:\.\d+)?)px$/.exec(board.themeTokens['--radius-md'] ?? '')?.[1];
+  return kind === 'text' || px === undefined ? null : Number(px);
+}
+
 export function layerPaint(board: DesignBoard, layer: DesignLayer): LayerPaint {
   const v = resolveLayerVisual(board, layer);
   const fontSize = v.fontSize ?? 16;
   return {
-    fill: v.fill, color: layer.style?.color ?? board.themeTokens[layer.tokenRefs.foreground ?? ''] ?? DESIGN_PREVIEW_TEXT_COLOR,
-    radius: v.radius, padding: v.padding, fontFamily: v.fontFamily ?? 'sans-serif',
+    fill: v.fill, color: layer.style?.color ?? board.themeTokens[layer.tokenRefs.foreground ?? ''] ?? framePaint(board).color,
+    radius: v.radius ?? themeRadius(board, layer.kind), padding: v.padding, fontFamily: v.fontFamily ?? themeFont(board),
     fontWeight: v.fontWeight ?? (layer.kind === 'button' ? 500 : 400), fontSize, lineHeight: Math.round(fontSize * 1.5),
     text: !layer.children?.length && SHOWS_TEXT.has(layer.kind) ? layerDisplayText(layer) : null,
     singleLine: true,

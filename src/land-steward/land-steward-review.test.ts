@@ -86,7 +86,7 @@ describe('refused agent definition', () => {
 describe('voice never answers from a failed plan', () => {
   test('gh list failure → voiceView throws (no «closed» / «nothing blocked»)', async () => {
     const s = mkdtempSync(join(tmpdir(), 'lr-v-'));
-    await expect(voiceView(base(s, { listPrs: async () => { throw new Error('gh: 502'); } }))).rejects.toThrow('body plan failed — gh-error: gh: 502');
+    await expect(voiceView(base(s, { listPrs: async () => { throw new Error('gh: 502'); } }))).rejects.toThrow('body plan failed — No check requested: open pull request list is stale or unavailable: gh: 502');
   });
   test('answers carry evidence refs · knowhow and identity come from the cards', async () => {
     const s = mkdtempSync(join(tmpdir(), 'lr-v2-'));
@@ -117,12 +117,12 @@ describe('measurement time = after the body tick', () => {
       runLandGit: () => ({
         status: 0,
         stdout: [
-          '2026-11-27T01:19:59Z\tTick land (#7)',
-          '2026-11-27T00:59:00Z\tPrevious land (#8)',
-          '2026-11-27T00:50:00Z\tManual land (#9)',
-          '2026-11-27T00:40:00Z\tManual land (#10)',
-          '2026-11-27T00:15:00Z\tOutside hour (#11)',
-        ].join('\n'),
+          '2026-11-27T01:19:59Z\0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0Tick land (#7)\0\0',
+          '2026-11-27T00:59:00Z\0bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\0Previous land (#8)\0\0',
+          '2026-11-27T00:50:00Z\0cccccccccccccccccccccccccccccccccccccccc\0Manual land (#9)\0\0',
+          '2026-11-27T00:40:00Z\0dddddddddddddddddddddddddddddddddddddddd\0Manual land (#10)\0\0',
+          '2026-11-27T00:15:00Z\0eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\0Outside hour (#11)\0\0',
+        ].join(''),
       }),
     }, cards);
     expect(r.landed).toEqual([7]);
@@ -188,10 +188,10 @@ describe('r2: a failed body tick is not «0 lands»', () => {
     const mem = fileMemory(s);
     mem.writeState({ lastTickAt: '2026-11-27T00:50:00Z', ticks: 1, breaches: { lands: '2026-11-27T00:50:00Z' } });
     const r = await stewardTick(base(s, { listPrs: async () => { throw new Error('gh: 502'); } }), { memory: mem, channel: l => { lines.push(l); } }, loadCards());
-    expect([r.error, r.skipped, r.kpi, lines.length, mem.cases().length]).toEqual(['gh-error: gh: 502', 'gh-error', null, 0, 0]);
+    expect([r.error, r.skipped, r.kpi, lines.length, mem.cases().length]).toEqual(['No check requested: open pull request list is stale or unavailable: gh: 502', 'gh-error', null, 0, 0]);
     // GH-BUDGET-GOVERNOR: a skipped tick is a wake (lastTickAt moves — no «틱 정지»), breach state and ticks untouched.
     expect(mem.readState()).toEqual({ lastTickAt: '2026-11-27T01:00:00.000Z', ticks: 1, breaches: { lands: '2026-11-27T00:50:00Z' } });
-    expect(JSON.parse(readFileSync(join(s, 'land-graph', 'last-tick.json'), 'utf8'))).toEqual({ at: '2026-11-27T01:00:00.000Z', mode: 'live', skipped: 'gh-error', lastSkipped: { at: '2026-11-27T01:00:00.000Z', why: 'gh-error: gh: 502' } });
+    expect(JSON.parse(readFileSync(join(s, 'land-graph', 'last-tick.json'), 'utf8'))).toEqual({ at: '2026-11-27T01:00:00.000Z', mode: 'live', skipped: 'gh-error', lastSkipped: { at: '2026-11-27T01:00:00.000Z', why: 'No check requested: open pull request list is stale or unavailable: gh: 502' }, readError: 'No check requested: open pull request list is stale or unavailable: gh: 502' });
   });
 });
 

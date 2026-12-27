@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-RECORDS-AND-MACHINE-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Record keys merge without undoing main, interrupted checks retry once on another host without spending a solve try, and a new solver build revives only given-up heads."
+    }
+  }
+}

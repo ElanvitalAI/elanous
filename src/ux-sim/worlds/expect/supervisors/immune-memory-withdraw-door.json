@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-MEMORY-WITHDRAW-DOOR": {
+      "expect": "green",
+      "greenSince": "IMMUNE-MEMORY-WITHDRAW-DOOR",
+      "reason": "The CLI appends invalidations and active memory excludes withdrawn keys and dependent lessons."
+    }
+  }
+}

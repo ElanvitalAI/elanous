@@ -12,6 +12,11 @@ test('train serve is supervised while read-only train status stays direct', () =
   expect(needsCliWatchdog(['land', 'train', 'status', '--json'])).toBe(false);
 });
 
+test('guardian pulse uses the watchdog and guardian status does not', () => {
+  expect(needsCliWatchdog(['loop', 'guardian', 'pulse', '--json'])).toBe(true);
+  expect(needsCliWatchdog(['loop', 'guardian', 'status', '--json'])).toBe(false);
+});
+
 test('one-shot CLI flushes signal handlers and exits 143 with a live handle', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cli-shutdown-'));
   const wrapper = join(dir, 'hold.ts');

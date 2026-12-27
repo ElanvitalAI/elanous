@@ -1,3 +1,4 @@
+import type { Later } from '../members/later.js';
 import type { TgCallbackQuery, TgIncoming, TelegramBot } from '../telegram.js';
 import { canSeeRoom, type RoomLedger, type RoomPrincipal } from './room-ledger.js';
 import type { RoomsDecisions } from './rooms-api.js';
@@ -13,14 +14,14 @@ export interface RoomTelegramBinding {
 export interface RoomTelegramBridgeOptions {
   readonly bindings: readonly RoomTelegramBinding[];
   readonly ledger: RoomLedger;
-  readonly principalFor: (address: string) => Extract<RoomPrincipal, { kind: 'human' }> | null;
+  readonly principalFor: (address: string) => Later<Extract<RoomPrincipal, { kind: 'human' }> | null>;
   readonly bot: Pick<TelegramBot, 'sendMessage' | 'answerCallbackQuery' | 'clearMessageReplyMarkup'>;
   readonly decisions?: RoomsDecisions;
   readonly log: (event: string, fields: Record<string, unknown>) => void;
 }
 
 export interface RoomTelegramBridge {
-  receive(message: Pick<TgIncoming, 'chatId' | 'threadId' | 'userId' | 'messageId' | 'text'>): void;
+  receive(message: Pick<TgIncoming, 'chatId' | 'threadId' | 'userId' | 'messageId' | 'text'>): Later<void>;
   approve(query: TgCallbackQuery): Promise<void>;
   idle(): Promise<void>;
   dispose(): void;
@@ -30,9 +31,9 @@ export function createRoomTelegramBridge(options: RoomTelegramBridgeOptions): Ro
   const { bindings, ledger, principalFor, bot, decisions, log } = options;
   const topic = (chatId?: number, threadId?: number) =>
     bindings.find((binding) => binding.chatId === chatId && binding.topicId === threadId);
-  const principal = (binding: RoomTelegramBinding, userId: number) => {
+  const principal = async (binding: RoomTelegramBinding, userId: number) => {
     const address = binding.users[String(userId)];
-    return address ? principalFor(address) : null;
+    return address ? await principalFor(address) : null;
   };
   let pending = Promise.resolve();
   let stopped = false;
@@ -45,10 +46,8 @@ export function createRoomTelegramBridge(options: RoomTelegramBridgeOptions): Ro
       if (stopped) return;
       // A bound Telegram chat must be private and restricted to this mapped audience.
       // Recheck Rooms access when queued work is sent, including suspended members.
-      if (room.dm || !Object.values(binding.users).every((address) => {
-        const reader = principalFor(address);
-        return reader && canSeeRoom(reader, room);
-      })) {
+      const readers = await Promise.all(Object.values(binding.users).map(async (address) => await principalFor(address)));
+      if (room.dm || !readers.every((reader) => reader && canSeeRoom(reader, room))) {
         log('delivery-refused', { room: room.id, message: message.id });
         return;
       }
@@ -63,11 +62,11 @@ export function createRoomTelegramBridge(options: RoomTelegramBridgeOptions): Ro
   });
 
   return {
-    receive(message) {
+    async receive(message) {
       if (stopped || !message.text.trim()) return;
       const binding = topic(message.chatId, message.threadId);
       if (!binding) return;
-      const author = principal(binding, message.userId);
+      const author = await principal(binding, message.userId);
       if (!author || ledger.roomState(binding.roomId)?.dm) return;
       const result = ledger.post(author, binding.roomId, { body: message.text, thread: binding.thread },
         { chatId: binding.chatId, topicId: binding.topicId, messageId: message.messageId });
@@ -78,7 +77,7 @@ export function createRoomTelegramBridge(options: RoomTelegramBridgeOptions): Ro
       const match = /^room:(rmsg-([1-9]\d*)-[a-f0-9]{6}):([a-z0-9-]{1,24})$/.exec(query.data);
       if (!match) return;
       const binding = topic(query.chatId, query.threadId);
-      const author = binding && principal(binding, query.userId);
+      const author = binding && await principal(binding, query.userId);
       if (binding && author && query.messageId && !ledger.roomState(binding.roomId)?.dm) {
         const page = ledger.read(author, binding.roomId, { thread: binding.thread, after: Number(match[2]) - 1, limit: 1 });
         const card = page.ok ? page.value.messages[0] : undefined;

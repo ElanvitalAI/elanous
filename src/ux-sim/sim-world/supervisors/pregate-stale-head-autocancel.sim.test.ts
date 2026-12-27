@@ -29,10 +29,12 @@ test('R1 · repair off (cancel_stale_head removed) → the old jobs stay and the
   try {
     const on = await staleHeadScene(dir);
     expect(on.fails).toEqual([]);
+    expect(on.observed['C1 old A stale-cancelled · superseded B C · D kept']).toEqual(['cancelled', 'cancelled', 'cancelled', 'queued', 'queued']);
     expect(on.observed['C1 old A B C cancelled · D kept']).toEqual(['cancelled', 'cancelled', 'cancelled', 'queued', 'queued']);
     const off = await staleHeadScene(dir, { repairOn: false });
     expect(off.observed.cancelStaleHead).toBe(false);
-    expect(off.observed['C1 old A B C cancelled · D kept']).toEqual(['running', 'queued', 'queued', 'queued', 'queued']);
+    expect(off.observed['C1 old A B C cancelled · D kept']).toEqual(['running', 'cancelled', 'cancelled', 'queued', 'queued']);
+    expect(off.observed['C1 old A stale-cancelled · superseded B C · D kept']).toEqual(['running', 'cancelled', 'cancelled', 'queued', 'queued']);
     expect(off.fails).not.toEqual([]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 120_000);
@@ -51,7 +53,8 @@ async function mutant<T>(rel: string, cut: string, replaceWith = ''): Promise<{ 
 test('R2 · the desk launch-orphan kill removed → C8 manual · C10 re-ask runners stay (RED) · the product signals them', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sim-pregate-stale-r2-'));
   const m = await mutant<typeof import('../../../kit/gate-desk/index.js')>('src/kit/gate-desk/index.ts',
-    "if (pid !== null && (!cur || cur.attempt !== j.attempt || cur.status !== 'running')) { try { deps.kill(pid); } catch { /* already gone */ } return; } // launch-orphan-kill");
+    "if (pid !== null && (!cur || cur.attempt !== j.attempt || cur.status !== 'running')) { try { deps.kill(pid); } catch { /* already gone */ } return false; } // launch-orphan-kill",
+    "if (pid !== null && (!cur || cur.attempt !== j.attempt || cur.status !== 'running')) { return false; } // launch-orphan-kill");
   try {
     const on = launchWindowCases(dir);
     expect([on.manual[1], on.reask[2]]).toEqual([[4242], [4242]]);
@@ -67,6 +70,6 @@ test('R3 · cli.ts submit unwired from liveSubmitAsk → C5 old head stays (RED)
     "const known = null as null | { job: Job; receipt: string; why: string }; const submitted = (require('./index.js') as typeof import('./index.js')).submit(store, kinds, { kind: o.kind, by: o.by, params: input }, nowMs);");
   try {
     expect((await cliDoorCase(dir)).got).toEqual(['queued', 'cancelled', 'queued', 'gate-desk']);
-    expect((await cliDoorCase(dir, m.mod.registerJobCommands)).got).toEqual(['queued', 'queued', 'queued', null]);
+    expect((await cliDoorCase(dir, m.mod.registerJobCommands)).got).toEqual(['queued', 'running', 'queued', null]);
   } finally { m.drop(); rmSync(dir, { recursive: true, force: true }); }
 }, 120_000);

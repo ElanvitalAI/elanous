@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-LAND-GRAPH-3": {
+      "expect": "green",
+      "greenSince": "CORE-FINDINGS-LAND-GRAPH-3",
+      "reason": "The repair goal requires its own proof scene rather than an unrelated PR test."
+    }
+  }
+}

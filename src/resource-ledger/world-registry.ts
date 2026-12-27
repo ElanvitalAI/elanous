@@ -4,6 +4,7 @@
 // Faces: observe = the ledger lines themselves are the audit trail (`eln world show <id>` lists them) ·
 //        judge = `judgeActor` (pure, against now) · heal = nothing is deleted (retire=never); a lapsed actor turns
 //        zombie/off and an owner revives it with one `world-actor` line.
+import { isHeldRow } from './held-overlay.js';
 import type { ResourceLedgerEvent } from './resource-ledger.js';
 import type { WorldActorEvent, WorldActorFields, WorldLedgerEvent, WorldSweepEvent } from './world-ledger-events.js';
 import type { DeclaredState, WorldActor, WorldAnomaly, WorldKind, WorldState } from './world-types.js';
@@ -92,7 +93,8 @@ export function foldWorldInto(fold: WorldFold, events: readonly (ResourceLedgerE
     if (!isWorld(e)) continue;
     if (e.event === 'world-actor') {
       const prev = m.get(e.actor.id);
-      const next = applyActor(prev, e.actor, e.at, e.by);
+      const at = isHeldRow(e) && prev && Date.parse(prev.updatedAt) > Date.parse(e.at) ? prev.updatedAt : e.at;
+      const next = applyActor(prev, e.actor, at, e.by);
       if (e.actor.meta && 'capability' in e.actor.meta && !e.checkpointCreatedAt
         && (e.by !== 'loop:heal/readiness' || e.actor.mode !== 'owner') && (next.kind === 'host' || next.kind === 'vm')) {
         if (prev?.meta.capability !== undefined) next.meta.capability = prev.meta.capability;
@@ -145,6 +147,14 @@ export function worldFoldFromJson(j: unknown): WorldFold {
 
 function applySweep(m: Map<string, Mutable>, lastOk: Map<string, string>, e: WorldSweepEvent): void {
   if (!e.ok) return; // an unreachable scope keeps its rows' last presence — no false zombies from a network blip
+  // Settle the previous successful observation before a present actor leaves.
+  for (const id of e.gone) {
+    const a = m.get(id);
+    const seen = a?.present && a.scope === e.scope ? lastOk.get(e.scope) : undefined;
+    if (!a || !seen) continue;
+    a.seenAt = seen;
+    if (a.heartbeatSource === 'seen' && (!a.heartbeatAt || Date.parse(seen) > Date.parse(a.heartbeatAt))) a.heartbeatAt = seen;
+  }
   lastOk.set(e.scope, e.at);
   for (const id of e.appeared) { const a = m.get(id); if (a) { a.present = true; a.seenAt = e.at; a.scope = e.scope; } }
   for (const id of e.gone) { const a = m.get(id); if (a) { a.present = false; a.scope = e.scope; } }

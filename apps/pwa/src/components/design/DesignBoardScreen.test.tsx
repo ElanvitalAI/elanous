@@ -70,9 +70,15 @@ function fakeClient(stored: Map<string, DesignBoard>, calls: { method: string; p
   };
 }
 
+const THEMES = [{ id: 'minimal', name: 'Minimal', category: 'c', swatch: { bg: '#ffffff', fg: '#111111', accent: '#111111' }, fonts: { display: 'serif', body: 'serif' } }];
+/** The theme list is read once beside the board; it is not one of the calls these tests count. */
+function withThemes<C extends { fetchResponse(path: string, init?: RequestInit): Promise<Response> }>(client: C): C {
+  return { ...client, fetchResponse: async (path: string, init?: RequestInit) => path.endsWith('?themes=1') ? Response.json({ ok: true, themes: THEMES }) : client.fetchResponse(path, init) };
+}
+
 async function mount(id: string | null, client: ReturnType<typeof fakeClient>, onOpenFrame: (b: string, f: string) => void = () => {}, runId?: string) {
   const { DesignBoardScreen } = await import('./DesignBoardScreen');
-  await act(async () => { root.render(<DesignBoardScreen id={id} client={client} onOpenFrame={onOpenFrame} runId={runId} />); });
+  await act(async () => { root.render(<DesignBoardScreen id={id} client={withThemes(client)} onOpenFrame={onOpenFrame} runId={runId} />); });
   await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 }
 
@@ -82,18 +88,36 @@ const click = async (el: Element | null) => {
   await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 };
 
-test('an unknown id says the board was not found and links back to /design', async () => {
+test('English board not-found state has no fixed Korean', async () => {
+  Object.defineProperty(navigator, 'language', { configurable: true, value: 'en-US' });
   await mount('nope', fakeClient(new Map(), []));
   const box = host.querySelector('[data-el="design.board.not-found"]');
-  expect(box?.textContent).toContain('보드를 찾을 수 없음');
+  expect(box?.textContent).toContain('Board not found');
+  expect(box?.textContent).toContain('There is no board with id «nope» in this project.');
+  expect(box?.textContent).not.toMatch(/[가-힣]/u);
+});
+
+test('an unknown id says the board was not found and links back to /design', async () => {
+  Object.defineProperty(navigator, 'language', { configurable: true, value: 'en-US' });
+  await mount('nope', fakeClient(new Map(), []));
+  const box = host.querySelector('[data-el="design.board.not-found"]');
+  expect(box?.textContent).toContain('Board not found');
   expect(host.querySelector('[data-el="design.board.back-home"]')?.getAttribute('href')).toBe('/design');
 });
 
 test('no id at all is the same not-found screen, without a request', async () => {
+  Object.defineProperty(navigator, 'language', { configurable: true, value: 'en-US' });
   const calls: { method: string; path: string }[] = [];
   await mount(null, fakeClient(new Map([['b1', board]]), calls));
-  expect(host.querySelector('[data-el="design.board.not-found"]')?.textContent).toContain('보드를 찾을 수 없음');
+  expect(host.querySelector('[data-el="design.board.not-found"]')?.textContent).toContain('Board not found');
   expect(calls).toEqual([]);
+});
+
+test('a Korean reader sees the board not-found words in Korean', async () => {
+  Object.defineProperty(globalThis.navigator, 'language', { value: 'ko-KR', configurable: true });
+  await mount('nope', fakeClient(new Map(), []));
+  expect(host.querySelector('[data-el="design.board.not-found"]')?.textContent).toContain('보드를 찾을 수 없음');
+  expect(host.querySelector('[data-el="design.board.not-found"]')?.textContent).toContain('id «nope» 인 보드가 이 프로젝트에 없습니다.');
 });
 
 test('loads the board, a frame click reports board and frame, making a wireframe PUTs the linked board', async () => {
@@ -129,6 +153,25 @@ test('a run-scoped board screen saves its edit through the server into that run 
   } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
+test('one press on a theme card changes the saved board and what is drawn', async () => {
+  const project = mkdtempSync(join(tmpdir(), 'design-theme-screen-'));
+  try {
+    const deps = { resolveRepository: () => ({ repoRoot: project, repoSource: 'config' as const }) };
+    const calls: string[] = [];
+    const call = (path: string, init?: RequestInit) => { calls.push(`${init?.method ?? 'GET'} ${path} ${init?.method === 'POST' ? String(init.body) : ''}`); return handleDesignBoards(new Request(`http://test${path}`, init), path, deps); };
+    const layers = [{ id: 'go', name: 'Go', kind: 'button' as const, text: 'Go', tokenRefs: {}, bounds: { x: 0, y: 0, width: 100, height: 40 } }];
+    expect((await call('/v1/design/boards', { method: 'POST', body: JSON.stringify({ ...board, frames: [{ ...board.frames[0]!, layers }] }) })).status).toBe(201);
+    await mount('b1', { fetchResponse: call });
+    const before = host.querySelector('[data-el="design.board.thumb"]')!.outerHTML;
+    await click(host.querySelector('[data-el="design.palette.theme.minimal"]'));
+    expect(calls).toContain('POST /v1/design/boards/b1 {"systemId":"minimal"}');
+    const saved = (await (await call('/v1/design/boards/b1')).json()).board as DesignBoard;
+    expect(saved.frames[0]!.layers[0]!.tokenRefs).toEqual({ fill: '--accent', foreground: '--accent-on' });
+    expect(host.querySelector('[data-el="design.board.thumb"]')!.outerHTML).not.toBe(before);
+    expect(host.querySelector('[data-shape="action"]')!.getAttribute('style')).toContain(`background-color:${saved.themeTokens['--accent']}`);
+  } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
 test('system application is blocked while an edit is saving or awaiting retry', async () => {
   let finish!: (response: Response) => void;
   let puts = 0;
@@ -147,13 +190,13 @@ test('system application is blocked while an edit is saving or awaiting retry', 
   };
   await mount('b1', client);
   await click(host.querySelector('[data-el="design.board.make-wireframe"][data-step-id="b"]'));
-  const apply = host.querySelector('button[type="submit"]') as HTMLButtonElement;
-  expect(apply.disabled).toBe(true);
+  const theme = () => host.querySelector('[data-el="design.palette.theme.minimal"]') as HTMLButtonElement;
+  expect(theme().disabled).toBe(true);
   await act(async () => { finish(Response.json({ ok: false, reason: 'failed' }, { status: 500 })); });
-  expect(apply.disabled).toBe(true);
+  expect(theme().disabled).toBe(true);
   expect(host.querySelector('[data-frame-id="b-frame"]')).not.toBeNull();
   await click(host.querySelector('[data-el="design.board.retry"]'));
-  expect(apply.disabled).toBe(false);
+  expect(theme().disabled).toBe(false);
   expect(calls.filter((call) => call.startsWith('PUT '))).toHaveLength(2);
 });
 
@@ -171,7 +214,7 @@ test('an in-flight system application blocks edits until the applied board arriv
     },
   };
   await mount('b1', client);
-  await act(async () => { host.querySelector('form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+  await click(host.querySelector('[data-el="design.palette.theme.minimal"]'));
   await click(host.querySelector('[data-el="design.board.make-wireframe"][data-step-id="b"]'));
   expect(calls).toEqual(['GET', 'POST']);
   expect(host.querySelector('[data-frame-id="b-frame"]')).toBeNull();
@@ -259,7 +302,7 @@ test('the normal board screen imports two draft previews and PUTs only the chose
     expect(boards.map(({ title }: { title: string }) => title)).toEqual(['Draft A']);
     expect(host.querySelector('h1')?.textContent).toBe('Draft A');
     expect(host.querySelector('[data-el="design.compare.pick.B"]')).toBeNull();
-    expect(host.querySelector('[role="status"]')?.textContent).toContain('A 시안을 저장했습니다.');
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Saved design A.');
   } finally {
     rmSync(repoRoot, { recursive: true, force: true });
   }
@@ -279,7 +322,7 @@ test('an unmeasured comparison stays selectable and a failed PUT can be retried'
   });
   const b = alternative('B');
   await importComparison({ alternatives: [alternative('A'), b], receipt: { verdict: 'error' } });
-  expect(host.querySelector('[data-el="design.compare.badge"]')?.textContent).toContain('미측정');
+  expect(host.querySelector('[data-el="design.compare.badge"]')?.textContent).toContain('Not measured');
   await click(host.querySelector('[data-el="design.compare.pick.B"]'));
   const other = host.querySelector<HTMLButtonElement>('[data-el="design.compare.pick.A"]')!;
   expect(other.disabled).toBe(true);
@@ -298,7 +341,7 @@ test('drafts for a different board cannot become save candidates', async () => {
   const a = alternative('A');
   await mount('b1', fakeClient(new Map([['b1', board]]), calls));
   await importComparison({ alternatives: [{ ...a, design: { ...a.design, id: 'other' } }, alternative('B')] });
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('현재 보드와 프로젝트');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('The current board and project must match');
   expect(host.querySelector('[data-el="design.compare.card"]')).toBeNull();
   expect(calls.map((call) => call.method)).toEqual(['GET', 'POST']);
 });

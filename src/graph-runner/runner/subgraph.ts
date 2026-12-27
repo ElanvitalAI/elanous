@@ -68,7 +68,7 @@ export function validateUnitCalls(graph: GraphTemplateSpec, path: string, ancest
 }
 
 export function validateUnitCallsWithResolver(graph: GraphTemplateSpec, path: string, ancestors: readonly string[], onMissing: ((call: string) => void) | undefined,
-  resolve: typeof resolveGraphUnit): Map<string, ResolvedUnit> {
+  resolve: typeof resolveGraphUnit, look?: (unit: ResolvedUnit) => void): Map<string, ResolvedUnit> {
   if (ancestors.includes(graph.graphId)) throw new Error(`unit cycle: ${[...ancestors, graph.graphId].join(' -> ')}`);
   assertGraphUnitDepth(graph.graphId, ancestors, 'runner');
   const result = new Map<string, ResolvedUnit>();
@@ -79,6 +79,7 @@ export function validateUnitCallsWithResolver(graph: GraphTemplateSpec, path: st
       if (error instanceof UnitNotFoundError && onMissing) { onMissing(node.call!); continue; }
       throw error;
     }
+    look?.(unit);
     const selectedEntry = node.callEntry ?? unit.template.entryNode;
     if (!(unit.template.unit?.entries ?? [unit.template.entryNode]).includes(selectedEntry)) {
       throw new Error(`unit entry mismatch: ${node.nodeId} -> ${selectedEntry}`);
@@ -105,10 +106,10 @@ export function validateUnitCallsWithResolver(graph: GraphTemplateSpec, path: st
     if (isSeparateChildRunFanOutNode(node)) {
       // GRAPH-MAP-CHILD-RUNS: fan_out / map child runs are separate runs, not nested calls under the parent call stack.
       if (unit.template.graphId !== graph.graphId) {
-        validateUnitCallsWithResolver(unit.template, unit.path, [], onMissing, resolve);
+        validateUnitCallsWithResolver(unit.template, unit.path, [], onMissing, resolve, look);
       }
     } else {
-      validateUnitCallsWithResolver(unit.template, unit.path, [...ancestors, graph.graphId], onMissing, resolve);
+      validateUnitCallsWithResolver(unit.template, unit.path, [...ancestors, graph.graphId], onMissing, resolve, look);
     }
     result.set(node.nodeId, unit);
   }

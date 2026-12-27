@@ -143,6 +143,7 @@ test('fleet result is path checked before HQ pushes to its remote and opens the 
     const head = git('rev-parse', 'HEAD');
     git('init', '--bare', origin);
     git('remote', 'add', policy.ship.remote, origin);
+    git('push', '-q', policy.ship.remote, policy.ship.base);
     git('clone', '-q', root, worker);
     const work = (...args: string[]) => gitText(worker, args);
     work('remote', 'remove', 'origin');

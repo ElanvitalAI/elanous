@@ -25,6 +25,7 @@ import { evaluateContract, valueReading, unobservable, type ContractKpi, type Co
 import type { ElanDecision, ElanDecisionInput } from '../elan-resident/decide.js';
 import { loadOrganRetryPolicy, type OrganRetryPolicy } from './retry.js';
 import { retryDecline } from './retry-not-silence.js';
+import { waitsForBrain } from './blocked-route.js';
 import { hotFileLanes } from '../../worker/fleet-batch.js';
 import { doctorOf, handRoleOf, taskMemberFor, taskRoleOf, taskRolesOf, verbVia, type OrganSpec } from './spec.js';
 
@@ -322,6 +323,8 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
 
   // ── units the source no longer lists are done ──
   const open = new Set(facts.pending.map(u => u.id));
+  // A part that an earlier version stopped for want of a brain waits like any other.
+  for (const u of Object.values(st.units)) if (u.retry?.blocked && !u.retry.notification && waitsForBrain(u.retry.reason)) u.retry.blocked = false;
   for (const [id, u] of Object.entries(st.units)) if (!u.done && !open.has(id)) { u.done = true; delete u.retry; st.lastProgressAt = nowIso; }
 
   // ── members: slots down → reaped · units back · residents down noted ──
@@ -337,8 +340,13 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     for (const id of s.units) if (!st.units[id]!.done) {
       const unit = st.units[id]!; unit.slot = null;
       const previous = unit.retry;
-      const failures = (previous?.failures ?? 0) + 1;
       const policy = deps.retryPolicy ?? loadOrganRetryPolicy();
+      if (waitsForBrain(reason)) { // no failure of the part: it is asked again later, within the runs and the time of this organ
+        unit.retry = { failures: previous?.failures ?? 0, reason, nextAt: new Date(Math.min(8.64e15, nowMs + (policy.brainWaitSeconds ?? policy.backoffSeconds) * 1000)).toISOString(), blocked: false };
+        mv({ kind: 'unit.retry-deferred', by: who(st.captain), units: [id], slot: s.id, why: reason });
+        continue;
+      }
+      const failures = (previous?.failures ?? 0) + 1;
       const blocked = previous?.reason === reason || failures >= policy.maxPerUnit;
       const nextMs = Math.min(8.64e15, nowMs + policy.backoffSeconds * 1000 * 2 ** (failures - 1));
       unit.retry = { failures, reason, nextAt: new Date(nextMs).toISOString(), blocked };

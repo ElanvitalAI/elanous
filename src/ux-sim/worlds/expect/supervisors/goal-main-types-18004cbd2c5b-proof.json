@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-18004CBD2C5B-PROOF": {
+      "expect": "green",
+      "reason": "The real supervisor scenario must return a Promise and complete successfully.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

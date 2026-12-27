@@ -10,6 +10,7 @@ import { repairCellContract } from '../../land-graph/repair-cell.js';
 import { conductorOverflowFleet, elanGoalContract, liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
 import { loadFleetConductorPolicy } from './graph-nodes.js';
 import { conductorTestDir } from './conductor-test-dir.js';
+import { openGoals } from './goal-text-store.js';
 import { verifyGoal, writeGoal } from './index.js';
 import { contractFromDocument, parseGoalContract } from '../goal-contract/index.js';
 
@@ -78,7 +79,7 @@ test('a repair unit becomes LAND-REPAIR-<pr> routed with a complete contract · 
 
 test('the written repair goal passes the conductor verify node (the 12-12 refusal is gone)', () => {
   const p = loadFleetConductorPolicy();
-  const row = ledger().goals['LAND-REPAIR-45578']!;
+  const row = openGoals(dir, ledger().goals as never)['LAND-REPAIR-45578']!;   // it was stopped above: its contract is beside the ledger
   const text = writeGoal({ id: row.id, version: 'elan', priority: 'P0', title: String(row.title), done: String(row.done), kind: 'land-repair', world: 'ops', contract: row.contract as never }, 'fix the must-fix finding', p);
   expect(verifyGoal(row.id, text, p)).toEqual([]);
 });

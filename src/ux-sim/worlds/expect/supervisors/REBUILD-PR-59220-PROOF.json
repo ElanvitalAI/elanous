@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-59220-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "PR #59220 recovery boundaries: repair and salvage return workers to live, while failed verification waits and never deletes the worker."
+    }
+  }
+}

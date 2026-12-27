@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-RECONCILE-CENSUS-BLIND-SCOPE-NODES": {
+      "expect": "green",
+      "reason": "Reconcile scopes cloud discovery failures to required providers while retaining inventory incidents.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

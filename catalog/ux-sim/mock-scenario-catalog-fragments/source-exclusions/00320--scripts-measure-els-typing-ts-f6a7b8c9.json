@@ -1,0 +1,4 @@
+{
+  "path": "scripts/measure-els-typing.ts",
+  "reason": "Measurement script used by its focused harness and not a production simulation device; it has no catalog runtime entry."
+}

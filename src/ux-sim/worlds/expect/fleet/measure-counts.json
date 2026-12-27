@@ -35,6 +35,11 @@
       "expect": "green",
       "greenSince": "2026-12-24",
       "reason": "The last words of the body are at HQ under the number of the goal."
+    },
+    "fleet/MEASURE-COUNTS-BOARD-GOAL-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The board's own goal for a cell waits while a goal sent by hand works on it, another cell goes on, and it starts when that one ended."
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-REPAIR-NO-ROOM-NOT-COUNTED": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FU-EDGE-REPAIR-NO-ROOM-NOT-COUNTED",
+      "reason": "The registered placement and no-room scenes pass through the real owner graph, and six non-capacity refusals cause one lasting handoff and notice without another launch."
+    }
+  }
+}

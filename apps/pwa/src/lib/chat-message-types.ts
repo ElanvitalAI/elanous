@@ -33,7 +33,7 @@ export type ChatBlock =
   | { kind: 'harness_ask'; acceptanceId: string }
   | { kind: 'deploy_result'; toolId: string; result: DeployResult }
   | { kind: 'text'; text: string }
-  | { kind: 'image'; src: string; mediaType: string; alt?: string }
+  | { kind: 'image'; src: string; mediaType: string; alt?: string; attachment?: true }
   /** DESKTOP-CHAT-RICH-WIDGETS — a CSV/TSV table a tool returned (the file the turn wrote) · rendered as a sheet. */
   | { kind: 'creative_widget'; id: string }
   /** DESKTOP-APPS-FIND-RUN PR3 — an app the `app_card` tool showed: a card with Run (AppCardWidget). */
@@ -214,7 +214,15 @@ export type ChatBlock =
       }>;
     };
 
+export interface ChatPersonaIdentity {
+  personaId: string;
+  displayName: string;
+  avatarUrl?: string;
+  brandColor?: string;
+}
+
 export interface ChatMessage {
+  finalAnswerCheckText?: string;
   id: string;
   role: ChatRole;
   /** Plain-text rendering — kept as the legacy default for user/meta
@@ -237,6 +245,8 @@ export interface ChatMessage {
    *  via the SSE `image-block` event. */
   blocks?: ChatBlock[];
   timestamp: number;
+  /** The selected bot identity travels with each assistant answer so history does not lose its speaker. */
+  persona?: ChatPersonaIdentity;
   /** ⭐ 이 메시지가 «어느 터미널과의» 대화인가 (웹터미널 Chat Dock 전용 · 다른 서피스는 안 채운다).
    *  ⛔ 없으면 배지를 안 그린다 — 채팅 페이지 등 터미널이 없는 화면의 렌더는 그대로다.
    *  📏 왜 필요한가(대표 2026-08-17): 탭을 바꾸면 부제만 바뀌고 «대화는 그대로 남아»,

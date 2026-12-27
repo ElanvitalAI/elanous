@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { debug } from '../../../debug/log.js';
 import { AgentRegistry } from '../../../agent/registry.js';
 import { runAgent } from '../../../agent/runner.js';
 import { loadSubagentBrainPolicy, type SubagentBrainWorld } from '../../../agent/brain.js';
@@ -74,12 +75,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       return selectedCalls === 1 && spent.length === 0 && reports.length === 0 && task.state === 'aborted'
         ? { ok: true } : { ok: false, reason: 'Parent provider was replaced or cancellation was lost', diff: JSON.stringify(observation) };
     }
-    for await (const _ of runAgent(task, { brainWorld: world, maxTurns: 1 })) { /* drain real runner */ }
+    const paceRows: Array<Record<string, unknown>> = [];
+    const unregister = debug.registerSink({
+      name: 'subagent-brain-pace-proof',
+      emit(entry) {
+        if (entry.category === 'agent.brain' && entry.event === 'pace' && (entry.data as Record<string, unknown> | undefined)?.task === task.id) {
+          paceRows.push(entry.data as Record<string, unknown>);
+        }
+      },
+    });
+    try {
+      for await (const _ of runAgent(task, { brainWorld: world, maxTurns: 1 })) { /* drain real runner */ }
+    } finally {
+      unregister();
+    }
     const ok = JSON.stringify(spent) === JSON.stringify(expected) &&
       (mode === 'all-out' ? task.state === 'error' && task.error?.includes('Subagent brain unavailable') : task.state === 'done') &&
       reports.filter(f => f.fact === 'ok').length === (mode === 'all-out' ? 0 : 1) &&
-      reports.every(f => f.consumer?.startsWith(`subagent:${mode === 'heavy' ? 'heavy' : 'easy'}:`));
-    ctx.recorder.event('subagent.brain.proof', { spent, state: task.state, reports });
-    return ok ? { ok: true } : { ok: false, reason: 'Runner did not execute the difficulty/pace choice', diff: JSON.stringify({ spent, expected, state: task.state, error: task.error, reports }) };
+      reports.every(f => f.consumer?.startsWith(`subagent:${mode === 'heavy' ? 'heavy' : 'easy'}:`)) &&
+      (mode === 'all-out' ? paceRows.length === 0 : paceRows.some(r => r.brain === expected[expected.length - 1] && typeof r.pace === 'number' && typeof r.why === 'string' && r.why.includes('pace')));
+    ctx.recorder.event('subagent.brain.proof', { spent, state: task.state, reports, paceRows });
+    return ok ? { ok: true } : { ok: false, reason: 'Runner did not execute the difficulty/pace choice', diff: JSON.stringify({ spent, expected, state: task.state, error: task.error, reports, paceRows }) };
   },
 }));

@@ -117,6 +117,7 @@ export interface CoreTurnCallbacks {
    *  token-count / cost metrics consume this without needing to call
    *  `streamLLMWithTools` directly. */
   onUsage?(usage: LLMUsage): void;
+  onContextWindow?(window: { used: number; size: number; breakdown?: Record<string, number> }): void;
   /** Fires with the brain of each model call (`StreamLLMOptions.onResolvedProvider`); the last one answered. */
   onResolvedProvider?(provider: string, model: string): void;
   /** Delivers the messages the turn loop ACCUMULATED beyond `messages`
@@ -165,6 +166,8 @@ export interface CoreTurnContext {
    *  person typed it · `machine` = an automatic turn (scheduled · goal-continue · mail notice · agent). Omitted = unknown.
    *  Only a machine turn has registered cell ids removed before route-pin intent; a person's words are never removed. */
   turnOrigin?: 'human' | 'machine';
+  /** A person reads this turn as it comes (LLMOpts.personReads). A machine-opened turn never counts. */
+  personReads?: boolean;
   /** Caller-selected surface. ACP passes its one per-turn verdict through;
    * direct callers can omit it and let core-turn resolve from userText. */
   surfaceProfile?: import('../session-runtime/index.js').SessionSurfaceProfile;

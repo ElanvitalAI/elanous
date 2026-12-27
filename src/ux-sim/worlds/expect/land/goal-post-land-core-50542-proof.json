@@ -3,7 +3,7 @@
   "entries": {
     "land/GOAL-POST-LAND-CORE-50542-PROOF": {
       "expect": "green",
-      "reason": "Incomplete recovery reports stay open, request evidence, and do not launch custom goals.",
+      "reason": "Incomplete reports stay open, request evidence, preserve handoffs and do not launch custom goals.",
       "greenSince": "2026-12-23"
     }
   }

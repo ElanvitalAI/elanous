@@ -1,0 +1,15 @@
+schema: 1
+world: fleet
+scenarios:
+  - { id: DSP-LINE-STALE-FRONT-EXPIRES, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-SKIPS-THE-UNCURABLE, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-ORDINARY, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-LATE-OR-GONE, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-NAMES-CHECKED, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-TWO-TICKS, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-LIMITS, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-HOLDS-STAND, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-ASKS-FOR-SERVERS, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-RELAY-FIRST, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-OLD-AND-NEW, module: src/ux-sim/sim-world/fleet/dsp-line.ts }
+  - { id: DSP-LINE-ROUND-TIME, module: src/ux-sim/sim-world/fleet/dsp-line.ts }

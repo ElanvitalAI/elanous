@@ -4,6 +4,8 @@ import { parseGoalContract } from './index.js';
 export interface CopiedRow { readonly field: 'edge' | 'event' | 'claim'; readonly text: string; readonly cells: readonly string[] }
 const COPIES = 3; // not-policy: two cells may share a case; a third copy is a template that was not filled in
 
+const rowText = (id: string, raw: string): string => raw.replaceAll(id, '<cell>').replace(/\s+/gu, ' ').trim();
+
 /** BULK-CONTRACT-COPIED-ROW-NOTICE: the same edge, event or claim in three or more cells of one batch. The cell's own id does not make
  *  a row its own, so it is read as `<cell>`. The reserved C0 row of a new sim device and the shared `stop` lines of a contract are limits,
  *  not cases, and are not read. */
@@ -16,7 +18,7 @@ export function copiedRows(cells: readonly { readonly id: string; readonly contr
       ...(c.value.universe ?? []).map((r): [CopiedRow['field'], string] => ['event', r.event]),
       ...c.value.core.filter(r => !(r.id === 'C0' && r.proof.ref.endsWith('/BUILD-SIM-DEVICE'))).map((r): [CopiedRow['field'], string] => ['claim', r.claim])];
     for (const [field, raw] of rows) {
-      const text = raw.replaceAll(cell.id, '<cell>').replace(/\s+/gu, ' ').trim();
+      const text = rowText(cell.id, raw);
       const key = JSON.stringify([field, text.toLowerCase()]);
       const at = found.get(key) ?? { field, text, cells: new Set<string>() };
       at.cells.add(cell.id);
@@ -46,7 +48,7 @@ export interface ContractRowsState { readonly state: 'own' | 'drafted' | 'copied
 /** The one rule for «are these rows of this cell?». Pass `copies` (from `copiedRows(board)`) when many cells of one board are asked. */
 export function contractRowsState(cell: Cell, board: readonly Cell[], copies = copiedRows([...board.filter(c => c.id !== cell.id), cell])): ContractRowsState {
   const c = parseGoalContract(cell.contract);
-  if ('error' in c || !c.value.edges.length || !c.value.universe?.length) return { state: 'empty', rows: [] };
+  if ('error' in c || !c.value.edges.length && !c.value.fault_without_edge || !c.value.universe?.length) return { state: 'empty', rows: [] };
   const rows = copies.filter(r => r.field !== 'claim' && r.cells.includes(cell.id));
   if (rows.length) return { state: 'copied', rows };
   if (c.value.red_test) return { state: 'own', rows: [] };
@@ -54,10 +56,26 @@ export function contractRowsState(cell: Cell, board: readonly Cell[], copies = c
   return { state: texts.some(t => LEADS.some(lead => t.startsWith(lead))) ? 'drafted' : 'own', rows: [] };
 }
 
+/** COPIED-EDGE-IS-A-FOLLOW-UP (CEO 12-25: enough scenes are accepted, a hole at the edge becomes a follow-up, only what is critical refuses).
+ *  The edges and events of this cell that three cells share, by row id. They prove nothing about it and ask nothing of it. */
+export function copiedRowIds(cell: Cell, copies: readonly CopiedRow[]): ReadonlySet<string> {
+  const c = parseGoalContract(cell.contract), ids = new Set<string>();
+  if ('error' in c) return ids;
+  const shared = new Set(copies.filter(r => r.cells.includes(cell.id)).map(r => `${r.field} ${r.text.toLowerCase()}`));
+  for (const r of c.value.edges) if (shared.has(`edge ${rowText(cell.id, r.case).toLowerCase()}`)) ids.add(r.id);
+  for (const r of c.value.universe ?? []) if (shared.has(`event ${rowText(cell.id, r.event).toLowerCase()}`)) ids.add(r.id);
+  return ids;
+}
+/** A promise about money, secrets, permissions or deletion needs edges of its own before anybody signs it. */
+const guarded = (cell: Cell): boolean => {
+  const c = parseGoalContract(cell.contract);
+  return 'error' in c || c.value.core.some(r => r.security4 !== 'none');
+};
+
 /** JUDGE-COPIED-ROWS-NOT-SIGNED: an edge or event that three cells share says nothing about this one, so its proof is no proof here. */
 export class CopiedRowsRefused extends Error {}
 export const copiedRowsWhy = (cell: Cell | null | undefined, board: readonly Cell[], copies = copiedRows(board)): string | null => {
-  const row = cell?.contract ? contractRowsState(cell, board, copies).rows[0] : undefined;
+  const row = cell?.contract && guarded(cell) ? contractRowsState(cell, board, copies).rows[0] : undefined;
   return row ? `Contract rows are not this cell's own. ${copiedRowLine(row)}` : null;
 };
 export function refuseCopiedRowsAt(id: string, board: readonly Cell[]): void {

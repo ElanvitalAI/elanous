@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROMISE-KEPT-CORE-FINDINGS-LAND-GRAPH-TRAIN": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-CORE-FINDINGS-LAND-GRAPH-TRAIN",
+      "reason": "Failed receipts are handed off and persisted cards survive interruptions."
+    }
+  }
+}

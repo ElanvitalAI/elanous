@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONDUCTOR-LEDGER-TRIM-CUT": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CONDUCTOR-LEDGER-TRIM (this PR)",
+      "reason": "A process that dies after the text files and before ledger.json loses nothing; the next save finishes"
+    }
+  }
+}

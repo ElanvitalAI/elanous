@@ -51,6 +51,7 @@ test('supervisors/GOAL-RELEASE-HEAVY-STEPS-REMOTE-PROOF passes seed 1 on both en
       },
       random: () => 0.5,
       device: () => { throw new Error('no devices'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     };
     const out = await scenario.run(ctx);
     expect(out).toEqual({ ok: true });

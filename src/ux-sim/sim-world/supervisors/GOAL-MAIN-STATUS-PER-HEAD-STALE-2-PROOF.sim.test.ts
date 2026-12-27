@@ -99,9 +99,13 @@ test('GOAL-MAIN-STATUS-PER-HEAD-STALE-2-PROOF', async () => {
     });
     await tickAgent(card, body, { memory: fileAgentMemory(root, card.id, card.supervisor),
       post: () => null, beat() {}, speak() {}, llm: null }, now);
-    expect(failures(root)).toMatchObject([{ kind: 'host', owner: 'HEAL', routed: +now }]);
+    expect(failures(root)).toMatchObject([{ kind: 'host', status: 'new', by: 'TRAIN-MANAGER',
+      line: 'Main verification gate result unmeasured', ref: 'main-unmeasured:dddddddddddddddddddddddddddddddddddddddd',
+      evidence: '{"head":"dddddddddddddddddddddddddddddddddddddddd","reason":"No measured gate result"}' }]);
+    expect(failures(root)[0]?.routed).toBeUndefined();
     await refreshMain(root, verifier);
-    expect(failures(root)[0]?.closed).toBe(+now);
+    expect(status()).toMatchObject({ status: 'green', stale: false });
+    expect(failures(root)[0]?.closed).toBeUndefined();
     recordFastMain(root, base, head);
     head = base;
     now = new Date(+now + status().limit * 60_000 + 1);

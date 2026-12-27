@@ -1,0 +1,5 @@
+schema: 1
+world: self-implement
+scenarios:
+  - id: WEAVE-GRAPH-FRONT-NODES-OBSERVED-TEST-BOTH-FORMS
+    module: src/ux-sim/sim-world/self-implement/weave-graph-front-nodes-observed-test-both-forms.ts

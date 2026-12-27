@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROOF-ONLY-ANSWER-QUOTE-MISMATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-27 ELAN-ASK-RUN-4CF45BB7-E910-4A2E-ABCE-8A49F89CFA23-3",
+      "reason": "The graph harness records the refusal reason when a proof-only answer quotes a sentence absent from the cell text."
+    }
+  }
+}

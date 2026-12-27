@@ -333,6 +333,17 @@ describe('the real entry chain: one chain, import failure recovered, verdict fol
     expect(failedFields).toEqual([{ source: 'seat-mail', id: 'import-1', remaining: 2, receipt: 'failed', error: 'Error: leaf did not load' }]);
   });
 
+  test('a failed import releases the door and wakes a waiting notice', async () => {
+    const r = recorder();
+    await dispatchQueuedExternalEventOne({
+      notice: { id: 'bundle-head', text: 'bundle', remaining: 1 },
+      wire: Promise.reject(new Error('leaf unavailable')),
+      ...r,
+      afterDispatch: () => { r.calls.push('release-door'); },
+    });
+    expect(r.calls).toEqual(['log:queue-notice-open-failed', 'release-door', 'injectKey']);
+  });
+
   test('leaf import failure with an empty queue behind: no turn, no wake', async () => {
     const r = recorder();
     await dispatchQueuedExternalEventOne({
@@ -470,6 +481,7 @@ describe('11-25 OP deaf — a not-injected notice never stalls silently', () => 
       dispatch: noticeOneDispatch({ injected: false, remaining }),
       remaining,
       injectKey: () => { calls.push('injectKey'); },
+      onNotInjected: () => { calls.push('retain-followers'); },
       keepOpen: () => { calls.push('keepOpen'); },
       startChatTurn: (text, status) => { calls.push(`start:${text}|${status}`); },
       log: (event, fields) => { calls.push(`log:${event}:${JSON.stringify(fields)}`); },
@@ -491,10 +503,12 @@ describe('11-25 OP deaf — a not-injected notice never stalls silently', () => 
     resetExternalEventOneWire();
     expect(runOnce('duplicate', 4)).toEqual([
       'log:queue-notice-not-injected:{"source":"seat-mail","remaining":4,"streak":1,"refusal":"duplicate"}',
+      'retain-followers',
       'injectKey',
     ]);
     expect(runOnce('duplicate', 3)).toEqual([
       'log:queue-notice-not-injected:{"source":"seat-mail","remaining":3,"streak":2,"refusal":"duplicate"}',
+      'retain-followers',
       'injectKey',
     ]);
     expect(runOnce('duplicate', 2)).toEqual([
@@ -505,6 +519,7 @@ describe('11-25 OP deaf — a not-injected notice never stalls silently', () => 
     ]);
     expect(runOnce('duplicate', 1)).toEqual([
       'log:queue-notice-not-injected:{"source":"seat-mail","remaining":1,"streak":1,"refusal":"duplicate"}',
+      'retain-followers',
       'injectKey',
     ]);
   });

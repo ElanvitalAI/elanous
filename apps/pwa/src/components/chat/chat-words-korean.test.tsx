@@ -4,9 +4,19 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { browserFactsFromOutput } from '@/lib/browser-activity';
 import type { ChatBlock, ChatMessage } from '@/lib/chat-runtime';
+import { ChatDropOverlay } from './ChatDropOverlay';
+import { ChatErrorBoundary } from './ChatErrorBoundary';
 import { ChatMessageView } from './ChatMessage';
 import { ChatQueueChips } from './ChatQueueChips';
+import { DeployConfirmCard } from './DeployConfirmCard';
+import { DeployResultCard } from './DeployResultCard';
+import { DeviceConnectCard } from './DeviceConnectCard';
+import { MobileChatStatus } from './MobileChatStatus';
 import { ProjectKnowledgeAside } from './ProjectKnowledgeAside';
+import { SessionDeleteConfirm } from './SessionDeleteConfirm';
+import { SessionIdChip } from './SessionIdChip';
+import { SessionPill } from './SessionPill';
+import { TerminalRunWidget } from './blocks/TerminalRunWidget';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const own = Object.getOwnPropertyDescriptor(navigator, 'language');
@@ -23,6 +33,72 @@ const step = (id: string, name: string, status: 'running' | 'done' | 'error', mo
   ({ kind: 'tool_use', id, name: `desktop_browser_${name}`, status, startedAt: 1, ...more });
 const message = (blocks: ChatBlock[], streaming: boolean): ChatMessage =>
   ({ id: 'm', role: 'assistant', timestamp: 0, text: '', streaming, blocks }) as ChatMessage;
+
+describe('CHAT-SPEAKS-THE-SCREENS-LANGUAGE: windows of the chat that were fixed Korean', () => {
+  const Broken = () => { throw new Error('broken'); };
+  const nothing = () => {};
+  const session = { id: 's', msgCount: 3, lastMsgPreview: null } as never;
+  const run = { sessionId: 's', state: 'running', body: 'shell', title: 'x', step: { i: 1, n: 2 }, tail: [], commands: [{ cmd: 'ls', exit: 0, ms: null }], artifacts: [], recording: 'r', approval: null } as never;
+  const windows: Array<[string, React.ReactElement, string]> = [
+    ['delete', <SessionDeleteConfirm open session={session} onCancel={nothing} onConfirm={nothing} error="x" />, '대화 지우기'],
+    ['publish', <DeployConfirmCard question="?" onYes={nothing} onNo={nothing} />, '공개 배포 확인'],
+    ['published', <DeployResultCard result={{ status: 'published' } as never} />, '공개 배포 완료'],
+    ['broken', <ChatErrorBoundary><Broken /></ChatErrorBoundary>, '대화를 열지 못했습니다'],
+    ['not connected', <DeviceConnectCard />, '이 기기를 연결해야 합니다'],
+    ['drop', <ChatDropOverlay />, '여기에 놓으면 첨부'],
+    ['drop, local notes', <ChatDropOverlay local />, '파일당 100KB'],
+    ['phone line', <MobileChatStatus activity={{ kind: 'quiet' } as never} decisions={1} menu={null} />, '지금 하는 중'],
+    ['conversation id', <SessionIdChip sessionId="0123456789" source="pill" />, '대화 ID 전체'],
+    ['terminal run', <TerminalRunWidget data={run} />, '멈추기'],
+  ];
+  for (const [name, element, korean] of windows) test(name, async () => {
+    const quiet = console.error;
+    console.error = nothing; // the broken page is meant to break
+    const page = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { addEventListener: nothing, removeEventListener: nothing } });
+    try {
+      speak('en-US');
+      await act(async () => { tree = create(element); });
+      expect(shown()).not.toMatch(/[가-힣]/u);
+      await act(async () => { tree!.unmount(); });
+      speak('ko-KR');
+      await act(async () => { tree = create(element); });
+      expect(shown()).toContain(korean);
+      await act(async () => { tree!.unmount(); });
+      tree = undefined;
+    } finally {
+      console.error = quiet;
+      if (page) Object.defineProperty(globalThis, 'document', page); else Reflect.deleteProperty(globalThis, 'document');
+    }
+  });
+});
+
+// What a screen reader says: the names are not drawn, so the text of the page does not prove them.
+describe('names read out by a screen reader', () => {
+  const run = { sessionId: 's', state: 'running', body: 'shell', title: 'x', step: { i: 1, n: 2 }, tail: ['ok'], commands: [{ cmd: 'ls', exit: 0, ms: null }], artifacts: [], recording: 'r', approval: null } as never;
+  for (const [language, output, commands, made, menu, copy] of [
+    ['en-US', 'Terminal output', 'Commands', 'Artifacts', 'Conversation menu', 'Copy chat ID'],
+    ['ko-KR', '터미널 출력', '명령', '만든 것', '대화 메뉴', '대화 ID 복사'],
+  ] as const) test(language, async () => {
+    speak(language);
+    await act(async () => { tree = create(<TerminalRunWidget data={run} />); });
+    expect(tree!.root.findByType('pre').props['aria-label']).toBe(output);
+    expect(tree!.root.findAllByType('ul').map((list) => list.props['aria-label'])).toEqual([commands, made]);
+    await act(async () => { tree!.unmount(); });
+    const daemon = { client: { fetchResponse: async () => new Response('{}', { status: 200 }) }, config: { baseUrl: '', token: '', provider: '' }, sessionId: 'abc', setSessionId: () => {}, setConfig: () => {} } as never;
+    const page = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { addEventListener: () => {}, removeEventListener: () => {} } });
+    try {
+      await act(async () => { tree = create(<DaemonContext.Provider value={daemon}><SessionPill sessionId="abc" setSessionId={() => {}} /></DaemonContext.Provider>); });
+      await act(async () => { tree!.root.findAllByType('button').find((button) => button.props['aria-label'] === menu)!.props.onClick(); });
+      expect(tree!.root.findByProps({ 'data-elanous-action': 'session-id-copy-dropdown' }).props['aria-label']).toBe(copy);
+      await act(async () => { tree!.unmount(); });
+      tree = undefined;
+    } finally {
+      if (page) Object.defineProperty(globalThis, 'document', page); else Reflect.deleteProperty(globalThis, 'document');
+    }
+  });
+});
 
 describe('the browser card', () => {
   const working = message([step('o', 'open', 'done', { args: { url: 'https://shop.example/' }, endedAt: 2 }), step('s', 'snapshot', 'running')], true);

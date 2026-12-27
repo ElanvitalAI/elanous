@@ -59,6 +59,7 @@ card:
     - review-direction
     - fleet-scale
     - over-cap-note
+    - landed-repair
   wake_events:
     - 착지 그래프 원장이 바뀌면 (review-required 행)
     - 5분마다 (max_wait 5분 · 진행 중 리뷰 정리·슬롯 하트비트)
@@ -67,16 +68,19 @@ card:
 goal: "review-required 로 기다리는 PR 마다 리뷰가 돌고 있거나 결과가 있다 · 리뷰어가 모두 막힌 PR 은 판정국 카드가 나가 있다 · 이번 캡슐의 일회성 명령: eln self review 43188 --json"
 policies:   # tier ① — the loop numbers (the kind reads them through pn())
   overload_streak_max: 2      # 같은 리뷰어 과부하 연속 2회 → 다른 반쪽 (대표 11-11 «Terra 가 같은 head 에서 과부하로 2회 실패하면»)
+  overload_trial_min: 10      # minutes after the latest overload answer before another trial
   overload_cool_min: 30       # 과부하로 뺀 리뷰어를 다시 쓰기까지
   swap_no_start_min: 10       # 처방이 리뷰어를 뺀 뒤 이만큼 새 리뷰 시작이 0 이면 그 리뷰어를 되돌린다
   no_result_min: 15           # 결과 없는 리뷰 15분 → 그 실행 정지
   retry_max: 1                # PR 내용 리뷰 실패 재시도 1회 → 또 실패하면 사건(L0)
   retry_expire_min: 60        # 소진 뒤 재시도 예산을 회복하기까지 (같은 head를 열차가 다시 요청하면 즉시 회복)
   # REVIEW-POOL-NO-VERDICT (12-13 #45628: 한 head 에 terra 77회 · 73 failed — 실패·거절 런이 상한에 안 세졌다): 같은 키(PR 고유 diff)에서
-  # 결과 없이 끝난 실행(실패·정체·과부하·거절 · 릴레이 배치 거절 제외)이 이만큼이면 그 키는 보류(L0 사건) — 새 diff 전까지 재리뷰 0.
+  # 결과 없이 끝난 실행(실패·정체·거절 · 공급자 과부하와 릴레이 배치 거절 제외)이 이만큼이면 그 키는 보류(L0 사건) — 새 diff 전까지 재리뷰 0.
   same_head_run_max: 3
   stall_max_per_head: 3      # Stop after three timeouts on this PR head, independently of reviewer failures.
+  landed_unverified_max_min: 60   # a landed head no review finished by then makes the loop's line red (DIRECTOR 12-23)
   production_window_min: 30
+  reviewer_zero_results_min: 180 # Assigned reviewer with no recorded result raises one incident after this window.
   # REVIEW-TICK-MAIL-GAP (12-22 measured: ticks with a mail turn took 16 min, without one 8 min · one tick at a time, so finished
   # reviews kept their slots and none started meanwhile): at least this long between two mail passes · a person's talk never waits.
   tick_inbox_min_gap_min: 15
@@ -85,8 +89,8 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   # train asks for a held head's review in the ONE review ledger (via land-train) — served here inside the same slot cap · a request
   # first asked longer ago than this is no longer served (the train re-reads its holds every backoff; a forgotten head draws nothing).
   train_request_max_age_min: 720
-  # REVIEW-LOOP-SEES-EVERY-OPEN-PR: open PRs nobody asked about, this long after they opened, join the queue behind the GREEN heads.
-  open_unreviewed_after_min: 30
+  # Open PRs join the review queue immediately, without waiting for a GREEN receipt.
+  open_unreviewed_after_min: 0
   open_unreviewed_max: 20     # per tick (0 = off)
   # LOOP-TICK-BUDGET-INCREMENTAL (12-09 death root): identity facts (git) are measured only for waits whose heads changed, inside the
   # tick budget (graphs/policies/loop-tick-budget.yaml) · kept in <home>/identity-memo.json · a head's identity is immutable while its
@@ -150,7 +154,7 @@ elan:
   brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
   contract:
     organs:
-      review_waiting: [review, settle, slot-reclaim, waiver-card, over-cap-note, review-direction, fleet-scale]
+      review_waiting: [review, settle, slot-reclaim, waiver-card, over-cap-note, landed-repair, review-direction, fleet-scale]
       review_capsule_success_ratio: [capsule-scale]
     graph_organs:
       capsule-scale: { graph: review-loop-agent, file: organs/capsule-scale.json }

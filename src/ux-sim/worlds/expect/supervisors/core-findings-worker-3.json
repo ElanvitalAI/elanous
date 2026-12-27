@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-WORKER-3": {
+      "expect": "green",
+      "greenSince": "CORE-FINDINGS-WORKER-3",
+      "reason": "Preparation precedes the canary clock; zero-commit salvage and snapshot refusal retain their evidence."
+    }
+  }
+}

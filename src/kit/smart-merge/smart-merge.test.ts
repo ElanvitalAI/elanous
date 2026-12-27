@@ -189,6 +189,22 @@ describe('merge main with conflicts', () => {
     expect(good.result).toBe('merged');
     expect(w.show('pr', 'src/t.ts')).toBe('export const t = 30;\nexport const t2 = 20;');
   });
+  test('structural append alongside LLM cannot hide a dropped PR line', async () => {
+    const w = world({ 'src/scopes.ts': "export const SCOPES = [\n  'read',\n];\n", 'src/ttl.ts': 'export const TTL = 60;\n' });
+    const h = w.onBranch('pr', { 'src/scopes.ts': "export const SCOPES = [\n  'read',\n  'write',\n];\n", 'src/ttl.ts': 'export const TTL = 90;\n' }, 'pr', 'main');
+    w.onMain({ 'src/scopes.ts': "export const SCOPES = [\n  'read',\n  'admin',\n];\n", 'src/ttl.ts': 'export const TTL = 120;\n' });
+    const r = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => 'export const TTL = 120;\n' });
+    expect(r).toMatchObject({ result: 'conflict', ownChangeMoved: true });
+    expect(w.remoteHead('pr')).toBe(h);
+  });
+  test('structural append-union on one file alongside LLM resolution on another is not rejected by llmOwnChangeMoved', async () => {
+    const w = world({ 'src/scopes.ts': "export const SCOPES = [\n  'read',\n];\n", 'src/ttl.ts': 'export const TTL = 60;\n' });
+    const h = w.onBranch('pr', { 'src/scopes.ts': "export const SCOPES = [\n  'read',\n  'write',\n];\n", 'src/ttl.ts': 'export const TTL = 90;\n' }, 'pr', 'main');
+    w.onMain({ 'src/scopes.ts': "export const SCOPES = [\n  'read',\n  'admin',\n];\n", 'src/ttl.ts': 'export const TTL = 120;\n' });
+    const r = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => 'export const TTL = 90;\nexport const TTL_MAIN = 120;\n' });
+    expect(r.result).toBe('merged');
+    expect(w.show('pr', 'src/scopes.ts')).toBe("export const SCOPES = [\n  'read',\n  'admin',\n  'write',\n];");
+  });
 });
 
 describe('SMART-MERGE-ANCHOR-POSITION (r1fd #46943) — one context line holds the PR line (main edited the other)', () => {

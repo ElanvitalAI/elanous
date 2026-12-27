@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/UNION-PROVES-THREE-REAL-JOBS": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Three real jobs open an improving captain step once; failed, stale, brain-full, and lost-server validations remain safe."
+    }
+  }
+}

@@ -20,7 +20,7 @@ export function unionMemberStart(ports: UnionMemberPorts): LiveOrganDeps['start'
   const policy = loadFleetPoolPolicy();
   const failed = new Map<string, Set<BodyKind>>();
   const pending = new Map<string, {
-    req: LiveElanRequest; key: string; end?: LiveElanEnd;
+    req: LiveElanRequest; keys: readonly string[]; end?: LiveElanEnd;
     opened: (value: Awaited<ReturnType<LiveOrganDeps['start']>>) => void;
     finish: (value: LiveElanEnd) => void; done: Promise<LiveElanEnd>;
   }>();
@@ -30,8 +30,10 @@ export function unionMemberStart(ports: UnionMemberPorts): LiveOrganDeps['start'
       const entry = pending.get(note.taskId);
       if (!entry) return;
       if (!note.ok && note.body !== 'none') {
-        const kinds = failed.get(entry.key) ?? new Set<BodyKind>();
-        kinds.add(note.body); failed.set(entry.key, kinds);
+        for (const key of entry.keys) {
+          const kinds = failed.get(key) ?? new Set<BodyKind>();
+          kinds.add(note.body); failed.set(key, kinds);
+        }
       }
       ports.record({ kind: 'union.member.receipt', organ: entry.req.organ, slot: entry.req.lease, ...note });
       entry.opened({ refused: note.summary, busy: false }); // No-op if a body already opened.
@@ -69,20 +71,20 @@ export function unionMemberStart(ports: UnionMemberPorts): LiveOrganDeps['start'
   return async req => {
     const requested = ports.admit(req);
     const admission = isExecuteMember(req)
-      ? { ...requested, isolationLevel: 'L3' as const, bodies: executeBodies } : requested;
+      ? { ...requested, isolationLevel: 'L3' as const, bodies: requested.bodies?.filter(kind => executeBodies.includes(kind)) } : requested;
     // Explicit eligible bodies are mandatory: absent admission must never grant a write-capable subagent.
     if (!admission.bodies?.length) return { refused: 'Union member isolation admission is missing', permanent: true };
-    const key = JSON.stringify([req.organ, req.units.map(u => u.id).sort()]);
-    const bodies = admission.bodies.filter(kind => !failed.get(key)?.has(kind));
+    const keys = req.units.map(u => JSON.stringify([req.organ, u.id]));
+    const bodies = admission.bodies.filter(kind => !keys.some(k => failed.get(k)?.has(kind)));
     if (!bodies.length) return { refused: 'No eligible body remains after member failure', permanent: true };
     const taskId = randomUUID();
     if (!bodies.includes('in-process')) ports.record({ kind: 'union.member.promotion', organ: req.organ,
       slot: req.lease, taskId, from: 'subagent', eligible: bodies,
-      reason: failed.get(key)?.has('in-process') ? 'member-failed' : 'isolation-admission' });
+      reason: keys.some(k => failed.get(k)?.has('in-process')) ? 'member-failed' : 'isolation-admission' });
     let finish!: (value: LiveElanEnd) => void;
     const done = new Promise<LiveElanEnd>(resolve => { finish = resolve; });
     const opened = new Promise<Awaited<ReturnType<LiveOrganDeps['start']>>>(resolve => {
-      pending.set(taskId, { req, key, opened: resolve, finish, done });
+      pending.set(taskId, { req, keys, opened: resolve, finish, done });
     });
     const launch = pool.launch({ ...admission, bodies, taskId, description: req.lease, prompt: req.goal }, taskId);
     if (!launch.accepted) {

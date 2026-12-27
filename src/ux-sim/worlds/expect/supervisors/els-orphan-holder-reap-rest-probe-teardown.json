@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-ORPHAN-HOLDER-REAP-REST-PROBE-TEARDOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-26 ELS-ORPHAN-HOLDER-REAP-REST-PROBE-TEARDOWN",
+      "reason": "ELS-ORPHAN-HOLDER-REAP-REST-PROBE-TEARDOWN: probe helper (panesRunHere) and scratch-root test helpers (tempDir/serve/afterEach) in src/cli/els-cli.test.ts wire reapStateRootHolders and leave 0 test-created holders after teardown, including mid-test failures, SIGKILL escalation, and repeated/corrupt edges, while preserving the delivered ELS-ORPHAN-HOLDER-REAP guard"
+    }
+  }
+}

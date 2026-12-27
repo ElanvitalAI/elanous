@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-NAMES-THE-LAUNCHER-JAM": {
+      "expect": "green",
+      "greenSince": "COUNCIL-NAMES-THE-LAUNCHER-JAM",
+      "reason": "The council names the fleet launcher jam with 30m launch count and current step to FLEET-LEAD, and does not name it when launch records are unreadable."
+    }
+  }
+}

@@ -1,5 +1,10 @@
-graph_id: kpi-capacity-autoscale
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: kpi-capacity-autoscale
+  version: 1.0.0
+  layer: flow
+  purpose: KPI target → capacity — hourly measure · lever · next-hour result (guardian · live)
+cap: L3
 # KPI-TARGET-CAPACITY-AUTOSCALE (0.4.5 P0 · 대표 12-04 17:25 crown D-20261204-1725 «착지 20/h · 초록 10/h 기준을 OP 가 내리면 수호자·COS 가
 # 알아서 전체 용량을 올려야 한다» · 18:01 «랜딩 20, 초록 10 을 향해서 계속 달려가 주세요»).
 # KPI-OWNERS: 수호자 = 용량 조절기 (graphs/loop-agents/guardian/agent.yaml supervises: names this graph back) · COS = coordinator of the
@@ -7,19 +12,13 @@ version: 1
 # Node kinds: code (agent · cmd) = measure · autopsy · act · report · judge = the previous hour's result · decision = rule ⊕ Jev closed
 # choice · hitl = the decision card beyond policy · gate = done/failed.
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: KPI target → capacity — hourly measure · lever · next-hour result (guardian · live)
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Every hour at :03 the guardian reads the targets (lands/h · greens/h), measures the last hour, judges the previous hour's actions
-    (gain or not · two acted hours without a gain → autopsy incident to the binding stage's owner with COS as coordinator), picks the
-    binding stage from the stage-slots snapshot and pulls one lever inside the budget policy: FAST window (phase ACCEL · free) · a spot ask
-    for guardian-spot-workers (which keeps every budget guard) · an owner incident when land refusals, not capacity, are the cause.
-    Beyond policy (a ceiling the ACCEL phase does not lift · spot at max or over the month pace) → a decision card, never an action.
-    One ledger row per hour: target · measured · deficit · binding · actions · no-action reason · previous result.
-    Live by default — safety = the budget guards ⊕ the card ⊕ a one-line revert PR (no shadow).
+    Every hour at :03 the guardian reads the targets (lands/h · greens/h), measures the last hour, judges the previous hour's actions (gain or not · two acted hours without a gain → autopsy incident to the binding stage's owner with COS as coordinator), picks the binding stage from the stage-slots snapshot and pulls one lever inside the budget policy: FAST window (phase ACCEL · free) · a spot ask for guardian-spot-workers (which keeps every budget guard) · an owner incident when land refusals, not capacity, are the cause. Beyond policy (a ceiling the ACCEL phase does not lift · spot at max or over the month pace) → a decision card, never an action. One ledger row per hour: target · measured · deficit · binding · actions · no-action reason · previous result. Live by default — safety = the budget guards ⊕ the card ⊕ a one-line revert PR (no shadow).
   owner: GUARDIAN
   trigger:
     cron: '3 * * * *'
@@ -29,26 +28,26 @@ loop:
   failure:
     goal_deadline_min: 20
     max_attempts: 1
-    backoff_sec: [60]
+    backoff_sec: [ 60 ]
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/kpi-capacity-autoscale'
   cutover_after: 0
 # GUARDIAN-CAPACITY-RUBRIC: the rubric runs first, every hour, whatever measure finds (a stale KPI hour never mutes host refusals)
-entry_node: rubric
-terminal_nodes: [done, failed]
+entry: rubric
+terminal: [ done, failed ]
 nodes:
-  - { node_id: measure, kind: agent, recipe: 'cmd:kpi-capacity-measure', max_visits: 1 }
+  - { id: measure, type: agent, recipe: 'cmd:kpi-capacity-measure', max_visits: 1 }
   # GUARDIAN-CAPACITY-RUBRIC (12-13): four rubric rows for «a land check has no host» → prescriptions ⊕ a tsc-capable spot ask
-  - { node_id: rubric, kind: agent, recipe: 'cmd:capacity-rubric', max_visits: 1 }
-  - { node_id: verify, kind: judge, recipe: 'cmd:kpi-capacity-verify', max_visits: 1 }
-  - { node_id: autopsy, kind: agent, recipe: 'cmd:kpi-capacity-autopsy', max_visits: 1 }
-  - { node_id: decide, kind: decision, recipe: 'cmd:kpi-capacity-decide', max_visits: 1 }
-  - { node_id: card, kind: hitl, recipe: 'cmd:kpi-capacity-card', max_visits: 1 }
-  - { node_id: act, kind: agent, recipe: 'cmd:kpi-capacity-act', max_visits: 1 }
-  - { node_id: report, kind: agent, recipe: 'cmd:kpi-capacity-report', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: rubric, type: agent, recipe: 'cmd:capacity-rubric', max_visits: 1 }
+  - { id: verify, type: judge, recipe: 'cmd:kpi-capacity-verify', max_visits: 1 }
+  - { id: autopsy, type: agent, recipe: 'cmd:kpi-capacity-autopsy', max_visits: 1 }
+  - { id: decide, type: decision, recipe: 'cmd:kpi-capacity-decide', max_visits: 1 }
+  - { id: card, type: hitl, recipe: 'cmd:kpi-capacity-card', max_visits: 1 }
+  - { id: act, type: agent, recipe: 'cmd:kpi-capacity-act', max_visits: 1 }
+  - { id: report, type: agent, recipe: 'cmd:kpi-capacity-report', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   # knob-refused (GUARDIAN-CAPACITY-KNOBS-IN-LEDGER): a knob write the registry door refused — the prescription card names it and the
   # door kept a refusal row (`eln world host proposals`); the KPI hour still runs.

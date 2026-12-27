@@ -1,6 +1,6 @@
 schema: elan-sim-scene@1
 id: GATE-DESK-BUDGET
-title: 예산 상한에서 증원 거부 · 임대 0 · GUARDIAN의 OP 카드
+title: 예산 상한에서 증원 거부 · 임대 0 · OP 소유 사건
 agent: gate-desk
 assumptions: { clock: "2026-12-12T12:00:00+09:00", llm: stub }
 tick_min: 3

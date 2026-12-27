@@ -420,7 +420,7 @@ describe("LAND-REPAIR-43630 working board and writer lease", () => {
       clearWriter: () => 'swapped' as const,
       returnOwner: () => 'swapped' as const,
       coordinatorOf: () => 'CO-A',
-      seatDir: () => { throw new Error('no seat dir in this scene'); },
+      seatDir: () => '/sim/seats/ZZ-H-07',
       worktrees: () => [], archive: () => { throw new Error('no archive'); }, removeWorktree: () => undefined,
       processesUnder: () => [], stop: () => true, unreadMail: () => [], forwardMail: () => 0,
       runtimeOf: () => 'codex', requestReset: (s: string, how: string) => { resets.push(`${s} ${how}`); return true; },

@@ -56,6 +56,8 @@ export interface WhyCardRow {
   readonly askedAt: string;
   readonly answeredAt: string | null;
   readonly cause: string | null;
+  readonly action?: string | null;
+  readonly deadlineAt?: string | null;
   readonly escalatedAt: string | null;
   readonly recoveredAt: string | null;
   readonly upstreamDrafted: string | null; // the cause name when the upstream draft went out
@@ -86,9 +88,11 @@ export function whyCardBody(f: WhyCardFacts, policy: KpiWhyPolicy, addr: WhyAddr
   ].join('\n');
 }
 
-export interface WhyAnswer { readonly cause: string; readonly action: string; readonly ref: string }
+export interface WhyAnswer { readonly cause: string; readonly action: string; readonly ref: string; readonly reason?: string }
 
-/** «원인 = … · 행동 = … · 근거 = <ref>» — the card teaches the one-line «·» form (or one element per line); all three present, else null (a half answer is no answer). */
+const NO_ACTION_PATTERN = /^(?:행동\s*없음|no\s*action|none)$/iu;
+
+/** «원인 = … · 행동 = … · 근거 = <ref>» — the card teaches the one-line «·» form (or one element per line); all three present, else null (a half answer is no answer). «행동 없음» requires a non-empty 사유/reason field. */
 export function parseWhyAnswer(body: string): WhyAnswer | null {
   const parts = body.split('\n').flatMap((l) => l.split('·')).map((s) => s.trim().replace(/^[-*][ \t]*/u, '').trim()).filter(Boolean);
   const pick = (name: string): string | null => {
@@ -96,7 +100,10 @@ export function parseWhyAnswer(body: string): WhyAnswer | null {
     return null;
   };
   const cause = pick('원인'); const action = pick('행동'); const ref = pick('근거');
-  return cause && action && ref ? { cause, action, ref } : null;
+  if (!cause || !action || !ref) return null;
+  const reason = pick('사유') ?? pick('reason');
+  if (NO_ACTION_PATTERN.test(action) && !reason) return null;
+  return reason ? { cause, action, ref, reason } : { cause, action, ref };
 }
 
 /** The OP escalation body — the unanswered «왜?» becomes OP's first-class card (close it by renaming the owner · extending the deadline · promoting the upstream cell). */

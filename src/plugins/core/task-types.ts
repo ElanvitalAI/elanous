@@ -16,6 +16,10 @@ export interface PluginTaskContribution {
   allowConcurrentRuns?: boolean;
   reevaluateContext?: boolean;
   requiresTrust?: boolean;
+  /** Requests on-device model execution; never fall back to a shell or remote model. */
+  local?: boolean;
+  /** A local task's input and explicit minimum model requirements. */
+  localModel?: { prompt: string; minContextTokens: number; capabilities?: string[] };
 }
 
 export interface PluginTaskRunOptions {
@@ -25,4 +29,6 @@ export interface PluginTaskRunOptions {
   focus?: boolean;
   placement?: ExecutionSurfaceSpec['placement'];
   reveal?: PluginTaskContribution['reveal'];
+  /** Optional user input appended to a local-model task prompt. */
+  input?: string;
 }

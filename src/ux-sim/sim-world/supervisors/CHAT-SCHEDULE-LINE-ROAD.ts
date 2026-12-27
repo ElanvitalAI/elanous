@@ -11,7 +11,7 @@ import type { SimWorldScenario } from '../types.js';
 const FULL = ['매주 월요일 9시에 이 일을 해줘: 부스 준비 상황 정리', 'Every Friday at 4 pm send me the sales report'];
 const OPEN = ['매일 아침 할 일을 정리해 줘', '가끔 부스 준비 상황을 알려 줘', 'Every morning summarize the news'];
 const TALK = ['매일 9시에 약을 먹어도 되는지 알려줘'];
-const WORK = ['홈페이지 만들어 줘', '매일 9시에 울리는 앱 만들어 줘'];
+const WORK = ['홈페이지 만들어서 배포해 줘', '매일 9시에 울리는 앱 만들어 줘'];
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CHAT-SCHEDULE-LINE-ROAD',

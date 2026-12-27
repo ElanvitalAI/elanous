@@ -10,10 +10,10 @@ import { openMsgStore } from '../../msg/msg-store.js';
 import { appendOnce } from '../../msg/append-once.js';
 import type { ActRunner } from '../landing-audit/live.js';
 import { isSurgery, operate, repairCell, type Cut, type SurgeryPorts } from './surgery.js';
-export type Finding = { line: string; ref: string; evidence: string };
+export type Finding = { line: string; ref: string; evidence: string; /** the loop that writes the file named by `ref` */ writer?: string };
 type Recipe = { owner: string; actions: string[] };
 type Episode = Finding & { key: string; owner: string; recipe?: Recipe; opened: number; deadline: number;
-  rung: number; status: 'open' | 'closed' | 'escalated' | 'approval' | 'unhealable' /* the last two: files written before 12-23 */; dispatched?: boolean; receipt?: { rc: number | null; out: string } };
+  rung: number; status: 'open' | 'closed' | 'escalated' | 'approval' | 'unhealable' /* the last two: files written before 12-23 */; dispatched?: boolean; incidentPending?: boolean; receipt?: { rc: number | null; out: string } };
 type State = { episodes: Record<string, Episode>; events: { at: number; kind: string }[]; cuts?: Cut[] };
 const home = (root: string) => join(root, 'loop-agents/fed-auditor/catch');
 export function watchHealPolicy() {
@@ -46,7 +46,7 @@ export function watchHeal(root: string, now: number, findings: Map<string, Findi
   // The second time a cause has to be freed, its repair goes to the front of the queue.
   const cellFor = (e: Episode, step: string, at = now) => {
     const before = cuts.filter(c => c.cause === e.line && c.at < at), urgent = new Set(before.map(c => c.at)).size + 1 >= p.urgent_after;
-    return surgery!.repair(repairCell(e.line, e.owner, e.evidence, [...before.map(c => c.said), step], now, p.repair_due_h, urgent), urgent);
+    return surgery!.repair(repairCell(e.line, e.owner, e.writer ? `${e.writer} did not write ${e.ref}: ${e.evidence}` : e.evidence, [...before.map(c => c.said), step], now, p.repair_due_h, urgent), urgent);
   };
   const save = () => writeJsonAtomic(file, state);
   // WATCH-SURVIVES-A-CLOSED-INCIDENT: somebody else may have closed it (12-23 10:54: one such case ended every watch from then on).
@@ -85,30 +85,41 @@ export function watchHeal(root: string, now: number, findings: Map<string, Findi
   // An open case keeps the owner and steps it was opened with. When the policy names others now, the old case closes and a new one opens
   // under the current recipe: 12-22, a landing-rate case would have gone on to RUN-DOCTOR and the failure inbox after the route had moved.
   const waits = new Set<Episode>(); // the ledger was busy: its old recipe is not run either
+  let ledgerUnavailable = false;
   for (const [key, e] of Object.entries(state.episodes)) {
     const recipe = p.recipes[e.line];
     if (e.status !== 'open' || !recipe || (recipe.owner === e.owner && JSON.stringify(recipe.actions) === JSON.stringify(e.recipe?.actions))) continue;
-    if (!shut(e, `WATCH recipe changed: ${e.owner} → ${recipe.owner}`)) { waits.add(e); continue; }
+    if (ledgerUnavailable || !shut(e, `WATCH recipe changed: ${e.owner} → ${recipe.owner}`)) { ledgerUnavailable = true; waits.add(e); continue; }
     e.status = 'closed'; event('rerouted'); save();
-    if (!hits.has(key)) hits.set(key, { line: e.line, ref: e.ref, evidence: e.evidence });
+    if (!hits.has(key)) hits.set(key, { line: e.line, ref: e.ref, evidence: e.evidence, writer: e.writer });
   }
   for (const [key, f] of hits) {
     let e = state.episodes[key];
-    if (e && e.status !== 'closed') { e.evidence = f.evidence; continue; }
-    const recipe = p.recipes[f.line];
-    e = { ...f, key: 'watch:' + key, owner: recipe?.owner ?? p.fallback_owner, recipe,
-      opened: now, deadline: now + p.wait_min * 60000, rung: 0, status: 'open' };
-    const r = raise(io, { key: e.key, owner: e.owner, by: p.sender, detail: f.evidence,
-      clockMin: p.wait_min, evidence: { verifier: 'WATCH', signal: key, recipe: recipe?.actions ?? [], deadline: e.deadline } }, date);
-    if (!r.incident) event('unrecorded'); // the incident ledger refused the row: the stop is still freed
-    state.episodes[key] = e; event('found'); save();
+    if (e && e.status !== 'closed') { e.evidence = f.evidence; e.writer = f.writer; }
+    else {
+      const recipe = p.recipes[f.line];
+      e = { ...f, key: 'watch:' + key, owner: recipe?.owner ?? p.fallback_owner, recipe,
+        opened: now, deadline: now + p.wait_min * 60000, rung: 0, status: 'open', incidentPending: true };
+      state.episodes[key] = e; event('found'); save();
+    }
+  }
+  // A missed input in a later tick must not erase the debt to record an incident.
+  for (const [key, e] of Object.entries(state.episodes)) {
+    if (!e.incidentPending || e.status === 'closed' || waits.has(e)) continue;
+    if (!ledgerUnavailable) {
+      const r = raise(io, { key: e.key, owner: e.owner, by: p.sender, detail: e.evidence,
+        clockMin: p.wait_min, evidence: { verifier: 'WATCH', signal: key, recipe: e.recipe?.actions ?? [], deadline: e.deadline } }, date);
+      if (r.incident) delete e.incidentPending;
+      else { event('unrecorded'); if (r.error === 'ledger busy') ledgerUnavailable = true; }
+    } else event('unrecorded');
+    save();
   }
   const entries = Object.values(state.episodes).sort((a, b) => Number(b.line === 'Heal organ not ticking') - Number(a.line === 'Heal organ not ticking'));
   for (const e of entries) {
     if (e.status === 'closed' || waits.has(e)) continue;
     const healthy = e.line === 'Heal organ not ticking' ? !dead : measure(e);
     if (now >= e.deadline && healthy === true) {
-      if (!shut(e, 'WATCH remeasured the same signal healthy: ' + e.ref)) continue;
+      if (ledgerUnavailable || !shut(e, 'WATCH remeasured the same signal healthy: ' + e.ref)) { ledgerUnavailable = true; continue; }
       if (e.dispatched && ['restart-tick', 'hand-duty-to-deputy'].includes(e.recipe?.actions[e.rung] ?? '')) rx(e, 'verified');
       if (e.dispatched) event('healed');
       e.status = 'closed'; event('verified'); save(); continue;
@@ -119,7 +130,7 @@ export function watchHeal(root: string, now: number, findings: Map<string, Findi
     if (e.status !== 'open') continue;
     if (e.line === 'Heal organ not ticking') { escalate(e, 'Repair organ unavailable'); continue; }
     if (surgery) e.recipe ??= { owner: e.owner, actions: ['owner-repair'] };
-    if (!e.recipe || (e.line === 'Organ tick stale' && !/^loop-agents\/[^/]+\/last-tick.json$/.test(e.ref))) {
+    if (!e.recipe) {
       mail(e, p.lead, 'recipe', `Supply a heal recipe for ${e.key}. ${e.evidence}`);
       e.status = 'unhealable'; event('unhealable'); save(); continue;
     }
@@ -129,7 +140,7 @@ export function watchHeal(root: string, now: number, findings: Map<string, Findi
       e.rung++; e.dispatched = false;
       if (e.rung >= p.failed_rungs || !e.recipe.actions[e.rung]) { escalate(e, 'Healing rungs exhausted; signal not verified'); continue; }
     }
-    const action = e.recipe.actions[e.rung];
+    const named = e.recipe.actions[e.rung], action = named !== 'wake-writer' ? named : e.writer ? `wake:${e.writer}` : 'owner-repair';
     // Persist the attempt before ordering: a crash cannot replay a refused or ambiguous action forever.
     e.dispatched = true; e.deadline = now + p.wait_min * 60000; save();
     if (isSurgery(action)) {
@@ -142,7 +153,11 @@ export function watchHeal(root: string, now: number, findings: Map<string, Findi
       const did = same ? { ok: same.ok, said: same.said } : operate(surgery, action, e.line, e.evidence, now);
       if (!same) {
         Object.assign(cut, did);
-        if (did.ok) try { cut.cell = cellFor(e, did.said); } catch (err) { did.said += ` · no repair cell: ${String(err).slice(0, 160)}`; }
+        if (did.ok) try { cut.cell = cellFor(e, did.said); } catch (err) {
+          const id = repairCell(e.line, e.owner, e.evidence, [], now, p.repair_due_h, false).id;
+          mail(e, e.owner, 'repair-refused', `Could not open repair ${id} for ${e.key}.`);
+          did.said += ` · no repair cell: ${String(err).slice(0, 160)}`;
+        }
         else cuts.splice(cuts.indexOf(cut), 1); // refused: nothing was moved, nothing is owed
       }
       const cell = cut.cell;

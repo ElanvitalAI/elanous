@@ -46,11 +46,11 @@ strip:
   # The «근거» tail restates the evidence; it is no part of the claim.
   - '\s+—\s*근거\s*:.*$'
 
-# A finding with no concrete claim (the reviewer's placeholder) blocks nothing (it gets `unparsed_class`).
+# A failed review with no readable claim is unknown, not an automatically delegable edge.
 unparsed:
   - '구체 지적 미파싱'
   - '^\s*$'
-unparsed_class: edge
+unparsed_class: unclassified
 
 # REVIEW-TRIAGE-DEFAULT-NOT-EDGE ②: a must the reviewer carries from an earlier FAIL head of the PR — the delta review's
 # «앞 지적(직전 head must #N)» prefix (`markers`, tested on the raw text), or on a full re-review the same claim as a must of an

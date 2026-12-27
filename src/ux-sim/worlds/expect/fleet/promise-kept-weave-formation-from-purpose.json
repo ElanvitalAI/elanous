@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-WEAVE-FORMATION-FROM-PURPOSE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-WEAVE-FORMATION-FROM-PURPOSE",
+      "reason": "The weave author validates lightest formation for purpose and purpose-based explanation, while preserving user edits and existing guards."
+    }
+  }
+}

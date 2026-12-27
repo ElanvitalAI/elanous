@@ -24,10 +24,26 @@ describe('readTerraReview (review-results/pr-<PR>-<head12>.json)', () => {
   test('another answering model, a Terra request that fell back, another head, not completed, or no file → null', () => {
     put(`pr-3-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, model: 'glm-5' });
     put(`pr-4-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, model: 'gpt-6.1-terra', headCommit: 'd'.repeat(40) });
-    put(`pr-6-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, requestedModel: 'gpt-6.1-terra', respondedModel: 'grok-5' });
+    put(`pr-6-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, requestedModel: 'gpt-6.1-terra', respondedModel: 'glm-5' });
     put(`pr-7-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: false, headCommit: H, respondedModel: 'gpt-6.1-terra' });
     put(`pr-8-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, respondedModel: 'gpt-6.1-terra' });
     expect([3, 4, 5, 6, 7, 8].map(n => readTerraReview(dir, n, H))).toEqual([null, null, null, null, null, null]);
+  });
+  test('rejects disallowed models, another head, incomplete reviews and missing files; accepts a Grok fallback', () => {
+    put(`pr-3-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, model: 'glm-5' });
+    put(`pr-4-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, model: 'gpt-6.1-terra', headCommit: 'd'.repeat(40) });
+    put(`pr-6-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, requestedModel: 'gpt-6.1-terra', respondedModel: 'grok-5' });
+    put(`pr-7-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: false, headCommit: H, respondedModel: 'gpt-6.1-terra' });
+    put(`pr-8-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, respondedModel: 'gpt-6.1-terra' });
+    expect([3, 4, 5, 6, 7, 8].map(n => readTerraReview(dir, n, H))).toEqual([null, null, null, { verdict: 'pass', securityFindings: [] }, null, null]);
+  });
+  test('requested Terra does not permit a GLM response', () => {
+    put(`pr-10-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, requestedModel: 'gpt-6.1-terra', respondedModel: 'glm-5' });
+    expect(readTerraReview(dir, 10, H)).toBeNull();
+  });
+  test('permitted Grok fallback counts as a review', () => {
+    put(`pr-9-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, requestedModel: 'gpt-6.1-terra', respondedModel: 'grok-5' });
+    expect(readTerraReview(dir, 9, H)).toEqual({ verdict: 'pass', securityFindings: [] });
   });
 });
 
@@ -100,7 +116,7 @@ describe('defaultLandDeps.land writes the extra.json the golden path receives (l
     try {
       const d = defaultLandDeps();
       const rdir = join(root, '40300-cccccccccccc-minim5'); mkdirSync(rdir);
-      const swept = { ...receipt, dir: rdir, focusedExit: 0 };
+      const swept = { ...receipt, dir: rdir, focusedExit: 0, focusedSha: '993c077c2ff5e0836ecf315e7eba89ff1b6e2d8e472c6c4b40a98c12b08c3d10' };
       expect((await d.land(pr, swept, 'w', {})).rc).toBe(0);
       expect((await d.land({ ...pr, files: ['docs/a.md'] }, { ...swept, grade: 'L0', focusedExit: null }, 'w', { lane: 'L0-doc-only' })).rc).toBe(0);
       writeFileSync(join(rdir, 'focused.raw'), ' 12 pass\n 0 fail\n');

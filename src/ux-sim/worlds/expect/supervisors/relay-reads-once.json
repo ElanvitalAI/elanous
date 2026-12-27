@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/relay-reads-once": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Answers that end close together share one process list and one sign-in check; a failed read is not kept, a failed prompt checks anew, and an answer without an end or a line after a cancel does not reach the next answer."
+    }
+  }
+}

@@ -35,6 +35,7 @@ function makeContext(universeRoot: string): SimWorldScenarioContext {
     device: <T>(id: string): T => {
       throw new Error(`unexpected device lookup: ${id}`);
     },
+    readProduct: () => { throw new Error('Unexpected product read'); },
   };
 }
 

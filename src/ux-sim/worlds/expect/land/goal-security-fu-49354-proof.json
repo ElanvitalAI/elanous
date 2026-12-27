@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49354-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #49354 security-4 (secret) review closed: access-only mirror validation, symlink/traversal guards, lease expiry/revocation enforcement, and output redaction verified."
+    }
+  }
+}

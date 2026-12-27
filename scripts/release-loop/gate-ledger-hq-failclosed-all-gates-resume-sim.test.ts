@@ -178,7 +178,7 @@ test('GATE-LEDGER-HQ-SINGLE sim: hard-rehearsal CLI run scope reaches HQ plan, e
     const gateTools = makeGateTools(repo, podCalls);
     try {
       // Default CLI → judge → createGateRunner → sweep path; only GateTools external boundaries are simulated.
-      expect(await runGateNode(args, { ELANOUS_STATE_DIR: instanceRoot }, undefined, undefined, () => IMAGE, undefined, gateTools)).toBe(0);
+      expect(await runGateNode(args, { NODE_ENV: 'test' as const, ELANOUS_STATE_DIR: instanceRoot }, undefined, undefined, () => IMAGE, undefined, gateTools)).toBe(0);
     } finally {
       process.chdir(priorCwd);
       if (priorStateDir === undefined) delete process.env.ELANOUS_STATE_DIR;
@@ -202,7 +202,7 @@ test('GATE-LEDGER-HQ-SINGLE sim: hard-rehearsal CLI run scope reaches HQ plan, e
       // Keep the Pod shard receipt, but remove the separate file-CAS copy so the next CLI run
       // exercises the HQ shard receipt reuse path and writes a reuseDecision row.
       rmSync(join(instanceRoot, 'release', gateVersion, 'gate-logs', 'cut', 'receipts', 'files'), { recursive: true, force: true });
-      expect(await runGateNode(args, { ELANOUS_STATE_DIR: instanceRoot }, undefined, undefined, () => IMAGE, undefined, gateTools)).toBe(0);
+      expect(await runGateNode(args, { NODE_ENV: 'test' as const, ELANOUS_STATE_DIR: instanceRoot }, undefined, undefined, () => IMAGE, undefined, gateTools)).toBe(0);
     } finally {
       process.chdir(priorCwdForReuse);
       if (priorStateDirForReuse === undefined) delete process.env.ELANOUS_STATE_DIR;
@@ -225,7 +225,7 @@ test('GATE-LEDGER-HQ-SINGLE sim: hard-rehearsal CLI run scope reaches HQ plan, e
     try {
       const unscopedArgs = args.filter((arg, index) => arg !== '--run-id' && args[index - 1] !== '--run-id');
       const unscopedRunner = makeRunner(repo, podCalls, false, undefined, runId);
-      expect(await runGateNode(unscopedArgs, { ELANOUS_STATE_DIR: instanceRoot }, unscopedRunner, undefined, () => IMAGE)).toBe(2);
+      expect(await runGateNode(unscopedArgs, { NODE_ENV: 'test' as const, ELANOUS_STATE_DIR: instanceRoot }, unscopedRunner, undefined, () => IMAGE)).toBe(2);
     } finally {
       process.chdir(priorCwdAfterRun);
       if (priorStateDirAfterRun === undefined) delete process.env.ELANOUS_STATE_DIR;
@@ -241,10 +241,10 @@ test('GATE-LEDGER-HQ-SINGLE sim: hard-rehearsal CLI run scope reaches HQ plan, e
 test('GATE-LEDGER-HQ-SINGLE sim: direct CLI parser accepts hard-rehearsal run scope', () => {
   const runId = 'hard-00000000-0000-4000-8000-000000000001';
   expect(parseOptions(['--commit', BASE, '--version', '0.3.8-rc.1', '--baseline-version', '0.3.7', '--run-id', runId,
-    '--executor', 'pod', '--pod-pool', 'sim-pool@sim-remote:1', '--pod-shards', '1', '--rehearsal-baseline'], {}))
+    '--executor', 'pod', '--pod-pool', 'sim-pool@sim-remote:1', '--pod-shards', '1', '--rehearsal-baseline'], { NODE_ENV: 'test' as const }))
     .toMatchObject({ runId, rehearsalBaseline: true });
   expect(() => parseOptions(['--commit', BASE, '--version', '0.3.8-rc.1', '--baseline-version', '0.3.7', '--run-id', runId,
-    '--executor', 'pod', '--pod-pool', 'sim-pool@sim-remote:1', '--pod-shards', '1'], {}))
+    '--executor', 'pod', '--pod-pool', 'sim-pool@sim-remote:1', '--pod-shards', '1'], { NODE_ENV: 'test' as const }))
     .toThrow('--run-id is only valid with --rehearsal-baseline');
 });
 
@@ -290,7 +290,7 @@ test('GATE-LEDGER-HQ-SINGLE sim: light rehearsal run id is queryable in the HQ l
         const oldCwd = process.cwd();
         process.chdir(repo);
         try {
-          const exitCode = await runGateNode(['--json'], { ELANOUS_GRAPH_CONTEXT: JSON.stringify(context),
+          const exitCode = await runGateNode(['--json'], { NODE_ENV: 'test' as const, ELANOUS_GRAPH_CONTEXT: JSON.stringify(context),
             ELANOUS_STATE_DIR: instanceRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit' }, undefined, undefined, () => IMAGE,
             undefined, makeGateTools(repo, podCalls));
           expect(exitCode).toBe(0);

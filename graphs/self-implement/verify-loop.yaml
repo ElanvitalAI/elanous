@@ -2,38 +2,42 @@
 # Composes the self-implement verification loop (`gate@1` -> `review@1` -> `rework-decide`)
 # using the `units/{gate,review}` `handler:si-gate` / `handler:si-review` subgraphs and
 # `handler:si-rework-decide`.
-graph_id: verify-loop
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: verify-loop
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [goal, context, feedback, budget, checkpoint]
-  outputs: [result, evidence]
-  exits: [done, rework, needs-human, failed]
-entry_node: gate
-terminal_nodes: [done, rework, needs-human, failed]
+  inputs: [ goal, context, feedback, budget, checkpoint ]
+  outputs: [ result, evidence ]
+  exits: [ done, rework, needs-human, failed ]
+entry: gate
+terminal: [ done, rework, needs-human, failed ]
 nodes:
-  - node_id: gate
-    kind: subgraph
-    recipe: none
+  - id: gate
+    type: subgraph
     call: gate@1
     max_visits: 8
     budget: { inner_steps: 10 }
-    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: read-only, outputs: [result, evidence] }
-  - node_id: review
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ goal, context, feedback, budget, checkpoint ], tools: read-only, outputs: [ result, evidence ] }
+  - id: review
+    type: subgraph
     call: review@1
     max_visits: 8
     budget: { inner_steps: 10 }
-    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: read-only, outputs: [result, evidence] }
-  - node_id: rework-decide
-    kind: judge
+    contract: { inputs: [ goal, context, feedback, budget, checkpoint ], tools: read-only, outputs: [ result, evidence ] }
+  - id: rework-decide
+    type: judge
     recipe: 'handler:si-rework-decide'
     max_visits: 8
-    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: read-only, outputs: [outcome, result, evidence] }
-  - { node_id: done, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: rework, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+    contract: { inputs: [ goal, context, feedback, budget, checkpoint ], tools: read-only, outputs: [ outcome, result, evidence ] }
+  - { id: done, type: observe, max_visits: 1 }
+  - { id: rework, type: observe, max_visits: 1 }
+  - { id: needs-human, type: observe, max_visits: 1 }
+  - { id: failed, type: observe, max_visits: 1 }
 edges:
   - from: gate
     on: outcome

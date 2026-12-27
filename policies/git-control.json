@@ -1,0 +1,4 @@
+{
+  "probeTimeoutMs": 3000,
+  "fetchTimeoutMs": 30000
+}

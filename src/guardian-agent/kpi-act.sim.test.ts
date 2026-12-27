@@ -141,7 +141,7 @@ describe('(b) the three «?» KPIs read their sources · the 맥박 registers th
     writeFileSync(join(home, 'world-guide.json'), JSON.stringify({ at: T0.toISOString(), ageMin: 7 }));
     const lint = lintAgentDir(join(REPO, 'graphs', 'loop-agents', 'guardian'), { triggersDir: join(REPO, 'graphs', 'triggers') });
     expect(lint.errors).toEqual([]);
-    const row = listedRow(lint.compiled!, state);
+    const row = listedRow(lint.compiled!, state, undefined, T0.getTime());
     const pick = (n: string) => row.kpis.find(k => k.name === n);
     expect(pick('out_of_policy_model_tabs')).toMatchObject({ value: 3, ok: false });
     expect(pick('hands_gap')).toMatchObject({ value: 2, ok: true });

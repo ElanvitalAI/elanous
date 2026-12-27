@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ChecklistItem } from '../../../release-loop/checklist.js';
-import { liveDeps } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { liveDeps, nodePlace, nodeVerify, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadPipelineCheckPolicy } from '../../../kit/pipeline-check/index.js';
 import { supplyHome } from '../../../kit/supply-watermark/kpi.js';
 import { runSupplyWatermark } from '../../../kit/supply-watermark/live.js';
@@ -39,6 +39,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let signals = 0;
       let reserved = false;
       const fleet = liveDeps({ input: { vars: { stateRoot: root } } });
+      const unexpected = () => { throw new Error('unexpected port'); };
+      const ports: ConductorPorts = {
+        boards: unexpected, throughput: unexpected, boardList: unexpected, boardSet: unexpected, brain: unexpected,
+        readBatch: () => null, pregateStart: unexpected, pregatePoll: unexpected, prView: () => null, prReady: unexpected,
+        mail: (_key: string, _from: string, to: string) => { if (to === 'BRD') signals++; return true; },
+        openPrs: () => [],
+        hosts: () => [idle.host, active.host], preemptible: () => false,
+        accountPin: () => ({ account: 'synthetic-account', why: 'synthetic brain' }),
+        missionAvailable: () => ({ door: 'none', why: 'sim' }),
+        launch: () => {
+          launches++;
+          reserved = readLedger(fleet).goals[candidate.id]?.status === 'verified' || readLedger(fleet).goals[candidate.id]?.status === 'placed';
+          return { ok: true, detail: 'accepted' };
+        },
+      };
+      const conductor = () => ({ ...fleet, ports });
       const world = {
         now: () => now,
         census: async () => ({ sourceErrors: [], kpi: { working: 0, byHost: {} } }),
@@ -46,20 +62,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         checklist: () => ({ items: cells }),
         pick: () => ({ host: idle.host }),
         brain: () => ({ ok: true }),
-        conductor: () => ({ ...fleet, ports: { ...fleet.ports,
-          hosts: () => [idle.host, active.host], preemptible: () => false,
-          accountPin: () => ({ account: 'synthetic-account', why: 'synthetic brain' }),
-          readBatch: () => null,
-          mail: (_key: string, _from: string, to: string) => { if (to === 'BRD') signals++; return true; },
-          launch: (host: string, key: string) => {
-            launches++;
-            const row = JSON.parse(readFileSync(join(supplyHome(root), 'reservations.jsonl'), 'utf8'));
-            reserved = row.key === key && row.host === host && row.cells.includes(candidate.id);
-            return { ok: true, detail: 'accepted' };
-          },
-        } }),
+        conductor,
       } as unknown as Parameters<typeof runSupplyWatermark>[1];
       const line = await runSupplyWatermark(root, world);
+      if (expected.launches > 0) {
+        nodeVerify(conductor());
+        nodePlace(conductor());
+      }
       ctx.recorder.event('supply.watermark', { name, launches, signals, reserved, line });
       if (launches !== expected.launches || signals !== expected.signals || reserved !== (expected.launches > 0)
           || !line.includes(` · ${expected.status} · `)) {

@@ -99,14 +99,14 @@ export function linuxArch(arch: string = process.arch): LinuxArch | null {
 }
 
 /** elanous 데이터 뿌리(`~/.local/share/elanous` · 설치기 PREFIX 와 같은 규칙). */
-export function elanousDataRoot(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
+export function elanousDataRoot(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
   const prefix = env.ELANOUS_INSTALL_PREFIX?.trim();
   if (prefix) return prefix;
   return join(env.XDG_DATA_HOME?.trim() || join(home, '.local', 'share'), 'elanous');
 }
 
 /** 설치기가 PATH 에 넣는 폴더 — rg·codex 를 여기 두면 하니스가 PATH 로 찾는다. */
-export function staticToolBinDir(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
+export function staticToolBinDir(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
   return join(elanousDataRoot(env, home), 'bin');
 }
 

@@ -1,3 +1,4 @@
+import { readGraphFile } from '../../../../../src/graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
@@ -37,7 +38,7 @@ test('unresolved supervised graph is reported without leaking resource values', 
 
 test('repository agent.yaml expands its declared supervised graph', () => {
   const yaml = readFileSync('graphs/loop-agents/bottleneck-doctor/agent.yaml', 'utf8');
-  const graph = parse(readFileSync('graphs/triggers/bottleneck-doctor.yaml', 'utf8'));
+  const graph = readGraphFile('graphs/triggers/bottleneck-doctor.yaml');
   const result = canvasViewAdapter({ yaml, graphs: { 'bottleneck-doctor': graph }, expanded: ['bottleneck-doctor'] });
   expect(result?.id).toBe('bottleneck-doctor');
   expect(result?.graphs[0]?.id).toBe('bottleneck-doctor');

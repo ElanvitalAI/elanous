@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50819-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 LAND-REPAIR-50819",
+      "reason": "Fresh-host launch and measured review placement run through their real entrypoints; simulated landing holds stale, red and conflicted heads and admits a same-head green once."
+    }
+  }
+}

@@ -6,6 +6,14 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { policiesDir } from '../kit/ops-values/reader.js';
 import type { ComputerUseSupervisor } from '../graph-runner/capability-providers/computer-use-supervisor.js';
+import { bindRecipeBridge } from '../tool-runtime/desktop-browser-runtimes.js';
+
+/** Replay a product-recorded recipe through the selected desktop's authenticated door. */
+export async function replaySkydiveBrowserRecipe(input: { runId: string; recipe: string; spaceMember?: string; instance?: string }) {
+  const send = bindRecipeBridge(input.instance);
+  return send('desktop_browser_recipe', { runId: input.runId, recipe: input.recipe,
+    ...(input.spaceMember && { spaceMember: input.spaceMember }), skydive: true });
+}
 
 export type DesktopOS = 'windows' | 'macos';
 export type Step =

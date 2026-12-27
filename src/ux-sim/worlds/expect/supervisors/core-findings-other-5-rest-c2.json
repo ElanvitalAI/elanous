@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-OTHER-5-REST-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Mail intake runs canonical-main lineage and landing-blocking decisions; unrelated histories are RED without repair and GREEN after measured repair."
+    }
+  }
+}

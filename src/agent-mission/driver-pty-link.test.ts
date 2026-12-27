@@ -7,6 +7,9 @@ import type { PtyHandle } from '../pty-shell/registry.js';
 import type { AgentMissionDeps } from './driver.js';
 import { debug } from '../debug/log.js';
 import { ptyWebAddress } from '../cli/pty-web-address.js';
+import { useSignedInCodexAccount } from './codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 async function runFixture(termination: 'success' | 'cancelled', unavailable = false) {
   const dir = mkdtempSync(join(tmpdir(), 'mission-pty-link-'));

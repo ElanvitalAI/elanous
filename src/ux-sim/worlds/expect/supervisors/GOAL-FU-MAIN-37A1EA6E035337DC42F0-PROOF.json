@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-37A1EA6E035337DC42F0-PROOF": {
+      "expect": "green",
+      "reason": "Run the three real trigger tests, then exercise failed capsule retry with pinned file and simulated open PR harvest through the real conductor nodes.",
+      "greenSince": "FU-MAIN-37A1EA6E035337DC42F0"
+    }
+  }
+}

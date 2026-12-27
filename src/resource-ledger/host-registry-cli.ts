@@ -129,6 +129,7 @@ export function registerHostSubcommands(world: Command): void {
       ...(typeof o.health === 'string' ? { health: o.health } : {}),
       ...(typeof o.heartbeatAt === 'string' ? { lastHeartbeatAt: o.heartbeatAt } : {}),
       ...(typeof o.heartbeatSource === 'string' ? { lastHeartbeatSource: o.heartbeatSource } : {}),
+      ...(typeof o.restoreEta === 'string' ? { restoreEta: o.restoreEta } : {}),
       ...(typeof o.sanitizeAt === 'string' ? { lastSanitizeAt: o.sanitizeAt } : {}),
       ...(typeof o.sanitizeVerdict === 'string' ? { sanitizeVerdict: o.sanitizeVerdict } : {}),
       ...(typeof o.goldenImage === 'string' ? { goldenImage: o.goldenImage } : {}),
@@ -150,6 +151,7 @@ export function registerHostSubcommands(world: Command): void {
     .action(async (name: string, o: Record<string, unknown>) => write('tag', name, o));
   common(host.command('set <host>').description('GUARDIAN-only fields: health · heartbeat · sanitize · golden image · capacity')
     .option('--health <h>', 'ready · degraded · down · sanitizing · onboarding · retired').option('--heartbeat-at <iso>').option('--heartbeat-source <s>')
+    .option('--restore-eta <iso>', 'HEAL capability restoration ETA with --health sanitizing')
     .option('--sanitize-at <iso>').option('--sanitize-verdict <v>').option('--golden-image <id>').option('--capacity <k=v>', 'cores= memGb= memAvailGb= diskFreeGb= load1= (repeatable)', collect)
     .option('--cap <knob=v>', 'capacity knob (host-registry.yaml capacity_knobs · range-checked): load_line= min_free_cores= mem_reserve_gb= eligible.<purpose>=0|1 · <knob>=- back to the YAML default (repeatable)', collect)
     .option('--keep-hours <n>', 'the capacity rubric leaves these values alone for this long'))

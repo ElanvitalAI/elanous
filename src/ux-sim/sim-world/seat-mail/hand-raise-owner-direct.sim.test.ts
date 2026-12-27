@@ -43,6 +43,7 @@ test('seat-mail/HAND-RAISE-OWNER-DIRECT passes seeds 1..5 across legacy and grap
           },
           random: () => 0.5,
           device: () => { throw new Error('no devices'); },
+          readProduct: () => { throw new Error('Unexpected product read'); },
         };
         const out = await scenario.run(ctx);
         expect(out).toEqual({ ok: true });

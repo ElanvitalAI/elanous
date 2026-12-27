@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-BROWSER-BUILTIN-EXT-WORKER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The shipped worker starts with synthetic Mac and Windows chrome APIs without debugger, preserving the original ops checks; this does not establish real app log results.",
+      "productFiles": ["apps/browser-extension/service-worker.js"]
+    }
+  }
+}

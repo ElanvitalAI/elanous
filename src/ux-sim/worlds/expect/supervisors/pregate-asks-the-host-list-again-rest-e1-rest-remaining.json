@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-ASKS-THE-HOST-LIST-AGAIN-REST-E1-REST-REMAINING": {
+      "expect": "green",
+      "reason": "An empty placement is refused after one read and recorded as not measured.",
+      "greenSince": "0.4.29"
+    }
+  }
+}

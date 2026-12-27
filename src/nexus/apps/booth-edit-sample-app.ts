@@ -88,14 +88,15 @@ export function buildMaskPayload(
   height: number,
   strokes: readonly MaskBrushStroke[],
 ): { readonly strokeCount: number; readonly boundingBox: { minX: number; minY: number; maxX: number; maxY: number } } {
-  if (width <= 0 || height <= 0) throw new Error('image dimensions must be positive');
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) throw new Error('image dimensions must be positive integers');
   if (strokes.length === 0) throw new Error('at least one mask brush stroke is required');
   let minX = width;
   let minY = height;
   let maxX = 0;
   let maxY = 0;
   for (const s of strokes) {
-    if (s.radius <= 0) throw new Error('brush radius must be positive');
+    if (![s.x, s.y, s.radius].every(Number.isFinite) || s.radius <= 0
+        || s.x < 0 || s.x >= width || s.y < 0 || s.y >= height) throw new Error('brush stroke must be finite and inside the image');
     minX = Math.max(0, Math.min(minX, Math.floor(s.x - s.radius)));
     minY = Math.max(0, Math.min(minY, Math.floor(s.y - s.radius)));
     maxX = Math.min(width, Math.max(maxX, Math.ceil(s.x + s.radius)));
@@ -118,6 +119,18 @@ export async function runBoothEditWorkflow(input: {
   readonly orgId: string;
   readonly bucketKey: string;
 }): Promise<BoothEditWorkflowResult> {
+  if (input.strokes.length === 0) {
+    return {
+      mode: input.bridge ? 'desktop-bridge' : 'pwa-fallback',
+      notice: 'Nothing was painted.',
+      loadedFile: input.sourceRelativePath,
+      maskStrokeCount: 0,
+      editedImage: null,
+      glbModel: null,
+      savedProjectPath: null,
+      uploadedBucketKey: null,
+    };
+  }
   const instruction = input.instruction.trim();
   if (!instruction) throw new Error('edit instruction must be non-empty');
 

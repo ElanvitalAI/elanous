@@ -15,6 +15,7 @@ test('one weekly reaction benchmark table from the registered CLI', async () => 
       universeRoot: root, scenarioId: scene.id, seed: 1,
       world: 'ops', engine: 'legacy', random: () => 0.5,
       device: () => { throw new Error('This scene uses no devices'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder: { ...recorder, event: (name, data) => { recorder.event(name, data); events.push(data); } },
     })).toEqual({ ok: true });
     expect(events).toEqual([{ tables: 1, samples: 2 }]);

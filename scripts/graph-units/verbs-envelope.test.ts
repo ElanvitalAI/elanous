@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { oldFormText } from '../../src/graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,23 +13,23 @@ const dir = new URL('../../graphs/units/verbs/', import.meta.url);
 test('verb unit YAML declares versioned contracts and all exits without invoking a runner', () => {
   for (const file of ['make-doc.yaml', 'verify.yaml']) {
     const source = readFileSync(new URL(file, dir), 'utf8');
-    expect(parseGraphTemplateYaml(source, file).errors).toEqual([]);
+    expect(parseGraphTemplateYaml(source, file, fileURLToPath(new URL(file, dir))).errors).toEqual([]);
   }
-  const makeDoc = parseGraphTemplateYaml(readFileSync(new URL('make-doc.yaml', dir), 'utf8'), 'make-doc.yaml').template!;
+  const makeDoc = parseGraphTemplateYaml(readFileSync(new URL('make-doc.yaml', dir), 'utf8'), 'make-doc.yaml', fileURLToPath(new URL('make-doc.yaml', dir))).template!;
   expect(makeDoc.graphId).toBe('verb-make-doc');
   expect(makeDoc.version).toBe(1);
   expect(makeDoc.unit?.inputs).toEqual(['ask', 'context', 'prior']);
   expect(makeDoc.unit?.outputs).toEqual(['result', 'evidence']);
   expect(makeDoc.unit?.exits).toEqual(['done', 'rework', 'needs-human', 'failed']);
-  expect(readFileSync(new URL('make-doc.yaml', dir), 'utf8')).toMatch(/node_id: failed, kind: observe, recipe: 'cmd:make-doc-output'/);
-  const verify = parseGraphTemplateYaml(readFileSync(new URL('verify.yaml', dir), 'utf8'), 'verify.yaml').template!;
+  expect(makeDoc.nodes.find(node => node.nodeId === 'failed')).toMatchObject({ kind: 'observe', recipe: 'cmd:make-doc-output' });
+  const verify = parseGraphTemplateYaml(readFileSync(new URL('verify.yaml', dir), 'utf8'), 'verify.yaml', fileURLToPath(new URL('verify.yaml', dir))).template!;
   expect(verify.graphId).toBe('verb-verify');
   expect(verify.version).toBe(1);
   expect(verify.unit?.inputs).toEqual(['ask', 'context', 'prior']);
   expect(verify.unit?.outputs).toEqual(['result', 'evidence']);
   expect(verify.unit?.exits).toEqual(['done', 'rework', 'needs-human', 'failed']);
   expect(verify.edges.find(edge => edge.from === 'review')?.map).toEqual({ pass: 'done', fail: 'rework-loop', rework: 'rework', 'needs-human': 'needs-human', failed: 'failed' });
-  expect(readFileSync(new URL('verify.yaml', dir), 'utf8')).toMatch(/node_id: failed, kind: observe, recipe: 'cmd:verify-output-failed'/);
+  expect(verify.nodes.find(node => node.nodeId === 'failed')).toMatchObject({ kind: 'observe', recipe: 'cmd:verify-output-failed' });
 });
 
 test('make-doc envelope adapts context metadata and uses ask for a missing or blank goal', () => {
@@ -102,11 +104,11 @@ test('MAKE-DOC-UNIT-EXIT-MISSING: research-report preserves the complete make-do
   try {
     mkdirSync(units, { recursive: true });
     for (const unit of ['research', 'make-doc', 'verify']) {
-      writeFileSync(join(units, `verb-${unit}.yaml`), readFileSync(new URL(`graphs/units/verbs/${unit}.yaml`, sourceRoot), 'utf8'));
+      writeFileSync(join(units, `verb-${unit}.yaml`), oldFormText(readFileSync(new URL(`graphs/units/verbs/${unit}.yaml`, sourceRoot), 'utf8'), fileURLToPath(new URL(`graphs/units/verbs/${unit}.yaml`, sourceRoot))));
     }
     writeFileSync(join(units, 'recipes.yaml'), readFileSync(new URL('graphs/units/verbs/recipes.yaml', sourceRoot), 'utf8'));
     writeFileSync(join(root, 'recipes.yaml'), '{}\n');
-    writeFileSync(graph, readFileSync(new URL('graphs/work/research-report.yaml', sourceRoot), 'utf8'));
+    writeFileSync(graph, oldFormText(readFileSync(new URL('graphs/work/research-report.yaml', sourceRoot), 'utf8'), fileURLToPath(new URL('graphs/work/research-report.yaml', sourceRoot))));
 
     const template = parseGraphTemplateYaml(readFileSync(graph, 'utf8'), graph).template!;
     for (const terminal of ['done', 'failed']) {

@@ -10,16 +10,22 @@
 # capacity) · subgraph (autopsy@1) · hitl (card — the OP step) · gate (minutes · done). Handlers = src/kit/pipeline-council/node.ts.
 # 세 얼굴: 관측 = <stateRoot>/cos/council/minutes.jsonl ⊕ last-tick.json · 판단 근거 = the policy signals ⊕ liaison-map rnr A ·
 #   수복과 인계 = rx.jsonl (elan-ledger Rx rows) ⊕ owner mail ⊕ ladder mail ⊕ OP card ⊕ stage-capacity desired row. No shadow mode.
-graph_id: pipeline-council
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: pipeline-council
+  version: 1.0.0
+  layer: flow
+  purpose: TC 파이프라인 회의 — 막힌 단계 1~3개에 실제 조치 · 20분 뒤 확인
+cap: L3
 supervisors:
-  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair, hitl] }
-  - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [repair] }
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [ repair, hitl ] }
+  - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [ repair ] }
 loop:
   title: TC 파이프라인 회의 — 막힌 단계 1~3개에 실제 조치 · 20분 뒤 확인
   managed_by: trigger-registry
   description: "매시 TC 주재(COS 는 표·기록·기한 추적): 단계표(준비칸→claim→구현→PR→리뷰→pregate→판정→착지) → 맨 앞 빨강 1개 → rnr 주인에게 처방 원장 행 ⊕ 깨움 · 지난 처방 재측정(안 줄면 상향) · 상한 묶인 단계 = COS 단계 상한 문"
-  owner: TC   # chair · COS prepares the table, writes the minutes and follows the deadlines
+  owner: TC # chair · COS prepares the table, writes the minutes and follows the deadlines
   trigger:
     cron: '7 * * * *'
   goal:
@@ -28,90 +34,80 @@ loop:
   failure:
     goal_deadline_min: 20
     max_attempts: 2
-    backoff_sec: [120]
-entry_node: gather
-terminal_nodes: [done, failed]
+    backoff_sec: [ 120 ]
+entry: gather
+terminal: [ done, failed ]
 nodes:
-  - { node_id: gather, kind: observe, recipe: 'cmd:pipeline-council-node', input: { operation: gather }, max_visits: 1 }
+  - { id: gather, type: observe, recipe: 'cmd:pipeline-council-node', with: { operation: gather }, max_visits: 1 }
   # CORE4-COUNCIL-WHOLE-BOARD (대표 12-17 03:1x): the whole board (board@1) is read before any judgement · a judgement contradiction
   # (refused-while-idle · organs-disagree · per-host-slot-cap · ledger-split · rx-owner-no-body) → the board is read whole AGAIN and only
   # what both reads saw is a judgement input · the board id rides every Rx row and the minutes · core4 = the four organs' shares.
-  - { node_id: board, kind: observe, recipe: 'cmd:pipeline-council-node', input: { operation: board }, max_visits: 1 }
-  - node_id: board-gate
-    kind: decision
-    recipe: none
+  - { id: board, type: observe, recipe: 'cmd:pipeline-council-node', with: { operation: board }, max_visits: 1 }
+  - id: board-gate
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [recheck, review]
+      choices: [ recheck, review ]
       rules:
         - { when: 'board_judgement >= 1', choice: recheck, rationale: 'the board names a contradiction — re-read the whole board before judging (판 전체 재확인)' }
       default_choice: review
-  - { node_id: board-recheck, kind: observe, recipe: 'cmd:pipeline-council-node', input: { operation: board-recheck }, max_visits: 1 }
-  - { node_id: review, kind: judge, recipe: 'cmd:pipeline-council-node', input: { operation: review }, max_visits: 1 }
-  - node_id: ladder
-    kind: decision
-    recipe: none
+  - { id: board-recheck, type: observe, recipe: 'cmd:pipeline-council-node', with: { operation: board-recheck }, max_visits: 1 }
+  - { id: review, type: judge, recipe: 'cmd:pipeline-council-node', with: { operation: review }, max_visits: 1 }
+  - id: ladder
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [autopsy, card, route]
+      choices: [ autopsy, card, route ]
       rules:
         - { when: 'autopsy_due >= 1', choice: autopsy, rationale: 'an Rx climbed the whole ladder without going down — classify before the OP card' }
         - { when: 'op_step >= 1', choice: card, rationale: 'an Rx reached the OP step' }
       default_choice: route
-  - node_id: autopsy
-    kind: subgraph
-    recipe: none
+  - id: autopsy
+    type: subgraph
     call: autopsy@1
     max_visits: 1
     budget: { inner_steps: 2 }
-    input: { ask: 'Diagnose why a prescription climbed the whole ladder and its number did not go down', context: { graph: pipeline-council } }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - { node_id: card, kind: hitl, recipe: 'cmd:pipeline-council-node', input: { operation: card }, max_visits: 1 }
-  - node_id: route
-    kind: decision
-    recipe: none
+    with: { ask: 'Diagnose why a prescription climbed the whole ladder and its number did not go down', context: { graph: pipeline-council } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - { id: card, type: hitl, recipe: 'cmd:pipeline-council-node', with: { operation: card }, max_visits: 1 }
+  - id: route
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [clear, cause, prescribe]
+      choices: [ clear, cause, prescribe ]
       rules:
         - { when: 'gather_red_stages == 0', choice: clear, rationale: 'no red stage — minutes only' }
         - { when: 'gather_tie >= 1', choice: cause, rationale: 'two red signals in the front-most red stage — pick the cause' }
       default_choice: prescribe
-  - node_id: cause
-    kind: decision
-    recipe: none
+  - id: cause
+    type: decision
     max_visits: 1
     decision:
       mode: llm
-      choices: [front, alternate]
+      choices: [ front, alternate ]
       prompt: >-
-        COS chairs the hourly pipeline council. The front-most red stage has two or more red signals (gather_board holds
-        every stage with its number, target and queue, then the signals: id, values, depth = how far into red, and which signal each
-        choice stands for; «unknown» was not measured and is no evidence). front = prescribe the first declared red signal of that stage; alternate = the second.
-        Choose alternate only when the second signal is the upstream cause of the first (for example hands not getting work explains
-        idle hands; an upgrade stall explains empty trains). When unsure choose front.
-  - { node_id: prescribe, kind: agent, recipe: 'cmd:pipeline-council-node', input: { operation: prescribe }, max_visits: 1 }
-  - node_id: cap
-    kind: decision
-    recipe: none
+        COS chairs the hourly pipeline council. The front-most red stage has two or more red signals (gather_board holds every stage with its number, target and queue, then the signals: id, values, depth = how far into red, and which signal each choice stands for; «unknown» was not measured and is no evidence). front = prescribe the first declared red signal of that stage; alternate = the second. Choose alternate only when the second signal is the upstream cause of the first (for example hands not getting work explains idle hands; an upgrade stall explains empty trains). When unsure choose front.
+  - { id: prescribe, type: agent, recipe: 'cmd:pipeline-council-node', with: { operation: prescribe }, max_visits: 1 }
+  - id: cap
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [capacity, minutes]
+      choices: [ capacity, minutes ]
       rules:
         - { when: 'capacity_bound == true', choice: capacity, rationale: 'the prescribed stage is cap-bound — COS decides the stage cap, GUARDIAN executes' }
       default_choice: minutes
-  - { node_id: capacity, kind: agent, recipe: 'cmd:pipeline-council-node', input: { operation: capacity }, max_visits: 1 }
-  - { node_id: core4, kind: agent, recipe: 'cmd:pipeline-council-node', input: { operation: core4 }, max_visits: 1 }
-  - { node_id: minutes, kind: gate, recipe: 'cmd:pipeline-council-node', input: { operation: minutes }, max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: capacity, type: agent, recipe: 'cmd:pipeline-council-node', with: { operation: capacity }, max_visits: 1 }
+  - { id: core4, type: agent, recipe: 'cmd:pipeline-council-node', with: { operation: core4 }, max_visits: 1 }
+  - { id: minutes, type: gate, recipe: 'cmd:pipeline-council-node', with: { operation: minutes }, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: gather, on: outcome, map: { ok: board, fail: failed, error: failed } }
-  - { from: board, on: outcome, map: { ok: board-gate, fail: review, error: review } }   # a board that cannot be read never stops the meeting
+  - { from: board, on: outcome, map: { ok: board-gate, fail: review, error: review } } # a board that cannot be read never stops the meeting
   - { from: board-gate, on: outcome, map: { recheck: board-recheck, review: review, failed: review, hitl: review } }
   - { from: board-recheck, on: outcome, map: { ok: review, fail: review, error: review } }
   - { from: review, on: outcome, map: { ok: ladder, fail: failed, error: failed } }

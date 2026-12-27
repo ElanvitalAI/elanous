@@ -348,6 +348,8 @@ export interface ProposalSweepPorts extends ProposalPorts {
   hqLaneText?(): string | null;
   /** FLEET-NO-PUSH-FOREIGN-PR: one comment on a PR (the proposal note on the owner's PR) · true = posted */
   prComment?(pr: number, body: string): boolean;
+  /** Existing comment bodies on a PR, used to detect comments already posted before a crash · null = unread */
+  prComments?(pr: number): readonly string[] | null;
 }
 export interface ProposalPorts {
   alertOversize?(pr: number, head: string, message: string): boolean;

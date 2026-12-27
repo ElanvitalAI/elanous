@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ONE-PAGE-RESULT-WITHOUT-GOAL-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real draft route sends a cafe page and a poster to chat without a brain call while multi-step, multi-piece and price requests remain goals."
+    }
+  }
+}

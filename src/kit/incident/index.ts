@@ -233,14 +233,14 @@ const backupsOf = (io: Pick<IncidentIo, 'policy'>): readonly string[] => io.poli
  *  whole ledger once) — a loop-agent tick reports its own delta (last-tick budget.actSteps.incidentReads) · observation only. */
 const readStats = { n: 0, ms: 0 };
 export const incidentReadStats = (): { readonly n: number; readonly ms: number } => ({ ...readStats });
-export const readIncidents = (io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): Incident[] => {
+export const readIncidents = (io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): Incident[] => readIncidentsWithTally(io, readTally(io));
+function readIncidentsWithTally(io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>, tally: TallyFile): Incident[] {
   const t0 = performance.now();
   try {
-    const tally = readTally(io);
     return readCases(io.stateRoot, domainOf(io as IncidentIo), 5000, backupsOf(io)).map(asIncident).filter((x): x is Incident => x !== null).map(i => withTally(i, tally[i.key]));
   }
   finally { readStats.n += 1; readStats.ms += performance.now() - t0; }
-};
+}
 
 // ── WORK-STIMULUS-FLOOD-CAP · in-place merge tally ───────────────────────────────────────────────────────────────────
 // 12-15: `flood:WORK-STIMULUS-PULL` took one ledger row per repeat detection (57,913 notes · 36 MB). A repeat of an open incident is
@@ -250,7 +250,11 @@ export const readIncidents = (io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'dom
 interface TallyEntry { readonly at: string; readonly count: number; readonly lastAt: string; readonly rowCount: number; readonly folded?: Folded; readonly mergeMeta?: Partial<IncidentMeta>; readonly step?: number }
 type TallyFile = Record<string, TallyEntry>;
 const tallyPath = (io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): string => join(io.stateRoot, 'incidents', `${domainOf(io as IncidentIo)}.tally.json`);
+let tallyReads = 0;
+/** Process-wide count of tally reads, including failed reads. */
+export const incidentTallyReads = (): number => tallyReads;
 function readTally(io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): TallyFile {
+  tallyReads += 1;
   try {
     const v = JSON.parse(readFileSync(tallyPath(io), 'utf8')) as unknown;
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('incident tally is not an object');
@@ -285,8 +289,7 @@ function foldedDetail(by: string, f: Folded): string {
   return `${by} 가 같은 종류의 미해결 사건을 쥔 채 새 감지를 올린다(접음) · 최신 ${f.newest.slice(0, 120)} ${f.at} · 접힌 수 ${kinds}`;
 }
 /** In-lock: atomically replace counter entries. Open incidents retain their counters regardless of age. */
-function applyTally(io: IncidentIo, sets: ReadonlyMap<string, TallyEntry>, _now: Date): boolean {
-  const file = readTally(io);
+function applyTally(io: IncidentIo, sets: ReadonlyMap<string, TallyEntry>, file: TallyFile): boolean {
   // Open incidents may outlive the retention window; their merge metadata is authoritative.
   const next: TallyFile = { ...file };
   for (const [k, v] of sets) next[k] = v;
@@ -395,7 +398,7 @@ function fileVersion(path: string): string | undefined {
 }
 
 /** Plan and serialize outside the lock. A changed ledger invalidates the plan before any append. */
-function transact<T>(io: IncidentIo, plan: (current: readonly Incident[], append: (row: CaseRow) => number, count?: (key: string, entry: TallyEntry) => void) => (written: readonly boolean[]) => T, busy: T, now: Date = new Date()): T {
+function transact<T>(io: IncidentIo, plan: (current: readonly Incident[], append: (row: CaseRow) => number, count: (key: string, entry: TallyEntry) => void, tally: TallyFile) => (written: readonly boolean[]) => T, busy: T): T {
   const domain = domainOf(io);
   const path = casePath(io.stateRoot, domain);
   const lock = ledgerLock(io.stateRoot, domain);
@@ -404,7 +407,8 @@ function transact<T>(io: IncidentIo, plan: (current: readonly Incident[], append
     const version = `${fileVersion(path)}|${fileVersion(tallyPath(io))}`;
     const lines: string[] = [];
     const counted = new Map<string, TallyEntry>();
-    const finish = plan(readIncidents(io), row => lines.push(JSON.stringify(auditRow(CASE_SCHEMA, { ...row }))) - 1, (key, entry) => { counted.set(key, entry); });
+    const tally = readTally(io);
+    const finish = plan(readIncidentsWithTally(io, tally), row => lines.push(JSON.stringify(auditRow(CASE_SCHEMA, { ...row }))) - 1, (key, entry) => { counted.set(key, entry); }, tally);
     if (!lines.length && !counted.size) return finish([]);
     const committed = withLock<{ written: boolean[] | null } | null>(lock, { ...io.policy, lockWaitMs: Math.max(0, until - performance.now()) },
       () => {
@@ -415,7 +419,7 @@ function transact<T>(io: IncidentIo, plan: (current: readonly Incident[], append
           written.push(ok);
           if (!ok) break; // Later rows may depend on an earlier card or transition.
         }
-        if (counted.size && written.length === lines.length && written.every(Boolean) && !applyTally(io, counted, now)) return { written: null };
+        if (counted.size && written.length === lines.length && written.every(Boolean) && !applyTally(io, counted, tally)) return { written: null };
         return { written };
       },
       () => ({ written: null }));
@@ -485,11 +489,11 @@ function noticeKey(inc: Pick<Incident, 'key' | 'detectedAt'>, step: number): str
   return `incident:${inc.key}:${inc.detectedAt}:${step}`;
 }
 
-function noticeFor(p: IncidentPolicy, inc: { key: string; owner: string; meta: IncidentMeta; detectedAt: string }, step: number, climbed: boolean): IncidentNotice {
+function noticeFor(p: IncidentPolicy, inc: Incident, step: number, climbed: boolean, crownDecides?: (i: Incident) => boolean): IncidentNotice {
   const role = p.ladder[step]!;
   const to = addressAt(p, step, inc.owner, inc.meta.coordinator);
   const next = nextStep(p, step, inc.owner, inc.meta.coordinator);
-  const nextTo = next === null ? null : addressAt(p, next, inc.owner, inc.meta.coordinator);
+  const nextTo = next === null || (p.ladder[next] === 'crown' && crownDecides && !crownDecides(inc)) ? null : addressAt(p, next, inc.owner, inc.meta.coordinator);
   const who = inc.meta.ownerBasis === 'coordinator-fallback' ? `책임자 없는 감지(${inc.meta.detectors[0]}) → 조율자 ${inc.owner}` : `책임자 ${inc.owner}`;
   const dedupeKey = noticeKey(inc, step);
   const head = `[사건 ${inc.key} · ${inc.meta.severity}${climbed ? ` · 상향 ${step}/${p.ladder.length - 1} ${role}` : ''}]`;
@@ -544,8 +548,8 @@ export function raise(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult
  *  times, and took 256 s of the fed snapshot's 300 s limit: the KPI snapshot was stale for nine hours. */
 export function raiseAll(io: IncidentIo, inputs: readonly RaiseInput[], now: Date): RaiseResult[] {
   if (!inputs.length) return [];
-  const results = transact<RaiseResult[]>(io, (current, append, count) => {
-    const all = [...current]; const at = new Map(all.map((i, n) => [i.key, n])); const tally = readTally(io);
+  const results = transact<RaiseResult[]>(io, (current, append, count, snapshot) => {
+    const all = [...current]; const at = new Map(all.map((i, n) => [i.key, n])); const tally = { ...snapshot };
     let rows = 0;
     const add = (row: CaseRow): number => { const n = append(row); rows = n + 1; return n; };
     const tallied = (key: string, entry: TallyEntry): void => { tally[key] = entry; count?.(key, entry); };
@@ -556,7 +560,7 @@ export function raiseAll(io: IncidentIo, inputs: readonly RaiseInput[], now: Dat
       return finish;
     });
     return written => finishes.map(finish => finish(written));
-  }, inputs.map(() => ({ incident: null, outcome: 'refused', notices: [], error: 'ledger busy' })), now);
+  }, inputs.map(() => ({ incident: null, outcome: 'refused', notices: [], error: 'ledger busy' })));
   const news = results.filter(r => r.incident && r.notices.length);
   if (news.length) {
     sendNotices(io, news.flatMap(r => r.notices), now);
@@ -570,8 +574,8 @@ function announce(io: IncidentIo, inc: Incident): void {
 }
 
 function raiseWithDelivery(io: IncidentIo, input: RaiseInput, now: Date, deliver: (send: () => void) => void): RaiseResult {
-  const result = transact<RaiseResult>(io, (current, append, count) => planRaise(io, input, now, current, append, count),
-    { incident: null, outcome: 'refused', notices: [], error: 'ledger busy' }, now);
+  const result = transact<RaiseResult>(io, (current, append, count, tally) => planRaise(io, input, now, current, append, count, tally),
+    { incident: null, outcome: 'refused', notices: [], error: 'ledger busy' });
   const inc = result.incident;
   if (inc && result.notices.length) deliver(() => {
     sendNotices(io, result.notices, now);
@@ -605,6 +609,7 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
     const meta: Partial<IncidentMeta> = { count: total, lastSeenAt: at, ...(episode !== undefined ? { episode } : {}),
       detectors: newDetector ? [...cur.meta.detectors, input.by] : cur.meta.detectors,
       severity: sharper ? severity : cur.meta.severity, deadlineAt: deadline,
+      ...(input.key.startsWith('elan-contradiction:') ? { detail: input.detail.slice(0, 400) } : {}),
       ...(input.actionRequired || cur.meta.actionRequired ? { actionRequired: true } : {}) };
     count(cur.key, { at: cur.detectedAt, count: total, lastAt: at, rowCount: tallied?.rowCount ?? cur.meta.count,
       mergeMeta: meta, step: cur.meta.step });
@@ -613,7 +618,13 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
   // flood guard: a detector with too many unresolved incidents folds a further key of a kind it already holds into one roll-up incident.
   // A kind it does not hold yet opens under its own name: twelve old faults must not mute a new one (12-22: 15 of 17 detectors were muted).
   const mine = input.key.startsWith('flood:') ? [] : all.filter(i => i.state !== 'resolved' && i.meta.detectors[0] === input.by && !i.key.startsWith('flood:'));
-  const kinds = mine.length >= p.flood.openPerDetectorMax ? new Set(mine.map(i => incidentKind(i.key))) : null;
+  // Only repeat observations within the quiet-episode window contribute to the flood threshold.
+  // Kinds still come from all open incidents, independently of their recent activity.
+  const recent = mine.filter(i => {
+    const seen = i.meta.lastSeenAt && Date.parse(i.meta.lastSeenAt);
+    return typeof seen === 'number' && Number.isFinite(seen) && seen <= now.getTime() && seen >= now.getTime() - p.merge.episodeGapMin * 60_000;
+  });
+  const kinds = recent.length >= p.flood.openPerDetectorMax ? new Set(mine.map(i => incidentKind(i.key))) : null;
   if (kinds && (kinds.has(incidentKind(input.key)) || kinds.size >= p.flood.openKindsPerDetectorMax)) {
     const key = `flood:${input.by}`;
     const open = all.find(i => i.key === key && i.state !== 'resolved');
@@ -642,7 +653,7 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
   const prior = all.find(i => i.key === input.key);
   const inc: Incident = { key: input.key, state: 'detected', owner, detectedAt: at, updatedAt: at, meta,
     history: [...(prior?.history ?? []), { state: 'detected', at, by: input.by, why }] };
-  const notice = noticeFor(p, inc, 0, false);
+  const notice = noticeFor(p, inc, 0, false, io.crownDecides);
   const pendingNotices = io.notify ? [notice] : [];
   const row = append({ domain, id: inc.key, state: inc.state, at, subject: input.detail.slice(0, 160), owner,
     slaMin: clock, by: input.by, why, refs: input.refs, meta: { ...meta, pendingNotices } });
@@ -706,7 +717,7 @@ function planTick(io: IncidentIo, now: Date, current: readonly Incident[], only:
     for (const i of selected) {
       if (i.state === 'resolved') continue;
       const keys = [noticeKey(i, i.meta.step), noticeKey(i, p.ladder.indexOf('crown'))];
-      const notices = i.meta.pendingNotices?.filter(n => n.key === i.key && keys.includes(n.dedupeKey));
+      const notices = i.meta.pendingNotices?.filter(n => n.key === i.key && keys.some(key => n.dedupeKey === key || n.dedupeKey.startsWith(`${key}:handoff:`)));
       if (notices?.some(n => n.kind === 'card')) {
         if (awaitingClosure(i)) continue;
         if (io.crownDecides && !io.crownDecides(i)) { toOwner.push(i); continue; }
@@ -747,7 +758,7 @@ function planTick(io: IncidentIo, now: Date, current: readonly Incident[], only:
     // the top holder of the ladder (the CEO card · or eln OP on a ladder without crown) = escalated: no clock above it
     const top = nextStep(p, step, i.owner, i.meta.coordinator) === null;
     const state = role === 'crown' || top ? 'escalated' : i.state;
-    const notice = fold ? undefined : noticeFor(p, { ...i, meta: { ...i.meta, ...meta } }, step, true);
+    const notice = fold ? undefined : noticeFor(p, { ...i, meta: { ...i.meta, ...meta } }, step, true, io.crownDecides);
     const row = append({ id: i.key, domain, state, ...(state === i.state ? { note: true } : {}),
       at: now.toISOString(), by: 'incident:clock', why: fold ? `${why} · CEO card folded into ${fold} (${det} already carded ${prior.length} in 1 h)` : why,
       meta: { ...meta, ...(notice && io.notify ? { pendingNotices: [notice] } : {}) } });
@@ -802,6 +813,31 @@ function withdrawResolvedCards(io: IncidentIo, incidents: readonly Incident[]): 
   }
 }
 
+/** Hand an open incident back to the owner rung in one serialized ledger append. */
+export function changeOwner(io: IncidentIo, key: string, m: { owner: string; deadlineAt: string; by: string; why: string }, now: Date): Incident | null {
+  const date = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|([+-])(\d{2}):(\d{2}))$/iu.exec(m.deadlineAt);
+  if (!date) return null;
+  const year = Number(date[1]); const month = Number(date[2]); const day = Number(date[3]);
+  const hour = Number(date[4]); const minute = Number(date[5]); const second = Number(date[6] ?? 0);
+  const zoneHour = Number(date[8] ?? 0); const zoneMinute = Number(date[9] ?? 0);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const deadline = Date.parse(m.deadlineAt);
+  if (month < 1 || month > 12 || day < 1 || day > days[month - 1]! || hour > 23 || minute > 59 || second > 59 || zoneHour > 14 || zoneMinute > 59 || (zoneHour === 14 && zoneMinute !== 0) || !m.owner.trim() || !m.why.trim() || !Number.isFinite(deadline) || !Number.isFinite(now.getTime()) || deadline <= now.getTime()) return null;
+  return transact<Incident | null>(io, (current, append) => {
+    const cur = current.find(i => i.key === key);
+    if (!cur || (cur.state !== 'detected' && cur.state !== 'acting')) return () => null;
+    const at = now.toISOString();
+    const why = `owner ${cur.owner} → ${m.owner}: ${m.why}`;
+    const handoff = { step: 0, holder: m.owner, deadlineAt: new Date(m.deadlineAt).toISOString(), coordinator: coordinatorOf(io.policy, m.owner), ownerBasis: 'named' as const };
+    const notice = noticeFor(io.policy, { ...cur, owner: m.owner, meta: { ...cur.meta, ...handoff } }, 0, false, io.crownDecides);
+    const pendingNotices = cur.meta.pendingNotices?.length ? [{ ...notice, dedupeKey: `${notice.dedupeKey}:handoff:${cur.history.length}` }] : [];
+    const meta = { ...handoff, pendingNotices };
+    const row = append({ id: key, domain: domainOf(io), state: cur.state, at, by: m.by, why, note: true, owner: m.owner, meta });
+    return written => written[row] ? { ...cur, owner: m.owner, updatedAt: at, meta: { ...cur.meta, ...meta }, history: [...cur.history, { state: cur.state, at, by: m.by, why, note: true }] } : null;
+  }, null);
+}
+
 /** Close an incident (its fault is normal again). Unknown / already resolved → null. */
 export function resolve(io: IncidentIo, key: string, m: { by: string; why: string }, now: Date): Incident | null {
   const inc = transact<Incident | null>(io, (current, append) => planResolve(io, current.find(i => i.key === key), m, now, append), null);
@@ -811,8 +847,13 @@ export function resolve(io: IncidentIo, key: string, m: { by: string; why: strin
 }
 function planResolve(io: IncidentIo, cur: Incident | undefined, m: { by: string; why: string }, now: Date, append: (row: CaseRow) => number): (written: readonly boolean[]) => Incident | null {
   if (!cur || cur.state === 'resolved') return () => null;
+  const why = typeof m.why === 'string' ? m.why.trim() : '';
+  if (!why) return () => null;
+  const noAction = /(?:^|[·\n;])\s*(?:행동\s*=\s*)?(?:행동\s*없음|no\s*action|none)\s*(?=$|[·\n;—])/iu.test(why);
+  const reason = /(?:^|[·\n;—])\s*(?:사유|reason)\s*[:=]\s*([^·\n;—]+)/iu.exec(why)?.[1]?.trim();
+  if (noAction && !reason) return () => null;
   const at = now.toISOString();
-  const move = { ...m, at, state: 'resolved' as const };
+  const move = { ...m, why, at, state: 'resolved' as const };
   const meta: Partial<IncidentMeta> = { pendingNotices: [] };
   const row = append({ id: cur.key, domain: domainOf(io), ...move, meta });
   return written => written[row] ? { ...cur, state: move.state, updatedAt: at, meta: { ...cur.meta, ...meta }, history: [...cur.history, move] } : null;

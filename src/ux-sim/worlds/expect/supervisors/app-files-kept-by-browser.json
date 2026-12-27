@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-FILES-KEPT-BY-BROWSER": {
+      "expect": "green",
+      "reason": "Real relay and serving code: files come once, an old window keeps its own files after an update, a new opening is the new version as a whole.",
+      "greenSince": "2026-12-26 APP-FILES-KEPT-BY-BROWSER"
+    }
+  }
+}

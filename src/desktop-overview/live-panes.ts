@@ -6,6 +6,10 @@
 import { execFile } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { nexusRootDir } from '../nexus/paths.js';
+import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { DesktopPaneSource } from '../nexus/api/desktop-overview-route.js';
@@ -22,7 +26,17 @@ export function desktopPaneSpawnEnv(terminalId: string): Record<string, string> 
   let events: Record<string, string> | null = null;
   try {
     const socket = ensureDesktopPaneEventHost(effectiveInstanceRoot(), loadDesktopOverviewPolicy().panes.childrenKept,
-      () => listAllPreviewTerminals().filter((entry) => entry.isAlive).map((entry) => entry.terminalId));
+      () => listAllPreviewTerminals().filter((entry) => entry.isAlive).map((entry) => entry.terminalId), undefined, {
+        appendEvent(event) {
+          try {
+            const store = new WorkerRegistryStore(join(nexusRootDir(), 'worker-registry.sqlite'), undefined, { worldLedgerPath: resourceLedgerPath() });
+            try { return store.appendEvent(event); } finally { store.close(); }
+          } catch (error) {
+            debug.log('desktop.overview', 'worker-event-log-failed', { error: String(error) });
+            throw error;
+          }
+        },
+      });
     events = desktopPaneEventEnv(terminalId, socket);
   } catch { events = null; }
   return withDesktopMarker(events);

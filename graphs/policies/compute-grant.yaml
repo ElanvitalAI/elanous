@@ -56,6 +56,9 @@ relay:
 # (https://<relay>/g/<code>) always wins. null = no default (people are asked for the link). Kept apart from relay.public_base,
 # which is the address THIS host's relay hands out — a sharer's own loopback relay must not start pointing people elsewhere.
 redeem:
+  # How long a code's own calls (preview · redeem · badge · release) wait for the whole answer. After it the button works again and
+  # the same code can be entered again: the retry key is kept, so the relay hands back the same seat. Never applied to paid runs.
+  timeout_ms: 45000
   default_relay: https://grant.elanous.ai # the hosted class relay (live 12-10 · /v1/grant/preview answers unknown-code with 404)
 
 # ATELIER-VIDEO-RECOVER — paid video recovery window, attempt cap, and stale polling lease.
@@ -249,7 +252,9 @@ worker:
   task_name: ElanousPullWorker
   key_file: device-key.dpapi
   token_file: brain-token
-  run_dirs: { linux: /run/elanous, win32: 'Elanous\run' }
+  # SPOT-OUTBOUND-ONLY-WORKER repair (12-26) — darwin joins the outbound-only fleet: the run dir sits under HOME
+  # (the ~/.elanous state-root convention), mirroring win32's LOCALAPPDATA join; workerRunDir refuses a bad HOME by name.
+  run_dirs: { linux: /run/elanous, win32: 'Elanous\run', darwin: '.elanous/run' }
   bodies: [codex, claude, agy]
   max_capabilities: 32
   capability_chars: 64

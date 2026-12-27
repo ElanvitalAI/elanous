@@ -1,0 +1,12 @@
+keys:
+  fleet-spot-kpi.yaml#short_hours: { type: int, min: 1, max: 24, owner: TC }
+  fleet-spot-kpi.yaml#long_hours: { type: int, min: 1, max: 168, owner: TC }
+  fleet-spot-kpi.yaml#max_age_min: { type: int, min: 1, max: 1440, owner: TC }
+  fleet-spot-kpi.yaml#tail_bytes: { type: int, min: 1024, max: 67108864, owner: TC }
+  fleet-spot-kpi.yaml#backlog_n: { type: int, min: 0, max: 100000, owner: TC }
+  fleet-spot-kpi.yaml#ready_m: { type: int, min: 0, max: 10000, owner: GUARDIAN }
+  fleet-spot-kpi.yaml#advised_idle_n: { type: int, min: 0, max: 1000, owner: GUARDIAN }
+  fleet-spot-kpi.yaml#idle_pct: { type: number, min: 0, max: 100, owner: GUARDIAN }
+  fleet-spot-kpi.yaml#idle_over_min: { type: int, min: 1, max: 1440, owner: GUARDIAN }
+  fleet-spot-kpi.yaml#idle_over_limit_max: { type: int, min: 0, max: 1000, owner: GUARDIAN }
+  fleet-spot-kpi.yaml#unjustified_ondemand_hours_max: { type: number, min: 0, max: 10000, owner: GUARDIAN }

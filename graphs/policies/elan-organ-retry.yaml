@@ -5,6 +5,8 @@ generation_stale_s: 7200
 retry:
   backoff_s: 30
   max_per_unit: 3
+  # No brain for the part now: it waits this long and asks again. That is nobody's decision and no failure of the part.
+  brain_wait_s: 600
 stop:
   grace_s: 60
   kill_wait_ms: 2000

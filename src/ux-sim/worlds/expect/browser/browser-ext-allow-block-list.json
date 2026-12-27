@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-EXT-ALLOW-BLOCK-LIST": {
+      "expect": "green",
+      "reason": "Package boundaries, publisher identity and isolated vault tab.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadSpotPolicy, offerArg } from '../../../res-graphs/spot-workers.js';
 import { hqNetworkDegraded, liveTransientPeer, resetTailnetMemo } from '../../../kit/resource-facts/availability.js';
@@ -59,6 +59,12 @@ export function spotTailnetProof(root: string, actuator = join(repo, 'scripts/re
         const boot = read(file('boot'));
         assert(![boot, read(file('cloud'))].join('').includes('sim-private-token'));
         assert.match(boot, /tailscale up --reset --auth-key=file:\S+ --hostname="\$HN" --advertise-tags=tag:spot &&/);
+        const joined = runCapturedBoot(home, file('boot'));
+        const argv = joined.calls.split('\n').filter(l => l.startsWith('ARGV:'));
+        const expected = 'ARGV: up --reset --auth-key=file:/root/.ts.key --hostname=spot-sim-acl --advertise-tags=tag:spot';
+        assert.equal(argv.join('\n'), expected, `tailscale join: expected ${expected}, observed ${argv.join('\n') || joined.calls}`);
+        const seen = [joined.out, joined.err, joined.calls, joined.history].join('\n');
+        assert.equal(seen.includes('sim-private-token'), false, `key value: expected absent from argv, stdout, stderr, and shell history, observed ${JSON.stringify({ out: joined.out, err: joined.err, calls: joined.calls, history: joined.history })}`);
       }
     }
     assert.match(read(join(repo, 'graphs/policies/res-service-hosts.yaml')), /authkey_secret: TAILSCALE_AUTHKEY\b/);
@@ -90,6 +96,78 @@ export function spotTailnetProof(root: string, actuator = join(repo, 'scripts/re
     resetTailnetMemo();
     rmSync(home, { recursive: true, force: true });
   }
+}
+
+
+// The launch door only writes this file. Run that file: curl, systemctl, apt-get, and tailscale are the other machines.
+function runCapturedBoot(home: string, boot: string) {
+  const bootText = read(boot);
+  const guest = join(home, 'guest');
+  const bin = join(guest, 'bin');
+  const share = join(guest, 'share');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(share, { recursive: true });
+  mkdirSync(join(guest, 'root'), { recursive: true });
+  mkdirSync(join(guest, 'etc/systemd/system/tailscaled.service.d'), { recursive: true });
+  mkdirSync(join(guest, 'etc/sysctl.d'), { recursive: true });
+  mkdirSync(join(guest, 'var/lib/tailscale'), { recursive: true });
+  mkdirSync(join(guest, 'run'), { recursive: true });
+  mkdirSync(join(guest, 'home/ubuntu'), { recursive: true });
+  mkdirSync(join(guest, 'usr-local/bin'), { recursive: true });
+  mkdirSync(join(guest, 'usr-local/include/node'), { recursive: true });
+  mkdirSync(join(guest, 'usr-local/sbin'), { recursive: true });
+  writeFileSync(join(guest, 'etc/environment'), 'PATH="/usr/bin"\n');
+  writeFileSync(join(guest, 'etc/passwd'), 'root:x:0:0::/root:/bin/bash\nubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n');
+  writeFileSync(join(guest, 'etc/group'), 'root:x:0:\nubuntu:x:1000:\nspotnotice:x:999:\n');
+  const version = bootText.match(/x86_64\) ARCH=x64; NV=([^;]+);/)?.[1];
+  if (!version) throw new Error('captured boot: expected the x64 node pin, observed none');
+  writeFileSync(join(guest, 'usr-local/bin/node'), `#!/bin/sh\ncase "$1" in --version) echo ${version};; -p) echo x64;; esac\n`, { mode: 0o755 });
+  writeFileSync(join(guest, 'usr-local/include/node/.version'), version + '\n');
+  const log = (name: string, body: string) => writeFileSync(join(bin, name), '#!/bin/bash\n' + body + '\n', { mode: 0o755 });
+  for (const name of ['hostnamectl', 'systemctl', 'apt-get', 'nft', 'groupadd', 'systemd-run', 'sysctl', 'chown']) {
+    log(name, 'echo "$0 $*" >> "$SIM/calls"\nexit 0');
+  }
+  log('curl', `echo "curl $*" >> "$SIM/calls"
+out=""; prev=""
+for a in "$@"; do [[ $prev == -o ]] && out=$a; prev=$a; done
+[[ -n $out ]] && printf '%s' 'sim-private-token' > "$out"
+exit 0`);
+  log('tailscale', `echo "tailscale $*" >> "$SIM/calls"
+printf 'ARGV:' >> "$SIM/calls"
+printf ' %q' "$@" >> "$SIM/calls"
+echo >> "$SIM/calls"
+exit 0`);
+  log('getent', `echo "getent $*" >> "$SIM/calls"
+case "$1" in
+  passwd) echo "ubuntu:x:1000:1000::/home/ubuntu:/bin/bash" ;;
+  group) echo "spotnotice:x:999:" ;;
+  ahostsv4) echo "1.2.3.4 STREAM" ;;
+esac
+exit 0`);
+  log('dpkg-query', 'echo "dpkg-query $*" >> "$SIM/calls"\necho "installed 99"');
+  log('install', 'args=()\nwhile (($#)); do\n  case "$1" in\n    -o|-g) shift 2 ;;\n    *) args+=("$1"); shift ;;\n  esac\ndone\nexec /usr/bin/install "${args[@]}"');
+  writeFileSync(join(share, 'calls'), '');
+  const ran = spawnSync('bwrap', [
+    '--unshare-user', '--uid', '0', '--gid', '0',
+    '--ro-bind', '/bin', '/bin', '--ro-bind', '/usr', '/usr', '--ro-bind', '/lib', '/lib', '--ro-bind', '/lib64', '/lib64',
+    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+    '--bind', join(guest, 'root'), '/root',
+    '--bind', join(guest, 'etc'), '/etc',
+    '--bind', join(guest, 'var'), '/var',
+    '--bind', join(guest, 'run'), '/run',
+    '--bind', join(guest, 'home'), '/home',
+    '--bind', join(guest, 'usr-local'), '/usr/local',
+    '--bind', bin, '/stubs',
+    '--bind', boot, '/boot.sh',
+    '--bind', share, '/sim',
+    '--setenv', 'PATH', '/stubs:/usr/bin:/bin',
+    '--setenv', 'HOME', '/root', '--setenv', 'TMPDIR', '/tmp', '--setenv', 'SIM', '/sim',
+    '--setenv', 'HISTFILE', '/root/.bash_history', '--setenv', 'HISTSIZE', '5000',
+    'bash', '/boot.sh',
+  ], { encoding: 'utf8' });
+  assert.equal(ran.status, 0, `captured boot: expected tailscale join to finish, observed status ${ran.status} ${ran.stderr}`);
+  const history = existsSync(join(guest, 'root/.bash_history')) ? read(join(guest, 'root/.bash_history')) : '';
+  return { calls: read(join(share, 'calls')), out: ran.stdout, err: ran.stderr, history };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

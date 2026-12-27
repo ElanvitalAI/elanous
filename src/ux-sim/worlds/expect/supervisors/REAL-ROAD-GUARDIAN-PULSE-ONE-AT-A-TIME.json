@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REAL-ROAD-GUARDIAN-PULSE-ONE-AT-A-TIME": {
+      "expect": "green",
+      "reason": "The shipped pulse names its holder and its outer guard records the last step, including an early stop.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

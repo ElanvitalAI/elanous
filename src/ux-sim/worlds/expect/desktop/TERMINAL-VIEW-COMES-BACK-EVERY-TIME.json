@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-VIEW-COMES-BACK-EVERY-TIME": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TERMINAL-VIEW-COMES-BACK-EVERY-TIME",
+      "reason": "The PWA terminal and ACP client recover against a fake service; lost requests retry and closed views stop."
+    }
+  }
+}

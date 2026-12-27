@@ -7,8 +7,8 @@
 // Q: one pure tick — which task gets which body (a tab's main thread · a harness child · a subagent and its brain), when is a body
 //    stalled, which body is leased next, what is harvested?
 // A: `elanImplementTick` (no IO). Tasks = adoptable cells (owner · claim · writer empty for unpulled_min). Someone else taking the cell
-//    wins (yield). A body that ended its turn with no new commit for stall_ticks, or had no commit inside its stall_min, or ran past
-//    lease_wall_min with none, is re-leased: the next body of the prescription kind's tiers (graphs/policies/elan-implement.yaml order)
+//    wins (yield). A body that ended its turn with no new commit for stall_ticks is re-leased; an actively working body is not cut
+//    merely for lacking commits. The next body comes from the prescription kind's tiers (graphs/policies/elan-implement.yaml order)
 //    — inside a tier the best recent success rate · a subagent's brain = the best live pace weight among the brains it has not tried.
 //    Nothing left / max_leases_per_task = give up (the cell goes back to the board). A body that ended with ≥1 new commit (or reached
 //    the wall with ≥1) = harvest (PR · head · commits · body) into the Elan's ledger.
@@ -89,7 +89,15 @@ export interface RxTaskRef { readonly id: string; readonly organ: string; readon
 export interface RxTaskInput { readonly id: string; readonly organ: string; readonly actor: string; readonly door: string; readonly kpi: string; readonly symptom: string; readonly status: string; readonly step?: number }
 export interface Task { readonly cell: string; readonly pr: number | null; readonly kind: PrescriptionKind; readonly rx?: RxTaskRef }
 /** A body choice: the body ⊕ (a subagent) its brain. `key` = what «tried» remembers (a subagent may come back on another brain). */
-export interface BodyPick { readonly body: string; readonly door: BodyDoor; readonly brain?: string; readonly key: string }
+export interface BodyPick {
+  readonly body: string;
+  readonly door: BodyDoor;
+  readonly brain?: string;
+  readonly key: string;
+  readonly successRate: number | null;
+  readonly historyStatus: 'measured' | 'no-history';
+  readonly weight: number;
+}
 /** One lease (the Elan's state between ticks). `holder` = the tab seat a main thread was leased in (its own hold is not «taken»). */
 export interface Lease {
   readonly cell: string; readonly pr: number | null; readonly kind: PrescriptionKind; readonly body: string; readonly door: BodyDoor; readonly brain?: string;
@@ -183,29 +191,69 @@ export function adoptableTasks(cells: readonly CellView[], prs: ReadonlyMap<numb
   return out.sort((a, b) => (a.pr ?? 0) - (b.pr ?? 0)); // adoptable tasks always carry a PR number
 }
 
-/** Success rate of a body (harvests ÷ ended · prior when no history). Pure. */
-export const successRate = (rec: BodyRecord, body: string, prior: number): number => {
+/** Recent success rate and selection weight of a body (null rate + explicit no-history status when no ended leases in window). Pure. */
+export const bodySelectionStats = (rec: BodyRecord, body: string, prior: number): { successRate: number | null; historyStatus: 'measured' | 'no-history'; weight: number } => {
   const r = rec[body];
-  return r && r.ended > 0 ? r.harvest / r.ended : prior;
+  if (r && r.ended > 0) {
+    const rate = r.harvest / r.ended;
+    return { successRate: rate, historyStatus: 'measured', weight: rate };
+  }
+  return { successRate: null, historyStatus: 'no-history', weight: prior };
 };
 
-/** The next body for a kind: the first tier with an untried body; inside it the best recent success rate (ties = written order).
+/** Success rate of a body (harvests ÷ ended · prior when no history). Pure. */
+export const successRate = (rec: BodyRecord, body: string, prior: number): number =>
+  bodySelectionStats(rec, body, prior).weight;
+
+const hashDraw = (key: string): number => {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+};
+
+/** The next body for a kind: the first tier with an untried body; inside it weighted sampling by recent success rate (ties = written order).
  *  A subagent picks the best live pace weight among the brains its door can start and it has not tried (weight ≤ 0 / absent = not
  *  now · no weights = no subagent). Pure. */
 export function nextBody(p: ElanImplementPolicy, kind: PrescriptionKind, tried: readonly string[], weights: Readonly<Record<string, number>> | null, rec: BodyRecord,
-  failedBodies: readonly string[] = []): BodyPick | null {
+  failedBodies: readonly string[] = [], rng: () => number = Math.random): BodyPick | null {
   for (const tier of p.order[kind]) {
-    const picks: { pick: BodyPick; rate: number; at: number }[] = [];
+    const picks: { pick: BodyPick; weight: number; at: number }[] = [];
     tier.forEach((id, at) => {
       if (failedBodies.filter(body => body === id).length >= p.maxFailuresPerBody) return;
       const b = p.bodies.find(x => x.id === id)!;
-      if (b.door !== 'subagent') { if (!tried.includes(b.id)) picks.push({ pick: { body: b.id, door: b.door, key: b.id }, rate: successRate(rec, b.id, p.successPrior), at }); return; }
+      const stats = bodySelectionStats(rec, b.id, p.successPrior);
+      if (b.door !== 'subagent') {
+        if (!tried.includes(b.id)) picks.push({ pick: { body: b.id, door: b.door, key: b.id, ...stats }, weight: stats.weight, at });
+        return;
+      }
       const brain = p.brainDoors.map(x => ({ x, w: weights?.[x] ?? 0 })).filter(({ x, w }) => w > 0 && !tried.includes(`${b.id}:${x}`))
         .sort((a, c) => c.w - a.w)[0]?.x;
-      if (brain) picks.push({ pick: { body: b.id, door: b.door, brain, key: `${b.id}:${brain}` }, rate: successRate(rec, b.id, p.successPrior), at });
+      if (brain) picks.push({ pick: { body: b.id, door: b.door, brain, key: `${b.id}:${brain}`, ...stats }, weight: stats.weight, at });
     });
-    picks.sort((a, b) => b.rate - a.rate || a.at - b.at);
-    if (picks[0]) return picks[0].pick;
+    if (!picks.length) continue;
+    if (picks.length === 1) return picks[0]!.pick;
+    const total = picks.reduce((sum, x) => sum + Math.max(0, x.weight), 0);
+    if (total <= 0 || picks.every(x => x.weight === picks[0]!.weight)) return picks[0]!.pick;
+    const u = Math.min(1 - Number.EPSILON, Math.max(0, rng()));
+    let draw = u * total;
+    for (const x of picks) {
+      const w = Math.max(0, x.weight);
+      if (w <= 0) continue;
+      if (draw < w) return x.pick;
+      draw -= w;
+    }
+    for (let idx = picks.length - 1; idx >= 0; idx--) {
+      if (picks[idx]!.weight > 0) return picks[idx]!.pick;
+    }
+    return picks[0]!.pick;
   }
   return null;
 }
@@ -233,7 +281,7 @@ export function decideLease(l: Lease, cell: CellView | undefined, pr: PrView | u
   const own = [l.holder ?? '', ...(l.released ?? [])].map(x => x.toUpperCase());
   if (holder && !own.includes(holder)) return { do: 'yield', ...base, why: `taken by ${holder}` };
   const replacement = () => l.n >= p.maxLeasesPerTask ? null
-    : nextBody(p, l.kind, l.tried, i.weights, i.record, failedAfter(l));
+    : nextBody(p, l.kind, l.tried, i.weights, i.record, failedAfter(l), () => hashDraw(`${i.now.getTime()}:${l.cell}:${l.tried.join(',')}`));
   if (l.pending) {
     const next = replacement();
     return next ? { do: 'relet', ...base, kind: l.kind, ...(l.rx ? { rx: l.rx } : {}), pick: next, n: l.n + 1, tried: [...l.tried, next.key], why: 'the body before was refused' }
@@ -245,11 +293,12 @@ export function decideLease(l: Lease, cell: CellView | undefined, pr: PrView | u
   const overWall = age > p.leaseWallMin * 60_000;
   if (commits > 0 && (ended || overWall)) return { do: 'harvest', ...base, head: o.head ?? pr?.head ?? '', commits };
   if (commits > 0) return { do: 'keep', ...base, why: `${o.state} · ${commits} commit(s)` };
-  const stallMin = p.bodies.find(b => b.id === l.body)?.stallMin ?? p.leaseWallMin;
-  const quiet = ended && o.commits !== null ? l.quietTicks + 1 : l.quietTicks;
-  const noCommitWindow = o.commits !== null && age > stallMin * 60_000;
-  if (!overWall && !noCommitWindow && quiet < p.stallTicks) return { do: 'keep', ...base, why: ended ? `ended · quiet ${quiet}/${p.stallTicks}` : o.state };
-  const why = overWall ? `wall ${p.leaseWallMin}m · 0 commits` : noCommitWindow ? `no commit in ${stallMin}m` : `${o.note ?? 'ended'} after a turn · 0 commits`;
+  // Commit cadence is not a liveness signal: a working body may go hours without a commit.
+  // Unknown commit counts also cannot establish that an ended body produced nothing.
+  if (!ended || o.commits === null) return { do: 'keep', ...base, why: o.commits === null ? 'commit count unknown' : o.state };
+  const quiet = l.quietTicks + 1;
+  if (quiet < p.stallTicks) return { do: 'keep', ...base, why: `ended · quiet ${quiet}/${p.stallTicks}` };
+  const why = `${o.note ?? 'ended'} after a turn · 0 commits`;
   const next = replacement();
   if (!next) return { do: 'giveup', ...base, cause: 'exhausted', why: `${why} · ${l.n >= p.maxLeasesPerTask ? `max_leases_per_task ${p.maxLeasesPerTask}` : 'no body left'}` };
   return { do: 'relet', ...base, kind: l.kind, ...(l.rx ? { rx: l.rx } : {}), pick: next, n: l.n + 1, tried: [...l.tried, next.key], why };
@@ -271,7 +320,7 @@ export function elanImplementTick(i: TickInput): ElanImplementAction[] {
     if (started >= i.policy.perTickMax || alive >= i.policy.activeMax) break;
     if (busy.has(t.cell) || closed.has(t.cell)) continue;
     const refusedHere = (i.state.refused ?? []).filter(r => r.cell === t.cell && i.now.getTime() - Date.parse(r.at) < i.policy.leaseWallMin * 60_000).map(r => r.key);
-    const pick = nextBody(i.policy, t.kind, refusedHere, i.weights, i.record);
+    const pick = nextBody(i.policy, t.kind, refusedHere, i.weights, i.record, [], () => hashDraw(`${i.now.getTime()}:${t.cell}:${refusedHere.join(',')}`));
     if (!pick) continue;   // no body now (every brain at its cap) — the task waits; nothing is closed
     actions.push({ do: 'lease', cell: t.cell, pr: t.pr, kind: t.kind, ...(t.rx ? { rx: t.rx } : {}), pick, n: 1, tried: [...refusedHere, pick.key] });
     started++; alive++;

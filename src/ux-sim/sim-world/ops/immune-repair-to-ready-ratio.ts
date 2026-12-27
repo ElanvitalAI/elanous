@@ -14,9 +14,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = ctx.universeRoot;
     const now = Date.parse('2026-12-22T12:00:00Z');
     const cases = [
-      { part: 'C1.1 수리 대비 ready 비율 KPI 행', event: { repairs: 1, ready: 1 }, expect: 'repair_to_ready_ratio · 1.000 · 1/1 repaired heads ready' },
-      { part: 'E1.1 수리 건수가 없을 때의 비율', event: { repairs: 0, ready: 0 }, expect: 'repair_to_ready_ratio · unmeasured' },
-      { part: 'U1.1 여러 수리 중 일부만 ready인 경우의 비율', event: { repairs: 4, ready: 2 }, expect: 'repair_to_ready_ratio · 0.500 · 2/4 repaired heads ready' },
+      { part: 'C1.1 CLI exit and matching output rows with one landed repair', event: { repairs: 1, ready: 1 }, expect: 'repair_to_ready_ratio · 1.000 · 1/1 repaired heads ready' },
+      { part: 'E1.1 CLI exit and matching output rows with no repairs', event: { repairs: 0, ready: 0 }, expect: 'repair_to_ready_ratio · unmeasured' },
+      { part: 'U1.1 CLI exit and matching output rows with two landed repairs out of four', event: { repairs: 4, ready: 2 }, expect: 'repair_to_ready_ratio · 0.500 · 2/4 repaired heads ready' },
     ];
     const failures: string[] = [];
     for (const { part, event, expect } of cases) {
@@ -52,15 +52,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
     }
     if (failures.length) throw new Error(failures.join('\u2028'));
-    assert.equal(repairReadyKpi(root, now).line, 'repair_to_ready_ratio · unmeasured');
+    { const observed = repairReadyKpi(root, now).line; assert.equal(observed, 'repair_to_ready_ratio · unmeasured', `E1 KPI text with an empty root: expected repair_to_ready_ratio · unmeasured, observed ${JSON.stringify(observed)}`); }
     const at = '2026-12-22T11:59:59Z';
     for (const pr of [1, 1, 2, 3]) {
       appendRepairRow(root, { at, pr, head: 'old', newHead: 'new', result: 'repaired', why: 'fixture', synthetic: false });
     }
-    assert.equal(repairReadyKpi(root, now).repair_to_ready_ratio, null);
+    { const observed = repairReadyKpi(root, now).repair_to_ready_ratio; assert.equal(observed, null, `C1 ratio field after repair rows without landings: expected null, observed ${JSON.stringify(observed)}`); }
     appendLedger(root, { at: '2026-12-22T12:00:00Z', mode: 'live', pr: 1, head: 'new', event: 'decision', action: 'wait', why: 'slots 2 full' });
     appendLedger(root, { at: '2026-12-22T12:00:00Z', mode: 'live', pr: 2, head: 'new', event: 'landed' });
-    assert.equal(repairReadyKpi(root, now).repair_to_ready_ratio, 2 / 3);
+    { const observed = repairReadyKpi(root, now).repair_to_ready_ratio; assert.equal(observed, 2 / 3, `U1 ratio field after wait and landed events: expected ${2 / 3}, observed ${observed}`); }
     const previous = process.env.ELANOUS_STATE_DIR;
     const previousSource = process.env.ELANOUS_STATE_DIR_SOURCE;
     const log = console.log;
@@ -69,7 +69,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       process.env.ELANOUS_STATE_DIR = root;
       process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
       console.log = (...args: unknown[]) => { output += args.join(' '); };
-      assert.equal(await runFedKpiCli({ window: '2h' }, { now: () => new Date(now), observeIdle: async () => null }), 0);
+      const status = await runFedKpiCli({ window: '2h' }, { now: () => new Date(now), observeIdle: async () => null });
+      assert.equal(status, 0, `C1 CLI exit after wait and landed events: expected 0, observed ${status}`);
     } finally {
       console.log = log;
       if (previous === undefined) delete process.env.ELANOUS_STATE_DIR;
@@ -77,7 +78,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (previousSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE;
       else process.env.ELANOUS_STATE_DIR_SOURCE = previousSource;
     }
-    assert.match(output, /repair_to_ready_ratio · 0\.667 · 2\/3 repaired heads ready/);
+    assert.match(output, /repair_to_ready_ratio · 0\.667 · 2\/3 repaired heads ready/, `U1 CLI output after wait and landed events: expected text containing repair_to_ready_ratio · 0.667 · 2/3 repaired heads ready, observed ${JSON.stringify(output)}`);
     return { ok: true };
   },
 }];

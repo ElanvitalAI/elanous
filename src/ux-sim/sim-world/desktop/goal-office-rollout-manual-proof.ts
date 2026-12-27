@@ -21,6 +21,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(scene =>
     assert(map.includes('../manual/MANUAL-office-rollout.md'), 'ENTRY-MAP must link the manual');
     const findings = checkOfficeRolloutDoc(manual + scene.suffix);
     assert.deepEqual(findings.map(row => row.kind), scene.expected);
+    if (scene.id === 'GOAL-OFFICE-ROLLOUT-MANUAL-PROOF') {
+      assert.deepEqual(
+        checkOfficeRolloutDoc(manual + '\n```sh\nelanous --nonsense\n```\n').map(row => row.kind),
+        ['unknown-command'],
+      );
+      assert.deepEqual(
+        checkOfficeRolloutDoc(manual + '\nSee customer Acme for details.\n').map(row => row.kind),
+        ['private-literal'],
+      );
+    }
     ctx.recorder.event('desktop.office-rollout.doc-check', { scene: scene.id, findings });
     return { ok: true };
   },

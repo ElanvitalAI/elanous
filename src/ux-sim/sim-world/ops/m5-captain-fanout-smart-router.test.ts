@@ -80,6 +80,7 @@ describe('ops/M5-CAPTAIN-FANOUT-SMART-ROUTER registration', () => {
           },
         } as unknown as SimWorldScenarioContext['recorder'],
         random: () => 0.5,
+        readProduct: () => { throw new Error('Unexpected product read'); },
         device(id: string) {
           throw new Error(`unexpected device request: ${id}`);
         },

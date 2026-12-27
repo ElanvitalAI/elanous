@@ -92,14 +92,17 @@ export function readLlmPackRaw(dir = llmPackDir(), opts: { stateRoot?: string; n
   const by = Object.fromEntries(got.map(([f, r]) => [f, r.raw!])) as Record<string, Obj>;
   const accounts = withOpsValues('llm/accounts.yaml', by.accounts!, opts) as Obj;
   const uses = readReviewUse(by.uses!, dir, errors);
-  // Review's grok ceiling is the same live account ceiling, not a second policy copy.
+  // Overlay the review-specific limit before combining it with the account limit.
+  const reviewDoc = withOpsValues('llm/review.yaml', { review: (uses.uses as any)?.review }, opts) as any;
+  if ((uses.uses as any)?.review) (uses.uses as any).review = reviewDoc.review;
+  // The account ceiling also controls the default subscription window.
   const providers = accounts.providers as any;
   if (providers?.grok?.accounts?.default && typeof providers.grok.weekly_cap_percent === 'number') {
     providers.grok.accounts.default.subscription_cap_percent = providers.grok.weekly_cap_percent;
   }
   const review = (uses.uses as any)?.review;
-  if (review?.blocked?.grok && typeof providers?.grok?.weekly_cap_percent === 'number') {
-    review.blocked.grok.weekly_cap_percent = providers.grok.weekly_cap_percent;
+  if (review?.blocked?.grok && typeof providers?.grok?.weekly_cap_percent === 'number' && typeof review.blocked.grok.weekly_cap_percent === 'number') {
+    review.blocked.grok.weekly_cap_percent = Math.min(review.blocked.grok.weekly_cap_percent, providers.grok.weekly_cap_percent);
   }
   // OPS-VALUES-LEDGER-DOORS: hands.yaml active_pool.size · models read the ledger overlay (`eln ops-value set llm/hands.yaml#…`).
   const handsDoc = withOpsValues('llm/hands.yaml', by.hands!, opts) as Obj;   // never throws (no ledger = the YAML as written)

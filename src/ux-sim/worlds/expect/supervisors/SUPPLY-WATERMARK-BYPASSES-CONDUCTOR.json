@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPPLY-WATERMARK-BYPASSES-CONDUCTOR": {
+      "expect": "green",
+      "greenSince": "SUPPLY-WATERMARK-BYPASSES-CONDUCTOR",
+      "reason": "supply-watermark registers new cells as written in the conductor ledger, preserves placed pins, uses complete contracts, and passes verifyGoal before placement."
+    }
+  }
+}

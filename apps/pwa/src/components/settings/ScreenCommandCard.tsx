@@ -14,8 +14,7 @@ export function ScreenCommandCard() {
     setLocale(navigator.language.startsWith('ko') ? 'ko' : 'en');
     const refresh = () => request('status');
     const receive = (event: Event) => {
-      const next = (event as CustomEvent<PermissionView>).detail;
-      setView(old => next.enabled && !next.card.length && old?.enabled ? { ...next, card: old.card } : next);
+      setView((event as CustomEvent<PermissionView>).detail);
     };
     window.addEventListener('elanous-screen-command', receive);
     window.addEventListener('focus', refresh);
@@ -27,7 +26,7 @@ export function ScreenCommandCard() {
   }, [desktop]);
   if (!view) return null;
   const t = view.messages[locale];
-  const { rows, card, enabled } = view;
+  const { rows, enabled } = view;
   return (
     <section aria-label={t.title} className="rounded border border-border bg-card p-4 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -36,25 +35,21 @@ export function ScreenCommandCard() {
           {t.title}
         </label>
         {view.adHoc && <span className="rounded bg-muted px-2 py-1 text-xs">{t.trial}</span>}
-        {enabled && <button type="button" className="ml-auto underline" aria-expanded={!!card.length}
-          onClick={() => setView({ ...view, card: card.length ? [] : view.items })}>
-          {card.length ? t.close : t.review}
-        </button>}
       </div>
-      {enabled && rows && !!card.length && <div aria-live="polite" className="mt-3 space-y-3">
+      {rows && <div aria-live="polite" className="mt-3 space-y-3">
         {rows['permission-reset-after-update'] && <p>{t.reset}</p>}
-        {card.map(key => {
+        {view.items.map(key => {
           const status = rows[key];
           return <div key={key} className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
             <div className="mr-auto"><strong>{t[key][0]}</strong><p className="text-xs text-muted-foreground">{t[key][1]}</p></div>
             <span className={`rounded px-2 py-1 text-xs ${status === 'denied' ? 'bg-amber-100 text-amber-950' : 'bg-muted'}`}>{t[status]}</span>
-            {status !== 'granted' && <button type="button" className="underline" onClick={() => request(key)}>{status === 'not-determined' && !view.failed.includes(key) ? t.ask : t.open}</button>}
+            {enabled && status !== 'granted' && <button type="button" className="underline" onClick={() => request(key)}>{status === 'not-determined' && !view.failed.includes(key) ? t.ask : t.open}</button>}
             {view.failed.includes(key) && <p role="alert">{t.failed}</p>}
           </div>;
         })}
-        {card.some(key => rows[key] !== 'granted') && <div>
+        {view.items.some(key => rows[key] !== 'granted') && <div>
           <p>{t.guide}</p>
-          <button type="button" className="mt-2 underline" onClick={() => request('retry')}>Retry setup</button>
+          <button type="button" className="mt-2 underline" onClick={() => request(enabled ? 'retry' : 'enable')}>Guide me through permissions</button>
         </div>}
         <p className="text-xs text-muted-foreground">{t.privacy}</p>
       </div>}

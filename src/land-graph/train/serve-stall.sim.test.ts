@@ -3,7 +3,7 @@
 // intake.stall_sec with no train in flight → `train.serve-stall` row → exit hook (live: exit 75 → launchd) → a fresh serve over the
 // same queue file lands every car (0 lost). Healthy loops (slow waits · a long train in flight) never trip it.
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { emptyTrainResult } from './body.js';
@@ -174,7 +174,7 @@ test('synchronous green sweep exceeding stall exits 75 and preserves queue', () 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('watchdog interrupts a synchronous green sweep before it returns', async () => {
+function synchronousSweepFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'train-scan-live-'));
   const ledgerPath = join(dir, 'ledger');
   const queuePath = join(dir, 'queue');
@@ -199,6 +199,7 @@ test('watchdog interrupts a synchronous green sweep before it returns', async ()
     }
     const handoff = trainWorker({ identity: ${JSON.stringify(version)}, installed: () => undefined, retryMs: 1000, ledger });
     await handoff.ready;
+    if (process.env.FIXTURE_READY) writeFileSync(process.env.FIXTURE_READY, 'ready');
     let sweeps = 0;
     const car = { pr: 91, head: 'abc123', files: ['a.ts'], changedLines: 1, priorRefusals: 0, receipt: 'GREEN', reviewCleared: true };
     await serveQueue({ handoff,
@@ -217,24 +218,49 @@ test('watchdog interrupts a synchronous green sweep before it returns', async ()
     process.exit(0);
   `;
   writeFileSync(entry, code);
+  return { dir, entry, ledgerPath, queuePath };
+}
+
+// Bound worker startup separately from the unchanged watchdog exit bound.
+async function waitSweepReady(path: string) {
+  const deadline = Date.now() + 5000;
+  while (!existsSync(path) && Date.now() < deadline) await sleep(10);
+  expect(existsSync(path)).toBe(true);
+}
+
+test('a healthy synchronous green sweep does not trip the watchdog', async () => {
+  const { dir, entry, ledgerPath, queuePath } = synchronousSweepFixture();
   const healthy = Bun.spawn([process.execPath, entry], { env: { ...process.env, FIXTURE_FAST: '1' }, stdout: 'pipe', stderr: 'pipe' });
-  const healthyExit = await healthy.exited;
-  if (healthyExit !== 0) throw new Error(`healthy exit ${healthyExit}: ${await new Response(healthy.stderr).text()} ledger=${readFileSync(ledgerPath, 'utf8')}`);
-  expect(healthyExit).toBe(0);
-  expect(readFileSync(queuePath, 'utf8')).toBe('91|memo · parked: review\n');
-  expect(readFileSync(ledgerPath, 'utf8')).not.toContain('train.serve-stall');
-  writeFileSync(queuePath, '91|memo\n');
-  writeFileSync(ledgerPath, '');
-  const second = Bun.spawn([process.execPath, entry], { env: { ...process.env, FIXTURE_SECOND: '1' }, stdout: 'pipe', stderr: 'pipe' });
   try {
+    const healthyExit = await healthy.exited;
+    if (healthyExit !== 0) throw new Error(`healthy exit ${healthyExit}: ${await new Response(healthy.stderr).text()} ledger=${readFileSync(ledgerPath, 'utf8')}`);
+    expect(healthyExit).toBe(0);
+    expect(readFileSync(queuePath, 'utf8')).toBe('91|memo · parked: review\n');
+    expect(readFileSync(ledgerPath, 'utf8')).not.toContain('train.serve-stall');
+  } finally { healthy.kill(); await healthy.exited; rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('watchdog interrupts a synchronous green sweep before it returns', async () => {
+  const { dir, entry, ledgerPath, queuePath } = synchronousSweepFixture();
+  writeFileSync(ledgerPath, '');
+  const secondReady = join(dir, 'second-ready');
+  const second = Bun.spawn([process.execPath, entry], { env: { ...process.env, FIXTURE_SECOND: '1', FIXTURE_READY: secondReady }, stdout: 'pipe', stderr: 'pipe' });
+  try {
+    await waitSweepReady(secondReady);
     const secondExit = await Promise.race([second.exited, sleep(fast.intake.stallSec! * 5000).then(() => null)]);
     expect(secondExit).toBe(75);
     expect(readFileSync(queuePath, 'utf8')).toBe('91|memo\n');
     expect(readFileSync(ledgerPath, 'utf8').split('\n').filter(line => line.includes('train.serve-stall'))).toHaveLength(1);
-  } finally { second.kill(); await second.exited; }
+  } finally { second.kill(); await second.exited; rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('watchdog interrupts a later synchronous green sweep without losing the queue', async () => {
+  const { dir, entry, ledgerPath, queuePath } = synchronousSweepFixture();
   writeFileSync(ledgerPath, '');
-  const child = Bun.spawn([process.execPath, entry], { stdout: 'pipe', stderr: 'pipe' });
+  const childReady = join(dir, 'child-ready');
+  const child = Bun.spawn([process.execPath, entry], { env: { ...process.env, FIXTURE_READY: childReady }, stdout: 'pipe', stderr: 'pipe' });
   try {
+    await waitSweepReady(childReady);
     const exit = await Promise.race([child.exited, sleep(fast.intake.stallSec! * 5000).then(() => null)]);
     if (exit !== 75) throw new Error(`exit ${exit} · queue ${readFileSync(queuePath, 'utf8')} · ledger ${readFileSync(ledgerPath, 'utf8')}`);
     expect(exit).toBe(75);

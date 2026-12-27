@@ -16,10 +16,20 @@
       "reason": "Real rollout entry with synthetic concurrent events; persistent receipt and fail-closed verdicts.",
       "greenSince": "OFFICE-ELANOUS-ROLLOUT (this PR)"
     },
-    "supervisors/OFFICE-ROLLOUT-RECEIPT-EMPTY": {
+    "supervisors/OFFICE-ROLLOUT-EMPTY-TARGETS": {
       "expect": "green",
       "reason": "Real rollout entry with synthetic empty events; persistent receipt and fail-closed verdicts.",
       "greenSince": "OFFICE-ELANOUS-ROLLOUT (this PR)"
+    },
+    "supervisors/OFFICE-ROLLOUT-RERUN-PRESERVES-RECEIPT": {
+      "expect": "green",
+      "reason": "Real rollout entry refuses rerun without --retry and preserves the existing receipt.",
+      "greenSince": "LAND-REPAIR-50064"
+    },
+    "supervisors/OFFICE-ROLLOUT-SAVE-FAILURE-DRAINS-WORKERS": {
+      "expect": "green",
+      "reason": "Real rollout entry drains active workers before releasing the active lock on save failure.",
+      "greenSince": "LAND-REPAIR-50064"
     },
     "supervisors/OFFICE-ROLLOUT-SHIPPED-PORTS": {
       "expect": "green",

@@ -17,6 +17,7 @@ import {
   type DesignLayer,
 } from '../../../../../src/design/design-model';
 import { withProject } from './design-project';
+import { themeRefsFor } from '../../../../../src/design/theme-refs';
 
 /** One column of the board: a flow step on top, its wireframe (or the «make a wireframe» slot) below. */
 export interface BoardFlowColumn {
@@ -93,7 +94,7 @@ function skeletonLayers(frameId: string): DesignLayer[] {
     id: `${frameId}-field-${n}`,
     name: `Field ${n}`,
     kind: 'input',
-    tokenRefs: { fill: '--muted', border: '--border' },
+    tokenRefs: themeRefsFor('input'),
     dataEl: `design.wireframe.${frameId}.field-${n}`,
   });
   return [
@@ -101,7 +102,7 @@ function skeletonLayers(frameId: string): DesignLayer[] {
       id: `${frameId}-title`,
       name: 'Title',
       kind: 'text',
-      tokenRefs: { foreground: '--foreground' },
+      tokenRefs: themeRefsFor('text'),
       dataEl: `design.wireframe.${frameId}.title`,
     },
     field(1),
@@ -111,7 +112,7 @@ function skeletonLayers(frameId: string): DesignLayer[] {
       id: `${frameId}-primary`,
       name: 'Primary action',
       kind: 'button',
-      tokenRefs: { fill: '--primary', foreground: '--primary-foreground' },
+      tokenRefs: themeRefsFor('button'),
       dataEl: `design.wireframe.${frameId}.primary`,
     },
   ];

@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: VERB-WATCH-TICK-ENTRY
+    module: src/ux-sim/sim-world/supervisors/s58-009-scenes.ts
+  - id: VERB-WATCH-STALE-MARKER
+    module: src/ux-sim/sim-world/supervisors/s58-009-scenes.ts
+  - id: VERB-WATCH-HUNG-TICK
+    module: src/ux-sim/sim-world/supervisors/s58-009-scenes.ts
+  - id: VERB-WATCH-RUN-ID
+    module: src/ux-sim/sim-world/supervisors/s58-009-scenes.ts
+  - id: S58-009-SCENES
+    module: src/ux-sim/sim-world/supervisors/s58-009-scenes.ts

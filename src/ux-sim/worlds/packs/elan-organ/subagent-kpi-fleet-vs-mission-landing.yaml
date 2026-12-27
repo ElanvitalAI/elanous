@@ -1,6 +1,8 @@
 schema: 1
 world: elan-organ
 scenarios:
+  - id: SUBAGENT-KPI-FLEET-VS-MISSION-LANDING
+    module: src/ux-sim/sim-world/enterprise/subagent-kpi-fleet-vs-mission-landing.ts
   - id: GOAL-SUBAGENT-KPI-FLEET-VS-MISSION-LANDING-PROOF
     module: src/ux-sim/sim-world/elan-organ/GOAL-SUBAGENT-KPI-FLEET-VS-MISSION-LANDING-PROOF.ts
   - id: SUBAGENT-KPI-MISSING-PROVENANCE

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOOP-STATUS-CHECK-REFUSES-ITS-OWN-HOME": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Three consecutive scheduled loop status runs succeed and write a non-empty loop-check.json when ~/.elanous resolves to an HQ state directory, while isolated symlinks to prod are still rejected."
+    }
+  }
+}

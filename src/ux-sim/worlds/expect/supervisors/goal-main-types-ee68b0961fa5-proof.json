@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-EE68B0961FA5-PROOF": {
+      "expect": "green",
+      "reason": "Both recovery fetch mocks satisfy Bun types and recovery tests pass.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

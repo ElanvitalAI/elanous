@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CHAT-APPROVAL-WAITS-FOR-THE-PERSON
+    module: src/ux-sim/sim-world/ops/chat-approval-waits-for-the-person.ts

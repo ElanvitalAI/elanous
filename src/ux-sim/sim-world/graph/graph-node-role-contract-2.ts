@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   readUnitRoleDeclarations,
   validateRoleContract,
@@ -14,8 +15,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const summary: Record<string, { errors: readonly string[]; driverRejected: boolean }> = {};
     for (const relPath of units) {
       const yaml = readFileSync(relPath, 'utf8');
-      const errors = validateUnitRoleDeclarations(yaml, ['done'], { observationOnly: true });
-      const { graph, roles, readOnlyNodes } = readUnitRoleDeclarations(yaml);
+      const errors = validateUnitRoleDeclarations(yaml, ['done'], { observationOnly: true, file: join(process.cwd(), relPath) });
+      const { graph, roles, readOnlyNodes } = readUnitRoleDeclarations(yaml, join(process.cwd(), relPath));
       const firstReadOnly = Object.keys(readOnlyNodes)[0];
       const driverCheck = firstReadOnly
         ? validateRoleContract({

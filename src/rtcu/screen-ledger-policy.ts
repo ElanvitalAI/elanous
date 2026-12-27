@@ -59,6 +59,8 @@ export const screenLedgerPolicy: ScreenLedgerPolicy = parseScreenLedgerPolicy(pa
 /** [x0, y0, x1, y1) in frame pixels. */
 export type Rect = readonly [number, number, number, number];
 export interface FrameRegion {
+  /** The capture could not read the window title. */
+  readonly titleUnavailable?: boolean;
   readonly motionMask?: boolean;
   /** `vault` = an Elanous vault surface; `window` = another app's window inside the frame; `field` = an input. */
   readonly kind: 'field' | 'window' | 'vault';
@@ -83,6 +85,9 @@ export interface ScreenFrame {
   readonly pixels: Uint8Array;
   readonly regions: readonly FrameRegion[];
   readonly ocrRegions?: readonly OcrTextRegion[];
+  /** Capture interval in the same clock as secret windows, including any asynchronous acquisition. */
+  readonly capturedAt?: number;
+  readonly capturedUntil?: number;
   /** Trusted capture geometry: frame pixels per native input unit, and the frame's native origin.
    * Use the effective scale after resizing. Absent means commands already use native coordinates. */
   readonly inputGeometry?: { readonly scale: number; readonly origin: readonly [number, number] };

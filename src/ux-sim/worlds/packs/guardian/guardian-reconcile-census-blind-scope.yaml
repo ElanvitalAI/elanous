@@ -1,0 +1,6 @@
+schema: 1
+world: guardian
+scenarios:
+  # Scene IDs are global across packs; the supervisors graph scene owns the unsuffixed ID.
+  - id: GUARDIAN-RECONCILE-CENSUS-BLIND-SCOPE-NODES
+    module: src/ux-sim/sim-world/guardian/guardian-reconcile-census-blind-scope.ts

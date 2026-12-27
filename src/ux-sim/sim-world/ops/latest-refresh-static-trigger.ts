@@ -1,7 +1,7 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { deepStrictEqual, equal } from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { migrateCrontabToTriggers } from '../../../loops/host-schedule-migrate.js';
 import { classifyReserve, loadRunTimeoutPolicy, runTimeoutSec } from '../../../loops/trigger-launch.js';
 import { listLiveTriggers, openTriggerRegistry, readTriggerDecl, registerTrigger } from '../../../loops/trigger-registry.js';
@@ -11,7 +11,7 @@ export function verifyLatestRefresh(stateRoot: string) {
   const root = resolve(import.meta.dir, '../../../..');
   const dir = join(root, 'graphs/triggers');
   const ids = readdirSync(dir).filter(f => /\.ya?ml$/.test(f))
-    .map(f => parse(readFileSync(join(dir, f), 'utf8'))?.graph_id)
+    .map(f => readGraphFile(join(dir, f))?.graph_id)
     .filter(id => id === 'latest-refresh' || /^cron-latest-refresh-/.test(id));
   deepStrictEqual(ids, ['latest-refresh']);
 

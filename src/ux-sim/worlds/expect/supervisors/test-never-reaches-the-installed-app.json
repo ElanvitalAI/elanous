@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TEST-NEVER-REACHES-THE-INSTALLED-APP": {
+      "expect": "green",
+      "reason": "A test CLI without separate settings refuses before dispatch.",
+      "greenSince": "2026-12-24",
+      "productFiles": [
+        "bin/elanous.mjs"
+      ]
+    }
+  }
+}

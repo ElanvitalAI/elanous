@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-LOOKS-RAIL-ASKS-AFTER-ROLLBACK-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-27 SCENE-LOOKS-RAIL-ASKS-AFTER-ROLLBACK-REST-REMAINING",
+      "reason": "Exercises both automatic and manual rollback paths of RAIL-ASKS-AFTER-ROLLBACK (DESIRED.json restore, rail-council rolledBack record, skipped re-ask, new repair card and install) and pins the delivered spot canary harvest order."
+    }
+  }
+}

@@ -558,20 +558,6 @@ export function ledgerAnswerFrom(m: Pick<OverdueMail, 'to' | 'at' | 'cells'>, hi
   return null;
 }
 
-function orderRefPrefixes(): string[] {
-  try {
-    const policy = parseYaml(readFileSync(join(PACKAGE_ROOT, 'graphs/policies/order-receipt.yaml'), 'utf8'));
-    const prefixes: unknown = policy?.act_ref_prefixes;
-    if (!Array.isArray(prefixes) || !prefixes.length ||
-        !prefixes.every(p => typeof p === 'string' && /^[a-z][a-z-]*:$/.test(p)))
-      throw new Error('Invalid order receipt prefixes');
-    return prefixes;
-  } catch (error) {
-    debug.log('loop', 'silence-watch-order-policy-unavailable', { reason: String(error) }, { level: 'warn' });
-    return [];
-  }
-}
-
 const slaSender = 'MSG-SLA';
 type Candidate = { id: number; sender: string; recipient: string; deadline_at: string | null; state: string | null; reason: string | null };
 
@@ -580,14 +566,6 @@ function postSuccessionCards(store: MsgStore, now: Date, counts: { due_cards: nu
   ladder: Pick<FederationLadder, 'parentOf'> = loadFederationLadder()): string | void {
   const limit = Math.max(1, Math.floor(Math.min(pn('succession_cards_max'), pn('page_rows'))));
   const since = new Date(now.getTime() - Math.max(0, pn('lookback_h')) * 3_600_000);
-  const prefixes = orderRefPrefixes();
-  if (!prefixes.length) return;
-  const prefixJson = JSON.stringify(prefixes);
-  // Match structured refs before LIMIT so unrelated mail cannot displace orders.
-  const isOrder = `EXISTS (
-    SELECT 1 FROM json_each(CASE WHEN json_valid(m.refs_json) THEN m.refs_json ELSE '[]' END) ref
-    JOIN json_each(?) prefix ON instr(ref.value, prefix.value) = 1
-    WHERE ref.type = 'text' AND typeof(ref.key) = 'integer')`;
   store.db.exec(MSG_SLA_ALERTS_SCHEMA);
   const due = store.db.query(`SELECT m.id, m.sender, m.recipient, m.deadline_at, NULL AS reason,
       (SELECT state FROM msg_receipts WHERE message_id=m.id AND recipient=m.recipient AND state <> 'overdue'
@@ -599,16 +577,14 @@ function postSuccessionCards(store: MsgStore, now: Date, counts: { due_cards: nu
       AND NOT EXISTS (SELECT 1 FROM msg_receipts WHERE message_id=m.id AND recipient=m.recipient
         AND state IN ('done','rejected','expired'))
       AND NOT EXISTS (SELECT 1 FROM msg_message_acks WHERE message_id=m.id AND recipient=m.recipient AND status='done')
-      AND ${isOrder}
       AND NOT EXISTS (SELECT 1 FROM msg_sla_alerts WHERE message_id=m.id AND recipient=m.recipient AND stage='due')
-    ORDER BY julianday(m.deadline_at), m.id LIMIT ?`).all(since.toISOString(), now.toISOString(), prefixJson, limit) as Candidate[];
+    ORDER BY julianday(m.deadline_at), m.id LIMIT ?`).all(since.toISOString(), now.toISOString(), limit) as Candidate[];
   const rejected = store.db.query(`SELECT m.id, m.sender, r.recipient, m.deadline_at, r.state, r.reason
     FROM msg_receipts r JOIN msg_messages m ON m.id=r.message_id
     WHERE r.state='rejected' AND r.at > ? AND r.at <= ? AND m.intent='request'
-      AND ${isOrder}
       AND NOT EXISTS (SELECT 1 FROM msg_sla_alerts WHERE message_id=m.id AND recipient=r.recipient
         AND stage='rejected' AND target=m.sender)
-    ORDER BY r.at, r.id LIMIT ?`).all(since.toISOString(), now.toISOString(), prefixJson, limit) as Candidate[];
+    ORDER BY r.at, r.id LIMIT ?`).all(since.toISOString(), now.toISOString(), limit) as Candidate[];
 
   const failures: number[] = [];
   for (const row of [...due, ...rejected]) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GIT-ANSWERS-KEPT-MOVED": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "GIT-ANSWERS-KEPT-MOVED: moving origin/main between two questions returns the answer for the new commit."
+    }
+  }
+}

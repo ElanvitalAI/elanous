@@ -8,11 +8,12 @@
 //   · one shared count: an own-process `--only` pass in the same minute sees the full pass's starts; spawning a child is not a start
 //   · a tick with room still writes one launch-cap row
 //   · the parser refuses a non-integer max and a shed above max
+import { Database } from 'bun:sqlite';
 import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admitLaunch, dropForcedStart, listLaunches, parseRunTimeoutPolicy, recordForcedStart, startRateGate, type RunTimeoutPolicy } from './trigger-launch.js';
+import { claimLaunch, ensureGroupStartTable, ensureLaunchTable, admitLaunch, dropForcedStart, listLaunches, parseRunTimeoutPolicy, recordForcedStart, recordGroupStart, startRateGate, type RunTimeoutPolicy } from './trigger-launch.js';
 import { listFires, openTriggerRegistry, registerTrigger, tickTriggers, type RowIsolateDeps, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
 import { readIsolation, recordInProcessDurations } from './trigger-row-isolate.js';
 
@@ -184,7 +185,7 @@ test('a tick with room still records one launch-cap row', async () => {
   try {
     const events = await tickTriggers(w.db, w.deps);
     expect(launchedIn(events).length).toBe(3);
-    expect(events.filter(e => e.event === 'launch-cap').map(e => e.detail)).toEqual(['started 3 · window 3/4 · deferred 0 · top 5 starts: sim-t00×1, sim-t01×1, sim-t02×1']);
+    expect(events.filter(e => e.event === 'launch-cap').map(e => e.detail)).toEqual(['started 3 · window 3/4 · deferred 0 · top 5 starts: sim-t00×1, sim-t01×1, sim-t02×1 · ways: gate=3, reserve=0, first=0, reflex=0, slot=0, short=0, own=0, forced=0']);
   } finally { w.db.close(); }
 });
 
@@ -402,5 +403,143 @@ test('judge-butler starts after the supervisor start share fills, within the glo
     }
     expect(launchedIn(await tickTriggers(w.db, w.deps, { only: judge }))).toEqual([judge]);
     expect(listLaunches(w.db)).toHaveLength(rate.max);
+  } finally { w.db.close(); }
+});
+
+// reason: these seeds model starts made by other tick processes in the same window.
+function seedStart(w: ReturnType<typeof world>, graphId: string, way: 'gate' | 'short' | 'slot' | 'own', index: number) {
+  const runId = `seed-${way}-${index}`;
+  claimLaunch(w.db, { runId, graphId, window: runId, attempt: 1, launchKey: runId, graphPath: join(w.root, `${graphId}.yaml`),
+    startedAt: new Date(T0).toISOString(), timeoutSec: BASE.defaultSec, inputJson: '{}', way });
+}
+
+test('independent short and slot starts leave the shared brake open', async () => {
+  const rate = shippedPolicy.startRate!;
+  const own = rate.shed!.own!;
+  const w = world(own.graphs, { ...BASE, startRate: rate }, { load1: rate.shed!.load1PerCore + 1, ncpu: 1 });
+  try {
+    ensureGroupStartTable(w.db); // a table made after these starts would count each of them against every group
+    for (let i = 0; i < rate.shed!.max + own.max; i++) seedStart(w, `outside-${i}`, i % 2 ? 'short' : 'slot', i);
+    expect(launchedIn(await tickTriggers(w.db, w.deps, { only: own.graphs[0] }))).toEqual([own.graphs[0]]);
+    const rows = listLaunches(w.db);
+    expect(rows.find(r => r.graphId === own.graphs[0])?.way).toBe('gate');
+  } finally { w.db.close(); }
+});
+
+test('the own places are bounded together and per graph when the gate is full', async () => {
+  const rate = shippedPolicy.startRate!;
+  const own = rate.shed!.own!;
+  const outsider = 'outside-ordinary';
+  const w = world([...own.graphs, outsider], { ...BASE, startRate: { ...rate, supervisorMax: undefined, partition: false, groups: undefined } },
+    { load1: rate.shed!.load1PerCore + 1, ncpu: 1 });
+  try {
+    for (let i = 0; i < rate.shed!.max; i++) seedStart(w, `filler-${i}`, 'gate', i);
+    for (const id of own.graphs) expect(launchedIn(await tickTriggers(w.db, w.deps, { only: id }))).toEqual([id]);
+    expect(launchedIn(await tickTriggers(w.db, w.deps, { only: outsider }))).toEqual([]);
+    expect(listLaunches(w.db).filter(r => r.way === 'own').map(r => r.graphId).sort()).toEqual([...own.graphs].sort());
+    expect(listLaunches(w.db).filter(r => r.way === 'own')).toHaveLength(own.max);
+  } finally { w.db.close(); }
+  const repeat = world([own.graphs[0]!], { ...BASE, startRate: rate }, { load1: rate.shed!.load1PerCore + 1, ncpu: 1 });
+  try {
+    for (let i = 0; i < rate.shed!.max; i++) seedStart(repeat, `filler-${i}`, 'gate', i);
+    seedStart(repeat, own.graphs[0]!, 'own', 0);
+    expect(launchedIn(await tickTriggers(repeat.db, repeat.deps))).toEqual([]);
+  } finally { repeat.db.close(); }
+});
+
+test('a supervisor that goes first under the brake leaves the ordinary share open', async () => {
+  const rate = shippedPolicy.startRate!;
+  const supervisor = rate.shed!.first![0]!, ordinary = 'sim-ordinary';
+  const policy: RunTimeoutPolicy = { ...BASE, reserve: { slots: BASE.hqMax - 1, graphs: [supervisor], lagMin: 600, shedMax: 1, cardTo: 'SIM' }, startRate: { ...rate, groups: undefined } };
+  const w = world([supervisor, ordinary], policy, { load1: rate.shed!.load1PerCore + 1, ncpu: 1 });
+  try {
+    expect(launchedIn(await tickTriggers(w.db, w.deps, { only: supervisor }))).toEqual([supervisor]);
+    expect(launchedIn(await tickTriggers(w.db, w.deps, { only: ordinary }))).toEqual([ordinary]);
+    expect(listLaunches(w.db).map(r => [r.graphId, r.way]).sort()).toEqual([[supervisor, 'first'], [ordinary, 'gate']].sort());
+  } finally { w.db.close(); }
+});
+
+test('an own place opens although the budget of its group is spent, and takes nothing from it', async () => {
+  const rate = shippedPolicy.startRate!;
+  const [mine, mate] = rate.shed!.own!.graphs.slice(-2) as [string, string];
+  const groups = { ...rate.groups!, defaultBudget: 1, perGroup: {}, range: [1, 1] as [number, number] };
+  const w = world([mine, mate], { ...BASE, startRate: { ...rate, supervisorMax: undefined, partition: false, priorityReserve: undefined, groups } }, { load1: rate.shed!.load1PerCore + 1, ncpu: 1 });
+  try {
+    recordGroupStart(w.db, 'spent', '*', new Date(T0).toISOString()); // '*' is counted against every group
+    expect(launchedIn(await tickTriggers(w.db, w.deps)).sort()).toEqual([mine, mate].sort());
+    expect(listLaunches(w.db).map(r => r.way)).toEqual(['own', 'own']);
+    expect(w.db.query('SELECT run_id FROM graph_trigger_group_starts').all()).toEqual([{ run_id: 'spent' }]);
+  } finally { w.db.close(); }
+});
+
+test.each([false, true])('the oldest refused graph takes the forced allowance first (shedding=%s)', async shedding => {
+  const rate = shippedPolicy.startRate!;
+  const aging = rate.aging!;
+  const first = rate.shed!.first![0]!;
+  const supervisor = 'sim-old-supervisor';
+  const policy: RunTimeoutPolicy = { ...BASE, reserve: { slots: BASE.hqMax - rate.max - aging.forceMax, graphs: [supervisor], lagMin: 600, shedMax: 1, cardTo: 'SIM' },
+    startRate: { ...rate, supervisorMax: undefined, partition: false, groups: undefined, capacityReserve: undefined, shed: { ...rate.shed!, first: [first], own: undefined } } };
+  const w = world([first, supervisor], policy, { load1: shedding ? rate.shed!.load1PerCore + 1 : 0, ncpu: 1 });
+  const older = shedding ? supervisor : first, younger = shedding ? first : supervisor;
+  try {
+    for (let i = 0; i < (shedding ? rate.shed!.max : rate.max); i++) seedStart(w, `filler-${i}`, 'gate', i);
+    for (const [id, offset] of [[older, aging.starvedAfter * 2], [younger, aging.starvedAfter]] as const) {
+      for (let i = 0; i < aging.starvedAfter; i++) {
+        const window = new Date(T0 - (offset + i + 1) * MIN).toISOString();
+        w.db.query("INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, error, updated_at) VALUES (?, ?, 'live', 'stale-skipped', 0, 'coalesced: cap-deferred', ?)").run(id, window, window);
+      }
+    }
+    for (let i = 1; i < aging.forceMax; i++) recordForcedStart(w.db, `prior-${i}`, `prior-${i}`, new Date(T0).toISOString());
+    expect(launchedIn(await tickTriggers(w.db, w.deps))).toEqual([older]);
+    expect(listLaunches(w.db).filter(r => r.way === 'forced').map(r => r.graphId)).toEqual([older]);
+  } finally { w.db.close(); }
+  if (!shedding) {
+    const calm = world([first, supervisor], policy, { load1: 0, ncpu: 1 });
+    try {
+      for (let i = 0; i < aging.starvedAfter; i++) {
+        const window = new Date(T0 - (i + 1) * MIN).toISOString();
+        calm.db.query("INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, error, updated_at) VALUES (?, ?, 'live', 'stale-skipped', 0, 'coalesced: cap-deferred', ?)").run(first, window, window);
+      }
+      expect(launchedIn(await tickTriggers(calm.db, calm.deps))).toEqual([supervisor, first]);
+    } finally { calm.db.close(); }
+  }
+});
+
+test('old launch tables gain a way and old rows count as gate', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'old-launch-')); dirs.push(dir);
+  const db = new Database(join(dir, 'registry.db'));
+  try {
+    db.exec(`CREATE TABLE graph_trigger_launches (run_id TEXT PRIMARY KEY, graph_id TEXT NOT NULL, window TEXT NOT NULL, attempt INTEGER NOT NULL,
+      launch_key TEXT NOT NULL, graph_path TEXT NOT NULL, pid INTEGER, pid_started_at TEXT, started_at TEXT NOT NULL, timeout_sec INTEGER NOT NULL,
+      status TEXT NOT NULL, ended_at TEXT, error TEXT, input_json TEXT NOT NULL)`);
+    db.query("INSERT INTO graph_trigger_launches (run_id, graph_id, window, attempt, launch_key, graph_path, started_at, timeout_sec, status, input_json) VALUES ('old', 'old', 'old', 1, 'old', 'old', ?, 1, 'done', '{}')").run(new Date(T0).toISOString());
+    ensureLaunchTable(db);
+    expect(listLaunches(db)[0]?.way).toBe('gate');
+  } finally { db.close(); }
+});
+
+
+test('own policy rejects malformed limits, and every shipped member has a trigger', () => {
+  const head = 'version: 1\nrun_timeout: { default_sec: 60, lag_warn_sec: 60, defer_sec: 30 }\n';
+  const rate = shippedPolicy.startRate!;
+  const pack = (own: string) => head + `run_concurrency: { hq_max: ${BASE.hqMax}, start_rate: { window_sec: ${rate.windowSec}, max: ${rate.max}, shed: { load1_per_core: ${rate.shed!.load1PerCore}, max: ${rate.shed!.max}, own: ${own} } } }\n`;
+  expect(() => parseRunTimeoutPolicy(pack('{ graphs: [missing], max: 0 }'))).toThrow('shed.own.max');
+  expect(() => parseRunTimeoutPolicy(pack('{ graphs: [missing], max: 1.5 }'))).toThrow('shed.own.max');
+  expect(() => parseRunTimeoutPolicy(pack('{ graphs: [missing], max: 1, extra: 1 }'))).toThrow('shed.own');
+  // A package without one of these triggers must still start the others, so the loader does not refuse it. The shipped pack is checked here.
+  for (const id of shippedPolicy.startRate!.shed!.own!.graphs)
+    expect(existsSync(new URL(`../../graphs/triggers/${id}.yaml`, import.meta.url))).toBe(true);
+});
+
+test('the claim stores every admission way in the launch row', () => {
+  const w = world([], BASE);
+  try {
+    const ways = ['gate', 'reserve', 'first', 'reflex', 'slot', 'short', 'own', 'forced'] as const; // reason: complete launch vocabulary
+    ways.forEach((way, index) => {
+      const runId = `way-${index}`;
+      claimLaunch(w.db, { runId, graphId: runId, window: runId, attempt: 1, launchKey: runId, graphPath: join(w.root, `${runId}.yaml`),
+        startedAt: new Date(T0).toISOString(), timeoutSec: BASE.defaultSec, inputJson: '{}', way });
+    });
+    expect(listLaunches(w.db).map(r => r.way).sort()).toEqual([...ways].sort());
   } finally { w.db.close(); }
 });

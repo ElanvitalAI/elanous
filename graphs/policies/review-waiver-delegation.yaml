@@ -200,7 +200,8 @@ run:
   # No completed run for this long → one channel line on loop:train-manager (KPI review_waiver_decision_age_min · the absent
   # trigger graphs/triggers/review-waiver-stale-absent.yaml within_min mirrors this · contract test).
   stale_alarm_min: 30
-  # While the own tick is stale, the land tick runs the waiver inline (the device never stops when its trigger is missing).
+  # While the own tick is stale, the land tick starts it in a process of its own and goes on (the device never stops when its
+  # trigger is missing, and the land tick never waits for it).
   land_tick_fallback: true
   # REVIEW-WAIVER-BUDGET (12-06 02:36Z: the first own-tick run hit the 15-min recipe timeout — 57 FAIL PRs × 3–12 s admission each,
   # waive never finished, no tick row): collect ⊕ judge stop starting new PRs after budget_sec (waive gets as much again) · the

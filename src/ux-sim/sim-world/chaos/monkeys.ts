@@ -17,6 +17,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = loadChaosCatalog()
     const r = await runDrill(loadChaosCatalog(), m.id, { universe: 'sim', root: ctx.universeRoot, now: CHAOS_T0 });
     ctx.recorder.event('chaos.drill', { ...r });
     return r.verdict === 'PASS' ? { ok: true }
-      : { ok: false, reason: r.reason ?? 'unknown', diff: `${m.id}: ${r.reason} · detected ${r.detectedBy ?? '-'} · healed ${r.healedBy ?? '-'} · ${r.gap ?? ''}` };
+      : { ok: false, reason: r.reason ?? 'unknown', diff: `${m.id}: ${r.reason} · truthful ${r.detectTruthful} · detected ${r.detectedBy ?? '-'} · healed ${r.healedBy ?? '-'} · ${r.gap ?? ''}` };
   },
 }));

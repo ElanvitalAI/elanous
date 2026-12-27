@@ -121,7 +121,7 @@ export function currentRateWindow(stateRoot: string, nowMs: number, p: RateWindo
   if (!force && file && recent(file.at)) return file;
   // One refresh at a time per host; the others keep the last window.
   const unlock = lockRefresh(stateRoot);
-  if (!unlock) return file;
+  if (!unlock) return force ? null : file;
   try {
     // The one who held the lock before may have just written: judge the probe window by the file as it is now, not as it was.
     file = readRateWindowFile(stateRoot) ?? file;
@@ -135,7 +135,7 @@ export function currentRateWindow(stateRoot: string, nowMs: number, p: RateWindo
       ...(probe ? { core2TriedAt: nowMs } : {}), ...(read?.core2 ? { core2: read.core2, core2At: nowMs } : {}), ...(reset ? { core2Routes: [] } : {}) };
     // A failed read is remembered for refreshSec too (no fetch storm); the last buckets stay (a passed reset opens them).
     try { writeRateWindowFile(stateRoot, kept); } catch { /* the window is advice — never fail a call on it */ }
-    return read ? kept : file;
+    return read ? kept : force ? null : file;
   } finally { unlock(); }
 }
 

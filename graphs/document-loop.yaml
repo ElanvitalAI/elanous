@@ -1,153 +1,155 @@
-graph_id: document-loop
-version: 1
-journey_stages: [entry, author, dispatch, run, land, recover, end]
-entry_node: intake
-terminal_nodes: [landed, document-blocked, needs-human]
-runner_inputs: [goal, worktree, branch, review-intent, head-sha, base-branch, ask, context, prior]
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: document-loop
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+journey_stages: [ entry, author, dispatch, run, land, recover, end ]
+entry: intake
+terminal: [ landed, document-blocked, needs-human ]
+runner_inputs: [ goal, worktree, branch, review-intent, head-sha, base-branch, ask, context, prior ]
 docs_only_gate_skip: true
-state: [document, changed_files, review_summary]
+state: [ document, changed_files, review_summary ]
 
 nodes:
-  - node_id: document-draft
-    kind: agent
+  - id: document-draft
+    type: agent
     recipe: headless-goal-loop
     max_visits: 4
-    progress: [implementing, implemented]
-    terminal_stages: [aborted, timed-out]
+    progress: [ implementing, implemented ]
+    terminal_stages: [ aborted, timed-out ]
     contract:
-      inputs: [goal, worktree]
+      inputs: [ goal, worktree ]
       tools: worktree-write
-      outputs: [document, changed_files]
+      outputs: [ document, changed_files ]
 
-  - node_id: gate
-    kind: gate
+  - id: gate
+    type: gate
     recipe: gate-baseline
     max_visits: 4
-    progress: [gating, gated]
-    terminal_stages: [gate-failed]
+    progress: [ gating, gated ]
+    terminal_stages: [ gate-failed ]
     contract:
-      inputs: [worktree, changed_files]
+      inputs: [ worktree, changed_files ]
       tools: read-and-run-tests
-      outputs: [passed, log]
+      outputs: [ passed, log ]
 
-  - node_id: document-review
-    kind: judge
+  - id: document-review
+    type: judge
     recipe: pr-reviewer
     max_visits: 4
-    progress: [reviewing, reviewed]
-    terminal_stages: [review-blocked]
+    progress: [ reviewing, reviewed ]
+    terminal_stages: [ review-blocked ]
     contract:
-      inputs: [document, review-intent]
+      inputs: [ document, review-intent ]
       tools: read-only
-      outputs: [verdict, must-fix, review-summary]
+      outputs: [ verdict, must-fix, review-summary ]
 
-  - node_id: document-rework
-    kind: agent
+  - id: document-rework
+    type: agent
     recipe: headless-goal-loop
     max_visits: 4
-    progress: [implementing]
-    terminal_stages: [gate-failed, review-blocked]
+    progress: [ implementing ]
+    terminal_stages: [ gate-failed, review-blocked ]
     contract:
-      inputs: [must-fix, worktree]
+      inputs: [ must-fix, worktree ]
       tools: worktree-write
-      outputs: [document, changed_files]
+      outputs: [ document, changed_files ]
 
-  - node_id: document-blocked
-    kind: judge
+  - id: document-blocked
+    type: judge
     recipe: pr-reviewer
     max_visits: 1
-    progress: [review-blocked]
-    terminal_stages: [review-blocked]
+    progress: [ review-blocked ]
+    terminal_stages: [ review-blocked ]
     contract:
-      inputs: [must-fix, review-summary]
+      inputs: [ must-fix, review-summary ]
       tools: read-only
-      outputs: [review-blocked]
+      outputs: [ review-blocked ]
 
-  - node_id: main-sync
-    kind: git
+  - id: main-sync
+    type: git
     recipe: seams-git-merge-main
     max_visits: 2
-    progress: [gating, merge-conflict]
-    terminal_stages: [merge-conflict]
+    progress: [ gating, merge-conflict ]
+    terminal_stages: [ merge-conflict ]
     contract:
-      inputs: [worktree, base-branch]
+      inputs: [ worktree, base-branch ]
       tools: git-write
-      outputs: [synced, conflicts]
+      outputs: [ synced, conflicts ]
 
-  - node_id: regate
-    kind: gate
+  - id: regate
+    type: gate
     recipe: gate-baseline
     max_visits: 2
-    progress: [gating]
-    terminal_stages: [gate-failed]
+    progress: [ gating ]
+    terminal_stages: [ gate-failed ]
     contract:
-      inputs: [worktree]
+      inputs: [ worktree ]
       tools: read-and-run-tests
-      outputs: [passed, log]
+      outputs: [ passed, log ]
 
-  - node_id: open-pr
-    kind: git
+  - id: open-pr
+    type: git
     recipe: seams-gh-open-pr
     max_visits: 2
-    progress: [pr-opening, pr-opened]
-    terminal_stages: [pr-declined, pr-opened]
+    progress: [ pr-opening, pr-opened ]
+    terminal_stages: [ pr-declined, pr-opened ]
     contract:
-      inputs: [branch, review-summary]
+      inputs: [ branch, review-summary ]
       tools: gh-pr-create
-      outputs: [pr-number, pr-url]
+      outputs: [ pr-number, pr-url ]
 
-  - node_id: merge
-    kind: git
+  - id: merge
+    type: git
     recipe: seams-gh-merge-squash
     max_visits: 2
-    progress: [merging, merged]
-    terminal_stages: [merged, pr-opened, merge-ready]  # merge-ready = Pod 런이 호스트 재게이트에 넘긴 자리(#20988)
+    progress: [ merging, merged ]
+    terminal_stages: [ merged, pr-opened, merge-ready ] # merge-ready = Pod 런이 호스트 재게이트에 넘긴 자리(#20988)
     contract:
-      inputs: [pr-number, head-sha]
+      inputs: [ pr-number, head-sha ]
       tools: gh-pr-merge
-      outputs: [merged]
+      outputs: [ merged ]
 
-  - node_id: recover
-    kind: subgraph
-    recipe: none
+  - id: recover
+    type: subgraph
     max_visits: 1
     call: recover@1
     budget: { inner_steps: 4 }
-    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
+    contract: { inputs: [ ask, context, prior ], tools: read-only, outputs: [ result, evidence ] }
 
-  - { node_id: landed, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, kind: gate, recipe: none, max_visits: 1 }
+  - { id: landed, type: gate, max_visits: 1 }
+  - { id: needs-human, type: gate, max_visits: 1 }
 
-  - { node_id: intake, kind: observe, recipe: harness-entrance, journey_stage: entry, max_visits: 1 }
-  - { node_id: queue, kind: gate, recipe: harness-queue, journey_stage: entry, max_visits: 1 }
-  - { node_id: launch-gate, kind: gate, recipe: pre-launch-gate, journey_stage: entry, max_visits: 1 }
-  - node_id: entry-unit
-    kind: subgraph
-    recipe: none
+  - { id: intake, type: observe, recipe: harness-entrance, journey_stage: entry, max_visits: 1 }
+  - { id: queue, type: gate, recipe: harness-queue, journey_stage: entry, max_visits: 1 }
+  - { id: launch-gate, type: gate, recipe: pre-launch-gate, journey_stage: entry, max_visits: 1 }
+  - id: entry-unit
+    type: subgraph
     journey_stage: entry
     max_visits: 1
     call: entry@1
     budget: { inner_steps: 4 }
-    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
-  - { node_id: dispatch, kind: judge, recipe: harness-substrate-select, journey_stage: dispatch, max_visits: 2 }
-  - { node_id: pool-admit, kind: gate, recipe: pod-pool-admission, journey_stage: dispatch, max_visits: 4 }
-  - node_id: dispatch-pod-unit
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: read-only, outputs: [ result, evidence ] }
+  - { id: dispatch, type: judge, recipe: harness-substrate-select, journey_stage: dispatch, max_visits: 2 }
+  - { id: pool-admit, type: gate, recipe: pod-pool-admission, journey_stage: dispatch, max_visits: 4 }
+  - id: dispatch-pod-unit
+    type: subgraph
     journey_stage: dispatch
     max_visits: 4
     call: dispatch-pod@1
     budget: { inner_steps: 4 }
-    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
-  - { node_id: freeze-check, kind: gate, recipe: landing-freeze-admission, journey_stage: land, max_visits: 4 }
-  - { node_id: hold, kind: hitl, recipe: frozen-merge-queue, journey_stage: land, max_visits: 4 }
-  - { node_id: cleanup, kind: git, recipe: post-merge-cleanup, journey_stage: land, max_visits: 1 }
-  - { node_id: result-parse, kind: observe, recipe: pod-failure-reason, journey_stage: recover, max_visits: 4 }
-  - { node_id: salvage, kind: git, recipe: salvage-branch, journey_stage: recover, max_visits: 4 }
-  - { node_id: heal, kind: judge, recipe: heal-intake, journey_stage: recover, max_visits: 4 }
-  - { node_id: next-move, kind: judge, recipe: task-agent-judge, journey_stage: recover, max_visits: 4 }
-  - { node_id: ready, kind: gate, recipe: none, journey_stage: land, max_visits: 1 }
-  - { node_id: pr-head-checkout, kind: gate, recipe: none, journey_stage: land, max_visits: 1 }
+    contract: { inputs: [ ask, context, prior ], tools: read-only, outputs: [ result, evidence ] }
+  - { id: freeze-check, type: gate, recipe: landing-freeze-admission, journey_stage: land, max_visits: 4 }
+  - { id: hold, type: hitl, recipe: frozen-merge-queue, journey_stage: land, max_visits: 4 }
+  - { id: cleanup, type: git, recipe: post-merge-cleanup, journey_stage: land, max_visits: 1 }
+  - { id: result-parse, type: observe, recipe: pod-failure-reason, journey_stage: recover, max_visits: 4 }
+  - { id: salvage, type: git, recipe: salvage-branch, journey_stage: recover, max_visits: 4 }
+  - { id: heal, type: judge, recipe: heal-intake, journey_stage: recover, max_visits: 4 }
+  - { id: next-move, type: judge, recipe: task-agent-judge, journey_stage: recover, max_visits: 4 }
+  - { id: ready, type: gate, journey_stage: land, max_visits: 1 }
+  - { id: pr-head-checkout, type: gate, journey_stage: land, max_visits: 1 }
 
 edges:
   - { from: intake, on: outcome, map: { queued: queue, direct: launch-gate, ok: launch-gate, fail: needs-human } }

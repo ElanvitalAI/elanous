@@ -3,17 +3,22 @@
 import type { AllocBudgetPolicy, AllocBudgetPolicyEvent, AllocPurposeKind } from './alloc-events.js';
 import { ALLOC_PURPOSE_KINDS } from './alloc-events.js';
 import { loadOpsPolicyPack } from '../definitions/ops-policy.js';
-import { readLlmPackRaw } from '../kit/resource-facts/llm-pack.js';
+import { llmPackFile, readOne } from '../kit/resource-facts/llm-pack-reader.js';
+import { withOpsValues } from '../kit/ops-values/live.js';
 
 function accountValues() {
-  const { raw, errors } = readLlmPackRaw();
-  if (!raw) throw new Error(`LLM accounts policy unavailable: ${errors.join('; ')}`);
-  const providers = raw.accounts.providers as any;
+  const { raw } = readOne(llmPackFile('accounts'));
+  if (!raw || raw.version !== 1) return { daily: 0, grok: 0 };
+  const providers = (withOpsValues('llm/accounts.yaml', raw) as typeof raw).providers as any;
   const daily = providers?.openrouter?.accounts?.default?.daily_credit_budget;
   const grok = providers?.grok?.weekly_cap_percent;
-  if (typeof daily !== 'number' || typeof grok !== 'number') throw new Error('LLM accounts policy missing budget or grok cap');
-  return { daily, grok };
+  return {
+    daily: typeof daily === 'number' && Number.isFinite(daily) && daily >= 0 ? daily : 0,
+    grok: typeof grok === 'number' && Number.isFinite(grok) && grok >= 0 && grok <= 100 ? grok : 0,
+  };
 }
+
+const defaultAccounts = accountValues();
 
 /** Who may author a budget row that the allocator trusts (others are kept in the ledger but ignored). */
 export const POLICY_WRITERS = ['OP', 'RES', 'GUARDIAN', 'loop:guardian'] as const;
@@ -26,12 +31,12 @@ export const DEFAULT_ALLOC_POLICY: AllocBudgetPolicy = {
     claude: { windowCapPct: 95, stepDownTo: 'codex' },
     zai: { windowCapPct: 95, stepDownTo: 'openrouter' },
     // grok: the account policy supplies the weekly ceiling.
-    grok: { windowCapPct: accountValues().grok, stepDownTo: 'openrouter' },
+    grok: { windowCapPct: defaultAccounts.grok, stepDownTo: 'openrouter' },
     // OpenRouter = paid credits (CEO: allowed, tracked against the daily cap).
     // A paid request without its own estimate reserves estUsdPerGrant until the release settles the real $ (no unbounded grants).
-    openrouter: { paid: true, dailyUsd: accountValues().daily, estUsdPerGrant: 0.25 },
+    openrouter: { paid: true, dailyUsd: defaultAccounts.daily, estUsdPerGrant: 0.25 },
   },
-  paidDailyCapUsd: accountValues().daily,
+  paidDailyCapUsd: defaultAccounts.daily,
   alertAtPct: 80,
   scarceAtPct: 80,
   seatShareMaxPct: 40,

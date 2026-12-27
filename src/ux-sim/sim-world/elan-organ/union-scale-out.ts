@@ -123,7 +123,9 @@ async function exercise(ctx: SimWorldScenarioContext, event: Event): Promise<Sim
     const retried = event === 'partial' && id === target;
     assert.equal(attempts, retried ? 2 : 1);
     assert.deepEqual(result.edits.map(e => e.route), retried ? ['recover'] : []);
-    parts.push({ part: id, units, outcome: result.outcome, evidence: [result.runId], files: [], base: null });
+    const host = before.find(l => l.cell === goalCell(id).id)?.assignment?.host;
+    assert.ok(host, `missing assigned host for ${id}`);
+    parts.push({ part: id, units, host, outcome: result.outcome, evidence: [result.runId], files: [], base: null });
     return result;
   };
   const workResults = Object.fromEntries(await Promise.all(slots.map(async slot => [slot.id, await work(slot)])));
@@ -132,9 +134,10 @@ async function exercise(ctx: SimWorldScenarioContext, event: Event): Promise<Sim
   assert.deepEqual(completed.note?.unitsLeft, []);
   assert.equal(parts.length, 5);
   assert.deepEqual(diagnoses, event === 'partial' ? [target] : []);
+  const assignedHosts = [...new Set(parts.map(p => p.host).filter((h): h is string => !!h))].sort();
   const ledger = join(ctx.universeRoot, 'union.jsonl');
-  const result = await runGraph(join(import.meta.dir, 'union-scale-out/aggregate.yaml'), {
-    input: { ask, context: { parts, units, aggregate: spec.aggregate, ledger } },
+  const result = await runGraph(join(import.meta.dir, 'union-scale-out/aggregate.yaml'), { madeByUs: true,
+    input: { ask, context: { parts, units, aggregate: spec.aggregate, ledger, host: assignedHosts.join(',') } },
     deps: { root: ctx.universeRoot, inProcessHandlers: { 'organ-aggregate': organAggregateHandler } }, quiet: true,
   });
   assert.deepEqual(result.path, ['aggregate', 'receipt', 'done']);
@@ -143,7 +146,15 @@ async function exercise(ctx: SimWorldScenarioContext, event: Event): Promise<Sim
   assert.equal(rows[0].status, 'PASS');
   assert.equal(rows[0].details.goal, ask);
   assert.deepEqual(rows[0].details.parts.flatMap((p: { units: string[] }) => p.units).sort(), units);
-  ctx.recorder.event('union.receipt', { diagnoses, receipts: rows.length });
+  assert.equal(rows[0].host, assignedHosts.join(','));
+  assert.ok(rows[0].details.parts.length >= 5);
+  const partHosts = new Set(rows[0].details.parts.map((p: { host?: string }) => p.host).filter(Boolean));
+  assert.equal(partHosts.size, 2);
+  assert.deepEqual(partHosts, new Set(world.hosts));
+  const memberHosts = new Set((rows[0].details.aggregate?.members ?? []).map((m: { host?: string }) => m.host).filter(Boolean));
+  assert.equal(rows[0].details.aggregate?.members?.length, 5);
+  assert.deepEqual(memberHosts, new Set(world.hosts));
+  ctx.recorder.event('union.receipt', { diagnoses, receipts: rows.length, hosts: [...partHosts].sort() });
   return { ok: true };
 }
 

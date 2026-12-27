@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-KEEPS-ONE-READER-OPEN": {
+      "expect": "green",
+      "reason": "A warm persistent train reader handles ten PRs in seven concurrent questions, batches questions, rereads holds and replaces dead workers while parked PRs remain queued; incomplete answers fail closed.",
+      "greenSince": "TRAIN-KEEPS-ONE-READER-OPEN"
+    }
+  }
+}

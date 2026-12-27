@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-51564-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The current boundary scenes execute in separate synthetic universes."
+    }
+  }
+}

@@ -1,25 +1,25 @@
 'use client';
 
 import { useId, useState } from 'react';
-import { emptyViewTabState, openViewTab, VIEW_CONTRACT, type ViewOpen } from '../../../../../src/domains/view-contract';
+import { viewOpenErrors, viewTabKey, VIEW_CONTRACT, type ViewOpen } from '../../../../../src/domains/view-contract';
 import { outputCardLayerRow, type OutputCard } from '../../../../../src/rtcu/output-card-types';
 
 /** Read-only recorded evidence. Opening or stepping never invokes the computer-use runner. */
-export function RtcuReplayView({ card, open, onClose }: { card: OutputCard; open: ViewOpen; onClose: () => void }) {
+export function RtcuReplayView({ card, open, onClose, hosted = false }: { card: OutputCard; open: ViewOpen; onClose: () => void; hosted?: boolean }) {
   const [cursor, setCursor] = useState(0);
   const panelId = useId();
-  const tab = openViewTab(emptyViewTabState(), open);
+  const valid = viewOpenErrors(open).length === 0;
   const lines = card.evidence.stepLines ?? [];
   const index = Math.min(cursor, Math.max(0, lines.length - 1));
   const matches = open.view === 'rtcu-replay' && Object.entries(card.ref).every(([k, v]) => open.params[k] === v);
   return <section aria-label="Process replay" onKeyDown={event => { if (event.key === 'Escape') onClose(); }} data-view={VIEW_CONTRACT} data-view-kind="rtcu-replay"
-    className="fixed inset-4 z-50 overflow-auto rounded-xl border border-border bg-background p-4 text-foreground shadow-xl">
+    className={hosted ? 'overflow-auto rounded-xl border border-border bg-background p-4 text-foreground' : 'fixed inset-4 z-50 overflow-auto rounded-xl border border-border bg-background p-4 text-foreground shadow-xl'}>
     <header className="flex flex-wrap justify-end gap-3 border-b border-border pb-3">
-      {tab.ok && <div role="tablist" aria-label="Open view tabs"><button type="button" role="tab" aria-selected="true"
-        aria-controls={panelId} data-view-tab={tab.key}>View process · {card.ref.run}</button></div>}
+      {!hosted && valid && <div role="tablist" aria-label="Open view tabs"><button type="button" role="tab" aria-selected="true"
+        aria-controls={panelId} data-view-tab={viewTabKey(open)}>View process · {card.ref.run}</button></div>}
       <button type="button" autoFocus onClick={onClose}>Close process</button>
     </header>
-    {!tab.ok || !matches ? <p role="alert">Cannot open this process. Close it and reopen the result card.</p> :
+    {!valid || !matches ? <p role="alert">Cannot open this process. Close it and reopen the result card.</p> :
       <div role="tabpanel" id={panelId} aria-label="View process" className="space-y-3 pt-3">
         <h2 className="text-lg font-semibold">{card.title}</h2>
         <p>{card.result}</p>

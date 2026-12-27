@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APPROVAL-ENDS-AT-ITS-COMMIT": {
+      "expect": "green",
+      "reason": "An answer covers its own commit. A later commit with a security file nobody was asked about waits for its own answer, also when an ask names it.",
+      "greenSince": "2026-12-26 APPROVAL-ENDS-AT-ITS-COMMIT"
+    }
+  }
+}

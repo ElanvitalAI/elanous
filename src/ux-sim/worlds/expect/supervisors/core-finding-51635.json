@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDING-51635": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDING-51635",
+      "reason": "Adjacent transport failures less than probeTimeoutSec apart (0, 9, 18, 27, 36s) form one failure group and do not mark a healthy host down; separate chains still close it."
+    }
+  }
+}

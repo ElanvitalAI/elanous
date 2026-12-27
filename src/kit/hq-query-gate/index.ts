@@ -24,6 +24,7 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { reportHandReads } from '../remote-hand/read-facts.js';
 import { isHqWrite } from '../remote-hand/hq-ledger.js';
 
 export const HQ_QUERY_PATH = '/hq/q';
@@ -124,7 +125,7 @@ export interface HqToolQuery {
   readonly query: 'hq-tool'; readonly seat: string; readonly host: string; readonly runtime: string; readonly argsB64: string;
   readonly surface?: string; readonly requestId?: string;
 }
-export type ViewQuery = { query: 'side-ls' | 'checklist-status'; version?: string; json?: boolean; fresh?: boolean };
+export type ViewQuery = { query: 'side-ls' | 'checklist-status'; version?: string; owner?: string; json?: boolean; fresh?: boolean };
 export type HqQuery = ViewQuery | WorkNextQuery | MsgListQuery | HqToolQuery;
 
 const SEAT = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
@@ -161,8 +162,8 @@ export function parseHqQuery(argv: readonly string[], seatRaw: string, policy: H
   if (a0 === 'side' && a1 === 'ls' && rest.length === 1 && rest[0] === '--json' && policy.queries.has('side-ls'))
     return { query: 'side-ls' };
   if (a0 === 'release' && a1 === 'checklist' && rest[0] === 'status' && policy.queries.has('checklist-status')) {
-    const f = flags(rest.slice(1), new Set(['version']), new Set(['json']));
-    if (f) return { query: 'checklist-status', version: f.get('version') as string | undefined, json: f.has('json') };
+    const f = flags(rest.slice(1), new Set(['version', 'owner']), new Set(['json']));
+    if (f) return { query: 'checklist-status', owner: f.get('owner') as string | undefined, version: f.get('version') as string | undefined, json: f.has('json') };
   }
   if (a0 === 'work' && a1 === 'hq-tool') {
     if (!policy.queries.has('hq-tool')) return { refuse: 'hq-tool is off (hq-query-gate.yaml queries)' };
@@ -217,7 +218,7 @@ let unshared = 0;
 export function hqQueryKey(q: HqQuery): string {
   if (q.query === 'work-next') return `work-next|${q.seat}|${q.json ? 1 : 0}|${q.version ?? ''}|${q.scope ?? ''}|${q.handModel ?? ''}`;
   if (q.query === 'msg-list') return `msg-list|${q.argv.join(' ')}`;
-  if (q.query !== 'hq-tool') return JSON.stringify([q.query, q.version, q.json]);
+  if (q.query !== 'hq-tool') return JSON.stringify([q.query, q.version, q.json, q.owner]);
   if (isHqWrite(q.runtime)) return `hq-tool|write|${++unshared}`;
   return `hq-tool|${q.seat}|${q.runtime}|${q.surface ?? ''}|${q.argsB64}`;
 }
@@ -326,6 +327,11 @@ export function createHqGate(deps: HqGateDeps): { handle(req: Request): Promise<
       const argv = url.searchParams.getAll('a');
       const q = parseHqQuery(argv, url.searchParams.get('seat') ?? '', policy, url.searchParams.get('host') ?? '', url.searchParams.get('handModel') ?? undefined);
       if ('refuse' in q) { s.refused++; return text(['work claim', 'decisions raise', 'release checklist'].includes(argv.slice(0, 2).join(' ')) ? 409 : 400, `${q.refuse}\n`); }
+      const count = Number(url.searchParams.get('sshFallbacks'));
+      if (deps.stateRoot && Number.isSafeInteger(count) && count > 0) {
+        const seat = url.searchParams.get('seat') ?? '', host = url.searchParams.get('host') ?? '';
+        if (SEAT.test(seat) && HOST.test(host)) reportHandReads(deps.stateRoot(), seat, host, count);
+      }
       const deadline = Number(req.headers.get('x-eln-deadline-ms'));
       // Leave the caller time to start its real CLI after a worker timeout.
       const remaining = Number.isFinite(deadline) && deadline > 0 ? Math.max(1, deadline - Date.now() - 2_000) : Infinity;

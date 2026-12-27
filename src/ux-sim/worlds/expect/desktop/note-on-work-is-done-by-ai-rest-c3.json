@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/NOTE-ON-WORK-IS-DONE-BY-AI-REST-C3": {
+      "expect": "green",
+      "reason": "Real board note execution shows before and after and undo restores the board while prior note paths remain intact",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

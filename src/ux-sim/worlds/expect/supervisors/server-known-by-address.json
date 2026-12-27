@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SERVER-KNOWN-BY-ADDRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-SERVER-KNOWN-BY-ADDRESS",
+      "reason": "A rented server is known by the address in its rental record: passes when an offline old machine holds its name, and another machine with the same name and a different address fails."
+    }
+  }
+}

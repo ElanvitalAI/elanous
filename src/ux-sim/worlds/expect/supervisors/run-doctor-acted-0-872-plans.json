@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RUN-DOCTOR-ACTED-0-872-PLANS": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RUN-DOCTOR-ACTED-0-872-PLANS",
+      "reason": "872 rule plans stop at the shipped hourly ceiling. Repair off closes the door or reopens the hour."
+    }
+  }
+}

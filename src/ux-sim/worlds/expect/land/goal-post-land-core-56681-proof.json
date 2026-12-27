@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-56681-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-56681",
+      "reason": "floodScene enforces policy.kpi.wakesPerHourMax on total OP turns (rejecting KPI 6 and 11 at 12 turns, passing KPI 12 and 25 without a 20-turn ceiling); the real SUP-BLOCK-AUTO-ANSWER entry point preserves the KPI-6 flood-wakes rejection."
+    }
+  }
+}

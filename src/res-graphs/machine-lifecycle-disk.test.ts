@@ -1,12 +1,13 @@
 // MACHINE-LIFECYCLE-DISK-DEGRADED-REPLACE (12-21): a readiness «disk» failure is a replacement cause even below disk_percent.
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import type { HostFact } from '../kit/resource-facts/types.js';
-import { diskNext, diskPlan, diskShort, machinePlan } from './machine-lifecycle.js';
+import { diskNext, diskPlan, diskShort, machineLifecycle, machinePlan, policy } from './machine-lifecycle.js';
 import { ladderScenes } from '../ux-sim/sim-world/ops/disk-ladder.js';
+import { machineSwitchesOn } from '../ux-sim/sim-world/ops/machine-switches.js';
 import { fixedInstance, rootGrowScript } from './machine-live.js';
 
 const fixed = { host: 'synthetic-fixed', roles: ['test', 'test-shard'], paid: true, paidApproved: true, registryHealth: 'degraded' } as unknown as HostFact;
@@ -91,4 +92,37 @@ test('fixed inventory identity is unique, running, and unprotected', async () =>
   await expect(fixedInstance(h, census([vm, vm]))).rejects.toThrow('Unverified');
   await expect(fixedInstance(h, census([{ ...vm, state: 'stopped' }]))).rejects.toThrow('Unverified');
   await expect(fixedInstance(h, async () => ({ hosts: [{ ...vm, protected: true }], providers: [] }))).rejects.toThrow('Unverified');
+});
+
+for (const [name, diskPercent, expectedHolds] of [['measured', 50, 0], ['missing', undefined, 1], ['invalid', -1, 1]] as const) test('late capped answer requires clearance evidence: ' + name, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ml-late-cap-'));
+  const savedDrain = policy.drain_seconds;
+  policy.drain_seconds = 1;
+  try {
+    await machineSwitchesOn(root);
+    let release!: (g: { outcome: 'capped'; volumeGb: number }) => void;
+    const pending = new Promise<{ outcome: 'capped'; volumeGb: number }>(r => { release = r; });
+    let holds = 0;
+    const h = { host: 'cap-recovered', paid: true, preemptible: false, paidApproved: true, hq: false, roles: [], health: 'healthy', registryHealth: 'ready', diskFreeMb: 80 * 1024 } as unknown as HostFact;
+    await expect(machineLifecycle(root, h, { measuredAt: at(1), diskPercent: 96, outcome: 'not-ready', failed: ['disk'] }, {
+      async provision() { throw Error('Unverified worker: tailnetIp'); },
+      async join() {}, async verify() { return true; }, live() {}, withdraw() {}, busy: () => false,
+      retire() {}, async deleteDevice() {}, async terminate() {}, async reuse() {}, escalate() {},
+      growDisk: () => pending,
+      async reclaim() { return 20; },
+      hold() { holds++; },
+    })).rejects.toThrow('failed at provision');
+    mkdirSync(join(root, 'host-readiness'), { recursive: true });
+    writeFileSync(join(root, 'host-readiness/last.json'), JSON.stringify({
+      results: [{ host: 'cap-recovered', measuredAt: at(2), outcome: 'ready', diskPercent }],
+    }));
+    release({ outcome: 'capped', volumeGb: 300 });
+    await new Promise(r => setTimeout(r, 30));
+    expect(holds).toBe(expectedHolds);
+    const saved = JSON.parse(readFileSync(join(root, 'machine-lifecycle/cap-recovered.json'), 'utf8')) as { held?: boolean };
+    expect(saved.held === true).toBe(expectedHolds === 1);
+  } finally {
+    policy.drain_seconds = savedDrain;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

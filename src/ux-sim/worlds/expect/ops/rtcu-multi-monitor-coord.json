@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-MULTI-MONITOR-COORD": {
+      "expect": "green",
+      "reason": "The real native gate maps monitor 2 pixels using its refreshed desktop origin and scale, and refuses unmapped points.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

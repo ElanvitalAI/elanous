@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-49834-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-49834",
+      "reason": "Tagged arm64 Windows carriers are preferred and the existing receipt, gate, runner, and Parallels boundaries remain green."
+    }
+  }
+}

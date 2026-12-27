@@ -31,6 +31,8 @@ import { stableTriggerFile } from './trigger-install-paths.js';
 
 export type LaunchStatus = 'running' | 'done' | 'failed' | 'killed' | 'lost';
 
+export type LaunchWay = 'gate' | 'reserve' | 'first' | 'reflex' | 'slot' | 'short' | 'own' | 'forced';
+
 export interface LaunchRow {
   runId: string;
   graphId: string;
@@ -46,6 +48,7 @@ export interface LaunchRow {
   endedAt: string | null;
   error: string | null;
   inputJson: string;
+  way?: LaunchWay;
 }
 
 export function ensureLaunchTable(db: Database): void {
@@ -93,6 +96,12 @@ export function ensureLaunchTable(db: Database): void {
       if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'memo_liveness'").get()) throw error;
     }
   }
+  if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'way'").get()) {
+    try { db.exec("ALTER TABLE graph_trigger_launches ADD COLUMN way TEXT NOT NULL DEFAULT 'gate'"); }
+    catch (error) {
+      if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'way'").get()) throw error;
+    }
+  }
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_graph ON graph_trigger_launches (graph_id, status)');
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_recent ON graph_trigger_launches (graph_id, started_at)');
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_memo ON graph_trigger_launches (graph_id, started_at) WHERE ended_at IS NOT NULL');
@@ -110,7 +119,7 @@ function launchFrom(r: Record<string, unknown>): LaunchRow {
   return { runId: String(r.run_id), graphId: String(r.graph_id), window: String(r.window), attempt: Number(r.attempt), launchKey: String(r.launch_key),
     graphPath: String(r.graph_path), pid: r.pid === null || r.pid === undefined ? null : Number(r.pid), pidStartedAt: (r.pid_started_at as string | null) ?? null,
     startedAt: String(r.started_at), timeoutSec: Number(r.timeout_sec), status: String(r.status) as LaunchStatus, endedAt: (r.ended_at as string | null) ?? null,
-    error: (r.error as string | null) ?? null, inputJson: String(r.input_json) };
+    error: (r.error as string | null) ?? null, inputJson: String(r.input_json), way: r.way as LaunchWay };
 }
 
 /** The launch key: one launch per (trigger, window, attempt) — a second tick racing the same claim inserts nothing. */
@@ -121,9 +130,9 @@ export function claimLaunch(db: Database, row: Omit<LaunchRow, 'pid' | 'pidStart
   ensureLaunchTable(db);
   const graphHash = graphDigest(row.graphPath);
   const graphMtime = statSync(row.graphPath, { throwIfNoEntry: false })?.mtimeMs ?? null;
-  return db.query(`INSERT OR IGNORE INTO graph_trigger_launches (run_id, graph_id, window, attempt, launch_key, graph_path, started_at, timeout_sec, status, input_json, graph_hash, graph_mtime, memo_liveness)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`).run(row.runId, row.graphId, row.window, row.attempt, row.launchKey, row.graphPath, row.startedAt,
-    Math.round(row.timeoutSec), row.inputJson, graphHash, graphMtime, memoLiveness).changes === 1;
+  return db.query(`INSERT OR IGNORE INTO graph_trigger_launches (run_id, graph_id, window, attempt, launch_key, graph_path, started_at, timeout_sec, status, input_json, graph_hash, graph_mtime, memo_liveness, way)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)`).run(row.runId, row.graphId, row.window, row.attempt, row.launchKey, row.graphPath, row.startedAt,
+    Math.round(row.timeoutSec), row.inputJson, graphHash, graphMtime, memoLiveness, row.way ?? 'gate').changes === 1;
 }
 
 export function recordLaunchPid(db: Database, runId: string, pid: number, pidStartedAt: string): void {
@@ -240,7 +249,7 @@ export interface StartRatePolicy {
   partition?: boolean;
   shed?: { load1PerCore: number; max: number;
     /** SHED-KEEPS-ITS-ORDER: while the brake is on these go first and may use any free start; what checks and counts comes behind them. */
-    first?: readonly string[] };
+    first?: readonly string[]; own?: { graphs: readonly string[]; max: number } };
   /** TRIGGER-ORDINARY-SHARE-STARVATION (policy: start_rate.ordinary_aging · absent = the old order — inputs first, then oldest). */
   aging?: OrdinaryAging;
   /** First attempts that can use the reserve or spare start capacity without taking supervisor open-run slots. */
@@ -366,7 +375,8 @@ export interface StartRateGate {
 
 /** Pure: the start gate of one tick from the policy, the host load and the shared recent-start count (load1 null = no shed). */
 export function startRateGate(policy: StartRatePolicy, load: { load1: number | null; ncpu: number }, recent: () => number,
-  recentReserved: () => number = () => 0, recentPriority: () => number = () => 0): StartRateGate {
+  recentReserved: () => number = () => 0, recentPriority: () => number = () => 0,
+  recentForced: () => number = () => 0): StartRateGate {
   const ncpu = Math.max(1, Math.floor(load.ncpu));
   const shedding = !!policy.shed && load.load1 !== null && Number.isFinite(load.load1) && load.load1 / ncpu > policy.shed.load1PerCore;
   const max = shedding ? policy.shed!.max : policy.max;
@@ -386,21 +396,22 @@ export function startRateGate(policy: StartRatePolicy, load: { load1: number | n
       // left after those starts stay open for the other supervisors (carve 5, priority 3 → 2 remain).
       const keep = !policy.priorityReserve?.length ? 0 : Math.min(policy.priorityReserve.length, Math.max(0, carve - 1));
       if (policy.partition && carve) {
-        // Reflex-exempt starts sit in n too and must not close the supervisor share.
         // Reserved starts beyond the carve use the ordinary share, including capacity starts that borrow from it.
         // Capacity and priority starts are not the non-priority supervisor share.
         const r = recentReserved();
         const p = Math.min(recentPriority(), keep);
         const nonPriority = Math.max(0, r - p);
-        const own = supervisor ? (priority ? p : nonPriority) : n - Math.min(r, carve);
-        const cap = supervisor ? (priority ? keep : carve - keep) : max - carve;
-        // Legacy partitions allow the reserve after an aging override. Grouped starts must also fit the total.
-        // SHED-KEEPS-ITS-ORDER: so must every start while the listed graphs go first, or their starts come on top of the brake's total.
-        if (own < cap && ((!policy.groups && !(shedding && policy.shed!.first?.length)) || n < max)) return null;
+        const own = supervisor ? (priority ? (carve === 1 ? r : p) : nonPriority) : n - Math.min(r, carve);
+        const cap = supervisor ? (priority ? (carve === 1 ? 1 : keep) : carve - keep) : max - carve;
+        // Ordered shedding enforces the total. Capacity borrowing also respects it, except after an aging override.
+        const totalBound = (shedding && !!policy.shed!.first?.length) || (!!policy.capacityReserve?.length && recentForced() === 0);
+        if (own < cap && (!totalBound || n < max)) return null;
         deferred++;
-        const what = supervisor
+        // The total refused it, not its share: say so (12-26: land-graph read «0 started» while the total was full).
+        const share = supervisor
           ? (keep ? `supervisor_max=${carve} − priority_reserve ${keep}` : `supervisor_max=${carve} (reserve share)`)
           : `max=${max} − supervisor_max ${carve}`;
+        const what = own < cap ? `total max=${max} is full, though the share ${share} is not:` : share;
         return `run_concurrency.start_rate.${what} reached (${own} started in the window · ${n} in all${shedding ? ` · shed: load1 ${load.load1!.toFixed(1)} on ${ncpu} cores > ${policy.shed!.load1PerCore}/core` : ''})`;
       }
       const limit = supervisor ? max : max - carve;
@@ -471,11 +482,15 @@ export function ordinaryAged(aging: OrdinaryAging, nowMs: number, lastStart: str
   return nowMs - Date.parse(lastStart) > aging.cadenceFactor * cadenceMs;
 }
 
+/** The starts that count in the shared gate. Its shares divide these same rows, so each start is counted once: a graph's first attempt in
+ *  the supervisor or priority share it belongs to, however it came in (`first` and `forced` too), and everything else in the ordinary one. */
+const SHARED_START = "way NOT IN ('reflex', 'slot', 'short', 'own')";
+
 /** Launch rows started inside the window ending at `nowMs` (the start-rate ledger). */
 export function recentLaunchStarts(db: Database, nowMs: number, windowSec: number): number {
   ensureLaunchTable(db);
   const since = new Date(nowMs - windowSec * 1000).toISOString();
-  return (db.query('SELECT COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ?').get(since) as { n: number }).n;
+  return (db.query(`SELECT COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ? AND ${SHARED_START}`).get(since) as { n: number }).n;
 }
 
 /** SUPERVISOR-RESERVE-RESHAPE: the reserve's share of those starts — first attempts of reserve graphs (a retry is ordinary). */
@@ -494,7 +509,7 @@ function recentFirstAttempts(db: Database, nowMs: number, windowSec: number, ids
   const since = new Date(nowMs - windowSec * 1000).toISOString();
   let n = 0;
   // `+graph_id`: grouping by the bare column makes SQLite walk every launch in (graph_id, …) order instead of the few of the window
-  for (const r of db.query('SELECT graph_id, COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ? AND attempt <= 1 GROUP BY +graph_id').all(since) as { graph_id: string; n: number }[]) {
+  for (const r of db.query(`SELECT graph_id, COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ? AND attempt <= 1 AND ${SHARED_START} GROUP BY +graph_id`).all(since) as { graph_id: string; n: number }[]) {
     if (ids.has(r.graph_id)) n += r.n;
   }
   return n;
@@ -533,7 +548,15 @@ function parseStartRate(raw: unknown): StartRatePolicy | undefined {
   if (shedPerMin > max) fail('shed.max', `≤ start_rate.max (${max})`);
   const first = sh.first;
   if (first !== undefined && (!Array.isArray(first) || !first.every(id => typeof id === 'string' && id.trim()))) fail('shed.first', 'a list of graph ids');
-  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin, ...(Array.isArray(first) ? { first: first as string[] } : {}) }, ...withAging, ...capacityReserve, ...priorityReserve, ...groups };
+  let own: { graphs: string[]; max: number } | undefined;
+  if (sh.own !== undefined) {
+    if (!sh.own || typeof sh.own !== 'object' || Array.isArray(sh.own)) fail('shed.own', 'a map');
+    const o = sh.own as Record<string, unknown>;
+    if (Object.keys(o).some(k => k !== 'graphs' && k !== 'max')) fail('shed.own', 'a map with graphs and max');
+    if (!Array.isArray(o.graphs) || !o.graphs.length || !o.graphs.every(id => typeof id === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(id))) fail('shed.own.graphs', 'a list of graph ids');
+    own = { graphs: o.graphs as string[], max: int(o.max, 'shed.own.max') };
+  }
+  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin, ...(Array.isArray(first) ? { first: first as string[] } : {}), ...(own ? { own } : {}) }, ...withAging, ...capacityReserve, ...priorityReserve, ...groups };
 }
 
 function parseGroupBudget(raw: unknown, ordinaryShare: number): GroupBudget | undefined {

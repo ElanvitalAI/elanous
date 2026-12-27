@@ -2,7 +2,7 @@
 // other host → not this rule · non-git cwd → clear refusal · PASS → ready · FAIL → stays draft. Expectations are literals.
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -10,10 +10,11 @@ import {
   type CapsulePregatePolicy, type CapsulePregatePorts,
 } from './capsule-pregate.js';
 import { createChildHarnessFleetDriver, realChildHarnessHost } from './fleet-child-harness.js';
+import { loadChildHarnessContinueSettings } from './child-harness-continue.js';
 
 // CHILD-HARNESS-DONE-NEEDS-ARTIFACT (#42367): a «done» names its PR and the PR exists — this host answers «exists» (no gh in a test)
 const HOST = { ...realChildHarnessHost, prExists: () => true };
-import type { FleetDriverPolicy } from './fleet.js';
+import { workerFleetPolicyPath, type FleetDriverPolicy } from './fleet.js';
 
 const POLICY: CapsulePregatePolicy = {
   // 출처: #42368 — literal copy of graphs/policies/pregate-host-spread.yaml capsule_self_host (the loader test compares)
@@ -115,6 +116,7 @@ test('driver: a done capsule with a commit past its base runs afterDone with its
   try {
     git(repo, 'init', '-q', '-b', 'main');
     git(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
+    git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
     const policy: FleetDriverPolicy = {
       id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
       collectTailLines: 5, defaultRuntime: 'sh',
@@ -122,7 +124,15 @@ test('driver: a done capsule with a commit past its base runs afterDone with its
       cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
     };
     const seen: { worktree: string; head: string }[] = [];
+    const livePolicyPath = workerFleetPolicyPath();
+    const policyPath = join(repo, '.git', 'worker-fleet.yaml');
+    writeFileSync(policyPath, readFileSync(livePolicyPath, 'utf8').replace('capsule_outer_checks_only: true', 'capsule_outer_checks_only: false'));
     const d = createChildHarnessFleetDriver({ ...HOST, prHead: () => ({ branch: 'pr-branch', head: git(repo, 'rev-parse', 'pr-branch').trim(), state: 'OPEN', crossRepository: false }) }, {
+      policyPath,
+      salvagePushPolicy: null,
+      shipToHqPolicy: null,
+      rulesGatePolicy: null,
+      continueSettings: loadChildHarnessContinueSettings(livePolicyPath),
       afterDone: async (worktree, head) => { seen.push({ worktree, head }); return { state: 'ready', host: 'gcp4', status: 'LIGHT_PASS_NOT_FULL_GATE', line: 'capsule pregate on gcp4: LIGHT_PASS_NOT_FULL_GATE · #1 ready' }; },
     });
     const s = await d.spawn({ goal: 'CHILD_HARNESS_END done one commit https://github.com/o/r/pull/42001 sha 0123456789abcdef receipt artifacts/receipt.json', owner: 'test', params: { repo } }, policy, () => {});
@@ -142,6 +152,7 @@ test('driver: a done capsule with NO commit past its base is never gated', async
   try {
     git(repo, 'init', '-q', '-b', 'main');
     git(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
+    git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
     const policy: FleetDriverPolicy = {
       id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
       collectTailLines: 5, defaultRuntime: 'sh', runtimes: { sh: ['sh', '-c', 'echo {goal}'] },

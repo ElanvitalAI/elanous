@@ -63,6 +63,7 @@ windows:
 # DESKTOP-WIN-SIGN-RAIL: Windows Authenticode signing rail policy (single source of values; zero host literals).
 windows_sign:
   host_role: role:win-sign
+  signing_module: { name: TrustedSigning, version: '0.5.8' } # signed 0.4.27 (12-25); a newer one only after a test signature with it
   secret_names:
     - AZURE_TENANT_ID
     - AZURE_CLIENT_ID

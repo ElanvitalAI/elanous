@@ -35,8 +35,8 @@ afterEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = originals.act;
 });
 
-async function mount(desktopSpaces = false) {
-  const client = { fetchJson: async () => ({}) } as unknown as DaemonClient;
+async function mount(desktopSpaces = false, door: { fetchJson: (path: string) => Promise<unknown> } = { fetchJson: async () => ({}) }) {
+  const client = door as unknown as DaemonClient;
   const daemon = { client, config: { baseUrl: '', token: '', provider: '' }, setConfig: () => {}, sessionId: 'conversation-1', setSessionId: () => {} };
   await act(async () => root.render(createElement(DaemonContext.Provider, { value: daemon },
     createElement(CellShell, { desktopSpaces, navigation: (mode) => createElement('span', null, mode), Terminal: () => null, children: createElement('p', null, 'chat') }))));
@@ -179,4 +179,76 @@ test('the web page (no desktop shell) goes from the first render through its loa
     expect(host.textContent).toContain('chat');
   } finally { console.error = error; }
   expect(errors.map(String).filter((line) => /hook/i.test(line))).toEqual([]);
+});
+
+/** The names and texts a person meets on the real terminal page with a terminal cell open. */
+async function terminalPage(language: string): Promise<{ text: string; names: string[] }> {
+  Object.assign(globalThis, { navigator: { userAgent: 'Mozilla/5.0 Electron/45.6.1', language } });
+  const policy = cellLayoutPolicy();
+  let n = 0;
+  saveCellState(storage, null, defaultCellState(policy, (kind) => `${kind}-${++n}`));
+  await mount(true);
+  await act(async () => { window.dispatchEvent(new CustomEvent(REQUEST_TERMINALS_EVENT)); });
+  const terminal = [...host.querySelectorAll('button')].find((b) => ['Terminal', '터미널'].includes(b.textContent ?? ''));
+  await act(async () => { terminal!.click(); });
+  const names = [...host.querySelectorAll('[aria-label],[title]')].flatMap((el) => [el.getAttribute('aria-label'), el.getAttribute('title')]).filter((n): n is string => !!n);
+  return { text: host.textContent ?? '', names };
+}
+
+test('the terminal page of a Korean app is Korean', async () => {
+  const ko = await terminalPage('ko-KR');
+  expect(ko.names).toContain('새 터미널 칸');
+  expect(ko.text).toContain('터미널 칸을 열면 여기서 지휘할 수 있습니다.');
+  expect(ko.names).toContain('새 터미널 칸 (Alt+Shift+T)');
+  // «terminal» and «chat» are this test's own page parts; Ctrl, Alt and Shift are keys
+  expect([...ko.names, ko.text.replace(/terminal|chat/g, '')].flatMap((name) => name.match(/[A-Za-z]{2,}/g) ?? []).filter((word) => !['Ctrl', 'Alt', 'Shift'].includes(word))).toEqual([]);
+});
+
+test('an English app keeps its words', async () => {
+  const en = await terminalPage('en-US');
+  expect(en.names).toContain('New terminal cell');
+  expect(en.text).toContain('Open a terminal cell to conduct it from here.');
+  // the canvas's own name comes from the workflow word file
+  expect(en.names.filter((name) => /[가-힣]/.test(name.replace('위브', '')))).toEqual([]);
+});
+
+test('terminals opened with «+» stand side by side at full height, and a click on one moves none of them', async () => {
+  // 내부 문서 `SIMPLE-VIEW` — a kept layout of three plain terminals, as an earlier version left it.
+  Object.assign(globalThis, { navigator: { userAgent: 'Mozilla/5.0 Electron/45.6.1' } });
+  const policy = cellLayoutPolicy();
+  let kept = defaultCellState(policy, () => 'chat-main');
+  for (const id of ['one', 'two', 'three']) kept = openCell(kept, { id: `${id}-cell`, kind: 'terminal', terminalId: `split-${id}`, launcher: 'shell' }, policy);
+  saveCellState(storage, policy, null, kept);
+  const size = { clientWidth: 1200, clientHeight: 700 };
+  for (const [name, value] of Object.entries(size)) Object.defineProperty(window.HTMLElement.prototype, name, { configurable: true, get: () => value });
+  window.HTMLElement.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 1200, bottom: 700, width: 1200, height: 700 }) as DOMRect;
+  await mount(true);
+  await act(async () => { [...host.querySelectorAll('button')].find((button) => button.textContent === 'Terminal')!.click(); });
+  const cells = () => [...host.querySelectorAll<HTMLElement>('[data-cell-kind="terminal"]')];
+  const places = () => cells().map((cell) => [cell.dataset.cellSession ?? cell.getAttribute('data-cell-session'), cell.style.left, cell.style.top, cell.style.width, cell.style.height].join(' ')).sort();
+  expect(cells().map((cell) => cell.getAttribute('data-cell-role'))).toEqual(['focus', 'focus', 'focus']);
+  const before = places();
+  for (const cell of cells()) {
+    await act(async () => { cell.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+    expect(places()).toEqual(before);
+  }
+  expect(host.querySelectorAll('[data-cell-kind="terminal"] button[aria-label="Close cell"]')).toHaveLength(3);
+  expect(host.querySelectorAll('[data-cell-kind="terminal"] button[aria-label="Split right"]')).toHaveLength(3);
+});
+
+test('the new-pane list offers the other computers, and one press opens els there and is remembered', async () => {
+  Object.assign(globalThis, { navigator: { userAgent: 'Mozilla/5.0 Electron/45.6.1' } });
+  const policy = cellLayoutPolicy();
+  saveCellState(storage, policy, null, openCell(defaultCellState(policy, () => 'chat-main'), { id: 'one-cell', kind: 'terminal', terminalId: 'split-one', launcher: null }, policy));
+  const { terminalLaunchers, unknownLauncherStatuses, LAST_LAUNCHER_KEY, RECENT_SSH_KEY } = await import('@/lib/terminal-pane-tree');
+  const answer = { launchers: unknownLauncherStatuses(terminalLaunchers()), sshHosts: [{ name: 'mini', source: 'config', online: null }, { name: 'studio', source: 'config', online: true }] };
+  await mount(true, { fetchJson: async (path: string) => (path.includes('terminal-launchers') ? answer : {}) });
+  await act(async () => { [...host.querySelectorAll('button')].find((button) => button.textContent === 'Terminal')!.click(); });
+  expect([...host.querySelectorAll('[data-ssh-host]')].map((row) => row.getAttribute('data-ssh-host'))).toEqual(['mini', 'studio']);
+  await act(async () => { host.querySelector<HTMLButtonElement>('[data-terminal-launcher-option="els:studio"]')!.click(); });
+  expect(host.querySelector('[data-terminal-picker]')).toBeNull();
+  expect(host.querySelector('[data-cell-session="split-one"]')?.getAttribute('aria-label')).toContain('studio · els');
+  expect([memory.get(LAST_LAUNCHER_KEY), memory.get(RECENT_SSH_KEY)]).toEqual(['els:studio', '["els:studio"]']);
+  // kept with the pane: the next start of the app opens els there again
+  expect([...memory.values()].some((value) => value.includes('"launcher":"els:studio"'))).toBe(true);
 });

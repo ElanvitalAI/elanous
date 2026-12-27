@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/BOT-BLOCK-HOLDS-BIG-BOTS": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Four bot sizes, preparation state, rejection reasons, and legacy profiles are checked through the persona registry."
+    }
+  }
+}

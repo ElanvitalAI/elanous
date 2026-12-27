@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-KEEPS-ITS-READING-LIST": {
+      "expect": "green",
+      "reason": "Event wakes preserve unread jobs and receipt reads are shared and persisted.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

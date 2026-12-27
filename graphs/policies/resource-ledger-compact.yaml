@@ -1,5 +1,5 @@
 # RESOURCE-LEDGER-COMPACT (12-06 · 132 MB · 378k rows) — the guardian rolls closed allocations out of the live resource ledger.
-# Reader: src/resource-ledger/compact.ts (one reader) · runner: graphs/triggers/resource-ledger-compact.yaml (guardian-supervised).
+# Readers: src/resource-ledger/compact.ts and held-overlay.ts · runner: graphs/triggers/resource-ledger-compact.yaml (guardian-supervised).
 # S: every allocation grant (recordAllocEventsWith) and every world write (recordWorldEventsWith) reads the WHOLE ledger inside the
 #    one ledger lock; 82 % of its 132 MB were alloc.reserve/grant/release triples of allocations closed long ago. 3.7 s per read ×
 #    ~25 grants a minute queued every writer behind the lock (judge-butler tick and the guardian pulse waited 9 min on 12-06).
@@ -14,6 +14,8 @@ schema: 1
 retain_closed_alloc_hours: 26
 # the live file is compacted only above this size (bytes) — a small ledger is left alone
 min_bytes: 33554432
+# Held measurements are discarded if the ledger has grown beyond this many bytes since the snapshot.
+held_tail_bytes: 8388608
 # archive segments older than this are deleted (days)
 archive_keep_days: 14
 
@@ -23,6 +25,7 @@ retain_hours:
   world-host-observation: 2  # above host-liveness observations.window_min
   host-readiness-heartbeat: 2
   host-util-observed: 2
+  hq-memory-observed: 2
   pool-gate-observed: 2
   vm-state-observed: 2
   image-pin-observed: 2

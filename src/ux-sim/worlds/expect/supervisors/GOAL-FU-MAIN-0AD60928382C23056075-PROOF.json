@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0AD60928382C23056075-PROOF": {
+      "expect": "green",
+      "reason": "The recorded fleet scenario passes on the selected engine.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

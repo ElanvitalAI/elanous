@@ -10,6 +10,7 @@ import { budgetMarker } from '../../../self-implement/implement-budget.js';
 import { loadFleetPoolPolicy } from '../../../worker/fleet-pool.js';
 import { TSC_HEAP_MB } from '../../../typecheck-ratchet.js';
 import { parseHqRelayRef } from '../../../llm/brain-relay/policy.js';
+import { appendRunLedgerEntry, type RunLedgerEntry } from '../../../self-implement/run-ledger.js';
 
 const { HOME: home, FAULT: fault, PR, BRANCH } = process.env;
 const mark = (s: string) => appendFileSync(join(home!, 'trace'), s);
@@ -20,7 +21,7 @@ export async function runCapsule(argv: string[], goal: BatchGoal) {
   const base = argv[argv.indexOf('--base') + 1]!;
   const config = argv[argv.indexOf('--config-dir') + 1]!;
   if (!argv.includes('--config-dir') || !argv.includes('implement') || !argv.includes('--base') ||
-      !argv.includes('--feature-file') || !argv.includes(goal.pr || fault === 'canary' || ['heap','G'].includes(fault!) ? '--no-open-pr' : '--open-pr'))
+      !argv.includes('--feature-file') || !argv.includes(goal.pr || fault === 'canary' || fault === 'hq-seen' || ['heap','G'].includes(fault!) ? '--no-open-pr' : '--open-pr'))
     throw Error('Unexpected fleet graph invocation');
   mark('L');
   if (fault === 'entrance') delete env.ELANOUS_HARNESS_ENTRANCE;
@@ -37,7 +38,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 const env = {...process.env}, argv = [...process.argv];
 applyCliUniverseFlags();
 appendFileSync(process.env.HOME+'/receipt', JSON.stringify({argv,env,mode:process.env.ELANOUS_LLM_MODE})+'\\n');
-if(process.env.ELANOUS_LLM_MODE !== 'real') process.exit(1);
+if (${JSON.stringify(fault !== 'hq-seen')} && process.env.ELANOUS_LLM_MODE !== 'real') process.exit(1);
 const probe = ${JSON.stringify(probe)};
 if (probe && await Bun.file(process.env.HOME+'/drift').exists())
   Bun.spawnSync(['git','commit','--allow-empty','-qm','different parent']);
@@ -71,18 +72,21 @@ echo "$NODE_OPTIONS" > "$HOME/heap"
 case "$NODE_OPTIONS" in *--max-old-space-size=${TSC_HEAP_MB}) exit 0;; *) kill -ABRT $$;; esac`, { mode: 0o755 });
   const { runSelfImplement } = await import('../../../self-implement/orchestrator.js');
   const { extractGoalFixedLayer } = await import('../../../self-implement/goal-elaborate.js');
+  const events: string[] = [];
   const result = await runSelfImplement({
     // A rejected card stops the work only when the goal has no fixed line of its own (#53486): I takes those lines out with the contract.
     feature: fault === 'I' ? feature.split('## CONTRACT')[0]!.split('\n').filter(line => !extractGoalFixedLayer(line).invariants.length).join('\n') : feature, engine: 'graph',
-    completion: argv.includes('--open-pr') ? 'pr' : 'worktree-only', branchName: goal.pr ? 'sim/repair' : BRANCH,
+    completion: argv.includes('--open-pr') ? 'pr' : 'worktree-only', branchName: fault === 'hq-seen' ? `sim/hq-seen-${goal.id}` : goal.pr ? 'sim/repair' : BRANCH,
     base: base === 'elanous:default-branch' ? 'main' : base, maxReworkRounds: 0, memory: false,
     seams: { ...seams,
+      ...(fault === 'hq-seen' ? { writeRunLedger: (entry: RunLedgerEntry) => { appendRunLedgerEntry(entry); events.push(entry.event); } } : {}),
       elaborateCallLLM: async ({ systemPrompt }) => JSON.stringify(systemPrompt?.includes('elaborate') ?
         { files: probe ? (goal.pr ? [probe[1]] : []) : goal.pr ? [ref, 'README.md'] : ['README.md'],
           newFiles: probe && !goal.pr ? [probe[1]] : [], requirements: [probe?.[1] ?? ref], stage: 'implement', level: 'L1',
           firstTest: { path: 'proof.test.ts', name: 'proof', redReason: 'missing edit' } } : { consistent: true, violations: [] }),
     },
   });
+  if (fault === 'hq-seen') writeFileSync(join(home!, `arrival-${goal.id}.json`), JSON.stringify({ id: goal.id, stage: result.stage, detail: result.detail ?? null, events }));
   if (result.gate && !result.gate.passed) writeFileSync(join(home!, 'gate.log'), result.gate.log ?? '');
   if (result.ok) writeFileSync(join(home!, 'walk'), readFileSync(join(root, 'graph-runs/si-pipeline', result.graphRunId + '.json')));
   // A repair with no edits ends as 'nothing to ship'. Keep the earlier CLI verdict for harvest.
@@ -117,7 +121,7 @@ export async function worker(goal: BatchGoal) {
   }, { afterDone: null, rulesGatePolicy: null, salvagePushPolicy: null, spotCheckpointPolicy: null });
   const brainEnv = goal.brainEnv ?? { ELANOUS_LLM_MODEL: process.env.ELANOUS_LLM_MODEL, ELANOUS_BRAIN_RELAY_URL: process.env.ELANOUS_BRAIN_RELAY_URL };
   // Use the worker's no-PR runtime for compiler faults so blocked draft preservation cannot publish failed work.
-  const runtime = ['heap','G'].includes(fault!) ? 'graph-ship' : undefined;
+  const runtime = ['heap','G','hq-seen'].includes(fault!) ? 'graph-ship' : undefined;
   const { ref } = await driver.spawn({ owner: 'sim', goal: goal.goal,
     params: { repo: process.cwd(), base: goal.base, goalId: goal.id, runtime, repairPr: goal.pr, brainEnv } }, policy, () => {});
   if (fault === 'killed') await driver.stop(ref, 'worker connection closed');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48142": {
+      "expect": "green",
+      "greenSince": "2026-12-24 COREFIX-48142",
+      "reason": "Legacy findings and current head findings reach the real rebuild queue."
+    }
+  }
+}

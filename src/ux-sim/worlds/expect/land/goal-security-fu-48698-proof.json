@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-48698-PROOF": {
+      "expect": "green",
+      "greenSince": "SECURITY-FU-48698",
+      "reason": "OP pregate deferral requires OP-waiver reviewer, non-empty approvedBy, pass verdict, and OP seat/issuer authorization without --pregate= or nested-pregate bypasses (SECURITY-FU-48698 fix forward of #48698)."
+    }
+  }
+}

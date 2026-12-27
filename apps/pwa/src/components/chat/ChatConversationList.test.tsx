@@ -164,7 +164,7 @@ test('삭제 asks first, deletes through the session store, and an open conversa
     expect(calls.filter((call) => call.method === 'DELETE').map((call) => call.path)).toEqual(['/v1/sessions/store/current']);
     // The reason is inside the dialog (a line under the list would sit behind it).
     const reason = tree!.root.findByProps({ role: 'alertdialog' }).findByProps({ 'data-elanous-delete-error': true });
-    expect(reason.children.join('')).toBe('지우지 못했습니다: locked');
+    expect(reason.children.join('')).toBe('It was not deleted: locked');
     expect(selected).toEqual([]);
     fail = false;
     await act(async () => confirm().props.onClick());

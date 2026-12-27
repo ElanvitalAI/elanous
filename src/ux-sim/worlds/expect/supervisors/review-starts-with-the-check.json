@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-STARTS-WITH-THE-CHECK": {
+      "expect": "green",
+      "reason": "Partial evidence: a new open head is eligible without a GREEN receipt; draft and closed PRs are excluded. Dispatch, checks and once-per-head are not measured.",
+      "greenSince": "2026-12-25",
+      "productFiles": [
+        "graphs/loop-agents/review-loop/goal.yaml"
+      ]
+    }
+  }
+}

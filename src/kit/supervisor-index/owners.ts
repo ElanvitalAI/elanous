@@ -70,6 +70,28 @@ export interface Accountability {
 
 const readYaml = (p: string): unknown => { try { return readGraphFile(p); } catch { return null; } };
 
+/**
+ * The owner scan reads graph_id, loop.from_agent, supervisors and body.kpi — reader fields that a Weave file already
+ * carries next to `graph.id`. Projecting those once is the same document the full lower would hand back for this scan,
+ * and a file that does not carry them still goes through the one reader. Read each path once: the scan used to lower
+ * the same file three times (list, owner, KPI), which pushed `eln loop owners` over the sim seed budget.
+ */
+function ownerScanDoc(path: string, seen: Map<string, unknown>): unknown {
+  if (seen.has(path)) return seen.get(path);
+  let doc: unknown = null;
+  try {
+    const source = readFileSync(path, 'utf8');
+    const raw: unknown = parse(source);
+    // A Weave file that already names loop or supervisors cannot be caller-driven, so the scan's fields are the
+    // raw ones (graph.id → graph_id). Anything else, including a caller-driven graph, still takes the one reader.
+    if (isObj(raw) && raw.apiVersion === 'elanous.dev/graph/v2' && isObj(raw.graph) && typeof raw.graph.id === 'string' && ID_RE.test(raw.graph.id) && ('loop' in raw || 'supervisors' in raw)) {
+      doc = { ...raw, graph_id: raw.graph.id };
+    } else doc = readGraphFile(path);
+  } catch { doc = null; }
+  seen.set(path, doc);
+  return doc;
+}
+
 /** Every agent.yaml under graphs/loop-agents (id · KPIs · its trigger · supervises rows). */
 export function readAgents(repoRoot: string, parseYaml: (text: string) => unknown = parse): AgentDecl[] {
   const dir = join(repoRoot, 'graphs', 'loop-agents');
@@ -141,12 +163,12 @@ function isCallerDrivenGraph(doc: Record<string, unknown>, file: string): boolea
 }
 
 /** Trigger graph files: graphs/triggers/*.yaml (the registry's default set) ⊕ every `supervises[].file` elsewhere under graphs/. */
-function detectorFiles(repoRoot: string, agents: readonly AgentDecl[]): string[] {
+function detectorFiles(repoRoot: string, agents: readonly AgentDecl[], seen: Map<string, unknown>): string[] {
   const dir = join(repoRoot, 'graphs', 'triggers');
   const shipped = existsSync(dir) ? readdirSync(dir).filter(f => {
     if (!/\.ya?ml$/u.test(f) || f === 'recipes.yaml' || f.endsWith('.rhythm.yaml')) return false;
     const file = `graphs/triggers/${f}`;
-    const doc = readYaml(join(dir, f));
+    const doc = ownerScanDoc(join(dir, f), seen);
     // Caller-driven graphs are not detectors. Malformed declarations remain visible as errors.
     return !isObj(doc) || !str(doc.graph_id) || !isCallerDrivenGraph(doc, file);
   }).map(f => `graphs/triggers/${f}`) : [];
@@ -169,9 +191,10 @@ export function accountability(repoRoot: string): Accountability {
   for (const a of agents) for (const s of a.supervises) supervisorOfGraph.set(s.graph, [...(supervisorOfGraph.get(s.graph) ?? []), a.id]);
   const top = agents.filter(a => !(a.trigger && (supervisorOfGraph.get(a.trigger) ?? []).some(o => o !== a.id))).map(a => a.id);
   const topSet = new Set(top);
+  const seen = new Map<string, unknown>();
 
-  const detectors: DetectorRow[] = detectorFiles(repoRoot, agents).map(file => {
-    const doc = readYaml(join(repoRoot, file));
+  const detectors: DetectorRow[] = detectorFiles(repoRoot, agents, seen).map(file => {
+    const doc = ownerScanDoc(join(repoRoot, file), seen);
     const graph = isObj(doc) ? str(doc.graph_id) : '';
     if (!graph) return { graph: file, file, owner: null, ok: false, why: 'unreadable or no graph_id' };
     const o = detectorOwner(doc);
@@ -195,7 +218,7 @@ export function accountability(repoRoot: string): Accountability {
   const declare = (kpi: string, by: string) => { if (kpi) declared.set(kpi, (declared.get(kpi) ?? new Set()).add(by)); };
   for (const a of agents) for (const k of a.kpis) declare(k, `agent:${a.id}`);
   for (const d of detectors) {
-    const doc = readYaml(join(repoRoot, d.file));
+    const doc = ownerScanDoc(join(repoRoot, d.file), seen);
     const body = isObj(doc) && isObj(doc.body) ? doc.body : null;
     if (body && isObj(body.kpi)) declare(str(body.kpi.name), `graph:${d.graph}`);
   }

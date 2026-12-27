@@ -1,7 +1,7 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parse } from 'yaml';
 import { runChaosKit } from '../../../kit/chaos-drill/node.js';
 import { dailyDrillPath } from '../../../kit/chaos-drill/daily.js';
 import { drillLedgerPath, readDrillLedger } from '../../../kit/chaos-drill/executor.js';
@@ -12,7 +12,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-IMMUNE-LADDER-L1-L5-DRILL-DAILY-PROOF',
   title: 'Daily trigger retains five immune drill levels through the shared chaos entry',
   async run(ctx) {
-    const graph = parse(readFileSync(resolve(import.meta.dir, '../../../../graphs/triggers/immune-ladder-daily.yaml'), 'utf8'));
+    const graph = readGraphFile(resolve(import.meta.dir, '../../../../graphs/triggers/immune-ladder-daily.yaml'));
     assert.equal(graph.loop.trigger.cron.split(' ').slice(2).join(' '), '* * *');
     const node = graph.nodes.find((n: { node_id: string }) => n.node_id === graph.entry_node);
     assert.equal(node.kind, 'kit:chaos-drill');

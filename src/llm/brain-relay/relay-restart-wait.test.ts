@@ -1,7 +1,12 @@
 // RELAY-RESTART-WAIT — an install replaces the HQ relay under working bodies; a body with no other brain asks again and keeps its work.
 import { beforeEach, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { _resetRelayClientForTest, makeHqRelayProvider } from './client';
-import { residentPolicy } from './resident';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { installRelayAgent } from './install';
+import { relayBuild, residentPolicy, writeCurrentGen, writePeerInfo } from './resident';
 
 /** What the client waits when nothing is passed. */
 const shippedWaitMs = 150_000;
@@ -132,4 +137,35 @@ test('a 401 rekey that finds no token stops as not-configured without calling th
   const run = async () => { for await (const _ of p.streamChat!([{ role: 'user', content: 'x' }], {})) { /* drain */ } };
   await expect(run()).rejects.toThrow('not-configured');
   expect(asked).toBe(1);
+});
+
+/** One install over a running relay whose new process answers the other relay `startMs` after launchd took it (null = never). */
+async function swap(startMs: number | null) {
+  const home = mkdtempSync(join(tmpdir(), 'relay-start-')), dir = join(home, 'state/brain-relay'), calls: string[] = [], told: string[] = [], asked: string[] = [];
+  let clock = 0, born = Infinity;
+  const row = (gen: number, pid: number) => ({ pid, gen, buildId: relayBuild().buildId, handoverUrl: `http://127.0.0.1:${gen}`, startedAt: new Date(0).toISOString(), mainListening: gen === 1,
+    running: 0, parkedKeys: [], occupancy: { backend: {}, payer: {} }, updatedAt: '', busy: false });
+  writeCurrentGen(dir, 1); writePeerInfo(dir, row(1, process.pid));
+  try {
+    const result = await installRelayAgent({ stateDir: join(home, 'state'), home, execPath: 'bun', cliPath: 'eln' }, {
+      platform: 'darwin', uid: () => 501, now: () => clock, sleep: ms => { clock += ms; }, write() {}, read: () => null, breach: d => { told.push(d); }, token: randomUUID(),
+      launchctl: ([verb, what]) => { calls.push(verb === 'bootout' ? `bootout ${what!.split('.').at(-1)}` : verb!); if (verb === 'bootstrap') { born = clock; writePeerInfo(dir, row(2, process.ppid)); } return { status: 0, stdout: '', stderr: '' }; },
+      probeHandover: url => url.endsWith(':1') ? row(1, process.pid) : startMs !== null && clock - born >= startMs ? row(2, process.ppid) : null,
+      postHandover: (url, path) => { asked.push(`${url.at(-1)} ${path.split('/').at(-1)}`); return { ok: true }; },
+    });
+    return { result, calls, told, asked };
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+test('a new relay that a busy HQ starts slowly is kept, not restarted', async () => {
+  for (const startMs of [0, 7_400, 15_000]) {   // 12-25 11:14: about 7 s, taken for dead
+    const { result, calls, told, asked } = await swap(startMs);
+    expect([startMs, result.ok, calls, told, asked]).toEqual([startMs, true, ['bootstrap'], [], ['1 yield', '2 take', '1 confirm']]);
+  }
+});
+
+test('a new relay that never answers is taken away, the one before was never asked to stop, and the guardian is told', async () => {
+  const { result, calls, told, asked } = await swap(null);
+  expect([result.ok, calls, told.length, asked]).toEqual([false, ['bootstrap', 'bootout g2'], 1, []]);
+  expect(result.detail).toContain('did not answer healthy on its handover port');
 });

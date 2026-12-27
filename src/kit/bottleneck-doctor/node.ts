@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { brain, livePorts, loadDoctor, observe } from './live.js';
@@ -30,7 +30,7 @@ function writeTick(root: string, value: unknown) {
 /** BD-BRAIN-BUDGET: the observe stamp keeps the previous report for context but marks it `degraded: tick-incomplete` with its own
  *  `report_at` — 12-10 11:20–12:4x every tick died at brain while the stamp re-dated «ongoing · pregate_waiting» from an hour before,
  *  and the audit read that stale cause as live. A completed tick overwrites the whole file (no `degraded` key). */
-export function stampTick(root: string, now: number) {
+export function stampTick(root: string, now: number, maxFactAgeMin = loadDoctor().policy.max_fact_age_min) {
   const prev = readTick(root);
   // a completed report has no `stage` (the observe stamp and the mid-tick brain note do) — a «brain-failed» final report is completed too
   const completed = typeof prev.at === 'string' && prev.stage === undefined;
@@ -38,7 +38,9 @@ export function stampTick(root: string, now: number) {
   // BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR ①: a tick in flight (or one that dies before its report) is «unmeasured», never the
   // previous «clear» — 12-11 03:46·04:20 a reader saw `degraded: tick-incomplete · outcome: clear` for the ~2 min a tick runs and read
   // «no bottleneck» at lands 10/h. The previous report stays under `previous` for context.
-  const previous = completed ? { outcome: prev.outcome ?? null, cause: prev.cause ?? null,
+  const age = reportAt === null ? NaN : now - Date.parse(reportAt);
+  const fresh = Number.isFinite(age) && age >= 0 && age <= maxFactAgeMin * 60_000;
+  const previous = !fresh ? null : completed ? { outcome: prev.outcome ?? null, cause: prev.cause ?? null,
     ...(typeof prev.cause_reason === 'string' ? { cause_reason: prev.cause_reason } : {}) } : prev.previous ?? null;
   writeTick(root, { at: new Date(now).toISOString(), stage: 'observe', degraded: 'tick-incomplete', outcome: 'unmeasured', cause: null,
     missing: ['tick-incomplete'], previous, report_at: reportAt });
@@ -65,8 +67,15 @@ export async function runDoctorNode(context: Context, io = { observe, brain }, c
   if (operation === 'observe') {
     // 12-09 10:21 audit: a tick that ends before act/verify (a failed node · a memo path) never rewrote last-tick.json, so a live doctor
     // looked stopped to COS and the nexus watch. Every tick stamps `at` first; the full report overwrites it when the cycle finishes.
-    stampTick(root, Date.now());
-    return { outcome: 'ok', facts: await io.observe(root, Date.now(), config) };
+    stampTick(root, Date.now(), policy.max_fact_age_min);
+    try {
+      return { outcome: 'ok', facts: await io.observe(root, Date.now(), config) };
+    } catch (error) {
+      appendFileSync(join(doctorHome(root), 'observations.jsonl'), JSON.stringify({
+        at: new Date().toISOString(), event: 'observation-failure', outcome: 'unmeasured', cause: null, missing: ['tick-incomplete'],
+      }) + '\n');
+      throw error;
+    }
   }
   const facts = context.outputs.observe?.facts;
   if (!facts) throw new Error('Bottleneck Doctor observation is missing');

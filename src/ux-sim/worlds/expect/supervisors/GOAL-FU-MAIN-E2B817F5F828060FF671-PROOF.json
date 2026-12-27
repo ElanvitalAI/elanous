@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-E2B817F5F828060FF671-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-E2B817F5F828060FF671",
+      "reason": "The state-dir provenance ratchet passes on clean main after PR #56362 (c6ca18fc3a) switched repair-lane-hands-the-head.ts to spawnElanousSync, and removing that repair in an isolated checkout copy reproduces the exact ratchet failure."
+    }
+  }
+}

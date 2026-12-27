@@ -109,3 +109,19 @@ test('Close on a card ends the terminals that answer opened, not the ones before
   expect(later.cells.filter((cell) => !left.cells.includes(cell) && !left.cells.some((kept) => kept.id === cell.id)).map((cell) => cell.id)).toEqual([...card.ids!]);
   expect(await closeFeatureFromCard(page, card, false)).toMatchObject({ ok: false, code: 'not-open' });
 });
+
+test('chat opens, comes forward, reports its state, and closes back to terminal workspace', () => {
+  const opened = pageFeatureStep(one, { feature: 'chat', verb: 'open' }, context({ space: 'terminal' }));
+  expect(opened).toMatchObject({ space: 'chat', result: { ok: true, feature: 'chat' } });
+  expect(opened.result.ok && opened.result.open).toContainEqual({ feature: 'chat', label: 'Chat', focused: true });
+  const stateOpen = pageFeatureStep(one, { feature: 'chat', verb: 'state' }, context({ space: 'chat' }));
+  expect(stateOpen.result).toMatchObject({ ok: true, feature: 'chat', open: [{ feature: 'chat', label: 'Chat', focused: true }] });
+  const focused = pageFeatureStep(one, { feature: 'chat', verb: 'focus' }, context({ space: 'terminal' }));
+  expect(focused).toMatchObject({ space: 'chat', result: { ok: true, feature: 'chat' } });
+  const closed = pageFeatureStep(one, { feature: 'chat', verb: 'close' }, context({ space: 'chat' }));
+  expect(closed).toMatchObject({ space: 'terminal', result: { ok: true, feature: 'chat', closed: 1 } });
+  const stateClosed = pageFeatureStep(one, { feature: 'chat', verb: 'state' }, context({ space: 'terminal' }));
+  expect(stateClosed.result).toMatchObject({ ok: true, feature: 'chat', open: [] });
+  const alreadyClosed = pageFeatureStep(one, { feature: 'chat', verb: 'close' }, context({ space: 'terminal' }));
+  expect(alreadyClosed.result).toMatchObject({ ok: false, code: 'not-open' });
+});

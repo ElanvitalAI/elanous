@@ -34,3 +34,20 @@ test('the bundled Claude adapter runs on the host runtime; a native binary or a 
   expect(hostRuntimeLaunch(ACP_BACKENDS.grok!, '/home/u/.grok/bin/grok', '/opt/runtime/bun')).toEqual({ command: '/home/u/.grok/bin/grok', args: ['agent', 'stdio'] });
   expect(hostRuntimeLaunch(ACP_BACKENDS.claude!, '/usr/local/bin/claude-agent-acp', '/opt/runtime/bun')).toEqual({ command: '/usr/local/bin/claude-agent-acp', args: [] });
 });
+
+test('Windows finds the generated cmd and runs its relative JavaScript target on Bun', () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } = require('node:fs') as typeof import('node:fs');
+  const { tmpdir } = require('node:os') as typeof import('node:os');
+  const { resolveAcpBinPath } = require('./client.js') as typeof import('./client.js');
+  const root = mkdtempSync(join(tmpdir(), 'acp-cmd-'));
+  try {
+    const dir = join(root, 'node_modules', '.bin');
+    mkdirSync(dir, { recursive: true });
+    const cmd = join(dir, 'claude-agent-acp.cmd');
+    writeFileSync(cmd, '@echo off\r\n"bun.exe" "%~dp0..\\@agentclientprotocol\\claude-agent-acp\\dist\\index.js" %*\r\n');
+    chmodSync(cmd, 0o755);
+    const found = resolveAcpBinPath(ACP_BACKENDS.claude!, { configuredPath: null, installRoots: [root], platform: 'win32' });
+    expect(found.ok && found.path).toBe(cmd);
+    expect(hostRuntimeLaunch(ACP_BACKENDS.claude!, cmd, '/bun')).toEqual({ command: '/bun', args: [join(root, 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist', 'index.js')] });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

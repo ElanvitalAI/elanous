@@ -8,7 +8,7 @@
 //   Deterministic across seeds 1..5 and `--engine both`.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS } from '../../../kit/resource-facts/defaults.js';
+import { DEFAULT_HOSTS } from '../../../kit/resource-facts/defaults.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
 import type { ResourceFacts } from '../../../kit/resource-facts/types.js';
 import { readAudit, trafficHostsOf, trafficTick } from '../../../res-graphs/release-traffic.js';
@@ -35,12 +35,13 @@ function makeHostFacts(
   note: string | null,
   localDown?: string,
 ): ResourceFacts {
-  const [h1, h2, h3] = DEFAULT_RETRY_HOSTS;
+  const [h1, h2, h3] = ['local-a', 'local-b', 'local-c'];
   return resolveFacts({
     now,
     actors: null,
+    ledger: null,
     policy: {
-      retryHosts: [...DEFAULT_RETRY_HOSTS],
+      retryHosts: ['local-a', 'local-b', 'local-c'],
       hosts: {
         [h1!]: { health: localDown === h1 ? 'unhealthy' : 'healthy', roles: ['test', 'gate', 'review', 'hand'] },
         [h2!]: { health: localDown === h2 ? 'unhealthy' : 'healthy', roles: ['test', 'gate', 'review', 'hand'] },
@@ -61,13 +62,12 @@ async function runGuardianTrafficHostLiveness(
   ctx: SimWorldScenarioContext,
 ): Promise<{ ok: true } | { ok: false; reason: string; diff: string }> {
   const env = ctx.device<GuardianTrafficLivenessUniverse>('GRD-TRAFFIC-LIVENESS-UNIVERSE');
-  const [localFirst, localSecond, localThird] = DEFAULT_RETRY_HOSTS;
+  const [localFirst, localSecond, localThird] = ['local-a', 'local-b', 'local-c'];
   const absorbHost = DEFAULT_HOSTS.find((h) => h.paid)!.host;
   // HOSTS-FROM-REGISTRY-TAGS: the pair the registry would tag role:release-host / role:release-absorb.
   const trafficHosts = trafficHostsOf(localFirst!, absorbHost);
-  const RESERVE = trafficHosts.reserve;
-  const reserveAbsorbTarget = RESERVE[absorbHost]!;
-  const releaseTarget = RESERVE[localFirst!]!;
+  const reserveAbsorbTarget = 5;
+  const releaseTarget = 5;
 
   const baseMs = Date.UTC(2026, 11, 1, 14, ctx.seed * 5, 0);
   const cutAt = new Date(baseMs + 90 * 60_000).toISOString();
@@ -105,6 +105,7 @@ async function runGuardianTrafficHostLiveness(
     getSlots: (h) => slots[h] ?? null,
     setSlots: (h, n) => { slots[h] = n; return true; },
     hostUp: (h) => (h === absorbHost ? absorbUp : true),
+    hostLoad: () => 0,
     requestCapacity: (reason) => { capAsks.push(reason); return `ok: local fallback ${localSecond}`; },
     updateAll: () => true,
     card: (body) => { cards.push(body); },

@@ -15,8 +15,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { fleetPolicy, judgeFleet, type FleetReading, type KpiState } from '../../../kit/fleet-audit/index.js';
+import { fleetPolicy, judgeFleet, reassessKpiState, type FleetReading, type KpiState } from '../../../kit/fleet-audit/index.js';
 import { parseAcctPolicy } from '../../../kit/fleet-audit/accountability.js';
+import { loadLiaisonMap } from '../../../kit/liaison/index.js';
+import { crosscheckWorldKpi } from '../../../kit/fleet-audit/world-kpi.js';
 import type { ElanSimScene } from '../scene.js';
 import type { ElanSimEvent, ElanSimTickRow } from '../run.js';
 import { isObj, nonNegInt, onlyKeys, posInt, WorldSpecError, type WorldContext, type WorldResult } from './index.js';
@@ -30,7 +32,7 @@ export const AUDITOR_DECL = 'graphs/triggers/supervisor-auditor-agent.yaml';
 export const ACCT_POLICY = 'graphs/policies/sup-audit-kpi.yaml';
 
 interface AgentFacts {
-  readonly id: string; readonly l0: string; readonly kpi: KpiState; readonly breachMin: number | null; readonly tickAgeMin: number;
+  readonly id: string; readonly l0: string; readonly kpi: KpiState; readonly breachMin: number | null; readonly primaryBreachMin: number | null; readonly tickAgeMin: number;
   readonly cadenceMin: number | null; readonly acted: number; readonly failed: number; readonly refused: number;
   readonly opProxy: number | null; readonly effectRatio: number | null; readonly tickRun: number | null; readonly overdue: number | null;
   readonly unansweredMail: number | null; readonly prescriptionsUnconsumed: number | null;
@@ -44,13 +46,13 @@ const ratio = (v: unknown, at: string): number | null => {
 const countOrNull = (v: unknown, at: string): number | null => (v === null ? null : nonNegInt(v, at));
 
 export function parseFleetAuditWorld(w: Record<string, unknown>): AgentFacts[] {
-  onlyKeys(w, ['agents'], 'world');
+  onlyKeys(w, ['agents', 'situation'], 'world');
   if (!Array.isArray(w.agents) || !w.agents.length) throw new WorldSpecError('world.agents must be a non-empty list');
   const out: AgentFacts[] = [];
   w.agents.forEach((a, i) => {
     const at = `world.agents[${i}]`;
     if (!isObj(a)) throw new WorldSpecError(`${at} must be a mapping`);
-    onlyKeys(a, ['id', 'l0', 'kpi', 'breach_min', 'tick_age_min', 'cadence_min', 'acted', 'failed', 'refused', 'facts', 'unanswered_mail', 'prescriptions_unconsumed'], at);
+    onlyKeys(a, ['id', 'l0', 'kpi', 'breach_min', 'tick_age_min', 'cadence_min', 'acted', 'failed', 'refused', 'facts', 'unanswered_mail', 'prescriptions_unconsumed', 'primary_breach_min'], at);
     if (typeof a.id !== 'string' || !ID_RE.test(a.id)) throw new WorldSpecError(`${at}.id must match ${ID_RE}`);
     if (typeof a.l0 !== 'string' || !ADDR_RE.test(a.l0)) throw new WorldSpecError(`${at}.l0 must be an address`);
     if (!KPI.includes(a.kpi as KpiState)) throw new WorldSpecError(`${at}.kpi must be one of ${KPI.join(' | ')}`);
@@ -63,6 +65,7 @@ export function parseFleetAuditWorld(w: Record<string, unknown>): AgentFacts[] {
     // an absent fact = «모름» (null) — the same as the live port when a source cannot be read
     out.push({
       id: a.id, l0: a.l0, kpi, breachMin: kpi === 'breach' ? nonNegInt(a.breach_min, `${at}.breach_min`) : null,
+      primaryBreachMin: a.primary_breach_min === undefined ? null : nonNegInt(a.primary_breach_min, `${at}.primary_breach_min`),
       tickAgeMin: nonNegInt(a.tick_age_min, `${at}.tick_age_min`), cadenceMin: a.cadence_min === undefined ? null : posInt(a.cadence_min, `${at}.cadence_min`),
       acted: a.acted === undefined ? 0 : nonNegInt(a.acted, `${at}.acted`), failed: a.failed === undefined ? 0 : nonNegInt(a.failed, `${at}.failed`),
       refused: a.refused === undefined ? 0 : nonNegInt(a.refused, `${at}.refused`),
@@ -98,13 +101,25 @@ export async function runFleetAuditWorld(scene: ElanSimScene, ctx: WorldContext)
   const policy = checkoutFleetPolicy(ctx.repoRoot);
   const now = new Date(Date.parse(scene.start));
   const iso = (min: number) => new Date(now.getTime() - min * MIN).toISOString();
-  const readings: FleetReading[] = agents.map(a => ({
-    id: a.id, l0: a.l0, trigger: `${a.id}-agent`, cadenceMin: a.cadenceMin, level: 'act', tickAt: iso(a.tickAgeMin), tickError: null,
-    kpiState: a.kpi, kpi: a.kpi === 'missing' ? null : a.kpi === 'ok' ? 1 : 0, breachSince: a.breachMin === null ? null : iso(a.breachMin),
-    acted: a.acted, failed: a.failed, refused: a.refused, topRefusal: null, escalated: false, lessons: 0,
-    acct: { opProxy: a.opProxy, effectRatio: a.effectRatio, tickRun: a.tickRun, overdue: a.overdue, unansweredMail: a.unansweredMail, prescriptionsUnconsumed: a.prescriptionsUnconsumed },
-  }));
-  const verdicts = judgeFleet(readings, policy, now);
+  const readings: FleetReading[] = agents.map(a => {
+    const base: FleetReading = {
+      id: a.id, l0: a.l0, trigger: `${a.id}-agent`, cadenceMin: a.cadenceMin, level: 'act', tickAt: iso(a.tickAgeMin), tickError: null,
+      kpiState: a.kpi, kpi: a.kpi === 'missing' ? null : a.kpi === 'ok' ? 1 : 0, breachSince: a.breachMin === null ? null : iso(a.breachMin),
+      acted: a.acted, failed: a.failed, refused: a.refused, topRefusal: null, escalated: false, lessons: 0,
+      acct: { opProxy: a.opProxy, effectRatio: a.effectRatio, tickRun: a.tickRun, overdue: a.overdue, unansweredMail: a.unansweredMail, prescriptionsUnconsumed: a.prescriptionsUnconsumed },
+    };
+    return scene.world?.situation || a.primaryBreachMin === null
+      ? base
+      : reassessKpiState(base, a.primaryBreachMin > 0 ? { ok: false, breachSince: iso(a.primaryBreachMin) } : { ok: true, breachSince: null });
+  });
+  const map = scene.world?.situation ? loadLiaisonMap(join(ctx.repoRoot, 'graphs/policies/liaison-map.yaml')) : null;
+  const checked = scene.world?.situation ? readings.map((r, i) => {
+    const a = agents[i]!;
+    const board = scene.world!.situation as Record<string, unknown>;
+    const history = a.primaryBreachMin === null || a.primaryBreachMin === 0 ? [] : [{ at: iso(a.primaryBreachMin), lands: board.landsPerH, greens: board.greensPerH }];
+    return crosscheckWorldKpi(r, r.id.toUpperCase(), map, board, history);
+  }) : readings;
+  const verdicts = judgeFleet(checked, policy, now);
   const events: ElanSimEvent[] = [];
   for (const v of verdicts) {
     const a = agents.find(x => x.id === v.id)!;

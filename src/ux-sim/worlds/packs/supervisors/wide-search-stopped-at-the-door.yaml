@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WIDE-SEARCH-STOPPED-AT-THE-DOOR
+    module: src/ux-sim/sim-world/supervisors/wide-search-stopped-at-the-door.ts

@@ -1,5 +1,5 @@
 // FLEET-SKIP-CLAIMED-CELLS — the live `busyOf` a hand's `eln work next` reads (src/steward/space/work-next-cli.ts wires it).
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { authorOfBranch } from '../../steward/space/model.js';
@@ -7,6 +7,7 @@ import type { BoardCell } from '../../steward/space/work-next.js';
 import type { WorkNextContext } from '../work-pull/board-walk-live.js';
 import { cellBusyWhy, conductorGoalsInFlight, holdingPr, loadCellBusyPolicy, openPrCellMap, type CellBusyFacts, type CellBusyPolicy } from './index.js';
 import { liveCellLeases } from './leases-live.js';
+import { readLargeJson } from '../large-json.js';
 
 
 /**
@@ -40,7 +41,7 @@ export function liveBusyOf(seat: string, version: string, nowMs: number, ctx: Wo
     if (conductor) return conductor;
     try {
       const file = join(stateRoot ?? effectiveInstanceRoot(), 'loop-agents', 'fleet-conductor', 'ledger.json');
-      conductor = existsSync(file) ? conductorGoalsInFlight(JSON.parse(readFileSync(file, 'utf8')), version) : new Map();
+      conductor = existsSync(file) ? conductorGoalsInFlight(readLargeJson(file), version) : new Map();
     } catch { conductor = new Map(); }
     return conductor;
   };

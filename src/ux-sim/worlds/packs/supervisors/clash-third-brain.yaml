@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLASH-THIRD-BRAIN-IS-ASKED
+    module: src/ux-sim/sim-world/supervisors/clash-third-brain.ts
+  - id: CLASH-BRANCH-RED-IS-NOT-A-CLASH
+    module: src/ux-sim/sim-world/supervisors/clash-third-brain.ts
+  - id: CLASH-SECOND-TRY-NAMES-THE-LINES
+    module: src/ux-sim/sim-world/supervisors/clash-third-brain.ts

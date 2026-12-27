@@ -1,0 +1,47 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: head-moves
+  version: 1.0.0
+  layer: flow
+  purpose: The line of clashing pull requests — takes the solved ones and hands out the next
+cap: L3
+# CLASH-LINE-OWN-CLOCK (12-25): the line of clashing pull requests has its own short tick. A check server solves one in a minute or two, but
+# only the land tick took the answers and handed out the next, and it came round four times in five hours. The desk rings this one when a
+# solve ends (`done/land-graph-head-move.bell`); a new clash waits at most max_wait_min. The land tick keeps out while this clock is alive
+# (smart-merge-graph.yaml head_move_clock_alive_min) and does the work itself when it is not.
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Clashing pull requests — take the solved ones, hand out the next (owner train-manager)
+  root: 판정국
+  managed_by: trigger-registry
+  description: >-
+    Runs `eln land graph head-moves` once: every finished solve is settled (plain push · receipt · hold when a guarded file was solved),
+    then the free places go to the next clashing pull requests, green ones first and held ones last (their hold stays). No solve runs
+    here: check servers do that. Done-when = land-graph/head-moves-tick.json rewritten.
+  owner: TC # org duty «landing»
+  # CLASH-CLOCK-STARVED (12-25): as a think run it waited for a start place at the headquarters. From 14:33 to 15:18 one of eight windows ran
+  # («start_rate … supervisor_max reached · shed: load1 90»), while clashes stood in line. A turn makes no AI call and takes about 30 seconds
+  # (check servers solve), so it belongs to the sense clock: own bounded lane, no wait at the start gate.
+  lane: reflex
+  trigger:
+    condition:
+      predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/gate-desk/done/land-graph-head-move.bell' }] }
+      cooldown_min: 2
+      max_wait_min: 5
+      on_max_wait: fire
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/land-graph/head-moves-tick.json'
+  failure:
+    goal_deadline_min: 15
+    max_attempts: 2
+    backoff_sec: [60]
+entry: tick
+terminal: [ done, failed ]
+nodes:
+  - { id: tick, type: agent, recipe: 'cmd:head-moves-tick', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

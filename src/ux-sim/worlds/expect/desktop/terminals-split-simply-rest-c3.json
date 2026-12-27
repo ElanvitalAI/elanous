@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINALS-SPLIT-SIMPLY-REST-C3": {
+      "expect": "green",
+      "reason": "Windows Ctrl+D reaches shell input through the key route without splitting the terminal.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

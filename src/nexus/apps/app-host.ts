@@ -27,12 +27,13 @@ import { fingerprintAppSourceDirectory } from './app-source-snapshot.js';
 import type { NexusEventBus } from '../api/event-bus.js';
 import type { AppDbBackupOptions, AppDbBackupStatus } from './app-db-backup.js';
 import { emitNexusFunnelEvent, type NexusFunnelRuntime } from './funnel-observe.js';
-import type { MemberStore } from '../members/member-store.js';
+import type { Later } from '../../members/later.js';
+import type { MemberServerStore } from '../members/member-store.js';
 import { parsePublicAppHost, resolvePublicAppUserId } from '../../relay/relay-server.js';
 import type { AppServiceBinding } from './app-service-runtime.js';
 
-export type MemberOwnerStore = Pick<MemberStore, 'memberPlanForMember'>
-  & Partial<Pick<MemberStore, 'publicUserSlugForMember'>>;
+export type MemberOwnerStore = Pick<MemberServerStore, 'memberPlanForMember'>
+  & Partial<Pick<MemberServerStore, 'publicUserSlugForMember'>>;
 
 export interface VerifiedAppOwner {
   readonly memberId: string;
@@ -42,24 +43,24 @@ export interface VerifiedAppOwner {
 }
 
 /** Shared server accessor for PWA/TUI callers; authentication stays inside the booted host. */
-export function resolveVerifiedOwner(
+export async function resolveVerifiedOwner(
   appHost: NexusAppHost,
   appSlug: string,
   sessionCredential: string,
   members: MemberOwnerStore,
   configuredPublicUserId?: string,
-): VerifiedAppOwner | null {
-  return appHost.resolveVerifiedOwner(appSlug, sessionCredential, members, configuredPublicUserId);
+): Promise<VerifiedAppOwner | null> {
+  return await appHost.resolveVerifiedOwner(appSlug, sessionCredential, members, configuredPublicUserId);
 }
 
 /** Resolves a member owner from an app session without trusting a caller supplied app slug. */
-export function resolveVerifiedMemberOwner(
+export async function resolveVerifiedMemberOwner(
   appHost: NexusAppHost,
   sessionCredential: string,
   members: MemberOwnerStore,
   configuredPublicUserId?: string,
-): VerifiedAppOwner | null {
-  return appHost.resolveVerifiedMemberOwner(sessionCredential, members, configuredPublicUserId);
+): Promise<VerifiedAppOwner | null> {
+  return await appHost.resolveVerifiedMemberOwner(sessionCredential, members, configuredPublicUserId);
 }
 
 const APP_HOST_SUFFIX = '.app.localhost';
@@ -82,7 +83,7 @@ export interface NexusAppHost {
   /** Reserves app-host origins before API routing, even when no app bundle mounted. */
   handle(req: Request): Response | undefined | Promise<Response | undefined>;
   /** Private member-store lookup; never accepts request-supplied identity. */
-  setPublicUserSlugResolver?(resolve: (appSlug: string) => string | null | undefined): void;
+  setPublicUserSlugResolver?(resolve: (appSlug: string) => Later<string | null | undefined>): void;
   /** Server-only in-memory route for an approved test handle; restart requires a fresh verified publication. */
   registerDynamicService?(binding: { appSlug: string; userSlug: string; ownerId: string; runId: string;
     artifactDigest: string; routeNonce: string; service: AppServiceBinding; stillAuthorized: () => boolean | Promise<boolean> }): void;
@@ -90,13 +91,13 @@ export interface NexusAppHost {
   /** Trusted server-side invitation issuance. Public app-host requests cannot call this operation. */
   issueInvitation(appSlug: string, invitedBy: string, ttlMs?: number, role?: string): IssuedAppInvitation;
   /** Trusted server-side Google-member owner session issuance; never exposed as a public app-host route. */
-  issueOwnerSession(appSlug: string, memberId: string): { sessionToken: string; expiresAt: string };
+  issueOwnerSession(appSlug: string, memberId: string, authMethod?: 'email'): { sessionToken: string; expiresAt: string };
   /** Bind a generated app's verified owner and source before mounting; never accepts a public request. */
   bindGeneratedOwner?(appSlug: string, memberId: string, fingerprint: string): void;
   /** Validates a host-bound owner cookie/Bearer, then joins the member plan from the private member DB. */
-  resolveVerifiedOwner(appSlug: string, sessionCredential: string, members: MemberOwnerStore, configuredPublicUserId?: string): VerifiedAppOwner | null;
+  resolveVerifiedOwner(appSlug: string, sessionCredential: string, members: MemberOwnerStore, configuredPublicUserId?: string): Later<VerifiedAppOwner | null>;
   /** Validates an owner app session by its server-verified token claim, without an appSlug input. */
-  resolveVerifiedMemberOwner(sessionCredential: string, members: MemberOwnerStore, configuredPublicUserId?: string): VerifiedAppOwner | null;
+  resolveVerifiedMemberOwner(sessionCredential: string, members: MemberOwnerStore, configuredPublicUserId?: string): Later<VerifiedAppOwner | null>;
   readonly slugs: readonly string[];
   /** Parsed, validated manifest snapshot for app-scoped route registration. */
   getManifest(appSlug: string): AppManifest | undefined;
@@ -400,7 +401,7 @@ function createNexusAppHost(
   generatedOwnerBinding?: (appSlug: string) => GeneratedOwnerBinding | null,
   bindGeneratedOwner?: (appSlug: string, memberId: string, fingerprint: string) => void,
 ): NexusAppHost {
-  let memberPublicUserSlug: ((appSlug: string) => string | null | undefined) | undefined;
+  let memberPublicUserSlug: ((appSlug: string) => Later<string | null | undefined>) | undefined;
   const dynamicServices = new Map<string, { appSlug: string; userSlug: string; ownerId: string; runId: string;
     artifactDigest: string; routeNonce: string; service: AppServiceBinding; stillAuthorized: () => boolean | Promise<boolean> }>();
   let conceptProofResolver: ((appSlug: string) => SimReceipt | undefined) | undefined;
@@ -466,7 +467,7 @@ function createNexusAppHost(
       }
       return auth.issueInvitation({ appSlug, invitedBy, role: effectiveRole, ...(ttlMs !== undefined ? { ttlMs } : {}) });
     },
-    issueOwnerSession(appSlug, memberId) {
+    issueOwnerSession(appSlug, memberId, authMethod) {
       const auth = authBySlug.get(appSlug);
       const mounted = mounts.get(appSlug);
       if (!mounted || !auth) throw new Error('app is not mounted or app authentication is unavailable');
@@ -477,37 +478,37 @@ function createNexusAppHost(
       const via = typeof ownerRole === 'object' && ownerRole !== null && !Array.isArray(ownerRole)
         ? (ownerRole as Record<string, unknown>).via : undefined;
       if (via !== 'nexus-session') throw new Error('owner role is not available through a member session');
-      return auth.issueTrustedSession({ appSlug, memberId, role: 'owner' });
+      return auth.issueTrustedSession({ appSlug, memberId, role: 'owner', authMethod });
     },
     bindGeneratedOwner(appSlug, memberId, fingerprint) {
       if (!bindGeneratedOwner) throw new Error('app owner binding is unavailable');
       bindGeneratedOwner(appSlug, memberId, fingerprint);
     },
-    resolveVerifiedOwner(appSlug, sessionCredential, members, configuredPublicUserId) {
+    async resolveVerifiedOwner(appSlug, sessionCredential, members, configuredPublicUserId) {
       const auth = authBySlug.get(appSlug);
       const mounted = mounts.get(appSlug);
       if (!auth || !mounted || !sessionCredential) return null;
       const session = auth.getSessionRecord(sessionCredential);
-      if (!session || session.appSlug !== appSlug || session.role !== 'owner' || session.source !== 'google-member') return null;
+      if (!session || session.appSlug !== appSlug || session.role !== 'owner' || (session.source !== 'google-member' && session.source !== 'email-member')) return null;
       const binding = trustedGeneratedMount(appSlug, mounted);
       if (binding === false || binding && binding.memberId !== session.invitedBy) return null;
-      const plan = members.memberPlanForMember(session.invitedBy);
-      const userSlug = members.publicUserSlugForMember?.(session.invitedBy)
+      const plan = await members.memberPlanForMember(session.invitedBy);
+      const userSlug = await members.publicUserSlugForMember?.(session.invitedBy)
         ?? resolvePublicAppUserId(undefined, configuredPublicUserId);
       if (!plan || !userSlug) return null;
       return { memberId: session.invitedBy, userSlug, plan: plan.plan, entitlements: plan.entitlements };
     },
-    resolveVerifiedMemberOwner(sessionCredential, members, configuredPublicUserId) {
+    async resolveVerifiedMemberOwner(sessionCredential, members, configuredPublicUserId) {
       if (!sessionCredential) return null;
       for (const [appSlug, auth] of authBySlug) {
         const mounted = mounts.get(appSlug);
         if (!mounted) continue;
         const session = auth.getSessionRecord(sessionCredential);
-        if (!session || session.appSlug !== appSlug || session.role !== 'owner' || session.source !== 'google-member') continue;
+        if (!session || session.appSlug !== appSlug || session.role !== 'owner' || (session.source !== 'google-member' && session.source !== 'email-member')) continue;
         const binding = trustedGeneratedMount(appSlug, mounted);
         if (binding === false || binding && binding.memberId !== session.invitedBy) return null;
-        const plan = members.memberPlanForMember(session.invitedBy);
-        const userSlug = members.publicUserSlugForMember?.(session.invitedBy)
+        const plan = await members.memberPlanForMember(session.invitedBy);
+        const userSlug = await members.publicUserSlugForMember?.(session.invitedBy)
         ?? resolvePublicAppUserId(undefined, configuredPublicUserId);
         if (!plan || !userSlug) return null;
         return { memberId: session.invitedBy, userSlug, plan: plan.plan, entitlements: plan.entitlements };
@@ -522,12 +523,7 @@ function createNexusAppHost(
       if (!localHost && !hostname.endsWith(`.${PUBLIC_APP_DOMAIN}`)) return undefined;
       if (!localHost && !publicHost) return notFound();
       const slug = localHost ? hostname.slice(0, -APP_HOST_SUFFIX.length) : publicHost!.app;
-      if (!localHost) {
-        let canonical: string | null | undefined;
-        try { canonical = dynamicServices.get(slug)?.userSlug ?? memberPublicUserSlug?.(slug) ?? publicUserSlug; }
-        catch { return new Response(null, { status: 503, headers: { 'cache-control': 'no-store' } }); }
-        if (!canonical || publicHost!.user !== canonical) return notFound();
-      }
+      const serve = (): Response | undefined | Promise<Response | undefined> => {
       const dynamic = dynamicServices.get(slug);
       if (dynamic) {
         // The encrypted relay validates the public label, then forwards to this local app hostname.
@@ -589,10 +585,10 @@ function createNexusAppHost(
         const sessionCredential = bearerToken ?? req.headers.get('cookie') ?? '';
         let session = auth?.getSessionRecord(sessionCredential);
         let role = session?.appSlug === slug ? session.role : undefined;
-        if (role === 'owner' && binding && (binding.memberId !== session?.invitedBy || session?.source !== 'google-member')) {
+        if (role === 'owner' && binding && (binding.memberId !== session?.invitedBy || (session?.source !== 'google-member' && session?.source !== 'email-member'))) {
           return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'cache-control': 'no-store', 'content-type': 'application/json' } });
         }
-        if (session && bearerToken && session.source !== 'google-member') return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'cache-control': 'no-store', 'content-type': 'application/json' } });
+        if (session && bearerToken && session.source !== 'google-member' && session.source !== 'email-member') return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'cache-control': 'no-store', 'content-type': 'application/json' } });
         if (!role && publicRead && !authorization) role = 'public';
         if (!role) return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'cache-control': 'no-store', 'content-type': 'application/json' } });
         if (!appDb) return new Response(JSON.stringify({ error: 'app-db-not-wired' }), { status: 503, headers: { 'content-type': 'application/json' } });
@@ -616,10 +612,10 @@ function createNexusAppHost(
           }
           session = auth?.getSessionRecord(sessionCredential);
           role = session?.appSlug === slug ? session.role : undefined;
-          if (role === 'owner' && currentBinding && (currentBinding.memberId !== session?.invitedBy || session?.source !== 'google-member')) {
+          if (role === 'owner' && currentBinding && (currentBinding.memberId !== session?.invitedBy || (session?.source !== 'google-member' && session?.source !== 'email-member'))) {
             return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'cache-control': 'no-store', 'content-type': 'application/json' } });
           }
-          if (session && bearerToken && session.source !== 'google-member') return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'cache-control': 'no-store', 'content-type': 'application/json' } });
+          if (session && bearerToken && session.source !== 'google-member' && session.source !== 'email-member') return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'cache-control': 'no-store', 'content-type': 'application/json' } });
           if (!role && publicRead && !authorization) role = 'public';
           if (!role) return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'cache-control': 'no-store', 'content-type': 'application/json' } });
           if (roles && !Object.hasOwn(roles, role)) return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } });
@@ -726,6 +722,17 @@ function createNexusAppHost(
         });
       }
       return response;
+      };
+      if (localHost) return serve();
+      const unavailable = () => new Response(null, { status: 503, headers: { 'cache-control': 'no-store' } });
+      const named = (user: string | null | undefined) => {
+        const canonical = user ?? publicUserSlug;
+        return canonical && publicHost!.user === canonical ? serve() : notFound();
+      };
+      let user: Later<string | null | undefined>;
+      try { user = dynamicServices.get(slug)?.userSlug ?? memberPublicUserSlug?.(slug); } catch { return unavailable(); }
+      if (!(user instanceof Promise)) return named(user);
+      return user.then(value => ({ value }), () => null).then(found => found ? named(found.value) : unavailable());
     },
   };
 }

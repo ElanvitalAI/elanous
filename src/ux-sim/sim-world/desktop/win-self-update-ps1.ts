@@ -69,7 +69,7 @@ async function update(os: NodeJS.Platform, mode: 'normal' | 'legacy' | 'offline'
       assert.deepEqual(calls, [[mode === 'legacy' ? legacy : modern, '-NoLogo', '-NoProfile', '-NonInteractive',
         '-ExecutionPolicy', 'Bypass', '-File', script, '-Yes', '-Prefix', prefix, '-NoModifyPath']]);
       assert.equal(existsSync(script), false);
-    } else assert.deepEqual(calls, [['bash', '-s', '--', '--yes', '--no-modify-path', '--prefix', prefix]]);
+    } else assert.deepEqual(calls, [['bash', '-s', '--', '--yes', '--no-modify-path', '--allow-downgrade', '--prefix', prefix]]);
     const failed = mode === 'offline' || mode === 'integrity';
     assert.equal(result.exitCode, failed ? 1 : 0, result.reason);
     assert.equal(result.installedVersion, failed ? null : '0.4.18');

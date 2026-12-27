@@ -11,9 +11,16 @@ function gatePath() {
   return path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 }
 
+/** The first-parent line of the last main that was read. A commit's line never changes, so every reader of the process shares it (12-28: five readings, 35 s of one round). */
+let line: { main: string; at: Map<string, number> } | undefined;
+
 // Lazy so a fully cached tick needs no fetch. A coordinator without a bare
 // gate mirror keeps the same pull namespace in its local repository.
-export function judgeMirror(repo: string, prs: number[], path = gatePath()) {
+export function judgeMirror(repo: string, prs: number[], path = gatePath()): Omit<ReturnType<typeof createJudgeMirror>, 'main' | 'settled'> & { main?: () => string | null; settled?: (then: string, landing: string | undefined) => boolean } {
+  return createJudgeMirror(repo, prs, path);
+}
+
+function createJudgeMirror(repo: string, prs: number[], path: string) {
   const git = gitAt(existsSync(path) ? path : repo);
   const main = 'refs/remotes/origin/main';
   let heads: Map<number, string> | undefined;
@@ -30,6 +37,26 @@ export function judgeMirror(repo: string, prs: number[], path = gatePath()) {
     return heads;
   }
   return {
+    /** Current readable main of the same mirror used for diffs. */
+    main() {
+      const r = git(['rev-parse', '--verify', main + '^{commit}']);
+      const sha = r.stdout.trim();
+      return r.status === 0 && SHA40.test(sha) ? sha : null;
+    },
+    /** JUDGE-FACTS-OUTLIVE-MAIN: what a landed PR changed no longer depends on main once it was read against a main that holds the landing.
+     *  The landing is newer than the PR's head, so that head can never hold it or anything after it: their merge base stays where it was.
+     *  One git call for all PRs. False = the reading was older than the landing, or main was rewritten: read again. */
+    settled(then: string, landing: string | undefined) {
+      const now = this.main();
+      if (!now || !landing || !SHA40.test(then)) return false;
+      if (line?.main !== now) {
+        const r = git(['rev-list', '--first-parent', now]);
+        if (r.status !== 0) return false; // an unread line is not kept for the others
+        line = { main: now, at: new Map(r.stdout.trim().split('\n').map((sha, i) => [sha, i] as const)) };
+      }
+      const read = line.at.get(then), landed = line.at.get(landing);
+      return read !== undefined && landed !== undefined && read <= landed;
+    },
     /** GitHub's pull ref after this batch's fetch · null = absent. */
     head: (pr: number) => prepare().get(pr) ?? null,
     paths(base: string, head: string) {

@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/supervisors/WAKE-RESTART-FROM-THE-REAL-START.ts",
+  "reason": "Registered supervisor restart scene owns its fake TUI boundary and is not a standalone catalog device."
+}

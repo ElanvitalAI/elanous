@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OFF-SERVER-NOT-STALE-REST-E1": {
+      "expect": "green",
+      "greenSince": "OFF-SERVER-NOT-STALE-REST-E1",
+      "reason": "The live Guardian availability entry excludes standby hosts while reporting stale active facts."
+    }
+  }
+}

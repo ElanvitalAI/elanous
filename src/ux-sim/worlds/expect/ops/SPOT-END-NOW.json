@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-END-NOW": {
+      "expect": "green",
+      "greenSince": "2026-12-27 SPOT-END-NOW",
+      "reason": "A real res spot end command writes the machine row order; guardian watch parks work, saves it and uses the shared retire actuator without automatic timers or replacement churn."
+    }
+  }
+}

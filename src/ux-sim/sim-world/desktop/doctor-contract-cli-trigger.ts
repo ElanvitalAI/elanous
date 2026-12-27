@@ -229,6 +229,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(children[0]!.result.pending, ['pwsh-runtime'], 'the new release\'s child sees the moved rev');
       assert.equal(children[0]!.result.complete, true);
       ctx.recorder.event('doctor.contract.kick.new-release-decides', { oldView: 'up to date', child: children[0]!.result.pending });
+      // A separate update reaches the real CLI child when its OS lock is unavailable.
+      // The update still succeeds, but the child must not record an unprotected pass.
+      {
+        const lockless = door(join(ctx.universeRoot, 'update-lock-unavailable'));
+        const statePath = join(lockless.configDir, 'doctor-contract.state.json');
+        const ledgerPath = join(lockless.configDir, 'doctor-contract.attempts.jsonl');
+        const children: { command: string; args: string[]; code: number; out: string }[] = [];
+        const noLibc = async (): Promise<FlockLib> => { throw new Error('simulated libc unavailable'); };
+        const { res, prefix } = await updateViaRelease(join(ctx.universeRoot, 'update-lock-unavailable-install'), {
+          configDir: lockless.configDir, live: true,
+          spawn: async (command, args) => {
+            const child = await cliUpgrade(lockless.configDir, undefined, args, noLibc, {
+              platform: 'linux', listen: () => {},
+            });
+            children.push({ command, args, ...child });
+          },
+        });
+        assert.equal(res.exitCode, 0, `expected update rc 0 with an unavailable child lock; observed ${res.exitCode}`);
+        assert.equal(children.length, 1, `expected one update child; observed ${children.length}`);
+        assert.equal(children[0]!.command, join(prefix, 'bin', 'elanous'));
+        assert.deepEqual(children[0]!.args, ['doctor', '--upgrade', '--json']);
+        assert.equal(children[0]!.code, 0, `expected child rc 0; observed ${children[0]!.code}`);
+        const body = JSON.parse(children[0]!.out);
+        assert.equal(body.unavailable, 'lock', `expected lock unavailable; observed ${children[0]!.out}`);
+        assert.equal(existsSync(statePath), false, 'expected no shared state write without the lock');
+        const rows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        assert.deepEqual(rows.map(row => row.status), ['lock-unavailable'], 'expected one unavailable attempt');
+        ctx.recorder.event('doctor.contract.update.lock-unavailable', { updateRc: res.exitCode, child: body.unavailable });
+      }
     }
 
     // 4) two doors at once: while one child holds the lock the other ends as busy and changes nothing.

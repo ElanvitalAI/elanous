@@ -13,7 +13,7 @@ const PREFIX_KEYS = [',', 'q', 'j', 'l', 'n', 'k', 'h', 'p', 'w', 'b', 's', 'g',
   'e', 'E', 'T', 'F', 'O', '<', '>', '.',   // ELS-RIGHT-SIDETAB (12-02): the side panel
   'y', 'Y',                                 // ELS-SIDE-SHELL-PTY-LOOP (12-02): the side shell's output → the eln tab
   'v', 'd',                                 // ELS-SIDE-SHELL-PTY-LOOP PR2 (12-02): approve / reject the side shell's held line
-  'S', 'P'];                                // CAPSULE-VISIBLE-IN-ELS-TAB: steer · promote spectator tab
+  'S', 'P', '%', '"'];                     // capsule controls and pane splitting
 const PREFIX_SEQUENCES = ['\u001b[5~', '\u001b[6~', '\u001b[H', '\u001b[1~', '\u001bOH', '\u001b[F', '\u001b[4~', '\u001bOF', '\u001b[D', '\u001bOD', '\u001b[C', '\u001bOC'];
 
 test('the router table is exactly the hand-written chord list (one-key chords and the PgUp/Home/arrow sequences)', () => {
@@ -60,7 +60,7 @@ test('popup: the groups, normal order and the chords as written', () => {
 
 test('popup: the context it opens in comes first (tile grid · popup terminal · a popup)', () => {
   expect(shortcutSections('tile')[0]!.group).toBe('Tile view');
-  expect(shortcutSections('tile')[0]!.rows.map((row) => row.chord)).toEqual(['←↑↓→ / hjkl', 'Enter', '[ / ]', 'Esc']);
+  expect(shortcutSections('tile')[0]!.rows.map((row) => row.chord)).toEqual(['←↑↓→ / hjkl', 'Enter', '[ / ]', 'Esc', 'a', 'r', 's']);
   expect(shortcutSections('popup-term')[0]!.group).toBe('Popup terminal');
   expect(shortcutSections('popup-term')[0]!.rows[0]!.chord).toBe('ctrl+b q / Esc');
   expect(shortcutSections('overlay')[0]!.group).toBe('Views');
@@ -72,9 +72,10 @@ test('popup: the context it opens in comes first (tile grid · popup terminal ·
 });
 
 test('popup: two columns when wide, one when narrow; taller than the box = scroll, clamped', () => {
-  expect(shortcutsLayout('normal', 107).columns).toBe(2);
+  expect(shortcutsLayout('normal', 119).columns).toBe(2);
+  expect(shortcutsLayout('normal', 118).columns).toBe(1);
   expect(shortcutsLayout('normal', 78).columns).toBe(1);
-  const wide = renderShortcuts({ context: 'normal', scroll: 0 }, { w: 109, h: 34 }, true).map(plain);   // +2: ctrl+b S / P (CAPSULE-VISIBLE-IN-ELS-TAB)
+  const wide = renderShortcuts({ context: 'normal', scroll: 0 }, { w: 121, h: 40 }, true).map(plain);
   expect(wide[1]!.startsWith('│Panes & tabs')).toBe(true);
   expect(wide[1]).toContain('Side panel');
   expect(wide.at(-1)).toContain('Esc or ctrl+b ? close');
@@ -82,15 +83,15 @@ test('popup: two columns when wide, one when narrow; taller than the box = scrol
   expect(narrow).toHaveLength(10);
   expect(narrow[1]).toBe('│Panes & tabs                                    │');
   expect(narrow[2]).toBe('│ ctrl+b j / l / n      Next tab                 │');
-  expect(narrow.at(-1)).toContain('1-8/60 · ↑↓ scroll · Esc close');
+  expect(narrow.at(-1)).toContain('1-8/68 · ↑↓ scroll · Esc close');
   const down = shortcutsKey({ context: 'normal', scroll: 0 }, '\u001b[B');
   expect(down).toEqual({ context: 'normal', scroll: 1 });
   expect(plain(renderShortcuts(down as { context: 'normal'; scroll: number }, { w: 50, h: 10 }, true)[1]!)).toBe('│ ctrl+b j / l / n      Next tab                 │');
   expect(shortcutsKey({ context: 'normal', scroll: 0 }, '\u001b[A')).toBe('consumed');            // already at the top
-  expect(shortcutsKey({ context: 'normal', scroll: 0 }, '\u001b[F')).toEqual({ context: 'normal', scroll: 59 });
-  expect(shortcutsKey({ context: 'normal', scroll: 59 }, 'j')).toBe('consumed');               // the last line stays the last
-  const end = renderShortcuts({ context: 'normal', scroll: 59 }, { w: 50, h: 10 }, true).map(plain);
-  expect(end.at(-1)).toContain('53-60/60');                                                    // drawn clamped to a full box
+  expect(shortcutsKey({ context: 'normal', scroll: 0 }, '\u001b[F')).toEqual({ context: 'normal', scroll: 67 });
+  expect(shortcutsKey({ context: 'normal', scroll: 67 }, 'j')).toBe('consumed');               // the last line stays the last
+  const end = renderShortcuts({ context: 'normal', scroll: 67 }, { w: 50, h: 10 }, true).map(plain);
+  expect(end.at(-1)).toContain('61-68/68');                                                    // drawn clamped to a full box
 });
 
 test('popup: Esc and every other key are the popup\'s (consumed — the overlay closes it on Esc); props from outside are checked', () => {
@@ -100,7 +101,7 @@ test('popup: Esc and every other key are the popup\'s (consumed — the overlay 
   expect(shortcuts.key!(layer, '\u0003')).toBe('consumed');
   expect(shortcuts.key!(layer, '\u001b[B')).toEqual({ update: { context: 'tile', scroll: 1 } });
   expect(shortcutsProps({ context: 'evil', scroll: -3 })).toEqual({ context: 'normal', scroll: 0 });
-  expect(shortcutsProps({ context: 'overlay', scroll: 9_999 })).toEqual({ context: 'overlay', scroll: 59 });   // +2: ctrl+b S / P (CAPSULE-VISIBLE-IN-ELS-TAB)
+  expect(shortcutsProps({ context: 'overlay', scroll: 9_999 })).toEqual({ context: 'overlay', scroll: 67 });
   expect(shortcutsProps('nope')).toBeUndefined();
   expect(shortcuts.defaults).toEqual({ band: 'popup', focus: 'owns' });
   expect(shortcuts.frames).toEqual(['popup']);

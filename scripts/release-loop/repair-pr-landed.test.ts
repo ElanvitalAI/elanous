@@ -85,6 +85,23 @@ test('retries watcher setup failures and exhausts into the HITL recovery disposi
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('reconcile closes only the confirmed merge when another PR state is unavailable', async () => {
+  const writes: Array<{ version: string; id: string; evidence: string }> = [];
+  const result = await reconcileMergedLandRepairCells({
+    board: () => ({ version: '9.9.9', items: [
+      { id: 'LAND-REPAIR-111', status: 'yellow' },
+      { id: 'LAND-REPAIR-222', status: 'yellow' },
+    ] }),
+    prStatus: (pr) => pr === 111 ? { state: 'MERGED' } : null,
+    markDone: (version, id, evidence) => { writes.push({ version, id, evidence }); },
+  });
+  expect(writes).toEqual([{ version: '9.9.9', id: 'LAND-REPAIR-111', evidence: 'pr:111\nmerged:#111' }]);
+  expect(result.outcomes.map(({ id, state, action }) => ({ id, state, action }))).toEqual([
+    { id: 'LAND-REPAIR-111', state: 'done', action: 'closed' },
+    { id: 'LAND-REPAIR-222', state: 'unknown', action: 'unchanged' },
+  ]);
+});
+
 test('fake PR-status read reports #N merged and one reconcile tick returns LAND-REPAIR-N with state done', async () => {
   const root = mkdtempSync(join(tmpdir(), 'repair-cell-reconcile-'));
   const prev = getElanousConfigDirOverride();

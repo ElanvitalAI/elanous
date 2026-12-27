@@ -12,8 +12,9 @@ import { listChecklist } from '../../release-loop/checklist.js';
 import { releaseBoards, releaseLine } from '../../release-loop/release-line.js';
 import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
 import { liveBrainDoor } from '../brain-door/index.js';
-import { childResultOf, graphOpenedPrOf, parseBatchOut } from '../fleet-conductor/index.js';
-import { liveDeps } from '../fleet-conductor/graph-nodes.js';
+import { childResultOf, graphOpenedPrOf, kindOf, parseBatchOut } from '../fleet-conductor/index.js';
+import { withConductorLock } from '../fleet-conductor/external-goal.js';
+import { liveDeps, readLedger, type GoalRow } from '../fleet-conductor/graph-nodes.js';
 import { loadPipelineCheckPolicy, type PipelineFacts } from '../pipeline-check/index.js';
 import { liveWorkerCensus, handsUnknown } from '../../worker/census.js';
 import { pickHost } from '../resource-facts/index.js';
@@ -136,6 +137,13 @@ export async function runSupplyWatermark(stateRoot: string, world: WatermarkWorl
       for (const file of row.files ?? []) busyFiles.add(file);
       busyHosts.add(hostKey(row.host));
     }
+    const liveStatuses = new Set(policy.goal_status_live);
+    for (const [id, g] of Object.entries(readLedger(conductor).goals)) {
+      if (!liveStatuses.has(g.status)) continue;
+      nominated.add(id);
+      const goalFiles = (g as GoalRow & { files?: readonly string[] }).files;
+      if (Array.isArray(goalFiles)) for (const file of goalFiles) busyFiles.add(file);
+    }
     const latest = join(dir, 'latest.json');
     const previous = existsSync(latest) ? JSON.parse(readFileSync(latest, 'utf8')) as {
       status: string; at: string; version: string; exhaustionKey?: string; exhaustionSent?: boolean;
@@ -164,28 +172,30 @@ export async function runSupplyWatermark(stateRoot: string, world: WatermarkWorl
         );
       },
       place: (goals, reason) => {
-        if (!fresh || handCount === null) return { host: null, detail: 'fleet or hand observations stale or missing' };
-        const idle = new Set(fresh.idleHosts.filter(h => !busyHosts.has(hostKey(h)) && !Object.entries(census!.kpi.byHost).some(([name, count]) => hostKey(name) === hostKey(h) && count.working > 0) && hosts.some(x => hostKey(x.host) === hostKey(h) && x.capsules === 0)).map(hostKey));
-        if (!idle.size) return { host: null, detail: 'no observed empty hand host' };
-        const host = world.pick('hand-placement', { exclude: conductor.ports.hosts('hand-placement').filter(h => !idle.has(hostKey(h)) || conductor.ports.preemptible?.(h)), recordDispatch: false }).host;
-        if (!host || !idle.has(hostKey(host)) || conductor.ports.preemptible?.(host)) return { host: null, detail: 'guardian refused empty hand host' };
-        const brain = world.brain(host);
-        if (!brain.ok) return { host: null, detail: brain.refused };
-        const pin = conductor.ports.accountPin(host);
-        if (!pin.env && !pin.account) return { host: null, detail: pin.why };
-        // This door writes its own goal text: the cell body goes with it here too.
         const facts = goalFactReader(conductor.ports);
         const sent = goals.map(g => ({ ...g, goal: facts.text({ id: g.cell, version: g.version, picked: true }, g.goal) }));
-        const cells = goals.map(g => g.cell);
-        const key = 'supply-' + createHash('sha256').update(JSON.stringify([version, cells, now.toISOString()])).digest('hex').slice(0, 20);
-        writeFileSync(join(dir, key + '.json'), JSON.stringify(sent, null, 2) + '\n');
-        // Persist intent before the remote call. A lost SSH response can mean a successful detached launch.
-        const reservation = { version, cells, files: goals.flatMap(g => g.files), host, at: now.toISOString(), key, reason };
-        batchKey = key;
-        appendReservation(reservation);
-        const launch = conductor.ports.launch(host, key, sent, pin.env ?? { [conductor.policy.placement.account.env]: pin.account! });
-        if (launch.notStarted) appendReservation({ ...reservation, released: true });
-        return { host: launch.ok ? host : null, detail: launch.ok ? key : `${key} · ${launch.notStarted ? 'released' : 'reserved'} · ${launch.detail}` };
+        const at = now.toISOString();
+        const lock = withConductorLock(conductor.dir, `dsp-supply-watermark-${process.pid}`, now, policy.conductor_lock_stale_min, ledger => {
+          const registered: string[] = [];
+          for (const g of sent) {
+            const prior = ledger.goals[g.cell];
+            if (prior && liveStatuses.has(prior.status)) continue;
+            const kind = kindOf(g.cell, conductor.policy) === 'sim-scene' ? 'sim-scene' : 'implement';
+            const row: GoalRow & { files?: string[] } = {
+              id: g.cell, version: g.version, kind, world: g.world, priority: g.priority ?? 'P1',
+              title: g.title, done: g.done, route: 'goal', why: `DSP supply-watermark · ${reason}`,
+              status: 'written', attempts: 0, at, goal: g.goal, contract: g.contract,
+              brain: 'template', triedHosts: [], files: [...g.files],
+            };
+            ledger.goals[g.cell] = row as unknown as typeof ledger.goals[string];
+            registered.push(g.cell);
+          }
+          return registered;
+        });
+        if (!lock.ok) return { host: null, detail: lock.busy, count: 0 };
+        if (!lock.value.length) return { host: null, detail: 'all selected cells already in conductor ledger', count: 0 };
+        batchKey = 'supply-' + createHash('sha256').update(JSON.stringify([version, lock.value, at])).digest('hex').slice(0, 20);
+        return { host: 'conductor', detail: `${batchKey} · written ${lock.value.length}`, count: lock.value.length };
       },
       exhaust: () => {
         if (exhaustionSent) return;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/TERMINAL-NEW-SHELL-TAKES-KEYS": {
+      "expect": "green",
+      "greenSince": "0.4.29 TERMINAL-NEW-SHELL-TAKES-KEYS",
+      "reason": "Cell picker and xterm boot focus regression checks"
+    }
+  }
+}

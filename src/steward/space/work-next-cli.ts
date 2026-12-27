@@ -243,15 +243,9 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     if (landedPrsMemo !== undefined) return landedPrsMemo;
     const set = new Set<number>();
     try {
-      const ledgerFile = join(effectiveInstanceRoot(), 'land-graph', 'ledger.jsonl');
-      if (existsSync(ledgerFile)) {
-        for (const line of readFileSync(ledgerFile, 'utf8').split('\n')) {
-          if (!line.includes('"landed"')) continue;
-          try {
-            const row = JSON.parse(line) as { event?: string; pr?: number };
-            if (row.event === 'landed' && typeof row.pr === 'number' && row.pr > 0) set.add(row.pr);
-          } catch { /* ignore malformed row */ }
-        }
+      const { readLedgerIndex } = require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js');
+      for (const pr of readLedgerIndex(effectiveInstanceRoot()).landedHeads().keys()) {
+        if (pr > 0) set.add(pr);
       }
     } catch { /* fail open */ }
     landedPrsMemo = set;
@@ -471,6 +465,7 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     // SEAT-AREA-GUARD — seat roles ⊕ areas through the one reader (kit/seat-area · graphs/policies/seat-roles.yaml).
     seatFit: (s, cell) => liveSeatFit()(s, cell),
     ...(handPool && activePool && model && !activePoolModelAllowed({ model }, activePool) ? {
+      handCapacityReason: `Model ${model} cannot take a new cell under hands.yaml active_pool.`,
       newCellRefusal: (cell: BoardCell) => {
         try { if (readActiveIncident(opts.stateRoot ?? effectiveInstanceRoot())?.emergencyCells.includes(cell.id)) return null; } catch { /* no known emergency */ }
         return `Model ${model} cannot take a new cell under hands.yaml active_pool.`;

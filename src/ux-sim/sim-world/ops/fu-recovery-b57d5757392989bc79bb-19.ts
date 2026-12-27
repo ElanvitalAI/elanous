@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers, type TriggerTickDeps } from '../../../loops/trigger-registry.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-export async function restartSteward(root: string) {
+export async function restartSteward(root: string, options: { disableRestart?: boolean } = {}) {
   const repo = resolve(import.meta.dir, '../../../..');
   const home = join(root, 'loop-agents/steward-mail');
   mkdirSync(home, { recursive: true });
@@ -37,7 +37,7 @@ export async function restartSteward(root: string) {
     const before = JSON.parse(readFileSync(file, 'utf8')).at;
     for (const stamp of ['2026-12-21T08:31:00Z', '2026-12-21T08:32:00Z']) {
       now = new Date(stamp);
-      await tickTriggers(reopened, deps, { only: 'steward-mail' });
+      if (!options.disableRestart) await tickTriggers(reopened, deps, { only: 'steward-mail' });
     }
     return { before, starts, after: JSON.parse(readFileSync(file, 'utf8')).at };
   } finally { reopened.close(); }

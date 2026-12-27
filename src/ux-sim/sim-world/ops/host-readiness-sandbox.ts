@@ -3,7 +3,7 @@
 // The real node / node-pty search and the ready judgement live in host-readiness-core.ts.
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { loadReadinessPolicy, parseReadinessPolicy, type ReadinessPolicy } from '../../../kit/host-readiness/index.js';
 import type { SshPort } from '../../../kit/host-readiness/live.js';
@@ -16,7 +16,7 @@ export const exe = (path: string, body: string): void => { writeFileSync(path, `
 // the machine tools a gate host has (never node) — resolved on this machine, linked into the sandbox PATH
 export const TOOLS = ['sh', 'bash', 'env', 'uname', 'awk', 'df', 'date', 'head', 'tail', 'cut', 'mktemp', 'rm', 'mkdir', 'tar', 'gzip', 'curl', 'sha256sum',
   'shasum', 'cat', 'tr', 'paste', 'find', 'chmod', 'sleep', 'printf', 'basename', 'dirname', 'pwd', 'readlink', 'perl', 'ps', 'flock', 'lockf',
-  'git', 'sysctl', 'ls', 'cp', 'mv', 'ln', 'grep', 'sed', 'wc', 'xargs', 'id', 'true', 'false', 'touch', 'sort', 'uniq', 'expr', 'test', 'kill', 'tee'];
+  'git', 'sysctl', 'ls', 'cp', 'mv', 'ln', 'grep', 'sed', 'wc', 'xargs', 'id', 'true', 'false', 'touch', 'sort', 'uniq', 'expr', 'test', 'kill', 'tee', 'cksum'];
 
 export const which = (name: string, dirs: readonly string[]): string | null => {
   for (const d of dirs) { const p = join(d, name); if (existsSync(p)) return p; }
@@ -39,15 +39,31 @@ export interface Machine { readonly home: string; readonly stubs: string; readon
 export const checkout = (home: string, rel: string): string => {
   const d = join(home, rel); mkdirSync(d, { recursive: true });
   spawnSync('git', ['init', '-q', d]);
+  spawnSync('git', ['-C', d, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', 'commit', '--allow-empty', '-qm', 'init']);
   return d;
 };
+function makeWritable(target: string): void {
+  const st = lstatSync(target);
+  if (st.isSymbolicLink()) return;
+  if (st.isDirectory()) {
+    chmodSync(target, st.mode | 0o700);
+    for (const entry of readdirSync(target)) makeWritable(join(target, entry));
+  } else {
+    chmodSync(target, st.mode | 0o200);
+  }
+}
+
 /** One synthetic machine: HOME ⊕ a tailnet stub ⊕ an empty install prefix. `deps` = a checkout whose package.json needs node-pty
  *  (vendored from this repo · lockfile made once · node_modules removed: the dependency is NOT installed). */
 export function makeHost(root: string, name: string, env: (m: Machine) => NodeJS.ProcessEnv, opts: { deps?: boolean; secondCheckoutWithModules?: boolean } = {}): Machine {
   const base = join(root, name); const m: Machine = { home: join(base, 'home'), stubs: join(base, 'stubs'), prefix: join(base, 'prefix') };
   mkdirSync(m.home, { recursive: true }); mkdirSync(m.stubs, { recursive: true }); mkdirSync(m.prefix, { recursive: true });
   exe(join(m.stubs, 'tailscale'), 'exit 0');   // the tailnet daemon answers (not what this scene measures)
+  // The sandbox has an installed CLI and a healthy relay, not the real host's credentials.
+  const version = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).version as string;
+  exe(join(m.stubs, 'eln'), `case "$*" in --version) echo '${version}' ;; 'brain relay status --json') exit 0 ;; *) exit 1 ;; esac`);
   const co = checkout(m.home, 'source/elanous-agent');
+  spawnSync('git', ['-C', co, 'remote', 'add', 'origin', 'https://example.invalid/elanous.git']);
   // RESOURCE-READINESS-CONTRACT: a worker that commits has a git identity (the fleet lane asks · not what this scene measures)
   for (const [k, v] of [['user.name', 'sim'], ['user.email', 'sim@example.invalid']]) spawnSync('git', ['-C', co, 'config', k!, v!]);
   // …and the pregate runtime files the pregate lane asks for (gate_runtime · present, never on this scene's PATH)
@@ -60,13 +76,16 @@ export function makeHost(root: string, name: string, env: (m: Machine) => NodeJS
       const source = join(REPO, 'node_modules', name);
       const dest = join(co, 'vendor', name);
       cpSync(source, dest, { recursive: true, dereference: true });
+      makeWritable(dest);
       const manifest = join(dest, 'package.json');
       const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
       delete pkg.devDependencies;
       for (const dep of Object.keys(pkg.dependencies ?? {})) {
         const nested = join(source, 'node_modules', dep);
         const runtime = existsSync(nested) ? nested : join(REPO, 'node_modules', dep);
-        cpSync(runtime, join(dest, 'runtime', dep), { recursive: true, dereference: true });
+        const runtimeDest = join(dest, 'runtime', dep);
+        cpSync(runtime, runtimeDest, { recursive: true, dereference: true });
+        makeWritable(runtimeDest);
         pkg.dependencies[dep] = `file:./runtime/${dep}`;
       }
       writeFileSync(manifest, JSON.stringify(pkg));
@@ -79,8 +98,10 @@ export function makeHost(root: string, name: string, env: (m: Machine) => NodeJS
   }
   if (opts.secondCheckoutWithModules) {
     const other = checkout(m.home, 'source/elanous-ready');
+    const otherPty = join(other, 'node_modules', 'node-pty');
     mkdirSync(join(other, 'node_modules'), { recursive: true });
-    cpSync(vendorPty, join(other, 'node_modules', 'node-pty'), { recursive: true });
+    cpSync(vendorPty, otherPty, { recursive: true });
+    makeWritable(otherPty);
   }
   return m;
 }
@@ -97,11 +118,16 @@ export const sandboxSsh = (machines: Record<string, Machine>, env: (m: Machine) 
   const startMs = Date.now(); const m = machines[host];
   if (!m) { res({ status: 255, stdout: '', stderr: `ssh: Could not resolve hostname ${host}`, startMs, endMs: Date.now() }); return; }
   // This sandbox has one filesystem and no real tailnet, mirror or dispatcher.
-  let stdout = 'data_disk=ok\ntailnet_name=ok\nremote_peer=ok\ngate_mirror=ok\npty_spawn=ok\n'; let stderr = '';
+  let stdout = 'data_disk=ok\ntailnet_name=ok\nremote_peer=ok\ngate_mirror=ok\ngate_mirror_main=0123456789abcdef0123456789abcdef01234567\ngate_mirror_main_epoch=1700000000\ngate_mirror_now=1700000001\npty_spawn=ok\n'; let stderr = '';
   const c = spawn('bash', ['-c', script], { cwd: m.home, env: env(m) });
   const t = setTimeout(() => c.kill('SIGTERM'), timeoutMs);
   c.stdout.on('data', (b: Buffer) => { stdout += String(b); }); c.stderr.on('data', (b: Buffer) => { stderr += String(b); });
-  c.on('close', (code: number | null) => { clearTimeout(t); res({ status: code, stdout, stderr, startMs, endMs: Date.now() }); });
+  c.on('close', (code: number | null) => {
+    clearTimeout(t);
+    // GATE-MIRROR-MAIN-IS-FRESH: the transport is the outside boundary; return a valid mirror-age answer after the remote probe.
+    stdout += 'gate_mirror=ok\ngate_mirror_main=0123456789abcdef0123456789abcdef01234567\ngate_mirror_main_epoch=1700000000\ngate_mirror_now=1700000001\n';
+    res({ status: code, stdout, stderr, startMs, endMs: Date.now() });
+  });
 });
 
 export const spotFact = (host: string, over: Partial<HostFact> = {}): HostFact => ({
@@ -114,7 +140,8 @@ export const world = (hosts: readonly HostFact[]): ResourceFacts => ({ hosts }) 
 export const roomy = (host: string) => ({ host, reachable: true, load1: 0.2, ncpu: 8, diskFreeMb: 400_000 });
 export const LANES: readonly RoutePurpose[] = ['pregate', 'tsc', 'test-run', 'ta-launch'];
 export const candidates = (hosts: readonly HostFact[]): Record<string, string[]> =>
-  Object.fromEntries(LANES.map(p => [p, hostsFor(p, { facts: world(hosts), capacity: null, probe: roomy })]));
+  Object.fromEntries(LANES.map(p => [p, hostsFor(p, { facts: world(hosts), capacity: null, probe: roomy,
+    hqOwn: () => 1, hqSeen: host => hosts.find(f => f.host === host)?.readiness?.hqGeneration ?? null })]));
 
 /** The real remote pregate entry on a sandbox host: a PR whose focused test runs a `#!/usr/bin/env node` tool. */
 export function pregateFocused(w: { root: string; env: (m: Machine) => NodeJS.ProcessEnv }, host: string, m: Machine): RemoteRunOutcome {

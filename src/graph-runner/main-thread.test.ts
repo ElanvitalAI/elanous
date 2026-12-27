@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { liveMainThreadDeps, mainThreadRunBash, parseMainThreadRecipe, subThreadDir, subThreadLedgerPath, type MainThreadDeps } from './main-thread.js';
+import { liveMainThreadDeps, mainThreadRunBash, parseMainThreadRecipe, subThreadDir, subThreadLedgerPath, withMainThreadDeps, type MainThreadDeps } from './main-thread.js';
 import { recipesFor } from './runner/handler-call.js';
 import { runGraph } from './runner.js';
 import { psProcessStartMs, START_TOLERANCE_MS } from '../harness/harness-stop.js';
@@ -82,6 +82,26 @@ test('start_next: the tick that reads a late result returns it, also a failed on
   await until(() => existsSync(receipt));
   expect((await slow('r4', 'true')).stdout).toBe('three');
   expect(verdicts(root)).toEqual(['offloaded', 'consumed-late', 'offloaded', 'consumed-late', 'offloaded', 'consumed-late', 'offloaded']);
+});
+
+test('start_next: a wake arriving while predecessor is still running starts new work without clobbering it', async () => {
+  const root = tmp();
+  const slow = (runId: string, body: string) => mainThreadRunBash({ root, graphId: 'g', nodeId: 'tick', runId,
+    spec: { budgetMs: SLOW_BUDGET_MS, subTimeoutMs: 10_000, startNext: true }, deps: deps() })(body, {}); // not-policy: fixture
+  const marker = join(root, 'second-started');
+  const firstDone = join(root, 'first-done');
+  const first = await slow('r1', `sleep 0.6; printf first; touch '${firstDone}'`);
+  expect(JSON.parse(first.stdout)).toMatchObject({ outcome: 'offloaded', mainThread: { verdict: 'offloaded' } });
+  const second = await slow('r2', `touch '${marker}'; printf second`);
+  expect(second.stdout).toBe('second');
+  expect(existsSync(marker)).toBe(true);
+  expect(existsSync(firstDone)).toBe(false);
+  await until(() => existsSync(join(subThreadDir(root, 'g', 'tick'), 'exit')));
+  const third = await slow('r3', 'printf third');
+  expect(third.stdout).toBe('first');
+  await until(() => existsSync(join(subThreadDir(root, 'g', 'tick'), 'exit')));
+  expect((await slow('r4', 'true')).stdout).toBe('third');
+  expect(verdicts(root)).toEqual(['offloaded', 'inline-done', 'consumed-late', 'offloaded', 'consumed-late', 'offloaded']);
 });
 
 test('hung node: past sub_timeout_ms its whole group is killed and the node fails; that same tick starts the next copy', async () => {
@@ -193,4 +213,13 @@ test('native background work refuses to run without a POSIX watchdog even with G
     gitExecPath: () => undefined, existsSync: p => p === 'C:\\Git\\bin\\bash.exe' } });
   await expect(runner(root, 'r1', 200, 1000, d)('echo hi', {})).rejects.toThrow('needs-sh');
   expect(existsSync(subThreadDir(root, 'g', 'tick'))).toBe(false);
+});
+
+test('withMainThreadDeps scopes overrides to the active async context without leaking', () => {
+  const customNow = () => 123_456;
+  expect(withMainThreadDeps({ now: customNow, pollMs: 15 }, () => {
+    const scoped = liveMainThreadDeps(psProcessStartMs, START_TOLERANCE_MS);
+    return { now: scoped.now(), pollMs: scoped.pollMs };
+  })).toEqual({ now: 123_456, pollMs: 15 });
+  expect(liveMainThreadDeps(psProcessStartMs, START_TOLERANCE_MS).pollMs).toBe(100);
 });

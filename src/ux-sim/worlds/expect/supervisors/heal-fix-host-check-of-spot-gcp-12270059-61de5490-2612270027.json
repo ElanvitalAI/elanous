@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-GCP-12270059-61DE5490-2612270027": {
+      "expect": "green",
+      "greenSince": "2026-12-27 bounded ready host refusal replay",
+      "reason": "A refusal remains visible, another host proceeds, and the held host is automatically rechecked at the five-minute boundary."
+    }
+  }
+}

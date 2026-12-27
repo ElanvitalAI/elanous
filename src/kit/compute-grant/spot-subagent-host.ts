@@ -6,15 +6,17 @@ import { loadFleetPoolPolicy, placeTask, type AccountGate, type BodyFact, type F
   type PoolEnvelope } from '../../worker/fleet-pool.js';
 import { pullLoop } from './spot-loop.js';
 import type { runAssignment } from './spot-run.js';
+import type { SpotSubagentPort } from './spot-subagent.js';
 
 /** Placement facts are supplied by the fleet caller, never discovered by a second scheduler.
- * This port serves L0 reviews only; workspace/tool-bearing verbs retain their capsule path. */
+ * This port serves L0 reviews and fleet-goal subagents; other workspace/tool-bearing verbs retain their capsule path. */
 export interface RemoteSubagentPlacement {
   body(): BodyFact;
   backend: string;
   envelope: PoolEnvelope;
   account(): AccountGate;
   policy?: FleetPoolPolicy;
+  subagent?: SpotSubagentPort;
 }
 
 export function remoteSubagentHost(base: string, token: string,
@@ -25,6 +27,14 @@ export function remoteSubagentHost(base: string, token: string,
   const lanes = new Set<ReturnType<typeof pullLoop>>();
   let stopped = false;
   const execute: typeof runAssignment = async (job, signal, post, hooks) => {
+    if (job.capsule === 'subagent') {
+      if (job.kind !== 'fleet-goal' || job.risk || !hooks?.subagent?.ready()) throw Error('Spot subagent dependencies unavailable');
+      signal.throwIfAborted();
+      const result = await hooks.subagent.run(job, signal, hooks);
+      signal.throwIfAborted();
+      await post(result);
+      return;
+    }
     if (job.kind !== 'review' || job.bundle_url || job.risk || !job.brainToken || !hooks) throw Error('Expected L0 review');
     const steps: { rc: number; stdout: string; stderr: string }[] = [];
     for (const step of job.steps) {
@@ -78,7 +88,7 @@ export function remoteSubagentHost(base: string, token: string,
           debug.log('spot.subagent-host', 'admission.wait', { live: count, reason: result.reason });
           break;
         }
-        const lane = pullLoop(base, token, send, execute, undefined, { reviewBackend: placement.backend });
+        const lane = pullLoop(base, token, send, execute, placement.subagent, { reviewBackend: placement.backend });
         lanes.add(lane);
         await lane.tick(null);
       }

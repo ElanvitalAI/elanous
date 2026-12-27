@@ -3,7 +3,9 @@
 import { clarifyPrompt, parseClarified, type CopilotPolicy, type WorldFacts } from './goal.js';
 import type { DraftAnswer } from './entry.js';
 import { scheduleAsk } from '../domains/schedule-line.js';
+import { draftsAsked, PAGE_DRAFTS } from '../design/page-drafts.js';
 import { isFormFillRequest } from '../core-turn/form-fill-intent.js';
+import { asksToTake } from '../works/asks.js';
 
 /** The world a draft reads when no folder is chosen yet (the first screen before the project pick): nothing about the folder is
  *  claimed — the brain is told it is unknown, and the person sees the draft before any folder is touched. */
@@ -18,12 +20,14 @@ export async function draftDoneWhen(
 ): Promise<DraftAnswer> {
   const text = goal.trim();
   if (!text) return { kind: 'chat', why: 'empty line' };
+  if (isOneThingToMake(text, deps.policy)) return { kind: 'chat', why: 'one thing to make' };
   // CUSTOMER-A-REHEARSAL-1208 D9: a question is a chat line — no brain call (≈15 s on mbpo) and no goal card for «…몇 개야?».
-  if (isQuestionLine(text) || isLookupLine(text, deps.policy) || isDrawnHere(text, deps.policy) || isToldHere(text, deps.policy)) return { kind: 'chat', why: 'a question' };
+  if (isQuestionLine(text) || isLookupLine(text, deps.policy) || isDrawnHere(text, deps.policy) || isToldHere(text, deps.policy) || (draftsAsked(text) > 0 && PAGE_DRAFTS.words.some((word) => text.toLowerCase().includes(word)))) return { kind: 'chat', why: 'a question' };
   // CHAT-SCHEDULE-LINE-ROAD: a goal card would make one document out of «매주 월요일 9시에 …»; the chat turn holds the schedule tool.
   if (scheduleAsk(text)) return { kind: 'chat', why: 'a schedule' };
   if (isOpenOrClose(text, deps.policy)) return { kind: 'chat', why: 'open or close something' };
   if (isFormFillRequest(text)) return { kind: 'chat', why: 'fill the open form' };
+  if (asksToTake(text)) return { kind: 'chat', why: 'a page that takes bookings or requests' };
   if (isOnTheWeb(text, deps.policy)) return { kind: 'chat', why: 'done in the browser' };
   if (isInTheBooth(text, deps.policy)) return { kind: 'chat', why: 'done in Pavilion' };
   if (isOneReplyLine(text, deps.policy)) return { kind: 'chat', why: 'one reply answers it' };
@@ -36,6 +40,29 @@ export async function draftDoneWhen(
   if ('error' in c) return { kind: 'chat', why: c.error };
   if (c.doneWhen.length < deps.policy.clarify.minChecks) return { kind: 'chat', why: `only ${c.doneWhen.length} checks` };
   return { kind: 'goal', doneWhen: c.doneWhen, deliverable: c.deliverable, questions: c.questions };
+}
+
+/** ONE-PAGE-RESULT-WITHOUT-GOAL-CARD: one page, poster or picture is made in the chat at once; anything more goes on as before. */
+export function isOneThingToMake(line: string, policy: CopilotPolicy): boolean {
+  const words = policy.clarify.oneThing;
+  if (!words) return false;
+  const text = line.toLowerCase();
+  const has = (list: readonly string[]) => list.some((word) => {
+    if (!word) return false;
+    if (!/^[a-z]/u.test(word)) return text.includes(word);
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    return new RegExp(`\\b${escaped}\\b`, 'u').test(text);
+  });
+  // Longest name first, so «랜딩 페이지» is one thing and «홈페이지와 포스터» is two.
+  let rest = text, things = 0;
+  for (const noun of [...words.nouns].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    const escaped = noun.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    rest = rest.replace(new RegExp(/^[a-z]/u.test(noun) ? `\\b${escaped}\\b` : escaped, 'gu'), () => { things++; return ' '; });
+  }
+  if (things !== 1 || !has(words.verbs)) return false;
+  return !(line.length > 80 || scheduleAsk(line) || has(words.blockers) || has(words.quantities)
+    || /(?:^|\s)(?:[2-9]|[1-9]\d+)\s*(?:장|개|개를|개씩|pages?|posters?|images?|cards?|flyers?)/u.test(text)
+    || /(?:^|\s)\d+[.)]\s/u.test(text));
 }
 
 /** Said to the brain here only: a run that was really started (graph.ts clarify) still needs its done-when. */

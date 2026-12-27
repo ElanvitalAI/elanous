@@ -22,7 +22,7 @@ edges:
   - { from: route, to: done }
 `);
     for (const [body, expected] of [['🚨 urgent', true], ['ordinary update', false]] as const) {
-      const run = await runGraph(graph, {
+      const run = await runGraph(graph, { madeByUs: true,
         input: { body },
         deps: { root },
       });

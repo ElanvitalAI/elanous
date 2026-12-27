@@ -33,11 +33,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       emit({ sessionUpdate: 'tool_call_update', toolCallId: 'helper', status: 'in_progress', title: 'Working' });
       assert.deepEqual(blocks.map(b => b.kind === 'tool_use' ? [b.id, b.status] : null), [['helper', 'running'], ['command', 'running']]);
       const render = () => renderChatWork(blocks);
-      assert.match(render(), /Agent.*running/);
-      assert.match(render(), /Bash.*running/);
+      assert.match(render(), /Agent.*Running/);
+      assert.match(render(), /Bash.*Running/);
       emit({ sessionUpdate: 'tool_call_update', toolCallId: 'helper', status: 'failed', title: 'Failed' });
       assert.deepEqual(blocks.map(b => b.kind === 'tool_use' ? [b.id, b.status] : null), [['helper', 'error'], ['command', 'running']]);
-      assert.match(render(), /Agent.*error.*Failed/);
+      assert.match(render(), /Agent.*It did not work.*Failed/);
       ctx.recorder.event('chat.tool-progress', { observed: 'running then error; sibling running' });
       return { ok: true };
     } finally { dispose(); }

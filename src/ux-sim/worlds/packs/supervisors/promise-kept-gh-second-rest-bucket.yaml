@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-GH-SECOND-REST-BUCKET
+    module: src/ux-sim/sim-world/supervisors/promise-kept-gh-second-rest-bucket.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REAL-ROAD-PLUGIN-INTERNAL-JOBS-LEAVE-REST-W3": {
+      "expect": "green",
+      "reason": "The shipped command and app marketplace hide internal jobs on fresh and legacy installs without empty rows or errors.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/WEAVE-GRAPH-TEMPLATES-TEST-BOTH-FORMS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "C1/E1/U1: graph-templates.test.ts and main loop templates pass identically on both old-form and Weave-converted graphs."
+    }
+  }
+}

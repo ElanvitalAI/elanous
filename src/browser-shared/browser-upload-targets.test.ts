@@ -61,6 +61,25 @@ test('one approved press intercepts the native chooser, supplies only its file, 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('the file still goes in after the page was read again while the card was open', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'upload-late-')), path = join(root, 'speaker.png'); writeFileSync(path, 'photo');
+  try {
+    let reads = 0; const given: unknown[] = [];
+    // Real Chrome: DOM.getDocument renews every node id; the backend id stays.
+    const cdp = async (method: string, p?: Record<string, unknown>) => {
+      if (method === 'DOM.getDocument') { reads++; return { root: { nodeId: 1 } }; }
+      if (method === 'Runtime.evaluate') return { result: { objectId: 'input', subtype: 'node' } };
+      if (method === 'DOM.describeNode') return { node: { backendNodeId: 7, nodeName: 'INPUT', attributes: ['type', 'file'] } };
+      if (method === 'DOM.requestNode') return { nodeId: reads * 100 };
+      if (method === 'DOM.setFileInputFiles') { if (p?.backendNodeId !== 7 && p?.nodeId !== reads * 100) throw Error('Could not find node with given id'); given.push(p?.files); }
+      return {};
+    };
+    const ready = await prepareUploadAction(cdp, { selector: '#photo', path }, [root]);
+    await cdp('DOM.getDocument');
+    await ready.run(); expect(given).toEqual([[realpathSync(path)]]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('drop-only page receives one File through real drop dispatch and the staging input is removed', async () => {
   const root = mkdtempSync(join(tmpdir(), 'drop-'));
   const path = join(root, 'speaker.png'); writeFileSync(path, 'photo');
@@ -85,8 +104,7 @@ test('drop-only page receives one File through real drop dispatch and the stagin
         const args = (p?.arguments as Array<{ value?: unknown; objectId?: string }> | undefined)?.map(a => a.objectId ? objects.get(a.objectId) : a.value) ?? [];
         return result(fn.apply(objects.get(String(p?.objectId)), args), p?.returnByValue);
       }
-      if (method === 'DOM.requestNode') return { nodeId: Number(p?.objectId) };
-      if (method === 'DOM.setFileInputFiles') { files++; Object.defineProperty(objects.get(String(p?.nodeId)), 'files', { configurable: true, value: [new win.File(['photo'], 'speaker.png')] }); }
+      if (method === 'DOM.setFileInputFiles') { files++; Object.defineProperty(objects.get(String(p?.objectId)), 'files', { configurable: true, value: [new win.File(['photo'], 'speaker.png')] }); }
       return {};
     };
     const ready = await prepareUploadAction(cdp, { selector: '#drop', path, mode: 'drop' }, [root]);
@@ -103,8 +121,7 @@ test('a chat refuses a symlink; a terminal follows one only to a real file insid
     let deliveries = 0;
     const cdp = async (method: string) => {
       if (method === 'Runtime.evaluate') return { result: { objectId: 'input', subtype: 'node' } };
-      if (method === 'DOM.describeNode') return { node: { nodeName: 'INPUT', attributes: ['type', 'file'] } };
-      if (method === 'DOM.requestNode') return { nodeId: 2 };
+      if (method === 'DOM.describeNode') return { node: { backendNodeId: 7, nodeName: 'INPUT', attributes: ['type', 'file'] } };
       if (method === 'DOM.setFileInputFiles') deliveries++;
       return {};
     };

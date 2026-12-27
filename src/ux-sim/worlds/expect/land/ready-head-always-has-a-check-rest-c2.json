@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/READY-HEAD-ALWAYS-HAS-A-CHECK-REST-C2": {
+      "expect": "green",
+      "reason": "A ready head gets one check; infrastructure retries use other servers and stop with the final reason.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

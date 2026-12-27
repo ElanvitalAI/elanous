@@ -241,9 +241,6 @@ describe('ARG-EFFECT-SKIP-REWIRE', () => {
   });
 
   test('sim scene 3 (상한 밖 거부): cap L0 and L1 refuse both skip-node and rewire-edge with 0 mutations', async () => {
-    const fx = buildSimFixture('arg-cap-refuse-', MARKET_GRAPH_YAML, 'market-monitor', [
-      'reroute', 'rewire-edge', 'add-node', 'repair', 'hitl', 'skip-node',
-    ]);
     const skipEffect: ArgEffect = {
       kind: 'skip-node',
       nodeId: 'measure-market',
@@ -261,10 +258,17 @@ describe('ARG-EFFECT-SKIP-REWIRE', () => {
     };
 
     for (const cap of [0, 1] as const) {
+      // Each refusal is independent: consecutive refusals open the graph's weave breaker.
+      const skipFx = buildSimFixture('arg-cap-skip-', MARKET_GRAPH_YAML, 'market-monitor', [
+        'reroute', 'rewire-edge', 'add-node', 'repair', 'hitl', 'skip-node',
+      ]);
+      const rewireFx = buildSimFixture('arg-cap-rewire-', MARKET_GRAPH_YAML, 'market-monitor', [
+        'reroute', 'rewire-edge', 'add-node', 'repair', 'hitl', 'skip-node',
+      ]);
       const skipState: ArgMutationState = { graphRevision: 1, adaptiveGraphEdges: [], adaptiveGraphVocabulary: [], effectiveCap: cap };
       const skipTick = await runArgSupervisorTick({
-        loopPath: fx.loopPath,
-        root: fx.root,
+        loopPath: skipFx.loopPath,
+        root: skipFx.root,
         targetGraphId: 'market-monitor',
         targetRunId: `run-cap-skip-${cap}`,
         gateEventId: `evt-cap-skip-${cap}`,
@@ -279,8 +283,8 @@ describe('ARG-EFFECT-SKIP-REWIRE', () => {
 
       const rewireState: ArgMutationState = { graphRevision: 1, adaptiveGraphEdges: [], adaptiveGraphVocabulary: [], effectiveCap: cap };
       const rewireTick = await runArgSupervisorTick({
-        loopPath: fx.loopPath,
-        root: fx.root,
+        loopPath: rewireFx.loopPath,
+        root: rewireFx.root,
         targetGraphId: 'market-monitor',
         targetRunId: `run-cap-rewire-${cap}`,
         gateEventId: `evt-cap-rewire-${cap}`,

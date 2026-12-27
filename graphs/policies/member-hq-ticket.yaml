@@ -1,0 +1,5 @@
+# HQ-MODE-BY-COMPANY-ACCOUNT — the short ticket with which an HQ asks the member server whether a visitor runs the HQ of its company.
+ticket_ms: 60000
+tickets_per_minute: 10      # one member
+checks_per_minute: 30       # one network address
+reservation_days: 14        # a role given to a company address before its owner has joined the company

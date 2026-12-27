@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/DEVELOPER-REPO-RECIPE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "DEVELOPER-REPO-RECIPE: first job generates and clean-folder verifies repo recipe before human approval, and later PRs changing it wait for a person."
+    }
+  }
+}

@@ -162,6 +162,8 @@ export interface MailQueueState {
   unansweredNoted?: Record<string, string>;
   /** SEAT-ASSIGN-ALERTS-TO-ASSIGNER: `<assigner>:<hand>` → when a folded SEAT-ASSIGN «미회신» row went out (30m fold across ticks). */
   unansweredHandFoldAt?: Record<string, string>;
+  /** COS-DOWNLINE-SILENCE-DEPUTY: consecutive breach + acted=0 ticks per downline owner. */
+  downlineSilence?: Record<string, { readonly count: number; readonly firstAt: string; readonly handoffAt?: string }>;
 }
 const emptyState = (): MailQueueState => ({ handled: {}, held: {}, crownDrafted: {}, llmAt: [], stewardTickAt: null, lastBundleAt: {}, lastBundleDigest: {} });
 const statePath = (home: string): string => join(home, 'mail-queue-state.json');
@@ -183,6 +185,7 @@ function prune(st: MailQueueState, nowMs: number): void {
   for (const [k, at] of Object.entries(st.crownDrafted)) if (nowMs - Date.parse(at) > keepMs) delete st.crownDrafted[k];
   for (const [k, at] of Object.entries(st.unansweredNoted ?? {})) if (nowMs - Date.parse(at) > keepMs) delete st.unansweredNoted![k];
   for (const [k, at] of Object.entries(st.unansweredHandFoldAt ?? {})) if (nowMs - Date.parse(at) > keepMs) delete st.unansweredHandFoldAt![k];
+  for (const [k, entry] of Object.entries(st.downlineSilence ?? {})) if (nowMs - Date.parse(entry.firstAt) > keepMs) delete st.downlineSilence![k];
   if (st.lastBundleAt) {
     for (const [k, at] of Object.entries(st.lastBundleAt)) {
       if (nowMs - Date.parse(at) > keepMs) {
@@ -288,10 +291,15 @@ export interface MailQueueDeps {
   clock?(): number;
   /** PRESCRIPTION-TO-OWNER-KPI ②: the «미회신» rows due now (graphs/policies/prescription-mail.yaml overdue — an ask with a reply duty
    *  past its deadline · no reply · no terminal receipt) · `noted` = ask ids that already got a row · null/absent = not watched. */
-  unanswered?(now: Date, noted: ReadonlySet<number>, handFoldedAt?: ReadonlyMap<string, number>): Array<{ readonly id: number; readonly ids?: readonly number[]; readonly foldedHands?: readonly string[]; readonly suppressedIds?: readonly number[]; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string }> | null;
+  unanswered?(now: Date, noted: ReadonlySet<number>, handFoldedAt?: ReadonlyMap<string, number>): Array<{ readonly id: number; readonly ids?: readonly number[]; readonly foldedHands?: readonly string[]; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string; readonly reassigned?: { readonly from: string; readonly to: string; readonly via: string; readonly path: readonly string[]; readonly why: string | null; readonly proxy?: true } }> | null;
   /** COS-MAIL-TICK-V4: resolves after `ms` of that clock (sims advance their clock) · absent = a real timer. A heavy call (steward
    *  tick · Jev · the upper model) that has not answered when the tick budget runs out is left behind — the tick never waits on it. */
   wait?(ms: number): Promise<void>;
+  /** COS-DOWNLINE-SILENCE-DEPUTY: read the 4 downline owners' last-tick.json (primary KPI · acted · age) and liaison deputy. */
+  downlineTicks?(now: Date): ReadonlyArray<
+    | { readonly id: string; readonly address: string; readonly deputy: string | null; readonly status: 'ok'; readonly breach: boolean; readonly acted: number; readonly ageMin: number; readonly kpiSummary: string }
+    | { readonly id: string; readonly address: string; readonly deputy: string | null; readonly status: 'missing' | 'unreadable'; readonly error: string }
+  >;
 }
 
 // ── the body ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -306,7 +314,8 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
   let st: MailQueueState = readQueueState(home);
   let work: Planned[] = [];
   let crownTodo: CrownItem[] = [];
-  let unansweredTodo: Array<{ readonly id: number; readonly ids?: readonly number[]; readonly foldedHands?: readonly string[]; readonly suppressedIds?: readonly number[]; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string }> = [];
+  let unansweredTodo: Array<{ readonly id: number; readonly ids?: readonly number[]; readonly foldedHands?: readonly string[]; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string; readonly reassigned?: { readonly from: string; readonly to: string; readonly via: string; readonly path: readonly string[]; readonly why: string | null; readonly proxy?: true } }> = [];
+  let downlineDeputyTodo: Array<{ readonly id: string; readonly address: string; readonly deputy: string; readonly count: number; readonly firstAt: string; readonly ageMin: number; readonly kpiSummary: string }> = [];
   let observedLastSentAt = new Map<string, number>();
   /** COS-LOOP-V4: the last news card (ref steward-mail:card) per recipient — the hourly news cadence reads its own kind only. */
   let observedLastFoldAt = new Map<string, number>();
@@ -489,13 +498,48 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
       if (Number.isFinite(ms)) handFolded.set(k, ms);
     }
     try {
-      const raw = deps.unanswered?.(now, new Set(Object.keys(st.unansweredNoted ?? {}).map(Number)), handFolded) ?? [];
-      for (const u of raw) {
-        if (u.suppressedIds?.length) for (const sid of u.suppressedIds) (st.unansweredNoted ??= {})[String(sid)] = now.toISOString();
+      const raw = deps.unanswered?.(now, new Set(Object.keys(st.unansweredNoted ?? {}).map(Number)), handFolded);
+      if (raw === null) {
+        const why = `Unanswered requests could not be read — ${deps.readError?.() ?? 'unknown cause'}`;
+        facts.push(why); unreadable ??= why;
+      }
+      for (const u of raw ?? []) {
         if (u.to) unansweredTodo.push(u);
       }
-    } catch { unansweredTodo = []; }
+    } catch (error) {
+      unansweredTodo = [];
+      const why = `Unanswered requests could not be read — ${error instanceof Error ? error.message : String(error)}`;
+      facts.push(why); unreadable ??= why;
+    }
     if (unansweredTodo.length) facts.push(`미회신 ${unansweredTodo.length}건(기한 지난 요청 · 답 0) → ${[...new Set(unansweredTodo.map(u => u.to))].join('·')} 행`);
+    // ⑥ COS-DOWNLINE-SILENCE-DEPUTY: read down 4 owners' last-tick (primary KPI · acted · age);
+    //    breach + acted=0 for downline_silence_ticks in a row → 1-line request to liaison deputy.
+    downlineDeputyTodo = [];
+    const silenceTicks = pn('downline_silence_ticks');
+    for (const row of deps.downlineTicks?.(now) ?? []) {
+      if (row.status !== 'ok') {
+        facts.push(`${row.address}: could not read last-tick.json (${row.error})`);
+        if (row.status === 'unreadable') unreadable ??= `${row.address}: ${row.error}`;
+        continue;
+      }
+      if (row.breach && row.acted === 0) {
+        const prev = st.downlineSilence?.[row.id];
+        const count = (prev?.count ?? 0) + 1;
+        const firstAt = prev?.firstAt ?? now.toISOString();
+        const next = { count, firstAt, ...(prev?.handoffAt ? { handoffAt: prev.handoffAt } : {}) };
+        (st.downlineSilence ??= {})[row.id] = next;
+        if (count >= silenceTicks && !next.handoffAt && row.deputy) {
+          downlineDeputyTodo.push({
+            id: row.id, address: row.address, deputy: row.deputy, count, firstAt, ageMin: row.ageMin, kpiSummary: row.kpiSummary,
+          });
+        }
+      } else {
+        if (st.downlineSilence) delete st.downlineSilence[row.id];
+      }
+    }
+    if (downlineDeputyTodo.length) {
+      facts.push(`downline 무행동 ${downlineDeputyTodo.map(d => `${d.address}(${d.count}틱→${d.deputy})`).join('·')}`);
+    }
     save();
     const by = (c: TriageClass) => work.filter(w => w.t.cls === c).length;
     const fileRows = Object.values(st.handled).filter(r => now.getTime() - Date.parse(r.at) < pn('kpi_window_h') * 3_600_000);
@@ -570,6 +614,10 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
     }
     if (crownTodo.length) out.push({ action: 'crown-draft', target: pack?.recipients[0] ?? 'OP', why: `CEO 원문 ${crownTodo.length}건 → 소화 초안 카드 1장` });
     for (const to of [...new Set(unansweredTodo.map(u => u.to))]) out.push({ action: 'unanswered', target: to, why: `미회신 ${unansweredTodo.filter(u => u.to === to).length}건 → 요청마다 행 1` });
+    for (const deputy of [...new Set(downlineDeputyTodo.map(d => d.deputy))]) {
+      const owners = downlineDeputyTodo.filter(d => d.deputy === deputy);
+      out.push({ action: 'downline-deputy', target: deputy, why: `${owners.map(o => o.address).join('·')} 위반 + 무행동 ${pn('downline_silence_ticks')}틱 → deputy ${deputy} 인계` });
+    }
     for (const r of pack?.recipients ?? []) {
       if (work.some(x => x.t.cls === 'fold' && x.item.to === r)) out.push({ action: 'fold', target: r, why: `${work.filter(x => x.t.cls === 'fold' && x.item.to === r).length}통 → 카드 1장` });
       if (work.some(x => x.t.cls === 'close' && x.item.to === r)) out.push({ action: 'close', target: r, why: `${work.filter(x => x.t.cls === 'close' && x.item.to === r).length}통 기록만` });
@@ -752,8 +800,19 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
         if (!rows.length) return { ok: true, line: `${target}: 미회신 없음` };
         const out: string[] = [];
         for (const r of rows) {
-          const id = deps.post({ from: actor(), to: r.to, kind: 'alert', intent: 'alert', refs: r.refs, body: r.body, key: r.key });
+          const id = deps.post({ from: actor(), to: r.to, kind: r.reassigned ? 'request' : 'alert', intent: r.reassigned ? 'request' : 'alert', refs: r.refs, body: r.body, key: r.key });
           if (id === null) { out.push(`#${r.id} 실패`); continue; }
+          if (r.reassigned?.proxy) {
+            try {
+              const ob = load(['..', '..', 'kit', 'owner-body', 'index.js'].join('/')) as typeof import('../../kit/owner-body/index.js');
+              const op = ob.loadOwnerBodyPolicy();
+              ob.recordProxyRequest(env.stateRoot, ob.proxyRequestRow({
+                key: r.key, door: 'unanswered', ask: r.body,
+                resolved: { owner: r.reassigned.from, resolved_body: r.reassigned.to, via: r.reassigned.via as 'proxy', path: r.reassigned.path, why: r.reassigned.why, proxy: true },
+                now: ctx.now,
+              }, op), op);
+            } catch { /* proxy ledger is best-effort alongside the reassigned request */ }
+          }
           for (const aid of (r.ids?.length ? r.ids : [r.id])) (st.unansweredNoted ??= {})[String(aid)] = ctx.now.toISOString();
           for (const hk of r.foldedHands ?? []) (st.unansweredHandFoldAt ??= {})[hk] = ctx.now.toISOString();
           out.push(`#${r.id} → #${id}`);
@@ -761,6 +820,34 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
         save();
         const ok = out.filter(x => !x.endsWith('실패')).length;
         return { ok: ok > 0, line: `${target}: 미회신 행 ${ok}/${rows.length} — ${out.join(' · ')}` };
+      },
+    },
+    'downline-deputy': {
+      describe: 'down 주인(REVIEW-LOOP·JUDGE-BUTLER·GATE-DESK·TRAIN-MANAGER) 위반 + 무행동 3틱 → liaison deputy 에게 인계 1행(request)',
+      run(target, ctx): ActionResult {
+        const rows = downlineDeputyTodo.filter(d => d.deputy === target);
+        if (!rows.length) return { ok: true, line: `${target}: 인계할 무행동 주인 없음` };
+        const out: string[] = [];
+        for (const r of rows) {
+          const body = `[${actor()} · downline-deputy] ${r.address} KPI breach (${flat(r.kpiSummary, 160)}) + acted 0 for ${r.count} ticks (last tick ${r.ageMin}m ago) -> handoff to deputy ${r.deputy}`;
+          const refs = ['steward-mail:downline-deputy', `owner:${r.address}`, `deputy:${r.deputy}`];
+          const id = deps.post({
+            from: actor(),
+            to: r.deputy,
+            kind: 'request',
+            intent: 'request',
+            refs,
+            body,
+            key: `steward-mail:downline-deputy:${r.id}:${r.firstAt}`,
+          });
+          if (id === null) { out.push(`${r.address} 실패`); continue; }
+          const cur = st.downlineSilence?.[r.id];
+          if (cur) (st.downlineSilence ??= {})[r.id] = { ...cur, handoffAt: ctx.now.toISOString() };
+          out.push(`${r.address} → #${id}`);
+        }
+        save();
+        const ok = out.filter(x => !x.endsWith('실패')).length;
+        return { ok: ok > 0, line: `${target}: downline deputy 인계 ${ok}/${rows.length} — ${out.join(' · ')}` };
       },
     },
     answer: {
@@ -1150,28 +1237,14 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {
         const pm = load(['..', '..', 'kit', 'mail-door', 'prescription-mail.js'].join('/')) as unknown as {
           readPrescriptionMailPolicy(): unknown | null;
           overdueAsks(db: MsgStore['db'], policy: unknown, now: Date, exclude: ReadonlySet<number>): Ask[];
-          unansweredRows(asks: readonly Ask[], policy: unknown, actor: string, now: Date, handFoldedAt?: ReadonlyMap<string, number>): Array<{ to: string; key: string; refs: string[]; body: string; ids?: readonly number[]; foldedHands?: readonly string[]; suppressedIds?: readonly number[] }>;
-          suppressedAssignIds(asks: readonly Ask[], policy: unknown, now: Date, handFoldedAt?: ReadonlyMap<string, number>): number[] };
+          unansweredRows(asks: readonly Ask[], policy: unknown, actor: string, now: Date, handFoldedAt?: ReadonlyMap<string, number>, resolver?: unknown): Array<{ to: string; key: string; refs: string[]; body: string; ids?: readonly number[]; foldedHands?: readonly string[]; suppressedIds?: readonly number[]; reassigned?: { readonly from: string; readonly to: string; readonly via: string; readonly path: readonly string[]; readonly why: string | null; readonly proxy?: true } }>;
+          liveUnansweredOwnerBodyResolver(stateRoot: string, now: Date): unknown | null };
         const policy = pm.readPrescriptionMailPolicy();
         if (!policy) return null;
         const asks = withStore(false, store => pm.overdueAsks(store.db, policy, now, noted));
-        const candidates = new Set(pm.suppressedAssignIds(asks, policy, now, handFoldedAt));
-        const sup = withStore(true, store => store.db.transaction(() => {
-          const merged: number[] = [];
-          for (const ask of asks.filter(a => candidates.has(a.id))) {
-            const alert = store.list(ask.from, store.getCursor(ask.from), 1000).reverse().find(m =>
-              up(m.from) === up(env.card.address) && m.refs?.includes('cos:unanswered:assign') && m.refs.includes(`owner:${up(ask.to)}`));
-            if (!alert) continue;
-            const refs = [...new Set([...(alert.refs ?? []), `msg:${ask.id}`, ...(ask.refs ?? []).filter(r => r.startsWith('cell:'))])];
-            const body = alert.refs?.includes(`msg:${ask.id}`) ? alert.body : `${alert.body} · 추가 #${ask.id} ${(ask.refs ?? []).find(r => r.startsWith('cell:')) ?? ''}→${up(ask.to)}`;
-            store.db.query('UPDATE msg_messages SET refs_json = ?, body = ?, body_sha256 = ? WHERE id = ?').run(JSON.stringify(refs), body, msg().messageBodySha256(body), alert.id);
-            merged.push(ask.id);
-          }
-          return merged;
-        })());
-        const rows = pm.unansweredRows(asks.filter(a => !sup.includes(a.id)), policy, env.card.address, now);
+        const resolver = pm.liveUnansweredOwnerBodyResolver(env.stateRoot, now);
+        const rows = pm.unansweredRows(asks, policy, env.card.address, now, handFoldedAt, resolver ?? undefined);
         const out: Array<{ id: number; ids?: readonly number[]; foldedHands?: readonly string[]; suppressedIds?: readonly number[]; to: string; key: string; refs: string[]; body: string }> = rows.map(r => ({ id: r.ids?.[0] ?? 0, ...r }));
-        if (sup.length) out.push({ id: sup[0]!, suppressedIds: sup, to: '', key: '', refs: [], body: '' });
         return out;
       } catch (e) { lastReadError = runtime.failures().errorLine(e); return null; }
     },
@@ -1301,6 +1374,70 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {
     seen(seat, msgId) {
       try { return withStore(false, (store) => { const s = store.messageStatus(seat, msgId); return s === 'acked' || s === 'done' ? true : s === 'delivered' ? false : null; }); }
       catch { return null; }
+    },
+    downlineTicks(now) {
+      const OWNERS = [
+        { id: 'review-loop', address: 'REVIEW-LOOP' },
+        { id: 'judge-butler', address: 'JUDGE-BUTLER' },
+        { id: 'gate-desk', address: 'GATE-DESK' },
+        { id: 'train-manager', address: 'TRAIN-MANAGER' },
+      ] as const;
+      let map: { actors: Map<string, { deputy?: string }> } | null = null;
+      let resolveId = (a: string) => a;
+      try {
+        map = (load(['..', '..', 'kit', 'liaison', 'index.js'].join('/')) as { loadLiaisonMap(): { actors: Map<string, { deputy?: string }> } | null }).loadLiaisonMap();
+        resolveId = (load(['..', 'organ-id.js'].join('/')) as { organId(v: string): string }).organId;
+      } catch { /* fail-open */ }
+      return OWNERS.map(({ id, address }) => {
+        const deputy = map?.actors.get(resolveId(address))?.deputy ?? map?.actors.get(address)?.deputy ?? null;
+        const file = join(env.stateRoot, 'loop-agents', id, 'last-tick.json');
+        let rawText: string;
+        try {
+          rawText = readFileSync(file, 'utf8');
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code === 'ENOENT') return { id, address, deputy, status: 'missing' as const, error: 'last-tick.json missing' };
+          return { id, address, deputy, status: 'unreadable' as const, error: runtime.failures().errorLine(e) };
+        }
+        let raw: Record<string, unknown>;
+        try {
+          const parsed: unknown = JSON.parse(rawText);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return { id, address, deputy, status: 'unreadable' as const, error: 'last-tick.json is not an object' };
+          }
+          raw = parsed as Record<string, unknown>;
+        } catch (e) {
+          return { id, address, deputy, status: 'unreadable' as const, error: runtime.failures().errorLine(e) };
+        }
+        const atMs = typeof raw.at === 'string' ? Date.parse(raw.at) : NaN;
+        if (!Number.isFinite(atMs)) {
+          return { id, address, deputy, status: 'unreadable' as const, error: 'missing or invalid at' };
+        }
+        const ageMin = Math.max(0, Math.round((now.getTime() - atMs) / 60_000));
+        const verdictObj = raw.verdict && typeof raw.verdict === 'object' && !Array.isArray(raw.verdict) ? (raw.verdict as Record<string, unknown>) : null;
+        const kpiOk = typeof raw.kpiOk === 'boolean' ? raw.kpiOk : typeof verdictObj?.ok === 'boolean' ? (verdictObj.ok as boolean) : null;
+        if (kpiOk === null) {
+          return { id, address, deputy, status: 'unreadable' as const, error: 'primary KPI verdict unknown' };
+        }
+        const acted = Array.isArray(raw.acted)
+          ? raw.acted.length
+          : typeof raw.acted === 'number' && Number.isFinite(raw.acted)
+            ? raw.acted
+            : typeof raw.acted === 'boolean'
+              ? (raw.acted ? 1 : 0)
+              : Array.isArray(raw.nodes) && raw.nodes.some((n: unknown) => n && typeof n === 'object' && !Array.isArray(n) && typeof (n as Record<string, unknown>).acted === 'boolean')
+                ? raw.nodes.filter((n: unknown) => n && typeof n === 'object' && !Array.isArray(n) && (n as Record<string, unknown>).acted === true).length
+                : null;
+        if (acted === null) {
+          return { id, address, deputy, status: 'unreadable' as const, error: 'acted count unknown' };
+        }
+        const kpiSummary = typeof raw.kpiLine === 'string' && raw.kpiLine.trim()
+          ? raw.kpiLine.trim()
+          : typeof raw.kpi === 'number'
+            ? String(raw.kpi)
+            : kpiOk ? 'ok' : 'primary KPI breach';
+        return { id, address, deputy, status: 'ok' as const, breach: !kpiOk, acted, ageMin, kpiSummary };
+      });
     },
   };
 }

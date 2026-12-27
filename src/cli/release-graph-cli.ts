@@ -13,16 +13,18 @@
  */
 import type { Command } from 'commander';
 import { existsSync, renameSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { holdPublicCopy, releasePublicCopy } from '../release-loop/public-hold.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { deriveCadenceClock, deriveClockFromPublishAt, loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import {
   desktopReleaseWarning, compareTable, configuredMode, createRun, criticalPath, loadRun, createRehearsal,
   markDone, enterQuickSurgery, noGoWith, skipStep, rehearsalKey, rehearsalReceiptPath, releaseHome,
-  resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type ReleaseClock,
+  resumeFrom, runDir, saveRun, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type ReleaseClock,
 } from '../release-loop/release-graph-exec.js';
 import { defaultExecDeps, fail, out, readConfig, seatState, virtualClock, type ReleaseGraphCliDeps } from './release-graph-cli-runtime.js';
+import { clearCutCommit, nameCutCommit } from '../release-loop/cut-commit.js';
 import { registerGraphTick } from './release-graph-cli-tick.js';
 
 export { defaultExecDeps, readGraphConfig, type ReleaseGraphConfig, type ReleaseGraphCliDeps } from './release-graph-cli-runtime.js';
@@ -173,11 +175,57 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
       } catch (e) { fail(e, o.json); }
     });
 
+  graph.command('remeasure <version> <step>').description('Remeasure a receipt-holding rehearsal step before the cut and update the receipt')
+    .action(async (version: string, step: string) => {
+      try {
+        const stateRoot = root();
+        const d = exec(stateRoot);
+        const key = rehearsalKey(version);
+        let summary = await tickRelease(key, d, step);
+        while (!summary.done && !summary.hardStop) {
+          await (deps.sleep ?? (ms => new Promise(r => setTimeout(r, ms))))(30_000); // Use the foreground watch's 30s cadence while detached steps finish.
+          summary = await tickRelease(key, d);
+        }
+        if (summary.hardStop) throw new Error(`remeasure stopped: ${summary.hardStop.reason}`);
+        console.log(`Remeasurement recorded: ${rehearsalReceiptPath(version, stateRoot)}; inspect the receipt for the result.`);
+      } catch (e) { fail(e, false); }
+    });
+
   graph.command('mark <version> <step>').description('사람·REL 이 손으로 한 단계 표시 — 그래프는 거기서 이어 간다')
     .requiredOption('--by <seat>', '누가').requiredOption('--ref <ref>', 'msg#… · 영수 경로').option('--json')
     .action((version: string, step: string, o: { by: string; ref: string; json?: boolean }) => {
       try { const d = exec(root()); const s = markDone(root(), version, step, o.by, o.ref, d.now(), d.planOptions); out({ ok: true, version, step, steps: s.steps }, o.json, () => printTable(version, root(), d.planOptions)); }
       catch (e) { fail(e, o.json); }
+    });
+
+  graph.command('cut-from <version> [commit]').description('Name the commit the cut takes: the one whose app a person looked at. It must be on main, measured green, and its apps must build')
+    .requiredOption('--by <seat>', 'who names it').option('--reason <text>', 'why this commit').option('--clear', 'the cut takes the newest measured commit again').option('--json')
+    .action((version: string, commit: string | undefined, o: { by: string; reason?: string; clear?: boolean; json?: boolean }) => {
+      try {
+        const d = exec(root()), from = loadRun(root(), version)?.steps.cut?.cutFrom;
+        if (from) throw new Error(`${version} was already cut from ${from.slice(0, 12)}`);
+        if (o.clear) { clearCutCommit(root(), version); out({ ok: true, version, cutFrom: null }, o.json, () => console.log(`The cut of ${version} takes the newest measured commit.`)); return; }
+        const row = nameCutCommit(root(), d.planOptions!.repo!, version, commit ?? '', o.by, o.reason ?? '', d.now());
+        out({ ok: true, version, cutFrom: row }, o.json, () => console.log(`The cut of ${version} takes ${row.sha.slice(0, 12)}. Landings go on.`));
+      } catch (e) { fail(e, o.json); }
+    });
+
+  graph.command('hold-public <version>').description('Keep this version out of the public repository and npm. The desktop updates and our own servers still get it. --clear lets it out: only the held steps run again')
+    .requiredOption('--by <seat>', 'who holds it').option('--reason <text>', 'why').option('--clear', 'no longer held').option('--json')
+    .action((version: string, o: { by: string; reason?: string; clear?: boolean; json?: boolean }) => {
+      try {
+        const run = loadRun(root(), version), home = run ? dirname(run.prepDir) : releaseHome(version);
+        if (o.clear) {
+          const again = releasePublicCopy(home, run);
+          if (run && again.length) saveRun(root(), run);
+          out({ ok: true, version, held: null, again }, o.json, () => console.log(`${version} is no longer held.${again.length ? ` These steps run again: ${again.join(', ')}` : ''}`));
+          return;
+        }
+        const st = run?.steps.publish?.status;
+        if (st === 'done' || st === 'running') throw new Error(`${version}: publish is ${st}; it cannot be held any more`);
+        const held = holdPublicCopy(home, o.by, o.reason ?? '', new Date());
+        out({ ok: true, version, held }, o.json, () => console.log(`${version} stays out of the public repository and npm. The desktop updates go on.`));
+      } catch (e) { fail(e, o.json); }
     });
 
   graph.command('skip <version> <step>').description('퀵 서저리 — 단계를 사유와 함께 건너뜀(의존 단계는 충족으로 본다) · 그 단계가 멈춤 원인이면 멈춤 해제')

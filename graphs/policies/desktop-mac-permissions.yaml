@@ -36,7 +36,7 @@ messages:
     requested-ungranted: 'Requested · Not allowed yet. macOS does not distinguish a pending request from a denial.'
     granted: 'Allowed'
     restricted: 'Restricted'
-    unknown: 'Unavailable'
+    unknown: 'Not checked'
     not-determined: 'Undecided'
     screen: ['Screen recording', 'Find what you refer to on screen.']
     accessibility: ['Accessibility', 'Identify windows, controls and keyboard focus.']

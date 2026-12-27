@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: HAND-COMPARE-OUTLIVES-ITS-PR
+    module: src/ux-sim/sim-world/land/hand-compare-outlives-its-pr.ts

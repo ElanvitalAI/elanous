@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/GREEN-COMMAND-STOPS":{"expect":"green","greenSince":"2026-12-25","reason":"The live plan reader and lending loop apply width changes and seat shares while existing chunks continue."}}}

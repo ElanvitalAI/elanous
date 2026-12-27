@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-BEF19D9902D2-PROOF": {
+      "expect": "green",
+      "reason": "Both reported TypeScript error sites compile against ES2022; reported diagnostics are absent and final supplement behavior is preserved.",
+      "greenSince": "MAIN-TYPES-BEF19D9902D2"
+    }
+  }
+}

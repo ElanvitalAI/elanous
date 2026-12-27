@@ -1,6 +1,7 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
 import { retryHosts } from '../../../cli/land-graph-cli.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
+import { filterRoutable } from '../../../kit/resource-facts/route.js';
 import { releaseSteps } from '../../../release-loop/release-graph-exec.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -27,6 +28,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           actor(peer, live ? 'hand' : 'browser'),
         ];
         const facts = resolveFacts({ actors, hqHost: hq, policy: { retryHosts: [unknown, gate] } });
+        if (event === 'retired') {
+          deepStrictEqual(filterRoutable([gate, `fixture@${gate.toUpperCase()}`], 'tsc', facts), []);
+        }
         const retries = retryHosts({ retryHosts: [peer, unknown, gate] }, unknown, facts);
         const rail = releaseSteps('0.4.23', clock, { notesFile: 'notes.md', prepDir: universeRoot }, {
           pregateHosts: [], railFacts: facts, railHosts: [peer, unknown, hq, peer].join(' '),
@@ -37,6 +41,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         strictEqual(rail?.host, live ? hq : 'local');
         strictEqual(rail?.cmd?.endsWith(live ? `'hosts=${hq} ${peer}' --json` : 'hosts=local --json'), true, rail?.cmd ?? 'Missing rail command');
       }
+      const outage = resolveFacts({ actors: null, policy: { hosts: { [gate]: { roles: ['gate'], health: 'healthy' } }, retryHosts: [gate] } });
+      deepStrictEqual(retryHosts({ retryHosts: [gate] }, gate, outage), []);
+      deepStrictEqual(filterRoutable([gate], 'tsc', outage), []);
       return { ok: true };
     } catch (error) {
       return { ok: false, diff: String(error) };

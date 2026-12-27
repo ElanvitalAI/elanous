@@ -118,6 +118,66 @@ function addedDiffText(diff: PrDiffFloorInput | undefined): string {
   return chunks.join('\n');
 }
 
+/** Extract the first string-literal flags argument from .option/.requiredOption/new Option calls, ignoring comments and other strings. */
+function collectRegisteredOptionFlags(source: string): string[] {
+  const flags: string[] = [];
+  const len = source.length;
+  let i = 0;
+
+  const skipQuoted = (start: number): { value: string; end: number } => {
+    const quote = source[start]!;
+    let out = '';
+    let j = start + 1;
+    while (j < len) {
+      const ch = source[j]!;
+      if (ch === '\\') {
+        if (j + 1 < len) out += source[j + 1];
+        j += 2;
+        continue;
+      }
+      if (ch === quote) return { value: out, end: j + 1 };
+      out += ch;
+      j++;
+    }
+    return { value: out, end: j };
+  };
+
+  while (i < len) {
+    const ch = source[i]!;
+    if (ch === '/' && source[i + 1] === '/') {
+      const nl = source.indexOf('\n', i + 2);
+      i = nl === -1 ? len : nl + 1;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      const close = source.indexOf('*/', i + 2);
+      i = close === -1 ? len : close + 2;
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      i = skipQuoted(i).end;
+      continue;
+    }
+    if (ch === '.' || (ch === 'n' && (i === 0 || !/[\w$]/u.test(source[i - 1]!)))) {
+      const call = /^(?:\.(?:option|requiredOption)|new\s+Option)\s*\(\s*/u.exec(source.slice(i, i + 64));
+      if (call) {
+        const argStart = i + call[0].length;
+        const argQuote = source[argStart];
+        if (argQuote === '\'' || argQuote === '"' || argQuote === '`') {
+          const parsed = skipQuoted(argStart);
+          flags.push(parsed.value);
+          i = parsed.end;
+          continue;
+        }
+        i = argStart;
+        continue;
+      }
+    }
+    i++;
+  }
+  return flags;
+}
+
 /** Check declared goal floor items (newFiles, files, scenes, requiredOptions) against PR diff. */
 export function checkGoalFloorAgainstDiff(floor: GoalFloor, diff: PrDiffFloorInput | undefined): string[] {
   const missing: string[] = [];
@@ -139,13 +199,13 @@ export function checkGoalFloorAgainstDiff(floor: GoalFloor, diff: PrDiffFloorInp
     const candidates = [`src/ux-sim/sim-world/${scene}.ts`, ...(world && id ? [`src/ux-sim/sim-world/${world}/${id.toLowerCase()}.ts`] : [])];
     if (!candidates.some(c => fileSet.has(c))) missing.push(`scene:${scene}`);
   }
-  const text = addedDiffText(diff);
+  const registeredFlags = collectRegisteredOptionFlags(addedDiffText(diff));
   for (const opt of floor.requiredOptions ?? []) {
     const trimmed = opt.trim();
     if (!trimmed) continue;
     const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
     const re = new RegExp(`(^|[^\\w-])${escaped}(?=$|[^\\w-])`, 'u');
-    if (!re.test(text)) missing.push(`option:${trimmed}`);
+    if (!registeredFlags.some(flag => re.test(flag))) missing.push(`option:${trimmed}`);
   }
   return missing;
 }

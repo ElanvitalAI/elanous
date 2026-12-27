@@ -391,10 +391,11 @@ export interface DeviceHand {
   readonly unavailable?: boolean;
 }
 
-type DeviceReceipt = DeviceHand & { count?: number; reason?: 'unreachable' | 'timeout' | 'invalid-response' | 'unavailable' };
+export type DeviceCardMetric = 'tabs' | 'panes' | 'instruction';
+type DeviceReceipt = DeviceHand & { count?: number; ok?: true; reason?: 'unreachable' | 'timeout' | 'invalid-response' | 'unavailable' };
 
-export async function collectDeviceCard(hands: readonly DeviceHand[], metric: 'tabs' | 'panes', timeoutMs: number,
-  read: (hand: DeviceHand) => Promise<number | undefined>) {
+export async function collectDeviceCard(hands: readonly DeviceHand[], metric: DeviceCardMetric, timeoutMs: number,
+  read: (hand: DeviceHand) => Promise<number | boolean | undefined>) {
   const receipts = await Promise.all(hands.map(async (hand): Promise<DeviceReceipt> => {
     if (hand.unavailable) return { ...hand, reason: 'unavailable' };
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -402,8 +403,12 @@ export async function collectDeviceCard(hands: readonly DeviceHand[], metric: 't
       const deadline = new Promise<DeviceReceipt>(resolve => {
         timer = setTimeout(() => resolve({ ...hand, reason: 'timeout' }), timeoutMs);
       });
-      const result = read(hand).then((count): DeviceReceipt =>
-        count === undefined ? { ...hand, reason: 'invalid-response' } : { ...hand, count });
+      const result = read(hand).then((value): DeviceReceipt => {
+        if (metric === 'instruction') {
+          return value === true ? { ...hand, ok: true } : { ...hand, reason: 'invalid-response' };
+        }
+        return typeof value === 'number' ? { ...hand, count: value } : { ...hand, reason: 'invalid-response' };
+      });
       return await Promise.race([result, deadline]);
     } catch {
       return { ...hand, reason: 'unreachable' };
@@ -411,5 +416,5 @@ export async function collectDeviceCard(hands: readonly DeviceHand[], metric: 't
       clearTimeout(timer);
     }
   }));
-  return { kind: 'device-receipts', metric, receipts };
+  return { kind: 'device-receipts' as const, metric, receipts };
 }

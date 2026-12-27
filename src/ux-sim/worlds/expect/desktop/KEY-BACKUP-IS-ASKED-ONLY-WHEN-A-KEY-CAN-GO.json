@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/KEY-BACKUP-IS-ASKED-ONLY-WHEN-A-KEY-CAN-GO": {
+      "expect": "green",
+      "reason": "The offer follows the backup eligibility rule.",
+      "greenSince": "2026-12-27 KEY-BACKUP-IS-ASKED-ONLY-WHEN-A-KEY-CAN-GO"
+    }
+  }
+}

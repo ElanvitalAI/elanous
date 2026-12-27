@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-06B26CECA3E1-PROOF": {
+      "expect": "green",
+      "reason": "MAIN-TYPES-06B26CECA3E1: GOAL-LAND-REPAIR-59322-PROOF.ts and GOAL-FLEET-FINISHES-COMMIT-PROOF.ts pass ES2022 strict typecheck without suppressions.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -18,7 +18,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { host: 'first', load1: 20, ncpu: 32, loadAt }, { host: 'busy', load1: 25, ncpu: 32, loadAt },
       { host: 'light', load1: 2, ncpu: 32, loadAt },
     ] as never, { minFreeCores: 0, maxLoadPerCpu: 1, maxFactAgeMin: 5 }, Date.parse(loadAt));
-    if (lighter.join(',') !== 'light') return { ok: false, diff: `lower-load fallback mismatch: ${JSON.stringify(lighter)}` };
+    if (lighter.join(',') !== 'light') return { ok: false, diff: `lower-load fallback: expected ${JSON.stringify(['light'])}, observed ${JSON.stringify(lighter)}.` };
     const ledger: Record<string, unknown>[] = [];
     const hosts: string[] = [];
     const check = createTrainCheck({
@@ -137,6 +137,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       && posts.some(p => p.to === 'GUARDIAN' && remote.calls.every(host => p.body.includes(host))) && !posts.some(p => p.to === 'AUTHOR')
       && recovered.result.verdict === 'green' && recovered.attempted.join(',') === 'msb1,aws2'
       && failedAgain.result.verdict === 'unmeasured' && failedAgain.result.infra === true && failedAgain.attempted.join(',') === 'msb1,aws2';
-    return ok ? { ok: true } : { ok: false, diff: `ratchet timeout check failed: ${JSON.stringify({ result, hosts, cls, binding, refusal, posts, recovered, failedAgain, remote, train, trainEvents })}` };
+    const failures: string[] = [];
+    const compare = (label: string, expected: unknown, observed: unknown) => {
+      if (!Bun.deepEquals(expected, observed)) failures.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+    };
+    const ledgerTimeout = { cls: refusal?.cls, timeout: !!refusal?.why?.includes('unmeasured-timeout') };
+    const retryHosts = { count: remote.calls.length, different: remote.calls.length >= 2 && remote.calls[0] !== remote.calls[1], lower: (loads.find(([h]) => h === remote.calls[1])?.[1] ?? Infinity) < (loads.find(([h]) => h === remote.calls[0])?.[1] ?? -Infinity), dispatches: remote.dispatches };
+    const guardian = posts.some(p => p.to === 'GUARDIAN' && remote.calls.every(host => p.body.includes(host)));
+    const author = posts.some(p => p.to === 'AUTHOR');
+    compare('C1 ledger class and timeout note after the first gate run', { cls: 'ratchet-unmeasured', timeout: true }, ledgerTimeout);
+    compare('C1 refusal bound to the head', undefined, binding);
+    compare('C1 remote calls and hosts of the second run', { count: 2, different: true, lower: true, dispatches: 1 }, retryHosts);
+    compare('E1 verdict when a fail line stands beside the timeout', 'red', result.verdict);
+    compare('E1 infra flag and mail addressees after the second timeout', remote.calls.length >= 2 ? { infra: true, guardian: true, author: false } : { infra: true }, remote.calls.length >= 2 ? { infra: failedAgain.result.infra === true, guardian, author } : { infra: failedAgain.result.infra === true });
+    compare('E1 mail to AUTHOR', false, author);
+    compare('U1 ledger class and timeout note', { cls: 'ratchet-unmeasured', timeout: true }, ledgerTimeout);
+    compare('U1 refusal bound to the head', undefined, binding);
+    compare('U1 remote call count and hosts', { count: 2, different: true, dispatches: 1 }, { count: remote.calls.length, different: remote.calls.length >= 2 && remote.calls[0] !== remote.calls[1], dispatches: remote.dispatches });
+    if (!ok) failures.push('whole result: expected true, observed false.');
+    return failures.length ? { ok: false, diff: failures.join('\u2028') } : { ok: true };
   },
 }];

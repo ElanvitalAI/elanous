@@ -103,9 +103,10 @@ export function goalRuns(events: readonly Record<string, unknown>[], lostGoals: 
   let usable = 0, ended = lostGoals;
   for (const e of events) {
     if (e.kind === 'hq-shipped' && e.pr) usable++;
-    if (e.kind !== 'batch-harvested') continue;
+    if (e.kind !== 'batch-harvested' || e.triageOnly === true) continue;
     if (!Number.isSafeInteger(e.goals) || !Number.isSafeInteger(e.usablePrs)) return null;
-    usable += e.usablePrs as number; ended += e.goals as number;
+    usable += e.usablePrs as number;
+    if (e.interrupted !== true) ended += e.goals as number;
   }
   return { usable, ended };
 }
@@ -162,9 +163,10 @@ export function jointKpi(root = elanousStateRoot(), now = Date.now(), res = resR
     for (const e of placed) for (const id of Array.isArray(e.goals) ? e.goals : []) {
       const kind = ledger?.goals[String(id)]?.kind ?? 'unknown'; mix[kind] = (mix[kind] ?? 0)+1;
     }
-    const lostGoals = batches.filter(b => within(b.lostAt)).reduce((n,b) => n+b.goals.length,0);
+    const isTriageOnly = (b: { goals: readonly string[] }) => b.goals.length > 0 && b.goals.every(id => !!ledger?.goals[id]?.triage);
+    const lostGoals = batches.filter(b => within(b.lostAt) && !isTriageOnly(b)).reduce((n,b) => n+b.goals.length,0);
     const runs = ledger && covered(fe) ? goalRuns(ev,lostGoals) : null;
-    const harvested = covered(fe) ? ev.filter(e => e.kind === 'batch-harvested').reduce((n,e) => n+Number(e.envelopes ?? 0),0) : null;
+    const harvested = covered(fe) ? ev.filter(e => e.kind === 'batch-harvested' && e.triageOnly !== true).reduce((n,e) => n+Number(e.envelopes ?? 0),0) : null;
     let spend = 0, idleHours = 0, activeSpotHours = 0, idleKnown = !!ledger;
     for (const w of workers) {
       const end = Math.min(now, Date.parse(w.endedAt ?? (terminal.has(w.state) ? w.stateAt : new Date(now).toISOString())));
@@ -197,7 +199,7 @@ export function jointKpi(root = elanousStateRoot(), now = Date.now(), res = resR
       idleSpotHours: currentSpot && currentFleet && idleKnown ? idleHours : null,
       activeSpotHours: currentSpot && idleKnown ? activeSpotHours : null,
       evictions: fleet ? new Set((fleet.preemptions ?? []).filter(p => within(p.t ?? p.at ?? p.seenAt)).map(p => p.host + '/' + (p.t ?? p.at ?? p.seenAt))).size : null,
-      lostJobs: ledger ? batches.filter(b => b.market === 'spot' && within(b.lostAt)).reduce((n,b) => n+b.goals.length,0) : null,
+      lostJobs: ledger ? batches.filter(b => b.market === 'spot' && within(b.lostAt) && !isTriageOnly(b)).reduce((n,b) => n+b.goals.length,0) : null,
       coldStartP50Sec: covered(se) && cold.length ? cold[Math.floor((cold.length-1)/2)] : null,
       usdPerHour: currentSpot ? live.reduce((n,w) => n+w.hourlyUsd,0) : null,
       costPerHarvestedGoal: fleet && harvested ? spend/harvested : null };

@@ -20,8 +20,8 @@ test('four-rung rotation has a registered, pinned scene and stops at each succes
       events.push(data as typeof events[number]);
     } } } as unknown as SimWorldScenarioContext;
     expect(await scene.run(ctx)).toEqual({ ok: true });
-    // Independent literal oracle for the complete ladder and both failure classes.
-    for (const failure of ['unavailable', 'rate-limit']) {
+    // Independent literal oracle for the complete ladder and all failure classes.
+    for (const failure of ['unavailable', 'rate-limit', 'timeout']) {
       expect(events.filter(e => e.failure === failure).map(e => e.calls)).toEqual([
         ['native'],
         ['native', 'fleet-child-harness'],

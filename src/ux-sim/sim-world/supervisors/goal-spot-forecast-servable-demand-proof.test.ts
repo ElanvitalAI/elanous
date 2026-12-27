@@ -186,11 +186,17 @@ test(scene + ' · r2 M4 reuse an observed idle worker and launch the remaining s
   const { demand, fleet, launchWhen } = loadSpotPolicy();
   let stage = 'ratchet';
   let queueDepth = demand.slotsPerWorker;
+  const placed: Record<string, number> = {};
   await run({ stageSlots: () => ({ stages: { [stage]: { queueDepth } } }),
-    placedBatches: () => ({}), deskRunning: () => ({}) }, async w => {
+    placedBatches: () => placed, deskRunning: () => ({}) }, async w => {
     const tick = () => w.walk('guardian-spot-workers');
     await tick();
     const host = w.fleet().workers[0]!.host;
+    placed[host] = 1;
+    w.tick(1);
+    await tick();
+    expect(w.fleet().workers[0]!.firstWorkAt).toBe('2026-12-15T01:01:00.000Z');
+    delete placed[host];
     for (let elapsed = 0; elapsed <= fleet.idleMin; elapsed += launchWhen.maxFactAgeMin) {
       w.tick(launchWhen.maxFactAgeMin);
       await tick();

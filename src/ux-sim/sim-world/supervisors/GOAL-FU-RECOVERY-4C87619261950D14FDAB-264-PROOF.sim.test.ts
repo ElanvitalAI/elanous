@@ -41,14 +41,16 @@ test('GOAL-FU-RECOVERY-4C87619261950D14FDAB-264 keeps pinned files across re-pla
     // The pin survives the re-placement.
     expect(retry.goals[cell]?.files).toEqual(['src/kit/failure-inbox/index.ts', 'src/kit/fleet-conductor/graph-nodes.ts']);
 
-    // A second failure and redelivery also preserves the pinned files.
+    // A later placement can update the pin; redelivery must keep the latest selection.
+    retry.goals[cell]!.files = ['src/kit/failure-inbox/remedy.ts'];
     retry.goals[cell]!.status = 'failed';
     writeJsonAtomic(ledgerPath({ dir }), retry);
     await sweep();
     await sweep();
     const retry2 = readLedger({ dir });
     expect(retry2.goals[cell]?.status).toBe('verified');
-    expect(retry2.goals[cell]?.files).toEqual(['src/kit/failure-inbox/index.ts', 'src/kit/fleet-conductor/graph-nodes.ts']);
+    expect(retry2.goals[cell]?.files).toEqual(['src/kit/failure-inbox/remedy.ts']);
+    expect(retry2.goals[cell]?.done).toBe('Investigate the reported failure, repair its cause and verify with a regression test.');
     expect(failures(root)[0]?.error).toBeUndefined();
   } finally {
     resetElanousConfigDir();

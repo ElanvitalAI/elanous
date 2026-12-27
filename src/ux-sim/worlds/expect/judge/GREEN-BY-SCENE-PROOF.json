@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GREEN-BY-SCENE-PROOF": {
+      "expect": "green",
+      "greenSince": "GREEN-BY-SCENE-PROOF",
+      "reason": "A cell is signed by one scene proof and two readings, and every gap, change, hold or open finding keeps it unsigned."
+    }
+  }
+}

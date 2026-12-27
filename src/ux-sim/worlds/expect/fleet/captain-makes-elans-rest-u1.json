@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-MAKES-ELANS-REST-U1": {
+      "expect": "green",
+      "reason": "A job makes two Elans with different roles and joins them; the result equals that of the simple captain on the same job across two seeds.",
+      "greenSince": "2026-12-27 CAPTAIN-MAKES-ELANS-REST-U1"
+    }
+  }
+}

@@ -200,7 +200,8 @@ test('SPOT-KEY-BACKENDS: a key opens the listed brains only, and the list on the
   const both = on(true, ['agy', 'codex']);
   expect(parseRelayPolicy(parse(readFileSync(MIX, 'utf8'))).policy.spotKey).toBeUndefined();
   expect(on().spotKey!.backends).toEqual(['agy']);
-  for (const bad of [['claude'], ['agy', 'grok'], ['openrouter'], []]) expect(on(true, bad).spotKey).toBeUndefined();
+  expect(on(true, ['agy', 'codex', 'claude']).spotKey!.backends).toEqual(['agy', 'codex', 'claude']); // CEO 12-25: Claude on a rented server, by the relay only
+  for (const bad of [['grok'], ['agy', 'grok'], ['openrouter'], []]) expect(on(true, bad).spotKey).toBeUndefined();
   const w = world(); const old = await issue(w);
   w.set(both); // codex is switched on: a key from before does not open it, the next renewal brings one that does
   expect((await w.call(old, '', { backend: 'codex' })).status).toBe(403);
@@ -209,7 +210,7 @@ test('SPOT-KEY-BACKENDS: a key opens the listed brains only, and the list on the
   expect((await w.call(old)).status).toBe(401);
   for (const backend of ['agy', 'codex']) expect((await w.call(key, '', { backend })).status).toBe(200);
   // the ledger says which subscription account a spot's codex turn used
-  expect(w.rows.filter(r => r.outcome === 'ok').map(r => [r.backend, r.account, r.peer])).toEqual([['agy', undefined, IP], ['codex', 'team', IP]]);
+  expect(w.rows.filter(r => r.outcome === 'ok').map(r => [r.backend, r.account, r.peer])).toEqual([['agy', undefined, IP], ['codex', expect.stringMatching(/^acct-/), IP]]);
   for (const backend of ['claude', 'grok', 'openrouter']) expect((await w.call(key, '', { backend })).status).toBe(403);
   const order = JSON.parse((await w.call(key, '/status', null)).text).order as string[];
   expect([...order].sort()).toEqual(['agy', 'codex']);

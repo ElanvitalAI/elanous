@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-58525-PROOF": {
+      "expect": "green",
+      "reason": "Real DSP and fleet placement paths honor named and rule ordering, expired stale fronts, and the existing failure and safety boundaries in isolated synthetic scenes.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

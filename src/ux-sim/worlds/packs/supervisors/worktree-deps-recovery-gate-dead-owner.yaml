@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WORKTREE-DEPS-RECOVERY-GATE-DEAD-OWNER
+    module: src/ux-sim/sim-world/supervisors/worktree-deps-recovery-gate-dead-owner.ts

@@ -5,8 +5,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { HARNESS_CORE_KINDS, getNodeKind, hasNodeKind } from '../graph-kinds/registry.js';
-import { parseOverlayCondition } from './graph-overlay-condition.js';
-import { parseGraphMemoryDeclaration, type GraphMemoryDeclaration } from '../graph-runner/graph-memory.js';
+import { parseOverlayCondition } from './graph-condition-eval.js';
+import { parseGraphMemoryDeclaration, type GraphMemoryDeclaration } from '../graph-runner/graph-memory-declaration.js';
 import { parseGraphDecisionNodeSpec, type GraphDecisionNodeSpec } from '../graph-runner/decision-node.js';
 import { parseLandUnitTrainPolicy, type LandUnitTrainPolicySpec } from './graph-yaml-land-policy.js';
 

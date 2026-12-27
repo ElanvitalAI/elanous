@@ -20,7 +20,7 @@ import * as podSurface from '../task-orchestrator/surfaces/self-implement-pod.js
 import * as accounts from '../oauth/codex-account-store.js';
 import * as ownerMirror from '../oauth/codex-owner-mirror.js';
 import { saveTokens } from '../oauth/store.js';
-import { writeQuotaSignal } from '../budget/codex-reset-credit-state.js';
+import { readQuotaSignalSnapshot, writeQuotaSignal } from '../budget/codex-reset-credit-state.js';
 import * as accountBroker from '../task-orchestrator/surfaces/pod-account-broker.js';
 import * as credential from '../grok/credential.js';
 import * as orchestrateCli from '../self-dev/orchestrate-cli.js';
@@ -100,9 +100,10 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
   const derivedRoot = join(root, 'derived');
   mkdirSync(operationalRoot);
   mkdirSync(derivedRoot);
+  writeFileSync(join(derivedRoot, 'config.json'), JSON.stringify({ taskAgent: { repoUrl: 'https://github.com/example/private-implementation' } }));
   // SUBSCRIPTION-EXHAUST-REROUTE: this test measures the codex account plan, so the Pod child default (openrouter) is off —
   //   otherwise the result depends on whether the runner has an OpenRouter key.
-  const operational = { llm: { codexQuotaPolicy: 'credits', codexAccountRotationThresholdPercentByAccount: { team: 97, other: 99 }, fallbackChain: ['codex-rotate'] }, harness: { podPool: 'pool-msb1@msb1:8' }, tools: { selfImplement: { podChildDefault: 'off' } } };
+  const operational = { taskAgent: { repoUrl: 'https://github.com/example/private-implementation' }, llm: { codexQuotaPolicy: 'credits', codexAccountRotationThresholdPercentByAccount: { team: 97, other: 99 }, fallbackChain: ['codex-rotate'] }, harness: { podPool: 'pool-msb1@msb1:8' }, tools: { selfImplement: { podChildDefault: 'off' } } };
   writeFileSync(join(operationalRoot, 'config.json'), JSON.stringify(operational));
   const originalHome = process.env.HOME;
   const originalXdg = process.env.XDG_CONFIG_HOME;
@@ -123,6 +124,7 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
   const orchestrateCommand = program.commands.find((cmd) => cmd.name() === 'self')?.commands.find((cmd) => cmd.name() === 'orchestrate');
   if (!orchestrateCommand) throw new Error('self orchestrate command not registered');
   const originalGoalFiles = orchestrateCommand.getOptionValue('goalFile');
+  const originalOverlay = setUserConfigOverlay((cfg) => ({ ...cfg, taskAgent: { ...cfg.taskAgent, repoUrl: 'https://github.com/example/implementation' } }));
   orchestrateCommand.setOptionValue('goalFile', []);
   const error = spyOn(console, 'error').mockImplementation((line: unknown) => { warnings.push(String(line)); });
   const warn = spyOn(console, 'warn').mockImplementation((line: unknown) => { warnings.push(String(line)); });
@@ -133,7 +135,7 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
   const participant = spyOn(runStore, 'addSelfDevRunParticipant').mockImplementation(() => {});
   const pid = spyOn(orchestrate, 'writeRunPidRecord').mockImplementation(() => 'isolated-pid');
   const prodRoot = spyOn(instance, 'prodInstanceRoot').mockReturnValue(operationalRoot);
-  const accountStore = spyOn(ownerMirror, 'codexAccountReadStorePath').mockReturnValue(join(operationalRoot, 'auth.json'));
+  const accountStore = spyOn(ownerMirror, 'codexAccountReadStorePath').mockReturnValue(join(root, 'account-fixture', 'auth.json'));
   const check = spyOn(podPool, 'checkPodPool').mockImplementation((members) => {
     poolSpecs.push(members.map((m) => `${m.context}@${m.sshHost}:${m.capacity}`).join(','));
     return { ok: true, ready: [...members], dropped: [] };
@@ -157,7 +159,7 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
   });
   try {
     process.env.HOME = root;
-    delete process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = join(root, 'xdg');
     process.env.ELANOUS_STATE_DIR = derivedRoot;
     process.env.ELANOUS_STATE_DIR_SOURCE = 'derived';
     process.env.ELANOUS_HARNESS_ENTRANCE = 'harness-say';
@@ -188,13 +190,15 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
     const otherHome = join(root, 'codex-other');
     mkdirSync(teamHome);
     mkdirSync(otherHome);
-    saveTokens('openai-codex:team', tokens, { codexHome: teamHome, mirrorCodex: false, authMode: 'chatgpt', accountUuid: 'fixture-team' }, join(operationalRoot, 'auth.json'));
-    saveTokens('openai-codex:other', tokens, { codexHome: otherHome, mirrorCodex: false, authMode: 'chatgpt', accountUuid: 'fixture-other' }, join(operationalRoot, 'auth.json'));
+    saveTokens('openai-codex:team', tokens, { codexHome: teamHome, mirrorCodex: false, authMode: 'chatgpt', accountUuid: 'fixture-team' }, join(root, 'account-fixture', 'auth.json'));
+    saveTokens('openai-codex:other', tokens, { codexHome: otherHome, mirrorCodex: false, authMode: 'chatgpt', accountUuid: 'fixture-other' }, join(root, 'account-fixture', 'auth.json'));
     saveTokens('openai-codex:stale', tokens, { codexHome: join(root, 'codex-stale'), mirrorCodex: false }, join(derivedRoot, 'auth.json'));
     writeQuotaSignal(undefined, 100, teamHome);
     writeQuotaSignal(undefined, 98, otherHome);
+    expect(readQuotaSignalSnapshot(Date.now(), teamHome).usedPercent).toBe(100);
+    expect(readQuotaSignalSnapshot(Date.now(), otherHome).usedPercent).toBe(98);
     writeFileSync(join(derivedRoot, 'config.json'), JSON.stringify({
-      ...operational, llm: { ...operational.llm, codexAccountRotationThresholdPercentByAccount: { team: 50, other: 50 } },
+      ...operational, taskAgent: { repoUrl: 'https://github.com/example/private-implementation' }, llm: { ...operational.llm, codexAccountRotationThresholdPercentByAccount: { team: 50, other: 50 } },
       harness: { podPool: 'pool-minih@minih:3' },
     }));
     warnings.length = 0;
@@ -279,6 +283,7 @@ test('selfOrchestrateCmd uses operational policy under NODE_ENV=test with a miss
   } finally {
     process.argv.splice(process.argv.lastIndexOf('--harness-internal'), 1);
     orchestrateCommand.setOptionValue('goalFile', originalGoalFiles);
+    setUserConfigOverlay(originalOverlay);
     resetElanousConfigDir();
     if (originalConfigDirOverride !== undefined) setElanousConfigDir(originalConfigDirOverride);
     for (const [key, value] of Object.entries({ HOME: originalHome, XDG_CONFIG_HOME: originalXdg, ELANOUS_STATE_DIR: originalState, ELANOUS_STATE_DIR_SOURCE: originalStateSource, ELANOUS_HARNESS_ENTRANCE: originalEntrance, NODE_ENV: originalNodeEnv, ELANOUS_POD_POOL: originalPool, ELANOUS_CODEX_QUOTA_POLICY: originalQuota, ELANOUS_REMOTE_CODEX_ACCOUNT: originalOwnerAccount, ELANOUS_REMOTE_CODEX_USED_PERCENT: originalOwnerUsed, ELANOUS_REMOTE_CODEX_THRESHOLD_PERCENT: originalOwnerThreshold })) {
@@ -737,6 +742,33 @@ describe('harness substrate default', () => {
       expect(parsed.pod?.pool).toBe('legacy-pool@host:4');
       expect(resolveHarnessSubstrate({ config: parsed, env: {}, currentContext: context }).pool).toBe('legacy-pool@host:4');
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('ask repeatedly refuses an unavailable pod before dispatch, including JSON', async () => {
+    setUserConfigOverlay((cfg) => ({ ...cfg, harness: { ...cfg.harness, substrate: 'pod', podPool: undefined }, pod: { ...cfg.pod, pool: undefined } }));
+    const previousPath = process.env.PATH;
+    const previousExit = process.exitCode;
+    const errors: string[] = [];
+    const error = spyOn(console, 'error').mockImplementation((line: unknown) => { errors.push(String(line)); });
+    const received: unknown[] = [];
+    process.env.PATH = '';
+    try {
+      for (const flags of [[], ['--json']]) {
+        process.exitCode = 0;
+        const cli = new Command().exitOverride();
+        installHarnessCliCommand(cli, { registerSink: async () => {}, resolveSurface: async () => 'harness', ask: async (...args) => { received.push(args); } });
+        await cli.parseAsync(['node', 'elanous', 'harness', 'ask', '/missing-goal', '--pod-pool', ' ', '--dry-run', ...flags]);
+        expect(process.exitCode).toBe(1);
+      }
+      expect(received).toEqual([]);
+      expect(errors).toHaveLength(2);
+      expect(errors.every((line) => line.startsWith('❌ ') && line.includes('`--substrate local`'))).toBe(true);
+    } finally {
+      error.mockRestore();
+      process.exitCode = previousExit ?? 0;
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+    }
   });
 
   test('ask --dry-run preserves legacy pod.pool when the new pool is absent', async () => {

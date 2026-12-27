@@ -231,7 +231,11 @@ export async function landVoiceView(d: LandDeps, address: string, book?: FinishB
   let prs: PrInfo[] = [];
   const plan = await tickLand({ ...agentLandDeps(d, 'live', address, v => { prs = v; }), dry: true });
   // A failed plan (gh down · lock) must never read as «closed» / «nothing blocked»: refuse to answer from it.
-  if (plan.error) throw new Error(`body plan failed — ${plan.error}`);
+  // Keep the skipped marker as a second guard: a failed inventory read is not a usable empty plan, even if a caller supplied a partial result.
+  if (plan.error || plan.skipped === 'gh-error') {
+    const reason = plan.error ?? 'No check requested: open pull request list is stale or unavailable';
+    throw new Error(`body plan failed — ${reason}`);
+  }
   if (plan.locked) throw new Error('body plan unavailable — a tick holds the lock');
   const rows = readLedgerIndex(d.stateRoot).rows();
   const open = prs.filter(p => p.state === 'OPEN');

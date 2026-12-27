@@ -1,0 +1,6 @@
+schema: 1
+world: land
+scenarios:
+  - { id: MAIN-REPAIR-NAMES-THE-CHANGE, module: src/ux-sim/sim-world/land/main-repair-names-the-change.ts }
+  - { id: MAIN-REPAIR-NAMED-CHANGE-LANDS, module: src/ux-sim/sim-world/land/main-repair-named-change-lands.ts }
+  - { id: MAIN-REPAIR-WRONG-NAME-STOPS, module: src/ux-sim/sim-world/land/main-repair-wrong-name-stops.ts }

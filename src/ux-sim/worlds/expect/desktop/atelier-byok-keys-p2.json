@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-BYOK-KEYS-P2": {
+      "expect": "green",
+      "reason": "Independent BYOK removal, expiry, vault refusal and provider rejection reason checks; invalid key retention is a recorded product gap.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

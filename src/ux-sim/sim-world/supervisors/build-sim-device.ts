@@ -2,8 +2,10 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { runPregateLightJob } from '../../../kit/gate-desk/live.js';
 import { admitLaneLaunch, loadRunTimeoutPolicy, parseRunTimeoutPolicy, type SlotHolder } from '../../../loops/trigger-launch.js';
 import type { SimWorldDeviceDef, SimWorldScenario } from '../types.js';
+import { guarded, guardedWords } from '../../../worker/wrap-author.js';
 
 const LEGACY_PACK = 'version: 1\nrun_timeout: { default_sec: 300, lag_warn_sec: 120, defer_sec: 30 }\nrun_concurrency:\n  hq_max: 2\n';
 const DEVICE_ID = 'TWO-TIER-CLOCK-POLICY';
@@ -25,7 +27,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Build the supervisors sim device and validate legacy packs',
   devices: [DEVICE_ID],
   async run(ctx) {
+    const head = 'a'.repeat(40);
+    const job = { schema: 1, key: 'pregate-timeout', kind: 'pregate-light', by: 'test', params: { pr: '42', head }, status: 'running' as const, attempt: 1, submittedAt: '', queuedAt: '', updatedAt: '', host: 'host-a' };
+    const payload = { head, focused: ['src/a.test.ts'], steps: [{ name: 'focused', exit: 0 }, { name: 'changed-tsc', exit: 124 }], focusedRaw: '1 pass', changedTscRaw: '', failure: 'changed-tsc' };
+    const result = runPregateLightJob(job, { stateRoot: ctx.universeRoot, seatState: ctx.universeRoot, timeoutMs: 1000, ratchet: null, ensureCommit: () => ({ ok: true }), runRemote: () => ({ kind: 'done', rc: 1, stdout: `__GATE_DESK_PREGATE_BEGIN__\n${JSON.stringify(payload)}\n__GATE_DESK_PREGATE_END__`, stderr: '' }) });
+    if (!('why' in result) || !result.why?.includes('infra pregate-unmeasured')) return { ok: false, diff: 'changed-tsc exit 124 must be an infra outcome' };
     const { file } = ctx.device<{ file: string }>(DEVICE_ID);
+    const words = guardedWords('Delete a customer and DELETE the customer; deleting is not guarded.');
+    if (JSON.stringify(words) !== JSON.stringify(['delete', 'customer']) || !guarded('Delete a customer') || guarded('deleting is not guarded')) {
+      return { ok: false, diff: `shared guard word explanation disagrees: ${JSON.stringify(words)}` };
+    }
     const legacy = loadRunTimeoutPolicy(file);
     if (legacy.hqMax !== 2 || legacy.defaultSec !== 300 || legacy.reflex !== undefined) {
       return { ok: false, diff: `legacy device policy mismatch: ${JSON.stringify(legacy)}` };

@@ -1,3 +1,5 @@
+import { createSimWorldRecorder } from '../recorder.js';
+import { productReader } from '../product-files.js';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,9 +26,10 @@ test('desktop pack: table/write/hash and both L2 edges GREEN on both engines', a
 
 test('same scenes turn RED when write or error routing is switched off', async () => {
   const universeRoot = mkdtempSync(join(tmpdir(), 'excel-mutation-'));
+  const recorder = createSimWorldRecorder({ dir: universeRoot, world: 'desktop', scenario: 'fixture', engine: 'legacy', seed: 1 });
   const ctx: SimWorldScenarioContext = { world: 'desktop', scenarioId: 'mutation', engine: 'legacy', seed: 1,
     universeRoot, random: () => 0, device: () => { throw new Error('Unused'); },
-    recorder: { event() {} } as unknown as SimWorldScenarioContext['recorder'] };
+    recorder, readProduct: productReader(root, recorder, new Set()) };
   try {
     expect((await exerciseExcelUnit(ctx, 'proof', (step, port) => runExcelComStep({ ...step, writes: [] }, port))).ok).toBe(false);
     for (const edge of ['missing-app', 'locked'] as const) {

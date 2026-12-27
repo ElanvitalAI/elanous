@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SCENE-ASK-GOES-WHERE-IT-CAN-RUN": {
+      "expect": "green",
+      "greenSince": "0.4.27",
+      "reason": "A refused scene request moves to the next suitable evidence pull request."
+    }
+  }
+}

@@ -2,7 +2,7 @@
 // Registered purely via shard files (`worlds/packs/supervisors/sim-supervisors-shard.yaml` & `worlds/expect/supervisors/sim-supervisors-shard.json`)
 // with ZERO modifications to the shared `sim-world-supervisors.yaml` or `expect/supervisors.json` hot files.
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readSimWorldExpectTable } from '../expect-load.js';
@@ -10,6 +10,32 @@ import { loadSimWorldPack, runSimWorlds, SIM_WORLD_PACK_ROOT } from '../kernel.j
 import { simWorldScenarios } from './sim-supervisors-shard.js';
 
 const EXPECT_PATH = join(import.meta.dir, '../../worlds/sim-world-expect.json');
+
+test('steward drift scene is discovered once without the duplicate monolithic row', () => {
+  const id = 'GOAL-IMMUNE-TRIGGER-STEWARD-DRIFT-HEAL-PROOF';
+  const rows = loadSimWorldPack('supervisors', SIM_WORLD_PACK_ROOT).scenarios.filter(row => row.id === id);
+  expect(rows).toEqual([{ id, module: 'src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-TRIGGER-STEWARD-DRIFT-HEAL-PROOF.ts' }]);
+  expect(readFileSync(join(SIM_WORLD_PACK_ROOT, 'sim-world-supervisors.yaml'), 'utf8')).not.toContain(id);
+  expect(readSimWorldExpectTable(EXPECT_PATH).entries[`supervisors/${id}`]?.expect).toBe('green');
+});
+
+test('auto-discovered steward drift scene runs green for three seeds', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sim-steward-absorb-'));
+  try {
+    for (const seed of [1, 2, 3]) {
+      const result = await runSimWorlds({
+        worldId: 'supervisors', only: 'GOAL-IMMUNE-TRIGGER-STEWARD-DRIFT-HEAL-PROOF',
+        engine: 'graph', seed, stateRoot: root, runId: `steward-absorb-${seed}`,
+        expectBaseFile: null, isolate: 'inline',
+      });
+      expect(result.scenarios.map(row => [row.scenario, row.expected, row.verdict])).toEqual([
+        ['GOAL-IMMUNE-TRIGGER-STEWARD-DRIFT-HEAL-PROOF', 'green', 'pass'],
+      ]);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60000);
 
 describe('SUP-SIM-SUPERVISORS-SHARD sim-world', () => {
   test('scene is discovered purely from per-supervisor shards without editing shared hot files', () => {
@@ -42,6 +68,6 @@ describe('SUP-SIM-SUPERVISORS-SHARD sim-world', () => {
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
-    });
+    }, 60000);
   }
 });

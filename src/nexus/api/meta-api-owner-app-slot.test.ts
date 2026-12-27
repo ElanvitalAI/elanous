@@ -9,21 +9,21 @@ import { handlePromptPost, handlePromptStreamPost, ownerWithAppSlot } from './me
 afterEach(() => { mock.restore(); });
 
 describe('ownerWithAppSlot', () => {
-  test('no owner: nothing, and the store is never asked', () => {
+  test('no owner: nothing, and the store is never asked', async () => {
     const asked: string[] = [];
-    expect(ownerWithAppSlot(undefined, { memberAppSlot: (id) => { asked.push(id); return 'concert-a'; } })).toBeUndefined();
+    expect(await ownerWithAppSlot(undefined, { memberAppSlot: (id) => { asked.push(id); return 'concert-a'; } })).toBeUndefined();
     expect(asked).toEqual([]);
   });
-  test('an owner with a slot gets it; without one, the id alone', () => {
+  test('an owner with a slot gets it; without one, the id alone', async () => {
     const slots: Record<string, string> = { 'member-a': 'concert-a' };
     const memberAppSlot = (id: string) => (Object.hasOwn(slots, id) ? slots[id] : undefined);
-    expect(ownerWithAppSlot({ id: 'member-a' }, { memberAppSlot })).toEqual({ id: 'member-a', appSlug: 'concert-a' });
-    expect(ownerWithAppSlot({ id: 'member-b' }, { memberAppSlot })).toEqual({ id: 'member-b' });
-    expect(ownerWithAppSlot({ id: 'member-a' }, {})).toEqual({ id: 'member-a' });
+    expect(await ownerWithAppSlot({ id: 'member-a' }, { memberAppSlot })).toEqual({ id: 'member-a', appSlug: 'concert-a' });
+    expect(await ownerWithAppSlot({ id: 'member-b' }, { memberAppSlot })).toEqual({ id: 'member-b' });
+    expect(await ownerWithAppSlot({ id: 'member-a' }, {})).toEqual({ id: 'member-a' });
   });
-  test('a blank slot or a failing store read is «no slot» (app_build then says needs_connection)', () => {
-    expect(ownerWithAppSlot({ id: 'member-a' }, { memberAppSlot: () => '  ' })).toEqual({ id: 'member-a' });
-    expect(ownerWithAppSlot({ id: 'member-a' }, { memberAppSlot: () => { throw new Error('store closed'); } })).toEqual({ id: 'member-a' });
+  test('a blank slot or a failing store read is «no slot» (app_build then says needs_connection)', async () => {
+    expect(await ownerWithAppSlot({ id: 'member-a' }, { memberAppSlot: () => '  ' })).toEqual({ id: 'member-a' });
+    expect(await ownerWithAppSlot({ id: 'member-a' }, { memberAppSlot: () => { throw new Error('store closed'); } })).toEqual({ id: 'member-a' });
   });
 });
 

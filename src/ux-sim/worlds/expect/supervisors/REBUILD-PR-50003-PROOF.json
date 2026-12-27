@@ -1,0 +1,1 @@
+{ "schema": 1, "entries": { "supervisors/REBUILD-PR-50003-PROOF": { "expect": "green", "greenSince": "REBUILD-PR-50003-PROOF", "reason": "Owner fragments preserve registrations and reject duplicates." } } }

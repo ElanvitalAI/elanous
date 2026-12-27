@@ -1,3 +1,4 @@
+import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 // kit/stage-ledger/rail — RAIL-ACTOR-LEDGER (0.4.1 P0 · 대표 11-30 20:4x · 우산 STAGE-LEDGER-1TO1): the rail stage on the shared
 // stage-ledger kit (./index.ts · #41021). Rules in graphs/policies/stage-ledger/rail.yaml (owner = door = RELEASE-ROCKET · paths =
 // which install door asked · actor sources · incident · install kinds · KPI formulas).
@@ -133,6 +134,7 @@ export interface RailRequestInput {
   readonly why?: string | null;
   readonly approval?: string | null;
   readonly target?: string | null;
+  readonly namedHosts?: boolean;
 }
 export type RailRequestResult = { ok: true; id: string } | { ok: false; id: string; reason: string; incidentKey: string | null };
 
@@ -149,7 +151,7 @@ export function openRequest(io: RailIo, input: RailRequestInput, now: Date = new
   const row = (actor: string, extra: Partial<StageRow> = {}, meta: Obj = {}): StageRow => ({ stage: RAIL_STAGE, id, phase: 'request', at: now.toISOString(), actor,
     reason: clip(input.why, 300) ?? NO_REASON, path: pathOf(p.paths, { kind: input.kind }), subject: io.host,
     ...(clip(input.approval, 200) ? { approval: clip(input.approval, 200) } : {}), ...extra,
-    meta: { kind: input.kind, host: io.host, door: input.door, ...(target ? { target } : {}), ...meta } });
+    meta: { kind: input.kind, host: io.host, door: input.door, ...(target ? { target } : {}), ...(input.namedHosts ? { namedHosts: true } : {}), ...meta } });
   if (!input.actor) {
     const reason = `no actor — set one of ${p.actorEnv.join(' · ')}${p.terminalHuman ? ' (or run it from a terminal)' : ''}`;
     appendStage(io.stateRoot, row(NO_ACTOR, { outcome: 'refused' }, { rc: null, detail: reason }));
@@ -199,59 +201,23 @@ function lockPidAlive(path: string, emptyGraceMs = 200): boolean | null {
   return isProcessAlive(pid);
 }
 
-function tryAcquireLock(path: string): number | null {
-  try {
-    const fd = openSync(path, 'wx');
-    writeSync(fd, String(process.pid));
-    return fd;
-  } catch {
-    return null;
-  }
-}
-
-function tryBreakAndAcquireLock(path: string, breakPath: string): number | null {
-  let bfd = tryAcquireLock(breakPath);
-  if (bfd === null) {
-    if (lockPidAlive(breakPath, 500) === false) {
-      try { unlinkSync(breakPath); } catch { /* another breaker won */ }
-      bfd = tryAcquireLock(breakPath);
-    }
-    if (bfd === null) return null;
-  }
-  try {
-    if (lockPidAlive(path) !== false) return null;
-    try { unlinkSync(path); } catch { /* already gone */ }
-    return tryAcquireLock(path);
-  } finally {
-    try { closeSync(bfd); } catch { /* closed */ }
-    try { unlinkSync(breakPath); } catch { /* removed */ }
-  }
-}
-
+// Keep this inode permanently: deleting an advisory lock file can split the lock domain.
+// The kernel releases it on process death, so no stale-breaker check/unlink is needed.
 function withRailReconcileLock<T>(stateRoot: string, fn: () => T, onBusy: () => T, waitMs = 3000): T {
-  const path = join(dirname(stageLedgerPath(stateRoot, RAIL_STAGE)), 'rail-reconcile.lock');
-  const breakPath = `${path}.break`;
+  const path = join(dirname(stageLedgerPath(stateRoot, RAIL_STAGE)), 'rail-reconcile.guard');
   if (heldRailReconcileLocks.has(path)) return fn();
-  try { mkdirSync(dirname(path), { recursive: true }); } catch { /* openSync reports failure */ }
   const until = Date.now() + waitMs;
-  let fd: number | null = null;
-  while (fd === null) {
-    fd = tryAcquireLock(path);
-    if (fd !== null) break;
+  let release: (() => void) | null = null;
+  while (!release) {
+    try { release = tryAdvisoryFileLock(path); } catch { return onBusy(); }
+    if (release) break;
     if (Date.now() > until) return onBusy();
-    if (lockPidAlive(path) === false) {
-      fd = tryBreakAndAcquireLock(path, breakPath);
-      if (fd !== null) break;
-      continue;
-    }
-    // Give the current lock holder time to finish before retrying, bounded by waitMs.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
   }
   heldRailReconcileLocks.add(path);
   try { return fn(); } finally {
     heldRailReconcileLocks.delete(path);
-    try { closeSync(fd); } catch { /* closed */ }
-    try { unlinkSync(path); } catch { /* removed */ }
+    release();
   }
 }
 
@@ -412,12 +378,12 @@ export function reconcileDeadRailRequests(stateRoot: string, opts: ReconcileDead
 }
 
 /** Close a request with its result (fail-soft — a missing result leaves the request «open» in the projection). */
-export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; installedHosts?: readonly string[]; namedHosts?: boolean; oldScreens?: readonly RailOldScreen[] }, now: Date = new Date()): boolean {
+export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; installedHosts?: readonly string[]; namedHosts?: boolean; oldScreens?: readonly RailOldScreen[]; brokenWork?: import('./rail-broken-work.js').InstallBrokenWork }, now: Date = new Date()): boolean {
   const outcome: RailOutcome = r.outcome ?? (r.rc === 0 ? 'ok' : 'failed');
   const ok = appendStage(io.stateRoot, { stage: RAIL_STAGE, id: req.id, phase: 'result', at: now.toISOString(), actor: req.actor, reason: `rc=${r.rc ?? 'none'}`,
     path: pathOf(io.policy.paths, { kind: req.kind }), subject: io.host, outcome: outcome === 'up-to-date' ? 'same' : outcome === 'ok' ? 'done' : outcome === 'refused' ? 'refused' : 'lost',
     meta: { kind: req.kind, host: io.host, door: req.door, rc: r.rc, ...(clip(r.detail, 400) ? { detail: clip(r.detail, 400) } : {}), ...(clip(r.target, 64) ? { target: clip(r.target, 64) } : {}), ...(r.patchPaths?.length ? { patchPaths: r.patchPaths } : {}),
-      ...(r.isolatedHosts?.length ? { isolatedHosts: r.isolatedHosts } : {}), ...(r.failedHosts?.length ? { failedHosts: r.failedHosts } : {}), ...(r.installedHosts?.length ? { installedHosts: r.installedHosts } : {}), ...(r.namedHosts ? { namedHosts: true } : {}), ...(r.oldScreens?.length ? { oldScreens: r.oldScreens } : {}) } });
+      ...(r.isolatedHosts?.length ? { isolatedHosts: r.isolatedHosts } : {}), ...(r.failedHosts?.length ? { failedHosts: r.failedHosts } : {}), ...(r.installedHosts?.length ? { installedHosts: r.installedHosts } : {}), ...(r.namedHosts ? { namedHosts: true } : {}), ...(r.oldScreens?.length ? { oldScreens: r.oldScreens } : {}), ...(r.brokenWork ? { brokenWork: r.brokenWork } : {}) } });
   if (ok) removeOpenRequest(io.stateRoot, req.id);
   return ok;
 }
@@ -452,7 +418,7 @@ export const hqInstalled = (e: { readonly outcome?: unknown; readonly rc?: unkno
 export interface RailIsolatedHost { readonly host: string; readonly detail: string; readonly pinnedSha: string; readonly installedSha: string | null; readonly transportRc?: number; readonly disposable?: true }
 
 /** request → work → result in one call. The work never runs when the request is refused. */
-export async function throughDoor<T>(io: RailIo, input: RailRequestInput, work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; installedHosts?: readonly string[]; namedHosts?: boolean }>, now: () => Date = () => new Date()):
+export async function throughDoor<T>(io: RailIo, input: RailRequestInput, work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[]; installedHosts?: readonly string[]; namedHosts?: boolean; brokenWork?: import('./rail-broken-work.js').InstallBrokenWork }>, now: () => Date = () => new Date()):
   Promise<{ refused: true; reason: string; id: string; incidentKey: string | null } | { refused: false; id: string; value: T }> {
   const req = openRequest(io, input, now());
   if (!req.ok) return { refused: true, reason: req.reason, id: req.id, incidentKey: req.incidentKey };
@@ -487,6 +453,7 @@ export interface RailEntry {
   /** This rail was for the hosts it was given, so its rc says nothing about the others. */
   readonly namedHosts?: true;
   readonly oldScreens?: readonly RailOldScreen[];
+  readonly brokenWork?: import('./rail-broken-work.js').InstallBrokenWork;
   /** FLEET-LEAD-INSTALLED-SHA (kind rail): what this rail did on its own host, whatever its rc — one failed remote host makes the rail rc 1/5. */
   readonly hq?: { readonly outcome: RailEntry['outcome']; readonly target: string | null };
 }
@@ -530,7 +497,8 @@ export function projectRail(rows: readonly StageRow[], filter: { host?: string |
       ...(Array.isArray(m.failedHosts) ? { failedHosts: m.failedHosts.filter((h): h is RailFailedHost => isObj(h) && typeof h.host === 'string' && typeof h.detail === 'string') } : {}),
       ...(Array.isArray(m.installedHosts) ? { installedHosts: m.installedHosts.filter((h): h is string => typeof h === 'string') } : {}),
       ...(m.namedHosts === true ? { namedHosts: true as const } : {}),
-      ...(Array.isArray(m.oldScreens) ? { oldScreens: m.oldScreens.filter((h): h is RailOldScreen => isObj(h) && typeof h.host === 'string') } : {}) };
+      ...(Array.isArray(m.oldScreens) ? { oldScreens: m.oldScreens.filter((h): h is RailOldScreen => isObj(h) && typeof h.host === 'string') } : {}),
+      ...(isObj(m.brokenWork) && Array.isArray(m.brokenWork.byHost) ? { brokenWork: m.brokenWork as unknown as import('./rail-broken-work.js').InstallBrokenWork } : {}) };
   }).filter(e => !filter.host || e.host === filter.host).sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
   for (const [i, e] of entries.entries()) if (e.kind === 'rail') {
     const own = entries.slice(i + 1).find(x => x.host === e.host && ownInstall(x) && (!e.endedAt || x.requestedAt <= e.endedAt));

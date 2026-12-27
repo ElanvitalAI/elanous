@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-59666-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A ready host refusal remains visible without blocking another host or release work; retry respects the five-minute boundary and a hung worker is bounded."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: SPLIT-CHILD-PROOF-IN-ITS-OWN-COMMIT
+    module: src/ux-sim/sim-world/worker/split-child-proof-in-its-own-commit.ts

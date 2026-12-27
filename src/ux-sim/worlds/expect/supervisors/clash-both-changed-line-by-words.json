@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-BOTH-CHANGED-LINE-BY-WORDS": {
+      "expect": "green",
+      "reason": "Both rewrites retain each side's words, sensitive disputes remain strict and repeated lines count within a scope",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

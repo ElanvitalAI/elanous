@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDING-53765-NEXT-WAKE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDING-53765-NEXT-WAKE",
+      "reason": "With start_next: true, a wake arriving while an over-budget review tick is still running starts new work without judging the same PR twice."
+    }
+  }
+}

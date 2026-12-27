@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-PULSE-ONE-AT-A-TIME": {
+      "expect": "green",
+      "reason": "A locked pulse survives its starter and records its deadline before another pulse runs.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/COREFIX-48047": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "An unrecorded customer-name refusal prevents stale and late GREEN for every consumer."
+    }
+  }
+}

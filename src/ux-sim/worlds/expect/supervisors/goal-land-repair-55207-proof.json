@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55207-PROOF": {
+      "expect": "green",
+      "reason": "Reobserved COS and supply-hole incidents fold into one open flood case.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

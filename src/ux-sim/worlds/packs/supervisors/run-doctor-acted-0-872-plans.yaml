@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RUN-DOCTOR-ACTED-0-872-PLANS, module: src/ux-sim/sim-world/supervisors/run-doctor-acted-0-872-plans.ts }

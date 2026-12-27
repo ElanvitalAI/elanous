@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SubscriptionWindow } from '../../llm/acp-llm/backends.js';
+import type { BanException } from '../../resource-ledger/llm-policy-events.js';
 import { ALL_MODELS, type LoginUsage } from './ledger.js';
 
 const PROVIDER = 'claude';
@@ -25,13 +26,13 @@ export function claudeLoginId(h: Pick<ClaudeHome, 'home' | 'isDefault'>, userHom
   } catch { return null; }
 }
 
-type Ban = { readonly scope: string; readonly by: string; readonly until: string; readonly why: string };
+type Ban = { readonly scope: string; readonly by: string; readonly until: string; readonly why: string; readonly at?: string; readonly exception?: BanException };
 /** The bans in force · throws when the list cannot be read. */
 export type BanList = (now: Date) => readonly Ban[];
-const liveBans: BanList = (now) => {
+export const liveBans = (now: Date, maxAgeMs?: number) => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const D = require('../resource-facts/llm-decide.js') as typeof import('../resource-facts/llm-decide.js');
-  const { events, warning, hqPolicy } = D.readLlmPolicyEvents(now.getTime());
+  const { events, warning, hqPolicy } = D.readLlmPolicyEvents(now.getTime(), maxAgeMs);
   // HQ's bundle, while it is fresh, is the whole list of a host that cannot ask HQ (HQ-POLICY-REACH)
   if (hqPolicy === 'unread') throw new Error('what HQ sent to this host is damaged');
   if (warning && hqPolicy !== 'fresh') throw new Error(warning); // what it still returns is an older read, or nothing
@@ -50,6 +51,51 @@ export function loginBan(provider: string, login: string | null, nowMs = Date.no
   if (!ban) return null;
   return login ? `${provider}:${login} banned by ${ban.by} until ${ban.until.slice(0, 16)}Z — ${ban.why}`
     : `${provider}: nobody knows which account this login is, and ${ban.scope} is banned until ${ban.until.slice(0, 16)}Z`;
+}
+
+const EXCEPTION_MAX_MS = 7 * 86_400_000; // not-policy: the ceiling of one exception, part of its meaning
+/** Is every field there and right, counted from when it was written? Whether its time has passed is the reader's question. */
+export function validBanException(x: unknown, writtenAtMs: number): x is BanException {
+  if (!x || typeof x !== 'object') return false;
+  const e = x as Partial<Record<keyof BanException, unknown>>;
+  const until = typeof e.until === 'string' ? Date.parse(e.until) : NaN;
+  return e.use === 'relay' && typeof e.model === 'string' && /^claude-[a-z0-9.-]+$/.test(e.model)
+    && until > writtenAtMs && until - writtenAtMs <= EXCEPTION_MAX_MS
+    && typeof e.weeklyPercent === 'number' && e.weeklyPercent > 0 && e.weeklyPercent <= 100;
+}
+
+/** The exception `use` has on this login's ban (null = none, the ban is whole). Only a caller that names its use asks; loginBan never
+ *  reads it. Every ban in force on the login must carry one, so a later plain ban closes it, and the strictest of them holds. An
+ *  exception past its end is still returned: the caller says why it refuses. */
+export function banException(use: BanException['use'], login: string | null, nowMs: number, list: BanList = liveBans): BanException | null {
+  if (!login) return null;
+  let bans: readonly Ban[];
+  try { bans = list(new Date(nowMs)).filter(b => b.scope === `${PROVIDER}:${login}`); } catch { return null; }
+  const all: BanException[] = [];
+  for (const b of bans) {
+    if (!validBanException(b.exception, Date.parse(b.at ?? '')) || b.exception.use !== use || b.exception.model !== (all[0]?.model ?? b.exception.model)) return null;
+    all.push(b.exception);
+  }
+  if (!all.length) return null;
+  return { use, model: all[0]!.model, until: all.map(e => e.until).sort((a, b) => Date.parse(a) - Date.parse(b))[0]!, weeklyPercent: Math.min(...all.map(e => e.weeklyPercent)) };
+}
+
+const READING_MAX_AGE_MS = 15 * 60_000; // not-policy: the oldest measurement an exception is judged on
+/** Why the exception does not admit a new turn at this moment (null = it does). `overage` = a turn on this login was reported as paid. */
+export function exceptionRefusal(e: BanException, now: { nowMs: number; modelRef: string | null; usage: LoginUsage | undefined; overage: boolean }): string | null {
+  if (now.modelRef !== `${PROVIDER}:${e.model}`) return `only ${e.model} may use it, not ${now.modelRef ?? 'an unknown model'}`;
+  if (!(Date.parse(e.until) > now.nowMs)) return `it ended at ${e.until}`;
+  const u = now.usage;
+  if (!u) return 'the weekly share is not known';
+  const age = now.nowMs - u.observedAtMs;
+  if (!(age <= READING_MAX_AGE_MS)) return `the usage reading is ${Math.round(age / 60_000)} min old`;
+  if (now.overage || u.fullSinceMs !== undefined || u.windows.some(w => w.pool === ALL_MODELS && w.usedPercent >= 100)) return 'paid overflow is reported or a window is full';
+  // the week of every model, and the week of the model's own pool where the vendor names one («Sonnet only»)
+  const family = e.model.split('-')[1]!;
+  const week = u.windows.filter(w => w.window === 'week' && (w.pool === ALL_MODELS || w.pool.toLowerCase().includes(family)));
+  if (!week.some(w => w.pool === ALL_MODELS && Number.isFinite(w.usedPercent))) return 'the weekly share is not known';
+  const used = Math.max(...week.map(w => w.usedPercent));
+  return used >= e.weeklyPercent ? `the weekly share is ${used}%, the limit is ${e.weeklyPercent}%` : null;
 }
 
 /** The declared Claude homes of this host (llm/accounts.yaml claude.accounts). */

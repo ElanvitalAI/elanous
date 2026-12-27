@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FU-EDGE-ATELIER-MOTION-TIMELINE-COMPOSE-E1": {
+      "expect": "green",
+      "greenSince": "FU-EDGE-ATELIER-MOTION-TIMELINE-COMPOSE-E1",
+      "reason": "Mixed timeline checks remain green and failed exports show their terminal outcome and reason.",
+      "productFiles": [
+        "release/public-export.yaml"
+      ]
+    }
+  }
+}

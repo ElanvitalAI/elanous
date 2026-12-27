@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45237-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A synthetic recipe result drives a real graph run whose visited kinds and conditional branch are persisted and surfaced on desktop home."
+    }
+  }
+}

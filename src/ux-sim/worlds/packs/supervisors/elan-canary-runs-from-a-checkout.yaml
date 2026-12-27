@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-CANARY-RUNS-FROM-A-CHECKOUT
+    module: src/ux-sim/sim-world/supervisors/elan-canary-runs-from-a-checkout.ts

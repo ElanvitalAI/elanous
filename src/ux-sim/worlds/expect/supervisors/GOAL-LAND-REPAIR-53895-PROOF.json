@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-53895-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Both registered Elan scenarios pass and a simulated train retries with its same-head receipt."
+    }
+  }
+}

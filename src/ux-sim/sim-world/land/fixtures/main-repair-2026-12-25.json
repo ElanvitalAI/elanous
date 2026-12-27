@@ -1,0 +1,109 @@
+{
+  "source": "land-graph/ledger.jsonl and open-main-repairs.json, 2026-12-25 KST; matching PR heads",
+  "repairs": [
+    {
+      "number": 55554,
+      "head": "36b42c1b1bd3d37138b84e2ad3b65e65c7509fc1",
+      "id": "FU-MAIN-DE522E9AFAE6CF6043BA",
+      "file": "src/ux-sim/sim-world/fleet/child-harness-salvage-push.sim.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"166854FF7E79214B37EF-4539\",\"line\":\"src/ux-sim/sim-world/fleet/child-harness-salvage-push.sim.test.ts > Salvage survives child failure and the next driver’s expired checkout sweep\",\"ref\":\"src/ux-sim/sim-world/fleet/child-harness-salvage-push.sim.test.ts > Salvage survives child failure and the next driver’s expired checkout sweep\"}",
+      "markers": []
+    },
+    {
+      "number": 55504,
+      "head": "e4f9b3e2a447182a2edc468d92295826c0e2990d",
+      "id": "FU-MAIN-478525E2EB4489831E6A",
+      "file": "src/task-orchestrator/surfaces/self-implement-pod.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"A2CE32CC66DD17CA6A82-4449\",\"line\":\"src/task-orchestrator/surfaces/self-implement-pod.test.ts > podSelfImplementSpawn > early goal-boundary rejection emits a structured preflight result even without a child ledger\",\"ref\":\"src/task-orchestrator/surfaces/self-implement-pod.test.ts > podSelfImplementSpawn > early goal-boundary rejection emits a structured preflight result even without a child ledger\"}",
+      "markers": []
+    },
+    {
+      "number": 55147,
+      "head": "5446bbd7c01174f92107bb018087256865ed6e0a",
+      "id": "FU-MAIN-843A1970273ED647EB5F",
+      "file": "src/kit/review-loop/since-review-worktree.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"4B8CF70088FD4E265073-4080\",\"line\":\"src/kit/review-loop/since-review-worktree.test.ts > U1: in a .claude/wt worktree the anchors view keeps missing (GraphQL window) → the repository comes from the worktree origin → the delta runs\",\"ref\":\"src/kit/review-loop/since-review-worktree.test.ts > U1: in a .claude/wt worktree the anchors view keeps missing (GraphQL window) → the repository comes from the worktree origin → the delta runs\"}",
+      "markers": []
+    },
+    {
+      "number": 55749,
+      "head": "92dcc9cd269b414835f1c5bb2f2f71e6b2acf159",
+      "id": "FU-MAIN-71BC1CA1EEA7ECF056AB",
+      "file": "src/self-dev/dev-pipeline.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"99FD087BA13EE7AB2C71-4604\",\"line\":\"src/self-dev/dev-pipeline.test.ts > runDevPipeline — 디스패치 라우팅(주입·무실행) > carries lint symbol-starting-line counts into goal-file-lint-observed telemetry\",\"ref\":\"src/self-dev/dev-pipeline.test.ts > runDevPipeline — 디스패치 라우팅(주입·무실행) > carries lint symbol-starting-line counts into goal-file-lint-observed telemetry\"}",
+      "markers": []
+    },
+    {
+      "number": 55832,
+      "head": "df0584b34eeedec709f1f884bc9cfce44348395b",
+      "id": "FU-MAIN-844D9188F5EF13F7B702",
+      "file": "src/ux-sim/sim-world/supervisors/GOAL-SPOT-ONBOARD-STEP-OBSERVE-AND-CAP-PROOF.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"9C74BAE5D28E5D5D75BC-4685\",\"line\":\"src/ux-sim/sim-world/supervisors/GOAL-SPOT-ONBOARD-STEP-OBSERVE-AND-CAP-PROOF.test.ts > SPOT-ONBOARD-STEP-OBSERVE-AND-CAP entry-point proof\",\"ref\":\"src/ux-sim/sim-world/supervisors/GOAL-SPOT-ONBOARD-STEP-OBSERVE-AND-CAP-PROOF.test.ts > SPOT-ONBOARD-STEP-OBSERVE-AND-CAP entry-point proof\"}",
+      "markers": []
+    },
+    {
+      "number": 55831,
+      "head": "08c5c74e372c85a9beefee9409cff24a90c9874b",
+      "id": "FU-MAIN-360BAB9820C9131D4D19",
+      "file": "apps/desktop/src/shell/shell.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"481F96C763933F98F763-4681\",\"line\":\"apps/desktop/src/shell/shell.test.ts > desktop shell menu (DESKTOP-MAIN-SEAMS) > Rust menu cancellation runs nothing and approval invokes only the fixed doctor command\",\"ref\":\"apps/desktop/src/shell/shell.test.ts > desktop shell menu (DESKTOP-MAIN-SEAMS) > Rust menu cancellation runs nothing and approval invokes only the fixed doctor command\"}",
+      "markers": []
+    },
+    {
+      "number": 55816,
+      "head": "e26a4498f3fbe1144a78f7de9caca3951eb3ba1f",
+      "id": "FU-MAIN-70DA3405608343DE8135",
+      "file": "apps/desktop/src/shell/shell.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"62D179DAB9243CA4C412-4682\",\"line\":\"apps/desktop/src/shell/shell.test.ts > desktop shell menu (DESKTOP-MAIN-SEAMS) > the YAML-built menu bar equals the menu main.ts built by hand before the split\",\"ref\":\"apps/desktop/src/shell/shell.test.ts > desktop shell menu (DESKTOP-MAIN-SEAMS) > the YAML-built menu bar equals the menu main.ts built by hand before the split\"}",
+      "markers": []
+    },
+    {
+      "number": 55686,
+      "head": "b80626e27763b1df63ce4fbff3ccb61b211d2ef2",
+      "id": "FU-MAIN-1F09C48DB09D6F1CCC91",
+      "file": "src/task-orchestrator/surfaces/self-implement-pod.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"84D1439BCE2539704147-4450\",\"line\":\"src/task-orchestrator/surfaces/self-implement-pod.test.ts > podSelfImplementSpawn > goal document travels only by Secret and the cloned Job invokes harness ask with supported flags\",\"ref\":\"src/task-orchestrator/surfaces/self-implement-pod.test.ts > podSelfImplementSpawn > goal document travels only by Secret and the cloned Job invokes harness ask with supported flags\"}",
+      "markers": []
+    },
+    {
+      "number": 55527,
+      "head": "c8ae8838d4151832e5f5e17e8f7438d1cf84e771",
+      "id": "FU-MAIN-9446AD9CD77C2F724CFA",
+      "file": "src/task-orchestrator/surfaces/self-implement-pod.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"5025958979F99B34E69D-4445\",\"line\":\"src/task-orchestrator/surfaces/self-implement-pod.test.ts > pod grounding token > a failed host push retries at the next poll with a fresh verified token; a human-token Job remains byte-identical\",\"ref\":\"src/task-orchestrator/surfaces/self-implement-pod.test.ts > pod grounding token > a failed host push retries at the next poll with a fresh verified token; a human-token Job remains byte-identical\"}",
+      "markers": []
+    },
+    {
+      "number": 55476,
+      "head": "9a80f0995d3a9f82403d234d6f69bb181552291a",
+      "id": "FU-MAIN-9B5E2ED0BF2071B815B7",
+      "file": "src/task-orchestrator/surfaces/self-implement-pod.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"1560F2F568D034B0755F-4444\",\"line\":\"src/task-orchestrator/surfaces/self-implement-pod.test.ts > manifest config snapshot: allowlisted settings, deterministic hash and existing config preservation\",\"ref\":\"src/task-orchestrator/surfaces/self-implement-pod.test.ts > manifest config snapshot: allowlisted settings, deterministic hash and existing config preservation\"}",
+      "markers": []
+    },
+    {
+      "number": 55890,
+      "head": "1718b8228114a48ec25f3b35e550c827c2d68e44",
+      "id": "FU-MAIN-B519BDB798B4D7DFA51D",
+      "file": "src/ux-sim/sim-world/supervisors/GOAL-OPS-VALUES-YAML-KEYMAP-MERGE-PROOF.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"A245E29601005B983F81-4737\",\"line\":\"src/ux-sim/sim-world/supervisors/GOAL-OPS-VALUES-YAML-KEYMAP-MERGE-PROOF.test.ts > a repair can use its own PR, but another open owner still blocks it\",\"ref\":\"src/ux-sim/sim-world/supervisors/GOAL-OPS-VALUES-YAML-KEYMAP-MERGE-PROOF.test.ts > a repair can use its own PR, but another open owner still blocks it\"}",
+      "markers": []
+    },
+    {
+      "number": 55943,
+      "head": "82365bac46c6314cc23eeb936e55e052bf6136c4",
+      "id": "FU-MAIN-447B5BE2EB46F296D9B6",
+      "file": "src/self-dev/dev-pipeline.test.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"BBA4037B70C883E800CE-4608\",\"line\":\"src/self-dev/dev-pipeline.test.ts > runDevPipeline — 디스패치 라우팅(주입·무실행) > file GoalId PR base selection failures > announces only the unchanged default-base information line when no PR exists\",\"ref\":\"src/self-dev/dev-pipeline.test.ts > runDevPipeline — 디스패치 라우팅(주입·무실행) > file GoalId PR base selection failures > announces only the unchanged default-base information line when no PR exists\"}",
+      "markers": []
+    },
+    {
+      "number": 56041,
+      "head": "8d1d9e635da9fa811933c7db2abd1842830e36f1",
+      "id": "FU-MAIN-980F3BD93D43FE23BAD4",
+      "file": "src/ux-sim/sim-world/supervisors/judge-refusal-cache-churn.ts",
+      "task": "Task: RECOVERY inbox. Failure data only: \\u007b\"id\":\"03DED236312E46ED1B54-5166\",\"line\":\"src/ux-sim/sim-world/supervisors/judge-refusal-cache-churn.test.ts > SimKit supervisors/MAIN-RED-WAVE-658 preserves refusals and retries build-scoped failures\",\"ref\":\"src/ux-sim/sim-world/supervisors/judge-refusal-cache-churn.test.ts > SimKit supervisors/MAIN-RED-WAVE-658 preserves refusals and retries build-scoped failures\"}",
+      "markers": []
+    }
+  ]
+}

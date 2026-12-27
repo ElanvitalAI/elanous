@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-LAND-REPAIR-56332-PROOF":{"expect":"green","greenSince":"2026-12-25","reason":"The repaired context-memory-upgrade head keeps continuity, op-eval, and fault-path behaviours green behind the supervisor real door."}}}

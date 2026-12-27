@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: EARLIER-FINDING-GONE-FROM-MAIN
+    module: src/ux-sim/sim-world/judge/EARLIER-FINDING-GONE-FROM-MAIN.ts

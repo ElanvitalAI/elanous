@@ -1,0 +1,5 @@
+schema: 1
+world: gate
+scenarios:
+  - id: REMOTE-GATE-SUPERVISOR-ORPHAN
+    module: src/ux-sim/sim-world/gate/REMOTE-GATE-SUPERVISOR-ORPHAN.ts

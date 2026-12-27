@@ -6,22 +6,29 @@ import { runDrill } from '../../../kit/chaos-drill/executor.js';
 import { join } from 'node:path';
 import { runAudit, readAudits } from '../../../kit/landing-audit/live.js';
 import { cardAssignments } from '../../../kit/immune/card-ownerless.js';
-import { loadLiaisonMap } from '../../../kit/liaison/index.js';
+import type { Actor, LiaisonEvent } from '../../../kit/liaison/index.js';
 import { MsgStore } from '../../../msg/msg-store.js';
 import type { SimWorldScenario } from '../types.js';
 
 export function checkFaults(root: string): string[] {
+  const probe = spawnSync(process.execPath, [join(import.meta.dir, 'COREFIX-49682-fixture.ts'), root], { encoding: 'utf8' });
+  if (probe.status !== 0) return [`fixture: expected successful execution, observed ${probe.stderr || `exit ${probe.status}`}`];
+  try { return JSON.parse(probe.stdout.trim()) as string[]; }
+  catch (e) { return [`fixture: expected JSON result, observed ${String(e)}`]; }
+}
+
+export function checkFaultsWithFixture(root: string, actors: Map<string, Actor>, events: LiaisonEvent[]): string[] {
   const failures: string[] = [];
   const check = (part: string, expected: unknown, actual: unknown) => {
     if (JSON.stringify(expected) !== JSON.stringify(actual)) failures.push(`${part}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(actual)}`);
   };
   const now = Date.parse('2026-12-21T12:00:00Z');
   const card = { at: new Date(now).toISOString(), event: 'card', pr: 907, head: 'a'.repeat(40), cls: 'corefix-49682', body: 'first', to: [] };
-  const map = loadLiaisonMap()!;
-  const actor = map.actors.get('COS')!;
-  const event = { match: /^corefix-49682$/, owner: 'COS' } as (typeof map.events)[number];
-  map.events.unshift(event);
-  const runCase = (name: string, cards: object[], fn: (state: string, tick: () => void, mail: MsgStore) => void) => {
+  const actor = actors.get('COS');
+  if (!actor) throw new Error('COS actor missing from liaison map');
+  const event = { kind: 'corefix-49682', match: /^corefix-49682$/, owner: 'COS', subscribers: [], also: [], ownerDeclared: null, declaredSubscribers: null } satisfies LiaisonEvent;
+  events.unshift(event);
+  const runCase = (name: string, cards: readonly object[], fn: (state: string, tick: () => void, mail: MsgStore) => void) => {
     const state = join(root, name); mkdirSync(join(state, 'land-graph'), { recursive: true });
     writeFileSync(join(state, 'land-graph', 'ledger.jsonl'), cards.map(r => JSON.stringify(r)).join('\n') + '\n');
     const mail = new MsgStore(join(state, 'mail.db'), { addressBook: null, cosDoor: null, batonDir: null, incidentStateRoot: null, readers: null });
@@ -54,18 +61,18 @@ export function checkFaults(root: string): string[] {
     });
     for (const [name, cards] of [['empty', []], ['unavailable', [card]]] as const) {
       runCase(name, cards, (state, tick) => {
-        map.actors.delete('COS');
+        actors.delete('COS');
         try { tick(); check(`${name} audit`, 1, readAudits(state).length); check(`${name} assignments`, 0, cardAssignments(state).length); }
-        finally { map.actors.set('COS', actor); }
+        finally { actors.set('COS', actor); }
         if (cards.length) { tick(); check('unavailable retry', 1, cardAssignments(state).length); }
       });
     }
-  } finally { map.actors.set('COS', actor); map.events.splice(map.events.indexOf(event), 1); }
+  } finally { actors.set('COS', actor); events.splice(events.indexOf(event), 1); }
   const probe = spawnSync(process.execPath, [join(import.meta.dir, 'COREFIX-49682-map-probe.ts'), join(root, 'map-probe')], { encoding: 'utf8' });
   try { if (probe.status !== 0) throw new Error(probe.stderr || `exit ${probe.status}`); failures.push(...JSON.parse(probe.stdout.trim())); }
   catch (e) { failures.push(`map probe: expected completed checks, observed ${String(e)}`); }
   const signature = { zone: 'ledger' as const, antigen: 'ledger.card-ownerless', cause: 'empty-owner', target: '907' };
-  const seed = rememberTreatment({ signature, reason: 'ownerless', treatment: { action: 'assign-owner', undo: 'remove-assignment' }, simReplaySha: 'a'.repeat(40) }, { at: new Date(now).toISOString(), eventId: 'success', result: 'success' });
+  const seed = rememberTreatment({ signature, reason: 'ownerless', treatment: { action: 'assign-owner', target: '907', undo: 'remove-assignment' }, simReplaySha: 'a'.repeat(40) }, { at: new Date(now).toISOString(), eventId: 'success', result: 'success' });
   const initial = recall(signature, [seed], loadMemoryPolicy(), now);
   check('E1 initial grade', 'auto', initial.kind === 'hit' ? initial.row.body.grade : initial.kind);
   const falsePositives = [1, 2].map(n => reinforce(seed.key, { at: new Date(now + n * 1000).toISOString(), eventId: `false-${n}`, result: 'false-positive' }));

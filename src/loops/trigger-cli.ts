@@ -18,6 +18,7 @@ import { writeStdoutJson } from '../cli/stdout-json.js';
 import { readDefinitionYaml } from '../definitions/yaml.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { appendLoopLog } from './loop-log.js';
+import { reconcileHostScheduleTriggers } from './host-schedule-migrate.js';
 import { beatSafe } from '../kit/heartbeat/index.js';
 import { defaultConditionProbes, type ConditionProbes } from './trigger-conditions.js';
 import { liveOutcomeProbes } from './outcome-alarms.js';
@@ -26,14 +27,17 @@ import { clockTooFast } from './trigger-lateness.js';
 import { loadTriggerHealthPolicy } from './trigger-memo.js';
 import { triggerCadenceMs, changeTrigger, listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
   memoCaps, shippedTriggerFiles, refillable, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, triggerSourceIdentity, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
-import { classifyReserve, loadRunTimeoutPolicy, pinnedGraphPath, triggerGroupSummary, pinRoot, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
+import { classifyReserve, loadRunTimeoutPolicy, pinnedGraphPath, triggerGroupSummary, pinRoot, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
 import { triggerTickSchedule } from './schedule-due.js';
 import { memoSkipCounts } from './trigger-ledger-read.js';
 import { incident } from './trigger-accountability.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js';
+import { verifiedGreenMain } from './rail-landing.js';
 import { installPrefixOf } from '../version/stale-install.js';
 import { debug } from '../debug/log.js';
+import { acquireLockAsync } from '../storage/file-lock.js';
+import { stepBudget, type StepBudget } from './step-budget.js';
 import { currentTriggerRoot } from './trigger-install-paths.js';
 import { scheduledGraphPath, scheduledRunsRoot } from './scheduled-runs-root.js';
 import { spawnSync } from 'node:child_process';
@@ -64,6 +68,28 @@ export const TRIGGER_TICK_MARKER = `elanous-loop=${TRIGGER_TICK_LOOP_ID}`;
 /** Source: condition triggers (retro «by :15», idle ≥ 10 min) need a few-minute evaluation grain; every 2 min keeps
  *  edge latency ≤ 2 min with one short bun start per tick and no resident daemon (대표 11-25 condition triggers). */
 export const TRIGGER_TICK_CRON = `*/${triggerTickSchedule.periodMin} * * * *`;
+
+type InstallNowFields = Record<string, string | number | boolean>;
+
+const INSTALL_NOW_MESSAGE = /(?:\binstall\s+now\b|\bnow\s+install\b|지금\s*설치)/iu;
+
+/** Convert an authenticated chat/Telegram install-now message into the rail event consumed by landing. */
+export function prepareInstallNowEvent(root: string, topic: string, fields: InstallNowFields): { topic: string; fields: InstallNowFields } | null {
+  const text = [fields.message, fields.text, fields.why].find(value => typeof value === 'string') as string | undefined;
+  if (!text || !INSTALL_NOW_MESSAGE.test(text)) return { topic, fields };
+  const source = String(fields.source ?? fields.channel ?? '').toLowerCase();
+  const actor = String(fields.actor ?? '').toUpperCase();
+  const verified = fields.verified === true || fields.ceo_verified === true || fields.identity_verified === true;
+  const isCeo = actor === 'CEO' && verified && (source === 'chat' || source === 'telegram');
+  if (topic === 'rail.now' && !isCeo) throw new Error('rail.now refused: install-now message is not a verified CEO chat or Telegram message');
+  if (!isCeo) return { topic, fields };
+  const expectedSha = verifiedGreenMain(root);
+  if (!expectedSha) return null;
+  return {
+    topic: 'rail.now',
+    fields: { ...fields, actor: 'CEO', ceo_verified: true, source, why: 'install now', expected_sha: expectedSha },
+  };
+}
 
 async function output(value: unknown, json: boolean): Promise<void> {
   if (json) await writeStdoutJson(JSON.stringify(value) + '\n');
@@ -212,7 +238,7 @@ function selfStartIso(proc: TickLockProcess): string | null {
  * TRIGGER-TICK-NONBLOCKING: the live launcher — the package root pinned ONCE for this tick (realpath: an install's `current`
  * → versions/<sha>), detached `eln loop trigger run-launch <runId>` children from that pinned bin, exact-PID liveness and stop.
  */
-export function liveLauncher(root: string, stateRoot: string): TriggerLauncher {
+export function liveLauncher(root: string, stateRoot: string, groupDeps?: import('./tick-own-group.js').OwnGroupDeps): TriggerLauncher {
   const pinned = pinRoot(currentTriggerRoot(root));
   const runs = scheduledRunsRoot(stateRoot, pinned);
   // Only ticks collecting a previously launched process need the process probe.
@@ -228,8 +254,8 @@ export function liveLauncher(root: string, stateRoot: string): TriggerLauncher {
         const warm = from && from === pinned && offerTick(pinned, stateRoot, launch);
         if (warm) return warm;
       } catch (error) { console.warn('resident tick handoff unavailable', error); }
-      return spawnRunLaunch(from ?? root, stateRoot, launch.runId,
-        tickLoadPolicy(undefined, { stateRoot }).stages.get(launch.graphId)?.ownCpuGroup ? launch.graphId : undefined);
+      return spawnTick(from ?? root, stateRoot, ['run-launch', launch.runId],
+        tickLoadPolicy(undefined, { stateRoot }).stages.get(launch.graphId)?.ownCpuGroup ? launch.graphId : undefined, groupDeps);
     },
     // TRIGGER-LAUNCH-CAP: this host's load1 ⊕ cores for the per-tick shed (run_concurrency.per_tick.shed)
     load: () => ({ load1: loadavg()[0] ?? null, ncpu: availableParallelism?.() ?? cpus().length }),
@@ -401,17 +427,21 @@ export function organHqHere(): boolean {
  * the same tab · 대표 11-26 11:1x). Per-loop «↻ <id>» tabs it opened before and stale list tabs are closed. Children carry this universe's
  * stamp (spawnElanousSync), so a test universe never reaches the production els server. Idempotent.
  */
-export async function reconcileLoopTabs(root: string, stateRoot: string, opts: { dryRun?: boolean; els?: LoopTabsEls; policyPath?: string; /** OP-ELAN-VIEW-FU: the organ-view pack (null = no organ views · sims) */ organViewPolicyPath?: string | null; /** OP-ORGAN-TAB-HQ-ONLY: is this host the active HQ (default = the world ledger · organHqHere) */ hqHere?: boolean } = {}): Promise<LoopTabsResult> {
+export async function reconcileLoopTabs(root: string, stateRoot: string, opts: { dryRun?: boolean; els?: LoopTabsEls; policyPath?: string; /** OP-ELAN-VIEW-FU: the organ-view pack (null = no organ views · sims) */ organViewPolicyPath?: string | null; /** OP-ORGAN-TAB-HQ-ONLY: is this host the active HQ (default = the world ledger · organHqHere) */ budget?: StepBudget; hqHere?: boolean } = {}): Promise<LoopTabsResult> {
   const { spawnElanousSync } = await import('../instance/spawn-elanous.js');
   const { loadOrgMap } = await import('../org/org-map.js');
   const { loadLoopTabsPolicy, loopTabsPolicyPath, loopTabsTarget, loopsBySeat, loopsListTitle, planLoopTabs, triggersListTitle } = await import('../els/loop-agents.js');
   // LOOP-TABS-IN-SUP — the space comes from graphs/policies/loop-tabs.yaml (read before any els change: a bad pack changes nothing).
   const policy = loadLoopTabsPolicy(opts.policyPath ?? loopTabsPolicyPath(root));
+  const budget = opts.budget ?? stepBudget(policy.passBudgetMs);
   const db = openTriggerRegistry(stateRoot, root);
   const agents = (() => { try { return listTriggers(db).map((row) => ({ id: row.graphId, owner: row.owner, stage: row.stage, lastStatus: row.lastStatus, lastAt: row.lastAt })); } finally { db.close(); } })();
   const bySeat = loopsBySeat(agents, loadOrgMap().org.duties);
   const bin = join(root, 'bin', 'elanous.mjs');
-  const els: LoopTabsEls = opts.els ?? ((args: string[]) => spawnElanousSync(['side', ...args], { bin, stateDir: stateRoot, encoding: 'utf8', timeout: 20_000 }) as { status: number | null; stdout: string; stderr: string });
+  const els: LoopTabsEls = opts.els ?? ((args: string[]) => spawnElanousSync(['side', ...args], { bin, stateDir: stateRoot, encoding: 'utf8', timeout: budget.timeout(20_000) }) as { status: number | null; stdout: string; stderr: string });
+  // Every change asks the clock first, so a pass out of time starts nothing more; what it left is named for the next one.
+  const change = (args: string[]) => (budget.left() <= 0 ? { status: null, stdout: '', stderr: 'left for the next pass (out of time)' } : els(args));
+  const why = (r: { stderr: string }): string => r.stderr?.trim() || 'no answer in time';
   const listed = els(['ls']);
   let panes: { tab: string; title: string; workspace: string; address?: string; state?: string }[] = [];
   let workspaces: { id?: string; name?: string }[] = [];
@@ -485,23 +515,35 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   const views = { open: [...loopViews.open, ...organViews.open], close: [...loopViews.close, ...organViews.close] };
   const organCwd = new Map(organs.map((d) => [ov.organViewTarget(d), d.gitCwd && existsSync(d.gitCwd) ? d.gitCwd : root]));
   const viewDone: string[] = [];
+  const left: string[] = [];
   if (!opts.dryRun) {
-    for (const one of views.close) { const r = els(['tab', 'close', '--yes', one.tab]); viewDone.push(`close view ${one.agent} ${r.status === 0 ? 'ok' : r.stderr.trim()}`); }
-    for (const one of views.open) {
-      const r = els(['new', '--ws', one.ws, '--cwd', organCwd.get(one.agent) ?? root, '--title', one.title, '--', process.execPath, bin, 'loop', 'view', one.agent, '--state-root', stateRoot]);
-      viewDone.push(`open view ${one.title} in ${one.ws} ${r.status === 0 ? 'ok' : r.stderr.trim()}`);
+    // LOOP-TABS-KEEP-LIVE-TABS: one agent at a time, close then open. A close that failed (at load 90 most timed out) opens nothing
+    // beside the tab that is still there — on 12-25 that left nine screens twice — and a pass out of time starts no further agent.
+    for (const agent of new Set([...views.close, ...views.open].map((v) => v.agent))) {
+      if (budget.left() <= 0) { left.push(`view ${agent}`); continue; }
+      let closed = true;
+      for (const one of views.close.filter((v) => v.agent === agent)) {
+        const r = change(['tab', 'close', '--yes', one.tab]);
+        closed &&= r.status === 0;
+        viewDone.push(`close view ${agent} ${r.status === 0 ? 'ok' : why(r)}`);
+      }
+      const one = views.open.find((v) => v.agent === agent);
+      if (!one) continue;
+      if (!closed) { left.push(`view ${agent} (its old tab did not close)`); continue; }
+      const r = change(['new', '--ws', one.ws, '--cwd', organCwd.get(one.agent) ?? root, '--title', one.title, '--', process.execPath, bin, 'loop', 'view', one.agent, '--state-root', stateRoot]);
+      viewDone.push(`open view ${one.title} in ${one.ws} ${r.status === 0 ? 'ok' : why(r)}`);
     }
     // a kept organ tab still titled the old way («★ OP 엘란(기관)») takes the organ's plain name in place (tab id unchanged)
     // LEAD-NAMES-CANONICAL: a kept loop view tab still titled by its old address takes the lead name in place (tab id unchanged · no close)
     for (const a of agentDecls) {
       const title = known.get(a.id);
       const kept = title ? localPanes.find((p) => p.state !== 'exited' && lv.loopViewPaneAgent(p.command) === a.id && p.tab && p.title && p.title.trim() !== title && (() => { try { return formerTitles(a.address).includes(p.title!.trim()); } catch { return p.title!.trim() === a.address; } })() && !views.close.some((c) => c.tab === p.tab)) : undefined;
-      if (kept && title) { const r = els(['rename', 'tab', kept.tab!, title]); viewDone.push(`rename view ${a.id} → ${title} ${r.status === 0 ? 'ok' : r.stderr.trim()}`); }
+      if (kept && title) { const r = change(['rename', 'tab', kept.tab!, title]); viewDone.push(`rename view ${a.id} → ${title} ${r.status === 0 ? 'ok' : why(r)}`); }
     }
     for (const d of organs) {
       const target = ov.organViewTarget(d); const title = ov.organTabTitle(d);
       const kept = localPanes.find((p) => p.state !== 'exited' && lv.loopViewPaneAgent(p.command) === target && p.tab && p.title && p.title.trim() !== title && !views.close.some((c) => c.tab === p.tab));
-      if (kept) { const r = els(['rename', 'tab', kept.tab!, title]); viewDone.push(`rename view ${target} → ${title} ${r.status === 0 ? 'ok' : r.stderr.trim()}`); }
+      if (kept) { const r = change(['rename', 'tab', kept.tab!, title]); viewDone.push(`rename view ${target} → ${title} ${r.status === 0 ? 'ok' : why(r)}`); }
     }
   }
   // The declared space must exist before anything closes — a missing space throws (named) and no tab changes.
@@ -510,24 +552,37 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   const plan = planLoopTabs({ loops: readAgents(root).length, triggers }, panes, loopTabsTarget(policy.space, workspaces));
   const done: string[] = [];
   if (!opts.dryRun) {
-    for (const one of plan.close) { const r = els(['tab', 'close', '--yes', one.tab]); done.push(`close ${one.id} ${r.status === 0 ? 'ok' : r.stderr.trim()}`); }
+    let closed = true;
+    for (const one of plan.close) { const r = change(['tab', 'close', '--yes', one.tab]); closed &&= r.status === 0; done.push(`close ${one.id} ${r.status === 0 ? 'ok' : why(r)}`); }
     for (const one of plan.rename ?? []) {
-      const r = els(['rename', 'tab', one.tab, one.title]);
-      done.push(`rename ${one.kind} (${one.count}) tab ${one.tab} ${r.status === 0 ? 'ok' : r.stderr.trim()}`);
+      const r = change(['rename', 'tab', one.tab, one.title]);
+      done.push(`rename ${one.kind} (${one.count}) tab ${one.tab} ${r.status === 0 ? 'ok' : why(r)}`);
     }
     for (const one of plan.open) {
+      if (!closed) { left.push(`${one.kind} (an old tab did not close)`); continue; }
       const title = one.kind === 'loops' ? loopsListTitle(one.count) : triggersListTitle(one.count);
-      const r = els(['new', '--ws', one.ws, '--cwd', root, '--title', title, '--', process.execPath, bin, 'loop', 'trigger', one.kind, one.space, '--state-root', stateRoot]);
-      done.push(`open ${one.kind} (${one.count}) in ${one.space} ${r.status === 0 ? 'ok' : r.stderr.trim()}`);
+      const r = change(['new', '--ws', one.ws, '--cwd', root, '--title', title, '--', process.execPath, bin, 'loop', 'trigger', one.kind, one.space, '--state-root', stateRoot]);
+      done.push(`open ${one.kind} (${one.count}) in ${one.space} ${r.status === 0 ? 'ok' : why(r)}`);
     }
   }
-  return { ...plan, done: [...viewDone, ...done], ...(views.open.length || views.close.length ? { views } : {}) };
+  return { ...plan, done: [...viewDone, ...done, ...left.map((one) => `left for the next pass: ${one}`)], ...(views.open.length || views.close.length ? { views } : {}) };
 }
 
-/** After a registry change: reconcile, never failing the command (no els server = nothing to do; logged to stderr). */
+/** LOOP-TABS-KEEP-LIVE-TABS: the pass runs on its own. Screens to look at must not hold the install that asked (12-25: 12 min of `trigger-register`). */
+export async function startLoopTabsPass(root: string, stateRoot: string): Promise<number | undefined> {
+  try {
+    const { spawnElanous } = await import('../instance/spawn-elanous.js');
+    const child = spawnElanous(['loop', 'trigger', 'tabs', '--state-root', stateRoot], { bin: join(root, 'bin', 'elanous.mjs'), stateDir: stateRoot, stdio: 'ignore', detached: true });
+    child.on('error', (error) => { debug.log('loops.loop-tabs', 'start-failed', { error: String(error).slice(0, 200) }, { level: 'warn' }); });
+    child.unref();
+    return child.pid;
+  } catch (error) { process.stderr.write(`loop tabs: ${error instanceof Error ? error.message : String(error)}\n`); return undefined; }
+}
+
+/** After a registry change: start a reconcile pass, never failing or holding the command. */
 async function reconcileLoopTabsQuietly(root: string, stateRoot: string): Promise<void> {
   if (process.env.NODE_ENV === 'test') return;   // unit runs never spawn an els child
-  try { await reconcileLoopTabs(root, stateRoot); } catch (error) { process.stderr.write(`loop tabs: ${error instanceof Error ? error.message : String(error)}\n`); }
+  await startLoopTabsPass(root, stateRoot);
 }
 
 /** LOOP-LIST-BY-SUPERVISOR: render the SUP supervisor-tree screen from the real trigger registry + repo ownership declarations. */
@@ -690,6 +745,14 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
             return [];
           }
         });
+        if (installPass) {
+          const reconciled = reconcileHostScheduleTriggers(db, [...known.values()], { root, ...(deps.now ? { now: deps.now() } : {}) });
+          for (const u of reconciled.updated) {
+            known.set(u.graphId, u.row);
+            results.push({ graphId: u.graphId, created: false, updated: true, stage: u.row.stage, trigger: u.row.cron ?? 'condition', owner: u.row.owner, supervisor: u.supervisor });
+          }
+          refused.push(...reconciled.refused);
+        }
         if (installPass) {
           // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB ③: the pass leaves its counts (the rail's done-mark attaches them to rail.done) —
           // «rejected M» stays visible on every rail, and `rejectedSince` carries the first pass of an unbroken M>0 streak.
@@ -968,7 +1031,17 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .option('--dry-run').option('--state-root <dir>').option('--json')
     .action((opts: { dryRun?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
+      // One pass at a time: an els start and an install both ask, and two passes over one listing open every screen twice.
+      const lock = opts.dryRun ? undefined : await (async () => {
+        const path = join(stateRoot, 'els', 'loop-tabs.lock');
+        mkdirSync(dirname(path), { recursive: true });
+        try { return await acquireLockAsync(path, { breakDeadHolder: true, maxTries: 3 }); } // not-policy: tries that clear a dead holder's lock, not a wait
+        catch { return null; }
+      })();
+      if (lock === null) { debug.log('loops.loop-tabs', 'pass-skipped', { why: 'another pass is running' }); console.log('loop tabs: another pass is running'); return; }
+      try {
       const result = await reconcileLoopTabs(root, stateRoot, { dryRun: !!opts.dryRun, ...(deps.els ? { els: deps.els } : {}), ...(deps.hqHere !== undefined ? { hqHere: deps.hqHere } : {}) });
+      debug.log('loops.loop-tabs', 'pass', { dryRun: !!opts.dryRun, done: result.done });
       if (opts.json) { await output(result, true); return; }
       for (const one of result.open) console.log(`open\t${one.space}\t${one.kind === 'loops' ? '↻ loops' : '⏱ triggers'} (${one.count})`);
       for (const one of result.rename ?? []) console.log(`rename\t${one.tab}\t${one.title}`);
@@ -977,6 +1050,8 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       for (const one of result.views?.close ?? []) console.log(`close\t${one.tab}\tloop view ${one.agent}`);
       for (const line of result.done) console.log(line);
       if (!result.open.length && !result.close.length && !(result.rename?.length) && !result.views) console.log('loop tabs in sync');
+      } catch (error) { debug.log('loops.loop-tabs', 'pass-failed', { error: String(error).slice(0, 300) }, { level: 'warn' }); throw error; // its stderr goes nowhere when an install started it
+      } finally { lock?.release(); }
     }));
   trigger.command('tick').description('One pass over every registered trigger (nexus beat · crontab safety net)')
     .option('--only <id>').option('--state-root <dir>').option('--json')
@@ -1040,7 +1115,9 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           } catch { /* the parent's record stands */ }
         }
         const graphRoot = tick.launcher?.root ?? pinRoot(root) ?? root;
-        const anomalies = triggerRegistrationAnomalies(graphRoot, listTriggers(db));
+        // The full tick audits all declarations; an isolated row must not repeat that unbounded work.
+        // Null is intentionally distinct from an empty audit result: this pass did not perform the audit.
+        const anomalies = opts.only ? null : triggerRegistrationAnomalies(graphRoot, listTriggers(db));
         const began = Date.now();
         const events = await tickTriggers(db, tick, opts.only ? { only: opts.only } : {});
         if (!opts.only && existsSync(join(root, 'graphs/policies/atelier-storyboard.yaml'))) {
@@ -1070,9 +1147,10 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         // TRIGGER-TICK-LOCK-SPIRAL: a full pass names a non-WAL registry (a long-lived reader blocked the switch) on its line.
         const journal = opts.only ? undefined : registryJournalMode(db);
         // Finish the regular tick before feed graph execution. Feed receipts and dispatch leases dedupe overlapping polls.
-        const report = { at, events, anomalies, ...(pruned ? { pruned } : {}), ...(journal && journal !== 'wal' ? { journal } : {}) };
+        const report = { at, events, anomalies, ...(opts.only ? { anomalyAudit: 'deferred to full tick' } : {}), ...(pruned ? { pruned } : {}), ...(journal && journal !== 'wal' ? { journal } : {}) };
         appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify(report)}\n`, stateRoot);
-        if (!opts.only) beatSafe({ name: 'trigger-tick', saw: events.length, everyMin: 2, last: at, ...(anomalies.length ? { err: `${anomalies.length} unregistered, stale or invalid trigger declaration(s)` } : {}) });
+        if (!opts.only) beatSafe({ name: 'trigger-tick', saw: events.length, everyMin: 2, last: at, ...(anomalies?.length ? { err: `${anomalies.length} unregistered, stale or invalid trigger declaration(s)` } : {}) });
+        if (!opts.only) (require('../kit/watchdog-plane/index.js') as typeof import('../kit/watchdog-plane/index.js')).recordCoreLoopBeatSafe('trigger-tick', { stateRoot, at, saw: events.length, ...(anomalies?.length ? { err: `${anomalies.length} unregistered, stale or invalid trigger declaration(s)` } : {}) });
         if (!opts.only) {
           try { await refillSlots(db, tick, stateRoot, began); }
           catch (error) { appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at: new Date().toISOString(), refillError: error instanceof Error ? error.message : String(error) })}\n`, stateRoot); }
@@ -1092,10 +1170,11 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           }
           appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, ...feedReport })}\n`, stateRoot);
         }
-        await output({ at, events, anomalies, ...feedReport }, !!opts.json);
+        await output({ at, events, anomalies, ...(opts.only ? { anomalyAudit: 'deferred to full tick' } : {}), ...feedReport }, !!opts.json);
       } catch (error) {
         appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at, error: error instanceof Error ? error.message : String(error) })}\n`, stateRoot);
         if (!opts.only) beatSafe({ name: 'trigger-tick', saw: 0, everyMin: 2, last: at, err: error instanceof Error ? error.message : String(error) });
+        if (!opts.only) (require('../kit/watchdog-plane/index.js') as typeof import('../kit/watchdog-plane/index.js')).recordCoreLoopBeatSafe('trigger-tick', { stateRoot, at, saw: 0, err: error instanceof Error ? error.message : String(error) });
         throw error;
       } finally { db.close(); if (lock?.acquired) lock.release(); }
     }));
@@ -1136,8 +1215,13 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         fields[key] = topic === 'rail.now' && ['why', 'actor', 'caller', 'hosts', 'expected_sha', 'urgent_sha'].includes(key) ? v
           : v === 'true' ? true : v === 'false' ? false : v !== '' && Number.isFinite(Number(v)) ? Number(v) : v;
       }
+      const prepared = prepareInstallNowEvent(root, topic, fields);
+      if (!prepared) {
+        await output({ event: null, ticked: [], events: [] }, !!opts.json);
+        return;
+      }
       const ledger = triggerEventLedgerPath(stateRoot);
-      const row = appendTriggerEvent(ledger, topic, fields, now);
+      const row = appendTriggerEvent(ledger, prepared.topic, prepared.fields, now);
       const db = openTriggerRegistry(stateRoot, root);
       try {
         const { triggersForEvent, expandTemplate } = await import('./trigger-registry.js');
@@ -1153,14 +1237,17 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .option('--yes', 'Apply (otherwise preview)').option('--state-root <dir>').option('--json')
     .action((opts: { yes?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
-      const listed = await scheduleManage(deps, { action: 'list' }) as { schedules?: Array<{ id: string; command?: string | null; command_full?: string | null; raw?: string }> };
-      // `command` is truncated to 120 chars in the list view — the marker sits at the end, so read command_full.
-      const existing = (listed.schedules ?? []).filter(row => `${row.command_full ?? row.command ?? ''} ${row.raw ?? ''}`.includes(TRIGGER_TICK_MARKER));
+      const listed = await scheduleManage(deps, { action: 'list' }) as { error?: unknown; schedules?: Array<{ id: string; enabled?: number | boolean; command?: string | null; command_full?: string | null; raw?: string | null }> };
+      if (listed && typeof listed === 'object' && 'error' in listed && listed.error) throw new Error(String(listed.error));
+      const { ticksRegistryOf } = await import('../kit/judge-queue/presence.js');
+      // `command` is truncated to 120 chars in the list view — read `command_full` first, and match by command + state root under any mark.
+      const existing = (listed.schedules ?? []).filter(row => ticksRegistryOf(row, stateRoot, TRIGGER_TICK_MARKER));
       const { getElanousConfigDirOverride } = await import('../elanous-config-dir.js');
       const configDir = deps.configDir ?? getElanousConfigDirOverride();
       const command = triggerTickCommand(root, stateRoot, process.execPath, configDir);
       if (existing.length) {
-        await output({ installed: false, reason: 'already installed (single registration)', ids: existing.map(row => row.id) }, !!opts.json);
+        const lines = existing.map(row => row.raw || row.command_full || row.command || row.id);
+        await output({ installed: false, reason: 'already installed (single registration)', ids: existing.map(row => row.id), lines }, !!opts.json);
         return;
       }
       if (!opts.yes) { await output({ dryRun: true, create: { cron: TRIGGER_TICK_CRON, command }, note: 'Apply with --yes (crontab backup).' }, !!opts.json); return; }

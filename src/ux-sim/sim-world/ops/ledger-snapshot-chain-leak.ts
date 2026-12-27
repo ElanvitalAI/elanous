@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { heapStats } from 'bun:jsc';
 import { LEDGER_TTL_MS, readLocalLlmPolicyEvents, resetLlmDecisionCache } from '../../../kit/resource-facts/llm-decide.js';
 import { readResourceLedgerShared, resetResourceLedgerCache } from '../../../resource-ledger/resource-ledger.js';
+import { latestSlotCapacityPolicy, readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
 const ROWS = 40_000; // 출처: LEDGER-SNAPSHOT-CHAIN-LEAK large enough that one kept copy per read is far above collector noise
@@ -66,6 +67,51 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       appendFileSync(path, `${JSON.stringify({ event: 'llm-override', at, by: 'GUARDIAN', op: 'clear', id: 'ovr-sim', why: 'sim' })}\n`);
       const last = readLocalLlmPolicyEvents(START + (READS + 1) * (LEDGER_TTL_MS + 1));
       if (last.warning || last.events.length !== 1) return fail('policy-row-missed', `${last.events.length} policy rows · ${last.warning ?? 'no warning'}`);
+      ctx.recorder.step('cached-answers-match-full-reread');
+      const comparisonPath = join(ctx.universeRoot, 'comparison-events.jsonl');
+      const policyLine = (id: string): string => `${JSON.stringify({
+        event: 'llm-override', at: '2026-12-23T00:00:00.000Z', by: 'GUARDIAN', op: 'clear', id, why: 'sim',
+      })}\n`;
+      const capacityLine = (capacity: number): string => `${JSON.stringify({
+        event: 'slot-capacity-policy', at: '2026-12-23T00:00:00.000Z', writer: 'RES',
+        policy: { kind: 'host', host: 'sim-host', capacity },
+      })}\n`;
+      writeFileSync(comparisonPath, Array.from({ length: ROWS }, (_, i) => row(i)).join('')
+        + policyLine('first') + capacityLine(2));
+      process.env.RESOURCE_FACTS_LEDGER = comparisonPath;
+      const comparisonOld: WeakRef<object>[] = [];
+      let cachedPolicies = '';
+      let cachedCapacity = '';
+      const comparisonRead = (read: number): string | null => {
+        appendFileSync(comparisonPath, read === 50 ? capacityLine(5) : read === 100 ? policyLine('second') : row(ROWS + read));
+        const policies = readLocalLlmPolicyEvents(START + read * (LEDGER_TTL_MS + 1));
+        const snapshot = readResourceLedgerShared(comparisonPath);
+        comparisonOld.push(new WeakRef(snapshot));
+        cachedPolicies = JSON.stringify(policies.events);
+        cachedCapacity = JSON.stringify(latestSlotCapacityPolicy(snapshot, 'host', 'sim-host'));
+        return policies.warning;
+      };
+      for (let read = 0; read < READS; read++) {
+        const warning = comparisonRead(read);
+        if (warning) return fail('comparison-read', `expected no warning; observed ${warning}`);
+        if (read % 20 === 0) await Bun.sleep(0);
+      }
+      await heldBytes();
+      const comparisonAlive = comparisonOld.filter(ref => ref.deref()).length;
+      if (comparisonAlive > READS / 10)
+        return fail('comparison-snapshots-kept', `expected at most ${READS / 10} snapshots alive; observed ${comparisonAlive} of ${comparisonOld.length}`);
+      const full = readResourceLedger(comparisonPath);
+      const fullPolicies = JSON.stringify(full.filter(event => event.event === 'llm-override' || event.event === 'llm-state'));
+      const fullCapacity = JSON.stringify(latestSlotCapacityPolicy(full, 'host', 'sim-host'));
+      const expectedPolicies = JSON.stringify([
+        { event: 'llm-override', at: '2026-12-23T00:00:00.000Z', by: 'GUARDIAN', op: 'clear', id: 'first', why: 'sim' },
+        { event: 'llm-override', at: '2026-12-23T00:00:00.000Z', by: 'GUARDIAN', op: 'clear', id: 'second', why: 'sim' },
+      ]);
+      const expectedCapacity = JSON.stringify({ kind: 'host', host: 'sim-host', capacity: 5 });
+      if (cachedPolicies !== expectedPolicies || fullPolicies !== expectedPolicies)
+        return fail('policy-reread-mismatch', `expected ${expectedPolicies}; cached ${cachedPolicies}; full reread ${fullPolicies}`);
+      if (cachedCapacity !== expectedCapacity || fullCapacity !== expectedCapacity)
+        return fail('capacity-reread-mismatch', `expected ${expectedCapacity}; cached ${cachedCapacity}; full reread ${fullCapacity}`);
       return { ok: true };
     } finally {
       if (before === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = before;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CASE-NAMES-ITS-SUSPECT-REST-U1": {
+      "expect": "green",
+      "greenSince": "CASE-NAMES-ITS-SUSPECT-REST-U1",
+      "reason": "Mass failure cases name the landing PR or newer installed build on a server across two seeds, and timed-out searches leave the case open."
+    }
+  }
+}

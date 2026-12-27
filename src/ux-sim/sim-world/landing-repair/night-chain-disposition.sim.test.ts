@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ afterEach(() => {
 
 describe('LAND-REPAIR-41102-1 night-chain disposition', () => {
   test('current checkout nightly-condense.yaml and graph-yaml.ts evaluate as repair-required against PR #41102 intent', () => {
-    const nightlyYaml = readFileSync(join(REPO_ROOT, 'graphs/context/nightly-condense.yaml'), 'utf8');
+    const nightlyYaml = oldFormText(readFileSync(join(REPO_ROOT, 'graphs/context/nightly-condense.yaml'), 'utf8'), join(REPO_ROOT, 'graphs/context/nightly-condense.yaml'));
     const mainSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
     const emitsProbe = parseGraphTemplateYaml(
       `${nightlyYaml}\n`.replace('  trigger:', '  emits: [context.condensed]\n  trigger:'),
@@ -85,7 +86,7 @@ describe('LAND-REPAIR-41102-1 night-chain disposition', () => {
     expect(probeMergeTreeConflicts(repo, mainSha, mainSha)).toEqual([]);
     const result = evaluateNightChainDisposition({
       mainSha,
-      nightlyCondenseYaml: readFileSync(join(repo, 'graphs/context/nightly-condense.yaml'), 'utf8'),
+      nightlyCondenseYaml: oldFormText(readFileSync(join(repo, 'graphs/context/nightly-condense.yaml'), 'utf8'), join(repo, 'graphs/context/nightly-condense.yaml')),
       hasDocopsGraph: true,
       hasGraphYamlEmitsSupport: true,
       mergeConflicts: [],

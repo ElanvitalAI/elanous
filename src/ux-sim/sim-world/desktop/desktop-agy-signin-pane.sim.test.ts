@@ -17,6 +17,7 @@ test('DESKTOP-AGY-SIGNIN-PANE emits the completed URL after a slow split inside 
       recorder: createSimWorldRecorder({ dir: universeRoot, world, engine, seed, scenario: scenario!.id }),
       random: () => 0,
       device: (id) => { throw new Error(`Unexpected device: ${id}`); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     });
     expect(outcome).toEqual({ ok: true });
   } finally {

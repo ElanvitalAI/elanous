@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-52499-PROOF": {
+      "expect": "green",
+      "reason": "The SC-079 proof walks all four rebuilt scenes and their retained boundary checks.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ACTOR-EVENT-LOG-ONE": {
+      "expect": "green",
+      "greenSince": "ACTOR-EVENT-LOG-ONE",
+      "reason": "Canonical worker_watch seq 1..5, reconnect replay 4..5, world-ledger fold parity, 1:1 pane-event & browser receipt adapters, 0 context-bus raw events."
+    }
+  }
+}

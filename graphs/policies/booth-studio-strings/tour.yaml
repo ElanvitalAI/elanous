@@ -68,7 +68,7 @@ locales:
     tour.export.props: "3D 소품 GLB"
     tour.export.project: "프로젝트 파일"
     tour.download: "내보내기 · 파일 {count}개"
-    tour.running.none: "지금 렌더는 이 PC의 three.js로 돕니다"
+    tour.running.none: "지금 렌더는 이 컴퓨터의 three.js로 돕니다"
     tour.running.apiKey: "지금 렌더는 three.js, 영상은 Higgsfield 내 키로 돕니다"
     tour.running.subscription: "지금 렌더는 three.js, 영상은 Higgsfield 내 구독으로 돕니다"
     tour.running.seat: "지금 렌더는 three.js, 영상은 실습 크레딧으로 돕니다"

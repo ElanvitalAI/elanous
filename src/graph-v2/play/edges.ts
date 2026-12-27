@@ -83,8 +83,21 @@ export function generateEdgeScenarios(yaml: string, set: PlayAssumptionSet, opts
     // One seeded shuffle per lap over the pool: every pair appears once before any repeats.
     const lap = [...pool];
     for (let i = lap.length - 1; i > 0; i--) { const j = Math.floor(next() * (i + 1)); [lap[i], lap[j]] = [lap[j]!, lap[i]!]; }
-    for (const pick of lap) {
+    const picked = new Set<number>();
+    if (out.length === 0 && opts.count >= policy.edges.axes.length) {
+      for (const axis of policy.edges.axes) {
+        const idx = lap.findIndex((item, i) => !picked.has(i) && item.axis === axis);
+        if (idx >= 0) {
+          picked.add(idx);
+          const pick = lap[idx]!;
+          const rowSeed = Math.floor(next() * 0x7fffffff);
+          out.push({ id: `${pick.axis}:${pick.target}#${out.length + 1}`, seed: rowSeed, axis: pick.axis, target: pick.target, set: applyAxis(set, pick.axis, pick.target, policy, rowSeed) });
+        }
+      }
+    }
+    for (const [idx, pick] of lap.entries()) {
       if (out.length >= opts.count) break;
+      if (picked.has(idx)) continue;
       const rowSeed = Math.floor(next() * 0x7fffffff);
       out.push({ id: `${pick.axis}:${pick.target}#${out.length + 1}`, seed: rowSeed, axis: pick.axis, target: pick.target, set: applyAxis(set, pick.axis, pick.target, policy, rowSeed) });
     }
@@ -131,6 +144,7 @@ export async function runEdgeScenarios(input: {
   readonly recipes?: string;
   /** COEVO-WEAVE-RECIPE-GRAPH: recorded screen brains for `computer-use.run@1` nodes — each edge Play replays them (dry-run · input 0). */
   readonly screenRecordings?: readonly ScreenRecording[];
+  readonly requireStandIns?: boolean;
 }): Promise<EdgeReport> {
   const policy = input.policy ?? loadWeavePlayPolicy();
   const scenarios = generateEdgeScenarios(input.yaml, input.set, { count: input.count, seed: input.seed, policy });
@@ -142,7 +156,8 @@ export async function runEdgeScenarios(input: {
     let out: Awaited<ReturnType<typeof playWeave>>;
     try {
       out = await playWeave({ yaml: input.yaml, root: input.root, setOverride: scenario.set, playId, policy, by: 'edge-gen', ...(input.recipes !== undefined ? { recipes: input.recipes } : {}),
-        ...(input.screenRecordings ? { screenRecordings: input.screenRecordings } : {}) });
+        ...(input.screenRecordings ? { screenRecordings: input.screenRecordings } : {}),
+        ...(input.requireStandIns !== undefined ? { requireStandIns: input.requireStandIns } : {}) });
     } catch (error) {
       out = { ok: false, error: `play-threw: ${error instanceof Error ? error.message : String(error)}` };
     }

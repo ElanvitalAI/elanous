@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: TEST-PB-C1
+    module: src/ux-sim/sim-world/desktop/TEST-PLAYBOOKS-PAGE.ts
+  - id: TEST-PB-C2
+    module: src/ux-sim/sim-world/desktop/TEST-PLAYBOOKS-PAGE.ts

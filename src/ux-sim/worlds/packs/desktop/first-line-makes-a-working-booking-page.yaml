@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: FIRST-LINE-MAKES-A-WORKING-BOOKING-PAGE
+    module: src/ux-sim/sim-world/desktop/FIRST-LINE-MAKES-A-WORKING-BOOKING-PAGE.ts

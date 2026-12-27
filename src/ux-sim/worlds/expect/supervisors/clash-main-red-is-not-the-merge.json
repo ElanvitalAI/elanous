@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-MAIN-RED-IS-NOT-THE-MERGE": {
+      "expect": "green",
+      "reason": "The shipped clash solver accepts a named red on main and records it, refuses merge-only reds, and does not push when main cannot be measured",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

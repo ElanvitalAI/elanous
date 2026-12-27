@@ -4,11 +4,14 @@ import { join } from 'node:path';
 import { BrainDoor, type DoorFacts, type DoorIo } from '../../../kit/brain-door/index.js';
 import { tailBrainFacts } from '../../../kit/brain-door/ledger.js';
 import { accountPinFor, loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, readLedger, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { classifyEnvelope } from '../../../kit/fleet-conductor/index.js';
 import { missionBrainFor, type MissionBodies } from '../../../kit/fleet-conductor/mission-brain.js';
 import { gatewayMission } from '../../../kit/fleet-conductor/spot-repair.js';
 import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import type { MissionLaunch } from '../../../kit/fleet-conductor/mission-door.js';
+import { liveRelayPolicy } from '../../../llm/brain-relay/policy.js';
 import type { SimWorldScenario } from '../types.js';
+import { simWorldScenarios as sonnetScenarios } from './sonnet-by-relay.js';
 
 const id = 'FAILED-GOAL-NEXT-BRAIN';
 export const BACKENDS = [{ id: 'agy', provider: 'agy' }, { id: 'claude', provider: 'claude' }];
@@ -50,7 +53,7 @@ async function runConductorWorld(
   ship = false,
   gateway = false,
   notice = false,
-): Promise<{ firstBrain: string; secondBrain: string; triedBrains: string[] | undefined; triedHosts: string[]; statusAfterSecondPlace: string; brainWait: unknown }> {
+): Promise<{ firstBrain: string; secondBrain: string; triedBrains: string[] | undefined; triedHosts: string[]; attempts: number; statusAfterSecondPlace: string; brainWait: unknown }> {
   const policy = loadFleetConductorPolicy();
   const now = new Date('2026-12-22T01:30:00Z');
   const endMs = Date.parse('2026-12-26T21:58:00Z');
@@ -76,6 +79,8 @@ async function runConductorWorld(
     prView: () => null, prReady: never, mail: () => true,
     hosts: () => [...hosts],
     gateway: () => gateway,
+    // This world has two brains with a seat for each. Which ones HQ's relay offers today is a value of its own (#56752 took claude off that list).
+    relaySeats: () => { const { policy: relay, errors } = liveRelayPolicy(root, now); return { errors, policy: { ...relay, order: BACKENDS.map(b => b.id), backends: Object.fromEntries(Object.entries(relay.backends).map(([k, b]) => [k, { ...b, enabled: true, maxSessions: 4 }])) } }; },
     readBatch: () => batchOut,
     shipToHq: () => ({ ok: false, detail: "nothing to ship: no commit" }),
     launch: (_h, _b, _g, env) => { launchedCapsules.push(env.ELANOUS_LLM_MODEL ?? env.ELANOUS_LLM_PROVIDER ?? ''); return { ok: true, detail: 'launched' }; },
@@ -94,10 +99,11 @@ async function runConductorWorld(
       launchedMissions.push(backend ?? launch.agent); return { ok: true, id: 'sim-mission' };
     },
   };
-  const d: ConductorDeps = { now, dir, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, forcedCapsule: false, missionRelay: true } }, ports, runId: 'sim-run' };
+  const d: ConductorDeps = { now, dir, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, forcedCapsule: capsule, missionRelay: true } }, ports, runId: 'sim-run' };
 
   const place1 = nodePlace(d);
   assert.equal(place1.outcome, 'placed', `${goalId}: ${JSON.stringify(place1)}`);
+  assert.equal(readLedger(d).batches[readLedger(d).goals[goalId]!.batch!]!.executionPath, capsule ? 'capsule' : 'mission');
   const firstBrain = capsule ? launchedCapsules[0]! : launchedMissions[0]!;
 
   // Unreachable read must not be treated as fine/done.
@@ -152,6 +158,7 @@ async function runConductorWorld(
     secondBrain,
     triedBrains: afterAutopsy.triedBrains,
     triedHosts: afterAutopsy.triedHosts,
+    attempts: afterAutopsy.attempts,
     statusAfterSecondPlace: afterSecondPlace.status,
     brainWait: afterSecondPlace.brainWait,
   };
@@ -224,7 +231,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { status: 'done', id: 'sim-mission', summary: 'CAPSULE_SHIP G-NOTICE-SHIP branch=fixture/work' }, true, 'claude-acp', true, false, true);
     assert.deepEqual(s7.triedBrains, ['claude']);
     assert.equal(s7.secondBrain, s7.firstBrain);
-    ctx.recorder.event('failed-goal-next-brain', { s1, s2, s3, s4, s5, s6, s7 });
+
+    // The brain stopped answering: the goal did not fail. No attempt is counted and the other brain takes it, in every kind of body.
+    const cut = 'brain relay upstream-failed: agy turn failed (503)';
+    const s8 = await runConductorWorld(join(baseRoot, 's8'), [hostA], () => null, 'G-BRAIN-CUT',
+      { status: 'failed', id: 'sim-mission', summary: `Error: agent exited with code 1: ${cut}` });
+    const s9 = await runConductorWorld(join(baseRoot, 's9'), [hostA], () => null, 'G-BRAIN-CUT-CAPSULE',
+      { status: 'failed', id: 'sim-mission', summary: `incomplete blocked · subagent incomplete or aborted: ${cut}` }, true);
+    for (const s of [s8, s9]) {
+      assert.deepEqual([s.triedBrains, s.attempts, s.triedHosts, s.statusAfterSecondPlace], [['agy'], 0, [], 'placed']);
+      assert.notEqual(s.secondBrain, s.firstBrain);
+    }
+    // The brain rests (12-25 19:38): the same, also for the repair of a subagent whose body could only say that there is nothing to ship.
+    const rest = 'brain relay cooling-down: agy answered a limit · 3345 s left · tried agy:cooling-down';
+    for (const [n, summary] of [`Error: agent exited with code 1: ${rest}`, `incomplete blocked · nothing to ship · turns 1 · session s · last reply: ${rest}`,
+      'incomplete blocked · subagent incomplete or aborted: brain relay quota: brain-call-failed (quota) · no fallback brain',
+      'incomplete blocked · nothing to ship · turns 1 · session s · last reply: Codex API 429: {"detail":"Rate limit exceeded"}'].entries()) {
+      const s = await runConductorWorld(join(baseRoot, `rest-${n}`), [hostA], () => null, `G-BRAIN-RESTS-${n}`, { status: 'failed', id: 'sim-mission', summary }, n !== 0);
+      assert.deepEqual([s.triedBrains, s.attempts, s.statusAfterSecondPlace, s.secondBrain !== s.firstBrain], [['agy'], 0, 'placed', true], summary);
+    }
+    // A body that worked on such words and quotes them inside its answer did its own work: it is judged as before.
+    const quotes = classifyEnvelope('incomplete blocked · nothing to ship · turns 4 · last reply: I read the code of «brain relay cooling-down: » and changed nothing', loadFleetConductorPolicy());
+    assert.notEqual(quotes.cls, 'brain-relay-cut');
+    // No other brain can start: the goal goes back to the same one and does not wait.
+    const s10 = await runConductorWorld(join(baseRoot, 's10'), [hostA], (_h, agent) => agent === 'claude' ? 'binary not installed' : null, 'G-BRAIN-CUT-ALONE',
+      { status: 'failed', id: 'sim-mission', summary: `Error: agent exited with code 1: ${cut}` });
+    assert.deepEqual([s10.secondBrain, s10.attempts, s10.brainWait], ['agy', 0, undefined]);
+    const sonnet = await sonnetScenarios[0]!.run(ctx);
+    assert.deepEqual(sonnet, { ok: true }, 'the answering model remains recorded through the relay');
+    ctx.recorder.event('failed-goal-next-brain', { s1, s2, s3, s4, s5, s6, s7, s8, s9, s10 });
     return { ok: true };
   },
 }];

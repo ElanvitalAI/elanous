@@ -157,7 +157,7 @@ LogLevel ERROR
     server?.kill('SIGTERM');
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000); // Key generation, sshd startup, 60 real channels and cleanup exceed Bun's 5s default.
 
 test('grid ssh broker retries a pre-session Session open refused response and records it', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'grid-ssh-broker-retry-'));

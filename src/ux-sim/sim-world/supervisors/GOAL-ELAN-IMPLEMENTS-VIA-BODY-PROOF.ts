@@ -22,7 +22,15 @@ import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext, t
 const T0 = Date.parse('2026-12-19T13:00:00Z');
 const H0 = 'a'.repeat(40); const H1 = 'b'.repeat(40); const H2 = 'c'.repeat(40);
 
-interface Run { bad: string[]; harvests: { cell: string; body: string; commits: number }[]; ledger: Record<string, unknown>[]; starts: string[]; stops: string[]; claudeStarts: number; commits48300: number }
+interface Run {
+  bad: string[];
+  harvests: { cell: string; pr: number; body: string; run: string; head: string; commits: number }[];
+  ledger: Record<string, unknown>[];
+  starts: string[];
+  stops: string[];
+  claudeStarts: number;
+  commits48300: number;
+}
 
 async function scene(root: string, policy: ElanImplementPolicy): Promise<Run> {
   let now = T0;
@@ -89,7 +97,7 @@ async function scene(root: string, policy: ElanImplementPolicy): Promise<Run> {
   await step(5, () => { for (const [run] of capsuleState) if (run.includes('48300')) capsuleState.set(run, 'ended'); set('LAND-REPAIR-48303', { claimedBy: 'HAND-03' }); });
   await step(5);
   const ledger = readFileSync(join(implementHome(root, 'DSP'), 'ledger.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, unknown>);
-  const harvests = ledger.filter(r => r.do === 'harvest').map(r => ({ cell: String(r.cell), body: String(r.body), commits: Number(r.commits) }));
+  const harvests = ledger.filter(r => r.do === 'harvest').map(r => ({ cell: String(r.cell), pr: Number(r.pr), body: String(r.body), run: String(r.run), head: String(r.head), commits: Number(r.commits) }));
   return { bad, harvests, ledger, starts, stops, claudeStarts, commits48300: harvests.filter(h => h.cell === 'LAND-REPAIR-48300').reduce((n, h) => n + h.commits, 0) };
 }
 
@@ -101,18 +109,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const shipped = loadElanImplementPolicy();
     const live = await scene(join(ctx.universeRoot, 'live'), shipped);
     const red = await scene(join(ctx.universeRoot, 'red'), { ...shipped, maxLeasesPerTask: 1 });
-    ctx.recorder?.event('elan-implement', { live: { harvests: live.harvests, starts: live.starts, stops: live.stops }, red: red.harvests });
+    const liveHarvest = live.harvests.find(h => h.cell === 'LAND-REPAIR-48300');
+    const liveLeaseRows = live.ledger.filter(r => r.do === 'lease' && r.cell === 'LAND-REPAIR-48300');
+    const liveReclaimRows = live.ledger.filter(r => r.do === 'relet-from' && r.cell === 'LAND-REPAIR-48300');
+    // This is the cell evidence consumed by the scene: it is copied from the live harvest row, including its run id.
+    ctx.recorder?.event('elan-implement', {
+      cell: 'ELAN-IMPLEMENTS-VIA-BODY',
+      evidence: liveHarvest ? { runId: liveHarvest.run, pr: liveHarvest.pr, head: liveHarvest.head, commits: liveHarvest.commits } : null,
+      live: { harvests: live.harvests, leaseRows: liveLeaseRows, reclaimRows: liveReclaimRows, starts: live.starts, stops: live.stops },
+      red: red.harvests,
+    });
     const want = [
-      ['core: one harvest of 1 commit on 48300 by harness-child', JSON.stringify(live.harvests) === JSON.stringify([{ cell: 'LAND-REPAIR-48300', body: 'harness-child', commits: 1 }])],
+      ['core: one lease row for 48300', liveLeaseRows.length === 1 && liveLeaseRows[0]?.pr === 48300 && typeof liveLeaseRows[0]?.run === 'string'],
+      ['core: one harvest of 1 commit on 48300 by harness-child', JSON.stringify(live.harvests) === JSON.stringify([{ cell: 'LAND-REPAIR-48300', pr: 48300, body: 'harness-child', run: liveHarvest?.run, head: H1, commits: 1 }])],
+      ['core: one reclaim row for the stalled main-thread turn', liveReclaimRows.length === 1 && liveReclaimRows[0]?.body === 'main-thread' && String(liveReclaimRows[0]?.why).includes('0 commits')],
+      ['core: cell evidence carries the live run id and PR/head/count', liveHarvest !== undefined && liveHarvest.run.length > 0 && liveHarvest.pr === 48300 && liveHarvest.head === H1 && liveHarvest.commits === 1],
       ['core: main thread first, then the capsule', live.starts[0] === 'main-thread:LAND-REPAIR-48300:HAND-07' && live.starts.includes('harness-child:LAND-REPAIR-48300')],
-      ['core: relet row names the 0-commit turn', live.ledger.some(r => r.do === 'relet-from' && r.cell === 'LAND-REPAIR-48300' && r.body === 'main-thread' && String(r.why).includes('0 commits'))],
       ['every tick ran its graph to done', !live.bad.length && !red.bad.length],
       ['edge: main thread refused → harness child refused → subagent on the brain with room', live.starts.includes('main-thread:LAND-REPAIR-48301:refused')
         && live.starts.includes('harness-child:LAND-REPAIR-48301') && live.starts.includes('subagent:LAND-REPAIR-48301:agy')],
       ['edge: the brain at pace 0 is never started (the task waits)', live.claudeStarts === 0 && !live.starts.some(s => s.endsWith(':claude'))],
       ['edge: a hand claiming 48303 wins (yield · capsule stopped)', live.ledger.some(r => r.do === 'yield' && r.cell === 'LAND-REPAIR-48303') && live.stops.includes('harness-child:LAND-REPAIR-48303')],
       ['edge: a fresh cell is left to hands', !live.starts.some(s => s.includes('48302'))],
-      ['RED: re-leasing off → 0 commits', red.commits48300 === 0 && red.ledger.some(r => r.do === 'giveup' && r.cell === 'LAND-REPAIR-48300')],
+      ['RED: re-leasing off → 0 commits and giveup', red.commits48300 === 0 && red.ledger.some(r => r.do === 'giveup' && r.cell === 'LAND-REPAIR-48300')],
     ] as const;
     const bad = want.filter(([, ok]) => !ok).map(([name]) => name);
     return bad.length ? simWorldFailure(`failed: ${bad.join(' | ')}\nlive=${JSON.stringify({ b: live.bad, h: live.harvests, s: live.starts, st: live.stops })}\nred=${JSON.stringify(red.harvests)}`) : { ok: true };

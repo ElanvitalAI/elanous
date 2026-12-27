@@ -81,7 +81,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
         await cli.parseAsync(['fanout', '--ws', 'work', '--repeat', '3', '--', 'count panes'], { from: 'user' });
         assert.equal(emitted.at(-1)!.exitCode, 2);
-        await cli.parseAsync(['fanout', '--tag', 'role:els', '--repeat', '3', '--', 'unsupported sentence'], { from: 'user' });
+        await cli.parseAsync(['fanout', '--tag', 'role:els', '--repeat', '3', '--', ''], { from: 'user' });
         assert.equal(emitted.at(-1)!.exitCode, 1);
         const unavailable = JSON.parse(emitted.at(-1)!.message) as Series;
         assert.equal(unavailable.reason, 'run-unavailable');

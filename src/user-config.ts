@@ -643,7 +643,9 @@ const VW_ENTRY_DEFAULTS: Record<VwKnownName, VwEntryConfig> = {
   iul: { resident: false },
 };
 
-const ACP_DEFAULTS: AcpConfig = { hopCap: {}, toolApproval: { timeoutMs: 60_000 } };
+import toolApprovalPolicy from '../graphs/policies/tool-approval.yaml';
+
+const ACP_DEFAULTS: AcpConfig = { hopCap: {}, toolApproval: { timeoutMs: toolApprovalPolicy.timeout_ms } };
 
 function acpApprovalTimeoutMs(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647
@@ -653,6 +655,14 @@ function acpApprovalTimeoutMs(value: unknown): number | undefined {
 function acpApprovalTimeoutEnv(): number | undefined {
   const raw = process.env.ELANOUS_ACP_TOOL_APPROVAL_TIMEOUT_MS;
   return raw !== undefined && /^\d+$/.test(raw) ? acpApprovalTimeoutMs(Number(raw)) : undefined;
+}
+
+function buildAcpToolApproval(rawTimeoutMs?: unknown): AcpConfig['toolApproval'] {
+  const explicitTimeoutMs = acpApprovalTimeoutMs(rawTimeoutMs) ?? acpApprovalTimeoutEnv();
+  return {
+    timeoutMs: explicitTimeoutMs ?? ACP_DEFAULTS.toolApproval.timeoutMs,
+    ...(explicitTimeoutMs !== undefined ? { explicitTimeoutMs } : {}),
+  };
 }
 
 const PLAN_DEFAULTS: PlanConfig = { autoWorktree: false };
@@ -2219,7 +2229,7 @@ function defaultConfig(): UserConfig {
       },
       order: [...VW_ORDER_DEFAULT],
     },
-    acp: { hopCap: { ...ACP_DEFAULTS.hopCap }, toolApproval: { timeoutMs: acpApprovalTimeoutEnv() ?? ACP_DEFAULTS.toolApproval.timeoutMs } },
+    acp: { hopCap: { ...ACP_DEFAULTS.hopCap }, toolApproval: buildAcpToolApproval() },
     lsp: {},
     plan: { ...PLAN_DEFAULTS },
     goals: { ...GOALS_DEFAULTS },
@@ -3441,10 +3451,7 @@ export function buildUserConfig(path: string = defaultPath()): UserConfig {
     })(),
     acp: {
       hopCap: parseHopCap(acpHopCap),
-      toolApproval: {
-        timeoutMs: acpApprovalTimeoutMs(acpToolApproval.timeoutMs)
-          ?? acpApprovalTimeoutEnv() ?? ACP_DEFAULTS.toolApproval.timeoutMs,
-      },
+      toolApproval: buildAcpToolApproval(acpToolApproval.timeoutMs),
       ...(typeof acp.reviewBackend === 'string' && acp.reviewBackend.trim()
         ? { reviewBackend: acp.reviewBackend.trim() }
         : {}),

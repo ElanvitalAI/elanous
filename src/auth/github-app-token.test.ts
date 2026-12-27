@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { defaultCmdRunner } from '../autopilot/pr-manager.js';
-import { coalescedInstallationCredential, githubAutomationToken, githubInstallationCredential } from './github-app-token.js';
+import { coalescedInstallationCredential, githubAutomationToken, githubInstallationCredential, githubReadInstallation } from './github-app-token.js';
 
 const originalGhToken = process.env.GH_TOKEN;
 const originalPath = process.env.PATH;
@@ -41,6 +41,17 @@ afterEach(() => {
 });
 
 describe('githubAutomationToken + defaultCmdRunner', () => {
+  it('accepts a one-hour read grant after request latency and rejects a longer grant', () => {
+    const { configPath } = fixture();
+    let now = Date.parse('2026-12-26T12:00:00Z');
+    const fetch = (_url: string, _jwt: string, body?: unknown) => {
+      expect(body).toEqual({ repositories: ['repo-one'], permissions: { contents: 'read' } });
+      now = Date.parse('2026-12-26T12:00:01Z');
+      return { token: 'ghs_read', expires_at: '2026-12-26T13:00:01.000Z', permissions: { contents: 'read', metadata: 'read' }, repositories: [{ name: 'repo-one' }], repository_selection: 'selected' };
+    };
+    expect(githubReadInstallation('repo-one', { configPath, now: () => now, fetch })).toEqual({ token: 'ghs_read', expires_at: '2026-12-26T13:00:01.000Z' });
+    expect(githubReadInstallation('repo-one', { configPath, now: () => now, fetch: (url, jwt, body) => ({ ...fetch(url, jwt, body), expires_at: '2026-12-26T13:00:01.001Z' }) })).toBeNull();
+  });
   it('빈 캐시에서 기본 curl 발급 경로를 거쳐 gh에 토큰을 전하고 두 번째 gh는 캐시를 쓴다', () => {
     const { dir, publicKey } = fixture();
     delete process.env.GH_TOKEN;

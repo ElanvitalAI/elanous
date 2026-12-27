@@ -8,7 +8,7 @@
 import type { Command } from 'commander';
 import { runCodexOauthLease, type SecretOauthLeaseCliDeps } from './secret-oauth-lease-cli.js';
 import {
-  issueStaticLease, leaseStaticKeysForCredPush, readStaticLeaseRecords, renewAllowedStaticLeases, revokeStaticLeases, runStaticLeaseRenewUntil,
+  issueStaticLease, leaseStaticKeysForCredPush, readAllStaticLeaseRecords, renewAllowedStaticLeases, revokeStaticLeases, runStaticLeaseRenewUntil,
   staticLeaseStatus, STATIC_LEASE_DEFAULT_TTL_MS,
   type StaticLeaseDeps, type StaticLeaseResult,
 } from '../secret/static-lease.js';
@@ -150,7 +150,7 @@ export function registerSecretLeaseCommands(secret: Command, deps: SecretLeaseCl
       try {
         const configDir = (deps.configDir ?? (() => (require('../elanous-config-dir.js') as typeof import('../elanous-config-dir.js')).getElanousConfigDir()))();
         const nowMs = now();
-        const rows = readStaticLeaseRecords(configDir).map((r) => ({ leaseId: r.leaseId, kind: r.kind, id: r.id, envName: r.envName, target: r.target, targetType: r.targetType, status: staticLeaseStatus(r, nowMs), issuedAt: r.issuedAt, expiresAt: r.expiresAt, fingerprint8: r.fingerprint8 }));
+        const rows = readAllStaticLeaseRecords(configDir).map((r) => ({ leaseId: r.leaseId, kind: r.kind, id: r.id, envName: r.envName, target: r.target, targetType: r.targetType, status: staticLeaseStatus(r, nowMs), issuedAt: r.issuedAt, expiresAt: r.expiresAt, fingerprint8: r.fingerprint8 }));
         if (options.json) out.log(JSON.stringify(rows));
         else {
           out.log('leaseId\tkind\tid\tenvName\ttarget\tstatus\texpiresAt');

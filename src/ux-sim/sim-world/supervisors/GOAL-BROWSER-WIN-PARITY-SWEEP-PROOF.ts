@@ -10,12 +10,18 @@ export async function proveBrowserParity(root: string, edge?: 'host-loss' | 'mis
   const host = 'synthetic-windows';
   const site = 'https://parity.invalid';
   const pinned = [
+    { verb: 'fill_form', args: { profile: 'synthetic-profile', proposals: [
+      { id: '2', field: 'contact.phone' },
+      { id: 'contact.phone', field: 'contact.phone' },
+    ] } },
     { verb: 'open', args: { url: site } },
+    { verb: 'steps', args: { steps: [{ verb: 'open', args: { url: site } }, { verb: 'read', args: { selectors: { title: 'h1' } } }] } },
     ...['close_tab', 'back', 'forward', 'reload', 'tabs', 'downloads'].map(verb => ({ verb, args: {} })),
     ...['state', 'snapshot', 'screenshot', 'print_pdf'].map(verb => ({ verb, args: {} })),
     { verb: 'recipe', args: { recipe: '{}', runId: 'synthetic-run', actorId: 'synthetic-actor' } },
     { verb: 'credential_recipe', args: { name: 'synthetic-recipe' } },
     { verb: 'click', args: { selector: '#button' } },
+    { verb: 'drag', args: { position: { x: 10, y: 20 }, to: { x: 30, y: 40 } } },
     { verb: 'press_key', args: { key: 'Tab' } },
     { verb: 'hover', args: { selector: '#button' } },
     { verb: 'select_option', args: { selector: '#choice', value: 'one' } },

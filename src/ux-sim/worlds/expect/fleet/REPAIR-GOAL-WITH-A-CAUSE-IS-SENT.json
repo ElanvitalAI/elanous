@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-GOAL-WITH-A-CAUSE-IS-SENT": {
+      "expect": "green",
+      "greenSince": "REPAIR-GOAL-WITH-A-CAUSE-IS-SENT",
+      "reason": "Pinned files and detailed failure records reach a hand; an evidence card retries when a cause arrives."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WATCH-SAYS-WHAT-IT-SAW": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Watch outcome claims require a direct in-window read with source and time."
+    }
+  }
+}

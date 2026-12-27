@@ -5,6 +5,8 @@
 // prompts, and treats observation failure as unknown (never auto-continued).
 import { describe, expect, test } from 'bun:test';
 import { createBody as createRunDoctor } from '../../loop-agent/bodies/run-doctor.js';
+import { loadCard } from '../../loop-agent/card.js';
+import { withPolicies } from '../../loop-agent/policy-context.js';
 import { createFederation } from '../../els/federation.js';
 import { paneStatus, readRepromptRules, turnRepromptLine } from '../../els/pane-status.js';
 import {
@@ -145,7 +147,7 @@ describe('STUCK-HAND-REPROMPT E4 run-doctor recovery sim (seeds 1~5)', () => {
   const waitMin = policy.repromptAutoContinueMin;
 
   for (const seed of [1, 2, 3, 4, 5]) {
-    test(`seed ${seed}: detects reprompt-stopped hands distinctly from questions, continues safe ones once after policy wait, cards sensitive ones`, async () => {
+    test(`seed ${seed}: detects reprompt-stopped hands distinctly from questions, continues safe ones once after policy wait, cards sensitive ones`, () => withPolicies(loadCard('run-doctor').policies, async () => {
       const r = rng(seed);
       const t0 = T0 + Math.floor(r() * 30) * 1000;
 
@@ -186,16 +188,16 @@ describe('STUCK-HAND-REPROMPT E4 run-doctor recovery sim (seeds 1~5)', () => {
         continueHand: async (address: string, text: string) => { typed.push(`${address}|${text}`); return { ok: true, line: 'sent' }; },
       };
 
-      const body = await createRunDoctor({ stateRoot: '/nonexistent', card: { address: 'DOCTOR-SIM' } } as never, deps as never);
+      const body = await createRunDoctor({ stateRoot: '/nonexistent', card: { id: 'run-doctor', address: 'DOCTOR-SIM' } } as never, deps as never);
       const state = { acted: {}, marks: {} } as never;
 
       // Before policy wait elapses -> nothing typed, no cards
-      const early = await body.observe({ now: new Date(t0 + mins(waitMin - 1)), state } as never);
+      const early = await withPolicies(loadCard('run-doctor').policies, async () => body.observe({ now: new Date(t0 + mins(waitMin - 1)), state } as never));
       expect(typed).toEqual([]);
       expect(early.incidents ?? []).toEqual([]);
 
       // At policy wait -> 3 safe reprompts + 1 plain question continued; sensitive reprompt (WORKER-04) carded, never typed
-      const due = await body.observe({ now: new Date(t0 + mins(waitMin)), state } as never);
+      const due = await withPolicies(loadCard('run-doctor').policies, async () => body.observe({ now: new Date(t0 + mins(waitMin)), state } as never));
       expect(typed).toEqual([
         `WS/t5/p1|${AUTO_CONTINUE_TEXT}`,
         `remote-alpha:WS/t1/p1|${AUTO_REPROMPT_CONTINUE_TEXT}`,
@@ -211,12 +213,12 @@ describe('STUCK-HAND-REPROMPT E4 run-doctor recovery sim (seeds 1~5)', () => {
       expect(due.facts.some(f => f.includes('(stuck-hand-reprompt)'))).toBe(true);
 
       // Next tick -> zero duplicate sends
-      await body.observe({ now: new Date(t0 + mins(waitMin + 1)), state } as never);
+      await withPolicies(loadCard('run-doctor').policies, async () => body.observe({ now: new Date(t0 + mins(waitMin + 1)), state } as never));
       expect(typed.length).toBe(4);
-    });
+    }));
   }
 
-  test('run-doctor does not auto-continue when observation fails (handQuestions returns null)', async () => {
+  test('run-doctor does not auto-continue when observation fails (handQuestions returns null)', () => withPolicies(loadCard('run-doctor').policies, async () => {
     const typed: string[] = [];
     const deps = {
       redGates: () => null, greens: () => null, failedRuns: () => null, hosts: () => [], inflight: () => false,
@@ -224,9 +226,9 @@ describe('STUCK-HAND-REPROMPT E4 run-doctor recovery sim (seeds 1~5)', () => {
       handQuestions: async () => null,
       continueHand: async (address: string, text: string) => { typed.push(`${address}|${text}`); return { ok: true, line: 'sent' }; },
     };
-    const body = await createRunDoctor({ stateRoot: '/nonexistent', card: { address: 'DOCTOR-SIM' } } as never, deps as never);
-    const obs = await body.observe({ now: new Date(T0 + mins(10)), state: { acted: {}, marks: {} } } as never);
+    const body = await createRunDoctor({ stateRoot: '/nonexistent', card: { id: 'run-doctor', address: 'DOCTOR-SIM' } } as never, deps as never);
+    const obs = await withPolicies(loadCard('run-doctor').policies, async () => body.observe({ now: new Date(T0 + mins(10)), state: { acted: {}, marks: {} } } as never));
     expect(typed).toEqual([]);
     expect(obs.facts.some(f => f.includes('모름'))).toBe(true);
-  });
+  }));
 });

@@ -2,6 +2,8 @@ import { repairKey } from './repair-pr.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
+import { liveTrainRepo } from '../../kit/host-paths/live.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
 import { writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { loadPipelineCheckPolicy } from '../../kit/pipeline-check/index.js';
@@ -22,7 +24,48 @@ interface Row {
   closed?: string;
 }
 
-export async function knownTestTick(root: string, now: Date, fixed?: (key: string, pr: number) => void) {
+/** The test file is the durable subject of a failure record. A missing file cannot be run green;
+ * close it only when the removal commit is an ancestor of the measured main and both trees lack it.
+ * A Git rename is not a removal: move the record to its new file and keep it open. */
+function testSubjectChange(testId: string, git: GitRun): { removed: string } | { renamedTo: string } | undefined {
+  const file = /^(\S+\.test\.[cm]?[jt]sx?) > /.exec(testId)?.[1];
+  if (!file) return undefined;
+  const onMain = git(['ls-tree', '-r', '--name-only', 'origin/main', '--', file]);
+  if (onMain.status !== 0 || onMain.stdout.trim()) return undefined;
+  const removed = git(['log', 'origin/main', '--diff-filter=D', '--format=%H', '--', file]);
+  if (removed.status !== 0) return undefined;
+  for (const commit of removed.stdout.split(/\s+/u).filter(Boolean)) {
+    if (git(['merge-base', '--is-ancestor', commit, 'origin/main']).status !== 0) continue;
+    const change = git(['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', commit + '^', commit]);
+    if (change.status !== 0) return undefined;
+    const rename = change.stdout.split(/\r?\n/u).map(line => line.split('\t')).find(parts => parts[0]?.startsWith('R') && parts[1] === file && /\.test\.[cm]?[jt]sx?$/.test(parts[2] ?? ''));
+    if (rename) return { renamedTo: rename[2]! + testId.slice(file.length) };
+    const atRemoval = git(['ls-tree', '-r', '--name-only', commit, '--', file]);
+    if (atRemoval.status === 0 && !atRemoval.stdout.trim()) return { removed: commit };
+  }
+  return undefined;
+}
+
+let liveSubjectCache: { repo: string; mainSha: string; entries: Map<string, { removed: string } | { renamedTo: string } | undefined> } | null = null;
+
+function subjectFor(testId: string, git: GitRun | undefined): { removed: string } | { renamedTo: string } | undefined {
+  if (git) return testSubjectChange(testId, git);
+  const repo = liveTrainRepo();
+  const liveGit = gitAt(repo);
+  const head = liveGit(['rev-parse', '--verify', '-q', 'origin/main^{commit}']);
+  const mainSha = head.status === 0 ? head.stdout.trim() : '';
+  if (!mainSha) return undefined;
+  if (!liveSubjectCache || liveSubjectCache.repo !== repo || liveSubjectCache.mainSha !== mainSha) {
+    liveSubjectCache = { repo, mainSha, entries: new Map() };
+  }
+  if (liveSubjectCache.entries.has(testId)) return liveSubjectCache.entries.get(testId);
+  const result = testSubjectChange(testId, liveGit);
+  // An unknown result can be a transient Git failure; retry it on the next tick.
+  if (result) liveSubjectCache.entries.set(testId, result);
+  return result;
+}
+
+export async function knownTestTick(root: string, now: Date, fixed?: (key: string, pr: number) => void, git?: GitRun) {
   const path = join(root, 'land-graph', 'known-tests.json');
   const queue = inbox(root);
   mkdirSync(queue, { recursive: true });
@@ -56,7 +99,19 @@ export async function knownTestTick(root: string, now: Date, fixed?: (key: strin
       const tickets = new Map(failures(root).map(r => [r.goalId, r]));
       const goals = readLedger({ dir }).goals;
       const merged = liveMergedPrs(root);
+      const effectiveGit = git ?? gitAt(liveTrainRepo());
       for (const row of open) {
+        const subject = subjectFor(row.testId, git);
+        if (subject && 'renamedTo' in subject) {
+          row.testId = subject.renamedTo;
+          continue;
+        }
+        if (subject && 'removed' in subject) {
+          const ticket = tickets.get(row.goalId);
+          if (ticket && !ticket.closed) await closeFailure(ticket.id, 'test-gone ' + subject.removed, root, +now, { git: effectiveGit });
+          row.closed = now.toISOString();
+          continue;
+        }
         const ticket = tickets.get(row.goalId);
         if (ticket?.closed) { row.closed = new Date(ticket.closed).toISOString(); continue; }
         const goal = goals[row.goalId];

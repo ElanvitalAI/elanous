@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RELAY-HEEDS-THE-ACCOUNT-BAN
+    module: src/ux-sim/sim-world/fleet/RELAY-HEEDS-THE-ACCOUNT-BAN.ts

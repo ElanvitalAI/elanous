@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-51734-PROOF": {
+      "expect": "green",
+      "reason": "The shared open-PR snapshot reads beyond one page and refuses truncated or failed responses; empty results and cached reads remain distinct.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

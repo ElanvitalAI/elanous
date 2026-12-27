@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-LAND-WEAKER-TESTS-WAIT
+    module: src/ux-sim/sim-world/supervisors/promise-kept-land-weaker-tests-wait.ts

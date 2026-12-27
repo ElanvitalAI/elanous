@@ -19,7 +19,7 @@ test('a prepared remote body takes an HQ local-lane review before the HQ slot; n
     isHq: () => true,
     brainChoices: () => (host) => ({ ok: true, role: 'review', host, id: 'fixture', provider: 'fixture', model: 'fixture', billing: 'subscription' as never, account: 'own-account', why: 'ready', skipped: [], failoverLeft: 0 }),
     claimLocalAcp: () => { calls.push('claim-hq'); return () => calls.push('release-hq'); },
-    ssh: (_host, command) => { if (command.includes(' self review ')) calls.push('remote-review'); return { rc: 0 }; },
+    ssh: (_host, command) => { if (command.includes(' self review ')) calls.push('remote-review'); return { rc: 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') }; },
     localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
     mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'fixture',
     now: () => 0, sleep: async () => false, log: () => {},
@@ -44,7 +44,7 @@ test.each(['missing before dispatch', '127 after dispatch', 'preflight timeout',
     ssh: (host, command) => {
       if (command.includes('test -x')) { calls.push('preflight'); return { rc: mode === 'missing before dispatch' || mode === 'mixed hosts' && host === 'worker-fixture' ? 127 : mode === 'preflight timeout' ? null : 0 }; }
       if (command.includes(' self review ')) { calls.push('remote'); return { rc: 127 }; }
-      return { rc: 0 };
+      return { rc: 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') };
     },
     localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
     mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'fixture', now: () => 0, sleep: async () => false, log: () => {},
@@ -72,7 +72,7 @@ test('real preflight rejects a missing executable without starting a remote body
       ssh: (_host, command) => {
         if (command.includes('test -x')) return { rc: spawnSync('sh', ['-c', command]).status };
         if (command.includes(' self review ')) calls.push('remote');
-        return { rc: 0 };
+        return { rc: 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') };
       },
       localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
       mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'fixture', now: () => 0, sleep: async () => false, log: () => {},

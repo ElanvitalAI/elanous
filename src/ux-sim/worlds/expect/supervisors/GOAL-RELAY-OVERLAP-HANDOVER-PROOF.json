@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELAY-OVERLAP-HANDOVER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 RELAY-OVERLAP-HANDOVER",
+      "reason": "Real loopback relay processes exercise streaming and parked handover, failed startup, overlapping swaps, lost sessions, revoked keys, caps, and the legacy first swap."
+    }
+  }
+}

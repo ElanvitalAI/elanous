@@ -11,7 +11,7 @@ shell: { topic: shell-keys, cache_dir: .cache, keys: [ { name: FAKE_A_KEY, file:
 vault: { keys: [ { name: FAKE_EVENT_KEY } ] }
 `);
 
-function world(opts: { ssot?: Record<string, string>; local?: Record<string, string>; down?: string[]; stdin?: string; ssotLabels?: Record<string, Record<string, string>> } = {}) {
+function world(opts: { ssot?: Record<string, string>; local?: Record<string, string>; down?: string[]; stdin?: string; mark?: () => void; ssotLabels?: Record<string, Record<string, string>> } = {}) {
   const ssot = new Map(Object.entries(opts.ssot ?? {}));
   const labels = new Map<string, Record<string, string>>(Object.entries(opts.ssotLabels ?? {}));
   const local = new Map(Object.entries(opts.local ?? {}));
@@ -26,6 +26,7 @@ function world(opts: { ssot?: Record<string, string>; local?: Record<string, str
     getLocal: async (n) => local.get(n),
     setLocal: async (n, v) => { local.set(n, v); },
     initializeBackend: () => {},
+    ...(opts.mark ? { markCompanyVault: opts.mark } : {}),
     targets: () => targets,
     writeHostFile: async (t, dir, f, v) => { if (opts.down?.includes(t.host)) throw new Error('down'); files.set(`${t.host}:${dir}/${f}`, v); },
     readHostDigests: async (t, _d, fs) => { if (opts.down?.includes(t.host)) throw new Error('down'); const o: Record<string, string> = {}; for (const f of fs) { const v = files.get(`${t.host}:.cache/${f}`); if (v) o[f] = digest8(v); } return o; },
@@ -53,6 +54,20 @@ describe('secret ssot (SECRETS-SSOT-GCP)', () => {
   test('policy refuses absolute cache dirs and duplicate names', () => {
     expect(() => parseSsotPolicy('version: 1\nssot: { backend: gcp, project: sim-project-1 }\nshell: { topic: t, cache_dir: /etc, keys: [ { name: A, file: a } ] }')).toThrow();
     expect(() => parseSsotPolicy('version: 1\nssot: { backend: gcp, project: sim-project-1 }\nshell: { topic: t, cache_dir: .cache, keys: [ { name: A, file: a }, { name: A, file: b } ] }')).toThrow();
+  });
+
+  test('only a key that is or becomes ours marks a company vault, and a refusal comes before the write', async () => {
+    let marks = 0;
+    const mark = () => { marks += 1; };
+    await world({ mark }).run('pull', '--names', 'FAKE_B_KEY');
+    await world({ mark, ssot: { FAKE_B_KEY: 'a' }, local: { FAKE_B_KEY: 'b' } }).run('pull', '--names', 'FAKE_B_KEY');
+    await world({ mark, ssot: { FAKE_B_KEY: 'a' } }).run('pull', '--dry-run', '--names', 'FAKE_B_KEY');
+    expect(marks).toBe(0);
+    await world({ mark, ssot: { FAKE_B_KEY: 'a' }, local: { FAKE_B_KEY: 'a' } }).run('pull', '--names', 'FAKE_B_KEY');
+    expect(marks).toBe(1);
+    const refused = world({ mark: () => { throw new Error('BACKUP_COMPANY_VAULT'); }, ssot: { FAKE_B_KEY: 'a' } });
+    expect((await refused.run('pull', '--names', 'FAKE_B_KEY')).code).not.toBe(0);
+    expect(refused.local.size).toBe(0);
   });
 
   test('normalizeValue drops one trailing newline and refuses multi-line', () => {

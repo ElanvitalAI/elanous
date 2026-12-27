@@ -26,7 +26,11 @@ function launchd(o: { session?: string; loggedIn?: boolean; lose?: boolean; hang
     if (args[0] === 'bootout') { loaded = false; alive = false; return ok(); }
     if (args[0] === 'bootstrap') {
       plist = readFileSync(args[2]!, 'utf8');
-      loaded = true; alive = !!o.hang;
+      loaded = true;
+      return ok();
+    }
+    if (args[0] === 'kickstart') {
+      alive = !!o.hang;
       const strings = (part: string) => [...part.matchAll(/<string>([^<]*)<\/string>/g)].map(m => m[1]!.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
       const [program, ...rest] = strings(plist.match(/<array>(.*)<\/array>/s)![1]!);
       const block = plist.match(/<dict>(<key>PATH.*?|<key>HOME.*?)<\/dict>/s)![1]!;
@@ -71,6 +75,45 @@ test('a job that dies without an exit code, or outlives its limit, is a failure 
   const hung = launchd({ hang: true });
   await expect(runInLoginSession({ ...job('/none'), timeoutMs: 20 }, hung.deps)).rejects.toThrow(/limit and was stopped/);
   for (const s of [lost, hung]) expect(s.calls.at(-1)).toMatch(/^bootout /);
+});
+
+test('a bootstrap race returns LoginJobBusy without touching the winning receipt', async () => {
+  const dir = folder();
+  const receipt = join(dir, 'success.receipt.json');
+  const child = script(`import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(receipt)}, 'winner');`);
+  let loaded = false, bootstraps = 0;
+  const launchctl = (args: string[]): LaunchctlResult => {
+    if (args[0] === 'managername') return ok('System\n');
+    if (args[0] === 'print' && /^gui\/\d+$/.test(args[1]!)) return ok('domain');
+    if (args[0] === 'print') {
+      if (bootstraps < 2) return no();
+      return loaded ? ok('\tpid = 42\n\tlast exit code = (never exited)\n') : no();
+    }
+    if (args[0] === 'bootstrap') {
+      bootstraps++;
+      if (bootstraps === 2) return { status: 36, stdout: '', stderr: 'Service already exists' };
+      loaded = true;
+      const plist = readFileSync(args[2]!, 'utf8');
+      const array = plist.match(/<key>ProgramArguments<\/key><array>(.*?)<\/array>/s)?.[1];
+      expect(array).toBeDefined();
+      const program = [...array!.matchAll(/<string>(.*?)<\/string>/gs)].map(m => m[1]!.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+      const result = spawnSync(program[0]!, program.slice(1), { encoding: 'utf8' });
+      expect(result.status).toBe(0);
+      return ok();
+    }
+    if (args[0] === 'kickstart') return ok();
+    if (args[0] === 'bootout') { loaded = false; return ok(); }
+    return no();
+  };
+  let starts = 0;
+  const deps: LoginSessionDeps = { launchctl, platform: 'darwin', pollMs: 1, write: () => {}, env: { PATH: process.env.PATH } };
+  const run = () => runInLoginSession({ ...job(child), beforeStart: () => { starts++; } }, deps);
+  const results = await Promise.allSettled([run(), run()]);
+  expect(results.filter(r => r.status === 'fulfilled').map(r => r.value)).toEqual([0]);
+  expect(results.filter(r => r.status === 'rejected').map(r => (r.reason as Error).constructor.name)).toEqual(['LoginJobBusy']);
+  expect(readFileSync(receipt, 'utf8')).toBe('winner');
+  expect(starts).toBe(1);
+  expect(bootstraps).toBe(2);
 });
 
 test('a second copy is refused and the running one is left alone; an ended leftover is cleared first', async () => {
@@ -143,6 +186,7 @@ test('login-session desktop retry preserves the successful child receipt and out
   const receipt = join(dir, 'desktop-build.receipt.json'), output = join(dir, 'desktop-build.output.json');
   const cut = join(dir, 'cut.sha'), marker = join(dir, 'fail');
   writeFileSync(cut, commit); writeFileSync(join(dir, 'verify.rc'), '0');
+  writeFileSync(join(dir, 'cli-version.rc'), '0');
   writeFileSync(join(dir, policy.release_manifest), JSON.stringify({ version, tag: `v${version}`, sourceCommit: commit,
     distDir: join(dir, policy.cli_dir), publicRepo: 'scene/release' }));
   const child = script(`import { existsSync } from 'node:fs';

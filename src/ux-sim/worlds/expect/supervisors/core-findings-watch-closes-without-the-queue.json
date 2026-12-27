@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-WATCH-CLOSES-WITHOUT-THE-QUEUE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "WATCH closes log-only incidents without queue file and surgery.test.ts coverage check compares detectable stops (including nonliteral) against shared CLOSURE_RULES."
+    }
+  }
+}

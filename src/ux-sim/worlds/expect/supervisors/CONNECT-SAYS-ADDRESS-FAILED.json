@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONNECT-SAYS-ADDRESS-FAILED-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "During an enrollment outage the computer stays connected, the address is reported as not ready after bounded tries, and the shown command attaches it once the server answers."
+    },
+    "supervisors/CONNECT-SAYS-ADDRESS-FAILED-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A refusal is asked once and a lease for another computer is not accepted; both keep the member key and report the address as not ready."
+    }
+  }
+}

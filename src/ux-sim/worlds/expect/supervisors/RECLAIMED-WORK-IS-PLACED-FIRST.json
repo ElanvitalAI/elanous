@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RECLAIMED-WORK-IS-PLACED-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Reclaimed work leads a pressured placement; the handover retries and never treats silence as termination."
+    },
+    "supervisors/GOAL-LAND-REPAIR-58272-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The placement scene passes and a simulated land tick accepts only a current green receipt."
+    }
+  }
+}

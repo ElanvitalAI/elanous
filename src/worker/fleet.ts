@@ -73,7 +73,7 @@ export interface FleetDriverCollect {
   readonly phaseTimings?: CapsulePhaseTimings;
   readonly graph?: FleetGraphCollect;
   readonly tail?: string;
-  readonly result?: { readonly ok: boolean; readonly summary: string; /** The body's whole last answer. */ readonly reply?: string; readonly brains?: readonly import('../agent/types.js').AnsweredBrain[]; readonly outputPr?: string; readonly graphRunId?: string; readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[]; readonly code?: import('./code-deliverable.js').CodeDeliverable; readonly pid?: number };
+  readonly result?: { readonly ok: boolean; readonly summary: string; /** The body's whole last answer. */ readonly reply?: string; readonly sessionId?: string | null; readonly brains?: readonly import('../agent/types.js').AnsweredBrain[]; readonly outputPr?: string; readonly graphRunId?: string; readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[]; readonly code?: import('./code-deliverable.js').CodeDeliverable; readonly pid?: number };
 }
 
 /** One worker family. Optional operations are the ones the policy may leave out; the fleet refuses before calling. */
@@ -155,7 +155,7 @@ export interface FleetCollect {
   readonly workerId: string;
   readonly state: WorkerState;
   readonly final: boolean;
-  readonly result: { readonly ok: boolean; readonly summary: string; readonly reply?: string; readonly brains?: readonly import('../agent/types.js').AnsweredBrain[]; readonly outputPr?: string; readonly graphRunId?: string; readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[]; readonly code?: import('./code-deliverable.js').CodeDeliverable; readonly pid?: number } | null;
+  readonly result: { readonly ok: boolean; readonly summary: string; readonly reply?: string; readonly sessionId?: string | null; readonly brains?: readonly import('../agent/types.js').AnsweredBrain[]; readonly outputPr?: string; readonly graphRunId?: string; readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[]; readonly code?: import('./code-deliverable.js').CodeDeliverable; readonly pid?: number } | null;
   readonly tail: string | null;
   /** Set once the capsule ended and its cleanup ran (null = still running or the driver has no workspace). */
   readonly cleanup: FleetCleanup | null;

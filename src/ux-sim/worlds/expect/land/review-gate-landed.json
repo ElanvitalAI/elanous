@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/REVIEW-GATE-LANDED-ANSWER": {
+      "expect": "green",
+      "reason": "Landed is distinct from admission; unknown files fail closed.",
+      "greenSince": "2026-12-23"
+    },
+    "land/REVIEW-GATE-LANDED-NEVER-ADMITS": {
+      "expect": "green",
+      "reason": "Landed is distinct from admission; unknown files fail closed.",
+      "greenSince": "2026-12-23"
+    },
+    "land/REVIEW-GATE-CLOSED-UNMERGED": {
+      "expect": "green",
+      "reason": "Landed is distinct from admission; unknown files fail closed.",
+      "greenSince": "2026-12-23"
+    },
+    "land/REVIEW-GATE-OPEN-FILES-UNKNOWN": {
+      "expect": "green",
+      "reason": "Landed is distinct from admission; unknown files fail closed.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

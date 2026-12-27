@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
+import { oldFormText } from '../../src/graph-v2/graph-document.js';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { resolve } from 'node:path';
@@ -16,7 +17,7 @@ const coordinator = new DisplayCoordinator({ termSize: () => ({ cols: process.st
 const registry = new TerminalSessionRegistry({ coordinator });
 const webRunGraph = createDemoRunGraphSurfaceAdapter({
   graphId: 'inside-seed',
-  graphYaml: readFileSync(resolve(repoRoot, 'graphs/demo/inside-seed.yaml'), 'utf8'),
+  graphYaml: oldFormText(readFileSync(resolve(repoRoot, 'graphs/demo/inside-seed.yaml'), 'utf8'), resolve(repoRoot, 'graphs/demo/inside-seed.yaml')),
   videoSources,
   onView(view, act) { stdout.write(`[web-run-graph] ${act.id} ${view.status}\n`); },
   onVideo(transition) { stdout.write(`[web-run-graph] video ${transition.videoId}: ${transition.source}\n`); },

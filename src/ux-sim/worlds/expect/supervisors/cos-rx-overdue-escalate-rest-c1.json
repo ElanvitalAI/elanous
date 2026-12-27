@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COS-RX-OVERDUE-ESCALATE-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 COS-RX-OVERDUE-ESCALATE-REST-C1",
+      "reason": "Partial C1: a failed unanswered-request read is reported as unreadable, not an empty queue; escalation and 24-hour closure remain unproven."
+    }
+  }
+}

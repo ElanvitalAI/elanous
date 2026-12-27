@@ -8,13 +8,14 @@ import { useCompactMode } from '@/lib/compact-mode';
 import { CONDUCTOR_NOTE_EVENT, conductorNoteFor, useConductorTurnMeta } from '@/lib/conductor-view';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { ChatApprovalsChip } from './ChatApprovalsChip';
+import { useHitlDecisions } from '@/components/hitl/hitl-store';
 import { MemberProposalCard } from './MemberProposalCard';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { createMemberMiniBoardApi } from '@/lib/member-mini-board-api';
 import { DeployConfirmCard } from './DeployConfirmCard';
-import { ChatDecisionsChip } from './ChatDecisionsChip';
 import { MobileChatStatus } from './MobileChatStatus';
 import type { ShellActivitySnapshot } from '@/components/shell/activity-snapshot';
+import { SayInChat } from './blocks/ChatChoices';
 import { ChatHistory } from './ChatHistory';
 import { DashboardCardGrid } from './DashboardCardGrid';
 import { ProjectKnowledgeAside } from './ProjectKnowledgeAside';
@@ -24,6 +25,8 @@ import { CHAT_STOP_EVENT, stopBrowserWaitForMessage } from '@/lib/browser-activi
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { projectTabs } from '@/lib/project-living';
 import { ChatInput } from './ChatInput';
+import { ContextRoom } from './ContextRoom';
+import { SideQuestion, SideQuestionButton } from './SideQuestion';
 import { namedWeaveEdit, undoWeaveEdit } from './weave-named-edit';
 import { pushWeaveDraftBlock } from '@/lib/chat-runtime';
 import { ChatQueueChips } from './ChatQueueChips';
@@ -32,8 +35,8 @@ import { ChatDropOverlay } from './ChatDropOverlay';
 import { nextDropOverlay, type DropOverlayState } from '@/lib/drop-overlay';
 import { isBareWebChatOrigin } from '@/lib/daemon-config';
 import { dispatchHudSegmentEnvelope } from '@/lib/chat-runtime';
-import { restorableChatMessages } from '@/lib/session-restore';
-import { SessionsStoreApi } from '@/lib/sessions-store-api';
+import { restorableChatMessages, storedUserNumber } from '@/lib/session-restore';
+import { changedFilesSinceMessage, SessionsStoreApi } from '@/lib/sessions-store-api';
 import { catchUpMessages, reopenWhenLost } from '@/lib/acp-reopen';
 import { chatProjectId, generateSessionId, projectSessionId } from '@/lib/daemon-session';
 import { SHARE_PREFILL_KEY, writeSharePrefill } from '@/lib/share-prefill';
@@ -42,6 +45,8 @@ import { DebugTapDrawer, type DebugTapLine } from './blocks/DebugTapDrawer';
 import { applyFeedbackEnvelope } from '@/lib/feedback-block-accumulator';
 import {
   dispatchMeta,
+  isInAppMetaCommand,
+  isMetaCommand,
   newMetaMessage,
   newUserMessage,
   runAcpForeignTurnObserver,
@@ -87,6 +92,7 @@ import { answerFailureWords, failureKindOf } from '@/lib/answer-failure';
 import { useKorean, useWords } from '@/lib/screen-words';
 import { createChatScreenEntry, type ScreenStartPrompt } from '@/lib/chat-screen-entry';
 import { ScreenStartCard } from './ScreenStartCard';
+import { forgetPendingSideAnswer, rememberPendingSideAnswer, restorePendingSideAnswers } from '@/lib/side-answer-persistence';
 
 // A route remount can create a new ChatLayout while the previous instance is
 // still uploading the same Share Target payload. Keep one handoff active per
@@ -152,9 +158,14 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   const korean = useKorean();
   const words = useWords();
   const [moreOpen, setMoreOpen] = useState(false);
+  // One thing at a time above the message box: what waits to be sent, or the side question.
+  const [shownAbove, setShownAbove] = useState<'queue' | 'side' | null>(null);
+  // HQ-MENU — the headquarters answers its approvals on its own page. Everywhere else this chat is their only web view, so
+  // the chip stays; until the daemon has said which of the two this screen is, neither is assumed and nothing is drawn.
+  const { loaded: whereKnown, headquarters } = useHitlDecisions();
+  const ownApprovals = whereKnown && !headquarters;
   const [actionsOpen, setActionsOpen] = useState(false);
   const [approvalCount, setApprovalCount] = useState(0);
-  const [decisionCount, setDecisionCount] = useState(0);
   const moreRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!moreOpen) return;
@@ -172,7 +183,43 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     };
   }, [moreOpen]);
   useEffect(() => { if (!compact) setMoreOpen(false); }, [compact]);
-  const { client, config, sessionId, setSessionId } = useDaemon();
+  const { client, config, sessionId, setSessionId, daemonAvailable } = useDaemon();
+  const [contextReport, setContextReport] = useState<{ session: string; used: number; size: number | null } | null>(null);
+  const [contextBreakdown, setContextBreakdown] = useState<{ session: string; items: Array<{ key: string; tokens: number }> } | null>(null);
+  const [requestUsage, setRequestUsage] = useState<{ session: string; input?: number; output?: number; cacheRead?: number; cacheWrite?: number } | null>(null);
+  useEffect(() => { setContextReport(null); setContextBreakdown(null); setRequestUsage(null); }, [sessionId]);
+  const receiveContextUsage = useCallback((frame: { params?: unknown }) => {
+    const params = frame.params as { sessionId?: unknown; update?: Record<string, unknown> } | undefined;
+    if (!sessionId || params?.sessionId !== sessionId || !params.update) return;
+    const update = params.update;
+    if (update.sessionUpdate === 'agent_thought_chunk') {
+      const content = update.content as { type?: unknown; text?: unknown } | undefined;
+      if (content?.type !== 'text' || typeof content.text !== 'string' || !content.text.startsWith('[elanous/ui/usage] ')) return;
+      try {
+        const lines = content.text.split('\n');
+        const id = lines[0]!.slice('[elanous/ui/usage] '.length);
+        if (!id || lines.length !== 3 || lines[2] !== `<<elanous-ui-end ${id}>>`) throw new Error('invalid usage envelope');
+        const payload = JSON.parse(lines[1]!) as Record<string, unknown>;
+        if (!payload || payload.id !== id) throw new Error('invalid usage payload');
+        const number = (n: unknown): number | undefined => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+        setRequestUsage({ session: sessionId, input: number(payload.inputTokens), output: number(payload.outputTokens), cacheRead: number(payload.cacheReadInputTokens), cacheWrite: number(payload.cacheCreationInputTokens) });
+      } catch { setRequestUsage(null); }
+      return;
+    }
+    if (update.sessionUpdate !== 'usage_update') return;
+    const rawBreakdown = update.breakdown && typeof update.breakdown === 'object' && !Array.isArray(update.breakdown)
+      ? Object.entries(update.breakdown as Record<string, unknown>)
+          .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isSafeInteger(entry[1]) && entry[1] >= 0)
+          .map(([key, tokens]) => ({ key, tokens }))
+      : [];
+    setContextBreakdown(rawBreakdown.length > 0 ? { session: sessionId, items: rawBreakdown } : null);
+    const { used, size } = update;
+    if (typeof used !== 'number' || !Number.isSafeInteger(used) || used < 0) {
+      setContextReport(null);
+      return;
+    }
+    setContextReport({ session: sessionId, used, size: typeof size === 'number' && Number.isSafeInteger(size) && size > 0 ? size : null });
+  }, [sessionId]);
   const conductorTurnMeta = useConductorTurnMeta();
   // DESKTOP-PROJECT-CHAT-BIND — arriving at /chat?project=<id> (e.g. the Project panel's «Back to chat», a client-side
   // navigation, so the provider already holds the general conversation) switches to that project's own conversation.
@@ -237,7 +284,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     return () => { active = false; };
   }, [client, sessionId, shell.desktop]);
   const livingProject = projectBinding?.session === sessionId ? projectBinding.project : null;
-  const [composerPrefill, setComposerPrefill] = useState<{ text: string; id: number; replace?: boolean }>();
+  const [composerPrefill, setComposerPrefill] = useState<{ text: string; id: number; replace?: boolean; restore?: boolean }>();
   const backInFlight = useRef(false);
   const [backBusy, setBackBusy] = useState(false);
   const messagesRef = useRef(messages);
@@ -249,6 +296,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   const [shareRetryNonce, setShareRetryNonce] = useState(0);
   const [pending, setPending] = useState(false);
   const [queue, setQueue] = useState<ChatQueueEntry[]>([]);
+  const [waitingForConnection, setWaitingForConnection] = useState(false);
   const queueRef = useRef<ChatQueueEntry[]>([]);
   const queueSessionRef = useRef(sessionId);
   const currentSessionRef = useRef(sessionId);
@@ -260,13 +308,17 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   // Hide the previous session's chips even in the first committed render.
   // Only change the queue and its generation after the new session commits.
   const visibleQueue = queueSessionRef.current !== sessionId && adoptedSessionRef.current !== sessionId ? [] : queue;
+  // An emptied list is closed: the next message that waits does not open it by itself.
+  const waits = visibleQueue.length > 0;
+  useEffect(() => { if (!waits) setShownAbove((shown) => shown === 'queue' ? null : shown); }, [waits]);
   useLayoutEffect(() => {
     currentSessionRef.current = sessionId;
     if (queueSessionRef.current === sessionId) return;
-    if (adoptedSessionRef.current !== sessionId) {
+    if (adoptedSessionRef.current !== sessionId && !(waitingForConnection && !queueSessionRef.current && sessionId)) {
       sessionGenerationRef.current++;
       queueRef.current = [];
       setQueue([]);
+      setWaitingForConnection(false);
       setMessages([]);
       if (cardFollowupControllerRef.current) setPending(false);
     }
@@ -282,21 +334,26 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     if (pendingAttachments.length) { toast.error('Remove attachments before restarting from a message.'); return; }
     const snapshot = messagesRef.current;
     const selected = snapshot[index];
-    if (!selected || selected.role !== 'user') return;
+    if (!selected || selected.role !== 'user' || !selected.text.trim()) return;
     backInFlight.current = true;
     setBackBusy(true);
     try {
-      const original = await client.fetchJson<{ messages?: { role: string; content: unknown }[] }>(`/v1/sessions/store/${encodeURIComponent(sessionId)}?ifExists=1`);
+      const original = await client.fetchJson<{ messages?: { role: string; content: unknown; toolName?: unknown; toolArgs?: unknown; toolFailure?: unknown }[] }>(`/v1/sessions/store/${encodeURIComponent(sessionId)}?ifExists=1`);
       if (!Array.isArray(original.messages)) throw new Error('Could not read the original conversation');
-      const storedUsers = original.messages.filter(m => m.role === 'user' && typeof m.content === 'string' && m.content.trim()).map(m => m.content);
-      const shownUsers = snapshot.filter(m => m.role === 'user').map(m => m.text);
-      if (JSON.stringify(storedUsers) !== JSON.stringify(shownUsers)) throw new Error('The conversation changed. Reload it before restarting.');
+      const beforeUser = storedUserNumber(original.messages, snapshot, index);
+      if (beforeUser === null) throw new Error('The conversation changed. Reload it before restarting.');
       if (currentSessionRef.current !== sessionId || messagesRef.current !== snapshot || turnActiveRef.current) return;
-      const beforeUser = snapshot.slice(0, index + 1).filter(m => m.role === 'user').length;
-      if (!window.confirm(words('Start again from this message? The current input will be replaced. The original conversation remains in your history.'))) return;
+      const changedFiles = changedFilesSinceMessage(original.messages, beforeUser, snapshot.slice(index));
+      const confirmBase = words('Start again from this message? The current input will be replaced. The original conversation remains in your history.');
+      const confirmPrompt = changedFiles.length > 0
+        ? `${confirmBase}\n\n${words('Files changed since this message are kept on disk:')} ${changedFiles.join(', ')}`
+        : confirmBase;
+      if (!window.confirm(confirmPrompt)) return;
       const result = await new SessionsStoreApi(client).fork(sessionId, { beforeUser });
       if (!result.ok || !result.id || typeof result.draft !== 'string' || result.draft !== selected.text) throw new Error('Could not prepare the selected message');
       if (currentSessionRef.current !== sessionId || messagesRef.current !== snapshot || turnActiveRef.current) return;
+      const keptFiles = Array.from(new Set([...(result.changedFiles ?? []), ...changedFiles]));
+      if (keptFiles.length > 0) toast.info(`${words('Files changed since this message are kept on disk:')} ${keptFiles.join(', ')}`);
       // The page remounts this view for another conversation, which would lose the message put back in the input.
       props.onSessionAdopt?.(result.id);
       setSessionId(result.id);
@@ -358,8 +415,8 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       if (sharedId) {
         const payload = await takeSharedPayload(sharedId, { drain: false });
         if (!payload) {
-          toast.error('공유한 파일을 찾지 못했습니다. 다시 공유해 주세요.');
-          if (shareMountedRef.current) setShareRetryFiles(['공유 payload']);
+          toast.error(words('The shared file was not found. Share it again.'));
+          if (shareMountedRef.current) setShareRetryFiles([words('Shared file')]);
           retryNeeded = true;
         } else {
           if (payload.combinedText) writeSharePrefill(payload.combinedText);
@@ -377,21 +434,21 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
                 const fileKey = payload.fileKeys[index];
                 if (fileKey) acknowledged.push(fileKey);
               } else {
-                failedNames.push(payload.files[index]?.name ?? `파일 ${index + 1}`);
+                failedNames.push(payload.files[index]?.name ?? words('File {number}', { number: index + 1 }));
               }
             });
             if (uploaded.length > 0) {
               saveStagedShareAttachments(mergeAttachments(readStagedShareAttachments(), uploaded));
               await acknowledgeSharedPayloadFiles(sharedId, acknowledged);
               window.dispatchEvent(new Event('elanous:pwa-share-attachments'));
-              toast.success(`${uploaded.length}개 공유 파일을 대화에 첨부했습니다.`);
+              toast.success(uploaded.length === 1 ? words('The shared file is attached.') : words('{count} shared files are attached.', { count: uploaded.length }));
             } else {
               await acknowledgeSharedPayloadFiles(sharedId, []);
             }
             if (failedNames.length > 0) {
               retryNeeded = true;
               if (shareMountedRef.current) setShareRetryFiles(failedNames);
-              toast.error(`공유 파일 업로드 실패: ${failedNames.join(', ')}. 실패한 파일을 보존했습니다.`);
+              toast.error(words('Not uploaded: {names}. The files are kept.', { names: failedNames.join(', ') }));
             }
           } else {
             await acknowledgeSharedPayloadFiles(sharedId, []);
@@ -421,9 +478,9 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         shareHandoffRef.current = null;
         if (shareMountedRef.current) {
           setShareRetryId(sharedId);
-          setShareRetryFiles(['공유 파일']);
+          setShareRetryFiles([words('Shared file')]);
         }
-        toast.error(`공유 파일 처리를 완료하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
+        toast.error(words('The shared files could not be taken in: {why}', { why: error instanceof Error ? error.message : String(error) }));
       } finally {
         if (sharedId) {
           activeShareHandoffs.delete(sharedId);
@@ -579,18 +636,22 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   }, [messages]);
 
   // handleSubmitRef — `handleSubmit` is recreated each render; the queue drain reads the latest one through this ref.
-  const handleSubmitRef = useRef<(text: string, queued?: boolean) => Promise<void>>(async () => {});
+  const handleSubmitRef = useRef<(text: string, queued?: boolean, literal?: boolean) => Promise<void>>(async () => {});
 
-  const handleStop = useCallback((): void => {
-    if (abortController) abortController.abort();
-    else if (observingTurn && sessionId && acpRef.current) {
+  // A turn that this page did not start: it was opened again, or the turn began elsewhere.
+  const cancelTurn = useCallback((): void => {
+    if (sessionId && acpRef.current) {
       void acpRef.current.send('session/cancel', { sessionId }).catch((error) => {
         debugLog('webterm.chat.stop.failed', { reason: String(error) });
         toast.error('Could not stop the answer. Try again.');
       });
     }
+  }, [sessionId]);
+  const handleStop = useCallback((): void => {
+    if (abortController) abortController.abort();
+    else if (observingTurn) cancelTurn();
     debugLog('webterm.chat.stop', { had: !!abortController, observingTurn });
-  }, [abortController, observingTurn, sessionId]);
+  }, [abortController, observingTurn, cancelTurn]);
 
   // DESKTOP-SIMPLE-MODE — Stop on the chat's browser widget and on the desktop browser's toolbar stops this same turn.
   useEffect(() => {
@@ -648,9 +709,9 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     for (const note of accepted) localNoteText.current.set(note.meta.id, note.text);
     if (accepted.length) {
       handleAttached(accepted.map((note) => note.meta));
-      toast.success(`📎 ${accepted.length === 1 ? accepted[0]!.meta.filename : `${accepted.length}개 파일`} · 비밀 값은 가려서 보냅니다`);
+      toast.success(`📎 ${words('{name} · secrets are hidden before it is sent', { name: accepted.length === 1 ? accepted[0]!.meta.filename : words('{count} files', { count: accepted.length }) })}`);
     }
-    for (const r of refused) toast.error(`${r.filename}: ${r.reason} (${LOCAL_NOTE_LIMIT_NOTICE})`);
+    for (const r of refused) toast.error(`${r.filename}: ${words(r.reason)} (${words(LOCAL_NOTE_LIMIT_NOTICE)})`);
   };
 
   const uploadTransferFiles = async ({ files, tooLarge, tooMany }: ChatFileExtraction): Promise<void> => {
@@ -670,12 +731,12 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     const failures = results.filter((result) => !result.ok);
     if (successes.length) {
       handleAttached(successes);
-      toast.success(successes.length === 1 ? `📎 ${successes[0]!.filename}` : `📎 ${successes.length} files attached`);
+      toast.success(successes.length === 1 ? `📎 ${successes[0]!.filename}` : `📎 ${words('{count} files', { count: successes.length })}`);
     }
     if (failures.length) {
       toast.error(failures.length === 1
-        ? `업로드 실패: ${failures[0]!.reason.slice(0, 80)}`
-        : `${failures.length} 파일 업로드 실패`);
+        ? words('Not uploaded: {why}', { why: failures[0]!.reason.slice(0, 80) })
+        : words('{count} files were not uploaded', { count: failures.length }));
     }
   };
 
@@ -752,7 +813,10 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         const r = await client.fetchJson<{ ok?: boolean; messages?: { role: string; content: string }[] }>(
           `/v1/sessions/store/${encodeURIComponent(sessionId)}?ifExists=1`,
         );
-        if (!alive || !r?.messages || r.messages.length === 0) return;
+        if (!alive) return;
+        const persisted = (r?.messages ?? []).map((message) => message.content).filter((content): content is string => typeof content === 'string');
+        const pendingSideAnswers = restorePendingSideAnswers(sessionId, persisted);
+        if ((!r?.messages || r.messages.length === 0) && pendingSideAnswers.length === 0) return;
         setMessages((prev) => {
           // ⛔⭐ 선별은 `session-restore.ts` 가 한다 — 여기 인라인으로 두면 시험이 못 문다.
           //   📏 2026-08-22: 이 자리가 `[tool_use]`/`[tool_result]` 를 «그대로» 그려서
@@ -760,12 +824,12 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
           if (prev.some((message) => !message.id.startsWith('m-card-resume-') && !message.id.startsWith('m-browser-rfp-') && !(message.id.startsWith('m-acp-') && message.streaming))) return prev; // 진행 중인 일반 턴 보존
           // The store has no card job/message ids. Equal text cannot prove that
           // a stored reply belongs to this poll, so preserve the entire history.
-          return [...restorableChatMessages(r.messages!, Date.now()), ...prev];
+          return [...restorableChatMessages(r?.messages ?? [], Date.now(), config), ...pendingSideAnswers, ...prev];
         });
       } catch {
         // ifExists=1 returns an empty successful response for a new session.
         // A rejected request means restore failed; keep that distinct for the user.
-        if (alive) toast.error('대화를 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.');
+        if (alive) toast.error(words('The conversation could not be read. Reload the page and try again.'));
       } finally {
         if (alive) setRestoredSession(sessionId);
       }
@@ -783,7 +847,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         const loaded = await acpForAsk.ready;
         if (!alive || loaded !== sessionId) return;
         const result = await client.fetchJson<{ messages?: Array<{ role: string; content: string }> }>(`/v1/sessions/store/${encodeURIComponent(sessionId)}?ifExists=1`);
-        const recovered = restorableChatMessages(result.messages ?? [], Date.now()).filter(message => message.halfAnswer);
+        const recovered = restorableChatMessages(result.messages ?? [], Date.now(), config).filter(message => message.halfAnswer);
         if (alive) setMessages(previous => [...previous, ...recovered.filter(row => !previous.some(existing => existing.halfAnswer?.turnId === row.halfAnswer?.turnId))]);
       } catch { if (alive) toast.error('Could not read the half answer'); }
     })();
@@ -835,7 +899,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       return 'done';
     } else {
       setMessages((prev) => prev.map((m) => m.id === progressId
-        ? { ...m, streaming: false, text: '명함 정리에 실패했습니다 — 다시 보내 주세요' } : m));
+        ? { ...m, streaming: false, text: words('The business card could not be read. Send it again.') } : m));
       debugLog('pwa.chat.card-followup', { phase: 'complete', status: 'failed' });
       return 'failed';
     }
@@ -849,20 +913,20 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       const controller = new AbortController();
       const progressId = `m-card-resume-${id}`;
       setMessages((prev) => prev.some((m) => m.id === progressId) ? prev : [...prev, {
-        id: progressId, role: 'assistant', text: '명함 읽는 중… 조사 중…', streaming: true, timestamp: startedAt,
+        id: progressId, role: 'assistant', text: words('Reading the business card…'), streaming: true, timestamp: startedAt,
         meta: { provider: config.provider },
       }]);
       void pollCard(id, sessionId, progressId, controller, startedAt).catch(() => {
         if (controller.signal.aborted || currentSessionRef.current !== sessionId) return;
         setMessages((prev) => prev.map((m) => m.id === progressId
-          ? { ...m, streaming: false, text: '명함 정리에 실패했습니다 — 다시 보내 주세요' } : m));
+          ? { ...m, streaming: false, text: words('The business card could not be read. Send it again.') } : m));
       });
       return controller;
     });
     return () => { controllers.forEach((controller) => controller.abort()); };
   }, [client, sessionId]);
 
-  const executeTurn = async (text: string, queued = false): Promise<void> => {
+  const executeTurn = async (text: string, queued = false, literal = false): Promise<void> => {
     setTurnBusyBanner((previous) => reduceTurnBusyBanner(previous, { kind: 'turn-begin' }));
     debugLog('webterm.chat.input', {
       len: text.length,
@@ -898,7 +962,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       if (text.length > 0) append(newUserMessage(text));
       append(newMetaMessage(`📎 attached: ${attached.map((e) => e.filename).join(', ')}`));
       const progressId = `m-card-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      append({ id: progressId, role: 'assistant', text: '명함 읽는 중… 조사 중…', streaming: true, timestamp: Date.now(), meta: { provider: config.provider } });
+      append({ id: progressId, role: 'assistant', text: words('Reading the business card…'), streaming: true, timestamp: Date.now(), meta: { provider: config.provider } });
       setPending(true);
       debugLog('pwa.chat.card-followup', { phase: 'start', status: 'judging' });
       try {
@@ -915,7 +979,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         if (cardController.signal.aborted || currentSessionRef.current !== owner) return;
         setPendingAttachments((prev) => restoreStagedShareAttachments(prev, attached));
         setMessages((prev) => prev.map((m) => m.id === progressId
-          ? { ...m, streaming: false, text: '명함 정리에 실패했습니다 — 다시 보내 주세요' } : m));
+          ? { ...m, streaming: false, text: words('The business card could not be read. Send it again.') } : m));
         debugLog('pwa.chat.card-followup', { phase: 'complete', status: 'failed' });
         return;
       } finally {
@@ -936,7 +1000,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       // userContent block). User can switch model + re-attach for
       // the next turn.
       toast.warning(
-        `이 모델은 이미지 입력을 지원하지 않습니다 — ${imageAttachments.length}개 이미지가 무시됩니다. (vision 모델로 전환 후 재첨부)`,
+        words('This model cannot see pictures, so {count} were left out. Choose a model that can and attach them again.', { count: imageAttachments.length }),
       );
     }
     const localNotes = nonImageAttachments.filter((e) => isLocalNoteId(e.id) && localNoteText.current.has(e.id));
@@ -946,7 +1010,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       setPendingAttachments((prev) => mergeAttachments(prev, attached));
       setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1 }));
       setTurnBusyBanner((previous) => reduceTurnBusyBanner(previous, { kind: 'turn-end' }));
-      toast.error('첨부한 노트 본문을 잃었습니다. 노트를 지우고 다시 첨부해 주세요.');
+      toast.error(words('The text of an attached note was lost. Remove the note and attach it again.'));
       return;
     }
     let extractedNotes: string[] = [];
@@ -955,14 +1019,14 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         if (!config.baseUrl) throw new Error('missing daemon');
         extractedNotes = await Promise.all(notes.map(async (note) => {
           const result = await fetchLectureNote(note, { baseUrl: config.baseUrl, token: config.token });
-          if (result.truncated) toast.warning(`${note.filename}: 본문이 20KB로 잘렸습니다.`);
+          if (result.truncated) toast.warning(words('{name}: only the first 20 KB are sent.', { name: note.filename }));
           return `[강의 노트: ${note.filename}]\n${result.text}`;
         }));
       } catch {
         setPendingAttachments((prev) => mergeAttachments(prev, attached));
         setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1 }));
         setTurnBusyBanner((previous) => reduceTurnBusyBanner(previous, { kind: 'turn-end' }));
-        toast.error('강의 노트를 읽지 못했습니다. 파일을 확인하고 다시 보내 주세요.');
+        toast.error(words('The notes could not be read. Check the file and send again.'));
         return;
       }
     }
@@ -990,7 +1054,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         // user still gets a turn instead of a hard error.
         const msg = err instanceof Error ? err.message : String(err);
         debugLog('webterm.chat.attach.contentblock.error', { msg });
-        toast.error(`이미지 첨부 변환 실패 — 텍스트만 전송: ${msg}`);
+        toast.error(words('The picture could not be sent, only the text was: {why}', { why: msg }));
         userContentBlocks = null;
       }
     }
@@ -1008,7 +1072,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     // Meta commands: only dispatch on the user-typed text (attachments
     // don't change meta semantics — `:help` with files attached still
     // means show help).
-    const meta = text ? await dispatchMeta(text, ctx) : null;
+    const meta = !literal && text ? await dispatchMeta(text, ctx) : null;
     if (meta) {
       if (meta.text === '__CLEAR__') {
         setMessages([]);
@@ -1032,12 +1096,12 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       return;
     }
 
-    const undone = attached.length === 0 ? undoWeaveEdit(messages, text) : null;
+    const undone = !literal && attached.length === 0 ? undoWeaveEdit(messages, text) : null;
     if (undone) {
       append({ id: `weave-undo-${Date.now()}`, role: 'assistant', text: 'Undone. This is the draft before that change.', blocks: [undone], timestamp: Date.now() });
       return;
     }
-    const namedEdit = attached.length === 0 ? namedWeaveEdit(messages, text) : null;
+    const namedEdit = !literal && attached.length === 0 ? namedWeaveEdit(messages, text) : null;
     if (namedEdit) {
       setPending(true);
       try {
@@ -1095,6 +1159,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     // Keep the turn's own lease across the session-adoption effect cleanup.
     // The handshake may replace a stale stored id before session/prompt starts.
     let turnAcp: AcpConnection | null = null;
+    let offTurnUsage: (() => void) | undefined;
     // CHAT-RECONNECTS-ITSELF — the page may still wait for its next try. A message sent now opens a connection for its own
     // answer, and approval cards come through that one: the page takes the same connection at once.
     if (useAcpPath && acpInst && isLost(acpInst)) setAcpRound((n) => n + 1);
@@ -1116,13 +1181,25 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       );
     };
     try {
-      if (useAcpPath) turnAcp = client.connectAcp({ sessionId });
+      if (useAcpPath) {
+        turnAcp = client.connectAcp({ sessionId });
+        // Its own function: this turn and the chat share one connection, which keeps each function once — ending the turn would end the chat's report too.
+        offTurnUsage = turnAcp.on('sessionUpdate', (frame) => receiveContextUsage(frame));
+      }
       const { message, newSessionId } = useAcpPath
         ? await runChatTurnAcp(turnAcp!, composedText, {
             ...ctx,
             sessionId: (await turnAcp!.ready) || sessionId,
           }, {
             signal: ac.signal,
+            reconnect: async () => {
+              const connection = client.connectAcp({ sessionId });
+              try {
+                const reopened = await connection.ready;
+                if (reopened !== sessionId) throw new Error('Chat session changed while reconnecting');
+                return connection;
+              } catch (error) { connection.close(); throw error; }
+            },
             ...(userContentBlocks ? { userContent: userContentBlocks } : {}),
             ...(drawerOpen ? { debugTap: true } : {}),
             conductor: conductorTurnMeta(),
@@ -1178,7 +1255,10 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         // Preserve the partial answer for inspection without presenting it as final.
         setMessages((prev) => prev.map((m) => m.id === placeholderId
           ? { ...m, streaming: false, incomplete: true, meta: { ...m.meta, stopReason: msg, ...(failure ? { failure } : {}) } } : m));
-        toast.error(answerFailureWords(failure, korean));
+        if (currentSessionRef.current === sessionId && text) {
+          setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1, restore: true }));
+        }
+        toast.error(failure ? answerFailureWords(failure, korean) : `${answerFailureWords(failure, korean)} (${msg})`);
         // ⛔⭐⭐⭐ **사용자가 보는 실패를 «관측에도» 남긴다.**
         //   📏 2026-08-22 실측(19차 `[F]` 라이브): 화면엔 `error: socket closed: 1006` 이 떴는데
         //   ***`elanous logs` 에는 이 갈래의 흔적이 «하나도» 없었다*** — 바로 위 중단 갈래는 내는데
@@ -1187,6 +1267,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         debugLog('webterm.chat.runturn.error', { reason: msg, useAcpPath });
       }
     } finally {
+      offTurnUsage?.();
       turnAcp?.close();
       markChatDone(runningAs);
       setPending(false);
@@ -1194,19 +1275,37 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       localTurnInFlightRef.current = false;
     }
   };
-  const handleSubmit = async (text: string, queued = false): Promise<void> => {
-    if (turnActiveRef.current || (!queued && queueRef.current.length > 0)) {
+  const handleSubmit = async (text: string, queued = false, literal = false): Promise<void> => {
+    const inAppMeta = !queued && !literal && pendingAttachments.length === 0 && isInAppMetaCommand(text);
+    if (!queued && daemonAvailable === false && !turnActiveRef.current && !inAppMeta) {
+      if (pendingAttachments.length || (!literal && isMetaCommand(text))) {
+        setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1, restore: true }));
+        toast.error(words('The service is not connected. Please try again when it is ready.'));
+        return;
+      }
+      const result = enqueueChat(queueRef.current, { id: ++nextQueueId.current, text, ...(literal ? { literal: true } : {}) });
+      if (result.error) {
+        setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1, restore: true }));
+        toast.error(words('The waiting queue is full.'));
+      } else if (result.queue.length) {
+        updateQueue(result.queue);
+        setWaitingForConnection(true);
+      }
+      return;
+    }
+    if (turnActiveRef.current || (!queued && !(inAppMeta && daemonAvailable === false) && queueRef.current.length > 0)) {
       if (!queued && (pendingAttachments.length > 0 || /^[\s]*[:/]/.test(text))) {
-        toast.info('답이 끝난 뒤 보내 주세요');
+        toast.info(words('Send this after the answer has ended.'));
         setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1 }));
         return;
       }
-      const result = enqueueChat(queueRef.current, { id: ++nextQueueId.current, text });
+      const result = enqueueChat(queueRef.current, { id: ++nextQueueId.current, text, ...(literal ? { literal: true } : {}) });
       if (result.error) {
         toast.info(result.error);
         setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1 }));
       } else {
         updateQueue(result.queue);
+        if (daemonAvailable === false) setWaitingForConnection(true);
         // Only a message that was taken ends the wait; one sent back to the box leaves it running.
         if (!queued && turnActiveRef.current) stopBrowserWaitForMessage(abortController);
       }
@@ -1216,7 +1315,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     const turnGeneration = sessionGenerationRef.current;
     const turnSessionId = currentSessionRef.current;
     try {
-      await executeTurn(text, queued);
+      await executeTurn(text, queued, literal);
     } finally {
       turnActiveRef.current = false;
       if (turnGeneration !== sessionGenerationRef.current) {
@@ -1226,15 +1325,38 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     }
   };
 
+  // A waiting message has not been sent. Never retry a request whose delivery is uncertain.
+  useEffect(() => {
+    if (!waitingForConnection) return;
+    const timer = setTimeout(() => {
+      const text = queueRef.current.map((entry) => entry.text).join('\n');
+      updateQueue(clearChatQueue());
+      setWaitingForConnection(false);
+      if (text) {
+        setComposerPrefill((previous) => ({ text, id: (previous?.id ?? 0) + 1, restore: true }));
+        toast.error(words('The service did not connect. Your message was returned to the input.'));
+      }
+    }, 180_000);
+    return () => clearTimeout(timer);
+  }, [waitingForConnection]);
+
+  useEffect(() => {
+    if (!waitingForConnection || daemonAvailable !== true || !sessionId || !config.baseUrl || turnActiveRef.current) return;
+    const { entry, queue: remaining } = dequeueChat(queueRef.current);
+    updateQueue(remaining);
+    setWaitingForConnection(false);
+    if (entry) void handleSubmitRef.current(entry.text, true);
+  }, [waitingForConnection, daemonAvailable, sessionId, config.baseUrl, turnCompleted]);
+
   // One completion starts at most one next turn; the lock also covers the render gap before pending updates.
   useEffect(() => {
-    if (turnActiveRef.current || queueRef.current.length === 0 ||
+    if (daemonAvailable === false || turnActiveRef.current || queueRef.current.length === 0 ||
         !turnCompleted || turnCompleted.generation !== sessionGenerationRef.current ||
         turnCompleted.sessionId !== sessionId) return;
     const { entry, queue: remaining } = dequeueChat(queueRef.current);
     if (!entry) return;
     updateQueue(remaining);
-    void handleSubmitRef.current(entry.text, true);
+    void handleSubmitRef.current(entry.text, true, entry.literal);
   }, [turnCompleted]);
 
   // Keep the latest handleSubmit for the queue drain.
@@ -1284,8 +1406,12 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
   // an open goal card belongs to its conversation: switching conversations closes it (its line was never sent anywhere else)
   useEffect(() => { setGoalDraft(null); setGoalError(''); setGoalDrafting((drafting) => { drafting?.stop.abort(); return null; }); }, [sessionId]);
   const sendQueued = (): void => setTurnCompleted({ generation: sessionGenerationRef.current, sessionId: currentSessionRef.current });
+  // CHAT-PICTURE-CHOICES — a picked card speaks through the same door as the box, with this render's own state.
+  const sayRef = useRef<(line: string) => void>(() => {});
+  const sayInChat = useCallback((line: string) => sayRef.current(line), []);
   const submitFromComposer = async (text: string): Promise<void> => {
     const line = text.trim();
+    if (daemonAvailable === false) return handleSubmit(text);
     // while the first line is looked at, the next one waits in the queue, as during any answer
     if (turnActiveRef.current) return handleSubmit(text);
     // one goal at a time: while its card is open or it is being started, the line goes back to the box (nothing is lost)
@@ -1316,6 +1442,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     if (currentSessionRef.current !== askedIn) { sendQueued(); return; }
     setGoalDraft({ text: line, draft, projects });
   };
+  sayRef.current = (line) => { void submitFromComposer(line); };
   const acceptGoal = async (goal: NonNullable<typeof goalDraft>, accepted: GoalDraftAccept): Promise<void> => {
     setGoalBusy(true); setGoalError('');
     const started = await startGoal(client, { goal: goal.text, projectId: accepted.projectId, doneWhen: accepted.doneWhen, deliverable: goal.draft.deliverable });
@@ -1545,6 +1672,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       return;
     }
     const opened = acp;
+    const offUsage = acp.on('sessionUpdate', receiveContextUsage);
     acpRef.current = acp;
     setAcpForAsk(acp);
     if (lostRef.current.sessionId !== sessionId) lostRef.current = { sessionId, attempt: 0, cutOff: null };
@@ -1559,7 +1687,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       const { cutOff } = lost;
       lost.cutOff = null;
       const now = Date.now();
-      const stored = restorableChatMessages(r.messages, now).map((m) => ({ ...m, id: `back-${now}-${m.id}` }));
+      const stored = restorableChatMessages(r.messages, now, config).map((m) => ({ ...m, id: `back-${now}-${m.id}` }));
       setMessages((prev) => catchUpMessages(prev, stored, cutOff));
     })().catch((e) => { debugLog('webterm.chat.acp.catch-up-failed', { reason: String(e) }); });
     // ⛔⭐⭐⭐⭐ **관측의 «대체 통로»를 연다** — 19차 `[F]` · 2026-08-22 실측.
@@ -1641,6 +1769,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
     return () => {
       current = false;
       stopWatching();
+      offUsage();
       dispose();
       setObservedTurnSession((current) => current === sessionId ? null : current);
       // ⛔ 연결이 죽은 뒤에도 폴백이 남아 있으면 «죽은 통로»로 보내며 조용히 실패한다.
@@ -1649,7 +1778,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       if (acpRef.current === acp) acpRef.current = null;
       setAcpForAsk(null);
     };
-  }, [client, sessionId, config.baseUrl, config.provider, config.token, acpRound]);
+  }, [client, sessionId, config.baseUrl, config.provider, config.token, acpRound, receiveContextUsage]);
 
   // An inbound AskUserQuestion's "Chat about this" action fills the
   // mounted composer as well as the shared one-shot handoff.
@@ -1661,40 +1790,47 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       const prefill = `[ Q: ${first.question.trim()} ]\n\n`;
       writeSharePrefill(prefill);
       setComposerPrefill((previous) => ({ text: prefill, id: (previous?.id ?? 0) + 1 }));
-      toast.info('💬 입력 영역에 질문 prefill 됨 (Chat about this)');
+      toast.info(`💬 ${words('The question is in the message box.')}`);
     },
   });
 
   const toolApproval = useToolApproval({ acp: acpForAsk, sessionId });
-  // Stop also answers an open approval card with «cancelled» and takes it away.
-  const { pendingRequest: openQuestion, cancel: closeQuestion } = toolApproval;
+  // A person who pressed Stop is not asked once more: the card closes. Work that ended by itself leaves a card to go on from; resuming asks again.
+  const { pendingRequest: openQuestion, interrupt: closeQuestion, cancel: stopQuestion } = toolApproval;
   useEffect(() => {
     const signal = abortController?.signal;
     if (!signal || !openQuestion) return;
-    const close = (): void => closeQuestion(openQuestion);
+    const close = (): void => stopQuestion(openQuestion);
     signal.addEventListener('abort', close, { once: true });
     return () => signal.removeEventListener('abort', close);
-  }, [abortController, openQuestion, closeQuestion]);
+  }, [abortController, openQuestion, stopQuestion]);
+  const approvalHadActiveTurn = useRef(false);
+  useEffect(() => {
+    if (!openQuestion) { approvalHadActiveTurn.current = false; return; }
+    if (pending || observingTurn) approvalHadActiveTurn.current = true;
+    else if (approvalHadActiveTurn.current) closeQuestion(openQuestion);
+  }, [openQuestion, pending, observingTurn, closeQuestion]);
+  const writing = !!((pending || goalDrafting) && abortController) || observingTurn;
   const deployConfirm = deployConfirmation(askQuestion.pendingRequest);
 
 
   return (
-    <div className="relative flex h-full flex-col" onPaste={handlePaste} onDragEnter={handleDragEnter} onDragLeave={handleDragLeave} onDragOver={handleDragOver} onDrop={handleDrop}>
+    <div data-hq-capture-chat className="relative flex h-full flex-col" onPaste={handlePaste} onDragEnter={handleDragEnter} onDragLeave={handleDragLeave} onDragOver={handleDragOver} onDrop={handleDrop}>
       {shareRetryId && <div role="alert" className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-        <span>공유 파일 업로드 실패: {shareRetryFiles.join(', ') || '공유 파일'}</span>
-        <button type="button" onClick={() => { shareHandoffRef.current = null; setShareRetryId(null); setShareRetryFiles([]); setShareRetryNonce((value) => value + 1); }} className="shrink-0 rounded border border-border px-2 py-1 font-medium hover:bg-accent">다시 시도</button>
+        <span>{words('Not uploaded: {why}', { why: shareRetryFiles.join(', ') || words('Shared file') })}</span>
+        <button type="button" onClick={() => { shareHandoffRef.current = null; setShareRetryId(null); setShareRetryFiles([]); setShareRetryNonce((value) => value + 1); }} className="shrink-0 rounded border border-border px-2 py-1 font-medium hover:bg-accent">{words('Try again')}</button>
       </div>}
       {dropOverlay.visible && <ChatDropOverlay local={isBareWebChatOrigin()} />}
-      {props.mobileSimple && compact && <MobileChatStatus minimal activity={props.mobileActivity ?? { kind: 'loading' }} decisions={decisionCount} menu={
+      {props.mobileSimple && compact && <MobileChatStatus minimal activity={props.mobileActivity ?? { kind: 'loading' }} decisions={null} menu={
         <div ref={moreRef} className="relative shrink-0">
-          <button type="button" aria-label="채팅 메뉴" aria-expanded={moreOpen} aria-controls="chat-mobile-menu" onClick={() => setMoreOpen((open) => !open)} className="rounded-lg p-1 hover:bg-muted">
+          <button type="button" aria-label={words('Chat menu')} aria-expanded={moreOpen} aria-controls="chat-mobile-menu" onClick={() => setMoreOpen((open) => !open)} className="rounded-lg p-1 hover:bg-muted">
             <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
           </button>
           {moreOpen && <div id="chat-mobile-menu" className="absolute right-0 top-full z-50 mt-2 flex max-h-[70dvh] w-[min(19rem,calc(100vw-1rem))] flex-col gap-2 overflow-y-auto rounded-lg border border-border bg-popover p-3 shadow-lg">
             {/* bare 핸들 호스트는 홈·설정 페이지와 대화 목록 서랍을 서빙하지 않는다 — 죽은 이동·무반응 버튼을 두지 않는다(JUD #113224). */}
-            {!isBareWebChatOrigin() && <nav aria-label="채팅 이동" className="flex gap-3 text-sm">
-              <Link href="/" className="rounded px-2 py-1 hover:bg-muted">홈</Link>
-              <Link href="/settings" className="rounded px-2 py-1 hover:bg-muted">설정</Link>
+            {!isBareWebChatOrigin() && <nav aria-label={words('Go to')} className="flex gap-3 text-sm">
+              <Link href="/" className="rounded px-2 py-1 hover:bg-muted">{words('Home')}</Link>
+              <Link href="/settings" className="rounded px-2 py-1 hover:bg-muted">{words('Settings')}</Link>
             </nav>}
             {!isBareWebChatOrigin() && props.conversationButton}
           </div>}
@@ -1707,40 +1843,39 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
           <div className="shrink-0">{props.leading}</div>
         </div>
       )}
-      {props.mobileSimple && compact && (approvalCount + decisionCount > 0) && (
+      {props.mobileSimple && compact && ownApprovals && approvalCount > 0 && (
         <div className="shrink-0 px-3 py-1.5">
           <button type="button" aria-expanded={actionsOpen} aria-controls="chat-mobile-actions" onClick={() => setActionsOpen((open) => !open)} className="rounded-full border border-border bg-muted px-3 py-1 text-xs font-medium">
-            승인·결정 {approvalCount + decisionCount}
+            {words('Waiting for you')} {approvalCount}
           </button>
         </div>
       )}
-      {props.mobileSimple && compact ? (
+      {ownApprovals && (props.mobileSimple && compact ? (
         <div id="chat-mobile-actions">
           <ChatApprovalsChip mobileOpen={actionsOpen} onCount={setApprovalCount} />
-          <ChatDecisionsChip mobileOpen={actionsOpen} onCount={setDecisionCount} />
         </div>
-      ) : <><ChatApprovalsChip /><ChatDecisionsChip /></>}
+      ) : <ChatApprovalsChip />)}
       {/* PLAN-chat-hud-multi-surface-port-2026-05-13 §4 M4 — HUD strip.
           Empty-state renders nothing, so this row is invisible until the
           daemon mirror (M3) pushes its first segment. */}
       <div className="relative flex flex-1 min-h-0">
       <div className="relative flex min-w-0 flex-1 flex-col">
-        {livingProject && <nav aria-label="Project views" className="flex gap-4 border-b px-4 py-2">
+        {livingProject && <nav aria-label={words('Project views')} className="flex gap-4 border-b px-4 py-2">
           {projectTabs(messages).map((tab) => <button key={tab} type="button" aria-current={projectTab === tab ? 'page' : undefined} onClick={() => setProjectTab(tab)}>{tab}</button>)}
         </nav>}
-        {livingProject && projectTab === 'Changes' && projectTabs(messages).includes('Changes') ? <div className="flex-1 overflow-y-auto p-4" aria-label="Changes">
+        {livingProject && projectTab === 'Changes' && projectTabs(messages).includes('Changes') ? <div className="flex-1 overflow-y-auto p-4" aria-label={words('Changes')}>
           {messages.flatMap((message) => (message.blocks ?? []).filter((block) => block.kind === 'tool_diff').map((block) => block.kind === 'tool_diff' && <section key={block.blockId} className="mb-4"><h2 className="font-semibold">{block.filePath}</h2><pre className="overflow-x-auto text-xs">{block.hunks.flatMap((hunk) => hunk.lines.map((line) => `${line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}${line.text}`)).join('\n')}</pre></section>))}
         </div> : <ElanStage project={livingProject ?? chatProjectId() ?? null}>
           {/* DESKTOP-ELAN-STAGE — when an organ works for this project the conversation blooms into Elan tiles (it continues
               inside the captain tile) and folds back when the organ dissolves. */}
-          <ChatHistory messages={goalDrafting ? [...messages, ...goalDrafting.shown] : messages} pending={pending || !!goalDrafting || observingTurn || backBusy} mobileSimple={!!(props.mobileSimple && compact)} onWeaveDraft={(id, choice, draft) => {
+          <SayInChat.Provider value={sayInChat}><ChatHistory messages={goalDrafting ? [...messages, ...goalDrafting.shown] : messages} pending={pending || !!goalDrafting || observingTurn || backBusy} mobileSimple={!!(props.mobileSimple && compact)} onWeaveDraft={(id, choice, draft) => {
             setMessages(previous => previous.map(message => message.id !== id ? message : {
               ...message, blocks: message.blocks?.map(block => block.kind === 'weave_card_choice' && block.choice === choice ? { kind: 'weave_draft' as const, edited: true as const, draft } : block),
             }));
           }} onContinue={(message) => {
             if (!message.halfAnswer) return;
             void executeTurn(halfAnswerContinuation(message.halfAnswer.tools), true);
-          }} onBackToMessage={(index) => { void backToMessage(index); }} />
+          }} onNextStep={(text) => { void handleSubmit(text, true, true); }} onBackToMessage={(index) => { void backToMessage(index); }} /></SayInChat.Provider>
         </ElanStage>}
         <DashboardCardGrid messages={messages} />
         <MemberProposalCard api={memberBoardApi} />
@@ -1754,21 +1889,21 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
             data-elanous-turn-busy-banner=""
           >
             <div>
-              <p className="font-medium">이 대화는 지금 응답 중입니다</p>
+              <p className="font-medium">{words('An answer is being written in this conversation')}</p>
               <p className="text-muted-foreground">{turnBusyBanner.message}</p>
               <p className="mt-1 text-xs text-muted-foreground">
                 {turnBusyBanner.holder
-                  ? `Current input holder: ${turnBusyBanner.holder}`
-                  : 'The current input holder is not available.'}
+                  ? words('It is being used by {name}.', { name: turnBusyBanner.holder })
+                  : words('It is not known who is using it.')}
               </p>
             </div>
             <button
               type="button"
               onClick={() => setTurnBusyBanner(null)}
               className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-amber-500/10 hover:text-foreground"
-              aria-label="응답 중 알림 닫기"
+              aria-label={words('Dismiss')}
             >
-              Dismiss
+              {words('Dismiss')}
             </button>
           </div>
         )}
@@ -1781,24 +1916,14 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       </div>
       {livingProject && <ProjectKnowledgeAside key={livingProject} projectId={livingProject} />}
       </div>
-      {(((pending || goalDrafting) && abortController) || observingTurn) && (
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-4 py-1.5 text-xs">
-          <button
-            type="button"
-            onClick={handleStop}
-            className="rounded border border-border bg-background px-2 py-0.5 font-mono hover:bg-muted"
-            data-elanous-action="chat-stop"
-            title="Stop the running turn (Esc)"
-          >
-            Stop ⎋
-          </button>
-        </div>
-      )}
       <ChatQueueChips
         messages={queueSessionRef.current === sessionId || adoptedSessionRef.current === sessionId ? messages : []}
         queue={visibleQueue}
         onRemove={(id) => updateQueue(removeChat(queueRef.current, id))}
         onClear={() => updateQueue(clearChatQueue())}
+        turn={writing ? { onStop: handleStop } : null}
+        open={shownAbove === 'queue'}
+        onToggle={() => setShownAbove((shown) => shown === 'queue' ? null : 'queue')}
       />
       {goalRun && goalRun.sessionId === sessionId ? <ChatGoalRun key={goalRun.sessionId} client={client} sessionId={goalRun.sessionId} first={goalRun.started} />
         // Back after the app was closed: an empty chat shows the project's newest run; the chat the app opens with, the last day's.
@@ -1820,11 +1945,31 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
         onDecline={() => { setScreenStartPrompt(null); const resolve = screenApprovalRef.current; screenApprovalRef.current = null; resolve?.(false); }}
         onStop={() => { screenGate.escape(); screenGate.escape(); }}
       />
+      <SideQuestion key={sessionId ?? 'new'} context={ctx} open={shownAbove === 'side'} onInsert={(answer) => {
+        const inserted = { ...answer, id: `side-answer-${Date.now()}-${Math.random().toString(36).slice(2)}`, timestamp: Date.now() };
+        append(inserted);
+        if (sessionId) {
+          rememberPendingSideAnswer(sessionId, inserted);
+          void client.fetchJson<{ waits?: boolean }>(`/v1/sessions/store/${encodeURIComponent(sessionId)}/messages`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ role: 'assistant', content: answer.text }),
+          }).then((result) => {
+            if (!result?.waits) forgetPendingSideAnswer(sessionId, answer.text);
+          }).catch(() => {});
+        }
+      }} />
       <ChatInput
         disabled={backBusy}
         responseActive={pending || goalBusy}
+        writing={writing}
         screenGate={screenGate}
         onSubmit={submitFromComposer}
+        tools={<>
+          <SideQuestionButton open={shownAbove === 'side'} onToggle={() => setShownAbove((shown) => shown === 'side' ? null : 'side')} />
+          <ContextRoom key={sessionId ?? 'new'} report={contextReport?.session === sessionId ? contextReport : null}
+            breakdown={contextBreakdown?.session === sessionId ? contextBreakdown.items : []} request={requestUsage?.session === sessionId ? requestUsage : null} />
+        </>}
         prefill={composerPrefill}
         attachments={pendingAttachments}
         onAttached={handleAttached}
@@ -1899,10 +2044,17 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       />
       <ToolApprovalSheet
         request={toolApproval.pendingRequest}
-        onStop={abortController ? handleStop : undefined}
+        // A card that waits is a turn that runs, also when nothing of its answer has come yet.
+        onStop={abortController ? handleStop : sessionId ? cancelTurn : undefined}
         receivedAt={toolApproval.receivedAt}
         onChoose={toolApproval.choose}
         onCancel={toolApproval.cancel}
+        interruptedRequest={toolApproval.interruptedRequest}
+        onDismissInterrupted={toolApproval.dismissInterrupted}
+        onResume={() => {
+          if (!toolApproval.goOnWithout()) return;
+          void handleSubmit(words('Please continue the interrupted work. Ask for approval again before making changes.'));
+        }}
       />
     </div>
   );

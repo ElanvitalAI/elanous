@@ -62,7 +62,7 @@ function loadLedger(path: string): DoorLedger {
 
 export type JobPorts = Pick<Ports, 'door' | 'repairHosts'>;
 
-export async function liveJobPorts(run?: typeof import('../../cli/land-graph-cli.js').spawnLand, repo?: string): Promise<JobPorts> {
+export async function liveJobPorts(run?: typeof import('../../cli/land-graph-cli.js').spawnLand, repo?: string, remainingMs?: () => number): Promise<JobPorts> {
   const cli = await import('../../cli/land-graph-cli.js');
   const { elanousInvocation } = await import('../../instance/spawn-elanous.js');
   return {
@@ -72,7 +72,10 @@ export async function liveJobPorts(run?: typeof import('../../cli/land-graph-cli
     },
     async door(argv) {
       // Match repair-one's focused + merge/push allowance. Smart merge runs several git operations.
-      const timeoutMs = argv[1] === 'repair' ? 15 * 60_000 : argv[1] === 'smart-merge' ? 10 * 60_000 : 120_000;
+      const baseTimeoutMs = argv[1] === 'repair' ? 15 * 60_000 : argv[1] === 'smart-merge' ? 10 * 60_000 : 120_000;
+      const left = remainingMs?.();
+      if (left !== undefined && left <= 0) return { ok: false, why: 'Door timed out (run budget exhausted)' };
+      const timeoutMs = left !== undefined ? Math.max(1, Math.min(baseTimeoutMs, left)) : baseTimeoutMs;
       const inv = elanousInvocation(argv);
       const r = await (run ?? cli.spawnLand)(inv.command, inv.args, { cwd: process.cwd(), env: inv.env, timeoutMs });
       if (r.status === null && argv[1] === 'repair' && argv[2] === 'one') {

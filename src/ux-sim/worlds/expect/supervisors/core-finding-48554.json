@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDING-48554": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDING-48554",
+      "reason": "runOne spot-host guard applies only to input.kind === 'child-harness', preserving code-capsule refusal on spot hosts while allowing non-target batch kinds without deliverables to reach fleet.spawn."
+    }
+  }
+}

@@ -23,7 +23,31 @@ test('5 MB in 15,000 pieces becomes few messages and not a character is lost', a
   b.flush();
   expect(sent.join('') === whole).toBe(true);
   // 출처: 내부 문서 `DESKTOP-TERMINAL-PERFORMANCE` §6 — the budget for 5 MB (15,000 messages before).
-  expect(sent.length <= 1_500).toBe(true);
+  expect(sent.length <= 200).toBe(true);
+});
+
+test('a print that keeps going goes as few wide messages, not one per batch_ms', async () => {
+  const sent: string[] = []; const b = batchOutput((d) => sent.push(d));
+  let whole = '';
+  for (let i = 0; i < 200; i++) {
+    const piece = `${i}:`.padEnd(128, 'x'); whole += piece; b.push(piece);
+    await wait(1); // 1 ms apart: a print that keeps going for a few hundred ms
+  }
+  b.flush();
+  expect(sent.join('') === whole).toBe(true);
+  // TERMINAL-WINDOWS-BIG-OUTPUT: while the print keeps going the window widens (batch_ms doubling, up to max_batch_ms);
+  // at the fixed 5 ms cadence this stream was one message per 5 ms (~40 here) and the public Windows app showed 5 MB in 2~4 s.
+  expect(sent.length <= 24).toBe(true);
+});
+
+test('no message holds much more than flush_kb: a burst faster than that does not wait for the window', () => {
+  const sent: string[] = []; const b = batchOutput((d) => sent.push(d));
+  const piece = '0'.padEnd(1024, 'y');
+  for (let i = 0; i < 600; i++) b.push(piece); // 600 KB at once, before any window fires
+  b.flush();
+  expect(sent.join('') === piece.repeat(600)).toBe(true);
+  expect(sent.length <= 4).toBe(true);
+  expect(sent.every((m) => m.length <= 512 * 1024 + 1024)).toBe(true);
 });
 
 test('what is still waiting is sent before the viewer or the shell goes away, and never after it', async () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/PROMISE-KEPT-M5-BODY-SUCCESS-RATE-WEIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-M5-BODY-SUCCESS-RATE-WEIGHT",
+      "reason": "Real runElanImplementTick: tier-local weighted sampling across 3 bodies favors higher success rates, no-history remains distinct from 0%/100%, and every lease/relet row records successRate or no-history status plus weight."
+    }
+  }
+}

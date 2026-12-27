@@ -1,10 +1,9 @@
 import { describe, expect, test } from 'bun:test';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planYank, yankRelease, type ReleaseInfo, type Runner } from './release-cli.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
-import { knownGithubCaller } from '../../test/known-github-caller.js';
-
-knownGithubCaller();
 
 describe('release yank — 내리기(지우지 않음 · 되돌릴 수 있음)', () => {
   const rel: ReleaseInfo[] = [
@@ -71,14 +70,24 @@ describe('release yank — 설치기 리다이렉트 반영을 기다린다(📏
 
 describe('release --json — stdout 은 결과 한 줄(T-R 그래프 간선용)', () => {
   test('yank --json 보기만: stdout 이 JSON 한 줄 · ok true · applied false', async () => {
-    const r = await simCli(['--test', 'release', 'yank', '--version', '9.9.9', '--json', '--public-repo', 'nobody-xyz/none'], {
-      allowPaths: [['release', 'yank']], cwd: join(import.meta.dir, '..', '..'),
-    });
-    const lines = r.stdout.trim().split('\n');
-    expect(lines).toHaveLength(1);
-    const d = JSON.parse(lines[0]!);
-    expect(d.ok).toBe(false);   // 없는 저장소 → 오류도 JSON 한 줄
-    expect(typeof d.error).toBe('string');
-    expect(r.exitCode).toBe(1);
+    const fakeBin = mkdtempSync(join(tmpdir(), 'release-yank-fake-gh-'));
+    try {
+      const fakeGh = join(fakeBin, 'gh');
+      writeFileSync(fakeGh, '#!/bin/sh\necho "HTTP 404: Not Found (repository nobody-xyz/none)" >&2\nexit 1\n');
+      chmodSync(fakeGh, 0o755);
+      const r = await simCli(['--test', 'release', 'yank', '--version', '9.9.9', '--json', '--public-repo', 'nobody-xyz/none'], {
+        allowPaths: [['release', 'yank']],
+        cwd: join(import.meta.dir, '..', '..'),
+        env: { PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
+      });
+      const lines = r.stdout.trim().split('\n');
+      expect(lines).toHaveLength(1);
+      const d = JSON.parse(lines[0]!);
+      expect(d.ok).toBe(false);   // 없는 저장소 → 오류도 JSON 한 줄
+      expect(typeof d.error).toBe('string');
+      expect(r.exitCode).toBe(1);
+    } finally {
+      rmSync(fakeBin, { recursive: true, force: true });
+    }
   }, 60_000);
 });

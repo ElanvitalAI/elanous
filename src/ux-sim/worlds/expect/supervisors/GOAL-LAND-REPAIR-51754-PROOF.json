@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51754-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Concurrent clients share a waiter and the landing tick rejects stale, red and conflicting receipts before accepting a simulated same-head green receipt."
+    }
+  }
+}

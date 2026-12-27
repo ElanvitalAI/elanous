@@ -12,6 +12,7 @@
 // (256 KiB 상한 · .1 한 세대 — child-results 와 같은 규칙).
 
 import { appendFileSync, mkdirSync, renameSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { liveWatch, type LiveWatcher } from '../util/live-watch.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -118,8 +119,8 @@ function defaultSubscribeLedger(ledgerPath: string, log: (line: string) => void)
     const dir = dirname(ledgerPath);
     const prefix = basename(ledgerPath);
     let stopped = false;
-    let watcher: FSWatcher | undefined;
-    let bellWatcher: FSWatcher | undefined;
+    let watcher: LiveWatcher | undefined;
+    let bellWatcher: LiveWatcher | undefined;
     let eventsWatcher: FSWatcher | undefined;
     let nodeWatcher: ChildProcess | undefined;
     let rearmTimer: ReturnType<typeof setTimeout> | undefined;
@@ -181,10 +182,10 @@ w.on('error', () => process.exit(1)); process.stdout.write('ready\\n');`, events
         // Bells use atomic rename, so their own directory reliably changes on every committed post/ack.
         const bellDir = join(dir, 'inbox');
         mkdirSync(bellDir, { recursive: true });
-        bellWatcher = watch(bellDir, { persistent: true }, (_event, filename) => {
+        bellWatcher = liveWatch(bellDir, { persistent: true }, (_event, filename) => {
           if (filename === null || String(filename).endsWith('.bell')) onChange();
         });
-        watcher = watch(dir, { persistent: true }, (_event, filename) => {
+        watcher = liveWatch(dir, { persistent: true }, (_event, filename) => {
           if (filename === null || (typeof filename === 'string' && (filename === prefix || filename.startsWith(`${prefix}-`) || filename.startsWith(`${prefix}.events`)))) onChange();
         });
         bellWatcher.on('error', (error) => {

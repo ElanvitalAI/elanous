@@ -1,6 +1,8 @@
 schema: 1
 world: supervisors
 scenarios:
+  - id: COREFIX-50136
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-APOPTOSIS-BODY-RESET-PROOF.ts
   - id: GOAL-IMMUNE-APOPTOSIS-BODY-RESET-PROOF
     module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-APOPTOSIS-BODY-RESET-PROOF.ts
   - id: IMMUNE-APOPTOSIS-BODY-RESET-concurrent

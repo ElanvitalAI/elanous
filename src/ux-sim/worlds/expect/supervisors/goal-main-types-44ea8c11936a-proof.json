@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-44EA8C11936A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The actual wait-lines-reason test compiles cleanly under ES2022 strict settings."
+    }
+  }
+}

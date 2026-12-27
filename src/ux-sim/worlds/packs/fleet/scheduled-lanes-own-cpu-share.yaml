@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SCHEDULED-LANES-OWN-CPU-SHARE
+    module: src/ux-sim/sim-world/fleet/scheduled-lanes-own-cpu-share.ts

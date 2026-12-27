@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASS-REDEEM-ANSWER-LOST": {
+      "expect": "green",
+      "reason": "A truncated HTTP 200 keeps the retry key and the same Windows device reconnects with the same code within the bounded client timeout.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

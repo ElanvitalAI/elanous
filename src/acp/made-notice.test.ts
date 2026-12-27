@@ -93,3 +93,31 @@ test('two pages made, one admitted: the other one is still named', async () => {
   expect(out.kept[0]).toContain('map.html');
   expect(out.kept[0]).not.toContain('menu.html');
 });
+
+test('an app whose names anybody can read is not finished: the chat says so, with no folder in the words', async () => {
+  const server = "import http from 'node:http'; http.createServer(() => {}).listen(Number(process.env.PORT));";
+  const work = (answer: string) => async (turn: Turn, root: string) => {
+    await turn.pushToolCall({ id: '1', name: 'Write', args: { file_path: 'shop/server.js' } });
+    mkdirSync(join(root, 'shop'), { recursive: true });
+    writeFileSync(join(root, 'shop', 'server.js'), server);
+    await turn.pushToolResult({ id: '1', name: 'Write', result: 'ok' });
+    await turn.push(answer);
+  };
+  const asked: string[] = [];
+  const say = async (state: 'open' | 'unknown' | 'locked' | 'none', repository = false) => {
+    const root = mkdtempSync(join(dir, 'app-'));
+    if (repository) mkdirSync(join(root, 'shop', '.git'), { recursive: true });
+    const kept: string[] = [];
+    const turn: Turn = { sessionId: 's', cwd: root, userText: '신청 앱 만들어 줘', isAborted: () => false, push: async () => {}, pushToolCall: async () => {}, pushToolResult: async () => {} };
+    await withMadeNotice<Turn>((t) => work('완성했습니다.')(t, root), { keep: (_id, text) => kept.push(text),
+      openList: async (folder) => { asked.push(folder.slice(root.length)); return state === 'open' ? { state, at: ['/admin'] } : state === 'unknown' ? { state, why: 'x' } : { state }; } })(turn);
+    return kept.join('');
+  };
+  expect(await say('open')).toBe('아직 완성이 아닙니다. 사람들이 남긴 이름과 연락처를 누구나 볼 수 있습니다.\n고칠까요?');
+  expect(await say('unknown')).toContain('확인하지 못했습니다');
+  expect([await say('locked'), await say('none')]).toEqual(['', '']);
+  expect(asked).toEqual(['/shop', '/shop', '/shop', '/shop']);
+  // somebody's own repository is not copied and started
+  expect(await say('open', true)).toBe('');
+  expect(asked).toHaveLength(4);
+});

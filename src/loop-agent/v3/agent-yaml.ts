@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { parse } from 'yaml';
-import { readGraphFile } from '../../graph-v2/graph-document.js';
+import { graphDocument } from '../../graph-v2/graph-document.js';
 import { isOrgAuthority, type OrgAuthority } from '../../org/org-contract.js';
 import { DUTY_ROLES, orgDuty, type OrgDeps } from '../../org/org-map.js';
 import { parsePredicate, parseWhen, type Predicate } from '../../loops/trigger-conditions.js';
@@ -43,6 +43,10 @@ import { parseWorkersTarget, type WorkersTarget } from './worker-watch-kind.js';
 import { parseAgentScale, type AgentScalePolicy } from './agent-yaml-scale.js';
 import { isObj, wakePeriod, resolveWakePolicies, str, strs } from './agent-yaml-values.js';
 import { parseAgentAllow, parseAgentPorts } from './agent-ports.js';
+import { oldFormText } from '../../graph-v2/graph-document.js';
+
+/** The lint compares words of a graph and runs nothing, so it may read the graphs of a copy too. */
+const shown = (file: string): unknown => graphDocument(readFileSync(file, 'utf8'), file, { justToShow: true });
 
 export { SCALE_SHARD_KEYS, type AgentScalePolicy, type ScaleShardBy } from './agent-yaml-scale.js';
 
@@ -62,7 +66,7 @@ export type AgentPolicySource = Readonly<Record<string, PolicyValue>> | string;
  *  is not last-tick.json, e.g. guardian last-pulse.json) · `where` (field → scalar) counts only the array rows that match. */
 export type KpiWhere = Readonly<Record<string, string | number | boolean | null>>;
 export interface AgentKpi {
-  readonly name: string; readonly dir: 'at_least' | 'at_most'; readonly target: number; readonly unit: string; readonly ref: string | null; readonly from?: string | null;
+  readonly name: string; readonly tier?: 'primary' | 'info'; readonly dir: 'at_least' | 'at_most'; readonly target: number; readonly unit: string; readonly ref: string | null; readonly from?: string | null;
   /** `from.file` — a JSON file name in the agent home (default last-tick.json) · `from.where` — count the array rows matching every field. */
   readonly fromFile?: string; readonly fromWhere?: KpiWhere;
   /** CODE-BODY-TO-KIND (kpi-voice kind): the breach key (state cursor · plan intent) and the breach line template (src/loop-agent/v3/kpi-voice.ts). */
@@ -460,7 +464,14 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   const rawPol = isObj(policySource) ? policySource : {};
   for (const [k, v] of Object.entries(rawPol)) {
     if (!/^[a-z][a-z0-9_]*$/u.test(k)) { errors.push(`policies.${k}: bad name`); continue; }
-    if (typeof v === 'number' && Number.isFinite(v)) { policies[k] = v; continue; }
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      if (k === 'lands_per_hour_min') {
+        errors.push(`policies.${k}: literal ${v} is forbidden — use $targets.lands_per_hour * $targets.drop.below_ratio`);
+      } else {
+        policies[k] = v;
+      }
+      continue;
+    }
     if (v === '$cos-capacity.op_wakes_per_hour_max') {
       try { policies[k] = loadCosCapacity().budget.op_wakes_per_hour_max; }
       catch (error) { errors.push(`policies.${k}: ${String(error)}`); }
@@ -541,7 +552,9 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (fo && Object.keys(fo).some(f => !['file', 'path', 'where'].includes(f))) { errors.push(`${at}.from takes only file · path · where`); return; }
     const key = str(k.key); const breach = str(k.breach);
     if (key && !ID_RE.test(key)) { errors.push(`${at}.key ${key} is not a breach key (${ID_RE})`); return; }
-    if (r) kpis.push({ name: kn, dir, target: r.n, unit: str(k.unit), ref: r.ref, ...(from ? { from } : {}), ...(fromFile ? { fromFile } : {}), ...(fromWhere ? { fromWhere } : {}), ...(key ? { key } : {}), ...(breach ? { breach } : {}) });
+    const tierRaw = k.tier === undefined ? undefined : str(k.tier);
+    if (tierRaw !== undefined && tierRaw !== 'primary' && tierRaw !== 'info') { errors.push(`${at}.tier must be primary | info`); return; }
+    if (r) kpis.push({ name: kn, ...(tierRaw ? { tier: tierRaw } : {}), dir, target: r.n, unit: str(k.unit), ref: r.ref, ...(from ? { from } : {}), ...(fromFile ? { fromFile } : {}), ...(fromWhere ? { fromWhere } : {}), ...(key ? { key } : {}), ...(breach ? { breach } : {}) });
   });
   if (!kpis.length) errors.push('kpis: at least one KPI (the L0 is responsible for it)');
   for (const kn of strs(prov.kpis)) if (!kpis.some(k => k.name === kn)) errors.push(`manifest.provides.kpis names ${kn} but kpis: has no such KPI`);
@@ -575,7 +588,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (!tf || !existsSync(tf)) warnings.push(`wake.registered_as ${wake.registeredAs}: no trigger file here — the registry does not run this agent on this install yet`);
     else {
       try {
-        const doc = readGraphFile(tf) as { graph_id?: string; loop?: { from_agent?: string; trigger?: { condition?: Record<string, unknown>; cron?: string } } };
+        const doc = shown(tf) as { graph_id?: string; loop?: { from_agent?: string; trigger?: { condition?: Record<string, unknown>; cron?: string } } };
         if (doc.loop?.from_agent !== undefined) {
           // YAML-SUPERVISORS-RUNTIME: the shim runs this agent and has no trigger of its own — the wake above is the one definition
           if (doc.loop.from_agent !== id) errors.push(`${wake.registeredAs}.yaml: loop.from_agent ${String(doc.loop.from_agent)} ≠ ${id}`);
@@ -593,7 +606,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   }
 
   // ── task (LOOP-AGENT-V5-TASK-MODE): the Elan knobs — every number a $policies ref ──
-  let task: TaskSpec | null = null; let domainPackText = ''; let workflowText = '';
+  let task: TaskSpec | null = null; let domainPackText = ''; let workflowText = ''; let workflowFile = '';
   if (mode === 'task') {
     const { parseElanPack, parseElanWorkflow } = require('../v5/elan-pack.js') as typeof import('../v5/elan-pack.js');
     task = parseTaskBlock(j.task, (v, a) => resolve(v, a)?.n ?? null, env.fleetDrivers ?? installedFleetDrivers(), errors);
@@ -603,6 +616,10 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (pk.pack?.workflow && task?.domainPack) {
       const packDir = task.domainPack.includes('/') ? task.domainPack.slice(0, task.domainPack.lastIndexOf('/') + 1) : '';
       workflowText = readRef(dir, `${packDir}${pk.pack.workflow}`, 'Elan pack workflow', errors);
+      workflowFile = join(dir, `${packDir}${pk.pack.workflow}`);
+    }
+    if (workflowText) {   // kept in the old form: an Elan edits this text into its own next version, away from the file that says whose it is
+      try { workflowText = oldFormText(workflowText, workflowFile); } catch { /* the reader below says what is wrong */ }
     }
     if (workflowText) for (const e of parseElanWorkflow(workflowText).errors) errors.push(`Elan pack workflow: ${e}`);
   } else if (j.task !== undefined) errors.push('task: is only read with mode: task');
@@ -1071,7 +1088,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
         const gf = file ? join(env.triggersDir, '..', file) : join(env.triggersDir, `${graph}.yaml`);
         if (!existsSync(gf)) { warnings.push(`supervises ${graph}: no ${file ?? `triggers/${graph}.yaml`} on this install`); continue; }
         try {
-          const g = readGraphFile(gf) as { graph_id?: unknown; supervisors?: unknown } | null;
+          const g = shown(gf) as { graph_id?: unknown; supervisors?: unknown } | null;
           const major = Number((version.split('.')[0] ?? '0')) || 1;
           const want = `loop:${id}@${major}`;
           const refs = Array.isArray(g?.supervisors) ? g!.supervisors.filter(isObj) : [];

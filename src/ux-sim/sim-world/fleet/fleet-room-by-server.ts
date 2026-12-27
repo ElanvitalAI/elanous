@@ -8,7 +8,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const now = +new Date('2026-12-23T11:06:09.000Z');
 /** A cloud spot rented for checks: 16 cores, no hand role, because its image has no proof yet. */
-function spot(host: string, o: Partial<HostFact> = {}): HostFact {
+export function spot(host: string, o: Partial<HostFact> = {}): HostFact {
   const f = missionFact(host, now, false);
   const readiness = { ...f.readiness!, passed: [...(f.readiness!.passed ?? []).filter(id => !['codex_mirror', 'gh_auth', 'brain_login'].includes(id)), 'relay_status', 'data_disk'] };
   return { ...f, readiness, capability: healMeasurements(readiness, null), roles: ['gate', 'test', 'test-shard'], paid: true, preemptible: true, ncpu: 16, load1: 11, memAvailGb: 60, loadAt: new Date(now).toISOString(), ...o };

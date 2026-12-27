@@ -20,43 +20,47 @@
 # judge (owner-plan) · decision rule (owner-route) · agent (owner-act).
 # Every handler = src/land-graph/review-waiver.ts (owner-* = src/land-graph/review-reject-owner.ts) · numbers =
 # graphs/policies/review-waiver-delegation.yaml ⊕ graphs/policies/review-reject-repair-owner.yaml.
-graph_id: land-review-waiver
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: land-review-waiver
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
-entry_node: collect
-terminal_nodes: [done, failed]
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ repair, hitl ] }
+entry: collect
+terminal: [ done, failed ]
 nodes:
-  - { node_id: collect, kind: observe, recipe: 'handler:review-waiver-collect', max_visits: 1 }
-  - { node_id: settle, kind: agent, recipe: 'handler:review-waiver-settle', max_visits: 1 }
-  - { node_id: judge, kind: judge, recipe: 'handler:review-waiver-judge', max_visits: 1 }
-  - node_id: route
-    kind: decision
-    recipe: none
+  - { id: collect, type: observe, recipe: 'handler:review-waiver-collect', max_visits: 1 }
+  - { id: settle, type: agent, recipe: 'handler:review-waiver-settle', max_visits: 1 }
+  - { id: judge, type: judge, recipe: 'handler:review-waiver-judge', max_visits: 1 }
+  - id: route
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [waive, digest]
+      choices: [ waive, digest ]
       rules:
         - { when: 'act == 0', choice: digest, rationale: 'no FAIL to auto-waive or escalate this tick' }
       default_choice: waive
-  - { node_id: waive, kind: agent, recipe: 'handler:review-waiver-waive', max_visits: 1 }
-  - { node_id: escalate, kind: agent, recipe: 'handler:review-waiver-escalate', max_visits: 1 }
-  - { node_id: digest, kind: agent, recipe: 'handler:review-waiver-digest', max_visits: 1 }
-  - { node_id: owner-plan, kind: judge, recipe: 'handler:review-reject-owner-plan', max_visits: 1 }
-  - node_id: owner-route
-    kind: decision
-    recipe: none
+  - { id: waive, type: agent, recipe: 'handler:review-waiver-waive', max_visits: 1 }
+  - { id: escalate, type: agent, recipe: 'handler:review-waiver-escalate', max_visits: 1 }
+  - { id: digest, type: agent, recipe: 'handler:review-waiver-digest', max_visits: 1 }
+  - { id: owner-plan, type: judge, recipe: 'handler:review-reject-owner-plan', max_visits: 1 }
+  - id: owner-route
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [act, done]
+      choices: [ act, done ]
       rules:
         - { when: 'act == 0', choice: done, rationale: 'no core-returned PR to assign, close or mark exhausted this tick' }
       default_choice: act
-  - { node_id: owner-act, kind: agent, recipe: 'handler:review-reject-owner-act', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: owner-act, type: agent, recipe: 'handler:review-reject-owner-act', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: collect, on: outcome, map: { ok: settle, fail: failed } }
   - { from: settle, on: outcome, map: { ok: judge, fail: failed } }

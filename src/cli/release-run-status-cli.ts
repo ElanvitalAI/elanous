@@ -22,6 +22,7 @@ export type ReleaseGraphSnapshot =
       readonly cutStatus: string | null;
       readonly cutAt: string | null;
       readonly publishStatus: string | null;
+      readonly publicHeld?: boolean;
       /** Strictly the step currently in `running` status (never falls back to done/failed). */
       readonly runningStep: string | null;
       /** Most recent non-running finished/failed step (for diagnostic display only). */
@@ -105,6 +106,7 @@ export function readReleaseGraphSnapshot(roots: readonly string[], version: stri
         cutStatus,
         cutAt,
         publishStatus,
+        ...(publish.held ? { publicHeld: true } : {}),
         runningStep,
         lastCompletedStep,
         activeStep: runningStep,
@@ -167,7 +169,7 @@ export function reconcileReleaseStatus(
       graphLabel = `중단(hard-stop: ${graph.hardStop.reason})`;
     } else if (graph.done || graph.publishStatus === 'done') {
       graphState = 'published';
-      graphLabel = '발행 완료(컷 완료 · publish done)';
+      graphLabel = graph.publicHeld ? '앱·서버 발행 완료 · 공개 저장소와 npm 은 미룸' : '발행 완료(컷 완료 · publish done)';
     } else if (graph.cutStatus === 'done') {
       graphState = 'cut-done';
       graphLabel = `컷 완료(publish ${graph.publishStatus ?? 'pending'}${graph.cutAt ? ` · cutAt ${graph.cutAt}` : ''})`;

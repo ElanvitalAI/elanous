@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOMEOSTASIS-PACK-GR1-E7-RED-ON-MAIN": {
+      "expect": "green",
+      "reason": "The weekly homeostasis pack passes; GR1 checks the decision card and E7 keeps unrelated holds while re-admitting the recovered host.",
+      "greenSince": "HOMEOSTASIS-PACK-GR1-E7-RED-ON-MAIN"
+    }
+  }
+}

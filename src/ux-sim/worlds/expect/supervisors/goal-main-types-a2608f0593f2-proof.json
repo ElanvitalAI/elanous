@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-A2608F0593F2-PROOF": {
+      "expect": "green",
+      "reason": "The real preview scenario typechecks, succeeds with stand-ins and refuses unapproved starts.",
+      "greenSince": "GOAL-MAIN-TYPES-A2608F0593F2-PROOF"
+    }
+  }
+}

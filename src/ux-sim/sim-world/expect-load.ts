@@ -81,16 +81,29 @@ export function readSimWorldExpectTable(legacyFile: string): SimWorldExpectTable
   const shardDirs = dirEntries.filter((e) => e.isDirectory());
   if (jsonFiles.length === 0 && shardDirs.length === 0) throw new Error(`sim-world expect fragment dir is empty: ${fragmentDir}`);
   const entries: Record<string, SimWorldExpectEntry> = {};
+  const sourceByKey = new Map<string, string>();
   const mergeFile = (world: string, label: string, filePath: string, requireNonEmpty: boolean): void => {
     const table = readExpectFile(filePath, knownWorlds);
     const rows = Object.entries(table.entries);
     if (requireNonEmpty && rows.length === 0) throw new Error(`sim-world expect shard is empty: ${filePath}`);
     for (const [key, row] of rows) {
-      // duplicate first: a second fragment or shard claiming an existing key is reported as the
-      // cross-fragment duplicate it is, not masked as a foreign-key error (Rule 14).
-      if (key in entries) throw new Error(`sim-world expect key duplicated across fragments: ${key}`);
+      // A case-only filename alias can be left by a main/PR merge on case-sensitive filesystems.
+      // Keep the lowercase path as the canonical row, but preserve the loud duplicate guard for
+      // unrelated shards (Rule 14).
+      const prior = sourceByKey.get(key);
+      if (prior) {
+        if (prior.toLowerCase() !== label.toLowerCase()) {
+          throw new Error(`sim-world expect key duplicated across fragments: ${key}`);
+        }
+        if (label === label.toLowerCase() && prior !== prior.toLowerCase()) {
+          entries[key] = row;
+          sourceByKey.set(key, label);
+        }
+        continue;
+      }
       if (!key.startsWith(`${world}/`)) throw new Error(`sim-world expect fragment ${label} holds a foreign key: ${key}`);
       entries[key] = row;
+      sourceByKey.set(key, label);
     }
   };
   for (const entry of jsonFiles) {

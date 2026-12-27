@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PARTS-KEEP-TO-THEIR-FOLDER
+    module: src/ux-sim/sim-world/supervisors/parts-keep-to-their-folder.ts

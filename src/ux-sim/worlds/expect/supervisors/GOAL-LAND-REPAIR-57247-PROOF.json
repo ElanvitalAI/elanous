@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57247-PROOF": {
+      "expect": "green",
+      "reason": "The repaired goal-elangram-ssh-down-heal-proof scenario passes; stale, red, and conflicting receipts are rejected before a same-head green receipt lands PR 57247 once.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

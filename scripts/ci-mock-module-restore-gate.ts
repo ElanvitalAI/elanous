@@ -10,7 +10,7 @@
  * 정책: 기존 부채는 파일별 baseline으로 허용하고 새 파일/증가만 막는다. --update는 현재
  * 관측값을 재스냅샷하여 수복 뒤 baseline을 낮춘다.
  */
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
@@ -41,7 +41,8 @@ function walk(dir: string, out: string[]): void {
     //    빨강 50줄이 «전부» 거기서 나왔다(본 트리 소속 0).
     if (name === 'node_modules' || name === '.git' || name === '.elanous-test' || name === '.claude') continue;
     const path = join(dir, name);
-    const stat = statSync(path);
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink()) continue;
     if (stat.isDirectory()) walk(path, out);
     else if (TEST_FILE.test(name)) out.push(path);
   }

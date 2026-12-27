@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-56378-PROOF": {
+      "expect": "green",
+      "reason": "The real focused test passes on landed main and a subsequent coordinator change.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

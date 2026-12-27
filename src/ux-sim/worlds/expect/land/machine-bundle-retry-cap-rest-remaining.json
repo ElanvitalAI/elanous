@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MACHINE-BUNDLE-RETRY-CAP-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Exhausted adapter and Windows items reach the operator without another attempt",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

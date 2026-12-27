@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHECK-SAYS-HOW-MUCH-IT-MEASURED-PROOF": {
+      "expect": "green",
+      "reason": "GOAL-CHECK-SAYS-HOW-MUCH-IT-MEASURED-PROOF verifies C1, C2, E1, E2 and U1 against the shipped gate and landing entries.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

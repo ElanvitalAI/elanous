@@ -6,7 +6,8 @@ import { loadGraphV2Schema, validateGraphV2AgainstSchema } from '../../graph-v2/
 import { unionImplPolicy, runUnionImplementation, validateUnionUnits, type UnionImplPorts } from '../elan-organ/union-impl.js';
 import type { LiveUnit } from '../elan-organ/live.js';
 import type { BodyManifestRow, BodyPickPolicy, BodyPickRow } from '../../worker/body-picker.js';
-import { loadUnionMapPolicy, pickUnionPoolBody, poolMinLevel, type UnionMapPolicy } from './map-reduce.js';
+import type { SubagentEnvelope } from '../../worker/subagent-scale-out.js';
+import { loadUnionMapPolicy, pickUnionPoolBody, poolMinLevel, type UnionLaunchPort, type UnionMapPolicy } from './map-reduce.js';
 import type { UnionSpec } from './types.js';
 
 type Teammates = Extract<UnionSpec['spec']['topology'], { pattern: 'teammates' }>;
@@ -75,28 +76,88 @@ export async function runUnionTeam(spec: UnionSpec, root: string, ports: TeamPor
     } catch (e) { return { refused: `${m.role} (${m.unit.id}) needs ${describe(spec, m.pool)}: ${(e as Error).message}` }; }
     return ports.door.open(need, brain, start);
   } };
-  const result = await runUnionImplementation(root, plan.cell, plan.goal, { ...ports, door, decompose: async () => plan.members.map(m => m.unit) }, runId);
+  // The weave template already writes this run's stage record, so the runner must not open a second one.
+  const result = await runUnionImplementation(root, plan.cell, plan.goal, { ...ports, door, decompose: async () => plan.members.map(m => m.unit), stage: ports.stage ?? (async () => {}) }, runId);
   return { ...result, launched: true as const, refused: [] as string[] };
 }
 
 /** Pipeline → graph v2 YAML. Node bodies are `needs`, never a body name; a failing verify loops back with its finding. */
-export function compileUnionPipeline(spec: UnionSpec, union: UnionMapPolicy = loadUnionMapPolicy()): { yaml: string; rounds: number; issues: string[] } {
+function pipelineStages(spec: UnionSpec, union: UnionMapPolicy) {
   const t = spec.spec.topology as Pipeline;
   if (t.pattern !== 'pipeline') throw new Error(`Not a pipeline pattern: ${t.pattern}`);
   const rounds = Math.max(0, Math.min(spec.spec.failure.retry, union.limits.retry!.cap));
   const fixers = t.stages.map((s, i) => ({ s, i })).filter(({ s }) => spec.spec.bodies[s.body]!.needs.verbs.includes('make'));
-  const target = (i: number) => fixers.filter(f => f.i < i).at(-1)?.s.name ?? t.stages[i - 1]?.name;
-  const checks = t.stages.map((s, i) => ({ s, i, back: spec.spec.bodies[s.body]!.needs.verbs.includes('verify') ? target(i) : undefined }));
-  const looped = new Set(checks.flatMap(c => c.back ? [c.back, c.s.name] : []));
+  const target = (i: number) => fixers.filter(f => f.i < i).at(-1)?.i ?? (i > 0 ? i - 1 : undefined);
+  const checks = t.stages.map((s, i) => ({ s, i, backIndex: spec.spec.bodies[s.body]!.needs.verbs.includes('verify') ? target(i) : undefined }));
+  const looped = new Set(checks.flatMap(c => c.backIndex !== undefined ? [c.backIndex, c.i] : []));
+  return { t, rounds, checks, looped };
+}
+
+export function compileUnionPipeline(spec: UnionSpec, union: UnionMapPolicy = loadUnionMapPolicy()): { yaml: string; rounds: number; issues: string[] } {
+  const { t, rounds, checks, looped } = pipelineStages(spec, union);
   const nodes = checks.map(({ s, i }) => {
-    const pool = spec.spec.bodies[s.body]!, finding = checks.find(c => c.back === s.name);
-    return { id: s.name, type: pool.needs.verbs[0], max_visits: looped.has(s.name) ? rounds + 1 : 1, with: { goal: spec.spec.goal, ...(s.gate ? { gate: s.gate } : {}),
+    const pool = spec.spec.bodies[s.body]!, finding = checks.find(c => c.backIndex === i);
+    return { id: s.name, type: pool.needs.verbs[0], max_visits: looped.has(i) ? rounds + 1 : 1, with: { goal: spec.spec.goal, ...(s.gate ? { gate: s.gate } : {}),
       ...(finding ? { finding: `$${finding.s.name}.result.finding` } : {}),
       needs: { ...pool.needs, level: poolMinLevel(pool, union), only: pool.only?.map(k => union.bodyKinds[k]) }, stage: i } };
   });
-  const edges = checks.map(({ s, i, back }) => ({ from: s.name, on: 'outcome', map: { done: t.stages[i + 1]?.name ?? 'done', failed: back ?? 'failed' } }));
+  const edges = checks.map(({ s, i, backIndex }) => ({ from: s.name, on: 'outcome', map: { done: t.stages[i + 1]?.name ?? 'done', failed: backIndex !== undefined ? t.stages[backIndex]!.name : 'failed' } }));
   const doc = { apiVersion: 'elanous.dev/graph/v2', graph: { id: spec.metadata.name, version: '1.0.0', layer: 'flow', purpose: spec.spec.goal },
     entry: t.stages[0]!.name, nodes, edges, terminal: ['done', 'failed'] };
   const yaml = stringify(doc);
   return { yaml, rounds, issues: validateGraphV2AgainstSchema(yaml, loadGraphV2Schema()).issues.map(i => `${i.path}: ${i.message}`) };
+}
+
+/** Execute a validated pipeline spec stage-by-stage through UnionLaunchPort with bounded verify-to-make loop-backs. */
+export async function runUnionPipeline(spec: UnionSpec, port: UnionLaunchPort, options: { signal?: AbortSignal } = {}) {
+  const union = loadUnionMapPolicy();
+  const compiled = compileUnionPipeline(spec, union);
+  if (compiled.issues.length) throw new Error(`Invalid union pipeline: ${compiled.issues.join('; ')}`);
+  const { t, rounds, checks, looped } = pipelineStages(spec, union);
+  const visits = new Array<number>(t.stages.length).fill(0);
+  const maxVisits = (i: number) => looped.has(i) ? rounds + 1 : 1;
+  const outputs: Record<string, string> = {}, failed: string[] = [];
+  let idx = 0, finding: string | undefined;
+  while (idx < t.stages.length) {
+    const stage = t.stages[idx]!, check = checks[idx]!;
+    if (options.signal?.aborted) return { outcome: 'failed' as const, outputs, failed: [...failed, `${spec.metadata.name}:${stage.name}`], reason: 'aborted' };
+    if (visits[idx]! >= maxVisits(idx)) return { outcome: 'failed' as const, outputs, failed, reason: `Max visits exceeded at ${stage.name}` };
+    visits[idx]! += 1;
+    const taskId = `${spec.metadata.name}:${stage.name}#${visits[idx]}`;
+    let pick: BodyPickRow | undefined;
+    try {
+      if (!port.launchPool) {
+        pick = pickUnionPoolBody(spec, stage.body, port.manifest(), port.policy, port.ledger(), port.now(), union);
+        port.picked(pick, taskId);
+      }
+      const pool = spec.spec.bodies[stage.body]!;
+      const env: SubagentEnvelope = {
+        taskId,
+        description: `${spec.spec.goal} · ${stage.name}`,
+        prompt: `${spec.spec.goal}${finding ? `\nFinding: ${finding}` : ''}${stage.gate ? `\nGate: ${stage.gate}` : ''}`,
+        subagentType: pool.needs.verbs[0] ?? stage.name,
+        depth: 0,
+      };
+      const result = port.launchPool ? await port.launchPool(stage.body, env, options.signal) : await port.launch(pick!, env, options.signal);
+      if (result.ok) {
+        outputs[stage.name] = result.output;
+        finding = undefined;
+        idx += 1;
+      } else {
+        failed.push(taskId);
+        if (check.backIndex !== undefined && visits[check.backIndex]! < maxVisits(check.backIndex)) {
+          finding = result.output;
+          idx = check.backIndex;
+        } else {
+          return { outcome: 'failed' as const, outputs, failed, reason: result.output || `Stage ${stage.name} failed` };
+        }
+      }
+    } catch (e) {
+      failed.push(taskId);
+      return { outcome: 'failed' as const, outputs, failed, reason: String(e) };
+    } finally {
+      if (pick) await port.release(taskId);
+    }
+  }
+  return { outcome: 'done' as const, outputs, failed };
 }

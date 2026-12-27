@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-EVENT-DRIVEN-INSTALL": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A synthetic operational landing enters the live trigger, runs the real rail graph once at the 25 minute debounce, records its run id and actor, and a red main check performs no install or rail event; shadow mode is disabled."
+    }
+  }
+}

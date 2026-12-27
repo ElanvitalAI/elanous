@@ -4,6 +4,7 @@
 //   🩸 2026-09-23: `recipes` 명령이 find-narrative 를 «묶임»으로 셌는데 계약이 달라 걸으면 죽었다.
 //   ⇒ 관문(frame-exact · duck)은 «지어낸 음성»으로 빨강이 나는지까지 본다.
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { oldFormText } from '../../graph-v2/graph-document.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -242,7 +243,7 @@ describe('find-narrative — 이름 하나 · 계약 둘', () => {
 });
 
 it('레시피 표 — vlog 선언의 열네 이름이 «전부» 있다', () => {
-  const decl = readFileSync(join(import.meta.dir, '../../../graphs/video/vlog-found-footage-pipeline.declaration.yaml'), 'utf8');
+  const decl = oldFormText(readFileSync(join(import.meta.dir, '../../../graphs/video/vlog-found-footage-pipeline.declaration.yaml'), 'utf8'), join(import.meta.dir, '../../../graphs/video/vlog-found-footage-pipeline.declaration.yaml'));
   const names = [...new Set([...decl.matchAll(/recipe:\s*([\w-]+)/g)].map((m) => m[1]!))].filter((n) => !n.startsWith('terminal-') && n !== 'find-narrative');
   expect(names.length).toBe(14);
   expect(names.filter((n) => !(n in VLOG))).toEqual([]);

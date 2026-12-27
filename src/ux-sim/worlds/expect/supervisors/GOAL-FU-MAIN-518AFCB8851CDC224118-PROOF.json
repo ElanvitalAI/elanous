@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-518AFCB8851CDC224118-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-518AFCB8851CDC224118",
+      "reason": "The recorded main fails both PR-diff scene engines and the repaired checkout passes both."
+    }
+  }
+}

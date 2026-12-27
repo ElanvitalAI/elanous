@@ -3,9 +3,10 @@
 // pure `pickHost` (least load/ncpu, local before paid). Lease availability: a host whose active host slot leases reached
 // its RES capacity row is treated as reserved. A host marked unhealthy / reserved / declared off / paid-not-approved in the
 // registry or the policy file disappears from every caller without a code change.
+import { ROUTE_PURPOSES } from './route-purposes.js';
 import { registryBlock, healthBlock } from './placement-health.js';
 import { bootPushBlocks } from './boot-quarantine.js';
-import { liveReadinessGate, readinessBlocks } from '../host-readiness/index.js';
+import { liveReadinessGate, readinessBlocks, readinessCurrent } from '../host-readiness/index.js';
 export {
   bootPushBlocks,
   repoMissingQuarantine,
@@ -15,6 +16,8 @@ export {
 } from './boot-quarantine.js';
 export { pulseProbeHosts, sanitizeHosts, reachableForSweep } from './sweep-hosts.js';
 import { liveHqLoadPolicy } from '../../hq/load-policy.js';
+import { hostSeenGeneration } from '../../hq/host-seen.js';
+import { heldHqGeneration } from '../../hq/hq.js';
 import { probeHost, type HostProbe } from '../../guardian-agent/hosts.js';
 import { hqNetworkDegraded } from './availability.js';
 import { resourceFacts } from './facts.js';
@@ -30,7 +33,7 @@ import { barredGateHostSet, landingGateHostSet } from './check-pool.js';
 import { readSpotOnboardFailures, type SpotOnboardFailure } from '../res-organs/world-rows-live.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 
-export const ROUTE_PURPOSES = ['pregate', 'cheap-check', 'full-gate', 'tsc', 'test-run', 'ta-launch', 'hand-placement', 'review', 'burst'] as const;
+export { ROUTE_PURPOSES } from './route-purposes.js';
 export type RoutePurpose = typeof ROUTE_PURPOSES[number];
 /** The routes the gate desk borrows judge bodies from. The evidence door admits a desk-reserved host by the same list, so a host
  *  the desk may pick is never refused at the door (E4-RESERVED-HOST-ROUTE). */
@@ -138,17 +141,24 @@ function routedEligibility(
 /** Routable hosts for a purpose; pregate additionally probes disk. Light purposes in priority order; heavy ones (HOST-CAPACITY-ORDER ·
  *  대표 12-04 07:13) in capacity order over the guardian's facts — room first, unmeasured in priority order, busy last (routed away,
  *  never dropped). `capacity: null` = priority order (no policy readable). Sync — for callers that only need the list. */
-export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly string[]; facts?: Pick<ResourceFacts, 'hosts'>; onIneligible?: (row: Eligibility) => void; capacity?: CapacityPolicy | null; nowMs?: number; probe?: (host: string) => HostProbe } = {}): string[] {
+export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly string[]; facts?: Pick<ResourceFacts, 'hosts'>; onIneligible?: (row: Eligibility) => void; capacity?: CapacityPolicy | null; nowMs?: number; probe?: (host: string) => HostProbe; hqSeen?: (host: string) => number | null; hqOwn?: () => number | null } = {}): string[] {
   const facts = opts.facts ?? resourceFacts({ fresh: purpose === 'tsc' });
   const ex = new Set((opts.exclude ?? []).map(h => h.toLowerCase()));
   const probe = opts.probe ?? routingProbe(purpose);
   const onboardFailures = ONBOARD_GATED_HAND.has(purpose) ? readSpotOnboardFailures(onboardStateRoot()) : undefined;
   const moved = movedHostsForPurpose(purpose, facts.hosts, undefined, opts.nowMs);
+  const hqRefuses = hqGenerationGate(opts);
   const ok = facts.hosts.filter(f => {
     if (ex.has(f.host.toLowerCase())) return false;
     const row = routedEligibility(f, purpose, moved, opts.nowMs, { onboardFailures });
     if (!row.ok) opts.onIneligible?.(row);
-    return row.ok && pregateDiskAllowed(f.host, purpose, probe, f, opts.nowMs);
+    if (!row.ok) return false;
+    const refused = purpose === 'ta-launch' ? hqRefuses(f) : null;
+    if (refused) {
+      opts.onIneligible?.({ host: f.host, ok: false, why: refused, fact: f });
+      return false;
+    }
+    return pregateDiskAllowed(f.host, purpose, probe, f, opts.nowMs);
   });
   if (!HEAVY.has(purpose)) return ok.map(f => f.host);
   const pol = opts.capacity !== undefined ? opts.capacity : liveCapacityPolicy();
@@ -219,7 +229,25 @@ export function leaseFullHosts(ledgerPath?: string): Set<string> {
   } catch { return new Set(); }
 }
 
+/** Why a worker takes no fleet work from this HQ · null = it may. The number is the one its readiness check read (12-25: every pick asked nine
+ *  servers one after the other, 25 s, and no rented one had a number, so the fleet had one server for 85 minutes). Only a row from before the
+ *  number was kept is asked over ssh. A worker that saw a higher number has met a newer HQ: this one is the old one. */
+function hqGenerationGate(opts: { hqSeen?: (host: string) => number | null; hqOwn?: () => number | null }): (f: HostFact) => string | null {
+  let mine: number | null | undefined;
+  return f => {
+    let n: number | null = null;
+    try { n = opts.hqSeen ? opts.hqSeen(f.host) : readinessCurrent(f)?.hqGeneration ?? hostSeenGeneration(f.host); } catch { /* unknown */ }
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n <= 0) return 'HQ generation unknown or never seen';
+    if (mine === undefined) try { mine = opts.hqOwn ? opts.hqOwn() : heldHqGeneration(); } catch { mine = null; }
+    return mine !== null && n > mine ? `the host saw HQ generation ${n}, this HQ is ${mine}` : null;
+  };
+}
+
 export interface PickOptions {
+  /** Outside-boundary override for host-local HQ observation. */
+  readonly hqSeen?: (host: string) => number | null;
+  /** The generation of the HQ that asks (tests); default = the lease this machine holds, null when it holds none. */
+  readonly hqOwn?: () => number | null;
   readonly exclude?: readonly string[];
   /** Minimum free cores (ncpu − load1) the host must have. */
   readonly needCpu?: number;
@@ -259,10 +287,14 @@ export function pickHost(purpose: RoutePurpose, opts: PickOptions = {}): PickRes
   const skipped: Array<{ host: string; why: string }> = [];
   const cands: HostFact[] = [];
   const moved = movedHostsForPurpose(purpose, facts.hosts, opts.stateRoot, opts.nowMs);
+  const hqRefuses = hqGenerationGate(opts);
   for (const f of facts.hosts) {
     if (ex.has(f.host.toLowerCase())) { skipped.push({ host: f.host, why: 'excluded by caller' }); continue; }
     const e = routedEligibility(f, purpose, moved, opts.nowMs, opts.stateRoot ? { stateRoot: opts.stateRoot } : undefined);
-    if (e.ok) cands.push(f); else skipped.push({ host: f.host, why: e.why });
+    if (!e.ok) { skipped.push({ host: f.host, why: e.why }); continue; }
+    const refused = purpose === 'ta-launch' ? hqRefuses(f) : null;
+    if (refused) { skipped.push({ host: f.host, why: refused }); continue; }
+    cands.push(f);
   }
   const policy = opts.spreadPolicy ?? liveHostSpreadPolicy();
   const isLive = !opts.probe || opts.stateRoot !== undefined;
@@ -317,8 +349,11 @@ export function pickHost(purpose: RoutePurpose, opts: PickOptions = {}): PickRes
       ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
     });
   }
+  const why = g.host
+    ? (facts.fallbackAgeMin !== undefined ? `${g.why} · cached ledger ${facts.fallbackAgeMin} min ago` : g.why)
+    : `no host for ${purpose}: ${skipped.map(s => `${s.host}:${s.why}`).join(' · ') || 'no candidates'}`;
   return {
-    purpose, host: g.host, why: g.host ? g.why : `no host for ${purpose}: ${skipped.map(s => `${s.host}:${s.why}`).join(' · ') || 'no candidates'}`,
+    purpose, host: g.host, why,
     candidates: cands.map(f => f.host), skipped, ranked: g.ranked.map(x => ({ host: x.host, ratio: x.ratio })), warnings: facts.warnings,
   };
 }

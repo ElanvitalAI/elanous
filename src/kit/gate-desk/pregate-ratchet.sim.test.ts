@@ -177,13 +177,13 @@ describe('a ratchet main already fails', () => {
     expect([p.failure, step(p)?.exit]).toEqual([null, 0]);
   });
 
-  test('main got a new required ratchet after the PR branched → the merged tree has it; a PR that conflicts with main keeps its own tree and is RED', () => {
+  test('main got a new required ratchet after the PR branched → the merged tree has it; a PR that conflicts with main is RED for the conflict', () => {
     const added = 'scripts/ratchets/added-on-main.test.ts', ratchet = { ...ONLY_RATCHETS, tests: [...ONLY_RATCHETS.tests, added] };
     const onMain = { [added]: "import { expect, test } from 'bun:test';\ntest('new rule', () => expect(1).toBe(1));\n" };
     const clean = pregate('docs/notes.md', ratchet, true, undefined, false, onMain);
     expect([clean.failure, step(clean)?.exit, step(clean)?.missing]).toEqual([null, 0, undefined]);
     const conflict = pregate('docs/notes.md', ratchet, true, undefined, false, { ...onMain, 'docs/notes.md': 'written on main too\n' });
-    expect([conflict.failure, step(conflict)?.exit, step(conflict)?.missing]).toEqual(['ratchet-missing', 1, [added]]);
+    expect([conflict.failure, step(conflict)?.exit, step(conflict)?.missing]).toEqual(['merge-main', 1, [added]]);
   });
 });
 

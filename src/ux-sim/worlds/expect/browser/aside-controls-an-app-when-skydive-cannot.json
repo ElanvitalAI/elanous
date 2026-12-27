@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/ASIDE-CONTROLS-AN-APP-WHEN-SKYDIVE-CANNOT": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Partial: the Aside graph provider refuses empty answers; app handoff, prerequisites, sensitive stops and stop key remain unproved."
+    }
+  }
+}

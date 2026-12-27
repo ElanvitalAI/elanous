@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-MAIN-TYPES-C48239E0FC19-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-main-types-c48239e0fc19-proof.ts

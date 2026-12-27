@@ -12,7 +12,6 @@
 // A: a scene child test runs with the bun that runs the scene (`process.execPath` — never the PATH shim), in the
 //    run's own isolation, and its env drops ELANOUS_CONFIG_DIR so config resolves from the run's ELANOUS_STATE_DIR
 //    exactly as every CLI child does. The config-dir guard is unchanged; nothing here sets `--config-dir`.
-import { SIMKIT_ENV } from './isolation.js';
 
 /** argv for a focused child test: the running bun + `test` + the caller's args. */
 export function sceneChildTestCommand(args: readonly string[]): string[] {
@@ -23,7 +22,7 @@ export function sceneChildTestCommand(args: readonly string[]): string[] {
 export function sceneChildTestEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (value === undefined || key === SIMKIT_ENV.configDir) continue;
+    if (value === undefined || key === 'ELANOUS_CONFIG_DIR') continue;
     out[key] = value;
   }
   return out;

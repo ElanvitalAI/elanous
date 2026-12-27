@@ -18,8 +18,13 @@ export type ShotRunner = (
   shotApproved?: boolean,
 ) => Promise<{ file: string; seconds: number; source?: Source; cost_usd?: number | null } | { reason: string }>;
 
-export function keep(shot: Shot, take: Take) {
+/** Decide whether an incompatible regenerated take may replace the selected edit. */
+export type IncompatibleTakePrompt = (shot: Shot, previous: Take, candidate: Take) => Promise<boolean>;
+
+export function keep(shot: Shot, take: Take): boolean {
+  if (!shot.takes.includes(take) || take.missing || !Number.isFinite(take.seconds) || take.seconds < shot.dur_s) return false;
   for (const candidate of shot.takes) candidate.verdict = candidate === take ? 'keep' : 'retry';
+  return true;
 }
 
 export async function run(
@@ -30,14 +35,18 @@ export async function run(
   publish: () => void,
   confirm: (usd: number) => Promise<boolean>,
   retry?: { id: string; note: string },
+  continuePastCap?: string | IncompatibleTakePrompt,
+  // askIncompatible?: IncompatibleTakePrompt,
+  askIncompatible: IncompatibleTakePrompt | undefined = typeof continuePastCap === 'function'
+    ? ((prompt: IncompatibleTakePrompt) => (continuePastCap = undefined, prompt))(continuePastCap)
+    : undefined,
 ) {
   if (!s.board || s.running || !image.size || !s.brief.photo) return;
-  const queue = shots(s.board).filter((x) => !x.capture && (retry ? x.id === retry.id : !x.takes.length));
+  if (s.capPrompt && (retry || continuePastCap !== s.capPrompt)) return;
+  if (continuePastCap && continuePastCap !== s.capPrompt) return;
+  const queue = shots(s.board).filter((x) => !x.capture && x.id !== continuePastCap && (retry ? x.id === retry.id : !chosen(x)));
+  if (continuePastCap) s.capPrompt = undefined;
   if (!queue.length || !queue.every((x) => available(s, x))) return;
-  if (retry && !canRegenerate(queue[0])) {
-    s.error = 'cap';
-    return publish();
-  }
   // The tour engine has no cancellation port. Never abandon a paid result in flight.
   if (policy.concurrency !== 1) throw Error('concurrency');
   s.error = undefined;
@@ -46,6 +55,14 @@ export async function run(
     for (const shot of queue) {
       if (signal.aborted) {
         s.statuses[shot.id] = 'stopped';
+        continue;
+      }
+      if ((retry || shot.takes.length) && !canRegenerate(shot)) {
+        s.error = 'cap';
+        if (retry) {
+          s.capPrompt = shot.id;
+          break;
+        }
         continue;
       }
       const needsApproval = shot.pick.source !== 'subscription' && shot.pick.est_usd !== null && shot.pick.est_usd > policy.confirm_over_usd;
@@ -63,6 +80,36 @@ export async function run(
         break;
       }
       const previous = chosen(shot);
+      // A take that cannot fill the shot must not silently replace a hand edit. Keep
+      // both records and ask the person how to handle the incompatible candidate.
+      if (previous && (!Number.isFinite(result.seconds) || result.seconds < shot.dur_s)) {
+        const candidate: Take = {
+          id: 't' + (shot.takes.length + 1),
+          provider: shot.pick.provider,
+          source: shot.pick.source,
+          cost_usd: null,
+          ...result,
+          verdict: 'retry',
+          note: '',
+        };
+        if (Number.isFinite(result.seconds) && result.seconds > 0) {
+          shot.takes.push(candidate);
+          const useTake = await askIncompatible?.(shot, previous, candidate).catch(() => false) ?? false;
+          if (useTake) {
+            previous.verdict = 'retry';
+            candidate.verdict = 'keep';
+            delete s.statuses[shot.id];
+            publish();
+            continue;
+          }
+        } else {
+          await askIncompatible?.(shot, previous, candidate).catch(() => false);
+        }
+        s.statuses[shot.id] = 'failed';
+        s.error = 'take-too-short';
+        publish();
+        break;
+      }
       if (previous) {
         previous.verdict = 'retry';
         previous.note = note;

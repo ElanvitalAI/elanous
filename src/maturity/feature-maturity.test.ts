@@ -22,7 +22,7 @@ function builtPages(directory: string): string[] {
   return [...pages, '/404'];
 }
 
-const retainedRoutes = ['/', '/404', '/agents', '/apps', '/apps/report', '/automations', '/board', '/chat', '/copilot', '/credentials', '/credentials/register', '/credentials/register/claim', '/design', '/design-check', '/design/board', '/design/canvas', '/editor', '/home', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/note-view', '/ops/release', '/overview', '/project', '/rooms', '/scraps', '/settings', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/space/market/publish', '/space/market', '/space/admin', '/space/bucket', '/term', '/utility', '/vault', '/voice-notes', '/work'];
+const retainedRoutes = ['/', '/404', '/agents', '/apps', '/apps/report', '/automations', '/board', '/bots', '/bots/detail', '/chat', '/copilot', '/credentials', '/credentials/register', '/credentials/register/claim', '/design', '/design-check', '/design/board', '/design/canvas', '/editor', '/finance', '/headquarters', '/home', '/hq', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/note-view', '/ops/release', '/overview', '/project', '/rooms', '/scraps', '/settings', '/skydive-permissions', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/space/market/publish', '/space/market', '/space/admin', '/space/bucket', '/studios/[id]', '/term', '/utility', '/vault', '/voice-notes', '/work'];
 
 describe('feature maturity across surfaces', () => {
   test('each existing PWA page has exactly one PWA grade', () => {
@@ -41,7 +41,7 @@ describe('feature maturity across surfaces', () => {
     for (const route of ['/chat', '/term', '/editor']) {
       expect(maturityOn(route, 'pwa')).toBe('stable');
     }
-    for (const route of ['/agents', '/live-run', '/live-run/adaptive', '/settings', '/vault', '/apps']) {
+    for (const route of ['/agents', '/live-run', '/live-run/adaptive', '/settings', '/skydive-permissions', '/vault', '/apps']) {
       expect(maturityOn(route, 'pwa')).toBe('beta');
     }
     expect(maturityOn('/design-check', 'pwa')).toBe('tool');
@@ -52,6 +52,15 @@ describe('feature maturity across surfaces', () => {
     expect(maturityOn('/autopilot', 'pwa')).toBeUndefined();
     expect(maturityOn('/missions/[id]', 'pwa')).toBeUndefined();
     expect(maturityOn('/approvals', 'pwa')).toBeUndefined();
+  });
+
+  test('bot home and detail are visible on PWA and desktop', () => {
+    for (const route of ['/bots', '/bots/detail']) {
+      expect(maturityOn(route, 'pwa')).toBe('stable');
+      expect(maturityOn(route, 'desktop')).toBe('stable');
+      expect(visibleOn(route, 'pwa', 'general')).toBe(true);
+      expect(visibleOn(route, 'desktop', 'general')).toBe(true);
+    }
   });
 
   test('desktop applies explicit grades and otherwise falls back to PWA exposure', () => {

@@ -70,6 +70,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     const repairs = readFileSync(join(storeDir, 'recipe-repairs.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     assert.equal(repairs.length, 2);
+    const replay = repairs[0];
+    assert.equal(replay.source, 'replay');
+    assert.equal(replay.scenario, runId);
+    assert.equal(replay.action, 'review-required');
+    assert.equal(replay.reason, 'target missing');
+    assert.equal(replay.step, 2);
+    assert.equal(replay.recipeId, store.load(recipeKey('signup', app))!.id);
     assert.equal(repairs[0].source, 'replay');
     assert.equal(repairs[0].scenario, runId);
     const repair = repairs[1];

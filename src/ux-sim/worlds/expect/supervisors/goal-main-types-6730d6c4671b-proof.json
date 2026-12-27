@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-6730D6C4671B-PROOF": {
+      "expect": "green",
+      "reason": "Evidence only: selected spans exclude TS2307, TS2580 and TS2304 under restricted module resolution; fake-device smoke checks exercise the snapshot and queue. This does not fix or prove the absence of Main errors, typecheck whole files, or prove landing or review success.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-REST-RED-FINDS-THE-CAR
+    module: src/ux-sim/sim-world/land/train-rest-red-finds-the-car.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-GCP-12231739-4E9490F3-2612270032": {
+      "expect": "green",
+      "greenSince": "2026-12-27 ready host refusal, retry and hung retirement replay",
+      "reason": "The refusal stays visible while another host and release work proceed, retries after five minutes, and a hung retirement worker is terminated with its failure and pending journal retained."
+    }
+  }
+}

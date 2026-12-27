@@ -11,6 +11,12 @@ export interface OfficeTarget {
 const telegramStops = new Set<(owner: string) => boolean>();
 // The desktop app's human stop calls this. The app registers it, so this file loads without the app's source.
 const nativeStops = new Set<() => Promise<unknown>>();
+/** Subscribe an active office operation to the desktop person's stop. */
+export function registerOfficeHumanStop(stop: () => void): () => void {
+  const listener = async () => { stop(); };
+  nativeStops.add(listener);
+  return () => { nativeStops.delete(listener); };
+}
 export async function stopOfficeFromNativeHand(): Promise<void> {
   await Promise.allSettled([...nativeStops].map(stop => stop()));
 }

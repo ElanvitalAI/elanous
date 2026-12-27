@@ -11,6 +11,7 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
   try {
     expect(await scene.run({ world: 'desktop', scenarioId: scene.id, engine: 'legacy', seed: 1,
       universeRoot, random: () => 0, device: () => { throw Error('No native device needed'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder: { event: (name: string) => events.push(name) } as unknown as SimWorldScenarioContext['recorder'],
     })).toEqual({ ok: true });
     expect(events).toEqual(['desktop.office-kpi']);

@@ -18,14 +18,14 @@ function scene() {
   const run = (...a: string[]) => { const r = git(a); if (r.status !== 0) throw new Error(`${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
   const put = (f: string, body: string, msg: string) => { writeFileSync(join(dir, f), body); run('add', '-A'); run('commit', '-q', '-m', msg); return run('rev-parse', 'HEAD'); };
   run('init', '-q', '-b', 'main'); run('config', 'user.name', 't'); run('config', 'user.email', 't@t'); run('config', 'commit.gpgsign', 'false');
-  put('a.ts', 'a1\na2\na3\n', 'init');
+  put('a.ts', "export const value = 'base';\n", 'init');
   run('checkout', '-q', '-b', 'pr');
-  const h0 = put('a.ts', 'a1\na2 PR\na3\n', 'pr');
-  run('checkout', '-q', 'main'); put('b.ts', 'b\n', 'main moves');
+  const h0 = put('a.ts', "export const value = 'pr';\n", 'pr');
+  run('checkout', '-q', 'main'); put('b.ts', "export const other = 'main';\n", 'main moves');
   run('update-ref', 'refs/remotes/origin/main', 'main');
   run('checkout', '-q', 'pr'); run('merge', '-q', '--no-edit', 'main');
   const h1 = run('rev-parse', 'HEAD');
-  const h2 = put('a.ts', 'a1\na2 PR edited\na3\nb\n'.replace('\nb\n', '\n'), 'own hunk edited');
+  const h2 = put('a.ts', "export const value = 'pr edited';\n", 'own hunk edited');
   mkdirSync(join(state, 'review-results'), { recursive: true });
   const save = (head: string, verdict: string, at: number) => writeFileSync(join(state, 'review-results', `pr-77-${head.slice(0, 12)}.json`), JSON.stringify({
     pr: '77', headCommit: head, reviewed: true, verdict, mustFix: verdict === 'fail' ? ['real defect'] : [], reviewInputChars: 100,

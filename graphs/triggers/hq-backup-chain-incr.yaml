@@ -1,16 +1,21 @@
 # DR-ESSENTIAL-BACKUP (0.4.14 · P0 · owner GUARDIAN) — 4시간 소량 증분 — 직전 고리 대비 바뀐 파일과 지운 파일만(체인당 5).
 # Cron = graphs/policies/hq-backup-chain.yaml schedule (one source · scripts/hq-backup-chain.test.ts pins them equal). No shadow mode.
-graph_id: hq-backup-chain-incr
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hq-backup-chain-incr
+  version: 1.0.0
+  layer: flow
+  purpose: HQ backup chain — incr
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: "HQ backup chain — incr"
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    4시간 소량 증분 — 직전 고리 대비 바뀐 파일과 지운 파일만(체인당 5). scripts/hq-backup-chain.ts incr · rows in seat-state/RES/evidence/hq-backup/CHAIN.tsv · a failed link or an RPO
-    violation writes one fed-health row (owner GUARDIAN).
+    4시간 소량 증분 — 직전 고리 대비 바뀐 파일과 지운 파일만(체인당 5). scripts/hq-backup-chain.ts incr · rows in seat-state/RES/evidence/hq-backup/CHAIN.tsv · a failed link or an RPO violation writes one fed-health row (owner GUARDIAN).
   owner: GUARDIAN
   scope: hq
   trigger:
@@ -22,19 +27,19 @@ loop:
   failure:
     goal_deadline_min: 45
     max_attempts: 1
-entry_node: run
-terminal_nodes: [done, failed]
+entry: run
+terminal: [ done, failed ]
 nodes:
-  - node_id: run
-    kind: agent
+  - id: run
+    type: agent
     recipe: cmd:host-schedule-run
     max_visits: 1
-    input:
+    with:
       command: "[ -r {seatState}/OP/tools/gcp-auto-env.sh ] && . {seatState}/OP/tools/gcp-auto-env.sh; bun {runtimeRoot}/scripts/hq-backup-chain.ts incr"
       timeout_sec: 2700
       stamp: '{stateRoot}/loops/host-schedule/hq-backup-chain-incr.stamp'
       log: '{stateRoot}/loops/host-schedule/hq-backup-chain-incr.log'
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

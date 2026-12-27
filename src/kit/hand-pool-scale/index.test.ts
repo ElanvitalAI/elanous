@@ -1,4 +1,5 @@
 // HAND-POOL-LEDGER-SCALE — the policy reader, the usage fields on work events, the session fold and the D18 pair.
+import { oldFormText, readGraphFile } from '../../graph-v2/graph-document.js';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -57,12 +58,12 @@ describe('work events carry the usage fields', () => {
 describe('CORE D18 — the guardian supervises the hand-pool graph and the graph points back', () => {
   test('agent.yaml supervises ↔ graph supervisors primary (one place · LOOP-AGENT-DEMOTE top-level supervises:)', () => {
     const agent = yaml('graphs/loop-agents/guardian/agent.yaml') as { supervises?: Array<{ graph: string; kpis: string[] }>; kpis: Array<{ name: string }> };
-    const graph = yaml('graphs/triggers/hand-pool.yaml') as { graph_id: string; supervisors: Array<{ ref: string; role: string }> };
+    const graph = readGraphFile(join(root, 'graphs/triggers/hand-pool.yaml')) as { graph_id: string; supervisors: Array<{ ref: string; role: string }> };
     expect(agent.supervises?.find((r) => r.graph === 'hand-pool')?.kpis).toEqual(['hand_utilization', 'hand_ready_per_idle', 'hand_first_turn_fail_rate']);
     expect(graph.graph_id).toBe('hand-pool');
     expect(graph.supervisors.map((s) => `${s.ref} ${s.role}`)).toEqual(['loop:guardian@1 primary']);
     // The graph runner's parse at fire time (it refused the first install: «중복 없는 허용 동사 목록») accepts it.
-    expect(parseGraphTemplateYaml(readFileSync(join(root, 'graphs/triggers/hand-pool.yaml'), 'utf8'), 'hand-pool.yaml').errors).toEqual([]);
+    expect(parseGraphTemplateYaml(oldFormText(readFileSync(join(root, 'graphs/triggers/hand-pool.yaml'), 'utf8'), join(root, 'graphs/triggers/hand-pool.yaml')), 'hand-pool.yaml').errors).toEqual([]);
     expect(agent.kpis.map((k) => k.name).filter((n) => n.startsWith('hand_'))).toEqual(['hand_utilization', 'hand_ready_per_idle', 'hand_first_turn_fail_rate']);
   });
 });

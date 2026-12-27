@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56472-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LAND-REPAIR-56472",
+      "reason": "Synthetic GitWorld merge with concurrent main changes and land tick require a same-head green receipt for PR #56472; missing and stale receipts do not land."
+    }
+  }
+}

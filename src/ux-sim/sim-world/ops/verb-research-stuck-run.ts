@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
 import { recoverStuckVerbRuns, recoverRecordPath, resumeStoppedRun, type StuckRunReport } from '../../../graph-runner/verb-stuck-runs.js';
 import type { GraphRunState } from '../../../graph-runner/runner-types.js';
 import { manageGraphRun, runGraph } from '../../../graph-runner/runner.js';
@@ -75,12 +76,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const reportOn = await recoverStuckVerbRuns({ root: on.root, repair: true, processStartMs: DEAD_OWNER, resume: resumeGrounded });
       ctx.recorder.event('stuck-run.repair-on', { found: reportOn.found, finalStates: reportOn.finalStates });
       const onRecord = records(on.root);
+      const onNodes = ledger(on.root, 'stuck-a').nodes as { nodeId: string; output?: unknown }[];
+      const entry = (parseYaml(readFileSync(UNIT, 'utf8')) as { entry: string }).entry;
+      const rawOutput = onNodes.find((node) => node.nodeId === entry)?.output;
+      const researchOutput = (typeof rawOutput === 'string' ? JSON.parse(rawOutput) : rawOutput) as { evidence?: { grounded?: boolean; reason?: string; citationCount?: number } } | undefined;
       const onError = check(
+        expectEq('repair-on flag in report and record', [reportOn.repair, onRecord[0]?.repair], [true, true]),
+        expectEq('repair-on failures in report and record', [reportOn.failures, onRecord[0]?.failures], [[], []]),
         expectEq('repair-on found', [...reportOn.found].sort(), ['stuck-a', 'stuck-b']),
         expectEq('repair-on stuckRemaining', reportOn.stuckRemaining, []),
         expectEq('repair-on final states', reportOn.finalStates, { 'stuck-a': 'done', 'stuck-b': 'done' }),
         expectEq('repair-on ledger a', [ledger(on.root, 'stuck-a').status, ledger(on.root, 'stuck-a').path], ['done', ['research', 'done']]),
         expectEq('repair-on ledger b status', ledger(on.root, 'stuck-b').status, 'done'),
+        expectEq('repair-on grounded evidence', [researchOutput?.evidence?.grounded, researchOutput?.evidence?.reason, researchOutput?.evidence?.citationCount], [true, 'grounded', 2]),
         expectEq('repair-on record count', onRecord.length, 1),
         expectEq('repair-on record stuckRemains', onRecord[0]?.stuckRemains, false),
         expectEq('repair-on record finalStates', onRecord[0]?.finalStates, { 'stuck-a': 'done', 'stuck-b': 'done' }),
@@ -94,6 +102,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (off.error) return bad(off.error);
       const reportOff = await recoverStuckVerbRuns({ root: off.root, repair: false, processStartMs: DEAD_OWNER, resume: resumeGrounded });
       const offError = check(
+        expectEq('repair-off flag in report and record', [reportOff.repair, records(off.root)[0]?.repair], [false, false]),
+        expectEq('repair-off recorded final and remaining', [records(off.root)[0]?.finalStates, records(off.root)[0]?.stuckRemaining], [{ 'stuck-c': 'running' }, ['stuck-c']]),
         expectEq('repair-off found', reportOff.found, ['stuck-c']),
         expectEq('repair-off stuckRemaining', reportOff.stuckRemaining, ['stuck-c']),
         expectEq('repair-off ledger status', ledger(off.root, 'stuck-c').status, 'running'),

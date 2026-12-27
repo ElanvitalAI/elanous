@@ -13,8 +13,9 @@ export type AheadSteps = { readonly kind: 'mission'; readonly steps: Generator<s
   | { readonly kind: 'batch'; readonly steps: Generator<string, BatchAnswer, HostAnswer> };
 export type AheadRead = { readonly of: string } & ({ readonly kind: 'mission'; readonly answer: MissionRead } | { readonly kind: 'batch'; readonly answer: BatchAnswer });
 
-/** The row a question was about: the same batch on the same host, placed at the same time, with the same mission. */
-const about = (b: BatchRow): string => JSON.stringify([b.id, b.host, b.at, b.state, b.missionId ?? null, b.executionPath ?? null, b.gateway === true]);
+/** The row a question was about: the same batch on the same host, placed at the same time, with the same mission, and as far with its launch.
+ *  A host asked while the body is still on its way answers «nothing here»; read after the launch, that said a running body was dead (12-28: 15 goals in one hour). */
+const about = (b: BatchRow): string => JSON.stringify([b.id, b.host, b.at, b.state, b.missionId ?? null, b.executionPath ?? null, b.gateway === true, b.launching?.id ?? null]);
 /** The answer read ahead for this row · undefined = none, or the row changed meanwhile: ask again. */
 const fresh = (ahead: ReadonlyMap<string, AheadRead> | undefined, b: BatchRow): AheadRead | undefined => { const r = ahead?.get(b.id); return r?.of === about(b) ? r : undefined; };
 export function missionAhead(ahead: ReadonlyMap<string, AheadRead> | undefined, b: BatchRow): MissionRead | undefined { const r = fresh(ahead, b); return r?.kind === 'mission' ? r.answer : undefined; }
@@ -37,7 +38,7 @@ async function driveAsync<T>(steps: Generator<string, T, HostAnswer>, ask: (cmd:
 export async function readAhead(rows: readonly BatchRow[], p: { readonly perHost: number; readonly budgetSec: number }, ask: (host: string, cmd: string) => Promise<HostAnswer>,
   steps: (b: BatchRow) => AheadSteps): Promise<Map<string, AheadRead>> {
   const out = new Map<string, AheadRead>(), until = Date.now() + p.budgetSec * 1000, hosts = new Map<string, BatchRow[]>();
-  for (const b of rows) hosts.set(b.host, [...hosts.get(b.host) ?? [], b]);
+  for (const b of rows) if (!b.launching) hosts.set(b.host, [...hosts.get(b.host) ?? [], b]);
   await Promise.all([...hosts].flatMap(([host, own]) => Array.from({ length: Math.min(p.perHost, own.length) }, async () => {
     for (let b = own.shift(); b && Date.now() < until; b = own.shift()) {
       const of = about(b), q = steps(b), inTime = (cmd: string) => Date.now() < until ? ask(host, cmd) : Promise.reject(new Error('out of time'));

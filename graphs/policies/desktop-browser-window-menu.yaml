@@ -10,6 +10,7 @@ browser_menu:
     items:
       - { action: new-tab, label: New Tab }
       - { action: new-window, label: New Window }
+      - { action: new-private-window, label: New Private Window }
       - { action: address, label: Open Location… }
       - { action: reopen-tab, label: Reopen Closed Tab }
       - { separator: true }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/COMMIT-ONLY-BRANCH-IS-FETCHED": {
+      "expect": "green",
+      "greenSince": "COMMIT-ONLY-BRANCH-IS-FETCHED",
+      "reason": "HQ fetches the named commit-only relay branch without opening a pull request, retries an unread server, and refuses a changed head."
+    }
+  }
+}

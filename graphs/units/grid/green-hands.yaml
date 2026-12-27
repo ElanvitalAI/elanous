@@ -1,0 +1,12 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: green-hands, version: 1.0.0, layer: flow, purpose: Turn the cards of yellow cells into goals of the fleet and take in what comes back }
+entry: collect
+nodes:
+  - { id: collect, type: agent, recipe: 'handler:green-hands-collect' }
+  - { id: open, type: agent, recipe: 'handler:green-hands-open' }
+  - { id: say, type: agent, recipe: 'handler:green-hands-say' }
+edges:
+  - { from: collect, on: outcome, map: { ok: open, failed: failed } }
+  - { from: open, on: outcome, map: { ok: say, failed: say } }
+  - { from: say, on: outcome, map: { ok: done, failed: failed } }
+terminal: [done, failed]

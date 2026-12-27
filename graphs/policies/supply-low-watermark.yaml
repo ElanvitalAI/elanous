@@ -7,3 +7,5 @@ lookahead_boards: 2
 batch_cells: 20
 observation_max_age_min: 20
 exhaustion_to: BRD
+conductor_lock_stale_min: 30
+goal_status_live: [routed, written, verified, placed, running, done]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PLUGIN-INTERNAL-JOBS-LEAVE-REST-W1": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PLUGIN-INTERNAL-JOBS-LEAVE-REST-W1",
+      "reason": "plugin-gap and market-chain-steward graph behavior is exercised through the real installation and replay paths"
+    }
+  }
+}

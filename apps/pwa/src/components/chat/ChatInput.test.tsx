@@ -452,3 +452,112 @@ test('busy screen task keeps the submitted draft and reports why', async () => {
     rmSync(universe, { recursive: true, force: true });
   }
 });
+
+test('addressed browser voice command with active screen gate and empty draft routes to browser widget', async () => {
+  const universe = mkdtempSync(join(tmpdir(), 'chat-voice-browser-'));
+  const voice = harness(universe, 1);
+  const calls: Array<{ text: string; via: 'voice' | 'text' }> = [];
+  const gate = { ...voice.gate, submit: (input: { text: string; via: 'voice' | 'text' }) => { calls.push(input); return voice.gate.submit(input); } };
+  const daemon = { client: { listSeatRequests: async () => ({ items: [], seats: [] }) } as never,
+    config: { baseUrl: '', token: '', provider: '' }, sessionId: '', setSessionId: () => {}, setConfig: () => {} };
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prevInfo = console.info;
+  const infoLines: string[] = [];
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: { userAgent: 'Mozilla/5.0 Electron/30.0.0' } });
+  console.info = (...args: unknown[]) => { infoLines.push(String(args[0] ?? '')); };
+  let tree!: ReturnType<typeof create>;
+  try {
+    await act(async () => { tree = create(<DaemonContext.Provider value={daemon}>
+      <ChatInput screenGate={gate} onSubmit={() => { throw new Error('unexpected chat'); }} />
+    </DaemonContext.Provider>); });
+    await act(async () => {
+      await tree.root.findByType(KoreanDictation).props.onTranscript('엘라누스, 브라우저 열어줘');
+    });
+    expect(infoLines).toEqual(['elanous-browser-widget {"kind":"expand"}']);
+    expect(calls).toEqual([]);
+    expect(voice.events).toEqual([]);
+    expect(tree.root.findByType('textarea').props.value).toBe('');
+    // Existing non-empty draft guard: keeps draft and does not trigger browser widget again.
+    await act(async () => { tree.root.findByType('textarea').props.onChange({ target: { value: 'unfinished draft' } }); });
+    await act(async () => {
+      await tree.root.findByType(KoreanDictation).props.onTranscript('엘라누스, 브라우저 열어줘');
+    });
+    expect(infoLines).toEqual(['elanous-browser-widget {"kind":"expand"}']);
+    expect(tree.root.findByType('textarea').props.value).toBe('unfinished draft 엘라누스, 브라우저 열어줘');
+  } finally {
+    if (tree) await act(async () => { tree.unmount(); });
+    console.info = prevInfo;
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else delete (globalThis as { navigator?: unknown }).navigator;
+    rmSync(universe, { recursive: true, force: true });
+  }
+});
+
+test('desktop/VOICE-WITHOUT-A-LOCAL-ENGINE-SAYS-TYPE · chat microphone then typed task', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalSpeech = Object.getOwnPropertyDescriptor(globalThis, 'SpeechRecognition');
+  const originalWebkit = Object.getOwnPropertyDescriptor(globalThis, 'webkitSpeechRecognition');
+  const originalFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = (() => { fetches++; throw new Error('unexpected network'); }) as typeof fetch;
+  const root = mkdtempSync(join(tmpdir(), 'voice-no-engine-'));
+  let tree: ReturnType<typeof create> | undefined;
+  const restore = (key: string, descriptor: PropertyDescriptor | undefined) => {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else Reflect.deleteProperty(globalThis, key);
+  };
+  try {
+    for (const [language, expected] of [
+      ['en-US', 'On-device speech recognition is unavailable. Type the task instead.'],
+      ['ko-KR', '이 기기에서 음성 인식을 사용할 수 없습니다. 대신 작업을 입력해 주세요.'],
+    ]) {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language } });
+      Reflect.deleteProperty(globalThis, 'SpeechRecognition');
+      Reflect.deleteProperty(globalThis, 'webkitSpeechRecognition');
+      const voice = harness(join(root, language), 1);
+      const daemon = { client: { listSeatRequests: async () => ({ items: [], seats: [] }) } as never,
+        config: { baseUrl: '', token: '', provider: '' }, sessionId: '', setSessionId: () => {}, setConfig: () => {} };
+      await act(async () => { tree = create(<DaemonContext.Provider value={daemon}>
+        <ChatInput screenGate={voice.gate} onSubmit={() => { throw new Error('unexpected chat'); }} />
+      </DaemonContext.Provider>); });
+      const mic = () => tree!.root.findByType(KoreanDictation).findByType('button');
+      await act(async () => { mic().props.onClick(); });
+      expect(tree!.root.findAllByProps({ role: 'status' }).some(n => n.children.join('') === expected)).toBe(true);
+      expect(voice.runs()).toBe(0);
+      expect(voice.events).toEqual([]);
+      expect(fetches).toBe(0);
+      await act(async () => { tree!.root.findByType('textarea').props.onChange({ target: { value: ':screen Pages: make the cover title bold' } }); });
+      await act(async () => { tree!.root.findByType('textarea').props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} }); });
+      expect(voice.events.map(e => e.type)).toEqual(['disclosure', 'thinking', 'card']);
+      expect(voice.runs()).toBe(1);
+      expect(fetches).toBe(0);
+      await act(async () => { tree!.unmount(); });
+      tree = undefined;
+    }
+
+    // A browser with a local engine reports a synthetic permission refusal.
+    class RefusedRecognition {
+      processLocally = false;
+      onerror: ((event: { error: string; message: string }) => void) | null = null;
+      start() { this.onerror?.({ error: 'not-allowed', message: '' }); }
+      stop() {} abort() {}
+    }
+    Object.defineProperty(globalThis, 'SpeechRecognition', { configurable: true, value: RefusedRecognition });
+    const voice = harness(join(root, 'refused'), 1);
+    const daemon = { client: { listSeatRequests: async () => ({ items: [], seats: [] }) } as never,
+      config: { baseUrl: '', token: '', provider: '' }, sessionId: '', setSessionId: () => {}, setConfig: () => {} };
+    await act(async () => { tree = create(<DaemonContext.Provider value={daemon}>
+      <ChatInput screenGate={voice.gate} onSubmit={() => { throw new Error('unexpected chat'); }} />
+    </DaemonContext.Provider>); });
+    await act(async () => { tree!.root.findByType(KoreanDictation).findByType('button').props.onClick(); });
+    expect(tree!.root.findAllByProps({ role: 'status' }).some(n => n.children.join('') === 'Microphone access was denied.')).toBe(true);
+    expect(voice.events).toEqual([]);
+    expect(voice.runs()).toBe(0);
+    expect(fetches).toBe(0);
+  } finally {
+    if (tree) await act(async () => { tree!.unmount(); });
+    restore('navigator', originalNavigator); restore('SpeechRecognition', originalSpeech); restore('webkitSpeechRecognition', originalWebkit);
+    globalThis.fetch = originalFetch;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

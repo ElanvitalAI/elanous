@@ -5,7 +5,8 @@ import { join } from 'node:path';
 
 import { DaemonSessionHistory } from '../boot/daemon-runtime.js';
 import { abortAgentTurn, createAgentTurnRunner } from './agent-turn.js';
-import { buildReplSystemPrompt } from './index.js';
+import { buildReplSystemPrompt, buildReplTools } from './index.js';
+import { beginAsideRemoteTargetsConfiguration, setAsideRemoteRouter } from '../aside/remote-targets.js';
 import { buildDashboardTurnPreamble } from '../dashboard/turn-preamble.js';
 import { resetSeatBootCacheForTest, SEAT_MEMORY_RECALL_PREFIX } from '../seat/seat-boot-preamble.js';
 import { MsgStore } from '../msg/msg-store.js';
@@ -195,6 +196,15 @@ describe('새 TUI REPL 시스템 프롬프트 — 자리 부트 카드(TUI-SESSI
     llm: { model: '' },
     chat: { conciseness: 'balanced', toolDeny: [] },
   } as unknown as UserConfig;
+
+  test('selected browser profile continuation is available only with the browser tool', () => {
+    const enabled = buildReplSystemPrompt({ cfg: fakeConfig, enabledToolNames: ['browser_act'], cwd: process.cwd() }) ?? '';
+    expect(enabled).toContain('continue with browser_act: action "open", url set to the same page, and profile set to that selected profile');
+    expect(enabled).toContain('Use the result to answer in this chat');
+    expect(enabled).toContain('if the visit fails or reports a sign-in wall, say so');
+    const disabled = buildReplSystemPrompt({ cfg: fakeConfig, enabledToolNames: [], cwd: process.cwd() }) ?? '';
+    expect(disabled).not.toContain('continue with browser_act: action "open"');
+  });
 
   test('tool-enabled internal hint keeps local operator deployment private and reversible', () => {
     const prompt = buildReplSystemPrompt({ cfg: fakeConfig, enabledToolNames: [], cwd: process.cwd() }) ?? '';
@@ -472,4 +482,27 @@ describe('REPL agent 턴이 「도구를 썼나」를 관측에 남긴다', () =
       expect(seenByCaller).toEqual(['PtyShellSend', 'PtyShellSnapshot']);
     } finally { cap.restore(); }
   });
+});
+
+test('REPL exposes the Aside continuation and returns its answer to the chat dispatch', async () => {
+  const owner = {};
+  beginAsideRemoteTargetsConfiguration(true, owner);
+  const seen: string[] = [];
+  setAsideRemoteRouter({
+    call: async (name: string, args: Record<string, unknown>, request: { targetId?: string }) => {
+      seen.push(`${name}:${String(args.code)}:${String(request.targetId)}`);
+      return { content: [{ type: 'text', text: 'Aside answered the originating chat.' }] };
+    },
+  }, undefined, owner);
+  try {
+    const tools = buildReplTools({ nextTui: false });
+    expect(tools.specs.some(spec => spec.name === 'elanous_aside_repl')).toBe(true);
+    await expect(tools.dispatch('elanous_aside_repl', {
+      code: 'return "seed two";', target_id: 'personal-profile', context: 'site-task',
+    })).resolves.toEqual({ ok: true, output: 'Aside answered the originating chat.' });
+    expect(seen).toEqual(['aside.repl:return "seed two";:personal-profile']);
+  } finally {
+    setAsideRemoteRouter(undefined);
+    beginAsideRemoteTargetsConfiguration(false, {});
+  }
 });

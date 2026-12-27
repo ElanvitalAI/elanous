@@ -33,11 +33,14 @@ const GUARDIAN_PULSE = { at: '2026-11-28T10:18:06.860Z', world: [], kpi: [row('p
 const HAND_POOL = { at: '2026-11-28T10:20:00.000Z', stage: 'shadow', kpi: { utilization: 0.42, readyPerIdleHand: 3.5, firstTurnFailRate: 0, opened: 2, firstTurnFailed: 0, anomalies: 1 } };
 const LAND_KPI = { landsLastHour: 4, landsToday: 66, ready: 5, judged: 15, landableRatio: 0.3333333333333333, needsFinisherWaitP50Min: 1027.5204666666666, needsFinisherOpen: 1, refusalsWithoutNext: [], waitingForSlot: 0 };
 
+const CLOCK_MS = Date.parse('2026-11-28T10:25:00.000Z');
+const STALE_CLOCK_MS = Date.parse('2026-11-28T12:25:00.000Z');
+
 function scene(universeRoot: string, seed: number) {
   const state = join(universeRoot, `vl-${seed}`, 'state');
   const greens = 9 + seed; // seed 1 → 10 (met) … seed 5 → 14
-  tick(state, 'judge-butler', { level: 'live', at: '2026-11-28T06:20:18.663Z', signed: ['WORK-PULL-OPEN-PR-WRITER'], frozenHands: 1, kpi: { greensLastHour: greens, frozenHands: 1, liveWaitCells: 0 } });
-  tick(state, 'land-steward', { at: '2026-11-28T06:12:20.893Z', level: 'live', kpi: LAND_KPI });
+  tick(state, 'judge-butler', { level: 'live', at: '2026-11-28T10:20:18.663Z', signed: ['WORK-PULL-OPEN-PR-WRITER'], frozenHands: 1, kpi: { greensLastHour: greens, frozenHands: 1, liveWaitCells: 0 } });
+  tick(state, 'land-steward', { at: '2026-11-28T10:12:20.893Z', level: 'live', kpi: LAND_KPI });
   mkdirSync(join(state, 'loop-agents', 'guardian'), { recursive: true });
   writeFileSync(join(state, 'loop-agents', 'guardian', 'last-pulse.json'), JSON.stringify(GUARDIAN_PULSE));
   writeFileSync(join(state, 'loop-agents', 'guardian', 'hand-pool.json'), JSON.stringify(HAND_POOL));
@@ -46,17 +49,18 @@ function scene(universeRoot: string, seed: number) {
   const cards = mkdtempSync(join(universeRoot, `vl-${seed}-cards-`));
   cpSync(cardsRoot(REPO), cards, { recursive: true }); cpSync(landCardsDir(), join(cards, 'land-steward'), { recursive: true });
   const skip = new Set(listCards(cards).cards.map(c => c.id));
-  const L = listedAgents({ cardsRoot: cards, stateRoot: state, skip });
+  const L = listedAgents({ cardsRoot: cards, stateRoot: state, skip, nowMs: CLOCK_MS });
+  const S = listedAgents({ cardsRoot: cards, stateRoot: state, skip, nowMs: STALE_CLOCK_MS });
   rmSync(join(state, 'loop-agents', 'land-steward', 'last-tick.json'));
   rmSync(join(state, 'loop-agents', 'guardian', 'last-pulse.json'));
   rmSync(join(state, 'loop-agents', 'guardian', 'hand-pool.json'));
-  const U = listedAgents({ cardsRoot: cards, stateRoot: state, skip });
+  const U = listedAgents({ cardsRoot: cards, stateRoot: state, skip, nowMs: CLOCK_MS });
   // F — a package copy whose first KPI has a broken path
   const tmp = mkdtempSync(join(universeRoot, `vl-${seed}-pkg-`));
   cpSync(join(cardsRoot(REPO), 'judge-butler'), join(tmp, 'judge-butler'), { recursive: true }); cpSync(landCardsDir(), join(tmp, 'land-steward'), { recursive: true });
   const y = join(tmp, 'judge-butler', 'agent.yaml');
   writeFileSync(y, readFileSync(y, 'utf8').replace('from: kpi.greensLastHour', 'from: kpi..greens'));
-  const F = listedAgents({ cardsRoot: tmp, stateRoot: state, skip: new Set() });
+  const F = listedAgents({ cardsRoot: tmp, stateRoot: state, skip: new Set(), nowMs: CLOCK_MS });
   const decl = readTriggerDecl(join('graphs', 'triggers', 'judge-butler.yaml'), REPO);
   const recipe = /judge-butler-tick:\n {2}command: '([^\n]*)'/u.exec(readFileSync(join(REPO, 'graphs', 'triggers', 'recipes.yaml'), 'utf8'))?.[1] ?? '';
   const T0 = Date.parse('2026-11-28T06:00:00Z');
@@ -65,6 +69,7 @@ function scene(universeRoot: string, seed: number) {
   return {
     listed: L.agents.map(a => a.id), errors: L.errors,
     butler: L.agents.find(a => a.id === 'judge-butler') ?? null, steward: L.agents.find(a => a.id === 'land-steward') ?? null,
+    butlerStale: S.agents.find(a => a.id === 'judge-butler') ?? null,
     stewardUnread: U.agents.find(a => a.id === 'land-steward') ?? null,
     guardian: L.agents.find(a => a.id === 'guardian') ?? null, guardianUnread: U.agents.find(a => a.id === 'guardian') ?? null,
     refused: { listed: F.agents.map(a => a.id), errors: F.errors },
@@ -87,10 +92,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (!['guardian', 'judge-butler', 'land-steward'].every(id => o.listed.includes(id))) return fail('L-listed', `seed ${seed}: ${JSON.stringify(o.listed)} · errors ${JSON.stringify(o.errors)}`);
         if (o.errors.length) return fail('L-errors', `seed ${seed}: ${JSON.stringify(o.errors)}`);
         const b = o.butler!;
-        if (b.supervisor !== 'OP' || b.body !== 'judge-butler.tick' || b.lastTickAt !== '2026-11-28T06:20:18.663Z' || b.level !== 'live') return fail('L-butler-row', `seed ${seed}: ${JSON.stringify(b)}`);
+        if (b.supervisor !== 'OP' || b.body !== 'judge-butler.tick' || b.lastTickAt !== '2026-11-28T10:20:18.663Z' || b.level !== 'live') return fail('L-butler-row', `seed ${seed}: ${JSON.stringify(b)}`);
         const g = o.greensSeed;
         const wantButlerParts = [`greens_per_hour ${g} /h (목표 ≥ 10) 충족`, 'frozen_hands 1 (목표 ≤ 0) 위반', 'live_wait_cells 0 (목표 ≤ 0) 충족'];
         if (!wantButlerParts.every(part => b.kpi.includes(part)) || b.kpiOk !== false) return fail('L-butler-kpi', `seed ${seed}: «${b.kpi}» ok ${String(b.kpiOk)}`);
+        const bs = o.butlerStale!;
+        if (!bs.kpi.length || !bs.kpi.split(' · ').every(seg => seg.includes('? ') && seg.includes('모름'))
+          || !bs.kpi.includes('greens_per_hour ? /h (목표 ≥ 10) 모름 (stale 125m)') || bs.kpiOk !== null)
+          return fail('S-butler-stale', `seed ${seed}: «${bs.kpi}» ok ${String(bs.kpiOk)}`);
         const s = o.steward!;
         const wantS = 'lands_per_hour 4 /h (목표 ≥ 10) 위반 · landable_ratio 0.33 (목표 ≥ 0.5) 위반 · needs_finisher_wait_p50 1027.52 min (목표 ≤ 30) 위반 · refusals_without_next 0 (목표 ≤ 0) 충족';
         if (s.body !== 'land-graph.tick' || s.kpi !== wantS || s.kpiOk !== false) return fail('L-steward-kpi', `seed ${seed}: «${s.kpi}» ${s.body}`);
@@ -101,7 +110,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         // (OP-CHIEF-OF-STAFF 11-30: op_wakes_per_hour · block_auto_answer_share moved to the steward-mail agent)
         const gd = o.guardian!; const gu = o.guardianUnread!;
         const wantGuardianHead = 'subs_kpi_breached 2 서브 (목표 ≤ 0) 위반 · hand_utilization 0.42 비율 (목표 ≥ 0.5) 위반 · hand_ready_per_idle 3.5 칸/손 (목표 ≤ 2) 위반 · hand_first_turn_fail_rate 0 비율 (목표 ≤ 0.2) 충족';
-        if (gd.body !== 'guardian.pulse' || !gd.kpi.startsWith(wantGuardianHead) || gd.kpiOk !== false || gd.lastTickAt !== '2026-11-28T10:18:06.860Z') return fail('G-guardian-kpi', `seed ${seed}: «${gd.kpi}» ${String(gd.kpiOk)} ${gd.lastTickAt}`);
+        if (gd.body !== 'guardian.pulse' || !gd.kpi.includes(wantGuardianHead) || gd.kpiOk !== false || gd.lastTickAt !== null) return fail('G-guardian-kpi', `seed ${seed}: «${gd.kpi}» ${String(gd.kpiOk)} ${gd.lastTickAt}`);
         if (!gu.kpi.length || !gu.kpi.split(' · ').every(seg => seg.includes('? ') && seg.endsWith('모름')) || gu.kpiOk !== null || gu.lastTickAt !== null) return fail('G-guardian-unread', `seed ${seed}: «${gu.kpi}» ${String(gu.kpiOk)} ${gu.lastTickAt}`);
         // F — broken from:
         if (JSON.stringify(o.refused.listed) !== '["land-steward"]' || JSON.stringify(o.refused.errors) !== '["judge-butler/agent.yaml refused: kpis[0].from must be a dotted field path into the tick file (e.g. kpi.landsLastHour)"]') return fail('F-refused', `seed ${seed}: ${JSON.stringify(o.refused)}`);

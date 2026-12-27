@@ -966,7 +966,7 @@ export interface AcpHopCapConfig {
 export interface AcpConfig {
   hopCap: AcpHopCapConfig;
   /** ACP client permission response deadline (positive integer milliseconds). */
-  toolApproval: { timeoutMs: number };
+  toolApproval: { timeoutMs: number; explicitTimeoutMs?: number };
   /** ACP PR reviewer and final judge backend. Absent defers to the brain door (role review). */
   reviewBackend?: string;
   /** Rework agent backend. Absent defers to the driver default (codex). */

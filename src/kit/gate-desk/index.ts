@@ -1,4 +1,6 @@
 import { enforceReviewHold } from './review-must-hold.js';
+import { timeoutAttemptKeys } from './ratchet-timeout.js';
+import { lightEnded } from './tests-beside.js';
 import { policiesDir } from '../ops-values/reader.js';
 import { isJobOverrun } from '../../nexus/supervisor/reaper.js';
 // kit/gate-desk — GATE-DESK (게이트 접수처 · 수호자 산하 · LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`).
@@ -25,6 +27,8 @@ import { debug } from '../../debug/log.js';
 import { isRoutePurpose } from '../resource-facts/route.js';
 import { DEFAULT_HOSTS } from '../resource-facts/defaults.js';
 import { formatGoalFloor, type GoalFloor, type SignDecision } from '../requirement-judge/sign-decision.js';
+import { sceneTools } from '../requirement-judge/sim-evidence-scenes.js';
+import { passRoom } from './pass-work.js';
 
 export const GATE_DESK_SCHEMA = 1;
 export const GATE_DESK_ACTOR = 'gate-desk';
@@ -120,7 +124,13 @@ export interface DeskPolicy {
 }
 export interface JobKinds { readonly kinds: ReadonlyMap<string, JobKind>; readonly desk: DeskPolicy }
 
-export interface JobResult { readonly rc: number | null; readonly why?: string; readonly outTail?: string; readonly receiptPath?: string; readonly simHead?: string; readonly killedChecks?: readonly string[]; /** SAME-ANSWER-TWICE-STOPS: why nothing was measured, when the server is not the reason */ readonly stoppedWhy?: string }
+export interface JobResult { readonly rc: number | null; readonly rejection?: 'brain-key-unavailable'; readonly why?: string; readonly outTail?: string; readonly receiptPath?: string; readonly simHead?: string; readonly disposition?: 'no-brain-road'; readonly killedChecks?: readonly string[]; /** SAME-ANSWER-TWICE-STOPS: why nothing was measured, when the server is not the reason */ readonly stoppedWhy?: string; readonly solverOutcome?: 'no-brain-road' | 'not-measured' }
+export function readBrainKeyRejections(raw: string | undefined): Array<{ host: string; at: string }> {
+  try {
+    const rows: unknown = JSON.parse(raw ?? '[]');
+    return Array.isArray(rows) ? rows.filter((r): r is { host: string; at: string } => !!r && typeof r.host === 'string' && typeof r.at === 'string' && Number.isFinite(Date.parse(r.at))) : [];
+  } catch { return []; }
+}
 export interface JobCancellation { readonly by: string; readonly why?: string }
 export interface Job {
   readonly schema: number;
@@ -524,8 +534,21 @@ const mergeKilledMemHosts = (cur: Job): Readonly<Record<string, readonly string[
 };
 const mergeStoppedHosts = (cur: Job): Job['stoppedHosts'] => {
   const why = cur.result?.stoppedWhy;
-  return why && cur.host ? { ...cur.stoppedHosts, [why]: [...new Set([...(cur.stoppedHosts?.[why] ?? []), cur.host])] } : cur.stoppedHosts;
+  const keys = [...(why ? [why] : []), ...timeoutAttemptKeys(cur.result?.why ?? '')];
+  if (!cur.host || !keys.length) return cur.stoppedHosts;
+  const next = { ...cur.stoppedHosts };
+  for (const key of keys) next[key] = [...new Set([...(next[key] ?? []), cur.host])];
+  return next;
 };
+
+function cheapMemoryRetryParams(cur: Pick<Job, 'kind' | 'result'>): Record<string, string> {
+  if (cur.kind !== 'cheap-check') return {};
+  const step = /^infra cheap-check memory: ([a-z-]+) /u.exec(cur.result?.why ?? '')?.[1];
+  if (!step) return {};
+  if (step === 'coverage') return { skip_coverage: '1' };
+  if (step === 'fixed' || step === 'affected' || step === 'baseline' || step === 'unsteady') return { group_size: '1' };
+  return {};
+}
 /** Hosts a job still avoids after its soft window: the ones it failed on at least `strikes` times. Pure. */
 export function hardAvoidHosts(log: string | undefined, strikes: number): Set<string> {
   const n = new Map<string, number>();
@@ -539,33 +562,43 @@ export function jobAvoidNow(job: Pick<Job, 'params' | 'queuedAt'>, desk: Pick<Jo
   const listed = new Set(avoidHosts(job.params.avoid_hosts));
   const softAfter = desk.avoidSoftAfterMin;
   const soft = listed.size > 0 && typeof softAfter === 'number' && nowMs - Date.parse(job.queuedAt) >= minutes(softAfter);
-  return { avoid: soft ? new Set([...listed].filter((h) => hardAvoidHosts(job.params.avoid_log, desk.avoidHardStrikes ?? 2).has(h))) : listed, soft };
+  return { avoid: soft && job.params.head_move_not_measured !== '1' ? new Set([...listed].filter((h) => hardAvoidHosts(job.params.avoid_log, desk.avoidHardStrikes ?? 2).has(h))) : listed, soft };
 }
 
 export interface SubmitOutcome { readonly job: Job; readonly reused: boolean; readonly requeued: boolean; readonly reason?: string }
 /** Submit (idempotent by launchKey): an open job → that job · a done rc 0 job → its receipt · a done rc ≠ 0 job → again after
  *  retry_after_min · lost / failed (timeout · infra) → again while attempt < max_attempts · cancelled → again. */
 /** Placement exclusions a requester may change on a still-queued job (they decide WHERE it runs, never WHAT it is — not in the dedupe key). */
-const ROUTING_PARAMS = ['exclude_hq', 'exclude_fleet', 'exclude_roles', 'front'] as const; // `front` = a PR that would board now waits for it alone
+const ROUTING_PARAMS = ['exclude_hq', 'exclude_fleet', 'exclude_roles', 'front', 'p0'] as const; // `front` = a PR that would board now waits for it alone
+
+/** GATE-DESK-PLATFORM-AWARE-DISPATCH-1: normalize legacy `params.avoid` into `avoid_hosts` so jobs store `avoid_hosts` exclusively. */
+function normalizeAvoidParams(params: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+  if (!('avoid' in params)) return params;
+  const { avoid: legacyAvoid, avoid_hosts: rawAvoidHosts, ...rest } = params;
+  const merged = avoidHosts(rawAvoidHosts, legacyAvoid).join(',');
+  return merged || rawAvoidHosts !== undefined ? { ...rest, avoid_hosts: merged } : rest;
+}
 
 export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string; by: string; params: Readonly<Record<string, string>> }, nowMs: number, refuseExisting?: (job: Job) => string | undefined): SubmitOutcome {
-  const kind = kinds.kinds.get(input.kind);
-  const facts = !!kind?.supersedeQueuedFacts && !!input.params.factsToken && !!input.params.version;
-  if (!facts && (!kind?.supersedeQueuedMain || !input.params.pr || !input.params.head || !input.params.main))
-    return submitPin(store, kinds, input, nowMs, refuseExisting);
+  const normalized = 'avoid' in input.params ? { ...input, params: normalizeAvoidParams(input.params) } : input;
+  const kind = kinds.kinds.get(normalized.kind);
+  const heads = normalized.kind === 'pregate-light' && !!normalized.params.pr && !!normalized.params.head;
+  const facts = !!kind?.supersedeQueuedFacts && !!normalized.params.factsToken && !!normalized.params.version;
+  if (!heads && !facts && (!kind?.supersedeQueuedMain || !normalized.params.pr || !normalized.params.head || !normalized.params.main))
+    return submitPin(store, kinds, normalized, nowMs, refuseExisting);
   // Main SHAs are opaque: a newly submitted pin advances the queue. Replaying a known
   // superseded pin must not revive it. Serialize competing pins, then use each job's
   // lock to fence dispatch (a queued snapshot may already be running when we reach it).
-  const family = launchKey({ ...kind!, dedupe: facts ? ['pr', 'version'] : ['pr', 'head'] }, input.params);
+  const family = launchKey({ ...kind!, dedupe: heads ? ['pr'] : facts ? ['pr', 'version'] : ['pr', 'head'] }, normalized.params);
   return store.withLock(`supersede-${family}`, () => {
-    const result = submitPin(store, kinds, input, nowMs, refuseExisting);
-    if (result.job.status !== 'queued' || (!facts && result.reused)) return result;
+    const result = submitPin(store, kinds, normalized, nowMs, refuseExisting);
+    if (result.job.status !== 'queued' || (!heads && !facts && result.reused)) return result;
     for (const old of store.open()) {
-      const matches = (j: Job) => j.key !== result.job.key && j.kind === input.kind
-        && j.status === 'queued' && j.params.pr === input.params.pr
-        && (facts ? !!j.params.factsToken && j.params.version === input.params.version
-          : j.params.head === input.params.head && !!j.params.main && j.params.main !== input.params.main);
-      if (matches(old)) cancel(store, old.key, nowMs, undefined, { by: GATE_DESK_ACTOR, why: 'superseded' }, matches);
+      const matches = (j: Job) => j.key !== result.job.key && j.kind === normalized.kind
+        && j.status === 'queued' && j.params.pr === normalized.params.pr
+        && (heads && j.params.head !== normalized.params.head ? true : facts ? !!j.params.factsToken && j.params.version === normalized.params.version
+          : j.params.head === normalized.params.head && !!normalized.params.main && !!j.params.main && j.params.main !== normalized.params.main);
+      if (matches(old)) cancel(store, old.key, nowMs, undefined, { by: GATE_DESK_ACTOR, why: heads && old.params.head !== normalized.params.head ? `superseded:${normalized.params.head}` : 'superseded' }, matches);
     }
     return result;
   });
@@ -583,7 +616,7 @@ function submitPin(store: DeskStore, kinds: JobKinds, input: { kind: string; by:
     const refusal = cur && refuseExisting?.(cur);
     if (cur && refusal) return { job: cur, reused: true, requeued: false, reason: refusal };
     const now = iso(nowMs);
-    if ((kind.supersedeQueuedMain || kind.supersedeQueuedFacts) && cur?.status === 'cancelled' && cur.cancellation?.why === 'superseded')
+    if ((kind.supersedeQueuedMain || kind.supersedeQueuedFacts) && cur?.status === 'cancelled' && (cur.cancellation?.why === 'superseded' || (kind.id === 'pregate-light' && cur.cancellation?.why?.startsWith('superseded:'))))
       return { job: cur, reused: true, requeued: false, reason: 'superseded' };
     if (cur) {
       // An omitted list leaves placement alone. An explicit list (including empty) replaces
@@ -602,6 +635,7 @@ function submitPin(store: DeskStore, kinds: JobKinds, input: { kind: string; by:
       const reuse = (): SubmitOutcome => {
         // LAND-FACTS-HQ-ONLY: a QUEUED job takes the requester's current placement exclusions (a policy that widened the eligible hosts
         // must not leave the jobs queued under the old one waiting forever — 12-10 82 land-facts sat 154 min on exclude_roles hand).
+        // `p0` moves with them: asked again as urgent, it kept its old place (12-23: a receipt four cells waited for stood 134th).
         const routing = cur.status === 'queued'
           ? Object.fromEntries(ROUTING_PARAMS.filter((k) => input.params[k] !== undefined && input.params[k] !== cur.params[k]).map((k) => [k, input.params[k]!]))
           : {};
@@ -624,16 +658,24 @@ function submitPin(store: DeskStore, kinds: JobKinds, input: { kind: string; by:
         return { job, reused: true, requeued: false };
       }
       if (!TERMINAL.has(cur.status)) return reuse();
+      // No requester may undo the finite server-failure budget for this check.
+      // Keep the terminal row, including the last server's reason, for the next tick.
+      if (kind.id === 'pregate-light'
+          && (isInfraOutcome(cur) || (cur.status === 'lost' && cur.result?.why?.startsWith('past timeout ')))
+          && (cur.infraAttempts ?? 0) >= (kinds.desk.infraRequeueMax ?? 0)) return reuse();
       // A missing canonical repository is configuration, not host loss. Repair it before explicit retry.
       const identityRefused = cur.status === 'failed' && cur.result?.why === 'repository-identity-missing';
       const identityRetry = identityRefused && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry;
       if (identityRefused && !identityRetry) return reuse();
-      if (cur.status === 'failed' && cur.result?.why?.startsWith(CHEAP_TIMED_OUT)) return reuse();
+      if (cur.status === 'failed' && (cur.result?.why?.startsWith(CHEAP_TIMED_OUT) || lightEnded(cur.result?.why))) return reuse();
+      const exhaustedPregate = cur.status === 'failed' && cur.result?.why?.startsWith('pregate infra-red exhausted');
+      const explicitExhaustedRetry = !!exhaustedPregate && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry;
+      if (exhaustedPregate && !explicitExhaustedRetry) return reuse();
       if (bodyExhausted(cur, kinds) && (!input.params.infra_retry || input.params.infra_retry === cur.params.infra_retry)) return reuse();
       const ended = Date.parse(cur.endedAt ?? cur.updatedAt);
       const unmeasuredRed = kind.id === 'pregate-light' && cur.status === 'done' && cur.result?.rc != null && cur.result.rc !== 0
         && (!cur.result.outTail?.trim() || (!!cur.host && hostLossState(store, nowMs, kinds).has(cur.host)));
-      const again = identityRetry || hostRetry || unmeasuredRed || cur.status === 'cancelled'
+      const again = identityRetry || explicitExhaustedRetry || hostRetry || unmeasuredRed || cur.status === 'cancelled'
         // GATE-DESK-INFRA-REQUEUE: an infra outcome of a measuring kind never burns an attempt (12-07 #43640: two dead runners left it
         // lost at max) — the requester bounds its own re-submits (the desk's own re-queue is bounded by infra_requeue_max)
         || ((cur.status === 'lost' || cur.status === 'failed') && (kind.infraRequeue === true
@@ -651,11 +693,11 @@ function submitPin(store: DeskStore, kinds: JobKinds, input: { kind: string; by:
       const infraRetry = cur.status === 'done' && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry;
       const regate = cur.status === 'done' && !!input.params.regate && input.params.regate !== cur.params.regate;
       const attempt = cur.status === 'done' && !infraRetry && !regate && !unmeasuredRed ? cur.attempt : cur.attempt + 1;
-      const infra = kind.infraRequeue === true && isInfraOutcome(cur);
+      const infra = kind.infraRequeue === true && (isInfraOutcome(cur) || (kind.id === 'pregate-light' && cur.status === 'lost' && !!cur.result?.why?.startsWith('past timeout ')));
       const infraAttempts = (cur.infraAttempts ?? 0) + (infra ? 1 : 0);
       // Keep all requested exclusions and avoid the host of an infra outcome or unmeasured red.
       const retryAvoid = avoidHosts(avoid, infra || unmeasuredRed ? cur.host : undefined).join(',');
-      const params = { ...input.params, ...(retryAvoid ? { avoid_hosts: retryAvoid } : {}), ...(cur.params.avoid_log ? { avoid_log: cur.params.avoid_log } : {}), ...avoidLog(cur.params.avoid_log, infra || unmeasuredRed ? cur.host : undefined) };
+      const params = { ...input.params, ...cheapMemoryRetryParams(cur), ...(retryAvoid ? { avoid_hosts: retryAvoid } : {}), ...(cur.params.avoid_log ? { avoid_log: cur.params.avoid_log } : {}), ...avoidLog(cur.params.avoid_log, infra || unmeasuredRed ? cur.host : undefined), ...((kind.id === 'pregate-light' || input.by === 'land-graph-rehome') && infra && cur.host ? { failed_host: cur.host } : {}) };
       const killedMemHosts = infra ? mergeKilledMemHosts(cur) : cur.killedMemHosts;
       const stoppedHosts = mergeStoppedHosts(cur);
       const next: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params, status: 'queued', attempt, submittedAt: cur.submittedAt, queuedAt: now, updatedAt: now, ...(infraAttempts ? { infraAttempts } : {}), ...(killedMemHosts ? { killedMemHosts } : {}), ...(stoppedHosts ? { stoppedHosts } : {}), timeoutMin: kind.timeoutMin };
@@ -769,6 +811,12 @@ export function loadToolRequirements(policyPath = join(policiesDir(), 'pregate-l
 export function jobRequiredTools(job: Pick<Job, 'kind' | 'params'>, rules: readonly ToolRequirementRule[] = loadToolRequirements()): string[] {
   const out = new Set<string>();
   for (const t of (job.params.required_tools ?? '').split(',').map(s => s.trim()).filter(Boolean)) out.add(t);
+  // SCENE-TOOL-ROUTED-BEFORE-RUN: a scene job queued before its tools were written still routes on the pack row.
+  // null (the pack could not be read) is not «no tools» — the caller must not place the job.
+  if (job.kind === 'sim-scene' && job.params.world && job.params.scene && job.params.required_tools === undefined) {
+    const tools = sceneTools(job.params.world, job.params.scene);
+    if (tools) for (const t of tools) out.add(t);
+  }
   if (job.kind === 'pregate-light' && job.params.changed_files) {
     const files = job.params.changed_files.replace(/\n$/u, '').split(/[,\n]/u).map(f => f.trim()).filter(Boolean);
     for (const file of files) {
@@ -788,6 +836,8 @@ export const sceneTransportPending = (j: Job, kinds: JobKinds) => bodyExhausted(
 export const judgeKind = (kind: string) => ['sim-scene', 'e4-evidence', 'pr-facts'].includes(kind);
 const judgeWork = (job: Job) => judgeKind(job.kind);
 export interface DeskDeps {
+  /** A durably uploaded result must be collected before reclaiming the attempt. Called under its job lock. */
+  completedRemote?(job: Job): boolean;
   loadPerCore?(): number;
   readonly detachedRunner?: boolean;
   runnerIdentity?(pid: number): string | null;
@@ -816,6 +866,8 @@ export interface DeskDeps {
   registryHosts?(): ReadonlySet<string>;
   /** Optional host exclusion predicate (e.g. excluding HQ/fleet hosts for decide fanout jobs). */
   hostEligible?(host: string, job: Job, kind: JobKind): boolean;
+  /** Declared tools at the scene's immutable head; throw if it could not be read. */
+  sceneTools?(job: Job): readonly string[];
   /** Start the runner for one job (detached · never awaited) → its pid. */
   launch(job: Job): number | null;
   /** DESK-STARTS-IN-GROUPS: waits this long · absent = starts are not spread. */
@@ -902,7 +954,8 @@ export function dispatchLaneRoom(lane: string, hosts: readonly RoomHost[], runni
     // GATE-DESK-UNDERFILL-1209 (12-09 22:1x: pregate room 9 · running 2 · queue 39 — a sawtooth 12 → 2 → 12): the measured room
     // already pays for the desk's runs through load1, so subtracting them again closed a busy host twice (msb1 load 16.6 with 6
     // runs → measured 7 − 6 = 1). The runs come off the slot pool only; the measured room bounds the rest.
-    free.set(h.host, typeof h.slotCap === 'number' ? Math.max(0, Math.min(h.free, h.slotCap - mine)) : Math.max(0, h.free - mine));
+    free.set(h.host, !Number.isFinite(h.free) || (h.slotCap !== undefined && !Number.isFinite(h.slotCap)) ? 0
+      : typeof h.slotCap === 'number' ? Math.max(0, Math.min(h.free, h.slotCap - mine)) : Math.max(0, h.free - mine));
   }
   let total = [...free.values()].reduce((a, b) => a + b, 0);
   let budget: number | undefined;
@@ -981,7 +1034,7 @@ export const heldWaitsWhy = (job: Pick<Job, 'kind' | 'params' | 'by'>, kinds: Jo
 /** Cancel every live job the facts call stale (queued → cancelled · running → its runner signalled when it runs here, then cancelled —
  *  a late result is dropped by finish). Idempotent · facts unreadable → nothing. One `cancelled` event per job (by gate-desk · why). */
 export function cancelStaleHeadJobs(store: DeskStore, kinds: JobKinds, read: (() => PrHeadFacts | null) | undefined, nowMs: number, runnerHost: string, kill: (pid: number) => void, pr?: number): Array<{ key: string; why: string }> {
-  const live = store.open().filter((j) => kinds.kinds.get(j.kind)?.cancelStaleHead === true && (pr === undefined || Number(j.params.pr) === pr));
+  const live = store.open().filter((j) => kinds.kinds.get(j.kind)?.cancelStaleHead === true && !handCompare(j) && (pr === undefined || Number(j.params.pr) === pr));
   if (!live.length || !read) return [];
   let facts: PrHeadFacts | null = null;
   try { facts = read(); } catch { facts = null; }
@@ -1021,21 +1074,27 @@ function sameRunnerAlive(r: Job['runner'], deps: Pick<DeskDeps, 'runnerHost' | '
 }
 
 // Both the watcher and the next dispatch can see a notice. Only the locked owner advances the attempt.
-export function interruptAttempt(store: DeskStore, j: Job, deps: Pick<DeskDeps, 'nowMs' | 'runnerHost' | 'alive' | 'processBorn' | 'kill' | 'revoke'>) {
+export function interruptAttempt(store: DeskStore, j: Job, deps: Pick<DeskDeps, 'nowMs' | 'runnerHost' | 'alive' | 'processBorn' | 'kill' | 'revoke' | 'completedRemote'>) {
   const now = deps.nowMs;
   store.withLock(j.key, () => {
     const cur = store.read(j.key);
     if (cur?.status !== 'running' || cur.attempt !== j.attempt || cur.host !== j.host) return;
+    if (deps.completedRemote?.(cur)) return;
     const { host, hostMemGb: _hm, runner, remoteRun, startedAt, slot, judgeBody, ...rest } = cur;
     const avoid_hosts = avoidHosts(cur.params.avoid_hosts, host).join(',');
-    // A successful retry will reuse receipt.json. Preserve any evidence already uploaded for this attempt.
+    // A successful retry will reuse receipt.json. Preserve only evidence uploaded for this attempt.
     const dir = join(store.root, 'receipts', cur.key);
     const receipt = join(dir, 'receipt.json');
-    let receiptPath = cur.result?.receiptPath;
-    if (existsSync(receipt)) {
-      receiptPath = join(dir, 'interrupted-' + cur.attempt + '.json');
-      copyFileSync(receipt, receiptPath);
-    }
+    let receiptPath: string | undefined;
+    // receipt.json is reused across attempts. Never attach another attempt's evidence to this interruption.
+    try {
+      const saved = JSON.parse(readFileSync(receipt, 'utf8')) as { key?: unknown; kind?: unknown; attempt?: unknown };
+      if (saved.key === cur.key && saved.kind === cur.kind && saved.attempt === cur.attempt) {
+        const preserved = join(dir, 'interrupted-' + cur.attempt + '.json');
+        copyFileSync(receipt, preserved);
+        receiptPath = preserved;
+      }
+    } catch { /* missing or unreadable evidence is not this attempt's receipt */ }
     mkdirSync(dir, { recursive: true });
     const partial = join(dir, cur.attempt + '.partial.json');
     writeFileSync(partial + '.tmp', JSON.stringify({ key: cur.key, kind: cur.kind, host, attempt: cur.attempt,
@@ -1044,7 +1103,7 @@ export function interruptAttempt(store: DeskStore, j: Job, deps: Pick<DeskDeps, 
     receiptPath ??= partial;
     store.write({ ...rest, status: 'queued', attempt: cur.attempt + 1, params: { ...cur.params, avoid_hosts },
       queuedAt: iso(now), updatedAt: iso(now) });
-    store.event({ ev: 'infra_interrupted', outcome: 'infra-retry', reason: 'spot-reclaimed', receiptPath, runId: remoteRun?.id, key: j.key, kind: j.kind, host, attempt: j.attempt });
+    store.event({ ev: 'infra_interrupted', at: iso(now), outcome: 'infra-retry', reason: 'spot-reclaimed', receiptPath, runId: remoteRun?.id, key: j.key, kind: j.kind, host, attempt: j.attempt });
     deps.revoke?.(cur);
     if (runner?.pid && sameRunnerAlive(runner, deps)) {
       try { deps.kill(runner.pid); } catch { /* already exited, late receipts are fenced by attempt */ }
@@ -1113,7 +1172,8 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     }
     if (j.host && deps.spotSignal?.(j.host) === 'interrupt') {
       interruptAttempt(store, j, deps);
-      continue;
+      const current = store.read(j.key);
+      if (current?.status !== 'running' || current.attempt !== j.attempt) continue;
     }
     if (j.remoteRun) {
       if (states.get(j.key) === 'running') continue;
@@ -1179,8 +1239,13 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   // A timed-out pregate also produced no verdict. Keep this narrow: other kinds may
   // deliberately treat timeouts as a final result, and measured red is not infra.
   const noVerdict = (j: Job): boolean => isInfraOutcome(j) || (j.kind === 'pregate-light' && j.status === 'lost' && !!j.result?.why?.startsWith('past timeout '));
-  const infraDue = (j: Job): boolean => noVerdict(j) && kinds.kinds.get(j.kind)?.infraRequeue === true && (j.infraAttempts ?? 0) < (j.judgeBody ? bodyRetries(kinds) : infraMax)
-    && now - Date.parse(j.endedAt ?? j.updatedAt) <= infraWindow;
+  const infraDue = (j: Job): boolean => {
+    const collected = store.collected(j.by)[j.key] === j.attempt;
+    const solverMayRetry = j.result?.solverOutcome !== 'no-brain-road' || !collected;
+    return solverMayRetry && noVerdict(j) && kinds.kinds.get(j.kind)?.infraRequeue === true
+      && (j.infraAttempts ?? 0) < (j.result?.solverOutcome === 'not-measured' ? 1 : j.judgeBody ? bodyRetries(kinds) : infraMax)
+      && now - Date.parse(j.endedAt ?? j.updatedAt) <= infraWindow;
+  };
   if (infraMax > 0) {
     for (const j of timeUp() ? [] : store.list()) { // the list reads every job file: a pass out of time leaves it to the next one
       if (timeUp()) break;
@@ -1188,14 +1253,32 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       store.withLock(j.key, () => {
         const cur = store.read(j.key);
         if (!cur || cur.attempt !== j.attempt || !infraDue(cur)) return;
-        const avoid = [...new Set([...(cur.params.avoid_hosts ?? '').split(',').map((h) => h.trim()).filter(Boolean), ...(cur.host ? [cur.host] : [])])].join(',');
+        const parityRetry = cur.result?.why?.startsWith('infra gate-env-parity on ') === true;
+        const avoid = [...new Set([...(cur.params.avoid_hosts ?? '').split(',').map((h) => h.trim()).filter(Boolean), ...(!parityRetry && cur.host ? [cur.host] : [])])].join(',');
         const seen = infraHostObservation(cur);
         if (seen) { try { deps.observeHost?.(seen); } catch { /* reporting never blocks the requeue */ } }
         const { host: _h, hostMemGb: _hm, runner: _r, remoteRun: _remote, startedAt: _s, endedAt: _e, result: _res, slot: _slot, ...rest } = cur;
         const attempt = cur.attempt + 1;
         const infraAttempts = (cur.infraAttempts ?? 0) + 1;
         const killedMemHosts = mergeKilledMemHosts(cur), stoppedHosts = mergeStoppedHosts(cur);
-        store.write({ ...rest, ...(killedMemHosts ? { killedMemHosts } : {}), ...(stoppedHosts ? { stoppedHosts } : {}), params: { ...cur.params, ...(avoid ? { avoid_hosts: avoid } : {}), ...avoidLog(cur.params.avoid_log, cur.host) }, status: 'queued', attempt, infraAttempts, queuedAt: iso(now), updatedAt: iso(now) });
+        const keyRejections = cur.result?.rejection === 'brain-key-unavailable' && cur.host && cur.endedAt
+          ? [...readBrainKeyRejections(cur.params.brain_key_rejections), { host: cur.host, at: cur.endedAt }] : readBrainKeyRejections(cur.params.brain_key_rejections);
+        let unanswered: Record<string, string> = {};
+        try { unanswered = JSON.parse(cur.params.unanswered_hosts ?? '{}'); } catch { /* discard malformed notes */ }
+        if ((cur.result?.disposition === 'no-brain-road' || cur.result?.solverOutcome === 'no-brain-road') && cur.host && cur.endedAt) unanswered = { ...unanswered, [cur.host]: cur.endedAt };
+        const boundedPregate = cur.kind === 'pregate-light' && /^infra pregate-unmeasured on .*: .*(?:timeout|missing tool)/iu.test(cur.result?.why ?? '');
+        store.write({ ...rest, ...(killedMemHosts ? { killedMemHosts } : {}), ...(stoppedHosts ? { stoppedHosts } : {}), params: {
+          ...cur.params,
+          ...cheapMemoryRetryParams(cur),
+          ...(keyRejections.length ? { brain_key_rejections: JSON.stringify(keyRejections) } : {}),
+          ...(cur.result?.solverOutcome === 'not-measured' ? { head_move_not_measured: '1' } : {}),
+          ...(Object.keys(unanswered).length ? { unanswered_hosts: JSON.stringify(unanswered) } : {}),
+          ...(avoid ? { avoid_hosts: avoid } : {}),
+          ...(parityRetry && cur.host ? { parity_retry_from: cur.host } : {}),
+          ...avoidLog(cur.params.avoid_log, parityRetry ? undefined : cur.host),
+          ...(cur.kind === 'pregate-light' && cur.host ? { failed_host: cur.host } : {}),
+          ...(boundedPregate && cur.host ? { pregate_infra_retry: '1' } : {}),
+        }, status: 'queued', attempt, infraAttempts, queuedAt: iso(now), updatedAt: iso(now) });
         store.event({ ev: 'requeued', key: j.key, kind: j.kind, by: GATE_DESK_ACTOR, attempt, was: cur.status, why: `infra-requeue ${infraAttempts}/${cur.judgeBody ? bodyRetries(kinds) : infraMax}: ${(cur.result?.why ?? '').slice(0, 160)}`, avoid });
         infraRequeued.push({ key: j.key, avoid });
       });
@@ -1238,7 +1321,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const laneOrder = new Map<string, Map<string, number>>();
   const roomTotal: Record<string, number> = {};
   for (const lane of lanes) {
-    const hosts = timeUp() ? [] : deps.room(lane);
+    const hosts = timeUp() ? [] : passRoom(deps.room(lane));
     const meta = new Map<string, RoomHost>();
     for (const h of hosts) meta.set(h.host, h);
     roomMeta.set(lane, meta);
@@ -1278,13 +1361,23 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const capabilityWaiting: NonNullable<DispatchReport['capabilityWaiting']> = [];
   const avoidLastResort = new Set<string>();
   const tscSpent = new Map<string, number>();
-  // TRAIN-HAND-SHADOW-REMEASURE: comparison-only jobs (by hand-line) take one per host; landing cheap-checks keep their lane budget.
+  // TRAIN-HAND-SHADOW-REMEASURE: a comparison of the hand line takes one per host. A landing check takes any measured seat: 12-27 thirteen
+  // of them waited up to 38 minutes while a server of 32 cores held one, because this limit had been put on every requester.
   const cheapHosts = new Set<string>(running.filter((r) => handCompare(r) && r.host).map((r) => r.host!));
   const avoidRelaxed = new Set<string>();
   const reasons = new Map<string, string>();
   const wait = (job: Job, why: string): null => { reasons.set(job.key, why); return null; };
   const take = (job: Job): string | null => {
     const kind = kinds.kinds.get(job.kind)!;
+    // SCENE-TOOL-ROUTED-BEFORE-RUN: a scene whose pack could not be read is not placed. An empty tool list would send it anywhere.
+    if (job.kind === 'sim-scene' && !deps.sceneTools && job.params.world && job.params.scene && job.params.required_tools === undefined
+      && sceneTools(job.params.world, job.params.scene) === null) return wait(job, `scene tools unread: ${job.params.world}/${job.params.scene}`);
+    let declared: readonly string[] = [];
+    if (job.kind === 'sim-scene' && deps.sceneTools) {
+      try { declared = deps.sceneTools(job); }
+      catch (error) { return wait(job, `scene tools unreadable: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+    const requiredTools = [...new Set([...jobRequiredTools(job), ...declared])].sort();
     // GATE-DESK-AVOID-SOFT (OP 12-10 08:1x · 9 pregate-light «avoid-only-room» while the lane had room): past the soft window the
     // avoid list is a preference — only a host this job failed on avoid_hard_strikes times stays out.
     const { avoid, soft } = jobAvoidNow(job, kinds.desk, now);
@@ -1312,19 +1405,24 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       if (deps.spotSignal?.(h)) return 'spot draining';
       if (job.params.review_fleet && protectedRoom.filter(host => host === h).length <= (spent.get(h) ?? 0)) return 'gate reserve';
       if (job.params.failed_host === h) return 'failed host'; // A doctor retry cannot relax back onto the failed host.
+      // A second landed-main observation can never come from the first server, even after soft avoidance expires.
+      const firstMainHost = (job as Job & { mainMeasurements?: readonly { host: string }[] }).mainMeasurements?.[0]?.host;
+      if (job.kind === 'pregate-light' && job.params.merged === 'true' && /^[a-f0-9]{40}$/u.test(job.params.on_main ?? '')
+        && firstMainHost?.toLowerCase() === h.toLowerCase()) return 'first main measurement host';
       if (reg && !reg.has(h)) return 'registry miss';
       if (kind.lane === 'pregate' && hostHolds.has(h)) return 'runner loss hold';
-      if (kind.lane === 'cheap-check' && running.some(r => r.host === h && r.kind === 'pregate-light')) return 'hand check running';
-      if (kind.lane === 'pregate' && running.some(r => r.host === h && r.kind === 'cheap-check')) return 'cheap check running';
+      // The two kinds stay apart on a small server; one with seats for both takes them side by side.
+      const bothFit = (meta?.get(h)?.slotCap ?? 0) >= 4; // not-policy: two seats for each kind
+      if (!bothFit && kind.lane === 'cheap-check' && running.some(r => r.host === h && r.kind === 'pregate-light')) return 'hand check running';
+      if (!bothFit && kind.lane === 'pregate' && running.some(r => r.host === h && r.kind === 'cheap-check')) return 'cheap check running';
       const rh = hostMeta(h);
       if (job.kind === 'pregate-light' && rh?.tscSlots !== undefined && rh.tscSlots <= (tscSpent.get(h) ?? 0)) return 'no tsc slots';
       if (kind.lane === 'cheap-check' && kinds.desk.checksLeaveOut?.has(h.toLowerCase())) return 'left out of checks';
       if (handCompare(job) && cheapHosts.has(h)) return 'one hand-line comparison per host';
       if (judge && bodies.has(h) && hostHolds.has(h)) return 'runner loss hold';
       if (!matchesHostTags(kind, rh?.tags)) return 'tag-mismatch';
-      const reqTools = jobRequiredTools(job);
-      if (reqTools.length) {
-        const missingTools = reqTools.filter(t => rh?.toolchain?.[t] !== true);
+      if (requiredTools.length) {
+        const missingTools = requiredTools.filter(t => rh?.toolchain?.[t] !== true);
         if (missingTools.length) return `missing tool: ${missingTools.join(',')}`;
       }
       if (rh) {
@@ -1340,7 +1438,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     // registry — a full host still counts, the job waits for it · #44488). Only when the avoid list covers every known host does an
     // avoided host take the job (a single-host lane after a runner loss / both hosts infra-failed — never a job stuck forever).
     const known = new Set([...m.keys(), ...(registry ?? [])]);
-    const lastResort = avoid.size > 0 && ![...known].some((h) => !avoid.has(h) && eligible(h));
+    const lastResort = job.params.head_move_not_measured !== '1' && avoid.size > 0 && ![...known].some((h) => !avoid.has(h) && eligible(h));
     // DESK-LEAVES-A-BUSY-HOST (12-24): the room list said msb1 was free, the host said it was not, and the same check went back there pass after pass
     // (#54836: three times, 22 minutes, with room elsewhere). A host that refused this job rests for it, while any other host this lane offers (a full one too) could take it.
     const restMs = minutes(kinds.desk.busyRestMin ?? 0), refused = new Set(Object.entries(job.busyAt ?? {}).filter(([, at]) => now - Date.parse(at) < restMs).map(([h]) => h));
@@ -1361,12 +1459,15 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     })
       .sort((a, b) => unknownRam(a[0]) - unknownRam(b[0]) || (express ? Number(b[0] === expressHost) - Number(a[0] === expressHost) : 0) || fleetRank(b[0]) - fleetRank(a[0])
         || b[1] - a[1] || (rank?.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (rank?.get(b[0]) ?? Number.MAX_SAFE_INTEGER) || a[0].localeCompare(b[0]));
-    const reqTools = jobRequiredTools(job);
+    // Prefer another available host for this parity retry without adding any exclusion.
+    const alternate = job.params.parity_retry_from && options.some(([h]) => h !== job.params.parity_retry_from);
+    const placementOptions = alternate ? options.filter(([h]) => h !== job.params.parity_retry_from) : options;
+    const reqTools = requiredTools;
     const order = isRoutePurpose(kind.lane) ? deps.place?.({
       kind: job.kind, key: job.key, purpose: kind.lane, skipped, expressHost: express ? expressHost : undefined,
       allows: tags => matchesHostTags(kind, tags), ...(reqTools.length ? { requiredTools: reqTools } : {}), need: kind.slots,
-      candidates: options.map(([host, free]) => ({ host, free, route: judge ? bodies.get(host)?.judgeRoute : undefined, tags: hostMeta(host)?.tags, spent: spent.get(host) })) }) : undefined;
-    const best = order ? options.find(([host]) => host === (order.find(h => unknownRam(h) === 0) ?? order[0])) : options[0];
+      candidates: placementOptions.map(([host, free]) => ({ host, free, route: judge ? bodies.get(host)?.judgeRoute : undefined, tags: hostMeta(host)?.tags, spent: spent.get(host) })) }) : undefined;
+    const best = order ? placementOptions.find(([host]) => host === (order.find(h => unknownRam(h) === 0) ?? order[0])) : placementOptions[0];
     if (best && lastResort && avoid.has(best[0])) avoidLastResort.add(job.key);
     if (!best) {
       if (kind.requiredHostTag && (!reg || [...m.keys()].some(h => reg.has(h))) &&
@@ -1384,10 +1485,14 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
         const cap = room?.slotCap;
         const held = running.filter(r => r.host === host).reduce((sum, r) => sum + (kinds.kinds.get(r.kind)?.slots ?? 1), 0) + (spent.get(host) ?? 0);
         return available < kind.slots && room && typeof cap === 'number' && cap > 0 && room.free >= kind.slots && held >= cap && !rejection(host)
-          ? [`${host} busy (${cap} slots)`] : [];
+          ? [`${host} busy (${cap} slots; ${held}/${cap} used)`] : [];
       });
+      const unread = [...new Set([...(reg ?? [])].filter(host => !m.has(host)).concat([...m.keys()].filter(host => {
+        const room = hostMeta(host);
+        return !room || !Number.isFinite(room.free) || (room.slotCap !== undefined && !Number.isFinite(room.slotCap));
+      })))].map(host => `${host} seats unread`);
       const why = [...new Set(Object.values(skipped))].join(', ') || 'no room hosts';
-      return wait(job, options.length ? 'placement rejected candidates (see placement event)' : [why, ...full].join(', '));
+      return wait(job, options.length ? 'placement rejected candidates (see placement event)' : [why, ...full, ...unread, ...(full.length ? ['no seat available'] : [])].join(', '));
     }
     if (judge) { if (job.kind === 'pr-facts') factsBusy++; else judgeBusy++; }
     if (job.kind === 'pregate-light') tscSpent.set(best[0], (tscSpent.get(best[0]) ?? 0) + 1);
@@ -1417,7 +1522,8 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const landed = (j: Job): number => Number(j.kind === 'pregate-light' && j.params.merged === 'true');
   const priorityOrder = (a: Job, b: Job) => {
     const x = priorities.get(a.key), y = priorities.get(b.key);
-    return landed(a) - landed(b) || tier(b) - tier(a) || (x?.cut ?? Infinity) - (y?.cut ?? Infinity) || (x?.rank ?? Infinity) - (y?.rank ?? Infinity) || 0;
+    // Within a tier the one asked for by name goes first: 12-23, 40 of them stood behind 89 roster cells of the same tier.
+    return landed(a) - landed(b) || tier(b) - tier(a) || Number(b.params.p0 === '1') - Number(a.params.p0 === '1') || (x?.cut ?? Infinity) - (y?.cut ?? Infinity) || (x?.rank ?? Infinity) - (y?.rank ?? Infinity) || 0;
   };
   const fifo = (a: Job, b: Job) => a.queuedAt.localeCompare(b.queuedAt) || a.key.localeCompare(b.key);
   const age = (a: Job, b: Job) => priorityOrder(a, b) || fifo(a, b);
@@ -1523,7 +1629,9 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       return;
     }
     spread();
-    const ok = store.withLock(j.key, () => {
+    // A running trip owns its queued riders until it records them. Serialize this check with
+    // claimRiders, otherwise the ordinary dispatcher can start the same PR while it is riding.
+    const claim = () => store.withLock(j.key, () => {
       const cur = store.read(j.key);
       if (!cur || cur.status !== 'queued' || cur.attempt !== j.attempt || deps.spotSignal?.(host)
         || cur.params.failed_host !== j.params.failed_host || cur.params.regate !== j.params.regate
@@ -1533,6 +1641,9 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       store.write({ ...cleanCur, status: 'running', host, ...(typeof hostMemGb === 'number' && Number.isFinite(hostMemGb) ? { hostMemGb } : {}), judgeBody: (judgeWork(cur) && bodies.has(host)) || undefined, ...(assignedSlots.has(j.key) ? { slot: assignedSlots.get(j.key)! } : {}), runner: { host: deps.runnerHost, pid: null }, startedAt: iso(now), updatedAt: iso(now) });
       return true;
     });
+    const ok = j.kind === 'pregate-light' && j.params.merged === 'true'
+      ? store.withLock('landed-batch', () => store.open().some(r => r.status === 'running' && r.riders?.some(rider => rider.key === j.key)) ? false : claim())
+      : claim();
     if (!ok) return;
     countStart(host); began.push(clock());
     let pid: number | null = null;

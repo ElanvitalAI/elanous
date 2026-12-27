@@ -7,6 +7,7 @@ import {
   canonicalGraphJson, edgeMapOf, graphVersionHash, loadGraphTemplates, parseGraphTemplateYaml,
   type GraphNodeKind, type GraphTemplateSpec,
 } from './graph-yaml.js';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { compileGraphTemplate, GRAPH_TEMPLATES_SOURCE, templateForGoalType } from './graph-templates.js';
 import { flattenGraphTemplate } from './graph-unit-resolver.js';
 import { validateUnitCalls } from '../graph-runner/runner.js';
@@ -383,7 +384,7 @@ describe('RFC §5 0단계 — 로더 (⛔ 뿌리를 «인자»로)', () => {
     //   (원장에 그 이름으로 이미 쌓였다 · 바꾸면 옛 표본과 비교 불가).
     const declared = readdirSync(GRAPHS_DIR)
       .filter(file => /\.ya?ml$/u.test(file) && !/(?:^recipes|\.layout)\.ya?ml$/u.test(file))
-      .map(file => (parse(readFileSync(join(GRAPHS_DIR, file), 'utf8')) as { graph_id: string }).graph_id);
+      .map(file => (readGraphFile(join(GRAPHS_DIR, file)) as { graph_id: string }).graph_id);
     expect(Object.keys(result.templates).sort()).toEqual(declared.sort());
     expect(declared).toEqual(expect.arrayContaining([
       'ad-loop', 'default-loop', 'document-loop', 'natural-language-research',

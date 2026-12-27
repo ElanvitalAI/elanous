@@ -16,6 +16,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 export interface FakeModelScene {
   ordinaryTool: string;
   provisionalTimeoutMs?: number;
+  discoverOrdinaryTool?: boolean;
   steps: readonly LLMStreamEvent[];
   requests: Array<{ tools: string[]; messages: LLMMessage[] }>;
   resultInterpolation?: { step: number; field: string; marker: string };
@@ -393,6 +394,10 @@ export const testFakeLlmProvider: LLMProvider = {
       const tools = (_opts?.tools ?? []).map(tool => tool.name);
       scene.requests.push({ tools, messages: structuredClone(messages) });
       if (!tools.includes(scene.ordinaryTool)) {
+        if (scene.discoverOrdinaryTool && tools.includes('ToolSearch') && !messages.some(message => message.role === 'assistant' && Array.isArray(message.content) && message.content.some(block => block.type === 'tool_use' && block.name === 'ToolSearch'))) {
+          yield { type: 'tool_call', id: 'discover', name: 'ToolSearch', args: { query: `select:${scene.ordinaryTool}` } };
+          return;
+        }
         const signal = _opts?.signal;
         if (!signal) throw new Error('fake scene provisional call requires an abort signal');
         if (scene.provisionalTimeoutMs === undefined) throw new Error('fake scene provisional call requires a timeout');
@@ -405,7 +410,7 @@ export const testFakeLlmProvider: LLMProvider = {
         return;
       }
       const count = messages.reduce((total, message) => total + (message.role === 'assistant' && Array.isArray(message.content)
-        ? message.content.filter(block => block.type === 'tool_use').length : 0), 0);
+        ? message.content.filter(block => block.type === 'tool_use' && (!scene.discoverOrdinaryTool || block.name !== 'ToolSearch')).length : 0), 0);
       const event = scene.steps[count];
       if (!event) throw new Error(`fake scene missing step ${count}`);
       if (scene.resultInterpolation?.step === count) {

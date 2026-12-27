@@ -18,8 +18,98 @@ const SLOT_REFUSED = [
 ].join('\n');
 const RATCHET_CAP_SEC = loadPregateRatchet()!.timeoutSec; // Source: graphs/policies/pregate-light.yaml ratchet.timeout_sec
 
+test('an explicit retry gets a fresh two-host timeout budget', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pregate-retry-budget-'));
+  try {
+    const now = 1_700_000_000_000;
+    const kinds = parseJobKinds(readFileSync(join(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
+    const store = fileDeskStore(dir, () => now);
+    const input = { kind: 'pregate-light', by: 'test', params: { pr: '53992', head: HEAD } };
+    const sub = submit(store, kinds, input, now);
+    const base = { nowMs: now, runnerHost: 'ctrl', alive: () => true, kill: () => {}, launch: () => process.pid };
+    const room = () => [{ host: 'one', free: 1 }, { host: 'two', free: 1 }, { host: 'three', free: 1 }];
+    const timeout = { head: HEAD, grade: 'L2', focused: [], steps: [{ name: 'focused', exit: 124 }], failure: 'focused' };
+    const fail = (at: number) => {
+      const job = store.read(sub.job.key)!;
+      const out = runPregateLightJob(job, { stateRoot: dir, seatState: dir, timeoutMs: Number.POSITIVE_INFINITY, ratchet: null, ensureCommit: () => ({ ok: true }), runRemote: () => ({ kind: 'done', rc: 1, stdout: `__GATE_DESK_PREGATE_BEGIN__\n${JSON.stringify(timeout)}\n__GATE_DESK_PREGATE_END__`, stderr: '' }) });
+      finish(store, sub.job.key, job.attempt, out as Exclude<typeof out, { busy: string }>, at);
+    };
+    expect(dispatchOnce(store, kinds, { ...base, room }).launched).toHaveLength(1);
+    fail(now + 1000);
+    expect(dispatchOnce(store, kinds, { ...base, room, nowMs: now + 2000 }).launched).toHaveLength(1);
+    fail(now + 3000);
+    expect(store.read(sub.job.key)?.result?.why).toContain('pregate infra-red exhausted');
+    expect(submit(store, kinds, { ...input, params: { ...input.params, infra_retry: 'repaired' } }, now + 4000).requeued).toBe(true);
+    expect(dispatchOnce(store, kinds, { ...base, room, nowMs: now + 5000 }).launched).toHaveLength(1);
+    fail(now + 6000);
+    expect(dispatchOnce(store, kinds, { ...base, room, nowMs: now + 7000 }).launched).toHaveLength(1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('explicit retry after two-host timeout exhaustion reruns the same head once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pregate-exhaust-retry-'));
+  try {
+    const now = 1_700_000_000_000;
+    const kinds = parseJobKinds(readFileSync(join(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
+    const store = fileDeskStore(dir, () => now);
+    const input = { kind: 'pregate-light', by: 'test', params: { pr: '53992', head: HEAD } };
+    const sub = submit(store, kinds, input, now);
+    const base = { nowMs: now, runnerHost: 'ctrl', alive: () => true, kill: () => {}, launch: () => process.pid };
+    const timeout = { head: HEAD, grade: 'L2', focused: [], steps: [{ name: 'focused', exit: 124 }], failure: 'focused' };
+    const run = () => runPregateLightJob(store.read(sub.job.key)!, { stateRoot: dir, seatState: dir, timeoutMs: Number.POSITIVE_INFINITY, ratchet: null, ensureCommit: () => ({ ok: true }), runRemote: () => ({ kind: 'done', rc: 1, stdout: `__GATE_DESK_PREGATE_BEGIN__\n${JSON.stringify(timeout)}\n__GATE_DESK_PREGATE_END__`, stderr: '' }) });
+    dispatchOnce(store, kinds, { ...base, room: () => [{ host: 'one', free: 1 }] });
+    finish(store, sub.job.key, 1, run() as Exclude<ReturnType<typeof run>, { busy: string }>, now + 1000);
+    dispatchOnce(store, kinds, { ...base, nowMs: now + 2000, room: () => [{ host: 'one', free: 1 }, { host: 'two', free: 1 }] });
+    finish(store, sub.job.key, 2, run() as Exclude<ReturnType<typeof run>, { busy: string }>, now + 3000);
+    expect(store.read(sub.job.key)?.result?.why).toContain('pregate infra-red exhausted');
+    expect(submit(store, kinds, input, now + 4000).requeued).toBe(false);
+    const retry = { ...input, params: { ...input.params, infra_retry: 'repaired' } };
+    expect(submit(store, kinds, retry, now + 5000).requeued).toBe(true);
+    expect(submit(store, kinds, retry, now + 5001).requeued).toBe(false);
+    const dispatched = dispatchOnce(store, kinds, { ...base, nowMs: now + 6000, room: () => [{ host: 'one', free: 1 }, { host: 'two', free: 1 }] });
+    expect(dispatched.launched).toHaveLength(1);
+    const running = store.read(sub.job.key)!;
+    const green = { head: HEAD, grade: 'L2', focused: [], steps: [{ name: 'focused', exit: 0 }], failure: null };
+    const out = runPregateLightJob(running, { stateRoot: dir, seatState: dir, timeoutMs: Number.POSITIVE_INFINITY, ratchet: null, ensureCommit: () => ({ ok: true }), runRemote: () => ({ kind: 'done', rc: 0, stdout: `__GATE_DESK_PREGATE_BEGIN__\n${JSON.stringify(green)}\n__GATE_DESK_PREGATE_END__`, stderr: '' }) });
+    expect((out as { rc: number }).rc).toBe(0);
+    finish(store, sub.job.key, running.attempt, out as Exclude<typeof out, { busy: string }>, now + 7000);
+    expect(store.read(sub.job.key)?.result?.rc).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('infra requeue preserves both not-measured and pregate retry markers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pregate-requeue-markers-'));
+  try {
+    const now = 1_700_000_000_000;
+    const kinds = parseJobKinds(readFileSync(join(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
+    const store = fileDeskStore(dir, () => now);
+    const sub = submit(store, kinds, { kind: 'pregate-light', by: 'test', params: { pr: '53992', head: HEAD } }, now);
+    const base = { nowMs: now, runnerHost: 'ctrl', alive: () => true, kill: () => {}, launch: () => process.pid };
+    expect(dispatchOnce(store, kinds, { ...base, room: () => [{ host: 'host-a', free: 1 }] }).launched).toHaveLength(1);
+    const running = store.read(sub.job.key)!;
+    const failed = finish(store, sub.job.key, running.attempt, {
+      rc: null, failed: true, why: 'infra pregate-unmeasured on host-a: missing tool package', solverOutcome: 'not-measured',
+    }, now + 1000);
+    expect(failed?.status).toBe('failed');
+    const report = dispatchOnce(store, kinds, { ...base, nowMs: now + 2000, room: () => [{ host: 'host-b', free: 1 }] });
+    expect(report.infraRequeued?.map(({ key }) => key)).toContain(sub.job.key);
+    const retried = store.read(sub.job.key)!;
+    expect(retried.params.head_move_not_measured).toBe('1');
+    expect(retried.params.failed_host).toBe('host-a');
+    expect(retried.params.pregate_infra_retry).toBe('1');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 type Step = { name: string; exit: number; signal?: string; sec?: number };
 const ok = (name: string): Step => ({ name, exit: 0 });
+
+test('changed-tsc exit 124 is unmeasured unless another step or a TS diagnostic failed', () => {
+  expect(pregateUnmeasuredWhy([ok('focused'), { name: 'changed-tsc', exit: 124 }], 'changed-tsc', '', RATCHET_CAP_SEC)).toContain('timeout');
+  expect(pregateUnmeasuredWhy([{ name: 'focused', exit: 1 }, { name: 'changed-tsc', exit: 124 }], 'focused', '', RATCHET_CAP_SEC)).toBeNull();
+  expect(pregateUnmeasuredWhy([{ name: 'changed-tsc', exit: 124 }], 'changed-tsc', 'src/a.ts(1,1): error TS2322: bad', RATCHET_CAP_SEC)).toBeNull();
+  expect(pregateUnmeasuredWhy([{ name: 'changed-tsc', exit: 1 }], 'changed-tsc', 'compiler timed out', RATCHET_CAP_SEC)).toContain('timeout');
+  expect(pregateUnmeasuredWhy([{ name: 'focused', exit: 124 }, { name: 'ratchet', exit: 1 }], 'focused', '', RATCHET_CAP_SEC)).toBeNull();
+});
 
 test('slot refusal with no TS diagnostic is unmeasured · a TS error keeps the RED', () => {
   const steps = [ok('diff-check'), ok('focused'), { name: 'changed-tsc', exit: 1 }];
@@ -54,6 +144,9 @@ test('runPregateLightJob: an unmeasured run is an infra outcome and seals no RED
     const why = (result as { why: string }).why;
     expect(why.startsWith('infra pregate-unmeasured on minim5')).toBe(true);
     expect(isInfraOutcome({ status: 'failed', result: { rc: null, why } })).toBe(true);
+    const infraReceipt = JSON.parse(readFileSync(join(dir, 'RES', 'evidence', 'PREGATE-INFRA', `46892-${HEAD.slice(0, 12)}-minim5`, 'receipt.json'), 'utf8'));
+    expect(infraReceipt.infra_red).toBe(true);
+    expect(infraReceipt.reason).toContain('no-free-slot');
     expect(existsSync(join(dir, 'RES', 'evidence', 'PREGATE-RED', `46892-${HEAD.slice(0, 12)}-minim5`))).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

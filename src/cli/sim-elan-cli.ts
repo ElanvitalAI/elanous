@@ -23,6 +23,8 @@ export function registerElanSimCommand(sim: Command): void {
           return;
         }
         if (!agent) throw new Error('agent-id or --trace <file> required');
+        const { AGENT_RE } = await import('../ux-sim/elan-sim/scene.js');
+        if (!AGENT_RE.test(agent)) throw new Error(`invalid agent-id: ${agent}`);
         const { defaultScenes, exitCodeOf, renderElanSim, resolveScene, runElanSimFile } = await import('../ux-sim/elan-sim/run.js');
         if (opts.ticks !== undefined && !/^[1-9]\d*$/u.test(opts.ticks)) throw new Error(`--ticks must be a positive integer: ${opts.ticks}`);
         const files = opts.scene !== undefined ? [resolveScene(agent, opts.scene)] : defaultScenes(agent);

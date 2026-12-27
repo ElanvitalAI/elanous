@@ -180,7 +180,7 @@ code_entry:
       unavailable: 'The person who shared this credit has to reconnect it.'
       not-found: 'Could not find the credit service. Check the link and try again.'
     ko:
-      invalid-code: '올바른 코드 형식이 아니에요. 코드를 다시 확인하세요.'
+      invalid-code: '코드 한 줄만 붙여 넣어 주세요'
       no-relay: '공유 링크로 열거나 릴레이 주소를 함께 입력하세요.'
       unreachable: '크레딧 서버에 연결하지 못했어요. 네트워크를 확인한 뒤 다시 시도하세요.'
       network: '네트워크 연결이 원활하지 않아요. 인터넷 연결을 확인한 뒤 다시 시도하세요.'

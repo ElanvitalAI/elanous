@@ -1,10 +1,15 @@
-graph_id: lecture-scrap-extract
-version: 1
-entry_node: extract
-terminal_nodes: [done, failed]
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: lecture-scrap-extract
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: extract
+terminal: [ done, failed ]
 nodes:
-  - { node_id: extract, kind: capability, recipe: none, requires: extract.structured@1, max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: extract, type: capability, requires: extract.structured@1, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: extract, on: outcome, map: { done: done, failed: failed } }

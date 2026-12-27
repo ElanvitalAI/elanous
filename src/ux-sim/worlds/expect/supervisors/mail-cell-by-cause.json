@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIL-CELL-BY-CAUSE": {
+      "expect": "green",
+      "reason": "Synthetic requests sharing a cause share a measured-result cell while unknown requests stay unread.",
+      "greenSince": "2026-12-25"
+    },
+    "supervisors/UNKNOWN-MAIL-TOLD-BEFORE-READ": {
+      "expect": "green",
+      "reason": "One letter names the unknown mail before it is marked read.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

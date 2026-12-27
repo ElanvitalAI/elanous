@@ -75,7 +75,7 @@ export function noteCopies(d: ConductorDeps, host: string, refs: readonly Pulled
     const g = l.goals[ref.goal], was = s.goals[ref.goal];
     // a fetch that began before the stop can end after it: the word of the stop is the last one of that body
     if (was?.host === host && bodyStopped(was.reason) && !bodyStopped(ref.reason) && was.at >= (l.batches[g?.batch ?? '']?.at ?? '')) continue;
-    if (g?.host !== host || g.status !== 'placed' || (was?.host === host && was.head === ref.head)) continue;
+    if (g?.host !== host || g.status !== 'placed' || (was?.host === host && was.head === ref.head && was.reason === ref.reason)) continue;
     s.goals[ref.goal] = checkpointRow(d.checkpoint!.hq, host, ref, now);
     event(d, { kind: bodyStopped(ref.reason) ? 'checkpoint-notice' : 'checkpoint', host, cell: ref.goal, head: ref.head, reason: ref.reason });
   }
@@ -138,7 +138,7 @@ async function handOver(d: ConductorDeps, m: Mover, host: string, goals: readonl
   const ports = handoverHandlers<{ readonly goal: string }>({
     now: () => d.ports.clock?.() ?? Date.now(),
     receive: (saved, { work }) => copyOf(work)?.head === saved.head,   // the row is written after HQ fetched the commit
-    ended: ({ work }) => bodyStopped(copyOf(work)?.reason),
+    ended: ({ work }) => bodyStopped(copyOf(work)?.reason) || d.ports.machineEnded?.(host, new Date(since).toISOString()) === true,
     // The seat itself is taken by the placement when it starts.
     place: (_saved, { work }) => d.ports.hosts(d.policy.placement.purpose).some(h => h !== host && !d.ports.drain?.(h) && !d.ports.goingAway?.(h)) ? { goal: work } : null,
     own: ({ work, turn }) => {
@@ -165,7 +165,7 @@ async function handOver(d: ConductorDeps, m: Mover, host: string, goals: readonl
           const c = copyOf(work), evidence = { host };
           if (asked) return { ok: true, outcome: 'done', result: {}, evidence };
           asked = true;
-          const turn = l.goals[work]?.attempts ?? 0, saved: SavedWork | null = c?.base ? { work, base: c.base, head: c.head, turn, at: Date.parse(c.at), stopped: true } : null;
+          const turn = l.goals[work]?.attempts ?? 0, saved: SavedWork | null = c?.base ? { work, base: c.base, head: c.head, turn, at: Date.parse(c.at), stopped: bodyStopped(c.reason) } : null;
           return { ok: true, outcome: 'next', result: { work, saved, leaving: { why: 'its server is being taken back', since }, turn } satisfies HandoverAsk as unknown as Record<string, unknown>, evidence };
         } } } });
       if (run.status !== 'done') throw new Error(`${run.path.at(-1) ?? 'start'}: ${run.nodes.at(-1)?.error ?? run.status}`);
@@ -200,7 +200,7 @@ async function restBeside(d: ConductorDeps, m: Mover, host: string, goals: reado
 export async function startBeside(d: ConductorDeps, host: string, goals: readonly string[], since: number, sec: () => number, graph = BODY_HANDOVER): Promise<Beside> {
   if (!goals.length) return { handed: [], placed: [] };
   const l = readLedger(d), s = readCheckpointState(d), interrupted = d.ports.drain?.(host)?.signal === 'interrupt';
-  const stopped = goals.filter(id => { const b = l.batches[l.goals[id]?.batch ?? ''], c = s.goals[id]; return interrupted && b?.executionPath !== 'mission' && !b?.unread && !!c?.base && c.host === host && bodyStopped(c.reason); });
+  const stopped = goals.filter(id => { const b = l.batches[l.goals[id]?.batch ?? ''], c = s.goals[id]; return interrupted && b?.executionPath !== 'mission' && !b?.unread && !!c?.base && c.host === host; });
   const ledgerFile = join(d.dir, 'moved', `${process.pid}-${host}.ledger`), own = besideRound(d, ledgerFile, new Set(goals)), m: Mover = { own, start: sideStarter(own, d.policy.move!.lineSec) };
   try {
     mkdirSync(join(d.dir, 'moved'), { recursive: true });
@@ -223,6 +223,7 @@ export async function moveServer(fresh: () => ConductorDeps, p: MovePolicy, host
   const all = bodiesOn(start, host);
   event(start, { kind: 'spot-move', step: 'heard', host, goneBy: notice.goneBy, heardSec, goals: all.map(b => b.goal) });
   let copiedSec: number | null = null;
+  const timings = new Map(all.map(b => [b.goal, { notice: heardSec, copied: null as number | null, stopped: null as number | null, placed: null as number | null }]));
   try { for (;;) {
     const d = fresh(), open = () => bodiesOn(d, host).filter(b => !isUnsure(d, b.goal, b.batch)), waiting = open();   // an unsure one waits for the harvest
     if (!waiting.length) break;
@@ -235,11 +236,19 @@ export async function moveServer(fresh: () => ConductorDeps, p: MovePolicy, host
     const off = d.ports.machineEnded?.(host, notice.noticeAt) === true;
     // a batch that wrote its result can still have a tool at work: nodeResumeElsewhere asks its folders
     const wrote = !!got && !told().length && !off ? waiting.flatMap(b => { const text = b.mission ? null : d.ports.readBatch(host, b.batch); return typeof text === 'string' ? [{ goal: b.goal, text }] : []; }) : [], over = wrote.length > 0;
+    for (const b of waiting) {
+      const row = timings.get(b.goal), c = readCheckpointState(d).goals[b.goal];
+      if (!row || !c || c.host !== host || c.at < readLedger(d).batches[b.batch]!.at) continue;
+      row.copied ??= sec();
+      if (bodyStopped(c.reason) || off) row.stopped ??= sec();
+    }
     const late = clock() > Date.parse(notice.goneBy);   // its time is over: the old conditions decide
-    if (told().length || off || over || late) {
+    const copied = waiting.filter(b => { const c = readCheckpointState(d).goals[b.goal]; return !b.mission && !!c?.base && c.host === host && Date.parse(c.at) >= Date.parse(readLedger(d).batches[b.batch]?.at ?? ''); }).map(b => b.goal);
+    if (copied.length || told().length || off || over || late) {
       copiedSec ??= sec();
-      const quick = await startBeside({ ...d, now: new Date(clock()) }, host, [...told(), ...wrote.filter(w => neverStarted(w.text, w.goal)).map(w => w.goal)], said, sec);
-      handed.push(...quick.placed); placed.push(...quick.placed);
+      const quick = await startBeside({ ...d, now: new Date(clock()) }, host, [...new Set([...copied, ...told(), ...wrote.filter(w => neverStarted(w.text, w.goal)).map(w => w.goal)])], said, sec);
+      handed.push(...quick.handed); placed.push(...quick.placed);
+      for (const id of quick.placed) { const row = timings.get(id); if (row) row.placed ??= sec(); }
       if (!open().length) break;
       askUrgent(start);   // kept until the turn was ours
       // short, then the way beside the round is tried again: a goal that another run held a moment ago, or a seat that is free now
@@ -254,7 +263,7 @@ export async function moveServer(fresh: () => ConductorDeps, p: MovePolicy, host
         return { moved, placed: moved.filter(id => l.goals[id]?.status === 'placed' && l.goals[id]?.host !== host) };
       });
       if (r.ok) endUrgent(start);
-      if (r.ok && r.value) { handed.push(...r.value.moved); placed.push(...r.value.placed); }
+      if (r.ok && r.value) { handed.push(...r.value.moved); placed.push(...r.value.placed); for (const id of r.value.placed) { const row = timings.get(id); if (row) row.placed ??= sec(); } }
       else event(d, { kind: 'spot-move', step: 'ledger-busy', host, sec: sec(), ...(r.ok ? {} : { holder: r.late }) });
     }
     if (!open().length || late && clock() > Date.parse(notice.goneBy) + p.afterSec * 1000) break;
@@ -262,6 +271,7 @@ export async function moveServer(fresh: () => ConductorDeps, p: MovePolicy, host
     await new Promise(r => setTimeout(r, p.retrySec * (late ? 5000 : 1000)));
   } } finally { endUrgent(start); }
   const end = fresh(), left = bodiesOn(end, host).map(b => b.goal);
+  for (const [cell, row] of timings) event(end, { kind: 'reclaimed-timing', host, cell, ...row });
   event(end, { kind: 'spot-move', step: 'done', host, heardSec, copiedSec, sec: sec(), handed, placed, left });
   return { handed, placed, left };
 }

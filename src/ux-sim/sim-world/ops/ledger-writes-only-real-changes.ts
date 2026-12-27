@@ -3,11 +3,15 @@ import { join } from 'node:path';
 import { readResourceLedger, recordHostReadinessHeartbeat } from '../../../resource-ledger/resource-ledger.js';
 import { heartbeatDiagnostics } from '../../../resource-ledger/host-readiness.js';
 import type { SimWorldScenario } from '../types.js';
+import { simWorldScenarios as heldScenarios } from './ledger-held-measurements.js';
+export { runHeldRowsHour } from './ledger-held-measurements.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'LEDGER-WRITES-ONLY-REAL-CHANGES',
   title: 'Late readiness observations do not overwrite a newer host state',
   async run(ctx) {
+    const heldResult = await heldScenarios[0]!.run(ctx);
+    if (!heldResult.ok) return heldResult;
     const path = join(ctx.universeRoot, 'readiness-ledger.jsonl');
     rmSync(path, { force: true });
     const h = { host: 'sim-a', at: '2026-12-10T00:01:00.000Z', sshAvailable: true, maintenance: true,

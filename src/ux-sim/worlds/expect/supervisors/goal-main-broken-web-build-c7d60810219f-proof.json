@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-BROKEN-WEB-BUILD-C7D60810219F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-MAIN-BROKEN-WEB-BUILD-C7D60810219F",
+      "reason": "DirectionCards build regression test passes, apps/pwa typechecks without excluding the screen, and TRAIN-MANAGER main-web-build opens, cleans up mid-run, closes, and recurs when reverted."
+    }
+  }
+}

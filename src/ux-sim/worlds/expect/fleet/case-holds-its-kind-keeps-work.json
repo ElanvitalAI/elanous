@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CASE-HOLDS-ITS-KIND-KEEPS-WORK": {
+      "expect": "red",
+      "reason": "CASE-HOLDS-ITS-KIND-KEEPS-WORK: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

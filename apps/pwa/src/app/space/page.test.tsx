@@ -58,6 +58,14 @@ async function mount(fetchJson: (path?: string) => Promise<unknown>, fetchRespon
   await act(async () => root.render(createElement(DaemonContext.Provider, { value: daemon }, createElement(SpaceHomePage))));
 }
 
+test('explains why a company space is unavailable to an email session', async () => {
+  await mount(async path => path === '/v1/space/home' ? {
+    companySignInRequired: true,
+    spaces: [{ id: 'personal', kind: 'personal', slug: 'personal', displayName: 'Personal Space', apps: [] }],
+  } : []);
+  expect(host.textContent).toContain('Sign in with Google to open company spaces.');
+});
+
 test('renders Personal Space and switches to Org Space with shared apps, storage meter, trial badge, and org-admin card', async () => {
   const futureTrial = new Date(Date.now() + 20 * DAY_MS).toISOString();
   const snapshot: SpaceHomeSnapshot = {

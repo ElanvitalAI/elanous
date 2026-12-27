@@ -10,7 +10,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { droppedOwnHunks } from '../receipt-identity/index.js';
+import { droppedOwnHunks, lostOwnChangeLines } from '../receipt-identity/index.js';
 import type { GitRun } from '../../git-fs/smart-run.js';
 
 const policyFile = new URL('./policy.yaml', import.meta.url);
@@ -22,7 +22,7 @@ function preserveOwnHunks(): boolean {
 }
 
 export interface ForeignRemoval { file: string; lines: number; sample: string[]; wholeFile?: boolean }
-export interface RevertGuardResult { ok: boolean; foreign: ForeignRemoval[]; removedLines: number; card?: string }
+export interface RevertGuardResult { ok: boolean; foreign: ForeignRemoval[]; removedLines: number; card?: string; ownHunkLinesAccountedFor?: true }
 
 /** Removed lines per file of `git diff -U0 a b` (content multiset · trivial lines like `}` or blanks skipped). */
 export function removedLines(unifiedZero: string): Map<string, string[]> {
@@ -50,7 +50,8 @@ const deletedFiles = (git: GitRun, a: string, b: string): Set<string> | null => 
  * `ownBase..ownHead` = the PR's own change (merge-base..head, or stack parent..child for a rebuild).
  */
 export type OwnChange = { ownBase: string; ownHead: string } | { ownRevs: readonly string[] };
-export function revertGuard(git: GitRun, o: { mainRef: string; result: string; minLines?: number; restored?: string[] } & OwnChange): RevertGuardResult {
+export function revertGuard(git: GitRun, o: { mainRef: string; result: string; minLines?: number; restored?: string[]; /** files whose missing branch lines were judged already */ ownGone?: string[];
+  /** main's lines (trimmed) of one file that the result carries on a line that also has the branch's change */ carried?: (file: string) => ReadonlySet<string> } & OwnChange): RevertGuardResult {
   const minLines = o.minLines ?? 3;
   const diffArgs = ['diff', '-U0', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv'];
   const res = git([...diffArgs, o.mainRef, o.result]);
@@ -79,7 +80,9 @@ export function revertGuard(git: GitRun, o: { mainRef: string; result: string; m
     for (const l of ownRemoved.get(file) ?? []) budget.set(l, (budget.get(l) ?? 0) + 1);
     const extra: string[] = [];
     for (const l of lines) { const n = budget.get(l) ?? 0; if (n > 0) budget.set(l, n - 1); else extra.push(l); }
-    if (extra.length >= minLines) foreign.push({ file, lines: extra.length, sample: extra.slice(0, 3) });
+    if (extra.length < minLines) continue;
+    const carried = o.carried?.(file), gone = carried ? extra.filter(l => !carried.has(l.trim())) : extra;
+    if (gone.length >= minLines) foreign.push({ file, lines: gone.length, sample: gone.slice(0, 3) });
   }
   for (const file of resDeleted) if (!ownDeleted.has(file) && !removed.has(file)) foreign.push({ file, lines: 0, sample: [], wholeFile: true });
   foreign.sort((a, b) => b.lines - a.lines);
@@ -96,8 +99,16 @@ export function revertGuard(git: GitRun, o: { mainRef: string; result: string; m
       if (base && (base.status !== 0 || !base.stdout.trim())) return refuse('own-hunk guard: merge-base unreadable');
       const absorbed = git([...diffArgs, stack ? base!.stdout.trim() : o.ownBase, o.mainRef]);
       if (absorbed.status !== 0) return refuse('own-hunk guard: main diff unreadable');
-      const lost = droppedOwnHunks(own.stdout, res.stdout, absorbed.stdout, stack);
-      if (lost.length) return refuse(`own-hunk-lost: ${lost.map(({ file, lines }) => `${file}:${lines}`).join(', ')}`);
+      const lost = droppedOwnHunks(own.stdout, res.stdout, absorbed.stdout, stack).filter(l => !o.ownGone?.includes(l.file));
+      if (lost.length) {
+        const refusal = refuse(`own-hunk-lost: ${lost.map(({ file, lines }) => `${file}:${lines}`).join(', ')}`);
+        // Both replacements kept side by side look like a boundary insertion. Report the
+        // signed-line evidence separately so only a verified placement can resolve it.
+        if (!stack && lost.every(h => h.lines > 0) && !lostOwnChangeLines(own.stdout, res.stdout, absorbed.stdout).length) {
+          refusal.ownHunkLinesAccountedFor = true;
+        }
+        return refusal;
+      }
     }
     return { ok: true, foreign, removedLines: total };
   }

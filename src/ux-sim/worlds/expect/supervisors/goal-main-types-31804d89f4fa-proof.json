@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-31804D89F4FA-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The five scenario fixture contexts have the required product reader type; C1, E1, and U1 each assert zero TypeScript diagnostics."
+    }
+  }
+}

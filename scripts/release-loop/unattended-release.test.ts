@@ -487,13 +487,13 @@ test('GATE-MEM-ADMIT: release.loop.gatePodAdmissionWaitSeconds becomes graph inp
   expect(input).toMatchObject({ gatePodPool: 'pool-x@h:1', gatePodAdmissionWaitSeconds: 45, gatePodIsolationConcurrency: 2, gateRecheckFileLimit: 128 });
   const context = join(root, 'graph-context.json');
   writeFileSync(context, JSON.stringify({ input, outputs: {} }));
-  const opts = parseOptions(['--json'], { ELANOUS_GRAPH_CONTEXT: context });
+  const opts = parseOptions(['--json'], { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: context });
   if (opts === 'help') throw new Error('unexpected help');
   expect(opts.pod).toMatchObject({ pool: 'pool-x@h:1', admissionWaitSeconds: 45, isolationConcurrency: 2 });
   expect(opts.recheckFileLimit).toBe(128);
   // Omitted config: no bound reaches the gate, which then uses GATE_ADMISSION_WAIT_SECONDS_DEFAULT.
   writeFileSync(context, JSON.stringify({ input: buildReleaseRunInput('0.2.99', { ledgerRoot: root, config: { gatePodPool: 'pool-x@h:1' } }), outputs: {} }));
-  const plain = parseOptions(['--json'], { ELANOUS_GRAPH_CONTEXT: context });
+  const plain = parseOptions(['--json'], { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: context });
   if (plain === 'help') throw new Error('unexpected help');
   expect(plain.pod?.admissionWaitSeconds).toBeUndefined();
   expect(plain.recheckFileLimit).toBeUndefined();
@@ -505,12 +505,12 @@ test('GATE-SPEED A3①: release.loop.gatePodCpu becomes graph input gatePodCpu, 
   expect(input).toMatchObject({ version: '0.2.99', previousVersion: '0.2.98', gatePodPool: 'pool-x@h:1', gatePodCpu: 2 });
   const context = join(root, 'graph-context.json');
   writeFileSync(context, JSON.stringify({ input, outputs: {} }));
-  const opts = parseOptions(['--json'], { ELANOUS_GRAPH_CONTEXT: context });
+  const opts = parseOptions(['--json'], { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: context });
   if (opts === 'help') throw new Error('unexpected help');
   expect(opts.pod).toMatchObject({ pool: 'pool-x@h:1', cpu: { request: '2', limit: '2' } });
   // Omitted config keeps today's default: no cpu override reaches the gate (request 1 / limit 4).
   writeFileSync(context, JSON.stringify({ input: buildReleaseRunInput('0.2.99', { ledgerRoot: root, config: { gatePodPool: 'pool-x@h:1' } }), outputs: {} }));
-  const plain = parseOptions(['--json'], { ELANOUS_GRAPH_CONTEXT: context });
+  const plain = parseOptions(['--json'], { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: context });
   if (plain === 'help') throw new Error('unexpected help');
   expect(plain.pod?.cpu).toBeUndefined();
 }));

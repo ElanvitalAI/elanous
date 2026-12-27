@@ -32,9 +32,9 @@ describe('SUPERVISOR-RESERVE-DERIVED', () => {
   });
 });
 
-test('RESERVE-SLOTS-11 (SUPERVISOR-RESERVE-RESHAPE · partition · LAND-GRAPH-RESERVE-MEMBER 12-15) · 11 supervisors ⊕ 8 ordinary = hq_max 19 · the 12th supervisor and 9th ordinary wait · neither borrows', () => {
+test('RESERVE-SLOTS-12 · 12 supervisors ⊕ 8 ordinary = hq_max 20 · the 13th supervisor and 9th ordinary wait · neither borrows', () => {
   const p = loadRunTimeoutPolicy();
-  expect(p.hqMax).toBe(19); expect(p.reserve!.slots).toBe(11); expect(p.reserve!.mode).toBe('partition');
+  expect(p.hqMax).toBe(20); expect(p.reserve!.slots).toBe(12); expect(p.reserve!.mode).toBe('partition');
   expect(p.reserve!.graphs).toContain('homeostasis-outer-op');
   // SPOT-ACTUATORS-RESERVE (12-10) → reshape: the lease starter feeds guardian's host_load_per_cpu (info) — an input, first in line in
   // the ordinary share (res-burst-lease's 120-min run cap would be a batch anyway). SPOT-DOOR-HQ-RESERVE (12-17): the spot door left
@@ -42,17 +42,21 @@ test('RESERVE-SLOTS-11 (SUPERVISOR-RESERVE-RESHAPE · partition · LAND-GRAPH-RE
   expect(p.reserve!.inputs).toEqual(expect.arrayContaining(['res-burst-lease']));
   expect(p.reserve!.inputs ?? []).not.toContain('guardian-spot-workers');
   expect(p.reserve!.graphs).toContain('guardian-spot-workers');
-  const sups = p.reserve!.graphs.slice(0, 12); expect(sups.length).toBe(12);
-  // the landing-critical share (GUARDIAN knob · default 1) is carved inside the ordinary 8: plain ordinary runs stop one short of it
-  const landing = Math.min(p.reserve!.landingCritical?.slots ?? 0, p.hqMax - p.reserve!.slots - 1);
+  const sups = p.reserve!.graphs.filter(g => g !== 'guardian-spot-workers').slice(0, 13);
+  expect(sups.length).toBe(13);
+  // The default landing-critical slot is carved from the eight ordinary slots.
+  expect(p.reserve!.landingCritical!.slots).toBe(1);
   const holders: SlotHolder[] = []; const deferred: string[] = [];
   const offer = (g: string) => { if (admitLaunch(p, g, holders).ok) holders.push({ graphId: g, live: true }); else deferred.push(g); };
   for (let i = 0; i < 9; i++) offer(`cron-short-${i}`);
   for (const g of sups) offer(g);
-  const ordinary = p.hqMax - p.reserve!.slots - landing;
-  expect(holders.filter(h => h.graphId.startsWith('cron-short-')).length).toBe(ordinary);
-  expect(holders.filter(h => sups.includes(h.graphId)).length).toBe(11);
-  expect(deferred).toEqual([...Array.from({ length: 9 - ordinary }, (_, i) => `cron-short-${ordinary + i}`), sups[11]]);
+  expect(holders.filter(h => h.graphId.startsWith('cron-short-')).length).toBe(7);
+  expect(holders.filter(h => sups.includes(h.graphId)).length).toBe(12);
+  expect(deferred).toEqual(['cron-short-7', 'cron-short-8', sups[12]]);
+  offer('review-waiver');
+  expect(holders.length).toBe(20);
+  expect(holders[19]!.graphId).toBe('review-waiver');
+  expect(admitLaunch(p, 'land-stage-organ', holders).ok).toBe(false);
 });
 
 // RESERVE-MEMBER-PRIORITY r1 should②: the yield_last block's parser bounds (graphs non-empty · keep_free 1..slots−1, and < slots_range[0] when bounded — TRIGGER-RESERVE-KNOBS-LEDGER c5106b9e75).

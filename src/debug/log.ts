@@ -186,6 +186,7 @@ const ELANOUS_SOURCE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..
  *  because that module imports this one for harness observations. */
 function isWithinSourceRoot(target: string): boolean {
   const rel = relative(ELANOUS_SOURCE_ROOT, resolve(target));
+  if (rel === '.elanous-test' || rel.startsWith(`.elanous-test${sep}`)) return false;
   return rel === '' || (!(rel === '..' || rel.startsWith(`..${sep}`)) && !isAbsolute(rel));
 }
 

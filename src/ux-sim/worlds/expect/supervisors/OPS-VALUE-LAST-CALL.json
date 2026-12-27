@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-LAST-CALL": {
+      "expect": "green",
+      "greenSince": "OPS-VALUE-LAST-CALL",
+      "reason": "Whoever wrote a value is asked once, six hours before it goes back to the default, and the landing table shows for a day that it did."
+    }
+  }
+}

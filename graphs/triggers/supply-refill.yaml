@@ -1,7 +1,12 @@
-graph_id: supply-refill
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: supply-refill
+  version: 1.0.0
+  layer: flow
+  purpose: Supply roster refill
+cap: L3
 supervisors:
-  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Supply roster refill
   description: Restore the working board from ordered sources and check the next fleet report.
@@ -9,27 +14,26 @@ loop:
   owner: BRD
   trigger: { cron: '2-59/10 * * * *' }
   goal: { kind: file-mtime, path: '{stateRoot}/supply-refill/verified.json' }
-  failure: { goal_deadline_min: 30, max_attempts: 1, backoff_sec: [60] }
-entry_node: measure
-terminal_nodes: [done, failed]
+  failure: { goal_deadline_min: 30, max_attempts: 1, backoff_sec: [ 60 ] }
+entry: measure
+terminal: [ done, failed ]
 nodes:
-  - { node_id: measure, kind: observe, recipe: 'cmd:roster-node', input: { operation: measure }, max_visits: 1 }
-  - node_id: below
-    kind: decision
-    recipe: none
+  - { id: measure, type: observe, recipe: 'cmd:roster-node', with: { operation: measure }, max_visits: 1 }
+  - id: below
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [refill, enough]
+      choices: [ refill, enough ]
       rules:
         - { when: 'measure_need >= 1', choice: refill, rationale: 'Fleet admission below floor' }
       default_choice: enough
-  - { node_id: collect, kind: observe, recipe: 'cmd:roster-node', input: { operation: collect }, max_visits: 1 }
-  - { node_id: author, kind: agent, recipe: 'cmd:roster-node', input: { operation: author }, max_visits: 1 }
-  - { node_id: lint, kind: gate, recipe: 'cmd:roster-node', input: { operation: lint }, max_visits: 1 }
-  - { node_id: add, kind: agent, recipe: 'cmd:roster-node', input: { operation: add }, max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: collect, type: observe, recipe: 'cmd:roster-node', with: { operation: collect }, max_visits: 1 }
+  - { id: author, type: agent, recipe: 'cmd:roster-node', with: { operation: author }, max_visits: 1 }
+  - { id: lint, type: gate, recipe: 'cmd:roster-node', with: { operation: lint }, max_visits: 1 }
+  - { id: add, type: agent, recipe: 'cmd:roster-node', with: { operation: add }, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: measure, on: outcome, map: { ok: below, fail: failed, error: failed } }
   - { from: below, on: outcome, map: { refill: collect, enough: done, failed: failed, hitl: failed } }

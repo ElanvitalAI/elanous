@@ -56,6 +56,10 @@ const ID_TOKEN = /(?<![A-Za-z0-9_-])[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+(?![A-Za-z0-
 /** A «칸» line as written in PR bodies: «칸: …» · «- **칸**: …» · «닫음: …» · «Cell(s): …» · «Closes: …». */
 const REF_LINE = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?(?:칸|닫음|cells?|closes?)(?:\*\*)?(?:[ \t]*[:：]|[ \t]+)(.*)$/iu;
 
+/** Every cell-shaped name a PR gives in its title and on its «칸» lines, whether a board knows it or not. */
+export const cellNames = (pr: Pick<PrInfo, 'title' | 'body'>): string[] =>
+  [...new Set([pr.title, ...(pr.body ?? '').split(/\r?\n/u).map(l => REF_LINE.exec(l)?.[1] ?? '')].flatMap(t => t.match(ID_TOKEN) ?? []))];
+
 export interface CellRefs {
   /** Checklist cells the PR names (deduped · in order). */
   found: Array<{ id: string; basis: 'cell-ref' | 'title' }>;
@@ -111,8 +115,8 @@ export const boardIds = (items: readonly Pick<ChecklistItem, 'id'>[]): BoardIds 
 // nothing about any cell (#40348 family · #40270 · #40268 · #38969) — for such a SILENT PR only, the cell's own evidence may
 // bind it (`own-evidence`: {@link ownEvidenceCite}). An umbrella PR's labelled body list («등록 칸: A · B») binds the cells
 // it lists (cell-line). Which bases count and the words: graphs/policies/pr-binding.yaml (src/land-graph/pr-binding.ts).
-export type BindingBasis = 'cell-line' | 'title' | 'branch' | 'pipeline' | 'own-evidence';
-export const BINDING_BASES: readonly BindingBasis[] = ['cell-line', 'title', 'branch', 'pipeline', 'own-evidence'];
+export type BindingBasis = 'cell-line' | 'title' | 'branch' | 'pipeline' | 'own-evidence' | 'follow-up';
+export const BINDING_BASES: readonly BindingBasis[] = ['cell-line', 'title', 'branch', 'pipeline', 'own-evidence', 'follow-up'];
 export interface PrCellBinding {
   /** Cells on the PR body's «칸» lines (⊕ an umbrella's labelled list «등록 칸: A · B»). */
   readonly declared: readonly string[];
@@ -126,6 +130,7 @@ export interface PrCellBinding {
   readonly selfDeclared: boolean;
   /** Cells whose own evidence cites the PR as its implementation (counts only while the PR is silent). */
   readonly evidence: readonly string[];
+  readonly followUp?: readonly string[];
 }
 export type BindsCell = { readonly ok: true; readonly basis: BindingBasis } | { readonly ok: false; readonly why: string };
 
@@ -134,15 +139,27 @@ export type BindsCell = { readonly ok: true; readonly basis: BindingBasis } | { 
 const LIST_LINE = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?(?:등록|하위|자식|포함)[ \t]+칸(?:\*\*)?[ \t]*[:：](.*)$/u;
 
 /** What a PR says about itself, against the release's cell ids. Pure. */
-export function prCellBinding(pr: { readonly title: string; readonly body?: string | null; readonly headRef?: string | null }, items: readonly Pick<ChecklistItem, 'id'>[], pipeline: readonly string[] = [],
+export function prCellBinding(pr: { readonly title: string; readonly body?: string | null; readonly headRef?: string | null }, items: readonly (Pick<ChecklistItem, 'id'> & Partial<Pick<ChecklistItem, 'body' | 'contract'>>)[], pipeline: readonly string[] = [],
   evidence: readonly string[] = [], board: BoardIds = boardIds(items)): PrCellBinding {
   const { ids } = board;
   const body = (pr.body ?? '').split(/\r?\n/u).map(l => { const m = LIST_LINE.exec(l); return m ? `칸: ${m[1]}` : l; }).join('\n');
   const refs = cellRefs({ title: '', body }, items, ids);
   const declared = refs.found.map(f => f.id);
   const title = [...new Set((pr.title.match(ID_TOKEN) ?? []).filter(t => ids.has(t)))];
-  return { declared, title, branch: pr.headRef ? branchIds(pr.headRef, board.low) : [], pipeline: [...new Set(pipeline)],
+  const base: PrCellBinding = { declared, title, branch: pr.headRef ? branchIds(pr.headRef, board.low) : [], pipeline: [...new Set(pipeline)],
     selfDeclared: declared.length > 0 || refs.unknown.length > 0, evidence: [...new Set(evidence)] };
+  const served = new Set<string>();
+  for (const follow of items) {
+    if (![...declared, ...base.title, ...base.branch].includes(follow.id) || !bindsCell(base, follow.id).ok) continue;
+    const contract = follow.contract;
+    const texts = [follow.body ?? '', ...(contract ? [contract.goal ?? '', ...contract.core.map(x => x.claim), ...contract.edges.map(x => x.case), ...(contract.universe ?? []).map(x => x.event)] : [])];
+    for (const line of texts.flatMap(t => t.split(/\r?\n/u))) {
+      const m = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?Cells(?:\*\*)?(?:[ \t]*\([^)\r\n]+\))?[ \t]*[:：][ \t]*(.*)$/iu.exec(line);
+      if (!m) continue;
+      for (const id of m[1]!.match(ID_TOKEN) ?? []) if (ids.has(id) && id !== follow.id) served.add(id);
+    }
+  }
+  return served.size ? { ...base, followUp: [...served] } : base;
 }
 
 /** The PR said nothing about any cell — no «칸» line, no cell of the release in its title/branch/sweep (a legacy PR). */
@@ -155,6 +172,7 @@ export function bindsCell(b: PrCellBinding, cell: string, accept: readonly Bindi
   if (on('branch', b.branch)) return { ok: true, basis: 'branch' };
   if (on('pipeline', b.pipeline)) return { ok: true, basis: 'pipeline' };
   const named = [...new Set([...b.title, ...b.branch])];
+  if (on('follow-up', b.followUp ?? [])) return { ok: true, basis: 'follow-up' };
   if (on('cell-line', b.declared)) {
     if (named.length && !named.some(n => b.declared.includes(n))) return { ok: false, why: `«칸: ${cell}» but its title/branch name ${named.slice(0, 3).join(', ')} — mislabelled PR (fix its 칸 line)` };
     return { ok: true, basis: 'cell-line' };
@@ -182,7 +200,7 @@ export interface OwnEvidencePolicy {
 /** One evidence write of a cell (features.sqlite events · field evidence / evidence.add · every release, in time order). */
 export interface EvidenceWrite { readonly at: string; readonly by: string; readonly text: string }
 /** The cell's own seats from its history: claim/add targets and writer events (any release). */
-export interface CellTrail { readonly writes: readonly EvidenceWrite[]; readonly claimants: readonly string[]; readonly writers: readonly string[] }
+export interface CellTrail { readonly previousIds?: readonly string[]; readonly writes: readonly EvidenceWrite[]; readonly claimants: readonly string[]; readonly writers: readonly string[] }
 export interface OwnCell { readonly id: string; readonly title?: string; readonly owner?: string; readonly writer?: { readonly seat: string } | string; readonly evidence?: string }
 export type OwnCite = { readonly kind: 'cites'; readonly by: string; readonly clause: string } | { readonly kind: 'none'; readonly why: string };
 

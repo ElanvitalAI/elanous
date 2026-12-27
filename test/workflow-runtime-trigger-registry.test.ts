@@ -5,6 +5,7 @@ import { describe, expect, it } from 'bun:test';
 import {
   buildTriggerRegistry,
   findWebhookCollisions,
+  graphWebhookEntries,
   type TriggerRegistry,
 } from '../src/workflow-runtime/triggers/registry.js';
 import { startScheduler } from '../src/workflow-runtime/triggers/scheduler.js';
@@ -390,6 +391,50 @@ describe('buildWebhookRouter', () => {
         { method: 'POST', path: '/hooks/x' },
         { method: 'GET', path: '/hooks/y' },
       ]);
+    });
+  });
+
+  describe('graphWebhookEntries', () => {
+    it('resolves v2 graph.id without top-level graph_id to graph:<id>', () => {
+      const entries = graphWebhookEntries({
+        apiVersion: 'elanous.dev/graph/v2',
+        graph: { id: 'v2-hook-graph', version: '1.0.0' },
+        triggers: {
+          webhook: { method: 'POST', path: '/hooks/v2' },
+        },
+      });
+      expect(entries).toEqual([
+        {
+          workflowName: 'graph:v2-hook-graph',
+          nodeId: 'webhook:0',
+          trigger: { method: 'POST', path: '/hooks/v2' },
+        },
+      ]);
+    });
+
+    it('preserves v1 graph_id and rejects missing/invalid graph_id or route collisions', () => {
+      const v1 = graphWebhookEntries({
+        graph_id: 'v1-hook-graph',
+        triggers: { webhook: { method: 'GET', path: '/hooks/v1' } },
+      });
+      expect(v1[0]?.workflowName).toBe('graph:v1-hook-graph');
+
+      expect(() => graphWebhookEntries({
+        apiVersion: 'elanous.dev/graph/v2',
+        graph: { id: '' },
+        triggers: { webhook: { method: 'POST', path: '/hooks/bad' } },
+      })).toThrow(/graph webhook requires a valid graph_id/);
+
+      expect(() => graphWebhookEntries({
+        apiVersion: 'elanous.dev/graph/v2',
+        graph: { id: 'dup-hook' },
+        triggers: {
+          webhook: [
+            { method: 'POST', path: '/hooks/dup' },
+            { method: 'POST', path: '/hooks/dup' },
+          ],
+        },
+      })).toThrow(/route collision/);
     });
   });
 });

@@ -53,7 +53,7 @@ test('mixed lane: a blocked new goal does not stop its repair', async () => {
       goals: [{ id: 'fresh', goal: 'fresh', files: [file] }, { id: 'repair', goal: 'repair', files: [file], pr: 11 }],
       kind: 'subagent', owner: 'test', host: { hostname: 'synthetic', totalRamMb: 65536, freeRamMb: 65536, cpus: 16 },
       policy: { ...policy, refuseLocalOnHq: false, slotWait: { ...policy.slotWait!, maxMin: 0 } }, // 출처: #51576 immediate-timeout test boundary
-      fileDoor: batchFileDoor(root, () => [{ number: 12, state: 'OPEN', files: [{ path: file }] }]),
+      fileDoor: batchFileDoor(root, () => [{ number: 11, state: 'OPEN', files: [{ path: file }] }]),
       fleet: { spawn: async (input: { goal: string }) => { spawned.push(input.goal); throw Error('synthetic spawn'); }, collect: async () => null, stop: async () => ({ ok: true }) },
     } as unknown as RunFleetBatchInput);
     expect(spawned).toEqual(['repair']);
@@ -61,11 +61,33 @@ test('mixed lane: a blocked new goal does not stop its repair', async () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('repair batch ignores a failed PR list but still waits for a running file lock', async () => {
+test('repair spawns when another open PR owns the file but no job holds it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'repair-overlap-'));
+  const spawned: string[] = [];
+  try {
+    const policy = loadFleetBatchPolicy();
+    const result = await runFleetBatch({
+      goals: [{ id: 'repair', goal: 'repair', files: ['src/shared.ts'], pr: 11 }],
+      kind: 'subagent', owner: 'test', host: { hostname: 'synthetic', totalRamMb: 65536, freeRamMb: 65536, cpus: 16 },
+      policy: { ...policy, refuseLocalOnHq: false, slotWait: { ...policy.slotWait!, maxMin: 0 } }, // 출처: #51576 immediate-timeout test boundary
+      fileDoor: batchFileDoor(root, () => [{ number: 12, state: 'OPEN', files: [{ path: 'src/shared.ts' }] }]),
+      fleet: {
+        spawn: async (input: { goal: string }) => { spawned.push(input.goal); return { ok: true, workerId: 'worker-1', driver: 'child-harness', selection: null }; },
+        collect: async () => ({ workerId: 'worker-1', state: 'done', final: true, result: { ok: true, summary: 'repaired' }, tail: null, cleanup: null }),
+        stop: async () => ({ ok: true }),
+      },
+    } as unknown as RunFleetBatchInput);
+    expect(spawned).toEqual(['repair']);
+    expect(result.envelopes.map(e => [e.id, e.state, e.summary])).toEqual([['repair', 'done', 'repaired']]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('repair batch waits on an unreadable PR list and a running file lock', async () => {
   const root = mkdtempSync(join(tmpdir(), 'repair-unread-'));
   const file = 'src/shared.ts';
   const spawned: string[] = [];
-  const door = batchFileDoor(root, () => { throw Error('synthetic read failure'); });
+  let readable = false;
+  const door = batchFileDoor(root, () => { if (!readable) throw Error('synthetic read failure'); return []; });
   const policy = loadFleetBatchPolicy();
   const runRepair = () => runFleetBatch({ goals: [{ id: 'repair', goal: 'repair', files: [file], pr: 11 }],
     kind: 'subagent', owner: 'test', host: { hostname: 'synthetic', totalRamMb: 65536, freeRamMb: 65536, cpus: 16 },
@@ -73,6 +95,9 @@ test('repair batch ignores a failed PR list but still waits for a running file l
     fleet: { spawn: async (input: { goal: string }) => { spawned.push(input.goal); throw Error('synthetic spawn'); }, collect: async () => null, stop: async () => ({ ok: true }) },
   } as unknown as RunFleetBatchInput);
   try {
+    expect((await runRepair()).envelopes[0]!.summary).toContain('synthetic read failure');
+    expect(spawned).toEqual([]);
+    readable = true;
     expect((await runRepair()).envelopes[0]!.summary).toContain('synthetic spawn');
     const lock = await batchFileDoor(root, () => []).enter([{ files: [file] }]);
     expect(typeof lock).toBe('function');

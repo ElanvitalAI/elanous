@@ -254,6 +254,9 @@ test('train intake keeps a GREEN receipt across a main-only merge without a reco
   const paths = { ...livePaths({ LAND_TRAIN_REPO: cwd }), seatState: cwd, stateRoot: cwd, greenDir };
   const dir = join(greenDir, `7-${oldHead.slice(0, 12)}-fixture`);
   writePregateReceipt(dir, { pr: 7, head: oldHead, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+  expect(trainReceipt({ stateRoot: cwd, receipt: () => null }, 7, head, paths)).toBeNull();
+  writePregateReceipt(dir, { pr: 7, head: oldHead, status: 'LIGHT_PASS_NOT_FULL_GATE',
+    steps: [{ name: 'ratchet', exit: 0 }] });
   expect(trainReceipt({ stateRoot: cwd, receipt: () => null }, 7, head, paths)?.dir).toBe(dir);
 });
 

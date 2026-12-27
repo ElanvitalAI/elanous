@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: DEVELOPER-TICKET-TO-PR
+    module: src/ux-sim/sim-world/fleet/developer-ticket-to-pr.ts

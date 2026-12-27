@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RELEASE-CLI-CONTRACT-CELL-ROUNDTRIP-TEST
+    module: src/ux-sim/sim-world/supervisors/release-cli-contract-cell-roundtrip-test.ts

@@ -17,10 +17,15 @@
 // (`gpt`, `claude`, `gemini` with no version) are NOT aliased — let
 // the user's incomplete input surface as an error rather than guess.
 
+import { catalogFamilyIfReadable } from '../kit/resource-facts/llm-catalog.js';
+
 /** Short alias → canonical model id. Intentionally small — only
  *  unambiguous mappings. Add new entries when a new shipping model
  *  has a clear short name. */
 const MODEL_ALIASES: Readonly<Record<string, string>> = {
+  // `opus-5-6` and `claude-opus-5.6` for every Claude model still offered in graphs/policies/llm/catalog.yaml; the lines below win.
+  ...Object.fromEntries(catalogFamilyIfReadable('claude').filter((m) => m.status !== 'retired' && /-\d+-\d+$/.test(m.id))
+    .flatMap((m) => [[m.id.replace(/^claude-/, ''), m.id], [m.id.replace(/-(\d+)$/, '.$1'), m.id]])),
   // Anthropic Claude family
   'haiku':           'claude-haiku-4-5',
   'haiku-3-5':       'claude-haiku-4-5',

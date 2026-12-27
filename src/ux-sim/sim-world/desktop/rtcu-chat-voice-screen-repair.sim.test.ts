@@ -12,7 +12,7 @@ for (const seed of [1, 2, 3, 4, 5]) test(`desktop real composer voice scene, see
     const recorder = { event(name: string) { events.push(name); } } as unknown as SimWorldScenarioContext['recorder'];
     const scenario = simWorldScenarios[0]!;
     expect(await scenario.run({ world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed, universeRoot,
-      random: () => 0, device: () => { throw new Error('no device'); }, recorder })).toEqual({ ok: true });
+      random: () => 0, device: () => { throw new Error('no device'); }, readProduct: () => { throw new Error('Unexpected product read'); }, recorder })).toEqual({ ok: true });
     expect(events).toContain('chat.composer.voice');
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 });

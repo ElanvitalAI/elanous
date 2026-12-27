@@ -19,20 +19,40 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const source = readFileSync(workerFleetPolicyPath(), 'utf8');
     writeFileSync(root, source);
     const lines = source.split('\n').length - 1;
-    // Baseline from wc -l at 2202127a6a.
-    equal(lines < 312, true);
     const driver = parse(source).drivers['child-harness'];
     const inline: Record<string, unknown> = {};
+    const modules = new Map<string, unknown>();
     for (const key of ['background_wait', 'rules_gate', 'salvage_push', 'repair_target']) {
       const file = 'capsule-' + key.replace('_', '-') + '.yaml';
       equal(driver[key], file);
       const text = readFileSync(join(dirname(workerFleetPolicyPath()), file), 'utf8');
       const block = parse(text);
       deepStrictEqual(Object.keys(block), [key]);
+      modules.set(file, block);
       inline[key] = block[key];
       writeFileSync(join(dir, file), text);
     }
+    // E1: follow named policy references, including back-edges to the root.
+    modules.set('worker-fleet.yaml', parse(source));
+    const references = (name: string): string[] => {
+      // Only policy block values are references; ordinary values such as a remote name are not.
+      const block = name === 'worker-fleet.yaml' ? driver : modules.get(name);
+      if (!block || typeof block !== 'object') return [];
+      return Object.values(block).filter((value): value is string => typeof value === 'string' && modules.has(value));
+    };
+    const active = new Set<string>();
+    const finished = new Set<string>();
+    const visit = (name: string): void => {
+      equal(active.has(name), false, `E1 policy reference cycle: expected none, observed a cycle through ${name}`);
+      if (finished.has(name)) return;
+      active.add(name);
+      for (const ref of references(name)) visit(ref);
+      active.delete(name);
+      finished.add(name);
+    };
+    for (const name of modules.keys()) visit(name);
     const repair = loadRepairTargetPolicy(root);
+    const salvage = loadSalvagePushPolicy(root);
     equal(repair.runtime, 'graph-repair');
     equal(repair.remote, 'origin');
     deepStrictEqual(repair.pushOnTerminal, ['gate-failed']);
@@ -61,7 +81,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(root, stringify({ drivers: { 'child-harness': inline } }));
     deepStrictEqual(loadBackgroundWaitPolicy(root), wait);
     deepStrictEqual(loadRulesGatePolicy(root), gate);
+    deepStrictEqual(loadSalvagePushPolicy(root), salvage, 'U1 salvage policy: expected inline and split values to match');
+    deepStrictEqual(loadRepairTargetPolicy(root), repair, 'U1 repair policy: expected inline and split values to match');
     ctx.recorder.event('capsule-policy', { pollMs: wait.pollMs, timeoutMin: gate.timeoutMin });
+    // Baseline from wc -l at 2202127a6a. Keep the existing completion assertion.
+    equal(lines < 312, true, `C1 worker-fleet.yaml line count: expected fewer than 312, observed ${lines}`);
     return { ok: true };
   },
 }];

@@ -4,7 +4,7 @@ import { parseLandTrainPolicy, type Car } from '../../../land-graph/train/plan.j
 import { serveQueue, type QueueLine } from '../../../land-graph/train/queue.js';
 import type { SimWorldScenario } from '../types.js';
 
-export async function replay(root: string) {
+export async function replay(root: string, options?: { ledger?: (row: Record<string, unknown>, now: number) => void; stopOnHold?: boolean }) {
   const policy = parseLandTrainPolicy(readFileSync(new URL('../../../../graphs/policies/land-train.yaml', import.meta.url), 'utf8'));
   policy.train.maxCars = 1;
   policy.intake.workers = 1;
@@ -12,8 +12,9 @@ export async function replay(root: string) {
   let lines: QueueLine[] = cars.map(c => ({ pr: c.pr, note: '' }));
   let time = Date.parse('2026-12-22T23:53:54.389Z');
   const start = time, events: Record<string, unknown>[] = [], landed: number[] = [];
+  let parked = false;
   const ports: TrainPorts = {
-    now: () => time, ledger: e => events.push({ ...e, time }), main: async () => 'main',
+    now: () => time, ledger: e => { events.push({ ...e, time }); options?.ledger?.(e, time); if (e.event === 'train.parked') parked = true; }, main: async () => 'main',
     build: async (_main, cs) => ({ commit: 'cc6df464056137dcfd2eaec3dd10bc1576bc1fd2', merged: [...cs], conflicts: [] }),
     check: async (_commit, _main, cs) => cs[0]?.pr === 46955
       ? { verdict: 'unmeasured', detail: 'cheap-check-47a15388b29a76f1 queued', waiting: { 46955: 'cheap-check-47a15388b29a76f1' } }
@@ -27,7 +28,7 @@ export async function replay(root: string) {
     runTrain: (cs, hooks) => runLandTrain(cs, ports, policy, { ...hooks, root }),
     cheapPending: () => true,
     wait: async () => { time += 10_000; await new Promise<void>(r => setImmediate(r)); },
-    stop: () => time >= start + 630_000,
+    stop: () => (options?.stopOnHold === true && parked) || time >= start + 630_000,
   }, policy);
   return { events, landed, elapsed: time - start };
 }

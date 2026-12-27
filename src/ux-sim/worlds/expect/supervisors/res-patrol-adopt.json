@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RES-PATROL-ADOPT": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "An unregistered graph cannot satisfy the adoption gate."
+    }
+  }
+}

@@ -71,7 +71,7 @@ const c3Trio: SimWorldScenario = {
         args: [join(import.meta.dir, '../../../../bin/elanous.mjs'), '--test={root}', '--config-dir', '{root}', '--test-state-dir', '{root}', '--tui', 'next'],
         root, rows: 40, cols: 100,
         env: {
-          HOME: home, ELANOUS_SESSION_ROOT: join(root, 'sessions'), ELANOUS_CONFIG_DIR: root,
+          HOME: home, ELANOUS_SESSION_ROOT: join(root, 'sessions'),
           ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1',
           ELANOUS_TEST_FAKE_LLM_RESPONSE: 'C3-TRIO_REPLY', ELANOUS_TEST_FAKE_LLM_CAPTURE: capture,
           ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'c3-trio-parent',

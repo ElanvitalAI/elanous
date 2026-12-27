@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51302": {
+      "expect": "green",
+      "greenSince": "COREFIX-51302",
+      "reason": "A real review tick starts must-today requests before ordinary waits when P0 is unreadable or both priority policies are disabled."
+    }
+  }
+}

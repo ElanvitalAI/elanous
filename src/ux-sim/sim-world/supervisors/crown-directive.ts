@@ -8,9 +8,9 @@
 //                                 refused 1 (code crown-directive · the line names the card, the words, the role) · MK ← a docs
 //                                 cell assigned · another seat ← the infra cell assigned · after expiry → MK ← infra assigned ·
 //                                 the expired memory card removed by the sweep
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { DecisionLedger } from '../../../decisions/decision-ledger.js';
 import { crownRecordInput, pointDecisionToBus } from '../../../kit/decision-bus/index.js';
 import { CROWN_CARD_PREFIX, crownCardName, liveDirectiveRefusal, loadCrownDirectivePolicy, readDirectiveCards } from '../../../kit/crown-directive/index.js';
@@ -28,7 +28,7 @@ const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: f
 const versions = () => ({ released: '0.3.39', dev: '0.3.40-dev.0', codename: null });
 const CROWN = '\u{1F451}';
 const nodeInput = (): Record<string, unknown> => {
-  const g = parse(readFileSync(join(REPO, 'graphs', 'triggers', 'decision-bus.yaml'), 'utf8')) as { nodes: Array<{ input?: Record<string, unknown> }> };
+  const g = readGraphFile(join(REPO, 'graphs', 'triggers', 'decision-bus.yaml')) as { nodes: Array<{ input?: Record<string, unknown> }> };
   return g.nodes.find((n) => n.input)!.input!;
 };
 const cell = (id: string): ChecklistItem => ({ id, title: `${id} 칸`, status: 'yellow', priority: 'P0', updatedAt: '2026-11-28T00:00:00.000Z', updatedBy: 'OP' });

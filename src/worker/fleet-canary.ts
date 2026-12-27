@@ -1,7 +1,10 @@
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { shellQuote } from '../kit/fleet-conductor/index.js';
+import { collectChild } from './subagent-overflow-ssh.js';
 import { canaryPolicy as policy, type CanaryPublication } from '../kit/pr-steward/fleet-canary.js';
 import { contractDocumentBlock } from '../kit/goal-contract/index.js';
 import { runGitCommand } from '../git-fs/runner.js';
@@ -56,6 +59,8 @@ export type Ports = { sweepDevice?: CanaryHost; mail?: (key: string, to: string,
   canaryPolicy?: string; observed?: (done: Promise<void>) => void;
   /** Starts `eln rail canary-observe <installSha> <host> <n>` on its own (live default: a detached process). */
   observe?: (args: string[]) => Promise<void>;
+  /** Timeout for the per-server `eln --version` check beside a test file (default 20 s). */
+  elnVersionTimeoutMs?: number;
   /** The next install is due (live default: nextInstallDue), asked every 20 ms by a test and every minute otherwise. */
   nextDue?: () => boolean };
 
@@ -185,12 +190,43 @@ function hostHasSlots(h: ResourceFacts['hosts'][number], batchPolicy = loadFleet
   return true;
 }
 
+const ELN_BESIDE_TEST_SCRIPT = ': canary.test.ts; eln --version; rc=$?; exit $rc';
+const ELN_BESIDE_TEST_UNMEASURED = 'canary/eln-unmeasured';
+
+async function checkElnBesideTest(host: string, seams: LiveBatchRemoteSeams | undefined, signal: AbortSignal, timeoutMs = 20_000):
+  Promise<{ ok: true } | { ok: false; unmeasured: true; detail: string } | { ok: false; unmeasured: false; code: CapsuleCode; detail: string }> {
+  if (!/^[a-z0-9][a-z0-9.-]*$/i.test(host)) {
+    return { ok: false, unmeasured: true, detail: `not measured: invalid canary host ${host}` };
+  }
+  const argv = ['-T', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${Math.min(10, Math.max(1, Math.ceil(timeoutMs / 1000)))}`,
+    '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=1', host, `bash -lc ${shellQuote(ELN_BESIDE_TEST_SCRIPT)}`];
+  try {
+    const child = seams?.exec ? seams.exec(argv, signal) : spawn('ssh', argv, { stdio: ['pipe', 'pipe', 'pipe'], signal });
+    const r = await collectChild(child, null, { timeoutMs, capBytes: 64 * 1024, stop: signal, keepStdin: true });
+    if (r.code === 0 && r.stdout.trim().length > 0) return { ok: true };
+    const out = redactSecretText(r.stderr || r.stdout).split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? 'no output';
+    // Unreachable (ssh exit 255) or timed out / killed (code null): exclude from measurement.
+    if (r.code === null || r.code === 255) {
+      return { ok: false, unmeasured: true, detail: `not measured: eln --version beside a test file did not answer (${r.code === null ? 'timeout' : 'ssh 255'}: ${out})` };
+    }
+    if (r.code === 127 && /command not found/i.test(r.stderr)) {
+      return { ok: false, unmeasured: false, code: classifyCapsuleStage(r.stderr), detail: out };
+    }
+    return { ok: false, unmeasured: false,
+      code: classifyCapsuleStage('launch/eln-version-refused'),
+      detail: `eln --version beside a test file refused (exit ${r.code}): ${out}` };
+  } catch (error) {
+    return { ok: false, unmeasured: true, detail: `not measured: eln --version beside a test file did not answer (${refusalDetail(String(error))})` };
+  }
+}
+
 async function probe(installSha: string, host: string, spot: boolean, template: ReturnType<typeof policy>['goals'][number], n: number,
   file: string, prefix: string, facts: ResourceFacts, ports: Ports, lateMs = 0, renew: () => boolean = () => true, giveWay?: () => boolean) {
   const start = Date.now(), suffix = installSha.slice(0, 12) + '-' + n, stop = new AbortController();
   const branch = prefix + suffix, goal = template.kind + '-' + suffix, byTest = template.body === 'subagent';
   const want = (byTest ? testMark(suffix) : suffix) + '\n';
   let sha: string | null = null, pr: number | undefined, detail = '', resumed = false;
+  let unmeasuredResult: { reason: string; detail: string } | undefined;
   let code: CapsuleCode = classifyCapsuleStage('failed before receipt');
   let dir: string | undefined, seams: LiveBatchRemoteSeams | undefined;
   let close: (() => Promise<unknown>) | undefined;
@@ -200,6 +236,16 @@ async function probe(installSha: string, host: string, spot: boolean, template: 
     const index = join(dir, 'index');
     const device = ports.device?.(host);
     seams = device?.seams;
+    const elnCheck = await checkElnBesideTest(host, seams, stop.signal, ports.elnVersionTimeoutMs);
+    if (!elnCheck.ok) {
+      if (elnCheck.unmeasured) {
+        unmeasuredResult = { reason: ELN_BESIDE_TEST_UNMEASURED, detail: elnCheck.detail };
+      } else {
+        code = elnCheck.code;
+        detail = elnCheck.detail;
+      }
+      return;
+    }
     const conductor = device?.seams?.policy ?? loadFleetConductorPolicy();
     const { ship, placement } = conductor;
     const repo = device?.repo ?? ship.cwd.replace('{seatState}', process.env.ELANOUS_SEAT_STATE ?? seatStateRoot());
@@ -355,7 +401,6 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
     const work = execute();
     if (lateMs || giveWay) {
       work.catch(() => {}); // abandoned when late
-      armLate();
       const ask = () => { asking = setTimeout(() => { if (sha || !giveWay!()) return ask(); gaveWay = true; resolveLate?.(true); }, ports.nextDue ? 20 : 60_000); };
       if (giveWay) ask();
       isLate = await Promise.race([work.then(() => false), new Promise<boolean>(r => { resolveLate = r; })]);
@@ -374,11 +419,13 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
   if (code.stage === 'unclassified') code = classifyCapsuleStage('failed before receipt');
-  const ms = Date.now() - start, trail = isLate || !sha ? { trail: await canaryTrail(host, goal, seams) } : {};
+  const ms = Date.now() - start, trail = unmeasuredResult ? {} : isLate || !sha ? { trail: await canaryTrail(host, goal, seams) } : {};
   if (isLate && gaveWay) return { kind: 'fleet-canary', installSha, host, spot, goal, stage: 'unmeasured', reason: GAVE_WAY, owner: 'OP', sha: null, pr: pr || null,
     ms, detail: `not measured: the next install was due after ${Math.round(ms / 60_000)} min`, ...trail };
   if (isLate) return { kind: 'fleet-canary', installSha, host, spot, goal, stage: 'late', reason: 'observe/late', owner: 'OP', sha: null, pr: pr || null,
     ms, detail: `not finished after ${Math.round(lateMs / 60_000)} min`, ...trail };
+  if (unmeasuredResult) return { kind: 'fleet-canary', installSha, host, spot, goal, stage: 'unmeasured', reason: unmeasuredResult.reason, owner: 'OP', sha: null, pr: pr || null,
+    ms, detail: unmeasuredResult.detail, ...trail };
   // A resumed canary only checked again what an earlier run had pushed, maybe from another host.
   return { kind: 'fleet-canary', installSha, host, spot, goal, ...code, sha, pr: pr || null, ms, detail, ...trail, ...(resumed ? { resumed } : {}) };
 }
@@ -473,6 +520,12 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
     // Legacy started=1 without results is abandoned. A killed worker's lease expires.
     // One probe's work and its waits for GitHub: a second harvest must not take over meanwhile. Every git or GitHub call renews it.
     const leaseMs = (loadFleetBatchPolicy().goalTimeoutMin + policy(ports.canaryPolicy).prWaitMin) * 60_000, now = Date.now();
+    // Only started rows are reaped; a terminal result wins even if it races this harvest.
+    for (const [goal, json] of db.query("SELECT goal, row FROM results WHERE installSha=? AND json_extract(row,'$.reason')='observe/started'").values(installSha) as [string, string][]) {
+      const row = JSON.parse(json);
+      if (now - row.startedAt >= policy(ports.canaryPolicy).observeMin * 60_000)
+        db.query('UPDATE results SET row=? WHERE installSha=? AND goal=? AND row=?').run(JSON.stringify({ ...row, stage: 'dead', reason: 'observe/dead', detail: 'observation ended without a result' }), installSha, goal, json);
+    }
     let until = now + leaseMs;
     const renew = () => {
       const next = Date.now() + leaseMs;
@@ -481,7 +534,7 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
       return true;
     };
     if (db.query(`UPDATE installs SET started=? WHERE installSha=? AND started<=?
-        AND NOT EXISTS (SELECT 1 FROM results WHERE installSha=?)`).run(until,installSha,now,installSha).changes) {
+        AND NOT EXISTS (SELECT 1 FROM results WHERE installSha=? AND coalesce(json_extract(row,'$.observed'),0)=0)`).run(until,installSha,now,installSha).changes) {
       lease = until;
       const p = policy(ports.canaryPolicy), facts = ports.facts ?? resourceFacts({ fresh: true });
       const allDistinct = canaryHosts(root, facts, entry.failedHosts, entry.installedHosts);
@@ -510,10 +563,12 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
       // CANARY-OBSERVE-LETS-GO: an observe probe lives in its own process. In this one it kept the rail's runner alive, and the next
       // install waited for it («previous tick running», 12-22 19:12). A sim device stays in this process.
       const gate = new Promise<void>(resolve => { gated = resolve; });
-      const done: Promise<void>[] = [], unlaunched: ObservedRow[] = [];
+      const done: Promise<void>[] = [], unlaunched: ObservedRow[] = [], startedRows: [string, string][] = [];
       for (const { h, i } of placed.filter(r => !p.gates.includes(r.i))) {
+        const goal = p.goals[i]!.kind + '-' + installSha.slice(0,12) + '-' + (i + 1);
+        startedRows.push([goal, JSON.stringify({ kind: 'fleet-canary', installSha, host: h.host, spot: !!h.preemptible, goal, stage: 'started', reason: 'observe/started', owner: 'OP', sha: null, pr: null, ms: 0, detail: '', observed: true, startedAt: Date.now() })]);
         if (!ports.device || ports.observe) await (ports.observe ?? launchObserve(root))([installSha,h.host,String(i + 1)]).catch(e => {
-          unlaunched.push({ kind: 'fleet-canary', installSha, host: h.host, spot: !!h.preemptible, goal: p.goals[i]!.kind + '-' + installSha.slice(0,12) + '-' + (i + 1),
+          unlaunched.push({ kind: 'fleet-canary', installSha, host: h.host, spot: !!h.preemptible, goal,
             ...NOT_LAUNCHED, owner: 'OP', sha: null, pr: null, ms: 0, detail: String(e).slice(0,300) }); });
         else done.push(observeCanary(root,installSha,h.host,i + 1,{ ...ports, facts },gate).then(() => {},() => {}));
       }
@@ -531,7 +586,7 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
         let row = await run;
         if (row.reason === 'ok' || row.reason === GAVE_WAY || p.regressions.has(row.reason)) return row;
         const report = (r: typeof row) => reportProbe(root, r, p).catch(e => console.error(`canary ${installSha.slice(0, 12)}: ${String(e)}`)); // never fails the rail
-        await report(row);
+        if (row.stage !== 'unmeasured') await report(row);
         // CANARY-UNREADABLE-TRIES-AGAIN: a result nobody could read is tried again too. If the first try had published, the second finds its
         // branch, checks that commit and opens no second PR.
         const busy = installingHosts(root);
@@ -541,7 +596,7 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
         // The lease is still this harvest's own, or another one has taken over and starts its own probes.
         if (other && renew()) {
           row = await probe(installSha,other.host,!!other.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports,0,renew,giveWay);
-          if (row.reason !== 'ok' && row.reason !== GAVE_WAY && !p.regressions.has(row.reason)) await report(row);
+          if (row.stage !== 'unmeasured' && row.reason !== 'ok' && !p.regressions.has(row.reason)) await report(row);
         }
         return row;
       };
@@ -550,7 +605,7 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
         (await Promise.all(runs.filter(r => p.gates.includes(r.i)).map(retry))).map(r => r.spot || !standIn ? r : { ...r, detail: `${r.detail ?? ''}${standIn}` });
       db.transaction(() => {
         // A reaped lease is terminal even if a detached worker returns late.
-        if (db.query('SELECT 1 FROM results WHERE installSha=?').get(installSha)) return;
+        if (db.query("SELECT 1 FROM results WHERE installSha=? AND coalesce(json_extract(row,'$.observed'),0)=0").get(installSha)) return;
         // Fence a late worker if a retry has already taken over.
         if (!db.query('UPDATE installs SET started=1 WHERE installSha=? AND started=?').run(installSha,until).changes)
           throw Error('Canary harvest lease lost for ' + installSha);
@@ -561,9 +616,11 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
         }
         for (const row of rows) {
           db.query('INSERT INTO results VALUES (?, ?, ?)').run(installSha,row.goal,JSON.stringify(row));
-          if (row.reason !== GAVE_WAY && (row.stage !== p.pass.stage || row.reason !== p.pass.reason || !row.sha || !row.pr))
+          if (row.stage !== 'unmeasured' && (row.stage !== p.pass.stage || row.reason !== p.pass.reason || !row.sha || !row.pr))
             db.query('INSERT INTO pending VALUES (?, ?, ?)').run(installSha,row.goal,JSON.stringify(row));
         }
+        for (const [goal, started] of startedRows)
+          db.query('INSERT OR IGNORE INTO results VALUES (?,?,?)').run(installSha, goal, started);
       }).immediate();
       lease = undefined;
       if (unlaunched.length) await recordObserved(root,installSha,unlaunched,p.gates.map(i => p.goals[i]!.kind + '-' + installSha.slice(0,12) + '-' + (i+1)),ports);
@@ -573,8 +630,10 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
       for (const [goal, json] of db.query('SELECT goal, row FROM results WHERE installSha=?').values(installSha) as [string,string][]) {
         const row = JSON.parse(json) as ObservedRow;
         if (row.reason !== NOT_LAUNCHED.reason || (ports.device && !ports.observe)) continue;
-        if (await (ports.observe ?? launchObserve(root))([installSha,row.host!,goal.slice(goal.lastIndexOf('-') + 1)]).then(() => true,() => false))
-          db.query('DELETE FROM results WHERE installSha=? AND goal=? AND row=?').run(installSha,goal,json);
+        const started = JSON.stringify({ ...row, stage: 'started', reason: 'observe/started', startedAt: Date.now() });
+        if (!db.query('UPDATE results SET row=? WHERE installSha=? AND goal=? AND row=?').run(started,installSha,goal,json).changes) continue;
+        if (!await (ports.observe ?? launchObserve(root))([installSha,row.host!,goal.slice(goal.lastIndexOf('-') + 1)]).then(() => true,() => false))
+          db.query('UPDATE results SET row=? WHERE installSha=? AND goal=? AND row=?').run(json,installSha,goal,started);
       }
     }
     if (!db.query('SELECT 1 FROM results WHERE installSha=?').get(installSha))
@@ -599,7 +658,7 @@ export function verifyCanary(root: string, installSha: string, ports: Ports = {}
       r.stage === p.pass.stage && r.reason === p.pass.reason && r.sha && r.pr);
     const passed = p.gates.filter(ok).length;
     const observed = p.goals.map((_,i) => i).filter(i => !p.gates.includes(i));
-    const failures = results.filter(r => r.stage !== p.pass.stage || r.reason !== p.pass.reason || !r.sha || !r.pr);
+    const failures = results.filter(r => r.stage !== 'unmeasured' && (r.stage !== p.pass.stage || r.reason !== p.pass.reason || !r.sha || !r.pr));
     // An OP decision row (`eln rail canary-open`) opens without a pass · recorded, never overwritten by fleet-lead.
     const decided = !!db.query('SELECT 1 FROM decisions WHERE installSha=?').get(installSha);
     return { passed, failures, required: p.required, open: passed >= p.required || decided, decided,
@@ -632,8 +691,8 @@ function deliver(db: ReturnType<typeof canaryLedger>, root: string, installSha: 
       const by = landingPolicy().owner;
       const io = ports.incident ?? liveIncidentIo(root, msgStoreMail(by));
       if (!io) throw Error('Missing incident policy');
-      const r = raise(io,{ key: INCIDENT + String(row.reason).replace('/','-'), owner: row.owner, by,
-        severity: 'P1', actionRequired: true, detail: `${row.kind} ${installSha} ${row.host ?? row.detail} ${row.goal} ${row.stage}/${row.reason} · ${open ? 'bulk open (observe probe)' : 'canary pending'}` },new Date());
+      const r = raise(io,{ key: INCIDENT + String(row.reason).replace('/','-'), owner: row.owner, coordinator: 'OP', by,
+        severity: 'P1', actionRequired: true, detail: `${row.kind} ${installSha} ${row.host ?? '-'} ${row.goal} ${row.stage}/${row.reason} · ${open ? 'bulk open (observe probe)' : 'canary pending'} · ${redactSecretText(String(row.detail ?? '')).split(/\r?\n/).find(line => line.trim()) ?? 'no detail'}` },new Date());
       if (r.outcome === 'refused') throw Error(r.error);
       db.query('DELETE FROM pending WHERE installSha=? AND issue=?').run(installSha,key);
     } catch (error) { if (!open) throw error; unreported.push(key); }
@@ -679,12 +738,13 @@ export async function settleCanary(root: string, installSha: string, ports: Port
   try {
     const rows = results(installSha);
     // A gating probe that failed for another reason than a known fault of the build was reported by the harvest, which tries it again.
-    for (const r of rows) if (measured(r) && !passes(r, p) && r.reason !== 'observe/late' && r.goal !== 'canary-short' && (r.observed || p.regressions.has(r.reason)))
+    for (const r of rows) if (measured(r) && !passes(r, p) && r.reason !== 'observe/late' && r.reason !== 'observe/started' && r.goal !== 'canary-short' && (r.observed || p.regressions.has(r.reason)))
       await once(installSha, r.goal, () => reportProbe(root, r, p));
     // Earlier installs without a line: a probe whose process died left no result, or the letter was refused. One still at work is left alone.
     const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
     for (const [sha] of db.query('SELECT installSha FROM installs WHERE at > ? AND at < ? AND installSha != ? ORDER BY at').values(ago(p.observeMin + 180), ago(p.observeMin + 15), installSha) as [string][])
       if (results(sha).length) await line(sha, results(sha));
+    if (rows.some(r => r.reason === 'observe/started')) return;
     if (rows.filter(r => r.reason !== NOT_LAUNCHED.reason).length < p.goals.length && !rows.some(r => r.goal === 'canary-short')) return;
     await line(installSha, rows);
     const io = ports.incident ?? liveIncidentIo(root, msgStoreMail(by));
@@ -740,8 +800,8 @@ async function recordObserved(root: string, installSha: string, obs: readonly Ob
       // A harvest that lost its lease wrote no gating rows — its observations are dropped (a retry re-runs every probe).
       if (gating.some(goal => !db.query('SELECT 1 FROM results WHERE installSha=? AND goal=?').get(installSha, goal))) return;
       for (const row of obs) {
-        db.query("INSERT INTO results VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET row=excluded.row WHERE json_extract(results.row,'$.reason')=?")
-          .run(installSha,row.goal,JSON.stringify({ ...row, observed: true }),NOT_LAUNCHED.reason);
+        db.query("INSERT INTO results VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET row=excluded.row WHERE json_extract(results.row,'$.reason') IN (?,?)")
+          .run(installSha,row.goal,JSON.stringify({ ...row, observed: true }),NOT_LAUNCHED.reason,'observe/started');
         const skipPending = row.reason === NOT_LAUNCHED.reason || row.stage === 'unmeasured';
         if (!skipPending && (row.stage !== p.pass.stage || row.reason !== p.pass.reason || !row.sha || !row.pr))
           db.query('INSERT OR IGNORE INTO pending VALUES (?, ?, ?)').run(installSha,row.goal,JSON.stringify(row));

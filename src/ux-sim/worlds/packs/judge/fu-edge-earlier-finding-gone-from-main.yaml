@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: FU-EDGE-EARLIER-FINDING-GONE-FROM-MAIN
+    module: src/ux-sim/sim-world/judge/fu-edge-earlier-finding-gone-from-main.ts

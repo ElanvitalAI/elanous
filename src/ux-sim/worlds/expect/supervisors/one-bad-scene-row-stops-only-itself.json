@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-BAD-SCENE-ROW-STOPS-ONLY-ITSELF": {
+      "expect": "green",
+      "greenSince": "ONE-BAD-SCENE-ROW-STOPS-ONLY-ITSELF",
+      "reason": "An unrelated scene launches while a doubled scene and its changed registration are refused with both paths."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-READER-REFUSES-ONLY-A-LOSS": {
+      "expect": "green",
+      "reason": "Only a named behavioural loss refuses ordinary code; a repeat is recorded, guarded files remain strict, and an unreadable answer is refused",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,5 +1,6 @@
 // TC-SUPER-AGENT-TICK (대표 12-01 18:4x): the shadow TC super agent has a tick shim ⊕ recipe (the wake lives only in agent.yaml),
 // and the shared door's walk leaves one goal-file tick record without replacing a body-owned report.
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ const REPO = join(import.meta.dir, '../../..');
 
 describe('tc-super-agent tick shim', () => {
   test('shim names the agent · no own trigger · recipe runs the shared v3 door', () => {
-    const g = parse(readFileSync(join(REPO, 'graphs/triggers/tc-super-agent.yaml'), 'utf8')) as { graph_id: string; loop: { from_agent?: string; trigger?: unknown }; nodes: Array<{ recipe?: string }> };
+    const g = readGraphFile(join(REPO, 'graphs/triggers/tc-super-agent.yaml')) as { graph_id: string; loop: { from_agent?: string; trigger?: unknown }; nodes: Array<{ recipe?: string }> };
     expect(g.graph_id).toBe('tc-super-agent');
     expect(g.loop.from_agent).toBe('tc-super-agent');
     expect(g.loop.trigger).toBeUndefined();

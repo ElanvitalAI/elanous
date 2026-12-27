@@ -1,0 +1,8 @@
+# BROWSER-TEN-JOBS — finite limits for the isolated browser measurement run.
+version: 1
+limits:
+  job_ms: 120000
+  step_ms: 30000
+  question_ms: 60000
+  question_poll_ms: 100
+  cleanup_ms: 10000

@@ -25,24 +25,31 @@ export function runWakeScene(kind: 'wake' | 'nonfinal' | 'closed'): SimWorldScen
     notices.length = 0;
   }
   handler({ kind: 'final', text: kind === 'nonfinal' ? '엘라누스야!' : 'Hey Elanous' });
+  const question = '엘라누스에게 하신 지시인가요? “엘라누스”로 시작해 다시 말씀해 주세요.';
   if (handler.state() !== 'listening' || JSON.stringify(states) !== '["listening"]'
-      || commands.length || notices.length) return fail('one local wake must release standby without dispatch');
+      || commands.length || notices.length !== 1 || notices[0] !== question) {
+    return fail('one local wake must release standby and ask once without dispatch');
+  }
   if (kind === 'closed') {
     handler.close();
     handler({ kind: 'final', text: 'Elanous' });
     handler({ kind: 'final', text: 'Elanous, open Notes' });
-    if (handler.state() !== 'standby' || states.length !== 1 || commands.length) {
+    if (handler.state() !== 'standby' || states.length !== 1 || commands.length || notices.length !== 1) {
       return fail('late socket event revived closed session');
     }
     handler = make();
     handler({ kind: 'final', text: 'Elanous' });
     if (handler.state() !== 'listening' || JSON.stringify(states) !== '["listening","listening"]') return fail('fresh session cannot wake');
   }
+  const priorNotices = notices.length;
   handler({ kind: 'final', text: 'Elanous' });
   const wakes = states.length;
   handler({ kind: 'final', text: 'Elanous' });
   handler({ kind: 'final', text: 'open Notes' });
-  if (states.length !== wakes || commands.length) return fail('wake duplicated or bypassed addressee check');
+  if (states.length !== wakes || commands.length || notices.length !== priorNotices + 3
+      || notices.slice(priorNotices).some(notice => notice !== question)) {
+    return fail('wake duplicated, missed clarification, or bypassed addressee check');
+  }
   handler({ kind: 'final', text: 'Elanous, open Notes' });
   if (handler.state() !== 'standby' || JSON.stringify(commands) !== '["open Notes"]') {
     return fail('addressed command failed to dispatch once and rearm standby');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56421-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #56421 person-wait-frees-seat scenario passes and landing requires a same-head green receipt."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56356-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LAND-REPAIR-56356",
+      "reason": "PR #56356 merges origin/main, keeps land/GOAL-SECURITY-FU-49536-PROOF green on both engines, and clears proofOnly with «Changes: tests only — <why>»."
+    }
+  }
+}

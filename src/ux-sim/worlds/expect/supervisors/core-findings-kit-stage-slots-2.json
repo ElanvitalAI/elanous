@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-KIT-STAGE-SLOTS-2": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Recorded replacements remain authoritative after ceiling changes and incomplete MP4 downloads are rejected."
+    }
+  }
+}

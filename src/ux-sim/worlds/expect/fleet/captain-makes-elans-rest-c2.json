@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-MAKES-ELANS-REST-C2": {
+      "expect": "green",
+      "reason": "The second same-kind job applies the first job lesson and records its source.",
+      "greenSince": "2026-12-27 CAPTAIN-MAKES-ELANS-REST-C2"
+    }
+  }
+}

@@ -275,6 +275,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.equal(darwinInstall.backend, 'launchd');
         assert.equal(darwinInstall.result.outcome, 'installed');
         assert.ok(wrotePlist.endsWith('com.elanous.nexus.plist'));
+        // Installation inspects the loaded service before writing, even with noStart.
+        assert.deepEqual(darwinCalls, [['launchctl', 'print', 'gui/501/com.elanous.nexus']]);
         const darwinStatus = await statusResidentDaemon({
           platformOverride: 'darwin',
           launchd: {
@@ -287,7 +289,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         });
         assert.equal(darwinStatus.backend, 'launchd');
         assert.equal(darwinStatus.result.outcome, 'running');
-        assert.deepEqual(darwinCalls, [['launchctl', 'print', 'gui/501/com.elanous.nexus']]);
+        assert.deepEqual(darwinCalls, [
+          ['launchctl', 'print', 'gui/501/com.elanous.nexus'],
+          ['launchctl', 'print', 'gui/501/com.elanous.nexus'],
+        ]);
 
         // Linux seam → systemd --user path unchanged.
         const linuxCalls: string[][] = [];

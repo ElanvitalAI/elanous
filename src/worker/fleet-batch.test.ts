@@ -74,6 +74,12 @@ function fakeFleet(opts: { fail?: string[]; throws?: string[]; refuse?: string[]
 const run = (goals: RunFleetBatchInput['goals'], f: ReturnType<typeof fakeFleet>, over: Partial<RunFleetBatchInput> = {}) =>
   runFleetBatch({ goals, kind: 'child-harness', fleet: f.fleet, host: host(16), policy: POLICY, sleep: async () => {}, ...over });
 
+test('batch receipts name a pinned starting commit', async () => {
+  const sha = 'a'.repeat(40);
+  const r = await run([{ goal: 'a', base: sha }], fakeFleet());
+  expect(r.envelopes[0]).toMatchObject({ startCommit: sha });
+});
+
 test('three capsules record measured cost and report cleanup leak red', async () => {
   const f = fakeFleet({ leave: ['b'] });
   const r = await run([{ goal: 'a' }, { goal: 'b' }, { goal: 'c' }], f);

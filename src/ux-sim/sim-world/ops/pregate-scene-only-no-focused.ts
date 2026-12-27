@@ -38,8 +38,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     git('add', '-A');
     git('commit', '-qm', 'scene body only');
     for (const device of ['green', 'red', 'empty', 'sibling']) {
-      // Even a discoverable sibling must not replace the scene or run as a focused Bun test.
-      if (device === 'sibling') put('src/ux-sim/sim-world/judge/review-route-engine-args.test.ts', 'throw new Error("Unexpected focused Bun test");');
+      // A test named like the scene file runs after the scene and does not replace it (AFFECTED-TESTS-THROUGH-SCENES, 12-23).
+      if (device === 'sibling') put('src/ux-sim/sim-world/judge/review-route-engine-args.test.ts', 'throw new Error("the sibling test is red");');
       const red = device === 'red' || device === 'empty';
       const result = spawnSync(process.execPath, ['-e', buildPregateLightScript()], {
         cwd, encoding: 'utf8', env: { ...process.env, SIM_DEVICE: device },
@@ -49,8 +49,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const { grade, focused, focusedRaw, failure, steps } = JSON.parse(row[1]);
       const observed = [result.status, grade, focused, failure, steps.map((s: {name: string; exit: number}) => [s.name, s.exit]), parseFocused(focusedRaw)];
       ctx.recorder.event('desk.scene-only', { device, observed });
-      const expected = [red ? 1 : 0, 'L2', ['judge/review-route-engine-args'], red ? 'focused' : null,
-        [['diff-check', 0], ['focused', red ? 1 : 0], ['changed-tsc', 0]], red ? { pass: 0, fail: device === 'empty' ? 1 : 2 } : { pass: 2, fail: 0 }];
+      const expected = device === 'sibling' ? [1, 'L2', ['judge/review-route-engine-args', 'src/ux-sim/sim-world/judge/review-route-engine-args.test.ts'], 'focused',
+        [['diff-check', 0], ['focused-sim', 0], ['focused', 1], ['changed-tsc', 0], ['public-imports', 0]], { pass: 0, fail: 1 }] : [red ? 1 : 0, 'L2', ['judge/review-route-engine-args'], red ? 'focused' : null,
+        [['diff-check', 0], ['focused', red ? 1 : 0], ['changed-tsc', 0], ['public-imports', 0]], red ? { pass: 0, fail: device === 'empty' ? 1 : 2 } : { pass: 2, fail: 0 }];
       if (JSON.stringify(observed) !== JSON.stringify(expected)) {
         return { ok: false, reason: 'Scene focused evidence mismatch', diff: JSON.stringify(observed) };
       }

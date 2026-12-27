@@ -9,12 +9,29 @@ export type BlockResolve = 'reply-to' | 'cell-ref' | 'cell-touch' | 'addressed-m
 const PROGRESS: readonly ProgressSignal[] = ['claim', 'cell-change', 'activity', 'pr-update'];
 const RESOLVE: readonly BlockResolve[] = ['reply-to', 'cell-ref', 'cell-touch', 'addressed-mail'];
 
+export interface FixtureMarkers {
+  readonly ids: readonly string[];
+  readonly done: readonly string[];
+  readonly bareFileSuffixes: readonly string[];
+}
+
+export function fixtureMarkerMatch(
+  cell: { readonly id: string; readonly status?: string; readonly doneCriterion?: string },
+  markers: FixtureMarkers | undefined,
+): 'id' | 'doneCriterion' | undefined {
+  if (cell.status !== 'yellow' || !markers) return undefined;
+  const done = cell.doneCriterion?.trim() ?? '';
+  const bareFixture = /^[\w.-]+$/.test(done) && markers.bareFileSuffixes.some((suffix) => done.endsWith(suffix));
+  return markers.ids.includes(cell.id) ? 'id'
+    : markers.done.includes(done) || bareFixture ? 'doneCriterion' : undefined;
+}
+
 export interface PullPolicy {
   readonly roster?: { must: number; main: number; reserve: number; /** how long OP's order for one board still orders the boards after it · 0 = never */ carryDays: number };
   readonly coordinatorDepths: readonly number[];
   readonly priorities: readonly string[];
   readonly reserveMarkers: readonly string[];
-  readonly fixtureMarkers?: { ids: readonly string[]; done: readonly string[]; bareFileSuffixes: readonly string[] };
+  readonly fixtureMarkers?: FixtureMarkers;
   readonly neverMarkers: readonly string[];
   readonly writerLeaseMin: number;
   readonly absentOwnerGraceMin?: number;

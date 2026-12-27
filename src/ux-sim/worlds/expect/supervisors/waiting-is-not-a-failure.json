@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WAITING-IS-NOT-A-FAILURE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Known waiting PR failure records are recognized by the conductor completion reader; escalation and intake are not yet covered."
+    }
+  }
+}

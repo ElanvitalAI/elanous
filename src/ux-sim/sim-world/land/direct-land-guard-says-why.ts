@@ -3,16 +3,16 @@
 // padding behind it, dies of SIGPIPE (rc 141) and says nothing. Real: the shipped text of the node, bash, the archive, the stop line.
 // Given: a `git` that archives this tree and writes on past the end mark, and a `tar` that ends there, as the one of macOS does.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { directLand, directStop } from '../../../cli/land-direct-cli.js';
 import { shellQuote } from '../../../kit/fleet-conductor/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const TAR = execFileSync('sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).trim();
 const REPO = resolve(import.meta.dir, '../../../..'), MAIN = 'a'.repeat(40), HEAD = 'b'.repeat(40);
-const node = (): string => (parse(readFileSync(join(REPO, 'graphs/ops/direct-land.yaml'), 'utf8')) as { nodes: { node_id: string; input: { run: string } }[] })
+const node = (): string => (readGraphFile(join(REPO, 'graphs/ops/direct-land.yaml')) as { nodes: { node_id: string; input: { run: string } }[] })
   .nodes.find(n => /^fetch-main$/u.test(n.node_id))!.input.run;
 
 function fetchMain(root: string, text: string, archive: string) {
@@ -22,7 +22,7 @@ function fetchMain(root: string, text: string, archive: string) {
   // From a pipe it takes the archive and leaves; what is written after that has no reader.
   writeFileSync(join(bin, 'tar'), `#!/bin/bash\nfor a in "$@"; do [ "$a" = -f ] && exec ${shellQuote(TAR)} "$@"; done\nhead -c 10240 > /dev/null\n`);
   for (const f of ['git', 'tar']) chmodSync(join(bin, f), 0o755);
-  const r = spawnSync('bash', ['-c', text], { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH ?? ''}`, OPS_RUN_DIR: run, OPS_IN_PR: '7', OPS_VISIT: '1' } });
+  const r = spawnSync('bash', ['-c', text], { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH ?? ''}`, OPS_RUN_DIR: run, OPS_IN_PR: '7', OPS_VISIT: '1' } as unknown as NodeJS.ProcessEnv });
   return { rc: r.status, said: r.stdout.trim().split('\n').at(-1) ?? '', guard: existsSync(join(run, 'main-src/src/land-guard/direct-land-identity.ts')) };
 }
 const real = `cd ${shellQuote(REPO)} && ${TAR} -cf - src/land-guard && head -c 2000000 /dev/zero`;

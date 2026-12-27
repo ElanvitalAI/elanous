@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-KIT-FAILURE-INBOX-2": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Checks missing canonical recovery, failed joint ledger outcomes, and a squash-parent child rebuild. Review handoff remains to be checked."
+    }
+  }
+}

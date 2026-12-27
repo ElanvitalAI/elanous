@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-46358-PROOF": {
+      "expect": "green",
+      "reason": "The synthetic body preserves graph topology, real autopsy, fallback supervision and world accounting across the split.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

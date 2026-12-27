@@ -1,13 +1,13 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { tickLand, type LandDeps, type PrInfo, type TickPhases } from '../../../land-graph/land-graph.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export async function runFinisherTicks(root: string) {
   const org = join(root, 'federation.yaml');
   writeFileSync(org, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
-  const trigger = parse(readFileSync(new URL('../../../../graphs/triggers/land-graph.yaml', import.meta.url), 'utf8')).loop.trigger.condition;
+  const trigger = readGraphFile(new URL('../../../../graphs/triggers/land-graph.yaml', import.meta.url).pathname).loop.trigger.condition;
   if (trigger.on_max_wait !== 'fire') throw new Error('Missing fallback land tick');
   const prs: PrInfo[] = Array.from({ length: 254 }, (_, i) => ({
     number: 70001 + i, head: String(70001 + i).padStart(40, 'b'), base: 'main', draft: true,

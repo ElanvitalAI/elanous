@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/PROMISE-KEPT-SUBAGENT-VERB-VERIFY-L1": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Ordinary L1 verify produces receipts from one pinned read-only snapshot and refuses writes."
+    }
+  }
+}

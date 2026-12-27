@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GREEN-GOAL-SAYS-IT-ASKED-FOR-A-SCENE
+    module: src/ux-sim/sim-world/supervisors/green-goal-says-it-asked-for-a-scene.ts

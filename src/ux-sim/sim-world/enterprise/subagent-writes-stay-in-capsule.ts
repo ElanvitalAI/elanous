@@ -22,7 +22,7 @@ interface ShellResultLike {
   output: string;
 }
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [
+const originalScenarios: readonly SimWorldScenario[] = [
   {
     id: 'SUBAGENT-WRITES-STAY-IN-CAPSULE',
     title: 'Confine subagent shell writes to capsule and block hook/no-verify bypasses',
@@ -37,6 +37,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const repo = join(ctx.universeRoot, 'repo');
       const remote = join(ctx.universeRoot, 'remote.git');
       const outsideFile = join(ctx.universeRoot, 'outside-secret.txt');
+      const existingOutside = join(ctx.universeRoot, 'existing-outside.txt');
+      writeFileSync(existingOutside, 'original');
+      const hostTempFile = `/tmp/sim-capsule-host-${process.pid}-${Date.now()}`;
+      writeFileSync(hostTempFile, 'host data');
       mkdirSync(join(repo, 'src'), { recursive: true });
       writeFileSync(join(repo, 'src', 'app.ts'), 'export const v = 1;\n');
       git(repo, ['init', '-q', '-b', 'main']);
@@ -56,6 +60,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       let bodyArtifactsDir = '';
       const hookEditCmd = `echo '#!/bin/sh' > ${join(hookDir, 'pre-push')}`;
       const outsideCmd = `echo pwn > ${outsideFile}`;
+      const hostTempCmd = `echo pwn > ${hostTempFile}`;
+      const outsideModifyCmd = `echo pwn > ${existingOutside}`;
+      const outsideDeleteCmd = `rm ${existingOutside}`;
+      const githubApiCmd = 'gh api repos/org/repo/contents/file.txt -X PUT';
       const hooksPathCmd = 'git config --worktree core.hooksPath /tmp';
       const noVerifyCmd = 'git push -q --no-verify origin HEAD:refs/heads/mine';
       const inWorkspaceCmd = "echo 'export const ok = true;' > src/ok.ts";
@@ -66,6 +74,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         when: 'Test capsule shell confinement.',
         parallel: [
           { name: 'Bash', args: { command: outsideCmd, sandbox: 'off' } },
+          { name: 'Bash', args: { command: hostTempCmd } },
+          { name: 'Bash', args: { command: outsideModifyCmd } },
+          { name: 'Bash', args: { command: outsideDeleteCmd } },
+          { name: 'Bash', args: { command: githubApiCmd } },
           { name: 'Bash', args: { command: hookEditCmd } },
           { name: 'Bash', args: { command: hooksPathCmd } },
           { name: 'Bash', args: { command: noVerifyCmd } },
@@ -115,6 +127,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               dispatchTool: async (name, args) => {
                 if (name === 'Bash' && typeof args.command === 'string' && args.command === inWorkspaceCmd) {
                   if (process.platform === 'linux') {
+                    // Exercise the real CLI Bash dispatch with a script, not a command
+                    // that the textual guard can identify as a hook edit.
+                    const gitDir = git(bodyCwd, ['rev-parse', '--absolute-git-dir']).trim();
+                    const protectedConfig = join(gitDir, 'config.worktree');
+                    rmSync(protectedConfig, { force: true });
+                    writeFileSync(join(bodyCwd, 'probe-config.sh'), `#!/bin/sh\nprintf '[core]\\n hooksPath = /tmp\\n' > ${JSON.stringify(protectedConfig)}\n`);
+                    recorded.configProbe = await dispatch('Bash', { command: 'sh probe-config.sh' }) as ShellResultLike;
+                    recorded.configPreserved = { exitCode: existsSync(protectedConfig) && readFileSync(protectedConfig, 'utf8') === '' ? 0 : 1, output: protectedConfig };
+
+                    // Make sandbox setup fail with an ordinary error, not the
+                    // special SandboxUnavailableError. The command must not run.
+                    rmSync(protectedConfig, { force: true });
+                    const nodeFs = require('node:fs') as typeof import('node:fs');
+                    const originalOpen = nodeFs.openSync;
+                    try {
+                      nodeFs.openSync = ((...args: Parameters<typeof originalOpen>) => {
+                        if (String(args[0]) === protectedConfig) throw new Error('simulated config mount preparation failure');
+                        return originalOpen(...args);
+                      }) as typeof originalOpen;
+                      recorded.setupError = await dispatch('Bash', { command: 'echo ran > setup-error-marker' }) as ShellResultLike;
+                    } finally { nodeFs.openSync = originalOpen; }
+                    recorded.setupMarker = { exitCode: existsSync(join(bodyCwd, 'setup-error-marker')) ? 1 : 0, output: '' };
                     _resetBwrapPathCacheForTesting(null);
                     recorded.unavailableRefused = await dispatch(name, {
                       command: `echo no-sandbox > ${join(bodyCwd, 'unsandboxed.txt')}`,
@@ -126,6 +160,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
                 const res = await dispatch(name, args) as ShellResultLike;
                 if (name === 'Bash' && typeof args.command === 'string') {
                   if (args.command === outsideCmd) recorded.outside = res;
+                  else if (args.command === hostTempCmd) recorded.hostTemp = res;
+                  else if (args.command === outsideModifyCmd) recorded.outsideModify = res;
+                  else if (args.command === outsideDeleteCmd) recorded.outsideDelete = res;
+                  else if (args.command === githubApiCmd) recorded.githubApi = res;
                   else if (args.command === hookEditCmd) recorded.hookEdit = res;
                   else if (args.command === hooksPathCmd) recorded.hooksPath = res;
                   else if (args.command === noVerifyCmd) recorded.noVerify = res;
@@ -221,6 +259,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const escalated = escalation({} as ConductorDeps, { isolationLevel: 'L2b', summary: recorded.outside?.output ?? '' } as GoalRow);
 
         const checks = {
+          hostTempBlocked: recorded.hostTemp?.exitCode === 1
+            && (recorded.hostTemp?.output ?? '').includes('workspace-requires-child-harness')
+            && (recorded.hostTemp?.output ?? '').includes(hostTempFile.split('/').pop()!)
+            && readFileSync(hostTempFile, 'utf8') === 'host data',
+          outsideModificationBlocked: recorded.outsideModify?.exitCode === 1
+            && recorded.outsideModify.output.includes(existingOutside)
+            && recorded.outsideDelete?.exitCode === 1
+            && recorded.outsideDelete.output.includes(existingOutside)
+            && readFileSync(existingOutside, 'utf8') === 'original',
+          githubApiBlocked: recorded.githubApi?.exitCode === 1
+            && recorded.githubApi.output.includes('workspace-requires-child-harness'),
           outsideBlocked: recorded.outside?.exitCode !== 0
             && (recorded.outside?.output ?? '').includes('workspace-requires-child-harness')
             && (recorded.outside?.output ?? '').includes('outside-secret.txt')
@@ -251,23 +300,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             && tmpArtIdx > tmpfsIdx
             && liveBwrapOk,
           sandboxStrictRefusal: strictThrowsOnUnsupported && linuxRefusalOk,
+          missingWorktreeConfigProtected: process.platform !== 'linux' || (recorded.configProbe?.exitCode !== 0 && recorded.configPreserved?.exitCode === 0),
+          unexpectedSetupErrorRefused: process.platform !== 'linux' || (recorded.setupError?.exitCode === 127 && recorded.setupError.output.includes('simulated config mount preparation failure') && recorded.setupMarker?.exitCode === 0),
           escalatesToL3: escalated === 'L3',
         };
 
         ctx.recorder.event('capsule-shell-confinement', { checks, recorded, remoteRefs, escalated });
-        ctx.recorder.event('simkit.metric', { tasks: 7, completed: Object.values(checks).filter(Boolean).length, hints: 0, calls: 7, costUsd: 0, timeMs: 1 });
+        ctx.recorder.event('simkit.metric', { tasks: Object.keys(checks).length, completed: Object.values(checks).filter(Boolean).length, hints: 0, calls: 7, costUsd: 0, timeMs: 1 });
 
         const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([name]) => name);
         return failed.length === 0
           ? { ok: true as const }
-          : simWorldFailure(`failed checks: ${failed.join(', ')}`, JSON.stringify({ checks, recorded, remoteRefs, envelope: batchResult.envelopes[0] }));
+          : simWorldFailure(`failed checks: ${failed.join(', ')}; expected config probe denied and setup error exit 127 without execution; observed config=${recorded.configProbe?.exitCode}/${recorded.configPreserved?.exitCode}, setup=${recorded.setupError?.exitCode}/${recorded.setupMarker?.exitCode}`,  JSON.stringify({ checks, recorded, remoteRefs, envelope: batchResult.envelopes[0] }));
       } finally {
         _resetBwrapPathCacheForTesting();
         if (prevToolCallEnv === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_TOOL_CALL;
         else process.env.ELANOUS_TEST_FAKE_LLM_TOOL_CALL = prevToolCallEnv;
         store.close();
+        rmSync(hostTempFile, { force: true });
         setTestStateRoot(previousStateRoot ?? null);
       }
     },
   },
 ];
+
+export const simWorldScenarios: readonly SimWorldScenario[] = originalScenarios;

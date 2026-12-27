@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57207-PROOF": {
+      "expect": "green",
+      "reason": "PR #57207 promotes land_refusal_top1_cleared_1h to primary tier in graphs/loop-agents/train-manager/agent.yaml, keeps LAND-KPI-TARGET-FROM-TARGETS green, clears proof-only via that product change, and lands once on a same-head green receipt.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

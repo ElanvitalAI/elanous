@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-CF581D93A9E4FEBF9CC0-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 FU-MAIN-CF581D93A9E4FEBF9CC0",
+      "reason": "The named test push-wrap-tools-out and repaired test push-wrap-mixed in subagent-code-member.test.ts pass after supplying cellBodies in placedWrap."
+    }
+  }
+}

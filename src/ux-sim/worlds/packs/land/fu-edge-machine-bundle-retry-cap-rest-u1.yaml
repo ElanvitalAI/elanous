@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: FU-EDGE-MACHINE-BUNDLE-RETRY-CAP-REST-U1
+    module: src/ux-sim/sim-world/land/fu-edge-machine-bundle-retry-cap-rest-u1.ts

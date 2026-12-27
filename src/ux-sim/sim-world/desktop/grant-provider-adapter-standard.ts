@@ -110,6 +110,7 @@ export const simWorldScenarios = [{
     const api = loadHiggsfieldPolicy();
     const video = policy.jobs['image-to-video-higgsfield']!;
     const status = api.statusPrefix + jobRef + api.statusSuffix;
+    const priceMicros = Math.ceil((video.usdPerRun ?? 0) * 1_000_000);
     let submits = 0;
     let polls = 0;
     const adapter = higgsfieldAdapter({
@@ -132,11 +133,53 @@ export const simWorldScenarios = [{
     check('Higgsfield status 429 polls the same accepted job and settles once at timeout',
       submits === 1 && polls === api.maxPolls && !accepted.ok && accepted.detail === 'poll-timeout'
       && accepted.output.requestId === jobRef && accepted.costMicros === holdMicros(video) && !JSON.stringify(accepted).includes(key));
+    check(`accepted timeout price: expected usdPerRun ${priceMicros} micro-USD, observed ${accepted.costMicros}`,
+      video.usdPerRun !== null && accepted.costMicros === priceMicros);
     const relayed = await relayVideo(adapter, key, input, true);
     check('relay keeps the timed-out request_id and settles the accepted video once',
       relayed.status === 502 && relayed.body.error.message === 'poll-timeout' && relayed.body.request_id === jobRef
       && relayed.audit[0]?.costMicros === holdMicros(video) && relayed.committed === holdMicros(video)
       && relayed.retryCode === 'seat-cap-reached' && submits === 2);
+    check(`relay settlement: expected ${priceMicros} micro-USD, observed audit ${relayed.audit[0]?.costMicros} and committed ${relayed.committed}`,
+      video.usdPerRun !== null && relayed.audit[0]?.costMicros === priceMicros && relayed.committed === priceMicros);
+
+    let recoverySubmits = 0;
+    let recoveryPolls = 0;
+    const recovered = await higgsfieldAdapter({
+      now: () => 0, sleep: async () => {},
+      fetch: async (url, init) => {
+        const path = new URL(url).pathname;
+        if (path === api.uploadPath) return Response.json({ upload_url: api.apiBase + '/put', public_url: api.apiBase + '/photo' });
+        if (init.method === 'PUT') return new Response(null);
+        if (path === api.video.path) {
+          recoverySubmits++;
+          return Response.json({ request_id: jobRef, status_url: api.apiBase + status, status: 'queued' });
+        }
+        if (path !== status) throw new Error('unexpected provider request');
+        recoveryPolls++;
+        return recoveryPolls === 1 ? limited() : Response.json({ status: 'completed', video: { url: api.apiBase + '/movie' } });
+      },
+    }).run(video, { key, jobRef, deadlineMs: video.maxSeconds * 1000, input });
+    check(`status 429 recovery: expected one submit, two polls and success with request id and price ${priceMicros}; observed submits ${recoverySubmits}, polls ${recoveryPolls}, ok ${recovered.ok}, id matches ${recovered.output.requestId === jobRef}, cost ${recovered.costMicros}, key masked ${!JSON.stringify(recovered).includes(key)}`,
+      recoverySubmits === 1 && recoveryPolls === 2 && recovered.ok && recovered.output.requestId === jobRef
+      && recovered.output.videoUrl === api.apiBase + '/movie' && recovered.costMicros === priceMicros && !JSON.stringify(recovered).includes(key));
+
+    let rejectedSubmits = 0;
+    let rejectedPolls = 0;
+    const rejected = await higgsfieldAdapter({
+      now: () => 0, sleep: async () => {},
+      fetch: async (url, init) => {
+        const path = new URL(url).pathname;
+        if (path === api.uploadPath) return Response.json({ upload_url: api.apiBase + '/put', public_url: api.apiBase + '/photo' });
+        if (init.method === 'PUT') return new Response(null);
+        if (path === api.video.path) { rejectedSubmits++; return limited(); }
+        rejectedPolls++;
+        throw new Error('unexpected provider request');
+      },
+    }).run(video, { key, jobRef, deadlineMs: video.maxSeconds * 1000, input });
+    check(`submit 429: expected one submit, zero polls, rate-limited and zero cost; observed submits ${rejectedSubmits}, polls ${rejectedPolls}, ok ${rejected.ok}, rate-limited ${rejected.detail === 'rate-limited'}, cost ${rejected.costMicros}, key masked ${!JSON.stringify(rejected).includes(key)}`,
+      rejectedSubmits === 1 && rejectedPolls === 0 && !rejected.ok && rejected.detail === 'rate-limited'
+      && rejected.costMicros === 0 && !JSON.stringify(rejected).includes(key));
     return failures.length ? { ok: false, diff: failures.join('\n'), reason: failures[0] } : { ok: true };
   },
 }] satisfies readonly SimWorldScenario[];

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
@@ -88,6 +88,7 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
   const peerEditRefused = Symbol('tick-peer-edit-refused');
   let nodeRefusal: GraphTickResult | null = null;
   const runDeps: GraphRunOptions['deps'] = {
+    ...(options.triggerId ? { startedBy: 'trigger' } : {}),
     ...options.deps,
     capabilityProviders: options.deps?.capabilityProviders ?? createDesignGenRegistry({ root: options.deps?.root ?? effectiveInstanceRoot() }),
     beforeNode: () => {
@@ -175,7 +176,8 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
         const withPersistFence = (state: GraphRunState, persist: () => void) =>
           withGraphTriggerDispatchLeaseFence(leaseClaim.lease, persist);
         try {
-          const state = await runGraph(path, resuming
+          // An install moves the graph to a folder of its own. A run that began before it goes on with the text and the package it began with.
+          const state = await runGraph(resuming && latest!.graphPath && existsSync(latest!.graphPath) ? latest!.graphPath : path, resuming
             ? { resumeRunId: runId, graphSource: current.source, deps: { ...runDeps, root: executionRoot, beforePersist, withPersistFence } }
             : { runId, input: options.input, graphSource: current.source, deps: { ...runDeps, root: executionRoot, beforePersist, withPersistFence } });
           result = { action: resuming ? 'resumed' : 'started', runId: state.runId, status: state.status };

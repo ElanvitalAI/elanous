@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TEST-PB-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The made §5 door is read through the typed reader and the headquarters product entrance is present.",
+      "productFiles": [
+        "apps/pwa/src/components/hq/HeadquartersPage.tsx",
+        "apps/pwa/src/components/playbooks/PlaybooksPanel.tsx"
+      ]
+    },
+    "desktop/TEST-PB-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A wrong run returns its first wrong step, expected and seen values, and a log through the same door.",
+      "productFiles": [
+        "apps/pwa/src/components/hq/HeadquartersPage.tsx",
+        "apps/pwa/src/components/playbooks/PlaybooksPanel.tsx"
+      ]
+    }
+  }
+}

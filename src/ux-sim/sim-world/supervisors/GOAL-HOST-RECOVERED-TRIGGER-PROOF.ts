@@ -12,6 +12,7 @@
 //   E1       the same host bouncing back inside 30 min → its recovery is applied but no second event.
 //   E2       a host without the run tag → 0 launches · hold row · the wait stays · «보류».
 //   E3       a recipe outside the allowlist → held, never run · a second consumer run re-reads nothing (cursor).
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -74,7 +75,7 @@ export async function recoveredScene(dir: string): Promise<{ ok: boolean; why: s
   const dispatch = async (woken: readonly string[]): Promise<Record<string, unknown>[]> => {
     const outs: Record<string, unknown>[] = [];
     for (const graphId of new Set(woken)) {
-      const g = parseYaml(readFileSync(join(REPO, 'graphs/triggers', `${graphId}.yaml`), 'utf8')) as { entry_node: string; nodes: Array<{ node_id: string; recipe?: string }> };
+      const g = readGraphFile(join(REPO, 'graphs/triggers', `${graphId}.yaml`)) as { entry_node: string; nodes: Array<{ node_id: string; recipe?: string }> };
       const recipe = g.nodes.find(n => n.node_id === g.entry_node)?.recipe?.replace(/^cmd:/u, '') ?? '';
       const m = /"\$ELANOUS_GRAPH_DIR\/([^"]+\.ts)" (\w+)/u.exec(recipes[recipe]?.command ?? '');
       if (!m) { wiring.push(`${graphId}: entry ${g.entry_node} recipe ${recipe || '-'} runs no node file`); continue; }

@@ -83,6 +83,7 @@ export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; st
     return (
       <div {...attrs} className="flex items-center gap-2 text-xs text-muted-foreground">
         <span aria-hidden className={cn('inline-block h-1.5 w-1.5 rounded-full bg-primary', live && 'animate-pulse')} />
+        {data.box && <span data-elanous-browser-box className="shrink-0">{words('Browser box: {box}', { box: data.box })}</span>}
         {line && <span data-elanous-browser-step className="min-w-0 truncate">{line}</span>}
         {streaming && <button type="button" data-elanous-action="browser-widget-stop" onClick={stop} className="ml-auto shrink-0 rounded border border-border px-1.5 py-0.5">{words('Stop')}</button>}
         <BrowserActorLine view={actor} />
@@ -102,6 +103,7 @@ export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; st
           : <div data-elanous-browser-capture-empty className="flex h-16 items-center justify-center bg-muted/40 text-muted-foreground">{words(data.url ? 'No capture yet' : 'Browser')}</div>}
         <div className="border-t border-border px-2.5 py-1.5">
           <div className="truncate text-[13px] font-medium text-foreground">{data.title ?? data.url ?? words('Browser')}</div>
+          {data.box && <div data-elanous-browser-box className="truncate text-muted-foreground">{words('Browser box: {box}', { box: data.box })}</div>}
           {data.url && <div className="truncate text-muted-foreground">{data.url}</div>}
         </div>
       </button>

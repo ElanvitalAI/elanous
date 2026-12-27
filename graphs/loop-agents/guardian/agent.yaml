@@ -64,6 +64,7 @@ hq_cpu_budget:
     - { category: git, pattern: '(^|/)git( |$)', owner: TC, inherit: true }
     - { category: other, pattern: '(?!)', owner: TC }
 policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · change behaviour here, not in code)
+  ops_install_lag_min: $stage.ops_install_lag_min
   hq_cpu_budget_seconds_per_hour: 3600 # provisional one-core default; 3600 CPU seconds = one core-hour
   hq_cpu_budget_review: 3600
   hq_cpu_budget_polling: 3600
@@ -112,6 +113,7 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   sub_tick_budget_sec: 60   # GUARDIAN-V4: one sub's tick is bounded by this — past it only that sub is marked failed (the body and the others go on)
   sub_retry_max: 1   # GUARDIAN-V4: a sub that threw / ran out of budget is retried this many times in the same tick, then it is an incident
   sub_detached: 1   # GUARDIAN-V4 / LOOP-V4-WAVE2-GUARDIAN: 1 = the due subs leave the pulse as detached child jobs (`eln loop guardian sub <id>`) and are harvested next pulse · 0 = inline
+  pulse_run_max_sec: 1200   # Maximum wall time for one pulse.
   pulse_budget_sec: 240   # GUARDIAN-PULSE-BUDGET: past this no further sub or brain turn starts this pulse (deferred → due next pulse) · the trigger node kills at 600 s (graphs/triggers/recipes.yaml guardian-pulse) — 240 + one running sub + two brain turns (brain_timeout_sec) stays under it
   pulse_mail_end_sec: 480   # answering mail, with the commands an answer runs, ends this long after the pulse began: the trigger node kills the pulse at 600 s
   probe_reuse_max_min: 3   # GUARDIAN-CHILD-ONE-PREP: a child that only reads takes the body's answer about a server up to this age, and asks that server again past it
@@ -274,6 +276,15 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   vm_hosts_broken_max: 0   # KPI: cloud hosts absent-but-offered · flapping unheld · stale draining leases after the sweep
   # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
   prescription_consume_p50_max_min: 30   # Source: 진단 엘란 주기 30분(COORD-PROBE-30M) — 처방은 다음 진단 전에 소비
+  # ROOM-WAIT-HAS-A-NAME (CEO 12-23 21:3x): what GUARDIAN answers for in the fleet era
+  goal_room_wait_max_min: 600     # goal-minutes an hour without a seat = ten goals on average (12-23 21:27: 299 goals, about 17,900)
+  vm_usd_per_land_max: 1          # machine money of the KST day for one landed PR ($400 a day at 400 landings)
+  room_late_min: 20               # … a goal waiting this long counts as held
+  room_settle_min: 30             # … a step is judged after this
+  room_rest_min: 360              # … a limit whose repair is open rests this long; the next one is taken
+  room_repairs_max: 2             # … a limit that stays after this many repairs goes to RUN-DOCTOR, once
+  room_fresh_min: 30              # … older room numbers are «not measured» (one conductor round took 5 min)
+  land_cost_every_min: 10         # … the cost is read this often: it reads a day of git log
   host_registry_drift_max: 0   # Source: HOSTS-FROM-REGISTRY-TAGS (대표 12-05 15:45) — 원장과 클라우드는 같아야 한다 · 남은 드리프트 = 안전 수복 못 한 행
   remnant_cost_usd_per_day_max: 0   # Source: 대표 12-05 14:10 «정리된 머신 즉시 삭제» — 퇴역했는데 아직 과금되는 VM 0
   healthy_hosts_ratio_min: 0.9   # Source: 배치 제외(시간 묶음)·회복 복귀 뒤 남는 호스트 — 10대 중 1대 수리 중까지
@@ -347,9 +358,12 @@ phase:
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
-  - { name: prescription_consume_p50_min, organ: body, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: primary, at_most: $policies.prescription_consume_p50_max_min, unit: "분", source: situation }
+  - { name: goal_room_wait_min, organ: supply, consumer: GUARDIAN, gap: ROOM-WAIT-HAS-A-NAME, tier: primary, at_most: $policies.goal_room_wait_max_min, unit: "골·분/시간", from: { file: room-flow.json, path: kpi.goal_room_wait_min } }   # 자리가 없어 골이 기다린 분 · 막은 한도별 = <fleet-conductor>/room-wait.json limits · goals
+  - { name: vm_usd_per_land, organ: supply, consumer: GUARDIAN, gap: ROOM-WAIT-HAS-A-NAME, tier: info, at_most: $policies.vm_usd_per_land_max, unit: "$", from: { file: room-flow.json, path: kpi.vm_usd_per_land } }   # 착지한 PR 하나에 든 서버 돈(오늘 · 스팟과 고정)
+  - { name: prescription_consume_p50_min, organ: body, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.prescription_consume_p50_max_min, unit: "분", source: situation }
   - { name: unnormalized_cases, organ: body, consumer: GUARDIAN, tier: info, at_most: $policies.unnormalized_cases_max, unit: "건" }
   - { name: host_load_per_cpu, organ: supply, consumer: GUARDIAN, tier: info, at_most: $policies.host_load_per_cpu_max, unit: "load/ncpu" }
+  - { name: ops_install_lag_min, organ: body, consumer: GUARDIAN, by_graph: rail-on-condition, tier: info, at_most: $policies.ops_install_lag_min, unit: min }
   - { name: hq_cpu_s_per_h, organ: supply, consumer: GUARDIAN, tier: info, at_most: $policies.hq_cpu_budget_seconds_per_hour, unit: "CPU-s/h" }
   - { name: orphans_over_2h, organ: hygiene, consumer: GUARDIAN, tier: info, at_most: $policies.orphans_over_2h_max, unit: "개" }
   - { name: host_baseline_drift, organ: hygiene, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.host_baseline_drift_max, unit: "항목" }   # STATE-CONVERGE 기준선관
@@ -422,6 +436,7 @@ soul:   # 영혼 (lint requires it) — the pulse plan and the voice load it · 
 # for each; every graph names loop:guardian@1 back in its supervisors: (lint checks the pair). The KPI values are read by the
 # subs' kpi_rollup (patrol · post) from each graph's own goal file — one owner per outcome.
 supervises:
+  - { graph: browser-completion-kpi-daily, file: triggers/browser-completion-kpi-daily.yaml, kpis: [] }
   - { graph: browser-device-daily, file: triggers/browser-device-daily.yaml, kpis: [] }
   - { graph: hq-backup-chain-full, file: triggers/hq-backup-chain-full.yaml, kpis: [] }
   - { graph: hq-backup-chain-incr, file: triggers/hq-backup-chain-incr.yaml, kpis: [] }
@@ -484,6 +499,7 @@ supervises:
   - { graph: guardian-spot-workers, kpis: [host_load_per_cpu] }    # 임대관(lease) · GUARDIAN-SPOT-WORKERS — 적체 시 스팟 워커(가격·재고 · 온보딩 PASS 뒤 투입 · 유휴 퇴역)
   - { graph: guardian-spot-prepare, kpis: [host_load_per_cpu] }    # 임대관(lease) · SPOT-LAUNCH-APART — 띄운 스팟을 한 대씩 따로 합류·온보딩
   - { graph: guardian-spot-watch, kpis: [host_load_per_cpu] }      # 임대관(lease) · GUARDIAN-SPOT-WORKERS — 선점 예고 → «곧 떠남» 세계 사실 → 드레인
+  - { graph: guardian-spot-end-orders, kpis: [host_load_per_cpu] } # 임대관(lease) · SPOT-END-NOW — 사람의 종료 주문 저장·인계·종료
   - { graph: kpi-capacity-autoscale, kpis: [lands_per_hour_deficit] }   # 용량 조절기 · KPI-TARGET-CAPACITY-AUTOSCALE (대표 12-04 17:25) — 목표 → 측정 → 지렛대(FAST·스팟·주인 사건) → 다음 시간 결과 · 정책 밖 = 카드
   - { graph: guardian-spot-stepdown, kpis: [host_load_per_cpu] }   # 임대관(lease) · 승인된 단계 축소 — KPI 관문 하나씩(착지/h · 게이트 대기 · 로컬 여유) · 정지만(삭제 없음)
   - { graph: guardian-spot-status, kpis: [host_load_per_cpu] }     # 임대관(lease) · 스팟 상시 의무 — 30분 상황(스팟 수 · $/h · 월말 페이스 · 시간당 착지)
@@ -542,6 +558,7 @@ body:   # tier ① routing — the pulse is one node (LLM 0) · the v3 hooks are
     - { from: pulse, on: outcome, map: { ok: risk-respond, fail: failed, error: failed } }
     - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open — always ok, pulse → done unchanged in effect
 actions:   # the sub rights as plan choices · fallback = what the plan runs once a knowhow line says the action keeps failing
+  - { id: hq-cpu-budget-card, channel: mail, target: receiver, serves: [hq_cpu_s_per_h], cost: $policies.cost_act }
   - { id: reattach-proposal, channel: mail, target: receiver, serves: [unnormalized_cases], cost: $policies.cost_act, default: true }
   - { id: route-away, channel: self, target: self, serves: [host_load_per_cpu], cost: $policies.cost_act }
   # GUARDIAN-KPI-ACT — the KPI review_slot_wait_p50 now has an action: +step on the idlest routable host inside its cores/RAM bound

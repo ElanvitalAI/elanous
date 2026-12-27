@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59004-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "PR #59004's real failure-recovery scene runs, failed structural registration is observed and retried, and only one same-head green landing is admitted."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SIX-WAY-TRIAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The real fleet walks judge proofs, take each of six ways and defer guarded work to a person."
+    }
+  }
+}

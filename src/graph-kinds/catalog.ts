@@ -141,10 +141,48 @@ export function loadNodeKindCatalog(path: string = defaultNodeKindCatalogPath())
 }
 
 let cached: { catalog: NodeKindCatalog | null; errors: string[] } | undefined;
+let cachedGroups: { path: string; groups: ReadonlyMap<string, string> } | null | undefined;
 /** The shipped catalog, read once per process. */
 export function shippedNodeKindCatalog(): { catalog: NodeKindCatalog | null; errors: string[] } {
   cached ??= loadNodeKindCatalog();
   return cached;
+}
+
+/** Lightweight kind→group map for runner KPI accounting; avoids resolving every unit graph and verb catalog at run startup. */
+export function shippedNodeKindGroups(path: string = defaultNodeKindCatalogPath()): { path: string; groups: ReadonlyMap<string, string> } | null {
+  const defaultPath = defaultNodeKindCatalogPath();
+  if (path === defaultPath && cached?.catalog) {
+    const groups = new Map<string, string>();
+    for (const row of cached.catalog.kinds) if (row.source !== 'pattern') groups.set(row.kind, row.group);
+    return { path: cached.catalog.path, groups };
+  }
+  if (path === defaultPath && cachedGroups !== undefined) return cachedGroups;
+  try {
+    if (!existsSync(path)) return null;
+    const raw: unknown = parseYaml(readFileSync(path, 'utf8'));
+    if (!isObj(raw)) return null;
+    const rawKinds: unknown[] = Array.isArray(raw.kinds) ? [...raw.kinds] : [];
+    if (raw.kind_modules !== undefined) {
+      if (!Array.isArray(raw.kind_modules) || !raw.kind_modules.length || raw.kind_modules.some((m: unknown) => typeof m !== 'string' || !/^[a-zA-Z0-9_-]+\.yaml$/.test(m))) return null;
+      for (const module of raw.kind_modules as string[]) {
+        const fragment: unknown = parseYaml(readFileSync(join(dirname(path), module), 'utf8'));
+        if (!isObj(fragment) || !Array.isArray(fragment.kinds)) return null;
+        rawKinds.push(...fragment.kinds);
+      }
+    }
+    const groups = new Map<string, string>();
+    for (const k of rawKinds) {
+      if (!isObj(k)) continue;
+      const kind = str(k.kind); const source = str(k.source); const group = str(k.group);
+      if (kind && group && source !== 'pattern') groups.set(kind, group);
+    }
+    const out = { path, groups };
+    if (path === defaultPath) cachedGroups = out;
+    return out;
+  } catch {
+    if (path === defaultPath) cachedGroups = null;
+    return null;
+  }
 }
 
 /** Full human rendering for `eln graph kinds` (one block per group). */

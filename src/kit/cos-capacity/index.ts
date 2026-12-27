@@ -170,6 +170,7 @@ function evaluateIntake(input: IntakeEvent, past: WindowState, policy: CapacityP
   } else if (!owner) {
     row.owner = 'ORG-SENSOR';
     row.reason = 'ownerless';
+    row.due = input.ref.ownerSlaMs === undefined ? undefined : now + input.ref.ownerSlaMs;
   } else if (grade.limit > 0 && input.ref.summary && policy.overBudget.includes('defer')) {
     row.decision = 'defer';
     row.due = now + HOUR;
@@ -185,7 +186,7 @@ export function intakeLedgerRow(
   now: number, policy = loadCosCapacity(),
 ): IntakeRow {
   const owner = deriveOwner(map, input);
-  const ownerSla = owner ? map.actors.get(owner)?.slaMin : undefined;
+  const ownerSla = map.actors.get(owner ?? 'ORG-SENSOR')?.slaMin;
   const evaluation = evaluateIntake({
     source: input.source === 'self-wake' ? 'wake' : input.source === 'detection' ? 'bus' : input.source,
     sender: input.sender,

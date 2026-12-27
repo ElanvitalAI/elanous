@@ -2,6 +2,7 @@
 // mission run/status with a worker-event ledger · usage --json), so the exact argv, cwd, ledger paths and JSON shapes the live
 // ports rely on are exercised without a model. The brain is the only override (opts.llm).
 import { describe, expect, test } from 'bun:test';
+import { chatScene } from '../../apps/pwa/src/components/goal/ask-here-scene.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +14,7 @@ import { handleCopilot } from '../nexus/api/copilot-route.js';
 import { loadCopilotPolicy } from './goal.js';
 import { runCopilotGoal } from './graph.js';
 import { bodySignedOut } from '../graph-runner/body-handler.js';
-import { agyRowEvents, liveCopilotPorts, presentBodies, supplyFromUsage } from './live.js';
+import { agyRowEvents, liveCopilotPorts, presentBodies, signedOutBodies, supplyFromUsage } from './live.js';
 
 const loaded = loadCopilotPolicy();
 // The outcomes of these runs are not outcomes of this computer.
@@ -77,6 +78,19 @@ describe('copilot live door', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  test('an AI program nobody is signed in to gets no work; «not known» and a failed question keep it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'copilot-signed-'));
+    try {
+      const answers = { codex: false, claude: null } as const; // null = the program did not say
+      const asked: string[] = [];
+      const signedOut = (ids: Parameters<typeof signedOutBodies>[0]) => signedOutBodies(ids, async (id) => { asked.push(id); return answers[id]; });
+      const ports = liveCopilotPorts({ policy, stateRoot: root, pathEnv: fakePath(root, ['codex', 'claude', 'agy']), signedOut });
+      expect(await ports.present!()).toEqual(['claude', 'agy', 'elanous']);
+      expect(asked.sort()).toEqual(['claude', 'codex']); // agy has no such answer
+      expect(await signedOutBodies(['codex'], async () => { throw new Error('no answer'); })).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   test('Windows: a command is a file with an extension (eln.cmd · codex.exe) — the bare name never exists there', () => {
     const root = mkdtempSync(join(tmpdir(), 'copilot-present-win-'));
     try {
@@ -124,7 +138,7 @@ await p.parseAsync(process.argv);
         writeFileSync(fake, FAKE_ELN.replaceAll('$FAKE_STATE', state)); chmodSync(fake, 0o755);
         // auto-no-elanous: the default mode on a machine with codex · claude · agy and no Elanous — Elanous is never assigned
         const pathEnv = fakePath(root, mode === 'auto-no-elanous' ? ['codex', 'claude', 'agy'] : ['eln', 'codex', 'claude', 'agy']);
-        const ports = liveCopilotPorts({ policy, stateRoot: state, eln: [fake], llm: brain, pollMs: 1, sleep: async () => undefined, pathEnv });
+        const ports = liveCopilotPorts({ policy, stateRoot: state, eln: [fake], llm: brain, pollMs: 1, sleep: async () => undefined, pathEnv, signedOut: async () => [] });
         const events: CopilotEvent[] = [];
         const out = await runCopilotGoal({ goal: 'Say hello in a file.', workdir: work, mode: mode === 'auto-no-elanous' ? 'auto' : mode }, ports, { stateRoot: state, runId: `live-${mode}`, onEvent: (x) => events.push(x) });
         expect([out.terminal, out.artifacts]).toEqual(['done', ['hello.txt']]);
@@ -182,6 +196,103 @@ await p.parseAsync(process.argv);
       await expect(ports.askHuman({ title: 't', questions: ['q'], why: 'x', aboutTheWork: true }, () => undefined)).rejects.toThrow('database is locked');
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 60_000);
+  test('Windows chat follows its own local question through an answer and resumed work', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'copilot-chat-scene-')));
+    let scene: Awaited<ReturnType<typeof chatScene>> | undefined;
+    try {
+      const state = join(root, 'state'), work = join(root, 'work'), fake = join(root, 'eln');
+      mkdirSync(state); mkdirSync(work);
+      writeFileSync(fake, FAKE_ELN.replaceAll('$FAKE_STATE', state)); chmodSync(fake, 0o755);
+      const told: string[] = [];
+      const asking = async (system: string, user: string) => {
+        const result = await brain(system);
+        if (!system.startsWith('You turn a goal')) return result;
+        told.push(user);
+        return told.length === 1 ? JSON.stringify({ ...JSON.parse(result), questions: ['When does the shop open?'] }) : result;
+      };
+      let finished!: Promise<Awaited<ReturnType<typeof runCopilotGoal>>>;
+      let notify!: () => void;
+      const question = new Promise<void>((resolve) => { notify = resolve; });
+      const run = 'copilot-chat-scene';
+      const deps = {
+        authorize: (req: Request) => req.headers.get('authorization') === 'Bearer normal-account',
+        stateRoot: state, modes: () => ['elanous'], newRunId: () => run,
+        start: (input: { runId: string; goal: string; workdir: string; mode: string }, signal: AbortSignal) => {
+          const ports = liveCopilotPorts({ policy, stateRoot: state, signal, eln: [fake], llm: asking, pollMs: 1, sleep: async () => undefined, pathEnv: fakePath(root, ['eln']), askHere: askHere(input.runId) });
+          finished = runCopilotGoal(input, ports, { stateRoot: state, runId: input.runId, signal, onEvent: (e) => { if (e.type === 'needs-you' && e.card) notify(); } });
+          return finished;
+        },
+      };
+      const route = (path: string, init: RequestInit = {}) => handleCopilot(new Request(`http://local${path}`, { ...init, headers: { ...init.headers, authorization: 'Bearer normal-account' } }), deps);
+      const client = {
+        fetchJson: async (path: string, init?: RequestInit) => { const res = await route(path, init); const body = await res.json(); if (!res.ok) throw new Error(`${res.status}: ${JSON.stringify(body)}`); return body; },
+        fetchResponse: (path: string) => route(path),
+      };
+      const started = await client.fetchJson('/v1/copilot/runs', { method: 'POST', body: JSON.stringify({ goal: 'Say hello in a file.', dir: work, mode: 'elanous' }) }) as { run: string };
+      expect(started.run).toBe(run);
+      await question;
+      scene = await chatScene(client as never, { run: started.run, goal: 'Say hello in a file.', projectId: 'normal-account-project', doneWhen: [], deliverable: '' });
+      expect(scene.text()).toContain('When does the shop open?');
+      const rejected = await route('/v1/copilot/runs/copilot-another/answer', { method: 'POST', body: JSON.stringify({ card: `ask:${run}:1`, note: 'wrong run' }) });
+      expect(rejected.status).toBe(400);
+      expect(told.length).toBe(1);
+      await scene.answer('오전 8시');
+      const out = await finished;
+      expect(told[1]).toContain('오전 8시');
+      expect(out.terminal).toBe('done');
+      expect(readFileSync(join(work, 'hello.txt'), 'utf8')).toContain('hello');
+      await scene.refresh();
+      expect(scene.text()).toContain('It is made.');
+      expect(readFileSync(join(state, 'argv.log'), 'utf8')).toContain('decisions raise');
+    } finally { await scene?.close(); rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
+  test('ELAN-ASK-RUN-824A716D-9AEE-4966-BE5A-EA751B5F8C12: a failed scene read never becomes a made result', async () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const client = {
+      fetchJson: async () => { throw new Error('network timeout'); },
+      fetchResponse: () => new Response(null, { status: 503 }),
+    };
+    let scene: Awaited<ReturnType<typeof chatScene>> | undefined;
+    try {
+      scene = await chatScene(client as never, {
+        run: 'ELAN-ASK-RUN-824A716D-9AEE-4966-BE5A-EA751B5F8C12', goal: 'Check the failed scene read',
+        projectId: 'normal-account-windows-chat', doneWhen: [], deliverable: '',
+      });
+      expect(scene.text()).toContain('Check the failed scene read');
+      await scene.refresh();
+      expect(scene.text()).not.toContain('It is made.');
+    } finally {
+      await scene?.close();
+    }
+    expect(Object.getOwnPropertyDescriptor(globalThis, 'navigator')).toEqual(before);
+  });
+  test('reopening a failed chat scene restores the original navigator each time', async () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const client = {
+      fetchJson: async () => { throw new Error('network timeout'); },
+      fetchResponse: () => new Response(null, { status: 503 }),
+    };
+    for (const run of ['first-run', 'second-run']) {
+      const scene = await chatScene(client as never, { run, goal: 'Check repeated scene', projectId: 'project', doneWhen: [], deliverable: '' });
+      try {
+        expect(scene.text()).toContain('Check repeated scene');
+        expect(scene.text()).not.toContain('It is made.');
+      } finally { await scene.close(); }
+      expect(Object.getOwnPropertyDescriptor(globalThis, 'navigator')).toEqual(before);
+    }
+  });
+  test('a scene that fails to mount restores the original navigator', async () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const client = { fetchJson: async () => ({}), fetchResponse: () => new Response() };
+    const started = { get run(): string { throw new Error('broken run'); }, goal: 'Broken', projectId: 'project', doneWhen: [], deliverable: '' };
+    try {
+      await expect(chatScene(client as never, started)).rejects.toThrow('broken run');
+      expect(Object.getOwnPropertyDescriptor(globalThis, 'navigator')).toEqual(before);
+    } finally {
+      if (before) Object.defineProperty(globalThis, 'navigator', before);
+      else Reflect.deleteProperty(globalThis, 'navigator');
+    }
+  });
   test('Elanous persists tool and progress events while the agent is still running', async () => {
     const root = mkdtempSync(join(tmpdir(), 'copilot-elanous-events-'));
     try { await verifyElanousLiveProgress(root); }

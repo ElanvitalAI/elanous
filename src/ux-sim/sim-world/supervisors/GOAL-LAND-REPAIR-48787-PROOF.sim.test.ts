@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pullRailForLanding, railLedgerRun } from '../../../cli/rail-ledger-cli.js';
 import { runGitCommand } from '../../../git-fs/runner.js';
@@ -7,7 +8,7 @@ import { decideGreenIntake } from '../../../land-graph/train/green-intake.js';
 import { installingHosts, canaryLedger } from '../../../worker/fleet-canary-ledger.js';
 
 test('a confirmed urgent landing fences the shell and hands its exact pin to the graph canary', async () => {
-  const root = mkdtempSync('/tmp/rail-landing-');
+  const root = mkdtempSync(join(tmpdir(), 'rail-landing-'));
   try {
     const git = (...args: string[]) => {
       const r = runGitCommand(root, ['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', ...args]);

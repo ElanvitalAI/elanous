@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/INTAKE-READS-ONLY-WHAT-CHANGED": {
+      "expect": "green",
+      "reason": "The production intake asks only changed keys and retries unknown answers.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

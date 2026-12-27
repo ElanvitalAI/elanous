@@ -143,13 +143,13 @@ esac`, { mode: 0o755 });
     expect(git('-C', bare, 'for-each-ref', 'refs/elanous/readiness')).toBe('');
     const probe = resourceProbes.find(s => s.includes('gate_mirror=ok'))!;
     const measure = () => run('bash', ['-c', 'R="$HOME/repo"; ' + probe]).stdout.trim();
-    expect(measure()).toBe('gate_mirror=ok');
+    expect(measure()).toContain('gate_mirror=ok');
     expect(place([fact(host, 'billing:spot', 0)], root)({ purpose: 'pregate', kind: 'pregate', candidates: [{ host }] })).toEqual([host]);
     const result = runOnRemote({ repo, host, mirror, commit, slotDir: join(root, 'slots'), argv: ['test', '-f', 'package.json'] },
       { local: run, ssh: (_, script) => run('bash', ['-c', script.replaceAll('/var/tmp', root)]) });
     expect(result).toMatchObject({ kind: 'ran', rc: 0 });
     writeFileSync(join(bare, 'hooks/pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    expect(measure()).toBe('');
+    expect(measure()).not.toContain('gate_mirror=ok');
     expect(onboard().stderr).toContain('gate mirror push verification failed');
     const broken = fact(host, 'billing:spot', 0, passed.filter(x => x !== 'gate_mirror'));
     for (const purpose of ['pregate', 'tsc', 'test-run'] as const) {

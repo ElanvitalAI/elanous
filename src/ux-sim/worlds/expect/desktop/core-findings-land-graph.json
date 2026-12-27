@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CORE-FINDINGS-LAND-GRAPH": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDINGS-LAND-GRAPH",
+      "reason": "guest.ready() without retry rejects empty-output nonzero exits immediately without permitting deployment; markerless rc 124 and signal exits (rc > 128) in landMergeLocked set guardInfra=true and stop further landing attempts in the same train."
+    }
+  }
+}

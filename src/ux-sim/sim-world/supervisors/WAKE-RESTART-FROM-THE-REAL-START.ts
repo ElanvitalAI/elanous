@@ -80,8 +80,12 @@ const scenario: SimWorldScenario = {
     const failures: string[] = [];
     // Independent roots allow the two real terminal cases to run concurrently within the scene wall cap.
     const [core, edgeResult] = await Promise.allSettled([realEntry[0]!.run(ctx), cancelled(ctx.universeRoot)]);
-    if (core.status === 'rejected' || !core.value.ok) {
-      const detail = core.status === 'rejected' ? String(core.reason).split('\n')[0] : core.value.diff.split('\n')[0];
+    if (core.status === 'rejected') {
+      const detail = String(core.reason).split('\n')[0];
+      failures.push(`C1 expected one restored wake turn through the shipped TUI; observed ${detail}`);
+      failures.push(`U1 expected the test-universe shipped TUI to restore and fire once; observed ${detail}`);
+    } else if (!core.value.ok) {
+      const detail = core.value.diff.split('\n')[0];
       failures.push(`C1 expected one restored wake turn through the shipped TUI; observed ${detail}`);
       failures.push(`U1 expected the test-universe shipped TUI to restore and fire once; observed ${detail}`);
     }

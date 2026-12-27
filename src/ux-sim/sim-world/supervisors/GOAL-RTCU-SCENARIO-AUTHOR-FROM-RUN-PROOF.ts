@@ -1,7 +1,10 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createComputerUseProvider } from '../../../graph-runner/capability-providers/computer-use.js';
+import { createComputerUseCapabilityRegistry, createComputerUseProvider } from '../../../graph-runner/capability-providers/computer-use.js';
 import type { authorComputerUseScenario } from '../../../graph-runner/capability-providers/computer-use-scenario.js';
+import { dispatchDeclaredGraphExternalEvent } from '../../../graph-runner/graph-events.js';
 import { playWeave } from '../../../graph-v2/play/play.js';
+import { surfaceRows } from '../../../rtcu/run-surfaces.js';
 import { fakeBrain } from '../graph/rtcu-capability-adapter.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -27,6 +30,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const failed = await call();
     const rejected = await createComputerUseProvider(host)({ ...source,
       input: { ...input, mode: 'drive' }, outputs: {} });
+    const graphsDir = join(root, 'graphs');
+    mkdirSync(graphsDir, { recursive: true });
+    writeFileSync(join(graphsDir, 'recipes.yaml'), '{}\n');
+    const graphPath = join(graphsDir, `${scenario.id}.yaml`);
+    writeFileSync(graphPath, scenario.yaml);
+    const eventBrain = fakeBrain();
+    eventBrain.host.supervisor = { stateRoot: root };
+    const eventDispatched = await dispatchDeclaredGraphExternalEvent(graphPath, {
+      eventId: `unexpected-screen-${ctx.seed}`,
+      type: 'unexpected-screen',
+      dedupeKey: `unexpected-screen:${ctx.seed}`,
+      at: '2026-12-25T10:00:00.000Z',
+      payload: { reason: 'unexpected-screen', targetApp: session.targetApp },
+    }, {
+      registryRoot: root,
+      stateRoot: root,
+      runRoot: root,
+      weaveSignalDirs: false,
+      graphRunOptions: { quiet: true, deps: { capabilityProviders: createComputerUseCapabilityRegistry(eventBrain.host) } },
+    });
+    const eventScreenNode = eventDispatched.disposition === 'started'
+      ? eventDispatched.state?.nodes[0]
+      : undefined;
+    const eventPlanRow = eventDispatched.disposition === 'started'
+      ? surfaceRows(root, eventDispatched.runId).find(r => r.surface === 'screen' && r.part === eventScreenNode?.nodeId && r.what === 'done')
+      : undefined;
+    const rawEventNodeOutput = eventScreenNode?.output;
+    const parsedEventNodeOutput = typeof rawEventNodeOutput === 'string'
+      ? JSON.parse(rawEventNodeOutput) as Record<string, unknown>
+      : (rawEventNodeOutput ?? {}) as Record<string, unknown>;
+    const eventScreenOutput = (parsedEventNodeOutput.result ?? parsedEventNodeOutput.evidence ?? parsedEventNodeOutput) as Record<string, unknown>;
     const checks = {
       completed: result.outcome === 'done',
       source: JSON.stringify(scenario.source) === JSON.stringify(source),
@@ -39,6 +73,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       failed: failed.outcome === 'failed' && !('scenario' in (failed.result as object)),
       rejected: rejected.outcome === 'rejected' && !('scenario' in (rejected.result as object)),
       credential: !JSON.stringify(scenario).includes(host.gateway.key),
+      unexpectedScreen: eventDispatched.disposition === 'started'
+        && eventDispatched.state?.status === 'done'
+        && Boolean(eventPlanRow)
+        && eventScreenOutput.mode === 'dry-run'
+        && eventBrain.calls.filter(c => c.name === 'freefall_act').length === 0,
     };
     ctx.recorder.event('rtcu.scenario.authored', { id: scenario.id, checks });
     // Process lifecycle edges are n/a: authoring is in-process and spawns no children.

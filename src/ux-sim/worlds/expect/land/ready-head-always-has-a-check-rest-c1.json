@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/READY-HEAD-ALWAYS-HAS-A-CHECK-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The real land tick asks once for a moved head on the first look and keeps the existing no-receipt supply."
+    }
+  }
+}

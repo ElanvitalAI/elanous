@@ -98,7 +98,7 @@ describe('buildAgentMessages', () => {
   test('no prefix: system = definition.systemPrompt verbatim', () => {
     const msgs = buildAgentMessages(simpleDefinition(), 'hi');
     expect(msgs).toHaveLength(2);
-    expect(msgs[0]).toEqual({ role: 'system', content: 'You are a test agent.' });
+    expect(msgs[0]).toEqual({ role: 'system', content: 'You are a test agent.\n\nCorrections from your parent may arrive mid-run as user messages headed «[correction from parent · the latest instruction wins]». When one arrives, the latest instruction wins: adjust the remaining work to it instead of finishing the old plan.' });
     expect(msgs[1]).toEqual({ role: 'user', content: 'hi' });
   });
 
@@ -108,7 +108,7 @@ describe('buildAgentMessages', () => {
       'query',
       'PARENT_CONTEXT',
     );
-    expect(msgs[0]!.content).toBe('PARENT_CONTEXT\n\npersona-A');
+    expect(msgs[0]!.content).toBe('PARENT_CONTEXT\n\npersona-A\n\nCorrections from your parent may arrive mid-run as user messages headed «[correction from parent · the latest instruction wins]». When one arrives, the latest instruction wins: adjust the remaining work to it instead of finishing the old plan.');
   });
 });
 

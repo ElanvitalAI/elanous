@@ -36,6 +36,11 @@ export interface GateEnvDeficitInput {
     readonly unknownReason?: string;
     readonly childResponsibility?: string;
   };
+  /** Optional peer-host parity fact: a spot-only failure where a fixed peer passed the same head. */
+  readonly hostParity?: {
+    readonly hostKind: 'spot' | 'fixed';
+    readonly peerPassed?: boolean;
+  };
 }
 
 /** unknownReason 중 «다시 재면 풀릴 수 있는» 것만. */
@@ -71,6 +76,9 @@ export function classifyGateEnvDeficit(gate: GateEnvDeficitInput): GateEnvDefici
   }
   if (facts?.unknownReason !== undefined && RETRYABLE_UNKNOWN_REASONS.has(facts.unknownReason)) {
     return { envDeficit: true, kind: facts.unknownReason as GateEnvDeficitKind };
+  }
+  if (gate.hostParity?.hostKind === 'spot' && gate.hostParity.peerPassed === true) {
+    return { envDeficit: true, kind: 'infrastructure-failure' };
   }
   const log = gate.log ?? '';
   for (const [kind, pattern] of LOG_PATTERNS) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/CORE-FINDINGS-ELS-REST-C2": {
+      "expect": "green",
+      "reason": "Fleet tier selection and existing ELS Git labels remain correct.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

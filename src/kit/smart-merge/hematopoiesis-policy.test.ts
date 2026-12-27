@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test';
+import { oldFormText } from '../../graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { loadHematopoiesisPolicy } from './index.js';
 
-const source = readFileSync(new URL('../../../graphs/elans/hematopoiesis.yaml', import.meta.url), 'utf8');
+const source = oldFormText(readFileSync(new URL('../../../graphs/elans/hematopoiesis.yaml', import.meta.url), 'utf8'), fileURLToPath(new URL('../../../graphs/elans/hematopoiesis.yaml', import.meta.url)));
 
 const loadText = (text: string) => {
   const dir = mkdtempSync(join(tmpdir(), 'hematopoiesis-policy-'));

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/EVERY-ASIDE-ABILITY-HAS-OURS-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "cell": "EVERY-ASIDE-ABILITY-HAS-OURS-REST-E1",
+      "reason": "Real registerDesktopVerbs entry point accepts valid aside ability rows and refuses any row naming a command the application does not provide, identifying the offending row by name."
+    }
+  }
+}

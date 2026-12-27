@@ -43,7 +43,9 @@ test('TC receives the ranked agenda and routes decisions through LAND and RECOVE
       runBash:async (command,opts) => {
         expect(command).toContain('flow-council/node.ts');
         const ctx = JSON.parse(readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!,'utf8'));
-        const result = ctx.nodeInput.operation === 'gather' ? gather(root,now,{map,version:null,unmeasured:[]}) : runFlowNode(ctx,now);
+        const result = ctx.nodeInput.operation === 'gather' ? gather(root,now,{map,version:null,unmeasured:[]}) : await runFlowNode(ctx,now,undefined,undefined,undefined,undefined,
+          { listPrs:async () => { throw Error('inventory unavailable'); }, prNow:async () => null,
+            git:() => ({status:1,stdout:'',stderr:'git unavailable'}), post:() => {} });
         return {stdout:JSON.stringify(result),stderr:'',exitCode:0};
       },
       callLLM:async prompt => {

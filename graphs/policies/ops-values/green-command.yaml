@@ -1,0 +1,49 @@
+keys:
+  green-command.yaml#width: { type: int, min: 0, max: 16, owner: OP, reach: headquarters, wider: up }   # GREEN-COMMAND: 0 = stop
+  green-command.yaml#steps.*.chunks: { type: int, min: 1, max: 16, owner: OP, reach: headquarters }
+  green-command.yaml#steps.*.cells: { type: int, min: 1, max: 40, owner: OP, reach: headquarters }
+  green-command.yaml#steps.*.sample: { type: int, min: 1, max: 1000, owner: OP, reach: headquarters }
+  green-command.yaml#steps.*.captain_share: { type: number, min: 0, max: 1, owner: OP, reach: headquarters }
+  green-command.yaml#steps.*.all_share: { type: number, min: 0, max: 1, owner: OP, reach: headquarters }
+  green-command.yaml#share: { type: number, min: 0.5, max: 1, owner: OP, reach: headquarters }
+  green-command.yaml#hq_load: { type: number, min: 1, max: 100, owner: OP, reach: headquarters }
+  green-command.yaml#hour_usd: { type: money, currency: USD, min: 0, max: 25, owner: OP, reach: headquarters }
+  green-command.yaml#day_usd: { type: money, currency: USD, min: 0, max: 400, owner: OP, reach: headquarters }
+  green-command.yaml#door_concurrency: { type: int, min: 1, max: 4, owner: OP, reach: headquarters }
+  green-command.yaml#door_attempts: { type: int, min: 1, max: 10, owner: OP, reach: headquarters }
+  green-command.yaml#door_min: { type: int, min: 5, max: 240, owner: OP, reach: headquarters }
+  green-command.yaml#door_cells: { type: int, min: 1, max: 40, owner: OP, reach: headquarters }
+  green-command.yaml#plan_min: { type: int, min: 1, max: 120, owner: OP, reach: headquarters }
+  green-command.yaml#prs_min: { type: int, min: 5, max: 1440, owner: OP, reach: headquarters }
+  green-command.yaml#prove_cells: { type: int, min: 1, max: 40, owner: OP, reach: headquarters }
+  green-command.yaml#prove_hq_load: { type: number, min: 1, max: 200, owner: OP, reach: headquarters }
+  green-command.yaml#prove_cell_min: { type: int, min: 1, max: 60, owner: OP, reach: headquarters }
+  green-command.yaml#prove_door_min: { type: int, min: 5, max: 240, owner: OP, reach: headquarters }
+  green-command.yaml#prove_host_rest_min: { type: int, min: 1, max: 60, owner: OP, reach: headquarters }
+  green-command.yaml#readers: { type: int, min: 0, max: 32, owner: OP, reach: headquarters, wider: up }   # 0 = no reading from here
+  green-command.yaml#read_min: { type: int, min: 1, max: 120, owner: OP, reach: headquarters }
+  green-command.yaml#verify_attempts: { type: int, min: 1, max: 10, owner: OP, reach: headquarters }
+  green-command.yaml#aside_hours: { type: int, min: 1, max: 168, owner: OP, reach: headquarters }
+  green-command.yaml#stock_low: { type: int, min: 1, max: 2000, owner: OP, reach: headquarters }
+  green-command.yaml#stock_high: { type: int, min: 1, max: 5000, owner: OP, reach: headquarters }
+  green-command.yaml#prepare_places: { type: int, min: 0, max: 32, owner: OP, reach: headquarters, wider: up }   # 0 = nobody prepares
+  green-command.yaml#prepare_cells: { type: int, min: 1, max: 20, owner: OP, reach: headquarters }
+  green-command.yaml#prepare_turns: { type: int, min: 1, max: 10, owner: OP, reach: headquarters }
+  green-command.yaml#prepare_min: { type: int, min: 5, max: 480, owner: OP, reach: headquarters }
+  green-command.yaml#prepare_result_min: { type: int, min: 30, max: 4320, owner: OP, reach: headquarters }
+  green-command.yaml#break_proposals_hour: { type: int, min: 1, max: 40, owner: OP, reach: headquarters }
+  green-command.yaml#triage_dodge: { type: number, min: 0, max: 1, owner: OP, reach: headquarters }
+  green-command.yaml#triage_dodge_looks: { type: int, min: 1, max: 200, owner: OP, reach: headquarters }
+  green-command.yaml#triage_second_every: { type: int, min: 1, max: 200, owner: OP, reach: headquarters }
+  green-command.yaml#triage_differ: { type: number, min: 0, max: 1, owner: OP, reach: headquarters }
+  green-command.yaml#triage_differ_reads: { type: int, min: 1, max: 100, owner: OP, reach: headquarters }
+  green-command.yaml#triage_wait_min: { type: int, min: 1, max: 60, owner: OP, reach: headquarters }
+  green-command.yaml#hands_goals: { type: int, min: 0, max: 200, owner: OP, reach: headquarters }
+  green-command.yaml#hands_round: { type: int, min: 1, max: 50, owner: OP, reach: headquarters }
+  green-command.yaml#hands_cells: { type: int, min: 1, max: 20, owner: OP, reach: headquarters }
+  green-command.yaml#hands_shared: { type: int, min: 2, max: 50, owner: OP, reach: headquarters }
+  green-command.yaml#hands_goal_min: { type: int, min: 10, max: 240, owner: OP, reach: headquarters }
+  green-command.yaml#hands_door_min: { type: int, min: 5, max: 240, owner: OP, reach: headquarters }
+  green-command.yaml#hands_land_hours: { type: int, min: 1, max: 240, owner: OP, reach: headquarters }
+  green-command.yaml#hands_read_first: { type: int, min: 0, max: 1000, owner: OP, reach: headquarters }
+  green-command.yaml#hands_read: { type: int, min: 0, max: 1000, owner: OP, reach: headquarters }

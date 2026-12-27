@@ -116,7 +116,7 @@ test('outside recovery window answers 410 recover-expired without polling Meshy'
   expect(f.meshy.calls.polls).toBe(polls);
 });
 
-test('a stopped Meshy run leaves detail stopped and zero recovery records', async () => {
+test('a stopped paid Meshy run keeps its task id and recovery record', async () => {
   const f = fixture = gen3dRecoveryFixture();
   const meshy = fakeMeshy({ key: FAKE_MESHY_KEY, finish: 'never', pollsUntilDone: 1 });
   let clock = f.now();
@@ -135,10 +135,10 @@ test('a stopped Meshy run leaves detail stopped and zero recovery records', asyn
     signal: ac.signal,
     input: f.input,
   });
-  expect(direct).toMatchObject({ ok: false, detail: 'stopped', costMicros: f.price });
-  expect(direct.output.requestId).toBeUndefined();
+  expect(direct).toMatchObject({ ok: false, detail: 'poll-timeout', costMicros: f.price });
+  expect(direct.output.requestId).toBe('0193a1b2-task-0001');
 
-  // Also verify through makeGrantRelay: a stopped adapter outcome persists no recovery row.
+  // The relay persists the paid task for recovery.
   const ac2 = new AbortController();
   const relayMeshy = fakeMeshy({ key: FAKE_MESHY_KEY, finish: 'never', pollsUntilDone: 1 });
   const stopAdapter = meshyAdapter({
@@ -170,15 +170,15 @@ test('a stopped Meshy run leaves detail stopped and zero recovery records', asyn
   }));
   const body = await res.json() as { request_id?: string; error?: { message?: string } };
   expect(res.status).toBe(502);
-  expect(body.error?.message).toBe('stopped');
-  expect(body.request_id).toBeUndefined();
-  expect(f.store.db.query('SELECT request_id, recover_state FROM compute_grant_ledger WHERE recover_state IS NOT NULL').all()).toEqual([]);
+  expect(body.error?.message).toBe('poll-timeout');
+  expect(body.request_id).toBe('0193a1b2-task-0001');
+  expect(f.store.db.query('SELECT request_id, recover_state FROM compute_grant_ledger WHERE recover_state IS NOT NULL').all()).toEqual([{ request_id: '0193a1b2-task-0001', recover_state: 'open' }]);
   const rec = await stopRelay.handle(new Request('https://relay.test/v1/grant/recover', {
     method: 'POST',
     headers: { authorization: `Bearer ${f.owner.token}` },
     body: JSON.stringify({ request_id: '0193a1b2-task-0001' }),
   }));
-  expect(rec.status).toBe(404);
+  expect(rec.status).toBe(202);
 });
 
 test('transient 429 and 503 during Meshy resume leave recovery open and succeed next at zero added cost', async () => {
@@ -282,4 +282,22 @@ test('a wrong quality value in the policy is refused at load, not at the paid ca
   const job = { provider: 'meshy', meshy_task: 'image-to-3d', image: 'meshy-7.5', max_seconds: 60, usd_per_run: 0.6, output_fields: ['taskId'] };
   expect(() => parseGrantPolicy({ jobs: { photo: { ...job, meshy_texture_resolution: '16k' } } })).toThrow('meshy_texture_resolution');
   expect(() => parseGrantPolicy({ jobs: { photo: { ...job, meshy_pbr: 'yes' } } })).toThrow('meshy_pbr');
+});
+
+test('404 recovery refusal codes are preserved through recoverGen3dOnSeat and runner-seat while 404 not-found falls through', async () => {
+  const f = fixture = gen3dRecoveryFixture();
+  const foreign = { ...f.owner, seat: 'foreign-seat', token: 'foreign-token' };
+  const seatsPath = join(f.root, 'seats.json');
+  writeFileSync(seatsPath, JSON.stringify({ seats: [foreign, f.owner] }));
+  for (const code of ['recover-exhausted', 'recover-unsupported', 'recover-expired', 'recover-failed', 'recover-future']) {
+    const fetch404: typeof fetch = Object.assign(async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const auth = new Headers(init?.headers).get('authorization');
+      if (auth === `Bearer ${foreign.token}`) return Response.json({ error: { code: 'not-found' } }, { status: 404 });
+      return Response.json({ error: { code } }, { status: 404 });
+    }, { preconnect: fetch.preconnect });
+    const clientResult = await recoverGen3dOnSeat({ seatsPath, requestId: '0193a1b2-task-0001', outDir: f.root, fetch: fetch404 });
+    expect(clientResult).toEqual({ ok: false, refusal: code, requestId: '0193a1b2-task-0001' });
+    const runner = createSeatGen3dRunner({ seatsPath, fetch: fetch404 });
+    expect(await runner.recover({ requestId: '0193a1b2-task-0001', outDir: f.root })).toEqual({ refused: code, request_id: '0193a1b2-task-0001' });
+  }
 });

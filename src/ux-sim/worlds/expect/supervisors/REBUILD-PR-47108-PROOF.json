@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-47108-PROOF": {
+      "expect": "green",
+      "reason": "PR #47108 rebuild: existing checklist ID rename boundary proof",
+      "greenSince": "REBUILD-PR-47108-PROOF"
+    }
+  }
+}

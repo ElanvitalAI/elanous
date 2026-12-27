@@ -38,7 +38,7 @@ async function replay() {
   assert.equal(w.free(), 181 * GB); assert.equal(w.rows.length, 5);
   assert.equal(w.calls.filter(c => c.startsWith('remove:')).length, 60);
   assert(w.calls.every(c => !c.startsWith('remove:live')));
-  assert(w.calls.includes('tick:' + JSON.stringify({ freedBytes: 180 * GB, orphans: 60, evictions: 0, refusals: 0 })));
+  assert(w.calls.includes('tick:' + JSON.stringify({ freedBytes: 180 * GB, orphans: 60, evictions: 0, refusals: 0, removed: Array.from({ length: 60 }, (_, i) => 'pad-' + i) })));
 }
 async function hostLoss() {
   const w = world(); w.row('mounted', { mounts: ['/mount'] }); w.row('corrupt'); w.break('corrupt');

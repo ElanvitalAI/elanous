@@ -1,5 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: MEMBER-DEVICE-BIND
-    module: src/ux-sim/sim-world/supervisors/member-device-bind.ts

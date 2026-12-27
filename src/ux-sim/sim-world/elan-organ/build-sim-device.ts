@@ -33,4 +33,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       [['assignments'], ['features'], ['release_schedules']]);
     return { ok: true };
   },
+}, {
+  id: 'ELAN-ORGAN-BUILD-SIM-DEVICE',
+  title: 'Build the isolated release ledger device for organ ticks',
+  devices: ['elan-organ'],
+  async run(ctx) {
+    const db = ctx.device<Database>('elan-organ');
+    const actual = db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").values();
+    const expected = [['assignments'], ['features'], ['release_schedules']];
+    return JSON.stringify(actual) === JSON.stringify(expected) ? { ok: true } : { ok: false, diff: `Organ ledger tables missing: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(actual)}` };
+  },
 }];

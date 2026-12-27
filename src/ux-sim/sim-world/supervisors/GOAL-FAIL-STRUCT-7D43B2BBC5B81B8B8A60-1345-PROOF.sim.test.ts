@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { sceneModule, simWorldScenes } from '../../../kit/requirement-judge/sim-evidence.js';
-import type { SimWorldScenarioContext } from '../types.js';
+import { createSimWorldRecorder } from '../recorder.js';
+import { productReader } from '../product-files.js';
 import { simWorldScenarios } from './GOAL-FAIL-STRUCT-7D43B2BBC5B81B8B8A60-1345-PROOF.js';
 
 const id = 'GOAL-FAIL-STRUCT-7D43B2BBC5B81B8B8A60-1345-PROOF';
@@ -24,10 +25,11 @@ test('GOAL-FAIL-STRUCT-7D43B2BBC5B81B8B8A60-1345-PROOF scene is green on 5 seeds
     try {
       const events: Array<{ name: string; data: unknown }> = [];
       const recorder = {
+        ...createSimWorldRecorder({ dir: root, world: 'supervisors', scenario: id, engine: 'legacy', seed }),
         event(name: string, data: unknown) {
           events.push({ name, data });
         },
-      } as unknown as SimWorldScenarioContext['recorder'];
+      };
       const out = await simWorldScenarios[0]!.run({
         world: 'supervisors',
         scenarioId: id,
@@ -36,6 +38,7 @@ test('GOAL-FAIL-STRUCT-7D43B2BBC5B81B8B8A60-1345-PROOF scene is green on 5 seeds
         universeRoot: root,
         random: () => 0.5,
         device: () => { throw new Error('unused'); },
+        readProduct: productReader(join(import.meta.dir, '../../../..'), recorder, new Set()),
         recorder,
       });
       expect(out).toEqual({ ok: true });

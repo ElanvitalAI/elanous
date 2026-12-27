@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/STRIP-CELL-SHOWS-TEXT": {
+      "expect": "green",
+      "reason": "Side terminal cells translate their ghostty-screen canvas by --term-empty-below so fresh shell prompts are visible, and reset to 0px when the screen fills.",
+      "greenSince": "2026-12-25 SCENE-WRITE-STRIP-CELL-SHOWS-TEXT"
+    }
+  }
+}

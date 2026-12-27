@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { runAgentMission, setAgentMissionTimingForTest } from './driver.js';
 import { emitPtyDecision } from './pty-decision.js';
 import { startPty } from '../pty-shell/registry.js';
+import { useSignedInCodexAccount } from './codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 test('real PTY 429 and exited child cannot turn existing artifact into a commit', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mission-screen-429-'));

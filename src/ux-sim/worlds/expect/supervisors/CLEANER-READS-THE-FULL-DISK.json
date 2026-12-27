@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLEANER-READS-THE-FULL-DISK": {
+      "expect": "green",
+      "reason": "The cleaner and guardian measure each relevant disk.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

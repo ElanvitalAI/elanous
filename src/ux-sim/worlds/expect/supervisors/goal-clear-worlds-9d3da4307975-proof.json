@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-WORLDS-9D3DA4307975-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "CLEAR-WORLDS-9D3DA4307975: webchat-grounding worlds pack passes in test universe (6/6 rows green) and fleet-conductor keeps retry capsule pinned and harvests PR."
+    }
+  }
+}

@@ -3,15 +3,21 @@
 # and the diff stats: 1–2 English sentences ⊕ one class per finding. Run per FAIL by src/land-graph/review-waiver.ts draftAiReason()
 # (the land graph's waive / escalate steps and the break-glass CLI share it) with the brain from
 # graphs/policies/review-waiver-delegation.yaml `ai` (model · timeout). A failed or late draft uses the template reason.
-graph_id: land-review-waiver-reason
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: land-review-waiver-reason
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair] }
-entry_node: draft
-terminal_nodes: [done, failed]
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ repair ] }
+entry: draft
+terminal: [ done, failed ]
 nodes:
-  - { node_id: draft, kind: prompt, recipe: 'prompt:review-waiver-reason', max_visits: 1, contract: { inputs: [findings, rationale, diff_stats], tools: none, outputs: [reason, classes, outcome] } }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: draft, type: prompt, recipe: 'prompt:review-waiver-reason', max_visits: 1, contract: { inputs: [ findings, rationale, diff_stats ], tools: none, outputs: [ reason, classes, outcome ] } }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: draft, on: outcome, map: { ok: done, fail: failed } }

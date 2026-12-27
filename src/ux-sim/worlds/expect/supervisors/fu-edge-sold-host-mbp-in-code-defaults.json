@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-SOLD-HOST-MBP-IN-CODE-DEFAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Code default host lists and resolveFacts fallback contain no mbp, host-literals-new passes, and SOLD-HOST-MBP-IN-CODE-DEFAULTS host selection behavior remains intact."
+    }
+  }
+}

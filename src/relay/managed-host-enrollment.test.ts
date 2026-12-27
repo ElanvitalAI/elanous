@@ -556,13 +556,9 @@ describe("RELAY-MANAGED-HOST-ENROLLMENT (TC #75136)", () => {
     const first = relay.enrollManagedHost(validReq);
     expect(first.ok).toBe(true);
 
-    // Replaying exact same nonce -> 409
+    // An identical live retry is idempotent and keeps the host connection.
     const replay = relay.enrollManagedHost(validReq);
-    expect(replay.ok).toBe(false);
-    if (!replay.ok) {
-      expect(replay.code).toBe("nonce-replayed");
-      expect(replay.status).toBe(409);
-    }
+    expect(replay).toEqual(first);
 
     // Same owner enrolling second app on same host with fresh nonce -> succeeds
     const secondApp = relay.enrollManagedHost(

@@ -1,8 +1,8 @@
 // Evidence over the actual direct-land graph node bodies and receipt-identity, using a local synthetic git history.
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { parse } from 'yaml';
 import { FAST_CHECKS } from '../../../land-graph/train/fast-lane.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -32,7 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(join(runDir, 'main'), main);
     const receipt = join(ctx.universeRoot, 'receipt.json');
     const saveReceipt = (head: string) => writeFileSync(receipt, JSON.stringify({ status: 'passed', epoch: Math.floor(Date.now() / 1000), main: base, prs: { '42': head } }));
-    const doc = parse(readFileSync(join(runtime, 'graphs/ops/direct-land.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; input?: { run?: string } }>; edges: Array<{ from: string; map: Record<string, string> }> };
+    const doc = readGraphFile(join(runtime, 'graphs/ops/direct-land.yaml')) as { nodes: Array<{ node_id: string; input?: { run?: string } }>; edges: Array<{ from: string; map: Record<string, string> }> };
     const node = (id: string, head: string) => {
       const body = doc.nodes.find(n => n.node_id === id)?.input?.run;
       if (!body) throw new Error(`missing node ${id}`);
@@ -76,7 +76,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(join(repo, 'base.md'), 'base\n'); writeFileSync(join(repo, 'change.md'), 'one\n\n\n\n\nlast\n'); git('add', '.'); git('commit', '-qm', 'base');
     const checked = git('rev-parse', 'HEAD'), head = commit(checked, 'change.md', 'two\n\n\n\n\nlast\n');
     const elsewhere = commit(checked, 'other.md', 'other\n'), touched = commit(checked, 'change.md', 'one\n\n\n\n\nmain\n'), foreign = commit(head, 'x.md', 'x\n');
-    const doc = parse(readFileSync(join(runtime, 'graphs/ops/direct-land.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; input?: { run?: string } }> };
+    const doc = readGraphFile(join(runtime, 'graphs/ops/direct-land.yaml')) as { nodes: Array<{ node_id: string; input?: { run?: string } }> };
     const guardId = 'batch-receipt', body = doc.nodes.find(n => n.node_id === guardId)!.input!.run!;
     /** The graph node itself on `main`, with the receipt of a check that passed on `on`. */
     const guard = (name: string, main: string, on = checked, forHead = head, ageSec = 0) => {

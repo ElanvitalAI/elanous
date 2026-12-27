@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WEAVE-TESTS-BRIEF-CONTEXT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 ELAN-ASK-RUN-2C9A6CB5-2296-494B-8BED-6C9C91059466-4",
+      "reason": "The focused job tests check the installed graph and its Weave form."
+    }
+  }
+}

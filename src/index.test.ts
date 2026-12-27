@@ -155,7 +155,7 @@ describe('know CLI entry', () => {
 
   test('index registers resource status next to loop without changing their existing commands', () => {
     const names = program.commands.map(command => command.name());
-    expect(names.slice(names.indexOf('loop'), names.indexOf('resource') + 1)).toEqual(['loop', 'def', 'land', 'land-graph', 'resource']);
+    expect(names.slice(names.indexOf('loop'), names.indexOf('resource') + 1)).toEqual(['loop', 'def', 'land', 'land-graph', 'win', 'resource']);
     expect(program.commands.find(command => command.name() === 'resource')?.commands.map(command => command.name())).toEqual(['optimize', 'steward-pregate', 'goal-line', 'status']);
   });
 
@@ -4626,6 +4626,8 @@ describe('harness orchestrate canonical entrance capability', () => {
     'stop',
     'trajectory',
     'terminals-purge',
+    // 🚩 함대 골의 «급함» 표시 — `harness urgent <goal>`(URGENT-IS-A-RULE-NOT-AN-ASK).
+    'urgent',
     'verify-url',
     'worktree',
     'worktrees',

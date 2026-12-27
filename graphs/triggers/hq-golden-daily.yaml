@@ -1,20 +1,23 @@
-graph_id: hq-golden-daily
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hq-golden-daily
+  version: 1.0.0
+  layer: flow
+  purpose: 본부 골든 이미지 하루 1회 — 05:10 · 빌더 VM → 설치본 sha → sanitize → 이미지 · 보존 N · 잔재 0
+cap: L3
 # DR-GOLDEN-IMAGE (0.4.14 · P0 · 대표 12-13 11:2x «사무실 본부 둘 다 장애 시 2시간 안에 GCP 클라우드 본부 · 골드 이미지 하루 1번»).
 # KPI-OWNERS: graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
 # Observed 12-13: the only HQ golden image was 12 days old · graphs/policies/guardian-daily-golden.yaml had no reader · the old
 # «bake from the running HQ VM» path lost its source when the cloud HQ VM was deleted (12-06). This graph bakes from the latest
 # family image instead (builder VM → rail-installed sha → sanitize → stop → image → builder deleted), so no VM has to stay alive.
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: 본부 골든 이미지 하루 1회 — 05:10 · 빌더 VM → 설치본 sha → sanitize → 이미지 · 보존 N · 잔재 0
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Daily 05:10 KST (after the 04:40 full backup, before the 06:00 release): scripts/dr/hq-golden-bake.sh --apply --boot-test --refresh-warm.
-    Promote only after the boot canary passes. Stage a separate disk and require tailnet join, host preparation
-    and a successful startup decision pull before replacing the stopped standby disk. Report failures to the owner.
+    Daily 05:10 KST (after the 04:40 full backup, before the 06:00 release): scripts/dr/hq-golden-bake.sh --apply --boot-test --refresh-warm. Promote only after the boot canary passes. Stage a separate disk and require tailnet join, host preparation and a successful startup decision pull before replacing the stopped standby disk. Report failures to the owner.
   owner: GUARDIAN
   trigger:
     cron: '10 5 * * *'
@@ -24,12 +27,12 @@ loop:
   failure:
     goal_deadline_min: 75
     max_attempts: 1
-    backoff_sec: [300]
-entry_node: bake
-terminal_nodes: [done, failed]
+    backoff_sec: [ 300 ]
+entry: bake
+terminal: [ done, failed ]
 nodes:
-  - { node_id: bake, kind: agent, recipe: 'cmd:hq-golden-bake', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: bake, type: agent, recipe: 'cmd:hq-golden-bake', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: bake, on: outcome, map: { ok: done, fail: failed, error: failed } }

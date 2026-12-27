@@ -73,6 +73,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!ready || probes.join() !== 'spot-a' || readlinkSync(link) !== source) {
       return { ok: false, reason: 'Expected a single successful probe through the original symlink', diff: JSON.stringify({ ready, probes }) };
     }
+    // An unreachable SSH host is not an empty checkout: never try to repair it.
+    const unreachableCommands: string[] = [];
+    const unreachable = liveBatchRemote(origin, policy.pollMs, {
+      exec: (argv) => {
+        unreachableCommands.push(argv.at(-1)!);
+        return spawn(process.execPath, ['-e', 'process.exit(255)'], { cwd: root, env });
+      },
+    });
+    const unreachableReady = await unreachable.ready('spot-unreachable');
+    ctx.recorder.event('batch.unreachable', { ready: unreachableReady, calls: unreachableCommands.length });
+    if (unreachableReady !== false || unreachableCommands.length !== 1) {
+      return { ok: false, reason: 'Unreachable host must not trigger checkout preparation', diff: JSON.stringify({ unreachableReady, calls: unreachableCommands.length }) };
+    }
     return { ok: true };
   },
 }];

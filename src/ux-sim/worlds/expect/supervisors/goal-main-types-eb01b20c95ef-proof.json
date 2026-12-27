@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-EB01B20C95EF-PROOF": {
+      "expect": "green",
+      "reason": "Each reported diagnostic is independently absent and the real receipt collector path passes.",
+      "greenSince": "MAIN-TYPES-EB01B20C95EF"
+    }
+  }
+}

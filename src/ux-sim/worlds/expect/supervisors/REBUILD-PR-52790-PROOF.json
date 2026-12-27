@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-52790-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-52790-PROOF",
+      "reason": "PR-LEAD dispatches a protected read-only seat for parked PRs when the implementation fleet has no room, and stale moved-head verdicts are not applied."
+    }
+  }
+}

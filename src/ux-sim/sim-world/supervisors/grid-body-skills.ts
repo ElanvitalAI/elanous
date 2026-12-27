@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { captainHere } from '../../../kit/grid/captain-live.js';
+import { checkSkillPins, resolveSkillPins } from '../../../kit/grid/skills.js';
 import { goalOfJob } from '../../../kit/grid/carry.js';
 import { envelopeId, type WorkEnvelope } from '../../../kit/grid/envelope.js';
 import { chunkOf } from '../fleet/grid-borrows.js';
@@ -58,6 +59,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const bad = envelope({ skills: [{ ...real, sha256: 'a'.repeat(64) }] }), mixed = await run('mixed', there, [bad, plain]);
     assert.deepEqual(mixed.goals.map(g => [g.includes(envelopeId(plain)), g.includes(envelopeId(bad))]), [[true, false]]);
     assert.match(mixed.why(bad), /refused before it started/u); assert.doesNotMatch(mixed.why(plain), /refused before it started/u);
+    const reversed = await run('mixed-reversed', there, [plain, bad]);
+    assert.deepEqual(reversed.goals.map(g => [g.includes(envelopeId(plain)), g.includes(envelopeId(bad))]), [[true, false]]);
+    assert.match(reversed.why(bad), /hash does not match/u);
+    assert.doesNotMatch(reversed.why(plain), /refused before it started/u);
+    const validMixed = await run('mixed-valid', there, [first, plain]);
+    assert.deepEqual(validMixed.goals.map(g => [g.includes(envelopeId(first)), g.includes(envelopeId(plain)), g.includes(lines(TEXT).join(''))]), [[true, true, true]]);
     // Two skills that are too long together, on the same file: two bodies, each with its own.
     const half = (mark: string): string => mark.repeat(40_000), one = envelope({ skills: [pinOf('demo', half('a'))] }), other = envelope({ skills: [pinOf('other', half('b'))], do: 'The second piece on src/list.ts.' });
     const two = await run('two', put({ 'plugin.json': manifest(['demo', 'other']), 'skills/demo/SKILL.md': half('a'), 'skills/other/SKILL.md': half('b') }), [one, other]);
@@ -128,6 +135,44 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('held', { asked, done: end.done });
     assert.deepEqual(asked, [{ does: 'a+c', base: head }], 'two bodies go on side by side from the commit of the finished piece');
     assert.deepEqual(['x', 'y'].map(f => git(repo, 'show', `refs/heads/grid/held:src/${f}.ts`)), ['x: by b and a', 'y: by b and c'], JSON.stringify(end.left).slice(0, 400));
+    return { ok: true as const };
+  },
+}, {
+  id: 'GRID-BODY-SKILLS-ORIGINAL', title: 'A body refuses skills it cannot safely load',
+  async run(ctx) {
+    const dir = join(ctx.universeRoot, 'chunk'), repo = join(ctx.universeRoot, 'repo'), plugin = join(repo, 'plugins', 'demo');
+    mkdirSync(join(plugin, 'skills', 'demo'), { recursive: true }); mkdirSync(dir, { recursive: true });
+    writeFileSync(join(plugin, 'plugin.json'), JSON.stringify({ version: '1.2.3', contributes: { skills: [{ id: 'demo', path: './skills/demo/SKILL.md' }] } }));
+    writeFileSync(join(plugin, 'skills', 'demo', 'SKILL.md'), 'hello\n');
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+    git('init', '-q', '-b', 'main');
+    const pin = { name: 'demo', version: '1.2.3', sha256: '5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03' };
+    assert.equal(checkSkillPins(repo, [pin]), null);
+    const snapshot = resolveSkillPins(repo, [pin]);
+    if (!snapshot.ok) throw new Error(snapshot.reason);
+    writeFileSync(join(plugin, 'skills', 'demo', 'SKILL.md'), 'changed\n');
+    assert.equal(snapshot.skills[0]?.bytes.toString('utf8'), 'hello\n', 'the validated bytes survive a source change');
+    assert.equal(checkSkillPins(repo, [{ ...pin, version: '1.2.4' }]), 'skill demo version does not match');
+    writeFileSync(join(plugin, 'skills', 'demo', 'SKILL.md'), 'hello\n');
+    writeFileSync(join(plugin, 'plugin.json'), JSON.stringify({ version: '1.2.3', contributes: { skills: [{ id: 'demo', path: './skills/demo/SKILL.md' }], connectors: [{ required: true, fields: [{ name: 'apiKey', secret: true }] }] } }));
+    assert.equal(checkSkillPins(repo, [pin]), 'skill demo is unusable: it requires a key');
+    git('add', '-A'); git('commit', '-qm', 'keyed'); const keyedBase = git('rev-parse', 'HEAD');
+    const keyedDir = join(ctx.universeRoot, 'keyed'); mkdirSync(keyedDir);
+    writeFileSync(join(keyedDir, 'chunk.json'), JSON.stringify({ batch: 'keyed', captain: 'captain', base: keyedBase, places: 1, tries: 1, envelopes: [envelope({ skills: [pin] })] }));
+    writeFileSync(join(keyedDir, 'lease.json'), JSON.stringify({ batch: 'keyed', captain: 'captain', until: 100 }));
+    let keyStarts = 0;
+    const keyed = await captainHere(keyedDir, repo, { now: () => 1, see: async () => new Map(), batch: async () => { keyStarts++; return []; } });
+    assert.equal(keyStarts, 0);
+    assert.match(keyed.left[0]?.why ?? '', /skill demo is unusable: it requires a key/u);
+    const bad = { ...pin, sha256: 'a'.repeat(64) };
+    const e = envelope({ skills: [bad] });
+    writeFileSync(join(dir, 'chunk.json'), JSON.stringify({ batch: 'batch', captain: 'captain', base: keyedBase, places: 1, tries: 1, envelopes: [e] }));
+    writeFileSync(join(dir, 'lease.json'), JSON.stringify({ batch: 'batch', captain: 'captain', until: 100 }));
+    let starts = 0;
+    const result = await captainHere(dir, repo, { now: () => 1, see: async () => new Map(), batch: async () => { starts++; return []; } });
+    assert.equal(starts, 0, 'a body must not start with a mismatched skill');
+    assert.match(result.left[0]?.why ?? '', /refused before it started: skill demo hash does not match/u);
+    ctx.recorder.event('skill-refused', { starts });
     return { ok: true as const };
   },
 }];

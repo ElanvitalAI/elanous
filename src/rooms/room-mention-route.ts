@@ -3,8 +3,8 @@
 //   · runtime cli  — subscription CLIs on this host (`codex exec` · `claude -p`): one subprocess per turn, the thread on stdin.
 //   · runtime mail — seats · hands · elans: a pointer mail (`room:<id>#<seq>` · body never copied twice); the agent answers
 //                    with `eln room post <room> --as <address>`.
-// Ask-only (the els channel rule): only a line that names the agent wakes it; an agent's answer wakes nobody unless it
-// names another invited agent — and then the ledger's ping-pong judge stops a pair that never lets a person in.
+// Ask-only: bots wake only when named by a person, and a bot reply wakes nobody. Legacy agents may still route
+// to other legacy agents, subject to the ledger's ping-pong judge.
 // Observation: every turn start/finish/failure is a `rooms.route` debug line; a failed or late turn leaves one server line
 // in the thread («<agent> did not answer: …») so the room never waits silently.
 import { debug } from '../debug/log.js';
@@ -35,6 +35,8 @@ export interface RoomRouterOptions {
   readonly cliResponder?: (spec: RoomAgentSpec) => RoomResponder;
   /** mail runtime (the daemon wires the msg store). */
   readonly mailResponder?: RoomResponder;
+  /** Persona-backed bots use the brain, not the CLI or pointer-mail runtime. */
+  readonly personaResponder?: RoomResponder;
 }
 
 export interface RoomRouter {
@@ -78,6 +80,7 @@ export function createRoomRouter(options: RoomRouterOptions): RoomRouter {
     if (spec?.runtime === 'mail') return options.mailResponder;
     const family = policy.families.find((f) => agent.startsWith(f.prefix));
     if (family?.runtime === 'mail') return options.mailResponder;
+    if (family?.runtime === 'persona') return options.personaResponder;
     return undefined;
   });
 
@@ -116,7 +119,8 @@ export function createRoomRouter(options: RoomRouterOptions): RoomRouter {
       ]);
       if (disposed) return;
       if (reply === undefined) { debug.log('rooms.route', 'turn-handed', { room: room.id, agent, ms: Date.now() - started }); return; }
-      const text = reply.trim() ? reply.trim().slice(0, policy.router.replyMaxChars) : '(no text)';
+      if (!reply.trim()) throw new Error('empty answer');
+      const text = reply.trim().slice(0, policy.router.replyMaxChars);
       // The reply is the agent's own line: the ledger checks the agent is still invited and judges it like any post.
       const posted = ledger.post({ kind: 'agent', address: agent }, room.id, { body: text, replyTo: trigger.id, kind: 'answer' });
       if (!posted.ok) {
@@ -126,7 +130,7 @@ export function createRoomRouter(options: RoomRouterOptions): RoomRouter {
       }
       debug.log('rooms.route', 'turn-done', { room: room.id, agent, ms: Date.now() - started, reply: posted.value.message.id });
       // An answer that names another invited agent is a new turn for it (ask-only · ping-pong judged at that agent's post).
-      route(posted.value.message, posted.value.route);
+      if (!agent.startsWith('bot:')) route(posted.value.message, posted.value.route.filter((address) => !address.startsWith('bot:')));
     } catch (error) {
       if (disposed) return;
       const why = (error instanceof Error ? error.message : String(error)).slice(0, 200);
@@ -160,7 +164,7 @@ export function createRoomRouter(options: RoomRouterOptions): RoomRouter {
     const signal = policy.reactions.feedback[event.emoji];
     const room = ledger.roomState(event.room);
     const answer = room?.recent.find((m) => m.id === event.message);
-    if (!signal || !room || !answer || answer.fromKind !== 'agent' || !room.agents.has(answer.from) || room.deleted.has(answer.id)) return;
+    if (!signal || !room || !answer || answer.fromKind !== 'agent' || answer.from.startsWith('bot:') || !room.agents.has(answer.from) || room.deleted.has(answer.id)) return;
     debug.log('rooms.feedback', signal, { room: room.id, agent: answer.from, message: answer.id, emoji: event.emoji });
     if (signal === 'accept') return;
     const asked = answer.replyTo ? room.recent.find((m) => m.id === answer.replyTo) : undefined;

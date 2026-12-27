@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-INSTALL-FINDS-THE-HQ-BY-ITS-REGISTERED-NAME": {
+      "expect": "green",
+      "reason": "Unknown targets name the registered hosts.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { runGraph } from '../graph-runner/runner.js';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { parseGreenCloseEvidenceCommand, testAssertsProductionResult, verifyGreenCloseBoundary } from './green-close-recipe.js';
 
@@ -116,11 +118,11 @@ function testDeps(mergedPrs: Set<number>) {
 
 describe('GREEN-CLOSE-RECIPE graph contract', () => {
   test('declares deterministic E1/E2/E3, a mock-test branch, and one result row', () => {
-    const source = readFileSync(graphPath, 'utf8');
+    const source = oldFormText(readFileSync(graphPath, 'utf8'), graphPath);
     const parsed = parseGraphTemplateYaml(source, graphPath);
     expect(parsed.errors).toEqual([]);
     expect(parsed.template).toMatchObject({ graphId: 'green-close', entryNode: 'e1', terminalNodes: ['done', 'failed'] });
-    const doc = parseYaml(source) as { launcher?: string; nodes: Array<{ node_id: string; recipe: string }>; edges: Array<{ from: string; map?: Record<string, string> }> };
+    const doc = readGraphFile(graphPath) as { launcher?: string; nodes: Array<{ node_id: string; recipe: string }>; edges: Array<{ from: string; map?: Record<string, string> }> };
     expect(doc.launcher).toBe('graph-run');
     const recipes = parseYaml(readFileSync(sidecarPath, 'utf8')) as Record<string, { command?: string }>;
     for (const node of ['e1', 'e2', 'e3', 'produce', 'boundary', 'make-test', 'result']) {

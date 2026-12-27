@@ -62,7 +62,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       equal(w.calls.some(c => c.startsWith('launch:')), false);
       equal(w.events().some(e => e.kind === 'offer-skip' && String(e.why).startsWith('stage daily budget cap')), true);
       queued = 3;
-      equal(await tick(0), 7, 'unknown test room must not block the pregate warm wave');
+      equal(await tick(0), 8, 'unknown test room must not block the full pregate warm wave');
       equal(reserved(), 8, '43 unique heads at five minutes each, ten-minute target and three slots per worker');
       const demand = JSON.parse(readFileSync(join(dir, 'facts.json'), 'utf8')).demand;
       equal(demand.extra, 8, 'share the pregate forecast with queued work');

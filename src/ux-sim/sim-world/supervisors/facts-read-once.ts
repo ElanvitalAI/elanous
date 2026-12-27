@@ -1,6 +1,7 @@
 import { appendFileSync, copyFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fedKpi } from '../../../fed-state/kpi.js';
 import { readWorldPhase } from '../../../world-phase/index.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -23,8 +24,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const appended = readWorldPhase({ path }).phase;
     writeFileSync(path, old);
     const replaced = readWorldPhase({ path }).phase;
-    const ok = first === 'gate-window' && reference === 'gate-window' && child.status === 0 && bytes < 5_000_000 && appended === 'publish' && replaced === 'gate-window';
-    ctx.recorder.event('phase-cache', { first, reference, bytes, appended, replaced });
-    return ok ? { ok: true } : { ok: false, diff: `phase cache mismatch: ${first}, ${reference}, bytes=${bytes}, ${appended}, ${replaced}` };
+    const handsPath = join(ctx.universeRoot, 'old-hands.jsonl');
+    writeFileSync(handsPath, JSON.stringify({ ts: '2020-01-01T00:00:00Z', type: 'hand', seat: 'HAND-1', state: 'idle', workReady: true }) + '\n');
+    const hands = fedKpi({ path: handsPath, now: new Date('2026-03-01T00:00:00Z'), gitLands: false }).idleWithWorkSeats;
+    const ok = JSON.stringify(hands) === '["HAND-1"]' && first === 'gate-window' && reference === 'gate-window' && child.status === 0 && bytes < 5_000_000 && appended === 'publish' && replaced === 'gate-window';
+    ctx.recorder.event('phase-cache', { first, reference, bytes, appended, replaced, hands });
+    return ok ? { ok: true } : { ok: false, diff: `phase cache mismatch: ${first}, ${reference}, bytes=${bytes}, ${appended}, ${replaced}; expected old hand ["HAND-1"], observed ${JSON.stringify(hands)}` };
   },
 }];

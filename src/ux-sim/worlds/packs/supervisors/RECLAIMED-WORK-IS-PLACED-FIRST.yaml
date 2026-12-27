@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RECLAIMED-WORK-IS-PLACED-FIRST
+    module: src/ux-sim/sim-world/supervisors/RECLAIMED-WORK-IS-PLACED-FIRST.ts
+  - id: GOAL-LAND-REPAIR-58272-PROOF
+    module: src/ux-sim/sim-world/supervisors/RECLAIMED-WORK-IS-PLACED-FIRST.ts

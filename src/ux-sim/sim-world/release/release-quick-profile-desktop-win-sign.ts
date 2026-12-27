@@ -3,6 +3,8 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { parse } from 'yaml';
+import { Command } from 'commander';
+import { registerReleaseGraphCommands } from '../../../cli/release-graph-cli.js';
 import { createRun, desktopReleaseWarning, lintDesktopSteps, loadRun, readLedger, resumeFrom, saveRun, stepsFor, tickRelease, type ExecDeps } from '../../../release-loop/release-graph-exec.js';
 import { renderSecretEnvExports } from '../../../nexus/config/secrets/env-import.js';
 import { runDailyDesktop, runDailyDesktopCli } from '../../../../scripts/release-loop/desktop-daily.js';
@@ -208,12 +210,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return process.pid;
       },
     };
+    const reportFirstLine = async () => {
+      const program = new Command();
+      registerReleaseGraphCommands(program.command('release'), { stateRoot: root });
+      const lines: string[] = [];
+      const original = console.log;
+      try {
+        console.log = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
+        await program.parseAsync(['release', 'graph', 'status', version], { from: 'user' });
+      } finally { console.log = original; }
+      return (lines.join('\n').split('\n')[0] ?? '');
+    };
     const retryAfterFailure = async (id: string) => {
       await tickRelease(version, executor);
       const failed = loadRun(root, version)!;
       assert.equal(failed.hardStop, null, 'a Windows failure never stops the release');
       assert.equal(failed.done, id !== SIGN, 'an invalid success receipt keeps the run open');
       assert.ok(desktopReleaseWarning(failed)?.includes(id));
+      if (id === SIGN) {
+        const first = await reportFirstLine();
+        const expected = '⚠ Windows signature unconfirmed; installer not published';
+        assert.equal(first.split(' · ')[0], expected,
+          `C1 expected the first report line to start with ${JSON.stringify(expected)}; observed ${JSON.stringify(first)}`);
+        assert.match(first, /Windows signature unconfirmed; installer not published/,
+          `C1 expected the first line to name unsigned Windows and non-publication; observed ${JSON.stringify(first)}`);
+      }
       const rows = readLedger(root, version).filter(row => row.step === id);
       assert.equal(rows.filter(row => row.kind === 'step-done').length, 0);
       assert.ok(!rows.some(row => row.feedStatus === 'done'));
@@ -265,6 +286,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // (b) the published latest.yml names the SIGNED installer the signing rail left in assetsDir — hash of that file, not of a constant
     assert.equal(latest.sha512, createHash('sha512').update(readFileSync(join(String(sign.assetsDir), name))).digest('base64'));
     assert.equal(desktopReleaseWarning(loadRun(root, version)!), undefined);
+    const first = await reportFirstLine();
+    const expectedGoodFirstLine = `release graph ${version} · quick · quick-surgery · run by hand · finished`;
+    assert.equal(first, expectedGoodFirstLine,
+      `E1 expected the successful first report line to carry no warning (${JSON.stringify(expectedGoodFirstLine)}); observed ${JSON.stringify(first)}`);
+    assert.doesNotMatch(first, /⚠|warning/i, `E1 expected no warning on the first report line after a good signature; observed ${JSON.stringify(first)}`);
     assert.ok(!JSON.stringify(rows).includes('PRIVATE KEY'));
     ctx.recorder.event('release.windows-feed', { version, visits: chain, synthetic: true, sha256 });
     return { ok: true };

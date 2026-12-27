@@ -1,18 +1,24 @@
 # Executable six-scene chain. The host supplies production scene adapters;
 # every scene must return an observed receipt for this same root run.
-graph_id: integrated-ticketing-run
-version: 1
-entry_node: scene-1
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: integrated-ticketing-run
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: scene-1
+terminal: [ done, failed ]
 nodes:
-  - { node_id: scene-1, kind: agent, recipe: 'handler:demo-scene-1', max_visits: 1 }
-  - { node_id: scene-2, kind: agent, recipe: 'handler:demo-scene-2', max_visits: 1 }
-  - { node_id: scene-3, kind: agent, recipe: 'handler:demo-scene-3', max_visits: 1 }
-  - { node_id: scene-4, kind: agent, recipe: 'handler:demo-scene-4', max_visits: 1 }
-  - { node_id: scene-5, kind: agent, recipe: 'handler:demo-scene-5', max_visits: 1 }
-  - { node_id: scene-6, kind: agent, recipe: 'handler:demo-scene-6', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: scene-1, type: agent, recipe: 'handler:demo-scene-1', max_visits: 1 }
+  - { id: scene-2, type: agent, recipe: 'handler:demo-scene-2', max_visits: 1 }
+  - { id: scene-3, type: agent, recipe: 'handler:demo-scene-3', max_visits: 1 }
+  - { id: scene-4, type: agent, recipe: 'handler:demo-scene-4', max_visits: 1 }
+  - { id: scene-5, type: agent, recipe: 'handler:demo-scene-5', max_visits: 1 }
+  - { id: scene-6, type: agent, recipe: 'handler:demo-scene-6', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: scene-1, on: outcome, map: { ok: scene-2, fail: failed } }
   - { from: scene-2, on: outcome, map: { ok: scene-3, fail: failed } }

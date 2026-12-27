@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { runGraph } from '../../../graph-runner/runner.js';
 import type { Readings, StageRow } from '../../../kit/pipeline-council/index.js';
 import { liveIo, runCouncilNode } from '../../../kit/pipeline-council/node.js';
@@ -75,7 +75,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Hourly council prescribes the earliest red stage and follows up through OP',
   async run(ctx) {
     try {
-      assert.equal(parse(readFileSync(graph, 'utf8')).loop.trigger.cron, '7 * * * *');
+      assert.equal(readGraphFile(graph).loop.trigger.cron, '7 * * * *');
       for (const [signal, stage, owner] of [
         ['assign_starvation', 'claim', 'DSP'],
         ['judge_rerequest_missing', 'judge', 'JUDGE-BUTLER'],

@@ -20,6 +20,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, constants, ftruncateSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { foldersInUse, personalPath, plainPath, seenPath } from './seen-path.js';
+import { markFolderCommitOutcome, recordFolderCommitBeforeRemove, removedFoldersLedgerPath } from './removed-commit-ledger.js';
 
 export interface WorktreeFact {
   readonly path: string; readonly head: string | null; readonly branch: string | null; readonly locked: boolean;
@@ -116,6 +117,7 @@ export interface ReclaimRun { readonly repoGit?: string; readonly salvaged?: rea
 // WORKTREE-RECLAIM-NEVER-REMOVED: git calls a tree with ignored files clean and `worktree remove` deletes them without a word. Only what a
 // build or a debug run writes again may go that way; anything else keeps the tree until someone looks.
 const REGENERABLE = new Set(['node_modules', 'dist', '.next', '__pycache__', '.elanous-test']);
+export const regenerableIgnored = (rel: string): boolean => rel.split('/').some(part => REGENERABLE.has(part)) || /\.tsbuildinfo$/u.test(rel);
 /** Ignored files that are neither regenerable nor a debug log (first few) · null = unreadable (the tree is kept). */
 export function ignoredWork(tree: string, statusIgnored: string): string[] | null {
   const found: string[] = [];
@@ -124,7 +126,7 @@ export function ignoredWork(tree: string, statusIgnored: string): string[] | nul
     const st = lstatSync(join(tree, rel));
     if (st.isSymbolicLink()) return; // a link holds nothing of its own (`log/latest`)
     if (st.isDirectory()) { for (const n of readdirSync(join(tree, rel))) walk(join(rel, n)); return; }
-    if (!/\.(log|tsbuildinfo)$/u.test(rel)) found.push(rel);
+    if (!regenerableIgnored(rel) && !/\.log$/u.test(rel)) found.push(rel);
   };
   try {
     for (const l of statusIgnored.split('\0')) if (l.startsWith('!! ')) walk(l.slice(3).replace(/\/$/u, ''));
@@ -361,7 +363,25 @@ function reclaimWorktreesLocked(i: ReclaimWorktreesInput): ReclaimRun {
       }
     }
     if (tooBusy()) { kept[busyKept] = withTime.length - judged + 1; next = t.path; break; }
+    const commit = t.head ?? '';
+    const where = i.source
+      ? `bundle:${salvaged[salvaged.length - 1] ?? i.source.salvageDir}`
+      : (i.githubList && !isMergedWorktree(i.repoGit, commit, i.originMain, i.mergedHeads) ? 'origin:github' : `origin:${i.originMain}`);
+    const ledgerPath = removedFoldersLedgerPath(i.stateRoot);
+    const recorded = recordFolderCommitBeforeRemove(ledgerPath, {
+      folder: t.path, commit, where, by: 'worktree-reclaim', at: new Date(i.nowMs).toISOString(),
+    });
+    if (!recorded.ok) { kept[recorded.why] = (kept[recorded.why] ?? 0) + 1; continue; }
+    if (!i.removeWorktree) {
+      const headNow = git(t.path, ['rev-parse', '--verify', 'HEAD'], source?.gitTimeoutMs ?? 20_000, true);
+      if (!headNow.ok || headNow.out.trim() !== commit) {
+        markFolderCommitOutcome(ledgerPath, { folder: t.path, commit, ok: false, error: 'head-changed' });
+        kept['head-changed'] = (kept['head-changed'] ?? 0) + 1;
+        continue;
+      }
+    }
     const ok = i.removeWorktree ? i.removeWorktree(i.repoGit, t.path) : git(i.repoGit, ['worktree', 'remove', t.path], source?.gitTimeoutMs ?? 60_000).ok;   // never --force: git refuses a dirty tree on its own
+    markFolderCommitOutcome(ledgerPath, { folder: t.path, commit, ok, ...(ok ? {} : { error: 'remove-failed' }) });
     if (ok) removed.push(t.path); else kept['remove refused'] = (kept['remove refused'] ?? 0) + 1;
   }
   const run: ReclaimRun = { at: new Date(i.nowMs).toISOString(), total: trees.length, judged, removed, kept, apply: i.apply, ...(next && !i.source ? { next } : {}), ...(i.source ? { repoGit: i.repoGit, salvaged } : {}) };

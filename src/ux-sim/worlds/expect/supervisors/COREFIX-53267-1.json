@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-53267-1": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "captainHere and seePiece accept complete receipts for legacy envelopes without scene/show and re-evaluate prior said receipts on restart."
+    }
+  }
+}

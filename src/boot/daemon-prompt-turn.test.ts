@@ -277,6 +277,35 @@ describe('short question daemon turn wiring', () => {
       .toEqual([['chat.fast-path', 'decided', { fast: true, reason: 'question', toolsBefore: 1, toolsAfter: 0 }]]);
   });
 
+  test('real core turn: a failed check stays in the tool results; the saved answer, the reply and the live text carry the answer only', async () => {
+    const answer = '카페 홈페이지를 만들었습니다.';
+    const turns: llm.LLMStreamEvent[][] = [
+      [{ type: 'tool_call', id: 'e', name: 'Edit', args: { file_path: '/tmp/index.html', old_string: 'a', new_string: 'b' } }],
+      [{ type: 'tool_call', id: 'v', name: 'RunShell', args: { command: ['bun', 'test', 'index.test.ts'] } }],
+      [{ type: 'text', delta: answer }],
+    ];
+    let call = 0;
+    const provider: llm.LLMProvider = { name: 'check-lines', defaultModel: 'gpt-5.6', available: () => true, chat: async function* () {},
+      streamChat: async function* () { for (const event of turns[call++] ?? [{ type: 'text', delta: answer } as llm.LLMStreamEvent]) yield event; } };
+    const realStream = llm.streamLLMWithTools, supplements: string[] = [];
+    spyOn(llm, 'streamLLMWithTools').mockImplementation(async (messages, handlers, options = {}) => realStream(messages,
+      { ...handlers, onFinalAnswerSupplement: (info) => { supplements.push(info.supplement); handlers.onFinalAnswerSupplement?.(info); } }, { ...options, provider }));
+    const history = new DaemonSessionHistory(), live: string[] = [];
+    const tools: DaemonToolSurface = { kind: 'chat', specs: ['Edit', 'RunShell'].map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } })),
+      dispatch: async (name) => name === 'Edit' ? { ok: true } : { ok: false, exitCode: 127, stderr: 'bun: command not found' } };
+    const reply = await runDaemonPromptTurn({ history, request: request('check-lines', '/tmp/index.html 고쳐 줘'),
+      toolSurface: tools, toolCwd: process.cwd(), dispatchToolErrorMessage: 'no tools', onTextDelta: (_delta, full) => { live.push(full); } });
+    expect(supplements.join('')).toContain('변경 파일'); // the runtime did add its notes
+    expect(reply.text).toBe(answer);
+    expect(live.at(-1)).toBe(answer);
+    expect(live.join('')).not.toContain('변경 파일');
+    const saved = history.get('check-lines');
+    expect(JSON.stringify(saved.at(-1))).toContain(answer);
+    expect(JSON.stringify(saved.at(-1)?.content)).not.toContain('변경 파일');
+    expect(saved.at(-1)?.finalAnswerCheckText).toContain('변경 파일');
+    expect(JSON.stringify(saved)).toContain('bun: command not found');
+  });
+
   test('chat.fastPath off keeps the tools on the same KTX question (SW2 switch)', async () => {
     const turn = spyOn(coreTurnModule, 'runCoreTurn').mockResolvedValue({ stopReason: 'end_turn', finalText: 'done' });
     const log = spyOn(debug, 'log').mockImplementation(() => {});

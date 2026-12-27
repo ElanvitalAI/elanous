@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: KEY-BACKUP-QUESTION-SAYS-WHAT-TO-PRESS
+    module: src/ux-sim/sim-world/desktop/KEY-BACKUP-QUESTION-SAYS-WHAT-TO-PRESS.ts

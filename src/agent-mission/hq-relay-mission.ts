@@ -79,7 +79,7 @@ function pickEnv(base: MissionEnv, keys: string[]): MissionEnv {
 
 export function relayMissionToolEnv(base: MissionEnv): MissionEnv {
   return pickEnv(base, ['PATH', 'HOME', 'LOGNAME', 'USER', 'LANG', 'LC_ALL', 'TMPDIR',
-    'ELANOUS_MISSION_CONTEXT', 'ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE', 'ELANOUS_ELN_BIN_DIR', 'ELANOUS_TRACK']);
+    'ELANOUS_MISSION_CONTEXT', 'ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE', 'ELANOUS_ELN_BIN_DIR', 'ELANOUS_TRACK', 'GIT_COMMITTER_NAME']);
 }
 
 export function relayMissionWorkerEnv(base: MissionEnv): MissionEnv {
@@ -331,6 +331,8 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
     return result.stdout.toString().trim();
   };
   const baseSha = git(['rev-parse', 'HEAD']);
+  // A body that goes on from parked work starts on park/<goal>/<head>, and its goal text sends it to a new branch from the newest main.
+  const parked = git(['branch', '--show-current']).startsWith('park/');
   // MISSION-DELIVERABLE-KIND: a mission that says it makes no code ends on its answer — no commit nudge, nothing to ship.
   // A kept mission also ends on its answer: its work stays in the folder, and the caller judges and delivers it.
   const answerOnly = kept || await missionNeedsCommit(record) === false;
@@ -414,6 +416,10 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
                 if (answerOnly) return {};
                 // shipLocal commits a dirty tree itself — «nothing to ship» = no commit past the base AND a clean tree
                 if (work) return {};
+                // A proof-only repair may hand HQ a claim without a commit. It is still a failed
+                // delivery here; HQ alone reads the board and decides whether the claim can count.
+                const proofAnswer = prompt.includes('proof only:') ? /^PROOF_ONLY_ANSWER: tests only — "[^"\r\n]{1,400}"\s*$/mu.exec(text)?.[0] : undefined;
+                if (proofAnswer) return { error: `proof-only-answer\n${proofAnswer}` };
                 if (nudges >= policy.nudges) return { error: `no-commit-after-${nudges}-nudges` };
                 if (!canContinue) return { error: 'max turns' };
                 nudges++;
@@ -446,7 +452,7 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
           // a tool already ran here = the checkout carries this brain's work — another brain never restarts on top of it
           // · and a claim that stayed unproven through its turns is the mission's end: another brain would begin the same count again
           const dirty = !answerOnly && Boolean(ownCommits(git, baseSha) !== '0' || git(['status', '--porcelain']));
-          const next = result.toolRuns.length === 0 && !dirty && !failure.startsWith('blocked-unproven') ? backends[i + 1] : undefined;
+          const next = result.toolRuns.length === 0 && !dirty && !failure.startsWith('blocked-unproven') && !failure.startsWith('proof-only-answer') ? backends[i + 1] : undefined;
           const responseDiagnostic = result.toolRuns.length === 0
             ? result.answer.split(/\s+/).slice(0, policy.diagnosticMaxWords).map(token => {
               const word = token.match(/^([a-z]+)[.,!?]?$/i)?.[1]?.toLowerCase();
@@ -467,8 +473,11 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
       async publish() {
         reason = 'shipment-failed';
         if (!slot.stillHeld()) throw new Error('HQ relay mission lost its worker slot');
-        git(['merge-base', '--is-ancestor', baseSha, 'HEAD']);
-        const shipped = shipLocal({ id: record.missionId, goalId: record.missionId, goal: record.prompt, baseSha, policy: shipPolicy,
+        // MISSION-LEFT-THE-PARKED-WORK (12-25: five finished commits were thrown away, each with its server held as broken): such a body's
+        // work is what it has on top of main. Any other body has to be on top of the commit it started from.
+        const from = git(['merge-base', parked ? 'refs/remotes/origin/main' : baseSha, 'HEAD']);
+        if (!parked && from !== baseSha) throw new Error(`HQ relay mission: the work is not on top of ${baseSha.slice(0, 12)}, the commit it started from`);
+        const shipped = shipLocal({ id: record.missionId, goalId: record.missionId, goal: record.prompt, baseSha: from, policy: shipPolicy,
           end: { state: 'done', turns, sessionId: null, reply: answer, reason: '' }, git });
         if (!shipped.branch || !shipped.head) throw new Error(`HQ relay mission: ${shipped.line}`);
         if (deps.localBranch) { deps.localBranch(shipped.branch); reason = 'local-branch'; return { waiting: false }; }
@@ -476,7 +485,27 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
         // ~/fleet-repo while the mission's checkout is a worktree of another clone — the shipment names the repo the branch is in.
         const repo = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
         if (!safeShipRepo(repo)) throw new Error(`HQ relay mission: the mission repository path is not shippable (${String(repo).slice(0, 120)})`);
-        const title = record.prompt.trim().split('\n')[0]!.slice(0, 120);
+        if (record.prompt.split('\n').includes('FLEET_COMMIT_ONLY_DELIVERY=1')) {
+          writeFileSync(record.outputPath, `${answer}\nCOMMIT_ONLY_BRANCH head=${shipped.head} branch=${shipped.branch} repo=${repo}\n`, { mode: 0o600 });
+          reason = 'local-branch';
+          return { waiting: false };
+        }
+        let title: string | undefined;
+        let fence: string | undefined;
+        for (const line of record.prompt.split(/\r?\n/)) {
+          const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+          if (marker) {
+            if (!fence) fence = marker;
+            else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+            continue;
+          }
+          if (fence) continue;
+          const heading = /^ {0,3}#(?:[ \t]+(.*)|[ \t]*)$/.exec(line);
+          if (heading) { title = (heading[1] ?? '').replace(/[ \t]+#+[ \t]*$/, '').trim(); break; }
+        }
+        // FINISHED-WORK-SHIPS-WITHOUT-A-HEADING (12-27: 139 finished goals in four hours, 54 hours of work, were thrown away here for a title):
+        // the title names the pull request, it never decides whether finished work is delivered.
+        if (!title || title.toLowerCase() === 'none') title = git(['log', '-1', '--format=%s', shipped.head]).trim() || record.missionId;
         const tries: string[] = [];
         const at = (deps.now ?? Date.now)();
         mkdirSync(queueDir, { recursive: true, mode: 0o700 });
@@ -521,7 +550,7 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
             if (again) { await (deps.sleep ?? Bun.sleep)(policy.shipRetryMs * attempt); continue; }
             // HQ answered «no» = nothing was opened by these calls: a known, re-shippable outcome (the branch stays on this host).
             dropEntry();
-            throw new Error(`HQ shipment refused for mission ${record.missionId} after ${attempt} attempt(s); branch ${shipped.branch} kept on ${host} in ${repo}: ${tries.join(' · ')}`);
+            throw new Error(`HQ shipment refused for mission ${record.missionId} after ${attempt} attempt(s); branch ${shipped.branch} kept on ${host} in ${repo}: ${tries.join(' · ')} head=${shipped.head}`);
           }
           keepEntry({ state: 'shipped', receipt, attempts: attempt });
           relayOptions.log?.('mission-ship', { missionId: record.missionId, attempt, outcome: 'shipped', url: receipt.url }, 'info');

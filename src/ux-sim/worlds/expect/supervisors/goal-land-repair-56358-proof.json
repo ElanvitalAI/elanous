@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56358-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Delayed read grants remain valid, unsafe grants are refused, and landing requires a same-head green receipt."
+    }
+  }
+}

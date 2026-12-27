@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-11D8E3BF8B6D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 MAIN-TYPES-11D8E3BF8B6D",
+      "reason": "Both affected files compile under the project settings and the liaison scene preserves policy through the loader."
+    }
+  }
+}

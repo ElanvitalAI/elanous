@@ -66,6 +66,44 @@ export function kpiDropOpen(stateRoot: string): { open: boolean; since: string |
   } catch { return null; }
 }
 
+const PIPELINE_STAGE_OWNERS: Readonly<Record<string, string>> = {
+  land: 'TRAIN-MANAGER',
+  착지: 'TRAIN-MANAGER',
+  review: 'REVIEW-LOOP',
+  리뷰: 'REVIEW-LOOP',
+  supply: 'BRD',
+  공급: 'BRD',
+};
+
+/** Resolve the active bottleneck action owner from pipeline-check/last.json. Returns null when undecided or OP. */
+export function pipelineCheckBottleneckOwner(
+  stateRoot: string,
+  map: import('../liaison/index.js').LiaisonMap | null = null,
+): string | null {
+  try {
+    let stateDir = 'pipeline-check';
+    try {
+      const pc = require('../pipeline-check/index.js') as typeof import('../pipeline-check/index.js');
+      const loaded = pc.tryLoadPipelineCheckPolicy();
+      if (loaded.ok && loaded.policy.run.stateDir) stateDir = loaded.policy.run.stateDir;
+    } catch { /* default stateDir */ }
+    const raw = JSON.parse(readFileSync(join(stateRoot, stateDir, 'last.json'), 'utf8')) as {
+      row?: { bottleneck?: unknown; owner?: unknown };
+      judgement?: { bottleneck?: unknown; owner?: unknown };
+    };
+    const stageRaw = typeof raw.row?.bottleneck === 'string' ? raw.row.bottleneck : typeof raw.judgement?.bottleneck === 'string' ? raw.judgement.bottleneck : '';
+    const stage = stageRaw.trim().toLowerCase();
+    if (!stage || stage === 'none' || stage === 'unknown' || stage === 'ok') return null;
+    const ownerRaw = typeof raw.row?.owner === 'string' ? raw.row.owner : typeof raw.judgement?.owner === 'string' ? raw.judgement.owner : '';
+    const declared = ownerRaw.trim().toUpperCase();
+    if (declared && declared !== 'OP' && (!map || map.actors.has(declared))) return declared;
+    const mapped = PIPELINE_STAGE_OWNERS[stage] ?? PIPELINE_STAGE_OWNERS[stageRaw.trim()] ?? null;
+    return mapped && mapped !== 'OP' ? mapped : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * After a live throughput run (its row already appended): open / merge / resolve the KPI-drop incident.
  * `facts` = the run's own readings (slots · idle hands) — refusals are read here from the land ledger.
@@ -96,7 +134,9 @@ export function syncKpiDrop(stateRoot: string, facts: { slots: number | null; id
       slots: facts.slots, idleHands: facts.idleHands, windowMin: policy.causeWindowMin };
     const { loadLiaisonMap, eventOf } = require('../liaison/index.js') as typeof import('../liaison/index.js');
     const map = loadLiaisonMap();
-    const owner = (map && eventOf(map, KPI_DROP_KEY)?.owner) || 'OP';
+    const mapOwner = map ? eventOf(map, KPI_DROP_KEY)?.owner : null;
+    const fallbackOwner = mapOwner && mapOwner !== 'OP' ? mapOwner : 'COS';
+    const owner = pipelineCheckBottleneckOwner(stateRoot, map) ?? fallbackOwner;
     const r = k.raise(io, { key: KPI_DROP_KEY, owner, by: 'THROUGHPUT', severity: policy.severity, detail: dropDetail(v, policy, cause), refs: [`incident:${KPI_DROP_KEY}`] }, now);
     return r.outcome === 'opened' ? 'opened' : r.outcome === 'merged' ? 'merged' : 'none';
   } catch { return 'none'; }

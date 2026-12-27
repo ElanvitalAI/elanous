@@ -36,7 +36,7 @@ async function run(root: string) {
   } };
   const end = await captainHere(dir, repo, ports);
   const rows = readFileSync(join(dir, 'receipts.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x));
-  const of = (e: typeof good) => rows.filter(x => x.envelope === envelopeId(e));
+  const of = (e: typeof good) => rows.filter(x => x.envelope === envelopeId(e) && !x.view);
   assert.equal(end.answered, 3); assert.equal(end.done, 0); assert.equal(end.branch, null); assert.equal(end.head, null);
   assert.equal(of(good)[0].settled, 'answered'); assert.match(of(good)[0].answer[0].by, /A fact/u);
   assert.equal(of(missing)[0].settled, 'said'); assert.equal(of(wrong)[0].settled, 'again'); assert.match(of(wrong)[0].why, /quote does not match/u); assert.equal(calls.wrong, 2);

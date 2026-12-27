@@ -242,6 +242,7 @@ export function browserFailureHint(owner: object, page: string, error: { code?: 
   if (history.counts.size >= interactionPolicy.failure_keys_per_page && !history.counts.has(key)) history.counts.clear();
   history.counts.set(key, count);
   const hint = count >= interactionPolicy.same_failure_limit ? 'Try another way or ask the person.'
+    : /newTab: true/.test(error.message ?? '') ? 'Open the site in a new tab.'
     : /screenshot/i.test(error.message ?? '') ? 'Take a new screenshot.'
     : error.code === 'not-found' && /visible/i.test(error.message ?? '') ? 'Scroll the region into view, then take a new snapshot.'
     : /password|protected|handed.off|takeover|payment|person|decision card/i.test(`${error.code} ${error.message}`) ? 'Hand the tab to the person.'

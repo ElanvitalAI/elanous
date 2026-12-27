@@ -230,7 +230,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // E3 · the loop looks again with fresh facts, survives a pass that throws, and ends with its time
     let n = 0;
-    const loop = await refillLoop(() => w.d(`t${n}`), { loopSec: 1, everySec: 0.2, roomSec: 0.1, placeBudgetSec: 1, turnWaitSec: 1, launchWaitSec: 5, leavingSec: 1, probeTimeoutSec: 1, probeMaxWaitSec: 1, jobsSec: 1 }, async d => { if (n++ === 1) throw new Error('one bad pass'); return { outcome: d.runId === 't0' ? 'placed' : 'none', placed: d.runId === 't0' ? 2 : 0 }; });
+    const loop = await refillLoop(() => w.d(`t${n}`), { loopSec: 1, everySec: 0.2, roomSec: 0.1, placeBudgetSec: 1, turnWaitSec: 1, launchWaitSec: 5, leavingSec: 1, leaseSec: 1, probeTimeoutSec: 1, probeMaxWaitSec: 1, jobsSec: 1 }, async d => { if (n++ === 1) throw new Error('one bad pass'); return { outcome: d.runId === 't0' ? 'placed' : 'none', placed: d.runId === 't0' ? 2 : 0 }; });
     if (loop.outcome !== 'ok' || loop.placed !== 2 || n < 3 || !String(loop.lastError).includes('one bad pass')) return fail('the loop', loop);
     return { ok: true };
   },

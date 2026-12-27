@@ -11,10 +11,11 @@
 //          card says 미지원/오류 with the reason (never counted as PASS) · the screen itself never breaks.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { ElanSimReceipt } from '../../ux-sim/elan-sim/run.js';
 import { loadElanSimPolicy, REPO_ROOT, type ElanSimPolicy } from '../../ux-sim/elan-sim/policy.js';
+import { folderAgent, sceneFolder } from '../../ux-sim/elan-sim/scene.js';
 import { elanousInvocation, spawnElanous } from '../../instance/spawn-elanous.js';
 import type { UiValues } from '../ui-screen-host.js';
 
@@ -79,10 +80,10 @@ export function createElanSimDoor(deps: ElanSimDoorDeps = {}): ElanSimDoor {
   const scenesRoot = join(repoRoot, policy.scenesRoot);
 
   const agents = (): string[] => existsSync(scenesRoot)
-    ? readdirSync(scenesRoot, { withFileTypes: true }).filter(d => d.isDirectory() && scenesOf(d.name).length > 0).map(d => d.name).sort()
+    ? readdirSync(scenesRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => folderAgent(d.name)).filter(a => scenesOf(a).length > 0).sort()
     : [];
   const scenesOf = (agent: string): SceneRow[] => {
-    const dir = join(scenesRoot, agent);
+    const dir = join(scenesRoot, sceneFolder(agent));
     if (!existsSync(dir)) return [];
     return readdirSync(dir).filter(f => /\.ya?ml$/u.test(f)).sort().map(f => {
       const file = join(dir, f);
@@ -91,7 +92,7 @@ export function createElanSimDoor(deps: ElanSimDoorDeps = {}): ElanSimDoor {
       return { id: f.replace(/\.ya?ml$/u, ''), file, knownDefect };
     });
   };
-  const receiptFile = (agent: string, scene: string): string => join(work, 'receipts', agent, `${scene}.json`);
+  const receiptFile = (agent: string, scene: string): string => join(work, 'receipts', sceneFolder(agent), `${scene}.json`);
   const lastVerdict = (agent: string, scene: string): string | null => {
     try { return (JSON.parse(readFileSync(receiptFile(agent, scene), 'utf8')) as ElanSimReceipt).verdict; } catch { return null; }
   };
@@ -144,7 +145,7 @@ export function createElanSimDoor(deps: ElanSimDoorDeps = {}): ElanSimDoor {
       state.unsupported = res.code === 2;
       if (receipt) {
         const path = receiptFile(agent, scene.id);
-        mkdirSync(join(work, 'receipts', agent), { recursive: true });
+        mkdirSync(dirname(path), { recursive: true });
         writeFileSync(path, `${JSON.stringify(receipt, null, 2)}\n`);
         state.receipt = receipt;
         state.receiptPath = path;

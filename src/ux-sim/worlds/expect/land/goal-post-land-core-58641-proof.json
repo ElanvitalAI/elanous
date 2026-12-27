@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-58641-PROOF": {
+      "expect": "green",
+      "reason": "The recovery proof passes and the actual synthetic relay scenario retains its unrelated outcomes.",
+      "greenSince": "POST-LAND-CORE-58641"
+    }
+  }
+}

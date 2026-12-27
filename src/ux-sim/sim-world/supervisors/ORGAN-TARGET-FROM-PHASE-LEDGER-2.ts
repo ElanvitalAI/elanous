@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { butlerHome, fileMemory } from '../../../judge-butler/memory.js';
+import { addItem, setItem } from '../../../release-loop/checklist.js';
 import { writeContractFile, type ElanContractFile } from '../../../kit/elan-resident/contract.js';
 import { liveDeskPhase } from '../../../kit/gate-desk/live.js';
 import { situationDir, writeSituation } from '../../../kit/liaison/live.js';
@@ -22,7 +24,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'The judge measures signed greens against the active phase and overdue COS prescriptions advance once',
   async run(ctx) {
     const root = join(ctx.universeRoot, 'phase-judge');
-    const now = new Date('2026-12-21T04:05:00Z');
+    const prevConfigDir = getElanousConfigDirOverride();
+    setElanousConfigDir(root);
+    try {
+    // KPI-FLOW-NOT-STOCK-GREENS (#54454): greens_per_hour counts yellow→green transitions in checklist history.
+    for (let i = 0; i < 12; i++) {
+      const cellId = `cell-${i}`;
+      addItem('0.4.23', { id: cellId, title: `Synthetic green ${i}`, owner: 'OP' });
+      setItem('0.4.23', cellId, { status: 'yellow' }, 'JUD');
+      setItem('0.4.23', cellId, { status: 'green' }, 'JUD');
+    }
+    const now = new Date(Date.now() + 1000);
     const fail = (reason: string, data: unknown) => ({ ok: false as const, reason, diff: JSON.stringify(data) });
     const io = await liveJudgeButlerIo();
     const compiled = io.compiled();
@@ -112,7 +124,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return fail('Coordinator and judge must agree on the shortfall', board);
 
     const file = prescriptionFile(root);
-    const due = new Date('2026-12-21T04:06:00Z');
+    const due = new Date(now.getTime() + 60_000);
     openPrescription(file, { id: 'green-shortfall', owner: compiled.address, deputy: 'TC', dueAt: due.toISOString(), verify: 'greens_per_hour >= 15' }, now);
     const sweep = (at: Date) => run({ universeRoot: root, family: 'op', now: at, triage: [],
       read: key => key === 'greens_per_hour' ? reading.value : null });
@@ -126,5 +138,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (after.steps.length !== 1 || replay.steps.length || stored?.actor !== 'TC' || stored.step !== 1 || stored.status !== 'handoff')
       return fail('Overdue prescription must advance exactly once', { after, replay, stored });
     return { ok: true };
+    } finally {
+      if (prevConfigDir !== undefined) setElanousConfigDir(prevConfigDir);
+      else resetElanousConfigDir();
+    }
   },
 }];

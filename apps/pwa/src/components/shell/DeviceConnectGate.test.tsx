@@ -156,6 +156,26 @@ describe('WEB-FIRST-CONNECT-ONBOARDING · gate', () => {
     expect(ui.mounted).toContain('screen');
   });
 
+  // PAGE-NEVER-STAYS-WHITE: the frame came up, the first screen's own file was lost, and the page stayed empty (12-25, 2 of ~430 cut entries).
+  test('the page counts as started only when a screen is really shown, not while its file is still missing', async () => {
+    const root = { dataset: {} as Record<string, string> }, before = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: root } });
+    try {
+      let arrive = () => {}; let here = false; const file = new Promise<void>((done) => { arrive = () => { here = true; done(); }; });
+      const Late = () => { if (!here) throw file; return createElement('p', { 'data-screen': '' }, 'chat'); };
+      let answer = (_: DeviceAuth) => {}; const probe = (() => new Promise<DeviceAuth>((done) => { answer = done; })) as typeof probeDeviceAuth;
+      const daemon = { client: {}, config: { baseUrl: '', token: '', provider: '' }, sessionId: '', setSessionId: () => {}, setConfig: () => {} };
+      await act(async () => { tree = create(createElement(PathnameContext.Provider, { value: '/' }, createElement(DaemonContext.Provider, { value: daemon as never },
+        createElement(DeviceConnectGate, { probe, children: createElement(Late) })))); });
+      expect(root.dataset.elanousStarted).toBeUndefined();
+      await act(async () => { answer('unreachable'); });
+      expect(root.dataset.elanousStarted).toBeUndefined();
+      await act(async () => { arrive(); });
+      expect(tree!.root.findAllByProps({ 'data-screen': '' })).not.toHaveLength(0);
+      expect(root.dataset.elanousStarted).toBe('1');
+    } finally { if (before) Object.defineProperty(globalThis, 'document', before); else delete (globalThis as { document?: unknown }).document; }
+  });
+
   test('the one-time connect link passes even before the answer', async () => {
     hash = '#t=els_link';
     const ui = await mount(['unconnected'], '/live-run');

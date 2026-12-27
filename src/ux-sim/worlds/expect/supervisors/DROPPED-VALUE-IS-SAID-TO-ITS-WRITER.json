@@ -1,0 +1,1 @@
+{ "schema": 1, "entries": { "supervisors/DROPPED-VALUE-IS-SAID-TO-ITS-WRITER": { "expect": "green", "greenSince": "DROPPED-VALUE-IS-SAID-TO-ITS-WRITER", "reason": "The expiry road tells the writer and retries failed deliveries." } } }

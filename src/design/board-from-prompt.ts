@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { addLinkedStepAndFrame, createDesignBoard, DESIGN_DEVICE_SPECS, DESIGN_LAYER_TEXT_MAX, validateDesignBoard, type DesignBoard, type DesignDevice, type DesignLayerKind } from './design-model.js';
 import { answerJson } from './propose-edit.js';
+import { themeRefsFor } from './theme-refs.js';
+import { styleTokensForUse, type StyleKitUse } from './style-kit-by-use.js';
+import { confirmedStyleGuide } from './style-guide-store.js';
+
+export class StyleGuideUnavailableError extends Error {
+  constructor() { super('Style guide unavailable'); this.name = 'StyleGuideUnavailableError'; }
+}
 
 export type PromptPlan = { steps: { title: string; elements: { kind: DesignLayerKind; text: string }[] }[] } | { question: string };
 export class BrainUnavailableError extends Error {
@@ -35,15 +42,15 @@ export function parsePlan(raw: string): PromptPlan {
   } catch { return { question }; }
 }
 
-export function boardFromPlan(plan: Extract<PromptPlan, { steps: unknown }>, input: { title: string; device: DesignDevice; now: string }): DesignBoard {
+export function boardFromPlan(plan: Extract<PromptPlan, { steps: unknown }>, input: { title: string; device: DesignDevice; now: string; use?: StyleKitUse }): DesignBoard {
   const id = randomUUID();
-  let board = createDesignBoard({ id, projectId: id, title: input.title, activeDevice: input.device, updatedAt: input.now });
+  let board = createDesignBoard({ id, projectId: id, title: input.title, activeDevice: input.device, updatedAt: input.now, ...(input.use ? { themeTokens: styleTokensForUse(input.use) } : {}) });
   const spec = DESIGN_DEVICE_SPECS[input.device];
   for (const [index, item] of plan.steps.entries()) {
     board = addLinkedStepAndFrame(board, {
       step: { id: `step-${index + 1}`, title: item.title, kind: 'screen', nextStepIds: [] },
       frame: { id: `frame-${index + 1}`, title: item.title, device: input.device, width: spec.width, height: spec.height,
-        layers: item.elements.map((element, i) => ({ id: `layer-${index + 1}-${i + 1}`, name: element.text, kind: element.kind, text: element.text, tokenRefs: {}, bounds: { x: 24, y: 24 + i * 72, width: spec.width - 48, height: 56 } })) },
+        layers: item.elements.map((element, i) => ({ id: `layer-${index + 1}-${i + 1}`, name: element.text, kind: element.kind, text: element.text, tokenRefs: themeRefsFor(element.kind), bounds: { x: 24, y: 24 + i * 72, width: spec.width - 48, height: 56 } })) },
     });
   }
   board = { ...board, steps: board.steps.map((step, i) => ({ ...step, nextStepIds: i + 1 < board.steps.length ? [board.steps[i + 1]!.id] : [] })) };
@@ -52,14 +59,20 @@ export function boardFromPlan(plan: Extract<PromptPlan, { steps: unknown }>, inp
   return checked.board;
 }
 
-export async function boardFromPrompt(input: { prompt: string; device: DesignDevice; now: string }, ask: (system: string, user: string) => Promise<string>): Promise<{ board: DesignBoard } | { question: string }> {
+export async function boardFromPrompt(input: { prompt: string; device: DesignDevice; now: string; use?: StyleKitUse; styleGuide?: { root: string; use: string; hash: string } }, ask: (system: string, user: string) => Promise<string>): Promise<{ board: DesignBoard } | { question: string }> {
+  let guide: string | null = null;
+  if (input.styleGuide) {
+    try { guide = confirmedStyleGuide(input.styleGuide.root, input.styleGuide.use, input.styleGuide.hash); }
+    catch { throw new StyleGuideUnavailableError(); }
+  }
   let raw: string;
   // A call that failed is «no AI», never a question: the person would answer a question nobody asked.
   try {
-    raw = await ask('Return JSON only: {"steps":[{"title":"...","elements":[{"kind":"text|button|input|container|image|component","text":"..."}]}]} with at least three steps, or {"question":"..."} if unclear. Write every title, text and question in the language of the request, in plain words.', input.prompt);
+    const system = 'Return JSON only: {"steps":[{"title":"...","elements":[{"kind":"text|button|input|container|image|component","text":"..."}]}]} with at least three steps, or {"question":"..."} if unclear. Write every title, text and question in the language of the request, in plain words.';
+    raw = await ask(guide === null ? system : `${system}\nConfirmed style guide:\n${guide}`, input.prompt);
   } catch { throw new BrainUnavailableError(); }
   const ownQuestion = /[\uac00-\ud7a3]/u.test(input.prompt) ? questionKo : question;
   const plan = parsePlan(raw);
   if ('question' in plan) return plan.question === question ? { question: ownQuestion } : plan;
-  try { return { board: boardFromPlan(plan, { title: input.prompt, device: input.device, now: input.now }) }; } catch { return { question: ownQuestion }; }
+  try { return { board: boardFromPlan(plan, { title: input.prompt, device: input.device, now: input.now, ...(input.use ? { use: input.use } : {}) }) }; } catch { return { question: ownQuestion }; }
 }

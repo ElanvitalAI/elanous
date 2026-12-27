@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { gitAt, SMART_MERGE_IDENTITY } from '../../../git-fs/smart-run.js';
 import { installCapsulePush } from '../../../worker/capsule-pre-push.js';
 import { CODE_RECEIPT } from '../../../worker/code-deliverable.js';
@@ -15,25 +15,28 @@ import { loadWorkerFleetPolicy } from '../../../worker/fleet.js';
 import { currentElanWorkdirFacts, loadElanWorkdirPolicy, resolveElanWorkdirContract } from '../../../worker/workdir-contract.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-const gitIn = (cwd: string) => (...args: string[]) => {
+export const gitIn = (cwd: string) => (...args: string[]) => {
   const r = gitAt(cwd)([...SMART_MERGE_IDENTITY, '-c', 'commit.gpgsign=false', ...args]);
   if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
   return r.stdout.trim();
 };
 
-function repoWithOrigin(root: string) {
+function repoWithOrigin(root: string, files: Readonly<Record<string, string>> = {}) {
   const repo = join(root, 'repo'), origin = join(root, 'origin.git');
   mkdirSync(repo, { recursive: true }); mkdirSync(origin);
   gitIn(origin)('init', '--bare');
   const git = gitIn(repo);
-  git('init', '-b', 'main'); git('commit', '--allow-empty', '-m', 'base');
+  git('init', '-b', 'main');
+  for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), text); }
+  git('add', '-A'); git('commit', '--allow-empty', '-m', 'base');
   git('remote', 'add', 'origin', origin); git('push', 'origin', 'main');
   return { repo, git, base: git('rev-parse', 'HEAD') };
 }
 
 /** One child harness on one CODE goal. `turn` is the synthetic child: it gets its turn number and prompt, and returns its last words. */
-async function runChild(root: string, turn: (n: number, prompt: string, cwd: string, artifacts: string) => string) {
-  const { repo, base } = repoWithOrigin(root);
+export async function runChild(root: string, turn: (n: number, prompt: string, cwd: string, artifacts: string) => string, files: Readonly<Record<string, string>> = {},
+  runBody?: NonNullable<NonNullable<Parameters<typeof createChildHarnessFleetDriver>[1]>['runBody']>) {
+  const { repo, base, git } = repoWithOrigin(root, files);
   const body = resolveBatchGoalBody({ verb: 'make', deliverable: 'code' }, { verbs: ['make'], completions: [], codeCompletions: [], deliverableCompletion: {}, deliverables: { code: false } });
   if (!body.ok) throw new Error('the CODE goal has no body');
   const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'one', repo, universe: 'test' }),
@@ -51,12 +54,12 @@ async function runChild(root: string, turn: (n: number, prompt: string, cwd: str
       child.emit('close', 0);
     }, 0);
     return child as unknown as ChildProcess;
-  } }, { afterDone: null, salvagePushPolicy: null, shipToHqPolicy: null, continueSettings: { maxContinues: 3, perTurnWallMs: 900_000 } });
+  } }, { afterDone: null, salvagePushPolicy: null, shipToHqPolicy: null, continueSettings: { maxContinues: 3, perTurnWallMs: 900_000 }, ...(runBody ? { runBody } : {}) });
   const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
   const run = await driver.spawn({ goal: 'Add one file', owner: 'sim', params: { repo, workdir, ...body.params } }, policy, () => {});
   await driver.cleanup!(run.ref, policy);
   const result = (await driver.collect(run.ref, policy, 'done')).result!;
-  return { ok: result.ok, turns: n, resumed, base, summary: result.summary };
+  return { ok: result.ok, turns: n, resumed, base, summary: result.summary, pushed: git('ls-remote', '--heads', 'origin').split('\n').filter(l => !l.endsWith('/main')) };
 }
 
 function deliver(cwd: string, artifacts: string): void {

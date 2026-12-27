@@ -1,0 +1,4 @@
+# MEMBER-DB-SERVER — the member database, as the running server sees it (src/nexus/members/open-member-store.ts).
+version: 1
+# The database did not answer when it was opened: every question is refused, and the first one after this long tries again (DIRECTOR 12-26).
+reopenAfterMs: 3000

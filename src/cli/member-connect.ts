@@ -2,8 +2,11 @@ import { linkSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSyn
 import { isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { inspectTuiMemberSessionFile, readTuiMemberSession, tuiMemberSessionPath } from '../tui/member-session-contract.js';
-import { connectMemberRelay } from './member-connect-relay.js';
+import { PolicyConsentRequiredError } from './member-consent.js';
+import { connectMemberRelay, type RelayAddressNotReady } from './member-connect-relay.js';
 import { debug } from '../debug/log.js';
+import type { MemberConnectHost } from './member-connect-start.js';
+import { fileOnlyOwnerReads, folderOnlyOwnerWrites } from '../platform/windows-credential-root.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 
 const TOKEN = /^aps_[A-Za-z0-9_-]+$/;
@@ -29,11 +32,15 @@ export interface ApprovedMemberHandoff {
   readonly state: string;
   readonly codeVerifier: string;
   readonly fetchImpl?: typeof fetch;
+  readonly sleep?: (ms: number) => Promise<void>;
   readonly now?: () => number;
+  /** Which system's rules keep the files private (tests). */
+  readonly host?: MemberConnectHost;
+  readonly askPrivacy?: (privacy: string) => Promise<boolean>;
 }
 
 /** Consume a server-issued PKCE handoff and persist only its verified app session. */
-export async function connectApprovedMemberSession(input: ApprovedMemberHandoff): Promise<{ expiresAt: string; relayKeyUnavailable?: true }> {
+export async function connectApprovedMemberSession(input: ApprovedMemberHandoff): Promise<{ expiresAt: string; relayKeyUnavailable?: true; privacyWanted?: string; relayAddressConflict?: true; relayAddressNotReady?: RelayAddressNotReady }> {
   let endpoint: URL;
   try {
     endpoint = new URL(input.nexusUrl);
@@ -47,7 +54,7 @@ export async function connectApprovedMemberSession(input: ApprovedMemberHandoff)
   try { directory = lstatSync(input.configDir); }
   catch { throw new Error('회원 연결 저장 경로가 없습니다.'); }
   if (!directory.isDirectory() || (process.getuid && directory.uid !== process.getuid())
-    || (directory.mode & 0o022) !== 0) throw new Error('회원 연결 저장 경로가 안전하지 않습니다.');
+    || !folderOnlyOwnerWrites(input.configDir, directory.mode, input.host)) throw new Error('회원 연결 저장 경로가 안전하지 않습니다.');
   if ([input.code, input.state, input.codeVerifier].some(value => typeof value !== 'string'
     || !value || value.length > 128)) throw new Error('승인된 회원 연결 정보가 올바르지 않습니다.');
 
@@ -63,9 +70,9 @@ export async function connectApprovedMemberSession(input: ApprovedMemberHandoff)
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   if (existing) {
     if (existing.isFile() && existing.size <= 4_096) staleSnapshot = readFileSync(destination);
-    if (!(await existingSessionIsStale(destination, existing, origin, fetchImpl, input.now?.() ?? Date.now()))) {
+    if (!(await existingSessionIsStale(destination, existing, origin, fetchImpl, input.now?.() ?? Date.now(), input.host))) {
       // APP-BUILD-SESSION-REFRESH: name the still-valid session (slug + minutes, never the token) and the way out.
-      const kept = inspectTuiMemberSessionFile(destination, input.now?.() ?? Date.now());
+      const kept = inspectTuiMemberSessionFile(destination, input.now?.() ?? Date.now(), input.host);
       if (kept.state === 'valid') throw new MemberSessionOccupiedError(kept.appSlug, Math.floor(kept.remainingMs / 60_000));
       throw new Error(OCCUPIED);
     }
@@ -124,12 +131,15 @@ export async function connectApprovedMemberSession(input: ApprovedMemberHandoff)
 
   const temporary = join(input.configDir, `.member-session-${randomUUID()}.json`);
   let relayKeyUnavailable = false;
+  let relayAddressConflict = false;
+  let privacyWanted: string | undefined;
+  let relayAddressNotReady: RelayAddressNotReady | undefined;
   try {
     // A hard link publishes complete bytes atomically and refuses an existing session.
     writeFileSync(temporary, JSON.stringify({ nexusUrl: origin, sessionToken, expiresAt, appSlug }),
       { flag: 'wx', mode: 0o600 });
     const publishNow = input.now?.() ?? Date.now();
-    if (Date.parse(expiresAt) <= publishNow || !readTuiMemberSession(temporary, publishNow)) {
+    if (Date.parse(expiresAt) <= publishNow || !readTuiMemberSession(temporary, publishNow, input.host)) {
       throw new Error('invalid private envelope');
     }
     // APP-BUILD-SESSION-REFRESH: one advisory lock spans the recheck and publication, so two connects
@@ -152,11 +162,17 @@ export async function connectApprovedMemberSession(input: ApprovedMemberHandoff)
       // member-session.refreshed: reason and app slug only — never the token.
       debug.log('member-session', 'refreshed', { reason: 'stale-replaced', appSlug }, { level: 'info' });
     }, { breakDeadHolder: true });
-    try { await connectMemberRelay({ configDir: input.configDir, sessionToken, fetchImpl }); }
-    catch {
+    try {
+      const relay = await connectMemberRelay({ configDir: input.configDir, sessionToken, fetchImpl, ...(input.sleep ? { sleep: input.sleep } : {}),
+        ...(input.askPrivacy ? { askPrivacy: input.askPrivacy } : {}) });
+      relayAddressConflict = relay.addressConflict === true;
+      relayAddressNotReady = relay.addressNotReady;
+    }
+    catch (error) {
       // Relay enrollment is optional. Its failure must not undo an already
       // exchanged, owner-verified and privately published member session.
-      relayKeyUnavailable = true;
+      if (error instanceof PolicyConsentRequiredError) privacyWanted = error.privacy;
+      else relayKeyUnavailable = true;
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(OCCUPIED);
@@ -164,16 +180,16 @@ export async function connectApprovedMemberSession(input: ApprovedMemberHandoff)
   } finally {
     try { unlinkSync(temporary); } catch { /* temporary file may not have been created */ }
   }
-  return { expiresAt, ...(relayKeyUnavailable ? { relayKeyUnavailable: true as const } : {}) };
+  return { expiresAt, ...(privacyWanted ? { privacyWanted } : {}), ...(relayKeyUnavailable ? { relayKeyUnavailable: true as const } : {}), ...(relayAddressConflict ? { relayAddressConflict: true as const } : {}), ...(relayAddressNotReady ? { relayAddressNotReady } : {}) };
 }
 
 /** True only when the stored session is provably unusable; any doubt keeps the existing session. */
 async function existingSessionIsStale(
-  destination: string, stat: Stats, origin: string, fetchImpl: typeof fetch, now: number,
+  destination: string, stat: Stats, origin: string, fetchImpl: typeof fetch, now: number, host?: MemberConnectHost,
 ): Promise<boolean> {
   if (!stat.isFile() || (process.getuid && stat.uid !== process.getuid())) return false;
-  const stored = readTuiMemberSession(destination, now);
-  if (!stored) return isExpiredEnvelope(destination, stat, now); // only a well-formed, expired envelope; anything else is kept
+  const stored = readTuiMemberSession(destination, now, host);
+  if (!stored) return isExpiredEnvelope(destination, stat, now, host); // only a well-formed, expired envelope; anything else is kept
   if (stored.nexusUrl !== origin) return false;
   try {
     const query = stored.appSlug ? `?appSlug=${encodeURIComponent(stored.appSlug)}` : '';
@@ -185,8 +201,8 @@ async function existingSessionIsStale(
   } catch { return false; }
 }
 
-function isExpiredEnvelope(path: string, stat: Stats, now: number): boolean {
-  if (stat.size > 4_096 || (stat.mode & 0o077) !== 0) return false;
+function isExpiredEnvelope(path: string, stat: Stats, now: number, host?: MemberConnectHost): boolean {
+  if (stat.size > 4_096 || !fileOnlyOwnerReads(path, stat.mode, host)) return false;
   try {
     const row = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
     return !!row && typeof row === 'object' && !Array.isArray(row)

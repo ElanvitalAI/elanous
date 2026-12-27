@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-3EC44388886B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 MAIN-TYPES-3EC44388886B",
+      "reason": "An open r1 core at the review cap is logged as r1-core-open, and a bare object is not that log."
+    }
+  }
+}

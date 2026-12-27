@@ -1,8 +1,8 @@
 // kit/org-change — ORG-CHANGE-ALWAYS-TO-OP. Fixed literals (rule 11 — independent of the product's constants and renderers).
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import {
   attribute, batchLayout, cardBody, diffDocs, flattenKeys, layoutEvents, layoutSnap, loadOrgChangePack, opsCards, opsSnapshot, orgMapLiteral,
   ORG_CHANGE_POLICY_NAMES, parseOrgChangePack, pathMatches, prOfSubject, renderOrgCurrent, repoCards, type JournalLike, type OrgChangePack,
@@ -19,7 +19,7 @@ describe('pack', () => {
     expect(p.incidentOwner).toBe('AUD');
     expect(p.sources.map(s => s.id)).toEqual(['seat-roles', 'org-map', 'loop-agent', 'addresses', 'hand-routes']);
     expect(p.ops.map(s => s.id)).toEqual(['seat-registry', 'address-override']);
-    const g = parse(readFileSync(join(REPO, 'graphs/triggers/org-change-notify.yaml'), 'utf8')) as { body: { policies: Record<string, number>; address: string } };
+    const g = readGraphFile(join(REPO, 'graphs/triggers/org-change-notify.yaml')) as { body: { policies: Record<string, number>; address: string } };
     expect(ORG_CHANGE_POLICY_NAMES.filter(n => typeof g.body.policies[n] !== 'number')).toEqual([]);
     expect(g.body.address).toBe('AUD');
   });

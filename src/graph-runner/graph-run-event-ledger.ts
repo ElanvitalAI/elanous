@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, readFileSync, statSync, truncateSync, watch } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, statSync, truncateSync } from 'node:fs';
+import { liveWatch } from '../util/live-watch.js';
 import { basename, dirname, join } from 'node:path';
 import { readJsonlTail, type JsonlTailState } from '../kit/incremental-tail/index.js';
 import type { GraphEvent } from './graph-events.js';
@@ -30,6 +31,11 @@ function validateEvents(path: string, events: readonly GraphEvent[], start = 0):
 
 export function readGraphRunEvents(path: string, afterSequence = 0, type?: string): GraphEvent[] {
   if (!existsSync(path)) return [];
+  return readRequiredGraphRunEvents(path, afterSequence, type);
+}
+
+/** Like readGraphRunEvents, but a missing record is an error rather than an empty event list. */
+export function readRequiredGraphRunEvents(path: string, afterSequence = 0, type?: string): GraphEvent[] {
   const lines = readFileSync(path, 'utf8').split('\n');
   // An interrupted append may leave a partial final line. The next write or repair can finish it.
   lines.pop();
@@ -105,7 +111,7 @@ export async function* watchGraphRunEvents(
   const drain = createGraphRunEventReader(path, options.afterSequence, options.type);
   let changed = false;
   let wake: (() => void) | undefined;
-  const watcher = watch(dirname(path), (_kind, filename) => {
+  const watcher = liveWatch(dirname(path), {}, (_kind, filename) => {
     if (filename !== null && filename !== basename(path) && filename !== basename(statePath)) return;
     changed = true;
     wake?.();

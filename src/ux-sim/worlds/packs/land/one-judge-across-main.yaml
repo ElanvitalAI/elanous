@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: ONE-JUDGE-ACROSS-MAIN
+    module: src/ux-sim/sim-world/land/one-judge-across-main.ts

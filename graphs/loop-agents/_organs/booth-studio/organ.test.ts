@@ -32,7 +32,7 @@ test('captain accepts each role and policy maps every declared task brain for co
   ]);
   expect(tasks.map(m => policy.profiles['codex-only']!.members[m.brain!])).toEqual(['terra-default', 'terra-default', 'terra-default']);
   expect(policy.profiles['codex-only']!.members['brain-base']).toBe('luna-default');
-  expect(policy.profiles.hq!.captain.map(s => s.route)).toEqual(['claude-acp', 'terra-default']);
+  expect(policy.profiles.hq!.captain.map(s => s.route)).toEqual(['claude-acp', 'terra-default', 'captain.agy-apex', 'grok']);
   expect(policy.profiles['codex-only']!.captain.map(s => s.route)).toEqual(['terra-default', 'sol-default']);
   const units = tasks.map(m => ({ id: m.role, role: m.role, goal: `do ${m.role}` }));
   expect(decomposePrompt('Build Booth Studio', spec, [], policy).user).toContain('- document:');

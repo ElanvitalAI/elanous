@@ -12,6 +12,7 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
       world: 'desktop', scenarioId: scene.id, engine: 'legacy', seed: 1, universeRoot,
       random: () => 0, device() { throw new Error('Unexpected device'); },
       recorder: { event() {} } as unknown as SimWorldRecorder,
+      readProduct: () => { throw new Error('Unexpected product read'); },
     })).toEqual({ ok: true });
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });

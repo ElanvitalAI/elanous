@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/CORE-FINDINGS-SKILLS-TOOLS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Real workspace installation, office ledger and Play device timeout."
+    }
+  }
+}

@@ -600,7 +600,7 @@ export function localMyInfoVault(storage: {
     if (!storage.isEncryptionAvailable() || storage.getSelectedStorageBackend?.() === 'basic_text') throw Error('My details vault is locked or unavailable.');
   }
   function ref(profile: string) {
-    if (!validProfile(profile)) throw Error('This vault keeps contact and company details only.');
+    if (!validProfile(profile)) throw Error('This value cannot be kept in My details.');
     return MY_INFO_PREFIX + profile;
   }
   function snapshot() {
@@ -644,7 +644,7 @@ export function localMyInfoVault(storage: {
     }
     if (checked === undefined) delete file.secrets[id];
     else {
-      if (!Object.hasOwn(file.secrets, id) && Object.keys(file.secrets).filter(isMyInfoId).length >= myInfoPolicy.limits.profiles) throw Error('This vault keeps contact and company details only.');
+      if (!Object.hasOwn(file.secrets, id) && Object.keys(file.secrets).filter(isMyInfoId).length >= myInfoPolicy.limits.profiles) throw Error('This value cannot be kept in My details.');
       const cipher = storage.encryptString(checked);
       if (!cipher.length) throw Error('My details vault is locked or unavailable.');
       const fields = Object.keys((JSON.parse(checked) as { fields: Record<string, string> }).fields);
@@ -674,7 +674,7 @@ export function localMyInfoVault(storage: {
   // Redact every OS/file failure before it reaches an error reporter. Refusals carry only a fixed sentence.
   async function guarded<T>(run: () => T | Promise<T>): Promise<T> {
     try { return await run(); }
-    catch (e) { throw Error(e instanceof Error && e.message === 'This vault keeps contact and company details only.' ? e.message : 'My details vault is locked or unavailable.'); }
+    catch (e) { throw Error(e instanceof Error && e.message === 'This value cannot be kept in My details.' ? e.message : 'My details vault is locked or unavailable.'); }
   }
   return {
     read: (profile: string) => guarded(() => read(profile)),

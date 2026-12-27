@@ -263,6 +263,35 @@ export function registerResCommands(program: Command): void {
     const { join: joinPath } = await import('node:path');
     return opts.root ?? resRoot(process.env.ELANOUS_SEAT_STATE ?? joinPath(homedir(), 'elanous-hq', 'seat-state'));
   };
+  const spot = res.command('spot').description('spot fleet orders — a seat can end named machines through guardian watch');
+  spot.command('end [hosts...]').description('order spot machines to end on the next guardian watch round')
+    .option('--down-to <n>', 'end idle spots first, then least-work spots; ties end the most expensive until this count remains')
+    .option('--by <seat>', 'OP | DIRECTOR | GUARDIAN | CROWN')
+    .option('--reason <text>', 'why the machine should end')
+    .option('--now', 'end after the force.save_min grace even when some work stays behind')
+    .option('--plan', 'show the work, unsaved list and hourly price without writing an order')
+    .option('--cancel <host>', 'cancel an order before the cloud was asked')
+    .option('--root <dir>', 'state root (tests)')
+    .option('--json', 'JSON output')
+    .action(async (hosts: string[], opts: { downTo?: string; by?: string; reason?: string; now?: boolean; plan?: boolean; cancel?: string; root?: string; json?: boolean }) => {
+      const sw = await import('../res-graphs/spot-workers.js');
+      const root = await leaseRoot(opts); const policy = sw.loadSpotPolicy(undefined, root, new Date());
+      const downTo = opts.downTo === undefined ? undefined : Number(opts.downTo);
+      const result = sw.requestSpotEnd(root, policy, { hosts, ...(downTo === undefined ? {} : { downTo }), by: opts.by ?? '', reason: opts.reason ?? (opts.cancel ? 'cancel order' : ''), now: opts.now === true, plan: opts.plan === true, cancel: opts.cancel }, new Date());
+      if (opts.json) await writeStdoutJson(JSON.stringify(result, null, 2) + '\n');
+      else if (result.outcome === 'refused') { console.error(`spot end refused: ${Object.entries(result.refused ?? {}).map(([k, v]) => `${k}: ${v}`).join(' · ')}`); process.exitCode = 2; }
+      else if (result.outcome === 'plan') { console.log(`spot end plan · ${result.hosts.length} machine(s)`); for (const row of result.rows) console.log(`  ${row.host} · work ${row.runningWork} · left ${row.unsaved.join(', ') || 'none known'} · $${row.hourlyUsd.toFixed(2)}/h`); }
+      else console.log(`spot end ${result.changed ? 'ordered' : 'unchanged'} · ${result.hosts.join(' ') || 'no machine'}`);
+      if (result.outcome === 'refused') process.exitCode = 2;
+    });
+  spot.command('orders').description('list spot end orders and their current progress')
+    .option('--root <dir>', 'state root (tests)').option('--json', 'JSON output')
+    .action(async (opts: { root?: string; json?: boolean }) => {
+      const sw = await import('../res-graphs/spot-workers.js'); const root = await leaseRoot(opts);
+      const orders = sw.listSpotEndOrders(root);
+      if (opts.json) await writeStdoutJson(JSON.stringify({ orders }, null, 2) + '\n');
+      else for (const row of orders) console.log(`${row.host} ${row.state} · by ${row.by} · ${row.reason}${row.hold ? ` · holds: ${row.hold}` : ''}`);
+    });
   lease.command('start <host>').description('request a lease (the graph activates it on its next tick) · a vm lease id/RG: start it again (retry ⊕ tick)')
     .option('--reason <text>', 'why (shown on the board and receipts · required for a burst host)')
     .option('--ttl <dur>', 'lease length: 4h · 90m', '4h').option('--budget <usd>', 'stop when spend reaches this (USD)')
@@ -427,13 +456,18 @@ export function registerResCommands(program: Command): void {
     .requiredOption('--until <timestamp>', 'new expiration (ISO timestamp)')
     .action(async (id: string, opts: { until: string }) => {
       const vl = await import('../res-graphs/vm-lease.js');
-      const out = vl.extendVmLease(await leaseRoot({}), vl.loadVmPolicy(), id, opts.until, new Date());
-      if (!out.ok) {
-        console.error(`VM lease extension refused (${out.code}): ${out.message}`);
+      try {
+        const out = vl.extendVmLease(await leaseRoot({}), vl.loadVmPolicy(), id, opts.until, new Date());
+        if (!out.ok) {
+          console.error(`VM lease extension refused (${out.code}): ${out.message}`);
+          process.exitCode = 2;
+          return;
+        }
+        console.log(`lease ${out.lease.id} extended until ${out.lease.expiresAt}`);
+      } catch (err) {
+        console.error(`VM lease extension failed: ${err instanceof Error ? err.message : String(err)}`);
         process.exitCode = 2;
-        return;
       }
-      console.log(`lease ${out.lease.id} extended until ${out.lease.expiresAt}`);
     });
   lease.command('vm-tick').description('reconcile vm leases once (request → active · eviction → retry · expiry/stop → delete the group → 잔재 0) — the guardian trigger runs the same')
     .option('--json').option('--root <dir>')
@@ -566,6 +600,25 @@ export function registerResCommands(program: Command): void {
       const args = ['--actor', opts.actor, '--host', opts.host, '--peer', opts.peer, ...(opts.stateDir ? ['--state-dir', opts.stateDir] : [])];
       try {
         const result = runSharedMeshCheck(args, { stateRoot: elanousStateRoot() });
+        await writeStdoutJson(JSON.stringify(result) + '\n');
+        if (!result.ok) process.exitCode = 1;
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 2;
+      }
+    });
+  const meshRepair = res.command('mesh-repair').description('Shared worker mesh repair (res-ops host-maint mesh-repair) — repair client-side mesh on existing rights · receipt in the res-ops ledger')
+    .allowExcessArguments(false);
+  meshRepair.requiredOption('--actor <actor>', 'Receipt actor', meshValueOnce('--actor'))
+    .requiredOption('--host <worker>', 'Source worker', meshValueOnce('--host'))
+    .requiredOption('--peer <worker>', 'Peer worker', meshValueOnce('--peer'))
+    .option('--state-dir <dir>', 'Receipt state directory', meshValueOnce('--state-dir'))
+    .action(async (opts: { actor: string; host: string; peer: string; stateDir?: string }) => {
+      const { runSharedMeshRepair } = await import('../kit/res-ops/worker-ssh-mesh.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const args = ['--actor', opts.actor, '--host', opts.host, '--peer', opts.peer, ...(opts.stateDir ? ['--state-dir', opts.stateDir] : [])];
+      try {
+        const result = runSharedMeshRepair(args, { stateRoot: elanousStateRoot() });
         await writeStdoutJson(JSON.stringify(result) + '\n');
         if (!result.ok) process.exitCode = 1;
       } catch (error) {

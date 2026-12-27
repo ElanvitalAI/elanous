@@ -5,7 +5,7 @@
 //
 // Polls `GET /v1/budget/status` every `pollMs` (default 60s) while the
 // daemon is reachable, decides via `shouldShowBudgetModal` whether to
-// surface the modal, and hands the "Switch" / "Local-only" choice to
+// surface the modal, and hands the "Switch" choice to
 // `applyBudgetFallback` (which fans the recommended tier out to STT /
 // LLM / TTS). "Continue" + Escape persist a same-month-and-status
 // dismissal in localStorage so we don't re-nag on the next tick.
@@ -71,9 +71,6 @@ export function BudgetGuardWatcher(props: BudgetGuardWatcherProps): React.ReactN
         toast.message('Continuing at current tier — elanous will nag again at next threshold.');
         return;
       }
-      // Switch + Local-only both apply the recommended fallback today.
-      // The "local-only" enforcement (provider floor) is a follow-up;
-      // we still record the user's choice so analytics can split them.
       const result = await applyBudgetFallback(
         {
           baseUrl: config.baseUrl,

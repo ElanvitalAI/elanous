@@ -1,5 +1,7 @@
 // HEMATOPOIESIS-PARSE — Incomplete policy fails validation (ELAN-HSC-POOL-2).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parse, stringify } from 'yaml';
@@ -7,7 +9,7 @@ import { parseAndValidateHematopoiesisPolicy } from '../../../kit/elan-stem/poli
 import { SIMKIT_METRIC_EVENT } from '../../simkit/receipt.js';
 import type { SimWorldScenario } from '../types.js';
 
-const POLICY_SOURCE = readFileSync(new URL('../../../../graphs/elans/hematopoiesis.yaml', import.meta.url), 'utf8');
+const POLICY_SOURCE = oldFormText(readFileSync(new URL('../../../../graphs/elans/hematopoiesis.yaml', import.meta.url), 'utf8'), fileURLToPath(new URL('../../../../graphs/elans/hematopoiesis.yaml', import.meta.url)));
 
 function tryValidate(filePath: string): { ok: boolean; error: string | null } {
   try {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-PR-BOOK-OUT-OF-THE-TURN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "FLEET-PR-BOOK-OUT-OF-THE-TURN: pr-book asks GitHub, git and servers outside the ledger turn and performs acts outside the turn, so a refill places a goal while 30 PRs are queried and the ledger matches the old order."
+    }
+  }
+}

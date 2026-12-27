@@ -71,7 +71,12 @@ export function loadCellState(
     .slice(0, Math.max(0, policy.cells.maxCells - base.cells.length))
     .map((pane) => ({ id: pane.id, kind: 'terminal', terminalId: pane.terminalId, launcher: pane.launcher }));
   const focus = legacy.terminalOpen && terminals.some((t) => t.id === legacy.panes!.focus) ? legacy.panes.focus : base.focus;
-  return readCellState(writeCellState({ ...base, cells: [...base.cells, ...terminals], focus }), policy, mint);
+  const legacyTree = (node: PaneNode): import('../../../../src/maturity/desktop-cell-layout').TerminalSplitNode => node.kind === 'pane'
+    ? { kind: 'pane', id: node.id }
+    : { kind: 'split', direction: node.dir === 'row' ? 'right' : 'down', ratio: node.ratio, a: legacyTree(node.a), b: legacyTree(node.b) };
+  const root = legacyTree(legacy.panes.root);
+  const terminalSplit = terminals.length > 1 ? { root, focus: legacy.panes.focus } : undefined;
+  return readCellState(writeCellState({ ...base, cells: [...base.cells, ...terminals], focus, ...(terminalSplit ? { terminalSplit } : {}) }), policy, mint);
 }
 
 export function saveCellState(storage: StorageLike | null, policy: DesktopCellLayoutPolicy, projectId: string | null, state: CellState): void {

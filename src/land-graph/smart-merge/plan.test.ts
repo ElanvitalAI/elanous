@@ -110,6 +110,7 @@ test('acceptFixup: only shown files · no markers · under the cap', () => {
   expect(acceptFixup(['a.ts'], { 'a.ts': '<<<<<<< ours\n' }, policy.fixup.maxChars, marks).ok).toBe(false);
   expect(acceptFixup(['a.ts'], { 'a.ts': 'z'.repeat(policy.fixup.maxChars + 1) }, policy.fixup.maxChars, marks).ok).toBe(false);
   expect(acceptFixup(['a.ts'], { 'a.ts': 'export const ok = 1;\n' }, policy.fixup.maxChars, marks)).toEqual({ ok: true, files: ['a.ts'] });
+  expect(acceptFixup(['a.ts'], { 'a.ts': 'z'.repeat(policy.fixup.maxChars + 1) }, policy.fixup.maxChars, marks, () => 1)).toEqual({ ok: true, files: ['a.ts'] }); // not-policy: one new character in a long file
 });
 
 

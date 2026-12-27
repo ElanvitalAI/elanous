@@ -7,7 +7,7 @@ import {
   reloadGlobalPersonaRegistry,
   resolveStatePersonaDir,
 } from '../../persona/global-registry.js';
-import { clonePreset, editPersona, loadPresets } from '../../persona/presets.js';
+import { clonePreset, editPersona, loadPresets, removeStoredBot } from '../../persona/presets.js';
 import { resolvePersonaAddress } from '../../intake-plane/persona-answer.js';
 import type { PersonaRegistryEvent } from '../../persona/registry.js';
 import type { PersonaProfile } from '../../persona/types.js';
@@ -15,6 +15,8 @@ import {
   MAX_PERSONA_DESCRIPTION_LENGTH,
   updatePersonaDescription,
 } from '../../persona/write-description.js';
+import { forgetBotMemory } from '../../bot-memory/recall.js';
+import { memoryRoot } from '../../seat-memory/memory-files.js';
 import { SSE_HEARTBEAT_MS } from './sse-heartbeat.js';
 
 function jsonResponse(body: unknown, status: number): Response {
@@ -34,6 +36,8 @@ function notFound(msg: string): Response {
  *  is informational only). */
 export interface PersonaWire {
   personaId: string;
+  bot?: PersonaProfile['bot'];
+  botPreparation?: PersonaProfile['botPreparation'];
   displayName: string;
   description?: string;
   brand?: string;
@@ -49,6 +53,8 @@ function toWire(p: PersonaProfile): PersonaWire {
     personaId: p.personaId,
     displayName: p.displayName,
   };
+  if (p.bot) wire.bot = p.bot;
+  if (p.botPreparation) wire.botPreparation = p.botPreparation;
   if (p.description) wire.description = p.description;
   if (p.brand) wire.brand = p.brand;
   if (p.models?.primary) wire.primaryModel = p.models.primary;
@@ -193,14 +199,14 @@ export async function handlePersonaCreate(req: Request, opts: PersonaRouteOpts =
   try { body = await req.json(); }
   catch { return jsonResponse({ error: 'invalid-json' }, 400); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return jsonResponse({ error: 'invalid-body' }, 400);
-  const { preset, name } = body as Record<string, unknown>;
+  const { preset, name, bot } = body as Record<string, unknown>;
   if (typeof preset !== 'string' || !preset.trim() || typeof name !== 'string' || !name.trim()) {
     return jsonResponse({ error: 'preset-and-name-required' }, 400);
   }
   await awaitGlobalPersonaLoad();
   if (!loadPresets().some((p) => p.personaId === preset)) return notFound(`preset ${preset} not found`);
   try {
-    const created = clonePreset(preset, name.trim(), { dir: resolveStatePersonaDir() });
+    const created = clonePreset(preset, name.trim(), { dir: resolveStatePersonaDir(), ...(Object.hasOwn(body, 'bot') ? { bot } : {}) });
     await reloadGlobalPersonaRegistry();
     const persona = getGlobalPersonaRegistry().get(created.personaId);
     if (!persona) return notFound(`persona ${created.personaId} not found after reload`);
@@ -209,6 +215,7 @@ export async function handlePersonaCreate(req: Request, opts: PersonaRouteOpts =
     if (error instanceof Error && error.message.startsWith('persona name already exists:')) {
       return jsonResponse({ error: 'persona-name-conflict' }, 409);
     }
+    if (error instanceof Error && error.message.startsWith('invalid persona:')) return jsonResponse({ error: 'invalid-persona', reason: error.message }, 400);
     return jsonResponse({ error: 'create-failed' }, 500);
   }
 }
@@ -232,10 +239,10 @@ export async function handlePersonaPatch(
   const body = parsed as Record<string, unknown>;
   const fields = Object.keys(body);
   if (!fields.length) return jsonResponse({ error: 'description-required' }, 400);
-  if (fields.some((field) => !['displayName', 'description', 'systemPrompt'].includes(field))) {
+  if (fields.some((field) => !['displayName', 'description', 'systemPrompt', 'bot'].includes(field))) {
     return jsonResponse({ error: 'invalid-persona-field' }, 400);
   }
-  if (fields.some((field) => typeof body[field] !== 'string')
+  if (fields.some((field) => field !== 'bot' && typeof body[field] !== 'string')
     || (body.displayName !== undefined && !(body.displayName as string).trim())) {
     return jsonResponse({ error: 'invalid-persona-field' }, 400);
   }
@@ -290,6 +297,33 @@ export async function handlePersonaPatch(
   return jsonResponse({ persona: toWire(reloaded) }, 200);
 }
 
+/** Remove only bots without attached automations: no deletion claim while their scheduler is not wired. */
+export async function handleBotDelete(req: Request, id: string, opts: PersonaRouteOpts = {}): Promise<Response> {
+  if (opts.checkAuth && !opts.checkAuth(req)) return jsonResponse({ error: 'unauthorized' }, 401);
+  await awaitGlobalPersonaLoad();
+  const bot = getGlobalPersonaRegistry().get(id);
+  if (!bot?.bot) return notFound('bot not found');
+  if (bot.bot.automations.length) return jsonResponse({ error: 'bot-has-automations' }, 409);
+  // Verify that this exact bot is writable before touching its memory.
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { parsePersonaYaml } = await import('../../persona/loader.js');
+  const dir = resolveStatePersonaDir();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)) return notFound('stored bot not found');
+  const path = join(dir, `${id}.yaml`);
+  try {
+    if (!existsSync(path)) return notFound('stored bot not found');
+    const parsed = parsePersonaYaml(readFileSync(path, 'utf8'), path);
+    if (!parsed.ok || parsed.profile.personaId !== id || !parsed.profile.bot) return notFound('stored bot not found');
+    await forgetBotMemory(memoryRoot(), id);
+    removeStoredBot(id, { dir });
+    await reloadGlobalPersonaRegistry();
+    return jsonResponse({ ok: true }, 200);
+  } catch {
+    return jsonResponse({ error: 'bot-delete-failed', reason: 'Bot or memory may have been partly removed.' }, 500);
+  }
+}
+
 /** Combined dispatcher — `/v1/persona-presets` + `/v1/personas[/:id]` + `/v1/personas/events`.
  *  Returns null when the pathname doesn't match so the caller chains. */
 export async function dispatchPersonaRoute(
@@ -320,6 +354,7 @@ export async function dispatchPersonaRoute(
   let personaId: string;
   try { personaId = decodeURIComponent(match[1]!); }
   catch { return jsonResponse({ error: 'invalid-persona-id' }, 400); }
+  if (method === 'DELETE') return handleBotDelete(req, personaId, opts);
   if (method === 'PATCH') {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(personaId)) {
       return jsonResponse({ error: 'invalid-persona-id' }, 400);

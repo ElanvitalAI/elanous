@@ -6,11 +6,18 @@ import { afterAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { defaultDoneWhenJudge, runBodyDirs, runEnvelopeIds } from './elan-life';
+import { defaultDoneWhenJudge, parseAppliedLesson, runBodyDirs, runEnvelopeIds } from './elan-life';
 import { parseElanPack } from './elan-pack';
 
 const dir = mkdtempSync(join(tmpdir(), 'elan-envelope-judge-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+test('the second Elan job record names the applied lesson and its first-job source', () => {
+  const record = parseAppliedLesson('second job\nApplied lesson: {"text":"keep the receipt visible","sourceJob":"first-job/first-envelope"}');
+  expect(record?.text).toBe('keep the receipt visible');
+  expect(record?.sourceJob).toBe('first-job/first-envelope');
+  expect(parseAppliedLesson('Applied lesson: {"text":"","sourceJob":"first-job/first-envelope"}')).toBeNull();
+});
 
 test('the envelope judge reads the bodies, not the reply — the outline body that said it differently passes', async () => {
   const runDir = join(dir, 'run'); const art = join(runDir, 'bodies', 'b1', 'artifacts');

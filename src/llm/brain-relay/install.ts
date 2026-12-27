@@ -3,122 +3,145 @@
 // `brain-relay-resident` · on: self = HQ) senses «loaded ⊕ plist ⊕ the loaded job serves the HQ state (launchctl print)» (`resident --hq`) and runs `install --hq` when not — so whichever host holds HQ ends
 // up serving the relay, and a reboot brings it back. The plist pins the state dir of the process that installed it (the HQ state),
 // so the relay reads the same secret store (`brain-relay`) and writes its URL where the fleet conductor reads it.
-import { claimSwap, residentOps, swapDir, swapping, type ResidentPorts } from './resident.js';
+import {
+  claimSwap,
+  clearPinnedBuild,
+  readCurrentGen,
+  recordFact,
+  residentOps,
+  swapDir,
+  swapping,
+  writePinnedBuild,
+  type ResidentPorts,
+} from './resident.js';
+import {
+  BRAIN_RELAY_LABEL,
+  defaultLaunchctl,
+  genLabel,
+  relayAgentSpec,
+  renderRelayAgentPlist,
+  swapRelay,
+  sweepDeadGenerations,
+  type InstallPorts,
+  type RelayAgentSpec,
+} from './swap.js';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { startupBun } from '../../nexus/install/own-bun.js';
+import { basename, join } from 'node:path';
 
-export const BRAIN_RELAY_LABEL = 'com.elanous.brain-relay';
+export { BRAIN_RELAY_LABEL, genLabel, relayAgentSpec, renderRelayAgentPlist, swapRelay, sweepDeadGenerations, type InstallPorts, type RelayAgentSpec };
 
-export interface RelayAgentSpec { label: string; plistPath: string; programArguments: string[]; environment: Record<string, string>; logPath: string }
+const SAFE_VERSION_DIR = /^versions\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 
-const xml = (t: string) => t.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
-
-/** Pure: the agent spec for this host — the installed eln (or the given cli path) serving the relay under `stateDir`. */
-export function relayAgentSpec(o: { home: string; stateDir: string; execPath: string; cliPath: string; pathEnv?: string }): RelayAgentSpec {
-  const home = o.home.replace(/\/+$/u, '');
-  return {
-    label: BRAIN_RELAY_LABEL,
-    plistPath: join(home, 'Library', 'LaunchAgents', `${BRAIN_RELAY_LABEL}.plist`),
-    programArguments: [o.execPath, o.cliPath, '--config-dir', o.stateDir, 'brain', 'relay', 'serve'],
-    // tailscale must be on PATH: the relay binds `tailscale ip -4` (never 0.0.0.0)
-    environment: { HOME: home, PATH: o.pathEnv ?? `${home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/Tailscale.app/Contents/MacOS:/usr/bin:/bin`,
-      ELANOUS_STATE_DIR: o.stateDir, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_CONFIG_DIR: o.stateDir },
-    logPath: join(o.stateDir, 'brain-relay', 'serve.log'),
-  };
-}
-
-/** Pure: the launchd plist text of a spec (resident: RunAtLoad ⊕ KeepAlive · one log file). */
-export function renderRelayAgentPlist(s: RelayAgentSpec): string {
-  const args = s.programArguments.map(a => `    <string>${xml(a)}</string>`).join('\n');
-  const env = Object.entries(s.environment).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `    <key>${xml(k)}</key>\n    <string>${xml(v)}</string>`).join('\n');
-  return [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
-    '<plist version="1.0">', '<dict>',
-    '  <key>Label</key>', `  <string>${xml(s.label)}</string>`,
-    '  <key>ProgramArguments</key>', '  <array>', args, '  </array>',
-    '  <key>EnvironmentVariables</key>', '  <dict>', env, '  </dict>',
-    '  <key>RunAtLoad</key>', '  <true/>',
-    '  <key>KeepAlive</key>', '  <true/>',
-    // a relay that cannot start (no tailnet · no token) is not respawned faster than this
-    '  <key>ThrottleInterval</key>', '  <integer>60</integer>',
-    '  <key>StandardOutPath</key>', `  <string>${xml(s.logPath)}</string>`,
-    '  <key>StandardErrorPath</key>', `  <string>${xml(s.logPath)}</string>`,
-    '</dict>', '</plist>', '',
-  ].join('\n');
-}
-
-export interface InstallPorts extends ResidentPorts {
-  platform?: NodeJS.Platform;
-  write?: (path: string, text: string) => void;
-  remove?: (path: string) => void;
-  read?: (path: string) => string | null;
-  launchctl?: (args: string[]) => { status: number | null; stderr: string; stdout?: string };
-  uid?: () => number;
-}
-
-function defaultCliPath(): string {
-  // the installed launcher's entry (the same one the HQ services run) · else this process's own entry
-  const installed = join(homedir(), '.local', 'share', 'elanous', 'current', 'node_modules', 'elanous', 'bin', 'elanous.mjs');
+function defaultCliPath(home = homedir(), installRoot?: string): string {
+  const root = installRoot ?? join(home, '.local', 'share', 'elanous');
+  const installed = join(root, 'current', 'node_modules', 'elanous', 'bin', 'elanous.mjs');
   return existsSync(installed) ? installed : (process.argv[1] ?? installed);
 }
 
-/** Write the plist and (re)load it. darwin only — another platform answers why (no silent no-op). */
-export function installRelayAgent(o: { stateDir: string; drain?: boolean; home?: string; execPath?: string; cliPath?: string }, p: InstallPorts = {}): { ok: boolean; detail: string; plistPath?: string } {
-  if ((p.platform ?? process.platform) !== 'darwin') return { ok: false, detail: 'brain relay install: launchd (macOS) only — on Linux run `eln brain relay serve` under your service manager' };
-  const spec = relayAgentSpec({ home: o.home ?? homedir(), stateDir: o.stateDir, execPath: o.execPath ?? startupBun(), cliPath: o.cliPath ?? defaultCliPath() });
-  const ops = residentOps(o.stateDir, p);
-  const lc = p.launchctl ?? ((args: string[]) => defaultLaunchctl(args, ops.policy.launchctl));
-  const domain = `gui/${(p.uid ?? (() => process.getuid?.() ?? 0))()}`;
-  const dir = swapDir(o.home ?? homedir()), release = claimSwap(dir);
-  if (!release) { const other = swapping(dir); return { ok: false, detail: other ? `another swap is running (pid ${other})` : 'the swap could not be locked' }; }
+function readJsonRecord(path: string, read?: (path: string) => string | null): Record<string, unknown> | null {
   try {
-    const oldPid = ops.probe()?.pid;
-    if (o.drain && (oldPid || existsSync(join(o.stateDir, 'brain-relay', 'url')))) ops.drain(oldPid);
-    // a previous copy first: one that will not stop stays as it is (its plist untouched) and the install reports why
-    const out = lc(['bootout', `${domain}/${BRAIN_RELAY_LABEL}`]);
-    if (out.status !== 0 && stillLoaded(lc, domain)) {
-      const detail = `launchctl bootout failed (plist untouched): ${out.stderr.trim()}`;
-      return ops.probe() ? { ok: false, detail } : ops.fail(detail);
-    }
-    const write = p.write ?? ((path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); });
-    const previous = (p.read ?? ((path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } }))(spec.plistPath);
-    write(spec.plistPath, renderRelayAgentPlist(spec));
-    if (!p.write) mkdirSync(dirname(spec.logPath), { recursive: true });
-    const bootstrapWithRetry = () => {
-      let r = lc(['bootstrap', domain, spec.plistPath]);
-      for (const end = ops.now() + ops.policy.bootstrapWait; ops.now() < end && r.status !== 0 &&
-        (r.status === 5 || /EIO|input\/output error/i.test(r.stderr));) {
-        ops.sleep(ops.policy.poll); // Give launchd time to recover before retrying bootstrap.
-        r = lc(['bootstrap', domain, spec.plistPath]);
-      }
-      return r;
+    const raw = read ? read(path) : readFileSync(path, 'utf8');
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readBuildFromDir(versionRoot: string, versionName: string, read?: (path: string) => string | null): { version: string; buildId: string } | null {
+  const meta = readJsonRecord(join(versionRoot, 'install.json'), read);
+  const version = typeof meta?.version === 'string' && meta.version.trim() ? meta.version.trim() : '';
+  const commit = typeof meta?.commit === 'string' && meta.commit.trim() ? meta.commit.trim() : '';
+  if (version && commit) return { version, buildId: commit };
+  const parsed = /^(.+?)-(?:dev\.)?([0-9a-f]{12})(?:-dirty)?$/.exec(versionName);
+  if (version || parsed) {
+    return {
+      version: version || parsed![1]!,
+      buildId: commit || parsed?.[2] || version || versionName,
     };
-    const boot = bootstrapWithRetry();
-    const rollback = (why: string) => {
-      if (previous === null) return ops.fail(`${why} (plist kept · the baseline retries)`);
-      if (boot.status === 0) lc(['bootout', `${domain}/${BRAIN_RELAY_LABEL}`]);
-      write(spec.plistPath, previous);
-      const back = bootstrapWithRetry();
-      if (back.status === 0) {
-        for (const end = ops.now() + ops.policy.verify; ;) {
-          const h = ops.probe();
-          if ((h && h.pid !== oldPid) || ops.now() >= end) break;
-          ops.sleep(ops.policy.poll); // Allow the restored relay time to start before probing again.
-        }
-        return ops.fail(`${why} (previous plist restored and restarted)`);
-      }
-      return ops.fail(`${why} (previous plist restored · restart failed: ${back.stderr.trim()} · the baseline retries)`);
-    };
-    if (boot.status === 0 && !ops.verify(oldPid)) return rollback('Relay bootstrap succeeded but the new build did not answer on its port');
-    if (boot.status === 0) return { ok: true, detail: `installed ${spec.plistPath} · loaded in ${domain} · log ${spec.logPath}`, plistPath: spec.plistPath };
-    // not loaded now: a plist stays on disk either way (the previous one restored, else the new one) so a reboot still starts the relay
-    // (RunAtLoad) · the baseline senses «not loaded» (`eln brain relay resident`), not the file, so it installs again on its next pass
-    return rollback(`launchctl bootstrap failed: ${boot.stderr.trim()}`);
-  } catch (e) { return ops.fail(String(e)); } finally { release(); }
+  }
+  return null;
+}
+
+function resolvePreviousBuild(
+  installRoot: string,
+  read?: (path: string) => string | null,
+  overrideCliPath?: string,
+): { ok: true; versionDir: string; cliPath: string; version: string; buildId: string } | { ok: false; detail: string } {
+  const rootMeta = readJsonRecord(join(installRoot, 'install.json'), read);
+  const previous = typeof rootMeta?.previous === 'string' ? rootMeta.previous.trim() : '';
+  const match = SAFE_VERSION_DIR.exec(previous);
+  if (!match || previous.includes('..')) {
+    return { ok: false, detail: `brain relay install --previous: no valid previous version recorded in ${join(installRoot, 'install.json')}` };
+  }
+  const versionName = match[1]!;
+  const versionRoot = join(installRoot, 'versions', versionName);
+  const cliPath = overrideCliPath ?? join(versionRoot, 'node_modules', 'elanous', 'bin', 'elanous.mjs');
+  if (!overrideCliPath && !existsSync(cliPath)) {
+    return { ok: false, detail: `brain relay install --previous: missing entry at ${cliPath}` };
+  }
+  const build = readBuildFromDir(versionRoot, versionName, read);
+  if (!build) {
+    return { ok: false, detail: `brain relay install --previous: cannot determine build identity for ${previous}` };
+  }
+  return { ok: true, versionDir: previous, cliPath, version: build.version, buildId: build.buildId };
+}
+
+function readCurrentBuildForRoot(installRoot: string, read?: (path: string) => string | null): { version: string; buildId: string } | undefined {
+  const rootMeta = readJsonRecord(join(installRoot, 'install.json'), read);
+  const currentDir = typeof rootMeta?.versionDir === 'string' ? rootMeta.versionDir.trim() : '';
+  const match = SAFE_VERSION_DIR.exec(currentDir);
+  if (match && !currentDir.includes('..')) {
+    const build = readBuildFromDir(join(installRoot, 'versions', match[1]!), match[1]!, read);
+    if (build) return build;
+  }
+  return readBuildFromDir(join(installRoot, 'current'), basename(join(installRoot, 'current')), read) ?? undefined;
+}
+
+/** Write the plist and (re)load it through `swapRelay()`. darwin only — another platform answers why (no silent no-op). */
+export async function installRelayAgent(
+  o: { stateDir: string; drain?: boolean; firstCut?: boolean; previous?: boolean; home?: string; installRoot?: string; execPath?: string; cliPath?: string },
+  p: InstallPorts = {},
+): Promise<{ ok: boolean; detail: string; plistPath?: string; gen?: number; gapMs?: number }> {
+  if (!p.startNew && (p.platform ?? process.platform) !== 'darwin') {
+    return { ok: false, detail: 'brain relay install: launchd (macOS) only — on Linux run `eln brain relay serve` under your service manager' };
+  }
+  const home = o.home ?? homedir();
+  const installRoot = o.installRoot ?? join(home, '.local', 'share', 'elanous');
+  const prev = o.previous ? resolvePreviousBuild(installRoot, p.read, o.cliPath) : null;
+  if (prev && !prev.ok) return { ok: false, detail: prev.detail };
+  const cliPath = prev ? prev.cliPath : (o.cliPath ?? (o.installRoot ? defaultCliPath(home, o.installRoot) : undefined));
+  const expectedBuild = prev
+    ? { version: prev.version, buildId: prev.buildId }
+    : (o.installRoot ? readCurrentBuildForRoot(installRoot, p.read) : undefined);
+  const ports: InstallPorts = expectedBuild
+    ? { ...p, expectedBuildId: p.expectedBuildId ?? expectedBuild.buildId, installed: p.installed ?? expectedBuild }
+    : p;
+  const res = await swapRelay(cliPath ? { ...o, cliPath } : o, ports);
+  if (!res.ok) return res;
+  if (prev) {
+    const nowMs = (p.now ?? Date.now)();
+    writePinnedBuild(o.stateDir, {
+      versionDir: prev.versionDir,
+      cliPath: cliPath!,
+      version: prev.version,
+      buildId: prev.buildId,
+      selectedAt: new Date(nowMs).toISOString(),
+    });
+    recordFact(join(o.stateDir, 'brain-relay'), {
+      event: 'install-previous',
+      at: new Date(nowMs),
+      versionDir: prev.versionDir,
+      version: prev.version,
+      buildId: prev.buildId,
+    });
+    return { ...res, detail: `${res.detail} · previous ${prev.versionDir}` };
+  }
+  clearPinnedBuild(o.stateDir);
+  return res;
 }
 
 /** Start the swap in a process of its own: the caller (the guardian's host baseline) has less time than a swap may take. That process
@@ -133,22 +156,58 @@ export function installInBackground(argv: readonly string[], home = homedir()): 
   return { ok: true, detail: `swap started in the background (pid ${child.pid})` };
 }
 
-export function relayBaseline(p: InstallPorts, home: string, stateDir?: string) {
+export function relayBaseline(p: InstallPorts, home: string, stateDir?: string, installRoot?: string) {
   // The agent is not loaded for a few seconds of a swap; that is no reason to start another one.
   const swap = stateDir ? swapping(swapDir(home)) : null;
   if (swap) return { resident: true, detail: `a swap is running (pid ${swap})` };
+  // Under the swap's own lock: a generation that is just being started has no process yet and looks like a dead one.
+  const release = stateDir ? claimSwap(swapDir(home)) : null;
+  if (stateDir && release) try { sweepDeadGenerations(stateDir, home, p); } finally { release(); }
   const job = relayAgentResident(p, home, stateDir);
-  return job.resident && stateDir ? residentOps(stateDir, p).check() : job;
+  if (!job.resident || !stateDir) return job;
+  const installed = installRoot ? readCurrentBuildForRoot(installRoot, p.read) : undefined;
+  return residentOps(stateDir, installed ? { ...p, installed } : p).check();
+}
+
+function discoverRelayPlists(home: string): { gen: number; label: string; plistPath: string }[] {
+  const launchDir = join(home, 'Library', 'LaunchAgents');
+  let files: string[];
+  try { files = readdirSync(launchDir); } catch { return []; }
+  const out: { gen: number; label: string; plistPath: string }[] = [];
+  for (const name of files) {
+    const m = /^com\.elanous\.brain-relay(?:\.g(\d+))?\.plist$/.exec(name);
+    if (!m) continue;
+    const gen = m[1] ? Number(m[1]) : 0;
+    out.push({ gen, label: genLabel(gen), plistPath: join(launchDir, name) });
+  }
+  return out.sort((a, b) => b.gen - a.gen);
 }
 
 /** Is the relay agent loaded in launchd now (not only a plist on disk)? `launchctl print` answers 0 only for a loaded service. */
 export function relayAgentResident(p: InstallPorts = {}, home = homedir(), expectStateDir?: string): { resident: boolean; detail: string } {
   if ((p.platform ?? process.platform) !== 'darwin') return { resident: false, detail: 'launchd (macOS) only' };
+  const read = p.read ?? ((x: string) => { try { return readFileSync(x, 'utf8'); } catch { return null; } });
+  let gen = 0;
+  if (expectStateDir !== undefined) {
+    gen = readCurrentGen(join(expectStateDir, 'brain-relay')) ?? 0;
+  } else {
+    const found = discoverRelayPlists(home);
+    if (found.length > 0) {
+      gen = found[0]!.gen;
+      const topText = read(found[0]!.plistPath);
+      const sd = topText ? plistStateDir(topText) : null;
+      if (sd) {
+        const cur = readCurrentGen(join(sd, 'brain-relay'));
+        if (cur !== null) gen = cur;
+      }
+    }
+  }
+  const label = genLabel(gen);
   // resident = loaded now AND its plist on disk (a loaded agent whose plist is gone would not start after a reboot → «no» → reinstall)
-  const plist = join(home, 'Library', 'LaunchAgents', `${BRAIN_RELAY_LABEL}.plist`);
-  const text = (p.read ?? ((x) => { try { return readFileSync(x, 'utf8'); } catch { return null; } }))(plist);
+  const plist = join(home, 'Library', 'LaunchAgents', `${label}.plist`);
+  const text = read(plist);
   if (text === null) return { resident: false, detail: `no plist at ${plist} (would not start after a reboot)` };
-  const r = (p.launchctl ?? defaultLaunchctl)(['print', `gui/${(p.uid ?? (() => process.getuid?.() ?? 0))()}/${BRAIN_RELAY_LABEL}`]);
+  const r = (p.launchctl ?? defaultLaunchctl)(['print', `gui/${(p.uid ?? (() => process.getuid?.() ?? 0))()}/${label}`]);
   if (r.status !== 0) return { resident: false, detail: `not loaded (${r.stderr.trim().slice(0, 120) || `launchctl print rc=${r.status}`})` };
   // AND the LOADED job serves the expected state (the HQ baseline asks with --hq) — read from launchd's own view of the job
   // (`launchctl print` environment), not the plist on disk: a plist rewritten under a job loaded from another state dir must not
@@ -180,26 +239,35 @@ export function plistStateDir(plistText: string): string | null {
   return m[1]!.replaceAll('&apos;', "'").replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&').replace(/\/+$/u, '');
 }
 
-const defaultLaunchctl = (args: string[], timeout?: number) => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return (require('./launchctl.js') as typeof import('./launchctl.js')).runLaunchctl(args, timeout);
-};
-/** After a failed bootout: is the agent still loaded? Asked of launchd itself (`launchctl print` rc 0 = loaded) — an error text is
- *  never taken to mean «not loaded». */
-function stillLoaded(lc: (args: string[]) => { status: number | null; stderr: string }, domain: string): boolean {
-  const r = lc(['print', `${domain}/${BRAIN_RELAY_LABEL}`]);
+function stillLoaded(lc: (args: string[]) => { status: number | null; stderr: string }, domain: string, label = BRAIN_RELAY_LABEL): boolean {
+  const r = lc(['print', `${domain}/${label}`]);
   // only launchd's own «no such service» (rc 113 · «Could not find service») proves it is gone — a print that failed otherwise or
   // timed out (rc null) leaves the state unknown, which counts as still loaded (keep the plist, report the failure)
-  return !(r.status === 113 || /could not find service/i.test(r.stderr));
+  return r.status !== 113;
 }
 
 export function uninstallRelayAgent(p: InstallPorts = {}, home = homedir()): { ok: boolean; detail: string } {
-  const path = join(home, 'Library', 'LaunchAgents', `${BRAIN_RELAY_LABEL}.plist`);
+  const found = discoverRelayPlists(home);
+  const targets = found.length > 0
+    ? found
+    : [{ gen: 0, label: BRAIN_RELAY_LABEL, plistPath: join(home, 'Library', 'LaunchAgents', `${BRAIN_RELAY_LABEL}.plist`) }];
   const lc = p.launchctl ?? defaultLaunchctl;
+  const remove = p.remove ?? ((x: string) => rmSync(x, { force: true }));
   const domain = `gui/${(p.uid ?? (() => process.getuid?.() ?? 0))()}`;
-  const out = lc(['bootout', `${domain}/${BRAIN_RELAY_LABEL}`]);
-  // a running relay that would not stop keeps its plist (the state stays retryable and visible) — never «removed» while it runs
-  if (out.status !== 0 && stillLoaded(lc, domain)) return { ok: false, detail: `launchctl bootout failed (plist kept): ${out.stderr.trim()}` };
-  (p.remove ?? ((x) => rmSync(x, { force: true })))(path);
-  return { ok: true, detail: `stopped and removed ${path}` };
+  const removed: string[] = [];
+  const failed: string[] = [];
+  for (const t of targets) {
+    const out = lc(['bootout', `${domain}/${t.label}`]);
+    // a running relay that would not stop keeps its plist (the state stays retryable and visible) — never «removed» while it runs
+    if (out.status !== 0 && stillLoaded(lc, domain, t.label)) {
+      failed.push(`${t.label}: ${out.stderr.trim()}`);
+      continue;
+    }
+    remove(t.plistPath);
+    removed.push(t.plistPath);
+  }
+  if (failed.length > 0) {
+    return { ok: false, detail: `launchctl bootout failed (plist kept): ${failed.join('; ')}` };
+  }
+  return { ok: true, detail: `stopped and removed ${removed.join(', ')}` };
 }

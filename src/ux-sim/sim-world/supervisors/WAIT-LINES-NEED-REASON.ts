@@ -20,6 +20,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       git('config', 'commit.gpgsign', 'false');
       mkdirSync(join(dir, 'src'), { recursive: true });
       writeFileSync(join(dir, 'src', 'job.ts'), 'export async function run(sleep: (ms: number) => Promise<void>) {\n  await sleep(10);\n  return 1;\n}\n');
+      mkdirSync(join(dir, 'scripts', 'ratchets'), { recursive: true });
+      writeFileSync(join(dir, 'scripts', 'ratchets', 'scene-wait.ts'), 'export async function job() {\n  await Bun.sleep(10);\n  return 1;\n}\n');
       git('add', '-A');
       git('commit', '-qm', 'legacy wait');
       git('checkout', '-qb', 'pr');
@@ -72,7 +74,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const invalidBaseRed = runWaitLinesReasonGate({ cwd: dir, base: 'nonexistent-base-ref', log: m => invalidBaseLogs.push(m) });
       const invalidBaseHasDiag = invalidBaseLogs.join('\n').includes('nonexistent-base-ref');
 
+      // Exercise the shipped gate on a real git diff in the requested scope.
+      const ratchetFile = join(dir, 'scripts', 'ratchets', 'scene-wait.ts');
+      writeFileSync(ratchetFile, 'export async function job() {\n  await Bun.sleep(10);\n  return 2;\n}\n');
+      const ratchetLegacyGreen = runWaitLinesReasonGate({ cwd: dir, base: 'main', log: quiet });
+      writeFileSync(ratchetFile, 'export async function job() {\n  await Bun.sleep(10);\n  await Bun.sleep(20);\n  return 2;\n}\n');
+      const ratchetAddedLogs: string[] = [];
+      const ratchetAddedRed = runWaitLinesReasonGate({ cwd: dir, base: 'main', log: message => ratchetAddedLogs.push(message) });
+      writeFileSync(ratchetFile, 'export async function job() {\n  await Bun.sleep(30);\n  return 2;\n}\n');
+      const ratchetModifiedLogs: string[] = [];
+      const ratchetModifiedRed = runWaitLinesReasonGate({ cwd: dir, base: 'main', log: message => ratchetModifiedLogs.push(message) });
+      writeFileSync(ratchetFile, 'export async function job() {\n  await Bun.sleep(10);\n  // Wait for the worker to settle before retrying.\n  await Bun.sleep(20);\n  return 2;\n}\n');
+      const ratchetReasonedGreen = runWaitLinesReasonGate({ cwd: dir, base: 'main', log: quiet });
+
       const checks = {
+        ratchetLegacyGreen: { expected: 0, observed: ratchetLegacyGreen },
+        ratchetAddedRed: { expected: 1, observed: ratchetAddedRed },
+        ratchetModifiedRed: { expected: 1, observed: ratchetModifiedRed },
+        ratchetAddedDiagnostic: ratchetAddedLogs.some(message => message.includes('scripts/ratchets/scene-wait.ts:3') && message.includes('await Bun.sleep(20)')),
+        ratchetModifiedDiagnostic: ratchetModifiedLogs.some(message => message.includes('scripts/ratchets/scene-wait.ts:2') && message.includes('await Bun.sleep(30)')),
+        ratchetReasonedGreen: { expected: 0, observed: ratchetReasonedGreen },
         legacyGreen,
         unreasonedRed,
         reasonedGreen,
@@ -87,7 +108,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         invalidBaseHasDiag,
       };
       recorder.event('wait-lines-reason.checked', checks);
-      const ok = legacyGreen === 0
+      const ok = ratchetLegacyGreen === 0
+        && ratchetAddedRed === 1
+        && ratchetModifiedRed === 1
+        && checks.ratchetAddedDiagnostic
+        && checks.ratchetModifiedDiagnostic
+        && ratchetReasonedGreen === 0
+        && legacyGreen === 0
         && unreasonedRed === 1
         && reasonedGreen === 0
         && multilineRed === 1

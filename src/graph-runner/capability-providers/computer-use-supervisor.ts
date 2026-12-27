@@ -121,7 +121,7 @@ export function attachComputerUseSupervisor(run: SupervisorRun, deps: Supervisor
   let closed = false;
   let cleared = false;
   let latestFrame = '';
-  let previousStep = '';
+  let previousFrame = '';
   let repeats = 0;
   let pendingConfirm = '';
   const clocks: Record<SupervisorClock, number | null> = Object.fromEntries(SIX_CLOCKS.map(c => [c, null])) as never;
@@ -150,6 +150,8 @@ export function attachComputerUseSupervisor(run: SupervisorRun, deps: Supervisor
     frame(seq: number | undefined, hash: string) {
       frameEvidence.push({ seq: seq ?? null, sha256: hash });
       latestFrame = hash;
+      repeats = hash !== '' ? (hash === previousFrame ? repeats + 1 : 1) : 0;
+      previousFrame = hash;
       if (seq !== undefined) frames.set(seq, hash);
     },
     clock(name: SupervisorClock, ms: number) {
@@ -174,10 +176,8 @@ export function attachComputerUseSupervisor(run: SupervisorRun, deps: Supervisor
       const verb = tokens[0] ?? '';
       // Only actions on the policy allowlist are classified. Anything else is not judged safe: blocked (fail-closed).
       if (!known.has(verb)) return stop('unclassifiable', 'command action is not on the policy allowlist');
-      const step = `${frame}\u0000${tokens.join(' ')}`;
-      repeats = step === previousStep ? repeats + 1 : 1;
-      previousStep = step;
-      if (repeats >= policy.repeat_frame_max) return stop('repeat-frame', 'same action repeated on the same frame');
+      if (repeats >= policy.repeat_frame_max)
+        return stop('repeat-frame', 'same frame repeated across consecutive observations');
       if (policy.scope_verbs.includes(verb) && tokens.slice(1).join(' ') !== words(run.targetApp).join(' '))
         return stop('out-of-target', 'action outside the bound target app');
       // A confirm step names the exact action it approves (`confirm click delete account` → `click delete account`)

@@ -1,7 +1,9 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { issueTempToken } from '../../auth/temp-tokens.js';
+import { getElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
 import { createNexusState } from '../state/state.js';
 import { TabRegistry } from '../state/tab-registry.js';
 import { createDevProxyRuntimeRef } from './admin-dev-proxy.js';
@@ -9,12 +11,18 @@ import {
   ADMIN_NEXUS_APP_ENTRY,
   ADMIN_NEXUS_HOST,
   guardAdminNexusHostRequest,
+  HQ_WEB_TOKEN_LABEL,
   isAdminNexusHostRequest,
 } from './admin-host-guard.js';
 import { NexusEventBus } from './event-bus.js';
 import { routeRequest, type NexusHttpServerOpts } from './http-server.js';
 
 const OPERATOR_TOKEN = 'op-secret-bearer-token-for-admin-host-test';
+let webSession = '';
+const configBefore = getElanousConfigDir();
+const configHere = mkdtempSync(join(tmpdir(), 'admin-host-tokens-'));
+beforeAll(() => { setElanousConfigDir(configHere); webSession = issueTempToken({ label: `${HQ_WEB_TOKEN_LABEL}.laptop` }).token; });
+afterAll(() => { setElanousConfigDir(configBefore); rmSync(configHere, { recursive: true, force: true }); });
 
 function makeServerOpts(overrides: Partial<NexusHttpServerOpts> = {}): NexusHttpServerOpts {
   const state = createNexusState({ nexusVersion: 'test', phase: 'test' });
@@ -153,6 +161,20 @@ describe('ADMIN-ELANOUS-AI-HQ-NEXUS: admin.elanous.ai default-deny operator-only
     expect(mismatchedHostHeader?.status).toBe(401);
   });
 
+  test('the long-lived owner key and other short owner tokens do not open it, while they still work at home', async () => {
+    const opts = makeServerOpts();
+    const others = [OPERATOR_TOKEN, issueTempToken({ label: 'temp' }).token, issueTempToken({ label: 'hq-desktop.mba' }).token,
+      issueTempToken({ label: `${HQ_WEB_TOKEN_LABEL}x` }).token, issueTempToken({ label: HQ_WEB_TOKEN_LABEL, now: Date.now() - 86_400_000, ttlMs: 1000 }).token];
+    for (const token of others) for (const path of ['/', '/app', '/v1/nexus/tabs', '/v1/health']) {
+      const res = await dispatch(new Request(`https://${ADMIN_NEXUS_HOST}${path}`, { headers: { host: ADMIN_NEXUS_HOST, authorization: `Bearer ${token}` } }), opts);
+      expect(res?.status).toBe(401);
+    }
+    const home = (token: string) => dispatch(new Request('http://127.0.0.1:19999/v1/nexus/tabs', { headers: { authorization: `Bearer ${token}` } }), opts);
+    expect((await home(OPERATOR_TOKEN))?.status).toBe(200);
+    expect((await home('wrong'))?.status).toBe(401);
+    expect(guardAdminNexusHostRequest(new Request(`https://${ADMIN_NEXUS_HOST}/v1/nexus/tabs`, { headers: { host: ADMIN_NEXUS_HOST, authorization: `Bearer ${webSession}` } }), opts.metaApi)).toBeUndefined();
+  });
+
   test('authenticated operator on admin.elanous.ai redirects / -> /app, serves /app PWA and /v1/health, and stays isolated from member appHost', async () => {
     const staticDir = mkdtempSync(join(tmpdir(), 'admin-host-authed-'));
     let appHostCalled = 0;
@@ -171,7 +193,7 @@ describe('ADMIN-ELANOUS-AI-HQ-NEXUS: admin.elanous.ai default-deny operator-only
 
       const rootRes = await dispatch(
         new Request(`https://${ADMIN_NEXUS_HOST}/`, {
-          headers: { host: ADMIN_NEXUS_HOST, authorization: `Bearer ${OPERATOR_TOKEN}` },
+          headers: { host: ADMIN_NEXUS_HOST, authorization: `Bearer ${webSession}` },
         }),
         opts,
       );
@@ -181,7 +203,7 @@ describe('ADMIN-ELANOUS-AI-HQ-NEXUS: admin.elanous.ai default-deny operator-only
 
       const appRes = await dispatch(
         new Request(`https://${ADMIN_NEXUS_HOST}/app`, {
-          headers: { host: ADMIN_NEXUS_HOST, authorization: `Bearer ${OPERATOR_TOKEN}` },
+          headers: { host: ADMIN_NEXUS_HOST, authorization: `Bearer ${webSession}` },
         }),
         opts,
       );
@@ -190,7 +212,7 @@ describe('ADMIN-ELANOUS-AI-HQ-NEXUS: admin.elanous.ai default-deny operator-only
 
       const healthRes = await dispatch(
         new Request(`https://${ADMIN_NEXUS_HOST}/v1/health`, {
-          headers: { host: ADMIN_NEXUS_HOST, authorization: `Bearer ${OPERATOR_TOKEN}` },
+          headers: { host: ADMIN_NEXUS_HOST, authorization: `Bearer ${webSession}` },
         }),
         opts,
       );

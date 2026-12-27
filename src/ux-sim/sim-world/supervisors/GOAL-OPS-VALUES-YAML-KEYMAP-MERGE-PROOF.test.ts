@@ -57,7 +57,9 @@ test('other policy records have the same atomic boundary', () => {
 });
 
 test('conductor defers open PR and earlier batch files, then retries the verified goal', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'file-lane-'));
+  const stateRoot = mkdtempSync(join(tmpdir(), 'file-lane-'));
+  const dir = join(stateRoot, 'fleet', 'conductor');
+  mkdirSync(dir, { recursive: true });
   try {
     const now = new Date();
     const at = now.toISOString();
@@ -87,7 +89,7 @@ test('conductor defers open PR and earlier batch files, then retries the verifie
     seed(false);
     expect(nodePlace(deps).outcome).toBe('placed');
     expect(sent).toEqual([row.id]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(stateRoot, { recursive: true, force: true }); }
 });
 
 test('independent batch runners wait on a live claim and an open PR before spawning', async () => {
@@ -114,19 +116,59 @@ test('independent batch runners wait on a live claim and an open PR before spawn
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a repair can use its own PR, but another open owner still blocks it', async () => {
+test('a repair can use its own PR even when another open PR owns the file', async () => {
   const root = mkdtempSync(join(tmpdir(), 'repair-lane-'));
   try {
-    const prs = [{ number: 17, files: [{ path }] }];
+    const prs = [{ number: 17, files: [{ path }] }, { number: 18, files: [{ path }] }];
     const door = batchFileDoor(root, () => prs);
     const goal = { files: [path], pr: 17 };
+    // #51576 (7a7462a466) deliberately replaced the old foreign-owner block:
+    // repairs pass open PRs, even #18, but still wait for actual running work.
+    // New work remains blocked by either open owner.
     expect(door.snapshot()(goal)).toBeUndefined();
     prs.push({ number: 18, files: [{ path }] });
-    expect(await door.enter([goal])).toContain('open PR #18');
-    prs.pop();
+    expect(door.snapshot()(goal)).toBeUndefined();
+    expect(await door.enter([{ files: [path] }])).toBe('graphs/policies/ops-values.yaml · open PR #17');
+    prs.shift();
+    expect(await door.enter([{ files: [path] }])).toBe('graphs/policies/ops-values.yaml · open PR #18');
     const release = await door.enter([goal]);
     if (typeof release !== 'function') throw new Error(release);
-    release();
+    try {
+      expect(await door.enter([goal])).toBe('PR #17 · running batch');
+      expect(door.snapshot()({ files: [path], pr: 18 })).toBe('graphs/policies/ops-values.yaml · running batch');
+      expect(await batchFileDoor(root, () => prs).enter([{ files: [path], pr: 18 }])).toBe('graphs/policies/ops-values.yaml · running batch');
+    } finally { release(); }
+    const again = await door.enter([goal]);
+    if (typeof again !== 'function') throw new Error(again);
+    again();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('repairs bypass open PR owners but still serialize running work', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'repair-lane-'));
+  try {
+    const prs = [{ number: 17, files: [{ path }] }, { number: 18, files: [{ path }] }];
+    const door = batchFileDoor(root, () => prs);
+    const goal = { files: [path], pr: 17 };
+    // #51576 (7a7462a466) deliberately replaced the old foreign-owner block:
+    // repairs pass open PRs, even #18, but still wait for actual running work.
+    // New work remains blocked by either open owner.
+    expect(door.snapshot()(goal)).toBeUndefined();
+    prs.push({ number: 18, files: [{ path }] });
+    expect(door.snapshot()(goal)).toBeUndefined();
+    expect(await door.enter([{ files: [path] }])).toBe('graphs/policies/ops-values.yaml · open PR #17');
+    prs.shift();
+    expect(await door.enter([{ files: [path] }])).toBe('graphs/policies/ops-values.yaml · open PR #18');
+    const release = await door.enter([goal]);
+    if (typeof release !== 'function') throw new Error(release);
+    try {
+      expect(await door.enter([goal])).toBe('PR #17 · running batch');
+      expect(door.snapshot()({ files: [path], pr: 18 })).toBe('graphs/policies/ops-values.yaml · running batch');
+      expect(await batchFileDoor(root, () => prs).enter([{ files: [path], pr: 18 }])).toBe('graphs/policies/ops-values.yaml · running batch');
+    } finally { release(); }
+    const again = await door.enter([goal]);
+    if (typeof again !== 'function') throw new Error(again);
+    again();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

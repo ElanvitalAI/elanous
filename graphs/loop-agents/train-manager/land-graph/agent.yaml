@@ -29,7 +29,7 @@ supervisor:
   duty: landing                     # org duty «landing» → the seat that owns landing now (veto stays with duty «veto»)
 goal: Every open non-draft PR is either landed on the merge result or carries a refusal with who acts next.
 policies:                           # the only numbers — change behaviour here, not in code
-  lands_per_hour_min: 10            # 대표 시간당 착지 10
+  lands_per_hour_min: $targets.lands_per_hour * $targets.drop.below_ratio            # 대표 시간당 착지 10
   landable_ratio_min: 0.5           # ready ÷ open non-draft PRs the body judged this tick
   needs_finisher_wait_p50_max_min: 30
   refusals_without_next_max: 0

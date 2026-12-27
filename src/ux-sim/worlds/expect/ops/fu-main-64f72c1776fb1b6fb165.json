@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-64F72C1776FB1B6FB165": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "FU-MAIN-64F72C1776FB1B6FB165: real recordFailure identity formula holds; no statically extracted test identity in the pinned main commit hashes to failure 6D2DE0CF5BD92B220853 (kinds test, main-red). Dynamic test names are not covered."
+    }
+  }
+}

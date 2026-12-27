@@ -1,0 +1,12 @@
+schema: elan-sim-scene@1
+id: COS-QUIET
+title: An old routine message is consumed without a digest
+agent: organ:op
+start: "2026-12-12T00:00:00Z"
+world:
+  elapsed_min: 121
+  mail:
+    - { from: TC, kind: status, intent: info, body: Routine update }
+expect:
+  - { kind: acted, row: digest, none: true }
+  - { kind: acted, row: direct-op, none: true }

@@ -1,7 +1,7 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { strict as assert } from 'node:assert';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { loadLiaisonMap } from '../../../kit/liaison/index.js';
 import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
 import { loadFleetConductorPolicy, nodeRead, nodeReport, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -15,7 +15,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const graphs = join(import.meta.dir, '../../../../graphs');
     assert.deepEqual(lintAgentDir(join(graphs, 'loop-agents/fleet-lead')).errors, []);
-    assert.equal(parse(readFileSync(join(graphs, 'triggers/fleet-conductor.yaml'), 'utf8')).supervisors[0].ref, 'loop:fleet-lead@1');
+    assert.equal(readGraphFile(join(graphs, 'triggers/fleet-conductor.yaml')).supervisors[0].ref, 'loop:fleet-lead@1');
     const map = loadLiaisonMap()!;
     assert.equal(map.actors.get('FLEET-LEAD')?.up, 'TC');
     assert.equal(map.kpiTree.stages.find(s => s.kpi === 'fleet_goals_done_per_hour')?.owner, 'FLEET-LEAD');
@@ -35,6 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       try {
         install(old, -5);
         let repair = '';
+        let lastInstallAt = '';
         const ports: ConductorPorts = {
           boards: () => ['0.4.22'], boardList: () => repair ?
             [{ id: repair, status: 'yellow', priority: 'P0', owner: 'DSP', evidence: 'pr:1' }] : [], throughput: () => ({ lands: null, target: null }),
@@ -43,6 +44,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           pregateStart: () => ({ ok: false, detail: 'unused' }), pregatePoll: () => null,
           prView: () => null, prReady: () => false, mail: (key, _, to) => { calls.push(to + '/' + key.split(':')[0]); return true; },
           fleetLead: {
+            lastInstallAt: () => lastInstallAt,
             sinceInstall: base => base === old ? ['fix (FLEET-REPAIR)'] : [],
             railNow: cell => { calls.push('rail.now/' + cell); return true; },
             canary: async request => {
@@ -66,7 +68,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal((await tick(0)).blocker, 'rail lock');
         assert.equal(calls.length, 0);
         lock.release();
-        await tick(1);
+        assert((await tick(1)).errors.includes('install spacing held: last install time unreadable'));
+        function assertNoCalls(calls: string[]) {
+        assert.deepEqual(calls, []);
+        }
+        assertNoCalls(calls);
+        lastInstallAt = at(-1440).toISOString();
         await tick(1.5);
         assert.deepEqual(calls, ['rail.now/FLEET-REPAIR']);
         install(sha, 2);

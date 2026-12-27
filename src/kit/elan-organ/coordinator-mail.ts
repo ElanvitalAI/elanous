@@ -1,13 +1,35 @@
 // Coordinator mail transport, policy, and intake. Used by the live observation tick.
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { loadCellDoorPolicy, sceneAt, sceneRegistry } from '../cell-door/index.js';
 import { appendRx, appendRxOnce, loadElanLedgerPolicy, readRx, rxPath, rxRow, type ElanLedgerPolicy } from '../elan-ledger/index.js';
 import { organId } from '../../loop-agent/organ-id.js';
 import { loadOrgans, type OrganSpec } from './spec.js';
+import { withFileLockSync } from '../../storage/file-lock.js';
+import { decideMainLineageLanding, repairMainLineage, type MainLineageRepairResult } from '../../land-graph/main-lineage-repair.js';
+import { loadIncidentPolicy, raise, readIncidents } from '../incident/index.js';
+import { loadPullPolicy } from '../work-pull/policy.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
 export const prescriptionsPath = (stateRoot: string, organ: string): string => rxPath(stateRoot, 'organ', { organ }, loadElanLedgerPolicy());
+
+/** The release board as the place where the cells of a cause live. */
+export const boardCauseCells: NonNullable<OrganMailPort['causeCells']> = {
+  join: (id, ref, by) => {
+    const board = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+    const history = board.checklistHistory(id);
+    if (!history.length) return 'none';
+    const versions = [...new Set(history.map(h => h.version).reverse())];
+    const found = versions.flatMap(v => board.listChecklist(v).items.filter(i => i.id === id).map(i => ({ v, i })))[0];
+    if (!found || found.i.status === 'green' || found.i.status === 'done') return 'closed';
+    if (!(found.i.body ?? '').split('\n').includes(ref))
+      // It throws when the cell changed since it was read: the mail stays unread and the next tick adds its line.
+      board.setItemIfSnapshot(found.v, id, { body: `${found.i.body ?? ''}\n${ref}` }, by,
+        { title: found.i.title, status: found.i.status, evidence: found.i.evidence, body: found.i.body });
+    return 'open';
+  },
+};
 
 /** The organ's own mail (its address · TC · UX · MK): unacked mails · a receipt reply · ack. Tests inject; live = the msg store. */
 export interface OrganMail { id: number; from: string; body: string; at?: string; kind?: string;
@@ -15,6 +37,8 @@ export interface OrganMail { id: number; from: string; body: string; at?: string
   crownDirective?: string; needsAck?: boolean; intent?: string; originKind?: string; delegatedByCrown?: boolean; refs?: readonly string[] }
 export interface OrganMailPort {
   unread(address: string, max: number): OrganMail[];
+  /** LANDING-MAIN-LINEAGE: the landing desk's real decision, after mail facts are filed. */
+  mainLineageDecision?(body: string, repairEnabled: boolean): MainLineageRepairResult;
   reply(to: string, from: string, body: string, replyTo: number): void;
   /** «seen» receipt then ack (the wake-seen result contract reads that receipt · kit/outcome-check) · seenRequired = a failed
    *  receipt throws before the ack (the mail stays unread for the next tick). */
@@ -26,6 +50,8 @@ export interface OrganMailPort {
   fileGoal?(cell: string, title: string, owner: string, mail: number | string, body: string, claim: string): string | null;
   /** TC-TICK-FILES-A-CELL-ONCE: false = this tick has spent its filing time; the caller leaves the rest for the next tick. Absent = no limit. */
   fileRoom?(): boolean;
+  /** The cells the board already holds for a cause: an open one takes the mail's reference; absent = the board is not asked. */
+  causeCells?: { join(id: string, ref: string, by: string): 'none' | 'open' | 'closed' };
   /** TC-ELAN-ACTS-ON-MAIL cos-card door: one forward to COS (a person's judgement) · true = posted. */
   cosCard?(from: string, body: string, ref: string): boolean;
   /** TC-ACT-DOORS: one stored mail by id (the mail-drain door reads the original before closing its cell) · null = gone */
@@ -43,8 +69,10 @@ function liveFileGoal(cell: string, title: string, owner: string, mail: number |
   // ① the goal contract through the cell door (a planned scene the goal's PR writes · principles-lint core-edge-proof)
   const dir = mkdtempSync(join(tmpdir(), 'organ-goal-')); const contract = join(dir, `${cell}.contract.yaml`);
   try {
-    run([...g.contractArgv, cell, '--claim', claim, '--proof', `new-scene:${g.world}/${cell}`, '--edge', `${src} 원문이 요구한 경계`,
-      '--kind', g.kind, '--event', `합성 ${src} 주입 → 요청이 처리된다`, '--no-scaffold', '--out', contract]);
+    const registry = sceneRegistry(resolve(import.meta.dir, '../../..'), loadCellDoorPolicy());
+    const kind = sceneAt(registry, g.world, cell) ? 'scene' : 'new-scene';
+    run([...g.contractArgv, cell, '--claim', claim, '--proof', `${kind}:${g.world}/${cell}`, '--edge', `${src} 원문이 요구한 경계`,
+      '--kind', g.kind, '--event', `Synthetic ${src} request reaches its measured result`, '--no-scaffold', '--out', contract]);
     // ② the cell on the board (the mail's whole ask travels with it · `eln msg thread <id>` is the original)
     run([...g.argv, cell, title, '--contract', contract, '--owner', owner, '--priority', g.priority, '--kind', g.kind,
       '--done', `${claim} · 완료 경계 증거 명령: ${proof}`, '--proof-universe', g.proofUniverse, '--proof-command', proof,
@@ -99,12 +127,27 @@ export const organMailOf = (x: import('../../msg/msg-store.js').Message): OrganM
       ...(x.intent ? { intent: x.intent } : {}), ...(x.origin?.kind ? { originKind: x.origin.kind } : {}),
       ...(x.origin?.delegatedByCrown ? { delegatedByCrown: true } : {}), ...(x.refs?.length ? { refs: x.refs } : {}) });
 /** The live port over the msg store · `storePath` = a scene's temp store (absent = the installed store). */
-export function liveOrganMail(storePath?: string): OrganMailPort {
+export function liveOrganMail(storePath?: string, repoPath?: string): OrganMailPort {
   const m = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
   const withStore = <T>(f: (s: import('../../msg/msg-store.js').MsgStore) => T): T => { const s = m.openMsgStore(storePath ?? m.defaultMsgStorePath()); try { return f(s); } finally { s.close(); } };
   return {
-    unread: (address, max) => withStore(s => s.listByRecipient(address, 0, Math.max(1, Math.min(1000, max))).map(organMailOf)),
+    causeCells: boardCauseCells,
+    unread: (address, max) => withStore(s => {
+      const out: OrganMail[] = [];
+      // msg-store.ts listByRecipient(recipient, after, limit): unacknowledged messages with `m.id > after ORDER BY m.id ASC LIMIT limit`, and it refuses a limit
+      // over 1,000. So the last id is the cursor, and a question behind a thousand waiting mails is read: scene MAIL-CELL-BEHIND-A-FULL-PAGE, real store.
+      for (;;) {
+        const size = Math.max(1, Math.min(1000, max - out.length));
+        const page = s.listByRecipient(address, out.at(-1)?.id ?? 0, size).map(organMailOf);
+        out.push(...page);
+        if (page.length < size || out.length >= max) return out;
+      }
+    }),
     get: id => withStore(s => { const x = s.getMessage(id); return x ? organMailOf(x) : null; }),
+    mainLineageDecision: (body, repairEnabled) => decideMainLineageLanding(body, repairEnabled, { repair: facts => {
+      const repo = repoPath ?? (require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js')).HQ_REPO_DIR;
+      return repairMainLineage(repo, facts);
+    } }),
     // COORD-INBOX-REPLY r1: one answer per (organ, mail) in the store itself — a crash between this post and the ledger's receipt line
     // re-runs the reply on the next tick and finds the key (no second answer)
     reply: (to, from, body, replyTo) => {
@@ -141,14 +184,15 @@ export interface MailPolicy {
     /** a body this matches is a person's ask relayed by a machine (crown id · forwarded-from) — never a machine lane */
     humanRelayBody: RegExp;
     goalGuidance: readonly { sender: string; bodyPattern: RegExp; text: string; dueFromSendMin?: number }[];
-    goalCell: { id: string; titleMaxChars: number; claimPrefix: string; argv: readonly string[]; contractArgv: readonly string[]; world: string; priority: string; kind: string; proofUniverse: string; proofCli: string; proofCommand: string; timeoutSec: number; budgetSec: number }; successionTail: readonly string[] };
+    goalCell: { on: number; id: string; causes: readonly { id: string; ref: string; bodyPattern: RegExp; title: string; result: string; measure: string }[]; argv: readonly string[]; contractArgv: readonly string[]; world: string; priority: string; kind: string; proofUniverse: string; proofCli: string; proofCommand: string; timeoutSec: number; budgetSec: number }; successionTail: readonly string[] };
   slotUnboundCardTo: string;
 }
 const DEFAULT_MAIL_POLICY_PATH = join(import.meta.dir, '../../../graphs/policies/coordinator-organs.yaml');
-let mailPolicyCache: { policy: MailPolicy; at: number } | null = null;
+let mailPolicyCache: { policy: MailPolicy; at: number; mtime: number } | null = null;
 export function mailPolicy(path = DEFAULT_MAIL_POLICY_PATH): MailPolicy {
   const nowMs = Date.now();
-  if (path === DEFAULT_MAIL_POLICY_PATH && mailPolicyCache && nowMs - mailPolicyCache.at < 60_000) return mailPolicyCache.policy;
+  const mtime = statSync(path).mtimeMs;
+  if (path === DEFAULT_MAIL_POLICY_PATH && mailPolicyCache && mailPolicyCache.mtime === mtime && nowMs - mailPolicyCache.at < 60_000) return mailPolicyCache.policy;
   const { parse } = require('yaml') as typeof import('yaml');
   const doc = (parse(readFileSync(path, 'utf8')) ?? {}) as Record<string, unknown>;
   const n = (v: unknown, k: string): number => { if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`coordinator-organs.yaml ${k}`); return v; };
@@ -157,6 +201,16 @@ export function mailPolicy(path = DEFAULT_MAIL_POLICY_PATH): MailPolicy {
   const r = (doc.mail_route ?? {}) as Record<string, unknown>;
   const rp = (r.receipt_per_peer ?? {}) as Record<string, unknown>;
   const gc = (r.goal_cell ?? {}) as Record<string, unknown>;
+  if (gc.on !== 0 && gc.on !== 1) throw new Error('coordinator-organs.yaml mail_route.goal_cell.on: 0 or 1 required');
+  if (!Array.isArray(gc.causes)) throw new Error('coordinator-organs.yaml mail_route.goal_cell.causes');
+  const causes = gc.causes.map((raw, i) => {
+    const o = (raw ?? {}) as Record<string, unknown>; const k = `mail_route.goal_cell.causes[${i}]`;
+    const id = str(o.id, `${k}.id`);
+    if (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/u.test(id)) throw new Error(`${k}.id: invalid cell id`);
+    return { id, ref: str(o.ref, `${k}.ref`), bodyPattern: new RegExp(str(o.body_pattern, `${k}.body_pattern`), 'u'),
+      title: str(o.title, `${k}.title`), result: str(o.result, `${k}.result`), measure: str(o.measure, `${k}.measure`) };
+  });
+  if (new Set(causes.map(c => c.id)).size !== causes.length) throw new Error('mail_route.goal_cell.causes: duplicate id');
   const guidance = r.goal_guidance ?? [];
   if (!Array.isArray(guidance)) throw new Error('coordinator-organs.yaml mail_route.goal_guidance: expected a list');
   const goalGuidance = guidance.map((x, i) => {
@@ -220,8 +274,7 @@ export function mailPolicy(path = DEFAULT_MAIL_POLICY_PATH): MailPolicy {
       machineSenders, canonicalEvents,
       humanRelayBody: new RegExp(str(r.human_relay_body, 'mail_route.human_relay_body'), 'iu'),
       goalGuidance,
-      goalCell: { id: str(gc.id, 'mail_route.goal_cell.id'), titleMaxChars: n(gc.title_max_chars, 'mail_route.goal_cell.title_max_chars'),
-        claimPrefix: str(gc.claim_prefix, 'mail_route.goal_cell.claim_prefix'),
+      goalCell: { on: n(gc.on, 'mail_route.goal_cell.on'), causes, id: str(gc.id, 'mail_route.goal_cell.id'),
         argv: strs(gc.argv, 'mail_route.goal_cell.argv'),
         contractArgv: strs(gc.contract_argv, 'mail_route.goal_cell.contract_argv'), world: str(gc.world, 'mail_route.goal_cell.world'), priority: str(gc.priority, 'mail_route.goal_cell.priority'),
         kind: str(gc.kind, 'mail_route.goal_cell.kind'), proofUniverse: str(gc.proof_universe, 'mail_route.goal_cell.proof_universe'),
@@ -231,7 +284,7 @@ export function mailPolicy(path = DEFAULT_MAIL_POLICY_PATH): MailPolicy {
     },
     slotUnboundCardTo: str(doc.slot_unbound_card_to, 'slot_unbound_card_to'),
   };
-  if (path === DEFAULT_MAIL_POLICY_PATH) mailPolicyCache = { policy, at: nowMs };
+  if (path === DEFAULT_MAIL_POLICY_PATH) mailPolicyCache = { policy, at: nowMs, mtime };
   return policy;
 }
 /** The elan-ledger policy with the organ family's own succession tail (mail_route.succession_tail · no DIRECTOR). */
@@ -256,6 +309,34 @@ export const routeOf = (pol: MailPolicy, kind: string | undefined): MailRoute =>
   pol.route.routes.find(r => r.kinds.includes((kind ?? 'request').toLowerCase())) ?? pol.route.routes.find(r => r.kinds.includes('*')) ?? pol.route.routes[pol.route.routes.length - 1]!;
 const firstLine = (body: string): string => (body.split('\n').find(l => l.trim()) ?? '').replace(/\s+/g, ' ').trim();
 
+type MailCause = MailPolicy['route']['goalCell']['causes'][number];
+export function causeOf(mail: OrganMail, pol: MailPolicy): MailCause | undefined {
+  const refs = (mail.refs ?? []).filter(r => r.startsWith('incident:'));
+  return refs.length ? pol.route.goalCell.causes.find(c => refs.includes(c.ref))
+    : pol.route.goalCell.causes.find(c => c.bodyPattern.test(mail.body));
+}
+
+/** The cause lock serializes finding, creating and updating a cell across intake ticks. */
+function fileCause(mail: OrganMail, cause: MailCause, owner: string, root: string, port: OrganMailPort, pol: MailPolicy, guidanceText?: string): string | null {
+  const c = pol.route.goalCell;
+  const lockDir = join(dirname(prescriptionsPath(root, owner.toLowerCase())), 'mail-causes');
+  mkdirSync(lockDir, { recursive: true });
+  return withFileLockSync(join(lockDir, `${cause.id}.lock`), () => {
+    let previous: string | undefined;
+    for (let episode = 1; ; episode++) { // not-policy: sequence numbers are identifiers
+      const id = c.id.replace('{ORGAN}', owner).replace('{cause}', cause.id).replace('{episode}', String(episode));
+      const state = port.causeCells?.join(id, `msg:${mail.id}`, owner) ?? 'none';
+      if (state === 'none') {
+        if (port.fileRoom && !port.fileRoom()) return null;
+        const body = `${mail.body}${guidanceText ? `\n\n${guidanceText}` : ''}\n\nmsg:${mail.id}${previous ? `\nPrevious cell: ${previous}` : ''}`;
+        return port.fileGoal?.(id, cause.title, owner, mail.id, body, `${cause.result}: \`${cause.measure}\` reports 0`) ?? null;
+      }
+      if (state === 'open') return id;
+      previous = id;
+    }
+  }, { staleMs: (c.budgetSec + c.timeoutSec) * 1000, breakDeadHolder: true }); // not-policy: unit conversion
+}
+
 /** Read the organ's own mail · ack-only kinds (answers · notices · its own mail) = ack ⊕ seen, nothing else · every other mail = one
  *  Rx row routed to the owner of a door (mail_route) and that door run now (fleet goal cell · COS card) · a receipt to the sender
  *  (capped per peer · never to itself · never for an answer). Errors leave the mail unread (next tick). */
@@ -271,7 +352,11 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
   // its sender is gone or already answered elsewhere · the backlog drains at mail_stale_ack_per_tick without crowding fresh mail.
   // TC-ELAN-ACTS-ON-MAIL: ack-only mail costs no row either — it is acked in the same pass, so 24 GATE-DESK answers at the head of
   // the box no longer starve the wake behind them (the batch reads past them up to the stale budget).
-  const batch = port.unread(address, pol.perTick + pol.staleAckPerTick);
+  const p = prescriptionsPath(stateRoot, spec.id);
+  const existing = new Map(readRx(p).map(r => [r.id, r] as const));
+  // A mail that stays unread (cause not known, switch off) must not hide the ones behind it, so the whole box is read; the work of one tick is bounded below.
+  const batch = port.unread(address, Number.MAX_SAFE_INTEGER);
+  const noted = (m: OrganMail): boolean => existing.has(`${spec.id}:mail#${m.id}`);
   const isStale = (m: { at?: string }): boolean => !!m.at && Number.isFinite(Date.parse(m.at)) && now.getTime() - Date.parse(m.at) > pol.maxAgeMin * MIN_MS;
   // an organ receipt («[X 기관 접수] …») is an answer whatever kind it was posted with — re-intaking one is the receipt ping-pong
   const ackOnly = (m: OrganMail): boolean => m.from.toUpperCase() === address || pol.route.ackOnlyKinds.includes((m.kind ?? '').toLowerCase()) || pol.route.ackOnlyBody.test(m.body);
@@ -297,6 +382,13 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
     return !!id && (m.refs ?? []).includes(`loop:${id}`);
   };
   const laneOf = (m: OrganMail): string | null => (personBehind(m) || childEscalation(m) ? null : machineSenderOf(m, pol)?.lane ?? null);
+  const expired = (m: OrganMail): boolean => isStale(m) && (ackOnly(m) || !!laneOf(m)
+    || routeOf(pol, m.kind).door !== 'fleet-goal' || (pol.route.goalCell.on !== 0 && !personBehind(m) && !!causeOf(m, pol)));
+  // A mail without a door costs a slot of the tick once, to be written down.
+  const waits = (m: OrganMail): boolean => routeOf(pol, m.kind).door === 'fleet-goal'
+    && (pol.route.goalCell.on === 0 || (noted(m) && !owes(m) && (personBehind(m) || !causeOf(m, pol))));
+  // COORD-INBOX-REPLY: written down but the answer did not go out (the write failed · the duty list was unreadable) → it takes its turn again
+  const owes = (m: OrganMail): boolean => !answered.has(m.id) && !!replyDuty?.has(m.from.toUpperCase());
   let stale = 0; let seen = 0; const lanes: Record<string, number> = {};
   // r1 m2: every lane event is one durable line (<organ ledger dir>/machine-lane.jsonl) — the copy stays visible past this tick
   const laneLog = join(dirname(prescriptionsPath(stateRoot, spec.id)), 'machine-lane.jsonl');
@@ -304,7 +396,6 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
   const replyDuty = dutyOf();
   // r3: a reply-duty sender's mail while the duty list is unreadable — kept unread (never acked without its answer)
   const dutyUnknown = (m: OrganMail): boolean => replyDuty === null && !ackOnly(m);
-  const p = prescriptionsPath(stateRoot, spec.id);
   // receipts already sent to a peer inside the window (the ledger keeps `receipt: true` on the intake line)
   const windowStart = now.getTime() - pol.route.receiptPerPeer.windowMin * MIN_MS;
   // a line carries `receipt: true` only after the reply was posted (a failed reply is retried on the next read of the mail)
@@ -322,7 +413,7 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
     }
   } catch { /* no ledger yet */ }
   for (const m of batch) {
-    if (isStale(m) && stale < pol.staleAckPerTick) {
+    if (expired(m) && stale < pol.staleAckPerTick) {
       // a reply-duty ask past the window still gets its one answer («행동 없음: 창 지남») before the ack · a failed answer = unread
       if (dutyUnknown(m)) continue;
       // r3: a mail the ledger already answered (`receipt: true` on its line · an answer stored before a crash) gets no second answer
@@ -333,7 +424,7 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
       }
       port.ack(address, m.id); stale++; continue;
     }
-    if (isStale(m)) continue;
+    if (expired(m)) continue;
     const lane = laneOf(m);
     if (ackOnly(m) || lane) {
       try {
@@ -345,20 +436,49 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
       } catch { /* unread → next tick */ }
     }
   }
-  const mails = batch.filter(m => !isStale(m) && !ackOnly(m) && !laneOf(m)).slice(0, pol.perTick);
+  const mails = batch.filter(m => !expired(m) && !ackOnly(m) && !laneOf(m) && !waits(m)).slice(0, pol.perTick);
   const rows: string[] = []; const routed: Record<string, number> = {};
-  const existing = new Map(readRx(p).map(r => [r.id, r] as const));
   // COORD-INBOX-REPLY (12-19 live: OP → TC 19 asks in 12h · 8 never answered): the per-peer receipt cap (receipt_per_peer) met a
   // reply-duty sender — the 3rd ask in the window was acked with no answer and the COS «미회신» watch fired on it every hour. A sender
   // the overdue watch holds to a reply (prescription-mail.yaml overdue.watch_senders · the same list the alarm reads) gets exactly one
   // answer per mail (`answered` ⊕ the store's organ-reply key keep it idempotent) · the cap still guards every other peer.
   let left = 0;
+  // one answer per mail (capped per peer): the delegation that happened, or «행동 없음: 이유» — never a bare «접수»
+  const answer = (mail: OrganMail, row: { readonly id: string } & Parameters<typeof appendRx>[1][number], what: string, owner: string, said: Parameters<typeof appendRx>[2]): 'ok' | 'duty-unknown' | 'failed' => {
+    if (answered.has(mail.id)) return 'ok';
+    const underCap = (receipts.get(mail.from) ?? 0) < pol.route.receiptPerPeer.max;
+    // r3: over the cap with the duty list unreadable — the mail stays unread (the next tick knows whether it owes an answer)
+    if (!underCap && dutyUnknown(mail)) return 'duty-unknown';
+    if (!underCap && !replyDuty!.has(mail.from.toUpperCase())) return 'ok';
+    try {
+      port.reply(mail.from, address, `[${address} 기관 접수] #${mail.id} → ${what} · 원장 행 ${row.id} (주인 ${owner})`, mail.id);
+      receipts.set(mail.from, (receipts.get(mail.from) ?? 0) + 1); answered.add(mail.id);
+      appendRx(p, [{ ...(readRx(p).find(r => r.id === row.id) ?? row) }], said);
+      return 'ok';
+    } catch { return 'failed'; }
+  };
   for (const mail of mails) {
     const route = routeOf(pol, mail.kind);
-    if (route.door === 'fleet-goal' && port.fileRoom && !port.fileRoom()) { left++; continue; } // unread and no row: not a failed try, the next tick files it
-    const prefix = pol.route.goalCell.claimPrefix.replace('{mail}', () => String(mail.id)).replace('{sender}', () => mail.from);
+    if (route.door === 'fleet-goal' && pol.route.goalCell.on === 0) { left++; continue; }
+    const cause = route.door === 'fleet-goal' && !personBehind(mail) ? causeOf(mail, pol) : undefined;
+    if (cause && port.fileRoom && !port.fileRoom()) { left++; continue; }
+    // Recover a missing supply-hole ledger entry from a recognized detector alert. Never
+    // reopen a resolved episode from an old redelivery; the detector owns re-detection.
+    const hole = /^\[사건 (supply-hole:[A-Z0-9-]+) · (P[0-9])\]/u.exec(mail.body);
+    if (cause && address === 'TC' && mail.from === 'WORK-STIMULUS-PULL' && mail.kind === 'event' && hole) {
+      const incidentPolicy = loadIncidentPolicy().policy;
+      const stimulus = loadPullPolicy().stimulus;
+      const sent = Date.parse(mail.at ?? '');
+      if (!incidentPolicy || !stimulus || !Number.isFinite(sent) || sent > now.getTime() || hole[2] !== stimulus.supplyHole.severity) continue;
+      const io = { stateRoot, policy: incidentPolicy };
+      if (!readIncidents(io).some(i => i.key === hole[1])) {
+        const result = raise(io, { key: hole[1]!, owner: address, severity: stimulus.supplyHole.severity,
+          clockMin: stimulus.supplyHole.clockMin, by: stimulus.supplyHole.detector, detail: mail.body }, new Date(sent));
+        if (result.outcome !== 'opened' && result.outcome !== 'merged') continue;
+      }
+    }
     const body = mail.body.replace(/\s+/gu, ' ');
-    const claim = `${prefix} ${body.trim()}`;
+    const claim = `[${mail.from} mail#${mail.id}] ${body.trim()}`;
     const guidance = route.door === 'fleet-goal'
       ? pol.route.goalGuidance.find(rule => rule.sender === mail.from.toUpperCase() && rule.bodyPattern.test(body))
       : undefined;
@@ -366,7 +486,7 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
     const due = guidance?.dueFromSendMin === undefined
       ? now.getTime() + pol.dueMin * MIN_MS
       : (Number.isFinite(sent) ? Math.min(sent, now.getTime()) : now.getTime()) + guidance.dueFromSendMin * MIN_MS;
-    const symptom = route.door === 'fleet-goal' && pol.route.fullClaimSenders.includes(mail.from.toUpperCase())
+    const symptom = (route.door === 'fleet-goal' || mail.from.toUpperCase() === 'TRAIN-MANAGER') && pol.route.fullClaimSenders.includes(mail.from.toUpperCase())
       ? claim
       : `mail #${mail.id} from ${mail.from}: ${body.slice(0, 160)}`;
     const live = ownerOf(route.actor);
@@ -380,18 +500,36 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
     const extra = (receipt: boolean) => () => ({ organ: spec.id, unit: `mail#${mail.id}`, since: now.toISOString(), owner: live.owner, mail: mail.id, from: mail.from, ...(receipt ? { receipt } : {}) });
     // the row is written BEFORE the door runs (once per mail id): a crash between door and ack re-reads the mail next tick, finds
     // the row, and runs the door again only while that row is still open — a verified row never delegates twice
+    if (route.door === 'fleet-goal' && !cause) {
+      if (!prior) appendRxOnce(p, [{ ...row, why: `${personBehind(mail) ? 'Human request remains with its owner' : 'cause not known'}${guidance ? ` · ${guidance.text.replaceAll('{due}', row.due)}` : ''}` }], extra(false));
+      rows.push(row.id); routed[route.door] = (routed[route.door] ?? 0) + 1;
+      // no cell is made, and the sender hears that: the answer is owed whatever became of the ask · the mail itself stays unread for its owner
+      // (an old mail of a sender without that duty gets none, as before)
+      if (!isStale(mail) || replyDuty?.has(mail.from.toUpperCase())) answer(mail, row, `행동 없음: ${personBehind(mail) ? '사람의 부탁이라 주인이 읽습니다' : '까닭을 모르는 우편이라 칸을 만들지 않았고 주인이 읽습니다'}`, live.owner, extra(true));
+      continue;
+    }
     if (!prior) appendRxOnce(p, [row], extra(false));
     let done: string | null = prior?.status === 'verified' ? `${route.door} already ran` : null;
     let noAction = `${route.door} door not wired in this body`;
+    // LANDING-MAIN-LINEAGE: TRAIN-MANAGER's unrelated-history incident is a
+    // landing decision, not merely a filed receipt. The normal cell door still
+    // records the ask; this optional supervised door performs the decision.
+    let lineageBlocked = false;
+    if (!done && mail.from.toUpperCase() === 'TRAIN-MANAGER' && /unrelated histories/iu.test(mail.body) && port.mainLineageDecision) {
+      const decision = port.mainLineageDecision(mail.body, true);
+      if (decision.status !== 'GREEN') {
+        lineageBlocked = true;
+        noAction = `landing decision RED: ${decision.reason}`;
+      }
+    }
     const wired = (route.door === 'fleet-goal' && !!port.fileGoal) || (route.door === 'cos-card' && !!port.cosCard);
     if (!done) {
       try {
-        if (route.door === 'fleet-goal' && port.fileGoal) {
+        if (lineageBlocked) {
+          // A filed goal cannot turn a blocked landing decision into a completed repair.
+        } else if (route.door === 'fleet-goal' && port.fileGoal) {
           noAction = 'the cell door refused the goal cell (the row stays open for its owner)';
-          const cell = pol.route.goalCell.id.replace('{ORGAN}', address).replace('{organ}', spec.id).replace('{mail}', String(mail.id));
-          const title = `${prefix} ${firstLine(mail.body)}`.slice(0, pol.route.goalCell.titleMaxChars);
-          const goalBody = guidance ? `${mail.body}\n\n${guidance.text.replaceAll('{due}', prior?.due ?? row.due)}` : mail.body;
-          const got = port.fileGoal(cell, title, address, mail.id, goalBody, claim);
+          const got = fileCause(mail, cause!, address, stateRoot, port, pol, guidance?.text.replaceAll('{due}', row.due));
           if (got) done = `fleet-goal cell ${got} filed (the fleet conductor authors its goal)`;
         } else if (route.door === 'cos-card' && port.cosCard) {
           noAction = 'the COS card was not posted (the row stays open for its owner)';
@@ -401,17 +539,9 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
       if (done) appendRx(p, [{ ...row, status: 'verified', why: done }], extra(false));
       else appendRx(p, [{ ...row, why: `행동 없음: ${noAction}` }], extra(false));
     }
-    // one answer per mail (capped per peer): the delegation that happened, or «행동 없음: 이유» — never a bare «접수»
-    const underCap = (receipts.get(mail.from) ?? 0) < pol.route.receiptPerPeer.max;
-    // r3: over the cap with the duty list unreadable — the mail stays unread (the next tick knows whether it owes an answer)
-    if (!answered.has(mail.id) && !underCap && dutyUnknown(mail)) { rows.push(row.id); routed[route.door] = (routed[route.door] ?? 0) + 1; continue; }
-    if (!answered.has(mail.id) && (underCap || replyDuty!.has(mail.from.toUpperCase()))) {
-      try {
-        port.reply(mail.from, address, `[${address} 기관 접수] #${mail.id} → ${done ? `위임: ${done}` : `행동 없음: ${noAction}`} · 원장 행 ${row.id} (주인 ${live.owner})`, mail.id);
-        receipts.set(mail.from, (receipts.get(mail.from) ?? 0) + 1); answered.add(mail.id);
-        appendRx(p, [{ ...(readRx(p).find(r => r.id === row.id) ?? row) }], extra(true));
-      } catch { continue; } // the answer was not posted: the mail stays unread — the next tick answers it (the door does not run twice)
-    }
+    const told = answer(mail, row, done ? `위임: ${done}` : `행동 없음: ${noAction}`, live.owner, extra(true));
+    if (told === 'duty-unknown') { rows.push(row.id); routed[route.door] = (routed[route.door] ?? 0) + 1; continue; }
+    if (told === 'failed') continue; // the answer was not posted: the mail stays unread — the next tick answers it (the door does not run twice)
     // a door that failed keeps the mail unread too: the next tick retries the door on the open row, door_retry_max reads in all —
     // then the mail is acked and the row stays open with its «행동 없음» reason for its owner (never a slice blocked for a day)
     rows.push(row.id);
@@ -419,6 +549,24 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
     if (!done && wired && (failures.get(mail.id) ?? 0) + 1 < pol.route.doorRetryMax) continue;
     try { port.ack(address, mail.id, { seenRequired: true }); }
     catch { continue; } // the seen receipt failed: leave the mail unread — the next tick retries it (its row is already written)
+  }
+  // UNKNOWN-MAIL-TOLD-BEFORE-READ: a mail whose cause nobody knows was marked read after mail_max_age_min, and only its sender had heard. Its
+  // owner gets one letter for all of them first. A letter takes every one in the last quarter of its time along, so the next is hours away.
+  // No letter → they stay unread.
+  const reader = pol.route.successionTail[0]; const ageMin = (m: OrganMail): number => (now.getTime() - Date.parse(m.at ?? '')) / MIN_MS;
+  const unknown = !reader || !port.notify || !replyDuty || pol.route.goalCell.on === 0 ? [] : batch.filter(m => !ackOnly(m) && !laneOf(m)
+    && routeOf(pol, m.kind).door === 'fleet-goal' && !personBehind(m) && !causeOf(m, pol) && (noted(m) || rows.includes(`${spec.id}:mail#${m.id}`)) && !owes(m) && ageMin(m) > pol.maxAgeMin * 0.75); // not-policy: a share of the policy's own window
+  if (unknown.some(isStale)) {
+    const kinds = new Map<string, number[]>();
+    for (const m of unknown) { const k = `${m.from} · ${firstLine(m.body).replace(/[0-9a-f]{7,40}|\d+/gu, '#').slice(0, 110)}`; kinds.set(k, [...(kinds.get(k) ?? []), m.id]); } // not-policy: one line a kind
+    const most = [...kinds].sort((a, b) => b[1].length - a[1].length); const shown = most.slice(0, 15); // not-policy: a letter a person reads
+    const text = [`[${address} 기관] 까닭을 모르는 우편 ${unknown.length}통이 ${Math.round(pol.maxAgeMin / 60)}시간 동안 남아 읽음으로 넘깁니다. 칸은 만들지 않았습니다. 많이 나오는 것은 coordinator-organs.yaml 의 causes 에 까닭으로 더해 주세요.`, // not-policy: minutes to hours
+      ...shown.map(([k, ids]) => `- ${ids.length}통 · ${k} · #${ids.slice(-3).join(' #')}`), // not-policy: three examples
+      ...(most.length > shown.length ? [`- 그 밖에 ${most.length - shown.length}가지`] : [])].join('\n');
+    try {
+      port.notify!(reader!, address, text, `mail-unknown:${address}:${Math.min(...unknown.map(m => m.id))}`); // false = this letter is already there
+      for (const m of unknown) { port.ack(address, m.id); stale++; }
+    } catch { /* not told, or not marked → the next tick */ }
   }
   return { read: mails.length - left, rows, ...(stale ? { stale } : {}), ...(seen ? { seen } : {}), ...(Object.keys(routed).length ? { routed } : {}), ...(Object.keys(lanes).length ? { lanes } : {}) };
 }

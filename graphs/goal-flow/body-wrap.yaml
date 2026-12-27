@@ -13,36 +13,42 @@
 #   again    back to the step that refused; a repair after the push goes through the push again
 #   up       a person gets the first and the last refusal and every repair that was tried
 # Handlers = src/worker/body-wrap.ts · design = 내부 문서 `WEAVE-DYNAMIC-ELAN` §12.
-graph_id: body-wrap
-version: 1
-entry_node: pick
-terminal_nodes: [done, aside, up, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: body-wrap
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: pick
+terminal: [ done, aside, up, failed ]
 terminal_status: { done: done, aside: done, up: failed, failed: failed }
 gates:
-  - { before: commit, must_pass: [check, rejudge] }
-  - { before: pr, must_pass: [push] }
+  - { before: commit, must_pass: [ check, rejudge ] }
+  - { before: pr, must_pass: [ push ] }
 supervisors:
-  - { ref: 'loop:subagent-capsule@1', role: primary, scope: run, authority: [repair, add-node, hitl], requires: [elanous.dev/arg] }
+  - { ref: 'loop:subagent-capsule@1', role: primary, scope: run, authority: [ repair, add-node, hitl ], requires: [ elanous.dev/arg ] }
 nodes:
-  - { node_id: pick, kind: gate, recipe: 'handler:wrap-pick', max_visits: 12 }
-  - { node_id: place, kind: gate, recipe: 'handler:wrap-place', max_visits: 12 }
-  - { node_id: prepare, kind: gate, recipe: 'handler:wrap-prepare', max_visits: 12 }
-  - { node_id: author, kind: gate, recipe: 'handler:wrap-author', max_visits: 2 }
-  - { node_id: start, kind: gate, recipe: 'handler:wrap-start', max_visits: 12 }
-  - { node_id: work, kind: agent, recipe: 'handler:wrap-work', max_visits: 12 }
-  - { node_id: check, kind: gate, recipe: 'handler:wrap-check', max_visits: 12 }
-  - { node_id: rejudge, kind: gate, recipe: 'handler:wrap-rejudge', max_visits: 12 }
-  - { node_id: triage, kind: gate, recipe: 'handler:wrap-triage', max_visits: 12 }
-  - { node_id: commit, kind: git, recipe: 'handler:wrap-commit', max_visits: 12 }
-  - { node_id: push, kind: gate, recipe: 'handler:wrap-push', max_visits: 12 }
-  - { node_id: pr, kind: git, recipe: 'handler:wrap-pr', max_visits: 12 }
-  - { node_id: decide, kind: gate, recipe: 'handler:wrap-decide', max_visits: 12, emits: [body.refused] }
-  - { node_id: resume, kind: gate, recipe: none, max_visits: 12, subscribes: [{ event: body.refused, action: wake }] }
-  - { node_id: again, kind: gate, recipe: 'handler:wrap-again', max_visits: 24 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: aside, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: up, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: pick, type: gate, recipe: 'handler:wrap-pick', max_visits: 12 }
+  - { id: place, type: gate, recipe: 'handler:wrap-place', max_visits: 12 }
+  - { id: prepare, type: gate, recipe: 'handler:wrap-prepare', max_visits: 12 }
+  - { id: author, type: gate, recipe: 'handler:wrap-author', max_visits: 2 }
+  - { id: start, type: gate, recipe: 'handler:wrap-start', max_visits: 12 }
+  - { id: work, type: agent, recipe: 'handler:wrap-work', max_visits: 12 }
+  - { id: check, type: gate, recipe: 'handler:wrap-check', max_visits: 12 }
+  - { id: rejudge, type: gate, recipe: 'handler:wrap-rejudge', max_visits: 12 }
+  - { id: triage, type: gate, recipe: 'handler:wrap-triage', max_visits: 12 }
+  - { id: commit, type: git, recipe: 'handler:wrap-commit', max_visits: 12 }
+  - { id: push, type: gate, recipe: 'handler:wrap-push', max_visits: 12 }
+  - { id: pr, type: git, recipe: 'handler:wrap-pr', max_visits: 12 }
+  - { id: decide, type: gate, recipe: 'handler:wrap-decide', max_visits: 12, emits: [ body.refused ] }
+  - { id: resume, type: gate, max_visits: 12, subscribes: [ { event: body.refused, action: wake } ] }
+  - { id: again, type: gate, recipe: 'handler:wrap-again', max_visits: 24 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: aside, type: gate, max_visits: 1 }
+  - { id: up, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: pick, on: outcome, map: { ok: place, refused: decide, fail: failed } }
   - { from: place, on: outcome, map: { ok: prepare, refused: decide, fail: failed } }

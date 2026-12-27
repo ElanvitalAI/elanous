@@ -8,6 +8,7 @@
  *          수복과 인계 = a reader that is busy or dies changes nothing: the newest list waits for the next start.
  */
 import { mkdirSync, readFileSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
 import { join } from 'node:path';
 import { writeTickRecord } from '../tick-clock/progress.js';
 import { readHeldTick, runLockedTick, type TickSkip } from '../tick-lock/locked-tick.js';
@@ -19,21 +20,46 @@ export interface FactsReading { readonly at: string; readonly read: number; read
 export type FactsReadReport = { at: string; asked?: number; published?: number; ms?: number; error?: string };
 
 const homeOf = (butlerHome: string) => join(butlerHome, 'facts-reader');
+type Queue = FactsWanted & { revision?: number; published?: Record<string, number> };
 const readJson = <T>(file: string): T | null => { try { return JSON.parse(readFileSync(file, 'utf8')) as T; } catch { return null; } };
 
+function updateQueue<T>(home: string, update: (queue: Queue | null) => { queue: Queue; value: T }): T {
+  mkdirSync(home, { recursive: true });
+  const db = new Database(join(home, 'wanted-lock.sqlite'));
+  try {
+    db.exec('PRAGMA busy_timeout = 10000'); // not-policy: short queue writes only
+    db.exec('BEGIN IMMEDIATE');
+    const result = update(readJson<Queue>(join(home, 'wanted.json')));
+    writeTickRecord(join(home, 'wanted.json'), result.queue);
+    db.exec('COMMIT');
+    return result.value;
+  } finally { db.close(); }
+}
+
+/** A turn records which publications it could have seen before collecting. */
+export function factsQueueRevision(butlerHome: string): number {
+  return readJson<Queue>(join(homeOf(butlerHome), 'wanted.json'))?.revision ?? 0;
+}
+
 /** The tick's side: publish the list, start a reader when there is something to read, return what the reader before this one reported. */
-export function handOffFacts(butlerHome: string, wanted: FactsWanted, start: () => void): { wanted: number; last: FactsReadReport | null; reading?: FactsReading; startError?: string } {
+export function handOffFacts(butlerHome: string, wanted: FactsWanted, start: () => void, options: { partial?: boolean; since?: number } = {}): { wanted: number; last: FactsReadReport | null; reading?: FactsReading; startError?: string } {
   const home = homeOf(butlerHome), last = readJson<FactsReadReport>(join(home, 'last-tick.json')), said = readJson<FactsReading>(join(home, 'reading.json')), reading = said && said.at > (last?.at ?? '') && readHeldTick(home, Date.now()) ? { reading: said } : {};
   mkdirSync(home, { recursive: true });
-  writeTickRecord(join(home, 'wanted.json'), wanted);
-  if (!wanted.prs.length) return { wanted: 0, last };
-  try { start(); return { wanted: wanted.prs.length, last, ...reading }; }
-  catch (e) { return { wanted: wanted.prs.length, last, ...reading, startError: String(e) }; }
+  const count = updateQueue(home, previous => {
+    const same = previous?.version === wanted.version;
+    const published = same ? previous.published ?? {} : {};
+    const incoming = wanted.prs.filter(pr => options.since === undefined || (published[String(pr)] ?? 0) <= options.since);
+    const prs = [...new Set([...incoming, ...(options.partial && same ? previous.prs : [])])];
+    return { queue: { ...wanted, prs, revision: previous?.revision ?? 0, published }, value: prs.length };
+  });
+  if (!count) return { wanted: 0, last };
+  try { start(); return { wanted: count, last, ...reading }; }
+  catch (e) { return { wanted: count, last, ...reading, startError: String(e) }; }
 }
 
 /** The reader's side: passes over the newest list until it is read, a pass reads nothing, or `totalMs` is over (absent = one pass).
  *  12-23: one pass per tick read 180 of 1,421 PRs, and the reader then slept until the next tick. A second reader is refused by the lock. */
-export async function readWantedFacts(butlerHome: string, read: (wanted: FactsWanted) => { asked: number; published: number }, totalMs = 0, probe?: InstallProbe): Promise<FactsReadReport | TickSkip> {
+export async function readWantedFacts(butlerHome: string, read: (wanted: FactsWanted) => { asked: number; published: number; completed?: readonly number[] }, totalMs = 0, probe?: InstallProbe): Promise<FactsReadReport | TickSkip> {
   const home = homeOf(butlerHome);
   return runLockedTick<FactsReadReport>(home, async () => {
     const newest = () => readJson<FactsWanted>(join(home, 'wanted.json')), started = Date.now();
@@ -48,8 +74,16 @@ export async function readWantedFacts(butlerHome: string, read: (wanted: FactsWa
           return { at: at(), asked, published, ms: Date.now() - started, error: 'another build is installed' };
         const pass = read(wanted);
         asked = Math.max(asked, published + pass.asked); published += pass.published;
+        if (pass.completed?.length) updateQueue(home, current => {
+          if (!current || current.version !== wanted!.version) return { queue: current ?? wanted!, value: undefined };
+          const revision = (current.revision ?? 0) + 1, done = new Set(pass.completed);
+          const marks = { ...(current.published ?? {}) };
+          for (const pr of done) marks[String(pr)] = revision;
+          return { queue: { ...current, revision, published: marks, prs: current.prs.filter(pr => !done.has(pr)) }, value: undefined };
+        });
         writeTickRecord(join(home, 'reading.json'), { at: at(), read: published, of: asked } satisfies FactsReading);
-        if (!pass.published || pass.published >= pass.asked || Date.now() - started >= totalMs) break;
+        if (!pass.published || Date.now() - started >= totalMs) break;
+        if (!pass.completed && pass.published >= pass.asked) break;
         wanted = newest();
       }
       return { at: at(), asked, published, ms: Date.now() - started };

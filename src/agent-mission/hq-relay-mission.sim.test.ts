@@ -38,7 +38,7 @@ test('spot mission CLI accepts the HQ relay hand with no local agent CLI', async
 });
 
 
-function spot() {
+function spot(prompt = '# Add a file') {
   const root = mkdtempSync(join(tmpdir(), 'hq-relay-mission-'));
   const cwd = join(root, 'work');
   mkdirSync(cwd);
@@ -52,7 +52,7 @@ function spot() {
   // a mission's checkout is a worktree of a clone: it knows main (since #51199 the shipment tells own commits from main's by it)
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   const store = createMissionOutStore(root);
-  const record = store.create({ agent: 'acp-hq-relay', cwd, prompt: 'Add a file', outputPath: join(root, 'internal'), targetOutputPath: join(root, 'result') });
+  const record = store.create({ agent: 'acp-hq-relay', cwd, prompt, outputPath: join(root, 'internal'), targetOutputPath: join(root, 'result') });
   const env = { PATH: '/usr/bin:/bin', HOME: root, ELANOUS_LLM_MODEL: 'hq:claude', OPENAI_API_KEY: 'must-not-inherit',
     CLAUDE_CODE_OAUTH_TOKEN: 'must-not-inherit', OPENROUTER_API_KEY: 'must-not-inherit', GH_TOKEN: 'must-not-inherit',
     ELANOUS_BRAIN_RELAY_TOKEN: 'relay-only', ELANOUS_MISSION_RELAY_HOST: 'fleet-alias', CUSTOM_PROVIDER_SECRET: 'must-not-inherit' };
@@ -60,7 +60,7 @@ function spot() {
 }
 
 test('a login-less spot edits and commits locally, then HQ receives the exact branch head', async () => {
-  const s = spot();
+  const s = spot('Read first: DIRECTOR\n\n# Exact goal heading: Preserve THIS\n\nDo the work.');
   const workerEnv = relayMissionWorkerEnv(s.env);
   expect(workerEnv).toEqual({ PATH: '/usr/bin:/bin', HOME: s.root, ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_TOKEN: 'relay-only', ELANOUS_MISSION_RELAY_HOST: 'fleet-alias', ELANOUS_PAID_FALLBACK: '0' });
   // Model a spot without installed agent CLIs even when the test host has them.
@@ -84,6 +84,7 @@ test('a login-less spot edits and commits locally, then HQ receives the exact br
     }
     const request = JSON.parse(String(init?.body));
     if (String(input).endsWith('/ship-mission')) {
+      expect(request.title).toBe('Exact goal heading: Preserve THIS');
       expect(request.host).toBe('fleet-alias');
       expect(request.expectedHead).toBe(s.git('rev-parse', request.branch));
       expect(s.git('show', `${request.branch}:greeting.txt`)).toBe('hello spot');
@@ -118,11 +119,13 @@ function relayScript(s: ReturnType<typeof spot>, script: (backend: string, turn:
   const seen: string[] = [];
   const turnsBy: Record<string, number> = {};
   let shipped = false;
+  let title = '';
   const fetchRelay = (async (input, init) => {
     if (String(input).endsWith('/close')) return Response.json({ parkedEnded: 0 });
     const request = JSON.parse(String(init?.body));
     if (String(input).endsWith('/ship-mission')) {
       shipped = true;
+      title = request.title;
       return Response.json({ head: request.expectedHead, url: 'https://github.example/owner/repo/pull/18' });
     }
     seen.push(request.backend);
@@ -133,9 +136,22 @@ function relayScript(s: ReturnType<typeof spot>, script: (backend: string, turn:
   const run = () => runMissionOutWorker(s.root, s.record.missionId, undefined, {
     relay: { env: s.env, slotsDir: join(s.root, 'slots'), ...(relayPolicy ? { relayPolicy } : {}), relay: { url: () => 'http://hq.invalid', token: () => 'relay-only', fetch: fetchRelay } },
   });
-  return { seen, run, shipped: () => shipped };
+  return { seen, run, shipped: () => shipped, title: () => title };
 }
 const editTool = { type: 'tool_call', id: 'tool', name: 'RunShell', args: { command: 'printf "hello spot\n" > greeting.txt && git add greeting.txt && git -c user.email=t@spot.invalid -c user.name=Sim commit -qm edit' } };
+
+for (const prompt of ['Read first: DIRECTOR\n\nNo heading here', '#   ', '# None', '```\n# Example only\n```']) {
+  test(`finished work without a goal heading is shipped under its commit subject: ${JSON.stringify(prompt)}`, async () => {
+    const s = spot(prompt);
+    const r = relayScript(s, (_backend, turn) => turn === 1 ? editTool : { type: 'text', delta: 'Edited and verified.' });
+    try {
+      await r.run();
+      expect(r.shipped()).toBe(true);
+      expect(r.title()).toBe('edit');
+      expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'completed' });
+    } finally { s.dispose(); }
+  });
+}
 
 test('a backend that ran no tool on this host hands the mission to the next relay backend, which ships it', async () => {
   const s = spot();
@@ -187,6 +203,25 @@ test('commits that main made are not this mission\'s work: a progress report is 
       expect(r.shipped()).toBe(commits);
       if (!commits) expect(end?.error).toContain('no-commit-after-');
       if (!commits) expect(end?.error).toContain('I will read the code next.');
+    } finally { s.dispose(); }
+  }
+});
+
+test('a body that went on from parked work and started again from main is shipped · any other body that left its start is refused by name', async () => {
+  for (const parked of [true, false]) {
+    const s = spot(), id = ['-c', 'user.email=t@spot.invalid', '-c', 'user.name=Sim'];
+    s.git('checkout', '-q', '-b', 'moved');
+    s.git(...id, 'commit', '-q', '--allow-empty', '-m', 'main moved');
+    s.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    s.git('checkout', '-q', '-b', parked ? 'park/CELL/0123456789ab' : 'fleet/cell', 'HEAD~1');
+    s.git(...id, 'commit', '-q', '--allow-empty', '-m', 'checkpoint CELL');
+    const r = relayScript(s, (_backend, turn) => turn === 1 ? { type: 'tool_call', id: 'start', name: 'RunShell', args: { command: 'git checkout -q -B fleet/again refs/remotes/origin/main' } }
+      : turn === 2 ? editTool : { type: 'text', delta: 'Done.' });
+    try {
+      await r.run();
+      const end = s.store.read(s.record.missionId);
+      expect([end?.status, r.shipped()]).toEqual(parked ? ['completed', true] : ['failed', false]);
+      if (!parked) expect(end?.error).toContain('the work is not on top of');
     } finally { s.dispose(); }
   }
 });

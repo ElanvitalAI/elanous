@@ -42,6 +42,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'A red pull request of a seat that nobody moves any more is repaired by a small body on any server; one that its owner moves is left alone',
   async run({ universeRoot }) {
     const at = (name: string) => join(universeRoot, name), ID = 'LAND-REPAIR-1', seat = { branch: 'UX/one', title: '[UX] a part' };
+    // At the promised six-hour threshold an eligible branch already starts repair.
+    const six = await round(at('six-hours'), { 1: seat }, 6);
+    assert.deepEqual([six.sent, six.w.launches[0]?.kind], [[ID], 'subagent'], `six hours: expected a repair subagent, observed ${JSON.stringify([six.sent, six.w.launches[0]?.kind])}; ${six.log().slice(-1500)}`);
+
     // Nobody has moved it for seven hours: a small body repairs it, HQ pushes on top of the head it read, and the owner reads what came and how to go back.
     const a = await round(at('idle'), { 1: seat }, 7), before = a.w.tip('UX/one');
     assert.deepEqual([a.sent, a.w.launches[0]?.kind], [[ID], 'subagent'], a.log().slice(-1500));
@@ -83,6 +87,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mission(at('mission-late'), { status: 'running', workerPid: process.pid, pushScope: { branch: 'UX/one' } });
     late.w.answer(late.w.launches[0]!, commit); await late.harvest();
     assert.deepEqual([late.w.tip('UX/one'), late.told], [still, []], late.log().slice(-1500));
+    // The repair itself introduces a change to a security, money, or other person-kept file: HQ does not push.
+    const strayGate = (dir: string): void => {
+      mkdirSync(join(dir, 'src/land-graph'), { recursive: true });
+      writeFileSync(join(dir, 'src/land-graph/part.py'), 'changed\n');
+      execFileSync('git', ['-C', dir, 'add', '-A']);
+      git(dir, ['commit', '-qm', 'repair']);
+    };
+    const strays: readonly [string, string | ((dir: string) => void)][] = [
+      ['stray-security', 'src/auth/session.py'],
+      ['stray-money', 'src/billing/charge.py'],
+      ['stray-gate', strayGate],
+    ];
+    for (const [name, change] of strays) {
+      const x = await round(at(name), { 1: seat }, 7), kept = x.w.tip('UX/one');
+      x.w.answer(x.w.launches[0]!, change); await x.harvest();
+      assert.deepEqual([name, x.w.tip('UX/one'), x.told], [name, kept, []], x.log().slice(-1500));
+    }
     // GitHub does not take the comment: the next round says it, once.
     let down = true; const said: string[] = [];
     const quiet = await round(at('untold'), { 1: seat }, 7, { ports: { prComment: (_n, body) => { if (down) return false; said.push(body); return true; } } });
@@ -150,8 +171,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.deepEqual((await round(at('old'), { 1: { branch: 'fleet/one' } }, 7, old({}))).sent, [ID]);
     assert.deepEqual((await round(at('stays'), { 1: { branch: 'fleet/one' } }, 7, old({ notLight: "security, money or a customer's PC: x" }))).sent, []);
 
-    // One that was held goes to a small body once the hold ends.
-    let on: string | null = 'landing hold';
+    // One whose hold names guarded work goes to a small body once the hold ends.
+    let on: string | null = 'landing hold: money, the owner reads it first';
     const free = await round(at('freed'), { 1: { branch: 'fleet/one' } }, 7, { ports: { landHold: () => on } });
     assert.deepEqual(free.sent, []);
     on = null; await runConductorNode('place', free.d());

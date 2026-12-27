@@ -92,13 +92,18 @@ function world(ctx: SimWorldScenarioContext, withAcct: boolean) {
   const body = createFleetAuditBody({ stateRoot, card }, deps);
   const ports: AgentPorts = { memory: fileAgentMemory(stateRoot, AUDITOR, card.supervisor), post: (k, to, b) => post(k, to, b), beat: () => {} };
   const tick = async (min: number) => tickAgent(card, body, ports, at(min), { graph: GRAPH_BODY_TICK, ...(card.policies ? { policies: card.policies } : {}) });
-  const rows = () => readFileSync(join(agentHome(stateRoot, AUDITOR), 'audit', 'latest.md'), 'utf8').split('\n').filter(l => /^\| (brd|dsp|ok-)/u.test(l));
+  const lines = () => readFileSync(join(agentHome(stateRoot, AUDITOR), 'audit', 'latest.md'), 'utf8').split('\n');
+  const rows = () => lines().filter(l => /^\| (brd|dsp|ok-|감독 )/u.test(l));
   const observe = (min: number) => withPolicies(card.policies, async () => body.observe({ now: at(min) } as Parameters<typeof body.observe>[0]));
   return { stateRoot, mails, tick, rows, observe };
 }
 
 const cell = (row: string | undefined, i: number): string => (row ?? '').split('|').map(s => s.trim())[i] ?? '';
-const verdictOf = (rows: readonly string[], id: string) => cell(rows.find(r => r.startsWith(`| ${id} `)), 7);
+const colOf = (rows: readonly string[], header: string): number => (rows.find(r => r.startsWith('| 감독 ')) ?? '').split('|').map(s => s.trim()).indexOf(header);
+const verdictOf = (rows: readonly string[], id: string) => {
+  const col = colOf(rows, '판정');
+  return col > 0 ? cell(rows.find(r => r.startsWith(`| ${id} `)), col) : '';
+};
 const scoreOf = (rows: readonly string[], id: string) => Number(cell(rows.find(r => r.startsWith(`| ${id} `)), 6).split(' ')[0]);
 
 async function sceneBusyButRed(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {

@@ -6,6 +6,7 @@ import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { CompanySpaceJoinForm } from './CompanySpaceJoinForm';
 import { SpaceDesignLock } from '@/components/space/SpaceDesignLock';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { useKorean } from '@/lib/screen-words';
 import {
   computeStorageMeter,
   computeTrialBadge,
@@ -46,6 +47,7 @@ function appStatusLabel(status: 'live' | 'simulation' | 'draft' | undefined): st
 }
 
 export default function SpaceHomePage() {
+  const korean = useKorean();
   const { client } = useDaemon();
   const { desktop } = useDesktopShell();
   const [confirmedSpaces, setConfirmedSpaces] = useState<readonly SpaceEntry[]>([]);
@@ -221,6 +223,10 @@ export default function SpaceHomePage() {
           )}
         </div>
       </header>
+
+      {snapshot?.companySignInRequired && <p role="status" className="rounded-xl border border-border bg-card p-4 text-sm">
+        {korean ? '회사 공간을 열려면 Google로 로그인해 주세요.' : 'Sign in with Google to open company spaces.'}
+      </p>}
 
       {desktop && (
         <CompanySpaceJoinForm client={client} onConfirmed={space => {

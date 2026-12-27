@@ -246,10 +246,18 @@ const DNS_STALE_OK_MS = 30 * 60_000;
 const DNS_LOCK_WAIT_MS = 6 * 60_000;
 // flock is released by the kernel on process exit, including a crash before any cache write.
 // The lock file is never unlinked: unlinking it would let waiters lock different inodes.
-const dnsFlock = process.platform === 'linux' || process.platform === 'darwin'
-  ? dlopen(process.platform === 'linux' ? 'libc.so.6' : 'libSystem.B.dylib', {
-    flock: { args: ['int', 'int'], returns: 'int' },
-  }).symbols.flock : null;
+let dnsFlock: ((fd: number, operation: number) => number) | null | undefined;
+function getDnsFlock(): ((fd: number, operation: number) => number) | null {
+  if (dnsFlock !== undefined) return dnsFlock;
+  if (process.platform !== 'linux' && process.platform !== 'darwin') return dnsFlock = null;
+  try {
+    return dnsFlock = dlopen(process.platform === 'linux' ? 'libc.so.6' : 'libSystem.B.dylib', {
+      flock: { args: ['int', 'int'], returns: 'int' },
+    }).symbols.flock;
+  } catch {
+    return dnsFlock = null;
+  }
+}
 
 /** A disposable Pod in the Job namespace measures GitHub reachability without changing admission. */
 export function probePoolGitHub(context: string, kubectl: PoolKubectl = leaseKubectl, options: { dir?: string; now?: () => number } = {}): ExternalGitHubProbe {
@@ -275,6 +283,7 @@ export function probePoolGitHub(context: string, kubectl: PoolKubectl = leaseKub
   const fresh = cached();
   if (fresh) return fresh;
   try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { return unknown('probe cache unavailable'); }
+  const dnsFlock = getDnsFlock();
   if (!dnsFlock) return unknown('probe lock unavailable');
   let fd: number;
   try { fd = openSync(lock, 'a', 0o600); } catch { return unknown('probe lock unavailable'); }
@@ -378,6 +387,7 @@ export function probePoolDns(context: string, kubectl: PoolKubectl = leaseKubect
   if (cached()) return 'ready';
   const previous = readRecord(outcome);
   try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { return 'unknown'; }
+  const dnsFlock = getDnsFlock();
   if (!dnsFlock) return 'unknown';
   let fd: number;
   try { fd = openSync(lock, 'a', 0o600); } catch { return 'unknown'; }

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: B9-DOC-GOAL-DONE-NEEDS-ENVELOPE-1
+    module: src/ux-sim/sim-world/supervisors/B9-DOC-GOAL-DONE-NEEDS-ENVELOPE.ts
+  - id: B9-DOC-GOAL-DONE-NEEDS-ENVELOPE-2
+    module: src/ux-sim/sim-world/supervisors/B9-DOC-GOAL-DONE-NEEDS-ENVELOPE.ts

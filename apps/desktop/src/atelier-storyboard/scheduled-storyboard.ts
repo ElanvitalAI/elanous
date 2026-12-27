@@ -59,7 +59,7 @@ export async function scheduledStoryboard(options: {
     }
     if (!file) fallback.push(shot.id);
     timeline.push({ kind: file ? 'generated' : 'still', file: file ? `${folder}/${file}` : photo,
-      duration: shot.dur_s, caption: shot.vo || shot.action });
+      duration: shot.dur_s, caption: shot.vo || shot.action, color: shot.color });
   }
   const [w, h] = board.brief.aspect.split(':').map(Number);
   if (!w || !h) throw new Error('Invalid aspect');

@@ -3,6 +3,8 @@
 // and placement could not see it. Scenes: offline hosts are not asked · a signed-out body on a host becomes a door fact · the door
 // then never places that body there (another body thinks there; the same body still thinks on a host where it is signed in).
 import { describe, expect, test } from 'bun:test';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -25,7 +27,7 @@ describe('the brain-supply graph is the guardian\'s and asks only hosts that can
   test('agent.yaml supervises brain-supply (so the pulse registers it) and the graph names its owner back', () => {
     const agent = parse(readFileSync(new URL('../../../graphs/loop-agents/guardian/agent.yaml', import.meta.url), 'utf8')) as { supervises: Array<{ graph: string; file?: string }> };
     expect(agent.supervises.find(s => s.graph === 'brain-supply')?.file).toBe('ops/brain-supply.yaml');
-    const g = parse(readFileSync(new URL('../../../graphs/ops/brain-supply.yaml', import.meta.url), 'utf8')) as { supervisors: Array<{ ref: string }>; loop: { owner: string } };
+    const g = readGraphFile(fileURLToPath(new URL('../../../graphs/ops/brain-supply.yaml', import.meta.url))) as { supervisors: Array<{ ref: string }>; loop: { owner: string } };
     expect(g.supervisors.map(s => s.ref)).toContain('loop:guardian@1');
     expect(g.loop.owner).toBe('GUARDIAN');
   });

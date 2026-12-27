@@ -145,12 +145,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         door: args => { fixedCalls.push([...args]); return { rc: 0, out: '' }; },
       }).result;
       ctx.recorder.event('fixed-placement', { stageCap, launched: fixed.launched.length, active: fixedCatch.active, numbers: fixedCatch.numbers });
-      if (fixedCatch.numbers.placed_per_30m !== 3 || fixedCatch.numbers.done_1h !== 22 || fixedCatch.numbers.failed_1h !== 0 || fixedCatch.numbers.canary_pass_ratio !== 0) {
+      const nums = fixedCatch.numbers as Record<string, number | null>;
+      if (nums.placed_per_30m !== 3 || nums.done_1h !== 22 || nums.failed_1h !== 0 || nums.canary_pass_ratio !== 0) {
         return simWorldFailure('Unexpected catch numbers after placement', JSON.stringify(fixedCatch.numbers));
       }
       if (fixedCatch.active.some(a => a.startsWith('Fleet placement below target')) || fixedCalls.some(c => c[2] === 'Fleet placement below target')) {
         return simWorldFailure('Fleet placement below target still triggered after fix', JSON.stringify({ active: fixedCatch.active, fixedCalls }));
       }
+
+      // Finding 1 regression: an adopted batch without endedAt is still running (matches fleetInflight).
+      const adoptedRoot = join(ctx.universeRoot, 'adopted-running');
+      seedUniverse(adoptedRoot, now, freeHosts);
+      const adoptedLedgerPath = join(adoptedRoot, 'loop-agents', 'fleet-conductor', 'ledger.json');
+      const adoptedLedger = JSON.parse(readFileSync(adoptedLedgerPath, 'utf8')) as Ledger;
+      (adoptedLedger.batches['running-batch'] as unknown as Record<string, unknown>).adopted = { by: 'elan', at: new Date(+now - 10 * 60_000).toISOString() };
+      writeJsonAtomic(adoptedLedgerPath, adoptedLedger);
+      const adoptedSignals = queueSignals(adoptedRoot, +now, slotPolicy, null);
+      const adoptedFleet = adoptedSignals.find(s => s.stage === 'fleet-impl');
+      assert.equal(adoptedFleet?.running, 5, 'adopted batch without endedAt must count toward queueSignals.running');
+      assert.equal(adoptedFleet?.waiting, 3);
+      const adoptedTick = stageSlotsTick({ now: +now, policy: slotPolicy, signalRows: adoptedSignals, prev: null, hosts: [], ghShareLeft: null, fleetRoom: 20 });
+      assert.equal((adoptedTick.snapshot.stages['fleet-impl'] as { cap: number }).cap, 8, 'adopted-in-flight goals must count in stage cap');
+      const adoptedCap = liveFleetSlots({ now: +now, stateRoot: adoptedRoot, inflight: fleetInflight(adoptedLedger), facts });
+      assert.ok(adoptedCap.cap >= 8, `adopted-in-flight goals must count in liveFleetSlots room: ${JSON.stringify(adoptedCap)}`);
+
+      // Finding 3 check: real fleet-impl policy inherits queue_defaults.cooldown_min (10) and p.demand resizes on consecutive ticks.
+      assert.equal(slotPolicy.stages['fleet-impl']!.cooldownMin, 10);
+      const nextNow = +now + 5 * 60_000;
+      const nextSignals = adoptedSignals.map(s => s.stage === 'fleet-impl' ? { ...s, at: new Date(nextNow).toISOString(), waiting: 4 } : s);
+      const nextTick = stageSlotsTick({ now: nextNow, policy: slotPolicy, signalRows: nextSignals, prev: adoptedTick.snapshot, hosts: [], ghShareLeft: null, fleetRoom: 20 });
+      assert.equal((nextTick.snapshot.stages['fleet-impl'] as { cap: number }).cap, 9, 'demand stage resizes on consecutive ticks inside cooldown_min');
+
       return { ok: true };
     },
   },

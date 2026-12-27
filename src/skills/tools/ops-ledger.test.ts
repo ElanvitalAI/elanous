@@ -543,6 +543,13 @@ describe('ops-ledger checklist tools (판)', () => {
     await expect(dispatchChecklistSet({ id: 'F1', version: '9.9.8', status: '', evidence: '', refs: [] })).rejects.toThrow('갱신할 칸을 지정하라');
   });
 
+  test('filled Set metadata does not unpin an incomplete programmatic cell', async () => {
+    await dispatchChecklistAdd({ dispatchKind: 'decision', id: 'PIN1', title: 'pin', version: '9.9.8', owner: 'OP', priority: 'P0' });
+    expect(listChecklist('9.9.8').items.find(item => item.id === 'PIN1')?.disposition).toBe('block');
+    await dispatchChecklistSet({ id: 'PIN1', version: '9.9.8', status: 'yellow', disposition: 'move' });
+    expect(listChecklist('9.9.8').items.find(item => item.id === 'PIN1')?.disposition).toBe('block');
+  });
+
   test('ChecklistEdit — 한 번에 한 칸 · 값 인코딩 · 나머지는 그대로 · 본부 거부', async () => {
     await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'P1', title: 'pred', version: '9.9.9' });
     await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'E1', title: 'edit', version: '9.9.9', owner: 'OP', priority: 'P1' });
@@ -710,6 +717,9 @@ describe('ops-ledger 배선 — 카탈로그 ↔ 런타임 ↔ 등록부', () =>
     process.env.ELANOUS_TRACK = 'OP';
     setElanousConfigDir(dir);
     try {
+      // Keep cold SQLite schema creation out of the per-tool dispatch latency check.
+      const warmStore = new MsgStore();
+      warmStore.close();
       registerAllDefaultToolRuntimes();
       const specs = buildSessionRuntimeToolSpecs({
         userText: '우편을 읽고 판을 점검해 줘',

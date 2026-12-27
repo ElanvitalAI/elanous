@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50674": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Landing checks use every measured seat of a host; a hand-line comparison takes one per host."
+    }
+  }
+}

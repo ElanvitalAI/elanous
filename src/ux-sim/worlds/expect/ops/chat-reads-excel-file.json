@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHAT-READS-EXCEL-FILE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Attached spreadsheet values reach the chat answer through the Read tool."
+    }
+  }
+}

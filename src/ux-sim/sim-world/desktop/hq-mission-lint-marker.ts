@@ -23,8 +23,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         '--prompt', `Summarize note ${ctx.seed}.`, '--out', 'result.md', '--dry-run', '--json',
       ], { cwd, stateDir, encoding: 'utf8', env: { ...(sceneChildTestEnv() as NodeJS.ProcessEnv), HOME: home, ELANOUS_HQ_ROOT: hq } });
       if (error) throw error;
-      const refused = status === 1 && String(stderr).includes('PrinciplesRefusedError: principles-lint core-edge-proof @launch');
-      const resolved = status === 0 && JSON.parse(String(stdout)).resolved === true;
+      const result = JSON.parse(String(stdout));
+      const refused = status === 1 && result.refused === true && typeof result.reason === 'string'
+        && result.reason.includes('PrinciplesRefusedError: principles-lint core-edge-proof @launch');
+      const resolved = status === 0 && result.resolved === true;
       ctx.recorder.event('desktop.check', { name, status, refused, resolved });
       if (expectRefusal ? !refused : !resolved) failures.push(`${name}: exit ${status}, refused=${refused}, resolved=${resolved} ${String(stderr).trim()}`);
     }

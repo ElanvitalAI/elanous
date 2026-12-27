@@ -14,6 +14,7 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { jsonResponse } from '../nexus/api/json-response.js';
 import { peerEditRefusalBody, peerEditRunGate } from '../nexus/api/graph-peer-edit.js';
 import { defaultGraphsDir } from '../self-implement/graph-templates.js';
+import { savedByOwner } from './owner-saves.js';
 import { runGraph, type GraphRunState } from './runner.js';
 import { readWizardSteps, wizardRecipesFor } from '../graph-wizard/saved-steps.js';
 import { stringify as stringifyYaml } from 'yaml';
@@ -182,15 +183,17 @@ export function handleGraphRunStart(rawId: string, deps: GraphRunApiDeps = {}): 
   const runId = `ed-${now.toString(36)}-${randomBytes(3).toString('hex')}`;
   const root = rootOf(deps);
   const work = join(root, 'graph-run-work', id, runId);
+  let owner = false;
   try {
     mkdirSync(work, { recursive: true });
     copyFileSync(mine.file, join(work, 'graph.yaml'));
+    owner = savedByOwner(mine.file, readFileSync(join(work, 'graph.yaml'), 'utf8'));
     writeFileSync(join(work, 'recipes.yaml'), recipeText);
   } catch (error) {
     return jsonResponse({ error: 'run-workspace-failed', reason: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }, 500);
   }
   debug.log('graphs.run', 'started', { id, runId });
-  void (deps.run ?? runGraph)(join(work, 'graph.yaml'), { runId, input: { source: 'editor' }, ...(deps.signal ? { signal: deps.signal } : {}), deps: { root } })
+  void (deps.run ?? runGraph)(join(work, 'graph.yaml'), { runId, input: { source: 'editor' }, ...(owner ? { madeByOwner: true as const } : {}), ...(deps.signal ? { signal: deps.signal } : {}), deps: { root } })
     .then((state) => debug.log('graphs.run', 'finished', { id, runId, status: state.status, executed: state.executed }))
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);

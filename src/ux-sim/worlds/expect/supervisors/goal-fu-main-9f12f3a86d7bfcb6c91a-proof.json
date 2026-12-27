@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-9F12F3A86D7BFCB6C91A-PROOF": {
+      "expect": "green",
+      "reason": "The actual hand-back target is typechecked with Next's required NODE_ENV; reverting the queue signature reproduces the missing NODE_ENV type error.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

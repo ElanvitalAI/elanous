@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/RENEWAL-GRAPH-READERS-KNOW-THE-NEW-FORM": {
+      "expect": "green",
+      "greenSince": "RENEWAL-GRAPH-READERS-KNOW-THE-NEW-FORM",
+      "reason": "Synthetic near-expiry exercises the shipped graph and blocked handoff."
+    }
+  }
+}

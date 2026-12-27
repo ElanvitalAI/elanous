@@ -1,15 +1,13 @@
-import { cancelDeskJob } from './runner.js';
 // `eln job` — GATE-DESK's first-class door (내부 문서 `GATE-INTAKE` §7): submit · status · collect · cancel for any
 // requester, dispatch (the gate-desk trigger graph's node) and run (the detached runner the desk launches).
 import type { Command } from 'commander';
-import { inferSeatFromCwdOrEnv } from '../../instance/work-root.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
-import { collect, TERMINAL, type Job } from './index.js';
-import { liveDeskStore, liveDispatch, liveSubmitAsk, loadRunnerGrace, loadJobKinds, parseJobRunAttempt, runJobOnce } from './live.js';
+import type { Job } from './index.js';
+import { deskRoot } from './paths.js';
 import { formatReclaimLosses, kstDay, readReclaimLosses } from './reclaim-loss.js';
-import { runProbe } from '../host-readiness/receipt-roundtrip.js';
 
-const line = (j: Job): string => `${j.key} · ${j.kind} · ${j.status}${j.host ? ` @${j.host}` : ''} · try ${j.attempt} · by ${j.by}${j.result ? ` · rc ${j.result.rc ?? '-'}${j.result.why ? ` (${j.result.why})` : ''}` : ''}${j.result?.receiptPath ? ` · ${j.result.receiptPath}` : ''}`;
+const openDeskStore = async (stateRoot: string) => (await import('./index.js')).fileDeskStore(deskRoot(stateRoot));
+const line = (j: Job): string => `${j.key} · ${j.kind} · ${j.status}${j.host ? ` @${j.host}` : ''} · try ${j.attempt} · by ${j.by}${j.result ? ` · rc ${j.result.rc ?? '-'}${j.result.why ? ` (${j.result.why})` : ''}` : ''}${j.kind === 'cheap-check' && j.result?.outTail?.includes('Changed executable lines tested:') ? ` · ${j.result.outTail.split('\n').find(s => s.startsWith('Changed executable lines tested:'))}` : ''}${j.result?.receiptPath ? ` · ${j.result.receiptPath}` : ''}`;
 const params = (pairs: readonly string[]): Record<string, string> => Object.fromEntries(pairs.map((p) => {
   const i = p.indexOf('=');
   if (i <= 0) throw new Error(`--param ${p}: expected name=value`);
@@ -21,10 +19,11 @@ export function registerJobCommands(program: Command): void {
   const job = program.command('job').description('GATE-DESK (게이트 접수처) — submit a gate job and collect its receipt later: submit · status · collect · cancel (kinds: graphs/policies/job-kinds.yaml)');
   job.command('submit').description('Submit a job (idempotent by launchKey — the same request returns the same job) · returns at once')
     .requiredOption('--kind <kind>').requiredOption('--by <address>').option('--param <name=value>', 'job parameter (repeat)', (v: string, acc: string[]) => [...acc, v], [] as string[]).option('--json')
-    .action((o: { kind: string; by: string; param: string[]; json?: boolean }) => {
+    .action(async (o: { kind: string; by: string; param: string[]; json?: boolean }) => {
       const input = params(o.param);
       // Version-scoped sim jobs can become checklist evidence. Only the butler submits them after resolving the landing and cell.
       if (o.kind === 'sim-scene' && Object.hasOwn(input, 'version')) throw new Error('version-scoped sim-scene jobs are submitted by the judge-butler');
+      const { liveDeskStore, liveSubmitAsk, loadJobKinds } = await import('./live.js');
       const store = liveDeskStore(effectiveInstanceRoot());
       const kinds = loadJobKinds();
       // PREGATE-REREQUEST-INTENT-TOKEN (C3): read the same-head receipt before asking — a tokenless re-ask of a head that has a GREEN
@@ -42,28 +41,35 @@ export function registerJobCommands(program: Command): void {
       out(o.json, { ...r.job, reused: r.reused, requeued: r.requeued }, () => `${r.reused ? 'reused' : r.requeued ? 'requeued' : 'queued'} ${line(r.job)}`);
     });
   job.command('status [key]').description('One job, or every job (filter --by)').option('--by <address>').option('--json')
-    .action((key: string | undefined, o: { by?: string; json?: boolean }) => {
-      const store = liveDeskStore(effectiveInstanceRoot());
+    .action(async (key: string | undefined, o: { by?: string; json?: boolean }) => {
+      const store = await openDeskStore(effectiveInstanceRoot());
       const rows = key ? [store.read(key)].filter((j): j is Job => !!j) : store.list().filter((j) => !o.by || j.by === o.by);
       out(o.json, rows, () => rows.length ? rows.map(line).join('\n') : 'no jobs');
     });
   job.command('collect').description('Terminal jobs of this requester not collected yet (marks them · a second collector gets none)').requiredOption('--by <address>').option('--json')
-    .action((o: { by: string; json?: boolean }) => {
-      const rows = collect(liveDeskStore(effectiveInstanceRoot()), o.by);
+    .action(async (o: { by: string; json?: boolean }) => {
+      const { collect, fileDeskStore } = await import('./index.js');
+      const rows = collect(fileDeskStore(deskRoot(effectiveInstanceRoot())), o.by);
       out(o.json, rows, () => rows.length ? rows.map(line).join('\n') : 'nothing to collect');
     });
   job.command('cancel <key>').option('--by <address>', 'Cancellation actor').option('--why <reason>', 'Cancellation reason').option('--json')
     .action(async (key: string, o: { by?: string; why?: string; json?: boolean }) => {
+      const [{ inferSeatFromCwdOrEnv }, { cancelDeskJob }, { loadRunnerGrace }] = await Promise.all([
+        import('../../instance/work-root.js'),
+        import('./runner.js'),
+        import('./live.js'),
+      ]);
       const by = o.by?.trim() || inferSeatFromCwdOrEnv(process.cwd(), process.env) || 'unknown';
       if (!/^[A-Za-z0-9._-]+$/u.test(by)) throw new Error('job cancel: invalid actor address');
-      const j = await cancelDeskJob(liveDeskStore(effectiveInstanceRoot()), key,
+      const j = await cancelDeskJob(await openDeskStore(effectiveInstanceRoot()), key,
         { by, ...(o.why ? { why: o.why } : {}) }, (loadRunnerGrace() + 1) * 1000);
       out(o.json, j, () => (j ? line(j) : `no job ${key}`));
     });
   job.command('dispatch').description('One desk pass: reap lost runs · launch queued jobs inside the guardian room (detached) · gc — never waits on a run').option('--json')
-    .action((o: { json?: boolean }) => {
+    .action(async (o: { json?: boolean }) => {
+      const { liveDispatch } = await import('./live.js');
       const r = liveDispatch(effectiveInstanceRoot());
-      out(o.json, { outcome: 'ok', ...r }, () => `launched ${r.launched.length} · reaped ${r.reaped.length} · running ${r.running} · queued ${Object.entries(r.queued).map(([k, v]) => `${k} ${v.count} (oldest ${v.oldestMin}m)`).join(' · ') || '0'} · room ${Object.entries(r.room).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}`);
+      out(o.json, { outcome: 'ok', ...r }, () => `launched ${r.launched.length} · reaped ${r.reaped.length} · running ${r.running} · queued ${Object.entries(r.queued).map(([k, v]) => `${k} ${v.count} (oldest ${v.oldestMin}m)`).join(' · ') || '0'} · room ${Object.entries(r.room).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}${r.waiting?.length ? `\n${r.waiting.map(w => `${w.key} · ${w.why}`).join('\n')}` : ''}`);
     });
   // GATE-DESK 2b: the scale contract in one screen — the desk's last demand per lane ⊕ the newest capacity ledger rows
   job.command('capacity').description('Scale contract (GATE-INTAKE §6): demand per lane (last desk tick) ⊕ the newest request · response · supply (being made · ready by when) · room · cooldown rows')
@@ -86,16 +92,19 @@ export function registerJobCommands(program: Command): void {
     });
   job.command('losses [day]').description('Spot-reclaimed job losses for one KST day (YYYY-MM-DD, default today)').option('--json')
     .action((day: string | undefined, o: { json?: boolean }) => {
-      const summary = readReclaimLosses(liveDeskStore(effectiveInstanceRoot()), day ?? kstDay());
+      const summary = readReclaimLosses({ root: deskRoot(effectiveInstanceRoot()) }, day ?? kstDay());
       out(o.json, summary, () => formatReclaimLosses(summary));
     });
   job.command('run <key>').description('(desk-launched runner) run one running job once on its host and finish it').option('--attempt <number>', 'attempt assigned by dispatch').option('--json')
     .action(async (key: string, o: { json?: boolean; attempt?: string }) => {
+      const { parseJobRunAttempt, runJobOnce } = await import('./live.js');
       const attempt = parseJobRunAttempt(o.attempt);
       const root = effectiveInstanceRoot();
-      const j = liveDeskStore(root).read(key)?.kind === 'review-repair'
+      const { fileDeskStore, TERMINAL } = await import('./index.js');
+      const kind = fileDeskStore(deskRoot(root)).read(key)?.kind;
+      const j = kind === 'review-repair'
         ? await (await import('./review-repair.js')).runReviewRepair(root, key, attempt)
-        : liveDeskStore(root).read(key)?.kind === 'receipt-probe' ? await runProbe(root, key, attempt)
+        : kind === 'receipt-probe' ? await (await import('../host-readiness/receipt-roundtrip.js')).runProbe(root, key, attempt)
         : runJobOnce(root, key, Date.now, { expectedAttempt: attempt });
       out(o.json, j, () => (j ? line(j) : `no job ${key}`));
       if (j && TERMINAL.has(j.status) && j.status !== 'done') process.exitCode = 1;

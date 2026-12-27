@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: PARTS-ONLY-BY-NAME
+    module: src/ux-sim/sim-world/graph/PARTS-ONLY-BY-NAME.ts

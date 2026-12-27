@@ -12,19 +12,20 @@ import { drainCutShort, liveDeps, loadFleet, type SpotDeps } from './spot-worker
 import { loadVmRosterPolicy } from './vm-roster.js';
 
 const ASKS = 'ask before deleting it';
+const errorText = (error: unknown): string => (error instanceof Error ? error.message.trim() : String(error ?? '').trim()) || 'failed without a reason';
 type Context = { input?: { stage?: string; vars?: { stateRoot?: string; seatState?: string } } };
 export async function machineTrigger(ctx: Context, dryRun: boolean, d: SpotDeps = liveDeps(ctx),
-  hosts: () => readonly HostFact[] = () => resourceFacts({ ledgerPath: d.worldLedgerPath, fresh: true }).hosts,
+  hosts: () => readonly HostFact[] = () => resourceFacts({ ledgerPath: d.worldLedgerPath, fresh: true, allowFallback: false }).hosts,
   observe = observeMachine, idleHost?: string, doors = windDownDoors) {
   if (!dryRun && ctx.input?.stage !== 'live') throw Error('Expected live trigger');
   const root = ctx.input?.vars?.stateRoot ?? effectiveInstanceRoot();
-  const plan: { host: string; reason: string; failures: number; action: string }[] = [], failed: string[] = [];
+  const plan: { host: string; reason: string; failures: number; action: string }[] = [], failed: string[] = [], reasons: string[] = [];
   const facts = new Map(hosts().map(h => [h.host, h]));
   const protectedHosts = loadVmRosterPolicy().protect;
-  const pending = idleHost ? new Set<string>() : await recoverMachines(root, d, hosts, protectedHosts, dryRun, plan, failed);
+  const pending = idleHost ? new Set<string>() : await recoverMachines(root, d, hosts, protectedHosts, dryRun, plan, failed, reasons);
   let leaving: string | null = null;
   try { if (!idleHost) leaving = await windDown(root, d, [...facts.values()], protectedHosts, doors(d), dryRun); }
-  catch { failed.push('wind-down'); leaving = windDownHost(root); }
+  catch (error) { failed.push('wind-down'); reasons.push(`wind-down: ${errorText(error)}`); leaving = windDownHost(root); }
   // Only the spot guard can authorize an idle retirement (floor, demand, leases and placement).
   const report: SweepReport | null = idleHost ? null : JSON.parse(readFileSync(join(root, 'host-readiness/last.json'), 'utf8'));
   const latest = new Map<string, MachineEvent>();
@@ -52,7 +53,10 @@ export async function machineTrigger(ctx: Context, dryRun: boolean, d: SpotDeps 
             : buy ? 'provision, enroll, verify, ' + then : 'ask before buying a replacement';
       plan.push({ host, reason: next.reason, failures: next.failures, action });
       if (!dryRun) await observe(root, h, event, d);
-    } catch { failed.push(host); }
+    } catch (error) {
+      failed.push(host);
+      reasons.push(`${host}: ${errorText(error)}`);
+    }
   }
   let scaleError: string | undefined;
   if (!idleHost && !dryRun) {
@@ -60,9 +64,11 @@ export async function machineTrigger(ctx: Context, dryRun: boolean, d: SpotDeps 
       failed.push('scale-out');
       scaleError = error instanceof Error && error.message.startsWith('Scale-out refused:')
         ? error.message : 'Scale-out failed';
+      reasons.push(`scale-out: ${scaleError}`);
     }
   }
-  const result = { outcome: failed.length ? 'fail' : 'ok', dryRun, plan, failed, ...(scaleError ? { scaleError } : {}) };
+  const why = reasons.length ? reasons.join(' · ') : failed.length ? failed.join(', ') : undefined;
+  const result = { outcome: failed.length ? 'fail' : 'ok', dryRun, plan, failed, ...(why ? { why } : {}), ...(scaleError ? { scaleError } : {}) };
   if (!idleHost && !dryRun && !failed.length) {
     mkdirSync(join(root, 'machine-lifecycle'), { recursive: true });
     writeFileSync(join(root, 'machine-lifecycle/sweep-last.jsonl'), JSON.stringify(result) + '\n');

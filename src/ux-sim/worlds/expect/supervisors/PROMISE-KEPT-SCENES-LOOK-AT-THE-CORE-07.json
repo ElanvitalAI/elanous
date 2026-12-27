@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-SCENES-LOOK-AT-THE-CORE-07": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-SCENES-LOOK-AT-THE-CORE-07",
+      "reason": "runOwnInboxPass enforces TM order commitments (action, deadline, verify, --reply-to), rejects bare done and read-only replies, closes 3 OP orders as verified done or blocked by deadline with 0 re-asks, and preserves GOAL-ELAN-BODYLESS-ORGAN-RUNTIME-PROOF."
+    }
+  }
+}

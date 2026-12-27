@@ -31,12 +31,14 @@ export interface FleetTriagePolicy {
   /** pause between two closes · words of a title or label that leave the PR to a person */
   readonly closeGapMs: number; readonly personWords: readonly string[];
   readonly everyHours: number; readonly openPrsOver: number; readonly burstCooldownHours: number;
+  /** maximum wait for one overlap decision (triage.fleet.decision_timeout_ms) */
+  readonly decisionTimeoutMs: number;
   readonly judge: { readonly agent: string; readonly batchSize: number; readonly parallel: number; readonly maxAgeHours: number; readonly rejudgeAfterHours: number };
 }
 
 /** Parse `triage.fleet:` of graphs/policies/pr-aging.yaml. Missing / invalid → throws (never defaulted). */
 export function parseFleetTriagePolicy(text: string): FleetTriagePolicy & {
-  readonly runBudgetMs: number; readonly factsTimeoutMs: number; readonly decisionTimeoutMs: number;
+  readonly runBudgetMs: number; readonly factsTimeoutMs: number;
 } {
   const f = ((parse(text) as Record<string, Record<string, unknown>> | null)?.triage as Record<string, unknown> | undefined)?.fleet as Record<string, unknown> | undefined;
   if (!f || typeof f !== 'object') throw new Error('pr-triage fleet policy: invalid triage.fleet');
@@ -184,9 +186,13 @@ export function parseFleetFacts(stdout: string): Map<number, FleetFacts> {
     const c = line.split('\t');
     if (c[0] !== 'F' || c.length < 9) continue;
     const pr = Number(c[1]);
-    if (!Number.isInteger(pr) || !/^[0-9a-f]{40}$/.test(c[2]!) || !/^[0-9a-f]{40}$/.test(c[3]!)) continue;
-    if (c[8] !== '0' && c[8] !== '1') continue; // merge-tree errors are unknown
-    out.set(pr, { pr, head: c[2]!, mergeBase: c[3]!, nfiles: Number(c[4]) || 0, patchId: c[5] === '-' ? '' : c[5]!, patchIdInMain: c[6] === '1', inMain: c[7] === '1', conflict: c[8] === '1',
+    if (!Number.isSafeInteger(pr) || pr <= 0 || !/^[0-9a-f]{40}$/.test(c[2]!) || !/^[0-9a-f]{40}$/.test(c[3]!)) continue;
+    // A partial or malformed remote row is not negative evidence. In particular, never let an unknown
+    // patch/merge flag or file count become false/zero alongside a positive in-main flag.
+    if (!/^(0|[1-9][0-9]*)$/.test(c[4]!) || !Number.isSafeInteger(Number(c[4])) ||
+        !/^(?:-|[0-9a-f]{40})$/.test(c[5]!) || !/^[01]$/.test(c[6]!) || !/^[012]$/.test(c[7]!) ||
+        !/^[01]$/.test(c[8]!) || (c[7] === '2' && c[8] !== '1') || (c[7] === '1' && c[8] !== '0')) continue;
+    out.set(pr, { pr, head: c[2]!, mergeBase: c[3]!, nfiles: Number(c[4]), patchId: c[5] === '-' ? '' : c[5]!, patchIdInMain: c[6] === '1', inMain: c[7] === '1', conflict: c[8] === '1',
       ...(c[7] === '2' ? { linesInMain: true } : {}), ...(c[10] ? { landedBy: c[10].split('|').filter(Boolean) } : {}),
       ...(/^(cell [A-Z0-9_-]+|scene [\w-]+\/[\w-]+)$/.test(c[9] ?? '') ? { landed: c[9] } : {}) });
   }
@@ -324,7 +330,7 @@ export function parseJudgeVerdicts(text: string): { pr: number; verdict: JudgeVe
 }
 
 // ── apply ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-export interface FleetJudgeJob { readonly missionId: string; readonly out: string; readonly at: string; readonly prs: readonly { pr: number; head: string }[] }
+export interface FleetJudgeJob { readonly missionId: string; readonly out: string; readonly at: string; readonly prs: readonly { pr: number; head: string }[]; readonly triage?: import('./lead-verdict.js').Park[]; readonly leadVerdicts?: import('./lead-verdict.js').Verdict[] }
 export interface FleetBook { readonly jobs: Record<string, FleetJudgeJob>; /** `pr@head` → last verdict (keep/rework re-judged after rejudge_after_hours) */ readonly judged: Record<string, { verdict: JudgeVerdict; at: string }> }
 export interface FleetEffects {
   close(pr: number, comment: string): { ok: boolean; why?: string };
@@ -353,6 +359,7 @@ export function applyFleet(rows: readonly FleetRow[], items: ReadonlyMap<number,
   };
   // 1. finished judges (a verdict applies only to the same head, still a judge row, still unprotected)
   for (const [key, job] of Object.entries(jobs)) {
+    if (job.triage) continue; // PR-LEAD verdicts have their own schema.
     const text = fx.readOut(job);
     if (text === null) {
       if (now.getTime() - Date.parse(job.at) > pol.judge.maxAgeHours * 3_600_000) { delete jobs[key]; for (const x of job.prs) acts.push({ pr: x.pr, head: x.head, cls: 'judge', state: 'expired', why: `judge ${job.missionId} no result in ${pol.judge.maxAgeHours}h` }); }
@@ -373,10 +380,10 @@ export function applyFleet(rows: readonly FleetRow[], items: ReadonlyMap<number,
   // 2. fact classes
   for (const r of rows) if ((r.cls === 'in-main' || r.cls === 'dup-patch') && !r.protectedBy.length) close(r);
   // 3. new judge batches (unprotected grey rows not judged on this head lately and not already out)
-  const pending = new Set(Object.values(jobs).flatMap(j => j.prs.map(x => `${x.pr}@${x.head}`)));
+  const pending = new Set(Object.values(jobs).filter(j => !j.leadVerdicts).flatMap(j => j.prs.map(x => `${x.pr}@${x.head}`)));
   const fresh = (k: string): boolean => { const j = judged[k]; return !!j && now.getTime() - Date.parse(j.at) < pol.judge.rejudgeAfterHours * 3_600_000; };
   const todo = rows.filter(r => r.cls === 'judge' && !r.protectedBy.length && items.has(r.pr) && !pending.has(`${r.pr}@${r.head}`) && !fresh(`${r.pr}@${r.head}`));
-  let slots = Math.max(0, pol.judge.parallel - Object.keys(jobs).length);
+  let slots = Math.max(0, pol.judge.parallel - Object.values(jobs).filter(j => !j.leadVerdicts).length);
   for (let i = 0; i < todo.length && slots > 0; i += pol.judge.batchSize, slots--) {
     const batch = todo.slice(i, i + pol.judge.batchSize);
     const key = `J-${now.toISOString().replace(/[:.]/g, '')}-${i / pol.judge.batchSize + 1}`;

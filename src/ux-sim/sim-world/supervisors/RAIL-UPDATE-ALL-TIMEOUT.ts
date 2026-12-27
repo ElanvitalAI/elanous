@@ -1,6 +1,7 @@
 // RAIL-UPDATE-ALL-TIMEOUT — a remote host that never answers must not hold the update-all rail past its node budget.
 // The scene walks the real graphs/triggers/els-update-all.yaml edges through runUpdateAllStep and closes the real
 // rail ledger (stage-ledger/rail.jsonl). Two remote hosts answer; one stays silent until the policy SSH budget fires.
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { runRemoteUpdate } from '../../../els/remote-update.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -36,7 +37,7 @@ interface WaveEvidence {
 }
 
 async function walk(ctx: SimWorldScenarioContext): Promise<WaveEvidence> {
-  const graph = parse(readFileSync(join(ROOT, 'graphs/triggers/els-update-all.yaml'), 'utf8')) as Graph;
+  const graph = readGraphFile(join(ROOT, 'graphs/triggers/els-update-all.yaml')) as Graph;
   const recipes = parse(readFileSync(join(ROOT, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { timeout_ms?: number }>;
   const nodeBudgetMs = recipes['els-update-all-remote']?.timeout_ms ?? 0;
   // ELS-UPDATE-ALL-HONEST-RC (bc9e507): one SSH request handles one seat — a silent host's step stops at the seat budget and is carried (waiting), never failed.

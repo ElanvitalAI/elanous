@@ -9,7 +9,8 @@
 // 분류 로직은 순수 함수(classifyWatchEvent)로 분리해 fs.watch 타이밍 없이 테스트.
 // 설계: 내부 문서 `DESIGN-live-session-management-2026-07-09` §S3(cross-process).
 
-import { watch, readdirSync, type FSWatcher } from 'node:fs';
+import { readdirSync } from 'node:fs';
+import { liveWatch, type LiveWatcher } from '../../util/live-watch.js';
 import { sessionRoot } from '../../session/index.js';
 import type { NexusEventBus } from './event-bus.js';
 
@@ -54,7 +55,7 @@ export function classifyWatchEvent(
  *  fail-soft: watch 불가/에러여도 크래시 없이 폴링 폴백 유지(unwatch no-op 반환). */
 export function wireSessionDirWatch(
   bus: Pick<NexusEventBus, 'publish'>,
-  opts: { root?: string; now?: () => number; throttleMs?: number } = {},
+  opts: { root?: string; now?: () => number; throttleMs?: number; watch?: typeof liveWatch } = {},
 ): () => void {
   const root = opts.root ?? sessionRoot();
   const now = opts.now ?? Date.now;
@@ -64,11 +65,11 @@ export function wireSessionDirWatch(
   try { seed = readdirSync(root).filter(f => f.endsWith('.jsonl')).map(f => f.slice(0, -'.jsonl'.length)); } catch { /* dir 아직 없음 */ }
   const state = makeSessionWatchState(seed);
 
-  let watcher: FSWatcher | undefined;
+  let watcher: LiveWatcher | undefined;
   try {
-    watcher = watch(root, (_event, filename) => {
+    const tell = (filename: string): void => {
       try {
-        const emit = classifyWatchEvent(state, filename == null ? null : String(filename), now(), throttleMs);
+        const emit = classifyWatchEvent(state, filename, now(), throttleMs);
         if (!emit) return;
         bus.publish({
           ts: now(),
@@ -78,6 +79,11 @@ export function wireSessionDirWatch(
             : { sessionId: emit.sessionId },
         });
       } catch { /* 이벤트 처리 실패가 워처를 죽이면 안 됨 */ }
+    };
+    watcher = (opts.watch ?? liveWatch)(root, {}, (_event, filename) => {
+      if (filename !== null) { tell(filename); return; }
+      // Told without a name (the watch came back): what appeared while it was silent.
+      try { for (const name of readdirSync(root)) if (name.endsWith('.jsonl') && !state.known.has(name.slice(0, -'.jsonl'.length))) tell(name); } catch { /* folder gone */ }
     });
     watcher.on('error', () => { /* fail-soft — watch 에러가 부팅/데몬을 죽이면 안 됨 */ });
   } catch { /* watch 미지원/권한 — 폴링 폴백 유지 */ }

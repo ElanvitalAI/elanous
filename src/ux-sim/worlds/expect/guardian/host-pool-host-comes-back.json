@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOST-POOL-HOST-COMES-BACK": {
+      "expect": "green",
+      "reason": "Guardian pool loans return after sustained low load, lend local room, back off and tolerate disappearing rows.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

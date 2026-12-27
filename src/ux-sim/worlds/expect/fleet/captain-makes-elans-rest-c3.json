@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-MAKES-ELANS-REST-C3": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The captain prefers a known matching role, falls back to an unknown legacy row, and never takes a known different role; explicit legacy wake also continues."
+    }
+  }
+}

@@ -11,7 +11,7 @@ test('heal observation failure is classified and retried before any human approv
   const root = mkdtempSync(join(tmpdir(), 'heal-doctor-')); roots.push(root);
   let calls = 0;
   const result = await runGraph(join(import.meta.dir, '../../graphs/heal/heal-loop.yaml'), {
-    runId: 'heal-doctor-retry', graphSource: (await Bun.file(join(import.meta.dir, '../../graphs/heal/heal-loop.yaml')).text()).replace('entry_node: collect', 'entry_node: observe-deeper'),
+    madeByUs: true, runId: 'heal-doctor-retry', graphSource: (await Bun.file(join(import.meta.dir, '../../graphs/heal/heal-loop.yaml')).text()).replace('entry_node: collect', 'entry_node: observe-deeper'),
     deps: { root, runBash: async (command) => {
       if (command.includes('observe-deeper')) return ++calls === 1
         ? { stdout: JSON.stringify({ outcome: 'fail', class: 'pod-died' }), stderr: '', exitCode: 1 }
@@ -29,7 +29,7 @@ test('a recoverable observer failure is retried at most once and closes failed o
   let calls = 0;
   const path = join(import.meta.dir, '../../graphs/heal/heal-loop.yaml');
   const result = await runGraph(path, {
-    runId: 'heal-doctor-limit', graphSource: (await Bun.file(path).text()).replace('entry_node: collect', 'entry_node: observe-deeper'),
+    madeByUs: true, runId: 'heal-doctor-limit', graphSource: (await Bun.file(path).text()).replace('entry_node: collect', 'entry_node: observe-deeper'),
     deps: { root, runBash: async () => {
       calls++;
       return { stdout: JSON.stringify({ outcome: 'fail', class: 'pod-died' }), stderr: '', exitCode: 1 };

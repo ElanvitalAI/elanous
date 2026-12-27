@@ -21,6 +21,7 @@ import { debugLog } from '../debug';
 export interface PersonaWire {
   personaId: string;
   displayName: string;
+  bot?: { connections: readonly string[]; automations: readonly string[] };
   description?: string;
   brand?: string;
   primaryModel?: string;

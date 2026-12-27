@@ -36,10 +36,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return await response.json() as PlayResponse;
     };
     const parity = async (input: PlayRequest, flags: string[], status: 'needs-human' | 'paused') => {
-      const terminal = await cli(cliRoot, ...flags);
+      const [terminal, expected] = await Promise.all([cli(cliRoot, ...flags), daemon(input)]);
       if (terminal.exitCode !== 0) throw new Error(terminal.stderr.trim());
       const actual = JSON.parse(terminal.stdout) as PlayResponse & { outputsHash: string };
-      const expected = await daemon(input);
       if (!actual.ok || !expected.ok) throw new Error(JSON.stringify({ actual, expected }));
       const daemonReceipt = receipt(daemonRoot, expected.play.playId);
       const cliReceipt = receipt(cliRoot, actual.play.playId);
@@ -69,24 +68,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const partial = await parity({ set: alternate.name, from: 'worth-posting', stopBefore: 'approve-post', edges },
       ['--set', alternate.name, '--from', 'worth-posting', '--stop-before', 'approve-post', '--edges', String(edges.count), '--seed', String(edges.seed)], 'paused');
 
-    const refused = [];
-    for (const [flag, value, reason] of [
+    const refused = await Promise.all(([
       ['--universe', 'test', 'universe-refused'],
       ['--from', 'no-such-node', 'unknown-node'],
       ['--edges', String(policy.edges.maxCount + 1), 'edge-count-over-cap'],
-    ]) {
+    ] as const).map(async ([flag, value, reason]) => {
       const root = join(ctx.universeRoot, `refused${flag}`);
       mkdirSync(root);
       const result = await cli(root, flag, value);
       const playStarted = existsSync(dirname(playDir(root, demo)));
       // A server without an operating config says so first; the refusal itself is one line.
       const message = result.stderr.trim().split('\n').filter(line => !line.startsWith('[test-isolation] ')).join('\n');
-      refused.push({
+      return {
         message,
         ok: result.exitCode === 1 && result.stdout === '' && !message.includes('\n')
           && message.startsWith(`graph play: ${reason}:`) && !playStarted,
-      });
-    }
+      };
+    }));
     const actual = { whole, partial, refused };
     ctx.recorder.event('graph.weave-play-cli', actual);
     const ok = [whole, partial].every(result => result.matches && result.status && result.result && result.edges && result.outside === 0)

@@ -162,15 +162,18 @@ export function planLoopTabs(counts: LoopTabCounts, panes: readonly LoopTabPane[
 export const loopTabsPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'loop-tabs.yaml');
 
 /** The declared loop-tab space (id or name). A malformed pack throws, naming the field — no silent default. */
-export function parseLoopTabsPolicy(text: string): { readonly space: string } {
-  const raw = parse(text) as { version?: unknown; tabs?: { space?: unknown } } | null;
+export interface LoopTabsPolicy { readonly space: string; /** One reconcile pass starts no further tab change after this long. Absent = no limit. */ readonly passBudgetMs?: number }
+export function parseLoopTabsPolicy(text: string): LoopTabsPolicy {
+  const raw = parse(text) as { version?: unknown; tabs?: { space?: unknown; pass_budget_sec?: unknown } } | null;
   if (!raw || typeof raw !== 'object' || raw.version !== 1) throw new Error('loop-tabs policy: version must be 1');
   const space = typeof raw.tabs?.space === 'string' ? raw.tabs.space.trim() : '';
   if (!space) throw new Error('loop-tabs policy: tabs.space must name an els space (its id or name)');
-  return { space };
+  const sec = raw.tabs?.pass_budget_sec;
+  if (sec !== undefined && !(typeof sec === 'number' && Number.isFinite(sec) && sec > 0)) throw new Error('loop-tabs policy: tabs.pass_budget_sec must be a positive number');
+  return { space, ...(typeof sec === 'number' ? { passBudgetMs: sec * 1000 } : {}) };
 }
 
-export function loadLoopTabsPolicy(path = loopTabsPolicyPath()): { readonly space: string } {
+export function loadLoopTabsPolicy(path = loopTabsPolicyPath()): LoopTabsPolicy {
   if (!existsSync(path)) throw new Error(`loop-tabs policy missing: ${path}`);
   return parseLoopTabsPolicy(readFileSync(path, 'utf8'));
 }

@@ -123,6 +123,7 @@ export function liveGraphBody(stateRoot: string, cwd?: string, template?: string
   return async ({ elan, unit, ask, graph, world, workdir, attempt }) => {
     const { runHarnessBody } = await import('../../kit/elan-mission/harness-body.js');
     let handlers: import('../../graph-runner/in-process-registry.js').InProcessHandlerRegistry | undefined;
+    let capabilityProviders: import('../../graph-runner/capabilities.js').GraphCapabilityRegistry | undefined;
     let packRoot: string | undefined;
     if (graph.startsWith('plugin:')) {
       const name = graph.slice('plugin:'.length);
@@ -149,7 +150,7 @@ export function liveGraphBody(stateRoot: string, cwd?: string, template?: string
         renderBookforge?: (book: string) => Promise<Bookforge>;
       }) => ReturnType<Handler>>(bundled, name, installed ? undefined : plugin);
       // a graph without a pack handler runs on the built-in handlers alone (the graph runner refuses an unknown handler: name)
-      handlers = handler ? { [name]: context => handler({
+      const wrapped: Handler | undefined = handler ? context => handler({
         ...context,
         async renderBookforge(book) {
           const { listInstalledPlugins } = await import('../../plugins/install/plugin-install.js');
@@ -160,12 +161,32 @@ export function liveGraphBody(stateRoot: string, cwd?: string, template?: string
           const runner = skillToolRunner(skillTools(stateRoot), { secret: async () => undefined });
           return await runner.run('bookforge', { manuscript: book, style: 'business' }, book) as Bookforge;
         },
-      }) } : {};
+      }) : undefined;
+      handlers = wrapped ? { [name]: wrapped } : {};
+      // Bind only the handler already declared by this bundled organ, and only to the
+      // contracts declared by its graph. Installed packs cannot introduce code.
+      if (wrapped) {
+        const { parse } = await import('yaml');
+        const doc = parse(readFileSync(graph, 'utf8')) as { apiVersion?: string; nodes?: { id?: string; requires?: string }[] };
+        if (doc.apiVersion === 'elanous.dev/graph/v2') {
+          const { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration } = await import('../../graph-runner/capabilities.js');
+          const prefix = name.endsWith('-package') ? name.slice(0, -'-package'.length) : name;
+          const ids = [...new Set((doc.nodes ?? []).flatMap(n => typeof n.id === 'string' && n.requires === `${prefix}.${n.id}@1` ? [n.requires as import('../../graph-runner/capabilities.js').GraphContractId] : []))];
+          let registry = emptyGraphCapabilityRegistry();
+          for (const id of ids) registry = registerGraphCapabilityContract(registry, { id, input: { type: 'object' }, output: { type: 'object' } });
+          if (ids.length) capabilityProviders = registerGraphCapabilityProviderDeclaration(registry, {
+            id: name, provides: ids, tier: 'free', invoke: async context => {
+              const result = await wrapped({ ...context, input: context.graphInput });
+              return result.result === undefined ? { ...result, result: {} } : result;
+            },
+          });
+        }
+      }
     }
     const supervisorUp = await runDoctorUp(stateRoot);
     const r = await runHarnessBody({ graph, root: join(stateRoot, 'elans', elan), runId: `${elan}-${unit.replace(/[^A-Za-z0-9-]+/gu, '-').slice(0, 40)}-a${attempt}`, ask,
       context: { unit, ...(part ? { part, projectRoot: cwd, elan, template, attempt } : {}), ...(packRoot ? { packRoot } : {}), world: { name: world.name, organs: world.organs, locations: world.locations, secrets: world.secrets }, ...(workdir ? { workdir } : {}) },
-      supervisorUp, elan, ...(handlers ? { handlers } : {}) });
+      supervisorUp, elan, ...(handlers ? { handlers } : {}), ...(capabilityProviders ? { capabilityProviders } : {}) });
     return { ok: r.ok, outcome: r.outcome, summary: r.summary, path: r.path, autopsies: r.autopsies, supervisor: r.supervisor.acting };
   };
 }
@@ -227,7 +248,9 @@ export async function runOne(template: string, opts: { goal: string; doneWhen: s
  *  params.model on the `eln-model` runtime · claude:/agy: = their ACP subscription) · null = the runtime default. */
 export async function openTemplateElan(template: string, req: import('./elan-life.js').ElanRequest, opts: { approve?: readonly string[]; model?: string | null; cwd?: string; part?: GraphPart; approval?: import('./elan-life.js').ApprovalPort;
   /** WEAVE-ELAN-NODE: open exactly this template dir (the one a weave cell was checked against) instead of the id lookup. */
-  dir?: string } = {}):
+  dir?: string;
+  /** Internal worktree provisioned by the daily canary, not a user-supplied workdir hint. */
+  canaryWorktree?: boolean } = {}):
   Promise<{ readonly handle: import('./elan-life.js').ElanHandle; close(): void } | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }> {
   const { lintAgentDir } = await import('../v3/agent-yaml.js');
   const { liveStateRoot } = await import('../live.js');
@@ -350,7 +373,17 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
           }, greenDir)(check, ctx);
         }
       : prReadyJudge;
-    const h = await startElan(req, {
+    const explicitCwd = opts.cwd?.trim() || null;
+    // ELAN-HINT-FREE-KPI: an explicit workdir outside the world guide is an external hint; world-supplied locations are not.
+    const worldSuppliedRepo =
+      (baseWorld.workdir?.repo?.source.startsWith('world-guide ') && resolve(baseWorld.workdir.repo.value) === resolve(cwd)) ||
+      (!!testSim?.locations?.repo && resolve(testSim.locations.repo) === resolve(cwd));
+    const baseHints = req.hints ?? [];
+    const hints = explicitCwd && !opts.canaryWorktree && !worldSuppliedRepo && !baseHints.some(h => h.kind === 'workdir' && resolve(h.text) === resolve(explicitCwd))
+      ? [...baseHints, { kind: 'workdir' as const, from: req.owner || 'cli', text: explicitCwd }]
+      : baseHints;
+    const startReq = hints.length !== baseHints.length ? { ...req, hints } : req;
+    const h = await startElan(startReq, {
       ...(remote ? { remote } : {}),
       template: lint.compiled, fleet, ...(overflowFleet ? { overflowFleet } : {}), worldGuide: null, minimalWorld: () => world,
       memoryPort: (w) => createSqliteGraphMemoryPort({ root: w.memory.root, identity: { memberId: w.memory.tenant, universe: w.memory.universe, provenance: w.memory.universe === 'prod' ? 'real' : w.memory.universe === 'replay' ? 'replay' : 'sim' } }),

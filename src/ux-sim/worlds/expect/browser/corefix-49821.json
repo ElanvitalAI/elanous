@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/COREFIX-49821": {
+      "expect": "green",
+      "greenSince": "COREFIX-49821",
+      "reason": "A comparison is cancelled when a tab navigates before renderer delivery."
+    }
+  }
+}

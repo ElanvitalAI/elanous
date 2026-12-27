@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-USES-A-READY-AI-OR-SAYS-WHICH-IS-MISSING": {
+      "expect": "green",
+      "reason": "Signed-out Claude usage does not start login (partial cell evidence).",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

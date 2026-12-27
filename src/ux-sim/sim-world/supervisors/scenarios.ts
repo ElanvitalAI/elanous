@@ -116,7 +116,7 @@ const laB2: SimWorldScenario = {
       if (!first.held) first.release();
       const next = acquireTickLock(homeC, new Date(T0 + 10 * MIN), { pid: 303, isAlive: () => true });
       ctx.recorder.event('la-b2', { runs: w.runs, statuses, cardOwner: card?.owner ?? null, staleTaken: !afterAge.held, deadTaken: !afterDeath.held, overlapHeld: overlap.held });
-      const ok = card !== null && card.owner === 'JUD' && card.body.includes('[graph-trigger exception] judge-butler') && card.body.includes('goal not met by deadline')
+      const ok = card !== null && card.owner === 'TC' && card.body.includes('[graph-trigger exception] judge-butler') && card.body.includes('goal not met by deadline')
         && statuses.includes('exception') && afterAge.held === false && afterDeath.held === false
         && first.held === false && overlap.held === true && next.held === false;
       if (ok) return { ok: true };
@@ -141,18 +141,20 @@ const laD1: SimWorldScenario = {
   async run(ctx) {
     const d = digestStore(ctx);
     try {
-      const senders = ['LAND-GRAPH', 'JUDGE-BUTLER', 'GUARDIAN', 'LAND-GRAPH', 'BOARD-STEWARD', 'LAND-GRAPH'];
+      const senders = ['LAND-GRAPH', 'ORCHESTRATOR', 'GUARDIAN', 'LAND-GRAPH', 'BOARD-STEWARD', 'LAND-GRAPH'];
       senders.forEach((from, i) => { d.set(i * 4); d.store.post({ from, to: 'OP', kind: 'report', body: `status tick ${i}` }); });
       d.set(21); d.store.post({ from: 'LAND-GRAPH', to: 'OP', kind: 'report', body: '🚨 main broken at merge 1234' });
       d.set(22); d.store.post({ from: 'TC', to: 'OP', kind: 'report', body: 'TC hand report' });
       const before = d.opRows();
-      d.set(31); d.store.post({ from: 'JUDGE-BUTLER', to: 'OP', kind: 'request', intent: 'decision', body: 'sign cell X?' });
+      d.set(24); d.store.post({ from: 'ORCHESTRATOR', to: 'OP', kind: 'request', intent: 'decision', body: 'sign cell X?' });
+      d.set(31); d.store.post({ from: 'LAND-GRAPH', to: 'OP', kind: 'report', body: 'next window status' });
       const after = d.opRows();
       const digests = after.filter((r) => r.from === 'SIGNAL-DIGEST');
       ctx.recorder.event('la-d1', { before: before.map((r) => r.from), after: after.map((r) => r.from), pending: d.store.pendingOpDigest().length });
       const ok = JSON.stringify(before.map((r) => r.from)) === '["LAND-GRAPH","TC"]' && before[0]!.body.startsWith('🚨')
         && digests.length === 1 && digests[0]!.body.includes('7 mails') && digests[0]!.body.includes('LAND-GRAPH 3')
-        && digests[0]!.body.includes('sign cell X?') && d.store.pendingOpDigest().length === 0 && after.length === 3;
+        && digests[0]!.body.includes('sign cell X?') && d.store.pendingOpDigest().length === 1
+        && d.store.pendingOpDigest()[0]!.body === 'next window status' && after.length === 3;
       if (ok) return { ok: true };
       return fail('machine mail not batched', `OP rows before flush ${JSON.stringify(before.map((r) => r.from))} (want ["LAND-GRAPH"(🚨),"TC"]) · after ${JSON.stringify(after.map((r) => r.from))} · digest head ${JSON.stringify(digests[0]?.body.split('\n')[0] ?? null)}`);
     } finally { d.store.close(); }
@@ -212,7 +214,7 @@ const laR1: SimWorldScenario = {
     const c = await postVia(ctx, ['--from', 'TC', '--to', 'REL', '--kind', 'report', '--body', '🚨 release blocked: notes empty']);
     const toRes = b.rows.filter((r) => r.recipient === 'RES').length + c.rows.filter((r) => r.recipient === 'RES').length;
     const parked = c.parked.map((p) => ({ sender: p.sender, refs: p.refs }));
-    const jud = c.rows.filter((r) => r.recipient === 'JUD').map((r) => r.body);
+    const jud = c.rows.filter((r) => r.recipient === 'REVIEW-LOOP').map((r) => r.body);
     const opDirect = c.rows.filter((r) => r.recipient === 'OP').map((r) => r.body);
     ctx.recorder.event('la-r1', { parked, jud, opDirect, toRes, notes: [...a.stderr, ...b.stderr, ...c.stderr].filter((l) => l.includes('rerouted')) });
     const toGuardian = c.rows.filter((r) => r.recipient === 'GUARDIAN').map((r) => r.body);
@@ -220,7 +222,9 @@ const laR1: SimWorldScenario = {
       && parked.length === 0 && JSON.stringify(toGuardian) === JSON.stringify(['[rerouted from RES · no live tab] msb1 disk 95% — please clean'])
       && JSON.stringify(jud) === JSON.stringify(['[rerouted from REVIEW-2 · no live tab] review PR 1 head abc'])
       && JSON.stringify(opDirect) === JSON.stringify(['[rerouted from REL · no live tab] 🚨 release blocked: notes empty'])
-      && a.stderr.some((l) => l.includes('RES has no live tab — rerouted to GUARDIAN')) && [...a.exits, ...b.exits, ...c.exits].length === 0;
+      && a.stderr.some((l) => l.includes('RES has no live tab — rerouted to GUARDIAN'))
+      && b.stderr.some((l) => l.includes('REVIEW-2 has no live tab — rerouted to JUDGE-BUTLER'))
+      && [...a.exits, ...b.exits, ...c.exits].length === 0;
     if (ok) return { ok: true };
     return fail('dormant mail sank', `rows ${JSON.stringify(c.rows.map((r) => [r.sender, r.recipient]))} · parked ${JSON.stringify(parked)} · stderr ${JSON.stringify([...a.stderr, ...b.stderr, ...c.stderr])} · exits ${JSON.stringify([...a.exits, ...b.exits, ...c.exits])}`);
   },

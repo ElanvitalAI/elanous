@@ -81,6 +81,16 @@ test('ELAN-LIGHT-BODY-SLOTS: a document Elan on a loaded HQ (load 88 on 18 cores
     .toEqual(['batch.light_bodies.kinds: a non-empty list of deliverable kinds is required', 'batch.light_bodies.capsule_rss_mb: a positive integer is required']);
 });
 
+test('light data fallback keeps available RAM when total RAM already accounts for the OS reserve', () => {
+  const shipped = parseFleetBatchPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/worker-fleet.yaml'), 'utf8')).policy!;
+  const busy = host(64, { cpus: 18, load1: 88, freeRamMb: 900 });
+  expect(batchSlots(busy, shipped, null, 'data')).toMatchObject({ usableRamMb: 900, ramSlots: 2, slots: 2, limitedBy: 'ram' });
+  // With no total measurement the reserve must still be withheld from available RAM.
+  expect(batchSlots({ ...busy, totalRamMb: null }, shipped, null, 'data')).toMatchObject({ usableRamMb: 0, ramSlots: 0, slots: 0 });
+  // A known total below the reserve must not manufacture room either.
+  expect(batchSlots({ ...busy, totalRamMb: shipped.osReserveMb - 1 }, shipped, null, 'data')).toMatchObject({ usableRamMb: 0, slots: 0 });
+});
+
 test('RAIL-CANARY-SHORT: one probe goal is not held by the load, RAM still holds it, and two goals are ordinary work', () => {
   const busy = host(64, { cpus: 18, load1: 54 }); // 12-23 10:56 minim5, the canary waiting for idle cores
   expect(batchSlots(busy, probeBatchPolicy(POLICY, [{ probe: true }]))).toMatchObject({ slots: 17, limitedBy: 'ram' });

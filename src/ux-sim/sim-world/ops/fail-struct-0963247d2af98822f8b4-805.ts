@@ -203,7 +203,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       // COREFIX-50689: the shipped probe on a local host whose work, or temp, is on a separate full volume while the root has room.
       const measure = (full: string, tmp?: string): string => {
         const df = `df() { case "$2" in ${full}) f=1024;; *) f=209715200;; esac; echo h; echo "/dev/x 1 1 $f 1% $2"; }\n`;
-        const out = spawnSync('sh', ['-c', df + resourceProbes.find(s => s.includes('root_free_kb='))!], { encoding: 'utf8', env: { HOME: '/work-home', PATH: process.env.PATH, ...(tmp ? { TMPDIR: tmp } : {}) } });
+        const env = { ...process.env };
+        for (const key of Object.keys(env)) delete env[key];
+        env.HOME = '/work-home';
+        if (process.env.PATH !== undefined) env.PATH = process.env.PATH;
+        if (tmp) env.TMPDIR = tmp;
+        const out = spawnSync('sh', ['-c', df + resourceProbes.find(s => s.includes('root_free_kb='))!], { encoding: 'utf8', env });
         return out.stdout.trim().replace('root_free_kb=', '');
       };
       assert.equal(measure('/nowhere'), '209715200');

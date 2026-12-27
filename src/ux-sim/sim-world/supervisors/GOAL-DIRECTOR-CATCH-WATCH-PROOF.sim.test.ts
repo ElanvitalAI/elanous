@@ -84,6 +84,8 @@ test('five landing findings become incidents; WATCH frees the line itself, once,
 
 test('host disagreement, stale status, lane loss, growth and overdue organ. Digest survives recovery', () => {
   const s = scene();
+  const db = openTriggerRegistry(s.root);
+  try { registerTrigger(db, readTriggerDecl('graphs/triggers/op-landing-auditor.yaml', process.cwd()), { now: new Date(now) }); } finally { db.close(); }
   for (const path of ['loop-agents/steward-mail/last-tick.json', 'stage-meter/last-tick.json', 'elan/organs/op/ceo-ticks.jsonl']) {
     writeJsonAtomic(join(s.root, path), {});
     utimesSync(join(s.root, path), new Date(now), new Date(now));
@@ -100,8 +102,8 @@ test('host disagreement, stale status, lane loss, growth and overdue organ. Dige
   s.tick(0, 32);
   const seen = s.episodes().find(e => e.line === 'Host environment suspected').evidence;
   for (const host of ['left', 'r4', 'r5']) expect(seen).toContain('"log":"log of ' + host + '"'); // five red hosts do not push the green one out
-  expect(new Set(s.woken)).toEqual(new Set(['four-hour-clear-sweep', 'host-readiness', 'guardian-spot-workers', 'landing-repair']));
-  expect([...new Set(s.episodes().filter(e => e.status === 'unhealable').map(e => e.line))]).toEqual(['Organ tick stale']);
+  expect(new Set(s.woken)).toEqual(new Set(['four-hour-clear-sweep', 'host-readiness', 'guardian-spot-workers', 'landing-repair', 'op-landing-auditor']));
+  expect(s.episodes().filter(e => e.status === 'unhealable')).toEqual([]);
   expect(s.calls.filter(a => a[0] === 'notify').map(a => a[2])).toEqual(['op-report']);
   s.tick(3, 32);
   expect(s.calls).toHaveLength(1);
@@ -199,6 +201,8 @@ test('individual landings and parked queue lines do not fire Train stalled (FAIL
 
 test('a new council goal gets two of its periods even when the watcher is older', () => {
   const s = scene();
+  const db = openTriggerRegistry(s.root);
+  try { registerTrigger(db, readTriggerDecl('graphs/triggers/capacity-council.yaml', process.cwd()), { now: new Date(now) }); } finally { db.close(); }
   const ref = 'stage-capacity/council/checked.json';
   writeJsonAtomic(join(s.root, 'loop-agents/fed-auditor/catch/state.json'), {
     started: now - 180 * minute, samples: [], sent: [], alerts: [], digestAt: now, summary: [], pending: {}, urgent: {},
@@ -212,7 +216,7 @@ test('a new council goal gets two of its periods even when the watcher is older'
   expect(s.episodes().find(e => e.ref === ref)).toMatchObject({
     line: 'Organ tick stale',
     ref,
-    status: 'unhealable',
+    status: 'open',
     evidence: 'No tick since watcher start',
   });
 });

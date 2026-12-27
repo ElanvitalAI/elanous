@@ -17,7 +17,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SPOT-NOTICE-KEYLESS-DOOR',
-  title: 'The desk asks the cloud once about its busy spots and puts the work of a leaving one back in line',
+  title: 'The desk asks the cloud once about its spots, puts the work of a leaving one back in line and places nothing on one that is gone',
   async run(ctx) {
     const policy = loadSpotPolicy();
     assert.ok(policy.watch.leavingAskS > 0);
@@ -41,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           room: () => [], alive: () => false, kill: () => {}, launch: () => null });
         return asked;
       };
-      return { root, store, run, pass, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) };
+      return { root, store, run, pass, io, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) };
     };
     const rows = (...r: [string, string][]) => `echo '${JSON.stringify(r.map(([instanceId, code]) => ({ instanceId, code, at: at.replace('Z', '+00:00') })))}'`;
 
@@ -62,8 +62,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     finish(w.store, 'work-1', 1, { rc: 0 }, now);
     assert.deepEqual([w.store.read('work-1')?.status, w.store.read('work-1')?.attempt], ['queued', 2]);
     w.pass();
-    assert.match(w.calls()[1]!, /Values=i-02 /); // a spot already told to leave is not asked about again
+    assert.match(w.calls()[1]!, /Values=i-02,i-03 /); // work waits, so the idle one is asked about too; a spot already told to leave is not asked about again
     assert.equal(w.store.read('work-1')?.attempt, 2);
+
+    // ASK-BEFORE-PLACING: an idle spot that has already ended gets no new job, and the job goes to a spot that is alive.
+    const idle = world('idle', rows(['i-01', 'instance-terminated-no-capacity'], ['i-02', 'fulfilled'], ['i-03', 'fulfilled']));
+    idle.store.write({ schema: 1, key: 'new-work', kind: 'pregate-light', by: 'sim', params: {}, attempt: 1, status: 'queued', queuedAt: at, updatedAt: at, submittedAt: at });
+    const placed: string[] = [];
+    const seen = askLeavingSpots(idle.root, now, idle.store.open(), idle.io());
+    assert.deepEqual([seen?.asked, seen?.leaving.map(l => l.host)], [3, ['spot-sim-1']]);
+    dispatchOnce(idle.store, loadJobKinds(), { nowMs: now, runnerHost: 'hq', spotSignal: h => spotDrain(idle.root, h)?.signal,
+      room: () => ['spot-sim-1', 'spot-sim-2'].map(host => ({ host, free: host === 'spot-sim-1' ? 9 : 1 })), alive: () => false, kill: () => {},
+      launch: job => { placed.push(job.host!); return 1; } });
+    assert.deepEqual(placed, ['spot-sim-2']);
 
     // A slow, failing or unreadable cloud never holds the desk and never moves work.
     for (const [name, cloud] of [['slow', 'exec sleep 30'], ['failed', 'exit 255'], ['garbled', 'echo "[{}]"']] as const) {

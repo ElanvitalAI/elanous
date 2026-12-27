@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-ABB679B6D0F411D5879D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 FU-MAIN-ABB679B6D0F411D5879D",
+      "reason": "The registered legacy train reader scenario passes."
+    }
+  }
+}

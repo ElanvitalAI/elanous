@@ -15,6 +15,7 @@
     ],
     "elans": [],
     "weaves": ["motion/*"],
-    "access": { "mode": "free" }
+    "access": { "mode": "free" },
+    "web": { "pictures": ["/app/studio-art/atelier.svg"], "availability": "available" }
   }
 }

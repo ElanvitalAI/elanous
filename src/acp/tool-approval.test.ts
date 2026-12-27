@@ -8,6 +8,11 @@ import { atelierServerId } from '../kit/studio-mcp/paid-policy.js';
 import { createMcpProxyRuntime } from '../mcp/proxy-runtime.js';
 import { withMcpCallApproval } from '../mcp/call-approval.js';
 
+test('site-open card metadata controls the standing-site option', () => {
+  expect(toolPermissionOptions('leak', 'desktop_browser_open', 'en', false, { browserConfirmation: { kind: 'site-open', allowAlways: false } }).map(option => option.name)).toEqual(['Allow once', 'Not now']);
+  expect(toolPermissionOptions('long', 'desktop_browser_open', 'en', false, { browserConfirmation: { kind: 'site-open', allowAlways: true } }).map(option => option.name)).toEqual(['Allow once', 'Always for this site', 'Not now']);
+});
+
 test('paid wire names always ask, including unmarked commands', async () => {
   const name = `${atelierServerId}__gen3d`;
   expect(requiresAcpToolApproval(name)).toBe(true);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OWNER-MAIL-NAMES-THE-CLOSING-COMMAND": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The stored owner request names the evidence command, and explicit proof keeps the original owner after trigger reassignment or retirement."
+    }
+  }
+}

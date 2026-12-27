@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-BFB55C8CB843-PROOF": {
+      "expect": "green",
+      "reason": "Five desktop fixtures type-check with the required real product reader; missing product reads fail.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

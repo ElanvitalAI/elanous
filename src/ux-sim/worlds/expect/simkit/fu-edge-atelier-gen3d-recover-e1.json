@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/FU-EDGE-ATELIER-GEN3D-RECOVER-E1": { "expect": "green", "reason": "Queued stops do not create or charge; paid Meshy tasks remain recoverable at no extra cost.", "greenSince": "2026-12-25" }
+  }
+}

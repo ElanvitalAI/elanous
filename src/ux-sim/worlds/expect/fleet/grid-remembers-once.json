@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-REMEMBERS-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "HQ consolidates two matching lessons with their evidence, delivers one to the next body, and refuses secret, server and customer names."
+    }
+  }
+}

@@ -53,12 +53,6 @@ export function isSupervisorTickRecord<T extends object>(tick: T): tick is T & {
 type InboxPass = typeof import('./own-inbox-pass.js').liveOwnInboxPass;
 
 const TICK_END_MARGIN_SEC = 60; // not-policy: process start ⊕ exit around the tick
-async function tickWallSec(id: string): Promise<number> {
-  const { lintAgentDir } = await import('./v3/agent-yaml.js');
-  const { cardsRoot } = await import('./card.js');
-  const wall = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled?.policies.tick_wall_budget_sec;
-  return typeof wall === 'number' ? wall : Infinity; // no declared wall = no wait
-}
 
 /** The outside of the tick command — each port has a live default (liveCoordinatorTickPorts). */
 export interface CoordinatorTickPorts {
@@ -170,7 +164,13 @@ export function liveCoordinatorTickPorts(): CoordinatorTickPorts {
         const tl = require('../loops/trigger-launch.js') as typeof import('../loops/trigger-launch.js');
         const text = readFileSync(resolve(import.meta.dir, '../..', 'graphs', 'policies', 'trigger-registry.yaml'), 'utf8');
         const p = tl.parseRunTimeoutPolicy(text);
-        return p.perGraph[`${id}-agent`] ?? p.perGraph[id] ?? p.defaultSec;
+        const { lintAgentDir } = require('./v3/agent-yaml.js') as typeof import('./v3/agent-yaml.js');
+        const { cardsRoot } = require('./card.js') as typeof import('./card.js');
+        const root = cardsRoot();
+        const compiled = lintAgentDir(join(root, id), { triggersDir: join(root, '..', 'triggers') }).compiled;
+        const graphId = compiled?.wake?.registeredAs ?? `${id}-agent`;
+        const goalDeadlineMin = compiled?.wake?.failure?.goalDeadlineMin ?? undefined;
+        return p.perGraph[graphId] ?? p.perGraph[`${id}-agent`] ?? p.perGraph[id] ?? tl.runTimeoutSec(p, graphId, goalDeadlineMin);
       } catch { return undefined; }
     },
     mail: (key, m) => {
@@ -215,6 +215,19 @@ function mailRests(home: string, gapMin: number | undefined, now: Date): boolean
 /** `eln loop agent <id> tick` — one locked tick of a loop agent (v2 card ⊕ agent.yaml, or a listed v3 agent) · runLockedTick writes
  *  last-tick.json · returns what it wrote (undefined = skipped busy · a listed agent's summary otherwise). */
 export async function runCoordinatorTickCli(args: { readonly id: string; readonly json?: boolean }, ports: Partial<CoordinatorTickPorts> = {}): Promise<unknown> {
+  const prevStateDir = process.env.ELANOUS_STATE_DIR;
+  if (ports.stateRoot !== undefined) process.env.ELANOUS_STATE_DIR = ports.stateRoot;
+  try {
+    return await runCoordinatorTickCliInner(args, ports);
+  } finally {
+    if (ports.stateRoot !== undefined) {
+      if (prevStateDir === undefined) delete process.env.ELANOUS_STATE_DIR;
+      else process.env.ELANOUS_STATE_DIR = prevStateDir;
+    }
+  }
+}
+
+async function runCoordinatorTickCliInner(args: { readonly id: string; readonly json?: boolean }, ports: Partial<CoordinatorTickPorts> = {}): Promise<unknown> {
   const p: CoordinatorTickPorts = { ...liveCoordinatorTickPorts(), ...ports };
   const { id } = args; const o = { json: args.json };
   const { stateRoot, now, print } = p;
@@ -232,8 +245,8 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
   // loadRunTimeoutPolicy, whose reserve walk reads every agent dir (RUN-DOCTOR-ACT-ZERO-1). The tick body still
   // runs only after the lock is taken.
   const staleSec = p.staleSec(id);
-  // JUDGE-TICK-NO-IDLE-GAP: the wait ends early enough that the whole tick wall still fits into the run's own timeout.
-  const waitSec = staleSec && id === 'judge-butler' ? Math.max(0, staleSec - (await tickWallSec(id)) - TICK_END_MARGIN_SEC) : 0;
+  // PROMISE-KEPT-JUDGE-TICK-NO-IDLE-GAP: wait up to the run's own stale bound minus margin so a wake during a long tick survives until lock release.
+  const waitSec = staleSec && id === 'judge-butler' ? Math.max(0, staleSec - TICK_END_MARGIN_SEC) : 0;
   // TC-RX-SUB-READER: a sub-coordinator governed by rx-levers.yaml reads the TC rows addressed to it and pulls its lever before its
   // own body runs (done → TC sweep verifies · no lever / authority → handed to COS → OP) · fail-open (the tick still runs) · every
   // door (v3 compiled · v3 uncompiled · v2 card) prints the same summary (r1 should-3)

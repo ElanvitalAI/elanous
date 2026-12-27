@@ -17,6 +17,13 @@ test('manifest reads either declaration and keeps legacy shape', () => {
   expect('studio' in parsePluginManifest({ id: 'legacy' })).toBe(false);
 });
 
+test('web metadata remains on the shelf declaration', () => {
+  const web = { pictures: ['https://example.org/studio.png'], availability: 'unavailable' };
+  expect(parsePluginManifest({ id: 'x', studio: { ...declaration, web } }).studio?.web).toEqual({ pictures: ['https://example.org/studio.png'], availability: 'unavailable' });
+  expect(() => parseStudio({ ...declaration, web: { pictures: ['javascript:alert(1)'], availability: 'available' } })).toThrow('studio.web.pictures[0]');
+  expect(() => parseStudio({ ...declaration, web: { pictures: [], availability: 'unknown' } })).toThrow('studio.web.availability');
+});
+
 test('refusals name the place and word', () => {
   expect(() => parseStudio({ ...declaration, access: { mode: 'freemium' } }, 'studio')).toThrow('studio.access.mode: "freemium" is not one of free, part, paid, company, hidden');
   expect(() => parseStudio({ ...declaration, access: { mode: 'paid', plans: ['gold'] } }, 'studio')).toThrow('studio.access.plans[0]: "gold" is not one of free, pro, advanced');

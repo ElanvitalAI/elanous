@@ -1,9 +1,9 @@
 // ONE-DAILY-COST-LINE — 12-22 20:01: the day's cost was $107.4 with $200 approved, and the roster opened «over the daily cap» against a $30
 // proposal of its own. Real: the report node, the spot policy, the ops-value ledger. Stand-in: the incident door and the clock.
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { deepStrictEqual, ok } from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
 import { resRoot } from '../../../res-graphs/burst.js';
 import { runNode } from '../../../res-graphs/res-nodes.js';
@@ -14,7 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'The day is judged by the approved cap: a notice before it, an incident past it',
   async run(ctx) {
     const seatState = join(ctx.universeRoot, 'seat-state'), root = resRoot(seatState), stateRoot = join(ctx.universeRoot, 'state');
-    const graphId = (parseYaml(readFileSync(resolve(import.meta.dir, '../../../../graphs/triggers/vm-roster.yaml'), 'utf8')) as { graph_id: string }).graph_id;
+    const graphId = (readGraphFile(resolve(import.meta.dir, '../../../../graphs/triggers/vm-roster.yaml')) as { graph_id: string }).graph_id;
     mkdirSync(join(root, 'vm-roster'), { recursive: true });
     const cap = async (usd: number) => ok((await setOpsValue({ key: 'guardian-spot-workers.yaml#budget.stage_daily_cap_usd', value: usd, by: 'DIRECTOR', why: 'CEO «synthetic»' }, { stateRoot })).ok);
     const open = new Set<string>();

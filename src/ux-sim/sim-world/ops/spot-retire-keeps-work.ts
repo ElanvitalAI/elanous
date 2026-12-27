@@ -93,26 +93,11 @@ export const retireScenes: Record<string, () => Promise<void>> = {
     assert.equal(git(join(w.root, 'hq.git'), 'cat-file', '-t', sha), 'commit');
     assert.equal(git(join(w.root, 'hq.git'), 'cat-file', '-t', readable), 'commit');
   }),
-  'an overloaded HQ neither launches nor retires': () => world(async w => {
-    const overloaded = [{ stage: 'impl', forecast: 3752, servable: 0, workers: 0, reason: 'HQ overloaded' }];
+  'busy HQ and no relay seats do not keep an idle spot': () => world(async w => {
+    const plan = [{ stage: 'impl', forecast: 3752, servable: 0, workers: 0, reason: 'Relay capacity', hqOverloaded: true }];
     w.put('ready');
-    assert.equal(await w.tick(overloaded), null);
-    assert.equal(w.row().state, 'ready');
-    w.put('draining');
-    assert.equal(await w.tick(overloaded), null);
-    assert.equal(w.s.terminated, 0);
-  }),
-  'an overload past two hours is reported once and still removes nothing': () => world(async w => {
-    const overloaded = [{ stage: 'impl', forecast: 9, servable: 0, workers: 0, reason: 'HQ overloaded' }];
-    w.put('ready');
-    const at = async (min: number, plan: object[]) => { w.s.now = new Date(+NOW + min * 60_000); return w.tick(plan); };
-    for (const min of [0, 60, 110]) await at(min, overloaded);
-    assert.equal(w.s.notices.length, 0);
-    for (const min of [120, 130, 300]) assert.equal(await at(min, overloaded), null);
-    assert.deepEqual([w.s.notices.length, w.s.terminated, w.row().state], [1, 0, 'ready']);
-    w.put('draining'); w.s.answer = 'work bun';   // the overload ends: a new one starts its own clock
-    await at(310, NONE); await at(320, overloaded); await at(400, overloaded);
-    assert.equal(w.s.notices.length, 1);
+    assert.equal((await w.tick(plan))?.outcome, 'ok');
+    assert.equal(w.s.terminated, 1);
   }),
   'no demand still retires, and the registry changes in the same action': () => world(async w => {
     w.put('draining');
@@ -222,7 +207,7 @@ export const retireScenes: Record<string, () => Promise<void>> = {
     const launched = async (stage: string) => {
       const host = 'spot-sim-' + stage.replace(/\W/g, '-');
       const r = await nodeLaunch({ ...w.deps, now: NOW, spotAsync: undefined, replacementStage: stage, newHost: () => host, newWorkHold: () => null, ratesTsv: () => '',
-        spot: () => ({ status: 0, stdout: JSON.stringify({ usd: 0.01, score: 9, instanceId: 'i-' + stage.length }), stderr: '' }) } as unknown as SpotDeps, offer);
+        spot: (step: string) => ({ status: 0, stdout: JSON.stringify(step === 'quota' ? { pool: 'spot', available: 100, units: 8 } : { usd: 0.01, score: 9, instanceId: 'i-' + stage.length }), stderr: '' }) } as unknown as SpotDeps, offer);
       assert.equal(r.outcome, 'ok', JSON.stringify(r));
       const row = loadFleet(w.root).workers.find(x => x.host === host)!;
       return [row.transport, row.roles];

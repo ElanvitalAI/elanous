@@ -109,3 +109,43 @@ export function windowsCreationTime(pid: number, deps: Pick<ProcessTreeDeps, 'en
     } finally { kernel.symbols.CloseHandle(handle); }
   } finally { kernel.close(); }
 }
+
+/** When a program began, also one this account may not open. After a restart Windows gives a number of ours to one of its services, and an
+ *  ordinary account may not ask those (12-25: `nexus run` said «already running» and ended). Windows' own list of programs says it to everybody.
+ *  Only for reading: a program that cannot be opened cannot be ended by us either. */
+export function anyProcessStartMs(pid: number, deps: Parameters<typeof treeProcessStartMs>[1] & { programList?: () => Buffer | null } = {}): number | null {
+  const own = treeProcessStartMs(pid, deps);
+  if (own !== null || treeOptions(deps).detached || !Number.isSafeInteger(pid) || pid <= 0) return own;
+  try {
+    const list = (deps.programList ?? windowsProgramList)();
+    // SYSTEM_PROCESS_INFORMATION, 64-bit: next entry at 0, CreateTime at 0x20, UniqueProcessId at 0x50
+    for (let at = 0; list && at + 0x58 <= list.length;) {
+      if (list.readBigUInt64LE(at + 0x50) === BigInt(pid)) {
+        const created = list.readBigInt64LE(at + 0x20);
+        return created > 0n ? Number(created / 10000n) - 11644473600000 : null;
+      }
+      const next = list.readUInt32LE(at);
+      if (!next) return null;
+      at += next;
+    }
+  } catch { /* unknown */ }
+  return null;
+}
+
+function windowsProgramList(): Buffer | null {
+  const windows = process.env.SystemRoot;
+  if (!windows || !win32.isAbsolute(windows)) return null;
+  const { dlopen } = require('bun:ffi') as typeof import('bun:ffi');
+  const nt = dlopen(win32.join(windows, 'System32', 'ntdll.dll'), { NtQuerySystemInformation: { args: ['u32', 'buffer', 'u32', 'buffer'], returns: 'u32' } });
+  try {
+    const needed = new Uint32Array(1);
+    let list = Buffer.alloc(1 << 20);
+    for (let i = 0; i < 5; i += 1) {
+      const status = nt.symbols.NtQuerySystemInformation(5, list, list.length, needed) >>> 0; // SystemProcessInformation
+      if (status === 0) return list.subarray(0, needed[0]);
+      if (status !== 0xc0000004) return null; // STATUS_INFO_LENGTH_MISMATCH: a longer list than there was room for
+      list = Buffer.alloc(needed[0]! + 65_536);
+    }
+    return null;
+  } finally { nt.close(); }
+}

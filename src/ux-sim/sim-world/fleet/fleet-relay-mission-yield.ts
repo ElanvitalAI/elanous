@@ -21,7 +21,7 @@ const relayPolicy: RelayPolicy = {
 };
 
 export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' | 'recover' | 'blocked' | 'claim' | 'claim-only' | 'stuck' | 'prose' | 'dirty' | 'empty-end' | 'empty-answer' | 'ship-retry' | 'ship-refused' | 'ship-wait', finalText = 'Here is the change.',
-  hqShip?: (body: Record<string, unknown>) => Promise<Response>) {
+  hqShip?: (body: Record<string, unknown>) => Promise<Response>, commitOnly = false) {
   const cwd = join(root, 'work');
   mkdirSync(cwd, { recursive: true });
   const env = { PATH: '/usr/bin:/bin', HOME: root, ELANOUS_LLM_MODEL: 'hq:first', ELANOUS_MISSION_RELAY_HOST: 'sim-spot' };
@@ -37,7 +37,7 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
   const store = createMissionOutStore(root);
   const output = join(root, 'result');
   const record = store.create({
-    agent: 'acp-hq-relay', cwd, prompt: 'Write a greeting. The owner decides its words.',
+    agent: 'acp-hq-relay', cwd, prompt: `Write a greeting. The owner decides its words.${commitOnly ? '\nFLEET_COMMIT_ONLY_DELIVERY=1' : ''}`,
     ...(mode === 'empty-answer' ? { deliverable: 'document' as const } : {}),
     outputPath: join(root, 'internal'), targetOutputPath: output,
   });

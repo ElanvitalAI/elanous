@@ -62,12 +62,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert(timeRows.some(r => r.cls === 'repair'), 'missing repair time deferral');
         continue;
       }
-      assert.equal(checks.length, read === null ? Math.min(3, ceiling) - Number(running) : Math.min(Math.max(0, read - queued), ceiling), `room ${room} queued ${queued} running ${running}, checks ${checks.length}`);
+      const policy = livePrTriagePolicy()!;
+      const unmeasured = ceiling > 0 ? Math.min(ceiling, Math.max(1, Math.floor(ceiling * policy.unmeasuredCeilingShare))) : 0;
+      assert.equal(checks.length, read === null ? unmeasured - Number(running) : Math.min(Math.max(0, read - queued), ceiling), `room ${room} queued ${queued} running ${running}, checks ${checks.length}`);
       assert.equal(repairs.length, 3);
       assert.deepEqual(checks.map(r => r.pr), Array.from({ length: checks.length }, (_, i) => 30 - Number(running) - i).sort((a, b) => a - b));
       if (running) assert.equal(result.r.ledger.find(r => r.pr === 30)?.state, 'running');
       const deferred = result.r.ledger.filter(r => r.cls === 'pregate' && r.state === 'deferred');
-      assert(deferred.every(r => read === null ? /No check room \(\d; room not measured\)/.test(r.why) : /No check room \(\d+\)/.test(r.why)));
+      assert(deferred.every(r => read === null ? /No check room \(\d+; room not measured\)/.test(r.why) : /No check room \(\d+\)/.test(r.why)));
       for (const pr of [36, 37, 38, 39, 40]) {
         const protectedRow = result.r.ledger.find(r => r.pr === pr);
         assert(protectedRow, `missing protected PR ${pr}`);

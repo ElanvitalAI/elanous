@@ -1,9 +1,10 @@
 // SUBGRAPH-TAKES-PLAIN-VALUES — one unit, started with other values: numbers, sentences, lists and maps arrive as they were written, references are filled in.
 // On 12-24 HQ's record had 475 of 537 runs of federation-health-sweep whose autopsy never ran: «unit input missing: autopsy-unit.ask» for a written sentence.
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse, stringify } from 'yaml';
+import { stringify } from 'yaml';
 import type { InProcessHandlerContext } from '../../../graph-runner/in-process-registry.js';
 import { runGraph } from '../../../graph-runner/runner.js';
 import { handoverHandlers } from '../../../kit/handover/index.js';
@@ -59,12 +60,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const text of ['$input.nobody', ['$nobody.result.x'], '$input.nobody?']) { r = await run(write(dir, 'lost', [call('go', 'worker@1', IN, { count: 1, text, list: [] })])); assert.equal(r.status, 'failed'); assert.match(why(r), /unit input missing: go\.text/); assert.equal(seen.length, 0); }
     r = await run(write(dir, 'brought', [call('go', 'worker@1', IN, { count: 1, text: '$input.nobody?', list: [] })]), { text: 'brought by the run' }); assert.deepEqual(seen, [{ count: 1, text: 'brought by the run', list: [] }]);
     // U1 the autopsy of the four shipped graphs, each with its node as it is written there
-    cpSync(join(root, 'graphs/units/autopsy.yaml'), join(units, 'autopsy.yaml'));
     for (const g of ['brd-pr-triage', 'federation-health-sweep', 'job-overrun-reaper', 'pipeline-council']) {
-      const doc = parse(readFileSync(join(root, `graphs/triggers/${g}.yaml`), 'utf8')) as { nodes: Array<Values & { node_id: string }>; edges: Array<{ from: string; map: Values }> };
+      const doc = readGraphFile(join(root, `graphs/triggers/${g}.yaml`)) as { nodes: Array<Values & { node_id: string }>; edges: Array<{ from: string; map: Values }> };
       const node = doc.nodes.find(x => x.call === 'autopsy@1')!, exits = Object.keys(doc.edges.find(e => e.from === node.node_id)!.map), path = join(dir, `real-${g}.yaml`);
       writeFileSync(path, stringify({ graph_id: `real-${g}`, version: 1, entry_node: node.node_id, terminal_nodes: ['done', 'failed'], nodes: [node, ...gates(['done', 'failed'])], edges: [{ from: node.node_id, on: 'outcome', map: Object.fromEntries(exits.map(x => [x, 'done'])) }] }));
-      const real = await runGraph(path, { input: {}, quiet: true, deps: { root: join(ctx.universeRoot, `real-${g}`) } });
+      const real = await runGraph(path, { madeByUs: true, input: {}, quiet: true, deps: { root: join(ctx.universeRoot, `real-${g}`) } });
       assert.equal(real.unitCalls?.length, 1, `${g}: ${why(real)}`); assert.equal(real.status, 'done', `${g}: ${why(real)}`);
     }
     // U2 the shipped handover@1, twice with other values: one piece moved too often, the other one begins again

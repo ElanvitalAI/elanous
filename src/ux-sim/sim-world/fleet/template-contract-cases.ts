@@ -55,7 +55,7 @@ export async function protectedCase(): Promise<boolean> {
 
 /** A rejected edit is handed to the real Union graph and scheduler; only bodies are fake. */
 export async function fixedExecution(root: string): Promise<boolean> {
-  const { runUnionWeave } = await import('../../../kit/union-spec/weave.js');
+  const { startShippedUnion } = await import('../../../kit/union-spec/weave.js');
   const { loadUnionPolicy } = await import('../../../kit/union-spec/schema.js');
   const { loadBodyPickPolicy } = await import('../../../worker/body-picker.js');
   const sourceDoc = parse(readUnionTemplate(policy.templates['research-report']!));
@@ -72,7 +72,7 @@ export async function fixedExecution(root: string): Promise<boolean> {
     capability: { verbs: ['research'], levels: Object.values(loadUnionPolicy().levels), maxRuntimeMs: Number.MAX_SAFE_INTEGER,
       idleTimeoutMs: null, checkpoint: true, resume: true, relay: true, brains: ['fast'], paths: ['src'],
       hosts: [{ host: 'host', os: process.platform, spot: false, available: true, brains: ['fast'], tools: [], expiresAt: Number.MAX_SAFE_INTEGER }] } }];
-  const state = await runUnionWeave(result.spec, root, { manifest: () => manifest, policy: loadBodyPickPolicy(), ledger: () => [], now: () => 0,
+  const state = await startShippedUnion(result.spec, root, { manifest: () => manifest, policy: loadBodyPickPolicy(), ledger: () => [], now: () => 0,
     picked() {}, async launch(_pick, env) { calls.push(env.taskId); return { ok: true, output: 'read complete' }; },
     async release(id) { releases.push(id); } });
   const passed = result.refused.some(r => r.includes('/spec/failure/retry')) && result.changes.length === 0 && result.spec.spec.failure.retry === 1 &&

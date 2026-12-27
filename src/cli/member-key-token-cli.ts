@@ -1,13 +1,15 @@
 import type { Command } from 'commander';
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { fileOnlyOwnerReads } from '../platform/windows-credential-root.js';
 import { syncParentDirectory } from '../platform/durable-dir.js';
 import { createMemberStore, type IssuedMemberKey } from '../nexus/members/member-store.js';
+import { memberDatabaseIsSet } from '../nexus/members/open-member-store.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { readTuiMemberSession, tuiMemberSessionPath } from '../tui/member-session-contract.js';
 
-function privateFile(path: string): string {
+export function privateFile(path: string, host?: Parameters<typeof fileOnlyOwnerReads>[2]): string {
   const stat = lstatSync(path);
-  if (!stat.isFile() || (stat.mode & 0o077) !== 0) throw new Error('key file must be a regular 0600 file');
+  if (!stat.isFile() || !fileOnlyOwnerReads(path, stat.mode, host)) throw new Error('key file must be a regular 0600 file');
   const value = readFileSync(path, 'utf8').trim();
   if (!/^emk_[A-Za-z0-9]{1,43}$/.test(value)) throw new Error('invalid member key file');
   return value;
@@ -29,6 +31,12 @@ export function issueToPrivateFile(path: string, issue: (deliver: (issued: Issue
   finally { closeSync(fd); }
 }
 
+/** These commands write the file on this machine. A server whose members live in the database would never see that key. */
+function localMembers() {
+  if (memberDatabaseIsSet()) throw new Error('members live in the member database here; make the key on the member page');
+  return createMemberStore();
+}
+
 export function registerMemberKeyTokenCommands(program: Command, tokenCommand: Command, deps: {
   configDir?: () => string; fetchImpl?: typeof fetch;
   output?: Pick<Console, 'log' | 'error'>; exit?: (code: number) => void;
@@ -36,6 +44,19 @@ export function registerMemberKeyTokenCommands(program: Command, tokenCommand: C
   const member = program.commands.find(command => command.name() === 'member')
     ?? program.command('member').description('Manage local Nexus member credentials');
   const key = member.command('key');
+  member.command('relay-enroll').description('Enroll this connected computer; explicitly move its address with --takeover.')
+    .option('--takeover', 'Move the address from another computer of the same member')
+    .action(async (opts: {takeover?: boolean}) => {
+      const io = deps.output ?? console;
+      try {
+        const { enrollConnectedMemberRelay } = await import('./member-connect-relay.js');
+        await enrollConnectedMemberRelay({configDir:(deps.configDir ?? getElanousConfigDir)(),takeover:opts.takeover,fetchImpl:deps.fetchImpl});
+        io.log('릴레이 등록을 마쳤습니다.');
+      } catch (error) {
+        io.error(error instanceof Error && error.message === '다른 컴퓨터가 이미 이 주소에 응답하고 있습니다.' ? error.message : '릴레이 등록을 마치지 못했습니다.');
+        (deps.exit ?? ((code:number) => {process.exitCode=code;}))(1);
+      }
+    });
   key.command('issue').description('Retry issuing a private relay key for the current verified member connection.')
     .allowExcessArguments(false)
     .action(async () => {
@@ -46,8 +67,10 @@ export function registerMemberKeyTokenCommands(program: Command, tokenCommand: C
         const session = readTuiMemberSession(tuiMemberSessionPath(configDir));
         if (!session || session.nexusUrl !== 'https://api.elanous.ai') throw new Error();
         // Lazy import avoids a cycle with the existing private issuance writer.
-        const { connectMemberRelay } = await import('./member-connect-relay.js');
-        await connectMemberRelay({ configDir, sessionToken: session.sessionToken, fetchImpl: deps.fetchImpl ?? fetch });
+        const { connectMemberRelay, relayAddressNotReadyMessage } = await import('./member-connect-relay.js');
+        const relay = await connectMemberRelay({ configDir, sessionToken: session.sessionToken, fetchImpl: deps.fetchImpl ?? fetch });
+        if (relay.addressConflict) { io.error('다른 컴퓨터가 이미 이 주소에 응답하고 있습니다.'); exit(0); return; }
+        if (relay.addressNotReady) { io.error(relayAddressNotReadyMessage(relay.addressNotReady)); exit(0); return; }
         io.log('릴레이 회원 키를 연결했습니다.'); exit(0);
       } catch {
         io.error('릴레이 키를 발급하지 못했습니다. 회원 연결을 확인한 뒤 다시 시도해 주세요.'); exit(1);
@@ -55,25 +78,25 @@ export function registerMemberKeyTokenCommands(program: Command, tokenCommand: C
     });
   key.command('create').requiredOption('--member-id <id>').requiredOption('--name <name>').requiredOption('--out <file>')
     .action((opts: { memberId: string; name: string; out: string }) => {
-      const store = createMemberStore();
+      const store = localMembers();
       try {
         const issued = issueToPrivateFile(opts.out, deliver => store.createMemberKey(opts.memberId, opts.name, undefined, deliver));
         console.log(JSON.stringify({ id: issued.id, name: issued.name, file: opts.out }));
       } finally { store.close(); }
     });
   key.command('list').requiredOption('--member-id <id>').action((opts: { memberId: string }) => {
-    const store = createMemberStore();
+    const store = localMembers();
     try { console.log(JSON.stringify(store.listMemberKeys(opts.memberId))); }
     finally { store.close(); }
   });
   key.command('revoke <id>').requiredOption('--member-id <id>').action((id: string, opts: { memberId: string }) => {
-    const store = createMemberStore();
+    const store = localMembers();
     try { if (!store.revokeMemberKey(opts.memberId, id)) throw new Error('member key not found'); console.log('revoked'); }
     finally { store.close(); }
   });
   key.command('rotate <id>').requiredOption('--member-id <id>').requiredOption('--out <file>')
     .action((id: string, opts: { memberId: string; out: string }) => {
-      const store = createMemberStore();
+      const store = localMembers();
       try {
         const issued = issueToPrivateFile(opts.out, deliver => store.rotateMemberKey(opts.memberId, id, undefined, deliver));
         console.log(JSON.stringify({ id: issued.id, file: opts.out }));

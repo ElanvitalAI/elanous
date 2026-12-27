@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48306": {
+      "expect": "green",
+      "reason": "HQ only ships a mission head after worker changed-tsc passes on that head.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

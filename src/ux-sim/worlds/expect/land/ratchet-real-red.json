@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RATCHET-REAL-RED-STAYS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Assertion evidence remains red."
+    }
+  }
+}

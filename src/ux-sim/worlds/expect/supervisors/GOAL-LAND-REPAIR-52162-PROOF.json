@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52162-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The OP tick proof runs under current scheduling, and the landing tick holds conflicting, red, missing and stale simulated receipts while admitting same-head green."
+    }
+  }
+}

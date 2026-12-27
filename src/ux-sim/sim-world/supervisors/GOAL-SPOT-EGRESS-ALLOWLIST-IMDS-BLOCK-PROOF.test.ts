@@ -8,7 +8,6 @@ import { loadGrantPolicy, sha256 } from '../../../kit/compute-grant/policy.js';
 import { expectSpot, spotSeat } from '../../../kit/compute-grant/spot.js';
 import { pullPolicy, spotJobs, type SpotJob } from '../../../kit/compute-grant/spot-jobs.js';
 import relayMap from './spot-derpmap.recorded.json';
-import { loadCloudVmHandReadyPolicy } from '../../../kit/remote-hand/cloud-vm-ready.js';
 import { loadSpotPolicy, nodeLaunch, offerArg, type SpotDeps } from '../../../res-graphs/spot-workers.js';
 
 test('GUARDIAN launches isolated AWS demand with no tailnet and refuses widened SG or extra class seats', async () => {
@@ -48,7 +47,15 @@ test('GUARDIAN launches isolated AWS demand with no tailnet and refuses widened 
     const beforeFirewall = boot.slice(0, boot.indexOf('/usr/local/sbin/spot-egress'));
     expect(beforeFirewall).toMatch(/apt-get .*install -y -qq \$PK /);
     const install = beforeFirewall.match(/^PK=(.*)$/m)![1]!.replaceAll('\\ ', ' ').split(' ');
-    for (const name of loadCloudVmHandReadyPolicy().goldenImagePackages) expect(install).toContain(name);
+    for (const packageSpec of [
+      'build-essential=12.10ubuntu1',
+      'python3=3.12.3-0ubuntu2.1',
+      'git=1:2.43.0-1ubuntu7.5',
+      'curl=8.5.0-2ubuntu10.17',
+      'openssh-client=1:9.6p1-3ubuntu13.20',
+      'gh=2.45.0-1ubuntu0.3',
+      'bubblewrap=0.9.0-1ubuntu0.3',
+    ]) expect(install).toContain(packageSpec);
     // The firewall must admit the relay servers that exist: the names come from the published map, only of the policy regions.
     const allowed = (text: string) => /^names='(.*)'$/m.exec(text)![1]!.split(' ');
     const relayNames = (regions: string[]) => Object.values(relayMap.Regions).filter(r => regions.includes(r.RegionCode)).flatMap(r => r.Nodes.map(n => n.HostName)).sort();
@@ -75,7 +82,9 @@ test('GUARDIAN launches isolated AWS demand with no tailnet and refuses widened 
     expect(rules).toContain('hook output priority filter; policy drop');
     expect(rules).toContain('hook forward priority filter; policy drop');
     expect(rules).toContain('meta skgid 123 ip daddr 169.254.169.254');
-    expect(rules).toMatch(/10\.0\.0\.0\/8.*169\.254\.0\.0\/16.*counter drop\s+ip daddr \{ 1\.2\.3\.4,10\.1\.2\.3 \} tcp dport 443 accept/);
+    expect(rules).toMatch(/ip daddr \{ 0\.0\.0\.0\/8, 10\.0\.0\.0\/8, 100\.64\.0\.0\/10, 127\.0\.0\.0\/8, 169\.254\.0\.0\/16, 172\.16\.0\.0\/12, 192\.168\.0\.0\/16, 198\.18\.0\.0\/15, 224\.0\.0\.0\/3 \} counter drop/);
+    expect(rules).toContain('ip daddr { 1.2.3.4,10.1.2.3 } tcp dport 443 accept');
+    expect(rules.indexOf('224.0.0.0/3 } counter drop')).toBeLessThan(rules.indexOf('ip daddr { 1.2.3.4,10.1.2.3 } tcp dport 443 accept'));
     // SPOT-EGRESS-KEEPS-LIVE-ADDRESSES: DNS answers with another part of the same pool. The address a live connection uses stays open,
     // a failed lookup closes nothing, and an address no answer has named for an hour is closed.
     const open = () => /ip daddr \{ ([0-9.,]+) \} tcp dport 443 accept/.exec(read('rules'))![1]!.split(',').sort();
@@ -101,9 +110,9 @@ test('GUARDIAN launches isolated AWS demand with no tailnet and refuses widened 
     const d = { root, policy, now, replacementStage: 'high-risk', newHost: () => 'spot-sim-cell',
       newWorkHold: () => null, meter: () => {}, ratesTsv: () => '', spot(step: string, _: string, args: typeof arg) {
         if (step === 'launch') arg = args;
-        return { status: 0, stdout: JSON.stringify({ usd: 0.01, score: 9, instanceId: 'i-12345678' }), stderr: '' };
+        return { status: 0, stdout: JSON.stringify({ usd: 0.01, score: 9, instanceId: 'i-12345678', pool: 'aws-spot', available: 64, units: 4 }), stderr: '' };
       } } as unknown as SpotDeps;
-    expect((await nodeLaunch(d, aws)).outcome).toBe('ok');
+    expect(await nodeLaunch(d, aws)).toMatchObject({ outcome: 'ok' });
     expect(arg.transport).toBe('gateway');
     expect((await nodeLaunch(d, aws)).outcome).toBe('none');
     for (const extra of [true, false]) {

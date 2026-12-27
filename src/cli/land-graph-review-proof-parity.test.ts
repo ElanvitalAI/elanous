@@ -81,6 +81,35 @@ describe('readTerraReview ↔ reviewAdmission parity for a classified review wit
       }
     });
   }
+  test('empty legacy findings preserve must-fix without bypassing explicit or invalid proof', () => {
+    const root = mkdtempSync(join(tmpdir(), 'review-legacy-must-fix-'));
+    const dir = join(root, 'review-results');
+    mkdirSync(dir);
+    try {
+      const base = { verdict: 'fail', reviewed: true, headCommit: H, model: 'gpt-6.1-terra', securityFindings: [], findings: [], mustFix: ['repair the caller'] };
+      const file = join(dir, `pr-${PR}-${H.slice(0, 12)}.json`);
+      writeFileSync(file, JSON.stringify(base));
+      expect(readTerraReview(dir, PR, H)).toEqual({ verdict: 'fail', securityFindings: [], mustFix: ['repair the caller'] });
+      for (const marker of [{ coreClear: false }, { securityClear: false }, { invalidFindings: true }]) {
+        writeFileSync(file, JSON.stringify({ ...base, ...marker }));
+        expect(readTerraReview(dir, PR, H)).toEqual({ verdict: 'fail', securityFindings: [], mustFix: [] });
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  test('an explicit false invalidFindings marker remains on the classified proof path', () => {
+    const root = mkdtempSync(join(tmpdir(), 'review-explicit-proof-'));
+    const dir = join(root, 'review-results');
+    mkdirSync(dir);
+    try {
+      const file = join(dir, `pr-${PR}-${H.slice(0, 12)}.json`);
+      writeFileSync(file, JSON.stringify({ verdict: 'fail', reviewed: true, headCommit: H, model: 'gpt-6.1-terra', securityFindings: [], findings: [], mustFix: ['repair the caller'], invalidFindings: false }));
+      expect(readTerraReview(dir, PR, H)).toEqual({ verdict: 'fail', securityFindings: [], mustFix: [] });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   test('the scenes left the repo tree unchanged (graphs/policies/*.yaml and every other tracked file)', () => {
     expect(gitStatus()).toBe(statusBefore);
   });

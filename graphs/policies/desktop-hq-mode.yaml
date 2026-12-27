@@ -1,0 +1,53 @@
+schema: 1
+# HQ-MODE-BY-COMPANY-ACCOUNT — the desktop app's «Headquarters» view. No address, company or person is written here: the member
+# server names the address, and the headquarters itself decides who gets in.
+door: { path: /hq/operator/session, client_header: x-elanous-desktop, client: hq }
+timeouts: { door_ms: 15000, lookup_ms: 4000, leave_ms: 2500 }
+# Ask for a new token this long before the old one ends.
+renew_before_ms: 300000
+max_session_ms: 43200000
+role_recheck_ms: 60000
+bar_height_px: 38
+words:
+  en:
+    enter: Switch to headquarters
+    leave: Back to my computer
+    here_hq: Headquarters
+    here_mine: My computer
+    connecting: Connecting to headquarters…
+    lost: "Headquarters does not answer. Check that Tailscale is on, then try again."
+    ended: "The headquarters session has ended. Open it again to go on."
+    again: Try again
+    close: Close
+    refused_title: Headquarters did not open
+    signed-out: "Sign in with your company account first (File › Sign in to Elanous)."
+    not-operator: "This account does not run the headquarters. Ask your company's administrator."
+    no-address: "Your company has not set the headquarters address yet."
+    bad-address: "The headquarters address is not inside your company's private network, so it was not opened."
+    tailnet-off: "This computer is not on your company's private network. Turn on Tailscale, then try again."
+    hq-off: "Headquarters does not answer. Check that Tailscale is on and that the headquarters computer is on, then try again."
+    not-ready: "Headquarters is not ready for this yet. It needs a newer Elanous or its operator list."
+    device: "This computer is not approved at headquarters. Ask for it to be added to the device list."
+    busy: "Too many tries. Wait a minute, then try again."
+    member: "The Elanous account server does not answer. Try again in a moment."
+  ko:
+    enter: 본부로 전환
+    leave: 내 컴퓨터로
+    here_hq: 본부
+    here_mine: 내 컴퓨터
+    connecting: 본부에 연결하는 중…
+    lost: "본부가 대답하지 않아요. Tailscale 이 켜져 있는지 보고 다시 해 주세요."
+    ended: "본부 연결이 끝났어요. 다시 열어 주세요."
+    again: 다시 하기
+    close: 닫기
+    refused_title: 본부를 열지 못했어요
+    signed-out: "먼저 회사 계정으로 로그인해 주세요 (파일 › 엘라누스 로그인)."
+    not-operator: "이 계정은 본부 운영자가 아니에요. 회사 관리자에게 물어봐 주세요."
+    no-address: "본부 주소가 아직 정해지지 않았어요."
+    bad-address: "본부 주소가 회사 안쪽 망의 주소가 아니어서 열지 않았어요."
+    tailnet-off: "이 컴퓨터가 회사 안쪽 망에 없어요. Tailscale 을 켜고 다시 해 주세요."
+    hq-off: "본부가 대답하지 않아요. Tailscale 과 본부 컴퓨터가 켜져 있는지 보고 다시 해 주세요."
+    not-ready: "본부가 아직 준비되지 않았어요. 본부의 엘라누스 업데이트나 운영자 목록이 필요해요."
+    device: "이 컴퓨터는 본부에서 아직 허락되지 않았어요. 본부의 기기 목록에 넣어 달라고 해 주세요."
+    busy: "너무 여러 번 물었어요. 1분 뒤에 다시 해 주세요."
+    member: "엘라누스 계정 서버가 대답하지 않아요. 잠시 뒤에 다시 해 주세요."

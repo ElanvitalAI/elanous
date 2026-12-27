@@ -57,7 +57,7 @@ export function implementAbortClass(detail: string, source: 'terminal' | 'transc
   return 'other';
 }
 
-const RELAY_AWAY = /\bbrain relay (?:draining|unreachable|relay-down|session-lost|stream-broken)\b/;
+const RELAY_AWAY = /\bbrain relay (?:account-banned|draining|unreachable|relay-down|session-lost|stream-broken)\b/;
 const RELAY_AWAY_TAIL = 4_000;   // not-policy: the last screenful, where the failure that ended the body is
 
 /** Read the complete child transcript before its human summary is truncated. */

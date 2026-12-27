@@ -50,7 +50,9 @@ async function run(root: string) {
   assert.match(answerEvidence(repo, head, 'facts.txt:1 const name = "head"; and `facts.txt:2`, wrong', 'Review the source')!, /facts.txt:2/u);
   chunk(work); const end = await captainHere(dir, repo, ports);
   const rows = readFileSync(join(dir, 'receipts.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s));
-  const of = (e: typeof good) => rows.filter(r => r.envelope === envelopeId(e));
+  // The captain also records waiting/running observations; they are not settlements.
+  assert.ok(rows.some(r => r.envelope === envelopeId(good) && r.settled === 'unread' && r.view === 'running'));
+  const of = (e: typeof good) => rows.filter(r => r.envelope === envelopeId(e) && r.view === undefined);
   // 1 and 2. The trimmed head lines, containing both quote kinds, are accepted.
   assert.equal(of(good)[0].settled, 'answered'); assert.equal(of(legacy)[0].settled, 'answered'); assert.equal(end.answered, 3);
   assert.equal(of(short)[0].settled, 'again'); assert.equal(of(empty)[0].settled, 'again');

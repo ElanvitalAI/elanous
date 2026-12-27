@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56684-PROOF": {
+      "expect": "green",
+      "reason": "PR #56684 merges origin/main keeping C1+C2 FU-EDGE-MINIM5-TAILNET-ROUTE-LOST behaviours, clears proof-only via Changes: tests only, and lands on a same-head green receipt.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/CORE-FINDINGS-ELS-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-ELS-REST-U1",
+      "reason": "Both shipped socket listing storm scenarios bound Git probes and show the final change while the existing storm scene stays green."
+    }
+  }
+}

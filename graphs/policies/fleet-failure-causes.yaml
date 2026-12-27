@@ -11,10 +11,16 @@
 schema: fleet-failure-causes/1
 unnamed: { owner: RUN-DOCTOR, action: 'Read the original answer, name the cause here, and give the goal back or close it' }
 max_words: 400
+workspace_refusal_retry_max: 1
 causes:
+  # 12-25: 71 of 279 failures had no name. A brain that stops or rests goes first: its body then says «nothing to ship», which is true and not the cause.
+  - { cause: brain-stopped-answering, way: again, classes: [brain-relay-cut], match: 'brain relay (?:upstream-failed|limit|unreachable|cooling-down|quota): |Codex API 429|Individual quota reached|did not start within \d+ seconds', owner: GUARDIAN, action: 'The goal goes to another brain by itself. Many in one hour = that subscription is used up or its door is broken: say which' }
+  - { cause: brain-not-for-this-server, way: again, match: 'brain relay spot-scope', owner: GUARDIAN, action: 'Every brain this server may ask was refused: place the goal on a server that may ask another' }
+  - { cause: split-pieces-not-read, way: prerequisite, match: 'split child PR head unconfirmed', owner: DSP, action: 'The pieces are done and their PRs were not read: read them by number, then the goal goes on' }
+  - { cause: held-by-another, way: prerequisite, match: 'not claimed: [^\n]{0,200} is held by', owner: DSP, action: 'Another body works on this cell: wait for its answer' }
   # the host or its repository
   - { cause: worker-not-started, way: again, classes: [mission-startup-failed], match: 'worker-never-started', owner: DSP, action: 'Read the launch log of that host; place the goal again' }
-  - { cause: checkout-race, way: again, match: 'cannot lock ref|could not move to origin/main|invalid reference: FETCH_HEAD', owner: DSP, action: 'One job at a time moves a host''s repository; place the goal again' }
+  - { cause: checkout-race, way: again, match: 'index\.lock'': File exists|cannot lock ref|could not move to origin/main|invalid reference: FETCH_HEAD', owner: DSP, action: 'One job at a time moves a host''s repository; place the goal again' }
   - { cause: repository-incomplete, way: again, match: 'not our ref|from promisor remote|refusing to merge unrelated histories|pinned base/history unavailable|^Error: git merge-base:\s*$', owner: GUARDIAN, action: 'Give the host a full repository; place the goal on another host' }
   - { cause: disk-full, way: again, match: 'No space left on device|ENOSPC', owner: GUARDIAN, action: 'Free or grow the disk before the host takes work again' }
   - { cause: body-resource-limit-or-sigkill, way: again, match: 'ELN_BODY_RESOURCE_LIMIT_OR_SIGKILL', owner: GUARDIAN, action: 'The line says which limit it was: memory, processes, or a stop from outside. Place the goal again; many of them = fewer bodies on that server' }
@@ -29,6 +35,9 @@ causes:
   - { cause: branch-name-taken, way: again, match: 'non-fast-forward|fetch first|before pushing again', owner: DSP, action: 'Publish the kept commit under a new branch name' }
   - { cause: hq-not-known, way: again, match: 'expected one HQ in world facts, found 0', owner: GUARDIAN, action: 'Give the host the world facts that name HQ; place the goal again' }
   - { cause: split-not-placed, way: prerequisite, match: 'Conductor wait expired', owner: DSP, action: 'The pieces are on the board and no body took them: place them' }
+  # Named work-left outcomes, before generic scene and class matches.
+  - { cause: missing-proof-evidence, way: partial, match: '(?i)gave up with work left(?![^\n]*(?:blocked on (?:access|decision|other-pr|server)|permission denied|not permitted|EACCES|EPERM))[^\n]*(?:proof scene (?:was )?(?:never written|missing|not written)|missing proof evidence|scene [^\s]+ is missing)', owner: RUN-DOCTOR, action: 'Keep the completed work and arrange the missing proof scene' }
+  - { cause: partial-completion, way: partial, match: '(?i)gave up with work left(?![^\n]*(?:blocked on (?:access|decision|other-pr|server)|permission denied|not permitted|EACCES|EPERM))', owner: RUN-DOCTOR, action: 'Keep the completed work and arrange only the remaining work' }
   # work that is finished, or that nobody needs
   - { cause: scene-read-as-command, way: again, match: 'scene (?:eln|elanous|bun) [^\n]*? is missing', owner: RUN-DOCTOR, action: 'The check of the rows read a command as the name of a scene: place the goal again with the repaired check' }
   - { cause: read-only-body, way: again, match: '읽기 전용 스냅샷|(?i)no exec/write tools|(?i)read-only (session|snapshot)', owner: DSP, action: 'Send work that changes files to a body that can write' }
@@ -37,6 +46,7 @@ causes:
   # the commit exists and could not leave its host
   - { cause: push-refused, way: again, match: '(?i)harvest-autopsy|push (stopped|refused|was refused)|pre-push[^.]{0,40}(refus|red|stopped)|git timeout \d+|git push timed out|push[^\n]{0,40}(타임아웃|실패)|push guard refus|refused by the .{0,40}hook|HQ ship refused|HQ shipment refused|pre-existing type error|blocked=approval:git-push', owner: DSP, action: 'The commit is kept on its host: HQ fetches it, checks it and publishes it' }
   - { cause: security-file-refused, match: 'subagent result not exported', owner: TC, action: 'See whether the body changed those files itself. If it did, give the goal to a child harness; if not, its folder was behind main: place it again' }
+  - { cause: workspace-requires-child-harness, way: again, match: 'workspace-requires-child-harness', owner: DSP, action: 'The goal needs a child harness: place it once more with a child harness, or stop if it is refused again' }
   # brains
   - { cause: brain-key-refused, way: again, match: 'is not signed in on this machine|LLM API 401|401 Unauthorized|HTTP 451|Could not parse your authentication token', owner: GUARDIAN, action: 'Take the brain out until its login works; keep the branch' }
   - { cause: brain-broke-off, way: again, match: 'stream-broken|brain relay (unreachable|draining|relay-down)|brain-relay-away|brain-call-failed|implement-abort=fake-llm', owner: GUARDIAN, action: 'Place the goal again on another brain' }
@@ -57,6 +67,7 @@ causes:
   - { cause: ended-waiting, way: again, match: '(^|\. |\n)(Running|Waiting for|Creating|I am now running) [^\n]*$|(?i)(once that completes|waiting for (it|them|completion)[^\n]{0,80})$', owner: RUN-DOCTOR, action: 'Ask the same body to run it to the end and answer' }
   - { cause: no-change, way: criteria, classes: [no-change, no-diff], match: 'CAPSULE_NO_CHANGE|implement-abort=no-diff|nothing to ship', owner: RUN-DOCTOR, action: 'Ask why nothing changed: already true, or not possible and why' }
   - { cause: goal-forbids-its-file, way: criteria, match: 'goal-elaboration-protected-path', owner: BRD, action: 'The goal needs a file that it also forbids: take the file out of one of the two' }
-  - { cause: left-unfinished, way: partial, match: '(?i)implementation incomplete|(?i)^Interim( progress)?: |(?i)^incomplete[:;]|(?i)\b(task|cell|repair|investigation) (is |remains )?(\*\*)?(not complete|incomplete)|the self-check did not pass|(?i)no implementation[^\n]{0,60}(was|were) completed|(?i)no commit or push|(?i)not yet applied or verified|(?i)no (branch/edit|execution tools)|(?i)could not (verify|create a commit)|(?i)tool budget|no-commit-after-\d+-nudges', owner: RUN-DOCTOR, action: 'Go on in the same folder until one piece is committed' }
+  - { cause: stopped-by-its-loop-guard, way: partial, match: '\[(?:VERIFY|ACTION) IGNORED\]|last reply: 루프 마감 상태', owner: RUN-DOCTOR, action: 'It kept searching after its edits: go on in the same folder with the check alone' }
+  - { cause: left-unfinished, way: partial, match: 'gave up with work left|(?i)implementation incomplete|(?i)^Interim( progress)?: |(?i)^incomplete[:;]|(?i)\b(task|cell|repair|investigation) (is |remains )?(\*\*)?(not complete|incomplete)|the self-check did not pass|(?i)no implementation[^\n]{0,60}(was|were) completed|(?i)no commit or push|(?i)not yet applied or verified|(?i)no (branch/edit|execution tools)|(?i)could not (verify|create a commit)|(?i)tool budget|no-commit-after-\d+-nudges', owner: RUN-DOCTOR, action: 'Go on in the same folder until one piece is committed' }
   - { cause: pr-not-confirmed, match: 'CHILD_RESULT \S+ pr=\d+|salvaged to https://github\.com/\S+/pull/\d+|https://github\.com/\S+/pull/\d+\s*$', owner: DSP, action: 'The body named a PR that could not be read as its own: read it again and count it' }
   - { cause: work-not-published, way: partial, match: 'CHILD_RESULT \S+ pr=none[^\n]*expect=green|preserved locally on branch', owner: DSP, action: 'The body says the work is done and no PR came: publish its branch' }

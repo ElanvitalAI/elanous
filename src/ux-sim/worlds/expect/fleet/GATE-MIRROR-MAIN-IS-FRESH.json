@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GATE-MIRROR-MAIN-IS-FRESH": {
+      "expect": "green",
+      "greenSince": "2026-12-26 GATE-MIRROR-MAIN-IS-FRESH",
+      "reason": "An idle server measures its mirror main age, blocks stale work, and HQ sends fresh main through the existing repair."
+    }
+  }
+}

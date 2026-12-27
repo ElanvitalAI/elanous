@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHECKLIST-CELL-ID-RENAME": {
+      "expect": "green",
+      "reason": "eln release checklist rename moves row, history, PR links, and predecessors atomically; collision refused; old id answers renamed",
+      "greenSince": "CHECKLIST-CELL-ID-RENAME"
+    }
+  }
+}

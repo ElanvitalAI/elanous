@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-LAND-GRAPH-CLI-C0C3B2-R2": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Land CLI rotates the lane and replays only completed attempts through independent modules."
+    }
+  }
+}

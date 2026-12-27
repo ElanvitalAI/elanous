@@ -11,8 +11,13 @@
 // Fakes: the fleet (spawn records the host and stops there) · the harvest door (records its calls) · the host facts
 //   · seeds 1..2: the spot by name / by the `preemptible` fact.
 // Literal expectations · no ssh · no LLM · no shadow mode.
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { loadFleetBatchPolicy, runFleetBatch, type BatchGoal, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
 import { isSpotHost } from '../../../kit/resource-facts/spot-host.js';
+import { loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
+import { loadMissionHarvestPolicy, readMissionInbox, registerSupervisorMission } from '../../../kit/fleet-conductor/mission-harvest.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const KINDS: RunFleetBatchInput['bodyKinds'] = { completions: ['report'], codeCompletions: [], deliverableCompletion: { memo: 'report' }, deliverables: { memo: true } };
@@ -41,12 +46,61 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ...(door ? { spotHarvest: door } : {}),
       });
 
-      // ① the repair: a code goal on the spot is PLACED as an envelope row — no spawn, the door called once with goal + host
-      const door: RunFleetBatchInput['spotHarvest'] = (goal, host) => { doorCalls.push({ goal: goal.goal, host }); return { ok: true, line: `envelope row queued · mission-harvest will adopt` }; };
+      // ① the repair: a code goal on the spot is PLACED as an envelope row — no spawn, the door queues mission-harvest
+      const dir = join(ctx.universeRoot, `spot-harvest-${seed}`);
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      const mp = loadMissionHarvestPolicy();
+      const policy = loadFleetConductorPolicy();
+      const now = new Date('2026-12-25T08:00:00Z');
+      const missionId = `11111111-aaaa-4bbb-8ccc-00000000000${seed}`;
+      const head = seed.toString(16).repeat(40).slice(0, 40);
+      const door: RunFleetBatchInput['spotHarvest'] = (goal, host) => {
+        doorCalls.push({ goal: goal.goal, host });
+        const reg = registerSupervisorMission(dir, mp, {
+          missionId, host: spot, cell: 'SPOT-PULL-FLEET-CAPSULE', version: '0.4.28', priority: 'P1',
+          title: goal.goal, branch: `OP/spot-pull-${seed}`, checkout: `~/wt/spot-pull-${seed}`, base: mp.base, seat: 'OP', claim: false,
+        }, now);
+        return reg.ok ? { ok: true, line: `envelope row queued · mission-harvest ${missionId}` } : { ok: false, refused: reg.why };
+      };
       let out = await local(spot, [CODE], door);
+      const inbox = readMissionInbox(dir, mp, 0);
       if (spawned.length || doorCalls.length !== 1 || doorCalls[0]!.goal !== CODE.goal || !doorCalls[0]!.host.includes(spot.split('-')[0]!)
-        || out.envelopes[0]?.state !== 'placed' || !out.envelopes[0]!.summary.includes('SPOT-PULL-FLEET-CAPSULE') || !out.envelopes[0]!.summary.includes('mission-harvest'))
-        return simWorldFailure(JSON.stringify({ seed, env: out.envelopes[0], spawned, doorCalls }), 'a code goal on a spot is placed as an envelope row (spawn 0 · door once)');
+        || out.envelopes[0]?.state !== 'placed' || !out.envelopes[0]!.summary.includes('SPOT-PULL-FLEET-CAPSULE') || !out.envelopes[0]!.summary.includes('mission-harvest')
+        || inbox.rows.length !== 1 || inbox.rows[0]!.missionId !== missionId)
+        return simWorldFailure(JSON.stringify({ seed, env: out.envelopes[0], spawned, doorCalls, inbox }), 'a code goal on a spot is placed as an envelope row and queued for mission-harvest');
+
+      // ①b mission-harvest adopts the queued envelope, reads the execution receipt, and ships through HQ push/PR
+      const shipped: Array<{ goal: string; head: string; pr: number }> = [];
+      const ports = {
+        hosts: () => [spot],
+        readBatch: () => null,
+        readMission: () => ({ status: 'done' as const, summary: 'spot capsule done', agent: 'codex', tried: [{ body: 'codex', class: 'completed', why: 'completed', code: 0, items: 3, output: true }] }),
+        missionBranch: () => ({ ahead: 1, head }),
+        mainSubjects: () => [],
+        missionInMain: () => ({ landed: false as const }),
+        openPrForBranch: () => null,
+        shipToHq: (i: { goalId: string }) => {
+          const pr = 99000 + seed;
+          shipped.push({ goal: i.goalId, head, pr });
+          return { ok: true as const, pr, head };
+        },
+        pregateFacts: () => ({ cpus: 16, load1: 1, ramFreeMb: 64000 }),
+        boardList: () => [],
+        boardSet: () => true,
+        mail: () => true,
+      } as unknown as ConductorPorts;
+      const runId = `sim-spot-pull-${seed}`;
+      const deps: ConductorDeps = { now, dir, runId, policy, ports, missionHarvest: mp, pregateClock: () => 0 };
+      nodeHarvest(deps);
+      await nodeShipRound(deps);
+      const events = (existsSync(join(dir, 'events.jsonl')) ? readFileSync(join(dir, 'events.jsonl'), 'utf8') : '')
+        .split('\n').filter(Boolean).map(line => JSON.parse(line) as { kind?: string; cell?: string; pr?: number; head?: string });
+      const adopted = events.filter(e => e.kind === 'mission-harvest-adopted' && e.cell === 'SPOT-PULL-FLEET-CAPSULE');
+      const shipEv = events.filter(e => e.kind === 'mission-harvest-ship' && e.cell === 'SPOT-PULL-FLEET-CAPSULE');
+      const goalRow = readLedger(deps).goals['SPOT-PULL-FLEET-CAPSULE'];
+      if (adopted.length !== 1 || shipEv.length !== 1 || shipped.length !== 1 || shipped[0]!.pr !== 99000 + seed || goalRow?.pr !== 99000 + seed)
+        return simWorldFailure(JSON.stringify({ seed, adopted, shipEv, shipped, goalRow }), 'mission-harvest must adopt execution receipt and ship through HQ push/PR');
 
       // ② a refused door keeps the old refusal, naming the door's reason
       doorCalls.length = 0;
@@ -72,7 +126,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (spawned.join() !== 'worker-b:Implement the cell' || doorCalls.length)
         return simWorldFailure(JSON.stringify({ seed, spawned, doorCalls }), 'a permanent host still launches, door untouched');
 
-      ctx.recorder.event(`spot-pull-fleet-capsule-seed-${seed}`, { spot, placed: true, doorCalls: doorCalls.length });
+      ctx.recorder.event(`spot-pull-fleet-capsule-seed-${seed}`, { spot, runId, pr: shipped[0]?.pr, placed: true, doorCalls: doorCalls.length });
     }
     return { ok: true };
   },

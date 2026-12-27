@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COREFIX-48839": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "RUN-DOCTOR observes deferred screens, retries replacement and failed probes, and hands tied claims to DSP."
+    }
+  }
+}

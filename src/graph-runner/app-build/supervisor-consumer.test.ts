@@ -512,6 +512,12 @@ test('limit receipt retains the observed scenario failure without claiming corre
       reasonCode: 'CORRECTION_BUDGET_EXHAUSTED', failureReasonCode: 'VISITOR_WRITE_UNAUTHORIZED' });
 });
 
+test('step exhaustion preserves the observed scenario failure', () => {
+  expect(decisionFor('site-scenario-local', 'VISITOR_WRITE_UNAUTHORIZED', { graphCorrection: {
+    ...directBudget, remainingSteps: 0 } })).toEqual({ decision: 'failed', outcome: 'failed',
+      reasonCode: 'VISIT_BUDGET_EXHAUSTED', failureReasonCode: 'VISITOR_WRITE_UNAUTHORIZED' });
+});
+
 test('owner, run identity, replay, cap and security failures refuse correction', () => {
   expect(decisionFor('files', 'FILE_OUTPUT_INVALID', { verifiedOwnerId: undefined }).decision).toBe('failed');
   expect(decisionFor('files', 'FILE_OUTPUT_INVALID', { runId: 'other-run' }).decision).toBe('failed');

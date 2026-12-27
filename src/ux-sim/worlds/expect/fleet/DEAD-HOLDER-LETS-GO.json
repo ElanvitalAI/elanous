@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/DEAD-HOLDER-LETS-GO": {
+      "expect": "green",
+      "greenSince": "2026-12-25 DEAD-HOLDER-LETS-GO",
+      "reason": "A command that was killed while it wrote the fleet ledger no longer keeps every placement out for half an hour: the next writer takes the lock at once. A holder that still works, and a graph run, are waited for as before."
+    }
+  }
+}

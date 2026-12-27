@@ -13,7 +13,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const test = resolve(import.meta.dir, '../../../oauth/mirror-operating-home-integration.test.ts');
     const result = Bun.spawnSync([process.execPath, 'test', test], {
       env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config'),
-        CODEX_HOME: join(home, '.codex'), ELANOUS_HOME: join(home, '.elanous'),
+        CODEX_HOME: join(home, '.codex'), ELANOUS_HOME: join(ctx.universeRoot, 'install'),
+        ELANOUS_STATE_DIR: join(home, '.elanous'), ELANOUS_STATE_DIR_SOURCE: 'explicit',
         TMPDIR: ctx.universeRoot, OAUTH_MIRROR_FIXTURE_CHILD: '1' },
       stdout: 'pipe', stderr: 'pipe',
     });

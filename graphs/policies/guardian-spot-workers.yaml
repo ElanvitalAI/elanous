@@ -16,6 +16,13 @@
 #    Live by default (대표 12-04 01:30 «그림자 모드 만들지 말라») — safety = guards ⊕ budget ⊕ owner mark ⊕ a one-line revert PR.
 schema: 1
 
+# SPOT-END-NOW: a person may order one machine out of the fleet. Saving gets a bounded grace period;
+# launches pause for the same machine's replacement window so an order cannot create a buy/end circle.
+force:
+  save_min: 10
+  rebuy_pause_min: 60
+  concurrency: 4
+
 # Spot first. Always-on on-demand/fixed compute requires a world host justification row:
 # meta.justification = { workKind, spotUnfitReason (measured), reviewDate (YYYY-MM-DD KST, review due) }.
 # Missing, incomplete or due rows yield a daily drain proposal for OP review. Service VMs (meta.kind: service) are exempt.
@@ -29,11 +36,19 @@ on_demand_requires_justification: true
 # Autoscale pressure (guardian-vm-autoscale) still counts as one more worker; spot no longer waits for the on-demand pool.
 # Stop awaiting probes in time to persist watch-last.json within the run deadline.
 retire_check:                # asked of the guest before a spot is terminated (src/res-graphs/spot-retire-guard.ts)
+  downloads:                 # root-relative Git globs, only what the snapshot itself adds to its parent
+    - .local-browser-runtime/electron.zip
+    - .local-browser-runtime/*.AppImage
+    - .local-browser-runtime/electron/**
+    - .local-browser-runtime/squashfs-root/**
+    - .preflight-home.*/.bun/install/cache/**
   max_checkpoint_mb: 32      # unsaved work copied to the HQ; larger = the machine is kept. 12-22 live hosts: 0.15 to 0.45 MB
   timeout_s: 420             # git status over up to 240 work trees took 8 to 66 s
   again_min: 60              # work that could not be taken is tried again after this long, and then a person gets the list
   unread_tries: 3            # a folder git cannot read is copied to the HQ as it is at this try, when the machine answers
   overload_notice_min: 120   # an overloaded HQ keeps every spot; after this long the guardian says so once
+  held_tries: 3              # a spot that could not be returned this many times in a row rests for again_min, and the others get their turn
+  stall_notice_min: 60       # rounds that tried and finished nothing for this long are told once
   held_notice_min: 30        # one that is leaving but held this long is named in the red rows with what holds it
   unread_notice_min: 30      # a working record nobody can read keeps every idle spot; after this long the guardian names it
 
@@ -61,6 +76,7 @@ launch_when:
 # (slots_per_worker × drain_target_min)⌉ — gate_min = mean minutes of the light pregates that went green in the last window_h
 # (RES evidence PREGATE-GREEN/*/SUMMARY.json). When changed-tsc drops to 25–40 s (#42586) the same queue wants fewer workers.
 demand:
+  warm_reserve_max: 4  # 0 disables proactive spots; maximum 12
   reservation_lead_min: 15         # warm before scheduled pregates
   reservation_grace_min: 6         # two steward ticks for desk handoff
   relay_status_timeout_ms: 8000  # same probe window as brain relay status
@@ -208,9 +224,9 @@ offers:
   - { id: aws-spot-r8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: r8g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.35 }
   - { id: aws-spot-r8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r8g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.35 }
   - { id: aws-spot-r8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
-  - { id: aws-spot-r7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r7i.2xlarge, ncpu: 8, mem_gb: 64, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
-  - { id: aws-spot-m7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m7i.2xlarge, ncpu: 8, mem_gb: 32, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
-  - { id: aws-spot-c7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: c7i.2xlarge, ncpu: 8, mem_gb: 16, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.25 }
+  - { id: aws-spot-r7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r7i.2xlarge, ncpu: 8, mem_gb: 64, image_family: elanous-fixed-golden-amd64, root_gb: 150, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
+  - { id: aws-spot-m7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m7i.2xlarge, ncpu: 8, mem_gb: 32, image_family: elanous-fixed-golden-amd64, root_gb: 150, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
+  - { id: aws-spot-c7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: c7i.2xlarge, ncpu: 8, mem_gb: 16, image_family: elanous-fixed-golden-amd64, root_gb: 150, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.25 }
   # x86 of the same golden image as c2d, each on its own CPU limit (12-23: c2d 96/100, n2 4/200, n2d 0/16). Spot list prices 12-23 13:3x
   # for 16 vCPU · 64 GB in Seoul (cloud.google.com/spot-vms/pricing): n2d $0.2222 · n2 $0.3132 · c2d $0.3271. e2 $0.3742 and c3 $0.4665
   # for 22 cost more and t2d is not sold in Seoul.
@@ -220,6 +236,13 @@ offers:
   - { id: gcp-spot-n2-16-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: n2-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
   - { id: gcp-spot-c2d-16-b, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
   - { id: gcp-spot-c2d-16-c, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-c, type: c2d-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
+  # Tokyo (12-26: the CPU limits of Seoul were full, those of Tokyo stood at 0 of 200 n2 and 0 of 100 c2d). Same network and rules as Seoul. One machine
+  # finished a goal and a landing check there on 12-26. The 150 GB copy of the worker image: the region has 1000 GB of ssd, so six machines.
+  - { id: gcp-spot-n2-16-tokyo-a, provider: gcp, market: spot, region: asia-northeast1, zone: asia-northeast1-a, type: n2-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-worker-golden, disk_gb: 150, max_hourly_usd: 0.40 }
+  - { id: gcp-spot-n2-16-tokyo-b, provider: gcp, market: spot, region: asia-northeast1, zone: asia-northeast1-b, type: n2-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-worker-golden, disk_gb: 150, max_hourly_usd: 0.40 }
+  - { id: gcp-spot-n2-16-tokyo-c, provider: gcp, market: spot, region: asia-northeast1, zone: asia-northeast1-c, type: n2-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-worker-golden, disk_gb: 150, max_hourly_usd: 0.40 }
+  - { id: gcp-spot-c2d-16-tokyo-b, provider: gcp, market: spot, region: asia-northeast1, zone: asia-northeast1-b, type: c2d-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-worker-golden, disk_gb: 150, max_hourly_usd: 0.40 }
+  - { id: gcp-spot-c2d-16-tokyo-c, provider: gcp, market: spot, region: asia-northeast1, zone: asia-northeast1-c, type: c2d-standard-16, ncpu: 16, mem_gb: 64, image_family: elanous-worker-golden, disk_gb: 150, max_hourly_usd: 0.40 }
   - { id: azure-spot-linux, provider: azure, market: spot, type: Standard_D4s_v5, ncpu: 4, mem_gb: 16 }
   - { id: azure-fixed-linux, provider: azure, market: on-demand, type: Standard_D4s_v5, ncpu: 4, mem_gb: 16 }
   - { id: aws-od-r8g-2xl-b, provider: aws, market: on-demand, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, ncpu: 8, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.60 }
@@ -235,8 +258,10 @@ replace_offers:
   # R7I-FIXED-OFFER-REGISTER (12-21 15:5x): three r7i.4xlarge fixed replacements (12-21 01:0x–01:3xZ) were launched with offer id
   # aws-od-r7i-4xl-fixed that no policy list held — every spot-guard retire since 06:13Z failed «offer gone» (terminate needs the offer),
   # so the fixed count could not come down to max_fixed_* (대표 12-21 15:4x «고정 VM 은 2대까지»). Registered here (launched by id only,
-  # never by demand) so the normal retire/terminate path closes them. x86 → the amd64 fixed golden image (AMI name prefix).
-  - { id: aws-od-r7i-4xl-fixed, provider: aws, market: on-demand, region: ap-northeast-2, zone: ap-northeast-2b, type: r7i.4xlarge, mem_gb: 128, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 1.40 }
+  # never by demand) so the normal retire/terminate path closes them. root_gb: 12-23 one came up with the image's own small disk, 49 GB
+  # free of it, and could not hold the work of the server it was to replace.
+  # x86 → the amd64 fixed golden image (AMI name prefix).
+  - { id: aws-od-r7i-4xl-fixed, provider: aws, market: on-demand, region: ap-northeast-2, zone: ap-northeast-2b, type: r7i.4xlarge, mem_gb: 128, root_gb: 200, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 1.40 }
   - { id: gcp-od-c2d-16-b, provider: gcp, market: on-demand, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 1.00 }
   - { id: gcp-spot-n2hm-16-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: n2-highmem-16, mem_gb: 128, image_family: elanous-hq-golden, max_hourly_usd: 0.45 }
   - { id: gcp-spot-c2d-32-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: c2d-standard-32, mem_gb: 128, image_family: elanous-hq-golden, max_hourly_usd: 0.90 }
@@ -329,6 +354,8 @@ onboard:
   # 비어 있을 때만 --global 로 넣는 커밋 신원(비밀 아님) — HQ 가 받아 싣는 캡슐 커밋과 같은 값(src/worker/capsule-ship-to-hq.ts).
   git_identity: { name: elanous-capsule, email: capsule@elanous.invalid }
   register_roles: [gate, test, hand]
+  relay_review_role: review   # granted to a spot only after its relay and reclaim notice answer
+  register_tries: 3   # the last step alone, when the HQ ledger's lock is busy (each try waits for the lock by itself)
   # Extra room above the land-check TSC slot floor for total-RAM admission.
   relay_retry_min: 2  # Fixed cooldown between failed spot relay checks, capped at max_fact_age_min.
   gate_ram_headroom_gb: 4

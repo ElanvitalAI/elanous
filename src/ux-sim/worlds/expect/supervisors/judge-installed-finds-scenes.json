@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-INSTALLED-FINDS-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-25 JUDGE-INSTALLED-FINDS-SCENES",
+      "reason": "The goal door accepts registered scenes and distinguishes missing from unreadable packs."
+    }
+  }
+}

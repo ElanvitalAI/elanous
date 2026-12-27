@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: TERMINALS-SPLIT-SIMPLY-REST-U1-REST-C1-REST-REMAINING
+    module: src/ux-sim/sim-world/desktop/terminals-split-simply-rest-u1-rest-c1-rest-remaining.ts

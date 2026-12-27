@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-BEF19D9902D2-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The prior type proof stays green, repeated final supplement cleanup is idempotent, and unrelated answers remain unchanged.",
+      "greenSince": "MAIN-TYPES-BEF19D9902D2-REST-REMAINING"
+    }
+  }
+}

@@ -85,8 +85,8 @@ export function postIncidentMail(
 /** Mail through the msg store from `from` (deduped by the notice key) — defaults to informational `event` (auto-consumed on
  *  delivery); uses `request` + deadline only when `meta.actionRequired` / `meta.mailKind === 'request'`. Re-notifications for
  *  the same incident share one thread (`correlationId` + `replyTo` root). */
-type IncidentMail = (key: string, to: string, body: string, meta?: IncidentMailMeta) => unknown;
-export function msgStoreMail(from: string): ((...args: Parameters<IncidentMail>) => number | null) & { accept: IncidentMail } {
+type IncidentMail = ((key: string, to: string, body: string, meta?: IncidentMailMeta) => unknown) & { from?: string };
+export function msgStoreMail(from: string): ((...args: Parameters<IncidentMail>) => number | null) & { accept: IncidentMail; from: string } {
   const post = (acceptExisting: boolean, ...[key, to, body, meta]: Parameters<IncidentMail>): number | null => {
     try {
       const m = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
@@ -97,13 +97,13 @@ export function msgStoreMail(from: string): ((...args: Parameters<IncidentMail>)
       } finally { try { (store as { close(): void }).close(); } catch { /* closed */ } }
     } catch { return null; }
   };
-  return Object.assign(post.bind(null, false), { accept: post.bind(null, true) });
+  return Object.assign(post.bind(null, false), { accept: post.bind(null, true), from });
 }
 
 export function deliverOpIncidentNotice(
   stateRoot: string,
   n: IncidentNotice,
-  opts: { intakeSender?: string; intake?: boolean; now?: Date } = {},
+  opts: { intakeSender?: string; intake?: boolean; preserveRecipient?: boolean; now?: Date } = {},
 ): { to: string; body: string; row: import('../cos-capacity/index.js').IntakeRow | null } {
   const now = opts.now ?? new Date();
   const health = n.to === 'OP' && n.role === 'owner' ? recordFedHealthObserve(stateRoot, n.key, n.body, n.dedupeKey, now) : null;
@@ -116,7 +116,7 @@ export function deliverOpIncidentNotice(
   // An incident notice is never dropped by the intake (#43721): the ledger row only chooses the recipient. A fold
   // (same incident re-detected inside the dedupe window) still reaches the owner, citing the earlier row; an
   // unregistered owner (including a stale intake decision) keeps the original recipient instead of an unread placeholder inbox.
-  const to = incidentMailRecipient(n.to, row, health !== null);
+  const to = opts.preserveRecipient ? n.to : incidentMailRecipient(n.to, row, health !== null);
   const related = row?.decision === 'fold' && row.related ? ` (related: ${row.related})` : '';
   const body = to === n.to ? n.body : `Forwarded from OP${related}: ${n.body}`;
   return { to, body, row };
@@ -126,7 +126,7 @@ export function deliverOpIncidentNotice(
 export function liveIncidentIo(
   stateRoot: string,
   mail: IncidentMail & { accept?: IncidentMail },
-  opts: { domain?: string; card?: IncidentIo['notify']; intakeSender?: string; intake?: boolean; now?: () => Date } = {},
+  opts: { domain?: string; card?: IncidentIo['notify']; intakeSender?: string; intake?: boolean; preserveRecipient?: boolean; now?: () => Date } = {},
 ): IncidentIo | null {
   const { policy } = loadIncidentPolicy();
   if (!policy) return null;
@@ -140,8 +140,9 @@ export function liveIncidentIo(
           // FED-HEALTH-JOINT-LEDGER: a health incident bound for OP is one observe row of the OP⊕GUARDIAN joint ledger (GUARDIAN's
           // sweep prescribes it) — its mail below carries `incident:<key>`, which the COS door never folds (cos-door health_exempt)
           const { to, body } = deliverOpIncidentNotice(stateRoot, n, {
-            intakeSender: opts.intakeSender,
+            intakeSender: opts.intakeSender ?? mail.from,
             intake: opts.intake,
+            preserveRecipient: opts.preserveRecipient,
             now: opts.now?.() ?? new Date(),
           });
           const accepted = (mail.accept ?? mail)(n.dedupeKey, to, body, {
@@ -272,6 +273,18 @@ export function liveAutoResolveFacts(stateRoot: string, io: { now?: () => Date }
     // `kpiOk` keeps its last value while the KPI cannot be read, and a stopped loop keeps it forever: only a measurement made since counts.
     kpiOk(agent, seenAt) {
       try {
+        const { existsSync } = require('node:fs') as typeof import('node:fs');
+        const { agentHome } = require('../../loop-agent/memory.js') as typeof import('../../loop-agent/memory.js');
+        const { join } = require('node:path') as typeof import('node:path');
+        if (existsSync(join(agentHome(stateRoot, agent), 'elan-incident-readings.json'))) {
+          const snapshot = agentFile(agent, 'elan-incident-readings.json') as { at?: unknown; maxAgeMin?: unknown; rows?: unknown } | null;
+          if (!snapshot || typeof snapshot.at !== 'string' || !(Date.parse(snapshot.at) > seenAt) || typeof snapshot.maxAgeMin !== 'number' || !Number.isFinite(snapshot.maxAgeMin) || snapshot.maxAgeMin <= 0 || now() < Date.parse(snapshot.at) || now() - Date.parse(snapshot.at) > snapshot.maxAgeMin * 60_000 || !Array.isArray(snapshot.rows) || !snapshot.rows.length) return null;
+          const rows = snapshot.rows as Array<{ dir?: unknown; target?: unknown; reading?: { kind?: unknown; value?: unknown }; observedAt?: unknown }>;
+          if (rows.some(r => !r || (r.dir !== 'at_most' && r.dir !== 'at_least') || typeof r.target !== 'number' || !Number.isFinite(r.target) || r.reading?.kind !== 'value' || typeof r.reading.value !== 'number' || !Number.isFinite(r.reading.value) || typeof r.observedAt !== 'string' || !(Date.parse(r.observedAt) > seenAt) || Date.parse(r.observedAt) > now() || now() - Date.parse(r.observedAt) > (snapshot.maxAgeMin as number) * 60_000)) return null;
+          return rows.every(r => r.dir === 'at_most' ? (r.reading!.value as number) <= (r.target as number) : (r.reading!.value as number) >= (r.target as number));
+        }
+        // Resident Elans need an all-row snapshot; a primary KPI alone cannot prove recovery.
+        if (existsSync(join(agentHome(stateRoot, agent), 'elan-state.json'))) return null;
         const st = agentFile(agent, 'state.json') as { kpiOk?: unknown; kpiHistory?: { at: string; v: number | null }[] };
         const last = st.kpiHistory?.at(-1);
         if (!last || last.v === null || !(Date.parse(last.at) > seenAt)) return null;

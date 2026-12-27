@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REHEARSAL-REFUSAL-IS-NOT-A-PRODUCT-FAILURE
+    module: src/ux-sim/sim-world/supervisors/rehearsal-refusal-is-not-a-product-failure.ts

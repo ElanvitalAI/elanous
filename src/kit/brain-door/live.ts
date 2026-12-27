@@ -13,7 +13,7 @@ import { debug } from '../../debug/log.js';
 import { codexRefusedAccount } from '../resource-facts/codex-account-refusal.js';
 import { capOf, brainCallError, brainFor, classifyBrainError, holdOf, holdsOf, paidSuspects, renamedPool, type PaidSuspect, type BrainAsk, type BrainCandidate, type BrainChoice, type BrainNeeds, type DoorFacts, type Tried } from './door.js';
 import { loginBan } from './claude-logins.js';
-import { foldBrainFacts, successRates, unreadFaults, tailBrainFacts, type BrainBook, type BrainFact, type TailState } from './ledger.js';
+import { foldBrainFacts, successRates, successSince, unreadFaults, tailBrainFacts, type BrainBook, type BrainFact, type TailState } from './ledger.js';
 import { loadBrainDoorPolicy, signinOfUsage, type BrainDoorPolicy, type HoldClass, type PaceOrderState } from './policy.js';
 
 /** More than this many reports of one route within the window that sound like a fault and hold no call answer: one line, for a person or an organ to read. */
@@ -278,7 +278,8 @@ export class BrainDoor {
     const { policy } = this.policy();
     const fit = policy?.fit;
     if (!policy || !fit) return [];
-    return [...successRates(this.ensure(policy).book, work, this.io.now() - fit.success.windowDays * 86_400_000)]
+    const v = this.ensure(policy);
+    return [...successRates(v.book, work, successSince(fit.success.windowDays, this.io.now(), v.facts.installedAtMs))]
       .map(([provider, s]) => ({ provider, ...s, counts: s.runs >= fit.success.minRuns })).sort((a, b) => b.runs - a.runs);
   }
 
@@ -382,6 +383,16 @@ export function statusCanThink(row: StatusRow): boolean {
   return !row.hold && (row.capPercent === null || row.usedPercent === null || row.usedPercent < row.capPercent);
 }
 
+/** When the newest install on this host ended (the rail's stage ledger) · undefined = none on file or unreadable. */
+function newestInstallMs(): number | undefined {
+  try {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+    const at = (require('../fleet-conductor/body-record-live.js') as typeof import('../fleet-conductor/body-record-live.js')).liveInstall()?.at;
+    const ms = at ? Date.parse(at) : NaN;
+    return Number.isFinite(ms) ? ms : undefined;
+  } catch { return undefined; }
+}
+
 /** The live io: every fact source wired to what exists. */
 export function liveDoorIo(stateRoot?: string, readRoot?: string): DoorIo {
   /* eslint-disable @typescript-eslint/no-require-imports */
@@ -399,8 +410,10 @@ export function liveDoorIo(stateRoot?: string, readRoot?: string): DoorIo {
       try { routePolicy = rs.loadRoutePolicy().policy; } catch { routePolicy = null; }
       const snap = (() => { try { return rs.readAccountFacts(readRoot); } catch { return null; } })();
       const usage = (snap?.accounts ?? []).map(a => {
-        const seen = (a as { quotaObservations?: readonly { observedAtMs?: number }[] }).quotaObservations?.flatMap(q => typeof q.observedAtMs === 'number' ? [q.observedAtMs] : []) ?? [];
-        return { ...a, observedAtMs: seen.length ? Math.min(...seen) : snap!.ts };
+        const told = (a as { quotaObservations?: readonly { observedAtMs?: number; window?: string | null; remainingPercent?: number; resetsAtMs?: number }[] }).quotaObservations ?? [];
+        const seen = told.flatMap(q => typeof q.observedAtMs === 'number' ? [q.observedAtMs] : []);
+        const short = told.find(q => q.window === 'five_hour' && typeof q.remainingPercent === 'number' && (q.resetsAtMs ?? Infinity) > nowMs);
+        return { ...a, observedAtMs: seen.length ? Math.min(...seen) : snap!.ts, ...(short ? { shortPercent: 100 - short.remainingPercent! } : {}) };
       }) as DoorFacts['usage'];
       const caps: Record<string, number | null> = {};
       const pace: Record<string, { state: PaceOrderState; endMs: number | null; ratio: number | null }> = {};
@@ -414,8 +427,9 @@ export function liveDoorIo(stateRoot?: string, readRoot?: string): DoorIo {
       } catch { /* the default cap */ }
       try { for (const r of mix.livePacing(nowMs)?.rows ?? []) pace[toUsage(r.id)] = { state: r.state, endMs: r.endMs, ratio: r.pace }; } catch { /* unknown pace */ }
       const state = (() => { try { return rs.readRouterState(readRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot()); } catch { return { health: {}, alarms: {} }; } })();
+      const installedAtMs = newestInstallMs();
       return {
-        usage, ...(snap?.logins ? { logins: snap.logins } : {}), usageHost: thisHost(), caps, pace, defaultCapPct: routePolicy?.capPct ?? 100,
+        usage, ...(installedAtMs !== undefined ? { installedAtMs } : {}), ...(snap?.logins ? { logins: snap.logins } : {}), usageHost: thisHost(), caps, pace, defaultCapPct: routePolicy?.capPct ?? 100,
         veto: (c: BrainCandidate, host: string) => {
           const reverse = Object.entries(policy.providers).find(([, r]) => r.usage === c.provider)?.[0];
           const routeProvider = c.provider === 'codex' || reverse === 'openai-codex' ? 'codex' : c.provider;

@@ -5,8 +5,8 @@ import { projectMiniBoard } from '../../../apps/pwa/src/lib/mini-board-projectio
 import type { TaskCardEntry, TaskCardSection } from '../../../apps/pwa/src/lib/task-card-model.js';
 import { jsonResponse } from './json-response.js';
 
-export type BoardCardState = 'suggested' | 'approved' | 'building' | 'testing' | 'released' | 'failed';
-export type BoardCardApiState = 'proposed' | 'approved' | 'developing' | 'testing' | 'deployed' | 'failed';
+export type BoardCardState = 'suggested' | 'approved' | 'building' | 'testing' | 'released' | 'taken-down' | 'failed';
+export type BoardCardApiState = 'proposed' | 'approved' | 'developing' | 'testing' | 'deployed' | 'taken-down' | 'failed';
 
 export interface BoardCardAttachment {
   kind: 'diagram' | 'diagram-source' | 'pdf' | 'html';
@@ -62,6 +62,7 @@ export interface BoardCardResponse {
   runId?: string;
   resultUrl?: string;
   publicUrl?: string;
+  appSlug?: string;
   acceptanceId?: string;
   retryable?: boolean;
   attachments?: BoardCardAttachment[];
@@ -70,10 +71,10 @@ export interface BoardCardResponse {
 
 const CARD_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const STATE_SECTIONS: Record<BoardCardState, TaskCardSection> = {
-  suggested: 'intake', approved: 'landing', building: 'workspace', testing: 'release', released: 'release', failed: 'release',
+  suggested: 'intake', approved: 'landing', building: 'workspace', testing: 'release', released: 'release', 'taken-down': 'release', failed: 'release',
 };
 const API_STATES: Record<BoardCardState, BoardCardApiState> = {
-  suggested: 'proposed', approved: 'approved', building: 'developing', testing: 'testing', released: 'deployed', failed: 'failed',
+  suggested: 'proposed', approved: 'approved', building: 'developing', testing: 'testing', released: 'deployed', 'taken-down': 'taken-down', failed: 'failed',
 };
 
 function text(value: unknown): string | undefined {
@@ -106,7 +107,7 @@ function parseAttachments(value: unknown): BoardCardAttachment[] | undefined {
 
 function parseBoardCardEvent(value: unknown): BoardCardEvent | undefined {
   if (!isRecord(value) || value.type !== 'board.card' || !CARD_ID.test(text(value.cardId) ?? '')
-    || !text(value.memberId) || !['suggested', 'approved', 'building', 'testing', 'released', 'failed'].includes(String(value.state))
+    || !text(value.memberId) || !['suggested', 'approved', 'building', 'testing', 'released', 'taken-down', 'failed'].includes(String(value.state))
     || !text(value.title) || !text(value.at) || !Number.isFinite(Date.parse(String(value.at)))) return undefined;
   const attachments = value.attachments === undefined ? undefined : parseAttachments(value.attachments);
   if (value.attachments !== undefined && !attachments) return undefined;
@@ -202,6 +203,7 @@ function responseCards(events: readonly BoardCardEvent[]): BoardCardResponse[] {
       ...(runId ? { runId } : {}),
       ...(released && projectedCard.resultUrl ? { resultUrl: projectedCard.resultUrl } : {}),
       ...(publicUrl ? { publicUrl } : {}),
+      ...(latest.appSlug ? { appSlug: latest.appSlug } : {}),
       ...(attachments ? { attachments } : {}),
       ...(acceptanceId ? { acceptanceId } : {}),
       ...(latest.state === 'failed' && !acceptanceId && !cardEvents.some(event => ['building', 'testing', 'released'].includes(event.state)) ? { retryable: true } : {}),

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CONNECT-SAYS-ADDRESS-FAILED-C1
+    module: src/ux-sim/sim-world/supervisors/CONNECT-SAYS-ADDRESS-FAILED.ts
+  - id: CONNECT-SAYS-ADDRESS-FAILED-E1
+    module: src/ux-sim/sim-world/supervisors/CONNECT-SAYS-ADDRESS-FAILED.ts

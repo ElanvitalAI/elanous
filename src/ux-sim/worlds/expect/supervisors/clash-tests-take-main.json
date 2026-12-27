@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-TESTS-TAKE-MAIN": {
+      "expect": "green",
+      "reason": "In a test both sides rewrote, main's line of preparation stands when no brain can keep both: the branch's own tests stay and are green on the solved head, the line that went is said, a check or a product line is never settled this way",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

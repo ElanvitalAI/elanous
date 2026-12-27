@@ -23,6 +23,51 @@ const run = (e: Engine, w: GitWorld, pr: number, head: string, branch: string, e
   return e === 'sync' ? Promise.resolve(refreshSync(req)) : refresh({ ...req, llm: async () => { throw new Error('no LLM in this scene'); } });
 };
 
+test('an independently added identical file absorbed by main is not pushed after an LLM resolution', async () => {
+  const w = world({ 'src/conflict.ts': 'base();\n' });
+  const head = w.onBranch('pr', { 'src/shared.ts': 'shared();\n', 'src/conflict.ts': 'pr();\n' }, 'pr', 'main');
+  w.onMain({ 'src/shared.ts': 'shared();\n', 'src/conflict.ts': 'main();\n' });
+  let calls = 0; let pushes = 0;
+  const result = await refresh({ repo: w.land, pr: 47547, head, branch: 'pr', lockDir: w.lockDir,
+    gitFor: cwd => (args, opts) => { if (args[0] === 'push') pushes++; return gitAt(cwd)(args, opts); },
+    handBusyCheck: FREE, policy: POLICY, llm: async () => { calls++; return 'pr();\nmain();\n'; } });
+  expect(calls).toBe(1);
+  expect(pushes).toBe(0);
+  expect(result).toMatchObject({ result: 'conflict', ownChangeMoved: true });
+  expect('card' in result && result.card).toContain('the author merges main');
+  expect(w.remoteHead('pr')).toBe(head);
+});
+
+test('a blank line both the PR and main added does not block the push of a clean LLM resolution elsewhere', async () => {
+  const w = world({ 'src/list.ts': 'a();\nb();\nc();\n', 'src/t.ts': "const t = 'base';\n" });
+  const head = w.onBranch('pr', { 'src/list.ts': 'a();\nb();\n\nc();\n', 'src/t.ts': "const t = 'pr';\n" }, 'pr', 'main');
+  w.onMain({ 'src/list.ts': 'a();\nb();\n\nc();\n', 'src/t.ts': "const t = 'main';\n" });
+  let calls = 0; let pushes = 0;
+  const result = await refresh({ repo: w.land, pr: 47547, head, branch: 'pr', lockDir: w.lockDir,
+    gitFor: cwd => (args, opts) => { if (args[0] === 'push') pushes++; return gitAt(cwd)(args, opts); },
+    handBusyCheck: FREE, policy: POLICY, llm: async () => { calls++; return "const t = 'pr';\nconst t2 = 'main';\n"; } });
+  expect(calls).toBe(1);
+  expect(pushes).toBe(1);
+  expect(result).toMatchObject({ result: 'merged', pushed: true });
+  expect(w.remoteHead('pr')).not.toBe(head);
+  expect(w.show('pr', 'src/list.ts')).toBe('a();\nb();\n\nc();');
+  expect(w.show('pr', 'src/t.ts')).toBe("const t = 'pr';\nconst t2 = 'main';");
+});
+
+test('one surviving call cannot account for two PR additions in an LLM merge', async () => {
+  const w = world({ 'src/setup.ts': 'setupBase();\n' });
+  const head = w.onBranch('pr', { 'src/setup.ts': 'step();\nstep();\n' }, 'pr', 'main');
+  w.onMain({ 'src/setup.ts': 'setupMain();\n' });
+  let calls = 0;
+  const result = await refresh({ repo: w.land, pr: 47547, head, branch: 'pr', lockDir: w.lockDir,
+    handBusyCheck: FREE, policy: POLICY, llm: async () => { calls++; return 'step();\nsetupMain();\n'; } });
+  expect(calls).toBe(1);
+  expect(result).toMatchObject({ result: 'conflict', ownChangeMoved: true });
+  expect('card' in result && result.card).toContain('src/setup.ts:1: step();');
+  expect('card' in result && result.card).toContain('the author merges main');
+  expect(w.remoteHead('pr')).toBe(head);
+});
+
 describe('SUP-SMART-MERGE-ONE · mechanical resolution (both engines · seeds 1..5)', () => {
   for (const seed of SEEDS) for (const e of ENGINES) {
     test(`seed ${seed} ${e}: both sides append to the same list → merged, both entries kept, plain push`, async () => {

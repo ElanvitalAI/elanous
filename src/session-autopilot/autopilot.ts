@@ -487,18 +487,23 @@ export function createAutopilot(deps: AutopilotDeps) {
    * AUTOPILOT-DYNAMIC-GOAL-FEED — effective goal = open first-class > standing. Applied (goal · derived · one
    * `goal-derived` log · save · notify) only when it changed, autopilot is ON and no explicit hold is in force.
    */
+  const clearDerivedGoal = (reason: string): boolean => {
+    if (state.derived?.tier !== 'first-class') return false;
+    // The derived first-class goal closed and no standing goal replaces it: drop the stale goal and derived state.
+    const { derived: _d, goal: _g, ...rest } = state; state = rest;
+    log('goal-derived', { tier: 'none', source: 'none', goal: '', reason });
+    save();
+    return true;
+  };
   const applyDerived = (reason: string, logOver?: Record<string, unknown>): boolean => {
-    if (!state.on || state.stopped || state.paused?.hold) return false;
     const d = deriveEffectiveGoal(state.firstClass, undefined);
-    if (sameDerived(d, state.derived)) return false;
-    if (!d) {
-      if (state.derived?.tier !== 'first-class') return false;
-      // The last first-class closed and the seat has no standing goal: the closed directive is no longer the goal.
-      const { derived: _d, goal: _g, ...rest } = state; state = rest;
-      log('goal-derived', { tier: 'none', source: 'none', goal: '', reason });
-      save();
-      return true;
+    if (!state.on || state.stopped || state.paused?.hold) {
+      const stillOpen = state.derived?.tier === 'first-class'
+        && (state.firstClass ?? []).some((g) => sameDerived(deriveEffectiveGoal([g], undefined), state.derived));
+      return stillOpen ? false : clearDerivedGoal(reason);
     }
+    if (sameDerived(d, state.derived)) return false;
+    if (!d) return clearDerivedGoal(reason);
     const from = state.goal;
     state = { ...state, derived: d, goal: d.goal };
     log('goal-derived', { tier: d.tier, source: d.source, goal: d.goal, reason, ...(logOver ?? {}) });

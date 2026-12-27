@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TIMEOUT-KILL-AFTER-EVERYWHERE": {
+      "expect": "green",
+      "greenSince": "TIMEOUT-KILL-AFTER-EVERYWHERE",
+      "reason": "Partial evidence: maintenance commands in both modes use a kill grace; repository-wide coverage and resistant-child behavior are not yet checked."
+    }
+  }
+}

@@ -100,7 +100,7 @@ test('an approved request that cannot start for an hour gives way, and the run s
   const w = world(); w.outcome.fail = false;
   try {
     const run = w.busy(0);
-    w.ask(1, 'approved', { hosts: 'mshq aws8', expected_sha: 'a'.repeat(40) }); w.ask(2, 'automatic');
+    w.ask(1, 'approved', { hosts: 'mshq aws8', expected_sha: 'a'.repeat(40) }); w.ask(2, 'automatic', { actor: 'graph:rail-on-landing/GUARDIAN' });
     await w.tick(59); run.end();
     await w.tick(62);
     expect(w.runs).toEqual(['automatic']);

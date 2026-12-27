@@ -75,7 +75,7 @@ export function handStallCandidates(
     if (owners.length > 1) conflicts.set(seat, owners.map(r => String(r.address)));
     if (owners.length === 1) conflicts.delete(seat);
     if (conflicts.has(seat)) continue; // No fallback to the registry until a single holder is observed.
-    const row = owners.length === 1 ? owners[0] : (p.address && byAddress.get(p.address)) || tabs[0];
+    const row = owners.length === 1 ? owners[0] : tabs.find(r => r.address === p.address) ?? tabs[0];
     if (!row) continue; // not in this listing — no facts to classify from (the next tick reads it)
     const host = typeof row.host === 'string' && row.host ? row.host : p.host;
     candidates.push({ seat: up(p.id), ...(p.heartbeatAt != null ? { heartbeat: p.heartbeatAt } : {}), duplicateTabs: Math.max(0, tabs.length - 1), address: String(row.address), ...(host ? { host } : {}),

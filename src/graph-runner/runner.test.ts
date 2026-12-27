@@ -21,6 +21,7 @@ import { createGraphEventBus, publishNodeGraphEvent } from './graph-events.js';
 import { graphRunEventLedgerPath, readGraphRunEvents } from './graph-run-event-ledger.js';
 import { classifyGateShadow } from '../../scripts/release-loop/gate-triage-node.js';
 import { writeReleaseGraphFixture } from '../../test/helpers/release-graph-fixture.js';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -2928,7 +2929,7 @@ test('release-loop with no outgoing edge records the failed run exactly once', a
   const local = join(root, 'release-loop.yaml');
   writeReleaseGraphFixture(local, source);
   writeFileSync(join(root, 'recipes.yaml'), readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8'));
-  const run = await runGraph(local, { deps: { root, runBash: async () => ({ stdout: '{"outcome":"ok"}', stderr: '', exitCode: 0 }) } });
+  const run = await runGraph(local, { madeByUs: true, deps: { root, runBash: async () => ({ stdout: '{"outcome":"ok"}', stderr: '', exitCode: 0 }) } });
   expect(run.status).toBe('failed');
   expect(run.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown']);
   expect(readFailureInbox({}, root)).toEqual([{
@@ -2948,7 +2949,7 @@ test('a broken heal inbox does not replace either persisted release failure verd
     writeFileSync(join(root, 'recipes.yaml'), readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8'));
     mkdirSync(join(root, 'heal'));
     writeFileSync(join(root, 'heal', 'inbox.jsonl'), '{invalid-json}\n');
-    const result = await runGraph(graph, { runId: `broken-${branch}`, deps: { root, runBash: async () => ({
+    const result = await runGraph(graph, { madeByUs: true, runId: `broken-${branch}`, deps: { root, runBash: async () => ({
       stdout: branch === 'terminal' ? '{"outcome":"fail"}' : '{"outcome":"ok"}', stderr: '', exitCode: branch === 'terminal' ? 1 : 0,
     }) } });
     expect(result.status).toBe('failed');
@@ -3025,7 +3026,7 @@ test('loop named terminals preserve success and failure status', async () => {
   ];
   // Keep the executable mapping tied to the checked-in loop declarations.
   for (const graphId of ['default-loop', 'document-loop', 'operate-loop', 'research-loop']) {
-    const declared = parseYaml(readFileSync(join(import.meta.dir, `../../graphs/${graphId}.yaml`), 'utf8')).terminal_nodes as string[];
+    const declared = readGraphFile(join(import.meta.dir, `../../graphs/${graphId}.yaml`)).terminal_nodes as string[];
     const covered = cases.filter(item => item.graphId === graphId).map(item => item.terminal);
     expect(new Set(covered)).toEqual(new Set(declared));
   }
@@ -3047,7 +3048,7 @@ test('loop named terminals preserve success and failure status', async () => {
 
 test('checked-in research loop reaches landed in runner plan and failure parks at needs-human', async () => {
   const shippedPath = join(import.meta.dir, '../../graphs/research-loop.yaml');
-  const shipped = parseYaml(readFileSync(shippedPath, 'utf8')) as Record<string, unknown>;
+  const shipped = readGraphFile(shippedPath) as Record<string, unknown>;
   const root = mkdtempSync(join(tmpdir(), 'research-loop-runner-fixture-'));
   dirs.push(root);
   const graph = join(root, 'research-loop.yaml');

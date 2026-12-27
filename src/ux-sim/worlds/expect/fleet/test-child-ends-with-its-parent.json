@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/TEST-CHILD-ENDS-WITH-ITS-PARENT": {
+      "expect": "green",
+      "greenSince": "TEST-CHILD-ENDS-WITH-ITS-PARENT",
+      "reason": "Test-launched eln processes in their own test dir exit within 1 minute and log why when parent disappears; live parent, human/ops, and intentionally detached processes keep running."
+    }
+  }
+}

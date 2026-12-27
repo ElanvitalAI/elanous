@@ -117,7 +117,9 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
       railAllowed: () => true, readWorldFacts: () => mode === 'infra' || mode === 'slow'
         ? { ...facts, hosts: [...hosts, { ...hosts[0]!, host: 'controller', hq: true }] } : facts,
       afterHQ: (dir,id,pin,over) => probeAfterHQ(dir,id,pin,{ facts: early, device, sleep: async () => { room = true; await Bun.sleep(5); } },over),
-      out, installHost: async call => { if (mode === 'slow' && call.host === hosts[2]!.host) await slowInstall(); return { ok: true, installedSha: call.sha }; },
+      out, installHost: async call => { if (mode === 'slow' && call.host === hosts[2]!.host) await slowInstall();
+        const screenSha = call.sha; // The simulated machine built the screen for the installed revision.
+        return { ok: true, installedSha: call.sha, screenSha }; },
     }, { worldHosts: true, railDir: join(root,'rail'), pin: sha }),
     { sleep: async () => {}, facts, device, observed: done => { observing.push(done); }, incident: { stateRoot: root, policy: refuse ? { ...policy, clockMin: {} as typeof policy.clockMin } : policy,
       fanout: e => { cards.push(e.owner); } } });

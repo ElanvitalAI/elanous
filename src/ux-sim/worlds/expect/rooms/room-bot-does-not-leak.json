@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"rooms/ROOM-BOT-DOES-NOT-LEAK":{"expect":"green","greenSince":"ROOM-BOT-DOES-NOT-LEAK","reason":"Partial evidence: human-only bot routing and an empty-answer notice."}}}

@@ -37,10 +37,10 @@ export interface PregatePullHandlerDeps {
 }
 
 export function makePregatePullHandlers(deps: PregatePullHandlerDeps = {}): Pick<Required<BrainRelayDeps>, 'spotNotice' | 'pullPregateEnvelope' | 'uploadPregateReceipt'> {
-  const verifyPeerHost = async (peer: string, host: unknown, signal: AbortSignal): Promise<{ ok: true; host: string } | { ok: false; code: string; status: number }> => {
+  const verifyPeerHost = async (peer: string, host: unknown, signal: AbortSignal, requireOnline = false): Promise<{ ok: true; host: string } | { ok: false; code: string; status: number }> => {
     if (typeof host !== 'string' || !isValidPullHost(host)) return refuse('invalid-host', 400);
     const peers = await (deps.peers ?? readPeers)(signal);
-    if (!peers.some(p => p.hostName === host && p.ips.includes(peer))) return refuse('pregate-peer-mismatch', 403);
+    if (!peers.some(p => p.hostName === host && p.ips.includes(peer) && (!requireOnline || p.online))) return refuse('pregate-peer-mismatch', 403);
     const hosts = deps.hosts?.() ?? resourceFacts().hosts;
     if (!hosts.some(h => h.host === host && h.state === 'active' && h.hq !== true)) return refuse('pregate-peer-mismatch', 403);
     return { ok: true, host };
@@ -48,7 +48,7 @@ export function makePregatePullHandlers(deps: PregatePullHandlerDeps = {}): Pick
 
   return {
     async spotNotice(peer, body, signal, own) {
-      const checked = await verifyPeerHost(peer, body.host, signal);
+      const checked = await verifyPeerHost(peer, body.host, signal, true);
       if (!checked.ok) return checked;
       const { isSpotFact } = await import('../../kit/resource-facts/spot-fact.js');
       if (!(deps.hosts?.() ?? resourceFacts().hosts).some(h => h.host === checked.host && isSpotFact(h))) return refuse('not-spot', 403);

@@ -2140,7 +2140,7 @@ export function createElsCore(deps: ElsCoreDeps) {
      * `close`: stop the pane's PTY (if live) and remove the pane — and its tab when it was the tab's last pane — from
      * the journal. The workspace stays (close it with `closeWorkspace`). A failed save is reported; memory keeps the change.
      */
-    closeDuplicate(ref: string, guard: { keep: string; seat: string; idleMs: number }): ElsResult {
+    closeDuplicate(ref: string, guard: { keep: string; seat: string; idleMs: number; remoteKeep?: boolean }): ElsResult {
       // The cached foreground and screen do not prove a silent process is idle at
       // termination time. Defer automatic closure until a fresh process/activity
       // observation can establish that no work is running.

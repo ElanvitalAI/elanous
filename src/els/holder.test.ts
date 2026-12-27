@@ -123,6 +123,10 @@ test('holder: owns the pane PTY behind a 0700 socket — meta, ping, snapshot, i
   const meta = loadHolderMeta(holderMetaPath(root, 'lit-hold-1'));
   expect(meta?.ptyId).toBe(holder.meta.ptyId);
   expect(meta?.cols).toBe(LIT_COLS);
+  expect(meta?.holderPid).toBe(process.pid);
+  expect(typeof meta?.holderStartedAt).toBe('number');
+  expect(meta?.holderStartedAt).toBeLessThanOrEqual(Date.now());
+  expect(meta?.holderSourceHead === null || /^[0-9a-f]{40}$/u.test(meta?.holderSourceHead ?? '')).toBe(true);
   expect(statSync(holderSocketPath(root, 'lit-hold-1')).mode & LIT_MODE_MASK).toBe(LIT_SOCKET_MODE);
 
   const client = holderClient(await connectHolder(holderSocketPath(root, 'lit-hold-1'), LIT_WAIT_MS));

@@ -407,7 +407,9 @@ describe('daemon prompt surface wiring', () => {
     const opts = { noAuth: true, history: new DaemonSessionHistory(), eventBus: new NexusEventBus() };
     for (const kind of ['pwa', 'terminal'] as const) {
       expect((await handlePromptPost(request('/v1/prompt', kind), opts)).status).toBe(200);
-      expect((await handlePromptStreamPost(request('/v1/prompt/stream', kind), opts)).status).toBe(200);
+      const stream = await handlePromptStreamPost(request('/v1/prompt/stream', kind), opts);
+      expect(stream.status).toBe(200);
+      await stream.text(); // the turn starts after the stream has opened
     }
     expect(surfaces).toEqual(['pwa', 'pwa', 'tui', 'tui']);
   });

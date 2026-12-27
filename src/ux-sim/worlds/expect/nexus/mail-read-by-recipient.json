@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAIL-READ-BY-RECIPIENT": {
+      "expect": "green",
+      "reason": "Reading one seat's mail uses recipient indexes without walking other seats' mail or receipts, preserves direct/everyone/group/own/seen delivery, and keeps the daemon responsive across 30 concurrent streams on a large mailbox.",
+      "greenSince": "2026-12-25 SCENE-WRITE-MAIL-READ-BY-RECIPIENT"
+    }
+  }
+}

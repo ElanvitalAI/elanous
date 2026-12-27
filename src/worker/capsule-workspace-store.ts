@@ -190,7 +190,8 @@ export function openWorkspaceStore(stateRoot = elanousStateRoot(), mountPorts?: 
 
       const dir = join(root, 'salvage', workspaceSalvageId(row.path)); mkdirSync(dir, { recursive: true });
       if (meta.upper && meta.lower && meta.baseSha) {
-        const commit = meta.head ?? new CapsuleView(meta.lower, meta.upper).commit(r.repo, meta.baseSha, 'Salvage capsule overlay');
+        const commit = meta.head ?? new CapsuleView(meta.lower, meta.upper).commitWithPatch(r.repo, meta.baseSha, 'Salvage capsule overlay', undefined, true).commit;
+        if (!commit) return;
         git(r.repo, ['update-ref', `refs/heads/capsule-salvage/${workspaceSalvageId(row.path)}`, commit]);
         meta.head = commit; put(meta); // A retry after unmount must not reinterpret the empty mountpoint as deletions.
         return;
@@ -213,6 +214,8 @@ export function openWorkspaceStore(stateRoot = elanousStateRoot(), mountPorts?: 
         } finally { rmSync(scratch, { recursive: true, force: true }); }
       } else {
         if (realpathSync(git(row.path, ['rev-parse', '--show-toplevel']).trim()) !== realpathSync(row.path)) throw Error('Unrecognized workspace; retained');
+        // Ignored work is not included in the worktree diff; keep the checkout rather than lose it.
+        if (git(row.path, ['status', '--porcelain', '--ignored=matching', '-z']).split('\0').some(line => line.startsWith('!! '))) throw Error('Ignored files in workspace; retained');
         // An orphan has no launch SHA: retain its entire reachable history, then use the existing diff format.
         if (!meta.baseSha) git(row.path, ['bundle', 'create', join(dir, 'commits.bundle'), 'HEAD']);
         salvageCapsuleWorktree({ worktree: row.path, salvageDir: dir, baseSha: meta.baseSha ?? git(row.path, ['rev-parse', 'HEAD']).trim() }, git);
@@ -240,7 +243,7 @@ export function openWorkspaceStore(stateRoot = elanousStateRoot(), mountPorts?: 
       }
       const marker = (row as Row).autopsyMarker;
       if (marker && lstatSync(marker, { throwIfNoEntry: false })) renameSync(marker, join(dirname(marker), 'autopsy-swept.json'));
-      db.query('DELETE FROM rows WHERE path=?').run(row.path);
+      db.transaction(() => { event(row.path, 'removed', 'Workspace removed by cleanup'); db.query('DELETE FROM rows WHERE path=?').run(row.path); })();
     },
     refusal: (path, reason) => event(path, 'refusal', reason),
     prescription: reason => {

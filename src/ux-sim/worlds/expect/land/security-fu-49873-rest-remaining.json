@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SECURITY-FU-49873-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Rejected, unsubmitted and unknown changes preserve the saved password; unsupported vaults refuse and existing rotation and denial remain green. See docs/security/SECURITY-FU-49873-review.md."
+    }
+  }
+}

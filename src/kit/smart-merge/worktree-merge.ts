@@ -18,6 +18,7 @@ import {
   type LlmResolve,
 } from './conflict-ladder.js';
 import { validSyntax } from './syntax-check.js';
+import { exportListRefusal } from './export-list-refs.js';
 
 export type WorktreeMergeStatus =
   | 'up-to-date'
@@ -154,6 +155,14 @@ export async function resolveStoppedWorktree(
     return failConflict(leftover[0], 'unmerged paths remain after ladder');
   }
 
+  const ours = git(['rev-parse', 'HEAD']);
+  const main = git(['rev-parse', 'MERGE_HEAD']);
+  const tree = git(['write-tree']);
+  const base = git(['merge-base', 'HEAD', 'MERGE_HEAD']);
+  if ([ours, main, tree, base].some(r => r.status !== 0)) return failConflict(undefined, 'Export-list inputs unreadable — nothing pushed', true);
+  const card = exportListRefusal(git, base.stdout.trim(), ours.stdout.trim(), main.stdout.trim(), tree.stdout.trim());
+  if (card) return failConflict(undefined, card, true);
+
   // Never poison shared rr-cache with unverified structural/LLM resolutions.
   forgetOwnResolutions(git);
   const identity = opts.identityArgs ?? SMART_MERGE_IDENTITY;
@@ -184,10 +193,16 @@ export async function mergeWorktreeThroughKit(
   if (isAncestor(git, targetRef, 'HEAD')) {
     return { status: 'up-to-date', resolvedFiles: [] };
   }
+  const ours = git(['rev-parse', 'HEAD']);
+  const main = git(['rev-parse', targetRef]);
+  const base = git(['merge-base', 'HEAD', targetRef]);
+  if ([ours, main, base].some(r => r.status !== 0)) return { status: 'error', resolvedFiles: [], errorStep: 'export-list', errorDetail: 'Export-list inputs unreadable — nothing pushed' };
   const identity = opts.identityArgs ?? SMART_MERGE_IDENTITY;
   const extra = opts.mergeArgs ?? ['--no-edit'];
   const merge = git([...identity, ...RERERE_ARGS, 'merge', ...extra, targetRef]);
   if (merge.status === 0) {
+    const card = exportListRefusal(git, base.stdout.trim(), ours.stdout.trim(), main.stdout.trim(), 'HEAD');
+    if (card) return { status: 'conflict-unresolved', resolvedFiles: [], reason: card, guardTripped: true };
     return { status: 'merged', resolvedFiles: [] };
   }
   const unresolved = unmergedPaths(git);

@@ -3,6 +3,8 @@
 // sparkline/bar · gauge · badge · button · input · canvas · log · slot), schema linter
 // (`lintUiPrimitives`), and pure terminal renderers (`renderPrimitiveNode`) for els.
 import type { WidgetSpec } from '../ui/declarative/spec.js';
+import { readChart, type ChartRead } from '../ui/chart-spec.js';
+import { renderChartRows } from './chart-render.js';
 
 export const UI_PRIMITIVE_FAMILIES = [
   'text',
@@ -29,6 +31,7 @@ export const UI_PRIMITIVE_TYPES = [
   'list',
   'sparkline',
   'bar',
+  'chart',
   'gauge',
   'badge',
   'button',
@@ -99,6 +102,9 @@ export function lintUiPrimitives(
       if (!Array.isArray(cfg.values)) {
         issues.push({ path: `${path}.config.values`, code: 'invalid-config', message: `${node.type}.values must be a number array` });
       }
+    } else if (node.type === 'chart') {
+      const read = chartOfConfig(cfg);
+      if (!read.ok) issues.push({ path: `${path}.config`, code: 'invalid-config', message: `chart: ${read.reason}` });
     } else if (node.type === 'canvas') {
       if (!Array.isArray(cfg.nodes)) {
         issues.push({ path: `${path}.config.nodes`, code: 'invalid-config', message: 'canvas.nodes must be an array' });
@@ -203,6 +209,16 @@ function splitSizes(total: number, count: number, flex?: readonly number[]): num
   return sizes;
 }
 
+/** The `config` of a `chart` node as chart@1: `bind` and `when` are the screen's own words, and data that has not
+ *  arrived yet (a bound node without values, or an empty list) is an empty chart, not a wrong one. */
+function chartOfConfig(config: Readonly<Record<string, unknown>>): ChartRead {
+  const { bind, when: _when, ...own } = config;
+  const rest: Record<string, unknown> = { ...own };
+  if (typeof bind === 'string' && rest.values === undefined && rest.series === undefined) rest.values = [];
+  if (Array.isArray(rest.values) && rest.values.length === 0) delete rest.x;
+  return readChart(rest);
+}
+
 /** Render one primitive WidgetSpec node into an exact `size.h × size.w` plain text matrix. */
 export function renderPrimitiveNode(
   node: WidgetSpec,
@@ -281,6 +297,11 @@ export function renderPrimitiveNode(
         return `${name} ${'▓'.repeat(fill)} ${v}`;
       });
       return normalizeRows(rows, w, h);
+    }
+
+    case 'chart': {
+      const read = chartOfConfig(cfg);
+      return normalizeRows(read.ok ? renderChartRows(read.chart, { w, h }) : [`chart: ${read.reason}`], w, h);
     }
 
     case 'list': {

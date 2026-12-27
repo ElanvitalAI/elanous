@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-52273-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LAND-REPAIR-52273-REST-REMAINING",
+      "reason": "The scene retains the graph concurrency proof and exercises cut reading and retirement recovery; real-server timing remains unmeasured."
+    }
+  }
+}

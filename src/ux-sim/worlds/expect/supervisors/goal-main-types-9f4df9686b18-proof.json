@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-9F4DF9686B18-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-9F4DF9686B18: all 5 desktop sim-world test SimWorldScenarioContext fixtures provide explicit readProduct without forbidden type escapes and pass TypeScript typechecking with zero diagnostics.",
+      "productFiles": [
+        "tsconfig.json"
+      ]
+    }
+  }
+}

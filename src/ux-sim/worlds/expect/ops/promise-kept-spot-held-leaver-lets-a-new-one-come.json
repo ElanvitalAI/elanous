@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PROMISE-KEPT-SPOT-HELD-LEAVER-LETS-A-NEW-ONE-COME": {
+      "expect": "green",
+      "reason": "Explicitly discarded fixtures are left out; a short real repository with a relative origin is preserved or blocks retirement. An unknown address holds the machine with its reason, and one held for half an hour is raised by name.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

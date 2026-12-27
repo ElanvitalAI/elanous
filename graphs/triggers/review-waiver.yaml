@@ -3,24 +3,26 @@
 # Now: its own trigger · FAIL-reviewed PRs only (collect prefilter) · its own lock · the land tick reads its result
 # (src/land-graph/review-waiver-tick.ts). Cadence = graphs/policies/review-waiver-delegation.yaml run.tick_every_min (max_wait_min
 # mirrors it · contract test in src/land-graph/review-waiver-tick.test.ts). No shadow mode.
-graph_id: review-waiver
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: review-waiver
+  version: 1.0.0
+  layer: flow
+  purpose: 리뷰 면제 틱 — FAIL 리뷰 PR 만 · 위임 자동 면제 · 보안 4종 = 카드 · 근거 없으면 AI 근거 초안 뒤 정책 시간 후 면제 (owner train-manager)
+cap: L3
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: 리뷰 면제 틱 — FAIL 리뷰 PR 만 · 위임 자동 면제 · 보안 4종 = 카드 · 근거 없으면 AI 근거 초안 뒤 정책 시간 후 면제 (owner train-manager)
   root: 판정국
   managed_by: trigger-registry
   description: >-
-    Runs graphs/land/review-waiver.yaml once (eln land review-waiver tick): collect (only PRs with a FAIL in the review ledger) →
-    settle decision-card answers → judge each FAIL against the standing delegation (auto-waive · AI-drafted rationale when none ·
-    owner repair · security-4 card) → digest. Wakes on a new review result or pregate receipt, and every run.tick_every_min at the
-    latest (rationale comments live on GitHub, so the clock is the floor). Done-when = land-graph/review-waiver-tick.json
-    rewritten. The land tick only reads it (inline fallback while stale · run.land_tick_fallback).
+    Runs graphs/land/review-waiver.yaml once (eln land review-waiver tick): collect (only PRs with a FAIL in the review ledger) → settle decision-card answers → judge each FAIL against the standing delegation (auto-waive · AI-drafted rationale when none · owner repair · security-4 card) → digest. Wakes on a new review result or pregate receipt, and every run.tick_every_min at the latest (rationale comments live on GitHub, so the clock is the floor). Done-when = land-graph/review-waiver-tick.json rewritten. The land tick only reads it (and starts it while stale · run.land_tick_fallback).
   owner: TC # org duty «landing» — failure cards (goal deadline) go here
   trigger:
     condition:
-      predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/stage-ledger/review.jsonl' }, { file: '{seatState}/RES/evidence/PREGATE-GREEN' }] }
+      predicate: { kind: state-changed, parts: [ { file: '{stateRoot}/stage-ledger/review.jsonl' }, { file: '{seatState}/RES/evidence/PREGATE-GREEN' } ] }
       # TRIGGER-CADENCE-FITS (12-22): one run takes 8.4 min (median) · 1/5 asked for 2 of the 6 tick slots and really ran every 60 min
       cooldown_min: 15
       max_wait_min: 15
@@ -31,12 +33,12 @@ loop:
   failure:
     goal_deadline_min: 25
     max_attempts: 2
-    backoff_sec: [60]
-entry_node: tick
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - { node_id: tick, kind: agent, recipe: 'cmd:review-waiver-tick', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: tick, type: agent, recipe: 'cmd:review-waiver-tick', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

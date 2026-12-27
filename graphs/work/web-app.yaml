@@ -1,20 +1,25 @@
 # T1 web-app work graph: launched via graph-run through web-app@1 unit (no direct harness-say fallback).
-graph_id: work-web-app
-version: 1 # Source: graphs/work/code-pr.yaml work graph declaration
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: work-web-app
+  version: 1.0.0 # Source: graphs/work/code-pr.yaml work graph declaration
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 launcher: graph-run
-entry_node: compose-web-app
-terminal_nodes: [done, needs-human, failed]
+entry: compose-web-app
+terminal: [ done, needs-human, failed ]
 nodes:
-  - node_id: compose-web-app
-    kind: subgraph
-    recipe: none
+  - id: compose-web-app
+    type: subgraph
     max_visits: 1 # Source: graphs/work/code-pr.yaml work graph declaration
     call: web-app@1
     budget: { inner_steps: 20 } # Source: graphs/work/code-pr.yaml subgraph budget
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 } # Source: graphs/work/code-pr.yaml terminal node declaration
-  - { node_id: needs-human, kind: gate, recipe: none, max_visits: 1 } # Source: graphs/work/code-pr.yaml terminal node declaration
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 } # Source: graphs/work/code-pr.yaml terminal node declaration
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
+  - { id: done, type: gate, max_visits: 1 } # Source: graphs/work/code-pr.yaml terminal node declaration
+  - { id: needs-human, type: gate, max_visits: 1 } # Source: graphs/work/code-pr.yaml terminal node declaration
+  - { id: failed, type: gate, max_visits: 1 } # Source: graphs/work/code-pr.yaml terminal node declaration
 edges:
   - from: compose-web-app
     on: outcome

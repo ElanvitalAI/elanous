@@ -7,6 +7,8 @@
 
 /** One approval to drive. */
 export interface OAuthRequest {
+  /** Internal browser space selected by the verified caller; never model-facing. */
+  readonly spaceMember?: string;
   readonly remoteHost?: string;
   /** Internal cancellation; never accepted from bridge arguments. */
   readonly signal?: AbortSignal;
@@ -46,6 +48,7 @@ export function parseOAuthRequest(args: Record<string, unknown>, defaults: { max
   if (callbackHosts.length === 0) return { refused: 'callbackHosts must name the loopback host(s) the sign-in comes back to' };
   const steps = typeof args.maxSteps === 'number' && Number.isFinite(args.maxSteps) ? Math.max(1, Math.min(40, Math.floor(args.maxSteps))) : defaults.maxSteps;
   return {
+    ...(typeof args.spaceMember === 'string' && args.spaceMember ? { spaceMember: args.spaceMember } : {}),
     url,
     remoteHost: typeof args.remoteHost === 'string' ? args.remoteHost : undefined,
     callbackHosts,

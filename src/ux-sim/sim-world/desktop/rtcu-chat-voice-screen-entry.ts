@@ -39,6 +39,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         } },
       });
       const chat: string[] = [];
+      const typedChat: string[] = [];
       const daemon = { client: { listSeatRequests: async () => ({ items: [], seats: [] }) } as never,
         config: { baseUrl: '', token: '', provider: '' }, sessionId: '', setSessionId() {}, setConfig() {} };
       await act(async () => {
@@ -56,6 +57,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(chat, []);
       assert.equal(tree!.root.findByType('textarea').props.value, '');
       ctx.recorder.event('chat.composer.voice', { runs: 1, cards: cards.length });
+      // Exercise the typed submitText branch with the real fake-brain gate, rather than
+      // calling submit on the gate directly. Keep it separate from the legacy checks below.
+      const { harness } = await import('./rtcu-chat-voice-screen.js');
+      const typed = harness(join(ctx.universeRoot, 'composer-typed'), ctx.seed);
+      await act(async () => { tree!.unmount(); });
+      await act(async () => {
+        tree = create(createElement(DaemonContext.Provider, { value: daemon },
+          createElement(ChatInput, { screenGate: typed.gate, onSubmit: (text: string) => { typedChat.push(text); } })));
+      });
+      await act(async () => {
+        tree!.root.findByType('textarea').props.onChange({ target: { value: ':screen Pages: make the cover title bold' } });
+      });
+      await act(async () => {
+        tree!.root.findByType('textarea').props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+        for (let i = 0; i < 50 && !typed.events.some(event => event.type === 'card'); i++) await new Promise(resolve => setTimeout(resolve, 5));
+      });
+      if (typed.runs() !== 1) {
+        const reason = `typed composer: expected one background run, observed ${typed.runs()}; chat=${JSON.stringify(chat)}`;
+        const detail = `${reason}; typedChat=${JSON.stringify(typedChat)}`;
+        return simWorldFailure(detail, detail);
+      }
+      assert.deepEqual(typed.events.map(event => event.type), ['disclosure', 'thinking', 'card']);
+      assert.equal(typed.instructions.length, 1);
+      assert.equal(typed.instructions[0]?.app, 'Pages');
+      assert.equal(typed.instructions[0]?.say, 'make the cover title bold');
+      assert.equal(typed.executed.join('|'), 'click 12 34');
+      assert.deepEqual(typedChat, []);
+      assert.deepEqual(chat, []);
+      assert.equal(tree!.root.findByType('textarea').props.value, '');
+      ctx.recorder.event('chat.composer.typed', { runs: typed.runs(), cards: typed.events.filter(event => event.type === 'card').length });
       // The existing gate scene exercises typed input, consent, irreversible confirmation,
       // local STT fallback, overlay, and the two-Escape stop against the real gate.
       const result = await gateScene[0]!.run({ ...ctx, universeRoot: join(ctx.universeRoot, 'gate-cases') });

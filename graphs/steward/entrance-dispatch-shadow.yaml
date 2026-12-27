@@ -1,21 +1,26 @@
-graph_id: steward-entrance-dispatch-shadow
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: steward-entrance-dispatch-shadow
+  version: 1.0.0
+  layer: flow
+  purpose: TA 디스패처 그림자 판정
+cap: L3
 loop:
   title: TA 디스패처 그림자 판정
   trigger:
     cron: '*/5 * * * *'
-version: 1
-entry_node: entrance-dispatch-shadow
-terminal_nodes: [done, failed]
+entry: entrance-dispatch-shadow
+terminal: [ done, failed ]
 nodes:
-  - node_id: entrance-dispatch-shadow
-    kind: agent
+  - id: entrance-dispatch-shadow
+    type: agent
     recipe: cmd:steward-entrance-dispatch-shadow
     max_visits: 1
-  - node_id: done
-    kind: gate
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
+  - id: failed
+    type: gate
     max_visits: 1
 edges:
   - from: entrance-dispatch-shadow

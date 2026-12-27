@@ -9,6 +9,9 @@
 
 import type { ActsPolicy } from './acts.js';
 
+export { verifyHandsOffNoClaudeDay } from './hands-off.js';
+export type { HandsOffEvidence, HandsOffHour, HandsOffOwnerResponse, HandsOffPullRequest, HandsOffReport, HandsOffVerification } from './hands-off.js';
+
 export const MINUTE = 60_000;
 
 /** want = a KPI's own want instead of a literal: `<kpi>` = the liaison-map kpi_tree row · `<agent>/<kpi>` = that loop agent's
@@ -44,11 +47,11 @@ export interface SelectionSignal {
   throughput_direct?: boolean;
   landing_impact?: LandingImpact;
 }
-export interface Signal extends SelectionSignal { id: string; stage: string; domain: string; all: Condition[]; action: string; capacity?: boolean }
+export interface Signal extends SelectionSignal { id: string; stage: string; domain: string; all: Condition[]; action: string; capacity?: boolean; own_rx?: boolean }
 export interface SourceSpec { kind: 'cli' | 'file' | 'last' | 'jsonl' | 'mtime'; argv?: string[]; path?: string }
 export interface CouncilPolicy {
   meeting: { every_min: number; due_min: number; improve_ratio: number; hold_when_improving: number; autopsy_after_steps: number;
-    unmeasured_notice_to: string; source_timeout_ms: number; tail_bytes: number;
+    unmeasured_escalate_after?: number; unmeasured_notice_to: string; source_timeout_ms: number; tail_bytes: number;
     /** COUNCIL-MUST-DECIDE: the same front red this many meetings in a row forces one chair line (owner · action · due). */
     same_red_decide: number; chair: string; undecided_to: string;
     /** SAME-ORDER-ONCE-A-DAY: hours an order without a result is not sent again · the share that counts as better. Absent = off. */
@@ -94,6 +97,8 @@ export function parseCouncilPolicy(doc: unknown, rnrDomains?: ReadonlySet<string
   if (m.same_red_decide === undefined) m.same_red_decide = 2;
   else if (typeof m.same_red_decide !== 'number' || !Number.isInteger(m.same_red_decide) || (m.same_red_decide as number) < 2)
     errors.push('meeting.same_red_decide must be an integer ≥ 2');
+  if (m.unmeasured_escalate_after !== undefined && (typeof m.unmeasured_escalate_after !== 'number' || !Number.isInteger(m.unmeasured_escalate_after) || (m.unmeasured_escalate_after as number) < 1))
+    errors.push('meeting.unmeasured_escalate_after must be an integer ≥ 1');
   if (m.same_order !== undefined && !(isObj(m.same_order) && [m.same_order.bar_h, m.same_order.better_ratio].every(v => typeof v === 'number' && Number.isFinite(v) && v > 0)))
     errors.push('meeting.same_order needs bar_h and better_ratio > 0');
   if (m.chair === undefined) m.chair = 'TC';
@@ -120,6 +125,7 @@ export function parseCouncilPolicy(doc: unknown, rnrDomains?: ReadonlySet<string
     if (!Array.isArray(s?.all) || !s.all.length) errors.push(`signal ${s?.id}: all needs a condition`);
     if (s?.binding_when !== undefined && !Array.isArray(s.binding_when)) errors.push(`signal ${s.id}: binding_when must be a list`);
     if (s?.throughput_direct !== undefined && typeof s.throughput_direct !== 'boolean') errors.push(`signal ${s.id}: throughput_direct must be boolean`);
+    if (s?.own_rx !== undefined && typeof s.own_rx !== 'boolean') errors.push(`signal ${s.id}: own_rx must be boolean`);
     const impact = s?.landing_impact;
     if (impact && (!Array.isArray(impact.blocked) || !impact.blocked.length || !Number.isFinite(impact.weight) || impact.weight <= 0
       || (impact.decline && (!Number.isFinite(impact.decline.weight) || impact.decline.weight < 0))
@@ -395,19 +401,22 @@ export function frontRed(table: readonly StageRow[]): StageRow | null {
 export interface CouncilRx {
   id: string; stage: string; signal: string; domain: string; owner: string; action: string;
   step: number; holder: string; holds: number; opened: string; due: string; depth0: number | null; depthLast: number | null;
-  status: 'open' | 'verified'; autopsied?: boolean; history: { at: string; event: string; to?: string; depth?: number | null }[];
+  status: 'open' | 'verified' | 'escalated'; autopsied?: boolean; history: { at: string; event: string; to?: string; depth?: number | null }[];
 }
 export interface CouncilState { rx: CouncilRx[]; notices: Record<string, string> }
 
-export interface LadderAction { kind: 'mail' | 'op-card'; to: string; rx: string; body: string; key: string }
+export interface LadderAction { kind: 'mail' | 'nudge' | 'op-card' | 'joint-p0'; to: string; rx: string; body: string; key: string }
 
-/** Re-measure every open Rx that is due: green → verified · closed its gap by improve_ratio (and holds left) → hold · else step up. */
-export function reviewRx(state: CouncilState, p: CouncilPolicy, verdicts: readonly SignalVerdict[], now: number): { state: CouncilState; actions: LadderAction[]; autopsy: string[] } {
+/** Re-measure every open Rx that is due: green → verified · closed its gap by improve_ratio (and holds left) → hold ·
+ *  still red or unmeasured ×2 → climb owner → COS (nudge owner ⊕ deputy) → OP card → DIRECTOR (joint ledger P0). */
+export function reviewRx(state: CouncilState, p: CouncilPolicy, verdicts: readonly SignalVerdict[], now: number,
+  deputies?: Readonly<Record<string, string>>, resolve?: ActingBodyResolve): { state: CouncilState; actions: LadderAction[]; autopsy: string[] } {
   const actions: LadderAction[] = [];
   const autopsy: string[] = [];
   const at = new Date(now).toISOString();
+  const unmeasuredThreshold = p.meeting.unmeasured_escalate_after ?? 2;
   const rx = state.rx.map(r => {
-    if (r.status !== 'open' || Date.parse(r.due) > now) return r;
+    if ((r.status !== 'open' && r.status !== 'escalated') || Date.parse(r.due) > now) return r;
     const v = verdicts.find(x => x.id === r.signal);
     const next: CouncilRx = { ...r, history: [...r.history], depthLast: v?.depth ?? r.depthLast };
     const red = v?.binding?.length === 0 && v.red !== false ? (v.bindingUnmeasured ? null : false) : v?.red;
@@ -416,28 +425,66 @@ export function reviewRx(state: CouncilState, p: CouncilPolicy, verdicts: readon
       next.history.push({ at, event: 'verified', depth: v?.depth });
       return next;
     }
-    if (red == null || !v) {
-      next.history.push({ at, event: 'unmeasured' });
+    if (r.status === 'escalated') {
       next.due = new Date(now + p.meeting.due_min * MINUTE).toISOString();
       return next;
     }
-    const base = r.depthLast ?? r.depth0;
-    const improved = base !== null && v.depth !== null && base > 0 && (base - v.depth) / base >= p.meeting.improve_ratio;
-    next.due = new Date(now + p.meeting.due_min * MINUTE).toISOString();
-    if (improved && r.holds < p.meeting.hold_when_improving) {
-      next.holds = r.holds + 1;
-      next.history.push({ at, event: 'hold', depth: v.depth });
+    if (red == null || !v) {
+      let streak = 1;
+      for (let i = r.history.length - 1; i >= 0 && r.history[i]!.event === 'unmeasured'; i--) streak++;
+      next.history.push({ at, event: 'unmeasured' });
+      next.due = new Date(now + p.meeting.due_min * MINUTE).toISOString();
+      if (streak < unmeasuredThreshold) return next;
+    } else {
+      const base = r.depthLast ?? r.depth0;
+      const improved = base !== null && v.depth !== null && base > 0 && (base - v.depth) / base >= p.meeting.improve_ratio;
+      next.due = new Date(now + p.meeting.due_min * MINUTE).toISOString();
+      if (improved && r.holds < p.meeting.hold_when_improving) {
+        next.holds = r.holds + 1;
+        next.history.push({ at, event: 'hold', depth: v.depth });
+        return next;
+      }
+    }
+    // A deadline must not hand work to an idle council seat. Re-resolve the
+    // accountable owner before climbing: the resolver excludes the council
+    // ladder seats, and a proxy result falls through to the existing OP card.
+    const body = resolve?.(r.owner);
+    if (body && !body.proxy && body.body && body.body !== r.holder && !p.ladder.slice(1).includes(body.body)) {
+      next.holder = body.body; next.holds = 0;
+      next.history.push({ at, event: 'handoff', to: body.body, depth: v?.depth ?? null });
+      actions.push({ kind: 'mail', to: body.body, rx: r.id,
+        body: `[COS pipeline council · handoff] ${r.signal}: ${r.action}\nDue: ${next.due}\n${body.why ?? ''}`,
+        key: `council:handoff:${r.id}:${body.body}` });
       return next;
     }
-    const step = Math.min(r.step + 1, p.ladder.length - 1);
+    const base = r.depthLast ?? r.depth0;
+    // If body resolution is available, COS is a coordinator rather than an
+    // executable handoff. A spent or unavailable body proceeds to the OP card.
+    let step = Math.min(r.step + 1, p.ladder.length - 1);
+    if (resolve && p.ladder[step] === 'COS' && step < p.ladder.length - 1) step++;
     const holder = p.ladder[step] === 'owner' ? r.owner : p.ladder[step]!;
     if (step !== r.step) {
       next.step = step; next.holder = holder; next.holds = 0;
-      next.history.push({ at, event: 'step', to: holder, depth: v.depth });
-      const body = `[COS 파이프라인 회의 · 상향 ${step}/${p.ladder.length - 1}] ${r.stage} 단계 ${r.signal} 가 처방 뒤에도 줄지 않았다 (깊이 ${base ?? '?'} → ${v.depth ?? '?'})\n주인 ${r.owner} · 처방 ${r.action}\n기한 ${next.due} · 검증 ${r.signal} 빨강 해소`;
-      actions.push({ kind: holder === 'OP' ? 'op-card' : 'mail', to: holder, rx: r.id, body, key: `council:step:${r.id}:${step}` });
+      next.history.push({ at, event: 'step', to: holder, depth: v?.depth ?? null });
+      const body = `[COS 파이프라인 회의 · 상향 ${step}/${p.ladder.length - 1}] ${r.stage} 단계 ${r.signal} 가 처방 뒤에도 줄지 않았다 (깊이 ${base ?? '?'} → ${v?.depth ?? '?'})\n주인 ${r.owner} · 처방 ${r.action}\n기한 ${next.due} · 검증 ${r.signal} 빨강 해소`;
+      if (holder === 'COS') {
+        actions.push({ kind: 'mail', to: 'COS', rx: r.id, body, key: `council:step:${r.id}:${step}` });
+        actions.push({ kind: 'nudge', to: r.owner, rx: r.id, body: `[COS 재촉] ${r.stage} 단계 ${r.signal} 기한 경과 — 주인 ${r.owner} 이행 요청\n처방 ${r.action}\n기한 ${next.due}`, key: `council:nudge:${r.id}:owner` });
+        const deputy = deputies?.[r.owner];
+        if (deputy && deputy !== r.owner && deputy !== 'COS') {
+          actions.push({ kind: 'nudge', to: deputy, rx: r.id, body: `[COS 대행 재촉] ${r.stage} 단계 ${r.signal} 기한 경과 — ${r.owner} 대행 ${deputy}\n처방 ${r.action}\n기한 ${next.due}`, key: `council:nudge:${r.id}:deputy` });
+        }
+      } else if (holder === 'OP') {
+        actions.push({ kind: 'op-card', to: 'OP', rx: r.id, body, key: `council:step:${r.id}:${step}` });
+      } else if (holder === 'DIRECTOR') {
+        next.status = 'escalated';
+        actions.push({ kind: 'joint-p0', to: 'DIRECTOR', rx: r.id, body, key: `council:step:${r.id}:${step}` });
+      } else {
+        actions.push({ kind: 'mail', to: holder, rx: r.id, body, key: `council:step:${r.id}:${step}` });
+      }
     } else {
-      next.history.push({ at, event: 'stay', to: holder, depth: v.depth });
+      if (holder === 'DIRECTOR') next.status = 'escalated';
+      next.history.push({ at, event: 'stay', to: holder, depth: v?.depth ?? null });
     }
     if (next.step >= p.meeting.autopsy_after_steps && !r.autopsied) { next.autopsied = true; autopsy.push(r.id); }
     return next;
@@ -449,11 +496,13 @@ export function reviewRx(state: CouncilState, p: CouncilPolicy, verdicts: readon
  *  the doctor's episode on the mapped stage: fold, no second prescription). */
 export function prescribe(state: CouncilState, p: CouncilPolicy, stage: StageRow, signalId: string, verdicts: readonly SignalVerdict[],
   doctorOpenStages: readonly string[], now: number): { state: CouncilState; opened: CouncilRx | null; folded: string | null } {
-  const own = state.rx.find(r => r.status === 'open' && r.stage === stage.id);
-  if (own) return { state, opened: null, folded: `council:${own.id}` };
-  const doctorStage = doctorOpenStages.map(s => p.doctor_stage_map[s] ?? s).find(s => s === stage.id);
-  if (doctorStage) return { state, opened: null, folded: `doctor:${doctorStage}` };
   const sig = p.signals.find(s => s.id === signalId);
+  const own = sig?.own_rx
+    ? state.rx.find(r => (r.status === 'open' || r.status === 'escalated') && r.signal === signalId)
+    : state.rx.find(r => (r.status === 'open' || r.status === 'escalated') && r.stage === stage.id);
+  if (own) return { state, opened: null, folded: `council:${own.id}` };
+  const doctorStage = sig?.own_rx ? undefined : doctorOpenStages.map(s => p.doctor_stage_map[s] ?? s).find(s => s === stage.id);
+  if (doctorStage) return { state, opened: null, folded: `doctor:${doctorStage}` };
   const v = verdicts.find(x => x.id === signalId);
   if (!sig || !stage.owner) return { state, opened: null, folded: null };
   const at = new Date(now).toISOString();

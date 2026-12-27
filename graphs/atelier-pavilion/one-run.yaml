@@ -1,0 +1,23 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: pavilion-one-run, version: 1.0.0, layer: flow, purpose: Place shelf furniture and export a booth and promotion kit }
+entry: shelf
+nodes:
+  - { id: shelf, type: extract, requires: studio.shelf-fallback@1, with: { asset: "$input.asset" } }
+  - { id: place, type: extract, requires: studio.booth-place@1, with: { asset: "$shelf.result.asset" } }
+  - { id: panel, type: extract, requires: studio.panel-generate@1, with: { text: "$input.panel_text", panel: "$input.panel", background: gradient } }
+  - { id: corner, type: extract, requires: studio.booth-render@1, with: { view: corner } }
+  - { id: front, type: extract, requires: studio.booth-render@1, with: { view: front } }
+  - { id: top, type: extract, requires: studio.booth-render@1, with: { view: top } }
+  - id: kit
+    type: extract
+    requires: studio.promo-make@1
+    with: { event: "$input.promo.event", dates: "$input.promo.dates", place: "$input.promo.place", booth_no: "$input.promo.booth_no", line: "$input.promo.line" }
+edges:
+  - { from: shelf, on: outcome, map: { ok: place, fail: failed } }
+  - { from: place, on: outcome, map: { ok: panel, fail: failed } }
+  - { from: panel, on: outcome, map: { ok: corner, fail: failed } }
+  - { from: corner, on: outcome, map: { ok: front, fail: failed } }
+  - { from: front, on: outcome, map: { ok: top, fail: failed } }
+  - { from: top, on: outcome, map: { ok: kit, fail: failed } }
+  - { from: kit, on: outcome, map: { ok: done, fail: failed } }
+terminal: [done, failed]

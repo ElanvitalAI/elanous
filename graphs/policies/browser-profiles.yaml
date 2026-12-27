@@ -3,14 +3,12 @@
 # ONE reader: src/browser-contract/profiles.ts. Used by the one browser contract (graphs/policies/browser-contract.yaml) and,
 # through that reader, the weave node browser port (src/graph-v2/browser-profile-port.ts · CANVAS-PORT-BROWSER-PROFILE).
 #
-# S: an agent works in one browser jar — the built-in agent tab, or one explicitly chosen Aside profile (browser-workers.yaml).
-# C: work across several accounts of one site (a US, a Japanese and a Korean shop account) mixed sign-ins in that one jar,
-#    or needed the person to re-pick an Aside profile for every run.
+# S: an agent works in one named browser box — the built-in browser first, or an Aside profile recorded after a successful step.
+# C: work across several accounts of one site mixed sign-ins in one jar, or made the person re-pick a box every run.
 # Q: how does an agent say «do this as profile X», get the same box every time, and ask the person only when X has to sign in?
-# A: a profile = one named box: its partition name (stage 1 = the built-in browser's own partition) + the Aside sub-profile it
-#    maps to now (stage 0) + the vault reference its sign-in would use (names only, never values) + the Elan that owns it.
-#    browser_act {profile} creates it on first use and reuses it afterwards. A sign-in wall raises ONE card per
-#    profile · site until the next successful step on that site. A box that cannot be kept apart is refused, never shared.
+# A: a profile = one named box: its persistent built-in partition + its Aside sub-profile + its vault reference
+#    (names only, never values) + the Elan that owns it. browser_act {profile} creates it on first use and reuses it.
+#    A sign-in wall raises ONE card per profile · site until the next successful step on that site. A box that cannot be kept apart is refused.
 #
 # 세 얼굴: 관측 = every browser_act result carries {profile, created, signIn} · `[browser-profiles]` debug lines ·
 #          <config dir>/browser-profiles/cards.jsonl / 판단 근거 = profiles.json (who owns which box · which sites are signed in)
@@ -18,7 +16,7 @@
 #          stops with what to do (start Aside) and the box waits (never moved into a shared jar) · a sign-in wall → one card.
 version: 1
 
-# Stage-1 partition of a profile in the built-in browser (Electron `persist:` partition). Recorded now so a box keeps its name.
+# Persistent partition of a profile in the built-in browser (Electron `persist:` partition). Recorded so a box keeps its name.
 partition_prefix: "persist:elanous-browser-"
 # Profile names: lower-case letters, digits and dashes (they become partition and Aside profile names).
 name_pattern: "^[a-z0-9][a-z0-9-]{0,31}$"
@@ -26,10 +24,8 @@ name_pattern: "^[a-z0-9][a-z0-9-]{0,31}$"
 max_profiles: 8
 
 # Bodies a profile can run on, in the order the contract tries them when the agent names a profile.
-# Stage 0 = aside only: the person's Aside browser, in the profile's own sub-profile (borrow Aside 2.0 sub-profiles).
-# The built-in agent tab has ONE cookie jar until stage 1 gives each profile its own partition (MULTI-SPACES · January);
-# using it for a named box would mix accounts, so it is not in this list yet. Aside unavailable → the step stops and says so.
-order: [aside]
+# The built-in Elanous browser is first; Aside is used only after the person approves it for this box.
+order: [desktop, aside]
 
 aside:
   # A new profile maps to this Aside sub-profile unless the agent names one ({name} = the profile name).

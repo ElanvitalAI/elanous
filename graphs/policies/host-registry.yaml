@@ -17,7 +17,7 @@ version: 1
 writers: [GUARDIAN, CROWN, 'loop:guardian']
 # Fields only GUARDIAN (or loop:guardian) writes — CROWN included would let a hand-typed «ready» hide a dead host.
 # `capacity` holds both GUARDIAN's measured facts (capacity_fields) and its capacity knobs (capacity_knobs below).
-guardian_only_fields: [health, lastHeartbeatAt, lastHeartbeatSource, lastSanitizeAt, sanitizeVerdict, goldenImage, capacity]
+guardian_only_fields: [health, lastHeartbeatAt, lastHeartbeatSource, lastSanitizeAt, restoreEta, sanitizeVerdict, goldenImage, capacity]
 guardian_writers: [GUARDIAN, 'loop:guardian']
 
 # Lifecycle. `retired` and `removed` rows stay in the ledger (nothing is deleted) and disappear from every consumer.
@@ -58,7 +58,7 @@ axes:
   role:
     # win-test (HOST-HEALTH-WINDOWS-PROBE A5 · 12-16): a Windows real-machine host for the win-receipt runner only — not in
     # gate-review-hand (role:test would make it a pregate · test-run · review candidate · 대표 12-07 «손 배정 없음»)
-    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els, browser, service, win-test, mission-pad, judge-body, judge-park]
+    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els, browser, service, win-test, mission-pad, judge-body, judge-park, office-pc]
   cloud:
     values: [gcp, aws, local, runpod]
   billing:
@@ -107,10 +107,16 @@ host_pools:
   gate:
     tag: 'role:gate'
     load_max: 0.9
+    # Guardian return hysteresis: conservative margin and 30-minute observation window.
+    return_load: 0.5
+    return_after_min: 30
     min_hosts: 1
   implementation:
     tag: 'role:hand'
     load_max: 0.9
+    # Guardian return hysteresis: conservative margin and 30-minute observation window.
+    return_load: 0.5
+    return_after_min: 30
     min_hosts: 1
 
 # Route purposes that select by tag instead of by legacy role (src/kit/resource-facts/route.ts eligibility).
@@ -241,3 +247,9 @@ proposals:
   ready_block_on_failed_observation_min: 30
   # the same non-applied row (by · host · op · change · result · why) within this window appends nothing (it is folded)
   dedupe_min: 60
+
+# Test-machine reservations use the existing world ledger, not a separate pool.
+test_machines:
+  lease_minutes: 30
+  observation_fresh_minutes: 120
+  gap_owner: GUARDIAN

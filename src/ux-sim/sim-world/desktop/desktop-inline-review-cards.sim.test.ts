@@ -9,5 +9,5 @@ test('DESKTOP-INLINE-REVIEW-CARDS renders the review in one conversation', async
     } },
   } as Parameters<typeof simWorldScenarios[number]['run']>[0]);
   expect(outcome).toEqual({ ok: true });
-  expect(checks).toHaveLength(11);
+  expect(checks).toHaveLength(12);
 });

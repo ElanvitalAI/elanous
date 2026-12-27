@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOMEOSTASIS-PACK-GR1-E7-RED-ON-MAIN
+    module: src/ux-sim/sim-world/supervisors/homeostasis-pack-gr1-e7-red-on-main.ts

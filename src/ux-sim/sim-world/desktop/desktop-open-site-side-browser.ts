@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { toolSurface } from '../../../boot/daemon-tools/index.js';
 import { setDesktopBrowserDeps } from '../../../tool-runtime/desktop-browser-runtimes.js';
 import { runCoreTurn } from '../../../core-turn/run-core-turn.js';
-import type { LLMProvider } from '../../../llm.js';
+import { withFakeModelScene, type FakeModelScene } from '../../fake-llm.js';
 import type { SimWorldScenario } from '../types.js';
 
 const OPEN_LINES: ReadonlyArray<{ line: string; url: string; show?: boolean }> = [
@@ -54,35 +54,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         let ladder = 0;
         let searchCalls = 0;
         let firstCallOffered: boolean | undefined;
-        let next = 0;
-        let discovered = false;
         const before = bodies.length;
-        const provider: LLMProvider = {
-          name: 'desktop-sim', defaultModel: 'desktop-sim', available: () => true,
-          async *chat() { yield 'unused'; },
-          async *streamChat(_messages, opts) {
-            const names = (opts?.tools ?? []).map(tool => tool.name);
-            if (firstCallOffered === undefined) firstCallOffered = names.includes('desktop_browser_open');
-            // A deferred tool is found first (ToolSearch), as a real model would.
-            if (next < opens.length && !names.includes('desktop_browser_open') && names.includes('ToolSearch') && !discovered) {
-              discovered = true;
-              yield { type: 'tool_call' as const, id: 'discover', name: 'ToolSearch', args: { query: 'select:desktop_browser_open' } };
-              return;
-            }
-            if (next < opens.length && names.includes('desktop_browser_open')) {
-              const step = opens[next]!;
-              next++;
-              const args = typeof step === 'string' ? { url: step } : step;
-              yield { type: 'tool_call' as const, id: `open-${next}`, name: 'desktop_browser_open', args };
-              return;
-            }
-            yield { type: 'text' as const, delta: 'done' };
-          },
+        const scene: FakeModelScene = {
+          ordinaryTool: 'desktop_browser_open', discoverOrdinaryTool: true,
+          steps: [...opens.map((step, index) => ({ type: 'tool_call' as const, id: `open-${index + 1}`, name: 'desktop_browser_open', args: typeof step === 'string' ? { url: step } : step })), { type: 'text' as const, delta: 'done' }],
+          requests: [],
         };
         ctx.recorder.step(key);
-        await runCoreTurn({
+        await withFakeModelScene(scene, () => runCoreTurn({
           sessionId: `desktop-open-site-${ctx.seed}-${key}`, messages: [{ role: 'user', content: line }], userText: line,
-          tools: extra.withEls ? [browser, search, els] : [browser, search], initialProvider: provider, signal: new AbortController().signal,
+          tools: extra.withEls ? [browser, search, els] : [browser, search], signal: new AbortController().signal,
           dispatchTool: async (name, args) => {
             if (name === 'WebSearch') { searchCalls++; return { results: [] }; }
             if (name === 'ElsControl') return { ok: true };
@@ -93,7 +74,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           ...(extra.skipResearch ? { researchRouteOverride: { decision: 'skipped' as const, by: 'structured' as const, reason: 'local-only' as const } } : {}),
           researchQuestionLadderRunner: async () => { ladder++; throw new Error('research route entered'); },
           runResearch: async () => { ladder++; return { ok: true, output: '' }; },
-        }).catch(() => undefined);
+        })).catch(() => undefined);
+        firstCallOffered = scene.requests[0]?.tools.includes('desktop_browser_open');
         const sent = bodies.slice(before);
         const row = { key, line, ladder, search: searchCalls, firstCallOffered, shows: sent.map(b => b.show ?? null), urls: sent.map(b => b.url) };
         ctx.recorder.event('desktop-open-site.turn', row);

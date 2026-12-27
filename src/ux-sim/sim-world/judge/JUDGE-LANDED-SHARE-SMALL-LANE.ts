@@ -43,11 +43,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { order, counts, repairs, prs };
     };
     const cases: { part: string; event: () => unknown; expect: unknown }[] = [
-      { part: 'C1.1 one-slot turn order', event: () => event('c11', 1, false, false, true).order.slice(0, 3), expect: ['open', 'open', 'landed'] },
-      { part: 'C1.2 two-slot turn order', event: () => event('c12', 2, false, false, true).order.slice(0, 3), expect: ['open', 'open', 'landed'] },
-      { part: 'E1.1 next eligible landed PR', event: () => event('e11', 3, true, false, false).prs[0], expect: '2' },
-      { part: 'E1.2 repair keeps its own slot', event: () => event('e12', 6, true, true, false).repairs, expect: ['9'] },
-      ...[1, 2, 3, 6].map((slots, i) => ({ part: `U1.${i + 1} ${slots}-slot lane fills and repair keeps its slot`, event: () => {
+      { part: 'C1.1 first three dispatch labels with one slot', event: () => event('c11', 1, false, false, true).order.slice(0, 3), expect: ['open', 'open', 'landed'] },
+      { part: 'C1.2 first three dispatch labels with two slots', event: () => event('c12', 2, false, false, true).order.slice(0, 3), expect: ['open', 'open', 'landed'] },
+      { part: 'E1.1 first dispatched PR number with an unavailable host', event: () => event('e11', 3, true, false, false).prs[0], expect: '2' },
+      { part: 'E1.2 dispatched repair PR numbers with an unavailable host', event: () => event('e12', 6, true, true, false).repairs, expect: ['9'] },
+      ...[1, 2, 3, 6].map((slots, i) => ({ part: `U1.${i + 1} dispatch count, repair PR numbers${slots <= 2 ? " and first three dispatch labels" : ""} with ${slots} slots`, event: () => {
         const filled = event(`u${slots}`, slots, false, true, false);
         const turns = slots <= 2 ? event(`ut${slots}`, slots, false, true, true).order.slice(0, 3) : undefined;
         return { filled: filled.counts.at(-1), repairs: filled.repairs, ...(turns ? { turns } : {}) };
@@ -60,7 +60,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (JSON.stringify(observed) !== JSON.stringify(c.expect)) failures.push(`${c.part}: expected ${JSON.stringify(c.expect)}, observed ${JSON.stringify(observed)}`);
       } catch (error) { failures.push(`${c.part}: expected ${JSON.stringify(c.expect)}, observed error ${String(error)}`); }
     }
-    for (const failure of failures) console.error(failure);
     const result = await runSimWorlds({ worldId: 'judge', only: 'JUDGE-RECEIPT-LANE-SHARE', seed: ctx.seed, engine: ctx.engine,
       stateRoot: ctx.universeRoot, runId: 'judge-landed-share-small-lane', expectBaseFile: null, isolate: 'inline' });
     const row = result.scenarios[0];

@@ -364,7 +364,7 @@ if (tool === 'git') {
       input: { version: '0.2.4', previousVersion: '0.2.3' },
       outputs: { 'docs-land': { outcome: 'ok' }, publish: published },
     }));
-    const unproven = await real('bun scripts/release-loop/verify-node.ts', { env: { ELANOUS_GRAPH_CONTEXT: verifyContext } });
+    const unproven = await real('bun scripts/release-loop/verify-node.ts', { env: { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: verifyContext } });
     expect(unproven.exitCode).toBe(1);
     expect(JSON.parse(unproven.stdout.trim().split('\n').at(-1)!)).toMatchObject({
       outcome: 'fail', verdict: 'fail', summary: 'verify failed: A158 Nexus first-run receipt missing or failed',

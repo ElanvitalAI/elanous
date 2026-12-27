@@ -7,7 +7,7 @@ import { liveGhTargetDeps, resolveGhTarget } from '../../../steward/space/source
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 
 /** A real worker reads a blocked external journal; the gate and launcher are the shipped implementations. */
-export async function measureLiveGate(root: string): Promise<string | undefined> {
+export async function measureLiveGate(root: string, afterFallbackCheck?: (port: number) => void): Promise<string | undefined> {
   const home = join(root, 'gate-home');
   const state = join(home, '.elanous');
   const journal = join(state, 'els', 'journal.json');
@@ -81,6 +81,25 @@ export async function measureLiveGate(root: string): Promise<string | undefined>
     if (code !== 3 || (answer as { code?: number } | null)?.code !== 3 || err.includes('eln: HQ gate')) return `CLI fallback expected real work-next exit 3 with JSON code 3 and no gate-answer trace; observed exit=${code} stdout=${out} stderr=${err}`;
     const incidents = events.filter(e => e === 'walk-timeout').length;
     if (incidents !== 1) return `stalled walk expected exactly 1 timeout event; observed ${incidents} events=${events}`;
+    // Keep using the installed entry while the same walk is stopped; count actual fallbacks.
+    let fallbackUses = 1;
+    for (let i = 0; i < 2; i++) {
+      const repeated = Bun.spawn(['/bin/sh', launcher, 'work', 'next', '--seat', 'HAND-07', '--json'], {
+        cwd: root, env: { PATH: process.env.PATH, HOME: home, ELANOUS_STATE_DIR: state, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_HQ_GATE_URL: `http://127.0.0.1:${server.port}`, ELANOUS_HQ_WRAPPER_TRACE: '1' }, stdout: 'pipe', stderr: 'pipe',
+      });
+      const repeatedGuard = setTimeout(() => repeated.kill(), 15_000);
+      let repeatedOut: string, repeatedErr: string, repeatedCode: number;
+      try { [repeatedOut, repeatedErr, repeatedCode] = await Promise.all([new Response(repeated.stdout).text(), new Response(repeated.stderr).text(), repeated.exited]); }
+      finally { clearTimeout(repeatedGuard); }
+      let repeatedAnswer: { code?: number } | null;
+      try { repeatedAnswer = JSON.parse(repeatedOut); } catch { repeatedAnswer = null; }
+      if (repeatedCode !== 3 || repeatedAnswer?.code !== 3 || repeatedErr.includes('eln: HQ gate')) return `repeated fallback expected CLI exit 3; observed exit=${repeatedCode} stdout=${repeatedOut} stderr=${repeatedErr}`;
+      fallbackUses++;
+    }
+    const busyRows = statuses.slice(1);
+    if (fallbackUses !== 3 || busyRows.length !== 2 || busyRows.some(r => r.status !== 503 || !r.body.includes('walk busy') || r.ms >= 1000) || events.filter(e => e === 'walk-timeout').length !== 1) return `stopped walk expected 3 fallbacks, 2 further prompt busy responses and 1 incident; observed fallbacks=${fallbackUses} statuses=${JSON.stringify(statuses)} events=${events}`;
+    if (server.port === undefined) return 'fallback gate expected a TCP port, but the server has none';
+    afterFallbackCheck?.(server.port);
     // Measure process startup separately, without running a CLI command or skipping the hung gate.
     const startupAt = Date.now();
     const startup = Bun.spawn([process.execPath, '-e', 'process.stdout.write("started")'], { cwd: root, stdout: 'pipe', stderr: 'pipe' });

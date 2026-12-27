@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-RED-OF-ASKED-GOALS-ASKED-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED",
+      "reason": "The red of an asked goal becomes a repair goal of the same version."
+    },
+    "fleet/FLEET-RED-OF-ASKED-GOALS-NOT-OWN": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED",
+      "reason": "Another owner’s pull request of an unknown board is refused as before."
+    },
+    "fleet/FLEET-RED-OF-ASKED-GOALS-ONCE-MORE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED",
+      "reason": "A red refused only for its board is measured once more, not twice."
+    },
+    "fleet/FLEET-RED-OF-ASKED-GOALS-NEW-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED",
+      "reason": "A draft with a new head is measured again; one with a goal that waits or works, a ready one, another’s and a newer row stay."
+    },
+    "fleet/FLEET-RED-OF-ASKED-GOALS-FEW": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED",
+      "reason": "Five in a round, the newest first."
+    }
+  }
+}

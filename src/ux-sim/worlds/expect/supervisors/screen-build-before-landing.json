@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCREEN-BUILD-BEFORE-LANDING": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A changed page cannot bypass the gate when the PWA manifest is missing."
+    }
+  }
+}

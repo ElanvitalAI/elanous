@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-TYPES-E199DD08CCAD-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/main-types-e199dd08ccad-rest-remaining.ts

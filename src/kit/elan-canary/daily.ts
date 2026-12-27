@@ -2,6 +2,7 @@
 // retries cannot replace a red sample with a green one. Running rows stay unmeasured.
 import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { parseDocument } from 'yaml';
 import { debug } from '../../debug/log.js';
@@ -20,7 +21,7 @@ export function loadCanaryPolicy(): CanaryPolicy {
 }
 export interface CanaryRow {
   day: string; startedAt: string; finishedAt: string | null; runId: string | null;
-  status: 'running' | 'done' | 'failed'; hints: number | null;
+  status: 'running' | 'done' | 'failed'; mode: 'live' | null; hints: number | null;
   completionRate: number | null; hintFreeCompletionRate: number | null; reason: string;
 }
 export async function runDailyCanary(opts: {
@@ -33,7 +34,7 @@ export async function runDailyCanary(opts: {
   mkdirSync(dir, { recursive: true });
   const db = new Database(join(dir, 'daily.sqlite'));
   db.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, row TEXT NOT NULL)');
-  const row: CanaryRow = { day, startedAt, finishedAt: null, runId: null, status: 'running', hints: null,
+  const row: CanaryRow = { day, startedAt, finishedAt: null, runId: null, status: 'running', mode: null, hints: null,
     completionRate: null, hintFreeCompletionRate: null, reason: 'Mission has not finished' };
   try {
     const claimed = db.query('INSERT OR IGNORE INTO days VALUES (?, ?)').run(day, JSON.stringify(row)).changes;
@@ -41,21 +42,44 @@ export async function runDailyCanary(opts: {
     debug.log('elan.canary', 'daily.started', { day });
     try {
       const open = opts.open ?? (await import('../../loop-agent/v5/elan-template-run.js')).openTemplateElan;
-      // No area, workdir, approvals, steer notes or model override: the world supplies context. Only the repo is named: the trigger runs in
-      // the installed package, which is no git checkout, and a code Elan was refused there every day (12-23, first sample).
+      // The installed package is not a checkout; use an isolated worktree of the HQ repository.
       const repo = opts.repo ? opts.repo() : (await import('../../land-graph/land-repo.js')).liveLandRepo().root;
-      const opened = await open(policy.template, { goal: policy.goal, owner: policy.owner, doneWhen: policy.doneWhen }, repo ? { cwd: repo } : {});
-      if ('refused' in opened) throw new Error(opened.refused);
-      row.runId = opened.handle.id;
-      db.query('UPDATE days SET row = ? WHERE day = ?').run(JSON.stringify(row), day);
+      if (!repo || !(await import('../../loop-agent/v5/elan-template-run.js')).insideGitCheckout(repo)) {
+        row.status = 'failed';
+        row.reason = 'Headquarters repository unavailable; sample not measured';
+        row.finishedAt = now().toISOString();
+        db.query('UPDATE days SET row = ? WHERE day = ?').run(JSON.stringify(row), day);
+        return row;
+      }
+      const { createWorktree, removeWorktree } = await import('../../git-fs/worktree.js');
+      let worktree: string;
       try {
-        const result = await opened.handle.done;
-        row.status = result.verdict;
-        row.hints = Array.isArray(result.hints) ? result.hints.length : null;
-        row.completionRate = result.verdict === 'done' ? 1 : 0;
-        row.hintFreeCompletionRate = result.verdict === 'done' && row.hints === 0 ? 1 : 0;
-        row.reason = result.reason;
-      } finally { opened.close(); }
+        worktree = createWorktree({ repoRoot: repo, worktreeRoot: join(dir, 'worktrees'), branch: `canary/${day}-${randomUUID()}` }).path;
+      } catch (error) {
+        row.status = 'failed';
+        row.reason = `Headquarters repository unavailable; sample not measured: ${error instanceof Error ? error.message : String(error)}`;
+        row.finishedAt = now().toISOString();
+        db.query('UPDATE days SET row = ? WHERE day = ?').run(JSON.stringify(row), day);
+        return row;
+      }
+      try {
+        const opened = await open(policy.template, { goal: policy.goal, owner: policy.owner, doneWhen: policy.doneWhen }, { cwd: worktree, canaryWorktree: true });
+        if ('refused' in opened) throw new Error(opened.refused);
+        row.runId = opened.handle.id;
+        db.query('UPDATE days SET row = ? WHERE day = ?').run(JSON.stringify(row), day);
+        try {
+          const result = await opened.handle.done;
+          row.mode = result.mode ?? null;
+          row.status = result.verdict;
+          row.hints = Array.isArray(result.hints) ? result.hints.length : null;
+          row.completionRate = result.verdict === 'done' ? 1 : 0;
+          row.hintFreeCompletionRate = result.verdict === 'done' && row.hints === 0 ? 1 : 0;
+          row.reason = result.reason;
+        } finally { opened.close(); }
+      } finally {
+        try { removeWorktree(repo, worktree); }
+        catch (error) { debug.log('elan.canary', 'worktree.cleanup.failed', { worktree, error: error instanceof Error ? error.message : String(error) }, { level: 'warn' }); }
+      }
     } catch (error) {
       row.status = 'failed'; row.completionRate = 0; row.hintFreeCompletionRate = 0;
       row.reason = error instanceof Error ? error.message : String(error);

@@ -55,6 +55,52 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { ok: false, diff: 'Expected verified win64 without --package, got ' + JSON.stringify(hit) };
     }
     // An empty pin must not reuse the previously verified zip.
+    // Exercise the catalog entry without --symptom, using a separate mirror fixture.
+    const catalogUnsigned = {
+      v: 1, kid, sequence: 2, published_at: '2026-12-19T05:00:00Z', hotfix: [],
+      parts: [part('catalog-win64', '1.4.3', 'x64')],
+    };
+    const catalogSignature = sign(null, Buffer.from(canonicalJson(catalogUnsigned)), privateKey).toString('base64');
+    const catalogBase = 'https://catalog-mirror.test/';
+    const catalogProgram = new Command();
+    let catalogOutput = '';
+    let catalogExit = 0;
+    let catalogFetches = 0;
+    registerDoctorCommand(catalogProgram, {
+      platform: 'win32', arch: 'x64', repositoryRoot: ctx.universeRoot,
+      remedyDeps: {
+        policy: {
+          ...repairPolicy(), manifestName: 'manifest.json',
+          mirrors: [{ id: 'catalog-fixture', base: catalogBase }], trustedKeys: [{ kid, spki }],
+        },
+        fetchImpl: async url => {
+          catalogFetches++;
+          if (url === catalogBase + 'manifest.json') return Response.json({ ...catalogUnsigned, signature: catalogSignature });
+          return new Response(null, { status: 404 });
+        },
+      },
+      out: { log: value => { catalogOutput = value; } }, setExitCode: code => { catalogExit = code; },
+    });
+    // A reverted product must fail without attempting a real network request.
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = Object.assign(async () => { throw new Error('Unexpected global fetch'); }, { preconnect: originalFetch.preconnect });
+      await catalogProgram.parseAsync(['doctor', 'remedy', '--app-version', '0.4.21',
+        '--store', join(ctx.universeRoot, 'catalog-parts'), '--json'], { from: 'user' });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    let catalogResult: any;
+    try { catalogResult = JSON.parse(catalogOutput); } catch { catalogResult = null; }
+    ctx.recorder.event('doctor.remedy.catalog', { exit: catalogExit, fetches: catalogFetches, output: catalogOutput });
+    if (catalogExit !== 0 || catalogFetches !== 1 || catalogResult?.mirrors?.length !== 1
+        || catalogResult.mirrors[0]?.id !== 'catalog-fixture'
+        || catalogResult.mirrors[0]?.status !== 'verified'
+        || catalogResult.mirrors[0]?.published_at !== '2026-12-19T05:00:00Z'
+        || catalogResult.mirrors[0]?.parts !== 1 || !Array.isArray(catalogResult.catalog)) {
+      return { ok: false, diff: 'Expected one fetch, exit 0, verified catalog-fixture with 1 part and catalog array; observed '
+        + JSON.stringify({ exit: catalogExit, fetches: catalogFetches, output: catalogOutput }) };
+    }
     const miss = await run('');
     if (miss.exit !== 1 || miss.result.code !== 'REPAIR_PART_NOT_LISTED') {
       return { ok: false, diff: 'Expected empty pin refusal, got ' + JSON.stringify(miss) };

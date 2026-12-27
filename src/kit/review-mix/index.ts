@@ -124,7 +124,7 @@ export interface Independence {
 }
 
 /** The reviewer had the PR and its time ran out (review-body's words), so the run is spent although placement reports «unavailable». */
-export const ranOutOfTime = (cause: string | null | undefined): boolean => /\btime limit \d+s\b/u.test(cause ?? '');
+export const ranOutOfTime = (cause: string | null | undefined): boolean => /\btime limit\b/u.test(cause ?? '');
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-MAKES-ELANS-REST-C1": {
+      "expect": "green",
+      "reason": "The organ captain decomposes a synthetic job, starts two role-specific Elans, and aggregates their artifacts to the same result as the simple captain, with simulated brain and fleet.",
+      "greenSince": "2026-12-27 CAPTAIN-MAKES-ELANS-REST-C1"
+    }
+  }
+}

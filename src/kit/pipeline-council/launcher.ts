@@ -1,9 +1,9 @@
 // COUNCIL-NAMES-THE-LAUNCHER-JAM: why no new hands start, when the launcher itself is what is busy. On 12-23 two meetings in a row ordered
 // «unblock the hands» while the fleet conductor had put out 0 and 4 goals in half an hour, with more than 200 waiting: each round of it
 // took 25 to 35 minutes, and reading, collecting and writing took most of that. A goal cannot start faster than the round that starts it.
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import type { StageRow } from '../stage-capacity/index.js';
 
 const MIN = 60_000; // not-policy: unit conversion
@@ -16,7 +16,7 @@ interface Node { nodeId: string; startedAt?: string; endedAt?: string; output?: 
 export function launcherFacts(root: string, nowMs: number): LauncherFacts | null {
   const dir = join(root, 'graph-runs/fleet-conductor'), from = nowMs - LAUNCHER_WINDOW_MIN * MIN;
   try {
-    const graph = parse(readFileSync(resolve(import.meta.dir, '../../../graphs/triggers/fleet-conductor.yaml'), 'utf8')) as { nodes?: { node_id?: string; recipe?: string }[] };
+    const graph = readGraphFile(resolve(import.meta.dir, '../../../graphs/triggers/fleet-conductor.yaml')) as { nodes?: { node_id?: string; recipe?: string }[] };
     const place = graph.nodes?.find(n => n.recipe === 'cmd:fleet-conductor-place')?.node_id;
     if (!place) return null;
     // A round may be an hour long and one more may still be open: the runs touched within two windows hold everything that counts.

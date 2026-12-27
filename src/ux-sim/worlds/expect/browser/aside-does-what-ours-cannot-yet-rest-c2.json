@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/ASIDE-DOES-WHAT-OURS-CANNOT-YET-REST-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Without the person's yes or without Aside, browser_act in chat states what is missing and starts no Aside action; once allowed and available, it runs and stays allowed on follow-up."
+    }
+  }
+}

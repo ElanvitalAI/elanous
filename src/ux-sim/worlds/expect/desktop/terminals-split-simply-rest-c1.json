@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINALS-SPLIT-SIMPLY-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-27 split control and terminal transport",
+      "reason": "Real desktop split controls and terminal views use a simulated daemon wired to separate OS shells, checking independent command results and exact geometry."
+    }
+  }
+}

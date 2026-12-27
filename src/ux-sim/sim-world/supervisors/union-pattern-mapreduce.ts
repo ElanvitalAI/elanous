@@ -1,4 +1,5 @@
-import { runUnionMap, type UnionLaunchPort } from '../../../kit/union-spec/map-reduce.js';
+import { runUnionGridChunk } from '../../../kit/union-spec/weave.js';
+import type { UnionLaunchPort } from '../../../kit/union-spec/map-reduce.js';
 import { parseUnionSpec } from '../../../kit/union-spec/schema.js';
 import type { UnionSpec } from '../../../kit/union-spec/types.js';
 import { loadBodyPickPolicy, type BodyPickRow, type BodyManifestRow } from '../../../worker/body-picker.js';
@@ -47,7 +48,7 @@ const check = (ok: boolean, got: unknown) => ok ? { ok: true as const } : { ok: 
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'GOAL-UNION-PATTERN-MAPREDUCE-PROOF', title: 'Six patches merge through the validated Union entry point', run: async ctx => {
-    const w = world(), p = runUnionMap(spec('map-reduce'), w.port);
+    const w = world(), p = runUnionGridChunk(spec('map-reduce'), w.port);
     for (let i = 1; i <= 6; i++) w.settle(i, patch(i));
     const r = await p;
     ctx.recorder.event('union-map', r);
@@ -59,14 +60,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     return { ok: true };
   } },
   { id: 'UNION-MAP-CONCURRENT-WRITER', title: 'L2: two parts writing one file report both owners', run: async ctx => {
-    const w = world(), p = runUnionMap(spec('map-reduce'), w.port);
+    const w = world(), p = runUnionGridChunk(spec('map-reduce'), w.port);
     for (let i = 1; i <= 6; i++) w.settle(i, patch(i, i < 3 ? 'shared.ts' : `part-${i}.ts`));
     const r = await p;
     ctx.recorder.event('union-conflict', r);
     return check(r.reduction.outcome === 'conflict' && r.reduction.owners.join(',') === 'proof:s1,proof:s2' && w.folders.size === 0, r);
   } },
   { id: 'UNION-RACE-CANCEL', title: 'L2: first good completion cancels and releases unfinished folders', run: async ctx => {
-    const w = world(), p = runUnionMap(spec('race'), w.port);
+    const w = world(), p = runUnionGridChunk(spec('race'), w.port);
     w.settle(2, 'winning answer');
     const r = await p;
     ctx.recorder.event('union-race', { ...r, released: w.released, aborted: w.aborted });
@@ -76,7 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'UNION-VOTE-DEAD-MEMBER', title: 'L2: dead member allows agreeing quorum; disagreement names no-quorum', run: async ctx => {
     const results = [];
     for (const agree of [true, false]) {
-      const w = world(), p = runUnionMap(spec('vote'), w.port);
+      const w = world(), p = runUnionGridChunk(spec('vote'), w.port);
       w.settle(1, 'member dead', false); w.settle(2, 'yes'); w.settle(3, agree ? 'yes' : 'no');
       const r = await p; results.push(r);
       if (w.folders.size || r.map.leasesLeft || r.reduction.outcome !== (agree ? 'done' : 'no-quorum')) return check(false, r);
@@ -91,7 +92,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (env.taskId === 'proof:s2#1') throw new Error('PR ref missing');
       return launch(pick, env, signal);
     };
-    const p = runUnionMap(spec('map-reduce'), w.port);
+    const p = runUnionGridChunk(spec('map-reduce'), w.port);
     for (const i of [1, 3, 4, 5, 6]) w.settle(i, patch(i));
     const r = await p;
     ctx.recorder.event('union-missing-ref', r);
@@ -99,7 +100,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   } },
   { id: 'UNION-MAP-NO-CAPABILITY', title: 'L2: missing advertisements refuse launch', run: async ctx => {
     const w = world(); w.manifest[0]!.capability = null;
-    const r = await runUnionMap(spec('map-reduce'), w.port);
+    const r = await runUnionGridChunk(spec('map-reduce'), w.port);
     ctx.recorder.event('union-no-capability', r);
     return check(r.map.ok === 0 && w.picks.length === 0 && w.folders.size === 0 && r.map.rows.every(row => row.output.includes('No capable body')), r);
   } },

@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-HOW-FULL-REST-C2
+    module: src/ux-sim/sim-world/desktop/chat-how-full-rest-c2.ts
+  - id: CHAT-HOW-FULL-REST-U1
+    module: src/ux-sim/sim-world/desktop/chat-how-full-rest-u1.ts
+  - id: CHAT-HOW-FULL
+    module: src/ux-sim/sim-world/desktop/chat-how-full.ts

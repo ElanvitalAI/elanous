@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/supervisors/GOAL-SPOT-GATE-ENV-PARITY-PROOF.ts",
+  "reason": "Supervisor proof scene checks the gate environment and fake-LLM baseline; it is a consumer of the existing fake-LLM device, not a reusable device."
+}

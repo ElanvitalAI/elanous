@@ -77,11 +77,14 @@ function parseDeclaredEventTargets(graphPaths: readonly string[]): DeclaredEvent
       const trigger = (triggers as Record<string, unknown>).event;
       if (trigger === undefined) continue;
       const declarations = Array.isArray(trigger) ? trigger : [trigger];
-      if (declarations.length === 0 || typeof graph.graph_id !== 'string' || !graph.graph_id.trim())
+      const head = graph.apiVersion === 'elanous.dev/graph/v2' && graph.graph && typeof graph.graph === 'object' && !Array.isArray(graph.graph)
+        ? graph.graph as Record<string, unknown> : undefined;
+      const graphId = head ? head.id : graph.graph_id;
+      if (declarations.length === 0 || typeof graphId !== 'string' || !graphId.trim())
         throw new Error(`invalid graph event trigger declaration: ${graphPath}`);
-      const previousPath = graphIds.get(graph.graph_id);
-      if (previousPath) throw new Error(`duplicate graph event target id: ${graph.graph_id} (${previousPath}, ${graphPath})`);
-      graphIds.set(graph.graph_id, graphPath);
+      const previousPath = graphIds.get(graphId);
+      if (previousPath) throw new Error(`duplicate graph event target id: ${graphId} (${previousPath}, ${graphPath})`);
+      graphIds.set(graphId, graphPath);
       const seen = new Set<string>();
       for (const declaration of declarations) {
         if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration) ||
@@ -91,7 +94,7 @@ function parseDeclaredEventTargets(graphPaths: readonly string[]): DeclaredEvent
         const key = JSON.stringify([declaration.from, declaration.on]);
         if (seen.has(key)) throw new Error(`duplicate graph event trigger declaration: ${graphPath}`);
         seen.add(key);
-        targets.push({ graphId: graph.graph_id, graphPath, from: declaration.from, on: declaration.on });
+        targets.push({ graphId, graphPath, from: declaration.from, on: declaration.on });
       }
     }
   }

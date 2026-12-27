@@ -97,7 +97,7 @@ export async function repairSanity(s: Sources, findings: Finding[], root: string
     errors.push('cloud census: ' + String(e)); return undefined;
   });
   let inventory: CloudCensus | undefined;
-  const act = async (f: Finding) => {
+  const act = async (f: Finding, itemBudget: StepBudget = budget) => {
     const { host, kind, detail } = f;
     if (isMirror(f)) {
       const row = active.find(h => h.host === host);
@@ -108,7 +108,7 @@ export async function repairSanity(s: Sources, findings: Finding[], root: string
       // One copy at a time, from the start of the run: a copy that has less than half a run left starts in the next one, so a policy
       // that allows a copy longer than the run cuts the copy instead of putting it off forever.
       if (budget.left() < Math.min(s.policy.mirror_seed_timeout_ms, total / 2)) return 'deferred';
-      return (ports.mirror ?? seedGateMirror)(host, { timeoutMs: Math.min(s.policy.mirror_seed_timeout_ms, budget.left()) });
+      return (ports.mirror ?? seedGateMirror)(host, { timeoutMs: Math.min(s.policy.mirror_seed_timeout_ms, itemBudget.left()) });
     }
     if (kind === 'seat-ambiguous') return duplicates(f, s, root, ports);
     if (!['registered-not-declared', 'declared-not-registered', 'shadow-actor'].includes(kind)) return f.action ?? 'incident';
@@ -163,13 +163,15 @@ export async function repairSanity(s: Sources, findings: Finding[], root: string
   const copied = (host: string, why: string) => {
     if (ports.io && readIncidents(ports.io).some(i => i.key === cutKey(host) && i.state !== 'resolved')) resolve(ports.io, cutKey(host), { by: 'HEAL', why }, now);
   };
-  const run = async (rows: Finding[]) => { for (const f of rows) {
-    let action: string;
+  const run = async (rows: Finding[]) => { for (const [index, f] of rows.entries()) {
+    let action: string, error: string | undefined;
+    // A silent mirror must leave time for every other mirror and for the report.
+    const itemBudget = isMirror(f) ? budget.slice(Math.floor(budget.left() / (rows.length - index + 1))) : budget;
     try {
-      action = budget.left() > 0 ? await within(act(f), budget, f.kind) : 'deferred';
+      action = budget.left() > 0 ? await within(act(f, itemBudget), itemBudget, f.kind) : 'deferred';
       if (isMirror(f) && !['mirror-repair-held', 'deferred'].includes(action)) copied(f.host, action);
-    } catch (e) { errors.push(f.host + ': ' + String(e)); action = 'failed'; if (isMirror(f)) cut(f.host, e); }
-    appendFileSync(join(root, 'host-registry', 'heal.jsonl'), JSON.stringify({ at: now, by: 'HEAL', kind: f.kind, host: f.host, detail: f.detail, action }) + '\n');
+    } catch (e) { error = String(e); errors.push(f.host + ': ' + error); action = 'failed'; if (isMirror(f)) cut(f.host, e); }
+    appendFileSync(join(root, 'host-registry', 'heal.jsonl'), JSON.stringify({ at: now, by: 'HEAL', kind: f.kind, host: f.host, detail: f.detail, action, ...(error ? { error } : {}) }) + '\n');
   } };
   // A copy takes minutes and needs no census, so it runs beside the rest.
   await Promise.all([run(findings.filter(isMirror)), (async () => { inventory = await measure(); await run(findings.filter(f => !isMirror(f))); })()]);

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SET-VALUE-NEVER-DROPS-SILENTLY
+    module: src/ux-sim/sim-world/supervisors/SET-VALUE-NEVER-DROPS-SILENTLY.ts

@@ -66,7 +66,8 @@ const SCHEMA_INDEXES: Record<string, string> = {
 };
 function schemaCurrent(db: Database): boolean {
   const indexes = new Set((db.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map((row) => row.name));
-  return Object.keys(SCHEMA_INDEXES).every((name) => indexes.has(name)) && Object.entries(SCHEMA_COLUMNS).every(([table, names]) => {
+  const hasRenames = Boolean(db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'feature_renames'").get());
+  return hasRenames && Object.keys(SCHEMA_INDEXES).every((name) => indexes.has(name)) && Object.entries(SCHEMA_COLUMNS).every(([table, names]) => {
     const columns = new Set((db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((column) => column.name));
     return names.every((name) => columns.has(name));
   });
@@ -123,6 +124,7 @@ function open(root = releaseLedgerRoot()): Database {
       if (!eventColumns.some((column) => column.name === 'reason')) db.exec('ALTER TABLE events ADD COLUMN reason TEXT');
       if (!eventColumns.some((column) => column.name === 'generation')) db.exec('ALTER TABLE events ADD COLUMN generation INTEGER');
       db.exec('CREATE TABLE IF NOT EXISTS release_schedules (version TEXT PRIMARY KEY, cut_at TEXT NOT NULL, land_by TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL)');
+      db.exec('CREATE TABLE IF NOT EXISTS feature_renames (old_id TEXT PRIMARY KEY, new_id TEXT NOT NULL, renamed_at TEXT NOT NULL, renamed_by TEXT NOT NULL)');
       const assignmentColumns = db.query('PRAGMA table_info(assignments)').all() as Array<{ name: string }>;
       for (const [name, sql] of [['priority', 'TEXT'], ['predecessors', 'TEXT'], ['deadline_version', 'TEXT'], ['ceo_minutes', 'INTEGER'], ['ceo_date', 'TEXT'], ['accelerator', 'INTEGER'], ['refs', 'TEXT'], ['dispatch_kind', 'TEXT'], ['known_issue', 'TEXT'], ['body', 'TEXT'], ['done_criterion', 'TEXT'], ['source', 'TEXT'], ['done_proof', 'TEXT'], ['goal_contract', 'TEXT'], ['data_pointer', 'TEXT'], ['reserve', 'INTEGER']] as const) {
         if (!assignmentColumns.some((column) => column.name === name)) db.exec(`ALTER TABLE assignments ADD COLUMN ${name} ${sql}`);
@@ -321,6 +323,7 @@ function snapshot(db: Database, version: string, released: string, dev: string):
 }
 function putItem(db: Database, version: string, item: ChecklistItem): void {
   const feature = db.query('SELECT title FROM features WHERE id = ?').get(item.id) as { title: string } | null;
+  if (!feature && db.query('SELECT 1 FROM feature_renames WHERE old_id = ?').get(item.id)) throw new CliUserError(`Cell id was already renamed: ${item.id}`);
   if (!feature) db.query('INSERT INTO features (id, title, owner, kind, created_at) VALUES (?, ?, ?, ?, ?)').run(item.id, item.title, item.owner ?? null, item.kind ?? null, item.updatedAt);
   // features.owner/kind follow the latest assignment so details() and the checklist never disagree after a set.
   else if (item.owner !== undefined || item.kind !== undefined) db.query('UPDATE features SET owner = COALESCE(?, owner), kind = COALESCE(?, kind) WHERE id = ?').run(item.owner ?? null, item.kind ?? null, item.id);
@@ -363,6 +366,7 @@ function importOnDb(db: Database, version: string): boolean {
   }
   if (!previous) {
     for (const item of data.items) {
+      if (db.query('SELECT 1 FROM feature_renames WHERE old_id = ?').get(item.id)) continue;
       const existing = db.query('SELECT title FROM features WHERE id = ?').get(item.id) as { title: string } | null;
       // Keep a legacy per-version title until an explicit retitle unifies the feature identity.
       if (!existing) putItem(db, version, item);
@@ -384,6 +388,8 @@ function importOnDb(db: Database, version: string): boolean {
   for (const item of data.items) {
     const current = ledger.get(item.id);
     if (!current) {
+      // A renamed identity cannot be recreated by a stale snapshot.
+      if (db.query('SELECT 1 FROM feature_renames WHERE old_id = ?').get(item.id)) { leftIds.push(item.id); continue; }
       // Moved or removed in the ledger: only a JSON edit made after that may bring it back.
       const leftAt = ledgerLeftAt(db, item.id, version);
       if (leftAt && !(Date.parse(item.updatedAt) > Date.parse(leftAt))) { leftIds.push(item.id); continue; }
@@ -694,8 +700,15 @@ function moveOnLedger(ids: readonly string[], from: string, to: string, by: stri
     let importedFrom = false; let importedTo = false;
     const result = transaction(db, () => {
       importedFrom = importOnDb(db, from); importedTo = importOnDb(db, to);
-      const present = db.query('SELECT 1 FROM assignments a JOIN features f ON f.id = a.feature_id WHERE a.feature_id = ? AND a.version = ?');
-      const missing = ids.filter((id) => !present.get(id, from));
+      const assignment = db.query<{ goal_contract: string | null }, [string, string]>(
+        'SELECT a.goal_contract FROM assignments a JOIN features f ON f.id = a.feature_id WHERE a.feature_id = ? AND a.version = ?');
+      const contracts = new Map<string, string>();
+      const missing: string[] = [];
+      for (const id of ids) {
+        const row = assignment.get(id, from);
+        if (!row) missing.push(id);
+        else if (row.goal_contract != null) contracts.set(id, row.goal_contract);
+      }
       if (missing.length) throw new CliUserError(`없는 칸: ${missing.join(', ')}${ids.length > 1 ? ' — 아무 칸도 옮기지 않았다' : ''}`, 'list 로 칸 목록을 본다');
       const target = db.query(`SELECT a.owner, COALESCE(a.title_override, f.title) AS title FROM assignments a JOIN features f ON f.id = a.feature_id
         WHERE a.feature_id = ? AND a.version = ?`);
@@ -719,6 +732,11 @@ function moveOnLedger(ids: readonly string[], from: string, to: string, by: stri
         updateEvidence.run(to, id, from);
         record(db, to, { at, by, id, field: 'move', from, to, released, dev, ...(reason !== undefined ? { reason } : {}) });
         record(db, to, { at: writer?.at ?? at, by: writer?.by ?? by, id, field: 'writer', from: null, to: writer?.to ?? null, released, dev, reason: `carry writer from ${from}` });
+      }
+      // A move never rewrites a contract. Verify the stored bytes before committing the batch.
+      for (const [id, contract] of contracts) {
+        if (assignment.get(id, to)?.goal_contract !== contract)
+          throw new CliUserError(`goal_contract 불일치: ${id} (${from} → ${to}) — 아무 칸도 옮기지 않았다`);
       }
       return { moved: [...ids], ...(withSnapshot ? { snapshot: snapshot(db, to, released, dev) } : {}) };
     });
@@ -780,6 +798,105 @@ export function retitle(id: string, title: string, by: string, released = releas
     if (changed) debug.log('release.features', 'retitled', { id, title, by });
   } finally { db.close(); }
 }
+
+export interface FeatureRenameRecord {
+  oldId: string;
+  newId: string;
+  renamedAt: string;
+  renamedBy: string;
+}
+
+export interface RenameFeatureResult {
+  from: string;
+  to: string;
+  versions: string[];
+  updatedPredecessors: number;
+  renamedAt: string;
+  renamedBy: string;
+}
+
+/** Read the rename target for an old cell id if it was previously renamed; null otherwise or when unreadable. */
+export function renamedTo(id: string, root = releaseLedgerRoot()): FeatureRenameRecord | null {
+  const path = join(root, 'release', 'features.sqlite');
+  if (!existsSync(path)) return null;
+  let db: Database | undefined;
+  try {
+    db = new Database(path, { readonly: true, strict: true });
+    db.exec('PRAGMA busy_timeout = 250');
+    const row = db.query('SELECT old_id, new_id, renamed_at, renamed_by FROM feature_renames WHERE old_id = ?').get(id) as
+      { old_id: string; new_id: string; renamed_at: string; renamed_by: string } | null;
+    return row ? { oldId: row.old_id, newId: row.new_id, renamedAt: row.renamed_at, renamedBy: row.renamed_by } : null;
+  } catch {
+    return null;
+  } finally { db?.close(); }
+}
+
+/** Historical IDs with an explicit ledger alias to this current identity. */
+export function previousCellIds(id: string, root = releaseLedgerRoot()): string[] {
+  const path = join(root, 'release', 'features.sqlite');
+  if (!existsSync(path)) return [];
+  const db = new Database(path, { readonly: true, strict: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 250');
+    return (db.query('SELECT r.old_id FROM feature_renames r WHERE r.new_id = ? AND NOT EXISTS (SELECT 1 FROM features f WHERE f.id = r.old_id) ORDER BY r.renamed_at, r.old_id').all(id) as Array<{ old_id: string }>).map(row => row.old_id);
+  } finally { db.close(); }
+}
+
+/** Atomically rename a cell id across features, assignments, events, evidence, and predecessor references. */
+export function rename(oldId: string, newId: string, by: string, released = releasedVersion(), dev = devVersion()): RenameFeatureResult {
+  const fromId = oldId.trim();
+  const toId = newId.trim();
+  if (!fromId || !toId) throw new CliUserError('Cell id cannot be empty');
+  if (fromId === toId) throw new CliUserError(`Old and new cell id are the same: ${fromId}`);
+  importLegacyAll();
+  const db = open();
+  try {
+    const result = transaction(db, () => {
+      const oldFeature = db.query('SELECT id, title, owner, kind, created_at FROM features WHERE id = ?').get(fromId) as
+        { id: string; title: string; owner: string | null; kind: string | null; created_at: string } | null;
+      if (!oldFeature) {
+        const prior = db.query('SELECT new_id FROM feature_renames WHERE old_id = ?').get(fromId) as { new_id: string } | null;
+        if (prior) throw new CliUserError(`Cell ${fromId} was already renamed → ${prior.new_id}`);
+        throw new CliUserError(`Cell not found: ${fromId}`);
+      }
+      const collisionFeature = db.query('SELECT id FROM features WHERE id = ?').get(toId);
+      const collisionAssignment = db.query('SELECT version FROM assignments WHERE feature_id = ? LIMIT 1').get(toId) as { version: string } | null;
+      if (collisionFeature || collisionAssignment || db.query('SELECT 1 FROM feature_renames WHERE old_id = ?').get(toId)) {
+        throw new CliUserError(`Target cell id already exists${collisionAssignment ? ` on ${collisionAssignment.version}` : ''}: ${toId}`);
+      }
+      const at = new Date().toISOString();
+      const versions = (db.query('SELECT version FROM assignments WHERE feature_id = ? ORDER BY version').all(fromId) as Array<{ version: string }>).map((row) => row.version);
+      db.query('INSERT INTO features (id, title, owner, kind, created_at) VALUES (?, ?, ?, ?, ?)').run(toId, oldFeature.title, oldFeature.owner, oldFeature.kind, oldFeature.created_at);
+      db.query('UPDATE assignments SET feature_id = ?, updated_at = ?, updated_by = ? WHERE feature_id = ?').run(toId, at, by, fromId);
+      db.query('UPDATE events SET feature_id = ? WHERE feature_id = ?').run(toId, fromId);
+      db.query('UPDATE evidence SET feature_id = ? WHERE feature_id = ?').run(toId, fromId);
+      db.query('DELETE FROM features WHERE id = ?').run(fromId);
+
+      const predRows = db.query('SELECT feature_id, version, predecessors FROM assignments WHERE predecessors IS NOT NULL').all() as Array<{ feature_id: string; version: string; predecessors: string }>;
+      let updatedPredecessors = 0;
+      for (const row of predRows) {
+        let parsed: unknown;
+        try { parsed = JSON.parse(row.predecessors); } catch { continue; }
+        if (!Array.isArray(parsed) || !parsed.includes(fromId)) continue;
+        const nextPreds = [...new Set(parsed.map((p) => (p === fromId ? toId : p)))];
+        db.query('UPDATE assignments SET predecessors = ?, updated_at = ?, updated_by = ? WHERE feature_id = ? AND version = ?')
+          .run(JSON.stringify(nextPreds), at, by, row.feature_id, row.version);
+        record(db, row.version, { at, by, id: row.feature_id, field: 'predecessors', from: parsed, to: nextPreds, released, dev, reason: `rename:${fromId}->${toId}` });
+        updatedPredecessors++;
+      }
+
+      for (const version of versions) {
+        record(db, version, { at, by, id: toId, field: 'rename', from: fromId, to: toId, released, dev });
+      }
+      db.query('DELETE FROM feature_renames WHERE old_id = ?').run(toId);
+      db.query('UPDATE feature_renames SET new_id = ? WHERE new_id = ?').run(toId, fromId);
+      db.query('INSERT OR REPLACE INTO feature_renames (old_id, new_id, renamed_at, renamed_by) VALUES (?, ?, ?, ?)').run(fromId, toId, at, by);
+      return { from: fromId, to: toId, versions, updatedPredecessors, renamedAt: at, renamedBy: by };
+    });
+    debug.log('release.features', 'renamed', { from: result.from, to: result.to, versions: result.versions, updatedPredecessors: result.updatedPredecessors, by });
+    return result;
+  } finally { db.close(); }
+}
 export function evidenceAdd(id: string, version: string, ref: string, by: string, released = releasedVersion(), dev = devVersion()): void {
   validateVersion(version);
   if (!ref.trim()) throw new CliUserError('근거 ref 가 비었다');
@@ -820,6 +937,40 @@ export function registeredCellIds(ids: readonly string[], root: string = release
   } finally { db?.close(); }
 }
 
+/** Kind and owner of the cells among `ids` that any board holds, in the order asked. An unreadable ledger knows none. */
+export function cellOwners(ids: readonly string[], root: string = releaseLedgerRoot()): { id: string; kind: string; owner: string | null }[] {
+  const path = join(root, 'release', 'features.sqlite');
+  if (!ids.length || !existsSync(path)) return [];
+  let db: Database | undefined;
+  try {
+    db = new Database(path, { readonly: true, strict: true });
+    db.exec('PRAGMA busy_timeout = 250');
+    const ask = db.query('SELECT id, kind, owner FROM features WHERE id = ?');
+    return ids.flatMap(id => { const r = ask.get(id) as { id: string; kind: string | null; owner: string | null } | null; return r ? [{ ...r, kind: r.kind ?? 'code' }] : []; });
+  } catch (error) {
+    debug.log('release.checklist', 'cell-owners-read-failed', { message: String(error) }, { level: 'warn' });
+    return [];
+  } finally { db?.close(); }
+}
+
+/** Versions of the requested cells, in the same newest-first order as history(). */
+export function historyVersions(ids: readonly string[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  if (!ids.length) return out;
+  importLegacyAll();
+  const db = open();
+  try {
+    const rows = db.query('SELECT feature_id, version FROM events WHERE feature_id IN (SELECT value FROM json_each(?)) ORDER BY at DESC, seq DESC')
+      .all(JSON.stringify([...new Set(ids)])) as Array<{ feature_id: string; version: string }>;
+    for (const row of rows) {
+      const versions = out.get(row.feature_id) ?? [];
+      if (!versions.includes(row.version)) versions.push(row.version);
+      out.set(row.feature_id, versions);
+    }
+    return out;
+  } finally { db.close(); }
+}
+
 export function history(id: string): Array<ChecklistHistory & { version: string; seq: number }> {
   importLegacyAll();
   const db = open();
@@ -829,14 +980,20 @@ export function history(id: string): Array<ChecklistHistory & { version: string;
 
 /** JUDGE-GREEN-PR-BINDING-LEGACY: per cell, every evidence write (field evidence = the whole text · evidence.add = one line)
  *  and the seats that held it (claim/add/owner targets · writer events) — every release, in time order. One read. */
-export function trails(ids: readonly string[], root?: string): Map<string, { writes: Array<{ at: string; by: string; text: string }>; claimants: string[]; writers: string[] }> {
-  const out = new Map<string, { writes: Array<{ at: string; by: string; text: string }>; claimants: string[]; writers: string[] }>();
+export function trails(ids: readonly string[], root?: string): Map<string, { writes: Array<{ at: string; by: string; text: string }>; claimants: string[]; writers: string[]; previousIds?: string[] }> {
+  const out = new Map<string, { writes: Array<{ at: string; by: string; text: string }>; claimants: string[]; writers: string[]; previousIds?: string[] }>();
   const want = [...new Set(ids)];
   if (!want.length) return out;
   const db = open(root);
   try {
     for (let i = 0; i < want.length; i += 400) {
       const chunk = want.slice(i, i + 400);
+      const aliases = db.query(`SELECT r.old_id, r.new_id FROM feature_renames r WHERE r.new_id IN (${chunk.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM features f WHERE f.id = r.old_id)`).all(...chunk) as Array<{ old_id: string; new_id: string }>;
+      for (const alias of aliases) {
+        const trail = out.get(alias.new_id) ?? { writes: [], claimants: [], writers: [] };
+        (trail.previousIds ??= []).push(alias.old_id);
+        out.set(alias.new_id, trail);
+      }
       const rows = db.query(`SELECT * FROM events WHERE feature_id IN (${chunk.map(() => '?').join(',')}) AND field IN ('evidence', 'evidence.add', 'claim', 'add', 'owner', 'writer') ORDER BY at, seq`).all(...chunk) as EventRow[];
       for (const row of rows) {
         const t = out.get(row.feature_id) ?? { writes: [], claimants: [], writers: [] };

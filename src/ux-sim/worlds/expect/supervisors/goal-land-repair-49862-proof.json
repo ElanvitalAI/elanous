@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49862-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25T00:00:00.000Z",
+      "reason": "LAND-REPAIR-49862: the registered supervisor proof runs the real release recovery regression in isolated fake git universes.",
+      "redReason": "recovery test did not pass"
+    }
+  }
+}

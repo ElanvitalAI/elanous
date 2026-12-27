@@ -28,16 +28,16 @@ function relaySpot(f: HostFact, host: string): HostFact {
   return { ...f, host, preemptible: true, readiness, capability: healMeasurements(readiness, null) };
 }
 
-/** `goals` missions queued beside one 16-core pad with 92 GB free. */
+/** `goals` missions queued beside one 16-core pad with 256 GB free. */
 function world(goals: number, cap: ConductorPorts['implementationCap'] | undefined, extra: Partial<ConductorPorts> = {}, shape: (f: HostFact) => HostFact = f => f, edit: (g: Record<string, unknown>, i: number) => void = () => {}) {
   const root = mkdtempSync(join(tmpdir(), 'stage-cap-one-'));
   const host = 'pad-16', out = 'pad-full';
-  const fact = shape({ ...missionFact(host, +now, false), paid: false, ncpu: 16, load1: 1, memAvailGb: 92, diskFreeMb: 400 * 1024, loadAt: now.toISOString() });
-  const loaded = { ...missionFact(out, +now, false), paid: false, ncpu: 16, load1: 40, memAvailGb: 92, loadAt: now.toISOString() };
+  const fact = shape({ ...missionFact(host, +now, false), paid: false, ncpu: 16, load1: 1, memAvailGb: 256, diskFreeMb: 400 * 1024, loadAt: now.toISOString() });
+  const loaded = { ...missionFact(out, +now, false), paid: false, ncpu: 16, load1: 40, memAvailGb: 256, loadAt: now.toISOString() };
   const inputs = { facts: [fact, loaded], evidence: [fact, loaded], slots: null };
   const launches: string[] = [];
   const c = rig(join(root, 'loop-agents', 'fleet-conductor'), 'GOAL-0', () => false, {
-    batchHost: hostname => ({ hostname, cpus: 16, load1: 1, freeRamMb: 92_000, totalRamMb: null }),
+    batchHost: hostname => ({ hostname, cpus: 16, load1: 1, freeRamMb: fact.memAvailGb! * 1000, totalRamMb: null }),
     resourceRoom: (h, n, body, bodies) => fleetResourceRoom(h, n, body, +now, root, inputs, { event() {} }, bodies),
     hosts: (_p, q) => q ? gatePlacement(+now, { event() {} }, root, inputs)({ ...q, purpose: 'ta-launch', kind: 'fleet-batch',
       action: q.body === 'codex-mission' ? 'mission' : 'fleet-goal' }) : [host, out],
@@ -62,10 +62,10 @@ function world(goals: number, cap: ConductorPorts['implementationCap'] | undefin
 test('C1 · the stage cap and admission give one host the same number, idle and half full', () => {
   const w = world(1, undefined);
   try {
-    const gib = fleet.body_gib!['codex-mission']!, expected = Math.min(16, Math.floor((92 - typecheckKeepGb(w.fact)) / gib), Math.floor((16 - w.fact.load1!) / fleet.body_cores!));
+    const gib = fleet.body_gib!['codex-mission']!, expected = Math.min(16, Math.floor((256 - typecheckKeepGb(w.fact)) / gib), Math.floor((16 - w.fact.load1!) / fleet.body_cores!));
     expect(expected).toBeGreaterThan(Math.floor(16 / fleet.cores_per_batch!));   // the old stage formula gave this host fewer
     for (const running of [0, 2]) {
-      const expected = running + Math.min(Math.floor((92 - typecheckKeepGb(w.fact) - running * gib) / gib), Math.floor((16 - w.fact.load1! - running * fleet.body_cores!) / fleet.body_cores!));
+      const expected = running + Math.min(Math.floor((256 - typecheckKeepGb(w.fact) - running * gib) / gib), Math.floor((16 - w.fact.load1! - running * fleet.body_cores!) / fleet.body_cores!));
       const admission = fleetResourceRoom('pad-16', running, 'codex-mission', +now, w.root, { facts: [w.fact], evidence: [w.fact], slots: null }, { event() {} });
       expect(admission.cap).toBe(expected);
       expect(fleetMissionRoom([w.fact], +now, new Map([['pad-16', running]]))).toBe(admission.cap);
@@ -108,7 +108,8 @@ test('C3 · with one number the pad fills to its admission cap, and what is left
   const w = world(12, (_at, ledger) => (read = { cap: fleetMissionRoom([w.fact], +now, fleetInflight(ledger)), limit: 'host-room', why: '' }));
   try {
     w.place();
-    expect(w.launches).toHaveLength(read!.cap);
+    expect(read!.cap).toBe(10);
+    expect(w.launches).toHaveLength(10);
     const left = 12 - read!.cap;
     expect(w.tick()).toMatchObject({ placed: read!.cap, placeable: left });
     expect(w.stuck()).toMatchObject({ placeable: left, placeableRepairs: 0 });
@@ -176,6 +177,16 @@ test('E4 · a relay spot without the mission bundle raises the stage cap by what
   } finally { w.end(); }
 });
 
+test('the typecheck seat limit still applies when the stage has more host room', () => {
+  const w = world(12, (at, ledger) => liveFleetSlots({ now: at, stateRoot: w.root, inflight: fleetInflight(ledger), facts: [w.fact] }), {}, f => ({ ...f, memAvailGb: 92 }));
+  try {
+    expect(fleetMissionRoom([w.fact], +now)).toBe(8);
+    w.place();
+    expect(w.launches).toHaveLength(4);
+    expect(w.tick()).toMatchObject({ placed: 4, placeable: 8 });
+  } finally { w.end(); }
+});
+
 test('C5 · an older, lower number in the guardian table does not hold back hosts that have room now', () => {
   const w = world(12, (at, ledger) => liveFleetSlots({ now: at, stateRoot: w.root, inflight: fleetInflight(ledger), facts: [w.fact] }));
   try {
@@ -187,8 +198,8 @@ test('C5 · an older, lower number in the guardian table does not hold back host
     }
     writeFileSync(path, JSON.stringify({ at: now.toISOString(), stages: { 'fleet-impl': { cap: 1, blocked: 'host-room' } } }));
     w.place();
-    expect(room).toBeGreaterThan(1);
-    expect(w.launches).toHaveLength(room);
+    expect(room).toBe(10);
+    expect(w.launches).toHaveLength(10);
     // the memory floor of the hosts still decides: a host whose RAM is spent adds nothing to what runs
     expect(liveFleetSlots({ now: +now, stateRoot: w.root, inflight: new Map(), facts: [{ ...w.fact, memAvailGb: 5 }] }).cap).toBe(room);
   } finally { w.end(); }

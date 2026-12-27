@@ -1,4 +1,5 @@
 import type { Command } from 'commander';
+import { studioInstallSummary } from '../kit/studio-measures/installs.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout, stderr } from 'node:process';
@@ -31,6 +32,9 @@ import {
 import { PluginTrustStore } from '../plugins/core/trust-store.js';
 import { listNodeKinds } from '../graph-kinds/registry.js';
 import { completePluginGroundingInstall, preparePluginGroundingInstall, type GroundablePlugin } from '../plugins/install/plugin-grounding.js';
+
+// Built-in jobs remain installed for runtime use, but are not user-facing plugins.
+const INTERNAL_JOBS = new Set(['plugin-gap', 'market-chain-steward', 'weekly-rnd-rollup']);
 
 function keys(): ReadonlyArray<{ keyId: string; publicKey: string }> {
   const configPath = userConfigPath();
@@ -360,6 +364,17 @@ export function registerPluginCommands(program: Command, deps: {
       }
     });
   registerTemplateMarketCommands(market, { trustedKeys: keys });
+  plugin.command('studio-installs').description('Show studio install success rates for the last seven days')
+    .action(() => {
+      try {
+        const rows = studioInstallSummary(elanousStateRoot());
+        if (!rows.length) console.log('No studio install measurements in the last seven days.');
+        for (const row of rows) console.log(`${row.studio}: ${row.successes}/${row.attempts} successful (${(row.successRate * 100).toFixed(1)}%)`);
+      } catch {
+        console.error('Studio install measurements could not be read.');
+        process.exitCode = 1;
+      }
+    });
   plugin.command('list').description('List installed plugins').option('--json', 'JSON array')
     .action((opts: { json?: boolean }) => {
       try {
@@ -368,7 +383,9 @@ export function registerPluginCommands(program: Command, deps: {
         const ledger: unknown = existsSync(ledgerPath) ? JSON.parse(readFileSync(ledgerPath, 'utf8')) : [];
         if (!Array.isArray(ledger) || !ledger.every(row => row && typeof row.market === 'string' && typeof row.name === 'string' && typeof row.version === 'string')) throw new Error('invalid plugin ledger');
         const registered = new Set(ledger.map((row: { market: string; name: string; version: string }) => `${row.market}/${row.name}/${row.version}`));
-        const installed = listInstalledPlugins(root).filter(item => registered.has(`${item.market}/${item.name}/${item.version}`));
+        const installed = listInstalledPlugins(root)
+          .filter(item => registered.has(`${item.market}/${item.name}/${item.version}`))
+          .filter(item => !INTERNAL_JOBS.has(item.name));
         debug.log('plugin.cli', 'list', { count: installed.length });
         if (opts.json) stdout.write(JSON.stringify(installed) + '\n');
         else for (const item of installed) console.log(`${item.name}@${item.version} (${item.market})${item.installedAt ? ` — installed ${item.installedAt}` : ''}`);

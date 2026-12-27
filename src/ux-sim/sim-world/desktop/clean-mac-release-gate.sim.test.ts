@@ -10,7 +10,7 @@ test('only matching synthetic clean-Mac runtime evidence survives release approv
   const scenario = simWorldScenarios[0]!;
   expect(await scenario.run({
     world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed: 1,
-    universeRoot: '', random: () => 0, device: () => { throw new Error('Unexpected device access'); }, recorder,
+    universeRoot: '', random: () => 0, device: () => { throw new Error('Unexpected device access'); }, readProduct: () => { throw new Error('Unexpected product read'); }, recorder,
   })).toEqual({ ok: true });
   expect(events).toHaveLength(17);
   expect(events.filter(event => (event as { data: { approved: boolean } }).data.approved)).toEqual([

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-PUBLIC-TREE-IMPORT-BEFORE-LAND": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Both landing entry points reject new public imports but allow an existing import."
+    }
+  }
+}

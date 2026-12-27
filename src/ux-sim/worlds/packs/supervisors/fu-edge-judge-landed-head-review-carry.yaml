@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-EDGE-JUDGE-LANDED-HEAD-REVIEW-CARRY
+    module: src/ux-sim/sim-world/supervisors/fu-edge-judge-landed-head-review-carry.ts

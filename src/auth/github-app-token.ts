@@ -7,7 +7,7 @@ import { prodInstanceRoot } from '../instance/resolve.js';
 import { debug } from '../debug/log.js';
 
 interface AppConfig { id: number; installation_id: number; pem: string }
-interface TokenResponse { token?: unknown; expires_at?: unknown; permissions?: Record<string, unknown>; repositories?: { name: string }[] }
+interface TokenResponse { token?: unknown; expires_at?: unknown; permissions?: Record<string, unknown>; repositories?: { name: string }[]; repository_selection?: unknown }
 export interface GithubInstallationTokenScope { repository: string }
 interface InstallationTokenRequest {
   repositories: [string];
@@ -117,9 +117,12 @@ function issueInstallation(deps: GithubAutomationTokenDeps, readOnly: boolean) {
       // GitHub installation tokens expire in one hour. Reject broader grants even on HTTP success.
       const permissions = response.permissions;
       if (expiresAt > (deps.now ?? Date.now)() + 60 * 60_000 || !/^[A-Za-z0-9_]+$/.test(response.token) ||
-          permissions?.contents !== 'read' || Object.entries(permissions).some(([key, value]) =>
-            !['metadata', 'contents'].includes(key) || value !== 'read') ||
-          response.repositories?.length !== 1 || response.repositories[0]?.name !== repository) throw Error('unsafe-read-grant');
+          !permissions || Array.isArray(permissions) || permissions.contents !== 'read' ||
+          Object.entries(permissions).some(([key, value]) => !['metadata', 'contents'].includes(key) || value !== 'read') ||
+          (response.repository_selection !== undefined && response.repository_selection !== 'selected') ||
+          !Array.isArray(response.repositories) || response.repositories.length !== 1 || response.repositories[0]?.name !== repository) {
+        throw Error('unsafe-read-grant');
+      }
     }
     if (!request) cached = { fingerprint, token: response.token, expiresAt };
     try { debug.log('auth.github-app', 'token-minted', { installationId: config.installation_id, expiresAt: new Date(expiresAt).toISOString() }); }

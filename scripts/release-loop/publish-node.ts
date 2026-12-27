@@ -231,7 +231,7 @@ export function runPublish(run: CommandRunner = runCommand, prodFreezeRoot?: str
     }
     if (result?.published !== true && result?.published !== false) {
       const tag = `v${version}`;
-      return { outcome: 'unknown' as const, verdict: 'fail' as const,
+      return { outcome: 'unknown' as const, verdict: 'fail' as const, tag, showcaseFeatures: features,
         summary: `release ${tag} publication status is unknown; verify npm, GitHub release, and tag before recovery`,
         publicationVerification: { state: 'unknown', commands: [
           `npm view elanous@${version} version`,

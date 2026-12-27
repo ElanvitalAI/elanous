@@ -91,6 +91,27 @@ const slug = (file: string) => `doc-${createHash('sha256').update(file).digest('
 
 /** One elan-artifact@1 envelope per drafted document: the document is copied into the artifacts dir (unless it is already there). */
 export function writeDocEnvelopes(input: { workdir: string; artifactsDir: string; docs: readonly string[]; graphId: string; nodeId: string }): string[] {
+  // Validate the complete list before creating any envelope or copying any document.
+  // A relative spelling alone is not sufficient: any component can be a symlink.
+  for (const doc of input.docs) {
+    const components = doc.split(/[\\/]/u);
+    if (!doc || isAbsolute(doc) || components.some((part) => !part || part === '.' || part === '..')) {
+      throw new Error(`invalid document path: ${doc}`);
+    }
+    let source = input.workdir;
+    let target = input.artifactsDir;
+    for (const part of components) {
+      source = join(source, part);
+      target = join(target, part);
+      if (lstatSync(source).isSymbolicLink()) throw new Error(`symbolic link in document path: ${doc}`);
+      try {
+        if (lstatSync(target).isSymbolicLink()) throw new Error(`symbolic link in artifact path: ${doc}`);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    if (!lstatSync(source).isFile()) throw new Error(`document is not a file: ${doc}`);
+  }
   mkdirSync(input.artifactsDir, { recursive: true });
   const ids: string[] = [];
   for (const doc of input.docs) {

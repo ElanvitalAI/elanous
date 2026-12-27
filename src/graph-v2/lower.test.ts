@@ -393,3 +393,12 @@ terminal: [done, failed]
     expect(registry.pinSnapshot('0.4.2').capabilities['huge-contract-cap']).toBeUndefined();
   });
 });
+
+test('untrusted references in extension and input values are refused', () => {
+  for (const field of ["ext: { plugin.note: 'handler:test' }", "with: { note: 'cmd:test' }"]) {
+    const source = `apiVersion: elanous.dev/graph/v2\ngraph: { id: hidden, version: 1.0.0, layer: flow, purpose: test }\nentry: start\nnodes: [{ id: start, type: gate, ${field} }]\nedges: [{ from: start, on: outcome, map: { done: done } }]\nterminal: [done]\n`;
+    expect(lowerGraphV2(source, { warnUnknownWords: true }).errors.some(issue => issue.message.includes('only allowed'))).toBe(true);
+  }
+  const trusted = lowerGraphV2(`apiVersion: elanous.dev/graph/v2\ngraph: { id: trusted, version: 1.0.0, layer: flow, purpose: test }\nentry: start\nnodes: [{ id: start, type: gate, recipe: 'handler:test' }]\nedges: [{ from: start, on: outcome, map: { done: done } }]\nterminal: [done]\n`, { trustedRecipes: true });
+  expect(trusted.errors).toEqual([]);
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-71E1F28D6E47-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "MAIN-TYPES-71E1F28D6E47: all 5 desktop win sim test SimWorldScenarioContext fixtures provide an explicit readProduct (no TS2741, no any / as unknown as / @ts-ignore) — verified by the repository compiler over the five files."
+    }
+  }
+}

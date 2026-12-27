@@ -6,7 +6,7 @@ import { debug } from '../../debug/log.js';
 import type { Message } from '../../msg/msg-store.js';
 import type { DoorReply } from '../../loop-agent/own-inbox.js';
 import { readBoardPointer } from '../../ops-dashboard/current-version.js';
-import { addItems, listChecklist, unassignItem, type ChecklistAddInput } from '../../release-loop/checklist.js';
+import { addItems, listChecklist, setItemIfSnapshot, unassignItem, type ChecklistAddInput } from '../../release-loop/checklist.js';
 import { repairCellContract } from '../../land-graph/repair-cell.js';
 import { liveGhGovernorPolicy } from '../gh-governor/index.js';
 import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
@@ -40,19 +40,31 @@ function collectTsv(path: string, maxBytes: number, prs: Set<number>) {
   }
 }
 
-const pending: DoorReply = { retry: true, reply: '', refs: [] };
+const pending: DoorReply = { retry: true, durableRetry: true, reply: '', refs: [] };
+
+function requestedPrs(body: string) {
+  return new Set(Array.from(body.matchAll(/(?<![\w/])#(\d{4,7})\b/g), x => Number(x[1])));
+}
+
+function requestedTsvs(body: string) {
+  return new Set(Array.from(body.matchAll(/(?:^|[\s(«'"`=])(\/[^\s»'"`)]+\.tsv)\b/g), x => x[1]!));
+}
 
 export function requestCellsDoor(address: string, root: string, now: Date) {
   let p: ReturnType<typeof policy>;
   try { p = policy(); } catch (error) {
     debug.log('request-cells', 'invalid-policy', { error: String(error) });
-    return null;
+    // The affected actors and senders are unknown until policy is readable. Hold
+    // possible PR-list requests without granting any authority or writing work.
+    return (m: Message): DoorReply | null =>
+      (m.kind === 'request' || m.intent === 'request') &&
+      (requestedPrs(m.body).size > 0 || requestedTsvs(m.body).size > 0) ? pending : null;
   }
   if (!p.actors.includes(address.toUpperCase())) return null;
   return (m: Message): DoorReply | null => {
     if (!p.senders.includes(m.from.trim().toUpperCase()) || (m.kind !== 'request' && m.intent !== 'request')) return null;
-    const prs = new Set(Array.from(m.body.matchAll(/(?<![\w/])#(\d{4,7})\b/g), x => Number(x[1])));
-    const paths = new Set(Array.from(m.body.matchAll(/(?:^|[\s(«'"`=])(\/[^\s»'"`)]+\.tsv)\b/g), x => x[1]!));
+    const prs = requestedPrs(m.body);
+    const paths = requestedTsvs(m.body);
     if (!prs.size && !paths.size) return null;
     try {
       for (const path of paths) collectTsv(path, p.maxBytes, prs);
@@ -76,6 +88,9 @@ export function requestCellsDoor(address: string, root: string, now: Date) {
         const id = p.prefix + pr;
         const row = cells.get(id);
         if (row) {
+          if (row.status === 'green' || row.status === 'done') {
+            setItemIfSnapshot(version, id, { status: 'yellow', reason: `Open PR requested in msg:${m.id}` }, address, row);
+          }
           const owner = row.owner?.trim().toUpperCase().split(/[/:]/)[0];
           if (owner && row.owner && !row.writer && p.clear.includes(owner)) {
             const result = unassignItem(version, id, { actor: address, expectedWriterlessOwner: row.owner,

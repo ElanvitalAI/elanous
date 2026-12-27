@@ -99,6 +99,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         };
         await tick('before-cut', now, true, [id]);
         writeSchedule(now, { cutAt: '2026-01-01T00:00:00.000Z' }, 'SIM', ledger);
+        await tick('passed-cut-no-evidence', now, true, [id]);
         mkdirSync(join(ledger, 'release', now), { recursive: true });
         writeFileSync(join(ledger, 'release', now, 'cut.json'), JSON.stringify({ sha: 'a'.repeat(40) }));
         store.rolloverMoveYellow(now, next, 'SIM', 'cut', now, next);

@@ -20,6 +20,16 @@ function policy(over: Partial<RelayPolicy> = {}, max: Record<string, number> = {
 }
 
 describe('policy', () => {
+  test('the paid batch maximum has no fallback when absent or invalid', () => {
+    const read = (value?: unknown) => parseRelayPolicy({ hq_relay: { backends: {}, ...(value === undefined ? {} : { paid_batch_max_usd: value }) } }).policy.paidBatchMaxUsd;
+    expect(read()).toBeUndefined();
+    expect(read('5')).toBeUndefined();
+    expect(read(-1)).toBeUndefined();
+    expect(read(Infinity)).toBeUndefined();
+    expect(read(5)).toBe(5); // Source: .rules/30-harness/testing-gates.md — synthetic policy value
+    const together = (value: unknown) => parseRelayPolicy({ hq_relay: { backends: {}, paid_batches_per_server: value } }).policy.paidBatchesPerServer;
+    expect([together(undefined), together(0), together(1.5), together('3'), together(3)]).toEqual([undefined, undefined, undefined, undefined, 3]);
+  });
   test('the live relay uses the order declared by the policy pack', () => {
     const file = join(ROOT, 'graphs/policies/llm/mix.yaml');
     const r = loadRelayPolicy(file);
@@ -27,7 +37,7 @@ describe('policy', () => {
     expect(r.policy.enabled).toBe(true);
     expect(r.policy.order).toEqual(parse(readFileSync(file, 'utf8')).hq_relay.order);
     expect(r.policy.fallbackProvider).toBe('openrouter');
-    for (const b of Object.values(r.policy.backends)) expect(b.maxSessions).toBeGreaterThan(0);
+    for (const id of r.policy.order) expect(r.policy.backends[id]!.maxSessions).toBeGreaterThan(0);
   });
   test('tool seat policy reads defaults, overrides and invalid values', () => {
     const defaults = parseRelayPolicy({ hq_relay: { backends: {} } });

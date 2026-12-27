@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { gitAt, isAncestor, SMART_MERGE_IDENTITY, type GitRun } from '../../git-fs/smart-run.js';
 import { conflictCard, forgetOwnResolutions, NO_RERERE_ARGS, RERERE_ARGS, runLadderLlm, runLadderSync, type FileConflict, type LadderResult, type LlmResolve } from './conflict-ladder.js';
 import { revertGuard } from './revert-guard.js';
+import { exportListRefusal } from './export-list-refs.js';
 import { SHA40 } from './delta.js';
 import { structuredPath, validStructured } from './structured-merge.js';
 import { codeParseError, codePath } from './syntax-check.js';
@@ -62,6 +63,10 @@ const OWN_RUN_GAP = 3; // Source: #40165 shape — main inserts one assertion in
  * Returns the card · null = kept (push).
  */
 export function llmOwnChangeMoved(git: GitRun, main: string, head: string, merged: string): string | null {
+  return checkPlacement(git, main, head, merged);
+}
+
+function checkPlacement(git: GitRun, main: string, head: string, merged: string, additions?: Map<string, Set<number>>): string | null {
   const notPushed = (why: string) => `LLM merge not pushed: ${why} — the author merges main ${main.slice(0, 12)} into the branch (the conflict needs the PR's intent, not a guess).`;
   const mb = git(['merge-base', main, head]);
   const base = mb.status === 0 ? mb.stdout.trim().toLowerCase() : '';
@@ -208,9 +213,10 @@ export function llmOwnChangeMoved(git: GitRun, main: string, head: string, merge
       const keyOf = (si: number, k: number) => si * (lines.length + 1) + k;
       const span = (si: number, prev: number): [number, number] => {
         if (si === 0) return [Math.max(0, win[0]), Math.min(lines.length - 1, win[1])];
-        // a context anchor touches the run (only blank lines between) — only main lines INSIDE the PR's run may sit between (#40165)
+        // Context may be separated by blank lines or by bounded, unchanged main lines; additions cannot masquerade as main.
         const touch = anchorAt(si) || anchorAt(si - 1);
-        let nb = prev + 1; while (touch && nb < lines.length && lines[nb]!.trim() === '') nb++;
+        let nb = prev + 1;
+        while (touch && nb < lines.length && (lines[nb]!.trim() === '' || (inMerged && additions && nb <= prev + OWN_RUN_GAP && !additions.get(run.path)?.has(nb)))) nb++;
         return [prev + 1, Math.min(lines.length - 1, touch ? nb : prev + 1 + OWN_RUN_GAP)];
       };
       // explicit stack (a 20 000-line new file never overflows the call stack) · a failed (si,k) is never tried again
@@ -260,11 +266,38 @@ export function llmOwnChangeMoved(git: GitRun, main: string, head: string, merge
     }
     if (ambiguous) { lost.push(`${run.path}:${own[0]!.at + 1}: ${own[0]!.text.slice(0, 80)} (the same lines with their context appear more than once — position unprovable)`); continue; }
     if (!at) { lost.push(`${run.path}:${own[0]!.at + 1}: ${own[0]!.text.slice(0, 80)}`); continue; }
+    // Shared scaffolding can already be on main (#40165). The complete run must
+    // survive placement, and at least one matched line must be new at that position.
+    if (additions && !at.some(k => additions.get(run.path)?.has(k))) {
+      lost.push(`${run.path}:${run.at}: ${own[0]!.text.slice(0, 80)} (no PR addition at the matched position relative to main)`);
+      continue;
+    }
     for (const k of at) taken.add(k);
     used.set(run.path, taken);
   }
   if (!lost.length) return null;
   return notPushed(`the resolution drops, rewrites or moves ${lost.length} run(s) of lines the PR adds — e.g. ${lost.slice(0, 3).map((l) => JSON.stringify(l)).join(' · ')}`);
+}
+
+/** Pin the placement proof to actual additions in main..result before pushing. */
+function llmPushRefusal(git: GitRun, main: string, head: string, merged: string): string | null {
+  const diff = git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '-U0', main, merged]);
+  if (diff.status !== 0) return `LLM merge not pushed: addition diff unreadable — the author merges main ${main.slice(0, 12)} into the branch.`;
+  const additions = new Map<string, Set<number>>();
+  let path = ''; let header = false;
+  for (const line of diff.stdout.split('\n')) {
+    if (line.startsWith('diff --git ')) { header = true; path = ''; continue; }
+    if (header && line.startsWith('+++ ')) { path = line.slice(4).replace(/^"?b\//u, '').replace(/"$/u, ''); continue; }
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/u.exec(line);
+    if (!h || !path) continue;
+    header = false;
+    const indices = additions.get(path) ?? new Set<number>();
+    const start = Number(h[1]) - 1;
+    const count = Number(h[2] ?? 1);
+    for (let i = 0; i < count; i++) indices.add(start + i);
+    additions.set(path, indices);
+  }
+  return checkPlacement(git, main, head, merged, additions);
 }
 
 /** LLM step bounds (policy.yaml llm_cap): hunks over these go straight to the card — the LLM never sees them. */
@@ -464,6 +497,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
   if (fetch.status !== 0 && /cannot lock ref/i.test(fetch.stderr)) fetch = fetchOnce();
   if (fetch.status !== 0) return { result: 'error', why: `fetch failed: ${fetch.stderr.trim().slice(0, 120)}` };
   const tip = sha(repo(['rev-parse', '--verify', `${o.handed ? o.head : remoteRef}^{commit}`]));
+  if (o.handed && !tip) return { result: 'error', why: `${o.head.slice(0, 12)} unreadable here` }; // the branch was never asked, so it did not move
   if (!tip || tip !== o.head.toLowerCase()) return { result: 'head-moved', why: `branch ${o.branch} is at ${tip?.slice(0, 12) ?? '?'} (expected ${o.head.slice(0, 12)}) — force-pushed or moved` };
   const main = sha(repo(['rev-parse', '--verify', `${mainRef}^{commit}`]));
   if (!main) return { result: 'error', why: `${mainRef} unreadable` };
@@ -500,15 +534,20 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
   const parentLabel = parents.map(p => p.slice(0, 12)).join(',');
   // The tail every path shares: revert guard · branch still at head · plain push (never forced).
   const finish = (newHead: string, resolved: LadderResult['resolved']): SmartRefreshResult => {
-    const g = revertGuard(repo, { mainRef: main, result: newHead, ...(base ? { ownBase: base, ownHead: head } : { ownRevs }) });
-    if (!g.ok) return { result: 'guard', method, card: g.card ?? 'revert guard refused' };
-    const done = { result: method === 'rebuild' ? 'rebuilt' as const : 'merged' as const, newHead, method, ...(parents.length ? { parents } : {}), resolved };
-    if (o.push === false) return { ...done, pushed: false };
-    // SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE: an LLM-resolved merge is pushed only when it keeps the PR-own change.
-    if (resolved.some((r) => r.rule === 'llm')) {
-      const moved = llmOwnChangeMoved(repo, main, head, newHead);
+    const exportBase = base ?? sha(repo(['merge-base', main, head]));
+    if (!exportBase) return { result: 'error', why: 'export-list merge-base unreadable — nothing pushed' };
+    const exportCard = exportListRefusal(repo, exportBase, head, main, newHead);
+    if (exportCard) return { result: 'guard', method, card: exportCard };
+    // SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE: report the lost line to the author before the generic revert guard can mask it.
+    const llmPush = method === 'merge' && o.push !== false && resolved.some((r) => r.rule === 'llm');
+    if (llmPush) {
+      const moved = llmPushRefusal(repo, main, head, newHead);
       if (moved) return { result: 'conflict', method, card: moved, remaining: [], ownChangeMoved: true };
     }
+    const g = revertGuard(repo, { mainRef: main, result: newHead, ...(base ? { ownBase: base, ownHead: head } : { ownRevs }) });
+    if (!g.ok && !(llmPush && g.ownHunkLinesAccountedFor)) return { result: 'guard', method, card: g.card ?? 'revert guard refused' };
+    const done = { result: method === 'rebuild' ? 'rebuilt' as const : 'merged' as const, newHead, method, ...(parents.length ? { parents } : {}), resolved };
+    if (o.push === false) return { ...done, pushed: false };
     if (o.stillOpen && !o.stillOpen()) return { result: 'closed', why: `PR #${o.pr} closed during the smart-merge — nothing pushed` };
     const ls = repo(['ls-remote', 'origin', `refs/heads/${o.branch}`]);
     const now = ls.stdout.trim().split(/\s+/)[0]?.toLowerCase() ?? '';

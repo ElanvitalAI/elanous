@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CANARY-OBSERVE-LETS-GO": {
+      "expect": "green",
+      "greenSince": "2026-12-26 SCENE-SHOWS-CANARY-OBSERVE-LETS-GO",
+      "reason": "The existing canary walk is registered as a scene."
+    }
+  }
+}

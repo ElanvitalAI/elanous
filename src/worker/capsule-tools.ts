@@ -24,11 +24,12 @@ export async function endBodyShells(cwd: string): Promise<void> {
   for (const process_id of mine ?? []) await dispatchPtyShellTool('PtyShellKill', { process_id, signal: 'SIGKILL' }).catch(() => undefined);
   if (mine?.size) debug.log('capsule.tools', 'shells-ended', { cwd, shells: mine.size });
 }
-async function callShell(cwd: string, name: string, args: Record<string, unknown>): Promise<unknown> {
+async function callShell(cwd: string, name: string, args: Record<string, unknown>, committerName?: string): Promise<unknown> {
   const mine = shells.get(cwd) ?? shells.set(cwd, new Set()).get(cwd)!;
   if (name === 'PtyShellStart') {
     if (args.sshHost !== undefined) return { error: 'sshHost is not available to a subagent' };
-    const started = await dispatchPtyShellTool(name, { ...args, detach: false, workdir: resolve(cwd, String(args.workdir ?? '.')) }) as { output: string };
+    const env = args.env && typeof args.env === 'object' && !Array.isArray(args.env) ? args.env as Record<string, unknown> : {};
+    const started = await dispatchPtyShellTool(name, { ...args, ...(committerName ? { env: { ...env, GIT_COMMITTER_NAME: committerName } } : {}), detach: false, workdir: resolve(cwd, String(args.workdir ?? '.')) }) as { output: string };
     const id = /process_id=(\S+)/.exec(started.output)?.[1];
     if (id) mine.add(id);
     return started;
@@ -41,17 +42,18 @@ async function callShell(cwd: string, name: string, args: Record<string, unknown
 }
 
 /** `all` = the command line's tools for this folder · `overlay` = the file tools of an L2a view. */
-export function capsuleTools(level: IsolationLevel, cwd: string, all: ToolSet, overlay?: ToolSet): ToolSet {
+export function capsuleTools(level: IsolationLevel, cwd: string, all: ToolSet, overlay?: ToolSet, committerName?: string): ToolSet {
   const open = level === 'L2b' ? buildPtyShellSpecs().filter(s => shell.has(s.name)) : [];
   const own = overlay?.specs.filter(s => !never.has(s.name)) ?? [];
-  const specs = [...own, ...all.specs.filter(s => !never.has(s.name) && (level === 'L2b' || reads.has(s.name)) && !own.some(o => o.name === s.name)), ...open];
+  const specs = [...own, ...all.specs.filter(s => !never.has(s.name) && (level === 'L2b' || (level === 'L2a' && !overlay && !shell.has(s.name)) || reads.has(s.name)) && !own.some(o => o.name === s.name)), ...open];
   debug.log('capsule.tools', 'given', { level, tools: specs.length });
   return {
     specs,
     async dispatch(name, args, context) {
       if (never.has(name)) return refused(level, name, 'a subagent body never holds this tool');
       if (own.some(o => o.name === name)) return overlay!.dispatch(name, args, context);
-      if (level === 'L2b') return shell.has(name) ? callShell(cwd, name, args).catch((e: unknown) => ({ error: String(e) })) : all.dispatch(name, args, context);
+  if (level === 'L2b') return shell.has(name) ? callShell(cwd, name, args, committerName).catch((e: unknown) => ({ error: String(e) })) : all.dispatch(name, args, context);
+      if (level === 'L2a' && !overlay && !shell.has(name)) return all.dispatch(name, args, context);
       return reads.has(name) ? all.dispatch(name, args, context) : refused(level, name);
     },
   };

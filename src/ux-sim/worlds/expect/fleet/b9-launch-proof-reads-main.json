@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/B9-LAUNCH-PROOF-READS-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The batch checks proof availability against its pinned base while the shared checkout remains old."
+    }
+  }
+}

@@ -163,6 +163,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         node = next(expected, String(outputs[expected].outcome));
         assert.equal(next(expected, 'error'), 'traffic-failed-restore');
       }
+      assert.equal(node, 'release-outside-update-check');
+      node = next(node, 'ok');
       assert.equal(node, 'traffic-verify-complete');
       assert.equal(smoked, 1, 'the boot smoke ran on the staged build');
       // The installer notice belongs to the Windows installer, so a Windows skip leaves it out too.

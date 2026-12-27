@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: LAUNCH-STORY-THREE-MINUTES
+    module: src/ux-sim/sim-world/desktop/LAUNCH-STORY-THREE-MINUTES.ts
+    packages: [apps/pwa]

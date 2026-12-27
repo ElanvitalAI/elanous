@@ -55,10 +55,10 @@ afterEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = originals.act;
 });
 
-async function mountChatPage(): Promise<void> {
+async function mountChatPage(keptCells = false): Promise<void> {
   // The person already has one terminal cell (the cells are kept per project in local storage).
   const policy = cellLayoutPolicy();
-  saveCellState(window.localStorage, policy, null, openCell(defaultCellState(policy, () => 'chat-main'), { id: 'term-cell', kind: 'terminal', terminalId: 'rail-term', launcher: 'shell' }, policy));
+  if (!keptCells) saveCellState(window.localStorage, policy, null, openCell(defaultCellState(policy, () => 'chat-main'), { id: 'term-cell', kind: 'terminal', terminalId: 'rail-term', launcher: 'shell' }, policy));
   const client = { fetchJson: async () => ({}) } as unknown as DaemonClient;
   const daemon = { client, config: { baseUrl: '', token: '', provider: '' }, setConfig: () => {}, sessionId: 'conversation-1', setSessionId: () => {} };
   const router = { push: (href: string) => { pushes.push(href); }, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} } as never;
@@ -161,6 +161,52 @@ test('rail «Browser» in Terminal mode: full view, then the rail-free Back retu
   await act(async () => { mainReports({ open: true, poppedOut: true, title: 'Example' }); });
   expect(full()).toBeNull();
   expect(mode()).toBe('terminal');
+});
+
+test('leaving for another page takes the browser off the screen (its page stays open), and coming back shows the same page', async () => {
+  Object.defineProperty(window.HTMLElement.prototype, 'getBoundingClientRect', { configurable: true, value: () => ({ left: 50, top: 90, width: 1000, height: 700 }) });
+  // The desktop main keeps the browser and its page between two visits; only «close browser» ends it.
+  const main = { open: false, title: '' };
+  const answer = async () => { await act(async () => {
+    if (lines.includes('close browser')) main.open = false;
+    if (lines.includes('open browser')) Object.assign(main, { open: true, title: main.title || 'Example' });
+    if (lines.includes('hello')) mainReports(main);
+  }); };
+  const placed = { browser: { x: 50, y: 90, width: 1000, height: 700 }, files: null };
+  await mountChatPage();
+  await act(async () => { railBrowser()!.click(); });
+  await answer();
+  expect(lastRects()).toEqual(placed);
+  lines = [];
+  await act(async () => { root.unmount(); });
+  expect(lines).toEqual(['rects {"browser":null,"files":null}']);
+
+  const { createRoot } = await import('react-dom/client');
+  root = createRoot(host);
+  lines = [];
+  await mountChatPage(true);
+  await act(async () => { railBrowser()!.click(); });
+  await answer();
+  expect([main, full(), lastRects()]).toEqual([{ open: true, title: 'Example' }, 'browser', placed]);
+  expect(host.querySelector('[data-el="desktop.browser-full.title"]')?.textContent).toBe('Example');
+});
+
+test('the first press after a restart opens the browser, though the kept cells still name the old one', async () => {
+  await mountChatPage();
+  await act(async () => { railBrowser()!.click(); });
+  await act(async () => { mainReports({ open: true, title: 'Example' }); });
+  await act(async () => { root.unmount(); }); // the app ends with the browser among the kept cells
+  const { createRoot } = await import('react-dom/client');
+  root = createRoot(host);
+  lines = [];
+  await mountChatPage(true);
+  expect(lines).toEqual([]);
+  await act(async () => { railBrowser()!.click(); });
+  expect(lines).toContain('open browser');
+  await act(async () => { mainReports({ open: false }); }); // main's answer to «hello»: there is none yet
+  expect(full()).toBe('browser');
+  await act(async () => { mainReports({ open: true }); });
+  expect([full(), cellRole('browser-main')]).toEqual(['browser', 'focus']);
 });
 
 test('edges: an empty browser fills the window as «New tab»; main\'s first «closed» answer does not end it; closing (⌘⇧B / ✕) or popping out after it showed returns to the mode', async () => {

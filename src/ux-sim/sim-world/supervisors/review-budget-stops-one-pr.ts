@@ -12,12 +12,13 @@ import { emptyReviewLoopState, writeReviewLoopState } from '../../../kit/review-
 import { projectReviewLedger, requestReview } from '../../../kit/stage-ledger/review.js';
 import { liveReviewIo } from '../../../kit/stage-ledger/review-live.js';
 import { createLiveReviewHold, loadReviewHoldPolicy } from '../../../land-graph/review-hold.js';
-import { mainMergedIndexPath } from '../../../land-graph/landed-local.js';
+import { mainMergedIndexPath, type Landings } from '../../../land-graph/landed-local.js';
 import { postCheckHead, unverifiedLine, writeBudgetStop } from '../../../land-graph/review-budget.js';
 import { agentHome, fileAgentMemory } from '../../../loop-agent/memory.js';
 import { cardsRoot, loadCard } from '../../../loop-agent/card.js';
 import { createReviewLoopBody, liveReviewLoopDeps } from '../../../loop-agent/v3/review-loop-kind.js';
 import { supervisorTick } from '../../../loop-agent/v3/supervisor.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import type { SimWorldScenario } from '../types.js';
 
 const h = (c: string) => c.repeat(40);
@@ -54,13 +55,17 @@ export function world(root: string, pr: number) {
 }
 
 export async function inRoot<T>(root: string, run: () => Promise<T>): Promise<T> {
-  const prev = process.env.ELANOUS_STATE_DIR;
+  const prev = process.env.ELANOUS_STATE_DIR, config = getElanousConfigDirOverride(), source = getElanousConfigDirOverrideSource();
   mkdirSync(join(root, 'land-graph'), { recursive: true });
-  process.env.ELANOUS_STATE_DIR = root;
-  try { return await run(); } finally { if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev; }
+  process.env.ELANOUS_STATE_DIR = root; setElanousConfigDir(root);
+  try { return await run(); } finally {
+    if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev;
+    if (config === undefined) resetElanousConfigDir(); else setElanousConfigDir(config, source);
+  }
 }
 export const repoIn = (root: string) => { const repo = join(root, 'repo'); mkdirSync(repo); execFileSync('git', ['-C', repo, 'init', '-q']); return repo; };
 export const ask = (pr: number, files: readonly string[] = PLAIN, head = FIXED) => ({ number: pr, head, title: 'Fix', labels: [], files });
+const on = (head: string | null): Landings => ({ at: () => head ? '2026-01-04T00:00:00Z' : null, heads: prs => new Map(head ? prs.map(pr => [pr, head]) : []) });
 
 export const simWorldScenarios: SimWorldScenario[] = [{
   id: 'REVIEW-BUDGET-STOPS-ONE-PR',
@@ -79,12 +84,12 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       deepStrictEqual([a.admit, a.admit && a.via], [true, 'post-check'], JSON.stringify(a));
       gate.admission(ask(pr), null, null);
       deepStrictEqual(w.ledger().list.map(e => [e.pr, e.head, e.scope, e.state]), [[pr, FIXED, 'core', 'requested']]);
-      match(unverifiedLine(w.ledger(), () => true), /안 됨 1 .*것 1\) · 아직 착지 전 0/u);
-      match(unverifiedLine(w.ledger(), () => false), /안 됨 0 .*것 0\) · 아직 착지 전 1/u);
+      match(unverifiedLine(w.ledger(), on(FIXED)), /안 됨 1 .*것 1\) · 아직 착지 전 0/u);
+      match(unverifiedLine(w.ledger(), on(null)), /안 됨 0 .*것 0\) · 아직 착지 전 1/u);
       match(unverifiedLine(w.ledger(), null), /^확인 안 됨 1 /u);
       // A newer head of the same PR replaces this one on the count.
       const [listed] = w.ledger().list, newer = { ...listed!, head: h('8'), requestedAt: '2999-01-01T00:00:00Z', reviewed: true };
-      match(unverifiedLine({ list: [listed!, newer] }, () => true), /안 됨 0 /u);
+      match(unverifiedLine({ list: [listed!, newer] }, on(h('8'))), /안 됨 0 /u);
       // The head that got the FAIL never passes, and neither does another head the door did not refuse.
       deepStrictEqual([gate.admission(ask(pr, PLAIN, OLD), null, null).admit, gate.admission(ask(pr, PLAIN, h('7')), null, null).admit], [false, false]);
       // A head reviewed before it was listed is not read again, nor is any head when a saved review is unreadable.
@@ -94,7 +99,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       const checked = await w.review();
       deepStrictEqual([checked?.reviewed, checked?.verdict, w.calls()], [true, 'fail', 1], JSON.stringify(checked));
       deepStrictEqual(gate.admission(ask(pr), null, null).admit, false);
-      match(unverifiedLine(w.ledger(), () => true), /안 됨 0 /u);
+      match(unverifiedLine(w.ledger(), on(FIXED)), /안 됨 0 /u);
       await w.review();
       deepStrictEqual(w.calls(), 1);
     });
@@ -144,12 +149,12 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       const held = (n: number, postCheck: boolean) => [`${n}@${FIXED.slice(0, 12)}`, { pr: n, head: FIXED, at: '2026-01-04T00:00:00Z', why: 'waiver-needed', ...(postCheck ? { postCheck: true as const } : {}) }];
       ok(writeReviewLoopState(home, { ...emptyReviewLoopState(), capHeld: Object.fromEntries([held(pr, false), held(other, true)]) }));
       mkdirSync(join(root, 'land-graph'), { recursive: true });
-      writeFileSync(mainMergedIndexPath(root), JSON.stringify({ v: 1, tip: 'a'.repeat(40), oldestPr: 1, merges: { [pr]: { sha: 'a'.repeat(40), committedAt: '2026-01-04T00:00:00Z' } } }));
+      writeFileSync(mainMergedIndexPath(root), JSON.stringify({ v: 2, tip: 'a'.repeat(40), oldestPr: 1, merges: { [pr]: { sha: 'a'.repeat(40), committedAt: '2026-01-04T00:00:00Z' } } }));
       const started: string[] = [];
       const live = liveReviewLoopDeps(env, { slotRoot: join(root, 'slots'), reviewCap: () => 18, now: () => Date.parse('2026-01-04T01:00:00Z'), resolveRepo: () => ({ root: join(root, 'none'), slug: null }),
         runGh: () => ({ ok: true, stdout: JSON.stringify({ headRefName: 'x', commits: [] }) }), spawnReview: args => { started.push(String(args[2])); return { pid: 1, unref: () => {} }; } });
       const deps = { ...live, landRows: () => [], landQueueP0: () => new Set<number>(), trainRequests: () => [], p0GreenWaits: () => [], proactiveGreenWaits: () => [], result: () => null, alive: () => true, logTail: () => '',
-        hostRoom: undefined, fleetRoom: undefined, production: undefined, directRounds: undefined, post: () => null,
+        hostRoom: undefined, fleetRoom: undefined, production: undefined, directRounds: undefined, authorFamilies: () => [], repairLanded: undefined, post: () => null,
         decide: (n: number) => ({ pr: n, primary: 'terra', reviewer: 'terra', order: ['terra'], fallback: [], blocked: {}, claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: 'fixture' }) } as never;
       const tick = async (more: object) => {
         const body = createReviewLoopBody(env, { ...(deps as object), ...more } as never), facts: string[] = [], observe = body.observe.bind(body);
@@ -160,7 +165,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       // The count is shown on a tick that can read neither the landing ledger nor any wait.
       match((await tick({ landRows: () => null, judgeRequests: () => [] })).facts, /원장을 읽지 못했다[^]*착지 뒤 확인 안 됨 1 /u);
       const lit = await tick({});
-      deepStrictEqual([lit.error, started], [undefined, [String(pr)]]);
+      deepStrictEqual([lit.error, started], [undefined, [String(pr)]], lit.facts);
       match(lit.facts, /착지 뒤 확인 안 됨 1 .*아직 착지 전 1/u);
     });
     return { ok: true };

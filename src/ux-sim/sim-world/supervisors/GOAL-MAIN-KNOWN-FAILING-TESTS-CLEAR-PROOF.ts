@@ -24,17 +24,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const read = () => JSON.parse(readFileSync(join(root, 'land-graph/known-tests.json'), 'utf8'));
     const host = 'fixture-' + ctx.seed;
     const head = 'a'.repeat(40), main = 'b'.repeat(40);
-    const testId = 'src/sample.test.ts > returns the sum';
+    const testId = 'src/ux-sim/sim-world/supervisors/GOAL-MAIN-KNOWN-FAILING-TESTS-CLEAR-PROOF.sim.test.ts > a confirmed main failure reaches a real fleet launch and clears only after landing';
     const job = { schema: 1, key: 'sample', kind: 'pregate-light', by: 'test', params: { pr: '1', head },
       status: 'running' as const, attempt: 1, submittedAt: at, queuedAt: at, updatedAt: at, host };
-    const payload = { head, measuredMain: main, grade: 'L2', focused: ['src/sample.test.ts'],
+    const payload = { head, measuredMain: main, grade: 'L2', focused: ['src/ux-sim/sim-world/supervisors/GOAL-MAIN-KNOWN-FAILING-TESTS-CLEAR-PROOF.sim.test.ts'],
       steps: [{ name: 'focused', exit: 1 }], failure: 'focused',
       focusedBaseline: { mainSha: main, newRed: ['new regression'], preexisting: [testId] } };
     const result = runPregateLightJob(job, { stateRoot: root, seatState: root, now: () => +now, timeoutMs: 1000,
       ratchet: null, ensureCommit: () => ({ ok: true }), runRemote: () => ({ kind: 'done', rc: 1,
         stdout: '__GATE_DESK_PREGATE_BEGIN__\n' + JSON.stringify(payload) + '\n__GATE_DESK_PREGATE_END__', stderr: '' }) });
     const gate = mainRatchetGate(root, () => main, async () => [], undefined, undefined, undefined, () => now);
-    const tick = () => mainRedTick(root, now, gate.pin);
+    const tick = () => mainRedTick(root, now, gate.pin, undefined, { brain: async () => 'P0 surgery STRUCTURAL' });
     const lock = join(dir, 'conductor.lock');
     writeJsonAtomic(lock, { run: 'busy', at });
     await tick();

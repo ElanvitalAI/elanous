@@ -31,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const root = ctx.universeRoot;
       let tip = NEW_HEAD;
       const submits: string[][] = [];
-      const submitList = () => submits;
+      const wakes: string[] = [];
 
       const touchOrgans = (atMs: number) => {
         const at = new Date(atMs);
@@ -49,6 +49,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           decisions: [],
           snapshot: { at: atMs, count: 0 },
           hosts: () => ['left', 'right'],
+          surgery: { wake: graph => { wakes.push(graph); return true; }, value: () => 'not expected', repair: cell => cell.id },
           git: (args) => ({ status: 0, stderr: '', stdout: args[0] === 'rev-parse' ? tip : '25' }),
           door: (args) => {
             if (args[0] === 'fail' && args[1] === 'submit') submits.push([...args]);
@@ -93,12 +94,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       }
       const r3 = runCatch(t3);
       ctx.recorder.event('overdue-t3', { active: r3.result.active, submits });
-      const expectedSubmit = [
-        'fail', 'submit', 'Main status stale', '--kind', 'loop', '--ref', 'main', '--by', 'FED-AUDITOR',
-        '--evidence', `${THIRD_HEAD} checked=${CHECKED_AT} head=${OLD_HEAD}`,
-      ];
-      if (!r3.result.active.includes('Main status stale:main') || JSON.stringify(submits) !== JSON.stringify([expectedSubmit])) {
-        return simWorldFailure(JSON.stringify({ active: r3.result.active, submits }), 'Overdue main status failed to alert');
+      if (!r3.result.active.includes('Main status stale:main') || JSON.stringify(wakes) !== JSON.stringify(['four-hour-clear-sweep']) || submits.length !== 0) {
+        return simWorldFailure(JSON.stringify({ active: r3.result.active, submits, wakes }), 'Overdue main status failed to wake the clear sweep');
+      }
+
+      const repeated = runCatch(t3);
+      if (!repeated.result.active.includes('Main status stale:main') || JSON.stringify(wakes) !== JSON.stringify(['four-hour-clear-sweep']) || submits.length !== 0) {
+        return simWorldFailure(JSON.stringify({ active: repeated.result.active, submits, wakes }), 'Repeated overdue observation dispatched another wake');
       }
 
       // 4. Refresh finishes GREEN on THIRD_HEAD while tip moves to FOURTH_HEAD: records THIRD_HEAD and requests immediate re-check.
@@ -134,9 +136,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       tip = THIRD_HEAD;
       const t6 = Date.parse('2026-12-22T03:01:00.000Z');
       const r6 = runCatch(t6);
-      ctx.recorder.event('same-head-stale-t6', { active: r6.result.active, submitCount: submitList().length });
-      if (!r6.result.active.includes('Main status stale:main') || submitList().length !== 2) {
-        return simWorldFailure(JSON.stringify({ active: r6.result.active, submits }), 'Expected same-head stale > status_max_age_min to alert');
+      ctx.recorder.event('same-head-stale-t6', { active: r6.result.active, submitCount: submits.length, wakes });
+      if (!r6.result.active.includes('Main status stale:main') || JSON.stringify(wakes) !== JSON.stringify(['four-hour-clear-sweep', 'four-hour-clear-sweep']) || submits.length !== 0) {
+        return simWorldFailure(JSON.stringify({ active: r6.result.active, submits, wakes }), 'Expected same-head stale > status_max_age_min to wake the clear sweep');
       }
 
       ctx.recorder.event('simkit.metric', { tasks: 6, completed: 6, hints: 0, calls: 6, costUsd: 0, timeMs: 1 });

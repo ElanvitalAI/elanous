@@ -44,7 +44,8 @@ export function tabSource(tabs: BrowserSources['tabs']): OneBoxSource {
   } };
 }
 export function siteSource(history: readonly SuggestSource[], bookmarks: readonly SuggestSource[]): OneBoxSource {
-  return { rows: (query, max) => addressSuggestions(query, history, bookmarks, max).map(row => ({
+  // Template bookmarks need the bookmark panel's value prompt, not direct navigation.
+  return { rows: (query, max) => addressSuggestions(query, history.filter(row => !row.url.includes('{query}')), bookmarks.filter(row => !row.url.includes('{query}')), max).map(row => ({
     id: `site:${row.url}`, kind: 'site', title: row.title, detail: row.url,
     action: { type: 'navigate', url: row.url }, icon: row.kind === 'bookmark' ? '★' : '↻',
   })) };
@@ -79,15 +80,30 @@ export function composingEnter(event: { key: string; isComposing?: boolean; keyC
 }
 
 export interface BrowserSources {
+  /** The native browser snapshot was only partially available. */
+  readonly missing?: boolean;
   readonly history: readonly SuggestSource[];
   readonly bookmarks: readonly SuggestSource[];
   readonly tabs: readonly { id: string; title: string; url: string }[];
   readonly commands: readonly { id: string; title: string; detail: string; keywords?: readonly string[] }[];
   readonly recipes: readonly { id: string; title: string }[];
+  readonly quicklinks?: readonly { keyword: string; title: string; url: string }[];
 }
 /** Added sources belong here once; both surfaces consume this adapter. */
 export function browserSources(snapshot: BrowserSources): OneBoxSource[] {
-  return [siteSource(snapshot.history, snapshot.bookmarks), tabSource(snapshot.tabs), sourceRows([
+  const links: OneBoxSource = { rows(query) {
+    const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(query.trim());
+    if (!match) return [];
+    return (snapshot.quicklinks ?? []).filter(link => link.keyword.toLowerCase() === match[1]!.toLowerCase()).flatMap(link => {
+      try {
+        const url = new URL(link.url.replaceAll('{query}', encodeURIComponent(match[2] ?? '')));
+        if (!['http:', 'https:'].includes(url.protocol)) return [];
+        return [{ id: `quicklink:${link.keyword}`, kind: 'site' as const, title: link.title, detail: link.url,
+          action: { type: 'navigate' as const, url: url.href } }];
+      } catch { return []; }
+    });
+  } };
+  return [siteSource(snapshot.history, snapshot.bookmarks), links, tabSource(snapshot.tabs), sourceRows([
     ...snapshot.commands.map(command => ({ id: `command:${command.id}`, kind: 'command' as const, title: command.title, detail: command.detail, keywords: command.keywords, action: { type: 'command' as const, id: command.id } })),
     ...snapshot.recipes.map(recipe => ({ id: `recipe:${recipe.id}`, kind: 'recipe' as const, title: recipe.title, detail: '', action: { type: 'recipe' as const, id: recipe.id } })),
   ])];

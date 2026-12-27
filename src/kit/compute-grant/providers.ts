@@ -386,9 +386,7 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
         if (t?.status === 'FAILED' || t?.status === 'CANCELED' || t?.status === 'EXPIRED') return done(false, { taskId }, true, 'The 3D task did not finish.');
         await sleep(pollMs);
       }
-      return ctx.signal?.aborted
-        ? done(false, { taskId }, true, 'stopped')
-        : done(false, { taskId, requestId: taskId }, true, 'poll-timeout');
+      return done(false, { taskId, requestId: taskId }, true, 'poll-timeout');
       }
     },
   };

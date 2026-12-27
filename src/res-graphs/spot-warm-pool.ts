@@ -15,7 +15,7 @@ const STRAY = 'not borrowed', HQ_UNKNOWN = "HQ's build is unknown";
 
 export interface LendPolicy { stale_hours: number; warm: number; idle_min: number; start_min: number; alert_min: number; step_timeout_s: number }
 /** cleaning = borrowed by nobody and not proven clean yet (stuck = its unsaved work did not reach HQ, so it is kept and never lent) · dropped = never lent again, waits for its termination. */
-export interface PoolRow { instanceId: string; state: 'clean' | 'lent' | 'cleaning' | 'dropped'; at: string; job?: string; sha?: string; why?: string; lose?: true; stuck?: string; seal?: string }
+export interface PoolRow { instanceId: string; state: 'clean' | 'lent' | 'cleaning' | 'dropped'; at: string; job?: string; sha?: string; why?: string; lose?: true; stuck?: string; firstHold?: string; seal?: string }
 type Pool = Record<string, PoolRow>;
 export interface PoolPorts {
   /** Waiting goals a hand could start now, and those a full stage or a missing brain holds back · null = unread */
@@ -179,7 +179,13 @@ export async function keepPool(d: Keeper, p: LendPolicy, ports: PoolPorts): Prom
     if (row.state === 'cleaning') {
       const r: Prepared = await prepare(host, row, sha, p, ports).catch(e => ({ bad: `a step failed: ${String(e).slice(0, 120)}` }));
       if ('wait' in r) {
-        change(d, pool => { if (pool[host]?.instanceId === row.instanceId) pool[host]!.stuck = r.wait; });
+        change(d, pool => {
+          const current = pool[host];
+          if (current?.instanceId !== row.instanceId) return;
+          const first = current.firstHold ?? r.wait;
+          current.firstHold = first;
+          current.stuck = first === r.wait ? r.wait : `${r.wait}; previously: ${first}`;
+        });
         const w = workers.find(x => x.host === host);
         // Every wait ends but one: work of the last job that HQ has no copy of. A first proof has nothing to save, so it has the short end.
         if (w && age(row) >= (row.job ? p.alert_min : p.start_min) && (!row.job || r.wait === HQ_UNKNOWN || r.wait.startsWith(OTHER_WORK))) { toChecks(w, `not proven clean for ${Math.floor(age(row))} min: ${r.wait}`); return; }

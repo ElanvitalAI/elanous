@@ -31,6 +31,7 @@ import { TOOL_FAILURE_WORDS, toolFailure, type ToolFailure } from '../../../../s
  *  ⛔ 밖으로 열지 않는다 — 소비처가 이 파일뿐이고, 호출자는 구조적 타이핑으로 리터럴을 넘긴다
  *  (리뷰 must-fix: 쓰이지 않는 공개 표면). */
 interface StoredSessionMessage {
+  readonly finalAnswerCheckText?: unknown;
   readonly role: string;
   readonly content?: unknown;
   readonly ts?: unknown;
@@ -74,6 +75,21 @@ export function stripLlmReplayPlaceholders(content: unknown): string {
     .split('\n')
     .filter((line) => !isLlmReplayPlaceholderLine(line))
     .join('\n');
+}
+
+/** Which stored user row a message on screen is (1-based, counted the way the store counts them), or null when the two differ.
+ *  After a tool call the store also keeps a user row «[tool_result]» for the model: it takes a number there and is not on screen. */
+export function storedUserNumber(
+  stored: readonly { role: string; content: unknown }[],
+  shown: readonly { role: string; text: string }[],
+  index: number,
+): number | null {
+  const rows = stored.filter(m => m.role === 'user' && typeof m.content === 'string' && m.content.trim())
+    .map((m, at) => ({ text: stripLlmReplayPlaceholders(m.content), number: at + 1 })).filter(row => row.text.trim());
+  const said = shown.filter(m => m.role === 'user' && m.text.trim());
+  if (rows.length !== said.length || rows.some((row, at) => row.text !== said[at]!.text)) return null;
+  const nth = shown.slice(0, index + 1).filter(m => m.role === 'user' && m.text.trim()).length;
+  return rows[nth - 1]?.number ?? null;
 }
 
 /** ⛔⭐⭐⭐ 툴 감사 기록 → 화면 블록.
@@ -173,6 +189,25 @@ function restoredTimestamp(ts: unknown, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/** Restore only the exact image/path pair written by the daemon, never ordinary user text. */
+function savedPicture(content: string, baseUrl: string, token?: string): { text: string; blocks: ChatBlock[] } | null {
+  const lines = content.split('\n');
+  const blocks: ChatBlock[] = [];
+  const text: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const path = lines[i + 1]?.match(/^\[attached image path: (.*)\]$/)?.[1];
+    const match = path?.match(/(?:^|[\\/])(att-[a-z0-9]+-[a-z0-9]+)[\\/]([^\\/]+)$/);
+    if (lines[i] === '[image]' && match) {
+      const url = `${baseUrl.replace(/\/$/, '')}/v1/attachments/${match[1]}${token ? `?auth=${encodeURIComponent(token)}` : ''}`;
+      blocks.push({ kind: 'image', src: url, mediaType: 'image/*', alt: match[2], attachment: true });
+      i++;
+    } else text.push(lines[i]!);
+  }
+  if (!blocks.length) return null;
+  const remaining = text.join('\n');
+  return { text: remaining, blocks: [...(remaining ? [{ kind: 'text' as const, text: remaining }] : []), ...blocks] };
+}
+
 /** 화면에 그릴 메시지만 남긴다. ⛔ 저장소는 그대로 둔다(위 머리말 참조).
  *
  *  ## ⛔⭐⭐ 「중복 답변」의 정체 — 저장 버그가 «아니었다»
@@ -193,6 +228,7 @@ function restoredTimestamp(ts: unknown, fallback: number): number {
 export function restorableChatMessages(
   stored: readonly StoredSessionMessage[],
   baseTimestamp: number,
+  attachmentSource?: { baseUrl: string; token?: string },
 ): ChatMessage[] {
   const out: ChatMessage[] = [];
   /** ⛔⭐⭐ 직전 «입력 후보» — 출력이 아니라 «입력»을 들고 다녀야 한다.
@@ -222,10 +258,11 @@ export function restorableChatMessages(
     }
     if (m.role !== 'user' && m.role !== 'assistant') continue;
     const original = String(m.content ?? '');
-    const text = stripLlmReplayPlaceholders(original);
+    const picture = m.role === 'user' && attachmentSource ? savedPicture(original, attachmentSource.baseUrl, attachmentSource.token) : null;
+    const text = stripLlmReplayPlaceholders(picture?.text ?? original);
     const role = (m.role === 'assistant' ? 'assistant' : 'user') as ChatMessage['role'];
     // ⛔ 「비었나」만 trim 으로 «판정»한다 — 화면에 넘기는 값은 «원래 공백 그대로»다.
-    if (text.trim() === '') {
+    if (text.trim() === '' && !picture) {
       // ⛔⭐📏 무인 리뷰 must-fix(PR #11170): 여기서 그냥 `continue` 하면 **보류된 툴 블록이 안 실린다.**
       //   ⇒ 그 위젯은 «세션 끝에서 사라지거나» 훨씬 뒤의 «무관한 답변»에 붙는다.
       //   ⇒ 텍스트가 없어도 툴 블록이 있으면 «그것만으로» 말풍선을 세운다.
@@ -236,7 +273,7 @@ export function restorableChatMessages(
       }
       continue;
     }
-    const wasStripped = text !== original;
+    const wasStripped = stripLlmReplayPlaceholders(original) !== original;
     // ⭐ 위 주석의 규칙 — 「내가 만든 중복」만 접는다.
     //   ⛔📏 1차판은 «지금» 것의 `wasStripped` 만 봤다(시험이 잡았다) — 중복을 만든 것은 «앞» 메시지다.
     //   ⇒ 둘 중 «한쪽이라도» 떼어낸 것이면 접는다.
@@ -254,7 +291,7 @@ export function restorableChatMessages(
     //   ⇒ 그래서 텍스트도 블록으로 넣는다. 안 그러면 툴 줄만 뜨고 «답변이 사라진다».
     const blocks: ChatBlock[] | undefined = pendingToolBlocks.length > 0 && role === 'assistant'
       ? [...pendingToolBlocks, { kind: 'text', text }]
-      : undefined;
+      : picture?.blocks;
     const timestamp = restoredTimestamp(blocks !== undefined ? pendingToolTimestamp : m.ts, baseTimestamp + out.length);
     if (blocks !== undefined) {
       pendingToolBlocks = [];
@@ -264,6 +301,7 @@ export function restorableChatMessages(
       id: `restore-${out.length}`,
       role,
       text,
+      ...(role === 'assistant' && typeof m.finalAnswerCheckText === 'string' && m.finalAnswerCheckText ? { finalAnswerCheckText: m.finalAnswerCheckText } : {}),
       ...(m.halfAnswer ? { incomplete: true, halfAnswer: m.halfAnswer } : {}),
       ...(blocks !== undefined ? { blocks } : {}),
       timestamp,

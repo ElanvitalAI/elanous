@@ -341,7 +341,18 @@ if (import.meta.main) {
     const dl = (policy.privacy?.denylist_env ? process.env[policy.privacy.denylist_env] : undefined) ?? join(stateRoot, policy.privacy?.denylist_path ?? 'land-graph/customer-names.txt');
     const denylist = dl && existsSync(dl) ? parseDenylist(readFileSync(dl, 'utf8')) : [];
     const rep = await tick({ stateRoot, policy, now, denylist, only: opt('--only'), force: argv.includes('--force') });
-    const out = { outcome: 'ok', at: now.toISOString(), ran: rep.ran, skipped: rep.skipped, signals: rep.signals.length, high: rep.signals.filter(s => s.severity === 'high').length, pendingJudge: policy.judge ? pendingJudgments(readLedger(join(stateRoot, policy.ledger)), policy.judge).length : 0, unmeasured: rep.unmeasured, credits: rep.credits, notes: rep.notes,
+    const hasGoalPost = readLedger(join(stateRoot, policy.ledger)).some(r => r.t === 'signal' && r.topic === 'goal-post');
+    let recruitment: { resolved: number; gaps: number; expired: number } | null = null;
+    if (hasGoalPost) {
+      const actor = await import('../actor-resolve/index.js');
+      const actorPolicy = actor.loadActorResolvePolicy();
+      if (actorPolicy.ledger !== policy.ledger) throw new Error('signal tick: goal and actor ledger paths disagree');
+      const caps = actor.loadElanCaps();
+      if (caps.errors.length) throw new Error(`signal tick: invalid capability declarations: ${caps.errors.join('; ')}`);
+      const { recruitGoalPosts } = await import('../actor-resolve/goal-post.js');
+      recruitment = recruitGoalPosts(stateRoot, actorPolicy, caps.elans, now, () => ({ health: null, load: null }));
+    }
+    const out = { outcome: 'ok', at: now.toISOString(), recruitment, ran: rep.ran, skipped: rep.skipped, signals: rep.signals.length, high: rep.signals.filter(s => s.severity === 'high').length, pendingJudge: policy.judge ? pendingJudgments(readLedger(join(stateRoot, policy.ledger)), policy.judge).length : 0, unmeasured: rep.unmeasured, credits: rep.credits, notes: rep.notes,
       stale: readPerception({ stateRoot, policy, route: 'GUARDIAN', now }).freshness.filter(f => f.stale && f.lastOkAt !== null).map(f => f.receptor) };
     writeTickLast(stateRoot, out);
     console.log(JSON.stringify(out));

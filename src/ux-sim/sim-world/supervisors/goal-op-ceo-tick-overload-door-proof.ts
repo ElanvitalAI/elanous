@@ -15,6 +15,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const healthPath = mandate.inputs.hq_health?.files?.[0];
     if (!healthPath) return { ok: false, diff: 'Missing HQ health input in the OP mandate' };
 
+    type ExpectedOrder =
+      | { readonly kind: 'msg'; readonly to: string; readonly body: string; readonly ref?: string }
+      | { readonly kind: 'cell'; readonly cell: string; readonly named: string; readonly owner: string; readonly symptom: string; readonly body: string };
+
     const samples: readonly {
       id: string;
       load: number;
@@ -24,7 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       expired?: boolean;
       healthIsDirectory?: boolean;
       symptom: string;
-      orders: readonly [owner: string, body: string][];
+      orders: readonly ExpectedOrder[];
     }[] = [
       {
         id: 'c1-top-three', load: 2.8, healthIsDirectory: true,
@@ -32,8 +36,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         tuis: [{ seat: 'TC', pid: 9000, kind: 'eln', stalled: true, working: false, idleMin: 30 }],
         symptom: 'hq-overload',
         orders: [
-          ['GATE-DESK', '본부 시험·게이트 3코어 — 원장 원격 호스트로 offload(eln offload run --remote · eln self gate --changed) · 본부 로컬 검사 0 · 승격 아님 · HQ load/cpu 2.8 · causes worktrees@OP=164 · tests-gates=3 · file-watch=2.2'],
-          ['RUN-DOCTOR', '파일 감시 데몬 2.2코어 — 감시 범위 축소·중복 감시 정지(정확한 PID) · 승격 아님 · HQ load/cpu 2.8 · causes worktrees@OP=164 · tests-gates=3 · file-watch=2.2'],
+          { kind: 'msg', to: 'GATE-DESK', ref: 'act:tests-gates-offload', body: '본부 시험·게이트 3코어 — 원장 원격 호스트로 offload(eln offload run --remote · eln self gate --changed) · 본부 로컬 검사 0 · 승격 아님 · HQ load/cpu 2.8 · causes tests-gates=3 · hand-tuis@TC(9000 stalled)=2.4 · file-watch=2.2' },
+          { kind: 'msg', to: 'RUN-DOCTOR', ref: 'act:stuck-hand-reap', body: '손 TUI 2.4코어 — 멈춤 증거 세션만 정리: TC(9000 stalled) (정확한 PID · 턴 끝난 뒤 /exit) · 일하는 세션 제외 · 승격 아님 · HQ load/cpu 2.8 · causes tests-gates=3 · hand-tuis@TC(9000 stalled)=2.4 · file-watch=2.2' },
+          { kind: 'cell', cell: 'GUARDIAN-FILE-WATCH-RESTART', named: 'RUN-DOCTOR', owner: 'GUARDIAN', symptom: 'file-watch', body: '파일 감시 데몬 2.2코어 — 감시 범위 축소·중복 감시 정지(정확한 PID) · 승격 아님 · HQ load/cpu 2.8 · causes tests-gates=3 · hand-tuis@TC(9000 stalled)=2.4 · file-watch=2.2' },
         ],
       },
       {
@@ -42,8 +47,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         tuis: [{ seat: 'TC', pid: 9000, kind: 'eln', stalled: true, working: false, idleMin: 30 }],
         symptom: 'hq-overload',
         orders: [
-          ['GATE-DESK', '본부 시험·게이트 3코어 — 원장 원격 호스트로 offload(eln offload run --remote · eln self gate --changed) · 본부 로컬 검사 0 · 승격 아님 · HQ load/cpu 2.7 · causes worktrees@OP=164 · tests-gates=3 · hand-tuis@TC(9000 stalled)=2.2'],
-          ['RUN-DOCTOR', '손 TUI 2.2코어 — 멈춤 증거 세션만 정리: TC(9000 stalled) (정확한 PID · 턴 끝난 뒤 /exit) · 일하는 세션 제외 · 승격 아님 · HQ load/cpu 2.7 · causes worktrees@OP=164 · tests-gates=3 · hand-tuis@TC(9000 stalled)=2.2'],
+          { kind: 'msg', to: 'GATE-DESK', ref: 'act:tests-gates-offload', body: '본부 시험·게이트 3코어 — 원장 원격 호스트로 offload(eln offload run --remote · eln self gate --changed) · 본부 로컬 검사 0 · 승격 아님 · HQ load/cpu 2.7 · causes tests-gates=3 · hand-tuis@TC(9000 stalled)=2.2' },
+          { kind: 'msg', to: 'RUN-DOCTOR', ref: 'act:stuck-hand-reap', body: '손 TUI 2.2코어 — 멈춤 증거 세션만 정리: TC(9000 stalled) (정확한 PID · 턴 끝난 뒤 /exit) · 일하는 세션 제외 · 승격 아님 · HQ load/cpu 2.7 · causes tests-gates=3 · hand-tuis@TC(9000 stalled)=2.2' },
         ],
       },
       {
@@ -51,18 +56,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         procs: [{ pcpu: 180, cmd: 'fswatch' }, { pcpu: 40, cmd: 'chokidar' }],
         health: 'rebooting', expired: true, symptom: 'hq-overload',
         orders: [
-          ['RUN-DOCTOR', '파일 감시 데몬 2.2코어 — 감시 범위 축소·중복 감시 정지(정확한 PID) · 승격 아님 · HQ load/cpu 2.7 · causes worktrees@OP=164 · file-watch=2.2'],
+          { kind: 'cell', cell: 'GUARDIAN-FILE-WATCH-RESTART', named: 'RUN-DOCTOR', owner: 'GUARDIAN', symptom: 'file-watch', body: '파일 감시 데몬 2.2코어 — 감시 범위 축소·중복 감시 정지(정확한 PID) · 승격 아님 · HQ load/cpu 2.7 · causes file-watch=2.2' },
         ],
       },
       {
         id: 'c1-reboot', load: 2.7, procs: [],
         health: 'rebooting', symptom: 'hq-reboot',
-        orders: [['GUARDIAN', '본부 재부팅 — 웜 스탠바이 승격(HQ-STANDBY · 스탠바이 호스트는 수호자 원장) · 본부 일은 스탠바이로 · HQ rebooting']],
+        orders: [{ kind: 'msg', to: 'GUARDIAN', body: '본부 재부팅 — 웜 스탠바이 승격(HQ-STANDBY · 스탠바이 호스트는 수호자 원장) · 본부 일은 스탠바이로 · HQ rebooting' }],
       },
       {
         id: 'c1-unresponsive', load: 0.3, procs: [],
         health: 'unresponsive', symptom: 'hq-unresponsive',
-        orders: [['GUARDIAN', '본부 무응답 — 웜 스탠바이 승격(HQ-STANDBY · 스탠바이 호스트는 수호자 원장) · 본부 일은 스탠바이로 · HQ not answering']],
+        orders: [{ kind: 'msg', to: 'GUARDIAN', body: '본부 무응답 — 웜 스탠바이 승격(HQ-STANDBY · 스탠바이 호스트는 수호자 원장) · 본부 일은 스탠바이로 · HQ not answering' }],
       },
     ];
 
@@ -101,17 +106,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (rows.length !== 1 || row?.heal?.symptom !== sample.symptom) {
         return { ok: false, diff: `${sample.id}: expected one ${sample.symptom} tick, got ${rows.length} (${row?.heal?.symptom})` };
       }
-      const expected = sample.orders.map(([owner, body]) => [
-        'msg', 'post', '--from', 'OP', '--to', owner, '--kind', 'request', '--body',
-        `[OP · 오더 · 기한 30분 · 다음 틱 검증] ${body}`,
-      ]);
+      const expected = sample.orders.map(order => {
+        const body = `[OP · 오더 · 기한 30분 · 다음 틱 검증] ${order.body}`;
+        if (order.kind === 'cell') {
+          return [
+            'release', 'checklist', 'add', order.cell,
+            `${order.named} cannot act on ${order.symptom}: build the act or name the owner who has it`,
+            '--version', version, '--priority', 'P0', '--kind', 'code', '--owner', order.owner,
+            '--ref', 'graphs/policies/order-routes.yaml', '--body', body,
+            '--done', `An order for ${order.symptom} runs an act, and graphs/policies/order-routes.yaml names that act`,
+          ];
+        }
+        return [
+          'msg', 'post', '--from', 'OP', '--to', order.to, '--kind', 'request', '--body', body,
+          ...(order.ref ? ['--ref', order.ref] : []),
+        ];
+      });
       if (JSON.stringify(sent) !== JSON.stringify(expected)) {
         return { ok: false, diff: `${sample.id}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(sent)}` };
       }
-      // OP-ELAN-DECIDES-FIRST: the worktree cause is OP's own lever (the seat sweep · kit/op-decide) — on the row, never a mail
+      // HQ-LOAD-CAUSE-FROM-MEASURED-CPU: unmeasured worktrees folder counts are ignored, and no OP-DECIDE mail is ever sent
       const wt = row.heal.orders?.find(o => o.cause === 'worktrees');
-      if (sample.symptom === 'hq-overload' && (!wt?.decide || wt.subject !== 'OP' || sent.some(a => a.includes('OP-DECIDE')))) {
-        return { ok: false, diff: `${sample.id}: worktree cause not decided by OP ${JSON.stringify(wt)}` };
+      if (sample.symptom === 'hq-overload' && (wt !== undefined || sent.some(a => a.includes('OP-DECIDE')))) {
+        return { ok: false, diff: `${sample.id}: unexpected unmeasured worktree cause ${JSON.stringify(wt)}` };
       }
       const verified = verifyTick(root, mandate, nowMs, mandate.order_due_min);
       if (verified.outcome !== 'ok') return { ok: false, diff: `${sample.id}: ${JSON.stringify(verified)}` };

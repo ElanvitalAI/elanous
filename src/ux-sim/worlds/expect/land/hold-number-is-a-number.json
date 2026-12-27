@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HOLD-NUMBER-IS-A-NUMBER": {
+      "expect": "green",
+      "reason": "Invalid hold commands do not write; bad keys cannot stop an unrelated green PR, and real held PRs remain blocked.",
+      "greenSince": "HOLD-NUMBER-IS-A-NUMBER"
+    }
+  }
+}

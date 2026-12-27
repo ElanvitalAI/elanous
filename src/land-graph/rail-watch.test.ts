@@ -126,5 +126,6 @@ describe('smoke runner', () => {
     // Real runtime, a script that never ends, a 1.5 s bound (cold-Pod boot room · the production bound is 60 s).
     const r = runSmokesWith(hang, 1500);
     expect(r.every(x => !x.ok && x.detail.startsWith('exit timeout'))).toBe(true);
+    expect(r.every(x => typeof x.elapsedMs === 'number' && x.elapsedMs >= 1000)).toBe(true);
   }, 30_000);
 });

@@ -1,16 +1,21 @@
-graph_id: heal-agent
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: heal-agent
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 supervisors:
-  - { ref: 'loop:heal@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:heal@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop: { from_agent: heal }
 max_parallel_nodes: 2
-entry_node: restore
-terminal_nodes: [done, failed]
+entry: restore
+terminal: [ done, failed ]
 nodes:
-  - { node_id: restore, kind: agent, recipe: 'cmd:heal-tick', max_visits: 1 }
-  - { node_id: servers, kind: agent, recipe: 'cmd:heal-servers', max_visits: 1 } # disk and memory, host check, clean-up list: at the same time, each with its own limit
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: restore, type: agent, recipe: 'cmd:heal-tick', max_visits: 1 }
+  - { id: servers, type: agent, recipe: 'cmd:heal-servers', max_visits: 1 } # disk and memory, host check, clean-up list: at the same time, each with its own limit
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: restore, on: outcome, map: { ok: servers, fail: failed, error: failed } }
   - { from: servers, on: outcome, map: { ok: done, fail: failed, error: failed } }

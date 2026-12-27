@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/REBUILD-PR-52226-PROOF":{"expect":"green","reason":"Carried splits, board outages, completed children and registration exceptions exercise real worker and conductor nodes.","greenSince":"COREFIX-50630"}}}

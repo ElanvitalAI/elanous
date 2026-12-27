@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-OBSERVED-IDLE-STOP": {
+      "expect": "green",
+      "greenSince": "CHAT-OBSERVED-IDLE-STOP",
+      "reason": "A rejoined ACP observer keeps its active answer through silence, receives later text, and can stop it without losing the partial answer."
+    }
+  }
+}

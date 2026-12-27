@@ -107,10 +107,11 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
     if (readFileSync(join(logs, id + '.rc'), 'utf8').trim() !== '0') throw new Error('Failed prerequisite: ' + id);
   };
   // Loaded here: the signing check uses this file too, and needs nothing of the release graph.
-  const { desktopBuiltBeforePublish } = await import('../../src/release-loop/release-graph-exec.js');
+  const { desktopBuiltBeforePublish, desktopRequiresCliVersion } = await import('../../src/release-loop/release-graph-exec.js');
   const early = desktopBuiltBeforePublish(version);
   // A public address is written only on the graph's recorded verdict for this version (`publish` done). Before 0.4.27: verify rc 0 is enough.
-  if (!(early && buildsOnly(nodeId)) && !(early ? desktopVerdictRecorded : verifyPassedForDesktop)(logs, version))
+  if (desktopRequiresCliVersion(version) && (!early || !buildsOnly(nodeId))) requireSuccess('cli-version');
+  if (!(early && buildsOnly(nodeId)) && !(desktopRequiresCliVersion(version) && !early) && !(early ? desktopVerdictRecorded : verifyPassedForDesktop)(logs, version))
     throw new Error('Failed prerequisite: ' + (early ? 'publish' : 'verify'));
   const context: GraphContext = {
     graphId: 'release-loop', nodeId, runId: commit, input: { version, previousVersion: '', app: 'elanous' },

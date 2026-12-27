@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PULSE-CUT-BY-TRIGGER-SAYS-STEP-REST-U1
+    module: src/ux-sim/sim-world/supervisors/pulse-cut-by-trigger-says-step-rest-u1.ts
+  - id: PULSE-CUT-BY-TRIGGER-SAYS-STEP-REST-U1-PR-58707
+    module: src/ux-sim/sim-world/supervisors/pulse-cut-by-trigger-says-step-rest-u1.ts

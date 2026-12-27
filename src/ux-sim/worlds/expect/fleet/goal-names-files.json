@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-NAMES-FILES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A new build goal is written with the file and the test main has for it, and a subagent may take it."
+    },
+    "fleet/GOAL-NAMES-FILES-BACKLOG": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A goal that already waits without names gets them once; its other words and its place in the queue stay."
+    },
+    "fleet/GOAL-NAMES-FILES-INVENTED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A path that is not on main, or was not offered, is not written: the goal says none was found and keeps its heavier body."
+    },
+    "fleet/GOAL-NAMES-FILES-MAIN-UNREAD": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Main cannot be read, or the brain does not answer: the goal is written as before and is asked again later."
+    },
+    "fleet/GOAL-NAMES-TEST-SEARCH-TRUTH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A spec file and a test that loads the file at run time are found; a test the search cannot see is not denied."
+    },
+    "fleet/GOAL-NAMES-BACKLOG-UNAVAILABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A goal the brain does not answer goes behind the ones not asked since."
+    },
+    "fleet/GOAL-NAMES-EMPTY-CANDIDATES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "No candidate, an answer of none and a missing answer end differently; only the last is asked again."
+    },
+    "fleet/GOAL-NAMES-REAUTHOR-RETRY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Old names must not stand for a text that lost them."
+    }
+  }
+}

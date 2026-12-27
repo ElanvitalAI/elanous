@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NO-DOOR-DSP-BREACH-BRD": {
+      "expect": "green",
+      "reason": "The routed order invokes BRD's measured breach act without blind lever pulls.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-F049BDA477EE-PROOF": {
+      "expect": "green",
+      "reason": "Five Windows simulation fixtures satisfy the required product reader context.",
+      "greenSince": "2026-12-25",
+      "productFiles": [
+        "src/cli/self-update.ts"
+      ]
+    }
+  }
+}

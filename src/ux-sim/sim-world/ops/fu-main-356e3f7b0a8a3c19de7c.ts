@@ -19,7 +19,7 @@ const TEST_NAME = 'GOAL-GUARDIAN-SPOT-OSCILLATION-PROOF warms once and drains in
 const TEST_ID = TEST_FILE + ' > ' + TEST_NAME;
 const FAILURE = 'F58AB958C1900DFE2D17'; // sha256(['test', TEST_ID, TEST_ID]) prefix, computed outside the product
 const CELL = 'FU-MAIN-356E3F7B0A8A3C19DE7C';
-// The current working board selected by the recovery inbox.
+// The pinned board of this sim universe (independent literal; failure-inbox reads root/release/current-board.json).
 const BOARD = '0.4.25';
 const MAIN_SHA = 'edcba8720f'.padEnd(40, '0');
 const PASS_LINE = ' 1 pass\n 0 fail';
@@ -31,6 +31,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'RECOVERY failure F58AB958C1900DFE2D17-115 is already green on main and closes without a PR',
     async run(ctx) {
       const root = ctx.universeRoot;
+      mkdirSync(join(root, 'release'), { recursive: true });
+      writeFileSync(join(root, 'release', 'current-board.json'), JSON.stringify({
+        current: BOARD, previous: '0.4.24', flippedAt: '2026-12-21T00:00:00.000Z', by: 'sim', cause: 'sim universe board', seq: 1,
+      }));
       const report = join(root, 'focused-test.xml');
       const ran = spawnSync(process.execPath, ['test', '--reporter=junit', '--reporter-outfile=' + report, TEST_FILE], { cwd: repo, encoding: 'utf8', timeout: 120_000 });
       const out = (ran.stdout ?? '') + (ran.stderr ?? '');

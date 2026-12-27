@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-LOOKS-LAND-OVERLAP-ASKS-ONCE-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The shipped LAND-OVERLAP-ASKS-ONCE supervisor remains registered while every core row and the remaining event path are checked through the real SimKit entry point.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

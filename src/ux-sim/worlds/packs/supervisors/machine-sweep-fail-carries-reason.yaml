@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MACHINE-SWEEP-FAIL-CARRIES-REASON
+    module: src/ux-sim/sim-world/supervisors/machine-sweep-fail-carries-reason.ts

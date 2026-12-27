@@ -183,7 +183,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'BOARD-DEVBUMP-FAIL',
-    title: 'dev-bump (and verify) exit 1 after publish → the flip already happened and stays · the dev-bump warning never moves the board',
+    title: 'dev-bump (and verify) exit 1 → hardStop on dev-bump, but the published board flip already happened and stays · dev-bump failure never moves the board',
     async run(ctx) {
       return scene(ctx, async (seed, engine) => {
         const [v, next] = pair(seed);
@@ -193,7 +193,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           await publishTick(w);
           w.now = new Date(Date.parse(PUBLISH_AT) + 5 * 60_000); await w.tick('live');
           const st = loadRun(w.root, v)!;
-          if (st.steps['dev-bump']?.by !== 'graph(soft-fail)') return fail('devbump-not-failed', `seed ${seed}: dev-bump ${st.steps['dev-bump']?.status}/${st.steps['dev-bump']?.by}`);
+          if (st.steps['dev-bump']?.status !== 'failed' || st.hardStop?.step !== 'dev-bump') return fail('devbump-not-failed', `seed ${seed}: dev-bump ${st.steps['dev-bump']?.status}/hardStop=${st.hardStop?.step}`);
           const bad = allEqual(readers(w.root, join(w.root, 'hq')), next);
           if (bad) return fail('reader-old-board', `seed ${seed}: ${bad}`);
           return null;

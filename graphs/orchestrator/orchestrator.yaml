@@ -1,46 +1,51 @@
-graph_id: orchestrator
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: orchestrator
+  version: 1.0.0
+  layer: flow
+  purpose: 오케스트레이터
+cap: L3
 loop:
   title: 오케스트레이터
   trigger:
     cron: '0 8,12,18 * * *'
-    events: [manual]
-version: 1
-entry_node: intake
-terminal_nodes: [done, failed]
+    events: [ manual ]
+entry: intake
+terminal: [ done, failed ]
 nodes:
-  - node_id: intake
-    kind: agent
+  - id: intake
+    type: agent
     recipe: cmd:orchestrator-intake
     max_visits: 1
-  - node_id: split
-    kind: agent
+  - id: split
+    type: agent
     recipe: cmd:orchestrator-split
     max_visits: 1
-  - node_id: place
-    kind: agent
+  - id: place
+    type: agent
     recipe: cmd:orchestrator-place
     max_visits: 1
-  - node_id: delegate
-    kind: agent
+  - id: delegate
+    type: agent
     recipe: cmd:orchestrator-delegate
     max_visits: 1
-  - node_id: launch
-    kind: agent
+  - id: launch
+    type: agent
     recipe: cmd:orchestrator-launch
     max_visits: 1
-  - node_id: reconcile
-    kind: agent
+  - id: reconcile
+    type: agent
     recipe: cmd:orchestrator-reconcile
     max_visits: 1
-  - node_id: report
-    kind: agent
+  - id: report
+    type: agent
     recipe: cmd:orchestrator-report
     max_visits: 1
-  - node_id: done
-    kind: gate
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
+  - id: failed
+    type: gate
     max_visits: 1
 edges:
   - from: intake

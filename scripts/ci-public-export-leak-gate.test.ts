@@ -65,3 +65,21 @@ test('harness gate returns 1 and names the failure when the check cannot measure
     expect(runPublicExportLeakGate({ args: ['--changed-files'], cwd: root, log: () => {}, error: () => {} })).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('publicExportChangedFiles selects manifest files in a non-git directory and fails closed on a broken git repo', () => {
+  const root = mkdtempSync(join(tmpdir(), 'export-leak-nongit-'));
+  try {
+    mkdirSync(join(root, 'release'), { recursive: true });
+    writeFileSync(
+      join(root, 'release/public-export.yaml'),
+      'include: ["src/**"]\nexclude: ["src/private/**"]\nreplace: { "src/public.ts": "release/private.ts" }\n',
+    );
+    expect(publicExportChangedFiles(['src/kit/ok.ts', 'src/private/secret.ts', 'src/public.ts', 'release/private.ts'], root))
+      .toEqual(['src/kit/ok.ts', 'release/private.ts']);
+    expect(publicExportChangedFiles([], root)).toEqual([]);
+
+    // A corrupt .git pointer must fail closed rather than silently falling back.
+    writeFileSync(join(root, '.git'), 'gitdir: /nonexistent-elanous-gitdir\n');
+    expect(() => publicExportChangedFiles(['src/kit/ok.ts'], root)).toThrow('git ls-files failed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

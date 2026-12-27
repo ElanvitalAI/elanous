@@ -2,20 +2,24 @@ import { closeSync, fstatSync, openSync, readSync, statSync, watch, type FSWatch
 import { dirname, join } from 'node:path';
 import { releaseLedgerRoot } from '../../instance/resolve.js';
 import { federation, loopRowsForListing } from '../../els/federation-client.js';
+import { countTabBuilds, type UpdatePane } from '../../els/update-all.js';
+import { desiredSha } from '../../nexus/host-registry/desired-sha.js';
 import { parseOrganTail, TAIL_BYTES } from '../../loop-agent/v3/organ-view.js';
 import { tailBoard, type BoardCursor } from '../../release-loop/feature-store.js';
-import { decodeChecklist } from '../../release-loop/checklist.js';
+import { decodeChecklist, parseOwner } from '../../release-loop/checklist.js';
 import { checklistCodenames, checklistVersion, renderChecklist } from '../../cli/release-checklist-read-cli.js';
 import { hqQueryKey, liveHqGatePolicy, type HqAnswer, type ViewQuery } from './index.js';
 
 type Tail = { ino: number; size: number; mtimeMs: number; buf: Buffer };
 
-function matchesPreviousEnd(fd: number, old: Tail): boolean {
+function matchesPreviousEnd(fd: number, old: Tail, stats: { bytesRead: number }): boolean {
   // Growth on the same inode can also be a truncate followed by a rewrite.
   const expected = old.buf.subarray(-4096);
   const probe = Buffer.alloc(expected.length);
   try {
-    return readSync(fd, probe, 0, probe.length, old.size - probe.length) === probe.length && probe.equals(expected);
+    const n = readSync(fd, probe, 0, probe.length, old.size - probe.length);
+    stats.bytesRead += n;
+    return n === probe.length && probe.equals(expected);
   } catch { return false; }
 }
 
@@ -60,7 +64,7 @@ export function createViews(policy = liveHqGatePolicy, now = Date.now) {
       const { ino, size, mtimeMs } = fstatSync(fd);
       const old = v.files.get(path);
       const reuse = old?.ino === ino && (size === old.size ? mtimeMs === old.mtimeMs :
-        size > old.size && size - old.size < TAIL_BYTES && matchesPreviousEnd(fd, old));
+        size > old.size && size - old.size < TAIL_BYTES && matchesPreviousEnd(fd, old, stats));
       const start = Math.max(size - TAIL_BYTES, reuse ? old.size : 0);
       const delta = Buffer.alloc(size - start);
       if (readSync(fd, delta, 0, delta.length, start) !== delta.length) throw new Error('short read');
@@ -77,12 +81,18 @@ export function createViews(policy = liveHqGatePolicy, now = Date.now) {
     if (v.q.query === 'side-ls') {
       const result = await federation().list();
       if (result.exitCode) throw new Error(result.message);
-      const listed = JSON.parse(result.message);
+      const listed = JSON.parse(result.message) as {
+        panes: UpdatePane[];
+        hosts?: { name: string; reach: string }[];
+      };
+      const countedHosts = listed.hosts?.filter(host => host.reach !== 'down').map(host => host.name) ?? [];
+      Object.assign(listed, { buildCounts: countTabBuilds(listed.panes, desiredSha(), countedHosts) });
       Object.assign(listed, await loopRowsForListing(listed, (path, n) => tail(v, path, n)));
       v.stdout = JSON.stringify(listed, null, 2) + '\n';
       v.offsets = JSON.stringify({ feeds: [...v.files.values()].map(f => f.size), socket: at });
       v.bytes = [...v.files.values()].reduce((n, f) => n + f.buf.length, 0);
     } else {
+      if (v.q.owner !== undefined) parseOwner(v.q.owner);
       const names = checklistCodenames(), version = checklistVersion(v.q.version, names);
       const db = join(releaseLedgerRoot(), 'release', 'features.sqlite');
       observe(v, db);
@@ -91,7 +101,7 @@ export function createViews(policy = liveHqGatePolicy, now = Date.now) {
       v.dbStamp = stamp(db);
       stats.eventsRead += board.rowsRead;
       let out = '';
-      await renderChecklist(decodeChecklist(board.data), names, 'status', v.q.json, undefined, false,
+      await renderChecklist(decodeChecklist(board.data), names, 'status', v.q.json, v.q.owner, false,
         line => { out += line + '\n'; }, async text => { out = text; });
       v.stdout = out;
       v.board = board.cursor;

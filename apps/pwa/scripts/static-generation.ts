@@ -287,9 +287,22 @@ function recoverStoppedMigration(out: string): string | undefined {
   return undefined;
 }
 
+const SCREEN_BUILD_TIMEOUT_MS = 120_000;
+
 export interface StaticBuildTestHooks {
   /** Test seam invoked after staging; production always runs Next.js directly. */
-  readonly runBuild?: (appDir: string, stagedRepo: string, stagedApp: string) => number;
+  readonly runBuild?: (appDir: string, stagedRepo: string, stagedApp: string, timeoutMs: number) => number;
+}
+
+function isBuildTimeout(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'ETIMEDOUT');
+}
+
+function clearIncompleteBuild(stagedApp: string): void {
+  // A timed-out Next process may have written an export before hanging. Never
+  // let a retry publish those bytes as if they belonged to the new attempt.
+  rmSync(join(stagedApp, '.next'), { recursive: true, force: true });
+  rmSync(join(stagedApp, 'out'), { recursive: true, force: true });
 }
 
 export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), hooks: StaticBuildTestHooks = {}): Promise<void> {
@@ -331,6 +344,10 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
     stagePolicyDirectory(join(repoRoot, 'graphs/policies'), join(stagedRepo, 'graphs/policies'));
     // Hand declarations import their tracked JSON schema during type checking.
     linkStagedRepoDirectory(repoRoot, stagedRepo, 'graphs/hands');
+    // Data files that src/ imports: the chat's file reader (policies/excel-read.json) and the union spec. Without the folder the type
+    // check of the build fails (12-26: no web screen of main for an hour). static-generation.test.ts reads every such import of src/.
+    linkStagedRepoDirectory(repoRoot, stagedRepo, 'policies');
+    linkStagedRepoDirectory(repoRoot, stagedRepo, 'graphs/_schema');
     const appNodeModules = join(appDir, 'node_modules');
     linkRepositoryNodeModules(repoRoot, stagedRepo, appNodeModules);
     if (existsSync(appNodeModules)) symlinkSync(appNodeModules, join(stagedApp, 'node_modules'), 'dir');
@@ -341,19 +358,46 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
     const buildSha = installed
       ? buildCommit.slice(0, 10)
       : spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: appDir, encoding: 'utf8' }).stdout?.trim() || buildCommit.slice(0, 10);
-    const status = hooks.runBuild
-      ? hooks.runBuild(appDir, stagedRepo, stagedApp)
-      : spawnSync(process.execPath, [resolveNextBuildBin(appDir), 'build'], {
-        cwd: stagedApp,
-        stdio: 'inherit',
-        env: {
-          ...process.env,
-          ...(buildSha ? { ELANOUS_PWA_BUILD_SHA: buildSha } : {}),
-          // Installed packages omit the repository's development declarations. An install takes the screen as it is: main checks the types.
-          ELANOUS_PWA_SKIP_TYPECHECK: installed || process.env.ELANOUS_PWA_INSTALL_BUILD === '1' ? '1' : '0',
-        },
-      }).status ?? 1;
-    if (status !== 0) throw new Error(`next build failed (${status})`);
+    let status = 1;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      clearIncompleteBuild(stagedApp);
+      try {
+        if (hooks.runBuild) {
+          status = hooks.runBuild(appDir, stagedRepo, stagedApp, SCREEN_BUILD_TIMEOUT_MS);
+        } else {
+          const result = spawnSync(process.execPath, [resolveNextBuildBin(appDir), 'build'], {
+            cwd: stagedApp,
+            stdio: 'inherit',
+            timeout: SCREEN_BUILD_TIMEOUT_MS,
+            // A hard kill makes the two-minute bound hold even when the build ignores SIGTERM.
+            killSignal: 'SIGKILL',
+            env: {
+              ...process.env,
+              ...(buildSha ? { ELANOUS_PWA_BUILD_SHA: buildSha } : {}),
+              // Installed packages omit the repository's development declarations. An install takes the screen as it is: main checks the types.
+              // This folder is deleted below, so nobody reads webpack's cache of it. At HQ, busy, writing it took 306 s of a stopped install (12-25).
+              ELANOUS_PWA_NO_BUILD_CACHE: '1',
+              ELANOUS_PWA_SKIP_TYPECHECK: installed || process.env.ELANOUS_PWA_INSTALL_BUILD === '1' ? '1' : '0',
+            },
+          });
+          if (result.error) throw result.error;
+          status = result.status ?? 1;
+        }
+      } catch (error) {
+        if (!isBuildTimeout(error)) throw error;
+        clearIncompleteBuild(stagedApp);
+        const reason = `PWA screen build attempt ${attempt} timed out after ${SCREEN_BUILD_TIMEOUT_MS}ms`;
+        if (attempt === 1) {
+          console.warn(`${reason}; retrying once`);
+          continue;
+        }
+        const message = `${reason}; keeping the previously installed screens`;
+        console.error(message);
+        throw new Error(message, { cause: error });
+      }
+      if (status !== 0) throw new Error(`next build failed (${status})`);
+      break;
+    }
     if (buildCommit && existsSync(join(stagedApp, 'out'))) writePwaBuildMarker(join(stagedApp, 'out'), buildCommit);
     const publish = () => wasmStage.required
       ? publishStaticGeneration(join(stagedApp, 'out'), appDir, {

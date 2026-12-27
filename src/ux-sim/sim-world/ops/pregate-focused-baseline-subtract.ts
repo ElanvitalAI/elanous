@@ -11,6 +11,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'PREGATE-FOCUSED-BASELINE-SUBTRACT',
   title: 'Focused failures subtract the main baseline',
   async run(ctx) {
+    const errors: string[] = [];
+    const check = (part: string, expected: unknown, observed: unknown) => {
+      if (JSON.stringify(expected) !== JSON.stringify(observed)) errors.push(`${part}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed) ?? 'undefined'}`);
+    };
     const root = join(ctx.universeRoot, 'pregate-baseline');
     const repo = join(root, 'repo'); mkdirSync(repo, { recursive: true });
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -51,34 +55,49 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (infra) {
         const reason = mode === 'timeout' ? 'TIMEOUT' : 'worktree add failed';
         if (!('rc' in result) || result.rc !== null || receipt.status !== 'ERROR' || !receipt.failure?.includes(reason)
-          || readPregateReceipt(dir) || !parsed || redVerdict(parsed)?.kind !== 'infra-only') throw new Error('Invalid infra receipt: ' + mode);
+          || readPregateReceipt(dir) || !parsed || redVerdict(parsed)?.kind !== 'infra-only') errors.push(`whole result: expected valid ${mode} infrastructure receipt, observed ${JSON.stringify({ result, receipt, parsed })}`);
       } else {
         const raw = readFileSync(join(dir, 'baseline-focused.raw'));
         const baseline = parsed?.focusedBaseline;
         if (!raw.includes('(fail) main failure') || createHash('sha256').update(raw).digest('hex') !== receipt.rawSha256['baseline-focused.raw']
           || baseline?.mine !== (extra || mode === 'same-name' ? 2 : mode === 'fixed' ? 0 : 1) || baseline.onMain !== 1
-          || baseline.newFailures.length !== (extra || mode === 'same-name' ? 1 : 0)) throw new Error('Invalid A244 evidence: ' + mode);
+          || baseline.newFailures.length !== (extra || mode === 'same-name' ? 1 : 0)) errors.push(`whole result: expected valid ${mode} baseline evidence, observed ${JSON.stringify(baseline) ?? 'undefined'}`);
       }
       return { result, receipt };
     };
     const one = run('101', 'shared'); const two = run('102', 'extra');
     const fixed = run('103', 'fixed');
     const recap = run('107', 'recap');
-    if (JSON.stringify(recap.receipt.focusedBaseline.newRed) !== '[]' || recap.receipt.focusedBaseline.preexisting.length !== 1
-      || !/tests? failed:/.test(readFileSync(join(recap.receipt.rawDir, 'focused.raw'), 'utf8'))) throw new Error('A failure main already has was named after the last file');
+    if (JSON.stringify(recap.receipt.focusedBaseline?.newRed) !== '[]' || recap.receipt.focusedBaseline?.preexisting?.length !== 1
+      || !/tests? failed:/.test(readFileSync(join(recap.receipt.rawDir, 'focused.raw'), 'utf8'))) errors.push(`whole result: expected recap baseline only with a failure summary, observed ${JSON.stringify(recap.receipt.focusedBaseline) ?? 'undefined'}`);
     git('rm', '-q', 'src/with space/zz-last.test.ts');
     const twin = run('108', 'same-name');
-    if (JSON.stringify(twin.receipt.focusedBaseline.newRed) !== '["src/with space/twin.test.ts > main failure"]') throw new Error('A new failure was excused by its name alone');
+    if (JSON.stringify(twin.receipt.focusedBaseline?.newRed) !== '["src/with space/twin.test.ts > main failure"]') errors.push(`whole result: expected twin.test.ts failure as new, observed ${JSON.stringify(twin.receipt.focusedBaseline?.newRed) ?? 'undefined'}`);
     git('rm', '-q', 'src/with space/twin.test.ts');
     run('104', 'timeout');
     run('105', 'checkout');
+    const earlierErrors = errors.splice(0);
+    const shared = ['src/with space/calc.test.ts > main failure'];
+    const added = ['src/with space/calc.test.ts > new failure'];
+    check('C1 newRed entries with a shared failure', [], one.receipt.focusedBaseline?.newRed);
+    check('C1 preexisting entries with a shared failure', shared, one.receipt.focusedBaseline?.preexisting);
+    check('C1 status and reason with a shared failure', ['LIGHT_PASS_NOT_FULL_GATE', 'FOCUSED_PREEXISTING_ONLY'], [one.receipt.status, one.receipt.reason]);
+    check('C1 status with an additional failure', 'RED', two.receipt.status);
+    check('E1 status with an additional failure', 'RED', two.receipt.status);
+    check('E1 preexisting entries with an additional failure', shared, two.receipt.focusedBaseline?.preexisting);
+    check('E1 newRed entries with an additional failure', added, two.receipt.focusedBaseline?.newRed);
+    check('U1 preexisting entries in the shared-failure receipt', shared, one.receipt.focusedBaseline?.preexisting);
+    check('U1 status and reason in the shared-failure receipt', ['LIGHT_PASS_NOT_FULL_GATE', 'FOCUSED_PREEXISTING_ONLY'], [one.receipt.status, one.receipt.reason]);
     const ok = 'rc' in fixed.result && fixed.result.rc === 0 && 'rc' in one.result && one.result.rc === 0 && one.receipt.status === 'LIGHT_PASS_NOT_FULL_GATE' && one.receipt.reason === 'FOCUSED_PREEXISTING_ONLY'
-      && JSON.stringify(one.receipt.focusedBaseline.newRed) === '[]'
-      && JSON.stringify(one.receipt.focusedBaseline.preexisting) === '["src/with space/calc.test.ts > main failure"]'
+      && JSON.stringify(one.receipt.focusedBaseline?.newRed) === '[]'
+      && JSON.stringify(one.receipt.focusedBaseline?.preexisting) === '["src/with space/calc.test.ts > main failure"]'
       && 'rc' in two.result && two.result.rc === 1 && two.receipt.status === 'RED' && two.receipt.failure === 'focused'
-      && JSON.stringify(two.receipt.focusedBaseline.newRed) === '["src/with space/calc.test.ts > new failure"]'
-      && JSON.stringify(two.receipt.focusedBaseline.preexisting) === '["src/with space/calc.test.ts > main failure"]';
+      && JSON.stringify(two.receipt.focusedBaseline?.newRed) === '["src/with space/calc.test.ts > new failure"]'
+      && JSON.stringify(two.receipt.focusedBaseline?.preexisting) === '["src/with space/calc.test.ts > main failure"]';
     ctx.recorder.event('focused.baseline', { one: one.receipt.focusedBaseline, two: two.receipt.focusedBaseline, ok });
-    return ok ? { ok: true } : { ok: false, reason: 'Focused baseline receipt differs from expected', diff: JSON.stringify({ one, two }) };
+    errors.push(...earlierErrors);
+    if (!ok) errors.push(`whole result: expected matching focused baseline receipts, observed ${JSON.stringify({ one, two })}`);
+    const report = errors.join('\u2028');
+    return errors.length ? { ok: false, reason: report, diff: report } : { ok: true };
   },
 }];

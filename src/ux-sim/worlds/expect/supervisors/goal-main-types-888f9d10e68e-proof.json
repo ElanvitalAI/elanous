@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-888F9D10E68E-PROOF": {
+      "expect": "green",
+      "reason": "MAIN-TYPES-888F9D10E68E: the three affected release-loop test paths provide NODE_ENV and pass through their real focused tests.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

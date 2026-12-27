@@ -23,6 +23,7 @@
 // Verified end-to-end under Bun v1.3.12: interactive REPL (stateful
 // multi-turn), terminal echo, and exit propagation all work.
 
+import { createRequire } from 'node:module';
 import { constants as osConstants } from 'node:os';
 
 /** Write every UTF-8 byte, honoring partial writes and bounding backpressure. */
@@ -195,6 +196,36 @@ export function endPtyChild(proc: Pick<ReturnType<BunPtySpawn>, 'kill' | 'termin
   if (platform === 'win32' && ends) { try { proc.terminal.close?.(); } catch { /* already closed */ } }
 }
 
+/** Windows keeps «Ctrl+C is off» as one bit of the process, and programs it starts take the bit over. */
+export interface WindowsCtrlC { isOff(): boolean; set(off: boolean): void }
+
+/** The bit is read where Windows keeps it (ProcessParameters.ConsoleFlags; there is no call that tells) and set by its own call. */
+export function windowsCtrlC(): WindowsCtrlC {
+  const { dlopen, read } = createRequire(import.meta.url)('bun:ffi') as typeof import('bun:ffi');
+  const nt = dlopen('ntdll.dll', { RtlGetCurrentPeb: { args: [], returns: 'ptr' } });
+  const kernel = dlopen('kernel32.dll', { SetConsoleCtrlHandler: { args: ['ptr', 'i32'], returns: 'i32' } });
+  return {
+    isOff: () => (read.u32(read.ptr(nt.symbols.RtlGetCurrentPeb()!, 0x20) as never, 0x18) & 1) === 1,
+    set: off => { kernel.symbols.SetConsoleCtrlHandler(null, off ? 1 : 0); },
+  };
+}
+
+let ctrlC: WindowsCtrlC | null | undefined;
+
+/** Start a terminal whose programs can be stopped with Ctrl+C. Windows turns Ctrl+C off for a process that is started detached,
+ *  and every program below it inherits that: the desktop app starts the service that way, so `ping -t` in our terminal could not
+ *  be stopped (seen on Windows, 2026-12-25). It is on only while the shell starts; the service itself keeps what it had. When
+ *  Windows cannot be asked, the terminal opens as before. */
+export function withCtrlCForChildren<T>(start: () => T, port?: WindowsCtrlC | null): T {
+  if (port === undefined) {
+    if (ctrlC === undefined) { try { ctrlC = process.platform === 'win32' ? windowsCtrlC() : null; } catch { ctrlC = null; } }
+    port = ctrlC;
+  }
+  let turnedOn = false;
+  try { if (port?.isOff()) { port.set(false); turnedOn = true; } } catch { /* the terminal opens as before */ }
+  try { return start(); } finally { if (turnedOn) { try { port!.set(true); } catch { /* nothing to put back */ } } }
+}
+
 /** Spawn a process under Bun's native PTY, returning a node-pty-shaped
  *  `MinimalPty`. Callers must gate on `bunNativePtyAvailable()` first. */
 export function bunSpawnPty(file: string, args: string[], opts: BunSpawnPtyOpts = {}): MinimalPty {
@@ -210,7 +241,7 @@ export function bunSpawnPty(file: string, args: string[], opts: BunSpawnPtyOpts 
   const decoder = new TextDecoder();
 
   const spawn = opts.bunSpawnForTesting ?? (B.spawn as BunPtySpawn);
-  const proc = spawn([file, ...args], {
+  const proc = withCtrlCForChildren(() => spawn([file, ...args], {
     windowsHide: true, // ConPTY owns the visible terminal. Suppress a second console window.
     terminal: {
       cols: opts.cols ?? 80,
@@ -228,7 +259,7 @@ export function bunSpawnPty(file: string, args: string[], opts: BunSpawnPtyOpts 
     },
     cwd: opts.cwd,
     env: opts.env,
-  });
+  }), opts.bunSpawnForTesting ? null : undefined);
 
   let exitFired = false;
   /** Last observed child exit code. `null` until the child actually exits —

@@ -39,6 +39,7 @@ test('ENT-SPACE-HOME renders /space inside the desktop shell and PWA on the same
     recorder,
     random: () => 0.5,
     device<T>(): T { throw new Error('no devices registered'); },
+    readProduct: () => { throw new Error('Unexpected product read'); },
   };
   try {
     const scenario = simWorldScenarios[0]!;

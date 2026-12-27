@@ -45,7 +45,8 @@ registerWorkCommands(cli);
 await cli.parseAsync(['work', 'release', cell, '--seat', seat, '--version', version, '--json'], { from: 'user' });
 const row = listChecklist(version).items.find(i => i.id === cell);
 if (existsSync(tree) !== (mode === 'isolated')) throw Error('wrong worktree disposition');
-if (!row || row.writer || row.owner !== owner) throw Error('claim not returned');
+// #56117 requires a missing seat to leave the claim untouched; only a resolved HQ hand is released.
+if (!row || row.owner !== owner || (mode === 'hq' ? !!row.writer : row.writer?.seat !== seat)) throw Error('wrong claim disposition');
 console.error('release verified');
 `;
 

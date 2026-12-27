@@ -3,12 +3,13 @@
 // with a real peer: the sim scene and the unit tests build their own HqReadinessIo / HqDrillIo.
 // The standby peer is configuration (HQ_BACKUP_PEER · else user config hq.standby) — no host name lives in this file.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { HqReadinessPolicy } from './standby-policy.js';
-import { HQ_STANDBY_DETECTOR, HQ_STANDBY_INCIDENT_KEY, type HqDrillIo, type HqIncidentOutcome, type HqLagAlertState,
-  type HqReadinessIo, type HqReadinessRecord } from './standby-readiness.js';
+import { hostPath, hostPathShell } from '../worker/host-layout.js';
+import { HQ_STANDBY_DETECTOR, HQ_STANDBY_INCIDENT_KEY, selectStandby, type HqDrillIo, type HqIncidentOutcome, type HqLagAlertState,
+  type HqReadinessIo, type HqReadinessRecord, type StandbyMirrorProbe, type StandbySelection } from './standby-readiness.js';
 
 /** <stateRoot>/hq-standby — ready.json (the situation row's source) · state.json (lag alert dedupe) · drill.json (last drill). */
 export const hqStandbyHome = (stateRoot: string): string => join(stateRoot, 'hq-standby');
@@ -25,9 +26,34 @@ export function pickStandbyPeer(env: string | undefined, userConfig: string | un
 
 /** Where liveStandbyPeer reads from — the defaults are the live sources; tests pass an isolated config dir / env / user config. */
 export interface StandbyPeerSources {
-  readonly env?: NodeJS.ProcessEnv;
+  readonly env?: { readonly HQ_BACKUP_PEER?: string };
   readonly configDir?: string;
   readonly userConfigStandby?: () => string | undefined;
+}
+
+/** Pure: all non-empty standby candidates in priority order (env · userConfig · federation.yaml standby_order), deduplicated. */
+export function pickStandbyPeers(env: string | undefined, userConfig: string | undefined, declared: readonly string[]): readonly string[] {
+  const out: string[] = [];
+  for (const v of [env, userConfig, ...declared]) {
+    const t = v?.trim();
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+/** All standby candidates in priority order: HQ_BACKUP_PEER · user config hq.standby · federation.yaml standby_order. */
+export function liveStandbyPeers(src: StandbyPeerSources = {}): readonly string[] {
+  const env = (src.env ?? process.env).HQ_BACKUP_PEER;
+  let userConfig: string | undefined;
+  try {
+    userConfig = src.userConfigStandby ? src.userConfigStandby() : (require('../user-config/reader.js') as typeof import('../user-config/reader.js')).getUserConfig().hq?.standby;
+  } catch { userConfig = undefined; }
+  let declared: readonly string[] = [];
+  try {
+    const { declaredStandbys } = require('./declaration.js') as typeof import('./declaration.js');
+    declared = declaredStandbys(src.configDir);
+  } catch { declared = []; }
+  return pickStandbyPeers(env, userConfig, declared);
 }
 
 /** The standby peer: HQ_BACKUP_PEER (the shell's variable) · else user config hq.standby · else federation.yaml hq.standby.
@@ -45,6 +71,68 @@ export function liveStandbyPeer(src: StandbyPeerSources = {}): string | null {
     const { declaredStandby } = require('./declaration.js') as typeof import('./declaration.js');
     return pickStandbyPeer(undefined, undefined, declaredStandby(src.configDir));
   } catch { return null; }
+}
+
+/** Ordered candidates keep explicit overrides (env · user config) ahead of federation's declared standbys, excluding the HQ itself. */
+function standbyCandidates(src: StandbyPeerSources = {}): string[] {
+  const { readHqDeclaration, hqHostOf } = require('./declaration.js') as typeof import('./declaration.js');
+  const hq = hqHostOf(readHqDeclaration(src.configDir));
+  return liveStandbyPeers(src).filter(host => host !== hq);
+}
+
+/** A reachable host without a valid applied marker is not a mirror holder. */
+function selectMirrorStandby(candidates: readonly string[], remote: typeof ssh): { peer: string | null; detail: string } {
+  const seen: string[] = [];
+  for (const host of candidates) {
+    const probed = probeMirrorAppliedClassified(remote, host);
+    if (probed.status === 'ok' && probed.appliedSec !== undefined) {
+      seen.push(`${host}=mirror-applied`);
+      return { peer: host, detail: seen.join(',') };
+    }
+    seen.push(`${host}=${probed.status === 'no-answer' ? 'unreachable' : 'no-applied-mirror'}`);
+  }
+  return { peer: null, detail: seen.join(',') || 'no-standby-declared' };
+}
+
+/** Publish one complete selection per UTC minute. A hard link is an atomic create-if-absent across processes;
+ * a killed writer cannot leave a partial published record or a lock that blocks the next attempt. */
+function minuteStandby(stateRoot: string, now: Date, candidates: readonly string[], remote: typeof ssh): { peer: string | null; detail: string } {
+  const minute = Math.floor(now.getTime() / 60_000);
+  if (!Number.isSafeInteger(minute)) return { peer: null, detail: 'selection=invalid-time' };
+  const dir = join(hqStandbyHome(stateRoot), 'selection-minutes');
+  const target = join(dir, `${minute}.json`);
+  const read = (): { peer: string | null; detail: string } => {
+    try {
+      const record = JSON.parse(readFileSync(target, 'utf8')) as { minute?: unknown; peer?: unknown; detail?: unknown };
+      if (record.minute === minute && (record.peer === null || (typeof record.peer === 'string' && record.peer.length > 0)) && typeof record.detail === 'string' && record.detail.length > 0) {
+        return { peer: record.peer, detail: record.detail };
+      }
+    } catch { /* absent or unreadable is not a valid selection */ }
+    return { peer: null, detail: 'selection=unreadable-record' };
+  };
+  try {
+    mkdirSync(dir, { recursive: true });
+    if (existsSync(target)) return read();
+    const selected = selectMirrorStandby(candidates, remote);
+    const tmp = mkdtempSync(join(dir, '.pending-'));
+    try {
+      const source = join(tmp, 'selection.json');
+      writeFileSync(source, JSON.stringify({ minute, ...selected }));
+      try { linkSync(source, target); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+    // Bound retained records without deleting recent in-flight minutes.
+    try {
+      for (const name of readdirSync(dir)) {
+        const match = /^(\d+)\.json$/u.exec(name);
+        if (match && Number(match[1]) < minute - 30) {
+          try { rmSync(join(dir, name)); } catch { /* another process already cleaned it */ }
+        }
+      }
+    } catch { /* a cleanup failure must not hide a published selection */ }
+    return read();
+  } catch { return { peer: null, detail: 'selection=unreadable' }; }
 }
 
 /** Read ready.json (null = absent / unreadable). */
@@ -97,11 +185,33 @@ export function kitIncidentPorts(io: import('../kit/incident/index.js').Incident
 
 export interface LiveHqPaths { readonly stateRoot: string; readonly ledgerDir: string }
 
+const MIRROR_STAMP_SHELL = hostPathShell(`${hostPath('hq', { id: 'state' })}-mirror/.mirror-applied`);
+const MIRROR_APPLIED_PROBE = `if [ -s ${MIRROR_STAMP_SHELL} ]; then cat ${MIRROR_STAMP_SHELL}; else echo __NO_MIRROR__; fi`;
+
+/** Classify a remote `.mirror-applied` probe into ok / no-mirror (answered without mirror) / no-answer (unreachable). */
+export function parseMirrorAppliedProbe(r: { status: number | null; stdout: string }): StandbyMirrorProbe {
+  const out = r.stdout.trim();
+  if (r.status === 0) {
+    if (!out || out.includes('__NO_MIRROR__')) return { status: 'no-mirror' };
+    const n = Number(out.split(/\s+/u)[0] ?? '');
+    return Number.isFinite(n) && n > 0 ? { status: 'ok', appliedSec: n } : { status: 'no-mirror' };
+  }
+  if (out.includes('__NO_MIRROR__')) return { status: 'no-mirror' };
+  return { status: 'no-answer' };
+}
+
+function probeMirrorAppliedClassified(remote: typeof ssh, peer: string): StandbyMirrorProbe {
+  try { return parseMirrorAppliedProbe(remote(peer, MIRROR_APPLIED_PROBE, { timeoutMs: 30_000 })); }
+  catch { return { status: 'no-answer' }; }
+}
+
 /** The live readiness io. `dryRun` (stage shadow) judges and writes ready.json only — no mail · no ledger row · no incident. */
 export function liveReadinessIo(paths: LiveHqPaths, policy: HqReadinessPolicy, now: Date,
-  o: { dryRun?: boolean; peer?: string | null; peerSources?: StandbyPeerSources; ssh?: typeof ssh } = {}): HqReadinessIo {
-  const peer = o.peer === undefined ? liveStandbyPeer(o.peerSources) : o.peer;
+  o: { dryRun?: boolean; peer?: string | null; peers?: readonly string[]; peerSources?: StandbyPeerSources; ssh?: typeof ssh } = {}): HqReadinessIo {
   const remote = o.ssh ?? ssh;
+  const candidates = o.peer !== undefined ? (o.peer ? [o.peer] : []) : (o.peers ?? standbyCandidates(o.peerSources));
+  const selected = minuteStandby(o.dryRun ? join(paths.stateRoot, 'shadow') : paths.stateRoot, now, candidates, remote);
+  const activePeer = (): string | null => selected.peer;
   const statePath = join(hqStandbyHome(paths.stateRoot), 'state.json');
   const ledger = join(paths.ledgerDir, 'LEDGER.tsv');
   const from = policy.incidentOwner;
@@ -114,14 +224,15 @@ export function liveReadinessIo(paths: LiveHqPaths, policy: HqReadinessPolicy, n
     return incident;
   };
   return {
-    peer,
+    get peer() { return activePeer(); },
     probeMirrorAppliedSec() {
+      const peer = activePeer();
       if (!peer) return null;
-      const r = remote(peer, 'cat ~/.elanous-hqstate-mirror/.mirror-applied 2>/dev/null', { timeoutMs: 30_000 });
-      const n = Number((r.stdout.trim().split(/\s+/u)[0] ?? ''));
-      return r.status === 0 && Number.isFinite(n) && n > 0 ? n : null;
+      const probed = probeMirrorAppliedClassified(remote, peer);
+      return probed.status === 'ok' ? (probed.appliedSec ?? null) : null;
     },
     probeRemote() {
+      const peer = activePeer();
       if (!peer) return null;
       const r = remote(peer, REMOTE_PROBE, { timeoutMs: 60_000 });
       const line = r.stdout.trim().split('\n').filter(l => l.includes('|')).pop() ?? '';
@@ -148,31 +259,49 @@ export function liveReadinessIo(paths: LiveHqPaths, policy: HqReadinessPolicy, n
   };
 }
 
-/** The live drill io: the switch sim script (seat-state, piped to the standby) · the return leg over ssh ⊕ rsync. */
-export function liveDrillIo(paths: LiveHqPaths & { readonly simScript: string }, policy: Pick<HqReadinessPolicy, 'incidentOwner'>, o: { peer?: string | null } = {}): HqDrillIo {
-  const peer = o.peer === undefined ? liveStandbyPeer() : o.peer;
+/** The live drill io shares its minute selection and rechecks before promotion. */
+export function liveDrillIo(paths: LiveHqPaths & { readonly simScript: string }, policy: Pick<HqReadinessPolicy, 'incidentOwner'>,
+  o: { peer?: string | null; peers?: readonly string[]; peerSources?: StandbyPeerSources; ssh?: typeof ssh; now?: Date;
+    fetchReturnDb?: (peer: string, universe: string, localDbPath: string) => boolean } = {}): HqDrillIo {
+  const remote = o.ssh ?? ssh;
+  const candidates = o.peer !== undefined ? (o.peer ? [o.peer] : []) : (o.peers ?? standbyCandidates(o.peerSources));
+  const chosen = minuteStandby(paths.stateRoot, o.now ?? new Date(), candidates, remote);
+  let detail = chosen.detail;
+  const resolve = (): StandbySelection => ({ selected: chosen.peer, appliedSec: null,
+    rejected: chosen.detail.split(',').flatMap(part => {
+      const m = /^(.*?)=(unreachable|no-applied-mirror)$/.exec(part);
+      return m ? [{ peer: m[1]!, reason: m[2] === 'unreachable' ? 'no-answer' as const : 'no-mirror' as const }] : [];
+    }) });
+  const fetchDb = o.fetchReturnDb ?? ((peer: string, universe: string, localDbPath: string): boolean =>
+    spawnSync('rsync', ['-a', `${peer}:${universe}/return.db`, localDbPath], { timeout: 300_000 }).status === 0);
   const ledger = join(paths.ledgerDir, 'LEDGER.tsv');
   return {
-    peer,
-    promote() {
-      if (!peer) return 'no standby peer declared (HQ_BACKUP_PEER · hq.standby)';
+    peer: chosen.peer,
+    get selectionDetail() { return detail; },
+    selectStandby: resolve,
+    promote(selectedPeer) {
+      const peer = selectedPeer === undefined ? chosen.peer : selectedPeer;
+      if (!peer) return 'no usable standby peer';
+      const current = selectMirrorStandby([peer], remote);
+      if (!current.peer) { detail += `,recheck:${current.detail}`; return 'selected standby is no longer usable'; }
       const script = readText(paths.simScript);
       if (script === null) return `switch sim script unreadable: ${paths.simScript}`;
-      const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', peer, 'KEEP=1 bash -s'], { input: script, encoding: 'utf8', timeout: 900_000 });
-      return `${r.stdout ?? ''}${r.stderr ?? ''}`;
+      const r = remote(peer, 'KEEP=1 bash -s', { input: script, timeoutMs: 900_000 });
+      return `${r.stdout ?? ''}${'stderr' in r ? r.stderr ?? '' : ''}`;
     },
-    back(universe) {
+    back(universe, selectedPeer) {
+      const peer = selectedPeer === undefined ? chosen.peer : selectedPeer;
       if (!peer || !/^\/tmp\/hqsim-[A-Za-z0-9]+$/u.test(universe)) return null;
       const local = mkdtempSync(join(tmpdir(), 'hq-drill-'));
       try {
-        const b = ssh(peer, `sqlite3 '${universe}/msg/messages.db' ".backup '${universe}/return.db'"`, { timeoutMs: 120_000 });
+        const b = remote(peer, `sqlite3 '${universe}/msg/messages.db' ".backup '${universe}/return.db'"`, { timeoutMs: 120_000 });
         let rows: number | null = null;
-        if (b.status === 0 && spawnSync('rsync', ['-a', `${peer}:${universe}/return.db`, join(local, 'return.db')], { timeout: 300_000 }).status === 0) {
+        if (b.status === 0 && fetchDb(peer, universe, join(local, 'return.db'))) {
           const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
           const db = new Database(join(local, 'return.db'), { readonly: true });
           try { rows = (db.query("select count(*) as n from msg_messages where body like '[HQ-SIM]%'").get() as { n: number }).n; } catch { rows = null; } finally { db.close(); }
         }
-        ssh(peer, `HOME='${universe}/home' ELANOUS_STATE_DIR='${universe}' PATH=$HOME/.local/share/elanous/bin:$PATH eln --config-dir '${universe}' hq lease release --expected-holder '${peer}' >/dev/null 2>&1; rm -rf '${universe}'`, { timeoutMs: 120_000 });
+        remote(peer, `HOME='${universe}/home' ELANOUS_STATE_DIR='${universe}' PATH=$HOME/.local/share/elanous/bin:$PATH eln --config-dir '${universe}' hq lease release --expected-holder '${peer}' >/dev/null 2>&1; rm -rf '${universe}'`, { timeoutMs: 120_000 });
         return rows;
       } finally { rmSync(local, { recursive: true, force: true }); }
     },

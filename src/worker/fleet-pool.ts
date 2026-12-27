@@ -612,6 +612,7 @@ class PoolImpl implements FleetPool {
   readonly rows = new Map<string, Row>();
   queue: string[] = [];
   readonly attempts = new Map<number, Attempt>();
+  private peers = new Set<PoolImpl>([this]);
   readonly delivers = new Map<string, (n: PoolNotification) => void>();
   readonly parentTokens = new Map<string, number>();
   readonly notesPerTask = new Map<string, number>();
@@ -657,7 +658,7 @@ class PoolImpl implements FleetPool {
 
   private loads(bodies = this.ports.bodies()): Map<string, HostLoad> {
     const out = new Map<string, { ramMb: number; cpu: number; byBody: Record<string, number> }>();
-    for (const a of this.attempts.values()) {
+    for (const peer of this.peers) for (const a of peer.attempts.values()) {
       const l = out.get(a.body.host) ?? { ramMb: 0, cpu: 0, byBody: {} };
       if (a.body.kind === 'in-process' || a.row.env.isolationLevel !== undefined || a.body.kind === 'hetero-cli' || a.body.freeSlots === undefined) {
         const fact = bodies.find(b => b.id === a.body.id) ?? a.body;
@@ -687,7 +688,7 @@ class PoolImpl implements FleetPool {
     const placement = {
       env: row.env, bodies, loads: this.loads(bodies), avoid, avoidBodies: row.avoidBodies,
       now: this.ports.now(),
-      memoryBaseline: new Map([...this.attempts.values()].filter(a => a.baselineFreeMb !== undefined).map(a => [a.body.host, a.baselineFreeMb!])),
+      memoryBaseline: new Map([...this.peers].flatMap(p => [...p.attempts.values()]).filter(a => a.baselineFreeMb !== undefined).map(a => [a.body.host, a.baselineFreeMb!])),
       memoryEvent: (body: BodyFact, memory: MemoryAdmission) => {
         if (!memory.admitted) this.ports.event?.({ kind: 'refused', taskId, bodyId: body.id, reason: 'subagent memory headroom', memory });
       }, payerLive: this.payerLive(row.env.payer), gate, policy: this.policy,
@@ -714,7 +715,7 @@ class PoolImpl implements FleetPool {
         x.kind === 'in-process' && x.online && !x.goingAway && !newWorkHoldReason(x.newWorkHold) && x.universe === row.env.universe
         && !capsulePlacementRefusal(row.env.capsule, x.capsule)
         && !placement.cliHold(x) && (!x.payer || !accountWait(x.payer, this.payerLive(x.payer), this.ports.account(x.payer)))
-        && subagentMemory(x, row.env, 0, this.policy, this.ports.now()).admitted
+        && subagentMemory(x, row.env, placement.loads.get(x.host)?.ramMb ?? 0, this.policy, this.ports.now(), placement.memoryBaseline.get(x.host)).admitted
         && !row.env.avoidHosts?.includes(x.host) && (retryAllowed || (!avoid.has(x.host) && !row.avoidBodies.has(x.id)))) : undefined;
       if (b) p = { kind: 'run', body: b };
     }
@@ -726,7 +727,7 @@ class PoolImpl implements FleetPool {
     const id = ++attemptSeq;
     const now = this.ports.now();
     const ac = new AbortController();
-    const baselineFreeMb = [...this.attempts.values()].find(a => a.body.host === body.host && a.baselineFreeMb !== undefined)?.baselineFreeMb ?? body.ramFreeMb;
+    const baselineFreeMb = [...this.peers].flatMap(p => [...p.attempts.values()]).find(a => a.body.host === body.host && a.baselineFreeMb !== undefined)?.baselineFreeMb ?? body.ramFreeMb;
     const memory = body.kind === 'in-process' || row.env.isolationLevel !== undefined ? subagentMemory(body, row.env, this.loads().get(body.host)?.ramMb ?? 0, this.policy, now, baselineFreeMb) : undefined;
     const a: Attempt = { id, row, body, ac, startedAt: now, leaseUntil: now + this.policy.leaseTtlS * 1000, preemptAt: null, reservedRssMb: memory?.reservedRssMb, baselineFreeMb };
     row.live = a;
@@ -755,13 +756,14 @@ class PoolImpl implements FleetPool {
   beat(id: number): void {
     const a = this.attempts.get(id);
     if (!a) return;
+    if (a.memoryEvict) return;
     if (this.ports.now() > a.leaseUntil) { this.lose(a, 'lease-expired'); this.pump(); return; }
     a.leaseUntil = this.ports.now() + this.policy.leaseTtlS * 1000;
   }
 
   saveCheckpoint(id: number, step: string, state: unknown): void {
     const a = this.attempts.get(id);
-    if (!a || a.row.live !== a) return;
+    if (!a || a.row.live !== a || a.memoryEvict) return;
     if (this.ports.now() > a.leaseUntil) { this.lose(a, 'lease-expired'); this.pump(); return; }
     const index = (a.row.checkpoint?.index ?? 0) + 1;
     const ref = this.ports.store(`${a.row.env.taskId}/checkpoint/${index}`, JSON.stringify({ step, state }));
@@ -826,6 +828,7 @@ class PoolImpl implements FleetPool {
       this.finish(row, { ok: false, output: `lost ${row.losses} times (last: ${a.body.host} ${why}) — re-dispatch spent (${this.policy.maxRedispatch})` }, a.body.host, a.body.kind);
       return;
     }
+    if (row.attempts > 0) row.attempts--;
     this.redispatched++;
     row.queuedAt = this.ports.now();
     this.queue.unshift(row.env.taskId);
@@ -871,7 +874,7 @@ class PoolImpl implements FleetPool {
     if (!row) return false;
     if (row.delivered) { this.duplicatesDropped++; return false; }
     const body = row.live?.body.kind ?? 'child-harness';
-    if (row.live) { row.live.ac.abort('result arrived out of band'); this.endAttempt(row.live); }
+    if (row.live) { row.live.ac.abort('result arrived out of band'); if (!row.live.memoryEvict) this.endAttempt(row.live); }
     this.finish(row, result, ranOn, body);
     this.pump();
     return true;
@@ -886,6 +889,14 @@ class PoolImpl implements FleetPool {
     for (const a of [...this.attempts.values()]) {
       const fact = byId.get(a.body.id);
       const shape = shapeOf(a.row.env, this.policy);
+      // Eviction only requests cancellation: keep accounting for the execution
+      // until its promise settles, even after its lease or body disappears.
+      if (a.memoryEvict) {
+        const limitMin = atLeast(this.policy.timeoutMin[shape], 'body_wall_min');
+        if (!a.row.delivered && now - a.startedAt > limitMin * 60_000)
+          this.finish(a.row, { ok: false, output: `timeout after ${limitMin} min on ${a.body.host}` }, a.body.host, a.body.kind);
+        continue;
+      }
       if (!fact || !fact.online) { this.lose(a, fact ? 'offline' : 'left'); continue; }
       if (fact.goingAway && a.preemptAt === null) { a.preemptAt = now; a.ac.abort('preempt'); continue; }
       if (a.preemptAt !== null && now - a.preemptAt >= this.policy.preemptGraceS * 1000) { this.lose(a, 'preempted'); continue; }
@@ -903,7 +914,7 @@ class PoolImpl implements FleetPool {
     const shedding = new Map<string, number>();
     const candidates = [...this.attempts.values()].filter(a => a.body.kind === 'in-process' || a.row.env.isolationLevel !== undefined)
       .sort((a, b) => MEMORY_LEVELS.indexOf(memoryLevel(a.row.env)) - MEMORY_LEVELS.indexOf(memoryLevel(b.row.env)) || a.id - b.id);
-    for (const a of candidates) if (a.memoryEvict) {
+    for (const peer of this.peers) for (const a of peer.attempts.values()) if (a.memoryEvict) {
       const fact = byId.get(a.body.id) ?? a.body;
       shedding.set(fact.host, (shedding.get(fact.host) ?? 0) + a.reservedRssMb!);
     }
@@ -956,7 +967,7 @@ class PoolImpl implements FleetPool {
       }
       this.cancelled++;
       const live = row.live;
-      if (live) { live.ac.abort('cancel'); this.endAttempt(live); }
+      if (live) { live.ac.abort('cancel'); if (!live.memoryEvict) this.endAttempt(live); }
       this.finish(row, { ok: false, output: `cancelled: ${reason}` }, live?.body.host ?? 'none', live ? live.body.kind : 'none');
     }
     this.pump();
@@ -967,6 +978,8 @@ class PoolImpl implements FleetPool {
     const h = this.head();
     if (o.head() === h) return;
     const src = o.head();
+    const peers = new Set([...h.peers, ...src.peers]);
+    for (const peer of peers) peer.peers = peers;
     let dups = 0;
     for (const [id, row] of src.rows) {
       const mine = h.rows.get(id);
@@ -995,6 +1008,8 @@ class PoolImpl implements FleetPool {
   split(origin: string, deliver: (n: PoolNotification) => void): FleetPool {
     const h = this.head();
     const out = new PoolImpl(origin, h.policy, h.ports);
+    out.peers = h.peers;
+    h.peers.add(out);
     out.delivers.set(origin, deliver);
     for (const [id, failure] of h.cliFailures) out.cliFailures.set(id, failure);
     for (const [id, row] of [...h.rows]) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/PROMISE-KEPT-ELAN-SIM-BIND-ORGAN": {
+      "expect": "green",
+      "greenSince": "2026-12-26 PROMISE-KEPT-ELAN-SIM-BIND-ORGAN",
+      "reason": "Changes: tests only — the shipped organ simulation checks recruitment, aggregation and dissolution, including three completed units and one memory, while retaining the original zero-member needs-human check; no product behavior changes."
+    }
+  }
+}

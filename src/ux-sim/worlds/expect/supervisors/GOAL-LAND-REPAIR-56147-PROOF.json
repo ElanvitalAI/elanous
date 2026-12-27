@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56147-PROOF": {
+      "expect": "green",
+      "reason": "The registry gate and rail emit path pass; stale, red, and conflicting landing attempts are refused before a simulated same-head green lands once.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

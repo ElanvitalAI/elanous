@@ -9,7 +9,8 @@
 //   accounts.<provider>         account names · llm-accounts = fuel rows
 //   retryHosts                  tsc-timeout re-run order
 //   creditAccounts[.<provider>] accounts allowed to spend paid credits (absent provider = unrestricted)
-import { eligibility, hostsByTag, hostsFor, isRoutePurpose, ROUTE_PURPOSES, workerHosts } from './route.js';
+import { eligibility, hostsByTag, hostsFor, isRoutePurpose, workerHosts } from './route.js';
+import { ROUTE_PURPOSES } from './route-purposes.js';
 import type { ResourceFacts } from './types.js';
 import type { HostProbe } from '../../guardian-agent/hosts.js';
 
@@ -55,7 +56,7 @@ export function factGet(facts: ResourceFacts, key: string, probe?: (host: string
   }
 }
 
-export const FACT_KEYS_HELP = `hosts · hosts.mission-placement · hosts.pregate-placement · hosts.pregate-shards · hosts.<${ROUTE_PURPOSES.join('|')}> · workers · host.<name> · review[.field] · caps[.name] · expiry.<name>[.epoch] · accounts[.<provider>] · llm-accounts · retryHosts · creditAccounts[.<provider>]`;
+export const factKeysHelp = () => `hosts · hosts.mission-placement · hosts.pregate-placement · hosts.pregate-shards · hosts.<${ROUTE_PURPOSES.join('|')}> · workers · host.<name> · review[.field] · caps[.name] · expiry.<name>[.epoch] · accounts[.<provider>] · llm-accounts · retryHosts · creditAccounts[.<provider>]`;
 
 /** Shell form: arrays space-separated, scalars as-is, objects as JSON. */
 export function formatFact(v: FactValue): string {

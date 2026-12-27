@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-LOCAL-MODEL": {
+      "expect": "green",
+      "reason": "An offline local studio task reaches an on-device model and records its result; an inadequate context is refused before the model starts.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-EDGE-RTCU-AZURE-X64-REHEARSAL-LANE-E1
+    module: src/ux-sim/sim-world/supervisors/fu-edge-rtcu-azure-x64-rehearsal-lane-e1.ts

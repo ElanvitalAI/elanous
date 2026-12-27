@@ -10,7 +10,7 @@ import { setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { MsgStore } from '../../../msg/msg-store.js';
 import { addItems, setItem, setWriterIf } from '../../../release-loop/checklist.js';
 import { writerLeaseSilenceMin } from '../../../nexus/cell-writer-lease.js';
-import { DEFAULT_SIM_WORLD_PACK_ROOT } from '../world-registry.js';
+import { DEFAULT_SIM_WORLD_PACK_ROOT, diskPackFiles } from '../world-registry.js';
 import type { SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
@@ -160,6 +160,7 @@ async function packTick(root: string) {
   const list = fs.readdirSync;
   const exists = fs.existsSync;
   const stat = fs.statSync;
+  const lstat = fs.lstatSync;
   const redirect = (path: unknown): unknown => {
     if (path === DEFAULT_SIM_WORLD_PACK_ROOT) return packRoot;
     if (typeof path === 'string' && path.startsWith(DEFAULT_SIM_WORLD_PACK_ROOT + sep))
@@ -167,9 +168,12 @@ async function packTick(root: string) {
     return path;
   };
   const spies = [
+    spyOn(diskPackFiles, 'exists').mockImplementation(path => exists(redirect(path) as string)),
     spyOn(fs, 'existsSync').mockImplementation(path => exists(redirect(path) as typeof path)),
     spyOn(fs, 'statSync').mockImplementation(((path, ...args) =>
       Reflect.apply(stat, fs, [redirect(path), ...args])) as typeof stat),
+    spyOn(fs, 'lstatSync').mockImplementation(((path, ...args) =>
+      Reflect.apply(lstat, fs, [redirect(path), ...args])) as typeof lstat),
     spyOn(fs, 'readdirSync').mockImplementation(((path, ...args) => {
       const target = redirect(path);
       if (target === join(packRoot, 'packs')) registryReads++;

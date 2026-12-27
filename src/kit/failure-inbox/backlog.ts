@@ -20,8 +20,11 @@ export function recoveryVerdict(item: ChecklistItem, inbox: readonly Failure[], 
     return { ...base, verdict: 'resolved', evidence: 'Board already signed: ' + item.status, handoff: 'none' };
   if (!row) return { ...base, verdict: 'repair', evidence: matches.length ? 'Ambiguous inbox linkage; inspect before repair' : 'No linked inbox receipt; inspect before repair' };
   const canonical = row.cell ?? row.goalId;
-  if (canonical && canonical !== item.id && board.some(cell => cell.id === canonical))
-    return { ...base, verdict: 'duplicate', evidence: 'Same inbox incident ' + row.id + '; canonical cell ' + canonical };
+  if (canonical && canonical !== item.id) {
+    if (board.some(cell => cell.id === canonical))
+      return { ...base, verdict: 'duplicate', evidence: 'Same inbox incident ' + row.id + '; canonical cell ' + canonical };
+    return { ...base, verdict: 'repair', evidence: 'Canonical cell ' + canonical + ' is missing from the board; inspect inbox incident ' + row.id };
+  }
   if (row.status === 'closed' && Number.isFinite(row.closed) && row.proof?.trim())
     return { ...base, verdict: 'resolved', evidence: 'Closed inbox incident ' + row.id + ': ' + row.proof,
       handoff: item.contract ? 'JUDGE-BUTLER' : 'none' };

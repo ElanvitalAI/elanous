@@ -125,15 +125,15 @@ describe('right-click menu → split', () => {
 });
 
 describe('divider drag', () => {
-  // 801 px wide: 800 px for the two panes + the 1 px divider → 400 | 400, divider at x = 400.
+  // 801 px wide: the divider overlays the boundary, leaving 401 | 400 pixels without a gap.
   test('geometry and grab strip (6 px → 3 px either side)', () => {
     const geometry = splitGeometry(sideBySide, 801, 300);
     expect(geometry.leaves).toEqual([
-      { pane: 'term-a', x: 0, y: 0, w: 400, h: 300 },
+      { pane: 'term-a', x: 0, y: 0, w: 401, h: 300 },
       { pane: 'split-b', x: 401, y: 0, w: 400, h: 300 },
     ]);
-    expect(dividerAtPx(geometry, 403, 10, POLICY)?.split).toBe('s1');
-    expect(dividerAtPx(geometry, 404, 10, POLICY)).toBeUndefined();
+    expect(dividerAtPx(geometry, 404, 10, POLICY)?.split).toBe('s1');
+    expect(dividerAtPx(geometry, 405, 10, POLICY)).toBeUndefined();
   });
 
   test('dragging moves the divider and clamps each side at 160 px', () => {

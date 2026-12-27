@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-HANDS-OFF-HOLDS-END-THEMSELVES": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-HANDS-OFF-HOLDS-END-THEMSELVES",
+      "reason": "Real land ticks release ordinary timed holds and retain sensitive holds."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CANARY-PR-WAITS-LIMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-27 SCENE-SHOWS-CANARY-PR-WAITS-LIMIT",
+      "reason": "A finished canary waits for the GitHub limit and retries the PR within the configured wait."
+    }
+  }
+}

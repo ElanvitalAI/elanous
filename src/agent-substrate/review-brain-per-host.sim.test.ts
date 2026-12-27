@@ -55,7 +55,7 @@ test('12-07 11:1x: Claude stays on signed-in HQ, then the same PR falls back to 
     },
     claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(dir, slots, reviewer),
     ssh: (host, command) => {
-      if (!command.includes(' self review ')) return { rc: 0 };
+      if (!command.includes(' self review ')) return { rc: 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') };
       const raw = /ELANOUS_REVIEW_BRAIN='([^']+)'/u.exec(command)?.[1];
       const brain = placedReviewBrain({ [REVIEW_BRAIN_ENV]: raw })!;
       const pr = / self review '(\d+)'/u.exec(command)![1]!;
@@ -64,7 +64,7 @@ test('12-07 11:1x: Claude stays on signed-in HQ, then the same PR falls back to 
       expect(command).not.toContain(" '--acp-backend' 'claude'");
       remote.push({ host, pr, brain });
       inflight.set(host, (inflight.get(host) ?? 0) + 1);
-      return { rc: 0 };
+      return { rc: 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') };
     },
     localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
     mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'scene',
@@ -201,7 +201,7 @@ test('SIGTERM wakes a live placement wait and exits 75 within one second', async
       ...ports, hosts: () => ({ localCap: 0, hosts: [] }),
       log: event => {
         if (event === 'wait') {
-          process.stdout.write('WAIT_READY\\n');
+          console.log('WAIT_READY');
           setTimeout(() => process.kill(process.pid, 'SIGTERM'), 0);
         }
       },
@@ -265,7 +265,7 @@ test('12-09 00:1x: terra reviews on the HQ lane with the account that has room â
     isHq: () => true,
     brainChoices: () => { const rows = door.status(); return (host, reviewer) => door.forHostRoute(host, policy.reviewers[reviewer].engine, rows); },
     claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(dir, slots, reviewer),
-    ssh: (host, command) => { if (command.includes(' self review ')) remote.push(host); return { rc: 0 }; },
+    ssh: (host, command) => { if (command.includes(' self review ')) remote.push(host); return { rc: 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') }; },
     localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
     mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'scene-1209',
     sleep: async () => false, fail: () => {}, log: () => {}, now: () => at,
@@ -331,7 +331,7 @@ test('12-09 06:2x: a third terra call while both HQ terra slots are busy waits f
     isHq: () => true,
     brainChoices: () => { const rows2 = door.status(); return (host, reviewer) => door.forHostRoute(host, policy.reviewers[reviewer].engine, rows2, reviewer === 'grok'); },
     claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(dir, slots, reviewer),
-    ssh: (host, command) => { if (command.includes(' self review ')) remote.push(`${host} ${command.includes('"reviewer":"grok"') ? 'grok' : 'other'}`); return { rc: 0 }; },
+    ssh: (host, command) => { if (command.includes(' self review ')) remote.push(`${host} ${command.includes('"reviewer":"grok"') ? 'grok' : 'other'}`); return { rc: 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') }; },
     localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
     mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'scene-1209-busy',
     // one poll later the first review is done and its slot is free

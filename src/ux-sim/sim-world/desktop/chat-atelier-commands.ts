@@ -17,8 +17,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(result.ok, true);
     const server = reloadUserConfig(join(configDir, 'config.json')).mcp?.servers?.[0];
     assert.ok(server && server.transport === 'stdio');
-    const expected = ['gen3d', 'open.in_atelier', 'booth.place', 'panel.generate', 'image', 'video', 'booth.render', 'export.psd', 'promo.make', 'concept.propose', 'concept.choose', 'project.open', 'project.list', 'project.save', 'proposal.make', 'booth.edit', 'booth.state'];
-    const free = ['open.in_atelier', 'booth.place', 'panel.generate', 'booth.render', 'export.psd', 'concept.propose', 'concept.choose', 'promo.make', 'project.save', 'project.open', 'project.list', 'proposal.make', 'booth.edit', 'booth.state'];
+    const expected = ['gen3d', 'open.in_atelier', 'booth.place', 'panel.generate', 'image', 'video', 'booth.render', 'export.psd', 'promo.make', 'concept.propose', 'concept.choose', 'project.open', 'project.list', 'project.save', 'proposal.make', 'booth.edit', 'booth.state', 'pavilion.one-run'];
+    const free = ['open.in_atelier', 'booth.place', 'panel.generate', 'booth.render', 'export.psd', 'concept.propose', 'concept.choose', 'promo.make', 'pavilion.one-run', 'project.save', 'project.open', 'project.list', 'proposal.make', 'booth.edit', 'booth.state'];
     assert.deepEqual(server.authorizedTools, free);
     assert.deepEqual(server.askTools, expected.filter(name => !free.includes(name)));
     const child = Bun.spawn(server.command, { cwd: configDir, env: { ...process.env, ...server.env }, stdin: new Blob([JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n']), stdout: 'pipe', stderr: 'pipe' });

@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, runGuardian, type GuardianView } from './body.js';
 import { fileMemory } from '../judge-butler/memory.js';
 import { loadPaidVmCardGate, PAID_VM_CARD_FALLBACK } from '../kit/paid-vm-card-gate/index.js';
@@ -16,8 +16,8 @@ function world() {
   const memory = fileMemory(root, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
   memory.setLevel('live', GUARDIAN_SUPERVISOR, 'scene fixture', new Date('2026-12-19T00:00:00Z'));
   const posts: Array<{ key: string; to: string; body: string }> = [];
-  const tick = (now: Date, idle: number, ready: number, opts: { room?: boolean; g?: typeof gate } = {}) => {
-    const probes = opts.room ? [{ host: 'local-a', reachable: true, load1: 1, ncpu: 8 } as unknown as GuardianView['probes'][number]] : [];
+  const tick = (now: Date, idle: number, ready: number, opts: { room?: boolean; unknown?: boolean; g?: typeof gate } = {}) => {
+    const probes: GuardianView['probes'] = opts.unknown ? [] : [{ host: 'local-a', reachable: true, load1: opts.room ? 1 : 30, ncpu: 8 }];
     const view: GuardianView = {
       now, ready: { total: ready, p0: 0 }, probes, procs: new Map(), registry: new Map(), paidVmGate: opts.g ?? gate, handScaleHosts: () => new Set(['local-a']),
       hands: Array.from({ length: Math.max(idle, 1) }, (_, i) => ({ seat: `hand-${i}`, host: null, state: i < idle ? 'idle' as const : 'working' as const, idleMs: 0 })),
@@ -97,6 +97,52 @@ test('assign_signal_every_min override (5) re-signals inside the same hour', () 
     const g = { ...gate, assignSignalEveryMin: 5 };
     for (const m of [0, 3, 6, 12]) w.tick(at(m), 2, 245, { g });
     expect(w.dsp()).toBe(3);
+  } finally { w.done(); }
+});
+
+test('missing spot trigger does not silently suppress the OP card', () => {
+  const w = world();
+  try {
+    new DecisionLedger({ stateDir: w.root, now: () => at(0), resolveVersion: () => ({ released: null, dev: null, codename: null }) })
+      .recordSeatDecision({ seat: 'OP', title: 'paid_vm_standing', delegation: 'VM capacity', decision: JSON.stringify({ decision: 'no', prefer: 'spot', until: '2026-12-20T00:00:00Z' }) });
+    w.tick(at(0), 0, 245);
+    w.tick(at(35), 0, 245);
+    w.tick(at(36), 0, 245);
+    expect(w.vmCards()).toBe(1);
+  } finally { w.done(); }
+});
+
+test('unknown local load cannot authorize a standing spot decision', () => {
+  const w = world();
+  try {
+    new DecisionLedger({ stateDir: w.root, now: () => at(0), resolveVersion: () => ({ released: null, dev: null, codename: null }) })
+      .recordSeatDecision({ seat: 'OP', title: 'paid_vm_standing', delegation: 'VM capacity', decision: JSON.stringify({ decision: 'no', prefer: 'spot', until: '2026-12-20T00:00:00Z' }) });
+    const db = openTriggerRegistry(w.root);
+    try {
+      const repo = resolve(import.meta.dir, '../..');
+      registerTrigger(db, readTriggerDecl(join(repo, 'graphs', 'triggers', 'guardian-spot-workers.yaml'), repo), { now: at(0), packageRoot: repo });
+    } finally { db.close(); }
+    w.tick(at(0), 0, 245, { unknown: true });
+    w.tick(at(35), 0, 245, { unknown: true });
+    expect(w.vmCards()).toBe(1);
+  } finally { w.done(); }
+});
+
+test('retired spot trigger falls back to one OP card', () => {
+  const w = world();
+  try {
+    new DecisionLedger({ stateDir: w.root, now: () => at(0), resolveVersion: () => ({ released: null, dev: null, codename: null }) })
+      .recordSeatDecision({ seat: 'OP', title: 'paid_vm_standing', delegation: 'VM capacity', decision: JSON.stringify({ decision: 'no', prefer: 'spot', until: '2026-12-20T00:00:00Z' }) });
+    const db = openTriggerRegistry(w.root);
+    try {
+      const repo = resolve(import.meta.dir, '../..');
+      registerTrigger(db, readTriggerDecl(join(repo, 'graphs', 'triggers', 'guardian-spot-workers.yaml'), repo), { now: at(0), packageRoot: repo });
+      db.run("UPDATE graph_trigger_registry SET stage = 'retired' WHERE graph_id = ?", ['guardian-spot-workers']);
+    } finally { db.close(); }
+    w.tick(at(0), 0, 245);
+    w.tick(at(35), 0, 245);
+    w.tick(at(36), 0, 245);
+    expect(w.vmCards()).toBe(1);
   } finally { w.done(); }
 });
 

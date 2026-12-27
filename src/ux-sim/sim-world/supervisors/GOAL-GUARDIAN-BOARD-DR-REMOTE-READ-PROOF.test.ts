@@ -7,30 +7,41 @@ import { loadDrLadderPolicy } from '../../../hq/dr-ladder.js';
 import { liveBoardInput, loadBoardPolicy, writeBoardSeen } from '../../../kit/res-organs/situation-board-live.js';
 import { situationBoard } from '../../../kit/res-organs/situation-board.js';
 import type { DrReaders } from '../../../kit/res-organs/situation-board-dr.js';
+import { getTestStateRoot, setTestStateRoot } from '../../../nexus/paths.js';
 import { runSimWorldPackInProcess } from '../kernel.js';
 
 const now = Date.parse('2026-12-19T00:00:00Z');
-const target = loadDrLadderPolicy().promotion.cloudTarget;
 const report = (day: number, ...broken: string[]) => JSON.stringify({ at: `2026-12-${day} 09:00:00 KST`, broken, unmeasured: [] });
 const success = (stdout: string) => ({ status: 0, stdout, stderr: '' });
-const readers: DrReaders = {
+const makeReaders = (target: string): DrReaders => ({
   gcloud: args => success(`    421  2026-12-17T18:00:00Z  ${args[3]}\nTOTAL: 1 objects`),
   ledger: () => [report(17, 'backup'), report(18, 'backup', 'bot-poller'), report(19, 'backup')].join('\n'),
   tailscale: () => success(JSON.stringify({ Peer: {
     old: { DNSName: target + '.example.', Online: false }, current: { HostName: target + '-1', Online: true },
   } })),
-};
+});
 
-function scene(run: (read: (changes?: Partial<DrReaders>, at?: number) => ReturnType<typeof situationBoard>, root: string) => void) {
+function scene(run: (
+  read: (changes?: Partial<DrReaders>, at?: number) => ReturnType<typeof situationBoard>,
+  root: string,
+  ctx: { readonly target: string; readonly readers: DrReaders },
+) => void) {
   const root = mkdtempSync(join(tmpdir(), 'guardian-dr-'));
+  const priorStateRoot = getTestStateRoot();
   try {
+    const target = loadDrLadderPolicy().promotion.cloudTarget;
+    const readers = makeReaders(target);
+    setTestStateRoot(root);
     run((changes = {}, nowMs = now) => {
       const policy = loadBoardPolicy();
       const input = liveBoardInput({ stateRoot: root, resRoot: null, seatState: root, installed: null,
         nowMs, policy, hosts: null, readers: { ...readers, ...changes } });
       return situationBoard(input, policy);
-    }, root);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+    }, root, { target, readers });
+  } finally {
+    setTestStateRoot(priorStateRoot ?? null);
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 test('30h LATEST and three days of the same BROKEN ring are RED. Contention survives a cold reread', () => scene((read, root) => {
@@ -45,7 +56,7 @@ test('30h LATEST and three days of the same BROKEN ring are RED. Contention surv
   expect(again.due.find(r => r.id === 'tailnet-name')?.ageMin).toBe(60);
 }));
 
-test('timeout and child exit give reasons, preserve independent evidence and recover on reread', () => scene(read => {
+test('timeout and child exit give reasons, preserve independent evidence and recover on reread', () => scene((read, _root, { readers }) => {
   const calls: number[] = [];
   const b = read({
     gcloud: (_, opts) => { calls.push(opts!.timeoutMs!); return { status: null, stdout: '', stderr: 'ETIMEDOUT' }; },
@@ -64,7 +75,7 @@ test('timeout and child exit give reasons, preserve independent evidence and rec
   expect(exited.lines.join('\n')).toContain('Backup RPO RED');
 }));
 
-test('same-day retries, a different ring and a missing day do not prove a continuous fault', () => scene(read => {
+test('same-day retries, a different ring and a missing day do not prove a continuous fault', () => scene((read, _root, { target }) => {
   for (const reports of [[17, 19, 19], [16, 17, 19], [17, 18, 19]]) {
     const b = read({
       gcloud: args => success(`421 2026-12-18T23:59:00Z ${args[3]}`),
@@ -82,12 +93,25 @@ test('supervisors pack measures remote DR on both engines', async () => {
   const runDir = mkdtempSync(join(tmpdir(), 'guardian-dr-pack-'));
   const packRoot = join(import.meta.dir, '../../worlds');
   const only = 'GOAL-GUARDIAN-BOARD-DR-REMOTE-READ-PROOF';
+  const priorStateRoot = getTestStateRoot();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (error: unknown) => { unhandled.push(error); };
+  process.on('unhandledRejection', onUnhandled);
+  process.on('uncaughtException', onUnhandled);
   try {
     const { rows } = await runSimWorldPackInProcess({
       world: 'supervisors', packRoot, only, seed: 1, engine: 'both', runDir,
       expectFile: join(packRoot, 'expect/supervisors', only + '.json'), expectBaseFile: null,
     });
+    await new Promise<void>(resolve => setImmediate(resolve));
     expect(rows.filter(r => r.verdict !== 'pass').map(r => [r.engine, r.diffFirstLine])).toEqual([]);
     expect(rows.map(r => [r.engine, r.verdict])).toEqual([['legacy', 'pass'], ['graph', 'pass']]);
-  } finally { rmSync(runDir, { recursive: true, force: true }); }
+    expect(getTestStateRoot()).toBe(priorStateRoot);
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    process.off('uncaughtException', onUnhandled);
+    setTestStateRoot(priorStateRoot ?? null);
+    rmSync(runDir, { recursive: true, force: true });
+  }
 });

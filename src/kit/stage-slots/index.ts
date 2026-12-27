@@ -658,10 +658,8 @@ export function stageSlotsTick(input: {
     const room = all ? all.roomAll : tp.ceiling;
     const current = prev.cap ?? signals.at(-1)?.cap ?? null;
     const demand = input.demand?.test;
-    const latest = signals.at(-1);
-    const fresh = latest && latest.at <= input.now && input.now - latest.at <= tp.signalMaxAgeMin * MIN;
     const needed = demand && demand.ageMin <= tp.signalMaxAgeMin && demand.ceilingSlots !== undefined
-      ? demand.ceilingSlots : fresh && latest.waiting === 0 ? tp.floor : room;
+      ? demand.ceilingSlots : room;
     if (tp.demandCeiling) tp = { ...tp, ceiling: Math.min(room, Math.max(tp.floor, needed)) };
     testPlan = planStageCap({ now: input.now, stage: 'test', policy: tp, signals, current, lastChangeAt: prev.changedAt, lastGood: prev.lastGood, laneRoom: room,
       ghShareLeft: input.ghShareLeft, throughput: input.throughput?.[tp.behind.target] ?? null , demand: input.demand?.test ?? null });

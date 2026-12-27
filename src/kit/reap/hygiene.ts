@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync,
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { reclaimWorktrees, type ReclaimRun } from './worktree-reclaim.js';
+import { markFolderCommitOutcome, recordFolderCommitBeforeRemove, removedFoldersLedgerPath } from './removed-commit-ledger.js';
 import { readAllOpenPrs } from '../work-pull/open-pr-pages.js';
 
 export interface AbsorbedTriggerSpec {
@@ -758,6 +759,7 @@ function writeCursorFile(cursorFile: string | undefined, cursor: number, now: Da
 export function scanAndCleanGitWorktreesPaged(
   input: {
     readonly repoPath: string;
+    readonly stateRoot?: string;
     readonly policy?: MacrophageHygienePolicy;
     readonly cursorFile?: string;
     readonly scanCap?: number;
@@ -870,7 +872,26 @@ export function scanAndCleanGitWorktreesPaged(
     if (unpushed.status !== 0 || unpushed.stdout.trim()) { bump('unpushed'); continue; }
 
     if (input.apply) {
+      const ledgerPath = input.stateRoot
+        ? removedFoldersLedgerPath(input.stateRoot)
+        : input.cursorFile
+          ? join(dirname(input.cursorFile), 'removed-folders.jsonl')
+          : join(dirname(input.repoPath), 'removed-folders.jsonl');
+      const commit = row.head ?? '';
+      const remoteRef = deps.runGit(['for-each-ref', '--contains', commit, '--format=%(refname)', '--count=1', 'refs/remotes'], row.path);
+      const where = (remoteRef.status === 0 && remoteRef.stdout.trim()) ? remoteRef.stdout.trim() : 'remotes';
+      const recorded = recordFolderCommitBeforeRemove(ledgerPath, {
+        folder: row.path, commit, where, by: 'wt-hygiene', at: now.toISOString(),
+      });
+      if (!recorded.ok) { bump(recorded.why); continue; }
+      const headNow = deps.runGit(['rev-parse', '--verify', 'HEAD'], row.path);
+      if (headNow.status === 0 && headNow.stdout.trim() && headNow.stdout.trim() !== commit) {
+        markFolderCommitOutcome(ledgerPath, { folder: row.path, commit, ok: false, error: 'head-changed' });
+        bump('head-changed');
+        continue;
+      }
       const rm = deps.runGit(['-C', input.repoPath, 'worktree', 'remove', row.path]);
+      markFolderCommitOutcome(ledgerPath, { folder: row.path, commit, ok: rm.status === 0, ...(rm.status === 0 ? {} : { error: 'remove-failed' }) });
       if (rm.status === 0) {
         removed.push(row.path);
         removedIndices.push(origIdx);

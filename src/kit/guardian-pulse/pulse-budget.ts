@@ -5,7 +5,7 @@ import type { dueSubAgents } from '../../guardian-agent/subagents.js';
 
 type Due = ReturnType<typeof dueSubAgents>[number];
 
-export function pulseBudget(file: string, at: string, start: number, budgetMs: number, clock: () => number) {
+export function pulseBudget(file: string, at: string, start: number, budgetMs: number, clock: () => number, step: (name: string) => void = () => {}) {
   const previous = readTickProgress(file);
   // A completed dispatch is a spawn mark. Recover it even if the parent died
   // before merging its marks into guardian memory.
@@ -26,6 +26,7 @@ export function pulseBudget(file: string, at: string, start: number, budgetMs: n
         break;
       }
       p.cursor = key;
+      step(`sub:${key}`);
       writeTickProgress(file, p);
       yield item;
       p.cursor = null;

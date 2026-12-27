@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PERSON-WAIT-FREES-SEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PERSON-WAIT-FREES-SEAT",
+      "reason": "A job waiting for a person releases its body, seat, and paid server, and resumes from its saved place once when answered (even after a restart)."
+    }
+  }
+}

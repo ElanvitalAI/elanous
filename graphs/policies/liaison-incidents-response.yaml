@@ -9,9 +9,9 @@ land-stall:
   also: [DSP, BRD, OP]        # 착지 정지 = P0 — 배정(DSP)·공급(BRD)·HQ(OP)도 같은 줄을 듣는다
 kpi-drop:             # OP-TURN-KPI-FIRST (대표 12-02 21:4x) — 착지/h 또는 초록/h 가 목표 × drop.below_ratio 밑으로 drop.consecutive 회 연속
   match: '^kpi-drop(:|$)'   # (graphs/policies/throughput-targets.yaml drop · src/kit/kpi-drop) · 회복하면 자동 해소
-  domain: ~                   # KPI 나무 뿌리 = OP 일급(KPI 정렬) — 단계 주인은 원인 후보로 듣는다
-  owner: OP
-  subscribers: [TRAIN-MANAGER, REVIEW-LOOP, DSP, BRD, GUARDIAN, COS, RUN-DOCTOR]   # RNR-REFRESH-1203: + COS(단계 상한) · RUN-DOCTOR(멈춘 손)
+  domain: ~                   # KPI 하락 사건 주인은 pipeline-check 병목 단계 A(판정 없음 = COS) · OP 는 요약 줄만
+  owner: COS
+  subscribers: [OP, TRAIN-MANAGER, REVIEW-LOOP, DSP, BRD, GUARDIAN, RUN-DOCTOR]   # RNR-REFRESH-1203: + COS(단계 상한) · RUN-DOCTOR(멈춘 손)
 loop-read-failure:
   match: '^subject-lost:'
   domain: ~

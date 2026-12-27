@@ -68,7 +68,7 @@ export function MadeFileFrame({ name, load, own }: { name: string; load: () => P
   return <pre className="whitespace-pre-wrap break-words p-3 font-mono text-xs">{file.text.slice(0, 200_000)}</pre>;
 }
 
-export function MadeFileView({ name, load, own, onClose }: { name: string; load: () => Promise<Response>; own?: { page: string; read: OwnFiles }; onClose: () => void }) {
+export function MadeFileView({ name, pageId, load, own, onClose }: { name: string; pageId?: string; load: () => Promise<Response>; own?: { page: string; read: OwnFiles }; onClose: () => void }) {
   const t = useWords();
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -77,7 +77,7 @@ export function MadeFileView({ name, load, own, onClose }: { name: string; load:
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
   const layer = (
-    <section role="dialog" aria-modal="true" aria-label={name} data-elanous-made-file={name} className="fixed inset-0 z-50 flex flex-col bg-background">
+    <section role="dialog" aria-modal="true" aria-label={name} data-elanous-made-file={name} data-elanous-chat-page-id={pageId} className="fixed inset-0 z-50 flex flex-col bg-background">
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">{name}</h3>
         <button type="button" autoFocus onClick={onClose} data-elanous-made-file-close className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted">{t('Close')}</button>

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPSULE-REPAIR-KEEPS-ITS-PULL-REQUEST": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A no-slot repair capsule sends its commit to the original pull request, preserving the head guard."
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { registerDeviceLane } from '../../../cli/browser-device-lane.js';
@@ -58,7 +58,7 @@ function tick(root: string, atMs: number, deviceTopics: readonly string[]) {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-FAIL-STRUCT-40DF513603014A32EEE9-2089-PROOF',
-  title: 'An open device-BROWSER shortage is not counted again on the next tick',
+  title: 'An open device-BROWSER shortage is recorded once and not recounted on the next tick',
   async run(ctx) {
     const laneOutcome = await browserDeviceLane[0]!.run(ctx);
     if (!laneOutcome.ok) return laneOutcome;
@@ -77,13 +77,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!second) return simWorldFailure('no second act', 'The next tick dropped the same device topic');
     await second.act();
     const again = failures(root).filter(f => f.line === LINE);
+    const persisted = JSON.parse(readFileSync(join(butlerHome(root), 'last-tick.json'), 'utf8')) as { deviceTopics?: string[] };
     ctx.recorder.event('device-browser-once', {
       topics: deviceTopics,
       opened: opened.map(f => f.count),
       again: again.map(f => f.count),
     });
-    if (opened.length !== 1 || opened[0]!.count !== 1 || again.length !== 1 || again[0]!.count !== 1)
-      return simWorldFailure(JSON.stringify({ opened, again }), 'device-BROWSER was counted again while still open');
+    if (opened.length !== 1 || opened[0]!.count !== 1 || again.length !== 1 || again[0]!.count !== 1 ||
+      JSON.stringify(persisted.deviceTopics) !== JSON.stringify(deviceTopics))
+      return simWorldFailure(JSON.stringify({ opened, again, deviceTopics: persisted.deviceTopics }), 'device-BROWSER did not create one stable count=1 incident or lost deviceTopics');
     return { ok: true };
   },
 }];

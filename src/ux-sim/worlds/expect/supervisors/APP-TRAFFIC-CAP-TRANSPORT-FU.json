@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-TRAFFIC-CAP-TRANSPORT-FU": {
+      "expect": "green",
+      "reason": "Traffic cap and transport cooldown boundaries hold in the synthetic world.",
+      "greenSince": "APP-TRAFFIC-CAP-TRANSPORT-FU"
+    }
+  }
+}

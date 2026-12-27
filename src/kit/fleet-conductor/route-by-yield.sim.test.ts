@@ -50,7 +50,7 @@ for (const scene of scenarios) test(scene.name, async () => {
     }
     const hosts = Array.from({ length: 100 }, (_, i) => `host-${i}`);
     for (const host of hosts) {
-      const g: GoalRow = { id: host, title: host, version: 'test', kind: 'implement', world: 'ops', priority: 'P0',
+      const g: GoalRow = { id: host, title: host, goal: 'Task: synthetic work', version: 'test', kind: 'implement', world: 'ops', priority: 'P0',
         done: '', route: 'goal', why: '', status: 'verified', attempts: 0, at, triedHosts: [] };
       goals[g.id] = g;
     }

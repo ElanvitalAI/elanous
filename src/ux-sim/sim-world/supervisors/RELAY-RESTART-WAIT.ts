@@ -110,6 +110,65 @@ export async function cliRestart(universeRoot: string, missing?: 'stdout' | 'std
   }
 }
 
+// The first response is cut after sending a text delta. The next requests are the shipped
+// client's re-request and tool turn; only the relay peer is synthetic.
+async function cliCutStream(universeRoot: string) {
+  const seen: { kind: string; body: any }[] = [];
+  let cutSent = false;
+  const server = createServer(async (req, res) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const attempt = seen.length;
+      const kind = attempt === 0 ? 'cut' : attempt === 1 ? 'tool' : 'served';
+      seen.push({ kind, body });
+      res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      if (kind === 'cut') {
+        cutSent = true;
+        res.write(JSON.stringify({ admitted: { backend: 'agy', ref: 'agy:cut' } }) + '\n');
+        res.write(JSON.stringify({ event: { type: 'text', delta: 'partial-' } }) + '\n');
+        // End after a partial, valid NDJSON response: the missing `done` frame is the
+        // in-progress stream interruption and makes the shipped client re-request it.
+        setTimeout(() => res.end(), 1);
+        return;
+      }
+      const last = body.messages.at(-1);
+      const result = Array.isArray(last?.content)
+        ? last.content.find((v: { type: string }) => v.type === 'tool_result')?.content
+        : undefined;
+      const event = kind === 'tool'
+        ? { type: 'tool_call', id: 'cut-probe', name: 'RunShell', args: { command: 'pwd' } }
+        : { type: 'text', delta: String(result) };
+      res.end([{ admitted: { backend: 'agy', ref: 'agy:sim' } }, { event }, { done: {} }].map(frame => JSON.stringify(frame)).join('\n'));
+    } catch { res.destroy(); }
+  });
+  await new Promise<void>((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no listening address');
+    const env = {
+      NODE_ENV: 'test' as const, PATH: process.env.PATH, HOME: universeRoot, ELANOUS_STATE_DIR: universeRoot,
+      ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_BRAIN_RELAY_URL: `http://127.0.0.1:${address.port}`,
+      ELANOUS_BRAIN_RELAY_TOKEN: 'synthetic-token', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: '',
+    };
+    const child = spawnElanous(['brain', 'relay', 'try', 'agy', '--cwd', universeRoot, '--prompt', 'Run pwd and answer with its result.', '--json'], {
+      stateDir: universeRoot, env, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    requireChildStreams(child);
+    let stdout = '', stderr = '';
+    child.stdout.setEncoding('utf8').on('data', s => { stdout += s; });
+    child.stderr.setEncoding('utf8').on('data', s => { stderr += s; });
+    const timer = setTimeout(() => child.kill(), 30_000);
+    const code = await new Promise<number | null>((ok, fail) => { child.once('error', fail); child.once('close', ok); }).finally(() => clearTimeout(timer));
+    let result: { ok?: boolean; provider?: string; answer?: string; toolRuns?: { command: string; out: string; exit: number }[] } | undefined;
+    try { result = JSON.parse(stdout.trim().split('\n').at(-1)!); } catch { /* report raw output */ }
+    return { code, result, stderr: stderr.slice(-500), seen, cutSent };
+  } finally {
+    await new Promise<void>(ok => server.close(() => ok()));
+  }
+}
+
 type Fault = 'draining' | 'unreachable';
 type Row = { part: string; event: readonly (Fault | 'served')[]; expect: 'answer' | Fault; elapsed?: number; expired?: boolean };
 
@@ -295,6 +354,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         cli.result.toolRuns?.length !== 1 || tool?.command !== 'pwd' || tool.exit !== 0 ||
         tool.out.trim() !== realpathSync(ctx.universeRoot) || cli.result.answer !== tool.out.trim()) {
       return { ok: false, reason: 'U1 CLI did not wait and resume on the real relay path', diff: JSON.stringify(cli) };
+    }
+
+    // U1 stream interruption: a partial response is cut, the shipped client re-requests the
+    // same turn by message, then executes the host-local tool and completes that turn.
+    const cut = await cliCutStream(ctx.universeRoot);
+    const cutTool = cut.result?.toolRuns?.[0];
+    const cutBodies = cut.seen.map(entry => entry.body.messages);
+    const reRequested = cutBodies.length === 3 && JSON.stringify(cutBodies[0]) === JSON.stringify(cutBodies[1]);
+    const toolMessage = cutBodies[2]?.at(-1);
+    const toolResult = Array.isArray(toolMessage?.content)
+      ? toolMessage.content.find((value: { type: string }) => value.type === 'tool_result')
+      : undefined;
+    const cutHome = realpathSync(ctx.universeRoot);
+    const cutChecks = {
+      code: cut.code === 0, ok: cut.result?.ok === true, cutSent: cut.cutSent,
+      kinds: cut.seen.map(x => x.kind).join(',') === 'cut,tool,served', reRequested,
+      toolMessage: toolResult?.content?.trim() === cutHome, provider: cut.result?.provider === 'acp:hq agy:sim',
+      oneTool: cut.result?.toolRuns?.length === 1, command: cutTool?.command === 'pwd', exit: cutTool?.exit === 0,
+      output: cutTool?.out.trim() === cutHome, answer: cut.result?.answer === cutTool?.out.trim(),
+    };
+    if (Object.values(cutChecks).some(value => !value)) {
+      return { ok: false, reason: `U1 cut stream did not reconnect, re-request the same turn, and run the host tool: ${JSON.stringify({ cutChecks, kinds: cut.seen.map(x => x.kind), reRequested, toolResult })}`, diff: JSON.stringify(cut) };
     }
 
     ctx.recorder.event('relay-restart-wait', {

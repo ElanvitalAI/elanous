@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-EDGE-MINIM5-TAILNET-ROUTE-LOST
+    module: src/ux-sim/sim-world/supervisors/fu-edge-minim5-tailnet-route-lost.ts

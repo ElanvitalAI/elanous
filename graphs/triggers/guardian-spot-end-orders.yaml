@@ -1,0 +1,38 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: guardian-spot-end-orders
+  version: 1.0.0
+  layer: flow
+  purpose: Guardian spot end orders — save and terminate ordered machines beside the minute watch
+cap: L3
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
+loop:
+  title: Guardian spot end orders — save and terminate ordered machines
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every minute the guardian takes the end-order lane with its own lock and policy-sized parallel workers. Ordered, saving and held rows
+    are resumed after a process exit; a running earlier round makes a later round leave immediately.
+  owner: GUARDIAN
+  trigger:
+    cron: '* * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/graph-state/spot-workers/end-orders-last.json'
+  failure:
+    goal_deadline_min: 60
+    max_attempts: 1
+    backoff_sec: [ 60 ]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/guardian-spot-end-orders'
+  cutover_after: 0
+entry: orders
+terminal: [ done, failed ]
+nodes:
+  - { id: orders, type: agent, recipe: 'cmd:res-spot-end-orders', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: orders, on: outcome, map: { ok: done, none: done, fail: done, error: failed } }

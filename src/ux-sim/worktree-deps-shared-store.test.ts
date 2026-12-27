@@ -242,7 +242,7 @@ test('a recent ownerless lock and an aged lock with a live owner are preserved',
   expect(existsSync(join(liveTree, 'node_modules'))).toBe(false);
 });
 
-test('an orphan recovery gate fails closed and is preserved for explicit recovery', () => {
+test('an orphan recovery gate with a dead owner is automatically recovered', () => {
   const root = tempRoot();
   const repo = join(root, 'repo');
   const worktree = targetTree(root, 'worktree');
@@ -259,9 +259,10 @@ test('an orphan recovery gate fails closed and is preserved for explicit recover
 
   const linked = linkWorktreeDependencies(repo, worktree, [], { sharedStoreRoot: store });
 
-  expect(linked.failed.some((entry) => entry.reason.includes('stale dependency-store recovery gate; manual recovery required'))).toBe(true);
-  expect(existsSync(recoveryGate)).toBe(true);
-  expect(existsSync(join(worktree, 'node_modules'))).toBe(false);
+  expect(linked.failed).toEqual([]);
+  expect(linked.linked).toContain('node_modules');
+  expect(existsSync(recoveryGate)).toBe(false);
+  expect(readFileSync(join(worktree, 'node_modules', 'fixture-pkg', 'index.js'), 'utf8')).toBe('from-source');
 });
 
 test('incomplete or modified shared copies are rebuilt from the source tree', () => {

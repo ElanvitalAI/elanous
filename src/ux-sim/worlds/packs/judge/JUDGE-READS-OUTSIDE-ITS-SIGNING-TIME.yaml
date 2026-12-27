@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-READS-OUTSIDE-ITS-SIGNING-TIME
+    module: src/ux-sim/sim-world/judge/JUDGE-READS-OUTSIDE-ITS-SIGNING-TIME.ts

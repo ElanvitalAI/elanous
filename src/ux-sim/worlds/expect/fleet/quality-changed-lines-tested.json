@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-CHANGED-LINES-TESTED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A real cheap check measures uncovered changed lines, displays and records 0%, and queues an advisory repair naming the PR."
+    }
+  }
+}

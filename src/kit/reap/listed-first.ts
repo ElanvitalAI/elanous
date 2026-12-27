@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 
 export interface DeletionList {
   /** Name the folder. true = it stood on the list long enough, and it is still the same folder. */
-  readonly named: (path: string) => boolean;
+  readonly named: (path: string, version?: string) => boolean;
   /** Named, and not deleted by this pass. */
   readonly waiting: readonly string[];
   readonly save: () => void;
@@ -28,8 +28,8 @@ export function openDeletionList(file: string, now: Date, minMin: number): Delet
   const waiting: string[] = [];
   return {
     waiting,
-    named(path) {
-      const id = idOf(path), row = rows[path];
+    named(path, version) {
+      const base = idOf(path), id = base && (version === undefined ? base : `${base}:${version}`), row = rows[path];
       if (id && row?.id === id && Number(now) - Date.parse(row.at) >= minMin * 60_000) return true;
       if (id && row?.id !== id) rows[path] = { at: now.toISOString(), id };
       waiting.push(path);

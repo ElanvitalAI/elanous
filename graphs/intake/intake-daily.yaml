@@ -1,7 +1,14 @@
 # 정기 흡수 한 판 — RFC-regular-external-intake-and-normalization-pipeline §5.1 (1판: cmd 노드만).
 # 입력원 하나가 실패해도 판은 끝까지 간다(수집 노드의 fail 도 다음 노드로) — 각 단계가 «못 모음»을 로그에 남긴다.
 # 몸 = yt-vault 의 scripts/intake-daily.sh <step> ⊕ 이 저장소의 scripts/intake-news.ts · scripts/intake-social.ts(커뮤니티 X·Reddit, omni-crawl grok-community) · 크론 입구 스크립트 intake-cron.sh 가 그래프를 부른다.
-graph_id: intake-daily
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: intake-daily
+  version: 1.0.0
+  layer: flow
+  purpose: 정기 흡수
+cap: L3
 cron_entry: intake-cron.sh
 loop:
   title: 정기 흡수
@@ -12,53 +19,52 @@ triggers:
   schedule:
     type: cron
     cron: '0 8 * * *'
-version: 1
-entry_node: trend
-terminal_nodes: [done, failed]
+entry: trend
+terminal: [ done, failed ]
 nodes:
-  - node_id: trend
-    kind: agent
+  - id: trend
+    type: agent
     recipe: cmd:intake-trend
     max_visits: 1
-  - node_id: news
-    kind: agent
+  - id: news
+    type: agent
     recipe: cmd:intake-news
     max_visits: 1
-  - node_id: social
-    kind: agent
+  - id: social
+    type: agent
     recipe: cmd:intake-social
     max_visits: 1
-  - node_id: registered-sources
-    kind: agent
+  - id: registered-sources
+    type: agent
     recipe: cmd:intake-source-run-due
     max_visits: 1
-  - node_id: ingest
-    kind: agent
+  - id: ingest
+    type: agent
     recipe: cmd:intake-ingest
     max_visits: 1
-  - node_id: telegram
-    kind: agent
+  - id: telegram
+    type: agent
     recipe: cmd:intake-telegram
     max_visits: 1
-  - node_id: github
-    kind: agent
+  - id: github
+    type: agent
     recipe: cmd:intake-github
     max_visits: 1
-  - node_id: absorb
-    kind: agent
+  - id: absorb
+    type: agent
     recipe: cmd:intake-absorb
     max_visits: 1
-  - node_id: briefing-0830
-    kind: agent
+  - id: briefing-0830
+    type: agent
     recipe: cmd:brief-compose-0830
     entrypoint: src/briefing/brief-items.ts#composeIntakeDailyBrief
     orchestration_id: orchestrationId()
     max_visits: 1
-  - node_id: done
-    kind: gate
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
+  - id: failed
+    type: gate
     max_visits: 1
 edges:
   - from: trend

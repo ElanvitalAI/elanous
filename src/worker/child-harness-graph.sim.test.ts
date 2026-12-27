@@ -24,6 +24,7 @@ import { graphTerminalStatus, loadChildHarnessEngineSettings } from './child-har
 import { isOldDoorInternalCall } from '../self-dev/old-door.js';
 import { resolveLaunchStamp } from '../harness/launch-stamp.js';
 import { handTask, selectTaskComposition } from '../task-agent/task-hand.js';
+import { oldFormText } from '../graph-v2/graph-document.js';
 
 const TREE = resolve(import.meta.dir, '..', '..');
 const dirs: string[] = [];
@@ -105,6 +106,10 @@ function fakeHost(byGoal: Record<string, ChildScript>, prExists?: (ref: string) 
 
 const HOST_16G = { hostname: 'sim-worker', totalRamMb: 16384, freeRamMb: 16384, cpus: 8, load1: 0 };
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 1));
+const driverOf = (host: ChildHarnessHost) => createChildHarnessFleetDriver(host, {
+  afterDone: null,
+  env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_CAPSULE_SHIP: undefined },
+});
 
 test('G1 4 goals · 16 GiB → 3 at once · each capsule = one self-implement graph process · terminals judge done/failed · node kinds', async () => {
   const repo = tmp('chg-repo-');
@@ -117,7 +122,7 @@ test('G1 4 goals · 16 GiB → 3 at once · each capsule = one self-implement gr
     'drop dead code': { end: { stage: 'merged', ok: true, runId: 'r4', engine: 'graph', graphRunId: 'si-r4', prUrl: 'https://github.com/o/r/pull/4' }, ms: 2 },
   });
   const store = new WorkerRegistryStore(':memory:', () => new Date('2026-12-04T01:30:00.000Z'));
-  const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver(fake.host)] });
+  const fleet = createWorkerFleet({ store, drivers: [driverOf(fake.host)] });
   const r = await runFleetBatch({
     goals: [{ goal: 'add a log line' }, { goal: 'fix a typo' }, { goal: 'rename a helper' }, { goal: 'drop dead code' }],
     kind: 'child-harness', params: { repo }, owner: 'sim', fleet, host: HOST_16G, policy: loadFleetBatchPolicy(), sleep: tick,
@@ -158,7 +163,7 @@ test('G2 a crashed child (no JSON) and a host that is gone at spawn are their ow
     'fine': { end: { stage: 'pr-opened', ok: true, runId: 'r9', engine: 'graph', prNumber: 9, prUrl: 'https://github.com/o/r/pull/9' } },
   });
   const store = new WorkerRegistryStore(':memory:', () => new Date('2026-12-04T01:30:00.000Z'));
-  const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver(fake.host)] });
+  const fleet = createWorkerFleet({ store, drivers: [driverOf(fake.host)] });
   const r = await runFleetBatch({
     goals: [{ goal: 'crashes' }, { goal: 'host gone' }, { goal: 'fine' }],
     kind: 'child-harness', params: { repo }, owner: 'sim', fleet, host: HOST_16G, policy: loadFleetBatchPolicy(), sleep: tick,
@@ -173,7 +178,7 @@ test('G2 a crashed child (no JSON) and a host that is gone at spawn are their ow
 test('G3 stop mid-run → the one process is signalled · no second process · blocked «stopped: …»', async () => {
   const repo = tmp('chg-repo-');
   const fake = fakeHost({ 'long goal': { end: null, hold: true } });
-  const d = createChildHarnessFleetDriver(fake.host);
+  const d = driverOf(fake.host);
   const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
   const s = await d.spawn({ goal: 'long goal', owner: 'sim', params: { repo } }, policy, () => {});
   await tick();
@@ -211,7 +216,8 @@ test('the default work composition refuses an unresolved unit before launching',
   if (!selected.composition) throw new Error('Missing default watch-brief composition');
 
   const path = join(root, selected.composition.file);
-  const source = readFileSync(join(TREE, selected.composition.file), 'utf8');
+  const shipped = join(TREE, selected.composition.file);
+  const source = oldFormText(readFileSync(shipped, 'utf8'), shipped);
   expect(source).toContain('call: verb-watch@1');
   const unresolved = 'verb-pregate-missing@1';
   mkdirSync(dirname(path), { recursive: true });
@@ -244,7 +250,7 @@ test('G5 done needs its artifact: no PR / PR not found → blocked + worktree ke
     'agent names a pr that does not exist': { end: null, agentReply: 'sha 0123456789abcdef receipt /sim/receipt.json\nCHILD_HARNESS_END done opened #41999' },
     'agent names a pr that exists': { end: null, agentReply: 'sha 0123456789abcdef receipt /sim/receipt.json\nCHILD_HARNESS_END done https://github.com/o/r/pull/42100' },
   }, (ref) => ref === '42100');
-  const d = createChildHarnessFleetDriver(fake.host);
+  const d = driverOf(fake.host);
   const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
   const run = async (goal: string, runtime?: string) => {
     const s = await d.spawn({ goal, owner: 'sim', params: { repo, ...(runtime ? { runtime } : {}) } }, policy, () => {});
@@ -268,7 +274,7 @@ test('G7 the capsule follows its run\'s LATEST walk: no printed end, a superviso
       walks: [['implement', 'aborted'], ['implement', 'gate', 'review', 'main-sync', 'open-pr', 'pr-opened']] } },
   }, (ref) => ref === '42432');
   const store = new WorkerRegistryStore(':memory:', () => new Date('2026-12-04T04:40:00.000Z'));
-  const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver(fake.host)] });
+  const fleet = createWorkerFleet({ store, drivers: [driverOf(fake.host)] });
   const r = await runFleetBatch({ goals: [{ goal: 'rewalked goal' }], kind: 'child-harness', params: { repo }, owner: 'sim', fleet,
     host: HOST_16G, policy: loadFleetBatchPolicy(), sleep: tick });
   store.close();

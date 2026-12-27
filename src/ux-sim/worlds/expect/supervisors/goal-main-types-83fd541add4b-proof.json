@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-83FD541ADD4B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Single exact-cased TEST-BACK-SHIPPED-PLAN-REVIEW-PICK module on disk matches import specifier and pack YAML, and scenario runs green."
+    }
+  }
+}

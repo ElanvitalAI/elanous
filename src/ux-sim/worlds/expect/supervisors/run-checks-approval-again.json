@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RUN-CHECKS-APPROVAL-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "An unapproved external effect is refused, approval is reached, and a shipped same-head verified landing completes once."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: memory
+scenarios:
+  - id: CORE-FINDING-49736
+    module: src/ux-sim/sim-world/memory/core-finding-49736.ts

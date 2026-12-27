@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MONEY-VALUE-STALE-COPY-STOPS-SPENDING-FU": {
+      "expect": "green",
+      "reason": "Partial: malformed copy status is safe at headquarters; remote spending remains unimplemented.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

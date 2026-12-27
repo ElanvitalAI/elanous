@@ -65,6 +65,28 @@ for (const [name, sc] of Object.entries(FIX.scenes)) {
   });
 }
 
+test('replay counts priority and capacity starts in their actual shares and excludes exempt reflex starts', () => {
+  const policy: RunTimeoutPolicy = {
+    ...SHIPPED, hqMax: 10,
+    reserve: { slots: 6, graphs: ['a-normal', 'b-capacity', 'z-priority'], lagMin: 20, shedMax: 2, cardTo: 'SIM', mode: 'partition' },
+    startRate: { windowSec: 60, max: 4, supervisorMax: 2, partition: true, capacityReserve: ['b-capacity'], priorityReserve: ['z-priority'] },
+    reflex: { max: 2, runTimeoutSec: 240, startRateExempt: true },
+  };
+  const scene = {
+    from: '2026-12-11T00:00:00Z', to: '2026-12-11T00:02:00Z',
+    graphs: {
+      'a-normal': { w: [0], d: [10] }, 'b-capacity': { w: [0], d: [10] },
+      'z-priority': { w: [0], d: [10] }, 'c-reflex': { w: [0], d: [10], reflex: true },
+      'd-ordinary': { w: [0], d: [10] },
+    },
+  };
+  const result = replay(policy, scene);
+  for (const id of ['a-normal', 'b-capacity', 'z-priority', 'c-reflex', 'd-ordinary']) {
+    expect(result.stats.get(id)).toEqual({ started: 1, capCoalesced: 0, deferTicks: 0 });
+  }
+  expect(result.maxOpen).toBe(4);
+});
+
 test('partition: a full reserve never borrows the ordinary share · a full ordinary share never borrows the reserve', () => {
   const p: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'> = { hqMax: 5, reserve: { slots: 2, graphs: ['sim-sup-a', 'sim-sup-b', 'sim-sup-c'], lagMin: 20, shedMax: 2, cardTo: 'SIM', mode: 'partition' } };
   const two: SlotHolder[] = [{ graphId: 'sim-sup-a', live: true }, { graphId: 'sim-sup-b', live: true }];
@@ -76,6 +98,20 @@ test('partition: a full reserve never borrows the ordinary share · a full ordin
   expect(admitLaneLaunch(p, 'sim-cron-w', 'think', ord, 1).ok).toBe(false);
   expect(admitLaneLaunch(p, 'sim-sup-a', 'think', ord, 1).ok).toBe(true);
   expect(admitLaneLaunch(p, 'sim-sup-a', 'think', ord, 2).ok).toBe(false); // a retry is ordinary (TRIGGER-RETRY-NO-RESLOT)
+});
+
+test('replay honors the policy start window instead of a fixed 60-second window', () => {
+  const policy: RunTimeoutPolicy = {
+    ...SHIPPED, hqMax: 2,
+    reserve: { slots: 1, graphs: ['sim-sup'], lagMin: 20, shedMax: 2, cardTo: 'SIM', mode: 'partition' },
+    startRate: { windowSec: 180, max: 1, supervisorMax: 1, partition: true },
+  };
+  const scene = {
+    from: '2026-12-11T00:00:00Z', to: '2026-12-11T00:04:00Z',
+    graphs: { 'sim-sup': { w: [0, 120], d: [1] } },
+  };
+  const result = replay(policy, scene);
+  expect(result.stats.get('sim-sup')).toEqual({ started: 1, capCoalesced: 0, deferTicks: 1 });
 });
 
 test('partition start gate: the reserve stops at supervisor_max · the rest at max − supervisor_max · shed shrinks both', () => {

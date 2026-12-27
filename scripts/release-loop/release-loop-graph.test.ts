@@ -629,6 +629,7 @@ test('0.2.14 published graph executes the real story recipe into the isolated re
     writeFileSync(nextFixture, '# next\n\n## User\n\n- A new public guide shows how to attach a coding session to an elanous seat.\n');
     const runBash = async (body: string, opts: { env?: NodeJS.ProcessEnv }) => {
       if (body.includes('release-story/draft.ts')) {
+        if (!opts.env) throw new Error('release story graph environment is missing');
         const child = spawnSync(process.execPath, [join(import.meta.dir, '../release-story/draft.ts'), '--graph'], {
           cwd: join(import.meta.dir, '../..'), encoding: 'utf8', env: { ...opts.env, ELANOUS_STATE_DIR: root, ELANOUS_RELEASE_NEXT_PATH: nextFixture },
         });
@@ -871,6 +872,7 @@ test('real checklist gate stops the graph before the costly gate when a red item
       deps: { root, runBash: async (body, opts) => {
         commands.push(body);
         if (body.includes('checklist-gate-node.ts')) {
+          if (!opts.env) throw new Error('checklist graph environment is missing');
           const run = spawnSync(process.execPath, [join(import.meta.dir, 'checklist-gate-node.ts')], {
             cwd: join(import.meta.dir, '../..'), encoding: 'utf8', env: { ...opts.env, HOME: root, ELANOUS_STATE_DIR: ledger },
           });
@@ -1048,8 +1050,9 @@ test('actual docs output reaches the real notes checker and B11 blocks approval'
         if (!body.includes('docs-node.ts') && !body.includes('announce-loop/check-node.ts')) {
           return { exitCode: 0, stdout: '{"outcome":"ok","verdict":"pass"}\n', stderr: '' };
         }
+        if (!opts.env) throw new Error('notes graph environment is missing');
         if (body.includes('docs-node.ts')) {
-          const nodeId = JSON.parse(readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8')).nodeId as string;
+          const nodeId = JSON.parse(readFileSync(opts.env.ELANOUS_GRAPH_CONTEXT!, 'utf8')).nodeId as string;
           if (nodeId !== 'docs') return { exitCode: 0, stdout: '{"outcome":"ok","verdict":"pass"}\n', stderr: '' };
           const run = spawnSync(process.execPath, [join(import.meta.dir, 'docs-node.ts'), '--version', '9.9.9', '--base', root, '--json'], {
             cwd: root, encoding: 'utf8', env: { ...opts.env, ELANOUS_GRAPH_CONTEXT: '', ELANOUS_STATE_DIR: root },
@@ -1377,7 +1380,7 @@ if (tool === 'git') {
       input: { version: '0.2.4', previousVersion: '0.2.3' },
       outputs: { 'docs-land': { outcome: 'ok' }, publish: published },
     }));
-    const unproven = await real('bun scripts/release-loop/verify-node.ts', { env: { ELANOUS_GRAPH_CONTEXT: verifyContext } });
+    const unproven = await real('bun scripts/release-loop/verify-node.ts', { env: { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: verifyContext } });
     expect(unproven.exitCode).toBe(1);
     expect(JSON.parse(unproven.stdout.trim().split('\n').at(-1)!)).toMatchObject({
       outcome: 'fail', verdict: 'fail', summary: 'verify failed: A158 Nexus first-run receipt missing or failed',

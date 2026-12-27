@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-RECEIPT-ISSUED-ONCE": {
+      "expect": "green",
+      "reason": "Batch brain supply enforces single receipt issuance per injection at the supply boundary; repeated ticks and exhausted supply are verified via supply-boundary calls and ledger rows.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

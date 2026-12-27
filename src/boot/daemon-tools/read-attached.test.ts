@@ -18,7 +18,7 @@ const folder = () => { const dir = mkdtempSync(join(tmpdir(), 'read-attached-'))
 const attach = async (text: string, filename: string) => {
   const saved = await saveAttachmentBlob({ blob: new Blob([text]), filename });
   if (!saved.ok) throw new Error(saved.reason);
-  made.push(saved.entry.path);
+  made.push(dirname(saved.entry.path));
   return saved.entry.path;
 };
 /** One turn of a chat through the service's real door: the page sends the attached files as blocks beside the text. */
@@ -54,7 +54,7 @@ test('knowing the path opens nothing: another conversation, no conversation, or 
   await expect(dispatchRead({ file_path: path }, { cwd: folder(), signal: new AbortController().signal })).rejects.toThrow(again);
 });
 
-test('only a plain file this store named, lying in the store itself, even when a turn hands over its path', async () => {
+test('only a plain file in the place this store gave it, even when a turn hands over its path', async () => {
   const store = defaultAttachmentBaseDir();
   const path = await attach('x', 'note.csv');
   const name = () => `att-${Date.now().toString(36)}-${randomUUID().slice(0, 4)}`;
@@ -63,13 +63,19 @@ test('only a plain file this store named, lying in the store itself, even when a
   const link = join(store, `${name()}-link.csv`);
   const below = join(store, `${name()}-dir`);
   const other = join(store, `other-${randomUUID()}.csv`);
-  made.push(link, below, other);
+  const own = join(store, name());
+  const linkedFolder = join(store, name());
+  made.push(link, below, other, own, linkedFolder);
   symlinkSync(secret, link);
+  mkdirSync(join(own, 'deeper'), { recursive: true });
+  symlinkSync(secret, join(own, 'link.csv'));
+  writeFileSync(join(own, 'deeper', 'in.csv'), 'deeper');
+  symlinkSync(dirname(secret), linkedFolder);
   mkdirSync(below);
   const inside = join(below, `${name()}-in.csv`);
   writeFileSync(inside, 'below');
   writeFileSync(other, 'other');
-  const inputs = [link, below, other, inside, secret, store, `${store}/../${name()}-up.csv`, join(dirname(store), `${name()}-out.csv`)];
+  const inputs = [link, below, other, inside, join(own, 'link.csv'), join(own, 'deeper', 'in.csv'), own, join(linkedFolder, 'secret.csv'), secret, store, `${store}/../${name()}-up.csv`, join(dirname(store), `${name()}-out.csv`)];
   const read = turn(randomUUID(), [path, ...inputs]);
   for (const input of inputs) {
     expect(attachedFilePath(input)).toBeNull();

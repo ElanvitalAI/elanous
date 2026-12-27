@@ -1,0 +1,7 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CORE-FINDINGS-OPS-REST-C1
+    module: src/ux-sim/sim-world/ops/core-findings-ops-rest-c1.ts
+  - id: PROMISE-KEPT-CORE-FINDINGS-OPS-REST-C1
+    module: src/ux-sim/sim-world/ops/promise-kept-core-findings-ops-rest-c1.ts

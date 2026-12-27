@@ -3,28 +3,34 @@
 #   recover = 회수·재실행 · re-author = 골 재저작 · split = 쪼개서 다시 · land-repair = 착지 탈선 수리 ·
 #   needs-human = 모른다(사람) · no-action = 실패가 아니었다.
 # 출구 = graphs/policies/failure-route.yaml routes. 분류 정본 = self-dev classifyFailure·triageActionFor ⊕ autopsy classifyDeath.
-graph_id: autopsy
-version: 1
-entry_node: classify
-terminal_nodes: [recover, re-author, split, land-repair, needs-human, no-action]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: autopsy
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+entry: classify
+terminal: [ recover, re-author, split, land-repair, needs-human, no-action ]
 unit:
-  inputs: [ask, context, prior]
-  outputs: [result, evidence]
-  exits: [recover, re-author, split, land-repair, needs-human, no-action]
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence ]
+  exits: [ recover, re-author, split, land-repair, needs-human, no-action ]
 nodes:
-  - node_id: classify
-    kind: agent  # runner: a `classify` node may not run a recipe — handler nodes are `agent` (verb units do the same)
+  - id: classify
+    type: agent # runner: a `classify` node may not run a recipe — handler nodes are `agent` (verb units do the same)
     recipe: 'handler:classify-failure'
     max_visits: 1
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
-  - { node_id: recover, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: re-author, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: split, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: land-repair, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: no-action, kind: observe, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ outcome, result, evidence ] }
+  - { id: recover, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: re-author, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: split, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: land-repair, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: needs-human, type: hitl, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: no-action, type: observe, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
 edges:
   - from: classify
     on: outcome
     map: { recover: recover, re-author: re-author, split: split, land-repair: land-repair, needs-human: needs-human, no-action: no-action }
-    fallback: [{ node: needs-human, requires: [] }]
+    fallback: [ { node: needs-human, requires: [] } ]

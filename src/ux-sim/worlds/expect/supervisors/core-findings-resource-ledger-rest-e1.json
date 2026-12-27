@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-RESOURCE-LEDGER-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-RESOURCE-LEDGER-REST-E1",
+      "reason": "The real resource-ledger compaction entry point independently checks the existing compact-world contract, pins the delivered folded state, and accepts synthetic input without widening behavior."
+    }
+  }
+}

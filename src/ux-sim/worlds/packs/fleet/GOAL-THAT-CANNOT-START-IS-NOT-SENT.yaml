@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-THAT-CANNOT-START-IS-NOT-SENT
+    module: src/ux-sim/sim-world/fleet/GOAL-THAT-CANNOT-START-IS-NOT-SENT.ts

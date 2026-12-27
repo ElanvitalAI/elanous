@@ -5,6 +5,7 @@
 //   USAGE       only a reviewer whose row carries the usage rule is blocked by its agy failure
 //   PLACED      a placed brain of any policy reviewer is accepted (before: agy-claude threw «invalid placed review brain»)
 import { afterEach, describe, expect, test } from 'bun:test';
+import { fileReviewLedgerStore } from '../stage-ledger/review.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ import { decideReviewer, loadReviewMixPolicy, parseReviewMixPolicy, reviewInputC
 import { recordReviewerFailure } from './gemini-availability.js';
 import { liveWeeklyUsableAt, snapshotGrokQuotaIo, type GrokQuotaIo } from './live.js';
 import { livePlacementDeps, loadReviewPlacementPolicy, placeSelfReview, type PlacementRunDeps } from '../../agent-substrate/review-placement.js';
+import { gatePlacement } from '../gate-desk/placement.js';
 import { llmPackView } from '../resource-facts/llm-pack.js';
 import { placedReviewBrain, REVIEW_BRAIN_ENV } from '../../agent-substrate/review-brain-placement.js';
 
@@ -72,14 +74,20 @@ describe('REVIEW-NO-HARDCODED-REVIEWERS B2', () => {
     const remote: string[] = []; const events: { event: string; data: Record<string, unknown> }[] = [];
     // source: one remote review host with room (the #43218 placement fixture shape)
     const host = { host: 'h1', cap: 8, load1: 1, ncpu: 10 }; // 출처: #43218 배치 호스트 fixture 꼴
-    const deps: PlacementRunDeps = { ...live,
-      place: ({ candidates }) => candidates.map(c => c.host),
+    const now = Date.parse('2026-12-17T08:30:00Z');
+    // #50549 routes through the guardian snapshot, not only the review-cap row.
+    const place = gatePlacement(now, { event: data => events.push({ event: 'placement', data }) }, root, { slots: null, facts: [{
+      ...host, roles: ['review', 'hand'], paid: false, paidApproved: true, hq: false, health: 'healthy',
+      priority: 0, note: null, source: 'ledger', loadAt: new Date(now).toISOString(),
+      memAvailGb: 256, diskFreeMb: 65536, // 출처: gate-desk/local-first-placement.test.ts measured-host fixture
+    }] });
+    const deps: PlacementRunDeps = { ...live, place,
       hosts: () => ({ localCap: 0, hosts: [host] }), isHq: () => false, sticky: undefined,
       brainChoices: () => (h, reviewer) => ({ ok: true, role: 'review', host: h, id: `${reviewer}-route`, provider: 'p', model: 'm', billing: 'subscription', account: 'default', why: 'scene', skipped: [], failoverLeft: 0 }),
-      ssh: (h, command) => { if (command.includes(' self review ')) remote.push(`${h} ${/"reviewer":"([^"]+)"/u.exec(command)?.[1] ?? '?'}`); return { rc: 0 }; },
+      ssh: (h, command) => { if (command.includes(' self review ')) remote.push(`${h} ${/"reviewer":"([^"]+)"/u.exec(command)?.[1] ?? '?'}`); return { rc: 0, stdout: Buffer.from('outbox archive') }; },
       localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
       mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'scene-47147', prHeadSpent: () => null,
-      sleep: async () => false, fail: () => {}, log: (event, data) => events.push({ event, data: data as Record<string, unknown> }), now: () => Date.parse('2026-12-17T08:30:00Z'),
+      sleep: async () => false, fail: () => {}, log: (event, data) => events.push({ event, data: data as Record<string, unknown> }), now: () => now,
     };
     const decision = decideReviewer({ pr: 47147, policy: { ...policy, mix: { ...policy.mix, grok: 1 } }, signals: null });
     const rc = await placeSelfReview({ localHost: 'hq', reviewArgv: ['47147', '--json'], prArgs: ['47147'], env: {}, policy: loadReviewPlacementPolicy(),
@@ -89,6 +97,9 @@ describe('REVIEW-NO-HARDCODED-REVIEWERS B2', () => {
     const fb = events.find((e) => e.event === 'fallback');
     expect(fb?.data.from).toBe('claude-acp');
     expect(fb?.data.reviewer).toBe('grok');
+    const ledger = fileReviewLedgerStore(root).read();
+    expect(ledger.ok).toBe(true);
+    expect(ledger.rows.filter(row => row.meta?.kind === 'placement-fallback').map(row => [row.meta?.from, row.meta?.reviewer, row.meta?.state])).toEqual([['claude-acp', 'grok', 'selected']]);
     expect(String(fb?.data.fallback)).toContain('claude-acp usage at/over the review cap or unmeasured (provider claude)');
   });
   test('PER-ROW CAP · placement (#47147 r1b): the live placement port blocks grok by its own row cap (shipped 70 %) — 60 % runs · 75 % blocked', () => {

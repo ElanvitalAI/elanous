@@ -12,7 +12,10 @@ test('settings route renders the retained provider, credential and theme control
     createElement(ThemeProvider, null, createElement(SettingsPage))));
 
   expect(html).toContain('Default provider');
-  expect(html).toContain('연결 토큰');
+  expect(html).toContain('Connect token');
+  expect(html).toContain('Daemon connection');
+  expect(html).toContain('Connect a TimelyRouter provider');
+  expect(html).toContain('Auto uses the light default diagram theme.');
   expect(html).toContain('type="password"');
   expect(html).toContain('>Appearance</h2>');
   expect(html).toContain('Mermaid theme');

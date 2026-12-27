@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHqConfigVaultFixture, missingVaultTools, vaultTestSkipReason } from './hq-config-vault.test-fixture.js';
@@ -180,6 +180,59 @@ test.skipIf(Boolean(missingVaultTools))('t1 mirrors sanitized config and keeps T
   expect(existsSync(vaultArchive)).toBe(false);
 });
 
+test('t1 generations link unchanged databases but preserve WAL-only updates', () => {
+  const root = scratch('mirror-incremental-');
+  const src = join(root, 'src'), standby = join(root, 'standby'), graph = join(root, 'graph.json');
+  mkdirSync(src);
+  mkdirSync(join(standby, 't2/base/elanous'), { recursive: true });
+  symlinkSync('base', join(standby, 't2/latest'));
+  const db = new Database(join(src, 'state.db'));
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE records (v TEXT); INSERT INTO records VALUES (\'first\')');
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  writeFileSync(join(src, 'changed.txt'), 'one');
+  writeFileSync(graph, JSON.stringify([
+    { host: 'fixture', path: 'state.db', tags: ['backup', 't1', 'sqlite'] },
+    { host: 'fixture', path: 'changed.txt', tags: ['backup', 't1', 'path'] },
+  ]));
+  const run = (force = false) => {
+    const r = spawnSync('bash', [SCRIPT, 't1'], { encoding: 'utf8', env: { ...process.env, HOME: root,
+      HQ_BACKUP_SRC: src, HQ_BACKUP_HQ: join(root, 'hq'), HQ_BACKUP_GRAPH_FILE: graph,
+      HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_WORK: join(root, 'work'), HQ_BACKUP_STANDBY_ROOT: standby,
+      HQ_FORCE_APPLY_MIRROR: force ? '1' : '0', HQ_BACKUP_MIRROR: join(root, 'mirror') } });
+    expect(r.status, r.stderr).toBe(0);
+    return readFileSync(join(standby, 't1/latest/elanous/state.db'));
+  };
+  try {
+    const first = run();
+    writeFileSync(join(src, 'changed.txt'), 'changed');
+    const second = run();
+    expect(second.equals(first)).toBe(true);
+    const generations = readdirSync(join(standby, 't1')).filter(n => n !== 'latest').sort();
+    expect(generations).toHaveLength(2);
+    expect(statSync(join(standby, 't1', generations[0]!, 'elanous/state.db')).ino)
+      .toBe(statSync(join(standby, 't1', generations[1]!, 'elanous/state.db')).ino);
+    const sourceStat = statSync(join(src, 'state.db'));
+    db.exec("INSERT INTO records VALUES ('second')");
+    expect(statSync(join(src, 'state.db')).mtimeMs).toBe(sourceStat.mtimeMs);
+    expect(statSync(join(src, 'state.db')).size).toBe(sourceStat.size);
+    const third = run();
+    expect(third.length).toBe(first.length);
+    for (const path of [join(standby, 't1/latest/elanous/state.db'), join(root, 'mirror/state.db')]) {
+      const restored = new Database(path, { readonly: true });
+      try { expect(restored.query('SELECT v FROM records ORDER BY rowid').values()).toEqual([['first'], ['second']]); }
+      finally { restored.close(); }
+    }
+    // Force one more application so the other alternating working copy is refreshed too.
+    run(true);
+    for (const path of [join(root, 'mirror/state.db'), join(root, 'mirror.incoming/state.db')]) {
+      const restored = new Database(path, { readonly: true });
+      try { expect(restored.query('SELECT v FROM records ORDER BY rowid').values()).toEqual([['first'], ['second']]); }
+      finally { restored.close(); }
+    }
+    expect(readFileSync(join(standby, 't1', generations[0]!, 'elanous/state.db')).equals(first)).toBe(true);
+  } finally { db.close(); }
+});
+
 test('the production mirror excludes source and legacy-tier symlinks', () => {
   const result = runMirrorProducer(scratch('mirror-producer-'));
   expect(result.status, result.output).toBe(0);
@@ -276,6 +329,109 @@ describe('SURVIVAL-BACKUP-CRITPATH-PRUNE-3 fingerprint runtime and excluded targ
       ]);
     });
   }
+});
+
+test('full backup keeps the last good mirror when the unchanged t1 must reapply a corrupt t2 snapshot', () => {
+  const root = scratch('mirror-reapply-');
+  const src = join(root, 'src');
+  const standby = join(root, 'standby');
+  const mirror = join(root, 'mirror');
+  const work = join(root, 'work');
+  const graphFile = join(root, 'graph.json');
+  mkdirSync(src);
+  for (const file of ['critical.sqlite', 'registry.sqlite']) {
+    const db = new Database(join(src, file));
+    db.exec('CREATE TABLE evidence (id INTEGER); INSERT INTO evidence VALUES (12);');
+    db.close();
+  }
+  writeFileSync(graphFile, JSON.stringify([
+    { host: 'test-standby', path: 'critical.sqlite', tags: ['backup', 't1', 'sqlite'] },
+    { host: 'test-standby', path: 'registry.sqlite', tags: ['backup', 't2', 'sqlite'] },
+  ]));
+  const run = (command: string, tag: string, force = '0') => spawnSync('bash', [SCRIPT, command], {
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH,
+      HOME: root,
+      HQ_BACKUP_SRC: src,
+      HQ_BACKUP_GRAPH_FILE: graphFile,
+      HQ_BACKUP_LOCAL_MODE: '1',
+      HQ_BACKUP_STANDBY_ROOT: standby,
+      HQ_BACKUP_MIRROR: mirror,
+      HQ_BACKUP_WORK: work,
+      HQ_BACKUP_TAG: tag,
+      HQ_FORCE_APPLY_MIRROR: force,
+    },
+  });
+
+  const full = run('full', 'first');
+  expect(full.status, full.stderr).toBe(0);
+  expect(full.stdout).toContain('mirror=applied dbs=2/2');
+  const marker = readFileSync(join(mirror, '.mirror-applied'), 'utf8');
+  expect(marker.trimEnd().endsWith(' first')).toBe(true);
+
+  writeFileSync(join(standby, 't2', 'latest', 'elanous', 'invalid registry.sqlite'), 'corrupt');
+  const retry = run('t1', 'retry', '1');
+  expect(retry.status).toBe(1);
+  expect(retry.stdout).toContain('t1 FAIL · mirror=REFUSED dbs=');   // main's refusal form, read by standby-readiness
+  expect(readFileSync(join(work, 'LEDGER.tsv'), 'utf8')).toContain('retry\tt1\tt1\tFAIL\t');
+  expect(readFileSync(join(mirror, '.mirror-applied'), 'utf8')).toBe(marker);
+});
+
+test('t1, t2, and daily events execute graph tiers and propagate t2 failure before t1', () => {
+  const root = scratch('backup-events-');
+  const src = join(root, 'src');
+  const standby = join(root, 'standby');
+  const mirror = join(root, 'mirror');
+  const work = join(root, 'work');
+  const graphFile = join(root, 'graph.json');
+  mkdirSync(src);
+  for (const file of ['critical.sqlite', 'registry.sqlite']) {
+    const db = new Database(join(src, file));
+    db.exec('CREATE TABLE evidence (id INTEGER); INSERT INTO evidence VALUES (1);');
+    db.close();
+  }
+  writeFileSync(graphFile, JSON.stringify([
+    { host: 'test-standby', path: 'critical.sqlite', tags: ['backup', 't1', 'sqlite'] },
+    { host: 'test-standby', path: 'registry.sqlite', tags: ['backup', 't2', 'sqlite'] },
+  ]));
+  const run = (command: string, event: string, tag: string) => spawnSync(
+    'bash', [SCRIPT, command, '--event', event], {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        HOME: root,
+        HQ_BACKUP_SRC: src,
+        HQ_BACKUP_GRAPH_FILE: graphFile,
+        HQ_BACKUP_LOCAL_MODE: '1',
+        HQ_BACKUP_STANDBY_ROOT: standby,
+        HQ_BACKUP_MIRROR: mirror,
+        HQ_BACKUP_WORK: work,
+        HQ_BACKUP_TAG: tag,
+      },
+    },
+  );
+
+  expect(run('t1', 't1', 'event-t1').status).toBe(0);
+  expect(run('t2', 't2', 'event-t2').status).toBe(0);
+  const daily = run('daily', 'daily', 'event-daily');
+  expect(daily.status, daily.stderr).toBe(0);
+  const ledger = readFileSync(join(work, 'LEDGER.tsv'), 'utf8').split('\n');
+  const dailyT2 = ledger.findIndex((line) => line.includes('\tdaily\tt2\tOK\t') && line.includes('event=daily'));
+  const dailyT1 = ledger.findIndex((line) => line.includes('\tdaily\tt1\t') && line.includes('event=daily'));
+  expect(dailyT2).toBeGreaterThan(0);
+  expect(dailyT1).toBeGreaterThan(dailyT2);
+  expect(ledger.some((line) => line.includes('\tt1\tOK\t') && line.includes('event=t1'))).toBe(true);
+  expect(ledger.some((line) => line.includes('\tt2\tOK\t') && line.includes('event=t2'))).toBe(true);
+
+  writeFileSync(join(src, 'registry.sqlite'), 'corrupt sqlite');
+  const failedDaily = run('daily', 'daily-fail', 'event-daily-fail');
+  expect(failedDaily.status).toBe(1);
+  const failedLedger = readFileSync(join(work, 'LEDGER.tsv'), 'utf8');
+  expect(failedLedger).toContain('\tdaily\tt2\tFAIL\t');
+  const failedEventRows = failedLedger.split('\n').filter((line) => line.includes('event=daily-fail'));
+  expect(failedEventRows).toHaveLength(1);
+  expect(failedEventRows[0]).toContain('\tdaily\tt2\tFAIL\t');
 });
 
 test('the mirror copies its t2 base once per t2 generation, shares no file with it, and a damaged working copy never replaces the last good mirror', () => {

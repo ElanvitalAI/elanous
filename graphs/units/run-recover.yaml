@@ -5,26 +5,32 @@
 #   needs-human  = 멈춘다(상한 · 진동 · 모름)
 #   failed       = 판단할 근거(런 결과)가 없다
 # ⛔ recover@1 과 다르다 — 그것은 «착지 거부 한 건»의 회수 유닛(pr-land-recovery · 호출자 9)이다.
-graph_id: run-recover
-version: 1
-entry_node: decide
-terminal_nodes: [rerun, repair, needs-human, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: run-recover
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+entry: decide
+terminal: [ rerun, repair, needs-human, failed ]
 unit:
-  inputs: [ask, context, prior]
-  outputs: [result, evidence]
-  exits: [rerun, repair, needs-human, failed]
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence ]
+  exits: [ rerun, repair, needs-human, failed ]
 nodes:
-  - node_id: decide
-    kind: agent
+  - id: decide
+    type: agent
     recipe: 'handler:run-recover-decide'
     max_visits: 1
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
-  - { node_id: rerun, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: repair, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ outcome, result, evidence ] }
+  - { id: rerun, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: repair, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: needs-human, type: hitl, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: failed, type: observe, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
 edges:
   - from: decide
     on: outcome
     map: { rerun: rerun, repair: repair, needs-human: needs-human, failed: failed }
-    fallback: [{ node: needs-human, requires: [] }]
+    fallback: [ { node: needs-human, requires: [] } ]

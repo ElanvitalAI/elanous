@@ -1,0 +1,17 @@
+schema: elan-sim-scene@1
+id: FED-HEALTH-1213-COUNCIL-CLIMB
+title: Five synthetic hourly meetings climb owner -> COS -> OP -> DIRECTOR with no second ladder
+agent: pipeline-council
+assumptions: { seed: 1, clock: "2026-12-13T08:07:00Z", llm: stub }
+tick_min: 60
+world:
+  meetings: 5
+  signal: assign_starvation
+expect:
+  - { tick: 1, kind: acted, row: open, count: 1 }
+  - { tick: 2, kind: acted, row: rx-step, count: 1 }
+  - { tick: 3, kind: acted, row: rx-step, count: 1 }
+  - { tick: 4, kind: acted, row: rx-step, count: 1 }
+  - { tick: 4, kind: acted, row: joint-p0, count: 1 }
+  - { tick: 5, kind: acted, row: no-second-ladder, count: 1 }
+  - { tick: 5, kind: acted, row: joint-p0, none: true }

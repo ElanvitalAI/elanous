@@ -1,4 +1,10 @@
-graph_id: autopsy-subscriber
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: autopsy-subscriber
+  version: 1.0.0
+  layer: flow
+  purpose: Autopsy subscriber
+cap: L3
 loop:
   title: Autopsy subscriber
   description: Subscribes to release.failed and release.expired events, runs attributeReleaseFailures, and records read-only attribution evidence without mutating state.
@@ -6,16 +12,14 @@ loop:
     events:
       - release.failed
       - release.expired
-version: 1
-entry_node: attribute
-terminal_nodes:
+entry: attribute
+terminal:
   - done
   - failed
 
 nodes:
-  - node_id: attribute
-    kind: observe
-    recipe: none
+  - id: attribute
+    type: observe
     max_visits: 1
     contract:
       inputs:
@@ -26,9 +30,8 @@ nodes:
       outputs:
         - attributions
 
-  - node_id: record
-    kind: observe
-    recipe: none
+  - id: record
+    type: observe
     max_visits: 1
     contract:
       inputs:
@@ -39,14 +42,12 @@ nodes:
         - ledgerPath
         - recordOnly
 
-  - node_id: done
-    kind: gate
-    recipe: none
+  - id: done
+    type: gate
     max_visits: 1
 
-  - node_id: failed
-    kind: observe
-    recipe: none
+  - id: failed
+    type: observe
     max_visits: 1
 
 edges:

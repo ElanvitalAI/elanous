@@ -1,7 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readlinkSync, readdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { cronMatches } from '../domains/cron-match.js';
+import { acquireLockSync } from '../storage/file-lock.js';
 import { resolveTimeZone } from '../time/time-zone.js';
+import { hqFenceDecision, readHqLease, type HqDeps } from './hq.js';
 
 export interface CliProcess { pid: number; ppid: number; ageSeconds: number; cpuSeconds: number; command: string }
 export interface OrphanCandidate { process: CliProcess; tree: CliProcess[]; periodMinutes: number }
@@ -184,4 +188,204 @@ export function bunVersion(pid: number, run: (binary: string, args: string[]) =>
   const bin = process.platform === 'linux' ? readlinkSync(`/proc/${pid}/exe`) : run('ps', ['-o', 'comm=', '-p', String(pid)]).trim();
   if (!/(?:^|\/)bun(?:$|\s)/.test(bin)) throw new Error(`PID ${pid} is not a Bun process`);
   return run(bin, ['--version']).trim();
+}
+
+export type ControlPlaneWriteKind = 'ledger-row' | 'merge' | 'queue-file';
+
+export interface ControlPlaneFenceState {
+  readonly latestGeneration: number;
+  readonly holder?: string;
+  readonly updatedAt?: string;
+}
+
+export type ControlPlaneFenceResult =
+  | {
+      readonly ok: true;
+      readonly kind: ControlPlaneWriteKind;
+      readonly generation: number;
+      readonly latestGeneration: number;
+    }
+  | {
+      readonly ok: false;
+      readonly kind: ControlPlaneWriteKind;
+      readonly generation: number | null;
+      readonly latestGeneration: number;
+      readonly reason: string;
+    };
+
+export interface ControlPlaneFenceInput {
+  readonly kind: ControlPlaneWriteKind;
+  readonly generation: number | null | undefined;
+  readonly stateRoot?: string;
+  readonly fencePath?: string;
+  readonly holder?: string;
+  readonly hqDeps?: HqDeps;
+  readonly now?: () => string;
+}
+
+export class ControlPlaneFenceError extends Error {
+  readonly result: Extract<ControlPlaneFenceResult, { ok: false }>;
+
+  constructor(result: Extract<ControlPlaneFenceResult, { ok: false }>) {
+    super(result.reason);
+    this.name = 'ControlPlaneFenceError';
+    this.result = result;
+  }
+}
+
+/** Durable control-plane fence state path under a state root. */
+export function controlPlaneFencePath(stateRoot: string): string {
+  return join(stateRoot, 'hq', 'control-plane-fence.json');
+}
+
+/** Read the persisted control-plane fence state; corrupt or empty files fail closed rather than resetting to 0. */
+export function readControlPlaneFence(fencePath: string): { ok: true; state: ControlPlaneFenceState | null } | { ok: false; reason: string } {
+  let raw: string;
+  try {
+    raw = readFileSync(fencePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, state: null };
+    return { ok: false, reason: `control-plane fence unreadable: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (!raw.trim()) return { ok: false, reason: 'control-plane fence state is empty' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: 'control-plane fence state is corrupt JSON' };
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return { ok: false, reason: 'control-plane fence state is not an object' };
+  }
+  const latestGeneration = (parsed as { latestGeneration?: unknown }).latestGeneration;
+  if (typeof latestGeneration !== 'number' || !Number.isSafeInteger(latestGeneration) || latestGeneration < 0) {
+    return { ok: false, reason: `control-plane fence state has invalid latestGeneration: ${String(latestGeneration)}` };
+  }
+  const holder = (parsed as { holder?: unknown }).holder;
+  const updatedAt = (parsed as { updatedAt?: unknown }).updatedAt;
+  return {
+    ok: true,
+    state: {
+      latestGeneration,
+      ...(typeof holder === 'string' && holder ? { holder } : {}),
+      ...(typeof updatedAt === 'string' && updatedAt ? { updatedAt } : {}),
+    },
+  };
+}
+
+/** Resolve the HQ lease generation for a control-plane write; explicit caller values are preserved so stale ones fail closed. */
+export function resolveWriteGeneration(hqDeps?: HqDeps, explicitGeneration?: number | null): number | null {
+  if (explicitGeneration !== undefined) return explicitGeneration;
+  if (!hqDeps) return null;
+  try {
+    const decision = hqFenceDecision('ledger-cli', hqDeps);
+    if (!decision.run || typeof decision.generation !== 'number' || !Number.isSafeInteger(decision.generation) || decision.generation <= 0) {
+      return null;
+    }
+    return decision.generation;
+  } catch {
+    return null;
+  }
+}
+
+function rejectControlPlaneWrite(
+  kind: ControlPlaneWriteKind,
+  generation: number | null,
+  latestGeneration: number,
+  reason: string,
+): ControlPlaneFenceResult {
+  return { ok: false, kind, generation, latestGeneration, reason };
+}
+
+/**
+ * Enforce HQ lease generation fencing on control-plane writes (`ledger-row`, `merge`, `queue-file`).
+ * Rejects missing/invalid generations, writes with a generation lower than the latest seen or active lease,
+ * and unreadable fence/lease state without mutating state.
+ */
+export function fenceControlPlaneWrite(input: ControlPlaneFenceInput): ControlPlaneFenceResult {
+  const path = input.fencePath ?? (input.stateRoot ? controlPlaneFencePath(input.stateRoot) : '');
+  const validGen = typeof input.generation === 'number' && Number.isSafeInteger(input.generation) && input.generation > 0;
+  const normalizedGen = validGen ? input.generation : null;
+  if (!path) {
+    return rejectControlPlaneWrite(input.kind, normalizedGen, 0, `control-plane ${input.kind} write rejected: missing fence path`);
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  const release = acquireLockSync(`${path}.lock`, { breakDeadHolder: true });
+  try {
+    const current = readControlPlaneFence(path);
+    if (!current.ok) {
+      return rejectControlPlaneWrite(input.kind, normalizedGen, 0, `control-plane ${input.kind} write rejected: ${current.reason}`);
+    }
+    let effectiveLatest = current.state?.latestGeneration ?? 0;
+    let leaseHolder = input.holder;
+    if (input.hqDeps) {
+      let leaseView: ReturnType<typeof readHqLease>;
+      try {
+        leaseView = readHqLease(input.hqDeps);
+      } catch (error) {
+        return rejectControlPlaneWrite(
+          input.kind,
+          normalizedGen,
+          effectiveLatest,
+          `control-plane ${input.kind} write rejected: lease unreadable (${error instanceof Error ? error.message : String(error)})`,
+        );
+      }
+      if (!leaseView.record || leaseView.expired || leaseView.record.renewedAt === 0
+        || !Number.isSafeInteger(leaseView.record.generation) || leaseView.record.generation <= 0) {
+        return rejectControlPlaneWrite(
+          input.kind,
+          normalizedGen,
+          effectiveLatest,
+          `control-plane ${input.kind} write rejected: no valid active HQ lease`,
+        );
+      }
+      if (leaseView.record.generation > effectiveLatest) {
+        effectiveLatest = leaseView.record.generation;
+      }
+      if (!leaseHolder) leaseHolder = leaseView.record.holder;
+    }
+    if (!validGen) {
+      return rejectControlPlaneWrite(
+        input.kind,
+        null,
+        effectiveLatest,
+        `control-plane ${input.kind} write rejected: missing or invalid HQ lease generation (${String(input.generation)})`,
+      );
+    }
+    if (input.generation < effectiveLatest) {
+      return rejectControlPlaneWrite(
+        input.kind,
+        input.generation,
+        effectiveLatest,
+        `control-plane ${input.kind} write rejected: stale generation ${input.generation} < latest ${effectiveLatest}`,
+      );
+    }
+    const prevLatest = current.state?.latestGeneration ?? 0;
+    const prevHolder = current.state?.holder;
+    if (input.generation > prevLatest || (leaseHolder && leaseHolder !== prevHolder)) {
+      const nextState: ControlPlaneFenceState = {
+        latestGeneration: input.generation,
+        ...(leaseHolder ? { holder: leaseHolder } : {}),
+        updatedAt: (input.now ?? (() => new Date().toISOString()))(),
+      };
+      const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify(nextState)}\n`);
+      renameSync(tmp, path);
+    }
+    return {
+      ok: true,
+      kind: input.kind,
+      generation: input.generation,
+      latestGeneration: input.generation,
+    };
+  } finally {
+    release();
+  }
+}
+
+/** Same as `fenceControlPlaneWrite`, throwing `ControlPlaneFenceError` when rejected. */
+export function assertControlPlaneWriteFenced(input: ControlPlaneFenceInput): Extract<ControlPlaneFenceResult, { ok: true }> {
+  const result = fenceControlPlaneWrite(input);
+  if (!result.ok) throw new ControlPlaneFenceError(result);
+  return result;
 }

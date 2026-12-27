@@ -2,8 +2,11 @@
 // not — 대표 09:53 a plain folder must work) · text reads · preview copies · check commands. No git command anywhere.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { finishPage } from '../design/page-kit/finish.js';
+import { brandPolicy, readBrandKit } from '../../apps/desktop/src/booth-studio/brand-kit.js';
+import { pageSource } from '../design/page-kit/lay.js';
 import { ignoredPath, unsafePath, type CopilotPolicy, type FolderSnapshot, type WorldFacts } from './goal.js';
 
 /** `> NUL` typed in a Unix-like shell on Windows leaves a real file called NUL (12-24, a class PC). It is never something the person asked for. */
@@ -54,7 +57,33 @@ export function folderWorld(workdir: string, policy: CopilotPolicy): WorldFacts 
 
 export function folderReadText(workdir: string, path: string, maxBytes: number): string | null {
   if (unsafePath(path)) return null;
-  try { return readFileSync(join(workdir, path)).subarray(0, maxBytes).toString('utf8'); } catch { return null; }
+  try {
+    const bytes = readFileSync(join(workdir, path));
+    // What the app laid into a kit page (sheet, pictures) comes before its words and would fill the whole share.
+    return /\.html?$/i.test(path) && bytes.length > maxBytes ? Buffer.from(pageSource(bytes.toString('utf8'))).subarray(0, maxBytes).toString('utf8') : bytes.subarray(0, maxBytes).toString('utf8');
+  } catch { return null; }
+}
+
+/** true = a file changed. A page without the kit's mark, or one already whole, is not touched. */
+export function folderFinishPages(workdir: string, paths: readonly string[]): boolean {
+  let changed = false;
+  // Only the explicitly selected folder's booth kit is consulted. A damaged or
+  // unreadable kit must not silently turn into a successful unbranded page.
+  let brand: ReturnType<typeof readBrandKit> | undefined;
+  try {
+    brand = readBrandKit(readFileSync(join(workdir, brandPolicy.projectFile), 'utf8'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  for (const path of paths) {
+    if (!/\.html?$/i.test(path) || unsafePath(path)) continue;
+    try {
+      const html = readFileSync(join(workdir, path), 'utf8');
+      const whole = finishPage(html, undefined, brand);
+      if (whole !== html) { writeFileSync(join(workdir, path), whole); changed = true; }
+    } catch { /* a file that cannot be read stays: the part's own checks speak about it */ }
+  }
+  return changed;
 }
 
 /** A copy under <stateRoot>/copilot/<run>/preview/ — the view opens the copy, so a later round never changes what an event showed. */
@@ -67,6 +96,21 @@ export function folderPreview(stateRoot: string, workdir: string, path: string, 
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(join(workdir, path), dest);
     return dest;
+  } catch { return null; }
+}
+
+const PICTURE: Readonly<Record<string, string>> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', avif: 'image/avif', ico: 'image/x-icon' };
+
+/** A picture that lies in the goal's folder, for a page made there that shows it (MADE-PAGE-SHOWS-OWN-PICTURES): the person's own photos were
+ *  there before the run, so no event names them. Pictures only, and only what really lies inside the folder after links are followed. */
+export function folderPicture(workdir: string, path: string, maxBytes: number): { bytes: Buffer; mime: string } | null {
+  const mime = PICTURE[path.split('.').at(-1)?.toLowerCase() ?? ''];
+  if (!mime || unsafePath(path)) return null;
+  try {
+    const file = realpathSync(join(workdir, path));
+    if (!file.startsWith(realpathSync(workdir) + sep) || PICTURE[file.split('.').at(-1)?.toLowerCase() ?? ''] !== mime) return null;
+    const s = statSync(file);
+    return s.isFile() && s.size <= maxBytes ? { bytes: readFileSync(file), mime } : null;
   } catch { return null; }
 }
 

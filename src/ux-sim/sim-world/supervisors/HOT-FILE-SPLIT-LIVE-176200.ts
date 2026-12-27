@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { diagnoseBottleneck } from '../../../cli/op-elan-bottleneck-doctor.js';
 import { judgeStageKpi as readJudgeKpi } from '../../../kit/bottleneck-doctor/judge-kpi.js';
@@ -72,6 +73,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return simWorldFailure(`Split module not re-exported from live.ts: ${unlinked.join(', ') || 'identity mismatch'}`);
     }
     recorder.event('live-structure-receipt', { lines, edges, splitModules: SPLIT_MODULES, cycles: 0 });
+
+    const root = join(import.meta.dir, '../../../..');
+    const suite = spawnSync('bun', ['test', 'src/kit/feature-overlap/hot-split.test.ts', 'src/kit/bottleneck-doctor/live.test.ts'],
+      { cwd: root, encoding: 'utf8', timeout: 120_000 });
+    const output = `${suite.stdout ?? ''}\n${suite.stderr ?? ''}`;
+    recorder.event('live-split-test-run', { status: suite.status, output });
+    if (suite.status !== 0) {
+      const details = output.split('\n').filter(line => /^(error:|Expected:|Received:|\(fail\))/.test(line)).join(' | ');
+      return simWorldFailure(`Expected hot-split and live doctor tests to pass; observed exit ${suite.status}: ${details || suite.error?.message || 'no test diagnostics'}`);
+    }
 
     const config = loadDoctor();
     const at = Date.now();

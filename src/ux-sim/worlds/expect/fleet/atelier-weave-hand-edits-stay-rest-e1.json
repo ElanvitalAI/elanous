@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ATELIER-WEAVE-HAND-EDITS-STAY-REST-E1": {
+      "expect": "green",
+      "reason": "An incompatible new take asks the person and preserves the hand-edited cut when they decline.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

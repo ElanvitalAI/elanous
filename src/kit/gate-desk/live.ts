@@ -3,17 +3,21 @@ import type { MainReceiptFields } from '../../land-graph/receipt-rules.js';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 import { spawnDeskRunner, processBorn, processIdentity } from './runner.js';
 import { receiptProbePolicy, spotReceiptRoom } from '../host-readiness/receipt-roundtrip.js';
-import { answeredByCheapCheck, cheapResult, cheapScript, cheapUnmeasured, noteWideCheck, testJob } from './cheap-check.js';
+import { answeredByCheapCheck, cheapResult, cheapScript, cheapUnmeasured, noteWideCheck, coverageRepair, testJob } from './cheap-check.js';
 import { goalOfPr, redTestOf } from './main-repair-proof.js';
 // kit/gate-desk live — the desk's IO: the kinds file, the guardian's room, the detached runner, and the executors
 // (pregate-light · e4-evidence · sim-scene). Every heavy run goes to a remote host the desk picked from the guardian's room
 // (gate-remote checkout · isolated test universe) — the HQ host only pushes the commit and reads the result (no local tests).
 import { reportTests } from '../../land-graph/train/known-tests.js';
+import { reportBrokenMain } from '../../land-graph/train/parse-before-land.js';
 import { judgeFleet } from './judge-fleet.js';
 import { greenPregateSteps, loadReceiptDeltaPolicy, type PregateDeltaLink } from '../../cli/receipt-delta.js';
+export type { PregateDeltaLink } from '../../cli/receipt-delta.js';
 import { selectPregateDelta } from '../../cli/receipt-cli.js';
 import type { SpawnSyncReturns } from 'node:child_process';
 import { launchRemote, markCollected, pollRemote, runStates, type Pending, type RemoteHandle } from './detached.js';
+import { loadPregateStepCheckpoints, parseStepCheckpointsFromStdout, savePregateStepCheckpoints, STEP_CHECKPOINT_PREFIX, type PregateStep, type PregateStepCheckpoint } from './pregate-step-checkpoints.js';
+export { loadPregateStepCheckpoints, parseStepCheckpointsFromStdout, savePregateStepCheckpoints, type PregateStepCheckpoint };
 import { spotSignalOf } from './gone-host.js';
 import { risks } from '../compute-grant/spot-risk.js';
 import { gatewayHost, hqGateway } from '../compute-grant/spot-hq.js';
@@ -21,18 +25,24 @@ import { acceptPullReceipt, readPullReceipt, removePullEnvelope as revokeEnvelop
 import type { GateRemoteRunner } from '../../self-implement/gate-remote.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { eventsSince } from './events-since.js';
 import { hostname, cpus, loadavg } from 'node:os';
 import { debug } from '../../debug/log.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { compareFailures } from './failure-compare.js';
+import { besideBudgetSec, besideSelection, lightTimedOut, TESTS_BESIDE_JS } from './tests-beside.js';
+import { ratchetTimeoutEvidence, RATCHET_TIMEOUT_JS, twoHostRatchetTimeout } from './ratchet-timeout.js';
+import { observeJobQueue } from './queue-observation.js';
 import { loadAlwaysRatchetPatterns } from '../../../scripts/ratchets/always-ratchets.js';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { gateTestBaseline } from '../../../scripts/lib/gate-test-env.js';
+import { classifyGateEnvDeficit } from '../../self-implement/gate-env-retry.js';
 import { spawnElanous, spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { makeJobScratch, removeJobScratch } from '../hand-workspace/index.js';
-import { findSameHeadPregateReceipt, freshPregateReceiptIndex, pregateLaneDir, writePregateReceipt, type indexPregateReceiptDirs, type PregateLane } from '../receipt/index.js';
+import { findSameHeadPregateReceipt, freshPregateReceiptIndex, listPregateReceiptDirs, readPregateReceipt, pregateLaneDir, writePregateReceipt, type indexPregateReceiptDirs, type PregateLane } from '../receipt/index.js';
 import { dispatchClaim, dispatchLaneRoom, interruptAttempt, dispatchOnce, fileDeskStore, finish, isInfraOutcome, jobKindOutcomes, GATE_DESK_ACTOR, JOB_KIND_ZERO_SUCCESS, answerAskFromReceipt, answeredBySameHead, cancel, cancelStaleHeadJobs, heldWaitsWhy, launchZeroIncidents, matchesHostTags, nextLaunchZero, parseJobKinds, remoteInstallPwa, requeueBusy, stepWasKilled, submit, type SameHeadReceipt, type DeskStore, type LaunchZeroState, type RepeatedWhy, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost, type PrHeadFacts } from './index.js';
 export { stepWasKilled };
-import { decideCapacity, latestRoom, leasedRoom, parseCapacityPolicy, parseCapLedger, planScale, unanswered, type CapacityDecision, type CapacityPolicy, type CapRow, type LeaseCandidate, type ScalePlan, type ScaleState } from './capacity.js';
+import { decideCapacity, latestRoom, leasedRoom, parseCapacityPolicy, parseCapLedger, planScale, unanswered, type CapacityDecision, type CapacityInput, type CapacityPorts, type CapacityPolicy, type CapRow, type LeaseCandidate, type ScalePlan, type ScaleState } from './capacity.js';
 
 import { fileAgentMemory, readJsonl, type AgentCase } from '../../loop-agent/memory.js';
 import { appendJournal, readJournal } from '../../loop-agent/journal.js';
@@ -66,6 +76,7 @@ import { loadTscRadiusPolicy } from '../tsc-radius/live.js';
 import { effectiveReserveGb } from '../tsc-radius/slot-ledger.js';
 import { hostRoom, type LaneHost } from '../stage-slots/index.js';
 import { KNOB, resolveKnob, type KnobCarrier } from '../resource-facts/cap-knobs.js';
+import { passRoom } from './pass-work.js';
 export { deskRoot } from './paths.js';
 export const liveDeskStore = (stateRoot: string): DeskStore => fileDeskStore(deskRoot(stateRoot));
 
@@ -115,6 +126,8 @@ import type { GateRemoteSettings } from '../../self-implement/gate-remote.js';
 import { deskHostSlots } from './host-slots.js';
 import { capabilityView, measuredTags } from '../host-readiness/capability.js';
 import { toolMissingWhy } from '../../ux-sim/sim-world/scene-tools.js';
+import { NO_BRAIN_ROAD } from '../../land-graph/smart-merge/head-move-receipt.js';
+import { readLargeJson } from '../large-json.js';
 
 function remoteSlotCap(settings: GateRemoteSettings, stateRoot: string, host: string) {
   return deskHostSlots(settings, Date.now(), liveDeskStore(stateRoot)).capOf(host);
@@ -234,7 +247,7 @@ export function liveRoom(lane: string, nowMs = Date.now(), stateRoot?: string, s
     const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
     const facts = inputs?.facts ?? rf.resourceFacts({ now: new Date(nowMs), fresh: true }).hosts;
     const { capOf, factOf } = deskHostSlots(settings, nowMs, store ?? liveDeskStore(stateRoot ?? effectiveStateRoot()), facts);
-    const base = laneRoomByHost(laneHosts, headroom, overloadLine, capOf, factOf, lane === 'pregate' ? store : undefined, skipped, lane);
+    const base = passRoom(laneRoomByHost(laneHosts, headroom, overloadLine, capOf, factOf, lane === 'pregate' ? store : undefined, skipped, lane));
     // GATE-DESK 2b: active hosts the guardian leased for this lane (room row) that the stage-slots room does not list yet
     const known = new Set(laneHosts.map((h) => h.host));
     const leased = leasedRoom(latestRoom(readCapRows(capacityLedgerPath(stateRoot ?? effectiveStateRoot()))), lane, known)
@@ -254,6 +267,14 @@ function readLiveTestSlots(nowMs: number, stateRoot: string): { cap: number; hos
   } catch { return null; }
 }
 
+/** A pull result is durable at HQ even when the worker has since disappeared. */
+function completedPullResult(stateRoot: string, job: Job): boolean {
+  if (!job.remoteRun || (job.remoteRun.transport !== 'pull' && job.remoteRun.transport !== 'gateway')) return false;
+  const receipt = readPullReceipt(stateRoot, job.remoteRun.id);
+  return !!receipt && receipt.jobKey === job.key && receipt.attempt === job.attempt
+    && receipt.host === job.host && receipt.head === job.params.head;
+}
+
 export function interruptSpotJobs(stateRoot: string, host: string, nowMs: number) {
   const store = liveDeskStore(stateRoot);
   const runnerHost = hostname();
@@ -261,6 +282,7 @@ export function interruptSpotJobs(stateRoot: string, host: string, nowMs: number
     if (job.status !== 'running' || job.host !== host) continue;
     interruptAttempt(store, job, {
       nowMs, runnerHost, alive: pid => pidAliveHere(pid, runnerHost), processBorn,
+      completedRemote: current => completedPullResult(stateRoot, current),
       kill: pid => { if (pid !== process.pid) process.kill(pid, 'SIGTERM'); },
       revoke: current => { if (current.remoteRun) revokeEnvelope(stateRoot, current.remoteRun.id); },
     });
@@ -275,6 +297,7 @@ export function liveDispatchRoom(stateRoot: string, nowMs: number, store?: DeskS
   const closed = new Map<string, Record<string, string>>();
   return {
     spotSignal: (host: string) => spotSignalOf(stateRoot, host),
+    completedRemote: (job: Job) => completedPullResult(stateRoot, job),
     revoke: (job: Job) => { if (job.remoteRun) revokeEnvelope(stateRoot, job.remoteRun.id); },
     place: (request: Parameters<typeof place>[0]) => {
       const skipped = { ...closed.get(request.purpose), ...request.skipped };
@@ -299,30 +322,7 @@ export function liveDispatchRoom(stateRoot: string, nowMs: number, store?: DeskS
   };
 }
 
-/**
- * The end of an append-only event file, back to the first row stamped an hour before `sinceMs`. Rows are not in the order of their stamps:
- * several processes append, and a pass stamps its rows with the time it began. The hour is what a late row may lag: every writer stamps in
- * the process that appends, and a desk pass is killed at 120 s (graphs/triggers/recipes.yaml gate-desk-dispatch, gate-desk-agent-tick
- * timeout_ms). Measured 12-23 over the live file, 606,512 rows: the latest one lagged 614 s.
- * 12-23: every desk pass read and parsed all 276 MB of it twice to see the last few minutes.
- */
-export function eventsSince(path: string, sinceMs: number, step = 1 << 20): string {
-  const settled = sinceMs - 3_600_000; // 출처: src/kit/gate-desk/live.ts eventsSince — an hour, far over the longest pass
-  const fd = openSync(path, 'r');
-  try {
-    const size = statSync(path).size;
-    for (let take = Math.min(size, step); ; take = Math.min(size, take * 2)) {
-      const buf = Buffer.alloc(take);
-      let got = 0;
-      while (got < take) { const n = readSync(fd, buf, got, take - got, size - take + got); if (!n) break; got += n; }
-      const cut = take === size ? 0 : buf.indexOf(10) + 1; // the first row of a cut is a part of one, and the cut may split a letter
-      const text = buf.toString('utf8', cut, got);
-      if (take === size) return text;
-      if (!cut) continue; // one row longer than the cut
-      try { if (Date.parse((JSON.parse(text.slice(0, text.indexOf('\n'))) as { at: string }).at) < settled) return text; } catch { /* a torn row says nothing: read further back */ }
-    }
-  } finally { closeSync(fd); }
-}
+export { eventsSince };
 
 /** STAGE-SLOTS-BY-PRESSURE (`test` stage): emit one `test` signal row per desk pass (fail-open). */
 export function recordTestStageSignal(store: DeskStore, report: DispatchReport, stateRoot: string, nowMs: number, capOverride: number | null): boolean {
@@ -512,10 +512,13 @@ function dispatchPass(stateRoot: string, nowMs: number, boundary: Parameters<typ
   const sameHead = (boundary?.sameHead ?? liveSameHeadGreen)(); // one per pass: it holds the list of the receipt folder
   // Read the current base once per pass; unreadable base cannot authorize reuse.
   const main = (require('../../git-fs/smart-run.js') as typeof import('../../git-fs/smart-run.js')).gitAt(repoRoot())(['rev-parse', 'origin/main']);
+  const routing = require('./scene-tool-routing.js') as typeof import('./scene-tool-routing.js');
+  const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
   const report: DispatchReport = { ...(leavingAsk ? { leavingAsk } : {}), ...dispatchOnce(store, kinds, {
     detachedRunner: true, runnerIdentity: processIdentity, processBorn, loadPerCore: () => loadavg()[0] / cpus().length,
     rosterRoot: stateRoot, passStartedMs: startedMs,
     nowMs, runnerHost: hostname(), observeHost: observeHostLive, held,
+    sceneTools: routing.headSceneTools(routing.headRepo(repoRoot(), HQ_REPO_DIR)),
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     kill: (pid) => { process.kill(pid, 'SIGTERM'); },
     ...capacity,
@@ -530,8 +533,11 @@ function dispatchPass(stateRoot: string, nowMs: number, boundary: Parameters<typ
   }) };
   // DESK-PASS-ENDS-IN-TIME: the report first. What follows reads the whole ledger, and a pass stopped there still leaves its report.
   mkdirSync(deskRoot(stateRoot), { recursive: true });
+  observeJobQueue(stateRoot, store.root, readFileSync(jobKindsPath(), 'utf8'), nowMs);
   const tmp = join(deskRoot(stateRoot), `last-dispatch.json.${process.pid}.tmp`);
   writeFileSync(tmp, JSON.stringify(report)); renameSync(tmp, join(deskRoot(stateRoot), 'last-dispatch.json'));
+  (require('../watchdog-plane/index.js') as typeof import('../watchdog-plane/index.js'))
+    .recordCoreLoopBeatSafe('gate-desk', { stateRoot, at: new Date(nowMs), saw: report.launched.length });
   recordLaunchZero(store, report, stateRoot, kinds.desk.launchZeroTicksMax);
   recordKindStandstill(store, kinds, report, stateRoot, nowMs, held);
   // Also after a long pass: without this row the guardian reads «no signal» and plans spots for no waiting check (12-23: three rows in 80 minutes).
@@ -579,7 +585,13 @@ function recordKindStandstill(store: DeskStore, kinds: JobKinds, report: Dispatc
             starts.set(e.kind, Math.max(starts.get(e.kind) ?? 0, at));
         } catch { /* ignore torn rows */ }
       }
-      const waiting = store.open().filter(j => j.status === 'queued' && !held(j));
+      const open = store.open();
+      for (const j of open) {
+        if (j.status !== 'running' || !j.startedAt) continue;
+        const at = Date.parse(j.startedAt);
+        if (Number.isFinite(at) && at <= nowMs) starts.set(j.kind, Math.max(starts.get(j.kind) ?? 0, at));
+      }
+      const waiting = open.filter(j => j.status === 'queued' && !held(j));
       const names = new Set([...waiting.map(j => j.kind), ...cases.filter(c => c.state !== 'resolved').map(c => c.key.slice(prefix.length))]);
       for (const kind of names) {
         const key = prefix + kind, row = cases.find(c => c.key === key), start = starts.get(kind) ?? 0;
@@ -817,7 +829,14 @@ function execE4(job: Job, stateRoot: string, timeoutMs: number, bin?: string): E
 const shq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 /** sim-scene: runNamedScene (every seed · build must carry #pr@head) with each seed run on the job's remote host at the
  *  build commit; the summary comes back to the local sim-evidence root so the judge reads it like before. */
-function execScene(job: Job, stateRoot: string, timeoutMs: number, publish: Array<() => void>): ExecOutcome {
+export interface SceneExecutionDevices {
+  readonly repo: string;
+  readonly runRoot: string;
+  readonly policy: import('../requirement-judge/sim-evidence-policy.js').SimEvidencePolicy;
+  readonly runRemote: typeof import('../../self-implement/gate-remote.js').runOnRemote;
+}
+
+function execScene(job: Job, stateRoot: string, timeoutMs: number, publish: Array<() => void>, devices?: SceneExecutionDevices): ExecOutcome {
   const { world, scene, pr, head } = job.params;
   if (!world || !scene || !pr || !head || !job.host) return { rc: null, why: 'params world · scene · pr · head and a host required', failed: true };
   const se = require('../requirement-judge/sim-evidence.js') as typeof import('../requirement-judge/sim-evidence.js');
@@ -827,13 +846,14 @@ function execScene(job: Job, stateRoot: string, timeoutMs: number, publish: Arra
   const { installedBuildSha } = require('../../fed-observe/sources-live.js') as typeof import('../../fed-observe/sources-live.js');
   const { gitAt } = require('../../git-fs/smart-run.js') as typeof import('../../git-fs/smart-run.js');
   const { getUserConfig } = require('../../user-config/reader.js') as typeof import('../../user-config/reader.js');
-  const policy = se.loadSimEvidencePolicy();
-  const runRoot = se.simEvidenceRunRoot(policy);
-  const git = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
+  const policy = devices?.policy ?? se.loadSimEvidencePolicy();
+  const runRoot = devices?.runRoot ?? se.simEvidenceRunRoot(policy);
+  const repo = devices?.repo ?? HQ_REPO_DIR;
+  const git = gitAt(repo, { timeoutMs: 60_000 });
   const scoped = !!job.params.version && !!job.params.cell;
   if (scoped && !/^[a-f0-9]{40}$/u.test(head)) return { rc: null, why: 'scoped sim requires a full head', failed: true };
   const buildSha = scoped ? head : installedBuildSha(repoRoot());
-  const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
+  const settings = (() => { try { return gr.resolveGateRemoteSettings(devices ? undefined : getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
   const deadline = Date.now() + timeoutMs;
   const installPwa = remoteInstallPwa(loadJobKinds(), job.kind); // DESK-SCENE-INSTALL-PWA
   // E4-SCENE-DESKTOP-DEPS: the packages this scene declares, read at the build on the first run — after fetchHead brought a PR head in
@@ -867,9 +887,10 @@ function execScene(job: Job, stateRoot: string, timeoutMs: number, publish: Arra
       const { queueWork } = require('../compute-grant/spot-work.js') as typeof import('../compute-grant/spot-work.js');
       const setup = ['set -e', 'bun install --frozen-lockfile', ...(installPwa ? ['(cd apps/pwa && bun install)'] : []),
         'W=$(mktemp -d)', `trap 'rm -rf "$W"' EXIT`, 'infra() { exit 1; }', ...installPackages.map(sp.scenePackageInstallLine)];
-      const queued = queueWork({ host: job.host!, repo: HQ_REPO_DIR, kind: 'judge', head: buildSha ?? undefined, budget: left,
+      const queued = devices ? null : queueWork({ host: job.host!, repo, kind: 'judge', head: buildSha ?? undefined, budget: left,
         steps: [{ argv: ['sh', '-c', setup.join('\n')] }, { argv: ['sh', '-c', script] }] });
-      const o = queued?.waitSync() ?? gr.runOnRemote({ repo: HQ_REPO_DIR, host: job.host!, mirror: settings.mirror, commit: buildSha ?? undefined, argv: ['sh', '-c', script], hostCap: remoteSlotCap(settings, stateRoot, job.host!), timeoutMs: left, installPwa, ...(installPackages.length ? { installPackages } : {}) });
+      const o = queued?.waitSync() ?? (devices ? devices.runRemote({ repo, host: job.host!, mirror: settings.mirror, commit: buildSha ?? undefined, argv: ['sh', '-c', script], hostCap: remoteSlotCap(settings, stateRoot, job.host!), timeoutMs: left, installPwa, ...(installPackages.length ? { installPackages } : {}) })
+        : gr.runOnRemote({ repo: HQ_REPO_DIR, host: job.host!, mirror: settings.mirror, commit: buildSha ?? undefined, argv: ['sh', '-c', script], hostCap: remoteSlotCap(settings, stateRoot, job.host!), timeoutMs: left, installPwa, ...(installPackages.length ? { installPackages } : {}) }));
       if (o.kind === 'busy') { busy = `host ${job.host} busy (${o.occupied ?? '?'} slots)`; return { rc: 98, out: busy }; }
       if (o.kind === 'infra') {
         transport = `infra ${o.reason}${o.stage ? ` @${o.stage}` : ''}`;
@@ -1004,6 +1025,8 @@ export interface PregateLightDeps {
   readonly now?: () => number;
   /** TRAIN-RATCHET-BEFORE-BOARD: the ratchet step · undefined = graphs/policies/pregate-light.yaml · null = none */
   readonly ratchet?: PregateRatchet | null;
+  /** Optional policy file for an isolated desk. */
+  readonly pregatePolicyPath?: string;
   delta?(pr: number, head: string): PregateDeltaLink | null;
   /** RECEIPT-WRITE-IDENTITY: the identity fields the receipt records for this head (kit/receipt/write-identity pregateIdentityFields ·
    *  measured at HQ by the one identity door) · undefined = none (the switch is off, or a test without git). */
@@ -1011,14 +1034,7 @@ export interface PregateLightDeps {
   /** RECEIPT-WRITE-IDENTITY: put one `pregate` row for the written lane into the receipt ledger (fail-open · a note for the job receipt). */
   ledgerRow?(laneDir: string): string | undefined;
   readonly hostMemAvailGb?: number;
-}
-
-interface PregateStep {
-  readonly name: string;
-  readonly exit: number;
-  readonly signal?: string;
-  readonly sec?: number;
-  readonly timedOut?: boolean;
+  readonly hostKind?: (host: string) => 'spot' | 'fixed' | undefined;
 }
 
 interface RemotePregatePayload extends Partial<Omit<MainReceiptFields, 'pr' | 'head'>> {
@@ -1031,12 +1047,15 @@ interface RemotePregatePayload extends Partial<Omit<MainReceiptFields, 'pr' | 'h
   readonly steps?: readonly PregateStep[];
   readonly notMeasured?: readonly string[];
   readonly focusedRaw?: string;
+  readonly focusedJunit?: string;
   readonly failureTail?: string;
   readonly changedTscRaw?: string;
   readonly failure?: string | null;
   readonly focusedBaseline?: unknown;
   readonly ratchetBaseline?: unknown;
   readonly baselineFocusedRaw?: unknown;
+  /** Why the tests that import the changed files could not be chosen; the other tests ran. */
+  readonly neighborsNotChosen?: unknown;
 }
 
 /**
@@ -1055,6 +1074,10 @@ const changedTscRawSignal = (raw: string): string | undefined =>
 /** GATE-HOST-TOOLCHAIN-PARITY: detect missing or unreadable spawned binary (node, ffmpeg, etc.) so a host toolchain gap is infra, never RED. */
 export function missingToolWhy(raw: string): string | null {
   if (!raw) return null;
+  const executable = /(?:^|\n)(?:error:\s*)?Executable not found in \$PATH:\s*["']?([A-Za-z0-9_.-]+)/iu.exec(raw);
+  if (executable) return `missing tool ${executable[1]} (Executable not found)`;
+  const module = /(?:^|\n)(?:error:|Error:)\s*Cannot find module ['"]((?:@[^/'"\s]+\/)?[^./'"\s][^'"\s]*)['"]/u.exec(raw);
+  if (module) return `missing tool module ${module[1]} (Cannot find module)`;
   let m = /\/usr\/bin\/env:\s*['"]?([A-Za-z0-9_.-]+)['"]?:\s*No such file or directory/u.exec(raw);
   if (m) return `missing tool ${m[1]} (env: No such file or directory)`;
   m = /\b(?:spawn|posix_spawn)(?:Sync)?\s+['"]?([A-Za-z0-9_.-]+)['"]?[^\n]*\bENOENT\b/u.exec(raw)
@@ -1080,6 +1103,8 @@ function stepUnmeasuredWhy(
   if (step.name === 'changed-tsc') {
     const raw = changedTscRaw ?? '';
     if (/\berror TS\d+/u.test(raw)) return null;
+    if (step.exit === 124) return 'changed-tsc timeout (exit 124)';
+    if (/\btimed out\b/iu.test(raw)) return 'changed-tsc timeout (timed out)';
     // pr.pregate-infra-red: only concrete host diagnostics from the sole failed
     // compiler step qualify. A timeout mentioned in a test or TS error stays RED.
     if (/^(?:error: |Error: )?(?:ENOSPC: no space left on device\b|[^\n]*: No space left on device$)/imu.test(raw))
@@ -1087,7 +1112,7 @@ function stepUnmeasuredWhy(
     if (/^ssh: connect to host \S+ port \d+: (?:No route to host|Connection timed out|Connection refused|Network is unreachable)\s*$/mu.test(raw))
       return 'changed-tsc SSH connection failed';
     const toolWhy = missingToolWhy(raw);
-    if (toolWhy) return `changed-tsc ${toolWhy}`;
+    if (toolWhy && !toolWhy.startsWith('missing tool module ')) return `changed-tsc ${toolWhy}`;
     // ci-typecheck-changed can survive its compiler. Match its final execution failure,
     // excluding a failed fast compiler followed by a successful fallback.
     const rawSignal = changedTscRawSignal(raw);
@@ -1102,14 +1127,19 @@ function stepUnmeasuredWhy(
   }
   if (step.name === 'focused') {
     const toolWhy = missingToolWhy(outputRaw ?? '');
+    if (toolWhy?.startsWith('missing tool module ')) return null;
     if (toolWhy) return `focused ${toolWhy}`;
     if (hasNamedFailedTest(outputRaw ?? '')) return null;
+    if (step.exit === 124) return 'focused timeout';
     if (stepWasKilled(step)) return `focused runner killed (${step.signal ?? `exit ${step.exit}`}) — output cut`;
   }
   if (step.name === 'ratchet') {
     const toolWhy = missingToolWhy(outputRaw ?? '');
-    if (toolWhy) return `ratchet ${toolWhy}`;
+    if (toolWhy && !toolWhy.startsWith('missing tool module ')) return `ratchet ${toolWhy}`;
+    const timeoutTests = Array.isArray(step.timeoutTests) && step.timeoutTests.length && step.timeoutTests.every(t => typeof t === 'string') ? step.timeoutTests : ratchetTimeoutEvidence(outputRaw ?? '');
+    if (timeoutTests.length) return `ratchet test timed out: ${timeoutTests.join(', ')}`;
     if (hasNamedFailedTest(outputRaw ?? '')) return null;
+    if (step.exit === 124) return 'ratchet timeout';
     // A rounded duration can also be an assertion just before the cap (#46939).
     if (step.timedOut === true) return `ratchet runner timed out after ${step.sec ?? '?'}s — output cut`;
     if (stepWasKilled(step)) return `ratchet runner killed (${step.signal ?? `exit ${step.exit}`}) after ${step.sec ?? '?'}s${ratchetTimeoutSec !== null ? ` (cap ${ratchetTimeoutSec}s)` : ''} — output cut`;
@@ -1192,7 +1222,7 @@ const testRun = (args, files, options) => {
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(), 'pregate-junit-'));
   try {
     const out = join(dir, 'junit.xml');
-    const r = spawnSync('bun', [...args, '--reporter=junit', '--reporter-outfile=' + out, ...files], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options });
+    const r = spawnSync('bun', [...args, '--reporter=junit', '--reporter-outfile=' + out, ...files], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options, env: { ...process.env, ...(options?.env || {}), ...gateBaselineEnv } });
     return Object.assign(r, { files, log: (r.stdout || '') + (r.stderr || ''), junit: fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : null });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 };
@@ -1299,22 +1329,36 @@ const REQUIRED_SCENES_JS = String.raw`const findRequiredScenes = range => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 };`;
 
-export function buildPregateLightScript(ratchet: PregateRatchet | null = null, delta: PregateDeltaLink | null = null, notMeasured: readonly string[] = []): string {
+export function buildPregateLightScript(ratchet: PregateRatchet | null = null, delta: PregateDeltaLink | null = null, notMeasured: readonly string[] = [], stepCheckpoints: readonly PregateStepCheckpoint[] = []): string {
   if (notMeasured.includes('ratchet')) ratchet = null;
+  const maxAffected = (parseYaml(readFileSync(pregateLightPolicyPath(), 'utf8')) as { max_affected_tests?: unknown }).max_affected_tests;
   return [
     "const { spawnSync } = require('node:child_process');",
+    "const { createHash } = require('node:crypto');",
     "const { existsSync } = require('node:fs');",
     "const { basename, dirname, join } = require('node:path');",
-    "const run = (cmd, args, env) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env });",
+    `const gateBaselineEnv = ${JSON.stringify(gateTestBaseline(process.env))};`,
+    "const run = (cmd, args, env, timeout) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...(env || {}), ...gateBaselineEnv }, ...(timeout ? { timeout } : {}) });",
     "const head = run('git', ['rev-parse', 'HEAD']).stdout.trim();",
     "const main = run('git', ['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}']);",
-    "let base = main.status === 0 ? run('git', ['merge-base', head, main.stdout.trim()]).stdout.trim() : '';",
+    "const mainShaStr = main.status === 0 ? main.stdout.trim() : '';",
+    "let base = mainShaStr ? run('git', ['merge-base', head, mainShaStr]).stdout.trim() : '';",
     "if (!base || base === head) base = run('git', ['rev-parse', 'HEAD~1']).stdout.trim();",
     `const notMeasured = ${JSON.stringify(notMeasured)};`,
     `const tailLimit = ${failureTailLimit()};`,
+    `const savedCheckpoints = new Map(${JSON.stringify(stepCheckpoints.map(c => [c.name, c]))});`,
+    "const stepInputHash = (obj) => createHash('sha256').update(JSON.stringify(obj)).digest('hex');",
+    "const reusableCheckpoint = (name, inputHash) => {",
+    "  const cp = savedCheckpoints.get(name);",
+    "  if (!cp || cp.inputHash !== inputHash || !cp.step || cp.step.name !== name || typeof cp.step.exit !== 'number') return null;",
+    "  if (cp.step.exit !== 0 || cp.step.signal || cp.step.timedOut) return null;",
+    "  return cp;",
+    "};",
+    `const emitStepCheckpoint = (cp) => { if (cp && cp.step && !cp.step.signal && !cp.step.timedOut) console.log(${JSON.stringify(STEP_CHECKPOINT_PREFIX)} + JSON.stringify(cp)); };`,
     "const outputTail = r => ((r.stdout || '') + (r.stderr || '')).slice(-tailLimit);",
     `const baselineTimeoutMs = ${baselineTimeoutMs()};`,
     FOCUSED_BASELINE_JS,
+    RATCHET_TIMEOUT_JS,
     "const range = base ? `${base}..${head}` : 'HEAD~1..HEAD';",
     // Resolve the whole PR before delta can return. Preserve deleted rename sources and NUL delimiters.
     REQUIRED_SCENES_JS,
@@ -1345,24 +1389,56 @@ catch (error) {
     "  return true;",
     "};",
     PUBLIC_IMPORTS_JS,
+    // Both full and receipt-delta checks must select the same tests beside the change. A landed PR's receipt proves its own tests only (landed_not_measured).
+    TESTS_BESIDE_JS,
+    `const besideMs = ${besideBudgetSec() * 1000}, landedOnly = ${notMeasured.includes('ratchet')};`,
     ...deltaPregateScript(delta),
+    // Discover neighbors on the same main-merged tree that runs them.
+    "const focusedMerged = onMainMerge();",
     "const files = (run('git', ['diff', '--name-only', range]).stdout || '').split('\\n').map(s => s.trim()).filter(Boolean);",
+
     "const outputs = {};",
     "const steps = [];",
-    "const diffChk = run('git', ['diff', '--check', range]);",
-    "steps.push({ name: 'diff-check', exit: diffChk.status ?? 1 });",
-    "outputs['diff-check'] = outputTail(diffChk);",
+    "const diffInputHash = stepInputHash({ step: 'diff-check', head, base, range });",
+    "const savedDiff = reusableCheckpoint('diff-check', diffInputHash);",
+    "if (savedDiff) {",
+    "  steps.push(savedDiff.step);",
+    "  outputs['diff-check'] = savedDiff.output || '';",
+    "} else {",
+    "  const diffChk = run('git', ['diff', '--check', range]);",
+    "  const diffStep = { name: 'diff-check', exit: diffChk.status ?? 1, ...(diffChk.signal ? { signal: diffChk.signal } : {}) };",
+    "  steps.push(diffStep);",
+    "  outputs['diff-check'] = outputTail(diffChk);",
+    "  if (!diffChk.error && !diffChk.signal) emitStepCheckpoint({ name: 'diff-check', inputHash: diffInputHash, step: diffStep, output: outputs['diff-check'] });",
+    "}",
     "const isCode = f => /\\.(ts|tsx|js|mjs|cjs)$/u.test(f) && !/^(docs|evidence|graphs)\\//u.test(f);",
     "const codeFiles = files.filter(isCode);",
     "const grade = codeFiles.length === 0 ? 'L0' : 'L2';",
-    "const focusedSet = new Set(requiredScenes);",
-    "for (const f of codeFiles) {",
-    "  if (/\\.test\\.[cm]?[jt]sx?$/u.test(f) && existsSync(f)) { focusedSet.add(f); continue; }",
-    "  const stem = f.replace(/\\.[cm]?[jt]sx?$/u, '');",
-    "  for (const cand of [`${stem}.test.ts`, `${stem}.test.tsx`, `${stem}.sim.test.ts`, `${stem}.sim.test.tsx`, join(dirname(f), `${basename(dirname(f))}.test.ts`)]) {",
-    "    if (existsSync(cand)) focusedSet.add(cand);",
-    "  }",
-    "}",
+    "const focusedSet = new Set(requiredScenes || []);",
+    "for (const f of ownTests(codeFiles)) focusedSet.add(f);",
+    // LIGHT-CHECK-RUNS-FROM-THE-INSTALL (12-25 17:15: an installed app has no seat-state/, and every light check ended before it began): the manual
+    // lane's resolver is read in the checkout under test. These tests come on top of the others: when they cannot be chosen the receipt says so and
+    // the rest of the check runs.
+    `const affectedLimit = ${Number.isSafeInteger(maxAffected) && (maxAffected as number) > 0 ? maxAffected as number : 0};`,
+    String.raw`let neighborsNotChosen, chosen = [];
+if (grade === 'L2') {
+ try {
+  if (!affectedLimit) throw new Error('pregate-light policy: positive max_affected_tests required');
+  const lane = require('node:fs').readFileSync('seat-state/RES/tools/pregate.py', 'utf8');
+  const part = ['ts_code_string_spans', 'ts_import_specifiers', '_relative_import_targets', 'resolve_import_candidates', 'resolve_import_in', 'import_neighbor_tests', 'import_neighbor_tests_direct'].map(name => {
+   const found = new RegExp('^def ' + name + '\\([\\s\\S]*?(?=^def |^class |(?![\\s\\S]))', 'm').exec(lane);
+   if (!found) throw new Error('affected test selector function missing: ' + name);
+   return found[0];
+  });
+  const source = "import os,re,subprocess\nfrom pathlib import PurePosixPath\nTEST_SUFFIXES = ('.test.ts', '.test.tsx', '.spec.ts', '.spec.tsx')\nIMPORT_SPECIFIER_TAIL = re.compile(r'(?:\\bfrom\\s|\\bimport\\s|\\brequire\\s*\\()\\s*[(\\s]*$')\n" + part.join('\n');
+  const program = "import json,pathlib,sys\nm={'__file__':'pregate.py','__name__':'affected_selector'}\nexec(compile(sys.stdin.read(),'pregate.py','exec'),m)\nprint(json.dumps(m['import_neighbor_tests'](pathlib.Path('.'),json.loads(sys.argv[1]))))";
+  const selected = spawnSync('python3', ['-c', program, JSON.stringify(codeFiles)], { encoding: 'utf8', input: source, timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+  if (selected.status !== 0) throw new Error('affected test selection failed: ' + (selected.error ? String(selected.error) : outputTail(selected)));
+  const neighbors = JSON.parse(selected.stdout);
+  if (!Array.isArray(neighbors) || neighbors.some(f => typeof f !== 'string' || f.startsWith('/') || f.split('/').some(p => p === '..' || p === '.git' || p === 'node_modules') || !/\.(?:test|spec)\.tsx?$/u.test(f))) throw new Error('invalid affected test selection');
+  chosen = neighbors.filter(f => !focusedSet.has(f) && existsSync(f)).slice(0, affectedLimit);
+ } catch (error) { neighborsNotChosen = '이웃 시험: 못 고름 · ' + String(error).slice(-600); }
+}`,
     // #47666: a body-only edit need not mention a scene ID. Resolve the matching SimKit shard
     // only when every changed code file is a scene. Never cover unrelated code with a scene.
     // SCENE-PR-FINDS-ITS-PACK: the pack that names the file, whatever either is called. A capital letter in the name, or a pack of
@@ -1371,9 +1447,12 @@ catch (error) {
   ? (run('git', ['grep', '-lF', '-e', f, 'HEAD', '--', 'src/ux-sim/worlds/packs/']).stdout || '').split('\n').map(l => /packs\/([\w.-]+\/[\w.-]+)\.yaml$/u.exec(l)?.[1]).filter(Boolean) : []);
 const sceneRefs = [...new Set(packs.flat())];
 const sceneOnly = codeFiles.length > 0 && packs.every(p => p.length > 0);
-const bunTests = sceneOnly ? requiredScenes || [] : [...focusedSet].sort();
-const focused = sceneOnly ? [...sceneRefs, ...bunTests].sort() : bunTests;`,
+const bunTests = [...focusedSet].sort();
+let focusedBeside = [];
+try { focusedBeside = [...new Set([...(landedOnly ? [] : testsBeside()), ...chosen])].filter(f => !focusedSet.has(f)); } catch (error) { focusedBeside = chosen; neighborsNotChosen = ['이웃 시험: 못 고름 · ' + String(error).slice(-300), neighborsNotChosen].filter(Boolean).join(' · '); }
+let focused = sceneOnly ? [...sceneRefs, ...bunTests].sort() : [...bunTests, ...focusedBeside].sort();`,
     "let focusedRaw = '';",
+    "let focusedJunit;",
     "let changedTscRaw;",
     "let failure = steps[0].exit !== 0 ? 'diff-check' : null;",
     "let focusedBaseline, ratchetBaseline;",
@@ -1382,99 +1461,171 @@ const focused = sceneOnly ? [...sceneRefs, ...bunTests].sort() : bunTests;`,
     // stage is missing here, before changed-tsc, so the receipt is RED no-focused-stage instead of a skipped stage.
     "if (grade !== 'L0' && focused.length === 0) { steps.push({ name: 'no-focused-stage', exit: 1 }); if (!failure) failure = 'no-focused-stage'; }",
     // Focused and changed-tsc must observe the same main-merged checkout.
-    "const focusedMerged = grade !== 'L0' && onMainMerge();",
+    // onMainMerge already ran before discovery so tests added on main are included.
     "if (mergeMainError) { steps.push({ name: 'merge-main', exit: 1 }); outputs['merge-main'] = mergeMainError; failure = 'merge-main'; }",
     // Keep the raw pass/fail summary readable by land's parseFocused. A missing or malformed
     // receipt fails closed, and a sim failure is never waived by the Bun baseline comparison.
     String.raw`if (sceneOnly && !mergeMainError) {
-  let pass = 0, fail = 0;
-  for (const ref of sceneRefs.sort()) {
-    const sim = run('bun', ['bin/elanous.mjs', 'sim', 'run', ref, '--json']);
-    focusedRaw += (sim.stdout || '') + (sim.stderr || '') + '\n';
-    let receipt;
-    try { receipt = JSON.parse(sim.stdout); } catch {}
-    const totals = receipt?.schema === 'simkit-receipt@1' ? receipt.totals : null;
-    const passed = Number.isSafeInteger(totals?.pass) && totals.pass > 0 ? totals.pass : 0;
-    pass += passed;
-    if (!passed || sim.status !== 0 || receipt.verdict !== 'green' || totals.failures !== 0) {
-      fail += Number.isSafeInteger(totals?.failures) && totals.failures > 0 ? totals.failures : 1;
+  const simStepName = bunTests.length ? 'focused-sim' : 'focused';
+  const simInputHash = stepInputHash({ step: simStepName, head, mainSha: focusedMerged ? mainShaStr : '', focusedMerged, sceneRefs: [...sceneRefs].sort() });
+  const savedSim = reusableCheckpoint(simStepName, simInputHash);
+  if (savedSim) {
+    focusedRaw += savedSim.focusedRaw || '';
+    outputs.focused = savedSim.output || '';
+    if (bunTests.length) outputs['focused-sim'] = outputs.focused;
+    steps.push(savedSim.step);
+    if (savedSim.step.exit !== 0 && !failure) failure = simStepName;
+  } else {
+    let pass = 0, fail = 0, simChunk = '';
+    for (const ref of sceneRefs.sort()) {
+      const sim = run('bun', ['bin/elanous.mjs', 'sim', 'run', ref, '--json']);
+      simChunk += (sim.stdout || '') + (sim.stderr || '') + '\n';
+      let receipt;
+      try { receipt = JSON.parse(sim.stdout); } catch {}
+      const totals = receipt?.schema === 'simkit-receipt@1' ? receipt.totals : null;
+      const passed = Number.isSafeInteger(totals?.pass) && totals.pass > 0 ? totals.pass : 0;
+      pass += passed;
+      if (!passed || sim.status !== 0 || receipt.verdict !== 'green' || totals.failures !== 0) {
+        fail += Number.isSafeInteger(totals?.failures) && totals.failures > 0 ? totals.failures : 1;
+      }
     }
+    simChunk += pass + ' pass\n' + fail + ' fail\n';
+    focusedRaw += simChunk;
+    outputs.focused = focusedRaw.slice(-tailLimit);
+    if (bunTests.length) outputs['focused-sim'] = outputs.focused;
+    const simStep = { name: simStepName, exit: fail ? 1 : 0 };
+    steps.push(simStep);
+    if (fail && !failure) failure = simStepName;
+    emitStepCheckpoint({ name: simStepName, inputHash: simInputHash, step: simStep, output: outputs.focused, focusedRaw: simChunk });
   }
-  focusedRaw += pass + ' pass\n' + fail + ' fail\n';
-  outputs.focused = focusedRaw.slice(-tailLimit);
-  if (bunTests.length) outputs['focused-sim'] = outputs.focused;
-  steps.push({ name: bunTests.length ? 'focused-sim' : 'focused', exit: fail ? 1 : 0 });
-  if (fail && !failure) failure = bunTests.length ? 'focused-sim' : 'focused';
 }
-if (bunTests.length > 0 && !mergeMainError) {`,
-    "  const fRun = testRun(['test'], bunTests);",
-    "  focusedRaw += `${fRun.stdout || ''}${fRun.stderr || ''}`;",
-    "  if (failure !== 'focused-sim') outputs.focused = outputTail(fRun);",
-    "  steps.push({ name: 'focused', exit: fRun.status ?? 1, ...(fRun.signal ? { signal: fRun.signal } : {}) });",
-    // PREGATE-FOCUSED-BASELINE-SUBTRACT: a red the same tests already have on origin/main is not this PR's red (pregate.py focused_vs_main)
-    "  if (!failure) {",
-    "    focusedBaseline = measureFocusedBaseline(fRun, bunTests);",
-    "    if (fRun.status !== 0 && focusedBaseline.newRed && focusedBaseline.newRed.length === 0) steps[steps.length - 1] = { name: 'focused', exit: 0, rawExit: fRun.status ?? 1, baseline: 'preexisting-only' };",
-    "    else if (focusedBaseline.error || fRun.status !== 0) failure = 'focused';",
+if (bunTests.length + focusedBeside.length > 0 && !mergeMainError) {`,
+    "  const focusedInputHash = stepInputHash({ step: 'focused', head, mainSha: mainShaStr, focusedMerged, bunTests, focusedBeside, besideMs, baselineTimeoutMs });",
+    "  const savedFocused = reusableCheckpoint('focused', focusedInputHash);",
+    "  if (savedFocused) {",
+    "    focusedRaw += savedFocused.focusedRaw || '';",
+    "    if (savedFocused.baselineFocusedRaw !== undefined) baselineFocusedRaw = savedFocused.baselineFocusedRaw;",
+    "    if (savedFocused.focusedBaseline !== undefined) focusedBaseline = savedFocused.focusedBaseline;",
+    "    if (failure !== 'focused-sim') outputs.focused = savedFocused.output || '';",
+    "    steps.push(savedFocused.step);",
+    "    if (savedFocused.step.exit !== 0 && !failure) failure = 'focused';",
+    "  } else {",
+    "    const fRun = testRunWithin(bunTests, focusedBeside, besideMs);",
+    "    focusedJunit = fRun.junit ?? undefined;",
+    "    const fChunk = `${fRun.stdout || ''}${fRun.stderr || ''}`;",
+    "    focusedRaw += fChunk;",
+    "    if (failure !== 'focused-sim') outputs.focused = outputTail(fRun);",
+    "    steps.push({ name: 'focused', exit: fRun.status ?? 1, ...(fRun.signal ? { signal: fRun.signal } : {}) });",
+    "    // PREGATE-FOCUSED-BASELINE-SUBTRACT: a red the same tests already have on origin/main is not this PR's red (pregate.py focused_vs_main)",
+    "    if (!failure) {",
+    "      focusedBaseline = measureFocusedBaseline(fRun, fRun.files);",
+    "      if (fRun.status !== 0 && focusedBaseline.newRed && focusedBaseline.newRed.length === 0) steps[steps.length - 1] = { name: 'focused', exit: 0, rawExit: fRun.status ?? 1, baseline: 'preexisting-only' };",
+    "      else if (focusedBaseline.error || fRun.status !== 0) failure = 'focused';",
+    "    }",
+    "    if (fRun.beside.of) steps[steps.length - 1].beside = fRun.beside;",
+    "    if (!fRun.error && !fRun.signal && fRun.junit && !focusedBaseline?.error) {",
+    "      emitStepCheckpoint({ name: 'focused', inputHash: focusedInputHash, step: steps[steps.length - 1], output: outputTail(fRun), focusedRaw: fChunk, ...(baselineFocusedRaw !== undefined ? { baselineFocusedRaw } : {}), ...(focusedBaseline !== undefined ? { focusedBaseline } : {}) });",
+    "    }",
+
     "  }",
     "}",
+    "const besideLeft = new Set(steps.find(s => s.name === 'focused')?.beside?.left || []);",
+    "focused = focused.filter(f => !besideLeft.has(f));",
     // Keep the exact focused checkout for changed-tsc, then restore head once.
     "if (grade !== 'L0' && failure !== 'no-focused-stage' && !mergeMainError && !notMeasured.includes('changed-tsc')) {",
     "  const tscTree = focusedMerged ? 'main-merge' : 'head';",
-    "  const tscBase = tscTree === 'main-merge' ? main.stdout.trim() : base;",
-    "  const tRun = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], tscBase ? { TSC_BASE_REF: tscBase } : undefined);",
-    "  changedTscRaw = (tRun.stdout || '') + (tRun.stderr || '');",
-    "  steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1, tree: tscTree, ...(tRun.signal ? { signal: tRun.signal } : {}) });",
-    "  outputs['changed-tsc'] = outputTail(tRun);",
-    "  if ((tRun.status ?? 1) !== 0 && !failure) failure = 'changed-tsc';",
+    "  const tscBase = tscTree === 'main-merge' ? mainShaStr : base;",
+    "  const tscInputHash = stepInputHash({ step: 'changed-tsc', head, tscTree, tscBase });",
+    "  const savedTsc = reusableCheckpoint('changed-tsc', tscInputHash);",
+    "  if (savedTsc) {",
+    "    changedTscRaw = savedTsc.changedTscRaw || '';",
+    "    steps.push(savedTsc.step);",
+    "    outputs['changed-tsc'] = savedTsc.output || '';",
+    "    if (savedTsc.step.exit !== 0 && !failure) failure = 'changed-tsc';",
+    "  } else {",
+    "    const tRun = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], tscBase ? { TSC_BASE_REF: tscBase } : undefined, 900000);",
+    "    changedTscRaw = (tRun.stdout || '') + (tRun.stderr || '');",
+    "    const tscStep = { name: 'changed-tsc', exit: tRun.status ?? 1, tree: tscTree, ...(tRun.error?.code === 'ETIMEDOUT' ? { timedOut: true } : {}), ...(tRun.signal ? { signal: tRun.signal } : {}) };",
+    "    steps.push(tscStep);",
+    "    outputs['changed-tsc'] = outputTail(tRun);",
+    "    if ((tRun.status ?? 1) !== 0 && !failure) failure = 'changed-tsc';",
+    "    if (!tRun.error && !tRun.signal && tRun.status !== null && tRun.status !== 137 && tRun.status !== 143 && !/^\\[tsc-gate\\] ⛔ 실행 판정 실패 — tsc 실행 실패 \\(signal=SIG[A-Z]+\\b/mu.test(changedTscRaw) && !(tRun.status !== 0 && !/\\berror TS\\d+/u.test(changedTscRaw) && /TSC_SLOT refused [^\\n]*reason=(?:no-free-slot|never-fits)\\b/u.test(changedTscRaw))) {",
+    "      emitStepCheckpoint({ name: 'changed-tsc', inputHash: tscInputHash, step: tscStep, output: outputs['changed-tsc'], changedTscRaw });",
+    "    }",
+    "  }",
     "}",
     "if (focusedMerged && run('git', ['checkout', '-q', '--detach', head]).status !== 0) throw new Error('focused checkout restore failed');",
-    "const publicImports = publicImportsStep();",
-    "steps.push(publicImports.step);",
-    "outputs['public-imports'] = publicImports.said;",
-    "if (publicImports.step.exit !== 0 && !failure) failure = 'public-imports';",
+    "const pubInputHash = stepInputHash({ step: 'public-imports', head, base, mainSha: mainShaStr });",
+    "const savedPub = reusableCheckpoint('public-imports', pubInputHash);",
+    "if (savedPub) {",
+    "  steps.push(savedPub.step);",
+    "  outputs['public-imports'] = savedPub.output || '';",
+    "  if (savedPub.step.exit !== 0 && !failure) failure = 'public-imports';",
+    "} else {",
+    "  const publicImports = publicImportsStep();",
+    "  steps.push(publicImports.step);",
+    "  outputs['public-imports'] = publicImports.said;",
+    "  if (publicImports.step.exit !== 0 && !failure) failure = 'public-imports';",
+    "  if (!publicImports.step.signal && publicImports.step.exit !== 2) emitStepCheckpoint({ name: 'public-imports', inputHash: pubInputHash, step: publicImports.step, output: publicImports.said });",
+    "}",
     // TRAIN-RATCHET-BEFORE-BOARD: every grade (an .md under .rules/ tripped refactor-radius on 12-08) · globs expanded here (no shell)
     ...(ratchet ? [
       `const ratchetPatterns = ${JSON.stringify(ratchet.tests)};`,
-      "const { readdirSync } = require('node:fs');",
-      "const globMatch = (pat, f) => { const parts = pat.split('*'); if (!f.startsWith(parts[0]) || !f.endsWith(parts[parts.length - 1])) return false;",
-      "  let i = parts[0].length; for (const part of parts.slice(1, -1)) { const j = f.indexOf(part, i); if (j < 0) return false; i = j + part.length; }",
-      "  return i <= f.length - parts[parts.length - 1].length; };",
-      "const expand = (p) => { if (!p.includes('*')) return existsSync(p) ? [p] : []; const d = dirname(p); if (!existsSync(d)) return [];",
-      "  return readdirSync(d).filter((f) => globMatch(basename(p), f)).sort().map((f) => join(d, f)); };",
-      // MAIN-RED-NO-STALL: judged where the PR lands, against that same main — 12-20~22 most RED light receipts were main's own ratchet
-      "const ratchetMerged = onMainMerge();",
-      "const ratchetBase = ratchetMerged ? main.stdout.trim() : base;",
-      "const ratchetTests = ratchetPatterns.flatMap(expand);",
-      "const ratchetMissing = ratchetPatterns.filter((p) => !expand(p).length);",
-      // fail closed: the policy asks for a ratchet and nothing of it is in this checkout → never a silent GREEN without the step
       `const ratchetMissingFails = ${JSON.stringify((ratchet.onMissing ?? 'fail') === 'fail')};`,
-      "if (!ratchetTests.length || (ratchetMissingFails && ratchetMissing.length)) { steps.push({ name: 'ratchet', exit: 1, sec: 0, missing: ratchetMissing }); outputs['ratchet-missing'] = ('Missing ratchet tests: ' + ratchetMissing.join(', ')).slice(-tailLimit); if (!failure) failure = 'ratchet-missing'; }",
-      "else {",
-      // rules-contract reads the work item from the branch (the train passes GITHUB_HEAD_REF) — a pregate checkout is detached, so the
-      // PR's own review fragment (.rules/reviews/<encoded work item>.md, exactly one) names it; none / several = left to the test
-      "  const fragments = files.map((f) => /^\\.rules\\/reviews\\/(.+)\\.md$/u.exec(f)).filter(Boolean);",
-      "  let workItem = '';",
-      "  if (fragments.length === 1) { try { workItem = decodeURIComponent(fragments[0][1]); } catch { workItem = ''; } }",
-      "  const t0 = Date.now();",
-      `  const ratchetRun = { args: ${JSON.stringify(['run', 'test:deterministic', ...(typeof ratchet.perTestTimeoutSec === 'number' && Number.isInteger(ratchet.perTestTimeoutSec) && ratchet.perTestTimeoutSec >= 1 ? [`--timeout=${ratchet.perTestTimeoutSec * 1000}`] : [])])}, env: { ...process.env, ...(ratchetBase ? { ELANOUS_GATE_BASE_SHA: ratchetBase } : {}), ...(workItem && !process.env.ELANOUS_REVIEW_WORK_ITEM ? { ELANOUS_REVIEW_WORK_ITEM: workItem } : {}) } };`,
-      `  const rRun = testRun(ratchetRun.args, ratchetTests, { timeout: ${ratchet.timeoutSec * 1000}, killSignal: 'SIGKILL', env: ratchetRun.env });`,
-      "  outputs.ratchet = outputTail(rRun);",
-      "  steps.push({ name: 'ratchet', exit: rRun.status ?? 1, sec: Math.round((Date.now() - t0) / 1000), ...(rRun.error?.code === 'ETIMEDOUT' ? { timedOut: true } : {}), ...(rRun.signal ? { signal: rRun.signal } : {}), ...(ratchetMissing.length ? { missing: ratchetMissing } : {}) });",
-      "  if ((rRun.status ?? 1) !== 0) { focusedRaw += '\\n--- ratchet ---\\n' + (rRun.stdout || '').slice(-20000) + (rRun.stderr || '').slice(-8000); }",
-      "  if ((rRun.status ?? 1) !== 0 && !failure) {",
-      "    failure = 'ratchet';",
-      // a run that was cut, or a RED that names no test, keeps its old path
-      "    if (rRun.status !== null && !rRun.error && rRun.junit && compareFailures(rRun).all.length) {",
-      "      ratchetBaseline = measureFocusedBaseline(rRun, ratchetTests, ratchetRun);",
-      "      if (ratchetBaseline.newRed && ratchetBaseline.newRed.length === 0) { failure = null; Object.assign(steps[steps.length - 1], { exit: 0, rawExit: rRun.status, baseline: 'preexisting-only' }); }",
+      `const ratchetInputHash = stepInputHash({ step: 'ratchet', head, base, mainSha: mainShaStr, ratchetPatterns, timeoutSec: ${ratchet.timeoutSec}, perTestTimeoutSec: ${JSON.stringify(ratchet.perTestTimeoutSec ?? null)}, onMissing: ${JSON.stringify(ratchet.onMissing ?? 'fail')} });`,
+      "const savedRatchet = reusableCheckpoint('ratchet', ratchetInputHash);",
+      "if (savedRatchet) {",
+      "  steps.push(savedRatchet.step);",
+      "  if (savedRatchet.focusedRaw) focusedRaw += savedRatchet.focusedRaw;",
+      "  if (savedRatchet.ratchetBaseline !== undefined) ratchetBaseline = savedRatchet.ratchetBaseline;",
+      "  if (savedRatchet.step.missing?.length && ratchetMissingFails) { outputs['ratchet-missing'] = savedRatchet.output || ''; if (!failure) failure = 'ratchet-missing'; }",
+      "  else { outputs.ratchet = savedRatchet.output || ''; if (savedRatchet.step.exit !== 0 && !failure) failure = 'ratchet'; }",
+      "} else {",
+      "  const { readdirSync } = require('node:fs');",
+      "  const globMatch = (pat, f) => { const parts = pat.split('*'); if (!f.startsWith(parts[0]) || !f.endsWith(parts[parts.length - 1])) return false;",
+      "    let i = parts[0].length; for (const part of parts.slice(1, -1)) { const j = f.indexOf(part, i); if (j < 0) return false; i = j + part.length; }",
+      "    return i <= f.length - parts[parts.length - 1].length; };",
+      "  const expand = (p) => { if (!p.includes('*')) return existsSync(p) ? [p] : []; const d = dirname(p); if (!existsSync(d)) return [];",
+      "    return readdirSync(d).filter((f) => globMatch(basename(p), f)).sort().map((f) => join(d, f)); };",
+      "  // MAIN-RED-NO-STALL: judged where the PR lands, against that same main — 12-20~22 most RED light receipts were main's own ratchet",
+      "  const ratchetMerged = onMainMerge();",
+      "  const ratchetBase = ratchetMerged ? main.stdout.trim() : base;",
+      "  const ratchetTests = ratchetPatterns.flatMap(expand);",
+      "  const ratchetMissing = ratchetPatterns.filter((p) => !expand(p).length);",
+      "  // fail closed: the policy asks for a ratchet and nothing of it is in this checkout → never a silent GREEN without the step",
+      "  if (!ratchetTests.length || (ratchetMissingFails && ratchetMissing.length)) {",
+      "    const rStep = { name: 'ratchet', exit: 1, sec: 0, missing: ratchetMissing };",
+      "    steps.push(rStep); outputs['ratchet-missing'] = ('Missing ratchet tests: ' + ratchetMissing.join(', ')).slice(-tailLimit); if (!failure) failure = 'ratchet-missing';",
+      "    emitStepCheckpoint({ name: 'ratchet', inputHash: ratchetInputHash, step: rStep, output: outputs['ratchet-missing'] });",
+      "  } else {",
+      "    const fragments = files.map((f) => /^\\.rules\\/reviews\\/(.+)\\.md$/u.exec(f)).filter(Boolean);",
+      "    let workItem = '';",
+      "    if (fragments.length === 1) { try { workItem = decodeURIComponent(fragments[0][1]); } catch { workItem = ''; } }",
+      "    const t0 = Date.now();",
+      `    const ratchetRun = { args: ${JSON.stringify(['run', 'test:deterministic', ...(typeof ratchet.perTestTimeoutSec === 'number' && Number.isInteger(ratchet.perTestTimeoutSec) && ratchet.perTestTimeoutSec >= 1 ? [`--timeout=${ratchet.perTestTimeoutSec * 1000}`] : [])])}, env: { ...process.env, ...(ratchetBase ? { ELANOUS_GATE_BASE_SHA: ratchetBase } : {}), ...(workItem && !process.env.ELANOUS_REVIEW_WORK_ITEM ? { ELANOUS_REVIEW_WORK_ITEM: workItem } : {}) } };`,
+      `    const rRun = testRun(ratchetRun.args, ratchetTests, { timeout: ${ratchet.timeoutSec * 1000}, killSignal: 'SIGKILL', env: ratchetRun.env });`,
+      "    outputs.ratchet = outputTail(rRun);",
+      "    const timeoutTests = rRun.junit && rRun.status === 1 ? ratchetTimeoutEvidence(rRun.log, compareFailures(rRun).all) : [];",
+      "    steps.push({ name: 'ratchet', exit: rRun.status ?? 1, sec: Math.round((Date.now() - t0) / 1000), ...(timeoutTests.length ? { timeoutTests } : {}), ...(rRun.error?.code === 'ETIMEDOUT' ? { timedOut: true } : {}), ...(rRun.signal ? { signal: rRun.signal } : {}), ...(ratchetMissing.length ? { missing: ratchetMissing } : {}) });",
+      "    let rChunk = '';",
+      "    if ((rRun.status ?? 1) !== 0) { rChunk = '\\n--- ratchet ---\\n' + (rRun.stdout || '').slice(-20000) + (rRun.stderr || '').slice(-8000); focusedRaw += rChunk; }",
+      "    if ((rRun.status ?? 1) !== 0 && !failure) {",
+      "      failure = 'ratchet';",
+      "      if (rRun.status !== null && !rRun.error && rRun.junit && compareFailures(rRun).all.length) {",
+      "        ratchetBaseline = measureFocusedBaseline(rRun, ratchetTests, ratchetRun);",
+      "        if (ratchetBaseline.newRed && ratchetBaseline.newRed.length === 0) { failure = null; Object.assign(steps[steps.length - 1], { exit: 0, rawExit: rRun.status, baseline: 'preexisting-only' }); }",
+      "      }",
+      "    }",
+      "    if (!rRun.error && !rRun.signal && rRun.junit && !ratchetBaseline?.error) {",
+      "      emitStepCheckpoint({ name: 'ratchet', inputHash: ratchetInputHash, step: steps[steps.length - 1], output: outputs.ratchet, ...(rChunk ? { focusedRaw: rChunk } : {}), ...(ratchetBaseline !== undefined ? { ratchetBaseline } : {}) });",
       "    }",
       "  }",
+      "  if (ratchetMerged) run('git', ['checkout', '-q', '--detach', head]);",
       "}",
-      "if (ratchetMerged) run('git', ['checkout', '-q', '--detach', head]);",
     ] : []),
     "console.log('__GATE_DESK_PREGATE_BEGIN__');",
-    "console.log(JSON.stringify({ head, base, measuredMain: main.status === 0 && (focusedMerged || main.stdout.trim() === base) ? main.stdout.trim() : null, grade, files, focused, requiredScenes, steps, notMeasured, focusedRaw, changedTscRaw, failure, failureTail: failure ? outputs[failure] : undefined, focusedBaseline, ratchetBaseline, baselineFocusedRaw }));",
+    "console.log(JSON.stringify({ head, base, measuredMain: main.status === 0 && (focusedMerged || main.stdout.trim() === base) ? main.stdout.trim() : null, grade, files, focused, requiredScenes, steps, notMeasured, focusedRaw, focusedJunit, changedTscRaw, failure, failureTail: failure ? outputs[failure] : undefined, focusedBaseline, ratchetBaseline, baselineFocusedRaw, neighborsNotChosen }));",
+
     "console.log('__GATE_DESK_PREGATE_END__');",
     "process.exit(failure ? 1 : 0);",
   ].join('\n');
@@ -1485,6 +1636,7 @@ function deltaPregateScript(delta: PregateDeltaLink | null): string[] {
   return [
     `const candidate = ${JSON.stringify(delta)};`,
     `const maxAffected = ${loadReceiptDeltaPolicy().max_affected};`,
+    "let besideFound; const besideOf = () => besideFound ??= landedOnly ? [] : testsBeside();",
     "const scope = () => {",
     "  try {",
     "    if (main.status !== 0 || main.stdout.trim() !== candidate.measuredMain || base !== candidate.measuredMain ||",
@@ -1493,7 +1645,7 @@ function deltaPregateScript(delta: PregateDeltaLink | null): string[] {
     "    const scan = reverseImportAffectedRoots(process.cwd(), new Set(candidate.files), { receiptScope: true });",
     "    if (!scan.receiptScope || !scan.roots || scan.roots.size > maxAffected) return null;",
     "    const affected = scan.roots;",
-    "    const tests = new Set([...candidate.focused, ...(requiredScenes || [])]);",
+    "    const tests = new Set([...candidate.focused, ...(requiredScenes || []), ...besideOf()]);",
     "    const { readFileSync } = require('node:fs');",
     "    for (const file of affected) {",
     "      if (/\\b(?:import|require)\\s*\\(\\s*(?!['\"])/u.test(readFileSync(file, 'utf8'))) return null;",
@@ -1507,7 +1659,7 @@ function deltaPregateScript(delta: PregateDeltaLink | null): string[] {
     "      if (named.status !== 0 && named.status !== 1) return null;",
     "      for (const hit of named.stdout.split('\\0').filter(Boolean)) tests.add(hit.slice('HEAD:'.length));",
     "    }",
-    "    return tests.size && tests.size <= maxAffected && [...tests].every(f => /^[\\w./-]+\\.test\\.tsx?$/u.test(f) && existsSync(f)) ? [...tests].sort() : null;",
+    "    return tests.size && tests.size <= maxAffected && [...tests].every(f => /^[\\w./-]+\\.(?:test|spec)\\.[cm]?[jt]sx?$/u.test(f) && existsSync(f)) ? [...tests].sort() : null;",
     "  } catch { return null; }",
     "};",
     "const deltaFocused = scope();",
@@ -1515,17 +1667,21 @@ function deltaPregateScript(delta: PregateDeltaLink | null): string[] {
     "  const steps = [];",
     "  const diff = run('git', ['diff', '--check', candidate.parentHead, head]);",
     "  steps.push({ name: 'diff-check', exit: diff.status ?? 1 });",
-    "  const fRun = testRun(['test'], deltaFocused);",
+    "  const own = new Set([...(requiredScenes || []), ...ownTests((run('git', ['diff', '--name-only', range]).stdout || '').split('\\n'))]);",
+    "  const besideSet = new Set(besideOf().filter(f => !own.has(f)));",
+    "  const fRun = testRunWithin(deltaFocused.filter(f => !besideSet.has(f)), deltaFocused.filter(f => besideSet.has(f)), besideMs);",
     "  let focusedBaseline;",
-    "  if (steps[0].exit === 0) focusedBaseline = measureFocusedBaseline(fRun, deltaFocused);",
+    "  if (steps[0].exit === 0) focusedBaseline = measureFocusedBaseline(fRun, fRun.files);",
     "  steps.push(fRun.status !== 0 && focusedBaseline && focusedBaseline.newRed && focusedBaseline.newRed.length === 0 ? { name: 'focused', exit: 0, rawExit: fRun.status ?? 1, baseline: 'preexisting-only' } : { name: 'focused', exit: fRun.status ?? 1, ...(fRun.signal ? { signal: fRun.signal } : {}) });",
-    "  const tRun = notMeasured.includes('changed-tsc') ? {} : run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], { TSC_BASE_REF: candidate.parentHead });",
-    "  if (!notMeasured.includes('changed-tsc')) steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1, ...(tRun.signal ? { signal: tRun.signal } : {}) });",
+    "  if (fRun.beside.of) steps[steps.length - 1].beside = fRun.beside;",
+    "  const tRun = notMeasured.includes('changed-tsc') ? {} : run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], { TSC_BASE_REF: candidate.parentHead }, 900000);",
+    "  if (!notMeasured.includes('changed-tsc')) steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1, ...(tRun.error?.code === 'ETIMEDOUT' ? { timedOut: true } : {}), ...(tRun.signal ? { signal: tRun.signal } : {}) });",
     "  const publicImports = publicImportsStep();",
     "  steps.push(publicImports.step);",
     "  const failure = focusedBaseline?.error ? 'focused' : steps.find(step => step.exit !== 0)?.name ?? null;",
     "  console.log('__GATE_DESK_PREGATE_BEGIN__');",
-    "  console.log(JSON.stringify({ head, measuredMain: base, grade: 'L2', focused: deltaFocused, requiredScenes, steps, notMeasured, focusedRaw: (fRun.stdout || '') + (fRun.stderr || ''), changedTscRaw: (tRun.stdout || '') + (tRun.stderr || ''), failure, failureTail: failure === 'public-imports' ? publicImports.said : failure ? outputTail(failure === 'diff-check' ? diff : failure === 'focused' ? fRun : tRun) : undefined, deltaParent: candidate.parentHead, focusedBaseline, baselineFocusedRaw }));",
+    "  console.log(JSON.stringify({ head, measuredMain: base, grade: 'L2', focused: fRun.files.sort(), requiredScenes, steps, notMeasured, focusedRaw: (fRun.stdout || '') + (fRun.stderr || ''), focusedJunit: fRun.junit ?? undefined, changedTscRaw: (tRun.stdout || '') + (tRun.stderr || ''), failure, failureTail: failure === 'public-imports' ? publicImports.said : failure ? outputTail(failure === 'diff-check' ? diff : failure === 'focused' ? fRun : tRun) : undefined, deltaParent: candidate.parentHead, focusedBaseline, baselineFocusedRaw }));",
+
     "  console.log('__GATE_DESK_PREGATE_END__');",
     "  process.exit(failure ? 1 : 0);",
     "}",
@@ -1546,16 +1702,51 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
   if (!ensured.ok) return { rc: null, why: ensured.why ?? `commit ${head.slice(0, headPrefixLen)} unavailable`, failed: true };
   const delta = job.params.regate === 'ratchet-missing' ? null : deps.delta?.(prNum, head) ?? null;
   const ratchetPolicy = deps.ratchet === undefined ? loadPregateRatchet() : deps.ratchet;
-  const remote = deps.runRemote(head, buildPregateLightScript(ratchetPolicy, delta, landedNotMeasured(job.params.merged === 'true')), deps.timeoutMs);
+  const stepCheckpoints = loadPregateStepCheckpoints(deps.stateRoot, pr, head);
+  const remote = deps.runRemote(head, buildPregateLightScript(ratchetPolicy, delta, landedNotMeasured(job.params.merged === 'true', deps.pregatePolicyPath), stepCheckpoints), deps.timeoutMs);
+  if (remote.kind === 'done') {
+    const extracted = parseStepCheckpointsFromStdout(remote.stdout);
+    if (extracted.length) savePregateStepCheckpoints(deps.stateRoot, pr, head, extracted);
+  }
   return publishPregate(job, deps, remote, delta, ratchetPolicy, startedAtMs);
 }
 
-function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'stateRoot' | 'now' | 'identity' | 'ledgerRow' | 'hostMemAvailGb'>,
+function liveHostKind(host: string): 'spot' | 'fixed' | undefined {
+  try {
+    const { resourceFacts } = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+    const { isSpotFact } = require('../resource-facts/spot-fact.js') as typeof import('../resource-facts/spot-fact.js');
+    const fact = resourceFacts({ fresh: true }).hosts.find(f => f.host === host);
+    return fact ? (isSpotFact(fact) ? 'spot' : 'fixed') : undefined;
+  } catch { return undefined; }
+}
+
+/** Require an actual fixed-host green for the same full head and the same focused test set. */
+function fixedPeerGreen(seatState: string, pr: number, head: string, host: string, focused: readonly string[], kind: (host: string) => 'spot' | 'fixed' | undefined): boolean {
+  if (!focused.length) return false;
+  try {
+    const prefix = `${pr}-${head.slice(0, headPrefixLen)}-`;
+    const matching = (dir: string, red: boolean) => {
+      if (!basename(dir).startsWith(prefix)) return null;
+      const r = readPregateReceipt(dir, { expectedPr: pr, red });
+      return r && r.head === head && !!r.host && r.host !== host && kind(r.host) === 'fixed'
+        && r.focused.length === focused.length && focused.every(f => r.focused.includes(f)) ? r : null;
+    };
+    // Contradictory fixed-host evidence is not a peer-green verdict.
+    if (listPregateReceiptDirs(pr, 'PREGATE-RED', seatState).some(dir => matching(dir, true))) return false;
+    return listPregateReceiptDirs(pr, 'PREGATE-GREEN', seatState).some(dir => {
+      const r = matching(dir, false);
+      return r?.status === 'LIGHT_PASS_NOT_FULL_GATE' && r.passedSteps?.includes('focused') === true;
+    });
+  } catch { return false; }
+}
+
+function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'stateRoot' | 'now' | 'identity' | 'ledgerRow' | 'hostMemAvailGb' | 'hostKind'>,
   remote: PregateLightRemoteResult, delta: PregateDeltaLink | null, ratchetPolicy: PregateRatchet | null, startedAtMs: number): ExecOutcome {
   const prNum = Number(job.params.pr);
   const head = job.params.head!;
   const now = deps.now ?? Date.now;
   if (remote.kind === 'busy') return { busy: `host ${job.host} busy (${remote.occupied ?? '?'} slots)` };
+  if (remote.kind === 'infra' && remote.reason === 'remote-run-timeout') return { rc: null, failed: true, ...lightTimedOut(job, `infra ${remote.reason}${remote.stage ? ` @${remote.stage}` : ''}`) };
   if (remote.kind === 'infra') return { rc: null, why: `infra ${remote.reason}${remote.stage ? ` @${remote.stage}` : ''}`, failed: true };
   const m = /__GATE_DESK_PREGATE_BEGIN__\r?\n([\s\S]*?)\r?\n__GATE_DESK_PREGATE_END__/u.exec(remote.stdout);
   if (!m?.[1]) return { rc: remote.rc || 1, why: 'pregate-light output missing structured receipt', outTail: tail(`${remote.stdout}${remote.stderr}`, 400), failed: true };
@@ -1568,7 +1759,7 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
   const focused = Array.isArray(parsed.focused) ? parsed.focused.filter((f): f is string => typeof f === 'string') : [];
   const grade = typeof parsed.grade === 'string' && parsed.grade ? parsed.grade : (focused.length ? 'L2' : 'L0');
   const fb = parsed.focusedBaseline as { error?: unknown; newRed?: unknown; preexisting?: unknown; baseFailures?: unknown } | undefined;
-  const rb = parsed.ratchetBaseline as { error?: unknown } | undefined;
+  const rb = parsed.ratchetBaseline as { error?: unknown; newRed?: unknown } | undefined;
   const baselineError = typeof fb?.error === 'string' ? 'FOCUSED_BASELINE_UNMEASURED_' + fb.error
     : typeof rb?.error === 'string' ? 'RATCHET_BASELINE_UNMEASURED_' + rb.error : null;
   // SAME-ANSWER-TWICE-STOPS: #49665 and four more ran 27 times on ever new servers, each time with this same answer. A run that stops at the
@@ -1590,6 +1781,12 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
   const unmeasured = pregateUnmeasuredWhy(steps, failure, changedTscRaw, ratchetPolicy?.timeoutSec ?? null, outputRaw);
   let twoHostKillReason: string | undefined = stoppedOn ? `the same answer on two hosts (${stoppedOn}, ${job.host}): ${stoppedWhy}` : undefined;
   if (unmeasured && !stoppedOn) {
+    const timeoutStep = steps.find(s => s.name === 'ratchet' && s.exit !== 0);
+    const newRatchetFailures = rb?.newRed;
+    if (resolvedHead === head && failure === 'ratchet' && unmeasured.startsWith('ratchet test timed out: ') && timeoutStep && Array.isArray(newRatchetFailures)) {
+      const evidence = Array.isArray(timeoutStep.timeoutTests) ? timeoutStep.timeoutTests : ratchetTimeoutEvidence(outputRaw);
+      twoHostKillReason = twoHostRatchetTimeout(job, evidence.filter(s => newRatchetFailures.includes(s.slice(0, s.lastIndexOf(' (')))));
+    }
     const rawSig = changedTscRaw ? changedTscRawSignal(changedTscRaw) : undefined;
     const killedChecks = steps
       .filter((s) => s.exit !== 0 && stepWasKilled(s.name === 'changed-tsc' ? { ...s, signal: s.signal ?? rawSig } : s))
@@ -1606,9 +1803,14 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
       }
     }
     if (!twoHostKillReason) {
+      // Keep host-only evidence outside the RED lane, whose readers route failures to authors.
+      const infraDir = join(deps.seatState, 'RES', 'evidence', 'PREGATE-INFRA', `${prNum}-${resolvedHead.slice(0, headPrefixLen)}-${job.host}`);
+      const receiptPath = writePregateReceipt(infraDir, { pr: prNum, head: resolvedHead, host: job.host, status: 'RED', infra_red: true, reason: unmeasured, steps });
+      const bounded = /timeout|missing tool/iu.test(unmeasured);
       return {
-        rc: null,
-        why: `infra pregate-unmeasured on ${job.host}: ${unmeasured}`,
+        rc: bounded && job.params.pregate_infra_retry === '1' ? 1 : null,
+        why: bounded && job.params.pregate_infra_retry === '1' ? `pregate infra-red exhausted on ${job.host}: ${unmeasured}` : `infra pregate-unmeasured on ${job.host}: ${unmeasured}`,
+        receiptPath,
         outTail: tail(typeof parsed.failureTail === 'string' ? parsed.failureTail : '', 400),
         failed: true,
         ...(highMem && killedChecks.length ? { killedChecks } : {}),
@@ -1616,6 +1818,18 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
     }
   }
   const passed = !failure && steps.length > 0 && steps.every((s) => s.exit === 0);
+  const kindOf = deps.hostKind ?? liveHostKind;
+  const hostKind = job.host ? kindOf(job.host) : undefined;
+  const parity = !passed && !baselineError && !twoHostKillReason && resolvedHead === head && failure === 'focused' && hostKind === 'spot' && job.host
+    ? classifyGateEnvDeficit({ passed: false, log: outputRaw,
+        reflectGateFacts: { ...(Array.isArray(fb?.newRed) ? { introduced: fb.newRed.length } : {}) },
+        hostParity: { hostKind, peerPassed: fixedPeerGreen(deps.seatState, prNum, head, job.host, focused, kindOf) } })
+    : null;
+  if (parity?.envDeficit && parity.kind === 'infrastructure-failure') {
+    const infraDir = join(deps.seatState, 'RES', 'evidence', 'PREGATE-INFRA', `${prNum}-${head.slice(0, headPrefixLen)}-${job.host}`);
+    const receiptPath = writePregateReceipt(infraDir, { pr: prNum, head, host: job.host, status: 'RED', infra_red: true, reason: 'fixed peer green', steps, focused });
+    return { rc: null, failed: true, why: `infra gate-env-parity on ${job.host}: fixed peer green`, receiptPath, outTail: tail(outputRaw, 400) };
+  }
   if (Array.isArray(fb?.newRed)) reportTests(deps.stateRoot, 'pregate:' + job.key, new Date(now()), fb.baseFailures ?? fb.preexisting);
   const preexistingOnly = passed && Array.isArray(fb?.newRed) && fb.newRed.length === 0 && Array.isArray(fb.preexisting) && fb.preexisting.length > 0;
   const lane: PregateLane = passed ? 'PREGATE-GREEN' : 'PREGATE-RED';
@@ -1625,6 +1839,7 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
   const rawSha256: Record<string, string> = {};
   for (const [name, raw] of [
     ['focused.raw', parsed.focusedRaw],
+    ['focused.junit.xml', parsed.focusedJunit],
     ['baseline-focused.raw', parsed.baselineFocusedRaw],
     ['changed-tsc.raw', parsed.changedTscRaw],
   ] as const) {
@@ -1657,6 +1872,9 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
     catch { return null; }
   })();
   const notMeasured = parsed.notMeasured?.length ? { notMeasured: parsed.notMeasured } : {};
+  const typesLine = job.params.merged === 'true' && parsed.notMeasured?.includes('changed-tsc')
+    ? 'types: checked after landing' : undefined;
+  const selection = besideSelection(steps, focused.length);
   const payload: Record<string, unknown> = {
     pr: prNum,
     head: resolvedHead,
@@ -1672,6 +1890,8 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
     steps,
     ...(ratchetPolicy && steps.some(s => s.name === 'ratchet') ? { ratchetFingerprint: createHash('sha256').update(JSON.stringify([...ratchetPolicy.tests].sort())).digest('hex') } : {}),
     ...notMeasured,
+    ...(typesLine ? { typesLine } : {}),
+    ...(selection ? { selection } : {}),
     rawSha256,
     // This runner does not scan security candidates. Always require review of its receipt.
     security: { status: 'REVIEW_REQUIRED', candidates: [], scanned: false },
@@ -1681,6 +1901,7 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
     ...(failureTail !== undefined ? { failureTail } : {}),
     ...(changedTscPlan ? { changedTscPlan } : {}),
     ...(parsed.focusedBaseline && typeof parsed.focusedBaseline === 'object' ? { focusedBaseline: parsed.focusedBaseline } : {}),
+    ...(typeof parsed.neighborsNotChosen === 'string' ? { neighborsNotChosen: parsed.neighborsNotChosen } : {}),
     ...(rb && typeof rb === 'object' ? { ratchetBaseline: rb } : {}),
     // RECEIPT-WRITE-IDENTITY: base ⊕ the PR-own patch-id — without `base` no reader may carry this GREEN to a main-merge head.
     ...(() => { try { return deps.identity?.(prNum, resolvedHead) ?? {}; } catch (e) { return { identityError: String(e).slice(0, 120) }; } })(),
@@ -1701,6 +1922,7 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
     minutes,
     stages: steps.map((s) => `${s.name}:${s.exit}`),
     ...notMeasured,
+    ...(typesLine ? { typesLine } : {}),
     ...(failure ? { failure } : {}),
     ...(failureTail !== undefined ? { failureTail } : {}),
     ...(changedTscPlan ? { changedTscPlan } : {}),
@@ -1719,11 +1941,13 @@ function publishPregate(job: Job, deps: Pick<PregateLightDeps, 'seatState' | 'st
     pregateDir,
     receiptPath,
     steps,
+    ...(typesLine ? { typesLine } : {}),
     ...(ledgerNote ? { ledgerRow: ledgerNote } : {}),
   });
+  if (selection && parsed.measuredMain) noteWideCheck(liveDeskStore(deps.stateRoot), deps.stateRoot, { params: { ...job.params, main: parsed.measuredMain } }, { selection }, finishedAtMs);
   return {
     ...(baselineError && !twoHostKillReason ? { rc: null, failed: true, why: `infra pregate-unmeasured on ${job.host}: ${baselineError}`, ...(stoppedWhy ? { stoppedWhy } : {}) } : { rc: passed ? 0 : 1 }),
-    outTail: `${lane}/${dirName} · ${status} · ${grade} · ${steps.map((s) => `${s.name}=${s.exit}`).join(' ')}${twoHostKillReason ? ` · ${twoHostKillReason}` : ''}${ledgerNote ? ` · ${ledgerNote}` : ''}`,
+    outTail: `${lane}/${dirName} · ${status} · ${grade} · ${steps.map((s) => `${s.name}=${s.exit}`).join(' ')}${twoHostKillReason ? ` · ${twoHostKillReason}` : ''}${ledgerNote ? ` · ${ledgerNote}` : ''}${typesLine ? `\n${typesLine}` : ''}`,
     receiptPath,
   };
 }
@@ -1814,6 +2038,7 @@ export function landedBatchScript(script: string, riders: readonly Rider[], p: L
     return `const { spawnSync } = require('node:child_process');
 const { existsSync, readFileSync } = require('node:fs');
 const packScenes = ${mainPackScenes.toString()};
+${RATCHET_TIMEOUT_JS}
 const main = ${JSON.stringify(leader.params.on_main)};
 const began = Date.now();
 const deadline = began + ${policy.timeoutMin * 60000} - 60000;
@@ -1876,17 +2101,23 @@ const result = (r, scene) => {
   if (/Cannot find package|no run was measured/iu.test((r.stdout || '') + (r.stderr || ''))) return null;
   if (scene) {
     let receipt; try { receipt = JSON.parse(r.stdout); } catch { return null; }
-    if (receipt?.schema !== 'simkit-receipt@1' || !Number.isSafeInteger(receipt.totals?.pass) || !Number.isSafeInteger(receipt.totals?.failures) || receipt.totals.pass + receipt.totals.failures <= 0) return null;
-    return r.status === 0 && receipt.verdict === 'green' && receipt.totals.failures === 0 ? 0 : 1;
+    if (receipt?.schema !== 'simkit-receipt@1' || !Number.isSafeInteger(receipt.totals?.pass) || !Number.isSafeInteger(receipt.totals?.failures) || receipt.totals.pass < 0 || receipt.totals.failures < 0 || receipt.totals.pass + receipt.totals.failures <= 0) return null;
+    if (r.status === 0 && receipt.verdict === 'green' && receipt.totals.pass > 0 && receipt.totals.failures === 0) return 0;
+    if (r.status === 1 && receipt.verdict === 'red' && receipt.totals.failures > 0) return 1;
+    return null;
   }
+  if (r.status === 1 && ratchetTimeoutEvidence((r.stdout || '') + '\\n' + (r.stderr || '')).length) return null;
   return r.status === 0 ? 0 : r.status === 1 ? 1 : null;
 };
 for (const j of jobs) {
-  const entry = (name, r, scene) => ({ name, exit: result(r, scene), ...(r?.timedOutSeconds !== undefined ? { why: 'ran past ' + r.timedOutSeconds + ' s' } : {}) });
+  const entry = (name, r, scene) => {
+    const timeout = !scene && r?.status === 1 ? ratchetTimeoutEvidence((r.stdout || '') + '\\n' + (r.stderr || '')) : [];
+    return { name, exit: result(r, scene), ...(timeout.length ? { why: 'test timed out: ' + timeout.join(', ') } : r?.timedOutSeconds !== undefined ? { why: 'ran past ' + r.timedOutSeconds + ' s' } : {}) };
+  };
   const results = [...j.tests.map(f => entry(f, tests.get(f), false)), ...j.scenes.map(f => entry(f, scenes.get(f), true))];
   const timedOut = results.find(r => r.why);
   const measured = checkout.status === 0 && j.listed && results.length > 0 && results.every(r => r.exit !== null);
-  const verdict = measured ? results.every(r => r.exit === 0) ? 'green' : 'red' : 'unmeasured';
+  const verdict = results.some(r => r.exit === 1) && checkout.status === 0 && j.listed ? 'red' : measured ? 'green' : 'unmeasured';
   console.log('__GATE_DESK_MAIN__ ' + JSON.stringify({ ...j, measuredOn: main, results, verdict, why: j.requiredUnknown ? 'required scenes unknown' : !results.length ? 'no test file or named scene on this commit' : timedOut ? timedOut.name + ': ' + timedOut.why : verdict }));
 }
 `;
@@ -1930,7 +2161,9 @@ function publishMainTrip(job: Job, deps: Parameters<typeof publishPregate>[1], s
     try { rows.push(JSON.parse(line.slice('__GATE_DESK_MAIN__ '.length))); } catch { /* a cut line measured nothing */ }
   }
   let leader: ExecOutcome | Pending = { kind: 'pending', why: 'main trip recorded' };
-  for (const ref of [{ key: job.key, pr: job.params.pr!, head: job.params.head! }, ...(job.riders ?? [])]) {
+  // Keep the leader running, with its remote receipt reachable, until all riders are recorded.
+  // If collection is interrupted, replay skips already-recorded riders and resumes the rest.
+  for (const ref of [...(job.riders ?? []), { key: job.key, pr: job.params.pr!, head: job.params.head! }]) {
     store.withLock(ref.key, () => {
       const cur = store.read(ref.key) as MainJob | null;
       if (!cur || cur.params.head !== ref.head || cur.params.on_main !== job.params.on_main ||
@@ -1943,9 +2176,8 @@ function publishMainTrip(job: Job, deps: Parameters<typeof publishPregate>[1], s
         && row.results.every((r, i) => r && r.name === [...row.tests as string[], ...row.scenes as string[]][i] && (r.exit === 0 || r.exit === 1 || r.exit === null));
       const tests = valid ? row.tests as string[] : [], scenes = valid ? row.scenes as string[] : [];
       const results = valid ? row.results as MainMeasurement['results'] : [];
-      const verdict = valid && results.length && results.every(r => r.exit !== null)
-        ? results.every(r => r.exit === 0) ? 'green' : 'red' : 'unmeasured';
-      const timedOut = results.find(r => r.exit === null && typeof r.why === 'string' && /^ran past \d+ s$/u.test(r.why));
+      const verdict = valid && results.some(r => r.exit === 1) ? 'red' : valid && results.length && results.every(r => r.exit === 0) ? 'green' : 'unmeasured';
+      const timedOut = results.find(r => r.exit === null && typeof r.why === 'string' && /^(?:ran past \d+ s|test timed out: .+)$/u.test(r.why));
       const measurement: MainMeasurement = { host: job.host!, head: ref.head, measuredOn: job.params.on_main!, tests, scenes, results, verdict,
         why: row?.why === 'required scenes unknown' ? 'required scenes unknown' : valid && !results.length ? 'no test file or named scene on this commit' : timedOut ? `${timedOut.name}: ${timedOut.why}` : remoteWhy ?? verdict };
       const first = cur.mainMeasurements?.[0];
@@ -2036,7 +2268,8 @@ function execPregateLight(job: Job, stateRoot: string, timeoutMs: number, bounda
     if (missing.length) git(['fetch', '-q', 'origin', ...missing.map(r => `pull/${r.pr}/head`)]);
     riders = riders.filter(here);
     const delta = boundary || cheap || riders.length || job.params.regate === 'ratchet-missing' || job.params.regate?.startsWith('host-environment:') ? null : selectPregateDelta(HQ_REPO_DIR, seatState, Number(pr), head);
-    const light = cheap ? cheapScript(job.params, loadPregateRatchet()!, probe, probe || job.params.only?.startsWith('landed ') ? null : redTestOf(goalOfPr(stateRoot, Number(pr)))) : buildPregateLightScript(loadPregateRatchet(), delta, landedNotMeasured(job.params.merged === 'true'));
+    const stepCheckpoints = cheap ? [] : loadPregateStepCheckpoints(stateRoot, pr, head);
+    const light = cheap ? cheapScript(job.params, loadPregateRatchet()!, probe, probe || job.params.only?.startsWith('landed ') ? null : redTestOf(goalOfPr(stateRoot, Number(pr)))) : buildPregateLightScript(loadPregateRatchet(), delta, landedNotMeasured(job.params.merged === 'true'), stepCheckpoints);
     const script = !cheap && job.params.merged === 'true' && SHA40.test(job.params.on_main ?? '') ? landedBatchScript(light, riders, batch, job) : riders.length ? landedBatchScript(light, riders, batch) : light;
     const main = !cheap && job.params.merged === 'true' && SHA40.test(job.params.on_main ?? '') ? job.params.on_main! : cheap ? job.params.main : target ? runner.local('git', ['rev-parse', 'origin/main'], HQ_REPO_DIR).stdout.trim() : '';
     if (cheap && !SHA40.test(main ?? '')) return { rc: null, failed: true, why: 'infra invalid cheap-check main' };
@@ -2118,11 +2351,22 @@ function execPregateLight(job: Job, stateRoot: string, timeoutMs: number, bounda
   const o = isPull
     ? pollPullRun(stateRoot, id, head, job.host, job.remoteRun.launchingUntilMs, timeoutMs, pollAt)
     : pollRemote({ ...handle, retireMissing: !launching }, head);
+  if (o.kind !== 'pending' && 'stepCheckpoints' in o && Array.isArray(o.stepCheckpoints) && o.stepCheckpoints.length && job.kind === 'pregate-light') {
+    savePregateStepCheckpoints(stateRoot, pr, head, o.stepCheckpoints);
+    if (o.kind === 'infra' || o.kind === 'missing') liveDeskStore(stateRoot).event({ ev: 'pregate-stopped-checkpoints', key: job.key, attempt: job.attempt, stop: o.kind === 'missing' ? 'missing' : o.stage ?? 'infra', saved: o.stepCheckpoints.length });
+  }
   if (o.kind === 'missing') {
     if (launching) return { kind: 'pending', why: 'launching' };
     return { rc: null, failed: true, why: 'infra remote run missing' };
   }
-  if (o.kind === 'pending') return o;
+  if (o.kind === 'pending') {
+    if ('stepCheckpoints' in o && o.stepCheckpoints?.length) savePregateStepCheckpoints(stateRoot, pr, head, o.stepCheckpoints);
+    return o;
+  }
+  if (o.kind === 'ran') {
+    const extracted = parseStepCheckpointsFromStdout(o.stdout.toString());
+    if (extracted.length) savePregateStepCheckpoints(stateRoot, pr, head, extracted);
+  }
   const store = liveDeskStore(stateRoot);
   const cur = store.read(job.key);
   if (cur?.status !== 'running' || cur.remoteRun?.id !== id) return { kind: 'pending', why: 'superseded' };
@@ -2218,10 +2462,21 @@ export function runOffloadJob(job: Job, deps: OffloadJobDeps): ExecOutcome {
     /TSC_SLOT refused [^\n]*reason=no-free-slot[^\n]*why="mem available [^"\n]*"/iu.test(output);
   const classified = deps.classifyRemote?.({ rc: o.rc, output }) ?? (shipped ? { rc: null, reason: 'remote-mem-wait' } : { rc: o.rc });
   const memWait = classified.reason === 'remote-mem-wait';
+  // The server has no road to a brain: the clash was not measured there, so the desk asks another one.
+  let noRoad = false, keyRejected = false, notMeasured = false;
+  if (job.params.head_move === '1' && o.rc === 75) try {
+    const answer = JSON.parse(o.stdout.toString('utf8').trim().split('\n').at(-1) ?? '');
+    noRoad = answer?.disposition === NO_BRAIN_ROAD || answer?.outcome === NO_BRAIN_ROAD;
+    keyRejected = answer?.rejection === 'brain-key-unavailable';
+    notMeasured = answer?.outcome === 'not-measured';
+  } catch { /* a broken receipt is not a discriminator */ }
   writeReceipt(path, { kind: job.kind, key: job.key, attempt: job.attempt, host: job.host, commit: o.commit, rc: classified.rc, ms: o.ms, stdout: out.stdout, stderr: out.stderr,
     ...(classified.reason ? { reason: classified.reason } : {}),
     stdoutTail: tail(o.stdout.toString('utf8'), 400), stderrTail: tail(o.stderr.toString('utf8'), 400) });
   if (memWait) return { rc: null, why: 'infra remote-mem-wait', failed: true, outTail: tail(output, 300), receiptPath: path };
+  if (keyRejected) return { rc: null, rejection: 'brain-key-unavailable', why: 'infra brain-key-unavailable', disposition: NO_BRAIN_ROAD, solverOutcome: NO_BRAIN_ROAD, failed: true, outTail: tail(output, 300), receiptPath: path };
+  if (noRoad) return { rc: null, why: 'infra no-brain-road', disposition: NO_BRAIN_ROAD, solverOutcome: NO_BRAIN_ROAD, failed: true, outTail: tail(output, 300), receiptPath: path };
+  if (notMeasured) return { rc: null, why: 'infra not measured', solverOutcome: 'not-measured', failed: true, outTail: tail(output, 300), receiptPath: path };
   return { rc: classified.rc, outTail: tail(output, 300), receiptPath: path };
 }
 function execOffload(job: Job, stateRoot: string, timeoutMs: number): ExecOutcome {
@@ -2361,7 +2616,7 @@ function snapshotMark(root: string): number | null | undefined {
 }
 function repairOwner(root: string, id: string): { status: string; repairHead?: string } | undefined {
   try {
-    const ledger = JSON.parse(readFileSync(join(root, 'loop-agents', 'fleet-conductor', 'ledger.json'), 'utf8'));
+    const ledger = readLargeJson(join(root, 'loop-agents', 'fleet-conductor', 'ledger.json'));
     const row = ledger.goals?.[id];
     return row && typeof row.status === 'string' ? row : undefined;
   } catch { return undefined; }
@@ -2427,6 +2682,8 @@ export interface RunJobOnceOpts {
   readonly execPregateLight?: (job: Job, stateRoot: string, timeoutMs: number) => ExecOutcome;
   /** Override land-graph re-decide when a `pregate-light` job finishes with a new receipt. */
   readonly onPregateLightDone?: (job: Job, stateRoot: string, nowMs: number) => void;
+  /** Isolated repository and remote host devices for sim-scene execution. */
+  readonly sceneDevices?: SceneExecutionDevices;
 }
 
 /** JOB-RUN-ATTEMPT-FENCE: the `eln job run --attempt <n>` value. Absent = an unfenced manual run (undefined); anything that is not a
@@ -2477,7 +2734,7 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
       : job.kind === 'pr-facts' ? execPrFacts(job, stateRoot, timeoutMs, nowMs)
       : job.kind === 'land-facts' ? execLandFacts(job, stateRoot, timeoutMs)
       : job.kind === 'e4-evidence' ? execE4(job, stateRoot, timeoutMs, opts.e4Bin)
-      : job.kind === 'sim-scene' ? execScene(job, stateRoot, timeoutMs, publish)
+      : job.kind === 'sim-scene' ? execScene(job, stateRoot, timeoutMs, publish, opts.sceneDevices)
       : job.kind === 'land-run' ? execLand(job, stateRoot, timeoutMs, kind.staggerSec, landBin)
       : job.kind === 'land-finisher' ? execLandFinisher(job, stateRoot, timeoutMs, landBin)
       : job.kind === 'risk-dryrun' ? execRiskDryrun(job, stateRoot, timeoutMs)
@@ -2566,9 +2823,25 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
     for (const commit of publish) commit();
     const path = receiptPathOf(stateRoot, key);
     writeReceipt(path, { kind: job.kind, key, attempt: job.attempt, params: job.params, host: job.host, rc: result.rc, outTail: result.outTail ?? '', ...receipt });
+    // RED-RUNS-TWICE: a test that was red and then passed on the same tree goes on the list of unsteady tests.
+    if (job.kind === 'cheap-check') reportTests(stateRoot, 'unsteady', new Date(), (receipt as { unsteady?: unknown } | undefined)?.unsteady);
+    // MERGED-FILES-PARSE: a file main cannot parse is a red of main, said with the PR that brought it, and it gets a repair goal.
+    if (job.kind === 'cheap-check' && job.params.main) {
+      const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
+      const { gitAt } = require('../../git-fs/smart-run.js') as typeof import('../../git-fs/smart-run.js');
+      reportBrokenMain(stateRoot, gitAt(HQ_REPO_DIR), job.params.main, receipt);
+    }
     if (job.kind === 'cheap-check') noteWideCheck(store, stateRoot, job, receipt, nowMs());
     return path;
   });
+  if (job.kind === 'cheap-check' && done?.status === 'done') {
+    try {
+      coverageRepair(job, receipt, goal => {
+        const { liveRepairConductorFleet } = require('../elan-implement/live.js') as typeof import('../elan-implement/live.js');
+        return liveRepairConductorFleet(stateRoot).enqueue({ goal, owner: 'changed-lines-tested', target: 'conductor' });
+      });
+    } catch { /* advisory: a repair routing failure cannot hold a landing */ }
+  }
   if (collected && done?.remoteRun?.id === collected.id && (done.status === 'done' || done.status === 'failed')) {
     if (!markCollected(collected)) store.event({ ev: 'remote-ack-lost', key, id: collected.id });
   }
@@ -2806,7 +3079,14 @@ export function raiseGuardianBudgetCard(
   postMail?: (from: string, key: string, to: string, body: string) => unknown,
 ): string {
   return (require('../op-phase/live.js') as typeof import('../op-phase/live.js'))
-    .raiseCard(stateRoot, key, 'OP', 'GUARDIAN', detail, new Date(nowMs), postMail);
+    .raiseCard(stateRoot, key, 'OP', 'GUARDIAN', detail, new Date(nowMs), postMail, 'OP');
+}
+
+export function recordCapacityDecision(stateRoot: string, input: CapacityInput, ports: CapacityPorts): CapacityDecision {
+  const decision = decideCapacity(input, ports);
+  const prev = latestRoom(input.rows);
+  appendCapRows(stateRoot, decision.rows.filter(r => r.type !== 'room' || JSON.stringify(r.lanes) !== JSON.stringify(prev?.lanes ?? {})));
+  return decision;
 }
 
 export function liveGuardianCapacity(stateRoot: string, nowMs = Date.now()): CapacityDecision | null {
@@ -2861,7 +3141,7 @@ export function liveGuardianCapacity(stateRoot: string, nowMs = Date.now()): Cap
   const spots = unanswered(rows).some(r => r.kind === 'scale-up')
     ? { roles, hosts: rf.resourceFacts({ now: new Date(nowMs), fresh: true }).hosts, gate: readiness.liveReadinessGate(nowMs) }
     : undefined;
-  const decision = decideCapacity({ rows, policy, nowMs, candidates, paidHostCounts, spots, failures, planCapSlots,
+  const decision = recordCapacityDecision(stateRoot, { rows, policy, nowMs, candidates, paidHostCounts, spots, failures, planCapSlots,
     leases: leases.map((l) => ({ id: l.id, host: l.host, state: l.state, at: l.stoppedAt ?? l.startedAt ?? l.requestedAt, endsAt: l.endsAt ?? null })),
     spend: { estKrw: month.estKrw, capKrw: month.capKrw, usdKrw: month.usdKrw } }, {
     requestLease: (host, ttlMin, reason) => burst.requestLease(root, { host, ttlMin, reason, requester: 'GATE-DESK', ratePerHourUsd: catalog.find((h) => h.host === host)?.ratePerHourUsd ?? null }, new Date(nowMs)).id,
@@ -2871,7 +3151,6 @@ export function liveGuardianCapacity(stateRoot: string, nowMs = Date.now()): Cap
   // the room row only when it changed (the pulse runs every minute)
   const prev = latestRoom(rows);
   const keep = decision.rows.filter((r) => r.type !== 'room' || JSON.stringify(r.lanes) !== JSON.stringify(prev?.lanes ?? {}));
-  appendCapRows(stateRoot, keep);
   // ASK-ANSWERS-WHEN-READY: what is being made for the asks that got no lease, and by when
   try {
     const supply = require('../capacity-door/spot-supply.js') as typeof import('../capacity-door/spot-supply.js');

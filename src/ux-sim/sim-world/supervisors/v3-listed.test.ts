@@ -30,7 +30,7 @@ test('SUP-V3-LISTED · seeds 1–5 green', async () => {
     expect(row.butler.kpi).toContain('frozen_hands 1 (목표 ≤ 0) 위반');
     expect(row.butler.kpi).toContain('live_wait_cells 0 (목표 ≤ 0) 충족');
     expect(row.guardian.kpi).toContain('subs_kpi_breached 2 서브 (목표 ≤ 0) 위반 · hand_utilization 0.42 비율 (목표 ≥ 0.5) 위반 · hand_ready_per_idle 3.5 칸/손 (목표 ≤ 2) 위반 · hand_first_turn_fail_rate 0 비율 (목표 ≤ 0.2) 충족');
-    expect(row.guardian).toMatchObject({ kpiOk: false, lastTickAt: '2026-11-28T10:18:06.860Z' });
+    expect(row.guardian).toMatchObject({ kpiOk: false, lastTickAt: null }); // #53027: firstSource (room-flow.json) is not seeded in this world
     expect(row.guardianUnread.kpi.split(' · ').every((seg) => seg.includes('? ') && seg.endsWith('모름'))).toBe(true);
     expect(row.guardianUnread).toMatchObject({ kpiOk: null, lastTickAt: null });
   }

@@ -102,18 +102,18 @@ describe('GUARDIAN-CAPACITY-KNOBS-IN-LEDGER · 12-13 replay', () => {
     expect(resolveKnob(fact('minim5'), KNOB.loadLine, 0.8)).toEqual({ value: 0.8, source: 'yaml' });
   });
 
-  test('mem_reserve_gb per host: the 30 GB gate spot clears the tsc floor with its own reserve (25 GB YAML floor → 9 ⊕ 6)', async () => {
+  test('mem_reserve_gb per host: a 32 GB free spot clears the tsc floor with its own reserve (37 GB YAML floor → 21 ⊕ 6)', async () => {
     const slots = loadLandChecksPolicy().slots!;
-    const probe = async (host: string) => ({ status: 0, stdout: `${kb(30)} ${kb(PULSE[host]!.memAvailGb)} 0 0` });
+    const probe = async (_host: string) => ({ status: 0, stdout: `${kb(40)} ${kb(32)} 0 0` });
     const knobs = (host: string) => fact(host);
     expect((await orderByTscMemory([SPOT_30G], probe, slots, () => 'hand-spot', knobs)).short.map(s => s.host)).toEqual([SPOT_30G]);
     expect((await orderByTscMemory([SPOT_30G], probe, slots, () => 'gate-spot', knobs)).ordered).toEqual([SPOT_30G]);
-    door({ op: 'set', host: SPOT_30G, capacity: { [KNOB.memReserveGb]: 6 }, reason: 'gate-only spot · no seats' });
-    expect(memFloorGb('tsc', hostSlots(slots, fact(SPOT_30G)))).toBe(15);
+    expect(door({ op: 'set', host: SPOT_30G, capacity: { [KNOB.memReserveGb]: 6 }, reason: 'gate-only spot · no seats' }).result).toBe('applied');
+    expect(memFloorGb('tsc', hostSlots(slots, fact(SPOT_30G)))).toBe(27);
     expect((await orderByTscMemory([SPOT_30G], probe, slots, () => 'hand-spot', knobs)).ordered).toEqual([SPOT_30G]);
-    door({ op: 'set', host: SPOT_30G, capacity: { [KNOB.memReserveGb]: 16 }, reason: 'raise the reserve' });
+    expect(door({ op: 'set', host: SPOT_30G, capacity: { [KNOB.memReserveGb]: 16 }, reason: 'raise the reserve' }).result).toBe('applied');
     expect((await orderByTscMemory([SPOT_30G], probe, slots, () => 'gate-spot', knobs)).short.map(s => s.host)).toEqual([SPOT_30G]);
-    expect(memFloorGb('tsc', hostSlots(slots, fact('msb1')))).toBe(25);   // no knob → the YAML floor
+    expect(memFloorGb('tsc', hostSlots(slots, fact('msb1')))).toBe(37);   // no knob → the YAML floor
   });
 
   test('eligible.<purpose>: 0 takes the 15 GB spot out of the tsc pool (other purposes untouched) · 1 admits a host without the role · =- back to the tag', () => {
@@ -222,14 +222,19 @@ describe('GUARDIAN-CAPACITY-KNOBS-IN-LEDGER · 12-13 replay', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  test('the spot floor row reads the host\'s own floor: a 15 GB spot GUARDIAN gave mem_reserve_gb=4 (floor 13) is not taken out of tsc', () => {
+  test('the spot floor row reads the host\'s own floor: reserve 4 gives floor 25, admitting 27 GB but not 15 GB', () => {
     const slots = loadLandChecksPolicy().slots!;
-    door({ op: 'set', host: SPOT_15G, capacity: { [KNOB.memReserveGb]: 4 }, reason: 'gate-only spot' });
+    expect(door({ op: 'set', host: SPOT_15G, capacity: { [KNOB.memReserveGb]: 4 }, reason: 'gate-only spot' }).result).toBe('applied');
+    expect(memFloorGb('tsc', hostSlots(slots, fact(SPOT_15G)))).toBe(25);
     const base: RubricInput = { trainLines: '', landLines: '', capacity: loadCapacityPolicy(), tscFloorGb: memFloorGb('tsc', slots), facts: [],
       spots: [{ host: SPOT_15G, state: 'ready', roles: ['gate', 'test'], why: 'onboarded linux-ubuntu/8c/15G' }] };
     const pol = loadCapacityRubricPolicy();
-    expect(capacityRubric(base, pol, NOW).findings.map(f => f.subject)).toEqual([SPOT_15G]);   // global floor 25
-    const own = capacityRubric({ ...base, tscFloorFor: host => memFloorGb('tsc', hostSlots(slots, fact(host))) }, pol, NOW);
+    expect(capacityRubric(base, pol, NOW).findings.map(f => f.subject)).toEqual([SPOT_15G]);
+    const tscFloorFor = (host: string) => memFloorGb('tsc', hostSlots(slots, fact(host)));
+    expect(capacityRubric({ ...base, tscFloorFor }, pol, NOW).findings.map(f => f.subject)).toEqual([SPOT_15G]);
+    const bigger = { ...base, spots: [{ host: SPOT_15G, state: 'ready', roles: ['gate', 'test'], why: 'onboarded linux-ubuntu/8c/27G' }] };
+    expect(capacityRubric(bigger, pol, NOW).findings.map(f => f.subject)).toEqual([SPOT_15G]);
+    const own = capacityRubric({ ...bigger, tscFloorFor }, pol, NOW);
     expect(own.findings).toEqual([]);
     expect(own.readings.find(r => r.rule === 'spot_tsc_floor')?.state).toBe('ok');
   });

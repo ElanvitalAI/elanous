@@ -306,10 +306,14 @@ export async function pushFreshCodexMirrors(named: readonly string[], ports: Pic
     if (!entry || entry instanceof Error) throw entry ?? new Error('Codex credential unavailable');
     if (entry.expiresAt <= now() + ports.minLeftH * H_MS) throw new PodCodexExpiringError(account, (entry.expiresAt - now()) / H_MS);
     return entry;
-  }, { allowEmpty: ports.allowEmpty });
+  }, { allowEmpty: true });
+  const allSkipped = [...banned.map(account => ({ account, reason: 'policy-refused' as const })), ...skipped];
+  if (!mirrors.length && !ports.allowEmpty) {
+    throw new Error(`No usable owner Codex accounts (${allSkipped.map(s => `${s.account}=${s.reason}`).join(', ')})`);
+  }
   if (mirrors.length) {
     if (!await ports.isLeaseHolder()) throw new Error('Codex mirror delivery requires the current owner lease');
     ports.deliver(mirrors.map(({ account, elanousAuth, codexAuth }) => ({ account, elanousAuth, codexAuth })));
   }
-  return { delivered: mirrors.map(({ account, expiresAt }) => ({ account, expiresAt })), skipped: [...banned.map(account => ({ account, reason: 'policy-refused' as const })), ...skipped] };
+  return { delivered: mirrors.map(({ account, expiresAt }) => ({ account, expiresAt })), skipped: allSkipped };
 }

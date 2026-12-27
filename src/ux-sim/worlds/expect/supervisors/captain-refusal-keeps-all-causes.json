@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAPTAIN-REFUSAL-KEEPS-ALL-CAUSES": {
+      "expect": "green",
+      "reason": "Captain refusal retains both missing-readiness details and body-mismatch reason when both occur, while keeping single-cause messages and refusal conditions unchanged.",
+      "greenSince": "2026-12-25 CAPTAIN-REFUSAL-KEEPS-ALL-CAUSES"
+    }
+  }
+}

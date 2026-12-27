@@ -88,11 +88,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           assert.equal(result.body.verification.runId, runId);
           const saved = store.loadBoard('board')!.frames.find(f => f.id === 'summary')!.verification!;
           assert.deepEqual(saved, result.body.verification);
-          assert.deepEqual(result.body.board.frames.find((f: { id: string }) => f.id === 'summary').verification, saved);
+          const boardVerification = result.body.board.frames.find((f: { id: string }) => f.id === 'summary').verification;
+          assert.deepEqual(boardVerification, saved);
           assert.deepEqual(saved.cards, fixed ? [] : [
             { dataEl: 'app.title', detail: 'app.title must be visible' },
             { dataEl: 'app.save', detail: 'app.save width 96 is below 120' },
           ]);
+          assert.equal(saved.cards.length, fixed ? 0 : 2,
+            `verification regression: expected ${fixed ? 0 : 2} cards, observed ${saved.cards.length}`);
           assert.deepEqual(saved.outside, ['note']);
           assert.equal(saved.runId, runId);
           assert.equal(saved.recipeId, 'review');
@@ -119,6 +122,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       navigateDuringCapture = true;
       assert.equal((await verify()).status, 400);
       assert.deepEqual(store.loadBoard('board')!.frames[0]!.verification, previous);
+
       return { ok: true };
     } catch (error) { return simWorldFailure(String(error)); }
   },

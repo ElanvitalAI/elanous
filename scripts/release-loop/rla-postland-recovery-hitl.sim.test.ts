@@ -102,7 +102,7 @@ test('same release run parks on HITL after bounded landing recovery fails, then 
   };
 
   try {
-    const first = await runGraph(graphPath, { runId, input: { version: '0.3.7', previousVersion: '0.3.6' },
+    const first = await runGraph(graphPath, { madeByUs: true, runId, input: { version: '0.3.7', previousVersion: '0.3.6' },
       deps: { root, runBash }, signal: controller.signal });
     expect(first.status).toBe('awaiting-approval');
     expect(first.path).toContain(scenario.expected.pendingNode);
@@ -125,7 +125,7 @@ test('same release run parks on HITL after bounded landing recovery fails, then 
     stopAfterReGate = false;
     controller = new AbortController();
     gateVisits = 0;
-    const failedRun = await runGraph(graphPath, { runId: `${runId}-inspection-failure`, input: { version: '0.3.7', previousVersion: '0.3.6' },
+    const failedRun = await runGraph(graphPath, { madeByUs: true, runId: `${runId}-inspection-failure`, input: { version: '0.3.7', previousVersion: '0.3.6' },
       deps: { root, runBash }, signal: controller.signal });
     expect(failedRun.status).toBe('awaiting-approval');
     expect(failedRun.pending?.nodeId).toBe('gate-heal-decision');
@@ -133,7 +133,7 @@ test('same release run parks on HITL after bounded landing recovery fails, then 
 
     repairMode = 'command-error';
     gateVisits = 0;
-    const commandErrorRun = await runGraph(graphPath, { runId: `${runId}-command-error`, input: { version: '0.3.7', previousVersion: '0.3.6' },
+    const commandErrorRun = await runGraph(graphPath, { madeByUs: true, runId: `${runId}-command-error`, input: { version: '0.3.7', previousVersion: '0.3.6' },
       deps: { root, runBash }, signal: new AbortController().signal });
     expect(commandErrorRun.status).toBe('awaiting-approval');
     expect(commandErrorRun.pending?.nodeId).toBe('gate-heal-decision');

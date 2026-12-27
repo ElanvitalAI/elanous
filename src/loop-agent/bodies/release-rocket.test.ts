@@ -8,7 +8,7 @@ import { loadCard } from '../card.js';
 import { fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { createBody, defaultClock, milestones, type Clock, type ReleaseRocketDeps, type ReleaseView, type RunView, type YellowCell } from './release-rocket.js';
-import { cutDueOf, type CutDue } from '../../release-loop/release-graph-knob.js';
+import { cutDueOf, rehearsalDueOf, type CutDue } from '../../release-loop/release-graph-knob.js';
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 // 22:00 / 04:00 / 06:00 KST written in UTC.
@@ -288,5 +288,68 @@ describe('release-rocket tick watchdog', () => {
     expect(stale).toBeGreaterThan(2); // > the 2-min cron: one missed window is not a stall
     expect(maxWait).toBeGreaterThanOrEqual(stale);
     expect(maxWait).toBeLessThanOrEqual(15);
+  });
+});
+
+describe('release-rocket next rehearsal: rehearsalDueOf (pure) & waiting', () => {
+  const ROWS = [
+    { version: '0.4.27', rehearsalAt: '2026-12-23T13:00:00.000Z', cutAt: '2026-12-23T19:00:00.000Z', publishAt: '2026-12-23T21:00:00.000Z' },
+    { version: '0.4.28', rehearsalAt: '2026-12-24T13:00:00.000Z', cutAt: '2026-12-24T19:00:00.000Z', publishAt: '2026-12-24T21:00:00.000Z' },
+  ];
+  const base = { schedules: ROWS, hasRun: () => false, hasRehearsal: () => false, published: (v: string) => v === '0.4.27' };
+
+  test('before rehearsalAt · after cutAt · already rehearsed · published · invalid now → null', () => {
+    expect(rehearsalDueOf({ ...base, now: new Date('2026-12-24T12:59:00.000Z') })).toBe(null);
+    expect(rehearsalDueOf({ ...base, now: new Date('2026-12-24T19:00:00.000Z') })).toBe(null);
+    expect(rehearsalDueOf({ ...base, hasRehearsal: v => v === '0.4.28', now: new Date('2026-12-24T13:05:00.000Z') })).toBe(null);
+    expect(rehearsalDueOf({ ...base, published: () => true, now: new Date('2026-12-24T13:05:00.000Z') })).toBe(null);
+    expect(rehearsalDueOf({ ...base, now: new Date('invalid') })).toBe(null);
+  });
+
+  test('at rehearsalAt → returns next version; otherRunning names active cut/publish', () => {
+    expect(rehearsalDueOf({ ...base, now: new Date('2026-12-24T13:05:00.000Z') })).toEqual({
+      version: '0.4.28',
+      clock: { rehearsalAt: '2026-12-24T13:00:00.000Z', cutAt: '2026-12-24T19:00:00.000Z', publishAt: '2026-12-24T21:00:00.000Z' },
+      blockedByRun: null,
+    });
+    expect(rehearsalDueOf({ ...base, now: new Date('2026-12-24T13:05:00.000Z'), otherRunning: () => '0.4.27' })?.blockedByRun).toBe('0.4.27');
+  });
+
+  test('when another version cut/publish is running, start-rehearsal waits; starts once when finished', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'rr-next-reh-'));
+    const card = loadCard('release-rocket');
+    const memory = fileAgentMemory(root, card.id, card.supervisor);
+    let otherDone = false;
+    let rehearsed = false;
+    const started: string[] = [];
+    const deps: ReleaseRocketDeps = {
+      readRelease: (now): ReleaseView => ({
+        version: '0.4.27',
+        published: otherDone,
+        clock: { rehearsalAt: ROWS[0]!.rehearsalAt, cutAt: ROWS[0]!.cutAt, publishAt: ROWS[0]!.publishAt },
+        clockSource: 'run',
+        run: { exists: true, done: otherDone, hardStop: null, steps: { cut: 'done', publish: otherDone ? 'done' : 'running' } },
+        rehearsal: NONE,
+        yellow: [],
+        rehearsalDue: rehearsalDueOf({
+          now, schedules: ROWS, hasRun: () => false, hasRehearsal: v => v === '0.4.28' && rehearsed,
+          published: v => v === '0.4.27' && otherDone, otherRunning: () => otherDone ? null : '0.4.27',
+        }),
+      }),
+      startRehearsal: (v) => { started.push(v); rehearsed = true; return { ok: true, line: `rehearsal ${v} created` }; },
+      archiveRehearsal: () => null,
+      post: () => null,
+    };
+    const ports: AgentPorts = { memory, post: () => null, beat: () => {}, speak: () => {}, llm: null };
+    const body = createBody({ stateRoot: root, card }, deps);
+    const t = new Date('2026-12-24T13:05:00.000Z');
+    const rWait = await tickAgent(card, body, ports, t);
+    expect(rWait.acted).toEqual([]);
+    otherDone = true;
+    const rGo = await tickAgent(card, body, ports, new Date(t.getTime() + 60_000));
+    expect(rGo.acted).toEqual(['start-rehearsal:0.4.28']);
+    const rSecond = await tickAgent(card, body, ports, new Date(t.getTime() + 120_000));
+    expect(rSecond.acted).toEqual([]);
+    expect(started).toEqual(['0.4.28']);
   });
 });

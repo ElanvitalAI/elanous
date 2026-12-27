@@ -4,7 +4,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'FLEET-E2E-SCENE-EDGES',
-  title: 'Unknown-brain S1 refusal is asserted from the real fleet batch entry through the envelope and harvest ledger',
+  title: 'Unknown-brain refusal and PTY entrance through fleet batch and harvest',
   async run(ctx) {
     const outcomes: Record<string, string> = {};
     const record = (name: string, reason: string) => {
@@ -12,8 +12,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       outcomes[name] = reason;
     };
     await runChain(ctx.universeRoot, record, 'unknown');
+    // src/self-implement/seams.ts supplies ELANOUS_HARNESS_ENTRANCE in the PTY child environment.
+    await runChain(ctx.universeRoot, record, 'pty');
     assert.deepEqual(outcomes, {
       'bash-unknown': 'place/brain-unresolved',
+      'bash-pty': 'ok',
     });
     return { ok: true };
   },

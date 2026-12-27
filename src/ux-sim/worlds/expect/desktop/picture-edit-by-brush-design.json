@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PICTURE-EDIT-BY-BRUSH-DESIGN": {
+      "expect": "green",
+      "reason": "Design brush sends the painted mask and displays the composited picture.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

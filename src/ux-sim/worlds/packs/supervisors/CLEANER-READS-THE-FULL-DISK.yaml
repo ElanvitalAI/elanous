@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CLEANER-READS-THE-FULL-DISK, module: src/ux-sim/sim-world/supervisors/CLEANER-READS-THE-FULL-DISK.ts }

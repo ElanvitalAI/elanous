@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-4E158827485F11D4A9CF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Programmatic cell pin and metadata survive a filled checklist set"
+    }
+  }
+}

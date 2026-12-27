@@ -47,6 +47,7 @@ export function dispatchExternalEventOne(input: {
   readonly keepOpen: (opened: ExternalEventOneOpened) => void;
   readonly startChatTurn: (text: string, status: string) => void;
   readonly log: (event: string, fields: Record<string, unknown>) => void;
+  readonly onNotInjected?: () => void;
 }): void {
   // 11-25 OP deaf: a not-injected notice is already off the queue — a full ledger, or three refusals in a row,
   // still start the turn (the mail must reach the model); otherwise the next queued item is woken.
@@ -58,6 +59,7 @@ export function dispatchExternalEventOne(input: {
     notInjectedStreak += 1;
     input.log('queue-notice-not-injected', { source: input.opened.source, remaining: input.remaining, streak: notInjectedStreak,
       ...(input.opened.refusal === undefined ? {} : { refusal: input.opened.refusal }) });
+    input.onNotInjected?.();
     if (dispatch.wakeQueue) input.injectKey();
     return;
   }

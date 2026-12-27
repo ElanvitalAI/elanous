@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-BATCH-READY-NO-WORKREPO": {
+      "expect": "green",
+      "reason": "Batch prepares and verifies a missing checkout before placement; spot catchup creates the same checkout, with failure recovery and cleanup.",
+      "greenSince": "2026-12-26",
+      "productFiles": [
+        "scripts/res/spot-actuator.sh",
+        "src/kit/fleet-conductor/index.ts",
+        "src/res-graphs/spot-workers.ts",
+        "src/worker/fleet-batch-remote.ts",
+        "src/worker/fleet-batch.ts"
+      ]
+    }
+  }
+}

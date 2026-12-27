@@ -17,9 +17,14 @@
 #    📏 2026-09-19 실측: 렌더에 검정 깜빡임 22회가 났는데 원인은 «렌더»도 «조립»도 아니라
 #       «컷 추출»의 플래그 하나였다(-avoid_negative_ts). 그래서 qc.blackframe → cut 이다.
 
-graph_id: vlog-found-footage-pipeline
-version: 1
-entry_node: ingest
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: vlog-found-footage-pipeline
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: ingest
 
 # ⛔⭐ 종단이 «넷»이다 — 「못 쟀다」를 「실패」로 접지 않는다.
 #   📏 2026-09-19: AE 모달 · 리졸브 스크립팅 정지로 «측정 자체»가 두 번 막혔다.
@@ -30,123 +35,123 @@ entry_node: ingest
 #   ⚠️ `app-control`(GUI 앱을 «몬다») 은 워커 어휘에 «대응하는 칸이 없다» —
 #      가장 가까운 `workspace-write` 로 뒀다. ⛔ 「없는 축을 있는 칸에 접은 것」이므로
 #      워커 쪽에 app-control 랭크를 더하는 것이 «옳은 처방»이다(별건 · 그 워커는 외부다).
-terminal_nodes: [delivered, needs-human, blocked, unobserved]
+terminal: [ delivered, needs-human, blocked, unobserved ]
 
 nodes:
   # ── 전반: 소재에서 «구조»를 찾는다 ────────────────────────────────────
-  - node_id: ingest
-    kind: agent
+  - id: ingest
+    type: agent
     recipe: probe-sources
     max_visits: 2
-    contract: { inputs: [source_dir], tools: read-only, outputs: [clips, specs, has_audio] }
+    contract: { inputs: [ source_dir ], tools: read-only, outputs: [ clips, specs, has_audio ] }
 
-  - node_id: transcribe
-    kind: agent
+  - id: transcribe
+    type: agent
     recipe: whisper-korean
     max_visits: 2
-    contract: { inputs: [clips], tools: workspace-write, outputs: [transcripts, srt] }
+    contract: { inputs: [ clips ], tools: workspace-write, outputs: [ transcripts, srt ] }
 
   # ⛔ 이 게이트가 이 그래프의 «분기점»이다 — 구조는 소재가 준다. 없으면 사람이 준다.
-  - node_id: structure
-    kind: gate
+  - id: structure
+    type: gate
     recipe: find-narrative
     max_visits: 2
-    contract: { inputs: [transcripts], tools: read-only, outputs: [arc, peaks, why_filmed] }
+    contract: { inputs: [ transcripts ], tools: read-only, outputs: [ arc, peaks, why_filmed ] }
 
-  - node_id: storyboard
-    kind: agent
+  - id: storyboard
+    type: agent
     recipe: author-shots-json
     max_visits: 4
-    contract: { inputs: [arc, clips], tools: workspace-write, outputs: [shots_json, target_dur] }
+    contract: { inputs: [ arc, clips ], tools: workspace-write, outputs: [ shots_json, target_dur ] }
 
   # ⛔ 노트를 믿지 않는다 — 📏 실측: 제안 인점 33 중 «5»가 그 시각에 없었다.
-  - node_id: inpoints
-    kind: gate
+  - id: inpoints
+    type: gate
     recipe: verify-frames
     max_visits: 3
-    contract: { inputs: [shots_json], tools: read-only, outputs: [drift_count, contact_sheet] }
+    contract: { inputs: [ shots_json ], tools: read-only, outputs: [ drift_count, contact_sheet ] }
 
   # ── 중반: 층을 만든다 ────────────────────────────────────────────────
-  - node_id: layers
-    kind: agent
+  - id: layers
+    type: agent
     recipe: build-layers
     max_visits: 4
-    contract: { inputs: [shots_json], tools: workspace-write, outputs: [map, text, leaks, scrim, grain, cards] }
+    contract: { inputs: [ shots_json ], tools: workspace-write, outputs: [ map, text, leaks, scrim, grain, cards ] }
 
-  - node_id: cut
-    kind: agent
+  - id: cut
+    type: agent
     recipe: extract-cuts-with-handles
     max_visits: 4
-    contract: { inputs: [shots_json, clips], tools: workspace-write, outputs: [cuts, handles_json] }
+    contract: { inputs: [ shots_json, clips ], tools: workspace-write, outputs: [ cuts, handles_json ] }
 
   # ⛔ 「초」가 아니라 «프레임»으로 센다 ⊕ start_time ⊕ 핸들 ⊕ 합
-  - node_id: cutgate
-    kind: gate
+  - id: cutgate
+    type: gate
     recipe: frame-exact-gate
     max_visits: 3
-    contract: { inputs: [cuts, handles_json], tools: read-only, outputs: [frames_ok, editlist_ok, handles_ok] }
+    contract: { inputs: [ cuts, handles_json ], tools: read-only, outputs: [ frames_ok, editlist_ok, handles_ok ] }
 
-  - node_id: audio
-    kind: agent
+  - id: audio
+    type: agent
     recipe: body-then-duck
     max_visits: 3
-    contract: { inputs: [cuts, music], tools: workspace-write, outputs: [body_wav, ducked_wav] }
+    contract: { inputs: [ cuts, music ], tools: workspace-write, outputs: [ body_wav, ducked_wav ] }
 
   # ⛔ 기대를 «라벨»이 아니라 «그 자리의 실측 레벨»에서 뽑는다
-  - node_id: duckgate
-    kind: gate
+  - id: duckgate
+    type: gate
     recipe: level-based-duck-gate
     max_visits: 3
-    contract: { inputs: [body_wav, ducked_wav], tools: read-only, outputs: [duck_db, silent_db] }
+    contract: { inputs: [ body_wav, ducked_wav ], tools: read-only, outputs: [ duck_db, silent_db ] }
 
   # ── 후반: 조립하고 «되읽는다» ────────────────────────────────────────
-  - node_id: assemble
-    kind: agent
+  - id: assemble
+    type: agent
     recipe: resolve-timeline
     max_visits: 4
-    contract: { inputs: [cuts, layers, ducked_wav], tools: workspace-write, outputs: [project, timeline] }
+    contract: { inputs: [ cuts, layers, ducked_wav ], tools: workspace-write, outputs: [ project, timeline ] }
 
   # ⛔ 「얹었다」를 「맞다」로 읽지 않는다 — 틈·전환길이·총프레임
-  - node_id: readback
-    kind: gate
+  - id: readback
+    type: gate
     recipe: timeline-readback
     max_visits: 3
-    contract: { inputs: [timeline], tools: workspace-write, outputs: [gaps, transition_lens, end_frame] }
+    contract: { inputs: [ timeline ], tools: workspace-write, outputs: [ gaps, transition_lens, end_frame ] }
 
-  - node_id: render
-    kind: agent
+  - id: render
+    type: agent
     recipe: export-master
     max_visits: 3
-    contract: { inputs: [timeline], tools: workspace-write, outputs: [master] }
+    contract: { inputs: [ timeline ], tools: workspace-write, outputs: [ master ] }
 
   # ⛔ 증상마다 «되돌아갈 자리»가 다르다 — 아래 edges 가 그 지식이다
-  - node_id: qc
-    kind: gate
+  - id: qc
+    type: gate
     recipe: render-qc
     max_visits: 3
-    contract: { inputs: [master, shots_json], tools: read-only, outputs: [black_frames, layer_hits, sheet_match] }
+    contract: { inputs: [ master, shots_json ], tools: read-only, outputs: [ black_frames, layer_hits, sheet_match ] }
 
-  - node_id: deliver
-    kind: agent
+  - id: deliver
+    type: agent
     recipe: encode-and-sheet
     max_visits: 2
-    contract: { inputs: [master, shots_json], tools: workspace-write, outputs: [deliverables, review_sheet] }
+    contract: { inputs: [ master, shots_json ], tools: workspace-write, outputs: [ deliverables, review_sheet ] }
 
   # ── 종단 ────────────────────────────────────────────────────────────
-  - node_id: delivered
-    kind: judge
+  - id: delivered
+    type: judge
     max_visits: 1
     recipe: terminal-delivered
-  - node_id: needs-human
-    kind: judge
+  - id: needs-human
+    type: judge
     max_visits: 1
     recipe: terminal-needs-human
-  - node_id: blocked
-    kind: judge
+  - id: blocked
+    type: judge
     max_visits: 1
     recipe: terminal-blocked
-  - node_id: unobserved
-    kind: judge
+  - id: unobserved
+    type: judge
     max_visits: 1
     recipe: terminal-unobserved
 

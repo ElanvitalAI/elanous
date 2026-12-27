@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56882-PROOF": {
+      "expect": "green",
+      "reason": "PR #56882's repaired PROMISE-KEPT-JUDGE-SIGN-ORDER-REASON-CODE scenario passes, stale/red/conflicting heads are refused before landing, and a green same-head receipt lands once.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

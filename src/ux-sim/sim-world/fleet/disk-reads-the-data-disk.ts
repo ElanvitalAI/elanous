@@ -26,44 +26,57 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         readState: () => state, writeState: (s: KitState) => { state = s; }, row: (r: Record<string, unknown>) => rows.push(r), card: (key: string) => { cards.push(key); }, brief: () => {}, note: () => {} };
       const pass = () => {
         const result = runDutyPlaybook('guardian', 'disk-pressure', 'SIM', false, ctx.universeRoot, ports).result;
-        if (!result || result.failed.length) throw new Error(`disk duty failed: ${JSON.stringify(result)}`);
+        if (!result || result.failed.length) throw new Error(`whole result: expected a disk duty result with no failures, observed ${JSON.stringify(result)}`);
       };
-      const fail = (s: string) => simWorldFailure(s + ' ' + JSON.stringify({ state, hold, doors, rows }));
+      const fail = (expected: string) => simWorldFailure(`whole result: expected ${expected}, observed ${JSON.stringify({ state, hold, doors, rows })}`);
       pass();
-      if (doors.length !== 2 || !rows.some(r => r.op === 'disk.measure' && r.outcome === 'pressure')) return fail('home volume should act');
+      const noticed = rows.some(r => r.op === 'disk.measure' && r.outcome === 'pressure');
+      if (!noticed) {
+        const observed = JSON.stringify(rows.filter(r => r.op === 'disk.measure').map(r => r.outcome));
+        return simWorldFailure(`C1 disk.measure outcomes with the simulated data volume: expected disk pressure noticed, observed ${observed}\u2028U1 disk.measure outcomes with the simulated data volume: expected disk pressure noticed, observed ${observed}`);
+      }
+      // PR #56220 retired the unscoped `hand workspace gc --apply` door in
+      // graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml (enforced by
+      // src/kit/homeostasis/homeostasis.test.ts), and PR #56375 removed `--apply`.
+      // Assert both the single-door count and the exact `--worktrees` door.
+      const hasWorktreeDoor = () => doors.length === 1 && doors[0] === 'hand workspace gc --worktrees';
+      if (!hasWorktreeDoor() || !rows.some(r => r.op === 'disk.measure' && r.outcome === 'pressure')) return fail('one worktree door and a pressure measurement');
       doors = []; rows = []; paid = true; disk = () => ({ totalGb: 160, freeGb: 70 }); pass();
-      if (doors.length || !rows.some(r => r.op === 'disk.measure' && r.outcome === 'recovered')) return fail('server should not act');
+      if (doors.length || !rows.some(r => r.op === 'disk.measure' && r.outcome === 'recovered')) return fail('no doors and a recovered measurement');
       hold = 'homeostasis:disk-pressure 99%'; state = { unreachable: {}, excluded: ['-'], heldSince: { '-': new Date(Date.now() - 31 * 60_000).toISOString() } }; rows = []; disk = () => null; healthCalls = 0; pass();
-      if (!hold || !state.excluded.includes('-') || doors.length || healthCalls) return fail('unmeasured must preserve hold');
-      if (!cards.includes('host-held:-')) return fail('unmeasured hold must still trigger the 30-minute notice');
+      if (!hold || !state.excluded.includes('-') || doors.length || healthCalls) return fail('hold and exclusion preserved with no doors or health updates');
+      if (!cards.includes('host-held:-')) return fail('a host-held notice');
       disk = () => ({ totalGb: 160, freeGb: 70 }); rows = []; pass();
-      if (hold || state.excluded.length || !rows.some(r => r.kind === 'hold-release')) return fail('old disk hold must release');
+      if (hold || state.excluded.length || !rows.some(r => r.kind === 'hold-release')) return fail('hold and exclusion removed with a hold-release row');
       paid = false; disk = () => ({ totalGb: 4000, freeGb: 20 }); doors = []; rows = []; pass();
-      if (!hold || !rows.some(r => r.op === 'disk.after' && r.outcome === 'low')) return fail('below stop must hold');
+      if (!hold || !rows.some(r => r.op === 'disk.after' && r.outcome === 'low')) return fail('a hold and a low disk-after row');
       disk = () => ({ totalGb: 4000, freeGb: 210 }); doors = []; rows = []; pass();
-      if (!hold || doors.length) return fail('between act and release must retain hold without doors');
+      if (!hold || doors.length) return fail('a hold and no doors');
       disk = () => ({ totalGb: 4000, freeGb: 221 }); pass();
-      if (hold) return fail('above release must release hold');
+      if (hold) return fail('no hold');
       paid = true; hold = 'homeostasis:disk-pressure 99%'; disk = () => ({ totalGb: 100, freeGb: 28 }); rows = []; pass();
-      if (!hold || rows.some(r => r.kind === 'hold-release')) return fail('a small disk under its stop line must stay held');
+      if (!hold || rows.some(r => r.kind === 'hold-release')) return fail('a hold and no hold-release row');
       disk = () => ({ totalGb: 100, freeGb: 34 }); pass();
-      if (hold) return fail('a small disk above its stop line must release');
+      if (hold) return fail('no hold');
       paid = false; hq = true; disk = () => live.diskSpace('-'); doors = []; rows = []; pass();
-      if (doors.length || !rows.some(r => r.op === 'doors.run' && String(r.detail).includes('HQ shadow') && String(r.detail).includes('--worktrees'))) return fail('HQ must only record both doors');
+      const hqList = rows.some(r => r.op === 'doors.run' && String(r.detail).includes('HQ shadow') && String(r.detail).includes('--worktrees'));
+      if (doors.length) return simWorldFailure(`E1 doors run for HQ with the switch off: expected 0, observed ${doors.length} (${JSON.stringify(doors)})`);
+      if (!hqList) return simWorldFailure(`E1 doors.run details for HQ with the switch off: expected HQ shadow list with --worktrees, observed ${JSON.stringify(rows.filter(r => r.op === 'doors.run').map(r => r.detail))}`);
+      if (doors.length || !rows.some(r => r.op === 'doors.run' && String(r.detail).includes('HQ shadow') && String(r.detail).includes('--worktrees'))) return fail('no doors and an HQ shadow row naming --worktrees');
       disk = () => ({ totalGb: 4000, freeGb: 20 }); healthCalls = 0; rows = []; pass();
-      if (doors.length || healthCalls || hold || state.excluded.length || !rows.some(r => r.op === 'host.exclude' && r.detail === 'HQ shadow: would exclude')) return fail('HQ below stop must record, not execute, exclusion');
+      if (doors.length || healthCalls || hold || state.excluded.length || !rows.some(r => r.op === 'host.exclude' && r.detail === 'HQ shadow: would exclude')) return fail('no doors, health updates, hold or exclusion and an HQ shadow exclusion row');
       disk = () => live.diskSpace('-');
       runPlaybook(path, null, ports, { ...opts, duty: 'disk' });
-      if (doors.length) return fail('HQ alias must not bypass shadow');
+      if (doors.length) return fail('no doors');
       const unknownPolicy = { ...ports, roomPolicy: () => null };
       runPlaybook(path, null, unknownPolicy, opts);
-      if (doors.length) return fail('unknown policy must not run doors');
+      if (doors.length) return fail('no doors');
       const enabled = { ...ports, roomPolicy: () => ({ ...live.roomPolicy()!, homeostasis_hq_apply: true }) };
       runPlaybook(path, null, enabled, { ...opts, duty: 'disk' });
-      if (doors.length !== 2) return fail('HQ switch should enable both doors');
+      if (!hasWorktreeDoor()) return fail('one worktree door');
       disk = () => ({ totalGb: 4000, freeGb: 20 }); doors = []; healthCalls = 0;
       const enabledRun = runDutyPlaybook('guardian', 'disk-pressure', 'SIM', false, ctx.universeRoot, enabled).result;
-      if (!enabledRun || enabledRun.failed.length || doors.length !== 2 || healthCalls !== 1 || !hold || !state.excluded.includes('-')) return fail('HQ switch should enable exclusion');
+      if (!enabledRun || enabledRun.failed.length || !hasWorktreeDoor() || healthCalls !== 1 || !hold || !state.excluded.includes('-')) return fail('a successful result, one worktree door, one health update and an exclusion hold');
       ctx.recorder.event('disk-home-policy', { result: 'act, server ok, unknown held, old hold released, HQ shadow' });
       return { ok: true };
     } finally { process.env.PATH = oldPath; process.env.HOME = oldHome; }

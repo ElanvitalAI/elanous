@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterEach, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -8,8 +8,14 @@ import { cancelClassicMissionCli, startClassicMissionCli } from './mission-cli-c
 import { TaskNotificationQueue } from '../agent/task-notification.js';
 import { enqueueClassicSidetabMissionCompletion } from '../sidetab-core/classic-sidetab-mission-job.js';
 import { createAgentWake, formatAgentWakePrompt } from './input/agent-wake.js';
+import { useSignedInCodexAccount } from '../agent-mission/codex-account.fixture.js';
+import { writeSyntheticMissionLease } from '../ux-sim/sim-world/worker/mission-env-lease.js';
+
+useSignedInCodexAccount();
 
 const MISSION_ID = '123e4567-e89b-42d3-a456-426614174000';
+const INITIAL_CWD = process.cwd();
+afterEach(() => { process.chdir(INITIAL_CWD); });
 
 test('installed eln mission run/status JSON contracts used by the sidetab consumer', async () => {
   const root = mkdtempSync(join(tmpdir(), 'classic-mission-cli-contract-'));
@@ -18,16 +24,15 @@ test('installed eln mission run/status JSON contracts used by the sidetab consum
     mkdirSync(fakeBin, { recursive: true });
     writeFileSync(join(fakeBin, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     chmodSync(join(fakeBin, 'codex'), 0o755);
-    const env = {
-      ...process.env,
-      HOME: join(root, 'home'),
-      ELANOUS_CONFIG_DIR: join(root, 'config'),
-      ELANOUS_STATE_DIR: root,
-      ELANOUS_FAST_ROUTER: '0',
-      PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+    writeSyntheticMissionLease(root, 'codex');
+    const env: Record<string, string | undefined> = {
+      ...process.env, HOME: join(root, 'home'), ELANOUS_CONFIG_DIR: join(root, 'config'),
+      ELANOUS_STATE_DIR: root, ELANOUS_FAST_ROUTER: '0', PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
     };
+    delete env.ELANOUS_CAPSULE_PROD_DISPATCH;
+    delete env.CODEX_HOME;
     const run = spawnSync('eln', ['mission', 'run', '--agent', 'codex', '--prompt', 'contract probe', '--out', join(root, 'run.md'), '--json'], {
-      cwd: root, env, encoding: 'utf8', timeout: 20_000,
+      cwd: root, env: env as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 20_000,
     });
     expect(run.status).toBe(0);
     const launched = JSON.parse(run.stdout) as Record<string, unknown>;
@@ -35,7 +40,7 @@ test('installed eln mission run/status JSON contracts used by the sidetab consum
     expect(launched.id).toMatch(/^[0-9a-f-]{36}$/i);
     expect(launched.missionId).toBe(launched.id);
     const runId = String(launched.missionId);
-    spawnSync('eln', ['mission', 'cancel', runId, '--json'], { cwd: root, env, encoding: 'utf8', timeout: 10_000 });
+    spawnSync('eln', ['mission', 'cancel', runId, '--json'], { cwd: root, env: env as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 10_000 });
 
     // #33200's real installed `mission status --json` output is the consumer's
     // done contract; seed a completed record, then read it through that CLI.
@@ -45,7 +50,7 @@ test('installed eln mission run/status JSON contracts used by the sidetab consum
     writeFileSync(record.outputPath, 'validated answer');
     await store.complete(MISSION_ID);
     const status = spawnSync('eln', ['mission', 'status', MISSION_ID, '--json'], {
-      cwd: root, env, encoding: 'utf8', timeout: 10_000,
+      cwd: root, env: env as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 10_000,
     });
     expect(status.status).toBe(0);
     expect(JSON.parse(status.stdout)).toMatchObject({
@@ -55,18 +60,11 @@ test('installed eln mission run/status JSON contracts used by the sidetab consum
 
     // Exercise the consumer's default runCli too: its actual spawn target is
     // `eln`, and the installed run response must be accepted as running.
-    const previous = {
-      HOME: process.env.HOME,
-      ELANOUS_CONFIG_DIR: process.env.ELANOUS_CONFIG_DIR,
-      ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR,
-      ELANOUS_FAST_ROUTER: process.env.ELANOUS_FAST_ROUTER,
-      PATH: process.env.PATH,
-    };
-    process.env.HOME = env.HOME;
-    process.env.ELANOUS_CONFIG_DIR = env.ELANOUS_CONFIG_DIR;
-    process.env.ELANOUS_STATE_DIR = env.ELANOUS_STATE_DIR;
-    process.env.ELANOUS_FAST_ROUTER = env.ELANOUS_FAST_ROUTER;
-    process.env.PATH = env.PATH;
+    const keys = ['HOME', 'ELANOUS_CONFIG_DIR', 'ELANOUS_STATE_DIR', 'ELANOUS_FAST_ROUTER', 'PATH', 'ELANOUS_CAPSULE_PROD_DISPATCH', 'CODEX_HOME'] as const;
+    const previous = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    const previousCwd = process.cwd();
+    for (const k of keys) if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k];
+    process.chdir(root);
     try {
       const started = await startClassicMissionCli({ agent: 'codex', prompt: 'consumer uses installed eln' });
       expect(started).toMatchObject({ ok: true, status: 'running', interactionId: expect.stringMatching(/^[0-9a-f-]{36}$/i) });
@@ -74,10 +72,8 @@ test('installed eln mission run/status JSON contracts used by the sidetab consum
         await expect(started.completion).resolves.toMatchObject({ ok: false, status: 'failed', interactionId: started.interactionId });
       }
     } finally {
-      for (const key of Object.keys(previous) as Array<keyof typeof previous>) {
-        const value = previous[key];
-        if (value === undefined) delete process.env[key]; else process.env[key] = value;
-      }
+      process.chdir(previousCwd);
+      for (const k of keys) if (previous[k] === undefined) delete process.env[k]; else process.env[k] = previous[k];
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

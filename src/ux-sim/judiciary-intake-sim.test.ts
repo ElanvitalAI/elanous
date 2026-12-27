@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -61,7 +62,7 @@ function world(failExecuteOnceFor?: string) {
 }
 
 test('KINGDOM-INTAKE-GRAPH: three fake request kinds each produce one classified, judged, executed and recorded run', async () => {
-  const source = readFileSync(graph, 'utf8');
+  const source = oldFormText(readFileSync(graph, 'utf8'), graph);
   const parsed = parseGraphTemplateYaml(source, graph);
   expect(parsed.errors).toEqual([]);
   expect(parsed.template?.loop?.trigger?.events).toEqual(['LAND-REQ', 'CAP-REQ', 'WAIVER-REQ']);

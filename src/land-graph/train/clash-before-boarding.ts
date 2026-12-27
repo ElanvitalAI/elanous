@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import { readSmartMergeReceipt } from '../smart-merge/body.js';
+import { brokenByMerge } from './parse-before-land.js';
 import { submitRepair, type Repair } from './regate-repair.js';
 
 export const CLASH = 'clash-with-main';
@@ -20,6 +21,10 @@ export function clashWithMain(paths: { stateRoot: string; repo: string }, pr: nu
   const run = gitAt(paths.repo), main = run(['rev-parse', '--verify', '-q', 'origin/main^{commit}']), tip = main.stdout.trim();
   if (main.status !== 0) return null;
   const tree = run(['merge-tree', '--write-tree', '--name-only', '--no-messages', tip, head]), files = tree.stdout.split('\n').slice(1).filter(Boolean);
+  if (tree.status === 0) {   // no line clashes; the merged text can still be broken (MERGED-FILES-PARSE)
+    try { const broken = brokenByMerge(run, tip, head, tree.stdout.split('\n')[0]!.trim()); return broken.length ? broken.map(b => `the merged file does not parse, ${b}`) : null; }
+    catch { return null; }   // asked again under the merge lock, and there no answer lands nothing
+  }
   if (tree.status !== 1 || !files.length) return null;   // 1 with files = conflict; else a clean merge or an unreadable one, and the train finds out
   const solved = readSmartMergeReceipt(join(paths.stateRoot, 'land-graph'), pr, head);
   return solved?.main === tip && solved.verify?.checks === 'green' && typeof solved.patch === 'string' ? null : files;

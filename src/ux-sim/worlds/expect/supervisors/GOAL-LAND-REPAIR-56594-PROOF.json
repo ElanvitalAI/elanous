@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56594-PROOF": {
+      "expect": "green",
+      "reason": "PR #56594 converts persona-teacher graphs to Weave v2, keeps both old and Weave graph behaviors, and clears proof-only gate without editing the PR body.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56595-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #56595 repaired relay rollback scenario passes and landing requires a same-head green receipt."
+    }
+  }
+}

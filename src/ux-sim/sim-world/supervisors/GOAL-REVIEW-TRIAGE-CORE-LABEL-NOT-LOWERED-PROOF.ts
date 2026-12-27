@@ -9,7 +9,7 @@
 //   E1       the same claim without the reviewer label still meets the edge marker (edge#14.0): the label — not the wording — decides.
 //   E2       an edge-only FAIL on another PR is still delegated (DELEGATION:CROWN-1205-1143-OVER-STRICT · admitted).
 //   C2       (#47468 r1) the same must re-raised on a later head («앞 지적(직전 head must #1): [core …]») with an r1 evaluation that never
-//            judged it → repair (rule reviewer-core-label) · one r1 really rejected as an edge keeps the r1 class (대표 r1 once).
+//            judged it → repair (rule reviewer-core-label) · a current core label also blocks if r1 rejected it as an edge.
 //   C3       (OP 12-17 · neon) a carried [core …] must worded as an evidence request (a carry_over.keep class) → repair · 0 lowered ·
 //            the same claim repeated WITHOUT the label after a labelled earlier must → repair (rule carry-inherited-core) · the label
 //            anywhere in the text (not only at the start) is core.
@@ -40,6 +40,7 @@ export async function coreLabelCase() {
     unlabelled: classifyFinding(CLAIM_47446, policy).rule,
     carriedUnjudged: triageFindings({ findings: [CARRIED_47446], r1: { isCore: () => false, edgeCls: () => null } }, policy).verdict,
     carriedRejected: triageFindings({ findings: [CARRIED_47446], r1: { isCore: () => false, edgeCls: () => 'edge' } }, policy).verdict,
+    carriedRejectedUnlabelled: triageFindings({ findings: [`앞 지적(직전 head must #1): ${CLAIM_47446}`], r1: { isCore: () => false, edgeCls: () => 'edge' } }, policy).verdict,
     keepCarried: triageFindings({ findings: [`앞 지적(직전 head must #2): [core scene=x/Y] ${PROOF_ASK}`] }, policy).verdict,
     keepBare: classifyFinding(PROOF_ASK, policy).cls,
     midLabel: classifyFinding(`1) 리뷰 원문 — [core scene=x/Y] ${PROOF_ASK}`, policy).cls,
@@ -49,7 +50,7 @@ export async function coreLabelCase() {
     verdict: 'repair', rule: 'reviewer-core-label',
     waived: [EDGE_ONLY.pr], waiverBy: [OVER_STRICT], gate: 'review-fail', edgeOnlyGate: 'admit:waiver',
     unlabelled: 'edge#14.0',
-    carriedUnjudged: 'repair', carriedRejected: 'delegate',
+    carriedUnjudged: 'repair', carriedRejected: 'repair', carriedRejectedUnlabelled: 'delegate',
     keepCarried: 'repair', keepBare: 'proof-request', midLabel: 'core', inherited: ['carry-inherited-core'],
   };
   return { observed, expected };

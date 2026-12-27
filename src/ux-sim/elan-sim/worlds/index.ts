@@ -17,6 +17,7 @@ import type { ElanSimEvent, ElanSimTickRow } from '../run.js';
 export interface WorldContext {
   /** the checkout whose policies the world reads (pregate: the PR head) */
   readonly repoRoot: string;
+  readonly universeRoot?: string;
   /** minutes between two world ticks (scene tick_min · else the elan-sim policy default) */
   readonly tickMin: number;
   readonly maxTicks: number;
@@ -27,6 +28,7 @@ export interface WorldResult {
   readonly events: readonly ElanSimEvent[];
   readonly ticks: readonly ElanSimTickRow[];
   readonly warnings: readonly string[];
+  readonly behaviorFacts?: readonly Readonly<Record<string, number | null>>[];
 }
 export type WorldRunner = (scene: ElanSimScene, ctx: WorldContext) => Promise<WorldResult>;
 
@@ -37,10 +39,13 @@ const LOADERS: Readonly<Record<string, () => Promise<WorldRunner>>> = {
   'trigger-registry': async () => (await import('./trigger-share.js')).runTriggerShareWorld,
   'fleet-audit': async () => (await import('./fleet-audit.js')).runFleetAuditWorld,
   'cos-revert': async () => (await import('./cos-revert.js')).runCosRevertWorld,
+  'pipeline-council': async () => (await import('./pipeline-council.js')).runPipelineCouncilWorld,
+  'steward-mail': async () => (await import('./steward-mail.js')).runStewardMailWorld,
 };
 
 /** The world runner for a scene directory id (= the scene's `agent:`) · null = not a world (a loop agent or the federation id). */
 export async function worldRunner(id: string): Promise<WorldRunner | null> {
+  if (/^organ:[a-z][a-z0-9-]{0,62}$/u.test(id)) return (await import('./organ.js')).runOrganWorld;
   const load = LOADERS[id];
   return load ? load() : null;
 }

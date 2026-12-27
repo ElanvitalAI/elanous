@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINALS-SPLIT-SIMPLY-REST-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TERMINALS-SPLIT-SIMPLY-REST-C2",
+      "reason": "Grid geometry fills odd-sized centres and the last row after a close."
+    }
+  }
+}

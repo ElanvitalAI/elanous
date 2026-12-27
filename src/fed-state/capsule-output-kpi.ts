@@ -7,6 +7,7 @@
 import { Database } from 'bun:sqlite';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readLargeJson } from '../kit/large-json.js';
 
 const MIB_PER_GIB = 1024; // not-policy: unit conversion
 const BYTES_PER_GIB = 1024 ** 3; // not-policy: unit conversion
@@ -110,7 +111,7 @@ function addToAcc(acc: BucketAcc, usableOutputs: number, memoryGbHours: number, 
   acc.diskGbHours += diskGbHours;
 }
 
-function resolveDiskGbHours(
+export function resolveDiskGbHours(
   o: CapsuleOutcomeRow,
   workspaceByGoal: ReadonlyMap<string, CapsuleWorkspaceAnnotation>,
   diskBytesByPath: ReadonlyMap<string, number>,
@@ -126,7 +127,7 @@ function resolveDiskGbHours(
   return null;
 }
 
-function resolveMemoryGbHours(o: CapsuleOutcomeRow): number | null {
+export function resolveMemoryGbHours(o: CapsuleOutcomeRow): number | null {
   if (finiteNonNeg(o.memoryGbHours)) return o.memoryGbHours;
   if (!finitePos(o.wallMin) || !finiteNonNeg(o.peakRssMb)) return null;
   return (o.peakRssMb / MIB_PER_GIB) * (o.wallMin / MIN_PER_HOUR);
@@ -265,7 +266,7 @@ export function capsuleOutputKpi(
   };
 }
 
-function readWorkspaceAnnotations(root: string): Map<string, CapsuleWorkspaceAnnotation> {
+export function readWorkspaceAnnotations(root: string): Map<string, CapsuleWorkspaceAnnotation> {
   const out = new Map<string, CapsuleWorkspaceAnnotation>();
   const path = join(root, 'capsule-workspace.jsonl');
   if (!existsSync(path)) return out;
@@ -287,7 +288,7 @@ function readWorkspaceAnnotations(root: string): Map<string, CapsuleWorkspaceAnn
   return out;
 }
 
-function readWorkspaceDiskBytes(root: string): Map<string, number> {
+export function readWorkspaceDiskBytes(root: string): Map<string, number> {
   const out = new Map<string, number>();
   const dbPath = join(root, 'capsule-ws', 'ledger.sqlite');
   if (!existsSync(dbPath)) return out;
@@ -312,7 +313,7 @@ function readWorkspaceDiskBytes(root: string): Map<string, number> {
 export function readCapsuleOutputKpi(root: string, startMs: number, endMs: number): CapsuleOutputKpi {
   let batches: CapsuleOutputBatch[] | null = null;
   try {
-    const ledger = JSON.parse(readFileSync(join(root, 'loop-agents/fleet-conductor/ledger.json'), 'utf8'));
+    const ledger = readLargeJson(join(root, 'loop-agents/fleet-conductor/ledger.json'));
     if (ledger?.batches && typeof ledger.batches === 'object' && !Array.isArray(ledger.batches)) {
       batches = Object.values(ledger.batches);
     }

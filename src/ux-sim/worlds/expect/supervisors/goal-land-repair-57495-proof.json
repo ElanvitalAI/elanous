@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57495-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The shipped scene runs and the landing tick pins conflict, red and stale receipts before admitting a same-head green receipt."
+    }
+  }
+}

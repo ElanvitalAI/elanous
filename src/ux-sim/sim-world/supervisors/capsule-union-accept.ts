@@ -82,12 +82,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => 
         }, runnerPorts, branch: `accept-${mode}`,
       });
     assert.ok('verbs' in result, 'Live union must return an implementation receipt, not a dry-run or pre-dispatch queue');
-    const success = ['PROOF', 'RECLAIM', 'VERIFY', 'PR-ONLY', 'LIVE-WIRING'].includes(mode);
+    const shouldLand = (mode === 'PR-ONLY' || mode === 'LIVE-WIRING') ? share === 43 : (['PROOF', 'RECLAIM', 'VERIFY'].includes(mode) || mode === 'BAD-RECEIPT');
+    const success = (mode === 'PR-ONLY' || mode === 'LIVE-WIRING') ? shouldLand : ['PROOF', 'RECLAIM', 'VERIFY'].includes(mode);
     assert.equal(result.ok, success, JSON.stringify(result)); assert.equal(leases.size, 0);
     assert.equal(prs, mode === 'QUEUE' ? 0 : 1);
-    const shouldLand = (mode === 'PR-ONLY' || mode === 'LIVE-WIRING') ? share === 43 : (success || mode === 'BAD-RECEIPT');
     assert.equal(lands, shouldLand ? 1 : 0);
-    assert.equal(result.acceptance?.landed, success ? shouldLand : undefined);
+    assert.equal(result.acceptance?.landed, (mode === 'PR-ONLY' || mode === 'LIVE-WIRING') ? shouldLand : success ? shouldLand : undefined);
     if (success) {
       assert.equal(result.prUrl, world.prUrl); assert.equal(result.acceptance?.head, head);
       assert.equal(result.hosts, mode === 'RECLAIM' ? 2 : 3);

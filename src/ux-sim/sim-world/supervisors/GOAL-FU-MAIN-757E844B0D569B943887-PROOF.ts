@@ -8,8 +8,8 @@ const root = resolve(import.meta.dir, '../../../..');
 const testFile = 'src/ux-sim/sim-world/supervisors/GOAL-WIN-HOST-READINESS-PS51-PROOF.sim.test.ts';
 const sceneFile = 'src/ux-sim/sim-world/supervisors/GOAL-WIN-HOST-READINESS-PS51-PROOF.ts';
 const product = 'src/kit/host-readiness/index.ts';
-const fixed = "p.native.includes('node-pty') && (!p.windows || p.required !== p.windows.required)";
-const old = "p.native.includes('node-pty')";
+const fixed = "if (probe.pty_spawn !== undefined) checks.push({ ...r('pty_spawn', probe.pty_spawn === 'ok', probe.pty_spawn || 'unmeasured'), required: true });";
+const old = "";
 
 // Mirror only the paths needed to substitute the product file. All other files are read-only links.
 function makeMutant(dest: string): void {
@@ -44,13 +44,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const mutantRoot = join(ctx.universeRoot, 'without-repair');
     makeMutant(mutantRoot);
     const before = runTest(mutantRoot);
-    if (before.status !== 1 || before.error || before.signal || !/^\s*0 pass\s*$/m.test(before.output) || !/^\s*4 fail\s*$/m.test(before.output)
-      || !before.output.includes('(fail) GOAL-WIN-HOST-READINESS-PS51-PROOF '))
+    if (before.status !== 1 || before.error || before.signal || !/^\s*3 pass\s*$/m.test(before.output) || !/^\s*1 fail\s*$/m.test(before.output)
+      || !before.output.includes('(fail) WIN-READINESS-HAZARDS '))
       return simWorldFailure(before.output.slice(-6000), 'Repair removal did not reproduce the named failure');
     const after = runTest(root);
     if (after.status !== 0 || after.error || after.signal || !/^\s*4 pass\s*$/m.test(after.output) || !/^\s*0 fail\s*$/m.test(after.output))
       return simWorldFailure(after.output.slice(-6000), 'Repaired checkout did not pass the recorded test');
-    ctx.recorder.event('recovery.test', { file: testFile, before: '0 pass / 4 fail', after: '4 pass / 0 fail' });
+    ctx.recorder.event('recovery.test', { file: testFile, before: '3 pass / 1 fail', after: '4 pass / 0 fail' });
     return { ok: true };
   },
 }];

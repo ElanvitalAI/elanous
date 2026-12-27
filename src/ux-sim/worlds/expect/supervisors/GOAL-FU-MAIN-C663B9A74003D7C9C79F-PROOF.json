@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C663B9A74003D7C9C79F-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-C663B9A74003D7C9C79F",
+      "reason": "supervisors/GOAL-SPOT-GATE-MIRROR-PUSH-PROOF passes on clean main via both its pack registration and scenario run, and removing the PR #52776 await repair or the gate_mirror readiness contract rule reproduces the failure."
+    }
+  }
+}

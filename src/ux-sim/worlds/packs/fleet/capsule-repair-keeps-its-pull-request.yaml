@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CAPSULE-REPAIR-KEEPS-ITS-PULL-REQUEST
+    module: src/ux-sim/sim-world/fleet/capsule-repair-keeps-its-pull-request.ts

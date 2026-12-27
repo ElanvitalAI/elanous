@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 import policyRaw from '../../graphs/policies/office-jea-onboard.yaml';
 
 const psIdentifier = /^[A-Za-z][A-Za-z0-9_.-]{1,63}$/;
@@ -59,10 +59,18 @@ export function loadJeaOnboardPolicy(raw: Record<string, unknown> = policyRaw): 
   };
 }
 
+export interface TrustedJeaSigner {
+  readonly thumbprint: string;
+  readonly publicKeyPem: string;
+  readonly label?: string;
+}
+
 export interface JeaScriptSignature {
   readonly signed: boolean;
   readonly signerThumbprint: string | null;
   readonly sha256?: string;
+  readonly signature?: string | null;
+  readonly trustedSigners?: readonly TrustedJeaSigner[];
 }
 
 export interface JeaRegistrationScript {
@@ -79,15 +87,13 @@ export interface JeaRegistrationScript {
   readonly sha256: string;
   readonly signed: boolean;
   readonly signerThumbprint: string | null;
+  readonly signature: string | null;
 }
 
-/** Build the one-time administrator JEA endpoint registration script and verify its signature metadata. */
-export function buildJeaRegistrationScript(
-  signature: JeaScriptSignature,
-  policy: JeaOnboardPolicy = loadJeaOnboardPolicy(),
-): JeaRegistrationScript {
+/** Render the deterministic one-time administrator JEA endpoint registration script. */
+export function renderJeaRegistrationScript(policy: JeaOnboardPolicy = loadJeaOnboardPolicy()): string {
   const fnList = policy.allowedFunctions.map(fn => `'${fn}'`).join(', ');
-  const script = [
+  return [
     '# Elanous JEA endpoint one-time administrator registration (HTTPS/Kerberos, 3 functions only)',
     "$ErrorActionPreference = 'Stop'",
     '$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())',
@@ -122,13 +128,59 @@ export function buildJeaRegistrationScript(
     `Register-PSSessionConfiguration -Name $endpointName -Path $psscPath -Force | Out-Null`,
     `Write-Output ('registered:' + $endpointName + ':port:${policy.winrmPort}')`,
   ].join('\n');
+}
 
+function verifyTrustedCryptoSignature(
+  script: string,
+  thumbprint: string,
+  signatureBase64: string,
+  trustedSigners: readonly TrustedJeaSigner[],
+): boolean {
+  const signer = trustedSigners.find(
+    entry =>
+      typeof entry.thumbprint === 'string' &&
+      thumbprintPattern.test(entry.thumbprint) &&
+      entry.thumbprint.toUpperCase() === thumbprint &&
+      typeof entry.publicKeyPem === 'string' &&
+      entry.publicKeyPem.trim().length > 0,
+  );
+  if (!signer) return false;
+
+  try {
+    const signatureBytes = Buffer.from(signatureBase64, 'base64');
+    if (signatureBytes.length === 0) return false;
+    const publicKey = createPublicKey(signer.publicKeyPem);
+    const algorithm =
+      publicKey.asymmetricKeyType === 'ed25519' || publicKey.asymmetricKeyType === 'ed448' ? null : 'sha256';
+    return verify(algorithm, Buffer.from(script, 'utf8'), publicKey, signatureBytes);
+  } catch {
+    return false;
+  }
+}
+
+/** Build the one-time administrator JEA endpoint registration script and verify its trusted cryptographic signature. */
+export function buildJeaRegistrationScript(
+  signature: JeaScriptSignature,
+  policy: JeaOnboardPolicy = loadJeaOnboardPolicy(),
+  trustedSigners?: readonly TrustedJeaSigner[],
+): JeaRegistrationScript {
+  const script = renderJeaRegistrationScript(policy);
   const sha256 = createHash('sha256').update(script, 'utf8').digest('hex');
   const thumbprint = typeof signature.signerThumbprint === 'string' && thumbprintPattern.test(signature.signerThumbprint)
     ? signature.signerThumbprint.toUpperCase()
     : null;
   const hashMatches = signature.sha256 === undefined || signature.sha256.toLowerCase() === sha256;
-  const signed = signature.signed === true && thumbprint !== null && hashMatches;
+  const signatureValue =
+    typeof signature.signature === 'string' && signature.signature.trim().length > 0
+      ? signature.signature.trim()
+      : null;
+  const signers = trustedSigners ?? signature.trustedSigners ?? [];
+  const signed =
+    signature.signed === true &&
+    thumbprint !== null &&
+    hashMatches &&
+    signatureValue !== null &&
+    verifyTrustedCryptoSignature(script, thumbprint, signatureValue, signers);
 
   return {
     endpointName: policy.endpointName,
@@ -144,13 +196,31 @@ export function buildJeaRegistrationScript(
     sha256,
     signed,
     signerThumbprint: thumbprint,
+    signature: signed ? signatureValue : null,
   };
 }
 
-export function verifySignedJeaScript(bundle: JeaRegistrationScript): boolean {
-  if (!bundle.signed || !bundle.signerThumbprint || !thumbprintPattern.test(bundle.signerThumbprint)) return false;
+export function verifySignedJeaScript(
+  bundle: JeaRegistrationScript,
+  trustedSigners: readonly TrustedJeaSigner[] = [],
+): boolean {
+  if (
+    !bundle.signed ||
+    !bundle.signerThumbprint ||
+    !thumbprintPattern.test(bundle.signerThumbprint) ||
+    typeof bundle.signature !== 'string' ||
+    bundle.signature.trim().length === 0
+  ) {
+    return false;
+  }
   const actual = createHash('sha256').update(bundle.script, 'utf8').digest('hex');
-  return actual === bundle.sha256.toLowerCase();
+  if (actual !== bundle.sha256.toLowerCase()) return false;
+  return verifyTrustedCryptoSignature(
+    bundle.script,
+    bundle.signerThumbprint.toUpperCase(),
+    bundle.signature.trim(),
+    trustedSigners,
+  );
 }
 
 export interface WinRmEndpointProbe {
@@ -161,6 +231,7 @@ export interface WinRmEndpointProbe {
   readonly sessionType: string | null;
   readonly exposedFunctions: readonly string[];
   readonly exposedCmdlets?: readonly string[];
+  readonly exposedAliases?: readonly string[];
   readonly exposedExternalCommands?: readonly string[];
   readonly secureDesktop?: boolean;
 }
@@ -180,6 +251,7 @@ export type JeaRefusalReason =
   | 'needs-human'
   | 'insecure-transport'
   | 'insecure-auth'
+  | 'command-inventory-unavailable'
   | 'extra-commands-exposed'
   | 'function-restriction-mismatch';
 
@@ -253,12 +325,17 @@ function refusedRow(
   };
 }
 
+function isValidCommandInventory(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string' && item.trim().length > 0);
+}
+
 /** Verify one member PC's JEA endpoint through the injected WinRM port. Fail-closed on any violation. */
 export async function verifyJeaEndpoint(
   pcHandle: string,
   port: WinRmEndpointPort | undefined,
   scriptBundle: JeaRegistrationScript,
   policy: JeaOnboardPolicy = loadJeaOnboardPolicy(),
+  trustedSigners: readonly TrustedJeaSigner[] = [],
 ): Promise<JeaPcRecord> {
   if (typeof pcHandle !== 'string' || !pcHandlePattern.test(pcHandle)) {
     throw new Error('Invalid PC handle');
@@ -266,7 +343,7 @@ export async function verifyJeaEndpoint(
 
   const allAllowed = [...policy.allowedFunctions];
 
-  if (!verifySignedJeaScript(scriptBundle)) {
+  if (!verifySignedJeaScript(scriptBundle, trustedSigners)) {
     return {
       pcHandle,
       registered: false,
@@ -335,14 +412,25 @@ export async function verifyJeaEndpoint(
     };
   }
 
-  const exposedFunctions = [...new Set(probe.exposedFunctions)];
+  const hasValidInventories =
+    isValidCommandInventory(probe.exposedFunctions) &&
+    isValidCommandInventory(probe.exposedCmdlets) &&
+    isValidCommandInventory(probe.exposedAliases) &&
+    isValidCommandInventory(probe.exposedExternalCommands);
+
+  const exposedFunctions = isValidCommandInventory(probe.exposedFunctions)
+    ? [...new Set(probe.exposedFunctions)]
+    : [];
   const allowedSet = new Set<string>(policy.allowedFunctions);
   const extraFunctions = exposedFunctions.filter(fn => !allowedSet.has(fn));
-  const extraCmdlets = [...new Set(probe.exposedCmdlets ?? [])];
-  const extraExternal = [...new Set(probe.exposedExternalCommands ?? [])];
-  const extraCommands = [...extraFunctions, ...extraCmdlets, ...extraExternal];
+  const extraCmdlets = isValidCommandInventory(probe.exposedCmdlets) ? [...new Set(probe.exposedCmdlets)] : [];
+  const extraAliases = isValidCommandInventory(probe.exposedAliases) ? [...new Set(probe.exposedAliases)] : [];
+  const extraExternal = isValidCommandInventory(probe.exposedExternalCommands)
+    ? [...new Set(probe.exposedExternalCommands)]
+    : [];
+  const extraCommands = [...extraFunctions, ...extraCmdlets, ...extraAliases, ...extraExternal];
   const missingFunctions = policy.allowedFunctions.filter(fn => !exposedFunctions.includes(fn));
-  const exposedCount = exposedFunctions.length + extraCmdlets.length + extraExternal.length;
+  const exposedCount = exposedFunctions.length + extraCmdlets.length + extraAliases.length + extraExternal.length;
 
   if (probe.transport !== policy.transport || probe.port !== policy.winrmPort) {
     return {
@@ -366,6 +454,19 @@ export async function verifyJeaEndpoint(
       markerLabel: 'Refused: Kerberos required',
       usable: false,
       refusalReason: 'insecure-auth',
+      verificationRow: refusedRow('refused', 'red', missingFunctions, exposedFunctions, extraCommands, exposedCount),
+    };
+  }
+
+  if (!hasValidInventories) {
+    return {
+      pcHandle,
+      registered: true,
+      markedUnregistered: false,
+      marker: 'refused',
+      markerLabel: 'Refused: command inventory unavailable',
+      usable: false,
+      refusalReason: 'command-inventory-unavailable',
       verificationRow: refusedRow('refused', 'red', missingFunctions, exposedFunctions, extraCommands, exposedCount),
     };
   }
@@ -408,6 +509,7 @@ export interface OnboardJeaCardInput {
   readonly pcHandles: readonly string[];
   readonly port?: WinRmEndpointPort;
   readonly signature: JeaScriptSignature;
+  readonly trustedSigners?: readonly TrustedJeaSigner[];
   readonly policy?: JeaOnboardPolicy;
 }
 
@@ -419,6 +521,7 @@ export interface OnboardJeaCardInput {
  */
 export async function onboardJeaEndpointCard(input: OnboardJeaCardInput): Promise<JeaEndpointOnboardCard> {
   const policy = input.policy ?? loadJeaOnboardPolicy();
+  const trustedSigners = input.trustedSigners ?? input.signature.trustedSigners ?? [];
   const seen = new Set<string>();
   for (const handle of input.pcHandles) {
     if (typeof handle !== 'string' || !pcHandlePattern.test(handle) || seen.has(handle)) {
@@ -427,10 +530,10 @@ export async function onboardJeaEndpointCard(input: OnboardJeaCardInput): Promis
     seen.add(handle);
   }
 
-  const script = buildJeaRegistrationScript(input.signature, policy);
+  const script = buildJeaRegistrationScript(input.signature, policy, trustedSigners);
   const pcs: JeaPcRecord[] = [];
   for (const handle of input.pcHandles) {
-    pcs.push(await verifyJeaEndpoint(handle, input.port, script, policy));
+    pcs.push(await verifyJeaEndpoint(handle, input.port, script, policy, trustedSigners));
   }
 
   const unregisteredPcHandles = pcs.filter(pc => pc.markedUnregistered).map(pc => pc.pcHandle);
@@ -439,7 +542,7 @@ export async function onboardJeaEndpointCard(input: OnboardJeaCardInput): Promis
   const needsHumanPcHandles = pcs.filter(pc => pc.marker === 'needs-human').map(pc => pc.pcHandle);
 
   const exactlyThreeFunctions = pcs.length > 0 && pcs.every(pc => pc.verificationRow.exactlyThreeAllowed && pc.usable);
-  const hasRefused = !verifySignedJeaScript(script) || refusedPcHandles.length > 0;
+  const hasRefused = !verifySignedJeaScript(script, trustedSigners) || refusedPcHandles.length > 0;
   const hasNeedsHuman = needsHumanPcHandles.length > 0;
   const hasUnregistered = pcs.length === 0 || unregisteredPcHandles.length > 0;
 

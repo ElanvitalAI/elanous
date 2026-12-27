@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WORK-SCREEN-KOREAN-SIM-HARNESS": {
+      "expect": "green",
+      "reason": "ELAN-ASK-RUN-47D18494-970B-45D5-9D12-0C2F877891E0-1: desktop sim world renders terminal screen, panel strip, and browser bar in Korean and English modes and reports listed English words found in Korean mode.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -4,7 +4,7 @@
     "supervisors/TC-MAIL-483281": {
       "expect": "green",
       "greenSince": "2026-12-24",
-      "reason": "Partial evidence: counterfactual single-PR landing graphs measure 0/h without and 59/h with an authorized pin, against the isolated standing 50/h target; the original incident bounds are unavailable."
+      "reason": "Unknown coordinator mail remains one open row without a per-letter cell and receives its intentional single reply; counterfactual landing graphs retain the 0/h and 59/h evidence."
     }
   }
 }

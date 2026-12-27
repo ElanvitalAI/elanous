@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-GH-SECONDARY-RATE-LIMIT-1218
+    module: src/ux-sim/sim-world/supervisors/promise-kept-gh-secondary-rate-limit-1218.ts

@@ -1,0 +1,1 @@
+{"rule":{"symbol":"EXAMPLE","side":"sell","quantity":3,"when":"at-or-above","price":120},"event":{"id":"sell-rise-1","symbol":"EXAMPLE","price":130}}

@@ -1,48 +1,54 @@
 # Word-aligned narration → density-aware B-roll → composited video → measured QC.
-graph_id: broll-line
-version: 1
-entry_node: align
-terminal_nodes: [delivered, skipped, blocked, unobserved]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: broll-line
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: align
+terminal: [ delivered, skipped, blocked, unobserved ]
 nodes:
-  - node_id: align
-    kind: agent
+  - id: align
+    type: agent
     recipe: broll-align-words
     max_visits: 2
-    contract: { inputs: [audio_path], tools: network-write, outputs: [aligned_words, narration_seconds] }
-  - node_id: plan
-    kind: agent
+    contract: { inputs: [ audio_path ], tools: network-write, outputs: [ aligned_words, narration_seconds ] }
+  - id: plan
+    type: agent
     recipe: broll-density-plan
     max_visits: 2
-    contract: { inputs: [aligned_words, density_target], tools: read-only, outputs: [broll_slots, target_clips] }
-  - node_id: clips
-    kind: agent
+    contract: { inputs: [ aligned_words, density_target ], tools: read-only, outputs: [ broll_slots, target_clips ] }
+  - id: clips
+    type: agent
     recipe: broll-select-clips
     max_visits: 2
-    contract: { inputs: [broll_slots, clips_dir], tools: network-write, outputs: [broll_clips, skipped_clips] }
-  - node_id: assemble
-    kind: agent
+    contract: { inputs: [ broll_slots, clips_dir ], tools: network-write, outputs: [ broll_clips, skipped_clips ] }
+  - id: assemble
+    type: agent
     recipe: broll-render
     max_visits: 2
-    contract: { inputs: [base_video, broll_clips, clips_dir], tools: workspace-write, outputs: [rendered_path, rendered_clips] }
-  - node_id: qc
-    kind: gate
+    contract: { inputs: [ base_video, broll_clips, clips_dir ], tools: workspace-write, outputs: [ rendered_path, rendered_clips ] }
+  - id: qc
+    type: gate
     recipe: broll-qc
     max_visits: 2
-    contract: { inputs: [rendered_path, rendered_clips, density_target], tools: read-and-run, outputs: [qc_pass, qc_seconds, density_actual] }
-  - node_id: delivered
-    kind: judge
+    contract: { inputs: [ rendered_path, rendered_clips, density_target ], tools: read-and-run, outputs: [ qc_pass, qc_seconds, density_actual ] }
+  - id: delivered
+    type: judge
     recipe: terminal-delivered
     max_visits: 1
-  - node_id: skipped
-    kind: judge
+  - id: skipped
+    type: judge
     recipe: terminal-skipped
     max_visits: 1
-  - node_id: blocked
-    kind: judge
+  - id: blocked
+    type: judge
     recipe: terminal-blocked
     max_visits: 1
-  - node_id: unobserved
-    kind: judge
+  - id: unobserved
+    type: judge
     recipe: terminal-unobserved
     max_visits: 1
 edges:

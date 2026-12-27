@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/COREFIX-47977": {
+      "expect": "green",
+      "greenSince": "SC-2087",
+      "reason": "The shipped sim run rejects ambiguous bare references and accepts an explicit world."
+    }
+  }
+}

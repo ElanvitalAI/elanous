@@ -92,17 +92,24 @@ function resolveMainBase(head: string): string {
     return run.status === 0 ? run.stdout.trim() : '';
   };
   const tracked = (remote: string) => probe('merge-base', head, 'refs/remotes/' + remote + '/main');
+  const trackedBase = (() => {
+    const preferred = tracked(repairRemote);
+    if (preferred) return preferred;
+    for (const remote of probe('remote').split('\n')) {
+      if (!remote || remote === repairRemote || probe('config', '--get', 'remote.' + remote + '.url') !== repoUrl) continue;
+      const base = tracked(remote);
+      if (base) return base;
+    }
+    return '';
+  })();
   // A member's slice answers for its own commits. The commit it started from may be newer than the main this host last fetched, and
-  // everything between the two would count as the member's change.
+  // everything between the two would count as the member's change. When main is already at or ahead of the slice, use main so equal
+  // and behind heads still resolve to head and skip checks.
   const slice = existsSync(file('code-deliverable')) ? readFileSync(file('code-deliverable'), 'utf8').trim() : '';
-  if (/^[a-f0-9]{40}$/.test(slice) && probe('merge-base', slice, head) === slice) return slice;
-  const preferred = tracked(repairRemote);
-  if (preferred) return preferred;
-  for (const remote of probe('remote').split('\n')) {
-    if (!remote || remote === repairRemote || probe('config', '--get', 'remote.' + remote + '.url') !== repoUrl) continue;
-    const base = tracked(remote);
-    if (base) return base;
+  if (/^[a-f0-9]{40}$/.test(slice) && probe('merge-base', slice, head) === slice) {
+    return trackedBase && probe('merge-base', slice, trackedBase) === slice ? trackedBase : slice;
   }
+  if (trackedBase) return trackedBase;
 
   const ref = `refs/capsule-hook/main-${process.pid}-${crypto.randomUUID()}`;
   let fetched = false;
@@ -174,6 +181,7 @@ const said = (run: { stdout: string; stderr: string }, junit: string) => ({ log:
 if (!updates.trim() && existsSync(file('repair-head'))) heads.add(git('rev-parse', 'HEAD'));
 for (const head of heads) {
   try {
+    let lost: string | null = null;
     if (existsSync(file('repair-head'))) {
       const target = readFileSync(file('repair-head'), 'utf8').trim();
       try {
@@ -218,6 +226,12 @@ for (const head of heads) {
         if (changed.size > fileCap || outside.length > extraFiles)
           throw Error(`files ${changed.size}/${fileCap}, outside target ${outside.length}/${extraFiles}` +
             (outside.length ? ': ' + outside.slice(0, 12).join(', ') + (outside.length > 12 ? `, …+${outside.length - 12} more` : '') : ''));
+        if (existsSync(file('pr-tests'))) try {
+          const { lostTest } = await import(pathToFileURL(readFileSync(file('pr-tests'), 'utf8')).href) as typeof import('../kit/fleet-conductor/lost-test.js');
+          const show = (rev: string, path: string) => { const r = spawnSync('git', ['show', `${rev}:${path}`], { encoding: 'utf8', maxBuffer: 1 << 26 }); return r.status === 0 ? r.stdout : null; };
+          const edited = execFileSync('git', ['diff', '--no-renames', '--name-only', '-z', target, head], { encoding: 'utf8' }).split('\0').filter(path => changed.has(path) || allowed.has(path));
+          lost = lostTest(show, { from: target, head, main: comparison, base: main }, edited);
+        } catch (error) { console.error('repair-test-lost: could not be read here, HQ asks again before it pushes: ' + String(error).split('\n')[0]); }
       } catch (error) {
         // Keep Git's diagnostic: the command alone cannot distinguish a missing merge base from other failures.
         const stderr = error && typeof error === 'object' && 'stderr' in error ? String(error.stderr ?? '').trim().split(/\r?\n/)[0]?.slice(0, 500) : '';
@@ -226,6 +240,7 @@ for (const head of heads) {
         refuse(head, message, 'repair-diff-refused');
       }
     }
+    if (lost) refuse(head, `The repair took ${lost}\nPut back what the test asked, word for word, and repair the code instead. HQ does not push a repair that asks less.`, 'repair-test-lost');
     const base = resolveMainBase(head);
     // External projects without the repo gate can still push non-TypeScript changes.
     const manifest = 'release/public-export.yaml';
@@ -266,6 +281,9 @@ for (const head of heads) {
     // BODY-TYPES-ELSEWHERE: a subagent's commit is checked once, on a check host, so nothing is installed for a check that does not run
     // here. Not measured is not a pass, so it is not remembered as one.
     if (existsSync(file('types-elsewhere'))) { appendFileSync(file('typecheck-unmeasured'), verdict + '\n'); continue; }
+    // CAPSULE-SHIP-TYPECHECK-ELSEWHERE: a host without type-check room hands its commit to HQ, and the pregate checks types on a gate
+    // host. Only the parent's hand-over check may skip it: a body's own push never passes --ship. The skip is not remembered as a pass.
+    if (process.argv.includes('--ship') && process.env.ELANOUS_CAPSULE_TYPECHECK === 'pregate') { incomplete.add(head); continue; }
     // CAPSULE-PUSH-DEPS: the type check refuses a checkout without its types. A body that never needed them did nothing wrong.
     const pwa = git('diff', '--name-only', base, head, '--', 'apps/pwa') ? ['apps/pwa'] : [];
     for (const [dir, marker] of [['.', 'bun-types'], ...pwa.map(dir => [dir, 'next'])] as [string, string][]) {
@@ -273,9 +291,6 @@ for (const head of heads) {
       const made = spawnSync('bun', ['install', '--frozen-lockfile'], { cwd: dir, encoding: 'utf8', timeout: installTimeoutS * 1000 });
       if (made.status !== 0) refuse(head, `Installing the dependencies of ${dir} failed: ${made.stderr || made.error?.message || made.signal}`, 'push-deps-install-failed');
     }
-    // CAPSULE-SHIP-TYPECHECK-ELSEWHERE: a host without type-check room hands its commit to HQ, and the pregate checks types on a gate
-    // host. Only the parent's hand-over check may skip it: a body's own push never passes --ship. The skip is not remembered as a pass.
-    if (process.argv.includes('--ship') && process.env.ELANOUS_CAPSULE_TYPECHECK === 'pregate') { incomplete.add(head); continue; }
     // HQ-SHIPS-WHAT-WAITS-FOR-TYPES (12-23: eleven finished repairs stayed on their servers, because the type check found no memory there and
     // the body stopped the push). Every other check has passed here. The commit is named for HQ until the types have an answer, also when this
     // process is stopped: HQ fetches it, and the pregate checks its types on a gate host.

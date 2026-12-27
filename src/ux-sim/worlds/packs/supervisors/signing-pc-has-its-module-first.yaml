@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SIGNING-PC-HAS-ITS-MODULE-FIRST
+    module: src/ux-sim/sim-world/supervisors/signing-pc-has-its-module-first.ts

@@ -1,9 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Ledger, GoalRow } from '../fleet-conductor/graph-nodes.js';
 import type { OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
 import type { FeatureNode } from './index.js';
 import { alertRow, appendHotRow, doctorAlerts, hotRecords, matchRecordCell, readHotRows, type HotRow } from './hot-record.js';
+import { readLargeJson } from '../large-json.js';
 
 type Goal = Pick<GoalRow, 'split'> & { files?: readonly string[] };
 function declared(g: Goal): readonly string[] {
@@ -19,7 +20,7 @@ export function runningFleet(root: string, now: number): FeatureNode[] {
       evidence: [{ source: 'fleet-batch', atMs: now }] });
   }
   if (!existsSync(path)) return goals;
-  const ledger: Ledger = JSON.parse(readFileSync(path, 'utf8'));
+  const ledger: Ledger = readLargeJson(path);
   for (const g of Object.values(ledger.goals)) {
     const batch = g.batch && ledger.batches?.[g.batch];
     if (g.status !== 'placed' || (batch && (batch.state !== 'placed' || batch.adopted?.endedAt))) continue;

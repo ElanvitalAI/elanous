@@ -8,6 +8,7 @@
 // Phase 3 머지 후 `/settings#<anchor>` 로 점프함 (link 텍스트 그대로 유지).
 
 import Link from 'next/link';
+import { useWords } from '@/lib/screen-words';
 import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
@@ -32,6 +33,7 @@ import { SETUP_LINKS, type SetupLinkCard } from './setup-links';
 import { SetupNextSteps, SetupRecommendations } from './SetupNextSteps';
 
 export default function SetupDonePage() {
+  const t = useWords();
   const client = useOptionalNexusClient();
 
   const [mounted, setMounted] = useState(false);
@@ -63,14 +65,13 @@ export default function SetupDonePage() {
       <ActiveLlmCard load={load} />
 
       <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-semibold">곧장 chat 으로</h2>
+        <h2 className="text-sm font-semibold">{t('Go straight to chat')}</h2>
         <p className="text-xs text-muted-foreground">
-          LLM 만 셋업해도 chat 은 바로 사용 가능합니다. 나머지는 필요할 때
-          <span className="font-mono"> /settings</span> 에서 추가하세요.
+          {t('Chat is ready once an LLM is set up. Add the rest later in /settings.')}
         </p>
         <div>
           <Link href="/chat" data-testid="setup-done-chat-link">
-            <Button size="lg">Chat 시작 →</Button>
+            <Button size="lg">{t('Start chat →')}</Button>
           </Link>
         </div>
       </section>
@@ -82,10 +83,11 @@ export default function SetupDonePage() {
 }
 
 function ActiveLlmCard({ load }: { load: LoadState }) {
+  const t = useWords();
   if (load.status === 'loading' || load.status === 'idle') {
     return (
       <section className="rounded border border-border bg-card p-4">
-        <p className="text-sm text-muted-foreground">상태 확인 중…</p>
+        <p className="text-sm text-muted-foreground">{t('Checking status…')}</p>
       </section>
     );
   }
@@ -93,7 +95,7 @@ function ActiveLlmCard({ load }: { load: LoadState }) {
     return (
       <section className="rounded border border-destructive/40 bg-destructive/5 p-4">
         <p className="text-sm text-destructive">
-          LLM 상태 로드 실패: {load.message}
+          {t('Could not load LLM status: {message}', { message: load.message })}
         </p>
       </section>
     );
@@ -108,7 +110,7 @@ function ActiveLlmCard({ load }: { load: LoadState }) {
       <header className="flex items-center justify-between gap-3">
         <div>
           <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            현재 LLM provider
+            {t('Current LLM provider')}
           </p>
           <p className="mt-1 font-mono text-base font-semibold">
             {provider}
@@ -116,11 +118,11 @@ function ActiveLlmCard({ load }: { load: LoadState }) {
         </div>
         {isUnset ? (
           <Link href="/setup">
-            <Button variant="outline" size="sm">셋업</Button>
+            <Button variant="outline" size="sm">{t('Set up')}</Button>
           </Link>
         ) : (
           <span className="rounded bg-primary/10 px-2 py-1 text-xs font-medium text-primary">
-            ✓ 준비됨
+            {t('✓ Ready')}
           </span>
         )}
       </header>
@@ -129,15 +131,16 @@ function ActiveLlmCard({ load }: { load: LoadState }) {
 }
 
 function MoreSetupLinks() {
+  const t = useWords();
   const primary = SETUP_LINKS.filter((l) => l.primary);
   const optional = SETUP_LINKS.filter((l) => !l.primary);
 
   return (
     <section className="flex flex-col gap-3">
       <header>
-        <h2 className="text-sm font-semibold">필요하면 더 셋업하기</h2>
+        <h2 className="text-sm font-semibold">{t('Set up more if needed')}</h2>
         <p className="text-xs text-muted-foreground">
-          모두 선택. 안 만져도 chat 은 잘 됩니다.
+          {t('Everything is optional. Chat works without changing these.')}
         </p>
       </header>
 
@@ -149,7 +152,7 @@ function MoreSetupLinks() {
 
       <details className="rounded border border-border bg-card">
         <summary className="cursor-pointer px-3 py-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-          기타 ({optional.length})
+          {t('Other ({count})', { count: optional.length })}
         </summary>
         <div className="grid grid-cols-1 gap-2 border-t border-border p-2 sm:grid-cols-3">
           {optional.map((link) => (
@@ -162,6 +165,7 @@ function MoreSetupLinks() {
 }
 
 function SetupLinkTile({ link }: { link: SetupLinkCard }) {
+  const t = useWords();
   // Phase 3 머지 전 — `/settings` 로 이동. Phase 3 머지 후 `#anchor` 가
   // SettingsPanel 의 해당 카드로 scroll. anchor 값은 본 파일 내 SETUP_LINKS
   // 가 single source — Phase 3 가 같은 id 사용.
@@ -172,8 +176,8 @@ function SetupLinkTile({ link }: { link: SetupLinkCard }) {
       data-testid={`setup-done-link-${link.anchor}`}
       className="flex flex-col gap-1 rounded border border-border bg-card p-3 transition-colors hover:border-primary/40"
     >
-      <span className="text-sm font-medium">{link.label}</span>
-      <span className="text-xs text-muted-foreground">{link.description}</span>
+      <span className="text-sm font-medium">{t(link.label)}</span>
+      <span className="text-xs text-muted-foreground">{t(link.description)}</span>
     </Link>
   );
 }

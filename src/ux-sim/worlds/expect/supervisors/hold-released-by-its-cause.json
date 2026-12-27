@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOLD-RELEASED-BY-ITS-CAUSE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-HOLD-RELEASED-BY-ITS-CAUSE",
+      "reason": "Idle-slot checks do not reopen a server held by disk cap, handover, or unreadable lifecycle state; lifecycle checks reblock an externally reopened server without a duplicate alarm while disk is short, reopen it once disk space recovers, and idle-slot checks reopen a degraded ready-passing server with no hold cause."
+    }
+  }
+}

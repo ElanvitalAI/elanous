@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/AGENT-PATTERNS-ONE-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-27 AGENT-PATTERNS-ONE-CONTRACT",
+      "reason": "The shared Union contract validates, selects and runs the supported patterns."
+    }
+  }
+}

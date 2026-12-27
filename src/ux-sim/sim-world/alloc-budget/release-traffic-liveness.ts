@@ -5,7 +5,7 @@
 //   Deterministic across seeds 1..5 and `--engine both`.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS } from '../../../kit/resource-facts/defaults.js';
+import { DEFAULT_HOSTS } from '../../../kit/resource-facts/defaults.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
 import {
   assessHostLiveness,
@@ -33,20 +33,20 @@ async function runAllocTrafficHostLiveness(
   ctx: SimWorldScenarioContext,
 ): Promise<{ ok: true } | { ok: false; reason: string; diff: string }> {
   const env = ctx.device<AllocTrafficLivenessUniverse>('ALLOC-TRAFFIC-LIVENESS-UNIVERSE');
-  const [localFirst, localSecond, localThird] = DEFAULT_RETRY_HOSTS;
+  const [localFirst, localSecond, localThird] = ['local-a', 'local-b', 'local-c'];
   const absorbHost = DEFAULT_HOSTS.find((h) => h.paid)!.host;
   // HOSTS-FROM-REGISTRY-TAGS: the pair the registry would tag role:release-host / role:release-absorb.
   const trafficHosts = trafficHostsOf(localFirst!, absorbHost);
-  const RESERVE = trafficHosts.reserve;
-  const reserveAbsorbTarget = RESERVE[absorbHost]!;
+  const reserveAbsorbTarget = 5;
   const now = new Date(Date.UTC(2026, 11, 1, 15, ctx.seed * 3, 0));
 
   // Case A: paid absorb host offline 2d + localSecond unhealthy -> local fallback falls through to localThird
   const factsSecondDown = resolveFacts({
     now,
     actors: null,
+    ledger: null,
     policy: {
-      retryHosts: [...DEFAULT_RETRY_HOSTS],
+      retryHosts: ['local-a', 'local-b', 'local-c'],
       hosts: {
         [localFirst!]: { health: 'healthy', roles: ['test', 'gate', 'review', 'hand'] },
         [localSecond!]: { health: 'unhealthy', note: 'maintenance', roles: ['test', 'gate', 'review', 'hand'] },
@@ -86,8 +86,9 @@ async function runAllocTrafficHostLiveness(
       ? resolveFacts({
         now,
         actors: null,
+        ledger: null,
         policy: {
-          retryHosts: [...DEFAULT_RETRY_HOSTS],
+          retryHosts: ['local-a', 'local-b', 'local-c'],
           hosts: {
             [localFirst!]: { health: 'healthy', roles: ['test', 'gate', 'review', 'hand'] },
             [localSecond!]: { health: 'healthy', roles: ['test', 'gate', 'review', 'hand'] },
@@ -100,21 +101,23 @@ async function runAllocTrafficHostLiveness(
     getSlots: (h) => slots[h] ?? null,
     setSlots: (h, n) => { slots[h] = n; return true; },
     hostUp: (h) => (h === absorbHost ? absorbRecovered : true),
+    hostLoad: () => 0,
     requestCapacity: () => `ok: local ${localThird}`,
     updateAll: () => true,
     card: () => {},
     owner: () => 'OP',
   });
 
+  const slotOf = (host: string): number | undefined => slots[host];
   const tOffline = runTick();
-  if (tOffline.outcome !== 'ok' || slots[absorbHost] !== 0 || slots[localThird!] !== reserveAbsorbTarget || tOffline.fallbackHost !== localThird) {
+  if (tOffline.outcome !== 'ok' || slotOf(absorbHost) !== 0 || slots[localThird!] !== reserveAbsorbTarget || tOffline.fallbackHost !== localThird) {
     return { ok: false, reason: 'alloc fallback to third local host failed', diff: JSON.stringify({ tOffline, slots }) };
   }
 
   // Case B: absorb host recovers -> returns as candidate and localThird restores to baseline 1
   absorbRecovered = true;
   const tRecovered = runTick();
-  if (tRecovered.outcome !== 'ok' || slots[absorbHost] !== reserveAbsorbTarget || slots[localThird!] !== 1 || tRecovered.fallbackHost !== null) {
+  if (tRecovered.outcome !== 'ok' || slotOf(absorbHost) !== reserveAbsorbTarget || slots[localThird!] !== 1 || tRecovered.fallbackHost !== null) {
     return { ok: false, reason: 'alloc recovery failed to restore localThird or re-admit absorb host', diff: JSON.stringify({ tRecovered, slots }) };
   }
 

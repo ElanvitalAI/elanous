@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SHARED-GUARD-SAYS-ITS-REACH": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SHARED-GUARD-SAYS-ITS-REACH",
+      "reason": "An isolated release board and git change exercise the count command and the shared landing ratchet, including mismatched bodies and unavailable boards."
+    }
+  }
+}

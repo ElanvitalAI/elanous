@@ -1,5 +1,6 @@
 import policy from '../../../../graphs/policies/atelier-canvas.yaml';
 import studio from '../../../../graphs/policies/studio-mcp.yaml';
+import { isStyleKitUse, styleTokensForUse, type StyleKitUse } from '../../../../src/design/style-kit-by-use.js';
 
 export const canvasPanelKinds: readonly string[] = studio.app_bridge.panels;
 
@@ -49,6 +50,8 @@ export interface Canvas {
   prompt: string;
   panelText: string;
   panelKind: string;
+  styleKitUse?: StyleKitUse;
+  styleTokens?: Readonly<Record<string, string>>;
   photo?: Output;
   busy: boolean;
 }
@@ -144,6 +147,13 @@ export function input(model: Canvas, prompt: string, photo?: Output) {
     }
   }
 }
+export function styleKitInput(model: Canvas, use: string): boolean {
+  if (model.busy || !isStyleKitUse(use)) return false;
+  model.styleKitUse = use;
+  model.styleTokens = styleTokensForUse(use);
+  return true;
+}
+
 export function panelInput(model: Canvas, next: { text?: string; kind?: string }): boolean {
   if (model.busy) return false;
   if (next.text !== undefined && next.text.length > studio.app_bridge.max_text_length) return false;

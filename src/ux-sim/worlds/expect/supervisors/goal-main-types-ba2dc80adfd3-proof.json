@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-BA2DC80ADFD3-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-BA2DC80ADFD3",
+      "reason": "The six recorded release test files have no compiler diagnostics with the real Next environment declaration."
+    }
+  }
+}

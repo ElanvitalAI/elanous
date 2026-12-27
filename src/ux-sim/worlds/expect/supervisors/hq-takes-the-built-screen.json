@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-TAKES-THE-BUILT-SCREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "HQ takes a verified same-commit web screen from another server without a local build, and refuses missing/wrong-commit/incomplete screens to build locally."
+    }
+  }
+}

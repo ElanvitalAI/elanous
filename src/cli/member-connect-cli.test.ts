@@ -1,8 +1,9 @@
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, setElanousConfigDir, resetElanousConfigDir } from '../elanous-config-dir.js';
 import { expect, test } from 'bun:test';
 import { Command } from 'commander';
 import { spawnSync } from 'node:child_process';
 import { simCli } from '../ux-sim/in-process-cli.js';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, chmodSync, linkSync } from 'node:fs';
+import { realpathSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, chmodSync, linkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { registerMemberConnectCommands } from './member-connect-cli.js';
@@ -27,7 +28,9 @@ test('member connect warns about missing relay key but exits successfully with i
 });
 
 test('real member command consumes a private handoff through exchange and owner verification', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'member-command-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'member-command-')));
+  const previous = getElanousConfigDirOverride(); const source = getElanousConfigDirOverrideSource();
+  setElanousConfigDir(root);
   const file = join(root, 'approved.json');
   const handoff = { code: 'synthetic-code', state: 'synthetic-state', codeVerifier: 'synthetic-verifier' };
   const output: string[] = []; const exits: number[] = []; const calls: string[] = [];
@@ -41,15 +44,17 @@ test('real member command consumes a private handoff through exchange and owner 
           expect(JSON.parse(String(init?.body))).toEqual(handoff);
           return Response.json({ sessionToken: 'aps_synthetic_session', expiresAt: new Date(Date.now() + 60_000).toISOString(), appSlot: { appSlug: 'synthetic-app' } });
         }
+        if (String(url).endsWith('/v1/relay/host-enroll')) { expect(new Headers(init?.headers).has('authorization')).toBe(false); return new Response('not found', {status:404}); }
         if (String(url).endsWith('/v1/member/keys')) return Response.json({ id: '11111111-1111-4111-8111-111111111111', key: 'emk_syntheticOnly' }, { status: 201 });
         expect(init?.headers).toMatchObject({ authorization: 'Bearer aps_synthetic_session' });
         return Response.json({ memberId: 'synthetic-member' });
       }) as typeof fetch });
     await program.parseAsync(['member', 'connect', '--handoff-file', file], { from: 'user' });
-    expect(exits).toEqual([0]); expect(calls).toHaveLength(3);
+    expect(exits).toEqual([0]); expect(calls).toHaveLength(4);
     expect(JSON.parse(readFileSync(tuiMemberSessionPath(root), 'utf8')).sessionToken).toBe('aps_synthetic_session');
+    expect(output.join(' ')).not.toContain('다른 컴퓨터가 이미');
     expect(output.join(' ')).not.toContain('aps_'); expect(output.join(' ')).not.toContain('synthetic-code');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { if(previous) setElanousConfigDir(previous,source); else resetElanousConfigDir(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('public or hard-linked handoff refuses before exchange and leaves no session', async () => {
@@ -57,6 +62,7 @@ test('public or hard-linked handoff refuses before exchange and leaves no sessio
   const file = join(root, 'approved.json'); let fetches = 0;
   try {
     writeFileSync(file, JSON.stringify({ code: 'fake', state: 'fake', codeVerifier: 'fake' }), { mode: 0o644 });
+    chmodSync(file, 0o644);
     for (const hardlink of [false, true]) {
       if (hardlink) { chmodSync(file, 0o600); linkSync(file, join(root, 'alias')); }
       const program = new Command(); const exits: number[] = [];

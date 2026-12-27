@@ -14,8 +14,11 @@ import { credentialFindings, patrolCard } from './patrol.js';
 import type { PatrolRunDeps } from './patrol-run.js';
 import type { ResPolicy } from './policy.js';
 
-const { entry_node, edges } = graph as { entry_node: string; edges: Parameters<typeof nextNode>[0] };
-const route = (node: string, outcome?: string) => nextNode(edges, node, 'ok', outcome);
+type RenewalGraph = { entry?: unknown; edges?: Parameters<typeof nextNode>[0] };
+export function renewalStart(value: RenewalGraph): string {
+  if (typeof value.entry !== 'string' || !value.entry) throw new Error('Invalid renewal graph: missing entry');
+  return value.entry;
+}
 const note = 'Complete credential renewal in the browser. Never paste the secret into chat.';
 
 async function replay(dir: string, id: string, runId: string, selected: (body: { driver: string; instance: string }) => void, browserPolicy?: unknown) {
@@ -65,7 +68,7 @@ async function replay(dir: string, id: string, runId: string, selected: (body: {
 }
 
 /** A live patrol tick uses the same expiry warning as the resource card. OAuth refresh belongs to its owner. */
-export async function renewExpiringHandles(dir: string, host: string, policy: ResPolicy, now: Date, post: PatrolRunDeps['postCard'], browserPolicy?: unknown) {
+export async function renewExpiringHandles(dir: string, host: string, policy: ResPolicy, now: Date, post: PatrolRunDeps['postCard'], browserPolicy?: unknown, renewalGraph: RenewalGraph = graph) {
   for (const item of readVaultMeta(dir).items) {
     const { id, kind, expiresAt, provider } = item;
     if (!id.startsWith(handlePrefix) || !expiresAt || item.ownerHost !== normalizeVaultHost(host)) continue;
@@ -73,7 +76,7 @@ export async function renewExpiringHandles(dir: string, host: string, policy: Re
     const key = createHash('sha256').update(JSON.stringify([id, expiresAt])).digest('hex');
     const ledger = join(dir, 'renewals');
     const owner = patrolCard(warning.length ? warning : [{ key: `credential-expiry:${id}`, rule: 'credential-expiry', subject: id, severity: 'warn', detail: '' }], false)!.to;
-    const card = () => post({ to: owner, body: `Renewal needs attention for ${id}. ${note}` }, 'credential-renewal:' + key);
+    const card = (reason = '') => post({ to: owner, body: `Renewal needs attention for ${id}.${reason ? ` ${reason}` : ''} ${note}` }, 'credential-renewal:' + key);
 
     if (!warning.some(f => f.rule === 'credential-expiry')) {
       if (existsSync(ledger)) {
@@ -116,7 +119,16 @@ export async function renewExpiringHandles(dir: string, host: string, policy: Re
         continue;
       }
       writeFileSync(file, row('pending'), { flag: 'wx', mode: 0o600 });
-      let node = route(entry_node, kind);
+      let entry: string;
+      try { entry = renewalStart(renewalGraph); }
+      catch {
+        card('Renewal graph is missing its entry step.');
+        writeFileAtomic0600(file, ledger, row('handoff'));
+        debug.log('credential.renewal', 'invalid-graph', { reason: 'missing entry' });
+        continue;
+      }
+      const route = (node: string, outcome?: string) => nextNode(renewalGraph.edges ?? [], node, 'ok', outcome);
+      let node = route(entry, kind);
       let outcome = 'skipped';
       if (node === 'renew') {
         outcome = await replay(dir, id, 'credential-renewal:' + key, selected => {

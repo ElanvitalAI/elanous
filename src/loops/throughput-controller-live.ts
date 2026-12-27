@@ -15,9 +15,9 @@ import { liveStewardCaps } from '../steward/live-caps.js';
 //   judgesIdle       judge seats whose els panes are all idle (IDLE-WITH-WORK-WAKE-ELS: the green batch becomes a request)
 // Actuators: one msg-store card per action (from OP, kind info · kind request ⊕ a door knock when the action asks) · dedupe ledger {stateRoot}/loops/throughput-controller.jsonl
 // · the board line seat-state/OP/pulse/THROUGHPUT-NOW.md.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { resolveCliBin } from '../storage/cli-bin.js';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { evidencePrRefs } from '../release-loop/green-triage.js';
@@ -287,13 +287,13 @@ export function readLandLedger(
   return { graphLands, churn, awaiting, avgTickMin, conflictBacklog, readFailed };
 }
 
-function gitStdout(cwd: string, args: string[]): string | null {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30_000, maxBuffer: 32 * 1024 * 1024 }); // Source: one log read per probe.
+function gitStdout(cwd: string, args: string[], timeout = 30_000): string | null {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, maxBuffer: 32 * 1024 * 1024 }); // Source: one log read per probe.
   return r.status === 0 ? r.stdout : null;
 }
 
-function gitLines(cwd: string, args: string[]): string[] | null {
-  const out = gitStdout(cwd, args);
+function gitLines(cwd: string, args: string[], timeout = 30_000): string[] | null {
+  const out = gitStdout(cwd, args, timeout);
   return out === null ? null : out.split('\n');
 }
 
@@ -388,7 +388,7 @@ export function probeCellLinkBoardScope(input: ProbeCellLinkBoardScopeInput): Ce
 
 function fetchMergedPrMetaViaGh(cwd: string, pendingPrs: readonly number[]): MergedPrProbeResult {
   const wanted = new Set(pendingPrs);
-  const res = runGhCliWithResult(['pr', 'list', '--state', 'merged', '--limit', '100', '--json', 'number,title,body,headRefName'], { cwd });
+  const res = runGhCliWithResult(['pr', 'list', '--state', 'merged', '--limit', '100', '--json', 'number,title,body,headRefName'], { cwd, bin: resolveCliBin('gh') ?? undefined });
   if (res.refused) return { globalError: `gh refused: ${res.refused}` };
   if (!res.ok) return { globalError: `gh exit ${res.exitCode}: ${short(res.stderr.toString('utf8'))}` };
   try {
@@ -419,9 +419,10 @@ function fetchMergedPrMetaViaGh(cwd: string, pendingPrs: readonly number[]): Mer
 }
 
 /** Files per merged PR from the squash commits of the last 3 h (refused PRs that have since landed). */
-function mergedFiles(cwd: string, nowMs: number): Map<number, string[]> {
+export function mergedFiles(cwd: string, nowMs: number, budget: StepBudget): Map<number, string[]> {
   const out = new Map<number, string[]>();
-  const lines = gitLines(cwd, ['log', 'origin/main', `--since=${new Date(nowMs - 3 * HOUR).toISOString()}`, '--name-only', '--format=@@%s']) ?? [];
+  if (budget.left() <= 0) return out;
+  const lines = gitLines(cwd, ['log', 'origin/main', `--since=${new Date(nowMs - 3 * HOUR).toISOString()}`, '--name-only', '--format=@@%s'], budget.timeout(30_000)) ?? [];
   let pr: number | null = null;
   for (const l of lines) {
     if (l.startsWith('@@')) { const m = /\(#(\d+)\)\s*$/u.exec(l); pr = m ? Number(m[1]) : null; if (pr) out.set(pr, []); continue; }
@@ -636,7 +637,7 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
   type LastTick = { at?: string; mode?: string; readyNotLanded?: number; phases?: { longest?: string; decideMs?: number; landMs?: number; finisherMs?: number; postMs?: number } };
   const tick: LastTick | null = (() => { try { return JSON.parse(readFileSync(join(roots.stateRoot, 'land-graph', 'last-tick.json'), 'utf8')) as LastTick; } catch { unmeasured.push('land last-tick'); return null; } })();
   const filesOf = new Map<number, readonly string[]>((openPrs ?? []).map(p => [p.pr, p.files] as const));
-  const merged = full && repo ? mergedFiles(cwd, nowMs) : new Map<number, string[]>();
+  const merged = full && repo && !budget.skip('merged-files', unmeasured) ? mergedFiles(cwd, nowMs, budget) : new Map<number, string[]>();
   const churn: TpRefusal[] = ledger.churn.map(r => ({ ...r, files: filesOf.get(r.pr) ?? merged.get(r.pr) ?? [] }));
 
   let receipts: TpReceipt[] | null = null;
@@ -784,9 +785,58 @@ export function appendVerdictRow(stateRoot: string, row: Record<string, unknown>
   appendFileSync(p, `${JSON.stringify(row)}\n`);
 }
 
-/** Write situation.json and nothing else: no verdict, no card, no incident. */
-export async function writeSituationNow(roots: TpRoots, now: Date): Promise<void> {
-  (await import('../kit/liaison/live.js')).writeSituation(roots.stateRoot, await liveThroughputSnapshot(roots, now, { situationOnly: true }));
+/** Isolate the entire read chain: even synchronous git, repository discovery and stuck promises must not consume
+ * the graph node's 90s hard limit. A killed or failed reader produces unknowns, never fabricated zeroes. */
+export async function writeSituationNow(roots: TpRoots, now: Date, readTimeoutMs = 60_000): Promise<void> {
+  const { situationDir } = await import('../kit/liaison/live.js');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const dir = mkdtempSync(join((await import('node:os')).tmpdir(), 'situation-read-'));
+  const output = await new Promise<string | null>(resolve => {
+    const child = spawn(process.execPath, [import.meta.filename, '--situation-reader', JSON.stringify(roots), now.toISOString(), dir], {
+      detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let text = ''; let done = false;
+    const finish = (value: string | null) => { if (done) return; done = true; clearTimeout(timer); resolve(value); };
+    const kill = () => {
+      try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch { /* already gone */ }
+      child.stdout.destroy();
+      finish(null);
+    };
+    // Bound the entire outside-read chain so a stalled reader cannot exhaust the graph node's deadline.
+    const timer = setTimeout(kill, readTimeoutMs);
+    child.stdout.on('data', chunk => { text += chunk.toString(); if (text.length > 32 * 1024 * 1024) kill(); });
+    child.on('error', () => finish(null));
+    child.on('close', code => finish(code === 0 ? text : null));
+  });
+  rmSync(dir, { recursive: true, force: true });
+  let situation: import('../kit/liaison/index.js').Situation | null = null;
+  if (output) try { situation = JSON.parse(output.trim().split('\n').at(-1)!); } catch { /* unmeasured */ }
+  if (!situation) {
+    const { situationFrom } = await import('../kit/liaison/index.js');
+    const targets = liveThroughputTargets();
+    situation = situationFrom({ now: now.toISOString(), targets: { landsPerH: targets.landsPerHour, greensPerH: targets.greensPerHour },
+      landsLastHour: null, greensLastHour: null, land: null, hands: null, frozen: null, readyCells: null, awaitingPregate: null });
+  }
+  const outputDir = situationDir(roots.stateRoot);
+  mkdirSync(outputDir, { recursive: true });
+  const file = join(outputDir, 'situation.json');
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(situation));
+  renameSync(tmp, file);
+}
+
+async function runSituationReader(): Promise<void> {
+  const roots = JSON.parse(process.argv[3]!) as TpRoots;
+  const { writeSituation, situationDir } = await import('../kit/liaison/live.js');
+  // The child writes only into the parent's temporary directory; it cannot replace the live file late.
+  const snap = await liveThroughputSnapshot(roots, new Date(process.argv[4]!), { situationOnly: true });
+  const result = writeSituation(roots.stateRoot, snap, situationDir(roots.stateRoot), { outputDir: process.argv[5]! });
+  if (!result) throw new Error('situation build failed');
+  console.log(JSON.stringify(result));
+}
+
+if (import.meta.main && process.argv[2] === '--situation-reader') {
+  runSituationReader().then(() => process.exit(0), error => { console.error(error); process.exit(1); });
 }
 
 /**

@@ -1,0 +1,57 @@
+# fleet-conductor.yaml reader: src/kit/fleet-conductor/graph-nodes.ts loadFleetConductorPolicy
+keys:
+  fleet-conductor.yaml#proof_only_refusals_max: { type: int, min: 1, max: 10, owner: TC, reach: headquarters }
+  fleet-conductor.yaml#placement.repair_starts_max: { type: int, min: 1, max: 16, owner: TC, reach: headquarters }
+  fleet-conductor.yaml#refill.other_share: { type: number, min: 0, max: 1, owner: TC, reach: headquarters }
+  fleet-conductor.yaml#refill.place_budget_sec: { type: int, min: 30, max: 180, owner: TC, reach: headquarters }
+  fleet-conductor.yaml#placement.clear_repair_waits_h: { type: int, min: 1, max: 168, owner: TC, reach: headquarters }
+  fleet-conductor.yaml#grid.reader_limits.codex: { type: int, min: 1, max: 100, owner: TC, reach: headquarters }
+  fleet-conductor.yaml#grid.reader_makers: { type: string, min: 1, max: 4, allowed: [codex, agy, claude, grok], owner: TC }
+  fleet-conductor.yaml#grid.reader_limits.agy: { type: int, min: 1, max: 100, owner: TC }
+  fleet-conductor.yaml#grid.reader_limits.claude: { type: int, min: 1, max: 100, owner: TC }
+  fleet-conductor.yaml#grid.reader_limits.grok: { type: int, min: 1, max: 100, owner: TC }
+  fleet-conductor.yaml#grid.notes_only: { type: string, min: 1, max: 1, allowed: [glm], owner: TC }
+  fleet-conductor.yaml#grid.reader_questions_at_once: { type: int, min: 1, max: 16, owner: TC }
+  fleet-conductor.yaml#grid.reader_tries: { type: int, min: 1, max: 10, owner: TC }
+  fleet-conductor.yaml#grid.reader_wait_min: { type: int, min: 1, max: 60, owner: TC }
+  fleet-conductor.yaml#grid.reader_question_chars: { type: int, min: 1000, max: 200000, owner: TC }
+  fleet-conductor.yaml#yield.subagent_share: { type: number, min: 0, max: 1, owner: TC, wider: up }
+  fleet-conductor.yaml#grid.lend.at_once: { type: int, min: 0, max: 1, owner: TC, wider: up }   # CONDUCTOR-LENDS-A-CHUNK: 0 = no new chunk
+  fleet-conductor.yaml#grid.lend.per_day: { type: int, min: 0, max: 24, owner: TC, wider: up }
+  fleet-conductor.yaml#grid.lend.restart: { type: int, min: 1, max: 1000, owner: TC }           # one higher = a person says yes after one goal ran in two places
+  fleet-conductor.yaml#yield.relay_missions_max: { type: int, min: 0, max: 160, owner: TC, wider: up }   # FLEET-IMPL-CAP-PER-HOST-SLOTS: the next bound after the stage cap
+  fleet-conductor.yaml#yield.subagent_batch_max: { type: int, min: 1, max: 32, owner: TC, wider: up }
+  fleet-conductor.yaml#yield.spot_subagent_first: { type: bool, owner: TC }   # false = a spot draws by yield.subagent_share too, so a share of 0 stops subagents everywhere
+  fleet-conductor.yaml#yield.spot_batch_max: { type: int, min: 1, max: 32, owner: TC }
+  fleet-conductor.yaml#placement.clash_repairs_max: { type: int, min: 0, max: 100, owner: TC }
+  fleet-conductor.yaml#placement.again.max: { type: int, min: 1, max: 100, owner: TC }
+  fleet-conductor.yaml#placement.again.window_hours: { type: int, min: 1, max: 168, owner: TC }
+  fleet-conductor.yaml#placement.again.time_max: { type: int, min: 1, max: 100, owner: TC }
+  fleet-conductor.yaml#placement.body_lease.stop_min: { type: int, min: 15, max: 120, owner: TC }
+  fleet-conductor.yaml#placement.body_lease.move_min: { type: int, min: 20, max: 240, owner: TC }
+  fleet-conductor.yaml#placement.body_lease.old_build_min: { type: int, min: 60, max: 720, owner: TC }
+  fleet-conductor.yaml#yield.subagent_host_max: { type: int, min: 0, max: 64, owner: TC, wider: up }
+  fleet-conductor.yaml#yield.subagent_brain_max: { type: int, min: 0, max: 160, owner: TC, wider: up }
+  fleet-conductor.yaml#yield.subagent_hard_every: { type: int, min: 0, max: 100, owner: TC }
+  fleet-conductor.yaml#yield.subagent_hard_max: { type: int, min: 0, max: 64, owner: TC, wider: up }
+  fleet-conductor.yaml#yield.subagent_code_max: { type: int, min: 0, max: 200, owner: TC, wider: up }
+  fleet-conductor.yaml#foreign_pr.idle_push_h: { type: int, min: 0, max: 720, owner: TC }
+  fleet-conductor.yaml#foreign_pr.file_cap: { type: int, min: 1, max: 300, owner: TC }
+  fleet-conductor.yaml#foreign_pr.extra_files: { type: int, min: 0, max: 10, owner: TC }
+  fleet-conductor.yaml#write.concurrency:                    { type: int,        min: 1, max: 64,  owner: TC }
+  fleet-conductor.yaml#board.cause_first.on:                 { type: bool, owner: TC }
+  fleet-conductor.yaml#board.goals_per_tick_max:             { type: int,        min: 1, max: 200, owner: TC }
+  fleet-conductor.yaml#mix.stage_share: { type: map-number, min: 0, max: 1, sum: 1, owner: DSP, reach: headquarters }
+  fleet-conductor.yaml#board.first.cells: { type: string, owner: TC }   # BOARD-FIRST · set it with --until
+  fleet-conductor.yaml#board.first.share: { type: number, min: 0, max: 1, owner: TC }
+  fleet-conductor.yaml#board.ask_minutes_max: { type: int, min: 30, max: 480, owner: TC }   # ASKED-GOAL-TERMS
+  fleet-conductor.yaml#board.ask_share: { type: number, min: 0, max: 1, owner: DSP, reach: headquarters }   # ASKS-KEEP-TO-SHARE
+  fleet-conductor.yaml#board.measure_share: { type: number, min: 0, max: 1, owner: DSP, reach: headquarters }   # MEASURE-COUNTS-AS-ROSTER
+  fleet-conductor.yaml#board.build_share_min: { type: number, min: 0, max: 1, owner: DSP, reach: headquarters }
+  fleet-conductor.yaml#mix.work_share_min:    { type: number, min: 0, max: 0.9, owner: TC }   # FLEET-SHARE-BOUNDS
+  fleet-conductor.yaml#mix.cleanup_share_max: { type: number, min: 0, max: 1, owner: TC }
+  fleet-conductor.yaml#mix.feature_share: { type: number, min: 0, max: 1, owner: DSP, reach: headquarters }   # 12-21 대표 «오늘·내일 기능 1/3 · 기본 2/3» — 배분을 원장으로
+  fleet-conductor.yaml#capacity.ask.max_extra:               { type: int,        min: 0, max: 32,  owner: GUARDIAN }
+  fleet-conductor.yaml#board.roster.revive_after_h:          { type: number,     min: 0, max: 48,  owner: TC }   # CEO 12-21 09:0x «멈춘 비수리 골 6시간 규칙 없애라» — 원장으로
+  fleet-conductor.yaml#board.roster.revive_max:              { type: int,        min: 0, max: 20,  owner: TC }
+  fleet-conductor.yaml#board.roster.revive_top:              { type: int,        min: 0, max: 250, owner: TC }

@@ -27,7 +27,7 @@ const temp = (prefix: string) => { const dir = mkdtempSync(join(tmpdir(), prefix
 const summary = (files: readonly string[], fixtureHeaders = false) => `${files.map((file) => `${fixtureHeaders ? 'fixture:' : ''}${file}:\n(pass) case [1.00ms]`).join('\n')}\n${files.length} pass\n0 fail\nRan ${files.length} tests across ${files.length} files.\n`;
 
 /** A pod runner whose Job either stalls after the checkout (resolves only when stopped) or runs every part cleanly. */
-function stallRig(files: string[], stalls: (call: number) => boolean, partRc: (part: string[]) => number = () => 0, fixtureHeaders = false) {
+function stallRig(files: string[], stalls: (call: number) => boolean, partRc: (part: string[]) => number = () => 0, fixtureHeaders = false, dotsFailure = false) {
   const root = temp('gate-stall-');
   const repo = join(root, 'repo');
   mkdirSync(repo);
@@ -55,8 +55,9 @@ function stallRig(files: string[], stalls: (call: number) => boolean, partRc: (p
     live.set(o.name!, { text: `${CHECKOUT}ELANOUS_GATE_BEAT 1 test 1\n` });
     writeFileSync(join(dir, 'install.rc'), '0\n');
     parts.forEach((part, index) => {
-      writeFileSync(join(dir, `part-${index}.log`), summary(part, fixtureHeaders));
-      writeFileSync(join(dir, `part-${index}.rc`), `${partRc(part)}\n`);
+      writeFileSync(join(dir, `part-${index}.log`), dotsFailure ? '.F\n1 pass\n1 fail\nRan 2 tests across 1 files.\n' : summary(part, fixtureHeaders));
+      writeFileSync(join(dir, `part-${index}.rc`), `${dotsFailure ? 1 : partRc(part)}\n`);
+      if (dotsFailure) writeFileSync(join(dir, `part-${index}.junit.xml`), `<testsuites><testsuite name="${part[0]}" file="${part[0]}"><testcase name="broken" file="${part[0]}"><failure message="failed"/></testcase></testsuite></testsuites>`);
     });
     // A healthy shard that is still running when the watch polls (test output already there).
     await Bun.sleep(150);
@@ -79,6 +80,14 @@ function captureGateEvents() {
   });
   return { events, restore: () => spy.mockRestore() };
 }
+
+test('pod sweep preserves dots-only JUnit failure for final attribution', async () => {
+  const rig = stallRig(['src/dots.test.ts'], () => false, undefined, false, true);
+  const run = await rig.runner.sweep(rig.repo, join(rig.root, 'logs'), rig.podOptions);
+  expect(run.rc).toBe(1);
+  expect(run.output).toContain('.F');
+  expect(partialFailuresOf([{ ...run, files: 1 }])).toEqual({ failures: ['src/dots.test.ts > broken'], errors: [] });
+}, 30_000);
 
 test('a malformed completed-shard log is reported but cannot replace the stalled-shard failure', () => {
   const { events, restore } = captureGateEvents();

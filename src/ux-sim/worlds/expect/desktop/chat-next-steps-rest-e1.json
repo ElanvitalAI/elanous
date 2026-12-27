@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-NEXT-STEPS-REST-E1": {
+      "expect": "green",
+      "reason": "Changes: product + tests — assistant answer markup now has a stable data-chat-answer hook, and this scene guards that real renderer path for plain answers and explicit next steps.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -35,7 +35,7 @@ function script(part: 'fast' | 'gates', root: string, fails = '') {
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=SimKit', '-c', 'user.email=simkit@example.invalid', ...a], { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim();
   git('init', '-q'); writeFileSync(join(repo, 'node_modules/typescript/package.json'), '{}'); git('add', '-Af', '.'); git('commit', '-qm', 'main'); const main = git('rev-parse', 'HEAD');
   writeFileSync(join(repo, 'one.md'), 'one\n'); git('add', '-A'); git('commit', '-qm', 'the PR'); const head = git('rev-parse', 'HEAD');
-  const r = spawnSync('bash', ['-s', '1', head, main, '-', part], { cwd: home, encoding: 'utf8', input: readFileSync(SCRIPT, 'utf8'), env: { HOME: home, TMPDIR: home, ELN_LAND_SRC_DIRS: 'missing:src' } });
+  const r = spawnSync('bash', ['-s', '1', head, main, '-', part], { cwd: home, encoding: 'utf8', input: readFileSync(SCRIPT, 'utf8'), env: { HOME: home, TMPDIR: home, NODE_ENV: 'test', ELN_LAND_SRC_DIRS: 'missing:src' } });
   return { rc: r.status, ran: readFileSync(said, 'utf8').trim().split('\n').join(), line: r.stdout.trim().split('\n').at(-1) ?? '', left: git('worktree', 'list').split('\n').length };
 }
 

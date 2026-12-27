@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/REBUILD-PR-54897-PROOF":{"expect":"green","greenSince":"2026-12-25","reason":"The conductor carries overlapping chunks and preserves the single-chunk boundaries."}}}

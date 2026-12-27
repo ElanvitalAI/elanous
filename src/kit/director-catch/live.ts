@@ -24,24 +24,40 @@ type Sample = { at: number; count: number };
 /** What a stop is read from. While that can be read and the stop is not seen in it, it is over.
  *  A stop missing here never closes: two batch requeues of 12-23 10:24 stood «escalated» all day and got a new repair every 25 minutes. */
 const LINES = ['train', 'queue'];
+const TRAIN_LOG = ['train'];
 export const READS: Readonly<Record<string, readonly string[]>> = {
   'Main RED': ['origin/main'], 'Main status stale': ['origin/main'], 'Main log unreadable': ['origin/main'], 'Landing rate below target': ['origin/main', 'git count'],
-  'Gate capacity low': [], 'Landing freeze unreadable': [], 'Loop windows folded': ['loop windows'],
+  'Landing freeze unreadable': [], 'Loop windows folded': ['loop windows'],
   'Open PR growth': ['open-prs'], 'PR inventory below target': ['open-prs'], 'PR triage does not finish': ['open-prs'],
-  'Train stalled': LINES, 'Unmeasured train checks': LINES, 'Host environment suspected': LINES, 'Batch requeue': LINES, 'Receipt regate spike': LINES,
+  'Train stalled': LINES, 'Unmeasured train checks': TRAIN_LOG, 'Host environment suspected': TRAIN_LOG, 'Batch requeue': TRAIN_LOG, 'Receipt regate spike': TRAIN_LOG,
 };
-type Hit = { line: string; ref: string; evidence: string };
+export const CUSTOM_CLOSURE_LINES = [
+  'Gate capacity low',
+  'Organ tick stale',
+  'Fleet canary below target',
+  'Fleet placement below target',
+  'Fleet wave paused',
+  'Train wakes nobody',
+  'Stale cells awaiting dispatch',
+] as const;
+type CustomClosureLine = (typeof CUSTOM_CLOSURE_LINES)[number];
+export const CLOSURE_RULES: ReadonlySet<string> = new Set([
+  ...Object.keys(READS),
+  ...CUSTOM_CLOSURE_LINES,
+]);
+type Hit = { line: string; ref: string; evidence: string; writer?: string };
 type State = {
   started: number; organStarted?: Record<string, number>; samples: Sample[]; sent: string[]; alerts: string[]; digestAt: number; summary: string[];
   pending: Record<string, Hit>; urgent: Record<string, string>; muteSince?: number;
 };
 type Ports = {
-  git: GitRun; door: ActRunner; post?(body: string): void; surgery?: SurgeryPorts; snapshot: (Sample & { prs?: Inventory }) | null; hosts(lane: string): string[];
+  git: GitRun; door: ActRunner; post?(body: string): void; surgery?: SurgeryPorts; snapshot: (Sample & { prs?: Inventory }) | null; hosts(lane: string): readonly string[] | null;
   decisions: { id: string; category: string; refs?: string[] }[];
 };
 
-function organPeriods(): Record<string, { minutes: number; graph: string }> {
-  const periods: Record<string, { minutes: number; graph: string }> = {};
+/** Every tick file WATCH looks at: its period, writer and optional registered trigger. */
+function organPeriods(): Record<string, { minutes: number; graph: string; writer: string }> {
+  const periods: Record<string, { minutes: number; graph: string; writer: string }> = {};
   for (const id of ['op-landing-auditor', 'op-ceo-tick', 'pipeline-council', 'capacity-council', 'stage-meter']) {
     const { goal, trigger, failure } = yaml('../triggers/' + id).loop;
     const step = /^(?:\*\/(\d+)|\d+) \* \* \* \*$/.exec(trigger.cron);
@@ -49,12 +65,12 @@ function organPeriods(): Record<string, { minutes: number; graph: string }> {
     const cronMin = Number(step[1] ?? 60);
     const deadlineMin = typeof failure?.goal_deadline_min === 'number' && Number.isFinite(failure.goal_deadline_min)
       ? failure.goal_deadline_min : 0;
-    periods[goal.path.replace('{stateRoot}/', '')] = { minutes: Math.max(cronMin, deadlineMin), graph: id };
+    periods[goal.path.replace('{stateRoot}/', '')] = { minutes: Math.max(cronMin, deadlineMin), graph: id, writer: id };
   }
-    for (const id of ['steward-mail']) {
-      const agent = yaml('../loop-agents/' + id + '/agent');
-      periods[`loop-agents/${id}/last-tick.json`] = { minutes: agent.policies?.heartbeat_every_min ?? Number(agent.wake.trigger.cron.split(' ')[0].slice(2)), graph: '' };
-    }
+  for (const id of ['steward-mail']) {
+    const agent = yaml('../loop-agents/' + id + '/agent');
+    periods[`loop-agents/${id}/last-tick.json`] = { minutes: agent.policies?.heartbeat_every_min ?? Number(agent.wake.trigger.cron.split(' ')[0].slice(2)), graph: '', writer: id };
+  }
   return periods;
 }
 
@@ -70,8 +86,8 @@ export function catchTick(root: string, now: number, io: Ports) {
     const state: State = previous ?? { started: now, samples: [], sent: [], alerts: [], digestAt: now, summary: [], pending: {}, urgent: {} };
     const p = (key: string) => opsNumber('director-catch.yaml#' + key, root);
     const hits = new Map<string, Hit>(), alerts = new Map<string, string>();
-    const hit = (line: string, ref: string, evidence: string) =>
-      hits.set(line + ':' + ref, { line, ref, evidence });
+    const hit = (line: string, ref: string, evidence: string, writer?: string) =>
+      hits.set(line + ':' + ref, { line, ref, evidence, ...(writer ? { writer } : {}) });
     // REPAIR-CELL-CARRIES-ITS-EVIDENCE: the ledger is a file of HQ; a hand on another host reads only what the cell says. So the rows go along.
     const quote = (rows: Iterable<Record<string, unknown>>) => [...rows].slice(-4).map(r => '\nrow ' + JSON.stringify(r).slice(0, 420)).join('');
     const age = (r: Record<string, unknown>) => (now - Date.parse(String(r.at))) / minute;
@@ -131,7 +147,16 @@ export function catchTick(root: string, now: number, io: Ports) {
     }
     // TRAIN-WAKES-WHILE-IT-PICKS: read from what the train holds now. A long wait has left the end of the ledger, and a PR called back from a
     // review hold says nothing about those that wait for a check.
-    const asides = (() => { try { return JSON.parse(readFileSync(trainAsidesPath(root), 'utf8')) as TrainAsides; } catch { return null; } })();
+    const asides = (() => {
+      try {
+        const value = JSON.parse(readFileSync(trainAsidesPath(root), 'utf8')) as TrainAsides;
+        const at = Date.parse(value.at);
+        if (!Number.isFinite(at) || at > now || now - at > p('period_min') * p('periods') * minute ||
+          !Array.isArray(value.waiting) || !value.waiting.every(w => Number.isInteger(w.pr) && Number.isFinite(Date.parse(w.since))) ||
+          !(value.called === null || (typeof value.called === 'string' && Number.isFinite(Date.parse(value.called))))) return null;
+        return value;
+      } catch { return null; }
+    })();
     const old = (at: string) => now - Date.parse(at) >= wakeMin * minute;
     const waits = (asides?.waiting ?? []).filter(w => old(w.since)).map(w => w.pr);
     if (waits.length && (!asides!.called || old(asides!.called))) hit('Train wakes nobody', 'land', `${trainAsidesPath(root)} ${waits.length} PRs stand aside for a check for ${wakeMin}m or more, none was called back: ${waits.slice(0, 10).join(',')}`);
@@ -149,6 +174,7 @@ export function catchTick(root: string, now: number, io: Ports) {
     const head = io.git(['rev-parse', '--verify', 'origin/main']);
     const sha = head.stdout.trim(), window = p('rate_min');
     const missing: string[] = [];
+    if (!asides) missing.push('train asides');
     if (!existsSync(train)) missing.push('train');
     if (!existsSync(queue)) missing.push('queue');
     if (head.status === 0 && sha) {
@@ -164,10 +190,20 @@ export function catchTick(root: string, now: number, io: Ports) {
       }
     } else missing.push('origin/main');
     const minHosts = p('eligible');
-    for (const lane of yaml('director-catch').lanes) {
-      const hosts = new Set(io.hosts(lane));
+    const lanes: string[] = yaml('director-catch').lanes;
+    const missingGateLanes = new Set<string>();
+    for (const lane of lanes) {
+      let laneHosts: readonly string[] | null = null;
+      try { laneHosts = io.hosts(lane); } catch { laneHosts = null; }
+      if (!laneHosts) {
+        missingGateLanes.add(lane);
+        missing.push(`gate-capacity:${lane}`);
+        continue;
+      }
+      const hosts = new Set(laneHosts);
       if (hosts.size < minHosts) hit('Gate capacity low', lane, 'eligible=' + [...hosts].join(','));
     }
+    if (lanes.length > 0 && missingGateLanes.size === lanes.length) missing.push('gate-capacity');
     let decrease: number | null = null;
     const s = io.snapshot, period = p('period_min');
     if (s && s.at <= now && now - s.at <= period * minute) {
@@ -183,19 +219,24 @@ export function catchTick(root: string, now: number, io: Ports) {
     // A trigger can change its goal while the watcher is running. Only count
     // time spent watching this path, dropping retired goals on each pass.
     const organStarted: Record<string, number> = {};
-    for (const [path, organ] of Object.entries(organPeriods())) {
+    const periods = organPeriods();
+    const operatedGraphs = (() => {
+      const db = openTriggerRegistry(root);
+      try { return new Set(listTriggers(db).filter(r => r.stage !== 'retired').map(r => r.graphId)); }
+      finally { db.close(); }
+    })();
+    const isOperated = (graph: string) => !graph || operatedGraphs.has(graph);
+    for (const [path, { graph, minutes, writer }] of Object.entries(periods)) {
       // FU-RECOVERY-ED73E9CB7F4D3799AC1C-14: the declarations name organs the registry has never operated on this root
       // (x15 on an old instance, 0 traces anywhere now). A declared-but-never-run organ is not a dead loop — only a
       // registry-operated organ (stage ≠ retired) can go stale; that death stays detected exactly as before.
-      const graph = 'graph' in organ ? organ.graph : '';
-      const minutes = 'minutes' in organ ? organ.minutes : Number(organ);
-      const operated = !graph || (() => { const db = openTriggerRegistry(root); try { return listTriggers(db).some(r => r.graphId === graph && r.stage !== 'retired'); } finally { db.close(); } })();
+      const operated = isOperated(graph);
       const stamp = operated ? statSync(join(root, path), { throwIfNoEntry: false })?.mtimeMs : undefined;
       organStarted[path] = state.organStarted?.[path] ?? now;
       if (!operated) continue;
       if (!stamp) missing.push(path);
       if (now - (stamp ?? organStarted[path]) > minutes * multiple * minute)
-        hit('Organ tick stale', path, stamp ? 'last=' + new Date(stamp).toISOString() : 'No tick since watcher start');
+        hit('Organ tick stale', path, stamp ? 'last=' + new Date(stamp).toISOString() : 'No tick since watcher start', writer);
     }
     state.organStarted = organStarted;
     for (const d of io.decisions) if (['money', 'security', 'secret', 'irreversible'].includes(d.category) || d.refs?.includes('gap:policy'))
@@ -228,19 +269,25 @@ export function catchTick(root: string, now: number, io: Ports) {
       state.alerts.push(k); delete state.urgent[k]; save();
     }
     for (const key of axes.active) { const split = key.lastIndexOf(':'); hit(key.slice(0, split), key.slice(split + 1), JSON.stringify(axes.numbers)); }
+    const n = axes.numbers;
+    const customClosures: Record<CustomClosureLine, (h: { line: string; ref: string }) => boolean | null> = {
+      'Gate capacity low': h => missingGateLanes.has(h.ref) || missing.includes('gate-capacity') ? null : true,
+      'Organ tick stale': h => {
+        const entry = periods[h.ref];
+        if (entry && !isOperated(entry.graph)) return true;
+        const stamp = statSync(join(root, h.ref), { throwIfNoEntry: false })?.mtimeMs;
+        const period = entry?.minutes;
+        return stamp && period ? now >= stamp && now - stamp <= period * multiple * minute : null;
+      },
+      'Fleet canary below target': () => n.canary_decided_open === 1 ? true : n.canary_pass_ratio === null ? null : n.canary_pass_ratio! >= p('canary_pass_ratio'),
+      'Fleet placement below target': () => n.placed_per_30m === null ? null : n.placed_per_30m! >= p('placed_per_30m'),
+      'Fleet wave paused': () => n.outcome_fail_ratio_1h === null ? null : n.outcome_fail_ratio_1h! <= p('outcome_fail_ratio_1h'),
+      'Train wakes nobody': () => asides ? true : null, // the train has not said who waits: not healed, unknown
+      'Stale cells awaiting dispatch': () => n.stale_owned_cells === null ? null : n.stale_owned_cells! <= p('stale_owned_cells'),
+    };
     const healing = watchHeal(root, now, hits, h => {
       if (hits.has(h.line + ':' + h.ref)) return false;
-      if (h.line === 'Organ tick stale') {
-        const stamp = statSync(join(root, h.ref), { throwIfNoEntry: false })?.mtimeMs;
-        const period = organPeriods()[h.ref]?.minutes;
-        return stamp && period ? now >= stamp && now - stamp <= period * multiple * minute : null;
-      }
-      const n = axes.numbers;
-      if (h.line === 'Fleet canary below target') return n.canary_decided_open === 1 ? true : n.canary_pass_ratio === null ? null : n.canary_pass_ratio! >= p('canary_pass_ratio');
-      if (h.line === 'Fleet placement below target') return n.placed_per_30m === null ? null : n.placed_per_30m! >= p('placed_per_30m');
-      if (h.line === 'Fleet wave paused') return n.outcome_fail_ratio_1h === null ? null : n.outcome_fail_ratio_1h! <= p('outcome_fail_ratio_1h');
-      if (h.line === 'Train wakes nobody') return asides ? true : null; // the train has not said who waits: not healed, unknown
-      if (h.ref === 'dispatch') return n.stale_owned_cells === null ? null : n.stale_owned_cells! <= p('stale_owned_cells');
+      if (Object.hasOwn(customClosures, h.line)) return customClosures[h.line as CustomClosureLine](h);
       if (h.line === 'PR inventory below target' && n.open_prs !== 0 &&
           (n.open_prs_decrease_per_h === null || n.idle_2h_prs === null || n.new_untriaged_prs === null)) return null;
       if (h.line === 'Open PR growth' && decrease === null) return null;
@@ -270,14 +317,24 @@ export function catchTick(root: string, now: number, io: Ports) {
   } finally { lock.release(); }
 }
 
+/** Live gate capacity reader for WATCH: returns null when the host tag schema or world ledger is unreadable,
+ *  so an unreadable capacity source never reads as 0 eligible hosts or closes an open Gate capacity low episode. */
+export function readLiveGateHosts(now: number): (lane: string) => string[] | null {
+  const { resourceFacts, tryHostTagSchema } = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+  if (!tryHostTagSchema()) return () => null;
+  const facts = resourceFacts({ now: new Date(now) });
+  if (!facts.sources.includes('ledger')) return () => null;
+  const { liveLaneHosts } = require('../stage-slots/live.js') as typeof import('../stage-slots/live.js');
+  const { deskRegistryHosts } = require('../gate-desk/live.js') as typeof import('../gate-desk/live.js');
+  const registry = deskRegistryHosts(now);
+  return lane => liveLaneHosts(lane, now).filter(h => h.ok).map(h => h.host).filter(h => registry.has(h));
+}
+
 if (import.meta.main) {
   const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
   const { DecisionLedger } = await import('../../decisions/decision-ledger.js');
-  const { liveLaneHosts } = await import('../stage-slots/live.js');
-  const { deskRegistryHosts } = await import('../gate-desk/live.js');
   const root = effectiveInstanceRoot(), now = Date.now(), cwd = liveTrainRepo();
   const snapshot = readOpenPrSnapshotFile(root, { cwd, slug: null });
-  const registry = deskRegistryHosts(now);
   const { createHash } = await import('node:crypto');
   const { openMsgStore } = await import('../../msg/msg-store.js');
   const { appendOnce } = await import('../../msg/append-once.js');
@@ -292,7 +349,7 @@ if (import.meta.main) {
       finally { store.close(); }
     },
     snapshot: snapshot && !snapshot.skipped?.length ? { at: snapshot.fetchedAt, count: snapshot.prs.length, prs: snapshot.prs } : null,
-    hosts: lane => liveLaneHosts(lane, now).filter(h => h.ok).map(h => h.host).filter(h => registry.has(h)),
+    hosts: readLiveGateHosts(now),
     decisions: new DecisionLedger({ stateDir: root }).list({ status: 'open' }),
   });
   const refused = await surgery.settled();

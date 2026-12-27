@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ACCEPTED-GOAL-NEVER-VANISHES": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Accepted fleet IDs survive stale saves; unreadable intake is refused, writers share a turn, queued writes survive a cut, and missing-row receipts reopen. Full concurrent lifecycle remains unmeasured.",
+      "productFiles": ["src/kit/fleet-conductor/ledger-file.ts", "src/execution-loop/launch-gate.ts", "src/harness/harness-cli-command.ts"]
+    }
+  }
+}

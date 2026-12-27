@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-71906A93B779-PROOF": {
+      "expect": "green",
+      "reason": "The spot worker scene compiles for the configured target and its real path succeeds with fake devices.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

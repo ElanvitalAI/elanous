@@ -1,0 +1,17 @@
+schema: elan-sim-scene@1
+id: DSP-IDLE-HAND-ASSIGN
+title: Idle hands are assigned and the low queue is refilled
+agent: dsp
+assumptions: { seed: 1, clock: "2026-12-12T00:00:00Z", llm: stub }
+world:
+  hands: [{ seat: HAND-0, state: idle }, { seat: HAND-1, state: idle }]
+  cells:
+    - { id: READY-0, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-1, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-2, title: Ready, status: yellow, priority: P1, paths: [] }
+ticks: [{}]
+expect:
+  - { tick: 1, kind: behavior, row: idle-hand-assign }
+  - { tick: 1, kind: behavior, row: queue-low-refill }
+  - { tick: 1, kind: acted, row: assign, count: 2 }
+  - { tick: 1, kind: acted, row: supply-refill, count: 1 }

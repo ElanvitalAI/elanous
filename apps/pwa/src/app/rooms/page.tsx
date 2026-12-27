@@ -13,6 +13,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
+import { useWords, useKorean } from '@/lib/screen-words';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { enableRoomPush, disableRoomPush } from '@/lib/rooms-push';
 import { MARKDOWN_REMARK_PLUGINS } from '@/lib/markdown-render';
@@ -30,8 +31,8 @@ const WAIT_MS = 25_000; // 출처: graphs/policies/rooms.yaml ledger.waitMaxMs
 /** Shown when the daemon's catalog has no reaction set yet (older daemon). */
 const FALLBACK_QUICK = ['👍', '✅', '👀', '🎉', '❤️']; // 출처: graphs/policies/rooms.yaml reactions.quick
 
-function timeLabel(at: number): string {
-  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function timeLabel(at: number, locale?: string): string {
+  return new Date(at).toLocaleTimeString(locale ? [locale] : [], { hour: '2-digit', minute: '2-digit' });
 }
 
 function Avatar({ label, agent }: { label: string; agent: boolean }) {
@@ -43,8 +44,9 @@ function Avatar({ label, agent }: { label: string; agent: boolean }) {
 }
 
 function PresenceDot({ state }: { state: 'online' | 'working' | 'idle' }) {
+  const t = useWords();
   const tone = state === 'working' ? 'bg-amber-500 animate-pulse' : state === 'online' ? 'bg-emerald-500' : 'bg-muted-foreground/40';
-  return <span aria-label={state} className={`inline-block h-2 w-2 shrink-0 rounded-full ${tone}`} />;
+  return <span aria-label={t(state)} className={`inline-block h-2 w-2 shrink-0 rounded-full ${tone}`} />;
 }
 
 /** ROOMS-DM-MARKDOWN: a line renders as Markdown (GFM) — links open in a new tab; no raw HTML. */
@@ -60,11 +62,12 @@ function RoomBody({ text }: { text: string }) {
 }
 
 function DecisionCard({ message, answer, onAnswer }: { message: RoomMessageView; answer?: RoomCardAnswerView; onAnswer?: (card: RoomMessageView, choice: string) => void }) {
+  const t = useWords();
   const options = message.card?.options ?? [];
   const chosen = answer ? options.find((o) => o.key === answer.choice)?.label ?? answer.choice : null;
   return (
     <div className="mt-1 max-w-md rounded-md border border-border bg-card p-2" data-testid="room-card">
-      <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Decision{message.card?.decisionRef ? ` · ${message.card.decisionRef}` : ''}</div>
+      <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{t('Decision')}{message.card?.decisionRef ? ` · ${message.card.decisionRef}` : ''}</div>
       {chosen ? (
         <p className="text-sm text-foreground">✓ {chosen} <span className="text-xs text-muted-foreground">— {answer?.byName ?? answer?.by.replace(/^human:/, '')}</span></p>
       ) : (
@@ -101,24 +104,27 @@ interface TimelineProps {
 }
 
 function EditBox({ message, onSave, onCancel }: { message: RoomMessageView; onSave: (body: string) => void; onCancel: () => void }) {
+  const t = useWords();
   const [text, setText] = useState(message.body);
   return (
     <div className="mt-1 rounded-md border border-primary/40 bg-background">
-      <textarea autoFocus aria-label="Edit message" value={text} rows={2} onChange={(e) => setText(e.target.value)}
+      <textarea autoFocus aria-label={t('Edit message')} value={text} rows={2} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
           if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (text.trim()) onSave(text); }
         }}
         className="block w-full resize-none bg-transparent px-2 py-1 text-sm outline-none" />
       <div className="flex justify-end gap-2 border-t border-border px-2 py-1 text-xs">
-        <button type="button" onClick={onCancel} className="rounded px-2 py-0.5 hover:bg-muted">Cancel</button>
-        <button type="button" onClick={() => text.trim() && onSave(text)} className="rounded bg-primary px-2 py-0.5 text-primary-foreground">Save</button>
+        <button type="button" onClick={onCancel} className="rounded px-2 py-0.5 hover:bg-muted">{t('Cancel')}</button>
+        <button type="button" onClick={() => text.trim() && onSave(text)} className="rounded bg-primary px-2 py-0.5 text-primary-foreground">{t('Save')}</button>
       </div>
     </div>
   );
 }
 
 function Timeline(props: TimelineProps) {
+  const t = useWords();
+  const korean = useKorean();
   const { messages, catalog, me, nameOf, newFrom } = props;
   const [picker, setPicker] = useState<string | null>(null);
   const [more, setMore] = useState<string | null>(null);
@@ -132,7 +138,7 @@ function Timeline(props: TimelineProps) {
     const day = dayKey(m.at);
     const isNew = newFrom !== undefined && !newShown && m.seq >= newFrom;
     if (day !== lastDay || isNew || !segments.length) {
-      segments.push({ key: m.id, ...(day !== lastDay ? { day: dayLabel(m.at, Date.now()) } : {}), ...(isNew ? { isNew: true } : {}), messages: [] });
+      segments.push({ key: m.id, ...(day !== lastDay ? { day: (korean && !['Today', 'Yesterday'].includes(dayLabel(m.at, Date.now())) ? new Date(m.at).toLocaleDateString('ko-KR', { weekday: 'long', month: 'long', day: 'numeric' }) : t(dayLabel(m.at, Date.now()))) } : {}), ...(isNew ? { isNew: true } : {}), messages: [] });
       lastDay = day;
       if (isNew) newShown = true;
     }
@@ -150,9 +156,9 @@ function Timeline(props: TimelineProps) {
             </div>
           ) : null}
           {segment.isNew ? (
-            <div className="my-1 flex items-center gap-2 px-4" role="separator" aria-label="New messages">
+            <div className="my-1 flex items-center gap-2 px-4" role="separator" aria-label={t('New messages')}>
               <div className="h-px flex-1 bg-destructive/60" />
-              <span className="text-xs font-semibold text-destructive">New</span>
+              <span className="text-xs font-semibold text-destructive">{t('New')}</span>
             </div>
           ) : null}
           {groupRoomMessages(segment.messages).map((group) => {
@@ -171,26 +177,26 @@ function Timeline(props: TimelineProps) {
                   className={`group/msg relative flex gap-2 px-4 hover:bg-muted/50 ${i === 0 ? 'mt-1.5 pt-1' : ''} ${mentionsMe ? 'border-l-2 border-amber-500 bg-amber-500/10' : ''} ${pinned ? 'bg-primary/5' : ''}`}>
                   <div className="w-9 shrink-0">
                     {i === 0 ? <Avatar label={label} agent={head.fromKind === 'agent'} /> : (
-                      <span className="hidden pt-0.5 text-[10px] text-muted-foreground group-hover/msg:block">{timeLabel(m.at)}</span>
+                      <span className="hidden pt-0.5 text-[10px] text-muted-foreground group-hover/msg:block">{timeLabel(m.at, korean ? 'ko-KR' : undefined)}</span>
                     )}
                   </div>
                   <div className="min-w-0 flex-1 pb-0.5">
                     {i === 0 ? (
                       <div className="flex items-baseline gap-2">
                         <span className="text-sm font-bold text-foreground">{label}</span>
-                        {head.fromKind === 'agent' ? <span className="rounded bg-primary/10 px-1 text-[10px] font-medium uppercase text-primary">Agent</span> : null}
-                        <span className="text-xs text-muted-foreground">{timeLabel(head.at)}</span>
+                        {head.fromKind === 'agent' ? <span className="rounded bg-primary/10 px-1 text-[10px] font-medium uppercase text-primary">{t('Agent')}</span> : null}
+                        <span className="text-xs text-muted-foreground">{timeLabel(head.at, korean ? 'ko-KR' : undefined)}</span>
                       </div>
                     ) : null}
-                    {pinned ? <div className="text-[10px] font-medium text-primary">📌 Pinned</div> : null}
+                    {pinned ? <div className="text-[10px] font-medium text-primary">{t('📌 Pinned')}</div> : null}
                     {props.editing === m.id ? (
                       <EditBox message={m} onSave={(body) => props.onSaveEdit(m, body)} onCancel={() => props.onEdit(null)} />
                     ) : m.deleted ? (
-                      <p className="text-sm italic text-muted-foreground">This message was deleted.</p>
+                      <p className="text-sm italic text-muted-foreground">{t('This message was deleted.')}</p>
                     ) : (
                       <div>
                         <RoomBody text={m.body} />
-                        {m.editedAt ? <span className="text-[10px] text-muted-foreground">(edited)</span> : null}
+                        {m.editedAt ? <span className="text-[10px] text-muted-foreground">{t('(edited)')}</span> : null}
                       </div>
                     )}
                     {m.card && !m.deleted ? <DecisionCard message={m} answer={props.cards?.[m.id]} onAnswer={props.onAnswer} /> : null}
@@ -202,28 +208,28 @@ function Timeline(props: TimelineProps) {
                             <span>{c.emoji}</span><span className="font-medium">{c.count}</span>
                           </button>
                         ))}
-                        <button type="button" aria-label="Add reaction" onClick={() => setPicker(picker === m.id ? null : m.id)}
+                        <button type="button" aria-label={t('Add reaction')} onClick={() => setPicker(picker === m.id ? null : m.id)}
                           className="rounded-full border border-border px-1.5 text-xs text-muted-foreground hover:bg-muted">+</button>
                       </div>
                     ) : null}
                     {props.onThread && (props.replyCounts?.get(m.id) ?? 0) > 0 ? (
                       <button type="button" onClick={() => props.onThread!(m)} className="mt-0.5 text-xs font-semibold text-primary hover:underline">
-                        {props.replyCounts!.get(m.id)} {props.replyCounts!.get(m.id) === 1 ? 'reply' : 'replies'}
+                        {props.replyCounts!.get(m.id)} {props.replyCounts!.get(m.id) === 1 ? t('reply') : t('replies')}
                       </button>
                     ) : null}
                   </div>
                   {!m.deleted && props.editing !== m.id ? (
-                    <div className="absolute -top-3 right-4 z-[2] hidden items-center rounded-md border border-border bg-popover shadow-sm group-hover/msg:flex" role="toolbar" aria-label="Message actions">
+                    <div className="absolute -top-3 right-4 z-[2] hidden items-center rounded-md border border-border bg-popover shadow-sm group-hover/msg:flex" role="toolbar" aria-label={t('Message actions')}>
                       {quick.slice(0, 3).map((e) => (
-                        <button key={e} type="button" title={`React ${e}`} onClick={() => props.onReact(m, e)} className="px-1.5 py-0.5 text-sm hover:bg-muted">{e}</button>
+                        <button key={e} type="button" title={t('React {emoji}', { emoji: e })} onClick={() => props.onReact(m, e)} className="px-1.5 py-0.5 text-sm hover:bg-muted">{e}</button>
                       ))}
-                      <button type="button" aria-label="Add reaction" onClick={() => setPicker(picker === m.id ? null : m.id)} className="px-1.5 py-0.5 text-sm text-muted-foreground hover:bg-muted">☺</button>
-                      {props.onThread ? <button type="button" onClick={() => props.onThread!(m)} className="px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted">Reply in thread</button> : null}
-                      <button type="button" aria-label="More actions" onClick={() => setMore(more === m.id ? null : m.id)} className="px-1.5 py-0.5 text-sm text-muted-foreground hover:bg-muted">⋯</button>
+                      <button type="button" aria-label={t('Add reaction')} onClick={() => setPicker(picker === m.id ? null : m.id)} className="px-1.5 py-0.5 text-sm text-muted-foreground hover:bg-muted">☺</button>
+                      {props.onThread ? <button type="button" onClick={() => props.onThread!(m)} className="px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted">{t('Reply in thread')}</button> : null}
+                      <button type="button" aria-label={t('More actions')} onClick={() => setMore(more === m.id ? null : m.id)} className="px-1.5 py-0.5 text-sm text-muted-foreground hover:bg-muted">⋯</button>
                     </div>
                   ) : null}
                   {picker === m.id ? (
-                    <div className="absolute right-4 top-5 z-10 grid w-56 grid-cols-6 gap-1 rounded-md border border-border bg-popover p-2 shadow-md" role="dialog" aria-label="Reactions">
+                    <div className="absolute right-4 top-5 z-10 grid w-56 grid-cols-6 gap-1 rounded-md border border-border bg-popover p-2 shadow-md" role="dialog" aria-label={t('Reactions')}>
                       {all.map((e) => (
                         <button key={e} type="button" onClick={() => { props.onReact(m, e); setPicker(null); }} className="rounded p-1 text-lg hover:bg-muted">{e}</button>
                       ))}
@@ -231,9 +237,9 @@ function Timeline(props: TimelineProps) {
                   ) : null}
                   {more === m.id ? (
                     <div className="absolute right-4 top-5 z-10 w-40 rounded-md border border-border bg-popover py-1 text-sm shadow-md" role="menu">
-                      <button type="button" role="menuitem" onClick={() => { props.onPin(m, !pinned); setMore(null); }} className="block w-full px-3 py-1 text-left hover:bg-muted">{pinned ? 'Unpin' : 'Pin to room'}</button>
-                      {own ? <button type="button" role="menuitem" onClick={() => { props.onEdit(m); setMore(null); }} className="block w-full px-3 py-1 text-left hover:bg-muted">Edit message</button> : null}
-                      {own ? <button type="button" role="menuitem" onClick={() => { props.onDelete(m); setMore(null); }} className="block w-full px-3 py-1 text-left text-destructive hover:bg-muted">Delete message</button> : null}
+                      <button type="button" role="menuitem" onClick={() => { props.onPin(m, !pinned); setMore(null); }} className="block w-full px-3 py-1 text-left hover:bg-muted">{pinned ? t('Unpin') : t('Pin to room')}</button>
+                      {own ? <button type="button" role="menuitem" onClick={() => { props.onEdit(m); setMore(null); }} className="block w-full px-3 py-1 text-left hover:bg-muted">{t('Edit message')}</button> : null}
+                      {own ? <button type="button" role="menuitem" onClick={() => { props.onDelete(m); setMore(null); }} className="block w-full px-3 py-1 text-left text-destructive hover:bg-muted">{t('Delete message')}</button> : null}
                     </div>
                   ) : null}
                 </div>
@@ -255,6 +261,7 @@ function Composer({ room, catalog, me, placeholder, onSend, onArrowUpEmpty, onEs
   onArrowUpEmpty?: () => void;
   onEscape?: () => void;
 }) {
+  const t = useWords();
   const [text, setText] = useState('');
   const [to, setTo] = useState<readonly string[]>([]);
   const [caret, setCaret] = useState(0);
@@ -298,41 +305,42 @@ function Composer({ room, catalog, me, placeholder, onSend, onArrowUpEmpty, onEs
   return (
     <form onSubmit={submit} className="relative rounded-lg border border-border bg-background focus-within:border-muted-foreground">
       {candidates.length ? (
-        <ul role="listbox" aria-label="Mention" className="absolute bottom-full left-0 mb-1 w-80 overflow-hidden rounded-md border border-border bg-popover text-sm shadow-md">
+        <ul role="listbox" aria-label={t('Mention')} className="absolute bottom-full left-0 mb-1 w-80 overflow-hidden rounded-md border border-border bg-popover text-sm shadow-md">
           {candidates.map((c, i) => (
             <li key={c.address} role="option" aria-selected={i === pick}>
               <button type="button" onMouseDown={(e) => { e.preventDefault(); choose(c); }} className={`flex w-full items-center gap-2 px-3 py-1.5 text-left ${i === pick ? 'bg-muted' : ''}`}>
                 {c.kind === 'broadcast' ? <span className="flex h-9 w-9 items-center justify-center rounded-md bg-muted text-xs">@</span> : <Avatar label={c.label} agent={c.kind === 'agent'} />}
                 <span className="flex-1 truncate">{c.kind === 'broadcast' ? `@${c.label}` : c.label}</span>
                 <span className="text-xs text-muted-foreground">
-                  {c.kind === 'broadcast' ? (c.label === 'here' ? 'Notify everyone here' : 'Notify the whole room') : c.kind === 'agent' ? (c.invited ? 'Agent' : 'Not invited') : 'Member'}
+                  {c.kind === 'broadcast' ? (c.label === 'here' ? t('Notify everyone here') : t('Notify the whole room')) : c.kind === 'agent' ? (c.invited ? t('Agent') : t('Not invited')) : t('Member')}
                 </span>
               </button>
             </li>
           ))}
         </ul>
       ) : null}
-      <textarea ref={ref} aria-label="Message" rows={2} value={text} placeholder={placeholder}
+      <textarea ref={ref} aria-label={t('Message')} rows={2} value={text} placeholder={placeholder}
         onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart ?? e.target.value.length); setPick(0); }}
         onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
         onKeyDown={onKey}
         className="block w-full resize-none bg-transparent px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground" />
       <div className="flex items-center justify-between px-2 pb-1.5">
-        <span className="text-[11px] text-muted-foreground">@ mention · ↑ edit last · Shift+Enter new line</span>
-        <button type="submit" disabled={busy || !text.trim()} className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-40">Send</button>
+        <span className="text-[11px] text-muted-foreground">{t('@ mention · ↑ edit last · Shift+Enter new line')}</span>
+        <button type="submit" disabled={busy || !text.trim()} className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-40">{t('Send')}</button>
       </div>
     </form>
   );
 }
 
 function QuickSwitcher({ rooms, onPick, onClose }: { rooms: readonly RoomSummaryView[]; onPick: (id: string) => void; onClose: () => void }) {
+  const t = useWords();
   const [q, setQ] = useState('');
   const [i, setI] = useState(0);
   const found = quickSwitch(rooms, q).slice(0, 8);
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-foreground/20 pt-24" onMouseDown={onClose}>
-      <div className="w-[28rem] overflow-hidden rounded-lg border border-border bg-popover shadow-xl" role="dialog" aria-label="Jump to a room" onMouseDown={(e) => e.stopPropagation()}>
-        <input autoFocus value={q} placeholder="Jump to…" aria-label="Jump to a room"
+      <div className="w-[28rem] overflow-hidden rounded-lg border border-border bg-popover shadow-xl" role="dialog" aria-label={t('Jump to a room')} onMouseDown={(e) => e.stopPropagation()}>
+        <input autoFocus value={q} placeholder={t('Jump to…')} aria-label={t('Jump to a room')}
           onChange={(e) => { setQ(e.target.value); setI(0); }}
           onKeyDown={(e) => {
             if (e.key === 'Escape') onClose();
@@ -358,6 +366,8 @@ function QuickSwitcher({ rooms, onPick, onClose }: { rooms: readonly RoomSummary
 }
 
 export default function RoomsPage() {
+  const t = useWords();
+  const korean = useKorean();
   const { client } = useDaemon();
   const [pushId, setPushId] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
@@ -500,18 +510,18 @@ export default function RoomsPage() {
   const threadMessages = threadRoot ? messages.filter((m) => m.id === threadRoot.id || m.thread === threadRoot.id) : [];
   const me = home?.me.address;
   const nameOf = useCallback((address: string): string => {
-    if (address === me) return 'You';
+    if (address === me) return t('You');
     const member = room?.members.find((m) => m.address === address);
     if (member) return member.name ?? address;
     return catalog?.agents.find((a) => a.address === address)?.label ?? address.replace(/^human:/, '');
-  }, [me, room, catalog]);
+  }, [me, room, catalog, t]);
   const label = (a: string) => catalog?.agents.find((c) => c.address === a)?.label ?? a;
 
   const guard = async (work: () => Promise<unknown>) => { setError(null); try { await work(); } catch (e) { setError(roomsErrorText(e)); } };
   const send = (body: string, to: readonly string[], replyTo?: string) => guard(async () => {
     if (!room) return;
     const posted = await roomsApi.post(client, room.id, body, to, replyTo);
-    if (posted.notInvited.length) setError(`Not invited: ${posted.notInvited.join(', ')} — invite them first`);
+    if (posted.notInvited.length) setError(t('Not invited: {names} — invite them first', { names: posted.notInvited.join(', ') }));
   });
   const react = (m: RoomMessageView, emoji: string) => guard(async () => {
     if (!room) return;
@@ -525,7 +535,7 @@ export default function RoomsPage() {
     setEditing(null);
   });
   const remove = (m: RoomMessageView) => guard(async () => {
-    if (!room || (typeof window !== 'undefined' && !window.confirm('Delete this message?'))) return;
+    if (!room || (typeof window !== 'undefined' && !window.confirm(t('Delete this message?')))) return;
     const res = await roomsApi.removeMessage(client, room.id, m.id);
     setMessages((prev) => mergeChanged(prev, [res.message]));
   });
@@ -589,8 +599,8 @@ export default function RoomsPage() {
   ];
   const pinned = (room?.pins ?? []).map((id) => messages.find((m) => m.id === id)).filter((m): m is RoomMessageView => !!m);
 
-  if (state === 'loading') return <div className="p-6 text-sm text-muted-foreground">Loading rooms…</div>;
-  if (state === 'offline') return <div className="p-6 text-sm text-muted-foreground">Rooms are not available on this daemon. {error}</div>;
+  if (state === 'loading') return <div className="p-6 text-sm text-muted-foreground">{t('Loading rooms…')}</div>;
+  if (state === 'offline') return <div className="p-6 text-sm text-muted-foreground">{t('Rooms are not available on this daemon.')} {error ? (korean ? (t(error) === error && !/[가-힣]/.test(error) ? t('Something went wrong.') : t(error)) : error) : null}</div>;
 
   return (
     <div className="flex h-full min-h-0 bg-background text-foreground" data-testid="rooms-page">
@@ -598,28 +608,28 @@ export default function RoomsPage() {
       {/* Channels */}
       <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground">
         <div className="flex items-center justify-between px-3 pb-2 pt-3">
-          <h1 className="text-[15px] font-bold">Rooms</h1>
-          <button type="button" onClick={() => setCreating((v) => !v)} className="rounded px-1.5 text-lg leading-none text-muted-foreground hover:bg-sidebar-accent" aria-label="New room">+</button>
+          <h1 className="text-[15px] font-bold">{t('Rooms')}</h1>
+          <button type="button" onClick={() => setCreating((v) => !v)} className="rounded px-1.5 text-lg leading-none text-muted-foreground hover:bg-sidebar-accent" aria-label={t('New room')}>+</button>
         </div>
-        <button type="button" disabled={pushBusy || !pushKey} onClick={() => void togglePush()} className="mx-3 mb-2 rounded border border-sidebar-border px-2 py-1 text-xs">{pushId ? 'Disable room notifications' : 'Enable room notifications'}</button>
-        {pushError ? <p role="alert" className="mx-3 mb-2 text-xs text-red-500">{pushError}</p> : null}
+        <button type="button" disabled={pushBusy || !pushKey} onClick={() => void togglePush()} className="mx-3 mb-2 rounded border border-sidebar-border px-2 py-1 text-xs">{pushId ? t('Disable room notifications') : t('Enable room notifications')}</button>
+        {pushError ? <p role="alert" className="mx-3 mb-2 text-xs text-red-500">{korean ? (t(pushError) === pushError ? t('Something went wrong.') : t(pushError)) : pushError}</p> : null}
         <button type="button" onClick={() => setSwitcher(true)} className="mx-3 mb-2 flex items-center justify-between rounded-md border border-sidebar-border bg-background px-2 py-1 text-xs text-muted-foreground">
-          <span>Jump to…</span><kbd className="rounded border border-border px-1 text-[10px]">⌘K</kbd>
+          <span>{t('Jump to…')}</span><kbd className="rounded border border-border px-1 text-[10px]">⌘K</kbd>
         </button>
         {creating ? (
           <form onSubmit={createRoom} className="mx-3 mb-3 space-y-2 rounded-md border border-border bg-background p-2">
-            <input autoFocus value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="Room name" aria-label="Room name" className="w-full rounded border border-border bg-background px-2 py-1 text-sm" />
-            <select value={newSpace} onChange={(e) => setNewSpace(e.target.value)} aria-label="Space" className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+            <input autoFocus value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder={t('Room name')} aria-label={t('Room name')} className="w-full rounded border border-border bg-background px-2 py-1 text-sm" />
+            <select value={newSpace} onChange={(e) => setNewSpace(e.target.value)} aria-label={t('Space')} className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
               {home?.spaces.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
-            <button type="submit" className="w-full rounded bg-primary py-1 text-xs font-medium text-primary-foreground">Create room</button>
+            <button type="submit" className="w-full rounded bg-primary py-1 text-xs font-medium text-primary-foreground">{t('Create room')}</button>
           </form>
         ) : null}
-        <nav className="min-h-0 flex-1 overflow-y-auto pb-3" aria-label="Rooms">
+        <nav className="min-h-0 flex-1 overflow-y-auto pb-3" aria-label={t('Rooms')}>
           {roomsBySpace.map(({ space, rooms }) => (
             <div key={space.id} className="mb-3">
               <div className="px-3 pb-1 text-xs font-medium text-muted-foreground">{space.name}</div>
-              {rooms.length === 0 ? <div className="px-3 text-xs text-muted-foreground">No rooms yet</div> : null}
+              {rooms.length === 0 ? <div className="px-3 text-xs text-muted-foreground">{t('No rooms yet')}</div> : null}
               <ul>
                 {rooms.map((r) => {
                   const unread = r.id !== activeId && (r.unread ?? 0) > 0;
@@ -639,17 +649,17 @@ export default function RoomsPage() {
           ))}
           <div className="mb-3">
             <div className="flex items-center justify-between px-3 pb-1">
-              <span className="text-xs font-medium text-muted-foreground">Direct messages</span>
-              <button type="button" onClick={() => setDmPicker((v) => !v)} className="rounded px-1 text-sm leading-none text-muted-foreground hover:bg-sidebar-accent" aria-label="New direct message">+</button>
+              <span className="text-xs font-medium text-muted-foreground">{t('Direct messages')}</span>
+              <button type="button" onClick={() => setDmPicker((v) => !v)} className="rounded px-1 text-sm leading-none text-muted-foreground hover:bg-sidebar-accent" aria-label={t('New direct message')}>+</button>
             </div>
             {dmPicker ? (
-              <ul className="mx-3 mb-2 max-h-56 overflow-y-auto rounded-md border border-border bg-popover py-1 text-sm shadow-sm" aria-label="Message someone">
-                {dmTargets.length === 0 ? <li className="px-2 py-1 text-xs text-muted-foreground">No one yet — invite people to a room first</li> : null}
-                {dmTargets.map((t) => (
-                  <li key={t.address}>
-                    <button type="button" onClick={() => void openDm(t.address)} className="flex w-full items-center gap-2 px-2 py-1 text-left hover:bg-muted">
-                      <PresenceDot state={t.agent ? 'online' : 'idle'} /><span className="flex-1 truncate">{t.label}</span>
-                      {t.agent ? <span className="text-[10px] uppercase text-muted-foreground">agent</span> : null}
+              <ul className="mx-3 mb-2 max-h-56 overflow-y-auto rounded-md border border-border bg-popover py-1 text-sm shadow-sm" aria-label={t('Message someone')}>
+                {dmTargets.length === 0 ? <li className="px-2 py-1 text-xs text-muted-foreground">{t('No one yet — invite people to a room first')}</li> : null}
+                {dmTargets.map((target) => (
+                  <li key={target.address}>
+                    <button type="button" onClick={() => void openDm(target.address)} className="flex w-full items-center gap-2 px-2 py-1 text-left hover:bg-muted">
+                      <PresenceDot state={target.agent ? 'online' : 'idle'} /><span className="flex-1 truncate">{target.label}</span>
+                      {target.agent ? <span className="text-[10px] uppercase text-muted-foreground">{t('agent')}</span> : null}
                     </button>
                   </li>
                 ))}
@@ -674,19 +684,19 @@ export default function RoomsPage() {
           </div>
           {room ? (
             <div className="mt-2">
-              <div className="px-3 pb-1 text-xs font-medium text-muted-foreground">People & agents</div>
+              <div className="px-3 pb-1 text-xs font-medium text-muted-foreground">{t('People & agents')}</div>
               <ul>
                 {room.members.map((m) => (
                   <li key={m.address} className="flex items-center gap-2 px-4 py-0.5 text-sm text-muted-foreground">
                     <PresenceDot state={m.address === me ? 'online' : 'idle'} />
-                    <span className="truncate">{m.name ?? m.address}{m.address === me ? ' (you)' : ''}</span>
+                    <span className="truncate">{m.name ?? m.address}{m.address === me ? t(' (you)') : ''}</span>
                   </li>
                 ))}
                 {room.agents.map((a) => (
                   <li key={a} className="flex items-center gap-2 px-4 py-0.5 text-sm text-muted-foreground">
                     <PresenceDot state={working.includes(a) ? 'working' : 'online'} />
                     <span className="truncate">{label(a)}</span>
-                    <span className="text-[10px] uppercase">agent</span>
+                    <span className="text-[10px] uppercase">{t('agent')}</span>
                   </li>
                 ))}
               </ul>
@@ -704,21 +714,21 @@ export default function RoomsPage() {
               <span className="text-xs text-muted-foreground">{spaceName(room.space)}</span>
               {topicEdit !== null ? (
                 <form onSubmit={(e) => { e.preventDefault(); void saveTopic(topicEdit); }} className="flex min-w-0 flex-1 gap-1">
-                  <input autoFocus value={topicEdit} onChange={(e) => setTopicEdit(e.target.value)} aria-label="Topic" placeholder="Add a topic"
+                  <input autoFocus value={topicEdit} onChange={(e) => setTopicEdit(e.target.value)} aria-label={t('Topic')} placeholder={t('Add a topic')}
                     onKeyDown={(e) => { if (e.key === 'Escape') setTopicEdit(null); }}
                     className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-0.5 text-xs" />
                 </form>
               ) : (
-                <button type="button" onClick={() => setTopicEdit(room.topic ?? '')} className="min-w-0 max-w-md truncate text-left text-xs text-muted-foreground hover:text-foreground" title="Edit topic">
-                  {room.topic || 'Add a topic'}
+                <button type="button" onClick={() => setTopicEdit(room.topic ?? '')} className="min-w-0 max-w-md truncate text-left text-xs text-muted-foreground hover:text-foreground" title={t('Edit topic')}>
+                  {room.topic || t('Add a topic')}
                 </button>
               )}
               <div className="ml-auto flex flex-wrap items-center gap-1" data-testid="room-chips">
                 <div className="relative">
-                  <button type="button" onClick={() => setShowPins((v) => !v)} className="rounded-md border border-border px-2 py-0.5 text-xs hover:bg-muted" aria-label="Pinned messages">📌 {room.pins?.length ?? 0}</button>
+                  <button type="button" onClick={() => setShowPins((v) => !v)} className="rounded-md border border-border px-2 py-0.5 text-xs hover:bg-muted" aria-label={t('Pinned messages')}>📌 {room.pins?.length ?? 0}</button>
                   {showPins ? (
                     <div className="absolute right-0 z-10 mt-1 w-80 rounded-md border border-border bg-popover p-2 shadow-md">
-                      {pinned.length === 0 ? <p className="text-xs text-muted-foreground">Nothing pinned yet — pin a message from its ⋯ menu.</p> : pinned.map((m) => (
+                      {pinned.length === 0 ? <p className="text-xs text-muted-foreground">{t('Nothing pinned yet — pin a message from its ⋯ menu.')}</p> : pinned.map((m) => (
                         <div key={m.id} className="border-b border-border py-1 text-sm last:border-0">
                           <span className="font-semibold">{senderLabel(m, catalog)}</span> <span className="text-muted-foreground">{m.body.slice(0, 120)}</span>
                         </div>
@@ -735,7 +745,7 @@ export default function RoomsPage() {
                   </span>
                 ))}
                 <div className="relative">
-                  <button type="button" onClick={() => setInviting((v) => !v)} className="rounded-md border border-border px-2 py-0.5 text-xs font-medium hover:bg-muted">Invite agent</button>
+                  <button type="button" onClick={() => setInviting((v) => !v)} className="rounded-md border border-border px-2 py-0.5 text-xs font-medium hover:bg-muted">{t('Invite agent')}</button>
                   {inviting ? (
                     <div className="absolute right-0 z-10 mt-1 w-64 space-y-1 rounded-md border border-border bg-popover p-2 shadow-md">
                       {catalog?.agents.filter((a) => !room.agents.includes(a.address)).map((a) => (
@@ -744,8 +754,8 @@ export default function RoomsPage() {
                         </button>
                       ))}
                       <form onSubmit={(e) => { e.preventDefault(); void invite(inviteValue); }} className="flex gap-1 pt-1">
-                        <input value={inviteValue} onChange={(e) => setInviteValue(e.target.value)} placeholder="elan:name · seat:ID · hand:ID" aria-label="Agent address" className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-xs" />
-                        <button type="submit" className="rounded bg-primary px-2 text-xs text-primary-foreground">Invite</button>
+                        <input value={inviteValue} onChange={(e) => setInviteValue(e.target.value)} placeholder={t('elan:name · seat:ID · hand:ID')} aria-label={t('Agent address')} className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-xs" />
+                        <button type="submit" className="rounded bg-primary px-2 text-xs text-primary-foreground">{t('Invite')}</button>
                       </form>
                     </div>
                   ) : null}
@@ -755,32 +765,32 @@ export default function RoomsPage() {
             <div className="min-h-0 flex-1 overflow-y-auto py-2">
               {mainLine.length === 0 ? (
                 <div className="px-4 py-6">
-                  <p className="text-lg font-bold">This is the very beginning of # {room.title}</p>
-                  <p className="text-sm text-muted-foreground">Invite an agent and mention it with @ to ask it something. React with 👍 to accept an agent&apos;s answer, 👀 to have it look again, ❌ to redo.</p>
+                  <p className="text-lg font-bold">{t('This is the very beginning of # {room}', { room: room.title })}</p>
+                  <p className="text-sm text-muted-foreground">{t("Invite an agent and mention it with @ to ask it something. React with 👍 to accept an agent's answer, 👀 to have it look again, ❌ to redo.")}</p>
                 </div>
               ) : (
                 <Timeline {...timelineProps} messages={mainLine} newFrom={newFrom} onThread={setThreadRoot} replyCounts={replyCounts} />
               )}
               <div ref={bottomRef} />
             </div>
-            {error ? <p className="px-4 pb-1 text-xs text-destructive" role="alert">{error}</p> : null}
+            {error ? <p className="px-4 pb-1 text-xs text-destructive" role="alert">{korean ? (t(error) === error && !/[가-힣]/.test(error) ? t('Something went wrong.') : t(error)) : error}</p> : null}
             <div className="px-4 pb-3">
               <p className="h-4 px-1 text-xs text-muted-foreground" data-testid="room-working" aria-live="polite">
-                {working.length ? `${working.map(label).join(', ')} ${working.length === 1 ? 'is' : 'are'} working…` : ''}
+                {working.length ? t(working.length === 1 ? '{names} is working…' : '{names} are working…', { names: working.map(label).join(', ') }) : ''}
               </p>
-              <Composer room={room} catalog={catalog} me={me} placeholder={room.dm ? `Message ${room.title}` : `Message # ${room.title}`} onSend={(body, to) => send(body, to)}
+              <Composer room={room} catalog={catalog} me={me} placeholder={room.dm ? t('Message {room}', { room: room.title }) : t('Message # {room}', { room: room.title })} onSend={(body, to) => send(body, to)}
                 onArrowUpEmpty={() => { const last = lastOwnMessage(mainLine, me); if (last) setEditing(last.id); }}
                 onEscape={markAllRead} />
             </div>
           </>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center" data-testid="rooms-empty">
-            <h2 className="text-lg font-semibold text-foreground">Create your first room and invite an agent</h2>
+            <h2 className="text-lg font-semibold text-foreground">{t('Create your first room and invite an agent')}</h2>
             <p className="max-w-md text-sm text-muted-foreground">
-              A room is a channel for you, your team and your agents. Invite @codex, @claude or an Elan, mention them with @, and they answer in the thread.
+              {t('A room is a channel for you, your team and your agents. Invite @codex, @claude or an Elan, mention them with @, and they answer in the thread.')}
             </p>
             <button type="button" onClick={() => { setCreating(true); setNewTitle((t) => t || 'general'); }} className="rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-primary-foreground">
-              Create a room
+              {t('Create a room')}
             </button>
           </div>
         )}
@@ -788,16 +798,16 @@ export default function RoomsPage() {
 
       {/* Thread */}
       {room && threadRoot ? (
-        <aside className="flex w-96 shrink-0 flex-col border-l border-border" aria-label="Thread">
+        <aside className="flex w-96 shrink-0 flex-col border-l border-border" aria-label={t('Thread')}>
           <div className="flex items-center justify-between border-b border-border px-4 py-2">
-            <h3 className="text-[15px] font-bold">Thread <span className="text-xs font-normal text-muted-foreground">{room.dm ? room.title : `# ${room.title}`}</span></h3>
-            <button type="button" onClick={() => setThreadRoot(null)} aria-label="Close thread" className="text-muted-foreground hover:text-foreground">×</button>
+            <h3 className="text-[15px] font-bold">{t('Thread')} <span className="text-xs font-normal text-muted-foreground">{room.dm ? room.title : `# ${room.title}`}</span></h3>
+            <button type="button" onClick={() => setThreadRoot(null)} aria-label={t('Close thread')} className="text-muted-foreground hover:text-foreground">×</button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto py-2">
             <Timeline {...timelineProps} messages={threadMessages} />
           </div>
           <div className="px-3 pb-3">
-            <Composer room={room} catalog={catalog} me={me} placeholder="Reply…" onSend={(body, to) => send(body, to, threadMessages.at(-1)?.id ?? threadRoot.id)} />
+            <Composer room={room} catalog={catalog} me={me} placeholder={t('Reply…')} onSend={(body, to) => send(body, to, threadMessages.at(-1)?.id ?? threadRoot.id)} />
           </div>
         </aside>
       ) : null}

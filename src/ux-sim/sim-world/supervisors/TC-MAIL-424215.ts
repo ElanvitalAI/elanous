@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { setElanousConfigDir, resetElanousConfigDir } from '../../../elanous-config-dir.js';
 import { intakeOrganMail, prescriptionsPath } from '../../../kit/elan-organ/coordinator-observe.js';
 import { convenerOf, loadOrgans } from '../../../kit/elan-organ/spec.js';
 import { readRx } from '../../../kit/elan-ledger/index.js';
@@ -27,7 +29,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       unread: () => [mail, other],
       reply: () => {},
       ack: (address: string, id: number, opts?: { seenRequired?: boolean }) => {
-        if (address === 'TC' && opts?.seenRequired) seen.add(id);
+        if (address === 'TC') seen.add(id);
       },
       fileGoal: (id: string, _title: string, owner: string, source: number | string, body: string, claim: string) => {
         goals.push({ id, owner, source, body, claim });
@@ -39,20 +41,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     tick('2026-12-18T20:15:00Z');
     const rows = readRx(prescriptionsPath(ctx.universeRoot, organ.id));
     const row = rows.find(r => r.id === 'tc:mail#424215');
-    const goal = goals[0];
-    if (goals.length !== 2 || goal?.id !== 'TC-MAIL-424215' || goal.owner !== 'TC' || goal.source !== mail.id ||
-        goal.claim !== `[OP mail#424215] ${body}` || !seen.has(mail.id) || row?.actor !== 'DSP' || row.status !== 'verified')
-      return { ok: false, diff: 'expected one TC goal and seen receipt on replay' };
+    const otherRow = rows.find(r => r.id === 'tc:mail#424216');
+    if (goals.length || seen.size || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'open' || row.symptom !== `mail #424215 from OP: ${body.slice(0, 160)}` || !row.why?.includes('cause not known'))
+      return { ok: false, diff: 'expected unread mail and an open fleet row without a cell' };
     if (row.due !== '2026-12-18T20:30:00.000Z') return { ok: false, diff: `OP deadline drifted to ${row.due}` };
-    if (goals[1]?.body !== other.body || rows.find(r => r.id === 'tc:mail#424216')?.due !== '2026-12-18T21:05:00.000Z')
+    if (otherRow?.status !== 'open' || otherRow.door !== 'fleet-goal' || otherRow.symptom !== `mail #424216 from OP: ${other.body.slice(0, 160)}` || otherRow.why !== 'cause not known' || otherRow.due !== '2026-12-18T21:05:00.000Z')
       return { ok: false, diff: 'unrelated OP order changed' };
     const checks = [row.due, 'HQ-REMOTE-HANDS-403-SSH-FALLBACK', '/hq/q', '/hq/mail/stream', '403', '다음 틱', 'ssh-fallback', '손 TUI 정리', '승격 금지'];
-    if (!goal.body.startsWith(body + '\n\n') || !checks.every(s => goal.body.slice(body.length).includes(s)))
-      return { ok: false, diff: 'missing Nexus recovery or next-tick evidence requirements' };
-    // A failed first delegation must keep its original deadline on the next tick,
+    if (!checks.every(s => row.why?.includes(s))) return { ok: false, diff: 'missing Nexus recovery or next-tick evidence requirements' };
+    // A failed known-cause delegation must keep its original deadline on the next tick,
     // even when the mail has no send time or its send time is in the future.
     for (const [id, at] of [[424217, undefined], [424218, '2026-12-18T23:00:00Z']] as const) {
-      const retryMail = { ...mail, id, at };
+      const retryMail = { ...mail, id, at, refs: ['incident:landing-audit-door:pregate-head:review-must-open'] };
+      const retryRoot = join(ctx.universeRoot, `retry-${id}`);
+      setElanousConfigDir(retryRoot);
       let attempts = 0;
       let delegated = '';
       const retryPort = ctx.recorder.wrapSeams({
@@ -63,17 +65,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           attempts++;
           if (attempts === 1) throw new Error('simulated first delegation failure');
           delegated = goalBody;
-          return `TC-MAIL-${id}`;
+          return 'TC-CAUSE-LANDING-PREGATE-REVIEW-1';
         },
       });
-      intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, new Date('2026-12-18T20:05:00Z'), retryPort);
-      const first = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === `tc:mail#${id}`);
-      if (first?.status === 'verified' || first?.due !== '2026-12-18T20:35:00.000Z')
-        return { ok: false, diff: `first failed delegation did not retain its deadline for ${id}` };
-      intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, new Date('2026-12-18T20:15:00Z'), retryPort);
-      const final = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === `tc:mail#${id}`);
-      if (attempts !== 2 || final?.status !== 'verified' || final.due !== first.due || !delegated.includes(final.due))
-        return { ok: false, diff: `retry deadline mismatch for ${id}: first=${first.due}, final=${final?.due}, body=${delegated}` };
+      intakeOrganMail(organ, convenerOf(organ).agent!, retryRoot, new Date('2026-12-18T20:05:00Z'), retryPort);
+      const first = readRx(prescriptionsPath(retryRoot, organ.id)).find(r => r.id === `tc:mail#${id}`);
+      if (first?.status !== 'open' || first.door !== 'fleet-goal' || first?.due !== '2026-12-18T20:35:00.000Z')
+        { resetElanousConfigDir(); return { ok: false, diff: `first failed delegation did not retain its deadline for ${id}` }; }
+      intakeOrganMail(organ, convenerOf(organ).agent!, retryRoot, new Date('2026-12-18T20:15:00Z'), retryPort);
+      const final = readRx(prescriptionsPath(retryRoot, organ.id)).find(r => r.id === `tc:mail#${id}`);
+      if (attempts !== 2 || final?.status !== 'verified' || final.door !== 'fleet-goal' || final.due !== first.due || !delegated.includes(`msg:${id}`))
+        { resetElanousConfigDir(); return { ok: false, diff: `retry deadline mismatch for ${id}: first=${first.due}, final=${final?.due}, body=${delegated}` }; }
+      resetElanousConfigDir();
     }
     return { ok: true };
   },

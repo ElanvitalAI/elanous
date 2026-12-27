@@ -580,8 +580,9 @@ terminal_nodes: [done, failed]
 unit: { inputs: [context], outputs: [result, evidence], exits: [done, failed] }
 nodes:
   - node_id: probe
-    kind: agent
-    recipe: handler:probe
+    kind: capability
+    recipe: none
+    requires: store.read@1
     max_visits: 1
     contract: { inputs: [context], tools: read-only, outputs: [result, evidence] }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
@@ -619,10 +620,13 @@ terminal: [done, failed]
     const seen: unknown[] = [];
     const run = await runGraph(graphPath, { input: { context: { request: 'keep', ext: { caller: { trace: 'yes' } } } }, deps: {
       root,
-      inProcessHandlers: { probe: async (context) => {
-        seen.push(context.input);
-        return { ok: true, outcome: 'done', result: { value: 'sim' }, evidence: { source: 'sim' } };
-      } },
+      capabilityProviders: {
+        contracts: { 'store.read@1': { id: 'store.read@1', input: { type: 'object' }, output: { type: 'object' } } },
+        providers: [{ id: 'fake-probe', provides: ['store.read@1'], tier: 'free', invoke: async (context) => {
+          seen.push(context.input);
+          return { ok: true, outcome: 'done', result: { value: 'sim' }, evidence: { source: 'sim' } };
+        } }],
+      },
     } });
     expect(run.status).toBe('done');
     expect(seen).toHaveLength(2);

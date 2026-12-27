@@ -24,3 +24,21 @@ test('remote slot refusal is recorded as retryable memory wait, not rc255', () =
     expect(JSON.parse(readFileSync(result.receiptPath, 'utf8'))).toMatchObject({ rc: null, reason: 'remote-mem-wait' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('only the structured head-move return is retryable, never message text or malformed output', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'remote-outcome-'));
+  try {
+    const job = { schema: 1, key: 'clash', kind: 'offload-run', by: 'land-graph-head-move', params: { repo: '.', snapshot: 'a'.repeat(40), cmd: '["solver"]', head_move: '1' }, status: 'running' as const, attempt: 1, submittedAt: '', queuedAt: '', updatedAt: '', host: 'host-a' };
+    const run = (stdout: string, rc: number) => runOffloadJob(job, {
+      stateRoot: dir,
+      timeoutMs: Number.POSITIVE_INFINITY,
+      runRemote: () => ({ kind: 'ran', host: 'host-a', rc, commit: 'a'.repeat(40), ms: 1, stdout: Buffer.from(stdout), stderr: Buffer.from('') }),
+    });
+    expect(run('{"outcome":"no-brain-road"}\n', 75)).toMatchObject({ rc: null, failed: true, solverOutcome: 'no-brain-road' });
+    expect(run('HEAD_MOVE refused reason=no-brain-road', 75)).toMatchObject({ rc: 75 });
+    expect(run('{"outcome":"no-brain-road"', 75)).toMatchObject({ rc: 75 });
+    expect(run('{"outcome":"unknown"}', 75)).toMatchObject({ rc: 75 });
+    expect(run('', 75)).toMatchObject({ rc: 75 });
+    expect(run('{"outcome":"no-brain-road"}', 0)).toMatchObject({ rc: 0 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

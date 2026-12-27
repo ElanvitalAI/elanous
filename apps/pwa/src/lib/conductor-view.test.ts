@@ -1,6 +1,7 @@
+import { screenWords } from './screen-words';
 import { describe, expect, test } from 'bun:test';
 import {
-  chatViewFor, conductorContext, conductorNoteFor, conductorPolicy, conductorSuggest, conductorToolsOn, conductorTurnMeta, parseConductorPolicy, planCellsSend,
+  chatViewFor, conductorContext, conductorNoteFor, conductorPolicy, conductorSuggest, conductorSummary, conductorToolsOn, conductorTurnMeta, parseConductorPolicy, planCellsSend,
 } from './conductor-view';
 
 // Fixtures as YAML text (the policy's own shape): '<cap> <tail> <note> <chat view>'.
@@ -32,7 +33,9 @@ describe('conductor view (DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT)', () => {
       { id: 'c', kind: 'chat' },
     ], () => undefined, () => ['old', 'last', ''], policy);
     expect(context).toEqual({ rows: [{ id: 'b', terminalId: 'tb', body: 'eln', state: 'unknown', lastLine: 'last' }], more: 0 });
-    expect(conductorSuggest(context)?.id).toBe('b');
+    expect(conductorSuggest(context, (text, values) => screenWords(text, true, values))?.id).toBe('b');
+    // the note that joins a Korean conversation is Korean
+    expect(conductorSummary(context, (text, values) => screenWords(text, true, values))).toEqual(['eln · 알 수 없음 · last']);
   });
 
   test('send: chosen open cells once each · blank line sends nothing · plain view carries nothing', () => {

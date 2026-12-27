@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48566": {
+      "expect": "green",
+      "reason": "The shipped readiness and availability ticks retain stale blocks, track other writers and respect the shared probe deadline.",
+      "greenSince": "SC-1734"
+    }
+  }
+}

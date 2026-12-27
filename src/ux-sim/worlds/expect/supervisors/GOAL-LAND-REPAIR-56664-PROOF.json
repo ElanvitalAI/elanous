@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56664-PROOF": {
+      "expect": "green",
+      "reason": "The PR #56664 rehearsal-call-is-told-again repair scenario passes; stale, red, and conflicting landing attempts are refused before a simulated same-head green lands once.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

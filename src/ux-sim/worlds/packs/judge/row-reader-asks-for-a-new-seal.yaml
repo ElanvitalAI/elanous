@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: ROW-READER-ASKS-FOR-A-NEW-SEAL
+    module: src/ux-sim/sim-world/judge/row-reader-asks-for-a-new-seal.ts

@@ -17,6 +17,7 @@ import {
 import { migrateWorkerRegistry, WORKER_REGISTRY_SCHEMA_VERSION } from './schema.js';
 import { WorkerRegistryStore } from './store.js';
 import { parseWorldPolicy } from '../../browser-world/policy.js';
+import { WorldBridge } from '../../browser-world/bridge.js';
 
 const FIXED = new Date('2026-12-02T05:00:00.000Z');
 
@@ -252,22 +253,34 @@ describe('BROWSER-WORKER-KIND: kind=browser capability + Aside task worker adapt
     }
   });
 
-  test('records existing browser coverage for Korean-document and certificate-handoff scene', () => {
-    const verbs = parseWorldPolicy().verbs;
-    const koreanDocument = verbs.some((verb) =>
-      verb.id === 'hwp' && verb.via === 'mcp' && verb.tool === 'skill_exec' &&
-      verb.args.skill === 'hangul-docs' && verb.args.task.includes('output={doc_path}.hwpx'),
-    );
-    const certificateHandoff = verbs.some((verb) => {
-      const description = `${verb.id} ${verb.label} ${verb.help} ${verb.via === 'mcp' ? JSON.stringify(verb.args) : ''}`;
-      return /cert(ificate)?/i.test(description);
-    });
-
-    // Snapshot of the existing flow: document creation and the certificate handoff to the person both exist.
-    expect({ koreanDocument, certificateHandoff, satisfiesScene: koreanDocument && certificateHandoff }).toEqual({
-      koreanDocument: true,
-      certificateHandoff: true,
-      satisfiesScene: true,
-    });
+  test('records existing browser coverage for Korean-document and certificate-handoff scene', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'browser-certificate-'));
+    try {
+      const policy = parseWorldPolicy();
+      expect(policy.verbs.some((verb) =>
+        verb.id === 'hwp' && verb.via === 'mcp' && verb.tool === 'skill_exec' &&
+        verb.args.skill === 'hangul-docs' && verb.args.task.includes('output={doc_path}.hwpx'),
+      )).toBe(true);
+      const unexpected = async (): Promise<never> => { throw new Error('Manual handoff must not run a tool'); };
+      const bridge = new WorldBridge({ policy, configDir: dir, home: dir, surface: 'companion', log: () => {},
+        ports: { listTools: async () => [], callTool: unexpected, runCli: unexpected, runLocal: unexpected } });
+      const report = await bridge.run({ verb: 'kr-site-handoff', ctx: {
+        url: 'https://site.example/application?secret=private', title: 'private title', page: 'private page', input: 'certificate',
+      } });
+      expect(report.status).toBe('waiting');
+      if (report.status !== 'waiting') throw new Error('Expected a manual handoff card');
+      expect(report.card).toMatchObject({ status: 'pending', manualBrowserAction: true, browserTarget: 'person-browser', url: 'https://site.example/application' });
+      expect(bridge.ledger.get(report.receipt.id)).toMatchObject({ action: 'kr-site-handoff', status: 'waiting', code: 'kr-site-certificate', card: report.card.id, url: 'https://site.example/application' });
+      const decision = await bridge.decide(report.card.id, 'approve', 'companion');
+      expect(decision.status).toBe('ok');
+      expect(decision.text).toBe('Approved. Complete this action in the browser tab.');
+      if (!('receipt' in decision)) throw new Error('Expected a decision receipt');
+      expect(bridge.ledger.get(decision.receipt.id)).toMatchObject({ action: 'kr-site-handoff', status: 'ok', card: report.card.id });
+      expect(bridge.ledger.card(report.card.id)).toMatchObject({ status: 'approved', answeredVia: 'companion', receipt: decision.receipt.id });
+      expect(bridge.ledger.list()).toHaveLength(2);
+      expect(JSON.stringify({ rows: bridge.ledger.list(), cards: bridge.ledger.cards() })).not.toContain('private');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

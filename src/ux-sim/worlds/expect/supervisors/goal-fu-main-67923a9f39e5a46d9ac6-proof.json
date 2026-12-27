@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-67923A9F39E5A46D9AC6-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-67923A9F39E5A46D9AC6",
+      "reason": "The recorded fork scenario passes on main and fails when the original rollback repair is removed."
+    }
+  }
+}

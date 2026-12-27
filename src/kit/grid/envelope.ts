@@ -9,13 +9,24 @@ import type { Verb } from '../../harness/seven-verbs-corpus.js';
 import { shippedVerbCatalog } from '../../graph-runner/verb-catalog.js';
 import { answerLimit } from './evidence.js';
 import { lockedHash, type LockedCell } from './green-measure.js';
+import type { LessonProposal } from './lessons.js';
+
+export interface GridStep {
+  readonly door: string;
+  readonly action: string;
+  readonly params?: Readonly<Record<string, unknown>>;
+  readonly undo?: string | Readonly<Record<string, unknown>>;
+  readonly undoTried?: boolean;
+}
 
 export interface WorkEnvelope {
   readonly schema: 'grid-envelope@1'; readonly kind: string; readonly do: string;
-  readonly verb?: Exclude<Verb, 'protected'>; readonly gives?: 'code' | 'document' | 'data'; readonly about?: string;
+  readonly verb?: Exclude<Verb, 'protected'>; readonly gives?: 'code' | 'document' | 'data' | 'ops-action'; readonly about?: string;
+  readonly step?: GridStep;
   readonly done: readonly { readonly id: string; readonly text: string; readonly scene?: string; /** What the captain runs to see it: test files, scenes, «kept», «neighbours», «own» (./measure.ts) */ readonly show?: readonly string[] }[];
   readonly inputs: readonly { readonly at: string; readonly sha256: string }[];
   readonly write: readonly string[]; readonly skills: readonly { readonly name: string; readonly version: string; readonly sha256: string }[];
+  readonly lessons?: readonly { readonly text: string; readonly evidence: readonly { readonly batch: string; readonly envelope: string; readonly evidence: string }[] }[];
   readonly brain: string; readonly limits: { readonly minutes: number; readonly gb: number; readonly tries: number };
   /** An open pull request this piece repairs: the body starts from its head and its commits go back to its branch. */
   readonly from?: { readonly pr: number; readonly branch: string; readonly head: string };
@@ -25,7 +36,7 @@ export interface WorkEnvelope {
 const SHOW = /^(?:kept|neighbours|own|[\w-]+\/[\w-]+|(?!.*\.\.)[\w@()[\]./-]+\.test\.[jt]sx?)$/u;
 export const GRID_BODIES = ['subagent', 'child-harness', 'mission', 'hand-tab'] as const;
 export type GridBody = typeof GRID_BODIES[number];
-export type GridReceipt = { envelope: string; lines: { id: string; state: 'proven' | 'not-measured' | 'not-done'; by?: string; /** The line of the product without which it is red: how a repair of a test alone is shown (./measure.ts) */ cut?: Edit }[]; complete: boolean; answer?: string };
+export type GridReceipt = { envelope: string; lines: { id: string; state: 'proven' | 'not-measured' | 'not-done'; by?: string; /** The line of the product without which it is red: how a repair of a test alone is shown (./measure.ts) */ cut?: Edit }[]; complete: boolean; answer?: string; lessons?: LessonProposal[] };
 
 function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
@@ -63,7 +74,11 @@ export function parseEnvelope(raw: unknown): { ok: true; envelope: WorkEnvelope 
     if (required && !v.length) fail(path, 'must not be empty');
     v.forEach((x, i) => visit(x, `${path}[${i}]`));
   };
-  const e = obj(raw, 'envelope', ['schema', 'kind', 'do', 'done', 'inputs', 'write', 'skills', 'brain', 'limits', 'from', 'result', 'never', 'ask', 'verb', 'gives', 'about', 'measurement']);
+  const e = obj(raw, 'envelope', ['schema', 'kind', 'do', 'done', 'inputs', 'write', 'skills', 'brain', 'limits', 'from', 'result', 'never', 'ask', 'verb', 'gives', 'about', 'measurement', 'lessons', 'step']);
+  if (e.lessons !== undefined) array(e.lessons, 'lessons', (v, p) => {
+    const l = obj(v, p, ['text', 'evidence']); text(l.text, `${p}.text`);
+    array(l.evidence, `${p}.evidence`, (v, at) => { const ev = obj(v, at, ['batch', 'envelope', 'evidence']); for (const k of ['batch', 'envelope', 'evidence']) text(ev[k], `${at}.${k}`); }, true);
+  });
   if (e.measurement !== undefined) {
     const m = obj(e.measurement, 'measurement', ['locked', 'patches', 'stored']);
     if (e.verb !== 'make' || e.gives !== 'code') fail('measurement', 'requires make and code');
@@ -82,10 +97,37 @@ export function parseEnvelope(raw: unknown): { ok: true; envelope: WorkEnvelope 
   for (const k of ['schema', 'kind', 'do', 'brain', 'result', 'ask']) text(e[k], k);
   if (e.schema !== 'grid-envelope@1') fail('schema', 'unsupported schema');
   if (e.verb !== undefined && (typeof e.verb !== 'string' || !shippedVerbCatalog().catalog?.verbs.some(v => v.verb === e.verb))) fail('verb', 'unknown verb');
-  if (e.gives !== undefined && !['code', 'document', 'data'].includes(e.gives as string)) fail('gives', 'unknown result kind');
-  if (e.gives === 'document' || e.gives === 'data') {
-    if (Array.isArray(e.write) && e.write.length) fail('write', 'words change no file');
-    if (e.from !== undefined) fail('from', 'words change no file');
+  if (e.gives !== undefined && !['code', 'document', 'data', 'ops-action'].includes(e.gives as string)) fail('gives', 'unknown result kind');
+  if (e.gives === 'document' || e.gives === 'data' || e.gives === 'ops-action') {
+    if (Array.isArray(e.write) && e.write.length) fail('write', e.gives === 'ops-action' ? 'ops-action changes no repository file' : 'words change no file');
+    if (e.from !== undefined) fail('from', e.gives === 'ops-action' ? 'ops-action changes no repository file' : 'words change no file');
+  }
+  if (e.gives === 'ops-action' && e.step === undefined) fail('step', 'ops-action requires step');
+  if (e.step !== undefined) {
+    const s = obj(e.step, 'step', ['door', 'action', 'params', 'undo', 'undoTried']);
+    text(s.door, 'step.door');
+    text(s.action, 'step.action');
+    if (s.params !== undefined) {
+      if (!s.params || typeof s.params !== 'object' || Array.isArray(s.params)) fail('step.params', 'expected object');
+      else {
+        const serialized = JSON.stringify(s.params);
+        if (redactSecretText(serialized) !== serialized) fail('step.params', 'contains a secret');
+        if (server.test(serialized)) fail('step.params', 'contains a server or address');
+      }
+    }
+    if (s.undo !== undefined) {
+      if (typeof s.undo === 'string') {
+        if (redactSecretText(s.undo) !== s.undo) fail('step.undo', 'contains a secret');
+        if (server.test(s.undo)) fail('step.undo', 'contains a server or address');
+      } else if (!s.undo || typeof s.undo !== 'object' || Array.isArray(s.undo)) {
+        fail('step.undo', 'expected text or object');
+      } else {
+        const serialized = JSON.stringify(s.undo);
+        if (redactSecretText(serialized) !== serialized) fail('step.undo', 'contains a secret');
+        if (server.test(serialized)) fail('step.undo', 'contains a server or address');
+      }
+    }
+    if (s.undoTried !== undefined && typeof s.undoTried !== 'boolean') fail('step.undoTried', 'expected boolean');
   }
   if (e.about !== undefined) {
     if (e.gives !== 'document' && e.gives !== 'data') fail('about', 'only words may name a commit');
@@ -112,20 +154,23 @@ export function parseEnvelope(raw: unknown): { ok: true; envelope: WorkEnvelope 
   }
   return errors.length ? { ok: false, errors } : { ok: true, envelope: raw as WorkEnvelope };
 }
-export function toBody(e: WorkEnvelope, body: GridBody, base?: string): { text: string; files: readonly string[] } {
+export function toBody(e: WorkEnvelope, body: GridBody, base?: string, lessons?: WorkEnvelope['lessons']): { text: string; files: readonly string[] } {
   const id = envelopeId(e);
+  const shown = lessons?.length ? { ...e, lessons } : e;
+  const lessonInstruction = 'Optionally propose a reusable lesson as one line in the receipt: lesson {"text":"<lesson>","evidence":"<supporting evidence>"}. Do not include secrets, server names or customer names.';
   const instructions: Record<GridBody, string> = {
     subagent: 'A subagent commits in its own folder and does not push.',
     'child-harness': 'A child harness commits in its own folder and does not push.',
     mission: 'A mission commits and pushes nothing.',
     'hand-tab': "A hand tab is a person's window and commits and pushes nothing.",
   };
-  if (e.kind === 'part-lists') return { files: e.write, text: [JSON.stringify(e, null, 2), instructions[body], 'Use only the contract rows. Do not write a scene or product code.', `GRID_RECEIPT ${id}`, ...e.done.map(d => `${d.id} proven <what was written> | ${d.id} not-done <why>`), 'GRID_END'].join('\n') };
-  if (e.gives === 'document' || e.gives === 'data') return { files: [], text: [JSON.stringify(e, null, 2), `Commit nothing. Answer each condition with evidence: path:line followed by the exact source line. Only a condition that names a commit may be answered with that full commit hash.${e.about ? ` Read the named commit with git show ${e.about}:<path> and git diff ${base ?? '<start>'} ${e.about}.` : ''} Below the conditions write answer <short free text> (at most ${answerLimit()} characters).`, `GRID_RECEIPT ${id}`, ...e.done.map(d => `${d.id} proven <evidence> | ${d.id} not-measured <why> | ${d.id} not-done <why>`), 'answer <short free text>', 'GRID_END'].join('\n') };
-  const text = ['Do not loosen a number, a share or a limit in a test or a scene. When one is out of date, say in the commit message which commit made it so.', JSON.stringify(e, null, 2), ...(e.measurement ? ['Do not change, join or omit locked parts. Write scenes and their expectations, and write the proposal as src/ux-sim/green-measure-proposal.json with rows and missing. Do not change a product file. Previously stored parts need no new measurement. Finish one cell after the other and commit after each: the proposal then has rows for the finished cells, and names every part of the others in missing with the reason. A cell counts only whole, so what is committed counts even when your time ends.'] : []), ...e.done.map(d => `${d.id}: ${d.text}${d.scene ? ` (${d.scene})` : ''}`),
+  if (e.kind === 'part-lists') return { files: e.write, text: [JSON.stringify(shown, null, 2), instructions[body], 'Use only the contract rows. Do not write a scene or product code.', `GRID_RECEIPT ${id}`, ...e.done.map(d => `${d.id} proven <what was written> | ${d.id} not-done <why>`), 'GRID_END'].join('\n') };
+  if (e.gives === 'ops-action') return { files: [], text: [JSON.stringify(shown, null, 2), 'Run only through the allowed door with the declared undo.', `GRID_RECEIPT ${id}`, ...e.done.map(d => `${d.id} proven <evidence> | ${d.id} not-measured <why> | ${d.id} not-done <why>`), 'GRID_END'].join('\n') };
+  if (e.gives === 'document' || e.gives === 'data') return { files: [], text: [JSON.stringify(shown, null, 2), `Commit nothing. Answer each condition with evidence: path:line followed by the exact source line. Only a condition that names a commit may be answered with that full commit hash.${e.about ? ` Read the named commit with git show ${e.about}:<path> and git diff ${base ?? '<start>'} ${e.about}.` : ''} Below the conditions write answer <short free text> (at most ${answerLimit()} characters).`, lessonInstruction, `GRID_RECEIPT ${id}`, ...e.done.map(d => `${d.id} proven <evidence> | ${d.id} not-measured <why> | ${d.id} not-done <why>`), 'answer <short free text>', 'GRID_END'].join('\n') };
+  const text = ['Do not loosen a number, a share or a limit in a test or a scene. When one is out of date, say in the commit message which commit made it so.', JSON.stringify(shown, null, 2), ...(e.measurement ? ['Do not change, join or omit locked parts. Write scenes and their expectations, and write the proposal as src/ux-sim/green-measure-proposal.json with rows and missing. Do not change a product file. Previously stored parts need no new measurement. Finish one cell after the other and commit after each: the proposal then has rows for the finished cells, and names every part of the others in missing with the reason. A cell counts only whole, so what is committed counts even when your time ends.'] : []), ...e.done.map(d => `${d.id}: ${d.text}${d.scene ? ` (${d.scene})` : ''}`),
     ...e.skills.map(s => `${s.name}@${s.version} ${s.sha256}`), instructions[body], ...(e.done.some(d => d.show?.includes('kept')) ? ['For kept on a pull request: each line main changed in the files of this piece since the pull request left main stands in the result, or the commit message says why not; no conflict mark is left.'] : []), 'When all of it is true on this commit already, change nothing and answer each line with: proven already, and what you saw.',
     'A condition whose test or scene you had to change yourself, because it held something out of date, is shown only with one line more under its line in the block: '
-      + '<condition> cut {"file":"<product file>","was":"<exact text, once in that file>","now":"<what stands there without it>"}. The cut takes out the rule the condition is about; it leaves code that still runs, and a check that stood in the test or scene before you came goes red by it. Try it, then put the file back. Never leave out a case or a check. When there is no such line, say so: a person reads it then.', 'Answer with this block, at the end of your last answer and also at the end of the message of your last commit:', `GRID_RECEIPT ${id}`,
+      + '<condition> cut {"file":"<product file>","was":"<exact text, once in that file>","now":"<what stands there without it>"}. The cut takes out the rule the condition is about; it leaves code that still runs, and a check that stood in the test or scene before you came goes red by it. Try it, then put the file back. Never leave out a case or a check. When there is no such line, say so: a person reads it then.', lessonInstruction, 'Answer with this block, at the end of your last answer and also at the end of the message of your last commit:', `GRID_RECEIPT ${id}`,
     ...e.done.map(d => `${d.id} proven <what shows it> | ${d.id} not-measured <why> | ${d.id} not-done <why>`), 'GRID_END'].join('\n');
   return { text, files: e.write };
 }
@@ -148,6 +193,13 @@ export function readReceipt(e: WorkEnvelope, reply: string): GridReceipt {
     return { id: d.id, state, ...(found[3] ? { by: found[3] } : {}), ...(cut ? { cut } : {}) };
   });
   const words = (e.gives === 'document' || e.gives === 'data') ? block.map(l => /^answer\s+(.+)$/u.exec(l.trim())?.[1]).filter((x): x is string => !!x).at(-1) : undefined;
-  const answer = words && !words.startsWith('<') ? redactSecretText(words).slice(0, answerLimit()) : undefined;
-  return { envelope: id, lines: results, complete: results.every(l => l.state === 'proven'), ...(answer ? { answer } : {}) };
+  // A data answer may be consumed by another piece: a shortened value is not that result.
+  const oversized = e.gives === 'data' && !!words && words.length > answerLimit();
+  if (oversized) for (const line of results) { line.state = 'not-measured'; line.by = 'data answer exceeds the allowed length'; }
+  const answer = words && !words.startsWith('<') && !oversized ? redactSecretText(words).slice(0, answerLimit()) : undefined;
+  const lessons = block.flatMap(line => {
+    if (!line.startsWith('lesson ')) return [];
+    try { const p = JSON.parse(line.slice(7)) as LessonProposal; return typeof p?.text === 'string' && typeof p.evidence === 'string' ? [{ text: p.text, evidence: p.evidence }] : []; } catch { return []; }
+  });
+  return { envelope: id, lines: results, complete: results.every(l => l.state === 'proven'), ...(answer ? { answer } : {}), ...(lessons.length ? { lessons } : {}) };
 }

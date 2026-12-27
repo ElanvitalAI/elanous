@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-FACTS-OUTLIVE-MAIN": {
+      "expect": "green",
+      "reason": "Saved facts of landed PRs are used again after main moved, and read again when the reading was older than the landing or main was rewritten.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

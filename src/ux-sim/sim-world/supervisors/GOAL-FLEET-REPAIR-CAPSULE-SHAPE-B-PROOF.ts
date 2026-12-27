@@ -103,7 +103,7 @@ export async function shapeScene(root: string, mutation = false) {
     slotReleased: place(slots).mode === 'placed' && slots[0]?.recovery?.commit === fix,
     interrupted: [timed, lost].every(rows => rows[0]?.recovery?.commit === fix && place(rows).mode === 'placed'),
     missingScope: !missing.passed && missing.log === 'Missing repair gate scope',
-    focused: gate.passed && JSON.stringify(args) === JSON.stringify(['test', './consumer-' + pr + '.test.ts', './pr-' + pr + '.test.ts']),
+    focused: gate.passed && JSON.stringify(args) === JSON.stringify(['test', './pr-' + pr + '.test.ts', './consumer-' + pr + '.test.ts']),
     bounded: cap > 0 && cap <= scope.capMs && scope.capMs <= 10 * 60_000,
     waited: initial.mode === 'refused' && decide(elapsed - 1).kind === 'waiting',
     replaced: retry.kind === 'assign' && next.mode === 'placed' && next.host === 'hand-free',

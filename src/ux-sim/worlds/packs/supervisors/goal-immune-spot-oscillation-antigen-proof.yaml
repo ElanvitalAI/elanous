@@ -1,6 +1,10 @@
 schema: 1
 world: supervisors
 scenarios:
+  - id: IMMUNE-SPOT-OSCILLATION-ANTIGEN
+    module: src/ux-sim/sim-world/supervisors/immune-spot-oscillation-antigen.ts
+  - id: IMMUNE-SPOT-OSCILLATION-HISTORY-PROOF
+    module: src/ux-sim/sim-world/supervisors/immune-spot-oscillation-antigen.ts
   - id: GOAL-IMMUNE-SPOT-OSCILLATION-ANTIGEN-PROOF
     module: src/ux-sim/sim-world/supervisors/goal-immune-spot-oscillation-antigen-proof.ts
   - id: IMMUNE-SPOT-OSCILLATION-DUPLICATE

@@ -1,0 +1,25 @@
+schema: grid-envelope@1
+kind: research
+verb: research
+gives: document
+do: |
+  Investigate the assigned question in the codebase and answer with exact source evidence.
+  Quote path:line and exact lines for every claim, and state explicitly what could not be verified.
+done:
+  - id: D1
+    text: Every finding is backed by path:line and exact source line quotes.
+  - id: D2
+    text: Unverified or unknown items are stated explicitly and summarized in answer.
+inputs: []
+write: []
+skills: []
+brain: deep
+limits:
+  minutes: 30
+  gb: 2
+  tries: 2
+result: answer
+never:
+  - Do not modify files or create a commit.
+  - Do not claim anything not directly observed in the source.
+ask: run-doctor

@@ -1,4 +1,7 @@
 import { isWindowsHost } from './windows.js';
+import { DEFAULT_SIM_WORLD_PACK_ROOT, discoverSimWorldIds, diskPackFiles, type PackFiles } from '../../ux-sim/sim-world/world-registry.js';
+import { sceneToolsField } from '../../ux-sim/sim-world/scene-tools.js';
+import { isOfficePc, officeBlocks, parseOfficePolicy, type OfficeCheckId, type OfficeReadinessPolicy } from './office.js';
 import { grokLoginProbe } from '../../grok/cli-policy.js';
 import { brainLoginProbe } from '../../secret/codex-cli-mirror.js';
 import { GATE_POOL_MIRROR_PATH } from '../../task-orchestrator/surfaces/pod-mirror-seed.js';
@@ -17,7 +20,9 @@ import { GATE_POOL_MIRROR_PATH } from '../../task-orchestrator/surfaces/pod-mirr
 import { rollout } from './rollout.js';
 import type { HostFact } from '../resource-facts/types.js';
 import { missionLaunchProbe, resourceProbes } from './resource-probes.js';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { installedBuildMetadata, runsFromCheckout } from '../../version/code-revision.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { readGraphFile } from '../../graph-v2/graph-document.js';
@@ -33,11 +38,13 @@ import { behindMain, mainCopyProbe, type MainCopyPolicy, type MainLine } from '.
 import { SOURCE_MANAGED_DIR_CHECK, SOURCE_MANAGED_MARK_CHECK } from '../remote-hand/cloud-vm-ready.js';
 
 export const READINESS_CHECKS = ['tailnet', 'bun', 'node', 'git', 'repo', 'repo_fresh', 'node_modules', 'disk', 'memory', 'clock', 'mirror_clean', 'source_managed', 'source_whole', 'history_whole'] as const;
-export type ReadinessCheckId = typeof READINESS_CHECKS[number] | 'ssh' | RoleCheckId | 'gh' | 'codex' | 'platform' | 'defender' | 'long_paths' | 'claude' | 'agy';
+export type ReadinessCheckId = typeof READINESS_CHECKS[number] | OfficeCheckId | 'ssh' | RoleCheckId | 'gh' | 'codex' | 'platform' | 'defender' | 'long_paths' | 'claude' | 'agy';
 export type ReadinessVerdict = 'ready' | 'not-ready';
 export type ReadinessMoment = 'bake' | 'start' | 'sweep';
 
 export interface ReadinessPolicy {
+  /** OFFICE-PC-READINESS · absent = an older policy file: no host is an office PC. */
+  readonly office?: OfficeReadinessPolicy;
   readonly windows?: { readonly required: ReadonlySet<ReadinessCheckId>; readonly purposes: readonly string[] };
   readonly gate: { readonly on: boolean; readonly purposes: readonly string[]; readonly requireRow: { readonly relay: boolean; readonly permanent: boolean; readonly registryHealth: readonly string[] } };
   readonly sweep: { readonly recoveryDebounceS: number; readonly concurrency: number; readonly probeTimeoutS: number; readonly startWithinS: number; readonly endsWithinS: number; readonly askAgainAfterS: number; readonly cleanupTimeoutS: number; readonly pathPrefix: string };
@@ -57,6 +64,7 @@ export interface ReadinessPolicy {
   /** RESOURCE-READINESS-CONTRACT gate_runtime: files (HOME-relative) the RES pregate runtime binding executes */
   readonly gateRuntimeFiles: readonly string[];
   readonly toolchainBinaries: readonly string[];
+  readonly sceneToolsUnreadable?: readonly string[];
   readonly scratchHours: number;
   readonly scratchMaxMiB: number;
   /** the line of a machine nobody has classed yet: an image, a new server. A known host has its own (`withDiskLine`). */
@@ -85,6 +93,8 @@ export interface ReadinessRow {
   readonly kind?: OnboardKind;
   readonly reason?: string;
   readonly toolchain?: ToolchainFacts;
+  /** The highest HQ generation the host had seen when it was measured · 0 = never · absent = not asked. */
+  readonly hqGeneration?: number;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -136,7 +146,10 @@ export function parseReadinessPolicy(text: string, room: RoomPolicy = loadRoomPo
   const allowed = [...READINESS_CHECKS, 'ssh', 'platform', 'codex', 'claude', 'agy', 'defender', 'long_paths'];
   if (!winChecks.length || winChecks.some(id => !allowed.includes(id as typeof allowed[number]))) errors.push('platforms.windows.required: known checks required');
   if (!winPurposes.length || winPurposes.some(id => ['pregate', 'tsc', 'full-gate'].includes(id))) errors.push('platforms.windows.purposes: Windows lanes only');
+  let office: OfficeReadinessPolicy | undefined;
+  if (platforms.office !== undefined) try { office = parseOfficePolicy(platforms.office); } catch (e) { errors.push((e as Error).message); }
   const policy: ReadinessPolicy = {
+    ...(office && { office }),
     windows: { required: new Set(winChecks as ReadinessCheckId[]), purposes: winPurposes },
     scratchHours: scratch('mission_scratch_stale_hours'), scratchMaxMiB: scratch('mission_scratch_max_mib'),
     gate: { on: g.on === true, purposes: strs(g.purposes), requireRow: { relay: rr.relay === true, permanent: rr.permanent === true, registryHealth: strs(rr.registry_health) } },
@@ -228,7 +241,7 @@ export function probeScript(p: ReadinessPolicy, tags: readonly string[] = [], al
 /** Pure: the probe's `key=value` lines. */
 export function parseProbe(text: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const line of text.split('\n')) { const m = /^([a-z_]+(?::[a-z0-9_-]+)?)=(.*)$/u.exec(line.trim()); if (m) out[m[1]!] = m[2]!.trim(); }
+  for (const line of text.split('\n')) { const m = /^([A-Za-z0-9_.+-]+(?::[a-z0-9_-]+)?)=(.*)$/u.exec(line.trim()); if (m) out[m[1]!] = m[2]!.trim(); }
   return out;
 }
 
@@ -237,7 +250,7 @@ export interface CheckResult { readonly id: ReadinessCheckId; readonly ok: boole
 /** Pure: judge one probe. `answered` = the ssh probe ran (a transport failure is the liveness pulse's, not a readiness verdict).
  *  `skewS` = |remote epoch − the HQ's clock at the probe midpoint| · null = unmeasured. */
 export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy, skewS: number | null, tipEpoch: number | null = null,
-  role: { hqVersion: string | null; maxPatchLag: number; missedBuild?: string; main?: MainLine | null; mostFresh?: boolean } = { hqVersion: null, maxPatchLag: 0 }, moment: ReadinessMoment = 'sweep'): { verdict: 'ready' | 'not-ready'; checks: CheckResult[]; failed: string[]; passed: string[]; repoLagH?: number; toolchain?: ToolchainFacts } {
+  role: { hqVersion: string | null; maxPatchLag: number; mirrorMaxMainAgeS?: number; missedBuild?: string; main?: MainLine | null; mostFresh?: boolean } = { hqVersion: null, maxPatchLag: 0 }, moment: ReadinessMoment = 'sweep'): { verdict: 'ready' | 'not-ready'; checks: CheckResult[]; failed: string[]; passed: string[]; repoLagH?: number; toolchain?: ToolchainFacts } {
   const requiredAt = (id: ReadinessCheckId) => p.required.has(id) && (p.when?.[id]?.includes(moment) ?? true);
   const r = (id: ReadinessCheckId, ok: boolean, value: string): CheckResult => ({ id, ok, value, required: requiredAt(id) });
   const kb = (k: string): number | null => { const v = Number(probe[k]); return probe[k] !== undefined && probe[k] !== '' && Number.isFinite(v) ? v : null; };
@@ -282,6 +295,7 @@ export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy
   ];
   if (p.windows && p.required === p.windows.required) {
     checks.push(r('platform', probe.os === 'Windows' && !!probe.arch && probe.platform_tag === 'ok', probe.platform_tag === 'missing' ? 'Add os:windows tag and remeasure' : probe.os || 'unmeasured'));
+    if (probe.pty_spawn !== undefined) checks.push({ ...r('pty_spawn', probe.pty_spawn === 'ok', probe.pty_spawn || 'unmeasured'), required: true });
     for (const id of ['claude', 'agy', 'defender', 'long_paths'] as const)
       checks.push(r(id, probe[id] === 'ok', probe[id] || 'unmeasured'));
   }
@@ -293,9 +307,10 @@ export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy
 }
 
 function judgeToolchain(probe: Record<string, string>, p: ReadinessPolicy, nodeMaj: number | null): ToolchainFacts | undefined {
-  if (!p.toolchainBinaries.length) return undefined;
+  if (!p.toolchainBinaries.length && !p.sceneToolsUnreadable?.length) return undefined;
   const tools: Record<string, boolean> = {};
   const errors: Record<string, string> = {};
+  if (p.sceneToolsUnreadable?.length) errors.sceneToolInventory = p.sceneToolsUnreadable.join(', ');
   for (const bin of p.toolchainBinaries) {
     if (bin === 'node') {
       tools.node = nodeMaj !== null && nodeMaj >= p.nodeMinMajor;
@@ -362,6 +377,8 @@ export function notReadyNote(meta: Readonly<Record<string, unknown>> | undefined
 
 /** THE admission check (resource-facts eligibility): why this host may not take `purpose` work yet · null = admitted. Pure. */
 export function readinessBlocks(f: ReadinessHostFact, purpose: string, p: ReadinessPolicy | null, done: OnboardDone | null, contract: ReadinessContract | null = null, nowMs = Date.now()): string | null {
+  if (p && !p.gate.on) return null;
+  if (p?.office && isOfficePc(f.tags, p.office)) return officeBlocks(f, readinessCurrent(f), purpose, p.office, p.gate.requireRow.registryHealth, nowMs);
   if (!isWindowsHost(f.tags) && f.readiness?.failed.includes('platform')) return 'readiness platform tag required: os:windows';
   if (isWindowsHost(f.tags)) {
     const win = p?.windows;
@@ -493,6 +510,7 @@ export function readinessRowOf(v: unknown): ReadinessRow | undefined {
     failed: strs(v.failed), ...(Array.isArray(v.passed) ? { passed: strs(v.passed) } : {}), ...(v.kind === 'relay' || v.kind === 'permanent' ? { kind: v.kind } : {}),
     ...(typeof v.probeHealthRevision === 'number' ? { probeHealthRevision: v.probeHealthRevision } : {}),
     ...(typeof v.reason === 'string' ? { reason: v.reason } : {}),
+    ...(typeof v.hqGeneration === 'number' && Number.isSafeInteger(v.hqGeneration) && v.hqGeneration >= 0 ? { hqGeneration: v.hqGeneration } : {}),
     ...(toolchain ? { toolchain } : {}) };
 }
 
@@ -511,35 +529,104 @@ function sweepIntervalMs(): number {
   return Infinity;
 }
 
-/** The live policy and the one «relay host» definition (cached a minute) · a broken policy throws. */
+/** The live policy and the one relay host definition. A broken policy throws. */
 export function loadReadinessPolicy(path = readinessPolicyPath()): ReadinessPolicy {
   const gate = liveReadinessGate(Date.now(), undefined, path);
   if (!gate.policy) throw new Error(`Readiness policy unreadable: ${path}`);
   return gate.policy;
 }
 
-function readPolicy(path: string): ReadinessPolicy {
+type SceneInventory = { tools: string[]; unreadable: string[] };
+const UNREAD_RETRY_MS = 60_000; // not-policy: the gate's own memory lasts as long
+const sceneToolsByFiles = new WeakMap<PackFiles, Map<string, SceneInventory & { at: number }>>();
+export function sceneToolInventory(packRoot = DEFAULT_SIM_WORLD_PACK_ROOT, files: PackFiles = diskPackFiles): SceneInventory {
+  const root = resolve(packRoot);
+  const revision = arguments.length < 2 && !runsFromCheckout() ? installedBuildMetadata()?.commit : undefined;
+  const state = process.env.ELANOUS_STATE_DIR?.trim() || effectiveInstanceRoot();
+  const cachePath = revision ? join(state, 'scene-tool-inventory.json') : undefined;
+  const key = JSON.stringify([root, revision, cachePath]);
+  let memo = sceneToolsByFiles.get(files);
+  if (!memo) { memo = new Map(); sceneToolsByFiles.set(files, memo); }
+  const prior = memo.get(key);
+  if (prior && (!prior.unreadable.length || Date.now() - prior.at < UNREAD_RETRY_MS)) return { tools: [...prior.tools], unreadable: [...prior.unreadable] };
+  if (cachePath) try {
+    const saved: unknown = JSON.parse(readFileSync(cachePath, 'utf8'));
+    if (isObj(saved) && saved.revision === revision && saved.root === root && Array.isArray(saved.tools)
+      && saved.tools.every(tool => typeof tool === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]*$/u.test(tool))) {
+      const result = { tools: saved.tools as string[], unreadable: [] }; memo.set(key, { ...result, at: Date.now() }); return result;
+    }
+  } catch { /* Rebuild a missing or damaged cache. */ }
+  const tools = new Set<string>();
+  const unreadable = new Set<string>();
+  let warnedScene = false;
+  const warnScene = (path: string, error: unknown) => {
+    unreadable.add(path);
+    if (warnedScene) return;
+    warnedScene = true;
+    try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('host-readiness', 'scene-unreadable', { root, error: String(error).slice(0, 300) }, { level: 'warn' }); } catch { /* observe only */ }
+  };
+  const readPack = (path: string, world: string) => {
+    try {
+      const doc: unknown = parse(files.read(path));
+      if (!isObj(doc) || doc.schema !== 1 || doc.world !== world || !Array.isArray(doc.scenarios)) throw new Error(`invalid pack: ${path}`);
+      for (const row of doc.scenarios) {
+        if (!isObj(row)) { warnScene(path, `invalid row: ${path}`); continue; }
+        const found = sceneToolsField(row.tools);
+        if (!found) { warnScene(path, `invalid tools: ${path}`); continue; }
+        for (const tool of found) tools.add(tool);
+      }
+    } catch (error) { warnScene(path, error); }
+  };
+  const trackingFiles: PackFiles = { ...files, list(path) { try { return files.list(path); } catch (error) { warnScene(path, error); throw error; } },
+    isFile(path) { try { return files.isFile(path); } catch (error) { warnScene(path, error); throw error; } } };
+  try {
+    if (!files.exists(root)) throw new Error(`missing pack root: ${root}`);
+    for (const world of discoverSimWorldIds(root, trackingFiles)) {
+      const old = join(root, `sim-world-${world}.yaml`);
+      const shards = join(root, 'packs', world);
+      if (files.exists(old)) readPack(old, world);
+      if (files.exists(shards)) {
+        try {
+          const names = trackingFiles.list(shards).filter(name => name.endsWith('.yaml')).sort();
+          const lower = new Set(names.filter(name => name === name.toLowerCase()));
+          for (const name of names) if (name === name.toLowerCase() || !lower.has(name.toLowerCase())) readPack(join(shards, name), world);
+        } catch (error) { warnScene(shards, error); }
+      }
+    }
+  } catch (error) { if (!unreadable.size) warnScene(root, error); }
+  const result = { tools: [...tools].sort(), unreadable: [...unreadable].sort() };
+  memo.set(key, { ...result, at: Date.now() });
+  if (cachePath && !result.unreadable.length) {
+    const temp = `${cachePath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    try { mkdirSync(state, { recursive: true }); writeFileSync(temp, JSON.stringify({ revision, root, tools: result.tools })); renameSync(temp, cachePath); }
+    catch { try { unlinkSync(temp); } catch { /* Nothing to clean up. */ } }
+  }
+  return { tools: [...result.tools], unreadable: [...result.unreadable] };
+}
+
+function readPolicy(path: string, scenes?: { root: string; files: PackFiles }): ReadinessPolicy {
   const { policy, errors } = parseReadinessPolicy(withOpsValuesText('host-readiness.yaml', readFileSync(path, 'utf8')));
   if (!policy) throw new Error(`host-readiness.yaml ${errors.join(' · ')}`);
-  return policy;
+  const inventory = scenes ? sceneToolInventory(scenes.root, scenes.files) : sceneToolInventory();
+  return { ...policy, toolchainBinaries: [...new Set([...policy.toolchainBinaries, ...inventory.tools])], sceneToolsUnreadable: inventory.unreadable };
 }
 /** For the admission check: the live policy ⊕ onboard.done, null when unreadable (the gate then admits as before and says so once). */
-export function liveReadinessGate(nowMs = Date.now(), snapshot?: readonly HostFact[], path = process.env.ELANOUS_HOST_READINESS_POLICY || readinessPolicyPath()): { info?: string[]; policy: ReadinessPolicy | null; done: OnboardDone | null; contract?: ReadinessContract | null } {
+export function liveReadinessGate(nowMs = Date.now(), snapshot?: readonly HostFact[], path = process.env.ELANOUS_HOST_READINESS_POLICY || readinessPolicyPath(), scenes?: { root: string; files: PackFiles }): { info?: string[]; policy: ReadinessPolicy | null; done: OnboardDone | null; contract?: ReadinessContract | null } {
   const contractPath = process.env.ELANOUS_RESOURCE_READINESS_POLICY || '';
   const ledgerPath = process.env.RESOURCE_FACTS_LEDGER || '';
   const stateDir = process.env.ELANOUS_STATE_DIR || '';
   const factsModule = !snapshot ? (require('../resource-facts/facts.js') as typeof import('../resource-facts/facts.js')) : null;
   const factsGen = factsModule ? factsModule.resourceFactsGeneration() : 0;
-  if (!snapshot && cached && cached.path === path && cached.contractPath === contractPath && cached.ledgerPath === ledgerPath && cached.stateDir === stateDir && cached.factsGen === factsGen && nowMs >= cached.at && nowMs - cached.at < 60_000) return cached;
+  if (!scenes && !snapshot && cached && cached.path === path && cached.contractPath === contractPath && cached.ledgerPath === ledgerPath && cached.stateDir === stateDir && cached.factsGen === factsGen && nowMs >= cached.at && nowMs - cached.at < 60_000) return cached;
   let policy: ReadinessPolicy | null = null; let done: OnboardDone | null = null; let contract: ReadinessContract | null = null;
-  try { policy = readPolicy(path); } catch (e) { warnOnce(`host-readiness policy unreadable — gate off: ${(e as Error).message}`); }
+  try { policy = readPolicy(path, scenes); } catch (e) { warnOnce(`host-readiness policy unreadable — gate off: ${(e as Error).message}`); }
   try { done = parseOnboardDone(readFileSync(join(REPO, 'graphs', 'policies', 'guardian-spot-workers.yaml'), 'utf8')).done; } catch { done = null; }
   try { contract = loadReadinessContract(); } catch (e) { warnOnce(`resource-readiness contract unreadable — role lanes held to base: ${(e as Error).message}`); }
   if (policy && contract) policy = { ...policy, lifecycle: contract.lifecycle, capabilityAge: contract.capabilityAge, podMinGb: contract.podMinGb, sweepIntervalMs: sweepIntervalMs() };
   const gate = policy && contract
     ? rollout(policy, contract, done, snapshot ?? factsModule!.resourceFacts().hosts, nowMs)
     : { policy, contract, done, info: [] };
-  if (!snapshot) cached = { at: nowMs, path, contractPath, ledgerPath, stateDir, factsGen, ...gate };
+  if (!scenes && !snapshot) cached = { at: nowMs, path, contractPath, ledgerPath, stateDir, factsGen, ...gate };
   return gate;
 }
 let warned = false;

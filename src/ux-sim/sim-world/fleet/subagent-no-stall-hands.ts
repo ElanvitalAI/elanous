@@ -1,11 +1,20 @@
 // The thread of subagent-no-stall.ts: the shipped capsule lifecycle over a git that is as slow as a 20,000-file checkout.
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { serveHands } from '../../../worker/residence-hands-thread.js';
 import { realChildHarnessHost, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 
 export const SLOW_MS = 1200;
 export const slowHost = (die = false, slowMs = SLOW_MS): ChildHarnessHost => ({ ...realChildHarnessHost, prExists: () => true, git(cwd, args, timeoutMs) {
-  if (args[0] === 'worktree' && args[1] === 'add') { if (die) process.exit(7); Bun.sleepSync(slowMs); }
+  if (args[0] === 'worktree' && args[1] === 'add') {
+    if (die) process.exit(7);
+    const marker = process.env.NO_STALL_MARKER;
+    const id = createHash('sha256').update(String(args.at(-2))).digest('hex');
+    const file = marker ? join(marker, 'active', id) : undefined;
+    if (marker && file) { mkdirSync(join(marker, 'active'), { recursive: true }); mkdirSync(join(marker, 'completed'), { recursive: true }); writeFileSync(file, ''); }
+    try { Bun.sleepSync(slowMs); } finally { if (file && marker) renameSync(file, join(marker, 'completed', id)); }
+  }
   return realChildHarnessHost.git(cwd, args, timeoutMs);
 } });
 export const options = { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null, salvagePushPolicy: null };

@@ -9,10 +9,10 @@ import { serveQueue, type QueueLine } from '../../../land-graph/train/queue.js';
 import type { SimWorldScenario } from '../types.js';
 
 // Synthetic git + clock + remote boundaries; real cheap-check program, queue and graph runner.
-// Mutations: omit reverse import closure → missing RED; omit window gate → premature land.
+// Mutations: omit reverse import closure → missing RED; give the landing a minute of the hour again → it waits past the first one.
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-MISSION-PR-PRELAND-CHECK-BATCH-LAND-PROOF',
-  title: 'Mission pre-land checks find importing-test regressions and land only in a checked window',
+  title: 'Mission pre-land checks find importing-test regressions, and a checked mission lands in any minute',
   async run(ctx) {
     const repo = join(ctx.universeRoot, 'repo');
     mkdirSync(join(repo, 'scripts'), { recursive: true });
@@ -61,9 +61,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const trainPolicy = parseLandTrainPolicy(readFileSync(new URL('../../../../graphs/policies/land-train.yaml', import.meta.url), 'utf8'));
     const car: Car = { pr: 1, head: green, files: ['value.ts'], changedLines: 1, priorRefusals: 0, receipt: 'GREEN' };
-    let clock = Date.parse('2026-12-21T00:00:00Z');
+    let clock = Date.parse('2026-12-21T00:02:00Z'); // no landing minute before SYSTEM-LANDS-THROUGH-THE-CUT: it waited until 00:16
     let lines: QueueLine[] = [{ pr: 1, note: 'p0 mission-harvest CELL · head=' + green }];
     const events: Record<string, unknown>[] = [], landed: number[] = [], checked: string[] = [];
+    const individualLaneStub = {
+      available: () => true,
+      select: (cars: Car[]) => cars,
+      unmeasured: () => new Map(),
+      roomBeside: (riding: readonly Car[][]) => !riding.length,
+      beside: () => false,
+      trainLedger() {},
+      runner: () => async () => { throw Error('Mission bypassed the train graph'); },
+    };
+    assert.equal(typeof individualLaneStub.unmeasured, 'function');
+    assert.equal(typeof individualLaneStub.roomBeside, 'function');
+    assert.equal(typeof individualLaneStub.beside, 'function');
     const ports: TrainPorts = {
       now: () => clock, ledger: row => { events.push(row); },
       main: async () => main,
@@ -73,16 +85,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(pinned, main); checked.push(...cars.map(c => c.head));
         return { verdict: 'green', detail: 'synthetic gate-host result' };
       } },
-      land: async (c, receipt, _signal, beforeLand) => {
-        assert.equal(beforeLand?.(), true);
+      land: async (c, receipt) => {
         assert.equal(receipt.prs[String(c.pr)], c.head); // live land port uses this as --match-head-commit
         landed.push(clock); return { landed: true, detail: 'synthetic remote merge' };
       },
     };
     let spins = 0;
     await serveQueue({
-      individual: { available: () => true, select: cars => cars, trainLedger() {},
-        runner: () => async () => { throw Error('Mission bypassed the train graph'); } },
+      individual: individualLaneStub,
       queue: { read: () => lines, take: prs => { lines = lines.filter(l => !prs.includes(l.pr)); }, requeue: back => { lines.push(...back); } },
       resolve: async prs => ({ cars: prs.includes(1) ? [car] : [], skipped: [] }),
       ledger: row => { events.push(row); }, now: () => clock,
@@ -93,10 +103,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       wait: async () => { clock += 1000; await new Promise(r => setTimeout(r, 1)); },
       stop: () => { assert.ok(++spins < 2000, 'queue did not converge'); return landed.length > 0; },
     }, trainPolicy);
-    assert.deepEqual(landed, [Date.parse('2026-12-21T00:01:00Z')]);
+    assert.equal(landed.length, 1); assert.ok(landed[0]! < Date.parse('2026-12-21T00:03:00Z'), 'the mission waited for a minute of the hour');
     assert.equal(events.filter(e => e.event === 'train.landed').length, 1);
-    assert.ok(events.some(e => e.event === 'train.mission-window' && e.until === Date.parse('2026-12-21T00:01:00Z')));
-    ctx.recorder.event('preland.window', { landed, checked });
+    ctx.recorder.event('preland.landed', { landed, checked });
 
     // The author moves the head after check: the existing graph must check the replacement.
     let moved = false;
@@ -109,15 +118,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       } },
     }, trainPolicy, { root: join(ctx.universeRoot, 'moved') });
     assert.ok(checked.includes(red)); assert.equal(shifted.landed.length, 0);
-    let checkedBeforeClose = false;
-    const closed = await runLandTrain([{ ...car, missionCell: 'CELL' }], {
-      ...ports, verifyReceipt: async () => {
-        if (checkedBeforeClose) clock = Date.parse('2026-12-21T00:02:00Z');
-        return { reviewRequired: false, head: green };
-      },
-      fast: { ...ports.fast!, check: async () => { checkedBeforeClose = true; return { verdict: 'green', detail: 'green' }; } },
-    }, trainPolicy, { root: join(ctx.universeRoot, 'closed') });
-    assert.equal(closed.landed.length, 0);
     let repairs = 0;
     const clash = await runLandTrain([{ ...car, missionCell: 'CELL' }], {
       ...ports, build: async (_m, cars) => ({ commit: null, merged: [], conflicts: cars.map(car => ({ car, why: 'conflict', withMain: true })) }),

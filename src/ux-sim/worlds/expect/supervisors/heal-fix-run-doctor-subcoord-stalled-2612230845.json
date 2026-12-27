@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-RUN-DOCTOR-SUBCOORD-STALLED-2612230845": {
+      "expect": "green",
+      "greenSince": "2026-12-23 HEAL-FIX-RUN-DOCTOR-SUBCOORD-STALLED-2612230845",
+      "reason": "A failed canary relaunch cannot consume another sub's relaunch budget."
+    }
+  }
+}

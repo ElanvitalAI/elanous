@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-GCP-12230800-A2A32CD9-2612230656": {
+      "expect": "green",
+      "greenSince": "2026-12-25 host sanity mismatch replay",
+      "reason": "Spot fleet identity mismatch and hung retirement stay isolated to spot-gcp-12230800-a2a32cd9 while the rest of the line proceeds"
+    }
+  }
+}

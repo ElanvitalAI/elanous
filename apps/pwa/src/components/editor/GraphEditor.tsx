@@ -28,6 +28,7 @@ import type { WorkflowDefinitionLike, NodeVariant } from '@/components/workflows
 import { workflowText } from '../../../../../src/ui/workflow-brand';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { useUnsavedEdit } from '@/lib/unsaved-edit';
+import { useOperator } from '@/lib/use-operator';
 
 function PaletteContents({ groups, onAdd }: { groups: GraphEditorNodeGroup[]; onAdd?: (entry: GraphKindEntry) => void }) {
   return <>
@@ -272,6 +273,7 @@ export function GraphEditor() {
 }
 
 function ConnectedGraphEditor({ client }: { client: NexusClient }) {
+  const operator = useOperator();
   const params = useSearchParams();
   const requestedMode = resolveGraphEditorMode(params?.get('mode') ?? null);
   const [mode, setMode] = useState<GraphEditorMode>(requestedMode);
@@ -361,10 +363,10 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
               {...(wizard.highlight ? { highlight: wizard.highlight } : {})} nodeLabels={wizard.labels}
               {...(wizard.steps ? { wizardSteps: wizard.steps } : {})} onChange={onCanvasChange}
               installedPacks={packs.data?.packs} onKnowledgePackChange={setSelectedPack}
-              renderActions={(context) => <><GraphRunControl context={context} client={client} onStatus={onRunStatus} />
-                <WeavePlayControl context={context} client={client} session={weavePlay} onSession={onWeavePlay} onStatus={onRunStatus} /></>}
+              renderActions={(context) => operator ? <><GraphRunControl context={context} client={client} onStatus={onRunStatus} />
+                <WeavePlayControl context={context} client={client} session={weavePlay} onSession={onWeavePlay} onStatus={onRunStatus} /></> : null}
               onSaved={() => { void queries.invalidateQueries({ queryKey: ['run-graphs'] }); }} />
-            <WeavePlayPanel session={weavePlay} client={client} graph={shareContext?.graph ?? null} onSession={onWeavePlay} onStatus={onRunStatus} />
+            {operator && <WeavePlayPanel session={weavePlay} client={client} graph={shareContext?.graph ?? null} onSession={onWeavePlay} onStatus={onRunStatus} />}
           </div>
           <GraphWizardChat key={canvas.key} client={wizardClientOf(client)} current={wizard.current} laid={wizard.laid} {...(selectedPack ? { packId: selectedPack } : {})}
             onApply={(graph, added, autoLayout, labels, steps) => { setWizardDriven(true); wizard.apply(graph, added, autoLayout, labels, steps); }} onRestore={wizard.restore}

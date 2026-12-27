@@ -25,6 +25,7 @@ export type AuthorDepthResult = {
   unreadable: Array<{ source: string; reason: string }>;
   receiptCounts?: { held: number; queuedForAuthor: number };
   receiptFailures?: number;
+  approved?: Array<{ id: string; seat: OrchestratorSeat; cellId: string; version: string; title: string; text: string }>;
 };
 export type AuthorDepthInput = {
   seats: readonly OrchestratorSeat[];
@@ -175,6 +176,7 @@ export function collectAuthorDepth(deps: CollectAuthorDepthDeps = {}): AuthorDep
   for (const proposal of result.proposals) log('loop.orchestrator', 'cell-proposal', { ...proposal });
   const ledger = deps.ledger ?? new AuthorLedger(deps.root === undefined ? {} : { path: join(deps.root, 'orchestrator', 'author-ledger.sqlite') });
   const receiptCounts = { held: 0, queuedForAuthor: 0 };
+  const approved: NonNullable<AuthorDepthResult['approved']> = [];
   let receiptFailures = 0;
   for (const candidate of result.proposals) {
     const cell = cells?.find(item => item.id === candidate.cellId && item.version === candidate.version);
@@ -185,7 +187,10 @@ export function collectAuthorDepth(deps: CollectAuthorDepthDeps = {}): AuthorDep
       const receipt = ledger.request({ seat: candidate.seat, cellId: cell.id, version: cell.version, title: cell.title,
         text, check: { verdict: check.verdict, signals: check.signals, ratio: check.implementationRatio } });
       if (receipt.status === 'held') receiptCounts.held++;
-      if (receipt.status === 'queued-for-author') receiptCounts.queuedForAuthor++;
+      if (receipt.status === 'queued-for-author') {
+        receiptCounts.queuedForAuthor++;
+        approved.push({ id: receipt.id, seat: candidate.seat, cellId: cell.id, version: cell.version, title: cell.title, text });
+      }
     } catch (error) {
       receiptFailures++;
       result.unreadable.push({ source: 'author-ledger', reason: `${candidate.version} ${candidate.cellId}: ${error instanceof Error ? error.message : String(error)}` });
@@ -193,13 +198,14 @@ export function collectAuthorDepth(deps: CollectAuthorDepthDeps = {}): AuthorDep
   }
   result.receiptCounts = receiptCounts;
   result.receiptFailures = receiptFailures;
+  result.approved = approved;
   return result;
 }
 
 const SHADOW_INTERVAL_MS = 30 * 60_000;
 
 /** The queue tick serializes callers; stamp before collection so even a failing shadow cannot run every two minutes. */
-export function runAuthorDepthShadow(root = effectiveInstanceRoot(), now = new Date(), collect = collectAuthorDepth): void {
+export function runAuthorDepthShadow(root = effectiveInstanceRoot(), now = new Date(), collect = collectAuthorDepth): AuthorDepthResult | undefined {
   const path = join(root, 'orchestrator', 'author-depth-shadow-at');
   const time = now.getTime();
   if (!Number.isFinite(time)) throw new Error('invalid author-depth shadow clock');
@@ -221,6 +227,7 @@ export function runAuthorDepthShadow(root = effectiveInstanceRoot(), now = new D
   if (result.unreadable.length || result.receiptFailures || !result.receiptCounts) {
     throw new Error(`author-depth shadow incomplete: ${JSON.stringify({ unreadable: result.unreadable, receiptFailures: result.receiptFailures })}`);
   }
+  return result;
 }
 
 export function authorDepthLines(result: AuthorDepthResult): string[] {

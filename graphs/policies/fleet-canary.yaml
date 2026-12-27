@@ -2,7 +2,7 @@ branch_prefix: canary/
 min_spot: 1   # wanted, not required: without a spot the canary runs on a fixed server and its row says so
 file: .fleet-canary/probe.txt
 regression_reasons: [verify/focused-red, verify/tsc-red, pr/head-mismatch, launch/spot-refused,
-  launch/entrance-missing, launch/env-dropped, launch/universe-not-derived, commit/nothing-to-commit]
+  launch/entrance-missing, launch/env-dropped, launch/universe-not-derived, launch/eln-version-refused, commit/nothing-to-commit]
 # RAIL-NEVER-LEFT-WAITING: a canary that ended for one of these reasons did not measure the build. Any reason in neither list is unknown, and an
 # unknown one never lets the next build go by itself.
 environment_reasons: [place/no-room, place/not-eligible, host/disk, host/fetch-lock, host/unreachable, brain/relay-unreachable, brain/account-gate,

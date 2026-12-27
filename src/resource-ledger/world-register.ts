@@ -12,7 +12,12 @@ export function localWorldHost(): string {
     const { readHostLedger } = require('../nexus/host-registry/store.js') as typeof import('../nexus/host-registry/store.js');
     const { localHostKey } = require('./world-host-key.js') as typeof import('./world-host-key.js');
     const hosts = Object.values(readHostLedger()?.hosts ?? {}).map(h => ({ host: h.host, aliases: h.aliases, lastHeartbeatMs: h.lastHeartbeatMs }));
-    return localHostKey(hosts);
+    const machine = hostname();
+    const osHost = localHostKey(hosts, machine);
+    if (hosts.some(h => h.host === osHost)) return osHost;
+    const hqName = (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName();
+    const hqHost = localHostKey(hosts, hqName);
+    return hosts.some(h => h.host === hqHost) ? hqHost : osHost;
   } catch { return hostname().split('.')[0]!; }
 }
 

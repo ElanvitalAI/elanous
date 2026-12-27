@@ -1,0 +1,643 @@
+{
+  "graphs/policies/actor-contract.yaml": [
+    "guardian_daily_bytes"
+  ],
+  "graphs/policies/atelier-canvas.yaml": [
+    "card_height",
+    "card_width",
+    "thumbnail_px"
+  ],
+  "graphs/policies/atelier-product.yaml": [
+    "byok.key_max_length",
+    "byok.mask_suffix",
+    "code_entry.badge_refresh_ms",
+    "code_entry.minimum_height",
+    "code_entry.minimum_width",
+    "code_entry.result_ms"
+  ],
+  "graphs/policies/atelier-storyboard.yaml": [
+    "empty_lock_stale_ms"
+  ],
+  "graphs/policies/booth-studio-adjust.yaml": [
+    "adjustments.temperature.hue_scale",
+    "adjustments.temperature.sepia_scale"
+  ],
+  "graphs/policies/booth-studio-concept-words-policy.yaml": [
+    "render.areaDigits",
+    "render.halfTurnDeg",
+    "render.panelRoughness",
+    "render.sunHeight",
+    "render.wallRoughness",
+    "text.backgroundOpacity",
+    "text.centerX",
+    "text.centerY",
+    "text.fontMaxPx",
+    "text.maxHeightRatio",
+    "text.maxWidthRatio",
+    "text.sizeRatio"
+  ],
+  "graphs/policies/booth-studio-concept.yaml": [
+    "art.fasciaHeight",
+    "art.fasciaWidth",
+    "prop.positionLimit"
+  ],
+  "graphs/policies/booth-studio-forms.yaml": [
+    "island.camera_clearance_m",
+    "island.central_depth_ratio",
+    "island.central_height_ratio",
+    "island.central_width_ratio",
+    "island.meeting_depth_m",
+    "island.meeting_height_m",
+    "island.meeting_min_side_m",
+    "island.meeting_width_m",
+    "island.prop_x_ratio",
+    "island.prop_z_ratio",
+    "island.sign_above_m",
+    "island.sign_height_m",
+    "island.sign_thickness_m",
+    "island.sign_width_ratio",
+    "island.tower_height_extra_m",
+    "island.tower_width_m",
+    "min_print_dpi",
+    "panel_offset_m"
+  ],
+  "graphs/policies/booth-studio-gen3d.yaml": [
+    "gen3d.dpapi_timeout_ms",
+    "gen3d.preview.cold_p50_s",
+    "gen3d.preview.cold_p90_s",
+    "gen3d.preview.warm_p50_s",
+    "gen3d.preview.warm_p90_s",
+    "gen3d.quality.cold_p50_s",
+    "gen3d.quality.cold_p90_s",
+    "gen3d.quality.warm_p50_s",
+    "gen3d.quality.warm_p90_s",
+    "gen3d.text.max_image_mb",
+    "props.default_height_m",
+    "props.min_height_m",
+    "props.rotation_step_deg",
+    "props.warn_faces"
+  ],
+  "graphs/policies/booth-studio-lighting.yaml": [
+    "presets.0.spot.angle_deg",
+    "presets.0.spot.penumbra",
+    "presets.1.spot.angle_deg",
+    "presets.1.spot.penumbra",
+    "presets.2.spot.angle_deg",
+    "presets.2.spot.penumbra",
+    "spot_geometry.distance_depth_ratio",
+    "spot_geometry.distance_target_ratio",
+    "spot_geometry.height_offset_m",
+    "spot_geometry.inset_depth_ratio"
+  ],
+  "graphs/policies/booth-studio-look.yaml": [
+    "counter.tile_m",
+    "figures.heights_m.0",
+    "figures.heights_m.1",
+    "floors.0.tile_m",
+    "floors.1.tile_m",
+    "floors.2.tile_m",
+    "hall.blur_px",
+    "hall.height_ratio",
+    "hall.radius_min_m",
+    "hall.radius_per_side",
+    "lamps.arm_m",
+    "lamps.every_m",
+    "lamps.max_per_wall",
+    "lamps.pool_per_intensity",
+    "quality.draft.pixel_ratio_max",
+    "quality.draft.shadow_px",
+    "quality.full.pixel_ratio_max",
+    "quality.full.shadow_px",
+    "quality.light.pixel_ratio_max",
+    "quality.light.shadow_px",
+    "quality.slow_frame_ms",
+    "walls.0.tile_m",
+    "walls.1.tile_m",
+    "walls.2.tile_m"
+  ],
+  "graphs/policies/booth-studio-panel-graphic.yaml": [
+    "bannerSizeM.0",
+    "bannerSizeM.1",
+    "brand.maxLogoBytes",
+    "fontProbe.sizePx",
+    "logoHeightRatio",
+    "previewLongPx",
+    "print.bleedMm",
+    "print.maxEdgePx",
+    "print.maxPixels",
+    "safeDashPx.0",
+    "safeDashPx.1",
+    "safeRatio",
+    "veilOpacity"
+  ],
+  "graphs/policies/booth-studio-photo-render.yaml": [
+    "editor.export_px",
+    "editor.logo_margin_px",
+    "editor.metres_per_inch",
+    "editor.panel_dpi",
+    "editor.preview_px",
+    "editor.square_px",
+    "render.filter.cooling_hue",
+    "render.filter.temperature_hue",
+    "render.filter.temperature_sepia",
+    "render.filter.warming_hue",
+    "render.font_max_px",
+    "render.font_min_px"
+  ],
+  "graphs/policies/booth-studio-project.yaml": [
+    "autosave_delay_ms",
+    "backup_count",
+    "close_wait_ms",
+    "lock_attempts",
+    "lock_retry_ms",
+    "observation_interval_ms",
+    "piece_bytes",
+    "scene_save_poll_ms",
+    "scene_save_timeout_ms",
+    "thumbnail_width_px"
+  ],
+  "graphs/policies/booth-studio-promo.yaml": [
+    "bleed_mm",
+    "layout.body_ratio",
+    "layout.image_fraction",
+    "layout.logo_pad_ratio",
+    "layout.logo_ratio",
+    "layout.logo_width_fraction",
+    "layout.margin_ratio",
+    "layout.min_font_ratio",
+    "layout.preview_max_px",
+    "layout.qr_quiet_modules",
+    "layout.qr_ratio",
+    "layout.title_ratio",
+    "minimum_contrast",
+    "mm_per_inch",
+    "pieces.0.height_mm",
+    "pieces.0.width_mm",
+    "pieces.1.height_mm",
+    "pieces.1.width_mm",
+    "print_dpi"
+  ],
+  "graphs/policies/booth-studio-prop-sizes.yaml": [
+    "gap_m",
+    "stand.below_m",
+    "stand.foot_m",
+    "stand.margin_m",
+    "stand.min_side_m"
+  ],
+  "graphs/policies/booth-studio-proposal.yaml": [
+    "concept_max_length",
+    "label_chars_per_line",
+    "max_html_bytes",
+    "millimetres_per_metre",
+    "notes_max_length"
+  ],
+  "graphs/policies/booth-studio-shelf.yaml": [
+    "geometry.bevel_radius",
+    "geometry.bevel_segments",
+    "geometry.picture_inset",
+    "geometry.picture_offset",
+    "materials.foliage.metalness",
+    "materials.frame.metalness",
+    "materials.light.metalness",
+    "materials.main.metalness",
+    "placement.grid_steps",
+    "placement.max_triangles",
+    "placement.tolerance_m",
+    "preview.distance_factor",
+    "words.font_ratio"
+  ],
+  "graphs/policies/booth-studio-text.yaml": [
+    "canvas_long_px",
+    "clear_height_m",
+    "font_load_timeout_ms",
+    "font_max_px",
+    "font_min_px",
+    "letter_spacing_em",
+    "margin_ratio",
+    "title_weight",
+    "wall_aspect_threshold"
+  ],
+  "graphs/policies/booth-studio.yaml": [
+    "booth.counter.inset_from_front_m",
+    "booth.fascia_height_m",
+    "booth.floor_thickness_m",
+    "booth.limits.max_side_m",
+    "booth.limits.min_height_m",
+    "booth.limits.min_side_m",
+    "booth.wall_height_m",
+    "booth.wall_thickness_m",
+    "camera.fov_deg",
+    "camera.frame_margin",
+    "camera.orbit_azimuth_deg",
+    "camera.orbit_max_distance_factor",
+    "camera.orbit_min_distance_factor",
+    "camera.orbit_pan_bounds_factor",
+    "images.max_texture_px",
+    "photocraft.min_dpi",
+    "window.min_height_px",
+    "window.min_width_px"
+  ],
+  "graphs/policies/browser-demo-figma-growth-path.yaml": [
+    "maxStages",
+    "minStages"
+  ],
+  "graphs/policies/browser-enterprise.yaml": [
+    "extension_recheck_ms"
+  ],
+  "graphs/policies/computer-use.yaml": [
+    "screen_ledger.thumbnail_max_edge"
+  ],
+  "graphs/policies/cos-capacity.yaml": [
+    "prescriptions.escalate_to_op_after_handoffs",
+    "prescriptions.hand_to_deputy_after_reminders",
+    "prescriptions.remind_after_ratio"
+  ],
+  "graphs/policies/decision-routing.yaml": [
+    "escalation.kpi.first_class_latency_p95_min",
+    "escalation.kpi.ownerless_signals"
+  ],
+  "graphs/policies/desktop-account.yaml": [
+    "handle_check_wait_ms",
+    "simulation.session_valid_ms",
+    "simulation.success_exit",
+    "simulation.unavailable_status",
+    "theme_wait_ms"
+  ],
+  "graphs/policies/desktop-app-deploy.yaml": [
+    "desktop_app_deploy.limits.max_bundle_files",
+    "desktop_app_deploy.limits.max_slug_length",
+    "desktop_app_deploy.limits.verify_timeout_ms"
+  ],
+  "graphs/policies/desktop-browser-extensions.yaml": [
+    "extensions.max_header_bytes",
+    "extensions.update_interval_ms"
+  ],
+  "graphs/policies/desktop-browser-oauth.yaml": [
+    "oauth.remote_callback.lifetime_ms",
+    "oauth.step_wait_ms"
+  ],
+  "graphs/policies/desktop-browser.yaml": [
+    "agent.banner_hold_ms",
+    "chrome.history_max",
+    "chrome.suggest_debounce_ms",
+    "chrome.suggest_max",
+    "chrome.suggest_row_px",
+    "chrome.tab_sleep_idle_ms",
+    "chrome.tab_strip_height_px",
+    "chrome.task_cpu_limit_percent",
+    "chrome.task_memory_limit_mib",
+    "chrome.zoom_max",
+    "chrome.zoom_min",
+    "chrome.zoom_step",
+    "credentials.cli_idle_ms",
+    "credentials.save_offer_pending_ms",
+    "handoff.auth_prompt_height_px",
+    "handoff.payment_min_text_chars",
+    "handoff.popup_height_px",
+    "handoff.popup_width_px",
+    "otp_autofill.agent_wait_ms",
+    "otp_autofill.max_digits",
+    "otp_autofill.min_digits",
+    "page_wait.credit_history_max",
+    "pane.min_app_width_px",
+    "pane.min_browser_width_px",
+    "pane.toolbar_height_px",
+    "pane.width_ratio",
+    "passkeyFallback.verify_poll_ms",
+    "passkeyFallback.verify_timeout_ms",
+    "permissions.card_height_px",
+    "pick.outer_html_chars",
+    "pick.screenshot_pad_px",
+    "popout.default_height_px",
+    "popout.default_width_px",
+    "popout.min_height_px",
+    "popout.min_width_px",
+    "popout.visible_min_px",
+    "session_import.max_cookies",
+    "session_keepalive.check_every_ms",
+    "session_keepalive.max_unattended_ms",
+    "session_keepalive.renew_before_ms",
+    "session_keepalive.visits_kept",
+    "spaces.frame_px",
+    "spaces.snapshot_max_bytes",
+    "spaces.thumbnail_height_px",
+    "spaces.thumbnail_refresh_ms",
+    "spaces.thumbnail_width_px"
+  ],
+  "graphs/policies/desktop-daemon-probe.yaml": [
+    "desktop_daemon_probe.nexus_show_timeout_ms"
+  ],
+  "graphs/policies/desktop-first-run.yaml": [
+    "desktop_first_run.member.auto_retry_limit",
+    "desktop_first_run.member.auto_retry_ms",
+    "desktop_first_run.member.callback_max_port",
+    "desktop_first_run.member.callback_min_port",
+    "desktop_first_run.member.clipboard_clear_ms",
+    "desktop_first_run.member.device_label_chars",
+    "desktop_first_run.member.email_code_digits",
+    "desktop_first_run.member.handle_check_debounce_ms",
+    "desktop_first_run.member.handle_max_length",
+    "desktop_first_run.member.handle_min_length",
+    "desktop_first_run.member.page_failure_return_ms",
+    "desktop_first_run.member.pkce_random_bytes",
+    "desktop_first_run.member.recovery_choices",
+    "desktop_first_run.member.recovery_group_size",
+    "desktop_first_run.member.resend_default_seconds",
+    "desktop_first_run.member.wait_notice_ms",
+    "desktop_first_run.windows_kit.check_wait_ms"
+  ],
+  "graphs/policies/desktop-hq-mode.yaml": [
+    "bar_height_px",
+    "renew_before_ms",
+    "role_recheck_ms",
+    "timeouts.leave_ms",
+    "timeouts.lookup_ms"
+  ],
+  "graphs/policies/desktop-html-widget.yaml": [
+    "inline.default_height_px",
+    "inline.max_height_px",
+    "inline.max_viewport_pct",
+    "inline.min_height_px",
+    "inline.srcdoc_max_bytes"
+  ],
+  "graphs/policies/desktop-layout.yaml": [
+    "modes.chat_height_ratio",
+    "modes.right_width_ratio",
+    "modes.transition_ms",
+    "ui_scale.narrow_max",
+    "ui_scale.narrow_window_px"
+  ],
+  "graphs/policies/desktop-main-window.yaml": [
+    "main_window.first_run_work_area_pct",
+    "main_window.min_height_px",
+    "main_window.min_width_px",
+    "main_window.save_debounce_ms",
+    "main_window.visible_min_px"
+  ],
+  "graphs/policies/desktop-mem-budget.yaml": [
+    "desktop_mem_budget.els_cap_mb",
+    "desktop_mem_budget.light_defaults.warm_pool_pods",
+    "desktop_mem_budget.target_mb"
+  ],
+  "graphs/policies/desktop-modes.yaml": [
+    "modes.chat_height_ratio",
+    "modes.chat_max_height_ratio",
+    "modes.chat_min_height_px",
+    "modes.right_fold_window_px",
+    "modes.right_min_width_px",
+    "modes.right_width_ratio",
+    "modes.transition_ms"
+  ],
+  "graphs/policies/desktop-panels-layout.yaml": [
+    "center.terminal.min_chat_px",
+    "center.terminal.min_terminal_px",
+    "files.attach_max_bytes",
+    "files.image_preview_max_bytes",
+    "files.max_entries_per_folder",
+    "files.pdf_preview_max_bytes",
+    "files.text_preview_bytes",
+    "right.max_projects",
+    "right.min_app_width_px",
+    "right.min_split_pane_px",
+    "right.min_split_window_height_px",
+    "right.min_width_px",
+    "right.split_ratio",
+    "right.strip_height_px",
+    "right.width_ratio",
+    "work.badge_max"
+  ],
+  "graphs/policies/desktop-release-assets.yaml": [
+    "first_window_timeout_ms",
+    "windows.sign_logon_timeout_ms"
+  ],
+  "graphs/policies/desktop-ui-scale.yaml": [
+    "ui_scale.narrow_max",
+    "ui_scale.narrow_window_px"
+  ],
+  "graphs/policies/desktop-update-feed.yaml": [
+    "client.asked_answer_ms",
+    "client.busy_recheck_ms",
+    "client.check_interval_max_ms",
+    "client.check_interval_min_ms",
+    "client.download_stall_ms",
+    "client.hint_jitter",
+    "client.hint_ping_ms",
+    "client.online_poll_ms",
+    "client.resume_check_delay_ms",
+    "client.trigger_debounce_ms",
+    "notes.max_highlights",
+    "notes.max_versions"
+  ],
+  "graphs/policies/desktop-vault.yaml": [
+    "blur_clear_ms",
+    "expiry_warning_ms",
+    "max_cli_output_bytes",
+    "offline_challenge_bytes",
+    "warm_after_open_ms"
+  ],
+  "graphs/policies/desktop-win-native-fallback.yaml": [
+    "desktop_win_native_fallback.kill_cap_ms",
+    "desktop_win_native_fallback.wake_wait_alive_ms",
+    "desktop_win_native_fallback.wake_wait_ms"
+  ],
+  "graphs/policies/desktop-win-native-installer.yaml": [
+    "installer.install_progress.clock_interval_ms",
+    "installer.install_progress.clock_max",
+    "installer.install_progress.clock_timeout_percent",
+    "installer.install_progress.fallback_clock_half_ms",
+    "installer.install_progress.legacy_line_percent",
+    "installer.install_progress.line_half_count",
+    "installer.install_startup_ms"
+  ],
+  "graphs/policies/desktop-windows-lowspec.yaml": [
+    "installedRamGiB"
+  ],
+  "graphs/policies/doctor-remedy.yaml": [
+    "doctor_remedy.keep_generations",
+    "doctor_remedy.manifest_max_bytes"
+  ],
+  "graphs/policies/elan-sim-sweep.yaml": [
+    "cells.per_sweep_max",
+    "cells.repeat_before_cell",
+    "directives.repeat_before_cell",
+    "live.breach_no_action.min_ratio_pct",
+    "live.breach_no_action.min_ticks",
+    "live.ledger_bloat.growth_mb_per_day",
+    "live.pingpong.min_each_way",
+    "live.read_tail_mb",
+    "live.tick_no_action.min_ticks",
+    "live.zombie.min_ticks",
+    "tui.unchanged_min"
+  ],
+  "graphs/policies/elan-sim.yaml": [
+    "detectors.pingpong.min_round_trips",
+    "detectors.runaway.max_actions_per_tick",
+    "detectors.silence.window_ticks",
+    "run.tick_min_default"
+  ],
+  "graphs/policies/els-pane-split.yaml": [
+    "desktop_pane_split.handle_px",
+    "desktop_pane_split.min_height_px",
+    "desktop_pane_split.min_width_px"
+  ],
+  "graphs/policies/fleet-machine-profiles.yaml": [
+    "profiles.always-on.pmset.hibernatemode",
+    "profiles.always-on.pmset.tcpkeepalive",
+    "profiles.always-on.pmset.womp"
+  ],
+  "graphs/policies/fleet-spot-kpi.yaml": [
+    "idle_over_limit_max",
+    "unjustified_ondemand_hours_max"
+  ],
+  "graphs/policies/form-fill.yaml": [
+    "limits.command_payload_chars",
+    "limits.mask_in_text_min_chars",
+    "limits.mask_in_text_min_digits",
+    "limits.preview_height_px",
+    "limits.read_reuse_ms",
+    "limits.scene_timeout_ms",
+    "limits.strip_height_px"
+  ],
+  "graphs/policies/green-command.yaml": [
+    "day_usd",
+    "door_attempts",
+    "door_cells",
+    "door_concurrency",
+    "door_min",
+    "hour_usd",
+    "prs_min"
+  ],
+  "graphs/policies/guardian-capacity-rubric.yaml": [
+    "knob_rx.spot_tsc_floor.eligible.tsc"
+  ],
+  "graphs/policies/hand-tab-accountability.yaml": [
+    "stages.recover.wakes_per_restart"
+  ],
+  "graphs/policies/judge-standards.yaml": [
+    "ladder.cards_per_case"
+  ],
+  "graphs/policies/llm/mix.yaml": [
+    "mix.hand-easy.no-subscription.or-glm-flash",
+    "mix.hand-easy.subscription.or-glm-flash",
+    "mix.hand-medium.no-subscription.or-glm-flash",
+    "mix.hand-medium.subscription.or-glm-flash",
+    "pacing.window_hours.openrouter:daily",
+    "pacing.window_hours.zai:plan-5h",
+    "pacing.window_hours.zai:plan-week"
+  ],
+  "graphs/policies/machine-lifecycle.yaml": [
+    "wind_down_queue_max",
+    "wind_down_quiet_min",
+    "wind_down_to"
+  ],
+  "graphs/policies/member-premium.yaml": [
+    "entitlements.apps.max",
+    "entitlements.backup.maxGenerations",
+    "entitlements.backup.maxSyncBytes",
+    "entitlements.devices.max",
+    "entitlements.relay.maxHosts",
+    "entitlements.vault.maxItems"
+  ],
+  "graphs/policies/office-rollout-progress.yaml": [
+    "overscan",
+    "renderBudgetMs",
+    "rowHeight"
+  ],
+  "graphs/policies/one-box.yaml": [
+    "bridge_timeout_ms",
+    "palette_max"
+  ],
+  "graphs/policies/op-decide.yaml": [
+    "ledger_ranges.digest.every_min.0",
+    "ledger_ranges.digest.every_min.1",
+    "ledger_ranges.digest.max_rows.0",
+    "ledger_ranges.digest.max_rows.1",
+    "ledger_ranges.tick.budget_sec.0",
+    "ledger_ranges.tick.budget_sec.1",
+    "ledger_ranges.tick.min_call_sec.0",
+    "ledger_ranges.tick.min_call_sec.1",
+    "ledger_ranges.tick.read_keep_min.0",
+    "ledger_ranges.tick.read_keep_min.1",
+    "ledger_ranges.worktree_sweep.act_budget_sec.0",
+    "ledger_ranges.worktree_sweep.act_budget_sec.1",
+    "ledger_ranges.worktree_sweep.enabled.0",
+    "ledger_ranges.worktree_sweep.enabled.1",
+    "ledger_ranges.worktree_sweep.per_tick_max.0",
+    "ledger_ranges.worktree_sweep.per_tick_max.1",
+    "ledger_ranges.worktree_sweep.read_budget_sec.0",
+    "ledger_ranges.worktree_sweep.read_budget_sec.1",
+    "ledger_ranges.worktree_sweep.remove_min_sec.0",
+    "ledger_ranges.worktree_sweep.remove_min_sec.1",
+    "ledger_ranges.worktree_sweep.unused_min.0",
+    "ledger_ranges.worktree_sweep.unused_min.1"
+  ],
+  "graphs/policies/op-mandate.yaml": [
+    "ledger_ranges.hq_overload.reissue.cooldown_min.0",
+    "ledger_ranges.hq_overload.reissue.cooldown_min.1",
+    "ledger_ranges.hq_overload.reissue.decline_hold_min.0",
+    "ledger_ranges.hq_overload.reissue.decline_hold_min.1",
+    "ledger_ranges.hq_overload.top.0",
+    "ledger_ranges.hq_overload.top.1",
+    "ledger_ranges.inputs.elan_reports.fresh_min.0",
+    "ledger_ranges.inputs.elan_reports.fresh_min.1",
+    "ledger_ranges.inputs.guardian_diagnosis.fresh_min.0",
+    "ledger_ranges.inputs.guardian_diagnosis.fresh_min.1",
+    "ledger_ranges.inputs.hq_health.fresh_min.0",
+    "ledger_ranges.inputs.hq_health.fresh_min.1",
+    "ledger_ranges.revival.nexus_attempts.0",
+    "ledger_ranges.revival.nexus_attempts.1",
+    "ledger_ranges.revival.op_stale_min.0",
+    "ledger_ranges.revival.op_stale_min.1",
+    "ledger_ranges.revival.readback_sec.0",
+    "ledger_ranges.revival.readback_sec.1"
+  ],
+  "graphs/policies/orphan-node-keepalive-leak.yaml": [
+    "probe_budget_ms",
+    "probe_interval_ms"
+  ],
+  "graphs/policies/page-drafts.yaml": [
+    "counts.네",
+    "counts.넷",
+    "counts.두",
+    "counts.둘",
+    "counts.세",
+    "counts.셋"
+  ],
+  "graphs/policies/resource-ledger-compact.yaml": [
+    "proof.recent_bytes"
+  ],
+  "graphs/policies/rtcu-file-dialog.yaml": [
+    "file_dialog.observation_attempts",
+    "file_dialog.observation_interval_ms"
+  ],
+  "graphs/policies/simkit.yaml": [
+    "ab.max_cost_ratio",
+    "ab.side_timeout_ms",
+    "isolation.port_base",
+    "isolation.port_block",
+    "isolation.port_slots",
+    "run.orphan_proof_start_ms",
+    "run.orphan_proof_wait_ms",
+    "run.wall_budget_ms"
+  ],
+  "graphs/policies/train-cleanup-completion.yaml": [
+    "verdict_budget_ms"
+  ],
+  "graphs/policies/trigger-registry.yaml": [
+    "run_concurrency.reflex_lane.per_graph.hq-backup-chain-status",
+    "run_concurrency.reflex_lane.per_graph.hq-backup-chain-tail"
+  ],
+  "graphs/policies/weave-owner-save.yaml": [
+    "parts.absorb-decide",
+    "parts.absorb-make",
+    "parts.verb-decide",
+    "parts.verb-make",
+    "parts.verb-remember"
+  ],
+  "graphs/policies/weave-play.yaml": [
+    "sim.terminal_tail_lines"
+  ],
+  "graphs/policies/windows-office-preflight.yaml": [
+    "max_diff_rows"
+  ]
+}

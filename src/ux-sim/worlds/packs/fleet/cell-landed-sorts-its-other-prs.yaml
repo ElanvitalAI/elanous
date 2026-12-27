@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CELL-LANDED-SORTS-ITS-OTHER-PRS
+    module: src/ux-sim/sim-world/supervisors/cell-landed-sorts-its-other-prs.ts

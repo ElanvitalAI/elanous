@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-CE57DE071517-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 MAIN-TYPES-CE57DE071517",
+      "reason": "The seven reported type diagnostics remain absent and product read failures stay visible."
+    }
+  }
+}

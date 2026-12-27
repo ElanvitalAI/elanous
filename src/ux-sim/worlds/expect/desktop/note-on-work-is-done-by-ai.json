@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/NOTE-ON-WORK-IS-DONE-BY-AI": {
+      "expect": "green",
+      "reason": "Layer and moment notes execute through the board API with before-after edits, exact undo, and open failure reasons",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

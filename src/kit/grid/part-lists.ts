@@ -7,7 +7,7 @@ import { opsNumber, policiesDir, withOpsValues } from '../ops-values/reader.js';
 import type { Chunk } from './captain-live.js';
 import { parseEnvelope, type WorkEnvelope } from './envelope.js';
 import { takeSlot } from './ask-reader.js';
-import { lockedHash, type LockedCell, type LockedPart } from './green-measure.js';
+import { lockedHash, partsStay, selectLocked, type LockedCell, type LockedPart } from './green-measure.js';
 export const PART_LIST_PATH = 'src/ux-sim/part-lists-proposal.json';
 export const partListText = `Split each row of this contract into its PARTS. The list is fixed before the test scene is written: the scene must measure every "promise" part, and later a machine takes the product lines of each part out alone and the scene must turn red. So nothing the row promises may be missing, and nothing may be added that the row does not say.
 - Every separate outcome, every named case, and every named number that is a rule of the product, is its own part. Words like all, each, every, any, 모든, 각각, 하나라도: one part that says «every member of <the exact set>», with the set written out or the product list named.
@@ -18,12 +18,19 @@ export const partListText = `Split each row of this contract into its PARTS. The
 - A boundary or an opposite case is a part only when the row names it, or when the promise is empty without it (a refusal needs one case that is let through; a limit needs one value on each side).
 - "event": what is injected at the shipped entry point, exact input. "expect": the exact outcome, with values and counts, that tells it apart from: the old behaviour, always the new behaviour, nothing at all, only one of several.
 - Two parts that one product line serves in the same way are one part.
+- A cell with "have" already has a list, and "have.why" says what it left out. Give every part of "have.parts" back word for word, then add what is missing.
 Run nothing.`;
 export const partCheckText = `Below are contract rows and, for each, a list of parts made by somebody else. Look for only two faults. "missing": the row says something that the product must do and no part of kind promise covers it, or a promise was put under incident, live or not-product. "extra": a promise part that the row neither says nor needs. Be strict about missing. One fault makes the line below a «no»: name the contract row, "missing" or "extra", and what it is.`;
-type Asked = { cell: string; rows: [string, string][] };
+type Asked = { cell: string; rows: [string, string][]; /** the sealed list to add to, and what it left out */ have?: { seal: string; why: string; parts: LockedPart[] } };
 type Answer = { cell: string; parts: LockedPart[] };
 type Accepted = Asked & { parts: LockedPart[] };
 const marker = '\nCELLS\n';
+
+/** Ask for the parts a sealed list left out. The seal stays: what comes back can only add to it. */
+export function askToGrow(list: readonly LockedCell[], cell: string, rows: [string, string][], why: string): Asked {
+  const now = selectLocked(list, { [cell]: rows }).get(cell); if (!now || !why.trim()) throw new Error(now ? 'why the list must grow is not said' : `${cell} has no list for these rows`);
+  return { cell, rows, have: { seal: now.sha256, why, parts: now.parts } };
+}
 
 export function makePartListChunk(input: { batch: string; captain: string; base: string; places: number; cells: Asked[]; size: number }): Chunk {
   if (!Number.isSafeInteger(input.size) || input.size < 1 || !Number.isSafeInteger(input.places) || input.places < 1) throw new Error('invalid piece size or places');
@@ -41,6 +48,9 @@ export function makePartListChunk(input: { batch: string; captain: string; base:
   }
   return { batch: input.batch, captain: input.captain, base: input.base, places: input.places, tries, envelopes };
 }
+
+/** The cells a part-list envelope asks for. */
+export const listCells = (text: string): string[] => (JSON.parse(text.split(marker)[1]!.split('\n')[0]!) as Asked[]).map(c => c.cell);
 
 export function partListErrors(asked: readonly Asked[], answer: unknown): string[] {
   const errors: string[] = [], input = answer && typeof answer === 'object' && !Array.isArray(answer) ? answer as { cells?: unknown } : {};
@@ -65,6 +75,8 @@ export function partListErrors(asked: readonly Asked[], answer: unknown): string
       if (p.kind === 'promise' && !(p.event.trim() && p.expect.trim())) errors.push(`promise without event or expectation ${name} ${p.row} ${p.part}`);
     }
     for (const [row] of spec.rows) if (!covered.has(row)) errors.push(`missing row ${name} ${row}`);
+    if (spec.have && !errors.length && !partsStay(spec.have.parts, c.parts as LockedPart[])) errors.push(`a part of the sealed list is gone or changed ${name}`);
+    else if (spec.have && !errors.length && c.parts.length <= spec.have.parts.length) errors.push(`nothing was added ${name}: ${spec.have.why}`);
   }
   for (const cell of asked) if (!seen.has(cell.cell)) errors.push(`missing cell ${cell.cell}`);
   return errors;
@@ -94,8 +106,9 @@ export function lockPartLists(file: string, accepted: readonly Accepted[], meta:
     for (const row of existing) if (lockedHash(row) !== row.sha256) throw new Error(`locked hash mismatch ${row.cell}`);
     const added: string[] = [];
     for (const cell of accepted) {
-      if (existing.some(r => r.cell === cell.cell && JSON.stringify(r.rows) === JSON.stringify(cell.rows))) continue;
-      const row: LockedCell = { ...cell, written_by: meta.writtenBy, second_reader: meta.secondReader, at: meta.now.toISOString(), sha256: '' }; row.sha256 = lockedHash(row);
+      const was = selectLocked(existing, { [cell.cell]: cell.rows }).get(cell.cell);
+      if (was?.sha256 !== cell.have?.seal) { if (!was) throw new Error(`${cell.cell} has no list to add to`); continue; }   // sealed already, or somebody added first
+      const row: LockedCell = { cell: cell.cell, rows: cell.rows, parts: cell.parts, ...(cell.have ? { grows: cell.have.seal, why: cell.have.why } : {}), written_by: meta.writtenBy, second_reader: meta.secondReader, at: meta.now.toISOString(), sha256: '' }; row.sha256 = lockedHash(row);
       appendFileSync(file, `${JSON.stringify(row)}\n`); existing.push(row); added.push(row.cell);
     }
     return added;

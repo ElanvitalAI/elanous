@@ -16,6 +16,7 @@ import { bindRecipeBridge } from '../tool-runtime/desktop-browser-runtimes.js';
 type Step = { verb: 'click' | 'type'; target: string };
 export type Revision = {
   schema: 'recipe@1'; kind: 'web'; name: string; source: 'person'; origin: string;
+  captureManifest?: unknown;
   revision: number; steps: Step[]; diff?: { step: number; before: Step; after: Step };
 };
 export interface DemoDeps {
@@ -25,6 +26,8 @@ export interface DemoDeps {
   shareFetch?: (request: Request) => Promise<Response>;
   fleetHosts?: () => Promise<readonly string[]> | readonly string[];
   sendHost?: (host: string, tool: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /** Scoped bridge for isolated harnesses; production uses the selected desktop bridge. */
+  bindBridge?: () => (tool: import('../tool-runtime/desktop-browser-catalog.js').DesktopBrowserToolName, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -55,9 +58,14 @@ async function executeRecipeRow(
   onStep: () => void,
   contextLabel: string,
   companionTab?: string,
+  receiptContext?: { runId: string; actorId: string },
 ) {
   for (const [i, step] of steps.entries()) {
-    const args = { selector: `[data-el="${step.target}"]`, recipeOrigin: origin };
+    const args = {
+      selector: `[data-el="${step.target}"]`,
+      recipeOrigin: origin,
+      ...(receiptContext ?? {}),
+    };
     const result = step.verb === 'click' ? await send('desktop_browser_click', args)
       : await send('desktop_browser_type', { ...args, text: row[step.target], clear: true });
     const detail = typeof result.error === 'string' && result.error ? result.error : null;
@@ -78,7 +86,8 @@ export async function browserDemo(action: string, name: string, options: { insta
   check(!options.fleet || (action === 'repeat' && options.sheet), '--fleet is only available for repeat --sheet.');
   check(!options.fleet || (options.instance === undefined && options.companionTab === undefined),
     '--fleet cannot be combined with --instance or --companion-tab.');
-  const dir = join(deps?.root ?? getElanousConfigDir(), 'recipes', 'web');
+  const recipeRoot = deps?.root ?? getElanousConfigDir();
+  const dir = join(recipeRoot, 'recipes', 'web');
   const path = join(dir, name + '.json');
   const previous = existsSync(path) ? readFileSync(path, 'utf8') : null;
   const history: { body: Revision; sig: string }[] = previous === null ? [] : JSON.parse(previous);
@@ -92,7 +101,7 @@ export async function browserDemo(action: string, name: string, options: { insta
   if (action === 'share' || action === 'import') {
     const { exchangeRecipe } = await import('../rtcu/recipe-share-org.js');
     check(action === 'share' ? base : previous === null, 'Share an existing recipe or import under an unused name.');
-    const result = await exchangeRecipe(action, name, options, base, deps?.root ?? getElanousConfigDir(), deps?.shareFetch);
+    const result = await exchangeRecipe(action, name, options, base, recipeRoot, deps?.shareFetch);
     if (result.body) {
       const body = result.body;
       mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -149,7 +158,10 @@ export async function browserDemo(action: string, name: string, options: { insta
           check(state.ok && state.webDemoSupported && webOrigin(state.url) === base.origin && !state.loading &&
             (state.readiness as { ready?: boolean } | undefined)?.ready !== false,
             `Host ${host} is not ready for ${base.origin} at row ${index + 1}.`);
-          await executeRecipeRow(base.steps, base.origin, rows[index]!, send, () => { receipt.completed++; }, `row ${index + 1} on ${host}`);
+          await executeRecipeRow(base.steps, base.origin, rows[index]!, send, () => { receipt.completed++; }, `row ${index + 1} on ${host}`, undefined, {
+            runId: receipt.runId,
+            actorId: `recipe:${name}`,
+          });
           receipt.status = 'ok';
         } catch {
           break;
@@ -175,7 +187,7 @@ export async function browserDemo(action: string, name: string, options: { insta
 
   check(options.companionTab === undefined || (action === 'repeat' && options.instance === undefined),
     'Use --companion-tab only for repeat, without --instance.');
-  const send = options.companionTab === undefined ? bindRecipeBridge(options.instance)
+  const send = options.companionTab === undefined ? (deps?.bindBridge?.() ?? bindRecipeBridge(options.instance))
     : bindCompanionRecipe(Number(options.companionTab));
   const state = await send('desktop_browser_state', { webDemo: true, ...(base ? { origin: base.origin } : {}) });
   if ((state.readiness as { ready?: boolean } | undefined)?.ready === false) {
@@ -197,7 +209,10 @@ export async function browserDemo(action: string, name: string, options: { insta
     for (const [index, row] of rows.entries()) {
       const receipt = { runId: `${batchId}:${index + 1}`, row: index + 1, revision: base.revision, completed: 0, status: 'failed' };
       try {
-        await executeRecipeRow(base.steps, origin, row, send, () => { receipt.completed++; }, `row ${index + 1}`, options.companionTab);
+        await executeRecipeRow(base.steps, origin, row, send, () => { receipt.completed++; }, `row ${index + 1}`, options.companionTab, {
+          runId: receipt.runId,
+          actorId: `recipe:${name}`,
+        });
         receipt.status = 'ok';
       } finally {
         // Never persist cell values. A failed row is recorded and later rows are not attempted.
@@ -229,7 +244,7 @@ export async function browserDemo(action: string, name: string, options: { insta
     check((verb === 'click' || verb === 'type') && typeof target === 'string' && /^[A-Za-z][\w.-]*$/.test(target), 'Invalid target.');
     return { verb, target };
   });
-  const body: Revision = { schema: 'recipe@1', kind: 'web', name, source: 'person', origin, revision: history.length + 1, steps };
+  const body: Revision = { captureManifest: end.captureManifest, schema: 'recipe@1', kind: 'web', name, source: 'person', origin, revision: history.length + 1, steps };
   if (base && action === 'correct') {
     // Without a step hint, compare the person's complete trace with the signed revision.
     if (options.step === undefined) {

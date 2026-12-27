@@ -1,5 +1,10 @@
-graph_id: host-readiness
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: host-readiness
+  version: 1.0.0
+  layer: flow
+  purpose: Host readiness (new / returning hosts → probe → verdict · placement gate)
+cap: L3
 # HOST-READINESS-GATE (0.4.20 P0 · 대표 12-19 06:0x «스팟 이미지 같은 건 수호자 책임 · 신병(새 호스트) 준비가 제대로 되어 있는지 절차가 별도로»).
 # 12-18 밤: node 없는 스팟 8대가 pregate 풀에 들어가 가짜 RED 19 PR. 정책 = graphs/policies/host-readiness.yaml.
 # Every 5 min on the HQ: each active non-HQ worker host (registry ⊕ spot rows) is probed over one ssh with the pregate PATH
@@ -9,7 +14,7 @@ version: 1
 # The admission gate (resource-facts eligibility) admits only verdict ready into pregate · tsc shards · test-run · hand placement.
 # Node kinds: code (agent · cmd) = sweep · judge = verify · autopsy = a failed run's class ⊕ lesson. No shadow mode.
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Host readiness (new / returning hosts → probe → verdict · placement gate)
   root: 수호자
@@ -26,15 +31,15 @@ loop:
   failure:
     goal_deadline_min: 10
     max_attempts: 1
-    backoff_sec: [60]
-entry_node: sweep
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: sweep
+terminal: [ done, failed ]
 nodes:
-  - { node_id: sweep, kind: agent, recipe: 'cmd:host-readiness-sweep', max_visits: 1 }
-  - { node_id: verify, kind: judge, recipe: 'cmd:host-readiness-verify', max_visits: 1 }
-  - { node_id: autopsy, kind: agent, recipe: 'cmd:host-readiness-autopsy', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: sweep, type: agent, recipe: 'cmd:host-readiness-sweep', max_visits: 1 }
+  - { id: verify, type: judge, recipe: 'cmd:host-readiness-verify', max_visits: 1 }
+  - { id: autopsy, type: agent, recipe: 'cmd:host-readiness-autopsy', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: sweep, on: outcome, map: { ok: verify, fail: verify, error: autopsy } }
   - { from: verify, on: outcome, map: { ok: done, fail: autopsy, error: autopsy } }

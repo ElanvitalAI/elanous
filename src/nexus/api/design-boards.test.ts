@@ -32,6 +32,58 @@ const call = (method: string, path: string, deps: Partial<DesignBoardsRouteDeps>
   }), path, deps);
 
 describe('/v1/design/boards', () => {
+  test('finds only confirmed guide versions for the requested use', async () => {
+    const deps = { ...projectDeps(), authenticateGuideMember: async () => 'member-1' };
+    const post = async (body: object) => call('POST', DESIGN_BOARDS_PATH, deps, body);
+    const create = async (use: string, text: string) => {
+      const response = await post({ action: 'save-style-guide', use, text });
+      const { hash } = await response.json() as { hash: string };
+      return { use, hash };
+    };
+    const newsletter = await create('newsletter', 'Use a bright coral border.');
+    await create('newsletter', 'Unconfirmed purple.');
+    const poster = await create('poster', 'Use a blue border.');
+    expect((await post({ action: 'confirm-style-guide', ...newsletter })).status).toBe(200);
+    expect((await post({ action: 'confirm-style-guide', ...poster })).status).toBe(200);
+    const found = await post({ action: 'list-style-guides', use: 'newsletter' });
+    expect(found.status).toBe(200);
+    expect(await found.json()).toEqual({ ok: true, guides: [{ hash: '960f96df247cad89f693cf20c1fd602449f4b060ddc263b3a0ea86a9a5da3fec', text: 'Use a bright coral border.' }] });
+    expect(await (await post({ action: 'list-style-guides', use: 'other' })).json()).toEqual({ ok: true, guides: [] });
+    expect((await post({ action: 'list-style-guides', use: '../other' })).status).toBe(400);
+    const marker = join(deps.resolveRepository!().repoRoot!, '.elanous', 'design', 'style-guides', `newsletter.${newsletter.hash}.human-confirmed`);
+    writeFileSync(marker, '{broken');
+    const broken = await post({ action: 'list-style-guides', use: 'newsletter' });
+    expect(broken.status).toBe(400);
+    expect(await broken.json()).toEqual({ ok: false, reason: 'guide-unavailable' });
+    expect((await post({ action: 'list-style-guides', use: 'poster' })).status).toBe(200);
+  });
+  test('style guide confirmation requires a signed-in member and preserves the reviewed version', async () => {
+    const deps = projectDeps();
+    const draft = await call('POST', DESIGN_BOARDS_PATH, deps, { action: 'save-style-guide', use: 'newsletter', text: 'Use a bright coral border.' });
+    const { hash } = await draft.json() as { hash: string };
+    const ref = { use: 'newsletter', hash };
+    const unauthenticated = await call('POST', DESIGN_BOARDS_PATH, deps, { action: 'confirm-style-guide', ...ref });
+    expect(unauthenticated.status).toBe(401);
+    expect(await unauthenticated.json()).toEqual({ ok: false, reason: 'member-connection-required' });
+    const reviewed = await call('POST', DESIGN_BOARDS_PATH, deps, { action: 'read-style-guide', ...ref });
+    expect(await reviewed.json()).toEqual({ ok: true, text: 'Use a bright coral border.' });
+    const authorized = { ...deps, authenticateGuideMember: async () => 'member-1' };
+    expect((await call('POST', DESIGN_BOARDS_PATH, authorized, { action: 'confirm-style-guide', ...ref })).status).toBe(200);
+    const marker = join(deps.resolveRepository!().repoRoot!, '.elanous', 'design', 'style-guides', `newsletter.${hash}.human-confirmed`);
+    expect(JSON.parse(readFileSync(marker, 'utf8'))).toEqual({ use: 'newsletter', hash, memberId: 'member-1' });
+  });
+  test('space-scoped orders reject a request without a member session', async () => {
+    const deps = { ...projectDeps(), person: 'person-1' };
+    await call('POST', DESIGN_BOARDS_PATH, deps, { id: 'space-board', title: 'Space board' });
+    const path = `${DESIGN_BOARDS_PATH}/space-board`;
+    const req = new Request(`http://x${path}?space=another-space`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'design-order-list' }),
+    });
+    const response = await handleDesignBoards(req, path, deps);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ ok: false, reason: 'not-found' });
+  });
   test('run-scoped PUT records the previous board and detects subsequent edits', async () => {
     const deps = projectDeps();
     const project = deps.resolveRepository!().repoRoot!;
@@ -102,6 +154,7 @@ describe('/v1/design/boards', () => {
     const created = (await a.json()) as { board: { id: string; projectId: string; activeDevice: string } };
     expect(created.board.id).toBe('board-t1');
     expect(created.board.activeDevice).toBe('web');
+    expect((created.board as unknown as { themeTokens: Record<string, string> }).themeTokens['--accent']).toBeTruthy();
     expect(created.board.projectId).toBe(basename(deps.resolveRepository!().repoRoot!));
     const b = await call('POST', DESIGN_BOARDS_PATH, deps, { id: 'checkout', title: 'Checkout', activeDevice: 'mobile' });
     expect(b.status).toBe(201);

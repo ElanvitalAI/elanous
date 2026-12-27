@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: RECEIPT-SAYS-TYPES-AFTER-LANDING
+    module: src/ux-sim/sim-world/judge/RECEIPT-SAYS-TYPES-AFTER-LANDING.ts

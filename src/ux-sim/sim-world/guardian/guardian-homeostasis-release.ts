@@ -110,12 +110,12 @@ export const runHomeostasisReleaseProof: SimWorldScenario['run'] = async (ctx) =
     ['release rows retained', releaseRows(), ['sim-gate-d:disk:300 GB free:true', 'sim-gate-a:load:load/cores 0.30:true', 'sim-gate-b:disk:300 GB free:true']],
     ['release rows survive a third tick', (tick(), releaseRows().length), 3],
   ];
+  const failures: string[] = [];
   for (const [check, actual, expected] of checks) {
     ctx.recorder.event('guardian.hold-release-check', { check, actual, expected });
-    if (JSON.stringify(actual) !== JSON.stringify(expected))
-      return { ok: false, diff: `${check}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}` };
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) failures.push(`${check}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
   }
-  return { ok: true };
+  return failures.length ? { ok: false, diff: failures.join('\u2028') } : { ok: true };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

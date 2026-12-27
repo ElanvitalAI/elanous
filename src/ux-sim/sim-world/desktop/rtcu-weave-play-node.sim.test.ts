@@ -12,7 +12,8 @@ test('RTCU-WEAVE-PLAY-NODE replays both actions and refuses live or tampered inp
   try {
     const result = await simWorldScenarios[0]!.run({
       world: 'desktop', scenarioId: 'RTCU-WEAVE-PLAY-NODE', engine: 'legacy', seed: 1,
-      universeRoot: root, random: () => 0, device: () => { throw new Error('Unexpected device'); }, recorder,
+      universeRoot: root, random: () => 0, device: () => { throw new Error('Unexpected device'); },
+      readProduct: () => { throw new Error('Unexpected product read'); }, recorder,
     });
     expect(result).toEqual({ ok: true });
     expect(events.get('weave.play.result-widget')).toMatchObject({

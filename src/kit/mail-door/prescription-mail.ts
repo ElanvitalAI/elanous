@@ -19,9 +19,37 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import type { MessageEnvelope } from '../../msg/msg-store.js';
+import type { MessageEnvelope, MsgStore } from '../../msg/msg-store.js';
+import type { DspDeps } from '../../loop-agent/bodies/hand-steward.js';
 
 export const PRESCRIPTION_MAIL_POLICY = join(resolve(import.meta.dir, '../../..'), 'graphs', 'policies', 'prescription-mail.yaml');
+/** Read and settle the DSP's assignment alerts without advancing its mailbox cursor. */
+export function overdueAssignDoors(open: () => MsgStore): Required<Pick<DspDeps, 'readOverdueAssigns' | 'ackOverdueAssign' | 'assignAnswered'>> {
+  const box = 'DSP';
+  const on = <T>(f: (store: MsgStore) => T): T => { const store = open(); try { return f(store); } finally { store.close(); } };
+  const answered = (store: MsgStore, id: number): boolean => !!store.db.query(`SELECT 1 FROM msg_messages r JOIN msg_messages m ON m.id = r.reply_to WHERE m.id = ? AND r.sender = m.recipient
+    AND (r.recipient = m.sender OR instr(COALESCE(r.refs_json, ''), '"forwarded-from:' || m.sender || '"') > 0) LIMIT 1`).get(id);
+  return {
+    assignAnswered: id => on(store => answered(store, id)),
+    ackOverdueAssign: id => { try { on(store => store.recordReceipt({ messageId: id, recipient: box, state: 'seen', source: 'loop-agent', reason: 'every assignment in it is settled' })); } catch { /* unread: judged again next tick */ } },
+    readOverdueAssigns() {
+      try {
+        return on(store => {
+          const PAGE = 1000, unread: ReturnType<MsgStore['list']> = []; // largest page the store gives
+          for (let page = store.list(box, 0, PAGE); ; page = store.list(box, page.at(-1)!.id, PAGE)) { unread.push(...page); if (page.length < PAGE) break; }
+          return unread.filter(m => m.from.toUpperCase() === 'COS' && (m.refs ?? []).includes('cos:unanswered:assign'))
+          .flatMap(alert => (alert.refs ?? []).filter(r => r.startsWith('msg:')).flatMap(ref => {
+            const msgId = Number(ref.slice(4)), orig = Number.isSafeInteger(msgId) ? store.getMessage(msgId) : null;
+            const cell = orig?.refs?.find(r => r.startsWith('cell:'))?.slice(5);
+            // An unreadable reference is unknown, not settled: retain the alert for a later tick.
+            return [{ cell: cell ?? '', seat: orig?.to.toUpperCase() ?? '', msgId, alertId: alert.id, answered: orig ? answered(store, msgId) : false }];
+          }));
+        });
+      } catch { return []; }
+    },
+  };
+}
+
 export const FANOUT_BY_REF = 'fanout-by:';
 export const UNANSWERED_REF = 'cos:unanswered';
 
@@ -116,22 +144,55 @@ export function requestDuty(input: RequestDutyInput, policy: PrescriptionMailPol
 
 // ── ② «미회신» rows (COS tick) ───────────────────────────────────────────────────────────────────────────────────
 
-export interface OverdueAsk { readonly id: number; readonly from: string; readonly to: string; readonly deadlineAt: string; readonly createdAt: string; readonly body: string; readonly kind?: string; readonly refs?: readonly string[] }
-export interface UnansweredRow { readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string; readonly ids?: readonly number[]; readonly foldedHands?: readonly string[]; readonly suppressedIds?: readonly number[] }
+export interface OverdueAsk { readonly id: number; readonly from: string; readonly to: string; readonly deadlineAt: string; readonly createdAt: string; readonly body: string; readonly kind?: string; readonly refs?: readonly string[]; readonly ackFailed?: boolean }
+export interface UnansweredReassignment {
+  readonly from: string;
+  readonly to: string;
+  readonly via: 'self' | 'deputy' | 'up' | 'succession' | 'proxy';
+  readonly path: readonly string[];
+  readonly why: string | null;
+  readonly proxy?: true;
+}
+export interface UnansweredRow {
+  readonly to: string;
+  readonly key: string;
+  readonly refs: string[];
+  readonly body: string;
+  readonly ids?: readonly number[];
+  readonly foldedHands?: readonly string[];
+  readonly reassigned?: UnansweredReassignment;
+}
+export interface UnansweredOwnerBodyResolver {
+  verdict(address: string): 'acting' | 'observe-only' | 'silent' | 'no-body';
+  ackFailed?(ask: OverdueAsk): boolean;
+  resolveAlternate(address: string, exclude: readonly string[]): {
+    readonly resolved_body: string;
+    readonly via: 'self' | 'deputy' | 'up' | 'succession' | 'proxy';
+    readonly path: readonly string[];
+    readonly why: string | null;
+    readonly proxy?: true;
+  };
+}
 
 const flat = (s: string, n: number): string => { const f = s.replace(/\s+/gu, ' ').trim(); return f.length <= n ? f : `${f.slice(0, n - 1)}…`; };
 const isSeatAssignAsk = (a: OverdueAsk): boolean => a.kind === 'assign' && a.body.startsWith('[SEAT-ASSIGN]');
 const cellRefOf = (refs?: readonly string[]): string | undefined => refs?.find(r => r.startsWith('cell:'))?.slice(5);
+const defaultAckFailed = (a: OverdueAsk): boolean => Boolean(
+  a.ackFailed
+  || /^HAND-CC/iu.test(up(a.to))
+  || a.refs?.some(r => r.startsWith('ack-failed') || r.startsWith('readback:bounce')),
+);
 
 /** Pure: overdue asks → one «미회신» row each (idempotent key per ask) for `overdue.notify`, capped per tick.
- *  SEAT-ASSIGN-ALERTS-TO-ASSIGNER: SEAT-ASSIGN asks route to their real assigner (`a.from`) and fold per assigner ⊕ per (assigner, hand) within `assignFoldWindowMin`. */
-export function unansweredRows(asks: readonly OverdueAsk[], policy: PrescriptionMailPolicy, actor: string, now: Date, handFoldedAt?: ReadonlyMap<string, number>): UnansweredRow[] {
+ *  SEAT-ASSIGN-ALERTS-TO-ASSIGNER: SEAT-ASSIGN asks route to their real assigner (`a.from`) and fold per assigner ⊕ per (assigner, hand) within `assignFoldWindowMin`.
+ *  COS-NOREPLY-ECHO-TO-SENDER: when `resolver` is supplied and the recipient is unavailable (`observe-only` · `silent` · `no-body`) or ack failed (`HAND-CC`),
+ *  reassign to an alternate acting owner (excluding sender and actor) rather than echoing the alert back to the sender (`OP`). */
+export function unansweredRows(asks: readonly OverdueAsk[], policy: PrescriptionMailPolicy, actor: string, now: Date, handFoldedAt?: ReadonlyMap<string, number>, resolver?: UnansweredOwnerBodyResolver): UnansweredRow[] {
   const assignAsks = asks.filter(isSeatAssignAsk);
   const otherAsks = asks.filter(a => !isSeatAssignAsk(a));
   const out: UnansweredRow[] = [];
   const foldMin = policy.overdue.assignFoldWindowMin ?? policy.requestDuty.defaultDeadlineMin;
   const foldMs = foldMin * 60_000;
-  const bucket = Math.floor(now.getTime() / foldMs);
 
   const byAssigner = new Map<string, OverdueAsk[]>();
   for (const a of assignAsks) {
@@ -140,11 +201,9 @@ export function unansweredRows(asks: readonly OverdueAsk[], policy: Prescription
   }
   for (const [assigner, group] of byAssigner) {
     const active: OverdueAsk[] = [];
-    const suppressedIds: number[] = [];
     for (const a of group) {
       const last = handFoldedAt?.get(`${assigner}:${up(a.to)}`);
-      if (last !== undefined && now.getTime() - last < foldMs) suppressedIds.push(a.id);
-      else active.push(a);
+      if (last === undefined || now.getTime() - last >= foldMs) active.push(a);
     }
     if (!active.length) continue;
     const ids = active.map(a => a.id);
@@ -157,23 +216,57 @@ export function unansweredRows(asks: readonly OverdueAsk[], policy: Prescription
     });
     out.push({
       to: assigner,
-      key: `cos:unanswered:assign:${assigner}:${bucket}:${[...ids].sort((a, b) => a - b).join(',')}`,
+      key: `cos:unanswered:assign:${assigner}:${[...ids].sort((a, b) => a - b).join(',')}`,
       refs: [UNANSWERED_REF, 'cos:unanswered:assign', ...ids.map(id => `msg:${id}`), ...hands.map(h => `owner:${h}`), ...cells.map(c => `cell:${c}`)],
       body: `[${up(actor)} · 미회신] 배정 ${active.length}건 미회신(기한 지남) → ${assigner} · ${parts.join(' · ')} · 원문: eln msg list --thread ${active[0]!.id}`,
-      ids: [...ids, ...suppressedIds],
+      ids,
       foldedHands: hands.map(h => `${assigner}:${h}`),
     });
   }
 
   for (const a of otherAsks) {
     const lateMin = Math.max(0, Math.round((now.getTime() - Date.parse(a.deadlineAt)) / 60_000));
+    if (resolver) {
+      const verdict = resolver.verdict(a.to);
+      const ackFail = resolver.ackFailed ? resolver.ackFailed(a) : defaultAckFailed(a);
+      if (verdict !== 'acting' || ackFail) {
+        const alt = resolver.resolveAlternate(a.to, [a.from, actor, a.to, 'CROWN']);
+        const target = alt.resolved_body;
+        if (up(target) !== up(a.from)) {
+          const reason = ackFail ? 'ack-failed' : verdict;
+          out.push({
+            to: target,
+            key: `cos:unanswered:reassign:${a.id}:${target}`,
+            refs: [
+              UNANSWERED_REF,
+              'cos:unanswered:reassign',
+              `msg:${a.id}`,
+              `owner:${up(a.to)}`,
+              `resolved:${target}`,
+              ...(alt.proxy ? ['owner-body:proxy'] : []),
+            ],
+            ids: [a.id],
+            reassigned: {
+              from: up(a.to),
+              to: target,
+              via: alt.via,
+              path: alt.path,
+              why: alt.why,
+              ...(alt.proxy ? { proxy: true as const } : {}),
+            },
+            body: `[${up(actor)} · 미회신 재배정] #${a.id} ${up(a.from)} → ${up(a.to)} (${reason}) · 대체 주인 ${target} (${alt.via}) · 기한 ${a.deadlineAt.slice(11, 16)}Z 지남(${lateMin}분) — ${flat(a.body, 140)} · 원문: eln msg list --thread ${a.id}`,
+          });
+          continue;
+        }
+      }
+    }
     out.push({ to: policy.overdue.notify, key: `cos:unanswered:${a.id}`, refs: [UNANSWERED_REF, `msg:${a.id}`, `owner:${up(a.to)}`], ids: [a.id],
       body: `[${up(actor)} · 미회신] #${a.id} ${up(a.from)} → ${up(a.to)} · 기한 ${a.deadlineAt.slice(11, 16)}Z 지남(${lateMin}분) · 답 0 · 완료 영수 0 — ${flat(a.body, 160)} · 원문: eln msg list --thread ${a.id}` });
   }
   return out.slice(0, policy.overdue.rowsPerTickMax);
 }
 
-/** Pure: ids of SEAT-ASSIGN asks suppressed by an active 30m per-(assigner, hand) fold window. */
+/** Pure: ids waiting for their per-(assigner, hand) fold window to expire. */
 export function suppressedAssignIds(asks: readonly OverdueAsk[], policy: PrescriptionMailPolicy, now: Date, handFoldedAt?: ReadonlyMap<string, number>): number[] {
   if (!handFoldedAt?.size) return [];
   const foldMs = (policy.overdue.assignFoldWindowMin ?? policy.requestDuty.defaultDeadlineMin) * 60_000;
@@ -196,15 +289,16 @@ export function suppressedAssignIds(asks: readonly OverdueAsk[], policy: Prescri
 export function overdueAsks(db: { query(sql: string): { all(...a: unknown[]): unknown[]; get(...a: unknown[]): unknown } }, policy: PrescriptionMailPolicy, now: Date, exclude: ReadonlySet<number> = new Set()): OverdueAsk[] {
   const senders = policy.overdue.watchSenders;
   const senderFilter = senders.length ? `(m.sender IN (${senders.map(() => '?').join(',')}) OR (m.kind = 'assign' AND m.body LIKE '[SEAT-ASSIGN]%'))` : `(m.kind = 'assign' AND m.body LIKE '[SEAT-ASSIGN]%')`;
-  const rows = db.query(`SELECT m.id AS id, m.sender AS sender, m.recipient AS recipient, m.deadline_at AS deadline_at, m.created_at AS created_at, m.body AS body, m.kind AS kind, m.refs_json AS refs_json
+  const rows = db.query(`SELECT m.id AS id, m.sender AS sender, m.recipient AS recipient, m.deadline_at AS deadline_at, m.created_at AS created_at, m.body AS body, m.kind AS kind, m.refs_json AS refs_json,
+    EXISTS (SELECT 1 FROM msg_receipts r2 WHERE r2.message_id = m.id AND r2.state IN ('rejected', 'expired')) AS ack_failed
     FROM msg_messages m WHERE ${senderFilter} AND (m.needs_ack = 1 OR m.kind = 'request' OR m.intent = 'request') AND m.deadline_at IS NOT NULL
       AND m.deadline_at < ? AND m.deadline_at >= ? AND m.recipient <> m.sender
       AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender = m.recipient
         AND (r.recipient = m.sender OR instr(COALESCE(r.refs_json, ''), '"forwarded-from:' || m.sender || '"') > 0))
     ORDER BY m.id ASC LIMIT ?`)
-    .all(...senders, now.toISOString(), new Date(now.getTime() - policy.overdue.lookbackH * 3_600_000).toISOString(), policy.overdue.rowsPerTickMax + exclude.size) as Array<{ id: number; sender: string; recipient: string; deadline_at: string; created_at: string; body: string; kind: string; refs_json: string | null }>;
+    .all(...senders, now.toISOString(), new Date(now.getTime() - policy.overdue.lookbackH * 3_600_000).toISOString(), policy.overdue.rowsPerTickMax + exclude.size) as Array<{ id: number; sender: string; recipient: string; deadline_at: string; created_at: string; body: string; kind: string; refs_json: string | null; ack_failed?: number }>;
   const parseRefs = (raw: string | null): string[] => { try { const v = JSON.parse(raw ?? '[]'); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; } };
-  return rows.filter(r => !exclude.has(r.id)).map(r => ({ id: r.id, from: r.sender, to: r.recipient, deadlineAt: r.deadline_at, createdAt: r.created_at, body: r.body, kind: r.kind, refs: parseRefs(r.refs_json) }));
+  return rows.filter(r => !exclude.has(r.id)).map(r => ({ id: r.id, from: r.sender, to: r.recipient, deadlineAt: r.deadline_at, createdAt: r.created_at, body: r.body, kind: r.kind, refs: parseRefs(r.refs_json), ...(r.ack_failed ? { ackFailed: true } : {}) }));
 }
 
 // ── ③ fan-out (COS door) ─────────────────────────────────────────────────────────────────────────────────────────
@@ -272,4 +366,33 @@ export function liveKnownAddresses(): Set<string> {
     const map = loadLiaisonMap();
     return new Set(map ? [...map.actors.keys()].map(up) : []);
   } catch { return new Set(); }
+}
+
+/** Build an unanswered-alert owner-body resolver from `OwnerBodyFacts` + `OwnerBodyPolicy`.
+ *  Pool hands (`HAND-*`) without an explicit liaison-map parent walk up to `DSP`. */
+export function ownerBodyResolverFrom(
+  facts: import('../owner-body/index.js').OwnerBodyFacts,
+  ownerBodyPolicy: Pick<import('../owner-body/index.js').OwnerBodyPolicy, 'seatsWithoutBody' | 'proxy'>,
+  ackFailed: (ask: OverdueAsk) => boolean = defaultAckFailed,
+): UnansweredOwnerBodyResolver {
+  const ob = require('../owner-body/index.js') as typeof import('../owner-body/index.js');
+  const wrapped: import('../owner-body/index.js').OwnerBodyFacts = {
+    ...facts,
+    up: a => facts.up(a) ?? (/^HAND-/iu.test(up(a)) ? 'DSP' : null),
+  };
+  return {
+    verdict: a => ob.bodyVerdictOf(a, wrapped, ownerBodyPolicy).verdict,
+    ackFailed,
+    resolveAlternate: (a, exclude) => ob.resolveOwnerBody(a, wrapped, ownerBodyPolicy, { exclude }),
+  };
+}
+
+/** Live owner-body resolver for `unansweredRows` (returns null if owner-body policy is unavailable). */
+export function liveUnansweredOwnerBodyResolver(stateRoot: string, now: Date): UnansweredOwnerBodyResolver | null {
+  try {
+    const ob = require('../owner-body/index.js') as typeof import('../owner-body/index.js');
+    const ownerBodyPolicy = ob.loadOwnerBodyPolicy();
+    const facts = ob.liveOwnerBodyFacts(stateRoot, now, ownerBodyPolicy);
+    return ownerBodyResolverFrom(facts, ownerBodyPolicy);
+  } catch { return null; }
 }

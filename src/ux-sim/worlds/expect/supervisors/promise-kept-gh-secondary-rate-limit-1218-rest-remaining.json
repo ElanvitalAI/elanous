@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-GH-SECONDARY-RATE-LIMIT-1218-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Real governed-door replay proves local polling, GraphQL-only backoff, REST review reads, and explicit secondary global cooldown.",
+      "greenSince": "2026-12-25T11:16:06Z"
+    }
+  }
+}

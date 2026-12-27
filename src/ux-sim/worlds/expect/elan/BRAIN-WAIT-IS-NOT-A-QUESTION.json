@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/BRAIN-WAIT-IS-NOT-A-QUESTION": {
+      "expect": "green",
+      "reason": "A part of an organ that gets no brain waits ten minutes and asks again; it raises no decision card. A real failure is one card, however long its reason is, and the same open question is never a second card.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

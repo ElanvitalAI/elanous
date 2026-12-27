@@ -1,45 +1,45 @@
-graph_id: work-research-report-rehearsal
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: work-research-report-rehearsal
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 # TASK-HAND-GRAPH-RUN — `tasks hand --completion research-report` 가 이 조합을 실제 graph run(runGraph)으로 발사한다.
 launcher: graph-run
-entry_node: research
-terminal_nodes: [done, failed]
+entry: research
+terminal: [ done, failed ]
 # HETERO-M1-WORKGRAPH-RUNTIME: a child-harness body walking this graph is judged by these terminals (graphs/policies/worker-fleet.yaml work-graph).
 terminal_status: { done: done, failed: failed }
 nodes:
-  - node_id: research
-    kind: subgraph
-    recipe: none
+  - id: research
+    type: subgraph
     max_visits: 1
     call: verb-research@1
     budget: { inner_steps: 4 }
-    contract: { inputs: [ask], tools: omni-crawl-research-write-edit-denied, outputs: [result, evidence] }
-  - node_id: make-doc
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask ], tools: omni-crawl-research-write-edit-denied, outputs: [ result, evidence ] }
+  - id: make-doc
+    type: subgraph
     max_visits: 3
     call: verb-make-doc@1
     budget: { inner_steps: 16 }
-    contract: { inputs: [ask, context, prior], tools: worktree-write, outputs: [result, evidence] }
-  - node_id: verify
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: worktree-write, outputs: [ result, evidence ] }
+  - id: verify
+    type: subgraph
     max_visits: 3
     call: verb-verify@1
     # HETERO-M1-VERB-PLAIN-DIR: in a plain folder verify receives the maker's elanous/handoff@1 (sha256) — not a diff
-    input: { context: { handoff_in: '$make-doc.evidence.handoff', handoff_ref: '$make-doc.evidence.handoff_ref' } }
+    with: { context: { handoff_in: '$make-doc.evidence.handoff', handoff_ref: '$make-doc.evidence.handoff_ref' } }
     budget: { inner_steps: 16 }
-    contract: { inputs: [ask, context, prior], tools: read-and-run-tests, outputs: [result, evidence] }
-  - node_id: done
-    kind: gate
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: read-and-run-tests, outputs: [ result, evidence ] }
+  - id: done
+    type: gate
     max_visits: 1
-    contract: { inputs: [result, evidence], tools: none, outputs: [result, evidence] }
-  - node_id: failed
-    kind: gate
-    recipe: none
+    contract: { inputs: [ result, evidence ], tools: none, outputs: [ result, evidence ] }
+  - id: failed
+    type: gate
     max_visits: 1
-    contract: { inputs: [result, evidence], tools: none, outputs: [result, evidence] }
+    contract: { inputs: [ result, evidence ], tools: none, outputs: [ result, evidence ] }
 edges:
   - from: research
     on: outcome

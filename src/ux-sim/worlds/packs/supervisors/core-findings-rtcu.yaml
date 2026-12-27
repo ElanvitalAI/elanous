@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CORE-FINDINGS-RTCU
+    module: src/ux-sim/sim-world/supervisors/core-findings-rtcu.ts
+    packages: [apps/pwa]

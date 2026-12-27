@@ -6,9 +6,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { restartHQAfterInstall } from '../../cli/rail-ledger-cli.js';
 import { runGraph } from '../../graph-runner/runner.js';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { readTriggerDecl, triggerDeclSha } from '../../loops/trigger-registry.js';
 import { evaluatePredicate, type ConditionProbes } from '../../loops/trigger-conditions.js';
 import { opsWorkListing } from '../../loops/trigger-cli.js';
@@ -21,7 +21,7 @@ import { runRemoteCheck, type RemoteIo } from '../../land-graph/land-checks-remo
 
 const REPO = resolve(import.meta.dir, '../../..');
 const graph = (id: string) => join(REPO, 'graphs', 'ops', `${id}.yaml`);
-const docOf = (id: string) => parse(readFileSync(graph(id), 'utf8')) as Record<string, unknown>;
+const docOf = (id: string) => readGraphFile(graph(id)) as Record<string, unknown>;
 const policy = loadOpsWorkPolicy();
 const PAST_DAY = '2026-11-30';
 const TODAY = '2026-12-01';
@@ -91,7 +91,7 @@ test.each(['none', 'tsc', 'isolation'] as const)('direct land graph: capacity-se
   const r = await runGraph(graph('direct-land'), { quiet: true, input: { pr: '42400', title: 'sim', head }, deps: runDeps(u, w) });
   if (failure === 'none') {
     expect(r.status).toBe('done');
-    expect(r.path).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch', 'done']);
+    expect(r.path).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'shared-guard-reach', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'go', 'merge', 'post-fetch', 'done']);
     expect(events).toEqual(['probe@gcp4', 'tsc@gcp4', 'probe@gcp4', 'isolation@gcp4', 'merge@hq']);
   } else {
     expect(r.path).not.toContain('merge');
@@ -257,7 +257,7 @@ describe('E4 direct-land graph (merge = OP · CLAUDE-OP · CROWN · TRAIN-MANAGE
     const u = universe('OP'); const w = world({ 'batch-receipt': [{ rc: 3 }] });
     const run = await runGraph(graph('direct-land'), { quiet: true, input, deps: runDeps(u, w) });
     expect(run.status).toBe('done');
-    expect(w.calls.map(c => c.node)).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch']);
+    expect(w.calls.map(c => c.node)).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'shared-guard-reach', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'go', 'merge', 'post-fetch']);
     const merge = w.calls.find(c => c.node === 'merge')!;
     expect([merge.env.OPS_IN_PR, merge.env.OPS_IN_HEAD]).toEqual(['41300', 'a'.repeat(40)]);
     expect(merge.body).not.toContain('41300');
@@ -267,7 +267,7 @@ describe('E4 direct-land graph (merge = OP · CLAUDE-OP · CROWN · TRAIN-MANAGE
     const u = universe('OP'); const w = world();
     const run = await runGraph(graph('direct-land'), { quiet: true, input, deps: runDeps(u, w) });
     expect(run.status).toBe('done');
-    expect(w.calls.map(c => c.node)).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch']);
+    expect(w.calls.map(c => c.node)).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'shared-guard-reach', 'name-diff-main', 'batch-receipt', 'waiver', 'hold-check', 'squash-message', 'go', 'merge', 'post-fetch']);
   });
 
   test('the train lane (ELANOUS_ACTOR land-train → TRAIN-MANAGER by step.actor_aliases) merges once', async () => {

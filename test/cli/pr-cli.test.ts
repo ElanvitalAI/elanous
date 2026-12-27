@@ -1400,7 +1400,11 @@ describe('elanous pr land', () => {
     } finally {
       setGitCommandRunnerForTesting(undefined);
     }
-  });
+    // ⏱ RECOVERY 7F07EDBF9647A3B3040A-494 — 이 시험은 관문 대기열 8개를 «전부» 소모한다:
+    //   6 실패(재시도 관문의 설계된 동기 백오프 80ms×1..5 = 1.2s 포함) + 2 성공, 그걸 랜딩 플로우 3회에 걸쳐.
+    //   기본 5s 예산은 호스트 부하에 따라 초과된다(실측 7.8s timeout · 백오프 무음화 대조 시 5s 내 green).
+    //   논리 단정은 그대로 두고 시간 예산만 같은 파일의 느린 시험 선례(30_000)에 맞춘다.
+  }, 30_000);
 
   // ⛔ 📏 2026-08-27 🅣 (`GIT-T70`) — 이 경로에 시험이 «0건»이었고, 그래서 실제 사고가 났다:
   //   `--exclude-active-run-files` 가 골 문서가 «아니라» 내 소스를 빼서 시험만 착지하고 main 이 빨강이 됐다.
@@ -3774,7 +3778,12 @@ describe('elanous pr land', () => {
     const savedTrack = process.env.ELANOUS_TRACK;
     try {
       delete process.env.ELANOUS_TRACK;
-      const code = await runPrLand({ title: 'docs(cli): land', cwd: emptyGitCwd() }, { ...baseDeps, manager, out: sink.out });
+      const run = (cmd: string, args: readonly string[]) => cmd === 'git' && (
+        args.join(' ') === 'diff --name-only --no-renames origin/main...HEAD' ||
+        args.join(' ') === 'diff --name-only --no-renames refs/remotes/origin/main...HEAD' ||
+        args.join(' ') === 'diff --name-only HEAD'
+      ) ? { ok: true, out: '' } : baseLookupRun(cmd, args);
+      const code = await runPrLand({ title: 'docs(cli): land', cwd: emptyGitCwd() }, { ...baseDeps, run, manager, out: sink.out });
       expect(code, JSON.stringify({ logs: sink.logs, errors: sink.errors })).toBe(0);
       expect(upserts[0]?.commitMessage).toBe('chore: land feat/land');
     } finally {

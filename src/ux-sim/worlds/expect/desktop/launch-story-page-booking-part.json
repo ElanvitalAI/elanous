@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LAUNCH-STORY-PAGE-BOOKING-PART": {
+      "expect": "green",
+      "reason": "Partial launch-story evidence only: a page already in chat becomes a booking work, a missing page is reported before retry, and repeating the request does not duplicate that work or part. Drafts, voice, publication, vault, approvals, whole-story retry, repeatable job and real devices are not measured.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

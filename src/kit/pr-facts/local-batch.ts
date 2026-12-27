@@ -21,7 +21,7 @@ import { writeTickRecord } from '../tick-clock/progress.js';
 import type { DeskStore } from '../gate-desk/index.js';
 import { SHA40 } from '../smart-merge/delta.js';
 import { judgeMirror } from './judge-mirror.js';
-import { judgeLimits, readMeta } from './meta-batch.js';
+import { judgeLimits, readMetaPr, writeMetaPr } from './meta-batch.js';
 import type { signingCache } from './sign-cache.js';
 import { receiptDeltaVerdict } from './worker.js';
 import { evidencePrRefs } from '../../release-loop/green-triage.js';
@@ -76,18 +76,22 @@ export interface LocalFactsDeps {
   /** PRs per sign-cache lock. */
   readonly chunk?: number;
   readonly now?: () => number;
+  readonly undoRoot?: () => string;
 }
 
 /** Landed text is mutable even when its head and signing facts are unchanged. */
-export function dueLandedText(d: LocalFactsDeps, sources: CollectorDeps): number[] {
+export function dueLandedText(d: LocalFactsDeps, sources: CollectorDeps, wanted?: ReadonlySet<number>, late: () => boolean = () => false): number[] {
   const cells = sources.cells;
   if (!cells) return [];
-  const meta = readMeta(d.metaFile), policy = loadPrFactsCachePolicy(), now = (d.now ?? Date.now)();
+  const policy = loadPrFactsCachePolicy(), now = (d.now ?? Date.now)();
+  const meta: Record<number, PrMeta | undefined> = {};
   const candidates = new Set<number>();
   for (const cell of cells) {
+    if (late()) break; // the rest is due again in the next round
     if (cell.status !== 'yellow') continue;
     for (const pr of evidencePrRefs(cell.evidence ?? '')) {
-      const row = meta[pr];
+      if (wanted && !wanted.has(pr)) continue;
+      const row = meta[pr] ??= readMetaPr(d.metaFile, pr);
       if (!sources.merged.has(pr) || !row?.head || !row.files || row.body === undefined ||
           (sources.landedHead(pr) ?? row.head) !== row.head || now - (row.textReadAt ?? 0) <= policy.landedTextRefreshMin * 60_000) continue; // source: #55043
       const binding = bindingOf(pr, row, { cells, ...(sources.pipelineCells ? { pipeline: sources.pipelineCells } : {}),
@@ -109,38 +113,47 @@ export function collectLocalFacts(d: LocalFactsDeps, asked: Iterable<number>) {
   const chunk = d.chunk ?? CHUNK;
   const mirrorOf = d.mirror ?? (prs => judgeMirror(d.repo, prs));
   const mergedOf = d.merged ?? (batch => mergedPrsAtOnce(d.repo, batch));
-  const { cache: published, sources } = d.open();
+  const initial = d.open();
+  const published = initial.cache;
+  // Read the mirror's ref afresh for each collection pass (and each completed read). It may move during a batch fetch.
+  const mainMirror = mirrorOf([]);
+  const mainAt = () => mainMirror.main?.() ?? null;
+  const ownChangeSettled = (then: string, landing: string | undefined) => !!mainMirror.settled?.(then, landing);
+  const sources: CollectorDeps = { ...initial.sources, ownChangeMain: mainAt, ownChangeSettled };
   const triedFile = join(dirname(d.metaFile), 'facts-tried.json');
   let tried: Record<string, number> = {};
   try { tried = JSON.parse(readFileSync(triedFile, 'utf8')) as Record<string, number>; } catch { /* the first pass has no record */ }
   const attempt = new Set<number>();
   const wanted = [...new Set(asked)], wantedSet = new Set(wanted);
-  const refresh = dueLandedText(d, sources).filter(pr => wantedSet.has(pr)), refreshSet = new Set(refresh);
-  const prs = wanted.filter(pr => sources.merged.has(pr) && (refreshSet.has(pr) || !(published.tier(pr, sources) === 'reuse' && published.cached(pr, sources))))
-    .sort((a, b) => (tried[a] ?? 0) - (tried[b] ?? 0)); // stable: the caller's order among equals
+  const refresh = dueLandedText(d, sources, wantedSet), refreshSet = new Set(refresh);
+  const prs = wanted.filter(pr => sources.merged.has(pr) && (refreshSet.has(pr) || !(published.tier(pr, sources) === 'reuse' && published.cached(pr, sources)))); // keep caller's priority order
+  published.flushSlice(); // the selection pass may have earned receipt marks even when there is no work
   const stats = { asked: prs.length, published: 0, rest: 0, calls: 0, refused: false, unread: 0 };
 
   const out = new Set<number>();
-  const publish = (batch: number[], mirror: ReturnType<typeof judgeMirror>) => {
+  const publish = (batch: number[], mirror: ReturnType<typeof mirrorOf>) => {
     for (let i = 0; i < batch.length && (i === 0 || hasTime()); i += chunk) d.store.withLock('sign-cache', () => {
       const { cache, sources: live } = d.open();
-      collectPrFacts(batch.slice(i, i + chunk), { ...live, mainReceiptBudget: mainLimit, signingCache: cache, deferMissingMeta: true, prMeta: () => null,
+      collectPrFacts(batch.slice(i, i + chunk), { ...live, ownChangeMain: mainAt, ownChangeSettled, mainReceiptBudget: mainLimit, signingCache: cache, deferMissingMeta: true, prMeta: () => null,
         ownChange: (pr, head) => {
           if (!Number.isSafeInteger(pr) || pr <= 0 || !SHA40.test(head)) return null;
+          const main = mainAt();
+          const same = (then: string | null) => !!then && (then === main || ownChangeSettled(then, live.merged.get(pr)));
+          if (!main || (mirror.main && mirror.main() !== main && !same(main))) return null;
           const repoKey = createHash('sha256').update(d.repo).digest('hex');
           const dir = join(dirname(d.metaFile), 'own-change', repoKey);
           const file = join(dir, `${pr}-${head}.json`);
           try {
             const row = JSON.parse(readFileSync(file, 'utf8'));
-            if (Date.now() - statSync(file).mtimeMs <= 30 * 86_400_000 && row?.version === 1 && row.pr === pr && row.head === head && typeof row.text === 'string') return row.text;
+            if (Date.now() - statSync(file).mtimeMs <= 30 * 86_400_000 && row?.version === 2 && row.pr === pr && row.head === head && typeof row.main === 'string' && same(row.main) && typeof row.text === 'string') return row.text;
           } catch { /* missing or broken cache is retried */ }
           const text = mirror.ownChange(pr, head);
-          if (typeof text !== 'string') return null;
+          if (typeof text !== 'string' || ((mainAt() !== main || (mirror.main && mirror.main() !== main)) && !ownChangeSettled(main, live.merged.get(pr)))) return null;
           try {
             mkdirSync(dir, { recursive: true });
             // A text nobody made again for 30 days is dropped; it is read from git when it is asked for.
             for (const old of readdirSync(dir)) if (Date.now() - statSync(join(dir, old)).mtimeMs > 30 * 86_400_000) rmSync(join(dir, old), { force: true });
-            writeTickRecord(file, { version: 1, pr, head, text });
+            writeTickRecord(file, { version: 2, pr, head, main, text });
           } catch { /* retry after a failed cache write */ }
           return text;
         },
@@ -149,12 +162,13 @@ export function collectLocalFacts(d: LocalFactsDeps, asked: Iterable<number>) {
           return delta && receiptDeltaVerdict({ receiptHead: old, head, ...delta });
         } });
       cache.flush(true);
-      for (const pr of batch.slice(i, i + chunk)) if (cache.tier(pr, live) === 'reuse') out.add(pr);
+      for (const pr of batch.slice(i, i + chunk)) if (cache.tier(pr, { ...live, ownChangeMain: mainAt, ownChangeSettled }) === 'reuse') out.add(pr);
         else attempt.add(pr);
     });
   };
 
-  const meta = readMeta(d.metaFile);
+  const meta: Record<string, PrMeta | undefined> = {};
+  for (const pr of prs) meta[pr] = readMetaPr(d.metaFile, pr);
   const complete = (pr: number) => { const m = meta[pr]; return !!m?.head && !!m.files && m.body !== undefined && (sources.landedHead(pr) ?? m.head) === m.head; };
   const known = prs.filter(pr => !refreshSet.has(pr) && complete(pr));
   const readFromGitHub = (cold: number[], share: number) => {
@@ -174,17 +188,18 @@ export function collectLocalFacts(d: LocalFactsDeps, asked: Iterable<number>) {
       }
       if (Object.keys(fresh).length) {
         d.store.withLock('sign-cache', () => {
-          mkdirSync(dirname(d.metaFile), { recursive: true });
-          const current = readMeta(d.metaFile);
-          for (const pr of Object.keys(fresh)) if (JSON.stringify(current[pr]) !== JSON.stringify(meta[pr])) delete fresh[pr];
-          if (Object.keys(fresh).length) writeTickRecord(d.metaFile, { ...current, ...fresh });
+          for (const prKey of Object.keys(fresh)) {
+            const pr = Number(prKey);
+            if (JSON.stringify(readMetaPr(d.metaFile, pr)) !== JSON.stringify(meta[pr])) delete fresh[prKey];
+            else writeMetaPr(d.metaFile, pr, fresh[prKey]!);
+          }
         });
         publish(Object.keys(fresh).map(Number), mirror);
       }
     }
   };
   // GitHub first: a few calls. After the cached PRs it got nothing in 7 of 14 passes on 12-22, whenever those used the whole budget.
-  readFromGitHub([...refresh, ...prs.filter(pr => !refreshSet.has(pr) && !complete(pr))], 0.5);
+  readFromGitHub(prs.filter(pr => refreshSet.has(pr) || !complete(pr)), 0.5);
   const moved: number[] = [];
   for (let i = 0; i < known.length && (i === 0 || hasTime()); i += REFS_PER_FETCH) {
     const group = known.slice(i, i + (hasTime() ? REFS_PER_FETCH : chunk)), mirror = mirrorOf(group);
@@ -200,5 +215,6 @@ export function collectLocalFacts(d: LocalFactsDeps, asked: Iterable<number>) {
   writeTickRecord(triedFile, Object.fromEntries(prs.filter(pr => !out.has(pr)).flatMap(pr => (attempt.has(pr) ? [[pr, at]] : tried[pr] ? [[pr, tried[pr]]] : []))));
   stats.unread = stats.asked - stats.published;
   d.store.event({ ev: 'facts-local', ...stats, ms: now() - start });
-  return stats;
+  const queued = new Set(prs);
+  return { ...stats, completed: [...out, ...wanted.filter(pr => sources.merged.has(pr) && !queued.has(pr))] };
 }

@@ -1,0 +1,7 @@
+schema: 1
+# HQ-MODE-BY-COMPANY-ACCOUNT — the headquarters' own door for the desktop app (src/nexus/api/hq-operator-session.ts).
+# A working day. Leaving the view, signing out or quitting ends it earlier.
+session_ttl_ms: 43200000
+device_lookup_ms: 5000
+member_server_ms: 8000
+max_body_chars: 2048

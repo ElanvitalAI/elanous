@@ -1,6 +1,16 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/IMMUNE-SPOT-OSCILLATION-ANTIGEN": {
+      "expect": "red",
+      "reason": "The diagnostic does not establish that history caused the observed reservation treatment.",
+      "redReason": "history effect not established"
+    },
+    "supervisors/IMMUNE-SPOT-OSCILLATION-HISTORY-PROOF": {
+      "expect": "green",
+      "reason": "The shipped spot door uses a complete alternating history to make one reservation and refuses short or non-alternating histories.",
+      "greenSince": "2026-12-26"
+    },
     "supervisors/GOAL-IMMUNE-SPOT-OSCILLATION-ANTIGEN-PROOF": {
       "expect": "green",
       "reason": "Real Guardian graph warms once and retains capacity across repeated observations, including reinjection.",

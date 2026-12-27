@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONDUCTOR-LEDGER-TRIM": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CONDUCTOR-LEDGER-TRIM (this PR)",
+      "reason": "Text and contract of ended goals leave a ledger of more than 15 MB for files of their own; pages, counts and every goal as the conductor reads it stay the same"
+    }
+  }
+}

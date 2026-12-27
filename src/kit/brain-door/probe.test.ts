@@ -3,7 +3,7 @@ import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrainDoor } from './live.js';
-import { probeHere, type ProbePorts } from './probe.js';
+import { pingAndRecord, probeHere, type ProbePorts } from './probe.js';
 
 test('agy silent sign-in failure becomes a host-scoped login block; a timeout stays distinct', async () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-login-watch-'));
@@ -69,4 +69,23 @@ test.each([true, null])('an expired login the CLI calls %p stays held until a tu
   error = null; now += 60_000;
   expect(await probe()).toMatchObject({ signedIn: true, ping: 'ok' });
   expect(held()).toBeNull();
+});
+
+test('pingAndRecord writes fresh ok, non-login fail, and login-fault signin facts', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ping-record-'));
+  const ledgerPath = join(root, 'resource-ledger.jsonl');
+  const now = Date.parse('2026-12-26T00:00:00Z');
+  const door = new BrainDoor({ ledgerPath, now: () => now,
+    gradeSteps: () => [], append: fact => appendFileSync(ledgerPath, `${JSON.stringify(fact)}\n`),
+    buildFacts: () => ({ usage: [], caps: {}, defaultCapPct: 95, pace: {}, routerUses: {}, routerRoutes: {} }) });
+  const policy = door.policy().policy!;
+
+  expect(await pingAndRecord(door, policy, 'minih', 'agy', 'agy:gemini-4-hydrogen-high', async () => null, { nowMs: now })).toEqual({ ok: true, err: null, loginFault: false });
+  expect(door.status({ host: 'minih' }).find(r => r.provider === 'agy')?.lastOkAt).toBe('2026-12-26T00:00:00.000Z');
+
+  expect(await pingAndRecord(door, policy, 'minih-timeout', 'agy', 'agy:gemini-4-hydrogen-high', async () => 'ACP handshake timeout', { nowMs: now })).toEqual({ ok: false, err: 'ACP handshake timeout', loginFault: false });
+  expect(door.status({ host: 'minih-timeout' }).find(r => r.provider === 'agy')?.signedIn).toBeNull();
+
+  expect(await pingAndRecord(door, policy, 'minih-auth', 'agy', 'agy:gemini-4-hydrogen-high', async () => 'agy: Silent sign-in failed', { nowMs: now })).toEqual({ ok: false, err: 'agy: Silent sign-in failed', loginFault: true });
+  expect(door.status({ host: 'minih-auth' }).find(r => r.provider === 'agy')?.signedIn).toBe(false);
 });

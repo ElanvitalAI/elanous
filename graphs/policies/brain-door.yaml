@@ -44,6 +44,9 @@ failures:
   patterns:
     # Observation failures are recorded as unknown and carry no hold.
     unknown: ['quota signal (?:observation invalid|owner mismatch|file corrupt|read failed)']
+    # Too many turns at once is over in seconds and says nothing of the plan. Read before «quota», whose words it shares (12-26 04:22: one
+    # such answer held an account with 69 % left for an hour, on every host).
+    overload: ['route_rate_limit_exceeded']
     quota: ['hit your (?:usage )?limit', 'subscription limit', 'usage limit', 'insufficient_quota', '(?:quota|limit) (?:exceeded|exhausted|reached)', '(?:exceeded|exhausted) (?:your )?quota', 'out of credits', 'credit balance (?:empty|exhausted|too low|is too low)', 'insufficient (?:credits|credit balance)', 'billing hard limit', '\b402\b']
     unusable: ['tool unavailable', 'tools? (?:is|are) not available', 'no artifact', 'produced no artifacts?', 'empty (?:reply|answer|response)', 'not signed in']
   # minutes of hold per class · null = held until a newer ok/sign-in fact for that host (or the window's reset for quota)
@@ -97,16 +100,22 @@ paid:
 # goes on up to the stop line (accounts.yaml subscription_cap_percent). An ops value: `brain-door.yaml#near_full.percent`.
 near_full: { percent: 90 }
 
+# A five-hour window empties while its week still has room. From mix_at_percent on, that brain gets no more than this share of the running long
+# work while another brain can take the rest, so the window does not close on all bodies at once (12-25 19:34: Gemini reached 100 %, twelve new
+# bodies ended within five minutes and the other brains began from zero). Everything that uses the account counts: the vendor's own number is read.
+short_window: { mix_at_percent: 70, share: 0.5 }
+
 # What the brains that passed every filter are good for, and how they are ranked (roles with `rank: fit` · 내부 문서 `BRAIN-DOOR`).
 # has / never = by catalog family. A need for vision takes only a family listed with it (unlisted = not known). `never` names a role or a
-# kind of work: GLM does not review (대표). Rank: asked speed → a window with spare that ends within near_reset_hours → pace (order.pace) →
-# measured success for this kind of work (min_runs runs in window_days and a gap of gap_pct points; less = not enough to say) → listed order.
+# kind of work: GLM does not review (대표). `guarded` = a goal that names a security class (money, secret, delete, permission, customer): it
+# stays with codex (CEO 12-25 09:08). Rank: asked speed → a window with spare that ends within near_reset_hours → pace (order.pace) →
+# measured success for this kind of work (min_runs runs since the newest install, at most window_days back, and a gap of gap_pct points; less = not enough to say) → listed order.
 fit:
   families:
     claude: { has: [vision] }
-    gemini: { has: [vision, fast] }
+    gemini: { has: [vision, fast], never: [guarded] }
     gpt:    { has: [vision] }
-    glm:    { never: [review, judge] }
+    glm:    { never: [review, judge, guarded] }
   near_reset_hours: 24
   # Runs already sent count against their account before the snapshot shows them: 12-22 one codex account got 37 fleet runs in a row and its
   # weekly window went down about 4 points (0.1 each).

@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/DSP-LINE-STALE-FRONT-EXPIRES": {
+      "expect": "green",
+      "greenSince": "2026-12-27 REBUILD-PR-58525",
+      "reason": "An expired named front is dropped on a stale line and the next named goal takes the seat without another DSP tick."
+    },
+    "fleet/DSP-LINE-ORDINARY": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-PLACES-BY-THE-DSP-LINE",
+      "reason": "Unmarked P0 goals of the board take the next free seats by DSP's line, a named goal goes first, and the answer takes it off the next line."
+    },
+    "fleet/DSP-LINE-LATE-OR-GONE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-PLACES-BY-THE-DSP-LINE",
+      "reason": "With no line, a late one, a broken one or a half-written one the fleet goes on placing and says so once."
+    },
+    "fleet/DSP-LINE-NAMES-CHECKED": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-PLACES-BY-THE-DSP-LINE",
+      "reason": "A goal named twice, a landed cell, a running goal, an unknown name and an unknown rule take no seat and are answered for."
+    },
+    "fleet/DSP-LINE-TWO-TICKS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-PLACES-BY-THE-DSP-LINE",
+      "reason": "Two DSP ticks at once leave one whole line and no goal gets two bodies."
+    },
+    "fleet/DSP-LINE-LIMITS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-PLACES-BY-THE-DSP-LINE",
+      "reason": "The front holds its total and per-kind limits at a time, and the rest of the line keeps its share of the places."
+    },
+    "fleet/DSP-LINE-HOLDS-STAND": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-PLACES-BY-THE-DSP-LINE",
+      "reason": "The line changes the order only: a person's hold and a rights refusal still stop a named goal."
+    },
+    "fleet/DSP-LINE-ASKS-FOR-SERVERS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-PLACES-BY-THE-DSP-LINE",
+      "reason": "A front goal with no server for more than three rounds in a row asks GUARDIAN for servers once."
+    },
+    "fleet/DSP-LINE-RELAY-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-PLACES-BY-THE-DSP-LINE",
+      "reason": "A goal whose spot was taken back goes on before the line's front."
+    },
+    "fleet/DSP-LINE-OLD-AND-NEW": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-PLACES-BY-THE-DSP-LINE",
+      "reason": "A line of another contract is not guessed at, unknown fields are left alone, and a ledger of the last version is placed from."
+    },
+    "fleet/DSP-LINE-ROUND-TIME": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FLEET-PLACES-BY-THE-DSP-LINE",
+      "reason": "With 1,700 goals waiting a placing round with the line takes no longer than one without."
+    },
+    "fleet/DSP-LINE-SKIPS-THE-UNCURABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FRONT-SKIPS-WHAT-NO-WAIT-CURES",
+      "reason": "Refused repairs yield the rule front temporarily, named goals are answered, and missing or broken memory is safe."
+    }
+  }
+}

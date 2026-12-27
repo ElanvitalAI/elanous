@@ -1,8 +1,9 @@
 // WT-N-1 — file attachment store for PWA uploads.
 //
 // Receives multipart uploads (camera capture, file picker) and writes
-// them to `/tmp/elanous-attachments/<id>-<safe-filename>` so subsequent
-// chat / agent turns can reference them by id.
+// them to `/tmp/elanous-attachments/<id>/<safe-filename>` so subsequent
+// chat / agent turns can reference them by id. The folder carries the id, so the
+// file keeps the person's own name wherever it goes on (a site's upload box, a card).
 //
 // Path lives under /tmp because (a) these are intentionally ephemeral
 // (clipboard-equivalents from a phone or quick file drops), (b) macOS
@@ -18,10 +19,10 @@
 //   - No metadata DB — directory listing is the source of truth. A
 //     stale 7-day cleanup is a follow-up.
 
-import { lstatSync, mkdirSync, realpathSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { basename, dirname, join as joinPath, resolve as resolvePath, extname } from 'node:path';
 
-const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+import { ATTACHMENT_MAX_BYTES } from './attachment-policy.js';
 
 export interface AttachmentStoreEntry {
   id: string;
@@ -37,12 +38,15 @@ export function defaultAttachmentBaseDir(): string {
 }
 
 /** The file a person attached, or null when `input` is not one. Read opens it although it lies outside the chat's folder:
- *  the person handed it over. Only a plain file lying directly in the store under a name the store itself gives
- *  (`att-<time>-<random>-…`) counts, so a link, a folder below it or a walk with `..` stays refused. */
+ *  the person handed it over. Only a plain file in a folder the store itself names (`att-<time>-<random>/…`), or an older
+ *  one directly in the store (`att-<time>-<random>-…`), counts, so a link, a deeper folder or a walk with `..` stays refused. */
 export function attachedFilePath(input: string, baseDir = defaultAttachmentBaseDir()): string | null {
   const lexical = resolvePath(input);
-  if (dirname(lexical) !== resolvePath(baseDir) || !/^att-[0-9a-z]+-[0-9a-z]{4}-/u.test(basename(lexical))) return null;
-  try { return lstatSync(lexical).isFile() ? realpathSync(lexical) : null; } catch { return null; }
+  const root = resolvePath(baseDir);
+  const folder = dirname(lexical);
+  const own = dirname(folder) === root && /^att-[0-9a-z]+-[0-9a-z]{4}$/u.test(basename(folder));
+  if (!own && !(folder === root && /^att-[0-9a-z]+-[0-9a-z]{4}-/u.test(basename(lexical)))) return null;
+  try { return (!own || lstatSync(folder).isDirectory()) && lstatSync(lexical).isFile() ? realpathSync(lexical) : null; } catch { return null; }
 }
 
 /** Generate a stable, filesystem-safe id. Includes a short timestamp
@@ -58,16 +62,22 @@ function newAttachmentId(now: number): string {
 }
 
 function sanitiseFilename(raw: string): string {
-  // Allow alphanum + dot + dash + underscore; collapse anything else
-  // to '-'. Then collapse sequences of dots (the `..` traversal token
+  // Allow letters and digits of any language + dot + dash + underscore, and the space, brackets, comma and plus of
+  // everyday names («견적서 (1).xlsx»); anything else becomes '-'. («견적서.xlsx» once came out as «xlsx»,
+  // a name without a kind.) Then collapse sequences of dots (the `..` traversal token
   // is the chief concern, but `....pdf` → `.pdf` is also tidier). Cap
   // at 80 chars so the resulting path stays sane.
-  let cleaned = raw.replace(/[^a-zA-Z0-9._-]/g, '-');
+  let cleaned = raw.normalize('NFC').replace(/[^\p{L}\p{M}\p{N}._ ()[\],+-]/gu, '-');
   cleaned = cleaned.replace(/\.{2,}/g, '.');
   // Strip leading/trailing dots/dashes — leading dot would create
-  // hidden files; trailing dot is just ugly.
-  cleaned = cleaned.replace(/^[.-]+/, '').replace(/[.-]+$/, '');
-  cleaned = cleaned.slice(-80);
+  // hidden files; Windows drops a trailing dot or space.
+  cleaned = cleaned.replace(/^[. -]+/, '').replace(/[. -]+$/, '');
+  // A folder takes names up to 255 bytes, and one letter may be four. The end stays: it says what kind of file it is.
+  let letters = Array.from(cleaned).slice(-80);
+  while (Buffer.byteLength(letters.join('')) > 200) letters = letters.slice(1);
+  cleaned = letters.join('').trimStart();
+  // Windows opens a device, not a file, under these names.
+  if (/^(con|prn|aux|nul|com\d|lpt\d) *(\.|$)/i.test(cleaned)) cleaned = `file-${cleaned}`;
   return cleaned.length > 0 ? cleaned : 'file';
 }
 
@@ -107,15 +117,14 @@ export type SaveAttachmentResult =
  *  via `baseDir`. */
 export async function saveAttachmentBlob(opts: SaveAttachmentOpts): Promise<SaveAttachmentResult> {
   if (opts.blob.size === 0) return { ok: false, reason: 'empty' };
-  const cap = opts.maxBytes ?? MAX_BYTES;
+  const cap = opts.maxBytes ?? ATTACHMENT_MAX_BYTES;
   if (opts.blob.size > cap) return { ok: false, reason: 'too-large', detail: `${opts.blob.size} > ${cap}` };
 
   const now = (opts.now ?? Date.now)();
   const id = newAttachmentId(now);
   const safeName = sanitiseFilename(opts.filename || 'file');
   const baseDir = opts.baseDir ?? defaultAttachmentBaseDir();
-  const filename = `${id}-${safeName}`;
-  const filePath = resolvePath(joinPath(baseDir, filename));
+  const filePath = resolvePath(joinPath(baseDir, id, safeName));
   const root = resolvePath(baseDir);
   if (!filePath.startsWith(root)) {
     return { ok: false, reason: 'write-failed', detail: 'path traversal blocked' };
@@ -130,7 +139,7 @@ export async function saveAttachmentBlob(opts: SaveAttachmentOpts): Promise<Save
   }
 
   try {
-    mkdirSync(baseDir, { recursive: true });
+    mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(filePath, buf);
   } catch (e) {
     return { ok: false, reason: 'write-failed', detail: String(e) };
@@ -177,19 +186,28 @@ export function gcAttachments(maxAgeMs: number, baseDir?: string): number {
   let removed = 0;
   let entries: string[];
   try {
-    const { readdirSync } = require('node:fs') as typeof import('node:fs');
     entries = readdirSync(dir);
   } catch {
     return 0;
   }
-  const { unlinkSync } = require('node:fs') as typeof import('node:fs');
   for (const name of entries) {
     if (!name.startsWith('att-')) continue;
     const filePath = resolvePath(joinPath(dir, name));
     const root = resolvePath(dir);
     if (!filePath.startsWith(root)) continue;
     try {
-      const fileStat = statSync(filePath);
+      const fileStat = lstatSync(filePath);
+      if (fileStat.isDirectory()) {
+        // One attachment's folder: its age is its file's. A folder just made and still empty is an upload under way.
+        const before = removed;
+        for (const inner of readdirSync(filePath)) {
+          const one = joinPath(filePath, inner);
+          const innerStat = lstatSync(one);
+          if (innerStat.isFile() && innerStat.mtimeMs < cutoff) { unlinkSync(one); removed += 1; }
+        }
+        if ((removed > before || fileStat.mtimeMs < cutoff) && readdirSync(filePath).length === 0) rmdirSync(filePath);
+        continue;
+      }
       if (!fileStat.isFile()) continue;
       if (fileStat.mtimeMs < cutoff) {
         unlinkSync(filePath);
@@ -212,7 +230,11 @@ export function resolveAttachmentPath(id: string, baseDir?: string): string | nu
   // entries; if attachment volume grows, swap for a sidecar index.
   try {
     if (!existsSync(dir) || !statSync(dir).isDirectory()) return null;
-    const { readdirSync } = require('node:fs') as typeof import('node:fs');
+    const own = joinPath(dir, id);
+    if (existsSync(own) && lstatSync(own).isDirectory()) {
+      const file = readdirSync(own).map((name) => resolvePath(joinPath(own, name))).find((path) => lstatSync(path).isFile());
+      return file ?? null;
+    }
     const matches = readdirSync(dir).filter((f) => f.startsWith(`${id}-`));
     if (matches.length === 0) return null;
     const candidate = resolvePath(joinPath(dir, matches[0]!));

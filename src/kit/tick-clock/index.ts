@@ -85,6 +85,13 @@ export function signDeadlineMs(w: TickWall, bodyStartMs: number): number | null 
   return Math.min(wallEnd, Math.max(old, bodyStartMs + w.signMinSec * 1000));
 }
 
+/** The round after one that was cut in its body signs for `recoveryMaxSec` only. That time belongs to signing, so it starts when
+ *  planning has ended (planning alone takes minutes); it never goes past `latestMs`, which leaves room for the report. */
+export function signEndAfterPlanning(planEndMs: number, signEndMs: number, recovery: { readonly windowMs: number; readonly latestMs: number | null } | undefined): number {
+  if (!recovery) return signEndMs;
+  return Math.min(recovery.latestMs ?? Infinity, Math.max(signEndMs, planEndMs + recovery.windowMs));
+}
+
 /** Cooperative deadline shared by a tick and its I/O. A slice can only shorten its parent. */
 export interface TickBudget<State = never> {
   remainingMs(): number;
@@ -137,6 +144,7 @@ export class TickBudgetExpired extends Error {
   constructor() { super('tick budget exhausted'); }
 }
 
+const LATE_MS = 5_000;   // not-policy: the most one read gets back of the time the loop was held
 /** Bound an external read or other cancellable call. Rejecting a read never commits its result. */
 export async function tickRead<T>(capMs: number, read: (signal?: AbortSignal) => Promise<T> | T): Promise<T> {
   const ms = tickTimeoutMs(capMs);
@@ -145,11 +153,19 @@ export async function tickRead<T>(capMs: number, read: (signal?: AbortSignal) =>
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const answer = read(controller.signal);
     return await Promise.race([
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => { reject(new TickBudgetExpired()); controller.abort(); }, ms);
+        const end = (): void => { reject(new TickBudgetExpired()); controller.abort(); };
+        const due = Date.now() + ms;
+        timer = setTimeout(() => {
+          // A synchronous read of the round can hold the loop past this moment while the answer already waits at the socket.
+          // The time nobody could listen is not the answer's: it gets that much more, once, and never more than LATE_MS.
+          const late = Math.min(Date.now() - due, LATE_MS);
+          if (late < 100) end(); else timer = setTimeout(end, late); // not-policy: a timer is some milliseconds late by itself · the wait: see above
+        }, ms); // the wait: the limit of this read
       }),
-      read(controller.signal),
+      answer,
     ]);
   } finally { clearTimeout(timer); }
 }

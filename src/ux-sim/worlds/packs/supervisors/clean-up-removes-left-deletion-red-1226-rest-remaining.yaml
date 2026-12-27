@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLEAN-UP-REMOVES-LEFT-DELETION-RED-1226-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/clean-up-removes-left-deletion-red-1226-rest-remaining.ts

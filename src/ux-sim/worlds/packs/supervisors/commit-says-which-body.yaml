@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COMMIT-SAYS-WHICH-BODY
+    module: src/ux-sim/sim-world/supervisors/commit-says-which-body.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49996-PROOF": {
+      "expect": "green",
+      "reason": "PR #49996 merges origin/main keeping both rtcu-replay and office behaviours, passes conflict-free structural and office surface checks, and lands only on a same-head green receipt.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

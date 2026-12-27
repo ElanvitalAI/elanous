@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REMEASURE-RUNS-PREPARE-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Official rehearsal remeasure with an old release.json resets rehearsal steps, re-runs cut and prepare on the new commit, and writes a receipt holding only new-commit results."
+    }
+  }
+}

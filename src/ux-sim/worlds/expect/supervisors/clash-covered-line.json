@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-COVERED-LINE": {
+      "expect": "green",
+      "reason": "When the reader refused an answer that kept both lines and another answer is refused for one line of the branch it does not keep, another brain says once whether the merged file does all that line did: yes lets that line go and names it, no ends the solve with both sides quoted",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

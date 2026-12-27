@@ -1,41 +1,46 @@
 # M5: one receipt for the member outputs supplied by the caller.
-# Inputs: context.parts (OrganPart[]), context.units, context.receipt_ledger, context.cell.
+# Inputs: context.parts (OrganPart[]), context.units, context.expected_members (optional string[]), context.receipt_ledger, context.cell.
 # Member identity and evidence links come from world facts, never provider names.
-graph_id: aggregate-receipt
-version: 1
-entry_node: aggregate
-terminal_nodes: [done, needs-human]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: aggregate-receipt
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: aggregate
+terminal: [ done, needs-human ]
 nodes:
-  - node_id: aggregate
-    kind: subgraph
+  - id: aggregate
+    type: subgraph
     call: aggregate@1
-    recipe: none
     max_visits: 1
     budget: { inner_steps: 2 }
-    input:
+    with:
       context:
         parts: '$input.context.parts'
         units: '$input.context.units'
+        expected_members: '$input.context.expected_members'
         aggregate:
-          merge: [files, evidence]
+          merge: [ files, evidence ]
           checks:
             - { check: all-parts-done, onFail: needs-human }
             - { check: units-covered, onFail: needs-human }
             - { check: members-linked, onFail: needs-human }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - node_id: receipt
-    kind: kit:receipt
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - id: receipt
+    type: kit:receipt
     max_visits: 1
-    input:
+    with:
       action: append
       ledgerPath: '$input.context.receipt_ledger'
       status: PASS
       details:
         cell: '$input.context.cell'
         aggregate: '$aggregate.result'
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, kind: gate, recipe: none, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: needs-human, type: gate, max_visits: 1 }
 edges:
   - { from: aggregate, on: outcome, map: { done: receipt, conflict: needs-human, needs-human: needs-human } }
   - { from: receipt, on: outcome, map: { ok: done, fail: needs-human } }

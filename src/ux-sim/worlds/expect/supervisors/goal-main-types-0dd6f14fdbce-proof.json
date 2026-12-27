@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-0DD6F14FDBCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-0DD6F14FDBCE: all 6 COREFIX supervisor .sim.test.ts fixtures provide an explicit throwing readProduct required by SimWorldScenarioContext without type escapes or compiler/type weakening."
+    }
+  }
+}

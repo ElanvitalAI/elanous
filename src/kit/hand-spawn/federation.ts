@@ -82,11 +82,16 @@ export function federationWithHand(text: string, seat: string, decl: FederationH
   if (!doc.hasIn(['hosts', decl.host]) && !doc.hasIn(['seats', seat])) {
     const lines = text.split('\n');
     const hosts = blockOf(lines, 'hosts', 0);
-    if (hosts && hosts.end > hosts.start) {
-      const indent = indentOf(lines.slice(hosts.start + 1, hosts.end).find(isContent)!);
-      lines.splice(hosts.end, 0, ' '.repeat(indent) + JSON.stringify(decl.host) + ': { ssh: ' + JSON.stringify(decl.host) + ' }');
+    const marker = `# hand-spawn:${seat}`;
+    if (hosts) {
+      const child = lines.slice(hosts.start + 1, hosts.end).find(isContent);
+      const indent = child ? indentOf(child) : 2;
+      lines.splice(hosts.end, 0, ' '.repeat(indent) + JSON.stringify(decl.host) + ': { ssh: ' + JSON.stringify(decl.host) + ` } ${marker}`);
       text = lines.join('\n');
+    } else if (!doc.has('hosts')) {
+      text = `hosts: # hand-spawn-created\n  ${JSON.stringify(decl.host)}: { ssh: ${JSON.stringify(decl.host)} } ${marker}\n` + text;
     } else {
+      // Unsupported inline layout: preserve existing behavior without claiming ownership.
       doc.setIn(['hosts', decl.host], doc.createNode({ ssh: decl.host }));
       text = String(doc);
     }
@@ -102,6 +107,25 @@ export function federationWithHand(text: string, seat: string, decl: FederationH
 export function federationWithoutHand(text: string, seat: string, space: string): string {
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error(`federation.yaml: ${doc.errors[0]!.message}`);
+  // Remove only the exact host row we created, and only if no other seat refers to it.
+  const data = doc.toJS() as { seats?: Record<string, { host?: string; remote?: { hosts?: unknown } }> } | null;
+  const host = data?.seats?.[seat]?.host;
+  if (typeof host === 'string') {
+    const used = Object.entries(data?.seats ?? {}).some(([name, row]) => name !== seat &&
+      (row?.host === host || (Array.isArray(row?.remote?.hosts) && row.remote.hosts.includes(host))));
+    if (!used) {
+      const lines = text.split('\n');
+      const hosts = blockOf(lines, 'hosts', 0);
+      const expected = `${JSON.stringify(host)}: { ssh: ${JSON.stringify(host)} } # hand-spawn:${seat}`;
+      const i = hosts ? lines.findIndex((line, n) => n > hosts.start && n < hosts.end && line.trim() === expected) : -1;
+      if (i >= 0) {
+        lines.splice(i, 1);
+        if (hosts && lines[hosts.start] === 'hosts: # hand-spawn-created' &&
+            lines.slice(hosts.start + 1, hosts.end - 1).every(line => line.trim() === '')) lines.splice(hosts.start, 1);
+        text = lines.join('\n');
+      }
+    }
+  }
   const lines = text.split('\n');
   const seats = blockOf(lines, 'seats', 0);
   const spaces = blockOf(lines, 'spaces', 0);

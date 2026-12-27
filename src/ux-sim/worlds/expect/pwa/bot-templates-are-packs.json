@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/BOT-TEMPLATES-ARE-PACKS": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Partial: signed templates install with permissions off; conventional private paths are rejected. Full private-data detection remains unimplemented."
+    }
+  }
+}

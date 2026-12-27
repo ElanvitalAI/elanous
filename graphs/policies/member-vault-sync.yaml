@@ -1,0 +1,6 @@
+# What the member server keeps of a vault that is synced key by key. How many keys a plan holds is in the plan (vault_items, vault_bytes).
+version_days: 30            # an earlier value, a value that was not chosen, and today's whole backup after the vault moved
+other_limit: 5              # values of one key that wait for a person's choice, one per computer
+deletion_mark_limit: 5000
+pull_limit: 200
+wait_seconds: 25

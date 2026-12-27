@@ -13,7 +13,10 @@ import { harnessQueuePath, harnessQueueReceiptPath, listHarnessQueue, type Queue
 import { writeHarnessQueueReceipt } from '../harness/harness-queue-child.js';
 import { evaluateLaunchPreflight, renderLaunchPreflight } from '../self-dev/launch-preflight.js';
 import { parseAskTargetPathHintsResult } from '../self-dev/launch-preflight-text.js';
-import { AcpTurnRunner, prFilesOnBase, prRebuildSay, queuePrRebuild, rebuildRetryPolicy } from './runner.js';
+import { contractDocumentBlock, contractFromDocument, type GoalContract } from '../kit/goal-contract/index.js';
+import { principlesDoor } from '../kit/principles-lint/live.js';
+import { launchRequestId } from '../execution-loop/launch-gate.js';
+import { AcpTurnRunner, prFilesOnBase, prRebuildSay, queuePrRebuild, rebuildFailureReason, rebuildQueueOutcome, rebuildRetryPolicy } from './runner.js';
 import type { AcpAgent } from '../acp/client.js';
 import type {
   ContentBlock,
@@ -118,13 +121,38 @@ test('a rebuild queues the common authoring door once per repository and source 
     const files = ['src/autopilot/runner.ts'];
     const onBase = { onBase: (paths: readonly string[]) => paths };
     const first = await queuePrRebuild({ number: 12, head: 'first-head', files }, target, policy, root, onBase);
-    expect(await queuePrRebuild({ number: 12, head: 'second-head', files }, target, policy, root, onBase)).toEqual({ id: first.id, existing: true });
+    const second = await queuePrRebuild({ number: 12, head: 'second-head', files }, target, policy, root, onBase);
+    expect(second.id).not.toBe(first.id);
+    expect(second.existing).toBe(false);
     await queuePrRebuild({ number: 12, head: 'other-head', files }, { ...target, repo: 'fixture/two' }, policy, root, onBase);
     const rows = listHarnessQueue({ root });
     expect(rows).toHaveLength(2);
-    expect(rows[0]?.input).toContain('first-head');
-    expect(rows[0]?.launchArgs?.slice(0, 2)).toEqual(['harness', 'say']);
-    expect(rows[0]?.launchArgs?.slice(3, 5)).toEqual(['--base', 'main']);
+    expect(rows[0]?.input).toContain('second-head');
+    const args = rows[0]!.launchArgs!;
+    expect(args.slice(0, 2)).toEqual(['harness', 'ask']);
+    expect(args).toContain('--whole');
+    expect(args.slice(args.indexOf('--substrate'), args.indexOf('--substrate') + 2)).toEqual(['--substrate', 'fleet']);
+    const goal = readFileSync(args[2]!, 'utf8');
+    expect(goal).toContain('second-head');
+    expect(() => principlesDoor('goal', { subject: 'goal', id: 'fixture', evidenceTags: [], goalText: goal, contract: contractFromDocument(goal) }, { warn: () => {} })).not.toThrow();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('concurrent processes reconcile the same current rebuild once', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pr-rebuild-concurrent-'));
+  try {
+    const script = `import { queuePrRebuild } from ${JSON.stringify(join(import.meta.dir, 'runner.ts'))};
+      await queuePrRebuild({ number: 42, head: 'current', files: ['src/x.ts'], mustFix: ['current defect'] },
+        { repo: 'fixture/concurrent', cwd: ${JSON.stringify(root)} }, { base: 'main', seat: 'OP' },
+        ${JSON.stringify(root)}, { onBase: paths => paths });`;
+    const children = [Bun.spawn([process.execPath, '-e', script], { stdout: 'pipe', stderr: 'pipe' }),
+      Bun.spawn([process.execPath, '-e', script], { stdout: 'pipe', stderr: 'pipe' })];
+    const exits = await Promise.all(children.map(child => child.exited));
+    expect(exits).toEqual([0, 0]);
+    const rows = listHarnessQueue({ root });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.input).toContain('current defect');
+    expect(rows[0]?.input).toContain('head current');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -205,13 +233,57 @@ describe('PR-REBUILD-SAY-TARGET-PATHS', () => {
   });
 
   test('rebuildRetryPolicy: the shipped values parse · a missing or malformed knob throws instead of silently uncapping or disabling', () => {
-    const ok = { base: 'main', seat: 'OP', max_target_paths: 20, retry_max_attempts: 3, retry_backoff_minutes: 30 };
-    expect(rebuildRetryPolicy(ok)).toEqual({ maxTargetPaths: 20, retry: { maxAttempts: 3, backoffMinutes: 30 } });
-    for (const bad of [{ max_target_paths: undefined }, { max_target_paths: 2.5 }, { retry_max_attempts: 0 }, { retry_max_attempts: 'x' }, { retry_backoff_minutes: -1 }, { retry_backoff_minutes: undefined }]) {
+    const ok = { base: 'main', seat: 'OP', max_target_paths: 20, retry_max_attempts: 3, retry_backoff_minutes: 30, substrate: 'fleet', minutes: 90 };
+    expect(rebuildRetryPolicy(ok)).toEqual({ maxTargetPaths: 20, substrate: 'fleet', minutes: 90, retry: { maxAttempts: 3, backoffMinutes: 30 } });
+    for (const bad of [{ max_target_paths: undefined }, { max_target_paths: 2.5 }, { retry_max_attempts: 0 }, { retry_max_attempts: 'x' }, { retry_backoff_minutes: -1 }, { retry_backoff_minutes: undefined }, { substrate: 'local' }, { minutes: undefined }]) {
       expect(() => rebuildRetryPolicy({ ...ok, ...bad })).toThrow('repair_lane.rebuild.');
     }
     expect(() => rebuildRetryPolicy(undefined)).toThrow('repair_lane.rebuild.');
   });
+});
+
+test('fleet acceptance stays pending until the matching goal fails, then the next attempt has a new identity', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rebuild-fleet-outcome-'));
+  try {
+    const pr = { number: 17, head: 'source-head', files: ['src/autopilot/runner.ts'] };
+    const q = () => queuePrRebuild(pr, { repo: 'fixture/rebuild', cwd: root }, { base: 'main', seat: 'OP' }, root, { onBase: paths => paths });
+    const first = await q();
+    const row = listHarnessQueue({ root }).find(r => r.id === first.id)!;
+    const goal = readFileSync(row.launchArgs![2]!, 'utf8');
+    const launchId = 'hq-00000000-0000-4000-8000-000000000003';
+    const rows = listHarnessQueue({ root });
+    writeFileSync(harnessQueuePath(root), JSON.stringify(rows.map(r => r.id === first.id ? { ...r, status: 'finished', launchId } : r)));
+    writeHarnessQueueReceipt(harnessQueueReceiptPath(root, launchId), 'finished', 0);
+    const dir = join(root, 'loop-agents', 'fleet-conductor');
+    mkdirSync(dir, { recursive: true });
+    const fleet = (status: string) => writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { fixture: { correlation: row.idempotencyKey, goal, status } } }));
+    fleet('placed');
+    expect(rebuildQueueOutcome(first.id, root)).toBe('pending');
+    expect((await q()).id).toBe(first.id);
+    fleet('failed');
+    expect(rebuildQueueOutcome(first.id, root)).toBe('retryable');
+    writeFileSync(join(root, 'harness', `${first.id}.log`), 'fleet placement refused: no capacity\n');
+    expect(rebuildFailureReason(first.id, root)).toContain('fleet placement refused: no capacity');
+    const second = await q();
+    expect(second.id).not.toBe(first.id);
+    const nextGoal = readFileSync(listHarnessQueue({ root }).find(r => r.id === second.id)!.launchArgs![2]!, 'utf8');
+    expect(launchRequestId(nextGoal)).not.toBe(launchRequestId(goal));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a source contract is carried into the rebuild goal', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rebuild-contract-'));
+  try {
+    const proof = { kind: 'sim', ref: 'supervisors/REBUILD-SOURCE-PROOF', status: 'new' } as const;
+    const contract: GoalContract = { contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+      core: [{ id: 'C1', claim: 'Source behavior remains available', security4: 'none', proof }],
+      edges: [{ id: 'E1', case: 'Missing input is rejected', expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: 'Send missing input', proof: { kind: 'synthetic', ref: 'eln sim run supervisors/REBUILD-SOURCE-PROOF', status: 'new' } }] };
+    await queuePrRebuild({ number: 18, head: 'head', files: ['src/autopilot/runner.ts'], body: contractDocumentBlock(contract) },
+      { repo: 'fixture/rebuild', cwd: root }, { base: 'main', seat: 'OP' }, root, { onBase: paths => paths });
+    const goal = readFileSync(listHarnessQueue({ root })[0]!.launchArgs![2]!, 'utf8');
+    expect(contractFromDocument(goal)).toEqual({ value: contract });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('rebuild preflight sees targets added after the local main checkout', async () => {

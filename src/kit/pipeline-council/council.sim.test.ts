@@ -10,7 +10,7 @@ import { MINUTE as MIN, chairDecision, evalSignal, foldTable, frontRed, minutesL
 import { councilHome, loadCouncil, runCouncilNode, type Io } from './node.js';
 
 const loaded = loadCouncil();
-const { policy, owners } = loaded;
+const { policy, owners, deputies } = loaded;
 const iso = (now: number, agoMin: number) => new Date(now - agoMin * MIN).toISOString();
 
 function base(now: number): Readings {
@@ -166,23 +166,36 @@ describe('pipeline council — ladder and fold', () => {
   const red = base(now); scenes[0]!.edit(red, now);
   const v0 = verdictsOf(red, now);
   const front = frontRed(foldTable(policy, v0, owners))!;
-  test('C3 not down → owner → COS → OP · autopsy once at the end · green → verified', () => {
+  test('C3 not down → owner → COS (nudge owner ⊕ deputy) → OP → DIRECTOR (joint P0) · autopsy once · green → verified', () => {
     let { state } = prescribe({ rx: [], notices: {} }, policy, front, front.red[0]!, v0, [], now);
     expect(state.rx[0]!.holder).toBe('DSP');
     const steps: string[] = [];
     let autopsies = 0;
-    for (let h = 1; h <= 3; h++) {
+    for (let h = 1; h <= 4; h++) {
       const t = now + h * policy.meeting.due_min * MIN;
-      const out = reviewRx(state, policy, verdictsOf(red, t), t);
+      const out = reviewRx(state, policy, verdictsOf(red, t), t, deputies);
       state = out.state; autopsies += out.autopsy.length;
       steps.push(...out.actions.map(a => `${a.kind}:${a.to}`));
     }
-    expect(steps).toEqual(['mail:COS', 'op-card:OP']);
+    expect(steps).toEqual(['mail:COS', 'nudge:DSP', 'nudge:BRD', 'op-card:OP', 'joint-p0:DIRECTOR']);
+    expect(state.rx[0]!.status).toBe('escalated');
     expect(autopsies).toBe(1);
-    const t = now + 4 * policy.meeting.due_min * MIN;
+    const t = now + 5 * policy.meeting.due_min * MIN;
     const ok = base(t);
-    state = reviewRx(state, policy, verdictsOf(ok, t), t).state;
+    state = reviewRx(state, policy, verdictsOf(ok, t), t, deputies).state;
     expect(state.rx[0]!.status).toBe('verified');
+  });
+  test('unmeasured ×2 climbs the ladder (first unmeasured holds, second climbs)', () => {
+    let { state } = prescribe({ rx: [], notices: {} }, policy, front, front.red[0]!, v0, [], now);
+    const blind: Readings = { ...base(now), fed_kpi: { ok: false, error: 'missing' } };
+    const t1 = now + policy.meeting.due_min * MIN;
+    const r1 = reviewRx(state, policy, verdictsOf(blind, t1), t1, deputies);
+    expect(r1.actions).toEqual([]);
+    expect(r1.state.rx[0]!.step).toBe(0);
+    const t2 = now + 2 * policy.meeting.due_min * MIN;
+    const r2 = reviewRx(r1.state, policy, verdictsOf(blind, t2), t2, deputies);
+    expect(r2.actions.map(a => `${a.kind}:${a.to}`)).toEqual(['mail:COS', 'nudge:DSP', 'nudge:BRD']);
+    expect(r2.state.rx[0]!.step).toBe(1);
   });
   test('improving but red → held one meeting on the same step', () => {
     let { state } = prescribe({ rx: [], notices: {} }, policy, front, front.red[0]!, v0, [], now);
@@ -215,6 +228,7 @@ describe('pipeline council — one meeting through the real graph (U1)', () => {
       writeFileSync(join(history, 'state.json'), JSON.stringify({ episodes: [{ stage: sc.stage, state: 'open' }] }));
       const now = Date.now();
       const r = base(now); sc.edit(r, now);
+      r.doctor_state = { ok: true, value: { episodes: [{ stage: sc.stage, state: 'open' }] } };
       const file = join(root, 'readings.json');
       writeFileSync(file, JSON.stringify(r));
       const result = await runGraph(resolve(import.meta.dir, '../../../graphs/triggers/pipeline-council.yaml'), {

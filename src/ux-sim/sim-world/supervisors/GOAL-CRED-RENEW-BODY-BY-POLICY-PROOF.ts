@@ -22,6 +22,7 @@ export async function proveRenewalBody(root: string) {
     { order: configured, available: configured, selected: configured[0]!, denied: true },
     { order: configured, available: [], selected: undefined },
     { order: [], available: configured, selected: undefined },
+    { order: configured, available: configured, selected: undefined, missingEntry: true },
   ];
   for (const spec of cases) {
     const dir = mkdtempSync(join(root, 'renew-body-'));
@@ -31,7 +32,7 @@ export async function proveRenewalBody(root: string) {
     const vault = createVaultStore({ vaultDir: dir, now: () => now, emit: () => {}, writeAllowed: () => true,
       kek: { get: async () => Buffer.alloc(32), getOrCreate: async () => ({ kek: Buffer.alloc(32), created: false }) } });
     try {
-      await vault.upsertMeta({ id, ownerHost: 'sim', provider: 'fake', kind: 'static', expiresAt: now.toISOString() });
+      await vault.upsertMeta({ id, ownerHost: 'sim', provider: 'fake', kind: 'static', expiresAt: new Date(now.getTime() + 2 * 86_400_000).toISOString() });
       writeFileSync(join(dir, 'renewal-recipes.json'), JSON.stringify([{ name: id, url, selector: '#issued' }]));
       setDesktopBrowserDeps({
         home: () => dir, audit: () => {}, paneId: () => undefined,
@@ -58,9 +59,10 @@ export async function proveRenewalBody(root: string) {
       });
       const post = ({ body }: { body: string }) => { cards.push(body); };
       const raw = { browser: { drivers: spec.order } };
-      await renewExpiringHandles(dir, 'sim', DEFAULT_RES_POLICY, now, post, raw);
+      const warningPolicy = { ...DEFAULT_RES_POLICY, credentials: { ...DEFAULT_RES_POLICY.credentials, expiryWarnHours: 72 } };
+      await renewExpiringHandles(dir, 'sim', warningPolicy, now, post, raw, spec.missingEntry ? {} : undefined);
       const firstCalls = [...calls];
-      await renewExpiringHandles(dir, 'sim', DEFAULT_RES_POLICY, now, post, raw);
+      await renewExpiringHandles(dir, 'sim', warningPolicy, now, post, raw, spec.missingEntry ? {} : undefined);
       assert.deepEqual(calls, firstCalls, 'the expiry claim prevents a second attempt');
       const rows = readdirSync(join(dir, 'renewals')).filter(f => f.endsWith('.json'))
         .map(f => JSON.parse(readFileSync(join(dir, 'renewals', f), 'utf8')));
@@ -74,6 +76,7 @@ export async function proveRenewalBody(root: string) {
         assert.deepEqual(calls, []);
         assert.equal(rows[0].outcome, 'handoff');
         assert.equal(cards.length, 1);
+        if (spec.missingEntry) assert.match(cards[0]!, /graph is missing its entry step/);
       }
       assert.ok(!JSON.stringify(rows).includes('synthetic-value'));
       if (spec.selected && !spec.denied) {

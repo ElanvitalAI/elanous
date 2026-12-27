@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { ORIGINAL_ASK_MARKER } from '../self-implement/goal-author.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout, spyOn, test } from 'bun:test';
 
 // `ask dry-run`·`progress` 시험은 실제 골 문서 검사기와 실제 워커를 지나 파일당 5초 기본 상한을
@@ -31,7 +31,6 @@ import { HostPoolLease } from '../pod-lease/host-lease.js';
 import { createFakeKubectl } from '../ux-sim/fake-kubectl.js';
 import { createFakeGh } from '../ux-sim/fake-gh.js';
 import { createTempGitRemote } from '../ux-sim/temp-git-remote.js';
-import { withSimClock } from '../ux-sim/fake-clock.js';
 import { podJobName, podSelfImplementSpawn, type Kubectl } from '../task-orchestrator/surfaces/self-implement-pod.js';
 import { Command } from 'commander';
 import { simCli } from '../ux-sim/in-process-cli.js';
@@ -1039,7 +1038,10 @@ describe.serial('harness CLI command', () => {
     const outside = mkdtempSync(join(tmpdir(), 'draft-sweep-outside-'));
     const previous = process.cwd();
     const gh = process.env.GH_REPO;
+    const savedCeiling = process.env.GIT_CEILING_DIRECTORIES;
     delete process.env.GH_REPO;
+    // A mission host's temp dir can sit inside a checkout (preload-isolation): stop git discovery above outside.
+    process.env.GIT_CEILING_DIRECTORIES = dirname(realpathSync(outside));
     const calls: string[][] = [];
     const lines: string[] = [];
     const adapters = {
@@ -1080,6 +1082,8 @@ describe.serial('harness CLI command', () => {
       process.chdir(previous);
       if (gh === undefined) delete process.env.GH_REPO;
       else process.env.GH_REPO = gh;
+      if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
       setUserConfigOverlay(null);
       process.exitCode = previousExit ?? 0;
       rmSync(outside, { recursive: true, force: true });
@@ -2280,6 +2284,11 @@ describe.serial('harness CLI command', () => {
       const { execFileSync: realExec } = await import('node:child_process');
       realExec('git', ['init', '-q', checkout]);
       const previousCwd = process.cwd();
+      const savedGhRepo = process.env.GH_REPO;
+      const savedCeiling = process.env.GIT_CEILING_DIRECTORIES;
+      delete process.env.GH_REPO;
+      process.env.GIT_CEILING_DIRECTORIES = dirname(realpathSync(checkout));
+      setUserConfigOverlay((config) => ({ ...config, harness: { ...config.harness, repo: undefined } }));
       const gh = spyOn(await import('node:child_process'), 'execFileSync').mockImplementation(((file: string, ...rest: unknown[]) => {
         if (file === 'git') return realExec(file, ...(rest as [string[]]));
         throw new Error('Executable not found: gh\n    at execFileSync (node:child_process:1:1)');
@@ -2294,6 +2303,11 @@ describe.serial('harness CLI command', () => {
         expect(events).toEqual([{ reason: 'Executable not found: gh' }]);
       } finally {
         process.chdir(previousCwd);
+        if (savedGhRepo === undefined) delete process.env.GH_REPO;
+        else process.env.GH_REPO = savedGhRepo;
+        if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+        else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
+        setUserConfigOverlay(null);
         gh.mockRestore();
         rmSync(checkout, { recursive: true, force: true });
       }
@@ -2713,10 +2727,14 @@ describe.serial('harness CLI command', () => {
     const thirdGoal = withDoneBoundary('Third distinct goal');
     writeFileSync(goal, firstGoal);
     const leaseRoot = mkdtempSync(join(tmpdir(), 'pod-admission-lease-'));
-    const pool = new PodPoolScheduler(parsePodPool('fake:3'), { hostLease: new HostPoolLease('n2-fixture', { dir: leaseRoot, processStart: () => 'fixture' }), status: () => ({
-      recommended: 2, accountSlots: 99, limitedBy: 'capacity', reason: null,
-      capacitySlots: 3, memorySlots: 3, placeableSlots: 3, running: 0, pending: 0,
-    }), pollMs: 2 });
+    let statusChecks = 0;
+    const pool = new PodPoolScheduler(parsePodPool('fake:3'), { hostLease: new HostPoolLease('n2-fixture', { dir: leaseRoot, processStart: () => 'fixture' }), status: () => {
+      statusChecks++;
+      return {
+        recommended: 2, accountSlots: 99, limitedBy: 'capacity', reason: null,
+        capacitySlots: 3, memorySlots: 3, placeableSlots: 3, running: 0, pending: 0,
+      };
+    }, pollMs: 2 });
     const fakeKubectl = createFakeKubectl({ context: 'fake', node: 'fake-node', jobState: 'running' });
     const applied: string[] = [];
     const appliedWaiters: Array<() => void> = [];
@@ -2747,6 +2765,7 @@ describe.serial('harness CLI command', () => {
       credentials: () => ({ elanousAuth: '{}', codexAuth: '{}', ghToken: 't' }), pollMs: 2 });
     const controllers = [new AbortController(), new AbortController(), new AbortController()];
     const jobs: ReturnType<typeof spawn>[] = [];
+    const jobsByName = new Map<string, ReturnType<typeof spawn>>();
     const forwarded: string[] = [];
     const receivedGoals: string[] = [];
     const runs: ReturnType<typeof runSelfOrchestrateCliCommand>[] = [];
@@ -2763,6 +2782,7 @@ describe.serial('harness CLI command', () => {
           const spaceId = `goal-${index}`;
           const job = spawn({ ...jobInput, spaceId, signal: controllers[index]!.signal });
           jobs.push(job);
+          jobsByName.set(podJobName(spaceId), job);
           return job;
         } },
       }));
@@ -2788,32 +2808,28 @@ describe.serial('harness CLI command', () => {
         } },
       });
       await waitForApplied(2);
+      // Wait for the third run's async startup to reach pool admission before checking queued count.
+      await waitUntil(() => pool.admissionSnapshot().queued === 1);
       expect(pool.admissionSnapshot()).toMatchObject({ active: 2, queued: 1 });
       // Concurrent pool admission does not promise apply completion order.
       const firstGoalJobs = [podJobName('goal-0'), podJobName('goal-1')];
       const firstAppliedJobs = applied.slice(0, 2);
       expect(new Set(firstAppliedJobs)).toEqual(new Set(firstGoalJobs));
       expect(pool.admissionSnapshot()).toMatchObject({ active: 2, queued: 1 });
-      const stayedQueued = await withSimClock(0, async (clock) => {
-        let windowElapsed = false;
-        let thirdSettled = false;
-        void third.then(() => { thirdSettled = true; }, () => { thirdSettled = true; });
-        const window = new Promise<void>((resolve) => {
-          setTimeout(() => { windowElapsed = true; resolve(); }, 10);
-        });
-        await Promise.resolve();
-        clock.tick(10);
-        await window;
-        return windowElapsed && !thirdSettled;
-      });
-      expect(stayedQueued).toBe(true);
+      // Observe real admission poll cycles without fake timers: jest.clearAllTimers() in withSimClock
+      // clears live pollMs timers of running jobs and the admission queue, hanging completion.
+      let thirdSettled = false;
+      void third.then(() => { thirdSettled = true; }, () => { thirdSettled = true; });
+      const pollsBefore = statusChecks;
+      await waitUntil(() => statusChecks >= pollsBefore + 3);
+      expect(thirdSettled).toBe(false);
       expect(applied).toHaveLength(2);
       expect(pool.admissionSnapshot()).toMatchObject({ active: 2, queued: 1 });
       const firstCompletedJob = applied[0]!;
       completed.add(firstCompletedJob);
-      const completedGoalIndex = firstGoalJobs.indexOf(firstCompletedJob);
-      expect(completedGoalIndex).toBeGreaterThanOrEqual(0);
-      await jobs[completedGoalIndex]!.done;
+      const completedJob = jobsByName.get(firstCompletedJob);
+      expect(completedJob).toBeDefined();
+      await completedJob!.done;
       await waitForApplied(3);
       expect(firstGoalJobs).not.toContain(applied[2]);
       completed.add(applied[1]!);
@@ -3113,7 +3129,7 @@ describe.serial('harness CLI command', () => {
         };
         // Real producer: src/task-orchestrator/surfaces/self-implement-pod.ts emits pod-child-failed with the Pod reason.
         const produced = await podSelfImplementSpawn({
-          kubectl, provider: 'openai-codex', childProviderExplicit: true, fallbackConfig: () => podFixtureConfig, credentials: () => ({ elanousAuth: '{"m":1}', codexAuth: '{"c":1}', ghToken: 'gho_x' }),
+          kubectl, env: {}, provider: 'openai-codex', childProviderExplicit: true, fallbackConfig: () => podFixtureConfig, repoUrl: 'not-a-github-repository', credentials: () => ({ elanousAuth: '{"m":1}', codexAuth: '{"c":1}', ghToken: 'gho_x' }),
           ...(stage === 'host-regate-failed' ? { hostRegate: async () => ({ passed: false, failures: [{ step: 'test-interference', detail: 'combined fail' }], os: process.platform }) } : {}),
         })({ feature: 'x', spaceId: `cli-pod-${stage}-${entrance}`, autoMerge: true }).done;
         expect(produced.exitCode).toBe(1);
@@ -3134,8 +3150,9 @@ describe.serial('harness CLI command', () => {
         expect(classifyHarnessPodExit({ status: 1 }, output, noLedger)).toEqual({ reason: 'pod-failure', lines: [`Pod 안 자식이 실패했다 — ${podReason.split('\\n', 1)[0]}`] });
         dispatch.mockImplementation((_input, deps) => { deps?.onOutput?.(output); return 1; });
         process.exitCode = 0;
+        const missingGoal = join(tmpdir(), `pod-exit-reason-${crypto.randomUUID()}.md`);
         const errors = await captureError(() => program.parseAsync([
-          'node', 'elanous', 'harness', entrance, entrance === 'ask' ? '/tmp/goal.md' : 'write goal',
+          'node', 'elanous', 'harness', entrance, entrance === 'ask' ? missingGoal : 'write goal',
           '--substrate', 'pod', '--pod-pool', 'pool-test:1',
         ]));
         expect(errors).toEqual([`Pod 안 자식이 실패했다 — ${podReason.split('\\n', 1)[0]}`]);
@@ -3800,6 +3817,9 @@ describe.serial('harness CLI command', () => {
     const home = resolveHarnessTarget(tmpdir()).canonicalHome;
     if (!home) throw new Error('expected resolved target home');
     const inHome = mkdtempSync(join(home, 'harness-target-dry-run-'));
+    const missingGoal = join(inHome, 'missing-goal.md');
+    const savedCeiling = process.env.GIT_CEILING_DIRECTORIES;
+    process.env.GIT_CEILING_DIRECTORIES = home;
     const received: unknown[] = [];
     const { program } = install(
       async (...args) => { received.push(['ask', args]); },
@@ -3808,7 +3828,7 @@ describe.serial('harness CLI command', () => {
 
     try {
       const askLines = await captureLog(() => program.parseAsync([
-        'node', 'elanous', 'harness', 'ask', '--dry-run', '--target', inHome, '/tmp/goal.md',
+        'node', 'elanous', 'harness', 'ask', '--dry-run', '--target', inHome, missingGoal,
       ]));
       const previousExit = process.exitCode;
       process.exitCode = 0;
@@ -3825,6 +3845,8 @@ describe.serial('harness CLI command', () => {
       expect(received).toEqual([]);
       expect(askLines).toContain(`[dry-run] target: ${inHome} · non-git-dir`);
     } finally {
+      if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
       rmSync(inHome, { force: true, recursive: true });
     }
   }, 60_000); // spawns the CLI four times — 17s alone on mbp (bun 1.4.2); the 5s default measured the machine, not the code

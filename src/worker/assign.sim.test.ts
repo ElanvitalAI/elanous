@@ -60,6 +60,21 @@ const CELLS: readonly OfferCell[] = Array.from({ length: 30 }, (_, i) => {
   return [2, 11, 20].includes(i) ? { id, version: V, dispatchKind: 'umbrella' } : { id, version: V };
 });
 
+test('subagent capacity is shared across a plan and existing lease', async () => {
+  const sub1 = worker('SUB-1', 'codex', { body: 'subagent' });
+  const sub2 = worker('SUB-2', 'codex', { body: 'subagent' });
+  const mission = worker('JOB', 'codex', { body: 'mission' });
+  const store = memStore();
+  const census = () => ({ profiles: [sub1, sub2, mission], assignable: [sub1, sub2, mission], sourceErrors: [] });
+  const plan = planAssignments({ workers: census().assignable, cells: CELLS.slice(0, 2), rows: [], nowMs: NOW, silenceMin: SILENCE, policy: policy() });
+  expect(plan.pairs.map(p => p.worker.id)).toEqual(['SUB-1', 'JOB']);
+  const deps = { policy: policy(), leases: store, silenceMin: SILENCE, now: () => NOW, census,
+    backends: { wake: (w: WorkerProfile) => ({ ok: true as const, worker: w.id }) } };
+  await assignWork({ target: { cell: CELLS[0]! }, door: 'door', via: 'wake', owner: 'DSP' }, deps);
+  await assignWork({ target: { cell: CELLS[1]! }, door: 'door', via: 'wake', owner: 'DSP' }, deps);
+  expect(assignmentsNow(store.read(), NOW, SILENCE).map(r => r.assignment?.worker)).toEqual(['SUB-1', 'JOB']);
+});
+
 describe('policy — the door reads worker-fleet.yaml', () => {
   test('family order is codex → claude → agy → grok · umbrella and decision are never offered · spawn brains per family', () => {
     const p = policy();

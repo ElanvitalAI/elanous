@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-DR-HQ-HOSTKEY-TRUST": {
+      "expect": "green",
+      "reason": "Shipped standby-HQ switch sends its actual signed-key installation script to synthetic servers; the scene executes it again and checks idempotence, unsigned and foreign rejection, and failed writes in isolated homes.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

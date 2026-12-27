@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56117-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The real CLI preserves an isolated missing-seat claim and HQ worktree; the original release scene and synthetic reviewed-head landing also pass."
+    }
+  }
+}

@@ -275,6 +275,8 @@ export async function liveHostHealAct({ post, ...input }: LiveHealInput): Promis
 export type HealWorkerMessage = { mail: [string, string, string] } | { results: HealResult[] } | { error: string };
 export function runLiveHealBatch(o: LiveHealInput, transport?: HealSsh): HealResult[] {
   const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
+  const wr = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
+  const hr = require('../../resource-ledger/host-registry.js') as typeof import('../../resource-ledger/host-registry.js');
   const batch = liveCtx(o.now, o.stateRoot, o.ledgerPath);
   const ob = require('./observations.js') as typeof import('./observations.js');
   // Keep the tick's clock origin, but count time blocked on earlier reconnects.
@@ -284,13 +286,17 @@ export function runLiveHealBatch(o: LiveHealInput, transport?: HealSsh): HealRes
     const c = { ...batch, now };
     const ports = livePorts(c, { post: o.post, probes: o.probes }, transport);
     const lanAddress = lanOf(c, host);
-    let events: readonly { event: string }[];
+    let events: readonly import('../../resource-ledger/resource-ledger.js').ResourceLedgerEvent[];
     try { events = rl.readResourceLedgerShared(c.path); }
     catch { return [{ host, step: null, ok: false, why: 'ledger unreadable — act 0' }]; }
-    const health = c.obs.downHealth;
+    const row = hr.hostRowOf(wr.foldWorld(events, now).actors, host);
+    if (row && (!row.registered || row.state === 'retired')) {
+      return [{ host, step: null, ok: false, why: `${host} retired or unregistered — act 0` }];
+    }
+    const health = row?.health ?? c.obs.downHealth;
     const [a] = ob.hostDownAging([{ host, health, reason: null, hq: false }], events, [], c.obs, now);
     const evidence = a?.class && a.classAt ? { class: a.class, alt: a.alt, at: a.classAt } : null;
-    return runHostHeal({ now, stateRoot: c.stateRoot, policy: c.policy, downHealth: health, events, ports,
+    return runHostHeal({ now, stateRoot: c.stateRoot, policy: c.policy, downHealth: c.obs.downHealth, events, ports,
       hosts: [{ host, health, downSince: a?.downSince ?? downSince, evidence, lanAddress, tcpAfter: tcpAfterOf(events, host) }] });
   });
 }
@@ -303,6 +309,9 @@ export function liveHostHealLeverBodies(o: HealLeverOptions = {}): Record<string
   const policy = loadHostHealPolicy(); const obs = ob.loadHostObservationPolicy();
   const wrap = (id: string): HealLeverBody => (stateRoot, rx, now) => {
     const c = liveCtx(now, stateRoot, o.ledgerPath);
+    let events: readonly import('../../resource-ledger/resource-ledger.js').ResourceLedgerEvent[];
+    try { events = rl.readResourceLedgerShared(c.path); }
+    catch { return { ok: false, why: 'ledger unreadable — act 0' }; }
     // Reuse the guardian's measured load, including maintenance and HQ exclusions. Never re-probe over SSH here.
     const ports = livePorts(c, { post: null, get probes() {
       const { resourceFacts } = require('../resource-facts/facts.js') as typeof import('../resource-facts/facts.js');
@@ -314,9 +323,8 @@ export function liveHostHealLeverBodies(o: HealLeverOptions = {}): Record<string
     } });
     if (o.reup) ports.reup = o.reup;
     return hostHealLeverBodies({ policy, downHealth: obs.downHealth, ports, input: (host) => {
-      const events = rl.readResourceLedger(c.path);
       const row = hr.hostRowOf(wr.foldWorld(events, now).actors, host);
-      if (!row?.registered) return null;
+      if (!row?.registered || row.state === 'retired') return null;
       const health = row.health ?? obs.readyHealth;
       const [a] = ob.hostDownAging([{ host, health, reason: null, hq: false }], events, [], obs, now);
       return { host, health, downSince: a?.downSince ?? null, lanAddress: lanOf(c, host),

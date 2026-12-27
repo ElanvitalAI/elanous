@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FLEET-BATCH-READY-NO-WORKREPO
+    module: src/ux-sim/sim-world/supervisors/fleet-batch-ready-no-workrepo.ts

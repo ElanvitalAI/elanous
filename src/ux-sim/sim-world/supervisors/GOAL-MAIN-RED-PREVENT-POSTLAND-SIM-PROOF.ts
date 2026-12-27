@@ -11,7 +11,11 @@ const resolver = 'scripts/ratchets/always-ratchets.ts';
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-MAIN-RED-PREVENT-POSTLAND-SIM-PROOF',
   title: 'Two individually green changes fail together in the remote train checkout',
-  async run(ctx) {
+  run: trainScene(false),
+}];
+
+export function trainScene(checkPatterns: boolean): SimWorldScenario['run'] {
+  return async ctx => {
     const home = mkdtempSync(join(ctx.universeRoot, 'combined-'));
     try {
       const cwd = join(home, 'source/elanous-agent');
@@ -32,9 +36,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       symlinkSync(join(root, 'node_modules'), join(home, 'node_modules'));
       put('package.json', '{"scripts":{"test:deterministic":"bun test"}}');
       put('graphs/policies/always-ratchets.yaml', 'schema: 1\ntests:\n  - base.test.ts\n');
+      put('graphs/policies/path-required-scenes.yaml', 'schema: 1\nrules:\n  - id: dummy\n    paths: [unused/]\n    scenes: [base.test.ts]\n');
       put('base.test.ts', "import { test } from 'bun:test'; test('base', () => {});");
       for (const file of [policy, resolver, 'scripts/ratchets/path-required-scenes.ts', 'graphs/policies/pregate-light.yaml']) put(file, readFileSync(join(root, file), 'utf8'));
-      put('graphs/policies/path-required-scenes.yaml', 'schema: 1\nrules:\n  - id: dummy\n    paths: [never-matches/]\n    scenes: [base.test.ts]\n');
       const left = 'graphs/policies/liaison-map.yaml', right = 'graphs/policies/review-mix.yaml';
       const suites = ['src/kit/liaison/liaison.test.ts', 'src/kit/liaison/rnr.test.ts',
         'src/ux-sim/sim-world/supervisors/review-loop.test.ts', 'src/ux-sim/sim-world/supervisors/liaison-map.test.ts',
@@ -44,6 +48,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           require('node:fs').appendFileSync(process.env.HOME + '/seen', '${file}\\n');
           expect(require('node:fs').existsSync('${left}') && require('node:fs').existsSync('${right}')).toBe(false);
         });`);
+      const pipeline = 'graphs/contracts/pipeline.yaml';
+      const accounts = 'graphs/policies/llm/accounts.yaml';
+      const review = suites[2]!;
+      // Real tracked witnesses for every input, independent of the policy under test.
+      for (const path of [pipeline, accounts, 'graphs/policies/liaison-support.yaml', 'graphs/policies/review.yaml',
+        'graphs/loop-agents/review-loop/agent.yaml', 'src/org/map.ts', 'src/kit/review-mix/live.ts',
+        'src/kit/resource-facts/llm-pack.ts', 'src/loop-agent/live.ts']) put(path, '');
+      if (checkPatterns) {
+        put(review, "import {test} from 'bun:test'; test('baseline review failure', () => { throw Error('existing'); });");
+        put(suites[0]!, `import {test,expect} from 'bun:test';
+          test('pipeline contract', () => expect(require('node:fs').readFileSync('${pipeline}','utf8')).not.toBe('broken'));`);
+      }
       git('init', '-q', '-b', 'main');
       git('remote', 'add', 'origin', '.');
       const main = commit();
@@ -59,6 +75,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ctx.recorder.event('train.ratchet', { head, rc: run.status, seen, row: run.stdout.trim() });
         return { rc: run.status, row: run.stdout, seen, err: run.stderr };
       };
+      if (checkPatterns) {
+        const baseline = spawnSync(process.execPath, ['test', review], { cwd, env, encoding: 'utf8', timeout: 5000 });
+        put(pipeline, 'healthy');
+        const clean = measure(commit());
+        put(pipeline, 'broken');
+        const regression = measure(commit());
+        git('switch', '-q', '--detach', main);
+        put(accounts, 'changed');
+        const related = measure(commit());
+        const yaml = readFileSync(join(cwd, policy), 'utf8');
+        put(policy, yaml.replace('src/loop-agent/**', 'src/typo/**'));
+        const typo = measure(commit());
+        put(policy, yaml.replace('src/org/**', '../src/org/**'));
+        const unsafe = measure(commit());
+        put(policy, yaml.replace('rnr-map.test.ts', 'missing.test.ts'));
+        const dormant = measure(commit());
+        if (baseline.status !== 1 || !baseline.stderr.includes('(fail) baseline review failure') ||
+            clean.rc !== 0 || !clean.seen.includes(suites[1]!) ||
+            regression.rc !== 1 || !regression.row.includes('pipeline contract') ||
+            related.rc !== 1 || !related.row.includes('baseline review failure') ||
+            typo.rc !== 2 || !typo.err.includes('unmatched train input') ||
+            unsafe.rc !== 2 || !unsafe.err.includes('invalid train input') ||
+            dormant.rc !== 2 || !dormant.err.includes('missing.test.ts'))
+          return simWorldFailure(JSON.stringify({ clean, regression, related, typo, unsafe, dormant }), 'incorrect train coverage');
+        return { ok: true };
+      }
       put(left, 'a');
       const a = measure(commit());
       git('switch', '-q', '--detach', main);
@@ -74,5 +116,5 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return simWorldFailure(JSON.stringify({ a, b, both, missing }), 'unexpected train verdict');
       return { ok: true };
     } finally { rmSync(home, { recursive: true, force: true }); }
-  },
-}];
+  };
+}

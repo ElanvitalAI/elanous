@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { onboardHost, parseDetection, elsHostsHumanLine, loadOnboardLedger, onboardStatus, type Detection, type OnboardDeps, type OnboardStep } from './onboard-door.js';
+import { onboardHost, onboardHostAsync, parseDetection, elsHostsHumanLine, loadOnboardLedger, onboardStatus, type Detection, type OnboardDeps, type OnboardStep } from './onboard-door.js';
 import { loadReady, loadLeases, READY_MAX_AGE_DAYS } from './burst.js';
 import { hostsByTag, hostsFor } from '../kit/resource-facts/route.js';
 import { resourceFacts, resetResourceFactsCache, readWorldActors, resolveFacts } from '../kit/resource-facts/facts.js';
@@ -29,6 +29,88 @@ const fakeAct = (over: Act): OnboardDeps['actuate'] => (step, host, _lease) => {
 };
 
 describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
+  for (const seam of ['markReady', 'registerBurstHost', 'receipt', 'appendOnboardLedger'] as const) {
+    test(`register failure at ${seam} does not publish a ready OP row`, async () => {
+      const root = mkdtempSync(join(tmpdir(), 'onboard-register-failure-'));
+      try {
+        const policyFile = join(root, 'policy.json');
+        const registryLedgerPath = join(root, 'world.jsonl');
+        writeFileSync(policyFile, JSON.stringify({ hosts: { 'newhost-a': { tags: ['role:gate'] } } }));
+        const result = await onboardHost(root, 'newhost-a', { requester: 'OP', reason: 'test' }, {
+          actuate: fakeAct({}), policyFile, registryLedgerPath,
+          [seam]: () => { throw new Error(`injected ${seam}`); },
+        });
+        expect(result.outcome).toBe('incident');
+        if (result.outcome === 'incident') {
+          expect(result.step).toBe('register');
+          expect(result.reason).toContain(`injected ${seam}`);
+        }
+        expect(loadReady(root)['newhost-a']?.state).toBe('failed');
+        expect(existsSync(registryLedgerPath)).toBe(false);
+        expect(loadOnboardLedger(root).map(row => row.outcome)).toEqual(['incident']);
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+  }
+
+  test('missing policy fails registration without a ready registry row', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'onboard-missing-policy-'));
+    try {
+      const registryLedgerPath = join(root, 'world.jsonl');
+      const result = await onboardHost(root, 'newhost-a', { requester: 'OP', reason: 'test' }, {
+        actuate: fakeAct({}), policyFile: join(root, 'missing.json'), registryLedgerPath,
+      });
+      expect(result.outcome).toBe('incident');
+      if (result.outcome === 'incident') expect(result.step).toBe('register');
+      expect(loadReady(root)['newhost-a']?.state).toBe('failed');
+      expect(existsSync(registryLedgerPath)).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('non-object policy root fails registration without a ready registry row', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'onboard-invalid-policy-'));
+    try {
+      const policyFile = join(root, 'policy.json');
+      const registryLedgerPath = join(root, 'world.jsonl');
+      writeFileSync(policyFile, '[]');
+      const result = await onboardHost(root, 'newhost-a', { requester: 'OP', reason: 'test' }, {
+        actuate: fakeAct({}), policyFile, registryLedgerPath,
+      });
+      expect(result.outcome).toBe('incident');
+      if (result.outcome === 'incident') expect(result.step).toBe('register');
+      expect(loadReady(root)['newhost-a']?.state).toBe('failed');
+      expect(existsSync(registryLedgerPath)).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('malformed policy host row fails registration without a ready registry row', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'onboard-invalid-row-'));
+    try {
+      const policyFile = join(root, 'policy.json');
+      const registryLedgerPath = join(root, 'world.jsonl');
+      writeFileSync(policyFile, JSON.stringify({ hosts: { 'newhost-a': null } }));
+      const result = await onboardHost(root, 'newhost-a', { requester: 'OP', reason: 'test' }, {
+        actuate: fakeAct({}), policyFile, registryLedgerPath,
+      });
+      expect(result.outcome).toBe('incident');
+      if (result.outcome === 'incident') expect(result.step).toBe('register');
+      expect(loadReady(root)['newhost-a']?.state).toBe('failed');
+      expect(existsSync(registryLedgerPath)).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a spot without a pinned source check is not admitted', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'spot-source-unpinned-'));
+    const steps: string[] = [];
+    try {
+      const base = fakeAct({})!;
+      const result = await onboardHostAsync(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
+        actuate: async (step, host, lease) => { steps.push(step); return await base(step, host, lease); },
+        now: new Date(), spot: true, registryHealth: () => {},
+      });
+      expect(result).toMatchObject({ outcome: 'incident', step: 'sanitize', reason: expect.stringContaining('source-head-missing') });
+      expect(steps).not.toContain('catchup');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   test('source preparation failure writes onboarding to registry and excludes shard selection', async () => {
     const root = mkdtempSync(join(tmpdir(), 'spot-source-'));
     const ledger = join(root, 'world.jsonl'); const policy = join(root, 'facts.json'); const now = new Date();
@@ -153,7 +235,9 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
     const root = mkdtempSync(join(tmpdir(), 'onboard-door-'));
     try {
       const now = new Date('2026-12-02T05:00:00.000Z');
-      const r = await onboardHost(root, 'newhost-a', { requester: 'OP', reason: 'msg:1 OP: 새 머신 편입' }, { actuate: fakeAct({}), now: () => now });
+      const policyFile = join(root, 'policy.json');
+      writeFileSync(policyFile, JSON.stringify({ hosts: {} }));
+      const r = await onboardHost(root, 'newhost-a', { requester: 'OP', reason: 'msg:1 OP: 새 머신 편입' }, { actuate: fakeAct({}), now: () => now, policyFile, registryLedgerPath: join(root, 'world.jsonl') });
       expect(r.outcome).toBe('registered');
       if (r.outcome !== 'registered') return;
       expect(r.detection).toEqual({ os: 'linux-ubuntu', cpus: 8, ramGiB: 32, container: 'none', wsl: false, ramBytes: 34359738368 });

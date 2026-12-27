@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59357-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-59357-CLASH-1227",
+      "reason": "The memory scene retains its checks and the landing graph admits a reviewed matching head."
+    }
+  }
+}

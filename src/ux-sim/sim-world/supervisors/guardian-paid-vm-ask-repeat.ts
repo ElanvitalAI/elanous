@@ -12,7 +12,7 @@ const scene = 'GUARDIAN-PAID-VM-ASK-REPEAT';
 const spotGraph = 'guardian-spot-workers';
 const repo = resolve(import.meta.dir, '../../../..');
 
-export function replayPaidVmDemand(root: string, now: Date, standing: 'valid' | 'default' | 'expired' | 'missing' | 'backdated' | 'incomplete' | 'unreadable') {
+export function replayPaidVmDemand(root: string, now: Date, standing: 'valid' | 'default' | 'expired' | 'missing' | 'backdated' | 'incomplete' | 'unreadable' | 'on-demand' | 'revoked' | 'unsigned') {
   const ledger = new DecisionLedger({ stateDir: root, now: () => now,
     resolveVersion: () => ({ released: null, dev: null, codename: null }),
   });
@@ -29,10 +29,10 @@ export function replayPaidVmDemand(root: string, now: Date, standing: 'valid' | 
   } else if (standing === 'unreadable') {
     mkdirSync(ledger.path, { recursive: true });
   } else if (standing !== 'missing') {
-    const until = standing === 'valid' || standing === 'incomplete' ? '2026-12-15T00:00:00Z' : now.toISOString();
+    const until = ['valid', 'incomplete', 'on-demand', 'revoked', 'unsigned'].includes(standing) ? '2026-12-15T00:00:00Z' : now.toISOString();
     ledger.recordSeatDecision({
-      seat: 'OP', title: 'paid_vm_standing', delegation: 'VM capacity',
-      decision: JSON.stringify({ decision: 'no', prefer: 'spot', ...(standing === 'default' ? {} : { until }) }),
+      seat: standing === 'unsigned' ? 'TC' : 'OP', title: 'paid_vm_standing', delegation: 'VM capacity',
+      decision: JSON.stringify({ decision: standing === 'revoked' ? 'revoke' : 'no', prefer: standing === 'on-demand' ? 'on-demand' : 'spot', ...(standing === 'default' ? {} : { until }) }),
     });
   }
   if (standing === 'incomplete') appendFileSync(ledger.path, '{"type":');
@@ -44,7 +44,7 @@ export function replayPaidVmDemand(root: string, now: Date, standing: 'valid' | 
     // GUARDIAN-PAID-VM-CARD-GATE: the paid path needs idle 0 ∧ ready > ready_min held ≥ sustain_min — the fixture starts already held
     const state = memory.readState(); state.sent[SINCE_KEY] = new Date(now.getTime() - (PAID_VM_CARD_FALLBACK.sustainMin + 5) * 60_000).toISOString(); memory.writeState(state);
     const view: GuardianView = {
-      now, ready: { total: 245, p0: 0 }, probes: [], procs: new Map(), registry: new Map(), paidVmGate: PAID_VM_CARD_FALLBACK,
+      now, ready: { total: 245, p0: 0 }, probes: [{ host: 'local-a', reachable: true, load1: 30, ncpu: 8 }], procs: new Map(), registry: new Map(), paidVmGate: PAID_VM_CARD_FALLBACK,
       hands: ['hand-a', 'hand-b'].map(seat => ({ seat, host: null, state: 'working', idleMs: 0 })),
     };
     const mail: string[] = [];

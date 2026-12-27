@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56909-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Healthy busy hands cause three persisted overload searches without invented owner orders."
+    }
+  }
+}

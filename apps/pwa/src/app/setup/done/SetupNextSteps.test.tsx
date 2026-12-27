@@ -19,6 +19,12 @@ const client = {
   }),
 } as unknown as NexusClient;
 
+test('optional setup renders English on an English device', () => {
+  const html = renderToStaticMarkup(<SetupNextSteps />);
+  expect(html).toContain('Next setup steps (optional)');
+  expect(html).not.toMatch(/[가-힣]/u);
+});
+
 test('both optional steps start collapsed; opening and postponing each mounts and unmounts its original card', async () => {
   let tree!: ReturnType<typeof create>;
   await act(async () => { tree = create(<NexusProvider client={client}><SetupNextSteps /></NexusProvider>); });
@@ -28,22 +34,37 @@ test('both optional steps start collapsed; opening and postponing each mounts an
   expect(steps.findAllByType(ObsidianSkillsCard)).toHaveLength(0);
   expect(buttons().filter(button => button.props['aria-expanded'] === false)).toHaveLength(2);
 
-  await act(async () => { buttons().find(button => button.props.children === '텔레그램·디스코드 봇 연결')!.props.onClick(); });
+  await act(async () => { buttons().find(button => button.props.children === 'Connect Telegram and Discord bots')!.props.onClick(); });
   expect(steps.findAllByType(ChannelBotSetupCard)).toHaveLength(1);
   expect(steps.findByProps({ 'data-testid': 'channel-bot-setup-card' })).toBeDefined();
   expect(steps.findAllByType(ObsidianSkillsCard)).toHaveLength(0);
-  await act(async () => { buttons().find(button => button.props.children === '나중에')!.props.onClick(); });
+  await act(async () => { buttons().find(button => button.props.children === 'Later')!.props.onClick(); });
   expect(steps.findAllByType(ChannelBotSetupCard)).toHaveLength(0);
 
-  await act(async () => { buttons().find(button => button.props.children === 'Obsidian 볼트·스킬 폴더')!.props.onClick(); });
+  await act(async () => { buttons().find(button => button.props.children === 'Obsidian vault and skills folders')!.props.onClick(); });
   expect(steps.findAllByType(ObsidianSkillsCard)).toHaveLength(1);
   expect(steps.findByProps({ 'data-testid': 'obsidian-skills-card' })).toBeDefined();
-  await act(async () => { buttons().find(button => button.props.children === '나중에')!.props.onClick(); });
+  await act(async () => { buttons().find(button => button.props.children === 'Later')!.props.onClick(); });
   expect(steps.findAllByType(ObsidianSkillsCard)).toHaveLength(0);
   await act(async () => { tree.unmount(); });
 });
 
+test('recommendations render in English for both fastPath states', async () => {
+  for (const fastPath of [true, false]) {
+    const configClient = { getChatFastPath: async () => ({ enabled: fastPath }) } as unknown as NexusClient;
+    let tree!: ReturnType<typeof create>;
+    await act(async () => { tree = create(<NexusProvider client={configClient}><SetupRecommendations /></NexusProvider>); });
+    const html = JSON.stringify(tree.toJSON());
+    expect(html).toContain('Fix what can be fixed');
+    expect(html).not.toMatch(/[가-힣]/u);
+    await act(async () => { tree.unmount(); });
+  }
+});
+
 test('recommendations match the CLI for current true and false values without a smart line', async () => {
+  const priorNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'ko-KR', platform: 'Win32' } });
+  try {
   for (const fastPath of [true, false]) {
     const configClient = { getChatFastPath: async () => ({ enabled: fastPath }) } as unknown as NexusClient;
     let tree!: ReturnType<typeof create>;
@@ -56,6 +77,10 @@ test('recommendations match the CLI for current true and false values without a 
     expect(html).toContain(`elanous config set chat.fastPath ${!fastPath}`); // 켜져 있으면 끄기 · 꺼져 있으면 켜기
     expect(html).not.toContain('smart');
     await act(async () => { tree.unmount(); });
+  }
+  } finally {
+    if (priorNavigator) Object.defineProperty(globalThis, 'navigator', priorNavigator);
+    else Reflect.deleteProperty(globalThis, 'navigator');
   }
 });
 
@@ -78,14 +103,15 @@ test('unavailable config does not pretend fastPath is false', async () => {
   let tree!: ReturnType<typeof create>;
   await act(async () => { tree = create(<NexusProvider client={configClient}><SetupRecommendations /></NexusProvider>); });
   const html = JSON.stringify(tree.toJSON());
-  expect(html).toContain('chat.fastPath 값을 읽을 수 없습니다');
+  expect(html).toContain('Could not read chat.fastPath. Reconnect and try again.');
+  expect(html).not.toMatch(/[가-힣]/u);
   expect(html).not.toContain('chat.fastPath=false');
   await act(async () => { tree.unmount(); });
 });
 
 test('closed steps prerender without a daemon provider', () => {
   const html = renderToStaticMarkup(<SetupNextSteps />);
-  expect(html).toContain('다음 셋업(선택)');
+  expect(html).toContain('Next setup steps (optional)');
   expect(html).not.toContain('channel-bot-setup-card');
   expect(html).not.toContain('obsidian-skills-card');
 });

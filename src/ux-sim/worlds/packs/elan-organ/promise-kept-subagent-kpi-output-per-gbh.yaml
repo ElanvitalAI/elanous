@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: PROMISE-KEPT-SUBAGENT-KPI-OUTPUT-PER-GBH
+    module: src/ux-sim/sim-world/elan-organ/promise-kept-subagent-kpi-output-per-gbh.ts

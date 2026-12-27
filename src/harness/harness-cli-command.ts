@@ -20,6 +20,7 @@ import { detectBursts, formatIncidentBurstWarning, incidentLastLines, readRunExi
 import { Command, InvalidArgumentError, Option } from 'commander';
 import { runGitCommand } from '../git-fs/runner.js';
 import { goalIntakeRefusal } from '../self-implement/goal-contract-fields.js';
+import { contractFromDocument } from '../kit/goal-contract/index.js';
 import { isGoalAuthorFileName } from '../self-implement/goal-document.js';
 import { GOAL_TYPES, lintGoalFile, parseGoalId, parseGoalType, resolveGoalAuthorGrade, tracedPathReferences, type GoalAuthorGrade, type GoalAuthorGradeSelection, type GoalType } from '../self-implement/goal-author.js';
 import { templateForGoalType } from '../self-implement/graph-templates.js';
@@ -297,9 +298,18 @@ const fleetAskOptions = (command: Command): Command => command
   .option('--commit-only', 'fleet: the commit comes back on its branch; no pull request and no next body')
   .option('--minutes <n>', 'fleet: the time limit of this goal', (value: string) => Number(value))
   .option('--whole', 'fleet: no body cuts this goal into pieces')
+  .option('--urgent <why>', 'fleet: mark this goal urgent for DSP, with the reason; DSP puts it in front when its policy lets this seat mark (dispatch.yaml fleet_line.urgent)')
   .option('--measures <cells>', 'fleet: the board cells this goal measures (a,b). Open cells of the board under work make it roster work');
+const FLEET_OPTIONS: ReadonlySet<string> = new Set(['substrate', 'base', 'seat', 'correlation', 'json', 'dryRun', 'queue', 'forceGate', 'commitOnly', 'minutes', 'whole', 'urgent', 'measures']);
+/** The options of `harness ask` a fleet launch cannot honour: it is refused with their names instead of dropping them. */
+export const fleetUnsupportedOptions = (opts: object): string[] => Object.entries(opts).filter(([key, value]) => {
+  if (FLEET_OPTIONS.has(key) || value === undefined || value === null) return false;
+  if (key === 'autoMerge' || key === 'supervise') return value === false;
+  return value !== false;
+}).map(([key]) => key);
 /** The same terms for a launch that waits in the seat's queue first. */
-const fleetTermArgs = (o: { commitOnly?: boolean; minutes?: number; whole?: boolean; measures?: string }): string[] => [
+const fleetTermArgs = (o: { commitOnly?: boolean; minutes?: number; whole?: boolean; measures?: string; urgent?: string }): string[] => [
+  ...(o.urgent ? ['--urgent', o.urgent] : []),
   ...(o.commitOnly ? ['--commit-only'] : []), ...(o.minutes === undefined ? [] : ['--minutes', String(o.minutes)]), ...(o.whole ? ['--whole'] : []), ...(o.measures ? ['--measures', o.measures] : [])];
 
 function registerHarnessAskSayOptions(command: Command, allowFleet = false): Command {
@@ -4098,31 +4108,55 @@ export function installHarnessCliCommand(program: Command, deps: HarnessCliComma
         //   골 문서(`GOAL-*.md` · 생산 라우터와 같은 판정)만 본다 — ask-file 은 저작기가 기본값을 채운다.
         //   못 읽는 경로는 여기서 판정하지 않는다 — 종전 경로가 그 오류를 낸다.
         let intakeDocument: string | undefined;
+        let intakeReadError: string | undefined;
         if (isGoalAuthorFileName(basename(goalPath))) {
-          try { intakeDocument = readFileSync(goalPath, 'utf8'); } catch { intakeDocument = undefined; }
+          try { intakeDocument = readFileSync(goalPath, 'utf8'); }
+          catch (error) { intakeDocument = undefined; intakeReadError = error instanceof Error ? error.message : String(error); }
         }
         const intakeRefusal = intakeDocument === undefined ? null : goalIntakeRefusal(intakeDocument);
+        const fleetContractRefusal = intakeDocument !== undefined ? contractFromDocument(intakeDocument) : null;
+        const unreadableContract = fleetContractRefusal && 'error' in fleetContractRefusal ? fleetContractRefusal.error : null;
         // --dry-run 은 발사가 아니다 — 거절 문면을 미리 보이고 나머지 미리보기를 그대로 낸다.
         if (intakeRefusal && isHarnessDryRun(opts)) {
           for (const line of intakeRefusal) console.error(`[dry-run] ${line}`);
         } else if (intakeRefusal) {
-          for (const line of intakeRefusal) console.error(line);
+          const contractError = intakeDocument?.includes('## CONTRACT') ? contractFromDocument(intakeDocument) : null;
+          if (contractError && 'error' in contractError) console.error(`harness ask: unreadable goal contract — ${contractError.error}`);
+          else for (const line of intakeRefusal) console.error(line);
           process.exitCode = 1;
           return;
         }
         const requested = (opts as { substrate?: string }).substrate;
-        const substrate = requested === 'fleet' ? 'fleet' : resolveHarnessSubstrate({ flag: opts as HarnessSubstrateOpts, config: getUserConfig(), env: process.env }).substrate;
+        let substrate: 'fleet' | 'local' | 'pod' | undefined;
+        await runInjectedHarnessHandler(async () => {
+          substrate = requested === 'fleet' ? 'fleet' : resolveHarnessSubstrate({ flag: opts as HarnessSubstrateOpts, config: getUserConfig(), env: process.env }).substrate;
+        });
+        if (!substrate) return;
         const { liveAskFleetPlan } = await import('../self-dev/harness-ask-fleet.js');
         const fleetPlan = await liveAskFleetPlan(substrate);
         const { askTerms } = await import('../kit/fleet-conductor/ask-terms.js');
-        const asked = opts as { commitOnly?: boolean; minutes?: number; whole?: boolean; measures?: string };
+        const asked = opts as { commitOnly?: boolean; minutes?: number; whole?: boolean; measures?: string; urgent?: string };
         const cellsOf = await import('../kit/fleet-conductor/measures.js'), names = asked.measures === undefined ? null : cellsOf.cellNames(asked.measures);
         const found = asked.measures === undefined ? undefined : names ? await cellsOf.liveMeasures(names) : { refused: '--measures takes cell names with commas between them' };
         const read = found && 'refused' in found ? found : askTerms({ ...asked, measures: found }, (await import('../kit/fleet-conductor/graph-nodes.js')).loadFleetConductorPolicy().board.askMinutesMax ?? 0);
-        const said = 'refused' in read ? read.refused : read.terms && fleetPlan.substrate !== 'fleet' ? '--commit-only, --minutes, --whole and --measures go with --substrate fleet' : read.terms && !opts.seat ? 'a goal with its own terms names the seat that may end it: --seat' : null;
+        const said = 'refused' in read ? read.refused : (read.terms || asked.urgent) && fleetPlan.substrate !== 'fleet' ? '--commit-only, --minutes, --whole, --urgent and --measures go with --substrate fleet' : read.terms && !opts.seat ? 'a goal with its own terms names the seat that may end it: --seat' : null;
         if (said) { console.error(`[harness] ${said}`); process.exitCode = 2; return; }
         const fleetTerms = 'terms' in read ? read.terms : null;
         if (fleetPlan.substrate === 'fleet') {
+          // The fleet contract reader is fail-closed. A present but malformed
+          // `## CONTRACT` must be refused here, before a receipt is accepted;
+          // otherwise the conductor can only discover it after intake and the
+          // accepted run has no durable goal to retry.
+          if (intakeReadError) {
+            console.error(`[harness] fleet refused: unreadable goal contract — ${intakeReadError}`);
+            process.exitCode = 1;
+            return;
+          }
+          if (unreadableContract && intakeDocument?.includes('## CONTRACT')) {
+            console.error(`[harness] fleet refused: unreadable goal contract — ${unreadableContract}`);
+            process.exitCode = 1;
+            return;
+          }
           if (isHarnessDryRun(opts)) {
             if (opts.json) console.log(JSON.stringify(fleetPlan));
             else console.log(`[dry-run] substrate=fleet · host=${fleetPlan.host ?? 'unavailable'} · ${fleetPlan.why}`);
@@ -4138,15 +4172,9 @@ export function installHarnessCliCommand(program: Command, deps: HarnessCliComma
             process.exitCode = 1;
             return;
           }
-          const unsupported = Object.entries(opts).filter(([key, value]) => {
-            if (['substrate', 'base', 'seat', 'correlation', 'json', 'dryRun', 'queue', 'forceGate', 'commitOnly', 'minutes', 'whole', 'measures'].includes(key)) return false;
-            if (value === undefined || value === null) return false;
-            if (key === 'autoMerge' || key === 'supervise') return value === false;
-            if (value === false) return false;
-            return true;
-          });
+          const unsupported = fleetUnsupportedOptions(opts);
           if (unsupported.length) {
-            console.error(`[harness] fleet: unsupported options ${unsupported.map(([key]) => `--${key.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`).join(', ')} · remove and retry`);
+            console.error(`[harness] fleet: unsupported options ${unsupported.map(key => `--${key.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`).join(', ')} · remove and retry`);
             process.exitCode = 2;
             return;
           }
@@ -4172,12 +4200,14 @@ export function installHarnessCliCommand(program: Command, deps: HarnessCliComma
               const { conductorOverflowFleet } = await import('../kit/fleet-conductor/external-goal.js');
               const { loadFleetConductorPolicy } = await import('../kit/fleet-conductor/graph-nodes.js');
               const { loadWorkerFleetPolicy } = await import('../worker/fleet.js');
-              const { submitAskFleet } = await import('../self-dev/harness-ask-fleet.js');
+              const { askLaunchDoor, submitAskFleet } = await import('../self-dev/harness-ask-fleet.js');
               const runId = `run-${randomUUID()}`;
               const fleet = conductorOverflowFleet({ dir: join(effectiveInstanceRoot(), 'loop-agents', 'fleet-conductor'),
                 staleMin: loadFleetConductorPolicy().lock.staleMin, policy: loadWorkerFleetPolicy(), world: 'ops', version: 'ask', runId });
               const result = await submitAskFleet({ fleet, runId, goal: readFileSync(goalPath, 'utf8'), host: fleetPlan.host, why: fleetPlan.why,
-                base: stampedOpts.base, seat: stampedOpts.seat, correlation: stampedOpts.correlation, requestId, terms: fleetTerms, append: appendRunLedgerEntry });
+                base: stampedOpts.base, seat: stampedOpts.seat, correlation: stampedOpts.correlation, requestId, terms: fleetTerms, append: appendRunLedgerEntry,
+                door: (goal, onUnreadable) => askLaunchDoor(goal, process.cwd(), stampedOpts.base ?? 'refs/remotes/origin/main', onUnreadable),
+                ...((opts as { urgent?: string }).urgent ? { urgent: { why: (opts as { urgent?: string }).urgent!, by: stampedOpts.seat ?? process.env.ELANOUS_TRACK ?? 'unknown', dspDir: join(effectiveInstanceRoot(), 'loop-agents', 'dsp') } } : {}) });
               if (!result.ok) { console.error(`[harness] fleet refused: ${result.refused} · check fleet conductor and retry`); process.exitCode = 1; return { accepted: false }; }
               const line = { runId, substrate: 'fleet', host: fleetPlan.host, hostStatus: 'planned', why: fleetPlan.why, workerId: result.workerId };
               console.log(stampedOpts.json ? JSON.stringify(line) : `[harness] fleet queued · run ${runId} · planned host ${fleetPlan.host} · ${fleetPlan.why}`);

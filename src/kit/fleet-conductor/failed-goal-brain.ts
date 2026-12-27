@@ -9,6 +9,8 @@ const BRAIN_FAILURE_CLASSES = new Set([
   'brain-call-failed',
   'brain-supply-none',
   'brain-auth-refused',
+  'brain-quota-exhausted',
+  'brain-turn-failed',
   'brain-relay-saturated',
   'wallclock',
   'goal-timeout',

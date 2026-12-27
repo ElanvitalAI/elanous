@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { emptyFleet, loadFleet, loadSpotPolicy, nodeGuard, saveFleet, type SpotDeps, type SpotWorker } from '../../../res-graphs/spot-workers.js';
@@ -104,6 +104,19 @@ export const busySpotScenes: Record<string, (w: World) => void> = {
     w.pass([GOALS]);
     assert.deepEqual([...new Set(Object.values(w.states()))], ['draining']);
     assert.equal(spotDrain(w.root, 'spot-aws-0')?.signal, 'interrupt');
+  },
+  // 12-24 16:54 to 12-25 21:30: two spots that HQ had told to leave stayed, and the word shut them to every goal for 28 hours.
+  'a spot that stayed gets goals again after an hour without a try; the cloud\'s word and a fresh try stay': w => {
+    const told = (host: string, min: number, own: boolean): void => {
+      const at = +w.s.now - min * 60_000, file = join(w.root, 'spot-park', `${host}.json`);
+      acceptSpotSignal(w.root, host, 'interrupt', new Date(at).toISOString(), at, () => {}, () => {}, own);
+      utimesSync(file, at / 1000, at / 1000);
+    };
+    w.put(['stayed', 'fresh', 'cloud', 'swapped'].map((host): Spot => ({ host, provider: 'aws', ...(host === 'swapped' ? { replacedAt: w.s.now.toISOString() } : {}) })));
+    told('stayed', 61, true); told('fresh', 59, true); told('cloud', 600, false); told('swapped', 600, true);
+    w.pass([GOALS]);
+    assert.deepEqual(['stayed', 'fresh', 'cloud', 'swapped'].map(h => spotDrain(w.root, h)?.signal ?? null), [null, 'interrupt', 'interrupt', 'interrupt']);
+    assert.deepEqual(w.events('stage-return').map(e => e.host), ['stayed']);
   },
   'over the day\'s money a leaving machine goes on leaving, and says so': w => {
     w.put([w.leaving('spot-aws-0', 'aws')]); w.s.cap = 0.01;

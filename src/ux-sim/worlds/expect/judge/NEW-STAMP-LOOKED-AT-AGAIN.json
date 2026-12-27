@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/NEW-STAMP-LOOKED-AT-AGAIN": {
+      "expect": "green",
+      "greenSince": "NEW-STAMP-LOOKED-AT-AGAIN",
+      "reason": "The judge rechecks a set-back cell after a new sealed undo record without reloading stored facts."
+    }
+  }
+}

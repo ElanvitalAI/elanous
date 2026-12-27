@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-URGENT-ORDER-DOOR
+    module: src/ux-sim/sim-world/land/land-urgent-order-door.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PAID-BATCH-PERSON-REOPENS": {
+      "expect": "red",
+      "reason": "Person review and reopen entry point is not available; the remaining authorization, notice and post-reopen checks are not implemented.",
+      "redReason": "person review and reopen entry point unavailable"
+    }
+  }
+}

@@ -19,6 +19,8 @@ export interface AutopilotGoalCliDeps {
   out?: { log: (line: string) => void; error: (line: string) => void };
   /** The federation ladder (default: els journal ⊕ federation.yaml) — read only when the sender is not OP / CLAUDE-OP. */
   ladder?: () => GoalLadder | null;
+  /** Override fleet conductor directory for goal hold management. */
+  conductorDir?: () => string;
 }
 
 export function registerAutopilotGoalCommands(program: Command, deps: AutopilotGoalCliDeps = {}): void {
@@ -132,6 +134,20 @@ export function registerAutopilotGoalCommands(program: Command, deps: AutopilotG
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         out.error(`autopilot goal repair: ${reason.replace(/\s+/g, ' ')}`);
+        process.exitCode = 2;
+      }
+    });
+  goal.command('release-hold <id>').description('Remove an explicit fleet conductor goal hold by id')
+    .action((id: string) => {
+      try {
+        const { effectiveStateRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+        const { liveDeps, removeGoalHold } = require('../kit/fleet-conductor/graph-nodes.js') as typeof import('../kit/fleet-conductor/graph-nodes.js');
+        const dir = deps.conductorDir ? deps.conductorDir() : liveDeps({ input: { vars: { stateRoot: effectiveStateRoot() } } }).dir;
+        if (!removeGoalHold({ dir }, id)) throw new Error(`goal hold not found: ${id}`);
+        out.log(`${id} → released`);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        out.error(`autopilot goal release-hold: ${reason.replace(/\s+/g, ' ')}`);
         process.exitCode = 2;
       }
     });

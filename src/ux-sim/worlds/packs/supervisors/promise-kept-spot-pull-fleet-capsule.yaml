@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-SPOT-PULL-FLEET-CAPSULE
+    module: src/ux-sim/sim-world/supervisors/promise-kept-spot-pull-fleet-capsule.ts

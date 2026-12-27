@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56361-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #56361 sim-receipt judge scenarios pass and landing requires a same-head green receipt."
+    }
+  }
+}

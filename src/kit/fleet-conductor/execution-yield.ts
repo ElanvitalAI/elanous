@@ -7,15 +7,19 @@ export type HostClass = 'local' | 'spot';
 
 export interface GoalOutcome {
   graphRunId?: string; stageTimings?: readonly import('../../worker/child-harness-graph.js').CapsuleStageTiming[];
-  goal: string; class: 'continue' | 'no-change' | 'environment' | 'pr' | 'handed-over' | 'closed-with-evidence' | 'verified-elsewhere' | 'lost' | FailureOutcome;
-  reason: string; wallMin: number | null; peakRssMb: number | null; /** the same peak split: without its type checks, and those checks */ bodyPeakMb?: number | null; checkPeakMb?: number | null; body: 'child-harness' | 'subagent';
+  goal: string; class: 'continue' | 'no-change' | 'environment' | 'pr' | 'handed-over' | 'closed-with-evidence' | 'verified-elsewhere' | 'lost' | 'cancelled' | FailureOutcome;
+  reason: string; wallMin: number | null; peakRssMb: number | null; toolCalls?: number | null; /** the same peak split: without its type checks, and those checks */ bodyPeakMb?: number | null; checkPeakMb?: number | null; body: 'child-harness' | 'subagent';
   failureClass?: string;
+  /** Original failure identity supplied by the body, not the later cause classification. */
+  reportedReason?: string; failureStage?: string; bodyLastLine?: string;
   /** What the body did on its graph, step by step (run-table/walks.ts). Absent = it did not walk it. */ walk?: string;
   /** the brain the capsule's receipt names (a mission's is on its batch) */ brainRan?: string;
   /** Why it failed, what to do and who does it (fleet-failure-causes.yaml). Absent on work that did not fail. */
   cause?: string; action?: string; owner?: string;
   /** The owner of a failure no rule names has been told. */
   told?: boolean;
+  /** Inbox receipt, retained on the source outcome so failed writes can be retried after harvest. */
+  inboxCase?: string;
   /** The process this body lived in; goals with the same id shared it. */
   residence?: ResidenceReceipt;
 }
@@ -49,7 +53,7 @@ export function executionYield(batches: readonly ExecutionBatch[], since: string
     if (metric === 'pr' && b.produced !== undefined && (b.produced === null || typeof b.produced !== 'object' || Array.isArray(b.produced))) continue;
     const kinds = segments[b.hostClass];
     for (const [id, kind] of Object.entries(b.goalKinds ?? {})) {
-      if (givesNoPr(id)) continue;
+      if (givesNoPr(id) || b.outcomes?.some(r => r.goal === id && r.class === 'cancelled')) continue;
       if (b.executionPath !== 'mission' && (b.preflightRefused?.[id] || b.outcomes?.some(r => r.goal === id && r.class === 'preflight'))) continue;
       const produced = b.produced?.[id];
       const prArtifact = typeof produced === 'string' && /^(?:pr:[1-9]\d*|proposal:[1-9]\d*:[1-9]\d*|head:[1-9]\d*:[a-f0-9]{7,40})$/i.test(produced) ? produced : undefined;
@@ -79,6 +83,9 @@ export function preferredExecution(
   previous: ExecutionPath | undefined,
   policy: FleetConductorPolicy['yield'],
 ): { path: ExecutionPath; reason: string } {
+  if (policy.explorationShare === 0) {
+    return { path: 'mission', reason: 'capsule allocation stopped (exploration_share=0)' };
+  }
   if (previous === 'subagent') previous = 'capsule';
   const mission = rates?.mission.rate ?? null;
   const capsule = rates?.capsule.rate ?? null;

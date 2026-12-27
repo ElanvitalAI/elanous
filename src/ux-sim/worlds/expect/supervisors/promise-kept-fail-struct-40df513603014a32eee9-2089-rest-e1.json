@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-FAIL-STRUCT-40DF513603014A32EEE9-2089-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The landed device shortage proof continues to pass through the real fleet and device-lane paths."
+    }
+  }
+}

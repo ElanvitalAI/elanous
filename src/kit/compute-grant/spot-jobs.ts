@@ -81,7 +81,7 @@ export function spotJobs(db: Database, policy: ReturnType<typeof pullPolicy>, no
       AND kind IN (SELECT value FROM json_each(?))
       AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(envelope,'$.requirements'),'["posix"]')) r
         WHERE r.value NOT IN (SELECT value FROM json_each(?)))
-      AND (? = '' OR (kind='review' AND json_type(envelope,'$.risk') IS NULL
+      AND (? = '' OR (kind='fleet-goal' AND json_extract(envelope,'$.capsule')='subagent') OR (kind='review' AND json_type(envelope,'$.risk') IS NULL
         AND json_extract(envelope,'$.bundle_url')='' AND json_extract(envelope,'$.steps[0].backend')=?))
       AND (json_type(envelope,'$.risk') IS NOT NULL) = ?
       AND (((host=? OR ?) AND (lease IS NULL OR kind='heal-recipe')) OR (kind!='heal-recipe' AND lease IS NOT NULL AND seat IS NOT ?))
@@ -125,9 +125,10 @@ export function spotJobs(db: Database, policy: ReturnType<typeof pullPolicy>, no
       if (!verified.ok || verified.upload.jobKey !== target.jobKey || verified.upload.attempt !== target.attempt) return false;
       if (verified.upload.id !== id || verified.upload.head !== job.head || verified.upload.host !== job.host) return false;
     } else if (['fleet-goal', 'land-repair', 'mission', 'rail-canary'].includes(job.kind)) {
-      const output = receipt as { id: string; head: string };
-      if (!artifact || (job.kind !== 'fleet-goal' && job.kind !== 'land-repair' &&
-        (output?.id !== (job.steps[0] as { id: string }).id || !/^[a-f0-9]{40}$/.test(output?.head)))) return false;
+      const output = receipt as { id: string; head: string; answer?: unknown };
+      const answerOnly = job.kind === 'land-repair' && !artifact && output?.id === (job.steps[0] as { id: string }).id && output.head === job.head && typeof output.answer === 'string' && output.answer.length <= 16000 && output.answer.includes('PROOF_ONLY_ANSWER:');
+      if (!answerOnly && (!artifact || (job.kind !== 'fleet-goal' && job.kind !== 'land-repair' &&
+        (output?.id !== (job.steps[0] as { id: string }).id || !/^[a-f0-9]{40}$/.test(output?.head))))) return false;
     } else {
       const r = receipt as { id: string; head: string; steps: { rc: number; stdout: string; stderr: string }[] };
       if (r?.id !== job.id || r.head !== job.head || !Array.isArray(r.steps) || !r.steps.length || r.steps.length > job.steps.length) return false;

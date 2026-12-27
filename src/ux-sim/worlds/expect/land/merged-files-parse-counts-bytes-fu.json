@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MERGED-FILES-PARSE-COUNTS-BYTES-FU": {
+      "expect": "green",
+      "reason": "Non-UTF-8 bytes do not prevent whole subsequent files from being judged and landing, and merged-file parse protections remain in place.",
+      "greenSince": "2026-12-26 MERGED-FILES-PARSE-COUNTS-BYTES-FU"
+    }
+  }
+}

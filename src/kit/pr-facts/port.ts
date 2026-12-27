@@ -52,8 +52,10 @@ export function createPrFactsPort(d: {
   const listFile = (store: DeskStore, pr: string): string => join(store.root, 'pr-facts-by-pr', `${pr}.keys`);
   const readList = (store: DeskStore, pr: string): string[] => {
     const file = listFile(store, pr);
-    // no list yet: the desk scan (cached per port) ⊕ every key this port itself reserved for the PR
-    return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [...seed(store, pr), ...(mine.get(pr) ?? [])];
+    // A failed final write can leave a durable list behind without the key this port just reserved. Keep local
+    // reservations in the next pass too, so a different next input can supersede that queued job immediately.
+    const durable = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : seed(store, pr);
+    return [...new Set([...durable, ...(mine.get(pr) ?? [])])];
   };
   const writeList = (store: DeskStore, pr: string, keys: readonly string[]): void => {
     const file = listFile(store, pr);

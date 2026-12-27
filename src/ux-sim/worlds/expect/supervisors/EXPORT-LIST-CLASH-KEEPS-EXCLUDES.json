@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/EXPORT-LIST-CLASH-KEEPS-EXCLUDES": {
+      "expect": "green",
+      "greenSince": "2026-12-26 EXPORT-LIST-CLASH-KEEPS-EXCLUDES",
+      "reason": "Clashes retain publication exclusions and a lossy brain answer is refused before push."
+    }
+  }
+}

@@ -43,7 +43,7 @@ async function burst(policy: RelayPolicy, n: number, payerFactor: (payer: string
 describe('HQ relay live policy', () => {
   test('C1: order and session limits', () => {
     expect(live.errors).toEqual([]);
-    expect(live.policy.order).toEqual(['agy', 'codex', 'claude', 'grok']);
+    expect(live.policy.order).toEqual(['agy', 'codex', 'grok']); // claude: only for work that names it
     expect(['agy', 'codex', 'claude', 'grok'].map(id => live.policy.backends[id]!.maxSessions)).toEqual([6, 3, 2, 1]);
   });
 
@@ -51,20 +51,20 @@ describe('HQ relay live policy', () => {
     expect(relayBrainFor(live.policy, 'spot-capsule', false).model).toBe('hq:agy');
   });
 
-  test('C2: twelve concurrent capsules fill agy first with at most one saturated', async () => {
+  test('C2: twelve concurrent capsules fill agy first with the rest is refused, not handed to claude', async () => {
     const r = await together(fast(live.policy), 12, payer => payer === 'grok' ? 0 : null);
-    expect(r.got).toEqual([...Array(6).fill('agy'), ...Array(3).fill('codex'), ...Array(2).fill('claude'), null]);
-    expect(r.saturated).toBe(1);
-    expect(r.snap.find(s => s.backend === 'claude')!.running).toBeLessThanOrEqual(2);
+    expect(r.got).toEqual([...Array(6).fill('agy'), ...Array(3).fill('codex'), null, null, null]);
+    expect(r.saturated).toBe(3);
+    expect(r.snap.find(s => s.backend === 'claude')!.running).toBe(0);
     for (const s of r.snap) expect(s.running).toBeLessThanOrEqual(s.max);
   });
 
-  test('E1: capped agy is refused and spills to codex and claude', async () => {
+  test('E1: capped agy is refused and spills to codex, never to claude', async () => {
     const factor = (payer: string) => payer === 'agy' || payer === 'grok' ? 0 : null;
     const admission = new RelayAdmission(fast(live.policy), { payerFactor: factor });
     expect(await admission.admit('agy', 'probe', undefined, { queue: false })).toMatchObject({ ok: false, refusal: 'payer-at-cap' });
     expect(relayBrainFor(live.policy, 'spot-capsule', false, factor).model).toBe('hq:codex');
     const r = await burst(fast(live.policy), 6, factor);
-    expect(r.got).toEqual(['codex', 'codex', 'codex', 'claude', 'claude', null]);
+    expect(r.got).toEqual(['codex', 'codex', 'codex', null, null, null]);
   });
 });

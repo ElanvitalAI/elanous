@@ -33,7 +33,7 @@ export interface PromoteResult { ok: boolean; apply: boolean; host: string; line
 
 const install = '"$HOME/.local/share/elanous/current/node_modules/elanous"';
 // HOST-LAYOUT-YAML: the standby HQ state dir is elan-workdir.yaml host_layout's (kind hq · id state).
-const state = hostPathShell(hostPath('hq', { id: 'state' }));
+export const state = hostPathShell(hostPath('hq', { id: 'state' }));
 const cli = 'elanous';
 // A bind to the same address as nexus distinguishes an available socket from an
 // occupied or uninspectable one; lsof's exit 1 alone cannot make that distinction.

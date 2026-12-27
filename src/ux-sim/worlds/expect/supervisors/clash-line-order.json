@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-LINE-ORDER": {
+      "expect": "green",
+      "reason": "Reviewed ready heads precede other ready heads and drafts; expiring operator exceptions precede the ranks and an unreadable review ledger does not stop the line.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

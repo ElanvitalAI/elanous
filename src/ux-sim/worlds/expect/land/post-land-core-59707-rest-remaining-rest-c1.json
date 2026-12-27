@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-59707-REST-REMAINING-REST-C1": {
+      "expect": "green",
+      "reason": "selectMirrorStandby and liveReadinessIo.probeMirrorAppliedSec use probeMirrorAppliedClassified with MIRROR_APPLIED_PROBE so non-255 ssh failures classify as no-answer rather than no-mirror.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -16,7 +16,7 @@
 //   rows pass (fail > needs-human > missing) ⊕ the last frame hash of a failed flow · 수복과 인계: needs-human names the flow whose
 //   vault injection failed; missing names the OS whose host was absent. No secret, user name or host name is ever written.
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateDir } from '../instance/cli-bin.js';
@@ -124,8 +124,10 @@ export function menuEntriesFor(os: string, doc: unknown): string[] {
   return out;
 }
 
-/** The screen boundary: one declared step of (os, flow) → did it hold and what frame was left. `undefined` = no recording / driver for it. */
-export interface Screen { play(os: string, flow: string, step: SuiteStep): Promise<{ ok: boolean; frame: string; menu?: string[] } | undefined> }
+/** The screen boundary: one declared step → result and frame. Menu steps must return
+ *  the complete visible labelled paths in `menuEntries` or `menu` (Menu > Submenu > Item),
+ *  not policy-derived expectations. Missing observations are missing evidence. */
+export interface Screen { play(os: string, flow: string, step: SuiteStep): Promise<{ ok: boolean; frame: string; menuEntries?: string[]; menu?: string[] } | undefined> }
 /** The vault boundary: sign the test account in by reference — the credential never crosses into the scenario. */
 export interface Vault { inject(accountRef: string, os: string): Promise<boolean> }
 
@@ -177,14 +179,15 @@ async function runFlow(flow: SuiteFlow, os: string, deps: Machine, menu: string[
         // Keep the preceding screen frame. A vault reference is not a frame.
       } else if (step.do === 'menu') {
         const out = await deps.screen.play(os, flow.id, step);
-        if (!out || !Array.isArray(out.menu) || !out.menu.every(e => typeof e === 'string')) return { result: 'missing', done, failedStep: step.id, reason: 'no menu observation', ...(lastFrame !== undefined ? { lastFrame } : {}) };
+        const observed = out?.menuEntries ?? out?.menu;
+        if (!out || !Array.isArray(observed) || !observed.every(e => typeof e === 'string'))
+          return { result: 'missing', done, failedStep: step.id, reason: 'no observed menu', ...(lastFrame !== undefined ? { lastFrame } : {}) };
         lastFrame = out.frame;
-        if (!out.ok) return { result: 'fail', done, failedStep: step.id, lastFrame, reason: `step ${step.id} did not hold` };
-        const missing = (step.present ?? []).filter(e => !out.menu!.includes(e));
-        const extra = (step.absent ?? []).filter(e => out.menu!.includes(e));
-        if (missing.length || extra.length) {
+        const missing = [...new Set([...menu, ...(step.present ?? [])])].filter(e => !observed.includes(e));
+        const extra = observed.filter(e => !menu.includes(e) || (step.absent ?? []).includes(e));
+        if (!out.ok || missing.length || extra.length) {
           return { result: 'fail', done, failedStep: step.id, lastFrame,
-            reason: [...missing.map(e => `missing ${e}`), ...extra.map(e => `unexpected ${e}`)].join(' · ') };
+            reason: 'observed menu differs from OS expectations' };
         }
       } else {
         const out = await deps.screen.play(os, flow.id, step);
@@ -206,16 +209,34 @@ async function runFlow(flow: SuiteFlow, os: string, deps: Machine, menu: string[
  *  A flow's failure never stops the others · an OS without a host is `missing` (never a pass) · same cut again = new rows. */
 export async function runDesktopScenarioSuite(deps: SuiteDeps): Promise<{ runId: number; receipts: FlowReceipt[]; table: GateTable }> {
   if (!/^[0-9a-f]{7,40}$/.test(deps.cut)) throw Error(`desktop-scenarios: cut must be a git sha (got «${deps.cut}»)`);
+  const dir = resolve(deps.dir ?? defaultSuiteDir());
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, '.suite-lock');
+  // A directory creation is atomic across processes. Never steal a lock: an
+  // abandoned lock requires operator inspection rather than risking duplicate IDs.
+  const deadline = Date.now() + 10 * 60_000;
+  for (;;) {
+    try { mkdirSync(lock); break; } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') throw e;
+      if (Date.now() >= deadline) throw Error('desktop-scenarios: ledger lock timed out; inspect for an abandoned run');
+      // back off briefly while another process holds .suite-lock before retrying mkdirSync
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+  try { return await runLocked(deps, dir); } finally { rmdirSync(lock); }
+}
+
+async function runLocked(deps: SuiteDeps, dir: string): Promise<{ runId: number; receipts: FlowReceipt[]; table: GateTable }> {
   const suite = deps.suite ?? loadSuite();
-  const dir = deps.dir ?? defaultSuiteDir();
   const menuDoc = deps.menuDoc ?? parse(readFileSync(resolve(REPO_ROOT, suite.menuFile), 'utf8'));
   const at = (deps.now?.() ?? new Date()).toISOString();
-  // Different machines can run concurrently. A single desktop has one focus owner.
+  // Serialize jobs even when different targets alias the same physical screen.
   const jobs = suite.os.flatMap(os => {
     const targets = 'targets' in deps ? deps.targets[os] ?? [] : deps.hosts[os] ? [deps] : [];
     return (targets.length ? targets : [undefined]).map((target, i) => ({ os, target, slot: i + 1 }));
   });
-  const batches = await Promise.all(jobs.map(async ({ os, target, slot }) => {
+  const batches = [];
+  for (const { os, target, slot } of jobs) {
     const rows = [];
     const menu = menuEntriesFor(os, menuDoc);
     for (const flow of suite.flows) {
@@ -224,8 +245,8 @@ export async function runDesktopScenarioSuite(deps: SuiteDeps): Promise<{ runId:
         : { result: 'missing', done: 0, reason: 'no online test host' };
       rows.push({ os, slot, flow, outcome });
     }
-    return rows;
-  }));
+    batches.push(rows);
+  }
   const prior = readLedger(dir);
   const runId = prior.reduce((n, r) => r.cut === deps.cut ? Math.max(n, r.runId) : n, 0) + 1;
   let seq = prior.length;
@@ -254,7 +275,7 @@ export function gateTableCard(t: GateTable): string {
 type TestHost = Pick<import('../kit/resource-facts/types.js').HostFact,
   'host' | 'tags' | 'health' | 'registryHealth' | 'hq' | 'paid' | 'paidApproved'>;
 type Request = { cut: string; os: string; backend: string; flow: string; step: SuiteStep };
-type Exchange = (host: string, request: Request, timeout: number) => Promise<{ ok: boolean; frame: string; menu?: string[] } | undefined>;
+type Exchange = (host: string, request: Request, timeout: number) => Promise<{ ok: boolean; frame: string; menuEntries?: string[]; menu?: string[] } | undefined>;
 
 // The opt-in host subsystem owns the UIA/AX session and local vault. Only JSON goes
 // over stdin, never a shell command or credential. Transport loss is missing evidence.
@@ -268,9 +289,18 @@ const exchange: Exchange = async (host, request, timeout) => {
       if (err) return resolve(undefined);
       try {
         const reply = JSON.parse(stdout);
+        const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every((item: unknown) => typeof item === 'string');
+        const hasMenuEntries = isStrArr(reply.menuEntries);
+        const hasMenu = isStrArr(reply.menu);
         if (reply.cut !== request.cut || reply.flow !== request.flow || reply.step !== request.step.id ||
-            typeof reply.ok !== 'boolean' || typeof reply.frame !== 'string' || !reply.frame) return resolve(undefined);
-        resolve({ ok: reply.ok, frame: reply.frame, ...(Array.isArray(reply.menu) && reply.menu.every((item: unknown) => typeof item === 'string') ? { menu: reply.menu } : {}) });
+            typeof reply.ok !== 'boolean' || typeof reply.frame !== 'string' || !reply.frame ||
+            (request.step.do === 'menu' && !hasMenuEntries && !hasMenu)) return resolve(undefined);
+        resolve({
+          ok: reply.ok,
+          frame: reply.frame,
+          ...(hasMenuEntries ? { menuEntries: reply.menuEntries } : {}),
+          ...(hasMenu ? { menu: reply.menu } : {}),
+        });
       } catch { resolve(undefined); }
     });
     child.stdin?.on('error', () => resolve(undefined)).end(JSON.stringify(request) + '\n');
@@ -300,7 +330,7 @@ export async function desktopAtCut(cut: string, dir: string, facts: readonly Tes
         screen: { play: (_, flow, step) => request(flow, step) },
         vault: { async inject(ref) {
           const step = suite.flows.find(f => f.id === 'login')!.steps[os]!.find(s => s.accountRef === ref)!;
-          return (await request('login', step))?.ok === true;
+          return (await send(h.host, { cut, os, backend: suite.backends[os]!, flow: 'login', step }, suite.timeoutMs))?.ok === true;
         } },
       };
     });

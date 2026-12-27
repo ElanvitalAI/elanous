@@ -17,6 +17,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       createTrialHandlers: () => { calls++; return { handlers: {}, readThroughput: () => 1 }; } });
     assert.equal(receipt.verdict, 'invalid');
     assert.equal(receipt.promote, false);
+    assert.equal(receipt.promotionPr, undefined);
     assert.equal(receipt.rationale, 'Trials must be 5..5 unique positive integers');
     assert.equal(calls, 0);
     ctx.recorder.event('arg.variant.ab', { verdict: receipt.verdict });

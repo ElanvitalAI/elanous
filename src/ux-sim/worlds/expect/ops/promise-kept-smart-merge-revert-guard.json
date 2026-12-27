@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PROMISE-KEPT-SMART-MERGE-REVERT-GUARD": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-SMART-MERGE-REVERT-GUARD",
+      "reason": "lostAdditions checks line similarity so unrelated occurrences of an added value do not mask a reverted assertion, while joined-line and single-branch merges still push."
+    }
+  }
+}

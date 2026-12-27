@@ -1,0 +1,16 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUARDIAN-PULSE-ONE-AT-A-TIME
+    module: src/ux-sim/sim-world/supervisors/GUARDIAN-PULSE-ONE-AT-A-TIME.ts
+  - id: REAL-ROAD-GUARDIAN-PULSE-ONE-AT-A-TIME
+    module: src/ux-sim/sim-world/supervisors/REAL-ROAD-GUARDIAN-PULSE-ONE-AT-A-TIME.ts
+fixture:
+  capSec: 45 # not-policy: gives the two competing processes time to start.
+  outerCapSec: 1200 # reason: shipped guardian pulse limit.
+  startupMs: 20000 # not-policy: child startup allowance.
+  pollMs: 25 # not-policy: process observation interval.
+  endMs: 60000 # not-policy: cap plus signal grace and scheduling allowance.
+  skipMs: 20000 # not-policy: contenders must exit well before the fixture cap.
+  ledgerSlackSec: 5 # not-policy: scheduling allowance for the timeout record.
+  testMs: 240000 # not-policy: whole scene allowance.

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52012-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Document envelopes and fresh main remain enforced; conflict, red and stale receipts are refused before a same-head green lands."
+    }
+  }
+}

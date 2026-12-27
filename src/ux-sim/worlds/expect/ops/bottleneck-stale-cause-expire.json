@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BOTTLENECK-OBSERVATION-FAILURE-UNKNOWN": {
+      "expect": "green",
+      "reason": "Failed observations record unknown",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

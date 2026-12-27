@@ -3,14 +3,16 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquireLockAsync, type AsyncLockHandle } from '../storage/file-lock.js';
 
-type Pull = { isDraft?: boolean; number?: number; state?: string | null; files?: readonly { path: string }[] };
+type Pull = { isDraft?: boolean; createdAt?: string; number?: number; state?: string | null; files?: readonly { path: string }[] };
 export type FileGoal = { files?: readonly string[]; pr?: number | null };
 export type FileBlocker = (goal: FileGoal) => string | undefined;
 
-export function fileBlocker(prs: readonly Pull[], running: ReadonlyMap<string, string>): FileBlocker {
+/** `openedSince` (ms) = an open PR older than this no longer keeps new work from its files: a pull request that rests for weeks held a hundred cells. */
+export function fileBlocker(prs: readonly Pull[], running: ReadonlyMap<string, string>, openedSince?: number): FileBlocker {
   const open = new Map<string, Set<number | undefined>>();
   for (const pr of prs) {
     if (pr.isDraft || (pr.state && pr.state !== 'OPEN')) continue;
+    if (openedSince !== undefined && pr.createdAt && Date.parse(pr.createdAt) < openedSince) continue;
     for (const { path } of pr.files ?? []) {
       const owners = open.get(path) ?? new Set();
       owners.add(pr.number);
@@ -36,7 +38,7 @@ export function batchFileDoor(root: string, read: () => readonly Pull[]) {
   const snapshot = (): FileBlocker => {
     let blocked: FileBlocker;
     try { blocked = fileBlocker(read(), new Map()); }
-    catch { blocked = goal => goal.pr == null && goal.files?.length ? 'waiting for open PR files' : undefined; }
+    catch { blocked = goal => goal.files?.length ? 'waiting for open PR files' : undefined; }
     return goal => {
       if (goal.pr != null && existsSync(prPath(goal.pr))) return `PR #${goal.pr} · running batch`;
       const busy = goal.files?.find(f => existsSync(path(f)));
@@ -48,7 +50,7 @@ export function batchFileDoor(root: string, read: () => readonly Pull[]) {
     const release = () => locks.forEach(lock => lock.release());
     let acquiring: string | undefined;
     try {
-      const fresh = goals.filter(g => g.pr == null && g.files?.length);
+      const fresh = goals.filter(g => g.files?.length && g.pr == null);   // a repair never waits for the list of open PRs
       const before = fresh.length ? fresh.map(fileBlocker(read(), new Map())).find(Boolean) : undefined;
       if (before) return before;
       mkdirSync(root, { recursive: true });

@@ -2,9 +2,11 @@
 // Q: do the real ticks/runner still satisfy their claims? A: record independently asserted outcomes.
 // Synthetic ports supply observations only; the existing product decides, persists and recovers.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { testFakeLlmFencesInjectedProvider } from '../../fake-llm.js';
 import { simWorldScenarios as captain } from '../supervisors/m5-captain-reelect-on-host-loss.js';
 import { simWorldScenarios as brains } from '../supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF.js';
 import { simWorldScenarios as repair } from '../supervisors/GOAL-ELAN-IMPLEMENTS-VIA-BODY-PROOF.js';
@@ -68,15 +70,28 @@ async function bodyHistory(ctx: SimWorldScenarioContext) {
     };
     await tick();
     assert.deepEqual(starts, [main.door]); // Tier priority survives a better capsule success rate.
-    if (mode === 'timeout') now += policy.leaseWallMin * 60_000 + 1;
-    else ended = true;
+    if (mode === 'timeout') {
+      now += policy.leaseWallMin * 60_000 + 1;
+      for (let i = 0; i < policy.stallTicks; i++) await tick();
+      assert.deepEqual(starts, [main.door]);
+      assert.deepEqual(stops, []); // A working body is not stalled merely because its lease is old.
+    }
+    ended = true;
     for (let i = 0; i < policy.stallTicks; i++) await tick();
     const expected = mode === 'empty' || mode === 'expired' ? capsule : child;
     assert.deepEqual(starts, [main.door, expected.door]);
     assert.deepEqual(stops, [main.door]);
     const rows = () => readFileSync(join(home, 'ledger.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
     assert.ok(rows().some(r => r.do === 'relet-from' && r.cell === cell && /0 commits/.test(r.why)));
-    assert.ok(rows().some(r => r.do === 'relet' && r.cell === cell && r.body === expected.id));
+    const reletRow = rows().find(r => r.do === 'relet' && r.cell === cell && r.body === expected.id);
+    assert.ok(reletRow, 'expected relet row');
+    assert.equal(reletRow.weight, mode === 'empty' || mode === 'expired' ? policy.successPrior : 1);
+    if (mode === 'empty' || mode === 'expired') {
+      assert.equal(reletRow.successRate, null);
+      assert.equal(reletRow.historyStatus, 'no-history');
+    } else {
+      assert.equal(reletRow.successRate, 1);
+    }
     if (mode === 'stale-head') {
       // Concurrent human ownership must yield even when the body reports completion at the old head.
       current = { ...current, writer: 'synthetic-owner' };
@@ -93,6 +108,60 @@ async function bodyHistory(ctx: SimWorldScenarioContext) {
     }
     ctx.recorder.event('body.weighted-selection', { mode, starts, stops, rows: rows() });
   }
+  // U1 + E1: three bodies in one tier with different recent success rates (and an unrecorded body vs 0% vs 100%).
+  const threeTierPolicy = {
+    ...policy,
+    order: { ...policy.order, repair: [[main.id, capsule.id, child.id]] },
+  };
+  const counts: Record<string, number> = { [main.id]: 0, [capsule.id]: 0, [child.id]: 0 };
+  for (let i = 0; i < 6; i++) {
+    const root = join(ctx.universeRoot, `three-${i}`);
+    const home = implementHome(root, actor);
+    mkdirSync(home, { recursive: true });
+    const at = epoch.toISOString();
+    // 3 bodies in one tier: subagent 0.8 (4/5), harness-child 0.5 (1/2), main-thread 0.2 (1/5) on i < 4;
+    // On i >= 4, both unrecorded bodies have the prior weight; the 0% main-thread cannot be selected.
+    const history = i < 4 ? [
+      { at, do: 'harvest', body: child.id }, { at, do: 'harvest', body: child.id }, { at, do: 'harvest', body: child.id }, { at, do: 'harvest', body: child.id }, { at, do: 'relet-from', body: child.id },
+      { at, do: 'harvest', body: capsule.id }, { at, do: 'relet-from', body: capsule.id },
+      { at, do: 'harvest', body: main.id }, { at, do: 'relet-from', body: main.id }, { at, do: 'relet-from', body: main.id }, { at, do: 'relet-from', body: main.id }, { at, do: 'relet-from', body: main.id },
+    ] : [
+      { at, do: 'relet-from', body: main.id }, { at, do: 'relet-from', body: main.id }, { at, do: 'relet-from', body: main.id }, { at, do: 'relet-from', body: main.id },
+    ];
+    writeFileSync(join(home, 'ledger.jsonl'), history.map(r => JSON.stringify(r)).join('\n') + '\n');
+    const c1: CellView = { id: `${policy.cellPrefix}${10 + i}`, status: 'yellow', updatedAt: new Date(epoch.getTime() - policy.unpulledMin * 60_000 - 1).toISOString() };
+    const port = (door: string): BodyDoorPort => ({
+      async start() { return { run: `${door}:1` }; },
+      async observe() { return { state: 'working' }; },
+      async stop() {},
+    });
+    const world: ElanImplementWorld = {
+      now: () => epoch, board: () => ({ version: 'fixture', cells: [c1] }),
+      openPrs: () => new Map([[10 + i, { number: 10 + i, head, branch: 'fixture' }]]),
+      commitsSince: () => 1, weights: () => ({ [brain]: 1 }),
+      doors: { 'main-thread': port(main.door), 'harness-child': port(capsule.door), subagent: port(child.door) },
+    };
+    const r = await runElanImplementTick(root, actor, world, threeTierPolicy);
+    assert.ok(r.status === 'ok', r.lines.join('\n'));
+    const rows = readFileSync(join(home, 'ledger.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const leaseRow = rows.find(row => row.do === 'lease' && row.cell === c1.id);
+    assert.ok(leaseRow, 'expected lease row');
+    counts[leaseRow.body] = (counts[leaseRow.body] ?? 0) + 1;
+    assert.equal(typeof leaseRow.weight, 'number');
+    if (i < 4) {
+      const rates: Record<string, number> = { [child.id]: 0.8, [capsule.id]: 0.5, [main.id]: 0.2 };
+      assert.ok(leaseRow.body in rates);
+      assert.equal(leaseRow.successRate, rates[leaseRow.body]);
+      assert.equal(leaseRow.historyStatus, 'measured');
+      assert.equal(leaseRow.weight, rates[leaseRow.body]);
+    } else {
+      assert.ok(leaseRow.body === capsule.id || leaseRow.body === child.id);
+      assert.equal(leaseRow.successRate, null);
+      assert.equal(leaseRow.historyStatus, 'no-history');
+      assert.equal(leaseRow.weight, policy.successPrior);
+    }
+  }
+  assert.equal(Object.values(counts).reduce((a, b) => a + b, 0), 6);
 }
 
 async function sealedBodyParts(ctx: SimWorldScenarioContext) {
@@ -128,6 +197,57 @@ async function sealedBodyParts(ctx: SimWorldScenarioContext) {
     } catch (e) { failed.push(`${c.part} no-history candidate selection failed: expected ${c.expect}, observed ${String(e)}`); }
   }
   if (failed.length) assert.fail(failed.join('\u2028'));
+}
+
+async function weightedTierSelection(ctx: SimWorldScenarioContext) {
+  const base = loadElanImplementPolicy();
+  const actor = base.actors[0]!;
+  const now = new Date('2026-12-21T02:00:00Z');
+  const root = join(ctx.universeRoot, 'weighted-tier');
+  const home = implementHome(root, actor);
+  mkdirSync(home, { recursive: true });
+  const history = [
+    ...Array.from({ length: 1 }, () => ({ at: now.toISOString(), do: 'harvest', body: 'low' })),
+    ...Array.from({ length: 4 }, () => ({ at: now.toISOString(), do: 'giveup', body: 'low' })),
+    ...Array.from({ length: 2 }, () => ({ at: now.toISOString(), do: 'harvest', body: 'mid' })),
+    ...Array.from({ length: 2 }, () => ({ at: now.toISOString(), do: 'giveup', body: 'mid' })),
+    ...Array.from({ length: 4 }, () => ({ at: now.toISOString(), do: 'harvest', body: 'high' })),
+    ...Array.from({ length: 1 }, () => ({ at: now.toISOString(), do: 'giveup', body: 'high' })),
+  ];
+  writeFileSync(join(home, 'ledger.jsonl'), history.map(r => JSON.stringify(r)).join('\n') + '\n');
+  const bodies = ['low', 'mid', 'high'].map(id => ({ id, door: 'main-thread' as const, lineage: id, kinds: ['repair' as const], stallMin: 1 }));
+  const policy = { ...base, bodies, order: { ...base.order, repair: [['low', 'mid', 'high']] }, perTickMax: 60, activeMax: 60 };
+  const updatedAt = new Date(now.getTime() - (base.unpulledMin + 1) * 60_000).toISOString();
+  const cells: CellView[] = Array.from({ length: 60 }, (_, idx) => ({ id: `${base.cellPrefix}${idx + 1}`, status: 'yellow', updatedAt }));
+  const openPrs = new Map<number, PrView>(cells.map((_, idx) => [idx + 1, { number: idx + 1, head: 'a'.repeat(40), branch: `fixture-${idx + 1}` }]));
+  let runSeq = 0;
+  const port: BodyDoorPort = { async start() { runSeq++; return { run: `weighted-run-${runSeq}` }; }, async observe() { return { state: 'working' }; }, async stop() {} };
+  const world: ElanImplementWorld = {
+    now: () => now,
+    board: () => ({ version: 'fixture', cells }),
+    openPrs: () => openPrs,
+    commitsSince: () => 0,
+    weights: () => ({}),
+    doors: { 'main-thread': port, 'harness-child': port, subagent: port },
+  };
+  const tick = await runElanImplementTick(root, actor, world, policy);
+  assert.equal(tick.status, 'ok', tick.lines.join(' / '));
+  const rows = readFileSync(join(home, 'ledger.jsonl'), 'utf8').trim().split('\n').filter(Boolean)
+    .map(l => JSON.parse(l) as Record<string, unknown>).filter(r => r.do === 'lease');
+  assert.equal(rows.length, 60);
+  const expectedRates: Record<string, number> = { low: 0.2, mid: 0.5, high: 0.8 };
+  const counts = { low: 0, mid: 0, high: 0 };
+  for (const r of rows) {
+    const body = String(r.body);
+    assert.ok(body === 'low' || body === 'mid' || body === 'high', `unexpected body ${body}`);
+    counts[body]++;
+    assert.equal(r.historyStatus, 'measured', `expected measured historyStatus on ${JSON.stringify(r)}`);
+    assert.equal(r.successRate, expectedRates[body], `expected successRate ${expectedRates[body]} on ${JSON.stringify(r)}`);
+    assert.equal(r.weight, expectedRates[body], `expected weight ${expectedRates[body]} on ${JSON.stringify(r)}`);
+  }
+  assert.ok(counts.low > 0 && counts.mid > 0 && counts.high > 0, `expected weighted sampling across all 3 bodies, got ${JSON.stringify(counts)}`);
+  assert.ok(counts.high > counts.mid && counts.mid > counts.low, `expected higher success rate favored (high > mid > low), got ${JSON.stringify(counts)}`);
+  ctx.recorder.event('body.weighted-tier-distribution', counts);
 }
 
 async function midrunCaptainHandoff(ctx: SimWorldScenarioContext) {
@@ -268,8 +388,31 @@ const scenes: readonly SimWorldScenario[] = [
     id: 'M5-BRAIN-PACE-RUBRIC-BODY', title: 'Pace selection reaches the real subagent runner',
     async run(ctx) {
       // Subscription exhaustion, repeated failure, empty eligible set and inherited cancellation.
-      await runCases(ctx, brains);
-      return { ok: true };
+      if (!testFakeLlmFencesInjectedProvider()) {
+        await runCases(ctx, brains);
+        return { ok: true };
+      }
+      const script = `import { simWorldScenarios } from ${JSON.stringify(new URL('../supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF.js', import.meta.url).href)};
+        const ctx = JSON.parse(process.argv[1]);
+        const events = [];
+        for (const s of ctx.seed % 2 ? simWorldScenarios : [...simWorldScenarios].reverse()) {
+          const out = await s.run({ ...ctx, universeRoot: ctx.universeRoot + '/' + s.id, recorder: { event: (n, d) => events.push([n, d]) } });
+          if (!out.ok) { console.log(JSON.stringify({ ok: false, out, events })); process.exit(0); }
+        }
+        console.log(JSON.stringify({ ok: true, events }));`;
+      const child = spawn(process.execPath, ['-e', script, JSON.stringify({ scenarioId: ctx.scenarioId, seed: ctx.seed, universeRoot: ctx.universeRoot })], {
+        cwd: process.cwd(), env: { ...process.env, NODE_ENV: 'test', ELANOUS_TEST_FAKE_LLM: '1',
+          ELANOUS_LLM_MODE: '', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '', ELANOUS_UX_SIM_RUN_ID: '', ELANOUS_SIM_UNIVERSE: '0' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let output = '', stderr = '';
+      child.stdout.on('data', chunk => { output += String(chunk); });
+      child.stderr.on('data', chunk => { stderr += String(chunk); });
+      const code = await new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+      if (code !== 0) return simWorldFailure(`Fixture process failed: ${stderr}`);
+      const report = JSON.parse(output.trim().split('\n').at(-1)!);
+      for (const [name, data] of report.events) ctx.recorder.event(name, data);
+      return report.ok ? { ok: true } : simWorldFailure(JSON.stringify(report.out));
     },
   },
   {
@@ -283,7 +426,12 @@ const scenes: readonly SimWorldScenario[] = [
   },
   {
     id: 'M5-BODY-SUCCESS-RATE-WEIGHT', title: 'Recent history selects the successful body within its tier',
-    async run(ctx) { await sealedBodyParts(ctx); await bodyHistory(ctx); return { ok: true }; },
+    async run(ctx) {
+      await sealedBodyParts(ctx);
+      await bodyHistory(ctx);
+      await weightedTierSelection(ctx);
+      return { ok: true };
+    },
   },
 ];
 

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"rooms/FU-EDGE-BOT-ONE-CONTRACT":{"expect":"green","greenSince":"FU-EDGE-BOT-ONE-CONTRACT","reason":"Clones stay in the test persona store and missing preset files are refused."}}}

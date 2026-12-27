@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/WEAVE-SI-PIPELINE-DECLARATION-TEST-BOTH-FORMS": {
+      "expect": "green",
+      "reason": "The same si-pipeline declaration tests pass for both graph forms.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

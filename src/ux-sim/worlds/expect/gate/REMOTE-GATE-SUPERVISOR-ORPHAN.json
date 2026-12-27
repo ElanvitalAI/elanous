@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/REMOTE-GATE-SUPERVISOR-ORPHAN": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REMOTE-GATE-SUPERVISOR-ORPHAN",
+      "reason": "The real remote supervisor kills a blocked Bun worker by the wall deadline while its shell is stopped and refuses invalid launches without changing scratch state."
+    }
+  }
+}

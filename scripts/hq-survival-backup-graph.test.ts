@@ -40,6 +40,7 @@ describe('SURVIVAL-BACKUP-CRITPATH-PRUNE-2', () => {
     expect(plan.t2Sqlite).toContain('graph-trigger-registry.db');
     expect(plan.t2Paths).toContain('loop-agents');
     expect(plan.targets.some((t) => t.path.includes('critpath-prepared'))).toBe(false);
+    expect(plan.t2SuccessLimitSec).toBe(21600);
   });
 
   test('hq-survival-backup.sh reads host and targets from guardian graph resolver without hardcoded paths', () => {
@@ -102,4 +103,47 @@ describe('SURVIVAL-BACKUP-CRITPATH-PRUNE-2', () => {
     expect(fpRun.stdout).toContain('peer=graph-host-7');
     expect(fpRun.stdout).toContain('files=2');
   });
+});
+
+test('rejects an empty backup graph before starting a backup', () => {
+  const root = scratch('backup-empty-');
+  const graph = join(root, 'graph.json');
+  writeFileSync(graph, '[]');
+  expect(() => loadGuardianBackupPlan({ graphFile: graph, repoRoot: REPO })).toThrow('Backup graph has no backup entries');
+  const run = spawnSync('bash', [SCRIPT, 't1'], {
+    env: { ...process.env, HQ_BACKUP_GRAPH_FILE: graph, HQ_BACKUP_WORK: join(root, 'work') },
+    encoding: 'utf8',
+  });
+  expect(run.status).not.toBe(0);
+  expect(run.stderr).toContain('Backup graph has no backup entries');
+  expect(() => readFileSync(join(root, 'work', 'LEDGER.tsv'))).toThrow();
+});
+
+test('pruned-away graph refuses real t2 before publish or success ledger', () => {
+  const root = scratch('backup-pruned-empty-');
+  const graph = join(root, 'graph.json');
+  const work = join(root, 'work');
+  const standby = join(root, 'standby');
+  writeFileSync(graph, JSON.stringify([
+    { host: 'test-standby', path: 'release/critpath-prepared', tags: ['backup', 't2', 'path'] },
+  ]));
+  expect(() => loadGuardianBackupPlan({ graphFile: graph, repoRoot: REPO })).toThrow(
+    'Backup graph has no backup targets after pruning',
+  );
+
+  const run = spawnSync('bash', [SCRIPT, 't2'], {
+    env: {
+      ...process.env,
+      HOME: root,
+      HQ_BACKUP_GRAPH_FILE: graph,
+      HQ_BACKUP_WORK: work,
+      HQ_BACKUP_LOCAL_MODE: '1',
+      HQ_BACKUP_STANDBY_ROOT: standby,
+    },
+    encoding: 'utf8',
+  });
+  expect(run.status).not.toBe(0);
+  expect(run.stderr).toContain('Backup graph has no backup targets after pruning');
+  expect(() => readFileSync(join(work, 'LEDGER.tsv'))).toThrow();
+  expect(() => readFileSync(join(standby, 't2', 'latest'))).toThrow();
 });

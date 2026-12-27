@@ -19,6 +19,15 @@ export interface VaultKeyDeps {
   matches?(id: string, keyEnv: string): boolean;
 }
 
+/** The names each environment got from the vault, noted when they are put there: a vault key is not the person's own variable. */
+const filledFromVault = new WeakMap<object, Set<string>>();
+
+/** This environment without what Elanous put there from the vault — what the person set. By the note, never by comparing values. */
+export function withoutVaultKeys(env: Readonly<Record<string, string | undefined>> = process.env): Record<string, string | undefined> {
+  const ours = filledFromVault.get(env);
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !ours?.has(name)));
+}
+
 /** Fill `env[name]` from the vault for each key row the environment (already hydrated from the key cache) lacks. */
 export async function hydrateEnvFromVault(deps: VaultKeyDeps, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
   const filled: string[] = [];
@@ -43,6 +52,7 @@ export async function hydrateEnvFromVault(deps: VaultKeyDeps, env: NodeJS.Proces
     if (!v) return;
     env[name] = v; // like the key-cache hydrate: the daemon's children inherit it (same contract as hydrateEnvFromKeyCache)
     filled.push(name);
+    filledFromVault.set(env, (filledFromVault.get(env) ?? new Set<string>()).add(name));
   });
   return filled;
 }

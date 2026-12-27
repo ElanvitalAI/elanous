@@ -7,7 +7,7 @@ import type { SimWorldScenarioContext } from '../types.js';
 import { setup, simWorldScenarios } from './BODY-WRAP-EVIDENCE-RECOVERED.js';
 import { simWorldScenarios as boardLaunchScenarios } from './fleet-conductor-board-launch.js';
 import { simWorldScenarios as yieldScenarios } from './fleet-yield-capacity-mix.js';
-import { nodeCheckpoint, nodePlace, runConductorNode } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { nodeCards, nodeCheckpoint, nodePlace, readLedger, runConductorNode } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
 
 async function withWorld(run: (root: string) => Promise<void>) {
@@ -136,3 +136,44 @@ test('runBodyWrap evidence: returns before place when search finds nothing, and 
   expect(found.repairs).toBe(1);
   expect(seenFound).toEqual(['pick', 'pick', 'place', 'prepare', 'author', 'start', 'work', 'check', 'commit', 'push', 'pr']);
 }, 30_000);
+
+test('no-detail and no-evidence goal reaches card and releases instead of staying verified', () => withWorld(async root => {
+  const id = 'FU-RECOVERY-NO-DETAIL-NO-EVIDENCE';
+  const w = setup(root, id, { found: null });
+  w.d.ports.failureFacts = () => new Map([['NO-DETAIL-NO-EVIDENCE', { status: 'open', line: '', evidence: '{"state":"failed"}' }]]);
+  await runConductorNode('place', w.d);
+  expect(w.searched()).toBe(1);
+  expect(w.launched.length).toBe(0);
+  const goal = readLedger(w.d).goals[id]!;
+  expect(goal.status).toBe('card');
+  nodeCards(w.d);
+  expect(readLedger(w.d).goals[id]!.status).toBe('carded');
+}));
+
+test('recovery goal retains failure evidence under prefix-stripped key when facts.detail is false', () => withWorld(async root => {
+  const id = 'FU-RECOVERY-STRIPPED-KEY';
+  const w = setup(root, id, {});
+  delete (w.d.ports as { findEvidence?: unknown }).findEvidence;
+  w.d.ports.failureFacts = () => new Map([
+    ['LINKED-NO-DETAIL', { status: 'open', line: 'Body hand-tab: stalled', evidence: '{"state":"stalled"}', goalId: id }],
+    ['STRIPPED-KEY', { status: 'open', line: 'Test src/check.test.ts failed', evidence: '{"error":"EPIPE"}', ref: 'batch:1' }],
+  ]);
+  await runConductorNode('place', w.d);
+  expect(w.launched.length).toBe(1);
+  expect(w.launched[0]!.goal).toContain('Test src/check.test.ts failed');
+  expect(w.launched[0]!.goal).toContain('EPIPE');
+}));
+
+test('recovery goal reads prefix-stripped failure evidence when findEvidence is available', () => withWorld(async root => {
+  const id = 'FU-RECOVERY-STRIPPED-KEY-WITH-SEARCH';
+  const w = setup(root, id, {});
+  w.d.ports.failureFacts = () => new Map([
+    ['LINKED-NO-DETAIL', { status: 'open', line: 'Body hand-tab: stalled', evidence: '{"state":"stalled"}', goalId: id }],
+    ['STRIPPED-KEY-WITH-SEARCH', { status: 'open', line: 'Test src/check.test.ts failed', evidence: '{"error":"EPIPE"}', ref: 'batch:1' }],
+  ]);
+  await runConductorNode('place', w.d);
+  expect(w.searched()).toBe(1);
+  expect(w.launched.length).toBe(1);
+  expect(w.launched[0]!.goal).toContain('Test src/check.test.ts failed');
+  expect(w.launched[0]!.goal).toContain('EPIPE');
+}));

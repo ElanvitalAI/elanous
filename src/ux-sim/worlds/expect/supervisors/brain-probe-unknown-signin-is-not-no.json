@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRAIN-PROBE-UNKNOWN-SIGNIN-IS-NOT-NO": {
+      "expect": "green",
+      "greenSince": "2026-12-26 BRAIN-PROBE-UNKNOWN-SIGNIN-IS-NOT-NO",
+      "reason": "eln brain probe --capsule treats loggedIn: null as unknown, runs a single short test turn, records fresh evidence, and keeps true/false unchanged."
+    }
+  }
+}

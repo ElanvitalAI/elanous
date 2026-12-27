@@ -63,6 +63,7 @@ export interface BrowserWorkerPolicy {
   readonly slowMs: number;
   readonly cloudPollMs: number;
   readonly textMaxChars: number;
+  readonly asideMaxFrames: number;
   readonly ledgerDir: string;
 }
 
@@ -147,6 +148,7 @@ export function parseBrowserWorkerPolicy(raw: unknown = policyPack): BrowserWork
     slowMs: num(p.timeouts?.slow_ms, 'timeouts.slow_ms'),
     cloudPollMs: num(p.timeouts?.cloud_poll_ms, 'timeouts.cloud_poll_ms'),
     textMaxChars: num(p.text_max_chars, 'text_max_chars'),
+    asideMaxFrames: p.aside_continuation?.max_frames === undefined ? 20 : num(p.aside_continuation.max_frames, 'aside_continuation.max_frames'),
     ledgerDir: optStr(p.ledger?.dir) ?? 'browser-workers',
   };
 }

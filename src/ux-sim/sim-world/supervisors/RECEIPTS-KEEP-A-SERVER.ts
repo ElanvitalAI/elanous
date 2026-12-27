@@ -1,4 +1,5 @@
 // What is missing without the repair: at share 100 no server is left for the receipts, however few servers the landing checks use.
+import { fixtureConfigRoot } from './fixture-config-root.js';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -33,6 +34,7 @@ async function onePass(w: World): Promise<Seen> {
   const root = mkdtempSync(join(tmpdir(), 'receipts-keep-'));
   const ledger = join(root, 'resource-ledger.jsonl');
   const before = { state: process.env.ELANOUS_STATE_DIR, ledger: process.env.RESOURCE_FACTS_LEDGER };
+  const restoreConfig = fixtureConfigRoot(root);
   const forget = () => { resetOpsValuesMemo(); resetResourceFactsCache(); };
   try {
     process.env.ELANOUS_STATE_DIR = root; process.env.RESOURCE_FACTS_LEDGER = ledger;
@@ -69,7 +71,7 @@ async function onePass(w: World): Promise<Seen> {
   } finally {
     if (before.state === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = before.state;
     if (before.ledger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = before.ledger;
-    forget(); rmSync(root, { recursive: true, force: true });
+    restoreConfig(); forget(); rmSync(root, { recursive: true, force: true });
   }
 }
 

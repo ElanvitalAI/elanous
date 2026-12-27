@@ -11,10 +11,12 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { callDesktopBrowser, desktopBrowserBridgePresent } from '../../tool-runtime/desktop-browser-runtimes.js';
+import desktopPolicy from '../../../graphs/policies/desktop-browser-policy.js';
 
 export type BrowserSessionIsolation = 'machine' | 'human' | 'remote';
 
 export interface BrowserSessionFacts {
+  readonly [key: string]: unknown;
   readonly provider: string;
   readonly isolation: BrowserSessionIsolation;
   /** Browser profile the visit ran in (Aside: the explicitly chosen one) — null when the browser has no profile notion. */
@@ -69,6 +71,40 @@ export interface BrowserDriver {
   readonly isolation: BrowserSessionIsolation;
   probe(): Promise<BrowserProbe>;
   visit(req: BrowserVisitRequest): Promise<BrowserVisitResult>;
+  /** A single Aside REPL for a known-safe, read-only continuation. */
+  runSteps?(req: AsideStepsRequest): Promise<AsideStepsResult>;
+}
+
+export type AsideReadStep = { readonly index: number; readonly verb: 'open' | 'snapshot' | 'read'; readonly selector?: string; readonly selectors?: Readonly<Record<string, string>> };
+export interface AsideStepsRequest { readonly url: string; readonly steps: readonly AsideReadStep[]; readonly timeoutMs: number; readonly maxSelectorChars: number; readonly textMaxChars: number; readonly maxFrames: number; readonly signal?: AbortSignal }
+export interface AsideStepsResult { readonly ok: boolean; readonly started: boolean; readonly completed: readonly { index: number; verb: string; output: string }[]; readonly error?: string }
+
+/** Runs inside Aside's page before each continuation step. Unknown or sensitive pages stop. */
+export function asidePageSafety(input: { expectedOrigin: string; paymentFields: string[]; paymentFrames: string[]; paymentMarkers: string[]; humanUrls: string[]; humanMarkers: string[]; otpFields: string[]; maxFrames: number }): { ok: boolean; reason?: string } {
+  try {
+    if (location.origin !== input.expectedOrigin || !['http:', 'https:'].includes(location.protocol)) return { ok: false, reason: 'navigation-changed' };
+    const address = location.href.toLowerCase();
+    if (input.humanUrls.some(part => address.includes(part.toLowerCase()))) return { ok: false, reason: 'human-action-required' };
+    const docs: Document[] = [document];
+    for (let i = 0; i < docs.length; i++) {
+      if (docs.length > input.maxFrames) return { ok: false, reason: 'page-unverified' };
+      for (const frame of Array.from(docs[i]!.querySelectorAll('iframe, frame'))) {
+        const element = frame as HTMLIFrameElement;
+        const src = (element.src || '').toLowerCase();
+        if (input.paymentFrames.some(part => src.includes(part.toLowerCase())) || input.humanUrls.some(part => src.includes(part.toLowerCase()))) return { ok: false, reason: 'human-action-required' };
+        if (src && src !== 'about:blank' && new URL(src, location.href).origin !== input.expectedOrigin) return { ok: false, reason: 'page-unverified' };
+        try { if (!element.contentDocument) return { ok: false, reason: 'page-unverified' }; docs.push(element.contentDocument); }
+        catch { return { ok: false, reason: 'page-unverified' }; }
+      }
+      const doc = docs[i]!;
+      if (doc.querySelector('input[type="password" i]') || (input.otpFields.length && doc.querySelector(input.otpFields.join(',')))) return { ok: false, reason: 'human-action-required' };
+      if (input.paymentFields.length && doc.querySelector(input.paymentFields.join(','))) return { ok: false, reason: 'human-action-required' };
+      const text = (doc.body?.innerText ?? doc.body?.textContent ?? '').toLowerCase();
+      if (input.paymentMarkers.some(marker => text.includes(marker.toLowerCase()))) return { ok: false, reason: 'human-action-required' };
+      if (input.humanMarkers.some(marker => text.includes(marker.toLowerCase()))) return { ok: false, reason: 'human-action-required' };
+    }
+    return { ok: true };
+  } catch { return { ok: false, reason: 'page-unverified' }; }
 }
 
 // --- process seam ---------------------------------------------------------------------------------------------------
@@ -288,6 +324,60 @@ export function createAsideDriver(opts: {
       if (!opts.profile) return { ok: false, code: 'refused', reason: 'Aside needs an explicitly chosen browser profile (the default profile is never driven)' };
       return { ok: true };
     },
+    async runSteps(req) {
+      if (!opts.profile) throw new BrowserDriverError('refused', 'Aside needs an explicitly chosen browser profile');
+      let url: URL;
+      try { url = new URL(req.url); } catch { throw new BrowserDriverError('refused', 'Aside needs a valid page URL'); }
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || !req.steps.length ||
+          req.steps.some(s => !Number.isSafeInteger(s.index) || s.index < 0 || !['open', 'snapshot', 'read'].includes(s.verb) ||
+            (s.selector !== undefined && (typeof s.selector !== 'string' || s.selector.length > req.maxSelectorChars)) ||
+            (s.selectors !== undefined && (typeof s.selectors !== 'object' || Array.isArray(s.selectors) || Object.keys(s.selectors).length < 1 || Object.values(s.selectors).some(selector => typeof selector !== 'string' || !selector || selector.length > req.maxSelectorChars))))) {
+        throw new BrowserDriverError('refused', 'Aside can only continue known read-only page steps');
+      }
+      const marker = 'ELANOUS_ASIDE_STEP ';
+      const handoff = desktopPolicy.handoff as { payment_field_selectors: string[]; payment_frame_url_parts: string[]; payment_markers: string[]; login_url_parts: string[]; captcha_url_parts: string[]; otp_selectors: string[]; passkey_markers: string[]; conditional_access_markers: string[]; push_markers: string[]; captcha_markers: string[] };
+      const data = JSON.stringify({ url: url.href, steps: req.steps, guard: { expectedOrigin: url.origin,
+        paymentFields: handoff.payment_field_selectors, paymentFrames: handoff.payment_frame_url_parts,
+        paymentMarkers: handoff.payment_markers, humanUrls: [...handoff.login_url_parts, ...handoff.captcha_url_parts],
+        humanMarkers: [...handoff.passkey_markers, ...handoff.conditional_access_markers, ...handoff.push_markers, ...handoff.captcha_markers], otpFields: handoff.otp_selectors, maxFrames: req.maxFrames } });
+      const script = [
+        `const input = ${data};`,
+        `const checkPage = ${asidePageSafety.toString()};`,
+        `const emit = (value) => console.log(${JSON.stringify(marker)} + JSON.stringify(value));`,
+        'const tab = await openTab(input.url);',
+        'console.log("ELANOUS_ASIDE_STARTED");',
+        'try {',
+        '  for (const step of input.steps) {',
+        '    const guard = await tab.evaluate(checkPage, input.guard);',
+        '    if (!guard || guard.ok !== true) { console.log("ELANOUS_ASIDE_BLOCK " + String(guard && guard.reason || "page-unverified")); throw new Error("Aside page requires the person"); }',
+        '    let output;',
+        '    if (step.verb === "open") output = tab.url();',
+        `    else if (step.verb === "read" && step.selectors) output = JSON.stringify(await tab.evaluate((selectors) => Object.fromEntries(Object.entries(selectors).map(([name, selector]) => { const el = document.querySelector(selector); return [name, el ? (el.innerText || el.textContent || "").slice(0, ${req.textMaxChars}) : null]; })), step.selectors));`,
+        `    else output = await tab.evaluate((selector) => { const el = selector ? document.querySelector(selector) : document.body; return el ? (el.innerText || el.textContent || "").slice(0, ${req.textMaxChars}) : ""; }, step.selector || null);`,
+        '    emit({ index: step.index, verb: step.verb, output });',
+        '  }',
+        '} finally { await closeTab(tab).catch(() => undefined); }',
+      ].join('\n');
+      const r = await exec(opts.command, ['repl', ...(opts.account ? ['--account', opts.account] : []), '--profile', opts.profile, script], { timeoutMs: req.timeoutMs, signal: req.signal });
+      const completed: Array<{ index: number; verb: string; output: string }> = [];
+      for (const line of `${r.stdout}\n${r.stderr}`.split('\n')) {
+        if (!line.startsWith(marker)) continue;
+        try {
+          const row = JSON.parse(line.slice(marker.length)) as { index?: unknown; verb?: unknown; output?: unknown };
+          const expected = req.steps[completed.length];
+          if (!expected || row.index !== expected.index || row.verb !== expected.verb || typeof row.output !== 'string') break;
+          completed.push({ index: expected.index, verb: expected.verb, output: row.output.slice(0, req.textMaxChars) });
+        } catch { break; }
+      }
+      const combined = `${r.stdout}\n${r.stderr}`.split('\n');
+      const started = combined.includes('ELANOUS_ASIDE_STARTED');
+      const ok = started && r.exitCode === 0 && !r.timedOut && completed.length === req.steps.length;
+      const blocked = combined.find(line => line.startsWith('ELANOUS_ASIDE_BLOCK '))?.slice('ELANOUS_ASIDE_BLOCK '.length);
+      const error = blocked === 'human-action-required' ? 'The page needs the person; no protected action was taken.'
+        : blocked === 'navigation-changed' || blocked === 'page-unverified' ? 'The page could not be verified; no protected action was taken.'
+        : r.timedOut ? 'Aside timed out.' : 'Aside stopped before all steps completed.';
+      return { ok, started, completed, ...(ok ? {} : { error }) };
+    },
     async visit(req) {
       if (!opts.profile) throw new BrowserDriverError('refused', 'Aside needs an explicitly chosen browser profile (the default profile is never driven)');
       const args = ['repl', ...(opts.account ? ['--account', opts.account] : []), '--profile', opts.profile, asideVisitScript(req)];
@@ -300,7 +390,8 @@ export function createAsideDriver(opts: {
         const failed = stageFailure(opts.provider, parsed);
         if (failed) throw failed;
       }
-      if (!parsed) throw r.exitCode === 0 ? new BrowserDriverError('read-failed', `${opts.provider} printed no result: ${(r.stderr || r.stdout).trim().slice(-200)}`) : execFailure(opts.provider, r);
+      if (r.timedOut || r.exitCode !== 0) throw execFailure(opts.provider, r);
+      if (!parsed) throw new BrowserDriverError('read-failed', `${opts.provider} printed no result: ${(r.stderr || r.stdout).trim().slice(-200)}`);
       const b64 = str(parsed.shotB64);
       if (!b64) throw new BrowserDriverError('screenshot-failed', `${opts.provider} returned no screenshot`);
       return {

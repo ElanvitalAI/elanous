@@ -4,7 +4,7 @@
     "supervisors/TC-MAIL-492274": {
       "expect": "green",
       "greenSince": "2026-12-24",
-      "reason": "The original request is filed once, the missing contract scene is registered, and its two PR-birth checks run."
+      "reason": "Unknown coordinator mail remains one open row without a per-letter cell, receives its intentional single reply, and its two PR-birth checks run."
     }
   }
 }

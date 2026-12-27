@@ -8,6 +8,10 @@ import { connectRelayHost } from './host-connector.js';
 import { loadPublicAppReadConfig } from './public-app-read.js';
 import { startRelayServer } from './relay-server.js';
 
+const BunWebSocket = WebSocket as {
+  new (url: string | URL, options?: Bun.WebSocketOptions): WebSocket;
+};
+
 async function identity() {
   const signing = generateKeyPairSync('ed25519');
   const daemonKeys = await generateDaemonKeyPair();
@@ -60,7 +64,10 @@ test('an authenticated connector serves only opted-in anonymous GET/HEAD; contro
     for (const method of ['POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS']) expect((await get(method)).status).toBe(401);
     expect((await get('GET', 'tickets', '/host'))?.status).toBe(401);
     expect((await get('GET', 'tickets', '/client'))?.status).toBe(401);
-    expect((await get('GET', 'tickets', '/host?serverId=' + id.serverId, { upgrade: 'websocket', connection: 'Upgrade' }))?.status).toBe(401);
+    const deniedSocket = new BunWebSocket(`ws://127.0.0.1:${relay.port}/host?serverId=${id.serverId}`,
+      { headers: { host: 'tickets--alice.elanous.app' } });
+    const deniedClose = await new Promise<CloseEvent>(resolve => deniedSocket.addEventListener('close', resolve, { once: true }));
+    expect(deniedClose.code).toBe(4401);
     expect((await get('GET', 'stopped'))?.status).toBe(403);
     expect((await get('GET', 'tickets', '/.well-known/elanous/apps'))?.status).toBe(200);
     expect((await get('GET', 'tickets', '/.well-known/elanous/report'))?.status).toBe(403);

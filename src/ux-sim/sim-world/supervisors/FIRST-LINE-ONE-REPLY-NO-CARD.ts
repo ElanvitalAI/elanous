@@ -6,7 +6,7 @@ import { COPILOT_DRAFT_PATH, handleCopilot } from '../../../nexus/api/copilot-ro
 import type { SimWorldScenario } from '../types.js';
 
 const CHAT = ['안녕하세요!', 'Hello there', '한 단어로 인사해 줘.', 'Say hello in one word.', '몇 시야?', 'What time is it?', '「좋은 아침」 영어로 번역해 줘', 'Translate "good night" into Korean.'];
-const WORK = ['홈페이지 만들어 줘', '이 폴더의 사진을 정리해 줘', 'Make me a home page.', 'Tidy my notes.'];
+const WORK = ['홈페이지 만들어서 배포해 줘', '이 폴더의 사진을 정리해 줘', 'Make me a home page and publish it.', 'Tidy my notes.'];
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'FIRST-LINE-ONE-REPLY-NO-CARD',

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-8A0207114465-PROOF": {
+      "expect": "green",
+      "reason": "Dispatch result exposes its success flag and refuses nested work.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

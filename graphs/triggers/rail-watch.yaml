@@ -1,21 +1,20 @@
-graph_id: rail-watch
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: rail-watch
+  version: 1.0.0
+  layer: flow
+  purpose: Post-rail regression watch (JUD-RELAX safety net)
+cap: L3
 # KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 레일 뒤 회귀 감시 (JUD-RELAX 안전망) — 수호자 우체국(post) sub 가 absorbs: rail-watch 로 이미 쥔 일 (subs_kpi_breached).
 # Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Post-rail regression watch (JUD-RELAX safety net)
   root: 판정국
   managed_by: trigger-registry
   description: >-
-    Every 10 min read the installed commit (install.json). On the first tick after a new rail, run a small read-only smoke
-    set against that build (version · land graph status · loop trigger list · decisions list). A smoke that passed on the
-    previous rail and fails now raises ONE card to the landing owner and OP naming the PRs landed between the two rails,
-    each with a ready revert command. RAIL-WATCH-ROLLBACK (rail-canary's duty since 12-09): a regression confirmed by re-reads on
-    a RAIL install rolls the installed build back to install.json previous (graphs/policies/rail-watch.yaml · once per sha ·
-    daily cap · cooldown) with one Rx row, and the next tick verifies it. A PR is never reverted by itself. Done-when =
-    land-graph/rail-watch.json rewritten.
+    Every 10 min read the installed commit (install.json). On the first tick after a new rail, run a small read-only smoke set against that build (version · land graph status · loop trigger list · decisions list). A smoke that passed on the previous rail and fails now raises ONE card to the landing owner and OP naming the PRs landed between the two rails, each with a ready revert command. RAIL-WATCH-ROLLBACK (rail-canary's duty since 12-09): a regression confirmed by re-reads on a RAIL install rolls the installed build back to install.json previous (graphs/policies/rail-watch.yaml · once per sha · daily cap · cooldown) with one Rx row, and the next tick verifies it. A PR is never reverted by itself. Done-when = land-graph/rail-watch.json rewritten.
   owner: TC # org duty «landing» — a revert PR goes through the normal land path
   trigger:
     cron: '*/10 * * * *'
@@ -25,15 +24,15 @@ loop:
   failure:
     goal_deadline_min: 8
     max_attempts: 2
-    backoff_sec: [60]
-entry_node: watch
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: watch
+terminal: [ done, failed ]
 nodes:
-  - node_id: watch
-    kind: agent
+  - id: watch
+    type: agent
     recipe: 'cmd:land-rail-watch'
     max_visits: 1
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: watch, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -52,7 +52,7 @@ import { LEASE_MINUTES } from './model.js';
 import { handLeaseMinutes, type CellLanes, type CellWait } from './cell-wait.js';
 import type { AutoPark } from '../../kit/work-pull/autopark.js';
 import { isNeverWork } from '../../kit/stage-ledger/assign.js';
-import { comparePull, inCoordinatorHold, isSupervisorSeat, legacyPullPolicy, livePullPolicy, liveWriter, missingRequires, offPoolLane, priorityRankOf, pullClass, rosterClass, type PullPolicy } from '../../kit/work-pull/index.js';
+import { comparePull, fixtureMarkerMatch, inCoordinatorHold, isSupervisorSeat, legacyPullPolicy, livePullPolicy, liveWriter, missingRequires, offPoolLane, priorityRankOf, pullClass, rosterClass, type PullPolicy } from '../../kit/work-pull/index.js';
 import { cellAreaOf, evaluateStimulus, type StimulusEvaluation } from '../../kit/work-pull/stimulus.js';
 import { predecessorsSatisfied } from '../../kit/work-pull/predecessors.js';
 import { cellMergedPrNumber, parseRepairPrNumber } from '../../../scripts/release-loop/repair-pr-landed.js';
@@ -149,6 +149,8 @@ export interface WorkNextDeps {
    *  outside the caller's areas (MK · UX) — or any cell for a non-pool seat — is not offered. Absent/throws = every cell fits. */
   readonly seatFit?: (seat: string, cell: BoardCell) => { readonly ok: boolean; readonly area?: boolean };
   readonly newCellRefusal?: (cell: BoardCell) => string | null;
+  /** Model capacity explanation, also shown when continuing an already-held cell. */
+  readonly handCapacityReason?: string;
   /** BLOCK-CHURN-AT-DOOR ① — the board cells the CALLER's own open PRs name (kit/work-pull/seat-wip ownPrCells · the PR
    *  writer by the #40846 land-refusal rule). An active one is its WIP: no new cell. Absent/throws = none. */
   readonly ownPrCells?: () => readonly { readonly pr: number; readonly cell: string }[];
@@ -323,15 +325,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   try { policy = deps.policy?.() ?? legacy(); } catch { policy = legacy(); }
   // Filter before both owned WIP and pool selection. Keep the ledger intact for inspection.
   const markers = policy.fixtureMarkers ?? livePullPolicy().policy.fixtureMarkers;
-  const fixtureIds: string[] = [];
   const cells = deps.cells().filter(cell => {
-    if (cell.status !== 'yellow' || !markers) return true;
-    const done = cell.doneCriterion?.trim() ?? '';
-    const bareFixture = /^[\w.-]+$/.test(done) && markers.bareFileSuffixes.some(suffix => done.endsWith(suffix));
-    const by = markers.ids.includes(cell.id) ? 'id'
-      : markers.done.includes(done) || bareFixture ? 'doneCriterion' : undefined;
+    const by = fixtureMarkerMatch(cell, markers);
     if (!by) return true;
-    fixtureIds.push(cell.id);
     record({ outcome: 'fixture-skip', cell: cell.id, by });
     return false;
   });
@@ -446,7 +442,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   // One park row per own parked cell (the ledger reader dedupes by cell ⊕ pr ⊕ head · peek writes none).
   for (const [cell, p] of autoParks) record({ outcome: 'auto-park', cell, pr: p.pr, head12: p.head12, wait: p.wait, owner: p.owner, ...(p.readyAtMs ? { readyAt: new Date(p.readyAtMs).toISOString() } : {}) });
   if (mergedPrSet.size) record({ outcome: 'merged-pr-release', cells: [...mergedPrSet] });
-  const active = mine.filter((c) => !waits.get(c.id) && !mergedPrSet.has(c.id));
+  const active = mine.filter((c) => !waits.get(c.id) && !mergedPrSet.has(c.id) && !isMergedPrCell(c));
   // Share the triage snapshot between WIP and pool decisions. Keep empty WIP probes cheap.
   const isJudge = deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf }));
   let snapshot: CellLanes | null | undefined;
@@ -472,15 +468,19 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     }
     const handoff = makerHandoff(held);
     record({ outcome: 'wip', cell: held.id, ...(handoff ? { lane: readLanes()?.cells[held.id] } : {}), ...(mine.length > 1 ? { waiting: mine.filter((c) => waits.get(c.id)).map((c) => `${c.id}:${waits.get(c.id)}`) } : {}) });
-    return { code: 4, cell: held, line: handoff ?? `${wipLabel} — continue your own cell ${cellLine(held)}` };
+    const line = handoff ?? `${wipLabel} — continue your own cell ${cellLine(held)}`;
+    return { code: 4, cell: held, line: deps.handCapacityReason ? `${line} · ${deps.handCapacityReason}` : line };
   }
   // PR-DONE: a waiting cell whose PR is not yet handed off (dirty tree · unpushed commits) is closed first.
+  // A landed yellow cell is not implementation work: evidence or a judge wait, never «finish your own cell».
   for (const c of mine) {
     if (sharedCapacity !== undefined && !waits.get(c.id)) continue;
     if ((handPull && parkedOf(c)) || mergedPrSet.has(c.id)) continue;
     let todo: string | null = null;
     try { todo = deps.prDone?.(c) ?? null; } catch { todo = null; }
     if (todo) {
+      const landed = makerHandoff(c);
+      if (landed) { record({ outcome: 'landed-handoff', cell: c.id, lane: readLanes()?.cells[c.id] }); return { code: 4, cell: c, line: landed }; }
       const restriction = checkRestriction(seat, c.id);
       if (restriction?.ids.length) {
         record({ outcome: 'policy-restricted', cell: c.id, restrictions: restriction.ids, policyVersion: restriction.version });
@@ -554,7 +554,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const overlapByCell = new Map<string, ClaimOverlapDecision>();
   // WORK-BLOCK-CLOCK ③ — a cell an open block keeps off the pool is named on the row too («blocked-on <X> since <at>»):
   // 11-29 ~240 blocked cells never showed in work-next.jsonl, so «일감 0» read as needs-spec only.
-  const skippedBlocked: string[] = [];
+  const skippedBlocked: { id: string; line: string }[] = [];
   const skippedCoordinator: string[] = [];
   // CELL-OWNERSHIP-SPLIT — C3 incident / mail lanes off the hand pool · C2 coordinator cells needing a capability the hand lacks.
   const skippedLane: string[] = [];
@@ -601,7 +601,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     // Landed yellow is not fresh maker work; preserve judge pulls and existing WIP handling.
     .filter(({ cell }) => !makerHandoff(cell))
     .filter(({ cell }) => opts.targetCell === undefined || cell.id === opts.targetCell)
-    .filter(({ cell }) => { const b = blockOf(cell); if (b !== 'blocked' && b !== 'reserved') return true; skippedBlocked.push(blockedLine(cell, b)); return false; })
+    .filter(({ cell }) => { const b = blockOf(cell); if (b !== 'blocked' && b !== 'reserved') return true; skippedBlocked.push({ id: cell.id, line: blockedLine(cell, b) }); return false; })
     .filter(({ cell }) => {
       if (!handCaller) return true;
       const lane = offPoolLane(cell.id, ownership);
@@ -681,7 +681,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const rawRest = roster.length ? roster : others;
   const reserveHeld = roster.length ? others.length - roster.length : 0;
   // WORK-STIMULUS-PULL — Bonabeau·Theraulaz response threshold filter & ranking (when policy.stimulus.enabled).
-  const skippedThreshold: string[] = [];
+  const skippedThreshold: { id: string; line: string }[] = [];
   const stimulusEvalByCell = new Map<string, StimulusEvaluation>();
   let rest = rawRest;
   const stimPolicy = policy.stimulus?.enabled ? policy.stimulus : null;
@@ -719,7 +719,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
         : rawEv;
       stimulusEvalByCell.set(cand.cell.id, ev);
       if (ev.stimulated) stimulated.push(cand);
-      else skippedThreshold.push(`${cand.cell.id} (${ev.score.stimulus.toFixed(2)}≤${ev.threshold.effective.toFixed(2)})`);
+      else skippedThreshold.push({ id: cand.cell.id, line: `${cand.cell.id} (${ev.score.stimulus.toFixed(2)}≤${ev.threshold.effective.toFixed(2)})` });
     }
     const rOf = (c: BoardCell): number => rank?.get(c.id) ?? Number.POSITIVE_INFINITY;
     rest = stimulated.sort((a, b) => {
@@ -748,11 +748,11 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
         ...(skippedHold.length ? { 'coordinator-hold': skippedHold.slice(0, 20) } : {}),
         ...(skippedMergedRepair.length ? { 'merged-repair': skippedMergedRepair.slice(0, 20) } : {}),
         ...(skippedBusy.length ? { busy: skippedBusy.slice(0, 20), busyCount: skippedBusy.length } : {}),
-        ...(skippedBlocked.length ? { blocked: skippedBlocked.slice(0, 20), blockedCount: skippedBlocked.length } : {}),
+        ...(skippedBlocked.length ? { blocked: skippedBlocked.slice(0, 20).map(row => row.line), blockedCount: skippedBlocked.length } : {}),
         ...(skippedCoordinator.length ? { 'coordinator-owned': skippedCoordinator.slice(0, 20) } : {}),
         ...(skippedLane.length ? { 'off-pool-lane': skippedLane.slice(0, 20), offPoolLaneCount: skippedLane.length } : {}),
         ...(skippedRequires.length ? { requires: skippedRequires.slice(0, 20) } : {}),
-        ...(skippedThreshold.length ? { 'below-threshold': skippedThreshold.slice(0, 20), belowThresholdCount: skippedThreshold.length } : {}),
+        ...(skippedThreshold.length ? { 'below-threshold': skippedThreshold.slice(0, 20).map(row => row.line), belowThresholdCount: skippedThreshold.length } : {}),
         ...(skippedOverlap.length ? { 'overlap-predecessor': skippedOverlap.slice(0, 20), overlapPredecessorCount: skippedOverlap.length } : {}),
       },
     }
@@ -786,8 +786,8 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     ? {
       ...(sharedCapacity !== undefined ? { sharedCapacity, knownActiveCells: activePrs.map(({ o }) => o.cell), writerOnly: isCoordinator(seat) } : {}),
       versions: deps.walkedVersions ?? [deps.version],
+      ...(markers ? { fixtureMarkers: markers } : {}),
       excludeCells: [
-        ...fixtureIds,
         ...mine.filter((c) => waits.get(c.id)).map((c) => c.id),
         ...unmetPredMine.map((c) => c.id),
         ...mergedPrSet,
@@ -880,7 +880,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const exclusions = cells.filter(c => c.status === 'yellow').flatMap(c => {
     const reasons: string[] = [];
     if (c.dispatchKind === 'decision' || c.dispatchKind === 'umbrella') reasons.push(c.dispatchKind);
-    if (c.disposition === 'block' || skippedBlocked.some(s => s.startsWith(`${c.id} `))) reasons.push('blocked');
+    if (c.disposition === 'block' || skippedBlocked.some(row => row.id === c.id)) reasons.push('blocked');
     if (skippedCoordinator.includes(c.id)) reasons.push('coordinator-owned');
     if (skippedHold.includes(c.id)) reasons.push('coordinator-hold');
     if (skippedWriter.includes(c.id)) reasons.push('single-writer');
@@ -889,7 +889,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     if (!predecessorsSatisfied(c, cellStatuses, externalStatusById)) reasons.push('unmet-predecessors');
     if (c.owner && !writerOf(c) && !isCoordinator(ownerSeat(c.owner)) && ownerSeat(c.owner) !== seat) reasons.push('owner-reservation');
     if (skippedArea.includes(c.id)) reasons.push('off-area');
-    if (skippedThreshold.some(s => s.startsWith(`${c.id} (`))) reasons.push('below-threshold');
+    if (skippedThreshold.some(row => row.id === c.id)) reasons.push('below-threshold');
     if (skippedLane.some(s => s.startsWith(`${c.id}:`))) reasons.push('off-pool-lane');
     if (skippedRequires.some(s => s.startsWith(`${c.id}:`))) reasons.push('requires');
     if (skippedLease.includes(c.id)) reasons.push('lease-held');

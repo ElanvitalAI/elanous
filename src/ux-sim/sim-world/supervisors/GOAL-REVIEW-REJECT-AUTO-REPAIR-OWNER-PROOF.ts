@@ -38,7 +38,7 @@ const GATE = 'FLEET-BATCH-PR-REPAIR-NO-COMMIT';
 
 export interface SimPr { readonly info: PrInfo; readonly findings: readonly string[]; readonly failAgoMin: number }
 export const simPr = (number: number, headRef: string, title: string, findings: readonly string[], failAgoMin = 120, files = ['src/sim/feature.ts', 'src/sim/feature.test.ts']): SimPr => ({
-  info: { number, head: String(number).padEnd(40, 'a'), base: 'main', draft: false, state: 'OPEN', title, author: 'sim-author', files, headRef }, findings, failAgoMin });
+  info: { number, head: String(number).padEnd(40, 'a'), base: 'main', draft: false, state: 'OPEN', title, author: 'sim-author', files, headRef, mergeableNow: true }, findings, failAgoMin });
 
 export const PRS = {
   fleet: simPr(46601, 'fleet/implement-sim-open-cell', 'fix(sim): open cell work (SIM-OPEN-CELL)', CORE, 120, ['src/sim/feature.ts']),

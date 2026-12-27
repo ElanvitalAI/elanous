@@ -18,9 +18,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { isMap, isScalar, parse as parseYaml, parseDocument } from 'yaml';
+import { isMap, isScalar, isSeq, parse as parseYaml, parseDocument, visit } from 'yaml';
 import { additions } from './append-merge.js';
 import { parseDiff3 } from './conflict-ladder.js';
+import { exportListPolicies, guardExportList } from './export-list-guard.js';
 
 export type RegistryMergeResult =
   | { ok: true; text: string }
@@ -83,7 +84,7 @@ function mergeKeyedList(base: unknown, ours: unknown[], theirs: unknown[], path:
 }
 
 /** Structural 3-way merge · `clash` collects every key path both sides changed differently. */
-export function mergeValue(base: V, ours: V, theirs: V, path: string, clash: string[], keys: readonly string[] = listKeys(), sections?: readonly string[]): V {
+export function mergeValue(base: V, ours: V, theirs: V, path: string, clash: string[], keys: readonly string[] = listKeys(), sections?: readonly string[], exportBlockPath?: string): V {
   if (isDeepStrictEqual(ours, theirs)) return ours;
   if (isDeepStrictEqual(base, ours)) return theirs;
   if (isDeepStrictEqual(base, theirs)) return ours;
@@ -94,6 +95,11 @@ export function mergeValue(base: V, ours: V, theirs: V, path: string, clash: str
     return theirs;
   }
   if (Array.isArray(ours) && Array.isArray(theirs)) {
+    if (path === exportBlockPath && Array.isArray(base)) {
+      const out = [...theirs];
+      for (const item of ours) if (!base.some(x => isDeepStrictEqual(x, item)) && !out.some(x => isDeepStrictEqual(x, item))) out.push(item);
+      return out;
+    }
     const keyed = mergeKeyedList(base, ours, theirs, path, clash, keys);
     if (keyed) return keyed;
     const b = Array.isArray(base) ? base : [];
@@ -118,7 +124,7 @@ export function mergeValue(base: V, ours: V, theirs: V, path: string, clash: str
         clash.push(`${path}.${key}`); out[key] = present; continue;
       }
       const child = sections?.filter(s => s.split('.')[0] === key).map(s => s.slice(key.length + 1));
-      out[key] = mergeValue(bv === MISSING ? undefined : bv, ov, tv, `${path}.${key}`, clash, keys, child);
+      out[key] = mergeValue(bv === MISSING ? undefined : bv, ov, tv, `${path}.${key}`, clash, keys, child, exportBlockPath);
     }
     return out;
   }
@@ -171,9 +177,39 @@ function mergeFile(ours: string, base: string, theirs: string): string | null {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-/** Every conflict hunk = pure insertions on both sides → at each base anchor, main's inserted block then the PR's (whole
- *  blocks, never a line-level dedupe — two entries share lines like `"expect": "green",`) · null = some hunk edits base lines. */
-function unionHunks(merged: string): string | null {
+/** Pure insertions: main's block then the PR's. Only one-line YAML scalar items may be deduplicated; JSON and records
+ *  keep whole blocks because distinct records may share a line such as `"expect": "green",`. */
+function scalarItem(line: string): { indent: string; value: string } | null {
+  const m = /^(\s*)-\s+(\S.*)$/.exec(line);
+  if (!m || /^[|>]/.test(m[2]!)) return null;
+  try {
+    const doc = parseDocument(`- ${m[2]}\n`);
+    if (doc.errors.length || !isSeq(doc.contents) || doc.contents.items.length !== 1 || !isScalar(doc.contents.items[0])) return null;
+    return { indent: m[1]!, value: JSON.stringify(doc.contents.items[0].value) ?? 'null' };
+  } catch { return null; }
+}
+
+function mainScalarLists(text: string): { lines: Set<string>; values: Set<string> }[] {
+  const doc = parseDocument(text); const result: { lines: Set<string>; values: Set<string> }[] = [];
+  if (doc.errors.length) return result;
+  visit(doc, (_key, node) => {
+    if (!isSeq(node) || !node.items.length) return;
+    const lines = new Set<string>(), values = new Set<string>();
+    for (const item of node.items) {
+      if (!isScalar(item) || !item.range) continue;
+      const start = text.lastIndexOf('\n', item.range[0] - 1) + 1;
+      const end = text.indexOf('\n', start);
+      const line = text.slice(start, end < 0 ? text.length : end);
+      const scalar = scalarItem(line);
+      if (!scalar) continue;
+      lines.add(line); values.add(scalar.value);
+    }
+    if (lines.size) result.push({ lines, values });
+  });
+  return result;
+}
+
+function unionHunks(merged: string, yamlMain?: string, exportList = false): string | null {
   if (!/^<<<<<<< /m.test(merged)) return merged;
   const hunks = parseDiff3(merged);
   if (!hunks) return null;
@@ -184,13 +220,34 @@ function unionHunks(merged: string): string | null {
     const mine = additions(j(h.base), j(h.ours)); const main = additions(j(h.base), j(h.theirs));
     if (!mine && !main) return null;
     if (mine && main) {
+      const inserted = [...mine.flatMap(x => x.lines), ...main.flatMap(x => x.lines)];
+      const scalars = yamlMain === undefined ? [] : inserted.map(scalarItem);
+      const simple = scalars.length > 0 && scalars.every(x => x !== null && x.indent === scalars[0]!.indent);
+      const mainLines = main.flatMap(x => x.lines);
+      const candidates = simple ? mainScalarLists(yamlMain!).filter(list => mainLines.every(line => list.lines.has(line))) : [];
+      const seen = candidates.length === 1 ? candidates[0]!.values : null;
       for (let at = 0; at <= h.base.length; at++) {
         const t = main.filter(x => x.at === at).flatMap(x => x.lines); const o = mine.filter(x => x.at === at).flatMap(x => x.lines);
         out.push(...t);
-        if (o.join('\n') !== t.join('\n')) out.push(...o);
+        if (simple) {
+          const atAnchor = seen ?? new Set(t.map(line => scalarItem(line)!.value));
+          out.push(...o.filter(line => !atAnchor.has(scalarItem(line)!.value)));
+        }
+        else if (o.join('\n') !== t.join('\n')) out.push(...o);
         if (at < h.base.length) out.push(h.base[at]!);
       }
     } else if (mine && !main) {
+      // A main-side deletion may share a hunk with PR insertions. Retain the PR's insertions at their anchors only
+      // when main is a strict line subsequence and every line is a scalar item at the same indent.
+      const all = [...h.base, ...h.theirs, ...mine.flatMap(x => x.lines)].map(scalarItem);
+      if (exportList && all.length && all.every(x => x !== null && x.indent === all[0]!.indent)) {
+        const retained: string[] = []; let next = 0;
+        for (let at = 0; at <= h.base.length; at++) {
+          retained.push(...mine.filter(x => x.at === at).flatMap(x => x.lines));
+          if (at < h.base.length && h.theirs[next] === h.base[at]) retained.push(h.theirs[next++]!);
+        }
+        if (next === h.theirs.length) { out.push(...retained); cur = h.end + 1; continue; }
+      }
       // One side (theirs/main) edited/renamed base lines in this hunk while ours only appended after h.base.
       if (!mine.every((x) => x.at === h.base.length)) return null;
       out.push(...h.theirs, ...mine.flatMap((x) => x.lines));
@@ -268,23 +325,146 @@ function ledgerText(sections: readonly string[], texts: string[]): string[] {
  * Registry 3-way merge of one file. `ours` = the PR side, `theirs` = main (the order only decides which new lines come
  * first in an append hunk: main's). ok → the text (every untouched line kept byte-identical) · semantic → the clashing keys.
  */
+// Apply branch-only ledger edits at their keys in main. Preserve the original YAML spelling and comments.
+function ledgerPatch(sections: readonly string[], base: string, ours: string, theirs: string): string | null {
+  const texts = [base, ours, theirs], docs = texts.map(t => parseDocument(t));
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (const section of sections) {
+    const maps = docs.map(d => d.getIn(section.split('.'), true));
+    if (maps.every(m => m === undefined)) continue;
+    if (!maps.every(isMap)) return null;
+    const index = (m: any) => new Map<string, any>(m.items.map((p: any) => [String(p.key.value), p]));
+    const [b, o, t] = maps.map(index);
+    const span = (side: number, pair: any): { start: number; end: number; text: string } | null => {
+      if (!pair?.key?.range || !pair?.value?.range) return null;
+      const input = texts[side]!, start = input.lastIndexOf('\n', pair.key.range[0] - 1) + 1;
+      const end = pair.value.range[2];
+      return { start, end, text: input.slice(start, end) };
+    };
+    const vals = docs.map(d => d.getIn(section.split('.')) as Record<string, unknown> | undefined);
+    for (const [key, pair] of o!) {
+      if (isDeepStrictEqual(vals[0]?.[key], vals[1]?.[key]) || isDeepStrictEqual(vals[1]?.[key], vals[2]?.[key])) continue;
+      if (!Object.hasOwn(vals[1] ?? {}, key) || !isDeepStrictEqual(vals[0]?.[key], vals[2]?.[key])) return null;
+      const source = span(1, pair); if (!source) return null;
+      const existing = t!.get(key);
+      if (existing) { const target = span(2, existing); if (!target) return null; edits.push({ ...target, text: source.text }); }
+      else {
+        const map = maps[2] as any;
+        if (map.flow || !map.range) return null;
+        edits.push({ start: map.range[1], end: map.range[1], text: source.text });
+      }
+    }
+    for (const key of b!.keys()) if (!o!.has(key)) return null; // deletions retain the existing strict path
+  }
+  let result = theirs;
+  for (const e of edits.sort((a, b) => b.start - a.start)) result = result.slice(0, e.start) + e.text + result.slice(e.end);
+  return result;
+}
+
+function mergeExpect(base: unknown, ours: unknown, theirs: unknown, text: string): RegistryMergeResult | null {
+  if (!isObj(base) || !isObj(ours) || !isObj(theirs) || !isObj(base.entries) || !isObj(ours.entries) || !isObj(theirs.entries)) return null;
+  const clash: string[] = [];
+  const mainRoot = { ...theirs, entries: undefined }, branchRoot = { ...ours, entries: undefined }, baseRoot = { ...base, entries: undefined };
+  const root = mergeValue(baseRoot, branchRoot, mainRoot, '', clash);
+  if (!isDeepStrictEqual(root, mainRoot)) return null;
+  const merged: Record<string, unknown> = { ...theirs.entries };
+  for (const id of new Set([...Object.keys(base.entries), ...Object.keys(ours.entries), ...Object.keys(theirs.entries)])) {
+    const inBase = Object.hasOwn(base.entries, id), inBranch = Object.hasOwn(ours.entries, id), inMain = Object.hasOwn(theirs.entries, id);
+    if (!inMain) { if (!inBase && inBranch) merged[id] = ours.entries[id]; continue; }
+    if (!inBranch) {
+      if (!inBase) continue;
+      if (isDeepStrictEqual(base.entries[id], theirs.entries[id])) delete merged[id];
+      else clash.push(`.entries.${id}`);
+      continue;
+    }
+    const b = base.entries[id], o = ours.entries[id], t = theirs.entries[id];
+    if (!isObj(o) || !isObj(t)) { merged[id] = mergeValue(b, o, t, `.entries.${id}`, clash); continue; }
+    const baseline = isObj(b) ? b : {}, value: Record<string, unknown> = {};
+    for (const field of new Set([...Object.keys(baseline), ...Object.keys(o), ...Object.keys(t)])) {
+      const hasB = Object.hasOwn(baseline, field), hasO = Object.hasOwn(o, field), hasT = Object.hasOwn(t, field);
+      const bv = hasB ? baseline[field] : MISSING, ov = hasO ? o[field] : MISSING, tv = hasT ? t[field] : MISSING;
+      let v: unknown;
+      if (isDeepStrictEqual(ov, tv)) v = ov;
+      else if (isDeepStrictEqual(ov, bv)) v = tv;
+      else if (isDeepStrictEqual(tv, bv)) v = ov;
+      else if (['greenSince', 'reason', 'title'].includes(field)) v = tv;
+      else { clash.push(`.entries.${id}.${field}`); v = tv; }
+      if (v !== MISSING) value[field] = v;
+    }
+    merged[id] = value;
+  }
+  if (clash.length) return { ok: false, semantic: true, keys: [...new Set(clash)], lines: [] };
+  if (isDeepStrictEqual(merged, theirs.entries)) return { ok: true, text };
+  const doc = parseDocument(text), entries = doc.get('entries', true);
+  if (!isMap(entries) || !entries.range || text[entries.range[0]] !== '{') return null;
+  const pairs = entries.items;
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (let i = 0; i < pairs.length; i++) {
+    const pair = pairs[i]!, key = pair.key, val = pair.value;
+    if (!isScalar(key) || !key.range || !val || typeof val !== 'object' || !('range' in val) || !val.range) return null;
+    const id = String(key.value), range = val.range as [number, number, number];
+    if (!Object.hasOwn(merged, id)) {
+      const next = pairs[i + 1]?.key, prev = pairs[i - 1]?.value;
+      if (next && isScalar(next) && next.range) edits.push({ start: key.range[0], end: next.range[0], text: '' });
+      else if (prev && typeof prev === 'object' && 'range' in prev && prev.range) edits.push({ start: (prev.range as [number, number, number])[1], end: range[1], text: '' });
+      else edits.push({ start: key.range[0], end: range[1], text: '' });
+    } else if (!isDeepStrictEqual(merged[id], theirs.entries[id])) {
+      const original = text.slice(range[0], range[1]);
+      const indent = text.slice(text.lastIndexOf('\n', range[0]) + 1, range[0]).match(/^\s*/u)?.[0] ?? '';
+      const replacement = original.includes('\n') ? JSON.stringify(merged[id], null, 2).replace(/\n/gu, `\n${indent}`) : JSON.stringify(merged[id]);
+      edits.push({ start: range[0], end: range[1], text: replacement });
+    }
+  }
+  const mainEntries = theirs.entries;
+  const added = Object.entries(merged).filter(([id]) => !Object.hasOwn(mainEntries, id));
+  if (added.length) {
+    const end = entries.range[1] - 1;
+    edits.push({ start: end, end, text: `${Object.keys(theirs.entries).some(id => Object.hasOwn(merged, id)) ? ',' : ''}\n${added.map(([id, v]) => `    ${JSON.stringify(id)}: ${JSON.stringify(v)}`).join(',\n')}\n  ` });
+  }
+  let result = text;
+  for (const edit of edits.sort((a, b) => b.start - a.start)) result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+  const parsed = parseStructured('expect.json', result);
+  return parsed.ok && isObj(parsed.v) && isDeepStrictEqual(parsed.v.entries, merged) ? { ok: true, text: result } : null;
+}
+
 export function mergeRegistry(path: string, base: string, ours: string, theirs: string): RegistryMergeResult {
   if (!isJson(path) && !isYaml(path)) return { ok: false, semantic: false, why: 'not a JSON / YAML registry' };
   const [b, o, t] = [base, ours, theirs].map(x => parseStructured(path, x));
   if (!b!.ok || !o!.ok || !t!.ok) return { ok: false, semantic: false, why: 'a side does not parse' };
+  if (/^src\/ux-sim\/worlds\/expect\/.+\.json$/u.test(path)) {
+    const result = mergeExpect(b!.v, o!.v, t!.v, theirs);
+    if (result) return result;
+  }
+  const exportList = exportListPolicies().find(x => x.path === path);
+  if (exportList && guardExportList(base, ours, theirs, base, exportList).removedBlock) return { ok: false, semantic: false, why: 'an export exclusion was removed' };
   const clash: string[] = [];
   const sections = isYaml(path) ? ledgerMaps(path) : [];
   const sides = sections.length ? ledgerText(sections, [base, ours, theirs]) : [base, ours, theirs];
-  const value = mergeValue(b!.v, o!.v, t!.v, '', clash, listKeys(), sections.length ? sections : undefined);
+  const value = mergeValue(b!.v, o!.v, t!.v, '', clash, listKeys(), sections.length ? sections : undefined, exportList ? `.${exportList.blockKey}` : undefined);
   if (clash.length) return { ok: false, semantic: true, keys: [...new Set(clash)], lines: clashLines(clash, ours, theirs) };
+  if (sections.length) {
+    const patched = ledgerPatch(sections, base, ours, theirs);
+    const parsed = patched === null ? null : parseStructured(path, patched);
+    if (patched !== null && parsed?.ok && isDeepStrictEqual(canonical(parsed.v), canonical(value))) return { ok: true, text: patched };
+  }
   const norm = isJson(path) ? normalizeJsonCommas : (x: string) => x;
   const merged = mergeFile(norm(sides[1]!), norm(sides[0]!), norm(sides[2]!));
   if (merged === null) return { ok: false, semantic: false, why: 'git merge-file failed' };
-  const unioned = unionHunks(merged);
+  const unioned = unionHunks(merged, isYaml(path) ? theirs : undefined, !!exportList);
   if (unioned === null) return { ok: false, semantic: false, why: 'a text hunk is not an append (no line-preserving form)' };
   const text = isJson(path) ? denormalizeJsonCommas(unioned) : sections.length ? unioned.replace(/^\x01ledger .*\n/gm, '') : unioned;
   const back = parseStructured(path, text);
-  if (!back.ok || !isDeepStrictEqual(canonical(back.v), canonical(value))) return { ok: false, semantic: false, why: 'the line merge does not parse to the structural value' };
+  const comparable = (v: unknown): unknown => {
+    if (!exportList || !isObj(v)) return canonical(v);
+    const copy = { ...v };
+    for (const key of [exportList.blockKey, exportList.allowKey]) {
+      const items = copy[key];
+      if (Array.isArray(items)) copy[key] = [...items].sort();
+    }
+    return canonical(copy);
+  };
+  if (!back.ok || !isDeepStrictEqual(comparable(back.v), comparable(value))) return { ok: false, semantic: false, why: 'the line merge does not parse to the structural value' };
+  if (exportList && !guardExportList(base, ours, theirs, text, exportList).ok) return { ok: false, semantic: false, why: 'export-list guard refused the merge' };
   return { ok: true, text };
 }
 

@@ -7,11 +7,17 @@
 # Node kinds: observe (gather) · decision rule (due) · agent = code (act: Rx 행) · gate (minutes · done). Handlers = src/kit/stage-capacity/council-node.ts.
 # 세 얼굴: 관측 = <stateRoot>/stage-capacity/council/{agenda.json · minutes.jsonl · last-tick.json} · 판단 근거 = stage-capacity.yaml ⊕ 단계 표
 #   (stage-meter desired row) · 수복과 인계 = TC organ Rx 행(주인 → 다음 = TC → OP·DIRECTOR) ⊕ 수호자 Rx 행(자원 요청). No shadow mode.
-graph_id: capacity-council
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: capacity-council
+  version: 1.0.0
+  layer: flow
+  purpose: TC 파이프라인 용량 회의 — 단계별 처리량 vs 역산 목표 · 가장 앞 빨강 · 기관 KPI · 용량 요청 → 원장 행
+cap: L3
 supervisors:
-  - { ref: 'loop:tc-super-agent@2', role: primary, scope: run, authority: [repair, hitl] }
-  - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [repair] }
+  - { ref: 'loop:tc-super-agent@2', role: primary, scope: run, authority: [ repair, hitl ] }
+  - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [ repair ] }
 loop:
   title: TC 파이프라인 용량 회의 — 단계별 처리량 vs 역산 목표 · 가장 앞 빨강 · 기관 KPI · 용량 요청 → 원장 행
   managed_by: trigger-registry
@@ -21,29 +27,28 @@ loop:
     cron: '23 * * * *'
   goal:
     kind: file-mtime
-    path: '{stateRoot}/stage-capacity/council/checked.json'   # every tick (gather) — a skip window is done, not missed
+    path: '{stateRoot}/stage-capacity/council/checked.json' # every tick (gather) — a skip window is done, not missed
   failure:
     goal_deadline_min: 150
     max_attempts: 2
-    backoff_sec: [120]
-entry_node: gather
-terminal_nodes: [done, failed]
+    backoff_sec: [ 120 ]
+entry: gather
+terminal: [ done, failed ]
 nodes:
-  - { node_id: gather, kind: observe, recipe: 'cmd:capacity-council-node', input: { operation: gather }, max_visits: 1 }
-  - node_id: due
-    kind: decision
-    recipe: none
+  - { id: gather, type: observe, recipe: 'cmd:capacity-council-node', with: { operation: gather }, max_visits: 1 }
+  - id: due
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [meet, skip]
+      choices: [ meet, skip ]
       rules:
         - { when: 'gather_due >= 1', choice: meet, rationale: 'the last meeting is older than council.every_min − slack' }
       default_choice: skip
-  - { node_id: act, kind: agent, recipe: 'cmd:capacity-council-node', input: { operation: act }, max_visits: 1 }
-  - { node_id: minutes, kind: gate, recipe: 'cmd:capacity-council-node', input: { operation: minutes }, max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: act, type: agent, recipe: 'cmd:capacity-council-node', with: { operation: act }, max_visits: 1 }
+  - { id: minutes, type: gate, recipe: 'cmd:capacity-council-node', with: { operation: minutes }, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: gather, on: outcome, map: { ok: due, fail: failed, error: failed } }
   - { from: due, on: outcome, map: { meet: act, skip: done, failed: done, hitl: done } }

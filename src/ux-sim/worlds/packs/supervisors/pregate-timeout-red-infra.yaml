@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PREGATE-TIMEOUT-RED-INFRA
+    module: src/ux-sim/sim-world/supervisors/pregate-timeout-red-infra.ts

@@ -50,7 +50,7 @@ describe('PS1 persona presets → my persona', () => {
     expect(choosePersonaId(mira, undefined, new Set(['mira', 'mira-2']))).toBe('mira-3');
   });
 
-  test('edit validates schema, rejects missing and duplicate names, and preserves provenance on atomic replacement', () => {
+  test('edit validates schema, permits duplicate names, and preserves provenance on atomic replacement', () => {
     const dir = mkdtempSync(join(tmpdir(), 'persona-edit-')); dirs.push(dir);
     const original = presetToProfileYaml(presets[0]!, common, { personaId: 'trial', name: 'Trial' });
     const path = join(dir, 'trial.yaml');
@@ -60,8 +60,8 @@ describe('PS1 persona presets → my persona', () => {
     expect(() => editPersona('Trial', { brand: 'invalid' }, { dir })).toThrow('invalid persona');
     expect(readFileSync(path, 'utf8')).toBe(original);
     const clone = clonePreset(presets[0]!, 'Another', { dir });
-    expect(() => editPersona('Trial', { displayName: 'Another · ' + presets[0]!.role }, { dir })).toThrow('already exists');
-    const updated = editPersona('Trial', { description: 'Edited description' }, { dir });
+    expect(editPersona('trial', { displayName: 'Another · ' + presets[0]!.role }, { dir }).personaId).toBe('trial');
+    const updated = editPersona('trial', { description: 'Edited description' }, { dir });
     expect(updated.personaId).toBe('trial');
     expect(parsePersonaYaml(readFileSync(path, 'utf8'), path).ok).toBe(true);
     expect(readFileSync(path, 'utf8')).toContain('preset:');
@@ -82,7 +82,7 @@ describe('PS1 persona presets → my persona', () => {
     const clone = clonePreset('mira', 'Preview Clone', { dir, dryRun: true });
     expect(clone.dryRun).toBe(true);
     expect(existsSync(clone.path)).toBe(false);
-    expect(() => clonePreset('mira', 'Existing · ' + presets[0]!.role, { dir })).toThrow('already exists');
+    expect(clonePreset('mira', 'Existing · ' + presets[0]!.role, { dir, dryRun: true }).personaId).not.toBe('existing');
     expect(() => clonePreset('missing-preset', 'Unique', { dir })).toThrow('preset not found');
     const absent = join(dir, 'new-store');
     expect(clonePreset('mira', 'Unused Persona', { dir: absent, dryRun: true }).dryRun).toBe(true);

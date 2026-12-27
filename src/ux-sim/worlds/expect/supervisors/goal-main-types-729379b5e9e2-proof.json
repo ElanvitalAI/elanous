@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-729379B5E9E2-PROOF": {
+      "expect": "green",
+      "reason": "ES2022 type diagnostics and final supplement behavior are checked independently.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

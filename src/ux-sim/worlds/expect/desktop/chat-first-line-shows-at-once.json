@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-FIRST-LINE-SHOWS-AT-ONCE": {
+      "expect": "green",
+      "reason": "The first line of an empty desktop conversation and Stop appear before the conductor answers, Stop restores the text without sending, a second line waits in the queue and sends after the first, and a goal opens its card without duplicating the line.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

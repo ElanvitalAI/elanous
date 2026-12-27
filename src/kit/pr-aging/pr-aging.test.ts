@@ -2,6 +2,7 @@
 // and the PR triage sim edges (absorbs the retired graphs/drafts/draft-cleanup.test.ts: one graph, live, no shadow input).
 // Expected values are literals (rule 11): days, PR numbers, classes and stage names written from the scene, not from the kit.
 import { describe, expect, test } from 'bun:test';
+import { oldFormText } from '../../graph-v2/graph-document.js';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,11 +11,13 @@ import { parse } from 'yaml';
 import { runGraph } from '../../graph-runner/runner.js';
 import { readTriggerDecl } from '../../loops/trigger-registry.js';
 import { accountability } from '../supervisor-index/owners.js';
+import { scanTsWaitLinesWithoutReason } from '../../../scripts/ratchets/wait-lines-reason.js';
 import { greenStatusOf } from '../../cli/land-graph-cli.js';
 import {
   agingCard, applyTriage, conflictEvidence, headAtOf, headCommitTimes, isFreshPr, judgePrAging, parsePrAgingPolicy, parsePrTriagePolicy,
   prAgingPolicyPath, splitSupply, triageKpi, triageRows, type TriageEffects, type TriagePr, type TriageRow,
 } from './index.js';
+import { parseFleetTriagePolicy } from './fleet-triage.js';
 
 const policy = parsePrAgingPolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
 const NOW = Date.parse('2026-11-29T02:30:00.000Z');
@@ -36,6 +39,13 @@ describe('policy (graphs/policies/pr-aging.yaml)', () => {
     expect(() => parsePrAgingPolicy(text.replace('head_age_days: 14', 'head_age_days: 3'))).toThrow('close_proposal.head_age_days < to_draft.head_age_days');
     expect(() => parsePrAgingPolicy(text.replace('card_to: [author]\n', 'card_to: [everyone]\n'))).toThrow('to_draft.card_to');
     expect(() => parsePrAgingPolicy(text.replace('require_conflict: true', 'require_conflict: yes-please'))).toThrow('to_draft.require_conflict');
+  });
+});
+
+describe('fleet overlap decision budget', () => {
+  test('the shipped fleet policy exposes its decision timeout', () => {
+    const fleet = parseFleetTriagePolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
+    expect(fleet.decisionTimeoutMs).toBe(15000);
   });
 });
 
@@ -131,7 +141,7 @@ const world: TriagePr[] = [
   tp(105, { olderReceipt: true, headAt: hoursAgo(30) }),                           // (c) head mismatch → incident stale-head
   tp(106, { draft: false, headAt: hoursAgo(8 * 24) }),                             // (d) 8 d · no cell → close
   tp(107, { headAt: hoursAgo(9 * 24), cell: { id: 'CELL-A', status: 'yellow' } }), // (d) guard: cell in progress → kept
-  tp(108, { headAt: hoursAgo(9 * 24), cell: { id: 'CELL-B', status: 'green' } }),  // (d) cell green → close
+  tp(108, { headAt: hoursAgo(9 * 24), cell: { id: 'CELL-B', status: 'green' } }),  // (d) cell green alone → keep
   tp(109, { headAt: hoursAgo(9 * 24), cell: undefined }),                          // (d) guard: board unreadable → kept
   tp(110, { headAt: hoursAgo(4 * 24) }),                                           // (e) no cell · idle 96 h → candidate
   tp(111, { head: H(999), headAt: hoursAgo(30) }),                                 // (e) duplicate head → candidate
@@ -155,6 +165,7 @@ describe('PR triage policy (graphs/policies/pr-aging.yaml triage:)', () => {
       readyHold: { bodyChars: 6000, markers: expect.any(Array) },
       harvest: { agentBranchPrefixes: ['fleet/', 'capsule/', 'self-impl/'], agentKeepLabels: ['elanous:keep'], idleHours: 2, abandonedHours: 72, proofPaths: expect.any(Array) },
       fleetLabels: ['elanous:fleet'],
+      checkCeiling: 20, roomMaxAgeMin: 30, roomLastMaxAgeMin: 60, unmeasuredCeilingShare: 0.5,
     });
     // PR-TRIAGE-DRAFT-HARVEST: what counts as a proof file on a done agent draft
     expect(triage.harvest!.proofPaths.map(m => m.source)).toEqual(['\\.test\\.[cm]?[jt]sx?$', '\\.sim\\.test\\.', '(^|\\/)scenes?\\/', '(^|\\/)sim-world\\/', '\\.contract\\.yaml$']);
@@ -172,17 +183,22 @@ describe('PR triage policy (graphs/policies/pr-aging.yaml triage:)', () => {
 });
 
 describe('PR triage classification (sim edges)', () => {
+  test('a landed cell alone is not evidence to close its sibling', () => {
+    const row = triageRows([tp(901, { headAt: hoursAgo(9 * 24), cell: { id: 'CELL-X', status: 'green' } })], triage, NOW)[0]!;
+    expect(row.cls).toBe('keep');
+    expect(row.why).toBe('head 9d unchanged · cell CELL-X green — completion alone does not prove this PR is done');
+  });
   test('every open PR gets exactly one class · a–e and the guards', () => {
     const rows = triageRows(world, triage, NOW);
     expect(rows.map(r => [r.pr, r.cls, r.incident ?? null])).toEqual([
       [101, 'ready', null], [102, 'pregate', null], [103, 'incident', 'merge-conflict'], [104, 'incident', 'stale-base-revert'],
-      [105, 'incident', 'stale-head'], [106, 'close', null], [107, 'keep', null], [108, 'close', null], [109, 'keep', null],
+      [105, 'incident', 'stale-head'], [106, 'close', null], [107, 'keep', null], [108, 'keep', null], [109, 'keep', null],
       [110, 'candidate', null], [111, 'candidate', null], [112, 'candidate', null], [113, 'incident', 'base-not-main'],
       [114, 'keep', null], [115, 'land', null], [116, 'ready', null], [117, 'pregate', null],
     ]);
     expect(rows.find(r => r.pr === 107)!.why).toBe('head 9d unchanged · cell CELL-A yellow (in progress) — not closed');
     expect(rows.find(r => r.pr === 109)!.why).toBe('head 9d unchanged · board unreadable — cell status unknown, not closed');
-    expect(rows.find(r => r.pr === 108)!.why).toBe('head 9d unchanged ≥ 7d · cell CELL-B green · no same-head GREEN');
+    expect(rows.find(r => r.pr === 108)!.why).toBe('head 9d unchanged · cell CELL-B green — completion alone does not prove this PR is done');
     expect(rows.find(r => r.pr === 111)!.why).toBe('no cell · same head as another open PR');
   });
 
@@ -225,11 +241,10 @@ describe('PR triage classification (sim edges)', () => {
     expect(f.calls).toEqual([
       'ready 101', 'pregate 102',
       'close 106 · [train-manager · PR triage] closed — head 8d unchanged ≥ 7d · no cell · no same-head GREEN. Reopen to keep it: merge origin/main → push → pregate --light → gh pr ready 106.',
-      'close 108 · [train-manager · PR triage] closed — head 9d unchanged ≥ 7d · cell CELL-B green · no same-head GREEN. Reopen to keep it: merge origin/main → push → pregate --light → gh pr ready 108.',
       'ready 116', 'pregate 117',
     ]);
     expect(f.incidentRows.map(b => b.map(r => r.pr))).toEqual([[103, 104, 105, 113]]);
-    expect(r1.acts.map(a => [a.pr, a.state])).toEqual([[101, 'readied'], [102, 'launched'], [106, 'closed'], [108, 'closed'], [116, 'readied'], [117, 'launched'],
+    expect(r1.acts.map(a => [a.pr, a.state])).toEqual([[101, 'readied'], [102, 'launched'], [106, 'closed'], [116, 'readied'], [117, 'launched'],
       [103, 'case'], [104, 'case'], [105, 'case'], [113, 'case']]);
     expect(new Set(r1.acts.map(a => a.pr)).size).toBe(r1.acts.length); // duplicate handling 0
     expect(Object.keys(r1.jobs)).toEqual([`102@${H(102)}`, `117@${H(117)}`]);
@@ -245,7 +260,7 @@ describe('PR triage classification (sim edges)', () => {
     const rows = triageRows(world, triage, NOW);
     const f = fake({ failReady: [101] });
     const r = applyTriage(rows, capped, f.fx, { [`555@${H(555)}`]: { pr: 555, head: H(555), at: '2026-11-28T00:00:00.000Z', pid: 1 } }, new Date(NOW));
-    expect(r.acts.filter(a => a.cls !== 'incident').map(a => [a.pr, a.state])).toEqual([[101, 'failed'], [102, 'launched'], [106, 'closed'], [108, 'deferred'], [116, 'readied'], [117, 'deferred']]);
+    expect(r.acts.filter(a => a.cls !== 'incident').map(a => [a.pr, a.state])).toEqual([[101, 'failed'], [102, 'launched'], [106, 'closed'], [116, 'readied'], [117, 'deferred']]);
     expect(r.acts.find(a => a.pr === 101)!.why).toContain('gh: secondary rate limit');
     expect(Object.keys(r.jobs)).toEqual([`102@${H(102)}`]);
   });
@@ -296,7 +311,7 @@ describe('graph graphs/triggers/pr-triage.yaml (live · one owner)', () => {
     const recipes = parse(readFileSync(join(REPO, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
     expect(recipes['pr-triage-count']!.command).toContain('land triage count --json');
     expect(recipes['pr-triage-run']!.command).toContain('land triage run --json');
-    const text = [readFileSync(graph, 'utf8'), recipes['pr-triage-count']!.command, recipes['pr-triage-run']!.command].join('\n');
+    const text = [oldFormText(readFileSync(graph, 'utf8'), graph), recipes['pr-triage-count']!.command, recipes['pr-triage-run']!.command].join('\n');
     for (const word of ['shadow', 'dry', 'legacy', 'cutover', 'mode']) expect(text.toLowerCase().includes(word)).toBe(false);
   });
   test('trigger declaration parses · D18 pair with loop:pr-lead (owner and its three KPIs)', () => {
@@ -305,5 +320,9 @@ describe('graph graphs/triggers/pr-triage.yaml (live · one owner)', () => {
     const a = accountability(REPO);
     expect(a.detectors.find(d => d.graph === 'pr-triage')).toEqual({ graph: 'pr-triage', file: 'graphs/triggers/pr-triage.yaml', owner: 'pr-lead', ok: true, why: 'supervises: pr-triage' });
     expect(a.unownedDetectors.includes('pr-triage')).toBe(false);
+  });
+  test('triage-run wait calls carry reason comments recognized by wait-lines-reason', () => {
+    const file = join(REPO, 'src/kit/pr-aging/triage-run.ts');
+    expect(scanTsWaitLinesWithoutReason(readFileSync(file, 'utf8'), file)).toEqual([]);
   });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/AUD-FALSE-GREEN-WORLD-CROSSCHECK": {
+      "expect": "green",
+      "reason": "AUD-FALSE-GREEN-WORLD-CROSSCHECK: supervisor audit reassesses kpiState via liaison-map primary_kpi against dashboard figures and puts Unknown first in summary",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

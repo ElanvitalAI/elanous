@@ -188,6 +188,20 @@ describe('buildPromptUserContentFromAttachments — Q1=B order + image base64', 
   });
 });
 
+test('non-image attachments use encoded file addresses and preserve download fallback', async () => {
+  const paths = ['C:\\Users\\me\\report #1.xlsx', '/tmp/50% off #1.pdf', '/tmp/plain.pdf'];
+  const blocks = await buildPromptUserContentFromAttachments('', [
+    ...paths.map((path) => ({ ...docAttachment, path })),
+    { ...docAttachment, path: '' },
+  ], { baseUrl });
+  expect(blocks?.map((block) => block.type === 'resource_link' ? block.uri : null)).toEqual([
+    'file:///C:/Users/me/report%20%231.xlsx',
+    'file:///tmp/50%25%20off%20%231.pdf',
+    'file:///tmp/plain.pdf',
+    '/v1/attachments/doc-1',
+  ]);
+});
+
 describe('localFileUri', () => {
   test('a saved path comes back the same from its address', () => {
     for (const path of ['/tmp/a/사진 #1.png', '/tmp/a/50% off?.png', '/tmp/a/plain.png']) expect(fileURLToPath(localFileUri(path))).toBe(path);

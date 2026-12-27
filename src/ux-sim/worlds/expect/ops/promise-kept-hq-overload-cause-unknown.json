@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PROMISE-KEPT-HQ-OVERLOAD-CAUSE-UNKNOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Unknown-cause HQ overload holds on first sight without orders, then opens a measured-cpu order with latest CPU top 3 and the unobserved process count (0 or 1) on the second tick, and retains cause-search-open on the third tick."
+    }
+  }
+}

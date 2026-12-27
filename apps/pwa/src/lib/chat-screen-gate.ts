@@ -69,7 +69,7 @@ export interface ScreenGateDeps {
 }
 
 export type ScreenSubmitResult =
-  | { readonly state: 'ignored' }
+  | { readonly state: 'ignored'; readonly notice?: string }
   | { readonly state: 'busy' }
   | { readonly state: 'declined'; readonly runs: 0 }
   | { readonly state: 'card'; readonly card: ScreenChatCard }
@@ -101,6 +101,20 @@ export function hasConcreteFillValues(text: string): boolean {
 }
 
 /** An explicit `:screen <App>: <task>` addresses the agent; ambient voice is ordinary chat. */
+/** Recognize explicit Notepad content; contextual references remain in ordinary chat. */
+export function parseNotepadRequest(text: string): ScreenInstruction | null {
+  const say = text.trim();
+  if (say.length > 4000) return null;
+  const ko = /^메모장에\s+"([^"\r\n]+)"\s*(?:을|를)?\s*(?:적어|써|입력하고)\s*저장해\s*줘[.!?]?$/u.exec(say);
+  const en = /^write\s+"([^"\r\n]+)"\s+in\s+notepad\s+and\s+save\s+it[.!?]?$/i.exec(say);
+  const content = ko?.[1] ?? en?.[1];
+  // «메모장 열어서 안녕이라고 써 줘»: what stands before «이라고» or «라고» is the text itself, quoted or not.
+  const said = /^메모장(?:을|에)?\s*(?:열어서?|열고|켜서|켜고)\s*(?:"([^"\r\n]+)"|([^"\r\n]+?))\s*(?:이라고|라고)\s*(?:(?:써|적어|입력해)\s*줘|(?:써서|적어서|입력하고|쓰고|적고)\s*(저장)해\s*줘)[.!?]?$/u.exec(say);
+  const words = (said?.[1] ?? said?.[2])?.trim();
+  if (words) return { app: 'Notepad', say: `type "${words}"${said?.[3] ? ' and save' : ''}`, irreversible: [] };
+  return content ? { app: 'Notepad', say: `type "${content}" and save`, irreversible: [] } : null;
+}
+
 /** A plain request to put values into Excel («fill this table into Excel»). The daemon's planner decides whether it really is one. */
 export function parseFillRequest(text: string): ScreenInstruction | null {
   const say = text.trim();
@@ -268,7 +282,7 @@ export function createScreenChatGate(deps: ScreenGateDeps) {
   return { submit, escape, hearVoice, toggleOverlay, overlayExpanded: () => overlayExpanded, running: () => active !== null };
 }
 
-export type ScreenChatGate = ReturnType<typeof createScreenChatGate>;
+export type ScreenChatGate = ReturnType<typeof createScreenChatGate> & { readonly notify?: (text: string) => void };
 
 /** Route a completed dictation through the same consent gate as Send. Existing drafts stay drafts. */
 export async function submitDictatedScreenTask(

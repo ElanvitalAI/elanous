@@ -20,6 +20,8 @@ export interface GoalContract {
   sim?: { device: SimWorldPackId; status: GoalProof['status'] };
   universe?: { id: string; universe: 'test' | 'ops-synthetic'; event: string; proof: GoalProof }[];
   edges_none_reason?: string;
+  /** The promise of this cell is one recorded fault, and the record names no boundary: no edge row is owed. Written by `amendRows`, and for a failing test by `mainRedGoalContract`. */
+  fault_without_edge?: string;
   /** What synthetic proof cannot stand for: a real run or device. `none` = declared absent · no field = not declared (never inferred). */
   live_proof?: 'none' | { kind: string; what: string }[];
   proof_budget?: { scenes_max?: number; seeds?: number };
@@ -35,7 +37,7 @@ export type ContractBlock = 'sim' | 'edges' | 'universe';
 export function missingContractBlocks(contract: GoalContract): ContractBlock[] {
   const missing: ContractBlock[] = [];
   if (!contract.sim) missing.push('sim');
-  if (!contract.edges.length || contract.edges_none_reason) missing.push('edges');
+  if (!contract.fault_without_edge && (!contract.edges.length || contract.edges_none_reason)) missing.push('edges');
   if (!contract.universe?.length) missing.push('universe');
   return missing;
 }
@@ -58,6 +60,7 @@ export function parseGoalContract(raw: unknown): ContractResult {
   const edges = raw.edges === undefined ? [] : raw.edges;
   if (raw.edges_none_reason !== undefined && !text(raw.edges_none_reason)) return { error: 'edges_none_reason must be a non-empty reason' };
   if (!Array.isArray(edges)) return { error: 'edges must be a list' };
+  if (raw.fault_without_edge !== undefined && (!text(raw.fault_without_edge) || edges.length || raw.edges_none_reason !== undefined)) return { error: 'fault_without_edge must be a non-empty reason, beside no edge row and no edges_none_reason' };
   for (const row of edges) {
     if (!record(row) || !text(row.id) || !text(row.case) || !oneOf(row.expect, ['fixed', 'pinned']) || !proof(row.proof)) {
       return { error: 'Every edge needs an id, case, expect (fixed or pinned) and proof' };

@@ -14,5 +14,6 @@ export function loadElsLifecyclePolicy() {
     orphanIdleMs: positive('orphan_idle_minutes') * 60_000,
     timeoutMs: positive('operation_timeout_ms'),
     retryMs: positive('retry_ms'),
+    testOwnerPollMs: positive('test_owner_poll_ms'),
   };
 }

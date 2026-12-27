@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as shells from './default-shell.js';
-import { killTree, needsShellMessage, runnerShell, treeProcessStartMs } from './process-tree.js';
+import { anyProcessStartMs, killTree, needsShellMessage, runnerShell, treeProcessStartMs } from './process-tree.js';
 
 test('taskkill uses a literal PID, skips unsafe PIDs and falls back on failure', () => {
   const calls: unknown[] = [];
@@ -102,4 +102,22 @@ test('windowsCreationTime returns null when GetProcessTimes reports a non-zero e
   expect(exited).toBeNull();
   expect(dllPaths).toEqual(['C:\\Windows\\System32\\kernel32.dll', 'C:\\Windows\\System32\\kernel32.dll']);
   expect(closed).toEqual(['handle', 'lib', 'handle', 'lib']);
+});
+
+test('a program this account may not open says when it began through the list of programs', () => {
+  const row = (pid: number, ms: number, next: number): Buffer => {
+    const b = Buffer.alloc(0x108);
+    b.writeUInt32LE(next, 0); b.writeBigInt64LE((BigInt(ms) + 11644473600000n) * 10000n, 0x20); b.writeBigUInt64LE(BigInt(pid), 0x50);
+    return b;
+  };
+  const list = Buffer.concat([row(4, 1, 0x108), row(9028, 1700000000123, 0x108), row(9100, 1700000000999, 0)]);
+  const deps = { platform: 'win32' as const, creationTime: () => null, programList: () => list };
+  expect(anyProcessStartMs(9028, deps)).toBe(1700000000123);
+  expect(anyProcessStartMs(9100, deps)).toBe(1700000000999);
+  expect(anyProcessStartMs(77, deps)).toBeNull();
+  expect(anyProcessStartMs(9100, { ...deps, programList: () => list.subarray(0, 0x120) })).toBeNull();
+  expect(anyProcessStartMs(9028, { ...deps, programList: () => null })).toBeNull();
+  expect(anyProcessStartMs(9028, { ...deps, programList: () => { throw new Error('no ntdll'); } })).toBeNull();
+  // what may be opened is not looked up in the list
+  expect(anyProcessStartMs(9028, { ...deps, creationTime: () => (5n + 11644473600000n) * 10000n, programList: () => { throw new Error('asked'); } })).toBe(5);
 });

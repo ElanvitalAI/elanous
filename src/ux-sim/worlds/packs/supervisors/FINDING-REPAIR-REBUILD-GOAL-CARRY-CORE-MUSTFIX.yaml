@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FINDING-REPAIR-REBUILD-GOAL-CARRY-CORE-MUSTFIX, module: src/ux-sim/sim-world/supervisors/FINDING-REPAIR-REBUILD-GOAL-CARRY-CORE-MUSTFIX.ts }

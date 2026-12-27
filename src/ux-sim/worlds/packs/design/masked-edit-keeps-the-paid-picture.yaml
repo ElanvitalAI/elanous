@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: MASKED-EDIT-KEEPS-THE-PAID-PICTURE
+    module: src/ux-sim/sim-world/design/masked-edit-keeps-the-paid-picture.ts

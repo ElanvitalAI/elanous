@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SMART-RECEIPT-GAPS-WIN": {
+      "expect": "green",
+      "greenSince": "2026-12-18 SMART-RECEIPT-GAPS-WIN",
+      "reason": "A proven baseline waiver survives a main-only merge. Windows changes on main invalidate both waiver and PASS."
+    }
+  }
+}

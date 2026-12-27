@@ -8,9 +8,9 @@
 // Faked boundary only: the native body's turn (the brain). The runner, the work graph, the verb units, their recipe functions
 // (plain-dir.ts · verbs-envelope.ts), the contract and receiveHandoff are real.
 import { appendFileSync, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { runGraph } from '../../../graph-runner/runner.js';
 import { implementationRequestFromContext } from '../../../../scripts/graph-units/verbs/headless-goal-loop.js';
 import { plainDraft, plainGate, plainReview, plainWorkdir, type PlainBrain, type PlainContext } from '../../../../scripts/graph-units/verbs/plain-dir.js';
@@ -201,7 +201,7 @@ export async function verbPlainDirChanged(): Promise<R> {
   try {
     writeFileSync(join(f.workdir, 'brief.md'), '# Brief\n');
     // the maker's identity is read from the shipped unit (its graph id and its agent node) — the scene names none itself
-    const unit = parseYaml(readFileSync(join(REPO, 'graphs/units/verbs/make-doc.yaml'), 'utf8')) as { graph_id: string; nodes: { node_id: string; kind: string }[] };
+    const unit = readGraphFile(join(REPO, 'graphs/units/verbs/make-doc.yaml')) as { graph_id: string; nodes: { node_id: string; kind: string }[] };
     const maker = unit.nodes.find((n) => n.kind === 'agent')!.node_id;
     const ctx: PlainContext = { graphId: unit.graph_id, runId: 'sim', nodeId: maker, input: { ask: 'x', context: { workdir: f.workdir, artifacts: f.artifacts } }, outputs: {} };
     const made = await plainDraft(ctx, 'Write it', { brain: async (_p, cwd) => { writeFileSync(join(cwd, 'notes.md'), '# Notes\n'); return { ok: true, reply: 'ok' }; } });

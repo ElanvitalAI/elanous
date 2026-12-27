@@ -47,7 +47,7 @@ async function scenario(failNode?: 'pwa' | 'docs-land') {
   const reports: string[] = [];
   try {
     const runBash = async (command: string, options: { env?: NodeJS.ProcessEnv }) => {
-        const env = options.env ?? {};
+        const env: NodeJS.ProcessEnv = options.env ?? { NODE_ENV: 'test' };
         const location = env.ELANOUS_GRAPH_CONTEXT!;
         const context = JSON.parse(location.trimStart().startsWith('{') ? location : readFileSync(location, 'utf8')) as GraphContext;
         if (TRAFFIC_NODES.has(context.nodeId ?? '')) {
@@ -147,7 +147,7 @@ test('an already restored failure event is idempotent success for the graph node
   console.log = (line?: unknown) => output.push(String(line ?? ''));
   try {
     const exitCode = await runTrafficNode(context.nodeId, {
-      ELANOUS_GRAPH_CONTEXT: JSON.stringify(context), ELANOUS_STATE_DIR: root,
+      NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context), ELANOUS_STATE_DIR: root,
     }, { options: { trafficFile }, report: (body) => reports.push(body) });
     expect(exitCode).toBe(0);
     expect(JSON.parse(output.at(-1)!)).toMatchObject({ outcome: 'ok', verdict: 'pass', summary: 'failed already-restored' });

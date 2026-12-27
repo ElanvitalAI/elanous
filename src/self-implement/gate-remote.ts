@@ -219,7 +219,7 @@ function hostSlotScriptWithSlot(cap: number, dir: string, tools: readonly SlotLo
     `GS=${quote(dir)}; mkdir -p "$GS" || infra slots`,
     `${pick}else infra lock-tool; fi`,
     'load1() { if [ -r /proc/loadavg ]; then awk \'NR==1 {print $1}\' /proc/loadavg; elif command -v sysctl >/dev/null 2>&1; then sysctl -n vm.loadavg 2>/dev/null | awk \'{gsub(/[{}]/, ""); print $1}\'; else echo unknown; fi; }',
-    `n=1; while [ $n -le ${n} ]; do $GL "$GS/slot$n" ${passSlot ? 'env GATE_REMOTE_SLOT="$n" ' : ''}sh "$W/${supervised ? 'supervise.sh' : 'run.sh'}"; s=$?; ${supervised ? '[ -f "$W/supervisor-timeout" ] && infra run-timeout; [ -f "$W/infra_interrupted" ] && infra infra_interrupted; [ -f "$W/supervisor-infra" ] && infra supervisor-lost; ' : ''}[ -f "$W/started" ] && exit $s; n=$((n+1)); done`,
+    `n=1; while [ $n -le ${n} ]; do $GL "$GS/slot$n" ${passSlot ? 'env GATE_REMOTE_SLOT="$n" ' : ''}sh "$W/${supervised ? 'supervise.sh' : 'run.sh'}"; s=$?; ${supervised ? '[ -f "$W/supervisor-timeout" ] && infra run-timeout; [ -f "$W/infra_interrupted" ] && infra infra_interrupted; [ -f "$W/supervisor-infra" ] && infra supervisor-lost; [ "$s" -eq 97 ] && exit "$s"; ' : ''}[ -f "$W/started" ] && exit $s; n=$((n+1)); done`,
     `echo "${BUSY}=$((n-1));load1=$(load1)" >&2; exit 98`,
   ];
 }
@@ -242,14 +242,20 @@ export function remoteSupervisorScript(
   const readyInterval = Number.isFinite(timing.readyIntervalSeconds) && (timing.readyIntervalSeconds ?? 0) > 0 ? timing.readyIntervalSeconds! : supervisorPolicy.ready_interval_seconds;
   const margin = Number.isFinite(timing.cleanupMarginSeconds) && (timing.cleanupMarginSeconds ?? 0) > 0 ? timing.cleanupMarginSeconds! : supervisorPolicy.cleanup_margin_seconds;
   const grace = Math.min(termGrace, limit / 4);
-  const workBudget = limit - grace - Math.min(margin, limit / 4);
-  const guardPoll = Math.min(readyInterval, grace / 2, Math.min(margin, limit / 4) / 2);
+  const cleanupMargin = Math.min(margin, limit / 4);
+  const workBudget = limit - grace - cleanupMargin;
+  const guardBudget = workBudget + cleanupMargin / 2;
+  const guardPoll = Math.min(readyInterval, grace / 2, cleanupMargin / 2);
   return [
     '#!/bin/sh',
+    `refuse() { echo "${INFRA}$1" >&2; exit 97; }`,
+    '[ -n "$W" ] && [ -r "$W/run.sh" ] || refuse supervisor-worker-unreadable',
+    'case "$GATE_REMOTE_SSH_SHELL" in ""|0*|1|*[!0-9]*) refuse supervisor-owner-invalid;; esac',
+    'kill -0 "$GATE_REMOTE_SSH_SHELL" 2>/dev/null || refuse supervisor-owner-unavailable',
     'child=',
-    'started=$(perl -MTime::HiRes=time -e \'print time\')',
+    'started=$(perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e \'print clock_gettime(CLOCK_MONOTONIC)\')',
     'ready=0',
-    `remaining_time() { perl -MTime::HiRes=time -e 'printf "%.6f", $ARGV[0] + $ARGV[1] - time' "$started" ${workBudget}; }`,
+    `remaining_time() { perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%.6f", $ARGV[0] + $ARGV[1] - clock_gettime(CLOCK_MONOTONIC)' "$started" ${workBudget}; }`,
     'has_time() { perl -e \'exit($ARGV[0] > 0 ? 0 : 1)\' -- "$1"; }',
     'owned_group() {',
     '  remaining=$(remaining_time)',
@@ -261,8 +267,10 @@ export function remoteSupervisorScript(
     'stop_child() {',
     '  trap "" HUP INT TERM',
     '  [ -n "$child" ] || return 0',
+    '  had_group=0',
     // The TERM-resistant leader pins the PGID until KILL. If it already died, its guard reaps the group.
     '  if [ -f "$W/group-$child" ]; then',
+    '    had_group=1',
     '    if kill -0 "$child" 2>/dev/null; then',
     '      kill -TERM -- "-$child" || kill -TERM "-$child" || :',
     `      sleep ${grace}`,
@@ -273,13 +281,72 @@ export function remoteSupervisorScript(
     '    kill -KILL "$child" || :',
     '  fi',
     '  wait "$child" || :',
+    // SIGKILL is asynchronous; wait briefly for any remaining group members to finish exiting before cleanup().
+    '  if [ "$had_group" -eq 1 ]; then',
+    '    wait_i=0',
+    '    while [ "$wait_i" -lt 20 ] && (kill -0 -- "-$child" || kill -0 "-$child") 2>/dev/null; do',
+    '      sleep 0.05',
+    '      wait_i=$((wait_i+1))',
+    '    done',
+    '  fi',
     '  child=',
     // Shell job-death diagnostics must stay out of the remote RC transport.
     '} 2>/dev/null',
-    'finish_worker() { rc=$(cat "$W/worker-rc"); stop_child; trap - HUP INT TERM EXIT; exit "$rc"; }',
-    'trap \': > "$W/supervisor-infra"; stop_child; exit 125\' HUP INT TERM',
+    'timeout() { : > "$W/supervisor-timeout"; stop_child; exit 124; }',
+    'finish_worker() { [ ! -f "$W/supervisor-timeout" ] || timeout; rc=$(cat "$W/worker-rc"); stop_child; trap - HUP INT TERM EXIT; exit "$rc"; }',
+    'trap \'[ ! -f "$W/supervisor-timeout" ] || timeout; : > "$W/supervisor-infra"; stop_child; exit 125\' HUP INT TERM',
     'trap \'stop_child\' EXIT',
-    `perl -MPOSIX -MTime::HiRes=sleep -e 'POSIX::setpgid(0,0) == 0 or die "setpgid: $!"; $SIG{TERM}="IGNORE"; open(my $f, ">", "$ENV{W}/group-$$") or die "group: $!"; close $f; my $leader = $$; my $guard = fork(); defined($guard) or die "guard fork: $!"; if (!$guard) { while (getppid() == $leader) { sleep ${guardPoll} } kill "TERM", -$leader; sleep ${grace}; kill "KILL", -$leader; exit 0 } my $p = fork(); defined($p) or die "fork: $!"; if (!$p) { $SIG{TERM}="DEFAULT"; exec @ARGV; die "exec: $!" } waitpid($p,0); my $s=$?; open(my $r, ">", "$ENV{W}/worker-rc.tmp") or die "worker-rc: $!"; print $r (($s & 127) ? 128 + ($s & 127) : $s >> 8); close $r; rename("$ENV{W}/worker-rc.tmp", "$ENV{W}/worker-rc") or die "rename: $!"; sleep 1 while 1' sh "$W/run.sh" &`,
+    // The in-group guard pins the PGID even if the leader exits. It also enforces the deadline
+    // if the shell is stopped or blocked, using the same monotonic start as the shell.
+    `perl -MPOSIX -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC,sleep -e '
+      my $deadline = shift(@ARGV) + ${guardBudget};
+      POSIX::setpgid(0,0) == 0 or die "setpgid: $!";
+      $SIG{TERM} = "IGNORE";
+      open(my $f, ">", "$ENV{W}/group-$$") or die "group: $!";
+      close $f;
+      my $leader = $$;
+      my $guard = fork();
+      defined($guard) or die "guard fork: $!";
+      if (!$guard) {
+        while (getppid() == $leader) {
+          my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+          if ($remaining <= 0) {
+            # Failed marker I/O must not prevent cleanup.
+            if (open(my $marker, ">>", "$ENV{W}/supervisor-timeout")) { close $marker }
+            last;
+          }
+          sleep($remaining < ${guardPoll} ? $remaining : ${guardPoll});
+        }
+        my %kids; my %pg;
+        for (qx(ps -eo pid=,ppid=,pgid= 2>/dev/null)) {
+          if (/^\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)/) { push @{$kids{$2}}, $1; $pg{$1} = $3 }
+        }
+        my @q = ($leader); my %seen = ($leader => 1); my %pgs = ($leader => 1);
+        while (@q) {
+          my $cur = shift @q;
+          for my $k (@{$kids{$cur} || []}) {
+            next if $seen{$k}++;
+            $pgs{$pg{$k}} = 1 if $pg{$k} && $pg{$k} > 1;
+            push @q, $k;
+          }
+        }
+        for my $g (keys %pgs) { kill "TERM", -$g }
+        sleep ${grace};
+        for my $g (keys %pgs) { kill "KILL", -$g if $g != $leader }
+        kill "KILL", -$leader;
+        exit 0;
+      }
+      my $p = fork();
+      defined($p) or die "fork: $!";
+      if (!$p) { $SIG{TERM} = "DEFAULT"; exec @ARGV; die "exec: $!" }
+      waitpid($p, 0);
+      my $s = $?;
+      open(my $r, ">", "$ENV{W}/worker-rc.tmp") or die "worker-rc: $!";
+      print $r (($s & 127) ? 128 + ($s & 127) : $s >> 8);
+      close $r;
+      rename("$ENV{W}/worker-rc.tmp", "$ENV{W}/worker-rc") or die "rename: $!";
+      sleep 1 while 1;
+    ' "$started" sh "$W/run.sh" &`,
     'child=$!',
     // Set this only after spawning the worker so the worker keeps its normal SIGPIPE behavior.
     'trap \'\' PIPE',
@@ -289,22 +356,24 @@ export function remoteSupervisorScript(
     '  if [ -f "$W/worker-rc" ]; then finish_worker; fi',
     '  if owned_group; then ready=1; break; fi',
     '  if [ -f "$W/worker-rc" ]; then finish_worker; fi',
-    '  if ! has_time "$(remaining_time)"; then : > "$W/supervisor-timeout"; stop_child; exit 124; fi',
+    '  if ! has_time "$(remaining_time)"; then timeout; fi',
     '  attempt=$((attempt+1))',
     `  remaining=$(remaining_time); if has_time "$remaining"; then if perl -e 'exit($ARGV[0] < $ARGV[1] ? 0 : 1)' "$remaining" ${readyInterval}; then sleep "$remaining"; else sleep ${readyInterval}; fi; fi`,
     'done',
     'if [ -f "$W/worker-rc" ]; then finish_worker; fi',
+    '[ ! -f "$W/supervisor-timeout" ] || timeout',
     'if [ "$ready" -eq 0 ] && kill -0 "$child" 2>/dev/null; then : > "$W/supervisor-infra"; stop_child; exit 125; fi',
     'while kill -0 "$child" 2>/dev/null; do',
     '  if [ -s "$HOME/.elanous/spot/notice.json" ]; then : > "$W/infra_interrupted"; stop_child; exit 125; fi',
     '  if [ -f "$W/worker-rc" ]; then finish_worker; fi',
-    '  if ! has_time "$(remaining_time)"; then : > "$W/supervisor-timeout"; stop_child; exit 124; fi',
+    '  if ! has_time "$(remaining_time)"; then timeout; fi',
     '  if ! kill -0 "$GATE_REMOTE_SSH_SHELL" 2>/dev/null; then : > "$W/supervisor-infra"; stop_child; exit 125; fi',
     '  if ! printf "\\n' + HEARTBEAT + '%s\\n" "$W" >&2; then : > "$W/supervisor-infra"; stop_child; exit 125; fi',
     `  remaining=$(remaining_time); if has_time "$remaining"; then if perl -e 'exit($ARGV[0] < $ARGV[1] ? 0 : 1)' "$remaining" ${pollInterval}; then sleep "$remaining"; else`,
     `  sleep ${pollInterval}`,
     '  fi; fi',
     'done',
+    '[ ! -f "$W/supervisor-timeout" ] || timeout',
     ': > "$W/supervisor-infra"',
     'stop_child',
     'trap - HUP INT TERM EXIT',
@@ -515,7 +584,7 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     'mkdir -p "$W/state" || infra scratch',
     `${payloadEnv}${ghRepoEnv}${repositoryIdentityEnv}ELANOUS_STATE_DIR="$W/state" ELANOUS_GATE_REMOTE_CHILD=1 ${input.argv.map(quote).join(' ')} </dev/null`,
     // The marker always starts on its own line, whatever the tool's stderr ended with; the parser strips that newline.
-    `rc=$?; printf '\\n%s%s\\n' '${RC}' "$rc" >&2`,
+    `rc=$?; printf '\\n%s%s\\n' '${RC}' "$rc" >&2; printf '%s\\n' "$rc" > "$W/result-rc" 2>/dev/null || :`,
     'exit 0',
   ];
   // Any argument line equal to the delimiter would end run.sh early and run the rest outside the slot lock.
@@ -535,10 +604,15 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     'if [ "$free_kib" -lt 8388608 ]; then infra "disk-low:${free_kib}KiB"; fi',
     'W=$(mktemp -d /var/tmp/elanous-gate-remote-XXXXXXXX) || infra mktemp',
     'export W',
+    // The commits this check was given, beside the checkout: when the caller dies, the cleaner (src/kit/reap/test-folders.ts)
+    // knows from them that the checkout holds nothing of its own.
+    `printf '%s\\n' ${input.fetchShas.map(quote).join(' ')} > "$W/commits" || infra commit-record`,
+    'RECEIPT_DIR="$HOME/.cache/elanous/gate-remote-receipts"',
+    'write_receipt() { rc=$1; mkdir -p "$RECEIPT_DIR" 2>/dev/null || return 0; receipt="$RECEIPT_DIR/$(basename -- "$W").json"; tmp="$receipt.$$"; printf \'{"folder":"%s","exit":%s,"finishedAt":"%s"}\\n\' "$(basename -- "$W")" "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf unknown)" > "$tmp" 2>/dev/null && mv -f -- "$tmp" "$receipt" 2>/dev/null || rm -f -- "$tmp" 2>/dev/null || :; }',
     'ELANOUS_MODULE_ROOT=$(dirname "$(readlink -f "$(command -v eln)")")/../current/node_modules/elanous; export ELANOUS_MODULE_ROOT',
     'log_cleanup_failure() { ELANOUS_STATE_DIR="$HOME/.elanous" ELANOUS_MODULE_ROOT="$ELANOUS_MODULE_ROOT" bun -e \'const root=process.env.ELANOUS_MODULE_ROOT; const {debug}=await import(`${root}/src/debug/log.ts`); debug.log("git-fs.worktree", "dependency-scratch.cleanup-failed", {target:"gate-remote", reason:"scratch-cleanup-failed"}, {level:"warn"});\' >/dev/null 2>&1 || :; }',
     // `cd -P … && pwd -P`, not `realpath -e`: BSD realpath (macOS gate hosts) has no -e, so the scratch was never removed.
-    'cleanup() { status=$?; trap - EXIT; cd "$HOME" || :; parent=$(cd -P -- /var/tmp 2>/dev/null && pwd -P) || parent=; target=$(cd -P -- "$W" 2>/dev/null && pwd -P) || target=; if [ -n "$parent" ] && [ -n "$target" ] && [ -d "$W" ] && [ ! -L "$W" ] && [ "$(dirname "$target")" = "$parent" ] && [ "$(basename "$target")" = "$(basename "$W")" ]; then discard "$target"; [ ! -e "$target" ] || log_cleanup_failure; else [ -e "$W" ] && log_cleanup_failure || :; fi; exit "$status"; }; trap cleanup EXIT',
+    'cleanup() { status=$?; trap - EXIT; result_rc=$(cat "$W/result-rc" 2>/dev/null || printf "%s" "$status"); write_receipt "$result_rc"; cd "$HOME" || :; parent=$(cd -P -- /var/tmp 2>/dev/null && pwd -P) || parent=; target=$(cd -P -- "$W" 2>/dev/null && pwd -P) || target=; if [ -n "$parent" ] && [ -n "$target" ] && [ -d "$W" ] && [ ! -L "$W" ] && [ "$(dirname "$target")" = "$parent" ] && [ "$(basename "$target")" = "$(basename "$W")" ]; then discard "$target"; [ ! -e "$target" ] || log_cleanup_failure; else [ -e "$W" ] && log_cleanup_failure || :; fi; exit "$status"; }; trap cleanup EXIT',
     'command -v perl >/dev/null 2>&1 && command -v ps >/dev/null 2>&1 || infra supervisor-tool',
     'GATE_REMOTE_SSH_SHELL=$$; export GATE_REMOTE_SSH_SHELL',
     ...payloadLines,

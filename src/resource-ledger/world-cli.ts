@@ -123,6 +123,42 @@ function addFields(c: Command): Command {
 export function registerWorldCommands(program: Command): void {
   const world = program.command('world').description('World registry — every actor (seats · loops · supervisors · launchd · cron · hosts · processes · fuel · credentials) on the lease ledger');
 
+  const testMachines = world.command('test-machine').description('Test-machine registry and expiring reservations');
+  testMachines.command('import <file>').description('Import a JSON list into the world registry')
+    .action(async (file: string) => {
+      const { openTestMachines } = await import('../kit/test-machines/index.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      openTestMachines({ root: elanousStateRoot() }).importFile(file);
+      console.log('Imported test machines. / 테스트 기기를 가져왔습니다.');
+    });
+  testMachines.command('list').description('The test machines the world registry keeps').option('--json')
+    .action(async (o: { json?: boolean }) => {
+      const { openTestMachines } = await import('../kit/test-machines/index.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const rows = openTestMachines({ root: elanousStateRoot() }).list();
+      console.log(o.json ? JSON.stringify(rows) : rows.map(r => [r.id, r.kind, r.processor, r.carrier ?? r.entry.ssh ?? '-', r.personal ? 'personal' : r.lookOnly ? 'look only' : r.cloud ? 'only when asked for' : 'free to ask', r.purposes.join(', ')].join('\t')).join('\n'));
+    });
+  testMachines.command('check').description('Look at every test machine once and name what is missing')
+    .option('--need <kinds>', 'kinds that must have a free machine, with a comma between them', '')
+    .action(async (o: { need: string }) => {
+      const { openTestMachines } = await import('../kit/test-machines/index.js');
+      const { lookAtTestMachines } = await import('../kit/test-machines/probe.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const machines = openTestMachines({ root: elanousStateRoot() });
+      const gaps = machines.round(lookAtTestMachines(machines.list()), o.need.split(',').map(k => k.trim()).filter(Boolean));
+      console.log(JSON.stringify({ machines: machines.list().length, gaps }));
+    });
+  testMachines.command('acquire').description('Reserve one available test machine')
+    .requiredOption('--kind <kind>').requiredOption('--purpose <purpose>').requiredOption('--asker <asker>')
+    .option('--processor <processor>').option('--real-x64')
+    .action(async (o: { kind: string; purpose: string; asker: string; processor?: string; realX64?: boolean }) => {
+      const { openTestMachines } = await import('../kit/test-machines/index.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const result = openTestMachines({ root: elanousStateRoot() }).acquire(o);
+      if (!result) { console.error('No available test machine. / 사용 가능한 테스트 기기가 없습니다.'); process.exitCode = 1; return; }
+      console.log(JSON.stringify(result));
+    });
+
   world.command('body-cost <kind>').description('Measured body reservation, sample evidence and admission room')
     .option('--verb <verb>').option('--platform <platform>').option('--free-gib <number>').option('--free-cores <number>')
     .action(async (kind: string, o: { verb?: string; platform?: string; freeGib?: string; freeCores?: string }) => {

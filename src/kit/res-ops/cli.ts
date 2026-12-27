@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import type { HostExecDeps } from '../host-exec/index.js';
 import type { ResOpsScriptId } from './actor-ledger.js';
 import { runHostMaintDrain, runHostMaintRestore, type HostMaintState } from './host-maint.js';
-import { runHostMaintMeshCheck } from './host-maint-mesh.js';
+import { runHostMaintMeshCheck, runHostMaintMeshRepair } from './host-maint-mesh.js';
 import { evaluatePoolGate, type PoolGateMemberProbe, type PoolGateMemberState } from './pool-gate.js';
 import { loadResOpsScriptMap } from './registry.js';
 import { collectResUtil, type HostUtilSample } from './res-util.js';
@@ -39,13 +39,15 @@ export async function runResOpsCli(scriptId: ResOpsScriptId, argv: readonly stri
     if (scriptId === 'host-maint') {
       const mode = flag(argv, '--mode') ?? 'drain';
       const host = flag(argv, '--host') ?? '';
-      if (mode === 'mesh-check') {
+      if (mode === 'mesh-check' || mode === 'mesh-repair') {
         const peer = flag(argv, '--peer');
         if (!host || !peer || dryRun) {
-          console.error('res-ops host-maint: mesh-check requires --host <worker> and --peer <worker> and executes live');
+          console.error(`res-ops host-maint: ${mode} requires --host <worker> and --peer <worker> and executes live`);
           return 2;
         }
-        const res = runHostMaintMeshCheck({ stateRoot, actor, host, peer }, hostExecDeps);
+        const res = mode === 'mesh-repair'
+          ? runHostMaintMeshRepair({ stateRoot, actor, host, peer }, hostExecDeps)
+          : runHostMaintMeshCheck({ stateRoot, actor, host, peer }, hostExecDeps);
         console.log(JSON.stringify(res));
         return res.ok ? 0 : 1;
       }

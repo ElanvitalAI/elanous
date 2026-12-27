@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-M5-ELAN-CANARY-MISSION
+    module: src/ux-sim/sim-world/supervisors/promise-kept-m5-elan-canary-mission.ts

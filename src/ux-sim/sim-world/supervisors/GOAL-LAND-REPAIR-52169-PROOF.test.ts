@@ -23,6 +23,7 @@ test('GOAL-LAND-REPAIR-52169-PROOF passes', async () => {
       }),
       random: () => 0.5,
       device: () => { throw new Error('unused'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     });
     expect(res).toEqual({ ok: true });
   } finally {

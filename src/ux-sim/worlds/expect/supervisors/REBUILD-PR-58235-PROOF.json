@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-58235-PROOF": {
+      "expect": "green",
+      "greenSince": "LIGHT-CHECK-COUNTS-MAIN-COPIES-ONCE",
+      "reason": "The landed light-check scenario verifies main scan reuse and cache recovery."
+    }
+  }
+}

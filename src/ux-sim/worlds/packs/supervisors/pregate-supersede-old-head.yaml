@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PREGATE-SUPERSEDE-OLD-HEAD
+    module: src/ux-sim/sim-world/supervisors/pregate-supersede-old-head.ts

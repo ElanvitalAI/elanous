@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: OFFICE-DESKTOP-SIM-PACK-FIVE-SCENES
+    module: src/ux-sim/sim-world/ops/office-sim-pack-five-scenes.ts
+    packages: [apps/desktop]

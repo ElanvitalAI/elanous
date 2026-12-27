@@ -20,7 +20,7 @@ const linuxTest = process.platform === 'darwin' ? test.skip : test;
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const stop of cleanup.splice(0).reverse()) await stop(); });
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
-test('owner endpoint memberId binds to the current member-store handle', () => {
+test('owner endpoint memberId binds to the current member-store handle', async () => {
   let active = true;
   let handle: string | null = 'test-slot';
   const store: Parameters<typeof verifiedDynamicOwner>[1] = {
@@ -29,12 +29,12 @@ test('owner endpoint memberId binds to the current member-store handle', () => {
     publicUserSlugForMember: () => handle,
     memberForPublicUserSlug: slug => slug === 'test-slot' ? 'member-a' : null,
   };
-  expect(verifiedDynamicOwner({ memberId: 'member-a' }, store)).toEqual({ memberId: 'member-a', userSlug: 'test-slot' });
-  expect(verifiedDynamicOwner({ memberId: 'member-a', userSlug: 'attacker' }, store)).toEqual({ memberId: 'member-a', userSlug: 'test-slot' });
+  expect(await verifiedDynamicOwner({ memberId: 'member-a' }, store)).toEqual({ memberId: 'member-a', userSlug: 'test-slot' });
+  expect(await verifiedDynamicOwner({ memberId: 'member-a', userSlug: 'attacker' }, store)).toEqual({ memberId: 'member-a', userSlug: 'test-slot' });
   handle = 'retired-slot';
-  expect(verifiedDynamicOwner({ memberId: 'member-a' }, store)).toBeNull();
+  expect(await verifiedDynamicOwner({ memberId: 'member-a' }, store)).toBeNull();
   handle = 'test-slot'; active = false;
-  expect(verifiedDynamicOwner({ memberId: 'member-a' }, store)).toBeNull();
+  expect(await verifiedDynamicOwner({ memberId: 'member-a' }, store)).toBeNull();
 });
 test('pins publisher roots at startup and refuses a later symlink below the canonical source root', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dynamic-publish-roots-')));

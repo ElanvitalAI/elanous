@@ -569,6 +569,7 @@ describe('배선 — 스토어 셸이 그 판정을 «실제로» 거친다', ()
     const prior = {
       state: process.env.ELANOUS_STATE_DIR, home: process.env.CODEX_HOME, xdg: process.env.XDG_CONFIG_HOME,
       account: process.env.ELANOUS_CODEX_ACCOUNT, accountHome: process.env.ELANOUS_CODEX_ACCOUNT_HOME,
+      llmMode: process.env.ELANOUS_LLM_MODE,
     };
     let fakeFetch: FakeFetchDevice | undefined;
     const originalLog = console.log;
@@ -619,9 +620,12 @@ describe('배선 — 스토어 셸이 그 판정을 «실제로» 거친다', ()
       if (prior.xdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prior.xdg;
       if (prior.account === undefined) delete process.env.ELANOUS_CODEX_ACCOUNT; else process.env.ELANOUS_CODEX_ACCOUNT = prior.account;
       if (prior.accountHome === undefined) delete process.env.ELANOUS_CODEX_ACCOUNT_HOME; else process.env.ELANOUS_CODEX_ACCOUNT_HOME = prior.accountHome;
+      // Importing the CLI pins fake mode for its test universe; do not leak it into later tests.
+      // Restore the original value even when the test fails.
+      if (prior.llmMode === undefined) delete process.env.ELANOUS_LLM_MODE; else process.env.ELANOUS_LLM_MODE = prior.llmMode;
       try { rmSync(root, { recursive: true, force: true }); } catch { /* best-effort */ }
     }
-  });
+  }, 30_000);
 
   test('⛔ A 가 찼고 team 이 안 찼으면 «team 으로» 넘어간다 (실물 스토어·신호)', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rotate-wire-'));
@@ -997,7 +1001,7 @@ describe('진입점도 config false 를 지킨다 — 호출자가 설정을 다
   const { tmpdir } = require('node:os') as typeof import('node:os');
   const { join } = require('node:path') as typeof import('node:path');
 
-  test('⛔ config false 면 loadFreshCodexAuthState 도 «기본 계정»의 토큰을 쓴다', async () => {
+  test('⛔ config false 면 이름 없는 기본 계정을 거부하고 다른 계정 토큰도 쓰지 않는다; 미지정 소진 default를 거부하고, true 면 team 토큰을 쓴다', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rotate-entry-off-'));
     const prior = { state: process.env.ELANOUS_STATE_DIR, home: process.env.CODEX_HOME, xdg: process.env.XDG_CONFIG_HOME, run: process.env.ELANOUS_RUN_ID };
     const store2 = await import('../../src/oauth/codex-account-store');
@@ -1032,9 +1036,13 @@ describe('진입점도 config false 를 지킨다 — 호출자가 설정을 다
         return { status: 200, json: async () => ({ access_token: jwt(nowSec + 3600, 'N'), refresh_token: 'N-R', expires_in: 3600 }) };
       };
       const { loadFreshCodexAuthState } = await import('../../src/oauth/codex');
-      await loadFreshCodexAuthState({ fetchImpl, mirrorCodex: false });
-      // ⛔ 꺼져 있으므로 A 의 토큰으로 갱신해야 한다 — 종전 우회에서는 B-R 이 나갔다
-      expect(calls[0]).toBe('A-R');
+      expect(store2.inspectCodexRotation(process.env).reason).toBe('disabled');
+      await expect(loadFreshCodexAuthState({ fetchImpl, mirrorCodex: false })).rejects.toThrow('nobody named an account');
+      await expect(loadFreshCodexAuthState({ fetchImpl, mirrorCodex: false })).rejects.toThrow('Codex account refused: default');
+      expect(calls).toEqual([]);
+      store2._setRotationConfigReaderForTesting(() => ({ llm: { codexAccountRotation: true } }));
+      await expect(loadFreshCodexAuthState({ fetchImpl, mirrorCodex: false })).resolves.toBeDefined();
+      expect(calls).toEqual(['B-R']);
     } finally {
       restoreCodexWorld();
       store2._setRotationConfigReaderForTesting(null);

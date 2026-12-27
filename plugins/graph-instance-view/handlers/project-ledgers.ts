@@ -3,6 +3,8 @@ import { cpus, freemem, homedir, hostname, loadavg, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { stringify } from 'yaml';
+import { graphDocument } from '../../../src/graph-v2/graph-document.js';
 import { parseGraphTemplateYaml } from '../../../src/self-implement/graph-yaml.js';
 import { listGraphRuns, type GraphRunState } from '../../../src/graph-runner/runner.js';
 import { graphRunEventLedgerPath, readGraphRunEvents } from '../../../src/graph-runner/graph-run-event-ledger.js';
@@ -59,10 +61,16 @@ function preconditionLogs(run: GraphRunState, events: readonly GraphEvent[]): Gr
   });
 }
 
+/** The graph of a run in either form. A file that is gone or refused shows the run without the rest of its graph. */
+function templateOf(path: string | undefined) {
+  if (!path || !existsSync(path)) return undefined;
+  const text = readFileSync(path, 'utf8');
+  try { return parseGraphTemplateYaml(stringify(graphDocument(text, path, { justToShow: true })), path).template; } catch { return undefined; }
+}
+
 export function projectGraphRun(run: GraphRunState, source: 'graph' | 'release', observedAt: string,
   events: readonly GraphEvent[] = []): GraphInstanceView {
-  const template = run.graphPath && existsSync(run.graphPath)
-    ? parseGraphTemplateYaml(readFileSync(run.graphPath, 'utf8'), run.graphPath).template : undefined;
+  const template = templateOf(run.graphPath);
   const ids = [...new Set([...(template?.nodes.map(node => node.nodeId) ?? []), ...run.path,
     ...run.nodes.map(node => node.nodeId), run.currentNode?.nodeId, run.pending?.nodeId].filter((id): id is string => !!id))];
   const records = new Map(run.nodes.map(node => [node.nodeId, node]));

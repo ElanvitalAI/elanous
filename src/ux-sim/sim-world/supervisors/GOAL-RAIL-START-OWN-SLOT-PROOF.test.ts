@@ -1,8 +1,8 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { resetResourceFactsCache } from '../../../kit/resource-facts/index.js';
 import { createBody, type ReleaseRocketDeps } from '../../../loop-agent/bodies/release-rocket.js';
 import { loadCard } from '../../../loop-agent/card.js';
@@ -197,6 +197,18 @@ test('WARM-POOL-OWN-SLOT: a lent spot is made ready again while the ordinary slo
   expect(await h.launched('warm-pool-keeper', 'graphs/triggers/warm-pool-keeper.yaml')).toBe(true);
   expect(await h.launched('warm-pool-keeper', 'graphs/triggers/warm-pool-keeper.yaml')).toBe(false);
 });
+test('GREEN-COMMAND-OWN-SLOT: the round that plans the yellow cells starts while every shared slot is taken, one round at a time', async () => {
+  const h = busyHost();
+  let held = 0;
+  while (await h.launched(`ordinary-${held}`, 'graphs/triggers/pr-triage.yaml')) held++;
+  expect(await h.launched('ordinary-overflow', 'graphs/triggers/pr-triage.yaml')).toBe(false);
+  expect(await h.launched('green-command', 'graphs/triggers/green-command.yaml')).toBe(true);
+  h.later(5);
+  expect(await h.launched('green-command', 'graphs/triggers/green-command.yaml')).toBe(false);
+  h.end('green-command'); h.later(5);
+  expect(await h.launched('green-command', 'graphs/triggers/green-command.yaml')).toBe(true);
+});
+
 test('INSTALL-VOTE-WAITS-FOR-RAIL-WATCH: a landing decision starts while the check after an install runs, one of each at a time', async () => {
   const h = busyHost();
   for (let i = 0; await h.launched(`ordinary-${i}`, 'graphs/triggers/pr-triage.yaml'); i++);
@@ -243,7 +255,7 @@ interface TriggerGraphDoc {
 }
 
 function readTriggerGraph(file: string): TriggerGraphDoc {
-  return parseYaml(readFileSync(join(repo, file), 'utf8')) as TriggerGraphDoc;
+  return readGraphFile(join(repo, file)) as TriggerGraphDoc;
 }
 
 test('RELEASE-NIGHT-ALARMS-OWN-SLOT: real tickTriggers schedule hits both 2-minute cut deadlines (cutAt - 2h traffic, cutAt + 10m absent) and runs their graphs while release-rocket-agent runs 624s', async () => {

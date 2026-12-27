@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SLACK-NOTIFY-WEAVE-STILL-ANSWERS
+    module: src/ux-sim/sim-world/ops/SLACK-NOTIFY-WEAVE-STILL-ANSWERS.ts

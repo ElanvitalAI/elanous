@@ -21,8 +21,10 @@ test('legacy writer removes a protected dead owner and can admit another compile
     // The old acquireSlot writes this filtered list under the same lock before admission.
     expect(ports.lock()).toBe(true);
     try {
+      // #51903 allows future kinds; an absent legacy lease produces NaN, as before.
       const isSlotKind = (k: string): k is SlotKind => (SLOT_KINDS as readonly string[]).includes(k);
-      const legacyLive = ports.read().filter((e) => ports.alive(e.pid) && isSlotKind(e.kind) && ports.now() - e.startedAt < policy.leaseSec[e.kind] * 1000);
+      const legacyLeaseSec: Partial<Record<string, number>> = policy.leaseSec;
+      const legacyLive = ports.read().filter((e) => ports.alive(e.pid) && isSlotKind(e.kind) && ports.now() - e.startedAt < (legacyLeaseSec[e.kind] ?? NaN) * 1000);
       expect(legacyLive).toEqual([]);
       ports.write(legacyLive);
     } finally { ports.unlock(); }

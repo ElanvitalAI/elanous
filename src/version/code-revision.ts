@@ -310,8 +310,8 @@ export function packageVersion(root: string = REPOSITORY_ROOT): string {
 }
 
 /** 코드의 커밋(40자) — 모르면 `undefined`. */
-export function codeRevision(): string | undefined {
-  const root = testCodeRevisionRoot ?? REPOSITORY_ROOT;
+export function codeRevision(rootOverride?: string): string | undefined {
+  const root = rootOverride ?? testCodeRevisionRoot ?? REPOSITORY_ROOT;
   // checkoutRevision checks installer ownership before consulting an enclosing git checkout.
   const revision = checkoutRevision(root);
   if (revision !== 'unknown') return revision;

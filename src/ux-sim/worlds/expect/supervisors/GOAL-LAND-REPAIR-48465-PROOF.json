@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48465-PROOF": {
+      "expect": "green",
+      "reason": "Unknown workers remain unattributed and the landing tick accepts only a simulated green receipt for the repaired head.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -10,6 +10,7 @@ import { adoptCapturedEnv, capturedEnvAvailable, getCapturedEnv, loginEnvOptedOu
 import { loginEnvKey, unpackLoginEnv } from './login-env-handoff.js';
 import { HOLDER_CONTRACT_ENV, startHolder } from './holder.js';
 import { LOOP_VIEW_VISIBILITY_DIR } from './loop-view-visibility.js';
+import { endWithTestOwner } from './test-holder-cleanup.js';
 
 // The server writes the payload right after the spawn; a pipe that stays silent this long means: capture it yourself.
 const HANDOFF_WAIT_MS = 2_000;
@@ -77,6 +78,7 @@ async function main(): Promise<void> {
   const stop = (): void => { void holder.close().then(() => process.exit(0)); };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
+  endWithTestOwner(stateRoot, stop);
   await holder.done.then(() => process.exit(0));
 }
 

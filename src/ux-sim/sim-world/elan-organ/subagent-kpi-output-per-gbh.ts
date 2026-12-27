@@ -14,12 +14,23 @@ function row(id: string | null, level: string, body: string, memoryGb: number, d
 }
 
 /** Synthetic capsule ledger + accepted-output facts, then the real `eln fed kpi` entry. */
-async function fedLine(root: string, ledger: string, outputs: number): Promise<string> {
+async function fedLine(root: string, ledger: string, outputs: number | readonly (string | null)[], nowMs?: number): Promise<string> {
   mkdirSync(join(root, 'capsule-ws'), { recursive: true });
   mkdirSync(join(root, 'fed-state'), { recursive: true });
   writeFileSync(join(root, 'capsule-ws', 'ledger.jsonl'), ledger.endsWith('\n') ? ledger : `${ledger}\n`);
-  const facts = Array.from({ length: outputs }, (_, i) =>
-    JSON.stringify({ ts: new Date().toISOString(), type: i % 2 === 0 ? 'land' : 'receipt', state: 'green', ref: `s${i}` }));
+  const validIds = ledger.split('\n').flatMap((line) => {
+    if (!line.trim()) return [];
+    try {
+      const row = JSON.parse(line) as { id?: unknown };
+      return typeof row.id === 'string' && row.id.trim() ? [row.id.trim()] : [];
+    } catch { return []; }
+  });
+  const ids = typeof outputs === 'number'
+    ? Array.from({ length: outputs }, (_, i) => validIds[i % Math.max(1, validIds.length)] ?? `s${i}`)
+    : outputs;
+  const ts = new Date(nowMs ?? Date.now()).toISOString();
+  const facts = ids.map((capsuleId, i) =>
+    JSON.stringify({ ts, type: i % 2 === 0 ? 'land' : 'receipt', state: 'green', ref: `s${i}`, ...(capsuleId !== null ? { capsuleId } : {}) }));
   writeFileSync(join(root, 'fed-state', 'facts.jsonl'), facts.length ? `${facts.join('\n')}\n` : '');
   const previous = process.env.ELANOUS_STATE_DIR;
   const log = console.log;
@@ -29,7 +40,10 @@ async function fedLine(root: string, ledger: string, outputs: number): Promise<s
   };
   try {
     process.env.ELANOUS_STATE_DIR = root;
-    const code = await runFedKpiCli({ window: '1h' }, { observeIdle: async () => null });
+    const code = await runFedKpiCli(
+      { window: '1h' },
+      { observeIdle: async () => null, ...(nowMs !== undefined ? { now: () => new Date(nowMs) } : {}) },
+    );
     if (code !== 0 || lines.length !== 1) throw new Error(JSON.stringify({ code, lines }));
     return lines[0]!;
   } finally {
@@ -91,6 +105,27 @@ const proofScene: SimWorldScenario = {
     await checkCapsuleOutput(join(ctx.universeRoot, 'capsule-proof'), 'proof');
     await checkCapsuleOutput(join(ctx.universeRoot, 'capsule-empty'), 'empty');
     await checkCapsuleOutput(join(ctx.universeRoot, 'capsule-excluded'), 'excluded');
+    // Promised per-bucket attribution: each level/body reports its own matched output & rates,
+    // unmatched outputs are excluded, and missing capsule evidence is distinguished from no output.
+    const attributed = await fedLine(
+      join(ctx.universeRoot, 'attributed-output'),
+      [
+        row('cap-l0', 'L0', 'subagent', 0.5, 0.25, now),
+        row('cap-l2b', 'L2b', 'subagent', 1, 0.5, now),
+        row('cap-l3', 'L3', 'child-harness', 2, 1, now),
+      ].join('\n'),
+      ['cap-l0', 'cap-l0', 'cap-l3', 'unmatched-cap'],
+      now,
+    );
+    assert.ok(attributed.includes('output=3'), attributed);
+    assert.ok(attributed.includes('excluded=1'), attributed);
+    assert.ok(attributed.includes('L0/subagent memory 4 disk 8'), attributed);
+    assert.ok(attributed.includes('L2b/subagent memory 0 disk 0'), attributed);
+    assert.ok(attributed.includes('L3/child-harness memory 0.5 disk 1'), attributed);
+    const missingCapsule = await fedLine(join(ctx.universeRoot, 'missing-capsule'), '', ['no-such-cap']);
+    assert.ok(missingCapsule.includes('output=0'), missingCapsule);
+    assert.ok(missingCapsule.includes('excluded=1'), missingCapsule);
+    assert.ok(missingCapsule.includes('note: missing capsule evidence'), missingCapsule);
     return { ok: true };
   },
 };

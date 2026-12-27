@@ -143,7 +143,7 @@ test('real verb-make-doc unit executes its headless goal-loop with AIMock and re
       }
     };
 
-    const run = await runGraph(graph, { input: {
+    const run = await runGraph(graph, { madeByUs: true, input: {
       ask: 'Write docs/research-report.md containing the requested research report.',
       context: { worktree: target, branch: 'work/research-report' },
       prior: null,

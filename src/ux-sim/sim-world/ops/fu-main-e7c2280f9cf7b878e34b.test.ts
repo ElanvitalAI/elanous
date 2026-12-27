@@ -15,6 +15,7 @@ test('synthetic success leaves the original recovery ticket unverified', async (
       recorder: { ...createSimWorldRecorder({ dir: join(root, 'rec'), world: 'ops', scenario: scenario.id, seed: 1, engine: 'legacy' }),
         event: (name, data) => events.push({ name, data }) },
       random: () => 0.5, device: () => { throw new Error('no devices'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     });
     expect(events.find(e => e.name === 're-placed')?.data.again).toBe('C0BD71D9E5DC66A9F1A6-0');
     expect(events.find(e => e.name === 'original-ticket-evidence')?.data).toMatchObject({

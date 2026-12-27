@@ -37,6 +37,9 @@ desktop_win_native_fallback:
   # How long the app waits for a woken daemon. 12-14 elangram: the first boot of a fresh install answered after 49 s
   # (caches, the virus scan of new files); later wakes 3-6 s. Same ceiling as desktop-first-run.yaml health.wait_ms.
   wake_wait_ms: 120000
+  # While the process it started is still alive the app waits longer: 12-25, a clean Windows 11 PC, the first start after the
+  # one-step unpack answered after 129 s (the virus scan now falls into the start).
+  wake_wait_alive_ms: 300000
   # ~/.elanous/nexus/runtime.json — the same sidecar the macOS app reads (desktop-daemon-probe.yaml runtime_files).
   runtime_file: .elanous\nexus\runtime.json
   # The installer (bun bootstrap + package + dependencies): 370 s on the 12-14 test PC with an empty bun cache.

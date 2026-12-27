@@ -19,9 +19,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { fileURLToPath } from 'node:url';
-import { isReady, loadReady, loadLeases, markReady, receipt, registerBurstHost, type Lease, type ReadyRow } from './burst.js';
+import { isReady, loadReady, loadLeases, markReady, receipt, registerBurstHost, unregisterBurstHost, type Lease, type ReadyRow } from './burst.js';
 import { sanitizeSourceTree, sanitizeSourceTreeAsync, type CloudVmCheckResult } from '../kit/remote-hand/cloud-vm-ready.js';
-import { readPolicyFile, resourceFacts } from '../kit/resource-facts/facts.js';
+import { policyPath, readPolicyFile, resourceFacts } from '../kit/resource-facts/facts.js';
 import { loadHostTagSchema, tagError } from '../kit/resource-facts/host-tags.js';
 import { fixedVm } from '../kit/resource-facts/sweep-hosts.js';
 import { workerHosts } from '../kit/resource-facts/route.js';
@@ -58,6 +58,10 @@ export interface OnboardDeps {
   registryRow?: (host: string, tags: readonly string[], reason: string) => void;
   registryLedgerPath?: string;
   policyFile?: string;
+  markReady?: typeof markReady;
+  registerBurstHost?: typeof registerBurstHost;
+  receipt?: typeof receipt;
+  appendOnboardLedger?: typeof appendOnboardLedger;
   /** Writes one note on the server and reads it back. */ store?: (host: string) => Promise<string | null>;
 }
 
@@ -124,7 +128,7 @@ export function discoveredCatalogRow(host: string, detection: Detection, at: str
  * `host` = a machine already running (person-plugged) — this driver NEVER powers a machine on (no `start` step, no budget).
  */
 export async function onboardHost(root: string, target: string | undefined, input: { requester: string; reason: string }, deps: OnboardDeps = {}): Promise<OnboardOutcome> {
-  const facts = resourceFacts({ fresh: true, ledgerPath: deps.registryLedgerPath, policyFile: deps.policyFile });
+  const facts = resourceFacts({ fresh: true, allowFallback: false, ledgerPath: deps.registryLedgerPath, policyFile: deps.policyFile });
   const requested = target?.trim().toLowerCase();
   const workers = new Set(workerHosts({ facts }));
   const ready = facts.hosts.filter(f => f.source === 'ledger' && fixedVm(f) && f.state === 'active'
@@ -216,14 +220,31 @@ export function preparationSteps(root: string, host: string, input: { requester:
 const sourceResult = (check: CloudVmCheckResult): ActResult => ({ status: 0, stdout: JSON.stringify(check), stderr: '' });
 
 /** The spot source-tree seams (GUARDIAN-SANITIZE-SOURCE-TREE) both drivers pass through. */
-export type OnboardSafety = Pick<OnboardDeps, 'registryHealth' | 'registryLedgerPath' | 'registryRow' | 'policyFile'> & {
+export type OnboardSafety = Pick<OnboardDeps, 'registryHealth' | 'registryLedgerPath' | 'registryRow' | 'policyFile' | 'markReady' | 'registerBurstHost' | 'receipt' | 'appendOnboardLedger'> & {
   sourceTree?: (host: string) => CloudVmCheckResult | Promise<CloudVmCheckResult> };
 
 /** GATE-ROLE-LOST-ON-SPOT-ROTATION: the tags a host's policy row declares (the tag YAML) that the registry schema accepts. */
 export function declaredPolicyTags(host: string, policyFile?: string): string[] {
-  const tags = readPolicyFile(policyFile).policy?.hosts?.[host]?.tags;
+  const { policy, warning } = readPolicyFile(policyFile);
+  if (warning || !policy) throw new Error(warning ?? `policy missing or unreadable (${policyFile ?? policyPath()})`);
+  if (policy.hosts !== undefined && (typeof policy.hosts !== 'object' || policy.hosts === null || Array.isArray(policy.hosts))) {
+    throw new Error('policy hosts must be an object');
+  }
+  const row = policy.hosts?.[host];
+  if (row === undefined) return [];
+  if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+    throw new Error(`policy hosts.${host} must be an object`);
+  }
+  if (row.tags === undefined) return [];
+  if (!Array.isArray(row.tags)) throw new Error(`policy hosts.${host}.tags must be an array`);
   const schema = loadHostTagSchema();
-  return Array.isArray(tags) ? tags.filter(t => typeof t === 'string' && !tagError(t, schema)) : [];
+  const out: string[] = [];
+  for (const tag of row.tags) {
+    if (typeof tag !== 'string') throw new Error(`policy hosts.${host}.tags must contain only strings`);
+    const invalid = tagError(tag, schema);
+    if (!invalid) out.push(tag);
+  }
+  return out;
 }
 
 type StepAsk = [string, string, string] | { source: string } | { detection: Detection; register: OnboardRegister };
@@ -315,24 +336,79 @@ function preparation(root: string, host: string, input: { requester: string; rea
   let prepared = false;
   const write: OnboardRegister = (prepareOnly = false) => {
     if (!detection) return 'nothing was measured';
+    let wroteBurstHost = false;
+    let wroteOnboardLedger = false;
+    let wroteReceipt = false;
     try {
       if (prepareOnly) {
         registryHealth(h, 'ready', `source tree verified · awaiting readiness ${runId}`);
         prepared = true;
         return null;
       }
-      if (!spot) registryRow(h, declaredPolicyTags(h, deps.policyFile), `onboard passed ${runId}`);
-      markReady(root, h, 'ready', `onboard ${runId} · ${steps.map(s => s.step).join(' → ')} ok · ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`, now);
+      const tags = spot ? [] : declaredPolicyTags(h, deps.policyFile);
+      (deps.markReady ?? markReady)(root, h, 'ready', `onboard ${runId} · ${steps.map(s => s.step).join(' → ')} ok · ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`, now);
       // registerBurstHost expects a lease row; onboarding synthesizes one (pregate pool membership only — no lease
       // lifecycle: the graph never starts/stops an onboarded machine, so no row is added to leases.json).
       const synthetic: Lease = { id: leaseId, host: h, ttlMin: 24 * 60, budgetUsd: null, reason: input.reason.slice(0, 200) || `onboard ${runId}`, requester: input.requester, state: 'active', requestedAt: now.toISOString(), startedAt: now.toISOString(), endsAt: new Date(now.getTime() + 24 * 60 * 60_000).toISOString() };
-      registerBurstHost(root, synthetic, 2);
-      receipt(root, { kind: 'onboard-registered', host: h, runId, requester: input.requester, detection: { os: detection.os, cpus: detection.cpus, ramGiB: detection.ramGiB, container: detection.container, wsl: detection.wsl } }, now);
-      appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'registered', requester: input.requester, reason: input.reason, detection });
+      (deps.registerBurstHost ?? registerBurstHost)(root, synthetic, 2);
+      wroteBurstHost = true;
+      (deps.appendOnboardLedger ?? appendOnboardLedger)(root, { host: h, at: now.toISOString(), outcome: 'registered', requester: input.requester, reason: input.reason, detection });
+      wroteOnboardLedger = true;
+      (deps.receipt ?? receipt)(root, { kind: 'onboard-registered', host: h, runId, requester: input.requester, detection: { os: detection.os, cpus: detection.cpus, ramGiB: detection.ramGiB, container: detection.container, wsl: detection.wsl } }, now);
+      wroteReceipt = true;
+      // Write OP ledger last so any failure in markReady, pool registration, onboard ledger, or receipt never leaves OP ready alongside an incident.
+      if (!spot) registryRow(h, tags, `onboard passed ${runId}`);
       if (spot && !prepared) registryHealth(h, 'ready', `source tree verified and onboard passed ${runId}`);
       return null;
     } catch (e) {
-      return `ledger write failed: ${e instanceof Error ? e.message : String(e)}`;
+      const msg = e instanceof Error ? e.message : String(e);
+      if (wroteReceipt && !deps.receipt) {
+        try {
+          const rPath = join(root, 'receipts.jsonl');
+          withFileLockSync(`${rPath}.lock`, () => {
+            if (!existsSync(rPath)) return;
+            const lines = readFileSync(rPath, 'utf8').split('\n').filter(Boolean);
+            let idx = -1;
+            for (let i = lines.length - 1; i >= 0; i--) {
+              try {
+                const row = JSON.parse(lines[i]!) as { kind?: unknown; host?: unknown; runId?: unknown; at?: unknown };
+                if (row.kind === 'onboard-registered' && row.host === h && row.runId === runId && row.at === now.toISOString()) {
+                  idx = i;
+                  break;
+                }
+              } catch { /* ignore malformed line */ }
+            }
+            if (idx >= 0) {
+              const next = [...lines.slice(0, idx), ...lines.slice(idx + 1)];
+              const tmp = `${rPath}.${process.pid}.tmp`;
+              writeFileSync(tmp, next.length ? `${next.join('\n')}\n` : '', { mode: 0o600 });
+              renameSync(tmp, rPath);
+            }
+          }, { breakDeadHolder: true });
+        } catch { /* best-effort receipt cleanup */ }
+      }
+      if (wroteOnboardLedger && !deps.appendOnboardLedger) {
+        try {
+          withFileLockSync(`${onboardLedgerPath(root)}.lock`, () => {
+            const rows = loadOnboardLedger(root);
+            let idx = -1;
+            for (let i = rows.length - 1; i >= 0; i--) {
+              const r = rows[i];
+              if (r && r.host === h && r.at === now.toISOString() && r.outcome === 'registered') { idx = i; break; }
+            }
+            if (idx >= 0) {
+              const next = [...rows.slice(0, idx), ...rows.slice(idx + 1)];
+              const tmp = `${onboardLedgerPath(root)}.${process.pid}.tmp`;
+              writeFileSync(tmp, `${JSON.stringify(next, null, 1)}\n`, { mode: 0o600 });
+              renameSync(tmp, onboardLedgerPath(root));
+            }
+          }, { breakDeadHolder: true });
+        } catch { /* best-effort onboard-ledger cleanup */ }
+      }
+      if (wroteBurstHost && !deps.registerBurstHost) {
+        try { unregisterBurstHost(root, h); } catch { /* best-effort pool cleanup */ }
+      }
+      return `ledger write failed: ${msg}`;
     }
   };
   function* register(): StepRun {

@@ -22,7 +22,7 @@ const NO_CHECKOUT = 'zsh:cd:1: no such file or directory: /home/hand/fleet-repo'
 function ports(over: Partial<ConductorPorts>): ConductorPorts {
   const no = (): never => { throw new Error('not in this scene'); };
   return {
-    boards: () => ['0.4.5'], throughput: () => ({ lands: null, target: null }), boardList: () => [], boardSet: () => true, brain: async () => null, hosts: () => [], accountPin: () => ({ account: null, why: 'sim' }),
+    boards: () => ['0.4.5'], nextBoards: () => [], roster: () => ['SIM-CELL'], throughput: () => ({ lands: null, target: null }), boardList: () => [], boardSet: () => true, brain: async () => null, hosts: () => [], accountPin: () => ({ account: null, why: 'sim' }),
     launch: () => ({ ok: true, detail: 'launched' }), readBatch: () => null, pregateStart: no, pregatePoll: () => null, prView: () => null,
     prReady: () => false, mail: () => false, ...over,
   };

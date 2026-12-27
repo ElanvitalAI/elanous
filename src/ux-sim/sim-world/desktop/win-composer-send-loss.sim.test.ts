@@ -15,6 +15,7 @@ function sceneContext(events: string[]): SimWorldScenarioContext {
   return {
     ...world, scenarioId, universeRoot: 'win-composer-sim', recorder, random: () => 0.5,
     device: (id) => { throw new Error(`Unexpected device: ${id}`); },
+    readProduct: () => { throw new Error('Unexpected product read'); },
   };
 }
 

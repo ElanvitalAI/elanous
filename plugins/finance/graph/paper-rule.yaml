@@ -10,7 +10,7 @@ nodes:
   - id: paper
     type: capability
     requires: finance.paper-rule@1
-    with: { rule: "$input.rule", event: "$input.event" }
+    with: { rule: "$input.rule?", event: "$input.event?", limits: "$input.limits?", action: "$input.action?", reopen: "$input.reopen?" }
 edges:
   - { from: paper, on: outcome, map: { ok: done, done: done, failed: failed } }
 terminal: [done, failed]

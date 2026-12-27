@@ -74,7 +74,10 @@ function launcherToWorker(root: string): Record<string, unknown> {
   const cfg = join(root, 'cfg'); const bin = join(root, 'bin'); const home = join(root, 'home'); const prs = join(root, 'prs'); const tree = join(root, 'tree');
   for (const d of [cfg, bin, home, prs]) mkdirSync(d, { recursive: true });
   const base = git(REPO, 'rev-parse', 'HEAD');
-  git(REPO, 'worktree', 'add', '--detach', tree, base);
+  // Keep worktree metadata inside the fake universe; the checkout's common git dir may be read-only.
+  const isolatedGit = join(root, 'isolated.git');
+  git(REPO, 'clone', '--bare', '--shared', REPO, isolatedGit);
+  git(isolatedGit, 'worktree', 'add', '--detach', tree, base);
   try {
     for (const nm of ['node_modules', 'apps/pwa/node_modules']) if (existsSync(join(REPO, nm)) && !existsSync(join(tree, nm))) symlinkSync(join(REPO, nm), join(tree, nm));
     const shard = join(tree, 'src/ux-sim/worlds/expect/supervisors/heal-ladder-surgery-quickwin.json');
@@ -100,7 +103,7 @@ function launcherToWorker(root: string): Record<string, unknown> {
 exit 1
 `);
     writeFileSync(join(bin, 'eln'), `#!/bin/sh
-exec "${process.execPath}" "${join(REPO, 'bin/elanous.mjs')}" --config-dir "${cfg}" "$@" --repo "${REPO}"
+exec "${process.execPath}" "${join(REPO, 'bin/elanous.mjs')}" --config-dir "${cfg}" "$@" --repo "${tree}"
 `);
     chmodSync(join(bin, 'gh'), 0o755); chmodSync(join(bin, 'eln'), 0o755);
     const py = `import json,sys,os,io,contextlib
@@ -138,13 +141,13 @@ with patch.object(Path, 'home', return_value=Path(${JSON.stringify(home)})), \\
         else: row['tail'] = buf.getvalue()[-400:]
         out[pr] = row
 print('@@CGC ' + json.dumps(out))`;
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, GH_TOKEN: 'sim', ELANOUS_STATE_DIR: cfg, ELANOUS_STATE_DIR_SOURCE: 'explicit', PREGATE_SELF_HOST: 'sim',
-      RES_INFLIGHT_DIR: join(root, 'inflight'), PREGATE_LOCAL_GIT: git(REPO, 'rev-parse', '--path-format=absolute', '--git-common-dir') };
+    const env = { ...process.env, ELANOUS_CAPSULE_PROD_DISPATCH: '0', PATH: `${bin}:${process.env.PATH ?? ''}`, GH_TOKEN: 'sim', ELANOUS_STATE_DIR: cfg, ELANOUS_STATE_DIR_SOURCE: 'explicit', PREGATE_SELF_HOST: 'sim',
+      RES_INFLIGHT_DIR: join(root, 'inflight'), PREGATE_LOCAL_GIT: isolatedGit };
     const r = spawnSync('python3', ['-B', '-c', py], { encoding: 'utf8', env, timeout: 500_000 });
     const line = (r.stdout ?? '').split('\n').find(l => l.startsWith('@@CGC '));
     return line ? JSON.parse(line.slice(6)) as Record<string, unknown> : { error: `python rc ${r.status}: ${(r.stderr ?? '').trim().split('\n').slice(-4).join(' | ')}` };
   } finally {
-    spawnSync('git', ['-C', REPO, 'worktree', 'remove', '--force', tree]);
+    spawnSync('git', ['-C', isolatedGit, 'worktree', 'remove', '--force', tree]);
   }
 }
 
@@ -161,7 +164,7 @@ export async function runContractGateScene(): Promise<ContractGateResult> {
   const sharedPlan = contractScenePlan(shared.stdout);
   // the real worker entry for a scene that cannot run on its tree (the launcher never plans one — the plan crosses ssh as text)
   const worker = (tokens: string[]): { rc?: number; status?: string; failure?: string | null; contractScenes?: string; raw?: string } => {
-    const r = spawnSync('python3', [WORKER, REPO, tokens.join(',')], { cwd: REPO, encoding: 'utf8', timeout: 280_000 });
+    const r = spawnSync('python3', [WORKER, REPO, tokens.join(',')], { cwd: REPO, env: { ...process.env, ELANOUS_CAPSULE_PROD_DISPATCH: '0' }, encoding: 'utf8', timeout: 280_000 });
     try { return JSON.parse((r.stdout ?? '').trim().split('\n').pop() ?? ''); } catch { return { failure: `worker probe rc ${r.status}: ${(r.stderr ?? '').slice(-200)}` }; }
   };
   const unmeasured = worker([`CGC-ABSENT·${ABSENT}`]);
@@ -199,6 +202,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const got = await runContractGateScene();
       ctx.recorder.event('contract-gate', got);
+      if (JSON.stringify(Object.keys(got).sort()) !== JSON.stringify(Object.keys(EXPECT).sort()))
+        return simWorldFailure(`unexpected contract gate result keys: ${JSON.stringify(Object.keys(got))}`, 'contract gate verdict differs');
       for (const [k, v] of Object.entries(EXPECT)) {
         if (JSON.stringify(got[k]) !== JSON.stringify(v)) return simWorldFailure(`${k}: ${JSON.stringify(got[k])} ≠ ${JSON.stringify(v)}`, 'contract gate verdict differs');
       }

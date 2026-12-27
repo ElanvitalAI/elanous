@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { checkArchitectureDocument } from '../app-build/architecture-check.js';
+import { registerAppBuildCatalogNodeWrappers } from '../app-build/catalog-node-wrappers.js';
 import { APP_BUILD_MAX_REPAIRS } from '../app-build/contracts.js';
 import { runFirecrawl } from '../../agent/firecrawl-plugin.js';
 import { createAsideCapabilityProvider } from './aside.js';
@@ -302,8 +303,8 @@ function withBookforgeAppDocs(registry: GraphCapabilityRegistry): GraphCapabilit
 
 /** Keep the ordinary app-build owner approval provider and its node-scoped window. */
 export function createRichSourceBuildWithApprovalRegistry(): GraphCapabilityRegistry {
-  return withBookforgeAppDocs(bindRichPlanningContext(registerAppBuildRichTraversal(
-    preserveBuildFailureReasons(createSourceBuildWithApprovalRegistry()))));
+  return registerAppBuildCatalogNodeWrappers(withBookforgeAppDocs(bindRichPlanningContext(registerAppBuildRichTraversal(
+    preserveBuildFailureReasons(createSourceBuildWithApprovalRegistry())))));
 }
 
 export { CONTRACTS as APP_BUILD_RICH_CONTRACTS };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-48702-PROOF": {
+      "expect": "green",
+      "reason": "Invalid train patterns refuse resolution and only affected suites decide the train.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

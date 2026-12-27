@@ -22,15 +22,15 @@ export class GateFailureAttributionMismatch extends Error {
   }
 }
 
-/** Bun's file header followed by `(fail) name` lines is the identity source. */
-export function parseFailures(output: string): string[] {
-  return [...new Set(parseFailureAttempts(output))].sort();
+/** Bun's file header followed by `(fail) name` lines is the identity source, or junit XML when provided. */
+export function parseFailures(output: string, junit?: string): string[] {
+  return [...new Set(parseFailureAttempts(output, undefined, junit))].sort();
 }
 
 /** GATE-INTRO-RECHECK (0.2.19) — the failures that are bun's «timed out» shape: a `(fail) name` line whose next line is
- *  `^ this test timed out after <n>ms.` An assertion failure prints its error above the `(fail)` line, never this. */
-export function parseTimedOutFailures(output: string): string[] {
-  return [...new Set(parseFailureAttempts(output, 'timeout'))].sort();
+ *  `^ this test timed out after <n>ms.` (or TimeoutError in junit). An assertion failure prints its error above the `(fail)` line, never this. */
+export function parseTimedOutFailures(output: string, junit?: string): string[] {
+  return [...new Set(parseFailureAttempts(output, 'timeout', junit))].sort();
 }
 
 const xmlText = (value: string): string => value

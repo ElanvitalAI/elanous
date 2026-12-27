@@ -8,8 +8,9 @@ import { liveBindingContext } from '../../land-graph/pr-binding.js';
 import { liveSecurityReviewState } from '../../land-graph/security-review-policy.js';
 import { simSceneIndex } from '../requirement-judge/sim-evidence-scenes.js';
 import { contractReviewAtLanded, reviewCarryDoor } from '../requirement-judge/contract-review.js';
-import { readMeta } from './meta-batch.js';
-import { loadPrFactsCachePolicy, signingCache } from './sign-cache.js';
+import { landingFilesReader, readMetaPr } from './meta-batch.js';
+import { judgeMirror } from './judge-mirror.js';
+import { loadPrFactsCachePolicy, receiptFoldersMark, signingCache } from './sign-cache.js';
 import { judgeReceipt } from '../../land-graph/judge-receipt.js';
 
 /** Shared source projection: the judge reads generations; the executor snapshots mutable evidence for a body. */
@@ -27,12 +28,20 @@ export function liveFactsSources(stateRoot: string, version: string, items = lis
     rulesRoot: codeRoot,
     scenes: () => simSceneIndex(),
     inactiveRefreshTicks: loadPrFactsCachePolicy().inactiveRefreshTicks,
+    sceneMigrationsPerRound: loadPrFactsCachePolicy().sceneMigrationsPerRound,
   });
+  const mainReceiptGit = gitAt(HQ_REPO_DIR, { timeoutMs: 30_000 });
+  const factsMirror = judgeMirror(HQ_REPO_DIR, []);
   const sources: CollectorDeps = {
     signingCache: cache,
-    mainReceiptGit: gitAt(HQ_REPO_DIR, { timeoutMs: 30_000 }),
+    ownChangeMain: () => factsMirror.main?.() ?? null,
+    ownChangeSettled: (then, landing) => !!factsMirror.settled?.(then, landing),
+    mainReceiptGit,
+    landingFiles: landingFilesReader(mainReceiptGit, function* () {
+      for (const c of items) for (const pr of evidencePrRefs(c.evidence ?? '')) { const commit = merged.get(pr); if (commit) yield commit; }
+    }),
     merged, landedHead: landed, cacheDir: butlerHome(stateRoot),
-    mergedHead: pr => readMeta(join(butlerHome(stateRoot), 'pr-meta.json'))[String(pr)]?.head ?? null,
+    mergedHead: pr => readMetaPr(join(butlerHome(stateRoot), 'pr-meta.json'), pr)?.head ?? null,
     cells: items, pipelineCells: binding.pipeline!, ...(binding.trail ? { trail: binding.trail } : {}),
     prMeta: () => null,
     deferMissingMeta: true,
@@ -41,16 +50,26 @@ export function liveFactsSources(stateRoot: string, version: string, items = lis
       if (!r) return null;
       return judgeReceipt(pr, r, landDeps.focused(r));
     },
+    ...(landDeps.receiptFolders ? { receiptMark: (pr: number) => receiptFoldersMark(landDeps.receiptFolders!(pr)) } : {}),
     olderReceiptHead: (pr, head) => landDeps.olderReceiptHead(pr, head),
     security: (pr, head) => landDeps.security(pr, head),
-    contractReview: (pr, head, supplies) => contractPrs.has(pr)
+    contractReview: (pr, head, supplies, cellScope) => contractPrs.has(pr)
       ? contractReviewAtLanded(stateRoot, pr, head, {
-        supplies, receipt: h => landDeps.receipt(pr, h), repo: HQ_REPO_DIR,
+        supplies, cellScope, receipt: h => landDeps.receipt(pr, h), repo: HQ_REPO_DIR,
         carries: (oldHead, newHead) => (reviewCarry ??= reviewCarryDoor(HQ_REPO_DIR, stateRoot))(pr, oldHead, newHead),
         sceneRegistered: scene => simSceneIndex().has(scene),
       }) : { reviewCoreClear: false, securityClear: false },
     ...(landDeps.terra ? { terra: (pr: number, head: string) => landDeps.terra!(pr, head) } : {}),
     securityPostLand: () => liveSecurityReviewState(new Date()).advisory,
   };
-  return { cache, sources };
+  const took: Record<string, { asked: number; ms: number }> = {};
+  for (const name of ['receipt', 'olderReceiptHead', 'contractReview', 'security'] as const) {
+    const ask = sources[name] as ((...args: unknown[]) => unknown) | undefined;
+    if (ask) took[name] = { asked: 0, ms: 0 };
+    if (ask) Object.assign(sources, { [name]: (...args: unknown[]) => {
+      const start = performance.now(), row = took[name]!;
+      try { return ask(...args); } finally { row.asked++; row.ms = Math.round(row.ms + performance.now() - start); }
+    } });
+  }
+  return { cache, sources, took };
 }

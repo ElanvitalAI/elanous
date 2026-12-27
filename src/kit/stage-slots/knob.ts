@@ -154,7 +154,18 @@ export function applyStageSlotsOverrides(policy: StageSlotsPolicy, ledger: reado
       // Select the winner before checking expiry. A shorter replacement must never revive an older decision.
       const at = new Date((value as StageSlotsOverride).at);
       if (!Number.isFinite(at.getTime()) || at > now) continue;
-      const r = validateStageSlotsOverride(value, policy, at);
+      const row = value as StageSlotsOverride & { admittedCeiling?: unknown };
+      const admitted = row.admittedCeiling;
+      const stage = row.stage;
+      // Legacy rows lack an admission ceiling. Select structurally valid rows
+      // before checking today's ceiling: otherwise an old decision can revive.
+      // An unverifiable out-of-policy legacy winner is not applied below.
+      const hasAdmission = typeof admitted === 'number' && Number.isFinite(admitted);
+      if (admitted !== undefined && !hasAdmission) continue;
+      const admissionPolicy = STAGES.includes(stage) && policy.stages[stage]
+        ? { ...policy, stages: { ...policy.stages, [stage]: { ...policy.stages[stage]!, ceiling: hasAdmission ? admitted : Number.MAX_SAFE_INTEGER } } }
+        : policy;
+      const r = validateStageSlotsOverride(value, admissionPolicy, at);
       const previous = latest.get(r.stage);
       if (!previous || Date.parse(r.at) >= Date.parse(previous.at)) latest.set(r.stage, r);
     } catch { /* malformed and future decisions have no effect */ }
@@ -163,6 +174,10 @@ export function applyStageSlotsOverrides(policy: StageSlotsPolicy, ledger: reado
   for (const [stage, r] of latest) {
     if (Date.parse(r.expiresAt) <= now.getTime()) continue;
     const base = stages[stage]!;
+    // No admission evidence for a legacy floor above today's ceiling: suppress
+    // the superseded row, but do not apply the unverifiable replacement.
+    const admission = (r as StageSlotsOverride & { admittedCeiling?: unknown }).admittedCeiling;
+    if (admission === undefined && r.floor !== undefined && r.floor > base.ceiling) continue;
     // A raised floor must not make the allocator discard a lower, valid phase ceiling.
     const knob = ceilings[stage];
     const ceiling = knob !== undefined && knob >= base.floor ? Math.floor(knob) : base.ceiling;

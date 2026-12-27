@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-WATCHER-REPORTS-ENDINGS": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Partial: failed handoffs remain draining and report why."
+    }
+  }
+}

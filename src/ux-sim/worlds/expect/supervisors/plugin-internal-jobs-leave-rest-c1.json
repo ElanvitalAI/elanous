@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PLUGIN-INTERNAL-JOBS-LEAVE-REST-C1": {
+      "expect": "green",
+      "reason": "The legacy marketplace screen hides the jobs while the bundled job paths run without their installed packages.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

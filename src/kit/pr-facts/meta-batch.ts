@@ -2,18 +2,137 @@ import { landedReadPolicyPath, liveLandedReadPolicy } from '../../land-graph/lan
 import { withOpsValues } from '../ops-values/reader.js';
 import { parse } from 'yaml';
 import { runGhCliWithResultAsync } from '../../git-fs/gh-cli.js';
-import { readFileSync, statSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { tickTimeoutMs } from '../tick-clock/index.js';
+import type { GitRun } from '../../git-fs/smart-run.js';
+import { writeTickRecord } from '../tick-clock/progress.js';
 import type { PrMeta } from '../../judge-butler/collector.js';
 
+/** The files a landing changed on main: the landed commit against its first parent. A moved file counts at both of its places, so a guarded
+ *  file that got an ordinary name is still seen. */
+export function readLandingFiles(git: GitRun, landingCommit: string): readonly string[] | null {
+  if (!/^[0-9a-f]{40}$/iu.test(landingCommit)) return null;
+  try {
+    const r = git(['diff', '--name-only', '--no-renames', '-z', `${landingCommit}^1`, landingCommit]);
+    return r.status === 0 ? r.stdout.split('\0').filter(Boolean) : null;
+  } catch { return null; }
+}
+
+const readsOf = new WeakMap<GitRun, Map<string, readonly string[]>>();
+/** What reads the landing of a PR here. The cache and the collector both ask, git answers once. */
+export function landingReaderOf(d: { readonly landingFiles?: (pr: number, commit: string) => readonly string[] | null; readonly mainReceiptGit?: GitRun }) {
+  const git = d.mainReceiptGit;
+  if (d.landingFiles || !git) return d.landingFiles;
+  const read = readsOf.get(git) ?? new Map<string, readonly string[]>();
+  readsOf.set(git, read);
+  return (_pr: number, commit: string) => {
+    const files = read.get(commit) ?? readLandingFiles(git, commit);
+    if (files) read.set(commit, files);
+    return files;
+  };
+}
+
+const landings = new Map<string, readonly string[]>(); // a commit never changes, so one read serves the whole process
+
+/** Reads landings one by one, and after `single` of them all the `wanted` ones in one call: the first pass after an install asks for thousands
+ *  (4,043 on 2026-12-26: about ten minutes one by one, some seconds at once). What the one call does not hold is still read by itself. */
+export function landingFilesReader(git: GitRun, wanted: () => Iterable<string>, single = 20): (pr: number, landingCommit: string) => readonly string[] | null {
+  let asked = 0, atOnce = false;
+  return (_pr, commit) => {
+    if (!landings.has(commit) && asked++ >= single && !atOnce) {
+      atOnce = true;
+      const commits = [...new Set(wanted())].filter(c => /^[0-9a-f]{40}$/iu.test(c) && !landings.has(c));
+      try {
+        const r = commits.length ? git(['log', '--no-walk=unsorted', '--diff-merges=first-parent', '--no-renames', '--name-only', '-z', '--format=%x01%H%x02', '--stdin'], { input: `${commits.join('\n')}\n` }) : undefined;
+        if (r?.status === 0) for (const part of r.stdout.split('\u0001').slice(1)) {
+          const [hash, files = ''] = part.split('\u0002');
+          landings.set(hash!, files.split('\0').map(f => f.replace(/^\n+/u, '')).filter(Boolean));
+        }
+      } catch { /* read one by one below */ }
+    }
+    const known = landings.get(commit);
+    if (known) return known;
+    const files = readLandingFiles(git, commit);
+    if (files) landings.set(commit, files);
+    return files;
+  };
+}
+
+/** Facts made before the files of the landing were read stay good when both lists hold the same files. Otherwise the PR is read again. */
+export function factsOfLanding<F extends { readonly files: readonly string[] | null; readonly filesLanding?: string; readonly landingFilesUnread?: boolean }>(
+  facts: F, landingCommit: string, landed: () => readonly string[] | null): F | undefined {
+  if (facts.landingFilesUnread) return undefined;
+  if (facts.filesLanding === landingCommit) return facts;
+  const files = facts.files && landed(), old = new Set(facts.files ?? []);
+  if (!files || files.length !== old.size || !files.every(f => old.has(f))) return undefined;
+  return { ...facts, files, filesLanding: landingCommit };
+}
+
+export function prMetaDir(path: string): string {
+  return path.endsWith('.json') ? path.slice(0, -5) : `${path}.d`;
+}
+
+/** One pull request. Its own file was tried just before, so a miss asks only the old single file: reading the whole folder again cannot find it
+ *  and cost the judge about 150 of the 220 seconds of one signature (2026-12-26). */
+export function readMetaPr(path: string, pr: number, read: (file: string) => string = file => readFileSync(file, 'utf8')): PrMeta | undefined {
+  if (!Number.isSafeInteger(pr) || pr <= 0) return undefined;
+  try {
+    return JSON.parse(read(join(prMetaDir(path), `${pr}.json`))) as PrMeta;
+  } catch {
+    return legacyRows(path, read)[String(pr)];
+  }
+}
+
+export function writeMetaPr(path: string, pr: number, row: PrMeta): void {
+  if (!Number.isSafeInteger(pr) || pr <= 0) return;
+  const dir = prMetaDir(path);
+  mkdirSync(dir, { recursive: true });
+  writeTickRecord(join(dir, `${pr}.json`), row);
+}
+
 let last: { key: string; rows: Record<string, PrMeta> } | undefined;
-export function readMeta(path: string): Record<string, PrMeta> {
+function legacyRows(path: string, read: (file: string) => string = file => readFileSync(file, 'utf8')): Record<string, PrMeta> {
   try {
     const st = statSync(path);
     const key = JSON.stringify([path, st.ino, st.size, st.ctimeMs]);
-    if (last?.key !== key) last = { key, rows: JSON.parse(readFileSync(path, 'utf8')) };
+    if (last?.key !== key) last = { key, rows: JSON.parse(read(path)) };
     return last.rows;
-  } catch { return {}; }
+  } catch { return {}; /* absent or unreadable legacy monolithic file */ }
+}
+export function readMeta(path: string, prs?: Iterable<number>): Record<string, PrMeta> {
+  if (prs) {
+    const rows: Record<string, PrMeta> = {};
+    for (const pr of new Set(prs)) {
+      const row = readMetaPr(path, pr);
+      if (row) rows[String(pr)] = row;
+    }
+    return rows;
+  }
+  const rows: Record<string, PrMeta> = { ...legacyRows(path) };
+  const dir = prMetaDir(path);
+  try {
+    for (const entry of readdirSync(dir)) {
+      if (!entry.endsWith('.json')) continue;
+      const pr = entry.slice(0, -5);
+      if (!/^\d+$/u.test(pr)) continue;
+      try { rows[pr] = JSON.parse(readFileSync(join(dir, entry), 'utf8')) as PrMeta; } catch { /* skip broken row */ }
+    }
+  } catch { /* absent per-PR directory */ }
+  return rows;
+}
+
+export function writeMeta(path: string, rows: Record<string, PrMeta>, prs?: Iterable<number>): void {
+  const keys = prs ? [...new Set(prs)].map(String) : Object.keys(rows);
+  for (const key of keys) {
+    const pr = Number(key), row = rows[key];
+    if (!row || !Number.isSafeInteger(pr) || pr <= 0) continue;
+    writeMetaPr(path, pr, row);
+    const oldDir = `${path}.d`;
+    mkdirSync(oldDir, { recursive: true });
+    writeTickRecord(join(oldDir, `${pr}.json`), row);
+  }
+  if (!prs) writeTickRecord(path, rows);
 }
 
 export function judgeLimits() {

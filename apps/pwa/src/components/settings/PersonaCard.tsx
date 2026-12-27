@@ -3,6 +3,8 @@
 // PWA `/settings#personas` — create from presets and edit persona profiles.
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useWords } from '@/lib/screen-words';
 import { useUnsavedEdit } from '@/lib/unsaved-edit';
 
 import { Button } from '@/components/ui/button';
@@ -25,7 +27,7 @@ interface EditState {
   error?: string;
 }
 
-export function PersonaCard() {
+export function PersonaEditor() {
   const client = useOptionalNexusClient();
   const [mounted, setMounted] = useState(false);
   const [load, setLoad] = useState<LoadState>({ status: 'idle' });
@@ -255,6 +257,7 @@ interface PersonaRowProps {
 }
 
 function PersonaRow({ persona, edit, onDraftChange, onSave }: PersonaRowProps) {
+  const t = useWords();
   const draft = { ...personaDraft(persona), ...edit?.draft };
   const dirty = Object.keys(changedPersonaEdits(persona, draft)).length > 0;
   useUnsavedEdit(dirty);
@@ -288,6 +291,9 @@ function PersonaRow({ persona, edit, onDraftChange, onSave }: PersonaRowProps) {
         ) : null}
       </header>
 
+      {persona.botPreparation?.fields.map((field) => (
+        <p key={field} className="text-xs text-muted-foreground">{t('In preparation')}: {field}</p>
+      ))}
       <label className="flex flex-col gap-1 text-xs">
         표시 이름
         <input
@@ -352,4 +358,11 @@ function PersonaRow({ persona, edit, onDraftChange, onSave }: PersonaRowProps) {
       </div>
     </li>
   );
+}
+
+export function PersonaCard() {
+  const t = useWords();
+  return <section id="personas" className="rounded border border-border bg-card p-4">
+    <Link href="/bots">{t('Make and look after bots')}</Link>
+  </section>;
 }

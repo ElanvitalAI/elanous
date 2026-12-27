@@ -1,17 +1,12 @@
-// GRID-CAPTAIN-ASKS-A-READER. S: the captain takes only what it saw green. C: a repair of a test is green only with the test the body changed, and
-// some work has nothing that shows it: such pieces stand on the words of the body, and nobody reads them. Q: who reads them? A: a brain of another
-// company, on the commit, one question per open condition: yes, no or unsure. Its yes is counted apart from what was seen; its no leaves the piece
-// open with the reason; unsure leaves it to a person. When only the company that did the work has room, its no counts and its yes does not:
-// a no costs another look, a yes would let a company pass its own work.
-// The reader has no command of its own and gets none: on 12-24 thirteen of thirteen said «I cannot run git diff». The captain puts the change into the question.
-// Observe = the row «agreed | objected | unread» with who answered · judge = who really answered, never who was asked · recover = unread is asked again by the next captain of the chunk.
+// An independent reading is a different conversation, not necessarily a different company.
 import { redactSecretText } from '../../debug/secret-redaction.js';
 import type { WorkEnvelope } from './envelope.js';
 import { notesOnlyMaker, notesOnlyMakers } from './ask-reader.js';
 
-export interface ReaderEnd { readonly state: string; readonly summary: string; readonly reply?: string; readonly answeredBy?: readonly { readonly provider: string; readonly model: string }[] }
-export interface OpenLine { readonly id: string; /** why the captain could not see it */ readonly by: string; /** the captain saw it red without the line the body named: with the yes of another company it is seen (./measure.ts) */ readonly half?: true }
-export interface ReadVerdict { readonly verdict: 'agreed' | 'objected' | 'unread'; readonly why: string; readonly reader: readonly string[] }
+export interface ReaderEnd { readonly state: string; readonly summary: string; readonly reply?: string; readonly sessionId?: string | null; readonly answeredBy?: readonly { readonly provider: string; readonly model: string }[] }
+export interface OpenLine { readonly id: string; /** why the captain could not see it */ readonly by: string; /** the captain saw it red without the line the body named: with the yes of another conversation it is seen (./measure.ts) */ readonly half?: true }
+export interface ReadVerdict { readonly verdict: 'agreed' | 'objected' | 'unread'; readonly why: string; readonly reader: readonly string[]; readonly models: readonly string[]; readonly sameCompany: boolean }
+export const readerCompany = (company: string | null): string | null => company === 'openai-codex' ? 'codex' : company === 'claude-acp' ? 'claude' : company;
 export type CompanyOf = (b: { readonly provider: string; readonly model: string }) => string | null;
 
 export function readerText(id: string, piece: string, e: Pick<WorkEnvelope, 'do' | 'done'>, open: readonly OpenLine[], from: string, head: string, shown: string): string {
@@ -30,25 +25,30 @@ export function readerText(id: string, piece: string, e: Pick<WorkEnvelope, 'do'
     `GRID_READ ${piece}`, ...open.map(l => `${l.id} yes|no|unsure <reason>`), 'GRID_END', 'The change:', '<<<', shown, '>>>'].join('\n'));
 }
 
-/** Whose answer it is decides first: the company that did the work does not read it, and an answer nobody can place is none. */
-export function readVerdict(end: ReaderEnd | null, piece: string, open: readonly OpenLine[], makers: readonly string[], companyOf: CompanyOf, partLists = false): ReadVerdict {
-  const who = (end?.answeredBy ?? []).map(b => companyOf(b)), reader = [...new Set(who.filter((w): w is string => !!w))], unread = (why: string): ReadVerdict => ({ verdict: 'unread', why, reader });
+/** An answer counts only when both conversations and the actual answerer are known. */
+export function readVerdict(end: ReaderEnd | null, piece: string, open: readonly OpenLine[], makers: readonly string[], companyOf: CompanyOf, partLists = false, makerSessions: readonly string[] = []): ReadVerdict {
+  const who = (end?.answeredBy ?? []).map(b => readerCompany(companyOf(b))), reader = [...new Set(who.filter((w): w is string => !!w))];
+  const models = [...new Set((end?.answeredBy ?? []).map(b => redactSecretText(b.model)))], sameCompany = reader.some(r => makers.map(readerCompany).includes(r));
+  const facts = { reader, models, sameCompany }, unread = (why: string): ReadVerdict => ({ verdict: 'unread', why, ...facts });
   const said = end ? redactSecretText(end.summary).replace(/\s+/gu, ' ').slice(-200) : 'no answer';
   if (!end || end.state !== 'done') return unread(`the reader did not finish: ${said}`);
   if (!who.length || who.some(w => !w)) return unread('nobody can tell which company answered');
-  if (partLists && (end.answeredBy ?? []).some(b => !b.provider.trim() || !b.model.trim() || /glm/iu.test(`${b.provider} ${b.model}`))) return unread('the part-list reader is unknown or a GLM model');
+  if ((end.answeredBy ?? []).some(b => !b.provider.trim() || !b.model.trim() || /glm/iu.test(`${b.provider} ${b.model}`))) return unread('the reader is unknown or a GLM model');
   if (!makers.length || makers.includes('?')) return unread('nobody can tell which company did the work');
-  const same = reader.find(r => makers.includes(r)), models = [...new Set((end.answeredBy ?? []).map(b => b.model))].join(', ');
+  if (!makerSessions.length || makerSessions.some(s => !s?.trim() || s === '?')) return unread('nobody can tell the maker conversation');
+  if (!end.sessionId?.trim() || end.sessionId === '?') return unread('nobody can tell the reader conversation');
+  if (makerSessions.includes(end.sessionId)) return unread('the maker conversation cannot read its own work');
+  const modelNames = models.join(', ');
   const notes = notesOnlyMakers();
   if (!notes) return unread('the notes-only policy could not be read');
-  if (partLists && reader.some(r => notesOnlyMaker(r, notes))) return unread(`${models} answered as a notes-only maker`);
+  if (reader.some(r => notesOnlyMaker(r, notes))) return unread(`${modelNames} answered as a notes-only maker`);
   if (partLists) {
     const reply = redactSecretText((end.reply || end.summary).trim());
     if (reply.startsWith('[')) {
       try {
         const faults: unknown = JSON.parse(reply);
         if (!Array.isArray(faults) || faults.some(f => !f || typeof f !== 'object' || typeof f.row !== 'string' || !f.row.trim() || !['missing', 'extra'].includes(f.fault) || typeof f.what !== 'string' || !f.what.trim())) return unread('the part-list reader returned invalid faults');
-        return faults.length ? { verdict: 'objected', why: faults.map(f => `${f.row} ${f.fault}: ${f.what}`).join('; ').slice(0, 400), reader } : { verdict: 'agreed', why: 'the reader found no missing or extra parts', reader };
+        return faults.length ? { verdict: 'objected', why: faults.map(f => `${f.row} ${f.fault}: ${f.what}`).join('; ').slice(0, 400), ...facts } : { verdict: 'agreed', why: 'the reader found no missing or extra parts', ...facts };
       } catch { return unread('the part-list reader returned invalid JSON'); }
     }
   }
@@ -56,9 +56,7 @@ export function readVerdict(end: ReaderEnd | null, piece: string, open: readonly
   const rows = [...text.slice(at, stop).matchAll(/^(\S+) (yes|no|unsure) (\S.*)$/gmu)].map(m => ({ id: m[1]!, says: m[2]!, why: m[3]!.trim().slice(0, 400) }));
   const of = open.map(l => { const mine = rows.filter(r => r.id === l.id); return mine.length === 1 ? mine[0]! : { id: l.id, says: 'unsure', why: mine.length ? 'answered twice' : 'not answered' }; });
   const say = (s: string) => of.filter(r => r.says === s).map(r => `${r.id}: ${r.why}`).join('; ');
-  if (!partLists && reader.some(r => notesOnlyMaker(r, notes))) return unread(`${models} answered as a notes-only maker: ${say('no') || say('unsure') || say('yes')}`);
   // Before its «no»: a maker that may not review sends no piece back either.
-  if (of.some(r => r.says === 'no')) return { verdict: 'objected', why: say('no'), reader };
-  if (same && !partLists) return unread(of.some(r => r.says === 'unsure') ? `${models}, of the company that did the work, cannot tell: ${say('unsure')}` : `${models} says yes, but its company did the work: ${say('yes')}`);
-  return of.some(r => r.says === 'unsure') ? unread(say('unsure')) : { verdict: 'agreed', why: say('yes'), reader };
+  if (of.some(r => r.says === 'no')) return { verdict: 'objected', why: say('no'), ...facts };
+  return of.some(r => r.says === 'unsure') ? unread(say('unsure')) : { verdict: 'agreed', why: say('yes'), ...facts };
 }

@@ -16,7 +16,9 @@ export type AcpLlmErrorKind =
   | 'crash'
   | 'schema_invalid'
   | 'aborted'
-  | 'not_installed';
+  | 'not_installed'
+  /** The session opened without reading our tool list, twice: the call was not started. */
+  | 'tools_unattached';
 
 const STATUS: Record<AcpLlmErrorKind, number> = {
   auth_required: 401,
@@ -28,10 +30,19 @@ const STATUS: Record<AcpLlmErrorKind, number> = {
   schema_invalid: 502,
   aborted: 499,
   not_installed: 503,
+  tools_unattached: 503,
 };
 
 /** Kinds after which the router should move to another route instead of retrying this one. */
 const ROUTE_AWAY: ReadonlySet<AcpLlmErrorKind> = new Set(['auth_required', 'quota', 'handshake_hang', 'not_installed']);
+
+export function redactAcpReasonText(text: string): string {
+  const secretSafe = redactSecretText(String(text ?? ''))
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '***')
+    .replace(/\b(account|acct|user|username|payer|login)(\s*[:=]\s*|\s+)["']?[^\s"',;)]{2,}/gi, '$1$2***')
+    .trim();
+  return secretSafe || 'unknown';
+}
 
 export class AcpLlmError extends Error {
   readonly kind: AcpLlmErrorKind;
@@ -87,6 +98,7 @@ export function acpLlmErrorMessage(profile: Pick<AcpLlmBackendProfile, 'product'
     case 'schema_invalid': return `${p} did not answer in the required format, even after being asked again.`;
     case 'aborted': return 'The request was cancelled.';
     case 'not_installed': return `${p} is not installed on this machine.`;
+    case 'tools_unattached': return `The tools did not attach to ${p}, so the work was not started.`;
   }
 }
 

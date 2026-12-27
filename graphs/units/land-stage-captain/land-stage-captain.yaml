@@ -1,19 +1,23 @@
-graph_id: land-stage-captain
-version: 1
-unit: { inputs: [], outputs: [], exits: [done, failed] }
-entry_node: observe
-terminal_nodes: [done, failed]
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: land-stage-captain
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+unit: { inputs: [], outputs: [], exits: [ done, failed ] }
+entry: observe
+terminal: [ done, failed ]
 nodes:
-  - { node_id: observe, kind: agent, recipe: 'cmd:organ-stage-observe', max_visits: 1 }
-  - node_id: receipt
-    kind: kit:receipt
-    recipe: none
+  - { id: observe, type: agent, recipe: 'cmd:organ-stage-observe', max_visits: 1 }
+  - id: receipt
+    type: kit:receipt
     max_visits: 1
-    input:
+    with:
       action: append
       details: '$observe.result'
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: observe, on: outcome, map: { ok: receipt, error: failed } }
   - { from: receipt, on: outcome, map: { ok: done, fail: failed } }

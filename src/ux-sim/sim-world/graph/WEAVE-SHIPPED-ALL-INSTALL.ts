@@ -7,7 +7,8 @@ import { loadGraphManifestForFile } from '../../../graph-runner/graph-manifest-l
 import type { SimWorldScenario } from '../types.js';
 
 const repository = resolve(import.meta.dir, '../../../..');
-const trustedGraph = 'graphs/weave-words-and-our-recipes/graph.yaml';
+/** What stands in graphs/ is ours and may name our commands; what a plugin brings may not. */
+const ours = `graphs${sep}`;
 
 export function discoverWeaveGraphs(root: string): string[] {
   const found: string[] = [];
@@ -35,7 +36,7 @@ export async function checkShippedGraphs(root: string, state: string): Promise<{
   const plugins = new Map<string, string[]>();
   for (const file of files) {
     const label = relative(root, file);
-    checkGraph(file, label, label === trustedGraph);
+    checkGraph(file, label, label.startsWith(ours));
     const parts = label.split(sep);
     if (parts[0] === 'plugins' && parts.length > 2) {
       const plugin = join(root, 'plugins', parts[1]!);

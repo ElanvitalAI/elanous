@@ -9,21 +9,37 @@
 //   cooldown      a backend that answered 429 / quota is refused for `cooldown_sec`
 //   queue         FIFO per backend, bounded by `queue_wait_sec` → «saturated» (the capsule falls back · never an unbounded wait)
 import { relayPayerFactor } from './policy.js';
-import type { RelayPolicy } from './policy.js';
+import type { RelayBackend, RelayPolicy } from './policy.js';
 
-export type AdmitRefusal = 'unknown-backend' | 'disabled' | 'payer-at-cap' | 'cooling-down' | 'saturated' | 'capsule-busy' | 'aborted';
+export type AdmitRefusal = 'unknown-backend' | 'disabled' | 'account-banned' | 'payer-at-cap' | 'near-full' | 'cooling-down' | 'saturated' | 'capsule-busy' | 'aborted';
 export type AdmitResult = { ok: true; /** `toOwn` = to the capsule's other conversation that waits behind this one: the seat stays with the body */ release: (o?: { toOwn?: boolean }) => void; waitedMs: number; queuedAt: number | null } | { ok: false; refusal: AdmitRefusal; detail: string; /** it waited here and the seat went to another body: it asks again later, not at once */ gaveWay?: true };
+
+export interface PeerOccupancy {
+  backend: Record<string, number>;
+  payer: Record<string, number>;
+  capsule?: Record<string, number>;
+}
 
 export interface AdmissionDeps {
   now?: () => number;
+  /** `begun` = the turn already runs (a ban exception then keeps it to its end) */
+  claudeBan?: (now: number, cacheMs: number, backend?: RelayBackend, begun?: boolean) => string | null;
+  /** the exception the relay's own login has from its ban, for status */
+  claudeException?: (now: number, cacheMs: number) => string | null;
   reportQuota?: (payer: string, until: number) => void;
   /** mix.yaml pace factor of a payer now (0 = at cap) · null = unknown (never blocks) */
   payerFactor?: (payer: string) => number | null;
+  /** used percent of a payer's current window · null = unknown (near-full never blocks) */
+  payerUsagePercent?: (payer: string) => number | null;
+  /** the sole near-full line, loaded from brain-door.yaml */
+  nearFullPercent?: () => number | null;
+  /** occupancy of other live relay generations during overlap */
+  peerOccupancy?: () => PeerOccupancy;
 }
 
 /** A body that is told «full» asks again after `full_retry_sec`, and more slowly the longer it waits: up to this many times that (client.ts). */
 const RETRY_SPREAD = 6;
-interface Waiter { capsule: string; behindOwn?: boolean; resolve: (r: AdmitResult) => void; at: number; returning?: boolean; timer: ReturnType<typeof setTimeout>; onAbort?: () => void; signal?: AbortSignal }
+interface Waiter { capsule: string; behindOwn?: boolean; deferStart?: boolean; resolve: (r: AdmitResult) => void; at: number; returning?: boolean; timer: ReturnType<typeof setTimeout>; onAbort?: () => void; signal?: AbortSignal }
 
 export class RelayAdmission {
   private readonly running = new Map<string, number>();
@@ -42,6 +58,8 @@ export class RelayAdmission {
 
   private readonly refused = new Map<string, number>();
   private readonly active = new Set<string>();
+  /** A capsule that began on a payer may continue there after the near-full line. */
+  private readonly startedPayers = new Map<string, Set<string>>();
 
   /** backend → capsule → when it was last told «full»: it is still asking, though it does not wait here */
   private readonly turnedAway = new Map<string, Map<string, number>>();
@@ -51,6 +69,48 @@ export class RelayAdmission {
     this.turnedAway.set(backend, told.set(capsule, this.now()));
     this.refused.set(backend, (this.refused.get(backend) ?? 0) + 1);
     return { ok: false, refusal: 'saturated', detail };
+  }
+
+  private peerRunning(backend: string): number {
+    return this.deps.peerOccupancy?.().backend[backend] ?? 0;
+  }
+
+  private peerCapsule(capsule: string): number {
+    return this.deps.peerOccupancy?.().capsule?.[capsule] ?? 0;
+  }
+
+  private totalRunning(backend: string): number {
+    return (this.running.get(backend) ?? 0) + this.peerRunning(backend);
+  }
+
+  private totalCapsule(capsule: string): number {
+    return (this.perCapsule.get(capsule) ?? 0) + this.peerCapsule(capsule);
+  }
+
+  occupancy(): { backend: Record<string, number>; payer: Record<string, number>; capsule: Record<string, number> } {
+    const backend: Record<string, number> = {};
+    const payer: Record<string, number> = {};
+    const capsule: Record<string, number> = {};
+    for (const [id, n] of this.running) {
+      if (n <= 0) continue;
+      backend[id] = n;
+      const p = this.policy.backends[id]?.payer;
+      if (p) payer[p] = (payer[p] ?? 0) + n;
+    }
+    for (const [c, n] of this.perCapsule) {
+      if (n > 0) capsule[c] = n;
+    }
+    return { backend, payer, capsule };
+  }
+
+  /** This process has a turn or a body that waits for one (`snapshot` also counts the other generations). */
+  busyHere(): boolean {
+    return [...this.running.values()].some(n => n > 0) || [...this.queues.values()].some(q => q.length > 0);
+  }
+
+  /** Seats another generation gave back are not told to this process: it looks again. */
+  pumpAll(): void {
+    for (const backend of this.queues.keys()) this.pump(backend);
   }
 
   capacitySample() {
@@ -97,9 +157,15 @@ export class RelayAdmission {
     for (const w of q) this.settle(w, { ok: false, refusal: 'cooling-down', detail: why });
   }
 
-  snapshot(): { backend: string; running: number; max: number; queued: number; behindOwn: number; coolingDownSec: number }[] {
+  private accountBan(backend: RelayBackend, begun = false) {
+    return backend.payer.split(':')[0] === 'claude' ? this.deps.claudeBan?.(this.now(), this.policy.accountBanCacheMs, backend, begun) : null;
+  }
+
+  snapshot(): { accountBan?: string | null; accountException?: string; backend: string; running: number; max: number; queued: number; behindOwn: number; coolingDownSec: number }[] {
     return Object.values(this.policy.backends).map(b => ({
-      backend: b.id, running: this.running.get(b.id) ?? 0, max: b.maxSessions,
+      accountBan: this.accountBan(b),
+      ...this.exceptionOf(b),
+      backend: b.id, running: this.totalRunning(b.id), max: b.maxSessions,
       queued: this.queues.get(b.id)?.length ?? 0,
       // of those, the ones that wait for their own capsule's seat: they take no other
       behindOwn: (this.queues.get(b.id) ?? []).filter(w => this.atShare(w.capsule)).length,
@@ -107,7 +173,12 @@ export class RelayAdmission {
     }));
   }
 
-  private atShare(capsule: string): boolean { return (this.perCapsule.get(capsule) ?? 0) >= this.policy.perCapsuleMax; }
+  private exceptionOf(b: RelayBackend): { accountException?: string } {
+    const line = b.payer.split(':')[0] === 'claude' ? this.deps.claudeException?.(this.now(), this.policy.accountBanCacheMs) : null;
+    return line ? { accountException: line } : {};
+  }
+
+  private atShare(capsule: string): boolean { return this.totalCapsule(capsule) >= this.policy.perCapsuleMax; }
 
   /** Another conversation of this capsule waits for the seat it holds on `backend`, and may have it while the holder's tool runs. Not when every seat is
    *  taken and another body asks: two conversations passing one seat between them would never let it go. */
@@ -116,7 +187,7 @@ export class RelayAdmission {
     return this.atShare(capsule) && q.some(w => w.capsule === capsule) && !(this.full(backend) && (this.othersTurnedAway(backend, capsule) || q.some(w => !this.atShare(w.capsule))));
   }
 
-  private full(backend: string): boolean { return (this.running.get(backend) ?? 0) >= (this.policy.backends[backend]?.maxSessions ?? 0); }
+  private full(backend: string): boolean { return this.totalRunning(backend) >= (this.policy.backends[backend]?.maxSessions ?? 0); }
 
   private othersTurnedAway(backend: string, capsule: string): boolean {
     const since = this.now() - this.policy.fullRetrySec * 1000 * RETRY_SPREAD;
@@ -125,24 +196,24 @@ export class RelayAdmission {
 
   /** Ask for one slot. Resolves when granted or refused (never rejects). `behindOwn` = waits for its own capsule's seat, not for a full backend. `returning` = a conversation that lent its seat: ahead of every new one, in the
    *  order they came back. */
-  admit(backend: string, capsule: string, signal?: AbortSignal, o: { queue?: boolean; returning?: boolean; behindOwn?: boolean } = {}): Promise<AdmitResult> {
+  admit(backend: string, capsule: string, signal?: AbortSignal, o: { queue?: boolean; returning?: boolean; behindOwn?: boolean; deferStart?: boolean } = {}): Promise<AdmitResult> {
     const b = this.policy.backends[backend];
     if (!b) return Promise.resolve({ ok: false, refusal: 'unknown-backend', detail: `«${backend}» is not an hq_relay backend` });
     if (signal?.aborted) return Promise.resolve({ ok: false, refusal: 'aborted', detail: 'the capsule went away before admission' });
-    const gate = this.gate(backend);
+    const gate = this.gate(backend, capsule, o.returning);
     if (gate) return Promise.resolve(gate);
     const own = (): AdmitResult => ({ ok: false, refusal: 'capsule-busy', detail: `capsule ${capsule} already holds ${this.policy.perCapsuleMax} relayed turn(s)` });
     const behindOwn = this.atShare(capsule) && (o.behindOwn === true || o.returning === true);
     if (this.atShare(capsule) && !behindOwn) return Promise.resolve(own());
     const q = this.queues.get(backend) ?? [];
     // one that waits behind its own capsule holds no one else back from a free seat
-    if (!behindOwn && q.every(w => this.atShare(w.capsule)) && (this.running.get(backend) ?? 0) < b.maxSessions) return Promise.resolve(this.grant(backend, capsule, null));
+    if (!behindOwn && q.every(w => this.atShare(w.capsule)) && this.totalRunning(backend) < b.maxSessions) return Promise.resolve(this.grant(backend, capsule, null, o.deferStart));
     // One that comes back to its own turn waits as long as that turn is kept for it: asking again would let a new one in between.
     const waitSec = o.returning ? this.policy.toolResultWaitSec : this.policy.queueWaitSec;
     if (waitSec <= 0 || o.queue === false && !behindOwn) return Promise.resolve(behindOwn ? own() : this.saturated(backend, `${backend} ${b.maxSessions}/${b.maxSessions} busy · no queue`, capsule));
     return new Promise<AdmitResult>((resolve) => {
       const at = this.now();
-      const w: Waiter = { capsule, behindOwn, resolve, at, returning: o.returning, timer: setTimeout(() => {   // why: a full backend is told to the body after its wait, not left hanging
+      const w: Waiter = { capsule, behindOwn, deferStart: o.deferStart, resolve, at, returning: o.returning, timer: setTimeout(() => {   // why: a full backend is told to the body after its wait, not left hanging
         this.drop(backend, w);
         this.settle(w, this.atShare(capsule) ? own() : this.saturated(backend, `${backend} stayed full for ${waitSec} s (queue)`, capsule));
       }, waitSec * 1000) };
@@ -165,21 +236,44 @@ export class RelayAdmission {
    *  cooldown or the payer's pace may have changed while it waited). null = may run. */
   /** The backend-wide conditions now (off · cooling · payer at cap) without taking a slot — a parked session resuming on the slot
    *  it holds is re-checked with this. null = may run. */
-  check(backend: string): { ok: false; refusal: AdmitRefusal; detail: string } | null { return this.gate(backend); }
+  check(backend: string, capsule?: string): { ok: false; refusal: AdmitRefusal; detail: string } | null { return this.gate(backend, capsule, true); }
 
-  private gate(backend: string): { ok: false; refusal: AdmitRefusal; detail: string } | null {
+  private gate(backend: string, capsule?: string, begun = false): { ok: false; refusal: AdmitRefusal; detail: string } | null {
     const b = this.policy.backends[backend];
     if (!b) return { ok: false, refusal: 'unknown-backend', detail: `«${backend}» is not an hq_relay backend` };
     if (!this.policy.enabled || !b.enabled) return { ok: false, refusal: 'disabled', detail: `hq_relay backend ${backend} is off` };
+    const detail = this.accountBan(b, begun);
+    if (detail) return { ok: false, refusal: 'account-banned', detail };
     const cool = this.cooldownEnd(backend, b.payer);
     if (cool > this.now()) return { ok: false, refusal: 'cooling-down', detail: `${backend} answered a limit · ${Math.ceil((cool - this.now()) / 1000)} s left` };
     const factor = relayPayerFactor(b.payer, this.deps.payerFactor);
     if (factor === 0) return { ok: false, refusal: 'payer-at-cap', detail: `payer ${b.payer} is at its cap (mix.yaml pace factor 0)` };
+    // Usage and policy are observations, not admission failures: a broken ledger/read leaves the value unknown.
+    let used: number | null = null;
+    let nearFull: number | null = null;
+    try { used = this.deps.payerUsagePercent?.(b.payer) ?? null; } catch { used = null; }
+    try { nearFull = this.deps.nearFullPercent?.() ?? null; } catch { nearFull = null; }
+    const nearFullBlocksNewCapsule = Boolean(capsule && used !== null && nearFull !== null && Number.isFinite(used) && Number.isFinite(nearFull)
+      && used >= nearFull && !this.startedPayers.get(capsule)?.has(b.payer));
+    if (nearFullBlocksNewCapsule) {
+      return { ok: false, refusal: 'near-full', detail: `payer ${b.payer} is ${used}% used, at or above brain-door near_full.percent ${nearFull}% for a new capsule` };
+    }
     return null;
   }
 
-  private grant(backend: string, capsule: string, queuedAt: number | null): AdmitResult {
+  /** Record the payer only after the relay has selected a usable route and account. */
+  confirmStarted(backend: string, capsule: string): void {
+    const payer = this.policy.backends[backend]?.payer;
+    if (payer) {
+      const started = this.startedPayers.get(capsule) ?? new Set<string>();
+      started.add(payer);
+      this.startedPayers.set(capsule, started);
+    }
+  }
+
+  private grant(backend: string, capsule: string, queuedAt: number | null, deferStart = false): AdmitResult {
     this.active.add(backend);
+    if (!deferStart) this.confirmStarted(backend, capsule);
     this.turnedAway.get(backend)?.delete(capsule);
     this.running.set(backend, (this.running.get(backend) ?? 0) + 1);
     this.perCapsule.set(capsule, (this.perCapsule.get(capsule) ?? 0) + 1);
@@ -215,20 +309,24 @@ export class RelayAdmission {
 
   private pump(backend: string): void {
     const b = this.policy.backends[backend];
-    const q = this.queues.get(backend) ?? [];
+    let q = this.queues.get(backend) ?? [];
     const gate = q.length ? this.gate(backend) : null;
     if (gate) {
-      // the backend went off / cooled / its payer reached the cap while these waited — they fall back now
-      this.queues.set(backend, []);
-      for (const w of q) this.settle(w, gate);
-      return;
+      // the backend went off / cooled / its payer reached the cap while these waited — they fall back now; a turn that had begun
+      // is asked as one (a ban exception keeps it)
+      const kept = this.gate(backend, undefined, true) ? [] : q.filter(w => w.returning);
+      const gone = q.filter(w => !kept.includes(w));
+      this.queues.set(backend, q = kept);
+      for (const w of gone) this.settle(w, gate);
     }
-    while (b && q.length && (this.running.get(backend) ?? 0) < b.maxSessions) {
+    while (b && q.length && this.totalRunning(backend) < b.maxSessions) {
       // FIFO, skipping a waiter whose capsule already holds its share (it keeps its place)
       const i = q.findIndex(w => !this.atShare(w.capsule));
       if (i < 0) break;
       const [w] = q.splice(i, 1);
-      this.settle(w!, this.grant(backend, w!.capsule, w!.at));
+      const waitingGate = this.gate(backend, w!.capsule, w!.returning);
+      if (waitingGate) { this.settle(w!, waitingGate); continue; }
+      this.settle(w!, this.grant(backend, w!.capsule, w!.at, w!.deferStart));
     }
   }
 

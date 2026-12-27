@@ -61,6 +61,8 @@ agents:
     command: [claude, -p]
 # Address families invited by name (elan:<name> · seat:<ID> · hand:<ID>).
 families:
+  - prefix: "bot:"
+    runtime: persona
   - prefix: "elan:"
     runtime: mail
   - prefix: "seat:"

@@ -13,6 +13,7 @@ test('WORLD-SWEEP-LIVENESS-RESTORE passes the shipped automatic sweep contract',
     const recorder = createSimWorldRecorder({ ...config, dir: join(universeRoot, 'record'), scenario: scenario.id });
     expect(await scenario.run({ ...config, recorder, scenarioId: scenario.id, universeRoot,
       random: () => 0.5, device: id => { throw new Error(`Unexpected device ${id}`); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     })).toEqual({ ok: true });
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });

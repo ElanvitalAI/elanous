@@ -109,15 +109,15 @@ export function listTempTokens(opts: { dir?: string; now?: number } = {}): TempT
   return readStore(opts.dir ?? getElanousConfigDir()).map((t) => ({ id: t.id, label: t.label, createdAt: t.createdAt, expiresAt: t.expiresAt, expired: Date.parse(t.expiresAt) <= now }));
 }
 
-/** 회수 — id 하나 또는 전부. 다음 요청부터 거부된다. 걷은 수를 돌려준다. */
-export function revokeTempTokens(which: { id?: string; all?: boolean }, opts: { dir?: string } = {}): number {
+/** 회수 — id 하나, 이름표 하나(`hq-desktop` 은 `hq-desktop.mba` 도), 또는 전부. 다음 요청부터 거부된다. 걷은 수를 돌려준다. */
+export function revokeTempTokens(which: { id?: string; label?: string; all?: boolean }, opts: { dir?: string } = {}): number {
   const dir = opts.dir ?? getElanousConfigDir();
   return withLock(dir, () => {
     const tokens = readStore(dir);
-    const remaining = which.all ? [] : tokens.filter((t) => t.id !== which.id);
+    const remaining = which.all ? [] : tokens.filter((t) => t.id !== which.id && !(which.label && (t.label === which.label || t.label.startsWith(`${which.label}.`))));
     const removed = tokens.length - remaining.length;
     if (removed > 0) writeStore(dir, remaining);
-    try { debug.log('auth.temp-token', 'revoked', { id: which.id ?? null, all: !!which.all, removed }); } catch { /* */ }
+    try { debug.log('auth.temp-token', 'revoked', { id: which.id ?? null, label: which.label ?? null, all: !!which.all, removed }); } catch { /* */ }
     return removed;
   });
 }

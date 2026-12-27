@@ -1,9 +1,19 @@
 {
   "schema": 1,
   "entries": {
+    "elan/ELAN-ORGAN-MAIL-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The Elan device runs the organ mail scene and refuses to invent a cause for unreferenced requests."
+    },
+    "elan/ELAN-RIGHTS-TURN-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The Elan device runs the real rights-turn scene inside the isolated universe and verifies its KPI, action and mail."
+    },
     "elan/ELAN-BUILD-SIM-DEVICE": {
       "expect": "green",
-      "reason": "HQ behavior rows are linted and asserted by real agent simulation ticks.",
+      "reason": "HQ behavior rows are linted and asserted by real agent simulation ticks; unsupported outcomes cannot pass.",
       "greenSince": "2026-12-24"
     }
   }

@@ -1,0 +1,17 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-FLEET-FINISHES-COMMIT-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF.ts
+  - id: GOAL-FLEET-FINISHES-COMMIT-PROOF-RED
+    module: src/ux-sim/sim-world/fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF.ts
+  - id: GOAL-FLEET-FINISHES-COMMIT-PROOF-BLOCKED
+    module: src/ux-sim/sim-world/fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF.ts
+  - id: GOAL-FLEET-FINISHES-COMMIT-PROOF-EXISTING-PACK
+    module: src/ux-sim/sim-world/fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF.ts
+  - id: GOAL-FLEET-FINISHES-COMMIT-PROOF-BLOCKED-RED
+    module: src/ux-sim/sim-world/fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF.ts
+  - id: GOAL-FLEET-FINISHES-COMMIT-PROOF-STOP-SCENE
+    module: src/ux-sim/sim-world/fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF.ts
+  - id: GOAL-FLEET-FINISHES-COMMIT-PROOF-BODY-WRAP-FLEET-STEP
+    module: src/ux-sim/sim-world/fleet/GOAL-FLEET-FINISHES-COMMIT-PROOF.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-EB2237F8607F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-EB2237F8607F: all 5 sim-world test SimWorldScenarioContext fixtures provide an explicit throwing readProduct and pass TypeScript without TS2741 or type escapes."
+    }
+  }
+}

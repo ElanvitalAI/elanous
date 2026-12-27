@@ -11,7 +11,7 @@ type Machine = {
 const current = 'codex-cli 0.175.0';
 const older = 'codex-cli 0.156.1';
 
-function machine({ side = 'native', native, posix, auth, alias, appx, systemRoot, shell = 'powershell', probes, userPath, winget }: Machine): OnboardingDeps {
+function machine({ side = 'native', native, posix, auth, alias, appx, systemRoot, shell = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', probes, userPath, winget }: Machine): OnboardingDeps {
   const win = side === 'native';
   const home = win ? 'C:\\fixture' : '/fixture';
   const path = win ? 'C:\\bin\\codex.exe' : '/usr/bin/codex';
@@ -116,7 +116,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       for (const root of ['', 'relative']) {
         const fallback: string[] = [];
         const viaPwsh = await rows({ systemRoot: root, shell: 'pwsh', probes: fallback, appx: '26.1209.5187.0' });
-        assert.deepEqual(fallback, ['powershell', 'pwsh']);
+        assert.deepEqual(fallback, ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', 'powershell', 'pwsh']);
         assert.equal(viaPwsh.desktop?.version, '26.1209.5187.0');
       }
       const malformed = await rows({ systemRoot, shell: absolute, appx: '26.1209.5187' });

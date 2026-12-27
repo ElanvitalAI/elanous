@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-SOURCE-WITHOUT-LOGIN": {
+      "expect": "green",
+      "greenSince": "SPOT-SOURCE-WITHOUT-LOGIN",
+      "reason": "A worker without GitHub credentials receives the exact HQ source commit."
+    },
+    "supervisors/SPOT-SOURCE-BUNDLE-MISSING": { "expect": "green", "greenSince": "SPOT-SOURCE-WITHOUT-LOGIN", "reason": "An empty transfer is rejected before import." },
+    "supervisors/SPOT-SOURCE-BUNDLE-HASH": { "expect": "green", "greenSince": "SPOT-SOURCE-WITHOUT-LOGIN", "reason": "A transfer with the wrong hash is rejected before import." }
+  }
+}

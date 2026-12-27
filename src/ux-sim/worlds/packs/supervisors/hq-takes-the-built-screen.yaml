@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HQ-TAKES-THE-BUILT-SCREEN
+    module: src/ux-sim/sim-world/supervisors/hq-takes-the-built-screen.ts

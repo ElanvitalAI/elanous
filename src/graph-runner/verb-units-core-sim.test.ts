@@ -11,6 +11,11 @@ const unitEnvelope = {
   outputs: ['result', 'evidence'],
   exits: ['done', 'rework', 'needs-human', 'failed'],
 } as const;
+const recipeShapePoints = {
+  decide: ['decision'],
+  make: ['make'],
+  watch: ['watch'],
+} as const;
 // Source: graph template and call versions use integer version tags.
 const SIM_GRAPH_VERSION = 1;
 // Source: every node in the simulation fixture is visited once.
@@ -47,7 +52,10 @@ test('SIM-VERB-UNITS-CORE-3: three v2 core verb calls resolve through the existi
     expect(parsed.errors, `${verb} caller graph`).toEqual([]);
     expect(parsed.template).toBeDefined();
     const resolved = validateUnitCalls(parsed.template!, callerPath);
-    expect(resolved.get('invoke')?.template.unit).toEqual(unitEnvelope);
+    expect(resolved.get('invoke')?.template.unit).toEqual({
+      ...unitEnvelope,
+      shapePoints: { recipe: recipeShapePoints[verb] },
+    });
     expect(resolved.get('invoke')?.template.graphId).toBe(`verb-${verb}`);
   }
 });

@@ -186,7 +186,7 @@ test('non-TUI ACP surfaces keep their existing project instructions without a un
     const project = join(root, 'project');
     mkdirSync(join(project, '.git'), { recursive: true });
     writeFileSync(join(project, 'AGENTS.md'), '# Project guide\nPWA-PROJECT-GUIDE\n');
-    writeFileSync(join(project, 'AGENTS.local.md'), '# Seat\nPWA-LOCAL-MUST-NOT-LOAD\n');
+    writeFileSync(join(project, 'AGENTS.local.md'), '# Seat\nPWA-LOCAL-PROJECT-ROLE\n');
     const projectEntry = createProject({ name: 'PWA project', primaryFolder: project });
     const session = createSession({ projectId: projectEntry.id });
     const turnSystems: string[] = [];
@@ -200,7 +200,7 @@ test('non-TUI ACP surfaces keep their existing project instructions without a un
 
     expect(turnSystems).toHaveLength(1);
     expect(turnSystems[0]).toContain('PWA-PROJECT-GUIDE');
-    expect(turnSystems[0]).not.toContain('PWA-LOCAL-MUST-NOT-LOAD');
+    expect(turnSystems[0]).toContain('PWA-LOCAL-PROJECT-ROLE');
     expect(firstTurnPreambleCalls(logSpy)).toHaveLength(0);
   } finally {
     logSpy.mockRestore();

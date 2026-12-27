@@ -3,7 +3,7 @@
   "entries": {
     "desktop/DESKTOP-BROWSER-PROFILES-ISOLATED": {
       "expect": "green",
-      "reason": "Two named profiles run in separate Aside sub-profiles and never see each other's sign-in.",
+      "reason": "Two named profiles run in separate boxes of the built-in browser and never see each other's sign-in or the shared tab's.",
       "greenSince": "2026-12-06"
     },
     "desktop/DESKTOP-BROWSER-PROFILES-REUSE": {
@@ -28,12 +28,12 @@
     },
     "desktop/DESKTOP-BROWSER-PROFILES-ASIDE-DOWN": {
       "expect": "green",
-      "reason": "Aside unavailable or failing mid-visit stops the step with what to do; the box resumes when Aside is back and never enters a shared jar.",
+      "reason": "A box first used in Aside stays there; while Aside is away its own built-in box asks for a sign-in, and it never enters a shared jar.",
       "greenSince": "2026-12-06"
     },
     "desktop/DESKTOP-BROWSER-PROFILES-BUILTIN-NEVER-SHARED": {
       "expect": "green",
-      "reason": "Profile work never runs in the built-in tab's single agent jar; work without a profile is unchanged.",
+      "reason": "Profile work never runs in the built-in tab's shared jar, Aside opens a box only after the person agrees, and work without a profile is unchanged.",
       "greenSince": "2026-12-06"
     }
   }

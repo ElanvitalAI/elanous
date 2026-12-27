@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HELD-PR-REPAIR-FINDS-A-SEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-25 HELD-PR-REPAIR-FINDS-A-SEAT",
+      "reason": "A held pull request is repaired on a host without a login. HQ pushes the commit and the hold stays. Sign-in files and holds that name guarded work keep the heavier body."
+    }
+  }
+}

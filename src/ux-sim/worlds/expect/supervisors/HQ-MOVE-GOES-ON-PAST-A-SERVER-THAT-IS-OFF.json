@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-MOVE-GOES-ON-PAST-A-SERVER-THAT-IS-OFF": {
+      "expect": "green",
+      "reason": "The planned HQ move finishes with one server off, one that never answers, one the ledger calls down and one customers use; the missed ones are named and get the key on return, and only an unreadable key of the new HQ stops the move.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -25,6 +25,18 @@ export async function readAcpSubscriptionUsage(
   });
   // agy: the vendor build first (a Gatekeeper-held brew copy on PATH would hang the probe — AGY-BIN-GATEKEEPER).
   const command = deps.command ?? (backend === 'agy' ? firstAgyBinCandidate() ?? profile.usage.command : profile.usage.command);
+  // Claude's usage command can start interactive sign-in. Its status command is
+  // read-only; fail closed when it cannot positively confirm this home's login.
+  if (backend === 'claude') {
+    let signedIn = false;
+    try {
+      const status = JSON.parse(await run(command, ['auth', 'status', '--json'])) as { loggedIn?: unknown };
+      signedIn = status.loggedIn === true;
+    } catch { /* unknown is not signed in */ }
+    if (!signedIn) throw new Error('Claude sign-in is not confirmed; connect Claude before reading usage');
+  }
   const raw = await run(command, profile.usage.args);
-  return { backend, pools: profile.usage.parse(raw, (deps.now ?? (() => new Date()))()), raw: redactSecretText(raw).slice(0, 4000) };
+  const pools = profile.usage.parse(raw, (deps.now ?? (() => new Date()))());
+  if (pools.length === 0) throw new Error(`${backend} usage returned no recognizable usage windows`);
+  return { backend, pools, raw: redactSecretText(raw).slice(0, 4000) };
 }

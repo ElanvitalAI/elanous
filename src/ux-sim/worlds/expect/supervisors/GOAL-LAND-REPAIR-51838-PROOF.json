@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51838-PROOF": {
+      "expect": "green",
+      "reason": "The public export retains private boundaries and names omitted checks; the land tick refuses stale, red and conflicting states and lands once with a synthetic same-head green receipt.",
+      "greenSince": "LAND-REPAIR-51838"
+    }
+  }
+}

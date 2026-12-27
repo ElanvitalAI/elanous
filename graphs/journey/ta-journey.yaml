@@ -8,115 +8,108 @@
 #   needs-human → needs-human · no-action → done.
 # Supervisor = run-doctor alone (graphs/loops/run-doctor.loop.yaml supervises ta-journey · one primary per graph).
 # ⛔ no make-code@1 here: its handler launches `harness say`, which would start this graph again (recursion).
-graph_id: ta-journey
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: ta-journey
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 launcher: harness-say
 supervisors:
-  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
-entry_node: entry
-terminal_nodes: [done, failed, needs-human, rework]
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [ repair, hitl ] }
+entry: entry
+terminal: [ done, failed, needs-human, rework ]
 nodes:
-  - node_id: entry
-    kind: subgraph
-    recipe: none
+  - id: entry
+    type: subgraph
     call: entry@1
     max_visits: 1
     budget: { inner_steps: 10 }
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
-  - node_id: author
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
+  - id: author
+    type: subgraph
     call: author@1
     max_visits: 2
     budget: { inner_steps: 10 }
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
   # 저작 ↔ 구현 대화 고리(RFC-progressive-goal-elaboration §7) — 첫 왕복 = E1 착수 구체화(goal-elaborated) ·
   # refine 되돌이 = E3 첫 라운드 → author(goal-refined · 골 v2 · 런당 1회) — 한 번 되돌아도 author·implement·judge ×2 + done = 7 걸음 ≤ inner_steps.
-  - node_id: author-dialogue
-    kind: subgraph
-    recipe: none
+  - id: author-dialogue
+    type: subgraph
     call: author-dialogue@1
     max_visits: 2
     budget: { inner_steps: 20 }
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
-  - node_id: dispatch-pod
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
+  - id: dispatch-pod
+    type: subgraph
     call: dispatch-pod@1
     max_visits: 3
     budget: { inner_steps: 10 }
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
   # implement → gate → review ⇄ rework → main-sync → regate → open-pr → merge (src/self-implement/stages/si-engine.ts handlers)
-  - node_id: si
-    kind: subgraph
-    recipe: none
+  - id: si
+    type: subgraph
     call: si-pipeline@1
     max_visits: 3
     budget: { inner_steps: 80 }
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
-  - node_id: harvest
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
+  - id: harvest
+    type: subgraph
     call: verb-harvest@1
     max_visits: 1
     budget: { inner_steps: 10 }
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
-  - node_id: land
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
+  - id: land
+    type: subgraph
     call: land@1
     max_visits: 3
     budget: { inner_steps: 10 }
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
-  - node_id: reflect
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
+  - id: reflect
+    type: subgraph
     call: reflect@1
     max_visits: 3
     budget: { inner_steps: 10 }
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
-  - node_id: green
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
+  - id: green
+    type: subgraph
     call: green@1
     max_visits: 1
     budget: { inner_steps: 10 }
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
-  - node_id: remember
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
+  - id: remember
+    type: subgraph
     call: remember@1
     max_visits: 1
     budget: { inner_steps: 10 }
-    contract: { inputs: [ask, context, prior], tools: harness-say, outputs: [result, evidence] }
+    contract: { inputs: [ ask, context, prior ], tools: harness-say, outputs: [ result, evidence ] }
   # 부검 — 사망 분류 서브그래프 노드(KIT failure-class). 실패 출구 전부가 여기로 온다.
-  - node_id: autopsy
-    kind: subgraph
-    recipe: none
+  - id: autopsy
+    type: subgraph
     call: autopsy@1
     max_visits: 4
     budget: { inner_steps: 2 }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
   # 회수 노드 — 좀비 회수·재실행 판단(옛 런 슈퍼바이저 몫 · run-doctor 아래로 강등 · 몸 = decideNextRun).
-  - node_id: recover
-    kind: subgraph
-    recipe: none
+  - id: recover
+    type: subgraph
     call: run-recover@1
     max_visits: 2
     budget: { inner_steps: 2 }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
   # 탈선 수리 — 착지 열차에서 떨어진 PR 을 고쳐 다시 태운다(실행 동사 · undo 계획 필수 · 승인 문).
-  - node_id: derail-repair
-    kind: subgraph
-    recipe: none
+  - id: derail-repair
+    type: subgraph
     call: verb-execute@1
     max_visits: 2
     budget: { inner_steps: 2 }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence, undo] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: rework, kind: gate, recipe: none, max_visits: 1 }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence, undo ] }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+  - { id: needs-human, type: gate, max_visits: 1 }
+  - { id: rework, type: gate, max_visits: 1 }
 edges:
   - { from: entry, on: outcome, map: { done: author, rework: autopsy, needs-human: needs-human, failed: autopsy } }
   - { from: author, on: outcome, map: { done: author-dialogue, rework: autopsy, needs-human: needs-human, failed: autopsy } }

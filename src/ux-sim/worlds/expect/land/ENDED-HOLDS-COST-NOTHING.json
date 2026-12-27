@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/ENDED-HOLDS-COST-NOTHING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Holds on merged and closed pull requests do not keep the others from landing."
+    }
+  }
+}

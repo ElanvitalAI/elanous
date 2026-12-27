@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -165,13 +166,17 @@ test('the actual publish path creates the record that opens green-back on the ne
   const prepared = join(root, 'prepared');
   const dist = join(prepared, 'dist');
   mkdirSync(dist, { recursive: true });
-  writeFileSync(join(dist, 'SHA256SUMS'), '');
+  const artifactBody = 'artifact\n';
+  const artifactSha = createHash('sha256').update(artifactBody).digest('hex');
+  writeFileSync(join(dist, 'elanous.tgz'), artifactBody);
+  writeFileSync(join(dist, 'SHA256SUMS'), `${artifactSha}  elanous.tgz\n`);
   const notesFile = join(prepared, 'notes.md');
   writeFileSync(notesFile, '# Isolated release\n');
   const manifest: ReleaseManifest = {
     version, tag: `v${version}`, prerelease: false, publicRepo: 'ElanvitalAI/elanous', sourceRef: 'origin/main',
     sourceCommit: 'a'.repeat(40), publicCommit: 'b'.repeat(40), publicDir: prepared, distDir: dist,
-    files: [], webUi: true, e2e: { ran: false }, preparedAt: new Date().toISOString(),
+    files: [{ name: 'elanous.tgz', sha256: artifactSha, bytes: artifactBody.length }],
+    webUi: true, e2e: { ran: false }, preparedAt: new Date().toISOString(),
   };
   writeFileSync(join(prepared, 'release.json'), JSON.stringify(manifest));
   const cutAt = new Date(Date.now() - 60 * 60_000).toISOString();

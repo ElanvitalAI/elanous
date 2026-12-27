@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: NOTE-ON-WORK-IS-DONE-BY-AI-REST-U1
+    module: src/ux-sim/sim-world/desktop/note-on-work-is-done-by-ai-rest-u1.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48454": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Priority first attempts share a single supervisor slot, capacity does not occupy it, and every start fits the total."
+    }
+  }
+}

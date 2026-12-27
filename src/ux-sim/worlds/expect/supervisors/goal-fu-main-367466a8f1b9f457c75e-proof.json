@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-367466A8F1B9F457C75E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The actual Windows sandbox fixture typechecks and removing its reader reproduces the missing-property error."
+    }
+  }
+}

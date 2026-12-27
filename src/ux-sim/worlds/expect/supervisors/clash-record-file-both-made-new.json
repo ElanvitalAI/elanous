@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-RECORD-FILE-BOTH-MADE-NEW": {
+      "expect": "green",
+      "reason": "Add/add expectation records merge by scene, while only the replaced metadata and title lines are exempted from lost-line verification.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

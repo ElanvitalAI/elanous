@@ -91,7 +91,7 @@ export function contractKpiReadings(kpis: readonly AgentKpi[], home: string, now
     if (Number.isFinite(at) && (nowMs - at) / 60_000 > maxAgeMin) return unavailable(`stale: ${name} ${Math.round((nowMs - at) / 60_000)}m old > ${maxAgeMin}m`);
     const v = valueAt(f.json, k.from, k.fromWhere);
     if (requiredGuide && v === 1_000_000) return unavailable(`${name}: sentinel ageMin 1000000 (마지막 정상 스냅샷 없음)`);
-    return v === null ? unavailable(`${name}: ${k.from} 없음 또는 값 없음(null)`) : { ...base, reading: valueReading(v) };
+    return v === null ? unavailable(`${name}: ${k.from} 없음 또는 값 없음(null)`) : { ...base, reading: valueReading(v), ...(Number.isFinite(at) ? { observedAt: new Date(at).toISOString() } : {}) };
   });
 }
 
@@ -132,8 +132,9 @@ export function listedRow(c: CompiledAgent, stateRoot: string, fallbackSeat = 'O
   const at = atOf(file(TICK_FILE)) ?? (firstSource !== TICK_FILE ? atOf(file(firstSource)) : null);
   const supervisor = supervisorSeat(c.supervisor, fallbackSeat, {}, c.address);
   const maxAgeMin = c.policies.elan_kpi_max_age_min ?? 60;
-  const readings = kpiReadings({ kpis: listedKpis(c, stateRoot, nowMs) }, file).map(r => {
-    const k = c.kpis.find(k => k.name === r.name)!;
+  const kpis = listedKpis(c, stateRoot, nowMs);
+  const readings = kpiReadings({ kpis }, file).map(r => {
+    const k = kpis.find(k => k.name === r.name)!;
     const source = file(k.fromFile ?? TICK_FILE);
     const at = source && typeof source === 'object' ? (source as { at?: unknown }).at : undefined;
     const timestamp = typeof at === 'string' ? Date.parse(at) : typeof at === 'number' ? at : NaN;
@@ -151,7 +152,7 @@ export function listedRow(c: CompiledAgent, stateRoot: string, fallbackSeat = 'O
 }
 
 /** Every agent.yaml under `cardsRoot` that is not a v2 card (`skip` = the v2 card ids) — refused ones come back as errors. */
-export function listedAgents(o: { cardsRoot: string; stateRoot: string; skip: ReadonlySet<string> }): { agents: ListedAgent[]; errors: string[] } {
+export function listedAgents(o: { cardsRoot: string; stateRoot: string; skip: ReadonlySet<string>; nowMs?: number }): { agents: ListedAgent[]; errors: string[] } {
   const agents: ListedAgent[] = []; const errors: string[] = [];
   let ids: string[] = [];
   try { ids = readdirSync(o.cardsRoot).filter(n => !o.skip.has(n) && existsSync(join(o.cardsRoot, n, 'agent.yaml'))).sort(); }
@@ -159,7 +160,7 @@ export function listedAgents(o: { cardsRoot: string; stateRoot: string; skip: Re
   for (const id of ids) {
     const r = lintAgentDir(join(o.cardsRoot, id), { triggersDir: join(o.cardsRoot, '..', 'triggers') });
     if (!r.ok || !r.compiled) { errors.push(`${id}/agent.yaml refused: ${r.errors[0] ?? 'no compiled agent'}`); continue; }
-    agents.push(listedRow(r.compiled, o.stateRoot));
+    agents.push(listedRow(r.compiled, o.stateRoot, undefined, o.nowMs));
   }
   return { agents, errors };
 }

@@ -21,7 +21,7 @@ type Limit = { default: number; cap: number };
 export interface UnionPolicy { levels: Record<Level, number>; bodyKinds: Record<string, string>; limits: Record<string, Limit> }
 export function loadUnionPolicy(): UnionPolicy {
   const p = readPolicy('union-spec.yaml') as UnionPolicy;
-  for (const key of ['members', 'wallMs', 'gbHours', 'maxShards', 'replicas', 'ladderUp', 'retry', 'maxShare']) {
+  for (const key of ['members', 'wallMs', 'gbHours', 'maxShards', 'replicas', 'ladderUp', 'retry', 'maxShare', 'maxHandoffs', 'maxRounds', 'maxTurns', 'claimForMs']) {
     const l = p.limits?.[key];
     if (!l || !Number.isFinite(l.cap) || l.cap <= 0 || !Number.isFinite(l.default) || l.default < 0 ||
         (!['gbHours', 'maxShare'].includes(key) && (!Number.isInteger(l.cap) || !Number.isInteger(l.default)))) throw new Error(`Invalid union policy: ${key}`);
@@ -121,6 +121,46 @@ export function lintUnionSpec(value: UnionSpec, policy = loadUnionPolicy(), loca
         error(`bodies/${name}/only`, `Unknown body kind: ${kind}`, choices(kind, Object.keys(policy.bodyKinds)), i);
     });
   }
+  if (t?.pattern === 'orchestrator-workers') { pool(t.map?.body, 'topology/map/body'); if (t.reduce?.body) pool(t.reduce.body, 'topology/reduce/body'); }
+  if (t?.pattern === 'sequential') t.stages?.forEach((r, i) => pool(r.body, `topology/stages/${i}/body`));
+  if (t?.pattern === 'handoff') {
+    t.agents?.forEach((a, i) => pool(a.body, `topology/agents/${i}/body`));
+    if (Array.isArray(t.agents) && !t.agents.some(a => a.name === t.first)) error('topology/first', 'First agent must be declared');
+  }
+  if (t?.pattern === 'generator-verifier') {
+    pool(t.make?.body, 'topology/make/body'); pool(t.verify?.body, 'topology/verify/body');
+    if (t.make?.body && t.make.body === t.verify?.body) error('topology/verify/body', 'Verifier must use a different conversation from maker');
+  }
+  if (t?.pattern === 'blackboard' && Array.isArray(t.tasks)) {
+    const tasks = t.tasks.map(task => typeof task === 'string' ? { name: task, waitsFor: [] as string[] } : task);
+    const names = new Set<string>();
+    for (const task of tasks) {
+      if (!task || typeof task.name !== 'string') continue;
+      if (names.has(task.name)) error('topology/tasks', `Duplicate task: ${task.name}`);
+      names.add(task.name);
+    }
+    const visiting = new Set<string>(), visited = new Set<string>();
+    const byName = new Map(tasks.filter(task => task && typeof task.name === 'string').map(task => [task.name, task]));
+    const visit = (name: string): void => {
+      if (visiting.has(name)) { error('topology/tasks', `Task dependency cycle at: ${name}`); return; }
+      if (visited.has(name)) return;
+      visiting.add(name);
+      const deps = byName.get(name)?.waitsFor;
+      if (Array.isArray(deps)) for (const dep of deps) {
+        if (typeof dep !== 'string') continue;
+        if (!names.has(dep)) error('topology/tasks', `Unknown task dependency: ${dep}`);
+        else visit(dep);
+      }
+      visiting.delete(name); visited.add(name);
+    };
+    for (const name of names) visit(name);
+  }
+  if (t?.pattern === 'group-chat' || t?.pattern === 'blackboard') {
+    const members = t.pattern === 'group-chat' ? t.members : t.workers;
+    members?.forEach((m, i) => pool(m.body, `topology/${t.pattern === 'group-chat' ? 'members' : 'workers'}/${i}/body`));
+    if (t.pattern === 'group-chat' && Array.isArray(members) && !members.some(m => m.name === t.chair)) error('topology/chair', 'Chair must be a member');
+    if (Array.isArray(members) && new Set(members.map(m => m?.name)).size !== members.length) error('topology/members', 'Member names must be unique');
+  }
   if (t?.pattern === 'map-reduce' || t?.pattern === 'vote' || t?.pattern === 'race') {
     pool(t.map?.body, 'topology/map/body');
     if (t.pattern === 'map-reduce' && t.reduce?.body) pool(t.reduce.body, 'topology/reduce/body');
@@ -142,13 +182,17 @@ export function lintUnionSpec(value: UnionSpec, policy = loadUnionPolicy(), loca
     [s.failure?.ladderUp, 'ladderUp', 'failure/ladderUp'],
   ];
   if (s.budgets?.wall) { const m = s.budgets.wall.match(/^(\d+)(ms|s|m|h)$/)!; capped.push([Number(m[1]) * ({ ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2]!]!), 'wallMs', 'budgets/wall']); }
-  if (t.pattern === 'map-reduce') capped.push([t.map.maxShards, 'maxShards', 'topology/map/maxShards']);
+  if (t.pattern === 'map-reduce' || t.pattern === 'orchestrator-workers') capped.push([t.map.maxShards, 'maxShards', 'topology/map/maxShards']);
+  if (t.pattern === 'handoff') capped.push([t.maxHandoffs, 'maxHandoffs', 'topology/maxHandoffs']);
+  if (t.pattern === 'generator-verifier') capped.push([t.maxRounds, 'maxRounds', 'topology/maxRounds']);
+  if (t.pattern === 'group-chat') capped.push([t.maxTurns, 'maxTurns', 'topology/maxTurns']);
+  if (t.pattern === 'blackboard') { const m = t.claimFor.match(/^(\d+)(ms|s|m|h)$/); if (m) capped.push([Number(m[1]) * ({ms: 1, s: 1000, m: 60000, h: 3600000}[m[2]!]!), 'claimForMs', 'topology/claimFor']); }
   if (t.pattern === 'race' || t.pattern === 'vote') capped.push([t.map.replicas, 'replicas', 'topology/map/replicas']);
   for (const [n, key, path] of capped) if (n !== undefined && n > policy.limits[key]!.cap) error(path, 'Exceeds union policy cap; parse to clamp');
   const roots = s.scope?.paths ?? [];
   const plain = (p: string) => safePath(p) && (p === '.' || p.split('/').every(x => x && x !== '.'));
   for (const [i, p] of roots.entries()) if (!plain(p) || /[*?{}[\](!]/.test(p.replace(/\/\*\*$/, ''))) error('scope/paths', `Unsafe scope path: ${p}`, undefined, i);
-  if (t.pattern === 'map-reduce' && t.map.over.glob) {
+  if ((t.pattern === 'map-reduce' || t.pattern === 'orchestrator-workers') && t.map.over.glob) {
     const glob = t.map.over.glob;
     if (!plain(glob) || /[{}[\](!]/.test(glob) || !roots.some(p => {
       const root = p.replace(/\/\*\*$/, '');
@@ -158,12 +202,12 @@ export function lintUnionSpec(value: UnionSpec, policy = loadUnionPolicy(), loca
   if (t.pattern === 'vote') {
     if (t.reduce.k > t.map.replicas) error('topology/reduce/k', 'k exceeds replicas');
   }
-  if (t.pattern === 'teammates' || t.pattern === 'pipeline') {
+  if (t.pattern === 'teammates' || t.pattern === 'pipeline' || t.pattern === 'sequential') {
     const members = t.pattern === 'teammates' ? t.roles : t.stages;
     const names = new Set(members.map(r => r.name));
     if (names.size !== members.length) error('topology', 'Duplicate member name');
-    for (const r of members) {
-      for (const key of ['handoffTo', 'independentOf'] as const) if (key in r && (!names.has((r as Record<string, string>)[key]!) || (r as Record<string, string>)[key] === r.name)) error('topology/roles', `Invalid ${key}`);
+    for (const [i, r] of members.entries()) {
+      for (const key of ['handoffTo', 'independentOf'] as const) if (key in r && (!names.has((r as Record<string, string>)[key]!) || (r as Record<string, string>)[key] === r.name)) error(`topology/${t.pattern === 'teammates' ? 'roles' : 'stages'}/${i}/${key}`, `Invalid ${key}`);
     }
   }
   return errors;
@@ -191,11 +235,11 @@ export function parseUnionSpec(yaml: string, onRow: (row: UnionRow) => void = ()
   const s = value.spec, b = s.budgets, f = s.failure, t = s.topology;
   const duration = b?.wall?.match(/^(\d+)(ms|s|m|h)$/);
   const wall = duration ? Number(duration[1]) * ({ ms: 1, s: 1000, m: 60000, h: 3600000 }[duration[2]!]!) : undefined;
-  if (wall !== undefined && (!Number.isFinite(wall) || wall <= 0)) return [{ path: '/spec/budgets/wall', code: 'schema', line: locate('/spec/budgets/wall'), message: 'Wall must be finite and positive' }];
+  if (wall !== undefined && (!Number.isFinite(wall) || wall <= 0)) return [{ path: '/spec/budgets/wall', code: 'schema', line: locate('/spec/budgets/wall'), message: 'Wall must be finite and positive' }, ...lintUnionSpec(value, policy, locate)];
   s.budgets = { wall: `${clamp(wall, 'wallMs', '/spec/budgets/wall')}ms`, members: clamp(b?.members, 'members', '/spec/budgets/members'),
     gbHours: clamp(b?.gbHours, 'gbHours', '/spec/budgets/gbHours'), pace: { maxShare: clamp(b?.pace?.maxShare, 'maxShare', '/spec/budgets/pace/maxShare') } };
   s.failure = { ...f, retry: clamp(f?.retry, 'retry', '/spec/failure/retry'), ladderUp: clamp(f?.ladderUp, 'ladderUp', '/spec/failure/ladderUp') };
-  if (t.pattern === 'map-reduce') t.map.maxShards = clamp(t.map.maxShards, 'maxShards', '/spec/topology/map/maxShards');
+  if (t.pattern === 'map-reduce' || t.pattern === 'orchestrator-workers') t.map.maxShards = clamp(t.map.maxShards, 'maxShards', '/spec/topology/map/maxShards');
   if (t.pattern === 'race' || t.pattern === 'vote') t.map.replicas = clamp(t.map.replicas, 'replicas', '/spec/topology/map/replicas');
   const lint = lintUnionSpec(value, policy, locate);
   return lint.length ? lint : value;

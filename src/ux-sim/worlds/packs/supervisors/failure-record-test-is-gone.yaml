@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FAILURE-RECORD-TEST-IS-GONE
+    module: src/ux-sim/sim-world/supervisors/failure-record-test-is-gone.ts

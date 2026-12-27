@@ -254,7 +254,7 @@ export async function runOrganWork(w: OrganWorkInput): Promise<OrganWorkResult> 
   };
   const eventBus = createGraphEventBus();
   eventBus.registerType(frame.repairEvent);
-  const state = await runGraph(path, {
+  const state = await runGraph(path, { madeByUs: true,   // compileOrganGraph wrote it: the verbs of the catalog and our autopsy, nothing the organ's file names itself
     runId: w.runId, input: { ask: w.input.ask, context: w.input.context, prior: w.input.prior ?? {} }, eventBus, quiet: true,
     deps: {
       root: w.root,

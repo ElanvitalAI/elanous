@@ -94,9 +94,9 @@ const PRIMITIVE_FIXTURES: readonly { name: string; spec: WidgetSpec; expectToken
 ];
 
 describe('ELS-UI-PRIMITIVES closed 12-family vocabulary', () => {
-  test('declares 12 primitive families covering all 16 primitive node types', () => {
+  test('declares 12 primitive families covering all 17 primitive node types', () => {
     expect(UI_PRIMITIVE_FAMILIES.length).toBe(12);
-    expect(UI_PRIMITIVE_TYPES.length).toBe(16);
+    expect(UI_PRIMITIVE_TYPES.length).toBe(17);
     expect(isKnownUiPrimitive('sparkline')).toBe(true);
     expect(isKnownUiPrimitive('unknown-custom-widget')).toBe(false);
   });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/NOTE-ON-WORK-IS-DONE-BY-AI-REST-C2": {
+      "expect": "green",
+      "reason": "A moment note isolates a shared cut and preserves hand edits",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

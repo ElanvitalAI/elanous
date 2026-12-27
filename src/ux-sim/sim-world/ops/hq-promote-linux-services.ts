@@ -61,12 +61,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         chmodSync(file, 0o755);
       };
       executable('uname', `echo ${platform}`);
-      executable('systemctl', 'echo "systemctl $*" >> "$SIM_LOG"; case "$*" in *is-active*) exit 1;; *start*) if [ -f "$SIM_FAIL" ]; then echo "startup failed" >&2; exit 1; fi;; esac');
+      executable('systemctl', 'echo "systemctl $*" >> "$SIM_LOG"; case "$*" in *is-enabled*) if [ -f "$SIM_MASK" ]; then echo masked; else echo not-found; exit 4; fi; exit 1;; *mask*) touch "$SIM_MASK";; *is-active*) exit 1;; *start*) if [ -f "$SIM_FAIL" ]; then echo "startup failed" >&2; exit 1; fi;; esac');
       executable('launchctl', 'echo "launchctl $*" >> "$SIM_LOG"; case "$1" in print) exit 1;; bootstrap) if [ -f "$SIM_FAIL" ]; then echo "startup failed" >&2; exit 1; fi;; esac');
       const extension = platform === 'Linux' ? '.service' : '.plist';
       for (const label of labels) writeFileSync(join(dir, label + extension), 'ELANOUS_STATE_DIR=standby\n');
-      const run = (_host: string, script: string) => {
-        const p = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, SIM_LOG: log, SIM_FAIL: join(root, 'fail') } });
+      const run = (host: string, script: string) => {
+        const p = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, SIM_LOG: log, SIM_FAIL: join(root, 'fail'), SIM_MASK: join(root, `masked-${host}`) } });
         return { status: p.status, stdout: p.stdout ?? '', stderr: p.stderr ?? '' };
       };
       const checked = checkStandbyServicePlists({ host: 'standby', run });
@@ -94,7 +94,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           }
           throw new Error(`unexpected transfer command: ${script}`);
         };
-        const managerRun = (host: string, script: string) => host === 'primary' ? { status: 1, stdout: '', stderr: '' } : run(host, script);
+        const managerRun = (host: string, script: string) => run(host, script);
         const promoteRunner = {
           lease: () => ({ holder: 'standby', generation: 2, expired: false }),
           run: (host: string, script: string) => {

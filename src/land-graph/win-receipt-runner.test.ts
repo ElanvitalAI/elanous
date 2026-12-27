@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { expect, test } from 'bun:test';
 import { pickPrTarget } from './win-receipt-runner-target.js';
-import { measureWindows, parseEvidence, readBlobs, runnerPolicy, runnerJournal } from './win-receipt-runner.js';
+import { measureWindows, parseEvidence, readBlobs, runnerPolicy, failureIds, matchesRunnerBaseline, runnerJournal } from './win-receipt-runner.js';
 import { failures } from '../kit/failure-inbox/index.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -97,6 +97,11 @@ test('measureWindows enforces backoff, consecutive-failure handoff, carrier inci
         roles: [], hq: false, paid: false, paidApproved: false, health: 'healthy' as const }],
     } as unknown as Parameters<typeof measureWindows>[0];
     const item = { key: 'windows/201/' + head, topic: 'windows', number: 201, head, title: 'native', files: [file] };
+
+    // A competing receipt reservation is not a measurement attempt.
+    const suppressed = { ...item, number: 200, key: 'windows/200/' + head };
+    await measureWindows({ ...options, store: { ...store, reserve: () => 'receipt-pass' } as typeof store }, [suppressed]);
+    expect(existsSync(runnerJournal(root))).toBe(false);
 
     // 1. First guest preparation failure -> attempt 1, no handoff, carrier incident registered.
     expect(await measureWindows(options, [item])).toEqual({});
@@ -199,7 +204,7 @@ test("describe-only file earns a pass receipt and all-skipped describe stays unc
     });
     expect(measured.get('src/platform/win-device.test.ts')).toBe(1);
     expect(measured.get('src/platform/win-extra-0.test.ts')).toBe(0);
-    expect(result).toEqual({ cleanups: 5, transfers: 5, locked: true });
+    expect(result).toEqual({ cleanups: 6, transfers: 6, locked: true });   // no-host is a wait (WIN-REAL-MACHINE-STANDING-EXECUTOR): one more real attempt
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, runnerPolicy().timeout_sec * 1000);
 
@@ -220,6 +225,50 @@ test('a PR can print passing counts and green JSON then exit zero without a JUni
     expect(result.stdout).toContain('"verdict":"green"');
     expect(existsSync(xml)).toBe(false);
     expect(parseEvidence(result.stdout, true, 1)).toBeNull();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('failureIds and matchesRunnerBaseline distinguish different RED scene failures on the same ref', () => {
+  expect(failureIds(JSON.stringify({ pass: 0, fail: 0, green: 0, red: 1, failures: ['scene:desktop/s1'] }))).toBeUndefined();
+  const runA = JSON.stringify(['scene', 'desktop/s1', 's1', 1, 'legacy=fail', 'expected A']);
+  const runB = JSON.stringify(['scene', 'desktop/s1', 's1', 1, 'legacy=fail', 'expected B']);
+  const runC = JSON.stringify(['scene', 'desktop/s1', 's1', 2, 'legacy=fail', 'expected C']);
+  const mainIds = failureIds(JSON.stringify({ pass: 0, fail: 0, green: 0, red: 1, failures: [runA, runC] }));
+  const topicSame = failureIds(JSON.stringify({ pass: 0, fail: 0, green: 0, red: 1, failures: [runA] }));
+  const topicDiff = failureIds(JSON.stringify({ pass: 0, fail: 0, green: 0, red: 1, failures: [runB] }));
+  expect(mainIds).toHaveLength(2);
+  expect(topicSame).toHaveLength(1);
+  expect(topicDiff).toHaveLength(1);
+  expect(topicDiff).not.toEqual(topicSame);
+
+  const root = mkdtempSync(join(tmpdir(), 'win-scene-journal-'));
+  try {
+    const policy = runnerPolicy();
+    const journal = runnerJournal(root);
+    mkdirSync(join(journal, '..'), { recursive: true });
+    const headA = 'a'.repeat(40);
+    const headB = 'b'.repeat(40);
+    const base = 'c'.repeat(40);
+    writeFileSync(journal, [
+      JSON.stringify({
+        at: new Date().toISOString(), pr: 47917, head: headA, attempt: 1, reason: 'fail',
+        pair: {
+          writer: 'win-receipt-runner',
+          main: { head: base, base, hostKind: policy.host_tag, failures: mainIds },
+          topic: { head: headA, base, hostKind: policy.host_tag, failures: topicDiff },
+        },
+      }),
+      JSON.stringify({
+        at: new Date().toISOString(), pr: 47917, head: headB, attempt: 1, reason: 'fail',
+        pair: {
+          writer: 'win-receipt-runner',
+          main: { head: base, base, hostKind: policy.host_tag, failures: mainIds },
+          topic: { head: headB, base, hostKind: policy.host_tag, failures: topicSame },
+        },
+      }),
+    ].join('\n') + '\n');
+    expect(matchesRunnerBaseline(root, 47917, headA, base)).toBe(false);
+    expect(matchesRunnerBaseline(root, 47917, headB, base)).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

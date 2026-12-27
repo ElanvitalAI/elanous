@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REAL-ROAD-TRAIN-MANAGER-NO-ACT-DOORS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The train refuses a changed diff and a red check; the same diff on a new head may land."
+    }
+  }
+}

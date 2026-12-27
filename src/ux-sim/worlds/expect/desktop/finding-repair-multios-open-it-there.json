@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FINDING-REPAIR-MULTIOS-OPEN-IT-THERE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The shipped CLI dispatcher copies an input to an owned offline guest and returns its text and screen."
+    }
+  }
+}

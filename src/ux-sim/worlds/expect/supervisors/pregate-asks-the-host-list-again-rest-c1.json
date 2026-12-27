@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-ASKS-THE-HOST-LIST-AGAIN-REST-C1": {
+      "expect": "green",
+      "reason": "A timed-out placement lookup is retried once and admission remains fail-closed.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

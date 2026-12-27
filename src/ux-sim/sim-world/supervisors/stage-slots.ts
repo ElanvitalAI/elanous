@@ -27,6 +27,7 @@
 //                    with land_slot_wait_p50 · stages release/impl/test parse «미배선» · land target 20 (throughput-targets.yaml)
 // Literal expectations (OPS-RULES 11) · placeholder hosts only · LLM 0 · no ssh · no mail.
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -99,7 +100,7 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   const extra = Math.floor(ctx.random() * 20); // seeded: the queue length varies, the outcome must not
   // G — the shipped graph: the registry accepts it, the guardian is primary and supervises it, the other stages are «미배선».
   const decl = readTriggerDecl(join('graphs', 'triggers', 'stage-slots.yaml'), repo);
-  const text = readFileSync(join(repo, 'graphs', 'triggers', 'stage-slots.yaml'), 'utf8');
+  const text = oldFormText(readFileSync(join(repo, 'graphs', 'triggers', 'stage-slots.yaml'), 'utf8'), join(repo, 'graphs', 'triggers', 'stage-slots.yaml'));
   const sup = (parse(text) as { supervisors: Array<{ ref: string; role: string }> }).supervisors.map((s) => `${s.ref} ${s.role}`).join(' · ');
   if (!decl.cron || sup !== 'loop:guardian@1 primary') return fail('G-graph', { cron: decl.cron ?? null, sup });
   const parsed = parseGraphTemplateYaml(text, 'stage-slots.yaml');

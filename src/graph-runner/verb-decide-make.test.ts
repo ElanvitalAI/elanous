@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { defaultProductionInProcessHandlers } from './in-process-registry.js';
 import { runGraph } from './runner.js';
 import { createArtifactMaker, createBrainDecider, createTaDecideHandler, createTaMakeHandler } from './ta-decide-make-handlers.js';
+import { decideQuestions, sensitiveQuestion } from '../kit/grid/vote.js';
 
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'verb-decide-make-')); });
@@ -14,6 +15,125 @@ afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 const DECIDE = join(process.cwd(), 'graphs/units/verbs/decide.yaml');
 const MAKE = join(process.cwd(), 'graphs/units/verbs/make.yaml');
 const out = (s: { nodes: { output?: unknown }[] }) => JSON.parse(String(s.nodes[0]?.output ?? '{}')) as { outcome: string; result?: Record<string, unknown>; evidence?: Record<string, unknown> };
+
+test('votes isolate failed and malformed brains from later questions', async () => {
+  let attempt = 0;
+  const result = await decideQuestions([
+    { id: 'first', ask: 'Which format?', options: ['a', 'b'] },
+    { id: 'second', ask: 'Which layout?', options: ['a', 'b'] },
+  ], async () => {
+    const n = attempt++;
+    if (n === 0) throw new Error('offline');
+    if (n === 1) return { asked: 'claude', end: { state: 'done', summary: '', reply: 'broken', answeredBy: [{ provider: 'claude', model: 'fake' }] } };
+    const maker = n === 2 || n === 3 ? 'claude' : n === 4 ? 'codex' : 'grok';
+    return { asked: maker, end: { state: 'done', summary: '', reply: '{"choice":"a","why":"clear"}', answeredBy: [{ provider: maker, model: 'fake' }] } };
+  });
+  expect(result[0]?.votes).toEqual([{ maker: 'claude', choice: 'a', why: 'clear' }]);
+  expect(result[0]?.choice).toBeNull();
+  expect(result[1]?.votes).toEqual([{ maker: 'claude', choice: 'a', why: 'clear' }, { maker: 'codex', choice: 'a', why: 'clear' }, { maker: 'grok', choice: 'a', why: 'clear' }]);
+  expect(result[1]?.choice).toBe('a');
+});
+
+test('a brain with an unknown maker does not cast a vote', async () => {
+  const makers = ['unknown', 'claude', 'codex'];
+  const result = await decideQuestions([{ id: 'q', ask: 'Which format?', options: ['a', 'b'] }], async () => {
+    const maker = makers.shift()!;
+    return { asked: maker, end: { state: 'done', summary: '', reply: '{"choice":"a","why":"clear"}', answeredBy: [{ provider: maker, model: 'fake' }] } };
+  });
+  expect(result[0]?.votes).toEqual([{ maker: 'claude', choice: 'a', why: 'clear' }, { maker: 'codex', choice: 'a', why: 'clear' }]);
+});
+
+test('maker names differing only in case are one vote', async () => {
+  const makers = ['claude', 'ACP:CLAUDE', 'codex'];
+  const result = await decideQuestions([{ id: 'q', ask: 'Which format?', options: ['a', 'b'] }], async () => {
+    const maker = makers.shift()!;
+    return { asked: maker, end: { state: 'done', summary: '', reply: '{"choice":"a","why":"clear"}', answeredBy: [{ provider: maker, model: 'fake' }] } };
+  });
+  expect(result[0]?.votes).toEqual([{ maker: 'claude', choice: 'a', why: 'clear' }, { maker: 'codex', choice: 'a', why: 'clear' }]);
+});
+
+test('sensitive question detects inflected English terms', () => {
+  for (const ask of ['Deleting records?', 'Customers affected?', 'Making payments?', 'Removing a file?', 'Pricing changes?']) expect(sensitiveQuestion(ask)).toBe(true);
+  expect(sensitiveQuestion('Which layout?')).toBe(false);
+});
+
+test('decide: explicit approval applies to every question', async () => {
+  const makers = ['claude', 'codex', 'grok'];
+  const h = createTaDecideHandler({ voteTurn: async () => {
+    const maker = makers.shift()!;
+    return { asked: maker, end: { state: 'done', summary: '', reply: '{"choice":"yes","why":"clear"}', answeredBy: [{ provider: maker, model: 'fake' }] } };
+  } });
+  const result = await h({ graphId: 'g', runId: 'r', nodeId: 'n', outputs: {}, input: { context: { requiresApproval: true, approvedBy: 'someone', questions: [{ id: 'q', ask: 'Proceed?', options: ['yes', 'no'] }] } } });
+  expect(result.outcome).toBe('needs-human');
+  expect(result.result).toMatchObject({ decided: false });
+});
+
+test('decide: malformed approval metadata fails closed before voting', async () => {
+  const h = createTaDecideHandler({ voteTurn: async () => { throw new Error('must not ask a brain'); } });
+  const result = await h({ graphId: 'g', runId: 'r', nodeId: 'n', outputs: {}, input: { context: { requiresApproval: 'true', questions: [{ id: 'q', ask: 'Proceed?', options: ['yes', 'no'] }] } } });
+  expect(result.outcome).toBe('failed');
+  expect(result.evidence?.error).toBe('invalid-approval');
+});
+
+test('decide: malformed approval metadata fails closed on a single question', async () => {
+  const h = createTaDecideHandler();
+  const result = await h({ graphId: 'g', runId: 'r', nodeId: 'n', outputs: {}, input: { ask: 'Proceed?', context: { requiresApproval: 'true', options: ['yes', 'no'] } } });
+  expect(result.outcome).toBe('failed');
+  expect(result.evidence?.error).toBe('invalid-approval');
+});
+
+test('decide: malformed sensitive metadata fails closed', async () => {
+  const h = createTaDecideHandler({ voteTurn: async () => { throw new Error('must not ask a brain'); } });
+  const result = await h({ graphId: 'g', runId: 'r', nodeId: 'n', outputs: {}, input: { context: { questions: [{ id: 'q', ask: 'Proceed?', options: ['yes', 'no'], sensitive: 'true' }] } } });
+  expect(result.outcome).toBe('failed');
+  expect(result.evidence?.error).toBe('invalid-questions');
+});
+
+test('decide: a choice without a reason is not a decision', async () => {
+  const h = createTaDecideHandler({ deciders: { silent: () => ({ choice: 'repair', why: '  ' }) } });
+  const result = await h({ graphId: 'g', runId: 'r', nodeId: 'n', outputs: {}, input: { ask: 'which', context: { options: ['repair'], decider: 'silent' } } });
+  expect(result.outcome).toBe('failed');
+  expect(result.evidence?.error).toBe('missing-reason');
+});
+
+test('decide: explicit sensitive questions require a person even when a name is supplied', async () => {
+  for (const [i, ask] of ['Spend money?', 'Change security?', 'Delete the file?', 'Contact the customer?'].entries()) {
+    const s = await runGraph(DECIDE, { runId: `sensitive-${i}`, quiet: true, input: { ask, context: { options: ['yes', 'no'], approvedBy: 'someone' } }, deps: { root } });
+    expect(s.path).toEqual(['decision', 'needs-human']);
+    expect(out(s).result).toEqual({ decided: false, proposed: 'yes', why: 'unconditional option' });
+  }
+});
+
+test('decide: multiple questions record distinct maker votes and leave ties, sensitive questions and silence open', async () => {
+  const seen: string[] = [];
+  const answers: Record<string, Array<{ maker: string; choice: string; why: string } | null>> = {
+    repair: [{ maker: 'claude', choice: 'repair', why: 'safer' }, { maker: 'codex', choice: 'wait', why: 'risk' }, { maker: 'grok', choice: 'repair', why: 'restores service' }],
+    style: [{ maker: 'claude', choice: 'light', why: 'clear' }, { maker: 'codex', choice: 'dark', why: 'readable' }, null],
+    money: [{ maker: 'claude', choice: 'yes', why: 'needed' }, { maker: 'codex', choice: 'yes', why: 'worth it' }, null],
+    silent: [null, null, null],
+  };
+  const handler = createTaDecideHandler({ voteTurn: async (q, excluded) => {
+    seen.push(q.id);
+    const a = answers[q.id]!.shift();
+    if (!a) return { end: null, asked: null };
+    expect(excluded).not.toContain(a.maker);
+    return { asked: a.maker, end: { state: 'done', summary: '', reply: JSON.stringify({ choice: a.choice, why: a.why }), answeredBy: [{ provider: a.maker, model: 'fake' }] } };
+  } });
+  const s = await runGraph(DECIDE, { runId: 'many-questions', quiet: true, input: { context: { questions: [
+    { id: 'repair', ask: 'Which repair?', options: ['repair', 'wait'] },
+    { id: 'style', ask: 'Which style?', options: ['light', 'dark'] },
+    { id: 'money', ask: 'Spend money?', options: ['yes', 'no'] },
+    { id: 'silent', ask: 'Which format?', options: ['a', 'b'] },
+  ] } }, deps: { root, inProcessHandlers: { ...defaultProductionInProcessHandlers(), 'ta-decide': handler } } });
+  expect(s.path).toEqual(['decision', 'needs-human']);
+  expect(out(s).result?.questions).toEqual([
+    { id: 'repair', ask: 'Which repair?', choice: 'repair', votes: [{ maker: 'claude', choice: 'repair', why: 'safer' }, { maker: 'codex', choice: 'wait', why: 'risk' }, { maker: 'grok', choice: 'repair', why: 'restores service' }], disagreement: true, needsHuman: false, reason: null },
+    { id: 'style', ask: 'Which style?', choice: null, votes: [{ maker: 'claude', choice: 'light', why: 'clear' }, { maker: 'codex', choice: 'dark', why: 'readable' }], disagreement: true, needsHuman: true, reason: 'tie' },
+    { id: 'money', ask: 'Spend money?', choice: null, votes: [{ maker: 'claude', choice: 'yes', why: 'needed' }, { maker: 'codex', choice: 'yes', why: 'worth it' }], disagreement: false, needsHuman: true, reason: 'sensitive question' },
+    { id: 'silent', ask: 'Which format?', choice: null, votes: [], disagreement: false, needsHuman: true, reason: 'not enough distinct makers answered' },
+  ]);
+  expect(seen).toEqual(['repair', 'repair', 'repair', 'style', 'style', 'style', 'money', 'money', 'money', 'silent', 'silent', 'silent']);
+});
 
 test('both verbs are registered production handlers', () => {
   const d = defaultProductionInProcessHandlers();

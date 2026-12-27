@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: FU-EDGE-TRAIN-INDIVIDUAL-HOST-SLOT-RESERVE
+    module: src/ux-sim/sim-world/guardian/fu-edge-train-individual-host-slot-reserve.ts

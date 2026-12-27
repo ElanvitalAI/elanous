@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/WALK-REPAIR-STARTS-LIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The repair that a goal walk asks for goes to a light body with the whole refusal and the core findings."
+    }
+  }
+}

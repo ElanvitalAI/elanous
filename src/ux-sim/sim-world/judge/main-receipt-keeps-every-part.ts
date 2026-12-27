@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { collectPrFacts, type CollectorDeps } from '../../../judge-butler/collector.js';
 import { judgeCell, type ReceiptFacts } from '../../../judge-butler/done-when.js';
@@ -13,7 +12,7 @@ const pr = 1527;
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id, title: 'main receipts prove every landed product part, test and assertion through the shipped judge',
   async run(ctx) {
-    const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'sc-1527-git-'));
+    const root = mkdtempSync(join(ctx.universeRoot, 'sc-1527-git-'));
     const failures: string[] = [];
     const equal = (part: string, expected: unknown, observed: unknown) => {
       if (JSON.stringify(expected) !== JSON.stringify(observed)) failures.push(`${part}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}; the landed receipt did not preserve this part`);

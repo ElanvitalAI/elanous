@@ -1,3 +1,4 @@
+import { fixtureConfigRoot } from './fixture-config-root.js';
 // Lifecycle setsid/double-fork/sync-busy/reaper/Windows/inherited-fd: N/A; no process ownership.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -106,6 +107,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   const prevState = process.env.ELANOUS_STATE_DIR;
   const prevLedger = process.env.RESOURCE_FACTS_LEDGER;
   process.env.ELANOUS_STATE_DIR = root;
+  const restoreConfig = fixtureConfigRoot(root);
   process.env.RESOURCE_FACTS_LEDGER = ledger;
   resetOpsValuesMemo();
   resetResourceFactsCache();
@@ -288,6 +290,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     });
     return { ok: true };
   } finally {
+    restoreConfig();
     if (prevState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prevState;
     if (prevLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = prevLedger;
     resetOpsValuesMemo();

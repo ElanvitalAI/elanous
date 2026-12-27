@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CLASH-LINE-IS-SEEN-BY-THE-FLEET": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CLASH-LINE-IS-SEEN-BY-THE-FLEET",
+      "reason": "A fleet repair and a check server never work on the same pull request: the second push to the branch would be lost."
+    }
+  }
+}

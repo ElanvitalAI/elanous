@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-COS-BODY-RX-LIFECYCLE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-COS-BODY-RX-LIFECYCLE-PROOF.ts }

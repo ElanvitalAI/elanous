@@ -1,3 +1,5 @@
+import { formatSimForwardMixVector } from './sim-forward-mix.js';
+export { formatSimForwardMixVector } from './sim-forward-mix.js';
 import {
   countsAsReal,
   inheritProvenance,
@@ -188,11 +190,6 @@ export function validateSimForwardHoleSpec(
     return { ok: false, errors };
   }
   return { ok: true, provenance: Object.freeze(provenance) };
-}
-
-/** Format the RFC-hybrid-sim-real §5 mix vector so sim-filled holes are never hidden (I4). */
-export function formatSimForwardMixVector(entries: ReadonlyArray<{ readonly boundary: string; readonly mode: string }>): string {
-  return `mix: ${entries.map((entry) => `${entry.boundary}=${entry.mode}`).join(' · ')}`;
 }
 
 /** Build the checklist input for the automatic -LIVE debt cell created when a hole is sim-filled. */
@@ -481,4 +478,25 @@ export function rejudgeSimForwardHoleLive(input: {
     eligibleForGreen: true,
     updatedChecklist,
   };
+}
+
+/** Create the debt once and verify that an existing row is the debt for this source.
+ * A duplicate-ID race succeeds only when the winner wrote the same debt. */
+export function ensureLiveDebt(
+  version: string,
+  input: ChecklistAddInput,
+  port: Pick<SimForwardChecklistPort, 'list' | 'addItem'> = createChecklistSimForwardPort(),
+): Checklist {
+  const matches = (board: Checklist): boolean => board.items.some(item => item.id === input.id && item.source === input.source &&
+    (input.predecessors ?? []).every(id => item.predecessors?.includes(id)));
+  let board = port.list(version);
+  if (board.items.some(item => item.id === input.id)) {
+    if (!matches(board)) throw new Error(`${input.id}: existing cell is not this live debt`);
+    return board;
+  }
+  try { port.addItem(version, input); }
+  catch (error) { board = port.list(version); if (!matches(board)) throw error; return board; }
+  board = port.list(version);
+  if (!matches(board)) throw new Error(`${input.id}: registration could not be verified`);
+  return board;
 }

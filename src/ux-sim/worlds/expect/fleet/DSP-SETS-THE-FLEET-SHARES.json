@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/DSP-SETS-THE-FLEET-SHARES": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "DSP share control follows the fleet answer, policy bounds, and three-round starvation."
+    }
+  }
+}

@@ -15,7 +15,10 @@ import { MaturityBanner } from '@/components/shell/MaturityBanner';
 import { LimitedModeBanner, WslRequiredGate } from '@/components/shell/LimitedModeBanner';
 import { ServiceWorkerRegister } from '@/components/providers/ServiceWorkerRegister';
 import { NewBuildBanner } from '@/components/providers/NewBuildBanner';
+import { BOOT_WATCH_SCRIPT } from '@/lib/boot-watch';
 import { UiScaleBoot } from '@/components/providers/UiScaleBoot';
+import { RelayTrafficNotice } from '@/components/shell/RelayTrafficNotice';
+import { PublicStudioBoundary } from '@/components/shell/PublicStudioBoundary';
 
 // Paint the saved theme before React hydrates (DESKTOP-THEME-BRAND-POLISH) — unset (or the legacy daemon default) is the
 // light theme; `elanous` («Match system») follows the OS. Mirrors resolveThemeAttribute in ThemeProvider.
@@ -55,13 +58,14 @@ export default function RootLayout({
       <head>
         <link rel="preload" href={GEIST_LATIN} as="font" type="font/woff2" crossOrigin="" />
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: BOOT_WATCH_SCRIPT }} />
       </head>
-      <body className="min-h-screen bg-background text-foreground antialiased">
+      <body className="min-h-dvh bg-background text-foreground antialiased">
         <ServiceWorkerRegister />
         <NewBuildBanner />
         <UiScaleBoot />
         <TypedTextWatch />
-        <DaemonProvider>
+        <PublicStudioBoundary app={<DaemonProvider>
           {/* WEB-FIRST-CONNECT-ONBOARDING: nothing below asks the Nexus until this device is known to be connected. */}
           <DeviceConnectGate>
             <OperatorRoleDefault />
@@ -69,13 +73,15 @@ export default function RootLayout({
               <ThemeProvider>
                 <TooltipProvider>
                   <ToastProvider>
-                    <AppShell><LimitedModeBanner /><MaturityBanner /><WslRequiredGate>{children}</WslRequiredGate></AppShell>
+                    <AppShell><RelayTrafficNotice /><LimitedModeBanner /><MaturityBanner /><WslRequiredGate>{children}</WslRequiredGate></AppShell>
                   </ToastProvider>
                 </TooltipProvider>
               </ThemeProvider>
             </NexusClientProvider>
           </DeviceConnectGate>
-        </DaemonProvider>
+        </DaemonProvider>}>
+          {children}
+        </PublicStudioBoundary>
       </body>
     </html>
   );

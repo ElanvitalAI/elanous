@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FAULT-GONE-MOVED-CLOSED-OR-TESTS-ONLY
+    module: src/ux-sim/sim-world/supervisors/fault-gone-moved-closed-or-tests-only.ts

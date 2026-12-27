@@ -77,7 +77,8 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       readCell: id => cells.get(id) ?? null,
       freshFacts: cell => { const pr = Number(/#(\d+)/u.exec(cell.evidence!)![1]); return new Map([[pr, facts.get(pr)!]]); },
       decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
-      judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
+      judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id],
+        reason: input.sceneReview ? input.evidence[0]!.text.split('\n').map(line => line.trim()).find(line => line.startsWith("is('held'")) ?? '' : 'seeded' })) }),
       simSummaries: () => disk, prSimSummaries: () => [],
       simSourceAt: (_h, path) => readFileSync(join(REPO, path), 'utf8'),
       expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
@@ -98,7 +99,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       if (!same) runs += 1;
       const log = join(ctx.universeRoot, 'device.log'); writeFileSync(log, `run ${runs}: Notepad\n`);
       clock += 60_000;
-      return writeDeviceReceipt({ cell, kind: 'mac', device: 'test-mac', build: '0.4.25', passed, log, at: new Date(clock) });
+      return writeDeviceReceipt({ cell, kind: 'mac', device: 'test-mac', build: '0.4.25', passed, log, at: new Date(clock) }).replace(/provenance: .+$/u, 'provenance: test/real');
     };
     const fileOf = (line: string): string => /file:(\S+)/u.exec(line)![1]!;
     const problems: string[] = [];
@@ -106,12 +107,13 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const asked = ['ASKED-IN-CLAIM', 'ASKED-IN-DONE', 'ASKED-IN-ENGLISH', 'ASKED-IN-EVENT', 'ASKED-NO-NUMBER', 'NO-DEVICE-KIND'].map(id => `${id} live-unknown`);
     attach('NO-DEVICE-KIND', '실제 증명 hq-live — run:sim · 칸 NO-DEVICE-KIND · rc 0');
 
-    // One recorded run is enough for the kinds that are no device, also when a later one failed (the rule from before device receipts).
+    // A later failing run holds even these non-device kinds; an earlier success cannot cover it.
     for (const [id, kind] of [['ONE-HQ-RUN', 'hq-live'], ['ONE-UNION-RUN', 'remote-union']] as const) for (const rc of [0, 1]) attach(id, `실제 증명 ${kind} — run:sim · 칸 ${id} · rc ${rc}`);
 
+    const failedKinds = ['ONE-HQ-RUN live-proof', 'ONE-UNION-RUN live-proof'];
     const first = await tick();
-    is('signed on scenes alone', [...first.signed].sort(), ['ONE-HQ-RUN', 'ONE-UNION-RUN', 'ONLY-MENTIONED', 'ONLY-NAMED']);
-    is('held', waits(first), [...asked, 'ONE-RUN live-proof', 'THREE-IN-A-ROW live-proof']);
+    is('signed on scenes alone', [...first.signed].sort(), ['ONLY-MENTIONED', 'ONLY-NAMED']);
+    is('held', waits(first), [...asked, ...failedKinds, 'ONE-RUN live-proof', 'THREE-IN-A-ROW live-proof'].sort());
 
     // A synthetic run, a file somebody wrote, a receipt of another cell and a receipt whose log changed are no device run.
     attach('ONE-RUN', '실제 증명 mac — run:sim · 칸 ONE-RUN · rc 0');
@@ -125,14 +127,14 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     for (const line of [before, receipt('THREE-IN-A-ROW'), receipt('THREE-IN-A-ROW', true, true), receipt('THREE-IN-A-ROW', false), receipt('THREE-IN-A-ROW'), receipt('THREE-IN-A-ROW'), before]) attach('THREE-IN-A-ROW', line);
     const second = await tick();
     is('signed on what is no device run', second.signed, []);
-    is('still held', waits(second), [...asked, 'ONE-RUN live-proof', 'THREE-IN-A-ROW live-proof']);
+    is('still held', waits(second), [...asked, ...failedKinds, 'ONE-RUN live-proof', 'THREE-IN-A-ROW live-proof'].sort());
     is('the count is told', second.notSigned.find(x => x.cell === 'THREE-IN-A-ROW')?.why.includes('연속 2/3'), true);
 
     attach('ONE-RUN', receipt('ONE-RUN'));
     attach('THREE-IN-A-ROW', receipt('THREE-IN-A-ROW'));
     const third = await tick();
     is('signed on device receipts', [...third.signed].sort(), ['ONE-RUN', 'THREE-IN-A-ROW']);
-    is('the undeclared ones stay', waits(third), asked);
+    is('the undeclared and failed ones stay', waits(third), [...asked, ...failedKinds]);
 
     // A repair of the pull request closes when it lands; the device run stays with the cell that asked for it.
     const repair = (id: string): string => JSON.stringify(repairCellContract('LAND-REPAIR-51000', 51_000, 'no-receipt', null, cells.get(id)!.contract ?? undefined));

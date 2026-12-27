@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-54328-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The supervisor scene exercises step recovery and the slot-refusal boundary while pinning the landing receipt boundary."
+    }
+  }
+}

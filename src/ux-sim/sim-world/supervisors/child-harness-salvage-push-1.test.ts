@@ -19,6 +19,7 @@ test('CHILD-HARNESS-SALVAGE-PUSH-1 preserves both exit paths on push rejection',
         recorder.event(kind, data);
         if (kind === 'salvage.seed-result') results.push(data);
       } },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     })).toEqual({ ok: true });
     expect(results).toEqual([
       { id: 'done-needs-artifact-push-ok', turns: 1, state: 'done', pushed: true, drafts: 1, kept: 0 },

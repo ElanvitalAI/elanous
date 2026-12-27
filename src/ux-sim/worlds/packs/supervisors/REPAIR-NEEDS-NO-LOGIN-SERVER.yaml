@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REPAIR-NEEDS-NO-LOGIN-SERVER, module: src/ux-sim/sim-world/supervisors/REPAIR-NEEDS-NO-LOGIN-SERVER.ts }

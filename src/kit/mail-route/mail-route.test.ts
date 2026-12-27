@@ -9,6 +9,7 @@ import { coachNoteLine } from '../../msg/diverted-mail.js';
 import { createBusWakeGate } from '../../op-context-bus/seat-turn.js';
 import { dormantReroute } from '../../msg/dormant-reroute.js';
 import { MsgStore } from '../../msg/msg-store.js';
+import { routeDormant as routeDormantDirect } from './dormant.js';
 import {
   callerSeat, cheapHandClassifier, classifyHandBlock, createMailFoldLedger, digestLine, foldMailDigests, mailBypassesWindow, mailDigestBlock, mailRoutePolicyFrom,
   msgPostArgsAsCaller, pickHandRoot, readMailRoutePolicy, resolveHandRoot, routeDormant, routeHandBlock, routeHandMail, windowDue,
@@ -100,6 +101,8 @@ test('#191271 dormant reroute never targets the sender: OP → dormant RES goes 
     to: 'GUARDIAN', refs: ['rerouted-from:RES'], body: '[rerouted from RES · no live tab] disk?', digest: false, note: 'RES has no live tab — rerouted to GUARDIAN' });
   expect(routeDormant({ from: 'OP', to: 'REL', body: 'cut?' }, { isLive: dead })).toBeNull();
   expect(routeDormant({ from: 'TC', to: 'RES', body: 'x' }, { isLive: (a) => a === 'RES-INFRA' })?.to).toBe('RES-INFRA');
+  expect(routeDormantDirect({ from: 'GUARDIAN', to: 'RES', body: 'need RES approval' }, { isLive: dead })).toMatchObject({
+    to: 'OP', refs: ['rerouted-from:RES'], body: '[rerouted from RES · no live tab] need RES approval', digest: true });
   expect(routeDormant({ from: 'GUARDIAN', to: 'RES-INFRA', body: 'x' }, { isLive: dead })).toBeNull();
 });
 

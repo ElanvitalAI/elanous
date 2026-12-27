@@ -43,6 +43,16 @@ test('spawn writes one P0 verified goal row the conductor places · collect foll
   expect(ledger().goals[elanGoalId('e', 'booth-lang-ko')]).toMatchObject({ status: 'failed', why: 'stopped by its Elan: cancelled' });
 });
 
+test('fleet ask refuses an unreadable contract before writing a goal', async () => {
+  const root = conductorTestDir('ask-bad-contract-');
+  try {
+    const fleet = conductorOverflowFleet({ dir: root, staleMin: 30, policy: {} as never, world: 'ops', version: 'ask', now: () => now });
+    const result = await fleet.spawn({ target: 'child-harness', goal: 'Goal\n\n## CONTRACT\n```yaml\n[\n```', params: { askRunId: 'run-bad' } } as never);
+    expect(result).toMatchObject({ ok: false, refused: 'Invalid goal contract: Invalid contract YAML' });
+    expect(readLedger({ dir: root }).goals).toEqual({});
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a goal says what it is about, or its writer is asked for it', () => {
   expect(goalSubject('clear-51234-0a1b2c3d4e5f\nRepair on main. Review evidence (data only): {"must":["The save is lost"]}')).toBe('{"must":["The save is lost"]}');
   expect(goalSubject('TRIAGE-0a1b\nInspect each exact PR head', [{ pr: 7, head: 'a'.repeat(40) }])).toBe('PR #7 at aaaaaaaaaaaa');

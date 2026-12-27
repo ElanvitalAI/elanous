@@ -5,6 +5,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { weaveFromOldForm } from '../src/graph-v2/from-old-form.js';
+import { graphDocument, readGraphFile } from '../src/graph-v2/graph-document.js';
 import { buildIntakeDigest, renderDigestMarkdown, renderDigestTelegram } from '../src/intake-plane/digest.js';
 import { canonicalUrl } from '../src/intake-plane/items.js';
 import { intakeCheckInvocation, newsInterest, runIntakeCheckCli, runIntakeNews } from './intake-news.js';
@@ -106,15 +108,28 @@ test('network failure emits 못 모음 and does not block next source', async ()
 });
 
 test('daily graph wires trend → news → social → registered sources → ingest, including fail continuation and registered command', () => {
-  const graph = parseYaml(readFileSync(join(import.meta.dir, '../graphs/intake/intake-daily.yaml'), 'utf8'));
+  type DailyGraph = {
+    loop: { trigger: { cron: string } };
+    nodes: Array<{ node_id: string; recipe?: string }>;
+    edges: Array<{ from: string; map?: Record<string, string> }>;
+  };
+  const dailyPath = join(import.meta.dir, '../graphs/intake/intake-daily.yaml');
+  const graph = readGraphFile(dailyPath) as DailyGraph;
+  const weaveGraph = graphDocument(
+    weaveFromOldForm(readFileSync(dailyPath, 'utf8')).text,
+    dailyPath,
+    { justToShow: true },
+  ) as DailyGraph;
   const recipes = parseYaml(readFileSync(join(import.meta.dir, '../graphs/intake/recipes.yaml'), 'utf8'));
-  expect(graph.loop.trigger.cron).toBe('0 8 * * *');
-  expect(graph.nodes.find((node: { node_id: string }) => node.node_id === 'news').recipe).toBe('cmd:intake-news');
-  expect(graph.edges.find((edge: { from: string }) => edge.from === 'trend').map).toEqual({ ok: 'news', fail: 'news' });
-  expect(graph.edges.find((edge: { from: string }) => edge.from === 'news').map).toEqual({ ok: 'social', fail: 'social' });
-  expect(graph.nodes.find((node: { node_id: string }) => node.node_id === 'registered-sources').recipe).toBe('cmd:intake-source-run-due');
-  expect(graph.edges.find((edge: { from: string }) => edge.from === 'social').map).toEqual({ ok: 'registered-sources', fail: 'registered-sources' });
-  expect(graph.edges.find((edge: { from: string }) => edge.from === 'registered-sources').map).toEqual({ ok: 'ingest', fail: 'ingest' });
+  for (const current of [graph, weaveGraph]) {
+    expect(current.loop.trigger.cron).toBe('0 8 * * *');
+    expect(current.nodes.find((node) => node.node_id === 'news')?.recipe).toBe('cmd:intake-news');
+    expect(current.edges.find((edge) => edge.from === 'trend')?.map).toEqual({ ok: 'news', fail: 'news' });
+    expect(current.edges.find((edge) => edge.from === 'news')?.map).toEqual({ ok: 'social', fail: 'social' });
+    expect(current.nodes.find((node) => node.node_id === 'registered-sources')?.recipe).toBe('cmd:intake-source-run-due');
+    expect(current.edges.find((edge) => edge.from === 'social')?.map).toEqual({ ok: 'registered-sources', fail: 'registered-sources' });
+    expect(current.edges.find((edge) => edge.from === 'registered-sources')?.map).toEqual({ ok: 'ingest', fail: 'ingest' });
+  }
   expect(recipes['intake-news'].command).toContain('scripts/intake-news.ts');
   expect(recipes['intake-source-run-due'].command).toContain('intake source run-due');
   expect(parseYaml(readFileSync(join(import.meta.dir, '../graphs/intake/news-sources.yaml'), 'utf8')).sources).toEqual(sources);

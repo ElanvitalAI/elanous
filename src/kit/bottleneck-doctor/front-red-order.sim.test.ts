@@ -137,9 +137,13 @@ test('r4 MUST 1 · observe restores unresolved pre-boarding holds older than the
     writeFileSync(join(root, 'loop-agents', 'review-loop', 'last-tick.json'), JSON.stringify({ at }));
     mkdirSync(dirname(stageLedgerPath(root, 'review')), { recursive: true });
     writeFileSync(stageLedgerPath(root, 'review'), '');
-    const observed = await observe(root, now, config, { idle: async () => null, env: {} });
+    const observed = await observe(root, now, config, {
+      idle: async () => null,
+      output: { pulls: () => [], git: () => `${'a'.repeat(40)}\tfeat: pr 2 (#2)\n` },
+      env: {},
+    });
     expect(observed.metrics).toMatchObject({ review_waiting: 0, review_tick_gap_min: 0, review_held_prs: 0,
-      review_train_waiting: 4, review_tick_health: 0 });
+      review_train_waiting: 4, review_tick_health: 0, lands_per_hour: 1, system_lands_per_hour: 1 });
     expect(pick(observed).candidates[0]?.metric).toBe('lands_per_hour');
   }));
 

@@ -15,6 +15,11 @@
       "expect": "green",
       "reason": "The land tick submits zero rehomes for the cancelled old head.",
       "greenSince": "2026-12-14"
+    },
+    "land/DESK-CANCEL-WAS-MISTAKEN": {
+      "expect": "green",
+      "reason": "The desk took an open PR for closed: its check is asked again at the head of now; a person's cancellation stays.",
+      "greenSince": "2026-12-25"
     }
   }
 }

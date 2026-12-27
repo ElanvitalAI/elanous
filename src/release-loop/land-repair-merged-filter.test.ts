@@ -20,6 +20,7 @@ test('work next drops merged LAND-REPAIR cells and still offers open or unknown 
       }),
       random: () => 0.5,
       device: (id) => { throw new Error(`Unexpected device: ${id}`); },
+      readProduct: () => { throw new Error('unexpected product read'); },
     };
     expect(await scene.run(ctx)).toEqual({ ok: true });
   } finally {

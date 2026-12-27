@@ -58,7 +58,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const now = new Date(Math.floor(Date.now() / 60000) * 60000);
     try {
       const file = 'graphs/triggers/gate-desk-agent.yaml';
-      const graphId = parse(readFileSync(join(repo, file), 'utf8')).graph_id;
+      const graphId = parse(readFileSync(join(repo, file), 'utf8')).graph.id;
       registerTrigger(db, { graphId, file, owner: 'OP',
         cron: '* * * * *', timeZone: 'UTC', goal: { kind: 'file-mtime', path: '{stateRoot}/loop-agents/gate-desk/last-tick.json' },
         goalDeadlineMin: 5, maxAttempts: 2, backoffSec: [30], cutoverAfter: 0, staleAfterMin: 30 }, { now: new Date(now.getTime() - 60000) });

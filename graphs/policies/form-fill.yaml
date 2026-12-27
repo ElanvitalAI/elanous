@@ -13,7 +13,7 @@ limits:
   # its field: masked inside other text it would blank out dates and words, and the AI could not read the page.
   mask_in_text_min_chars: 3
   mask_in_text_min_digits: 5
-blocked: 'password|passwd|passcode|captcha|보안문자|one.?time|otp|verification|security.?code|card|credit|debit|cc.?number|cc.?csc|ssn|national.?id|personal.?id|cvv|cvc|passport|resident|social.?security|주민|여권|카드|비밀번호|인증|보안.?코드'
+blocked: 'password|passwd|passcode|captcha|보안문자|one.?time|otp|verification|security.?code|card|credit|debit|cc.?number|cc.?csc|ssn|national.?id|personal.?id|cvv|cvc|passport|frequent.?flyer|mileage|loyalty.?number|resident|social.?security|주민|여권|마일리지|카드|비밀번호|인증|보안.?코드'
 split_names: { korean_given_label: 이름 }
 autocomplete:
   name: contact.full_name_ko
@@ -56,6 +56,9 @@ labels:
     offer: Fill {n} fields with my details
     fill: Fill
     cancel: Cancel
+    clear_go: Clear and go
+    leave_blocked: This page contains your details, so it cannot leave yet.
+    leave_failed: Your details could not be cleared, so this page stays open.
     undo: Undo
     filled: Filled {n} fields
     changed: The page or a field changed. Open the preview again.
@@ -71,6 +74,9 @@ labels:
     offer: 내 정보로 {n}칸 채우기
     fill: 채우기
     cancel: 취소
+    clear_go: 지우고 이동
+    leave_blocked: 이 페이지에 내 정보가 있어 아직 이동할 수 없습니다.
+    leave_failed: 내 정보를 지우지 못해 이 페이지에 머뭅니다.
     undo: 되돌리기
     filled: '{n}칸을 채웠습니다'
     changed: 페이지나 입력칸이 바뀌었습니다. 미리 보기를 다시 열어 주세요.

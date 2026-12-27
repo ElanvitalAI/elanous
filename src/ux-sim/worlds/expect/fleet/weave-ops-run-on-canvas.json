@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-OPS-RUN-ON-CANVAS": {
+      "expect": "green",
+      "reason": "Recent runs show stopped nodes and recorded reasons, budget stops, and missing or empty records.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

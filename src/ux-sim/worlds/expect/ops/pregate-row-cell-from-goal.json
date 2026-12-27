@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-ROW-CELL-FROM-GOAL": {
+      "expect": "green",
+      "reason": "queuePregate falls back to goal id and world when CHILD_RESULT lacks cell or world, writing board evidence on LIGHT_PASS and merge.",
+      "greenSince": "2026-12-26 PREGATE-ROW-CELL-FROM-GOAL"
+    }
+  }
+}

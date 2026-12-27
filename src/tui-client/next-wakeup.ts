@@ -264,7 +264,9 @@ export interface NextTuiWakeup {
   headline(health: NextTuiSelfHealthSnapshot | null): string;
   banner(request: Pick<InternalTurnRequest, 'origin' | 'reason'>): string;
   /** 키 큐에서 홉을 꺼낼 때 다시 확인한다. 판정 뒤 사람이 포커스·초안·대기 제출을 바꿀 수 있다. */
-  takePendingIfIdle(): InternalTurnRequest | null;
+  takePendingIfIdle(confirmOnTake?: boolean): InternalTurnRequest | null;
+  /** Report the actual turn-start outcome when confirmation was deferred. */
+  confirmPendingTurn(turnId: string, started: boolean): void;
   /**
    * ELN-TURN-CAP-CONTINUE-STALL (③): the seat-cap continue parked `turnId`. Resolve true once the
    * input loop takes it, false (and withdraw it) if it is still pending when the wait ends.
@@ -396,7 +398,7 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
       return `${healthText} · ${wakeText}`;
     },
     banner: formatInternalTurnBanner,
-    takePendingIfIdle() {
+    takePendingIfIdle(confirmOnTake = true) {
       if (mailWake && !mailWake.pendingDeliveryAllowed()) {
         gate.port.declined?.('mail-opt-in-revoked');
         mailWake.withdrawPending();
@@ -416,9 +418,10 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
       // OBSERVE-TURN-EVENT-LIFECYCLE — 문에서 꺼낸 내부 턴(enqueue 시각이 없어 waitMs 생략 · boundary idle).
       if (request !== null) { try { turnLifeLog('turn-life:event-dequeued', { itemId: request.turnId, source: request.origin, boundary: 'idle' }); } catch { /* observability is fail-open */ } }
       if (request?.origin === 'msg-wake') mailWake?.confirmDelivery();
-      if (request) settleSeatCap(request.turnId, true);
+      if (request && confirmOnTake) settleSeatCap(request.turnId, true);
       return request;
     },
+    confirmPendingTurn: settleSeatCap,
     confirmSeatCapTurnStarted: confirmTurnStarted,
     noteTurnFinished(responded) {
       mailWake?.noteTurnFinished(responded);
@@ -427,6 +430,9 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
       mailWake?.dispose();
       retro?.dispose();
       pulse?.dispose();
+      // Resolve outstanding intake watches before disposing the scheduler, so their timers cannot
+      // rearm a wake after this session has shut down and another session has restored it.
+      for (const turnId of [...seatCapWaiters.keys()]) settleSeatCap(turnId, false);
       scheduler.dispose();
       gate.port.detach({ yielded: true });
     },

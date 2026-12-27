@@ -196,7 +196,8 @@ export function trainBundleLine(now: Date, hours: number, file?: string): { line
     const fd = openSync(path, 'r');
     let text = ''; let truncated = false;
     try { const size = fstatSync(fd).size; const len = Math.min(size, 4 * 1024 * 1024); truncated = len < size; const buf = Buffer.alloc(len); readSync(fd, buf, 0, len, size - len); text = buf.toString('utf8'); } finally { closeSync(fd); }
-    const rows = text.split('\n').flatMap((l) => { if (!l.includes('"train.check"') && !l.includes('"train.landed"') && !l.includes('"train.upgrade-handoff"') && !l.includes('"train.take"') && !l.includes('"train.green-intake"') && !l.includes('"train.serve-done"')) return []; try { return [JSON.parse(l) as Record<string, unknown>]; } catch { return []; } });
+    let malformed = false;
+    const rows = text.split('\n').flatMap((l) => { if (!l.includes('"train.check"') && !l.includes('"train.landed"') && !l.includes('"train.upgrade-handoff"') && !l.includes('"train.take"') && !l.includes('"train.green-intake"') && !l.includes('"train.serve-done"')) return []; try { return [JSON.parse(l) as Record<string, unknown>]; } catch { malformed = true; return []; } });
     // #43689 review: a tail that starts inside the window covers only part of it — say so (never a whole-window number)
     const sinceMs = now.getTime() - hours * 3_600_000;
     const firstAt = rows.length ? Date.parse(String(rows[0]!.at ?? '')) : NaN;
@@ -210,10 +211,28 @@ export function trainBundleLine(now: Date, hours: number, file?: string): { line
     const min = policy?.flowMinTakes;
     const sample = min === undefined ? 'sample threshold unavailable'
       : flow.takes < min ? `insufficient-sample ${flow.takes}<${min}` : 'sample ok';
-    // A flow pattern is an indication, not proof of its cause. Incomplete or mixed samples stay unmeasured.
-    const supplyVerdict: 'unmeasured' | 'supply starvation' | 'normal supply' = partial || min === undefined || flow.takes < min ? 'unmeasured'
-      : flow.carsPerTake === 1 ? 'supply starvation'
-      : flow.oneCarTakeShare === 0 ? 'normal supply' : 'unmeasured';
+    // Match each landing to the most recent take of that car, never to an unrelated landing or an earlier retry.
+    const pending = new Map<number, number>();
+    const takes: Array<{ cars: Set<number>; landed: Set<number> }> = [];
+    for (const row of rows) {
+      const time = Date.parse(String(row.at ?? ''));
+      if (!Number.isFinite(time) || time < sinceMs || time > now.getTime()) continue;
+      if (row.event === 'train.take' && Array.isArray(row.prs) && row.prs.length) {
+        const cars = new Set(row.prs.filter((pr): pr is number => typeof pr === 'number' && Number.isSafeInteger(pr) && pr > 0));
+        if (cars.size !== row.prs.length) cars.clear();
+        const index = takes.length;
+        takes.push({ cars, landed: new Set() });
+        for (const pr of cars) pending.set(pr, index);
+      } else if (row.event === 'train.landed' && typeof row.pr === 'number') {
+        const index = pending.get(row.pr);
+        if (index !== undefined) { takes[index]!.landed.add(row.pr); pending.delete(row.pr); }
+      }
+    }
+    // An incomplete or mixed sample cannot support a supply diagnosis.
+    const complete = takes.length === flow.takes && takes.every(t => t.cars.size > 0 && t.landed.size === t.cars.size);
+    const supplyVerdict: 'unmeasured' | 'supply starvation' | 'normal supply' = partial || malformed || min === undefined || takes.length < min || !complete ? 'unmeasured'
+      : takes.every(t => t.landed.size === 1) ? 'supply starvation'
+      : takes.every(t => t.landed.size > 1) ? 'normal supply' : 'unmeasured';
     const kpi = { ...bundle, flow, target, partial, supplyVerdict };
     const pct = (x: number | null) => x === null ? '-' : `${Math.round(x * 100)}%`;
     const line = `land train: cars/landing train ${kpi.carsPerLanding ?? '-'} (target ≥ ${target ?? '?'}) · one-car trains ${kpi.soloShare === null ? '-' : `${Math.round(kpi.soloShare * 100)}%`} · landing trains ${kpi.landingTrains} · supply verdict: ${supplyVerdict} (flow indication) · checks ${kpi.checks} · takes ${flow.takes} · cars per take ${flow.carsPerTake ?? '-'} · one-car takes ${pct(flow.oneCarTakeShare)} · green intake ${flow.greenIntakePerHour ?? '-'}/h · train idle ${pct(flow.idleShare)} · ${sample}${partial ? ' (partial window · ledger tail 4 MB)' : ''}`;

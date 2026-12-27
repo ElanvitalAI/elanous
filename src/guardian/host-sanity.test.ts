@@ -191,3 +191,62 @@ test('one server that cannot be retired is named, the others are worked, the run
   expect([goals, retired]).toEqual([['spot-bad'], ['spot-good']]);
   expect(JSON.parse(readFileSync(join(root, 'host-registry/sanity.json'), 'utf8')).failedItems).toEqual({ 'spot-bad': { why: 'Error: Spot fleet identity mismatch', runs: 3, cell: 'CELL-1' } });
 }));
+
+test('a ready fleet refusal holds only that host for five minutes, preserves the error, then retries automatically', () => world(async (root, ledger) => {
+  const start = new Date(), names = ['spot-gcp-12270059-61de5490', 'spot-good'], calls: string[] = [];
+  recordWorldEvents(names.map(host => ({ ...actor(host, { registryState: 'retired', tags: ['billing:spot', 'cloud:gcp'] }), at: start.toISOString() })), ledger);
+  const matches = names.map(host => ({ host, provider: 'gcp', id: host + '-id', state: 'RUNNING' }));
+  mkdirSync(join(root, 'host-registry/reconcile'), { recursive: true });
+  writeFileSync(join(root, 'host-registry/reconcile/last.json'), JSON.stringify({ at: start.toISOString(), measured: ['gcp'], unavailable: [], matches,
+    drift: matches.map(m => ({ kind: 'retired-still-running', host: m.host, provider: 'gcp' })) }));
+  let ready = true;
+  const run = (elapsed: number) => sanityTick({ root, ledger, now: new Date(+start + elapsed), apply: true, budgetMs: 2000,
+    io: { stateRoot: root, policy: loadIncidentPolicy().policy! }, ...quiet(root),
+    retire: async host => { calls.push(host); if (host === names[0] && ready) throw Error('unknown: the fleet list still uses it (ready)'); } });
+  const failure = 'spot-gcp-12270059-61de5490: Error: unknown: the fleet list still uses it (ready)';
+  expect((await run(0)).errors).toEqual([failure]);
+  expect(calls).toEqual(['spot-gcp-12270059-61de5490', 'spot-good']);
+  expect((await run(299999)).errors).toEqual([failure]);
+  expect(calls).toEqual(['spot-gcp-12270059-61de5490', 'spot-good']);
+  ready = false;
+  expect((await run(300000)).errors).toEqual([]);
+  expect(calls).toEqual(['spot-gcp-12270059-61de5490', 'spot-good', 'spot-gcp-12270059-61de5490']);
+  expect(JSON.parse(readFileSync(join(root, 'host-registry/sanity-retirements.json'), 'utf8')).pending).toEqual([]);
+}));
+
+// HEAL-NEVER-CLOSES-A-PERSONS-TAB (12-25): 235 closes of the CEO's own Claude tab were asked for, and only refused at the els door.
+test('a tab a person or a Claude session lives in is never a duplicate of the seat whose folder it opened', async () => {
+  await world(async (root, ledger) => {
+    const pane = (address: string, extra: Record<string, unknown>) => ({ host: 'hq', reach: 'local', state: 'working', cwd: '/seats/OP', address, ...extra });
+    const organ = pane('hq:w/t1/organ', { kind: 'eln', command: ['bun', 'bin/elanous.mjs', 'loop', 'view', 'op-organ'], viewerCount: 0 });
+    const claude = pane('hq:w/t2/claude', { kind: 'claude', command: ['/bin/zsh'], viewerCount: 0 });
+    const watched = pane('hq:w/t3/watched', { kind: 'eln', command: ['eln'], viewerCount: 1 });
+    const typed = pane('hq:w/t4/typed', { kind: 'eln', command: ['eln'], viewerCount: 0, personKeyAt: 1 });
+    const body = pane('hq:w/t5/body', { kind: 'eln', command: ['eln', '--name', 'op'], viewerCount: 0 });
+    const twin = pane('hq:w/t6/twin', { kind: 'eln', command: ['eln', '--name', 'op'], viewerCount: 0 });
+    const asked: string[] = [];
+    const found = async (panes: ReturnType<typeof pane>[]) => (await sanityTick({ root, ledger, apply: true,
+      io: { stateRoot: root, policy: loadIncidentPolicy().policy! }, panes: () => panes,
+      federation: () => ({ hosts: [], seats: {}, path: join(root, 'federation.yaml') }),
+      repair: { census: async () => { throw Error('no cloud'); }, seats: join(root, 'seats.json'), close: async (_host: string, guard: { target: string }) => { asked.push(guard.target); return true; } } as never,
+    })).findings.filter(f => f.kind === 'seat-ambiguous').map(f => f.detail);
+    for (const person of [claude, watched, typed]) expect(await found([organ, body, person])).toEqual([]);
+    expect(asked).toEqual([]);
+    expect(await found([body, twin, claude])).toEqual(['hq/OP hq:w/t5/body hq:w/t6/twin']); // two real bodies are still named
+  });
+});
+
+test('the pane list the sanity step reads says who lives in each pane', async () => {
+  await world(async (root, ledger) => {
+    const bin = join(root, 'bin'); mkdirSync(bin);
+    const row = (pane: string, extra: object) => ({ host: 'hq', reach: 'local', state: 'working', cwd: '/seats/OP', address: 'hq:w/t/' + pane, ...extra });
+    const listing = { panes: [row('body', { kind: 'eln', viewerCount: 0 }), row('claude', { kind: 'claude', viewerCount: 1 }), row('silent', {})] };
+    writeFileSync(join(bin, 'els'), `#!/bin/sh\n[ "$1" = ls ] && [ "$2" = --json ] && echo '${JSON.stringify(listing)}'\n`, { mode: 0o755 });
+    const path = process.env.PATH; process.env.PATH = bin + ':' + path;
+    try {
+      const r = await sanityTick({ root, ledger, federation: () => ({ hosts: [], seats: {}, path: join(root, 'federation.yaml') }) });
+      expect(r.unknown.filter(x => x.startsWith('panes'))).toEqual([]);
+      expect(r.findings.filter(f => f.kind === 'seat-ambiguous')).toEqual([]);
+    } finally { process.env.PATH = path; }
+  });
+});

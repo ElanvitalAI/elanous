@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHECKLIST-SET-KEEPS-THE-REASON": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The shipped checklist commands retain and show a shared reason for three status changes, refuse a reason alone, and roll back the whole command when a cell is missing."
+    }
+  }
+}

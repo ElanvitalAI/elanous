@@ -6,6 +6,9 @@ import { agyBackend, asideBackend, claudeBackend, codexBackend, grokBackend, run
 import { debug } from '../debug/log.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
 import type { ClaudeSubscriptionStatus } from './claude-subscription.js';
+import { useSignedInCodexAccount } from './codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 const evidence = { kind: 'doc' as const, dirRel: 'docs', glob: /^not-created\.md$/ };
 

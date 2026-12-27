@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAGE-TAKES-BOOKINGS-PART-REST-E3": {
+      "expect": "green",
+      "reason": "The delivered booking journey runs unchanged. Hundreds-per-minute same-address admission limiting is not measured.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-51248": {
+      "expect": "green",
+      "reason": "Real landing audits retain failed doors until recovery, throttle probes and hold every affected PR.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

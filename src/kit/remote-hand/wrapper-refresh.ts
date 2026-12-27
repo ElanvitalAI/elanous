@@ -1,7 +1,7 @@
 import { chmodSync, lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { remoteHandWrapper, type RemoteHandPlatform } from './index.js';
+import { liveGateDomain, remoteHandWrapper, type RemoteHandPlatform } from './index.js';
 
 type Result = { changed: boolean; reason: string };
 const skip = (reason: string): Result => ({ changed: false, reason });
@@ -26,7 +26,7 @@ function replace(path: string, text: string) {
   catch (error) { unlinkSync(tmp); throw error; }
 }
 
-export function refreshHandWrapper(path: string, opts: { platform?: RemoteHandPlatform } = {}): Result {
+export function refreshHandWrapper(path: string, opts: { platform?: RemoteHandPlatform; domain?: typeof liveGateDomain } = {}): Result {
   try {
     const dir = dirname(path);
     if (!lstatSync(dir).isDirectory() || !lstatSync(path).isFile()) return skip('not a regular wrapper');
@@ -37,7 +37,8 @@ export function refreshHandWrapper(path: string, opts: { platform?: RemoteHandPl
     if (basename(dir) === '.hq-bin' && basename(dirname(dir)) !== seat) return skip('seat mismatch');
     const platform = opts.platform ?? process.platform;
     if (platform !== 'linux' && platform !== 'darwin') return skip('unsupported platform');
-    const next = remoteHandWrapper(maker, seat, root, { platform, ...(gateDomain !== undefined ? { gateDomain } : {}) });
+    const domain = gateDomain || (opts.domain ?? liveGateDomain)();
+    const next = remoteHandWrapper(maker, seat, root, { platform, ...(domain ? { gateDomain: domain } : {}) });
     if (revision(old) === revision(next)) return skip('current');
     const sibling = join(dir, 'elanous');
     const copy = lstatSync(sibling, { throwIfNoEntry: false });

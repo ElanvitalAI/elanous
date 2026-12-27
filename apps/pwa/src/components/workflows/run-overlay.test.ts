@@ -16,13 +16,13 @@ import { QueryClient } from '@tanstack/react-query';
 import { act, create } from 'react-test-renderer';
 import { ReactFlow } from '@xyflow/react';
 import { NexusProvider } from '@/nexus/hooks/use-nexus-context';
-import type { NexusClient, RunGraphDetail } from '@/nexus/client';
+import { NexusApiError, type NexusClient, type RunGraphDetail } from '@/nexus/client';
 import type { RunStep } from '../../../../../src/self-implement/run-step-types';
 import { foldStage, type StageLine } from '../../../../../src/work-canvas/elan-stage';
 import { elanStagePolicy } from '../../../../../src/work-canvas/elan-stage-policy';
 import { workCanvasPolicy } from '../../../../../src/work-canvas/work-policy';
 import {
-  nodeBadgeText, organBadge, organBadgeText, organStageTarget, outcomeState, pickRunGraph, replayStops, runOverlay,
+  nodeBadgeText, organBadge, organBadgeText, organStageTarget, outcomeState, pickRunGraph, replayStops, runOverlay, stoppedReason,
   type OverlayNodeState, type RunOverlayLedger,
 } from './run-overlay';
 import { RunGraphView } from './RunGraphView';
@@ -33,6 +33,34 @@ const previousWindow = globals.window;
 globals.window = { addEventListener: () => undefined, removeEventListener: () => undefined };
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 afterAll(() => { if (previousWindow === undefined) delete globals.window; else globals.window = previousWindow; });
+
+test('stopped node badge explains a budget exhaustion in plain words', () => {
+  const ledger: RunOverlayLedger = { runId: 'one', graphVersion: 'v1', steps: [
+    { seq: 1, ts: 't', type: 'node-exit', node: 'build', outcome: 'budget-exceeded' },
+  ] };
+  expect(nodeBadgeText(runOverlay(ledger).nodes.build!)).toContain('The run exceeded its budget');
+});
+
+test('stopped badges explain recorded status or say no reason was recorded', () => {
+  const step: RunStep = { seq: 1, ts: 't', type: 'node-enter', node: 'build', visit: 1 };
+  const badge = (status: string) => nodeBadgeText(runOverlay({ runId: 'r', graphVersion: null, status, steps: [step] }).nodes.build!);
+  expect(badge('blocked')).toBe('⛔ blocked · No reason recorded');
+  expect(badge('failed')).toBe('✗ failed · No reason recorded');
+  expect(badge('cancelled')).toBe('✗ failed · The run was cancelled');
+  expect(badge('budget-exceeded')).toBe('✗ failed · The run exceeded its budget');
+  expect(badge('awaiting-approval')).toBe('✋ needs-human · Waiting for a person');
+  const skipped = runOverlay({ runId: 'r', graphVersion: null, steps: [{ seq: 1, ts: 't', type: 'node-skipped', node: 'build', reason: 'Condition was false' }] });
+  expect(nodeBadgeText(skipped.nodes.build!)).toBe('⤼ 건너뜀 · Condition was false');
+  const emptySkip = runOverlay({ runId: 'r', graphVersion: null, steps: [{ seq: 1, ts: 't', type: 'node-skipped', node: 'build', reason: '' }] });
+  expect(nodeBadgeText(emptySkip.nodes.build!)).toBe('⤼ 건너뜀 · No reason recorded');
+  const replay = runOverlay({ runId: 'r', graphVersion: null, status: 'blocked', steps: [step, { seq: 2, ts: 't2', type: 'node-enter', node: 'review', visit: 1 }] }, { uptoSeq: 1 });
+  expect(replay.nodes.build!.state).toBe('running');
+  const retried = runOverlay({ runId: 'r', graphVersion: null, status: 'failed', steps: [step,
+    { seq: 2, ts: 't2', type: 'node-exit', node: 'build', outcome: 'rework', reason: 'First attempt rejected' },
+    { seq: 3, ts: 't3', type: 'node-enter', node: 'build', visit: 2 },
+  ] });
+  expect(nodeBadgeText(retried.nodes.build!)).not.toContain('First attempt rejected');
+});
 
 const T = (n: number) => new Date(Date.UTC(2026, 11, 11, 15, 0, n)).toISOString();
 let seq = 0;
@@ -100,7 +128,7 @@ describe('C1 — projection only · replay · organ → stage · appended nodes'
     const ledger = { runId: 'delivery', graphVersion: null, status: 'blocked', steps };
     const { nodes } = runOverlay(ledger);
     expect(Object.values(nodes).map(b => [b.node, nodeBadgeText(b)])).toEqual([
-      ['implementation', '✓ done'], ['review', '✓ done'], ['judgment', '✓ done'], ['landing', '⛔ blocked'],
+      ['implementation', '✓ done'], ['review', '✓ done'], ['judgment', '✓ done'], ['landing', '⛔ blocked · No reason recorded'],
     ]);
     expect(runOverlay(ledger, { uptoSeq: 10 }).nodes.landing!.state).toBe('running');
   });
@@ -245,6 +273,64 @@ async function mount(props: NonNullable<Parameters<typeof RunGraphView>[0]>, ext
   return { r, done: async () => { await act(async () => r.unmount()); queries.clear(); } };
 }
 
+test('canvas selects recent runs and shows each stopped node and its reason', async () => {
+  const feed = {
+    getGraphRunFeed: async (id: string) => ({ id, runs: [
+      { runId: 'newest', status: 'blocked', startedAt: '2026-12-24', finishedAt: null, graphVersion: 'v-new' },
+      { runId: 'older', status: 'awaiting-approval', startedAt: '2026-12-23', finishedAt: null, graphVersion: 'v-new' },
+    ] }),
+    getGraphRunFeedRun: async (id: string, runId: string) => ({ id, ledger: {
+      runId, graphId: id, graphVersion: 'v-new', status: runId === 'newest' ? 'blocked' : 'awaiting-approval', startedAt: null,
+      steps: [{ seq: 1, ts: 't', type: 'node-enter', node: runId === 'newest' ? 'build' : 'approve', visit: 1 }],
+      maps: {}, organRefs: {}, eventsUnreadable: false,
+    } }),
+  };
+  const { r, done } = await mount({}, feed);
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    const picker = r.root.findByProps({ 'aria-label': '지난 런 되감기' });
+    expect(picker.findAllByType('option').map(option => option.children.join(''))).toEqual(['newest · 2026-12-24', 'older · 2026-12-23']);
+    const node = (id: string) => r.root.findByType(ReactFlow).props.nodes.find((n: { id: string }) => n.id === id);
+    expect(node('build').data.run.state).toBe('blocked');
+    expect(nodeBadgeText(node('build').data.run)).toBe('⛔ blocked · No reason recorded');
+    await act(async () => picker.props.onChange({ target: { value: '1' } }));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(node('build').data.run).toBeUndefined();
+    expect(node('approve').data.run.state).toBe('needs-human');
+    expect(nodeBadgeText(node('approve').data.run)).toBe('✋ needs-human · Waiting for a person');
+  } finally { await done(); }
+});
+
+test('a selected run with no event record says so and switching runs clears the notice', async () => {
+  const feed = {
+    getGraphRunFeed: async (id: string) => ({ id, runs: ['missing', 'unreadable', 'present'].map(runId => ({ runId, status: 'failed', startedAt: null })) }),
+    getGraphRunFeedRun: async (id: string, runId: string) => ({ id, ledger: { runId, graphId: id, graphVersion: 'v-new', status: 'failed', startedAt: null,
+      steps: [], maps: {}, organRefs: {}, eventsUnreadable: runId === 'unreadable', eventsMissing: runId === 'missing' } }),
+  };
+  const { r, done } = await mount({}, feed);
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(r.root.findByProps({ 'data-testid': 'run-record-notice' }).children.join('')).toBe('No event record is available for this run.');
+    await act(async () => r.root.findByProps({ 'aria-label': '지난 런 되감기' }).props.onChange({ target: { value: '1' } }));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(r.root.findByProps({ 'data-testid': 'run-record-notice' }).children.join('')).toBe('Could not read the event record for this run.');
+    await act(async () => r.root.findByProps({ 'aria-label': '지난 런 되감기' }).props.onChange({ target: { value: '2' } }));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(r.root.findAllByProps({ 'data-testid': 'run-record-notice' })).toHaveLength(0);
+  } finally { await done(); }
+});
+
+test('a run that has disappeared says no record, not a read failure', async () => {
+  const { r, done } = await mount({}, {
+    getGraphRunFeed: async (id: string) => ({ id, runs: [{ runId: 'gone', status: 'failed' }] }),
+    getGraphRunFeedRun: async () => { throw new NexusApiError(404, '/run-feed/gone', { error: 'not-found' }); },
+  });
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(r.root.findAll(n => n.props.role === 'alert' && n.children.includes('No record is available for this run.'))).toHaveLength(1);
+  } finally { await done(); }
+});
+
 describe('RUN-FEED — without a runs prop the canvas reads the daemon run feed', () => {
   test('list → newest run ledger → organ lines folded by foldStage → badges', async () => {
     const u1 = u1Ledger();
@@ -284,7 +370,7 @@ describe('RUN-FEED review r1 — picker survives a failed ledger · graph switch
     };
     const { r, done } = await mount({}, feed);
     await flush();
-    expect(r.root.findAll((n) => n.props.role === 'alert' && n.children.some((c) => typeof c === 'string' && c.includes('원장을 읽지 못했다')))).toHaveLength(1);
+    expect(r.root.findAll((n) => n.props.role === 'alert' && n.children.some((c) => typeof c === 'string' && c.includes('Could not load the record')))).toHaveLength(1);
     const picker = r.root.findByProps({ 'aria-label': '지난 런 되감기' });
     await act(async () => picker.props.onChange({ target: { value: '1' } }));
     await flush();
@@ -491,7 +577,7 @@ describe('named synthetic overlay seeds', () => {
       { seq: 6, ts: 't6', type: 'node-exit', node: 'failure', outcome: 'failed' },
     ] });
     expect(o.nodes.retry).toMatchObject({ state: 'rework', visits: 2, retries: 1, revisits: 1, outcome: 'rework', seq: 4 });
-    expect(nodeBadgeText(o.nodes.retry!)).toBe('↺ rework · ↺ 1 자동 재시도 · 재방문 1');
+    expect(nodeBadgeText(o.nodes.retry!)).toBe('↺ rework · Returned for another attempt · ↺ 1 자동 재시도 · 재방문 1');
     expect(o.nodes.human?.state).toBe('needs-human');
     expect(o.nodes.failure?.state).toBe('failed');
     expect(o.edges).toEqual([]);
@@ -517,4 +603,69 @@ describe('named synthetic overlay seeds', () => {
       nodes: { a: { node: 'a', state: 'running', visits: 1, retries: 0, revisits: 0, outcome: null, enteredAt: 't',
         map: null, appended: null, organ: null, skippedReason: null, seq: 1 } }, edges: [], appended: [], rerouted: [] });
   });
+});
+
+test('a weave-record union opens in the real stage without an organ fetch', async () => {
+  const asked: string[] = [];
+  const steps: RunStep[] = [{ seq: 1, ts: '2026-12-24T00:00:00.000Z', type: 'node-enter', node: 'research', visit: 1 }];
+  const feed = {
+    getGraphRunFeed: async (id: string) => ({ id, runs: [{ runId: 'union-run', status: 'done', startedAt: null, finishedAt: null, graphVersion: 'v-new' }] }),
+    getGraphRunFeedRun: async (id: string) => ({ id, ledger: { runId: 'union-run', graphId: id, graphVersion: 'v-new', status: 'done', startedAt: null,
+      steps, maps: {}, organRefs: {}, eventsUnreadable: false, stageLines: { research: [
+        { seq: 2, organ: 'union-run', gen: 1, type: 'organ.formed', title: 'Research union' },
+        { seq: 3, organ: 'union-run', gen: 1, type: 'member.joined', member: { id: 'reader-a' } },
+        { seq: 4, organ: 'union-run', gen: 1, type: 'member.joined', member: { id: 'reader-b' } },
+      ] } } }),
+    getOrganEvents: async () => { asked.push('organ'); throw new Error('unexpected organ read'); },
+    getStagePolicy: async () => ({ policy: elanStagePolicy(workCanvasPolicy()) }),
+  };
+  const { r, done } = await mount({}, feed);
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    const flow = r.root.findByType(ReactFlow);
+    const data = flow.props.nodes.find((n: { id: string }) => n.id === 'research').data;
+    expect(data.run.organ).toMatchObject({ organ: 'union-run', captain: null, elans: 2 });
+    await act(async () => { data.onOpenStage(); });
+    expect(r.root.findAll(n => n.props['data-elanous-stage-tile'] !== undefined).map(n => n.props['data-elanous-stage-tile'])).toEqual(['reader-a', 'reader-b']);
+    expect(asked).toEqual([]);
+  } finally { await done(); }
+});
+
+test('a captain fleet from the weave record opens with its captain and members', async () => {
+  const steps: RunStep[] = [{ seq: 1, ts: '2026-12-24T00:00:00.000Z', type: 'node-enter', node: 'research', visit: 1 }];
+  const feed = {
+    getGraphRunFeed: async (id: string) => ({ id, runs: [{ runId: 'fleet-run', status: 'done', startedAt: null, finishedAt: null, graphVersion: 'v-new' }] }),
+    getGraphRunFeedRun: async (id: string) => ({ id, ledger: { runId: 'fleet-run', graphId: id, graphVersion: 'v-new', status: 'done', startedAt: null,
+      steps, maps: {}, organRefs: {}, eventsUnreadable: false, stageLines: { research: [
+        { seq: 2, organ: 'fleet-run', gen: 1, type: 'organ.formed', title: 'Fleet', depts: { captain: { elan: 'captain' } } },
+        { seq: 3, organ: 'fleet-run', gen: 1, type: 'member.joined', member: { id: 'maker' } },
+        { seq: 4, organ: 'fleet-run', gen: 1, type: 'member.joined', member: { id: 'checker' } },
+      ] } } }),
+    getStagePolicy: async () => ({ policy: elanStagePolicy(workCanvasPolicy()) }),
+  };
+  const { r, done } = await mount({}, feed);
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    const data = r.root.findByType(ReactFlow).props.nodes.find((n: { id: string }) => n.id === 'research').data;
+    expect(data.run.organ).toMatchObject({ captain: 'captain', elans: 3 });
+    await act(async () => { data.onOpenStage(); });
+    const tiles = r.root.findAll(n => n.props['data-elanous-stage-tile'] !== undefined);
+    expect(tiles.map(n => n.props['data-elanous-stage-tile'])).toEqual(['captain', 'maker', 'checker']);
+    expect(tiles.filter(n => n.props['data-captain'] !== undefined).map(n => n.props['data-elanous-stage-tile'])).toEqual(['captain']);
+  } finally { await done(); }
+});
+
+test('stopped visit keeps its reason only until the next visit and replay does not see the future', () => {
+  const ledger: RunOverlayLedger = { runId: 'reason-replay', graphVersion: null, steps: [
+    { seq: 1, ts: 't', type: 'node-enter', node: 'review', visit: 1 },
+    { seq: 2, ts: 't', type: 'node-exit', node: 'review', outcome: 'failed', reason: 'Network unavailable.' },
+    { seq: 3, ts: 't', type: 'node-enter', node: 'review', visit: 2 },
+    { seq: 4, ts: 't', type: 'node-exit', node: 'review', outcome: 'blocked', reason: 'awaiting-approval' },
+  ] };
+  expect(stoppedReason(runOverlay(ledger, { uptoSeq: 1 }).nodes.review!)).toBeNull();
+  expect(stoppedReason(runOverlay(ledger, { uptoSeq: 2 }).nodes.review!)).toBe('Network unavailable.');
+  expect(stoppedReason(runOverlay(ledger, { uptoSeq: 3 }).nodes.review!)).toBeNull();
+  expect(stoppedReason(runOverlay(ledger).nodes.review!)).toBe('The run is waiting for approval.');
+  const missing = runOverlay({ ...ledger, steps: [{ seq: 1, ts: 't', type: 'node-exit', node: 'review', outcome: 'failed' }] });
+  expect(stoppedReason(missing.nodes.review!)).toBe('No reason was recorded.');
 });

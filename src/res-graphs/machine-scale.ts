@@ -1,3 +1,4 @@
+import { recordSupply, refuseFixed, supply } from './supply-value.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withFileLockSync } from '../storage/file-lock.js';
@@ -88,16 +89,19 @@ export async function scaleTick(d: SpotDeps, ports: ScalePorts, slots: StageSlot
   const occupied = new Set([...hosts, ...(world.retiredHosts ?? []), ...fleet.workers].map(h => h.host));
   const name = offer ? freeName(offer.provider, occupied) : '';
   const tags = effectiveTags(['billing:ondemand', ...(offer ? ['cloud:' + offer.provider] : []), ...d.policy.onboard.registerTags], roles, loadHostTagSchema());
-  const doors = ports.doors?.(name, roles) ?? expansionDoors(d, offer, name, roles, tags, () => ports.world().hosts);
+  const value = supply({ ...d, machineScale: ports }, fleet, demand.role, true);
+  const doors = ports.doors?.(name, roles) ?? expansionDoors({ ...d, bridge: value.bridge }, offer, name, roles, tags, () => ports.world().hosts);
   mkdirSync(dir, { recursive: true });
   let claimed = false;
   const bound = (key: string) => opsNumber('machine-lifecycle.yaml#' + key, root);
   try { await executeMachine(root, '', reason, doors, () => {
+    if (demand.gap <= 0) recordSupply(d, value, demand, 'local', 'Existing room covers the queue');
     if (demand.gap <= 0 && !existsSync(file)) return 'keep';
     try { writeFileSync(claim, facts.at, { flag: 'wx' }); }
     catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       reason.hold = 'pending';
+      recordSupply(d, value, demand, 'hold', reason.hold);
       return 'keep';
     }
     claimed = true;
@@ -123,11 +127,16 @@ export async function scaleTick(d: SpotDeps, ports: ScalePorts, slots: StageSlot
           else if (!fixedApproved(j, d.now, additional) || ![demand.role, demand.role === 'gate' ? 'test' : 'land'].includes(j!.workKind))
             denial = 'Missing current world evidence for fixed capacity';
           else if (state.at && !(d.now.getTime() - Date.parse(state.at) >= cooldown)) reason.hold = 'cooldown';
+          else if (value.deny) denial = value.deny;
           else launched = true;
         } else reason.hold = 'below threshold';
       } catch { denial = 'missing scale-out bounds'; launched = false; }
     }
+    Object.assign(reason, { ...value, tier: launched ? 'fixed' : 'hold' });
+    if (denial && denial === value.deny && denial !== state.denial) refuseFixed(d, denial);
     if (denial) reason.hold = denial;
+    if (demand.gap > 0) recordSupply(d, value, demand, launched ? 'fixed' : 'hold',
+      launched ? 'Unmet demand during HEAL restoration' : reason.hold, name);
     if (denial && denial !== state.denial) doors.escalate(denial);
     if (launched || denial !== state.denial) {
       writeFileSync(file + '.tmp', JSON.stringify({ at: launched ? facts.at : state.at, denial }));

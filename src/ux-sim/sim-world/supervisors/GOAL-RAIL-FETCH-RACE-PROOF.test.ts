@@ -3,9 +3,9 @@ import { expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 
-const rail = parse(readFileSync(join(import.meta.dir, '../../../../graphs/ops/rail.yaml'), 'utf8')) as { nodes: { node_id: string; input: { run: string; timeout_ms: number } }[] };
+const rail = readGraphFile(join(import.meta.dir, '../../../../graphs/ops/rail.yaml')) as { nodes: { node_id: string; input: { run: string; timeout_ms: number } }[] };
 const fetchNode = rail.nodes.find(n => n.node_id === 'fetch')!;
 
 function run(refusals: number) {

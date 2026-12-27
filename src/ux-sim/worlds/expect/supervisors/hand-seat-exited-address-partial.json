@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-SEAT-EXITED-ADDRESS-PARTIAL": {
+      "expect": "green",
+      "reason": "Partial proof: exited hand address does not hide a live remote holder; duplicate closure remains outstanding.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

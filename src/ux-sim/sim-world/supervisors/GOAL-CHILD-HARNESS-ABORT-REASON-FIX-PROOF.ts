@@ -28,6 +28,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(scene =>
   id: scene.id, title: `Real provider without a PR: ${scene.reason}`,
   async run(ctx) {
     try {
+      // These process-lifecycle cases are outside this abort-classification scene:
+      // proc-lifecycle/setsid: n/a - stated
+      // proc-lifecycle/double-fork: n/a - stated
+      // proc-lifecycle/sync-busy: n/a - stated
+      // proc-lifecycle/reaper: n/a - stated
+      // proc-lifecycle/windows: n/a - stated
+      // proc-lifecycle/inherited-fd: n/a - stated
+      ctx.recorder.event('child.abort.scope', { processLifecycle: {
+        setsid: 'n/a - stated', 'double-fork': 'n/a - stated', 'sync-busy': 'n/a - stated',
+        reaper: 'n/a - stated', windows: 'n/a - stated', 'inherited-fd': 'n/a - stated',
+      } });
       const cwd = join(ctx.universeRoot, 'checkout');
       mkdirSync(cwd, { recursive: true });
       const git = (...args: string[]) => execFileSync('git', args, { cwd, env: process.env });

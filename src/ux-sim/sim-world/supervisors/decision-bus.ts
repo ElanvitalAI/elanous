@@ -7,7 +7,8 @@
 // default org) · the msg ledger card. Nothing is faked. Five seeds, both engines. Expectations are independent literals (rule 11).
 //   DECISION-BUS-TWO-SOURCES  ledger 2 ⊕ doc rows 3 → HQ pointers 5 · rerun → 0 new · OP digest carries all 5 · not acked
 //                             for 25 h → OP card 1 · rerun → still 1 · ack → a later sweep cards nothing
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { DecisionLedger } from '../../../decisions/decision-ledger.js';
@@ -28,7 +29,7 @@ const ID = ['-c', 'user.name=sim', '-c', 'user.email=sim@elanous.local', '-c', '
 const versions = () => ({ released: '0.3.39', dev: '0.3.40-dev.0', codename: null });
 /** The real trigger node input (one place for every number). */
 const nodeInput = (): Record<string, unknown> => {
-  const g = parse(readFileSync(join(REPO, 'graphs', 'triggers', 'decision-bus.yaml'), 'utf8')) as { nodes: Array<{ input?: Record<string, unknown> }> };
+  const g = readGraphFile(join(REPO, 'graphs', 'triggers', 'decision-bus.yaml')) as { nodes: Array<{ input?: Record<string, unknown> }> };
   return g.nodes.find((n) => n.input)!.input!; // the one node with an input = the sweep
 };
 

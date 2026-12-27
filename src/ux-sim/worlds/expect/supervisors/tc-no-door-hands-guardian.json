@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-NO-DOOR-HANDS-GUARDIAN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "TC orders GUARDIAN on stage hands via its guarded guardian-hands-supply door, GUARDIAN pulls it through the real sub-rx hook (claim-for idle hands and capacity-request entry in guardian ledger), failures never read as success, and TC verifies stage_throughput:hands improves."
+    }
+  }
+}

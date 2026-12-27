@@ -25,6 +25,20 @@ type UnitCandidate = (ResolvedGraphUnit & { readonly priority: 'standalone' | 'c
 type UnitIndex = Map<string, UnitCandidate[]>;
 type IndexCache = Map<string, UnitIndex>;
 
+type ParsedUnitFile = { source: string; result: GraphParseResult };
+type IndexedDirectory = { files: Map<string, string>; index: UnitIndex };
+const parsedUnitFileCache = new Map<string, ParsedUnitFile>();
+const indexedDirectoryCache = new Map<string, IndexedDirectory>();
+
+function parseUnitFile(path: string, source: string): GraphParseResult {
+  const cached = parsedUnitFileCache.get(path);
+  if (cached?.source === source) return cached.result;
+  const result = parseGraphTemplateYaml(source, path);
+  if (parsedUnitFileCache.size >= 2000) parsedUnitFileCache.clear();
+  parsedUnitFileCache.set(path, { source, result });
+  return result;
+}
+
 function looseTopLevelScalar(source: string, key: string): unknown {
   const match = source.match(new RegExp(`^${key}:\\s*(.*?)\\s*(?:#.*)?$`, 'm'));
   if (!match) return undefined;
@@ -32,15 +46,32 @@ function looseTopLevelScalar(source: string, key: string): unknown {
   catch { return match[1]?.trim(); }
 }
 
+/** A runner snapshot (`<run>.json.graph`) holds a copy of a graph that already ran. It is not a unit root: indexing it
+ *  would let that copy win over the shipped unit beside the caller (a Play resume keeps parent and child snapshots in one state dir). */
+function isRunSnapshotDir(name: string): boolean {
+  return name.endsWith('.json.graph');
+}
+
 function indexUnits(dir: string): UnitIndex {
   const byId: UnitIndex = new Map();
   const yamlFiles = (root: string): string[] => readdirSync(root, { withFileTypes: true }).flatMap(entry => {
     const path = join(root, entry.name);
-    if (entry.isDirectory()) return yamlFiles(path);
+    // Neither run state nor its graph snapshots are unit definitions for callers.
+    if (entry.isDirectory()) return entry.name === 'graph-runs' || isRunSnapshotDir(entry.name) ? [] : yamlFiles(path);
     return entry.isFile() && /\.ya?ml$/.test(entry.name) && entry.name !== 'recipes.yaml' && entry.name !== 'recipes.yml' ? [path] : [];
   });
-  for (const path of yamlFiles(dir)) {
+  const paths = yamlFiles(dir);
+  const sources = new Map<string, string>();
+  const cachedDirectory = indexedDirectoryCache.get(dir);
+  let unchanged = cachedDirectory?.files.size === paths.length;
+  for (const path of paths) {
     const source = readFileSync(path, 'utf8');
+    sources.set(path, source);
+    if (cachedDirectory?.files.get(path) !== source) unchanged = false;
+  }
+  if (unchanged && cachedDirectory) return cachedDirectory.index;
+  for (const path of paths) {
+    const source = sources.get(path)!;
     let header: unknown;
     try {
       header = parseYaml(source);
@@ -96,9 +127,10 @@ function indexUnits(dir: string): UnitIndex {
         }
       }
     }
+    if (!profileError && !Object.hasOwn(document, 'unit') && !dedicated && !hasUnitProfile) continue;
     const parsed: GraphParseResult = profileError
       ? { errors: [{ path, message: profileError }], warnings: [] }
-      : parseGraphTemplateYaml(candidateSource, path);
+      : parseUnitFile(path, candidateSource);
     if (parsed.errors.length) {
       if (!Object.hasOwn(document, 'unit') && !dedicated && !hasUnitProfile) continue;
       const candidates = byId.get(id) ?? [];
@@ -118,6 +150,7 @@ function indexUnits(dir: string): UnitIndex {
       priority, hash: createHash('sha256').update(candidateSource).digest('hex') });
     byId.set(id, candidates);
   }
+  indexedDirectoryCache.set(dir, { files: sources, index: byId });
   return byId;
 }
 

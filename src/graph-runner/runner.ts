@@ -8,7 +8,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawnSync } from 'node:child_process';
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { insideRun, originAround, shippedGraphFile, type RunOrigin } from './shipped-graph.js';
+import { openHandler, openPart } from './open-part-list.js';
+import { savedByOwner } from './owner-saves.js';
+import { ClosedPartError, inOurGraphs, ourPart } from './open-parts.js';
+import { insideRun, originAround, releaseCheckoutFile, shippedGraphFile, shippedPluginsDir, shippedText, type RunOrigin } from './shipped-graph.js';
 import { fileURLToPath } from 'node:url';
 import { hostname, tmpdir } from 'node:os';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -104,7 +107,7 @@ import { executeBashNode } from '../workflow-runtime/nodes/bash.js';
 import { executeClassifyNode } from '../workflow-runtime/nodes/classify.js';
 import { executeDecisionNodeStep, decisionNodeContext } from './decision-node.js';
 import { getNodeKind } from '../graph-kinds/registry.js';
-import { shippedNodeKindCatalog } from '../graph-kinds/catalog.js';
+import { shippedNodeKindGroups } from '../graph-kinds/catalog.js';
 import { executeGraphToolNode } from './tool-node.js';
 import {
   computeEffectiveAllowedPacks,
@@ -118,7 +121,7 @@ import {
 import { classifyJsonOutput } from './classify-json-output.js';
 import { handMark } from './hand-mark.js';
 import { requireInProcessHandler, type EffectRecovery, type InProcessHandlerRegistry, type InProcessHandlerResult } from './in-process-registry.js';
-import { capabilityNameFromRecipe, dispatchGraphCapability, dispatchGraphContract, graphContractValueMatches } from './capabilities.js';
+import { askBeforeOrder, capabilityNameFromRecipe, dispatchGraphCapability, dispatchGraphContract, graphContractValueMatches } from './capabilities.js';
 import { prepareGraphPreconditions } from './graph-precondition.js';
 import { CAP_REQUIREMENT, capChangeAllowed, capRefusalReason, graphRunCap, nodeEffectiveCap } from './cap-inherit.js';
 import { assertLoopRelationsRegistered } from './loop-relations.js';
@@ -148,6 +151,7 @@ import { s2CatalogSnapshotDigest, S2_GRAPH_IDENTITY } from './app-build/s2-decla
 import { lowerGraphV2, type LowerGraphV2Result } from '../graph-v2/lower.js';
 import { bindGraphV2NodeInput, bindGraphV2StoreWriteInput } from '../graph-v2/input-bindings.js';
 import { executeGraphV2DataObserve, graphV2DataObserveMode } from '../graph-v2/data-observe.js';
+import { lintWeaveHumanDoors } from '../graph-v2/schema.js';
 import { enforceCiteInvariant } from './cite-invariant.js';
 import { emitReleaseStageTransition, postReleaseStageMail, type ReleaseStageState } from '../release-loop/stage-mail.js';
 import { applyReleaseOpCommand, emptyReleaseOpState, parseReleaseOpBufferedEvent, parseReleaseOpCommand, recordReleaseOpEvent, shadowReleaseOpDecision, type ReleaseOpEvent, type ReleaseOpState } from '../release-loop/op-channel.js';
@@ -901,8 +905,17 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
   const origin: RunOrigin = {}, outer = originAround();
   return insideRun(origin, () => runGraphInside(path, options, origin, outer));
 }
+// Only the Play implementation receives this runner. It constructs the isolated state and all
+// boundary stand-ins itself; neither graph data nor GraphRunOptions can request this path.
+export async function runWeavePlay(input: import('../graph-v2/play/play.js').PlayWeaveInput): Promise<import('../graph-v2/play/play.js').PlayWeaveOutcome> {
+  const { playWeaveWithRunner } = await import('../graph-v2/play/play.js');
+  return playWeaveWithRunner(input, (path, options) => {
+    const origin: RunOrigin = {}, outer = originAround();
+    return insideRun(origin, () => runGraphInside(path, options, origin, outer, true));
+  });
+}
 /** `origin` is filled as soon as the text is read; every run this one starts, and every handler it calls, stands inside it. */
-async function runGraphInside(path: string, options: GraphRunOptions & { shellDeps?: ProcessTreeDeps }, origin: RunOrigin, outer: RunOrigin | undefined): Promise<GraphRunState> {
+async function runGraphInside(path: string, options: GraphRunOptions & { shellDeps?: ProcessTreeDeps }, origin: RunOrigin, outer: RunOrigin | undefined, play = false): Promise<GraphRunState> {
   let lifecycleObserverQueue = Promise.resolve();
   const scopedContext = options.deps?.growthScope ?? graphGrowthScope.getStore();
   const envGrowthScope = process.env[GRAPH_GROWTH_SCOPE_ENV];
@@ -946,7 +959,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     ? undefined : options.graphSource ?? readFileSync(path, 'utf8');
   const currentHeader: unknown = options.resumeRunId && !options.resumeGraphId && !matchingRuns.length ? parseYaml(currentSource!) : undefined;
   const resumeGraphId = options.resumeGraphId ?? matchingRuns[0]?.graphId ?? (currentHeader && typeof currentHeader === 'object' && !Array.isArray(currentHeader)
-    ? (currentHeader as Record<string, unknown>).graph_id : undefined);
+    ? (currentHeader as { graph_id?: unknown }).graph_id ?? (currentHeader as { graph?: { id?: unknown } | null }).graph?.id : undefined);
   const saved = options.resumeRunId && typeof resumeGraphId === 'string'
     ? readGraphRun(safeSegment(resumeGraphId), safeSegment(options.resumeRunId), root) : undefined;
   if (saved?.preconditionBarrier?.effectStatus === 'unknown')
@@ -981,16 +994,43 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
   /** The commands beside the shipped graph: a graph of ours that calls commands runs with these and no others. */
   let shippedCommands: string | undefined;
   const shippedGraph = shippedGraphFile(path, source);
+  // The release program resumes the graph of the tree it cut, which this package does not ship. Its own option says where and for which
+  // commit; the file, the text and git in that checkout must all agree, or the graph is read like any text from outside.
+  const releaseFile = (file: string, text: string): string | undefined => options.releaseCheckout ? releaseCheckoutFile(file, text, options.releaseCheckout) : undefined;
+  const checkoutGraph = shippedGraph !== undefined ? undefined : releaseFile(path, source);
+  const calledAs = outer?.part?.path === path ? outer.part : undefined;
   // Our own graph called by another graph is not our run: what the caller must not do, it must not get done through us. A branch has a text the runner made.
   const foreignCaller = outer?.ours === false || saved?.foreignCaller === true;
-  origin.ours = !foreignCaller && (shippedGraph !== undefined || (options.branchParentOutputs !== undefined && outer?.ours === true));
+  const fanout = releaseFanoutInput && shippedGraphFile(join(dirname(resolve(path)), 'release-loop-fanout.yaml'), source) !== undefined;
+  // A part cut or shaped by the runner out of our own file is still our text.
+  const ourText = shippedGraph !== undefined || checkoutGraph !== undefined || fanout || (calledAs?.ours === true && calledAs.source === source);
+  const branchOf = options.branchParentOutputs !== undefined ? outer : undefined;
+  // Only a branch of the same file inherits: a part or a graph that a handler starts is looked at by its own text.
+  const trustedGraph = shippedGraph ?? checkoutGraph ?? (branchOf?.shipped?.path === resolve(path) ? branchOf.shipped.file : undefined);
+  if (trustedGraph) origin.shipped = { path: resolve(path), file: trustedGraph };
+  origin.ours = !foreignCaller && (ourText || branchOf?.ours === true);
+  // Check the authored source once at launch. A resumed snapshot belongs to a run that already started; changing the installed policy must not
+  // interrupt it. A graph we ship, byte for byte, is held by the repository check instead (scripts/ratchets/shipped-weaves-human-door.test.ts):
+  // its preview goes out before the person is asked, and the ask before the publish stays in it. A part of ours called by a graph of a member is not let off. A branch was looked at with its whole graph.
+  if (!play && !options.resumeRunId && !origin.ours && !branchOf) {
+    const unasked = lintWeaveHumanDoors(source);
+    if (unasked.length > 0 && (foreignCaller || !shippedText(source, shippedPluginsDir())))
+      throw new Error(`This step needs a person's approval on every path: ${unasked.map(issue => issue.path.replace(/^nodes\./u, '')).join(', ')}`);
+  }
+  // Which parts it may call goes with the call, not with the text: our part called by a graph that is not ours calls no more than that graph may.
+  const savedCalls = graphMode === 'snapshot' ? saved?.callsParts ?? (saved?.foreignCaller && saved.parentRunId ? 'listed' : undefined) : undefined;
+  origin.free = calledAs ? outer!.free === true && (ourText || calledAs.source === source && calledAs.ours)
+    : savedCalls !== undefined ? savedCalls === 'any' : ourText || options.madeByUs === true || branchOf?.free === true;
+  origin.owner = calledAs ? outer!.owner === true && calledAs.ours
+    : savedCalls !== undefined ? savedCalls === 'owner' : !foreignCaller && (options.madeByOwner === true || branchOf?.owner === true || (!origin.free && savedByOwner(path, source)));
+  origin.text = ourText || origin.free || branchOf?.text === true || (calledAs?.frame === true && calledAs.source === source);
   if (document.apiVersion === 'elanous.dev/graph/v2') {
-    const lowered = lowerGraphV2(source, { label: path, trustedRecipes: !!shippedGraph, warnUnknownWords: !shippedGraph });
-    if (shippedGraph && lowered.template?.nodes.some((node) => node.recipe.startsWith('cmd:'))) shippedCommands = join(dirname(shippedGraph), 'recipes.yaml');
+    const lowered = lowerGraphV2(source, { label: path, trustedRecipes: !!trustedGraph, warnUnknownWords: !trustedGraph });
+    if (trustedGraph && lowered.template?.nodes.some((node) => node.recipe.startsWith('cmd:'))) shippedCommands = join(dirname(trustedGraph), 'recipes.yaml');
     graphWarnings = lowered.warnings;
     if (!lowered.template || lowered.errors.length) throw new Error(lowered.errors.map((e) => `${e.path}: ${e.message}`).join('\n'));
     // Only our own graphs carry gates; ignoring the declaration would run a guarded graph without its guard.
-    if (document.gates !== undefined && !shippedGraph) throw new Error(`invalid graph: ${path}: gates is a v1 declaration`);
+    if (document.gates !== undefined && !trustedGraph) throw new Error(`invalid graph: ${path}: gates is a v1 declaration`);
     graph = lowered.template;
     graphExtensionLedger = lowered.ledgerExtensions;
   } else {
@@ -1019,7 +1059,23 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
   if (graphExtensionLedger) graphExtensionLedger = { ...graphExtensionLedger, graphHash: graphVersionHash(graph) };
   const loopBudget = graphLoopBudget(graph);
   const unitResolver = createGraphUnitResolver();
-  const units = validateUnitCallsWithResolver(graph, path, options.unitContext?.ancestors ?? [], undefined, unitResolver);
+  const closed = (what: string): never => {
+    debug.log('graph.unit', 'closed-part', { graphId: graph.graphId, path: resolve(path), what }, { level: 'warn' });
+    throw new ClosedPartError();
+  };
+  // The one door for every way in (a plugin, `eln`, a schedule, Play, a run that goes on): nothing of the graph has run yet, and every
+  // part is looked at down to the last one. The run of a part comes through here again.
+  if (!origin.free && (calledAs || savedCalls !== undefined) && inOurGraphs(path) && !openPart(graph.graphId, origin.owner)) closed(graph.graphId);
+  const handlerOf = (recipe: string, nodeId: string) => {
+    const own = options.deps?.inProcessHandlers;
+    const handler = requireInProcessHandler(recipe, nodeId, own);
+    if (!origin.text && recipe.startsWith('handler:') && !(own && Object.hasOwn(own, recipe.slice('handler:'.length))) && !openHandler(recipe)) closed(recipe);
+    return handler;
+  };
+  const callPart = (unit: ResolvedUnit, ask: GraphRunOptions): Promise<GraphRunState> => insideRun({ ...origin,
+    part: { path: unit.path, source: unit.source, ours: ourPart(unit), frame: 'organ' in unit || 'elan' in unit } }, () => runGraph(unit.path, ask));
+  const units = validateUnitCallsWithResolver(graph, path, options.unitContext?.ancestors ?? [], undefined, unitResolver,
+    origin.free ? undefined : unit => { if (ourPart(unit) && !openPart(unit.template.graphId, origin.owner)) closed(unit.template.graphId); });
   const unitPins: NonNullable<GraphRunState['unitPins']> = Object.fromEntries([...units].map(([node, unit]) => [node, {
     unit: unit.template.graphId, version: unit.template.version, path: unit.path, hash: unit.hash,
     ...(unit.shapeHash === undefined ? {} : { shapeHash: unit.shapeHash }),
@@ -1161,7 +1217,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     throw new Error(`harness loop template ${graph.graphId} runs through the self-implement harness — graph run only plans it with --dry-run`);
   }
   const harnessLoopRoute = harnessLoopTemplate ? planHarnessLoopRoute(graph, (nodeId) => units.get(nodeId)?.template.unit?.exits[0]) : undefined;
-  const fileManifest = loadGraphManifestForFile(graphFile, graph.graphId, graphMode === 'snapshot' ? source : undefined);
+  const fileManifest = loadGraphManifestForFile(graphFile, graph.graphId, graphMode === 'snapshot' ? source : undefined, checkoutGraph !== undefined && checkoutGraph === graphFile);
   // An internally generated fan-out branch executes only its slice of the parent
   // graph. Retain all authority limits and drop approval declarations for absent nodes.
   const graphManifest = fileManifest && options.runId && fanOutDailyBudgetExemptRunIds.has(options.runId)
@@ -1175,7 +1231,9 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
   const recipeSource = harnessLoopTemplate || ((declaredRecipeFree || document.apiVersion === 'elanous.dev/graph/v2') && !existsSync(recipePath))
     ? '{}\n' : readFileSync(recipePath, 'utf8');
   // A link to our graph from another folder, or a changed copy of a saved run, would bring commands of its own.
-  if (shippedCommands && recipeSource !== readFileSync(shippedCommands, 'utf8'))
+  if (shippedCommands && (recipeSource !== readFileSync(shippedCommands, 'utf8')
+    // in a release checkout the commands are held to the release commit like the graph that calls them
+    || (trustedGraph === checkoutGraph && releaseFile(shippedCommands, recipeSource) === undefined)))
     throw new Error(`${path}: command recipes are only allowed in verified shipped graphs, with the recipes.yaml beside the graph`);
   if (graphMode === 'snapshot' && saved?.graphSnapshot &&
     (createHash('sha256').update(source).digest('hex') !== saved.graphSnapshot.graphSha ||
@@ -1202,7 +1260,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     }
     if (node.recipe === 'none') continue;
     if (node.recipe.startsWith('handler:')) {
-      requireInProcessHandler(node.recipe, node.nodeId, options.deps?.inProcessHandlers);
+      handlerOf(node.recipe, node.nodeId);
       continue;
     }
     const resolved = resolveNodeRecipe(node, recipes, catalogRoles, graphManifest);
@@ -1581,7 +1639,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
         try {
           requiredContractForNode(node);
           if (graphManifest) assertGraphManifestRecipeAllowed(graphManifest, node.recipe, recipeIds, node.requires, node);
-          const inProcessHandler = requireInProcessHandler(node.recipe, node.nodeId, options.deps?.inProcessHandlers);
+          const inProcessHandler = handlerOf(node.recipe, node.nodeId);
           const resolved = resolveNodeRecipe(node, recipes, catalogRoles, graphManifest);
           if (!inProcessHandler && node.kind !== 'gate' && node.kind !== 'subgraph' && node.recipe !== 'none' &&
               !resolved.command && !resolved.prompt && !resolved.approval)
@@ -1815,6 +1873,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     }
   }
   if (foreignCaller) state.foreignCaller = true;   // it stays so when this run is resumed alone
+  state.callsParts = origin.free ? 'any' : origin.owner ? 'owner' : 'listed';
   if (options.unitContext) {
     if (state.parentRunId !== undefined && state.parentRunId !== options.unitContext.parentRunId) throw new Error('unit parent run changed');
     state.parentRunId = options.unitContext.parentRunId;
@@ -2188,17 +2247,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
   if (s2BudgetAbsent) s2Log('s2-correction-budget-absent', { graphId, runId,
     phase: options.resumeRunId ? 'resume' : 'start', maxCorrections: 0, expectedRefusal: 'TRUSTED_BUDGET_MISSING' });
   const nodeKinds = new Map(graph.nodes.map(node => [node.nodeId, node.kind]));
-  const kindCatalog = (() => {
-    try {
-      const { catalog } = shippedNodeKindCatalog();
-      if (!catalog) return null;
-      const groups = new Map<string, string>();
-      for (const row of catalog.kinds) {
-        if (row.source !== 'pattern') groups.set(row.kind, row.group);
-      }
-      return { path: catalog.path, groups };
-    } catch { return null; }
-  })();
+  const kindCatalog = shippedNodeKindGroups();
   const persist = () => {
     const counts = { llm: 0, code: 0, decision: 0, verify: 0, human: 0 };
     const groups = { llm: 0, code: 0, decision: 0, verify: 0, human: 0 };
@@ -3110,6 +3159,10 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     }
     const approval = resolved.approval ? { approval: approvalMessage(resolved.approval.approval, state.input, isReleaseLoop) +
       (memoryApprovalItemId ? `\nMemory item ${memoryApprovalItemId}: ${memoryApprovalText}` : '') } : undefined;
+    // A step that spends a person's money waits at the step itself, on every visit and in every graph, however the run was started.
+    // It is not left to the author of the graph: a graph without a question would order at once.
+    const orderAsk = approval || state.dryRun || resumingCompleted ? undefined : askBeforeOrder(requiredContractForNode(node), options.deps?.capabilityProviders);
+    const question = approval ?? (orderAsk === undefined ? undefined : { approval: orderAsk });
     // Reversible only when the recipe says `irreversible: false` for the very node the author wrote. A node added or changed
     // while running (growth, append, variant, adjustment) borrows that recipe for something else. The grade is pinned with the
     // pause it was shown for.
@@ -3117,20 +3170,20 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
       // What runs after a child graph is written in its parent, so a child's approval is never known to be safe.
       ? options.unitContext ? { nodeId: node.nodeId, kind: 'child-run' } : gradeReachable(loadApprovalGradePolicy(), node.nodeId, graph.nodes, graph.edges, repositoryGraphFile(path),
         candidate => {
-          if (candidate.recipe.startsWith('handler:')) requireInProcessHandler(candidate.recipe, candidate.nodeId, options.deps?.inProcessHandlers);
+          if (candidate.recipe.startsWith('handler:')) handlerOf(candidate.recipe, candidate.nodeId);
           if (candidate.kind === 'capability') requiredContractForNode(candidate);
           return resolveNodeRecipe(candidate, recipes, catalogRoles, graphManifest);
         }, candidate => authoredNodes.get(candidate.nodeId) === JSON.stringify(candidate)) : undefined;
     if (gradeRefusal) debug.log('graph.approval', 'grade-refused', { graphId, nodeId: gradeRefusal.nodeId, kind: gradeRefusal.kind });
     const approvalGrade = resolved.approval?.irreversible === false && !gradeRefusal
       && authoredNodes.get(node.nodeId) === JSON.stringify(node) ? { irreversible: false as const } : {};
-    if (resumingPending && (!approval || approval.approval !== state.pending?.message)) {
+    if (resumingPending && (!question || question.approval !== state.pending?.message)) {
       throw new Error(`pending approval no longer matches graph: ${current}`);
     }
     // Graphs may opt into previewing the approval boundary in dry runs.
-    if (approval && (!state.dryRun || document.dry_run_await_approval === true) && !state.pending?.decision) {
+    if (question && (!state.dryRun || document.dry_run_await_approval === true) && !state.pending?.decision) {
       if (!state.pending) {
-        state.pending = { nodeId: current, message: approval.approval, since: new Date().toISOString(),
+        state.pending = { nodeId: current, message: question.approval, since: new Date().toISOString(),
           inputSha256: stableSha256(state.input), ...(memoryApprovalItemId ? { memoryItemId: memoryApprovalItemId } : {}), ...(portSourceNode && memoryApprovalTarget ? { memoryTarget: memoryApprovalTarget } : {}), ...pendingHitlChoices(node), ...approvalGrade };
         state.approvalSourceHash = approvalSourceHash;
       }
@@ -3147,6 +3200,12 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
       persist();
       await emitVisitLifecycle('leave', current, visit, { reason: 'awaiting-approval' });
       break;
+    }
+    // The answer is taken off the run before the order, so that a run that stops during the order can go on; the answer stays in its own file.
+    const orderAnswer = orderAsk === undefined ? undefined : state.pending;
+    if (orderAnswer) {
+      delete state.pending;
+      delete state.approvalSourceHash;
     }
     state.status = 'running';
     const startedAt = performance.now();
@@ -3194,7 +3253,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     const branchDiagnostics = joinedFanout ? fanOutFailureDiagnostics(joinedFanout) : [];
     const warningBranches = joinedFanout
       ? graph.edges.find((edge) => edge.from === joinedFanout.from)?.warningBranches ?? [] : [];
-    let ok: boolean = operatorNoGo ? false : approval && !state.dryRun ? state.pending?.decision === 'approved' : joinedFanout
+    let ok: boolean = operatorNoGo || orderAnswer?.decision === 'rejected' ? false : approval && !state.dryRun ? state.pending?.decision === 'approved' : joinedFanout
       ? Object.entries(joinedFanout.branches).every(([branchId, branch]) => branch.status === 'done' ||
         (signedPwaFanOut && joinedFanout.from === KNOWN_ISSUE_ROUTE.passed && branchId === 'pwa' && branch.waiver?.verdict === 'waived') ||
         warningBranches.includes(branchId)) : true;
@@ -3208,6 +3267,11 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
       exit = 1;
       error = releaseOpState.phaseDecisions[current]!.reason;
       output = JSON.stringify({ outcome: 'fail', decidedBy: 'OP', reason: error });
+    }
+    const orderRefused = orderAnswer?.decision === 'rejected';
+    if (orderRefused) {
+      error = `Not ordered: a person said no${orderAnswer.decidedBy ? ` (${orderAnswer.decidedBy})` : ''}`;
+      output = JSON.stringify({ outcome: 'rejected', graphId, runId, nodeId: current, decidedAt: orderAnswer.decidedAt ?? null, error });
     }
     if (joinedFanout) {
       const mapJoinInput = node.input && typeof node.input === 'object' && !Array.isArray(node.input)
@@ -3262,7 +3326,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     }
     const requiredContract = requiredContractForNode(node);
     const capabilityName = node.kind === 'capability' && !requiredContract ? capabilityNameFromRecipe(node.recipe) : undefined;
-    const inProcessHandler = capabilityName || requiredContract ? undefined : requireInProcessHandler(node.recipe, current, options.deps?.inProcessHandlers);
+    const inProcessHandler = capabilityName || requiredContract ? undefined : handlerOf(node.recipe, current);
     const memoryAction = node.kind === 'memory' ? node.memory?.action : undefined;
     const dataObserveAction = graph.v2 && node.kind === 'observe' && node.recipe === 'none'
       && !graph.terminalNodes.includes(current) ? graphV2DataObserveMode(node.input) : undefined;
@@ -3335,7 +3399,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
         log('graph.precondition.blocked', { graphId, runId, ...data });
       } catch { /* display failure cannot weaken the saved barrier */ }
     };
-    if ((inProcessHandler || capabilityName || requiredContract || memoryAction || dataObserveAction || toolNodeEntry) && !kgsPackReadFailed && !operatorNoGo && !waiving && !state.dryRun && !resumingCompleted) {
+    if ((inProcessHandler || capabilityName || requiredContract || memoryAction || dataObserveAction || toolNodeEntry) && !kgsPackReadFailed && !operatorNoGo && !orderRefused && !waiving && !state.dryRun && !resumingCompleted) {
       const eventNodeId = node.nodeId;
       const outputs: Record<string, unknown> = Object.assign(Object.create(null), options.branchParentOutputs ?? {});
       for (const previous of state.nodes) outputs[previous.nodeId] = lastJsonObject(previous.output) ?? previous.output ?? null;
@@ -4072,7 +4136,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
               childInputs.mapCount = req.totalItems;
               childInputs.parentRunId = runId;
               // Separate child run: no nested parent ancestors in unitContext (immune to false cycle rejection).
-              const child = existingChild ?? await runGraph(unit.path, {
+              const child = existingChild ?? await callPart(unit, {
                 runId: childRunId,
                 input: childInputs,
                 dryRun: false,
@@ -4267,7 +4331,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
         if (existingChild) debug.log('graph.launch', 'deduped', { graphId: unit.template.graphId, runId: childRunId, parentRunId: runId,
           nodeId: current, status: existingChild.status });
         const recoverChild = existingChild?.status === 'running' && existingChild.currentNode?.effectRecovery;
-        const child = existingChild && !recoverChild ? existingChild : await runGraph(unit.path, {
+        const child = existingChild && !recoverChild ? existingChild : await callPart(unit, {
           ...(recoverChild ? { resumeRunId: childRunId, resumeGraphId: unit.template.graphId }
             : { runId: childRunId, input: inputs, dryRun: false }),
           ...(unit.source === undefined ? {} : { graphSource: unit.source }),
@@ -4605,7 +4669,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
         message: failureMessage,
         stage: kgsPackReadFailed ? 'pack-binding' : units.has(current) ? 'unit-invocation' : command ? 'command-execution' : prompt ? 'prompt-execution' : 'node-execution',
       };
-      const hasOutput = waiving || harnessLoopRoute || units.has(current) || handlerExecuted || kgsPackReadFailed || !!joinedFanout ||
+      const hasOutput = orderRefused || waiving || harnessLoopRoute || units.has(current) || handlerExecuted || kgsPackReadFailed || !!joinedFanout ||
         ((command || prompt || approval || node.kind === 'classify' || (node.kind === 'decision' && node.decision)) && (!state.dryRun || !!command?.dry_run_command));
       const storedOutput = hasOutput ? output : undefined;
       const rawReceiptCommit = RELEASE_RECEIPT_COMMIT_NODE_IDS.includes(current)
@@ -4619,6 +4683,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
         ...(failure ? { reason: failure.message, failure } : {}), ...(commandFailureReason && !failure ? { reason: commandFailureReason } : {}),
         ...(waiving ? { waiver: { reason: options.releaseWaiver!.reason, at: nodeEndedAt, ...(options.releaseWaiver!.approvedBy === undefined ? {} : { approvedBy: options.releaseWaiver!.approvedBy }), ...(options.releaseWaiver!.ownerWaived ? { ownerWaived: true } : {}), ...(options.releaseWaiver!.introducedIds === undefined ? {} : { introducedIds: options.releaseWaiver!.introducedIds }), ...(options.releaseWaiver!.unmeasured === undefined ? {} : { unmeasured: options.releaseWaiver!.unmeasured }), ...(options.releaseWaiver!.carriedSweep === undefined ? {} : { carriedSweep: options.releaseWaiver!.carriedSweep }), original: { exit: waivedRecord!.exit, ...(waivedRecord!.output === undefined ? {} : { output: waivedRecord!.output }), ...(waivedRecord!.error === undefined ? {} : { error: waivedRecord!.error }) } } } : {}),
         ...(approval && state.pending ? { ...(state.pending.decidedBy === undefined ? {} : { decidedBy: state.pending.decidedBy }), decidedAt: state.pending.decidedAt } : {}),
+        ...(orderAnswer ? { ...(orderAnswer.decidedBy === undefined ? {} : { decidedBy: orderAnswer.decidedBy }), decidedAt: orderAnswer.decidedAt } : {}),
         ...(nodePackBindingReceipt ? { packBinding: nodePackBindingReceipt } : {}),
         startedAt: nodeStartedAt, endedAt: nodeEndedAt, seconds });
     }
@@ -5525,6 +5590,7 @@ export function forkGraphRun(graphId: string, runId: string, forkRunId: string, 
   if (typeof sourceCommit !== 'string' || !/^[0-9a-f]{40}$/i.test(sourceCommit)) throw new Error('fork source run has no full source commit');
   if (!options.isAncestor(sourceCommit, targetCommit)) throw new Error(`fork commit is outside source lineage: ${sourceCommit} -> ${targetCommit}`);
   const forkPath = graphRunPath(graphId, forkRunId, root);
+  return withRunWriteLock(forkPath, () => {
   if (existsSync(forkPath)) throw new Error(`fork run already exists: ${graphId}/${forkRunId}`);
   const forkLedgerPath = graphRunEventLedgerPath(root, graphId, forkRunId);
   if (existsSync(forkLedgerPath)) throw new Error(`fork run event ledger already exists: ${graphId}/${forkRunId}`);
@@ -5553,13 +5619,20 @@ export function forkGraphRun(graphId: string, runId: string, forkRunId: string, 
   delete fork.resumeBlocked;
   mkdirSync(dirname(forkPath), { recursive: true });
   const sourceArtifacts = runArtifacts(source);
+  const created: string[] = [];
+  const temporary = `${forkPath}.${process.pid}.tmp`;
+  const temporaryExisted = existsSync(temporary);
+  try {
   for (const artifact of sourceArtifacts) {
     if (artifact === source.statePath) continue;
     if (!existsSync(artifact)) continue;
     const target = artifact.replace(source.statePath, forkPath);
     if (lstatSync(artifact).isSymbolicLink()) throw new Error('graph run artifact is a symlink');
+    if (existsSync(target)) throw new Error(`fork run artifact already exists: ${target}`);
+    created.push(target);
     cpSync(artifact, target, { recursive: true, errorOnExist: true, force: false });
   }
+  created.push(forkLedgerPath);
   appendGraphRunEvent(forkLedgerPath, {
     eventId: `${graphId}:${forkRunId}:1`,
     sequence: 1,
@@ -5575,8 +5648,17 @@ export function forkGraphRun(graphId: string, runId: string, forkRunId: string, 
     },
   });
   persistGraphRun(fork);
+  } catch (error) {
+    const cleanupErrors: unknown[] = [];
+    for (const path of [...created.reverse(), ...(!temporaryExisted ? [temporary] : [])]) {
+      try { rmSync(path, { recursive: true, force: true }); } catch (cause) { cleanupErrors.push(cause); }
+    }
+    if (cleanupErrors.length) throw new AggregateError([error, ...cleanupErrors], 'fork failed and artifact cleanup failed');
+    throw error;
+  }
   debug.log('graph.runs', 'fork', { graphId, runId, forkRunId, sourceCommit, targetCommit, status: fork.status });
   return fork;
+  });
 }
 
 // Home and status show a bounded sample. Full history remains available via listGraphRuns.

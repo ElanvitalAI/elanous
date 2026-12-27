@@ -61,7 +61,9 @@ export interface FleetMember {
   readonly cadenceMin: number | null;
 }
 export type KpiState = 'ok' | 'breach' | 'unknown' | 'missing';
+export interface ElanSimPassRate { readonly passed: number; readonly total: number }
 export interface FleetReading {
+  readonly controlKpiFalseGreen?: boolean;
   readonly auditOutcome?: Outcome;
   readonly ineffectiveRepeat?: number;
   readonly id: string; readonly l0: string; readonly trigger: string | null; readonly cadenceMin: number | null;
@@ -81,6 +83,10 @@ export interface FleetReading {
   readonly acct?: AccountabilityFacts;
   /** AGENT-LINT-REFUSED-SILENT: the open `agent-yaml-refused:<id>` incident's detail — its declared body is not running (= «틱 정지»). */
   readonly lintRefused?: string | null;
+  /** ELAN-SIM-AUDIT-AXIS: per-ELAN pass rate against the HQ behavioral expectations table (null / absent = unmeasured, never 0). */
+  readonly simPassRate?: ElanSimPassRate | null;
+  /** AUD-FALSE-GREEN-WORLD-CROSSCHECK: card-control KPI claimed ok while world primary_kpi (liaison-map ⊕ situation) is in breach. */
+  readonly controlKpiMismatch?: boolean;
 }
 
 const readJson = <T>(p: string): T | null => { try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return null; } };
@@ -156,6 +162,19 @@ export function withListed(r: FleetReading, l: { readonly lastTickAt: string | n
   return { ...r, tickAt: r.tickAt ?? l.lastTickAt, kpiState };
 }
 
+/** Reassess kpiState against the world's primary_kpi (liaison-map ⊕ dashboard figures).
+ *  Unmeasured (`null` or `ok === null`) leaves the reading untouched. A world breach overrides a card-control `ok`
+ *  and marks `controlKpiMismatch` so the audit flags false-green instead of accepting the card's green claim. */
+export function reassessKpiState(r: FleetReading, worldPrimary: { readonly ok: boolean | null; readonly breachSince?: string | null } | null): FleetReading {
+  if (!worldPrimary || worldPrimary.ok === null) return r;
+  if (worldPrimary.ok === false) {
+    const mismatch = r.kpiState === 'ok';
+    const breachSince = r.breachSince ?? worldPrimary.breachSince ?? null;
+    return { ...r, kpiState: 'breach', breachSince, ...(mismatch ? { controlKpiMismatch: true } : {}) };
+  }
+  return r;
+}
+
 /** The fleet: every agent definition dir (agent.yaml / goal.yaml), minus `self`, minus agents whose trigger is retired here (an
  *  uninstalled plugin is history) and minus agents that are neither registered here nor ever ran here (not installed on this
  *  host). A home without a definition is history too (a removed agent). `l0Of` / `triggerOf` / `cadenceOf` read the definition. */
@@ -194,14 +213,38 @@ export interface FleetVerdict extends FleetReading {
   readonly unmeasured?: readonly AcctFact[];
 }
 
+/** Read per-ELAN expectation-table pass rates from `<root>/elan-sim/hq-regression.json` (absent / unreadable = empty map). */
+export function readElanSimPassRates(root: string): ReadonlyMap<string, ElanSimPassRate> {
+  const out = new Map<string, { passed: number; total: number }>();
+  try {
+    const raw = JSON.parse(readFileSync(join(root, 'elan-sim', 'hq-regression.json'), 'utf8')) as unknown;
+    if (!Array.isArray(raw)) return out;
+    for (const r of raw) {
+      if (!r || typeof r !== 'object') continue;
+      const rec = r as { schema?: unknown; agent?: unknown; verdict?: unknown };
+      if (rec.schema !== 'elan-sim-receipt@1' || typeof rec.agent !== 'string' || !rec.agent.trim()) continue;
+      if (rec.verdict !== 'pass' && rec.verdict !== 'fail' && rec.verdict !== 'known-defect') continue;
+      const id = rec.agent.trim();
+      const cur = out.get(id) ?? { passed: 0, total: 0 };
+      cur.total++;
+      if (rec.verdict === 'pass') cur.passed++;
+      out.set(id, cur);
+    }
+  } catch { /* missing or unreadable receipt file → unmeasured */ }
+  return out;
+}
+
 /** Six axes (성과 · 반응책임 · 능동 · 견고 · 판단 · 지속) — each a 0..1 fraction × its YAML weight. */
 export function scoreReading(r: FleetReading, flags: readonly FleetFlag[], breachMin: number | null, p: FleetPolicy): AxisScores {
   const part = p.partial; const tries = r.acted + r.failed + r.refused;
+  const simRate = r.simPassRate && r.simPassRate.total > 0 ? r.simPassRate.passed / r.simPassRate.total : null;
   const outcome = r.kpiState === 'ok' ? 1 : r.kpiState === 'breach' ? Math.max(0, 1 - (breachMin ?? 0) / (2 * p.watchOnlyBreachMin)) : part;
   const response = r.kpiState !== 'breach' ? 1 : r.acted > 0 ? 1 : r.escalated ? part : (breachMin ?? 0) < p.watchOnlyBreachMin ? part : 0;
   const proactive = r.acted > 0 ? 1 : tries > 0 ? 0 : part;
-  const robust = flags.includes('tick-stale') ? 0 : r.tickError ? part : 1;
-  const judgment = tries === 0 ? 1 : r.acted / tries;
+  const robustBase = flags.includes('tick-stale') ? 0 : r.tickError ? part : 1;
+  const judgmentBase = tries === 0 ? 1 : r.acted / tries;
+  const robust = simRate === null ? robustBase : Math.min(robustBase, simRate);
+  const judgment = simRate === null ? judgmentBase : Math.min(judgmentBase, simRate);
   const sustain = r.lessons > 0 ? 1 : part;
   const w = p.weights;
   if (p.acct) return scoreAccountable(r, flags, breachMin, p, p.acct);
@@ -214,6 +257,7 @@ export function scoreReading(r: FleetReading, flags: readonly FleetFlag[], breac
  *  act count earns nothing) · 견고 = tick alive · 판단 = acted ÷ tried · 지속 = tick run ratio (lessons earn nothing). Unknown = partial. */
 function scoreAccountable(r: FleetReading, flags: readonly FleetFlag[], breachMin: number | null, p: FleetPolicy, a: AcctPolicy): AxisScores {
   const part = p.partial; const f = r.acct; const tries = r.acted + r.failed + r.refused;
+  const simRate = r.simPassRate && r.simPassRate.total > 0 ? r.simPassRate.passed / r.simPassRate.total : null;
   const outcome = r.kpiState === 'ok' ? 1 : r.kpiState === 'breach' ? Math.max(0, 1 - (breachMin ?? 0) / a.primaryBreach.sickAfterMin) : part;
   // each half on its own: an unread half scores partial, never as «0 proxies / 0 overdue» (Terra #45351 r2)
   const proxy = f?.opProxy ?? null; const overdue = f?.overdue ?? null;
@@ -221,8 +265,10 @@ function scoreAccountable(r: FleetReading, flags: readonly FleetFlag[], breachMi
   const overdueScore = overdue === null ? part : overdue >= a.prescriptionOverdue.degradedAt ? part : 1;
   const response = Math.min(proxyScore, overdueScore);
   const proactive = f?.effectRatio ?? part;
-  const robust = flags.includes('tick-stale') ? 0 : r.tickError ? part : 1;
-  const judgment = tries === 0 ? 1 : r.acted / tries;
+  const robustBase = flags.includes('tick-stale') ? 0 : r.tickError ? part : 1;
+  const judgmentBase = tries === 0 ? 1 : r.acted / tries;
+  const robust = simRate === null ? robustBase : Math.min(robustBase, simRate);
+  const judgment = simRate === null ? judgmentBase : Math.min(judgmentBase, simRate);
   const sustain = f?.tickRun ?? part;
   const w = p.weights;
   const s = { outcome: outcome * w.outcome, response: response * w.response, proactive: proactive * w.proactive, robust: robust * w.robust, judgment: judgment * w.judgment, sustain: sustain * w.sustain };
@@ -245,7 +291,7 @@ export function judgeFleet(readings: readonly FleetReading[], p: FleetPolicy, no
     if (stale || r.lintRefused) flags.push('tick-stale'); // AGENT-LINT-REFUSED-SILENT: a refused definition ticks nothing it declared
     if (r.kpiState === 'missing') flags.push('kpi-missing');
     if (r.kpiState === 'breach' && (breachMin ?? 0) >= p.watchOnlyBreachMin && r.acted === 0) flags.push('watch-only');
-    if (r.kpiState === 'ok' && (stale || r.tickError !== null || (r.acted === 0 && r.failed + r.refused >= p.falseGreenUnactedMin))) flags.push('false-green');
+    if (r.controlKpiFalseGreen || r.controlKpiMismatch || (r.kpiState === 'ok' && (stale || r.tickError !== null || (r.acted === 0 && r.failed + r.refused >= p.falseGreenUnactedMin)))) flags.push('false-green');
     let health: Health = flags.includes('watch-only') ? 'sick' : flags.length ? 'degraded' : 'ok';
     if (p.acct) {
       // SUP-AUDIT-KPI-REPLACE: outcome verdicts beside the activity ones — a busy agent with a long red KPI is «아픔» too
@@ -276,6 +322,8 @@ export interface AuditMemory {
   redSince: string | null; redNotified: string | null; lastSummaryHour: string | null;
   /** AUD-SUP-REPRESENTATIVE: the last «SUP 한 장» slot written (kit/fleet-audit/sup-report · one page ⊕ one card per slot) */
   lastSupSlot: string | null;
+  /** AUD-FALSE-GREEN-WORLD-CROSSCHECK: first observed world primary_kpi breach timestamp per agent id. */
+  primaryBreachSince?: Record<string, string>;
 }
 export const emptyAuditMemory = (): AuditMemory => ({ lastAuditAt: null, baseHour: null, baseScores: {}, curHour: null, curScores: {}, ladder: {}, redSince: null, redNotified: null, lastSummaryHour: null, lastSupSlot: null });
 const memPath = (home: string) => join(home, 'fleet-audit.json');
@@ -385,10 +433,14 @@ export function verdictCell(v: FleetVerdict): string {
   return `${head}${v.flags.map(flagKo).join(' · ')}${unLine ? ` ${unLine}` : ''}${detail}`;
 }
 
-/** The ledger table (markdown) — one row per agent: 틱 · KPI · 위반 · 행동/실패/거절 · 교훈 · 6축 ⊕ 추세 · 판정. */
+/** Format per-ELAN behavioral expectation pass rate for audit output; unmeasured when no receipts exist. */
+export const simPassRateCell = (v: Pick<FleetReading, 'simPassRate'>): string =>
+  (v.simPassRate && v.simPassRate.total > 0 ? `${v.simPassRate.passed}/${v.simPassRate.total}` : 'unmeasured');
+
+/** The ledger table (markdown) — one row per agent: 틱 · KPI · 위반 · 행동/실패/거절 · 교훈 · 6축 ⊕ 추세 · 기대표 · 판정. */
 export function ledgerTable(verdicts: readonly FleetVerdict[], base: Readonly<Record<string, number>>, at: string): string {
-  const rows = verdicts.map(v => `| ${v.id}${v.level === 'off' ? ' (off)' : ''} | ${v.tickAgeMin === null ? '—' : `${Math.round(v.tickAgeMin)}분`}${v.tickError ? ' ⚠' : ''} | ${KPI_KO[v.kpiState]}${v.breachMin !== null ? ` ${h1(v.breachMin)}` : ''} | ${v.acted}/${v.failed}/${v.refused} | ${v.lessons} | ${v.score.total} ${trendOf(base[v.id], v.score.total)} | ${verdictCell(v)} |`);
-  return [`# 감독 감사 ${at}`, '', '| 감독 | 틱 | KPI | 행동/실패/거절 (창) | 교훈 | 6축 (추세) | 판정 |', '|---|---|---|---|---|---|---|', ...rows, ''].join('\n');
+  const rows = verdicts.map(v => `| ${v.id}${v.level === 'off' ? ' (off)' : ''} | ${v.tickAgeMin === null ? '—' : `${Math.round(v.tickAgeMin)}분`}${v.tickError ? ' ⚠' : ''} | ${KPI_KO[v.kpiState]}${v.breachMin !== null ? ` ${h1(v.breachMin)}` : ''} | ${v.acted}/${v.failed}/${v.refused} | ${v.lessons} | ${v.score.total} ${trendOf(base[v.id], v.score.total)} | ${simPassRateCell(v)} | ${verdictCell(v)} |`);
+  return [`# 감독 감사 ${at}`, '', '| 감독 | 틱 | KPI | 행동/실패/거절 (창) | 교훈 | 6축 (추세) | 기대표 | 판정 |', '|---|---|---|---|---|---|---|---|', ...rows, ''].join('\n');
 }
 
 /** The hourly summary (Korean · ≤ summary_lines_max lines). */
@@ -403,8 +455,13 @@ export function summaryLines(verdicts: readonly FleetVerdict[], base: Readonly<R
   const actsLine = `조치(지난 창): ${ctx.actsLastHour}`;
   const ledgerLine = `원장: ${ctx.ledger}`;
   const cap = Math.max(1, p.summaryLinesMax);
+  const unknown = verdicts.filter(v => v.kpiState === 'unknown' || v.kpiState === 'missing' || (v.unmeasured ?? []).length > 0).length;
+  const hasOutcome = verdicts.some(v => v.outcomeJudged);
+  const head = hasOutcome && !verdicts.some(v => v.kpiState === 'unknown' || v.kpiState === 'missing')
+    ? `[감독 감사 ${ctx.hour.slice(11, 13)}시 UTC] 모름 ${unknown} · 루프 에이전트 ${verdicts.length} · 보기만 함 ${watch.length} · 거짓 초록 ${n('false-green').length} · 틱 정지 ${n('tick-stale').length} · KPI 없음 ${n('kpi-missing').length} · 아픔 ${verdicts.filter(v => v.health === 'sick').length} · 저하 ${verdicts.filter(v => v.health === 'degraded').length}`
+    : `Unknown: ${unknown} agent(s) with unmeasured facts · [감독 감사 ${ctx.hour.slice(11, 13)}시 UTC] 루프 에이전트 ${verdicts.length} · 보기만 함 ${watch.length} · 거짓 초록 ${n('false-green').length} · 틱 정지 ${n('tick-stale').length} · KPI 없음 ${n('kpi-missing').length}${hasOutcome ? ` · 아픔 ${verdicts.filter(v => v.health === 'sick').length} · 저하 ${verdicts.filter(v => v.health === 'degraded').length}` : ''}`;
   const lines = [
-    `[감독 감사 ${ctx.hour.slice(11, 13)}시 UTC] 루프 에이전트 ${verdicts.length} · 보기만 함 ${watch.length} · 거짓 초록 ${n('false-green').length} · 틱 정지 ${n('tick-stale').length} · KPI 없음 ${n('kpi-missing').length}${verdicts.some(v => v.outcomeJudged) ? ` · 아픔 ${verdicts.filter(v => v.health === 'sick').length} · 저하 ${verdicts.filter(v => v.health === 'degraded').length} · 지표 모름 ${verdicts.filter(v => (v.unmeasured ?? []).length).length}` : ''}`,
+    head,
     ...(ctx.bodyRoom ? [ctx.bodyRoom] : []),
     `6축 평균 ${avg ?? '?'}${avg !== null ? ` (${trendOf(prevAvg, avg)})` : ''}${low ? ` · 최저 ${low.id} ${low.score.total}` : ''}`,
     ...(watch.length ? [`보기만 함: ${watch.slice(0, 3).map(v => `${v.id} 위반 ${h1(v.breachMin)}${v.topRefusal ? ` («${v.topRefusal.slice(0, 60)}»)` : ''}`).join(' · ')}`] : []),

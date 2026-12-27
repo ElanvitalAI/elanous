@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: AUD-FALSE-GREEN-WORLD-CROSSCHECK
+    module: src/ux-sim/sim-world/ops/aud-false-green-world-crosscheck.ts

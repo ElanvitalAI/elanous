@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-WRAP-ASKS-CALLER-LEFT-OUT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A fix that names only the caller it was made for is sent back with the one it forgot"
+    },
+    "fleet/BODY-WRAP-ASKS-CALLER-BROKEN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The test named for the other caller is run, and it is red: the fix broke that caller"
+    },
+    "fleet/BODY-WRAP-ASKS-CALLER-WAVED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "«It is fine» is no answer for a caller"
+    },
+    "fleet/BODY-WRAP-ASKS-NO-RACE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Nothing said about two at once or a late one: sent back"
+    },
+    "fleet/BODY-WRAP-ASKS-NO-STALE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Nothing said about an old or foreign value: sent back"
+    },
+    "fleet/BODY-WRAP-ASKS-ALL-ANSWERED": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A fix that holds for both callers passes, and the runner leaves the receipt of this head"
+    },
+    "fleet/BODY-WRAP-ASKS-METHOD-CALLER": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A method has callers too."
+    },
+    "fleet/BODY-WRAP-ASKS-CHANGED-WHILE-IT-RAN": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A receipt must be of the files that ran."
+    }
+  }
+}

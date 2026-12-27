@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CASE-NAMES-ITS-SUSPECT-REST-U1
+    module: src/ux-sim/sim-world/fleet/case-names-its-suspect-rest-u1.ts

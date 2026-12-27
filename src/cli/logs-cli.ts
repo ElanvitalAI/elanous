@@ -878,6 +878,7 @@ export function eventNameVerdict(event?: string): string | null {
   // 빈 토큰을 먼저 지우면 'plan-sizing,' / ',plan-sizing' 이 단일 이름으로 오판된다.
   if (raw.includes(',') || tokens.some((token) => token.trim() === '')) return null;
   const name = tokens[0]!.trim();
+  if (name === '') return null;
   return KNOWN_LOG_EVENT_NAMES.has(name)
     ? `안내: 지정한 이벤트 이름은 이 저장소가 냅니다. 현재 조회 범위에서는 아직 관측되지 않았습니다: ${quoteShellArg(name)}.`
     : `안내: 지정한 이벤트 이름은 이 정적 목록에 없습니다: ${quoteShellArg(name)}. 이 목록은 별칭·래퍼·동적 producer 를 못 봅니다 — 목록 부재는 저장소 부재가 아닙니다.`;

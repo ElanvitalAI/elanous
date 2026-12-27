@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-OTHER": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Partial evidence: post-fetch rail race and required-scene pending owner and scene."
+    }
+  }
+}

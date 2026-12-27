@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROOF-ONLY-IS-NOT-DONE": { "expect": "green", "greenSince": "2026-12-25 PROOF-ONLY", "reason": "A scene-only code cell is refused." },
+    "land/PROOF-ONLY-SAYS-SO": { "expect": "green", "greenSince": "2026-12-25 PROOF-ONLY", "reason": "An explicit explanation or red-main repair is allowed." },
+    "land/PROOF-ONLY-COMES-BACK": { "expect": "green", "greenSince": "2026-12-25 PROOF-ONLY", "reason": "The same head returns when the proof-only door opens." },
+    "land/PROOF-ONLY-ONE-LETTER": { "expect": "green", "greenSince": "2026-12-25 PROOF-ONLY", "reason": "Owners receive grouped letters and fleet PRs get repairs." },
+    "land/PROOF-ONLY-MANY-LINES": { "expect": "green", "greenSince": "2026-12-25 PROOF-ONLY", "reason": "130 lines set aside are asked again without reading a file of any of them." },
+    "land/PROOF-ONLY-UNREAD": { "expect": "green", "greenSince": "2026-12-25 PROOF-ONLY", "reason": "Unread files, text or board facts wait." }
+  }
+}

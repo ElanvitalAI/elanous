@@ -34,10 +34,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { stale, written };
     }
 
-    const first = tick('2026-12-20T02:00:00Z', '2026-12-20T01:44:00.000Z');
+    const first = tick('2026-12-20T02:00:00Z', '2026-12-20T01:30:00.000Z');
     if (!isDeepStrictEqual(first, { written: 1, stale: [
-      { kind: 'facts-stale', host: 'sim-hq', ageMin: 16, lastFactsAt: '2026-12-20T01:44:00.000Z' },
-    ] })) return simWorldFailure('Expected a 16-minute stale HQ observation and one write, got ' + JSON.stringify(first));
+      { kind: 'facts-stale', host: 'sim-hq', ageMin: 30, lastFactsAt: '2026-12-20T01:30:00.000Z' },
+    ] })) return simWorldFailure('Expected a 30-minute stale HQ observation and one write, got ' + JSON.stringify(first));
 
     const actors = foldWorld(readResourceLedger(ledger), new Date('2026-12-20T02:00:00Z')).actors;
     const meta = actors.find(a => a.id === 'host:sim-hq')?.meta;

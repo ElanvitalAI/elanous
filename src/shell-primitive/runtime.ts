@@ -33,6 +33,7 @@ import { unwrapSandboxArgv } from './runshell-invocation-hold.js';
 import { terminateTree } from './terminate-tree.js';
 import { registerOwnedChildPid } from '../tui/defunct-reaper.js';
 import { applySandbox, SandboxUnavailableError } from './sandbox.js';
+import { debug } from '../debug/log.js';
 import { getSessionCwd } from '../session/working-dir.js';
 import { runtimeProcessIdentity } from '../els/seat-runtime.js';
 import { shellChildEnv } from '../shell-runner/child-env.js';
@@ -73,8 +74,15 @@ const KILL_ESCALATE_MS = SHELL_KILL_GRACE_MS;
  * zone and no destructive rule in the command — `rm -rf dist` in the capsule's own tree needs no approver. Every other
  * guardian finding (sudo · piped into a shell · SQL · host exposure …) keeps asking. Outside a harness: unchanged.
  */
-async function harnessWaivedGuardian(guardian: GuardianFinding | null, command: readonly string[], cwd: string): Promise<GuardianFinding | null> {
+function harnessWaivedGuardian(guardian: GuardianFinding | null, command: readonly string[], cwd: string): GuardianFinding | null | Promise<GuardianFinding | null> {
+  // Outside a harness there is nothing to waive, and that answer is synchronous: an async function would yield one
+  // microtask even on this return, and a seat-turn cap armed on a fake clock lands in exactly that gap — after the
+  // gate has already allowed the command and before Bash spawns — so a running shell is cut instead of detached.
   if (!guardian || !process.env.ELANOUS_HARNESS_SPACE?.trim()) return guardian;
+  return waiveHarnessGuardian(guardian, command, cwd);
+}
+
+async function waiveHarnessGuardian(guardian: GuardianFinding, command: readonly string[], cwd: string): Promise<GuardianFinding | null> {
   try {
     const [{ loadProtectedZonesPolicy }, { harnessCommandWriteReject }] = await Promise.all([
       import('../harness/protected-zones.js'),
@@ -89,11 +97,18 @@ async function harnessWaivedGuardian(guardian: GuardianFinding | null, command: 
   }
 }
 
-/** Approval boundary shared by the argv runtime and the runner/Bash tool paths. */
-export async function gateShellCommand(req: ShellRequest, priorHumanApproval = false): Promise<ShellResult | null> {
+/** Approval boundary shared by the argv runtime and the runner/Bash tool paths.
+ *  A decision that needs no prompt and no harness-zone lookup returns in the same turn: callers that spawn on the
+ *  next line must not yield, or a seat-turn cap scheduled before the call aborts a shell that already passed the gate. */
+export function gateShellCommand(req: ShellRequest, priorHumanApproval = false): ShellResult | null | Promise<ShellResult | null> {
   const cwd = req.cwd ?? getSessionCwd();
   const key = commandKey({ command: req.command, cwd });
-  const guardian = await harnessWaivedGuardian(classifyDestructive(req.command), req.command, cwd);
+  const guardian = harnessWaivedGuardian(classifyDestructive(req.command), req.command, cwd);
+  if (guardian instanceof Promise) return guardian.then((resolved) => finishGate(req, priorHumanApproval, cwd, key, resolved));
+  return finishGate(req, priorHumanApproval, cwd, key, guardian);
+}
+
+function finishGate(req: ShellRequest, priorHumanApproval: boolean, cwd: string, key: string, guardian: GuardianFinding | null): ShellResult | null | Promise<ShellResult | null> {
   const withGuardian = (result: ShellResult): ShellResult => guardian ? { ...result, guardian } : result;
   const policy = guardian ? 'always' : (req.approval ?? 'none');
   const audit = (result: ShellResult): ShellResult => {
@@ -110,9 +125,12 @@ export async function gateShellCommand(req: ShellRequest, priorHumanApproval = f
   if (policy !== 'none' && !guardian && !approverRef) {
     recordAudit({ type: 'approval', ts: new Date().toISOString(), approvalKey: key, decision: 'allow-once', source: 'no-approver-non-destructive', command: req.command, cwd });
   } else if (policy !== 'none') {
-    const decision = await resolveApproval(policy, key, req, cwd);
-    if (req.signal?.aborted) return audit(aborted(key));
-    if (decision === 'deny-once' || decision === 'deny-session') return audit(denied(key));
+    return resolveApproval(policy, key, req, cwd).then((decision) => {
+      if (req.signal?.aborted) return audit(aborted(key));
+      if (decision === 'deny-once' || decision === 'deny-session') return audit(denied(key));
+      if (req.signal?.aborted) return audit(aborted(key));
+      return null;
+    });
   }
   if (req.signal?.aborted) return audit(aborted(key));
   return null;
@@ -183,7 +201,9 @@ export async function runShell(req: ShellRequest, priorHumanApproval = false): P
     sandboxed = decision.sandboxed;
     sandboxTool = decision.tool;
   } catch (err) {
-    if (err instanceof SandboxUnavailableError) {
+    if (req.sandbox === 'strict' || err instanceof SandboxUnavailableError) {
+      const cause = err instanceof Error ? err.message : String(err);
+      debug.log('sandbox', 'refused', { cause });
       // strict mode on an unsupported platform — surface as a
       // dedicated spawn-error with the reason so callers can fall
       // back (or hard-fail, their call).
@@ -191,7 +211,7 @@ export async function runShell(req: ShellRequest, priorHumanApproval = false): P
         exitCode: null, stdout: '', stderr: '',
         elapsedMs: 0, approvalKey: key,
         outcome: 'spawn-error', truncated: false,
-        spawnError: err.message,
+        spawnError: cause,
         sandboxed: false, sandboxTool: 'none',
       });
     }

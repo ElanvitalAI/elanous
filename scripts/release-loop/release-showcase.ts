@@ -60,9 +60,9 @@ export async function releaseShowcase(context: GraphContext, ports: Ports = {}) 
   const receipt = (summary: string, videos = 0, path: string[] = []) =>
     ({ outcome: review?.status === 'needs-human' ? 'fail' : 'ok', verdict: review?.status === 'needs-human' ? 'fail' : 'pass', review, summary: 'Showcase: ' + summary, videos, path, link, features, internalDraft } as const);
   const approval = context.outputs['approve-continue'];
-  const recovered = published?.outcome === 'partial' && approval?.outcome === 'approved'
-    && !!context.runId && approval.runId === context.runId
-    && (published.partialPublish as { published?: boolean } | undefined)?.published === true;
+  const recovered = approval?.outcome === 'approved' && !!context.runId && approval.runId === context.runId
+    && ((published?.outcome === 'partial' && (published.partialPublish as { published?: boolean } | undefined)?.published === true)
+      || published?.outcome === 'unknown');
   if (!isStableVersion(version) || published?.tag !== 'v' + version || (published.outcome !== 'ok' && !recovered))
     return receipt('no verified stable publication');
   const dir = mkdtempSync(join(tmpdir(), 'release-showcase-'));

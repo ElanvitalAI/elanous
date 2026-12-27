@@ -48,7 +48,13 @@ export const PAGE_COLOURS_SCRIPT = `(() => {
     const rect = element.getBoundingClientRect();
     const area = Math.max(0, Math.min(rect.right, innerWidth) - Math.max(rect.left, 0)) * Math.max(0, Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0));
     if (!area) continue;
-    for (const colour of [style.backgroundColor, style.color, style.borderTopColor]) {
+    const colours = [style.backgroundColor];
+    const hasText = element.childNodes && typeof element.childNodes[Symbol.iterator] === 'function'
+      ? [...element.childNodes].some(node => node && node.nodeType === 3 && /\\S/.test(node.textContent || ''))
+      : typeof element.textContent === 'string' && /\\S/.test(element.textContent);
+    if (hasText) colours.push(style.color);
+    if (parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== 'none' && style.borderTopStyle !== 'hidden') colours.push(style.borderTopColor);
+    for (const colour of colours) {
       const m = /^rgba?\\(\\s*(\\d+)[,\\s]+(\\d+)[,\\s]+(\\d+)(?:\\s*[,/]\\s*([\\d.]+))?\\s*\\)$/.exec(colour);
       if (!m || (m[4] !== undefined && Number(m[4]) === 0)) continue;
       const hex = '#' + m.slice(1, 4).map(n => Number(n).toString(16).padStart(2, '0')).join('').toUpperCase();

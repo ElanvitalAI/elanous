@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEWER-ZERO-RESULTS-3": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real review loop records an 80% limit halt as a normal stop without raising a zero-results alert."
+    }
+  }
+}

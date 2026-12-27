@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-RUNTIME-FROM-REPO-FINISH": {
+      "expect": "green",
+      "reason": "The rail publishes the pinned pregate and watch reports tampering without accepting it on the next install.",
+      "greenSince": "PREGATE-RUNTIME-FROM-REPO-FINISH"
+    }
+  }
+}

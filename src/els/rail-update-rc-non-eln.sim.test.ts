@@ -5,11 +5,11 @@
 //      or build-lag board — both alongside eln TUI tabs AND on non-eln-only hosts.
 //   2) Genuine `eln` TUI failures (missing live TUI, failed migration) and empty `no-tabs` hosts STILL
 //      fail closed with `ok: false` / `rc: 1`.
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { loadIncidentPolicy, raise, readIncidents, resolve as resolveIncident, type IncidentIo } from '../kit/incident/index.js';
 import {
   computeRemoteBuildLagBoard,
@@ -32,7 +32,7 @@ interface GraphDoc {
   terminal_nodes: string[];
   edges: { from: string; map: Record<string, string> }[];
 }
-const graph = parse(readFileSync(GRAPH_PATH, 'utf8')) as GraphDoc;
+const graph = readGraphFile(GRAPH_PATH) as GraphDoc;
 
 const tempDirs: string[] = [];
 afterEach(() => {

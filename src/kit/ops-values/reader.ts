@@ -8,9 +8,10 @@ import { parse, stringify } from 'yaml';
 import { runtimeRoot } from '../../instance/cli-bin.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { logDiagnostic } from '../../mss/logging/diagnostic-sink.js';
-import { requiresMoneyApproval, getPath, applyOverlay, cacheChecksum, rowLive, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
+import { requiresMoneyApproval, getPath, applyOverlay, cacheChecksum, rowLive, splitKey, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
 import { opsLedgerPath, OpsValueStore } from './store.js';
 import { readOpsRegistry } from './registry.js';
+import { observeOpsValues } from './alarms.js';
 
 export const repoRoot = runtimeRoot;
 export const policiesDir = (root = repoRoot()): string => join(root, 'graphs', 'policies');
@@ -93,11 +94,16 @@ export function writeCacheFile(stateRoot: string, c: OpsCache): void {
 
 /** `show`: the snapshot's state against the ledger — absent · matches rev N · stale (rev differs) · edited (checksum mismatch). */
 export function snapshotState(stateRoot: string, ledgerRev: number): string {
+  let text: string;
+  try { text = readFileSync(opsCachePath(stateRoot), 'utf8'); }
+  catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'edited (unreadable) — eln ops-value sync'; }
   let raw: unknown;
-  try { raw = parse(readFileSync(opsCachePath(stateRoot), 'utf8')); } catch { return 'absent'; }
+  try { raw = parse(text); } catch { return 'edited (invalid YAML) — eln ops-value sync'; }
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   if (typeof o.rev !== 'number' || typeof o.fetchedAt !== 'string' || typeof o.source !== 'string' || !Array.isArray(o.values)) return 'edited (fields missing) — eln ops-value sync';
-  if (cacheChecksum({ rev: o.rev, fetchedAt: o.fetchedAt, source: o.source, values: o.values as OpsValueRow[] }) !== o.checksum) return 'edited (checksum mismatch) — eln ops-value sync';
+  try {
+    if (cacheChecksum({ rev: o.rev, fetchedAt: o.fetchedAt, source: o.source, values: o.values as OpsValueRow[] }) !== o.checksum) return 'edited (checksum mismatch) — eln ops-value sync';
+  } catch { return 'edited (fields invalid) — eln ops-value sync'; }
   return o.rev === ledgerRev ? `matches rev ${ledgerRev}` : `stale (rev ${o.rev} ≠ ledger ${ledgerRev}) — eln ops-value sync`;
 }
 
@@ -131,7 +137,14 @@ export function resolveOpsValues(stateRoot = elanousStateRoot()): Resolved {
 export function opsValuesSig(stateRoot = elanousStateRoot(), now = Date.now()): string {
   // CAPACITY-OPS-VALUES r1 C1: an `--until` expiry changes what applies without a new rev — the live set is part of the signature
   // (a memoised reader re-reads the moment a value expires, in the same long-running process).
-  try { const r = resolveOpsValues(stateRoot); return `ops@${r.rev}#${r.rows.filter(row => rowLive(row, now)).map(row => row.key).join(',')}`; } catch { return 'ops@?'; }
+  try {
+    const r = resolveOpsValues(stateRoot);
+    return `ops@${r.rev}#${r.rows.map(row => {
+      let active: OpsValueRow | null | undefined = row;
+      while (active && !rowLive(active, now)) active = active.previous;
+      return active ? `${row.key}:${active.rev}` : '';
+    }).filter(Boolean).join(',')}`;
+  } catch { return 'ops@?'; }
 }
 
 const recorded = new Map<string, number>();
@@ -159,14 +172,20 @@ export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: st
   if (!reg && error && !error.startsWith('ENOENT:')) throw new Error(`ops-values registry: ${error}`);
   // Strict readers must distinguish a missing overlay from an explicit YAML default.
   if (opts.requiredKey && !reg?.keys.some(k => k.pattern === opts.requiredKey)) return undefined;
-  if (!reg || !reg.keys.some(k => k.file === file)) return doc;
+  if (!reg) return doc;
   const stateRoot = opts.stateRoot ?? elanousStateRoot();
+  const registered = reg.keys.some(k => k.file === file);
+  // Only an already-resolved ledger can justify observing a file whose last key was removed.
+  // Do not open the ledger merely to read an unrelated policy.
+  if (!registered && !(resolvedMemo?.sig.startsWith(`${stateRoot}|`) && resolvedMemo.r.rows.some(row => splitKey(row.key)?.file === file))) return doc;
   const r = resolveOpsValues(stateRoot);
+  if (!registered && !r.rows.some(row => splitKey(row.key)?.file === file)) return doc;
   if (opts.requiredKey && r.unreadable) return undefined;
-  if (!r.rows.length && !reg.keys.some(k => k.file === file && requiresMoneyApproval(k))) return doc;
+  if (!r.rows.length && !reg.alarmFile && !reg.keys.some(k => k.file === file && requiresMoneyApproval(k))) return doc;
   const out = applyOverlay(reg, file, doc, r.rows, (opts.now == null ? Date.now() : typeof opts.now === 'number' ? opts.now : opts.now.getTime()));
+  if (!opts.readonly) observeOpsValues(stateRoot, reg, file, doc, r.rows, out.applied, opts.now == null ? Date.now() : typeof opts.now === 'number' ? opts.now : opts.now.getTime());
   if (out.notes.length) { try { logDiagnostic('ops-values', out.notes.every(n => n.startsWith('cut to ')) ? 'overlay-cut' : 'overlay-skipped', { file, notes: out.notes.slice(0, 5) }, { level: 'warn' }); } catch { /* */ } }
-  if (r.rows.length && !opts.readonly) recordReader(stateRoot, file, r.rev, out.applied.length);
+  if (registered && r.rows.length && !opts.readonly) recordReader(stateRoot, file, r.rev, out.applied.length);
   if (opts.requiredKey && out.notes.some(note => note.startsWith(opts.requiredKey!))) return undefined;
   return out.doc;
 }
@@ -184,11 +203,11 @@ export function withOpsValuesText(file: string, text: string, opts: { stateRoot?
 }
 
 /** Resolve a finite numeric registry reference, including the range on shipped defaults. */
-export function opsNumber(key: string, stateRoot?: string): number {
+export function opsNumber(key: string, stateRoot?: string, now?: number): number {
   const rule = loadOpsRegistry().reg?.keys.find(r => r.pattern === key);
   if (!rule || !['int', 'number', 'money'].includes(rule.type)) throw Error(`Unknown numeric ops key: ${key}`);
   const doc = parse(readFileSync(join(policiesDir(), rule.file), 'utf8'));
-  const value = getPath(withOpsValues(rule.file, doc, { stateRoot }), rule.path);
+  const value = getPath(withOpsValues(rule.file, doc, { stateRoot, now }), rule.path);
   if (typeof value !== 'number' || !Number.isFinite(value)) throw Error(`Invalid ops value: ${key}`);
   return clampOpsNumber(key, value);
 }

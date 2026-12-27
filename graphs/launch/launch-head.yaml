@@ -6,43 +6,47 @@
 # 🧩 노드 recipe 는 전부 카탈로그 역할 — graphs/catalog/catalog.yaml · 소유: capability-check·load-balance·place = 🅢 · budget-gate = 🅣
 # ⚠️ 이 판은 «선언»이다 — 몸은 소유 트랙이 짓는다(역할마다 «신설»). 러너가 걷는 것은 C3 뒤.
 # ⭐ 되돌아가는 간선 하나만: budget-gate:next-provider → load-balance(프로바이더가 기계에 매인 경우만 순위가 바뀐다 · max_visits 2)
-graph_id: launch-head
-version: 1
-entry_node: capability
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: launch-head
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: capability
+terminal: [ done, failed ]
 
 nodes:
-  - node_id: capability
-    kind: judge
+  - id: capability
+    type: judge
     recipe: capability-check
     max_visits: 1
-  - node_id: balance
-    kind: judge
+  - id: balance
+    type: judge
     recipe: load-balance
     max_visits: 2
-  - node_id: budget
-    kind: judge
+  - id: budget
+    type: judge
     recipe: budget-gate
     max_visits: 3
-  - node_id: split
-    kind: judge
-    recipe: decompose            # 조각마다 머리를 다시 탄다(조각이 작아지면 다른 칸이 맞을 수 있다)
+  - id: split
+    type: judge
+    recipe: decompose # 조각마다 머리를 다시 탄다(조각이 작아지면 다른 칸이 맞을 수 있다)
     max_visits: 1
-  - node_id: wait
-    kind: hitl
-    recipe: approval             # 리셋까지 기다림 — 사람 판단이 아니라 «대기 표시»(태세 «경계»와 같은 뜻 · defer)
+  - id: wait
+    type: hitl
+    recipe: approval # 리셋까지 기다림 — 사람 판단이 아니라 «대기 표시»(태세 «경계»와 같은 뜻 · defer)
     max_visits: 1
-  - node_id: place
-    kind: judge
+  - id: place
+    type: judge
     recipe: place
     max_visits: 1
-  - node_id: done
-    kind: gate
-    recipe: none
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
-    recipe: none
+  - id: failed
+    type: gate
     max_visits: 1
 
 edges:

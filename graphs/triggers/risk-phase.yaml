@@ -6,10 +6,16 @@
 # re-asked in the same phase) ③ one dry-run job (skipped in the release window) ④ the diagnosis ⊕ one OP decision card once every
 # coordinator answered or the deadline passed (silent = 무응답) ⑤ close on recovery (close.recover_consecutive samples at target) or when the
 # incident resolves. A second drop while open merges (no second pass). Numbers = graphs/policies/risk-phase.yaml.
-graph_id: risk-phase
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: risk-phase
+  version: 1.0.0
+  layer: flow
+  purpose: COS · 위험 국면 프로토콜 (스냅샷 · 일괄 보고 · 드라이런 · 진단 카드)
+cap: L3
 supervisors:
-  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: COS · 위험 국면 프로토콜 (스냅샷 · 일괄 보고 · 드라이런 · 진단 카드)
   managed_by: trigger-registry
@@ -23,15 +29,15 @@ loop:
   failure:
     goal_deadline_min: 15
     max_attempts: 2
-    backoff_sec: [60]
-entry_node: tick
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:risk-phase-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

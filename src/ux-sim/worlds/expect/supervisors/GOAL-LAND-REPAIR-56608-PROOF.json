@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56608-PROOF": {
+      "expect": "green",
+      "reason": "The single-owner sim registration repair scenario passes; stale, red, and conflicting landing attempts are refused before a simulated same-head green lands once.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

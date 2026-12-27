@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { readGraphFile } from '../src/graph-v2/graph-document.js';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -28,7 +29,7 @@ test('inside-seed reworks the first review, publishes after the second, and isol
 }, 30000);
 
 test('inside-seed declares only inert demo commands and a bounded review loop', () => {
-  const graph = parseYaml(readFileSync(graphPath, 'utf8')) as {
+  const graph = readGraphFile(graphPath) as {
     entry_node: string;
     terminal_nodes: string[];
     nodes: Array<{ node_id: string; max_visits: number; recipe?: string }>;
@@ -47,7 +48,7 @@ test('inside-seed declares only inert demo commands and a bounded review loop', 
   ]);
   const commandRecipes = ['plan', 'build', 'review', 'publish'];
   expect(commandRecipes.every(key => typeof recipes[key]?.command === 'string')).toBe(true);
-  expect(graph.nodes.filter(({ recipe }) => recipe).map(({ recipe }) => recipe)).toEqual(commandRecipes.map((key) => `cmd:${key}`));
+  expect(graph.nodes.filter(({ recipe }) => recipe && recipe !== 'none').map(({ recipe }) => recipe)).toEqual(commandRecipes.map((key) => `cmd:${key}`));
   expect(recipes.plan?.command).toStartWith('sleep ');
   expect(recipes.build?.command).toStartWith('sleep ');
   expect(recipes.publish?.command).toStartWith('sleep ');

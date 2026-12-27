@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-MAIN-BROKEN-DESKTOP-BUILD-D02508256823-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-MAIN-BROKEN-DESKTOP-BUILD-D02508256823-PROOF.ts }

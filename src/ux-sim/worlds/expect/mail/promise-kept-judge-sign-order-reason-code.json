@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/PROMISE-KEPT-JUDGE-SIGN-ORDER-REASON-CODE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Repeated judge sign orders for the same cell and code are refused at send on all post paths including omitted and disabled dedupe."
+    }
+  }
+}

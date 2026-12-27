@@ -4,23 +4,24 @@
 # One declaration instead of a new loop or script: the existing `idle-with-open-cell` predicate (els panes idle ≥ idle_min ⊕
 # an owned open cell, or READY work by the fed KPI's own idle-with-work definition) → the idle-wake node wakes each seat
 # through OP's door (opSeatWake: shared wake ledger → one OP request mail → els input / eln mail queue).
-graph_id: idle-with-work-wake
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: idle-with-work-wake
+  version: 1.0.0
+  layer: flow
+  purpose: idle with work — an idle seat holding an open cell or with READY work gets one OP request wake per idle episode
+cap: L3
 # KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 일 있는 유휴 자리 깨움 (idle_hands_with_ready_cells).
 # Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
 supervisors:
-  - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: idle with work — an idle seat holding an open cell or with READY work gets one OP request wake per idle episode
   root: 조율자
   managed_by: trigger-registry
   description: >-
-    Condition `idle-with-open-cell` (status yellow · ready_from fed-kpi · idle ≥ 15 min · OP's main tab and people
-    excluded): key = every target's seat ⊕ idle-since ⊕ cells, so a new idle episode or a new seat is a new edge. The
-    node re-measures and wakes each seat once per 30 min (shared wake ledger · any waker counts · two unanswered wakes
-    for the same cause stop it) with one line naming its cells or «eln work next». Human seats (registry runtime human)
-    are never woken. Live from the first tick (the cutover marker is written before it; no shadow stage · CEO 11-29).
-    Done-when = the idle-wake receipt ledger has this window's line.
+    Condition `idle-with-open-cell` (status yellow · ready_from fed-kpi · idle ≥ 15 min · OP's main tab and people excluded): key = every target's seat ⊕ idle-since ⊕ cells, so a new idle episode or a new seat is a new edge. The node re-measures and wakes each seat once per 30 min (shared wake ledger · any waker counts · two unanswered wakes for the same cause stop it) with one line naming its cells or «eln work next». Human seats (registry runtime human) are never woken. Live from the first tick (the cutover marker is written before it; no shadow stage · CEO 11-29). Done-when = the idle-wake receipt ledger has this window's line.
   owner: OP
   trigger:
     condition:
@@ -29,7 +30,7 @@ loop:
         status: yellow
         idle_min: 15
         ready_from: fed-kpi
-        exclude: [OP, DIRECTOR, CEO, CLAUDE-OP]
+        exclude: [ OP, DIRECTOR, CEO, CLAUDE-OP ]
       cooldown_min: 10
   goal:
     kind: ledger-line
@@ -38,18 +39,18 @@ loop:
   failure:
     goal_deadline_min: 10
     max_attempts: 2
-    backoff_sec: [60]
+    backoff_sec: [ 60 ]
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/idle-with-work-wake'
-entry_node: wake
-terminal_nodes: [done, failed]
+entry: wake
+terminal: [ done, failed ]
 nodes:
-  - node_id: wake
-    kind: agent
+  - id: wake
+    type: agent
     recipe: 'cmd:trigger-idle-wake'
     max_visits: 1
-    input:
+    with:
       match: *idle-work
       window_min: 30
       max_wakes: 12
@@ -65,12 +66,12 @@ nodes:
         claim_after_defers: 2
         far_wake_min: 120
         steward_answer_min: 15
-        stewards: [DSP, COS]   # DSP = the dispatcher · COS = the OP chief of staff — their old addresses (asks sent before the rename) are added by the reader from kit/mail-door addresses.yaml
+        stewards: [ DSP, COS ] # DSP = the dispatcher · COS = the OP chief of staff — their old addresses (asks sent before the rename) are added by the reader from kit/mail-door addresses.yaml
         claim_by: DSP
         park_on: OP
         max_parked: 2
         ask_window_min: 240
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

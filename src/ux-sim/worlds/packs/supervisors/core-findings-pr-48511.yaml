@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CORE-FINDINGS-PR-48511
+    module: src/ux-sim/sim-world/supervisors/core-findings-pr-48511.ts

@@ -31,7 +31,23 @@ import { receiptNameBindsPrHead, receiptNameParts } from '../../land-graph/pr-bi
 import type { BoardEvidence } from './index.js';
 import { loadSimEvidencePolicy, type SimEvidencePolicy } from './sim-evidence-policy.js';
 import { mainBaselineHead, type SimSummaryIn } from './sim-evidence-receipts.js';
+import { readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { sceneInjectedResultWhy, sceneModule, SceneHeadUnavailable, scenesNamed, simSceneIndex, type SceneSourceAt } from './sim-evidence-scenes.js';
+
+/** JUDGE-UP-NO-SCENE: read a scene module inside `repoRoot` only (symlinks escaping `repoRoot` or missing files return null). */
+export function checkoutSourceAtRoot(repoRoot: string): SceneSourceAt {
+  return (_head, path) => {
+    if (path.includes('..') || path.startsWith('/') || path.startsWith('\\')) return null;
+    try {
+      const root = realpathSync(repoRoot);
+      const target = realpathSync(resolve(root, path));
+      const within = relative(root, target);
+      if (within === '..' || within.startsWith(`..${sep}`) || isAbsolute(within)) return null;
+      return readFileSync(target, 'utf8');
+    } catch { return null; }
+  };
+}
 
 /** JUDGE-MAIN-RED-NOT-BLOCKING: a scene red for this PR that main shows red the same way — not this cell's gap. `basis` =
  *  «expect-red» (registered red on main · xfail) or the main baseline commit(s) («main-<head12>»). */
@@ -81,11 +97,14 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   /** JUDGE-RULE-NO-INJECTED-RESULT r1 core 3: the scene module's source at a receipt's PR head (live: gitSceneSourceAt on the HQ
    *  repo) · absent = a registered scene with a module is refused (its source at the receipt head cannot be read). */
   sourceAt?: SceneSourceAt;
+  /** A desk refusal already established that this specific head cannot run this scene. */
+  homeUnavailable?: (world: string | undefined, scene: string, pr: number, head: string) => boolean;
   /** JUDGE-RECEIPT-HEAD-FETCH: «world/scene» → its registered module path (default: the pack registry) · null = none. */
   sceneModule?: (world: string | undefined, scene: string) => string | null }): SimEvidenceResult {
   const policy = deps.policy ?? loadSimEvidencePolicy();
   const index = deps.index ?? simSceneIndex();
-  if (input.requiredScenes?.length === 0) return { need: 'none' };
+  const brainAnswer = /(?:brain|두뇌|뇌)[^\n.!?]{0,100}(?:answers?|answered|repl(?:y|ies|ied)|responds?|responded|답(?:한다|하다|변|했|하)|응답)/iu.test(input.criterion);
+  if (input.requiredScenes?.length === 0 && !brainAnswer) return { need: 'none' };
   let named = input.requiredScenes ? [...input.requiredScenes] : [...new Set([...scenesNamed(input.criterion, index), ...input.prs.flatMap(p => (p.scenes ?? []).filter(s => index.has(s)))])].sort();
   const lower = input.criterion.toLowerCase();
   const marker = policy.markers.find(m => lower.includes(m.toLowerCase())) ?? null;
@@ -129,7 +148,11 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     const hs = input.prs.filter(p => p.head && p.files?.includes(mod));
     return hs.length ? hs : null;
   };
-  const homeOf = (ref: string): SimPrIn | undefined => homesOf(ref)?.[0] ?? first;
+  const homeOf = (ref: string): SimPrIn | undefined => {
+    const { world, scene } = sceneScope(ref);
+    const usable = (p: SimPrIn) => !!p.head && !deps.homeUnavailable?.(world, scene, p.pr, p.head);
+    return homesOf(ref)?.find(usable) ?? input.prs.find(usable) ?? first;
+  };
   const selectedHome = new Map<string, SimPrIn>();
   const fill = (t: string, ref: string) => {
     const { world, scene } = sceneScope(ref);
@@ -149,6 +172,8 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   if (named.length) {
     const gaps: string[] = []; const rows: BoardEvidence[] = []; const notes: string[] = []; const mainRed: MainRedScene[] = [];
     const infraScenes: string[] = [], infraSaid = new Set<string>(); let infraRecords = 0;
+    const realTurns: Array<{ scene: string; runId: string; id: string; provider: string }> = [];
+    const turnTimeouts = new Set<string>();
     const gapRefs: string[] = []; const offHome: string[] = []; const supplyRefs: string[] = [];
     const gapAt = (ref: string, t: string): void => { gaps.push(t); gapRefs.push(ref); };
     for (const ref of named) {
@@ -163,12 +188,22 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       const absentAt = new Map<string, boolean>();
       const sourceAt = new Map<string, string | null>();
       let readFailure: string | null = null;
+      const homesForScene = homesOf(ref) ?? [];
+      const isHome = (pr: number, h: string): boolean => homesForScene.some(p => p.pr === pr && p.head === h);
       const absent = (h: string, pr: number): boolean => {
         if (!mod || !deps.sourceAt) return false;
         const key = `${pr}\0${h}`;
         if (!absentAt.has(key)) {
           try { const source = deps.sourceAt(h, mod, pr); sourceAt.set(key, source); absentAt.set(key, source === null); }
-          catch (e) { readFailure = `PR #${pr}: ${e instanceof Error ? e.message : String(e)}`; absentAt.set(key, false); }
+          catch (e) {
+            // A receipt head which does not carry this scene is only an alternate
+            // candidate.  Do not let an unavailable alternate head turn the
+            // scene's usable home into an infrastructure refusal.  The home head
+            // (or every head when no PR owns the module) remains fail-closed.
+            if (!isHome(pr, h) && homesForScene.length) { /* alternate head; keep its receipts */ }
+            else if (!deps.homeUnavailable?.(world, scene, pr, h)) readFailure = `PR #${pr}: ${e instanceof Error ? e.message : String(e)}`;
+            absentAt.set(key, false);
+          }
         }
         return absentAt.get(key)!;
       };
@@ -256,6 +291,10 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
         const why = old.length ? ` · 옛 head ${[...new Set(old.map(x => x.head12))].sort().join('·')} 영수 승계 불가 — ${[...new Set(old.map(x => x.reason))].join(' · ')}` : '';
         gapAt(ref, `장면 ${scene} 영수 없음(같은 PR head 의 sim world summary${why})`); continue;
       }
+      if (brainAnswer) for (const { r } of recs) {
+        if (r.brainPath?.provider === 'real' && r.brainTurn?.status === 'timeout' && typeof r.brainTurn.reason === 'string' && r.brainTurn.reason.trim())
+          turnTimeouts.add(r.brainTurn.reason.trim());
+      }
       const bad = recs.filter(x => !policy.passVerdicts.includes(x.r.verdict));
       const good = recs.filter(x => policy.passVerdicts.includes(x.r.verdict));
       const seeds = new Set<number>(good.map(x => x.r.seed));
@@ -308,11 +347,22 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
         infraGap(`Scene ${scene} still has ${infraRecs.length} infrastructure errors in unmeasured seed and engine slots`);
         continue;
       }
+      if (brainAnswer) for (const { r, runId } of good) {
+        if (r.brainPath?.provider !== 'real') continue;
+        const turn = r.brainTurn;
+        if (turn?.status === 'timeout' && typeof turn.reason === 'string' && turn.reason.trim()) turnTimeouts.add(turn.reason.trim());
+        if (r.actual === 'pass' && turn?.status === 'completed' && typeof turn.id === 'string' && turn.id.trim() && typeof turn.provider === 'string' && turn.provider.trim())
+          realTurns.push({ scene, runId, id: turn.id, provider: turn.provider });
+      }
       const runs = [...new Set(recs.map(x => x.runId))].sort();
       rows.push({ id: `SIM-${scene}`, text: JSON.stringify({ scene, world: world ?? null, seeds: [...seeds].sort((a, b) => a - b), engines: [...engines].sort(), regression: 0, runs }) });
       const from = [...new Set(recs.map(x => x.carriedFrom).filter((x): x is string => !!x))].sort();
       notes.push(`${scene} 시드 ${seeds.size}·${[...engines].sort().join('+')}·regression 0${from.length ? ` (승계 ← ${from.join('·')} · PR 고유 변경 동일)` : ''}`);
     }
+    if (brainAnswer && realTurns.length === 0) gapAt(named[0]!, turnTimeouts.size
+      ? `Real provider turn timed out: ${[...turnTimeouts].sort().join('; ')}`
+      : 'Brain answer requires an identified completed real-provider turn; scripted or undeclared providers do not qualify');
+    if (brainAnswer && realTurns.length) rows.push({ id: 'SIM-REAL-BRAIN-TURN', text: JSON.stringify(realTurns[0]) });
     const infraOnly = gaps.length > 0 && infraScenes.length === gaps.length;
     // runs: the PR that homes the first gap scene · only the scenes homed there (the rest follow on a later tick)
     const runnableRefs = supplyRefs.length ? gapRefs.filter(ref => !supplyRefs.includes(ref)) : (infraOnly ? infraScenes : named);
@@ -327,6 +377,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       ...(runnableRefs.length && target?.head ? { runs: { pr: target.pr, head: target.head, scenes: runnableRefs.filter(homedAt).map(sceneScope).flatMap(({ world, scene }) => world ? [{ world, scene }] : []) } } : {}) };
     return { need: 'met', rows, note: `sim${via} ${notes.join(' / ')}`, ...(mainRed.length ? { mainRed } : {}) };
   }
+  if (brainAnswer) return { need: 'missing', why: 'Brain answer requires an identified completed real-provider turn; a generic E4 receipt does not identify one', request: fill(policy.request.e4, '') };
   if (marker && !input.e4Line) {
     // JUDGE-SIM-TEST-IN-RECEIPT (11-30 · HAND-NAME-GENERAL · WEBHOOK-E4 · CX7 …): the PR's own sim test file ran in the same-head
     // receipt's focused stage and passed — that run IS the sim receipt (같은 head 영수 + focused exit 0 · 대표 not over-strict)

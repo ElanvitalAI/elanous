@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAGE-DRAFTS-APPEAR-ONE-BY-ONE": {
+      "expect": "green",
+      "reason": "Three page drafts appear one by one as each is ready, the first within 5 seconds, and the card says in plain words what is being made. The chosen page fills in by closed section and can be stopped. One failed draft leaves the other two choosable. A brain quiet for 10 seconds says it is slow and names a faster one.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

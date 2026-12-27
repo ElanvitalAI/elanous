@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-03F3DDD31932-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 MAIN-TYPES-03F3DDD31932",
+      "reason": "All four reported files pass tsgo with next-process-env-mirror.d.ts without suppressions, and removing the repair reproduces the NODE_ENV error."
+    }
+  }
+}

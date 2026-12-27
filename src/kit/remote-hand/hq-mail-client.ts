@@ -426,24 +426,38 @@ export function wrapperFacts(text: string): { gateDomain: string | null; madeBy:
   return { gateDomain: domain && DOMAIN.test(domain) ? domain : null, madeBy: madeBy && HOST.test(madeBy) ? madeBy : null };
 }
 
+function normalizeGateUrl(raw: string | undefined | null): string | null {
+  const s = raw?.trim();
+  if (!s || /[\r\n]/.test(s)) return null;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? s.replace(/\/+$/, '') : null;
+  } catch { return null; }
+}
+
 /**
- * The HQ nexus base for this hand (async · never blocks the TUI): ELANOUS_HQ_GATE_URL → `https://<holder>.<gate domain>:<port>`,
- * holder = the wrapper's last-seen lease holder (~/.elanous-hq-holder) — after two failed attempts, the arbiter is asked again
- * (`eln hq lease status --json` in a child) so an HQ move is followed without a TUI restart. No gate domain = null (door only).
+ * The HQ nexus base for this hand (async · never blocks the TUI): ledger `hqGateUrl` → ELANOUS_HQ_GATE_URL →
+ * `https://<holder>.<gate domain>:<port>`, holder = the lease holder (`eln hq lease status --json` / `~/.elanous-hq-holder` / maker).
  */
 export function liveHqMailBase(hqEln: string, env: NodeJS.ProcessEnv = process.env): (attempt: number) => Promise<string | null> {
-  return async (attempt) => {
-    const override = env.ELANOUS_HQ_GATE_URL?.trim();
-    if (override) return override.replace(/\/+$/, '');
+  return async (_attempt) => {
     const fs = require('node:fs') as typeof import('node:fs');
     const { join } = require('node:path') as typeof import('node:path');
     const { homedir } = require('node:os') as typeof import('node:os');
+    const home = env.HOME?.trim() || homedir();
+    const info = await askLeaseInfo(join(home, '.local', 'share', 'elanous', 'bin', 'eln'), home);
+    const cachedGateUrl = (() => {
+      try { return normalizeGateUrl(fs.readFileSync(hostPathAbsolute(hostPath('hq', { id: 'gate-url' }), home), 'utf8').split('\n')[0]); }
+      catch { return null; }
+    })();
+    const ledgerGateUrl = info.hqGateUrl ?? cachedGateUrl;
+    if (ledgerGateUrl) return ledgerGateUrl;
+    const override = normalizeGateUrl(env.ELANOUS_HQ_GATE_URL);
+    if (override) return override;
     let facts: ReturnType<typeof wrapperFacts>;
     try { facts = wrapperFacts(fs.readFileSync(hqEln, 'utf8')); } catch { return null; }
     if (!facts.gateDomain) return null;
-    const home = env.HOME?.trim() || homedir();
-    let holder: string | null = null;
-    if (attempt >= 2) holder = await askLeaseHolder(join(home, '.local', 'share', 'elanous', 'bin', 'eln'), home);
+    let holder: string | null = info.holder;
     if (!holder) { try { const h = fs.readFileSync(hostPathAbsolute(hostPath('hq', { id: 'holder' }), home), 'utf8').split('\n')[0]!.trim(); if (HOST.test(h)) holder = h; } catch { /* none */ } }
     holder ??= facts.madeBy;
     if (!holder) return null;
@@ -453,11 +467,20 @@ export function liveHqMailBase(hqEln: string, env: NodeJS.ProcessEnv = process.e
 }
 
 // All clients in this process share an ask and retry window for the same host cache.
-type LeaseState = { pending?: Promise<string | null>; retryAt: number; delay: number };
+type LeaseInfo = { holder: string | null; hqGateUrl: string | null };
+type LeaseState = { pending?: Promise<LeaseInfo>; retryAt: number; delay: number };
 const leases = new Map<string, LeaseState>();
 
 export function askLeaseHolder(realEln: string, home: string, now = Date.now): Promise<string | null> {
+  return askLeaseInfo(realEln, home, now).then((r) => r.holder);
+}
+
+export function askLeaseInfo(realEln: string, home: string, now = Date.now): Promise<LeaseInfo> {
   const cache = hostPathAbsolute(hostPath('hq', { id: 'holder' }), home);
+  const gateCache = hostPathAbsolute(hostPath('hq', { id: 'gate-url' }), home);
+  const readGateCache = (): string | null => {
+    try { return normalizeGateUrl(readFileSync(gateCache, 'utf8').split('\n')[0]); } catch { return null; }
+  };
   const state: LeaseState = leases.get(cache) ?? { retryAt: 0, delay: 0 };
   leases.set(cache, state);
   if (state.pending) return state.pending;
@@ -466,38 +489,54 @@ export function askLeaseHolder(realEln: string, home: string, now = Date.now): P
     const age = now() - Math.floor(statSync(cache).mtimeMs);
     if (age >= 0 && age < policy.holderTtlSeconds * 1000) {
       const holder = readFileSync(cache, 'utf8').trim();
-      if (HOST.test(holder)) return Promise.resolve(holder);
+      if (HOST.test(holder)) return Promise.resolve({ holder, hqGateUrl: readGateCache() });
     }
   } catch { /* cold cache */ }
   const startedAt = now();
-  if (startedAt < state.retryAt) return Promise.resolve(null);
-  state.pending = spawnLeaseAsk(realEln, home).then(holder => {
+  if (startedAt < state.retryAt) return Promise.resolve({ holder: null, hqGateUrl: null });
+  state.pending = spawnLeaseAsk(realEln, home).then((info) => {
+    const holder = info?.holder ?? null;
+    const hqGateUrl = info?.hqGateUrl ?? null;
     const min = policy.holderAskMinMs;
     state.delay = holder ? 0 : Math.min(policy.reconnectMaxMs, state.delay ? state.delay * 2 : min);
     state.retryAt = now() + (state.delay || min);
-    if (holder) {
+    if (info && holder) {
       try {
         mkdirSync(dirname(cache), { recursive: true });
         const tmp = cache + '.tmp.' + crypto.randomUUID();
         writeFileSync(tmp, holder + '\n', { flag: 'wx' });
         // A wrapper can publish while this ask is in flight. Prefer its newer answer.
+        let keepOurPublish = false;
         try {
           const published = statSync(cache, { throwIfNoEntry: false });
-          if (!published || Math.floor(published.mtimeMs) < startedAt || Math.floor(published.mtimeMs) > now()) renameSync(tmp, cache);
+          if (!published || Math.floor(published.mtimeMs) < startedAt || Math.floor(published.mtimeMs) > now()) {
+            renameSync(tmp, cache);
+            keepOurPublish = true;
+          }
         } finally { rmSync(tmp, { force: true }); }
+        if (keepOurPublish) {
+          if (hqGateUrl) {
+            mkdirSync(dirname(gateCache), { recursive: true });
+            const gtmp = gateCache + '.tmp.' + crypto.randomUUID();
+            writeFileSync(gtmp, hqGateUrl + '\n', { flag: 'wx' });
+            try { renameSync(gtmp, gateCache); } finally { rmSync(gtmp, { force: true }); }
+          } else {
+            rmSync(gateCache, { force: true });
+          }
+        }
       } catch { /* the answer remains usable when the cache is read-only */ }
     }
-    return holder;
+    return { holder, hqGateUrl };
   }).finally(() => { delete state.pending; });
   return state.pending;
 }
 
-function spawnLeaseAsk(realEln: string, home: string): Promise<string | null> {
+function spawnLeaseAsk(realEln: string, home: string): Promise<LeaseInfo | null> {
   return new Promise((resolve) => {
     const { spawn } = require('node:child_process') as typeof import('node:child_process');
     let out = '';
     let done = false;
-    const finish = (v: string | null): void => { if (!done) { done = true; resolve(v); } };
+    const finish = (v: LeaseInfo | null): void => { if (!done) { done = true; resolve(v); } };
     try {
       const child = spawn(realEln, ['hq', 'lease', 'status', '--json'], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, HOME: home, ELANOUS_HQ_FORWARDED: '1' } });
       // Source: the wrapper's own holder lookup is one arbiter call (ssh ConnectTimeout 8 s) — 20 s bounds it with room.
@@ -509,9 +548,12 @@ function spawnLeaseAsk(realEln: string, home: string): Promise<string | null> {
         clearTimeout(t);
         if (code !== 0) return finish(null);
         try {
-          const j = JSON.parse(out) as { ok?: boolean; record?: { holder?: string }; expired?: boolean };
-          const h = j.ok && j.expired !== true ? j.record?.holder ?? null : null;
-          finish(h && HOST.test(h) ? h : null);
+          const j = JSON.parse(out) as { ok?: boolean; record?: { holder?: string; hqGateUrl?: string }; expired?: boolean };
+          if (!j.ok || j.expired === true) return finish(null);
+          const h = j.record?.holder ?? null;
+          const holder = h && HOST.test(h) ? h : null;
+          const hqGateUrl = normalizeGateUrl(j.record?.hqGateUrl);
+          finish(holder ? { holder, hqGateUrl } : null);
         } catch { finish(null); }
       });
     } catch { finish(null); }

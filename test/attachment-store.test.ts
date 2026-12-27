@@ -74,6 +74,23 @@ describe('saveAttachmentBlob', () => {
     expect(result.entry.path.startsWith(baseDir)).toBe(true);
   });
 
+  for (const [given, kept] of [['견적서.xlsx', '견적서.xlsx'], ['견적서.xlsx'.normalize('NFD'), '견적서.xlsx'], ['회사 소개서(최종).pdf', '회사 소개서(최종).pdf'], ['견적서 [2] (1), A+.xlsx', '견적서 [2] (1), A+.xlsx'], [' 값 "50%" & 표 .csv', '값 -50-- - 표 .csv'], ['con .txt', 'file-con .txt'],
+    ['smart-speaker.jpg', 'smart-speaker.jpg'], ['con.csv', 'file-con.csv'], ['가'.repeat(200) + '.csv', `${'가'.repeat(65)}.csv`], ['𠀀'.repeat(100) + '.csv', `${'𠀀'.repeat(49)}.csv`]] as const) {
+    test(`the file keeps its own name on disk: ${given.slice(0, 20)}`, async () => {
+      const saved = await saveAttachmentBlob({ blob: new Blob(['x']), filename: given, baseDir });
+      if (!saved.ok) throw new Error(saved.reason);
+      expect(saved.entry.filename).toBe(kept);
+      expect(saved.entry.path).toBe(joinPath(baseDir, saved.entry.id, kept));
+      expect(resolveAttachmentPath(saved.entry.id, baseDir)).toBe(saved.entry.path);
+    });
+  }
+
+  test('a file saved before the folders is still found by its id', () => {
+    const old = joinPath(baseDir, 'att-abc-1234-photo.jpg');
+    writeFileSync(old, 'x');
+    expect(resolveAttachmentPath('att-abc-1234', baseDir)).toBe(old);
+  });
+
   test('detects media type from extension', async () => {
     const blob = new Blob([new Uint8Array([1])], { type: '' }); // no Blob.type
     const result = await saveAttachmentBlob({
@@ -138,7 +155,7 @@ describe('gcAttachments — TTL sweep', () => {
     utimesSync(oldSave.entry.path, sixtyDaysAgo, sixtyDaysAgo);
     const removed = gcAttachments(30 * 24 * 60 * 60 * 1000, baseDir);
     expect(removed).toBe(1);
-    expect(existsSync(oldSave.entry.path)).toBe(false);
+    expect(existsSync(joinPath(oldSave.entry.path, '..'))).toBe(false);
     expect(existsSync(newSave.entry.path)).toBe(true);
   });
 

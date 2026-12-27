@@ -20,6 +20,10 @@ for (const entry of SERVICE_KEY_CATALOG.filter((row) => row.kind === 'api-key'))
   }
 }
 
+/** Opens what visitors sent to this member's published pages. Not a service key, but losing it loses those messages, so it goes with the backup. */
+export const MEMBER_SITE_KEY_ID = 'ELANOUS_SITE_KEY';
+staticSlotsById.set(MEMBER_SITE_KEY_ID, ['elanous-site']);
+
 export function migrationStaticSlots(id: string): readonly string[] | undefined {
   return id.startsWith('cred:') ? undefined : staticSlotsById.get(id);
 }

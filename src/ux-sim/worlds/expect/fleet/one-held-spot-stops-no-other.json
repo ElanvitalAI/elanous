@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ONE-HELD-SPOT-STOPS-NO-OTHER": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A held spot rests after three tries in a row, so the full one leaves in the next round; a short quiet one and one at work stay, and the held one is tried again."
+    }
+  }
+}

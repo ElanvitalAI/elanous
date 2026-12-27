@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROMISE-KEPT-LAND-GUARD-ARCHIVE-DEPS": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The original scratch guard, archive ratchet and train checks remain green, with the graph-derived import closure archived."
+    }
+  }
+}

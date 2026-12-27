@@ -15,13 +15,26 @@ import { evidencePrRefs } from '../../release-loop/green-triage.js';
 import { butlerTarget, liveContext } from '../../judge-butler/live.js';
 import { liveJudgeButlerIo } from '../../loop-agent/v3/kind-runners.js';
 import { withPolicies } from '../../loop-agent/policy-context.js';
+import { debug } from '../../debug/log.js';
+import { proofsFile } from '../cell-proof/index.js';
+import { undoStoreRoot } from '../undo-records/store.js';
 import { readLedgerIndex } from '../../land-graph/land-graph.js';
+import { registerStandaloneLogSink } from '../../domains/standalone-log-sink.js';
+import { hqConfigured } from '../../hq/tick-gate.js';
+import { hqFenceDecision } from '../../hq/hq.js';
+import { getUserConfig } from '../../user-config/reader.js';
+import { loadTriggerPulsePolicy } from '../../loops/trigger-pulse.js';
+import { whileHeadquarters } from './presence.js';
 
 if (workerData.config) setElanousConfigDir(workerData.config, 'flag');
 const root: string = workerData.root;
-const warn = (e: unknown) => console.warn('[judge-flow]', e);
+// A worker has its own log: without this sink its answers reach no store that `eln logs` reads.
+await registerStandaloneLogSink('judge-flow');
+// The question a write to the ledger asks: closed when the lease cannot be read.
+const headquarters = () => hqConfigured(getUserConfig().hq) ? hqFenceDecision('ledger-cli') : { run: true, reason: 'hq-unconfigured' };
+const warn = (e: unknown) => debug.log('judge-flow', 'failed', { error: String(e) }, { level: 'warn' });
 
-async function listen() {
+function listen(): () => void {
   const pool = new Map<number, Worker>();
   // Resolve all rows of one notification burst against one board snapshot.
   let index: Map<number, string[]> | undefined;
@@ -58,13 +71,15 @@ async function listen() {
   }, warn);
   const seat = seatStateRoot();
   const target = { slug: capsuleRepoContext().env?.GH_REPO ?? null };
-  subscribe({ root, green: liveGreenDir(seat), snapshot: snapshotPath(root, target),
+  const stop = subscribe({ root, green: liveGreenDir(seat), proofs: proofsFile(undoStoreRoot()), snapshot: snapshotPath(root, target),
     heads: () => liveDeskPrHeads(root, Date.now(), target)?.heads ?? null,
     job: liveDeskStore(root).read, interval: opsNumber('judge-butler-shards.yaml#event_watch_ms', root),
   }, flow.push, warn);
+  return () => { stop(); for (const w of pool.values()) void w.terminate(); };
 }
 
 async function decide(request: Request) {
+  const started = Date.now();
   if (!enabled(root)) return;
   const io = await liveJudgeButlerIo();
   const base = io.compiled()?.policies;
@@ -82,15 +97,19 @@ async function decide(request: Request) {
     const result = await withPolicies(phase?.sub ? phase.policies : base, () =>
       decideReady(request, view, { ...ctx.ports, sign(...args) {
         const target = butlerTarget({ hqRoot: defaultHqRoot() });
-        if (!target.actable || target.version !== view.version || !enabled(root) || generation() !== before)
+        if (!target.actable || target.version !== view.version || !enabled(root) || !headquarters().run || generation() !== before)
           throw new Error('Judge inputs changed');
         ctx.ports.sign(...args);
       } }));
-    console.log('[judge-flow]', request.cell, request.event.kind, result?.signed.length ? 'signed' : 'deferred');
+    // The resident worker has no console anyone reads: `eln logs --category judge-flow` shows its answers.
+    debug.log('judge-flow', result?.signed.length ? 'signed' : 'deferred', { cell: request.cell, event: request.event.kind, why: [...result?.signRefused ?? [], ...result?.notSigned ?? []][0]?.why, ms: Date.now() - started });
   } finally { ctx.close(); }
 }
 
-if (workerData.role === 'listen') await listen();
-else parentPort!.on('message', (r: Request) => {
+if (workerData.role === 'listen') {
+  const here = whileHeadquarters({ gate: headquarters, start: listen, say: (state, why) => debug.log('judge-flow', state, { why }) });
+  await here.check();
+  setInterval(() => { void here.check(); }, loadTriggerPulsePolicy().everySec * 1000);
+} else parentPort!.on('message', (r: Request) => {
   void decide(r).catch(warn).finally(() => parentPort!.postMessage('ready'));
 });

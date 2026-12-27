@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { CollectorDeps } from '../../../judge-butler/collector.js';
 import { fileDeskStore } from '../../../kit/gate-desk/index.js';
@@ -81,13 +81,16 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       const stale = w.open(oldScenes); stale.cache.beginPass();
       eq('C1', 'new build published rows', w.collect(newScenes, prs).published, 3);
       stale.cache.flush(true);
+      const savedRowPrs = (disk: { rows?: Record<string, unknown> }) => disk.rows
+        ? Object.keys(disk.rows).map(Number).sort()
+        : readdirSync(join(w.home, 'sign-cache.json.d')).map(f => Number(f.replace(/\.json$/u, ''))).filter(Number.isSafeInteger).sort();
       const disk = JSON.parse(readFileSync(join(w.home, 'sign-cache.json'), 'utf8'));
-      eq('C1', 'rows after old save', Object.keys(disk.rows).map(Number).sort(), prs);
+      eq('C1', 'rows after old save', savedRowPrs(disk), prs);
       eq('C1', 'new build registry after old save', disk.scenes, [['NEW-SCENE', 'supervisors']]);
       eq('C1', 'rows served without new reads', w.collect(newScenes, prs).asked, 0);
       const lateOld = w.open(oldScenes, { running: oldId, installed: () => newId }); lateOld.cache.beginPass(); lateOld.cache.flush(true);
       const later = JSON.parse(readFileSync(join(w.home, 'sign-cache.json'), 'utf8'));
-      eq('C1', 'rows after stale install saves', Object.keys(later.rows).map(Number).sort(), prs);
+      eq('C1', 'rows after stale install saves', savedRowPrs(later), prs);
       eq('C1', 'registry after stale install saves', later.scenes, [['NEW-SCENE', 'supervisors']]);
     } catch (e) { failures.push(`C1: cache race expected successful execution observed ${String(e)}`); }
     try {

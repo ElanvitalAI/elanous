@@ -233,3 +233,21 @@ test('explicit subagent base is preserved even when main has moved', async () =>
     expect(got.mainReads).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30_000);
+for (const level of ['L1', 'L2a'] as const) for (const artifact of ['empty', 'broken', 'valid'] as const) {
+  test(`document batch ${level} ${artifact} requires a valid envelope`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'doc-batch-'));
+    try {
+      const result = await capsuleScene(root, false, undefined, false, undefined, undefined, undefined, false, { level, artifact });
+      const row = result.result.envelopes[0]!;
+      if (artifact === 'valid') {
+        expect(row.state).toBe('done');
+        expect(row.summary).toContain('test.report');
+        expect(row.summary).toContain(result.artifacts[0]!);
+      } else {
+        expect(row.summary).toMatch(/turns [2-9]/);
+        expect(row.state).not.toBe('done');
+        expect(row.summary).toContain('done without artifact: no elan-artifact@1 envelope');
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 30_000);
+}

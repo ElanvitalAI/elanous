@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-observe.js';
 // Replays the auditor's request and measures the same watch before and after its new repair route.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,17 +19,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const root = ctx.universeRoot, start = Date.parse('2026-12-23T08:00:00Z'), minute = 60_000;
     const body = 'Change repair strategy for watch:Open PR growth:open-prs; RECOVERY did not restore the signal. 1000 to 1042';
-    let unread = true; const filed: Array<{ cell: string; body: string }> = [];
+    let unread = true; let replies = 0; const filed: Array<{ cell: string; body: string }> = [];
     const port: OrganMailPort = {
       unread: () => unread ? [{ id: 486988, from: 'FED-AUDITOR', kind: 'request', intent: 'request', body }] : [],
-      ack: () => { unread = false; }, reply: () => {},
+      ack: () => { unread = false; }, reply: () => { replies++; },
       fileGoal: (cell, _title, _owner, _mail, text) => { filed.push({ cell, body: text }); return cell; },
     };
     const tc = loadOrgans().find(o => o.name === 'tc')?.spec;
     if (!tc) return simWorldFailure('TC organ missing');
     intakeOrganMail(tc, 'tc-super-agent', root, new Date(start), port);
     intakeOrganMail(tc, 'tc-super-agent', root, new Date(start), port);
-    const mailOk = filed.length === 1 && filed[0]?.cell === 'TC-MAIL-486988' && filed[0]?.body === body && !unread;
+    const mailRows = readRx(prescriptionsPath(root, tc.id)).filter(r => r.id === 'tc:mail#486988');
+    const mailOk = filed.length === 0 && unread && replies === 0 && mailRows.length === 1 && mailRows[0]?.status === 'open' && !!mailRows[0]?.why?.includes('cause not known');
     const woken: string[] = []; const head = 'a'.repeat(40);
     const tick = (offset: number, count: number | null, watchRoot = root) => {
       const now = start + offset * minute;

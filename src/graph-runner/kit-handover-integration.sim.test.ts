@@ -29,7 +29,7 @@ edges:
   - { from: lock, on: outcome, map: { done: lease, error: failed } }
   - { from: lease, on: outcome, map: { done: done, error: failed } }
 `);
-    const state = await runGraph(graph, { input: {
+    const state = await runGraph(graph, { madeByUs: true, input: {
       body: 'synthetic ordinary message',
       probes: [{ host: 'minim5', reachable: true, load1: 2, ncpu: 16 }],
       syntheticLock: { occupied: false }, syntheticLease: { ttlSeconds: 60, ignoredSecret: 'FAKE-SECRET-DO-NOT-EMIT' },

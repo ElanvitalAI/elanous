@@ -1,17 +1,22 @@
 # DR-ESSENTIAL-BACKUP (0.4.14 · P0 · owner GUARDIAN) — 백업 나이(RPO) 검사 — 위반 시 연방 건강 원장 한 줄 · 12시간 넘으면 P0 텔레그램.
 # Cron = graphs/policies/hq-backup-chain.yaml schedule (one source · scripts/hq-backup-chain.test.ts pins them equal). No shadow mode.
-graph_id: hq-backup-chain-status
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hq-backup-chain-status
+  version: 1.0.0
+  layer: flow
+  purpose: HQ backup chain — status
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: "HQ backup chain — status"
   root: 수호자
   managed_by: trigger-registry
-  lane: reflex   # deterministic · LLM 0 — never starved behind hq_max · its own run limit = trigger-registry.yaml reflex_lane.per_graph
+  lane: reflex # deterministic · LLM 0 — never starved behind hq_max · its own run limit = trigger-registry.yaml reflex_lane.per_graph
   description: >-
-    백업 나이(RPO) 검사 — 위반 시 연방 건강 원장 한 줄 · 12시간 넘으면 P0 텔레그램. scripts/hq-backup-chain.ts status --alert · rows in seat-state/RES/evidence/hq-backup/CHAIN.tsv · a failed link or an RPO
-    violation writes one fed-health row (owner GUARDIAN).
+    백업 나이(RPO) 검사 — 위반 시 연방 건강 원장 한 줄 · 12시간 넘으면 P0 텔레그램. scripts/hq-backup-chain.ts status --alert · rows in seat-state/RES/evidence/hq-backup/CHAIN.tsv · a failed link or an RPO violation writes one fed-health row (owner GUARDIAN).
   owner: GUARDIAN
   scope: hq
   trigger:
@@ -23,19 +28,19 @@ loop:
   failure:
     goal_deadline_min: 15
     max_attempts: 1
-entry_node: run
-terminal_nodes: [done, failed]
+entry: run
+terminal: [ done, failed ]
 nodes:
-  - node_id: run
-    kind: agent
+  - id: run
+    type: agent
     recipe: cmd:host-schedule-run
     max_visits: 1
-    input:
+    with:
       command: "[ -r {seatState}/OP/tools/gcp-auto-env.sh ] && . {seatState}/OP/tools/gcp-auto-env.sh; bun {runtimeRoot}/scripts/hq-backup-chain.ts status --alert"
       timeout_sec: 840
       stamp: '{stateRoot}/loops/host-schedule/hq-backup-chain-status.stamp'
       log: '{stateRoot}/loops/host-schedule/hq-backup-chain-status.log'
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

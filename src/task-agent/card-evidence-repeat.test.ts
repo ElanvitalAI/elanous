@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { sceneChildTestEnv } from '../ux-sim/simkit/scene-child-test.js';
 
 test('default ledger evidence test survives a stale earlier run and repeated processes', async () => {
@@ -22,6 +22,8 @@ test('default ledger evidence test survives a stale earlier run and repeated pro
     await run();
     await run();
     await Promise.all([run(), run()]);
+    // An interrupted earlier run remains intact; completed runs leave no ledger of their own.
+    expect(readdirSync(ledger)).toEqual([basename(stale)]);
     expect(readFileSync(stale, 'utf8')).toBe(line);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);

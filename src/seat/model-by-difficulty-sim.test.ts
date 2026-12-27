@@ -217,4 +217,49 @@ describe('easy tier under the Z.ai glm quota', () => {
     const picks = (['hard', 'medium', 'easy'] as const).map(t => pickHandModel(t, () => 0, { use: 'review', creditsAllowed: () => true }));
     expect(picks.map(m => (m.none ? 'none' : `${m.provider}/${m.model}`))).toEqual(['openai-codex/gpt-6.1-terra', 'openai-codex/gpt-6-luna', 'none']);
   });
+  test('shipped handPlan never gives a review to GLM — open budget and codex-only subscription', () => {
+    const shipped = handPlan();
+    expect(shipped.source).toBe('pack');
+    const assertNonGlmOrNone = (m: ReturnType<typeof pickPolicyModel>) => {
+      if (m.none) {
+        expect(m.note.trim().length).toBeGreaterThan(0);
+      } else {
+        expect(m.model.toLowerCase().includes('glm')).toBe(false);
+      }
+    };
+    for (const tier of ['hard', 'medium', 'easy'] as const) {
+      const open = pickPolicyModel(tier, () => 0, { use: 'review', plan: shipped });
+      assertNonGlmOrNone(open);
+      if (tier === 'hard') {
+        expect(open.none).toBeUndefined();
+        expect(Boolean(open.model)).toBe(true);
+      }
+      const codexOnly = pickPolicyModel(tier, (p) => (p === 'openai-codex' ? 0 : 1), { use: 'review', plan: shipped });
+      assertNonGlmOrNone(codexOnly);
+    }
+  });
+  test('shipped handPlan() never picks GLM for review · hard gets a model when budget is open', () => {
+    const plan = handPlan();
+    expect(plan.source).toBe('pack');
+    const assertNonGlmOrReasonedNone = (m: ReturnType<typeof pickPolicyModel>) => {
+      if (m.none) {
+        expect(m.note.trim().length).toBeGreaterThan(0);
+      } else {
+        expect(m.provider).not.toBe('glm');
+        expect(m.model.toLowerCase()).not.toContain('glm');
+      }
+    };
+    for (const tier of ['hard', 'medium', 'easy'] as const) {
+      const open = pickPolicyModel(tier, () => 0, { plan, use: 'review', creditsAllowed: () => true });
+      assertNonGlmOrReasonedNone(open);
+      if (tier === 'hard') {
+        expect(open.none).toBeUndefined();
+        expect(open.model).toBeTruthy();
+      }
+      const nonCodexFullOpenCredits = pickPolicyModel(tier, (p) => (p === 'openai-codex' ? 0 : 1), { plan, use: 'review', creditsAllowed: () => true });
+      assertNonGlmOrReasonedNone(nonCodexFullOpenCredits);
+      const nonCodexFullNoCredits = pickPolicyModel(tier, (p) => (p === 'openai-codex' ? 0 : 1), { plan, use: 'review', creditsAllowed: () => false });
+      assertNonGlmOrReasonedNone(nonCodexFullNoCredits);
+    }
+  });
 });

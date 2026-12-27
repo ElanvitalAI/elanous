@@ -98,7 +98,8 @@ export async function sweepStep(root: string, deps: Partial<SweepDeps> & { notif
   const rep: SweepReport = await sweepReadiness({
     first,
     tipEpoch: deps.tipEpoch === undefined ? originTipEpoch(policy) : deps.tipEpoch,
-    role: deps.role ?? liveRoleCtx(),
+    // Injected hosts or transport must not contact the live HQ arbiter; missing role evidence stays unmeasured.
+    role: deps.role ?? (deps.ssh || deps.hosts || deps.loadHosts ? undefined : liveRoleCtx()),
     addresses: deps.addresses ?? (deps.ssh || deps.hosts || deps.loadHosts ? undefined : liveServerAddresses()),
     policy, done: deps.done !== undefined ? deps.done : gate.done,
     hosts, inboxRoot: root, tabRoots: deps.tabRoots ?? { root, seatRoot: (await import('../../../../src/loops/msg-wake.js')).resolveSeatStateRoot({}) },

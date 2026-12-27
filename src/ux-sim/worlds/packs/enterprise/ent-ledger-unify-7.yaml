@@ -1,5 +1,0 @@
-schema: 1
-world: enterprise
-scenarios:
-  - id: ENT-LEDGER-UNIFY-7
-    module: src/ux-sim/sim-world/enterprise/ent-ledger-unify-7.ts

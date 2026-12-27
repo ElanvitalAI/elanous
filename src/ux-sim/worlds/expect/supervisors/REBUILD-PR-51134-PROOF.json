@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-51134-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A recipe-less capability gap records occurrences and promotes into one deduplicated structural recovery, while recipe-backed gaps stay in observe mode."
+    }
+  }
+}

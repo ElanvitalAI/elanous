@@ -4,7 +4,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalJson } from '../../../../apps/desktop/src/doctor-remedy.js';
 import { fixtureFeedKey } from '../../../../scripts/release-loop/desktop-win-feed-key.fixture.js';
-import { runWindowsFeedNode } from '../../../../scripts/release-loop/desktop-win-feed-stage.js';
+import { readWindowsFeedSecrets, runWindowsFeedNode } from '../../../../scripts/release-loop/desktop-win-feed-stage.js';
+import { loadFeedPolicy, planFeedPublish } from '../../../../scripts/release-loop/desktop-feed-publish.js';
 import type { WinSignCommandRunner } from '../../../../scripts/release-loop/desktop-win-sign-node.js';
 import { finishNode } from '../../../../scripts/release-loop/node-verdict.js';
 import { loadGraphPluginFromDir } from '../../../graph-runner/graph-manifest-loader.js';
@@ -96,6 +97,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(pointer.kid, vault.kid);
         assert.equal(pointer.channels.stable.win32.version, '0.4.23');
         assert.ok(verify(null, Buffer.from(canonicalJson(pointer)), vault.publicPem, Buffer.from(signature, 'base64')));
+        const policy = loadFeedPolicy();
+        const credentials = readWindowsFeedSecrets(policy, run, 'elanous', { kid: vault.kid, publicKey: vault.publicPem });
+        const plan = planFeedPublish(String(result.stagedDir), policy, undefined, credentials, 'elanous');
+        assert.equal(plan.manifests.length, 1);
+        assert.equal(plan.manifests[0]?.fullInstaller, true);
+        assert.equal(plan.pointer.channels.stable?.win32?.version, '0.4.23');
+        assert.equal(plan.approvalId, 'crown-1216-0820-win-signed-feed');
+        assert.equal(plan.rollback, false);
+        assert.ok(plan.uploads.some(upload => upload.file === join(String(result.stagedDir), 'pointer.json') && upload.object === 'feed/pointer.json'));
+        assert.ok(plan.uploads.some(upload => upload.object === 'releases/0.4.23/Elanous-0.4.23-windows-x64-setup.exe'));
+        writeFileSync(join(String(result.stagedDir), 'pointer.json'), JSON.stringify({ ...pointer, signature: Buffer.alloc(64).toString('base64') }));
+        assert.throws(() => planFeedPublish(String(result.stagedDir), policy, undefined, credentials, 'elanous'), /Invalid signed Windows feed evidence/);
       } else {
         assert.deepEqual(other, []);
         assert.equal(result.outcome, 'partial');

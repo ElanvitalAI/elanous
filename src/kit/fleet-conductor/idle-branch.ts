@@ -27,6 +27,11 @@ function personRules(): NonNullable<typeof rules> {
   return rules = { words: parseFleetTriagePolicy(policyText('pr-aging.yaml')).personWords, money: loadJudgingSignPolicy().samePrFix.money.map(x => new RegExp(x, 'u')), keeps: keeps.map(x => new RegExp(String(x), 'iu')) };
 }
 
+/** Whether the PR's title or labels reserve its work for a person. Fail closed. */
+export function personKept(view: { title: string; labels: readonly string[] }): boolean {
+  try { return personOnly(view, personRules()); } catch { return true; }
+}
+
 /** The first reason in the files of a seat's pull request why only a person's hand goes on there · null = none. */
 export function idleKept(files: readonly string[]): string | null {
   try {

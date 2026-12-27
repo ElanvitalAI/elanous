@@ -47,6 +47,7 @@ import { projectStatus } from '@/lib/desktop-home';
 import { StatusDot } from '@/components/home/StatusDot';
 import { useRunningChats } from '@/lib/running-chats';
 import { SubscriptionMeter } from '@/components/home/SubscriptionMeter';
+import { useDesktopView, useDesktopViewParts } from '@/lib/use-desktop-view';
 import {
   desktopEntryShown,
   groupChatsByProject,
@@ -74,6 +75,8 @@ export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () 
   const [titles, setTitles] = useState<Record<string, string>>({});
   // DESKTOP-MENU-TREE-V1 — the desktop window groups Chats by project and leaves operational sessions out.
   const shell = useDesktopShell();
+  const [desktopView] = useDesktopView();
+  const [viewParts] = useDesktopViewParts();
   const [cards, setCards] = useState<Record<string, { projectId?: string; preview?: string }>>({});
   const [projects, setProjects] = useState<DesktopProjectFacts[]>([]);
   const [query, setQuery] = useState('');
@@ -257,7 +260,7 @@ export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () 
         <span className="block truncate text-sm font-medium">{conversationTitle(s, titles[s.id])}</span>
         {row && <span className="mt-1 flex items-center gap-1">
           <span data-elanous-body-badge={row.badge} className="rounded border border-border px-1 font-mono text-[10px] text-muted-foreground">{row.badge}</span>
-          <StatusDot status={row.status} label={row.status} />
+          <StatusDot status={row.status} label={t(row.status)} />
         </span>}
         <span className="mt-1 block truncate text-xs text-muted-foreground">{conversationTime(s.lastTurnAt, undefined, korean)} · {t('{count} messages', { count: s.msgCount })}</span>
       </button>
@@ -350,7 +353,7 @@ export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () 
             <button type="button" onClick={() => setAgentMenu((open) => !open)} aria-haspopup="menu" aria-expanded={agentMenu}
               title={t('New terminal (⌘T) — Claude Code, Codex, Antigravity, Elanous or a shell')} data-new-terminal-menu-button
               className="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted">
-              <SquareTerminal className="h-4 w-4" aria-hidden="true" /> {t('New terminal')} <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" /> <span className="ml-auto text-xs text-muted-foreground">⌘T</span>
+              <SquareTerminal className="h-4 w-4" aria-hidden="true" /> {t('New terminal')} <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" /> <span className="ml-auto text-xs text-muted-foreground">{t('⌘T')}</span>
             </button>
             {agentMenu && <AgentMenu launchers={agentLaunchers} defaultId={defaultLauncher(agentLaunchers, lastAgent())} onPick={pickAgent} onClose={() => setAgentMenu(false)} />}
           </div>
@@ -464,12 +467,12 @@ export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () 
                         return (
                           <li key={`terminal:${row.paneId}`}>
                             <button type="button" onClick={() => openTerminal(projectId, row.paneId)} data-elanous-terminal-session={row.launcher}
-                              title={`${row.label} · ${row.status}`}
+                              title={`${row.label} · ${t(row.status)}`}
                               className="flex w-full items-center gap-2 rounded-md py-1.5 pl-3 pr-2 text-left text-xs text-foreground hover:bg-muted">
                               <SquareTerminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                               <span data-elanous-body-badge={row.badge} className="shrink-0 rounded border border-border px-1 font-mono text-[10px] text-muted-foreground">{row.badge}</span>
                               <span className="truncate">{row.label}</span>
-                              <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground"><StatusDot status={row.status} label={row.status} />{row.status}</span>
+                              <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground"><StatusDot status={row.status} label={t(row.status)} />{t(row.status)}</span>
                             </button>
                           </li>
                         );
@@ -496,7 +499,7 @@ export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () 
           </ul>
         )}
       </div>
-      {shell.desktop && <SubscriptionMeter />}
+      {shell.desktop && (desktopView === 'full' || viewParts.usage) && <SubscriptionMeter />}
       <SessionDeleteConfirm open={deleting !== null} session={deleting} busy={busy} error={deleteError} onCancel={() => { setDeleting(null); setDeleteError(null); }} onConfirm={() => void confirmDelete()} />
     </nav>
   );

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-COMMAND-FALSE-GOES-DOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The command graph collects a false door result and lowers the persisted step once."
+    }
+  }
+}

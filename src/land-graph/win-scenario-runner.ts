@@ -283,10 +283,15 @@ async function collectTimeline(dir: string, transport: ScenarioTransport, rows: 
     if (lastReason) return { reason: lastReason, video };
     if (complete && timeline.reason === 'recording-truncated') return { reason: timeline.reason, video };
     if (complete && raw.complete !== true) throw Error('incomplete timeline');
-    timeline.complete = complete;
-    if (complete && !timeline.reason) {
-      video = count > 0 ? await encodeCaptureVideo(dir, policy().capture.fps, encodeVideo) : false;
+    // A run is complete only after both durable capture artifacts exist. An
+    // all-skipped run has zero frames and must publish neither artifact.
+    if (complete && !timeline.reason && count > 0) {
       const skipped = rows.some(row => row.result === 'skip');
+      video = await encodeCaptureVideo(dir, policy().capture.fps, encodeVideo);
+      if (!video && !skipped) {
+        timeline.reason = 'recording-unavailable';
+        return { reason: timeline.reason, video };
+      }
       const lines = ['# Windows capture', '',
         'Status: ' + (skipped ? 'Partial (skipped steps).' : 'Complete.'), '',
         'Source: [validated timeline](timeline.json) · [step evidence](steps.json).', '',
@@ -304,7 +309,11 @@ async function collectTimeline(dir: string, transport: ScenarioTransport, rows: 
         lines.push('| ' + [clip.id, clip.result, clip.start_ms, clip.end_ms,
           clip.frames ? clip.frames.map(frameLink).join(' – ') : 'None'].join(' | ') + ' |');
       }
-      writeFileSync(join(dir, 'capture.md'), lines.join('\n') + '\n', { mode: 0o600 });
+      const documentPath = join(dir, 'capture.md');
+      writeFileSync(documentPath, lines.join('\n') + '\n', { mode: 0o600 });
+      if (!existsSync(documentPath) || !statSync(documentPath).isFile() || statSync(documentPath).size === 0)
+        throw Error('capture-document');
+      timeline.complete = true;
     }
     const last = timeline.steps.at(-1);
     const vision = raw.steps.at(-1)?.vision;
@@ -463,6 +472,7 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
         const collected = await collectTimeline(dir, transport, rows, reason === 'pass', value => { snapshot = value; }, o.encodeVideo);
         recording = collected.reason;
         video = collected.video;
+        if (reason === 'pass' && collected.reason) reason = collected.reason;
       }
       catch { timelineFailed = true; if (reason === 'pass') reason = 'timeline'; }
       // Never present an earlier successful step as the final snapshot when

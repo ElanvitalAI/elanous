@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/PROMISE-KEPT-FAIL-STRUCT-DAF93C46E88D026D40FA-173":{"expect":"green","greenSince":"2026-12-27","reason":"Preserve the original checks and verify lease-aware cleanup through the readiness sweep."}}}

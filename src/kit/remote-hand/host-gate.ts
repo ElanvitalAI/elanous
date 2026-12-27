@@ -93,13 +93,13 @@ gate_fetch() {
   local base=$1 d=$2 encoded
   shift 2
   if [ -n "$base" ]; then
-    curl -sS -G --connect-timeout 3 --max-time "${'$'}{ELANOUS_HQ_GATE_MAX_TIME:-6}" -o "$d/b" -D "$d/h" -w '%{http_code}' "$@" "$base/hq/q" 2>/dev/null
+    curl -sS -G -H "x-eln-version: $client_version" --connect-timeout 3 --max-time "${'$'}{ELANOUS_HQ_GATE_MAX_TIME:-6}" -o "$d/b" -D "$d/h" -w '%{http_code}' "$@" "$base/hq/q" 2>/dev/null
     return
   fi
   # No MagicDNS at provisioning. Use the same authenticated SSH hop to reach
   # the resident loopback gate. No port listener or persistent tunnel.
   printf -v encoded '%q ' "$@"
-  ssh "${'$'}{ssh_mux[@]}" -o BatchMode=yes -o ConnectTimeout=3 "$hq" "test ! -e \"\$HOME/.elanous/hq/WRITE-FREEZE\" && curl -sSG -i --max-time 6 $encoded $loopback/hq/q" > "$d/http" 2>/dev/null || return 1
+  ssh "${'$'}{ssh_mux[@]}" -o BatchMode=yes -o ConnectTimeout=3 "$hq" "test ! -e \"\$HOME/.elanous/hq/WRITE-FREEZE\" && curl -sSG -i -H 'x-eln-version: $client_version' --max-time 6 $encoded $loopback/hq/q" > "$d/http" 2>/dev/null || return 1
   sed '/^[[:space:]]*$/q' "$d/http" > "$d/h"
   sed '1,/^[[:space:]]*$/d' "$d/http" > "$d/b"
   awk 'NR==1 && /^HTTP\// {print $2}' "$d/h"

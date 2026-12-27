@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-0E84F1BC9BE75C438B8A": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The reproduced release version edge-path test passes in isolated fake git universes."
+    }
+  }
+}

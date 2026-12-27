@@ -42,7 +42,7 @@ test('TC review spike gives reviews the turns after the first, new work keeps it
       for (const id of ['BUILD-X', 'BUILD-Y', 'REVIEW-X']) goals[id] = {
         id, title: id, version: 'test', kind: kindOf(id, policy), world: 'ops', priority: 'P0',
         // 출처: 내부 문서 `SIMKIT` §1 · synthetic fresh goal, no prior launch attempts
-        done: '', route: 'goal', why: '', status: 'verified', attempts: 0, at: new Date(now).toISOString(), triedHosts: [],
+        done: '', goal: `Task: Complete ${id}`, route: 'goal', why: '', status: 'verified', attempts: 0, at: new Date(now).toISOString(), triedHosts: [],
       };
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
       const launched: string[] = [];

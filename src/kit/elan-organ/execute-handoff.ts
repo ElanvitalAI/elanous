@@ -42,8 +42,8 @@ export async function openExecuteMember(req: LiveElanRequest, body: BodyFact, si
     slot: req.lease, attempt, body: body.kind, ...data });
   const launch = async (repair?: string, prior?: HandoffReference) => {
     if (signal.aborted) return { refused: 'Execute cancelled', permanent: true };
-    emit('handoff', { level: 'L3', plan, ...(repair ? { repair } : {}) });
-    return open({ ...req, executeHandoff: { plan, attempt, ...(repair ? { repair, prior } : {}) } }, body, signal);
+    emit('handoff', { level: 'L3', plan, ...(repair !== undefined ? { repair } : {}) });
+    return open({ ...req, executeHandoff: { plan, attempt, ...(repair !== undefined ? { repair, prior } : {}) } }, body, signal);
   };
   let current = await launch();
   if ('refused' in current) return current;
@@ -64,6 +64,7 @@ export async function openExecuteMember(req: LiveElanRequest, body: BodyFact, si
       emit('verify', { level: 'L1', ...verdict });
       if (signal.aborted) return failed('Execute cancelled');
       if (verdict.ok) return end;
+      if (!result?.ok || result.outcome !== 'ready') return failed(`L1 verification failed: ${verdict.reason}`);
       if (attempt >= repairLimit) return failed(`L1 verification failed: ${verdict.reason}`);
       attempt++;
       emit('repair', { reason: verdict.reason });

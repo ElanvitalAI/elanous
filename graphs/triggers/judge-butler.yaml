@@ -3,18 +3,24 @@
 # (JUD, the L0) · goal (last-tick.json) — is defined ONLY in graphs/loop-agents/judge-butler/agent.yaml `wake:`; the trigger
 # registry builds it from there (src/loop-agent/v3/agent-trigger.ts). This file only names the agent and runs one tick through the
 # shared v3 door (`eln loop agent judge-butler tick` · alias `eln loop butler tick`). Do not add loop.trigger here.
-graph_id: judge-butler
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: judge-butler
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 loop:
   from_agent: judge-butler
-entry_node: tick
-terminal_nodes: [done, failed]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:judge-butler-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

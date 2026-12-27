@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINALS-SPLIT-SIMPLY-REST-U1-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 keyboard split partial",
+      "reason": "Partial: ELS shortcut routing, split geometry and input to two fake attached shells. The full cell remains unproven."
+    }
+  }
+}

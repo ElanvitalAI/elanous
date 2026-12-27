@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-CANVAS-OPENS-OPS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 WEAVE-CANVAS-OPENS-OPS",
+      "reason": "The canvas loads an operations weave, shows its metadata, saves its unchanged graph bytes and keeps 69 cards at a readable zoom."
+    }
+  }
+}

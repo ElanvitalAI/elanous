@@ -68,11 +68,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     seedDrafts(ctx.universeRoot);
     const got = await replayDrafts(ctx.universeRoot);
+    const module = new URL(import.meta.url);
+    const child = Bun.spawnSync([process.execPath, '-e',
+      `import { replayDrafts } from ${JSON.stringify(module.href)}; console.log(JSON.stringify(await replayDrafts(process.argv[1])))`, ctx.universeRoot]);
+    const fresh = child.exitCode === 0 && child.stderr.toString() === ''
+      ? JSON.parse(child.stdout.toString())
+      : { process: { exitCode: child.exitCode, stderr: child.stderr.toString() } };
     const want = {
       classes: ['keep', 'keep', 'candidate', 'incident', 'incident', 'ready'],
       reasons: [true, true], calls: ['ready 6', 'refresh 4', 'refresh 5'], refreshed: [4, 5], jobs: [],
     };
     ctx.recorder.event('triage.harvest.guards', got);
+    ctx.recorder.event('triage.harvest.fresh-process', fresh);
+    if (JSON.stringify(fresh) !== JSON.stringify(got)) {
+      return { ok: false, reason: 'Fresh-process harvest replay differed', diff: JSON.stringify({ want: got, got: fresh }) };
+    }
     return JSON.stringify(got) === JSON.stringify(want) ? { ok: true }
       : { ok: false, reason: 'Harvest decisions or effects changed', diff: JSON.stringify({ got, want }) };
   },

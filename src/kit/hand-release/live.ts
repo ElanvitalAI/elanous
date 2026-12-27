@@ -136,6 +136,9 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
         remote.set(dir, remoteInventory(f, false));
         return dir;
       }
+      // A registry binding on another host must never resolve to a same-named local folder.
+      // Only the observed ELS holder above supplies a verified remote directory.
+      if (row && row.host !== 'local') throw new Error(`remote seat directory for ${seat} on ${row.host} is not observed`);
       for (const root of seatRoots) {
         // Only the seat folder itself being absent permits fallback; a broken or unreadable parent `seats` link must throw.
         if (!lstatSync(root, { throwIfNoEntry: false })) continue;
@@ -205,7 +208,7 @@ export function recordRitual(report: HandReleaseReport, ledger = ritualLedgerPat
     if (!(process.env.NODE_ENV === 'test' && !process.env.ELANOUS_FED_STATE_IN_TEST)) { mkdirSync(dirname(ledger), { recursive: true }); appendFileSync(ledger, `${JSON.stringify(report)}\n`); }
   } catch { /* fail-open */ }
   const kept = (report.worktrees ?? []).flatMap((w) => (w.archived ? [w.archived] : []));
-  recordFact({ type: 'hand', seat: report.seat, cell: report.cell, state: report.status === 'skipped' ? 'release-skipped' : 'released', ...(kept.length ? { ref: kept.join(' ') } : {}), source: 'hand-release' });
+  recordFact({ type: 'hand', seat: report.seat, cell: report.cell, state: report.status === 'skipped' ? 'release-skipped' : report.status === 'partial' ? 'release-partial' : 'released', ...(kept.length ? { ref: kept.join(' ') } : {}), source: 'hand-release' });
 }
 
 /** The completion hook body: run the ritual for a pool hand when the policy names the event. Never throws. */

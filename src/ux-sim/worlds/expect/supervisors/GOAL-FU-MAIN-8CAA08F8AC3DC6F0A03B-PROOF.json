@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8CAA08F8AC3DC6F0A03B-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-8CAA08F8AC3DC6F0A03B",
+      "reason": "Reproduces push-wrap-broken-file (already green) and verifies repaired push-wrap-mixed passes in subagent-code-member.test.ts."
+    }
+  }
+}

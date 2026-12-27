@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAC-SIGN-IN-LOGIN-SESSION": {
+      "expect": "green",
+      "greenSince": "MAC-SIGN-IN-LOGIN-SESSION",
+      "reason": "A cron rehearsal enters the login session and records a successful signing check, as well as preserving the refusal scene."
+    }
+  }
+}

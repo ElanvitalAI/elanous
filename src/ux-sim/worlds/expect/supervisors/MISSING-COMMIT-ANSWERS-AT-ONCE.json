@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/MISSING-COMMIT-ANSWERS-AT-ONCE":{"expect":"green","greenSince":"2026-12-26","reason":"A real partial clone answers local object probes and recovers by an explicit fetch."}}}

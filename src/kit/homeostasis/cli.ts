@@ -36,7 +36,7 @@ export function registerHomeostasisCommands(loop: Command): void {
     });
   h.command('inner <id>').description('The inner watchdog sidecar of one agent (long-running · --once = one sample)').option('--once').option('--json')
     .action(async (id: string, o: { once?: boolean; json?: boolean }) => {
-      const [{ loadAgentHomeostasis }, { innerPorts, liveStateRoot }, { innerSample, runInner }, { homeoRoot }] = await Promise.all([import('./spec.js'), import('./live.js'), import('./inner.js'), import('./ledger.js')]);
+      const [{ loadAgentHomeostasis }, { innerPorts, liveStateRoot }, { innerSample, runInner, testRunOver }, { homeoRoot }] = await Promise.all([import('./spec.js'), import('./live.js'), import('./inner.js'), import('./ledger.js')]);
       const { spec, errors } = loadAgentHomeostasis(id);
       if (!spec) throw new Error(`${id}: homeostasis spec refused — ${errors.join(' · ') || 'not adopted'}`);
       const stateRoot = liveStateRoot();
@@ -50,7 +50,8 @@ export function registerHomeostasisCommands(loop: Command): void {
       process.once('SIGTERM', onStop);
       process.once('SIGINT', onStop);
       try {
-        await runInner(spec, ports, { stop: () => draining, signal: ac.signal });
+        const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
+        await runInner(spec, ports, { stop: () => draining || testRunOver(process.env, alive), signal: ac.signal });
       } finally {
         process.removeListener('SIGTERM', onStop);
         process.removeListener('SIGINT', onStop);

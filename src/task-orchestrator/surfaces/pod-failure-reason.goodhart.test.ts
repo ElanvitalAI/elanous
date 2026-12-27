@@ -1,12 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { classifyPodExit, podTerminalRow } from './pod-failure-reason.js';
-import { knownGithubCaller } from '../../../test/known-github-caller.js';
-
-knownGithubCaller();
-
 /**
  * GOODHART 방어 — 주입한 결과 행이 아니라 «실제 진입점» 이 만든 거절로 원장 행을 검사한다.
  *
@@ -19,6 +15,10 @@ describe('GOODHART: 실제 --json 진입점의 프리플라이트 거절 → 원
   test('harness ask --json 거절이 중첩 자식 결과 행을 남기고 원장은 사유 코드·검사 이름·잘리지 않은 경로를 보존한다', () => {
     const dir = mkdtempSync(join(import.meta.dir, '.goodhart-tmp-'));
     try {
+      const ghLog = join(dir, 'gh.log');
+      const fakeGh = join(dir, 'gh');
+      writeFileSync(fakeGh, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(ghLog)}\nexit 1\n`);
+      chmodSync(fakeGh, 0o755);
       const askPath = join(dir, 'ask.md');
       writeFileSync(askPath, '원장 증명용 ask — 저작된 골이 실재하지 않는 traced path 를 대상으로 선언한다.\n');
 
@@ -47,10 +47,12 @@ describe('GOODHART: 실제 --json 진입점의 프리플라이트 거절 → 원
       const run = spawnSync(
         process.execPath,
         ['--preload', preload, bin, '--test', 'harness', 'ask', askPath, '--json', '--no-queue'],
-        { encoding: 'utf8', timeout: 180_000 },
+        { encoding: 'utf8', timeout: 180_000, env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}` } },
       );
 
       // ⛔ 거절된 harness ask 는 exit(1) 로 죽는다 — 방출은 stdout 의 마지막 JSON 행으로 확인한다.
+      // Preflight rejection and ledger assertions remain covered when GitHub discovery is offline.
+      expect(readFileSync(ghLog, 'utf8').trim()).toBe('pr list --state open --limit 200 --json number,title,files,isDraft,headRefName');
       expect(run.status).toBe(1);
 
       const emitted = (run.stdout ?? '').split('\n').filter((line) => line.trim().length > 0).at(-1);

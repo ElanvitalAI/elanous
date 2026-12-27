@@ -1,12 +1,17 @@
 // SKYDIVE-APP-ENTRY — connects ChatInput's screenGate to the daemon's single `elanous/screen` door.
 import {
-  createScreenChatGate, makeBlockedCard, stoppedCard, parseFillRequest, parseScreenCommand, SCREEN_PREFIX, screenDisclosure, ESC_WINDOW_MS, STOP_HINT,
+  createScreenChatGate, makeBlockedCard, stoppedCard, parseFillRequest, parseNotepadRequest, parseScreenCommand, SCREEN_PREFIX, screenDisclosure, ESC_WINDOW_MS, STOP_HINT,
   type ScreenChatCard, type ScreenChatEvent, type ScreenChatGate, type ScreenConsentStore, type ScreenDisclosure, type ScreenSubmitResult, type ScreenVia,
 } from './chat-screen-gate';
 
 import { sitesInRequest } from '../../../../src/rtcu/request-sites';
+import { isKorean, screenWords } from './screen-words';
 
 const CLOSED_MESSAGE = 'Screen control is off on this computer.';
+const CLOSED_ENABLE_HINT = 'Screen control is off on this computer. Turn on Screen commands in Settings to let Elanous control apps on your screen.';
+const CLOSED_NO_SETTING_HINT = 'Elanous cannot control apps on this computer yet, so it answered here in the chat.';
+// The switch stands in Settings on a Mac only (components/settings/ScreenCommandCard.tsx).
+const closedHint = (): string => typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform ?? '') ? CLOSED_ENABLE_HINT : CLOSED_NO_SETTING_HINT;
 const STOP_NOT_CONFIRMED = 'The stop is not confirmed. If the screen still moves, press Stop in the Elanous tray menu.';
 const CONNECTION_LOST_MESSAGE = 'Could not reach the desktop app. Please try again.';
 
@@ -36,6 +41,8 @@ type RunReply = { readonly ok: boolean; readonly card?: ScreenChatCard; readonly
 export function createChatScreenEntry(deps: ChatScreenEntryDeps): ScreenChatGate & { leave(gone?: boolean): void } {
   // The person moved to another conversation: a card or a late reply of this one must not start anything there.
   let left = false;
+  // A later remount must not revive a request from the conversation that was closed.
+  let departure = 0;
   let preparing = false;
   let cancelPreparing: (() => void) | null = null;
   let armedAt: number | null = null;
@@ -80,9 +87,13 @@ export function createChatScreenEntry(deps: ChatScreenEntryDeps): ScreenChatGate
     },
   });
 
+  const closedMessage = () => screenWords(CLOSED_MESSAGE, isKorean(typeof navigator === 'undefined' ? undefined : navigator.language));
+
   async function submit(input: { readonly text: string; readonly via: ScreenVia }): Promise<ScreenSubmitResult> {
     if (preparing || gate.running()) return { state: 'busy' };
     preparing = true;
+    const startedAt = departure;
+    const abandoned = () => left || startedAt !== departure;
     const cancelledToken = Symbol('cancelled');
     const cancelled = new Promise<typeof cancelledToken>((resolve) => { cancelPreparing = () => resolve(cancelledToken); });
     const stopped = (): ScreenSubmitResult => {
@@ -92,32 +103,39 @@ export function createChatScreenEntry(deps: ChatScreenEntryDeps): ScreenChatGate
       return { state: 'stopped', card };
     };
     try {
-    const plain = input.via === 'text' ? parseFillRequest(input.text) : null;
+    const notepad = input.via === 'text' ? parseNotepadRequest(input.text) : null;
+    const plain = input.via === 'text' ? notepad ?? parseFillRequest(input.text) : null;
     const parsed = plain ?? parseScreenCommand(input.text, input.via);
     if (!parsed) return gate.submit(input);
     // A plain sentence is taken over only when this computer can really do it. Otherwise it stays an ordinary chat message.
     if (plain && (gate.running() || !deps.isDesktop || !deps.acp || !deps.sessionId)) return { state: 'ignored' };
-    if (!deps.isDesktop || !deps.acp || !deps.sessionId) { deps.onMessage(CLOSED_MESSAGE); return { state: 'declined', runs: 0 }; }
+    if (!deps.isDesktop || !deps.acp || !deps.sessionId) { deps.onMessage(closedMessage()); return { state: 'declined', runs: 0 }; }
     let prep: PrepareReply | typeof cancelledToken;
     if (plain) deps.onPlain?.({ planning: true });
     try {
       prep = await Promise.race([deps.acp.send('elanous/screen', { action: 'prepare', sessionId: deps.sessionId, app: parsed.app, say: parsed.say, sites: sitesInRequest(parsed.say) }) as Promise<PrepareReply>, cancelled]);
     } catch {
-      if (left) return { state: 'declined', runs: 0 };
+      if (abandoned()) return { state: 'declined', runs: 0 };
       if (plain) deps.onPlain?.({ planning: false, taken: input.text });
       deps.onEvent?.({ type: 'declined', why: 'consent' });
       deps.onMessage(CONNECTION_LOST_MESSAGE);
       return { state: 'declined', runs: 0 };
     }
-    if (left) return { state: 'declined', runs: 0 };
+    if (abandoned()) return { state: 'declined', runs: 0 };
     if (prep === cancelledToken) { if (plain) deps.onPlain?.({ planning: false, taken: input.text }); return stopped(); }
-    if (plain && !prep?.ok && ['closed', 'not_a_fill', 'unauthorized'].includes(prep?.reason ?? 'closed')) { deps.onPlain?.({ planning: false }); return { state: 'ignored' }; }
+    if (plain && !prep?.ok && ['closed', 'not_a_fill', 'unauthorized'].includes(prep?.reason ?? 'closed')) {
+      deps.onPlain?.({ planning: false });
+      return {
+        state: 'ignored',
+        ...(notepad && (prep?.reason ?? 'closed') === 'closed' ? { notice: closedHint() } : {}),
+      };
+    }
     if (plain) deps.onPlain?.({ planning: false, taken: input.text });
-    if (!prep?.ok || !prep.approvalId || !prep.planHash) { deps.onMessage(prep?.message ?? CLOSED_MESSAGE); return { state: 'declined', runs: 0 }; }
+    if (!prep?.ok || !prep.approvalId || !prep.planHash) { deps.onMessage(prep?.message == null || prep.message === CLOSED_MESSAGE ? closedMessage() : prep.message); return { state: 'declined', runs: 0 }; }
     const disclosure = deps.consent.granted() ? undefined : screenDisclosure(deps.providers);
     if (disclosure) deps.onEvent?.({ type: 'disclosure', disclosure });
     const approved = await Promise.race([deps.askStart({ app: prep.app ?? parsed.app, ...(prep.window ? { window: prep.window } : {}), ...(prep.sites?.length ? { sites: prep.sites } : {}), text: prep.text ?? null, save: prep.save ?? false, ...(prep.cells ? { cells: prep.cells } : {}), disclosure }), cancelled]);
-    if (left) return { state: 'declined', runs: 0 };
+    if (abandoned()) return { state: 'declined', runs: 0 };
     if (approved === cancelledToken) return stopped();
     if (!approved) { deps.onEvent?.({ type: 'declined', why: 'consent' }); return { state: 'declined', runs: 0 }; }
     if (!deps.consent.granted()) deps.consent.grant();
@@ -141,5 +159,8 @@ export function createChatScreenEntry(deps: ChatScreenEntryDeps): ScreenChatGate
     deps.onEvent?.({ type: 'stop-armed', hint: STOP_HINT });
     return 'armed';
   }
-  return { ...gate, submit, escape, running: () => preparing || gate.running(), leave: (gone = true) => { left = gone; if (gone) pendingApproval = null; } };
+  return { ...gate, submit, escape, running: () => preparing || gate.running(), notify: (text: string) => { if (!left) deps.onMessage(text); }, leave: (gone = true) => {
+    left = gone;
+    if (gone) { departure++; pendingApproval = null; cancelPreparing?.(); }
+  } };
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-OTHER-4": {
+      "expect": "red",
+      "reason": "The shipped dry-run changes the isolated home.",
+      "redReason": "dry-run changes isolated home"
+    }
+  }
+}

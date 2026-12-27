@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-QUESTION-SURVIVES-RECONNECT
+    module: src/ux-sim/sim-world/desktop/chat-question-survives-reconnect.ts

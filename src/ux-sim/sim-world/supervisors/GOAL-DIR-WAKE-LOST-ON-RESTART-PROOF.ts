@@ -137,7 +137,19 @@ export async function prove(mutation: boolean): Promise<WakeProof> {
   const mail = idleMail(mutation);
   const evidence = { mutation, onTime, overdue, mail };
   const ok = wakeOk(onTime, false) && wakeOk(overdue, true) && mailOk(mail);
-  if (!ok) return { ok: false, reason: mutation ? 'fix-disabled' : 'coordinator wake lost on restart or idle mail stayed queued', evidence, diff: JSON.stringify(evidence) };
+  if (!ok) {
+    const failures: string[] = [];
+    const check = (label: string, expected: unknown, observed: unknown) => {
+      if (!Bun.deepEquals(expected, observed)) failures.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+    };
+    check('C1 saved flag and scheduled item count in the next session', { saved: true, restored: 1 }, { saved: onTime.saved, restored: onTime.restored });
+    check('E1 scheduled item count and early and due input after a session change', { restored: 1, early: null, fired: 'check delivery' }, { restored: onTime.restored, early: onTime.early, fired: onTime.fired?.match(/check delivery/)?.[0] ?? null });
+    check('U1 early and due input after a session change', { early: null, fired: 'check delivery' }, { early: onTime.early, fired: onTime.fired?.match(/check delivery/)?.[0] ?? null });
+    check('C1 door state and started message ids with an idle seat', { state: 'running', started: [7] }, { state: mail.state, started: mail.started });
+    check('U1 door state and started message ids with an idle seat', { state: 'running', started: [7] }, { state: mail.state, started: mail.started });
+    check('whole result', { onTime: true, overdue: true, mail: true }, { onTime: wakeOk(onTime, false), overdue: wakeOk(overdue, true), mail: mailOk(mail) });
+    return { ok: false, reason: mutation ? 'fix-disabled' : 'coordinator wake lost on restart or idle mail stayed queued', evidence, diff: failures.join('\u2028') };
+  }
   return { ok: true, evidence };
 }
 
@@ -151,7 +163,7 @@ const scenario: SimWorldScenario = {
     ctx.recorder.event('dir-wake-lost-on-restart', { engine: ctx.engine, fixed: fixed.evidence, disabled: disabled.evidence });
     if (!fixed.ok) return simWorldFailure(fixed.diff ?? JSON.stringify(fixed.evidence), fixed.reason);
     // E1 — the pinned mutation (fix disabled) must turn the same scene RED.
-    if (disabled.ok || disabled.reason !== 'fix-disabled') return simWorldFailure(JSON.stringify(disabled.evidence), 'disabling mutation did not fail the scene');
+    if (disabled.ok || disabled.reason !== 'fix-disabled') return simWorldFailure(`whole result: expected ${JSON.stringify({ ok: false, reason: 'fix-disabled' })}, observed ${JSON.stringify({ ok: disabled.ok, reason: disabled.reason })}.`, 'disabling mutation did not fail the scene');
     return { ok: true } satisfies SimWorldScenarioOutcome;
   },
 };

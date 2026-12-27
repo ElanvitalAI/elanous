@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/EARLIER-FINDING-GONE-FROM-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Two conversations and the lines of main close the findings of an earlier landing."
+    }
+  }
+}

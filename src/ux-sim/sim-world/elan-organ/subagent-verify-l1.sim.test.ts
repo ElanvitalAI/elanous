@@ -25,3 +25,21 @@ test('missing or inconsistent verdict never yields a passing receipt; release re
   await scope.release();
   await expect(scope.dispatchTool('SnapshotRead', { operation: 'tree' })).rejects.toMatchObject({ code: 'EACCES' });
 });
+
+test('non-string SnapshotRead operations are refused without reads and fail the receipt', async () => {
+  let reads = 0;
+  const events: Record<string, unknown>[] = [];
+  const scope = await prepareStaticReview({ verb: 'verify', targetSha: 'a'.repeat(40) }, {
+    acquire: async (targetSha) => ({ targetSha, readOnly: true, sharedHit: true,
+      readGit: async () => { reads++; return 'source'; }, release: async () => {} }),
+  }, row => events.push(row));
+  for (const operation of [['show'], ['tree'], { toString: () => 'show' }, null, 0]) {
+    await expect(scope.dispatchTool('SnapshotRead', { operation, path: '../outside' })).rejects.toMatchObject({ code: 'EACCES' });
+  }
+  expect(reads).toBe(0);
+  expect(events.filter(row => row.event === 'snapshot.refused')).toHaveLength(5);
+  const receipt = scope.finish(true, '{"verdict":"pass","findings":[]}');
+  expect(receipt.ok).toBe(false);
+  expect(JSON.parse(receipt.text)).toMatchObject({ event: 'review.receipt', reviewed: false, verdict: 'incomplete' });
+  await scope.release();
+});

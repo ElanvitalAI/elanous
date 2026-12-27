@@ -70,6 +70,12 @@ async function exercise(ctx: SimWorldScenarioContext) {
         })) },
       }))),
       sign: (_, evidence) => { cell = { ...cell, status: 'green', updatedBy: 'JUDGE-BUTLER', evidence }; },
+      judgeCriterion: async input => {
+        const line = input.evidence[0]!.text.split('\n').map(l => l.trim()).find(l => l.startsWith('match('))!;
+        return { trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({
+          id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: ['SCENE'], reason: line,
+        })) };
+      },
       expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
     };
     const tick = await runTick({ now, version: null, cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports);

@@ -10,7 +10,19 @@ test('registered clipboard scene blocks secrets before every transport and prese
   expect(pinned.entries[`supervisors/${scenario.id}` as keyof typeof pinned.entries].expect).toBe('green');
   const recorder = { event: (name: string, data: unknown) => events.push({ name, data }) };
   expect(await scenario.run({ recorder } as unknown as SimWorldScenarioContext)).toEqual({ ok: true });
-  expect(events).toEqual([{ name: 'clipboard.secret-blocked', data: { blocked: 60, secretTransportCalls: 0 } }]);
+  expect(events).toEqual([
+    { name: 'clipboard.secret-blocked', data: { blocked: 60, secretTransportCalls: 0 } },
+    {
+      name: 'rtcu.clipboard-secret-guard.promise',
+      data: {
+        failoverHost: 'sim-1-1',
+        unexpectedScreenMode: 'dry-run',
+        unexpectedScreenExecutions: 0,
+        remoteSupportDeniedConnections: 0,
+        remoteSupportApprovedConnections: 1,
+      },
+    },
+  ]);
 });
 
 test('direct terminal writer refuses secret text without emitting bytes; public text still copies', () => {

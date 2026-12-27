@@ -147,3 +147,15 @@ test('shows offline guidance when marketplace API is unreachable', async () => {
   await mountMarket(async () => { throw new Error('offline'); });
   expect(host.textContent).toContain('마켓 서버에 연결되지 않았습니다');
 });
+
+test('legacy internal jobs are hidden from the catalog without changing its contents', async () => {
+  const jobs = ['plugin-gap', 'market-chain-steward', 'weekly-rnd-rollup'];
+  const catalog = [...jobs.map(slug => ({ ...SAMPLE_ITEMS[0]!, slug, title: slug })), SAMPLE_ITEMS[1]!];
+  await mountMarket(async () => ({ items: catalog }));
+  for (const name of jobs) {
+    expect(host.querySelector(`[data-detail-btn="${name}"]`)).toBeNull();
+    expect(host.textContent).not.toContain(name);
+  }
+  expect(host.querySelector('[data-detail-btn="daily-brief"]')).not.toBeNull();
+  expect(catalog.map(item => item.slug)).toEqual([...jobs, 'daily-brief']);
+});

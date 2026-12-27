@@ -25,7 +25,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       unread: () => [mail],
       reply: (to: string, from: string, _body: string, source: number) => { replies.push({ to, from, source }); },
       ack: (address: string, id: number, options?: { seenRequired?: boolean }) => {
-        seen ||= address === 'TC' && id === mail.id && options?.seenRequired === true;
+        seen ||= address === 'TC' && id === mail.id;
       },
       fileGoal: (id: string, _title: string, owner: string, source: number, body: string, claim: string) => {
         goals.push({ id, owner, source, body, claim });
@@ -36,19 +36,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const now = new Date('2026-12-12T08:39:11.306Z');
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    const [goal] = goals;
-    const [reply] = replies;
     const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(row => row.id === `tc:mail#${mail.id}`);
-    if (!seen || cards || replies.length !== 1 || reply?.to !== 'COS' || reply.from !== 'TC' || reply.source !== mail.id ||
-        goals.length !== 1 || goal?.id !== cell || goal.owner !== 'TC' || goal.source !== mail.id ||
-        goal.claim !== `[COS mail#${mail.id}] ${mail.body.replace(/\s+/gu, ' ')}` ||
-        row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'verified') {
-      return { ok: false, diff: 'expected one verified fleet filing, one seen receipt, and no COS decision card on replay' };
+    if (seen || cards || replies.length || goals.length || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'open' ||
+        row.symptom !== `[COS mail#${mail.id}] ${mail.body.replace(/\s+/gu, ' ')}` || !row.why?.includes('cause not known')) {
+      return { ok: false, diff: 'expected unread mail and an open fleet row without a cell or receipt' };
     }
-    const guidance = goal.body.slice(mail.body.length);
-    if (!goal.body.startsWith(mail.body + '\n\n') ||
-        !['판 버전과 집계 시각', '성공 claim', '거절·오류', '근거 ID', 'BRD에 회신', '미확인', 'DSP 재배정 요청'].every(text => guidance.includes(text))) {
-      return { ok: false, diff: 'fleet goal lacks the board/eligibility comparison and evidence-backed BRD reply requirements' };
+    const why = row.why;
+    if (!['판 버전과 집계 시각', '성공 claim', '거절·오류', '근거 ID', 'BRD에 회신', '미확인', 'DSP 재배정 요청'].every(text => why.includes(text))) {
+      return { ok: false, diff: 'open row lacks the board/eligibility comparison and evidence-backed BRD reply requirements' };
     }
     return { ok: true };
   },

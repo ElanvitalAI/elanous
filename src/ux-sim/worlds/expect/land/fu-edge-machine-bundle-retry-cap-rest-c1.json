@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FU-EDGE-MACHINE-BUNDLE-RETRY-CAP-REST-C1": {
+      "expect": "green",
+      "reason": "An adapter execution failure falls back to the Windows receipt runner.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

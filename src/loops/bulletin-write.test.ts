@@ -1,6 +1,7 @@
 // BULLETIN-NOW-STALE — the op-bulletin graph writes the facts itself, mails the coordinators, and opens ONE OP turn.
 // Expectations are literals written here (rule 11): headings, paths, recipient names and prompt words are spelled out,
 // never rebuilt from the product's own helpers.
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -164,7 +165,7 @@ describe('bulletin-write node', () => {
   });
 
   test('the op-bulletin graph enters at the write node; the recipe runs trigger-nodes bulletin-write', () => {
-    const graph = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-bulletin.yaml'), 'utf8')) as { entry_node: string; loop: { goal: { kind: string; path: string } }; nodes: { node_id: string; recipe?: string }[] };
+    const graph = readGraphFile(join(REPO, 'graphs/triggers/op-bulletin.yaml')) as { entry_node: string; loop: { goal: { kind: string; path: string } }; nodes: { node_id: string; recipe?: string }[] };
     expect(graph.entry_node).toBe('write');
     expect(graph.nodes.find((n) => n.node_id === 'write')!.recipe).toBe('cmd:trigger-bulletin-write');
     expect(graph.nodes.some((n) => n.recipe === 'cmd:trigger-wake')).toBe(false);

@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { parse } from 'yaml';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { DEFAULT_HOSTS } from '../../../kit/resource-facts/defaults.js';
 import { join } from 'node:path';
 import { saveLeases } from '../../../res-graphs/burst.js';
@@ -18,7 +18,7 @@ async function run(ctx: SimWorldScenarioContext, mode: 'success' | 'failure' | '
   mkdirSync(join(root, 'runs'), { recursive: true });
   saveLeases(root, [{ id: 'lease-test', host, ttlMin: 60, budgetUsd: null, reason: 'simulation', requester: 'simulation', state: 'active', requestedAt: '2026-12-09T00:00:00Z' }]);
   writeFileSync(join(root, 'runs', 'test.json'), JSON.stringify({ host, leaseId: 'lease-test', purpose: 'lease' }));
-  const graph = parse(readFileSync('graphs/triggers/res-burst-lease.yaml', 'utf8')) as { graph_id: string };
+  const graph = readGraphFile('graphs/triggers/res-burst-lease.yaml') as { graph_id: string };
   const event = mode === 'event' ? { host, reason: 'ready-failed' } : null;
   const context = { graphId: graph.graph_id, runId: 'test', nodeInput: { root }, input: { reason: event?.reason, vars: { stateRoot: state, seatState: ctx.universeRoot } } };
   const deps = { stepdownHold: () => null, actuate: () => ({ status: mode === 'failure' ? 1 : 0, stdout: '', stderr: '' }) };

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { isLlmReplayPlaceholderLine, restorableChatMessages, stripLlmReplayPlaceholders } from './session-restore';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { isLlmReplayPlaceholderLine, restorableChatMessages, storedUserNumber, stripLlmReplayPlaceholders } from './session-restore';
+import { appendMessage, createSession, forkSessionById } from '../../../../src/session';
 import type { ChatBlock } from './chat-runtime';
 
 /** ⛔⭐⭐⭐ **복원된 화면이 「LLM 재현용 글자」로 덮이지 않는다.**
@@ -419,5 +421,54 @@ describe('복원 — 툴 결과의 이미지', () => {
     // Another tool that happens to carry a proposal draws no schedule card.
     const other = restorableChatMessages([{ ...trace, toolName: 'srv__other' }, { role: 'assistant', content: 'Done.' }], 0).at(-1)!.blocks!;
     expect(other.some((b) => b.kind === 'schedule')).toBe(false);
+  });
+});
+
+test('restores a saved attached picture instead of its placeholder', () => {
+  const source = { baseUrl: 'https://daemon.example', token: 'a b' };
+  const row = { role: 'user', content: 'Look\n[image]\n[attached image path: C:\\tmp\\att-abc-123\\photo.png]' };
+  const result = restorableChatMessages([row, row], 0, source);
+  expect(result).toHaveLength(2);
+  expect(result[0]!.blocks).toEqual([
+    { kind: 'text', text: 'Look' },
+    { kind: 'image', src: 'https://daemon.example/v1/attachments/att-abc-123?auth=a%20b', mediaType: 'image/*', alt: 'photo.png', attachment: true },
+  ]);
+  expect(restorableChatMessages([{ role: 'user', content: '[image]\n[attached image path: /tmp/att-abc-123/photo.png]' }], 0, source)[0]!.blocks).toHaveLength(1);
+  expect(restorableChatMessages([{ role: 'user', content: 'I wrote [image]' }], 0, source)[0]!.text).toBe('I wrote [image]');
+});
+
+describe('storedUserNumber — «edit and start again from here» in a conversation where a tool was used', () => {
+  const stored = [
+    { role: 'user', content: 'first' },
+    { role: 'tool', content: '⚙️ Write', toolName: 'Write' },
+    { role: 'assistant', content: '[tool_use]' },
+    { role: 'user', content: '[tool_result]', toolName: 'Write' },
+    { role: 'assistant', content: 'done' },
+    { role: 'user', content: 'second' },
+    { role: 'assistant', content: 'answer' },
+  ];
+  const shown = restorableChatMessages(stored, 0);
+
+  it('gives the number the store counts, tool rows included', () => {
+    const at = (text: string) => storedUserNumber(stored, shown, shown.findIndex(m => m.role === 'user' && m.text === text));
+    expect(at('first')).toBe(1);
+    expect(at('second')).toBe(3);
+  });
+
+  it('the store copies the conversation up to that message and hands its words back', () => {
+    const root = mkdtempSync(join(tmpdir(), 'edit-again-'));
+    try {
+      const { id } = createSession({}, root);
+      for (const m of stored) appendMessage(id, { ...m, ts: new Date().toISOString() } as Parameters<typeof appendMessage>[1], root);
+      const number = storedUserNumber(stored, shown, shown.findIndex(m => m.text === 'second'))!;
+      const copy = forkSessionById(id, { beforeUser: number }, root)!;
+      expect(copy.draft).toBe('second');
+      expect(copy.messages.map(m => m.content)).toEqual(['first', '[tool_use]', '[tool_result]', 'done']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('is null when the conversation on screen is not the stored one', () => {
+    expect(storedUserNumber([...stored, { role: 'user', content: 'from another window' }], shown, 0)).toBeNull();
+    expect(storedUserNumber(stored, [{ role: 'user', text: 'first' }, { role: 'user', text: 'other' }], 1)).toBeNull();
   });
 });

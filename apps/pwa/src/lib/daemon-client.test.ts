@@ -1013,6 +1013,40 @@ describe('DaemonClient.connectAcp lifecycle leases', () => {
     first.close();
   });
 
+  it('holds an early approval through session load even when request ids collide', async () => {
+    const client = makeClient();
+    const connection = client.connectAcp({ sessionId: 'early-approval' });
+    const socket = MockWebSocket.instances[0]!;
+    socket.open(); await Promise.resolve(); await Promise.resolve();
+    socket.respond(1, {}); await Promise.resolve(); await Promise.resolve();
+    socket.request(2, 'session/request_permission', { sessionId: 'early-approval', _meta: { elanousApprovalTimeoutMs: 1000 } });
+    socket.respond(2, {});
+    expect(await connection.ready).toBe('early-approval');
+    const received: unknown[] = [];
+    connection.onRequest('session/request_permission', params => { received.push(params); return { outcome: { outcome: 'cancelled' } }; });
+    await Promise.resolve(); await Promise.resolve();
+    expect(received).toHaveLength(1);
+    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ id: 2, result: { outcome: { outcome: 'cancelled' } } });
+    connection.close();
+  });
+
+  it('holds an early approval without a deadline, and lets go of one whose question ended before its card opened', async () => {
+    const connection = makeClient().connectAcp({ sessionId: 'early-open' });
+    const socket = MockWebSocket.instances[0]!;
+    socket.open(); await Promise.resolve(); await Promise.resolve();
+    socket.respond(1, {}); await Promise.resolve(); await Promise.resolve();
+    const ask = (id: number, toolCallId: string) => socket.request(id, 'session/request_permission', { sessionId: 'early-open', toolCall: { toolCallId }, _meta: { elanousApprovalTimeoutMs: null } });
+    ask(71, 'waits'); ask(72, 'over');
+    socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ jsonrpc: '2.0', method: 'elanous/approval/ended', params: { sessionId: 'early-open', toolCallId: 'over' } }) }));
+    socket.respond(2, {});
+    await connection.ready;
+    const received: unknown[] = [];
+    connection.onRequest('session/request_permission', params => { received.push(params); return { outcome: { outcome: 'cancelled' } }; });
+    await Promise.resolve(); await Promise.resolve();
+    expect(received).toEqual([{ sessionId: 'early-open', toolCall: { toolCallId: 'waits' }, _meta: { elanousApprovalTimeoutMs: null } }]);
+    connection.close();
+  });
+
   it('uses only the latest same-method request handler and restores the prior handler after disposal', async () => {
     const client = makeClient();
     const first = client.connectAcp({ sessionId: 'request-handlers' });
@@ -1236,4 +1270,53 @@ it('a burst of stream updates leaves no log line per frame, a request and its an
     globalThis.WebSocket = realWebSocket;
     console.debug = realDebug;
   }
+});
+
+describe('cancelled ACP requests', () => {
+  it('removes the pending request without closing another lease or accepting a late response', async () => {
+    const client = makeClient();
+    const first = client.connectAcp({ sessionId: 'session' });
+    const second = client.connectAcp({ sessionId: 'session' });
+    const socket = MockWebSocket.instances[0]!;
+    socket.open();
+    await Promise.resolve(); await Promise.resolve();
+    socket.respond(1, {});
+    await Promise.resolve(); await Promise.resolve();
+    socket.respond(2, {});
+    expect(await first.ready).toBe('session');
+    const controller = new AbortController();
+    const pending = first.send('terminal/spawn', { sessionId: 'session', terminalId: 'a' }, { signal: controller.signal });
+    await Promise.resolve(); await Promise.resolve();
+    const rejected = expect(pending).rejects.toThrow('ACP request cancelled');
+    controller.abort();
+    await rejected;
+    first.close();
+    expect(socket.closeCalls).toBe(0);
+    socket.respond(3, { status: 'attached' });
+    const next = second.send('terminal/list', { sessionId: 'session' });
+    await Promise.resolve(); await Promise.resolve();
+    socket.respond(4, { terminals: [] });
+    expect(await next).toEqual({ terminals: [] });
+    second.close();
+    expect(socket.closeCalls).toBe(1);
+  });
+
+  it('does not send a cancelled request when the handshake finishes later', async () => {
+    const client = makeClient();
+    const acp = client.connectAcp({ sessionId: 'session' });
+    const socket = MockWebSocket.instances[0]!;
+    const controller = new AbortController();
+    const pending = acp.send('terminal/spawn', {}, { signal: controller.signal });
+    controller.abort();
+    const rejected = expect(pending).rejects.toThrow('ACP request cancelled');
+    socket.open();
+    await Promise.resolve(); await Promise.resolve();
+    socket.respond(1, {});
+    await Promise.resolve(); await Promise.resolve();
+    socket.respond(2, {});
+    await rejected;
+    expect(socket.sent).toHaveLength(2);
+    acp.close();
+    expect(socket.closeCalls).toBe(1);
+  });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RATCHET-HANGING-TEST-IS-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A hanging ratchet on two servers is red."
+    }
+  }
+}

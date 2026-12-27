@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "elan-organ/SUBAGENT-KPI-FLEET-VS-MISSION-LANDING": {
+      "expect": "green",
+      "reason": "Synthetic git landings and harvest provenance enter the shipped fed KPI CLI.",
+      "greenSince": "2026-12-24"
+    },
     "elan-organ/GOAL-SUBAGENT-KPI-FLEET-VS-MISSION-LANDING-PROOF": {
       "expect": "green",
       "reason": "Synthetic landed PRs enter fed kpi with harvest outcome provenance; rates split by body.",

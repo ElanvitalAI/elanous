@@ -156,6 +156,7 @@ function buildMessagesForTarget(
     opts.systemPrompt,
     ctx.promptMeta,
     ctx.sessionId,
+    ctx.userText,
   );
   // §6.4 — persona binding. When the target carries `personaId`, look
   // it up in the global PersonaRegistry and prepend its systemPrompt

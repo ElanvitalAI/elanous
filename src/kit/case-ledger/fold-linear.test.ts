@@ -1,5 +1,5 @@
 // DSP-ACT-HOT-PATH — foldCases is linear and folds every ledger exactly as the copy-per-row fold did (same cases, same key
-// order, same history, same meta). Reference = the pre-12-15 fold, kept here verbatim as the oracle.
+// order, same history, same meta). Reference = the pre-12-15 fold, updated for explicit incident owner handoffs.
 import { describe, expect, test } from 'bun:test';
 import { foldCases, type Case, type CaseRow, type CaseState } from './index.js';
 
@@ -10,7 +10,8 @@ function referenceFold(rows: readonly CaseRow[]): Case[] {
     if (!r || typeof r.id !== 'string' || !r.state) continue;
     const prev = by.get(r.id);
     if (r.note) {
-      if (prev) by.set(r.id, { ...prev, updatedAt: r.at, meta: { ...prev.meta, ...(r.meta ?? {}) }, history: [...prev.history, { state: prev.state, at: r.at, by: r.by, why: r.why, note: true }] });
+      // changeOwner persists an explicit owner on a note; ordinary notes retain the existing owner.
+      if (prev) by.set(r.id, { ...prev, owner: r.owner ?? prev.owner, updatedAt: r.at, meta: { ...prev.meta, ...(r.meta ?? {}) }, history: [...prev.history, { state: prev.state, at: r.at, by: r.by, why: r.why, note: true }] });
       continue;
     }
     if (r.state === 'detected') {
@@ -48,6 +49,15 @@ describe('foldCases (linear) = the copy-per-row fold', () => {
       expect(JSON.stringify(foldCases(rows))).toBe(JSON.stringify(referenceFold(rows)));
       expect(foldCases(rows)).toEqual(referenceFold(rows));
     }
+  });
+
+  test('owner handoff notes override the prior owner in both folds', () => {
+    const rows: CaseRow[] = [
+      { id: 'handoff', domain: 'incident', state: 'detected', at: '2026-12-22T00:00:00Z', by: 'sensor', why: 'open', owner: 'O1' },
+      { id: 'handoff', domain: 'incident', state: 'detected', note: true, at: '2026-12-22T00:01:00Z', by: 'OP', why: 'handoff', owner: 'O0' },
+    ];
+    expect(foldCases(rows)[0]!.owner).toBe('O0');
+    expect(referenceFold(rows)[0]!.owner).toBe('O0');
   });
 
   test('a JSON-parsed `__proto__` meta key stays an own data property (as the spread did) · the prototype is untouched', () => {

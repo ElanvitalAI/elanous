@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GUARDIAN-NEXUS-DOOR-PROBE": {
+      "expect": "red",
+      "reason": "Guardian facts do not yet expose Nexus door evidence.",
+      "redReason": "Guardian Nexus door evidence missing"
+    }
+  }
+}

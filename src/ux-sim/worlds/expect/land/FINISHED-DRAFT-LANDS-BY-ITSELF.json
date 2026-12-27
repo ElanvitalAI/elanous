@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FINISHED-DRAFT-LANDS-BY-ITSELF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "FINISHED-DRAFT-LANDS-BY-ITSELF: triage round uses last-hour room or ceiling share (never 3), readies clear fleet drafts, and keeps held/sensitive/hand-owned-cell/head-moved drafts with reasons in the ledger."
+    }
+  }
+}

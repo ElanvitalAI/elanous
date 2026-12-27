@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GREEN-WAKE-THROUGH-THE-REAL-TUI":{"expect":"green","greenSince":"SC-2821","reason":"A waiting seat wake survives real terminal restart, passive entries leave it alone, and mail reaches the real turn input."}}}

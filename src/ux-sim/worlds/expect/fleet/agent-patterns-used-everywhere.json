@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/AGENT-PATTERNS-USED-EVERYWHERE": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The shared document door runs the same contract; weave reaches the end for all six patterns and cancellation is recorded."
+    }
+  }
+}

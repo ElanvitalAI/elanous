@@ -11,7 +11,8 @@
  *   keeps the old lines from coming twice
  * - a failed read moves nothing and is tried again; a watcher that threw catches up alone from its cursor
  */
-import { closeSync, fstatSync, mkdirSync, openSync, readSync, watch, type FSWatcher } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readSync } from 'node:fs';
+import { liveWatch } from '../util/live-watch.js';
 import { basename, dirname } from 'node:path';
 
 export interface TailItem { readonly id: string }
@@ -169,7 +170,7 @@ export class StreamTail<T extends TailItem> {
     const onError = (error: unknown): void => { try { this.watcher?.close(); } catch { /* gone */ } this.watcher = null; this.failed('bus.watch-failed', error); };
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.watcher = (this.deps.watchDir ?? ((d, file, bad) => {
-      const w: FSWatcher = watch(d, (_event, name) => file(name === null || name === undefined ? null : String(name)));
+      const w = liveWatch(d, {}, (_event, name) => file(name));
       w.on('error', bad);
       return w;
     }))(dir, onFile, onError);

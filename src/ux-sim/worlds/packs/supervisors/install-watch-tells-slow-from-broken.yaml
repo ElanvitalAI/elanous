@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: INSTALL-WATCH-TELLS-SLOW-FROM-BROKEN
+    module: src/ux-sim/sim-world/supervisors/install-watch-tells-slow-from-broken.ts

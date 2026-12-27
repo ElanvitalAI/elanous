@@ -164,7 +164,11 @@ describe("review diff-budget transport", () => {
   it("passes the injected repository reader to the actual review call and observes its reads", async () => {
     process.env.ELANOUS_PR_REVIEW_DIFF_CHARS = "2000";
     const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
-    const reader = (path: string) => ({ kind: "ok" as const, contents: `context for ${path}` });
+    const reads: string[] = [];
+    const reader = (path: string) => {
+      reads.push(path);
+      return { kind: "ok" as const, contents: `context for ${path}` };
+    };
     let capturedInput: Parameters<SelfReviewCliDeps["reviewPullRequest"]>[0] | undefined;
     const deps = cliDeps({ verdict: "pass", mustFix: [], shouldFix: [], reviewed: true }, logs);
     deps.gh = (args) => args[1] === "diff"
@@ -176,13 +180,13 @@ describe("review diff-budget transport", () => {
       return reviewPullRequest(input, llm);
     };
 
-    await runSelfReviewCliCommand(["42"], { intent: "test", reviewerMix: null }, deps);
+    await runSelfReviewCliCommand(["42"], { intent: "file-0.ts:1", reviewerMix: null }, deps);
 
     expect(capturedInput?.readReferencedFile).toBe(reader);
+    expect(reads).toEqual(["file-0.ts"]);
     const done = logs.find((entry) => entry.event === "done")?.data;
     expect(done?.referencedFilesOpened).toBe(true);
-    expect(typeof done?.referencedFilesRead).toBe("number");
-    expect(done?.referencedFilesRead as number).toBeGreaterThan(0);
+    expect(done?.referencedFilesRead).toBe(1);
   });
 
   it("keeps CLI observation field names and values from the returned budget", async () => {

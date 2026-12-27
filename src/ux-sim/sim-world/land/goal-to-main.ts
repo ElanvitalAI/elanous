@@ -1,15 +1,16 @@
 // GOAL-TO-MAIN — the real graph, runner, ARG append and policy walk one goal; only the doors' answers and the clock are synthetic.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
-import { deskAnswer, implementOutcome, runGoalFlow, startGoalWalks, takenOnce } from '../../../land-graph/goal-flow/live.js';
+import { appendJsonl } from '../../../kit/homeostasis/ledger.js';
+import { deskAnswer, goalFlowGraphVersion, goalFlowLedger, implementOutcome, runGoalFlow, startGoalWalks, takenOnce } from '../../../land-graph/goal-flow/live.js';
 import type { FlowAnswer, FlowGate, FlowPorts, FlowRow } from '../../../land-graph/goal-flow/index.js';
 import type { SimWorldScenario } from '../types.js';
 
 const no = (code: string, why = code): FlowAnswer => ({ ok: false, code, why });
 /** Answers per gate, taken in order; a gate with none left passes. `repairs: false` = the shadow. */
-async function walk(answers: Partial<Record<FlowGate, FlowAnswer[]>>, o: { repairs?: boolean; prior?: FlowRow[]; moveOnce?: FlowGate; stuck?: boolean; fleet?: Awaited<ReturnType<FlowPorts['implemented']>>[]; landing?: FlowAnswer[]; main?: FlowAnswer[]; busy?: number } = {}) {
+async function walk(answers: Partial<Record<FlowGate, FlowAnswer[]>>, o: { repairs?: boolean; prior?: FlowRow[]; moveOnce?: FlowGate; stuck?: boolean; fleet?: Awaited<ReturnType<FlowPorts['implemented']>>[]; landing?: FlowAnswer[]; main?: FlowAnswer[]; busy?: number; /** the fleet's word while no body began the repair · `beginsAt` = the ask at which a body takes it and delivers */ unbegun?: { code: string; why: string }; beginsAt?: number } = {}) {
   let clock = 0, head = 1, moved = false;
   const rows: FlowRow[] = [...o.prior ?? []], asked: string[] = [], repaired: string[] = [], seats: string[] = [], start = rows.length;
   const ports: FlowPorts = {
@@ -19,7 +20,8 @@ async function walk(answers: Partial<Record<FlowGate, FlowAnswer[]>>, o: { repai
       if (name === o.moveOnce && !moved) { moved = true; head++; return no('pending'); }
       return answers[name]?.shift() ?? { ok: true, evidence: 'pass' };
     },
-    repair: async (_, r) => { if (o.busy) { o.busy--; return 'busy'; } repaired.push(`${r.code}:${r.act}:${r.step}`); if (!o.stuck) head++; return null; },
+    repair: async (_, r) => { if (o.busy) { o.busy--; return 'busy'; } repaired.push(`${r.code}:${r.act}:${r.step}`); if (o.unbegun ? repaired.length === o.beginsAt : !o.stuck) head++; return null; },
+    ...(o.unbegun ? { repairBegan: async () => o.unbegun! } : {}),
     seats: async limit => { seats.push(limit); },
     landed: async () => o.landing?.shift() ?? { ok: true, landed: !!o.main, evidence: '' }, confirm: async () => o.main?.shift() ?? { ok: true, evidence: '' },
     rows: () => rows, record: r => { rows.push(r); }, now: () => clock, sleep: async ms => { clock += ms; },
@@ -32,6 +34,61 @@ const scene = (id: string, title: string, body: (root: string) => Promise<void>)
 } });
 
 export const simWorldScenarios: SimWorldScenario[] = [
+  scene('GOAL-TO-MAIN-REPAIR-NOT-BEGUN', 'A repair that no body began is no try: the walk says what it waits for, asks once more, then a person reads the true reason', async () => {
+    // Run ab128752 of 12-25: the fleet's row waited for a server for six hours, the walk wrote three repairs and ran every gate four times on one head.
+    const full = { code: 'host-room', why: 'every server is full' }, r = await walk({ types: [no('type-error', 'a.ts(1,1): TS2322')] }, { unbegun: full });
+    const waits = r.rows.filter(x => x.node === 'repair-wait');
+    assert.deepEqual([r.end, r.asked, r.repaired.length, r.rows.filter(x => x.node === 'repair').length, waits.map(x => `${x.outcome}:${x.code}`)],
+      ['person', ['merge-state@1', 'checks@1', 'types@1'], 2, 0, ['waiting:host-room', 'red:no-body']], JSON.stringify(r.rows));
+    assert.match(waits[1]!.why!, /^no body began the repair in 180 min: host-room: every server is full$/u);
+    // The body takes it at the second ask: every gate runs once on the new head, and one repair is counted.
+    const late = await walk({ types: [no('type-error', 'a.ts(1,1): TS2322')] }, { unbegun: full, beginsAt: 2 });
+    assert.deepEqual([late.green, late.asked.slice(3), late.rows.filter(x => x.node === 'repair').length, late.rows.filter(x => x.node === 'repair-wait').map(x => x.outcome)],
+      [true, ['merge-state@2', 'checks@2', 'types@2', 'review@2'], 1, ['waiting']], JSON.stringify(late.rows));
+    // Three rows of waiting from an earlier run take none of the three repairs of this one.
+    const prior = [1, 2, 3].map(() => ({ at: '', pr: 7, node: 'repair-wait', outcome: 'red', code: 'no-body', sec: 0 }));
+    const next = await walk({ types: [no('type-error', 'a.ts(1,1): TS2322')] }, { prior });
+    assert.deepEqual([next.green, next.repaired], [true, ['type-error:repair:same']], JSON.stringify(next.rows));
+  }),
+  scene('GOAL-GATE-RECEIPT-IDENTITY', 'A green gate is reused only for the same head, inputs and graph', async () => {
+    const h1 = 'a'.repeat(40), h2 = 'b'.repeat(40), clock = Date.parse('2026-12-26T12:00:00Z');
+    const rows: (FlowRow & { mode?: string })[] = [], asked: string[] = [];
+    let head = h1, inputs = 'main-a review-a', refuse = false;
+    const ports: FlowPorts = {
+      implemented: async () => 7, headOf: async () => head,
+      gateInputs: async () => inputs,
+      gate: async name => { asked.push(name); return refuse && name === 'merge-state' ? no('conflict', 'main changed') : { ok: true, evidence: 'pass' }; },
+      repair: async () => null, seats: async () => {}, landed: async () => ({ ok: true, evidence: 'shadow' }),
+      confirm: async () => ({ ok: true, evidence: '' }), rows: () => rows, record: row => { rows.push({ ...row, mode: 'run' }); },
+      now: () => clock, sleep: async () => {},
+    };
+    assert.equal((await runGoalFlow(ports, true)).green, true);
+    const initial = rows.slice();
+    const again = async (whichHead: string, whichInputs: string, previous: FlowRow[]) => {
+      rows.splice(0, rows.length, ...previous); asked.length = 0; head = whichHead; inputs = whichInputs; refuse = true;
+      const result = await runGoalFlow(ports, false);
+      return { green: result.green, asked: [...asked], refusal: result.refusal };
+    };
+    const same = await again(h1, 'main-a review-a', initial);
+    assert.deepEqual([same.green, same.asked], [true, []], 'all matching receipts are reused');
+    for (const [label, nextHead, nextInputs, previous] of [
+      ['head', h2, 'main-a review-a', initial],
+      ['inputs', h1, 'main-b review-a', initial],
+      ['graph', h1, 'main-a review-a', initial.map(row => ({ ...row, graphVersion: 'older graph' }))],
+    ] as const) {
+      const result = await again(nextHead, nextInputs, [...previous]);
+      assert.deepEqual([result.green, result.asked, result.refusal?.code], [false, ['merge-state'], 'conflict'], label);
+    }
+    // A live door without a complete input identity must be asked again, including review.
+    for (const changed of ['merge-state', 'review'] as const) {
+      rows.splice(0, rows.length, ...initial); asked.length = 0; head = h1;
+      const fresh = await runGoalFlow({ ...ports, gateInputs: async () => undefined, gate: async name => {
+        asked.push(name); return name === changed ? no(name === 'review' ? 'review-fail' : 'conflict', 'changed') : { ok: true, evidence: 'pass' };
+      } }, false);
+      assert.equal(fresh.green, false, changed);
+      assert.ok(asked.includes(changed), changed);
+    }
+  }),
   scene('GOAL-TO-MAIN-GREEN', 'A clean PR passes every gate once and nothing is merged', async () => {
     const r = await walk({}, { repairs: false });
     assert.deepEqual([r.green, r.end, r.asked, r.repaired], [true, 'shadow', ['merge-state@1', 'checks@1', 'types@1', 'review@1'], []], r.reason);
@@ -178,6 +235,13 @@ export const simWorldScenarios: SimWorldScenario[] = [
     startGoalWalks(dir, dir, { slug: 'acme/widget' }, [process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(said)}, process.argv.slice(1).join(' '))`], { prs: () => [pr(6, '6')], rows: () => rows });
     for (let i = 0; i < 100 && !existsSync(said); i++) await Bun.sleep(50);
     assert.ok(readFileSync(said, 'utf8').endsWith('land goal-run --pr 6 --repair --started-by goal-walks'));
+    // Asked from inside another program's file, the command is still this build's own, and the words of a run that dies at once are kept.
+    const { walkCommand } = await import('../../../cli/land-graph-cli.js'), asked = process.argv[1];
+    try { process.argv[1] = '/x/src/kit/fleet-conductor/graph-nodes.ts'; assert.ok(walkCommand()[1]!.endsWith('/bin/elanous.mjs') && existsSync(walkCommand()[1]!), walkCommand().join(' ')); } finally { process.argv[1] = asked!; }
+    startGoalWalks(dir, dir, { slug: 'acme/widget' }, [process.execPath, '-e', `console.error('no such program'); process.exit(1)`], { prs: () => [pr(5, '5')], rows: () => rows });
+    const err = join(dir, 'land-graph', 'goal-runs', '5.err');
+    for (let i = 0; i < 100 && !(existsSync(err) && readFileSync(err, 'utf8')); i++) await Bun.sleep(50);
+    assert.ok(readFileSync(err, 'utf8').includes('no such program'));
   }),
   scene('GOAL-TO-MAIN-TYPES-UNMEASURED', 'No server can measure types: the walk tries once more, says so and goes on; a type error, a test nobody measured and a missing review still stop it', async () => {
     const r = await walk({ types: [no('no-host', 'aws lane 6/6'), no('no-host', 'aws lane 6/6'), no('no-host')] });
@@ -186,5 +250,90 @@ export const simWorldScenarios: SimWorldScenario[] = [
     assert.deepEqual([wrong.green, wrong.repaired, wrong.asked.filter(x => x.startsWith('types')).length], [true, ['type-error:repair:same'], 3], 'an answer after the first try counts');
     const tests = await walk({ checks: Array.from({ length: 500 }, () => no('no-host', 'full')) });
     assert.deepEqual([tests.green, tests.rows.find(x => x.node === 'checks')!.code], [false, 'timeout'], 'tests are not passed unmeasured');
+  }),
+  scene('WALK-GOES-ON-FROM-ITS-LAST-STEP', 'A dead walk writes its step and «the process ended», skips young green gates on the same head once, waits on a running repair, and escalates on a second death', async root => {
+    const h1 = 'a'.repeat(40), h2 = 'b'.repeat(40), pr10 = { number: 10, headRefOid: h1, headRefName: 'fleet/walk-resume', updatedAt: '1' };
+    const s = await setOpsValue({ key: 'goal-to-main.yaml#runs_at_once', value: '3', by: 'OP', why: 'sim' }, { stateRoot: root }); assert.ok(s.ok, s.error);
+    let clock = Date.parse('2026-12-25T12:00:00Z'), nextPid = 200;
+    const living = new Map<number, string>();
+    const receipt = { gateInputs: 'stable inputs', graphVersion: goalFlowGraphVersion() };
+    const ledgerRows = () => existsSync(goalFlowLedger(root)) ? readFileSync(goalFlowLedger(root), 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [{ ...JSON.parse(l), ...receipt } as FlowRow & { mode?: string }]; } catch { return []; } }) : [];
+    const tick = () => startGoalWalks(root, root, { slug: 'acme/widget' }, ['none'], { prs: () => [pr10], born: p => living.get(p) ?? null, now: () => clock, start: () => { const pid = ++nextPid; living.set(pid, `born-${pid}-${clock}`); return pid; } });
+    // 1. First run starts and finishes through types, then its PID is reused by another program (E2).
+    assert.deepEqual(tick().started, [10]);
+    for (const node of ['implement', 'merge-state', 'checks', 'types']) appendJsonl(goalFlowLedger(root), { mode: 'run', at: new Date(clock += 1_000).toISOString(), pr: 10, head: h1, node, outcome: 'ok', sec: 1 });
+    living.set(201, 'another-program-reused-pid');
+    clock += 10_000;
+    const afterFirstDeath = tick();
+    assert.deepEqual([afterFirstDeath.died, afterFirstDeath.started], [[10], [10]], 'reused PID counts as dead and restarts once');
+    assert.ok(ledgerRows().some(r => r.pr === 10 && r.node === 'review' && r.outcome === 'died' && r.why === 'the process ended'));
+    // 2. Restarted run at the same head skips merge-state, checks, types and starts at review (C1/M1).
+    const askedSame: string[] = [];
+    const resumed = await runGoalFlow({
+      implemented: async () => 10, headOf: async () => h1, gateInputs: async () => 'stable inputs',
+      gate: async name => { askedSame.push(name); return { ok: true, evidence: 'pass' }; },
+      repair: async () => null, seats: async () => {},
+      landed: async () => ({ ok: true, landed: false, evidence: 'done' }), confirm: async () => ({ ok: true, evidence: '' }),
+      rows: ledgerRows, record: () => {}, now: () => clock + 60_000, sleep: async () => {},
+    }, true);
+    assert.deepEqual([resumed.green, askedSame], [true, ['review']], 'skips green gates before review at same head');
+    // 3. Second death escalates to a person with the reason and does not restart (M2).
+    living.delete(202);
+    clock += 10_000;
+    const afterSecondDeath = tick();
+    assert.deepEqual([afterSecondDeath.died, afterSecondDeath.started], [[10], []]);
+    const personRow = ledgerRows().find(r => r.pr === 10 && r.node === 'decide' && r.outcome === 'person');
+    assert.ok(personRow && personRow.why?.includes('the process ended'), 'second death goes to a person with the reason');
+    assert.deepEqual(tick(), { started: [], walking: 0, died: [] }, 'ended walk is not retried or reported dead again');
+    // 4. New head runs every gate; expired rows (> 90 min) also run every gate (C2/M2).
+    const askedNew: string[] = [], askedOld: string[] = [];
+    await runGoalFlow({ implemented: async () => 10, headOf: async () => h2, gateInputs: async () => 'stable inputs', gate: async n => { askedNew.push(n); return { ok: true, evidence: 'pass' }; }, repair: async () => null, seats: async () => {}, landed: async () => ({ ok: true, landed: false, evidence: '' }), confirm: async () => ({ ok: true, evidence: '' }), rows: ledgerRows, record: () => {}, now: () => clock + 60_000, sleep: async () => {} }, true);
+    assert.deepEqual(askedNew, ['merge-state', 'checks', 'types', 'review'], 'new head runs every gate');
+    await runGoalFlow({ implemented: async () => 10, headOf: async () => h1, gateInputs: async () => 'stable inputs', gate: async n => { askedOld.push(n); return { ok: true, evidence: 'pass' }; }, repair: async () => null, seats: async () => {}, landed: async () => ({ ok: true, landed: false, evidence: '' }), confirm: async () => ({ ok: true, evidence: '' }), rows: ledgerRows, record: () => {}, now: () => clock + 91 * 60_000, sleep: async () => {} }, true);
+    assert.deepEqual(askedOld, ['merge-state', 'checks', 'types', 'review'], 'aged rows run every gate');
+    // 5. Unreadable row for a finished step causes that step to run again (E1).
+    const dirE1 = join(root, 'e1');
+    appendJsonl(goalFlowLedger(dirE1), { mode: 'run', at: new Date(clock).toISOString(), pr: 11, head: h1, node: 'merge-state', outcome: 'ok', sec: 1 });
+    appendFileSync(goalFlowLedger(dirE1), '{corrupt-row\n');
+    appendJsonl(goalFlowLedger(dirE1), { mode: 'run', at: new Date(clock).toISOString(), pr: 11, head: h1, node: 'types', outcome: 'ok', sec: 1 });
+    const rowsE1 = readFileSync(goalFlowLedger(dirE1), 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [{ ...JSON.parse(l), ...receipt } as FlowRow]; } catch { return []; } });
+    const askedE1: string[] = [];
+    await runGoalFlow({ implemented: async () => 11, headOf: async () => h1, gateInputs: async () => 'stable inputs', gate: async n => { askedE1.push(n); return { ok: true, evidence: 'pass' }; }, repair: async () => null, seats: async () => {}, landed: async () => ({ ok: true, landed: false, evidence: '' }), confirm: async () => ({ ok: true, evidence: '' }), rows: () => rowsE1, record: () => {}, now: () => clock + 60_000, sleep: async () => {} }, true);
+    assert.deepEqual(askedE1, ['checks', 'review'], 'unreadable checks row runs checks again while readable merge-state and types skip');
+    // 6. A repair still running is waited for, not asked again, and stays counted.
+    let repairHead = h1, polls = 0;
+    const repairRows: FlowRow[] = [
+      { at: new Date(clock).toISOString(), pr: 12, head: h1, node: 'implement', outcome: 'ok', sec: 1 },
+      { at: new Date(clock).toISOString(), pr: 12, head: h1, node: 'merge-state', outcome: 'ok', sec: 1 },
+      { at: new Date(clock).toISOString(), pr: 12, head: h1, node: 'checks', outcome: 'red', code: 'new-failure', why: 'a.test.ts', sec: 1 },
+      { at: new Date(clock).toISOString(), pr: 12, head: h1, node: 'decide', outcome: 'repair', code: 'new-failure', step: 'same', sec: 1 },
+      { at: new Date(clock).toISOString(), pr: 12, head: h1, node: 'repair', outcome: 'died', why: 'the process ended', sec: 1 },
+    ];
+    const repairAsked: string[] = [];
+    const repairRes = await runGoalFlow({
+      implemented: async () => 12,
+      headOf: async () => repairHead,
+      gate: async () => repairHead === h2 && repairAsked.length === 0 ? no('new-failure', 'b.test.ts') : { ok: true, evidence: 'pass' },
+      repair: async (_, r) => { repairAsked.push(`${r.code}:${r.step}`); repairHead = 'c'.repeat(40); return null; },
+      seats: async () => {}, landed: async () => ({ ok: true, landed: false, evidence: '' }), confirm: async () => ({ ok: true, evidence: '' }),
+      rows: () => repairRows, record: r => { repairRows.push(r); }, now: () => clock,
+      sleep: async () => { if (++polls === 1) repairHead = h2; },
+    }, true);
+    assert.deepEqual([repairRes.green, polls, repairAsked], [true, 1, ['new-failure:other-brain']], 'waits for running repair without re-asking, and counts it toward ladder');
+    // 7. A repair whose head never changes times out once without asking the body again.
+    let stalledClock = clock, stalledPolls = 0;
+    const stalledRows: FlowRow[] = repairRows.slice(0, 5).map(row => ({ ...row, ...receipt })), stalledAsked: string[] = [];
+    const stalled = await runGoalFlow({
+      implemented: async () => 12,
+      headOf: async () => h1,
+      gateInputs: async () => 'stable inputs',
+      gate: async name => { stalledAsked.push(name); return { ok: true, evidence: 'pass' }; },
+      repair: async () => { throw new Error('a running repair must not be asked again'); },
+      seats: async () => {}, landed: async () => ({ ok: true, landed: false, evidence: '' }), confirm: async () => ({ ok: true, evidence: '' }),
+      rows: () => stalledRows, record: row => { stalledRows.push(row); }, now: () => stalledClock,
+      // Cross the repair wait limit while the 90-minute green receipt remains fresh.
+      sleep: async () => { stalledPolls++; stalledClock += 5_399_000; },
+    }, true);
+    assert.deepEqual([stalled.green, stalledPolls, stalledAsked], [true, 1, ['checks', 'types', 'review']], 'a stalled repair wait times out without a duplicate repair request');
   }),
 ];

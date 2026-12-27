@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48554": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SC-1774",
+      "reason": "A spot batch preserves non-child-harness spawn while refusing an unowned child-harness code capsule."
+    }
+  }
+}

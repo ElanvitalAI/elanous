@@ -45,16 +45,26 @@ def host_probe(host):
         return {"error": type(exc).__name__}
 
 def prs_probe():
-    p = run([ELN, "gh", "pr", "list", "--state", "open", "--limit", "500",
-             "--json", "number,headRefOid,isDraft,state,baseRefName"], timeout=30,
-            cwd=Path.home() / "source/elanous-agent")
+    limit = 3000
+    try:
+        p = run([ELN, "gh", "pr", "list", "--state", "open", "--limit", str(limit),
+                 "--json", "number,headRefOid,isDraft,state,baseRefName"], timeout=30,
+                cwd=Path.home() / "source/elanous-agent")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"error": type(exc).__name__}
     if p.returncode:
         return {"error": f"pr-list rc={p.returncode}"}
     try:
         start = p.stdout.index("[")
         end = p.stdout.rindex("]") + 1
-        return {str(x["number"]): {"head": x["headRefOid"], "draft": x["isDraft"], "state": x["state"], "base": x["baseRefName"]}
-                for x in json.loads(p.stdout[start:end])}
+        rows = json.loads(p.stdout[start:end])
+        if not isinstance(rows, list) or len(rows) >= limit:
+            return {"error": "PR list may be truncated"}
+        result = {str(x["number"]): {"head": x["headRefOid"], "draft": x["isDraft"], "state": x["state"], "base": x["baseRefName"]}
+                  for x in rows}
+        if len(result) != len(rows):
+            return {"error": "Duplicate PR numbers"}
+        return result
     except Exception as exc:
         return {"error": type(exc).__name__}
 

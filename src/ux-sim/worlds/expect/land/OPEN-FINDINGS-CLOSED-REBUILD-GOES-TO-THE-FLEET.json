@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/OPEN-FINDINGS-CLOSED-REBUILD-GOES-TO-THE-FLEET": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The repair CLI verifies sweep evidence before closing an exhausted PR."
+    }
+  }
+}

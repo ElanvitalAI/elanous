@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GOAL-REMEASURE-SESSION-LOCK-OWN-LEAK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The existing real-entry session lock recovery scene passes under the judge contract reference."
+    }
+  }
+}

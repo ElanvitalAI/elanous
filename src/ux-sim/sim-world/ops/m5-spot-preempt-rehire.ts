@@ -1,7 +1,7 @@
 // Both guardian and conductor walk their shipped graphs, with cloud and machine boundaries simulated.
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { join } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { parse } from 'yaml';
 import { spotWatchStep } from '../../../res-graphs/spot-workers.js';
 import { contractDocumentBlock } from '../../../kit/goal-contract/index.js';
 import { simCellContract } from '../fleet/cell-contract.js';
@@ -47,7 +47,7 @@ async function event(root: string, repeat: boolean, goal: boolean) {
     process.env.ELANOUS_SPOT_ACTUATOR = actuator;
     const watch = spotWatchStep('watch', w.deps().policy);
     const input = { vars: { stateRoot: root, seatState: join(root, 'seat') } };
-    const graph = parse(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/guardian-spot-watch.yaml'), 'utf8')) as { graph_id: string; entry_node: string };
+    const graph = readGraphFile(join(import.meta.dir, '../../../../graphs/triggers/guardian-spot-watch.yaml')) as { graph_id: string; entry_node: string };
     const call = () => watch({ graphId: graph.graph_id, runId: 'sim', nodeId: graph.entry_node, input, outputs: {} });
     await call();
     if (repeat) {

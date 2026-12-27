@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FIRST-LINE-MAKES-A-WORKING-BOOKING-PAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The shipped draft and chat turn make a page in a fresh session; the works route saves a booking, refuses a duplicate, and shows the owner the entry."
+    }
+  }
+}

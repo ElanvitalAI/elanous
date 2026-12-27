@@ -60,6 +60,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (sweep(64000) !== 'released' || meta()?.diskHold !== null || meta()?.health !== 'reserved'
         || meta()?.healthNote !== 'operator') errors.push('release ' + phase);
     }
+    patch({ health: 'healthy', healthNote: null, maintenance: null });
+    if (sweep(1000) !== 'held' || meta()?.health !== 'reserved' || !String(meta()?.healthNote).startsWith('disk pressure')) errors.push('disk ownership');
+    patch({ maintenance: { phase: 'maintenance' } });
+    if (sweep(64000) !== 'released' || !meta()?.diskHold || meta()?.health !== 'reserved') errors.push('deferred release');
+    patch({ maintenance: null });
+    if (sweep(64000) !== 'released' || meta()?.diskHold !== null || meta()?.health !== 'healthy') errors.push('release after maintenance');
+    patch({ maintenance: { phase: 'maintenance' } });
+    if (sweep(1000) !== 'held' || meta()?.health !== 'healthy') errors.push('hold during maintenance');
+    patch({ maintenance: null });
+    if (sweep(1000) !== 'kept' || meta()?.health !== 'reserved') errors.push('reserve after maintenance');
+    if (sweep(64000) !== 'released' || meta()?.health !== 'healthy') errors.push('normal release');
     ctx.recorder.event('guardian-pressure', { kept: last.kept, removed: last.removed, errors });
     return errors.length ? { ok: false, diff: errors.join(', ') } : { ok: true };
   },

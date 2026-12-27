@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BODY-HANDOVER-ENTERS-AT-STEP": {
+      "expect": "green",
+      "greenSince": "2026-12-24 partial checkpoint binding only",
+      "reason": "Partial: checkpoint notes remain bound to their commit and are validated at prepare; body entry and fresh checks remain."
+    }
+  }
+}

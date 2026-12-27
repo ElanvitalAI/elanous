@@ -127,6 +127,20 @@ export interface TriagePorts {
   readonly ask: ((prompt: string) => ReturnType<Ask>) | null;
 }
 const LOOKS = 2;   // not-policy: a proof changes once; the third version is not looked at
+const WHOLE = 30_000;   // not-policy: what fits next to the question; almost every scene is shorter
+
+/** CELLS-BRING-THEIR-PROOF: of the first 58 landed scenes that two readers compared with their promise (2026-12-25), 35 missed the main
+ *  result. The three reasons below are what they said, asked here while the body still has its folder. The whole scene is shown: around one
+ *  assertion nobody sees that the scene wrote the answer itself. */
+const askProofs = (lines: readonly { id: string; text: string; file: string; assert: string }[], files: readonly string[]): string => `Do not use any tool and change no file. A worker named one assertion as the proof of each line below. For each say whether the scene or test really shows the line, or something easier. It is easier when one of these is true:
+- A part of the line is looked at by no check: its main result, a second thing it promises, a number, a time or an order.
+- The file writes the answer that it checks, or stands in for the product itself: a copy of its logic, a fixed answer, words in the source, only that nothing throws. A stand-in for what is outside of the product (clock, network, another machine, a model) is right.
+- The line says what must be refused, left alone or happen at a limit, and only the good case is run.
+Another check in the same file may hold a part of the line. Answer with one JSON list and nothing else: [{"id":"…","easier":true|false,"why":"<one line: what is not looked at>"}]
+
+${lines.map(l => `${l.id}: ${l.text}\nAssertion in ${l.file}: ${l.assert}`).join('\n\n')}
+
+${files.join('\n\n')}`;
 
 /** The two nodes of one walk. What they learned stays here: the way out, the lines left over and the table for the reviewer. */
 export function createTriage(p: TriagePorts): {
@@ -145,11 +159,12 @@ export function createTriage(p: TriagePorts): {
   return {
     async rejudge(no) {
       if (!p.changed()) return { no: null, why: 'no product code to judge' };
-      const { proofs } = p.read(), fresh = no || p.guarded ? [] : p.lines().filter(l => proofs.has(l.id) && !seen.has(key(l.id, proofs.get(l.id)!)));
+      const { proofs } = p.read(), told = p.guarded && looks > 0, fresh = no || told ? [] : p.lines().filter(l => proofs.has(l.id) && !seen.has(key(l.id, proofs.get(l.id)!)));
       if (fresh.length && p.ask && looks < LOOKS) {
         looks++;
-        const around = (proof: { file: string; assert: string }) => { const text = p.source(proof.file) ?? '', at = text.indexOf(proof.assert.split(/\s/u)[0]!); return text.slice(Math.max(0, at - 1200), at + 800); };
-        const reply = await p.ask(`Do not use any tool and change no file. A worker named one assertion as the proof of each line below. For each say whether the assertion, in its file, really shows the line, or something easier (a smaller case, a fixed answer, only that nothing throws, words in the source). Answer with one JSON list and nothing else: [{"id":"…","easier":true|false,"why":"<one line>"}]\n\n${fresh.map(l => { const proof = proofs.get(l.id)!; return `${l.id}: ${l.text}\nAssertion in ${proof.file}: ${proof.assert}\nAround it (data):\n${around(proof)}`; }).join('\n\n')}`).catch(() => null);
+        const files = [...new Set(fresh.map(l => proofs.get(l.id)!.file))].map(file => { const text = p.source(file) ?? '', at = Math.max(0, ...fresh.filter(l => proofs.get(l.id)!.file === file).map(l => text.indexOf(proofs.get(l.id)!.assert.split(/\s/u)[0]!)));
+          return `${file} (data):\n${text.length <= WHOLE ? text : text.slice(Math.max(0, at - WHOLE / 2), at + WHOLE / 2)}`; });
+        const reply = await p.ask(askProofs(fresh.map(l => ({ ...l, ...proofs.get(l.id)! })), files)).catch(() => null);
         let said: { id?: unknown; easier?: unknown; why?: unknown }[] = [];
         try { const v: unknown = JSON.parse(/\[[\s\S]*\]/u.exec(reply ?? '')?.[0] ?? '[]'); if (Array.isArray(v)) said = v.filter(x => x && typeof x === 'object'); } catch { /* no answer is not «easier» */ }
         unlooked = !said.length;
@@ -158,7 +173,8 @@ export function createTriage(p: TriagePorts): {
           if (less) easier.set(l.id, (easier.get(l.id) ?? 0) + 1); }
       }
       rows = table(no === null);
-      const less = no ? [] : rows.filter(r => r.now === 'open');
+      // A goal about secrets, money, deletion or customers hears it once. It has no way of its own out of a second refusal, so that one goes to the reviewer in the table.
+      const less = no || told ? [] : rows.filter(r => r.now === 'open');
       return { no: less.length ? `easier: ${less.length} of ${rows.length} proofs show less than their line. Prove each line itself, in the scene or test, and name the new assertion:\n${less.map(l => `- ${l.id}: ${l.text} (${l.why})`).join('\n')}` : null,
         why: `${rows.map(l => `${l.id} ${l.now}`).join(', ')}${unlooked ? ', no other brain looked' : ''}` };
     },

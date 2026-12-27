@@ -1,0 +1,93 @@
+# EVERY-ASIDE-ABILITY-HAS-OURS — Canonical table of Aside (v2.26) abilities vs Elanous.
+#
+# How to add a row when Aside gets a new ability:
+#   1. Append a mapping under `abilities:` with a unique `id`, `aside` (Aside's description),
+#      `ours` (Elanous equivalent or pending summary), `command` (exact CLI command or null if unbuilt),
+#      and `scene` (`<world>/<SCENE-ID>` or null).
+#   2. If the ability is only partly covered or unbuilt, set `lacks` (what is missing) and optionally
+#      `goal` (path under `docs/goals/`).
+#   3. Register the proving scene under `src/ux-sim/worlds/packs/<world>/<SCENE-ID>.yaml` and
+#      `src/ux-sim/worlds/expect/<world>/<SCENE-ID>.json`. A row is shown as `yes` ONLY when its
+#      named command exists, its scene exists, and the scene's last sealed run / expect is `green`.
+#      A row whose command does not exist is refused by `eln browser abilities` with the row id.
+version: 1
+
+limits:
+  task_control:
+    max_queue_items: 20
+    max_steer_history: 20
+    max_tasks_stored: 100
+  sealed_run_required: true
+
+abilities:
+  - id: one-sentence-task
+    aside: "A task in one sentence"
+    ours: "Start and run a browser task from one sentence"
+    command: "browser task"
+    scene: "browser/EVERY-ASIDE-ABILITY-HAS-OURS"
+
+  - id: page-scripts
+    aside: "Page scripts"
+    ours: "Run trusted TypeScript or step lists against the browser"
+    command: "browser run"
+    scene: "browser/BROWSER-RUN-SCRIPT-ONE-SHOT"
+
+  - id: secret-typing
+    aside: "Keeping a secret from the AI while typing it"
+    ours: "Capture and fill credentials in an isolated world without exposing values"
+    command: "browser capture_secret"
+    scene: "browser/BROWSER-CAPTURE-SECRET-MASK"
+
+  - id: profiles-and-accounts
+    aside: "Profiles and accounts"
+    ours: "Isolated account boxes and per-site session import"
+    command: "browser import_session"
+    scene: "browser/BROWSER-ACCOUNT-BOXES"
+
+  - id: private-window
+    aside: "Private window"
+    ours: "Ephemeral private window leaving no cookie, history, or saved sign-in"
+    command: "browser private"
+    scene: "browser/EVERY-ASIDE-ABILITY-HAS-OURS"
+
+  - id: task-control
+    aside: "Resume / steer / queue / stop a running task"
+    ours: "Steer, queue, stop, and resume a running browser task"
+    command: "browser task"
+    scene: "browser/EVERY-ASIDE-ABILITY-HAS-OURS"
+
+  - id: memory-and-history
+    aside: "Reading its memory and browsing history"
+    ours: "Local task-labelled visit recall"
+    command: "browser recall"
+    scene: "browser/BROWSER-BOOKMARK-HISTORY-MEMORY"
+
+  - id: remote-browser
+    aside: "Another computer as the browser"
+    ours: "Fleet parallel browser workers across registered hosts"
+    command: "work browser fleet"
+    scene: "browser/BROWSER-OFFICE-REMOTE-WIN-DOOR"
+
+  - id: app-control
+    aside: "App control"
+    ours: "Desktop app control (Skydive; eln browser door pending)"
+    command: null
+    scene: null
+    partial: true
+    lacks: "Desktop app control is not yet exposed through the browser CLI (see docs/goals/GOAL-ASIDE-APP-CONTROL.md)"
+    goal: "docs/goals/GOAL-ASIDE-APP-CONTROL.md"
+
+  - id: thinking-effort-and-speed
+    aside: "A thinking-effort and speed choice"
+    ours: "Thinking effort and speed selection (not yet implemented)"
+    command: null
+    scene: null
+    partial: false
+    lacks: "thinking-effort and speed flags on eln browser (see docs/goals/GOAL-ASIDE-THINKING-EFFORT-SPEED.md)"
+    goal: "docs/goals/GOAL-ASIDE-THINKING-EFFORT-SPEED.md"
+
+  - id: json-answers
+    aside: "Answers as JSON"
+    ours: "Structured JSON output (--json) across browser commands"
+    command: "browser abilities"
+    scene: "browser/EVERY-ASIDE-ABILITY-HAS-OURS"

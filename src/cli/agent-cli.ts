@@ -717,6 +717,13 @@ export async function runChatTurnCli(opts: {
       agentSystemPrompt = joined;
     }
   } catch { /* universal-preamble unavailable — proceed without it */ }
+  // A CLI started inside a registered project is another reader of the same project context as chat.
+  // Do not bind its conversation implicitly: folder matching supplies context for this turn only.
+  try {
+    const { organProjectContext } = require('../project/project-context.js') as typeof import('../project/project-context.js');
+    const projectContext = organProjectContext(process.cwd(), opts.userText, 'cli');
+    if (projectContext?.block) agentSystemPrompt = [agentSystemPrompt, projectContext.block].filter(Boolean).join('\n\n');
+  } catch { /* a missing project context must not prevent a CLI turn */ }
   agentSystemPrompt = applyHarnessPolicy(agentSystemPrompt, process.env[HARNESS_POLICY_ENV]);
   agentSystemPrompt = applyDocumentReferences(agentSystemPrompt, process.env[DOCUMENT_REFERENCES_ENV]);
   if (opts.extraSystemPrompt) agentSystemPrompt = `${agentSystemPrompt ?? ''}\n\n${opts.extraSystemPrompt}`;
@@ -966,6 +973,7 @@ export function buildCliAgentTools(
     return {
       sandbox: 'strict' as const,
       lockSandbox: true,
+      ...(capsule.committerName ? { env: { GIT_COMMITTER_NAME: capsule.committerName } } : {}),
       extraWriteDirs: extraWriteDirs.length ? extraWriteDirs : undefined,
       denyWriteDirs: capsule.hookDirs,
       tempDir: capsule.scratchDir,
@@ -1063,6 +1071,11 @@ export function buildCliAgentTools(
   const plannerState = createPlanner({ maxAutoNarrowCandidates: 2 });
   const dispatch = async (name: string, args: Record<string, unknown>, context?: { signal?: AbortSignal }): Promise<unknown> => {
     try {
+      if (capsule && (name === 'Write' || name === 'Edit') && typeof args.file_path === 'string' && args.file_path.trim()) {
+        const { capsuleFileWriteReject } = require('../worker/capsule-shell-guard.js') as typeof import('../worker/capsule-shell-guard.js');
+        const refusal = capsuleFileWriteReject(resolve(dispatchWorkingDirectory(), args.file_path), dispatchWorkingDirectory(), capsule);
+        if (refusal) return { ok: false, error: refusal };
+      }
       const direct = dispatchByName.get(name);
       if (direct) return await direct(args, context?.signal);
       // ⭐ BACKLOG L1b (2026-09-25) — ToolSearch 는 지연 도구가 있으면 «자동으로 광고»되는데 이 CLI 디스패처만

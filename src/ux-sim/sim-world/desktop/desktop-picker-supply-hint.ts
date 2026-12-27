@@ -4,6 +4,8 @@
 // Requires the PWA's dependencies: cd apps/pwa && bun install --frozen-lockfile.
 import type { SimWorldScenario } from '../types.js';
 import { renderPwa, textOf } from './overview-render.js';
+import { launcherStatuses } from '../../../maturity/desktop-terminal-launchers.js';
+import { terminalLaunchers } from '../../../../apps/pwa/src/lib/terminal-pane-tree.js';
 
 const usageRows = [
   { provider: 'claude', account: '', subscription: { status: 'available', remainingPercent: 3 } },
@@ -17,6 +19,8 @@ async function chooserFor(usage: unknown) {
     if (path === '/v1/projects') return { projects: [] };
     if (path === '/v1/sessions/store') return { sessions: [] };
     if (path === '/v1/usage') return usage;
+    // This synthetic machine has the launchers installed and their sign-in status unknown.
+    if (path === '/v1/desktop/terminal-launchers') return { launchers: launcherStatuses(terminalLaunchers(), () => true) };
     return new Error(`unexpected fake request ${path}`);
   });
   await page.act(() => { (page.doc.querySelector('[data-elanous-new-pane]') as HTMLButtonElement).click(); });

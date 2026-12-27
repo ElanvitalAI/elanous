@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WORK-PART-SCREEN": {
+      "expect": "green",
+      "reason": "The real screen script runs in a fake DOM against the real handleWorks door; two visitors race on one slot and one row lands in the owner list.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

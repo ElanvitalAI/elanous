@@ -1,7 +1,7 @@
 // FAIL-STRUCT-9894575C24FB63230820-799 — Informational B-SHARD bundle binding keeps one HEAL handoff without repeat escalation
 import assert from 'node:assert/strict';
 import { gatePlacement } from '../../../kit/gate-desk/placement.js';
-import { healMeasurements } from '../../../kit/host-readiness/capability.js';
+import { capabilityView, healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { judgeReadiness, loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
 import { failures, promoteRepeatFailures, recordHealResult, requestFleetHeal } from '../../../kit/failure-inbox/index.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
@@ -17,16 +17,20 @@ function shardHost(host: string, now: number, dataDisk: boolean): HostFact {
     epoch: '1', tailnet: 'ok', bun: '1', node: 'v99.0.0', git: 'git', repo: '/source',
     modules: '/source', native: 'ok', root_free_kb: String(free * 1048576), disk_free_kb: String(free * 1048576),
     mem_total_kb: String(128 * 1048576), root_scratch: dataDisk ? 'ok' : 'failed', data_disk: dataDisk ? 'ok' : 'failed',
-    gate_mirror: 'ok', gate_runtime: 'ok', pty_spawn: 'ok', work_tree: 'true', git_name: 'worker', git_email: 'worker@example.invalid',
+    gate_mirror: 'ok', gate_mirror_main: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', gate_mirror_main_epoch: '1000', gate_mirror_now: '1001',
+    gate_runtime: 'ok', pty_spawn: 'ok', work_tree: 'true', git_name: 'worker', git_email: 'worker@example.invalid',
     worker_identity: 'ok', impl_role: 'ok', gate_role: 'ok', relay_status: 'ok', unheld: 'ok', tailnet_name: 'ok',
-  }, policy, 0);
+  }, policy, 0, null, { hqVersion: null, maxPatchLag: 0, mirrorMaxMainAgeS: 14400 });
   const readiness = { ...judged, at, repoLagH: 0 };
+  const capability = healMeasurements(readiness, null);
+  // Legacy readiness may be present while the bundle's independent evidence is missing.
+  if (!dataDisk) delete capability.gate_mirror;
   return {
-    host, roles: ['gate', 'test-shard'], paid: true, paidApproved: true,
+    host, roles: ['gate', 'test-shard'], paid: true, paidApproved: true, preemptible: true,
     tags: ['billing:spot', 'role:gate', 'role:test-shard'],
     source: 'ledger', hq: false, health: 'healthy', registryHealth: 'ready', priority: 0, note: null,
     ncpu: 32, memAvailGb: 128, loadAt: at, load1: 0.1, diskFreeMb: free * 1024,
-    readiness, capability: healMeasurements(readiness, null),
+    readiness, capability,
   };
 }
 
@@ -38,6 +42,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const root = ctx.universeRoot;
       const now = Date.now();
       const broken = shardHost('aws11', now, false);
+      // Guard the market path as well as the eventual placement outcome.
+      assert.equal(broken.preemptible, true);
+      assert.ok(broken.tags?.includes('billing:spot'));
+      assert.equal(capabilityView(broken, now).tier, 'spot');
+      assert.equal(capabilityView(broken, now).bundles.includes('B-SHARD'), false);
       const runPlacement = (facts: HostFact[], atNow = now) => {
         const events: Record<string, unknown>[] = [];
         const place = gatePlacement(atNow, { event: e => events.push(e) }, root, { facts, slots: null, evidence: facts });
@@ -80,6 +89,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       // Remeasuring aws11 after repair clears the canary and lets HEAL close the handoff.
       const repaired = shardHost('aws11', now + 1000, true);
+      assert.equal(capabilityView(repaired, now + 1000).tier, 'spot');
+      assert.equal(capabilityView(repaired, now + 1000).bundles.includes('B-SHARD'), true);
       const clean = runPlacement([repaired], now + 1000);
       assert.deepEqual(clean.order, ['aws11']);
       assert.equal(clean.alarm, undefined);

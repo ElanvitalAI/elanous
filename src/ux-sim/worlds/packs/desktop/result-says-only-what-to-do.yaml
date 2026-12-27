@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RESULT-SAYS-ONLY-WHAT-TO-DO
+    module: src/ux-sim/sim-world/desktop/result-says-only-what-to-do.ts

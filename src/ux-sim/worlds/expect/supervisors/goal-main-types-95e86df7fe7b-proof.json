@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-95E86DF7FE7B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The real voice scene and its fetch guard typecheck and exercise the offline chat path.",
+      "productFiles": [
+        "apps/pwa/src/components/chat/ChatInput.tsx"
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52489-PROOF": {
+      "expect": "green",
+      "reason": "The retained fleet scene and simulated same-head landing decision must pass.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

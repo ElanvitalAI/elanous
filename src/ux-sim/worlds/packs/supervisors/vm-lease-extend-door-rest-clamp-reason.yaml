@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: VM-LEASE-EXTEND-DOOR-REST-CLAMP-REASON
+    module: src/ux-sim/sim-world/supervisors/vm-lease-extend-door-rest-clamp-reason.ts

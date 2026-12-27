@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-SUITE-E9A091A09EA5-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The focused main findings reproduce red on the baseline and pass after the ledger and graph-contract repairs in an isolated SimKit universe."
+    }
+  }
+}

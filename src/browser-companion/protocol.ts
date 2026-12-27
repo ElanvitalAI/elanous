@@ -238,7 +238,7 @@ export type HubMessage =
   | { type: 'world-result'; id: number; ok: false; error: string };
 
 /** The per-site question the side panel shows before a saved sign-in is filled (product UI text — English). */
-export interface ConsentQuestion { message: string; detail: string; buttons: { once: string; always: string; deny: string } }
+export interface ConsentQuestion { message: string; detail: string; buttons: { once: string; always: string; deny: string }; choices?: readonly { id: string; label: string }[] }
 
 export function signInQuestion(host: string, what: string): ConsentQuestion {
   return {

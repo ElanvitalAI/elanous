@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLOCK-LINE-KNOWN-BY-ITS-COMMAND": {
+      "expect": "green",
+      "reason": "CLOCK-LINE-KNOWN-BY-ITS-COMMAND: loop trigger install and federation up recognize any loop trigger tick line for the same state root under any mark.",
+      "greenSince": "CLOCK-LINE-KNOWN-BY-ITS-COMMAND"
+    }
+  }
+}

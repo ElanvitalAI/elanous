@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CORE-FINDINGS-BROWSER-WORLD-2
+    module: src/ux-sim/sim-world/supervisors/core-findings-browser-world-2.ts

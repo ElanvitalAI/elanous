@@ -34,7 +34,7 @@ import { runCrownMemoryBackfillCli, type BackfillSourceKind } from '../kit/crown
 
 // 🧠 MEMORY-STORE-SPLIT — CLI 도 세션과 같은 해석기를 쓴다: 자리(ELANOUS_TRACK·cwd seats/<SEAT>) → 저장소 프로젝트 → 전역.
 //    자리·프로젝트 저장소면 아래 명령은 그 저장소(파일 하나 = 기억 하나 · MEMORY.md 색인)를 읽고 쓴다. 전역이면 옛 동작 그대로.
-type FileStore = Exclude<MemoryStore, { kind: 'user' }>;
+type FileStore = Exclude<MemoryStore, { kind: 'user' | 'bot' }>;
 function cliFileStore(): FileStore | null {
   const store = resolveMemoryStore(process.cwd());
   return store.kind === 'user' ? null : store;

@@ -50,7 +50,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const realLog = console.log;
     console.log = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
     const stageLines = () => lines.filter((l) => l.startsWith('elanous-stage-link ')).length;
-    const expandLines = () => lines.filter((l) => l.startsWith(BROWSER_WIDGET_LINE)).length;
+    // The same transport also carries watch requests. Everything else, whatever its form, is counted here.
+    const expands = () => lines.filter((l) => l.startsWith(BROWSER_WIDGET_LINE) && !l.startsWith(`${BROWSER_WIDGET_LINE}{"kind":"watch"`));
+    const expandLines = () => expands().length;
     const pages: RenderedPage[] = [];
     const message = (blocks: Block[], extra: Record<string, unknown>) => ({ id: 'm1', role: 'assistant', timestamp: 0, text: '', blocks, ...extra });
     const chatPage = async (msg: Record<string, unknown>) => {
@@ -129,7 +131,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         // 6 · a click on the widget is the one way the side browser opens.
         await page.act(() => { (page.doc.querySelector('[data-elanous-action="browser-widget-open"]') as HTMLElement).click(); });
         check('click on the widget → one expand line (the desktop opens the side browser beside the chat)',
-          lines.filter((l) => l.startsWith(BROWSER_WIDGET_LINE)), [`${BROWSER_WIDGET_LINE}{"kind":"expand"}`]);
+          expands(), [`${BROWSER_WIDGET_LINE}{"kind":"expand"}`]);
 
         // 7 · the desktop says its side browser is open (the event alone): the card shrinks to the one line; closed → the card.
         const side = async (open: boolean) => { await page.act(() => { page.window.dispatchEvent(new page.window.CustomEvent('elanous:desktop-browser', { detail: { open } })); }); };

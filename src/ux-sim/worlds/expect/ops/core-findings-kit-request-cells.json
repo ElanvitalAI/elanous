@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CORE-FINDINGS-KIT-REQUEST-CELLS": {
+      "expect": "green",
+      "reason": "Open PR repairs reopen, policy errors hold requests, and snapshot or board failures survive the inbox window and recover.",
+      "greenSince": "CORE-FINDINGS-KIT-REQUEST-CELLS"
+    }
+  }
+}

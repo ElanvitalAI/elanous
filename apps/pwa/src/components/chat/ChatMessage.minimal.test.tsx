@@ -17,7 +17,7 @@ describe('minimal chat fake stream', () => {
     const usage = { firecrawl: 2, grok: 1, market: 1 };
     const html = render({ ...base, text: '답변입니다.', sourceUsage: usage });
     expect(html.indexOf('답변입니다.')).toBeLessThan(html.indexOf('data-elanous-sources-used'));
-    expect(html).toContain('쓴 출처: firecrawl 2 · grok(X·레딧) 1 · 시세 1');
+    expect(html).toContain('Sources used: firecrawl 2 · grok (X, Reddit) 1 · prices 1');
     expect(render({ ...base, text: '부분 답변', sourceUsage: usage, incomplete: true })).not.toContain('data-elanous-sources-used');
   });
   it('streaming early answer lands in the body; the capsule holds only the process (MOB-1 P1)', () => {

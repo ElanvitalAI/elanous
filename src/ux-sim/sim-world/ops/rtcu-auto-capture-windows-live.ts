@@ -50,7 +50,40 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.deepEqual(readdirSync(dir).filter(name => name.endsWith('.png')), ['install.png']);
     const final = JSON.parse(readFileSync(join(dir, 'timeline.json'), 'utf8')).steps[1];
     assert.deepEqual([final.snapshot_source, final.snapshot_reason, final.snapshot_ms, final.frames], ['none', 'uia-frozen', 5050, null]);
+    // The collector's validated ledger represents a black final tile without an image:
+    // it carries only the failure reason and clock moment alongside its step data.
+    assert.deepEqual(final, {
+      id: 'first-window', caption: 'win_scenario.caption.first-window',
+      start_ms: 50, end_ms: 2050, result: 'timeout', frames: null, masks: [],
+      snapshot_source: 'none', snapshot_reason: 'uia-frozen', snapshot_ms: 5050,
+    });
+    // E1: the receipt retains the explicit opt-out stamp on the failed window step.
+    assert.deepEqual(log.rows[1], { id: 'first-window', result: 'timeout', ms: 2000, new_only: false });
     ctx.recorder.event('windows.freeze', { reason: final.snapshot_reason, ms: final.snapshot_ms, summary: log.summary[1] });
+
+    // U1: a separate replay produces the actual frozen row and timeline via the
+    // shipped Python entry. Its earlier masked recorder ticks are not the final snapshot.
+    const frozenDevice = spawnSync('python3', ['-B', '-c', `
+import json
+from test_uia_runner import RunnerTest, Window
+runner = RunnerTest()
+window = Window(1, "Atelier", [Window(2, "Secret")], pid=9)
+row = runner.replay([], [window], capture=True, timing="blocked", block_locate=True,
+                    frozen="hang", foreground=1, new_only=False)
+print(json.dumps({"row": row, "timeline": runner.timeline, "files": runner.files}))
+`], { cwd: resolve(import.meta.dir, '../../../../scripts/win-scenario'),
+      env: { ...process.env, TMPDIR: root }, encoding: 'utf8', timeout: 30000 });
+    assert.equal(frozenDevice.status, 0, frozenDevice.error?.message ?? frozenDevice.stderr);
+    const observed = JSON.parse(frozenDevice.stdout);
+    assert.deepEqual(observed.row, { id: 'atelier', result: 'timeout', ms: 2000, new_only: false });
+    assert.deepEqual(observed.files, [1, 2, 3, 4].map(i => `frames/0000${i}.png`));
+    const tile = observed.timeline.steps.at(-1);
+    assert.deepEqual([tile.snapshot_source, tile.snapshot_reason, tile.snapshot_ms],
+      ['none', 'uia-frozen', 2000], 'U1 final tile expected black/no snapshot, uia-frozen and timeline time');
+    assert.deepEqual(tile.frames, [1, 4], 'pre-freeze recording ticks are not a final snapshot');
+    assert.equal(observed.timeline.complete, false);
+    ctx.recorder.event('windows.freeze.replay', { source: tile.snapshot_source,
+      reason: tile.snapshot_reason, ms: tile.snapshot_ms, earlierFrames: tile.frames });
     return { ok: true };
   },
 }];

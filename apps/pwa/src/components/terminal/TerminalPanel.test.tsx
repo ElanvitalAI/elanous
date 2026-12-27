@@ -76,9 +76,11 @@ mock.module('@/components/terminal/TerminalDropZone', () => ({ TerminalDropZone:
 mock.module('@/components/terminal/MultiDeviceIndicator', () => ({ MultiDeviceIndicator: stub('multi-device-indicator') }));
 mock.module('@/components/terminal/TerminalChatDock.lazy', () => ({ TerminalChatDockLazy: stub('terminal-chat-dock') }));
 
+const panelModule = await import('./TerminalPanel');
+
 describe('TerminalPanel · initial SSR render contract', () => {
   test('renders three mode buttons with terminal as the only active initial view', async () => {
-    const { TerminalPanel } = await import('./TerminalPanel');
+    const { TerminalPanel } = panelModule;
     const html = renderToStaticMarkup(react.createElement(TerminalPanel));
 
     expect(html).toContain('>터미널</button>');
@@ -98,7 +100,7 @@ describe('TerminalPanel · initial SSR render contract', () => {
 
 describe('TerminalPaneLayout · SSR render contract', () => {
   test('renders same-run split and tab terminals concurrently while retaining unknown rows outside slots', async () => {
-    const { TerminalPaneLayout } = await import('./TerminalPanel');
+    const { TerminalPaneLayout } = panelModule;
     const html = renderToStaticMarkup(react.createElement(TerminalPaneLayout, {
       sessionId: 'session-test',
       onForeignInputActivity: () => {},
@@ -124,7 +126,7 @@ describe('TerminalPaneLayout · SSR render contract', () => {
   });
 
   test('keeps separate run layouts and does not invent a placement for unknown rows', async () => {
-    const { TerminalPaneLayout } = await import('./TerminalPanel');
+    const { TerminalPaneLayout } = panelModule;
     const html = renderToStaticMarkup(react.createElement(TerminalPaneLayout, {
       sessionId: 'session-test',
       onForeignInputActivity: () => {},
@@ -142,8 +144,19 @@ describe('TerminalPaneLayout · SSR render contract', () => {
     expect(html).not.toContain('data-terminal-id="unknown" data-pane-position=');
   });
 
+  test('a terminal pane offers separate split right and split down buttons', async () => {
+    const { TerminalPaneLayout } = panelModule;
+    const html = renderToStaticMarkup(react.createElement(TerminalPaneLayout, {
+      sessionId: 'session-test', terminalIds: ['first'], activeId: 'first',
+      onForeignInputActivity: () => {}, layout: { layouts: [], unknown: [] },
+      split: { treeFor: () => undefined, cwdFor: () => undefined, canSplit: () => true, splitPane: () => {} },
+    }));
+    expect(html).toContain('aria-label="Split right"');
+    expect(html).toContain('aria-label="Split down"');
+  });
+
   test('mounts every open tab under its stable terminal id while hiding only inactive panels', async () => {
-    const { TerminalPaneLayout } = await import('./TerminalPanel');
+    const { TerminalPaneLayout } = panelModule;
     const html = renderToStaticMarkup(react.createElement(TerminalPaneLayout, {
       sessionId: 'session-test',
       terminalIds: ['first', 'second'],
@@ -160,7 +173,7 @@ describe('TerminalPaneLayout · SSR render contract', () => {
 
 describe('TerminalPanel · a row decides its own detail selector', () => {
   test('a row from another manifest root asks for that root; a local row asks for none', async () => {
-    const { terminalDetailOptions } = await import('./TerminalPanel');
+    const { terminalDetailOptions } = panelModule;
     const foreign = { id: 'remote-pty', sourceRoot: { name: 'remote', dbPath: '/roots/remote/pty/manifest.db' } };
     const local = { id: 'local-pty' };
     expect(terminalDetailOptions(foreign as never)).toEqual({ sourceRoot: '/roots/remote/pty/manifest.db' });

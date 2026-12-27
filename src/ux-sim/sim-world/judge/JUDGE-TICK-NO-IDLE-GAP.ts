@@ -89,13 +89,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     clock += 10 * 60_000;
     if (entryCount() !== 3 || quiet.sequence !== 3) return { ok: false, diff: JSON.stringify({ entries, quiet }) };
 
-    // A stuck lock: the wait ends after 300 s, so the 1440 s wall still fits into the 1800 s run.
+    // A stuck lock: the wait ends after 1740 s (staleSec - margin), before the stale bound triggers.
     let releaseStuck!: () => void;
     const stuck = runLockedTick(home, () => new Promise<{ at: string }>(resolve => { releaseStuck = () => resolve({ at: 'held' }); }), () => new Date(clock));
     let alarm = 0, exit = 0;
     wakeWaiter = undefined;
     const limited = runCoordinatorTickCli({ id: 'judge-butler' }, { ...ports(),
-      tickWaitClock: { now: () => new Date(clock), startedMs: clock - 295_000, sleep: () => new Promise(resolve => { wakeWaiter = resolve; }) },
+      tickWaitClock: { now: () => new Date(clock), startedMs: clock - 1_735_000, sleep: () => new Promise(resolve => { wakeWaiter = resolve; }) },
       mail: () => { alarm++; }, setExitCode: n => { exit = n; },
     });
     for (let i = 0; i < 100 && !wakeWaiter; i++) await new Promise(resolve => setTimeout(resolve, 0));
@@ -110,6 +110,50 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await stuck;
     ctx.recorder.event('judge-tick.stale', { entries, alarm, exit });
     if (entryCount() !== 3 || alarm !== 1 || exit !== 1) return { ok: false, diff: JSON.stringify({ entries, alarm, exit }) };
+
+    // PROMISE-KEPT-JUDGE-TICK-NO-IDLE-GAP: 10-minute tick with wakes at minutes 2, 6, and 9 using shipped staleSec (no override).
+    let releaseLong!: () => void;
+    let startedLong!: () => void;
+    const longStarted = new Promise<void>(resolve => { startedLong = resolve; });
+    const longHold = new Promise<void>(resolve => { releaseLong = resolve; });
+    const longBase = clock + 60_000;
+    clock = longBase;
+    wakeWaiter = undefined;
+    let longFollowedAt = Infinity;
+    const livePorts = (processStart = clock): Partial<CoordinatorTickPorts> => {
+      const base = ports(processStart);
+      delete (base as { staleSec?: unknown }).staleSec;
+      return {
+        ...base,
+        listedRunners: { 'judge-butler.tick': async () => {
+          entries++;
+          if (entries === 4) { startedLong(); await longHold; }
+          if (entries === 5) longFollowedAt = clock;
+          const real = await realTick(root, processStart, () => clock);
+          return { ...real, summary: { ...real.summary as object, sequence: entries, startedMs: clock } };
+        } },
+      };
+    };
+    const longTick = runCoordinatorTickCli({ id: 'judge-butler' }, livePorts());
+    await longStarted;
+    clock = longBase + 2 * 60_000;
+    const wakeMin2 = runCoordinatorTickCli({ id: 'judge-butler' }, livePorts());
+    for (let i = 0; i < 100 && !wakeWaiter; i++) await new Promise(resolve => setTimeout(resolve, 0));
+    if (!wakeWaiter) { releaseLong(); await longTick; await wakeMin2; return { ok: false, diff: 'Minute 2 wake did not wait under live staleSec' }; }
+    clock = longBase + 6 * 60_000;
+    await runCoordinatorTickCli({ id: 'judge-butler' }, livePorts());
+    clock = longBase + 9 * 60_000;
+    await runCoordinatorTickCli({ id: 'judge-butler' }, livePorts());
+    clock = longBase + 10 * 60_000;
+    const longReleasedAt = clock;
+    releaseLong();
+    await longTick;
+    clock += 1_000;
+    wake();
+    await wakeMin2;
+    const gapMs = longFollowedAt - longReleasedAt;
+    ctx.recorder.event('judge-tick.promise-min2-6-9', { entries: entryCount(), gapMs });
+    if (entryCount() !== 5 || gapMs < 0 || gapMs > 10_000) return { ok: false, diff: JSON.stringify({ entries: entryCount(), gapMs }) };
     return { ok: true };
   },
 }];

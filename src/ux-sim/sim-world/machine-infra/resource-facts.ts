@@ -18,6 +18,7 @@ import { pregateHosts } from '../../../loops/throughput-controller-live.js';
 import { resolveResPolicy } from '../../../res-policy/policy.js';
 import { dashboardHosts } from '../../../ops-dashboard/operating-dashboard.js';
 import { seatAssign, type SeatAssignDeps } from '../../../seat/seat-assign.js';
+import { preapprovalLine } from '../../../seat/resource-preapproval.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const fail = (reason: string, detail: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof detail === 'string' ? detail : JSON.stringify(detail) });
@@ -111,14 +112,29 @@ const maintenance: SimWorldScenario = {
     const seat = join(u.root, 'seat-state');
     for (const host of Object.keys(LOAD)) u.write(host, { meta: { health: 'healthy', diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb, factsAt: new Date().toISOString() } });
     const all = Object.keys(callers(seat)).filter(k => !k.startsWith('kit pickHost')); // pickHost picks the idlest (msb1)
+    const pool = { hosts: ['minim5', 'msb1'], scope: '', source: 'scenario' };
     u.write('minim5', { declaredState: 'off' }, 'RES');
+    const offLine = preapprovalLine(pool);
     const off = holding(seat, 'minim5');
     u.write('minim5', { declaredState: 'live' }, 'RES');
     u.policyFile({ hosts: { minim5: { health: 'reserved', note: 'maintenance window 11-27 13:00' } } });
     const reserved = holding(seat, 'minim5');
+    const reservedLine = preapprovalLine(pool);
     u.policyFile({});
     const back = holding(seat, 'minim5');
-    ctx.recorder.event('rf-maintenance', { off, reserved, back });
+    const backLine = preapprovalLine(pool);
+    u.write('msb1', { meta: { health: 'unhealthy' } });
+    const unhealthyLine = preapprovalLine(pool);
+    u.write('minim5', { meta: { health: 'unhealthy' } });
+    const allUnhealthyLine = preapprovalLine(pool);
+    u.write('minim5', { meta: { health: 'healthy' } });
+    u.write('msb1', { meta: { health: 'healthy' } });
+    const recoveredLine = preapprovalLine(pool);
+    writeFileSync(u.ledger, '{"event":"world-actor", broken\n\u0000\n');
+    resetResourceFactsCache();
+    const unreadableLine = preapprovalLine(pool);
+    ctx.recorder.event('rf-maintenance', { off, reserved, back, offLine, reservedLine, backLine, unhealthyLine, recoveredLine, unreadableLine });
+    if (offLine.includes('minim5') || !offLine.includes('inactive') || reservedLine.includes('minim5') || !reservedLine.includes('reservation') || !backLine.includes('minim5') || unhealthyLine.includes('msb1') || !unhealthyLine.includes('health') || !recoveredLine.includes('msb1') || allUnhealthyLine.includes('minim5') || allUnhealthyLine.includes('msb1') || !allUnhealthyLine.includes('check with RES') || unreadableLine.includes('msb1') || unreadableLine.includes('minim5') || unreadableLine !== 'resources: could not read host facts — ask RES before running') return fail('preapproval guidance did not reflect availability', { offLine, reservedLine, backLine, unhealthyLine, recoveredLine, unreadableLine });
     return off.length === 0 && reserved.length === 0 && all.every(k => back.includes(k)) ? { ok: true } : fail('maintenance host still routed', { off, reserved, back, all });
   }),
 };
@@ -144,7 +160,7 @@ const paidNotApproved: SimWorldScenario = {
 };
 
 const ledgerDown: SimWorldScenario = {
-  id: 'RF-LEDGER-DOWN', title: 'the lease ledger is corrupt / the policy file is garbage → every caller still answers from defaults with «default used», never throws, never routes heavy work to HQ',
+  id: 'RF-LEDGER-DOWN', title: 'corrupt ledger and policy → no routing without a readable registry, default warning and no throw',
   run: (ctx) => inUniverse(ctx, (u) => {
     const seat = join(u.root, 'seat-state');
     writeFileSync(u.ledger, '{"event":"world-actor", broken\n\u0000\n');
@@ -155,7 +171,7 @@ const ledgerDown: SimWorldScenario = {
     const empty = Object.entries(got).filter(([, hs]) => hs.length === 0).map(([k]) => k);
     const hq = holding(seat, 'mshq');
     ctx.recorder.event('rf-ledger-down', { threw, warnings: f.warnings, empty, hq });
-    return threw === null && empty.length === 0 && hq.length === 0 && f.warnings.some(w => w.startsWith('default used')) && f.warnings.some(w => w.includes('unreadable'))
+    return threw === null && f.registryRead === false && empty.length === 10 && got['land-graph tscHostsFor']?.join() === '' && hq.length === 0 && f.warnings.some(w => w.startsWith('default used')) && f.warnings.some(w => w.includes('unreadable'))
       ? { ok: true } : fail('ledger down broke a caller', { threw, warnings: f.warnings, empty, hq });
   }),
 };

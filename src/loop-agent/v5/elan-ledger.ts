@@ -19,6 +19,8 @@ export type ElanState = 'active' | 'done' | 'failed' | 'dormant' | 'retired';
 export interface ElanRow {
   readonly id: string;
   readonly template: string;
+  /** Organ role of this instance, when it was created by a captain. */
+  role?: string | null;
   readonly area: string;
   state: ElanState;
   /** +1 on every wake (a warm reuse is a new generation of the same instance). */
@@ -40,6 +42,8 @@ export interface ElanRow {
   endedAt: string | null;
   warmUntil: string | null;
   stopRequested: string | null;
+  /** A spawned worker may still exist; an orphan must not be retired without confirmed cleanup. */
+  cleanupPending?: boolean;
   /** Notes for the Elan from any surface (els tab · telegram · desktop · CLI · a supervisor) — drained by its next tick (ELAN-V5 S12.c). */
   inbox?: { at: string; from: string; text: string }[];
   reason: string | null;
@@ -59,11 +63,15 @@ export interface ElanLedger {
   claim(input: { template: string; area: string; goal: string; owner: string; parent: string | null; holder: string; maxActive: number; staleMs: number; reuse: string | null;
     /** An isolated lane inside the area (null/absent = the whole area). */
     lane?: string | null;
+    /** Prefer a matching organ role; a role-unknown legacy row is a fallback. */
+    role?: string | null;
+    /** Resolve the last role from durable pre-role organ records; called under the ledger lock. */
+    legacyRole?: (row: Readonly<ElanRow>) => string | null;
     /** The claiming process (default: the pid the holder token names) and its liveness lease (null = no lease · the wall rule only). */
     holderPid?: number; leaseMs?: number | null }): ElanClaim;
   /** The holder renews its liveness lease (null = the row is no longer this holder's active row — stop heartbeating). */
   heartbeat(id: string, holder: string): ElanRow | null;
-  update(id: string, holder: string, patch: Partial<Pick<ElanRow, 'lastTickAt' | 'steps' | 'weight' | 'reason' | 'outcome'>>): ElanRow | null;
+  update(id: string, holder: string, patch: Partial<Pick<ElanRow, 'lastTickAt' | 'steps' | 'weight' | 'reason' | 'outcome' | 'cleanupPending'>>): ElanRow | null;
   /** The work verdict (done | failed), then dormant (warm) or retired. */
   end(id: string, holder: string, verdict: 'done' | 'failed', reason: string | null, warmMin: number | null, maxWarm: number): ElanRow | null;
   requestStop(id: string, reason: string): ElanRow | null;
@@ -106,7 +114,9 @@ export function createElanLedger(root: string, now: () => Date, opts: { readonly
   const read = (template: string): ElanRow[] => {
     const f = fileOf(template);
     if (!existsSync(f)) return [];
-    try { const v = JSON.parse(readFileSync(f, 'utf8')) as { rows?: ElanRow[] }; return Array.isArray(v.rows) ? v.rows : []; } catch { return []; }
+    const v = JSON.parse(readFileSync(f, 'utf8')) as { rows?: ElanRow[] } | null;
+    if (!v || !Array.isArray(v.rows)) throw new Error(`invalid Elan ledger: ${f}`);
+    return v.rows;
   };
   const write = (template: string, rows: ElanRow[]): void => {
     const f = fileOf(template); const tmp = `${f}.${process.pid}.tmp`;
@@ -137,7 +147,7 @@ export function createElanLedger(root: string, now: () => Date, opts: { readonly
         const orphans: string[] = [];
         for (const row of rows) {
           const why = orphanWhy(row, t.getTime(), input.staleMs, here);
-          if (why) { row.state = 'retired'; row.reason = why; row.endedAt = nowIso; row.holder = null; orphans.push(row.id); }
+          if (why && !row.cleanupPending) { row.state = 'retired'; row.reason = why; row.endedAt = nowIso; row.holder = null; orphans.push(row.id); }
         }
         for (const row of rows) if (row.state === 'dormant' && row.warmUntil && Date.parse(row.warmUntil) <= t.getTime()) { row.state = 'retired'; row.reason = 'warm ttl'; }
         const lane = input.lane ?? null;
@@ -145,10 +155,16 @@ export function createElanLedger(root: string, now: () => Date, opts: { readonly
         if (holder) return { rows: orphans.length ? rows : null, out: { ok: false, refused: 'locked', detail: `${holder.id} is active on this area${holder.lane ? ` (lane ${holder.lane})` : ''} (one active per area${lane ? ' lane' : ''})` } };
         const active = rows.filter(x => x.state === 'active').length;
         if (active >= input.maxActive) return { rows: orphans.length ? rows : null, out: { ok: false, refused: 'pool-full', detail: `${active} active ≥ max_active ${input.maxActive}` } };
-        const warm = rows.filter(x => x.state === 'dormant' && x.area === input.area && (input.reuse === null || x.id === input.reuse))
-          .sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? ''))[0];
+        // Prefer a known matching role, but preserve pre-role warm reuse when no role can be recovered.
+        // A known different role is never borrowed, even for an explicit reuse request.
+        const candidates = rows.filter(x => x.state === 'dormant' && x.area === input.area && (input.reuse === null || x.id === input.reuse))
+          .map(row => ({ row, role: input.role ? (row.role ?? input.legacyRole?.(row) ?? null) : null }))
+          .filter(x => !input.role || x.role === null || x.role === input.role)
+          .sort((a, b) => Number(b.role === input.role && !!input.role) - Number(a.role === input.role && !!input.role)
+            || (b.row.endedAt ?? '').localeCompare(a.row.endedAt ?? ''));
+        const warm = candidates[0]?.row;
         if (input.reuse !== null && !warm) return { rows: orphans.length ? rows : null, out: { ok: false, refused: 'locked', detail: `${input.reuse} is not dormant on this area` } };
-        const base = { state: 'active' as const, goal: input.goal, owner: input.owner, parent: input.parent, holder: input.holder, lane: input.lane ?? null,
+        const base = { state: 'active' as const, goal: input.goal, owner: input.owner, parent: input.parent, holder: input.holder, lane: input.lane ?? null, role: input.role ?? null,
           holderPid: input.holderPid ?? holderPidOf(input.holder), holderHost: here.host, heartbeatAt: nowIso, leaseMs: input.leaseMs ?? null, claimedAt: nowIso, lastTickAt: nowIso,
           endedAt: null, warmUntil: null, stopRequested: null, reason: null, verdict: null, outcome: null, weight: null, steps: 0 };
         if (warm) {
@@ -185,7 +201,7 @@ export function createElanLedger(root: string, now: () => Date, opts: { readonly
         const row = rows.find(x => x.id === id && x.holder === holder && x.state === 'active');
         if (!row) return { rows: null, out: null };
         const t = now();
-        row.endedAt = t.toISOString(); row.reason = reason ?? verdict; row.verdict = verdict; row.holder = null;
+        row.endedAt = t.toISOString(); row.reason = reason ?? verdict; row.verdict = verdict; row.holder = null; row.cleanupPending = false;
         if (warmMin !== null && maxWarm > 0) {
           row.state = 'dormant'; row.warmUntil = new Date(t.getTime() + warmMin * 60_000).toISOString();
           const warmRows = rows.filter(x => x.state === 'dormant').sort((a, b) => (a.endedAt ?? '').localeCompare(b.endedAt ?? ''));

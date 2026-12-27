@@ -9,7 +9,7 @@ import { finisherDesk, finisherCandidates } from '../../../land-graph/finisher-d
 import { queueHeadMoves } from '../../../land-graph/smart-merge/head-move.js';
 import { runSmartMergeGraph } from '../../../land-graph/smart-merge/body.js';
 import { kitKnownPatterns, loadSmartMergeGraphPolicy } from '../../../land-graph/smart-merge/live.js';
-import { pushHeadMoveReceipt, type HeadMoveReceipt } from '../../../land-graph/smart-merge/head-move-receipt.js';
+import { greenFollows, pushHeadMoveReceipt, type HeadMoveReceipt } from '../../../land-graph/smart-merge/head-move-receipt.js';
 import { finishHeadMoveJob } from '../../../cli/land-graph-cli.js';
 import { TrainWorld, kinds } from './train-desk.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -32,11 +32,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ...kitKnownPatterns(), expectedHead: head, pinnedMain: main, pushToPr: false };
       const result = await runSmartMergeGraph(p.number, env, {
         resolvePr: async () => ({ ok: true, pr: p.number, head, branch: 'feature', body: '' }),
-        brain: () => async () => 'author\nmain fix\n', checks: async () => ({ verdict: 'green', detail: 'synthetic check' }),
+        brain: () => async () => 'author\nmain fix\n', checks: async () => ({ verdict: 'unmeasured', detail: 'no-hosts' }),
         exec: () => ({ ok: false, out: 'unexpected generator' }), card: () => {}, lesson: () => {}, now: Date.now,
       }, policy, { root: runRoot });
       assert.equal(result.outcome, 'merged', JSON.stringify(result));
       const receipt = JSON.parse(readFileSync(result.receiptPath!, 'utf8')) as HeadMoveReceipt;
+      assert.equal(receipt.verify.checks, 'unmeasured', 'a server without check servers says so');
+      assert.equal(greenFollows(true, receipt), false, 'the old GREEN does not follow an unmeasured head');
+      assert.equal(greenFollows(true, { verify: { ...receipt.verify, checks: 'green' } }), true); assert.equal(greenFollows(false, { verify: { ...receipt.verify, checks: 'green' } }), false);
       assert.equal(w.remoteHead('feature'), head);
       assert.throws(() => pushHeadMoveReceipt(w.landRun, state, 'origin', { pr: p.number, head, main, branch: 'feature' }, { ...receipt, headBefore: main }));
       assert.throws(() => pushHeadMoveReceipt(w.landRun, state, 'origin', { pr: p.number, head, main, branch: 'feature' }, { ...receipt, resultTree: head }));
@@ -58,6 +61,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         x => x.number === p.number, x => x.number === other.number ? 0 : 1); // not-policy: fixture priority ranks
       const jobs = store.open();
       assert.ok(jobs.length <= max, 'head moves exceed the configured cap'); assert.deepEqual(submitted.slice(0, 2), [p.number, other.number]); // not-policy: compare the first two priorities
+      assert.notEqual(w.landRun(['rev-parse', 'HEAD']).stdout.trim(), main, 'fixture: the shared checkout stands behind main');
+      assert.ok(jobs.every(j => j.params.snapshot === main), 'the solver runs from main, not from the old checkout');
       const load = kinds.desk.admission!.loadPerCore + 1; // not-policy: deliberately hotter than the configured limit
       const dispatched = dispatchOnce(store, kinds, { nowMs: world.now, runnerHost: 'requester', loadPerCore: () => load,
         alive: () => true, kill: () => {}, room: () => Array.from({ length: max + 1 }, (_, i) => ({ host: `check-${i}`, free: 1 })), // not-policy: leave one synthetic server free

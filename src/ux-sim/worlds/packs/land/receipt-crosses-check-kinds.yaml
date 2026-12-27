@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: RECEIPT-CROSSES-CHECK-KINDS
+    module: src/ux-sim/sim-world/land/receipt-crosses-check-kinds.ts
+  - id: RECEIPT-CROSSES-GOES-BACK
+    module: src/ux-sim/sim-world/land/receipt-crosses-check-kinds.ts
+  - id: RECEIPT-CROSSES-LAST-DOOR
+    module: src/ux-sim/sim-world/land/receipt-crosses-check-kinds.ts

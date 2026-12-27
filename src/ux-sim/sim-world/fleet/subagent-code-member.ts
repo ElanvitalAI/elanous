@@ -17,6 +17,8 @@ import { createSubagentCapsuleFleetDriver } from '../../../worker/fleet-subagent
 import { loadChildHarnessContinueSettings } from '../../../worker/child-harness-continue.js';
 import { createChildHarnessFleetDriver, realChildHarnessHost, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import { loadWrapPolicy, WRAP_ENV } from '../../../worker/body-wrap.js';
+import { childResultOf } from '../../../kit/fleet-conductor/index.js';
+import { fleetPrStep } from '../../../kit/fleet-conductor/foreign-pr.js';
 import { noChange } from '../../../kit/fleet-conductor/harvest-outcomes.js';
 import { loadFleetConductorPolicy, nodePlace, runConductorNode, type BatchGoalRow, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
@@ -32,6 +34,7 @@ async function placedWrap(root: string, ids: readonly string[]): Promise<PlacedB
     route: 'goal', why: '', status: 'verified', at: now.toISOString(), attempts: 0, triedHosts: [], goal: 'Make the part in src/part.ts and check it with src/part.test.ts.', isolationTags: ['verb:make'], files: [`docs/${id}.md`] }])) }));
   const sent: PlacedBatch[] = [];
   const ports: Partial<ConductorPorts> = { hosts: () => ['pad'], batchHost: hostname => ({ hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }), typecheckSlot: () => true, githubLogin: () => true, accountPin: () => ({ account: null, why: 'synthetic' }), mail: () => true,
+    cellBodies: () => new Map(ids.map(id => [id, `Cell ${id} body: Make docs/${id}.md. Implement ${id} in src/part.ts`])),
     launch: (_host, _batch, goals, env, kind) => { sent.push({ batch: goals.map(g => g.id), kind, goals, env: WRAP_ENV in env ? { [WRAP_ENV]: env[WRAP_ENV]! } : {} }); return { ok: true, detail: 'synthetic' }; } };
   // Every goal may go to a subagent here, and both fit in one: the body under test is the one the conductor chose.
   const d = { dir, runId: 'wrap', now, ports: ports as ConductorPorts, policy: { ...p, yield: { ...p.yield, explorationShare: 0, subagentShare: 1 } } } as ConductorDeps;
@@ -86,7 +89,8 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
     if (turn === 1 && early) return;
     const file = 'src/part.ts', caught = "catch { return 'could not read'; }";
     writeFileSync(join(dir, 'self-check.json'), JSON.stringify({ ...(kind === 'push-wrap-lines-check' ? { conditions } : {}), run: turn === 2 && early || kind === 'push-wrap-check-never' ? 'sim/FAKE' : 'sim/PART', cuts: [
-      { proves: 'fix', file, was: 'return read(item);', now: "return '';" }, { proves: 'unread', file, was: "'could not read'", now: "''" }, { proves: 'stuck', file, was: caught, now: 'catch (error) { throw error; }' }] }));
+      { proves: 'fix', file, was: 'return read(item);', now: "return '';" }, { proves: 'unread', file, was: "'could not read'", now: "''" }, { proves: 'stuck', file, was: caught, now: 'catch (error) { throw error; }' }],
+      none: { race: 'one caller, and it runs to its end before the next', stale: 'the part keeps nothing between two calls' }, callers: { 'bin/elanous.mjs#got': 'same: the runner prints what the part gives back' } }));
   };
   writeFileSync(join(repo, 'test/part'), 'base\n'); if (kind === 'on-main-wrong-line') writeFileSync(join(repo, 'test/part2'), 'base\n'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'base']); git(repo, ['push', '-q', 'origin', 'HEAD:main']);
   const base = git(repo, ['rev-parse', 'HEAD']).trim();
@@ -124,7 +128,9 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
   let kept = '', placed: PlacedBatch | undefined;
   const bodies: string[] = [];
   if (check) process.env.ONLY_THE_PARENT_HAS_THIS = '1';
-  const code = !/^(?:pr|ship|push)-/.test(kind), saidBefore = process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE;
+  const code = !/^(?:pr|ship|push)-/.test(kind), saidBefore = process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE, modeBefore = process.env.ELANOUS_LLM_MODE;
+  // `--test` makes this «fake», and that puts a brain that only says «OK» in the place of the one below: the body wrote nothing and every scene here was red (12-23).
+  if (modeBefore === 'fake') delete process.env.ELANOUS_LLM_MODE;
   // A sim process keeps every brain but its own out: this one is told what to say. The first place of «wrong-line» is not there, the second is.
   const asked = join(root, 'asked.jsonl'), askedBefore = process.env.ELANOUS_TEST_FAKE_LLM_CAPTURE;
   if (kind.startsWith('on-main')) Object.assign(process.env, { ELANOUS_TEST_FAKE_LLM_CAPTURE: asked, ELANOUS_TEST_FAKE_LLM_RESPONSE: `It is there.\nalready-on-main: test/part${kind === 'on-main' ? '' : '{step}'}:1` });
@@ -188,7 +194,7 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
           writeFileSync(join(repo, 'test/part.ts'), 'const theirs = 2;\n'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'main took the same file']); git(repo, ['push', '-q', 'origin', 'HEAD:main']);
         }
         if (kind === 'push-wrap-brain-limit' && prompts.length === 3) throw new Error('429 usage limit reached for this account');
-        if (!code) process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = check ? 'CHILD_HARNESS_END done the part and its scene' : kind === 'pr-no-change' ? 'CHILD_RESULT member pr=none already true'
+        if (!code) process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = check ? `${kind === 'push-wrap-check' ? `CHILD_RESULT member pr=none head=${'a'.repeat(40)} expect=green evidence=eln sim run sim/PART\n` : ''}CHILD_HARNESS_END done the part and its scene` : kind === 'pr-no-change' ? 'CHILD_RESULT member pr=none already true'
           : empty ? (kind === 'push-wrap-empty-blocked' ? 'CHILD_HARNESS_END blocked decision: «A person decides the name of the part.»' : kind === 'push-wrap-empty-slow' && prompts.length < 3 ? 'CHILD_HARNESS_END blocked the check takes longer than 150 seconds' : 'I read the code.')
           : kind === 'pr-tools-never' || (['pr-tools-out', 'push-wrap-tools-out'].includes(kind) && prompts.length === 1) ? 'Tool budget exhausted before any change.\nCHILD_RESULT member pr=none interim: cause found, but the tool budget ran out'
           : (['pr-early-end', 'pr-tools-out'].includes(kind) && prompts.length === 2) || kind.startsWith('push-bypass-') ? 'Opened https://github.com/sim/repo/pull/77' : kind.startsWith('push-') && (mixed ? turnsIn.get(body.cwd) : prompts.length) === 2 ? 'I wrote part.ts.\nCHILD_HARNESS_END blocked I cannot open a pull request' : 'I read the code.';
@@ -279,24 +285,28 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
       const reply = (envelope.reply ?? '').split('\n')[0]!, copies = git(repo, ['worktree', 'list']).split('\n').filter(l => l.includes('/check-')).length, facts2 = { opened, bodies, copies, prompts, ...facts };
       const reported = bodies[0]?.includes('Self-check: `sim/PART` is green') && bodies[0].includes("- unread: src/part.ts");
       const delivered = opened.length === 1 && git(origin, ['show', `${opened[0]}:src/part.ts`]).includes('could not read') && !copies;
+      // Finished work says so on its pull request and names it; unfinished work does neither.
+      const step = fleetPrStep({ number: 77, state: 'OPEN', isDraft: true, head: base, body: bodies[0] ?? '' }, null), named = childResultOf(envelope.summary ?? '');
+      const finished = 'ready' in step && step.ready && named?.pr === 77 && named.head === git(origin, ['rev-parse', opened[0]!]).trim(), left = 'skip' in step && step.skip === 'unfinished: the body ended blocked' && !named?.pr;
+      Object.assign(facts, { step, named });
       const refused = 'check refused self-check → rejudge open → triage again (self-check) → decide repair self-check → repair ok self-check → ';
-      if (kind === 'push-wrap-check') return { ok: delivered && envelope.state === 'done' && prompts.length === 3 && prompts[0]!.includes('self-check.json') && prompts[1]!.includes('self-check.json is missing')
+      if (kind === 'push-wrap-check') return { ok: delivered && finished && named?.world === 'sim' && envelope.state === 'done' && prompts.length === 3 && prompts[0]!.includes('self-check.json') && prompts[1]!.includes('self-check.json is missing')
         && prompts[2]!.includes('stays green without «fix»') && prompts[2]!.includes('and «stuck»') && reply.includes(`${refused}${refused}check ok (red without each cut) → rejudge ok → commit ok`) && reply.includes('push ok → pr ok'), ...facts2 };
       if (kind === 'push-wrap-lines-check') return { ok: delivered && !!reported && envelope.state === 'done' && prompts.length === 3 && prompts[0]!.includes('D3: the items come back in the reverse order') && prompts[1]!.includes('2 of 3 lines have no proof') && !prompts[1]!.includes('- D1: each item of the list gets its own answer (')
         && prompts[2]!.includes('The condition D3 is now: The items after a bad one') && others.length === 2 && others[1]!.includes('Assertion in src/part.test.ts')
         && /author before \(3 conditions kept, 0 calls.+check refused line-open → rejudge open \(D1 named, D2 open, D3 open\) → triage again \(line-open\) → decide repair line-open → repair ok line-open → check refused condition-wrong → rejudge open \(D1 named, D2 named, D3 open\) → triage criteria \(condition-wrong: D3 .+?\) → decide repair condition-wrong → repair ok condition-wrong → author ok .+→ check ok \(red without each cut\) → rejudge ok \(D1 met, D2 met, D3 met.*?\) .+→ push ok → pr ok/u.test(reply), others, ...facts2 };
-      if (kind === 'push-wrap-check-never') return { ok: delivered && envelope.state === 'failed' && prompts.length === 3 && /check refused self-check → rejudge open → triage again \(.+?\) → decide limit self-check$/u.test(reply) && !!envelope.summary?.includes('the self-check did not pass'), ...facts2 };
+      if (kind === 'push-wrap-check-never') return { ok: delivered && left && envelope.state === 'failed' && prompts.length === 3 && /check refused self-check → rejudge open → triage again \(.+?\) → decide limit self-check$/u.test(reply) && !!envelope.summary?.includes('the self-check did not pass'), ...facts2 };
       // The change that was checked is not the one that would be pushed: it is checked again.
       if (kind === 'push-wrap-moved-check') return { ok: delivered && !!reported && envelope.state === 'done' && prompts.length === 3 && prompts[1]!.includes('TS2322') && prompts[2]!.includes('self-check: ')
         && /check ok .+→ push refused type-error → decide repair type-error → repair ok type-error → check refused self-check → rejudge open → triage again \(self-check\) → decide repair self-check → repair ok self-check → check ok .+→ push ok → pr ok/u.test(reply), ...facts2 };
       // Nothing checked the change: it is kept in a draft and is not called done.
-      if (kind === 'push-wrap-broken-check') return { ok: delivered && !reported && envelope.state === 'failed' && reply.includes('graph broke') && !!envelope.summary?.includes('the self-check could not run'), ...facts2 };
+      if (kind === 'push-wrap-broken-check') return { ok: delivered && left && !reported && envelope.state === 'failed' && reply.includes('graph broke') && !!envelope.summary?.includes('the self-check could not run'), ...facts2 };
       // A graph reads its goal from a file: what the check wants stands there too.
       if (kind === 'push-wrap-child-graph-repair-check') return { ok: delivered && !!reported && envelope.state === 'done' && opened.length === 1 && prompts.length === 2 && !prompts[0]!.includes('--open-pr') && !prompts[1]!.includes('--session')
         && prompts[1]!.includes('Make the part.') && prompts[1]!.includes('self-check') && /repair ok self-check → check ok .+→ pr ok/u.test(envelope.reply ?? ''), ...facts2 };
-      if (kind === 'push-wrap-child-graph-check') return { ok: delivered && !!reported && envelope.state === 'done' && prompts.length === 1 && prompts[0]!.includes('self-check.json, which you write before you end'), ...facts2 };
+      if (kind === 'push-wrap-child-graph-check') return { ok: delivered && finished && !!reported && envelope.state === 'done' && prompts.length === 1 && prompts[0]!.includes('self-check.json, which you write before you end'), ...facts2 };
       // This body never says it is done. Its files and the runs say it.
-      return { ok: delivered && !!reported && envelope.state === 'done' && !prompts.some(p => p.includes('self-check: ')) && /work ok .+→ check ok \(red without each cut\) .+→ push ok → pr ok/u.test(reply), ...facts2 };
+      return { ok: delivered && finished && !!reported && envelope.state === 'done' && !prompts.some(p => p.includes('self-check: ')) && /work ok .+→ check ok \(red without each cut\) .+→ push ok → pr ok/u.test(reply), ...facts2 };
     }
     if (empty) {
       const reply = envelope.reply ?? '', pushed = [...branches, git(origin, ['branch', '--format=%(refname:short)']).trim()], facts2 = { pushed, prompts, opened, ...facts };
@@ -358,7 +368,7 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
     if (kind === 'child-early-end') return { ok: envelope.state === 'done' && told && prompts.length === 2 && prompts[1]!.includes('the delivery is not complete') && prompts[1]!.includes('--session S1') && envelope.code?.branch === 'member', told, second: prompts[1], ...facts };
     if (kind === 'early-end') return { ok: envelope.state === 'done' && told && prompts.length === 2 && prompts[1]!.includes('not delivered yet') && envelope.code?.branch === 'member' && !envelope.left.length, told, ...facts };
     return { ok: envelope.state === 'failed' && prompts.length > 1 && prompts.length <= cap + 2 && !!envelope.summary?.includes("the body's last line"), told, cap, ...facts };
-  } finally { delete process.env.ONLY_THE_PARENT_HAS_THIS; if (askedBefore === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_CAPTURE; else process.env.ELANOUS_TEST_FAKE_LLM_CAPTURE = askedBefore; if (saidBefore === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE; else process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = saidBefore; store.close(); setTestStateRoot(previous ?? null); }
+  } finally { delete process.env.ONLY_THE_PARENT_HAS_THIS; if (modeBefore !== undefined) process.env.ELANOUS_LLM_MODE = modeBefore; if (askedBefore === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_CAPTURE; else process.env.ELANOUS_TEST_FAKE_LLM_CAPTURE = askedBefore; if (saidBefore === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE; else process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = saidBefore; store.close(); setTestStateRoot(previous ?? null); }
 }
 /** Cut in the middle. The rest of the list stands in the sibling kinds: a refused push, the same cause twice, no result, a false and a true «blocked». */
 const CUT: readonly string[] = ['push-wrap-broken', 'push-wrap-broken-file', 'push-wrap-tools-out', 'push-wrap-conflict', 'push-wrap-brain-limit', 'push-wrap-child-dies'];

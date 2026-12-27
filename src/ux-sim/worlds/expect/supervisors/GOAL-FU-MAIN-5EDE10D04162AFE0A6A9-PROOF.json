@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5EDE10D04162AFE0A6A9-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The WSL test typechecks, runs, and removing its readProduct fixture reproduces the missing readProduct error."
+    }
+  }
+}

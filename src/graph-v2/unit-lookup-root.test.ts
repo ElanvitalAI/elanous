@@ -117,18 +117,19 @@ describe('GRAPH-V2-UNIT-LOOKUP-ROOT', () => {
   test('today’s verdicts: every scene whose source is unchanged since the baseline lowers exactly as origin/main did from the repository root', () => {
     // unit-lookup-root.baseline.json = origin/main lower.ts (cwd-based lookup) run from the repository root, 12-12, over
     // these same scenes — the verdict this change must keep. A scene whose source file changed since is not compared.
-    const baseline = JSON.parse(readFileSync(join(import.meta.dir, 'unit-lookup-root.baseline.json'), 'utf8')) as {
-      scenes: Record<string, { sourceSha: string; errors: string[]; hash: string | null }>;
-    };
+    // `afterTheMove`: the same reading of our graph files as they stand since their move to the Weave (12-25).
+    type Verdicts = Record<string, { sourceSha: string; errors: string[]; hash: string | null }>;
+    const baseline = JSON.parse(readFileSync(join(import.meta.dir, 'unit-lookup-root.baseline.json'), 'utf8')) as { scenes: Verdicts; afterTheMove: { scenes: Verdicts } };
+    const known = (scene: { label: string; sourceSha: string }) => [baseline.scenes[scene.label], baseline.afterTheMove.scenes[scene.label]].find((row) => row?.sourceSha === scene.sourceSha);
     const empty = mkdtempSync(join(tmpdir(), 'unit-lookup-baseline-'));
     dirs.push(empty);
     process.chdir(empty);
-    const list = scenes().filter((scene) => baseline.scenes[scene.label]?.sourceSha === scene.sourceSha);
-    expect(list.length).toBeGreaterThan(Object.keys(baseline.scenes).length / 2); // most of the repository is unchanged
+    const all = scenes(), list = all.filter(known);
+    expect(list.length).toBeGreaterThan(all.length / 2); // most of the repository is unchanged
     const now = verdicts(list).byLabel;
-    const differing = list.filter((scene) => JSON.stringify(now[scene.label]) !== JSON.stringify({ errors: baseline.scenes[scene.label]!.errors, hash: baseline.scenes[scene.label]!.hash }));
+    const differing = list.filter((scene) => JSON.stringify(now[scene.label]) !== JSON.stringify({ errors: known(scene)!.errors, hash: known(scene)!.hash }));
     expect(differing.map((scene) => scene.label)).toEqual([]);
-    console.info(`[GRAPH-V2-UNIT-LOOKUP-ROOT] baseline compared=${list.length}/${Object.keys(baseline.scenes).length} same=${list.length - differing.length}`);
+    console.info(`[GRAPH-V2-UNIT-LOOKUP-ROOT] baseline compared=${list.length}/${all.length} same=${list.length - differing.length}`);
   }, 300_000); // 출처: #45408 — one pass over the baseline scenes ≈ 25s on the remote gate host (12-12)
 
   test('a unit that lives under plugins/ is found from any cwd (budget inferred · its exit map checked)', () => {

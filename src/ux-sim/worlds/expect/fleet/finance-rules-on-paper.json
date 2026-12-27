@@ -4,7 +4,7 @@
     "fleet/FINANCE-RULES-ON-PAPER": {
       "expect": "green",
       "greenSince": "2026-12-24",
-      "reason": "Installed paper weave records one decision per event and replays it; malformed VTS orders are refused. Daily and loss stops remain unimplemented."
+      "reason": "Installed paper weave records one decision per event, replays it, and enforces daily/loss stops until reopened; malformed VTS orders are refused."
     }
   }
 }

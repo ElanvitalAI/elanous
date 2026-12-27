@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HANDS-OFF-RULING-BY-A-SECOND-BRAIN
+    module: src/ux-sim/sim-world/fleet/hands-off-ruling-by-a-second-brain.ts

@@ -110,6 +110,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { pr, dir, h12, H2, headFile, routeFile, base, writeHeadFail, writeRouteFail, sameHeadAssessment, save, admission, single, intake, landCalls, index, read, json, hold };
     };
 
+    {
+      const x = world();
+      const unknown = { ...x.base('2026-12-15T18:44:00Z'), verdict: 'fail', findingsUnparsed: true, mustFix: [], securityFindings: [] };
+      writeFileSync(x.headFile, `${JSON.stringify(unknown)}\n`);
+      writeFileSync(x.routeFile, `${JSON.stringify(unknown)}\n`);
+      const beforeHead = x.read(x.headFile); const beforeRoute = x.read(x.routeFile);
+      const warn = { ...x.base('2026-12-15T18:47:00Z'), verdict: 'warn', mustFix: [], findings: [], securityFindings: [] };
+      const saved = await x.save(warn);
+      const kept = routeCopyKeepsFail(x.routeFile, String(x.pr.number), x.pr.head, warn);
+      const ok = saved.scope === 'same-head-rereview' && x.read(x.headFile) === beforeHead && x.read(x.routeFile) === beforeRoute && !!kept;
+      check('C1 unknown-count FAIL survives full warning in head and route', `${saved.scope} · ${!!kept} · ${x.read(x.headFile) === beforeHead} · ${x.read(x.routeFile) === beforeRoute}`, 'same-head-rereview · true · true · true', ok);
+      const brokenHead = { slice: () => { throw new Error('judgement unavailable'); } } as unknown as string;
+      const fallback = routeCopyKeepsFail(x.routeFile, String(x.pr.number), brokenHead, { reviewed: true, verdict: 'fail', findings: [] });
+      check('C1 unavailable judgment preserves route FAIL against empty-core FAIL', String(!!fallback && x.read(x.routeFile) === beforeRoute), 'true', !!fallback && x.read(x.routeFile) === beforeRoute);
+    }
     // U1 ⊕ C1 · the #46780 mutation: head file FAIL ⊕ route FAIL (M3 open) → a same-head full assessment that says FIXED — bare (03:47) or
     //      with a made-up evidence line (#46793 r1) → beside · both files unchanged · router copy kept · held
     for (const [tag, line] of [['bare «FIXED»', 'DELTA-FINDING 1: FIXED'],

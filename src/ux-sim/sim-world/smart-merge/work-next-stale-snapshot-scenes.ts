@@ -175,4 +175,11 @@ export const workNextStaleSnapshotCliJsonScene: SimWorldScenario = {
 export const workNextStaleSnapshotScenes: readonly SimWorldScenario[] = [
   workNextStaleSnapshot90sScene, workNextStaleSnapshot30mScene, workNextStaleSnapshotEmptyReasonScene, workNextStaleSnapshotSkippedScene,
   workNextStaleSnapshotLateWriteScene, workNextStaleSnapshotRepairOffScene, workNextStaleSnapshotCliJsonScene,
-];
+].map((scene) => ({
+  ...scene,
+  async run(ctx) {
+    const outcome = await scene.run(ctx);
+    ctx.recorder.event('smart-merge:work-next-stale-snapshot', { scenario: scene.id, outcome });
+    return outcome;
+  },
+}));

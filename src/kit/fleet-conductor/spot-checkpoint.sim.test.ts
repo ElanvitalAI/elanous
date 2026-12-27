@@ -1,5 +1,6 @@
 // SPOT-WORK-CHECKPOINT-TO-HQ — the scene (src/ux-sim/sim-world/fleet/spot-work-checkpoint.ts) over the REAL capsule snapshot, HQ pull ⊕
 // resume and conductor nodes against real git repos · pack/expect registration · the pure rules. Literal expectations.
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -33,7 +34,7 @@ test('pack yaml ⊕ expect fragment ⊕ trigger ⊕ recipe name the scene and th
   expect([pack.world, pack.scenarios.map(r => r.id)]).toEqual(['fleet', ['SPOT-WORK-CHECKPOINT-TO-HQ']]);
   const exp = JSON.parse(readFileSync('src/ux-sim/worlds/expect/fleet/spot-work-checkpoint.json', 'utf8')) as { entries: Record<string, { expect: string }> };
   expect(Object.entries(exp.entries).map(([k, v]) => `${k}=${v.expect}`)).toEqual(['fleet/SPOT-WORK-CHECKPOINT-TO-HQ=green']);
-  const trig = parse(readFileSync('graphs/triggers/spot-checkpoint.yaml', 'utf8')) as { loop: { owner: string; trigger: { cron: string } }; nodes: { recipe?: string }[] };
+  const trig = readGraphFile('graphs/triggers/spot-checkpoint.yaml') as { loop: { owner: string; trigger: { cron: string } }; nodes: { recipe?: string }[] };
   expect([trig.loop.owner, trig.loop.trigger.cron, trig.nodes[0]!.recipe]).toEqual(['GUARDIAN', '* * * * *', 'cmd:fleet-conductor-checkpoint']);
   const recipes = parse(readFileSync('graphs/triggers/recipes.yaml', 'utf8')) as Record<string, { command: string }>;
   expect(recipes['fleet-conductor-checkpoint']!.command).toContain('graph-nodes.ts checkpoint');
@@ -285,4 +286,17 @@ test('CHECKPOINT-PULL-STUCK-TOLD: the minute pull sends GUARDIAN one letter for 
   expect([row(53)!.stuck, letters.length]).toEqual([undefined, 2]);   // the cloud takes the server back: the page is quiet, its goals move
   back = false; up = true; nodePull(deps(56));
   expect(row(56)).toEqual({ pulledAt: deps(56).now.toISOString(), ok: true, refs: 0 });
+});
+
+test('a checkpoint note never follows a different commit or survives a missing note', () => {
+  const hq = shipped().hq, s = emptyCheckpointState();
+  const ledger = { batches: { b: { host: 'spot-a', state: 'placed', ship: true, goals: ['G1'] } }, goals: { G1: { status: 'placed', host: 'spot-a' } } };
+  let refs: { goal: string; head: string; base: null; reason: null; note?: { v: 1; goal: string; plan: string } }[] = [];
+  const pull = (minute: number) => checkpointPass({ ledger, state: s, policy: hq, now: new Date(Date.UTC(2026, 11, 24, 0, minute)), ports: { goingAway: () => true, fetchCheckpoints: () => ({ ok: true, refs }) } });
+  refs = [{ goal: 'G1', head: '1'.repeat(40), base: null, reason: null, note: { v: 1, goal: 'G1', plan: 'old' } }]; pull(0);
+  refs = [{ goal: 'G1', head: '2'.repeat(40), base: null, reason: null }]; pull(1);
+  expect(s.goals.G1?.note).toBeUndefined();
+  refs = [{ goal: 'G1', head: '2'.repeat(40), base: null, reason: null, note: { v: 1, goal: 'G1', plan: 'new' } }]; pull(2);
+  refs = [{ goal: 'G1', head: '2'.repeat(40), base: null, reason: null }]; pull(3);
+  expect(s.goals.G1?.note).toBeUndefined();
 });

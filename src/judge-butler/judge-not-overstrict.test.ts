@@ -2,9 +2,9 @@
 // contradicts, cited) and loses the rest (refuse on doubt). 대표 OPS-RULES §판정·증거 (11-22) «같은 head 영수 + focused exit 0 충분 ·
 // 미재현 추론 = FU» ⊕ §33·§35 (11-21). Literal expectations (rule 11) · the LLM is the only fake.
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { classifyBoardRequirements, judgeLlmRoute, readJudgeLlmPolicy } from '../kit/requirement-judge/index.js';
 import { assessCriterionForSign, citedMustGap, loadJudgingSignPolicy } from '../kit/requirement-judge/sign-decision.js';
 import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/judge-criterion.js';
@@ -109,6 +109,7 @@ describe('sim world — supervisors/JB-CRIT-* (5 seeds · legacy + graph)', () =
 // JUDGE-SIM-RECEIPT (대표 11-28 15:2x «시뮬레이션 및 우주 합성 이벤트도 초록의 조건으로»)
 describe('sim / synthetic-event receipts — the kit (judging.yaml sim_evidence)', () => {
   const H = 'ab'.repeat(20);
+  const sourceAt = (_head: string, path: string) => readFileSync(resolve(import.meta.dir, '../..', path), 'utf8');
   const rec = (scenario: string, engine: 'legacy' | 'graph', seed: number, verdict = 'pass') => ({ world: 'supervisors', scenario, engine, seed, expected: 'green', actual: 'pass', verdict, diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 });
   const all = (scenario: string) => [1, 2, 3, 4, 5].map(seed => ({ runId: `40700-${H.slice(0, 12)}-s${seed}`, summary: { scenarios: [rec(scenario, 'legacy', seed), rec(scenario, 'graph', seed)] } })) as never;
   const index = new Map([['JB-CRIT-EMPTY', 'supervisors'], ['JB-DECLARED', 'supervisors']]);
@@ -134,27 +135,27 @@ describe('sim / synthetic-event receipts — the kit (judging.yaml sim_evidence)
   });
   const prs = [{ pr: 40700, head: H, scenes: [] }];
   test('named scene: met · regression · missing · request line', () => {
-    expect(assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: all('JB-CRIT-EMPTY'), index }))
+    expect(assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: all('JB-CRIT-EMPTY'), index, sourceAt }))
       .toEqual({ need: 'met', note: 'sim JB-CRIT-EMPTY 시드 5·graph+legacy·regression 0', rows: [{ id: 'SIM-JB-CRIT-EMPTY', text: JSON.stringify({ scene: 'JB-CRIT-EMPTY', world: 'supervisors', seeds: [1, 2, 3, 4, 5], engines: ['graph', 'legacy'], regression: 0,
         runs: [1, 2, 3, 4, 5].map(s => `40700-${H.slice(0, 12)}-s${s}`) }) }] });
-    expect(assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: all('JB-DECLARED'), index })).toEqual({ need: 'missing',
+    expect(assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: all('JB-DECLARED'), index, sourceAt })).toEqual({ need: 'missing',
       why: '시뮬 영수 미충족 — 장면 JB-CRIT-EMPTY 영수 없음(같은 PR head 의 sim world summary)', request: `eln --test sim world run supervisors --seed 1..5 --engine both --only JB-CRIT-EMPTY --run-id 40700-${H.slice(0, 12)}-s1..5-JB-CRIT-EMPTY`,
       runs: { pr: 40700, head: H, scenes: [{ world: 'supervisors', scene: 'JB-CRIT-EMPTY' }] } });
   });
   test('marker criterion without scene: E4 line or not green · plain criterion: none', () => {
-    expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: null, prs }, { summaries: [], index })).toEqual({ need: 'missing',
+    expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: null, prs }, { summaries: [], index, sourceAt })).toEqual({ need: 'missing',
       why: '완료조건이 시뮬/합성 사건 꼴(«합성 이벤트») — 같은 칸 E4 실행 영수 또는 장면 id 를 적은 sim world 영수 없음 · PR diff 에 등록 장면 없음 · 같은 head 영수 focused 에 PR 의 시뮬 시험 파일 없음', request: 'eln release checklist evidence run C' });
-    expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: 'E4 test 층 — runId r9 · 칸 C · rc 0', prs }, { summaries: [], index }))
+    expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: 'E4 test 층 — runId r9 · 칸 C · rc 0', prs }, { summaries: [], index, sourceAt }))
       .toEqual({ need: 'met', note: 'E4 합성 사건 영수 (r9 rc 0)', rows: [{ id: 'E4-RUN', text: 'E4 test 층 — runId r9 · 칸 C · rc 0' }] });
-    expect(assessSimEvidence({ cellId: 'C', criterion: 'lint rejects unknown keys', e4Line: null, prs }, { summaries: all('JB-CRIT-EMPTY'), index })).toEqual({ need: 'none' });
+    expect(assessSimEvidence({ cellId: 'C', criterion: 'lint rejects unknown keys', e4Line: null, prs }, { summaries: all('JB-CRIT-EMPTY'), index, sourceAt })).toEqual({ need: 'none' });
   });
   test('JUDGE-SCENE-FROM-PR-DIFF: marker criterion without scene takes the PR diff scenes · never for a plain criterion · cap', () => {
     const diffPrs = [{ pr: 40700, head: H, scenes: [], diffScenes: ['JB-CRIT-EMPTY'] }];
-    expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: null, prs: diffPrs }, { summaries: all('JB-CRIT-EMPTY'), index }))
+    expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: null, prs: diffPrs }, { summaries: all('JB-CRIT-EMPTY'), index, sourceAt }))
       .toMatchObject({ need: 'met', note: 'sim (PR diff 의 장면) JB-CRIT-EMPTY 시드 5·graph+legacy·regression 0' });
-    expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: null, prs: diffPrs }, { summaries: [], index }))
+    expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: null, prs: diffPrs }, { summaries: [], index, sourceAt }))
       .toMatchObject({ need: 'missing', why: '시뮬 영수 미충족 (PR diff 의 장면) — 장면 JB-CRIT-EMPTY 영수 없음(같은 PR head 의 sim world summary)', runs: { pr: 40700, head: H, scenes: [{ world: 'supervisors', scene: 'JB-CRIT-EMPTY' }] } });
-    expect(assessSimEvidence({ cellId: 'C', criterion: 'lint rejects unknown keys', e4Line: null, prs: diffPrs }, { summaries: [], index })).toEqual({ need: 'none' });
+    expect(assessSimEvidence({ cellId: 'C', criterion: 'lint rejects unknown keys', e4Line: null, prs: diffPrs }, { summaries: [], index, sourceAt })).toEqual({ need: 'none' });
     const seven = ['JB-CRIT-EMPTY', 'JB-DECLARED', 'JB-SIM-GREEN', 'JB-SIM-E4', 'JB-SIM-REGRESSION', 'JB-UMBRELLA', 'JB-MISLABEL'];
     const many = [{ pr: 40700, head: H, scenes: [], diffScenes: seven }];
     expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: null, prs: many }, { summaries: [], index: new Map(seven.map(id => [id, 'supervisors'])) })).toEqual({ need: 'missing',
@@ -168,10 +169,10 @@ describe('sim / synthetic-event receipts — the kit (judging.yaml sim_evidence)
     expect(simTestsInReceipt(files, focused, null, 0)).toEqual(['src/ux-sim/a-sim.test.ts', 'src/x/b.sim.test.ts']);
     expect(simTestsInReceipt(files, undefined, { pass: 9, fail: 0 }, 0)).toEqual([]);
     const prs1 = [{ pr: 40700, head: H, scenes: [], simTests: ['src/ux-sim/a-sim.test.ts'] }];
-    expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: null, prs: prs1 }, { summaries: [], index }))
+    expect(assessSimEvidence({ cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: null, prs: prs1 }, { summaries: [], index, sourceAt }))
       .toEqual({ need: 'met', note: 'sim 시험 파일(같은 head 영수 focused 통과) #40700 src/ux-sim/a-sim.test.ts',
         rows: [{ id: 'SIM-TEST-40700', text: JSON.stringify({ pr: 40700, head: H.slice(0, 12), files: ['src/ux-sim/a-sim.test.ts'], ran: 'same-head receipt focused · pass' }) }] });
-    expect(assessSimEvidence({ cellId: 'C', criterion: 'lint rejects unknown keys', e4Line: null, prs: prs1 }, { summaries: [], index })).toEqual({ need: 'none' });
+    expect(assessSimEvidence({ cellId: 'C', criterion: 'lint rejects unknown keys', e4Line: null, prs: prs1 }, { summaries: [], index, sourceAt })).toEqual({ need: 'none' });
   });
   test('diffScenesOf: only +/- lines of files under scene_paths', () => {
     const own = 'diff --git a/src/ux-sim/worlds/expect/supervisors.json b/src/ux-sim/worlds/expect/supervisors.json\n+    "supervisors/JB-CRIT-EMPTY": {\n'

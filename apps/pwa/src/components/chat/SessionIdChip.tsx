@@ -20,6 +20,7 @@ import { Copy, Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { copyToClipboard, shortSessionId } from './session-id-utils';
 import { debugLog } from '@/lib/debug';
+import { useWords } from '@/lib/screen-words';
 
 const COPY_FEEDBACK_MS = 1200;
 
@@ -81,11 +82,12 @@ export function SessionIdChip({
     void performCopy();
   };
 
+  const t = useWords();
   const idShort = shortSessionId(sessionId);
   const disabled = !sessionId;
   const tooltip = sessionId
-    ? `대화 ID 전체 (${sessionId.length}자): ${sessionId}\n· 누르면 자동으로 복사됩니다 — 앞 8자만 표시합니다 (… 표시는 생략됨)\n· 새 대화를 시작하면 다른 ID가 발급됩니다`
-    : '대화가 선택되지 않았습니다';
+    ? t('Conversation ID ({count} characters): {id}\n· Press to copy it. Only the first 8 characters are shown.\n· A new conversation gets another ID.', { count: sessionId.length, id: sessionId })
+    : t('No conversation is chosen');
 
   return (
     <span
@@ -95,7 +97,7 @@ export function SessionIdChip({
       onClick={disabled ? undefined : onClick}
       onKeyDown={disabled ? undefined : onKeyDown}
       title={tooltip}
-      aria-label={sessionId ? `대화 ID ${sessionId} 복사` : '대화가 선택되지 않았습니다'}
+      aria-label={sessionId ? t('Copy conversation ID {id}', { id: sessionId }) : t('No conversation is chosen')}
       data-elanous-session-id={sessionId ?? ''}
       data-elanous-action="session-id-copy"
       className={cn(

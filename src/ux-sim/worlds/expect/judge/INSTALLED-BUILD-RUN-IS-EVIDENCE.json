@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/INSTALLED-BUILD-RUN-IS-EVIDENCE": {
+      "expect": "green",
+      "greenSince": "INSTALLED-BUILD-RUN-IS-EVIDENCE",
+      "reason": "A sealed installed-build run names its build and two seeds, survives unrelated main movement, refuses stale or changed evidence, and leaves the operating state unchanged."
+    }
+  }
+}

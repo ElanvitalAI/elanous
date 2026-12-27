@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { policiesDir } from '../kit/ops-values/reader.js';
 import type { OutputCardStatus } from './output-card-types.js';
+import { openOfficeRun, type OfficeTarget } from '../office/stop-all.js';
 
 export const OFFICE_FANOUT_JOB = 'office-fanout' as const;
 export interface OfficePC { id: string; tags: readonly string[] }
@@ -39,6 +40,9 @@ export function officePolicy(): Required<OfficePolicy> {
  * Remote act must retain the per-command Skydive supervisor and stop latch.
  */
 export interface OfficeHost {
+  readonly owner: string;
+  /** Transport-backed stop and reconnect operations, one per selected PC. */
+  target(pc: OfficePC): OfficeTarget;
   ledger(signal?: AbortSignal): Promise<readonly OfficePC[]>;
   plan(task: string, signal?: AbortSignal): Promise<readonly OfficeStep[]>;
   subCaptain(pc: OfficePC, step: OfficeStep, options: { throttleLimit: number; signal: AbortSignal }): Promise<OfficeResult>;
@@ -108,7 +112,8 @@ export async function runOfficeJob(job: OfficeJob, host: OfficeHost, signal = ne
   // Snapshot caller input and ledger before any side effects.
   const tags = [...new Set(job.targetTags)];
   const task = job.task;
-  const stopped = () => signal.aborted || host.stopped();
+  let officeStopped = false;
+  const stopped = () => officeStopped || signal.aborted || host.stopped();
   const read = deadline(policy, signal, stopped);
   let ledger: readonly OfficePC[];
   try { ledger = structuredClone(await read.wait(() => host.ledger(read.signal))); }
@@ -140,6 +145,16 @@ export async function runOfficeJob(job: OfficeJob, host: OfficeHost, signal = ne
   const firstScreen = plan.findIndex(s => s.layer === 'screen');
   if (plan[0]!.layer === 'screen' || (firstScreen >= 0 && plan.slice(firstScreen).some(s => s.layer !== 'screen')))
     throw Error('Office plans require API steps first');
+  const officeTargets = targets.map(pc => host.target(pc));
+  if (officeTargets.some((target, index) => target.handle !== targets[index]!.id)) throw Error('Office target identity mismatch');
+  const officeRun = openOfficeRun(host.owner, officeTargets);
+  const runAbort = new AbortController();
+  const abortRun = () => { officeStopped = true; runAbort.abort('Office job stopped'); };
+  officeRun.bind(targets[0]!.id)(bound => bound.addEventListener('abort', abortRun, { once: true }));
+  const abortParent = () => runAbort.abort(signal.reason);
+  signal.addEventListener('abort', abortParent, { once: true });
+  if (signal.aborted) abortParent();
+  try {
   const rows: { pc: string; result: OfficeResult; screenshots: string[]; retrySafe: boolean }[] = new Array(targets.length);
   let next = 0;
   async function execute(index: number) {
@@ -147,7 +162,12 @@ export async function runOfficeJob(job: OfficeJob, host: OfficeHost, signal = ne
       const screenshots: string[] = [];
       let result: OfficeResult = { status: 'done', reason: 'Completed' };
       let retrySafe = true;
-      const pcDeadline = deadline(policy, signal, stopped);
+      const pcDeadline = deadline(policy, runAbort.signal, stopped);
+      const dispatch = <T>(work: () => Promise<T>): Promise<T> => {
+        let promise: Promise<T> | undefined;
+        if (!officeRun.bind(pc.id)(() => { promise = work(); })) throw Error('Office job stopped');
+        return promise!;
+      };
       try {
         for (const step of plan) {
           if (stopped()) { result = { status: 'needs-human', reason: 'Office job stopped' }; break; }
@@ -159,12 +179,12 @@ export async function runOfficeJob(job: OfficeJob, host: OfficeHost, signal = ne
                 ? 'UAC or secure desktop requires a person' : 'Screen action stopped' };
               break;
             }
-            result = await pcDeadline.wait(() => host.remoteAct(pc, step, pcDeadline.signal));
+            result = await pcDeadline.wait(() => dispatch(() => host.remoteAct(pc, step, pcDeadline.signal)));
           } else {
             retrySafe &&= step.readOnly === true;
-            result = await pcDeadline.wait(() => host.subCaptain(pc, step, {
+            result = await pcDeadline.wait(() => dispatch(() => host.subCaptain(pc, step, {
               throttleLimit: policy.throttleLimit, signal: pcDeadline.signal,
-            }));
+            })));
           }
           if (!result || !['done', 'failed', 'needs-human'].includes(result.status) || typeof result.reason !== 'string')
             throw Error('Invalid adapter result');
@@ -245,4 +265,8 @@ export async function runOfficeJob(job: OfficeJob, host: OfficeHost, signal = ne
       (failures.length ? ` Attention: ${failures.map(r => `${r.pc}: ${r.reason}`).join('; ')}.` : ''),
   });
   return receipt;
+  } finally {
+    signal.removeEventListener('abort', abortParent);
+    officeRun.close();
+  }
 }

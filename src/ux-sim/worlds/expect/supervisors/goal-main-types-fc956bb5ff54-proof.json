@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-FC956BB5FF54-PROOF": {
+      "expect": "green",
+      "reason": "Main has none of the FC956BB5FF54 type errors in app-build-plugin.test.ts, self-review-cli.ts, recipe-cli.ts, and contract-review.ts.",
+      "greenSince": "MAIN-TYPES-FC956BB5FF54"
+    }
+  }
+}

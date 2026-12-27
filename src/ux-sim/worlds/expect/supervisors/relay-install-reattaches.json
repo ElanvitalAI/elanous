@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51305-PROOF": {
+      "expect": "green",
+      "reason": "A failed bootstrap only restores the previous plist after launchd confirms the replacement is absent.",
+      "greenSince": "2026-12-26"
+    },
+    "supervisors/RELAY-INSTALL-REATTACHES": {
+      "expect": "green",
+      "reason": "A failed bootstrap preserves the serving generation and handles uncertain replacement state safely.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

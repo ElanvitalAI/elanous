@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: PROMISE-KEPT-CHECK-FOLDER-GOES-WHEN-DONE
+    module: src/ux-sim/sim-world/land/promise-kept-check-folder-goes-when-done.ts

@@ -1,5 +1,6 @@
 // The receipt cards lack ordered land events. Keep one active ledger's history and
 // PR lookups in process. Rotation, truncation or a changed fingerprint rebuilds it.
+import { statSync } from 'node:fs';
 import { readJsonlTail, type JsonlTailState } from '../kit/incremental-tail/index.js';
 import type { LedgerRow } from './land-graph.js';
 
@@ -15,7 +16,7 @@ function emptyIndex() {
 }
 
 type Index = ReturnType<typeof emptyIndex>;
-let cached: { path: string; state: JsonlTailState<LedgerRow>; index: Index } | undefined;
+let cached: { path: string; state: JsonlTailState<LedgerRow>; index: Index; ctimeNs?: bigint } | undefined;
 
 function add(index: Index, row: LedgerRow) {
   if (row.synthetic) { index.synthetic.push(row); return; }
@@ -26,11 +27,15 @@ function add(index: Index, row: LedgerRow) {
 }
 
 export function indexLandLedger(path: string) {
+  const st = statSync(path, { bigint: true, throwIfNoEntry: false });
   const prior = cached?.path === path ? cached : undefined;
-  const tail = readJsonlTail(path, prior?.state, { decode });
-  const index = prior && tail.kind !== 'full' && tail.state ? prior.index : emptyIndex();
+  // A same-size in-place rewrite can leave both 64B head and tail fingerprints unchanged.
+  const sameSizeEdit = !!prior && !!st && st.size === BigInt(prior.state.offset + prior.state.partial.length) && st.ctimeNs !== prior.ctimeNs;
+  // Landings are written all the time. A row written during this read is read next time; refusing it ended 15 judge rounds on 12-26.
+  const tail = readJsonlTail(path, sameSizeEdit ? null : prior?.state, { decode, acceptGrowth: true });
+  const index = prior && !sameSizeEdit && tail.kind !== 'full' && tail.state ? prior.index : emptyIndex();
   for (let i = tail.rows.length - tail.added; i < tail.rows.length; i++) add(index, tail.rows[i]!);
-  cached = tail.state ? { path, state: tail.state, index } : undefined;
+  cached = tail.state ? { path, state: tail.state, index, ctimeNs: st?.ctimeNs } : undefined;
 
   // Match split('\n') even for valid JSON without a newline. Never commit
   // that fragment to the index until the next append completes the line.

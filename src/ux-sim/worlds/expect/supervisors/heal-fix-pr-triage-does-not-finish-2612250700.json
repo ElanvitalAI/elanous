@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-PR-TRIAGE-DOES-NOT-FINISH-2612250700": {
+      "expect": "green",
+      "reason": "HEAL-FIX-PR-TRIAGE-DOES-NOT-FINISH-2612250700: replay of PR triage stall isolates failing PRs, hosts, and timed-out jobs while preserving diagnostic signals and continuing the rest of the release line. Synthetic volume replay: 413 open PRs and 1,187 waiting heads advance over repeated runs while a bounded repair fails.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

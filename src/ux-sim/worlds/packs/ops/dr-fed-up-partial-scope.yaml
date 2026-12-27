@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DR-FED-UP-PARTIAL-SCOPE
+    module: src/ux-sim/sim-world/ops/dr-fed-up-partial-scope.ts

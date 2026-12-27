@@ -9,6 +9,7 @@ import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import { quotingReader } from './SCENE-READ-WHERE-IT-STANDS.js';
+import { sceneCheckLines } from '../../../kit/requirement-judge/scene-check-line.js';
 import type { SimWorldScenario } from '../types.js';
 
 const ID = 'CELL-REVIEW-READ-BY-JUDGE';
@@ -28,7 +29,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{ id: ID, title: 'The judg
   const landings = [101, 102, 103].map(pr => { writeFileSync(join(repo, `code-${pr}.txt`), `reviewed ${pr}\n`); run('add', '.'); run('commit', '-qm', `landing (#${pr})`); return { pr, landing: run('rev-parse', 'HEAD') }; });
   const main = run('rev-parse', 'HEAD');
   const original: CellReviewRecord = { cell: ID, mainCommit: main, landings, rowsHash: rowsHash(contract), codeHash: measureCellCode(repo, main, landings).hash,
-    reviewer: 'independent', reviewed: true, verdict: 'pass', oldFindings: [], newCoreFindings: [] };
+    reviewer: 'independent', reviewed: true, verdict: 'pass', oldFindings: [], newCoreFindings: [], rowAnswers: ['C1', 'E1', 'U1'].map(id => ({ id, status: 'kept' as const, file: 'code-101.txt', line: 1 })) };
   const failures: string[] = [];
   const assert = (part: string, label: string, expected: unknown, actual: unknown) => { if (JSON.stringify(actual) !== JSON.stringify(expected)) failures.push(`${part}: ${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(actual)}`); };
   const judge = async (name: string, record: CellReviewRecord, opts: { changedRows?: boolean; security?: boolean; securityReviewed?: boolean; sensitiveTitle?: string; oldClear?: boolean } = {}) => {
@@ -42,7 +43,13 @@ export const simWorldScenarios: SimWorldScenario[] = [{ id: ID, title: 'The judg
       receipt: { head: landing, dir: root, focusedFiles: 1, focused: { pass: 1, fail: 0 }, focusedExit: 0, focusedList: [file], grade: 'L2' } } as PrFacts]));
     const ports = { memory: fileMemory(join(state, name)), merged: new Set(facts.keys()), freshFacts: () => facts, readCell: () => cell,
       sign: (_id: string, evidence: string, _expected: unknown, _attribution: unknown, commit: (write: () => void) => void) => { commit(() => { cell = { ...cell, status: 'green', evidence, updatedBy: 'JUDGE-BUTLER' }; }); }, expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
-      simSourceAt: (_head: string, path: string) => { try { return readFileSync(join(process.cwd(), path), 'utf8'); } catch { return null; } }, simSummaries: () => summaries, doorHoldMs: 0, judgeCriterion: quotingReader,
+      simSourceAt: (_head: string, path: string) => { try { return readFileSync(join(process.cwd(), path), 'utf8'); } catch { return null; } }, simSummaries: () => summaries, doorHoldMs: 0,
+      judgeCriterion: async (input: Parameters<typeof quotingReader>[0]) => {
+        const said = await quotingReader(input);
+        if (!said.trusted) return said;
+        const line = [...sceneCheckLines(input.evidence[0]!.text, 'src/ux-sim/sim-world/supervisors/settled-formula-one.ts', '', 0, () => null)][0]!;
+        return { ...said, requirements: said.requirements.map(r => ({ ...r, reason: line })) };
+      },
       cellReviewContext: { stateRoot: state, repo, main: run('rev-parse', 'HEAD') } } as unknown as ButlerPorts;
     const result = await runTick({ now: new Date('2026-12-24T05:19:00Z'), version: '9.9.9', cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports);
     return { signed: result.signed.includes(ID), why: [...result.signRefused.map(r => r.why), ...result.notSigned.map(r => r.why)].join(' '), details: result };

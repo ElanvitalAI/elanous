@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-424853AFCCF5-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-424853AFCCF5",
+      "reason": "The six repaired sources have zero TypeScript diagnostics, preserve the required product reader contract, and keep failed reads visible.",
+      "productFiles": [
+        "tsconfig.json"
+      ]
+    }
+  }
+}

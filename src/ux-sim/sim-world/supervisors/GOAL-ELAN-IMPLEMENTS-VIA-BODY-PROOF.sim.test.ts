@@ -18,5 +18,11 @@ test('supervisors/GOAL-ELAN-IMPLEMENTS-VIA-BODY-PROOF sim scenario passes and ma
       recorder: { event: (kind: string, data: unknown) => { events.push({ kind, data }); } }, random: () => 0.5, device: () => { throw new Error('no device'); } } as unknown as SimWorldScenarioContext;
     const result = await simWorldScenarios[0]!.run(ctx);
     expect(result, JSON.stringify(events)).toEqual({ ok: true });
+    expect(events).toHaveLength(1);
+    const evidence = (events[0]!.data as { cell?: string; evidence?: { runId?: string; pr?: number; head?: string; commits?: number }; red?: unknown[] });
+    expect(evidence.cell).toBe('ELAN-IMPLEMENTS-VIA-BODY');
+    expect(evidence.evidence).toMatchObject({ pr: 48300, head: 'b'.repeat(40), commits: 1 });
+    expect(evidence.evidence?.runId).toMatch(/^harness-child-LAND-REPAIR-48300-/);
+    expect(evidence.red).toEqual([]);
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 240_000);

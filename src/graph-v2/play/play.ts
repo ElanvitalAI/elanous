@@ -17,12 +17,16 @@
 //          node · nothing to continue) before any run starts; process.env is never touched.
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { loadChaosCatalog } from '../../kit/chaos-drill/catalog.js';
 import { chaosReport, drillLedgerPath, readDrillLedger, runDrill } from '../../kit/chaos-drill/executor.js';
 import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { runGraph } from '../../graph-runner/runner.js';
+import { runWeavePlay } from '../../graph-runner/runner.js';
+import { lintWeaveHumanDoors } from '../schema.js';
+import { shippedText, shippedTextFile } from '../../graph-runner/shipped-graph.js';
+import { defaultGraphsDir } from '../../self-implement/graphs-dir.js';
 import { applyRecordedDecision, approvalDecisionPath } from '../../graph-runner/runner/approval.js';
 import { loadGraphApprovalA3Policy } from '../../graph-runner/graph-approval-card.js';
 import { dispatchDeclaredGraphExternalEvent } from '../../graph-runner/graph-events.js';
@@ -73,6 +77,8 @@ export interface PlayWeaveInput {
   readonly cassettePath?: string;
   /** RTCU-WEAVE-PLAY-NODE — recorded screen brains for `computer-use.run@1` nodes (absent = «녹화 없음» · pending). */
   readonly screenRecordings?: readonly ScreenRecording[];
+  /** WEAVE-OPS-PLAY-EDGES — require simulation stand-ins for every outside effect (auto-enabled for operations weaves). */
+  readonly requireStandIns?: boolean;
 }
 
 /** Facts an edge judge reads beside the wire result (not on the wire). */
@@ -220,7 +226,7 @@ function readPlayGraph(yaml: string): PlayGraph {
   const format: PlayGraph['format'] = raw.apiVersion === 'elanous.dev/graph/v2' ? 'v2' : 'ir';
   let template: GraphTemplateSpec;
   if (format === 'v2') {
-    const lowered = lowerGraphV2(yaml, { label: 'weave-play' });
+    const lowered = lowerGraphV2(yaml, { label: 'weave-play', trustedRecipes: shippedText(yaml) });
     if (!lowered.template || lowered.errors.length) throw new PlayGraphError(lowered.errors.map(e => `${e.path}: ${e.message}`));
     template = lowered.template;
   } else {
@@ -359,8 +365,25 @@ function playStatus(state: GraphRunState, paused: boolean): PlayResult['status']
   return 'failed';
 }
 
+export function isOperationsWeave(yaml: string): boolean {
+  if (shippedText(yaml, join(defaultGraphsDir(), 'ops'))) return true;
+  try {
+    const raw = parseYaml(yaml) as Obj | null;
+    if (!isObj(raw)) return false;
+    if (isObj(raw.ops)) return true;
+    if (isObj(raw.graph) && raw.graph.layer === 'ops') return true;
+    if (isObj(raw.loop) && raw.loop.root !== 'workflow') return true;
+  } catch { /* invalid yaml is handled by loadPlayGraph */ }
+  return false;
+}
+
 /** ▶ Play. Every refusal returns before a run starts. */
 export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome> {
+  return runWeavePlay(input);
+}
+
+/** The runner supplies its private Play-only entry; callers cannot grant this implementation one. */
+export async function playWeaveWithRunner(input: PlayWeaveInput, runGraph: (path: string, options: GraphRunOptions) => Promise<GraphRunState>): Promise<PlayWeaveOutcome> {
   const policy = input.policy ?? loadWeavePlayPolicy();
   const universe = input.universe ?? 'sim';
   if (!policy.universes.includes(universe) || universe !== 'sim')
@@ -466,6 +489,9 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   const runYaml = input.override
     ? withOverrides(baseYaml, format, { [input.override.node]: input.override.with }) : baseYaml;
   let world: SimWorld;
+  const requireStandIns = input.requireStandIns ?? isOperationsWeave(yaml);
+  let missingStandIn: { nodeId: string; kind: 'capability' | 'handler' | 'bash'; key: string } | undefined;
+  const controller = new AbortController();
   try {
     const devices = new Map<string, string>();
     const podNodes = new Set<string>();
@@ -484,6 +510,8 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
       }
     }
     world = createSimWorld({ set, policy, clock, contracts, stateRoot, devices, podNodes, priorGrid: prior?.result.grid,
+      requireStandIns,
+      onMissingStandIn: (info) => { missingStandIn ??= info; if (!controller.signal.aborted) controller.abort(); },
       ...(input.cassettePath ? { cassettePath: input.cassettePath } : {}),
       ...(input.screenRecordings ? { screenRecordings: input.screenRecordings } : {}) });
   } catch (error) {
@@ -505,12 +533,16 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   if (prior && input.override) {
     const before = nodeWith(baseYaml, format, input.override.node);
     const after = { ...before, ...input.override.with };
-    const row: PlayIntervention = { seq: interventions.length + 1, node: input.override.node, by, at: clock.now().toISOString(), before, after,
-      ...(input.override.why ? { why: input.override.why.slice(0, 500) } : {}) };
-    interventions.push(row);
-    ledgerRow(dir, { kind: 'intervention', playId, ...row });
-    graphFile = join(dir, `graph.edit-${row.seq}.yaml`);
-    writeFileSync(graphFile, runYaml);
+    if (!isDeepStrictEqual(before, after)) {
+      const row: PlayIntervention = { seq: interventions.length + 1, node: input.override.node, by, at: clock.now().toISOString(), before, after,
+        ...(input.override.why ? { why: input.override.why.slice(0, 500) } : {}) };
+      interventions.push(row);
+      ledgerRow(dir, { kind: 'intervention', playId, ...row });
+      graphFile = join(dir, `graph.edit-${row.seq}.yaml`);
+      writeFileSync(graphFile, runYaml);
+    } else {
+      graphFile = prior.graphFile;
+    }
   } else if (prior) {
     graphFile = prior.graphFile;
   } else {
@@ -522,7 +554,6 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
       ...(input.from ? { from: input.from } : {}), ...(input.stopBefore ? { stopBefore: input.stopBefore } : {}) });
   }
 
-  const controller = new AbortController();
   let paused = false;
   let topRunId: string | undefined;
   const times: string[] = [];
@@ -538,11 +569,16 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
     if (e.phase === 'leave' && e.nextNodeId && (e.nextNodeId === stopBefore || irreversible.has(e.nextNodeId)) && !controller.signal.aborted) { stoppedAt = e.nextNodeId; paused = true; controller.abort(); }
   };
   const runInput = set.trigger ?? {};
+  // The copy lies in the folder of this Play. A graph of ours stays ours here; any other text calls what it may call live.
+  const ours = shippedText(yaml);
   const base = (signal: AbortSignal): GraphRunOptions => ({
-    quiet: true, routeGraphEvents: false, input: runInput, eventNow: () => clock.now(), signal,
+    quiet: true, routeGraphEvents: false, input: runInput, eventNow: () => clock.now(), signal, ...(ours ? { madeByUs: true as const } : { madeByOwner: true as const }),
     deps: { ...world.deps, root: stateRoot, nodeLifecycle: lifecycle },
   });
 
+  // The runner verifies both path and bytes. Run unchanged shipped text at its verified
+  // path; keep the local copy for Play's record. Edited text never inherits that trust.
+  const runFile = format === 'v2' && runYaml === yaml ? shippedTextFile(yaml) ?? graphFile : graphFile;
   let state: GraphRunState;
   let startIdx = 0;
   try {
@@ -550,10 +586,10 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
     if (approvalState) {
       startIdx = approvalState.nodes.length;
       topRunId = approvalState.runId;
-      state = await runGraph(graphFile, { ...base(controller.signal), resumeRunId: approvalState.runId, resumeGraphId: approvalState.graphId });
+      state = await runGraph(runFile, { ...base(controller.signal), resumeRunId: approvalState.runId, resumeGraphId: approvalState.graphId });
     } else if (resumeAt === undefined) {
       if (stopBefore === graph.entry || irreversible.has(graph.entry)) { stoppedAt = graph.entry; paused = true; controller.abort(); }
-      state = await runGraph(graphFile, base(controller.signal));
+      state = await runGraph(runFile, base(controller.signal));
     } else {
       // Seed a saved run: a primed run (stopped before its first node) whose path is the prefix ⊕ the resume node.
       let prefix: RunRecord[];
@@ -579,7 +615,7 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
       }
       const primer = new AbortController();
       primer.abort();
-      const primed = await runGraph(graphFile, base(primer.signal));
+      const primed = await runGraph(runFile, base(primer.signal));
       const seeded = JSON.parse(readFileSync(primed.statePath, 'utf8')) as GraphRunState;
       seeded.path = [...prefix.map(r => r.nodeId), resumeAt];
       seeded.nodes = [...prefix, { nodeId: resumeAt, ok: false, exit: null, executed: false }];
@@ -596,12 +632,22 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
       startIdx = prefix.length;
       if ((stopBefore === resumeAt || irreversible.has(resumeAt)) && !prior) { stoppedAt = resumeAt; paused = true; controller.abort(); }
       topRunId = primed.runId;
-      state = await runGraph(graphFile, { ...base(controller.signal), resumeRunId: primed.runId, resumeGraphId: primed.graphId, fromNodeId: resumeAt });
+      state = await runGraph(runFile, { ...base(controller.signal), resumeRunId: primed.runId, resumeGraphId: primed.graphId, fromNodeId: resumeAt });
     }
   } catch (error) {
+    if (missingStandIn) {
+      const reason = `missing-stand-in: ${missingStandIn.nodeId} (${missingStandIn.kind} ${missingStandIn.key}) has no simulation stand-in`;
+      ledgerRow(dir, { kind: 'error', playId, error: reason });
+      return { ok: false, error: reason };
+    }
     const message = error instanceof Error ? error.message : String(error);
     ledgerRow(dir, { kind: 'error', playId, error: message });
     return { ok: false, error: `play-failed: ${message}` };
+  }
+  if (missingStandIn) {
+    const reason = `missing-stand-in: ${missingStandIn.nodeId} (${missingStandIn.kind} ${missingStandIn.key}) has no simulation stand-in`;
+    ledgerRow(dir, { kind: 'error', playId, error: reason });
+    return { ok: false, error: reason };
   }
 
   const status = playStatus(state, paused);
@@ -622,8 +668,11 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
       return { ok: false, error: 'play-failed: chaos drill failed' };
     }
   }
+  const unasked = lintWeaveHumanDoors(runYaml);
+  const advice = unasked.length ? `Before a real run, these steps need a person's approval on every path: ${unasked.map(issue => issue.path.replace(/^nodes\./u, '')).join(', ')}` : undefined;
   const result: PlayResult = {
     ...(chaos ? { chaos } : {}),
+    ...(advice ? { advice } : {}),
     playId, runId: state.runId, graphId, graphHash, universe: universe as PlayUniverse, set: set.name, status,
     ...(pausedAt ? { pausedAt, pausedWith: nodeWith(readFileSync(graphFile, 'utf8'), format, pausedAt) } : {}),
     ...(input.from ? { from: input.from } : prior?.result.from ? { from: prior.result.from } : {}),

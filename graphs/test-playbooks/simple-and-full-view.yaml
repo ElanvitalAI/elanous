@@ -1,0 +1,14 @@
+schema: recipe@1
+kind: test
+id: simple-and-full-view
+title: { en: Switch simple and full view, ko: 간단 보기와 전체 보기 전환 }
+why: A person can move between the simple and full desktop views.
+area: design
+machines: [mac]
+inputs: {}
+steps:
+  - { id: open, do: app.open, expect: { visible: { mark: desktop.view.more } } }
+  - { id: more, do: click, target: { mark: desktop.view.more }, expect: { visible: { role: button, name: Full } } }
+  - { id: full, do: click, target: { role: button, name: Full }, expect: { visible: { mark: desktop.view.to-simple } } }
+  - { id: simple, do: click, target: { mark: desktop.view.to-simple }, expect: { visible: { mark: desktop.view.more } }, shot: true }
+always: [ { do: app.close } ]

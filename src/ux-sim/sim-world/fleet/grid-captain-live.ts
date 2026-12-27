@@ -85,7 +85,8 @@ async function onAServer(root: string): Promise<unknown> {
   // 2 is whole after the merge and needs none, 3 merges cleanly and is still red. None comes onto the common branch.
   const prs = join(root, 'prs'), heads = [1, 2, 3].map(n => { git(repo, 'branch', `pr-${n}`, base); git(repo, 'worktree', 'add', '-q', join(root, `pr-${n}`), `pr-${n}`); if (n === 1) { writeFileSync(join(root, 'pr-1/src/a.ts'), 'export const a = 1;\n'); git(join(root, 'pr-1'), 'add', '-A'); } git(join(root, `pr-${n}`), 'commit', '-q', '--allow-empty', '-m', `pr ${n}`); return git(repo, 'rev-parse', `pr-${n}`); }); mkdirSync(prs);
   writeFileSync(join(repo, 'src/a.ts'), 'export const a = 2;\n'); git(repo, 'commit', '-qam', 'main goes on'); const now = git(repo, 'rev-parse', 'HEAD');
-  const fix = heads.map((head, i) => plainWork({ do: `Repair ${i + 1}.`, write: ['src/a.ts'], from: { pr: i + 1, branch: `pr-${i + 1}`, head } })), froms: string[] = [];
+  const measurableDone = plainWork().done.map(d => d.scene === undefined && d.show === undefined ? { ...d, show: ['own'] } : d);
+  const fix = heads.map((head, i) => plainWork({ do: `Repair ${i + 1}.`, done: measurableDone, write: ['src/a.ts'], from: { pr: i + 1, branch: `pr-${i + 1}`, head } })), froms: string[] = [];
   writeFileSync(join(prs, 'chunk.json'), JSON.stringify({ batch: 'fc-10', captain: 'captain-a', base: now, places: 2, tries: 1, envelopes: fix })); writeFileSync(join(prs, 'lease.json'), JSON.stringify({ batch: 'fc-10', captain: 'captain-a', until: T0 + 60 * MIN }));
   const back = await captainHere(prs, repo, { see: async (_, e, head, joined) => new Map(e.done.map(d => [d.id, { state: e.from!.pr === 3 && head === joined!.start ? 'red' : 'green', by: 'seen' }])), now: () => T0, batch: async g => {
     // The head of the pull request with main in it. In the first both sides changed one file: the marks are the work of the body.

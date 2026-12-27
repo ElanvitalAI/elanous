@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-CONFIG-DIR": {
+      "expect": "green",
+      "greenSince": "2026-12-25 RED-SCENES-CONFIG-DIR",
+      "reason": "Sandbox runner receives config as an argument, not the retired environment variable."
+    }
+  }
+}

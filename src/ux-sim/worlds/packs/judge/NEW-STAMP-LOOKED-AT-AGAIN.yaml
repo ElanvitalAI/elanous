@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: NEW-STAMP-LOOKED-AT-AGAIN
+    module: src/ux-sim/sim-world/judge/NEW-STAMP-LOOKED-AT-AGAIN.ts

@@ -9,10 +9,23 @@
 #    batch receipt (op-direct-land-v2 LAND_BATCH_RECEIPT); red → eject the riskiest car first (precise exception), re-check the rest,
 #    halve after max_ejects. Graph = graphs/land/train.yaml · code = src/land-graph/train/ · CLI = `eln land train run|plan`.
 schema: 1
+# TRAIN-MERGES-BACK-TO-BACK: how many cars may run their guards at once; their merges still go one at a time. 0 = one car after another as before.
+# merge_spacing_sec = the pause between two merges.
+merge_bundle: 0
+# TRAIN-PICKS-WHILE-IT-LANDS: how many rides of the individual lane run at once while merge_bundle is on. The next cars are looked at and guarded
+# while the ones before them merge. 1 = the next look starts when the ride is over.
+merge_rides: 2
+merge_spacing_sec: 15
 # LAND-SYSTEM-SHARE: percent of PR numbers (pr % 100 < share) the system lands; the hand line lands the rest and reads the same value.
 # 0 = the system records verdicts only. Steps 0 → 10 → 50 → 100 are set by DIRECTOR with `eln ops-value set` (main RED from a system
 # landing = one step back).
 system_share_pct: 0
+# A proof-only code cell is returned to its author. 0 restores the previous landing behavior.
+proof_only:
+  on: 0
+  extra_tests: '^tests?/|(^|/)[^/]+\.(spec|e2e)\.[cm]?[tj]sx?$'
+  exempt_kinds: [measure, decision, umbrella, judge-evidence, sim-scene]
+  exempt_ids: '^(FU-MAIN-|MAIN-RED-|MAIN-BROKEN-|MAIN-TYPES-|SIM-SCENE-|SCENE-AUTHOR-)'
 urgent_first: { on: 0, board_within_min: 10, compare_min: 30 }
 # LAND-CHECK-SERVERS-FOLLOW-SHARE: hand-line check servers (role:gate) moved into the train's cheap-check pool
 # as system_share_pct grows (comma-separated host names; none = none moved).
@@ -71,8 +84,6 @@ system_lands:
 # a hand RED is not compared (a cheap-check GREEN is no full verdict, so it could never disagree). 17 ≈ one in six (DIRECTOR 12-22 13:5x — the cheap-check
 # lane is short; 40 pairs in about 4 h). Raise it with `eln ops-value set` once the lane has room.
 hand_compare_sample_pct: 17
-# Mission PRs wait for these UTC minute windows after their pinned-main checks.
-mission_landing_minutes: [1, 16, 31, 46]
 # Imports are shipped policy files, resolved from the installation even for copied policy text.
 imports:
   - land-train-risk.yaml
@@ -156,6 +167,10 @@ freshness:
   # than this many hours keeps, and the train's own check on today's main is the second look. A gate, security, deletion, money or customer file behind that
   # import: measured again as before. 0 = off; the system writes 0 itself after more than landed-red.yaml `revert_max` new reds in its last `revert_of` such landings.
   receipt_keep_h: 24
+  # RECEIPT-CROSSES-CHECK-KINDS (12-25: 199 heads with a GREEN big check were measured from the start before they boarded, 194 GREEN again, 525 s each):
+  # 1 = the GREEN big check of a head, or its landing check older than desk_green_lands_min, answers when main changed nothing it touches; what the big check
+  # did not run beside the change runs first, alone. Guarded files and repairs of main: as before. 0 = off; the system writes it itself after too many new reds.
+  big_green_lands: 1
   max_base_age_h: 6
   pretsc_behind: 30
   pretsc_hosts: ''
@@ -304,6 +319,8 @@ land:
     - '^scripts/(release[^/]*|sign(-[^/]*)?|signing[^/]*|update-feed[^/]*)(/|\.)'
     - '^scripts/(install|uninstall)\.(sh|ps1)$'
     - '^apps/desktop/.*(sign|updater|update-feed|tauri\.conf)'
+  # SYSTEM-LANDS-THROUGH-THE-CUT: those files wait only while the cut commit is being made (two to four minutes), and never longer than this. 0 = they do not wait.
+  cut_hold_max_min: 20
   destructive_migration: '(^|/)(migrations?|schema)/.*(destructive|drop|truncate|purge|delete|reset|down)([._/-]|$)'
   reguard_max: 2
 

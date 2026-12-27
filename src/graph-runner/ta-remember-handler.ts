@@ -10,6 +10,7 @@ import {
   type PortMemoryScope,
 } from './graph-memory-port.js';
 import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerResult } from './in-process-registry.js';
+import { redactSecretText } from '../debug/secret-redaction.js';
 
 export interface TaRememberHandlerDeps {
   readonly memory?: GraphMemoryBinding;
@@ -91,7 +92,9 @@ function parseRememberIntent(input: unknown): { ok: true; intent: ParsedRemember
  */
 export function createTaRememberHandler(deps: TaRememberHandlerDeps = {}): InProcessHandler {
   return async (context: InProcessHandlerContext): Promise<InProcessHandlerResult> => {
-    if (context.stateRoot && !deps.memory && !context.memory)
+    // A state root is not an identity. Refuse before parsing or producing a successful
+    // memory request unless the host supplied a bound store or authenticated owner.
+    if (!deps.memory && !context.memory && !context.verifiedOwnerId)
       return { ok: false, outcome: 'failed', error: 'Remember requires a verified member session and bound memory' };
     const envelope = context.input as { ask?: unknown; context?: Record<string, unknown> } | null;
     const ctx = envelope?.context;
@@ -112,6 +115,11 @@ export function createTaRememberHandler(deps: TaRememberHandlerDeps = {}): InPro
         result: { written: [], promoted: [], layers: THREE_LAYERS },
         evidence: { handler: 'ta-remember', error: parsed.error },
       };
+    }
+
+    // Proposed lessons cross the instance boundary: never persist a known secret in the first place.
+    if (lesson && parsed.intent.write.some(row => redactSecretText(row.text) !== row.text || redactSecretText(row.key) !== row.key)) {
+      return { ok: false, outcome: 'failed', error: 'Lesson contains a secret' };
     }
 
     const request: HandlerMemoryRequest = {

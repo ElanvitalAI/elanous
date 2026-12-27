@@ -68,11 +68,17 @@ export function renderLoopAgentView(s: LoopViewSnapshot, width: number, height: 
   const w = Math.max(20, width);
   const line = (text: string): string => fit(text, w);
   const head = (title: string): string => line(`── ${title} ${'─'.repeat(Math.max(0, w - cells(title) - 4))}`);
+  // Leave room for the conversation, other section headings and rows, and the input/footer.
+  const tailRows = talk ? 1 + (talk.note ? 1 : 0) : 0;
+  const kpiRoom = Math.max(0, height - 2 - (s.refused ? 1 : 0) - tailRows - 1 - (talk ? 3 : 0) - 8);
+  const kpis = s.kpis.length ? s.kpis.map(k => line(`  KPI ${k.ok === false ? '✕' : k.ok ? '✓' : '?'} ${one(k.line)}`)) : [line('  KPI ? (from: 없음)')];
+  const shownKpis = kpis.length > kpiRoom && kpiRoom > 0
+    ? [...kpis.slice(0, kpiRoom - 1), line(`  KPI … ${kpis.length - kpiRoom + 1} more`)] : kpis.slice(0, kpiRoom);
   const out: string[] = [
     line(`${LIVENESS_GLYPH[s.liveness]} ${leadHead(s.address, s.name)}${s.address !== s.id.toUpperCase() ? ` (${s.id})` : ''} · 공간 ${s.space}${s.spaceDeclared ? '' : ' (L0 기본)'} · L0 ${stageLabel(s.l0)} · level ${s.level}`),
     line(`  ${LIVENESS_LABEL[s.liveness]} · 마지막 틱 ${age(s.ageMin)} · 주기 ${Math.round(s.cadenceMin)}분 · ${Math.round(s.staleAfterMin)}분 넘으면 멈춤 · 틱 ${s.ticks}${s.liveness === 'stalled' ? ` · → L0 ${stageLabel(s.l0)} 확인` : ''}`),
     ...(s.refused ? [line(`  ⚠ agent.yaml 거부: ${one(s.refused)}`)] : []),
-    ...(s.kpis.length ? s.kpis.map(k => line(`  KPI ${k.ok === false ? '✕' : k.ok ? '✓' : '?'} ${one(k.line)}`)) : [line('  KPI ? (from: 없음)')]),
+    ...shownKpis,
   ];
   const sections: string[][] = [];
   if (talk) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FAILURE-RECORD-TEST-IS-GONE": {
+      "expect": "green",
+      "reason": "Removed test records close with the removal commit; renamed tests remain open; unread main remains open.",
+      "greenSince": "2026-12-25 FAILURE-RECORD-TEST-IS-GONE"
+    }
+  }
+}

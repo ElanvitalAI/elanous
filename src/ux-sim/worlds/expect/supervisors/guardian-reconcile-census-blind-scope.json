@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-RECONCILE-CENSUS-BLIND-SCOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The actual reconcile graph completes when inventory-only clouds are unavailable and emits one information event."
+    }
+  }
+}

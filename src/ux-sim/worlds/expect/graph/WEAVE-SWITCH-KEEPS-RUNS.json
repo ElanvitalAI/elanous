@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"graph/WEAVE-SWITCH-KEEPS-RUNS":{"expect":"green","greenSince":"2026-12-25","reason":"An install that changes our triggers to Weave keeps running, dead, waiting and doubled runs right, and can be taken back."}}}

@@ -64,6 +64,7 @@ export type AppBuildOutput = {
   error?: string;
   /** APP-BUILD-LOCAL-PATH — local-build: the one truthful status line and the local run (workspace · URL · choices). */
   message?: string;
+  forTheBuilder?: string;
   local?: import('../graph-runner/app-build/local-build.js').LocalAppBuildOutput;
   /** APP-BUILD-START-WITHOUT-MEMBER-BINDING — local-build only: the publish step's honest gate. Starting, planning,
    *  the choice card and the local build need no member binding; publishing does (needs_connection, 회원 연결 필요). */
@@ -225,8 +226,9 @@ export async function runAppBuild(
   if (localBuild) {
     try {
       const local = await localBuild(args);
-      return { ...base, status: 'local-build', buildComplete: local.buildComplete, message: local.message, local,
-        publish: APP_BUILD_PUBLISH_NEEDS_CONNECTION };
+      return { ...base, status: 'local-build', buildComplete: local.buildComplete, message: local.message,
+        ...(local.forTheBuilder ? { forTheBuilder: local.forTheBuilder } : {}),
+        local, publish: APP_BUILD_PUBLISH_NEEDS_CONNECTION };
     } catch (error) {
       return { ...base, status: 'failed', buildComplete: false, error: `local app build failed: ${String(error)}` };
     }

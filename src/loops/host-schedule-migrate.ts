@@ -18,9 +18,11 @@
  */
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
+import type { Database } from 'bun:sqlite';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { debug } from '../debug/log.js';
+import { readTriggerDecl, registerTrigger, triggerDeclSha, triggerScope, type TriggerRow } from './trigger-registry.js';
 
 export type HostScheduleBucket = 'outside' | 'host' | 'hq' | 'retire';
 interface Rule { id: string; tokens: string[]; reason: string }
@@ -278,4 +280,106 @@ export function migrateCrontabToTriggers(o: { crontab: string; policy?: HostSche
   for (const dir of touched) writeFileSync(join(dir, 'recipes.yaml'), HOST_SCHEDULE_RECIPES_YAML);
   try { debug.log('loops.host-schedule', o.dirs ? 'migrate-apply' : 'migrate-dry-run', { ...report.summary, written: written.length }); } catch { /* observation is fail-soft */ }
   return { ...report, written };
+}
+
+export interface HostScheduleReconcileUpdate {
+  graphId: string;
+  file: string;
+  fromScope: 'hq' | 'host';
+  toScope: 'hq' | 'host';
+  row: TriggerRow;
+  supervisor?: string;
+}
+
+export interface HostScheduleReconcileRefusal {
+  file: string;
+  graphId: string;
+  declaredSha: string | null;
+  registrySha: string | null;
+  refused: string;
+}
+
+/**
+ * Re-evaluate already-registered host-schedule triggers against `graphs/policies/host-schedule.yaml`.
+ * When policy changes move a trigger between `scope: host` and `scope: hq`, updates the trigger YAML's `loop.scope`
+ * if stale and re-registers with `update: true` so the registry row reflects the new scope.
+ */
+export function reconcileHostScheduleTriggers(
+  db: Database,
+  rows: readonly TriggerRow[],
+  opts: { root: string; now?: Date },
+): { updated: HostScheduleReconcileUpdate[]; refused: HostScheduleReconcileRefusal[] } {
+  const hostScheduleRows = rows.filter(
+    r => r.stage !== 'retired'
+      && r.supervisor === 'guardian'
+      && r.goal.kind === 'file-mtime'
+      && r.goal.path === `{stateRoot}/loops/host-schedule/${r.graphId}.stamp`,
+  );
+  if (!hostScheduleRows.length) return { updated: [], refused: [] };
+
+  const policy = loadHostSchedulePolicy(opts.root);
+  const updated: HostScheduleReconcileUpdate[] = [];
+  const refused: HostScheduleReconcileRefusal[] = [];
+
+  for (const row of hostScheduleRows) {
+    const filePath = isAbsolute(row.file) ? row.file : resolve(opts.root, row.file);
+    try {
+      const rawText = readFileSync(filePath, 'utf8');
+      const doc = parseYaml(rawText) as Record<string, unknown> | null;
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+        throw new Error(`damaged host-schedule trigger YAML: ${row.file}`);
+      }
+      const entryId = typeof doc.entry_node === 'string' ? doc.entry_node : 'run';
+      const nodes = Array.isArray(doc.nodes) ? doc.nodes as Array<Record<string, unknown>> : [];
+      const entry = nodes.find(n => n?.node_id === entryId);
+      const recipe = typeof entry?.recipe === 'string' ? entry.recipe : '';
+      if (recipe !== 'cmd:host-schedule-run' && !row.graphId.startsWith('cron-')) continue;
+      const input = (entry?.input ?? {}) as Record<string, unknown>;
+      const command = typeof input.command === 'string' ? input.command : '';
+      if (!command.trim()) {
+        throw new Error(`host-schedule trigger ${row.graphId} is missing entry node command`);
+      }
+
+      const hay = command.toLowerCase();
+      const expectedScope: 'host' | 'hq' = policy.host.some(r => r.tokens.some(t => hay.includes(t))) ? 'host' : 'hq';
+
+      const loop = (doc.loop ?? {}) as Record<string, unknown>;
+      if (!loop || typeof loop !== 'object' || Array.isArray(loop)) {
+        throw new Error(`host-schedule trigger ${row.graphId} is missing loop block`);
+      }
+      const yamlScope = loop.scope === 'host' ? 'host' : 'hq';
+      if (yamlScope !== expectedScope) {
+        const header = rawText.startsWith('#') ? `${rawText.split(/\r?\n/u, 1)[0]}\n` : '';
+        const nextDoc = { ...doc, loop: { ...loop, scope: expectedScope } };
+        writeFileSync(filePath, `${header}${stringifyYaml(nextDoc)}`);
+      }
+
+      const decl = readTriggerDecl(filePath, opts.root);
+      const declaredSha = triggerDeclSha(decl);
+      if (declaredSha !== row.declSha) {
+        const res = registerTrigger(db, decl, {
+          update: true,
+          packageRoot: opts.root,
+          ...(opts.now ? { now: opts.now } : {}),
+        });
+        updated.push({
+          graphId: row.graphId,
+          file: row.file,
+          fromScope: triggerScope(row),
+          toScope: triggerScope(res.row),
+          row: res.row,
+          ...(decl.supervisor ? { supervisor: decl.supervisor } : {}),
+        });
+      }
+    } catch (error) {
+      refused.push({
+        file: row.file,
+        graphId: row.graphId,
+        declaredSha: null,
+        registrySha: row.declSha,
+        refused: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return { updated, refused };
 }

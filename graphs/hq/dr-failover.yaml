@@ -14,92 +14,92 @@
 # 몸 = src/hq/dr-failover.ts 포트(시뮬 포트 · 실전 명령 포트) · 판단은 그래프와 정책 YAML 에만 있다(스크립트 판단 0).
 # ⛔ 그림자 모드 없음 · Claude 두뇌 금지 · 호스트/경로 리터럴 금지(대상 = 판단 파일·세계 원장 · 경로 = host-paths 토큰)
 # ⛔ live 실행은 대표 드릴 승인 뒤(칸 DR-FAILOVER-LIVE-DRILL) — 실전 포트 없이 apply 하면 그래프가 시작 전에 거절한다.
-graph_id: hq-dr-failover
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hq-dr-failover
+  version: 1.0.0
+  layer: flow
+  purpose: HQ DR — unattended failover to the cloud HQ
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [reroute, rewire-edge, add-node, repair, skip-node, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ reroute, rewire-edge, add-node, repair, skip-node, hitl ] }
 loop:
   title: HQ DR — unattended failover to the cloud HQ
   owner: GUARDIAN
   description: >-
-    The control host decided B_CLOUD (office HQ and standby both down). Start the cloud target, verify the signed decision,
-    restore state (standby mirror if usable, else the backup chain full+incr+tail), check the home, runtime, paths and universe,
-    take the lease by CAS with the fence generation, raise the declared services, then prove survival (lease · nexus · mail ·
-    single telegram · review/pregate/land flow · fresh backup tail · remote hands · single train · supervisor alive).
-    Every node failure goes to the supervisor: triage → heal recipe → route; three equal failures → crown card.
+    The control host decided B_CLOUD (office HQ and standby both down). Start the cloud target, verify the signed decision, restore state (standby mirror if usable, else the backup chain full+incr+tail), check the home, runtime, paths and universe, take the lease by CAS with the fence generation, raise the declared services, then prove survival (lease · nexus · mail · single telegram · review/pregate/land flow · fresh backup tail · remote hands · single train · supervisor alive). Every node failure goes to the supervisor: triage → heal recipe → route; three equal failures → crown card.
   trigger:
     # hq.dr.decision = 관제 사다리(dr-detect-decide)의 판단 사건 · 대상 VM 이 서명 판단을 pull 해 이 그래프를 시작한다(진입 = DR-FAILOVER-VM-ENTRY)
-    events: [hq.dr.decision, manual]
-entry_node: r0-rail-freeze
-terminal_nodes: [survived, declined, held, failed, rolled-back]
+    events: [ hq.dr.decision, manual ]
+entry: r0-rail-freeze
+terminal: [ survived, declined, held, failed, rolled-back ]
 # survived = 클라우드 본부가 살아남음 · declined = 이전 안 함(대상 아님·낡은 판단·옛 본부 생존 → 중단)도 정상 끝 · held = 사람 보류 · failed = 예산 소진
 terminal_status: { survived: done, declined: done, held: failed, failed: failed, rolled-back: failed }
 nodes:
   # ── 시작: 정규 레일 동결(정식 문 · 레일 트리거 일시 정지 · 기한 = 드릴 종료) ⊕ 시작 시점 설치본 sha = 판 기준(대표/OP 12-14 00:3x «23:52 정규 레일이 응급 패치를 갈아엎음») ──
-  - { node_id: r0-rail-freeze, kind: agent, recipe: 'handler:dr-fo-r0-rail-freeze', max_visits: 6 }
+  - { id: r0-rail-freeze, type: agent, recipe: 'handler:dr-fo-r0-rail-freeze', max_visits: 6 }
   # ── 관제 호스트 구간: 대상 VM 기동(starter SA · start/get 만) ──
-  - { node_id: c0-cloud-start, kind: agent, recipe: 'handler:dr-fo-c0-cloud-start', max_visits: 6 }
+  - { id: c0-cloud-start, type: agent, recipe: 'handler:dr-fo-c0-cloud-start', max_visits: 6 }
   # ── 대상 VM 구간: 판단 pull · 서명·신선도·대상·승인·울타리 세대 검증 ──
-  - { node_id: f0-decision, kind: observe, recipe: 'handler:dr-fo-f0-decision', max_visits: 6 }
-  - node_id: f1-source
-    kind: decision
-    recipe: none
+  - { id: f0-decision, type: observe, recipe: 'handler:dr-fo-f0-decision', max_visits: 6 }
+  - id: f1-source
+    type: decision
     max_visits: 6
     decision:
       mode: rule
-      choices: [mirror, chain]
+      choices: [ mirror, chain ]
       rules:
         - { when: 'mirror_usable == true', choice: mirror, rationale: 'the standby mirror answers and is fresher than the chain tail — restore from it' }
       default_choice: chain
-  - { node_id: f2-mirror, kind: agent, recipe: 'handler:dr-fo-f2-mirror', max_visits: 6 }
-  - node_id: f2-restore
-    kind: subgraph
-    recipe: none
+  - { id: f2-mirror, type: agent, recipe: 'handler:dr-fo-f2-mirror', max_visits: 6 }
+  - id: f2-restore
+    type: subgraph
     max_visits: 6
     call: dr-restore-chain@^1
     budget: { inner_steps: 8 }
-    contract: { inputs: [decision], tools: state-write, outputs: [result, evidence] }
+    contract: { inputs: [ decision ], tools: state-write, outputs: [ result, evidence ] }
   # ── 크레덴셜(금고 → 대상 HOME · 12-13 C2 · ssh 줄은 덧붙여 합침) ──
-  - { node_id: f2c-cred, kind: agent, recipe: 'handler:dr-fo-f2c-cred', max_visits: 6 }
+  - { id: f2c-cred, type: agent, recipe: 'handler:dr-fo-f2c-cred', max_visits: 6 }
   # ── 집 · 런타임 · 경로 · 우주(12-13 사고 넷의 자리) ──
-  - { node_id: f3-home, kind: gate, recipe: 'handler:dr-fo-f3-home', max_visits: 6 }
-  - { node_id: f4-runtime, kind: gate, recipe: 'handler:dr-fo-f4-runtime', max_visits: 6 }
+  - { id: f3-home, type: gate, recipe: 'handler:dr-fo-f3-home', max_visits: 6 }
+  - { id: f4-runtime, type: gate, recipe: 'handler:dr-fo-f4-runtime', max_visits: 6 }
   # 판 맞추기 — 대상·옛 본부의 설치본 = 시작 시점 sha(r0 이 고정). 어긋나면 감독이 build-pin(그 sha 로 맞춤)
-  - { node_id: f4v-build, kind: gate, recipe: 'handler:dr-fo-f4v-build', max_visits: 6 }
-  - { node_id: f5-paths, kind: gate, recipe: 'handler:dr-fo-f5-paths', max_visits: 6 }
-  - { node_id: f6-universe, kind: gate, recipe: 'handler:dr-fo-f6-universe', max_visits: 6 }
+  - { id: f4v-build, type: gate, recipe: 'handler:dr-fo-f4v-build', max_visits: 6 }
+  - { id: f5-paths, type: gate, recipe: 'handler:dr-fo-f5-paths', max_visits: 6 }
+  - { id: f6-universe, type: gate, recipe: 'handler:dr-fo-f6-universe', max_visits: 6 }
   # ── 임대(비가역 · frozen) — 중재자 CAS · 울타리 세대 ──
-  - { node_id: f7-lease, kind: agent, recipe: 'handler:dr-fo-f7-lease', max_visits: 6 }
+  - { id: f7-lease, type: agent, recipe: 'handler:dr-fo-f7-lease', max_visits: 6 }
   # ── 서비스 · 텔레그램 · 열차 · 트리거 · 진입점 · 손 · 일의 흐름 ──
-  - { node_id: f8-units, kind: agent, recipe: 'handler:dr-fo-f8-units', max_visits: 6 }
-  - { node_id: f9-telegram, kind: gate, recipe: 'handler:dr-fo-f9-telegram', max_visits: 6 }
-  - { node_id: f10-train, kind: gate, recipe: 'handler:dr-fo-f10-train', max_visits: 6 }
-  - { node_id: f11-triggers, kind: gate, recipe: 'handler:dr-fo-f11-triggers', max_visits: 6 }
+  - { id: f8-units, type: agent, recipe: 'handler:dr-fo-f8-units', max_visits: 6 }
+  - { id: f9-telegram, type: gate, recipe: 'handler:dr-fo-f9-telegram', max_visits: 6 }
+  - { id: f10-train, type: gate, recipe: 'handler:dr-fo-f10-train', max_visits: 6 }
+  - { id: f11-triggers, type: gate, recipe: 'handler:dr-fo-f11-triggers', max_visits: 6 }
   # 백업 체인(칸 HQ-MOVE-BACKUP-CHAIN-NODE · 12-14 00:2x 복귀 뒤 5시간 멈춤): 새 본부에서 트리거 한쪽만 live → 체인 잠금 점검(주인 없는 잠금 = 감독이 회수)
   #   → tail·incr 1회(시간 상한 = 쌓인 분량 기준 · 시간초과 = 감독이 긴 회차로) → status RPO ok 영수
-  - { node_id: f11b-backup-chain, kind: gate, recipe: 'handler:dr-fo-f11b-backup-chain', max_visits: 6 }
+  - { id: f11b-backup-chain, type: gate, recipe: 'handler:dr-fo-f11b-backup-chain', max_visits: 6 }
   # 게이트 접수처가 임대를 따라감(칸 DR-GATE-DESK-INTAKE-FOLLOWS-LEASE · 12-13 19:46 손 재접수 37): 옛 본부 접수처에 남은 queued = 0
-  - { node_id: f12b-desk, kind: gate, recipe: 'handler:dr-fo-f12b-desk', max_visits: 6 }
-  - { node_id: f12-edge, kind: agent, recipe: 'handler:dr-fo-f12-edge', max_visits: 6 }
-  - { node_id: f13-hands, kind: gate, recipe: 'handler:dr-fo-f13-hands', max_visits: 6 }
-  - { node_id: f14-flow, kind: gate, recipe: 'handler:dr-fo-f14-flow', max_visits: 6 }
+  - { id: f12b-desk, type: gate, recipe: 'handler:dr-fo-f12b-desk', max_visits: 6 }
+  - { id: f12-edge, type: agent, recipe: 'handler:dr-fo-f12-edge', max_visits: 6 }
+  - { id: f13-hands, type: gate, recipe: 'handler:dr-fo-f13-hands', max_visits: 6 }
+  - { id: f14-flow, type: gate, recipe: 'handler:dr-fo-f14-flow', max_visits: 6 }
   # ── 최종 V — «살아남음» 정의 아홉 줄(정책 survival) ──
-  - { node_id: v-survive, kind: gate, recipe: 'handler:dr-fo-v-survive', max_visits: 6 }
+  - { id: v-survive, type: gate, recipe: 'handler:dr-fo-v-survive', max_visits: 6 }
   # ── 감독(ARG): 트리아지(두뇌 → 결정적 표) · 힐링(허용 레시피 집행 → 다음 자리) · 사람 카드 ──
-  - { node_id: sv-triage, kind: judge, recipe: 'handler:dr-fo-sv-triage', max_visits: 48 }
-  - { node_id: sv-heal, kind: agent, recipe: 'handler:dr-fo-sv-heal', max_visits: 48 }
-  - { node_id: human, kind: hitl, recipe: 'handler:dr-fo-human', max_visits: 6 }
+  - { id: sv-triage, type: judge, recipe: 'handler:dr-fo-sv-triage', max_visits: 48 }
+  - { id: sv-heal, type: agent, recipe: 'handler:dr-fo-sv-heal', max_visits: 48 }
+  - { id: human, type: hitl, recipe: 'handler:dr-fo-human', max_visits: 6 }
   # ── 부검 — 런 끝(성공·중단·보류·실패 모두): 갭 환류(배운 노드 → 그래프·선언 YAML PR 목록) ──
-  - { node_id: autopsy, kind: judge, recipe: 'handler:dr-fo-autopsy', max_visits: 1 }
+  - { id: autopsy, type: judge, recipe: 'handler:dr-fo-autopsy', max_visits: 1 }
   # ── 되돌림 — 임대가 넘어간 뒤 보류·소진으로 끝나면 복귀 그래프(hq-move-handback)로 옛 본부에 돌려준다(정책 rollback) ──
-  - { node_id: rollback, kind: agent, recipe: 'handler:dr-fo-rollback', max_visits: 1 }
+  - { id: rollback, type: agent, recipe: 'handler:dr-fo-rollback', max_visits: 1 }
   # ── 끝(모든 끝 · 되돌림 뒤 포함): 레일 동결 해제 — r0 가 멈춘 트리거만 되살림 · 출구 = 런의 끝 상태 ──
-  - { node_id: rail-release, kind: agent, recipe: 'handler:dr-fo-rail-release', max_visits: 1 }
-  - { node_id: survived, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: declined, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: held, kind: hitl, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: rolled-back, kind: gate, recipe: none, max_visits: 1 }
+  - { id: rail-release, type: agent, recipe: 'handler:dr-fo-rail-release', max_visits: 1 }
+  - { id: survived, type: gate, max_visits: 1 }
+  - { id: declined, type: gate, max_visits: 1 }
+  - { id: held, type: hitl, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+  - { id: rolled-back, type: gate, max_visits: 1 }
 edges:
   - { from: r0-rail-freeze, on: outcome, map: { ok: c0-cloud-start, fail: sv-triage } }
   - { from: c0-cloud-start, on: outcome, map: { ok: f0-decision, fail: sv-triage } }

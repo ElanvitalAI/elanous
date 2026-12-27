@@ -30,6 +30,7 @@ import { overloadedNow, readReviewLoopState, reviewLoopPolicy } from '../../../k
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../../../kit/stage-ledger/review.js';
 import { readRepairWake } from '../../../kit/smart-merge/repair-lane.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger } from '../../../loops/trigger-registry.js';
+import { liveReviewDecision } from '../../../kit/review-mix/live.js';
 import { reviewFacts } from './REVIEWER-SWAP-BLAMES-ITS-OWN-FAILURES.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -161,7 +162,7 @@ async function review(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   const h = u.hook('REVIEW-LOOP', 1);
   if (h.pulled.length !== 1 || h.pulled[0]!.lever !== 'reviewer-swap' || !h.pulled[0]!.why.startsWith(`${busy} out for`)) return fail('REVIEW: the overloaded reviewer is swapped out', h);
   const pol = (() => { const p = (parseYaml(readFileSync(join(REPO, 'graphs/loop-agents/review-loop/agent.yaml'), 'utf8')) as { policies: Record<string, number> }).policies; return reviewLoopPolicy(k => p[k]!); })();
-  const out = [...overloadedNow(readReviewLoopState(home), pol, at(2))];
+  const out = [...overloadedNow(readReviewLoopState(home), pol, at(2), liveReviewDecision(301, { ...reviewFacts(at(2).getTime()), stateRoot: u.root }))];
   if (JSON.stringify(out) !== JSON.stringify([busy])) return fail('REVIEW: the loop\'s own overload rule now excludes it', out);
   await u.tc(20, REVIEW_OK);
   if (u.rows(':stage-jam:review:')[0]?.status !== 'verified') return fail('REVIEW: verified when held drops', u.rows(':stage-jam:review:')[0]);

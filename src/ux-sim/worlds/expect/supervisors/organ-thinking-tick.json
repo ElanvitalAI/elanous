@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORGAN-THINKING-TICK": {
+      "expect": "green",
+      "reason": "Shared single-pass thinking stage scores >=80% on 20 cases, reports one read-only run per pilot organ, resolves ownership via liaison-map, and stays disabled by default.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

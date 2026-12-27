@@ -21,56 +21,59 @@
 #   card      human    — ONE card with the autopsy and every open ask · answered → assign · silent → needs-you
 # Code = src/copilot/ (goal.ts pure · graph.ts handlers · events.ts stream) · numbers = graphs/policies/copilot-goal.yaml ·
 # scenes = copilot/COPILOT-GOAL-TO-DONE · copilot/COPILOT-MIXED-PARITY · CLI = the copilot run verb (src/cli/copilot-cli.ts · next slice).
-graph_id: copilot-goal
-version: 1
-entry_node: intake
-terminal_nodes: [done, needs-you, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: copilot-goal
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: intake
+terminal: [ done, needs-you, failed ]
 terminal_status: { done: done, needs-you: done, failed: failed }
 nodes:
-  - { node_id: intake, kind: observe, recipe: 'handler:copilot-intake', max_visits: 1 }
-  - { node_id: clarify, kind: prompt, recipe: 'handler:copilot-clarify', max_visits: 2 }
-  - node_id: ask-route
-    kind: decision
-    recipe: none
+  - { id: intake, type: observe, recipe: 'handler:copilot-intake', max_visits: 1 }
+  - { id: clarify, type: prompt, recipe: 'handler:copilot-clarify', max_visits: 2 }
+  - id: ask-route
+    type: decision
     max_visits: 2
     decision:
       mode: rule
-      choices: [ask, plan]
+      choices: [ ask, plan ]
       rules:
         - { when: 'open_questions > 0', choice: ask, rationale: 'the goal cannot be done without the person — every question on one card, once' }
       default_choice: plan
-  - { node_id: ask, kind: hitl, recipe: 'handler:copilot-ask', max_visits: 1 }
-  - { node_id: plan, kind: prompt, recipe: 'handler:copilot-plan', max_visits: 3 }
-  - { node_id: plan-check, kind: gate, recipe: 'handler:copilot-plan-check', max_visits: 3 }
-  - { node_id: assign, kind: agent, recipe: 'handler:copilot-assign', max_visits: 6 }
-  - { node_id: drive, kind: agent, recipe: 'handler:copilot-drive', max_visits: 6 }
-  - { node_id: verify, kind: gate, recipe: 'handler:copilot-verify', max_visits: 6 }
-  - { node_id: failure, kind: agent, recipe: 'handler:copilot-failure', max_visits: 6 }
-  - node_id: autopsy
-    kind: subgraph
-    recipe: none
+  - { id: ask, type: hitl, recipe: 'handler:copilot-ask', max_visits: 1 }
+  - { id: plan, type: prompt, recipe: 'handler:copilot-plan', max_visits: 3 }
+  - { id: plan-check, type: gate, recipe: 'handler:copilot-plan-check', max_visits: 3 }
+  - { id: assign, type: agent, recipe: 'handler:copilot-assign', max_visits: 6 }
+  - { id: drive, type: agent, recipe: 'handler:copilot-drive', max_visits: 6 }
+  - { id: verify, type: gate, recipe: 'handler:copilot-verify', max_visits: 6 }
+  - { id: failure, type: agent, recipe: 'handler:copilot-failure', max_visits: 6 }
+  - id: autopsy
+    type: subgraph
     call: autopsy@1
     max_visits: 6
     budget: { inner_steps: 2 }
-    input: { ask: '$failure.result.ask', context: { death: '$failure.result.death' } }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - { node_id: triage, kind: agent, recipe: 'handler:copilot-triage', max_visits: 6 }
-  - node_id: next
-    kind: decision
-    recipe: none
+    with: { ask: '$failure.result.ask', context: { death: '$failure.result.death' } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - { id: triage, type: agent, recipe: 'handler:copilot-triage', max_visits: 6 }
+  - id: next
+    type: decision
     max_visits: 6
     decision:
       mode: rule
-      choices: [assign, card]
+      choices: [ assign, card ]
       rules:
         - { when: 'route == needs-human', choice: card, rationale: 'the autopsy says only the person can unblock it' }
         - { when: 'rounds_left == 0', choice: card, rationale: 'every round spent — stop and ask once, autopsy in hand' }
         - { when: 'bodies_left == 0', choice: card, rationale: 'every allowed body already failed this part' }
       default_choice: assign
-  - { node_id: card, kind: hitl, recipe: 'handler:copilot-card', max_visits: 2 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: needs-you, kind: hitl, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: card, type: hitl, recipe: 'handler:copilot-card', max_visits: 2 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: needs-you, type: hitl, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: intake, on: outcome, map: { ok: clarify, fail: failed } }
   - { from: clarify, on: outcome, map: { clarified: ask-route, invalid: needs-you, fail: failed } }
@@ -85,7 +88,7 @@ edges:
   - from: autopsy
     on: outcome
     map: { recover: triage, re-author: triage, split: triage, land-repair: triage, needs-human: triage, no-action: triage }
-    fallback: [{ node: triage, requires: [] }]
+    fallback: [ { node: triage, requires: [] } ]
   - { from: triage, on: outcome, map: { ok: next } }
   - { from: next, on: outcome, map: { assign: assign, card: card, failed: card, hitl: card } }
   - { from: card, on: outcome, map: { answered: assign, silent: needs-you, fail: needs-you } }

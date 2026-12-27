@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-STUCK-COMMIT-UNKNOWN-DD0E44-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Proof-only: #54613 fixed production. Two machines pass with unborn HEAD; an empty repo fails closed. The adjacent test exercises the pre-fix script."
+    }
+  }
+}

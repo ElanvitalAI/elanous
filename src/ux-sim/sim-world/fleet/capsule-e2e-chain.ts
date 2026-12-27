@@ -33,7 +33,7 @@ export type SceneCase = keyof typeof cases;
 const isRepair = (name: SceneCase) => ['repair','relay','pty'].includes(name);
 export type CapsuleDevice = { host: string; hq: string; origin: string; seams: LiveBatchRemoteSeams };
 export async function capsule(root: string, name: SceneCase, shell = 'bash', mutation = '',
-  device?: { spot?: boolean; origin?: string; ready: (d: CapsuleDevice) => void }) {
+  device?: { spot?: boolean; origin?: string; hqSeenScene?: boolean; ready: (d: CapsuleDevice) => void }) {
   const home = mkdtempSync(join(realpathSync(root), 'capsule-'));
   const host = (device?.spot ? 'spot-' : '') + home.split('/').at(-1)!.toLowerCase();
   const repair = isRepair(name);
@@ -66,8 +66,9 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
     const out = spawnElanousSync(['--config-dir', home, 'fleet', 'batch',
       '--goals-file', join(work, 'goals.json'), '--json', '--kind', 'child-harness', '--repo', hq],
       { bin: join(import.meta.dir, '../../../../bin/elanous.mjs'), stateDir: home, encoding: 'utf8', timeout: 40000, env: { ...process.env, ELANOUS_STATE_DIR: home, FLEET_BATCH_WORK: work, ELANOUS_LLM_MODE: 'real' } });
-    const line = String(out.stdout).trim().split('\n').filter(l => l.startsWith('{')).at(-1);
-    assert(line, 'batch printed no envelopes: ' + String(out.stdout).slice(-300) + String(out.stderr).slice(-300));
+    const stdout = out.stdout.toString();
+    const line = stdout.trim().split('\n').filter(l => l.startsWith('{')).at(-1);
+    assert(line, 'batch printed no envelopes: ' + stdout.slice(-300) + out.stderr.toString().slice(-300));
     return { text: line, envelope: JSON.parse(line).envelopes[0] as { state: string; stage?: string; reason?: string; owner?: string; summary: string } };
   };
   // The refusal reaches the conductor's harvest through the batch answer; the ledger row is what autopsy and cards read.
@@ -113,7 +114,7 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
     git(hq, ['add','open.test.js']); git(hq, ['commit','-qm','open']); git(hq, ['push','origin',branch]);
   }
   const before = git(hq, ['rev-parse','HEAD']).trim();
-  const fault = device && name !== 'repo' ? 'canary' : ['A','F','H','C','E'].includes(mutation) ? name : mutation || name;
+  const fault = device?.hqSeenScene ? 'hq-seen' : device && name !== 'repo' ? 'canary' : ['A','F','H','C','E'].includes(mutation) ? name : mutation || name;
   if (fault !== 'repo') {
     git(home, ['clone','--depth=1','file://' + origin,repo]); git(repo, ['remote','set-url','origin',origin]);
     git(repo, ['config','user.name','SimKit']); git(repo, ['config','user.email','sim@example.invalid']);
@@ -137,7 +138,9 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
   const dir = path('bin'); mkdirSync(dir);
   const bin = (file: string, body: string) => writeFileSync(join(dir,file), '#!/bin/sh\n' + body, { mode: 0o755 });
   const worker = join(import.meta.dir, 'capsule-e2e-worker.ts');
-  bin('eln', 'exec bun -e ' + shellQuote(`import {worker} from ${JSON.stringify(worker)}; await worker((await Bun.stdin.json())[0])`));
+  bin('eln', fault === 'hq-seen'
+    ? `exec ${shellQuote(process.execPath)} --preload ${shellQuote(join(import.meta.dir, 'hq-seen-batch-preload.ts'))} ${shellQuote(join(import.meta.dir, '../../../../bin/elanous.mjs'))} --test --config-dir ${shellQuote(home)} "$@"`
+    : 'if [ "$1" = "--version" ]; then echo "0.4.28-sim"; exit 0; fi\nexec bun -e ' + shellQuote(`import {worker} from ${JSON.stringify(worker)}; await worker((await Bun.stdin.json())[0])`));
   bin('gh', `case "$1 $2" in
     "pr create") git ls-remote origin refs/heads/$BRANCH | grep -q "^$(git rev-parse HEAD)" || exit 1
       printf P >> "$HOME/trace"; echo "https://github.com/sim/repo/pull/$PR";;

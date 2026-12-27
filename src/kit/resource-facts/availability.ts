@@ -39,6 +39,8 @@ export interface NetworkAvailabilityPolicy {
 
 export interface AvailabilityPolicy {
   readonly freshness?: { maxAgeMin: number; staleShare: number; noWriteMin: number; timeoutMs: number };
+  /** Minutes a last-known-good world-ledger snapshot may be reused when the ledger is unreadable. */
+  readonly ledgerFallbackMaxAgeMin?: number;
   readonly network?: NetworkAvailabilityPolicy;
   /** Minutes a host may stay unanswered before it is marked unavailable (0 = at once). */
   readonly unreachableAfterMin: number;
@@ -72,13 +74,20 @@ export function parseAvailabilityPolicy(text: string): AvailabilityPolicy {
       };
     } catch { /* a malformed freshness setting must not disable the network hold */ }
   }
-  if (a?.common_failure_fraction === undefined && a?.max_degraded_min === undefined && a?.hq_probe_url === undefined) return base;
+  let ledgerFallbackMaxAgeMin: number | undefined;
+  if (a?.ledger_fallback_max_age_min !== undefined) {
+    const n = a.ledger_fallback_max_age_min;
+    if (typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 1440) ledgerFallbackMaxAgeMin = n;
+  }
+  if (a?.common_failure_fraction === undefined && a?.max_degraded_min === undefined && a?.hq_probe_url === undefined) {
+    return { ...base, ...(freshness ? { freshness } : {}), ...(ledgerFallbackMaxAgeMin !== undefined ? { ledgerFallbackMaxAgeMin } : {}) };
+  }
   const commonFailureFraction = num('common_failure_fraction');
   const hqProbeUrl = a?.hq_probe_url;
   if (commonFailureFraction <= 0.5 || commonFailureFraction > 1 || typeof hqProbeUrl !== 'string' || new URL(hqProbeUrl).protocol !== 'https:') {
     throw new Error('host-availability policy: invalid HQ network probe configuration');
   }
-  return { ...base, ...(freshness ? { freshness } : {}), network: { commonFailureFraction, maxDegradedMin: num('max_degraded_min'), hqProbeUrl } };
+  return { ...base, ...(freshness ? { freshness } : {}), ...(ledgerFallbackMaxAgeMin !== undefined ? { ledgerFallbackMaxAgeMin } : {}), network: { commonFailureFraction, maxDegradedMin: num('max_degraded_min'), hqProbeUrl } };
 }
 
 /** Unreadable policy → the behaviour before the policy existed: unavailable at once, no tailnet cache. */

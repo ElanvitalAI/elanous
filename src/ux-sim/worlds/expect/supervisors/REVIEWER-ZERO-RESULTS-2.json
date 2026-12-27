@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEWER-ZERO-RESULTS-2": {
+      "expect": "green",
+      "greenSince": "2026-12-26 REVIEWER-ZERO-RESULTS-2",
+      "reason": "The real review loop raises one alert despite a start without a result and closes it after a result."
+    },
+    "supervisors/REVIEWER-ZERO-RESULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 REVIEWER-ZERO-RESULTS-2",
+      "reason": "The real review loop exercises alerting, normal stops and recovery."
+    }
+  }
+}

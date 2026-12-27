@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-OTHER-5": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The original-head liaison receipt reaches intake and train-manager decisions preserve the existing doors."
+    }
+  }
+}

@@ -1,6 +1,9 @@
+import { beginSecretEntry, type SecretEntryPort } from '../security/vault-sidechannel.js';
+import { createHash } from 'node:crypto';
 // BROWSER-SECRET-INJECT (0.4.5) ⊕ ELANOUS-BROWSER-EXT-ACCOUNT (0.4.6) — the pure rules of «fill my saved sign-in», shared by the
 // desktop browser (apps/desktop/src/browser-site-credentials.ts re-exports these) and the companion hub in the person's own
-// browser (src/browser-companion/hub.ts). Vault ids site:<host>:username / site:<host>:password · https only (http only for
+// browser (src/browser-companion/hub.ts). Vault ids site:<host>:username / site:<host>:password, with -<tag> on account-scoped
+// ids · https only (http only for
 // listed local hosts) · per-site consent (Allow once · Always allow · Don't allow — «Always» kept in a 0600 file) · the page-side
 // functions that set values from an isolated JS world and return only booleans. Values never reach the agent, a log or a snapshot.
 // No Electron and no vault backend here: each body brings its own vault (desktop = `elanous secret site` pipe · hub = in-process).
@@ -11,30 +14,80 @@ import { BrowserActionError, type Cdp } from './browser-agent-actions.js';
 
 export interface SiteCredential { username?: string; password?: string }
 
+/** Stable, non-secret suffix for an account-scoped site key. */
+export function siteAccountTag(host: string, account: string): string {
+  const h = host.trim().toLowerCase();
+  const a = account.trim().normalize('NFC').toLowerCase();
+  return createHash('sha256').update(`elanous-site-account@1\0${h}\0${a}`).digest('hex').slice(0, 16);
+}
+
 /** The vault seam. `has` answers from secret ids only (no value is read); `read` is called after consent, right before filling. */
 export interface SiteVault {
-  has(host: string): Promise<{ username: boolean; password: boolean; pendingRotation?: true }>;
-  read(host: string): Promise<SiteCredential>;
+  has(host: string, account?: string): Promise<{ username: boolean; password: boolean; pendingRotation?: true; legacy?: boolean }>;
+  read(host: string, account?: string): Promise<SiteCredential>;
+  /** Account labels only; values never leave the vault process. */
+  listAccounts?(host: string): Promise<string[]>;
+  /** Whose vault this is, as recorded; nothing while no owner is recorded. */
+  vaultKind?(host: string): Promise<'personal' | 'company' | undefined>;
   /** Metadata only; pending values remain in the vault. */
-  listPendingRotations?(): Promise<Array<{ site: string; since: string }>>;
+  listPendingRotations?(): Promise<Array<{ site: string; since: string; account?: string }>>;
   /** Hands a generated password to `inject`. The saved sign-in keeps the old password until `settleRotation` says the site took it. */
-  rotate?(host: string, inject: (previous: string, next: string) => Promise<void>): Promise<string>;
+  rotate?(host: string, inject: (previous: string, next: string) => Promise<void>, account?: string): Promise<string>;
   /** The person's answer for the pending change. `kept-other` = the saved password was changed elsewhere meanwhile and stays. */
-  settleRotation?(host: string, accepted: boolean): Promise<{ revision: string; outcome: 'accepted' | 'rejected' | 'kept-other' }>;
+  settleRotation?(host: string, accepted: boolean, account?: string): Promise<{ revision: string; outcome: 'accepted' | 'rejected' | 'kept-other' }>;
 }
 
 export interface CredentialRules {
   readonly idPrefix: string;
   readonly usernameSuffix: string;
   readonly passwordSuffix: string;
+  readonly totpSuffix?: string;
   /** Hosts where plain http is allowed (local dev servers). Everywhere else only https. */
   readonly httpHosts: readonly string[];
 }
 
-/** Vault ids for a host: site:<host>:username / site:<host>:password (lower-case host, no port). */
-export function credentialIds(host: string, rules: CredentialRules): { username: string; password: string } {
+/** Vault ids for a host: site:<host>:username / site:<host>:password (lower-case host, no port), with -<tag> for an account. */
+export function credentialIds(host: string, rules: CredentialRules, account?: string): { username: string; password: string } {
   const h = host.toLowerCase();
-  return { username: `${rules.idPrefix}${h}${rules.usernameSuffix}`, password: `${rules.idPrefix}${h}${rules.passwordSuffix}` };
+  const normalized = account === undefined ? '' : account.trim().normalize('NFC').toLowerCase();
+  const tag = normalized ? `-${siteAccountTag(h, normalized)}` : '';
+  const username = `${rules.idPrefix}${h}${rules.usernameSuffix}${tag}`;
+  const password = `${rules.idPrefix}${h}${rules.passwordSuffix}${tag}`;
+  if (tag && (username.length > 128 || password.length > 128)) throw new Error('saved sign-in name is too long');
+  return { username, password };
+}
+
+export interface SiteCredentialIdSelection { primary: { username: string; password: string }; secondary?: { username: string; password: string } }
+export async function selectSiteCredentialIds(
+  host: string,
+  rules: CredentialRules,
+  account: string | undefined,
+  username: string | undefined,
+  get: (id: string) => Promise<string | undefined>,
+  list: () => Promise<string[]>,
+): Promise<SiteCredentialIdSelection> {
+  const legacy = credentialIds(host, rules);
+  const target = account ?? username;
+  if (!target) return { primary: legacy };
+  const tagged = credentialIds(host, rules, target);
+  const present = new Set(await list());
+  const taggedWhole = present.has(tagged.username) && present.has(tagged.password);
+  const [legacyUsername, legacyPassword] = await Promise.all([get(legacy.username), get(legacy.password)]);
+  const legacyMatches = typeof legacyUsername === 'string' && !!legacyUsername && typeof legacyPassword === 'string' && !!legacyPassword && siteAccountTag(host, legacyUsername) === siteAccountTag(host, target);
+  if (taggedWhole) return { primary: tagged, ...(legacyMatches ? { secondary: legacy } : {}) };
+  if (legacyMatches) return { primary: legacy };
+  return { primary: tagged };
+}
+
+/** The account-scoped TOTP id. Legacy callers keep using the untagged id. */
+export function totpCredentialId(host: string, rules: { readonly idPrefix: string; readonly totpSuffix?: string }, account?: string): string {
+  if (!rules.totpSuffix) throw new Error('desktop-browser policy: totp_suffix missing');
+  const h = host.toLowerCase();
+  const normalized = account === undefined ? '' : account.trim().normalize('NFC').toLowerCase();
+  const tag = normalized ? `-${siteAccountTag(h, normalized)}` : '';
+  const id = `${rules.idPrefix}${h}${rules.totpSuffix}${tag}`;
+  if (tag && id.length > 128) throw new Error('saved sign-in name is too long');
+  return id;
 }
 
 /** Which vault host a page may receive credentials for — the page's own hostname, https only (http for listed local hosts). */
@@ -80,6 +133,16 @@ export class SiteConsent {
     if (answer !== 'always') return;
     const file = this.read();
     file.sites[host] = { decision: 'allow', at: this.now().toISOString() };
+    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
+    const tmp = `${this.path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(file, null, 2), { mode: 0o600 });
+    renameSync(tmp, this.path);
+  }
+
+  revoke(host: string): void {
+    const file = this.read();
+    if (!file.sites[host]) return;
+    delete file.sites[host];
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     const tmp = `${this.path}.tmp`;
     writeFileSync(tmp, JSON.stringify(file, null, 2), { mode: 0o600 });
@@ -201,6 +264,7 @@ export async function isolatedWorld(cdp: Cdp, worldName: string): Promise<number
 }
 
 export interface FillSignInRequest {
+  sidechannel?: SecretEntryPort;
   host: string;
   vault: SiteVault;
   /** Which of the two the vault holds (from `vault.has` — no value read yet). */
@@ -215,6 +279,7 @@ export interface FillSignInRequest {
 /** Find the password (and username) field from an isolated world, check it belongs to `host`, ask, then read the vault and set
  *  the values. Values live only inside this call: vault → CDP argument → page field. Only field names come back. */
 export async function fillSavedSignIn(cdp: Cdp, req: FillSignInRequest): Promise<{ fields: Array<'username' | 'password'>; submitted: boolean }> {
+  let endSecret: (() => void) | undefined;
   const ctx = await isolatedWorld(cdp, 'elanous-fill');
   const pw = await cdp('Runtime.evaluate', { expression: passwordFieldExpression(req.passwordSelector), contextId: ctx, returnByValue: false });
   const pwResult = pw.result as { objectId?: string; subtype?: string } | undefined;
@@ -233,6 +298,7 @@ export async function fillSavedSignIn(cdp: Cdp, req: FillSignInRequest): Promise
     if (!(await req.ask({ username: req.present.username && userId !== undefined, password: true }))) {
       throw new BrowserActionError('consent-denied', `the person did not allow the saved sign-in for ${req.host}`);
     }
+    endSecret = await beginSecretEntry(req.sidechannel).catch(() => { throw new BrowserActionError('consent-denied', 'Secret entry paused. Confirm the capture warning to continue.'); });
     const fields: Array<'username' | 'password'> = [];
     {
       const saved = await req.vault.read(req.host);
@@ -242,7 +308,11 @@ export async function fillSavedSignIn(cdp: Cdp, req: FillSignInRequest): Promise
     if (!fields.includes('password')) throw new BrowserActionError('eval-error', 'the page did not take the saved password');
     const submitted = req.submit === true && valueOf(await call(pwId, SUBMIT_FORM_FUNCTION)) === true;
     return { fields, submitted };
+  } catch (error) {
+    if (error instanceof BrowserActionError) throw error;
+    throw new BrowserActionError('refused', 'Secret fill unavailable. Hand the tab to the person.');
   } finally {
+    endSecret?.();
     for (const objectId of objects) void cdp('Runtime.releaseObject', { objectId }).catch(() => undefined);
   }
 }

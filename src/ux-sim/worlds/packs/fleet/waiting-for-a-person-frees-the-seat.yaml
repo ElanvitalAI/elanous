@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: WAITING-FOR-A-PERSON-FREES-THE-SEAT
+    module: src/ux-sim/sim-world/fleet/waiting-for-a-person-frees-the-seat.ts

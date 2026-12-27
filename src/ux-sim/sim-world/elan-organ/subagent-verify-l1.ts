@@ -7,7 +7,7 @@ import type { ReviewSnapshotPool } from '../../../worker/subagent-static-review.
 import type { WorkerOwnEvent } from '../../../worker/contract.js';
 import type { SimWorldScenario } from '../types.js';
 
-type Case = 'shared' | 'write' | 'stale' | 'missing' | 'cold';
+type Case = 'shared' | 'write' | 'non-string' | 'stale' | 'missing' | 'cold';
 const sha = 'a'.repeat(40);
 
 /** Consumer-contract proof only: snapshot materialization is the predecessor's port.
@@ -28,7 +28,7 @@ export async function runStaticReviewScene(kind: Case, record: (kind: string, da
       assert.ok(options?.tools?.some((tool) => tool.name === 'SnapshotRead'));
       assert.ok(!options?.tools?.some((tool) => tool.name === 'Write'));
       if (turns++ === 0) yield { type: 'tool_call', id: 'read', name: 'SnapshotRead',
-        args: kind === 'write' ? { operation: 'write', path: 'file.ts' } : { operation: 'show', path: 'file.ts' } };
+        args: kind === 'write' ? { operation: 'write', path: 'file.ts' } : kind === 'non-string' ? { operation: ['show'], path: '../outside' } : { operation: 'show', path: 'file.ts' } };
       else yield { type: 'text', delta: '{"verdict":"pass","findings":[]}' };
     },
   };
@@ -62,14 +62,14 @@ export async function runStaticReviewScene(kind: Case, record: (kind: string, da
     const handle = await spawn;
     await done;
     const output = await driver.collect!(handle.ref, policy.drivers.subagent, 'done');
-    assert.equal(output.result?.ok, kind !== 'write', JSON.stringify(registry.list().map((task) => ({ error: task.error, result: task.result }))));
+    assert.equal(output.result?.ok, kind !== 'write' && kind !== 'non-string', `expected review ok=${kind !== 'write' && kind !== 'non-string'}, observed ${String(output.result?.ok)}; tasks=${JSON.stringify(registry.list().map((task) => ({ error: task.error, result: task.result })))}`);
     const receipt = JSON.parse(output.result!.summary);
     assert.equal(receipt.targetSha, sha);
     assert.equal(receipt.isolation, 'L1');
-    assert.equal(receipt.reviewed, kind !== 'write');
+    assert.equal(receipt.reviewed, kind !== 'write' && kind !== 'non-string');
     assert.equal(receipt.sharedHit, kind !== 'cold');
     assert.equal(releases, 1);
-    if (kind === 'write') {
+    if (kind === 'write' || kind === 'non-string') {
       assert.deepEqual(reads, []);
       assert.ok(rows.some((row) => row.kind === 'output' && row.text.includes('EACCES')));
     } else assert.deepEqual(reads, [{ operation: 'show', path: 'file.ts' }]);

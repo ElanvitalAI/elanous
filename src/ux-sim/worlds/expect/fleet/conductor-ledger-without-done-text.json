@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CONDUCTOR-LEDGER-WITHOUT-DONE-TEXT": {
+      "expect": "green",
+      "greenSince": "2026-12-27 SCENE-SHOWS-CONDUCTOR-LEDGER-WITHOUT-DONE-TEXT",
+      "reason": "Ended goal text and contracts are external, measured, recoverable, and reusable."
+    }
+  }
+}

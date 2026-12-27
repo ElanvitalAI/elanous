@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-UNION-MAP-REDUCE-ON-THE-GRID": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Shipped Union map-reduce keeps finished shards and names a lost body."
+    }
+  }
+}

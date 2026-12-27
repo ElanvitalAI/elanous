@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: GH-GOVERNOR-UNKNOWN-PAGES-SAID
+    module: src/ux-sim/sim-world/judge/gh-governor-unknown-pages-said.ts

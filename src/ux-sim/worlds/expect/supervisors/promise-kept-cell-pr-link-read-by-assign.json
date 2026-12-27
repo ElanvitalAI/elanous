@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-CELL-PR-LINK-READ-BY-ASSIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Seat assignment blocks open/landed PRs with PR numbers and blocks unreadable PR lists as unknown even without target paths or on named-repair; human --force passes audited with UNKNOWN warning."
+    }
+  }
+}

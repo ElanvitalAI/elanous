@@ -19,6 +19,7 @@ import type { SimWorldScenario } from '../types.js';
 import { withOwnProcesses } from './own-processes.js';
 import { rig } from './spot-edge-conductor.js';
 import { run, type Case } from './SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW.js';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 
 const REPO = join(import.meta.dir, '../../../..'), ID = 'HANDOVER-STOPPED-BODY', ONE = 'WORK-CELL', TWO = 'OTHER-CELL', A = 'spot-one', B = 'hand-two', C = 'hand-three', D = 'hand-four';
 const BASE = 'a'.repeat(40), head = (id: string): string => (id === ONE ? '1' : '2').repeat(40);
@@ -68,7 +69,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // E2: the last copy does not say that the body stopped.
     const silent = await real('silent', { refuses: true });
-    assert.deepEqual([silent.out.to, silent.rows], [[], []]);
+    assert.deepEqual(silent.out.to, []); assert.ok(silent.rows.every(x => x.exit === 'waits'));
 
     // E3: nobody has room. The goal waits first in line, and the next try starts it (the scene of the notice checks the line).
     const full = await real('full', { full: true });
@@ -99,8 +100,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // The same without the node: nothing starts and nothing is held.
     const bare = world(at('bare')), graph = join(at('bare'), 'no-handover.yaml');
-    const text = readFileSync(BODY_HANDOVER, 'utf8').replace(/ {2}- node_id: handover\n(?: {4}.*\n)+/u, '').replace(/ {2}- \{ from: handover,.*\n/u, '').replace('next: handover', 'next: pick');
-    assert.ok(!/^[^#]*handover@1/mu.test(text)); writeFileSync(graph, text); writeFileSync(join(at('bare'), 'recipes.yaml'), '{}\n');
+    const text = readGraphFile(BODY_HANDOVER) as { nodes: { node_id: string; call?: string }[]; edges: { from: string }[] }, gone = text.nodes.find(n => n.call?.startsWith('handover@'))!.node_id;
+    const without = JSON.stringify({ ...text, nodes: text.nodes.filter(n => n.node_id !== gone), edges: text.edges.filter(e => e.from !== gone) }).replaceAll(`"next":"${gone}"`, '"next":"pick"');
+    assert.ok(!without.includes('handover@1') && !without.includes('"handover"')); writeFileSync(graph, without); writeFileSync(join(at('bare'), 'recipes.yaml'), '{}\n');
     assert.deepEqual([await startBeside(bare.deps(), A, [ONE, TWO], bare.since, () => 0, graph), bare.r.launches, bare.claims(), said(bare.r.dir).filter(e => e.step === 'handover-stopped')], [{ handed: [], placed: [] }, [], [], []]);
 
     // E2: a copy that is older than the batch says nothing about this body.

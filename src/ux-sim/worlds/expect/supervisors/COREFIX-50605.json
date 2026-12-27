@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50605": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Changed-tsc timeouts preserve diagnostics and are classified for retry."
+    }
+  }
+}

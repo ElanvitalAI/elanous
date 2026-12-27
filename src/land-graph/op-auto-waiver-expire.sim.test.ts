@@ -9,11 +9,11 @@
 //    node validates only (op-waiver.sh --dry-run · nothing written). Every scene reads the window from the policy (or pins a historical
 //    row as an object) — no wall clock, no grant literal, so a renewal or a shortened expires_at keeps the scenes' meaning.
 import { describe, expect, test } from 'bun:test';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { parse } from 'yaml';
 import { decide, type Facts, type PrInfo } from './land-graph.js';
 import {
   LAND_REVIEW_HOLD_POLICY_FILE, loadReviewHoldPolicy, parseReviewHoldPolicy, reviewAdmission, reviewHoldFingerprint,
@@ -213,7 +213,7 @@ describe('DOCS-ONLY-EXEMPT (12-12 07:3x decision «문서만 바꾼 PR 은 리�
 });
 
 describe('OP-AUTO-WAIVER-EXPIRE ⊕ CROWN-ABSENCE-DELEGATION-1215: the direct-land waiver node (real node command · stub op-waiver.sh)', () => {
-  const node = (parse(readFileSync(join(REPO, 'graphs/ops/direct-land.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; input: { run: string } }> })
+  const node = (readGraphFile(join(REPO, 'graphs/ops/direct-land.yaml')) as { nodes: Array<{ node_id: string; input: { run: string } }> })
     .nodes.find(n => n.node_id === 'waiver')!;
   // The runtime = this tree's src/graphs/node_modules ⊕ a stub bin/elanous.mjs whose `land review-gate` answers GATE_RC (0 admit · 3 refuse)
   // — or, with GATE_FIXTURE, the REAL admission (reviewAdmission ⊕ the policy file the node reads ⊕ the wall clock) over a #45320-shaped PR

@@ -4,10 +4,12 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { appendRx, loadElanLedgerPolicy, readRx, rxRow } from '../elan-ledger/index.js';
+import { COUNCIL_ACTS_KEY, councilExecutes } from '../council-acts/index.js';
+import { setOpsValue } from '../ops-values/door.js';
 import { openMsgStore } from '../../msg/msg-store.js';
 import { prescriptionsPath } from './coordinator-observe.js';
 import { owedRx, readRxStrict } from './rx-actor.js';
-import { evidenceCells, liveLevers, liveSubRxTickFor, rxDoorLine, subRxAtDoor, supplyAddressOf } from './rx-levers-live.js';
+import { evidenceCells, liveLevers, liveSubRxTick, liveSubRxTickFor, rxDoorLine, subRxAtDoor, supplyAddressOf } from './rx-levers-live.js';
 import { loadAuthority, loadRxLeverPolicy, parseRxLeverPolicy, rxCauseOf, subRxTick } from './rx-sub-hook.js';
 
 const NOW = new Date('2026-12-17T05:00:00.000Z');
@@ -18,6 +20,8 @@ const row = (id: string, actor: string) => rxRow({ id, elan: 'TC', kpi: 'judge_q
 test('the shipped lever table parses · every lever names an authority the same sub owns', () => {
   const p = loadRxLeverPolicy();
   expect(p.families).toEqual(['stage-jam', 'subcoord', 'stage-capacity']);
+  expect(p.levers['REVIEW-LOOP']?.['stage-judge']).toEqual({ lever: 'judge-evidence-rerequest', authority: 'judge-rerequest' });
+  expect(p.levers['JUDGE-BUTLER']).toBeUndefined(); // an old name resolves to REVIEW-LOOP: a table under it is never read
   for (const [actor, causes] of Object.entries(p.levers)) for (const r of Object.values(causes)) if (r.none === undefined) expect(loadAuthority(p.organ, r.authority)?.owner).toBe(actor); else expect(r.none).toMatch(/ — /u);
   expect(parseRxLeverPolicy({ schema: 'rx-levers@1', organ: 'tc', families: ['stage-jam'], levers: { 'GATE-DESK': { x: { none: 'why', lever: 'l' } } } }).errors.join(' | ')).toContain('none = a reason, alone');
   const steps = Object.entries(p.levers).flatMap(([actor, causes]) => Object.values(causes).flatMap(r => r.lever && r.next ? [[actor, r.next.lever, loadAuthority(p.organ, r.next.authority)?.owner]] : []));
@@ -112,3 +116,29 @@ test('should-3: the door step — a throwing hook never reaches the tick (error 
   expect(subRxAtDoor(root, 'admin', home('admin'), NOW)).toEqual({});
   expect(() => readFileSync(join(home('admin'), 'rx-levers-last.json'))).toThrow();
 }));
+
+test('council-disabled: doorless stage-capacity row is carded once with no_act_door while actionable council row stays untouched', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rx-sub-hook-council-'));
+  try {
+    await setOpsValue({ key: COUNCIL_ACTS_KEY, value: false, by: 'OP', why: 'CEO 12-23' }, { stateRoot: root });
+    expect(councilExecutes(root)).toBe(false);
+    const file = prescriptionsPath(root, 'tc');
+    const handsId = `tc:stage-capacity:hands@${NOW.toISOString()}`;
+    const pregateId = `tc:stage-capacity:stage:pregate@${NOW.toISOString()}`;
+    appendRx(file, [row(handsId, 'DSP'), row(pregateId, 'GATE-DESK')]);
+    expect(owedRx(root, 'DSP', ['tc']).rows).toEqual([]);
+    expect(owedRx(root, 'DSP', ['tc'], { includeCouncil: true }).rows.map(r => r.id)).toEqual([handsId]);
+    const dspTick = liveSubRxTick(root, 'DSP', NOW);
+    const gateTick = liveSubRxTick(root, 'GATE-DESK', NOW);
+    expect(dspTick.why).toBeNull();
+    expect(dspTick.result?.carded).toEqual([handsId]);
+    expect(gateTick.why).toBeNull();
+    expect(gateTick.result?.pulled).toEqual([]);
+    expect(gateTick.result?.carded).toBeUndefined();
+    const rows = readRx(file);
+    expect(rows.find(r => r.id === handsId)).toMatchObject({ status: 'carded', no_act_door: 'no lever for hands in rx-levers.yaml' });
+    expect(rows.find(r => r.id === pregateId)?.status).toBe('open');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

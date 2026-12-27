@@ -16,7 +16,7 @@ import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
 import { liveIncidentIo, msgStoreMail } from '../incident/live.js';
 import { raise, resolve, type IncidentIo } from '../incident/index.js';
 import { readRepairRows } from '../smart-merge/repair-lane.js';
-import { doorKey, heldBack, NO_ANSWER, openAsks, readAnswers, settleActs, STOPPED, type Door } from './doors.js';
+import { doorKey, heldBack, NO_ANSWER, openAsks, readAnswers, scopeSilentDoors, settleActs, STOPPED, type Door } from './doors.js';
 import { NOT_REACHED, oneProcessRunner, type ActsRunner } from './acts-run.js';
 import { waitDoors } from './waits.js';
 import { toldWithoutRepair } from './told.js';
@@ -101,7 +101,7 @@ export function prBranchAt(repoDir: string, prs: readonly number[], timeoutMs: n
 function wakeRepairLane(stateRoot: string, pr: number | null, head: string | null, at: string): { rc: number | null; out: string } {
   if (pr === null || !head) return { rc: null, out: 'head-unknown: no head to wake repair-lane' };
   try {
-    const written = noteRepairWake(stateRoot, { pr, head, at });
+    const written = noteRepairWake(stateRoot, { pr, head, at, requested: true });
     return { rc: 0, out: written ? 'repair-wake.json: queued' : 'repair-wake.json: already queued' };
   } catch (e) {
     return { rc: 1, out: `repair-wake.json failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` };
@@ -114,9 +114,10 @@ function repairResults(stateRoot: string, prev: readonly AuditRow[], nowMs: numb
   const asks = openAsks(prev, nowMs - LOOK_BACK);
   if (!asks.length) return [];
   const rows = readRepairRows(stateRoot).filter(r => !r.synthetic);
+  const unanswered = new Set(prev.flatMap(a => (a.results ?? []).filter(r => r.result === NO_ANSWER).map(r => `${r.pr}@${r.head}@${r.asked_at}`)));
   return asks.flatMap(a => {
     const row = rows.filter(r => r.pr === a.pr && r.head === a.head && Date.parse(r.at) >= Date.parse(a.at)).at(-1);
-    if (!row && nowMs - Date.parse(a.at) < waitMs) return [];
+    if (!row && (nowMs - Date.parse(a.at) < waitMs || unanswered.has(`${a.pr}@${a.head}@${a.at}`))) return [];
     return [{ pr: a.pr, head: a.head, asked_at: a.at, result: row?.result ?? NO_ANSWER, why: (row?.why ?? 'the lane wrote no row on this head').split('\n')[0]!.slice(0, 200) }];
   });
 }
@@ -148,8 +149,10 @@ export interface RunAuditOptions {
 /** One line an hour of the operating values that end or ended. It never stops the audit. */
 function opsExpiry(o: RunAuditOptions): Pick<AuditRow, 'ops_expiry'> {
   try {
-    const { lines } = noticeExpiries(o.stateRoot, new Date(o.nowMs), o.expiryMail ?? ((key, to, body, deadlineAt) =>
-      msgStoreMail('LANDING-AUDIT')(key, to, body, { actionRequired: true, deadlineAt }) !== null));
+    const { lines } = noticeExpiries(o.stateRoot, new Date(o.nowMs), o.expiryMail ?? ((key, to, body, deadlineAt, informational) => {
+      const post = msgStoreMail('LANDING-AUDIT');
+      return informational ? post.accept(key, to, body) != null : post.accept(key, to, body, { actionRequired: true, deadlineAt }) != null;
+    }));
     return lines.length ? { ops_expiry: lines } : {};
   } catch (error) { return { ops_expiry: { error: String(error).slice(0, 300) } }; }
 }
@@ -201,7 +204,8 @@ export function runAudit(o: RunAuditOptions): AuditRow | { reason: string } {
   // {branch}: resolved per act · unknown = skipped and recorded (rc null · why), never run without it
   // a door that failed the last audits for one cause is not knocked on again, but for its probe — doors.ts
   const before = prev.at(-1)?.doors ?? [];
-  const answered = readAnswers(before, results, o.nowMs, policy.door_stop);
+  const scoped = scopeSilentDoors(before, audit.acts, o.nowMs, policy.door_stop);
+  const answered = scopeSilentDoors(readAnswers(scoped, results, o.nowMs, policy.door_stop), audit.acts, o.nowMs, policy.door_stop);
   const skipped = new Set<object>();
   for (const [a, d] of heldBack(answered, audit.acts, o.nowMs, policy.door_stop)) { a.rc = null; a.out = `${STOPPED}: ${d.cause} ×${d.times}`; skipped.add(a); }
   const wanted = audit.acts.filter(a => !skipped.has(a) && a.argv.includes('{branch}'));

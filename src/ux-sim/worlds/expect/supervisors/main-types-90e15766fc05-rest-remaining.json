@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-90E15766FC05-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The target files and their real dependencies type-check with no target or unknown diagnostics, and the original proof remains green.",
+      "greenSince": "MAIN-TYPES-90E15766FC05-REST-REMAINING"
+    }
+  }
+}

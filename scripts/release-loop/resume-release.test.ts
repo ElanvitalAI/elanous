@@ -1579,6 +1579,8 @@ test('resume announces the saved recipe source and gives the graph the verified 
     const result = await resumeReleaseRun({ runId: 'r', from: 'tui', partial: false, commandRoot }, { root, git: gitStub,
       onSource: (line) => lines.push(line), graph: async (_path, options) => {
         expect(options?.releaseCommandSource).toMatchObject({ root: realpathSync(commandRoot), cutTip: SHA });
+        // the one caller of the option names the same checked root and the same cut tip, nothing of its own
+        expect(options?.releaseCheckout).toEqual({ root: realpathSync(commandRoot), commit: SHA });
         return { status: 'done', runId: 'r' } as never;
       } });
     expect(result.state.status).toBe('done');
@@ -2082,7 +2084,7 @@ test('RELEASE-RECOVER-ONE-CMD: one recover appends the repair with the real cutR
   };
   try {
     // Start the saved failed release through the real graph runner so its graph/run identity and snapshot are real.
-    const initial = await runGraph(join(seat.work, 'graphs/release/release-loop.yaml'), {
+    const initial = await runGraph(join(seat.work, 'graphs/release/release-loop.yaml'), { madeByUs: true,
       runId: 'r', input: { version: RECOVER_VERSION, branchCut: true }, pinChildUniverse: true, quiet: true,
       deps: { root, runBash },
     });

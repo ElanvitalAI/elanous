@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-1C4005C99E877856AD9D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "BOARD-DEVBUMP-FAIL passes on both legacy and graph engines after updating its stale graph(soft-fail) expectation to hardStop on dev-bump."
+    }
+  }
+}

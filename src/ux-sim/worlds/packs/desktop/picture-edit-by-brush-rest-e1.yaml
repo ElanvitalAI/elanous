@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PICTURE-EDIT-BY-BRUSH-REST-E1
+    module: src/ux-sim/sim-world/desktop/picture-edit-by-brush-rest-e1.ts

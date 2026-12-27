@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-COLLECT-KEEPS-WHAT-CANNOT-CHANGE": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A sliced collection keeps immutable history, preserves unreachable receipts, and collects scene lists once"
+    }
+  }
+}

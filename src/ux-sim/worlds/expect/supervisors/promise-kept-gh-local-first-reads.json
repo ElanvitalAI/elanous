@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-GH-LOCAL-FIRST-READS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The existing local-first scene also checks that unknown paginated usage is reported honestly; the rest of the cell is not yet proven."
+    }
+  }
+}

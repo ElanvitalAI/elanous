@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-NO-HARDCODED-REVIEWERS": {
+      "expect": "green",
+      "reason": "REVIEW-NO-HARDCODED-REVIEWERS: policy and catalog edits route the shipped review lanes without hardcoded reviewer, engine, or model branches.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

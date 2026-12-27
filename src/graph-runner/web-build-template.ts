@@ -100,6 +100,8 @@ export interface WebBuildTemplateInput {
   readonly startMs: number;
   /** Lifetime of a preview link in the synthetic deployment host. */
   readonly previewTtlMs: number;
+  /** An installed copy of the template to run in place of the one in the package. */
+  readonly graph?: string;
 }
 
 /** Bind the template graph to a synthetic ops universe — fake web search, site maker, builder and deployment host,
@@ -165,10 +167,10 @@ export async function createWebBuildTemplateWorld(input: WebBuildTemplateInput):
   const graphInput = () => ({ appSlug: input.appSlug, request: input.request, context: { memberId: input.ownerId } });
   return {
     root: input.root, host, searches, sites, builds, notices, clock,
-    start: runId => runGraph(WEB_BUILD_TEMPLATE_GRAPH, options({ runId, input: graphInput() })),
+    start: runId => runGraph(input.graph ?? WEB_BUILD_TEMPLATE_GRAPH, options({ runId, input: graphInput() })),
     decide: (state, decision) => {
       decideGraphApproval(state.graphId, state.runId, decision, input.ownerId, runRoot);
-      return runGraph(WEB_BUILD_TEMPLATE_GRAPH, options({ resumeRunId: state.runId }));
+      return runGraph(input.graph ?? WEB_BUILD_TEMPLATE_GRAPH, options({ resumeRunId: state.runId }));
     },
   };
 }

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { screenWords } from './screen-words';
 import { memberSignupBody, memberSignupIntentFromSearch } from './member-signup-intent';
 
 test('invite and event codes pass together to the member signup body without internal IDs', () => {
@@ -48,7 +49,20 @@ test('invite code picks the first non-empty value across code= and eventCode= (U
   expect(memberSignupIntentFromSearch('?code=%20&eventCode=kcb-1114')).toEqual({ eventCode: 'KCB1114' });
   // an eventCode=-only link applies exactly like a code= link; both-empty still fails closed.
   expect(memberSignupIntentFromSearch('?eventCode=KCB1114')).toEqual({ eventCode: 'KCB1114' });
-  expect(() => memberSignupIntentFromSearch('?code=&eventCode=')).toThrow('행사 코드가 비어 있습니다.');
+  expect(() => memberSignupIntentFromSearch('?code=&eventCode=')).toThrow('The event code is empty.');
   // JSON metacharacters never reach a POST body: the intent layer rejects them outright.
-  expect(() => memberSignupIntentFromSearch('?code=z%22%2C%22evil%22%3A1')).toThrow('행사 코드가 올바르지 않습니다.');
+  expect(() => memberSignupIntentFromSearch('?code=z%22%2C%22evil%22%3A1')).toThrow('The event code is invalid.');
+});
+
+
+test('signup link errors translate to the visitor language', () => {
+  for (const [search, korean, english] of [
+    ['?code=&eventCode=', '행사 코드가 비어 있습니다.', 'The event code is empty.'],
+    ['?code=z%22%2C%22evil%22%3A1', '행사 코드가 올바르지 않습니다.', 'The event code is invalid.'],
+  ]) {
+    let message = '';
+    try { memberSignupIntentFromSearch(search!); } catch (error) { message = (error as Error).message; }
+    expect(screenWords(message, true)).toBe(korean);
+    expect(screenWords(message, false)).toBe(english);
+  }
 });

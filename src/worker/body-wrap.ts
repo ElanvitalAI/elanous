@@ -12,13 +12,36 @@ import { runtimeRoot } from '../instance/cli-bin.js';
 import { policiesDir, withOpsValues } from '../kit/ops-values/reader.js';
 import type { GraphEdgeSpec, GraphNodeSpec } from '../self-implement/graph-yaml.js';
 import type { Choice } from './triage.js';
+import { readHandoverNote, type HandoverNote } from './handover-note.js';
+
+/** Read only the note ref for the folder's actual starting commit. A failed read never prevents startup. */
+export function prepareHandover(git: (args: string[]) => string, goal: string, prefix: string): { reason: string; note?: HandoverNote } {
+  if (!/^[A-Za-z0-9._-]+$/.test(goal) || !/^refs\/[A-Za-z0-9._/-]+\/$/.test(prefix)) return { reason: 'invalid goal or note prefix' };
+  try {
+    const head = git(['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+    if (!/^[0-9a-f]{40}$/.test(head)) return { reason: 'starting commit unreadable' };
+    const ref = `${prefix}${goal}/${head.slice(0, 12)}.note`;
+    if (!git(['for-each-ref', '--format=%(refname)', ref]).split('\n').includes(ref)) return { reason: 'absent' };
+    const parents = git(['show', '-s', '--format=%P', ref]).trim();
+    if (parents !== head) return { reason: 'commit mismatch' };
+    const size = Number(git(['cat-file', '-s', ref]).trim());
+    if (!Number.isSafeInteger(size) || size < 0) return { reason: 'unreadable' };
+    if (size > 8192) return { reason: 'oversized' };
+    const text = git(['show', '-s', '--format=%B', ref]);
+    if (Buffer.byteLength(text) > 4097) return { reason: 'oversized' };
+    const note = readHandoverNote(text, goal);
+    return note ? { reason: 'accepted', note } : { reason: 'broken or goal mismatch' };
+  } catch { return { reason: 'unreadable' }; }
+}
 
 export const WRAP_STEPS = ['pick', 'place', 'prepare', 'author', 'start', 'work', 'check', 'commit', 'push', 'pr'] as const;
 export type WrapStep = (typeof WRAP_STEPS)[number];
 export type WrapAct = 'body' | 'retry' | 'seat' | 'prepare' | 'continue' | 'evidence' | 'collect' | 'author' | 'up';
 const ACTS: readonly string[] = ['body', 'retry', 'seat', 'prepare', 'continue', 'evidence', 'collect', 'author', 'up'] satisfies WrapAct[];
 export interface WrapReason { readonly code: string; readonly act: WrapAct; readonly step?: readonly WrapStep[]; readonly maxSame?: number; readonly match: RegExp }
-export interface WrapPolicy { readonly maxSame: number; readonly maxRepairs: number; readonly repairWallMs: number; readonly wallMs: number; readonly maxTurns: number; readonly checkRunMs: number; readonly authorMs: number; readonly authorBigFiles: number; readonly reasons: readonly WrapReason[] }
+/** One question of the `check` node (self-check.ts). `cut` = a line to remove · `callers` = the users of the edited functions. */
+export interface WrapAsk { readonly name: string; readonly by: 'cut' | 'callers'; readonly must?: boolean; readonly ask: string }
+export interface WrapPolicy { readonly maxSame: number; readonly maxRepairs: number; readonly repairWallMs: number; readonly wallMs: number; readonly maxTurns: number; readonly checkRunMs: number; readonly authorMs: number; readonly authorBigFiles: number; readonly asks: readonly WrapAsk[]; readonly callersMax: number; readonly reasons: readonly WrapReason[] }
 export interface WrapRefusal { readonly step: WrapStep; readonly code: string; readonly act: WrapAct; readonly words: string; readonly maxSame?: number }
 /** Which limit ended the repairs. It says the value was reached, not that the repair cannot work: the numbers of the policy are set from it. */
 export type WrapLimit = 'same' | 'repairs' | 'minutes' | 'turns';
@@ -128,7 +151,9 @@ export const bodyWrapNamed = (goal: string, env: Readonly<Record<string, string 
 export function loadWrapPolicy(text = readFileSync(join(policiesDir(), 'body-wrap.yaml'), 'utf8')): WrapPolicy {
   const p = parse(text), count = (key: string) => { const v = p?.[key]; if (!Number.isInteger(v) || v < 1) throw new Error(`Invalid body-wrap ${key}`); return v as number; };
   if (!Array.isArray(p?.reasons) || !p.reasons.length) throw new Error('Invalid body-wrap reasons');
-  return { maxSame: count('max_same'), maxRepairs: count('max_repairs'), repairWallMs: count('repair_wall_min') * 60_000, wallMs: count('repairs_wall_min') * 60_000, maxTurns: count('repairs_turns'), checkRunMs: count('check_run_min') * 60_000, authorMs: count('author_wall_min') * 60_000, authorBigFiles: count('author_big_files'),
+  const asks = p.asks as WrapAsk[];
+  if (!Array.isArray(asks) || !asks.some(a => a?.must) || asks.some(a => !/^[a-z]+$/u.test(a?.name ?? '') || !['cut', 'callers'].includes(a.by) || !a.ask) || new Set(asks.map(a => a.name)).size !== asks.length) throw new Error('Invalid body-wrap asks');
+  return { maxSame: count('max_same'), maxRepairs: count('max_repairs'), repairWallMs: count('repair_wall_min') * 60_000, wallMs: count('repairs_wall_min') * 60_000, maxTurns: count('repairs_turns'), checkRunMs: count('check_run_min') * 60_000, authorMs: count('author_wall_min') * 60_000, authorBigFiles: count('author_big_files'), asks, callersMax: count('callers_max'),
     reasons: (p.reasons as { code: string; act: WrapAct; step?: WrapStep[]; max_same?: unknown; match: string }[]).map(r => {
       if (!r.code || !ACTS.includes(r.act) || r.step?.some(s => !WRAP_STEPS.includes(s))) throw new Error(`Invalid body-wrap reason ${r.code}`);
       if (r.max_same !== undefined && (!Number.isInteger(r.max_same) || (r.max_same as number) < 1)) throw new Error(`Invalid body-wrap max_same for ${r.code}`);
@@ -143,17 +168,25 @@ export function readRefusal(step: WrapStep, words: string, policy = loadWrapPoli
 }
 
 const MISSING_EVIDENCE_RE = /(details|record|evidence)[^\n]{0,120}(missing|not present|absent)/iu;
-const FILE_EVIDENCE_RE = /(?:^|[\s(`'"])(?:[\w.-]+\/)*[\w.-]+\.(?:ts|tsx|js|mjs|cjs|yaml|yml|json|md|sh|py)\b/u;
+const FILE_EVIDENCE_RE = /(?:^|[\s(`'"])(?:[\w.-]+\/)*[\w.-]+\.(?:ts|tsx|js|mjs|cjs|yaml|yml|json|md|sh|py)\b/gu;
+
+function hasExistingFileRef(text: string): boolean {
+  if (!text || MISSING_EVIDENCE_RE.test(text)) return false;
+  for (const match of text.matchAll(FILE_EVIDENCE_RE)) {
+    const file = match[0].trim().replace(/^[(`'"]/u, '');
+    if (file && existsSync(join(runtimeRoot(), file))) return true;
+  }
+  return false;
+}
 
 /** True when a work item carries a record or a file that exists. */
 export function hasGoalEvidence(item: WrapGoalItem): boolean {
   if (item.files?.some(file => existsSync(join(runtimeRoot(), file)))) return true;
-  if (item.body && item.body.trim().length > 0) return true;
   if (item.record && (item.record.evidence?.trim() || item.record.line?.trim())) return true;
-  const text = (item.goal ?? '').trim();
-  if (!text || MISSING_EVIDENCE_RE.test(text)) return false;
-  const file = FILE_EVIDENCE_RE.exec(text)?.[0].trim().replace(/^[(`'"]/u, '');
-  return !!file && existsSync(join(runtimeRoot(), file));
+  const goal = (item.goal ?? '').trim();
+  const body = (item.body ?? '').trim();
+  if (MISSING_EVIDENCE_RE.test(goal) || MISSING_EVIDENCE_RE.test(body)) return false;
+  return hasExistingFileRef(goal) || hasExistingFileRef(body);
 }
 
 /** Attach found files and records to a work item without mutating when nothing was found. */

@@ -14,7 +14,7 @@
 // 세 얼굴: 관측 = `eln loop view <agent|address>` (live tab · `--once` · `--json`) ⊕ `els ls` loops[] / 판단 근거 = the tick age vs
 //   the agent's own wake cadence × stale_after_cadences («멈춤») · level off = «꺼짐» / 수복과 인계 = a stalled row names its L0 seat
 //   (the escalation is the trigger registry's · guardian heartbeat) · an unreadable source is «모름», never a false 0.
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, renameSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { kpiLine, loadCard, type AgentCard } from '../card.js';
@@ -201,7 +201,7 @@ export function collectResolvedLoopView(
   try { card = loadCard(decl.id, i.cardsRoot); } catch { /* a v3-only agent has no card */ }
   const mem = fileAgentMemory(i.stateRoot, decl.id, member.l0);
   const state = mem.readState();
-  const listed = compiled ? listedRow(compiled, i.stateRoot, member.l0) : null;
+  const listed = compiled ? listedRow(compiled, i.stateRoot, member.l0, i.now.getTime()) : null;
   const lvl = mem.level();
   const level = lvl.by === 'default' ? card?.startLevel ?? compiled?.levels.start ?? lvl.level : lvl.level;
   const lastTickAt = latest(state.lastTickAt, listed?.lastTickAt);
@@ -260,7 +260,7 @@ export function loopSeatState(liveness: LoopLiveness, running: boolean, unread: 
 }
 
 export interface ElsListing { readonly workspaces?: ReadonlyArray<{ readonly id?: string; readonly name?: string }>; readonly panes?: ReadonlyArray<ElsPaneLike> }
-export interface ElsPaneLike { readonly tab?: string; readonly title?: string; readonly workspace?: string; readonly address?: string; readonly command?: readonly string[]; readonly state?: string }
+export interface ElsPaneLike { readonly tab?: string; readonly title?: string; readonly workspace?: string; readonly address?: string; readonly command?: readonly string[]; readonly state?: string; /** People looking at the pane now. */ readonly viewerCount?: number }
 
 /** The agent id a pane runs `… loop view <id>` for · undefined = not a loop view pane. */
 export function loopViewPaneAgent(command: readonly string[] | undefined): string | undefined {
@@ -363,6 +363,12 @@ export function loopViewPaneBin(command: readonly string[] | undefined): string 
   return command?.find(part => /(?:^|\/)bin\/elanous\.mjs$/u.test(part));
 }
 
+/** Do two `…/bin/elanous.mjs` paths run the same build? (`current` is a link to one `versions/<build>`.) */
+function sameBuild(a: string, b: string): boolean {
+  if (a === b) return true;
+  try { return realpathSync(a) === realpathSync(b); } catch { return false; }
+}
+
 /**
  * Pure: which recorded view tabs to (re)open and which view tabs to close — ONE live `loop view <id>` pane per agent, in its space,
  * on the current install (LOOP-VIEW-NO-GARBAGE · 대표 12-04 09:53 «기존 가비지가 남는 것은 구조 문제»):
@@ -375,13 +381,14 @@ export function loopViewPaneBin(command: readonly string[] | undefined): string 
 export function planLoopViewTabs(decls: readonly LoopViewTabDecl[], listing: ElsListing, known: ReadonlyMap<string, string>, opts: { readonly currentBin?: string } = {}): { open: Array<{ agent: string; ws: string; title: string }>; close: Array<{ tab: string; agent: string }> } {
   const open: Array<{ agent: string; ws: string; title: string }> = []; const close: Array<{ tab: string; agent: string }> = [];
   const wsName = (id: string | undefined): string | undefined => (listing.workspaces ?? []).find(w => w.id === id)?.name;
+  // LOOP-TABS-KEEP-LIVE-TABS (12-25): `current/…` and `versions/<build>/…` can name one build, so the build decides, not the spelling.
   const stale = (p: ElsPaneLike): boolean => {
     if (!opts.currentBin) return false;
     const bin = loopViewPaneBin(p.command);
-    return bin !== undefined && bin !== opts.currentBin;
+    return bin !== undefined && !sameBuild(bin, opts.currentBin);
   };
   const closing = new Set<string>();
-  const closeTab = (p: ElsPaneLike, agent: string): void => { if (p.tab && !closing.has(p.tab)) { closing.add(p.tab); close.push({ tab: p.tab, agent }); } };
+  const closeTab = (p: ElsPaneLike, agent: string): void => { if (p.tab && !p.viewerCount && !closing.has(p.tab)) { closing.add(p.tab); close.push({ tab: p.tab, agent }); } };
   for (const d of decls) {
     const title = known.get(d.agent);
     if (!title) continue;
@@ -391,7 +398,8 @@ export function planLoopViewTabs(decls: readonly LoopViewTabDecl[], listing: Els
     for (const p of mine) if (p.state === 'exited') closeTab(p, d.agent);
     const panes = mine.filter(p => p.state !== 'exited');
     const here = panes.filter(p => p.workspace === d.ws || wsName(/^(?:[^:]+:)?([^/]+)\//u.exec(p.address ?? '')?.[1]) === d.ws);
-    const keep = here.find(p => !stale(p));
+    // A tab somebody is looking at stays as it is and nothing opens beside it; a later pass moves it once they leave.
+    const keep = panes.find(p => p.viewerCount) ?? here.find(p => !stale(p));
     for (const p of panes) if (p !== keep) closeTab(p, d.agent);
     if (!keep) open.push({ agent: d.agent, ws: d.ws, title });
   }
@@ -403,5 +411,5 @@ export function keptLoopViewPane<P extends ElsPaneLike>(agent: string, ws: strin
   const wsName = (id: string | undefined): string | undefined => (listing.workspaces ?? []).find(w => w.id === id)?.name;
   return (listing.panes ?? []).find(p => p.state !== 'exited' && loopViewPaneAgent(p.command) === agent
     && (p.workspace === ws || wsName(/^(?:[^:]+:)?([^/]+)\//u.exec(p.address ?? '')?.[1]) === ws)
-    && (!currentBin || (loopViewPaneBin(p.command) ?? currentBin) === currentBin));
+    && (!currentBin || sameBuild(loopViewPaneBin(p.command) ?? currentBin, currentBin)));
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57252-PROOF": {
+      "expect": "green",
+      "reason": "The repaired install-version-dir-atomic-rest-remaining-rest-e1 scene passes; stale, red and conflicting receipts are rejected before a same-head green receipt lands PR 57252 once.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -5,8 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { cheapChecks, cheapResult, cheapScript, cheapUnmeasured, noteWideCheck, wideCheckDue } from './cheap-check.js';
-import { dispatchOnce, isInfraOutcome, submit, type Job } from './index.js';
+import { dispatchOnce, finish, isInfraOutcome, submit, type Job } from './index.js';
 import { liveDeskStore, loadJobKinds, loadPregateRatchet, parsePregateLightPolicy } from './live.js';
+import { overMemory } from '../../land-graph/check-box.js';
 
 const BUDGET = loadPregateRatchet()!.affectedBudgetSec!;
 
@@ -49,14 +50,14 @@ test('CHEAP-CHECK-NEAREST-TESTS: nearer tests run first, a farther layer runs wh
     // The first group of eight takes longer than the budget: the two nearer layers are measured, the third is written down as cut.
     const wide = check(join(root, 'wide'), 5, { near: 4, mid: 4, top: 4 }, {}, 800);
     expect(wide.kinds).toEqual(['always', 'mid', 'near']);
-    expect(wide.receipt).toMatchObject({ verdict: 'GREEN', selection: { tests: 8, of: 12, cut: true } });
+    expect(wide.receipt).toMatchObject({ verdict: 'GREEN', selection: { tests: 8, of: 12, cut: true, late: ['top0.test.ts', 'top1.test.ts', 'top2.test.ts', 'top3.test.ts'] } });
     // No budget in the policy = every affected test.
     expect(check(join(root, 'open'), undefined, { near: 1, mid: 1, top: 1 }).receipt).toMatchObject({ selection: { tests: 3, of: 3, cut: false } });
 
     // The wide check after landing gets the cut PR, once per head, and not the others.
     for (const r of [small, wide, wide]) noteWideCheck(liveDeskStore(root), root, r.job, r.receipt, 0);
     expect(readFileSync(join(root, 'gate-desk', 'wide-check-due.jsonl'), 'utf8').trim().split('\n')).toHaveLength(1);
-    expect(wideCheckDue(root)).toEqual([{ pr: 7, head: wide.job.params.head!, main: wide.job.params.main!, tests: 8, of: 12, at: '1970-01-01T00:00:00.000Z' }]);
+    expect(wideCheckDue(root)).toEqual([{ pr: 7, head: wide.job.params.head!, main: wide.job.params.main!, tests: 8, of: 12, at: '1970-01-01T00:00:00.000Z', late: ['top0.test.ts', 'top1.test.ts', 'top2.test.ts', 'top3.test.ts'] }]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);
 
@@ -192,5 +193,25 @@ test('MEASURED-BEFORE-IT-BOARDS: a check that a PR waits for at the door goes fi
     const first: string[] = [];
     for (let i = 0; i < 3; i++) dispatchOnce(store, kinds, { rosterRoot: root, nowMs: now + i, runnerHost: 'runner', alive: () => true, kill: () => {}, room: () => [{ host: `worker${i}`, free: 1 }], launch: job => { first.push(job.params.pr!); return 1; } });
     expect(first).toEqual(['7', '8', '5']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('LANDING-CHECK-FITS-ITS-MEMORY: memory-exceeded step is named with size and adapts on the second try', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cheap-mem-'));
+  try {
+    expect(overMemory('__CHEAP_STEP__ fixed\nCHECK_BOX_MEMORY over 24 GB\n')).toBe('memory: fixed over 24 GB');
+    expect(overMemory('__CHEAP_STEP__ fixed\n__CHEAP_STEP__ coverage\nCHECK_BOX_MEMORY over 24 GB\n')).toBe('memory: coverage over 24 GB');
+    expect(overMemory('CHECK_BOX_MEMORY over 24 GB\n')).toBe('memory: over 24 GB');
+
+    const store = liveDeskStore(root), kinds = loadJobKinds(), now = Date.parse('2026-12-27T00:00:00.000Z');
+    const deps = (t: number) => ({ rosterRoot: root, alive: () => true, kill: () => {}, room: () => [{ host: 'h1', free: 1 }], launch: () => 1, runnerHost: 'h1', nowMs: t });
+    const j1 = submit(store, kinds, { kind: 'cheap-check', by: 'land-train', params: { pr: '1', head: 'a'.repeat(40), main: 'b'.repeat(40) } }, now).job;
+    dispatchOnce(store, kinds, deps(now + 1));
+    finish(store, j1.key, 1, { ...cheapUnmeasured(overMemory('__CHEAP_STEP__ fixed\nCHECK_BOX_MEMORY over 24 GB\n')!), rc: null, failed: true }, now + 2);
+    dispatchOnce(store, kinds, deps(now + 3));
+    const j2 = store.read(j1.key)!;
+    expect(j2.attempt).toBe(2);
+    expect(j2.params.group_size).toBe('1');
+    expect(cheapScript(j2.params, { tests: [], timeoutSec: 60, perTestTimeoutSec: 60 })).toContain('"groupSize":1');
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);

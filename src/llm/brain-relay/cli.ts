@@ -9,7 +9,7 @@ import { scriptInvocation } from '../../plugin-hooks/shell-hook.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Command } from 'commander';
 import type { LLMMessage, LLMStreamEvent } from '../types.js';
 import type { LLMToolSpec } from '../tool-spec.js';
@@ -159,12 +159,25 @@ export function registerBrainRelayCommands(brain: Command): void {
     .option('--port <n>', 'listen port (default hq_relay.listen_port)').option('--hostname <h>', 'bind address (default: this host\'s tailnet address · never 0.0.0.0)')
     .option('--allow-loopback', 'also answer 127.0.0.1 (sim · local try)')
     .option('--advertise <url>', 'the URL spot capsules are given (default: http://<bind address>:<port> when it is a tailnet address)')
-    .action(async (o: { port?: string; hostname?: string; allowLoopback?: boolean; advertise?: string }) => {
+    .option('--gen <n>', 'generation number (launchd overlap)')
+    .option('--standby', 'start with main listener OFF and handover listener ON')
+    .action(async (o: { port?: string; hostname?: string; allowLoopback?: boolean; advertise?: string; gen?: string; standby?: boolean }) => {
       const { startBrainRelay, relayAuditPath } = await import('./serve.js');
-      const s = await startBrainRelay({ ...(o.port ? { port: Number(o.port) } : {}), ...(o.hostname ? { hostname: o.hostname } : {}), allowLoopback: o.allowLoopback === true, ...(o.advertise ? { advertise: o.advertise } : {}) });
+      const s = await startBrainRelay({
+        ...(o.port ? { port: Number(o.port) } : {}),
+        ...(o.hostname ? { hostname: o.hostname } : {}),
+        allowLoopback: o.allowLoopback === true,
+        ...(o.advertise ? { advertise: o.advertise } : {}),
+        ...(o.gen !== undefined ? { gen: Number(o.gen) } : {}),
+        ...(o.standby ? { standby: true } : {}),
+      });
+      if (s.superseded) return;
       const p = s.policy();
-      console.log(`brain relay listening ${s.url} · backends ${p.order.map(id => `${id}(${p.backends[id]!.maxSessions}${p.backends[id]!.enabled ? '' : ' off'})`).join(' ')} · audit ${relayAuditPath()}`);
-      await new Promise<void>((resolve) => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
+      console.log(`brain relay listening ${s.url} (handover ${s.handoverUrl} · g${s.gen}) · backends ${p.order.map(id => `${id}(${p.backends[id]!.maxSessions}${p.backends[id]!.enabled ? '' : ' off'})`).join(' ')} · audit ${relayAuditPath()}`);
+      await Promise.race([
+        new Promise<void>((resolve) => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); }),
+        s.exited,
+      ]);
       s.stop();
     });
   relay.command('status').description('slots per backend on the relay (ELANOUS_BRAIN_RELAY_URL)').option('--json')
@@ -178,10 +191,13 @@ export function registerBrainRelayCommands(brain: Command): void {
       if (!token) { console.error('relay: no-token (eln secret lease brain-relay)'); process.exitCode = 3; return; }
       const r = await fetch(new URL('/v1/brain/relay/status', url), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) }).catch((e: unknown) => e as Error);
       if (r instanceof Error || !r.ok) { console.error(`relay status: ${r instanceof Error ? r.message : `HTTP ${r.status}`}`); process.exitCode = 1; return; }
-      const body = await r.json() as { version?: string; buildId?: string; startedAt?: string; enabled: boolean; order: string[]; slots: { backend: string; running: number; max: number; queued: number; coolingDownSec: number }[] };
+      const body = await r.json() as { version?: string; buildId?: string; startedAt?: string; enabled: boolean; order: string[]; slots: { accountBan?: string; accountException?: string; backend: string; running: number; max: number; queued: number; coolingDownSec: number }[]; generations?: { pid: number; gen: number; buildId: string; mainListening: boolean; running: number; parked: number; startedAt: string }[] };
       if (o.json) { console.log(JSON.stringify(body)); return; }
       console.log(`relay ${body.enabled ? 'on' : 'OFF'} · ${body.version ?? '?'} (${body.buildId ?? '?'}) since ${body.startedAt ?? '?'} · order ${body.order.join(' → ')}`);
-      for (const s of body.slots) console.log(`  ${s.backend.padEnd(8)} ${s.running}/${s.max} running · ${s.queued} queued${s.coolingDownSec ? ` · cooling ${s.coolingDownSec}s` : ''}`);
+      for (const s of body.slots) console.log(`  ${s.backend.padEnd(8)} ${s.running}/${s.max} running · ${s.queued} queued${s.coolingDownSec ? ` · cooling ${s.coolingDownSec}s` : ''}${s.accountBan ? ` · account-banned · ${s.accountBan}` : ''}${s.accountException ? ` · exception · ${s.accountException}` : ''}`);
+      if (body.generations?.length) {
+        for (const g of body.generations) console.log(`  g${g.gen} pid ${g.pid} · ${g.mainListening ? 'current' : 'draining'} · ${g.running} running · ${g.parked} parked · ${g.buildId}`);
+      }
     });
   relay.command('set-url <url>').description('(spot kit) write <state>/brain-relay/url — the URL only; the token stays the brain-relay lease')
     .action(async (url: string) => {
@@ -220,19 +236,40 @@ export function registerBrainRelayCommands(brain: Command): void {
       const lines = u.relayUsageLines(sum, `${hours}h`);
       console.log(lines.length ? lines.join('\n') : `no relayed turns in the last ${hours}h`);
     });
+  relay.command('paid-usage <batch>').description('(HQ) paid batch spending, holds and remaining dollars')
+    .option('--json')
+    .action(async (batch: string, o: { json?: boolean }) => {
+      const { relayAuditPath } = await import('./serve.js');
+      const path = join(dirname(relayAuditPath()), 'paid.sqlite');
+      if (!existsSync(path)) { console.error('No paid batch book on this host.'); process.exitCode = 1; return; }
+      const { Database } = await import('bun:sqlite');
+      const db = new Database(path, { readonly: true });
+      try {
+        const row = db.query(`SELECT b.limit_usd AS budget, b.stopped,
+          COALESCE(SUM(CASE WHEN t.state = 'unknown' THEN t.held ELSE t.cost END), 0) AS spent,
+          COALESCE(SUM(CASE WHEN t.state = 'held' THEN t.held ELSE 0 END), 0) AS held
+          FROM paid_batches b LEFT JOIN paid_turns t ON b.id = t.batch WHERE b.id = ? GROUP BY b.id`).get(batch) as { budget: number; spent: number; held: number; stopped: string | null } | null;
+        if (!row) { console.error('No such paid batch.'); process.exitCode = 1; return; }
+        const u = { batch, spent: row.spent / 1_000_000, held: row.held / 1_000_000,
+          left: Math.max(0, row.budget - row.spent - row.held) / 1_000_000, stopped: row.stopped };
+        console.log(o.json ? JSON.stringify(u) : `${batch}: spent $${u.spent} · held $${u.held} · left $${u.left}${u.stopped ? ` · ${u.stopped}` : ''}`);
+      } finally { db.close(); }
+    });
   relay.command('install').description('(HQ) run the relay as a resident launchd agent (KeepAlive) — the guardian baseline calls it on HQ with --hq')
     .option('--drain', 'wait for running answers to end (up to drain_ms) before replacing the relay')
+    .option('--first-cut', 'explicitly migrate the legacy relay, cutting answers still running after the drain window')
     .option('--background', 'start the swap in a process of its own and return at once')
+    .option('--previous', 'run the relay from the previous installed versions dir without rolling back HQ')
     .option('--state-dir <dir>', 'the state dir the relay serves under (default: this process\'s)')
     .option('--hq', 'serve under the HQ state (~/.elanous-hqstate — where the HQ services and the fleet conductor run)')
-    .action(async (o: { stateDir?: string; hq?: boolean; drain?: boolean; background?: boolean }) => {
+    .action(async (o: { stateDir?: string; hq?: boolean; drain?: boolean; firstCut?: boolean; background?: boolean; previous?: boolean }) => {
       const { installInBackground, installRelayAgent } = await import('./install.js');
       const { elanousStateDir } = await import('../../instance/cli-bin.js');
       const { homedir } = await import('node:os');
       const stateDir = o.stateDir ?? (o.hq ? `${homedir()}/.elanous-hqstate` : elanousStateDir());
       const r = o.background
         ? installInBackground([process.execPath, process.argv[1]!, ...process.argv.slice(2).filter(a => a !== '--background')])
-        : installRelayAgent({ stateDir, drain: o.drain === true });
+        : await installRelayAgent({ stateDir, drain: o.drain === true, firstCut: o.firstCut === true, previous: o.previous === true });
       (r.ok ? console.log : console.error)(r.detail);
       if (!r.ok) process.exitCode = 1;
     });

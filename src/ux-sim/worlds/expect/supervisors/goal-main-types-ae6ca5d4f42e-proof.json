@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-AE6CA5D4F42E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The real public relay read test passes, the repaired target has no TS2353, and removing the constructor view reproduces the pinned diagnostic."
+    }
+  }
+}

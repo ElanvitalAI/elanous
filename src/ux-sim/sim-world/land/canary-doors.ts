@@ -50,7 +50,7 @@ export async function world(root: string, count = '100', more: Record<number, st
     const snapshot: LocalGitLatestState = { v: 1, slug, repo, mainRef: 'refs/remotes/origin/main', mainSha: main, prRefPrefix: 'refs/remotes/origin/pr', prHeads: Object.fromEntries(heads), lastOkAt: now, lastTryAt: now, lastError: null, lastFailure: null, lastRecovery: null, refreshes: 1, failures: 0 };
     mkdirSync(dirname(at), { recursive: true }); writeFileSync(at, JSON.stringify(snapshot));
   };
-  for (const pr of Object.keys(FILES).map(Number)) push(pr, pr === FEWER ? CHECKS.replace(/.*two.*\n/, '') : `PR ${pr}\n`);
+  for (const pr of Object.keys(FILES).map(Number)) push(pr, pr === FEWER ? CHECKS.replace(/.*two.*\n/, '') : `${FILES[pr]!.endsWith('.ts') ? '// ' : ''}PR ${pr}\n`);
   /** main takes another text for the file of this PR, so git cannot merge the two */
   const clash = (pr: number, /** main takes its line away again */ over = false, /** the text of the PR itself = the file is shared and git can merge the two */ text = 'main wrote this\n') => {
     git('checkout', '-q', '-f', '--detach', main); mkdirSync(join(repo, dirname(FILES[pr]!)), { recursive: true }); writeFileSync(join(repo, FILES[pr]!), text);

@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-RED-OF-ASKED-GOALS-ASKED-RED
+    module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts
+  - id: FLEET-RED-OF-ASKED-GOALS-NOT-OWN
+    module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts
+  - id: FLEET-RED-OF-ASKED-GOALS-ONCE-MORE
+    module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts
+  - id: FLEET-RED-OF-ASKED-GOALS-NEW-HEAD
+    module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts
+  - id: FLEET-RED-OF-ASKED-GOALS-FEW
+    module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts

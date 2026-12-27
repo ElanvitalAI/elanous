@@ -19,7 +19,7 @@
 //
 //   C1 — two drafts → one card, side by side in A,B order · one badge `b-better`.
 //   U1 — pick B → the store holds B only: 1 board file · B's marker on disk · 0 bytes of A anywhere under .elanous/design.
-//   E1 — no verdict (null) or a failed measurement (`error`) → badge «미측정» · picking B still saves B.
+//   E1 — no verdict (null) or a failed measurement (`error`) → badge «Not measured» · picking B still saves B.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pickDesignAlternative } from '../../../../apps/pwa/src/components/workflows/alternatives.js';
@@ -196,8 +196,8 @@ export async function runDesignCompareScene(ctx: Ctx): Promise<SimWorldScenarioO
   if (measured.verdict !== 'b-better') mismatches.push(`SimKit verdict ${measured.verdict} ≠ b-better (${JSON.stringify(measured.input)})`);
   const cases: readonly { name: string; measurement: Verdict; badge: string }[] = [
     { name: 'C1/U1 measured', measurement: { verdict: measured.verdict }, badge: 'b-better' },
-    { name: 'E1 no-verdict', measurement: null, badge: '미측정' },
-    { name: 'E1 measurement-error', measurement: { verdict: 'error' }, badge: '미측정' },
+    { name: 'E1 no-verdict', measurement: null, badge: 'Not measured' },
+    { name: 'E1 measurement-error', measurement: { verdict: 'error' }, badge: 'Not measured' },
   ];
   for (const c of cases) {
     const o = await compareAndPick(join(ctx.universeRoot, c.name.replace(/[^a-z0-9]+/giu, '-')), ctx, c.measurement, 'B');

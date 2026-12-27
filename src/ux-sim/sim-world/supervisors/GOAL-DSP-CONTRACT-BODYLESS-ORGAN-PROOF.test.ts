@@ -37,7 +37,7 @@ test('a right or plan entry without a handler cannot reach the brain, even after
         doc.actions.push({ ...doc.actions.find((a: { id: string }) => a.id === 'spawn-hand'), id: ghost });
         doc.elan.contract.organs.working_hands_ratio.push(ghost);
       } else {
-        doc.elan.contract.organs.capsule_reassignments = [ghost];
+        delete doc.actions.find((a: { id: string }) => a.id === ghost).node;
       }
       writeFileSync(file, stringify(doc));
       const bad = lintAgentDir(dir, env);

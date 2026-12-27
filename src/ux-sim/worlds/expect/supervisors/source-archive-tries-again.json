@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SOURCE-ARCHIVE-TRIES-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SOURCE-ARCHIVE-TRIES-AGAIN",
+      "reason": "Windows signing retries a timed-out archive once with its own five-minute limit and reports repeated timeouts."
+    }
+  }
+}

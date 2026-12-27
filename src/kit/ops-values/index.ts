@@ -15,6 +15,8 @@ export interface OpsKeyRule {
   readonly file: string;
   readonly path: readonly string[];
   readonly type: OpsValueType;
+  /** Where an operating value is read; absent on legacy unclassified rows. */
+  readonly reach?: 'headquarters' | 'launch';
   readonly currency?: 'KRW' | 'USD';
   readonly min?: number;
   readonly max?: number;
@@ -28,12 +30,28 @@ export interface OpsKeyRule {
   readonly onNeedsCeo?: true;
 }
 export interface OpsRegistry {
+  readonly alarmFile?: string;
   /** hours before a value expires back to a narrower default that its owner is told · absent = nobody is told */
   readonly expiryNoticeHours?: number;
+  /** hours before a value goes back to the default that its writer is told, when the ask above went to somebody else or to nobody · absent = nobody is told */
+  readonly expiryLastCallHours?: number;
   readonly writers: readonly string[];
   readonly keys: readonly OpsKeyRule[];
   /** keys that are operating values but NOT ledger-adjustable yet → the door refuses them by name */
   readonly deferred: Readonly<Record<string, string>>;
+}
+
+/** Fail closed for a registry being checked for complete reach coverage. */
+export function requireOpsReach(registry: OpsRegistry): void {
+  const missing = registry.keys.filter(rule => rule.reach === undefined).map(rule => rule.pattern);
+  if (missing.length) throw new Error(`ops-values.yaml: missing reach: ${missing.join(', ')}`);
+}
+
+/** A launch classification is valid only for a key the real launcher carries. */
+export function requireLaunchReach(registry: OpsRegistry, launchKeys: readonly string[]): void {
+  const sent = new Set(launchKeys);
+  const missing = registry.keys.filter(rule => rule.reach === 'launch' && !sent.has(rule.pattern)).map(rule => rule.pattern);
+  if (missing.length) throw new Error(`ops-values.yaml: launch values not carried: ${missing.join(', ')}`);
 }
 
 type Obj = Record<string, unknown>;
@@ -59,6 +77,7 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
     const sp = splitKey(pattern);
     if (!sp) throw new Error(`ops-values.yaml: key ${pattern} must be <file>#<dotted.path>`);
     const r = isObj(raw) ? raw : {};
+    if (r.reach !== undefined && r.reach !== 'headquarters' && r.reach !== 'launch') throw new Error(`ops-values.yaml: keys.${pattern}.reach must be headquarters or launch`);
     if (!(OPS_VALUE_TYPES as readonly string[]).includes(String(r.type))) throw new Error(`ops-values.yaml: keys.${pattern}.type must be ${OPS_VALUE_TYPES.join(' | ')}`);
     const num = (k: string): number | undefined => {
       if (r[k] === undefined) return undefined;
@@ -77,6 +96,7 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
       throw Error(`Invalid money currency or bounds for ${pattern}`);
     const rule: OpsKeyRule = {
       pattern, file: sp.file, path: sp.path, type: r.type as OpsValueType, min, max, sum: num('sum'),
+      ...(r.reach === 'headquarters' || r.reach === 'launch' ? { reach: r.reach } : {}),
       ...(currency === 'KRW' || currency === 'USD' ? { currency } : {}),
       ...(r.on_needs_ceo === true ? { onNeedsCeo: true as const } : {}),
       ...(allowed ? { allowed } : {}), owner: typeof r.owner === 'string' ? r.owner : undefined,
@@ -93,7 +113,10 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
   }
   const notice = doc.expiry_notice_hours;
   if (notice !== undefined && (typeof notice !== 'number' || !(notice > 0))) throw new Error('ops-values.yaml: expiry_notice_hours must be a positive number');
-  return { writers, keys, deferred, ...(typeof notice === 'number' ? { expiryNoticeHours: notice } : {}) };
+  const last = doc.expiry_last_call_hours;
+  if (last !== undefined && (typeof last !== 'number' || !(last > 0))) throw new Error('ops-values.yaml: expiry_last_call_hours must be a positive number');
+  if (doc.alarm_file !== undefined && (typeof doc.alarm_file !== 'string' || !doc.alarm_file.trim())) throw new Error('ops-values.yaml: alarm_file must be a non-empty path');
+  return { writers, keys, deferred, ...(typeof doc.alarm_file === 'string' ? { alarmFile: doc.alarm_file } : {}), ...(typeof notice === 'number' ? { expiryNoticeHours: notice } : {}), ...(typeof last === 'number' ? { expiryLastCallHours: last } : {}) };
 }
 
 /** The rule a concrete key falls under (exact first, then a `*` pattern of the same length) · null = not an operating value. */
@@ -182,6 +205,7 @@ export interface OpsValueRow {
   readonly why: string;
   readonly until: string | null;
   readonly setAt: string;
+  readonly previous?: OpsValueRow | null;
 }
 
 /** Pure: a row is live at `nowMs` (no until, or until still ahead). */
@@ -208,6 +232,18 @@ export interface OverlayResult {
 
 export const requiresMoneyApproval = (rule: OpsKeyRule): boolean => rule.type === 'money' || rule.type === 'paid-int';
 
+const SECRET_OR_PERMISSION_KEY = /(?:^|[.#_-])(secrets?|tokens?|passwords?|passphrases?|api_?keys?|credentials?|permissions?|perms?|rights?|auth_?levels?|acl|sudo)(?:$|[.#_-])/iu;
+
+/** Pure: true when a key names a secret or permission value that no organ may change. */
+export const isSecretOrPermissionKey = (key: string): boolean => SECRET_OR_PERMISSION_KEY.test(key);
+
+/** Pure: true when a registered rule is protected (money, paid-int, CEO switch, CROWN-owned, secret, or permission). */
+export function isProtectedOpsKey(rule: Pick<OpsKeyRule, 'pattern' | 'file' | 'type' | 'onNeedsCeo' | 'owner'>): boolean {
+  if (requiresMoneyApproval(rule as OpsKeyRule)) return true;
+  if (rule.onNeedsCeo === true || rule.owner === 'CROWN') return true;
+  return isSecretOrPermissionKey(rule.pattern) || isSecretOrPermissionKey(rule.file);
+}
+
 export function boundedMoney(rule: OpsKeyRule, value: unknown): unknown {
   if (!requiresMoneyApproval(rule) || typeof value !== 'number' || !Number.isFinite(value)) return value;
   return Math.max(rule.min!, Math.min(rule.max!, rule.currency === 'KRW' || rule.type === 'paid-int' ? Math.trunc(value) : value));
@@ -231,9 +267,12 @@ export function applyOverlay(reg: OpsRegistry, file: string, doc: unknown, rows:
     const bounded = boundedMoney(rule, fallback);
     if (bounded !== fallback) out = setPath(out, rule.path, bounded);
   }
-  for (const r of rows) {
+  for (const row of rows) {
+    let r: OpsValueRow | null | undefined = row;
+    while (r && !rowLive(r, nowMs)) r = r.previous;
+    if (!r) continue;
     const sp = splitKey(r.key);
-    if (!sp || sp.file !== file || !rowLive(r, nowMs)) continue;
+    if (!sp || sp.file !== file) continue;
     const rule = ruleFor(reg, r.key);
     if (!rule) { notes.push(`${r.key}: no longer registered — YAML default`); continue; }
     const value = usedValue(rule, r.value) as OpsValue;
@@ -250,10 +289,13 @@ export function applyOverlay(reg: OpsRegistry, file: string, doc: unknown, rows:
  *  policy valid now AND after every one of them (r1 must 3). */
 export function expiryPoints(rows: readonly OpsValueRow[], file: string, nowMs: number): number[] {
   const out = new Set<number>();
-  for (const r of rows) {
-    if (splitKey(r.key)?.file !== file || r.until === null) continue;
-    const t = Date.parse(r.until);
-    if (Number.isFinite(t) && t > nowMs) out.add(t + 1);
+  for (const row of rows) {
+    if (splitKey(row.key)?.file !== file) continue;
+    for (let r: OpsValueRow | null | undefined = row; r; r = r.previous) {
+      if (r.until === null) continue;
+      const t = Date.parse(r.until);
+      if (Number.isFinite(t) && t > nowMs) out.add(t + 1);
+    }
   }
   return [...out].sort((a, b) => a - b);
 }

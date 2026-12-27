@@ -4,9 +4,8 @@
 //   `eln work cell check`    refuses a PR head whose cell names a scene that is not registered there (or is still red) — by name.
 //   `eln work cell proof-gaps`    the board's contract cells whose scenes are missing, grouped by owner (supply, not a ceiling).
 // World-general: a cell/contract is a product concept (anyone's automations/goals) — no host, seat or HQ path literals here.
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import type { Command } from 'commander';
@@ -17,6 +16,7 @@ import type { ChecklistDispatchKind, ChecklistKind } from '../../release-loop/ch
 import { authorOrgGoalContract } from '../../org/org-contract.js';
 import { CELL_ID_RE, CONTRACT_SCENE_PLAN, SCENE_REF_RE, formatContractScene, parseContractScene, runContractScenes, type ContractScene, type ContractSceneVerdict } from '../contract-gate/index.js';
 import type { SimWorldPackId } from '../../ux-sim/sim-world/types.js';
+import { diskPackFiles, type PackFiles } from '../../ux-sim/sim-world/world-registry.js';
 
 const ROOT = resolve(import.meta.dir, '../../..');
 const proofTrace = channel('elanous.cell-proof');
@@ -66,18 +66,24 @@ export function parseCellDoorPolicy(src: string): CellDoorPolicy {
 export const loadCellDoorPolicy = (root = ROOT): CellDoorPolicy => parseCellDoorPolicy(readFileSync(cellDoorPolicyPath(root), 'utf8'));
 
 // ── scene registry of a checkout (packs ⊕ expect shards of the repo the PR targets) ───────────────────────────────────────
-export interface SceneRow { readonly world: string; readonly expect: 'green' | 'red' | null }
+export interface SceneRow { readonly world: string; readonly expect: 'green' | 'red' | null; readonly problem?: string }
 /** scene id → { world, expect } read from `<root>/<policy.scene_registry>` — the PR head's own tree when root is its checkout. */
-export function sceneRegistry(root: string, policy: CellDoorPolicy): ReadonlyMap<string, SceneRow> {
+export function sceneRegistry(root: string, policy: CellDoorPolicy, files: PackFiles = diskPackFiles): ReadonlyMap<string, SceneRow> {
   const out = new Map<string, SceneRow>();
   const packRoot = join(root, policy.sceneRegistry);
-  if (!existsSync(packRoot)) return out;
+  if (!files.exists(packRoot)) return out;
   const kernel = require('../../ux-sim/sim-world/kernel.js') as typeof import('../../ux-sim/sim-world/kernel.js');
   const { discoverSimWorldIds } = require('../../ux-sim/sim-world/world-registry.js') as typeof import('../../ux-sim/sim-world/world-registry.js');
-  const expects = expectRows(packRoot);
-  for (const world of discoverSimWorldIds(packRoot)) {
-    // Refuse the check if any discovered world cannot be read or parsed.
-    const rows = kernel.loadSimWorldPack(world, packRoot).scenarios;
+  const expects = expectRows(packRoot, files);
+  for (const world of discoverSimWorldIds(packRoot, files)) {
+    const problems: import('../../ux-sim/sim-world/pack-loader.js').SimPackProblem[] = [];
+    const rows = kernel.loadSimWorldPack(world, packRoot, undefined, files, p => problems.push(p)).scenarios;
+    for (const problem of problems) {
+      if (!problem.id) continue;
+      const row: SceneRow = { world, expect: null, problem: problem.message };
+      out.set(`${world}/${problem.id}`, row);
+      if (!out.has(problem.id)) out.set(problem.id, row);
+    }
     // A pack with no scene row is still a device world, as read by settledDeviceRow.
     out.set(`${world}/`, { world, expect: null });
     for (const row of rows) {
@@ -103,20 +109,19 @@ const settledDeviceRow = (row: { id: string; proof: GoalProof }, registry: Reado
   const m = row.id === 'C0' && row.proof.kind === 'sim' ? /^([a-z][a-z0-9-]*)\/BUILD-SIM-DEVICE$/u.exec(row.proof.ref) : null;
   return !!m && worldIn(registry, m[1]!);
 };
-function expectRows(packRoot: string): Map<string, 'green' | 'red'> {
+function expectRows(packRoot: string, from: PackFiles): Map<string, 'green' | 'red'> {
   const out = new Map<string, 'green' | 'red'>();
   const dir = join(packRoot, 'expect');
-  if (!existsSync(dir)) return out;
-  const { readdirSync, statSync } = require('node:fs') as typeof import('node:fs');
+  if (!from.exists(dir)) return out;
   const files: string[] = [];
-  for (const name of readdirSync(dir)) {
+  for (const name of from.list(dir)) {
     const p = join(dir, name);
     if (name.endsWith('.json')) files.push(p);
-    else if (statSync(p).isDirectory()) for (const f of readdirSync(p)) if (f.endsWith('.json')) files.push(join(p, f));
+    else if (!from.isFile(p)) for (const f of from.list(p)) if (f.endsWith('.json')) files.push(join(p, f));
   }
   for (const file of files) {
     // A missing/unreadable shard is an I/O failure, not an absent expectation.
-    const text = readFileSync(file, 'utf8');
+    const text = from.read(file);
     try {
       const t = JSON.parse(text) as { entries?: Record<string, { expect?: string }> };
       for (const [key, row] of Object.entries(t.entries ?? {})) {
@@ -129,7 +134,7 @@ function expectRows(packRoot: string): Map<string, 'green' | 'red'> {
 }
 
 // ── gaps: the contract's scene proofs that cannot settle on a tree ─────────────────────────────────────────────────────────
-export interface SceneGap { readonly ref: string; readonly why: 'unregistered' | 'red' | 'wrong-world' }
+export interface SceneGap { readonly ref: string; readonly why: 'unregistered' | 'red' | 'wrong-world'; readonly detail?: string }
 
 /** A split child must not register a proof that is merely a name. Planned scenes
  * must already have all their shards and be listed among the child's PR files. */
@@ -144,7 +149,8 @@ export function splitProofRefusal(contract: GoalContract, repo: string, files: r
     if (proof.kind !== 'sim') return `unsupported split proof: ${proof.ref} — supply an existing scene or test, or plan a scene`;
     const match = SCENE_REF.exec(proof.ref);
     if (!match) return `invalid scene proof: ${proof.ref} — use <world>/<SCENE>`;
-    const row = registry.get(match[2]!);
+    const row = sceneAt(registry, match[1]!, match[2]!);
+    if (row?.problem) return row.problem;
     if (row?.world === match[1] && proof.status === 'exists') {
       if (!existingSplitScene(repo, policy, match[1]!, match[2]!)) return `scene module not found: ${proof.ref} — restore the registered scene`;
       continue;
@@ -172,7 +178,7 @@ function splitResolvedProof(proof: GoalProof, contract: GoalContract, policy: Ce
 function existingSplitScene(repo: string, policy: CellDoorPolicy, world: string, scene: string): boolean {
   try {
     const kernel = require('../../ux-sim/sim-world/kernel.js') as typeof import('../../ux-sim/sim-world/kernel.js');
-    const row = kernel.loadSimWorldPack(world as SimWorldPackId, join(repo, policy.sceneRegistry)).scenarios.find(item => item.id === scene);
+    const row = kernel.loadSimWorldPack(world as SimWorldPackId, join(repo, policy.sceneRegistry), undefined, undefined, () => {}).scenarios.find(item => item.id === scene);
     return !!row && existingSplitFile(repo, row.module);
   } catch { return false; }
 }
@@ -205,7 +211,8 @@ export function planSplitProofs(contract: GoalContract, repo: string, policy: Ce
     if (proof.kind !== 'sim') throw new Error(`unsupported split proof: ${proof.ref} — supply an existing scene or test, or plan a scene`);
     const match = SCENE_REF.exec(proof.ref);
     if (!match) throw new Error(`invalid scene proof: ${proof.ref} — use <world>/<SCENE>`);
-    const row = registry.get(match[2]!);
+    const row = sceneAt(registry, match[1]!, match[2]!);
+    if (row?.problem) throw new Error(row.problem);
     if (row?.world === match[1]) {
       if (!existingSplitScene(repo, policy, match[1]!, match[2]!)) throw new Error(`scene module not found: ${proof.ref} — restore the registered scene`);
       if (proof.status === 'new') {
@@ -247,33 +254,56 @@ export function contractSceneGaps(contract: GoalContract, registry: ReadonlyMap<
     if (proof.kind !== 'sim' || seen.has(proof.ref) || settledDeviceRow(r, registry)) continue;
     const m = SCENE_REF.exec(proof.ref);
     const row = m ? sceneAt(registry, m[1]!, m[2]!) ?? registry.get(m[2]!) : undefined;
-    if (!m || !row) seen.set(proof.ref, { ref: proof.ref, why: 'unregistered' });
+    if (row?.problem) seen.set(proof.ref, { ref: proof.ref, why: 'unregistered', detail: row.problem });
+    else if (!m || !row) seen.set(proof.ref, { ref: proof.ref, why: 'unregistered' });
     else if (row.world !== m[1]) seen.set(proof.ref, { ref: proof.ref, why: 'wrong-world' });
     else if (policy.sceneExpectGreen && row.expect !== 'green') seen.set(proof.ref, { ref: proof.ref, why: 'red' });
   }
   return [...seen.values()];
 }
 
-/** CELL-CORE-PROOF-AT-READY: the scene registry of a PR head, read from `repo` without a checkout (git archive of the registry ⊕
- *  sim-world) — the one reader dev-review post-impl and the pregate core-proof step share. Throws when the head is unreadable. */
+/** CELL-CORE-PROOF-AT-READY: the scene registry of a PR head, read from `repo` without a checkout (the registry files ⊕ the
+ *  sim-world names, in memory) — the one reader dev-review post-impl and the pregate core-proof step share. Throws when the head is unreadable. */
 export function headSceneRegistry(repo: string, head: string, policy: CellDoorPolicy): ReadonlyMap<string, SceneRow> {
   proofTrace.publish('headSceneRegistry');
   // git archive rejects even one unmatched pathspec. An empty but readable tree
   // has no registered scenes, while an unknown commit remains unmeasured.
-  const tree = spawnSync('git', ['ls-tree', '-z', '--name-only', head, '--', policy.sceneRegistry, 'src/ux-sim/sim-world'],
-    { cwd: repo, encoding: 'utf8' });
-  if (tree.status !== 0) throw new Error('PR head scene registry unavailable');
-  const paths = tree.stdout.split('\0').filter(Boolean);
-  if (!paths.includes(policy.sceneRegistry)) return new Map();
-  const root = mkdtempSync(join(tmpdir(), 'cell-door-head-'));
-  try {
-    const archive = join(root, 'head.tar');
-    const git = spawnSync('git', ['archive', `--output=${archive}`, head, '--', ...paths], { cwd: repo });
-    if (git.status !== 0) throw new Error('PR head scene registry unavailable');
-    const tar = spawnSync('tar', ['-xf', archive, '-C', root]);
-    if (tar.status !== 0) throw new Error('PR head scene registry extraction failed');
-    return sceneRegistry(root, policy);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  const files = headPackFiles(repo, head, policy);
+  return files ? sceneRegistry(HEAD_ROOT, policy, files) : new Map();
+}
+export const HEAD_ROOT = '/pr-head';   // a name for the commit in memory, never a folder on this machine
+const GIT_READ_MAX_BYTES = 512 * 1024 * 1024;   // not-policy: the room of one git answer · 12-25: 12,400 registry files are 60 MB
+/** HEAD-REGISTRY-IN-MEMORY: the names under the registry and sim-world, and the registry files' text, by two git reads. Until 12-25 the commit
+ *  was unpacked into a temp folder: 22,700 files written and deleted again for each PR read, every few minutes on HQ. null = no registry there. */
+export function headPackFiles(repo: string, head: string, policy: Pick<CellDoorPolicy, 'sceneRegistry'>): PackFiles | null {
+  const git = (args: string[], input?: string): Buffer => {
+    const r = spawnSync('git', args, { cwd: repo, maxBuffer: GIT_READ_MAX_BYTES, ...(input === undefined ? {} : { input }) });
+    if (r.status !== 0) throw new Error('PR head scene registry unavailable');
+    return r.stdout;
+  };
+  const text = new Map<string, string>(), names = new Map<string, Set<string>>(), wanted: { path: string; sha: string }[] = [];
+  for (const row of git(['ls-tree', '-r', '-z', head, '--', policy.sceneRegistry, 'src/ux-sim/sim-world']).toString('utf8').split('\0')) {
+    const [, sha, rel] = /^\d+ blob ([0-9a-f]+)\t(.+)$/su.exec(row) ?? [];
+    if (!sha || !rel) continue;
+    const path = join(HEAD_ROOT, rel);
+    text.set(path, '');
+    if (rel.startsWith(`${policy.sceneRegistry}/`) && /\.(yaml|json)$/u.test(rel)) wanted.push({ path, sha });
+    for (let at = path; at !== HEAD_ROOT;) {
+      const dir = dirname(at), known = names.get(dir);
+      if (known) { known.add(basename(at)); break; }
+      names.set(dir, new Set([basename(at)])); at = dir;
+    }
+  }
+  if (!names.has(join(HEAD_ROOT, policy.sceneRegistry))) return null;
+  const said = git(['cat-file', '--batch'], wanted.map(w => `${w.sha}\n`).join(''));
+  let at = 0;
+  for (const w of wanted) {
+    const line = said.indexOf(10, at), size = Number(/ blob (\d+)$/u.exec(said.toString('utf8', at, line))?.[1] ?? NaN);
+    if (line < 0 || !Number.isFinite(size) || line + 1 + size > said.length) throw new Error('PR head scene registry unavailable');
+    text.set(w.path, said.toString('utf8', line + 1, line + 1 + size)); at = line + 1 + size + 1;
+  }
+  const read = (path: string): string => { const t = text.get(path); if (t === undefined) throw new Error(`${names.has(path) ? 'EISDIR: a folder stands where a file is read' : 'ENOENT: not in this commit'}: ${path}`); return t; };
+  return { exists: p => text.has(p) || names.has(p), list: d => [...names.get(d) ?? []], isFile: p => text.has(p), read };
 }
 
 /** CELL-CORE-PROOF-AT-READY: one cell's contract scene check on a registry — `core` = the core rows only (the claim's own proof ·
@@ -314,7 +344,7 @@ export function coreContractScenes(cell: string, contract: GoalContract, registr
 /** CELL-CORE-PROOF-AT-READY: the board cells a PR binds — its declared «칸:» cells, else the board ids in its title. */
 export function prBoundCells(pr: { readonly title: string; readonly body?: string | null; readonly headRef?: string | null }, board: readonly BoardCell[]): string[] {
   const { prCellBinding } = require('../../land-graph/cell-link.js') as typeof import('../../land-graph/cell-link.js');
-  const b = prCellBinding(pr, board);
+  const b = prCellBinding(pr, board.map(({ id }) => ({ id }))); // only declared and title names are read here
   return [...new Set(b.declared.length ? b.declared : b.title)].filter(id => board.some(i => i.id === id)).sort();
 }
 /** sha256 over the bound cells' contracts as stored now (id-sorted · a cell without one counts as null) ⊕ the policy value the check reads. */
@@ -339,7 +369,7 @@ export function prCoreProof(pr: { readonly title: string; readonly body?: string
     if (!('value' in parsed)) { unreadable.push(id); continue; }
     checked.push(id);
     reg ??= registry();
-    for (const g of cellProofCheck(id, parsed.value, reg, policy, { scope: 'core' }).gaps) absent.push(`core-proof-absent: ${id}·${g.ref}${g.why === 'unregistered' ? '' : ` (${g.why})`}`);
+    for (const g of cellProofCheck(id, parsed.value, reg, policy, { scope: 'core' }).gaps) absent.push(`core-proof-absent: ${id}·${g.ref}${g.detail ? ` (${g.detail})` : g.why === 'unregistered' ? '' : ` (${g.why})`}`);
     scenes.push(...coreContractScenes(id, parsed.value, reg, policy));
   }
   return { cells, checked, unreadable, absent, contractHash, scenes };
@@ -379,7 +409,7 @@ export async function corePrProofRun(o: { pr: string; head: string; repo: string
 export function cellCheckRefusal(cell: string, gaps: readonly SceneGap[], e4Missing: boolean): string | null {
   if (!gaps.length && !e4Missing) return null;
   const parts = [
-    ...(gaps.some(g => g.why === 'unregistered') ? [`scene not registered on this head: ${gaps.filter(g => g.why === 'unregistered').map(g => g.ref).join(', ')} (write it in this PR · eln sim new <world>/<SCENE>)`] : []),
+    ...(gaps.some(g => g.why === 'unregistered') ? [`scene not registered on this head: ${gaps.filter(g => g.why === 'unregistered').map(g => g.detail ? `${g.ref} (${g.detail})` : g.ref).join(', ')} (write it in this PR · eln sim new <world>/<SCENE>)`] : []),
     ...(gaps.some(g => g.why === 'red') ? [`scene still red: ${gaps.filter(g => g.why === 'red').map(g => g.ref).join(', ')} (make run() real · flip the expect row to green)`] : []),
     ...(gaps.some(g => g.why === 'wrong-world') ? [`scene in another world: ${gaps.filter(g => g.why === 'wrong-world').map(g => g.ref).join(', ')}`] : []),
     ...(e4Missing ? ['no E4 proof command on the cell (eln release checklist set <ID> --proof-universe … --proof-command …)'] : []),

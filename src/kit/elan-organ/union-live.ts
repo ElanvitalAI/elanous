@@ -5,6 +5,7 @@ import rawPolicy from '../../../graphs/policies/union-live.yaml';
 import { liveMapReducePorts } from '../../graph-runner/map-reduce-handlers.js';
 import { runGraph } from '../../graph-runner/runner.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import type { UniverseCapture } from '../../worker/remote-universe.js';
 import { runMapReduceMap, type MapReducePorts } from '../../worker/map-reduce.js';
 import { HostOfflineError } from '../../worker/subagent-scale-out.js';
 import { appendReceiptRow } from '../receipt/index.js';
@@ -17,7 +18,7 @@ import { createHash } from 'node:crypto';
 const [run, timeout, check] = process.argv.slice(1);
 const result = Bun.spawnSync([process.execPath, 'test', '--timeout', timeout, check], {stdout:'ignore', stderr:'ignore'});
 if (!result.success) process.exit(1);
-const host = createHash('sha256').update(hostname().toLowerCase().split('.')[0]).digest('hex');
+const host = createHash('sha256').update(hostname().trim().toLowerCase()).digest('hex');
 console.log([run, check, host, process.pid].join('|'));
 `;
 
@@ -65,8 +66,10 @@ export async function runUnionVerification(root: string, ports: MapReducePorts, 
           throw error;
         }
       },
-      async runRemote(env, host, ...args) {
+      reserveRemote: (host) => {
         dispatched.set(host, (dispatched.get(host) ?? 0) + 1);
+      },
+      async runRemote(env, host, ...args) {
         try {
           const result = await ports.runRemote(env, host, ...args);
           if (!result.ok) failure(env.argv!.at(-1)!);
@@ -74,7 +77,9 @@ export async function runUnionVerification(root: string, ports: MapReducePorts, 
         } catch (error) {
           if (error instanceof HostOfflineError) {
             offline.add(host);
-            failure('offline:' + host);
+            // A host is only the recovery signal. The lesson belongs to the
+            // check, so the same check failing on another host is repeated.
+            failure(env.argv!.at(-1)!);
           } else failure(env.argv!.at(-1)!);
           throw error;
         }

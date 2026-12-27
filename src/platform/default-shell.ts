@@ -13,6 +13,8 @@ export interface PosixShellDeps {
   env?: ShellEnv;
   existsSync?: (path: string) => boolean;
   gitExecPath?: () => string | undefined;
+  /** Same injected policy reader as ShellAdapterDeps. A shell chosen from the cache must not ignore it. */
+  readShellProfiles?: () => unknown;
 }
 
 export type PosixShellResult = { found: true; path: string } | { found: false; reason: string };
@@ -25,7 +27,7 @@ export function resolvePosixShell(deps: PosixShellDeps = {}): PosixShellResult {
   const env = deps.env ?? process.env;
   if (platform !== 'win32') return { found: true, path: env.SHELL ?? POSIX_SH };
 
-  const path = findGitBash(deps, shellPolicy().gitBash);
+  const path = findGitBash(deps, shellPolicy(deps.readShellProfiles).gitBash);
   return path ? { found: true, path } : { found: false, reason: MISSING_SHELL };
 }
 
@@ -315,13 +317,13 @@ export function windowsTerminalShell(deps: ShellAdapterDeps = {}): UserShell | u
   if ((deps.platform ?? process.platform) !== 'win32') return;
   const { env, selected, exists } = shellLookup(deps);
   const configured = selected(deps.shellPath, true) ?? selected(env.SHELL, true);
-  if (configured) return { ...configured, args: webtermShellArgs(configured.path, 'win32') };
+  if (configured) return { ...configured, args: webtermShellArgs(configured.path, 'win32', deps.readShellProfiles) };
   const bash = resolvePosixShell({ ...deps, existsSync: exists });
-  if (bash.found) return { path: bash.path, kind: 'bash', args: webtermShellArgs(bash.path, 'win32') };
+  if (bash.found) return { path: bash.path, kind: 'bash', args: webtermShellArgs(bash.path, 'win32', deps.readShellProfiles) };
 
   const ps = legacyPowerShell(env);
   if (!exists(ps)) return; // Webterm can still discover a nonstandard user shell.
-  const args = webtermShellArgs(ps, 'win32');
+  const args = webtermShellArgs(ps, 'win32', deps.readShellProfiles);
   const notice = /^ko/i.test(env.LC_ALL || env.LANG || Intl.DateTimeFormat().resolvedOptions().locale)
     ? 'Git Bash 없음 — PowerShell 로 열었습니다 · 설치하려면 elanous doctor --add git-bash'
     : 'Git Bash was not found — opened PowerShell. To install Git for Windows, run elanous doctor --add git-bash';
@@ -341,9 +343,11 @@ export function terminalRuntimeEnv(overlay: Record<string, string>, env: ShellEn
   return { ...overlay, [name]: [...new Set([...dirs, ...current.split(';').filter(Boolean)])].join(';') };
 }
 
-/** Webterm starts POSIX login shells and keeps PowerShell interactive after its startup command. */
-export function webtermShellArgs(path: string, platform = process.platform): string[] {
-  const { webterm, profiles, gitBash } = shellPolicy();
+/** Webterm starts POSIX login shells and keeps PowerShell interactive after its startup command.
+ *  `read` is the same lookup that chose the shell. Omitting it reads the cached default policy,
+ *  which drops injected interactive and webterm arguments. */
+export function webtermShellArgs(path: string, platform = process.platform, read?: ShellAdapterDeps['readShellProfiles']): string[] {
+  const { webterm, profiles, gitBash } = shellPolicy(read);
   if (platform !== 'win32') {
     return webterm.login_shells.includes(posix.basename(path)) ? [...webterm.login_args] : [];
   }
@@ -364,10 +368,10 @@ export function userShell(deps: ShellAdapterDeps = {}, mode?: 'webterm'): UserSh
     const path = shellLookup(deps).selected(deps.shellPath, true)?.path || env.SHELL || policy.profiles.bash.locations?.[0]?.path;
     if (!path) throw new InvalidShellProfilesPolicy('profiles.bash.locations');
     const kind = SHELL_KINDS.find(k => policy.profiles[k].executable === posix.basename(path)) ?? 'other';
-    return { path, kind, args: webtermShellArgs(path, platform) };
+    return { path, kind, args: webtermShellArgs(path, platform, deps.readShellProfiles) };
   }
   const shell = resolveUserShell(deps);
-  return { ...shell, args: webtermShellArgs(shell.path, platform) };
+  return { ...shell, args: webtermShellArgs(shell.path, platform, deps.readShellProfiles) };
 }
 
 function resolveUserShell(deps: ShellAdapterDeps): UserShell {

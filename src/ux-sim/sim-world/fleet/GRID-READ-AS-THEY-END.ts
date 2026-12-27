@@ -26,7 +26,7 @@ async function reads(root: string): Promise<void> {
   const liveBook = new Proxy(c.book, { get: (target, key, receiver) => key === 'dir' ? '~/chunk' : Reflect.get(target, key, receiver) });
   carry.reader = livePorts(c.carry.root, liveBook, c.carry.save, c.carry.working, undefined, {
     now: c.w.now, facts, door,
-    run: async (choice: Choice, question: ReaderQuestion) => { assert.equal(choice.provider, 'claude'); const key = `${question.envelope}-${question.head}`; calls.set(key, (calls.get(key) ?? 0) + 1); return { state: 'done', summary: '', reply: `GRID_READ ${question.envelope}\n${question.open.map(line => `${line.id} yes the change shows it`).join('\n')}\nGRID_END`, answeredBy: [{ provider: choice.provider, model: choice.model }] }; },
+    run: async (choice: Choice, question: ReaderQuestion) => { assert.equal(choice.provider, 'claude'); const key = `${question.envelope}-${question.head}`; calls.set(key, (calls.get(key) ?? 0) + 1); return { state: 'done', sessionId: 'reader-session', summary: '', reply: `GRID_READ ${question.envelope}\n${question.open.map(line => `${line.id} yes the change shows it`).join('\n')}\nGRID_END`, answeredBy: [{ provider: choice.provider, model: choice.model }] }; },
   } as unknown as ReaderOutside).reader;
   c.w.onRound = () => {
     const ask = join(c.w.dir, 'ask');
@@ -58,7 +58,7 @@ async function concurrency(root: string): Promise<void> {
     run: async (choice: Choice, q: ReaderQuestion) => {
       active++; peak = Math.max(peak, active);
       await new Promise<void>(resolve => release.push(resolve)); active--;
-      return { state: 'done', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: choice.provider, model: choice.model }] };
+      return { state: 'done', sessionId: 'reader-session', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: choice.provider, model: choice.model }] };
     },
   } as unknown as ReaderOutside, c.book, c.carry.save);
   c.w.afterRound = () => {
@@ -83,7 +83,7 @@ async function glmNever(root: string): Promise<void> {
   (c.carry as { reader?: typeof c.carry.reader }).reader = hqReader(c.carry.root, {
     now: c.w.now, facts: { usage, pace: {} },
     door: { policy: () => ({ policy: { staleAfterMin: 30 } }), candidatesFor: () => candidates, ask: ({ candidates: list }: { candidates: typeof candidates }) => ({ ok: true, ...list[0] }) },
-    run: async (choice: Choice, q: ReaderQuestion) => { calls.push(choice.provider); return { state: 'done', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: choice.provider, model: choice.model }] }; },
+    run: async (choice: Choice, q: ReaderQuestion) => { calls.push(choice.provider); return { state: 'done', sessionId: 'reader-session', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: choice.provider, model: choice.model }] }; },
   } as unknown as ReaderOutside, c.book, c.carry.save);
   const claude = usage.find(u => u.provider === 'claude')!; let rounds = 0, before = -1;
   c.w.afterRound = () => { 
@@ -110,7 +110,7 @@ async function noRoom(root: string): Promise<void> {
     const name = readdirSync(ask).find(n => /^[0-9a-f]{64}-[0-9a-f]{40}\.json$/u.test(n));
     if (!name) return;
     const q = JSON.parse(readFileSync(join(ask, name), 'utf8')) as { envelope: string; open: { id: string }[] };
-    writeFileSync(join(ask, name.replace(/\.json$/u, '.answer.json')), JSON.stringify({ envelope: q.envelope, head: '0'.repeat(40), end: { state: 'done', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: 'claude', model: 'sim' }] } }));
+    writeFileSync(join(ask, name.replace(/\.json$/u, '.answer.json')), JSON.stringify({ envelope: q.envelope, head: '0'.repeat(40), end: { state: 'done', sessionId: 'reader-session', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: 'claude', model: 'sim' }] } }));
     stale = true;
   };
   const end = await c.run();
@@ -126,11 +126,11 @@ async function actualMaker(root: string): Promise<void> {
   (c.carry as { reader?: typeof c.carry.reader }).reader = hqReader(c.carry.root, {
     now: c.w.now, facts: { usage: [{ provider: 'claude', account: 'default', status: 'ok', usedPercent: 20, observedAtMs: c.w.now }], pace: {} },
     door: { policy: () => ({ policy: { staleAfterMin: 30 } }), candidatesFor: () => [candidate], ask: () => ({ ok: true, ...candidate }) },
-    run: async (_: Choice, q: ReaderQuestion) => { calls++; return { state: 'done', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: 'codex', model: 'sim' }] }; },
+    run: async (_: Choice, q: ReaderQuestion) => { calls++; return { state: 'done', sessionId: 'reader-session', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: 'codex', model: 'sim' }] }; },
   } as unknown as ReaderOutside, c.book, c.carry.save);
   const end = await c.run();
-  assert.ok(calls > 0 && end.agreed === 0 && end.said > 0, 'the actual maker cannot agree to its own work');
-  assert.ok(readFileSync(join(c.w.dir, 'receipts.jsonl'), 'utf8').includes('its company did the work'), 'the unread reason and actual maker reach the receipt');
+  assert.ok(calls > 0 && end.agreed > 0, 'a new conversation of the actual maker may agree');
+  assert.ok(readFileSync(join(c.w.dir, 'receipts.jsonl'), 'utf8').includes('\"sameCompany\":true'), 'the actual maker and same-company fact reach the receipt');
 }
 /** `glm`: Claude is asked, and the record says GLM answered. Its «no» sends no piece back. */
 async function objection(root: string, glm = false): Promise<void> {
@@ -146,7 +146,7 @@ async function objection(root: string, glm = false): Promise<void> {
     door: { policy: () => ({ policy: { staleAfterMin: 30 } }), candidatesFor: () => [candidate], ask: () => ({ ok: true, ...candidate }) },
     run: async (choice: Choice, q: ReaderQuestion) => {
       if (!first) first = q.envelope;
-      return { state: 'done', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} ${q.envelope === first ? 'no fix the missing assertion' : 'yes shown'}`).join('\n')}\nGRID_END`, answeredBy: [{ provider: glm ? 'zai' : choice.provider, model: choice.model }] };
+      return { state: 'done', sessionId: 'reader-session', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} ${q.envelope === first ? 'no fix the missing assertion' : 'yes shown'}`).join('\n')}\nGRID_END`, answeredBy: [{ provider: glm ? 'zai' : choice.provider, model: choice.model }] };
     },
   } as unknown as ReaderOutside, c.book, c.carry.save);
   const ended = await c.run();
@@ -161,7 +161,7 @@ async function handover(root: string): Promise<void> {
   const door = new BrainDoor({ ledgerPath, now: () => c.w.now, gradeSteps: () => [], append: f => appendFileSync(ledgerPath, `${JSON.stringify(f)}\n`), buildFacts: () => facts });
   await probeHere(door, door.policy().policy!, thisHost(), { detect: async () => [{ provider: 'claude', available: true, agent: { cli: 'claude', loggedIn: true } }], ping: async () => null, pingModel: () => null }, { ping: false, nowMs: c.w.now });
   let release!: () => void; const calls = new Map<string, number>(), pending = new Promise<void>(ok => { release = ok; });
-  Object.assign(c.carry, { reader: hqReader(c.carry.root, { now: c.w.now, facts, door, run: async (choice: Choice, q: ReaderQuestion) => { const key = `${q.envelope}-${q.head}`; calls.set(key, (calls.get(key) ?? 0) + 1); await pending; return { state: 'done', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(x => `${x.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: choice.provider, model: choice.model }] }; } } as unknown as ReaderOutside, c.book, c.carry.save) });
+  Object.assign(c.carry, { reader: hqReader(c.carry.root, { now: c.w.now, facts, door, run: async (choice: Choice, q: ReaderQuestion) => { const key = `${q.envelope}-${q.head}`; calls.set(key, (calls.get(key) ?? 0) + 1); await pending; return { state: 'done', sessionId: 'reader-session', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(x => `${x.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: choice.provider, model: choice.model }] }; } } as unknown as ReaderOutside, c.book, c.carry.save) });
   await cut(c, () => Object.values(c.book.readerAnswers ?? {}).some(x => x.state === 'asking'));
   const key = Object.entries(c.book.readerAnswers ?? {}).find(([, x]) => x.state === 'asking')![0], piece = c.book.questions![key]!.envelope;
   let carried = false; const place = c.carry.place!; Object.assign(c.carry, { place: async (...args: Parameters<typeof place>) => { carried = args[0].questions.some(q => `${q.envelope}-${q.head}` === key); return place(...args); } });
@@ -179,7 +179,7 @@ async function late(root: string, closed = false): Promise<void> {
   (c.carry as { reader?: typeof c.carry.reader }).reader = hqReader(c.carry.root, {
     now: c.w.now, facts: { usage, pace: {} },
     door: { policy: () => ({ policy: { staleAfterMin: 30 } }), candidatesFor: () => [candidate], ask: () => ({ ok: true, ...candidate }) },
-    run: async (choice: Choice, q: ReaderQuestion) => { await new Promise<void>(ok => release.push(ok)); return { state: 'done', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: choice.provider, model: choice.model }] }; },
+    run: async (choice: Choice, q: ReaderQuestion) => { await new Promise<void>(ok => release.push(ok)); return { state: 'done', sessionId: 'reader-session', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: choice.provider, model: choice.model }] }; },
   } as unknown as ReaderOutside, c.book, c.carry.save);
   let rounds = 0;
   c.w.afterRound = () => {
@@ -199,7 +199,7 @@ async function restarted(root: string): Promise<void> {
   (c.carry as { reader?: typeof c.carry.reader }).reader = q => {
     const key = `${q.envelope}-${q.head}`;
     if (!left.has(key)) { left.add(key); (c.book.readerAnswers ??= {})[key] = { state: 'asking' }; return null; }
-    return async () => { answered.add(key); return { state: 'done', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: 'claude', model: 'sim' }] }; };
+    return async () => { answered.add(key); return { state: 'done', sessionId: 'reader-session', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} yes shown`).join('\n')}\nGRID_END`, answeredBy: [{ provider: 'claude', model: 'sim' }] }; };
   };
   const end = await c.run();
   // HQ's word about the very last one was «no reader», and for that a captain does not wait.

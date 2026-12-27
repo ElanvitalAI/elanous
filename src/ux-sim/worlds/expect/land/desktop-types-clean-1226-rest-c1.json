@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DESKTOP-TYPES-CLEAN-1226-REST-C1": {
+      "expect": "green",
+      "reason": "Desktop compiler configuration detects the synthetic error and the desktop typecheck reports no diagnostics in the ten designated files.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

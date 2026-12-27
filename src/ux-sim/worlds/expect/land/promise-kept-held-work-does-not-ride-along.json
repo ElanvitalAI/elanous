@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROMISE-KEPT-HELD-WORK-DOES-NOT-RIDE-ALONG": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A held PR missing from the snapshot cannot ride along."
+    }
+  }
+}

@@ -380,10 +380,81 @@ describe('host lock wiring', () => {
       expect(existsSync(join(w, 'worker.pid'))).toBe(true);
       const worker = Number(readFileSync(join(w, 'worker.pid'), 'utf8').trim());
       expect(Number.isSafeInteger(worker)).toBe(true);
-      expect(spawnSync('sh', ['-c', `kill -0 ${worker} 2>/dev/null`]).status).not.toBe(0);
-      expect(spawnSync('sh', ['-c', `kill -0 ${unrelated.pid} 2>/dev/null`]).status).toBe(0);
+      expect(() => process.kill(worker, 0)).toThrow();
+      expect(() => process.kill(unrelated.pid!, 0)).not.toThrow();
     } finally {
       if (unrelated.pid) { try { process.kill(-unrelated.pid, 'SIGTERM'); } catch { /* already gone */ } }
+    }
+  });
+
+  test('remote supervisor orphan contract: wall limit kills bun test while the shell is stopped', async () => {
+    const policy = (parse(readFileSync(join(import.meta.dir, 'gate-remote-supervise.policy.yaml'), 'utf8')) as {
+      test: { timeout_seconds: number; watchdog_ms: number; ready_interval_seconds: number; cleanup_margin_seconds: number };
+    }).test;
+    const w = slotDir();
+    const runner = join(import.meta.dir, '../../scripts/test-deterministic.ts');
+    expect(spawnSync('git', ['init', '-q', w]).status).toBe(0);
+    writeFileSync(join(w, 'blocked.test.ts'), `
+import { test } from 'bun:test';
+import { writeFileSync } from 'node:fs';
+test('stopped test worker', () => {
+  writeFileSync('bun.pid.tmp', String(process.pid));
+  require('node:fs').renameSync('bun.pid.tmp', 'bun.pid');
+  process.kill(process.pid, 'SIGSTOP');
+});
+`);
+    writeFileSync(join(w, 'run.sh'), 'exec "$BUN_EXE" "$TEST_RUNNER" ./blocked.test.ts\n');
+    const supervisor = spawn('sh', ['-s'], {
+      cwd: w,
+      env: { ...process.env, W: w, BUN_EXE: process.execPath, TEST_RUNNER: runner, GATE_REMOTE_SSH_SHELL: String(process.pid) },
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    const exited = new Promise<number | null>((resolve, reject) => {
+      supervisor.once('error', reject);
+      supervisor.once('exit', resolve);
+    });
+    const watchdog = setTimeout(() => supervisor.kill('SIGKILL'), policy.watchdog_ms);
+    try {
+      supervisor.stdin.end(remoteSupervisorScript(policy.timeout_seconds, {
+        ...TEST_SUPERVISOR_TIMING, cleanupMarginSeconds: policy.cleanup_margin_seconds,
+      }));
+      const pidFile = join(w, 'bun.pid');
+      const deadline = Date.now() + policy.watchdog_ms;
+      while (!existsSync(pidFile) && Date.now() < deadline) await Bun.sleep(policy.ready_interval_seconds * 1000);
+      const pid = Number(readFileSync(pidFile, 'utf8'));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      expect(supervisor.kill('SIGSTOP')).toBe(true);
+      // While the shell is stopped, only its in-group watchdog can enforce the deadline.
+      await Bun.sleep(policy.timeout_seconds * 1000);
+      const live = () => {
+        try { process.kill(pid, 0); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+          throw error;
+        }
+        const ps = spawnSync('ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' });
+        // A zombie has already died. If process inspection is sandboxed, require ESRCH instead.
+        if (ps.error || ps.stderr) return true;
+        return ps.status !== 1 && !(ps.status === 0 && ps.stdout.trim().startsWith('Z'));
+      };
+      const reapDeadline = Date.now() + policy.cleanup_margin_seconds * 1000;
+      while (live() && Date.now() < reapDeadline) await Bun.sleep(policy.ready_interval_seconds * 1000);
+      expect({ alive: live() }).toEqual({ alive: false });
+      expect(existsSync(join(w, 'supervisor-timeout'))).toBe(true);
+      supervisor.kill('SIGCONT');
+      expect(await exited).toBe(124);
+      expect(existsSync(join(w, 'supervisor-timeout'))).toBe(true);
+    } finally {
+      clearTimeout(watchdog);
+      if (supervisor.exitCode === null && supervisor.signalCode === null) {
+        supervisor.kill('SIGCONT');
+        supervisor.kill('SIGTERM');
+        await exited;
+      }
+      if (existsSync(join(w, 'bun.pid'))) {
+        const pid = Number(readFileSync(join(w, 'bun.pid'), 'utf8'));
+        try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+      }
     }
   });
 
@@ -396,7 +467,7 @@ describe('host lock wiring', () => {
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(124);
     const worker = Number(readFileSync(join(w, 'worker.pid'), 'utf8').trim());
-    expect(spawnSync('sh', ['-c', `kill -0 ${worker} 2>/dev/null`]).status).not.toBe(0);
+    expect(() => process.kill(worker, 0)).toThrow();
   });
 
   test('wall limit reaps an exec-replaced group leader after startup ownership proof', () => {
@@ -412,17 +483,72 @@ describe('host lock wiring', () => {
     expect(spawnSync('sh', ['-c', `kill -0 ${worker} 2>/dev/null`]).status).not.toBe(0);
   });
 
-  test('supervisor reaps its worker when the owning SSH shell disappears', () => {
+  test('remote supervisor orphan contract: supervisor reaps its worker when the owning SSH shell disappears', async () => {
     expect(has('perl') && has('ps')).toBe(true);
     const w = slotDir();
-    writeFileSync(join(w, 'run.sh'), 'echo $$ > "$W/worker.pid"\nsleep 30\necho done\n');
-    const result = spawnSync('sh', ['-s'], { input: remoteSupervisorScript(30), encoding: 'utf8', timeout: 12_000,
-      env: { ...process.env, W: w, GATE_REMOTE_SSH_SHELL: '99999999' } });
+    writeFileSync(join(w, 'run.sh'), 'echo $$ > "$W/worker.pid.tmp"\nmv "$W/worker.pid.tmp" "$W/worker.pid"\nsleep 30\necho done\n');
+    writeFileSync(join(w, 'supervise.sh'), remoteSupervisorScript(30, TEST_SUPERVISOR_TIMING));
+    const supervisor = spawn('sh', ['-c', '(sleep 30 >/dev/null 2>&1 & echo $! > "$W/owner.pid.tmp" && mv "$W/owner.pid.tmp" "$W/owner.pid")\nwhile [ ! -f "$W/owner.pid" ]; do sleep 0.01; done\nGATE_REMOTE_SSH_SHELL=$(cat "$W/owner.pid"); export GATE_REMOTE_SSH_SHELL\nexec sh "$W/supervise.sh"'], {
+      env: { ...process.env, W: w },
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    const exited = new Promise<number | null>((resolve, reject) => {
+      supervisor.once('error', reject);
+      supervisor.once('exit', resolve);
+    });
+    const watchdog = setTimeout(() => supervisor.kill('SIGKILL'), TEST_SUPERVISOR_OUTER_TIMEOUT_MS);
+    try {
+      const ownerPidFile = join(w, 'owner.pid');
+      const pidFile = join(w, 'worker.pid');
+      const deadline = Date.now() + TEST_SUPERVISOR_OUTER_TIMEOUT_MS;
+      while ((!existsSync(ownerPidFile) || !existsSync(pidFile)) && Date.now() < deadline) await Bun.sleep(20);
+      expect(existsSync(ownerPidFile)).toBe(true);
+      expect(existsSync(pidFile)).toBe(true);
+      const owner = Number(readFileSync(ownerPidFile, 'utf8').trim());
+      const worker = Number(readFileSync(pidFile, 'utf8').trim());
+      expect(() => process.kill(owner, 0)).not.toThrow();
+      expect(() => process.kill(worker, 0)).not.toThrow();
+      process.kill(owner, 'SIGKILL');
+      const killDeadline = Date.now() + TEST_SUPERVISOR_OUTER_TIMEOUT_MS;
+      while (Date.now() < killDeadline) {
+        try { process.kill(owner, 0); await Bun.sleep(10); } catch { break; }
+      }
+      expect(await exited).toBe(125);
+      expect(existsSync(join(w, 'supervisor-infra'))).toBe(true);
+      expect(() => process.kill(worker, 0)).toThrow();
+    } finally {
+      clearTimeout(watchdog);
+      if (supervisor.exitCode === null && supervisor.signalCode === null) {
+        supervisor.kill('SIGKILL');
+        await exited;
+      }
+      for (const name of ['owner.pid', 'worker.pid']) {
+        if (existsSync(join(w, name))) {
+          const pid = Number(readFileSync(join(w, name), 'utf8').trim());
+          try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+        }
+      }
+    }
+  });
+
+  test.each([
+    ['missing worker', false, String(process.pid), 'supervisor-worker-unreadable'],
+    ['empty owner', true, '', 'supervisor-owner-invalid'],
+    ['invalid owner', true, '-1', 'supervisor-owner-invalid'],
+    ['unavailable owner', true, String(2 ** 31 - 1), 'supervisor-owner-unavailable'],
+  ] as const)('remote supervisor orphan contract: refuses %s without starting a worker', (_case, hasWorker, owner, reason) => {
+    const w = slotDir();
+    if (hasWorker) writeFileSync(join(w, 'run.sh'), 'echo started > "$W/started"\n');
+    const before = readdirSync(w);
+    const result = spawnSync('sh', ['-s'], {
+      input: remoteSupervisorScript(), encoding: 'utf8', timeout: TEST_SUPERVISOR_OUTER_TIMEOUT_MS,
+      env: { ...process.env, W: w, GATE_REMOTE_SSH_SHELL: owner },
+    });
     expect(result.error).toBeUndefined();
-    expect(result.status).toBe(125);
-    expect(existsSync(join(w, 'supervisor-infra'))).toBe(true);
-    const worker = Number(readFileSync(join(w, 'worker.pid'), 'utf8').trim());
-    expect(spawnSync('sh', ['-c', `kill -0 ${worker} 2>/dev/null`]).status).not.toBe(0);
+    expect(result.status).toBe(97);
+    expect(result.stderr).toBe(`__GATE_REMOTE_INFRA=${reason}\n`);
+    expect(result.stdout).toBe('');
+    expect(readdirSync(w)).toEqual(before);
   });
 
   test('a naturally completed worker keeps its exit code without a supervisor failure marker', () => {

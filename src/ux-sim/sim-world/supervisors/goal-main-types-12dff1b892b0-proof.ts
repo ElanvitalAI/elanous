@@ -23,8 +23,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const scratch = join(ctx.universeRoot, 'typecheck');
     mkdirSync(scratch, { recursive: true });
     for (const name of ['seal.ts', 'assessment.ts']) copyFileSync(resolve(import.meta.dir, '../../../kit/undo-records', name), join(scratch, name));
+    // The later generic API accepts the old literal too. Reproduce the original
+    // Measurement contextual type in the isolated historical diagnostic fixture.
+    const sealFile = join(scratch, 'seal.ts');
+    const sealSource = readFileSync(sealFile, 'utf8');
+    const generic = 'export function sealedOnly<T extends object>(stateRoot: string, records: readonly T[]):';
+    if (!sealSource.includes(generic)) return { ok: false, diff: 'Cannot reconstruct the original sealedOnly signature' };
+    writeFileSync(sealFile, "import type { Measurement } from './assessment.js';\n" + sealSource.replace(generic, 'export function sealedOnly<T extends Measurement = Measurement>(stateRoot: string, records: readonly Measurement[]):'));
     symlinkSync(resolve(import.meta.dir, '../../../../node_modules'), join(scratch, 'node_modules'), 'dir');
     const brokenFile = join(scratch, 'seal.test.ts');
+    writeFileSync(brokenFile, source);
+    const historicalCurrent = check(brokenFile);
+    if (historicalCurrent.status !== 0) return { ok: false, diff: `Repaired test fails against original signature: ${historicalCurrent.stdout} ${historicalCurrent.stderr}` };
     writeFileSync(brokenFile, broken);
     const failure = check(brokenFile);
     if (failure.status !== 1 || !failure.stdout.includes("error TS2353: Object literal may only specify known properties, and 'seal' does not exist in type 'Measurement'.")) return { ok: false, diff: `Original error not reproduced: ${failure.status} ${failure.stdout} ${failure.stderr}` };

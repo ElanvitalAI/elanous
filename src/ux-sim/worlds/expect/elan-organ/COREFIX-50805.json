@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-50805": {
+      "expect": "green",
+      "reason": "The live subagent door refuses a PR worktree without a worker.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: RATCHET-HANGING-TEST-IS-RED, module: src/ux-sim/sim-world/land/ratchet-hanging-test.ts }

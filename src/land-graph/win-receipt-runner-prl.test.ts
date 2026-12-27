@@ -26,6 +26,10 @@ test('pickTarget: a VM carrier is the default · x64 rows go to a non-arm64 Wind
   const carrier = host('c1', ['role:win-test', 'arch:arm64', `${p.prl.vm_tag}:vm1`, `${p.prl.snapshot_tag}:base`]);
   const win = host('w1', [p.host_tag, 'role:win-test']);
   expect(pickTarget([win, carrier], p, false)).toEqual({ kind: 'prl', host: 'c1', vm: 'vm1', snapshot: 'base', arch: 'arm64' });
+  // WIN-REAL-MACHINE-ARM64-DEFAULT-V2: an arm64 carrier wins even when an
+  // untagged carrier appeared first in the host census.
+  const untagged = host('c0', ['role:win-test', `${p.prl.vm_tag}:vm0`, `${p.prl.snapshot_tag}:base`]);
+  expect(pickTarget([untagged, carrier], p, false)).toEqual({ kind: 'prl', host: 'c1', vm: 'vm1', snapshot: 'base', arch: 'arm64' });
   // x64 needs a CONFIRMED x86_64 host: unknown arch waits, x86_64 runs
   expect(pickTarget([win, carrier], p, true)).toEqual({ reason: 'x64-wait' });
   const x86 = host('w2', [p.host_tag, 'role:win-test', 'arch:x86_64']);
@@ -41,6 +45,15 @@ test('pickTarget: a VM carrier is the default · x64 rows go to a non-arm64 Wind
   expect(x64Sensitive(pr, p)).toBe(false);
   expect(x64Sensitive({ ...pr, labels: p.prl.x64_sensitive.labels }, p)).toBe(true);
   expect(x64Sensitive({ ...pr, body: p.prl.x64_sensitive.markers[0] }, p)).toBe(true);
+});
+
+test('pickTarget: arm64 preference and x64 absence remain distinct', () => {
+  const p = runnerPolicy();
+  const first = host('c0', ['role:win-test', 'arch:x86_64', `${p.prl.vm_tag}:vm0`, `${p.prl.snapshot_tag}:base`]);
+  const arm = host('c1', ['role:win-test', 'arch:arm64', `${p.prl.vm_tag}:vm1`, `${p.prl.snapshot_tag}:base`]);
+  expect(pickTarget([first, arm], p, false)).toEqual({ kind: 'prl', host: 'c1', vm: 'vm1', snapshot: 'base', arch: 'arm64' });
+  expect(pickTarget([], p, true)).toEqual({ reason: 'no-host' });
+  expect(pickTarget([first, arm], p, true)).toEqual({ reason: 'x64-wait' });
 });
 
 test('baseSnapshot finds the base by name only · missing / duplicate / unreadable never create anything', () => {

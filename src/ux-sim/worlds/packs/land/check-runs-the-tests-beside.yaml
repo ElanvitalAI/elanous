@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: CHECK-RUNS-THE-TESTS-BESIDE
+    module: src/ux-sim/sim-world/land/check-runs-the-tests-beside.ts

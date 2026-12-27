@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConfigOverwriteRefusedError, guardConfigWrite, loadConfigGuardPolicy, type ConfigGuardPolicy } from './index.js';
+import { ConfigOverwriteRefusedError, guardConfigWrite, loadConfigGuardPolicy, MissionHostConfigWriteRefusedError, missionProcessSignal, type ConfigGuardPolicy } from './index.js';
 import { setOpsRootsForTesting, TestOpsWriteRefusedError } from '../../instance/test-write-guard.js';
 import { buildUserConfig, saveUserConfig } from '../../user-config.js';
 
@@ -51,7 +51,7 @@ describe('guardConfigWrite on the ops config', () => {
     const events: Array<{ event: string; data: Record<string, unknown> }> = [];
     let error: unknown;
     try {
-      guardConfigWrite(path, JSON.stringify(INCIDENT), {}, { opsConfigPaths: [path], testSignal: () => null, policy: POLICY, log: (event, data) => events.push({ event, data }) });
+      guardConfigWrite(path, JSON.stringify(INCIDENT), {}, { opsConfigPaths: [path], testSignal: () => null, missionSignal: () => null, policy: POLICY, log: (event, data) => events.push({ event, data }) });
     } catch (e) { error = e; }
     expect(error).toBeInstanceOf(ConfigOverwriteRefusedError);
     expect((error as ConfigOverwriteRefusedError).dropped as unknown).toEqual(['llm', 'onboarding']);
@@ -66,7 +66,7 @@ describe('guardConfigWrite on the ops config', () => {
     const { dir, path, text } = fixture();
     const events: Array<{ event: string; data: Record<string, unknown> }> = [];
     const verdict = guardConfigWrite(path, JSON.stringify(INCIDENT), { intent: 'reset' },
-      { opsConfigPaths: [path], testSignal: () => null, policy: POLICY, now: () => 42, log: (event, data) => events.push({ event, data }) });
+      { opsConfigPaths: [path], testSignal: () => null, missionSignal: () => null, policy: POLICY, now: () => 42, log: (event, data) => events.push({ event, data }) });
     const backup = `${path}.bak-guard-42-${process.pid}`;
     expect(verdict as unknown).toEqual({ kind: 'allowed', backup, dropped: ['llm', 'onboarding'], oldBytes: Buffer.byteLength(text), newBytes: Buffer.byteLength(JSON.stringify(INCIDENT)) });
     expect(readFileSync(backup, 'utf8')).toBe(text);
@@ -78,7 +78,7 @@ describe('guardConfigWrite on the ops config', () => {
 
   test('a big shrink that keeps llm/onboarding is allowed with a backup; a small edit leaves no backup', () => {
     const { dir, path } = fixture();
-    const deps = { opsConfigPaths: [path], testSignal: () => null, policy: POLICY, log: () => {} };
+    const deps = { opsConfigPaths: [path], testSignal: () => null, missionSignal: () => null, policy: POLICY, log: () => {} };
     const small = { ...CONFIGURED, obsidian: { vault: '/tmp/other' } };
     expect(guardConfigWrite(path, JSON.stringify(small, null, 2), {}, deps).kind).toBe('allowed');
     expect(backupsIn(dir) as unknown).toEqual([]);
@@ -91,7 +91,7 @@ describe('guardConfigWrite on the ops config', () => {
   test('backups beyond keep_backups are pruned', () => {
     const { dir, path } = fixture();
     let t = 0;
-    const deps = { opsConfigPaths: [path], testSignal: () => null, policy: POLICY, log: () => {}, now: () => ++t };
+    const deps = { opsConfigPaths: [path], testSignal: () => null, missionSignal: () => null, policy: POLICY, log: () => {}, now: () => ++t };
     for (let i = 0; i < 3; i++) guardConfigWrite(path, JSON.stringify(INCIDENT), { intent: 'reset' }, deps); // 출처: 내부 문서 `MANUAL-isolation-and-config-2026-08-02` — one more than POLICY.keepBackups
     expect(backupsIn(dir).length).toBe(2);
   });
@@ -130,7 +130,7 @@ describe('hand restart (non-test child, temp HOME)', () => {
     const text = `${JSON.stringify(CONFIGURED, null, 2)}\n`;
     writeFileSync(join(home, '.elanous', 'config.json'), text);
     const env = { ...process.env, HOME: home, PROBE_HOME: home, NODE_ENV: 'production' } as Record<string, string | undefined>;
-    for (const k of ['ELANOUS_STATE_DIR', 'ELANOUS_TEST_HOME', 'ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID', 'XDG_CONFIG_HOME', 'ELANOUS_NEXUS_DIR', 'ELANOUS_CONFIG_DIR']) delete env[k];
+    for (const k of ['ELANOUS_STATE_DIR', 'ELANOUS_TEST_HOME', 'ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID', 'XDG_CONFIG_HOME', 'ELANOUS_NEXUS_DIR', 'ELANOUS_CONFIG_DIR', 'ELANOUS_MISSION_CONTEXT', 'ELANOUS_TRACK']) delete env[k];
     const repoRoot = import.meta.dir.slice(0, import.meta.dir.lastIndexOf('/src') + 1);
     const proc = Bun.spawn(['bun', join(import.meta.dir, 'hand-restart.driver.ts')], { cwd: repoRoot, env, stdout: 'pipe', stderr: 'pipe' });
     const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
@@ -143,4 +143,42 @@ describe('hand restart (non-test child, temp HOME)', () => {
     });
     expect(existsSync(join(home, '.elanous', 'config.json'))).toBe(true);
   }, 30_000); // 출처: #39541 — child bun spawn e2e budget
+});
+
+describe('mission host config guard (MISSION-NEVER-WRITES-HOST-CONFIG)', () => {
+  test('missionProcessSignal detects ELANOUS_MISSION_CONTEXT and ELANOUS_TRACK=MISSION-*', () => {
+    expect(missionProcessSignal({})).toBeNull();
+    expect(missionProcessSignal({ ELANOUS_MISSION_CONTEXT: JSON.stringify({ missionId: 'm1', storeRoot: '/tmp/s' }) })).toBe('ELANOUS_MISSION_CONTEXT');
+    expect(missionProcessSignal({ ELANOUS_TRACK: 'MISSION-m1' })).toBe('ELANOUS_TRACK');
+    expect(missionProcessSignal({ ELANOUS_TRACK: 'OTHER' })).toBeNull();
+  });
+
+  test('a mission writing the host ops config is refused even when keeping protected keys or passing reset intent', () => {
+    const { dir, path, text } = fixture();
+    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const deps = {
+      opsConfigPaths: [path],
+      testSignal: () => null,
+      missionSignal: () => 'ELANOUS_MISSION_CONTEXT',
+      policy: POLICY,
+      log: (event: string, data: Record<string, unknown>) => events.push({ event, data }),
+    };
+    const keepAll = JSON.stringify({ ...CONFIGURED, obsidian: { vault: '/tmp/changed' } }, null, 2);
+    expect(() => guardConfigWrite(path, keepAll, {}, deps)).toThrow(MissionHostConfigWriteRefusedError);
+    expect(() => guardConfigWrite(path, JSON.stringify(INCIDENT), { intent: 'reset' }, deps)).toThrow(MissionHostConfigWriteRefusedError);
+    expect(readFileSync(path, 'utf8')).toBe(text);
+    expect(backupsIn(dir) as unknown).toEqual([]);
+    expect(events.map((e) => e.event) as unknown).toEqual(['mission-overwrite-refused', 'mission-overwrite-refused']);
+  });
+
+  test('a mission writing an isolated config path is unaffected', () => {
+    const { dir, path } = fixture();
+    const verdict = guardConfigWrite(path, JSON.stringify(INCIDENT), {}, {
+      opsConfigPaths: [join(dir, 'host', 'config.json')],
+      testSignal: () => null,
+      missionSignal: () => 'ELANOUS_MISSION_CONTEXT',
+      policy: POLICY,
+    });
+    expect(verdict as unknown).toEqual({ kind: 'not-ops' });
+  });
 });

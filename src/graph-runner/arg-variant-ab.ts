@@ -1,9 +1,11 @@
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { graphDocument } from '../graph-v2/graph-document.js';
 import { policiesDir } from '../kit/ops-values/reader.js';
+import { proposeGraphTemplatePromotion } from '../self-implement/graph-template-promotion.js';
 import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 import { argAdjustmentPolicy, withArgNodeAdjustments, type ArgNodeAdjustment } from './arg-node-adjustment.js';
 import type { InProcessHandler } from './in-process-registry.js';
@@ -17,12 +19,28 @@ export interface ArgVariantAbComparison {
   readonly throughputBefore: number; readonly throughputAfter: number; readonly throughputRatio: number | null;
   readonly tieBand: number; readonly minThroughputRatio: number;
 }
+export interface ArgVariantPromotionPr {
+  readonly url: string;
+  readonly number: number;
+  readonly branch: string;
+  readonly base: string;
+  readonly nextVersion: number;
+  readonly targetGraphPath: string;
+  readonly previousGraphHash: string;
+  readonly promotedGraphHash: string;
+}
+export interface ArgVariantPromotionPrPort {
+  readonly baseBranch?: string;
+  readonly gitEnv?: Readonly<Record<string, string | undefined>>;
+  readonly runGh?: (command: 'gh', args: readonly string[], cwd?: string) => { readonly status: number | null; readonly stdout: string; readonly stderr: string };
+}
 export interface ArgVariantAbReceipt {
   readonly schema: 'arg-variant-ab@1'; readonly abId: string; readonly graphId: string;
   readonly edits: readonly ArgNodeAdjustment[]; readonly trials: readonly number[];
   readonly baseline: readonly ArgVariantTrialResult[]; readonly candidate: readonly ArgVariantTrialResult[];
   readonly comparison: ArgVariantAbComparison; readonly verdict: ArgVariantAbVerdict;
   readonly promote: boolean; readonly rationale: string; readonly digest: string;
+  readonly promotionPr?: ArgVariantPromotionPr;
 }
 export interface ArgVariantAbRequest {
   readonly root: string; readonly targetGraphPath: string; readonly edits: readonly ArgNodeAdjustment[];
@@ -30,6 +48,7 @@ export interface ArgVariantAbRequest {
   readonly targetRunId?: string; readonly gateEventId?: string;
   /** Effective run-local graph before apply; candidate edits use the same validated transformer. */
   readonly baselineGraph?: GraphTemplateSpec;
+  readonly promotionPr?: ArgVariantPromotionPrPort;
   readonly createTrialHandlers: (ctx: { readonly side: 'a' | 'b'; readonly seed: number; readonly signal: AbortSignal }) =>
     { readonly handlers: Record<string, InProcessHandler>; readonly readThroughput: () => number };
 }
@@ -103,16 +122,115 @@ export function compareArgVariantRuns(
   return { comparison, verdict: 'tie', promote: false, rationale: 'Candidate variant B throughput stayed within the tie band' };
 }
 
-function materializeCandidateYaml(sourceYaml: string, file: string, adjusted: GraphTemplateSpec, edits: readonly ArgNodeAdjustment[]): string {
+function materializeCandidateYaml(sourceYaml: string, file: string, adjusted: GraphTemplateSpec, edits: readonly ArgNodeAdjustment[], version?: number): string {
   const doc = graphDocument(sourceYaml, file) as Record<string, unknown>;
   const byId = new Map((Array.isArray(doc.nodes) ? (doc.nodes as Record<string, unknown>[]) : []).map(n => [String(n.node_id ?? ''), n]));
   const cloneSources = new Map(edits.map(e => [e.nodeId, e.sourceNodeId]));
   return stringifyYaml({
-    ...doc, entry_node: adjusted.entryNode,
+    ...doc, ...(version !== undefined ? { version } : {}), entry_node: adjusted.entryNode,
     nodes: adjusted.nodes.map(n => ({ ...(byId.get(n.nodeId) ?? byId.get(cloneSources.get(n.nodeId) ?? '') ?? {}), node_id: n.nodeId, kind: n.kind, recipe: n.recipe, max_visits: n.maxVisits })),
     edges: adjusted.edges.map(e => ({ from: e.from, ...(e.to !== undefined ? { to: e.to } : { on: e.on, ...(e.map ? { map: e.map } : {}),
       ...(e.branches ? { branches: e.branches, join: e.join, ...(e.warningBranches ? { warning_branches: e.warningBranches } : {}) } : {}) }), ...(e.fallback ? { fallback: e.fallback } : {}) })),
   });
+}
+
+function runGit(cwd: string, args: readonly string[], gitEnv?: Readonly<Record<string, string | undefined>>): { status: number | null; stdout: string; stderr: string } {
+  const r = spawnSync('git', [...args], { cwd, env: gitEnv ? { ...process.env, ...gitEnv } : process.env, encoding: 'utf8' });
+  return { status: r.status, stdout: (r.stdout ?? '').trim(), stderr: (r.stderr ?? '').trim() };
+}
+
+function createTemplatePromotionPr(input: {
+  readonly abId: string;
+  readonly runDir: string;
+  readonly targetGraphPath: string;
+  readonly sourceYaml: string;
+  readonly currentTemplate: GraphTemplateSpec;
+  readonly adjusted: GraphTemplateSpec;
+  readonly edits: readonly ArgNodeAdjustment[];
+  readonly comparison: ArgVariantAbComparison;
+  readonly rationale: string;
+  readonly port?: ArgVariantPromotionPrPort;
+}): ArgVariantPromotionPr | undefined {
+  const targetAbs = resolve(input.targetGraphPath);
+  const topProbe = runGit(dirname(targetAbs), ['rev-parse', '--show-toplevel'], input.port?.gitEnv);
+  if (topProbe.status !== 0 || !topProbe.stdout) {
+    if (input.port) throw new Error(`Template promotion PR requires a git repository: ${topProbe.stderr || 'not a git repository'}`);
+    return undefined;
+  }
+  const repoTop = resolve(topProbe.stdout);
+  const relTarget = relative(repoTop, targetAbs);
+  if (!relTarget || relTarget.startsWith('..') || isAbsolute(relTarget)) {
+    throw new Error(`Target graph path is outside git repository: ${targetAbs}`);
+  }
+  if (!input.port && runGit(repoTop, ['ls-files', '--error-unmatch', '--', relTarget]).status !== 0) {
+    return undefined;
+  }
+  const nextVersion = input.currentTemplate.version + 1;
+  const promotedYaml = materializeCandidateYaml(input.sourceYaml, input.targetGraphPath, input.adjusted, input.edits, nextVersion);
+  const proposal = proposeGraphTemplatePromotion({
+    currentSource: input.sourceYaml,
+    candidateSource: promotedYaml,
+    reason: input.rationale,
+    evidenceRunIds: [input.abId],
+  });
+  if (!proposal.ok) throw new Error(`Invalid template promotion: ${proposal.errors.join('; ')}`);
+
+  const base = input.port?.baseBranch ?? 'main';
+  const baseRef = runGit(repoTop, ['rev-parse', '--verify', `origin/${base}`], input.port?.gitEnv).status === 0
+    ? `origin/${base}`
+    : runGit(repoTop, ['rev-parse', '--verify', base], input.port?.gitEnv).status === 0 ? base : 'HEAD';
+  const branch = `arg-template-promote/${proposal.promotion.graphId}-v${nextVersion}-${input.abId}`;
+  const worktreeDir = join(input.runDir, 'promote-worktree');
+  const title = `feat(graph): promote ${proposal.promotion.graphId} template to v${nextVersion} (${input.abId})`;
+  const body = [
+    `Promote \`${proposal.promotion.graphId}\` template from v${input.currentTemplate.version} to v${nextVersion} after paired A/B win.`,
+    '',
+    `- **AB ID**: \`${input.abId}\``,
+    `- **Target**: \`${relTarget}\``,
+    `- **Previous Hash**: \`${proposal.promotion.previousGraphHash}\``,
+    `- **Promoted Hash**: \`${proposal.promotion.promotedGraphHash}\``,
+    `- **Comparison**: runs=${input.comparison.runs}, passA=${input.comparison.passA}, passB=${input.comparison.passB}, ratio=${input.comparison.throughputRatio ?? 'n/a'}`,
+    `- **Rationale**: ${input.rationale}`,
+  ].join('\n');
+
+  const execGit = (cwd: string, args: readonly string[]) => {
+    const res = runGit(cwd, args, input.port?.gitEnv);
+    if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
+    return res.stdout;
+  };
+  const runGh = input.port?.runGh ?? ((command: 'gh', args: readonly string[], cwd?: string) => {
+    const r = spawnSync(command, [...args], { cwd, encoding: 'utf8' });
+    return { status: r.status, stdout: (r.stdout ?? '').trim(), stderr: (r.stderr ?? '').trim() };
+  });
+
+  try {
+    execGit(repoTop, ['worktree', 'add', '-b', branch, worktreeDir, baseRef]);
+    const worktreeTarget = join(worktreeDir, relTarget);
+    mkdirSync(dirname(worktreeTarget), { recursive: true });
+    writeFileSync(worktreeTarget, proposal.promotion.promotedSource, 'utf8');
+    execGit(worktreeDir, ['add', '--', relTarget]);
+    execGit(worktreeDir, ['-c', 'user.name=elanous-arg', '-c', 'user.email=arg@elanous.local', 'commit', '-m', title]);
+    execGit(worktreeDir, ['push', '-u', 'origin', branch]);
+    const gh = runGh('gh', ['pr', 'create', '--draft', '--base', base, '--head', branch, '--title', title, '--body', body], worktreeDir);
+    const url = gh.stdout.trim();
+    const match = /\/pull\/(\d+)/.exec(url);
+    if (gh.status !== 0 || !match) {
+      throw new Error(`gh pr create failed (status ${gh.status}): ${gh.stderr || url || 'missing PR URL'}`);
+    }
+    return {
+      url,
+      number: Number(match[1]),
+      branch,
+      base,
+      nextVersion,
+      targetGraphPath: relTarget,
+      previousGraphHash: proposal.promotion.previousGraphHash,
+      promotedGraphHash: proposal.promotion.promotedGraphHash,
+    };
+  } finally {
+    runGit(repoTop, ['worktree', 'remove', '--force', worktreeDir], input.port?.gitEnv);
+    rmSync(worktreeDir, { recursive: true, force: true });
+  }
 }
 
 async function runOneTrial(graphPath: string, side: 'a' | 'b', seed: number, trialRoot: string, timeoutMs: number,
@@ -142,10 +260,11 @@ export async function runArgVariantAb(request: ArgVariantAbRequest): Promise<{ r
   const abRoot = resolve(request.root, 'graph-supervisors', 'variant-ab');
   const ledgerPath = resolve(request.root, 'graph-supervisors', 'actions.jsonl'), receiptPath = join(abRoot, `${abId}.json`);
   const record = (baseline: readonly ArgVariantTrialResult[], candidate: readonly ArgVariantTrialResult[],
-    comparison: ArgVariantAbComparison, verdict: ArgVariantAbVerdict, promote: boolean, rationale: string) => {
+    comparison: ArgVariantAbComparison, verdict: ArgVariantAbVerdict, promote: boolean, rationale: string, promotionPr?: ArgVariantPromotionPr) => {
     const digest = createHash('sha256').update(JSON.stringify({ graphId, edits: request.edits, trials: request.trials, verdict, comparison })).digest('hex');
     const receipt: ArgVariantAbReceipt = { schema: 'arg-variant-ab@1', abId, graphId, edits: request.edits,
-      trials: request.trials, baseline, candidate, comparison, verdict, promote, rationale, digest };
+      trials: request.trials, baseline, candidate, comparison, verdict, promote, rationale, digest,
+      ...(promotionPr ? { promotionPr } : {}) };
     mkdirSync(abRoot, { recursive: true });
     const tmp = `${receiptPath}.${randomUUID()}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(receipt, null, 2)}\n`);
@@ -153,7 +272,8 @@ export async function runArgVariantAb(request: ArgVariantAbRequest): Promise<{ r
     appendFileSync(ledgerPath, `${JSON.stringify({ supervisorId: request.supervisorId ?? 'arg-variant-ab', targetGraphId: graphId,
       ...(request.targetRunId ? { targetRunId: request.targetRunId } : {}), ...(request.gateEventId ? { gateEventId: request.gateEventId } : {}),
       verb: 'ab-compare', outcome: verdict === 'b-better' ? 'ok' : verdict === 'tie' ? 'tie' : 'fail',
-      verdict, promote, rationale, edits: request.edits, comparison, receiptPath, digest })}\n`);
+      verdict, promote, rationale, edits: request.edits, comparison, receiptPath, digest,
+      ...(promotionPr ? { promotionPr } : {}) })}\n`);
     return { receipt, receiptPath };
   };
   const emptyComparison: ArgVariantAbComparison = { runs: 0, passA: 0, passB: 0, bNewFailures: [], throughputBefore: 0,
@@ -186,5 +306,19 @@ export async function runArgVariantAb(request: ArgVariantAbRequest): Promise<{ r
     candidate.push(await runOneTrial(candidatePath, 'b', seed, join(runDir, `trial-${seed}`, 'b'), policy.trialTimeoutMs, request.createTrialHandlers));
   }
   const { comparison, verdict, promote, rationale } = compareArgVariantRuns(baseline, candidate, policy, graphId);
-  return record(baseline, candidate, comparison, verdict, promote, rationale);
+  const promotionPr = promote
+    ? createTemplatePromotionPr({
+        abId,
+        runDir,
+        targetGraphPath: request.targetGraphPath,
+        sourceYaml,
+        currentTemplate: parsed.template,
+        adjusted,
+        edits: request.edits,
+        comparison,
+        rationale,
+        port: request.promotionPr,
+      })
+    : undefined;
+  return record(baseline, candidate, comparison, verdict, promote, rationale, promotionPr);
 }

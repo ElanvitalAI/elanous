@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WORK-SCREEN-SPEAKS-KOREAN": {
+      "expect": "red",
+      "reason": "WORK-SCREEN-SPEAKS-KOREAN: scaffolded for sub-cell 1/5; reports listed English words in Korean mode until sub-cells 2..5 localize all three surfaces.",
+      "redReason": "english-words-in-korean-mode"
+    }
+  }
+}

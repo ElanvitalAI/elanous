@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-BACKUP-T2-WAITS-FOR-LOCK": {
+      "expect": "green",
+      "reason": "T2 waits for a live T1 copy lock within its window and copies only after release",
+      "greenSince": "0.4.28"
+    }
+  }
+}

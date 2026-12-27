@@ -74,8 +74,8 @@ test('챗 트리 render throw → 전체 크래시 대신 «다시 연결» 안�
   act(() => {
     renderer = TestRenderer.create(createElement(ChatErrorBoundary, null, createElement(Boom)));
   });
-  expect(textOf(renderer)).toContain('대화를 열지 못했습니다');
-  expect(textOf(renderer)).toContain('다시 연결');
+  expect(textOf(renderer)).toContain('The conversation did not open');
+  expect(textOf(renderer)).toContain('Connect again');
   // JUD #123140 보안 HOLD — 예외 message 는 화면에 나오지 않는다(고정 안내 문구만).
   expect(textOf(renderer)).not.toContain('simulated rejected-token render error');
   act(() => {
@@ -99,7 +99,7 @@ test('JUD #123140 보안 HOLD 회귀 — 화면·콘솔 어디에도 예외 내�
       renderer = TestRenderer.create(createElement(ChatErrorBoundary, null, createElement(Leaky)));
     });
     const page = textOf(renderer);
-    expect(page).toContain('대화를 열지 못했습니다');
+    expect(page).toContain('The conversation did not open');
     expect(page).not.toContain(secret);
     const logged = JSON.stringify(errSpy.mock.calls ?? []);
     expect(logged).not.toContain(secret);
@@ -121,13 +121,13 @@ test('«다시 시도» → 트리 재마운트, 회복 트리는 본래 화면'
   act(() => {
     renderer = TestRenderer.create(createElement(ChatErrorBoundary, null, createElement(Flaky)));
   });
-  expect(textOf(renderer)).toContain('다시 연결');
+  expect(textOf(renderer)).toContain('Connect again');
   fail = false;
   await act(async () => {
-    (findButton(renderer, '다시 시도').props as { onClick: () => void }).onClick();
+    (findButton(renderer, 'Try again').props as { onClick: () => void }).onClick();
   });
   expect(textOf(renderer)).toContain('정상 렌더');
-  expect(textOf(renderer)).not.toContain('다시 연결');
+  expect(textOf(renderer)).not.toContain('Connect again');
   act(() => {
     renderer.unmount();
   });
@@ -141,7 +141,7 @@ test('«다시 연결» → 저장 토큰 해제 + 앱 재기동(재기동하면
   const g = globalThis as unknown as { window?: unknown; localStorage?: unknown };
   const savedWindow = Object.getOwnPropertyDescriptor(g, 'window');
   const savedLocalStorage = Object.getOwnPropertyDescriptor(g, 'localStorage');
-  Object.defineProperty(g, 'window', { value: { location: { reload } }, configurable: true });
+  Object.defineProperty(g, 'window', { value: { location: { reload }, addEventListener: () => {}, removeEventListener: () => {} }, configurable: true });
   Object.defineProperty(g, 'localStorage', { value: { setItem, removeItem }, configurable: true });
   try {
     let renderer!: ReactTestRenderer;
@@ -149,7 +149,7 @@ test('«다시 연결» → 저장 토큰 해제 + 앱 재기동(재기동하면
       renderer = TestRenderer.create(createElement(ChatErrorBoundary, null, createElement(Boom)));
     });
     act(() => {
-      (findButton(renderer, '다시 연결').props as { onClick: () => void }).onClick();
+      (findButton(renderer, 'Connect again').props as { onClick: () => void }).onClick();
     });
     // 연결 토큰 해제(elanous.daemon.token → '') 후 재기동 — 재기동하면
     // DeviceConnectGate 가 빈 토큰을 물어 연결 화면에 닿는다.
@@ -190,7 +190,7 @@ test('정상 트리는 바운더리를 통과해 그대로 렌더 (회귀)', () 
     renderer = TestRenderer.create(createElement(ChatErrorBoundary, null, createElement(Quiet)));
   });
   expect(textOf(renderer)).toContain('정상 렌더');
-  expect(textOf(renderer)).not.toContain('다시 연결');
+  expect(textOf(renderer)).not.toContain('Connect again');
   act(() => {
     renderer.unmount();
   });

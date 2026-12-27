@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-4E2622A5CF08F83DF079-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 FU-MAIN-4E2622A5CF08F83DF079",
+      "reason": "The PR 57318 graph proof and exact refusal pass on main; a synthetic missing-refusal mutation is rejected."
+    }
+  }
+}

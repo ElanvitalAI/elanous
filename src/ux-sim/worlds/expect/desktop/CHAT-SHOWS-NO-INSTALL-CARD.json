@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-SHOWS-NO-INSTALL-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The headquarters chat draws no decision or approval (they stand behind the Headquarters entry, without the council's install card or day-old approvals, and a decided card does not come back); a customer's chat keeps its waiting approval and has no such entry."
+    }
+  }
+}

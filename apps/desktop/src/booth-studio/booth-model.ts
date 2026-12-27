@@ -4,6 +4,7 @@
 // what this file describes, and tests / the sim scene read the same description without a display.
 
 import policyPack from '../../../../graphs/policies/booth-studio.yaml';
+import studioPolicy from '../../../../graphs/policies/studio-mcp.yaml';
 import { formPanels, formPolicy, isBoothForm, shapeBooth, type BoothForm } from './booth-forms.js';
 import { atelierProduct, type AtelierLocale, type AtelierProduct } from './atelier-product.js';
 import { boothStrings } from './booth-strings.js';
@@ -55,7 +56,8 @@ interface CameraDirection {
 export type CameraView = 'corner' | 'front' | 'top';
 const CAMERA_VIEWS: readonly CameraView[] = ['corner', 'front', 'top'];
 
-const PANEL_KINDS: readonly PanelKind[] = ['back', 'left', 'right', 'fascia', 'counter'];
+// Read lazily: eager access creates a temporal-dead-zone failure in the bundled renderer.
+const panelKinds = (): readonly string[] => (studioPolicy as { app_bridge: { panels: readonly string[] } }).app_bridge.panels;
 const HEX = /^#[0-9a-f]{6}$/iu;
 
 type Raw = Record<string, unknown>;
@@ -117,7 +119,7 @@ export function parseBoothStudioPolicy(raw: unknown, product: AtelierProduct = a
     const row = obj(p, `panels[${i}]`);
     const id = str(row.id, `panels[${i}].id`);
     const kind = str(row.kind, `panels[${i}].kind`) as PanelKind;
-    if (!PANEL_KINDS.includes(kind)) throw new Error(`booth-studio.yaml: panels[${i}].kind must be one of ${PANEL_KINDS.join(', ')}`);
+    if (!panelKinds().includes(kind)) throw new Error(`booth-studio.yaml: panels[${i}].kind must be one of ${panelKinds().join(', ')}`);
     if (seen.has(id)) throw new Error(`booth-studio.yaml: duplicate panel id ${id}`);
     seen.add(id);
     return { id, label: str(row.label, `panels[${i}].label`), kind };
@@ -278,7 +280,10 @@ export function boothScene(dims: BoothDims, policy: BoothStudioPolicy = boothStu
       case 'counter': return { center: [cx, ch / 2, cz + cd / 2 + PANEL_OFFSET_M], size: [cw, ch], rotationY: 0 };
     }
   };
-  const panels = policy.panels.filter((p) => PANEL_KINDS.includes(p.kind)).map((p) => ({ id: p.id, label: p.label, kind: p.kind, ...place(p.kind as Exclude<PanelKind, 'floor' | 'central-front' | 'central-back' | 'sign'>) }));
+  const panels = policy.panels.flatMap((p) => {
+    const geometry = place(p.kind as Exclude<PanelKind, 'floor' | 'central-front' | 'central-back' | 'sign'>);
+    return geometry ? [{ id: p.id, label: p.label, kind: p.kind, ...geometry }] : [];
+  });
   return shapeBooth({ dims, parts, panels }, dims.form ?? 'row', policy);
 }
 

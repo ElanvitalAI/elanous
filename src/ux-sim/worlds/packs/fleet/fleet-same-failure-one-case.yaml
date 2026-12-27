@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-SAME-FAILURE-ONE-CASE
+    module: src/ux-sim/sim-world/fleet/fleet-same-failure-one-case.ts

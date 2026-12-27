@@ -114,3 +114,18 @@ describe('SESSION-TITLE-NEW-SESSION-SENTINEL', () => {
     expect(loaded?.meta.title).toBe('Legacy turn that lacked auto-title');
   });
 });
+
+describe('a chat that starts with an attached file', () => {
+  const path = 'C:\\tmp\\elanous-attachments\\att-my22g0dg-yure\\견적서.csv';
+  test('takes the words of the person, never the place of the file on disk', () => {
+    expect(deriveSessionTitleFromContent(`[attached] ${path}\n\n이 표의 합계를 확인해 줘`)).toBe('이 표의 합계를 확인해 줘');
+    expect(deriveSessionTitleFromContent([{ type: 'text', text: `[attached] ${path}\n\n확인해 줘` }, { type: 'resource_link' }])).toBe('확인해 줘');
+  });
+  test('the same when the page sends the file line and the words as two blocks', () => {
+    expect(deriveSessionTitleFromContent([{ type: 'text', text: `[attached] ${path}` }, { type: 'text', text: '확인해 줘' }])).toBe('확인해 줘');
+  });
+  test('without words, takes the name of the file', () => {
+    expect(deriveSessionTitleFromContent(`[attached] ${path}`)).toBe('견적서.csv');
+    expect(deriveSessionTitleFromContent('[attached] /tmp/elanous-attachments/att-a-b123/note.pdf')).toBe('note.pdf');
+  });
+});

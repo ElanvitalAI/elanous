@@ -37,7 +37,14 @@ describe('GUARDIAN-ACT-BODY · the order → the lever (doors)', () => {
   test('the shipped guardian declares the lever door · the authority holds the two act doors (the Pod pool is observe-only)', () => {
     expect(doors.map(d => d.id)).toEqual(['resource', 'guardian-levers']);
     // HOST-SELF-HEAL-ACT: the host repair doors (bodies in kit/host-liveness/host-heal-act.ts · pulled by the pulse ⊕ the super-cover door)
-    expect(loadActDoors('guardian').map(d => d.id)).toEqual([...GUARDIAN_LEVERS, 'host-tailnet-reup', 'host-route-away']);
+    expect(loadActDoors('guardian').map(d => d.id)).toEqual([
+      'rail-downgrade-guard',
+      'review-bin-supply',
+      'harness-pod-pool-gate',
+      'host-tailnet-reup',
+      'host-route-away',
+      'worktree-reclaim',
+    ]);
   });
   test('REPLAY 12-17: the four orders carried no ref → no door, no unmapped answer (the voice owned them — act 0)', () => {
     for (const id of ORDERS_1217) {

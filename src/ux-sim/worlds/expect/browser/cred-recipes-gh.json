@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/CRED-RECIPES-GH": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Synthetic GitHub-shaped expiry drives guardian renewal and failure paths."
+    }
+  }
+}

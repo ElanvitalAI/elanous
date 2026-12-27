@@ -1,6 +1,14 @@
 import { expect, test } from 'bun:test';
 import { goalFactReader } from './goal-facts.js';
 
+test('known PR waits close at placement with their reason, but unknown and other kinds remain open', () => {
+  const lines = ['busy-files', 'held', 'waits-its-turn', 'cheap-check row for abcdef123456 is queued', 'merge-conflict', 'red', 'unknown', ''];
+  const reader = goalFactReader({ failureFacts: () => new Map(lines.map((line, i) => [String(i), { kind: 'pr', status: 'routed', ref: '123', line }])) });
+  expect(lines.map((_, i) => !!reader.closed(`FU-RECOVERY-${i}`))).toEqual([true, true, true, true, false, false, false, false]);
+  expect(reader.closed('FU-RECOVERY-0')).toBe('Not a repair: PR 123 waiting reason busy-files');
+  expect(goalFactReader({ failureFacts: () => new Map([['x', { kind: 'test', status: 'new', line: 'held' }]]) }).closed('FU-RECOVERY-x')).toBeNull();
+});
+
 test('recovery retry replaces the embedded failure snapshot with current inbox evidence', () => {
   const reader = goalFactReader({ failureFacts: () => new Map([
     ['INC-1', { status: 'fixing', line: 'Body capsule: refused', ref: 'batch:sim', evidence: 'slots exhausted' }],

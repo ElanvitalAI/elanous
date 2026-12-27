@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-475582": {
+      "expect": "green",
+      "reason": "Synthetic receipt intake is filed once without truncation; RUN-DOCTOR queue assignment is not verified.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

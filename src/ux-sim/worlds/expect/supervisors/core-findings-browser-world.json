@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-BROWSER-WORLD": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-BROWSER-WORLD",
+      "reason": "Shipped work browser world entry omits unsupported benchmark without benchmarkPorts.runTask and rejects the attempted command as unknown."
+    }
+  }
+}

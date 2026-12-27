@@ -49,7 +49,10 @@ export function pickTarget(hosts: readonly Host[], p: ReturnType<typeof runnerPo
     if (vm && snapshot && name.test(vm) && name.test(snapshot)) vms.push({ kind: 'prl', host: h.host, vm, snapshot, arch });
     else if (!h.hq && h.tags?.includes(p.host_tag)) plain.push({ kind: 'ssh', host: h.host, arch });
   }
-  if (!x64) return vms[0] ?? plain[0] ?? { reason: 'no-host' };
+  // Prefer an explicitly tagged arm64 carrier, preserving census order as the fallback.
+  const preferred = vms.find(t => t.arch === 'arm64') ?? vms[0] ?? plain[0];
+  if (!preferred) return { reason: 'no-host' };
+  if (!x64) return preferred;
   // An x64 row needs a host CONFIRMED x86_64 (arch tag) — unknown arch is not x64 proof, and a VM never is (Apple silicon).
   // None = wait (not a failed attempt): the row stays held for the x64 path.
   return plain.find(t => t.arch === 'x86_64') ?? { reason: 'x64-wait' };

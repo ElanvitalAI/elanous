@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-51885-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 POST-LAND-CORE-51885",
+      "reason": "partitionReleaseRuns frees the slot for an unfinished cut run held by an invalid receipt with no runnable work, admitting the next release at cap=1 through the real release graph tick."
+    }
+  }
+}

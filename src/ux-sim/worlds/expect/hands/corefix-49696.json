@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/COREFIX-49696": {
+      "expect": "green",
+      "greenSince": "2026-12-24 COREFIX-49696",
+      "reason": "Repeated heartbeat-only patrols probe and safely reclaim the cell, preserving work and reassigning it once."
+    }
+  }
+}

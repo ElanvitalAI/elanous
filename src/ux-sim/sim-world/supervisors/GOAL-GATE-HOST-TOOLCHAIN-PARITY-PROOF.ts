@@ -1,10 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dispatchOnce, fileDeskStore, isInfraOutcome, submit, type Job } from '../../../kit/gate-desk/index.js';
 import { liveRoom, loadJobKinds, runPregateLightJob } from '../../../kit/gate-desk/live.js';
 import { gatePlacement } from '../../../kit/gate-desk/placement.js';
 import { judgeReadiness, loadReadinessPolicy, parseProbe, probeScript, type ReadinessPolicy } from '../../../kit/host-readiness/index.js';
 import { liveWriteRows } from '../../../kit/host-readiness/live.js';
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { resetResourceFactsCache, resourceFacts } from '../../../kit/resource-facts/facts.js';
 import { recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
 import { resolveGateRemoteSettings } from '../../../self-implement/gate-remote.js';
@@ -33,6 +34,9 @@ function baseProbeLines(home: string, policy: ReadinessPolicy, overrides: Record
     gate_runtime: 'ok',
     gate_role: 'ok',
     gate_mirror: 'ok',
+    gate_mirror_main: HEAD,
+    gate_mirror_main_epoch: '1700000000',
+    gate_mirror_now: '1700000000',
     pty_spawn: 'ok',
     native: 'ok',
     disk_free_kb: String(policy.minFreeGb * 1048576),
@@ -96,13 +100,56 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     const script = probeScript(policy);
     if (!script.includes('ffmpeg')) return fail('probeScript-missing-ffmpeg', { script });
 
+    // C2 + E1: execute probeScript in a real shell with an isolated PATH (with stand-in ffmpeg, without ffmpeg, and with unexecutable ffmpeg)
+    // and feed its real stdout through parseProbe and judgeReadiness.
+    const probeHome = join(root, 'probe-home');
+    const binWith = join(root, 'bin-with');
+    const binWithout = join(root, 'bin-without');
+    const binUnexec = join(root, 'bin-unexec');
+    mkdirSync(probeHome, { recursive: true });
+    mkdirSync(binWith, { recursive: true });
+    mkdirSync(binWithout, { recursive: true });
+    mkdirSync(binUnexec, { recursive: true });
+    // The real probe also checks gh auth; these isolated shells must not contact GitHub.
+    for (const binDir of [binWith, binWithout, binUnexec]) {
+      writeFileSync(join(binDir, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    }
+    writeFileSync(join(binWith, 'ffmpeg'), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(binWith, 'ffmpeg'), 0o755);
+    writeFileSync(join(binUnexec, 'ffmpeg'), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(binUnexec, 'ffmpeg'), 0o644);
+    for (const [label, binDir, expectedFfmpeg] of [
+      ['with-ffmpeg', binWith, true],
+      ['without-ffmpeg', binWithout, false],
+      ['unexecutable-ffmpeg', binUnexec, false],
+    ] as const) {
+      const isolatedPolicy: ReadinessPolicy = { ...policy, sweep: { ...policy.sweep, pathPrefix: binDir } };
+      const shellRes = Bun.spawnSync(['sh', '-c', probeScript(isolatedPolicy)], {
+        env: { HOME: probeHome, PATH: `${binDir}:/usr/bin:/bin` },
+      });
+      if (shellRes.exitCode !== 0) {
+        return fail(`C2 ${label} shell exit: expected 0, observed ${shellRes.exitCode}`, { stderr: shellRes.stderr.toString() });
+      }
+      const parsed = parseProbe(shellRes.stdout.toString());
+      const judged = judgeReadiness(parsed, isolatedPolicy, 0, 1700000000);
+      const observedFfmpeg = judged.toolchain?.tools?.ffmpeg;
+      if (observedFfmpeg !== expectedFfmpeg) {
+        return fail(`C2 ${label} ffmpeg readiness mismatch: expected ${expectedFfmpeg}, observed ${String(observedFfmpeg)}`, {
+          tool_ffmpeg: parsed.tool_ffmpeg,
+          toolchain: judged.toolchain,
+        });
+      }
+    }
+
     // 1. World ledger toolchain facts for host-a (has ffmpeg), host-b (missing ffmpeg), host-c (missing node), host-d (read error).
     for (const h of ['host-a', 'host-b', 'host-c', 'host-d']) seedHost(ledger, h, nowIso);
 
-    const rA = judgeReadiness(baseProbeLines(root, policy, { tool_ffmpeg: 'ok' }), policy, 0, 1700000000);
-    const rB = judgeReadiness(baseProbeLines(root, policy, { tool_ffmpeg: 'missing' }), policy, 0, 1700000000);
-    const rC = judgeReadiness(baseProbeLines(root, policy, { node: '', tool_ffmpeg: 'ok' }), policy, 0, 1700000000);
-    const rD = judgeReadiness(baseProbeLines(root, policy, { tool_ffmpeg: 'error:permission-denied' }), policy, 0, 1700000000);
+    const contract = loadReadinessContract();
+    const role = { hqVersion: null, maxPatchLag: contract.maxPatchLag, mirrorMaxMainAgeS: contract.mirrorMaxMainAgeS };
+    const rA = judgeReadiness(baseProbeLines(root, policy, { tool_ffmpeg: 'ok' }), policy, 0, 1700000000, role);
+    const rB = judgeReadiness(baseProbeLines(root, policy, { tool_ffmpeg: 'missing' }), policy, 0, 1700000000, role);
+    const rC = judgeReadiness(baseProbeLines(root, policy, { node: '', tool_ffmpeg: 'ok' }), policy, 0, 1700000000, role);
+    const rD = judgeReadiness(baseProbeLines(root, policy, { tool_ffmpeg: 'error:permission-denied' }), policy, 0, 1700000000, role);
 
     if (rA.verdict !== 'ready' || rA.toolchain?.tools?.ffmpeg !== true || rA.toolchain?.tools?.node !== true) {
       return fail('host-a-readiness', rA);

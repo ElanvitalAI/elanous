@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/FU-EDGE-TRAIN-INDIVIDUAL-HOST-SLOT-RESERVE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Full host-slot capacity is reacquired and released through the actual reservation object after fan-out and throwing shards."
+    }
+  }
+}

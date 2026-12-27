@@ -19,6 +19,15 @@ test('NODE-SCRIPTS-START-COMPILED: every script a graph starts this way runs its
   }
 });
 
+// Code can start a script through the CLI as well (`green-collect.ts`). One that is not in the compiled file ends at its import, and the whole file is put aside for every command.
+test('NODE-SCRIPTS-START-COMPILED: a script of ours that can start through the CLI is in the compiled file', () => {
+  const { entries } = compiledCliPolicy(root, join(root, 'no-ledger'));
+  const able = [...new Bun.Glob('src/**/*.ts').scanSync(root)].filter(f => !f.endsWith('.test.ts') && /^if \(startedHere\(import\.meta\)/mu.test(read(f)));
+  expect(able).toContain('src/kit/grid/green-verify-live.ts');
+  // lend-main is started as a plain file and never through the CLI.
+  expect(able.filter(f => !entries.includes(f))).toEqual(['src/kit/fleet-conductor/lend-main.ts']);
+});
+
 test('a script answers the same when it is started through the CLI, and only a file under src/ is started', () => {
   const file = 'src/res-graphs/res-nodes.ts', plain = run(file, 'no-such-node'), through = run('bin/elanous.mjs', 'node-script', file, 'no-such-node');
   expect(plain.stdout).toContain('no-such-node');

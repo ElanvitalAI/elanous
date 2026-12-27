@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/METER-READS-ARE-BOUNDED": { "expect": "green", "reason": "The real node writes unknowns when repository reads stall.", "greenSince": "REBUILD-PR-51497" },
+    "supervisors/REBUILD-PR-51497-PROOF": { "expect": "green", "reason": "The real node writes unknowns when repository reads stall.", "greenSince": "REBUILD-PR-51497" }
+  }
+}

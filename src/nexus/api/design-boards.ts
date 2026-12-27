@@ -38,10 +38,10 @@ import { designRunEngine } from './graphs-api.js';
 import { isProjectPngName } from '../../design/png-name.js';
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
-import { createMemberStore } from '../members/member-store.js';
+import { openMemberServerStore } from '../members/open-member-store.js';
 import { canLockSpaceSystem, lockSpaceSystem, resolveSpaceSystemDefault, unlockSpaceSystem } from '../../design/space-system-default.js';
 import { libraryDir } from '../../design/design-library.js';
-import { defaultDesignSystemsDir, listDesignSystems } from '../../design/design-systems.js';
+import { defaultDesignSystemsDir, listDesignSystems, readDesignSystemTokens } from '../../design/design-systems.js';
 import { readCssRootTokens } from '../../design/css-root-tokens.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { noteStep } from '../../rtcu/run-undo.js';
@@ -67,9 +67,14 @@ import { loadPalettes, savePalette, type PaletteRoles, type PaletteScope } from 
 import { frameFromWindow, maskText } from '../../rtcu/window-to-frame.js';
 import type { ScreenView } from '../../graph-runner/capability-providers/computer-use-recipe.js';
 import { paletteFromImage, paletteFromPage } from '../../design/palette-extract.js';
+import { styleGuideFromWorks } from '../../design/style-guide-from-works.js';
 import { promotePaletteToSystem } from '../../design/system-from-extract.js';
-import { boardFromPrompt, BrainUnavailableError } from '../../design/board-from-prompt.js';
+import { boardFromPrompt, BrainUnavailableError, StyleGuideUnavailableError } from '../../design/board-from-prompt.js';
+import { isStyleKitUse, type StyleKitUse } from '../../design/style-kit-by-use.js';
+import { saveStyleGuide, readStyleGuide, confirmStyleGuide, listConfirmedStyleGuides } from '../../design/style-guide-store.js';
 import { proposeEdit } from '../../design/propose-edit.js';
+import { findDesignLayer } from '../../design/layer-style-edit.js';
+import { executeAllNotes, executeLayerNote, executeMomentNote } from '../../design/note-execution.js';
 import { simulateDesignPersonas } from '../../persona/presets.js';
 import { getProject } from '../../project/project-store.js';
 import { copyDesignProject } from '../../design/project-copy.js';
@@ -105,6 +110,8 @@ export type DesignBoardsRepository = { repoRoot: string | null; repoSource: Desi
 export interface DesignBoardsRouteDeps {
   /** Override the instance ledger location for an isolated caller. */
   undoRoot?: string;
+  /** External member-session verifier; production uses the member server store. */
+  authenticateGuideMember?: (req: Request) => Promise<string>;
   resolveRepository: () => DesignBoardsRepository;
   /** A registered project's folder (`?project=<id>`) · null = unknown project or no folder. */
   projectFolder: (projectId: string) => string | null;
@@ -257,7 +264,7 @@ export async function handleDesignBoards(req: Request, pathname: string, overrid
   if (method === 'POST') {
     const body = await readJson(req.clone());
     const input = body.ok && isObj(body.body) ? body.body : {};
-    if (pathname === DESIGN_BOARDS_PATH && input.action !== 'extract-palette') action = 'create';
+    if (pathname === DESIGN_BOARDS_PATH && input.action !== 'extract-palette' && input.action !== 'draft-style-guide') action = 'create';
     else if (pathname.endsWith('/apply-to-code') && (input.action === 'apply' || input.action === 'reject')) action = 'apply';
     else if (pathname !== DESIGN_BOARDS_PATH && !pathname.endsWith('/apply-to-code') && (typeof input.systemId === 'string' || !input.action)) action = 'apply';
   }
@@ -289,6 +296,10 @@ async function handleDesignBoardsInner(
   const method = req.method.toUpperCase();
 
   if (pathname === DESIGN_BOARDS_PATH) {
+    if (method === 'GET' && new URL(req.url).searchParams.has('themes')) {
+      // The themes a board can take: every bundled system, with the colors its card is drawn in.
+      return jsonResponse({ ok: true, themes: listDesignSystems(defaultDesignSystemsDir()).map(({ id: themeId, name, category, swatch, fonts }) => ({ id: themeId, name, category, swatch, fonts })) }, 200);
+    }
     if (method === 'GET') {
       try {
         const p = project(deps);
@@ -299,8 +310,8 @@ async function handleDesignBoardsInner(
         }
         const spaceId = new URL(req.url).searchParams.get('space');
         const hasSession = (req.headers.get('cookie') ?? '').includes('__Host-elanous_member_session=');
-        const lock = spaceLock(req);
-        const canLock = !!spaceId && hasSession && canLockSpaceSystem(spaceId, authenticatedMember(req));
+        const lock = await spaceLock(req);
+        const canLock = !!spaceId && hasSession && await canLockSpaceSystem(spaceId, await authenticatedMember(req));
         const systems = spaceId ? [...new Map([defaultDesignSystemsDir(), libraryDir()].flatMap(dir => listDesignSystems(dir)).map(system => [system.id, { id: system.id, name: system.name }])).values()] : [];
         return jsonResponse({ ...listDesignBoardRows(deps), assets, defaultSystemId: lock.systemId, choiceKnown: lock.known, systemMissing: lock.missing, canLock, systems }, 200);
       } catch { return jsonResponse({ ok: false, reason: 'Space design system access refused' }, 403); }
@@ -355,7 +366,13 @@ async function runBoardAction(req: Request, id: string, deps: DesignBoardsRouteD
     if (p.reason || !p.repoRoot) return jsonResponse({ ok: false, reason: p.reason }, 409);
     try { if (!deps.store(p.repoRoot).loadBoard(id)) return jsonResponse({ ok: false, reason: 'not-found' }, 404); }
     catch { return jsonResponse({ ok: false, reason: 'not-found' }, 404); }
-    const scope = { root: deps.instanceRoot(), project: p.repoRoot, board: id, person };
+    const space = new URL(req.url).searchParams.get('space');
+    if (space !== null) {
+      if (!space.trim()) return jsonResponse({ ok: false, reason: 'invalid-space' }, 400);
+      try { await resolveSpaceSystemDefault(space, await authenticatedMember(req)); }
+      catch { return jsonResponse({ ok: false, reason: 'not-found' }, 404); }
+    }
+    const scope = { root: deps.instanceRoot(), project: p.repoRoot, board: id, person, space: space ?? undefined };
     const device = deps.designDevice(scope.root, scope.project);
     try {
       if (action === 'design-order-list') return jsonResponse({ ok: true, orders: await listDesignOrders(scope, device) });
@@ -427,15 +444,76 @@ async function runBoardAction(req: Request, id: string, deps: DesignBoardsRouteD
       return jsonResponse({ ok: true, board: withRevision(previous) });
     } catch { return jsonResponse({ ok: false, why: 'Could not undo' }, 422); }
   }
+  if (action === 'add-layer-note' || action === 'add-moment-note' || action === 'change-moment-note' || action === 'execute-layer-note' || action === 'execute-moment-note' || action === 'execute-all-notes') {
+    const p = project(deps);
+    if (p.reason) return jsonResponse({ ok: false, why: p.reason }, 409);
+    try {
+      const store = deps.store(p.repoRoot!);
+      const board = store.loadBoard(id);
+      if (!board) return jsonResponse({ ok: false, why: 'Board not found' }, 404);
+      if (typeof parsed.body.revision !== 'string' || parsed.body.revision !== boardRevision(board)) return jsonResponse({ ok: false, why: 'The board changed' }, 409);
+      if (action === 'add-layer-note') {
+        const { frameId, layerId, text } = parsed.body;
+        if (typeof frameId !== 'string' || typeof layerId !== 'string' || typeof text !== 'string' || !text.trim() || text.length > 4000) return jsonResponse({ ok: false, why: 'Invalid note' }, 400);
+        const frame = board.frames.find(f => f.id === frameId);
+        if (!frame || !findDesignLayer(frame.layers, layerId)) return jsonResponse({ ok: false, why: 'Layer not found' }, 422);
+        const note = { id: randomUUID(), frameId, layerId, text: text.trim(), status: 'open' as const };
+        const saved = store.saveBoard({ ...board, layerNotes: [...(board.layerNotes ?? []), note] });
+        return jsonResponse({ ok: true, board: withRevision(saved), note }, 201);
+      }
+      if (action === 'add-moment-note') {
+        const { momentSeconds, text } = parsed.body;
+        if (typeof momentSeconds !== 'number' || !Number.isFinite(momentSeconds) || momentSeconds < 0 || typeof text !== 'string' || !text.trim() || text.length > 4000) return jsonResponse({ ok: false, why: 'Invalid note' }, 400);
+        const cut = board.timeline?.cuts.find(candidate => momentSeconds >= candidate.startSeconds && momentSeconds < candidate.endSeconds);
+        if (!cut) return jsonResponse({ ok: false, why: 'Cut not found' }, 422);
+        const note = { id: randomUUID(), cutId: cut.id, momentSeconds, text: text.trim(), status: 'open' as const };
+        const saved = store.saveBoard({ ...board, momentNotes: [...(board.momentNotes ?? []), note] });
+        return jsonResponse({ ok: true, board: withRevision(saved), note }, 201);
+      }
+      if (action === 'change-moment-note') {
+        const { noteId, text } = parsed.body;
+        if (typeof noteId !== 'string' || typeof text !== 'string' || !text.trim() || text.length > 4000) return jsonResponse({ ok: false, why: 'Invalid note' }, 400);
+        const note = board.momentNotes?.find(candidate => candidate.id === noteId);
+        if (!note) return jsonResponse({ ok: false, why: 'Note not found' }, 422);
+        const updated = { ...note, text: text.trim(), status: 'open' as const, failureReason: undefined };
+        const saved = store.saveBoard({ ...board, momentNotes: board.momentNotes!.map(candidate => candidate.id === noteId ? updated : candidate) });
+        return jsonResponse({ ok: true, board: withRevision(saved), note: updated });
+      }
+      if (action === 'execute-all-notes') {
+        const result = await executeAllNotes(board, deps.askEdit, deps.now());
+        const current = store.loadBoard(id);
+        if (!current || boardRevision(current) !== boardRevision(board)) return jsonResponse({ ok: false, why: 'The board changed' }, 409);
+        const saved = store.saveBoard(result.board);
+        return jsonResponse({ ok: result.executions.every(execution => execution.ok), board: withRevision(saved), executions: result.executions }, 200);
+      }
+      const noteId = parsed.body.noteId;
+      if (action === 'execute-layer-note') {
+        const note = board.layerNotes?.find(candidate => candidate.id === noteId);
+        if (!note || note.status !== 'open') return jsonResponse({ ok: false, why: 'Open note not found' }, 422);
+        const result = await executeLayerNote(board, note, deps.askEdit, deps.now());
+        const current = store.loadBoard(id);
+        if (!current || boardRevision(current) !== boardRevision(board)) return jsonResponse({ ok: false, why: 'The board changed' }, 409);
+        const saved = store.saveBoard(result.board);
+        return jsonResponse({ ok: result.execution.ok, board: withRevision(saved), edits: result.execution.edits, ...(result.execution.why ? { why: result.execution.why } : {}) }, result.execution.ok ? 200 : 422);
+      }
+      const note = board.momentNotes?.find(candidate => candidate.id === noteId);
+      if (!note || note.status !== 'open') return jsonResponse({ ok: false, why: 'Open note not found' }, 422);
+      const result = await executeMomentNote(board, note, deps.askEdit, deps.now());
+      const current = store.loadBoard(id);
+      if (!current || boardRevision(current) !== boardRevision(board)) return jsonResponse({ ok: false, why: 'The board changed' }, 409);
+      const saved = store.saveBoard(result.board);
+      return jsonResponse({ ok: result.execution.ok, board: withRevision(saved), edits: result.execution.edits, ...(result.execution.why ? { why: result.execution.why } : {}) }, result.execution.ok ? 200 : 422);
+    } catch { return jsonResponse({ ok: false, why: 'Could not read or save board' }, 422); }
+  }
   if (action === 'propose-edit') {
-    const { frameId, say } = parsed.body;
-    if (typeof frameId !== 'string' || typeof say !== 'string') return jsonResponse({ ok: false, why: 'Invalid request' }, 400);
+    const { frameId, say, layerId } = parsed.body;
+    if (typeof frameId !== 'string' || typeof say !== 'string' || (layerId !== undefined && typeof layerId !== 'string')) return jsonResponse({ ok: false, why: 'Invalid request' }, 400);
     const p = project(deps);
     if (p.reason) return jsonResponse({ ok: false, why: p.reason }, 409);
     try {
       const board = deps.store(p.repoRoot!).loadBoard(id);
       if (!board) return jsonResponse({ ok: false, why: 'Board not found' }, 404);
-      const result = await proposeEdit({ board, frameId, say }, deps.askEdit);
+      const result = await proposeEdit({ board, frameId, say, ...(typeof layerId === 'string' ? { layerId } : {}) }, deps.askEdit);
       return jsonResponse(result, result.ok ? 200 : 422);
     } catch { return jsonResponse({ ok: false, why: 'Could not read board' }, 422); }
   }
@@ -557,13 +635,13 @@ async function measureScreen(screen: ScreenName, call: ScreenBridgeCall | undefi
         }, recipe.steps, { kind: 'url-is', value: recipe.url }, { origins: [webOrigin(recipe.url)], maxSteps: recipe.steps.length });
         if ('refused' in replay || 'capped' in replay || !replay.holds) return failed('Recipe was refused or reached the wrong page');
         const view = replay.view;
-        if (!Array.isArray(view.boxes) || (screen === 'phone' && (view.width !== 390 || view.height !== 844))) return failed('Wrong screen size');
+        if (!Array.isArray(view.boxes) || !Number.isFinite(view.width) || view.width <= 0 || !Number.isFinite(view.height) || view.height <= 0 || (screen === 'phone' && (view.width !== 390 || view.height !== 844))) return failed('Wrong screen size');
         const layers: ScreenMeasure['layers'] = Object.create(null);
         for (const box of view.boxes) {
           if (!box || typeof box.id !== 'string' || !box.id || Object.hasOwn(layers, box.id) || ![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width < 0 || box.height < 0) return failed('Screen read was incomplete');
           layers[box.id] = { x: box.x, y: box.y, width: box.width, height: box.height };
         }
-        return { screen, ok: true, layers };
+        return { screen, ok: true, viewport: { width: view.width, height: view.height }, layers };
       } finally {
         if (phoneStarted) {
           const reset = await call('desktop_browser_evaluate', { expression: 'true', clearDesignViewport: true });
@@ -575,6 +653,21 @@ async function measureScreen(screen: ScreenName, call: ScreenBridgeCall | undefi
     return await Promise.race([work(), new Promise<ScreenMeasure>(resolve => { timer = setTimeout(() => resolve(failed('Screen did not answer')), 10000); })]);
   } catch { return failed('Screen read failed'); }
   finally { if (timer) clearTimeout(timer); }
+}
+
+async function defaultWindowsScreen(): Promise<ScreenBridgeCall | undefined> {
+  try {
+    const { resourceFacts } = await import('../../kit/resource-facts/facts.js');
+    const { fleetHosts, parseBrowserFleetPolicy } = await import('../worker-registry/browser-fleet.js');
+    const facts = resourceFacts({ fresh: true, allowFallback: false });
+    const eligible = fleetHosts(parseBrowserFleetPolicy().hostSelector, facts);
+    const host = facts.hosts.find(row => eligible.includes(row.host) && row.source === 'ledger' && !row.preemptible
+      && row.registryHealth === 'ready' && row.health !== 'unhealthy' && row.health !== 'reserved'
+      && row.tags?.some(tag => tag === 'os:windows' || tag === 'platform:windows'))?.host;
+    if (!host) return undefined;
+    const { runFleetBrowserVerb } = await import('../worker-registry/browser-fleet-remote.js');
+    return async (tool, args) => runFleetBrowserVerb(host, tool.slice('desktop_browser_'.length), args, 10000) as ReturnType<ScreenBridgeCall>;
+  } catch { return undefined; }
 }
 
 async function threeScreens(body: Record<string, unknown>, id: string, deps: DesignBoardsRouteDeps): Promise<Response> {
@@ -592,7 +685,7 @@ async function threeScreens(body: Record<string, unknown>, id: string, deps: Des
     if (!board || !frame) return jsonResponse({ ok: false, reason: 'not-found' }, 404);
     // The two local reads share the browser: do not race its navigation.
     const mac = await measureScreen('mac', deps.screen, recipe);
-    const windows = await measureScreen('windows', deps.windowsScreen, recipe);
+    const windows = await measureScreen('windows', deps.windowsScreen ?? await defaultWindowsScreen(), recipe);
     const phone = await measureScreen('phone', deps.phoneScreen ?? deps.screen, recipe);
     const result = comparePins(board, frame.id, [mac, windows, phone], 4);
     const current = store.loadBoard(id);
@@ -635,35 +728,35 @@ function getBoard(id: string, deps: DesignBoardsRouteDeps): Response {
   }
 }
 
-function authenticatedMember(req: Request): string {
+async function authenticatedMember(req: Request): Promise<string> {
   const cookie = (req.headers.get('cookie') ?? '').split(';').map(part => part.trim())
     .find(part => part.startsWith('__Host-elanous_member_session='));
   if (!cookie) throw new Error('Member connection required');
   const token = decodeURIComponent(cookie.slice('__Host-elanous_member_session='.length));
-  const members = createMemberStore();
+  const members = openMemberServerStore();
   let memberId: string;
   try {
-    const member = members.memberForSession(token);
-    if (!member || !members.activeForAuth(member.id)) throw new Error('Member connection required');
+    const member = await members.memberForSession(token);
+    if (!member || !await members.activeForAuth(member.id)) throw new Error('Member connection required');
     memberId = member.id;
   } finally { members.close(); }
   return memberId;
 }
 
 /** What is locked, without reading the system's files. known = false: nobody is signed in to the space, so nobody can say. */
-function spaceLock(req: Request): { systemId: string | null; known: boolean; missing: boolean } {
+async function spaceLock(req: Request): Promise<{ systemId: string | null; known: boolean; missing: boolean }> {
   const spaceId = new URL(req.url).searchParams.get('space');
   if (!spaceId || !(req.headers.get('cookie') ?? '').includes('__Host-elanous_member_session=')) return { systemId: null, known: false, missing: false };
-  const systemId = resolveSpaceSystemDefault(spaceId, authenticatedMember(req));
+  const systemId = await resolveSpaceSystemDefault(spaceId, await authenticatedMember(req));
   return { systemId, known: true, missing: systemId !== null && ![defaultDesignSystemsDir(), libraryDir()].some(root => listDesignSystems(root).some(system => system.id === systemId)) };
 }
 
-function spaceTokens(req: Request): { systemId: string | null; tokens: Record<string, string> | null } {
+async function spaceTokens(req: Request): Promise<{ systemId: string | null; tokens: Record<string, string> | null }> {
   const spaceId = new URL(req.url).searchParams.get('space');
   if (!spaceId) return { systemId: null, tokens: null };
   // The owner of this computer has no member session. Then nothing is inherited; the boards still open.
   if (!(req.headers.get('cookie') ?? '').includes('__Host-elanous_member_session=')) return { systemId: null, tokens: null };
-  const systemId = resolveSpaceSystemDefault(spaceId, authenticatedMember(req));
+  const systemId = await resolveSpaceSystemDefault(spaceId, await authenticatedMember(req));
   if (!systemId) return { systemId: null, tokens: null };
   const dir = [defaultDesignSystemsDir(), libraryDir()].find(root => listDesignSystems(root).some(system => system.id === systemId));
   if (!dir) throw new Error('Space design system is unavailable');
@@ -673,14 +766,39 @@ function spaceTokens(req: Request): { systemId: string | null; tokens: Record<st
   return { systemId, tokens };
 }
 
+/** A new wireframe is drawn in the plain bundled theme, so that it has colors to change. An install without the file starts with none. */
+function firstTheme(): Record<string, string> {
+  try { return readDesignSystemTokens(defaultDesignSystemsDir(), 'default'); } catch { return {}; }
+}
+
 async function createBoard(req: Request, deps: DesignBoardsRouteDeps): Promise<Response> {
   const parsed = await readJson(req);
   if (!parsed.ok || !isObj(parsed.body)) return jsonResponse({ ok: false, reason: 'invalid-json' }, 400);
+  if (parsed.body.action === 'save-style-guide' || parsed.body.action === 'read-style-guide' || parsed.body.action === 'confirm-style-guide' || parsed.body.action === 'list-style-guides') {
+    const p = project(deps);
+    if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
+    const { use, text, hash } = parsed.body;
+    if (typeof use !== 'string') return jsonResponse({ ok: false, reason: 'invalid-guide' }, 400);
+    try {
+      if (parsed.body.action === 'list-style-guides') return jsonResponse({ ok: true, guides: listConfirmedStyleGuides(p.repoRoot!, use) });
+      if (parsed.body.action === 'save-style-guide') {
+        if (typeof text !== 'string') return jsonResponse({ ok: false, reason: 'invalid-guide' }, 400);
+        return jsonResponse({ ok: true, hash: saveStyleGuide(p.repoRoot!, use, text) });
+      }
+      if (typeof hash !== 'string') return jsonResponse({ ok: false, reason: 'invalid-guide' }, 400);
+      if (parsed.body.action === 'read-style-guide') return jsonResponse({ ok: true, text: readStyleGuide(p.repoRoot!, use, hash) });
+      let member: string;
+      try { member = await (deps.authenticateGuideMember ?? authenticatedMember)(req); }
+      catch { return jsonResponse({ ok: false, reason: 'member-connection-required' }, 401); }
+      confirmStyleGuide(p.repoRoot!, use, hash, member);
+      return jsonResponse({ ok: true });
+    } catch { return jsonResponse({ ok: false, reason: 'guide-unavailable' }, 400); }
+  }
   if (parsed.body.action === 'unlock-space-system') {
     const spaceId = new URL(req.url).searchParams.get('space');
     if (!spaceId) return jsonResponse({ ok: false, reason: 'Choose a space' }, 400);
     try {
-      unlockSpaceSystem(spaceId, authenticatedMember(req));
+      await unlockSpaceSystem(spaceId, await authenticatedMember(req));
       return jsonResponse({ ok: true }, 200);
     } catch { return jsonResponse({ ok: false, reason: 'Space design system access refused' }, 403); }
   }
@@ -707,9 +825,17 @@ async function createBoard(req: Request, deps: DesignBoardsRouteDeps): Promise<R
     const spaceId = new URL(req.url).searchParams.get('space');
     if (!spaceId || typeof parsed.body.systemId !== 'string') return jsonResponse({ ok: false, reason: 'Choose a space and design system' }, 400);
     try {
-      lockSpaceSystem(spaceId, parsed.body.systemId, authenticatedMember(req));
+      await lockSpaceSystem(spaceId, parsed.body.systemId, await authenticatedMember(req));
       return jsonResponse({ ok: true }, 200);
     } catch { return jsonResponse({ ok: false, reason: 'Space design system access refused' }, 403); }
+  }
+  if (parsed.body.action === 'draft-style-guide') {
+    const works = parsed.body.works;
+    if (!Array.isArray(works) || !works.length || works.length > 20 || !works.every(work => isObj(work) && typeof work.name === 'string' && work.name.trim().length > 0 && work.name.length <= 200 && typeof work.imageBase64 === 'string' && work.imageBase64.length <= 8_000_000 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(work.imageBase64))) return jsonResponse({ ok: false, reason: 'Invalid works.' }, 400);
+    try {
+      const draft = await styleGuideFromWorks(works as { name: string; imageBase64: string }[], deps.ask);
+      return jsonResponse({ ok: true, ...draft }, 200);
+    } catch { return jsonResponse({ ok: false, reason: 'Could not draft style guide.' }, 422); }
   }
   if (parsed.body.action === 'extract-palette') {
     try {
@@ -733,8 +859,8 @@ async function createBoard(req: Request, deps: DesignBoardsRouteDeps): Promise<R
   }
   const p = project(deps);
   if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
-  let inherited: ReturnType<typeof spaceTokens>;
-  try { inherited = spaceTokens(req); }
+  let inherited: Awaited<ReturnType<typeof spaceTokens>>;
+  try { inherited = await spaceTokens(req); }
   catch { return jsonResponse({ ok: false, reason: 'Space design system access refused' }, 403); }
   const input = parsed.body as Partial<CreateDesignBoardInput>;
   const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : deps.newId();
@@ -760,19 +886,26 @@ async function createBoard(req: Request, deps: DesignBoardsRouteDeps): Promise<R
     }
   }
   if (parsed.body.action === 'from-prompt') {
-    const { prompt, device } = parsed.body;
-    if (typeof prompt !== 'string' || !prompt.trim() || (device !== 'web' && device !== 'mobile' && device !== 'desktop')) return jsonResponse({ ok: false, reason: 'invalid-prompt' }, 400);
+    const { prompt, device, use } = parsed.body;
+    if (typeof prompt !== 'string' || !prompt.trim() || (device !== 'web' && device !== 'mobile' && device !== 'desktop') || (use !== undefined && !isStyleKitUse(use))) return jsonResponse({ ok: false, reason: 'invalid-prompt' }, 400);
     let result: Awaited<ReturnType<typeof boardFromPrompt>>;
     try {
-      result = await boardFromPrompt({ prompt: prompt.trim(), device, now: deps.now() }, deps.ask);
+      const ref = parsed.body.styleGuide;
+      let styleGuide: { root: string; use: string; hash: string } | undefined;
+      if (ref !== undefined) {
+        if (!isObj(ref) || typeof ref.use !== 'string' || typeof ref.hash !== 'string') return jsonResponse({ ok: false, reason: 'invalid-guide' }, 400);
+        styleGuide = { root: p.repoRoot!, use: ref.use, hash: ref.hash };
+      }
+      result = await boardFromPrompt({ prompt: prompt.trim(), device, now: deps.now(), ...(use ? { use: use as StyleKitUse } : {}), styleGuide }, deps.ask);
     } catch (error) {
+      if (error instanceof StyleGuideUnavailableError) return jsonResponse({ ok: false, reason: 'guide-unavailable' }, 400);
       if (error instanceof BrainUnavailableError || (error instanceof Error && error.message === 'Brain unavailable')) {
         return jsonResponse({ ok: false, reason: 'no-llm' }, 503);
       }
       throw error;
     }
     if ('question' in result) return jsonResponse({ ok: true, question: result.question });
-    const checked = validateDesignBoard({ ...result.board, id, projectId, ...(inherited.tokens ? { themeTokens: inherited.tokens } : {}) });
+    const checked = validateDesignBoard({ ...result.board, id, projectId, ...(use ? {} : { themeTokens: inherited.tokens ?? firstTheme() }) });
     if (!checked.ok) return jsonResponse({ ok: false, reason: 'invalid-board', errors: checked.errors }, 400);
     try {
       const store = deps.store(p.repoRoot!);
@@ -799,7 +932,7 @@ async function createBoard(req: Request, deps: DesignBoardsRouteDeps): Promise<R
   }
   let board: DesignBoard;
   try {
-    board = createDesignBoard({ ...input, id, projectId, title: String(input.title ?? ''), updatedAt: deps.now(), ...(inherited.tokens ? { themeTokens: inherited.tokens } : {}) } as CreateDesignBoardInput);
+    board = createDesignBoard({ ...input, id, projectId, title: String(input.title ?? ''), updatedAt: deps.now(), themeTokens: inherited.tokens ?? (isObj(input.themeTokens) && Object.keys(input.themeTokens).length ? input.themeTokens : firstTheme()) } as CreateDesignBoardInput);
   } catch (error) {
     return jsonResponse({ ok: false, reason: 'invalid-board', errors: [errorText(error)] }, 400);
   }

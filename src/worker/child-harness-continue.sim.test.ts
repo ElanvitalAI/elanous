@@ -59,6 +59,7 @@ async function runScene(script: FakeTurn[], budget?: string, prExists?: (ref: st
   const fake = fakeHost(script, prExists);
   const driver = createChildHarnessFleetDriver(fake.host, {
     continueSettings: SETTINGS,
+    afterDone: null,
     env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined },
   });
   const events: WorkerOwnEvent[] = [];

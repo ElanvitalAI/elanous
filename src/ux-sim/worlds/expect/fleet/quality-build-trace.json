@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-BUILD-TRACE": {
+      "expect": "green",
+      "reason": "Published content resolves to its release record",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

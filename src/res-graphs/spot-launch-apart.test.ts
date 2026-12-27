@@ -1,16 +1,16 @@
 // SPOT-LAUNCH-APART — 12-23: one round launched four spots, waited for the slowest, joined all, then prepared them; the door was shut from 11:37
 // to 12:09. The launch graph now ends at the launch, and every machine is prepared on its own while others are still being launched.
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { defaultConditionProbes } from '../loops/trigger-conditions.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers, type TriggerTickDeps } from '../loops/trigger-registry.js';
 import { spotWorld } from '../ux-sim/sim-world/fleet/guardian-spot-workers.js';
 import { nodeGuard, nodeFacts, nodeLaunch, nodePrepare, nodeRetire, withFleetLock, type SpotDeps } from './spot-workers.js';
 
-const graph = (id: string) => parse(readFileSync(resolve(import.meta.dir, '../../graphs/triggers', `${id}.yaml`), 'utf8')) as {
+const graph = (id: string) => readGraphFile(resolve(import.meta.dir, '../../graphs/triggers', `${id}.yaml`)) as {
   nodes: { node_id: string }[] };
 const until = async (what: () => boolean) => { for (let i = 0; i < 400 && !what(); i++) await Bun.sleep(10); expect(what()).toBe(true); };
 

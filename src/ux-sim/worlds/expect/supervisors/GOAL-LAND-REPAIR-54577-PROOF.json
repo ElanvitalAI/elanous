@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54577-PROOF": { "expect": "green", "greenSince": "LAND-REPAIR-54577", "reason": "The real share and receipt allocation paths both work after the merge." }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-TC-MAIL-424011
+    module: src/ux-sim/sim-world/supervisors/promise-kept-tc-mail-424011.ts

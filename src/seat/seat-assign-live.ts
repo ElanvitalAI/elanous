@@ -3,7 +3,7 @@
 
 import { isSeatCoordinator } from '../kit/seat-area/index.js';
 import { spawnSync } from 'node:child_process';
-import { statSync, readFileSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { liveWorkNextContext } from '../kit/work-pull/board-walk-live.js';
 import { cellBusyWhy, openPrCellMap, loadCellBusyPolicy, evidencePrNumbers } from '../kit/cell-busy/index.js';
@@ -28,6 +28,7 @@ import { seatVeto, type SeatVetoDeps } from './seat-veto.js';
 import { loadSeatAssignPolicy } from './seat-assign-wip1.js';
 import { boardVersion } from '../release-loop/board-version.js';
 import { workingBoardVersion } from '../release-loop/working-version.js';
+import { readLargeJson } from '../kit/large-json.js';
 
 const WRITER_TIMEOUT_MS = 20_000;
 
@@ -40,7 +41,7 @@ function liveCellPrLink(item: ChecklistItem, version: string, continuingPr?: num
   let ledgerPr: number | undefined;
   let ledgerLanded = false;
   try {
-    const ledger = JSON.parse(readFileSync(join(effectiveInstanceRoot(), 'loop-agents', 'fleet-conductor', 'ledger.json'), 'utf8')) as { goals: Record<string, { id?: string; version?: string; status?: string; pr?: number }> };
+    const ledger = readLargeJson(join(effectiveInstanceRoot(), 'loop-agents', 'fleet-conductor', 'ledger.json')) as { goals: Record<string, { id?: string; version?: string; status?: string; pr?: number }> };
     if (!ledger.goals || typeof ledger.goals !== 'object') throw new Error('invalid fleet ledger');
     const goal = Object.entries(ledger.goals).find(([id, row]) => (row.id ?? id) === item.id && row.version === version)?.[1];
     if (typeof goal?.pr === 'number') { ledgerPr = goal.pr; ledgerLanded = goal.status === 'done'; }

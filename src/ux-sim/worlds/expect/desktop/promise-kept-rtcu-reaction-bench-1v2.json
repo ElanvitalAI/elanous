@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-RTCU-REACTION-BENCH-1V2": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-RTCU-REACTION-BENCH-1V2",
+      "reason": "runWithRecipe measures wrongTargets and writes it to ReactionRow and reaction-bench.md; 1st vs 2nd run bench table, zero 2nd-run LLM calls, screen fallback reason, and desktop/RTCU-REACTION-BENCH-1V2 all pass."
+    }
+  }
+}

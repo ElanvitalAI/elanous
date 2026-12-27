@@ -72,7 +72,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const second = await run();
       if (!second.ok || !second.done) return { ok: false, diff: `Pregate did not complete: ${second.error ?? second.done}` };
       const start = starts[0];
-      if (starts.length !== 1 || start?.step !== 'pregate' || start.host !== admitted || !start.cmd.includes(`--host ${admitted} `)) {
+      if (starts.length !== 1 || start?.step !== 'pregate' || start.host !== admitted
+        || !start.cmd.includes('pregate.py --light --focused test/rules-contract.test.ts') || start.cmd.includes(' --host ')) {
         return { ok: false, diff: `Expected one pregate start on ${admitted}, got ${JSON.stringify(starts)}` };
       }
       const card = mail[0];

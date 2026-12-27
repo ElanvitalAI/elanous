@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LLM-ACCOUNT-SELF-CHECK-LIVE-REST-C2
+    module: src/ux-sim/sim-world/supervisors/llm-account-self-check-live-rest-c2.ts

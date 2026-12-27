@@ -6,6 +6,7 @@
 //    execution, place. It launches nothing itself.
 // 세 얼굴: 관측 = `refill` events (why · freed at · seconds from freed to placed) ⊕ refill.json / 판단 근거 = refillWhy (pure) /
 //          수복과 인계 = a pass that finds the ledger taken leaves the work to the next one; the conductor's own place node stays as it was.
+import { renewLeasesBetween } from './body-lease.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,7 +20,7 @@ import { reclaimSeats } from './seat-lease.js';
 import { goalsInChunk } from './lend-policy.js';
 import { askLeavingSpots, type LeavingIo } from '../../res-graphs/spot-leaving-ask.js';
 
-export interface RefillPolicy { readonly loopSec: number; readonly everySec: number; readonly roomSec: number; readonly placeBudgetSec: number; readonly turnWaitSec: number; readonly launchWaitSec: number; readonly leavingSec: number; readonly probeTimeoutSec: number; readonly probeMaxWaitSec: number; readonly jobsSec: number }
+export interface RefillPolicy { readonly loopSec: number; readonly everySec: number; readonly roomSec: number; readonly placeBudgetSec: number; readonly turnWaitSec: number; readonly launchWaitSec: number; readonly leavingSec: number; readonly leaseSec: number; readonly probeTimeoutSec: number; readonly probeMaxWaitSec: number; readonly jobsSec: number }
 /** What the last pass left behind: the room it saw on each host, the goals it could not place, and the ended batches it has harvested
  *  once (one whose result could not be read then is the conductor's to read, not news every 20 seconds). */
 export interface RefillState { readonly at: string; readonly run: string; readonly room: Readonly<Record<string, number>>; readonly left: readonly string[]; readonly more: boolean; readonly tried: readonly string[] }
@@ -237,7 +238,7 @@ export async function nodeRefill(deps: ConductorDeps, known?: readonly EndedBatc
  *  waits, a changed ledger is reason enough: that spot is billed to start a goal within a minute. */
 export async function refillLoop(fresh: () => ConductorDeps, p: RefillPolicy, one: typeof nodeRefill = nodeRefill): Promise<Record<string, unknown> & { outcome: string }> {
   const until = Date.now() + p.loopSec * 1000, seen: Record<string, number> = {}, base = fresh();
-  let again = false, warm = false, placed = 0, looks = 0, roomAt = 0, leavingAt = 0, runsAt = 0, stamp = -1, rows: BatchRow[] = [], lastError: string | undefined;
+  let again = false, warm = false, placed = 0, looks = 0, roomAt = 0, leavingAt = 0, leaseAt = 0, renewed = 0, runsAt = 0, stamp = -1, rows: BatchRow[] = [], lastError: string | undefined;
   try {
     for (;;) {
       looks++;
@@ -246,6 +247,7 @@ export async function refillLoop(fresh: () => ConductorDeps, p: RefillPolicy, on
         const changed = at !== stamp, was = warm;
         warm = base.ports.poolSpots?.().some(s => s.open) === true;
         if (changed) { rows = placedOut(base); stamp = at; }
+        if (rows.length && Date.now() - leaseAt >= p.leaseSec * 1000) { leaseAt = Date.now(); renewed += await renewLeasesBetween(base, rows); }
         // FLEET-PR-RUNS-START-ON-TIME: only the review-waiver tick started these, and all its windows from 22:03 on 12-23 were folded behind «tick_spawn 4/4».
         if (base.ports.startPrRuns && Date.now() - runsAt >= p.roomSec * 1000) {
           runsAt = Date.now();
@@ -268,5 +270,5 @@ export async function refillLoop(fresh: () => ConductorDeps, p: RefillPolicy, on
     }
   } finally { base.ports.endedClose?.(); leaveStarters(); }
   const { user, system } = process.cpuUsage();
-  return { outcome: seen.error && Object.keys(seen).length === 1 ? 'error' : 'ok', looks, passes: seen, placed, cpuSec: Math.round((user + system) / 1e6), ...(lastError ? { lastError } : {}) };
+  return { outcome: seen.error && Object.keys(seen).length === 1 ? 'error' : 'ok', looks, passes: seen, placed, renewed, cpuSec: Math.round((user + system) / 1e6), ...(lastError ? { lastError } : {}) };
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CEO-SAYS-INSTALL-NOW-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CEO-SAYS-INSTALL-NOW",
+      "reason": "verified CEO chat or Telegram install-now enters the real trigger CLI path, names the newest green SHA, and the rail landing boundary accepts it within the 60-minute spacing while rejecting unverified and CROWN-only messages"
+    }
+  }
+}

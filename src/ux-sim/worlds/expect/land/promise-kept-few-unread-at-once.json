@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"land/PROMISE-KEPT-FEW-UNREAD-AT-ONCE":{"expect":"green","greenSince":"2026-12-25","reason":"The shipped queue worker keeps four timed-out single reads from admitting a fifth."}}}

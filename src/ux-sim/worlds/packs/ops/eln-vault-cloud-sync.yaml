@@ -1,5 +1,0 @@
-schema: 1
-world: ops
-scenarios:
-  - id: ELN-VAULT-CLOUD-SYNC
-    module: src/ux-sim/sim-world/ops/eln-vault-cloud-sync.ts

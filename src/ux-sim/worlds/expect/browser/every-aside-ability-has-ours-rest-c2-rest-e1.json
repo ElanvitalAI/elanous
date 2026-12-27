@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/EVERY-ASIDE-ABILITY-HAS-OURS-REST-C2-REST-E1": {
+      "expect": "green",
+      "reason": "Delivered Aside ability ledger invariants (closed list browser/repl/selection, browser backed by ASIDE-DOES-WHAT-OURS-CANNOT-YET, repl/selection not-yes, and assertYesBackedByGreen gate) remain pinned when C2/E1 or unknown scenes are added.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -77,3 +77,20 @@ describe('copilotView over the conductor stream', () => {
     expect(answerNote(['Solar 1.0', 'Jan\n4'])).toBe('1) Solar 1.0\n2) Jan 4');
   });
 });
+
+test('CHAT-PAGE-DESIGN-GUIDE: a homepage goal hands the page guide to the body and its page is finished; another goal gets neither', async () => {
+  for (const [goal, page] of [['동네 카페 홈페이지', true], ['Convert the file.', false]] as const) {
+    const root = mkdtempSync(join(tmpdir(), 'copilot-page-'));
+    const world = createSimWorld(root, { ...SIM_GOALS[0]!, goal }, loadCopilotPolicy(), {});
+    const briefs: string[] = [];
+    let finished = 0;
+    await runCopilotGoal({ goal, workdir: world.dir, mode: 'elanous' }, {
+      ...world.ports,
+      runPart: (request, onEvent) => { briefs.push(request.brief); return world.ports.runPart(request, onEvent); },
+      finishPages: () => { finished += 1; return false; },
+    }, { stateRoot: join(root, 'state'), runId: 'copilot-page' });
+    expect(briefs.length).toBeGreaterThan(0);
+    expect(briefs.every((brief) => brief.includes('data-kit="') === page)).toBe(true);
+    expect(finished).toBe(briefs.length);
+  }
+});

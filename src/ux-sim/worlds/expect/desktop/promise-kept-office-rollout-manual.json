@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-OFFICE-ROLLOUT-MANUAL": {
+      "expect": "green",
+      "reason": "Shipped manual, ENTRY-MAP link, privacy lint, and CLI-help check (without silent skipping) pass via the shipped doc-check entry.",
+      "greenSince": "2026-12-25 PROMISE-KEPT-OFFICE-ROLLOUT-MANUAL"
+    }
+  }
+}

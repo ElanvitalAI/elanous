@@ -51,13 +51,13 @@ function arg(argv: readonly string[], name: string): string | undefined {
   return at >= 0 ? argv[at + 1] : undefined;
 }
 
-const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
+export const SIGNUP_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
 
 if (process.argv[2] === 'collect') {
   const argv = process.argv.slice(2);
   {
     const since = arg(argv, '--since'); const until = arg(argv, '--until');
-    if (!since || !until || !ISO.test(since) || !ISO.test(until)) { console.error('signup-digest-collect: --since/--until must be UTC ISO'); process.exit(2); }
+    if (!since || !until || !SIGNUP_TIME.test(since) || !SIGNUP_TIME.test(until)) { console.error('signup-digest-collect: --since/--until must be UTC ISO'); process.exit(2); }
     const given = arg(argv, '--db');
     // a home-relative policy path (`~/…`) is resolved here too — the remote shell expands it, a quoted/local call may not
     const dbPath = given ? (given.startsWith('~/') ? join(homedir(), given.slice(2)) : given) : join(homedir(), '.elanous', 'nexus', 'members', 'members.sqlite');

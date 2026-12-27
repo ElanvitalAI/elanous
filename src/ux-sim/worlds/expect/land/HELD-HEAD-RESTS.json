@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HELD-HEAD-RESTS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A held head that nothing changed is read each half hour; a new head or a ruling is read at once."
+    }
+  }
+}

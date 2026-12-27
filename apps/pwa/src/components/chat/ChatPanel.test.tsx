@@ -1,3 +1,4 @@
+import { loadDesktopSides } from '@/lib/desktop-sides';
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { useState } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
@@ -84,10 +85,10 @@ test('/chat keeps desktop column and moves the mobile drawer button into the sta
   const status = root.findByProps({ 'data-elanous-mobile-chat-status': '' });
   expect(status.props.className).toContain('min-h-10');
   expect(status.findAllByType('details')).toHaveLength(0);
-  expect(status.findAllByProps({ 'aria-label': '채팅 메뉴' })).toHaveLength(1);
+  expect(status.findAllByProps({ 'aria-label': 'Chat menu' })).toHaveLength(1);
   expect(root.findByType(ChatLayout).props.mobileSimple).toBe(true);
   expect(root.findAllByProps({ 'data-elanous-chat-compact-header': '' })).toHaveLength(0);
-  await act(async () => status.findByProps({ 'aria-label': '채팅 메뉴' }).props.onClick());
+  await act(async () => status.findByProps({ 'aria-label': 'Chat menu' }).props.onClick());
   expect(root.findByProps({ id: 'chat-mobile-menu' }).findAllByProps({ 'aria-label': 'Chats' })).toHaveLength(1);
   expect(root.findAllByType('button').filter((b) => b.props['aria-controls'] === 'chat-conversation-drawer')).toHaveLength(1);
   const toggle = root.findByProps({ 'aria-controls': 'chat-conversation-drawer' });
@@ -105,7 +106,7 @@ test('/chat keeps desktop column and moves the mobile drawer button into the sta
 
 test('mobile drawer selection switches the chat and closes the drawer', async () => {
   const { root, getSelected } = await mount(true, [{ id: 'older', title: '이전 대화', preview: '본문', updatedAt: new Date().toISOString(), messageCount: 2, source: 'cli', active: false, createdAt: '' }]);
-  await act(async () => root.findByProps({ 'aria-label': '채팅 메뉴' }).props.onClick());
+  await act(async () => root.findByProps({ 'aria-label': 'Chat menu' }).props.onClick());
   await act(async () => root.findAllByType('button').find((b) => b.props['aria-controls'] === 'chat-conversation-drawer')!.props.onClick());
   const drawer = root.findByProps({ id: 'chat-conversation-drawer' });
   const before = root.findByType(ChatLayout);
@@ -118,7 +119,7 @@ test('mobile drawer selection switches the chat and closes the drawer', async ()
 test('1024px standalone chat keeps the desktop layout (no phone status row) and no project control', async () => {
   const { root } = await mount(true, [], 1024);
   expect(root.findAllByProps({ 'data-elanous-mobile-chat-status': '' })).toHaveLength(0);
-  expect(root.findAllByProps({ 'aria-label': '채팅 메뉴' })).toHaveLength(0);
+  expect(root.findAllByProps({ 'aria-label': 'Chat menu' })).toHaveLength(0);
   expect(root.findAllByProps({ 'aria-label': '현재 대화 프로젝트' })).toHaveLength(0);
   expect(root.findAllByType('aside')).toHaveLength(1);
   expect(root.findByType(ChatLayout).props.mobileSimple).toBeUndefined();
@@ -128,11 +129,21 @@ test('1024px standalone chat keeps the desktop layout (no phone status row) and 
 test('wide standalone chat preserves its fixed left list and original header', async () => {
   const { root } = await mount(true, [], 1200);
   expect(root.findAllByType('aside')).toHaveLength(1);
-  expect(root.findByType('aside').props.className).toContain('w-[260px] shrink-0 border-r border-border md:block');
+  expect(root.findByType('aside').props.className).toContain('w-[260px] shrink-0 flex-col border-r border-border md:flex');
   expect(root.findAllByProps({ 'data-elanous-chat-compact-header': '' })).toHaveLength(0);
   expect(root.findAllByProps({ 'aria-label': '채팅 더보기' })).toHaveLength(0);
   expect(root.findAllByProps({ 'aria-controls': 'chat-conversation-drawer' })).toHaveLength(1);
   expect(root.findByType(ChatLayout).props.leading).toBeUndefined();
+});
+
+test('the conversation list hides, stays hidden for the Chat · Terminal page too, and comes back', async () => {
+  const { root } = await mount(true, [], 1200);
+  const press = async (label: string) => act(async () => { root.findAllByType('button').find((b) => /left side|왼쪽/.test(String(b.props['aria-label'])) && new RegExp(label).test(String(b.props['aria-label'])))!.props.onClick(); });
+  await press('Hide|숨기기');
+  expect(root.findAllByType('aside')).toHaveLength(0);
+  expect(loadDesktopSides(window.localStorage, 'chat')).toEqual({ left: false, right: true });
+  await press('Show|보이기');
+  expect(root.findAllByType('aside')).toHaveLength(1);
 });
 
 test('workspace-style ChatPanel keeps the original chat without conversation navigation', async () => {

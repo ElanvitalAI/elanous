@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: DESK-NAMES-THE-FULL-SERVER-REST-E1
+    module: src/ux-sim/sim-world/land/desk-names-the-full-server-rest-e1.ts

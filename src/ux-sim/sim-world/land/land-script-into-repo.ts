@@ -1,8 +1,8 @@
 // LAND-SCRIPT-INTO-REPO — In-lock revalidation on real git fixtures: main moved on PR files -> rc 76, unrelated -> merge, head changed -> refused.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { loadOpsWorkPolicy, readOpsHeader } from '../../../kit/ops-work/index.js';
 import { liveShell, runOpsStep } from '../../../kit/ops-work/step.js';
 import type { HqDeps } from '../../../hq/hq.js';
@@ -83,7 +83,7 @@ function mergeCli(fx: { repo: string; headSha: string; guardMain: string }, pr: 
 // Run the shipped graph's actual locked merge node with the real shell and git fixture.
 async function lockedMerge(fx: { repo: string; headSha: string; guardMain: string }, pr: number, dir: string) {
   const runtime = resolve(import.meta.dir, '../../../..');
-  const doc = parse(readFileSync(join(runtime, 'graphs/ops/direct-land.yaml'), 'utf8')) as Record<string, any>;
+  const doc = readGraphFile(join(runtime, 'graphs/ops/direct-land.yaml')) as Record<string, any>;
   // The graph's node-specific rights identify its sole privileged (merge) node.
   const privilegedNodes = Object.keys(doc.ops?.rights?.nodes ?? {});
   const node = privilegedNodes.length === 1

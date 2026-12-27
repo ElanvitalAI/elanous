@@ -3,6 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgentMission } from '../src/agent-mission/driver.js';
+import { useSignedInCodexAccount } from '../src/agent-mission/codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 function handle(worktree: string, id: string) {
   return {
@@ -26,6 +29,7 @@ describe('runAgentMission runtime fallback wiring', () => {
       await runAgentMission({ mission: 'x', repo: worktree, branch: 'rate-limit', evidence: { kind: 'doc', glob: /^evidence\.md$/, dirRel: '.' }, maxRounds: 0, commit: false, memory: false }, {
         createWorktree: (() => ({ path: worktree, branch: 'rate-limit', base: 'HEAD' })) as never,
         recordWorktreeProvenance: (() => {}) as never,
+        codexHomePorts: { accounts: () => [], pace: () => ({}), hasLogin: () => false, home: () => worktree },
         startPty: ((opts: { id: string; kind: string }) => { spawns.push(opts.kind); return handle(worktree, opts.id); }) as never,
         runControlLoop: (async () => ({ termination: controls++ === 0
           ? { kind: 'error', message: 'rate limit reached' }
@@ -47,12 +51,14 @@ describe('runAgentMission runtime fallback wiring', () => {
       await runAgentMission({ mission: 'x', repo: worktree, branch: 'repeat-rate-limit', evidence: { kind: 'doc', glob: /^evidence\.md$/, dirRel: '.' }, maxRounds: 0, commit: false, memory: false }, {
         createWorktree: (() => ({ path: worktree, branch: 'repeat-rate-limit', base: 'HEAD' })) as never,
         recordWorktreeProvenance: (() => {}) as never,
+        codexHomePorts: { accounts: () => [], pace: () => ({}), hasLogin: () => false, home: () => worktree },
         startPty: ((opts: { id: string; kind: string }) => { spawns.push(opts.kind); return handle(worktree, opts.id); }) as never,
         runControlLoop: (async () => ({ termination: { kind: 'error', message: 'rate limit reached' }, steps: controls++ })) as never,
         resolveRunFallback: (() => { fallbackCalls += 1; return { action: 'switch-backend', backend: 'grok' }; }),
       });
     } finally { rmSync(worktree, { recursive: true, force: true }); }
-    expect(fallbackCalls).toBe(1);
+    // The second limit is judged again; the attempted slot is what must not start again.
+    expect(fallbackCalls).toBe(2);
     expect(spawns).toEqual(['codex', 'grok']);
   });
 
@@ -65,6 +71,7 @@ describe('runAgentMission runtime fallback wiring', () => {
       await runAgentMission({ mission: 'x', repo: worktree, branch: 'chain-exhausted', evidence: { kind: 'doc', glob: /^evidence\.md$/, dirRel: '.' }, maxRounds: 0, commit: false, memory: false }, {
         createWorktree: (() => ({ path: worktree, branch: 'chain-exhausted', base: 'HEAD' })) as never,
         recordWorktreeProvenance: (() => {}) as never,
+        codexHomePorts: { accounts: () => [], pace: () => ({}), hasLogin: () => false, home: () => worktree },
         startPty: ((opts: { id: string; kind: string }) => { spawns.push(opts.kind); return handle(worktree, opts.id); }) as never,
         runControlLoop: (async () => ({ termination: { kind: 'error', message: 'rate limit reached' }, steps: 0 })) as never,
         resolveRunFallback: (() => { fallbackCalls += 1; return { action: 'stay' }; }),
@@ -83,6 +90,7 @@ describe('runAgentMission runtime fallback wiring', () => {
       await runAgentMission({ mission: 'x', repo: worktree, branch: 'non-rate-limit', evidence: { kind: 'doc', glob: /^evidence\.md$/, dirRel: '.' }, maxRounds: 0, commit: false, memory: false }, {
         createWorktree: (() => ({ path: worktree, branch: 'non-rate-limit', base: 'HEAD' })) as never,
         recordWorktreeProvenance: (() => {}) as never,
+        codexHomePorts: { accounts: () => [], pace: () => ({}), hasLogin: () => false, home: () => worktree },
         startPty: ((opts: { id: string; kind: string }) => { spawns.push(opts.kind); return handle(worktree, opts.id); }) as never,
         runControlLoop: (async () => ({ termination: { kind: 'error', message: 'invalid request' }, steps: 0 })) as never,
         resolveRunFallback: (() => { fallbackCalls += 1; return { action: 'switch-backend', backend: 'grok' }; }),

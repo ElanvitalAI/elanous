@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: GOAL-WALK-LANDS-BY-THE-SYSTEM, module: src/ux-sim/sim-world/land/goal-walk-lands-by-the-system.ts }

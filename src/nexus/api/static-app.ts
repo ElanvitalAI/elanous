@@ -11,10 +11,11 @@
 //   3. exported 404 page (`/app/anything-unknown` → `<root>/404.html`)
 //
 // Path traversal: resolve() + prefix 비교로 차단.
-// gzip/cache header / CDN 통합 = ROADMAP §9.7 (v2 개선).
+// 무엇을 브라우저가 간직하는지 · 압축 · 옛 창의 파일 = static-keep.ts (APP-FILES-KEPT-BY-BROWSER).
 
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { extname, join as joinPath, normalize, resolve, sep } from 'node:path';
+import { earlierBuildFile, fileTag, keepRule, NEVER_KEEP } from './static-keep.js';
 
 export const STATIC_PATH_PREFIX = '/app';
 
@@ -43,8 +44,16 @@ const MIME_BY_EXT: Record<string, string> = {
 function notFound(body = JSON.stringify({ error: 'not-found' })): Response {
   return new Response(body, {
     status: 404,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'cache-control': NEVER_KEEP },
   });
+}
+
+function fileAnswer(pathname: string, file: string, method = 'GET'): Response {
+  const body = readFileSync(file);
+  const type = MIME_BY_EXT[extname(file).toLowerCase()] ?? 'application/octet-stream';
+  const keep = keepRule(pathname, type);
+  const headers = { 'content-type': type, 'cache-control': keep, ...(keep === NEVER_KEEP ? {} : { etag: fileTag(file, body) }) };
+  return new Response(method === 'HEAD' ? null : body, { status: 200, headers });
 }
 
 export interface StaticAppOpts {
@@ -60,10 +69,12 @@ export function pathMatchesStaticPrefix(pathname: string): boolean {
 export function handleBareStaticAsset(url: URL, opts: StaticAppOpts, method: string): Response {
   try {
     const root = realpathSync(opts.staticDir);
-    const file = realpathSync(joinPath(root, url.pathname.slice('/app/'.length)));
+    const asked = joinPath(root, url.pathname.slice('/app/'.length));
+    const earlier = existsSync(asked) ? undefined : earlierBuildFile(url.pathname, opts.staticDir);
+    if (earlier) return fileAnswer(url.pathname, earlier, method);
+    const file = realpathSync(asked);
     if (!file.startsWith(root + sep) || !statSync(file).isFile()) return notFound();
-    const headers = { 'content-type': MIME_BY_EXT[extname(file).toLowerCase()] ?? 'application/octet-stream' };
-    return new Response(method === 'HEAD' ? null : readFileSync(file), { status: 200, headers });
+    return fileAnswer(url.pathname, file, method);
   } catch { return notFound(); }
 }
 
@@ -84,14 +95,13 @@ export function handleStaticAppRequest(
     if (existsSync(dirIndex)) filePath = dirIndex;
   }
   if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+    const earlier = earlierBuildFile(url.pathname, opts.staticDir);
+    if (earlier) return fileAnswer(url.pathname, earlier);
     const notFoundPath = joinPath(root, '404.html');
     if (!existsSync(notFoundPath) || !statSync(notFoundPath).isFile()) return notFound();
     return new Response(readFileSync(notFoundPath), {
-      status: 404, headers: { 'content-type': MIME_BY_EXT['.html'] },
+      status: 404, headers: { 'content-type': MIME_BY_EXT['.html']!, 'cache-control': NEVER_KEEP },
     });
   }
-  const buf = readFileSync(filePath);
-  const ext = extname(filePath).toLowerCase();
-  const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream';
-  return new Response(buf, { status: 200, headers: { 'content-type': mime } });
+  return fileAnswer(url.pathname, filePath);
 }

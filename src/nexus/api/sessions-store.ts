@@ -21,6 +21,7 @@ import {
 import { getProject, ProjectStore } from '../../project/project-store.js';
 import { loadProjectContextPolicy, type ProjectContextPolicy } from '../../project/project-context.js';
 import { sessionRoot, updateSessionMeta } from '../../session/index.js';
+import { defaultSessionStore } from '../../session/session-store.js';
 import { debug } from '../../debug/log.js';
 import { checkAuth, relayHostSessionReadRouteAllowed, relayHostSessionWriteRouteAllowed, relayHostWebChatMember } from './meta-auth.js';
 import type { MetaApiOpts } from './meta-api-opts.js';
@@ -41,6 +42,7 @@ export interface SessionStoreCard {
   origin?: string;
   sourceKind?: string;
   projectId?: string;
+  chatPersonaId?: string;
   createdAt: string;
   updatedAt: string;
   messageCount: number;
@@ -60,6 +62,7 @@ function toCard(m: SessionMeta, preview: string, nowMs: number): SessionStoreCar
     ...(m.origin ? { origin: m.origin } : {}),
     ...(m.sourceKind ? { sourceKind: m.sourceKind } : {}),
     ...(m.projectId !== undefined ? { projectId: m.projectId } : {}),
+    ...(m.chatPersonaId ? { chatPersonaId: m.chatPersonaId } : {}),
     createdAt: m.createdAt,
     updatedAt: m.updatedAt,
     messageCount: m.messageCount,
@@ -224,6 +227,7 @@ export async function handleSessionsStoreFork(
       meta: forked.meta,
       ...(forked.draft !== undefined ? { draft: forked.draft } : {}),
       ...(beforeUser !== undefined ? { beforeUser } : {}),
+      ...(forked.changedFiles?.length ? { changedFiles: forked.changedFiles } : {}),
     },
     200,
   );
@@ -396,4 +400,47 @@ export function handleSessionsStoreDelete(req: Request, id: string, opts: MetaAp
   const deleted = deleteSession(id); // on-disk(index+jsonl) 제거
   if (deleted) defaultChatEventBus().closeSession(id);
   return jsonResponse({ ok: true, id, deleted }, 200);
+}
+
+/** POST /v1/sessions/store/:id/messages — append one user/assistant message (e.g. inserted side answer). */
+export async function handleSessionsStoreAppend(req: Request, id: string, opts: MetaApiOpts): Promise<Response> {
+  const scope = sessionWriteScope(req, opts);
+  if (!scope) return jsonResponse({ error: 'unauthorized' }, 401);
+  if (!id || id.includes('/') || id.includes('\\') || id.includes('..')) {
+    return jsonResponse({ ok: false, error: 'invalid_session_id' }, 400);
+  }
+  if (scope !== 'owner') {
+    if (!isMemberSessionId(id)) return jsonResponse({ ok: false, error: 'invalid_session_id' }, 400);
+    const found = loadSession(id);
+    if (!found || !sessionOwnedByMember(found.meta, scope.memberId)) {
+      return jsonResponse({ ok: false, error: 'not_found' }, 404);
+    }
+  }
+  let body: unknown;
+  try { body = await req.json(); }
+  catch { return jsonResponse({ ok: false, error: 'invalid_json' }, 400); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonResponse({ ok: false, error: 'invalid_message' }, 400);
+  }
+  const rawRole = (body as { role?: unknown }).role;
+  const role: 'user' | 'assistant' = rawRole === 'user' ? 'user' : 'assistant';
+  const content = typeof (body as { content?: unknown }).content === 'string' ? (body as { content: string }).content : '';
+  if (!content.trim()) return jsonResponse({ ok: false, error: 'invalid_message' }, 400);
+  const save = (): void => {
+    if (opts.history) opts.history.append(id, [{ role, content }]);
+    else defaultSessionStore.appendById(id, { role, content, ts: new Date().toISOString() }, { source: 'pwa', origin: 'pwa' });
+  };
+  // SIDE-ANSWER-KEEPS-ITS-PLACE: a question and its answer are saved when the answer is over. A line added while it is written would stand before
+  // both after a restart, although the screen showed it below them. It waits for that end; a service that stops first saves it on its way out.
+  const ends = opts.answerEnds?.(id);
+  if (!ends) { save(); return jsonResponse({ ok: true }, 200); }
+  let saved = false;
+  const once = (): void => {
+    if (saved) return;
+    saved = true; process.off('exit', once);
+    try { save(); } catch (e) { debug.log('sessions.store', 'append-after-answer-failed', { id, error: String(e) }); }
+  };
+  process.once('exit', once);
+  void ends.then(once, once);
+  return jsonResponse({ ok: true, waits: true }, 200);
 }

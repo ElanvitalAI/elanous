@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WEAVE-TESTS-HORIZON-WATCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The focused horizon-watch tests pass, including independent old and Weave graph file cases."
+    }
+  }
+}

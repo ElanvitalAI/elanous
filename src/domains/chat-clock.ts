@@ -97,6 +97,23 @@ export function changeChatClockJob(db: Database, id: string, action: 'enable' | 
   })();
 }
 
+/** Stop explicitly named bot-owned chat-clock jobs without affecting a person's other automations.
+ * Unknown or non-chat-clock IDs are rejected; a caller cannot claim all bots stopped while an
+ * unsupported automation continues. Disabled jobs stay disabled until individually restarted. */
+export function stopBotAutomations(db: Database, ownedIds: readonly string[]): void {
+  const ids = [...new Set(ownedIds)];
+  // Validate and disable under the same write lock, so another scheduler cannot change
+  // ownership or claim one of the jobs between validation and the stop.
+  db.transaction(() => {
+    for (const id of ids) {
+      const row = db.query('SELECT run_via FROM schedule_registry WHERE id = ?').get(id) as { run_via: string } | null;
+      if (!row || row.run_via !== CHAT_CLOCK) throw new Error(`Unsupported bot automation: ${id}`);
+    }
+    for (const id of ids) db.run(`UPDATE schedule_registry SET enabled = 0, disabled_reason = ? WHERE id = ? AND run_via = ?`, ['stopped by the person', id, CHAT_CLOCK]);
+  }).immediate();
+  for (const id of ids) underWay.get(id)?.abort();
+}
+
 /** The live jobs of the clock (enabled rows that still have their run data). */
 export function chatClockJobs(db: Database): ChatClockJob[] {
   table(db);
@@ -151,6 +168,8 @@ export interface ChatClockDeps {
   /** Is this conversation still there? One that was deleted stops its Automation; nothing is written into a new one. */
   hasConversation?: (sessionId: string) => boolean;
   policy?: ChatClockPolicy; openDb?: () => Database; /** Leaves a line in the conversation: a run that failed says so there, once. */ note?: (sessionId: string, text: string) => void; now?: () => Date;
+  watch?: (job: ChatClockJob, due: string) => Promise<void>;
+  secretary?: (job: ChatClockJob, due: string) => Promise<void>;
 }
 
 /** What the conversation says when a run failed: why, and when it is tried again. It is not tried before that. */
@@ -239,9 +258,17 @@ export class ChatClock {
     underWay.set(d.job.id, stop);
     let sessionId = d.job.session_id;
     try {
-      const done = await this.deps.turn({ jobId: d.job.id, sessionId, text: runLine(d), maxMs: this.policy.max_run_min * 60_000, organ: d.job.organ === 1, signal: stop.signal });
-      sessionId = done.sessionId;
-      if (done.stopReason !== 'end_turn') error = done.stopReason;
+      if (d.job.prompt.startsWith('bot-watch:')) {
+        if (!this.deps.watch) throw new Error('Watch service unavailable');
+        await this.deps.watch(d.job, d.due);
+      } else if (d.job.prompt.startsWith('secretary-morning:')) {
+        if (!this.deps.secretary) throw new Error('Secretary morning service unavailable');
+        await this.deps.secretary(d.job, d.due);
+      } else {
+        const done = await this.deps.turn({ jobId: d.job.id, sessionId, text: runLine(d), maxMs: this.policy.max_run_min * 60_000, organ: d.job.organ === 1, signal: stop.signal });
+        sessionId = done.sessionId;
+        if (done.stopReason !== 'end_turn') error = done.stopReason;
+      }
     } catch (cause) { kind = failureKindOf(cause); error = redactSecretText(cause instanceof Error ? cause.message : String(cause)); } finally { if (underWay.get(d.job.id) === stop) underWay.delete(d.job.id); }
     const db = this.openDb();
     try {

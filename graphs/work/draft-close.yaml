@@ -1,44 +1,49 @@
-graph_id: work-draft-close
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: work-draft-close
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 launcher: graph-run
-entry_node: decide
-terminal_nodes: [done, failed]
-runner_inputs: [mapRunId, snapshotTime, inventoryComplete, inventory, mainSha, item]
+entry: decide
+terminal: [ done, failed ]
+runner_inputs: [ mapRunId, snapshotTime, inventoryComplete, inventory, mainSha, item ]
 nodes:
-  - node_id: decide
-    kind: observe
+  - id: decide
+    type: observe
     recipe: 'cmd:draft-close-decide'
     max_visits: 1
     contract:
-      inputs: [mapRunId, snapshotTime, inventoryComplete, inventory, mainSha, item]
+      inputs: [ mapRunId, snapshotTime, inventoryComplete, inventory, mainSha, item ]
       tools: read-only
-      outputs: [outcome, result, evidence]
-  - node_id: harvest
-    kind: observe
+      outputs: [ outcome, result, evidence ]
+  - id: harvest
+    type: observe
     recipe: 'cmd:draft-close-emit-harvest'
     max_visits: 1
     contract:
-      inputs: [result, evidence]
+      inputs: [ result, evidence ]
       tools: none
-      outputs: [outcome, result, evidence]
-  - node_id: close-candidate
-    kind: observe
+      outputs: [ outcome, result, evidence ]
+  - id: close-candidate
+    type: observe
     recipe: 'cmd:draft-close-emit-close-candidate'
     max_visits: 1
     contract:
-      inputs: [result, evidence]
+      inputs: [ result, evidence ]
       tools: none
-      outputs: [outcome, result, evidence]
-  - node_id: hold
-    kind: observe
+      outputs: [ outcome, result, evidence ]
+  - id: hold
+    type: observe
     recipe: 'cmd:draft-close-emit-hold'
     max_visits: 1
     contract:
-      inputs: [result, evidence]
+      inputs: [ result, evidence ]
       tools: none
-      outputs: [outcome, result, evidence]
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+      outputs: [ outcome, result, evidence ]
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: observe, max_visits: 1 }
 edges:
   - from: decide
     on: outcome

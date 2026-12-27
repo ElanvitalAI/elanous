@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/GREEN-COMMAND-DOOR-OPENS":{"expect":"green","greenSince":"2026-12-25","reason":"A door is a real process started through node-script, and it always leaves an answer."}}}

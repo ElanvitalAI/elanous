@@ -16,6 +16,7 @@ beforeAll(async () => {
 });
 
 test('the npm package includes the PWA package and build entry points', () => {
+  for (const id of ['chat-first-answer', 'simple-and-full-view', 'browser-open-and-back', 'terminal-type-korean']) expect(packed.has(`graphs/test-playbooks/${id}.yaml`)).toBe(true);
   expect(packed.has('apps/pwa/package.json')).toBe(true);
   expect(packed.has('apps/pwa/scripts/static-generation.ts')).toBe(true);
   expect(packed.has('apps/pwa/next.config.ts')).toBe(true);

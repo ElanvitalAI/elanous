@@ -87,6 +87,12 @@ test('the printed table names every column and why runs failed', () => {
   expect(text).toContain('why failed'); expect(text).toMatch(/mission +agy gemini-m +implement +0 +1 .*blocked 1/);
 });
 
+test('a failure the autopsy has no class for is printed by its named cause', () => {
+  const [row] = bodyTable(bodyRuns([b('x', 1, { brain: agy, outcomes: [o('A', 'agent-fail', { failureClass: 'unclassified', cause: 'left-unfinished' }), o('B', 'agent-fail', { failureClass: 'unclassified', cause: 'unnamed' }),
+    o('C', 'agent-fail', { failureClass: 'blocked', cause: 'needs-decision' })] })], SINCE, facts));
+  expect(row!.causes).toEqual({ 'left-unfinished': 1, unclassified: 1, blocked: 1 });
+});
+
 test('goal work records preserve measured memory and name missing memory', () => {
   const batch = b('work', 1, { brain: agy, brainRan: 'agy', executionPath: 'capsule', outcomes: [o('A', 'pr', { peakRssMb: 42 }), o('B', 'lost')] });
   const runs = bodyRuns([batch], SINCE, facts);
@@ -94,4 +100,20 @@ test('goal work records preserve measured memory and name missing memory', () =>
     ['A', 'capsule', 'agy', 42],
     ['B', 'capsule', 'agy', 'unmeasured'],
   ]);
+});
+
+test('goal work records preserve toolCalls and firstReviewCoreCount and mark missing values unmeasured', () => {
+  const batch = b('work2', 2, {
+    brain: agy, brainRan: 'agy', executionPath: 'capsule', produced: { A: 'pr:101', C: 'pr:102' },
+    outcomes: [o('A', 'pr', { peakRssMb: 128, toolCalls: 7 }), o('B', 'lost'), o('C', 'pr', { peakRssMb: 64, toolCalls: 0 })],
+  });
+  const runs = bodyRuns([batch], SINCE, { ...facts, firstReviewCoreCount: pr => pr === 101 ? 2 : pr === 102 ? 0 : null });
+  expect(runs.map(r => [r.goal, r.peakRssMb, r.toolCalls, r.firstReviewCoreCount])).toEqual([
+    ['A', 128, 7, 2],
+    ['B', 'unmeasured', 'unmeasured', 'unmeasured'],
+    ['C', 64, 0, 0],
+  ]);
+  const out = parseBatchOut(JSON.stringify({ envelopes: [{ id: 'A', state: 'done', summary: 'ok', toolCalls: 5, rssPeakMb: 90 }, { id: 'B', state: 'failed', summary: 'x' }] }))!;
+  const harvested = harvestOutcomes({ id: 'h', host: 'pad', goals: ['A', 'B'], at: SINCE, state: 'harvested', account: null, executionPath: 'capsule' } as BatchRow, {}, out.envelopes, policy, new Date(SINCE));
+  expect(harvested.map(r => [r.goal, r.peakRssMb, r.toolCalls])).toEqual([['A', 90, 5], ['B', null, undefined]]);
 });

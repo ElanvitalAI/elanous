@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/OPEN-FINDINGS-CLOSED-PLUGIN-INTERNAL-JOBS-LEAVE-REST-W3": {
+      "expect": "green",
+      "greenSince": "OPEN-FINDINGS-CLOSED-PLUGIN-INTERNAL-JOBS-LEAVE-REST-W3",
+      "reason": "Legacy install hides the three internal jobs across CLI, HTTP, and PWA market without gaps or errors while all three jobs continue working."
+    }
+  }
+}

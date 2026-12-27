@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-MOTION-CAPTURE-INGEST": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Reader-only rejection reasons for missing timeline and altered masked frame; storyboard ingestion is not measured."
+    }
+  }
+}

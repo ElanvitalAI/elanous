@@ -11,6 +11,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SESSION-LOCK-OWN-LEAK',
   title: 'A failed removal is logged and the next save recovers without stealing a worker lock',
   async run(ctx) {
+    const errors: string[] = [];
     const root = join(ctx.universeRoot, 'own-leak');
     mkdirSync(root, { recursive: true });
     const arm = join(root, 'arm-unlink-fault');
@@ -36,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       h.release();
       const leaked = existsSync(path);
       withSessionLockDefaults({timeoutMs:500,retryMs:10}, () => appendMessage(s.id, {role:'user',content:'next save',ts:new Date().toISOString()}, root));
-      const saved = loadSession(s.id, root)?.messages.some(m => m.content === 'next save');
+      const saved = loadSession(s.id, root)?.messages.find(m => m.content === 'next save')?.content;
       const logged = logs.some(a => a[0] === 'session.lock' && a[1] === 'remove-failed' && a[2]?.path === path && a[2]?.stage === 'release' && a[2]?.code === 'EACCES');
       const workerPath = join(root, 'holder.ts'); writeFileSync(workerPath, ${JSON.stringify(worker)});
       const w = new Worker(workerPath, {workerData:{id:s.id, root}});
@@ -59,7 +60,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       appendMessage(s.id, {role:'assistant',content:'second input',ts:'2026-01-01T00:00:01Z'});
       console.log(s.id);`;
     const seeded = Bun.spawnSync([process.execPath, '-e', seedScript], { env: cliEnv, timeout: 15_000 });
-    if (seeded.exitCode !== 0) return { ok: false, diff: `E1 seed expected exit 0, observed ${seeded.exitCode}: ${seeded.stderr.toString().replaceAll('\n', ' | ')}` };
+    if (seeded.exitCode !== 0) return { ok: false, diff: `E1 seed: expected exit 0, observed ${seeded.exitCode}: ${seeded.stderr.toString().replaceAll('\n', ' | ')}` };
     const sourceId = seeded.stdout.toString().trim();
     const cliFault = join(root, 'cli-fault.cjs');
     const faultHit = join(root, 'cli-fault-hit');
@@ -67,7 +68,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const fork = spawnElanousSync(['session', 'fork', sourceId], { stateDir: state, env: { ...cliEnv, BUN_OPTIONS: `--preload ${cliFault}` }, timeout: 20_000 });
     if (fork.status !== 0) {
       const stderr = fork.stderr.toString();
-      return { ok: false, diff: `E1 fork expected exit 0, observed ${fork.status}: ${stderr.match(/timed out after[^\n]*/)?.[0] ?? stderr.replaceAll('\n', ' | ')}` };
+      errors.push(`whole result: expected fork exit 0, observed ${fork.status}: ${stderr.match(/timed out after[^\n]*/)?.[0] ?? stderr.replaceAll('\n', ' | ')}`);
     }
     const inspectScript = `import { listSessions, loadSession } from ${JSON.stringify(sessionModule)};
       const fork = listSessions().find(s => s.forkedFromId === ${JSON.stringify(sourceId)});
@@ -75,7 +76,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const inspected = Bun.spawnSync([process.execPath, '-e', inspectScript], { env: cliEnv, timeout: 15_000 });
     const expected = JSON.stringify([['user', 'first input'], ['assistant', 'second input']]);
     if (inspected.exitCode !== 0 || inspected.stdout.toString().trim() !== expected || !existsSync(faultHit)) {
-      return { ok: false, diff: `E1 fork expected ${expected} and one unlink fault, observed ${inspected.stdout.toString().trim()} and fault=${existsSync(faultHit)}: ${inspected.stderr.toString()}` };
+      errors.push(`whole result: expected fork messages ${expected} and one unlink fault, observed ${inspected.stdout.toString().trim()} and fault=${existsSync(faultHit)}: ${inspected.stderr.toString()}`);
     }
     // U1: a separate CLI fork performs recovery and then encounters a real
     // worker-owned lock in the same process. The preload only models the OS
@@ -84,7 +85,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const uEnv = { ...process.env, ELANOUS_STATE_DIR: uState, ELANOUS_STATE_DIR_SOURCE: 'explicit' };
     const uSeed = seedScript.replace('console.log(s.id);', `appendMessage(s.id, {role:'user',content:'third input',ts:'2026-01-01T00:00:02Z'}); console.log(s.id);`);
     const uSeeded = Bun.spawnSync([process.execPath, '-e', uSeed], { env: uEnv, timeout: 15_000 });
-    if (uSeeded.exitCode !== 0) return { ok: false, diff: `U1 seed expected exit 0, observed ${uSeeded.exitCode}: ${uSeeded.stderr.toString().replaceAll('\n', ' | ')}` };
+    if (uSeeded.exitCode !== 0) return { ok: false, diff: `U1 seed: expected exit 0, observed ${uSeeded.exitCode}: ${uSeeded.stderr.toString().replaceAll('\n', ' | ')}` };
     const uSource = uSeeded.stdout.toString().trim();
     const uLog = join(root, 'cli-log.json');
     const uObservation = join(root, 'worker-observation.json');
@@ -127,29 +128,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     `);
     const uFork = spawnElanousSync(['session', 'fork', uSource], { stateDir: uState, env: { ...uEnv, BUN_OPTIONS: `--preload ${uPreload}` }, timeout: 25_000 });
     const uStderr = uFork.stderr.toString();
-    if (uFork.status === 0 || !uStderr.includes('timed out after 10000ms acquiring session lock')) return { ok: false, diff: `U1 expected nonzero CLI exit and lock timeout, observed exit ${uFork.status}: ${uStderr.replaceAll('\n', ' | ')}` };
+    if (uFork.status === 0 || !uStderr.includes('timed out after 10000ms acquiring session lock')) errors.push(`whole result: expected nonzero CLI exit and lock timeout, observed exit ${uFork.status}: ${uStderr.replaceAll('\n', ' | ')}`);
     let uObserved: { path: string; before: string; after: string | null } | null = null;
     try { uObserved = JSON.parse(readFileSync(uObservation, 'utf8')); } catch {}
-    if (!uObserved?.before || uObserved.before !== uObserved.after) return { ok: false, diff: `U1 expected worker lock unchanged during CLI timeout, observed ${JSON.stringify(uObserved)}` };
+    if (!uObserved?.before || uObserved.before !== uObserved.after) errors.push(`U1 lock contents during the CLI timeout: expected unchanged lock during CLI timeout, observed ${JSON.stringify(uObserved)}`);
     let uLogged: any = null;
     try { uLogged = JSON.parse(readFileSync(uLog, 'utf8')); } catch {}
-    if (uLogged?.category !== 'session.lock' || uLogged?.event !== 'remove-failed' || uLogged?.data?.path !== compactForLog(uObserved.path) || uLogged?.data?.stage !== 'release' || uLogged?.data?.code !== 'EACCES') return { ok: false, diff: `U1 expected release EACCES log for ${uObserved.path}, observed ${JSON.stringify(uLogged)}` };
+    if (uLogged?.category !== 'session.lock' || uLogged?.event !== 'remove-failed' || uLogged?.data?.path !== compactForLog(uObserved?.path ?? '') || uLogged?.data?.stage !== 'release' || uLogged?.data?.code !== 'EACCES') errors.push(`${!uLogged || (uObserved?.path && uLogged?.data?.path !== compactForLog(uObserved.path)) || uLogged?.category !== 'session.lock' || uLogged?.event !== 'remove-failed' || uLogged?.data?.stage !== 'release' || uLogged?.data?.code !== 'EACCES' ? 'U1 release log fields during the CLI fork' : 'whole result'}: expected release EACCES log for ${uObserved?.path ?? 'the lock'}, observed ${JSON.stringify(uLogged)}`);
     const uInspect = inspectScript.replaceAll(sourceId, uSource);
     const uInspected = Bun.spawnSync([process.execPath, '-e', uInspect], { env: uEnv, timeout: 15_000 });
-    if (uInspected.exitCode !== 0 || uInspected.stdout.toString().trim() !== expected) return { ok: false, diff: `U1 expected first two fork messages ${expected} and no third, observed ${uInspected.stdout.toString().trim()}: ${uInspected.stderr.toString().replaceAll('\n', ' | ')}` };
+    if (uInspected.exitCode !== 0 || uInspected.stdout.toString().trim() !== expected) errors.push(`whole result: expected ${expected} and no third, observed ${uInspected.stdout.toString().trim()}: ${uInspected.stderr.toString().replaceAll('\n', ' | ')}`);
     const child = Bun.spawnSync([process.execPath, '-e', script], { env: { ...process.env, BUN_OPTIONS: `--preload ${preload}` }, timeout: 10_000 });
     if (child.exitCode !== 0) {
       const stderr = child.stderr.toString();
-      return { ok: false, diff: `C1 child expected exit 0, observed ${child.exitCode}: ${stderr.match(/timed out after[^\n]*/)?.[0] ?? stderr.replaceAll('\n', ' | ')}` };
+      const timeout = stderr.match(/timed out after[^\n]*/)?.[0];
+      errors.push(`${timeout ? 'C1 child exit after the next save' : 'whole result'}: expected next save completed, observed ${timeout ?? `child exit ${child.exitCode}: ${stderr.replaceAll('\n', ' | ')}`}`);
     }
-    let seen: Record<string, boolean>;
-    try { seen = JSON.parse(child.stdout.toString()); } catch { return { ok: false, diff: `C1 expected JSON observations, observed ${JSON.stringify(child.stdout.toString())}: ${child.stderr.toString().replaceAll('\n', ' | ')}` }; }
+    let seen: Record<string, boolean | string> = {};
+    try { seen = JSON.parse(child.stdout.toString()); } catch { errors.push(`whole result: expected JSON observations, observed ${JSON.stringify(child.stdout.toString())}: ${child.stderr.toString().replaceAll('\n', ' | ')}`); }
     for (const key of ['leaked', 'saved', 'logged', 'refused', 'unchanged']) {
-      if (seen[key] !== true) return { ok: false, diff: `C1 expected ${key}=true, observed ${JSON.stringify(seen[key])}: ${JSON.stringify(seen)}` };
+      const expectedValue = key === 'saved' ? 'next save' : true;
+      if (seen[key] !== expectedValue) errors.push(`C1 child ${key} observation: expected ${JSON.stringify(expectedValue)}, observed ${JSON.stringify(seen[key]) ?? 'undefined'}`);
     }
     const turnFailure = measureSessionLockTurn(root);
-    if (turnFailure) return { ok: false, diff: turnFailure };
+    if (turnFailure) errors.push(turnFailure);
     ctx.recorder.event('session-lock-own-leak', seen);
-    return { ok: true };
+    const report = [...errors.filter(e => e.startsWith('C1 child exit after the next save:') || e.startsWith('U1 release log match after the first turn') || e.startsWith('U1 second turn output and saved messages')), ...errors.filter(e => !e.startsWith('C1 child exit after the next save:') && !e.startsWith('U1 release log match after the first turn') || e.startsWith('U1 second turn output and saved messages'))].join('\u2028');
+    return report ? { ok: false, diff: report } : { ok: true };
   },
 }];

@@ -73,6 +73,8 @@ export interface ContractKpi {
   readonly dir: 'at_most' | 'at_least';
   readonly target: number;
   readonly reading: KpiReading | null;
+  /** Time recorded by the measurement source, not the time it was read. */
+  readonly observedAt?: string;
   /** A required observation source is broken, rather than a known, acceptable absence. */
   readonly observationDefect?: boolean;
 }
@@ -226,13 +228,18 @@ export type ActivationVerdict =
 /** Pure: is the deployed build running? A process that started before the deploy (or loaded another sha) past `graceMin` = stale. */
 export function activationVerdict(b: BuildFacts | null, nowMs: number, graceMin: number): ActivationVerdict {
   if (!b) return { state: 'unknown', line: '빌드 모름(activation 포트 없음)' };
-  const run = b.runningSha ? b.runningSha.slice(0, 10) : '?';
-  if (!b.deployedSha || b.deployedAtMs === null) return { state: 'unknown', line: `빌드 ${run} · 배포 모름` };
-  // the sha decides when both are known (a reinstall of the same sha changes nothing) · otherwise the start time does
-  const olderProcess = b.startedAtMs < b.deployedAtMs;
-  const behind = b.runningSha !== null ? b.runningSha !== b.deployedSha : olderProcess;
+  const knownSha = (sha: string | null): sha is string => typeof sha === 'string' && /^[0-9a-f]{7,40}$/iu.test(sha);
+  const run = knownSha(b.runningSha) ? b.runningSha.slice(0, 10) : '?';
+  if (!knownSha(b.deployedSha) || b.deployedAtMs === null || !Number.isFinite(nowMs) || nowMs <= 0
+    || !Number.isFinite(b.deployedAtMs) || b.deployedAtMs <= 0 || b.deployedAtMs > nowMs
+    || !Number.isFinite(b.startedAtMs) || b.startedAtMs <= 0 || b.startedAtMs > nowMs)
+    return { state: 'unknown', line: `빌드 ${run} · 배포 모름` };
+  // Start time alone cannot identify the running revision, including after a same-SHA reinstall.
+  if (!knownSha(b.runningSha)) return { state: 'unknown', line: 'Build ? · running version unknown' };
+  const behind = !(b.runningSha.toLowerCase().startsWith(b.deployedSha.toLowerCase()) || b.deployedSha.toLowerCase().startsWith(b.runningSha.toLowerCase()));
   if (!behind) return { state: 'current', line: `빌드 ${run} (배포와 같음)` };
   const ageMin = (nowMs - b.deployedAtMs) / 60_000;
+  const olderProcess = b.startedAtMs < b.deployedAtMs;
   const line = `빌드 ${run} · 배포 ${b.deployedSha.slice(0, 10)} ${Math.round(ageMin)}분 전${olderProcess ? ' · 이 프로세스는 배포 전에 떴다' : ''}`;
   return ageMin > graceMin ? { state: 'stale', line, deployedSha: b.deployedSha, ageMin } : { state: 'pending', line };
 }

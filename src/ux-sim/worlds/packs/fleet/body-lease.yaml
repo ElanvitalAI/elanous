@@ -15,3 +15,5 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/body-lease.ts
   - id: BODY-LEASE-LEFT-BUT-WORKING
     module: src/ux-sim/sim-world/fleet/body-lease.ts
+  - id: BODY-LEASE-SLOW-ROUND
+    module: src/ux-sim/sim-world/fleet/body-lease.ts

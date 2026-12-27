@@ -482,6 +482,12 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
     expect(decideFence({ me: 'msb1', now: 1, local: { holder: 'msb1', generation: 2 }, record })).toMatchObject({ run: false, reason: 'not-holder' });
   });
 
+  test('seen newer generation fences unreachable arbiter within ttl', () => {
+    const local = { holder: 'mbp', generation: 1, confirmedAt: 100, ttlSeconds: 1500 };
+    expect(decideFence({ me: 'mbp', now: 101, local, record: 'unreachable', seenGeneration: 2 })).toMatchObject({ run: false, reason: 'stale-generation', generation: 2 });
+    expect(decideFence({ me: 'mbp', now: 101, local, record: 'unreachable', seenGeneration: 2, standbyReachable: true, failOpen: true })).toMatchObject({ run: false, reason: 'stale-generation', generation: 2 });
+  });
+
   test('fail-open role runs without quorum but never against a newer generation', () => {
     const local = { holder: 'mbp', generation: 1, confirmedAt: 0, ttlSeconds: 10 };
     expect(decideFence({ me: 'mbp', now: 100, local, record: 'unreachable', standbyReachable: false, failOpen: true })).toMatchObject({ run: true, reason: 'fail-open' });

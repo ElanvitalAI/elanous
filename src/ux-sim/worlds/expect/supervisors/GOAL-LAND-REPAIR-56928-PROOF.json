@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56928-PROOF": {
+      "expect": "green",
+      "reason": "The repaired TC mail scene runs and the land tick rejects stale or failed receipts and conflicts before accepting a same-head green receipt once.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

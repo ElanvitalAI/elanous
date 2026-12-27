@@ -3,3 +3,5 @@ world: supervisors
 scenarios:
   - id: GOAL-LAND-REPAIR-48952-PROOF
     module: src/ux-sim/sim-world/supervisors/GOAL-LAND-REPAIR-48952-PROOF.ts
+  - id: GOAL-REPAIR-48544-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-REPAIR-48544-PROOF.ts

@@ -1,3 +1,4 @@
+import { CHECKLIST_TEST_CONTRACT } from '../../test/helpers/checklist-proof.js';
 import { afterEach, expect, test, spyOn } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { debug } from '../debug/log.js';
@@ -590,6 +591,28 @@ test('옛 판 JSON 재조정은 원장에서 옮기거나 지운 칸을 되살�
   } finally { warning.mockRestore(); }
 });
 
+test('move rolls back the whole batch if a signed contract disappears at the destination', () => {
+  setup();
+  const from = '0.2.9';
+  const to = '0.2.10';
+  const data = fixture(from);
+  const signed = data.items[0]!;
+  signed.status = 'green';
+  signed.contract = Bun.YAML.parse(readFileSync(CHECKLIST_TEST_CONTRACT, 'utf8')) as typeof signed.contract;
+  writeFileSync(join(dir, 'release', from, 'checklist.json'), JSON.stringify(data));
+  const before = features.list(from);
+  const db = new Database(join(dir, 'release', 'features.sqlite'));
+  try {
+    db.run(`CREATE TRIGGER lose_contract AFTER UPDATE OF version ON assignments
+      WHEN OLD.goal_contract IS NOT NULL BEGIN
+        UPDATE assignments SET goal_contract = NULL WHERE rowid = NEW.rowid;
+      END`);
+  } finally { db.close(); }
+  expect(() => features.moveMany([data.items[1]!.id, signed.id], from, to, 'OP')).toThrow('goal_contract');
+  expect(features.list(from)).toEqual(before);
+  expect(features.list(to)).toMatchObject({ items: [], history: [] });
+});
+
 test('a board is read by its version, not through every cell of every board; a ledger from before the index gets it at the next open (BOARD-READ-BY-VERSION)', () => {
   setup();
   const cell = (id: string) => ({ id, title: id, status: 'yellow' as const, updatedAt: '2026-10-07T00:00:00Z', updatedBy: 'OP' });
@@ -603,5 +626,18 @@ test('a board is read by its version, not through every cell of every board; a l
     const plan = (db.query('EXPLAIN QUERY PLAN SELECT f.id FROM assignments a JOIN features f ON f.id = a.feature_id WHERE a.version = ? ORDER BY a.rowid').all('0.2.19') as { detail: string }[]).map(r => r.detail).join(' | ');
     expect(plan).toContain('SEARCH a USING INDEX assignments_version');
     expect(plan).not.toMatch(/SCAN|TEMP B-TREE/);
+  } finally { db.close(); }
+});
+
+test('history versions read many cells in history order through the cell index', () => {
+  setup();
+  fixture('0.2.9'); fixture('0.2.10');
+  const versions = features.historyVersions(['L13e', 'missing', 'L13e']);
+  expect(versions.get('L13e')).toEqual([...new Set(features.history('L13e').map(row => row.version).reverse())]);
+  expect(versions.has('missing')).toBe(false);
+  const db = new Database(join(dir, 'release', 'features.sqlite'), { readonly: true });
+  try {
+    const plan = db.query("EXPLAIN QUERY PLAN SELECT feature_id, version FROM events WHERE feature_id IN (SELECT value FROM json_each(?)) ORDER BY at DESC, seq DESC").all('["L13e"]') as { detail: string }[];
+    expect(plan.some(row => row.detail.includes('events_feature_seq'))).toBe(true);
   } finally { db.close(); }
 });

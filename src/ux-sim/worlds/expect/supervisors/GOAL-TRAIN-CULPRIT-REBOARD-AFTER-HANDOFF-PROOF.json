@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TRAIN-CULPRIT-REBOARD-AFTER-HANDOFF-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Serve replays culprit and operator drop verdicts across handoff and cold restart, then boards a fresh push or explicit re-enqueue."
+    }
+  }
+}

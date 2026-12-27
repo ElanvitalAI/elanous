@@ -1,7 +1,7 @@
 // The shipped builder and the shipped switch over an install root on disk. Only the compiler and the two answers of a probe are stand-ins.
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { COMPILED, COMPILED_READY, compiledCli, NOT_STARTED, putCompiledAside } from '../../../version/directory-lease.js';
+import { COMPILED, COMPILED_READY, compiledCli, NOT_STARTED, putCompiledAside, scriptLeftOut } from '../../../version/directory-lease.js';
 import { compileAheadCli, installDevBuild } from '../../../cli/self-update.js';
 import { buildCompiledCli, buildInstalled, compiledCliPolicy, type CompiledCliPorts } from '../../../version/compiled-cli-build.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
@@ -47,8 +47,8 @@ function play(ctx: SimWorldScenarioContext, which: Case) {
   // the switch, and the build that every install starts after it
   const again = () => { point('new'); const from = [probes, minutes]; const later = buildCompiledCli(root, ports); return { later, asked: probes - from[0]!, waited: minutes - from[1]! }; };
   const bin = join(versions, 'new', 'node_modules/elanous/bin');
-  const call = (o: { argv?: string[]; env?: Record<string, string | undefined>; bun?: string; execArgv?: string[] } = {}) =>
-    compiledCli({ packageBin: bin, argv: ['bun', join(bin, 'elanous.mjs'), ...(o.argv ?? ['loop', 'view'])], execArgv: o.execArgv ?? [], env: o.env ?? {}, bun: o.bun ?? '1.5.0', platform: PLATFORM }) !== null;
+  const call = (o: { argv?: string[]; env?: Record<string, string | undefined>; bun?: string; execArgv?: string[]; channel?: boolean } = {}) =>
+    compiledCli({ packageBin: bin, argv: ['bun', join(bin, 'elanous.mjs'), ...(o.argv ?? ['loop', 'view'])], execArgv: o.execArgv ?? [], env: o.env ?? {}, bun: o.bun ?? '1.5.0', platform: PLATFORM, channel: o.channel ?? false }) !== null;
   return { root, versions, bin, built, probes, minutes, loadAtBuild, unchecked, policy, call, again, oldServes, old: existsSync(join(versions, 'old', COMPILED)), record: JSON.parse(readFileSync(join(root, 'compiled-cli.json'), 'utf8')) as { outcome: string; why: string } };
 }
 
@@ -57,8 +57,12 @@ const CASES: Record<Case, { title: string; check: (r: ReturnType<typeof play>) =
     const used = { ready: r.built.outcome === 'ready', typesNotAsked: r.unchecked, compiled: r.call(), oldFileGone: !r.old,
       testRunStaysInSource: !r.call({ env: { NODE_ENV: 'test' } }), otherBun: !r.call({ bun: '1.4.2' }), landingStaysInSource: !r.call({ argv: ['land', 'train', 'serve'] }),
       boardRead: r.call({ argv: ['release', 'checklist', 'list', '--json'] }), boardWriteStaysInSource: !r.call({ argv: ['release', 'checklist', 'assign', 'CELL-1'] }), groupAloneStaysInSource: !r.call({ argv: ['release'] }),
-      messageChannel: !r.call({ env: { NODE_CHANNEL_FD: '3' } }), switchedOff: !r.call({ env: { ELANOUS_COMPILED_CLI: '0' } }), bunFlags: !r.call({ execArgv: ['--smol'] }) };
+      messageChannel: !r.call({ channel: true }), switchedOff: !r.call({ env: { ELANOUS_COMPILED_CLI: '0' } }), bunFlags: !r.call({ execArgv: ['--smol'] }) };
     const file = join(r.versions, 'new', COMPILED), whole = readFileSync(file);
+    // COMPILED-ONE-SCRIPT-NOT-ALL: a script the file does not hold runs from source, by name, and every other command stays compiled
+    const script = (name: string): string[] => ['node-script', name, 'round'];
+    const oneScript = { heldScript: r.call({ argv: script('src/a.ts') }), otherScriptFromSource: !r.call({ argv: script('src/b.ts') }), othersStayCompiled: r.call(),
+      named: scriptLeftOut(r.bin, ['bun', 'elanous.mjs', ...script('src/b.ts')]) === 'src/b.ts', heldNotNamed: scriptLeftOut(r.bin, ['bun', 'elanous.mjs', ...script('src/a.ts')]) === null };
     writeFileSync(file, 'pro');
     const cutShort = !r.call();
     writeFileSync(file, whole);
@@ -69,7 +73,7 @@ const CASES: Record<Case, { title: string; check: (r: ReturnType<typeof play>) =
     const ready = join(r.versions, 'new', COMPILED_READY);
     renameSync(`${ready}.aside`, ready);
     const silent = r.call() && putCompiledAside(r.bin, Object.assign(new Error('did not start'), { code: NOT_STARTED }), true) && !r.call();
-    return { ...used, cutShort, ordinary, aside, silent };
+    return { ...used, ...oneScript, cutShort, ordinary, aside, silent };
   } },
   DIFFERENT: { title: 'One command that answers differently keeps the whole version on its source', check: r => ({ source: r.built.outcome === 'source' && !r.call(), named: r.record.why.includes('job status --json') }) },
   'TYPE-ERROR': { title: 'A build that stops leaves the version on its source and says why', check: r => ({ source: r.built.outcome === 'source' && !r.call(), named: r.record.why.includes('TS2322'), notAsked: r.probes === 0 }) },

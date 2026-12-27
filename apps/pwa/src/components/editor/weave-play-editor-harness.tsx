@@ -55,6 +55,7 @@ export interface EditorDaemon {
   readonly play?: (method: string, pathname: string, req: Request) => Promise<Response>;
   /** Real graph API for integration/simulation; omitted by the isolated fake-door tests. */
   readonly graphs?: (pathname: string) => Response;
+  readonly onSave?: (body: unknown) => void;
 }
 
 function fetchFor(door: FakePlayDoor | null, daemon: EditorDaemon): typeof fetch {
@@ -63,6 +64,7 @@ function fetchFor(door: FakePlayDoor | null, daemon: EditorDaemon): typeof fetch
     const path = decodeURIComponent(url.pathname);
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as unknown : undefined;
+    if (path === `/v1/graphs/${daemon.graphId}/v2/apply` && method === 'POST') { daemon.onSave?.(body); return Response.json({ hash: 'saved' }); }
     const play = /^\/v1\/graphs\/([^/]+)\/play(?:\/(.+))?$/.exec(path);
     if (play && daemon.play) return daemon.play(method, url.pathname, new Request(url, { method, ...(typeof init?.body === 'string' ? { body: init.body } : {}) }));
     if (play && door) {
@@ -76,6 +78,7 @@ function fetchFor(door: FakePlayDoor | null, daemon: EditorDaemon): typeof fetch
     if (path === '/v1/graphs' && method === 'GET') return Response.json({ graphs: [{ id: daemon.graphId, source: 'mine', editable: true, nodeCount: 5 }] });
     if (path === `/v1/graphs/${daemon.graphId}` && method === 'GET') return Response.json(daemon.detail);
     if (path === `/v1/graphs/${daemon.graphId}/yaml` && method === 'GET') return Response.json({ id: daemon.graphId, source: 'mine', editable: true, yaml: daemon.yaml });
+    if (path === `/v1/graphs/${daemon.graphId}/yaml` && method === 'PUT') { daemon.onSave?.(body); return Response.json({ id: daemon.graphId, source: 'mine', editable: true, saved: true, version: 2 }); }
     if (/^\/v1\/graphs\/[^/]+\/run-feed$/.test(path)) return Response.json({ runs: [] });
     if (path === '/v1/graph/kinds') return Response.json({ kinds: PALETTE.filter((entry) => url.searchParams.get('graph') === entry.graph) });
     if (path === '/v1/graphs/validate') return Response.json({ ok: true, issues: [] });
@@ -95,15 +98,20 @@ export interface EditorHarness {
   change(node: ReactTestInstance, value: string): Promise<void>;
   settle(ms?: number): Promise<void>;
   dropChaos(card: string, node: string): Promise<void>;
+  refreshOperator(): Promise<void>;
+  pressPlayKeys(): Promise<void>;
   unmount(): Promise<void>;
 }
 
 /** Mount GraphEditor, open the fake weave in the run-graph canvas (as «저장됨»), wait for the assumption sets. */
-export async function mountEditor(door: FakePlayDoor | null, daemon: EditorDaemon = { graphId: FAKE_GRAPH_ID, yaml: FAKE_GRAPH_YAML, detail: FAKE_GRAPH_DETAIL }): Promise<EditorHarness> {
+export async function mountEditor(door: FakePlayDoor | null, daemon: EditorDaemon = { graphId: FAKE_GRAPH_ID, yaml: FAKE_GRAPH_YAML, detail: FAKE_GRAPH_DETAIL }, operator: () => Promise<boolean> = async () => true): Promise<EditorHarness> {
   const g = globalThis as { window?: unknown; IS_REACT_ACT_ENVIRONMENT?: boolean };
   const hadWindow = 'window' in g;
   const priorWindow = g.window;
-  g.window = { addEventListener() {}, removeEventListener() {}, history: { replaceState() {} } };
+  const priorFetch = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ operator: await operator() })) as unknown as typeof fetch;
+  const listeners = new Map<string, Set<(event: StorageEvent) => void>>();
+  g.window = { location: { protocol: 'http:', host: 'localhost' }, addEventListener(name: string, listener: (event: StorageEvent) => void) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name)!.add(listener); }, removeEventListener(name: string, listener: (event: StorageEvent) => void) { listeners.get(name)?.delete(listener); }, history: { replaceState() {} } };
   g.IS_REACT_ACT_ENVIRONMENT = true;
   const client = createNexusClient({ baseUrl: 'http://localhost', fetchImpl: fetchFor(door, daemon) });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -150,8 +158,16 @@ export async function mountEditor(door: FakePlayDoor | null, daemon: EditorDaemo
       });
       await settle(50);
     },
+    refreshOperator: async () => { await act(async () => { for (const listener of listeners.get('storage') ?? []) listener({ key: null } as StorageEvent); }); await settle(); },
+    pressPlayKeys: async () => { await act(async () => {
+      for (const key of ['Enter', ' ', 'p', 'P']) for (const ctrlKey of [false, true]) for (const metaKey of [false, true]) {
+        const event = { key, ctrlKey, metaKey, altKey: false, shiftKey: false, target: { tagName: 'DIV' }, preventDefault() {} };
+        for (const listener of listeners.get('keydown') ?? []) listener(event as unknown as StorageEvent);
+      }
+    }); await settle(); },
     unmount: async () => {
       await act(async () => { tree.unmount(); });
+      globalThis.fetch = priorFetch;
       if (hadWindow) g.window = priorWindow; else delete g.window;
     },
   };

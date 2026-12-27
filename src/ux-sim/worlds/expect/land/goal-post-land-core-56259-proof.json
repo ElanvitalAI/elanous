@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-56259-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 POST-LAND-CORE-56259",
+      "reason": "The real Bun test entry point selects the occupied-port test and preserves an unrelated selection."
+    }
+  }
+}

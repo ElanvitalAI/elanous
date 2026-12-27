@@ -27,7 +27,7 @@
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname } from 'node:path';
-import { treeProcessStartMs } from './platform/process-tree.js';
+import { anyProcessStartMs } from './platform/process-tree.js';
 import { isPidAlive } from './process/pid-liveness.js';
 import { START_TOLERANCE_MS } from './process/ps-start.js';
 
@@ -123,7 +123,7 @@ export function isAliveLock(meta: LockMeta, deps: { platform?: NodeJS.Platform; 
   // An owner is always older than its lock. Not asked on Linux: its start times are counted from the boot time, which moves when the
   // clock is corrected (WSL after sleep), and a live owner must never lose its lock. An unknown start time keeps the lock.
   if ((deps.platform ?? process.platform) === 'linux') return true;
-  const began = (deps.startedMs ?? treeProcessStartMs)(meta.pid);
+  const began = (deps.startedMs ?? anyProcessStartMs)(meta.pid);
   const locked = Date.parse(meta.startedAt);
   return began === null || !Number.isFinite(locked) || began <= locked + START_TOLERANCE_MS;
 }

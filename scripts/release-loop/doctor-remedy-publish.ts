@@ -5,22 +5,24 @@
 //    served at updates.elanous.ai/feed/doctor-remedy/) and a GitHub prerelease (publish.github_tag, never «Latest»).
 // Q: how does a release put the part for its own CLI package in place, and hand out a kit file for closed networks?
 // A: `bun scripts/release-loop/doctor-remedy-publish.ts --package <the app's resources/cli/elanous.tgz> --min-app <version>
-//    [--kit-out <file.elanous-kit>] [--part-file <built cache>] [--dry-run]`: fill the win32-x64 cache (offline-proven) → sha256 → merge into the live
+//    [--kit-out <file.elanous-kit>] [--part-file <built cache>] [--no-github] [--dry-run]`: fill the win32-x64 cache (offline-proven) → sha256 → merge into the live
 //    signed manifest (the same package's older part replaced · newest `--keep` parts kept) → sign (feed Ed25519 key from
 //    eln secret · never printed) → upload part then manifest to each mirror → read both back through the public URLs and
 //    verify. gcloud runs as the active account or CLOUDSDK_CORE_ACCOUNT; GitHub through `gh`. Prints one JSON receipt.
 import { spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, sign } from 'node:crypto';
-import { createReadStream, createWriteStream, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createReadStream, createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { parse } from 'yaml';
-import { bundleCliDeps, DEPS_CACHE_NAME, proveOfflineCache } from '../../apps/desktop/scripts/bundle-cli-deps.js';
+import { bundleCliDeps, CLI_TREE_NAME, DEPS_CACHE_NAME, proveOfflineCache } from '../../apps/desktop/scripts/bundle-cli-deps.js';
 import {
   canonicalJson, kitPrefix, parseRepairPolicy, sha256File, verifyManifest, type RepairManifest, type RepairPart, type RepairPolicy,
 } from '../../apps/desktop/src/doctor-remedy.js';
 
+import { publicHold } from '../../src/release-loop/public-hold.js';
+import { effectiveInstanceRoot } from '../../src/instance/resolve.js';
 import { installedTargets } from '../../apps/desktop/src/doctor-installed-parts.js';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -107,6 +109,37 @@ function run(cmd: string, args: string[], input?: string) {
   return r.stdout;
 }
 
+/** The version the package itself says (`--min-app` is only what somebody typed). */
+export const packageVersion = (tgz: string): string => (JSON.parse(run('tar', ['-xzOf', tgz, 'package/package.json'])) as { version: string }).version;
+
+/** REPAIR-PARTS-RESPECT-THE-PUBLIC-HOLD: a part is the whole package, so a version held from the public repository (`eln release graph hold-public`)
+ *  must not reach it by this door either. Why it stays away, or null. The hold lies beside the release's cut, in the state folder of headquarters;
+ *  this script is often started from a shell that uses another one, so both are asked. No release folder at all = nobody can say, and it stays away. */
+export function notPublic(versions: readonly string[], roots: readonly string[] = [effectiveInstanceRoot(), join(homedir(), '.elanous')]): string | null {
+  for (const v of new Set(versions)) {
+    const homes = roots.map(r => join(r, 'release', v)).filter(h => existsSync(h));
+    if (!homes.length) return `no release folder of ${v} here, so a hold cannot be seen`;
+    for (const h of homes) { const hold = publicHold(h); if (hold) return `${v} is held by ${hold.by}: ${hold.reason}`; }
+  }
+  return null;
+}
+
+/** Part, then list: our own address first, then (unless it stays away) the prerelease in the public repository. */
+export function upload(o: { publish: PublishConfig; manifestName: string; partFile: string; cache: string; manifestFile: string; work: string; github: boolean },
+  send: typeof run = run, there = (p: PublishConfig): boolean => spawnSync('gh', ['release', 'view', p.tag, '-R', p.repo]).status === 0): string[] {
+  const { publish, partFile, cache, manifestFile } = o, gs = `${publish.bucket}/${publish.prefix}`;
+  send('gcloud', ['storage', 'cp', cache, `${gs}${partFile}`, `--cache-control=${publish.partCache}`]);
+  send('gcloud', ['storage', 'cp', manifestFile, `${gs}${o.manifestName}`, `--cache-control=${publish.manifestCache}`]);
+  const sent = [`${gs}${partFile}`, `${gs}${o.manifestName}`];
+  if (!o.github) return sent;
+  if (!there(publish)) send('gh', ['release', 'create', publish.tag, '-R', publish.repo, '--prerelease', '--latest=false', '--title', 'Doctor remedy parts (signed mirror)',
+    '--notes', 'Repair parts for the Elanous desktop doctor. Content-addressed (sha256) and listed in an Ed25519-signed manifest.json; the app verifies both before use.']);
+  const ghPart = join(o.work, partFile);
+  send('cp', [cache, ghPart]);
+  send('gh', ['release', 'upload', publish.tag, ghPart, manifestFile, '--clobber', '-R', publish.repo]);
+  return [...sent, `github:${publish.repo}@${publish.tag}`];
+}
+
 function feedKey(): { kid: string; pem: string } {
   // the same reader the Windows feed stage uses (names from desktop-release-assets.yaml) — values stay in memory
   const { readWindowsFeedSecrets } = require('./desktop-win-feed-stage.ts') as typeof import('./desktop-win-feed-stage.js');
@@ -156,7 +189,7 @@ if (import.meta.main) {
     throw new Error('expected a known installed symptom and --package <previous public release directory>');
   }
   if ((!pkg && !runtime) || (runtime && runtime !== 'bun' && runtime !== 'node') || !minApp || !/^\d+\.\d+\.\d+/.test(minApp)) {
-    console.error('usage: (--package <elanous.tgz> | --runtime bun|node) --min-app <x.y.z> [--kit-out f] [--keep n] [--dry-run]'); process.exit(2);
+    console.error('usage: (--package <elanous.tgz> | --runtime bun|node) --min-app <x.y.z> [--kit-out f] [--keep n] [--no-github] [--dry-run]'); process.exit(2);
   }
   const { policy, publish } = publishConfig();
   const work = mkdtempSync(join(tmpdir(), 'doctor-remedy-'));
@@ -186,11 +219,13 @@ if (import.meta.main) {
     const partFile0 = arg(argv, '--part-file');
     // review r1 ⑤: a given cache is signed only after it installs this package offline, exactly as a fresh build would be
     if (partFile0) proveOfflineCache(resolve(partFile0), resolve(pkg!), { os: 'win32', cpu: 'x64' });
-    const built = partFile0 ? resolve(partFile0) : bundleCliDeps({ os: 'win32', cpu: 'x64', root: ROOT, pkg: resolve(pkg!), out: join(work, DEPS_CACHE_NAME) });
+    const treeFile = join(work, CLI_TREE_NAME);
+    const built = partFile0 ? resolve(partFile0) : bundleCliDeps({ os: 'win32', cpu: 'x64', root: ROOT, pkg: resolve(pkg!), out: join(work, DEPS_CACHE_NAME), treeOut: treeFile, needService: !argv.includes('--without-service') });
     if (!built) throw new Error('no package');
-    cache = built;
-    part = { id: `cli-deps-cache-${packageSha256.slice(0, 12)}`, kind: policy.symptoms.FIRSTRUN_DEPS_MISSING!, symptom: 'FIRSTRUN_DEPS_MISSING',
-      name: DEPS_CACHE_NAME, sha256: await sha256File(cache), size: statSync(cache).size, match: { package_sha256: packageSha256 }, min_app_version: minApp };
+    cache = partFile0 ? built : treeFile;
+    const kind = partFile0 ? policy.symptoms.FIRSTRUN_DEPS_MISSING! : policy.symptoms.FIRSTRUN_DEPS_TREE!;
+    part = { id: `${kind}-${packageSha256.slice(0, 12)}`, kind, symptom: 'FIRSTRUN_DEPS_MISSING',
+      name: partFile0 ? DEPS_CACHE_NAME : CLI_TREE_NAME, sha256: await sha256File(cache), size: statSync(cache).size, match: { package_sha256: packageSha256 }, min_app_version: minApp };
     }
     const { kid, pem } = feedKey();
     const fromBucket = () => {
@@ -206,19 +241,10 @@ if (import.meta.main) {
     const partFile = policy.partName.replace('{sha256}', part.sha256).replace('{name}', part.name);
     const uploads: string[] = [];
     if (!dry) {
-      const gs = `${publish.bucket}/${publish.prefix}`;
-      run('gcloud', ['storage', 'cp', cache, `${gs}${partFile}`, `--cache-control=${publish.partCache}`]);
-      run('gcloud', ['storage', 'cp', manifestFile, `${gs}${policy.manifestName}`, `--cache-control=${publish.manifestCache}`]);
-      uploads.push(`${gs}${partFile}`, `${gs}${policy.manifestName}`);
-      const view = spawnSync('gh', ['release', 'view', publish.tag, '-R', publish.repo], { encoding: 'utf8' });
-      if (view.status !== 0) {
-        run('gh', ['release', 'create', publish.tag, '-R', publish.repo, '--prerelease', '--latest=false', '--title', 'Doctor remedy parts (signed mirror)',
-          '--notes', 'Repair parts for the Elanous desktop doctor. Content-addressed (sha256) and listed in an Ed25519-signed manifest.json; the app verifies both before use.']);
-      }
-      const ghPart = join(work, partFile);
-      run('cp', [cache, ghPart]);
-      run('gh', ['release', 'upload', publish.tag, ghPart, manifestFile, '--clobber', '-R', publish.repo]);
-      uploads.push(`github:${publish.repo}@${publish.tag}`);
+      const versions = pkg && !correction && !runtime ? [minApp, packageVersion(resolve(pkg))] : [minApp];
+      const why = argv.includes('--no-github') ? '--no-github' : notPublic(versions);
+      if (why) console.error(`not sent to the public repository: ${why}`);
+      uploads.push(...upload({ publish, manifestName: policy.manifestName, partFile, cache, manifestFile, work, github: !why }));
     }
     const kit = kitOut ? resolve(kitOut) : undefined;
     if (kit) await writeKit(kit, manifest, [{ part, path: cache }], policy.kit.magic);

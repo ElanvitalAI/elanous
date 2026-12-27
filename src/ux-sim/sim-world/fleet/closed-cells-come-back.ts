@@ -40,7 +40,17 @@ export async function comebackScene(root: string, installedAt: string | null = '
   after['RETURN-CELL']!.status = 'carded';
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify(ledger));
   await nodeRead(d);
-  return { statuses, histories, event, secondStatus: readLedger(d).goals['RETURN-CELL']?.status, secondEvent: events().at(-1) };
+  const secondEvent = events().at(-1), said = events().length;
+  // Nothing changed since: the same held cells are not written a third time.
+  await nodeRead(d); await nodeRead(d);
+  const repeated = events().slice(said).flatMap(e => Object.keys(e.held)).filter(id => !id.startsWith('LIMIT-CELL-'));
+  // Every closed cell leaves, then one of them closes again: the leaving is said, and so is the return.
+  const full = readLedger(d); writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ ...full, goals: {} })); await nodeRead(d);
+  const emptied = (events().at(-1)?.gone ?? []).includes('HUMAN-CELL');
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify(full)); await nodeRead(d);
+  const back = events().at(-1)?.held?.['HUMAN-CELL'] !== undefined;
+  return { statuses, histories, event, secondStatus: readLedger(d).goals['RETURN-CELL']?.status, secondEvent,
+    repeated, emptied, back };
 }
 
 /** One round without a new install: what came back at once before still does, and a person's cell does not. */
@@ -92,7 +102,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('closed-comeback-proof', { records, returned: r.event?.returned, held: r.event?.held, unread: unread.event?.heldCounts, round });
     const s = r.statuses, returned = Object.keys(r.event?.returned ?? {}).length;
     const ok = JSON.stringify(records) === '{"closed":["carded:0","done:0"],"again":["carded:0","routed:1"]}' && JSON.stringify(round) === '["routed","routed","carded"]' && s['FU-MAIN-FIRST'] === 'carded' && s['BOOTH-EDIT-SAMPLE-APP'] === 'carded' && r.event?.held?.['BOOTH-EDIT-SAMPLE-APP']?.endsWith(':skip-list')
-      && s['RETURN-CELL'] === 'routed' && s['FAILED-CELL'] === 'routed' && s['DONE-CELL'] === 'done' && s['TWICE-CELL'] === 'carded' && s['DOCTOR-CELL'] === 'routed' && s['HUMAN-CELL'] === 'carded' && s['NAMED-CELL'] === 'carded' && s['MAIN-CELL'] === 'carded' && s['OPEN-CELL'] === 'carded' && s['SPLIT-CELL'] === 'verified' && s['NO-TEXT-CELL'] === 'carded' && s['REAUTHOR-CELL'] === 'routed' && returned === 20 && r.histories?.includes('relay-nothing-to-ship') && r.secondStatus === 'carded' && r.secondEvent?.held?.['RETURN-CELL'] === 'relay-nothing-to-ship:already-this-install' && Object.keys(unread.event?.returned ?? {}).length === 0 && unread.event?.heldCounts?.['relay-nothing-to-ship:install-unmeasured'] > 0 && Object.keys(old.event?.returned ?? {}).length === 0 && old.event?.heldCounts?.['relay-nothing-to-ship:no-new-install'] > 0 && r.event?.heldCounts?.['relay-nothing-to-ship:doctor-needed'] === 1 && r.event?.returnedCounts?.['relay-nothing-to-ship:retry'] > 0;
+      && s['RETURN-CELL'] === 'routed' && s['FAILED-CELL'] === 'routed' && s['DONE-CELL'] === 'done' && s['TWICE-CELL'] === 'carded' && s['DOCTOR-CELL'] === 'routed' && s['HUMAN-CELL'] === 'carded' && s['NAMED-CELL'] === 'carded' && s['MAIN-CELL'] === 'carded' && s['OPEN-CELL'] === 'carded' && s['SPLIT-CELL'] === 'verified' && s['NO-TEXT-CELL'] === 'carded' && s['REAUTHOR-CELL'] === 'routed' && returned === 20 && r.histories?.includes('relay-nothing-to-ship') && r.secondStatus === 'carded' && r.repeated.length === 0 && r.emptied && r.back && r.secondEvent?.held?.['HUMAN-CELL'] === undefined && r.secondEvent?.held?.['RETURN-CELL'] === 'relay-nothing-to-ship:already-this-install' && Object.keys(unread.event?.returned ?? {}).length === 0 && unread.event?.heldCounts?.['relay-nothing-to-ship:install-unmeasured'] > 0 && Object.keys(old.event?.returned ?? {}).length === 0 && old.event?.heldCounts?.['relay-nothing-to-ship:no-new-install'] > 0 && r.event?.heldCounts?.['relay-nothing-to-ship:doctor-needed'] === 1 && r.event?.returnedCounts?.['relay-nothing-to-ship:retry'] > 0;
     return ok ? { ok: true as const } : simWorldFailure('closed-comeback mismatch', JSON.stringify({ records, round, r, unread, old }));
   },
 }];

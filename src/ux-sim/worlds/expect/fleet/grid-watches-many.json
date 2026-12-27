@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-WATCHES-MANY": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GRID-WATCHES-MANY partial",
+      "reason": "An unreadable JSON watch is unknown, not an ordinary unmet observation. Other cell conditions remain open."
+    }
+  }
+}

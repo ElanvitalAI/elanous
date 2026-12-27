@@ -2,6 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { dirname, isAbsolute, resolve, win32 } from 'node:path';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { openToOthers, usesPosixModes } from './private-mode.js';
 
 export interface CredentialFileOptions {
   platform?: NodeJS.Platform;
@@ -20,6 +21,24 @@ export function inWindowsCredentialRoot(path: string, options: CredentialFileOpt
       return !!relative && relative !== '..' && !relative.startsWith('..\\') && !win32.isAbsolute(relative);
     } catch { return false; }
   });
+}
+
+type OwnOnly = Pick<CredentialFileOptions, 'platform' | 'profile' | 'realpath'>;
+
+/** Windows gives every file the same permission number; there the person's own profile folder is what keeps others out. */
+function inOwnProfile(path: string, options: OwnOnly): boolean {
+  const profile = options.profile ?? homedir();
+  return inWindowsCredentialRoot(path, { profile, configDir: profile, realpath: options.realpath });
+}
+
+/** May nobody else write in this folder? The caller has checked that it is a folder of its own and no link. */
+export function folderOnlyOwnerWrites(path: string, mode: number, options: OwnOnly = {}): boolean {
+  return usesPosixModes(options.platform) ? (mode & 0o022) === 0 : inOwnProfile(path, options);
+}
+
+/** May nobody else read this file? The caller has checked that it is a regular file and no link. */
+export function fileOnlyOwnerReads(path: string, mode: number, options: OwnOnly = {}): boolean {
+  return usesPosixModes(options.platform) ? !openToOthers(mode, options.platform) : inOwnProfile(path, options);
 }
 
 // lstat identifies junctions and symlinks. Check other reparse tags on the native host too.

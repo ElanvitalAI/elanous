@@ -11,7 +11,7 @@ import { edgeMapOf, parseGraphTemplateYaml } from '../src/self-implement/graph-y
 import { inspectRecipesAgainstCatalog, loadNodeCatalog } from '../src/self-implement/graph-catalog.js';
 
 const ROOT = join(import.meta.dir, '..');
-const parsed = parseGraphTemplateYaml(readFileSync(join(ROOT, 'graphs/heal/heal-loop.yaml'), 'utf8'), 'heal-loop.yaml');
+const parsed = parseGraphTemplateYaml(readFileSync(join(ROOT, 'graphs/heal/heal-loop.yaml'), 'utf8'), 'heal-loop.yaml', join(ROOT, 'graphs/heal/heal-loop.yaml'));
 const catalog = loadNodeCatalog();
 
 describe('heal-loop standard template', () => {
@@ -163,7 +163,7 @@ describe('heal collect saved failure replay', () => {
 });
 
 describe('launch-head standard subgraph', () => {
-  const head = parseGraphTemplateYaml(readFileSync(join(ROOT, 'graphs/launch/launch-head.yaml'), 'utf8'), 'launch-head.yaml');
+  const head = parseGraphTemplateYaml(readFileSync(join(ROOT, 'graphs/launch/launch-head.yaml'), 'utf8'), 'launch-head.yaml', join(ROOT, 'graphs/launch/launch-head.yaml'));
   test('파싱 · 카탈로그 역할·종류 일치 · 결과 키 ⊆ 역할 결과 · 모든 노드가 종결에 닿는다', () => {
     expect(head.errors).toEqual([]);
     expect(inspectRecipesAgainstCatalog(head.template!, catalog)).toEqual([]);

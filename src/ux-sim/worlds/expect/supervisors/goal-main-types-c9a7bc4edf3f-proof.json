@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-C9A7BC4EDF3F-PROOF": {
+      "expect": "green",
+      "reason": "Both recovery test files execute and typecheck with Bun's complete fetch type.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

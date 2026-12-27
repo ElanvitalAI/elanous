@@ -27,6 +27,7 @@ test.each([
     ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR,
     ELANOUS_SEAT_STATE: process.env.ELANOUS_SEAT_STATE,
     ELANOUS_REPO: process.env.ELANOUS_REPO,
+    PATH: process.env.PATH,
   };
   const oldExit = process.exitCode;
   const log = spyOn(console, 'log').mockImplementation(() => {});
@@ -53,10 +54,11 @@ test.each([
         appendLedger(root, { ...entry, pr: count + 3, head, synthetic: true });
       }
     }
-    const gh = join(root, 'gh-fixture');
+    const gh = join(root, 'gh');
     const rows = prs.map(({ number, updatedAt }) => ({ number, headRefOid: head, files: [], isDraft: false, updatedAt }));
     writeFileSync(gh, `#!/bin/sh\ncat <<'JSON'\n${JSON.stringify(rows)}\nJSON\n`, { mode: 0o700 });
     _setCliBinSearchForTesting(() => [gh]);
+    process.env.PATH = `${root}:${oldEnv.PATH ?? ''}`;
     const program = new Command();
     registerLandCommands(program, () => ({
       stateRoot: root, mode: 'live', slots: 1, now: () => new Date(now),

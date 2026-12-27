@@ -1,4 +1,3 @@
-import { closingListRows } from '../kit/gate-desk/failure-compare.js';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -228,6 +227,8 @@ export interface GatePassedTestEvidence {
   reason?: string;
 }
 
+const junitFailuresByEvidence = new WeakMap<GatePassedTestEvidence, readonly Omit<GateTestFailure, 'attribution' | 'baselinePresence'>[]>();
+
 export interface BaselineProcessResult {
   status: BaselineProcessStatus;
   unknownReason?: BaselineUnknownReason;
@@ -408,12 +409,12 @@ function stripAnsi(text: string): string {
   return text.replace(/\u001B\[[0-9;]*[A-Za-z]/g, '');
 }
 
-export function extractGateTestFailures(log: string, currentFileExists?: (file: string) => boolean): Array<Omit<GateTestFailure, 'attribution' | 'baselinePresence'>> {
+export function extractGateTestFailures(log: string, currentFileExists?: (file: string) => boolean, junit?: string): Array<Omit<GateTestFailure, 'attribution' | 'baselinePresence'>> {
+  if (junit !== undefined) return extractJUnitTestFailures(junit, currentFileExists);
   const failures: Array<Omit<GateTestFailure, 'attribution' | 'baselinePresence'>> = [];
   const lines = stripAnsi(log).split('\n');
   let currentFile: string | undefined;
   let lastBoundary = -1;
-  const again = closingListRows(lines);
   const failRe = /^\s*(?:\(fail\)|[✗×])\s+(.+?)\s*$/u;
   const headerOf = (line: string): string | undefined =>
     line.trim().match(/^([\w@+~./-]+\.(?:test|spec)\.[cm]?[tj]sx?):$/)?.[1];
@@ -432,10 +433,6 @@ export function extractGateTestFailures(log: string, currentFileExists?: (file: 
     }
     const match = line.match(failRe);
     if (!match) continue;
-    if (again.has(i)) {
-      lastBoundary = i;
-      continue;
-    }
 
     const front: string[] = [];
     for (let k = lastBoundary + 1; k < i; k++) {
@@ -520,9 +517,8 @@ function extractGatePassedTests(log: string): Array<Pick<GateTestFailure, 'file'
 }
 
 function decodeXmlEntities(value: string): string {
-  return value.replace(/&(amp|lt|gt|quot|apos);/g, (_match, entity: string) => ({
-    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
-  })[entity]!);
+  return value.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos));/gi, (_match, dec: string | undefined, hex: string | undefined, entity: string | undefined) =>
+    entity ? ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" } as Record<string, string>)[entity.toLowerCase()]! : String.fromCodePoint(dec ? Number(dec) : parseInt(hex!, 16)));
 }
 
 /**
@@ -561,6 +557,48 @@ export function extractJUnitTestCases(xml: string): Array<Pick<GateTestFailure, 
     tests.push({ file, name: [file, ...describePath, testName].join(' > ') });
   }
   return tests;
+}
+
+export function extractJUnitTestFailures(xml: string, currentFileExists?: (file: string) => boolean): Array<Omit<GateTestFailure, 'attribution' | 'baselinePresence'>> {
+  if (!xml.trimEnd().endsWith('</testsuites>')) return [];
+  const failures: Array<Omit<GateTestFailure, 'attribution' | 'baselinePresence'>> = [];
+  const attribute = (attributes: string, key: string): string | undefined => {
+    const raw = attributes.match(new RegExp(`\\b${key}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((value) => value !== undefined);
+    return raw === undefined ? undefined : decodeXmlEntities(raw);
+  };
+  const suites: Array<{ file: string | undefined; name: string | undefined }> = [];
+  const tokenRe = /<testsuite\b([^>]*?)(\/?)>|<\/testsuite\s*>|<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
+  for (const match of xml.matchAll(tokenRe)) {
+    const token = match[0];
+    if (token.startsWith('</testsuite')) { suites.pop(); continue; }
+    if (token.startsWith('<testsuite')) {
+      if (match[2] === '/') continue;
+      const attributes = match[1] ?? '';
+      suites.push({ file: attribute(attributes, 'file') ?? suites.at(-1)?.file, name: attribute(attributes, 'name') });
+      continue;
+    }
+    const attributes = match[3] ?? '';
+    const body = match[4] ?? '';
+    const failMatch = body.match(/<(?:failure|error)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:failure|error)>)/);
+    if (!failMatch) continue;
+    const testName = attribute(attributes, 'name');
+    const file = (suites.at(-1)?.file ?? attribute(attributes, 'file'))?.replace(/^\.\//u, '');
+    if (!testName || !file) continue;
+    if (currentFileExists && !currentFileExists(file)) continue;
+    const nested = suites.flatMap((suite) => suite.name && suite.name !== file && suite.name !== suite.file ? [suite.name] : []);
+    const classname = attribute(attributes, 'classname');
+    const describePath = nested.length > 0 ? nested : classname && classname !== file ? [classname] : [];
+    const name = [file, ...describePath, testName].join(' > ').replace(/\s+/gu, ' ').trim();
+    const failAttrs = failMatch[1] ?? '';
+    const failType = attribute(failAttrs, 'type') ?? '';
+    const failMsg = attribute(failAttrs, 'message') ?? decodeXmlEntities(failMatch[2] ?? '');
+    const rawDiag = failMsg.trim();
+    const diagnostic = /\bTimeoutError\b/i.test(failType) && !isTimeoutDiagnostic(rawDiag)
+      ? `TimeoutError: ${rawDiag || 'test timed out'}`
+      : (rawDiag || failType || undefined);
+    failures.push(diagnostic ? { name, file, diagnostic } : { name, file });
+  }
+  return failures;
 }
 
 export function extractJUnitPassedTests(xml: string): Array<Pick<GateTestFailure, 'file' | 'name'>> {
@@ -606,6 +644,7 @@ export function classifyGateTestFailures(
   rerunObservations?: GateRerunObservations,
   baselinePassedEvidence?: GatePassedTestEvidence,
   currentFileExists?: (file: string) => boolean,
+  worktreeJUnit?: string,
 ): GateTestFailure[] {
   const missing = new Set(missingAtBase);
   const observationsFor = (name: string): readonly TimeoutRerunObservation[] => {
@@ -613,8 +652,13 @@ export function classifyGateTestFailures(
     if (rerunObservations instanceof Map) return rerunObservations.get(name) ?? [];
     return (rerunObservations as Readonly<Record<string, readonly TimeoutRerunObservation[]>>)[name] ?? [];
   };
-  const worktreeFailures = extractGateTestFailures(worktreeLog, currentFileExists);
-  const baselineFailures = baselineLog === undefined ? [] : extractGateTestFailures(baselineLog);
+  const worktreeFailures = extractGateTestFailures(worktreeLog, currentFileExists, worktreeJUnit);
+  const junitBaselineFailures = baselinePassedEvidence?.status === 'available'
+    ? junitFailuresByEvidence.get(baselinePassedEvidence)
+    : undefined;
+  const baselineFailures = junitBaselineFailures !== undefined
+    ? junitBaselineFailures
+    : (baselineLog === undefined ? [] : extractGateTestFailures(baselineLog));
   const testPath = ({ file, name }: GateTestIdentitySource): string | undefined =>
     file && name.startsWith(`${file} > `) ? name.slice(file.length + 3) : undefined;
   // A Bun failure header can point at a newly added file even when the stack still points at the original test.
@@ -1057,13 +1101,15 @@ function runBaselineBunTest(cwd: string, args: string[], timeout: number): Proce
         return { ...process, passedTestEvidence: { status: 'unavailable', reason: 'JUnit passed-test evidence unavailable: reporter outfile was not created' } };
       }
       const junitXml = readFileSync(reportPath, 'utf8');
+      const passedTestEvidence: GatePassedTestEvidence = {
+        status: 'available',
+        tests: extractJUnitPassedTests(junitXml),
+        testCases: extractJUnitTestCases(junitXml),
+      };
+      junitFailuresByEvidence.set(passedTestEvidence, extractGateTestFailures('', undefined, junitXml));
       return {
         ...process,
-        passedTestEvidence: {
-          status: 'available',
-          tests: extractJUnitPassedTests(junitXml),
-          testCases: extractJUnitTestCases(junitXml),
-        },
+        passedTestEvidence,
       };
     } catch (error) {
       return { ...process, passedTestEvidence: { status: 'unavailable', reason: `JUnit passed-test evidence unreadable: ${String(error)}` } };
@@ -1300,11 +1346,15 @@ function mergePassedTestEvidence(runs: readonly BaselineIsolatedRun[]): GatePass
   if (unavailable) return unavailable;
   const tests = evidences.flatMap((entry) => entry.tests ?? []);
   const hasTestCases = evidences.every((entry) => entry.testCases !== undefined);
-  return {
+  const merged: GatePassedTestEvidence = {
     status: 'available',
     tests,
     ...(hasTestCases ? { testCases: evidences.flatMap((entry) => entry.testCases ?? []) } : {}),
   };
+  if (evidences.every((entry) => junitFailuresByEvidence.has(entry))) {
+    junitFailuresByEvidence.set(merged, evidences.flatMap((entry) => junitFailuresByEvidence.get(entry) ?? []));
+  }
+  return merged;
 }
 
 /** Merge regular and isolated PTY baseline runs so an isolated PTY timeout marks only that file unknown. */
@@ -1786,6 +1836,7 @@ export function buildGateBaselineReport(
   rerunObservations?: GateRerunObservations,
   rerunNotRun = 0,
   currentFileExists?: (file: string) => boolean,
+  worktreeJUnit?: string,
 ): GateBaselineReport {
   let failures = classifyGateTestFailures(
     worktreeLog,
@@ -1794,6 +1845,7 @@ export function buildGateBaselineReport(
     rerunObservations,
     baseline.passedTestEvidence,
     currentFileExists,
+    worktreeJUnit,
   );
   if (baseline.status !== 'unknown' && baseline.timedOutFiles && baseline.timedOutFiles.length > 0) {
     const timedOutFiles = new Set(baseline.timedOutFiles);

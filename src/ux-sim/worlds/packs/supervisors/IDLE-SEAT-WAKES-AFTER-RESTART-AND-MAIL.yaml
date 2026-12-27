@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: IDLE-SEAT-WAKES-AFTER-RESTART-AND-MAIL, module: src/ux-sim/sim-world/supervisors/IDLE-SEAT-WAKES-AFTER-RESTART-AND-MAIL.ts }

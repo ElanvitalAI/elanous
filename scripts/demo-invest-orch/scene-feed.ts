@@ -4,8 +4,7 @@
 // sends the scene model to the run's tab (`child scene graph:<runId>`); after the run, `finish(dashboard.json)` sends
 // the end card built from the run's real output. Observation only: a refused or failed request never reaches the run
 // (a scene that arrives before the tab exists is simply sent again with the next change).
-import { readFileSync } from 'node:fs';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../../src/graph-v2/graph-document.js';
 import { fromInvestRun, investRunLive, type InvestLiveNode, type InvestNodeState, type InvestRunDashboard } from '../../src/tui/widgets/scenes/invest-run.js';
 import type { InvestResearchModel } from '../../src/tui/widgets/scenes/invest-research.js';
 import type { ElsResult } from '../../src/els/core.js';
@@ -15,7 +14,7 @@ import type { ParentRunSources } from './parent-run-sources.js';
 interface Binding { runtime?: string; model?: string }
 /** node id → the runtime and model the graph file binds it to (panel and mentor nodes). */
 export function graphBindings(graphYamlPath: string): Map<string, Binding> {
-  const doc = parseYaml(readFileSync(graphYamlPath, 'utf8')) as { nodes?: Array<{ node_id: string; input?: Binding }> };
+  const doc = readGraphFile(graphYamlPath) as { nodes?: Array<{ node_id: string; input?: Binding }> };
   return new Map((doc.nodes ?? []).map((n) => [n.node_id, { ...(n.input?.runtime ? { runtime: n.input.runtime } : {}), ...(n.input?.model ? { model: n.input.model } : {}) }]));
 }
 

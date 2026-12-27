@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-SIGN-IN-ONE-WINDOW
+    module: src/ux-sim/sim-world/desktop/DESKTOP-SIGN-IN-ONE-WINDOW.ts

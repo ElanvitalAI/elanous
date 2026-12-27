@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59429-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-59429",
+      "reason": "The merged voice proof passes and a synthetic landing tick accepts only a green same-head receipt.",
+      "productFiles": ["apps/pwa/src/components/chat/ChatInput.tsx"]
+    }
+  }
+}

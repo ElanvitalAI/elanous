@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0D9B2886DB943553E480-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The registered B-SHARD scene passes and the same scene without the fixture repair reproduces its placement assertion. Main after landing requires a separate run."
+    }
+  }
+}

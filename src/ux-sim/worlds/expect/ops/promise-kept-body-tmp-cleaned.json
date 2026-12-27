@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PROMISE-KEPT-BODY-TMP-CLEANED": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-BODY-TMP-CLEANED",
+      "reason": "The real test-folder pass preserves the original body cleanup checks and removes a plain ended-body test folder after listing."
+    }
+  }
+}

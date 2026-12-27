@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58707-PROOF": {
+      "expect": "green",
+      "reason": "The repaired landing retains both pulse behaviors and requires a non-failing review for the repaired head.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

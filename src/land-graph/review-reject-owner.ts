@@ -312,7 +312,7 @@ function againDecision(a: RepairAttempt, f: OwnerFacts, p: RepairOwnerPolicy, no
   if (a.kind === 'refused') {
     // E1: nothing ran (no host with room that can read and push the PR · a refused spawn) — wait, then run again; never a round ·
     // relaunch.max_refusals refusals of this head → handed on once (a refusal that never clears is not relaunched forever)
-    const refusals = f.request?.refusedTries ?? 1;
+    const refusals = f.request?.refusedTries ?? 1; // refusals for lack of room are not in it
     if (refusals >= p.relaunch.maxRefusals) return d('handoff', `refused ${refusals}× (${a.detail.slice(0, 160)}) · handed to ${p.handoff.to}`, { cls, attempt: a });
     const ageMin = (now.getTime() - Date.parse(a.at ?? '')) / 60_000;
     if (Number.isFinite(ageMin) && ageMin < p.relaunch.refusedAfterMin) {
@@ -389,10 +389,17 @@ export function existingRequest(stateRoot: string, p: RepairOwnerPolicy, pr: num
     return a ? [a] : [];
   });
   const marked = mine.filter(n => existsSync(join(root, n, HANDOFF_MARK)));
-  const cause = marked.length === 1 ? attempts.find(a => a.batch === marked[0]) : undefined;
-  const reopened = cause?.kind === 'refused' && cause.detail.includes('universe-mismatch');
+  // no host had room: the fleet was busy, nothing is wrong with this head, so it is asked again and never counted toward the handoff
+  const noRoom = (a: RepairAttempt) => !!a.roomRefused || a.detail.includes('waiting for room');
+  const mismatch = (a: RepairAttempt) => a.detail.includes('universe-mismatch');
+  // the card names the handoff when its mark could not be written
+  const byCard = !marked.length && card?.s === 'handed' ? attempts.find(a => a.batch === card.batch && noRoom(a)) : undefined;
+  const cause = marked.length === 1 ? attempts.find(a => a.batch === marked[0]) : byCard;
+  const reopened = cause?.kind === 'refused' && (mismatch(cause) || noRoom(cause));
+  // only what was wrong with the fleet is forgotten: no room always, a path mismatch up to the handoff it caused
+  const counted = (a: RepairAttempt) => a.kind === 'refused' && !noRoom(a) && !(reopened && mismatch(cause) && mismatch(a) && a.batch <= cause.batch);
   return { batch: mine[0]!, launched: attempts.length > 0, last: attempts.at(-1) ?? null, strandedTries: attempts.filter(a => a.kind === 'stranded').length,
-    refusedTries: attempts.filter(a => a.kind === 'refused' && (!reopened || a.batch > marked[0]!)).length, lastStranded: attempts.filter(a => a.kind === 'stranded').at(-1) ?? null,
+    refusedTries: attempts.filter(counted).length, lastStranded: attempts.filter(a => a.kind === 'stranded').at(-1) ?? null,
     handed: marked.length > 0 && !reopened, ...(reopened ? { reopened } : {}), timeoutTries: attempts.filter(a => a.kind === 'timeout').length,
     leaseLostTries: attempts.filter(a => a.kind === 'lease-lost').length, lostHosts: [...new Set(attempts.flatMap(a => a.lostHosts ?? []))] };
 }
@@ -439,15 +446,18 @@ export function repairGoalRow(r: CoreRepair, p: RepairOwnerPolicy, stranded?: Re
   const tests = focusedTests(r.info.files);
   const files = [...new Set([...r.info.files, ...tests])];
   const findings = r.reasons.slice(1).map(x => `- ${x}`).join('\n') || `- ${r.reasons[0] ?? ''}`;
-  const goal = fill(p.goal, { pr: String(r.pr), branch: r.info.headRef ?? '?', head12: r.head.slice(0, 12), title: r.info.title.replace(/\s+/gu, ' ').slice(0, 120),
-    findings, test: tests[0] ?? 'the PR\'s test file' });
+  const scene = `supervisors/GOAL-${cell}-PROOF`;
+  const goal = `${fill(p.goal, { pr: String(r.pr), branch: r.info.headRef ?? '?', head12: r.head.slice(0, 12), title: r.info.title.replace(/\s+/gu, ' ').slice(0, 120),
+    findings, test: tests[0] ?? 'the PR\'s test file' })}\n\nCreate and run the planned scene ${scene} to prove the repair. It must turn green.`;
   // C2: a retry after a stranded launch names the fix commit it left (on its host's checkout) and the gate that failed
   const s = stranded?.stranded;
   const note = s ? `\n\n${fill(p.stranded.retryNote, { host: s.host ?? '?', branch: s.branch, commit: s.commit, gate: s.gate, pr: String(r.pr) })}` : '';
   const host = s?.host && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(s.host) ? s.host : null;
   const previous = o.previous;
   const roomWaited = previous?.kind === 'refused' && (previous.roomRefused || previous.detail.includes('waiting for room'));
-  return { id: cell, goal: `${goal}${note}`, pr: r.pr, cell, files, contract: repairCellContract(cell, r.pr, 'review-core', fill(p.claim, { pr: String(r.pr) })), indivisible: true,
+  const contract = repairCellContract(cell, r.pr, 'review-core', fill(p.claim, { pr: String(r.pr) }));
+  contract.core[0]!.proof = { kind: 'sim', ref: scene, status: 'new' };
+  return { id: cell, goal: `${goal}${note}`, pr: r.pr, cell, files, contract, indivisible: true,
     ...(host && s ? {
       ...(previous?.kind === 'lease-lost' || previous?.kind === 'timeout' ? {} : { preferHost: host }),
       recovery: { host, branch: s.branch, commit: s.commit, head: r.head, roomWaited } } : {}), timeoutMin: repairWallclockMin(r, p, o.timeoutStep ?? 0),

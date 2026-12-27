@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49352-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #49352 CurrentUser DPAPI and protectedSiteVault keep secrets off command lines, redact process errors, encrypt primary and backup files, refuse non-site/unprotected/concurrent writes, and preserve unrelated file-backend behavior."
+    }
+  }
+}

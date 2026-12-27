@@ -19,6 +19,7 @@ import promoShard from '../../../../graphs/policies/booth-studio-strings/promo.y
 import tourShard from '../../../../graphs/policies/booth-studio-strings/tour.yaml';
 import uiShard from '../../../../graphs/policies/booth-studio-strings/ui.yaml';
 import proposalShard from '../../../../graphs/policies/booth-studio-strings/proposal.yaml';
+import weaveRunShard from '../../../../graphs/policies/booth-studio-strings/weave-run.yaml';
 
 import { atelierProduct, type AtelierLocale, type AtelierProduct } from './atelier-product.js';
 
@@ -120,6 +121,7 @@ export const boothStringShards: Readonly<Record<string, unknown>> = {
   tour: tourShard,
   ui: uiShard,
   proposal: proposalShard,
+  'weave-run': weaveRunShard,
 };
 export const boothStrings = parseBoothStringShards(index, boothStringShards);
 export function t(locale: BoothLocale, key: string, vars: Readonly<Record<string, string | number>> = {}, product: AtelierProduct = atelierProduct): string {

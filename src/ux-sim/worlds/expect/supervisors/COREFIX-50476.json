@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50476": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COREFIX-50476",
+      "reason": "A pending question uses risk files from its recorded pair."
+    }
+  }
+}

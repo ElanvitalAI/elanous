@@ -1,0 +1,1 @@
+{"rule":{"symbol":"EXAMPLE","side":"buy","quantity":2,"when":"at-or-below","price":100},"event":{"id":"buy-dip-1","symbol":"EXAMPLE","price":90}}

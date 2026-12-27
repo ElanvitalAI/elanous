@@ -62,13 +62,11 @@ export function patrolStuckQueue(p: QueueImmunePorts, queueFile: string, ledgerF
       const names = (r: Record<string, unknown>) => r.pr === car.pr ||
         ['cars', 'prs', 'landed', 'culprits', 'refused', 'requeued'].some(k => Array.isArray(r[k]) && r[k].includes(car.pr)) ||
         (Array.isArray(r.skipped) && r.skipped.some(s => s?.pr === car.pr));
-      const recent = ledger.some(r => names(r) && Date.parse(r.at) >= (previous ? Date.parse(previous.detectedAt) : p.now.getTime()));
+      const recent = ledger.some(r => names(r) && Date.parse(r.at) >= (previous && previous.state !== 'resolved' ? Date.parse(previous.detectedAt) : p.now.getTime()));
       if (recent) {
         if (previous && previous.state !== 'resolved') moveCase(p.stateRoot, domain, id, 'resolved', { by: p.by, why: 'Train named this car' }, p.now);
         continue;
       }
-      // A successful promotion is not repeated for the same line. If it is displaced again, leave the receipt for its owner.
-      if (previous?.state === 'resolved' && previous.meta.promoted === true) continue;
       const c = openCase(p.stateRoot, { domain, id, subject: `Queue car #${car.pr} outside intake`, owner,
         slaMin: waitMin, by: p.by, why: 'Unchanged queue line has no train observation',
         meta: { antigen: 'queue.car-stuck', pr: car.pr, line: raw[0], door: queueFile },

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLASH-TWO-VERSIONS-ONE-LINE
+    module: src/ux-sim/sim-world/supervisors/clash-two-versions.ts
+  - id: CLASH-BRANCH-EDITS-WHAT-MAIN-REMOVED
+    module: src/ux-sim/sim-world/supervisors/clash-two-versions.ts

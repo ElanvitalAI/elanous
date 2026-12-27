@@ -118,7 +118,7 @@ function stickyReviewFromRows(rows: readonly StageRow[], pr: number, policy: Rev
       continue;
     }
     const reason = typeof row.meta?.failureReason === 'string' ? row.meta.failureReason : row.reason;
-    if (row.meta?.failed !== true || typeof row.meta.refused === 'string' ||
+    if (row.meta?.overload === true || row.meta?.failed !== true || typeof row.meta.refused === 'string' ||
         REFUSAL_REASON_RE.test(reason) || matchesNonReviewerReason(reason, policy.nonReviewerReasons)) continue;
     const at = Date.parse(row.at);
     if (!Number.isFinite(at)) continue;

@@ -16,16 +16,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const port = ctx.recorder.wrapSeams({
       unread: () => [mail],
       reply: (_to: string, _from: string, _body: string, id: number) => { replies.push(id); },
-      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'TC' && id === mail.id && options?.seenRequired === true; },
+      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'TC' && id === mail.id; },
       fileGoal: (id: string, _title: string, owner: string, source: number, goalBody: string, claim: string) => { goals.push({ id, owner, source, body: goalBody, claim }); return id; },
     });
     const now = new Date('2026-12-15T19:01:00Z');
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    const goal = goals[0]; const claim = `[OP mail#403056] ${body}`;
     const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === 'tc:mail#403056');
-    if (!seen || replies.length !== 1 || replies[0] !== mail.id || goals.length !== 1 || goal?.id !== 'TC-MAIL-403056' || goal.owner !== 'TC' || goal.source !== mail.id || goal.claim !== claim || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'verified') return { ok: false, diff: 'mail not delegated exactly once' };
-    if (!goal.body.startsWith(body + '\n\n') || !['컷', '공개+30분', '새 일', '발행 결함', 'L-REPAIR', '28건', '수리선', '한 줄', 'OP', '실측', '20개 미만', '미결', '미확인'].every(s => goal.body.slice(body.length).includes(s))) return { ok: false, diff: 'release-window status-only guidance missing' };
+    if (seen || replies.length || goals.length || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'open' || row.symptom !== `mail #403056 from OP: ${body.slice(0, 160)}` || !row.why?.includes('cause not known')) return { ok: false, diff: 'expected unread mail and an open fleet row without a cell or receipt' };
+    if (!['컷', '공개+30분', '새 일', '발행 결함', 'L-REPAIR', '28건', '수리선', '한 줄', 'OP', '실측', '20개 미만', '미결', '미확인'].every(s => row.why?.includes(s))) return { ok: false, diff: 'release-window status-only guidance missing' };
     return { ok: true };
   },
 }];

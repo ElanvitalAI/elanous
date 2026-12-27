@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-9F234F5ABD5C-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Runs the existing focused type proof, rejects a synthetic non-strict configuration, and checks the tracked files, delivered proof, and synthetic probe for zero diagnostics under strict tsconfig.",
+      "greenSince": "2026-12-27",
+      "productFiles": [
+        "src/instance/spawn-elanous.ts",
+        "tsconfig.json"
+      ]
+    }
+  }
+}

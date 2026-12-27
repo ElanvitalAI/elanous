@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-ORGAN-ACTION-VERIFY": {
+      "expect": "green",
+      "reason": "FLEET-LEAD and REVIEW-LOOP block a 4th identical action after 3 consecutive verified no-effect outcomes, escalate once, and record expected improvement + next-tick verification in the daily journal.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

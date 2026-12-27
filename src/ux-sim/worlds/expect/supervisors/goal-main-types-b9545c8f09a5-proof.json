@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-B9545C8F09A5-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-B9545C8F09A5: all 5 desktop win/firstrun/git sim test SimWorldScenarioContext fixtures provide explicit readProduct (no TS2741, no any / as unknown as / @ts-ignore) — verified by the repository compiler over the five files."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BLOCKED-HANDS-SCENE-SAME-EVERY-DAY": {
+      "expect": "green",
+      "reason": "The original closed and eight-open checks hold with the machine clock at the event and ten days later.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

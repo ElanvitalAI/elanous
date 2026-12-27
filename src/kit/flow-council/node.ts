@@ -13,7 +13,7 @@ import { openTriggerRegistry, requestFire, readTriggerDecl, listTriggers } from 
 import { busPost } from '../../op-context-bus/bus.js';
 import { addHold, readHolds, holdsCovering } from '../../hold-ledger/hold-ledger.js';
 import { landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
-import { conflictFilesOf } from '../../land-graph/conflict-route.js';
+import { conflictFilesOf, readConflictScanSummary } from '../../land-graph/conflict-route.js';
 import type { LedgerRow } from '../../land-graph/land-graph.js';
 import { adaptPlan, parseSmartMergeGraphPolicy, type LedgerRow as Merge } from '../../land-graph/smart-merge/plan.js';
 import { noteRepairWake, readRepairWake } from '../smart-merge/repair-lane.js';
@@ -81,7 +81,8 @@ function reservations(stateRoot: string, nowMs: number, outside: Outside = {}) {
   const walk = prepareOverlapWalk({ ...outside, stateRoot, nowMs, fetch:false, onBudget:'skip' },outside.left ?? (() => end - Date.now()));
   return walk.finish(walk.cars.map(car => car.measure()));
 }
-export function gather(root: string, now: number, live = reservations(root, now), recipe?: Awaited<ReturnType<typeof tune>>) {
+export function gather(root: string, now: number, live = reservations(root, now), recipe?: Awaited<ReturnType<typeof tune>>, scanFailed = false) {
+  const conflictScan = scanFailed ? null : readConflictScanSummary(root);
   const { blocked, dirty, merges, rate, hits } = signals(root, now);
   const { map, version, unmeasured, unread } = live;
   const cannotTell = unread && unread.heads > unread.of * Number(p.unread_share_max) ? `${unread.heads} of ${unread.of} PRs were not read` : '';
@@ -146,7 +147,7 @@ export function gather(root: string, now: number, live = reservations(root, now)
   const agenda = { cannotTell, fleetSpot: jointKpi(root, now), recipe, ...reviewNumbers(root, now), numbers: watchNumbers(root,now), prior, options, participants:p.participants,
     blocked:refusals.slice(0,top).map(({pr,cls,why}) => ({pr,cls,why})), overlap, waiting, failures, queue, pending, hits,
     capabilityDemand: readCapabilityDemand(root, now), pipeline, stages:capacity?.stages, reviewers:capacity?.reviewers, slots:capacity?.aux, demand,
-    rate, lowLlmSuccess:latch.lowLlmSuccess, probes:latch.probes, unmeasured:[...unmeasured,...reviews.ok ? [] : ['reviews']] };
+    conflictScan, rate, lowLlmSuccess:latch.lowLlmSuccess, probes:latch.probes, unmeasured:[...unmeasured,...reviews.ok ? [] : ['reviews'], ...conflictScan ? [] : ['conflict scan']] };
   // The runner exposes only scalar outputs to decision nodes.
   return { outcome:'ok', overdue, available:Object.keys(options).length + hits.length, ...agenda, ask:'Diagnose missed flow decisions', context:JSON.stringify(prior), agenda:JSON.stringify(agenda) };
 }
@@ -172,12 +173,19 @@ function execute(root: string, d: Decision) {
   } else throw Error('No eligible target');
 }
 
-type Context = { runId?: string; nodeInput:{operation:string}; input?:{vars?:{stateRoot?:string}}; outputs:{gather?:ReturnType<typeof gather>; chair?:{choice:string;rationale?:string}} };
-export function runFlowNode(ctx: Context, now = Date.now(), live?: ReturnType<typeof reservations>, add?: Parameters<typeof tune>[3], io?: Parameters<typeof tune>[4], outside?: Outside) {
+type Context = { runId?: string; nodeInput:{operation:string}; input?:{vars?:{stateRoot?:string}}; outputs:{conflicts?:{outcome?:string} | null; gather?:ReturnType<typeof gather>; chair?:{choice:string;rationale?:string}} };
+export function runFlowNode(ctx: Context, now = Date.now(), live?: ReturnType<typeof reservations>, add?: Parameters<typeof tune>[3], io?: Parameters<typeof tune>[4], outside?: Outside, conflictIo?: import('../../land-graph/conflict-route.js').ConflictScanIo) {
   const root = ctx.input?.vars?.stateRoot ?? elanousStateRoot(), dir = home(root);
   mkdirSync(dir,{recursive:true});
   const op = ctx.nodeInput.operation;
-  if (op === 'gather') return tune(root,now,period,add,io).then(recipe => gather(root,now,live ?? reservations(root,now,outside),recipe));
+  if (op === 'conflicts') return import('../../land-graph/conflict-route.js').then(async ({ scanConflictedPrs }) => {
+    const ports = conflictIo ?? (await import('../../cli/land-graph-cli.js')).conflictScanIo(root);
+    return scanConflictedPrs(root, now, ports);
+  });
+  if (op === 'gather') {
+    const scanFailed = Object.hasOwn(ctx.outputs, 'conflicts') && !['ok', 'partial'].includes(ctx.outputs.conflicts?.outcome ?? '');
+    return tune(root,now,period,add,io).then(recipe => gather(root,now,live ?? reservations(root,now,outside),recipe,scanFailed));
+  }
   const release = acquireLockSync(join(dir,'.lock'),{breakDeadHolder:true});
   try {
     if (op === 'watch') {

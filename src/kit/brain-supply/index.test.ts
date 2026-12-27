@@ -126,7 +126,27 @@ describe('brain supply receipt', () => {
     expect([resolveBrain('claude:claude-acp')?.model, resolveBrain('claude:claude-opus-5-5')?.model]).toEqual(['claude:opus', 'claude:claude-opus-5-5']);
   });
 
-  test('FLEET-BRAIN-ROUTE-REF-RESOLVE: an unknown id, another provider\'s route and a bare pool key stay refused', () => {
-    for (const name of ['agy:no-such-route', 'agy:terra', 'agy:claude-acp', 'agy:or-hydrogen', 'agy:Gemini Models', 'agy:']) expect([name, resolveBrain(name)]).toEqual([name, null]);
+  test('ad-hoc ACP model reaches the actual receipt entry with the live resolver', async () => {
+    const name = 'agy:future-vendor-model';
+    const p = port({ [name]: { ok: true, toolCalls: 1 } });
+    const r = await issueBrainReceipt(req({ brain: name }), contract(), { ...p.port, resolve: resolveBrain, payerCurve: () => 1 });
+    expect(r.ok).toBe(true);
+    expect(p.pinged).toEqual([name]);
+    if (r.ok) expect(r.receipt.brain).toEqual({ name, model: name, billing: 'subscription' });
+  });
+
+  test('FLEET-BRAIN-ROUTE-REF-RESOLVE: another provider\'s route and a bare pool key stay refused', () => {
+    for (const name of ['agy:terra', 'agy:claude-acp', 'agy:or-hydrogen', 'agy:Gemini Models', 'agy:']) expect([name, resolveBrain(name)]).toEqual([name, null]);
+  });
+
+  test('poolFactor: omitted poolFactor leaves pooled brains open; explicit poolFactor <= 0 blocks them at cap', async () => {
+    const pooled: BrainEntry = { name: 'r-pooled', model: 'agy:opus-x', billing: 'subscription', poolKey: 'agy:Claude and GPT models' };
+    const p = port({ 'agy:opus-x': { ok: true, toolCalls: 1 } });
+    const basePort = { ...p.port, resolve: (name: string) => name === 'r-pooled' ? pooled : p.port.resolve(name) };
+    const open = await issueBrainReceipt(req({ brain: 'r-pooled' }), contract(), basePort);
+    expect(open.ok).toBe(true);
+    const capped = await issueBrainReceipt(req({ brain: 'r-pooled' }), contract(), { ...basePort, poolFactor: () => 0 });
+    expect(capped.ok).toBe(false);
+    expect(capped.ok ? [] : capped.attempts.map(a => a.reason)).toEqual(['pool at cap']);
   });
 });

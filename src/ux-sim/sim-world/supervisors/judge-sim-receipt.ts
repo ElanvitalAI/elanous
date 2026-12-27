@@ -4,6 +4,8 @@
 // must, met), gh pr view, the receipt reader, the checklist write and the sim world summaries — written in the existing
 // SimWorldSummary shape (<root>/sim-world/<runId>/summary.json · runId «<pr>-<head12>-…»). Five seeds per scene, both engines.
 // Expectations are independent literals (rule 11).
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { classifyBoardRequirements, decomposeDoneCriterion } from '../../../kit/requirement-judge/index.js';
 import type { SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.js';
 import type { CellIn } from '../../../judge-butler/done-when.js';
@@ -23,6 +25,10 @@ export const side = (summaries: readonly SimSummaryIn[]): CriterionSide => ({
   decomposeCriterion: (id, c) => decomposeDoneCriterion(id, c, { callLLM: metLlm }),
   judgeCriterion: input => classifyBoardRequirements(input, { callLLM: metLlm }),
   fus: new Map() as FuLedger, simSummaries: () => summaries,
+  simSourceAt: (at, path, pr) => at === head(pr) && [
+    'src/ux-sim/sim-world/supervisors/judge-criterion.ts',
+    'src/ux-sim/sim-world/supervisors/judge-binding.ts',
+  ].includes(path) ? readFileSync(resolve(import.meta.dir, '../../../..', path), 'utf8') : null,
 });
 type Rec = { scenario: string; engine: SimWorldEngine; seed: number; verdict?: 'pass' | 'regression' };
 /** One recorded run per seed (`eln --test sim world run supervisors --seed N --engine both --only <scene> --run-id <pr>-<head12>-sN`). */
@@ -36,6 +42,7 @@ export const runs = (pr: number, headSha: string, recs: readonly Rec[]): SimSumm
 export const full = (scenario: string, from = 1, n = 5): Rec[] => Array.from({ length: n }, (_, i) => from + i).flatMap(seed => (['legacy', 'graph'] as const).map(engine => ({ scenario, engine, seed })));
 export const declared = (pr: number, cell: string, body = ''): SimPr => ({ pr, title: `fix(x): ${cell.toLowerCase()}`, body: `칸: ${cell} (0.3.39 P0 · owner TC)${body}`, headRef: `fix/${cell.toLowerCase()}` });
 export const withCriterion = (c: CellIn, criterion: string): CellIn => ({ ...c, doneCriterion: criterion });
+const sourcePorts = { ports: { simSourceAt: (_head: string, path: string) => { try { return readFileSync(resolve(import.meta.dir, '../../../..', path), 'utf8'); } catch { return null; } } } };
 
 async function scene(ctx: SimWorldScenarioContext, tag: string, body: (seed: number, engine: SimWorldEngine) => Promise<SimWorldScenarioOutcome | null>): Promise<SimWorldScenarioOutcome> {
   for (const seed of seeds(ctx.seed)) { const out = await body(seed, ctx.engine); if (out) return out; }
@@ -54,7 +61,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           withCriterion(yellow(a, `#${pr}`), 'JB-CRIT-EMPTY 장면이 5 seeds · 두 엔진에서 초록'),
           withCriterion(yellow(b, `#${pr + 1}`), 'PR 본문 장면 표의 장면이 초록 · focused 0 fail'),
         ], [declared(pr, a), declared(pr + 1, b, '\n\n| 장면 | 기대 |\n|---|---|\n| JB-DECLARED | 선언 PR 만 초록 |')], [], undefined,
-          side([...runs(pr, head(pr), full('JB-CRIT-EMPTY')), ...runs(pr + 1, head(pr + 1), full('JB-DECLARED'))]));
+          side([...runs(pr, head(pr), full('JB-CRIT-EMPTY')), ...runs(pr + 1, head(pr + 1), full('JB-DECLARED'))]), sourcePorts);
         if (!same(out.signed, [a, b].sort())) return fail('sim-not-signed', `seed ${seed} ${engine}: signed ${JSON.stringify(out.signed)} refused ${JSON.stringify(out.refused)} (want ${JSON.stringify([a, b].sort())})`);
         if (!out.evidence[a]!.includes('sim JB-CRIT-EMPTY 시드 5·graph+legacy·regression 0')) return fail('sign-line', `seed ${seed} ${engine}: ${out.evidence[a]}`);
         if (!out.evidence[b]!.includes('sim JB-DECLARED 시드 5·graph+legacy·regression 0')) return fail('sign-line-body', `seed ${seed} ${engine}: ${out.evidence[b]}`);
@@ -76,7 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             ...runs(pr + 1, head(pr + 901), full('JB-CRIT-EMPTY')),                             // another head of the PR
             ...runs(pr + 2, head(pr + 2), full('JB-CRIT-EMPTY', 1, 4)),                         // seeds 1–4
             ...runs(pr + 3, head(pr + 3), full('JB-CRIT-EMPTY').filter(r => r.engine === 'legacy')), // legacy only
-          ]));
+          ]), sourcePorts);
         if (out.signed.length) return fail('mismatch-signed', `seed ${seed} ${engine}: signed ${JSON.stringify(out.signed)} (want [])`);
         const none = '시뮬 영수 미충족 — 장면 JB-CRIT-EMPTY 영수 없음(같은 PR head 의 sim world summary)';
         const want = { [m]: none, [h]: none, [s4]: '시뮬 영수 미충족 — 장면 JB-CRIT-EMPTY 시드 4/5', [e1]: '시뮬 영수 미충족 — 장면 JB-CRIT-EMPTY 엔진 graph 없음' };
@@ -94,7 +101,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const { stem, pr } = row(seed); const cell = `${stem}-SIMREG`;
         const recs = full('JB-CRIT-EMPTY').map(r => (r.seed === 3 && r.engine === 'graph' ? { ...r, verdict: 'regression' as const } : r));
         const out = await wake(ctx, `sim-regression-${engine}-s${seed}`, engine, [withCriterion(yellow(cell, `#${pr}`), 'JB-CRIT-EMPTY 장면이 5 seeds · 두 엔진에서 초록')],
-          [declared(pr, cell)], [], undefined, side(runs(pr, head(pr), recs)));
+          [declared(pr, cell)], [], undefined, side(runs(pr, head(pr), recs)), sourcePorts);
         if (out.signed.length) return fail('regression-signed', `seed ${seed} ${engine}: signed ${JSON.stringify(out.signed)} (want [])`);
         const want = '시뮬 영수 미충족 — 장면 JB-CRIT-EMPTY regression 1 (regression@graph·s3)';
         if (out.refused[cell] !== want) return fail('refusal-line', `seed ${seed} ${engine}: ${out.refused[cell] ?? 'no refusal'} (want ${want})`);

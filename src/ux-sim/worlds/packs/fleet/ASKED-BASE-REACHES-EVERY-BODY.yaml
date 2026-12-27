@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ASKED-BASE-REACHES-EVERY-BODY
+    module: src/ux-sim/sim-world/fleet/ASKED-BASE-REACHES-EVERY-BODY.ts

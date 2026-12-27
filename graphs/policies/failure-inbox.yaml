@@ -27,6 +27,18 @@ failure_close_p50_min: 60
 failure_open_over_4h: 0
 # A failure seen this many times gets one STRUCTURAL P0 cell (promoteRepeatFailures).
 repeat_structural_min: 3
+# A fleet case becomes mass when any one hourly threshold is reached.
+fleet_mass_count: 8
+fleet_mass_share_min_count: 5
+fleet_mass_share_percent: 20
+fleet_mass_lost_minutes: 600
+# Fleet failures become one mass case as soon as any independent signal crosses its line.
+mass_count: 200
+mass_share: 0.5
+mass_hours_lost: 24
+suspect_landing_window_hours: 24
+suspect_lookup_timeout_ms: 2000
+suspect_timeout_ms: 5000
 failure_duplicate_merge_rate: 1
 doors:
   queue-drop: { match: 'direct land.*refus|recheck.*(spin|loop)', verdict: BOTH, ladder: surgery }

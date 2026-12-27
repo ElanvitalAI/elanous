@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-B46B0A591348-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real compiler reports no errors for the display coordinator using repository compiler settings."
+    }
+  }
+}

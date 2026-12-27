@@ -231,6 +231,20 @@ export function applySandbox(
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const fs = require('node:fs') as typeof import('node:fs');
       const existing = (dirs?: readonly string[]) => (dirs ?? []).filter(d => d && fs.existsSync(d));
+      // A bind mount needs a target. Create the empty worktree config before
+      // protecting it; otherwise a writable Git directory permits creating it
+      // later and overriding core.hooksPath. Never truncate an existing file.
+      for (const path of req.denyWriteDirs ?? []) {
+        if (path.endsWith('/config.worktree') && !fs.existsSync(path)) {
+          const parent = path.slice(0, -'/config.worktree'.length);
+          if (fs.existsSync(parent) && fs.statSync(parent).isDirectory()) {
+            try { fs.closeSync(fs.openSync(path, 'wx', 0o600)); }
+            catch (err) {
+              if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+            }
+          }
+        }
+      }
       const argv = buildLinuxBwrapArgs({
         bwrapBinary: bwrap,
         cwd,

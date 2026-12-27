@@ -54,23 +54,29 @@ function hasValidDecisionsSince(args: readonly string[]): boolean {
   return true;
 }
 
+function lightCliRootIndex(args: readonly string[]): number | undefined {
+  let index = 0;
+  while (index < args.length && args[index]!.startsWith('-')) {
+    const flag = args[index++]!;
+    if ([...VALUE_FLAGS].some(value => flag.startsWith(`${value}=`))) continue;
+    if (VALUE_FLAGS.has(flag)) { if (index >= args.length || args[index]!.startsWith('-')) return undefined; index++; continue; }
+    // Only flags removed by the pre-import isolation helpers can precede a light route.
+    if (flag !== '--test' && !flag.startsWith('--test=')) return undefined;
+  }
+  return index;
+}
+
+/** The root selected by the light parser, including isolation flags. */
+export function lightCliRoot(args: readonly string[]): string | undefined {
+  const index = lightCliRootIndex(args);
+  return index === undefined ? undefined : args[index];
+}
+
 /** Select lightweight operational paths whose CLI modules can stand alone. */
 export function selectLightCliRoute(args: readonly string[]): LightCliRoute | undefined {
   const command: string[] = [];
-  let index = 0;
-  while (index < args.length && args[index]!.startsWith('-')) {
-    const flag = args[index]!;
-    index += 1;
-    if ([...VALUE_FLAGS].some(value => flag.startsWith(`${value}=`))) continue;
-    if (VALUE_FLAGS.has(flag)) {
-      if (index >= args.length || args[index]!.startsWith('-')) return undefined;
-      index += 1;
-      continue;
-    }
-    // Only flags removed by the pre-import isolation helpers can safely
-    // precede a light route. Other root flags keep their original parser.
-    if (flag !== '--test' && !flag.startsWith('--test=')) return undefined;
-  }
+  const index = lightCliRootIndex(args);
+  if (index === undefined) return undefined;
   for (const token of args.slice(index)) {
     if (token.startsWith('-')) break;
     command.push(token);

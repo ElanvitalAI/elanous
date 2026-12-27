@@ -1,3 +1,4 @@
+import { PUBLIC_COPY_STEPS, publicHold, type PublicHold } from './public-hold.js';
 import { healReleaseBudgetStop, releaseChildActor } from './release-graph-budget-heal.js';
 import { recordLandingWindow } from './landing-window.js';
 import { activateRoster, readRoster, rosterOffBoard } from '../kit/work-pull/index.js';
@@ -39,6 +40,7 @@ import { evaluatePredicate, type ConditionProbes, type Predicate } from '../loop
 import { isAutoSurgeryDue, loadReleaseCadencePolicy, type ReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import type { CutFenceVerdict } from '../kit/decision-fence/index.js';
 import { DESKTOP_GATE_FILE, VERIFY_RECEIPT_FILE, desktopPublishGate, desktopVerifyGate, isHandMark, readVerifyReceipt, writeDesktopGate, type DesktopVerifyGatePolicy } from '../kit/release-desktop-gate/index.js';
+import { graphSixLineReceipts, readSixLinesTable, renderSixLinesTable, sixLinesDirFor, writeSixLineReceipt } from './rehearsal-six-lines.js';
 
 const defaultRepoRoot = () => join(homedir(), 'elanous-hq', 'repo.git');
 
@@ -65,6 +67,8 @@ export interface StepDef {
   label: string;
   /** Direct prerequisites. A step may start only after every ancestor is satisfied. */
   needs: string[];
+  /** PUBLIC-COPY-CAN-WAIT: this step sends nothing while its version is kept out of the public repository. */
+  held?: Pick<PublicHold, 'by' | 'reason'>;
   /** Earliest start = anchor + offsetMin (a clock gate, not a dependency). */
   clock?: { anchor: Anchor; offsetMin: number };
   /** Phase clock: minutes after the step became runnable by which it should be done (late → advisory card). */
@@ -114,6 +118,8 @@ export interface StepState {
   actualAt?: string;
   actualEvidence?: string;
   warnings?: string[];
+  /** PUBLIC-COPY-CAN-WAIT: this step let the ones behind it go on and sent nothing. It was not published. */
+  held?: Pick<PublicHold, 'by' | 'reason'>;
   /** The child claimed success without evidence for the current cut. */
   invalidDesktopReceipt?: boolean;
   lateCarded?: boolean;
@@ -179,7 +185,57 @@ function readTail(path: string, bytes: number): string {
   try { const b = readFileSync(path); return b.subarray(Math.max(0, b.length - bytes)).toString('utf8'); } catch { return ''; }
 }
 
+const REHEARSAL_ERROR_LINE_RE = /\b(error|err|fail|failed|failure|fatal|exception|panic|refused|denied|invalid|untrusted|expired|missing|cannot|could not|unable to|timeout|timed out)\b|^ERR!|CSSMERR_/iu;
+
+/** Extract the most relevant single error line from a failed rehearsal step's log tail. */
+export function rehearsalStepErrorLine(logTail: string): string | undefined {
+  const lines = logTail.split(/\r?\n/u).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) return undefined;
+  let picked: string | undefined;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (REHEARSAL_ERROR_LINE_RE.test(lines[i]!)) { picked = lines[i]!; break; }
+  }
+  picked ??= lines.at(-1)!;
+  return picked.length > 300 ? `${picked.slice(0, 297)}...` : picked;
+}
+
+/** Whether a rehearsal run still has undelivered owner failure notices awaiting retry. */
+export function hasPendingRehearsalNotices(stateRoot: string, version: string): boolean {
+  return readPendingRehearsalNotices(stateRoot, version).length > 0;
+}
+
+type PendingRehearsalNotice = { step: string; body: string };
+
+function pendingRehearsalNoticesPath(stateRoot: string, version: string): string {
+  return join(runDir(stateRoot, version), 'pending-rehearsal-notices.json');
+}
+
+function readPendingRehearsalNotices(stateRoot: string, version: string): PendingRehearsalNotice[] {
+  try {
+    const raw = JSON.parse(readFileSync(pendingRehearsalNoticesPath(stateRoot, version), 'utf8'));
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item): item is PendingRehearsalNotice =>
+      Boolean(item && typeof item === 'object' && typeof item.step === 'string' && typeof item.body === 'string'));
+  } catch {
+    return [];
+  }
+}
+
+function writePendingRehearsalNotices(stateRoot: string, version: string, notices: PendingRehearsalNotice[]): void {
+  const path = pendingRehearsalNoticesPath(stateRoot, version);
+  if (notices.length === 0) {
+    rmSync(path, { force: true });
+    return;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(notices, null, 1)}\n`);
+  renameSync(tmp, path);
+}
+
 export interface RunState {
+  /** A healed pre-build hard stop requires the Mac signing build before publication. */
+  healedSigningGate?: boolean;
   /** Only this already-published run can finish under the approval it handed off. */
   publishedSuccessor?: string;
   /** A live fallback card has been posted for this run. */
@@ -203,6 +259,8 @@ export interface RunState {
   done?: boolean;
   /** `rehearsal` = the dry-run subset of the same DAG (stored under <v>-rehearsal); absent = the release itself. */
   kind?: 'rehearsal';
+  /** A receipt-holding step currently being remeasured; its old receipt remains authoritative until completion. */
+  remeasureStep?: string;
   /**
    * `normal` = the guarded run: a failed advisory check or soft step STOPS (the old hand-run refusals). `quick-surgery`
    * (default) = the official publish path: non-critical refusals are warnings, parallel, mark/skip with a reason.
@@ -273,13 +331,14 @@ export const RELEASE_TAIL_DEFAULTS = { pagesHost: DEFAULT_RELEASE_PAGES_HOST } a
 const { windows_first_stable } = parseYaml(readFileSync(new URL('../../graphs/policies/desktop-update-feed.yaml', import.meta.url), 'utf8'));
 const desktopPlan = parseYaml(readFileSync(new URL('../../graphs/policies/release-desktop-steps.yaml', import.meta.url), 'utf8')) as {
   command: string;
-  steps: DesktopStep[]; steps_before: DesktopStep[]; early_from: string;
+  steps: DesktopStep[]; steps_before: DesktopStep[]; early_from: string; fast_from: string;
   verify_gate: DesktopVerifyGatePolicy;
 };
 interface DesktopStep { id: string; needs: string[]; minutes: number; public?: true }
 /** DESKTOP-SIGNED-BEFORE-PUBLISH: this version builds and signs before `publish`, and the Mac feed is a step of its own. A failure there
  *  holds its platform, never the release. */
 export const desktopBuiltBeforePublish = (version: string): boolean => gte(version, desktopPlan.early_from);
+export const desktopRequiresCliVersion = (version: string): boolean => gte(version, desktopPlan.fast_from);
 const desktopEarly = desktopBuiltBeforePublish;
 const desktopSteps = (version: string): readonly DesktopStep[] => desktopEarly(version) ? desktopPlan.steps : desktopPlan.steps_before;
 
@@ -296,7 +355,7 @@ export function lintDesktopSteps(steps: StepDef[], version?: string) {
     }
     return;
   }
-  let previous = 'verify';
+  let previous = version && desktopRequiresCliVersion(version) ? 'cli-version' : 'verify';
   for (const id of ['desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish']) {
     const matches = steps.filter(step => step.id === id);
     const step = matches[0];
@@ -344,7 +403,9 @@ export function desktopReleaseWarning(state: RunState): string | undefined {
   const mac = unconfirmed([MAC_STEP, MAC_FEED]), windows = unconfirmed(WINDOWS_STEPS);
   const lines = [
     ...(mac ? [`⚠ Mac installer and feed publication unconfirmed · ${mac} · ${state.version}`] : []),
-    ...(windows ? [`⚠ Windows signed installer and feed publication unconfirmed · ${windows} · ${state.version}`] : []),
+    ...(windows ? [windows === WINDOWS_STEPS[0]
+      ? `⚠ Windows signature unconfirmed; installer not published · ${windows} · ${state.version}`
+      : `⚠ Windows signed installer and feed publication unconfirmed · ${windows} · ${state.version}`] : []),
   ];
   return lines.length ? lines.join('\n') : undefined;
 }
@@ -365,8 +426,8 @@ function desktopLaneBusy(state: RunState, id: string): boolean {
 
 /** The rail ledger (graphs/policies/stage-ledger/rail.yaml) refuses an actorless install — the release graph rails as REL. */
 export const RELEASE_RAIL_ACTOR = 'REL';
-/** Where the golden commands run: the repo checkout (worktree parent) and the instance root (`--config-dir`). */
-export interface PlanPaths { repo?: string; instanceRoot?: string }
+/** Where the golden commands run: the repo checkout (worktree parent), optional cut worktree override, and instance root (`--config-dir`). */
+export interface PlanPaths { repo?: string; instanceRoot?: string; worktree?: string }
 
 /**
  * Many processes fetch the HQ repository, and git refuses the ref update when another one moved origin/main in between
@@ -380,9 +441,9 @@ export const FETCH_MAIN = '(n=0; until git fetch -q origin main; do n=$((n+1)); 
  * same true deps, same policy. STOP = cut/prepare (build) · publish · npm exit ≠ 0, a security-4 marker, an explicit NO-GO.
  * Every other non-zero exit is a warning + card and the run continues.
  */
-export function releaseSteps(version: string, clock: ReleaseClock, files: { notesFile: string; prepDir: string }, opts: PlanOptions = {}): StepDef[] {
+export function releaseSteps(version: string, clock: ReleaseClock, files: { notesFile: string; prepDir: string }, opts: PlanOptions & PlanPaths = {}): StepDef[] {
   const cadence = opts.cadence ?? loadReleaseCadencePolicy();
-  const paths = opts as PlanOptions & PlanPaths & { worktree?: string };
+  const paths = opts;
   const v = version;
   const seat = opts.seatState ?? join(homedir(), 'elanous-hq', 'seat-state');
   const uid = opts.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
@@ -423,8 +484,10 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   const DW = q(join(home, 'docs-main'));
   const DR = q(join(home, 'docs-result.json'));
   const opSeat = q(join(dirname(seat), 'seats', 'OP'));
+  const held = publicHold(home);
   const s = (d: Omit<StepDef, 'quick' | 'checks' | 'hard' | 'host' | 'maxWaitMin'> & Partial<Pick<StepDef, 'quick' | 'checks' | 'hard' | 'host' | 'maxWaitMin'>>): StepDef =>
-    ({ quick: true, checks: [], hard: false, host: 'none', maxWaitMin: 120, ...d });
+    ({ quick: true, checks: [], hard: false, host: 'none', maxWaitMin: 120, ...d,
+      ...(held && PUBLIC_COPY_STEPS.has(d.id) ? { label: `${d.id}: public repository and npm held`, held: { by: held.by, reason: held.reason }, cmd: `echo ${q(`${d.id}: nothing sent · the public copy of ${v} is held by ${held.by}: ${held.reason}`)}` } : {}) });
   const at = (anchor: Anchor, offsetMin = 0) => ({ anchor, offsetMin });
   return [
     // repo.git is a bare clone (no bin/): the tree CLI is checked in the cut worktree, the same tree prepare runs.
@@ -447,7 +510,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
       cmd: `cd ${W} && git push -q origin HEAD:refs/heads/release/${v}` }),
     s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: pregateHost ?? 'none', expectMin: 20,
       ...(preferredPregateHost && preferredPregateHost !== pregateHost && !noPregateHost ? { pregateFallbackFrom: preferredPregateHost } : {}),
-      cmd: noPregateHost ? `echo 'release graph pregate: hosts.pregate has no available hosts (world ledger) — advisory pregate not run' >&2; exit 1` : `python3 ${W}/seat-state/RES/tools/pregate.py --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
+      cmd: noPregateHost ? `echo 'release graph pregate: hosts.pregate has no available hosts (world ledger) — advisory pregate not run' >&2; exit 1` : `cd ${W} && python3 ${W}/seat-state/RES/tools/pregate.py --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
     s({ id: 'prebuild', phase: 'L-2', label: 'gate image prebuild (host pre-warm, advisory side branch)', needs: ['cut'], host: 'msb1', maxWaitMin: 180, expectMin: 10,
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts gate-image-prebuild --version ${v} --cut $(cat ${SHA}) --json` }),
     // RELEASE-HEAVY-STEPS-REMOTE (0.4.10 · 12-10): the whole prepare runs on the first world-ledger gate host whose mirror holds
@@ -461,7 +524,8 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
       checks: [{ id: 'op-go', onMiss: 'strict', predicate: { kind: 'poll-go', ledger: pollLedger, poll: `${v}:L-3`, voters: ['OP'], sha: { path: join(home, 'cut.json'), field: 'sha' } },
         waive: 'approval none / human proof unverified → card; the per-version live config is the OP delegation (0.3.35 06:02)' }] }),
     s({ id: 'notes-public', phase: 'L-4', label: 'public notes (no PR refs)', needs: ['notes'], expectMin: 0.5,
-      cmd: `sed -E 's/ \\(#[0-9]+\\)//g' ${N} > ${NP}` }),
+      // 0.4.27 went public under the draft's own title «# Next»: the first line is always the version, whatever the note began with.
+      cmd: `awk 'NR == 1 { print "# Elanous ${version}"; if ($0 ~ /^# /) next; print "" } { gsub(/ \\(#[0-9]+\\)/, ""); print }' ${N} > ${NP}` }),
     s({ id: 'publish', phase: 'L-5', label: 'publish: public repo push + GH release + 5 assets', needs: ['prepare', 'go', 'notes-public'], clock: at('publish'), host: 'publish', hard: true, expectMin: 0.5,
       cmd: `${tree} release publish --dir ${D} --notes-file ${NP} --yes` }),
     // CURRENT-RELEASE-ONE-SOURCE (11-28): the board flips the moment publish is really done — its own step, in-process,
@@ -476,8 +540,11 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     // post-publish verify distinguishes not-yet-landed public notes from a failed docs deployment.
     s({ id: 'verify', phase: 'L-7', label: 'verify (install · self-update · uninstall · notes page) — RC≠0 is a known-issue', needs: ['publish', 'docs'], expectMin: 1,
       cmd: `${tree} release verify --version ${v} --public-repo ${pub} --docs-result ${DR}` }),
-    ...(gte(v, windows_first_stable) ? desktopSteps(v) : []).map(({ id, needs, minutes }) => s({
-      id, phase: 'L-7', label: id, needs, hard: true, expectMin: minutes,
+    ...(desktopRequiresCliVersion(v) ? [s({ id: 'cli-version', phase: 'L-7', label: 'verify published CLI version for desktop', needs: ['publish'], expectMin: 1,
+      cmd: `cd ${W} && bun scripts/release-loop/desktop-cli-version.ts ${q(v)} ${q(pub)}` })] : []),
+    ...(gte(v, windows_first_stable) ? desktopSteps(v) : []).map(({ id, needs, minutes, public: isPublic }) => s({
+      id, phase: 'L-7', label: id, needs: desktopRequiresCliVersion(v) && (isPublic || (!desktopEarly(v) && id === MAC_STEP))
+        ? (desktopEarly(v) ? [...needs, 'cli-version'] : ['cli-version']) : needs, hard: true, expectMin: minutes,
       cmd: `cd ${W} && ${desktopPlan.command} ${q(id)} ${q(v)} ${D} ${SHA}`,
     })),
     // RELEASE-DOCS-ZERO-CHANGE (0.4.10): nothing in this table ever put the public notes on main, so `docs` deployed origin/main with
@@ -514,7 +581,12 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
 
 export function stepsFor(state: Pick<RunState, 'version' | 'clock' | 'notesFile' | 'prepDir' | 'quick'>, opts?: PlanOptions): StepDef[] {
   if ((state as Partial<RunState>).kind === 'rehearsal') return rehearsalSteps(state.version, state.clock, { notesFile: state.notesFile, prepDir: state.prepDir }, opts);
-  const all = releaseSteps(state.version, state.clock, { notesFile: state.notesFile, prepDir: state.prepDir }, opts);
+  let all = releaseSteps(state.version, state.clock, { notesFile: state.notesFile, prepDir: state.prepDir }, opts);
+  // A healed run cannot publish while the Mac signing/notarization build is
+  // open or held. Ordinary releases retain their platform-independent policy.
+  if ((state as Partial<RunState>).healedSigningGate && desktopEarly(state.version)) {
+    all = all.map(s => s.id === 'publish' ? { ...s, needs: [...s.needs, MAC_STEP] } : s);
+  }
   const steps = state.quick ? all.filter(s => s.quick) : all;
   if (gte(state.version, windows_first_stable)) lintDesktopSteps(steps, state.version);
   return steps;
@@ -531,8 +603,8 @@ export const MAC_SIGN_CHECK_STEP = 'mac-sign-check';
  * `rehearsal/<v>-<sha12>` ref for pregate (never release/<v>). The rehearsal itself walks to the end. A product step that
  * fails is named on the receipt and holds the real cut; a fault of the rehearsal mechanism is a warning and does not hold.
  */
-export function rehearsalSteps(version: string, clock: ReleaseClock, files: { notesFile: string; prepDir: string }, opts: PlanOptions = {}): StepDef[] {
-  const paths = opts as PlanOptions & PlanPaths;
+export function rehearsalSteps(version: string, clock: ReleaseClock, files: { notesFile: string; prepDir: string }, opts: PlanOptions & PlanPaths = {}): StepDef[] {
+  const paths = opts;
   const repo = paths.repo ?? defaultRepoRoot();
   const W = join(repo, '.claude', 'wt', `release-${version}-rehearsal`);
   const home = dirname(files.prepDir);
@@ -576,20 +648,39 @@ export interface RehearsalReceiptStep {
   warnings: string[];
   /** `product` = the step found a real defect (holds the cut). `rehearsal` = the rehearsal mechanism failed (warns). */
   fault: 'product' | 'rehearsal' | null;
+  measurement?: 'not measured';
 }
 
 /**
- * Split one rehearsal step. A non-zero exit whose log names a transport failure (the step-heal network class) is a fault
- * of the rehearsal itself. Any other non-zero exit or failed step is a product failure; a step that succeeded with exit 0
- * after step-heal retries (which leave retry warnings) is not a failure.
+ * Split one rehearsal step. An explicit failed report with zero stages, or a transport failure (the step-heal network
+ * class), is a fault of the rehearsal itself. Other failures hold the cut; missing stage evidence is not zero stages.
+ * A step that succeeded with exit 0 after step-heal retries (which leave retry warnings) is not a failure.
  * The public export leak check runs inside `cut`, so a leak is that step's product failure.
  */
 export function rehearsalReceiptRow(step: string, state: Pick<StepState, 'status' | 'exit' | 'warnings'>, logTail = ''): RehearsalReceiptStep {
   const warnings = state.warnings ?? [];
   const exit = state.exit ?? null;
   const failed = state.status === 'failed' || (exit !== null && exit !== 0);
-  const rehearsal = failed && exit !== 0 && isNetworkFailure(logTail, loadStepHealPolicy());
-  return { step, status: state.status, exit, warnings, fault: !failed ? null : rehearsal ? 'rehearsal' : 'product' };
+  // A terminal failed report must explicitly measure zero stages. A later report
+  // supersedes an earlier one; missing, malformed or unknown evidence is not zero.
+  let refusedBeforeMeasurement = false;
+  for (const line of logTail.split('\n')) {
+    try {
+      const report: unknown = JSON.parse(line);
+      if (report && typeof report === 'object' && !Array.isArray(report)) {
+        const row = report as { status?: unknown; stages?: unknown };
+        if ('status' in row) {
+          refusedBeforeMeasurement = typeof row.status === 'string'
+            && ['RED', 'ERROR', 'FAIL', 'FAILED', 'FAILURE', 'REFUSED', 'REJECTED', 'BLOCKED', 'RECEIPT_SYNC_RED'].includes(row.status.toUpperCase())
+            && Array.isArray(row.stages) && row.stages.length === 0;
+        }
+      }
+    } catch { /* ordinary log line */ }
+  }
+  const hostListUnavailable = step === 'pregate' && exit === 2 && /^PREGATE_HOSTS_UNAVAILABLE: check world facts hosts\.pregate-placement\s*$/mu.test(logTail);
+  const rehearsal = failed && exit !== 0 && (hostListUnavailable || refusedBeforeMeasurement || isNetworkFailure(logTail, loadStepHealPolicy()));
+  return { step, status: state.status, exit, warnings, fault: !failed ? null : rehearsal ? 'rehearsal' : 'product',
+    ...(hostListUnavailable && failed ? { measurement: 'not measured' as const } : {}) };
 }
 
 /** A signed waiver is one line: `signed-waiver <seat> <reason>`. Anything else does not release the cut. */
@@ -679,7 +770,7 @@ export function earliestStart(step: StepDef, clock: ReleaseClock): number | null
 
 // ───────────────────────────── deps ─────────────────────────────
 
-export interface Detected { at: string; evidence: string }
+export interface Detected { at: string; evidence: string; missingDesktopAssets?: string[] }
 
 /**
  * RELEASE-CUT-TRIGGER-OWNER ③ — a cut already in place for this version (a hand cut: the worktree ⊕ cut.sha). `adopt` = the
@@ -714,7 +805,7 @@ export interface ExecDeps {
   /** RELEASE-CUT-TRIGGER-OWNER ③: a cut already in place for `version` (null = none → the cut step runs). Absent = no probe. */
   handCut?(version: string, state: RunState): HandCut | null;
   /** CUT-TAKES-THE-MEASURED-COMMIT: the commit a real cut starts from. Absent = the tip of main (simulations). */
-  cutCommit?(now: Date): import('./cut-commit.js').CutCommit;
+  cutCommit?(now: Date, version: string): import('./cut-commit.js').CutCommit;
   flipBoard?(published: string, input: { by: string; cause: string; now: Date }): BoardFlipResult;
   /** RELEASE-ROSTER-NEXT-AUTO: cell ids on `version`'s board — after the flip activates the pre-written rank, rank ids not on
    *  the board are reported (log ⊕ step warning). Absent / throws = no off-board report (the rank still applies). */
@@ -737,7 +828,7 @@ export function releaseHome(version: string): string { return join(effectiveInst
 export function runDir(stateRoot: string, version: string): string { return join(stateRoot, 'release-graph', version); }
 
 /** The cut worktree of `version` — the same path the cut step's command creates (releaseSteps `W`). */
-export function cutWorktree(version: string, opts: (PlanOptions & PlanPaths & { worktree?: string }) = {}): string {
+export function cutWorktree(version: string, opts: PlanOptions & PlanPaths = {}): string {
   return opts.worktree ?? join(opts.repo ?? defaultRepoRoot(), '.claude', 'wt', `release-${version}`);
 }
 
@@ -786,7 +877,10 @@ export function defaultHandCut(opts: { repo?: string; worktree?: (version: strin
 export function loadRun(stateRoot: string, version: string): RunState | null {
   const p = join(runDir(stateRoot, version), 'state.json');
   if (!existsSync(p)) return null;
-  return JSON.parse(readFileSync(p, 'utf8')) as RunState;
+  const state = JSON.parse(readFileSync(p, 'utf8')) as RunState;
+  // Older active runs need the new check to be visible to slot admission before their next tick.
+  if (!state.done && state.kind !== 'rehearsal' && desktopRequiresCliVersion(state.version)) state.steps['cli-version'] ??= { status: 'pending' };
+  return state;
 }
 
 export function saveRun(stateRoot: string, state: RunState): void {
@@ -972,6 +1066,8 @@ export function markDone(stateRoot: string, version: string, target: string, by:
   if (!state) throw new Error(`release graph: no run for ${version} — start it with \`release graph run ${version}\``);
   if (!by.trim() || !ref.trim()) throw new Error('release graph mark: --by and --ref are required (who did it · msg#/receipt)');
   const ids = resolveTargets(stepsFor(state, opts), target);
+  if (state.healedSigningGate && ids.some(id => id === MAC_STEP || id === 'publish'))
+    throw new Error('release graph mark: a healed signing gate and publish must run, not be marked');
   let changed = false;
   for (const id of ids) {
     const st = state.steps[id]!;
@@ -1010,6 +1106,8 @@ export function skipStep(stateRoot: string, version: string, target: string, by:
   if (!state) throw new Error(`release graph: no run for ${version}`);
   if (!by.trim() || !reason.trim()) throw new Error('release graph skip: --by and --reason are required');
   const ids = resolveTargets(stepsFor(state, opts), target);
+  if (state.healedSigningGate && ids.some(id => id === MAC_STEP || id === 'publish'))
+    throw new Error('release graph skip: a healed signing gate and publish must run, not be skipped');
   for (const id of ids) {
     const st = state.steps[id] ?? { status: 'pending' as const };
     if (st.status === 'running') throw new Error(`release graph skip: ${id} is running — wait or mark it`);
@@ -1035,6 +1133,15 @@ export function resumeFrom(stateRoot: string, version: string, target: string, b
   resumeOpts: { markRest?: boolean; alive?: (pid: number) => boolean } = {}): RunState {
   const state = loadRun(stateRoot, version);
   if (!state) throw new Error(`release graph: no run for ${version}`);
+  // A supervisor retry upstream of signing must not let publish outrun or
+  // bypass the reopened signing build. Persist before resolving descendants.
+  if (by === 'release-supervisor' && desktopEarly(version)) {
+    const before = stepsFor(state, opts);
+    const downstream = new Set(resolveTargets(before, target));
+    let changed = true;
+    while (changed) { changed = false; for (const s of before) if (!downstream.has(s.id) && s.needs.some(n => downstream.has(n))) { downstream.add(s.id); changed = true; } }
+    if (downstream.has(MAC_STEP) && state.steps.publish?.status !== 'done') state.healedSigningGate = true;
+  }
   const steps = stepsFor(state, opts);
   const alive = resumeOpts.alive ?? pidAlive;
   const descendants = new Set<string>(resolveTargets(steps, target));
@@ -1054,7 +1161,7 @@ export function resumeFrom(stateRoot: string, version: string, target: string, b
     if (st.status === 'done' || st.status === 'skipped') continue;
     if (st.status === 'running' && st.pid && alive(st.pid)) { preserved.push(s.id); continue; }
     // RELEASE-DEV-BUMP-AFTER-TAG: a resume never marks the dev bump done without its PR (0.4.5 lost its bump this way).
-    if (resumeOpts.markRest && !REENTRANT_STEPS.has(s.id)) { state.steps[s.id] = { ...st, status: 'done', by: `${by}(resume)`, ref: `resume ${target}`, endedAt: now.toISOString() }; kept.push(s.id); continue; }
+    if (resumeOpts.markRest && !REENTRANT_STEPS.has(s.id) && !(state.healedSigningGate && (s.id === MAC_STEP || s.id === 'publish'))) { state.steps[s.id] = { ...st, status: 'done', by: `${by}(resume)`, ref: `resume ${target}`, endedAt: now.toISOString() }; kept.push(s.id); continue; }
     if (st.status === 'failed' || st.status === 'running' || REENTRANT_STEPS.has(s.id)) { state.steps[s.id] = { status: 'pending', ...(st.actualAt ? { actualAt: st.actualAt, actualEvidence: st.actualEvidence } : {}) }; reran.push(s.id); continue; }
     preserved.push(s.id); // pending · would-run: left exactly as recorded
   }
@@ -1121,6 +1228,9 @@ function satisfied(st: StepState, step: StepDef, mode: Mode, nowMs: number): boo
  * The tick and the release slot (`releaseRunnableSince`, `releaseHasWork`) ask this same question.
  */
 function stepAncestorsSatisfied(state: RunState, byId: ReadonlyMap<string, StepDef>, step: StepDef, mode: Mode, nowMs: number, checked = new Set<string>()): boolean {
+  // A mark or skip is not evidence that the reopened signing build ran.
+  if (step.id === 'publish' && state.healedSigningGate && mode === 'live' &&
+      (state.steps[MAC_STEP]?.status !== 'done' || state.steps[MAC_STEP]?.by !== 'graph')) return false;
   return step.needs.every(id => {
     if (checked.has(id)) return true;
     const ancestor = byId.get(id);
@@ -1134,16 +1244,47 @@ function stepAncestorsSatisfied(state: RunState, byId: ReadonlyMap<string, StepD
 }
 
 /** One tick at a time per version (cron tick ∥ `run --watch`): an exclusive lock file; a lock older than 10 min is a dead tick. */
-export async function tickRelease(version: string, deps: ExecDeps): Promise<TickSummary> {
+export async function tickRelease(version: string, deps: ExecDeps, remeasureStep?: string): Promise<TickSummary> {
   const lock = join(runDir(deps.stateRoot, version), 'tick.lock');
   mkdirSync(runDir(deps.stateRoot, version), { recursive: true });
   try { writeFileSync(lock, `${process.pid} ${Date.now()}\n`, { flag: 'wx' }); }
   catch {
     const since = Number(readFileSync(lock, 'utf8').split(' ')[1] ?? 0);
-    if (Date.now() - since < 10 * 60_000) return { version, mode: deps.mode(version), events: [], done: false, hardStop: loadRun(deps.stateRoot, version)?.hardStop ?? null };
+    if (Date.now() - since < 10 * 60_000) {
+      if (remeasureStep) throw new Error('rehearsal tick is busy; retry the command');
+      return { version, mode: deps.mode(version), events: [], done: false, hardStop: loadRun(deps.stateRoot, version)?.hardStop ?? null };
+    }
     writeFileSync(lock, `${process.pid} ${Date.now()}\n`);
   }
   try {
+    if (remeasureStep) {
+      const state = loadRun(deps.stateRoot, version);
+      if (!state || state.kind !== 'rehearsal') throw new Error('remeasure requires an existing rehearsal');
+      if (deps.mode(state.version, state) !== 'live') throw new Error('remeasure requires live release graph mode');
+      const now = deps.now().getTime();
+      const release = loadRun(deps.stateRoot, state.version);
+      const cut = Date.parse(release?.clock.cutAt ?? state.clock.cutAt);
+      if (!Number.isFinite(now) || !Number.isFinite(cut) || now >= cut || release?.steps.cut?.status === 'done' || release?.steps.cut?.status === 'running') throw new Error('remeasure requires a scheduled future cut that has not started');
+      if (state.remeasureStep && state.remeasureStep !== remeasureStep) throw new Error(`remeasure already running: ${state.remeasureStep}`);
+      if (!state.remeasureStep) {
+        if (!state.done) throw new Error('rehearsal has not finished');
+        const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(state.version, deps.stateRoot), 'utf8')) as { productFailures?: unknown };
+        if (!Array.isArray(receipt.productFailures) || !receipt.productFailures.includes(remeasureStep)) throw new Error('step is not a product failure in the receipt');
+        const steps = stepsFor(state, deps.planOptions);
+        if (!steps.some(s => s.id === remeasureStep && s.cmd)) throw new Error('step cannot be remeasured');
+        state.remeasureStep = remeasureStep;
+        // Reset every rehearsal step, its logs, and the prepared dir so main's new commit is cut, prepared, and recorded cleanly.
+        state.steps = Object.fromEntries(steps.map(s => [s.id, { status: 'pending' }]));
+        delete state.prepareHqCarded;
+        delete state.pregateFallbackCarded;
+        writePendingRehearsalNotices(deps.stateRoot, version, []);
+        rmSync(join(runDir(deps.stateRoot, version), 'logs'), { recursive: true, force: true });
+        rmSync(state.prepDir, { recursive: true, force: true });
+        state.done = false;
+        saveRun(deps.stateRoot, state);
+        ledger(deps.stateRoot, version, { kind: 'remeasure-requested', step: remeasureStep }, deps.now());
+      }
+    }
     await healReleaseBudgetStop(version, deps);
     const result = await tickLocked(version, deps);
     if (result.mode === 'live') await healReleaseBudgetStop(version, deps);
@@ -1178,6 +1319,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   const pregateHosts = deps.planOptions?.pregateHosts ?? gatePlacement()({ kind: 'res-pregate', purpose: 'pregate', candidates: [], worldGates: true });
   const steps = stepsFor(state, { ...deps.planOptions, pregateHosts: retryHost ? pregateHosts.filter(host => host === retryHost) : pregateHosts, ...(retryHost ? { pregateHost: retryHost } : {}) });
   if (steps.some(s => s.id === MAC_FEED)) state.steps[MAC_FEED] ??= { status: 'pending' };   // a run made by the build before this step existed
+  if (steps.some(s => s.id === 'cli-version')) state.steps['cli-version'] ??= { status: 'pending' };
   const byId = new Map(steps.map(s => [s.id, s]));
   const ancestorsSatisfied = (step: StepDef) => stepAncestorsSatisfied(state, byId, step, mode, nowMs);
   const events: LedgerRow[] = [];
@@ -1185,9 +1327,9 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   const progress = () => { state.lastProgressAt = at; };
   const dir = runDir(deps.stateRoot, version);
   const logs = join(dir, 'logs');
-  const wake = (step: string, body: string, extra: Record<string, unknown> = {}) => {
-    if (mode !== 'live') { log({ kind: 'would-wake', to: 'REL', step, body, ...extra }); return; }
-    try { log({ kind: 'wake', to: 'REL', step, id: deps.post('REL', 'request', body), ...extra }); } catch (e) { log({ kind: 'wake-failed', step, error: String(e) }); }
+  const wake = (step: string, body: string, extra: Record<string, unknown> = {}): boolean => {
+    if (mode !== 'live') { log({ kind: 'would-wake', to: 'REL', step, body, ...extra }); return true; }
+    try { log({ kind: 'wake', to: 'REL', step, id: deps.post('REL', 'request', body), ...extra }); return true; } catch (e) { log({ kind: 'wake-failed', step, error: String(e) }); return false; }
   };
   const card = (step: string, key: string, body: string, cause?: string) => {
     if (mode !== 'live') { log({ kind: 'would-card', step, key, body }); return; }
@@ -1250,10 +1392,20 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   // 1. Manual parity: detect what REL already did (both modes; first observation = REL actual).
   for (const step of steps) {
     const st = state.steps[step.id] ?? (state.steps[step.id] = { status: 'pending' });
-    if (st.actualAt) continue;
+    if (st.actualAt || (step.id === 'publish' && (state.hardStop?.step === 'publish' || st.status === 'running'))) continue;
     let hit: Detected | null = null;
     try { hit = await deps.detect(version, step, state); } catch (e) { log({ kind: 'detect-error', step: step.id, error: String(e) }); }
     if (!hit) continue;
+    if (mode === 'live' && step.id === 'publish' && hit.missingDesktopAssets?.length) {
+      const reason = `published release missing desktop assets: ${hit.missingDesktopAssets.join(', ')}`;
+      st.status = 'failed'; st.endedAt = at;
+      state.done = false;
+      mkdirSync(logs, { recursive: true });
+      writeFileSync(join(logs, 'publish.log'), `${reason}\n`);
+      log({ kind: 'step-failed', step: step.id, hard: true, cause: reason });
+      stop(step.id, 'graph', reason);
+      continue;
+    }
     st.actualAt = hit.at; st.actualEvidence = hit.evidence;
     log({ kind: 'actual', step: step.id, actualAt: hit.at, evidence: hit.evidence, graphWouldRunAt: st.wouldRunAt ?? null });
     if (st.status !== 'done' && st.status !== 'running') { st.status = 'done'; st.by = 'REL(detected)'; st.ref = hit.evidence; st.endedAt = at; progress(); }
@@ -1299,7 +1451,8 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       if (alarm && card(step.id, 'prepare-hq', `[release graph alarm · ${version}] ${alarm[1]}`)) state.prepareHqCarded = true;
     }
     const rcPath = join(logs, `${step.id}.rc`);
-    const rc = existsSync(rcPath) ? Number(readFileSync(rcPath, 'utf8').trim()) : null;
+    const rcText = existsSync(rcPath) ? readFileSync(rcPath, 'utf8').trim() : '';
+    const rc = /^-?\d+$/u.test(rcText) && Number.isSafeInteger(Number(rcText)) ? Number(rcText) : null;
     if (rc === null && st.pid && deps.alive(st.pid)) {
       const size = fileSize(join(logs, `${step.id}.log`));
       if (size !== st.logSize) { st.logSize = size; st.lastOutputAt = at; continue; }
@@ -1382,7 +1535,10 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       }
       st.status = 'done';
       st.by = 'graph';
-      log({ kind: 'step-done', step: step.id, exit, ...(stepReceipt ?? {}) });
+      if (st.held) {
+        st.warnings = [...(st.warnings ?? []), `not published: held by ${st.held.by}: ${st.held.reason}`];
+        log({ kind: 'public-held', step: step.id, by: st.held.by, reason: st.held.reason });
+      } else log({ kind: 'step-done', step: step.id, exit, ...(stepReceipt ?? {}) });
       if (step.id === 'notes' && typeof stepReceipt?.notesWarning === 'string') {
         const warning = stepReceipt.notesWarning;
         st.warnings = [...(st.warnings ?? []), warning];
@@ -1430,7 +1586,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       }
       if (windowsStep) { holdDesktop(step.id, reason, cause); continue; }
       stop(step.id, 'graph', reason + (diagnostic ? ` · ${diagnostic} (see ${logPath})` : ''), false, desktopBuild ? cause : undefined);
-    } else if (strict) {
+    } else if (strict && step.id !== 'cli-version') {
       st.status = 'failed';
       log({ kind: 'step-failed', step: step.id, exit, hard: false, noncritical: true });
       const reason = step.id === 'pregate' && (exit === 2 || step.host === 'none' || exit === -1)
@@ -1491,7 +1647,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       progress(); log({ kind: 'board-flip-unwired', step: step.id }); continue;
     }
     try {
-      const evidence = { by: `release-graph:${version}`, cause: `published ${version} (${pub.by ?? 'graph'})`, now };
+      const evidence = { by: `release-graph:${version}`, cause: `${pub.held ? 'released to the desktop apps and our servers, public copy held:' : 'published'} ${version} (${pub.by ?? 'graph'})`, now };
       const r = deps.flipBoard(version, evidence);
       if (r.kind !== 'refused') {
         if (mode === 'live' && deps.graphConfigPath && !pub.by?.endsWith('(resume)')) {
@@ -1544,10 +1700,20 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         const desktop = desktopSteps(state.version).find(node => node.id === step.id);
         if (desktop && mode === 'live') {
           const early = desktopEarly(state.version);
+          if (desktopRequiresCliVersion(version) && (desktop.public || (!early && step.id === MAC_STEP))) {
+            const cli = state.steps['cli-version'];
+            if (cli?.status !== 'done' || cli.by !== 'graph' || cli.exit !== 0) {
+              st.status = 'skipped'; st.by = 'graph'; st.endedAt = at;
+              st.warnings = [...(st.warnings ?? []), 'desktop blocked: published CLI version not verified'];
+              log({ kind: 'desktop-blocked', step: step.id, prerequisite: 'cli-version', reason: 'published CLI version not verified' });
+              card(step.id, 'desktop-blocked', `[release graph · ${version}] ${step.id} blocked: published CLI version not verified. Fix, then resume cli-version.`);
+              progress(); changed = true; continue;
+            }
+          }
           if (early && desktopLaneBusy(state, step.id)) continue;
           if (early && st.waitPid) { if (deps.alive(st.waitPid)) continue; delete st.waitPid; rmSync(join(logs, `${step.id}.rc`), { force: true }); }
-          const last = desktop.needs.at(-1)!;
-          const need = !early && step.id === 'desktop-win-sign' && state.steps[last]?.deferredMacFailure ? 'verify' : last;
+          const last = !early && step.id === MAC_STEP && desktopRequiresCliVersion(version) ? 'cli-version' : desktop.needs.at(-1)!;
+          const need = !early && step.id === 'desktop-win-sign' && state.steps[last]?.deferredMacFailure ? byId.get(MAC_STEP)!.needs[0]! : last;
           const prior = state.steps[need]!;
           // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL: verify is advisory — its soft-fail waiver or a hand mark passes the
           // desktop tail unless the verify receipt names a desktop hard cause (graphs/policies/release-desktop-steps.yaml).
@@ -1703,9 +1869,22 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       }
       if (running(step.host) >= (GOLDEN_HOST_CAP[step.host] ?? 1)) { log({ kind: 'host-cap-wait', step: step.id, host: step.host }); continue; }
       let cmd = step.cmd;
+      // Only the release graph supplies this journal; manual restore keeps its strict receipt requirement.
+      if (step.id === 'traffic-restore') cmd = `export ELANOUS_RELEASE_RESTORE_LEDGER=${q(join(runDir(deps.stateRoot, version), 'ledger.jsonl'))}; ${cmd}`;
+      // REHEARSAL-TAKES-THE-NAMED-COMMIT: a rehearsal of the tip says nothing about the commit customers get. Unnamed, it rehearses the tip as before.
+      if (step.id === 'cut' && state.kind === 'rehearsal' && deps.cutCommit) {
+        let from: import('./cut-commit.js').CutCommit;
+        try { from = deps.cutCommit(now, state.version); } catch (e) { from = { wait: String(e).slice(0, 200) }; }
+        if ('sha' in from && from.named) {
+          cmd = cmd.replace(' origin/main && cd ', ` ${from.sha} && cd `);
+          if (cmd === step.cmd) { stop(step.id, 'graph', 'the rehearsal cut command does not name its commit'); continue; }
+          st.cutFrom = from.sha;
+        }
+        log({ kind: 'cut-from', step: step.id, rehearsal: true, ...('sha' in from ? { sha: from.named ? from.sha : from.tip, named: from.named ?? null, ...(from.passedOver ? { passedOver: from.passedOver } : {}) } : { sha: 'origin/main', named: null }) });
+      }
       if (step.id === 'cut' && state.kind !== 'rehearsal' && deps.cutCommit) {
         let from: import('./cut-commit.js').CutCommit;
-        try { from = deps.cutCommit(now); } catch (e) { from = { wait: `the measured commits cannot be read: ${String(e).slice(0, 200)}` }; }
+        try { from = deps.cutCommit(now, version); } catch (e) { from = { wait: `the measured commits cannot be read: ${String(e).slice(0, 200)}` }; }
         if ('wait' in from) {
           if (st.cutWaitCarded !== true) {
             st.cutWaitCarded = true; progress();
@@ -1717,8 +1896,8 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         cmd = cmd.replace(' origin/main && cd ', ` ${from.sha} && cd `);
         if (cmd === step.cmd) { stop(step.id, 'graph', 'the cut command does not name its commit'); continue; }
         st.cutFrom = from.sha;
-        log({ kind: 'cut-from', step: step.id, sha: from.sha, tip: from.tip, behind: from.behind });
-        if (from.behind > 0) card(step.id, 'cut-from', `[release graph · ${version}] The cut takes the newest measured commit ${from.sha.slice(0, 12)}, ${from.behind} commits behind main (${from.tip.slice(0, 12)}).`);
+        log({ kind: 'cut-from', step: step.id, sha: from.sha, tip: from.tip, behind: from.behind, ...(from.named ? { named: from.named } : {}), ...(from.passedOver ? { passedOver: from.passedOver } : {}) });
+        if (from.behind > 0 || from.passedOver) card(step.id, 'cut-from', `[release graph · ${version}] The cut takes ${from.named ? `the commit ${from.named.by} named` : 'the newest measured commit'} ${from.sha.slice(0, 12)}, ${from.behind} commits behind main (${from.tip.slice(0, 12)}).${from.passedOver ? ` Not the one that was named: ${from.passedOver}.` : ''}`);
       }
       mkdirSync(logs, { recursive: true });
       const logPath = join(logs, `${step.id}.log`); const rcPath = join(logs, `${step.id}.rc`);
@@ -1730,13 +1909,19 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       try {
         if (step.id === 'pregate') st.pregateAttemptHost = step.host;
         st.pid = deps.start(step, cmd, logPath, rcPath, join(logs, `${step.id}.security4`));
+        if (step.held) st.held = step.held; else delete st.held;
         st.status = 'running'; st.startedAt = at; st.logSize = fileSize(logPath); st.lastOutputAt = at; st.stallWoken = false; progress(); changed = true;
         log({ kind: 'started', step: step.id, pid: st.pid, cmd, host: step.host });
       } catch (e) {
         st.status = 'failed'; st.exit = -1; st.endedAt = at; progress();
         log({ kind: 'start-failed', step: step.id, error: String(e) });
+        if (step.id === 'cli-version') { st.status = 'done'; st.by = 'graph(soft-fail)'; }
         if (step.id === 'pregate') card(step.id, 'soft:pregate', `[release graph warning · ${version}] Pregate not run: could not start (${String(e)}).`);
         if (heldAlone(step.id)) holdDesktop(step.id, `${step.id} could not start: ${String(e)}`);
+        else if (step.id === MAC_STEP && step.hard && WINDOWS_STEPS.some(id => state.steps[id]?.status === 'pending')) {
+          st.deferredMacFailure = { reason: `${step.id} could not start: ${String(e)}`, cause: String(e) };
+          log({ kind: 'desktop-mac-stop-deferred', step: step.id, reason: st.deferredMacFailure.reason });
+        }
         else if (step.hard) stop(step.id, 'graph', `${step.id} could not start: ${String(e)}`);
       }
     }
@@ -1764,14 +1949,29 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   const finished = state.hardStop
     ? state.hardStop.step !== 'dev-bump' && !state.hardStop.noncritical && !anyRunning
       && steps.filter(s => s.always).every(s => state.steps[s.id]!.status !== 'pending')
-    : steps.every(s => ['done', 'skipped'].includes(state.steps[s.id]!.status) || held.has(s.id) || (mode === 'shadow' && satisfied(state.steps[s.id]!, s, mode, nowMs)));
-  if (state.hardStop?.step === 'dev-bump' || steps.some(s => state.steps[s.id]?.status === 'failed' && state.steps[s.id]?.invalidDesktopReceipt)) {
+    : steps.every(s => ['done', 'skipped'].includes(state.steps[s.id]!.status) || (s.id === state.remeasureStep && state.steps[s.id]!.status === 'failed') || held.has(s.id) || (mode === 'shadow' && satisfied(state.steps[s.id]!, s, mode, nowMs)));
+  if (state.hardStop?.step === 'dev-bump' || (state.hardStop?.step === 'publish' && state.hardStop.reason.startsWith('published release missing desktop assets:')) || steps.some(s => state.steps[s.id]?.status === 'failed' && state.steps[s.id]?.invalidDesktopReceipt && s.id !== state.remeasureStep)) {
     // Also correct persisted runs that were marked finished after traffic restore.
     state.done = false;
   } else if (finished && !state.done) {
     state.done = true; log({ kind: 'finished', hardStop: state.hardStop?.reason ?? null });
     if (state.kind === 'rehearsal' && mode === 'live') {
-      const rows = steps.map(s => rehearsalReceiptRow(s.id, state.steps[s.id]!, readTail(join(logs, `${s.id}.log`), REHEARSAL_FAULT_TAIL_BYTES)));
+      const remeasured = state.remeasureStep;
+      if (remeasured) {
+        const result = state.steps[remeasured];
+        // An unknown or rehearsal-infrastructure result cannot release an earlier product hold.
+        const row = rehearsalReceiptRow(remeasured, result!, readTail(join(logs, `${remeasured}.log`), REHEARSAL_FAULT_TAIL_BYTES));
+        if (row.fault !== 'product' && !(row.status === 'done' && row.exit === 0)) {
+          result!.status = 'failed'; result!.exit = result!.exit || -1;
+          result!.warnings = [...(result!.warnings ?? []), 'Remeasurement did not prove the product failure fixed'];
+          // Ensure the receipt keeps the original product hold even if this attempt had a transport fault.
+          result!.by = 'remeasure-unverified';
+        }
+      }
+      const rows = steps.map(s => {
+        const row = rehearsalReceiptRow(s.id, state.steps[s.id]!, readTail(join(logs, `${s.id}.log`), REHEARSAL_FAULT_TAIL_BYTES));
+        return state.steps[s.id]!.by === 'remeasure-unverified' ? { ...row, fault: 'product' as const } : row;
+      });
       const productFailures = rows.filter(r => r.fault === 'product').map(r => r.step);
       const rehearsalFaults = rows.filter(r => r.fault === 'rehearsal').map(r => r.step);
       const ok = !state.hardStop && rows.every(r => r.status === 'done' && r.warnings.length === 0 && r.fault === null);
@@ -1779,9 +1979,51 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       try { cutSha = readFileSync(join(dirname(state.prepDir), 'cut.sha'), 'utf8').trim() || null; } catch { /* no cut */ }
       const receipt = rehearsalReceiptPath(state.version, deps.stateRoot);
       mkdirSync(dirname(receipt), { recursive: true });
-      writeFileSync(receipt, `${JSON.stringify({ version: state.version, kind: 'rehearsal', at, ok, cutSha, hardStop: state.hardStop?.reason ?? null, productFailures, rehearsalFaults, steps: rows }, null, 1)}\n`);
-      log({ kind: 'rehearsal-receipt', path: receipt, ok, productFailures, rehearsalFaults });
+      // DESKTOP-SIX-LINES-REAL-APP: record the six measured lines the rehearsal graph itself
+      // measured (build · sign on each system) and embed the honest table — every line the
+      // rehearsal did not measure stays «못 잼» (no-machine or unmeasured) and blocks ready.
+      const sixDir = sixLinesDirFor(releaseHome(state.version));
+      for (const record of graphSixLineReceipts(state.steps, state.version, at)) writeSixLineReceipt(sixDir, record);
+      const sixLines = renderSixLinesTable(readSixLinesTable(sixDir, state.version));
+      writeFileSync(receipt, `${JSON.stringify({ version: state.version, kind: 'rehearsal', at, ok, cutSha, hardStop: state.hardStop?.reason ?? null, productFailures, rehearsalFaults, steps: rows, sixLines }, null, 1)}\n`);
+      log({ kind: 'rehearsal-receipt', path: receipt, ok, productFailures, rehearsalFaults, sixLines, ...(remeasured ? { remeasured } : {}) });
+      delete state.remeasureStep;
+      let waiver: string | null = null;
+      try { waiver = readFileSync(rehearsalWaiverPath(state.version, deps.stateRoot), 'utf8'); } catch { /* no waiver */ }
+      if (rehearsalCutVerdict({ productFailures, rehearsalFaults }, waiver).hold) {
+        const notices: PendingRehearsalNotice[] = [];
+        for (const row of rows.filter(r => r.fault === 'product')) {
+          const logPath = join(logs, `${row.step}.log`);
+          const errorLine = rehearsalStepErrorLine(readTail(logPath, REHEARSAL_FAULT_TAIL_BYTES));
+          const details = [...row.warnings, ...(errorLine ? [`cause: ${errorLine}`] : [])];
+          notices.push({
+            step: row.step,
+            body: `[release rehearsal · ${version}] ${row.step} failed (exit ${row.exit ?? 'unknown'}${details.length ? `; ${details.join('; ')}` : ''}); the real cut will be blocked. See ${logPath} and receipt ${receipt}. Remeasure: eln release graph remeasure ${state.version} ${row.step}`,
+          });
+        }
+        if (notices.length > 0) writePendingRehearsalNotices(deps.stateRoot, version, notices);
+      }
     }
+  }
+  const pendingNotices = state.kind === 'rehearsal' && mode === 'live' ? readPendingRehearsalNotices(deps.stateRoot, version) : [];
+  if (pendingNotices.length > 0) {
+    let alreadyWoken: Set<string> | null = null;
+    try {
+      const entries = readLedger(deps.stateRoot, version);
+      let lastFinishedIdx = -1;
+      for (let i = entries.length - 1; i >= 0; i--) {
+        if (entries[i]?.kind === 'finished') { lastFinishedIdx = i; break; }
+      }
+      const sinceFinished = lastFinishedIdx >= 0 ? entries.slice(lastFinishedIdx + 1) : entries;
+      alreadyWoken = new Set(sinceFinished.filter(e => e.kind === 'wake' && typeof e.step === 'string').map(e => e.step as string));
+    } catch { /* A damaged journal must not suppress an owner notification. */ }
+    const remaining: PendingRehearsalNotice[] = [];
+    for (const notice of pendingNotices) {
+      if (alreadyWoken?.has(notice.step)) { progress(); continue; }
+      if (wake(notice.step, notice.body)) progress();
+      else remaining.push(notice);
+    }
+    writePendingRehearsalNotices(deps.stateRoot, version, remaining);
   }
   saveRun(deps.stateRoot, state);
   if (mode === 'live' && state.kind !== 'rehearsal') {
@@ -1835,15 +2077,22 @@ export function defaultDetect(opts: { seatState: string; repo: string; run?: (cm
       const steward = JSON.parse(readFileSync(join(opts.seatState, 'REL', 'evidence', 'steward-shadow', 'state.json'), 'utf8')) as { actual?: Record<string, { at: string; evidence: string }> };
       for (const [k, a] of Object.entries(steward.actual ?? {})) {
         const [v, sid] = k.split(':');
-        if (v === version && STEWARD_TO_STEP[sid!] === step.id) return { at: stewardTime(a.at), evidence: `steward-shadow: ${a.evidence}` };
+        if (v === version && STEWARD_TO_STEP[sid!] === step.id && !(step.id === 'publish' && desktopEarly(version))) return { at: stewardTime(a.at), evidence: `steward-shadow: ${a.evidence}` };
       }
     } catch { /* steward not running → direct probes */ }
     switch (step.id) {
       case 'cut': case 'cut-push': { const r = once('git', ['-C', opts.repo, 'ls-remote', 'origin', `refs/heads/release/${version}`]); return r.status === 0 && r.stdout.trim() ? { at: now, evidence: `release/${version}=${r.stdout.split(/\s/)[0]!.slice(0, 12)}` } : null; }
-      case 'prepare': return existsSync(join(state.prepDir, 'release.json')) ? { at: now, evidence: `prepared: ${join(state.prepDir, 'release.json')}` } : null;
-      case 'publish': { const r = once('gh', ['release', 'view', `v${version}`, '--repo', 'ElanvitalAI/elanous', '--json', 'publishedAt,isDraft']);
-        if (r.status !== 0) return null; const j = JSON.parse(r.stdout) as { publishedAt?: string; isDraft?: boolean };
-        return j.publishedAt && !j.isDraft ? { at: j.publishedAt, evidence: `GH v${version} published` } : null; }
+      case 'prepare': return state.kind === 'rehearsal' || !existsSync(join(state.prepDir, 'release.json'))
+        ? null
+        : { at: now, evidence: `prepared: ${join(state.prepDir, 'release.json')}` };
+      case 'publish': { const verifyDesktop = desktopEarly(version);
+        // The asset list can change during repair; unlike immutable probes, never cache it across ticks.
+        const r = run('gh', ['release', 'view', `v${version}`, '--repo', 'ElanvitalAI/elanous', '--json', verifyDesktop ? 'publishedAt,isDraft,assets' : 'publishedAt,isDraft']);
+        if (r.status !== 0) return null; const j = JSON.parse(r.stdout) as { publishedAt?: string; isDraft?: boolean; assets?: Array<{ name?: string }> };
+        if (!j.publishedAt || j.isDraft) return null;
+        const required = [`Elanous-${version}-arm64.dmg`, `Elanous-${version}-windows-x64-setup.exe`];
+        const missingDesktopAssets = verifyDesktop ? required.filter(name => !Array.isArray(j.assets) || !j.assets.some(asset => asset?.name === name)) : [];
+        return { at: j.publishedAt, evidence: `GH v${version} published`, ...(missingDesktopAssets.length ? { missingDesktopAssets } : {}) }; }
       case 'npm': { const r = once('npm', ['view', `elanous@${version}`, 'version']); return r.status === 0 && r.stdout.trim() === version ? { at: now, evidence: `npm elanous@${version} visible` } : null; }
       case 'dev-bump': { const r = once('git', ['-C', opts.repo, 'show', 'origin/main:package.json']);
         if (r.status !== 0) return null; const pv = (JSON.parse(r.stdout) as { version?: string }).version ?? '';

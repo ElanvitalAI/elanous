@@ -7,7 +7,7 @@
 
 import { runBrowserEscalation, type BrowserTask, type BrowserTaskEffects } from '../browser-shared/browser-escalation.js';
 import { dispatchWebFetch } from '../skills/tools/webfetch.js';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import policyPack from '../../graphs/policies/browser-contract.yaml';
@@ -15,8 +15,8 @@ import type { RelayDriveRequest } from '../browser-companion/relay-drive.js';
 import { debug } from '../debug/log.js';
 import { hostOf, type BrowserProfile, type ProfileBook, type SignInCard } from './profiles.js';
 
-export type ContractAction = 'state' | 'tabs' | 'open' | 'back' | 'forward' | 'reload' | 'visit' | 'snapshot' | 'screenshot' | 'click' | 'type' | 'handoff' | 'takeover';
-export const CONTRACT_ACTIONS: readonly ContractAction[] = ['state', 'tabs', 'open', 'back', 'forward', 'reload', 'visit', 'snapshot', 'screenshot', 'click', 'type', 'handoff', 'takeover'];
+export type ContractAction = 'state' | 'tabs' | 'open' | 'back' | 'forward' | 'reload' | 'visit' | 'snapshot' | 'screenshot' | 'click' | 'type' | 'upload' | 'downloads' | 'recipe' | 'handoff' | 'takeover';
+export const CONTRACT_ACTIONS: readonly ContractAction[] = ['state', 'tabs', 'open', 'back', 'forward', 'reload', 'visit', 'snapshot', 'screenshot', 'click', 'type', 'upload', 'downloads', 'recipe', 'handoff', 'takeover'];
 
 export interface ToolsBody { id: string; label: string; kind: 'tools'; session: string; actions: Record<string, string> }
 export interface VisitBody { id: string; label: string; kind: 'visit'; session: string; provider: string; actions: string[] }
@@ -91,13 +91,15 @@ export interface VisitDriverPort {
 
 export interface ContractPorts {
   /** Run one existing tool runtime (desktop_browser_* · companion_browser_*). Never throws: {ok:false, code, output}. */
-  runTool(tool: string, args: Out): Promise<Out>;
+  runTool(tool: string, args: Out, context?: { verifiedMember?: string }): Promise<Out>;
   /** Is a tools body reachable at all (bridge file · hub discovery) — cheap, no network. */
   present(body: string): boolean;
   /** Visit-body drivers (browser-workers.yaml providers), built lazily; `box` = the Aside sub-profile of a named profile. */
   visitDriver(provider: string, box?: VisitBox): Promise<VisitDriverPort | null>;
   /** ELANOUS-BROWSER-PROFILES: the profile book (null = profiles unavailable here). */
   profiles?(): ProfileBook | null;
+  /** Person answered the existing chat/phone question road. */
+  askAsideConsent?(profile: string, owner: string, boxes: readonly string[]): Promise<boolean>;
   /** Where visit screenshots go. */
   shotPath(body: string): string;
   /** <config dir> for the friction ledger (null = no ledger). */
@@ -114,6 +116,8 @@ export interface ActRequest {
   profile?: string;
   /** The Elan (or member) that owns the profile — another owner's box is refused. */
   owner?: string;
+  /** Host-verified member identity; never supplied by the model or CLI arguments. */
+  verifiedOwner?: string;
 }
 
 /** Which Aside sub-profile/account a visit body uses for a named profile. */
@@ -121,7 +125,24 @@ export interface VisitBox { profile: string; account: string | null }
 
 export interface Tried { body: string; code: string; detail: string }
 
-export interface FrictionRow { at: string; body: string; action: string; code: string; detail: string }
+export interface FrictionRow { at: string; body: string; action: string; code: string; detail: string; movedTo?: string }
+
+/** Group job-movement entries with the same reason into one entry with its count, highest count first. */
+export function groupJobMovements(rows: readonly Pick<FrictionRow, 'code' | 'detail' | 'movedTo'>[]): Array<{ reason: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    if (typeof row.movedTo !== 'string' || !row.movedTo.trim()) continue;
+    const reason = (typeof row.detail === 'string' ? row.detail.trim() : '') || (typeof row.code === 'string' ? row.code.trim() : '');
+    if (!reason) continue;
+    counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
+}
+
+/** What a body answers when it works but the step may not go on: never a reason to try the step in another body. */
+const ANSWERED: ReadonlySet<string> = new Set(['no-page', 'refused', 'handed-off', 'bad-request', 'consent-required', 'consent-denied', 'consent-timeout', 'not-shared']);
 
 /** The one browser contract. One instance per process (sticky page body + recent failures live here). */
 export class BrowserContract {
@@ -146,6 +167,7 @@ export class BrowserContract {
 
   private sticky: { body: string; at: number; signedIn?: true; tabId?: number; profile?: string; host?: string } | null = null;
   private failures: Array<{ body: string; at: number }> = [];
+  private inMemoryMovements: Array<Pick<FrictionRow, 'code' | 'detail' | 'movedTo'>> = [];
 
   constructor(readonly policy: ContractPolicy, private readonly ports: ContractPorts) {}
 
@@ -211,7 +233,9 @@ export class BrowserContract {
     const book = this.ports.profiles?.() ?? null;
     const profiles = book ? book.list().map((p) => ({ name: p.name, owner: p.owner, asideProfile: p.aside.profile, partition: p.partition })) : [];
     if (profiles.length) lines.push(`profiles: ${profiles.map((p) => `${p.name} (owner ${p.owner} · Aside ${p.asideProfile})`).join(', ')}`);
-    return { ok: true, bodies: ready, picks, sticky: this.sticky?.body ?? null, profiles, output: lines.join('\n') };
+    const movements = this.readMovements();
+    if (movements.length) lines.push(...movements.map((m) => `moved: ${m.reason} (${m.count})`));
+    return { ok: true, bodies: ready, picks, sticky: this.sticky?.body ?? null, profiles, movements, output: lines.join('\n') };
   }
 
   /** One action; the router picks the body. */
@@ -256,8 +280,8 @@ export class BrowserContract {
       if (!this.supports(bodyId, action)) { tried.push({ body: bodyId, code: 'missing-feature', detail: `${this.policy.bodies[bodyId]!.label} cannot ${action}` }); continue; }
       const ready = await this.ready(bodyId);
       if (!ready.ok) { tried.push({ body: bodyId, code: ready.code, detail: ready.detail }); continue; }
-      const out = await this.runOn(bodyId, action, args, needId);
-      if (out.ok === true) {
+      const out = await this.runOn(bodyId, action, args, needId, req.verifiedOwner);
+      if (out.ok === true || out.code === 'login-required') {
         if (action === 'open' || action === 'visit') {
           this.sticky = { body: bodyId, at: this.ports.now() };
           if (needId === 'signed-in' && bodyId === 'companion') {
@@ -268,14 +292,14 @@ export class BrowserContract {
         else if (this.sticky?.body === bodyId) this.sticky.at = this.ports.now();
         const skipped = tried.length ? ` (after ${tried.map((t) => `${t.body}: ${t.detail}`).join('; ')})` : '';
         const whyFull = `${why} → ${this.policy.bodies[bodyId]!.label}${skipped}`;
-        this.flush(tried, action);
+        this.flush(tried, action, bodyId);
         debug.log('browser-contract', 'act', { action, body: bodyId, need: needId, tried: tried.length });
         return { ...out, body: bodyId, why: whyFull, tried, output: `[${this.policy.bodies[bodyId]!.label}] ${String(out.output ?? 'ok')}` };
       }
       const code = String(out.code ?? 'failed');
       tried.push({ body: bodyId, code, detail: String(out.output ?? out.error ?? code) });
       // A handed-off tab or a refused step is an answer, not a body fault: never retry it on another body.
-      if (code === 'refused' || code === 'handed-off' || code === 'bad-request' || code === 'consent-required' || code === 'consent-denied' || code === 'consent-timeout' || code === 'not-shared') {
+      if (ANSWERED.has(code)) {
         this.flush(tried, action);
         return { ...out, body: bodyId, why, tried };
       }
@@ -303,9 +327,8 @@ export class BrowserContract {
     return r.ok === true ? { ...r, moved: 'companion', output: `Moved to your browser: ${String(r.output)}` } : r;
   }
 
-  /** ELANOUS-BROWSER-PROFILES stage 0: one action in a named box, on the bodies of browser-profiles.yaml `order` (stage 0 =
-   *  the profile's Aside sub-profile only — the built-in browser has one agent jar until stage 1, so it is never used for a
-   *  named box). A sign-in wall raises one card per profile · site; a clean step marks the site signed in. */
+  /** ELANOUS-BROWSER-PROFILES: one action in a named box, on the bodies of browser-profiles.yaml `order`.
+   * A sign-in wall raises one card per profile · site; a clean step marks the site signed in. */
   private async actInProfile(req: ActRequest, action: ContractAction, needId: string, args: Out): Promise<Out> {
     const book = this.ports.profiles?.() ?? null;
     if (!book) return fail('missing-feature', 'browser profiles are not available here');
@@ -317,7 +340,7 @@ export class BrowserContract {
   }
 
   private async actInBook(book: ProfileBook, req: ActRequest, action: ContractAction, needId: string, args: Out): Promise<Out> {
-    const order = book.policy.order.filter((b) => this.policy.bodies[b]);
+    const order = book.policy.order.filter((b, i, all) => this.policy.bodies[b] && all.indexOf(b) === i);
     // Refuse a bad request before the book is touched: a refused step never creates a box (or spends the machine limit).
     if (req.body && !order.includes(req.body)) return fail('bad-request', `profile work runs on ${order.join(' or ')}, not ${req.body}`);
     const got = book.ensure({ name: String(req.profile ?? ''), owner: req.owner ?? '', asideProfile: typeof args.asideProfile === 'string' ? args.asideProfile : undefined, asideAccount: typeof args.asideAccount === 'string' ? args.asideAccount : undefined });
@@ -332,6 +355,9 @@ export class BrowserContract {
     } else if (this.policy.pageActions.includes(action) && this.sticky?.profile === profile.name) {
       candidates = [this.sticky.body];
       why = `the current page of profile ${profile.name} is in ${this.policy.bodies[this.sticky.body]!.label}`;
+    } else if (book.asideResident(profile.name)) {
+      candidates = ['aside', ...order.filter((body) => body !== 'aside')];
+      why = `profile ${profile.name} already lives in Aside`;
     } else {
       candidates = order;
       why = `profile ${profile.name}`;
@@ -342,13 +368,26 @@ export class BrowserContract {
       if (!this.supports(bodyId, action)) { tried.push({ body: bodyId, code: 'missing-feature', detail: `${label} cannot ${action}` }); continue; }
       const ready = await this.ready(bodyId, box);
       if (!ready.ok) { tried.push({ body: bodyId, code: ready.code, detail: ready.detail }); this.noteFailure(bodyId, ready.code); continue; }
-      const out = await this.runOn(bodyId, action, args, needId, box);
+      let asideConsentGranted = false;
+      if (bodyId === 'aside' && !book.asideAllowed(profile.name)) {
+        const agreed = await this.ports.askAsideConsent?.(profile.name, req.verifiedOwner ?? req.owner ?? 'agent', book.list().filter((p) => p.owner === (req.verifiedOwner ?? req.owner ?? 'agent')).map((p) => p.name)) ?? false;
+        if (!agreed) {
+          const detail = `Aside cannot run profile ${profile.name} until the person agrees. Ask the person to allow Aside for this box, then retry.`;
+          tried.push({ body: bodyId, code: 'consent-required', detail });
+          this.flush(tried, action);
+          return { ...fail('consent-required', detail), profile: profile.name, created: got.created, tried };
+        }
+        book.markAsideAllowed(profile.name);
+        asideConsentGranted = true;
+      }
+      const bodyArgs = bodyId === 'desktop' ? { ...args, browserProfile: profile.name } : args;
+      const out = await this.runOn(bodyId, action, bodyArgs, needId, req.verifiedOwner, box);
       const host = hostOf(out.url) || hostOf(args.url) || (this.sticky?.profile === profile.name ? this.sticky.host ?? '' : '');
       // Structured wall facts only: the desktop pane's handoff reason, or a visit body's password-field count. A visit that
       // could not count fields says nothing about the sign-in: the recorded state stays as it is.
       const fields = (out.session as { passwordFields?: unknown } | undefined)?.passwordFields;
       const measured = this.policy.bodies[bodyId]!.kind === 'tools' || typeof fields === 'number';
-      const wall = (out.handoff as { reason?: unknown } | undefined)?.reason ?? (typeof fields === 'number' && fields > 0 ? 'login' : undefined);
+      const wall = (out.handoff as { reason?: unknown } | undefined)?.reason ?? (out.code === 'login-required' || (typeof fields === 'number' && fields > 0) ? 'login' : undefined);
       let card: SignInCard | null = null;
       if ((wall === 'login' || wall === '2fa') && host) card = book.signInNeeded(profile.name, bodyId, host, label);
       else if (out.ok === true && host && measured) book.markSignedIn(profile.name, bodyId, host);
@@ -356,29 +395,31 @@ export class BrowserContract {
       // Unmeasured and never seen → unknown (null), not «no sign-in needed».
       const needs: boolean | null = state === 'needs-sign-in' ? true : state === 'signed-in' ? false : measured ? false : null;
       const facts = profileFacts(profile, got.created, card, bodyId, host, needs, book);
-      if (out.ok === true) {
+      // «A sign-in is needed» is the box's answer: the person signs in here, the step does not move to another browser.
+      if (out.ok === true || out.code === 'login-required') {
+        if (bodyId === 'aside' && asideConsentGranted) book.markAsideUsed(profile.name);
         if (action === 'open' || action === 'visit' || this.sticky?.profile !== profile.name || this.sticky.body !== bodyId) this.sticky = { body: bodyId, at: this.ports.now(), profile: profile.name, host };
         else { this.sticky.at = this.ports.now(); if (host) this.sticky.host = host; }
         const skipped = tried.length ? ` (after ${tried.map((t) => `${t.body}: ${t.detail}`).join('; ')})` : '';
-        this.flush(tried, action);
+        this.flush(tried, action, bodyId);
         debug.log('browser-contract', 'act', { action, body: bodyId, need: needId, profile: profile.name, tried: tried.length });
         return { ...out, body: bodyId, why: `${why} → ${label}${skipped}`, tried, ...facts, output: `[${label} · ${profile.name}] ${String(out.output ?? 'ok')}${card ? `\n${card.text}` : ''}` };
       }
       const code = String(out.code ?? 'failed');
       tried.push({ body: bodyId, code, detail: String(out.output ?? out.error ?? code) });
       this.noteFailure(bodyId, code);
-      if (code === 'refused' || code === 'handed-off' || code === 'bad-request') {
+      if (ANSWERED.has(code)) {
         this.flush(tried, action);
         return { ...out, body: bodyId, why, tried, ...facts };
       }
     }
     this.flush(tried, action);
     debug.log('browser-contract', 'no-body', { action, need: needId, profile: profile.name, tried: tried.map((t) => `${t.body}:${t.code}`).join(' ') });
-    const sentence = `${noBodySentence(this.policy, tried)} Profile ${profile.name} lives in Aside sub-profile «${profile.aside.profile}»: start Aside, then retry — the box is never moved into a shared browser.`;
-    return { ok: false, code: 'no-body', why, tried, profile: profile.name, created: got.created, error: sentence, output: sentence };
+    const sentence = `${noBodySentence(this.policy, tried)} Profile ${profile.name} runs only in its own box: open the Elanous desktop app or start Aside, then retry.`;
+    return { ok: false, code: 'no-body', why, tried, profile: profile.name, created: got.created, partition: profile.partition, error: sentence, output: sentence };
   }
 
-  private async runOn(bodyId: string, action: string, args: Out, needId: string, box?: VisitBox): Promise<Out> {
+  private async runOn(bodyId: string, action: string, args: Out, needId: string, verifiedMember?: string, box?: VisitBox): Promise<Out> {
     const b = this.policy.bodies[bodyId]!;
     if (b.kind === 'visit') {
       const url = typeof args.url === 'string' ? args.url : '';
@@ -395,13 +436,14 @@ export class BrowserContract {
     }
     const tool = b.actions[action === 'visit' ? 'open' : action];
     if (!tool) return { ok: false, code: 'missing-feature', output: `${b.label} cannot ${action}` };
-    if ((action === 'open' || action === 'visit') && bodyId === 'desktop' && this.policy.needs[needId]?.desktopImportsSession && b.actions.import_session && typeof args.url === 'string') {
+    if ((action === 'open' || action === 'visit') && bodyId === 'desktop' && typeof args.browserProfile !== 'string' && this.policy.needs[needId]?.desktopImportsSession && b.actions.import_session && typeof args.url === 'string') {
       // Signed-in work on the built-in browser: bring that one site's sign-in over first (the person consents in the app).
-      const imp = await this.ports.runTool(b.actions.import_session, { url: args.url });
+      const imp = await this.ports.runTool(b.actions.import_session, { url: args.url }, { verifiedMember });
       const opened = await this.ports.runTool(tool, {
         url: args.url,
+        ...(typeof args.browserProfile === 'string' ? { browserProfile: args.browserProfile } : {}),
         ...(args.runId && args.actorId ? { runId: args.runId, actorId: args.actorId } : {}),
-      });
+      }, { verifiedMember });
       if (opened.ok !== true) return opened;
       return { ...opened, sessionImport: { ok: imp.ok === true, imported: imp.imported ?? 0, code: imp.code ?? null }, output: `${String(opened.output ?? '')}${imp.ok === true ? `\n(sign-in: ${String(imp.output ?? '')})` : `\n(sign-in not brought over: ${String(imp.output ?? imp.code ?? '')} — the page may ask the person to sign in; use handoff)`}` };
     }
@@ -410,12 +452,13 @@ export class BrowserContract {
         relayDrive: true,
         ...(typeof args.consentCardId === 'string' ? { consentCardId: args.consentCardId } : {}),
       };
-      return this.ports.runTool(tool, { ...args, ...relay });
+      return this.ports.runTool(tool, { ...args, ...relay }, { verifiedMember });
     }
     return this.ports.runTool(tool, action === 'visit' ? {
       url: args.url,
+      ...(typeof args.browserProfile === 'string' ? { browserProfile: args.browserProfile } : {}),
       ...(args.runId && args.actorId ? { runId: args.runId, actorId: args.actorId } : {}),
-    } : args);
+    } : args, { verifiedMember });
   }
 
   private noteFailure(body: string, code: string): void {
@@ -424,8 +467,45 @@ export class BrowserContract {
   }
 
   /** Every body that could not take the step (not «cannot do this action») is a friction row — the co-evolution feed. */
-  private flush(tried: Tried[], action: string): void {
-    for (const t of tried) if (t.code !== 'missing-feature') this.ledger({ body: t.body, action, code: t.code, detail: t.detail });
+  private flush(tried: Tried[], action: string, movedTo?: string): void {
+    const nonMissing = movedTo ? tried.findIndex((t) => t.code !== 'missing-feature') : -1;
+    const moveIndex = movedTo && tried.length > 0 ? (nonMissing >= 0 ? nonMissing : 0) : -1;
+    if (movedTo && moveIndex >= 0 && !this.ports.configDir()) {
+      const t = tried[moveIndex]!;
+      this.inMemoryMovements.push({ code: t.code, detail: t.detail, movedTo });
+    }
+    for (let i = 0; i < tried.length; i++) {
+      const t = tried[i]!;
+      const isMovedEntry = Boolean(movedTo) && i === moveIndex;
+      if (t.code === 'missing-feature' && !isMovedEntry) continue;
+      this.ledger({ body: t.body, action, code: t.code, detail: t.detail, ...(isMovedEntry ? { movedTo } : {}) });
+    }
+  }
+
+  private readMovements(): Array<{ reason: string; count: number }> {
+    const dir = this.ports.configDir();
+    if (!dir) return groupJobMovements(this.inMemoryMovements);
+    const file = join(dir, this.policy.ledger.dir, this.policy.ledger.friction);
+    let raw: string;
+    try {
+      raw = readFileSync(file, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      debug.log('browser-contract', 'friction-read-failed', { error: err instanceof Error ? err.message : String(err) });
+      return [];
+    }
+    const rows: FrictionRow[] = [];
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) rows.push(parsed as FrictionRow);
+      } catch (err) {
+        debug.log('browser-contract', 'friction-malformed-line', { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return groupJobMovements(rows);
   }
 
   private ledger(row: Omit<FrictionRow, 'at'>): void {

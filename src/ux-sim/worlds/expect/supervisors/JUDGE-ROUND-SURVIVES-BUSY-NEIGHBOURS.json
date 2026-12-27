@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-ROUND-SURVIVES-BUSY-NEIGHBOURS": {
+      "expect": "green",
+      "reason": "A held desk lock or a landing written meanwhile does not end a judge round; a rewritten ledger is still refused.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

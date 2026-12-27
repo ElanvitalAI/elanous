@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MACHINE-LIFECYCLE-DISK-DEGRADED-REPLACE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Pinned-VM disk shortage triggers bridge grow (+100, cap 300) and golden replacement; degraded pinned VM recovers on readiness pass; capped replaces only; spot never expands; zero disk is unmeasured."
+    }
+  }
+}

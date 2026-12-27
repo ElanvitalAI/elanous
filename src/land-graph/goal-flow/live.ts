@@ -1,9 +1,10 @@
 // GOAL-TO-MAIN live doors. Each gate asks the door the hand uses: git merge-tree · the gate desk's cheap-check · the remote typecheck ·
 // `eln land review-gate`. Nothing here merges. A shadow stops when every gate passed and starts no repair. A run gives the goal and its
 // repairs to the fleet conductor's one placement door, which picks host and body, and waits for the landing the train or a person makes.
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
 import { continueRefusal } from '../../agent-mission/mission-continue.js';
 import { createMissionOutStore } from '../../agent-mission/mission-out.js';
@@ -19,14 +20,23 @@ import { liveRepairConductorFleet } from '../../kit/elan-implement/live.js';
 import { readLedger, type GoalStatus, type BatchState } from '../../kit/fleet-conductor/graph-nodes.js';
 import type { FleetCollect } from '../../worker/fleet.js';
 import { mainStatus } from '../train/main-status.js';
+import { changeUrgent } from '../train/urgent.js';
 import { policiesDir, withOpsValues } from '../../kit/ops-values/reader.js';
 import { readOpenPrSnapshotFile, type SnapshotTarget } from '../../kit/gh-governor/open-pr-snapshot.js';
 import { processBorn } from '../../kit/gate-desk/runner.js';
 import { startWalks, takeRun, type StarterPorts } from './starter.js';
 import { goalFlow, loadFlowPolicy, type CleanupReceipt, type CleanupResource, type FlowAnswer, type FlowPorts, type FlowRow, type FlowWork } from './index.js';
+import { verifyContractProofs } from './proofs.js';
+import { contractFromDocument } from '../../kit/goal-contract/index.js';
+import { readLargeJson } from '../../kit/large-json.js';
+import { defaultListLiveDirectories } from '../../disk-steward/steward.js';
+import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../worker/spot-checkpoint.js';
 
 export const goalFlowLedger = (root: string): string => join(root, 'land-graph', 'goal-to-main.jsonl');
-const rowsOf = (root: string): FlowRow[] => { const f = goalFlowLedger(root); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as FlowRow) : []; };
+const rowsOf = (root: string): FlowRow[] => {
+  const f = goalFlowLedger(root);
+  return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l) as FlowRow]; } catch { return []; } }) : [];
+};
 export interface GoalFlowAsk {
   readonly pr?: number;
   /** The goal text for the fleet; its first line names the cell. */
@@ -42,9 +52,10 @@ export interface GoalFlowAsk {
   readonly replay?: { readonly head: string; readonly main: string; readonly checks: CheapRow };
 }
 export interface CheapRow { readonly head: string; readonly main: string; readonly failures: readonly string[] }
-/** Did the system merge this PR? Its landings are counted under the merge lock (system-landings.json); every other landing is a hand's. */
+/** Did the system merge this PR? Its landings are counted under the merge lock, a fleet PR on the fleet's own count; every other landing is a hand's.
+ *  GOAL-WALK-NAMES-WHO-LANDED: 12-25 #56575 and #56763 rode on the fleet's count and were written down as «landed by the hand line». */
 function systemLanded(root: string, pr: number): boolean {
-  try { return (JSON.parse(readFileSync(join(root, 'land-graph', 'system-landings.json'), 'utf8')) as { prs?: unknown[] }).prs?.includes(pr) === true; } catch { return false; }
+  return ['system-landings.json', 'fleet-landings.json'].some(name => { try { return (JSON.parse(readFileSync(join(root, 'land-graph', name), 'utf8')) as { prs?: unknown[] }).prs?.includes(pr) === true; } catch { return false; } });
 }
 const red = (code: string, why: string): FlowAnswer => ({ ok: false, code, why });
 
@@ -75,7 +86,7 @@ type GoalCleanupContext =
 
 function readGoalCleanupContext(root: string, work: FlowWork): GoalCleanupContext {
   let data: unknown;
-  try { data = JSON.parse(readFileSync(join(root, 'loop-agents', 'fleet-conductor', 'ledger.json'), 'utf8')) as unknown; }
+  try { data = readLargeJson<unknown>(join(root, 'loop-agents', 'fleet-conductor', 'ledger.json')); }
   catch (error) {
     return { ok: false, cause: (error as NodeJS.ErrnoException).code === 'ENOENT'
       ? keepReceipt('ownership-unavailable', 'the conductor ledger is absent')
@@ -113,15 +124,197 @@ export function cleanupCause(root: string, work: FlowWork): { code: string; why:
   return ctx.ok ? keepReceipt('ownership-unavailable', 'the conductor does not provide verified ownership and safe cleanup evidence for each resource') : ctx.cause;
 }
 
-/** This graph observes only: a ledger reference never authorizes deletion or release. */
-export function cleanupResource(root: string, _repo: string, work: FlowWork, _resource: CleanupResource, _now = Date.now): CleanupReceipt {
-  return { outcome: 'retained', ...cleanupCause(root, work) };
+type FolderStatus =
+  | { readonly ok: true; readonly dirty: readonly string[]; readonly ignored: readonly string[] }
+  | { readonly ok: false; readonly cause: { readonly code: string; readonly why: string } };
+
+const rebuildableIgnoredPathParts = (repo: string): readonly string[] => {
+  const source = readFileSync(join(repo, 'graphs', 'policies', 'fleet-conductor.yaml'), 'utf8');
+  const data: unknown = parse(source);
+  if (!isRecord(data) || !isRecord(data.cleanup)) throw new Error('rebuildable ignored path policy is unreadable');
+  const parts: unknown = data.cleanup.rebuildable_ignored_path_parts;
+  if (!Array.isArray(parts) || !parts.length || parts.some(part => typeof part !== 'string' || !part || part.split('/').some((p: string) => !p || p === '.' || p === '..') || part.includes('\\'))) throw new Error('rebuildable ignored path policy is unreadable');
+  return parts as string[];
+};
+
+/** Every read and the removal end after two minutes and start no hook. An end by the clock throws, and what throws keeps the folder. */
+const CLEAN_MS = 120_000; // not-policy: a safety end; more time never lets a folder go
+const cleanGit = (cwd: string, args: readonly string[]): string => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
+  { cwd, encoding: 'utf8', timeout: CLEAN_MS, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+const within = (path: string, folder: string): boolean => path === folder || path.startsWith(folder + sep);
+
+export interface CleanupDeps {
+  /** Refs that hold main as it is on GitHub. */ readonly mains?: readonly string[];
+  /** Folders where a process works now; undefined = this could not be read. */ readonly liveFolders?: () => readonly string[] | undefined;
+  readonly clock?: () => number;
+}
+
+/** The folders of the processes that live now. Linux tells it in /proc; a Mac needs the reader of the disk steward. A process of another person
+ *  cannot be read and does not count. */
+function liveFolders(): readonly string[] | undefined {
+  if (process.platform !== 'linux') { const seen = defaultListLiveDirectories(); return seen.ok ? seen.value : undefined; }
+  try { return readdirSync('/proc').filter(x => /^\d+$/.test(x)).flatMap(pid => { try { return [readlinkSync(`/proc/${pid}/cwd`)]; } catch { return []; } }); }
+  catch { return undefined; }
+}
+
+/** Landed or closed, by the conductor's own list or by the squash commit on main. A goal is «done» as soon as its PR opens, so its status alone says nothing. */
+function prEnded(root: string, repo: string, pr: number, mains: readonly string[]): boolean {
+  try {
+    const row = readLargeJson<Record<string, { state?: string }>>(join(root, 'loop-agents', 'fleet-conductor', 'pr-terminal.json'))[String(pr)];
+    if (row?.state === 'MERGED' || row?.state === 'CLOSED') return true;
+  } catch { /* the list is optional; main answers below */ }
+  return mains.some(ref => {
+    try { return cleanGit(repo, ['log', '--first-parent', '-n', '400', '--format=%s', ref, '--']).split('\n').some(l => l.endsWith(`(#${pr})`)); } catch { return false; }
+  });
+}
+
+/** The commit that would be lost with the folder, or undefined when GitHub or refs/op-keep/ holds it. */
+function loneCommit(repo: string, folder: string, landed: string, mains: readonly string[]): string | undefined {
+  const head = cleanGit(folder, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+  const holds = (ref: string): boolean => { try { cleanGit(repo, ['merge-base', '--is-ancestor', head, ref]); return true; } catch { return false; } };
+  // The head of a pull request stays on GitHub as refs/pull/<n>/head, and with it every commit before it.
+  if (head === landed || holds(landed) || mains.some(holds)) return undefined;
+  const refs = cleanGit(repo, ['for-each-ref', '--contains', head, '--format=%(objectname) %(refname)', 'refs/op-keep/', 'refs/remotes/origin/']).split('\n').filter(Boolean);
+  if (refs.some(r => r.includes(' refs/op-keep/'))) return undefined;
+  // A branch that is only remembered here may be gone from GitHub: ask GitHub itself.
+  const known = new Set(refs.map(r => r.slice(0, 40)));
+  if (known.size && cleanGit(repo, ['ls-remote', '--heads', 'origin']).split('\n').some(l => known.has(l.slice(0, 40)))) return undefined;
+  return head;
+}
+
+/** Key and login files below a rebuildable folder. The names are those that never leave a server in a copy (spot-checkpoint.yaml). A package under
+ *  node_modules brings files with such names itself, so only its cache is looked through; a link is removed without what it points to. */
+function secretFiles(folder: string, ignored: readonly string[], clock: () => number): string[] {
+  const never = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(runtimeRoot())).capsule.neverCopy.map(g => new Bun.Glob(g.toLowerCase()));
+  const until = clock() + CLEAN_MS, found: string[] = [];
+  const look = (path: string): void => {
+    if (clock() > until) throw new Error('looking for key files took too long');
+    const name = relative(folder, path).split(sep).join('/');
+    if (never.some(g => g.match(name.toLowerCase()) || g.match(name.toLowerCase() + '/x'))) { found.push(name); return; }
+    if (!lstatSync(path).isDirectory()) return;
+    const packages = name.split('/').at(-1) === 'node_modules';
+    for (const child of readdirSync(path)) if (!packages || child === '.cache') look(join(path, child));
+  };
+  for (const path of ignored) look(join(folder, path));
+  return found;
+}
+
+const folderStatus = (folder: string): FolderStatus => {
+  try {
+    const output = cleanGit(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']);
+    const records = output.split('\0').filter(Boolean);
+    const ignored: string[] = [];
+    const dirty: string[] = [];
+    for (let i = 0; i < records.length; i++) {
+      const record = records[i]!;
+      const code = record.slice(0, 2), path = record.slice(3).replace(/\/$/, '');
+      if (code === '!!') ignored.push(path);
+      else {
+        dirty.push(path);
+        if (code.includes('R') || code.includes('C')) { const original = records[++i]; if (original) dirty.push(original); }
+      }
+    }
+    return { ok: true, dirty, ignored };
+  } catch {
+    return { ok: false, cause: keepReceipt('git-status-unreadable', 'the ended work folder status could not be read') };
+  }
+};
+
+const worktreeFolder = (repo: string, recorded: unknown): string | undefined => {
+  if (typeof recorded !== 'string' || !recorded.trim()) return undefined;
+  const recordedPath = resolve(repo, recorded);
+  let folder: string;
+  try {
+    if (!lstatSync(recordedPath).isDirectory()) return undefined;
+    folder = realpathSync(recordedPath);
+    if (folder === realpathSync(repo)) return undefined;
+  } catch { return undefined; }
+  const output = cleanGit(repo, ['worktree', 'list', '--porcelain', '-z']);
+  const paths = output.split('\0').filter(record => record.startsWith('worktree ')).map(record => resolve(record.slice(9)));
+  return paths.includes(folder) ? folder : undefined;
+};
+
+const pathParts = (path: string): string[] => String(path).replace(/\\/g, '/').split('/').filter(Boolean);
+const pathMatchesPolicy = (path: string, policyPart: string): boolean => {
+  const actual = pathParts(path), expected = pathParts(policyPart);
+  if (!expected.length || expected.length > actual.length) return false;
+  return actual.some((_, index) => expected.every((part, offset) => actual[index + offset] === part));
+};
+
+const folderReceipt = (paths: readonly string[]): { code: string; why: string; paths: readonly string[]; count?: number } => ({
+  code: 'folder-holds-files',
+  why: 'files that are not safely rebuildable remain in the ended work folder',
+  paths: paths.slice(0, 20),
+  ...(paths.length > 20 ? { count: paths.length } : {}),
+});
+
+const inspectAndRemoveFolder = (repo: string, folder: string, policy: readonly string[], landed: string, deps: Required<CleanupDeps>): CleanupReceipt => {
+  let hasIgnored = false;
+  const inspect = (): CleanupReceipt | undefined => {
+    const live = deps.liveFolders();
+    if (!live) return { outcome: 'retained', ...keepReceipt('process-unknown', 'the folders of the living processes could not be read') };
+    if (live.some(path => within(path, folder))) return { outcome: 'retained', ...keepReceipt('process-inside', 'a living process works inside the ended work folder') };
+    const status = folderStatus(folder);
+    if (!status.ok) return { outcome: 'retained', ...status.cause };
+    hasIgnored = status.ok && status.ignored.length > 0;
+    if (status.dirty.length) return { outcome: 'retained', ...folderReceipt(status.dirty) };
+    const unsafe = status.ignored.filter(path => !policy.some(part => pathMatchesPolicy(path, part)));
+    if (unsafe.length) return { outcome: 'retained', ...folderReceipt(unsafe) };
+    let secret: string[];
+    try { secret = secretFiles(folder, status.ignored, deps.clock); }
+    catch { return { outcome: 'retained', ...keepReceipt('folder-unreadable', 'the ignored files could not be looked through for keys') }; }
+    if (secret.length) return { outcome: 'retained', ...folderReceipt(secret) };
+    let lone: string | undefined;
+    try { lone = loneCommit(repo, folder, landed, deps.mains); }
+    catch { return { outcome: 'retained', ...keepReceipt('commit-unreadable', 'it could not be read whether its last commit is kept elsewhere') }; }
+    if (lone) return { outcome: 'retained', ...keepReceipt('commit-only-here', `commit ${lone} exists only in the ended work folder`) };
+    return undefined;
+  };
+  const first = inspect();
+  if (first) return first;
+  const second = inspect();
+  if (second) return second;
+  try {
+    cleanGit(repo, ['worktree', 'remove', ...(hasIgnored ? ['--force'] : []), folder]);
+    if (existsSync(folder)) return { outcome: 'retained', ...keepReceipt('worktree-remove-failed', 'the ended work folder is still there after its removal') };
+    return { outcome: 'cleaned', code: 'folder-removed', why: 'the ended work folder contained only rebuildable ignored files' };
+  } catch {
+    return { outcome: 'retained', ...keepReceipt('worktree-remove-failed', 'git refused to remove the ended work folder') };
+  }
+};
+
+/** A folder is removed only when its goal and PR ended, no process works in it, its last commit is kept elsewhere, and two reads found only
+ *  files that a build makes again and no key among them. Whatever cannot be read, or takes too long, keeps the folder. */
+export function cleanupResource(root: string, repo: string, work: FlowWork, resource: CleanupResource, deps: CleanupDeps = {}): CleanupReceipt {
+  if (resource !== 'folder') return { outcome: 'retained', ...cleanupCause(root, work) };
+  const context = readGoalCleanupContext(root, work);
+  if (!context.ok) return { outcome: 'retained', ...context.cause };
+  // Only an ended goal gives its folder back: its body is finished and its PR landed or was closed. Any other state keeps the folder.
+  const mains = deps.mains ?? ['refs/remotes/origin/main'], status = String(context.goal.status);
+  if (status !== 'done' && status !== 'failed') return { outcome: 'retained', ...keepReceipt('goal-not-ended', `the conductor still calls the goal «${status}»`) };
+  if (!prEnded(root, repo, work.pr, mains)) return { outcome: 'retained', ...keepReceipt('pr-not-ended', `#${work.pr} neither landed nor was closed`) };
+  let folder: string | undefined, policy: readonly string[];
+  try {
+    folder = worktreeFolder(repo, context.goal.worktree);
+    policy = rebuildableIgnoredPathParts(repo);
+  } catch {
+    return { outcome: 'retained', ...keepReceipt('worktree-unavailable', 'the ended work folder or cleaner policy could not be read') };
+  }
+  if (!folder || resolve(folder) === resolve(repo)) return { outcome: 'retained', ...keepReceipt('folder-not-owned', 'the ended work folder is not uniquely known') };
+  try { lstatSync(folder); } catch { return { outcome: 'retained', ...keepReceipt('worktree-unavailable', 'the ended work folder is absent') }; }
+  return inspectAndRemoveFolder(repo, folder, policy, work.head, { mains, liveFolders: deps.liveFolders ?? liveFolders, clock: deps.clock ?? Date.now });
 }
 
 export interface LiveFlowDeps {
   readonly spawnElanous?: typeof spawnElanousBun;
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** External command transport; defaults to spawning the real process. */
+  readonly exec?: (argv: string[], cwd: string) => Promise<{ rc: number; out: string; err: string }>;
+  readonly proofs?: FlowPorts['proofs'];
+  readonly replanDraft?: FlowPorts['replanDraft'];
+  readonly secondLook?: FlowPorts['secondLook'];
+  readonly writeContract?: FlowPorts['writeContract'];
 }
 
 export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run: string, deps: LiveFlowDeps = {}): FlowPorts {
@@ -132,20 +325,33 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
     return { rc, out: out.trim(), err: err.trim() };
   };
   const exec = async (argv: string[]): Promise<{ rc: number; out: string; err: string }> => {
+    if (deps.exec) return deps.exec(argv, repo);
     return read(Bun.spawn(argv, { cwd: repo, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' }));
   };
   const must = async (argv: string[]) => { const r = await exec(argv); if (r.rc) throw new Error(`${argv.slice(0, 3).join(' ')}: ${(r.err || r.out).slice(-300)}`); return r.out; };
   const ref = `refs/elanous/goal-flow/${run}`, fleet = liveRepairConductorFleet(root);
   let worker: string | undefined, currentMissionId = ask.missionId, wrappedPr: number | undefined, wrappedAlready: { readonly code: string; readonly why: string; readonly already: true } | undefined, lastWorkResult: FleetCollect['result'] = null;
   const mainNow = async () => { if (ask.replay) return ask.replay.main; await must(['git', 'fetch', '-q', '--refmap=', 'origin', `+refs/heads/main:${ref}/main`]); return must(['git', 'rev-parse', `${ref}/main`]); };
+  let receiptAsked: string | undefined;   // the head whose boarding receipt was asked for; the desk answers from one that is there
+  const askReceipt = (pr: number, head: string, why: string) => {
+    if (receiptAsked === head) return;
+    liveSubmitAsk(liveDeskStore(root), loadJobKinds(), root, { kind: 'pregate-light', by: 'goal-to-main', params: { pr: String(pr), head, why } }, Date.now());
+    receiptAsked = head;
+  };
+  /** The one refusal of the landing door that only a changed PR ends. Unread = none: the door asks again itself before it lands. */
+  const landingRefuses = async (pr: number, head: string): Promise<string | undefined> => {
+    try { const { livePaths, systemTakes } = await import('../train/live.js'), why = systemTakes({ ...livePaths(), stateRoot: root, repo }, pr, head); return why.startsWith('proof only:') ? why : undefined; } catch { return undefined; }
+  };
   /** The squash commit of this PR on main. */
   const landing = async (pr: number) => (await must(['git', 'log', '--first-parent', '-n', '400', '--format=%H %s', await mainNow()])).split('\n').find(l => l.endsWith(`(#${pr})`))?.slice(0, 40);
   let desk: string | undefined;   // the job this walk waits for
+  let repairWorker: string | undefined, repairAsked: number | undefined;   // the fleet's goal of the repair this walk asked for, and since when
+  let toSystem: string | undefined;   // the head given to the system's own landing
   const gates: Record<string, (w: FlowWork) => Promise<FlowAnswer>> = {
     'merge-state': async ({ pr, head }) => {
       const main = await mainNow();
       await must(['git', 'fetch', '-q', '--refmap=', 'origin', `+${ask.replay ? head : `refs/pull/${pr}/head`}:${ref}/head`]);
-      if (!ask.replay && mainStatus(root, new Date(), main).status === 'red') return red('main-red', `main ${main.slice(0, 12)} is red`);
+      if (!ask.replay && mainStatus(root, new Date(), main).checkStatus === 'red') return red('main-red', `main ${main.slice(0, 12)} is red`);
       const merged = await exec(['git', 'merge-tree', '--write-tree', '--name-only', main, head]);
       if (merged.rc > 1) throw new Error(merged.err.slice(-300));
       return merged.rc ? red('conflict', merged.out.split('\n\n')[0]!.split('\n').slice(1).join(', ')) : { ok: true, evidence: `merges with ${main.slice(0, 12)}` };
@@ -178,7 +384,16 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
       const r = await read(runElanous(['land', 'review-gate', String(pr), '--json'], { cwd: repo, stateDir: root, stdin: 'ignore' } as never));
       const row = JSON.parse(r.out.split('\n').at(-1) || 'null') as { head: string; admit: boolean; cls?: string; via?: string; why: string } | null;
       if (!row || row.head !== head) return red('pending', row ? 'the review door reads another head' : r.err.slice(-300));
-      return row.admit ? { ok: true, evidence: `${row.via}: ${row.why}` } : red(row.cls === 'held' ? 'paused' : row.cls === 'review-required' ? 'pending' : 'review-fail', row.why);
+      if (row.admit) {
+        // GOAL-WALK-HEARS-THE-LANDING: #56806 passed every gate, the train took it off its line («proof only»), and the walk waited for a landing that could not come.
+        // #56738 got a new head from a repair, and nobody asked for the receipt that the train boards on.
+        const refusal = await landingRefuses(pr, head);
+        if (refusal) return red('proof-only', refusal);
+        askReceipt(pr, head, 'the walk passed its gates');
+        return { ok: true, evidence: `${row.via}: ${row.why}` };
+      }
+      if (row.cls === 'held') askReceipt(pr, head, 'held: whoever reads it needs the result'); // HELD-PR-IS-CHECKED-TOO: the hold stops the landing only
+      return red(row.cls === 'held' ? 'paused' : row.cls === 'review-required' ? 'pending' : 'review-fail', row.why);
     },
   };
   return {
@@ -279,16 +494,20 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
       return ans;
     },
     headOf: async pr => ask.replay?.head ?? (await must(['git', 'ls-remote', 'origin', `refs/pull/${pr}/head`])).split('\t')[0]!,
-    gate: (name, work) => gates[name]!(work),
+    // GOAL-WALK-SEES-ITS-PR-LAND: #56768 landed while its walk still waited for a check. The check was cancelled as «pr-closed», and a finished goal went to a person.
+    gate: async (name, work) => {
+      const answer = await gates[name]!(work), at = !answer.ok && answer.code === 'pr-closed' ? await landing(work.pr) : undefined;
+      return at ? { ok: true, landed: true, evidence: at, ...(systemLanded(root, work.pr) ? {} : { hand: 'landed by the hand line' }) } : answer;
+    },
     repairSameSession: async ({ pr, head }, r) => {
       if (!currentMissionId && worker) currentMissionId = goalMissionId(root, worker);
       if (!currentMissionId) return { ok: false, refused: 'continue-not-found: no missionId for this goal' };
       const store = createMissionOutStore(root), refused = continueRefusal(id => store.read(id), currentMissionId);
       if (refused) return { ok: false, refused };
-      const { landRepairUnitGoal } = await import('../../kit/elan-organ/form-source.js');
+      const { landRepairAsk } = await import('../../kit/elan-organ/form-source.js');
       const promptFile = join(root, 'land-graph', `repair-${pr}-${Date.now()}.md`);
       mkdirSync(dirname(promptFile), { recursive: true });
-      writeFileSync(promptFile, landRepairUnitGoal(pr, head, r.code, r.why));
+      writeFileSync(promptFile, landRepairAsk(pr, head, r.code, r.why));
       const res = await read(runElanous(['mission', 'continue', currentMissionId, '--prompt-file', promptFile, '--output-format', 'json'], { cwd: repo, stateDir: root, stdin: 'ignore' } as never));
       try {
         const parsed = JSON.parse(res.out.split('\n').at(-1) || '{}') as { missionId?: string; reason?: string };
@@ -298,27 +517,69 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
     },
     // The conductor owns one repair per PR and head; `busy` = another repair still holds this PR.
     repair: async ({ pr, head }, r) => {
-      const { landRepairUnitGoal } = await import('../../kit/elan-organ/form-source.js');
-      const s = await fleet.spawn({ target: 'child-harness', owner: 'goal-to-main', goal: landRepairUnitGoal(pr, head, r.code, r.why), params: { elan: 'goal-to-main' } });
+      const { landRepairAsk } = await import('../../kit/elan-organ/form-source.js');
+      const s = await fleet.spawn({ target: 'child-harness', owner: 'goal-to-main', goal: landRepairAsk(pr, head, r.code, r.why), params: { elan: 'goal-to-main' } });
+      if (s.ok) { repairWorker = s.workerId; repairAsked ??= now(); }
       return s.ok ? null : s.refused;
     },
+    repairBegan: async () => (repairWorker ? repairWaits(root, repairWorker, repairAsked ?? 0) : null),
     seats: async () => { /* the limit is in the ledger row: the guardian reads demand from the desk's own queue */ },
-    landed: async ({ pr }) => {
+    landed: async ({ pr, head }) => {
       if (!ask.wait) return { ok: true, landed: false, evidence: 'every gate passed; nothing was merged' };
       const at = await landing(pr);
+      // GOAL-WALK-LANDS-BY-THE-SYSTEM: #56595 passed every gate, but its number was outside the share, so it stood 109 minutes in the
+      // hand line. A head that a walk brought this far is the system's. Holds, protected paths and the merge guard are asked as for any other.
+      if (!at && toSystem !== head) { changeUrgent(root, { pr, head, by: 'goal-to-main', why: 'every gate of its walk passed', at: now() }); toSystem = head; }
+      if (at && !systemLanded(root, pr)) await sleep(10_000); // not-policy: main shows the merge a second before the count is written
       return at ? { ok: true, landed: true, evidence: at, ...(systemLanded(root, pr) ? {} : { hand: 'landed by the hand line' }) } : red('pending', 'every gate passed; waiting for the landing');
     },
     // Green counts only when main was measured at this landing or after it.
     confirm: async ({ pr }) => {
-      const at = await landing(pr), { row, status } = mainStatus(root, new Date(), await mainNow());
+      const at = await landing(pr), { row, checkStatus: status } = mainStatus(root, new Date(), await mainNow());
       if (!at || !row?.head) return red('pending', 'main is not measured yet');
       const covers = (await exec(['git', 'merge-base', '--is-ancestor', at, row.head])).rc === 0;
       if (covers && status === 'red') return red('main-red', `main is red at ${row.head.slice(0, 12)}: ${(row.failingChecks ?? []).join(', ')}`);
       return covers && row.status === 'green' ? { ok: true, evidence: `${at.slice(0, 12)} is in main, green at ${row.head.slice(0, 12)}` } : red('pending', `main measured at ${row.head.slice(0, 12)}, not yet past ${at.slice(0, 12)}`);
     },
     cleanupCause: work => cleanupCause(root, work),
-    cleanup: (work, resource) => cleanupResource(root, repo, work, resource, Date.now),
+    cleanup: (work, resource) => cleanupResource(root, repo, work, resource, { mains: [`${ref}/main`, 'refs/remotes/origin/main'] }),
     rows: () => rowsOf(root),
+    proofOnlyLimit: loadFlowPolicy(root).proofOnlyRefusalsMax,
+    repairResolved: async ({ head }) => {
+      if (!repairWorker) return false;
+      try {
+        const g = goalRow(root, repairWorker);
+        return g?.status === 'done' && g.repairHead === head && g.why === 'cell asks for a scene only';
+      } catch { return false; }
+    },
+    proofOnlyOwner: why => {
+      const id = /proof only: ([^\s]+) asks/u.exec(why)?.[1];
+      if (!id) return null;
+      try {
+        const { cellOwners } = require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js');
+        return cellOwners([id], root)[0]?.owner ?? null;
+      } catch { return null; }
+    },
+    proofs: deps.proofs ?? (async work => {
+      if (ask.replay) return { ok: true, evidence: 'not judged in a replay' };
+      const parsed = ask.goal ? contractFromDocument(ask.goal) : undefined;
+      if (!parsed || !('value' in parsed)) return { ok: true, evidence: 'no contract attached' };
+      const store = liveDeskStore(root), kinds = loadJobKinds();
+      const checkDeskKind = async (kind: string, ref: string, head: string) => {
+        const { answered, submitted } = liveSubmitAsk(store, kinds, root, { kind, by: 'goal-to-main', params: { pr: String(work.pr), head, ref } }, Date.now());
+        const job = answered?.job ?? submitted!.job;
+        const a = deskAnswer(job);
+        if (a.ok) return { status: 'pass' as const, evidence: a.evidence };
+        return a.code === 'pending' ? { status: 'pending' as const, why: a.why } : { status: 'fail' as const, why: a.why };
+      };
+      return verifyContractProofs(parsed.value, work.head, {
+        checkSimScene: (ref, head) => checkDeskKind('sim-scene', ref, head),
+        checkTestFile: (ref, head) => checkDeskKind('pregate-light', ref, head),
+      });
+    }),
+    ...(deps.replanDraft ? { replanDraft: deps.replanDraft } : {}),
+    ...(deps.secondLook ? { secondLook: deps.secondLook } : {}),
+    ...(deps.writeContract ? { writeContract: deps.writeContract } : {}),
     record: row => appendJsonl(goalFlowLedger(root), { run, mode: ask.replay ? 'replay' : ask.wait ? 'run' : 'shadow', ...row }),
     now, sleep,
   };
@@ -330,6 +591,15 @@ const goalMissionId = (root: string, worker: string): string | undefined => {
   const g = ledger.goals[/^conductor:([^@#]+)/.exec(worker)?.[1] ?? ''];
   return g?.batch ? ledger.batches[g.batch]?.missionId : undefined;
 };
+/** What the fleet says a repair waits for while no body has begun it · null = a body took it since it was asked, or it is over. */
+export function repairWaits(root: string, worker: string, askedAt: number): { code: string; why: string } | null {
+  const ledger = readLedger({ dir: join(root, 'loop-agents', 'fleet-conductor') }), g = ledger.goals[/^conductor:([^@#]+)/.exec(worker)?.[1] ?? ''];
+  if (!g) return { code: 'not-taken-in', why: 'the fleet has not taken the repair into its line' };
+  if (!['routed', 'written', 'verified'].includes(g.status)) return null;
+  const batch = g.batch ? ledger.batches[g.batch] : undefined;
+  if (batch && Date.parse(batch.at) >= askedAt) return null;   // a body had it and gave it back: that was a try
+  return g.wait ? { code: g.wait.code, why: `${g.wait.why}${g.wait.hosts?.length ? ` (${g.wait.hosts.length} servers)` : ''}, since ${g.wait.since}` } : { code: 'waiting', why: `the repair is ${g.status} and no server has taken it` };
+}
 /** The conductor's class for a goal without a PR (execution-yield.ts GoalOutcome), newest first. */
 function goalClass(root: string, worker: string): { class: string; reason: string } | undefined {
   const goal = /^conductor:([^@#]+)/.exec(worker)?.[1];
@@ -350,9 +620,14 @@ export function implementOutcome(result: { ok: boolean; summary: string; outputP
   return outcome?.class === 'verified-elsewhere' ? { code: 'closed-elsewhere', why: `${why}; its work was not seen on main` } : { code: outcome?.class ?? 'unknown', why };
 }
 
+/** The graph contents, not just its declared version, identify the executed graph. */
+export function goalFlowGraphVersion(): string {
+  return createHash('sha256').update(readFileSync(join(runtimeRoot(), 'graphs/goal-flow/goal-to-main.yaml'))).digest('hex');
+}
+
 /** Walk one PR through every gate. `green` = the graph would land this head; otherwise the last refusal says why not. */
 export async function runGoalFlow(ports: FlowPorts, repairs = false, signal?: AbortSignal, startedBy?: string): Promise<{ green: boolean; run: GraphRunState; refusal?: { code: string; why: string } }> {
-  const flow = goalFlow(ports, loadFlowPolicy(), repairs);
+  const flow = goalFlow(ports, loadFlowPolicy(), repairs, goalFlowGraphVersion());
   const run = await runGraph(join(runtimeRoot(), 'graphs/goal-flow/goal-to-main.yaml'), { input: {}, quiet: true, deps: { ...(startedBy ? { startedBy } : {}), inProcessHandlers: flow.handlers, dispatchGraphSubscription: flow.subscribe }, ...(signal ? { signal } : {}) });
   const { refusal } = flow.last();
   return { green: run.path.at(-1) === 'shadow' || run.path.at(-1) === 'done', run, ...(refusal ? { refusal } : {}) };
@@ -366,17 +641,21 @@ const starterPolicy = (root: string) => {
 /** One pass reads the shared open-PR copy and starts fleet runs with available capacity. */
 export function startGoalWalks(root: string, repo: string, target: SnapshotTarget, argv: readonly string[], ports: Partial<StarterPorts> = {}): ReturnType<typeof startWalks> {
   const policy = starterPolicy(root);
-  return startWalks({ root, prs: () => readOpenPrSnapshotFile(root, target)?.prs ?? [], rows: () => rowsOf(root), born: processBorn, now: Date.now,
-    start: pr => { const child = spawn(argv[0]!, [...argv.slice(1), 'land', 'goal-run', '--pr', String(pr), '--repair', '--started-by', 'goal-walks'], { cwd: repo, detached: true, stdio: 'ignore' });
+  return startWalks({ root, prs: () => readOpenPrSnapshotFile(root, target)?.prs ?? [], rows: () => rowsOf(root), record: row => appendJsonl(goalFlowLedger(root), { mode: 'run', ...row }), born: processBorn, now: Date.now,
+    start: pr => {
+      // What a run says when it dies at once is kept: on 12-25 all of them died for six hours and no row, log or letter said why.
+      const said = openSync(join(root, 'land-graph', 'goal-runs', `${pr}.err`), 'w');
+      const child = spawn(argv[0]!, [...argv.slice(1), 'land', 'goal-run', '--pr', String(pr), '--repair', '--started-by', 'goal-walks'], { cwd: repo, detached: true, stdio: ['ignore', 'ignore', said] });
+      closeSync(said);
       child.on('error', () => console.error(`goal-walks: #${pr} did not start`)).unref(); return child.pid; },
     ...ports }, policy.run, policy.branches);
 }
 
 export interface ShadowResult { pr: number; head: string; green: boolean; code: string; why: string; run: string; steps: FlowRow[] }
 /** One goal (or one PR) to main. The landing itself is not made here. */
-export async function runGoal(root: string, repo: string, ask: { goal?: string; pr?: number; missionId?: string; startedBy?: string }, repairs: boolean): Promise<ShadowResult> {
+export async function runGoal(root: string, repo: string, ask: { goal?: string; pr?: number; missionId?: string; startedBy?: string }, repairs: boolean, deps: LiveFlowDeps = {}): Promise<ShadowResult> {
   if (!!ask.goal?.trim() === !!ask.pr) throw new Error('Give one of --goal and --pr');
-  return walkOnce(root, repo, { ...ask, wait: true }, repairs);
+  return walkOnce(root, repo, { ...ask, wait: true }, repairs, deps);
 }
 export async function shadowGoal(root: string, repo: string, pr: number, checks?: CheapRow, startedBy?: string): Promise<ShadowResult> {
   if (!(pr > 0) || (checks && (![checks.head, checks.main].every(s => /^[a-f0-9]{40}$/.test(s)) || !Array.isArray(checks.failures)))) throw new Error('A replay needs one cheap-check row: {head, main, failures}');
@@ -389,8 +668,8 @@ export async function takenOnce(root: string, ports: Pick<FlowPorts, 'implemente
   const other = takeRun(root, pr, await ports.headOf(pr), born, me);
   return other === null ? pr : { code: 'running', why: `another run (process ${other}) already takes #${pr} to main` };
 }
-async function walkOnce(root: string, repo: string, ask: GoalFlowAsk, repairs: boolean): Promise<ShadowResult> {
-  const id = crypto.randomUUID(), steps: FlowRow[] = [], ports = liveFlowPorts(root, repo, ask, id);
+async function walkOnce(root: string, repo: string, ask: GoalFlowAsk, repairs: boolean, deps: LiveFlowDeps = {}): Promise<ShadowResult> {
+  const id = crypto.randomUUID(), steps: FlowRow[] = [], ports = liveFlowPorts(root, repo, ask, id, deps);
   const r = await runGoalFlow({ ...ports, ...(repairs ? { implemented: () => takenOnce(root, ports) } : {}), record: row => { steps.push(row); ports.record(row); } }, repairs, undefined, ask.startedBy ?? 'person');
   return { pr: [...steps].reverse().find(s => s.pr)?.pr ?? ask.pr ?? 0, head: [...steps].reverse().find(s => s.head)?.head ?? '', green: r.green, code: r.green ? '' : r.refusal?.code ?? 'error', why: r.green ? steps.at(-1)?.why ?? '' : r.refusal?.why ?? r.run.reason ?? '', run: r.run.runId, steps };
 }

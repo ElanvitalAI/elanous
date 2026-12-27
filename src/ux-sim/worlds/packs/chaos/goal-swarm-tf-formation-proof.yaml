@@ -1,0 +1,5 @@
+schema: 1
+world: chaos
+scenarios:
+  - id: GOAL-SWARM-TF-FORMATION-PROOF
+    module: src/ux-sim/sim-world/chaos/goal-swarm-tf-formation-proof.ts

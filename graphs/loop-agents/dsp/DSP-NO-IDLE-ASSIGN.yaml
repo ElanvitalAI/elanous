@@ -1,0 +1,27 @@
+schema: elan-sim-scene@1
+id: DSP-NO-IDLE-ASSIGN
+title: No assignment when there are no idle hands
+agent: dsp
+assumptions: { seed: 1, clock: "2026-12-12T00:00:00Z", llm: stub }
+world:
+  hands: []
+  cells:
+    - { id: READY-0, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-1, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-2, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-3, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-4, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-5, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-6, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-7, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-8, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-9, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-10, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-11, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-12, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-13, title: Ready, status: yellow, priority: P1, paths: [] }
+    - { id: READY-14, title: Ready, status: yellow, priority: P1, paths: [] }
+ticks: [{}]
+expect:
+  - { tick: 1, kind: behavior, row: kpi-ok-quiet }
+  - { tick: 1, kind: acted, row: assign, none: true }

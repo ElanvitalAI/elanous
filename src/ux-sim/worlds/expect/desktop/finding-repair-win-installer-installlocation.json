@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FINDING-REPAIR-WIN-INSTALLER-INSTALLLOCATION-EMPTY": {
+      "expect": "green",
+      "greenSince": "FINDING-REPAIR-WIN-INSTALLER-INSTALLLOCATION-EMPTY",
+      "reason": "The verifier rejects the source-pinned C# collector's DisplayIcon folder mismatch."
+    }
+  }
+}

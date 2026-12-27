@@ -1,4 +1,10 @@
-graph_id: tab-utilization
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: tab-utilization
+  version: 1.0.0
+  layer: flow
+  purpose: Tab Utilization
+cap: L3
 policy:
   min_idle_ms: 900000
   nudge_cooldown_ms: 900000
@@ -11,13 +17,12 @@ loop:
   owner: MVP-B
   trigger:
     cron: '*/5 * * * *'
-    events: [manual]
-version: 1
-entry_node: tick
-terminal_nodes: [done, failed]
+    events: [ manual ]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - { node_id: tick, kind: agent, recipe: 'cmd:tab-utilization-tick', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: tick, type: agent, recipe: 'cmd:tab-utilization-tick', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, none: done, failed: failed, error: failed } }

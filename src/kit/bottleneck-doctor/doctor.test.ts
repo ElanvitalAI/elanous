@@ -197,7 +197,7 @@ test('receiver tick age outranks review load after main, and missing ticks raise
     const metric = 'organ_stalled:JUDGE-BUTLER';
     const read = async (): Promise<Facts> => {
       const observed = await observe(root, now, config, {
-        idle: async () => ({ idleWithWork: [], stalledHolders: [] }), env: { ...process.env, LAND_TRAIN_QUEUE: '' },
+        idle: async () => ({ idleWithWork: [], stalledHolders: [] }), jobKindZeroSuccess: async () => [], env: { ...process.env, LAND_TRAIN_QUEUE: '' },
       });
       return { ...observed, metrics: { ...observed.metrics, review_tick_health: 0, review_held_prs: 22 } };
     };

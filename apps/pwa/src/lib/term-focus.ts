@@ -85,3 +85,10 @@ export function subscribeTermFontSize(listener: (size: number) => void): () => v
   refresh();
   return () => { fontSizeListeners.delete(listener); window.removeEventListener('storage', onStorage); };
 }
+
+/** The terminal fills the screen by itself on phones only. A tablet held upright is narrow too, but it has room for the page,
+ *  and there the way out sat under the screen keyboard. */
+export function isPhoneScreen(screen: { width: number; height: number } | null | undefined): boolean {
+  // not-policy: the short side of the largest phones is about 440 px and of the smallest iPad 744 px
+  return !screen || Math.min(screen.width, screen.height) < 600;
+}

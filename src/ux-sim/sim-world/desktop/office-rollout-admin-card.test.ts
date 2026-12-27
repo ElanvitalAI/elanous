@@ -7,6 +7,10 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
   expect(expectations.entries[`desktop/${scene.id}`].expect).toBe('green');
   expect(await scene.run({ recorder: { event() {} } } as never)).toEqual({ ok: true });
 });
+for (const seed of [1, 2, 3]) test(`proof scene seed ${seed}`, async () => {
+  const scene = simWorldScenarios.find(s => s.id === 'GOAL-OFFICE-ROLLOUT-ADMIN-CARD-PROOF')!;
+  expect(await scene.run({ seed, recorder: { event() {} } } as never)).toEqual({ ok: true });
+});
 test('invalid plans and unknown plan actions cannot start a rollout', async () => {
   expect(() => validateRolloutPlan({ targets: [] })).toThrow();
   const entry = createOfficeRolloutEntry({ readPlan: async () => { throw new Error('unavailable'); }, startOnce: async () => { throw new Error('must not start'); } });

@@ -42,6 +42,7 @@ function append(file: string, row: PrescriptionRow): void {
 
 /** OP's structured prescription: owner, deadline, verification rule, and a distinct deputy are required. */
 export function openPrescription(file: string, input: Pick<PrescriptionRow, 'id' | 'owner' | 'deputy' | 'dueAt' | 'verify'>, now: Date): PrescriptionRow {
+  if (!Number.isFinite(now.getTime())) throw new Error('Prescription requires a valid clock');
   if (!input.id.trim() || !input.owner.trim() || !input.deputy.trim() || input.owner === input.deputy || !input.verify.trim() || !Number.isFinite(Date.parse(input.dueAt))) {
     throw new Error('Prescription requires id, owner, distinct deputy, deadline, and verification rule');
   }
@@ -56,7 +57,8 @@ export function openPrescription(file: string, input: Pick<PrescriptionRow, 'id'
 
 /** COS observes fulfillment at each check. One miss reminds, two hand to deputy, three send one OP card. */
 export function observePrescription(file: string, id: string, observation: { fulfilled: boolean; result: string }, now: Date, mail: Pick<MsgStore, 'post'>): PrescriptionRow {
-  if (!observation.result.trim()) throw new Error('Prescription observation requires a result');
+  if (!Number.isFinite(now.getTime())) throw new Error('Prescription observation requires a valid clock');
+  if (typeof observation.result !== 'string' || !observation.result.trim()) throw new Error('Prescription observation requires a result');
   mkdirSync(dirname(file), { recursive: true });
   return withFileLockSync(`${file}.lock`, () => {
   const current = readPrescriptions(file).find(row => row.id === id);
@@ -67,7 +69,9 @@ export function observePrescription(file: string, id: string, observation: { ful
     append(file, row);
     return row;
   }
-  if (now.getTime() < Date.parse(current.dueAt) || current.missed >= 3) return current;
+  const dueMs = Date.parse(current.dueAt);
+  if (!Number.isFinite(dueMs)) throw new Error(`Invalid prescription deadline: ${id}`);
+  if (now.getTime() <= dueMs || current.missed >= 3) return current;
   const missed = current.missed + 1;
   const to = missed === 1 ? current.owner : missed === 2 ? current.deputy : 'OP';
   const step = missed === 1 ? 'reminder' : missed === 2 ? 'deputy handoff' : 'OP escalation';

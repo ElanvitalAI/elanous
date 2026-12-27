@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: VOICE-WITHOUT-A-LOCAL-ENGINE-SAYS-TYPE
+    module: src/ux-sim/sim-world/desktop/VOICE-WITHOUT-A-LOCAL-ENGINE-SAYS-TYPE.ts
+    packages: [apps/pwa]

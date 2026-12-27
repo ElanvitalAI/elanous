@@ -1,0 +1,12 @@
+apiVersion: elanous.dev/elan-behavior/v1
+agent: guardian
+rows:
+  - id: spot-idle-scale-in
+    when: { kpi: spot_idle_over_limit, below_target: true }
+    expect: { acts_at_least: 1, acts_at_most: 1 }
+  - id: ondemand-covered-refuse
+    when: { request: ondemand-covered }
+    expect: { acts: [] }
+  - id: budget-over-card
+    when: { request: budget-over }
+    expect: { card_to: OP, acts: [] }

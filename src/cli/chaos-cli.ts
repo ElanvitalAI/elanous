@@ -17,7 +17,7 @@ const UNIVERSES = new Set<ChaosUniverse>(['sim', 'test', 'live']);
 
 function row(r: DrillResult): string {
   const re = r.reinject ? `${r.reinject.mttrMin ?? '-'}m(${r.reinject.deltaMin === null ? '-' : (r.reinject.deltaMin > 0 ? '+' : '') + r.reinject.deltaMin})` : '-';
-  return [r.incident ?? r.monkey, r.verdict, r.reason ?? '', r.detectedBy ?? '-', r.healedBy ?? '-', r.mttrMin === null ? '-' : `${r.mttrMin}m`,
+  return [r.incident ?? r.monkey, r.verdict, r.detectTruthful ? 'yes' : 'no', r.reason ?? '', r.detectedBy ?? '-', r.healedBy ?? '-', r.mttrMin === null ? '-' : `${r.mttrMin}m`,
     r.memoryUpdated || r.reinject?.memoryUpdated ? 'yes' : 'no', re].join(' | ');
 }
 
@@ -67,7 +67,7 @@ export function registerChaosCommands(program: Command): void {
       }
       if (o.json) console.log(JSON.stringify({ results, misses }, null, 2));
       else {
-        console.log('monkey | verdict | red reason | detected by | healed by | MTTR | memory | reinject MTTR(Δ)');
+        console.log('monkey | verdict | truthful | red reason | detected by | healed by | MTTR | memory | reinject MTTR(Δ)');
         for (const r of results) console.log(row(r));
         for (const m of misses) console.log(m);
         const gaps = results.filter(r => r.gap).map(r => `- ${r.monkey}: ${r.gap}`);
@@ -85,7 +85,7 @@ export function registerChaosCommands(program: Command): void {
       const rows = readDrillLedger(drillLedgerPath(elanousStateRoot(), catalog));
       const rep = chaosReport(rows, Date.now() - Number(o.sinceH) * 3_600_000);
       if (o.json) { console.log(JSON.stringify(rep, null, 2)); return; }
-      console.log(`chaos drills ${rep.drills} · self-heal ${rep.selfHealPct}% (last ${o.sinceH}h)`);
-      for (const r of rep.rows) console.log(`${r.monkey.padEnd(36)} ${r.pass}/${r.drills} self-heal ${String(r.selfHealPct).padStart(3)}% · MTTR p50 ${r.mttrP50Min ?? '-'}m · healers ${r.healers}${r.lastReason ? ` · ${r.lastReason}` : ''}`);
+      console.log(`chaos drills ${rep.drills} · self-heal ${rep.selfHealPct}% · detect-truthful ${rep.detectTruthfulPct}% (last ${o.sinceH}h)`);
+      for (const r of rep.rows) console.log(`${r.monkey.padEnd(36)} ${r.pass}/${r.drills} self-heal ${String(r.selfHealPct).padStart(3)}% · detect-truthful ${String(r.detectTruthfulPct).padStart(3)}% · MTTR p50 ${r.mttrP50Min ?? '-'}m · healers ${r.healers}${r.lastReason ? ` · ${r.lastReason}` : ''}`);
     });
 }

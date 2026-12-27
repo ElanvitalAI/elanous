@@ -269,6 +269,8 @@ export function adoptionCellGate(cell: CellLike, observe: (graphId: string) => A
   if (o.graphId !== id || !validCount(o.runs) || !validCount(o.okRuns) || !validCount(o.legacyCalls) || !Array.isArray(o.legacySources) || !o.legacySources.every(s => typeof s === 'string')) {
     return { need: 'missing', why: `전환 칸 관측 행이 유효하지 않음 — ${id}` };
   }
+  // Resource patrol is trigger-driven; directly invoked graphs need no trigger registration.
+  if (id === 'res-patrol' && o.registered !== true) return { need: 'missing', why: `Adoption graph is not confirmed registered — ${id}; measure again` };
   if (!validCount(o.ledgerRuns) || !validCount(o.ledgerRows)) return { need: 'missing', why: `Adoption observation has missing or invalid counts — ${id}; measure again` };
   const ageH = (now.getTime() - Date.parse(o.at)) / 3_600_000;
   if (!(ageH >= 0 && ageH <= windowH)) return { need: 'missing', why: `전환 칸 live 관측이 낡음 — ${id} 관측 ${o.at} (${Math.round(ageH)}h 전 > ${windowH}h)` };
@@ -486,7 +488,7 @@ if (import.meta.main && (process.argv.includes('--tick') || process.argv.include
     legacy: (e, since) => {
       const paths = new Set(e.header.replaces.map(expand)); const names = new Set(e.header.replaces.map(base));
       const sources: string[] = []; let count = 0; let unknown = unread.length > 0 || !registryReadable;
-      for (const s of sightings) if (paths.has(s.path) && !policy.references.skip.some(re => re.test(s.line))) { count++; sources.push(`${s.source}:${base(s.path)}`); }
+      for (const s of sightings) if (paths.has(s.path) && !policy.references.skip.some(re => re.test(s.path))) { count++; sources.push(`${s.source}:${base(s.path)}`); }
       for (const t of triggerRows) {
         if (!t.file || t.file.startsWith('graphs/') || t.graphId === e.graphId || policy.references.skip.some(re => re.test(t.file))) continue;
         const body = fileText(t.file);

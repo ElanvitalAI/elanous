@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OFFICE-ROLLOUT-EDGE-DISK-FULL": {
+      "expect": "green",
+      "reason": "install-disk",
+      "status": "failed",
+      "card": false,
+      "greenSince": "OFFICE-ROLLOUT-SIM-EDGE-PACK"
+    },
+    "desktop/OFFICE-ROLLOUT-EDGE-ANTIVIRUS": {
+      "expect": "green",
+      "reason": "av-blocked",
+      "status": "needs-human",
+      "card": true,
+      "greenSince": "OFFICE-ROLLOUT-SIM-EDGE-PACK"
+    },
+    "desktop/OFFICE-ROLLOUT-EDGE-UAC": {
+      "expect": "green",
+      "reason": "uac-required",
+      "status": "needs-human",
+      "card": false,
+      "greenSince": "OFFICE-ROLLOUT-SIM-EDGE-PACK"
+    },
+    "desktop/OFFICE-ROLLOUT-EDGE-DOCTOR": {
+      "expect": "green",
+      "reason": "doctor-failed",
+      "status": "failed",
+      "card": false,
+      "greenSince": "OFFICE-ROLLOUT-SIM-EDGE-PACK"
+    },
+    "desktop/OFFICE-ROLLOUT-EDGE-NO-SCREEN": {
+      "expect": "green",
+      "reason": "skydive-check-required",
+      "status": "needs-human",
+      "card": false,
+      "greenSince": "OFFICE-ROLLOUT-SIM-EDGE-PACK"
+    }
+  }
+}

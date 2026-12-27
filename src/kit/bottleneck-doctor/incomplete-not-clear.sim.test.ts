@@ -15,6 +15,20 @@ import { stageSlotsSnapshotPath } from '../stage-slots/live.js';
 const config = loadDoctor();
 const { policy } = config;
 
+test('previous diagnosis expires at the configured fact age', () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-expiry-'));
+  try {
+    mkdirSync(doctorHome(root), { recursive: true });
+    const path = join(doctorHome(root), 'last-tick.json');
+    const start = Date.parse('2026-12-13T00:16:00Z');
+    writeFileSync(path, JSON.stringify({ at: new Date(start).toISOString(), outcome: 'ongoing', cause: 'land-ratchet' }));
+    stampTick(root, start + 90 * 60_000, 90);
+    expect(JSON.parse(readFileSync(path, 'utf8')).previous.cause).toBe('land-ratchet');
+    stampTick(root, start + 90 * 60_000 + 1, 90);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ cause: null, outcome: 'unmeasured', previous: null });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('policy: required KPIs and the slow-probe line live in cos-capacity.yaml', () => {
   expect(policy.measure?.required).toEqual(['lands_per_hour', 'greens_per_hour']);
   expect(Number.isFinite(policy.measure?.slow_probe_ms)).toBe(true);
@@ -40,24 +54,24 @@ test('E1 · real replay 12-11 02:30~04:30 KST — no tick says «clear» without
       const gitLog = () => ({ status: 0, stdout: night.train.filter(r => r.event === 'train.landed')
         .map((r, i) => `${r.at}\0${String(i + 1).padStart(40, '0')}\0land (#${r.pr})\0\0`).join('') });
       const observed = await observe(root, at, config, { gitLog, idle: async () => null, jobKindZeroSuccess: async () => [], env: {} });
-      const own = ['lands_per_hour', 'landed_per_hour', 'train_stall_min', 'land_queue_depth', 'cars_per_landing_train', 'green_receipts_per_hour', 'land_per_green_ratio'];
+      const own = ['lands_per_hour', 'system_lands_per_hour', 'landed_per_hour', 'train_stall_min', 'land_queue_depth', 'cars_per_landing_train', 'green_receipts_per_hour', 'land_per_green_ratio'];
       // the other sources (situation · review · hosts · judge) are the doctor's own recorded readings for that tick
       const facts: Facts = { ...observed, metrics: { ...tick.metrics, ...Object.fromEntries(own.map(key => [key, observed.metrics[key] ?? null])) } };
       const d = decide(facts, policy, config.risk, config.targets, config.owners);
       const candidate = d.candidates[0];
       const report = cycle(root, facts, candidate, draft(candidate, at, policy), policy, livePorts(root, at));
       rows.push({ at: tick.at, said: tick.said, outcome: report.outcome, cause: report.cause, owner: candidate?.owner, lands: facts.metrics.lands_per_hour,
-        missing: (report as { missing?: string[] }).missing ?? [] });
+        systemLands: facts.metrics.system_lands_per_hour, missing: (report as { missing?: string[] }).missing ?? [] });
     }
     // the old doctor said «clear · cause null» on 7 of tonight's ticks (lands/greens null)
     expect(rows.filter(r => r.said === 'clear').length).toBe(7);
     // now: lands are read on every tick (main history) and no tick says «clear»
     expect(rows.every(r => typeof r.lands === 'number')).toBe(true);
     expect(rows.some(r => r.outcome === 'clear')).toBe(false);
-    // the formerly «clear» ticks name the land stage (lands < target) to TRAIN-MANAGER
+    // The formerly clear ticks now name the measured land bottleneck.
     const formerlyClear = rows.filter(r => r.said === 'clear');
     expect(formerlyClear.every(r => r.cause === 'lands_per_hour' && r.owner === 'TRAIN-MANAGER')).toBe(true);
-    // greens stayed unread all night — every report names it as missing
+    // Greens stayed unread all night.
     expect(rows.every(r => r.missing.includes('greens_per_hour'))).toBe(true);
     // the observation rows carry the probe rows
     const obs = readFileSync(join(doctorHome(root), 'observations.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { probes?: Record<string, unknown> });

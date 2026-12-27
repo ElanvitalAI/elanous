@@ -39,7 +39,7 @@ async function setup(initial: AttachmentMeta[], outcome: (request: { seat?: stri
   mounted.push(tree);
   const type = async (text: string) => { await act(async () => { tree.root.findByType('textarea').props.onChange({ target: { value: text } }); }); };
   const send = async () => { await act(async () => { tree.root.findAllByType('button').at(-1)!.props.onClick(); }); };
-  const chips = () => tree.root.findAllByType('button').filter((button) => String(button.props['aria-label'] ?? '').startsWith('remove '));
+  const chips = () => tree.root.findAllByType('button').filter((button) => String(button.props['aria-label'] ?? '').startsWith('Remove '));
   const error = () => tree.root.findAllByProps({ role: 'alert' }).map((node) => node.children.join('')).join('');
   return { tree, requests, chats, type, send, chips, error };
 }

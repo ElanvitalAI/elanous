@@ -2,12 +2,14 @@ import { ledgeredComputerUse, tokenUsage, type RunCostDeps, type TokenUsage } fr
 import { noteGraphScreen } from '../../rtcu/graph-screen-row.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { openTaskCheckpoint } from '../../rtcu/task-checkpoint.js';
+import { openRecipeStore, type Recipe, type RecipeDriver, type RecipeRunDeps, type RecipeStore } from './computer-use-recipe.js';
 import { createUnifiedRecipeProvider, type UnifiedRecipeHost } from './unified-recipe.js';
 import { createBrowserRecipeProvider, type BrowserRecipeHost } from './browser-recipe.js';
 export type { BrowserRecipeHost } from './browser-recipe.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { setTimeout as delay } from 'node:timers/promises';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -21,6 +23,7 @@ import {
   attachComputerUseSupervisor, type ComputerUseSupervisor, type SupervisorClock, type SupervisorDeps,
   type SupervisorVerdict,
 } from './computer-use-supervisor.js';
+import { observedFrameHash } from './computer-use-host-native.js';
 import { keyboardShortcutPlan } from './computer-use-shortcuts.js';
 import { authorComputerUseScenario } from './computer-use-scenario.js';
 import { computerUseExecutionGate } from './computer-use-execution-gate.js';
@@ -97,6 +100,12 @@ export interface ComputerUseHost {
   transport?: () => ComputerUseTransport;
   /** Trusted host-supplied approved composition; never constructed from graph input. */
   approvedRecipe?: UnifiedRecipeHost;
+  /** Trusted host-supplied signed recipe store for recipe@1 nodes. */
+  recipeStore?: RecipeStore;
+  /** Trusted host-supplied screen driver for recipe@1 replay. */
+  recipeDriver?: RecipeDriver;
+  /** Trusted host-supplied Mac shortcut runtime for API-first recipe@1 replay. */
+  mac?: RecipeRunDeps['mac'] | ((recipe: Recipe, context: { graphId: string; runId: string; nodeId: string; signal?: AbortSignal; stateRoot?: string }) => RecipeRunDeps['mac'] | undefined);
 }
 
 function stdio({ key, baseUrl }: ComputerUseHost['gateway']): ComputerUseTransport {
@@ -117,15 +126,52 @@ function unpack(reply: McpToolCallResult): Fields {
   return value;
 }
 
+function recipeKeyFromRequest(recipe: unknown): string | undefined {
+  if (typeof recipe === 'string' && /^recipe-[0-9a-f]+$/.test(recipe)) return recipe;
+  if (record(recipe) && typeof recipe.key === 'string' && /^recipe-[0-9a-f]+$/.test(recipe.key)) return recipe.key;
+  return undefined;
+}
+
 export function createComputerUseProvider(host?: ComputerUseHost | BrowserRecipeHost | UnifiedRecipeHost, costs?: RunCostDeps): GraphCapabilityProvider {
   if (host && 'sequence' in host) return ledgeredComputerUse(createUnifiedRecipeProvider(host), costs);
   if (!host || !('recipe' in host)) {
     const standard = standardProvider(host);
     const approved = host?.approvedRecipe && createUnifiedRecipeProvider(host.approvedRecipe);
-    return ledgeredComputerUse(context => {
+    return ledgeredComputerUse(async context => {
       const request = context.nodeInput ?? context.input;
-      return approved && request && typeof request === 'object' && 'recipe' in request
-        ? approved(context) : standard(context);
+      const wantsRecipe = record(request) && 'recipe' in request
+        && (Boolean(approved || host?.recipeStore || host?.mac || host?.recipeDriver) || !('goal' in request));
+      if (wantsRecipe) {
+        if (approved) return approved(context);
+        const key = recipeKeyFromRequest(request.recipe);
+        if (!key) {
+          const evidence = { runId: context.runId, lines: [], completed: [], stopAt: 0, reason: 'Approved recipe@1 required' };
+          return { ok: true, outcome: 'rejected', result: { outcome: 'rejected', ...evidence }, evidence };
+        }
+        const root = context.stateRoot ?? host?.supervisor?.stateRoot ?? effectiveInstanceRoot();
+        const store = host?.recipeStore ?? await openRecipeStore(join(root, 'rtcu', 'recipes'));
+        const loaded = store.load(key);
+        if (!loaded) {
+          const evidence = { runId: context.runId, lines: [], completed: [], stopAt: 0, reason: 'Signed screen recipe unavailable' };
+          return { ok: true, outcome: 'rejected', result: { outcome: 'rejected', ...evidence }, evidence };
+        }
+        const mac = typeof host?.mac === 'function' ? host.mac(loaded, context) : host?.mac;
+        const driver: RecipeDriver = host?.recipeDriver ?? (mac
+          ? { mode: 'drive', observe: mac.runtime.observe, async perform() { throw new Error('screen used'); } }
+          : { mode: 'dry-run', observe: async () => ({ app: loaded.target_app, title: '', elements: [] }), async perform() {} });
+        return createUnifiedRecipeProvider({
+          sequence: { schema: 'recipe@1', name: key, steps: [{ kind: 'screen', key }] },
+          screen: {
+            store,
+            ...(mac && { mac }),
+            scenario: context.graphId,
+            now: Date.now,
+            planner: async () => ({ ok: false, reason: 'Review the screen recipe before retrying' }),
+            driver,
+          },
+        })({ ...context, nodeInput: { type: 'computer-use', recipe: key } });
+      }
+      return standard(context);
     }, costs ?? host?.supervisor);
   }
   return ledgeredComputerUse(createBrowserRecipeProvider(host), costs);
@@ -293,15 +339,19 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
       abort.throwIfAborted();
       running = true;
       const inferenceBegan = clockNow();
-      const { task_id } = unpack(await call('freefall_run_task', {
+      const initialTask = unpack(await call('freefall_run_task', {
         text: JSON.stringify({ goal, target_app, irreversible,
           keyboard_shortcuts: keyboardShortcutPlan(record(host.inputEngine) ? host.inputEngine.platform : undefined), ...(checkpoint?.count ? {
           resume: { completedCommands: checkpoint.count, completedPrefix: checkpoint.prefix,
             instruction: 'Restate completedPrefix exactly (keep redacted placeholders), then plan the remaining work from the current screen. The client skips the acknowledged prefix. Do not repeat completed work in the tail.' },
         } : {}) }), mode: 'dry-run', provider, decider: provider,
       }));
-      if (typeof task_id !== 'number' || !Number.isSafeInteger(task_id)) throw new Error('bad task');
+      if (typeof initialTask.task_id !== 'number' || !Number.isSafeInteger(initialTask.task_id)) throw new Error('bad task');
+      let task_id: number = initialTask.task_id;
       const bound = session;
+      let replanned = false;
+      let recoveryRequested = false;
+      let actionsAfterReplan = 0;
       // The command boundary: every command the brain emits is judged while the task still runs, before it is
       // admitted to the plan. A stop sends freefall_stop (running) and the offending command is never admitted.
       let reviewed = 0;
@@ -316,7 +366,7 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
         if (commands.length < reviewed) return decision('failed', 'command stream rewound');
         for (const cmd of commands.slice(reviewed) as { cmd_id: string; line: string; mode?: string; frame_seq?: number }[]) {
           const index = reviewed++;
-          if (checkpoint && index < checkpoint.count) {
+          if (!replanned && checkpoint && index < checkpoint.count) {
             if (!checkpoint.matches(index, cmd.line)) return decision('needs-human', 'Screen task resume prefix differs');
             continue;
           }
@@ -339,8 +389,22 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
             securityCard = outcome.card;
             return decision('needs-human', 'needs-human:security-module');
           }
+          if (record(outcome) && outcome.reason === 'needs-human:dialog') return decision('needs-human', 'Dialog requires human attention');
+          if (record(outcome) && outcome.reobserve === true && outcome.status === 'applied' && outcome.recorded === true) {
+            checkpoint?.cancelPending();
+            recoveryRequested = true;
+            return undefined;
+          }
           if (!record(outcome) || outcome.ok !== true) return decision('failed', 'command failed');
+          const observed = record(outcome.observed) ? outcome.observed : undefined;
+          const nextFrame = (observed && typeof observed.frameHash === 'string' && observed.frameHash)
+            ? observed.frameHash
+            : observedFrameHash(outcome as object);
+          if (nextFrame) {
+            watch(() => supervisor.frame(observed && Number.isSafeInteger(observed.seq) ? observed.seq as number : undefined, nextFrame));
+          }
           checkpoint?.acknowledge(cmd.line);
+          if (replanned) actionsAfterReplan++;
           layerCounts.screen++;
         }
         return undefined;
@@ -349,24 +413,57 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
         abort.throwIfAborted();
         const late = watch(() => supervisor.tick());
         if (late) return halt(late);
-        const early = await review();
-        if (early) return early;
+        if (!recoveryRequested) {
+          const early = await review();
+          if (early) return early;
+        }
+        if (recoveryRequested) {
+          const stoppedTask = unpack(await call('freefall_stop', {}));
+          if (stoppedTask.stopped !== true) return decision('failed', 'could not stop stale plan');
+          const fresh = await timed('observe', () => call('freefall_observe', {}));
+          const freshImage = fresh.content?.find(c => c.type === 'image' && c.mimeType === 'image/jpeg');
+          const freshSeen = unpack(fresh);
+          if (freshSeen.mode !== 'dry-run' || typeof freshImage?.data !== 'string' || !freshImage.data)
+            return decision('failed', 'missing fresh frame');
+          const bytes = Buffer.from(freshImage.data, 'base64');
+          if (!bytes.length || bytes.toString('base64') !== freshImage.data) return decision('failed', 'invalid fresh frame');
+          const hash = createHash('sha256').update(bytes).digest('hex');
+          frameHashes.push(hash);
+          frames.push(freshImage.data);
+          watch(() => supervisor.frame(Number.isSafeInteger(freshSeen.seq) ? freshSeen.seq as number : undefined, hash));
+          const nextTask = unpack(await call('freefall_run_task', { text: JSON.stringify({ goal, target_app, irreversible,
+            completed: checkpoint?.completedPrefix() ?? [],
+            instruction: 'An expected error dialog was dismissed. Use the fresh screen to plan only the remaining work; do not replay completed actions or the previous plan.',
+            keyboard_shortcuts: keyboardShortcutPlan(record(host.inputEngine) ? host.inputEngine.platform : undefined),
+          }), mode: 'dry-run', provider, decider: provider }));
+          if (typeof nextTask.task_id !== 'number' || !Number.isSafeInteger(nextTask.task_id)) throw new Error('bad task');
+          task_id = nextTask.task_id;
+          reviewed = 0;
+          replanned = true;
+          recoveryRequested = false;
+          actionsAfterReplan = 0;
+          continue;
+        }
         const task = unpack(await call('freefall_task_status', { id: task_id }));
         if (task.task_id !== task_id) throw new Error('wrong task');
         // Optional cumulative task usage. Replace snapshots; never sum repeated polls.
         // The pinned runner may omit this extension: keep unknown instead of estimating.
         usage = tokenUsage(task.tokenUsage);
-        if (task.state === 'done') break;
+        if (task.state === 'done') {
+          const last = await review();
+          if (last) return last;
+          if (recoveryRequested) continue;
+          break;
+        }
         if (task.state !== 'active' && task.state !== 'queued') return decision('failed', 'task stopped');
         await delay(pollMs, undefined, { signal: abort });
       }
       running = false;
       watch(() => supervisor.clock('inference', clockNow() - inferenceBegan));
       if (bound.clocks) reported = await wait(bound.clocks(task_id)).catch(() => ({}));
-      const last = await review();
-      if (last) return last;
       abort.throwIfAborted();
-      if (checkpoint && reviewed < checkpoint.count) return decision('needs-human', 'Screen task resume prefix incomplete');
+      if (!replanned && checkpoint && reviewed < checkpoint.count) return decision('needs-human', 'Screen task resume prefix incomplete');
+      if (replanned && actionsAfterReplan === 0) return decision('failed', 'missing fresh plan');
       if (checkpoint && (lines.length || checkpoint.count)) {
         return decision('done', 'task completed');
       }

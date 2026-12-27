@@ -78,7 +78,8 @@ relaunch:
   # row with the reason and runs again this many minutes after it was launched — a refused launch takes no repair round (E1).
   refused_after_min: 15
   # Refused launches of one head before it is handed on (handoff below) instead of relaunched again — a refusal that never clears
-  # (≈ max_refusals × refused_after_min of waiting) is a person's call, not an endless relaunch.
+  # (≈ max_refusals × refused_after_min of waiting) is a person's call, not an endless relaunch. A launch refused because no host had
+  # room is asked again on the same clock and is not counted.
   max_refusals: 6
 stranded:
   # A launch whose fix commit never reached the PR branch writes one `stranded` row (host · branch · commit · failing gate) and is

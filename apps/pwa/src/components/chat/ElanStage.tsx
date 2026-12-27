@@ -161,7 +161,9 @@ export function ElanStage({ project, children, replay }: {
   const wires = useMemo(() => (policy && effectsOn ? stageWires(state, policy, { recent: reduceMotion }) : []), [state, policy, effectsOn, reduceMotion]);
   const [wireRects, setWireRects] = useState<Record<string, FxRect>>({});
   const shown = useMemo(() => (policy ? visibleTiles(state, policy) : { shown: [], folded: [] }), [state, policy]);
-  const members = useMemo(() => shown.shown.filter((id) => id !== state.captain), [shown, state.captain]);
+  // A peer union has no captain: its first actual member occupies the lead position without a crown.
+  const lead = state.captain ?? shown.shown[0] ?? null;
+  const members = useMemo(() => shown.shown.filter((id) => id !== lead), [shown, lead]);
 
   // The fold back into one chat: the tiles stay for the collapse effect, then the conversation is alone again.
   useEffect(() => {
@@ -316,7 +318,7 @@ export function ElanStage({ project, children, replay }: {
   const tileRef = (id: string) => (el: HTMLElement | null) => { if (el) tiles.current.set(id, el); else tiles.current.delete(id); };
   // Beside the Work pane the tiles take at most two columns.
   const cols = members.length <= 1 ? 'grid-cols-1' : members.length <= 4 || (wide && !desktop) ? 'grid-cols-2' : 'grid-cols-3';
-  const captain = state.captain ? state.tiles[state.captain] : undefined;
+  const captain = lead ? state.tiles[lead] : undefined;
 
   const openRun = (stageRef: string) => {
     setSelection({ project, stageRef });

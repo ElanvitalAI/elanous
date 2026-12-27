@@ -483,3 +483,17 @@ test('GRAPH-VOCAB-DYNAMIC (#37609 MF1): a host catalog that resolves inside the 
     () => loadGraphPluginFromDir(join(dir, 'plugin')))).toThrow('the host capability vocabulary catalog is unreadable');
   expect(vocabularyRefusals().at(-1)).toMatchObject({ reason: 'catalog-unreadable' });
 }));
+
+test('plugin and member weave loaders reject internal references in nested units', () => fixture((dir, write) => {
+  mkdirSync(join(dir, 'units'));
+  const parent = `apiVersion: elanous.dev/graph/v2\ngraph: { id: custom-flow, version: 1.0.0, layer: flow, purpose: test }\nentry: start\nnodes:\n  - { id: start, type: execute, call: hidden-unit@^1, budget: { inner_steps: 1 }, contract: { inputs: [], tools: read-only, outputs: [] } }\nedges:\n  - { from: start, on: outcome, map: { done: done } }\nterminal: [done]\n`;
+  // 출처: #38482 linear fixture graph visits each node once.
+  const unit = `graph_id: hidden-unit\nversion: 1\nentry_node: start\nterminal_nodes: [done]\nunit: { inputs: [], outputs: [], exits: [done] }\nnodes:\n  - { node_id: start, kind: gate, recipe: none, max_visits: 1, input: { note: 'cmd:lint' } }\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: start, on: outcome, map: { done: done } }\n`;
+  const path = join(dir, 'flow.yaml');
+  writeFileSync(path, parent);
+  writeFileSync(join(dir, 'units', 'hidden.yaml'), unit);
+  expect(() => loadGraphManifestForFile(path, 'custom-flow')).toThrow('handler and command references are only allowed');
+  write({ graphs: ['./flow.yaml'], graphManifests: { 'custom-flow': { purpose: 'Flow', allow: { recipes: [] }, hitl: [] } } });
+  expect(() => loadGraphPluginFromDir(dir)).toThrow('handler and command references are only allowed');
+  expect(() => loadGraphManifestForFile(path, 'custom-flow')).toThrow('handler and command references are only allowed');
+}));

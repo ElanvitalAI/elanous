@@ -1,0 +1,9 @@
+# MCP-TOOL-ASKS-IN-CHAT — which tools of a connected server ask every time in a chat, even when they are on the server's `authorizedTools`.
+# A tool that is not on that list asks once and can be remembered. The words only add questions; nothing a server says removes one.
+version: 1
+# A name that starts with one of these reads something, so the words below in its name do not count.
+read_verbs: [get, list, read, search, find, fetch, show, describe, check, view, count, query]
+# Words of the tool's name.
+every_time_words: [delete, remove, erase, destroy, drop, purge, trash, wipe, uninstall, pay, payment, purchase, buy, checkout, charge, refund, transfer, withdraw, subscribe, topup, order]
+# Phrases of the tool's description, in lower case.
+every_time_phrases: [costs credits, uses credits, consumes credits, spends credits, deducts credits, charges your, will be charged, permanently delete, cannot be undone]

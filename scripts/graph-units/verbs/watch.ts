@@ -22,6 +22,8 @@ export interface WatchUnitOutput {
     readonly met: boolean;
     readonly key: string;
     readonly detail: string;
+    /** Time the predicate was successfully read, absent when its source is unknown or blocked. */
+    readonly lastReadAt?: string;
     readonly blocked?: string;
     readonly unknown?: boolean;
   };
@@ -88,6 +90,7 @@ export async function watchUnitOutput(
       expand: (s) => s,
       sinceIso: resolved.sinceIso ?? observedAt,
     });
+    const lastReadAt = !res.blocked && !res.unknown && resolved.predicate.kind === 'json-field' ? probes.now().toISOString() : undefined;
     const evidence: Record<string, unknown> = {
       method: 'trigger-conditions',
       observedAt,
@@ -97,6 +100,7 @@ export async function watchUnitOutput(
       detail: res.evidence,
       ...(res.blocked ? { blocked: res.blocked } : {}),
       ...(res.unknown ? { unknown: true } : {}),
+      ...(lastReadAt ? { lastReadAt } : {}),
     };
 
     if (res.blocked) {
@@ -116,13 +120,13 @@ export async function watchUnitOutput(
     if (res.met) {
       return {
         outcome: 'done',
-        result: { met: true, key: res.key, detail: res.evidence },
+        result: { met: true, key: res.key, detail: res.evidence, ...(lastReadAt ? { lastReadAt } : {}) },
         evidence,
       };
     }
     return {
       outcome: resolved.onUnmet ?? 'failed',
-      result: { met: false, key: res.key, detail: res.evidence },
+      result: { met: false, key: res.key, detail: res.evidence, ...(lastReadAt ? { lastReadAt } : {}) },
       evidence,
     };
   } catch (err) {

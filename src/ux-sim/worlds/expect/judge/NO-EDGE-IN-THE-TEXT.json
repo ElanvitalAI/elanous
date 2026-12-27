@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/NO-EDGE-IN-THE-TEXT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A cell whose edge is a sentence of many cells may say that the text before the work names no boundary, when the checker looked too."
+    }
+  }
+}

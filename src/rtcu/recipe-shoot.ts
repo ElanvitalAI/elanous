@@ -102,14 +102,21 @@ export async function shootRecipe(
         const i = steps.length;
         const misses = uncovered(frame, ledger.redact(frame).masked);
         const safe = { ...frame, regions: frame.regions.map(r => misses.includes(r) ? { ...r, motionMask: true } : r) };
-        const action = await runLedgeredAction(ledger, {
+        let sourceSeq: number | undefined;
+        const action = await runLedgeredAction({ ...ledger, append(input) {
+          const row = ledger.append(input);
+          if (input.result === 'pending' || input.result === 'blocked') {
+            sourceSeq = row.seq;
+            for (const miss of misses) ledger.proposeMask(row.seq, miss.rect);
+          }
+          return row;
+        } }, {
           frame: safe, line: step.verb === 'type' ? 'type [redacted]' : line, reason: capture.reasons[i],
         }, (_, signal) => host.perform(line, signal));
-        if (!action.acted || !action.row?.frameFile || action.result !== 'done') throw stop;
+        if (!action.acted || !action.row?.frameFile || action.result !== 'done' || sourceSeq === undefined) throw stop;
         const row = action.row;
-        for (const miss of misses) ledger.proposeMask(row.seq, miss.rect);
         steps.push({ start_ms: time(i), end_ms: time(i + 1), frame: action.row.frameFile,
-          width: frame.width, height: frame.height, sourceSeq: row.seq, reason: row.reason!,
+          width: frame.width, height: frame.height, sourceSeq, reason: row.reason!,
           // Compare the stored, masked RGBA region, not private pixels or run metadata.
           frameSha256: createHash('sha256').update(readFileSync(join(dir, action.row.frameFile))).digest('hex') });
       },
@@ -125,7 +132,7 @@ export async function shootRecipe(
     status = result.outcome;
   } catch (error) {
     if (error !== stop) throw error;
-  }
+  } finally { ledger.close?.(); }
   writeMotionTracks(dir, runId, shot.id, steps, status === 'done');
   if (status === 'done' && !readMotionCapture(dir).ok) throw Error('Completed capture failed masked frame verification');
   return { status, modelCalls, runId, dir };

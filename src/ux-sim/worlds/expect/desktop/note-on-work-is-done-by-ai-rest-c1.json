@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/NOTE-ON-WORK-IS-DONE-BY-AI-REST-C1": {
+      "expect": "green",
+      "reason": "The real board API scopes layer notes and preserves the existing note execution scene",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

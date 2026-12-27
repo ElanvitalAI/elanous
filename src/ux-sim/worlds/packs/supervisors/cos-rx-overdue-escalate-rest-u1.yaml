@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COS-RX-OVERDUE-ESCALATE-REST-U1
+    module: src/ux-sim/sim-world/supervisors/cos-rx-overdue-escalate-rest-u1.ts

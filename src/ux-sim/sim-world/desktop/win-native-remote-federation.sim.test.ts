@@ -4,17 +4,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sshProbeFailure } from '../../../../scripts/win/remote-federation-probe.js';
 import { createRemoteElnSshExec } from '../../../cli/remote-eln-pty.js';
-import type { SimWorldScenarioContext } from '../types.js';
+import { createSimWorldRecorder } from '../recorder.js';
+import { productReader } from '../product-files.js';
 import { simWorldScenarios } from './win-native-remote-federation.js';
 
 for (const scenario of simWorldScenarios) {
   test(scenario.id, async () => {
     const universeRoot = mkdtempSync(join(tmpdir(), 'win-native-remote-federation-'));
-    const recorder = { event() {} } as unknown as SimWorldScenarioContext['recorder'];
+    const recorder = createSimWorldRecorder({ dir: universeRoot, world: 'desktop', scenario: scenario.id, engine: 'legacy', seed: 1 });
     try {
       expect(await scenario.run({
         world: 'desktop', scenarioId: scenario.id, seed: 1, engine: 'legacy', universeRoot, random: () => 0,
         device: () => { throw new Error('no device'); }, recorder,
+        readProduct: productReader(join(import.meta.dir, '../../../..'), recorder, new Set()),
       })).toEqual({ ok: true });
     } finally {
       rmSync(universeRoot, { recursive: true, force: true });

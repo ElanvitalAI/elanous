@@ -1,4 +1,4 @@
-import type { PageWaitProgress } from '../../../../src/browser-shared/browser-page-wait';
+import type { PageWaitProgress } from '../../../../src/browser-shared/page-wait-progress';
 // VIEW-BROWSER-AGENT-TAB A4 — the chat browser widget follows the browser session actor by seq. The widget remembers one
 // number per session (the last seq it drew); on mount — a new card, a reloaded page, a restarted app — it asks the desktop
 // for the events after it (apps/desktop/src/browser-actor-feed-relay.ts) and draws each next seq exactly once. The actor's

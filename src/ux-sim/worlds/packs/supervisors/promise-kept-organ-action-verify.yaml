@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-ORGAN-ACTION-VERIFY
+    module: src/ux-sim/sim-world/supervisors/promise-kept-organ-action-verify.ts

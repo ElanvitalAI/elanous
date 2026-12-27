@@ -15,6 +15,7 @@ import { debugLog } from '@/lib/debug';
 import { writeSharePrefill } from '@/lib/share-prefill';
 import { HitlCard } from '@/components/hitl/HitlCard';
 import { CheckList } from '@/components/work/CheckList';
+import { JobStageBar, jobFromWorkBoard } from '@/components/work/JobStageBar';
 import { DesktopArtifactActions, useIsDesktopEmbed } from '@/components/work/DesktopArtifactActions';
 import { stageApi } from '@/lib/elan-stage-client';
 import { cardsOfElan, onStageLink, postStageLink, shelfIdOfRef } from '@/lib/stage-link';
@@ -376,6 +377,7 @@ export default function WorkPage() {
         </div>
       </header>
       {error && <p role="alert" className="border-b border-border px-4 py-1 text-xs text-destructive">{error}</p>}
+      {board && board.columns.some((col) => col.cards.length > 0) && <JobStageBar job={jobFromWorkBoard(board)} compact />}
 
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1 overflow-hidden">

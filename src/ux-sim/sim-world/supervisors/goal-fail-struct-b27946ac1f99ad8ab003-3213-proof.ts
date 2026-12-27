@@ -55,11 +55,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // E1 — mutation proof against the pre-repair skip line: the same rows mint 'held' again (the x3 defect exists).
     const preRepair = (row: Row): { code: string; host: string | null } | null => {
+      if (typeof row.event !== 'string') throw new Error('preRepair requires a string event');
       const cls = typeof row.cls === 'string' ? row.cls : '';
       if (row.event === 'decision' && !cls) return null;
       if (cls === 'landed' || cls === 'state-merged' || cls === 'state-closed') return null; // ← 'held' absent: pre-repair
       return { code: cls || row.event, host: null };
     };
+    let invalidEventRejected = false;
+    try { preRepair({ event: 7 }); } catch (error) {
+      invalidEventRejected = error instanceof Error && error.message === 'preRepair requires a string event';
+    }
+    if (!invalidEventRejected) return { ok: false, reason: 'E1 non-string event was not rejected', diff: 'expected a string-event error' };
     const e1codes = rows.map(r => preRepair(r)).filter(Boolean);
     ctx.recorder.event('held-3213.e1', { preRepairNonNull: e1codes.length, sample: e1codes[0] ?? null });
     const e1 = e1codes.length === rows.length && (e1codes[0] as { code: string } | undefined)?.code === 'held';

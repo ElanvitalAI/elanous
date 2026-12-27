@@ -1,3 +1,4 @@
+import { fixtureConfigRoot } from './fixture-config-root.js';
 // REVIEW-SPLIT-FIRST-WHEN-MANY — SimKit proof (12-22 · PR 50541 50564 50672 50719 50727 shape):
 // Drives the real hand door `runSelfReviewCliCommand` (fake gh ⊕ queued reviews only) over the real policies:
 //   1. r1 with 5 cores (>4) → first line to the author is «나눠서 다시 내라», findings are grouped by shared meaning, and it does not block.
@@ -31,6 +32,7 @@ const delta = (rows: string[], musts: string[]): ReviewResult => ({
 async function reviewRound(root: string, pr: number, roundHead: string, review: ReviewResult) {
   const prev = process.env.ELANOUS_STATE_DIR;
   process.env.ELANOUS_STATE_DIR = root;
+  const restoreConfig = fixtureConfigRoot(root);
   try {
     const h = harness({ reviews: [review] });
     const gh = h.deps.gh;
@@ -48,6 +50,7 @@ async function reviewRound(root: string, pr: number, roundHead: string, review: 
     })();
     return { out, saved, reviewPrint: h.out.at(-1) ?? '', printed: h.out.join('\n'), errors: h.errs.join('\n') };
   } finally {
+    restoreConfig();
     if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev;
   }
 }

@@ -427,7 +427,7 @@ it('execHarnessClean honours an expired caller deadline for its non-git reads', 
 
 function discoveryTree(): string {
   const root = temp();
-  for (const name of ['a', 'b', 'c']) {
+  for (const name of ['c', 'a', 'b']) {
     const path = join(root, 'scope', 'repo.worktrees', name);
     mkdirSync(path, { recursive: true });
     writeFileSync(join(path, '.git'), `gitdir: /x/repo${name}.git/worktrees/${name}\n`);
@@ -498,5 +498,5 @@ it('registered OP loop produces one graph-run cron action in dry-run', async () 
   const result = await setLoopEnabled('harness-gc', true, false, opts) as { changes: Array<{ action: string; cron: string; command: string }> };
   expect(result.changes).toHaveLength(1);
   expect(result.changes[0]).toMatchObject({ action: 'create', cron: '*/10 * * * *' });
-  expect(JSON.stringify(result.changes[0])).toContain('graph run graphs/ops/harness-gc.yaml');
+  expect(result.changes[0]!.command).toContain('loop cron harness-gc --graph graphs/ops/harness-gc.yaml --state-root');
 });

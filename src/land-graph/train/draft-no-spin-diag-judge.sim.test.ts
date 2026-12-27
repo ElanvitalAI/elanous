@@ -39,7 +39,7 @@ test('draft no-spin: 20 sweeps over a draft write one skip row · a restart writ
     // ready → the receipt (never marked seen) boards on the next sweep
     pr = { ...pr, draft: false };
     await restarted.sweep();
-    expect(queue.snapshot()).toBe(`7|p1 green-intake head=${head.slice(0, 12)} receipt=${receipt}\n`);
+    expect(queue.snapshot()).toBe('7|p1 green-intake head=cccccccccccc receipt=7-cccccccccccc-fixture green=2026-12-17T00:00Z\n');
     expect(readFileSync(ledgerFile, 'utf8').split('\n').filter(l => l.includes('"why":"draft"'))).toHaveLength(1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

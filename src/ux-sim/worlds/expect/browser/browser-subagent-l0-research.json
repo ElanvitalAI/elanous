@@ -4,7 +4,7 @@
     "browser/GOAL-BROWSER-SUBAGENT-L0-RESEARCH-DOOR-PROOF": {
       "expect": "green",
       "greenSince": "0.4.24",
-      "reason": "Research worker reads open/state/snapshot through the world-routed browser door. Fetch-first awaits its predecessor."
+      "reason": "Research worker reads with fetch-first BrowserRead and open/state/snapshot through the world-routed browser door."
     },
     "browser/BROWSER-SUBAGENT-L0-WRITE-REFUSED": {
       "expect": "green",

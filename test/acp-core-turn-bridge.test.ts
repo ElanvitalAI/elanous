@@ -27,6 +27,7 @@ import type { AcpTurnContext } from '../src/acp/server.js';
 import { debug } from '../src/debug/log.js';
 import * as coreTurnModule from '../src/core-turn/run-core-turn.js';
 import * as userConfigModule from '../src/user-config.js';
+import { CHAT_DEFAULTS } from '../src/user-config/chat.js';
 import type { CoreTurnContext, CoreTurnResult } from '../src/core-turn/types.js';
 
 type RunCoreTurnCall = {
@@ -49,6 +50,7 @@ beforeEach(() => {
   runCoreTurnImpl = async () => ({ stopReason: 'end_turn', finalText: '' });
   spyOn(userConfigModule, 'getUserConfig').mockReturnValue({
     llm: { model: 'gpt-4o-mini' },
+    chat: CHAT_DEFAULTS,
   } as ReturnType<typeof userConfigModule.getUserConfig>);
   // BACKLOG #5 — spyOn replaces `runCoreTurn` for this test file
   // only; `mock.restore()` in afterEach reverts. Pre-cleanup version
@@ -144,7 +146,7 @@ describe('bridgeCoreTurnToAcp — forwarding', () => {
       { name: 'echo', description: '', parameters: { type: 'object' } },
       { name: 'clock', description: '', parameters: { type: 'object' } },
     ];
-    const dispatchTool = async function dashboardDispatcher() { return 'ok'; };
+    const dispatchTool = mock(async function dashboardDispatcher(_name: string, _args: Record<string, unknown>) { return 'ok'; });
     const runTurn = bridgeCoreTurnToAcp({
       getMessages: () => [{ role: 'user', content: '' }],
       getTools: () => tools,
@@ -161,7 +163,8 @@ describe('bridgeCoreTurnToAcp — forwarding', () => {
       dispatchToolName: 'dashboardDispatcher',
       toolCount: 2,
     });
-    expect(runCoreTurnCalls[0]!.ctx.dispatchTool).toBe(dispatchTool);
+    expect(await runCoreTurnCalls[0]!.ctx.dispatchTool('echo', { text: 'hello' })).toBe('ok');
+    expect(dispatchTool).toHaveBeenCalledWith('echo', { text: 'hello' }, undefined);
     expect(runCoreTurnCalls[0]!.ctx.tools).toEqual(expect.arrayContaining(tools));
   });
 
@@ -181,7 +184,9 @@ describe('bridgeCoreTurnToAcp — forwarding', () => {
       dispatchToolName: '',
     }));
 
-    const nameReadFailsDispatchTool = new Proxy(async () => 'ok', {
+    log.mockClear();
+    const underlyingDispatchTool = mock(async (_name: string, _args: Record<string, unknown>) => 'ok');
+    const nameReadFailsDispatchTool = new Proxy(underlyingDispatchTool, {
       get(target, property, receiver) {
         if (property === 'name') throw new Error('name unavailable');
         return Reflect.get(target, property, receiver);
@@ -195,13 +200,14 @@ describe('bridgeCoreTurnToAcp — forwarding', () => {
 
     await runTurnWithUnreadableName(makeTurnCtx().ctx);
 
-    expect(log).toHaveBeenLastCalledWith('acp.turn', 'dispatch-ready', expect.objectContaining({
+    expect(log).toHaveBeenCalledWith('acp.turn', 'dispatch-ready', expect.objectContaining({
       hasDispatchTool: true,
       forwardsDispatchTool: true,
       dispatchToolName: '',
     }));
     expect(runCoreTurnCalls).toHaveLength(2);
-    expect(runCoreTurnCalls[1]!.ctx.dispatchTool).toBe(nameReadFailsDispatchTool);
+    expect(await runCoreTurnCalls[1]!.ctx.dispatchTool('echo', { text: 'hello' })).toBe('ok');
+    expect(underlyingDispatchTool).toHaveBeenCalledWith('echo', { text: 'hello' }, undefined);
   });
 
   test('continues dispatching when dispatch-ready observation fails', async () => {
@@ -400,11 +406,26 @@ describe('bridgeCoreTurnToAcp — forwarding', () => {
       getTools: () => [],
       dispatchTool: async () => null,
     });
-    const { ctx } = makeTurnCtx();
-    await runTurn(ctx);
-    const built = runCoreTurnCalls[0]!.ctx;
-    expect(built.modelOverride).toBeUndefined();
-    expect(built.maxToolTurns).toBeUndefined();
+    const coordId = process.env.COORD_ID;
+    const track = process.env.ELANOUS_TRACK;
+    try {
+      delete process.env.COORD_ID;
+      delete process.env.ELANOUS_TRACK;
+      const { ctx } = makeTurnCtx();
+      await runTurn(ctx);
+      const built = runCoreTurnCalls[0]!.ctx;
+      expect(built.modelOverride).toBeUndefined();
+      expect(built.maxToolTurns).toBeUndefined();
+
+      process.env.ELANOUS_TRACK = 'OP';
+      await runTurn(makeTurnCtx().ctx);
+      expect(runCoreTurnCalls[1]!.ctx.maxToolTurns).toBe(400);
+    } finally {
+      if (coordId === undefined) delete process.env.COORD_ID;
+      else process.env.COORD_ID = coordId;
+      if (track === undefined) delete process.env.ELANOUS_TRACK;
+      else process.env.ELANOUS_TRACK = track;
+    }
   });
 });
 

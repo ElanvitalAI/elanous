@@ -2,6 +2,7 @@
 // it and never write the journal. Stage 2: `ls` and `read` also reach the remote hosts in els/hosts.json through their
 // read window (`serve --http`), read-only. attach·wait·close·send to remote hosts come later.
 
+import { currentTriggerRoot } from '../loops/trigger-install-paths.js';
 import { sideCommand, type ClientLayout } from '../els/client-layout.js';
 import { blockedSeatsLine, blockedSeatsSummary, boardSpaceOf, filterPanesBySeatState, parsePaneSeatStatus, parseStateFilter, statusBoardLines, viewerSpaces, liveHandsSpace } from '../els/seat-status.js';
 import { isWaiting, seatMarks } from '../els/seat-marks.js';
@@ -10,6 +11,7 @@ import { SEAT_STATES } from '../agent-events/protocol.js';
 import { findTreeRoot, getAppliedGlobalTestRoot } from './test-flag.js';
 import { treeFromScriptPath } from '../instance/leader.js';
 import { loadElsLifecyclePolicy } from '../els/lifecycle-policy.js';
+import { endWithTestOwner } from '../els/test-holder-cleanup.js';
 import { execInPlace } from '../tui/exec-in-place.js';
 import { buildCommitTime, cliBuildIdentity, versionLabel } from '../version/build-stamp.js';
 import { readWorkspaceFile, type WorkspaceConfig } from '../els/workspace-config.js';
@@ -273,7 +275,8 @@ export function buildUpdateAllDeps(o: {
         ws,
         cwd: pane.cwd || root,
         title: pane.title || agent,
-        command: [process.execPath, join(root, 'bin', 'elanous.mjs'), 'loop', 'view', agent, '--state-root', effectiveInstanceRoot()],
+        // LOOP-TABS-KEEP-LIVE-TABS: `current`, never this process's own build — an update pass that outlived an install opened every view on the old one
+        command: [process.execPath, join(currentTriggerRoot(root), 'bin', 'elanous.mjs'), 'loop', 'view', agent, '--state-root', effectiveInstanceRoot()],
       });
       return opened.exitCode === 0 ? { ok: true, detail: ws } : { ok: false, detail: opened.message };
     },
@@ -866,6 +869,7 @@ export function registerElsCommands(program: Command): void {
       const stop = (): void => { void started.close().then(() => process.exit(0)); };
       process.once('SIGTERM', stop);
       process.once('SIGINT', stop);
+      endWithTestOwner(elanousStateRoot(), stop);
       // ELS-SERVE-ORPHAN-EXIT (OP 11-22): a serve whose bound socket vanished ends itself — no orphan holders.
       void started.lost.then((reason) => { process.stderr.write(`${reason}\n`); process.exit(1); });
     });
@@ -1373,7 +1377,7 @@ export function registerElsCommands(program: Command): void {
         const stateRoot = effectiveInstanceRoot();
         const listing = (await federationListing()) ?? { panes: [], workspaces: [] };
         const root = resolvePath(import.meta.dir, '../..');
-        const currentBin = join(root, 'bin', 'elanous.mjs');
+        const currentBin = join(currentTriggerRoot(root), 'bin', 'elanous.mjs');
         const id = ov.organViewTarget(organ); const title = ov.organTabTitle(organ);
         const elsListing = listing as import('../loop-agent/v3/loop-view.js').ElsListing & { panes?: Array<import('../loop-agent/v3/loop-view.js').ElsPaneLike & { pane?: string }> };
         const plan = lv.planLoopViewTabs([{ agent: id, ws }], elsListing, new Map([[id, title]]), { currentBin });
@@ -1401,7 +1405,7 @@ export function registerElsCommands(program: Command): void {
       const listing = (await federationListing()) ?? { panes: [], workspaces: [] };
       const root = resolvePath(import.meta.dir, '../..');
       // LOOP-VIEW-NO-GARBAGE: one view per agent on this install — duplicates and views of an older install are closed here.
-      const currentBin = join(root, 'bin', 'elanous.mjs');
+      const currentBin = join(currentTriggerRoot(root), 'bin', 'elanous.mjs');
       const elsListing = listing as import('../loop-agent/v3/loop-view.js').ElsListing & { panes?: Array<import('../loop-agent/v3/loop-view.js').ElsPaneLike & { pane?: string }> };
       const plan = lv.planLoopViewTabs([{ agent: target.decl.id, ws }], elsListing, new Map([[target.decl.id, elsLoopTabTitle(target.decl.address)]]), { currentBin });
       lv.writeLoopViewTab(stateRoot, { agent: target.decl.id, open: true });

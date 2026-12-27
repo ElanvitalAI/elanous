@@ -10,7 +10,7 @@ export function judgeQueueItems(lastTick: unknown, nowMs: number, estMs: number,
   const tick = lastTick as { scaleQueue?: readonly QueueSnapshotRow[]; queue?: readonly QueueSnapshotRow[] } | null;
   const rows = tick?.scaleQueue ?? tick?.queue ?? [];
   const asked = new Set<string>();
-  return rows.flatMap((r) => {
+  return rows.flatMap((r): ScaleWorkItem[] => {
     const kind = r.reason ? REASON_KIND[r.reason] : undefined;
     if (!r.cell || !kind) return [];
     // A pre-gate snapshot cannot authorize an evidence run, even if the preceding judge tick failed.

@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatchDeclaredGraphExternalEvent } from '../graph-runner/graph-events.js';
+import { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration } from '../graph-runner/capabilities.js';
 import type { InProcessHandler } from '../graph-runner/in-process-registry.js';
 import { createOrganUnitHandler } from '../graph-runner/runner/organ-unit.js';
 import { runAggregate } from '../kit/elan-organ/aggregate-package.js';
@@ -66,13 +67,13 @@ boundary:
     failed: "unitsDone == 0"
 `;
 
-/** W11 (earnings → deck): subscribed to the earnings calendar event · its one unit hands the topics on as its result. */
+/** W11 (earnings → deck): subscribed to the earnings calendar event · its capability hands the topics on as its result. */
 const W11 = `apiVersion: elanous.dev/graph/v2
 graph: { id: w11-earnings, version: 1.0.0, layer: flow, purpose: earnings release to analysis deck }
 loop: { trigger: { events: [calendar.earnings] } }
 entry: deck
 nodes:
-  - { id: deck, type: decide, call: earnings@^1, budget: { inner_steps: 2 }, contract: { inputs: [context], tools: read-only, outputs: [result, evidence] } }
+  - { id: deck, type: capability, requires: earnings.deck@1 }
 edges:
   - { from: deck, on: outcome, map: { done: done, failed: failed } }
 terminal: [done, failed]
@@ -90,7 +91,6 @@ edges:
   - { from: ask, on: outcome, map: { ok: failed, failed: failed } }
 terminal: [done, failed]
 `;
-const EARNINGS_UNIT = readFileSync(join(import.meta.dir, '__fixtures__', 'weave-organ-trigger', 'earnings.yaml'), 'utf8');
 
 interface World { readonly root: string; readonly graphs: string; readonly w11: string; formations: number; starts: number }
 
@@ -119,21 +119,20 @@ function setup(topics: readonly string[]): { world: World; routing: WeaveSignalR
   const root = mkdtempSync(join(tmpdir(), 'weave-signal-'));
   roots.push(root);
   const graphs = join(root, 'graphs');
-  mkdirSync(join(graphs, 'units'), { recursive: true });
   mkdirSync(join(graphs, 'organs', 'research'), { recursive: true });
   writeFileSync(join(graphs, 'recipes.yaml'), '{}\n');
-  writeFileSync(join(graphs, 'units', 'earnings.yaml'), EARNINGS_UNIT);
-  writeFileSync(join(graphs, 'units', 'recipes.yaml'), '{}\n');
   writeFileSync(join(graphs, 'organs', 'research', 'organ.yaml'), ORGAN);
   writeFileSync(join(graphs, 'w11.yaml'), W11);
   writeFileSync(join(graphs, 'w24.yaml'), W24);
   const world: World = { root, graphs, w11: join(graphs, 'w11.yaml'), formations: 0, starts: 0 };
   const handlers: Record<string, InProcessHandler> = {
-    earnings: async () => ({ ok: true, outcome: 'done', result: { topics: [...topics] }, evidence: { deck: 'synthetic' } }),
     'organ-unit': createOrganUnitHandler({ deps: (spec) => fakeOrganDeps(spec, world), tickEveryMs: 60_000 }),
   };
+  const contract = registerGraphCapabilityContract(emptyGraphCapabilityRegistry(), { id: 'earnings.deck@1', input: { type: 'object' }, output: { type: 'object' } });
+  const capabilityProviders = registerGraphCapabilityProviderDeclaration(contract, { id: 'synthetic-earnings', provides: ['earnings.deck@1'], tier: 'free',
+    invoke: async () => ({ ok: true, outcome: 'done', result: { topics: [...topics] }, evidence: { deck: 'synthetic' } }) });
   const state = join(root, 'state');
-  const routing: WeaveSignalRouting = { targetDirs: [graphs], registryRoot: state, stateRoot: state, graphRunOptions: { quiet: true, deps: { inProcessHandlers: handlers } } };
+  const routing: WeaveSignalRouting = { targetDirs: [graphs], registryRoot: state, stateRoot: state, graphRunOptions: { quiet: true, deps: { inProcessHandlers: handlers, capabilityProviders } } };
   return { world, routing, handlers };
 }
 

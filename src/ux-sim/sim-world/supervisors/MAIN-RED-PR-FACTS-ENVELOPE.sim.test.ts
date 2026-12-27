@@ -21,14 +21,18 @@ test('MAIN-RED-PR-FACTS-ENVELOPE is registered in supervisors world pack and exp
 test(simWorldScenarios[0]!.title, async () => {
   const universeRoot = mkdtempSync(join(tmpdir(), 'main-red-pr-facts-envelope-'));
   try {
-    const events: unknown[] = [];
+    const events: string[] = [];
     const ctx = {
       universeRoot,
       seed: 1,
-      recorder: { event: (_k: string, d: unknown) => events.push(d) },
+      recorder: { event: (kind: string) => events.push(kind) },
     } as unknown as SimWorldScenarioContext;
     expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
-    expect(events).toHaveLength(2);
+    expect(events).toEqual([
+      'pr-facts.envelope.verify',
+      'pr-facts.envelope.test',
+      'pr-facts.port.e1',
+    ]);
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

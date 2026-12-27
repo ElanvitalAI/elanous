@@ -42,12 +42,14 @@ function named(g: GoalRow): { file: boolean; test: boolean } {
 /** SUBAGENT-BRIEF-NAMES-FILES: a kind whose rule asks for a file or a test that this goal does not name is a diagnosis, not small code work. */
 export const vagueBrief = (g: GoalRow): boolean => { const has = named(g);
   return ((structure.brief?.[g.kind] ?? []) as ('file' | 'test')[]).some(need => !has[need]); };
+/** The contract names a class that needs care (money · secret · delete · permission · customer); `unknown` names none. */
+export const guardedGoal = (g: Pick<GoalRow, 'contract'>): boolean => (g.contract?.core ?? []).some(c => c.security4 !== 'none' && c.security4 !== 'unknown');
 /** A named security class keeps the goal on a child harness. `unknown` may start in a subagent: the files it really changed are judged
  *  before anything leaves the capsule (SUBAGENT-RESULT-SECURITY). A goal that already names a security path would only be refused there. */
 function securityRisk(g: GoalRow): string | undefined {
   const classes = (g.contract?.core ?? []).map(c => c.security4).filter(c => c !== 'none');
   if (!classes.length) return undefined;
-  if (classes.some(c => c !== 'unknown')) return 'declared';
+  if (guardedGoal(g)) return 'declared';
   const brief = `${(g.goal ?? '').split('\n1. ')[0]} ${JSON.stringify(g.contract)}`;
   const files = [...(g.files ?? []), ...(brief.match(/\b(?:src|scripts|graphs|apps|bin)\/[\w./-]+/g) ?? [])].filter(p => !isNonExecutablePath(p));
   return security4Hits(files).length ? 'unknown' : undefined;

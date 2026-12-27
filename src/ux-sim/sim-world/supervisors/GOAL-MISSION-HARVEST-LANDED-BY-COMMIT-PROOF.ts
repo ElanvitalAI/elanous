@@ -18,7 +18,7 @@
 //            unread (read again next tick) — never landed, never shipped
 //   r1 (#46776) a mission whose change main carries only up to whitespace («hello world» vs «helloworld» · `--stable`/cherry would
 //            call it the same patch) ships · a mission of two commits of which main carries one ships (missing 1)
-//   E1       a mission registered under a cell whose goal differs → its PR names the goal, its body names both, and every harvest
+//   E1       a mission registered under a cell whose goal differs → its PR uses the cell heading, its body names both, and every harvest
 //            event names goal and cell
 import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { spawnSync } from 'node:child_process';
@@ -201,7 +201,7 @@ export async function landedByCommitScene(root: string) {
         incident: {
           landed: 0,
           ship: [`${GOAL} · ${CELL} · head ${heads[CELL]!.slice(0, 12)} · cellPr #951000`],
-          shipped: [`[OP] p0 ${GOAL} — ${CELL} title · head ${heads[CELL]!.slice(0, 12)} · 칸: ${CELL} / 골: ${GOAL}`],
+          shipped: [`SIM-HLC-CELL title · head ${heads[CELL]!.slice(0, 12)} · 칸: SIM-HLC-CELL / 골: SIM-HLC-GOAL`],
           adopted: [`${GOAL} · ${CELL}`],
           status: `done · #${PR[CELL]}`,
         },

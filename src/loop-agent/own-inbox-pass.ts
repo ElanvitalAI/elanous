@@ -34,6 +34,7 @@ import {
   isCrownOriginInboxMail,
   isCrownProtectedInboxMail,
   isReplyDutyRequest,
+  isDurableInboxRetry,
   replyDutyUnableLine,
   replyAddresses,
   retainedKinds,
@@ -206,6 +207,7 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
     const rawMsg = d.store.getMessage(r.id);
     if (!tickHasTime()) { out.deferred = true; break; }
     cursor = r.id;
+    if (rawMsg && !r.answered && isDurableInboxRetry(d.store, rawMsg)) continue;
     if (rawMsg && isCrownProtectedInboxMail(rawMsg)) {
       // GUARDIAN-MAIL-NO-REPLY: a 대표 quote (no crown field) past the window folds like any mail — info = seen · a reply-duty ask =
       // «못 함»; real crown and a non-duty question stay
@@ -505,7 +507,12 @@ export async function runOwnInboxPass(d: OwnInboxPassDeps): Promise<OwnInboxPass
       }
     } catch { /* fail-soft */ }
   }
-  const inbox = await timed('inbox.answer', () => answerOwnInbox({ ...d, context: bus.text }));
+  const busAckFn = d.busAck ?? (d.bus ? (id: string, actor: string, space: string) => {
+    const { busAck: ack } = require('../op-context-bus/bus.js') as typeof import('../op-context-bus/bus.js');
+    ack(d.stateRoot, id, actor, { space });
+    return true;
+  } : undefined);
+  const inbox = await timed('inbox.answer', () => answerOwnInbox({ ...d, ...(busAckFn ? { busAck: busAckFn } : {}), context: bus.text }));
   const hands = !d.answerOnly && d.ladder && tickHasTime() ? await timed('inbox.hands', () => answerOwnHands({ address: d.address, store: d.store, now: d.now, ladder: d.ladder!, voice: d.voice, phases: d.phases })) : { open: 0, resolved: [], escalated: [], failed: [] };
   const fold = d.noFold || d.answerOnly ? { run: '', scanned: 0, info: 0, answered: 0, questions: 0, notes: [], seen: 0, handsClosed: 0 } : timed('inbox.fold', () => foldOwnBacklog({ max: d.foldMax, cursorFile: d.foldCursorFile, address: d.address, ...(d.aliases ? { aliases: d.aliases } : {}), store: d.store, now: d.now,
     ...(d.undoFile ? { undoFile: d.undoFile } : {}), ...(d.undoCommand ? { undoCommand: d.undoCommand } : {}),
@@ -636,6 +643,34 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
         : (require('../kit/request-cells/index.js') as typeof import('../kit/request-cells/index.js'))
           .requestCellsDoor(a.address, o.stateRoot, o.now);
       const door = o.acts !== false ? async (m: Message) => {
+        if (a.address === 'BRD' && m.refs?.includes('act:brd-breach-check')) {
+          if (!['OP', 'COS', 'TC'].includes(m.from.toUpperCase())) return { reply: 'Refused: sender cannot order the BRD breach check.', refs: [] };
+          const { liveSelfBreachTick } = require('../kit/elan-organ/self-breach-act.js') as typeof import('../kit/elan-organ/self-breach-act.js');
+          const tick = liveSelfBreachTick(o.stateRoot, id, o.now);
+          if (!tick.result || tick.result.incident) return { retry: true, reply: '', refs: [] };
+          const r = tick.result;
+          if (!r.flow || r.flow.value === null) return { reply: 'BRD breach check: flow KPI unmeasured; no lever pulled.', refs: [] };
+          if (r.failed.length) return { reply: `BRD breach check: lever failed: ${r.failed.map(x => `${x.lever}: ${x.why}`).join('; ')}`, refs: [] };
+          return { reply: `BRD breach check: ${r.breached ? 'breached' : 'not breached'}; ${r.pulled.length ? `pulled ${r.pulled.map(x => x.lever).join(', ')}` : 'no lever pulled'}.`, refs: [] };
+        }
+        if (a.address === 'RUN-DOCTOR' && m.refs?.includes('act:measured-cpu-space')) {
+          if (m.from.toUpperCase() !== 'OP') return { reply: 'Refused: only OP may order measured CPU spacing.', refs: [] };
+          try {
+            const { actMeasuredCpu } = require('../kit/host-load-relief/measured-order.js') as typeof import('../kit/host-load-relief/measured-order.js');
+            const result = actMeasuredCpu(o.stateRoot, o.now.getTime(), m.id);
+            return result.ok ? { reply: result.line, refs: [] } : { retry: true, reply: '', refs: [] };
+          } catch { return { retry: true, reply: '', refs: [] }; }
+        }
+        if (a.address === 'GUARDIAN' && m.refs?.includes('act:worktree-reclaim')) {
+          if (!['OP', 'COS', 'TC', 'RUN-DOCTOR'].includes(m.from.toUpperCase())) return { reply: 'Refused: sender cannot order worktree-reclaim.', refs: [] };
+          const retry = { retry: true, reply: '', refs: [] };
+          try {
+            const { runPolicyWorktreeReclaim } = require('../kit/res-organs/world-rows-live.js') as typeof import('../kit/res-organs/world-rows-live.js');
+            const { run, blind } = runPolicyWorktreeReclaim(o.stateRoot, o.now, { apply: true });
+            if (blind) return retry;
+            return { reply: `worktree-reclaim: worktrees ${run.total} · judged ${run.judged} · removed ${run.removed.length} · kept ${Object.entries(run.kept).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}`, refs: [] };
+          } catch { return retry; }
+        }
         if (a.address === 'BRD' && m.refs?.some(ref => ref === 'needs-contract' || ref.startsWith('contract-undo:'))) {
           const intake = require('../kit/contract-intake/index.js') as typeof import('../kit/contract-intake/index.js');
           // An unreadable right or ledger leaves the prescription pending, never with the voice.
@@ -645,6 +680,11 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
         }
         const order = supply?.(m);
         if (order) return order;
+        // A readable policy can rule this mail out, including for a non-actor.
+        // Only then release a previous request-cells hold before other doors/voice.
+        if (o.requestCells !== false) {
+          store.db.query('DELETE FROM msg_inbox_durable_retries WHERE message_id = ? AND recipient = ?').run(m.id, m.to);
+        }
         const spread = fanout ? fanout(m) : null;
         if (spread) return spread;
         return argvDoor ? await argvDoor(m) : null;

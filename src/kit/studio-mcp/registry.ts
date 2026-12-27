@@ -1,5 +1,6 @@
 import { projectOpen, projectList, projectSave } from './commands/project.js';
 import { conceptChoose, conceptPropose } from './commands/concept.js';
+import { pavilionWeave } from './commands/pavilion-weave.js';
 import { promoMake } from './commands/promo.js';
 import { video, type VideoRunner } from './commands/video.js';
 import { image, type ImageRunner } from './commands/image.js';
@@ -43,7 +44,7 @@ export function chatCommands(registry = createStudioRegistry()): string[] {
 }
 
 export function createStudioRegistry(): ReadonlyMap<string, StudioCommand & { paid: boolean }> {
-  const implementations = new Map([gen3d, openInAtelier, boothPlace, boothRender, exportPsd, panelGenerate, image, video, promoMake, conceptPropose, conceptChoose, projectOpen, projectList, projectSave, proposalMake, boothEdit, boothState].map(command => [command.id, command]));
+  const implementations = new Map([gen3d, openInAtelier, boothPlace, boothRender, exportPsd, panelGenerate, image, video, promoMake, conceptPropose, conceptChoose, projectOpen, projectList, projectSave, proposalMake, boothEdit, boothState, pavilionWeave].map(command => [command.id, command]));
   return new Map(studioMcpPolicy.commands.map((id) => {
     const command = implementations.get(id);
     if (!command) throw new Error('Studio MCP policy references an unknown command');

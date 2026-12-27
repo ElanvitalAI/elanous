@@ -12,6 +12,24 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
 
   // 1. Missing code_slice must be refused with an error naming code_slice.
   const withoutSlice = shipped.replace(sliceBlock, '');
+  // Exercise refusal separately so the diagnostic includes both expectation and observation.
+  for (const fixture of [
+    { name: 'missing', source: shipped.replace(sliceBlock, '') },
+    { name: 'empty-list', source: shipped.replace(sliceBlock, 'code_slice: []\n') },
+    { name: 'empty-table', source: shipped.replace(sliceBlock, 'code_slice: {}\n') },
+  ]) {
+    const parsed = parseHeteroBodyContract(fixture.source);
+    if (!('errors' in parsed) || !parsed.errors.some(e => e.includes('code_slice'))) {
+      return fail('code-slice-fixture-not-refused', {
+        fixture: fixture.name,
+        expected: 'an error containing code_slice',
+        observed: 'errors' in parsed ? parsed.errors : {
+          codeSlice: parsed.contract.codeSlice,
+          members: parsed.contract.members,
+        },
+      });
+    }
+  }
   const missingParsed = parseHeteroBodyContract(withoutSlice);
   if (!('errors' in missingParsed) || !missingParsed.errors.some(e => e.includes('code_slice'))) {
     return fail('missing-code-slice-not-refused', missingParsed);
@@ -45,6 +63,45 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   }
 
   // 3. New table (mapping) form still parses from the shipped contract.
+  // A separate table specifies both row contents and takeover order.
+  const tableFixture = [
+    'code_slice:',
+    '  child-harness:',
+    '    state: on',
+    '    order: 2',
+    '    launch: "launch child"',
+    '    needs: "child needs"',
+    '  subagent:',
+    '    state: on',
+    '    order: 1',
+    '    launch: "launch subagent"',
+    '    needs: "subagent needs"',
+    '  claude-acp:',
+    '    state: registered',
+    '    order: 3',
+    '    launch: "launch acp"',
+    '    needs: "acp needs"',
+    '    why: "awaiting readiness"',
+    '    proof: "acp-scene"',
+    '',
+  ].join('\n');
+  const fixtureTableParsed = parseHeteroBodyContract(shipped.replace(sliceBlock, tableFixture));
+  const expectedTable = {
+    codeSlice: ['subagent', 'child-harness'],
+    members: [
+      ['subagent', 'on', 1, 'launch subagent', 'subagent needs', null, null, null],
+      ['child-harness', 'on', 2, 'launch child', 'child needs', null, null, null],
+      ['claude-acp', 'registered', 3, 'launch acp', 'acp needs', 'awaiting readiness', 'acp-scene', null],
+    ],
+  };
+  const observedTable = 'contract' in fixtureTableParsed ? {
+    codeSlice: fixtureTableParsed.contract.codeSlice,
+    members: fixtureTableParsed.contract.members.map(m =>
+      [m.body, m.state, m.order, m.launch, m.needs, m.why ?? null, m.proof ?? null, m.conditions ?? null]),
+  } : fixtureTableParsed;
+  if (JSON.stringify(observedTable) !== JSON.stringify(expectedTable)) {
+    return fail('table-fixture-members-mismatch', { expected: expectedTable, observed: observedTable });
+  }
   const tableParsed = parseHeteroBodyContract(shipped);
   if (!('contract' in tableParsed) || !tableParsed.contract.codeSlice.length || !tableParsed.contract.members.length) {
     return fail('table-form-failed', tableParsed);

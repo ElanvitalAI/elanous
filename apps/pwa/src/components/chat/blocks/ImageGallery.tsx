@@ -9,26 +9,45 @@ import { useEffect, useState } from 'react';
 import { isDesktopUserAgent } from '@/lib/desktop-menu-tree';
 import { imageFileName, openInBrowserHref } from '@/lib/rich-widgets';
 
-export interface GalleryImage { src: string; mediaType: string; alt?: string }
+export interface GalleryImage { src: string; mediaType: string; alt?: string; attachment?: true }
 
-export function ImageGallery({ images }: { images: GalleryImage[] }) {
+export function ImageGallery({ images: given }: { images: GalleryImage[] }) {
   const [open, setOpen] = useState<number | null>(null);
+  // An address that ends in .png may be a web page (a file's page on a code site): what does not open as a picture is not shown.
+  const [bad, setBad] = useState<ReadonlySet<string>>(new Set());
+  // Image elements do not expose HTTP status. Probe only restored attachments after an image error;
+  // a network error, authorization failure or invalid image is not evidence that the file is missing.
+  const [attachmentErrors, setAttachmentErrors] = useState<Record<string, string>>({});
+  const onImageError = (img: GalleryImage) => {
+    if (!img.attachment) { setBad((was) => new Set(was).add(img.src)); return; }
+    setAttachmentErrors((was) => ({ ...was, [img.src]: 'Unable to load file.' }));
+    void fetch(img.src, { cache: 'no-store' }).then(async (response) => {
+      if (response.status !== 404) return;
+      const body = await response.json().catch(() => null) as { error?: unknown } | null;
+      if (body?.error === 'not_found') setAttachmentErrors((was) => ({ ...was, [img.src]: 'File not found.' }));
+    }).catch(() => { /* retain the generic read failure */ });
+  };
+  // `at` is the picture's place in the answer: one that drops out must not move the viewer to another picture.
+  const images = given.map((img, at) => ({ ...img, at })).filter((img) => !bad.has(img.src));
+  const shown = images.findIndex((img) => img.at === open);
   if (images.length === 0) return null;
   const single = images.length === 1;
   return (
     <div data-elanous-image-gallery="" data-elanous-image-count={images.length}
       className={single ? 'my-1' : 'my-1 grid grid-cols-2 gap-1.5 sm:grid-cols-3'}>
-      {images.map((img, i) => (
-        <button key={`${img.src}-${i}`} type="button" onClick={() => setOpen(i)}
+      {images.map((img, i) => attachmentErrors[img.src] ? (
+        <div key={`${img.src}-${img.at}`} role="status">{img.alt ?? 'File'} — {attachmentErrors[img.src]}</div>
+      ) : (
+        <button key={`${img.src}-${img.at}`} type="button" onClick={() => setOpen(img.at)}
           className={`group relative block overflow-hidden rounded border border-border bg-muted/30 ${single ? 'max-w-full' : 'aspect-video'}`}
           aria-label={`Open ${img.alt ?? `image ${i + 1}`}`}>
-          <img src={img.src} alt={img.alt ?? `inline image (${img.mediaType})`} loading="lazy"
+          <img src={img.src} alt={img.alt ?? `inline image (${img.mediaType})`} loading="lazy" onError={() => onImageError(img)}
             data-elanous-block-kind="image" data-elanous-media-type={img.mediaType}
             className={single ? 'max-h-[28rem] max-w-full' : 'h-full w-full object-cover'} />
         </button>
       ))}
-      {open !== null && images[open] && (
-        <ImageViewer images={images} index={open} onIndex={setOpen} onClose={() => setOpen(null)} />
+      {shown >= 0 && (
+        <ImageViewer images={images} index={shown} onIndex={(i) => setOpen(images[i]!.at)} onClose={() => setOpen(null)} />
       )}
     </div>
   );

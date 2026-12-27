@@ -10,6 +10,7 @@
 //                     door fails → retried next tick · a close fails → retried · one incident per window · the budget near
 //                     its end · max_hands 30
 // Literal expectations (OPS-RULES 11) · placeholder seats only · LLM 0 · no ssh · no mail.
+import { oldFormText, readGraphFile } from '../../../graph-v2/graph-document.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -92,11 +93,11 @@ async function handPoolScale(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   const extra = Math.floor(ctx.random() * 40); // seeded: the ready count varies, the outcome must not
   // G — the shipped graph: the registry accepts it, the guardian is primary, DSP observes.
   const decl = readTriggerDecl(join('graphs', 'triggers', 'hand-pool.yaml'), repo);
-  const graph = parse(readFileSync(join(repo, 'graphs', 'triggers', 'hand-pool.yaml'), 'utf8')) as { supervisors: Array<{ ref: string; role: string }> };
+  const graph = readGraphFile(join(repo, 'graphs', 'triggers', 'hand-pool.yaml')) as { supervisors: Array<{ ref: string; role: string }> };
   const sup = graph.supervisors.map(s => `${s.ref} ${s.role}`).join(' · ');
   if (!decl.cron || sup !== 'loop:guardian@1 primary') return fail('G-graph', { cron: decl.cron ?? null, sup });
   // G2 — the graph runner's parse at fire time passes (installed 11-29: the authority list was refused, both fires exception).
-  const parsed = parseGraphTemplateYaml(readFileSync(join(repo, 'graphs', 'triggers', 'hand-pool.yaml'), 'utf8'), 'hand-pool.yaml');
+  const parsed = parseGraphTemplateYaml(oldFormText(readFileSync(join(repo, 'graphs', 'triggers', 'hand-pool.yaml'), 'utf8'), join(repo, 'graphs', 'triggers', 'hand-pool.yaml')), 'hand-pool.yaml');
   if (parsed.errors.length) return fail('G2-register-validation', parsed.errors);
   if (decl.legacy !== undefined) return fail('G3-live-from-register', 'a legacy block makes the registry start it in shadow');
   // U — ready 100+ · hands 10 → +4 at 15 min (sustain 12 on 5-min ticks), then one step per window (30) → 18.

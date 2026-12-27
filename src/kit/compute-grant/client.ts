@@ -8,9 +8,10 @@ import { join, parse } from 'node:path';
 import type { MissingBenefit } from './class-bundle.js';
 import { configureMeshySeat, clearEndedClassEnv, type CodexSetupDeps } from './codex-setup.js';
 import { parseGrantPolicy, parseShareInput } from './policy.js';
+import { redeemTimeoutMs } from './redeem-timeout.js';
 import { surfaceImagePath } from './surface-image-path.js';
 
-import { readSeats, updateState, type SeatEntry, type SeatState } from './seat-state.js';
+import { readPending, readSeats, updateState, type SeatEntry, type SeatState } from './seat-state.js';
 export { seatsFile, readSeats, deviceSeatsFile, deviceInstallIdFile, deviceInstallId, adoptSeatsInto } from './seat-state.js';
 export type { SeatEntry, CodeBenefit } from './seat-state.js';
 import type { CodeBenefit } from './seat-state.js';
@@ -27,34 +28,58 @@ let relayTransport: Fetch | undefined;
 export function setGrantRelayTransport(send: Fetch) { relayTransport = send; }
 
 const base = (relay: string) => relay.replace(/\/+$/, '');
-/** One request · a relay that cannot be reached answers as status 0 with a one-line message (callers never throw). */
-async function call(fetchImpl: Fetch, url: string, init: RequestInit): Promise<{ status: number; body: any }> {
-  try {
+/** A code's own calls wait this long for the whole answer (compute-grant.yaml redeem.timeout_ms) · paid runs are never cut here. */
+const CODE_TIMEOUT_MS = redeemTimeoutMs(grantPolicy);
+/** One request · a relay that cannot be reached answers as status 0 with a one-line message (callers never throw). An answer that
+ *  never came whole — cut in the middle, or later than `timeoutMs` — is «no answer» too, whatever its status line said: a redeem
+ *  must then keep its retry key (CLASS-REDEEM-ANSWER-LOST: a cut 200 used to read as a definite «no» and lost the seat). */
+async function call(fetchImpl: Fetch, url: string, init: RequestInit, timeoutMs?: number): Promise<{ status: number; body: any }> {
+  const stop = timeoutMs ? new AbortController() : null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ask = async () => {
     const send = fetchImpl === fetch && relayTransport ? relayTransport : fetchImpl;
-    const res = await send(url, { ...init, headers: { 'content-type': 'application/json', ...(init.headers ?? {}) } });
-    return { status: res.status, body: await res.json().catch(() => ({})) };
+    const res = await send(url, { ...init, ...(stop ? { signal: stop.signal } : {}), headers: { 'content-type': 'application/json', ...(init.headers ?? {}) } });
+    const raw = await res.text();
+    try { return { status: res.status, body: JSON.parse(raw) }; } catch (e) {
+      if (raw) throw e; // half an answer, or somebody else's page
+      return { status: res.status, body: {} };
+    }
+  };
+  try {
+    if (!stop) return await ask();
+    // the race also covers a transport that does not listen to the signal
+    const late = new Promise<never>((_, no) => { timer = setTimeout(() => { no(new Error('timeout')); stop.abort(); }, timeoutMs); });
+    return await Promise.race([ask(), late]);
   } catch {
     const error: { code: ClientRefusalCode; message: string } = { code: 'unreachable', message: 'Could not reach the person who shared this credit.' };
     return { status: 0, body: { error } };
-  }
+  } finally { clearTimeout(timer); }
 }
+
+/** The last offer shown per relay ⊕ code — a redeem writes it next to its retry key. */
+const shown = new Map<string, NonNullable<SeatState['pending'][number]['offer']>>();
+const shownKey = (relay: string, code: string) => `${base(relay)} ${code}`;
 
 /** The «Accept» screen's content: what this code would give. No seat is taken. */
 export async function previewCode(input: string, opts: { relay?: string | null; fetch?: Fetch;
   /** CLASS-CODE-EDGES-1212 — this device's seat file: a full code is not «taken» for a device that already holds one of its seats */
-  seatsPath?: string } = {}) {
+  seatsPath?: string; timeoutMs?: number } = {}) {
   const parsed = parseShareInput(input);
   if (!parsed) return clientRefusal('invalid-code', 'Invalid code.');
   const relay = parsed.relay ?? opts.relay;
   if (!relay) return clientRefusal('no-relay', 'Open the shared link, or add the relay address.');
-  const r = await call(opts.fetch ?? fetch, `${base(relay)}/v1/grant/preview`, { method: 'POST', body: JSON.stringify({ code: parsed.code }) });
+  const r = await call(opts.fetch ?? fetch, `${base(relay)}/v1/grant/preview`, { method: 'POST', body: JSON.stringify({ code: parsed.code }) }, opts.timeoutMs ?? CODE_TIMEOUT_MS);
   // CLASS-CODE-EDGES-1212: every seat taken, but one of them is this device's (the same code typed again after a restart) → the
   // offer is this device's own seat; the redeem that follows asks with the kept retry key and the relay hands that seat back
   const held = r.status !== 200 && r.body?.error?.code === 'seats-full' && opts.seatsPath ? heldSeat(opts.seatsPath, parsed.code, relay) : undefined;
   if (held) return { ok: true as const, code: parsed.code, relay: base(held.relay), offer: { from: held.from, jobs: held.jobs, perSeat: held.llm?.limit ?? '', left: '', until: held.until }, offers: undefined, held: true as const };
+  // the seat was given but its answer never came whole, then the app was restarted: the seat that fills the code is this device's own
+  const lost = r.status !== 200 && r.body?.error?.code === 'seats-full' && opts.seatsPath ? pendingOffer(opts.seatsPath, parsed.code, relay) : undefined;
+  if (lost) return { ok: true as const, code: parsed.code, relay: base(relay), offer: lost, offers: undefined, held: true as const };
   if (r.status !== 200) return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? 'Could not reach the credit.') };
   // kind: app (DESKTOP-APPS-FIND-RUN PR2) — an app code is not credit: say where it goes instead of reading an offer it has not.
   if (r.body?.kind === 'app') return clientRefusal('not-credit', 'This code is for an app — add it in Apps.');
+  if (r.body?.offer) shown.set(shownKey(relay, parsed.code), r.body.offer);
   return { ok: true as const, code: parsed.code, relay: base(relay),
     offer: r.body.offer as { from: string; jobs: string[]; perSeat: string; left: string; until: string },
     offers: r.body.offers as { provider: string; jobs: string[]; perSeat: string }[] | undefined, held: false as const };
@@ -62,7 +87,7 @@ export async function previewCode(input: string, opts: { relay?: string | null; 
 
 /** Accept: take one seat for this install and keep its token locally. A retry key is written down before asking, so an answer
  *  lost on the way (or a local write that failed) is recovered by asking again with the same code — the same seat comes back. */
-export async function redeemCode(input: string, opts: { install: string; name: string; seatsPath: string; relay?: string | null; fetch?: Fetch; now?: () => Date;
+export async function redeemCode(input: string, opts: { install: string; name: string; seatsPath: string; relay?: string | null; fetch?: Fetch; now?: () => Date; timeoutMs?: number;
   meshyCodex?: CodexSetupDeps;
   /** class code v1 — set up Codex desktop / Elanous chat with the key the relay issued (codex-setup.ts · applyClassLlm). The key
    *  is handed to this callback only; it is not written to the seat file. */
@@ -77,24 +102,29 @@ export async function redeemCode(input: string, opts: { install: string; name: s
   if (!relay) return clientRefusal('no-relay', 'Open the shared link, or add the relay address.');
   const at = (opts.now?.() ?? new Date()).toISOString();
   let key = '';
+  const offer = shown.get(shownKey(relay, parsed.code));
   try {
     await updateState(opts.seatsPath, (st) => {
       const prior = st.pending.find((p) => p.code === parsed.code && p.relay === base(relay));
       // a seat this device already holds for the code: ask again with its own key → the relay returns that seat (GRANT-REDEEM-IDEMPOTENT-DEVICE)
       const held = st.seats.find((s) => s.code === parsed.code && s.relay === base(relay) && s.redeemKey);
       key = prior?.key ?? held?.redeemKey ?? `egr_${randomBytes(32).toString('base64url')}`;
-      return prior ? st : { ...st, pending: [...st.pending, { code: parsed.code, relay: base(relay), key, at }] };
+      if (prior) return offer && !prior.offer ? { ...st, pending: st.pending.map((p) => p === prior ? { ...p, offer } : p) } : st;
+      return { ...st, pending: [...st.pending, { code: parsed.code, relay: base(relay), key, at, ...(offer ? { offer } : {}) }] };
     });
   } catch (e) { return clientRefusal('seat-file', `${(e as Error).message} (${opts.seatsPath})`); }
-  const r = await call(opts.fetch ?? fetch, `${base(relay)}/v1/grant/redeem`, { method: 'POST', body: JSON.stringify({ code: parsed.code, install: opts.install, name: opts.name, redeemKey: key, kind: 'credit', ...(opts.want ? { want: opts.want } : {}) }) });
+  const r = await call(opts.fetch ?? fetch, `${base(relay)}/v1/grant/redeem`, { method: 'POST', body: JSON.stringify({ code: parsed.code, install: opts.install, name: opts.name, redeemKey: key, kind: 'credit', ...(opts.want ? { want: opts.want } : {}) }) }, opts.timeoutMs ?? CODE_TIMEOUT_MS);
   const dropPending = (st: SeatState) => ({ ...st, pending: st.pending.filter((p) => !(p.code === parsed.code && p.relay === base(relay))) });
   const missing: MissingBenefit[] = Array.isArray(r.body?.missing) ? r.body.missing : [];
   if (r.status !== 200) {
-    // a definite «no» clears the retry key · no answer (0) or a server error keeps it for the next try
-    if (r.status >= 400 && r.status < 500) await updateState(opts.seatsPath, dropPending).catch(() => {});
+    // a definite «no» (the relay's own refusal, by name) clears the retry key · no answer (0), a server error, «wait a moment» (429)
+    // or an answer that is not the relay's (a proxy page) keeps it for the next try
+    if (r.status >= 400 && r.status < 500 && r.status !== 429 && typeof r.body?.error?.code === 'string') await updateState(opts.seatsPath, dropPending).catch(() => {});
     return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: missing.length ? missing.map((item) => `${item.provider}: ${item.message}`).join(' · ') : String(r.body?.error?.message ?? 'Could not redeem.') };
   }
-  if (r.body?.kind === 'app' || !r.body?.badge) {
+  // a «yes» without a seat in it is not an answer either (an empty body) — keep the retry key
+  if (r.body?.kind !== 'app' && !r.body?.badge) return clientRefusal('unreachable', 'Could not reach the person who shared this credit.');
+  if (r.body.kind === 'app') {
     await updateState(opts.seatsPath, dropPending).catch(() => {});
     return clientRefusal('not-credit', 'This code is for an app — add it in Apps.');
   }
@@ -131,7 +161,7 @@ export async function redeemCode(input: string, opts: { install: string; name: s
     await updateState(opts.seatsPath, (st) => { const d = llmBody ? st : dropPending(st); return { ...d, seats: [...d.seats.filter((s) => !grants.has(s.grant)), ...entries] }; });
   } catch (e) {
     // If the seat could not be saved locally (no way to list/remove it from Settings), hand it back on the relay so it is not left counted.
-    await Promise.all(entries.map((seat) => call(opts.fetch ?? fetch, `${seat.relay}/v1/grant/release`, { method: 'POST', headers: { authorization: `Bearer ${seat.token}` }, body: '{}' })));
+    await Promise.all(entries.map((seat) => call(opts.fetch ?? fetch, `${seat.relay}/v1/grant/release`, { method: 'POST', headers: { authorization: `Bearer ${seat.token}` }, body: '{}' }, CODE_TIMEOUT_MS)));
     return clientRefusal('seat-file', `${(e as Error).message} — try redeeming the same code again on this device (${opts.seatsPath})`);
   }
   // a key payload is written only for a benefit the server named as a provider credential — any other kind with a payload is
@@ -186,7 +216,7 @@ function observeSeatEnd(seat: SeatEntry, codex?: CodexSetupDeps, response?: { bo
 }
 
 export async function seatBadge(seat: SeatEntry, fetchImpl: Fetch = fetch, now: () => Date = () => new Date(), codex?: CodexSetupDeps) {
-  const r = await call(fetchImpl, `${seat.relay}/v1/grant/me`, { method: 'GET', headers: { authorization: `Bearer ${seat.token}` } });
+  const r = await call(fetchImpl, `${seat.relay}/v1/grant/me`, { method: 'GET', headers: { authorization: `Bearer ${seat.token}` } }, CODE_TIMEOUT_MS);
   if (r.status !== 200) {
     observeSeatEnd(seat, codex, Date.parse(seat.until) <= now().getTime() ? undefined : r);
     return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? '') };
@@ -200,6 +230,13 @@ export async function seatBadge(seat: SeatEntry, fetchImpl: Fetch = fetch, now: 
 }
 
 /** The seat this device already holds for a code (CLASS-CODE-EDGES-1212 · preview of a full code). */
+function pendingOffer(seatsPath: string, code: string, relay: string) {
+  try {
+    const p = readPending(seatsPath).find((x) => x.code === code && base(x.relay) === base(relay));
+    // a try kept without its offer (an earlier version wrote it, or nobody previewed) is named by its code's last four, never the code — the redeem answers the rest
+    return p && (p.offer ?? { from: `•••• ${code.slice(-4)}`, jobs: [], perSeat: '', left: '', until: '' });
+  } catch { return undefined; }
+}
 export function heldSeat(seatsPath: string, code: string, relay?: string): SeatEntry | undefined {
   // the same code on another relay is another credit — only a seat of this relay is this device's (review r1)
   try { return readSeats(seatsPath).find((s) => s.code === code && !!s.redeemKey && (relay === undefined || base(s.relay) === base(relay))); } catch { return undefined; }
@@ -231,7 +268,7 @@ export async function runOnSeat(seat: SeatEntry, job: string, input: Record<stri
 export type Gen3dRefusal = 'provider-credit-out' | 'no-credit' | 'seat-ended' | 'engine-unavailable' | 'bad-image';
 export type Gen3dSeatResult =
   | { ok: true; glbPath: string; seconds: number; left?: string; job: string }
-  | { ok: false; refusal: Gen3dRefusal; message: string; requestId?: string };
+  | { ok: false; refusal: Gen3dRefusal; message: string; requestId?: string; creditExhausted?: true };
 const GEN3D_REFUSAL: Record<string, Gen3dRefusal> = {
   'provider-credit-out': 'provider-credit-out',
   'seat-cap-reached': 'no-credit', 'budget-exhausted': 'no-credit', 'rate-limited': 'no-credit',
@@ -272,7 +309,9 @@ export async function runGen3dOnSeat(opts: { seatsPath: string; imagePath: strin
   const r = await runOnSeat(seat, opts.job, { image_b64: photo.toString('base64'), ...(opts.stage ? { model: opts.stage } : {}) }, fetchImpl);
   if (!r.ok) {
     const refusal = GEN3D_REFUSAL[r.code] ?? (/photo|image|jpg|png|webp/i.test(r.message) ? 'bad-image' : 'engine-unavailable');
-    return { ok: false, refusal, message: r.message || r.code, ...(r.requestId ? { requestId: r.requestId } : {}) };
+    return { ok: false, refusal, message: r.message || r.code,
+      ...(r.code === 'budget-exhausted' || r.code === 'seat-cap-reached' ? { creditExhausted: true as const } : {}),
+      ...(r.requestId ? { requestId: r.requestId } : {}) };
   }
   const out = (r as { output?: Record<string, unknown> }).output ?? {};
   const name = (opts.imagePath.split(/[\\/]/).pop() ?? 'model').replace(/\.[^.]+$/, '') || 'model';
@@ -281,6 +320,12 @@ export async function runGen3dOnSeat(opts: { seatsPath: string; imagePath: strin
   const lost = (r as { request_id?: unknown }).request_id;
   if (!saved.ok) return { ...saved, ...(typeof lost === 'string' ? { requestId: lost } : {}) };
   return { ok: true, glbPath: saved.glbPath, seconds: Math.round((Date.now() - started) / 1000), left: (r as { left?: string }).left, job: opts.job };
+}
+
+function recover404Refusal(r: { status: number; body: any }): string | undefined {
+  if (r.status !== 404) return undefined;
+  const code = r.body?.error?.code;
+  return typeof code === 'string' && code && code !== 'not-found' ? code : undefined;
 }
 
 export async function recoverGen3dOnSeat(opts: { seatsPath: string; requestId: string; outDir: string; fetch?: Fetch }) {
@@ -292,7 +337,11 @@ export async function recoverGen3dOnSeat(opts: { seatsPath: string; requestId: s
     const r = await call(fetchImpl, `${base(seat.relay)}/v1/grant/recover`, {
       method: 'POST', headers: { authorization: `Bearer ${seat.token}` }, body: JSON.stringify({ request_id: opts.requestId }),
     });
-    if (r.status === 404) continue;
+    if (r.status === 404) {
+      const code = recover404Refusal(r);
+      if (code) return fail(code);
+      continue;
+    }
     if (r.status === 202) return fail('pending');
     if (r.status !== 200 || !r.body?.ok) {
       refusal = r.body?.error?.code ?? 'engine-unavailable';
@@ -395,7 +444,7 @@ export async function redeemAppCode(input: string, opts: { install: string; name
 /** Give a seat back (a paid account of one's own · leaving the class): the relay stops it and switches its key off, then the seat
  *  leaves this device's seat file. The Codex setup is undone by the caller (codex-setup.ts · undoClassLlm). */
 export async function releaseSeat(seat: SeatEntry, seatsPath: string, fetchImpl: Fetch = fetch) {
-  const r = await call(fetchImpl, `${seat.relay}/v1/grant/release`, { method: 'POST', headers: { authorization: `Bearer ${seat.token}` }, body: '{}' });
+  const r = await call(fetchImpl, `${seat.relay}/v1/grant/release`, { method: 'POST', headers: { authorization: `Bearer ${seat.token}` }, body: '{}' }, CODE_TIMEOUT_MS);
   // 401 = the relay no longer knows this seat (already given back) · anything else but 200 keeps the seat for a retry
   if (r.status !== 200 && r.status !== 401) return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? 'Could not reach the credit.') };
   await updateState(seatsPath, (st) => ({ ...st, seats: st.seats.filter((s) => s.seat !== seat.seat || s.relay !== seat.relay || s.token !== seat.token) }));
@@ -450,7 +499,11 @@ export async function recoverVideoOnSeat(opts: { seatsPath: string; requestId: s
     const r = await call(opts.fetch ?? fetch, seat.relay + '/v1/grant/recover', {
       method: 'POST', headers: { authorization: 'Bearer ' + seat.token }, body: JSON.stringify({ request_id: opts.requestId }),
     });
-    if (r.status === 404) continue;
+    if (r.status === 404) {
+      const code = recover404Refusal(r);
+      if (code) return fail(code);
+      continue;
+    }
     if (r.status === 202) return fail('pending');
     if (r.status !== 200 || !r.body?.ok) {
       refusal = r.body?.error?.code ?? 'engine-unavailable';

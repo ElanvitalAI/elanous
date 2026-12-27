@@ -27,6 +27,8 @@ export interface FieldReelOptions {
   sub?: string;
   mode?: 'standard' | 'instant';
   runner?: FieldReelRunner;
+  /** 시험용 — 렌더 산출물 검증기를 바꿔 끼운다. 기본값은 ffprobe 기반 검증이다. */
+  validate?: (file: string) => boolean;
   onDone?: (result: FieldReelResult) => void | Promise<void>;
   /** 같은 수신자가 앨범 항목마다 예약해도 한 렌더당 한 번만 통지한다. */
   notificationKey?: string;
@@ -159,7 +161,8 @@ async function render(dir: string, job: Job): Promise<void> {
   } catch (err) {
     result = { ok: false, seconds: 0, error: err instanceof Error ? err.message : String(err) };
   }
-  if (result.ok && (!result.file || resolve(result.file) !== fieldReelFile(dir) || !isValidFieldReelFile(result.file))) {
+  if (result.ok && (!result.file || resolve(result.file) !== fieldReelFile(dir)
+    || !(renderOpts.validate ?? isValidFieldReelFile)(result.file))) {
     result = { ok: false, seconds: result.seconds, error: 'render output invalid or missing' };
   }
   const finishedAt = new Date().toISOString();

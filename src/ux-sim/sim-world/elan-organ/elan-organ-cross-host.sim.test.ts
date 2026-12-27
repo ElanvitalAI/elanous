@@ -29,7 +29,7 @@ test('ELAN-ORGAN-CROSS-HOST proves captain failover and writer lease recovery th
   }
 }, 60_000);
 
-test.each([1, 2])('M5-CROSS-HOST-LEASE-RECLAIM recovers once (seed %i)', async seed => {
+test.each([1, 2, 3])('M5-CROSS-HOST-LEASE-RECLAIM recovers once (seed %i)', async seed => {
   const root = mkdtempSync(join(tmpdir(), 'sim-organ-expiry-'));
   const only = 'M5-CROSS-HOST-LEASE-RECLAIM';
   try {
@@ -40,6 +40,23 @@ test.each([1, 2])('M5-CROSS-HOST-LEASE-RECLAIM recovers once (seed %i)', async s
     expect(result.scenarios.map(row => [row.scenario, row.engine, row.verdict, row.diffFirstLine])).toEqual([
       [only, 'legacy', 'pass', null],
       [only, 'graph', 'pass', null],
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test('registered cross-host lease reclaim scene runs with its green expectation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sim-registered-expiry-'));
+  try {
+    const result = await runSimWorlds({
+      worldId: 'elan-organ', only: 'M5-CROSS-HOST-LEASE-RECLAIM', engine: 'both',
+      seed: 3, runId: 'registered-expiry', stateRoot: root, expectBaseFile: null, isolate: 'inline',
+      expectFile: join(import.meta.dir, '../../worlds/expect/elan-organ/elan-organ-cross-host.json'),
+    });
+    expect(result.scenarios.map(row => [row.scenario, row.engine, row.verdict, row.diffFirstLine])).toEqual([
+      ['M5-CROSS-HOST-LEASE-RECLAIM', 'legacy', 'pass', null],
+      ['M5-CROSS-HOST-LEASE-RECLAIM', 'graph', 'pass', null],
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });

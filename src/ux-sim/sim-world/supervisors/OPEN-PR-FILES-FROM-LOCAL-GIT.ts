@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ghGovernorPolicyPath, governorHome, parseGhGovernorPolicy } from '../../../kit/gh-governor/index.js';
-import { localGitLatestPath, readOpenPrSnapshot, sleepSync } from '../../../kit/gh-governor/open-pr-snapshot.js';
+import { defaultLocalGitRunner, localGitLatestPath, readOpenPrSnapshot, sleepSync } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import type { SimWorldScenario } from '../types.js';
 
 const T = { slug: 'acme/widget' };
@@ -54,18 +54,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       git('merge', '-q', '--no-edit', `${head}~1`); git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD')); now += 3_600_000; synced(now);
       assert.deepEqual(read()[0], [7, ['two.ts']], 'a moved merge base is seen');
 
-      // A failed sync leaves main behind. A head never read before is then GitHub's to answer; what git said last stands.
+      // SAME-MERGE-BASE-SAME-FILES: main moves on without touching a PR: no PR is compared again. Main takes one of them in: that one is, alone.
+      const seen: string[] = [], watched = (r: string, a: readonly string[], ms: number) => { if (a[0] === 'diff') seen.push(a.at(-1)!.split('...')[1]!); return defaultLocalGitRunner(r, a, ms); };
+      const moveMain = (): void => { git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'main')); now += 3_600_000; synced(now); };
+      commit('much-later.ts'); moveMain();
+      assert.deepEqual(read({ git: watched }), [[7, ['two.ts']], [8, ['side.ts']], [49272, FIVE]], 'the lists stand'); assert.deepEqual(seen, [], 'nothing is compared again');
+      git('merge', '-q', '--no-edit', `${five}~1`); moveMain();
+      assert.deepEqual(read({ git: watched }), [[7, ['two.ts']], [8, ['side.ts']], [49272, ['a5.ts']]], 'a moved merge base is seen'); assert.deepEqual(seen, [five], 'only that PR');
+      // A main that was rewritten says nothing about the lists: all are asked again.
+      const kept = git('rev-parse', 'main'); git('update-ref', 'refs/heads/main', main); git('update-ref', 'refs/remotes/origin/main', main); now += 3_600_000; synced(now); seen.length = 0;
+      assert.deepEqual(read({ git: watched }).map(p => (p[1] as string[]).length), [2, 1, 5], 'read against the main that is there'); assert.deepEqual(seen.sort(), [head, five].sort());
+      git('update-ref', 'refs/heads/main', kept); moveMain(); read(); git('reset', '-q', '--hard'); git('checkout', '-q', '-B', 'was', `${head}~1`); git('branch', '-qf', 'main', kept); git('checkout', '-q', 'main');
+
+      // A failed sync leaves main behind. Neither a cached local-git answer nor an unread head trusts the lagging main ref; GitHub answers.
       const cache = join(governorHome(root), 'pr-files-acme_widget.json');
       // Here origin's main has taken the whole PR in, and the local main ref does not know.
-      git('merge', '-q', '--no-edit', head); const ahead = git('rev-parse', 'HEAD');
+      git('merge', '-q', '--no-edit', head);
       now += 3_600_000; synced(now, 'fetch refused');
-      const last = read()[0]![1] as string[], truth = git('diff', '--name-only', `${ahead}...${head}`).split('\n').filter(Boolean);
-      assert.deepEqual(last, ['two.ts']); assert.ok(truth.every(f => last.includes(f)), 'an older answer never lacks a file'); assert.equal(calls.length, 1);
+      assert.deepEqual(read()[0], [7, 101], 'a cached local-git answer falls back to GitHub when sync failed'); assert.equal(calls.length, 3, 'every long-cached PR paged');
       writeFileSync(cache, '{}'); now += 3_600_000; synced(now, 'fetch refused');
-      assert.deepEqual(read()[0], [7, 101], 'a main ref left behind is not trusted'); assert.equal(calls.length, 4, 'every PR paged');
+      assert.deepEqual(read()[0], [7, 101], 'a main ref left behind is not trusted'); assert.equal(calls.length, 6, 'every PR paged');
       // A fetch that ran out of time keeps the old main ref and still counts as fresh for land readers. It is not trusted here either.
       writeFileSync(cache, '{}'); now += 3_600_000; synced(now - 2, null, true);
-      assert.deepEqual(read()[0], [7, 101], 'a main ref kept after a slow fetch is not trusted'); assert.equal(calls.length, 7, 'every PR paged again');
+      assert.deepEqual(read()[0], [7, 101], 'a main ref kept after a slow fetch is not trusted'); assert.equal(calls.length, 9, 'every PR paged again');
 
       // A slow git stays inside the reader's total limit, and is told how long it still has.
       writeFileSync(cache, JSON.stringify(Object.fromEntries([[`long:7@${head}`, ['two.ts']], [`8@${stacked}`, ['side.ts']], [`long:49272@${five}`, FIVE]]))); now += 3_600_000; synced(now);

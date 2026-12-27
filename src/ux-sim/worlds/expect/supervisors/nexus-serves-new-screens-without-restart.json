@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NEXUS-SERVES-NEW-SCREENS-WITHOUT-RESTART": {
+      "expect": "green",
+      "reason": "The running server follows the published build pointer",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

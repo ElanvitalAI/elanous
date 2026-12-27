@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-51533": {
+      "expect": "green",
+      "reason": "Codex response model observation, last answering model, and unknown usage attribution.",
+      "greenSince": "COREFIX-51533"
+    }
+  }
+}

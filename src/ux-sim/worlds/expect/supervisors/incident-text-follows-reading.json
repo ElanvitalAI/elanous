@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INCIDENT-TEXT-FOLLOWS-READING": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Current source readings and timestamps reach escalation, unknown stays open, recovery closes, and non-decision expiry omits CROWN."
+    }
+  }
+}

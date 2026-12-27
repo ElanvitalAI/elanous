@@ -11,6 +11,7 @@ import { parse } from 'yaml';
 import { applyOverlay, checkValue, ruleFor, type OpsValueRow } from './index.js';
 import { opsCachePath, opsRegistryPath, repoRoot, resetOpsValuesMemo, resolveOpsValues, setOpsValue, showRows, syncSnapshot, unsetOpsValue, withOpsValues } from './live.js';
 import { OpsValueStore } from './store.js';
+import { opsNumber } from './reader.js';
 import { readOpsRegistry } from './registry.js';
 import { liveHandPoolScalePolicy } from '../hand-pool-scale/live.js';
 import * as pack from '../resource-facts/llm-pack.js';
@@ -38,6 +39,18 @@ async function race(dir: string, a: [string, string], b: [string, string]): Prom
   const out = async (p: typeof pa): Promise<string> => (await new Response(p.stdout).text()).trim() || `crash: ${(await new Response(p.stderr).text()).trim().split('\n').slice(0, 6).join(' | ').slice(0, 300)}`;
   return [await out(pa), await out(pb)];
 }
+
+test('opsNumber uses the supplied clock on both sides of an expiry even with a memoized ledger', async () => {
+  const key = 'land-train.yaml#system_share_pct';
+  const start = Date.parse('2025-01-01T00:00:00Z');
+  const end = Date.parse('2025-01-01T01:00:00Z');
+  expect((await setOpsValue({ key, value: 25, by: 'OP', why: 'expiry test', untilMs: end }, { stateRoot: root, now: new Date(start) })).ok).toBe(true);
+  expect(opsNumber(key, root, end - 1)).toBe(25);
+  expect(opsNumber(key, root, end - 1)).toBe(25);
+  expect(opsNumber(key, root, end)).toBe(0);
+  expect(opsNumber(key, root, end + 1)).toBe(0);
+  expect(() => opsNumber('missing.yaml#unknown', root, end)).toThrow('Unknown numeric ops key');
+});
 
 describe('registry (pure)', () => {
   test('money clamps both the fallback and a previously accepted row after a range change', () => {
@@ -137,10 +150,26 @@ describe('the door ⊕ the reader hook (live · isolated state root)', () => {
     expect(resolveOpsValues(root).rows.length).toBe(0);
   });
 
+  test('money approval must be on a CEO signature line and refusals are audited', async () => {
+    const key = 'vm-budget.yaml#monthly_cap_krw';
+    const set = (why: string) => setOpsValue({ key, value: 2800000, by: 'CROWN', why }, { stateRoot: root });
+    syncSnapshot({ stateRoot: root });
+    expect((await set('context\nCEO «approved»\nreason')).ok).toBe(true);
+    for (const why of ['unsigned', 'mention CEO «approved»', 'CEO «approved» trailing']) {
+      expect((await set(why)).forbidden).toBe(true);
+    }
+    const store = OpsValueStore.open(root)!;
+    try {
+      expect(store.history().map(row => row.type)).toEqual(['rejected', 'rejected', 'rejected', 'set']);
+      expect(store.get(key)?.value).toBe(2800000);
+    } finally { store.close(); }
+  });
+
   test('paid hand counts require approval on unset and clamp when bounds narrow', async () => {
     const key = 'llm/hands.yaml#claude_code.scale.max';
     const why = 'CEO «synthetic approval»';
     const deps = { stateRoot: root };
+    syncSnapshot(deps);
     expect((await setOpsValue({ key, value: 2, by: 'CROWN', why }, deps)).ok).toBe(true);
     expect((await unsetOpsValue(key, 'DIRECTOR', 'no quote', deps)).forbidden).toBe(true);
     const narrowed = { ...REG, keys: [{ ...ruleFor(REG, key)!, max: 1 }] };

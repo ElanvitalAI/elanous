@@ -45,3 +45,20 @@ test('previous owner and printed claim line after release', () => {
     expect(formatReleaseClaim(report)).toContain(`owner=${expected ?? 'cleared'} ·`);
   }
 });
+
+test('missing seat directory leaves the claim and other state unchanged and records the reason', () => {
+  let writes = 0;
+  const records: string[] = [];
+  const deps: HandReleaseDeps = {
+    now: () => new Date(0), claim: () => ({ cell: 'CELL-A', status: 'yellow', owner: 'HAND-1', writer: 'HAND-1' }),
+    clearWriter: () => { writes++; return 'swapped'; }, returnOwner: () => { writes++; return 'swapped'; },
+    heldCells: () => [], coordinatorOf: () => 'OP', seatDir: () => { throw new Error('seat missing'); }, worktrees: () => [],
+    archive: () => '', removeWorktree: () => { writes++; }, processesUnder: () => [], stop: () => true,
+    unreadMail: () => [], forwardMail: () => { writes++; return 1; }, runtimeOf: () => 'eln', requestReset: () => { writes++; return true; },
+    listDir: () => [], record: (report) => { records.push(...report.errors); }, dropTags: () => { writes++; return []; },
+  };
+  const report = releaseHand({ seat: 'HAND-1', cell: 'CELL-A', event: 'released' }, policy, deps);
+  expect(writes).toBe(0);
+  expect(report.status).toBe('partial');
+  expect(records).toEqual(['seat dir: seat missing']);
+});

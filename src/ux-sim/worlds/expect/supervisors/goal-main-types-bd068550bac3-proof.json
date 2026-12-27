@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-BD068550BAC3-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Five fixture contexts supply the product reader and a failed product read is reported."
+    }
+  }
+}

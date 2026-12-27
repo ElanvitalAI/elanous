@@ -13,7 +13,7 @@ export interface Seat { readonly seat: string; readonly residence: string; reado
 export type GridGoal = { readonly id: string; readonly base: string };
 type End = ReaderEnd & { readonly id: string };
 export interface GridJob { readonly name: string; readonly seat: string; readonly epoch: number; readonly residence: string; /** its name and the commit it starts from. The text of a body is HQ's own (./carry.ts) */ readonly goal: GridGoal; /** the envelopes one body does */ readonly pieces: readonly string[]; /** a second try: how the first one ended. A report, never an order */ readonly why?: string }
-export type GridAsk = Pick<GridJob, 'pieces' | 'why'>;
+export type GridAsk = Pick<GridJob, 'pieces' | 'why'> & { readonly avoidHere?: boolean; readonly avoidResidence?: string };
 /** What HQ brings back: the end of the body, or why there is none. */
 export interface GridBack { readonly name: string; readonly end?: End; readonly lost?: string; /** no residence can do this piece: HQ does not carry it */ readonly keep?: true }
 export interface AcrossPorts { /** bodies at once on the captain's own server */ readonly places: number; readonly now: () => number; readonly wait: (ms: number) => Promise<void>; /** the commit a body handed over */ readonly headOf: (end: End) => string | null; /** its brain had no seat: it says nothing about the work */ readonly full: (end: End) => boolean; /** the chunk is still this captain's */ readonly mine: () => boolean }
@@ -72,7 +72,7 @@ export function acrossResidences<G extends GridGoal>(dir: string, repo: string, 
     } finally { busy.set(k, busy.get(k)! - 1); }
   };
   const place = async (goal: G, ask: GridAsk): Promise<(End & { at?: string })[]> => {
-    let last: End | undefined, triedHere = false, home = false; const full = new Set<string>();
+    let last: End | undefined, triedHere = !!ask.avoidHere, home = false; const full = new Set<string>(ask.avoidResidence ? [ask.avoidResidence] : []);
     for (;;) {
       if (!p.mine()) throw new Error('the lease of the chunk is gone');
       // A captain before this one may have placed it already: its body is waited for, not doubled.
@@ -84,7 +84,7 @@ export function acrossResidences<G extends GridGoal>(dir: string, repo: string, 
         last = { ...end, state: 'refused' }; triedHere = true; note('refused here', goal.id, { why: end.summary.slice(0, 200) }); continue;
       }
       const fit = home ? [] : seats().filter(s => !unfit.has(s.residence) && !full.has(s.residence)), seat = fit.filter(s => (busy.get(key(s)) ?? 0) < s.places).sort((a, b) => (b.places - (busy.get(key(b)) ?? 0)) - (a.places - (busy.get(key(a)) ?? 0)))[0] ?? null;
-      if (!old && !seat) { if (triedHere && !fit.length) return [last!]; await pause(); continue; }
+      if (!old && !seat) { if (last && triedHere && !fit.length) return [last]; await pause(); continue; }
       if (old) adopted.add(old.name);
       const got = await elsewhere(goal, ask, seat, old);
       if ('moved' in got) { note('moved', goal.id, { residence: got.residence, why: got.moved }); if (got.keep) home = true; else if (got.moved !== 'its seat is gone') giveUp(got.residence); continue; }

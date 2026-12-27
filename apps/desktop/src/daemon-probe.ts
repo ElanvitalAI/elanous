@@ -5,18 +5,76 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import daemonProbePolicyPack from '../../../graphs/policies/desktop-daemon-probe.yaml';
 
-/** Read a development shell's local snapshot capability and request its current page. */
-export async function probeDesktopSnapshot(capabilityFile: string, fetchImpl: typeof fetch = fetch): Promise<{ layout: unknown; screenshot: string }> {
+export interface DesktopConsoleEntry {
+  ts: string;
+  level: string;
+  message: string;
+}
+
+export interface DesktopIpcEntry {
+  ts: string;
+  channel: string;
+  direction: 'invoke' | 'send' | 'handle';
+  ok: boolean;
+  detail?: string;
+}
+
+export interface DesktopMainLogEntry {
+  ts: string;
+  level: string;
+  category: string;
+  event: string;
+  message: string;
+  data?: Record<string, unknown>;
+}
+
+export interface DesktopProbeBundle {
+  layout: unknown[];
+  screenshot: string;
+  console: DesktopConsoleEntry[];
+  ipc: DesktopIpcEntry[];
+  mainLogs: DesktopMainLogEntry[];
+}
+
+
+function readSnapshotCapability(capabilityFile: string): { port: number; token: string } {
   const capability = JSON.parse(readFileSync(capabilityFile, 'utf8')) as { port?: unknown; token?: unknown };
   if (!Number.isInteger(capability.port) || (capability.port as number) < 1 || (capability.port as number) > 65535 ||
       typeof capability.token !== 'string' || !/^[0-9a-f]{64}$/.test(capability.token)) throw new Error('Invalid desktop snapshot capability');
-  const response = await fetchImpl(`http://127.0.0.1:${capability.port}/snapshot`, {
-    headers: { authorization: `Bearer ${capability.token}` }, signal: AbortSignal.timeout(5000),
+  return { port: capability.port as number, token: capability.token };
+}
+
+/** Read a development shell's local snapshot capability and request its current page. */
+export async function probeDesktopSnapshot(capabilityFile: string, fetchImpl: typeof fetch = fetch): Promise<{ layout: unknown; screenshot: string }> {
+  const { port, token } = readSnapshotCapability(capabilityFile);
+  const response = await fetchImpl(`http://127.0.0.1:${port}/snapshot`, {
+    headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) throw new Error(`Desktop snapshot refused: ${response.status}`);
   const result = await response.json() as { layout?: unknown; screenshot?: unknown };
   if (!Array.isArray(result.layout) || typeof result.screenshot !== 'string' || !result.screenshot) throw new Error('Invalid desktop snapshot');
   return { layout: result.layout, screenshot: result.screenshot };
+}
+
+/** Request the full five-artifact probe bundle (layout, screenshot, console, ipc, mainLogs) from a development shell. */
+export async function probeDesktopBundle(capabilityFile: string, fetchImpl: typeof fetch = fetch): Promise<DesktopProbeBundle> {
+  const { port, token } = readSnapshotCapability(capabilityFile);
+  const response = await fetchImpl(`http://127.0.0.1:${port}/probe`, {
+    headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw new Error(`Desktop probe refused: ${response.status}`);
+  const result = await response.json() as Partial<DesktopProbeBundle>;
+  if (!Array.isArray(result.layout) || typeof result.screenshot !== 'string' || !result.screenshot ||
+      !Array.isArray(result.console) || !Array.isArray(result.ipc) || !Array.isArray(result.mainLogs)) {
+    throw new Error('Invalid desktop probe bundle');
+  }
+  return {
+    layout: result.layout,
+    screenshot: result.screenshot,
+    console: result.console,
+    ipc: result.ipc,
+    mainLogs: result.mainLogs,
+  };
 }
 
 import { probeDaemon, type DaemonProbeResult } from '../../../src/desktop/daemon-health.js';

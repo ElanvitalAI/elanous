@@ -1,0 +1,10 @@
+schema: 1
+world: land
+scenarios:
+  - { id: TRAIN-WAKES-BESIDE-THE-PICK-GOES, module: src/ux-sim/sim-world/land/train-wakes-beside-the-pick.ts }
+  - { id: TRAIN-WAKES-BESIDE-THE-PICK-GONE, module: src/ux-sim/sim-world/land/train-wakes-beside-the-pick.ts }
+  - { id: TRAIN-WAKES-BESIDE-THE-PICK-ONE, module: src/ux-sim/sim-world/land/train-wakes-beside-the-pick.ts }
+  - { id: TRAIN-WAKES-BESIDE-THE-PICK-STUCK, module: src/ux-sim/sim-world/land/train-wakes-beside-the-pick.ts }
+  - { id: TRAIN-WAKES-BESIDE-THE-PICK-DRAIN, module: src/ux-sim/sim-world/land/train-wakes-beside-the-pick.ts }
+  - { id: TRAIN-WAKES-BESIDE-THE-PICK-RECEIPT, module: src/ux-sim/sim-world/land/train-wakes-beside-the-pick.ts }
+  - { id: TRAIN-WAKES-BESIDE-THE-PICK-SHORT, module: src/ux-sim/sim-world/land/train-wakes-beside-the-pick.ts }

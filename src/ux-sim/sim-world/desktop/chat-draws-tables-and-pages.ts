@@ -1,5 +1,5 @@
 // CHAT-DRAWS-TABLES-AND-PAGES — «매출 표를 만들어 줘», «그래프 보고서를 보여 줘» in the desktop chat. The first line goes to the chat and not to
-// a goal card («홈페이지 만들어 줘» still gets its card); the AI is told what this chat draws, and only this chat; its answer becomes a sheet
+// a goal card («홈페이지 만들어서 배포해 줘» still gets its card); the AI is told what this chat draws, and only this chat; its answer becomes a sheet
 // and a page. The page is drawn in the closed frame: it cannot call the app or an address, and half a page is not drawn.
 import { createRequire } from 'node:module';
 import { madePageDoc } from '../../../../apps/pwa/src/lib/made-page.js';
@@ -26,7 +26,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const card = JSON.stringify({ doneWhen: [{ kind: 'file', path: 'index.html' }], deliverable: 'index.html', questions: [] });
     const entry = async (line: string) => (await draftDoneWhen(line, { policy, world: noFolderWorld(), llm: async () => card })).kind;
     for (const line of ['이번 주 매출 표를 만들어 줘(요일, 건수, 금액, 합계)', '매출 그래프가 있는 HTML 보고서를 만들어 보여 줘', '사이트를 열어 세 줄로 요약해 줘']) if (await entry(line) !== 'chat') return fail(`a work card came for: ${line}`);
-    for (const line of ['홈페이지 만들어 줘', '동네 빵집 홈페이지 만들어 줘', '사이트를 열어 요약해서 파일로 저장해 줘', '표를 만들어 이메일로 보내줘']) if (await entry(line) !== 'goal') return fail(`no work card for: ${line}`);
+    // Drafts to choose from are drawn in chat; the picked one is made as a page.
+    if (await entry('미용실 홈페이지 시안 세 개 보여 줘') !== 'chat') return fail('a work card came for drafts to choose from');
+    for (const line of ['홈페이지 만들어서 배포해 줘', '동네 빵집 홈페이지 두 개 만들어 줘', '동네 빵집 홈페이지 두 개 만들어서 각각 배포해 줘', '사이트를 열어 요약해서 파일로 저장해 줘', '표를 만들어 이메일로 보내줘']) if (await entry(line) !== 'goal') return fail(`no work card for: ${line}`);
 
     if (!composeDaemonSystemPrompt(undefined, { elanous: { chatWidgets: true } }).includes(CHAT_SHOWS_PROMPT)) return fail('the AI was not told what the chat draws');
     for (const meta of [undefined, {}, { elanous: { debugTap: true } }]) if (composeDaemonSystemPrompt(undefined, meta).includes(CHAT_SHOWS_PROMPT)) return fail('a chat that cannot draw was told to use the blocks');
@@ -38,6 +40,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (draw(`\`\`\`html-page\n${PAGE.slice(0, 90)}`).includes('data-elanous-chat-page="card"')) return fail('half a page was drawn');
     const code = draw(`\`\`\`html\n${PAGE}\n\`\`\``);
     if (code.includes('data-elanous-chat-page="card"') || !code.includes('data-elanous-chat-page-draw')) return fail('code somebody asked for was drawn');
+
+    const drafts = draw('```choices\n{"question":"어느 쪽?","choices":[{"name":"나무결","page":{"theme":"sand","first":"nook","picture":"salon","title":"결"}},{"name":"숲","colors":["#1f6b4a","#f2f5ee"]}]}\n```');
+    if (drafts.split('data-elanous-choice="').length !== 3 || !drafts.includes('aria-pressed="false"')) return fail('the choices are not cards to press');
 
     // What the frame is given: the closed policy stands before the page's first script (the frame itself = MADE-SAYS-WHAT-IS-THERE part 4).
     const doc = madePageDoc(PAGE);

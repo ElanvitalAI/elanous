@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LAND-REPAIR-56040-SEEN": {
+      "expect": "green",
+      "reason": "Inserted side answer persists across reload, ephemeral side question stays out of the conversation list, and all UI labels render in the screen language.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

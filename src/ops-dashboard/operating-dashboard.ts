@@ -40,6 +40,8 @@ export interface ProbeContext {
   /** Metrics gathered by probes that ran earlier in this build (throughput runs first). */
   metrics: Record<string, number>;
   hqRoot: string;
+  /** Host registry boundary; defaults to the live pregate registry. */
+  hosts?: () => readonly string[];
   stateRoot?: string;
   version: string;
   /** OP-CURRENT-VERSION-AWARE: the resolver result for this build — the 판 row reads it; a probe without it resolves again. */
@@ -167,7 +169,7 @@ export const hostsProbe: Probe = async (ctx) => {
       return `${host ?? 'local'} ${(load / cores).toFixed(2)}/core`;
     } catch (error) { return `${host ?? 'local'} unmeasured(${(error as Error).message.split('\n')[0]!.slice(0, 40)})`; }
   };
-  const lines = await Promise.all([one(null), ...dashboardHosts().map((h) => one(h))]);
+  const lines = await Promise.all([one(null), ...(ctx.hosts?.() ?? dashboardHosts()).map((h) => one(h))]);
   return { value: lines.join(' · ') };
 };
 

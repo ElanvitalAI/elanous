@@ -1,4 +1,4 @@
-import { isPublicHomeHandle, PUBLIC_HANDLE_HOME, publicHomeHeaders } from '../nexus/members/public-handle-home.js';
+import { isPublicHomeHandle, PUBLIC_HANDLE_HOME, publicHomeHeaders } from '../members/public-home.js';
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 
 /** Operator-provisioned mapping from a public user label to one authenticated Nexus host. */
@@ -60,7 +60,8 @@ export function buildPublicDispatchRoutes(
   return result;
 }
 
-// Separate from host dispatch: a home never grants a route to a Nexus host.
+// Relays before the visitor page ask the member server this way; the member route stays for them. The relay itself now
+// answers every address without a connected computer with the same page (handle-visitor-page.ts).
 export function createPublicHomeDispatch(origin: string, send: (request: Request) => Promise<Response> = fetch) {
   const base = new URL(origin);
   if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash)

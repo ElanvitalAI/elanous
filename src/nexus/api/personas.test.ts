@@ -11,6 +11,10 @@ import { dispatchPersonaRoute } from './personas.js';
 import { createDevProxyRuntimeRef } from './admin-dev-proxy.js';
 import { routeRequest, type NexusHttpServerOpts } from './http-server.js';
 import { isPublicRoute } from './public-routes.js';
+import { saveBotNote, recallBotNotes } from '../../bot-memory/recall.js';
+import { memoryRoot } from '../../seat-memory/memory-files.js';
+import { setElanousConfigDir, resetElanousConfigDir } from '../../elanous-config-dir.js';
+import { botTurnStop } from '../../bots/turn-stop.js';
 
 const originalDir = process.env.ELANOUS_PERSONAS_DIR;
 let dir: string;
@@ -104,6 +108,43 @@ describe('persona REST routes', () => {
     expect((await byName!.json()).persona).toMatchObject({ personaId: 'nexus-test', systemPrompt: 'New\nPrompt' });
   });
 
+  test('bot is validated, persisted and returned through existing routes', async () => {
+    const bot = { memory: true, connections: ['calendar'], automations: ['daily'], callableBy: 'room' };
+    const invalid = await dispatch('/v1/personas', 'POST', { preset: 'secretary', name: 'Bad', bot: { ...bot, memory: 'yes' } });
+    expect(invalid?.status).toBe(400);
+    expect((await invalid!.json()).reason).toContain('bot.memory');
+    const response = await dispatch('/v1/personas', 'POST', { preset: 'secretary', name: 'Helper', bot });
+    expect(response?.status).toBe(201);
+    const { persona } = await response!.json();
+    expect(persona.bot).toEqual(bot);
+    const path = `/v1/personas/${persona.personaId}`;
+    const badPatch = await dispatch(path, 'PATCH', { bot: { ...bot, callableBy: 'anyone' } });
+    expect(badPatch?.status).toBe(400);
+    expect((await badPatch!.json()).reason).toContain('bot.callableBy');
+    const changed = { ...bot, memory: false };
+    expect((await dispatch(path, 'PATCH', { bot: changed }))?.status).toBe(200);
+    expect((await (await dispatch(path))!.json()).persona.bot).toEqual(changed);
+    const list = await (await dispatch('/v1/personas'))!.json();
+    expect(list.personas.find((p: { personaId: string }) => p.personaId === persona.personaId).bot).toEqual(changed);
+  });
+
+  test('large bot fields survive create and edit and expose preparation on GET', async () => {
+    const bot = { memory: true, connections: [], automations: [], callableBy: 'me', workplace: { kind: 'project', tools: ['terminal'], checks: ['tests'] } };
+    const created = await dispatch('/v1/personas', 'POST', { preset: 'secretary', name: 'Specialist', bot });
+    expect(created?.status).toBe(201);
+    const id = (await created!.json()).persona.personaId;
+    const path = `/v1/personas/${id}`;
+    const patch = await dispatch(path, 'PATCH', { bot: { ...bot, watch: { what: 'resources', wakes: ['event'], healthy: 'healthy' } } });
+    expect(patch?.status).toBe(200);
+    const read = (await (await dispatch(path))!.json()).persona;
+    expect(read.bot.workplace).toEqual({ kind: 'project', tools: ['terminal'], checks: ['tests'] });
+    expect(read.bot.watch).toEqual({ what: 'resources', wakes: ['event'], healthy: 'healthy' });
+    expect(read.botPreparation).toEqual({ status: 'in preparation', fields: ['workplace', 'watch'] });
+    const invalid = await dispatch(path, 'PATCH', { bot: { ...bot, workplace: { ...bot.workplace, mystery: true } } });
+    expect(invalid?.status).toBe(400);
+    expect((await invalid!.json()).reason).toContain('bot.workplace.mystery');
+  });
+
   test('GET keeps decoded IDs with dots or non-ASCII as lookups; PATCH still validates write IDs', async () => {
     for (const id of ['name.with.dot', '한글']) {
       const path = `/v1/personas/${encodeURIComponent(id)}`;
@@ -115,4 +156,41 @@ describe('persona REST routes', () => {
       expect((await write!.json()).error).toBe('invalid-persona-id');
     }
   });
+});
+
+test('owner deletes a stored bot and its memory, not conversations; scheduled bots are refused', async () => {
+  const { mkdirSync, writeFileSync, existsSync } = await import('node:fs');
+  const oldState = process.env.ELANOUS_STATE_DIR;
+  process.env.ELANOUS_STATE_DIR = dir;
+  try {
+    const created = await dispatch('/v1/personas', 'POST', { preset: 'secretary', name: 'My Test Bot' });
+    const id = (await created!.json()).persona.personaId;
+    await saveBotNote(memoryRoot(), id, { id: 'note', text: 'private note', source: 'chat' });
+    const conversations = join(dir, 'sessions', 'conversation.json');
+    mkdirSync(join(dir, 'sessions'), { recursive: true });
+    writeFileSync(conversations, 'kept');
+    expect((await http(`/v1/personas/${id}`, 'DELETE'))?.status).toBe(401);
+    expect((await recallBotNotes(memoryRoot(), id, { kind: 'chat' })).notes).toHaveLength(1);
+    expect((await http(`/v1/personas/${id}`, 'DELETE', undefined, ownerToken))?.status).toBe(200);
+    expect((await recallBotNotes(memoryRoot(), id, { kind: 'chat' })).notes).toEqual([]);
+    expect(readFileSync(conversations, 'utf8')).toBe('kept');
+    expect(existsSync(join(dir, `${id}.yaml`))).toBe(false);
+    const scheduled = await dispatch('/v1/personas', 'POST', { preset: 'secretary', name: 'Scheduled Bot', bot: { memory: true, connections: [], automations: ['daily'], callableBy: 'me' } });
+    const scheduledId = (await scheduled!.json()).persona.personaId;
+    expect((await http(`/v1/personas/${scheduledId}`, 'DELETE', undefined, ownerToken))?.status).toBe(409);
+    expect(existsSync(join(dir, `${scheduledId}.yaml`))).toBe(true);
+  } finally { if (oldState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = oldState; }
+});
+
+test('bot stop control requires the owner for reading, stopping and starting', async () => {
+  setElanousConfigDir(dir);
+  try {
+    for (const [method, body] of [['GET', undefined], ['POST', { action: 'stop' }], ['POST', { action: 'start' }]] as const) {
+      expect((await http('/v1/bots/control', method, body))?.status).toBe(401);
+    }
+    expect((await (await http('/v1/bots/control', 'GET', undefined, ownerToken))!.json()).stopped).toBe(false);
+    expect((await (await http('/v1/bots/control', 'POST', { action: 'stop' }, ownerToken))!.json()).stopped).toBe(true);
+    expect(() => botTurnStop.begin()).toThrow('All bots are stopped');
+    expect((await (await http('/v1/bots/control', 'POST', { action: 'start' }, ownerToken))!.json()).stopped).toBe(false);
+  } finally { botTurnStop.start(); resetElanousConfigDir(); }
 });

@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../src/graph-v2/graph-document.js';
 import type { GraphSpecLike, WalkerApi } from '../src/video-pipeline/walk-line.js';
 
 interface TestGraph extends GraphSpecLike {
@@ -9,7 +8,7 @@ interface TestGraph extends GraphSpecLike {
 }
 
 export const readGraphSpec: WalkerApi['readGraphSpec'] = (path) => {
-  try { return { spec: parseYaml(readFileSync(path, 'utf8')) as TestGraph }; }
+  try { return { spec: readGraphFile(path) as TestGraph }; }
   catch (e) { return { error: (e as Error).message }; }
 };
 

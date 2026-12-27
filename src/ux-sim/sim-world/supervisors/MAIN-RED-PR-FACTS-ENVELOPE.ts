@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -87,6 +88,17 @@ async function proof(ctx: SimWorldScenarioContext) {
     return simWorldFailure(`expected reject:unreadable, got ${JSON.stringify(unreadable)}`);
   }
   ctx.recorder.event('pr-facts.envelope.verify', { pr: input.pr, rejects: rejectCases.length + 1 });
+  const testRun = Bun.spawnSync(['bun', 'test', 'src/judge-butler/pr-facts-envelope.test.ts'], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const testOut = `${testRun.stdout.toString()}${testRun.stderr.toString()}`;
+  if (testRun.exitCode !== 0 || !/\b1 pass\b/u.test(testOut) || !/\b0 fail\b/u.test(testOut)) {
+    return simWorldFailure(
+      `expected src/judge-butler/pr-facts-envelope.test.ts to pass (exit 0, 1 pass, 0 fail), got exit=${testRun.exitCode}: ${testOut.trim()}`,
+    );
+  }
+  ctx.recorder.event('pr-facts.envelope.test', { exitCode: testRun.exitCode });
 
   // E1: unmet inputs + main-independent dedupe + stale local-read via shipped port
   if (prFactsJobInput({ ...prFactsJobParams(input), pr: '0' }) !== null) {
@@ -184,6 +196,30 @@ async function proof(ctx: SimWorldScenarioContext) {
     statusesAfterHeadMove,
     staleOutcome: logs.filter(l => l.pr === 43).map(l => l.outcome),
   });
+
+  // C1: src/judge-butler/pr-facts-envelope.test.ts passes on a clean checkout with every assertion retained.
+  const envelopeTestPath = 'src/judge-butler/pr-facts-envelope.test.ts';
+  const envelopeTestSrc = readFileSync(envelopeTestPath, 'utf8');
+  for (const requiredToken of [
+    'prFactsJobInput(prFactsJobParams(input))',
+    'readVerifiedEnvelope',
+    "'inputFp'",
+    "'policyHash'",
+    "'build'",
+    "'reasons'",
+    "'result'",
+    "'schema'",
+    "'unreadable'",
+  ]) {
+    if (!envelopeTestSrc.includes(requiredToken)) {
+      return simWorldFailure(`${envelopeTestPath} is missing retained assertion token: ${requiredToken}`);
+    }
+  }
+  const envelopeRun = spawnSync('bun', ['test', envelopeTestPath], { encoding: 'utf8' });
+  const envelopeOut = `${envelopeRun.stdout ?? ''}\n${envelopeRun.stderr ?? ''}`;
+  if (envelopeRun.status !== 0 || !/\b12 expect\(\) calls\b/.test(envelopeOut) || !/\b0 fail\b/.test(envelopeOut)) {
+    return simWorldFailure(`expected ${envelopeTestPath} to pass with 12 expect() calls, got rc=${envelopeRun.status}: ${envelopeOut.slice(0, 400)}`);
+  }
   return { ok: true } as const;
 }
 

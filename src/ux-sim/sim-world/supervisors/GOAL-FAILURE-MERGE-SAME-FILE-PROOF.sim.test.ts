@@ -69,7 +69,10 @@ test('E2 · a merged case that fails again counts on the open repair · after th
   await closeFailure(same, `merged-into ${kept}`, root, now);
   expect(fail('two', 'B')).toBe(kept);
   expect(row(kept)).toMatchObject({ count: 2, evidence: 'log of one' }); expect(covered(kept)).toEqual([same]);
-  await closeFailure(kept, 'test green pregate receipt', root, now);
+  const receipt = join(root, 'test-receipt.json');
+  const main = require('node:child_process').execFileSync('git', ['rev-parse', 'origin/main'], { encoding: 'utf8' }).trim();
+  writeFileSync(receipt, JSON.stringify({ file: 'test/cli/pr-cli.test.ts', main, host: 'sim-host', cases: { 'test/cli/pr-cli.test.ts > pr land > one': 'pass', 'test/cli/pr-cli.test.ts > pr land > two': 'pass' } }));
+  await closeFailure(kept, 'test green ' + receipt, root, now);
   const again = fail('two', 'B');
   expect([kept, same]).not.toContain(again);
   expect(row(again).status).toBe('new');

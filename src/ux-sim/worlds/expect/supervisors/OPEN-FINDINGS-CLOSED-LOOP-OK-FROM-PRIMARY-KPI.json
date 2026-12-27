@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-FINDINGS-CLOSED-LOOP-OK-FROM-PRIMARY-KPI": {
+      "expect": "green",
+      "reason": "Finding 1 of #57345 is closed on main: real train-manager inputs through runCoordinatorTickCli write last-tick.json with kpiOk: false when primary KPI misses, and missing/damaged inputs refuse to mark kpiOk: true",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

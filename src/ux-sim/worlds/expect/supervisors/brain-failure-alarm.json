@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/brain-failure-alarm": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A subscription that stops answering is reported in the same round, keeps half its seats, and gets them back when it answers; work that fails by itself and a few endings change nothing."
+    }
+  }
+}

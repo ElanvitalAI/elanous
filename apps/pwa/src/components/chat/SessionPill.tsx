@@ -38,6 +38,7 @@ import {
 import { debugLog } from '@/lib/debug';
 import { SessionIdChip } from './SessionIdChip';
 import { copyToClipboard, shortSessionId } from './session-id-utils';
+import { useWords } from '@/lib/screen-words';
 
 export { copyToClipboard, shortSessionId } from './session-id-utils';
 
@@ -139,9 +140,10 @@ export function SessionPill(props: SessionPillProps = {}) {
   //   ⛔ 그 오해의 절반은 이 문면이었다 — *"keeps history attached to the current one"* 이
   //     «새 세션이 히스토리를 갖고 간다»로 읽힌다. 뜻은 «지금 세션에 그대로 남는다»였다.
   //   ⇒ 🔑 그래서 ***「무엇이 되는가」를 앞에, 「지금 것은 어떻게 되는가」를 뒤에*** 적는다.
+  const t = useWords();
   const buttonTitle = confirmArmed
-    ? '한 번 더 누르면 새 대화가 시작됩니다 — 지금 대화는 그대로 저장되고 대화 목록에 남습니다'
-    : '새 대화 시작 (두 번 클릭) — 빈 대화에서 새로 시작합니다';
+    ? t('Press once more to start a new conversation. This one is saved and stays in the list.')
+    : t('Start a new conversation (press twice)');
 
   const previewText = summary?.lastMsgPreview ?? null;
   // ⭐ 메뉴는 «항상» 뜬다 — 아래 「새 대화 시작」 항목이 늘 있기 때문이다.
@@ -155,7 +157,7 @@ export function SessionPill(props: SessionPillProps = {}) {
             자체가 전체 ID 자동 복사 (SessionIdChip 가 처리 · ✓ 피드백
             1.2s). previously preview 가 있을 때 ID 가 hidden 되던 회귀
             fix. ellipsis "…" 로 단축 표시 명시. */}
-        <span className="text-muted-foreground font-mono">대화:</span>
+        <span className="text-muted-foreground font-mono">{t('Conversation:')}</span>
         <SessionIdChip sessionId={sid} source="pill" />
 
         {/* Group 2 — origin pill (cli/pwa/tg/dc 출처). 이전 디자인 유지. */}
@@ -190,16 +192,16 @@ export function SessionPill(props: SessionPillProps = {}) {
           </button>
           {confirmArmed ? (
             <span className="text-[10px] text-destructive" aria-live="polite">
-              새 대화?
+              {t('New one?')}
             </span>
           ) : null}
           {hasMenu && (
             <button
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
-              aria-label="대화 메뉴"
+              aria-label={t('Conversation menu')}
               className="rounded p-0.5 hover:bg-secondary"
-              title="대화 메뉴"
+              title={t('Conversation menu')}
             >
               <ChevronDown className="h-3 w-3" />
             </button>
@@ -232,9 +234,9 @@ export function SessionPill(props: SessionPillProps = {}) {
           >
             <MessageSquarePlus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span>
-              새 대화 시작
+              {t('Start a new conversation')}
               <span className="block text-[10px] text-muted-foreground">
-                빈 대화에서 새로 시작합니다 · 지금 대화는 대화 목록에 남습니다
+                {t('It starts empty. This one stays in the list.')}
               </span>
             </span>
           </button>
@@ -244,22 +246,22 @@ export function SessionPill(props: SessionPillProps = {}) {
           <div className="px-3 py-1.5 text-muted-foreground">
             <div className="flex items-center gap-1.5">
               <Info className="h-3 w-3 shrink-0" />
-              <span className="text-[10px] uppercase tracking-wide">대화 ID</span>
+              <span className="text-[10px] uppercase tracking-wide">{t('Conversation ID')}</span>
             </div>
             <div className="mt-1 flex items-center gap-1.5">
               <span
                 className="flex-1 select-all break-all font-mono text-[11px] text-foreground"
                 title={sid || ''}
               >
-                {sid || '(미설정)'}
+                {sid || t('(none)')}
               </span>
               <button
                 type="button"
                 onClick={() => void onDropdownCopy()}
                 disabled={!sid}
                 className="shrink-0 rounded p-1 hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
-                title={dropdownCopied ? '복사됨' : '대화 ID 전체 복사'}
-                aria-label="Copy chat ID"
+                title={t(dropdownCopied ? 'Copied' : 'Copy the whole ID')}
+                aria-label={t('Copy chat ID')}
                 data-elanous-action="session-id-copy-dropdown"
               >
                 {dropdownCopied
@@ -268,7 +270,7 @@ export function SessionPill(props: SessionPillProps = {}) {
               </button>
             </div>
             <div className="mt-1 text-[10px]">
-              {summary?.msgCount ?? 0} 메시지
+              {t('{count} messages', { count: summary?.msgCount ?? 0 })}
               {summary?.origin && ` · ${ORIGIN_LABEL[summary.origin] ?? summary.origin}`}
             </div>
           </div>

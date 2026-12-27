@@ -221,6 +221,7 @@ export interface AgentSpawnOpts {
    *  definition.tools before calling the provider; dispatch goes
    *  through the supplied `dispatchTool` handler. */
   tools?: LLMToolSpec[];
+  refuseUnknownTool?: (name: string) => Record<string, string>;
   dispatchTool?: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
   /** A host-owned capability catalog must not gain implicit tools. */
   exactToolCatalog?: boolean;

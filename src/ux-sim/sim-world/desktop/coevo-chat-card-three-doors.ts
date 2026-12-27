@@ -75,7 +75,9 @@ export async function chatSurface(root: string) {
         tree = create(createElement(DaemonContext.Provider, { value: { client } }, createElement(ChatMessageView, { message })));
       });
       trees.push(tree);
-      const [view] = tree.root.findAllByProps({ 'data-elanous-output-card': true });
+      const views = tree.root.findAllByProps({ 'data-elanous-output-card': true });
+      assert.equal(views.length, 1, `expected exactly one output-card view, observed ${views.length}`);
+      const [view] = views;
       if (!view) throw new Error('the chat message did not draw the result card');
       return {
         view,

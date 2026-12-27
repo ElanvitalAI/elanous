@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/RAIL-HOSTS-BOTH-FORMS-PROOF": {
+      "expect": "green",
+      "reason": "ELAN-ASK-RUN-BA9C072C-EBFF-44AB-A8DC-B79C6507AA36-3: the rail host install binding is preserved when graphs/ops/rail.yaml is read as Weave and old form.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

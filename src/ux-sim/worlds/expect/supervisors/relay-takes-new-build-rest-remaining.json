@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-TAKES-NEW-BUILD-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Connects install-triggered stale detection, automatic handover under continuous load, old-turn completion, new-build next-turn response within 30 minutes, and the 30-minute overdue boundary."
+    }
+  }
+}

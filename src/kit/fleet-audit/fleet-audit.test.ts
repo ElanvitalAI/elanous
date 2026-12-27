@@ -54,10 +54,10 @@ test('red: ≥2 watch-only for ≥180 min → due once per episode', () => {
 test('ledger and summary text', () => {
   const v = judgeFleet([base('a'), base('w', { kpiState: 'breach', breachSince: ago(130), acted: 0, refused: 3, topRefusal: 'open-cell: 권한 밖 ×3' })], P, NOW);
   expect(ledgerTable(v, { a: 90 }, '2026-11-28T08:00:00.000Z').split('\n').slice(4)).toEqual([
-    '| a | 5분 | 충족 | 1/0/0 | 1 | 100 ↑10 | 정상 |', '| w | 5분 | 위반 2h10m | 0/0/3 | 1 | 39 · | 보기만 함 |', '']);
+    '| a | 5분 | 충족 | 1/0/0 | 1 | 100 ↑10 | unmeasured | 정상 |', '| w | 5분 | 위반 2h10m | 0/0/3 | 1 | 39 · | unmeasured | 보기만 함 |', '']);
   const lines = summaryLines(v, { a: 90 }, { hour: '2026-11-28T08', red: false, redSinceMin: null, ledger: 'L.md', actsLastHour: 'owner-card:w' }, P);
   expect(lines).toEqual([
-    '[감독 감사 08시 UTC] 루프 에이전트 2 · 보기만 함 1 · 거짓 초록 0 · 틱 정지 0 · KPI 없음 0',
+    'Unknown: 0 agent(s) with unmeasured facts · [감독 감사 08시 UTC] 루프 에이전트 2 · 보기만 함 1 · 거짓 초록 0 · 틱 정지 0 · KPI 없음 0',
     '6축 평균 70 (↓20) · 최저 w 39',
     '보기만 함: w 위반 2h10m («open-cell: 권한 밖 ×3»)',
     '조치(지난 창): owner-card:w', '빨강 아님', '원장: L.md']);
@@ -80,4 +80,72 @@ test('an agent with no v2 card reads tick and KPI from its tick file (listed) ·
   expect(withListed(base('g', { kpiState: 'unknown' }), { lastTickAt: ago(1), kpiOk: null, kpisRead: 1 }).kpiState).toBe('unknown');
   const [v] = judgeFleet([withListed(empty, { lastTickAt: ago(3), kpiOk: false, kpisRead: 1 })], P, NOW);
   expect(v!.flags).toEqual([]);
+});
+
+test('per-ELAN sim pass rate feeds judgment and robust axes; unmeasured stays unmeasured (never 0)', () => {
+  const v = judgeFleet([
+    base('measured', { simPassRate: { passed: 2, total: 3 } }),
+    base('unmeasured'),
+  ], P, NOW);
+  expect(v[0]!.score.robust).toBe(10);
+  expect(v[0]!.score.judgment).toBeCloseTo(20 / 3, 5);
+  expect(v[0]!.score.total).toBe(92);
+  expect(v[1]!.score.robust).toBe(15);
+  expect(v[1]!.score.judgment).toBe(10);
+  expect(v[1]!.score.total).toBe(100);
+  expect(ledgerTable(v, {}, '2026-11-28T08:00:00.000Z').split('\n').slice(4)).toEqual([
+    '| measured | 5분 | 충족 | 1/0/0 | 1 | 92 · | 2/3 | 정상 |',
+    '| unmeasured | 5분 | 충족 | 1/0/0 | 1 | 100 · | unmeasured | 정상 |',
+    '',
+  ]);
+});
+
+test('summary puts unknown first', () => {
+  const rows = judgeFleet([base('unknown', { kpiState: 'unknown', kpi: null })], P, NOW);
+  const lines = summaryLines(rows, {}, { hour: NOW.toISOString(), red: false, redSinceMin: null, ledger: 'ledger', actsLastHour: 'none' }, P);
+  expect(lines[0]).toStartWith('Unknown: 1 agent(s) with unmeasured facts · ');
+});
+
+test('reassessKpiState flags false-green on world breach and summaryLines puts Unknown first when outcomeJudged', () => {
+  const { reassessKpiState } = require('./index.js') as typeof import('./index.js');
+  const tm = reassessKpiState(base('train-manager', { kpiState: 'ok', acted: 0 }), { ok: false, breachSince: ago(360) });
+  expect(tm.kpiState).toBe('breach');
+  expect(tm.controlKpiMismatch).toBe(true);
+  const ctrl = reassessKpiState(base('healthy', { kpiState: 'ok', acted: 5, acct: { opProxy: 0, effectRatio: 1, tickRun: 1, overdue: 0, unansweredMail: 0, prescriptionsUnconsumed: 0 } }), { ok: true, breachSince: null });
+  expect(ctrl.kpiState).toBe('ok');
+  expect(ctrl.controlKpiMismatch).toBeUndefined();
+  const { readAcctPolicy } = require('./accountability.js') as typeof import('./accountability.js');
+  const PWithAcct: FleetPolicy = { ...P, acct: readAcctPolicy().policy! };
+  const v = judgeFleet([tm, ctrl], PWithAcct, NOW);
+  expect(v[0]!.flags).toContain('false-green');
+  expect(v[0]!.flags).toContain('watch-only');
+  expect(v[0]!.health).toBe('sick');
+  expect(v[1]!.health).toBe('ok');
+  const lines = summaryLines(v, {}, { hour: '2026-12-12T05', red: false, redSinceMin: null, ledger: 'L.md', actsLastHour: 'none' }, PWithAcct);
+  expect(lines[0]).toMatch(/^\[감독 감사 05시 UTC\] 모름 1 · 루프 에이전트 2 ·/u);
+});
+
+test('healthy world KPI preserves a card breach in the ledger and healing plan, alongside unknown summary counts', () => {
+  const { liveWorldKpi } = require('./world-kpi.js') as typeof import('./world-kpi.js');
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('node:fs') as typeof import('node:fs');
+  const { join } = require('node:path') as typeof import('node:path');
+  const { tmpdir } = require('node:os') as typeof import('node:os');
+  const root = mkdtempSync(join(tmpdir(), 'audit-card-breach-'));
+  try {
+    const dir = join(root, 'fed-state/snapshots'); mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'situation.json'), JSON.stringify({ landsPerH: 20, targets: { lands_per_hour: 20 } })); // not-policy: fixture for a healthy world KPI
+    const card = base('train-manager', { kpiState: 'breach', kpi: 7, breachSince: ago(360), acted: 0 }); // not-policy: fixture for an established card breach
+    const checked = liveWorldKpi(card, 'TRAIN-MANAGER', root);
+    expect(checked).toMatchObject({ kpiState: 'breach', kpi: card.kpi, breachSince: card.breachSince });
+    const { readAcctPolicy } = require('./accountability.js') as typeof import('./accountability.js');
+    const policy: FleetPolicy = { ...P, acct: readAcctPolicy().policy! };
+    const rows = judgeFleet([checked, base('unknown', { kpiState: 'unknown', kpi: null })], policy, NOW);
+    expect(rows[0]!.health).toBe('sick');
+    expect(ledgerTable(rows, {}, NOW.toISOString())).toContain('| train-manager | 5분 | 위반 6h');
+    expect(healPlan(rows, emptyAuditMemory(), policy, NOW).some(s => s.target === 'train-manager')).toBe(true);
+    const head = summaryLines(rows, {}, { hour: NOW.toISOString(), red: false, redSinceMin: null, ledger: 'L', actsLastHour: 'none' }, policy)[0]!;
+    expect(head).toStartWith('Unknown:');
+    expect(head).toContain('아픔 1');
+    expect(head).toContain('저하 0');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

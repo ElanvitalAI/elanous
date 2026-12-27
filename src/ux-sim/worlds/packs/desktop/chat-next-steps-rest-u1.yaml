@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-NEXT-STEPS-REST-U1
+    module: src/ux-sim/sim-world/desktop/chat-next-steps-rest-u1.ts
+    packages: [apps/pwa]

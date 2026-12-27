@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-QUEUE-NEVER-RUN": {
+      "expect": "green",
+      "reason": "Unreadable results and a locked review ledger defer the train request until the next tick.",
+      "greenSince": "2027-01-04"
+    }
+  }
+}

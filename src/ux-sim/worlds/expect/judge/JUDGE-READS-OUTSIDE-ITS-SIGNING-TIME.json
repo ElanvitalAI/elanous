@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-READS-OUTSIDE-ITS-SIGNING-TIME": {
+      "expect": "green",
+      "greenSince": "JUDGE-READS-OUTSIDE-ITS-SIGNING-TIME",
+      "reason": "A cell whose scene is still being read steps out of the sign line: the cells behind it sign, and it signs when its answer is there."
+    }
+  }
+}

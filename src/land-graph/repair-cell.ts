@@ -214,11 +214,14 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
     const advice = r.cls === 'stale-base-revert' ? ownRevertAdvice(pr.head, r.why) : null;
     const claim = advice
       ? `#${pr.number}: declare confirmed intentional removals in the PR body on the same head (${h12}) or restore missing lines and push. The stale-base-revert guard must pass.`
-      : repairClaimOf(p, pr.number, r.cls);
+      : r.cls === 'branch-edits-what-main-removed'
+        ? `#${pr.number} merges or is obsolete-closed, keeping main's removal unless the original cell's promise requires a documented restoration.`
+        : repairClaimOf(p, pr.number, r.cls);
     const body = [
       `PR: #${pr.number} «${pr.title.trim()}»`,
       `branch: ${pr.headRef ?? '?'} · head: ${h12} · author: ${pr.author || '?'}`,
-      `refusal: ${r.cls} — ${r.why.slice(0, 400)}`,
+      // The named lines are the repairer's evidence, not an abbreviated status message.
+      `refusal: ${r.cls} — ${r.cls === 'branch-edits-what-main-removed' ? r.why : r.why.slice(0, 400)}`,
       // verbatim (terra r1): every finding whole, its own lines kept — the repairer reads the reviewer's words, not a summary
       // each finding byte for byte between its own markers (no indent, no trim, no cut)
       ...(r.mustFix?.length ? [`must-fix (review of ${h12}) — ${r.mustFix.length} finding(s), verbatim:`, ...r.mustFix.flatMap((m, i) => [`<<< must-fix ${i + 1}`, m, `>>> must-fix ${i + 1}`])] : []),

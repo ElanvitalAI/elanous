@@ -1,4 +1,4 @@
-import { createVoiceTranscriptHandler } from '../../../voice/addressee.js';
+import { askAddressee, createVoiceTranscriptHandler } from '../../../voice/addressee.js';
 import { runOutputFirstCard, renderOutputCard, THINKING_LINE } from '../../../rtcu/output-first-card.js';
 import { fakeDesktop, providerFor, cardPromiseBroken } from './GOAL-RTCU-OUTPUT-FIRST-CARD-PROOF.js';
 import type { SimWorldScenario } from '../types.js';
@@ -31,10 +31,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('initial state', handler.state(), 'standby');
     handler({ kind: 'final', text: 'Hey Elanous' });
     check('one wake', [handler.state(), states, commands], ['listening', ['listening'], []]);
+    check('bare wake asks once', notices, [askAddressee]);
     handler({ kind: 'final', text: 'open Notes' });
     handler({ kind: 'final', text: 'She said open Notes' });
     check('unaddressed speech does not execute', commands, []);
-    check('unknown request gets a question', notices.length, 1);
+    check('unknown request gets a second question', notices, [askAddressee, askAddressee]);
     check('conversation is context', context, ['She said open Notes']);
     handler({ kind: 'final', text: 'Elanous, open Notes' });
     check('addressed instruction', commands, ['open Notes']);

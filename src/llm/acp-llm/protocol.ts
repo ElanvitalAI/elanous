@@ -39,7 +39,7 @@ export function readSessionUpdate(update: unknown): AcpCallEvent[] {
     }
     case 'usage_update': {
       const out: AcpCallEvent[] = [];
-      if (typeof u.used === 'number' && typeof u.size === 'number') out.push({ type: 'usage_window', used: u.used, size: u.size });
+      if (typeof u.used === 'number' && Number.isSafeInteger(u.used) && u.used >= 0 && typeof u.size === 'number' && Number.isSafeInteger(u.size) && u.size > 0) out.push({ type: 'usage_window', used: u.used, size: u.size });
       // claude-agent-acp carries the subscription window here (captured 12-03: status allowed_warning · utilization 0.37 · resetsAt epoch-s).
       const limit = rec(rec(u._meta)?.['_claude/rateLimit']);
       if (limit && typeof limit.status === 'string') {

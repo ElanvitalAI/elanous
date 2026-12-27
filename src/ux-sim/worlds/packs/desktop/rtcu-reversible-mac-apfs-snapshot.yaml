@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-REVERSIBLE-MAC-APFS-SNAPSHOT
+    module: src/ux-sim/sim-world/desktop/rtcu-reversible-mac-apfs-snapshot.ts

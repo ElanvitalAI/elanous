@@ -13,6 +13,8 @@ import { closeGoalRun, lastGoalRun, rememberGoalRun, startAgain, type StartedGoa
 import { useWords } from '@/lib/screen-words';
 import { StageNeedsYouCard } from '@/components/stage/StageShared';
 import { MadeFileView, canShow } from './MadeFileView';
+import { isPicture } from '@/lib/made-page';
+import { isDesktopUserAgent } from '@/lib/desktop-menu-tree';
 
 const POLL_MS = 1500;
 
@@ -75,6 +77,10 @@ export function GoalRunCard({ client, started, onAgain, onClose }: {
   // A run that ended early may have left files: the person hears of them, and that nobody looked at them to the end.
   const made = over && said.state !== 'asks' ? view.shelf : [];
   const files = made.slice(0, 5).map((item) => item.artifact.path);
+  // The file manager shows the made file inside its folder; the folder alone would be shown from outside, in its parent.
+  const home = view.goal?.workdir ?? '';
+  const slash = home.includes('\\') ? '\\' : '/';
+  const inFolder = files[0] ? `${home.replace(/[\\/]+$/, '')}${slash}${files[0].split('/').join(slash)}` : home;
   // «Look at it» opens the page itself; without a page, the newest file that can be shown here.
   const shown = made.filter((item) => item.artifact.preview && canShow(item.artifact.path, item.artifact.mime));
   const fileOf = (seq: number) => client.fetchResponse(`${COPILOT_RUNS_PATH}/${encodeURIComponent(started.run)}/preview?seq=${seq}`);
@@ -89,7 +95,11 @@ export function GoalRunCard({ client, started, onAgain, onClose }: {
       {unsent && <p role="alert" className="text-xs text-rose-600">{t('Your answer was not sent. Try again.')}</p>}
       {files.length > 0 && said.state !== 'made' && <p className="text-xs text-muted-foreground">{t('This much is there. It was not checked to the end.')}</p>}
       {files.length > 0 && <p className="break-all text-xs" data-elanous-goal-run-files={files.length}>{files.join(' · ')}</p>}
-      {(said.state === 'made' || files.length > 0) && view.goal && <p className="break-all text-xs text-muted-foreground">{t('It is in {folder}', { folder: view.goal.workdir })}</p>}
+      {(said.state === 'made' || files.length > 0) && view.goal && <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span className="min-w-0 break-all">{t('It is in {folder}', { folder: view.goal.workdir.split(/[\\/]/).filter(Boolean).at(-1) ?? view.goal.workdir })}</span>
+        {typeof navigator !== 'undefined' && isDesktopUserAgent(navigator.userAgent ?? '') && <button type="button" data-elanous-goal-run-folder onClick={() => { window.open(`elanous://show-folder?path=${encodeURIComponent(inFolder)}`, '_blank'); }}
+          className="shrink-0 rounded-md border border-border px-2 py-0.5 hover:bg-muted">{t('Open the folder')}</button>}
+      </p>}
       {refused && <p role="alert" className="text-xs text-rose-600">{t('It could not start.')}</p>}
       <div className="flex gap-2">
         {!over && <button type="button" onClick={() => void source.cancel(started.run)} data-elanous-goal-run-stop
@@ -103,7 +113,8 @@ export function GoalRunCard({ client, started, onAgain, onClose }: {
       {open && best && <MadeFileView name={best.artifact.path} onClose={() => setOpen(false)}
         load={() => fileOf(best.seq)} own={{ page: best.artifact.path, read: async (path) => {
           const item = view.shelf.find((file) => file.artifact.path === path && file.artifact.preview);
-          return item ? fileOf(item.seq) : null;
+          if (item) return fileOf(item.seq);
+          return isPicture(path) ? client.fetchResponse(`${COPILOT_RUNS_PATH}/${encodeURIComponent(started.run)}/preview?picture=${encodeURIComponent(path)}`) : null;
         } }} />}
     </section>
   );

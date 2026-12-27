@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-GATE-ENV-PARITY-PROOF": {
+      "expect": "green",
+      "greenSince": "SPOT-GATE-ENV-PARITY",
+      "reason": "Synthetic verdicts exercise the real gate-desk classifier and requeue; the generated gate script receives the baseline."
+    }
+  }
+}

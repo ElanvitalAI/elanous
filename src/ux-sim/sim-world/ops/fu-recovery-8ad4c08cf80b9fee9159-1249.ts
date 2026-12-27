@@ -34,6 +34,8 @@ function exerciseFleet(root: string) {
   const pr = 50123;
   const head = 'a'.repeat(40);
   const ports = {
+    // The failure inbox is outside the conductor; supply the reported failure, not a pre-decided placement.
+    failureFacts: () => new Map([['8AD4C08CF80B9FEE9159-1249', { status: 'open', line: 'git worktree add failed', evidence: 'error: cannot update ref', ref: 'git worktree add' }]]),
     hosts: () => ['first-host', 'second-host'],
     batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 60000, cpus: 8, load1: 7 }),
     accountPin: () => ({ account: null, why: 'test' }),

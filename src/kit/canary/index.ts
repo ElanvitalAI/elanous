@@ -94,7 +94,7 @@ export interface ProbeExtract {
 }
 export type ReadSpec =
   | { readonly kind: 'cmd'; readonly argv: readonly string[]; readonly timeoutSec: number; readonly json: ProbeExtract | null }
-  | { readonly kind: 'file'; readonly path: string; readonly json: ProbeExtract; readonly maxAgeMin: number | null }
+  | { readonly kind: 'file'; readonly path: string; readonly json: ProbeExtract; readonly maxAgeMin: number | null; readonly format?: 'jsonl-last'; readonly jsonlLast?: boolean }
   | { readonly kind: 'sensor'; readonly sensor: string; readonly args: Readonly<Record<string, string>> };
 export interface FailIf { readonly dropPctOver?: number; readonly over?: number; readonly under?: number; readonly notMatch?: string
   /** A cmd probe whose exit status IS the verdict (exit ≠ 0 = fail · a timeout stays «측정 못 함») — RAIL-CANARY-ATTRIBUTION guardian-lint. */
@@ -156,7 +156,9 @@ export function parseCanaryPack(text: string): { pack: CanaryPack | null; errors
       const path = str(r.file); const json = extractOf(r.json, `${at}.read.json`, errors);
       if (!path) errors.push(`${at}.read.file must be a path template`);
       if (!json) errors.push(`${at}.read.json is required for a file probe`);
-      read = { kind: 'file', path, json: json ?? { path: null, countPresent: null, sum: null, ageOf: null }, maxAgeMin: numOf(r.max_age_min) ?? null };
+      if (r.format !== undefined && r.format !== 'jsonl-last') errors.push(`${at}.read.format must be jsonl-last`);
+      if (r.jsonl_last !== undefined && typeof r.jsonl_last !== 'boolean') errors.push(`${at}.read.jsonl_last must be boolean`);
+      read = { kind: 'file', path, json: json ?? { path: null, countPresent: null, sum: null, ageOf: null }, maxAgeMin: numOf(r.max_age_min) ?? null, ...(r.format === 'jsonl-last' ? { format: 'jsonl-last' as const } : {}), ...(r.jsonl_last === true ? { jsonlLast: true } : {}) };
     } else if (r.sensor !== undefined) {
       const sensor = str(r.sensor);
       if (!SENSORS.includes(sensor)) errors.push(`${at}.read.sensor ${sensor || '—'} is not one of ${SENSORS.join(', ')}`);
@@ -201,11 +203,12 @@ function at(obj: unknown, path: string): unknown {
 const present = (v: unknown): boolean => v !== null && v !== undefined && v !== '';
 
 /** The number a probe reads from a JSON value · null = 모름 (missing path · not a number). */
-export function extractValue(obj: unknown, ex: ProbeExtract, nowMs: number): number | null {
+export function extractValue(obj: unknown, ex: ProbeExtract, nowMs: number, exactAge = false): number | null {
   if (ex.ageOf) {
     const v = at(obj, ex.ageOf);
     const ms = typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' ? Date.parse(v) : NaN;
-    return Number.isFinite(ms) ? Math.max(0, Math.round((nowMs - ms) / MIN)) : null;
+    const age = (nowMs - ms) / MIN;
+    return Number.isFinite(ms) ? Math.max(0, exactAge ? age : Math.round(age)) : null;
   }
   if (ex.sum) {
     let s = 0;

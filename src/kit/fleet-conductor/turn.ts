@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 
 export interface Turn { readonly run: string; readonly pid: number; readonly at: string }
 type Where = { readonly dir: string };
-type Mine = Where & { readonly runId: string };
+type Mine = Where & { readonly runId: string; readonly waitTurn?: (ms: number) => Promise<void> };
 export const turnPath = (d: Where): string => join(d.dir, 'conductor.turn');
 
 const read = <T>(path: string): T | null => { try { return JSON.parse(readFileSync(path, 'utf8')) as T; } catch { return null; } };
@@ -71,7 +71,7 @@ export async function withTurn<T>(d: Mine, waitMs: number, fn: () => T | Promise
   const until = Date.now() + waitMs;
   while (!tryTurn(d)) {
     if (Date.now() >= until) return { ok: false, late: turnHolder(d)?.run ?? 'unknown' };
-    await new Promise(r => setTimeout(r, 200));
+    await (d.waitTurn ? d.waitTurn(200) : new Promise(r => setTimeout(r, 200)));   // the wait: another process holds the turn for less than a second
   }
   try { return { ok: true, value: await fn() }; } finally { endTurn(d); }
 }

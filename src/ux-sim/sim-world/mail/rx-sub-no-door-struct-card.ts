@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { COUNCIL_ACTS_KEY, councilExecutes } from '../../../kit/council-acts/index.js';
 import { liveSubRxTick } from '../../../kit/elan-organ/rx-levers-live.js';
 import { appendRx, loadElanLedgerPolicy, readRx, rxPath, rxRow, sweepRx } from '../../../kit/elan-ledger/index.js';
 import { owedRx } from '../../../kit/elan-organ/rx-actor.js';
 import { subRxTick } from '../../../kit/elan-organ/rx-sub-hook.js';
+import { setOpsValue } from '../../../kit/ops-values/door.js';
 import { defaultMsgStorePath, openMsgStore } from '../../../msg/msg-store.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -74,6 +76,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // U1: inject the named cause again through the exported live entry point in its own universe.
     const u1Hands = measureDoorless('U1 hands', 'stage-capacity:hands', 'hands');
     if (u1Hands) return u1Hands;
+    // PROMISE-KEPT-RX-SUB-NO-DOOR-STRUCT-CARD: doorless stage-capacity rows are still carded when council execution is disabled.
+    {
+      const root = join(stateRoot, 'C1 council-disabled');
+      await setOpsValue({ key: COUNCIL_ACTS_KEY, value: false, by: 'OP', why: 'CEO 12-23' }, { stateRoot: root });
+      if (councilExecutes(root)) return { ok: false as const, diff: 'C1 council-disabled: expected councilExecutes to be false' };
+      const file = rxPath(root, 'organ', { organ: 'tc' }, ledger);
+      const now = new Date('2026-12-20T00:00:00Z');
+      const id = `tc:stage-capacity:hands@${now.toISOString()}`;
+      appendRx(file, [rxRow({ id, actor: 'DSP', elan: 'TC', kpi: 'throughput', symptom: 'stage-capacity:hands', door: 'repair',
+        due: '2026-12-21T00:00:00Z', verify: 'throughput >= 1', succession: ['COS', 'OP'] }, now, ledger)]);
+      const tick = liveSubRxTick(root, 'DSP', now);
+      const row = readRx(file).find(r => r.id === id);
+      const store = openMsgStore(defaultMsgStorePath(root));
+      let alerts;
+      try { alerts = store.listByRecipient('OP', 0, 20); } finally { store.close(); }
+      const open = owedRx(root, 'DSP', ['tc']).rows.some(r => r.id === id);
+      const swept = sweepRx(readRx(file), new Date('2026-12-21T00:00:00Z'), () => 0, ledger).some(r => r.id === id);
+      const expectedReason = 'no lever for hands in rx-levers.yaml';
+      if (tick.why !== null || !tick.result?.carded?.includes(id) || row?.status !== 'carded'
+        || row.no_act_door !== expectedReason || open || swept || alerts.length !== 1 || alerts[0]?.intent !== 'alert'
+        || !alerts[0]?.refs?.includes(`rx:${id}`) || !alerts[0]?.refs?.includes('cause:hands')) {
+        return { ok: false as const, diff: `C1 council-disabled: expected carded stage-capacity:hands with 1 OP alert and 0 open/swept rows; observed ${JSON.stringify({ tick, row, open, swept, alerts })}` };
+      }
+    }
     const file = rxPath(stateRoot, 'organ', { organ: 'tc' }, ledger);
     const now = new Date('2026-12-20T00:00:00Z');
     const later = new Date('2026-12-21T00:00:00Z');

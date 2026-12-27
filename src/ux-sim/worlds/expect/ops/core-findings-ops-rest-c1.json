@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CORE-FINDINGS-OPS-REST-C1": {
+      "expect": "green",
+      "reason": "Partial evidence: an unknown device outcome is not recorded as a successful stage, and existing retry-from-stage scenarios remain green. Production device integration remains open.",
+      "greenSince": "2026-12-26"
+    },
+    "ops/PROMISE-KEPT-CORE-FINDINGS-OPS-REST-C1": {
+      "expect": "green",
+      "reason": "The shipped retry entry creates its runner from a PC device adapter, resumes failed PCs from the failed stage, and skips succeeded PCs while preserving CORE-FINDINGS-OPS-REST-C1 checks.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

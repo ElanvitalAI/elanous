@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-TURN-SPENDS-ITS-TIME-ON-SIGNING": {
+      "expect": "green",
+      "reason": "Checked PRs stay cheap while a signable cell reaches the judge and changed evidence is asked again.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

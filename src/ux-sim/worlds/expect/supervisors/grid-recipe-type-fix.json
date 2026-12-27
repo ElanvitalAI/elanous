@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRID-RECIPE-TYPE-FIX": {
+      "expect": "green",
+      "reason": "The captain reports the files in an unfinished type-fix envelope.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

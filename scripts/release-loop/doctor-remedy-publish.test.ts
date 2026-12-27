@@ -1,11 +1,12 @@
 // DOCTOR-REMEDY-CATALOG publisher: the manifest it signs verifies in the app; the kit it writes imports in the app.
 import { afterEach, expect, test } from 'bun:test';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findPart, importKit, kidOf, repairPolicy, verifyManifest, type RepairPart } from '../../apps/desktop/src/doctor-remedy.js';
-import { mergeManifest, publishConfig, signManifest, writeKit } from './doctor-remedy-publish.js';
+import { holdPublicCopy } from '../../src/release-loop/public-hold.js';
+import { mergeManifest, notPublic, packageVersion, publishConfig, signManifest, upload, writeKit } from './doctor-remedy-publish.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
@@ -82,4 +83,29 @@ test('independent symptoms sharing a kind and match survive retention and replac
   const second = { ...first, symptom: 'PERMISSION_FAILED' };
   const live = signManifest(mergeManifest(null, first, kid, 't', 1), pem);
   expect(mergeManifest(live, second, kid, 't', 1).parts.map(p => p.symptom)).toEqual(['PERMISSION_FAILED', 'BLACK_WINDOW']);
+});
+
+test('a version held from the public repository goes to our own address only, also when nobody says so', () => {
+  const { publish } = publishConfig(), shell = dir(), hq = dir(), home = join(hq, 'release', '0.4.29');
+  const programs = (github: boolean) => {
+    const asked: string[] = [];
+    const sent = upload({ publish, manifestName: 'manifest.json', partFile: 'p', cache: 'c', manifestFile: 'm', work: hq, github }, (cmd) => { asked.push(cmd); return ''; }, () => true);
+    return { asked, sent: sent.filter(s => s.startsWith('github:')).length };
+  };
+  expect(notPublic(['0.4.29'], [shell, hq])).toContain('no release folder of 0.4.29'); // cannot be seen = stays away
+  mkdirSync(home, { recursive: true });
+  expect(notPublic(['0.4.29'], [shell, hq])).toBeNull();
+  expect(programs(true)).toEqual({ asked: ['gcloud', 'gcloud', 'cp', 'gh'], sent: 1 });
+  holdPublicCopy(home, 'OP', 'the card is open', new Date(0));
+  mkdirSync(join(shell, 'release', '0.4.29'), { recursive: true }); // the shell's own state folder knows the version, but not the hold
+  expect(notPublic(['0.4.29'], [shell, hq])).toBe('0.4.29 is held by OP: the card is open');
+  mkdirSync(join(hq, 'release', '0.4.28'));
+  expect(notPublic(['0.4.28', '0.4.29'], [shell, hq])).toContain('held by OP'); // the package's own version counts, not only what was typed
+  expect(programs(false)).toEqual({ asked: ['gcloud', 'gcloud'], sent: 0 });
+});
+
+test('the version is read from the package', () => {
+  const d = dir(); mkdirSync(join(d, 'package')); writeFileSync(join(d, 'package/package.json'), '{"version":"1.2.3"}');
+  expect(Bun.spawnSync(['tar', '-czf', join(d, 'p.tgz'), '-C', d, 'package']).exitCode).toBe(0);
+  expect(packageVersion(join(d, 'p.tgz'))).toBe('1.2.3');
 });

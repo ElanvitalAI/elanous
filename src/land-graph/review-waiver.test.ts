@@ -997,23 +997,24 @@ describe('REVIEW-WAIVER-OWN-TICK · ② own tick ⊕ stale watch ⊕ land tick r
     expect(lines[2]).toContain('[기차 매니저 · 리뷰 면제 정지] 마지막 면제 판정 30분 전 (기준 30분)');
   });
 
-  test('the land tick reads the fresh result without running the waiver · runs it inline only while stale (fallback) · never when fallback is off', async () => {
+  test('the land tick reads the fresh result · starts the own tick only while stale and never waits for it · never when fallback is off', async () => {
     const w = world();
-    let runs = 0;
-    const ports = () => { runs++; return w.ports; };
+    let starts = 0;
+    const start = () => { starts++; };
     await runReviewWaiverTick(w.ports, { policy: POLICY, root: tickRoot(w) });
-    const fresh = await landTickWaiverLine(w.stateRoot, new Date(NOW.getTime() + 3 * 60_000), ports, { policy: POLICY });
-    expect(runs).toBe(0);
+    const row = readReviewWaiverTick(w.stateRoot);
+    const fresh = await landTickWaiverLine(w.stateRoot, new Date(NOW.getTime() + 3 * 60_000), start, { policy: POLICY });
+    expect(starts).toBe(0);
     expect(fresh).toContain('auto-waived #42901');
     expect(fresh).toContain('3m ago');
+    const later = new Date(NOW.getTime() + 40 * 60_000);
     const off = parseReviewWaiverPolicy(POLICY_TEXT.replace('land_tick_fallback: true', 'land_tick_fallback: false'));
-    expect(await landTickWaiverLine(w.stateRoot, new Date(NOW.getTime() + 40 * 60_000), ports, { policy: off })).toContain('stale (40m)');
-    expect(runs).toBe(0);
-    w.set(new Date(NOW.getTime() + 40 * 60_000));
-    const fb = await landTickWaiverLine(w.stateRoot, new Date(NOW.getTime() + 40 * 60_000), ports, { policy: POLICY });
-    expect(runs).toBe(1);
-    expect(fb).toContain('land-tick fallback');
-    expect(readReviewWaiverTick(w.stateRoot)).toMatchObject({ by: 'land-tick' });
+    expect(await landTickWaiverLine(w.stateRoot, later, start, { policy: off })).toContain('stale (40m)');
+    expect(starts).toBe(0);
+    expect(await landTickWaiverLine(w.stateRoot, later, start, { policy: POLICY })).toBe('review-waiver: stale (40m) · own tick started in its own process');
+    expect(starts).toBe(1);
+    expect(readReviewWaiverTick(w.stateRoot)).toEqual(row); // the land tick decides nothing itself
+    expect(await landTickWaiverLine(w.stateRoot, later, () => { throw new Error('no entry'); }, { policy: POLICY })).toContain('own tick did not start');
   });
 
   test('a locked run is not a decision: the row is not rewritten (a stuck holder ages into the alarm)', async () => {

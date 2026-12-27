@@ -1,10 +1,10 @@
 // R6 — npm 설치 입구 `bin/elanous.cjs`: Bun 이 있으면 `bin/elanous.mjs` 로 넘기고, 없으면 안내한다(`--version` 은 스스로 답한다).
-import { setDefaultTimeout, describe, expect, test } from 'bun:test';
+import { setDefaultTimeout, afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -24,31 +24,52 @@ function findNode(): string | null {
 }
 const node = findNode();
 
-function runNodeShim(args: string[], options: { env: Record<string, string>; encoding: 'utf8'; timeout?: number }) {
-  return spawnSync(node!, [SHIM, ...args], options);
+function runNodeShim(args: string[], options: { env: Record<string, string>; encoding: 'utf8'; timeout?: number }, shim = SHIM) {
+  return spawnSync(node!, [shim, ...args], options);
 }
 
-/** Bun 이 «없는» 환경: PATH 에 node 폴더만 · HOME·BUN_INSTALL 을 빈 임시 폴더로 · ELANOUS_BUN 없음. */
+const scratch = mkdtempSync(join(tmpdir(), 'r6-shim-'));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+/** Use an empty PATH and home; Node is invoked by absolute path. */
 function noBunEnv(): Record<string, string> {
-  const home = mkdtempSync(join(tmpdir(), 'r6-nobun-'));
-  return { PATH: dirname(node!), HOME: home, BUN_INSTALL: join(home, '.bun'), CI: '1' };
+  const home = mkdtempSync(join(scratch, 'home-'));
+  return { PATH: home, HOME: home, BUN_INSTALL: join(home, '.bun'), CI: '1' };
+}
+
+/** Keep the real launcher away from the repository's installed npm Bun. */
+function isolatedShim(): string {
+  const root = mkdtempSync(join(scratch, 'package-'));
+  mkdirSync(join(root, 'bin'), { recursive: true });
+  mkdirSync(join(root, 'src', 'platform'), { recursive: true });
+  copyFileSync(SHIM, join(root, 'bin', 'elanous.cjs'));
+  copyFileSync(join(ROOT, 'src', 'platform', 'win-powershell-child.cjs'), join(root, 'src', 'platform', 'win-powershell-child.cjs'));
+  copyFileSync(join(ROOT, 'package.json'), join(root, 'package.json'));
+  return join(root, 'bin', 'elanous.cjs');
 }
 
 describe.skipIf(!node)('bin/elanous.cjs (npm entry)', () => {
   test('package.json bin 은 elanous·eln 모두 Node 입구를 가리킨다', () => {
-    expect(pkg.bin).toEqual({ elanous: './bin/elanous.cjs', eln: './bin/elanous.cjs' });
+    expect(pkg.bin).toEqual({
+      elanous: './bin/elanous.cjs',
+      eln: './bin/elanous.cjs',
+      els: './bin/elanous.cjs',
+      'hq-fence': './bin/hq-fence',
+    });
+    expect(pkg.bin.elanous).toBe('./bin/elanous.cjs');
+    expect(pkg.bin.eln).toBe('./bin/elanous.cjs');
   });
 
   test('Bun 이 없어도 --version 은 package.json 판을 낸다', () => {
     const env = noBunEnv();
     expect(spawnSync('bun', ['--version'], { env, encoding: 'utf8' }).error).toBeTruthy(); // 전제: 이 PATH 에 bun 이 없다
-    const r = runNodeShim(['--version'], { env, encoding: 'utf8' });
+    const r = runNodeShim(['--version'], { env, encoding: 'utf8' }, isolatedShim());
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout.startsWith(`${pkg.version} `)).toBe(true);
   });
 
   test('Bun 이 없으면 다른 명령은 설치 안내와 함께 실패한다(묻지 않는다 · 비대화)', () => {
-    const r = spawnSync(node!, [SHIM, 'where'], { env: noBunEnv(), encoding: 'utf8' });
+    const r = spawnSync(node!, [isolatedShim(), 'where'], { env: noBunEnv(), encoding: 'utf8' });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('ELANOUS_INSTALL_YES=1');
     expect(r.stderr).not.toContain('[y/N]');

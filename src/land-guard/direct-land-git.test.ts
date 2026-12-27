@@ -1,4 +1,5 @@
 import { fixtureSource } from '../agent-substrate/self-review-cli-test-fixture.js';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -222,7 +223,7 @@ describe('direct land execution boundary', () => {
     const runtime = resolve(import.meta.dir, '../..');
     const graph = join(runtime, 'graphs/ops/direct-land.yaml');
     const policy = loadOpsWorkPolicy();
-    const guards = ['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message'];
+    const guards = ['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'go'];
     for (const failing of [null, ...guards]) {
       const root = mkTemp('dl-graph-');
       const calls: string[] = [];
@@ -247,7 +248,7 @@ describe('direct land execution boundary', () => {
       const result = await runGraph(graph, { quiet: true, input: { pr: '41811', head: headSha, reason: 'test', extra: '/tmp/test' }, deps });
       if (failing === null) {
         expect(result.status).toBe('done');
-        expect(calls).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch']);
+        expect(calls).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'go', 'merge', 'post-fetch']);
         expect(writes).toEqual([`pr merge 41811 --squash --match-head-commit ${headSha} --body feat: add pr 41811\n\nPR: #41811\n\nSeat: -\nRuntime: -\nModel: -\nLand-Path: -`]);
       } else {
         expect(result.status).toBe('failed');
@@ -582,7 +583,7 @@ describe('DIRECT-LAND-GRAPH-UNIFY in-lock recheck (review #45166 r3)', () => {
     mkdirSync(join(root, 'graphs', 'policies'), { recursive: true }); mkdirSync(join(root, 'graphs', 'ops'), { recursive: true });
     const policy = readFileSync(join(repo, 'graphs/policies/land-train.yaml'), 'utf8');
     writeFileSync(join(root, 'graphs/policies/land-train.yaml'), policy.replace(/^  reguard_max: \d+$/mu, '  reguard_max: 9'));
-    writeFileSync(join(root, 'graphs/ops/direct-land.yaml'), readFileSync(join(repo, 'graphs/ops/direct-land.yaml'), 'utf8'));
+    writeFileSync(join(root, 'graphs/ops/direct-land.yaml'), oldFormText(readFileSync(join(repo, 'graphs/ops/direct-land.yaml'), 'utf8'), join(repo, 'graphs/ops/direct-land.yaml')));
     expect(landReguardMax(repo)).toBe(2);
     expect(landReguardMax(root)).toBe(5);
   });

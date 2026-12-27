@@ -43,6 +43,7 @@ import type { BodyEnv } from '../registry.js';
 import type { DSP_HANDLERS, HandlerTable } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
 import { fileAgentMemory } from '../memory.js';
+import { overdueAssignDoors } from '../../kit/mail-door/prescription-mail.js';
 import { livePost } from '../live.js';
 import { pn } from '../policy-context.js';
 import { blockedHandsIncidents, type StuckHandsTally } from '../../kit/stuck-hands/index.js';
@@ -101,6 +102,8 @@ export interface Cell { readonly isMust?: boolean; readonly evidence?: string; r
   readonly openPrs?: readonly number[]; }
 export interface Hint { readonly seat: string; readonly until: string }
 
+export interface OverdueAssign { readonly cell: string; readonly seat: string; readonly msgId?: number; readonly alertId?: number; readonly answered?: boolean }
+
 export interface DspDeps {
   /** Federation hand pool (null = unreadable). */
   readHands(now: Date): Promise<readonly Hand[] | null> | readonly Hand[] | null;
@@ -131,7 +134,8 @@ export interface DspDeps {
   /** Undo of claimFor: compare-and-set the cell's writer / owner `seat` → none (false = it is no longer the hand's). */
   unclaim?(cell: string, seat: string): boolean;
   /** SEAT-ASSIGN-ALERTS-TO-ASSIGNER: overdue SEAT-ASSIGN rows (from COS 미회신 alert or overdue assign mail) for DSP to release and reassign. */
-  readOverdueAssigns?(now: Date): Array<{ readonly cell: string; readonly seat: string; readonly msgId?: number; readonly alertId?: number }>;
+  readOverdueAssigns?(now: Date): OverdueAssign[];
+  assignAnswered?(msgId: number): boolean;
   /** SEAT-ASSIGN-ALERTS-TO-ASSIGNER: mark a COS 미회신 alert as handled once its overdue assignments are processed. */
   ackOverdueAssign?(alertId: number): void;
   /** SEAT-AREA-GUARD (graphs/policies/seat-roles.yaml · kit/seat-area seatTakesCell): may this hand be handed this cell?
@@ -158,6 +162,10 @@ export interface DspDeps {
   writeSeats?(row: SeatRow): void;
   /** Take the step: the named goals are placed first, or one repair opens for the hold. The conductor launches. */
   stepForSeats?(step: FlowStep, now: Date): void;
+  /** FLEET-PLACES-BY-THE-DSP-LINE: this tick's line for the fleet (kit/dispatch/fleet-line) · `add` = goals named for the front now. */
+  writeFleetLine?(now: Date, add?: ReadonlyArray<{ id: string; rule: string; why?: string }>): { urgent: number; refused: string[] } | void;
+  /** DSP may make at most one bounded, audited share step after the fleet answer is read. */
+  controlFleetShares?(now: Date, signal?: AbortSignal): Promise<{ changed: boolean; rolledBack: boolean; reason: string }>;
   /** The KPI file of blocked_hands (agent.yaml kpis · from blocked-hands.json). Absent = not written. */
   writeStuck?(row: { at: string; kpi: { blocked_hands: number; unobserved: number }; line: string }): void;
   /** HANDS-ACTIVE-POOL-WIRE: `hands.yaml active_pool` policy reader (absent = pre-policy, all hands eligible). */
@@ -288,8 +296,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
   let lastExcluded = new Map<string, string>();
   let lastStale: Array<{ cell: Cell; hand: Hand; ageMin: number }> = [];
   let lastNoStart: Array<{ cell: string; seat: string; ageMin: number }> = [];
-  let lastOverdueAssigns: Array<{ cell: string; seat: string; msgId?: number; alertId?: number }> = [];
-  let unclaimedOverdue = new Set<(typeof lastOverdueAssigns)[number]>();
+  let lastOverdueAssigns: OverdueAssign[] = [];
   let lastHold: RecoveryHold | null = null;
   let lastStuck: StuckRead | null = null;
   let lastSeats: { readonly row: SeatRow; readonly steps: readonly FlowStep[] } | null = null;
@@ -300,6 +307,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
   const handedOff = new Set<string>();
   let lastRecover: Array<{ seat: string; cell: string; why: string }> = [];
   let lastStopped: Array<{ seat: string; cell: string | null; why: string; noPane: boolean }> = [];
+  let fleetShareInFlight: Promise<{ changed: boolean; rolledBack: boolean; reason: string }> | null = null;
   type DspThreadId = 'assign' | 'claim';
   const clock = (): number => deps.clock?.() ?? Date.now();
   const readPolicy = (key: string): number | null => {
@@ -394,6 +402,28 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           if (ctx.level === 'live') deps.writeSeats?.(row);
         }
       } catch (e) { facts.push(`함대 자리를 읽지 못함 — ${String(e).slice(0, 100)}`); }
+      // The fleet places by this line. Written before the hands are read: a tick that is cut off there still renews it.
+      if (ctx.level === 'live') try { const said = deps.writeFleetLine?.(ctx.now); if (said && (said.urgent || said.refused.length)) facts.push(`급한 골 ${said.urgent}개를 앞줄에${said.refused.length ? ` · 받지 않은 표시: ${said.refused.join(' / ').slice(0, 200)}` : ''}`); } catch (e) { facts.push(`함대 줄을 쓰지 못함 — ${String(e).slice(0, 100)}`); }
+      if (ctx.level === 'live' && deps.controlFleetShares) try {
+        if (fleetShareInFlight) {
+          facts.push('fleet_share: previous control is still running; this tick made no second call · 함대 몫');
+        } else {
+          const abort = new AbortController();
+          const run = Promise.resolve().then(() => deps.controlFleetShares!(ctx.now, abort.signal));
+          let tracked!: Promise<{ changed: boolean; rolledBack: boolean; reason: string }>;
+          const finish = () => { if (fleetShareInFlight === tracked) fleetShareInFlight = null; };
+          tracked = run.then(value => { finish(); return value; }, error => { finish(); throw error; });
+          fleetShareInFlight = tracked;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const timedOut = new Promise<{ changed: false; rolledBack: false; reason: string }>(resolve => {
+            timer = setTimeout(() => resolve({ changed: false, rolledBack: false, reason: 'share control timed out' }), 5000); // Bound share control to five seconds so a late controller cannot hold the steward tick.
+          });
+          const shares = await Promise.race([tracked, timedOut]);
+          if (timer) clearTimeout(timer);
+          if (shares.reason === 'share control timed out') abort.abort();
+          facts.push(`fleet_share: ${shares.reason} · 함대 몫`);
+        }
+      } catch (e) { facts.push(`fleet_share: control failed safely — ${String(e).slice(0, 100)} · 함대 몫`); }
       // Asked side by side. A late one is answered by its last value (an assignment reads its hand again before it acts).
       const stuckAsked = deps.readStuck
         ? (ctx.ask ? ctx.ask('stuck-hands', () => deps.readStuck!(ctx.now)).then(a => a.value) : tickRead(Infinity, () => deps.readStuck!(ctx.now)).catch(() => null))
@@ -403,7 +433,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       const hints = deps.readHints(ctx.now) ?? {};
       const activePool = deps.readActivePool ? (() => { try { return deps.readActivePool!(); } catch { return null; } })() : null;
       lastHands = hands ?? []; lastCells = board?.cells ?? []; lastHints = hints; lastVersion = board?.version ?? '';
-      lastEligible = []; lastExcluded = new Map(); lastStale = []; lastNoStart = []; lastOverdueAssigns = []; unclaimedOverdue = new Set();
+      lastEligible = []; lastExcluded = new Map(); lastStale = []; lastNoStart = []; lastOverdueAssigns = [];
       lastHold = deps.readRecovery ? (() => { try { return deps.readRecovery!(ctx.now); } catch { return null; } })() : null;
       if (askingSeats.size) facts.push(`일 달라는 손 ${askingSeats.size}(${[...askingSeats].sort().join('·')}) — 최근 eln work next 빈손 · 화면 판독보다 우선(멈춤 아님)`);
       lastStuck = null; lastRelease = []; lastStalled = []; reapCandidates = []; lastRecover = []; lastStopped = [];
@@ -441,10 +471,13 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       try {
         const rawOverdue = deps.readOverdueAssigns?.(ctx.now) ?? [];
         const boardMap = new Map(board.cells.map(c => [c.id, c]));
-        lastOverdueAssigns = rawOverdue.filter(r => {
+        const held = (r: OverdueAssign): boolean | null => {
           const c = boardMap.get(r.cell);
-          return c && c.status === 'yellow' && (c.owner ?? '').split('/')[0]!.toUpperCase() === r.seat.toUpperCase();
-        });
+          return r.answered ? false : c ? c.status === 'yellow' && (c.owner ?? '').split('/')[0]!.toUpperCase() === r.seat.toUpperCase() : null;
+        };
+        lastOverdueAssigns = rawOverdue.filter(r => held(r) === true);
+        const left = new Set(rawOverdue.filter(r => held(r) !== false).map(r => r.alertId));
+        for (const id of new Set(rawOverdue.map(r => r.alertId))) if (id !== undefined && !left.has(id)) deps.ackOverdueAssign?.(id);
       } catch { lastOverdueAssigns = []; }
       if (lastOverdueAssigns.length) facts.push(`배정 미회신 ${lastOverdueAssigns.length}건(${lastOverdueAssigns.map(x => `${x.cell}@${x.seat}`).join('·')}) → 풀고 재배정`);
       const idleFree = idle.filter(h => !hintedSeats.has(h.seat.toUpperCase()));
@@ -862,31 +895,20 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           const p = parseTarget(t);
           if (!p) return { ok: false, line: `${t}: 대상은 <칸>@<손>` };
           const stale = absent.find(r => r.cell === p.cell && r.seat === p.seat);
+          const overdue = lastOverdueAssigns.find(r => r.cell === p.cell && r.seat === p.seat);
+          if (overdue?.msgId !== undefined && deps.assignAnswered?.(overdue.msgId)) return { ok: false, line: `${p.cell}: ${p.seat} 가 그 사이 회신했다 — 그대로 둔다` };
           if (stale) return runThreaded('claim', t, () => stale.release()
             ? { ok: true, line: `${t} released (owner-dead-lease)`, ref: `cell:${p.cell}`, undo: `claim-for ${t}` }
             : { ok: false, line: `${t} changed before release` });
-          const overdue = lastOverdueAssigns.find(r => r.cell === p.cell && r.seat === p.seat);
           if (overdue) {
             return runThreaded('claim', t, async (): Promise<ActionResult> => {
               if (overdue.msgId !== undefined) {
                 const current = deps.readCells()?.cells.find(c => c.id === p.cell);
-                const stillOverdue = deps.readOverdueAssigns?.(ctx.now).some(r => r.msgId === overdue.msgId && r.cell === p.cell && r.seat.toUpperCase() === p.seat);
+                const stillOverdue = deps.readOverdueAssigns?.(ctx.now).some(r => !r.answered && r.msgId === overdue.msgId && r.cell === p.cell && r.seat.toUpperCase() === p.seat);
                 if (!current || current.status !== 'yellow' || (current.owner ?? '').split('/')[0]!.toUpperCase() !== p.seat || !stillOverdue)
                   return { ok: false, line: `${p.cell}: 배정 또는 회신이 바뀜 — 회수하지 않음` };
               }
               if (!deps.unclaim?.(p.cell, p.seat)) return { ok: false, line: `${p.cell}: 이제 ${p.seat} 의 칸이 아니다(이미 바뀜)` };
-              const touchedAlerts = new Set<number>();
-              for (const r of lastOverdueAssigns) {
-                if (r.cell === p.cell && r.seat === p.seat) {
-                  unclaimedOverdue.add(r);
-                  if (r.alertId !== undefined) touchedAlerts.add(r.alertId);
-                }
-              }
-              for (const alertId of touchedAlerts) {
-                if (!lastOverdueAssigns.some(r => r.alertId === alertId && !unclaimedOverdue.has(r))) {
-                  try { deps.ackOverdueAssign?.(alertId); } catch { /* fail-open */ }
-                }
-              }
               const hinted = new Set(Object.values(lastHints).map(h => h.seat.toUpperCase()));
               const cell = lastCells.find(c => c.id === p.cell);
               const next = lastEligible.filter(h => h.seat.toUpperCase() !== p.seat && !hinted.has(h.seat.toUpperCase()) && !tickTouched.has(h.seat.toUpperCase())
@@ -1230,11 +1252,12 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
       writeFileSync(`${file}.tmp`, `${JSON.stringify(row)}\n`);
       renameSync(`${file}.tmp`, file);
     },
+    writeFleetLine(now, add = []) { return (require('../../kit/dispatch/fleet-line.js') as typeof import('../../kit/dispatch/fleet-line.js')).writeDspFleetLine(stateRoot, now, add); },
+    controlFleetShares(now, signal) { return (require('../../kit/dispatch/fleet-share-controller.js') as typeof import('../../kit/dispatch/fleet-share-controller.js')).controlFleetShares((require('../../instance/cli-bin.js') as typeof import('../../instance/cli-bin.js')).runtimeRoot(), stateRoot, now, signal); },
     stepForSeats(step, now) {
       const { agentHome } = require('../memory.js') as typeof import('../memory.js');
-      if (step.way === 'first') {
-        const { queueGoalWrite } = require('../../kit/fleet-conductor/goal-queue.js') as typeof import('../../kit/fleet-conductor/goal-queue.js');
-        for (const id of step.ids) queueGoalWrite(agentHome(stateRoot, 'fleet-conductor'), { op: 'first', at: now.toISOString(), id });
+      if (step.way === 'first') {   // one way to the front: the line (the conductor still reads `op: 'first'` files queued by an older build)
+        (require('../../kit/dispatch/fleet-line.js') as typeof import('../../kit/dispatch/fleet-line.js')).writeDspFleetLine(stateRoot, now, step.ids.map(id => ({ id, rule: 'longest-wait', why: `${step.code}: waited longest behind a hold on the server's side` })));
         return;
       }
       const { recordFailure } = require('../../kit/failure-inbox/index.js') as typeof import('../../kit/failure-inbox/index.js');
@@ -1356,42 +1379,11 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
       if ((item.owner ?? '').split('/')[0]!.toUpperCase() === seat) return cl.swapOwnerIf(version, cell, { expectedOwner: item.owner!, to: null, actor: AGENT_ID.toUpperCase(), reason }).outcome === 'swapped';
       return false;
     },
-    readOverdueAssigns() {
-      try {
-        const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
-        const { defaultMsgStorePath } = require('../../msg/msg-path.js') as typeof import('../../msg/msg-path.js');
-        const store = new MsgStore(io.msgStorePath ?? defaultMsgStorePath(), { readOnly: true });
-        try {
-          const alerts = store.list(AGENT_ID.toUpperCase(), 0, 50, { includeAcked: false })
-            .filter(m => m.from.toUpperCase() === 'COS' && (m.refs ?? []).includes('cos:unanswered:assign'));
-          const out: Array<{ cell: string; seat: string; msgId?: number; alertId?: number }> = [];
-          for (const a of alerts) {
-            for (const ref of a.refs ?? []) {
-              if (!ref.startsWith('msg:')) continue;
-              const msgId = Number(ref.slice(4));
-              if (!Number.isFinite(msgId)) continue;
-              const orig = store.db.query(`SELECT m.recipient, m.refs_json FROM msg_messages m WHERE m.id = ?
-                AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender = m.recipient
-                  AND (r.recipient = m.sender OR instr(COALESCE(r.refs_json, ''), '"forwarded-from:' || m.sender || '"') > 0))`).get(msgId) as { recipient: string; refs_json: string | null } | null;
-              if (!orig) continue;
-              let refs: string[] = [];
-              try { const parsed = JSON.parse(orig.refs_json ?? '[]'); if (Array.isArray(parsed)) refs = parsed.filter((x): x is string => typeof x === 'string'); } catch { refs = []; }
-              const cell = refs.find(r => r.startsWith('cell:'))?.slice(5);
-              if (cell) out.push({ cell, seat: orig.recipient.toUpperCase(), msgId, alertId: a.id });
-            }
-          }
-          return out;
-        } finally { store.close(); }
-      } catch { return []; }
-    },
-    ackOverdueAssign(alertId) {
-      try {
-        const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
-        const { defaultMsgStorePath } = require('../../msg/msg-path.js');
-        const store = new MsgStore(io.msgStorePath ?? defaultMsgStorePath());
-        try { store.ackMessage(AGENT_ID.toUpperCase(), alertId); } finally { store.close(); }
-      } catch { /* fail-open */ }
-    },
+    ...overdueAssignDoors(() => {
+      const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+      const { defaultMsgStorePath } = require('../../msg/msg-path.js') as typeof import('../../msg/msg-path.js');
+      return new MsgStore(io.msgStorePath ?? defaultMsgStorePath());
+    }),
     post: (key, to, body) => post(key, to, body, 'coord'),
     mailSeen(mailId, seat) {
       try {

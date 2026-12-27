@@ -1,0 +1,9 @@
+# How often a screen asks who is looking (member, company) and how long an answer is kept.
+# A successful answer is used for 15 minutes; a changed sign-in is asked again at once.
+fresh_ms: 900000
+# After a failure the member server is asked again after one minute.
+retry_ms: 60000
+# Without the network a verified membership is kept for 30 days.
+offline_member_ms: 2592000000
+# One question to the member server ends after this time.
+request_ms: 3000

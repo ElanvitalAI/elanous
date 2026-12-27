@@ -24,6 +24,18 @@ const row = (host: string, health: string | null = 'ready', reason: string | nul
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
+test('recovery follow-up leads even with a single slot; failed or expired probes do not jump the queue', () => {
+  const hosts = [row('dark', 'down'), row('returning', 'down')];
+  const policy = { ...P, selfProbeMaxPerTick: 1 };
+  const ok = [ob('returning', 'ssh', true, 1, undefined, 'guardian:self-probe'), ob('returning', 'tailnet', true, 1, undefined, 'guardian:self-probe')];
+  expect(selfProbeTargets(hosts, ok, policy, NOW)).toEqual(['returning']);
+  const failed = [...ok, ob('returning', 'ssh', false, 0.5, 255, 'guardian:self-probe')];
+  expect(selfProbeTargets(hosts, failed, policy, NOW)).toEqual(['dark']);
+  const expired = [ob('returning', 'ssh', true, P.windowMin + 1, undefined, 'guardian:self-probe'), ob('returning', 'tailnet', true, P.windowMin + 1, undefined, 'guardian:self-probe')];
+  expect(selfProbeTargets(hosts, expired, policy, NOW)).toEqual(['dark']);
+  expect(selfProbeTargets([], [], policy, NOW)).toEqual([]);
+});
+
 describe('HOST-HEALTH-ONE-WRITER-GUARDIAN', () => {
   test('① 3× push-failed rc=128 → down in one tick · then ssh ⊕ tailnet ok ×2 → ready (both transitions carry evidence)', () => {
     const evs = [ob('vmx', 'push', false, 9, 128), ob('vmx', 'push', false, 6, 128), ob('vmx', 'push', false, 3, 128)];

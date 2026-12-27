@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { runSupplyWatermark } from './live.js';
 import { supplyHome } from './kpi.js';
 import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
-import { liveDeps } from '../fleet-conductor/graph-nodes.js';
+import { liveDeps, readLedger } from '../fleet-conductor/graph-nodes.js';
 import { parseGoalsText } from '../../cli/fleet-cli.js';
 import { parseGoalContract } from '../../self-implement/goal-contract-fields.js';
 import { runSimWorldPackInProcess } from '../../ux-sim/sim-world/kernel.js';
@@ -58,7 +58,7 @@ describe('DSP/SUPPLY-LOW-WATERMARK', () => {
   });
 });
 
-test('DSP/SUPPLY-LOW-WATERMARK persists launch intent and dedupes an ambiguous SSH result', async () => {
+test('DSP/SUPPLY-LOW-WATERMARK hands cells to conductor ledger, dedupes live cells, and respects holds and lock', async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsp-supply-'));
   try {
     const now = new Date('2026-12-08T00:00:00Z');
@@ -73,74 +73,50 @@ test('DSP/SUPPLY-LOW-WATERMARK persists launch intent and dedupes an ambiguous S
     mkdirSync(q, { recursive: true });
     writeFileSync(join(q, 'hq-lane.queue'), '1|p0\n');
     const actual = liveDeps({ input: { vars: { stateRoot: root } } });
-    const attempts: string[] = [];
     const mailKeys: string[] = [];
+    let directLaunches = 0;
     addHold(root, { owner: 'OP', by: 'OP', cells: ['HELD'], reason: 'synthetic hold', unlock: 'release' }, { now, fact: null });
     const cells = [cell('A-PATH-UNDER-HOLD', 'P0', 'src/held/x.ts'), cell('HELD', 'P1', 'src/held'),
       cell('HIGH', 'P0', 'src/a.ts'), cell('OVERLAP', 'P1', 'src/a.ts')];
-    let pickedHost = 'idle-host.example';
-    let batchObservation: string | null = null;
-    let definiteRefusal = false;
     let version = '0.4.9';
-    let prState = 'OPEN';
     const world = {
       now: () => now,
       census: async () => ({ sourceErrors: [], kpi: { working: 0, byHost: {} } }),
       version: () => version,
       checklist: () => ({ items: cells }),
-      pick: () => ({ host: pickedHost }),
+      pick: () => ({ host: 'idle-host' }),
       brain: () => ({ ok: true as const }),
       conductor: () => ({ ...actual, ports: { ...actual.ports,
         hosts: () => ['idle-host'], preemptible: () => false,
         accountPin: () => ({ account: 'codex-test', why: 'synthetic brain' }),
-        readBatch: () => batchObservation,
-        prView: () => ({ state: prState, isDraft: false, head: 'synthetic' }),
+        readBatch: () => null,
+        prView: () => ({ state: 'OPEN', isDraft: false, head: 'synthetic' }),
         mail: (key: string) => { mailKeys.push(key); return true; },
-        launch: (_host: string, key: string) => {
-          expect(readFileSync(join(supplyHome(root), 'reservations.jsonl'), 'utf8')).toContain(key);
-          expect(readFileSync(join(supplyHome(root), key + '.json'), 'utf8')).toContain('HIGH');
-          attempts.push(key);
-          return definiteRefusal ? { ok: false, notStarted: true, detail: 'staging rejected' }
-            : { ok: false, detail: 'SSH timed out after submission' };
-        },
+        launch: () => { directLaunches++; return { ok: true, detail: 'should not be called directly' }; },
       } }),
     } as unknown as Parameters<typeof runSupplyWatermark>[1];
+
+    // Held conductor.lock defers without writing.
+    mkdirSync(actual.dir, { recursive: true });
+    writeFileSync(join(actual.dir, 'conductor.lock'), JSON.stringify({ run: 'other-run', at: now.toISOString() }));
     expect(await runSupplyWatermark(root, world)).toContain('deferred');
-    pickedHost = 'idle-host';
-    cells.push(cell('SEPARATE', 'P1', 'src/other.ts'));
-    expect(await runSupplyWatermark(root, world)).toContain('no observed empty hand host');
-    cells.pop();
-    cells.find(c => c.id === 'HIGH')!.status = 'green';
-    batchObservation = JSON.stringify({ envelopes: [{ id: 'HIGH', state: 'placed' }] });
-    version = '0.5.0';
+    expect(readLedger(actual).goals.HIGH).toBeUndefined();
+    rmSync(join(actual.dir, 'conductor.lock'), { force: true });
+
+    // First tick registers HIGH as written in the conductor ledger without calling launch directly.
+    expect(await runSupplyWatermark(root, world)).toContain('fired');
+    expect(directLaunches).toBe(0);
+    expect(readLedger(actual).goals.HIGH?.status).toBe('written');
+    expect(readLedger(actual).goals.OVERLAP).toBeUndefined();
+
+    // Second tick dedupes HIGH (and path-overlapping OVERLAP) against the conductor ledger.
     expect(await runSupplyWatermark(root, world)).toContain('exhausted');
     now.setUTCHours(1);
     expect(await runSupplyWatermark(root, world)).toContain('exhausted');
-    expect(attempts).toHaveLength(1);
     const fires = readFileSync(join(supplyHome(root), 'ledger.jsonl'), 'utf8').split('\n').filter(Boolean)
       .map(line => JSON.parse(line)).filter(row => row.event === 'supply.fire');
     expect(fires).toHaveLength(1);
-    expect(fires[0].batchKey).toBe(attempts[0]);
     expect(mailKeys).toHaveLength(1);
-    const ledgerPath = join(supplyHome(root), 'ledger.jsonl');
-    writeFileSync(ledgerPath, JSON.stringify({ ...fires[0], batchKey: undefined, reason: `queue 1 < 30 · ${attempts[0]}` }) + '\n');
-    expect(await runSupplyWatermark(root, world)).toContain('exhausted');
-    const legacyFires = readFileSync(ledgerPath, 'utf8').split('\n').filter(Boolean)
-      .map(line => JSON.parse(line)).filter(row => row.event === 'supply.fire');
-    expect(legacyFires).toHaveLength(1);
-    cells.splice(0, cells.length, cell('HIGH', 'P0', 'src/a.ts'));
-    const reservationPath = join(supplyHome(root), 'reservations.jsonl');
-    version = '0.4.9';
-    now.setUTCHours(0, 1);
-    batchObservation = JSON.stringify({ envelopes: [{ id: 'HIGH', state: 'done', summary: 'CHILD_RESULT HIGH pr=1234' }] });
-    expect(await runSupplyWatermark(root, world)).toContain('exhausted');
-    version = '0.5.0';
-    expect(await runSupplyWatermark(root, world)).toContain('exhausted');
-    prState = 'CLOSED';
-    definiteRefusal = true;
-    expect(await runSupplyWatermark(root, world)).toContain('released');
-    const reservations = readFileSync(reservationPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(reservations.at(-1)?.released).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -228,5 +204,31 @@ describe('SUPPLY-AUTO-PULL-NEXT-VERSIONS', () => {
         rmSync(runDir, { recursive: true, force: true });
       }
     });
+  }
+});
+
+test('SUPPLY-WATERMARK-BYPASSES-CONDUCTOR hands cells to conductor ledger as written, preserves placed pins, and passes verifyGoal', async () => {
+  const REPO = resolve(import.meta.dir, '../../..');
+  const PACK_ROOT = join(REPO, 'src/ux-sim/worlds');
+  const EXPECT_FILE = join(PACK_ROOT, 'expect/supervisors/SUPPLY-WATERMARK-BYPASSES-CONDUCTOR.json');
+  const runDir = mkdtempSync(join(tmpdir(), 'sim-supply-conductor-'));
+  try {
+    const out = await runSimWorldPackInProcess({
+      world: 'supervisors',
+      packRoot: PACK_ROOT,
+      only: 'SUPPLY-WATERMARK-BYPASSES-CONDUCTOR',
+      seed: 1,
+      engine: 'both',
+      expectFile: EXPECT_FILE,
+      expectBaseFile: null,
+      runDir,
+    });
+    for (const row of out.rows) if (row.actual !== 'pass') throw new Error(JSON.stringify(row));
+    expect(out.rows.map(r => `${r.engine}:${r.actual}:${r.verdict}`)).toEqual([
+      'legacy:pass:pass',
+      'graph:pass:pass',
+    ]);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
   }
 });

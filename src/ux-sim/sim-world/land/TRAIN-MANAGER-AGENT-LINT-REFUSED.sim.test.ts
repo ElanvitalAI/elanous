@@ -41,6 +41,7 @@ test('land/TRAIN-MANAGER-AGENT-LINT-REFUSED passes (shipped parity, pregate drif
       },
       random: () => 0.5,
       device: () => { throw new Error('no devices'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     };
     expect(await scenario.run(ctx)).toEqual({ ok: true });
     expect(events.map(e => e.name)).toEqual([

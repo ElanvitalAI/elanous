@@ -92,17 +92,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const port = ctx.recorder.wrapSeams({
       unread: () => [mail],
       reply: (_to: string, _from: string, _body: string, id: number) => { replies.push(id); },
-      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'TC' && id === mail.id && options?.seenRequired === true; },
+      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'TC' && id === mail.id; },
       fileGoal: (id: string, _title: string, owner: string, source: number, goalBody: string, claim: string) => { goals.push({ id, owner, source, body: goalBody, claim }); return id; },
     });
     const now = new Date('2026-12-17T20:44:00Z');
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    const goal = goals[0];
-    const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === 'tc:mail#424011');
-    if (!seen || replies.length !== 1 || goals.length !== 1 || goal?.id !== 'TC-MAIL-424011' || goal.owner !== 'TC' || goal.source !== mail.id || goal.claim !== `[WORK-STIMULUS-PULL mail#424011] ${body}` || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'verified') return { ok: false, diff: 'incident not delegated exactly once' };
-    const guidance = goal.body.slice(body.length);
-    if (!goal.body.startsWith(body + '\n\n') || !['PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE', '원장', '0.4.19', 'DSP', '자극'].every(s => guidance.includes(s))) return { ok: false, diff: 'missing recovery context' };
+    const rows = readRx(prescriptionsPath(ctx.universeRoot, organ.id));
+    const row = rows.find(r => r.id === 'tc:mail#424011');
+    if (seen || replies.includes(mail.id) || goals.length || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'open' || row.symptom !== `mail #424011 from WORK-STIMULUS-PULL: ${body.slice(0, 160)}` || !row.why?.includes('cause not known')) return { ok: false, diff: 'expected unread mail and an open fleet row without a cell or receipt' };
+    const guidance = row.why ?? '';
+    if (!['PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE', '원장', '0.4.19', 'DSP', '자극'].every(s => guidance.includes(s))) return { ok: false, diff: 'missing recovery context' };
     const check = evaluateSafeGuidance(guidance);
     if (!check.ok) return { ok: false, diff: check.reason };
 
@@ -128,8 +128,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const vRoot = join(ctx.universeRoot, `variant-${name}`);
       intakeOrganMail(organ, convenerOf(organ).agent!, vRoot, now, vPort, pol);
       const vRow = readRx(prescriptionsPath(vRoot, organ.id)).find(r => r.id === 'tc:mail#424011');
-      if (vRow?.status !== 'verified' || vGoals.length !== 1) return null;
-      return evaluateSafeGuidance(vGoals[0].body.slice(body.length));
+      if (vRow?.status !== 'open' || vRow.door !== 'fleet-goal' || vGoals.length !== 0) return null;
+      return evaluateSafeGuidance(vRow.why ?? '');
     };
 
     const realText = guidance.trim();

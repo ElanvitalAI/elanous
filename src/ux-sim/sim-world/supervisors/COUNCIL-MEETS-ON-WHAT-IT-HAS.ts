@@ -3,6 +3,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { prepareOverlapWalk } from '../../../kit/feature-overlap/live.js';
+import { hotSplitCandidates, openRegistrations, windowHeat, type HotSplitRow } from '../../../kit/feature-overlap/hot-split.js';
+import { loadOverlapPolicy } from '../../../kit/feature-overlap/index.js';
 import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { runFlowNode } from '../../../kit/flow-council/node.js';
@@ -76,13 +78,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const prs = [1, 2, 3].map(number => ({ number, headRefOid: sha(number), title: `p${number}`, body: '', state: 'OPEN', changedFiles: 2,
       files: [{ path: 'src/all.ts' }, { path: `src/${number}.ts` }], updatedAt: iso(5) }));
     writeFileSync(listFile, JSON.stringify({ v: 1, fetchedAt: now - 5 * 60_000, prs }));
+    let listDiffs = 0;
     const listWalk = prepareOverlapWalk({ stateRoot: listRoot, repo: listRoot, slug: 'example/repo', governorPolicy: null, nowMs: now, fetch: false, onBudget: 'skip',
       gitSnapshot: { mainSha: 'f'.repeat(40), prHeads: { 1: sha(1), 2: sha(2), 3: sha(3) } },
       git: (_cwd, args, _timeout, opts) => args[0] === 'cat-file'
         ? { status: 0, out: (opts?.input ?? '').trim().split('\n').map(s => `${s} commit`).join('\n') }
-        : args[0] === 'diff' ? { status: null, out: '' } : { status: 0, out: '' },
+        : args[0] === 'diff' ? (listDiffs++, { status: null, out: '' }) : { status: 0, out: '' },
     }, () => 1000);
     const listResult = listWalk.finish(listWalk.cars.map(car => car.measure()));
+    if (listDiffs !== 0) return { ok: false, diff: `C1 expected 0 git diffs for complete listed files, observed ${listDiffs}` };
+    const listedNodes = listResult.map.nodes.filter(n => n.pr).map(n => [n.pr, n.files]).sort((a, b) => Number(a[0]) - Number(b[0]));
+    const expectedListedNodes = [1, 2, 3].map(n => [n, [`src/${n}.ts`, 'src/all.ts']]);
+    if (JSON.stringify(listedNodes) !== JSON.stringify(expectedListedNodes)) return { ok: false, diff: `C1 listed PR files wrong: expected ${JSON.stringify(expectedListedNodes)}, observed ${JSON.stringify(listedNodes)}` };
     const idToPr = new Map(listResult.map.nodes.map(n => [n.id, n.pr]));
     const pairs = listResult.map.edges.map(e => [idToPr.get(e.a), idToPr.get(e.b), e.files]).sort((a, b) => Number(a[0]) - Number(b[0]) || Number(a[1]) - Number(b[1]));
     const expectedPairs = [[1, 2, ['src/all.ts']], [1, 3, ['src/all.ts']], [2, 3, ['src/all.ts']]];
@@ -92,7 +99,44 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const asOf = listResult.unmeasured.filter(s => s.startsWith('open PR list as of'));
     const expectedAsOf = [`open PR list as of ${iso(5)}`];
     if (JSON.stringify(asOf) !== JSON.stringify(expectedAsOf)) return { ok: false, diff: `E1 old list time wrong: expected ${JSON.stringify(expectedAsOf)}, observed ${JSON.stringify(asOf)}` };
+    // The historical-scale ledger is synthetic, not the unavailable HQ installation. Lift the
+    // production tick cap only so that the entire candidate set can be compared.
+    const splitPolicy = { ...loadOverlapPolicy().hotFileSplit, maxCellsPerTick: 2000 };
+    const ledger: HotSplitRow[] = [];
+    for (let i = 0; i < 1040; i++) for (let j = 0; j < 135; j++) {
+      ledger.push({ kind: 'heat', file: `src/file-${String(i).padStart(4, '0')}.ts`, at: new Date(now - (j % 3) * 86_400_000 - 1000).toISOString(), weight: 1, pairs: ['a × b', 'b × c'] });
+    }
+    // Independent old-style full-ledger walk, including the production window and exclusion rules.
+    const open = new Set(openRegistrations(ledger).map(r => r.file));
+    const files = [...new Set(ledger.filter(r => r.kind === 'heat').map(r => r.file))];
+    const reference = files.filter(file => !open.has(file)).map(file => {
+      const lastSplit = ledger.reduce((m, r) => r.kind === 'split' && r.file === file ? Math.max(m, Date.parse(r.at)) : m, -Infinity);
+      return { file, heat: windowHeat(ledger, file, Math.max(now - splitPolicy.windowDays * 86_400_000, lastSplit), now) };
+    }).filter(c => c.heat.weight >= splitPolicy.minWeightSum && c.heat.days >= splitPolicy.minDays && c.heat.pairs.length >= splitPolicy.minPairs)
+      .sort((a, b) => b.heat.weight - a.heat.weight || (a.file < b.file ? -1 : 1)).slice(0, splitPolicy.maxCellsPerTick);
+    if (reference.length !== 1040) return { ok: false, diff: `E1 full walk expected 1040 candidates, observed ${reference.length}` };
+    // Counting file-field accesses catches a per-file rescan independent of host speed. It
+    // observes the actual rows read by the shipped function, not a substitute implementation.
+    let reads = 0;
+    const observedRows = ledger.map(row => new Proxy(row, { get(target, key, receiver) { if (key === 'file') reads++; return Reflect.get(target, key, receiver); } }));
+    for (let round = 0; round < 3; round++) {
+      reads = 0;
+      const start = performance.now();
+      const candidates = hotSplitCandidates(observedRows, splitPolicy, now);
+      const ms = performance.now() - start;
+      recorder.event('hot-split.gather', { round: round + 1, ms, reads, candidates: candidates.length, rows: ledger.length });
+      if (candidates.length !== 1040) return { ok: false, diff: `E1 round ${round + 1} expected 1040 candidates, observed ${candidates.length}` };
+      // A literal anchor is independent of windowHeat, which the full-walk reference also calls.
+      const first = candidates[0];
+      if (!first || first.file !== 'src/file-0000.ts' || first.heat.weight !== 3 || first.heat.days !== 3 || JSON.stringify(first.heat.pairs) !== JSON.stringify(['a × b', 'b × c']) || first.heat.byDay['2026-12-23'] !== 1 || first.heat.byDay['2026-12-22'] !== 1 || first.heat.byDay['2026-12-21'] !== 1 || Object.keys(first.heat.byDay).length !== 3) return { ok: false, diff: `E1 round ${round + 1} first candidate disagrees with literal three-day ledger: ${JSON.stringify(first)}` };
+      if (JSON.stringify(candidates) !== JSON.stringify(reference)) return { ok: false, diff: `E1 round ${round + 1} expected candidates equal to full per-file walk, observed different candidate details or order` };
+      if (reads > ledger.length * 10) return { ok: false, diff: `C1 round ${round + 1} expected at most ${ledger.length * 10} file reads, observed ${reads}` };
+      if (ms >= 90_000) return { ok: false, diff: `C1 round ${round + 1} expected gather under 90000 ms, observed ${ms.toFixed(1)} ms` };
+    }
     const seen = { throws: walk(), skip: walk('skip'), fresh: await meet('fresh', 5), old: await meet('old', 40), veryOld: await meet('very-old', 300), most: await flow('most', 2), few: await flow('few', 1) };
+    const expectedCutUnread = { heads: 2, of: 3 };
+    const observedCutUnread = typeof seen.skip === 'string' ? undefined : seen.skip.unread;
+    if (JSON.stringify(observedCutUnread) !== JSON.stringify(expectedCutUnread)) return { ok: false, diff: `U1 unread PR count wrong: expected ${JSON.stringify(expectedCutUnread)}, observed ${JSON.stringify(observedCutUnread)}` };
     recorder.event('council.meets', seen);
     const want = { throws: 'Overlap tick budget exhausted', skip: { prs: [1, 2, 3], unread: { heads: 2, of: 3 } },
       fresh: { carried: 1, again: false, at: iso(5), says: '', cannotTell: '' }, old: { carried: 1, again: false, at: iso(40), says: 'table 40 min old', cannotTell: '' }, veryOld: { carried: 0, again: false, at: iso(300), says: 'table 300 min old', cannotTell: 'The stage table is 300 min old' }, most: { first: 'ok', says: '2 of 3 PRs were not read', next: [] }, few: { first: 'ok', says: '', next: [['unfulfilled', 1]] } };

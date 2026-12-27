@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { GitRun } from '../../git-fs/smart-run.js';
-import { SECURITY4, type ReviewFinding } from '../review-loop/proof.js';
+import { SECURITY4, isUnfinished, type ReviewFinding } from '../review-loop/proof.js';
 import type { FixLine, GoneCheck } from './finding-gone.js';
 
 export interface SceneRun { readonly rc: number; readonly output: string; readonly host: string; readonly runId: string }
@@ -63,7 +63,7 @@ export function findingRepaired(stateRoot: string, pr: number, head: string): (t
 
 /** The core findings that were still open at the landed head: the listed ones and every must-fix line that the list does not name. */
 export const openFindings = (review: Pick<ReviewedHead, 'must' | 'findings'>): readonly ReviewFinding[] => {
-  const listed = review.findings.filter((f) => f.class === 'core' && f.fixed !== true), named = new Set(listed.map((f) => findingWords(f.text)));
+  const listed = review.findings.filter((f) => (f.class === 'core' && f.fixed !== true) || isUnfinished(f)), named = new Set(listed.map((f) => findingWords(f.text)));
   return [...listed, ...review.must.filter((text) => !named.has(findingWords(text)) && named.add(findingWords(text))).map((text) => ({ text, class: 'core' as const }))];
 };
 

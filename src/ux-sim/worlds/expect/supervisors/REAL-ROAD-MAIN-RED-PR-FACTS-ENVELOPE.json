@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REAL-ROAD-MAIN-RED-PR-FACTS-ENVELOPE": {
+      "expect": "green",
+      "reason": "Real local collection keeps unchanged facts, remeasures a fixed head on moving main, and fails closed when main is unreadable.",
+      "greenSince": "REAL-ROAD-MAIN-RED-PR-FACTS-ENVELOPE"
+    }
+  }
+}

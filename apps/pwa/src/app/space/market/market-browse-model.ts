@@ -39,12 +39,16 @@ export const MARKET_SCOPE_LABELS: Readonly<Record<MarketScopeFilter, string>> = 
   public: '공개',
 };
 
+// These catalog entries describe built-in jobs, not user-facing packages.
+const INTERNAL_JOBS = new Set(['plugin-gap', 'market-chain-steward', 'weekly-rnd-rollup']);
+
 export function filterMarketItems(
   items: readonly MarketCatalogItem[],
   filter: MarketFilterInput,
 ): MarketCatalogItem[] {
   const q = filter.query.trim().toLowerCase();
   return items.filter((item) => {
+    if (INTERNAL_JOBS.has(item.slug)) return false;
     if (filter.scope !== 'all' && item.scope !== filter.scope) return false;
     if (filter.category !== 'all' && item.category !== filter.category) return false;
     if (!q) return true;

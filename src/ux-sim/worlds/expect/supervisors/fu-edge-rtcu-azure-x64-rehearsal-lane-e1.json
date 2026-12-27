@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-RTCU-AZURE-X64-REHEARSAL-LANE-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Rehearsal lane fails over from unreachable Parallels x64 host to Azure x64 without skipping rounds, and queues concurrent requests targeting the same VM with zero overlap."
+    }
+  }
+}

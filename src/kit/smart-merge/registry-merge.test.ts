@@ -218,3 +218,41 @@ describe('supervisors world split shards', () => {
     expect(r.text.startsWith(base)).toBe(true);
   });
 });
+
+describe('record and ledger key merges', () => {
+  test('main owns expectation metadata and deletions; new branch scene survives', () => {
+    const file = 'src/ux-sim/worlds/expect/supervisors/example.json';
+    const b = JSON.stringify({ entries: { a: { title: 'old', reason: 'old', greenSince: 'old' }, gone: { expect: 'green' } } });
+    const o = JSON.stringify({ entries: { a: { title: 'branch', reason: 'branch', greenSince: 'branch' }, gone: { expect: 'green' }, added: { expect: 'green' } } });
+    const t = JSON.stringify({ entries: { a: { title: 'main', reason: 'main', greenSince: 'main' } } });
+    const r = mergeRegistry(file, b, o, t);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(JSON.parse(r.text).entries).toEqual({ a: { title: 'main', reason: 'main', greenSince: 'main' }, added: { expect: 'green' } });
+  });
+  test('same ledger addition at different positions and unrelated changes merge, different money value names key', () => {
+    const path = 'graphs/policies/ops-values.yaml';
+    const b = 'version: 1\nkeys:\n  a: { max: 1 }\n  b: { max: 2 }\n';
+    const o = 'version: 1\nkeys:\n  money: { type: money, max: 3 }\n  a: { max: 1 }\n  b: { max: 2 }\n';
+    const t = 'version: 1\nkeys:\n  a: { max: 2 }\n  money: { type: money, max: 3 }\n  b: { max: 4 }\n';
+    expect(mergeRegistry(path, b, o, t)).toEqual({ ok: true, text: t });
+    const clash = mergeRegistry(path, b, o.replace('max: 3', 'max: 5'), t);
+    expect(clash.ok).toBe(false);
+    if (!clash.ok && clash.semantic) expect(clash.keys.join(' ')).toContain('money');
+    else throw Error('money conflict must be semantic');
+  });
+});
+
+test('expect records merge every field three ways and name delete/edit clashes', () => {
+  const path = 'src/ux-sim/worlds/expect/example.json';
+  const wrap = (entries: unknown) => JSON.stringify({ schema: 1, entries }, null, 2);
+  const base = { a: { expect: 'red', reason: 'old', title: 'old', greenSince: 'old' }, gone: { expect: 'green' } };
+  const branch = { a: { ...base.a, reason: 'branch', title: 'branch' } };
+  const main = { a: { ...base.a, expect: 'green', title: 'main' }, gone: base.gone };
+  const result = mergeRegistry(path, wrap(base), wrap(branch), wrap(main));
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(JSON.parse(result.text).entries).toEqual({ a: { expect: 'green', reason: 'branch', title: 'main', greenSince: 'old' } });
+  const conflict = mergeRegistry(path, wrap(base), wrap(branch), wrap({ ...main, gone: { expect: 'red' } }));
+  expect(!conflict.ok && conflict.semantic && conflict.keys.includes('.entries.gone')).toBe(true);
+  const clashing = mergeRegistry(path, wrap(base), wrap({ ...base, a: { ...base.a, expect: 'yellow' } }), wrap(main));
+  expect(!clashing.ok && clashing.semantic && clashing.keys.includes('.entries.a.expect')).toBe(true);
+});

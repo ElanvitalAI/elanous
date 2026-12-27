@@ -23,6 +23,10 @@ detached_pull_long_poll_seconds: 25 # Upper bound of one worker long-poll reques
 detached_pull_presence_seconds: 90 # A worker that long-polled inside this window receives pregate envelopes via pull.
 baseline_timeout_sec: 300 # A244 main Bun run, leaving time to publish an infra receipt
 failure_tail_chars: 28000 # combined stdout/stderr tail retained for the failing stage
+max_affected_tests: 12 # shared automatic focused-test ceiling for the manual and light lanes
+# TESTS-BESIDE-END-IN-TIME (12-26: one scene in sim-world/supervisors stood for 1,911 test files, and 30 to 67 checks an hour ran out of their 15 min):
+# seconds for the tests that import a changed file. What is left out is named on the receipt and in wide-check-due.jsonl for the check after landing.
+beside_budget_sec: 300
 # JUDGE-RECEIPT-SKIPS-RATCHET (12-23): a landed PR's receipt only proves its cell's tests. 171 of them waited up to 76 minutes while each
 # spent 76-108 s on the ratchet list that main's regular check (land-rail/main-status.json) runs on every new main. The receipt says
 # «notMeasured: [ratchet, changed-tsc]», never a pass. The types joined once main's own check of them (land-rail/main-types.jsonl) had run

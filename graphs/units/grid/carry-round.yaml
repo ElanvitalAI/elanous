@@ -4,28 +4,33 @@
 #        --quiet--> done (it does not answer, and HQ starts no captain for this chunk)
 # Exits: done = ask again in a minute · over = the chunk is given up, with the reason in its book.
 # Code: src/kit/grid/carry.ts carryOnce. Sim: eln sim run fleet/HANDOVER-GRID-CAPTAIN.
-graph_id: carry-round
-version: 1
-entry_node: look
-terminal_nodes: [done, over]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: carry-round
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+entry: look
+terminal: [ done, over ]
 unit:
-  inputs: [ask, context, prior]
-  outputs: [result, evidence]
-  exits: [done, over]
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence ]
+  exits: [ done, over ]
 nodes:
-  - { node_id: look, kind: agent, recipe: 'handler:grid-look', max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
-  - node_id: handover
-    kind: subgraph
-    recipe: none
+  - { id: look, type: agent, recipe: 'handler:grid-look', max_visits: 1, contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - id: handover
+    type: subgraph
     call: handover@1
     max_visits: 1
     budget: { inner_steps: 12 }
-    contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [result, evidence] }
-    input: { work: '$look.result.work', saved: '$look.result.saved', leaving: '$look.result.leaving', turn: '$look.result.turn' }
-  - { node_id: carry, kind: agent, recipe: 'handler:grid-carry', max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
-  - { node_id: give-up, kind: agent, recipe: 'handler:grid-give-up', max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: over, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+    contract: { inputs: [ work, saved, leaving, turn ], tools: none, outputs: [ result, evidence ] }
+    with: { work: '$look.result.work', saved: '$look.result.saved', leaving: '$look.result.leaving', turn: '$look.result.turn' }
+  - { id: carry, type: agent, recipe: 'handler:grid-carry', max_visits: 1, contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: give-up, type: agent, recipe: 'handler:grid-give-up', max_visits: 1, contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: done, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: over, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
 edges:
   - { from: look, on: outcome, map: { well: carry, leaves: handover, quiet: done } }
   - { from: handover, on: outcome, map: { moved: done, waits: done, fresh: give-up, person: give-up } }

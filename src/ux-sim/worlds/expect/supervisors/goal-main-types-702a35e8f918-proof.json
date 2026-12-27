@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-702A35E8F918-PROOF": {
+      "expect": "green",
+      "reason": "The five scenario test contexts include a product reader and failed product reads are reported.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

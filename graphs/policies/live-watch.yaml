@@ -1,0 +1,8 @@
+# WATCH-COMES-BACK (reader: src/util/live-watch.ts) — a folder watch that returns after macOS stopped telling this program.
+version: 1
+# One touch of the program's own mark every 10 s. A silence is noticed after deaf_beats of them, 30 s.
+beat_ms: 10000
+# Own changes in a row without an answer that mean the watch is deaf. Counted and not timed: a program that slept or was busy misses no beat.
+deaf_beats: 3
+# The pause between two attempts doubles up to this many beats (10 minutes): a service that stays away costs six attempts an hour.
+max_pause_beats: 60

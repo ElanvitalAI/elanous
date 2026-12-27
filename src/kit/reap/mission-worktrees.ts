@@ -2,7 +2,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from '
 import { basename, join } from 'node:path';
 import type { HandWtAgeDeps } from './hand-wt-age.js';
 import { matchesBusyEntry } from './hygiene.js';
-import { startsOf, type AskOrigin } from './origin-saved.js';
+import { originSavedAt, startsOf, type AskOrigin } from './origin-saved.js';
+import { markFolderCommitOutcome, recordFolderCommitBeforeRemove, removedFoldersLedgerPath } from './removed-commit-ledger.js';
 import { saveMissionWork } from './mission-save.js';
 import { ignoredWork } from './worktree-reclaim.js';
 
@@ -83,8 +84,9 @@ export function missionProtection(tree: string, records: ReturnType<typeof missi
 }
 
 export function reapMissionWorktrees(o: {
-  fleet: string; records: ReturnType<typeof missionIndex>; cutoff: number; apply: boolean; cap: number;
-  busy: readonly string[]; deps: HandWtAgeDeps; ask: AskOrigin; removed: string[]; keep: (why: string) => void; mayGo: (path: string) => boolean;
+  fleet: string; stateRoot?: string; records: ReturnType<typeof missionIndex>; cutoff: number; apply: boolean; cap: number;
+  busy: readonly string[]; deps: HandWtAgeDeps; ask: AskOrigin; removed: string[]; removedCommits?: { folder: string; commit: string }[];
+  keep: (why: string) => void; onOriginUnasked?: (folder: string) => void; mayGo: (path: string) => boolean;
   saveToOrigin: boolean; saveMaxBytes: number; originTimeoutMs: number;
 }): void {
   const { fleet, deps, keep } = o;
@@ -97,6 +99,7 @@ export function reapMissionWorktrees(o: {
   } catch { keep('mission-status-unreadable'); return; }
   for (const batch of batches) {
     if (!batch.isDirectory() || batch.name.startsWith('.')) continue;
+    if (/^fc-[a-zA-Z0-9_-]+$/u.test(batch.name) && (existsSync(join(fleet, batch.name, 'launch.pid')) || existsSync(join(fleet, batch.name, 'tree')))) continue;
     const dir = join(fleet, batch.name);
     let cells;
     try { cells = readdirSync(dir, { withFileTypes: true }); }
@@ -113,6 +116,7 @@ export function reapMissionWorktrees(o: {
           born: st.birthtimeMs, mtime: st.mtimeMs, cutoff: o.cutoff, capped: o.removed.length >= o.cap,
         });
         if (why) {
+          if (why === 'origin-unasked') o.onOriginUnasked?.(tree);
           if (o.saveToOrigin && why === 'fleet-checkout-dirty' && o.apply && o.mayGo(tree)) {
             if (deps.busyPaths().some(b => matchesBusyEntry(tree, b))) { keep('busy'); continue; }
             keep(saveMissionWork(tree, deps, o.ask, o.saveMaxBytes, o.originTimeoutMs));
@@ -120,15 +124,36 @@ export function reapMissionWorktrees(o: {
           continue;
         }
         if (!o.mayGo(tree)) continue;
+        let commit = '';
         if (o.apply) {
           if (deps.busyPaths().some(b => matchesBusyEntry(tree, b))) { keep('busy'); continue; }
           const current = lstatSync(tree);
           if (current.ino !== st.ino || current.mtimeMs !== st.mtimeMs || realpathSync(tree) !== tree) {
             keep('recent'); continue;
           }
-          if (lstatSync(join(tree, '.git')).isFile()) {
-            if (deps.git(['worktree', 'remove', tree], tree).status || existsSync(tree)) { keep('remove-failed'); continue; }
-          } else if (!deps.removeDir(tree)) { keep('remove-failed'); continue; }
+          const head = deps.git(['rev-parse', '--verify', 'HEAD'], tree);
+          commit = head.status === 0 ? head.stdout.trim() : '';
+          const where = commit ? originSavedAt(o.ask, tree, commit) : null;
+          if (!commit || !where) { keep('origin-unasked'); o.onOriginUnasked?.(tree); continue; }
+          const ledgerPath = o.stateRoot ? removedFoldersLedgerPath(o.stateRoot) : null;
+          if (ledgerPath) {
+            const recorded = recordFolderCommitBeforeRemove(ledgerPath, {
+              folder: tree, commit, where, by: 'mission-worktree', at: deps.now().toISOString(),
+            });
+            if (!recorded.ok) { keep(recorded.why); continue; }
+          }
+          const headNow = deps.git(['rev-parse', '--verify', 'HEAD'], tree);
+          if (headNow.status !== 0 || headNow.stdout.trim() !== commit) {
+            if (ledgerPath) markFolderCommitOutcome(ledgerPath, { folder: tree, commit, ok: false, error: 'head-changed' });
+            keep('head-changed');
+            continue;
+          }
+          const removeFailed = lstatSync(join(tree, '.git')).isFile()
+            ? (deps.git(['worktree', 'remove', tree], tree).status !== 0 || existsSync(tree))
+            : !deps.removeDir(tree);
+          if (ledgerPath) markFolderCommitOutcome(ledgerPath, { folder: tree, commit, ok: !removeFailed, ...(removeFailed ? { error: 'remove-failed' } : {}) });
+          if (removeFailed) { keep('remove-failed'); continue; }
+          o.removedCommits?.push({ folder: tree, commit });
         }
         o.removed.push(tree);
       } catch { keep('mission-reap-failed'); }

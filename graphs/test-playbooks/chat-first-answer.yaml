@@ -1,0 +1,15 @@
+schema: recipe@1
+kind: test
+id: chat-first-answer
+title: { en: Ask a first question, ko: 첫 질문하기 }
+why: A new person asks something and gets an answer.
+area: chat
+machines: [mac, windows]
+needs: { app: same-commit, sign_in: none }
+inputs: { question: { default: "What can you do?" } }
+steps:
+  - { id: open, do: app.open, expect: { visible: { role: textbox, name: "Message Elanous · :help for commands" } }, within_s: 20 }
+  - { id: ask, do: type, target: { role: textbox, name: "Message Elanous · :help for commands" }, text: "${question}", expect: { visible: { role: textbox, name: "Message Elanous · :help for commands" } } }
+  - { id: send, do: press, keys: Enter, expect: { contains: "${question}" } }
+  - { id: answer, do: wait, expect: { visible: { mark: chat-answer }, not_empty: true }, within_s: 30, shot: true }
+always: [ { do: app.close } ]

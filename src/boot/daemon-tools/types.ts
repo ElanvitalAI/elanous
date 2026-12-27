@@ -60,6 +60,8 @@ export interface DaemonToolDispatchCtx {
    *  the args. Optional for backward compat with tests / surfaces that
    *  build the ctx by hand without a session in scope. */
   sessionId?: string;
+  /** The page this chat is about (works/chat-part.ts); absent where the owner's chat has no pages. */
+  chatPage?: () => import('../../works/chat-part.js').ChatPage | null;
   /** Caller-minted SelfImplement identity, propagated by managed dispatch. */
   runId?: string;
   /** Trusted server-side classification of the current turn, never supplied as a tool argument. */

@@ -37,7 +37,7 @@ export const AGY_ACP_HAND_SPEC: AcpBackendSpec = {
   // with «Please sign in …» when signed out (captured 12-03, agy 1.5.22).
   effortSuffixes: ['low', 'medium', 'high', 'xhigh'],
   // Re-checked at a prompt start at most every 15 min (and after any failed prompt).
-  authStatus: { args: ['usage'], signedOutPattern: 'sign in', recheckMs: 15 * 60_000 },
+  authStatus: { args: ['usage'], signedOutPattern: 'sign in', recheckMs: 15 * 60_000, probeMs: 45_000 },
 };
 
 /** Offered protocol versions, highest first: ACP v2 (the pinned SDK's draft

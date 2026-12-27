@@ -1,0 +1,14 @@
+schema: 1
+shortcut: CmdOrCtrl+Alt+U
+upload_timeout_ms: 15000
+words:
+  en:
+    command: Send Picture to Headquarters
+    copied: Picture sent to headquarters. Its path is in the clipboard.
+    failed: Could not reach headquarters. The picture is still in the clipboard.
+    empty: No picture in the clipboard. Copy a picture and try again.
+  ko:
+    command: 그림을 본부로 보내기
+    copied: 그림을 본부로 보냈습니다. 경로가 클립보드에 있습니다.
+    failed: 본부에 연결하지 못했습니다. 그림은 클립보드에 그대로 있습니다.
+    empty: 클립보드에 그림이 없습니다. 그림을 복사하고 다시 해 주세요.

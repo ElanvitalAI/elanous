@@ -48,7 +48,10 @@ describe('playWeave', () => {
     expect(out.play.llmCalls.live).toBe(0);
     expect(out.play.llmCalls.stubbed).toBe(1);
     const overlay = runOverlay({ runId: out.play.runId, graphVersion: null, steps: out.play.steps });
-    expect(overlay).toBeTruthy();
+    expect(overlay.finished).toBe(true);
+    expect(overlay.nodes.done?.state).toBe('done');
+    expect(overlay.nodes.notify?.state).toBe('done');
+    expect(Object.keys(overlay.nodes)).toEqual(['fetch', 'summarize', 'worth-posting', 'approve-post', 'notify', 'done']);
     expect(out.play.steps.filter(s => s.type === 'node-enter').map(s => (s as { node: string }).node)).toEqual(['fetch', 'summarize', 'worth-posting', 'approve-post', 'notify', 'done']);
     expect(readPlay(root, out.play.playId)?.status).toBe('done');
     expect(existsSync(join(root, 'weave-play', out.play.playId, 'receipt.json'))).toBe(true);
@@ -127,6 +130,22 @@ describe('playWeave', () => {
     const ledger = readFileSync(join(root, 'weave-play', paused.play.playId, 'play.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
     expect(ledger.filter(r => r.kind === 'intervention')).toHaveLength(1);
     expect(cont.detail.calls.filter(c => c.nodeId === 'fetch')).toEqual([]);
+  });
+
+  test('unchanged breakpoint input does not record an intervention', async () => {
+    const root = fresh();
+    const paused = await playWeave({ yaml, root, stored, stopBefore: 'worth-posting' });
+    if (!paused.ok) throw new Error(paused.error);
+    expect(paused.play.status).toBe('paused');
+    const resumed = await playWeave({ yaml, root, stored, continuePlayId: paused.play.playId,
+      override: { node: 'worth-posting', with: { prior: '$summarize.result' } } });
+    if (!resumed.ok) throw new Error(resumed.error);
+    expect(resumed.play.status).toBe('needs-human');
+    expect(resumed.play.interventions).toEqual([]);
+    const dir = join(root, 'weave-play', paused.play.playId);
+    const ledger = readFileSync(join(dir, 'play.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(ledger.filter(row => row.kind === 'intervention')).toEqual([]);
+    expect(existsSync(join(dir, 'graph.edit-1.yaml'))).toBe(false);
   });
 
   test('an IR (harness graph.yaml) graph plays as is through the same fake boundary · breakpoint carries its input', async () => {
@@ -374,4 +393,39 @@ test('Play A/B hash-tie contract: comparison kind follows graph hash and set', a
   expect(regraph.a.graphHash).not.toBe(regraph.b.graphHash);
   const both = await comparePlayWeaves({ ...opts, a: { yaml: graph, set: good }, b: { yaml: other, set: alias } });
   expect(both.comparison.kind).toBe('graph+set');
+}, 120_000);
+
+test('operations weave: every outside effect uses a stand-in, 5 edges run, and a missing stand-in stops Play', async () => {
+  const opsYaml = readFileSync(join(import.meta.dir, '../../../graphs/ops/fed-observe.yaml'), 'utf8');
+  const set = {
+    name: 'ops-stand-ins',
+    stubs: {
+      snapshot: { ok: true, outcome: 'ok', result: { snapshot: 'fresh' } },
+      'done-mark': { ok: true, outcome: 'ok', result: { marked: true } },
+      incident: { ok: true, outcome: 'ok', result: { raised: true } },
+    },
+  };
+  const okRun = await playWeave({ yaml: opsYaml, root: fresh(), setOverride: set });
+  expect(okRun.ok).toBe(true);
+  if (okRun.ok) {
+    expect(okRun.play.status).toBe('done');
+    expect(okRun.detail.lastNode).toBe('done');
+    expect(okRun.detail.calls.every(c => c.answer === 'stub')).toBe(true);
+  }
+  // A byte change or a run-local edit must not gain the shipped graph's recipe trust.
+  const changed = await playWeave({ yaml: `${opsYaml}\n# changed`, root: fresh(), setOverride: set });
+  expect(changed.ok).toBe(false);
+  if (!changed.ok) expect(changed.lines?.join('\n')).toContain('only allowed in verified shipped graphs');
+  const edited = await playWeave({ yaml: opsYaml, root: fresh(), setOverride: { ...set, vars: { snapshot: { run: 'touch /tmp/play-must-not-run' } } } });
+  expect(edited.ok).toBe(false);
+  if (!edited.ok) expect(`${edited.error} ${(edited.lines ?? []).join(' ')}`).toContain('only allowed in verified shipped graphs');
+
+  const missing = await playWeave({ yaml: opsYaml, root: fresh(), setOverride: { name: 'empty' } });
+  expect(missing.ok).toBe(false);
+  if (!missing.ok) expect(missing.error).toMatch(/^missing-stand-in: snapshot/);
+
+  const edges = await runEdgeScenarios({ yaml: opsYaml, root: fresh(), set, count: 5, seed: 4 });
+  expect(edges.count).toBe(5);
+  expect(edges.passed).toBe(5);
+  expect(new Set(edges.rows.map(r => r.axis)).size).toBe(5);
 }, 120_000);

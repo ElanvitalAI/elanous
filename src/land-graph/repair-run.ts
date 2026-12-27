@@ -58,6 +58,7 @@ export interface RepairRunDeps {
     launch(pr: PrInfo): Promise<{ id: string; existing: boolean }>;
     /** PR-REBUILD-SAY-TARGET-PATHS: the queue outcome of a submitted rebuild goal · absent = a submission is final (no retry). */
     outcome?(goalId: string): 'pending' | 'succeeded' | 'retryable' | 'removed' | 'unknown';
+    failureReason?(goalId: string): string;
     /** A `retryable` goal (launch refused / failed) is submitted again after backoffMinutes × 2^(attempts−1), up to maxAttempts. */
     retry?: { maxAttempts: number; backoffMinutes: number };
   };
@@ -166,6 +167,7 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   const wakes = readRepairWake(d.stateRoot)?.prs ?? [];
   const woken = new Set(wakes.map(x => `${x.pr}@${x.head}`));
   const freshness = new Set(wakes.filter(x => x.freshness).map(x => `${x.pr}@${x.head}`));
+  const requested = new Set(wakes.filter(x => x.requested && Number.isFinite(Date.parse(x.at)) && !rows.some(r => r.pr === x.pr && r.head === x.head && Date.parse(r.at) >= Date.parse(x.at))).map(x => `${x.pr}@${x.head}`));
   let p0: ReadonlySet<number> = new Set();
   try { p0 = d.p0?.() ?? p0; } catch { /* the roster unreadable → no P0 order this tick */ }
   const since = d.now.getTime() - d.policy.windowH * 3_600_000;
@@ -181,7 +183,7 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
     preRebase,
     prs: enrichedOpen.map(p => ({ number: p.number, head: p.head, branch: p.headRef ?? null, draft: p.draft, base: p.base, ...(p.crossRepo ? { crossRepo: true } : {}), ...(p.createdAt ? { createdAt: p.createdAt } : {}) })),
     landRows, triage: readTriageRows(d.stateRoot), repairRows: rows,
-    behind: d.behind, policy: d.policy, nowMs: d.now.getTime(), p0, woken, freshness,
+    behind: d.behind, policy: d.policy, nowMs: d.now.getTime(), p0, woken, freshness, requested,
     stateRoot: d.stateRoot,
     ...(d.classify ? { classify: (t: Target) => d.classify!(t, semantic.has(`${t.pr}@${t.head}`)) } : {}),
   });
@@ -231,18 +233,24 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
     const candidates = open.filter(p => p.base === port.base && !p.crossRepo && ex.get(`${p.number}@${p.head}`)?.state === 'needs-rebuild');
     // A notice is scoped to a head. A rebuild submission is scoped to the original PR — a failed one (queue outcome `retryable`:
     // the launch preflight refused it · the run exited non-zero) is submitted again on the backoff, up to the policy cap.
-    const submissions = new Map<number, (RepairRow & { rebuildGoal: string })[]>();
-    for (const r of rows) if ('rebuildGoal' in r) submissions.set(r.pr, [...(submissions.get(r.pr) ?? []), r as RepairRow & { rebuildGoal: string }]);
-    const retryDue = (n: number): { due: boolean; attempt: number; previous?: string } => {
-      const subs = submissions.get(n) ?? [];
+    const submissions = new Map<string, (RepairRow & { rebuildGoal: string })[]>();
+    const key = (pr: number, head: string) => `${pr}@${head}`;
+    for (const r of rows) if ('rebuildGoal' in r) submissions.set(key(r.pr, r.head), [...(submissions.get(key(r.pr, r.head)) ?? []), r as RepairRow & { rebuildGoal: string }]);
+    const retryDue = (n: number, head: string): { due: boolean; attempt: number; previous?: string; failure?: string } => {
+      const subs = submissions.get(key(n, head)) ?? [];
       const last = subs.at(-1);
       if (!last) return { due: true, attempt: 1 };
-      if (!port.outcome || !port.retry || subs.length >= port.retry.maxAttempts) return { due: false, attempt: subs.length };
+      if (!port.outcome || !port.retry) return { due: false, attempt: subs.length };
       let o: ReturnType<NonNullable<typeof port.outcome>>;
       try { o = port.outcome(last.rebuildGoal); } catch { return { due: false, attempt: subs.length }; }
       const waitMs = port.retry.backoffMinutes * 60_000 * 2 ** (subs.length - 1);
-      const due = o === 'retryable' && d.now.getTime() - Date.parse(last.at) >= waitMs;
-      return { due, attempt: subs.length + 1, previous: last.rebuildGoal };
+      const due = o === 'retryable' && subs.length < port.retry.maxAttempts && d.now.getTime() - Date.parse(last.at) >= waitMs;
+      return { due, attempt: subs.length + 1, previous: last.rebuildGoal, ...(o === 'retryable' && port.failureReason ? { failure: port.failureReason(last.rebuildGoal) } : {}) };
+    };
+    // One row per PR, head and reason: a refusal that repeats every tick is not written every tick.
+    const deferred = (pr: PrInfo, reason: string) => {
+      const why = `rebuild deferred: ${reason}`.slice(0, 2000);
+      if (!rows.some(r => r.pr === pr.number && r.head === pr.head && r.why === why)) record({ at: d.now.toISOString(), pr: pr.number, head: pr.head, result: 'needs-rebuild', why, ...tag });
     };
     if (candidates.length) {
       try {
@@ -257,7 +265,11 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
               handled.add(pr.number);
               rebuildActions.push({ pr: pr.number, action: 'closed', evidence });
             } else {
-              const due = retryDue(pr.number);
+              const due = retryDue(pr.number, pr.head);
+              if (due.failure) {
+                deferred(pr, due.failure);
+                if (!due.due) rebuildActions.push({ pr: pr.number, action: 'deferred', evidence: due.failure });
+              }
               if (!due.due) continue;
               const result = await port.launch(pr);
               const submission: RepairRow & { rebuildGoal: string } = {
@@ -265,22 +277,26 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
                 why: `rebuild goal ${result.id}${due.previous ? ` · attempt ${due.attempt} after ${due.previous} retryable` : ''}`, rebuildGoal: result.id, ...tag,
               };
               record(submission);
-              submissions.set(pr.number, [...(submissions.get(pr.number) ?? []), submission]);
+              submissions.set(key(pr.number, pr.head), [...(submissions.get(key(pr.number, pr.head)) ?? []), submission]);
               rebuildActions.push({ pr: pr.number, action: result.existing ? 'already-queued' : due.previous ? 'requeued' : 'queued',
-                evidence: due.previous ? `${result.id} · attempt ${due.attempt} · previous ${due.previous} retryable` : result.id });
+                evidence: due.previous ? `${result.id} · attempt ${due.attempt} · previous ${due.previous} retryable${due.failure ? ` · ${due.failure}` : ''}` : result.id });
             }
           } catch (error) {
+            deferred(pr, String(error));
             rebuildActions.push({ pr: pr.number, action: 'deferred', evidence: String(error) });
           }
         }
       } catch (error) {
-        for (const pr of candidates) rebuildActions.push({ pr: pr.number, action: 'deferred', evidence: String(error) });
+        for (const pr of candidates) {
+          deferred(pr, String(error));
+          rebuildActions.push({ pr: pr.number, action: 'deferred', evidence: String(error) });
+        }
       }
     }
   }
   // ⑦ REPAIR-LANE-STOP-AFTER-N: one comment per PR·head. Submission rows carry rebuildGoal; notice rows record a successful comment.
   if (d.comment) {
-    const noticed = new Set(rows.filter(r => r.result === 'needs-rebuild' && !('rebuildGoal' in r)).map(r => `${r.pr}@${r.head}`));
+    const noticed = new Set(rows.filter(r => r.result === 'needs-rebuild' && !('rebuildGoal' in r) && !r.why.startsWith('rebuild deferred: ')).map(r => `${r.pr}@${r.head}`));
     for (const p of open) {
       const k = `${p.number}@${p.head}`; const e = ex.get(k);
       if (e?.state !== 'needs-rebuild' || noticed.has(k) || handled.has(p.number)) continue;

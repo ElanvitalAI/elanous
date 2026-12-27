@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56520-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #56520 loop-status-check-refuses-its-own-home scenario passes and landing requires a same-head green receipt."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-NEXT-STEPS-REST-U1": {
+      "expect": "green",
+      "reason": "A finished answer offers clickable next steps.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

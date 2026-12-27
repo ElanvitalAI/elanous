@@ -7,9 +7,9 @@ import { offeredAcpTokenFromUpgrade } from '../../boot/ws-bridge.js';
 import { bearerCredential, promptVerifiedOwner } from './meta-auth.js';
 import type { MetaApiOpts } from './meta-api-opts.js';
 
-export function requestDebugAudience(req: Request, opts: MetaApiOpts | undefined): AcpAudience {
+export async function requestDebugAudience(req: Request, opts: MetaApiOpts | undefined): Promise<AcpAudience> {
   if (!opts) return 'unknown';
-  if (promptVerifiedOwner(req, opts)) return 'member';
+  if (await promptVerifiedOwner(req, opts)) return 'member';
   // WS upgrades carry the token in `Sec-WebSocket-Protocol: bearer.<t>`; HTTP in Authorization.
   const offered = offeredAcpTokenFromUpgrade(req);
   const probe = offered ? new Request(req.url, { headers: { authorization: `Bearer ${offered}` } }) : req;

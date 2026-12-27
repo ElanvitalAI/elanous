@@ -6,6 +6,21 @@ import { join } from 'node:path';
 import type { RelayPinFacts } from '../../kit/fleet-conductor/graph-nodes.js';
 import { loadRelayPolicy, parseHqRelayRef, relayBrainFor, relayFreeSlots, relayHealth, spotKeyOpens, type RelayPolicy } from './policy.js';
 
+/** The relay token on HQ: the env (a supervisor that injects it) or the secret store item `brain-relay`. Never printed. */
+export async function hqRelayToken(): Promise<string | null> {
+  const env = process.env.ELANOUS_BRAIN_RELAY_TOKEN?.trim();
+  if (env) return env;
+  try {
+    const secrets = await import('../../nexus/config/secrets/index.js');
+    secrets.selectBackendFromConfig();
+    for (const id of ['brain-relay', 'ELANOUS_BRAIN_RELAY_TOKEN']) {
+      const v = await secrets.getSecretAsync(id);
+      if (v?.trim()) return v.trim();
+    }
+  } catch { /* store unreadable */ }
+  return null;
+}
+
 const RELAY_URL_RE = /^https?:\/\/[A-Za-z0-9.:\[\]-]+\/?$/;
 
 export function relayUrlFile(): string {
@@ -55,7 +70,11 @@ export function relayUrlHere(env: Readonly<Record<string, string | undefined>> =
 }
 
 const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
-export function clearRelayUrl(path = relayUrlFile()): void { try { rmSync(path, { force: true }); } catch { /* gone */ } }
+/** Only the relay the file names takes it away: a new generation that ended before it had the main port left the serving one without its
+ *  address, and no new body found it for eight minutes (12-25 15:23). */
+export function clearRelayUrl(path = relayUrlFile(), pid = process.pid): void {
+  try { if (Number(readFileSync(path, 'utf8').split('\n')[1]) === pid) rmSync(path, { force: true }); } catch { /* gone */ }
+}
 
 /** Pure: the pin facts from the advertised URL (or null) and the policy. */
 export function relayPinFacts(
@@ -90,7 +109,7 @@ function capsuleHasRelayToken(host: string, onHq: boolean): boolean {
 let leaseRows: { of: string; rows: readonly import('../../secret/static-lease.js').StaticLeaseRecord[] } | undefined;
 /** The lease rows, read again only when the folder was written: every row is put there by a rename. One account question read all of them three
  *  times, a fifth of a second (12-23 22:16). A folder that cannot be looked at is read as before. */
-function relayLeaseRows(configDir: string, read: (dir: string) => import('../../secret/static-lease.js').StaticLeaseRecord[], folder: string) {
+export function relayLeaseRows(configDir: string, read: (dir: string) => import('../../secret/static-lease.js').StaticLeaseRecord[], folder: string) {
   let of = '';
   try { of = `${configDir}\0${statSync(join(configDir, folder), { bigint: true }).mtimeNs}`; } catch { return read(configDir); }
   if (leaseRows?.of !== of) leaseRows = { of, rows: read(configDir) };

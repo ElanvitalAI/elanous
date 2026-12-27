@@ -17,10 +17,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const deps = liveReviewLoopDeps({ stateRoot, card: loadCard('review-loop') }, {
       resolveRepo: () => ({ root: null, slug: null }),
       runGh(args) {
-        const pr = Number(args[args.indexOf('view') + 1]);
-        return { ok: true, stdout: JSON.stringify({
-          body: `칸: OPS-${pr}`, headRefName: 'feature/gemini', commits: [],
-        }) };
+        const match = /^repos\/\{owner\}\/\{repo\}\/pulls\/(\d+)(\/commits\?per_page=100)?$/.exec(args[1] ?? '');
+        if (args[0] !== 'api' || !match) return { ok: false, stdout: '' };
+        const pr = Number(match[1]);
+        return { ok: true, stdout: JSON.stringify(match[2]
+          ? [{ commit: { message: 'Co-Authored-By: Gemini <noreply@example.com>' } }]
+          : { body: `칸: OPS-${pr}`, head: { ref: 'feature/gemini', sha: head } }) };
       },
     });
     const policy = { ...loadReviewMixPolicy(), mix: { terra: 100, 'claude-acp': 0, 'gemini-acp': 0 },
@@ -41,8 +43,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // A missing brain must stay unknown even with a suggestive branch name.
     deepEqual(read(72), []);
     equal(pick(72).reviewer, 'terra');
-    const line = authorRatioLine([read(71), read(72), undefined]);
-    equal(line, 'Author unknown ratio: 1/2 (50.0%)');
+    // Neither a lease nor a receipt: conflicting hints are not author evidence.
+    deepEqual(read(73), []);
+    const line = authorRatioLine([read(71), read(72), read(73), undefined]);
+    equal(line, 'Author unknown ratio: 2/3 (66.7%)');
     appendSupplyLedgerRow(supplyLedgerPath(stateRoot), seq => ({ seq, kind: 'receipt', at: new Date(0).toISOString(),
       goalId: 'OPS-72', workKind: 'implement', requisitionId: 'fixture', brain: 'codex' }));
     for (const pr of [71, 72]) {

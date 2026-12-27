@@ -20,6 +20,13 @@ const EXT = /\.(?:ts|mjs|js|sh|ya?ml)$/;
 const SKIP_FILE = /\.(?:test|spec)\.(?:ts|mjs|js)$/;
 const SKIP_DIR = new Set(['node_modules', 'fixtures', '__fixtures__', 'dist', 'out']);
 
+/** Simulation scenarios and their fixture data deliberately contain synthetic host paths. */
+function isSimulationFixture(rel: string): boolean {
+  return rel.startsWith('src/ux-sim/sim-world/')
+    || rel.startsWith('src/ux-sim/worlds/packs/')
+    || rel.endsWith('.sim.fixtures.ts');
+}
+
 /** A home-shaped absolute path that starts a path token — the home itself counts too (`'/home/<u>'` · `"/Users/<u>"`). */
 const HOME_LITERAL = /(?<![\w./~$-])\/(?:Users|home)\/[A-Za-z0-9_][A-Za-z0-9_.-]*(?=\/|['"`\s|:;,)\]}]|$)/g;
 
@@ -47,6 +54,7 @@ export function scanHostPaths(root = ROOT): Map<string, Hit[]> {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name.startsWith('.') || SKIP_DIR.has(entry.name)) continue;
       const path = join(dir, entry.name);
+      if (isSimulationFixture(relative(root, path))) continue;
       if (entry.isDirectory()) walk(path);
       else if (entry.isFile() && EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
         const hits = scanHostPathSource(readFileSync(path, 'utf8'));
@@ -64,7 +72,7 @@ export function scanChangedHostPaths(root: string, files: readonly string[]): Ma
   for (const f of files) {
     const rel = f.replace(/^\.\//, '');
     const top = rel.split('/')[0] ?? '';
-    if (!(SCAN_DIRS as readonly string[]).includes(top) || !EXT.test(rel) || SKIP_FILE.test(rel)) continue;
+    if (!(SCAN_DIRS as readonly string[]).includes(top) || !EXT.test(rel) || SKIP_FILE.test(rel) || isSimulationFixture(rel)) continue;
     if (rel.split('/').some(seg => SKIP_DIR.has(seg))) continue;
     const abs = join(root, rel);
     if (!existsSync(abs)) continue;

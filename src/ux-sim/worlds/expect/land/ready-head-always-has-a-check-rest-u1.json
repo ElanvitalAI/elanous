@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/READY-HEAD-ALWAYS-HAS-A-CHECK-REST-U1": {
+      "expect": "green",
+      "reason": "A moving ready head receives its own check and cannot use the old head's green receipt.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

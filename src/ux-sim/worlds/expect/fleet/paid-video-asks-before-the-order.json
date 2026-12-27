@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PAID-VIDEO-ASKS-BEFORE-THE-ORDER": {
+      "expect": "green",
+      "reason": "A video step tells the cost and waits for a person before each order.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

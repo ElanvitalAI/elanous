@@ -6,6 +6,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { runTick, type ButlerPorts } from '../../../judge-butler/body.js';
 import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
@@ -93,9 +94,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'receipt present' })) }),
       simSummaries: () => summaries, prSimSummaries: () => [], simSourceAt: (_head, path) => readFileSync(join(repo, path), 'utf8'),
       expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null };
+    // The refusal must exercise carry too: the findings are on e, with no review on landed head 3.
+    const carried5 = contractReviewAtLanded(root, pr5, h('3'), { carries: door({ 'e>3': same }), sceneRegistered: registered });
+    if (carried5.reviewCoreClear !== false || carried5.reviewCarriedFrom !== h('e') || carried5.reviewSceneAbsent?.join(',') !== 'GHOST-SCENE,(none)')
+      return { ok: false, diff: `carried absent scenes: expected blocked from ${h('e')} with GHOST-SCENE,(none); observed ${JSON.stringify(carried5)}` };
+    const carriedFacts = new Map<number, PrFacts>([[pr5, { ...facts.get(pr5)!, landedHead: h('3'), ...carried5,
+      receipt: { ...facts.get(pr5)!.receipt!, head: h('3'), dir: `PREGATE-GREEN/${pr5}-${h('3').slice(0, 12)}-sim` } }]]);
+    const carriedSummaries = summaries.map(s => ({ ...s, runId: s.runId.replace(h('e').slice(0, 12), h('3').slice(0, 12)) }));
+    // The external reader quotes actual checks, rather than answering with an ungrounded model response.
+    const sceneChecks: Record<string, string> = { C1: 'if (c1.reviewCoreClear !== true', E1: 'if (c2.reviewCoreClear !== false', U1: 'if (c3.reviewCoreClear !== false' };
+    const carriedPorts: ButlerPorts = { ...ports, freshFacts: () => carriedFacts, simSummaries: () => carriedSummaries,
+      judgeCriterion: async input => input.sceneReview ? ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({
+        id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: ['SCENE'],
+        reason: input.evidence[0]!.text.split('\n').find(line => line.includes(sceneChecks[q.id] ?? 'NO-SUCH-CHECK'))?.trim() ?? '',
+      })) }) : ports.judgeCriterion!(input) };
     const policies = lintAgentDir(join(repo, 'graphs/loop-agents/judge-butler'), { triggersDir: join(repo, 'graphs/triggers') }).compiled?.policies ?? {};
     const report = await withPolicies(policies, () => runTick({ now: new Date('2026-12-17T10:00:00Z'), version: '0.4.25', build: 'b'.repeat(40),
-      cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports));
+      cells: [cell], prFacts: carriedFacts, holds: [], blocks: [], hands: [] }, carriedPorts));
     const refusal = report.signRefused.find(row => row.cell === id)?.why;
     const expectedAbsent = `#${pr5} 장면 부재 GHOST-SCENE · (none)`;
     if (!refusal?.includes(expectedAbsent)) return { ok: false, diff: `C1 refusal must contain ${JSON.stringify(expectedAbsent)}; observed ${JSON.stringify(refusal ?? null)}` };
@@ -146,7 +161,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     g(root, 'clone', '-q', '--no-local', up, local);
     g(local, 'fetch', '-q', 'origin', 'pull/1/head');
     const has = (sha: string) => spawnSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: local }).status === 0;
-    if (has(a2) || has(b2)) return { ok: false, diff: 'fixture: PR 2 objects already local' };
+    if (!has(a1) || !has(b1) || has(a2) || has(b2)) return { ok: false, diff: 'fixture: PR 1 objects must be local and PR 2 objects missing' };
+    // Enter the shipped live PR-facts source in a child with its HOME inside the universe.
+    // HOME is fixed before imports so HQ_REPO_DIR points to this isolated clone, never the host HQ.
+    const home = join(root, 'live-home');
+    mkdirSync(join(home, 'elanous-hq'), { recursive: true });
+    renameSync(local, join(home, 'elanous-hq', 'repo.git'));
+    const isolatedRepo = join(home, 'elanous-hq', 'repo.git');
+    if (!record(1, a1, 'pass', []) || !record(2, a2, 'pass', [])) return { ok: false, diff: 'live fixture review recording failed' };
+    const moduleUrl = pathToFileURL(resolve(import.meta.dir, '../../../kit/pr-facts/live-sources.ts')).href;
+    const script = `import { liveFactsSources } from ${JSON.stringify(moduleUrl)};
+const rows = [{ evidence: 'pull/1', contract: {} }, { evidence: 'pull/2', contract: {} }];
+const live = liveFactsSources(${JSON.stringify(root)}, '9.9.99', rows, new Map(), { pipeline: () => [] });
+const first = live.sources.contractReview(1, ${JSON.stringify(b1)});
+const second = live.sources.contractReview(2, ${JSON.stringify(b2)});
+console.log(JSON.stringify({ first, second }));`;
+    const child = spawnSync(process.execPath, ['-e', script], { cwd: root, encoding: 'utf8', env: { ...process.env, HOME: home } });
+    if (child.status !== 0) return { ok: false, diff: `live facts child failed: ${child.stderr.slice(-1200)}` };
+    const measured = JSON.parse(child.stdout.trim().split('\n').at(-1)!) as { first: { reviewCoreClear: boolean; reviewCarriedFrom?: string }; second: { reviewCoreClear: boolean; reviewCarriedFrom?: string } };
+    if (measured.first.reviewCoreClear !== true || measured.first.reviewCarriedFrom !== a1 || measured.second.reviewCoreClear !== true || measured.second.reviewCarriedFrom !== a2)
+      return { ok: false, diff: `live facts two-PR carry failed: ${JSON.stringify(measured)}` };
+    // Recreate the missing-object state for the original direct-door regression below.
+    g(root, 'clone', '-q', '--no-local', up, local);
+    g(local, 'fetch', '-q', 'origin', 'pull/1/head');
+    if (spawnSync('git', ['cat-file', '-e', `${b2}^{commit}`], { cwd: isolatedRepo }).status !== 0)
+      return { ok: false, diff: 'live facts did not fetch PR 2 head' };
+    if (has(a2) || has(b2)) return { ok: false, diff: 'direct-door fixture: PR 2 objects already local' };
     const carry = reviewCarryDoor(local, root, { store: false, policy: () => ({ ...loadReceiptIdentityPolicy(), mainRef: 'origin/main' }) });
     const r1 = carry(1, a1, b1); const r2 = carry(2, a2, b2);
     if (!r1.same || !r2.same) return { ok: false, diff: `two-PR door: pr1 ${JSON.stringify(r1)} · pr2 ${JSON.stringify(r2)} (want both same — pr2 heads fetched from pull/2/head)` };

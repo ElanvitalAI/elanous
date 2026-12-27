@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CRED-RENEW-RESULT-IS-DONE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CRED-RENEW-RESULT-IS-DONE",
+      "reason": "Text report and invalid calendar date are verified"
+    }
+  }
+}

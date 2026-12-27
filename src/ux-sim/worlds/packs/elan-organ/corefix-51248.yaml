@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: COREFIX-51248
+    module: src/ux-sim/sim-world/elan-organ/corefix-51248.ts

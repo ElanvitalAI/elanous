@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-TRAIN-MANAGER-CLEAR-48894-8BF8744FF7C8-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The BRD split scenario pins BRD-KPI-OK-QUIET, BRD-FLOW-MISS-ACTS and BRD-DENY-LIST-CARD by ID (a substituted passing scene turns it red); the train refuses the failed 8bf8744ff7c8 head and admits the repaired open-PR head exactly once across re-placement."
+    }
+  }
+}

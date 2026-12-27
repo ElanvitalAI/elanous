@@ -21,7 +21,8 @@ const parentLoss: SimWorldScenario = {
       id, title: id, version: 'test', kind: 'review', world: 'fleet', priority: 'P0', done: '', route: 'goal', why: '',
       isolationTags: ['verb:watch'], status: 'verified', attempts: 0, at, triedHosts: [], goal: `Review ${id}`,
     } satisfies GoalRow]));
-    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
+    // This scene measures parent-loss recovery, independently of the wave canary gate.
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {}, waveCanary: { canaries: [], released: true } }));
     let hosts = ['synthetic-original']; let dead = false;
     const launches: Array<{ host: string; ids: string[]; kind: string | undefined }> = [];
     const ports = {
@@ -58,6 +59,13 @@ const parentLoss: SimWorldScenario = {
 export const simWorldScenarios: readonly SimWorldScenario[] = [parentLoss, {
   id: 'GOAL-FLEET-SUBAGENT-CAPSULE-PATH-PROOF', title: 'Capsule subagent worker and conductor contract',
   async run(ctx) {
+    const stateRoot = join(ctx.universeRoot, 'ops-share');
+    mkdirSync(stateRoot, { recursive: true });
+    const { setOpsValue } = await import('../../../kit/ops-values/door.js');
+    const written = await setOpsValue({ key: 'fleet-conductor.yaml#yield.subagent_share', value: '0.5', by: 'TC', why: 'Measure subagent placement in simulation' }, { stateRoot });
+    if (!written.ok) return { ok: false, reason: 'Registered subagent share write failed', diff: JSON.stringify(written) };
+    const observed = loadFleetConductorPolicy(undefined, stateRoot).yield.subagentShare;
+    if (observed !== 0.5) return { ok: false, reason: 'Registered subagent share was not read', diff: `Expected 0.5, observed ${observed}` };
     for (const scene of [...workerScenes, parentLoss]) {
       const result = await scene.run({ ...ctx, universeRoot: join(ctx.universeRoot, scene.id) });
       if (!result.ok) return result;

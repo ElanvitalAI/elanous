@@ -17,10 +17,9 @@ import { isStatusJson, spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { Database } from 'bun:sqlite';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, linkSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
-import defaults from '../../graphs/policies/hq-dr-failover-door.yaml';
 import { parse } from 'yaml';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { DR_LADDER_POLICY, kst, loadDrLadderPolicy, telegramSender, type DrDecisionFile, type DrLadderPolicy } from './dr-ladder.js';
@@ -414,16 +413,15 @@ export async function withDoorLock(c: Ctx, what: string, fn: () => Promise<numbe
 }
 
 export function readRequest(c: Ctx): DoorRequest | null {
-  // DR-REQUEST-EVIDENCE-KEPT: JSON.parse accepts {} and [] — without a shape check they pass as a DoorRequest and
-  // sail through the door as a «valid» empty request. A request that is not a real request is unreadable evidence.
   try {
-    const raw: unknown = JSON.parse(c.ports.readText(stateFile(c, c.dp.files.request)));
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const r = raw as Partial<DoorRequest>;
-    if (typeof r.id !== 'string' || !r.id || typeof r.expiresAt !== 'number' || !Number.isFinite(r.expiresAt)
-      || typeof r.holder !== 'string' || !r.holder || typeof r.generation !== 'number' || !Number.isFinite(r.generation)
-      || typeof r.target !== 'string' || !r.target) return null;
-    return raw as DoorRequest;
+    const r: unknown = JSON.parse(c.ports.readText(stateFile(c, c.dp.files.request)));
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+    const v = r as Record<string, unknown>;
+    if (!['id', 'reason', 'holder', 'target'].every((key) => typeof v[key] === 'string') || !v.id || !v.holder || !v.target
+      || !['createdAt', 'expiresAt', 'generation'].every((key) => typeof v[key] === 'number' && Number.isFinite(v[key]))
+      || !Number.isInteger(v.generation) || (v.generation as number) <= 0 || (v.expiresAt as number) <= (v.createdAt as number)
+      || (v.planned !== undefined && typeof v.planned !== 'boolean') || (v.by !== undefined && typeof v.by !== 'string')) return null;
+    return v as unknown as DoorRequest;
   } catch { return null; }
 }
 /** COREFIX-51918: an unreadable request file is evidence. It moves to a name no other file has: the name is taken first (create-only), and
@@ -505,7 +503,13 @@ export async function doorRequest(c: Ctx, o: DoorObservation, reason: string, op
   const r = c.ports.run(cmd!, [...rest, '--id', id, '--text', text]);
   let sent = false;
   try { sent = (JSON.parse(r.stdout.trim().split('\n').pop() || '{}') as { ok?: boolean }).ok === true; } catch { sent = false; }
-  ledger(c, { action: sent ? 'card-sent' : 'card-failed', request: id, target: o.target, fence: { demote: req.holder, generation: req.generation }, reason, planned, ...(opts.by ? { by: opts.by } : {}) });
+  try {
+    ledger(c, { action: sent ? 'card-sent' : 'card-failed', request: id, target: o.target, fence: { demote: req.holder, generation: req.generation }, reason, planned, ...(opts.by ? { by: opts.by } : {}) });
+  } catch (e) {
+    if (!(e instanceof LedgerFailure) || !sent) throw e;
+    c.out(`request partially recorded: ${id} saved and card sent, but ledger failed · card sent: ${id} · ledger write failed`);
+    return 5; // The request and card exist; callers must not call this a refusal or invite a retry.
+  }
   if (!sent) { archiveRequest(c, req, 'card-failed'); c.out(`request failed: the DR card did not send (rc ${r.status}) — use start --apply with the token`); return 1; }
   c.out(`card sent: ${id} · YES starts the move at the next tick · expires ${kst(req.expiresAt).hm}`);
   return 0;
@@ -523,7 +527,14 @@ export async function doorTick(c: Ctx, observe: () => DoorObservation): Promise<
       c.out(`tick: no request · decision ${latest?.id ?? '-'} · ledger ${history(c)}`);
       return 0;
     }
-    const aside = setAsideRequest(c);
+    let aside = setAsideRequest(c);
+    if (aside === null) {
+      aside = `failover-request.unreadable-${kst(c.ports.now()).compact}-${randomBytes(16).toString('hex')}.json`;
+      let moved = false;
+      // link is exclusive: even an improbable random-name collision cannot overwrite earlier evidence.
+      try { linkSync(path, stateFile(c, aside)); unlinkSync(path); moved = true; } catch { /* leave the request for inspection */ }
+      if (!moved) aside = null;
+    }
     ledger(c, { action: 'request-unreadable', setAside: aside });
     await c.ports.send(`⚠️ Cloud move request unreadable (${c.dp.files.request}) — nothing moved · ${aside ? `set aside as ${aside} · ` : ''}send a new request if the move is still wanted`);
     c.out(`tick: request unreadable — nothing moved${aside ? ` · set aside as ${aside}` : ''}`);
@@ -643,12 +654,26 @@ export async function drFailoverDoorMain(argv: readonly string[], ports?: DoorPo
     out('usage: hq-failover status | start [--dry-run|--apply] [--reason ..] | request --reason .. | tick | watch [--follow <min>] | cancel --reason .. | liveness [--json] [--no-send]'); return 2;
   }
   if (argv.includes('--apply') && argv.includes('--dry-run')) { out('--apply and --dry-run are exclusive'); return 2; }
-  // An alternate policy cannot override the bundled signature before authorization.
-  const env = ports?.env ?? process.env;
-  const confirm = map(map(defaults, 'root').confirm, 'confirm');
-  const key = need(confirm.env, 'confirm.env');
-  const token = need(confirm.value, 'confirm.value');
-  if (sub === 'start' && argv.includes('--apply') && env[key] !== token) {
+  // The trusted bundled signature is read before any probe or write, never from an alternate policy or injected port.
+  let confirm: Record<string, unknown>;
+  try { confirm = map(map(parse(readUtf8(DR_DOOR_POLICY)), 'root').confirm, 'confirm'); }
+  catch (error) {
+    if (sub === 'start' && argv.includes('--apply')) { out('apply refused: bundled confirmation policy unreadable (no probe ran, nothing was written, no VM was touched)'); return 3; }
+    if (sub !== 'liveness') throw error;
+    const lp = loadDrLadderPolicy(arg(argv, '--policy') ?? DR_LADDER_POLICY);
+    const p = ports ?? liveDoorPorts(arg(argv, '--config-dir') ?? getElanousConfigDir(), lp.telegram.channel);
+    return reportPolicyFailure(argv, p, lp, out);
+  }
+  let key: string; let token: string;
+  try { key = need(confirm.env, 'confirm.env'); token = need(confirm.value, 'confirm.value'); }
+  catch (error) {
+    if (sub === 'start' && argv.includes('--apply')) { out('apply refused: bundled confirmation policy invalid (no probe ran, nothing was written, no VM was touched)'); return 3; }
+    if (sub !== 'liveness') throw error;
+    const lp = loadDrLadderPolicy(arg(argv, '--policy') ?? DR_LADDER_POLICY);
+    const p = ports ?? liveDoorPorts(arg(argv, '--config-dir') ?? getElanousConfigDir(), lp.telegram.channel);
+    return reportPolicyFailure(argv, p, lp, out);
+  }
+  if (sub === 'start' && argv.includes('--apply') && (ports?.env ?? process.env)[key] !== token) {
     out(`apply refused: ${key}=${token} is required (no probe ran, nothing was written, no VM was touched)`); return 3;
   }
   // A broken door policy must still let liveness report it.

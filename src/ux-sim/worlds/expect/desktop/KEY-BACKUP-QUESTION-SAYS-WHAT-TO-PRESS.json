@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/KEY-BACKUP-QUESTION-SAYS-WHAT-TO-PRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The owner question names the keys, recommends a choice and lets the person defer without sending."
+    }
+  }
+}

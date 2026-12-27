@@ -1,276 +1,119 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { createMemberTierStore, defaultMemberTierLedgerPath } from './tier-store.js';
-
-export type EntitlementValue = boolean | number | string;
-export type EntitlementSet = readonly string[] | Readonly<Record<string, EntitlementValue>>;
-
+import { createPublicKey, verify } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { defaultMemberTierLedgerPath } from './tier-store.js';
+import { memberDevicePolicy } from './member-device-policy.js';
+export type EntitlementSet = Readonly<Record<string, unknown>>;
 export interface EntitlementDocument {
+  readonly schema: 'member-entitlements@1';
+  readonly keyId: string;
+  readonly memberFingerprint: string;
   readonly plan: string;
   readonly entitlements: EntitlementSet;
-  readonly issuedAt: string | number;
-  readonly expiresAt: string | number;
+  readonly issuedAt: string;
+  readonly refreshAfter: string;
+  readonly expiresAt: string;
   readonly sig: string;
 }
-
 export type UnsignedEntitlementDocument = Omit<EntitlementDocument, 'sig'>;
-
-export interface EntitlementOfflineGracePolicy {
-  /** Injected offline grace duration in milliseconds after expiresAt. */
-  readonly offlineGraceMs: number;
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical((value as Record<string, unknown>)[k])]));
+  return value;
 }
-
-export interface EntitlementSyncOptions {
-  /** Fetch the latest signed entitlement document from the member server. */
-  readonly fetchEntitlements: () => Promise<unknown> | unknown;
-  /** Injected HMAC-SHA256 verification key. Never logged or included in errors. */
-  readonly hmacKey: string | Uint8Array;
-  /** Injected offline grace policy (no hardcoded numeric limits). */
-  readonly policy: EntitlementOfflineGracePolicy;
-  /** Injected clock returning epoch milliseconds. */
-  readonly now?: () => number;
-  /** Target member-tier.json path (defaults to elanousStateRoot()/member-tier.json). */
-  readonly ledgerPath?: string;
-  /** Previously verified entitlement document eligible for offline grace if valid. */
-  readonly previousVerifiedDoc?: EntitlementDocument | null;
+export function canonicalEntitlementPayload(doc: UnsignedEntitlementDocument): string {
+  return JSON.stringify(canonical({ schema: doc.schema, keyId: doc.keyId, memberFingerprint: doc.memberFingerprint,
+    plan: doc.plan, entitlements: doc.entitlements, issuedAt: doc.issuedAt, refreshAfter: doc.refreshAfter, expiresAt: doc.expiresAt }));
 }
-
-export type EntitlementVerificationReason =
-  | 'ok'
-  | 'malformed-document'
-  | 'invalid-signature'
-  | 'expired';
-
-export interface EntitlementVerifyResult {
-  readonly valid: boolean;
-  readonly reason: EntitlementVerificationReason;
-  readonly document?: EntitlementDocument;
+export type EntitlementVerificationReason = 'ok' | 'malformed-document' | 'invalid-signature' | 'unknown-key' | 'wrong-member' | 'future-document' | 'expired-document';
+export interface VerifyEntitlementOptions {
+  memberFingerprint?: string;
+  now?: () => number;
 }
-
-export type EntitlementSyncSource = 'synced' | 'offline-grace' | 'free-fallback';
-
-export interface EntitlementSyncResult {
-  readonly ok: boolean;
-  readonly tier: string;
-  readonly source: EntitlementSyncSource;
-  readonly locked: false;
-  readonly fileWritten: boolean;
-  readonly ledgerPath: string;
-  readonly reason: EntitlementVerificationReason | 'network-error';
+export function verifyEntitlementDocument(raw: unknown, publicKeys: Readonly<Record<string, string>>, options: VerifyEntitlementOptions = {}) {
+  const bad = (reason: EntitlementVerificationReason) => ({ valid: false as const, reason });
+  if (!raw || typeof raw !== 'object') return bad('malformed-document');
+  const d = raw as EntitlementDocument;
+  if (d.schema !== 'member-entitlements@1' || typeof d.keyId !== 'string' || !d.keyId || typeof d.memberFingerprint !== 'string' || !d.memberFingerprint || typeof d.plan !== 'string' || !d.plan || !d.entitlements || typeof d.entitlements !== 'object' || Array.isArray(d.entitlements) || typeof d.sig !== 'string' || !d.sig) return bad('malformed-document');
+  const times = [d.issuedAt, d.refreshAfter, d.expiresAt].map(t => typeof t === 'string' ? Date.parse(t) : NaN);
+  if (times.some(t => !Number.isFinite(t)) || times[0]! > times[1]! || times[1]! > times[2]!) return bad('malformed-document');
+  if (options.memberFingerprint !== undefined && d.memberFingerprint !== options.memberFingerprint) return bad('wrong-member');
+  if (!Object.hasOwn(publicKeys, d.keyId)) return bad('unknown-key');
+  try {
+    const key = createPublicKey(publicKeys[d.keyId]!);
+    if (key.asymmetricKeyType !== 'ed25519' || !verify(null, Buffer.from(canonicalEntitlementPayload(d)), key, Buffer.from(d.sig, 'base64'))) return bad('invalid-signature');
+  } catch { return bad('invalid-signature'); }
+  const now = (options.now ?? Date.now)();
+  // The server signs with its own «now»: a clock that runs a little behind is ordinary, not an attack.
+  if (times[0]! > now + memberDevicePolicy.clockSkewMs) return bad('future-document');
+  if (now >= times[2]!) return bad('expired-document');
+  return { valid: true as const, reason: 'ok' as const, document: d };
 }
-
-function parseTimestampMs(value: unknown): number | null {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : null;
-  }
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const ms = Date.parse(value);
-    return Number.isFinite(ms) ? ms : null;
+export interface ReadVerifiedEntitlementOptions {
+  publicKeys?: Readonly<Record<string, string>>;
+  memberFingerprint?: string;
+  now?: () => number;
+}
+/** Reads and verifies the locally persisted signed entitlement document; plain unsigned tier files are never trusted. */
+export function readVerifiedEntitlementDocument(ledgerPath = defaultMemberTierLedgerPath(), options: ReadVerifiedEntitlementOptions = {}): EntitlementDocument | null {
+  const publicKeys = options.publicKeys ?? memberDevicePolicy.publicKeys;
+  for (const candidate of [`${ledgerPath}.verified`, ledgerPath]) {
+    try {
+      const parsed = JSON.parse(readFileSync(candidate, 'utf8'));
+      const checked = verifyEntitlementDocument(parsed, publicKeys, { memberFingerprint: options.memberFingerprint, now: options.now });
+      if (checked.valid) return checked.document;
+    } catch { /* Missing or unreadable file. */ }
   }
   return null;
 }
-
-function isEntitlementSet(value: unknown): value is EntitlementSet {
-  if (Array.isArray(value)) {
-    return value.every((item) => typeof item === 'string');
-  }
-  if (value !== null && typeof value === 'object') {
-    return Object.values(value).every(
-      (v) => typeof v === 'boolean' || typeof v === 'number' || typeof v === 'string',
-    );
-  }
-  return false;
+function writeAtomic(path: string, value: unknown) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try { writeFileSync(temp, JSON.stringify(value) + '\n', { mode: 0o600, flag: 'wx' }); renameSync(temp, path); }
+  finally { rmSync(temp, { force: true }); }
 }
-
-function canonicalizeValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(canonicalizeValue);
-  }
-  if (value !== null && typeof value === 'object') {
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[key] = canonicalizeValue((value as Record<string, unknown>)[key]);
-    }
-    return sorted;
-  }
-  return value;
+export function writeMemberTierAtomic(path: string, tier: string) { writeAtomic(path, { tier }); }
+export interface EntitlementSyncOptions {
+  fetchEntitlements: () => unknown | Promise<unknown>;
+  memberFingerprint: string;
+  publicKeys?: Readonly<Record<string, string>>;
+  now?: () => number;
+  ledgerPath?: string;
 }
-
-/** Deterministic JSON serialization of the signed fields { plan, entitlements, issuedAt, expiresAt }. */
-export function canonicalEntitlementPayload(doc: UnsignedEntitlementDocument): string {
-  return JSON.stringify(
-    canonicalizeValue({
-      plan: doc.plan,
-      entitlements: doc.entitlements,
-      issuedAt: doc.issuedAt,
-      expiresAt: doc.expiresAt,
-    }),
-  );
-}
-
-/** Compute hex-encoded HMAC-SHA256 signature for an unsigned entitlement document. */
-export function signEntitlementDocument(
-  doc: UnsignedEntitlementDocument,
-  hmacKey: string | Uint8Array,
-): string {
-  return createHmac('sha256', hmacKey)
-    .update(canonicalEntitlementPayload(doc))
-    .digest('hex');
-}
-
-function hasValidStructure(raw: unknown): raw is EntitlementDocument {
-  if (raw === null || typeof raw !== 'object') return false;
-  const candidate = raw as Record<string, unknown>;
-  if (typeof candidate.plan !== 'string' || candidate.plan.trim().length === 0) return false;
-  if (!isEntitlementSet(candidate.entitlements)) return false;
-  const issuedMs = parseTimestampMs(candidate.issuedAt);
-  const expiresMs = parseTimestampMs(candidate.expiresAt);
-  if (issuedMs === null || expiresMs === null || expiresMs < issuedMs) return false;
-  if (typeof candidate.sig !== 'string' || candidate.sig.trim().length === 0) return false;
-  return true;
-}
-
-function verifySignature(doc: EntitlementDocument, hmacKey: string | Uint8Array): boolean {
-  const expectedHex = signEntitlementDocument(
-    {
-      plan: doc.plan,
-      entitlements: doc.entitlements,
-      issuedAt: doc.issuedAt,
-      expiresAt: doc.expiresAt,
-    },
-    hmacKey,
-  );
-  const actualBuf = Buffer.from(doc.sig.trim().toLowerCase(), 'utf8');
-  const expectedBuf = Buffer.from(expectedHex, 'utf8');
-  if (actualBuf.length !== expectedBuf.length) return false;
-  return timingSafeEqual(actualBuf, expectedBuf);
-}
-
-/**
- * Verify a signed entitlement document against an injected HMAC-SHA256 key and clock.
- * Never embeds keys, signatures, or raw payload bytes in its return value.
- */
-export function verifyEntitlementDocument(
-  raw: unknown,
-  hmacKey: string | Uint8Array,
-  options: { readonly now?: () => number; readonly graceMs?: number } = {},
-): EntitlementVerifyResult {
-  if (!hasValidStructure(raw)) {
-    return { valid: false, reason: 'malformed-document' };
-  }
-  if (!verifySignature(raw, hmacKey)) {
-    return { valid: false, reason: 'invalid-signature' };
-  }
-  const nowMs = (options.now ?? Date.now)();
-  const expiresMs = parseTimestampMs(raw.expiresAt)!;
-  const graceMs = options.graceMs ?? 0;
-  if (!Number.isFinite(graceMs) || graceMs < 0 || nowMs > expiresMs + graceMs) {
-    return { valid: false, reason: 'expired' };
-  }
-  return { valid: true, reason: 'ok', document: raw };
-}
-
-/** Atomically write {"tier": plan} to member-tier.json via same-directory 0600 temp file + rename. */
-export function writeMemberTierAtomic(ledgerPath: string, tier: string): void {
-  const dir = dirname(ledgerPath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = join(
-    dir,
-    `.member-tier.${process.pid}.${Date.now()}.${randomBytes(6).toString('hex')}.tmp`,
-  );
-  const payload = `${JSON.stringify({ tier })}\n`;
-  try {
-    writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
-    chmodSync(tmpPath, 0o600);
-    renameSync(tmpPath, ledgerPath);
-  } catch (err) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      /* best-effort cleanup */
-    }
-    throw err;
-  }
-}
-
-/**
- * Sync member entitlements from the server to member-tier.json.
- * - Valid document: atomically writes {"tier": plan} with 0600 permissions.
- * - Network error: preserves a previously verified paid tier while within injected offlineGraceMs,
- *   otherwise falls back to 'free' without locking features.
- * - Signature mismatch / malformed / expired: never applies offline grace; falls back to 'free'
- *   without locking features.
- */
-export async function syncMemberEntitlements(
-  options: EntitlementSyncOptions,
-): Promise<EntitlementSyncResult> {
-  const now = options.now ?? Date.now;
+/** Persistent signed evidence is reverified on every read; a plain local tier file is never trusted. */
+export async function syncMemberEntitlements(options: EntitlementSyncOptions) {
   const ledgerPath = options.ledgerPath ?? defaultMemberTierLedgerPath();
-
-  let rawDoc: unknown;
-  let failureReason: EntitlementVerificationReason | 'network-error' = 'ok';
-
+  const evidencePath = `${ledgerPath}.verified`;
+  const publicKeys = options.publicKeys ?? memberDevicePolicy.publicKeys;
+  let raw: unknown;
+  let reason: EntitlementVerificationReason | 'network-error' | 'older-document' = 'ok';
+  try { raw = await options.fetchEntitlements(); } catch { reason = 'network-error'; }
+  // Read after the fetch: another refresh or signout may have completed while awaiting HTTP.
+  let previous: EntitlementDocument | undefined;
   try {
-    rawDoc = await options.fetchEntitlements();
-  } catch {
-    failureReason = 'network-error';
-  }
-
-  if (failureReason === 'ok') {
-    const verified = verifyEntitlementDocument(rawDoc, options.hmacKey, { now });
-    if (verified.valid && verified.document) {
-      writeMemberTierAtomic(ledgerPath, verified.document.plan);
-      return {
-        ok: true,
-        tier: verified.document.plan,
-        source: 'synced',
-        locked: false,
-        fileWritten: true,
-        ledgerPath,
-        reason: 'ok',
-      };
-    }
-    failureReason = verified.reason;
-  }
-
-  if (failureReason === 'network-error' && options.previousVerifiedDoc) {
-    const graceCheck = verifyEntitlementDocument(options.previousVerifiedDoc, options.hmacKey, {
-      now,
-      graceMs: options.policy.offlineGraceMs,
-    });
-    if (graceCheck.valid && graceCheck.document) {
-      const currentTier = createMemberTierStore({ ledgerPath }).currentTier();
-      let fileWritten = false;
-      if (currentTier !== graceCheck.document.plan) {
-        writeMemberTierAtomic(ledgerPath, graceCheck.document.plan);
-        fileWritten = true;
-      }
-      return {
-        ok: true,
-        tier: graceCheck.document.plan,
-        source: 'offline-grace',
-        locked: false,
-        fileWritten,
-        ledgerPath,
-        reason: failureReason,
-      };
+    const checked = verifyEntitlementDocument(JSON.parse(readFileSync(evidencePath, 'utf8')), publicKeys, options);
+    if (checked.valid) previous = checked.document;
+  } catch { /* No verified evidence yet. */ }
+  let document = previous;
+  let updated = false;
+  if (reason === 'ok') {
+    const checked = verifyEntitlementDocument(raw, publicKeys, options);
+    reason = checked.reason;
+    if (checked.valid) {
+      if (!previous || Date.parse(checked.document.issuedAt) > Date.parse(previous.issuedAt)) {
+        document = checked.document; writeAtomic(evidencePath, document); updated = true;
+      } else reason = 'older-document';
     }
   }
-
-  let fileWritten = false;
-  if (existsSync(ledgerPath)) {
-    writeMemberTierAtomic(ledgerPath, 'free');
-    fileWritten = true;
-  }
-
-  return {
-    ok: false,
-    tier: 'free',
-    source: 'free-fallback',
-    locked: false,
-    fileWritten,
-    ledgerPath,
-    reason: failureReason,
-  };
+  if (document) writeMemberTierAtomic(ledgerPath, document.plan);
+  else rmSync(ledgerPath, { force: true });
+  return { ok: reason === 'ok', tier: document?.plan ?? 'free', source: updated ? 'synced' : document ? 'last-verified' : 'unverified',
+    locked: false as const, fileWritten: updated, ledgerPath, reason, document,
+    asOf: document?.issuedAt, message: reason === 'network-error' ? '서버에 연결하지 못했습니다.'
+      : reason === 'future-document' ? '이 컴퓨터의 시계가 늦습니다. 날짜와 시간을 맞춘 뒤 다시 해 주세요.' : undefined };
+}
+export function clearMemberEntitlements(ledgerPath = defaultMemberTierLedgerPath()) {
+  rmSync(`${ledgerPath}.verified`, { force: true });
+  rmSync(ledgerPath, { force: true });
 }

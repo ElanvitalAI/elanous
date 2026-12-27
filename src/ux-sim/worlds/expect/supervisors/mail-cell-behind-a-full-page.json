@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/MAIL-CELL-BEHIND-A-FULL-PAGE":{"expect":"green","reason":"All of 1001 waiting mails are read, so what comes after a full page is seen.","greenSince":"2026-12-25"}}}

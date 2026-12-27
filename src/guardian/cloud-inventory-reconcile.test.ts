@@ -8,6 +8,9 @@ import { hostRegistryPolicyPath, loadHostTagSchema, parseHostTagSchema } from '.
 import { resetResourceFactsCache, resourceFacts } from '../kit/resource-facts/facts.js';
 import { reconcileClouds, writeHost, type CloudCensus } from '../resource-ledger/host-registry.js';
 import { reconcileCloudInventory } from './cloud-inventory-reconcile.js';
+import { reconcileStep, verifyStep } from '../../graphs/loop-agents/guardian/nodes/host-reconcile.js';
+import { debug } from '../debug/log.js';
+import type { LogRecord } from '../mss/logging/record.js';
 
 const schema = loadHostTagSchema();
 const t0 = new Date('2026-12-11T01:00:00Z');
@@ -40,6 +43,25 @@ const blind: CloudCensus = { instances: [aws1, { provider: 'aws', id: 'i-stray1'
 const clean: CloudCensus = { instances: [aws1, { provider: 'gcp', id: 'g-gcp1', name: 'gcp1', state: 'running' }], measured: ['aws', 'gcp', 'azure', 'runpod'], unavailable: [] };
 
 describe('reconcileCloudInventory', () => {
+  test('verify scopes unavailable inventory-only providers without hiding incidents', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'reconcile-verify-')); temps.push(root);
+    const census: CloudCensus = { instances: [aws1, { provider: 'gcp', id: 'g-gcp1', name: 'gcp1', state: 'running' }], measured: ['aws', 'gcp'], unavailable: ['azure', 'runpod'] };
+    const events: LogRecord[] = [];
+    const unregister = debug.registerSink({ name: 'test-inventory-blind', emit: e => {
+      if (e.category === 'loop.guardian' && e.event === 'inventory-census-unavailable') events.push(e);
+    } });
+    let step: Record<string, unknown>;
+    try { step = await reconcileStep(root, { schema, facts: world(), now: t0, census: async () => census, recentlyProposed: () => false, power: false }); }
+    finally { unregister(); }
+    expect(events.map(e => ({ level: e.level, data: e.data }))).toEqual([{ level: 'info', data: { providers: ['azure', 'runpod'] } }]);
+    expect(step.outcome).toBe('ok');
+    expect(verifyStep(root, t0.getTime()).outcome).toBe('ok');
+    const inventory = JSON.parse(readFileSync(join(root, 'host-registry/reconcile/inventory.json'), 'utf8'));
+    expect(inventory.incidents.map((i: { kind: string; provider: string }) => `${i.kind}:${i.provider}`)).toEqual(['census-blind:azure', 'census-blind:runpod']);
+    const coreBlind = { ...census, measured: ['aws'], unavailable: ['gcp', 'azure', 'runpod'] };
+    await reconcileStep(root, { schema, facts: world(), now: t1, census: async () => coreBlind, recentlyProposed: () => false, power: false });
+    expect(verifyStep(root, t1.getTime()).outcome).toBe('fail');
+  });
   test('the shipped policy carries the inventory block (providers · deadline · cadence)', () => {
     const inv = parseHostTagSchema(readFileSync(hostRegistryPolicyPath(), 'utf8')).reconcile.inventory;
     expect(inv).toMatchObject({ providers: ['aws', 'gcp', 'azure', 'runpod'], cloudOnlyDeadlineMin: 30, costReportEveryH: 24 });

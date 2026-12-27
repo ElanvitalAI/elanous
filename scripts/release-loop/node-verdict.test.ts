@@ -25,7 +25,7 @@ test('T6 PWA accepts only its same-run OP waiver after traffic-gate-passed', asy
     const original = console.log;
     console.log = (line: string) => { lines.push(line); };
     try {
-      const code = await runNodeVerdict(['pwa'], { ELANOUS_GRAPH_CONTEXT: JSON.stringify(value) }, () =>
+      const code = await runNodeVerdict(['pwa'], { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(value) }, () =>
         ({ status: 0, stdout: '{"verdict":"pass"}\n', stderr: '' }));
       return { code, output: lastJsonObject(lines.join('\n')) };
     } finally { console.log = original; }
@@ -133,7 +133,7 @@ test('context reads file input and previous outputs', () => {
   try {
     const file = join(dir, 'context.json');
     writeFileSync(file, JSON.stringify({ graphId: 'release-loop', input: { version: '0.2.4', previousVersion: '0.2.3' }, outputs: { 'version-release': { commit: 'a'.repeat(40) } } }));
-    expect(readGraphContext({ ELANOUS_GRAPH_CONTEXT: file })).toMatchObject({ graphId: 'release-loop', input: { version: '0.2.4', previousVersion: '0.2.3' }, outputs: { 'version-release': { commit: 'a'.repeat(40) } } });
+    expect(readGraphContext({ NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: file })).toMatchObject({ graphId: 'release-loop', input: { version: '0.2.4', previousVersion: '0.2.3' }, outputs: { 'version-release': { commit: 'a'.repeat(40) } } });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -151,7 +151,7 @@ test('the real PWA node entry applies traffic policy around its scenario command
     const before = { global: 'green', reason: 'operator-owned', updatedAt: 'before', heavyLocalBan: false,
       seats: Object.fromEntries(['OP', 'TC', 'MK', 'UX'].map(seat => [seat, { perCycle: 8 }])) };
     writeFileSync(traffic, JSON.stringify(before));
-    const env = { ELANOUS_TRAFFIC_SIGNAL: traffic,
+    const env = { NODE_ENV: 'test' as const, ELANOUS_TRAFFIC_SIGNAL: traffic,
       ELANOUS_GRAPH_CONTEXT: JSON.stringify({ graphId: 'release-loop', nodeId: 'pwa', runId: 'run-node-verdict-pwa',
         input: { version: '0.2.41', previousVersion: '0.2.40' },
         outputs: { 'version-release': { commit: 'a'.repeat(40) }, gate: { outcome: 'ok' } } }) };
@@ -184,7 +184,7 @@ test('the real PWA node entry fails closed before invoking scenarios when policy
   try {
     const traffic = join(root, 'traffic.json');
     writeFileSync(traffic, JSON.stringify({ global: 'green', seats: { OP: { perCycle: 8 } } }));
-    const env = { ELANOUS_TRAFFIC_SIGNAL: traffic,
+    const env = { NODE_ENV: 'test' as const, ELANOUS_TRAFFIC_SIGNAL: traffic,
       ELANOUS_GRAPH_CONTEXT: JSON.stringify({ graphId: 'release-loop', nodeId: 'pwa', runId: 'run-node-verdict-pwa-invalid',
         input: { version: '0.2.41', previousVersion: '0.2.40' },
         outputs: { 'version-release': { commit: 'a'.repeat(40) }, gate: { outcome: 'ok' } } }) };

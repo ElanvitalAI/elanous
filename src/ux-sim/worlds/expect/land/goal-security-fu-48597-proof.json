@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-48597-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "SECURITY-FU-48597: authz review of PR #48597 stage-lead alias resolution — all checks pass without product changes."
+    }
+  }
+}

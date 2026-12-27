@@ -326,6 +326,27 @@ export function triageRound(i: InterRoundInput, p: InterRoundPolicy, now: Date):
     prescription: { ...rx, door: rx.door.replaceAll('<pr>', String(i.pr)), due: new Date(now.getTime() + rx.dueMin * 60_000).toISOString() } };
 }
 
+/** Same-tick prescription for PRs exceeding 3 review rounds: every >3 round PR resolves to prove, split, or delegate. */
+export function triageOver3RoundPr(i: InterRoundInput, p: InterRoundPolicy, now: Date): RoundTriage | null {
+  const t = triageRound(i, p, now);
+  if (!t || t.facts.round <= 3) return t;
+  if (t.verdict === 'prove' || t.verdict === 'split' || t.verdict === 'delegate') return t;
+  const verdict: 'prove' | 'split' | 'delegate' = (t.facts.classes.edge + t.facts.classes.scope) > 0
+    ? 'split'
+    : t.findings.some(f => f.proofDemand)
+      ? 'prove'
+      : (t.facts.classes['over-strict'] + t.facts.classes.stale) > 0
+        ? 'delegate'
+        : 'prove';
+  const rx = p.prescriptions[verdict];
+  return {
+    ...t,
+    verdict,
+    why: `${t.why}; round ${t.facts.round} > 3`,
+    prescription: { ...rx, door: rx.door.replaceAll('<pr>', String(i.pr)), due: new Date(now.getTime() + rx.dueMin * 60_000).toISOString() },
+  };
+}
+
 // ── reader: the saved rounds of a PR (the same review-results files the review door counts) ──────────────────────
 
 /** The PR's model rounds oldest first (one per head · the latest result of a head wins) ⊕ the review loop's triage rejections ⊕

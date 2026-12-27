@@ -1,7 +1,10 @@
 // Synthetic L2 completion enters the live conductor harvest door. Git, salvage and handoff are real;
 // only the PR transport is a port. Workspace allocation / AgentRegistry remain owned by the capsule-path cell.
 import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { createChildHarnessFleetDriver } from '../../../worker/fleet-child-harness.js';
+import { loadWorkerFleetPolicy } from '../../../worker/fleet-policy.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ledgerPath, loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -18,6 +21,7 @@ import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 const at = '2026-12-21T10:00:00.000Z';
 const now = new Date('2026-12-21T10:12:00.000Z');
 const goal = 'SYNTHETIC-PATCH';
+function agentRuntime() { return 'eln'; }
 const end = { state: 'done', turns: 1, sessionId: null, reason: 'synthetic completion', reply: 'Edit complete' } as const;
 
 function fixture(root: string, empty: boolean, ship = true) {
@@ -139,9 +143,9 @@ const shipScenarios: readonly SimWorldScenario[] = [{
 }];
 
 // L2 local salvage uses the same completion/harvest doors, without the HQ ship transport.
-async function localSalvage(ctx: SimWorldScenarioContext, mode: 'commit' | 'empty' | 'refused') {
+export async function localSalvage(ctx: SimWorldScenarioContext, mode: 'commit' | 'empty' | 'refused') {
   const f = fixture(join(ctx.universeRoot, `local-${mode}`), mode === 'empty', false);
-  const initial = { ...end, state: 'blocked' as const, reason: 'done without artifact: no PR named' };
+  const initial = { ...end, reply: mode === 'empty' ? 'verdict=needs-design' : end.reply, state: 'blocked' as const, reason: 'done without artifact: no PR named' };
   let drafts = 0;
   let requestedDraft: boolean | undefined;
   const result = salvagePush({ id: 'local', goalId: goal, goal: 'Edit result.txt', baseSha: f.base, end: initial,
@@ -150,13 +154,46 @@ async function localSalvage(ctx: SimWorldScenarioContext, mode: 'commit' | 'empt
   if (mode === 'commit' && requestedDraft !== true)
     return { ok: false as const, diff: `Salvage PR draft expected true, observed ${String(requestedDraft)}.` };
   const completed = endAfterSalvage(initial, result);
-  // runFleetBatch appends this marker to successful PR-bearing completion envelopes.
-  f.summary = completed.state === 'done' ? `${completed.reply}\nCHILD_RESULT ${goal} pr=123`
-    : childHarnessIncompleteSummary(completed);
+  // Exercise the real child driver as well as local git salvage for the verdict + no-change case.
+  if (mode === 'empty') {
+    const driver = createChildHarnessFleetDriver({
+      git: (cwd, args) => f.git(cwd, args),
+      start: () => {
+        const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
+        child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => true;
+        setTimeout(() => {
+          child.stdout.emit('data', Buffer.from(JSON.stringify({ sessionId: 'fixture', reply: 'verdict=needs-design\nCHILD_HARNESS_END blocked need design' }) + '\n'));
+          child.emit('close', 0);
+        }, 1);
+        return child as unknown as ChildProcess;
+      },
+      rssBytes: () => null,
+      openDraftPr: () => { throw Error('zero-commit result cannot open a PR'); },
+    }, { afterDone: null, shipToHqPolicy: null, continueSettings: { maxContinues: 0, perTurnWallMs: 900000 },
+      env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined } });
+    const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
+    let finished!: () => void;
+    const done = new Promise<void>(resolve => { finished = resolve; });
+    const request = { goal: 'Edit result.txt', owner: 'fixture', params: { repo: f.repo, goalId: goal, runtime: agentRuntime() } };
+    const spawned = await driver.spawn(request, policy, event => { if (event.kind === 'result') finished(); });
+    await done;
+    const collected = await driver.collect!(spawned.ref, policy, 'failed');
+    f.summary = collected.result?.summary ?? '';
+    if (!f.summary.includes('verdict=needs-design') || !f.summary.includes(`CAPSULE_NO_CHANGE ${goal} base=${f.base}`))
+      return { ok: false as const, diff: `child-driver-no-change ${f.summary}` };
+    await driver.cleanup!(spawned.ref, policy);
+  } else {
+    // runFleetBatch appends this marker to successful PR-bearing completion envelopes.
+    f.summary = completed.state === 'done' ? `${completed.reply}\nCHILD_RESULT ${goal} pr=123`
+      : childHarnessIncompleteSummary(completed);
+  }
   const sub = await harvest({ ...ctx, universeRoot: join(ctx.universeRoot, mode) }, f, 'subagent', false, completed.state === 'done' ? 'done' : 'failed');
   const child = await harvest({ ...ctx, universeRoot: join(ctx.universeRoot, mode) }, f, 'child-harness', false, completed.state === 'done' ? 'done' : 'failed');
   const row = sub.rows().batches.batch!.outcomes?.[0];
   const other = child.rows().batches.batch!.outcomes?.[0];
+  if (mode === 'empty') {
+    nodeHarvest(sub.d); nodeHarvest(child.d);
+  }
   const checks: Record<string, boolean> = {
     parity: !!row && !!other && JSON.stringify({ ...row, body: 'child-harness' }) === JSON.stringify(other),
     durable: JSON.stringify(sub.events().find(e => e.kind === 'batch-harvested')?.outcomes?.[0]) === JSON.stringify(row),
@@ -168,7 +205,14 @@ async function localSalvage(ctx: SimWorldScenarioContext, mode: 'commit' | 'empt
   } else {
     Object.assign(checks, { noPr: !sub.rows().batches.batch!.produced && Object.keys(sub.rows().pregates).length === 0,
       notVerified: sub.rows().goals[goal]?.status !== 'done' });
-    if (mode === 'empty') Object.assign(checks, { noChange: row?.class === 'no-change' && drafts === 0 && !result.pushed });
+    if (mode === 'empty') Object.assign(checks, {
+      noChange: row?.class === 'no-change' && other?.class === 'no-change' && drafts === 0 && !result.pushed,
+      noChangeEvent: sub.events().find(e => e.kind === 'batch-harvested')?.outcomes?.[0]?.class === 'no-change'
+        && child.events().find(e => e.kind === 'batch-harvested')?.outcomes?.[0]?.class === 'no-change',
+      exactlyOnce: sub.events().filter(e => e.kind === 'batch-harvested').length === 1
+        && child.events().filter(e => e.kind === 'batch-harvested').length === 1
+        && sub.rows().batches.batch!.outcomes?.length === 1 && child.rows().batches.batch!.outcomes?.length === 1,
+    });
     else {
       const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'local', repo: f.repo }),
         universe: 'sim', stateRoot: join(f.root, 'state'), configDir: join(f.root, 'config'), prodRoot: join(f.root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());

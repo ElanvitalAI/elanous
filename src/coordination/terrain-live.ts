@@ -14,7 +14,8 @@ export const REPO = resolve(import.meta.dir, '../..');
 const PRODUCERS = ['graphs/policies/pipeline-council.yaml', 'graphs/policies/cos-capacity.yaml'];
 
 function yamlFiles(dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
+  // Filesystem directory order is not stable across hosts; terrain consumer maps are shard evidence.
+  for (const name of readdirSync(dir).sort((a, b) => a.localeCompare(b))) {
     const p = join(dir, name);
     const st = statSync(p);
     if (st.isDirectory()) yamlFiles(p, out);

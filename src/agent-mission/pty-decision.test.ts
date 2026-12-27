@@ -8,6 +8,9 @@ import { emitPtyDecision, PTY_DECISION_TEXT_MAX } from './pty-decision.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
 import { runPtyControlLoop, type PtyControlDeps, type RunSupervisor } from '../autopilot/pty-control-loop.js';
 import { decideInterventionStep } from '../self-implement/intervention-step.js';
+import { useSignedInCodexAccount } from './codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 test('repeated choice prompts emit recover decisions in action order', async () => {
   const rows: unknown[] = [];

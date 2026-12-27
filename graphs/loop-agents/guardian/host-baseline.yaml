@@ -148,10 +148,12 @@ items:
   # 켜는 플래그 없음 — 기준선 한 줄이 곧 호출이다. 프로브만 하고(ssh … true) 키·설정은 쓰지 않는다.
   - id: worker-ssh-mesh
     on: remote
-    why: 워커끼리의 SSH 메시가 끊기면 수호자 위생이 원격 호스트에 닿지 못한다 — 기준선이 공유 메시 연산을 호출해 한 방향을 확인한다
+    why: 워커끼리의 SSH 메시가 끊기면 수호자 위생이 원격 호스트에 닿지 못한다 — 기준선이 공유 메시 연산을 호출해 한 방향을 확인하고 기존 권한·키 안에서 수복한다
     sense:
       run:
         argv: [~/.local/share/elanous/bin/elanous, res, mesh-check, --actor, GUARDIAN, --host, '{target}', --peer, '{self}']
         read: ok
     expect: { equals: true }
-    # fix 없음: 프로브가 실패하면 카드(수렴 수단 없음) — 키·설정을 쓰는 수리는 공유 연산의 다른 모드이고 여기선 호출만 증명한다
+    fix:
+      run:
+        argv: [~/.local/share/elanous/bin/elanous, res, mesh-repair, --actor, GUARDIAN, --host, '{target}', --peer, '{self}']

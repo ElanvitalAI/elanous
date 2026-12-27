@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { oldFormText } from '../../src/graph-v2/graph-document.js';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -101,7 +102,7 @@ test('web screen streams the checked-in editor graph through its run API and Tel
   const recipesFile = join(root, 'editor-recipes.yaml');
   writeFileSync(recipesFile, stringifyYaml(Object.fromEntries(['plan', 'build', 'review', 'publish', 'done'].map(name => [name,
     { command: `printf '{"outcome":"ok"}\\n'`, timeout_ms: 1_000 }]))));
-  const graphYaml = readFileSync(join(import.meta.dir, '../../graphs/demo/inside-seed.yaml'), 'utf8');
+  const graphYaml = oldFormText(readFileSync(join(import.meta.dir, '../../graphs/demo/inside-seed.yaml'), 'utf8'), join(import.meta.dir, '../../graphs/demo/inside-seed.yaml'));
   const views: Array<{ runId: string; status: string; path: string[] }> = [];
   const videoTransitions: string[] = [];
   const web = createDemoRunGraphSurfaceAdapter({ graphId: 'inside-seed', graphYaml, recipesFile,
@@ -150,7 +151,7 @@ test('graph adapter does not finish cancellation until its active editor command
   const command = `sleep 0.2; touch '${marker}'`;
   writeFileSync(recipesFile, stringifyYaml(Object.fromEntries(['plan', 'build', 'review', 'publish', 'done'].map(name => [name,
     { command, timeout_ms: 2_000 }]))));
-  const graphYaml = readFileSync(join(import.meta.dir, '../../graphs/demo/inside-seed.yaml'), 'utf8');
+  const graphYaml = oldFormText(readFileSync(join(import.meta.dir, '../../graphs/demo/inside-seed.yaml'), 'utf8'), join(import.meta.dir, '../../graphs/demo/inside-seed.yaml'));
   const controller = new AbortController();
   let abortScheduled = false;
   const adapter = createDemoRunGraphSurfaceAdapter({ graphId: 'inside-seed', graphYaml, recipesFile, videoSources: VIDEO_SOURCES,

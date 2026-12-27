@@ -122,10 +122,12 @@ function withIntentExcerpts(input: ReviewInput): ReviewInput {
   }
   if (!targets.size) return input;
   const items = [...(input.reviewerContext ?? [])];
+  let opened = input.referencedFilesAlreadyOpened ?? 0;
   for (const [path, targetLines] of targets) {
     const indexes = items.flatMap((item, i) => !item.image && contextMatchesDiffPath(item.label, new Set([path])) ? [i] : []);
     if (indexes.some(i => items[i]!.intentExcerpt)) continue;
     const read = indexes.length ? undefined : input.readReferencedFile?.(path);
+    if (read?.kind === 'ok') opened++;
     const body = indexes.length ? items[indexes[0]!]!.body : read?.kind === 'ok' ? read.contents : undefined;
     if (body === undefined) throw new Error(`Unable to read intent target: ${path}`);
     const rows = body.split('\n');
@@ -152,7 +154,7 @@ function withIntentExcerpts(input: ReviewInput): ReviewInput {
       for (const index of indexes.slice(1).reverse()) items.splice(index, 1);
     } else items.push(item);
   }
-  return { ...input, reviewerContext: items };
+  return { ...input, reviewerContext: items, referencedFilesAlreadyOpened: opened };
 }
 
 /** ★ 자율 PR 리뷰 — PR diff 를 critic(llmReview 주입 seam)에 실어 verdict 산출. llmReview 미주입/예외 시
@@ -502,6 +504,7 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
       ...(input.readReferencedFile || input.referencedFilesAlreadyOpened ? {
         referencedFilesOpened: referencedContext.count + (input.referencedFilesAlreadyOpened ?? 0) > 0,
         referencedFilesRead: referencedContext.count + (input.referencedFilesAlreadyOpened ?? 0),
+        ...(referencedContext.paths.length ? { referencedFilesPaths: referencedContext.paths } : {}),
       } : {}),
     }; // 실제 리뷰 완료(fail-soft pass 와 구분).
   } catch (error) {

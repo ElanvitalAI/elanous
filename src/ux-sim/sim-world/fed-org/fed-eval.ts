@@ -6,9 +6,9 @@
 //     disk-backed readFleetReading homes.
 //   - FED-EVAL-MISSING: missing/unknown/unbooted axes (kpi-missing · kpi-unknown · tickAt null · all-missing ·
 //     withListed fallback · uninitialized home) handled explicitly without fabricating ok/0 scores.
-import { mkdirSync, readFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import {
   fleetPolicy,
   judgeFleet,
@@ -32,9 +32,7 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({
 });
 
 function loadShippedFleetPolicy(): FleetPolicy {
-  const doc = parse(
-    readFileSync(join(REPO_ROOT, 'graphs/triggers/supervisor-auditor-agent.yaml'), 'utf8'),
-  ) as { body?: { policies?: Record<string, unknown> } };
+  const doc = readGraphFile(join(REPO_ROOT, 'graphs/triggers/supervisor-auditor-agent.yaml')) as { body?: { policies?: Record<string, unknown> } };
   const policies = doc.body?.policies ?? {};
   return fleetPolicy((name) => {
     const value = policies[name];

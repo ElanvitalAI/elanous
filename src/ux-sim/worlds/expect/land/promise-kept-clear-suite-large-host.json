@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROMISE-KEPT-CLEAR-SUITE-LARGE-HOST": {
+      "expect": "green",
+      "greenSince": "0.4.28",
+      "reason": "Full-suite shards run only on fixed servers or spot hosts with at least 64 GB RAM, excluding 64 GB Macs and waiting when no eligible host exists."
+    }
+  }
+}

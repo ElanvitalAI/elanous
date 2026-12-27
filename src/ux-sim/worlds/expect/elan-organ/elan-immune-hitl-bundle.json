@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-IMMUNE-HITL-BUNDLE": {
+      "expect": "green",
+      "reason": "Login-expiry antigen triggers assignment exclusion and delivers 1 hitl-bundle@1 to COS (0 OP); human answer writes hitl-answer memory; recurrence closes without HITL; out-of-contract inputs refuse with 0 state changes.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

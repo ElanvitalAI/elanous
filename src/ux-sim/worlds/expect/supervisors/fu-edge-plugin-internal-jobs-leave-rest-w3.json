@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-PLUGIN-INTERNAL-JOBS-LEAVE-REST-W3": {
+      "expect": "green",
+      "reason": "The installed plugin HTTP list hides legacy internal jobs without removing their inventory; existing job scenes still run.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

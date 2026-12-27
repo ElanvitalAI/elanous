@@ -1,14 +1,19 @@
-graph_id: latest-refresh
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: latest-refresh
+  version: 1.0.0
+  layer: flow
+  purpose: Refresh local Git refs
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Refresh local Git refs
   description: Sync main and open PR heads for local-git-latest every three minutes.
   managed_by: trigger-registry
   owner: GUARDIAN
   scope: hq
-  absorbs: [cron-latest-refresh-e8f2]
+  absorbs: [ cron-latest-refresh-e8f2 ]
   trigger:
     cron: '*/3 * * * *'
     time_zone: Asia/Seoul
@@ -18,19 +23,19 @@ loop:
   failure:
     goal_deadline_min: 65
     max_attempts: 1
-entry_node: run
-terminal_nodes: [done, failed]
+entry: run
+terminal: [ done, failed ]
 nodes:
-  - node_id: run
-    kind: agent
+  - id: run
+    type: agent
     recipe: cmd:host-schedule-run
     max_visits: 1
-    input:
+    with:
       command: 'zsh "{seatState}/OPS/tools/latest-refresh.sh"'
       timeout_sec: 600
       stamp: '{stateRoot}/loops/host-schedule/latest-refresh.stamp'
       log: '{stateRoot}/loops/host-schedule/latest-refresh.log'
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

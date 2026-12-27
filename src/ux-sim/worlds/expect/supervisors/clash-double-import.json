@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-DOUBLE-IMPORT-JOINED-BY-DEVICE": {
+      "expect": "green",
+      "reason": "Duplicate named bindings join, main bindings are selected with type checking, moved functions are refused and guarded imports remain unchanged",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

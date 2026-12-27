@@ -85,15 +85,30 @@ export function sidePanelWire(mode: DesktopSpace, sides: DesktopSides, browserFu
   return mode === 'terminal' && !browserFull ? 'dock' : 'reset';
 }
 
+/** Terminal mode in a window with no room for the conversation beside the cells (0 = not measured yet). */
+export function foldsRightSide(mode: DesktopSpace, windowPx: number, foldPx: number): boolean {
+  return mode === 'terminal' && windowPx > 0 && windowPx < foldPx;
+}
+
+/**
+ * The sides as this window shows them. In Terminal mode a window narrower than `foldPx` has no room for the conversation beside the
+ * cells: its right side is folded until the person opens it here (`openHere`), and then the left list gives its room, so the cells are never
+ * squeezed to a strip. One side at a time there; what the person saved for the mode is not changed by that.
+ */
+export function sidesInWindow(mode: DesktopSpace, saved: DesktopSides, windowPx: number, foldPx: number, openHere: boolean): DesktopSides {
+  if (!foldsRightSide(mode, windowPx, foldPx) || !saved.right) return saved;
+  return openHere ? { left: false, right: true } : { ...saved, right: false };
+}
+
 /**
  * The window's columns for a mode and its sides (the ratios are graphs/policies/desktop-layout.yaml `modes.*`): Terminal
  * mode = centre cells | right column (conversation over the side panel) — the right column hidden gives the centre 100%;
  * Chat mode = the conversation alone (its right side is the native panel, laid out by the desktop main).
  */
-export function desktopSidesGrid(mode: DesktopSpace, sides: DesktopSides, ratios: { readonly rightWidthRatio: number; readonly chatHeightRatio: number; readonly chatMinHeightPx: number; readonly chatMaxHeightRatio: number }) {
-  const right = ratios.rightWidthRatio * 100;
+export function desktopSidesGrid(mode: DesktopSpace, sides: DesktopSides, ratios: { readonly rightWidthRatio: number; readonly rightMinWidthPx: number; readonly chatHeightRatio: number; readonly chatMinHeightPx: number; readonly chatMaxHeightRatio: number }) {
+  const right = `max(${ratios.rightWidthRatio * 100}%, ${ratios.rightMinWidthPx}px)`;
   const chat = `clamp(${ratios.chatHeightRatio * 100}%, ${ratios.chatMinHeightPx}px, ${ratios.chatMaxHeightRatio * 100}%)`;
   if (mode === 'chat') return { columns: '0% 100%', rows: '100% 0%', rightColumn: false } as const;
   if (!sides.right) return { columns: '100% 0%', rows: '100% 0%', rightColumn: false } as const;
-  return { columns: `${100 - right}% ${right}%`, rows: `${chat} calc(100% - ${chat})`, rightColumn: true } as const;
+  return { columns: `calc(100% - ${right}) ${right}`, rows: `${chat} calc(100% - ${chat})`, rightColumn: true } as const;
 }

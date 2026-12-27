@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/IDLE-SEAT-WAKES-AFTER-RESTART-AND-MAIL":{"expect":"green","greenSince":"IDLE-SEAT-WAKES-AFTER-RESTART-AND-MAIL","reason":"The real coordinator TUI fires an overdue restored wake and starts a turn for idle mail."}}}

@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-READS-THE-FILES-THAT-LANDED
+    module: src/ux-sim/sim-world/judge/judge-reads-the-files-that-landed.ts

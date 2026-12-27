@@ -131,47 +131,75 @@ export function conductPipeline(root: string, file: string, now: Date, halt: boo
           }
         }
         if (!front || tick.order) return;
-        const last = prior.filter(r => stageOf(r) === front.id && parsePredicate(r.verify)?.op !== 'measured').at(-1);
+        const holdMs = (loadRxLeverPolicy().stop?.restMin ?? dueMin) * MIN;
+        const latest = orders();
+        const lastOf = (id: string) => latest.filter(r => stageOf(r) === id && parsePredicate(r.verify)?.op !== 'measured').at(-1);
+        const heldBy = (id: string): RxRow | null => {
+          const r = lastOf(id);
+          if (!r || (r.status !== 'carded' && r.status !== 'escalated')) return null;
+          const atMs = Date.parse(r.at);
+          return Number.isFinite(atMs) && ms - atMs < holdMs ? r : null;
+        };
+        for (const s of fresh.stages) {
+          const h = heldBy(s.id);
+          if (h) blocked[s.id] = h.id;
+          else if (blocked[s.id]?.startsWith(prefix)) delete blocked[s.id];
+        }
+        const target = (heldBy(front.id) || blocked[front.id])
+          ? measured.find(s => s.red && !heldBy(s.id) && !blocked[s.id]) ?? front
+          : front;
+        if (target.id !== front.id) {
+          Object.assign(tick, {
+            stage: target.id,
+            binding: target.overload ? 'pregate_overload' : stageThroughputMetric(target.id),
+            measured: target.overload || (target.value ?? null),
+            target: target.overload ? 0 : target.target ?? null,
+            owner: target.owner,
+            queued: fresh.stages.filter(s => s.red && s.id !== target.id).map(s => s.id),
+          });
+        }
+        const last = lastOf(target.id);
         if (last && !['verified', 'escalated', 'carded'].includes(last.status)) {
           show(last);
           tick.result = 'pending';
           return;
         }
         if (last?.status === 'verified' && Date.parse(fresh.at) <= Date.parse(last.at)) { tick.result = 'awaiting-sample'; return; }
-        const restricted = privileged.test(`${front.action} ${front.why}`);
-        if (!restricted && last && blocked[front.id] === last.id) {
+        const restricted = privileged.test(`${target.action} ${target.why}`);
+        if (!restricted && last && blocked[target.id] === last.id) {
           show(last);
-          tick.result = 'already-escalated';
+          tick.result = last.status === 'carded' ? 'held' : 'already-escalated';
           return;
         }
-        const door = restricted ? null : doorFor(root, front);
+        const door = restricted ? null : doorFor(root, target);
         if (!door || privileged.test(door)) {
           tick.result = restricted || door ? 'approval-required' : 'no-door';
-          tick.incident = `${tick.result}:${front.id}:${front.owner}`;
-          if (blocked[front.id] === tick.incident) return;
-          const body = `${tick.incident} · ${tick.binding} ${front.value}/${front.target} · ${front.action}`;
+          tick.incident = `${tick.result}:${target.id}:${target.owner}`;
+          if (blocked[target.id] === tick.incident) return;
+          const body = `${tick.incident} · ${tick.binding} ${target.value}/${target.target} · ${target.action}`;
           card(`tc:${tick.incident}:${since}`, body);
-          if (tick.result === 'approval-required') blocked[front.id] = tick.incident;
+          if (tick.result === 'approval-required') blocked[target.id] = tick.incident;
           return;
         }
-        const binding = front.overload ? 'pregate_overload' : stageThroughputMetric(front.id);
-        const row = rxRow({ id: `${prefix}${front.id}@${at}`, elan: 'TC', actor: front.owner, door, kpi: binding,
-          symptom: front.overload ? front.why : `${front.id} ${front.value}/${front.target} · queue ${front.queue ?? '?'}`, verify: front.overload ? `${binding} < ${front.overload}` : `${binding} > ${front.value}`,
+        const binding = target.overload ? 'pregate_overload' : stageThroughputMetric(target.id);
+        const row = rxRow({ id: `${prefix}${target.id}@${at}`, elan: 'TC', actor: target.owner, door, kpi: binding,
+          symptom: target.overload ? target.why : `${target.id} ${target.value}/${target.target} · queue ${target.queue ?? '?'}`, verify: target.overload ? `${binding} < ${target.overload}` : `${binding} > ${target.value}`,
           due: new Date(ms + dueMin * MIN).toISOString() }, now, loadElanLedgerPolicy());
         save(row);
         show(row);
         tick.result = 'ordered';
-        if (front.id === 'review') {
+        if (target.id === 'review') {
           const fire = liveRelaunchPorts(root).fire(door, row.id, now);
           save({ ...row, status: fire.ok ? 'done' : 'failed', why: fire.line });
           if (!fire.ok) tick.result = 'wake-failed';
         }
       }, { breakDeadHolder: true });
-      if (front && tick.result === 'no-door' && tick.incident && blocked[front.id] !== tick.incident) {
-        const cell = `TC-NO-DOOR-${front.id.toUpperCase()}-${front.owner}`;
-        const title = `Add a guarded ${front.id} act door for ${front.owner}`;
-        if (!mail.fileGoal?.(cell, title, 'BRD', tick.incident, `${title}. ${front.action}`, `TC can order ${front.owner} and verify ${tick.binding} improves.`)) throw new Error(`BRD filing pending for ${cell}`);
-        blocked[front.id] = tick.incident;
+      const noDoorStage = tick.stage ? measured.find(s => s.id === tick.stage) ?? front : front;
+      if (noDoorStage && tick.result === 'no-door' && tick.incident && blocked[noDoorStage.id] !== tick.incident) {
+        const cell = `TC-NO-DOOR-${noDoorStage.id.toUpperCase()}-${noDoorStage.owner}`;
+        const title = `Add a guarded ${noDoorStage.id} act door for ${noDoorStage.owner}`;
+        if (!mail.fileGoal?.(cell, title, 'BRD', tick.incident, `${title}. ${noDoorStage.action}`, `TC can order ${noDoorStage.owner} and verify ${tick.binding} improves.`)) throw new Error(`BRD filing pending for ${cell}`);
+        blocked[noDoorStage.id] = tick.incident;
       }
     } catch (e) { tick.result = `error: ${String(e)}`; tick.incident = null; }
     const all = orders();

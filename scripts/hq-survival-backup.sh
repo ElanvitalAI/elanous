@@ -49,6 +49,7 @@ T1_PATHS=""
 T2_SQLITE=""
 T2_PATHS=""
 GRAPH_PRUNE_SEGMENTS=""
+T2_SUCCESS_LIMIT_SEC=""
 
 resolve_graph_targets() {
   local graph_out gkey gval
@@ -65,6 +66,7 @@ resolve_graph_targets() {
       T2_SQLITE) T2_SQLITE="$gval" ;;
       T2_PATHS) T2_PATHS="$gval" ;;
       PRUNE_SEGMENTS) GRAPH_PRUNE_SEGMENTS="$gval" ;;
+      T2_SUCCESS_LIMIT_SEC) T2_SUCCESS_LIMIT_SEC="$gval" ;;
     esac
   done <<< "$graph_out"
 }
@@ -109,10 +111,27 @@ if [[ "$CMD" =~ ^(t1|t2|full)$ ]] && [ "${HQ_BACKUP_KERNEL_LOCKED:-0}" != 1 ]; t
   exec python3 -c '
 import errno, fcntl, os, signal, subprocess, sys, time
 path, cmd, script, event = sys.argv[1:]
+state = os.path.dirname(path)
+waiting = os.path.join(state, "t2.waiting")
+def mark_waiting():
+    # Record that t2 is queued. Never touch the lock a running copy holds.
+    # The next t1 owes one skipped turn; the one after that runs normally.
+    fd = os.open(waiting, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, (str(int(time.time())) + "\n").encode())
+    finally:
+        os.close(fd)
+    open(os.path.join(state, "t1.skip"), "w").close()
+def clear_waiting():
+    try:
+        os.unlink(waiting)
+    except FileNotFoundError:
+        pass
 try:
     paths = ([path] if cmd == "t2" else
              [path + ".t1"] if cmd == "t1" else [path, path + ".t1"])
     fds = []
+    noted_gap = False
     deadline = time.monotonic() + 600
     for lock_path in paths:
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -126,12 +145,26 @@ try:
                     raise
                 if cmd != "t2":
                     sys.exit(75)
+                mark_waiting()
+                if not noted_gap:
+                    noted_gap = True
+                    gap = subprocess.call(["bash", script, "t2-gap", "--event", event])
+                    if gap not in (0, 75):
+                        sys.exit(gap)
                 if time.monotonic() >= deadline:
                     print("copy lock wait timed out after 600 seconds", file=sys.stderr)
                     sys.exit(75)
                 time.sleep(1)
+    if cmd == "t2":
+        clear_waiting()
     env = dict(os.environ, HQ_BACKUP_KERNEL_LOCKED="1")
-    if cmd == "t1" and os.path.isdir(os.path.join(os.path.dirname(path), "copy.lock")):
+    owed = os.path.join(state, "t1.skip")
+    if cmd == "t1" and os.path.isfile(owed):
+        # The next t1 after a queued t2 skips one turn. The one after runs normally.
+        os.unlink(owed)
+        print("t1 SKIP · t2 waiting")
+        sys.exit(0)
+    if cmd == "t1" and os.path.isdir(os.path.join(state, "copy.lock")):
         # Old versions also recover copy.lock under this legacy inode. Hold it
         # only for recovery, never for the small copy itself.
         legacy = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -229,7 +262,7 @@ PY
 }
 acquire_copy_lock() {
   local name="$1" tier="$2" mode="${3:-acquire}" lock="$STATE/$1" reap="$STATE/${1%.lock}.reap"
-  local owner current probe noted now reclaimed
+  local owner current probe now reclaimed
   while :; do
     if [ "$mode" = acquire ]; then
       if mkdir "$lock" 2>/dev/null; then
@@ -241,9 +274,6 @@ acquire_copy_lock() {
       fi
     else
       [ -d "$lock" ] || return 0
-      noted=$(cat "$lock/tier" 2>/dev/null)
-      # New t1 is safe to overlap; a missing/unknown note may be an old t2.
-      [ "$noted" = t1 ] && return 0
     fi
     # The normal t1 path cannot reap the legacy directory without holding
     # its advisory inode: an older process could be recovering it concurrently.
@@ -305,7 +335,7 @@ mkdir -p "$(dirname "$LEDGER")" "$WORK" "$STATE"
 [ -f "$LEDGER" ] || printf 'ts\tcmd\tmode\tresult\tseconds\tdbs_ok\tdetail\n' > "$LEDGER"
 
 ledger() {
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$TS" "$CMD" "$1" "$2" "$(( $(date +%s) - T0 ))" "$3" "$4" >> "$LEDGER"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$TS" "$CMD" "$1" "$2" "$(( $(date +%s) - T0 ))" "$3" "peer=${PEER:-local} $4" >> "$LEDGER"
 }
 getst() { cat "$STATE/$1" 2>/dev/null || echo "${2:-}"; }
 setst() { printf '%s\n' "$2" > "$STATE/$1"; }
@@ -349,13 +379,15 @@ sqlite_snap() {
   [ -f "$SRC/$rel" ] || return 0
   mkdir -p "$(dirname "$out")" || return 1
   if ! command -v sqlite3 >/dev/null 2>&1; then
-    bun_sqlite "$SRC/$rel" "$out" && return 0
-    rm -f "$out"
-    return 1
+    bun_sqlite "$SRC/$rel" "$out" || { rm -f "$out"; return 1; }
+  else
+    { sqlite3 -batch -cmd ".timeout 20000" "$SRC/$rel" ".backup '$out'" \
+      || { rm -f "$out" && sqlite3 -batch -cmd ".timeout 20000" "$SRC/$rel" "VACUUM INTO '$out'"; }; } \
+      && sqlite3 -batch "$out" "pragma journal_mode=DELETE;" >/dev/null || return 1
   fi
-  { sqlite3 -batch -cmd ".timeout 20000" "$SRC/$rel" ".backup '$out'" \
-    || { rm -f "$out" && sqlite3 -batch -cmd ".timeout 20000" "$SRC/$rel" "VACUUM INTO '$out'"; }; } \
-    && sqlite3 -batch "$out" "pragma journal_mode=DELETE;" >/dev/null
+  # Stable attributes let rsync link an unchanged snapshot. WAL-only changes
+  # can keep the source mtime, so the push must also compare content.
+  touch -r "$SRC/$rel" "$out"
 }
 
 stage_files() {
@@ -409,9 +441,14 @@ stage_standby_tools() {
 }
 
 push_tier_local() {
-  local tier="$1" stage="$2"
+  local tier="$1" stage="$2" prev
+  local link_dest=()
   mkdir -p "$RROOT/$tier/.incoming" || return 1
-  rsync -a --delete --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$RROOT/$tier/.incoming/" || return 1
+  prev=$(readlink "$RROOT/$tier/latest" 2>/dev/null || :)
+  [ -z "$prev" ] || link_dest+=("--link-dest=../$prev")
+  # SQLite snapshots have a fresh mtime even when their bytes have not changed.
+  # Compare bytes before linking to an immutable previous generation.
+  rsync -a --checksum --delete ${link_dest[@]+"${link_dest[@]}"} --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$RROOT/$tier/.incoming/" || return 1
   mv "$RROOT/$tier/.incoming" "$RROOT/$tier/$TS" || return 1
   (cd "$RROOT/$tier" && ln -sfn "$TS" latest && ln -sfn "$tier/$TS" "../latest-$tier")
 }
@@ -429,7 +466,7 @@ push_tier_remote() {
   prev=$($SSH "$PEER" "mkdir -p -- $remote_tier && (readlink $remote_tier/latest 2>/dev/null || :)") || return 1
   [ -n "$prev" ] && ld="--link-dest=../$prev"
   # Quote for the peer's shell and disable newer rsync's additional escaping.
-  RSYNC_OLD_ARGS=1 rsync -a --delete --rsync-path="nice -n $COPY_NICE sh -c 'if command -v ionice >/dev/null; then exec ionice -c 3 rsync \"\$@\"; else exec rsync \"\$@\"; fi' sh" -e "$SSH" $ld --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$PEER:$remote_dest" 2>>"$stage/.err" || return 1
+  RSYNC_OLD_ARGS=1 rsync -a --checksum --delete --rsync-path="nice -n $COPY_NICE sh -c 'if command -v ionice >/dev/null; then exec ionice -c 3 rsync \"\$@\"; else exec rsync \"\$@\"; fi' sh" -e "$SSH" $ld --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$PEER:$remote_dest" 2>>"$stage/.err" || return 1
   $SSH "$PEER" "cd -- $remote_tier && mv .incoming $(remote_quote "$TS") && ln -sfn -- $(remote_quote "$TS") latest && ln -sfn -- $(remote_quote "$tier/$TS") '../latest-$tier'"
 }
 
@@ -499,7 +536,8 @@ apply_mirror_body() {
     (cd "$t1" && find . -type f) > "$parts/t1.next" || return 1
     { cat "$parts/t1.next"; if [ -f "$parts/t1" ]; then cat "$parts/t1"; fi; } | sort -u > "$parts/t1.both" || return 1
     mv "$parts/t1.both" "$parts/t1" || return 1
-    rsync -a --no-links "$t1/" "$next_dir/" </dev/null || return 1
+    # SQLite snapshots can change in the WAL without changing size or source mtime.
+    rsync -a --checksum --no-links "$t1/" "$next_dir/" </dev/null || return 1
     while IFS= read -r rel; do
       case "$rel" in *.zst) if command -v zstd >/dev/null 2>&1; then zstd -d -q -f --rm "$next_dir/$rel" </dev/null || return 1; fi ;; esac
     done < "$parts/t1.next"
@@ -518,17 +556,18 @@ apply_mirror_body() {
   done < <(mirror_db_names "$parts")
   if [ "$ok" -eq "$n" ]; then
     if [ -d "$t2_root/seat-state" ]; then
-      mkdir -p "$next_dir/seat-state-tools"
+      mkdir -p "$next_dir/seat-state-tools" || return 1
       rsync -a --no-links "${STANDBY_TOOL_EX[@]}" "$t2_root/seat-state/" "$next_dir/seat-state-tools/" || return 1
       if [ -n "$standby_seat_state" ]; then
-        mkdir -p "$standby_seat_state"
-        rsync -a --backup --suffix=.pre-hqmove "${STANDBY_TOOL_EX[@]}" "$t2_root/seat-state/" "$standby_seat_state/"
+        mkdir -p "$standby_seat_state" || return 1
+        rsync -a --backup --suffix=.pre-hqmove "${STANDBY_TOOL_EX[@]}" "$t2_root/seat-state/" "$standby_seat_state/" || return 1
       fi
     fi
     printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
     if [ -d "$mirror_dir" ]; then mv "$mirror_dir" "${mirror_dir}.old-${tag}" || return 1; fi
     if ! mv "$next_dir" "$mirror_dir"; then
       if [ -d "${mirror_dir}.old-${tag}" ]; then mv "${mirror_dir}.old-${tag}" "$mirror_dir"; fi
+      echo "mirror=REFUSED(publish)"
       return 1
     fi
     # The replaced mirror is the next working copy; interrupted copies never replace a complete one.
@@ -542,8 +581,9 @@ apply_mirror_body() {
 }
 
 apply_mirror() {
+  local standby_seat_state="${HQ_BACKUP_STANDBY_SEAT_STATE:-}"
   if [ "$LOCAL_MODE" = "1" ]; then
-    apply_mirror_body "$TS" "$RROOT" "$MIRROR" "${HQ_BACKUP_STANDBY_SEAT_STATE:-}"
+    apply_mirror_body "$TS" "$RROOT" "$MIRROR" "$standby_seat_state"
   else
     [ -n "$PEER" ] || { echo "mirror=REFUSED(no-peer)"; return 1; }
     {
@@ -565,6 +605,55 @@ mirror_sound() {
   } | $SSH "$PEER" "bash -s -- $(remote_quote "$MIRROR")"
 }
 
+note_t2_gap() {
+  local limit="${T2_SUCCESS_LIMIT_SEC:-}" verdict now age file key
+  [ -n "$limit" ] || return 0
+  [[ "$limit" =~ ^[0-9]+$ ]] || { echo "t2 success limit is not a number" >&2; return 1; }
+  verdict=$(python3 - "$LEDGER" "$limit" <<'PY'
+import sys, time
+from datetime import datetime
+ledger, limit = sys.argv[1], int(sys.argv[2])
+now = int(time.time())
+last = None
+try:
+    with open(ledger, encoding="utf-8") as handle:
+        for line in handle:
+            cols = line.rstrip("\n").split("\t")
+            if len(cols) >= 4 and cols[1] == "t2" and cols[2] == "t2" and cols[3] == "OK":
+                last = cols[0]
+except OSError as error:
+    print("unread " + str(error))
+    raise SystemExit(2)
+if last is None:
+    age = 0
+else:
+    try:
+        stamp = datetime.strptime(last.split("-", 1)[0] + "-" + last.split("-", 2)[1], "%Y%m%d-%H%M%S")
+    except (IndexError, ValueError):
+        print("unread bad-ledger-time")
+        raise SystemExit(2)
+    age = max(0, now - int(stamp.timestamp()))
+print(("open" if age >= limit else "fresh") + " " + str(now) + " " + str(age))
+PY
+  ) || { echo "t2 gap could not be read" >&2; return 1; }
+  case "$verdict" in
+    fresh*) return 0 ;;
+    open*) ;;
+    *) echo "t2 gap could not be read: $verdict" >&2; return 1 ;;
+  esac
+  now=${verdict#open }; now=${now%% *}; age=${verdict##* }
+  file="$STATE/incidents/t2-no-success"
+  if [ -f "$file" ]; then
+    [ -r "$file" ] || { echo "t2 incident could not be read" >&2; return 1; }
+    echo "t2 incident already open"; return 0
+  fi
+  mkdir -p "$STATE/incidents" || return 1
+  key="hq-survival-backup-t2-no-success"
+  printf 'key=%s\nopened=%s\nage_sec=%s\nlimit_sec=%s\n' "$key" "$now" "$age" "$limit" > "$file.tmp.$$" || return 1
+  mv "$file.tmp.$$" "$file" || return 1
+  echo "t2 incident opened key=$key"
+}
+
 run_t2() {
   local st="$WORK/t2-$TS" f fail=0
   CURRENT_WORK="$st"
@@ -580,6 +669,7 @@ run_t2() {
   [ "$fail" -eq 0 ] || res="FAIL"
   ledger t2 "$res" "-" "event=${EVENT:--} stage_fail=$fail"
   rm -rf "$st"
+  if [ "$res" = "OK" ]; then rm -f "$STATE/incidents/t2-no-success"; else note_t2_gap || true; fi
   echo "t2 $res"
   [ "$res" = "OK" ]
 }
@@ -592,7 +682,11 @@ step() {
   shift
   t0=$(date +%s)
   rm -f "$st/.err"
-  if "$@" 2> "$heard"; then cat "$heard" >&2; rm -f "$heard"; return 0; fi
+  if "$@" 2> "$heard"; then
+    timings="${timings}${timings:+,}${name}:$(( $(date +%s) - t0 ))s"
+    cat "$heard" >&2; rm -f "$heard"; return 0
+  fi
+  timings="${timings}${timings:+,}${name}:$(( $(date +%s) - t0 ))s"
   cat "$heard" >&2
   fail=$((fail + 1))
   if [ -z "$why" ]; then
@@ -609,8 +703,21 @@ step() {
 hash_step() { h=$(hash_stage "$st"); }
 apply_step() { mir=$(apply_mirror); }
 
+# A pre-upgrade row cannot establish which peer owns the mirror. Re-apply it once
+# rather than allowing SAME-CONTENT to strand that peer without attributable evidence.
+mirror_has_peer_evidence() {
+  [ -n "$PEER" ] && awk -F '\t' -v peer="$PEER" '
+    $2 == "t1" && index($0, "mirror=") {
+      n = split($0, words, /[[:space:]]+/); owned = 0
+      for (i = 1; i <= n; i++) if (words[i] == "standby=" peer) owned = 1
+      if (owned) good = ($4 == "OK" && $0 ~ /mirror=applied dbs=[0-9]+\/[0-9]+/)
+    }
+    END { exit !good }
+  ' "$LEDGER"
+}
+
 run_t1() {
-  local st="$WORK/t1-$TS" f fail=0 h lasth mir="mirror=skipped" vault_note="" why=""
+  local st="$WORK/t1-$TS" f fail=0 h lasth mir="mirror=skipped" vault_note="" why="" timings=""
   CURRENT_WORK="$st"
   mkdir -p "$st/elanous"
   for f in $T1_SQLITE; do step "snapshot:$f" sqlite_snap "$f" "$st"; done
@@ -619,21 +726,21 @@ run_t1() {
     vault_note=" · vault bundle skipped: age missing"
   fi
   if ! step config-redaction stage_redacted_config "$st" vault; then
-    ledger t1 FAIL "-" "event=${EVENT:--} config-redaction-failed · $why"
+    ledger t1 FAIL "-" "event=${EVENT:--} config-redaction-failed · $why timings=$timings"
     rm -rf "$st"
     echo "t1 FAIL · config-redaction-failed"
     return 1
   fi
   # Include the ciphertext so a secret-only change cannot be skipped.
   if ! step hash hash_step; then
-    ledger t1 FAIL "-" "event=${EVENT:--} hash-failed$vault_note · $why"
+    ledger t1 FAIL "-" "event=${EVENT:--} hash-failed$vault_note · $why timings=$timings"
     rm -rf "$st"
     echo "t1 FAIL · hash-failed$vault_note"
     return 1
   fi
   lasth=$(getst t1.hash "")
-  if [ "$h" = "$lasth" ] && [ "$fail" -eq 0 ] && [ "$FORCE_APPLY_MIRROR" != "1" ] && [ "$(getst mirror.peer)" = "$PEER" ] && mirror_sound; then
-    ledger t1 SAME-CONTENT "-" "event=${EVENT:--} hash=$h$vault_note"
+  if [ "$h" = "$lasth" ] && [ "$fail" -eq 0 ] && [ "$FORCE_APPLY_MIRROR" != "1" ] && [ "$(getst mirror.peer)" = "$PEER" ] && mirror_has_peer_evidence && mirror_sound; then
+    ledger t1 SAME-CONTENT "-" "event=${EVENT:--} hash=$h$vault_note timings=$timings"
     rm -rf "$st"
     echo "t1 SAME-CONTENT$vault_note"
     return 0
@@ -646,7 +753,7 @@ run_t1() {
   local res="OK"
   [ "$fail" -eq 0 ] || res="FAIL"
   [ "$res" = "OK" ] && { setst t1.hash "$h"; setst mirror.peer "$PEER"; }
-  ledger t1 "$res" "-" "event=${EVENT:--} hash=$h $mir$vault_note${why:+ · $why}"
+  ledger t1 "$res" "-" "event=${EVENT:--} hash=$h standby=$PEER $mir$vault_note${why:+ · $why} timings=$timings"
   rm -rf "$st"
   echo "t1 $res · $mir$vault_note"
   [ "$res" = "OK" ]
@@ -698,16 +805,16 @@ case "$CMD" in
   fingerprint) run_fingerprint ;;
   t1) run_t1 ;;
   t2) run_t2 ;;
-  full)
-    # HQ-MOVE-TOOLING-FIXES: run t2 FIRST so graph-trigger-registry.db & standby trigger tools are fresh
-    # before t1 calls apply_mirror (and force apply_mirror even when t1 content hash is unchanged).
-    EVENT="${EVENT:-full}"
+  t2-gap) note_t2_gap || exit 1 ;;
+  full|daily)
+    # Refresh t2 before mirroring t1 so daily events cannot starve t2 or publish stale trigger state.
+    EVENT="${EVENT:-$CMD}"
     run_t2 || exit 1
     T0=$(date +%s)
     FORCE_APPLY_MIRROR=1 run_t1
     ;;
   *)
-    echo "usage: $0 <targets|fingerprint|t1|t2|full> [--event <name>]" >&2
+    echo "usage: $0 <targets|fingerprint|t1|t2|full|daily> [--event <name>]" >&2
     exit 2
     ;;
 esac

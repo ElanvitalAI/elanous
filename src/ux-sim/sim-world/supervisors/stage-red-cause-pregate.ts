@@ -1,8 +1,9 @@
 // A partial repair: an interrupted placement must not be reported as a server refusal.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { runCeoTick } from '../../../kit/op-mandate/live.js';
 import { gatherCauses } from '../../../kit/stage-capacity/causes.js';
-import { loadStageCapacity, tailSince } from '../../../kit/stage-capacity/live.js';
+import { loadStageCapacity, stageCapacityTick, tailSince } from '../../../kit/stage-capacity/live.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -22,6 +23,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const counts = gatherCauses(root, now, loadStageCapacity(), { pregate: keys, pregateWhole: true, landed: [], tailSince }).pregate?.counts;
     recorder.event('pregate.causes', { counts });
     const want = [{ id: 'no-server', n: 59, detail: 'room-0 19 · overloaded 3 · not-ready 2' }, { id: 'check-queued', n: 21 }];
-    return JSON.stringify(counts) === JSON.stringify(want) ? { ok: true } : { ok: false, diff: `placement counts: ${JSON.stringify(counts)}` };
+    const causeNamed = JSON.stringify(counts) === JSON.stringify(want);
+    const saved = process.env.ELANOUS_PHASE_OFF;
+    process.env.ELANOUS_PHASE_OFF = '1';
+    const listed: string[][] = [];
+    try {
+      for (const key of keys) writeFileSync(join(dir, `${key}.json`), JSON.stringify({ key, status: 'queued', kind: 'cheap-check', queuedAt: at, submittedAt: at, by: 'scene', params: {}, attempt: 1 }));
+      for (let n = 1; n <= 2; n++) {
+        stageCapacityTick(root, now + (n - 1) * 15 * 60_000, 50, { idleWithWork: 0, pregateWaiting: 0, pregateRoom: 4, landsPerHour: 40, trainQueue: 0 });
+        const row = await runCeoTick({
+          root, nowMs: now + n * 15 * 60_000, version: '0.4.28', door: () => ({ rc: 0, out: '' }),
+          ports: { fedKpi: () => null, loadPerCpu: () => 0.2, hqCauses: () => [], hqTop: () => [] },
+        });
+        listed.push(row.deviations.filter(d => d.symptom === 'stage-red').map(d => d.key).filter(k => k.includes('pregate')));
+      }
+    } finally {
+      if (saved === undefined) delete process.env.ELANOUS_PHASE_OFF; else process.env.ELANOUS_PHASE_OFF = saved;
+      rmSync(join(root, 'stage-capacity'), { recursive: true, force: true });
+      rmSync(join(root, 'elan'), { recursive: true, force: true });
+    }
+    recorder.event('pregate.ceo-ticks', { pregate: listed });
+    const ticksClear = JSON.stringify(listed) === JSON.stringify([[], []]);
+    return causeNamed && ticksClear ? { ok: true } : { ok: false, diff: `placement counts: ${JSON.stringify(counts)} ticks ${JSON.stringify(listed)}` };
   },
 }];

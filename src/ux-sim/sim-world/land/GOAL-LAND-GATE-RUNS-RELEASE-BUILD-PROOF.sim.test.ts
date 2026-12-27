@@ -11,7 +11,7 @@ test('GOAL-LAND-GATE-RUNS-RELEASE-BUILD-PROOF: real bundle build and real daemon
   const recorder = { event(name: string, data: Record<string, unknown>) { events.push({ name, data }); } } as unknown as SimWorldScenarioContext['recorder'];
   try {
     for (const scenario of simWorldScenarios) {
-      const res = await scenario.run({ world: 'land', scenarioId: scenario.id, engine: 'legacy', seed: 1, universeRoot, random: () => 0,
+      const res = await scenario.run({ world: 'land', scenarioId: scenario.id, engine: 'legacy', seed: 1, universeRoot, readProduct: () => { throw new Error('Unexpected product read'); }, random: () => 0,
         device: () => { throw new Error('no device'); }, recorder });
       expect(res).toEqual({ ok: true });
     }

@@ -20,7 +20,7 @@
 //          outcome or reason, else the record's ok) / 수복과 인계 = an
 //          unreadable event ledger serves the state's facts and says `eventsUnreadable: true`; nothing is ever written.
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
-import { graphRunEventLedgerPath, readGraphRunEvents } from '../../graph-runner/graph-run-event-ledger.js';
+import { graphRunEventLedgerPath, readRequiredGraphRunEvents } from '../../graph-runner/graph-run-event-ledger.js';
 import type { GraphEvent } from '../../graph-runner/graph-events.js';
 import { findGraphRuns, readGraphRun, type GraphRunState } from '../../graph-runner/runner.js';
 import { lastJsonObject } from '../../graph-runner/runner-primitives.js';
@@ -48,6 +48,8 @@ export interface GraphRunFeedLedger {
   readonly roads: Record<string, { road: 'api' | 'browser' | 'screen'; reason: string }>;
   readonly organRefs: Record<string, { organ: string; gen: number }>;
   readonly eventsUnreadable: boolean;
+  readonly eventsMissing?: boolean;
+  readonly stageLines: Record<string, Array<Record<string, unknown>>>;
   readonly graphWarnings?: GraphRunState['graphWarnings'];
 }
 
@@ -108,7 +110,14 @@ export function graphRunFeedLedger(state: GraphRunState, events: readonly GraphE
       const declared = rec ? str(outputOf(rec)?.outcome) : null;
       const outcome = declared ?? str(e.data?.outcome) ?? str(e.data?.reason) ?? (rec ? (rec.ok ? 'pass' : 'fail') : null);
       if (!outcome) continue;
-      steps.push({ seq: e.sequence, ts, type: 'node-exit', node, outcome });
+      const reason = str(e.data?.reason);
+      steps.push({ seq: e.sequence, ts, type: 'node-exit', node, outcome, ...(reason && reason !== outcome ? { reason } : {}) });
+      // Visit diagnostics explain the stop; lifecycle markers are not diagnostics.
+      const diagnosticReason = str(rec?.reason) ?? str(rec?.error) ?? str(rec ? outputOf(rec)?.reason : null)
+        ?? (reason && !['terminal', 'no-outgoing-edge'].includes(reason) ? reason : null);
+      const step = steps[steps.length - 1]!;
+      if (diagnosticReason && (diagnosticReason !== outcome || !str(e.data?.outcome))) Object.assign(step, { reason: diagnosticReason });
+      else delete (step as { reason?: string }).reason;
       const next = str(e.data?.nextNodeId);
       if (next) steps.push({ seq: e.sequence, ts, type: 'edge-taken', from: node, to: next, via: 'outcome' });
     }
@@ -140,6 +149,11 @@ export function graphRunFeedLedger(state: GraphRunState, events: readonly GraphE
   const maps: Record<string, { done: number; total: number }> = {};
   const roads: GraphRunFeedLedger['roads'] = {};
   const organRefs: Record<string, { organ: string; gen: number }> = {};
+  const stageLines: Record<string, Array<Record<string, unknown>>> = {};
+  for (const e of sorted) {
+    if (e.type !== 'stage.event' || !e.source.nodeId || typeof e.data?.type !== 'string') continue;
+    (stageLines[e.source.nodeId] ??= []).push({ ...e.data, organ: state.runId, gen: 1, seq: e.sequence, at: e.emittedAt });
+  }
   for (const rec of state.nodes) {
     const out = outputOf(rec);
     const ev = out?.evidence && typeof out.evidence === 'object' ? out.evidence as Record<string, unknown> : null;
@@ -156,7 +170,7 @@ export function graphRunFeedLedger(state: GraphRunState, events: readonly GraphE
   }
   return {
     runId: state.runId, graphId: state.graphId, graphVersion: state.graphExtensionLedger?.graphHash ?? null, status: state.status,
-    startedAt: state.startedAt ?? null, steps, maps, roads, organRefs, eventsUnreadable,
+    startedAt: state.startedAt ?? null, steps, maps, roads, organRefs, eventsUnreadable, stageLines,
     ...(state.graphWarnings?.length ? { graphWarnings: state.graphWarnings } : {}),
   };
 }
@@ -177,15 +191,21 @@ export function handleGraphRunFeed(method: string, pathname: string, deps: Graph
   }
   const [, graphId, runId] = one!;
   let state: GraphRunState;
-  try { state = readGraphRun(graphId!, runId!, root); } catch {
-    debug.log('nexus.run-feed', 'not-found', { graphId, runId });
-    return jsonResponse({ error: 'not-found', id: graphId, runId }, 404);
+  try { state = readGraphRun(graphId!, runId!, root); } catch (error) {
+    const missing = error != null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
+    debug.log('nexus.run-feed', missing ? 'not-found' : 'unreadable', { graphId, runId });
+    return jsonResponse({ error: missing ? 'not-found' : 'unreadable', id: graphId, runId }, missing ? 404 : 500);
   }
   if (state.graphId !== graphId) return jsonResponse({ error: 'not-found', id: graphId, runId }, 404);
   let events: GraphEvent[] = [];
   let unreadable = false;
-  try { events = readGraphRunEvents(graphRunEventLedgerPath(root, graphId!, runId!)); } catch { unreadable = true; }
-  const ledger = graphRunFeedLedger(state, events, unreadable);
-  debug.log('nexus.run-feed', 'run', { graphId, runId, steps: ledger.steps.length, eventsUnreadable: unreadable });
+  let missing = false;
+  try { events = readRequiredGraphRunEvents(graphRunEventLedgerPath(root, graphId!, runId!)); }
+  catch (error) {
+    if (error != null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') missing = true;
+    else unreadable = true;
+  }
+  const ledger = { ...graphRunFeedLedger(state, events, unreadable), eventsMissing: missing };
+  debug.log('nexus.run-feed', 'run', { graphId, runId, steps: ledger.steps.length, eventsUnreadable: unreadable, eventsMissing: missing });
   return jsonResponse({ id: graphId, ledger });
 }

@@ -10,19 +10,25 @@
 # heuristic fallback) · dispatch (supply → the fleet conductor's queue) · prescribe (one bundled mail to the owner) — lands next.
 # Node kinds: observe (probe) · gate (verify) · agent = in-process code (judge · record). Handlers = src/kit/pipeline-check/run.ts ·
 # numbers = graphs/policies/pipeline-check.yaml.
-graph_id: pipeline-check
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: pipeline-check
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
-entry_node: probe
-terminal_nodes: [done, failed]
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ repair, hitl ] }
+entry: probe
+terminal: [ done, failed ]
 nodes:
-  - { node_id: probe, kind: observe, recipe: 'handler:pipeline-check-probe', max_visits: 1 }
-  - { node_id: verify, kind: gate, recipe: 'handler:pipeline-check-verify', max_visits: 1 }
-  - { node_id: judge, kind: agent, recipe: 'handler:pipeline-check-judge', max_visits: 1 }
-  - { node_id: record, kind: agent, recipe: 'handler:pipeline-check-record', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: probe, type: observe, recipe: 'handler:pipeline-check-probe', max_visits: 1 }
+  - { id: verify, type: gate, recipe: 'handler:pipeline-check-verify', max_visits: 1 }
+  - { id: judge, type: agent, recipe: 'handler:pipeline-check-judge', max_visits: 1 }
+  - { id: record, type: agent, recipe: 'handler:pipeline-check-record', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: probe, on: outcome, map: { ok: verify, fail: failed } }
   - { from: verify, on: outcome, map: { ok: judge, unknown: record, fail: failed } }

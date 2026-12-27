@@ -1,0 +1,49 @@
+# Independent Watchdog Plane for the 6 core loops (WATCHDOG-PLANE-ALL-CORE-LOOPS · no shared DB).
+# Read by src/kit/watchdog-plane/index.ts; adjust cadence and SLA thresholds here (YAML-FIRST-RATCHET).
+version: 1
+defaults:
+  every_min: 5
+  stale_after_min: 10
+  wake_every_min: 10
+  card_after_min: 0
+  card_every_h: 6
+  ms_per_min: 60000
+  ms_per_hour: 3600000
+  max_err_len: 300
+loops:
+  trigger-tick:
+    every_min: 2
+    stale_after_min: 6
+    wake_every_min: 10
+    card_after_min: 0
+    card_every_h: 6
+  train-serve:
+    every_min: 5
+    stale_after_min: 10
+    wake_every_min: 10
+    card_after_min: 0
+    card_every_h: 6
+  els:
+    every_min: 5
+    stale_after_min: 10
+    wake_every_min: 10
+    card_after_min: 0
+    card_every_h: 6
+  nexus:
+    every_min: 5
+    stale_after_min: 10
+    wake_every_min: 10
+    card_after_min: 0
+    card_every_h: 6
+  gate-desk:
+    every_min: 5
+    stale_after_min: 10
+    wake_every_min: 10
+    card_after_min: 0
+    card_every_h: 6
+  review-loop:
+    every_min: 5
+    stale_after_min: 10
+    wake_every_min: 10
+    card_after_min: 0
+    card_every_h: 6

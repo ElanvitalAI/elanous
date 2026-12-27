@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-66E41D2558E9C41B82D9-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 FU-MAIN-66E41D2558E9C41B82D9",
+      "reason": "Named fleet test subagent CODE member push-wrap-late passes on clean origin/main without product changes."
+    }
+  }
+}

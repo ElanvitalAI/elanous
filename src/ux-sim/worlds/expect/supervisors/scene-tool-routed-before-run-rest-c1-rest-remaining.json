@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-TOOL-ROUTED-BEFORE-RUN-REST-C1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Scene declarations route only to hosts with every required tool; missing tools block execution, and the builder installs typst and pwsh."
+    }
+  }
+}

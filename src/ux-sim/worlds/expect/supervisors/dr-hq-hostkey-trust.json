@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DR-HQ-HOSTKEY-TRUST": {
+      "expect": "green",
+      "reason": "Lease SSH rejects unknown host keys (StrictHostKeyChecking=yes) and standby-HQ switch distributes signed host keys to all servers before promotion.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

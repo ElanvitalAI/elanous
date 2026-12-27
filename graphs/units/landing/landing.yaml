@@ -1,18 +1,23 @@
-graph_id: landing
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: landing
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [goal, context, feedback, budget, checkpoint]
-  outputs: [merge-sha, evidence]
-  exits: [merged, refused]
-entry_node: merge
-terminal_nodes: [merged, refused]
+  inputs: [ goal, context, feedback, budget, checkpoint ]
+  outputs: [ merge-sha, evidence ]
+  exits: [ merged, refused ]
+entry: merge
+terminal: [ merged, refused ]
 nodes:
-  - node_id: merge
-    kind: git
+  - id: merge
+    type: git
     recipe: git-merge
     max_visits: 1
-    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: external-write, outputs: [merge-sha, evidence] }
-  - { node_id: merged, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: refused, kind: observe, recipe: none, max_visits: 1 }
+    contract: { inputs: [ goal, context, feedback, budget, checkpoint ], tools: external-write, outputs: [ merge-sha, evidence ] }
+  - { id: merged, type: observe, max_visits: 1 }
+  - { id: refused, type: observe, max_visits: 1 }
 edges:
   - { from: merge, on: outcome, map: { merged: merged, refused: refused } }

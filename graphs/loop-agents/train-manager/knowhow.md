@@ -101,3 +101,11 @@
 - 종류: playbook
 - 검증: 2026-12-06 참 (#42929 · #42934 · #42940)
 - 출처: REVIEW-WAIVER-COLLECT-PREFILTER · REVIEW-WAIVER-BUDGET · 상태: active
+
+## K-TRAIN-MANAGER-106 Landing progress incident (2026-12-24)
+- Situation: The train ledger's last row or the land progress probe stops advancing.
+- Action: Inspect the shared `land-tick-age` P0 incident and restore progress; an unreadable signal is not a healthy reading.
+- 재는 명령: eln sim run supervisors/TRAIN-HOTPATH-SCALE-SCENE --cell TRAIN-HOTPATH-SCALE-SCENE
+- 종류: playbook
+- 검증: 2026-12-24 참 (TRAIN-HOTPATH-SCALE-SCENE)
+- 출처: TRAIN-MANAGER · 상태: active

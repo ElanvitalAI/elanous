@@ -16,17 +16,17 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buttonData, pollOnce, readAudience, type Menu, type PollerDeps, type TgCall } from '../../../hq/dr-bot-poller.js';
-import { doorContext, drFailoverDoorMain, homeIn, type DoorPorts } from '../../../hq/dr-failover-door.js';
+import { doorContext, drFailoverDoorMain, homeIn, loadDoorPolicy, type DoorPorts } from '../../../hq/dr-failover-door.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const CHAT = 9001; const CROWN = 9002;
 
-interface World {
+export interface World {
   home: string; cfg: string; deps: PollerDeps; tgCalls: { method: string; body: Record<string, unknown> }[]; runs: string[][];
   sent: string[]; clock: { t: number }; queued: unknown[]; nextUpdate: number; getUpdatesFail: boolean; ports: DoorPorts;
 }
 
-function world(root: string, alive: boolean): World {
+export function world(root: string, alive: boolean): World {
   const home = mkdtempSync(join(root, 'dr-home-'));
   const cfg = join(home, 'cfg');
   mkdirSync(join(home, '.elanous-hq', 'dr', 'decisions'), { recursive: true });
@@ -58,7 +58,7 @@ function world(root: string, alive: boolean): World {
 }
 
 /** A fresh poller process on the same control host: new door context, same home (files are the only memory). */
-function restart(w: World): void {
+export function restart(w: World): void {
   let mid = 500 + w.tgCalls.length;
   const tg: TgCall = async (method, body) => {
     w.tgCalls.push({ method, body });
@@ -73,23 +73,23 @@ function restart(w: World): void {
   w.deps = { c, observe, tg, audience: () => readAudience(w.cfg, 'dr') };
 }
 
-const dr = (w: World, ...p: string[]) => join(w.home, '.elanous-hq', 'dr', ...p);
-const msg = (w: World, text: string, from = CROWN, chat = CHAT) => ({ update_id: w.nextUpdate++, message: { message_id: 1, text, chat: { id: chat }, from: { id: from } } });
-const btn = (w: World, data: string, messageId: number, from = CROWN, chat = CHAT, text = '') =>
+export const dr = (w: World, ...p: string[]) => join(w.home, '.elanous-hq', 'dr', ...p);
+export const msg = (w: World, text: string, from = CROWN, chat = CHAT) => ({ update_id: w.nextUpdate++, message: { message_id: 1, text, chat: { id: chat }, from: { id: from } } });
+export const btn = (w: World, data: string, messageId: number, from = CROWN, chat = CHAT, text = '') =>
   ({ update_id: w.nextUpdate++, callback_query: { id: `q${w.nextUpdate}`, data, from: { id: from }, message: { message_id: messageId, text, chat: { id: chat } } } });
 /** One poller pass over the given updates (the real getUpdates path). */
-const poll = async (w: World, ...updates: unknown[]) => { w.queued.push(...updates); return pollOnce(w.deps, 0); };
-const menu = (w: World): Menu => JSON.parse(readFileSync(dr(w, 'hq-move-menu.json'), 'utf8')) as Menu;
-const starts = (w: World) => w.runs.filter((r) => r[0] === 'gcloud' && r[3] === 'start').length;
-const cards = (w: World) => w.runs.filter((r) => r[0] === 'python3').length;
+export const poll = async (w: World, ...updates: unknown[]) => { w.queued.push(...updates); return pollOnce(w.deps, 0); };
+export const menu = (w: World): Menu => JSON.parse(readFileSync(dr(w, 'hq-move-menu.json'), 'utf8')) as Menu;
+export const starts = (w: World) => w.runs.filter((r) => r[0] === 'gcloud' && r[3] === 'start').length;
+export const cards = (w: World) => w.runs.filter((r) => r[0] === 'python3').length;
 const fovId = (w: World) => { const a = w.runs.filter((r) => r[0] === 'python3').at(-1)!; return a[a.indexOf('--id') + 1]!; };
 const decisions = (w: World) => readdirSync(dr(w, 'decisions')).length;
-const tick = (w: World) => drFailoverDoorMain(['tick', '--config-dir', w.cfg], w.deps.c.ports, () => {});
-const rows = (w: World, file: string): Record<string, unknown>[] =>
+export const tick = (w: World) => drFailoverDoorMain(['tick', '--config-dir', w.cfg], w.deps.c.ports, () => {});
+export const rows = (w: World, file: string): Record<string, unknown>[] =>
   existsSync(dr(w, file)) ? readFileSync(dr(w, file), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
-const events = (w: World) => rows(w, 'dr-bot-poller.jsonl').map((r) => String(r.event));
+export const events = (w: World) => rows(w, 'dr-bot-poller.jsonl').map((r) => String(r.event));
 const doorActions = (w: World) => rows(w, 'failover-door.jsonl').map((r) => String(r.action));
-const lastSay = (w: World) => String(w.tgCalls.filter((x) => x.method === 'sendMessage').at(-1)?.body.text ?? '');
+export const lastSay = (w: World) => String(w.tgCalls.filter((x) => x.method === 'sendMessage').at(-1)?.body.text ?? '');
 
 async function mainFlow(root: string) {
   const w = world(root, false);
@@ -108,6 +108,12 @@ async function mainFlow(root: string) {
   const m2 = menu(w);
   const cancel = await poll(w, btn(w, buttonData(m2, 'c'), m2.messageId!), btn(w, buttonData(m2, 'r'), m2.messageId!));
   return { first, card: [['Door: OPEN', 'HQ office-hq', 'golden', 'backup LATEST', 'Expected gap:', 'office dark'].map((x) => String(card.body.text).includes(x)), kb], dry, afterDry, real, cards: cards(w), noYes, yes, applied, cancel, startsEnd: starts(w) };
+}
+
+async function summarySendCount(root: string) {
+  const w = world(root, false);
+  await poll(w, msg(w, '/hq_move office dark'));
+  return w.tgCalls.filter((call) => call.method === 'sendMessage').length;
 }
 
 async function readFailure(root: string) {
@@ -202,6 +208,27 @@ async function badButtons(root: string) {
   return { forged, stale, elsewhere, untouched, lastSecond, expired, none, twice, cards: cards(w), starts: starts(w) };
 }
 
+async function configuredMenuExpiry(root: string) {
+  const w = world(root, false);
+  // Feed the production policy reader a non-default phone.menu_ttl_min, not a manufactured expiry.
+  w.deps.c.dp = loadDoorPolicy(undefined, path => {
+    const policy = readFileSync(path, 'utf8');
+    const configured = policy.replace(/(menu_ttl_min:\s*)\d+(?:\.\d+)?/, '$12');
+    if (configured === policy) throw new Error('expected to configure phone.menu_ttl_min to 2');
+    return configured;
+  });
+  const created = w.clock.t;
+  await poll(w, msg(w, '/hq_move'));
+  const m = menu(w);
+  w.clock.t = created + 119;
+  const before = await poll(w, btn(w, buttonData(m, 'd'), m.messageId!));
+  w.clock.t = created + 120;
+  const at = await poll(w, btn(w, buttonData(m, 'r'), m.messageId!));
+  w.clock.t = created + 121;
+  const after = await poll(w, btn(w, buttonData(m, 'r'), m.messageId!));
+  return { duration: m.expiresAt - created, before, at, after, cards: cards(w), starts: starts(w), request: existsSync(dr(w, 'failover-request.json')) };
+}
+
 async function healthyHq(root: string) {
   const w = world(root, true);
   await poll(w, msg(w, '/hq_move'));
@@ -256,10 +283,14 @@ async function emptyAnswers(root: string) {
 
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const root = ctx.universeRoot;
+  const summarySends = await summarySendCount(root);
+  if (summarySends !== 1) {
+    return { ok: false, reason: 'Authorized /hq_move summary-card sendMessage count', diff: `expected 1, observed ${summarySends}` };
+  }
   const seen = {
     main: await mainFlow(root), readFail: await readFailure(root), writeFail: await writeFailure(root),
     concurrent: await concurrent(root), restart: await restartFlow(root), empty: await emptyAnswers(root),
-    strangers: await strangers(root), badButtons: await badButtons(root), healthy: await healthyHq(root), no: await crownSaysNo(root),
+    strangers: await strangers(root), badButtons: await badButtons(root), configuredExpiry: await configuredMenuExpiry(root), healthy: await healthyHq(root), no: await crownSaysNo(root),
   };
   ctx.recorder.event('dr-phone-trigger', seen);
   const expected = {
@@ -277,11 +308,15 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     badButtons: { forged: ['refused:bad-tag', 'refused:bad-tag'], stale: ['refused:stale-nonce', 'refused:stale-nonce'], elsewhere: ['refused:other-message'],
       untouched: [0, 0, null, false], lastSecond: ['dry-run'], expired: ['refused:expired', 'refused:expired', 'refused:expired'], none: 0,
       twice: ['request-sent', 'refused:used:real'], cards: 1, starts: 0 },
+    configuredExpiry: { duration: 120, before: ['dry-run'], at: ['refused:expired'], after: ['refused:expired'], cards: 0, starts: 0, request: false },
     healthy: { says: true, noReason: [['request-refused'], true, 0, false], asked: [['request-sent'], true, true], noYes: [0, 0, 0], applied: [0, 1],
       decision: [1, true, true], stop: [['request-refused'], 0, 0] },
     no: { no: ['answer:no'], record: { event: 'crown-answer', id: true, answer: 'no', sim: false, messageId: 77, hold: true }, stamped: true,
       declined: [0, 0, 0, 'declined', true, false], simHold: false, late: [0, 0, 'expired'] },
   };
+  if (JSON.stringify(seen.configuredExpiry) !== JSON.stringify(expected.configuredExpiry)) {
+    return { ok: false, reason: 'Configured menu expiry', diff: JSON.stringify({ expected: expected.configuredExpiry, observed: seen.configuredExpiry }) };
+  }
   return JSON.stringify(seen) === JSON.stringify(expected) ? { ok: true }
     : { ok: false, reason: 'DR phone trigger evidence', diff: JSON.stringify({ seen, expected }) };
 }

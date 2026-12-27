@@ -1,0 +1,137 @@
+# CHAT-PAGE-DESIGN-GUIDE — what the AI is given when a person asks for a page («동네 카페 홈페이지 만들어 줘»). Read by src/design/page-guide.ts.
+# The quality comes from this frame, not from the model: rules here pick ONE theme, ONE first screen and a few sections, and only those are sent.
+# The model chooses words, order and small changes; the app lays the sheet, the colors, the font and the pictures (src/design/page-kit).
+# Every word below is sent with each page request, so keep it short (a test measures the whole text).
+version: 2
+
+# A page is asked for: one of `nouns` and one of `make` (a goal may also just end with the noun: «동네 카페 홈페이지»), and none of `not` (those lines are done in the browser or are about a file).
+ask:
+  nouns: [홈페이지, 웹페이지, 웹 페이지, 웹사이트, 웹 사이트, 랜딩, 소개 페이지, 안내 페이지, 행사 페이지, 이벤트 페이지, 신청 페이지, 포트폴리오, 한 페이지, 사이트, homepage, home page, website, web site, webpage, web page, landing page, one-page, portfolio]
+  make: [만들, 제작, 디자인해, 디자인 해, 꾸며, 그려, 짜 줘, 짜줘, make, build, create, design, draft]
+  not: [사이트에서, 사이트에 들어가, 홈페이지에서, 웹페이지에서, 브라우저에서, 사이트 로그인, on the website, in the browser, from the website]
+
+# The first subject with a word in the ask wins. The chat (or the folder of a goal) decides which of its `looks`, `first` screens and leading
+# `pictures` are used, so the same line in two chats gives two pages, and one chat keeps its own. Light, warm looks come first for shops:
+# dark ones are one press away in the theme row. `sections`: in this order.
+lead_pictures: 3
+subjects:
+  - id: beauty
+    words: [미용실, 헤어, 네일, 피부, 뷰티, 바버, 이발, 속눈썹, 왁싱, salon, hair, nail, beauty, barber, spa]
+    looks: [rose, sand, sage, plum]
+    first: [nook, tall, cover, stage]
+    pictures: [front, street, strands, arches]
+    sections: [say, list, mosaic, visit, ask]
+  - id: food
+    words: [카페, 커피, 로스터, 빵집, 베이커리, 식당, 음식점, 레스토랑, 디저트, 술집, 맛집, 떡집, cafe, coffee, bakery, restaurant, roastery, bistro]
+    looks: [sand, sage, coral, olive]
+    first: [nook, stage, cover, tall]
+    pictures: [front, street, tiles, arches]
+    sections: [say, list, duo, visit]
+  - id: health
+    words: [병원, 의원, 치과, 한의원, 약국, 클리닉, 요양, 필라테스, 요가, 헬스, 내과, 소아과, clinic, hospital, dental, dentist, pharmacy, yoga, pilates]
+    looks: [sky, sage, cobalt, sand]
+    first: [nook, tall, frame]
+    pictures: [waiting, calm, arches, contour]
+    sections: [list, path, visit, qa, band]
+  - id: work
+    words: [포트폴리오, 작품, 디자이너, 사진가, 작가, 건축, 스튜디오, 이력, portfolio, photographer, designer, architect, artist, studio, resume]
+    looks: [press, sand, cobalt, ink]
+    first: [index, nook, stage]
+    pictures: [desk, tiles, contour, sun, arches]
+    sections: [say, duo, list, band]
+  - id: event
+    words: [행사, 이벤트, 축제, 콘서트, 공연, 전시, 세미나, 컨퍼런스, 결혼, 돌잔치, 모임, 동호회, 강연, 음악회, event, festival, concert, exhibition, conference, wedding, party, meetup, club]
+    own_picture: true
+    looks: [coral, olive, sand, cobalt]
+    first: [date, nook, date, cover]
+    pictures: [tiles, sun, arches]
+    sections: [say, path, visit, qa, ask]
+  - id: product
+    words: [앱, 어플, 서비스, 소프트웨어, 제품, 스타트업, 플랫폼, app, software, saas, product, startup, platform]
+    looks: [cobalt, press, sky, ink]
+    first: [frame, stage, nook]
+    pictures: [desk, tiles, contour, sun]
+    sections: [say, path, duo, qa, band]
+  - id: place
+    words: [펜션, 호텔, 숙소, 게스트하우스, 여행, 캠핑, 부동산, 학원, 학교, 유치원, 공방, 꽃집, hotel, travel, stay, camping, school, academy, flower]
+    own_picture: true
+    looks: [sage, sand, coral, sky]
+    first: [cover, nook, stage]
+    pictures: [front, street, arches, sun]
+    sections: [say, mosaic, list, visit, ask]
+otherwise:
+  own_picture: true
+  looks: [sand, cobalt, sage, press]
+  first: [nook, stage, tall]
+  pictures: [street, front, tiles, sun]
+  sections: [say, duo, list, qa, band]
+# A subject with `own_picture` has no drawing of ours that shows it (a festival, a travel agency): the model draws that one picture itself,
+# in the theme's colors. Measured 12-25 on the pages of two models: ours were better for a salon, a cafe and a clinic, theirs here.
+own_picture: 'The one exception to «no <svg>»: draw the leading picture yourself. In the first screen write <figure class="art" data-art="own"><svg viewBox="0 0 1200 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">…</svg></figure>: one flat, warm scene of this very place or thing seen from the front, with its own tools, a window or a plant; no people, no words. 30 to 60 simple shapes, colors only var(--bg) var(--surface) var(--fg) var(--accent) var(--accent-2) and color-mix() of them. It fills the whole box; what matters stands between x 330 and 870, y 260 and 650.'
+# Pictures that show the very thing asked for: when the ask has one of these words, the leading picture is one of them.
+picture_words:
+  reading: [독서, 책, 서점, 도서관, 글쓰기, book, reading, library]
+  books: [독서, 책, 서점, 도서관, 글쓰기, book, reading, library]
+  cafe: [카페, 커피, 찻집, cafe, coffee, tea]
+  cups: [카페, 커피, 찻집, cafe, coffee, tea]
+  front: [카페, 커피, 찻집, 빵집, 베이커리, 미용실, 헤어, 바버, 이발, cafe, coffee, bakery, barber]
+  basin: [치과, dental, dentist]
+  waiting: [치과, 병원, 의원, 내과, 소아과, dental, dentist, clinic]
+  salon: [미용실, 헤어, 바버, 이발, hair, barber]
+  flower: [꽃집, 꽃가게, 플라워, 플로리스트, florist, flower]
+  workshop: [공방, 목공, 도자기, 도예, 가죽, 뜨개, 수공예, pottery, craft, woodwork]
+  classroom: [학원, 교습소, 과외, 공부방, 학교, 유치원, academy, school, tutor]
+  bedroom: [펜션, 호텔, 숙소, 민박, 게스트하우스, 한옥스테이, hotel, guesthouse]
+  cabin: [펜션, 숙소, 민박, 캠핑, 글램핑, cabin, camping]
+
+# Our own colors. Small text on `bg` and `surface`, and the words on the accent, are readable (4.5) in each: a test holds that.
+looks:
+  sand: {name: Sand, ko: 모래, bg: '#f8f2e8', surface: '#fffdf8', fg: '#2c2118', muted: '#6b5b4c', border: '#e5d8c5', accent: '#96481f', accent-on: '#ffffff', accent-2: '#dba24a', radius: 14px}
+  rose: {name: Rose, ko: 장미, bg: '#fbf2ef', surface: '#ffffff', fg: '#2e1a1c', muted: '#735a5a', border: '#eed9d3', accent: '#a23a4c', accent-on: '#ffffff', accent-2: '#e9b089', radius: 16px}
+  sage: {name: Sage, ko: 숲, bg: '#f2f5ee', surface: '#ffffff', fg: '#16221b', muted: '#53635a', border: '#d2dbd0', accent: '#1f6b4a', accent-on: '#ffffff', accent-2: '#e8b04b', radius: 14px}
+  cobalt: {name: Cobalt, ko: 코발트, bg: '#f5f7fd', surface: '#ffffff', fg: '#0f1b3d', muted: '#53608a', border: '#d5dcf0', accent: '#2347d9', accent-on: '#ffffff', accent-2: '#ffb454', radius: 12px}
+  ink: {name: Ink, ko: 먹, bg: '#111415', surface: '#1a1f20', fg: '#f3f1ea', muted: '#a8aea9', border: '#313839', accent: '#f2704a', accent-on: '#111415', accent-2: '#f3c969', radius: 6px}
+  coral: {name: Coral, ko: 코랄, bg: '#fff5f0', surface: '#ffffff', fg: '#2b1410', muted: '#74564e', border: '#f0d8ce', accent: '#c4391c', accent-on: '#ffffff', accent-2: '#1f7f7a', radius: 12px}
+  olive: {name: Olive, ko: 올리브, bg: '#f5f4e8', surface: '#fffef7', fg: '#21240f', muted: '#5f6248', border: '#dddcc4', accent: '#55632a', accent-on: '#ffffff', accent-2: '#d98452', radius: 10px}
+  sky: {name: Sky, ko: 맑음, bg: '#eff7f9', surface: '#ffffff', fg: '#0c2a33', muted: '#4a6570', border: '#cfe1e7', accent: '#0b6e84', accent-on: '#ffffff', accent-2: '#f7c948', radius: 18px}
+  plum: {name: Plum, ko: 자두, bg: '#f8f1f4', surface: '#ffffff', fg: '#2a1221', muted: '#6d5563', border: '#e4d3dc', accent: '#8a1f4f', accent-on: '#ffffff', accent-2: '#f0a58f', radius: 10px}
+  press: {name: Press, ko: 인쇄, bg: '#ffffff', surface: '#f5f5f3', fg: '#0b0b0b', muted: '#626262', border: '#d9d9d6', accent: '#c1121f', accent-on: '#ffffff', accent-2: '#f2c230', radius: 0px}
+  roast: {name: Roast, ko: 로스팅, bg: '#1d1612', surface: '#2a201a', fg: '#f7ecdd', muted: '#c2b09a', border: '#46382d', accent: '#e79a55', accent-on: '#1d1612', accent-2: '#b9532f', radius: 8px}
+  lemon: {name: Lemon, ko: 레몬, bg: '#fff9d9', surface: '#ffffff', fg: '#1d1a08', muted: '#655f3c', border: '#e8dea4', accent: '#1d1a08', accent-on: '#ffdf3d', accent-2: '#e5482d', radius: 4px}
+theme_row: 6
+
+font: '"Pretendard Variable",Pretendard,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif'
+
+# Under a headline there is no empty half screen: what a visitor looks for first stands there.
+facts: '<dl class="facts"><div><dt>시간·위치·값 가운데 하나</dt><dd>짧은 값</dd></div> …2~3개</dl>'
+
+# First screens. {pic} is the leading picture. The header line comes before it, except in `date`, where it stands inside.
+top: '<header class="top"><a href="#top">상호</a><nav><a href="#…">메뉴 3개까지</a></nav><a class="btn" href="#…">한 가지 행동</a></header>'
+first_screens:
+  stage: '<section class="hero hero-stage"><h1>제목</h1><p>한두 문장</p><a class="btn" href="#…">행동</a><figure class="art" data-art="{pic}"></figure></section>'
+  cover: '<section class="hero hero-cover"><figure class="art" data-art="{pic}"></figure><div class="words"><h1>제목</h1><p>한두 문장</p><a class="btn" href="#…">행동</a></div></section>'
+  nook: '<section class="hero hero-nook"><div class="words"><h1>제목</h1><p>한두 문장</p><a class="btn" href="#…">행동</a></div><figure class="art" data-art="{pic}"></figure>{facts}</section>'
+  tall: '<section class="hero hero-tall"><div class="words"><h1>제목</h1><p>한두 문장</p><a class="btn" href="#…">행동</a>{facts}</div><figure class="art" data-art="{pic}"></figure></section>'
+  frame: '<section class="hero hero-frame"><h1>제목</h1><p>한두 문장</p><a class="btn" href="#…">행동</a><figure class="art" data-art="{pic}"></figure></section>'
+  index: '<section class="hero hero-index"><h1>이름</h1><p>무엇을 하는 사람인지 한두 문장</p><ol class="works"><li><a href="#…"><strong>작업 이름</strong><span>한 일</span><small>연도</small><figure class="art" data-art="…" data-seed="1"></figure></a></li> …작업 4~6개, 그림과 seed 는 모두 다르게</ol></section>'
+  date: '<section class="hero hero-date">{top}<div class="words"><h1>제목</h1><dl><div><dt>언제</dt><dd>날짜</dd></div><div><dt>어디서</dt><dd>장소</dd></div></dl><a class="btn" href="#…">신청</a></div><figure class="art" data-art="{pic}"></figure></section>'
+sections:
+  say: '<section class="sec say"><h2>이곳이 믿는 것 한 문장</h2><p>구체적인 이야기 2~3문장</p></section>'
+  list: '<section class="sec list" id="…"><div><h2>차림·가격·진료·한 일</h2><p class="note">한 줄</p></div><dl><div><dt>이름</dt><dd>값</dd><dd class="about">한 줄 설명</dd></div> …5~8개</dl></section>'
+  mosaic: '<section class="sec"><h2>제목</h2><div class="mosaic"><figure><div class="art" data-art="…" data-seed="2"></div><figcaption>한 줄</figcaption></figure> …2개 또는 4개</div></section>'
+  path: '<section class="sec"><h2>순서</h2><ol class="path"><li><h3>단계</h3><p>한두 문장</p></li> …3~4개</ol></section>'
+  duo: '<section class="sec duo"><figure class="art" data-art="…" data-seed="3"></figure><div><h2>제목</h2><p>2~3문장</p></div></section>'
+  visit: '<section class="sec visit" id="…"><div><h2>오시는 길</h2><table><tr><th>요일</th><td>시간</td></tr> …</table><p>주소, 전화</p></div><figure><div class="art" data-art="map"></div><figcaption>약도 예시</figcaption></figure></section>'
+  qa: '<section class="sec qa"><h2>자주 묻는 질문</h2><div><details><summary>질문</summary><p>답</p></details> …3~5개</div></section>'
+  ask: '<section class="ask" id="…"><div><h2>예약·신청</h2><p>안내 한두 문장</p></div><form data-form="booking"><label>이름<input name="name" autocomplete="name" required></label><label>연락처<input name="phone" type="tel" autocomplete="tel" required></label> …이 일에 필요한 칸 2~3개(select, date, textarea 는 class="wide")<button class="btn">보내기</button></form></section>'
+  band: '<section class="band"><h2>마지막 한 문장</h2><a class="btn" href="#…">행동</a></section>'
+foot: '<footer class="foot"><strong>상호</strong><span>주소</span><span>연락처</span></footer>'
+
+again: 'If this chat already has a page with data-kit, change that page: keep its first line, first screen and pictures unless the person asks for another look.'
+rules:
+  - 'Write only words and structure. The app adds the sheet, colors, font and pictures: no <style>, no style="", no :root, no <img>, no <svg>, no script. Only when the person asks for something these blocks cannot do, add one small <style> that uses var(--bg) var(--surface) var(--fg) var(--muted) var(--border) var(--accent) var(--accent-on) and no other color.'
+  - 'Use the first screen as it is. Then take the sections in this order, each at most once; leave out one that does not fit, and change or add one when the request needs it. Pictures: {pics}; give each repeated one another data-seed. They are patterns and drawings, not photos: a caption never says that one shows a person, a haircut, a dish or a room.'
+  - 'Headline: what only this place would say, not «welcome» and not the shop name alone. At most {letters}. The sentence under it has at most 25 words.'
+  - 'Every visible word is in the language of the request (the words inside the blocks only say what goes there). Concrete things: names of dishes, treatments, minutes, streets. No «특별한 경험», «최고의», no emoji, no small label above a heading, no numbers before headings.'
+  - 'Never make up reviews, ratings, awards, customer counts, partners or people''s names. A shop name, price, hour, address or phone number that was not given is an example: say so once, in the footer, in one small sentence (Korean: «상호, 가격, 시간, 주소, 전화는 예시입니다»).'
+letters: {ko: 16 Korean letters in all, other: 6 words}

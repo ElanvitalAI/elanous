@@ -1,8 +1,9 @@
+import { simCli } from '../../ux-sim/in-process-cli.js';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { innerSample, runInner, type InnerPorts, type InnerState } from './inner.js';
+import { innerSample, runInner, testRunOver, type InnerPorts, type InnerState } from './inner.js';
 import type { Heartbeat } from './ledger.js';
 import { currentElnBin } from './live.js';
 import { outerPass, type FindingRow, type OuterPorts } from './outer.js';
@@ -165,3 +166,27 @@ test('currentElnBin prefers <prefix>/current over an old version dir when instal
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a sidecar started inside a test run ends with that run; one of a real computer never does', async () => {
+  const env = { NODE_ENV: 'test', ELANOUS_TEST_USER_HOME_PID: '4242' };
+  expect(testRunOver(env, () => true)).toBe(false);
+  expect(testRunOver(env, () => false)).toBe(true);
+  expect(testRunOver({ ...env, NODE_ENV: 'production' }, () => false)).toBe(false);
+  expect(testRunOver({ ELANOUS_TEST_USER_HOME_PID: '4242' }, () => false)).toBe(false);
+  expect(testRunOver({ NODE_ENV: 'test' }, () => false)).toBe(false); // nobody named: unknown is not «over»
+  const { spec } = loadAgentHomeostasis('guardian');
+  const { ports, heartbeats } = makePorts({ pid: 9003, build: 'b', now: () => new Date('2026-12-27T00:00:00.000Z') });
+  let alive = true;
+  const samples = await runInner(spec!, ports, { stop: () => testRunOver(env, () => alive), sleep: async () => { alive = heartbeats.length < 2; } });
+  expect(samples).toBe(2);
+});
+
+test('the real command ends by itself after its test process is gone', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sidecar-ends-'));
+  try {
+    const gone = Bun.spawn([process.execPath, '-e', ''], { stdout: 'ignore', stderr: 'ignore' }); await gone.exited;
+    const done = await simCli(['loop', 'homeostasis', 'inner', 'guardian'], { mode: 'spawn', stateRoot: root, allowPaths: [['loop', 'homeostasis', 'inner']],
+      timeoutMs: 40_000, env: { NODE_ENV: 'test', ELANOUS_TEST_USER_HOME_PID: String(gone.pid) } }); // 출처: 12-27 start of the command ≤ 6 s on a busy server
+    expect(done.exitCode).toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 50_000);

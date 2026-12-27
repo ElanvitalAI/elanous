@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PRL-GUEST-SCRIPT-FLAKE-PROOF": {
+      "expect": "green",
+      "greenSince": "PRL-GUEST-SCRIPT-FLAKE",
+      "reason": "Transient readiness recovers before one script execution; ambiguous execution is never retried and exhausted readiness refuses execution."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49564-PROOF": {
+      "expect": "green",
+      "reason": "Worker Codex recovery requires the mirror while local recovery remains available.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

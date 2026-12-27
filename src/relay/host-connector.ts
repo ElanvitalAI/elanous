@@ -1,3 +1,5 @@
+import { enrollRelayHost, type HostEnrollmentClientOptions } from './host-enrollment-client.js';
+import { RelayFileChunker } from './relay-file-chunker.js';
 import { debug } from "../debug/log.js";
 import {
   createPrivateKey,
@@ -10,16 +12,21 @@ import {
 import {
   closeSync,
   fstatSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   realpathSync,
   statSync,
+  unlinkSync,
   writeFileSync,
   constants as fsConstants,
 } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { openToOthers } from "../platform/private-mode.js";
+import { privateWindowsPolicyParent, windowsPolicyFile } from "../platform/windows-credential-root.js";
+import { ownerOnly, writeOwnerOnlyFile, type Protect } from "../kit/compute-grant/owner-only.js";
 import {
   acceptDaemonChannel,
   challengeMessage,
@@ -42,6 +49,8 @@ import type { AutoPublicAppRegistration } from "./public-app-auto-registration.j
 
 const CLIENT_ID_BYTES = 4;
 const APP_RESPONSE_LIMIT = Math.floor((MAX_MUX_FRAME_BYTES - 1024) * 0.7);
+const PACED_FILE_CHUNK_BYTES = 60 * 1024;
+const INTERACTIVE_CHUNK_BYTES = 16 * 1024;
 /**
  * WEBCHAT-SESSION-HANDOFF — a response envelope's headers. `Object.fromEntries` keeps only the
  * LAST Set-Cookie, so a handler that sets several (the web-chat exchange sets one per path:
@@ -71,6 +80,7 @@ export interface RelayHostResponse {
 }
 
 export interface RelayHostConnectorOptions {
+  readonly managedEnrollment?: HostEnrollmentClientOptions;
   readonly relayUrl: string;
   readonly daemonKeys: DaemonKeyPair;
   readonly hostSigningKey: KeyLike;
@@ -93,6 +103,7 @@ export interface RelayHostConnectorOptions {
   readonly webSocketFactory?: (url: string, protocols?: string[]) => WebSocket;
   readonly onError?: (error: Error) => void;
   readonly onClose?: () => void;
+  readonly onTrafficState?: (state: { state: "ok" | "near" | "slow"; endsAt: string }) => void;
   readonly signal?: AbortSignal;
   readonly readyTimeoutMs?: number;
 }
@@ -172,7 +183,32 @@ function descriptorPath(fd: number): string {
   );
 }
 
-function openIdentityParent(file: string): { fd: number; path: string } {
+/**
+ * Windows has neither no-follow opens nor descriptor paths. The folder must be a real one inside this person's own
+ * profile (no link or junction on the way), and the file is readable by that person only.
+ */
+function windowsIdentityPath(file: string): string {
+  const path = resolve(file);
+  const rel = relative(resolve(elanousConfigDir()), path);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
+    throw new Error("relay host identity must stay inside the elanous config directory");
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  if (!privateWindowsPolicyParent(dirname(path), process.env.USERPROFILE, { platform: "win32" }))
+    throw new Error("relay host identity parent directories must not use symlinks");
+  return path;
+}
+
+export interface IdentityFileOptions { platform?: NodeJS.Platform; protect?: Protect }
+
+/** The whole file appears at once, and never over one that another process made first. */
+function createWindowsIdentity(path: string, text: string, protect: Protect): void {
+  const made = `${path}.${randomUUID()}.new`;
+  writeOwnerOnlyFile(made, text, protect);
+  try { linkSync(made, path); } finally { unlinkSync(made); }
+}
+
+function openIdentityParent(file: string, platform: NodeJS.Platform): { fd?: number; path: string } {
+  if (platform === "win32") return { path: windowsIdentityPath(file) };
   const configuredRoot = resolve(elanousConfigDir());
   const canonicalParent = realpathSync(dirname(configuredRoot));
   const rootName = basename(configuredRoot);
@@ -276,17 +312,19 @@ function openIdentityParent(file: string): { fd: number; path: string } {
   }
 }
 
-function existingIdentity(file: string): SerializedRelayHostIdentity {
-  const noFollow = fsConstants.O_NOFOLLOW;
+function existingIdentity(file: string, platform: NodeJS.Platform): SerializedRelayHostIdentity {
+  const windows = platform === "win32";
+  const noFollow = windows ? 0 : fsConstants.O_NOFOLLOW;
   if (typeof noFollow !== "number")
     throw new Error("relay host identity no-follow open is unavailable");
+  if (windows) windowsPolicyFile(file);
   const fd = openSync(file, fsConstants.O_RDONLY | noFollow);
   let parsed: Partial<SerializedRelayHostIdentity>;
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1)
       throw new Error("relay host identity must be a regular file");
-    if ((stat.mode & 0o077) !== 0)
+    if (openToOthers(stat.mode, platform))
       throw new Error("relay host identity permissions must be 0600");
     parsed = JSON.parse(
       readFileSync(fd, "utf8"),
@@ -313,12 +351,14 @@ function existingIdentity(file: string): SerializedRelayHostIdentity {
 /** Load or create a private X25519 daemon key and Ed25519 signing key in a 0600 file. */
 export async function loadOrCreateRelayHostIdentity(
   file = join(elanousConfigDir(), "relay", "host-key.json"),
+  options: IdentityFileOptions = {},
 ): Promise<RelayHostIdentity> {
-  const location = openIdentityParent(file);
+  const platform = options.platform ?? process.platform;
+  const location = openIdentityParent(file, platform);
   let serialized: SerializedRelayHostIdentity;
   try {
     try {
-      serialized = existingIdentity(location.path);
+      serialized = existingIdentity(location.path, platform);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       const daemonKeys = await generateDaemonKeyPair();
@@ -333,29 +373,32 @@ export async function loadOrCreateRelayHostIdentity(
       };
       let fileFd: number | undefined;
       try {
-        fileFd = openSync(
-          location.path,
-          fsConstants.O_WRONLY |
-            fsConstants.O_CREAT |
-            fsConstants.O_EXCL |
-            fsConstants.O_NOFOLLOW,
-          0o600,
-        );
-        writeFileSync(fileFd, `${JSON.stringify(record)}\n`, "utf8");
-        const written = fstatSync(fileFd);
-        if ((written.mode & 0o077) !== 0 || written.nlink !== 1)
-          throw new Error("relay host identity was not created privately");
+        if (location.fd === undefined) createWindowsIdentity(location.path, `${JSON.stringify(record)}\n`, options.protect ?? ownerOnly(platform));
+        else {
+          fileFd = openSync(
+            location.path,
+            fsConstants.O_WRONLY |
+              fsConstants.O_CREAT |
+              fsConstants.O_EXCL |
+              fsConstants.O_NOFOLLOW,
+            0o600,
+          );
+          writeFileSync(fileFd, `${JSON.stringify(record)}\n`, "utf8");
+          const written = fstatSync(fileFd);
+          if ((written.mode & 0o077) !== 0 || written.nlink !== 1)
+            throw new Error("relay host identity was not created privately");
+        }
         serialized = record;
       } catch (writeError) {
         if ((writeError as NodeJS.ErrnoException).code !== "EEXIST")
           throw writeError;
-        serialized = existingIdentity(location.path);
+        serialized = existingIdentity(location.path, platform);
       } finally {
         if (fileFd !== undefined) closeSync(fileFd);
       }
     }
   } finally {
-    closeSync(location.fd);
+    if (location.fd !== undefined) closeSync(location.fd);
   }
 
   const daemon = await deserializeDaemonKeyPair(serialized.daemonKeys);
@@ -379,7 +422,7 @@ function loopback(hostname: string): boolean {
   );
 }
 
-function validateRelayUrl(value: string): URL {
+export function validateRelayUrl(value: string): URL {
   let url: URL;
   try {
     url = new URL(value);
@@ -489,6 +532,7 @@ function requestFromPending(
     return undefined;
   try {
     const headers = new Headers(pending.open.headers);
+    headers.delete("x-elanous-pacing-stream");
     const body =
       pending.byteLength > 0
         ? Buffer.concat(pending.chunks.map((chunk) => Buffer.from(chunk)))
@@ -501,6 +545,36 @@ function requestFromPending(
     });
   } catch {
     return undefined;
+  }
+}
+
+/** Read an existing single-frame response without buffering an arbitrarily large body.
+ * The size limit and 413 behavior remain unchanged for non-streamed responses. */
+export async function readBoundedRelayResponse(response: Response, limit: number): Promise<Uint8Array | undefined> {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError("invalid response limit");
+  if (!response.body) return new Uint8Array(0);
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      if (part.value.byteLength > limit - total) {
+        // Do not wait for an upstream cancel implementation to complete before
+        // returning the existing 413 response.
+        void reader.cancel("relay response exceeds frame limit").catch(() => {});
+        return undefined;
+      }
+      total += part.value.byteLength;
+      parts.push(Uint8Array.from(part.value));
+    }
+    const body = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) { body.set(part, offset); offset += part.byteLength; }
+    return body;
+  } finally {
+    reader.releaseLock();
   }
 }
 
@@ -527,8 +601,8 @@ async function responseEnvelope(
       stream: true,
     };
   }
-  const body = new Uint8Array(await response.arrayBuffer());
-  if (body.length > APP_RESPONSE_LIMIT) {
+  const body = await readBoundedRelayResponse(response, APP_RESPONSE_LIMIT);
+  if (!body) {
     return {
       status: 413,
       headers: { "content-type": "text/plain; charset=utf-8" },
@@ -559,6 +633,16 @@ export async function connectRelayHost(
     throw new Error("relayUrl serverId does not match daemon public key");
   relayUrl.searchParams.set("serverId", serverId);
   const memberToken = await options.getMemberToken?.(serverId, options.signal);
+  // A refused or unreachable enrollment must not stop a computer the relay already trusts by its written key.
+  // The relay decides: it turns away a computer that has neither, and the usual retry enrolls again.
+  let enrollmentLease: Awaited<ReturnType<typeof enrollRelayHost>> | undefined;
+  if (options.managedEnrollment) {
+    try { enrollmentLease = await enrollRelayHost({ config: options.managedEnrollment, relayUrl, serverId, signingKey: options.hostSigningKey, signal: options.signal }); }
+    catch (error) {
+      if (options.signal?.aborted) throw error;
+      options.onError?.(error instanceof Error ? error : new Error("relay enrollment failed"));
+    }
+  }
   // (출처: #39104) 회원 서버 역할 서비스 토큰(ems_) — 타 회원 홈 «핀 읽기» 자격.
   const memberServiceToken = await options.getMemberServiceToken?.(
     serverId,
@@ -595,6 +679,10 @@ export async function connectRelayHost(
   );
   const clients = new Map<number, ClientChannel>();
   const clientQueues = new Map<number, Promise<void>>();
+  const pendingCredits = new Map<string, { resolve: (status: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  let hostFrameCredit = false;
+  let monthlyPacing = false;
+  let nextFrameSendAt = 0;
   let closed = false;
   let authenticated = false;
   // (출처: #106092) ⓑ — 순수 서비스 연결은 host-public-key 승인을 기다리지 않는다.
@@ -613,6 +701,11 @@ export async function connectRelayHost(
     }
   >();
   const failPendingControls = () => {
+    for (const pending of pendingCredits.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error("relay credit connection closed"));
+    }
+    pendingCredits.clear();
     for (const pending of publicKeyWaiters) {
       clearTimeout(pending.timer);
       pending.reject(new Error("relay public host key connection closed"));
@@ -708,6 +801,89 @@ export async function connectRelayHost(
   options.signal?.addEventListener("abort", abortConnection, { once: true });
   if (options.signal?.aborted) abortConnection();
 
+  // Queue plaintext, not sealed frames. Each stream contributes at most one
+  // job because its producer awaits completion. This lets text overtake a file
+  // waiting for credit without changing any sealed-channel sequence number.
+  type FrameJob = {
+    clientId: number; state: ClientChannel; plaintext: Uint8Array; signal?: AbortSignal;
+    trafficClass: "text" | "bulk"; notBefore: number; creditRequestId?: string;
+    resolve: () => void; reject: (error: Error) => void;
+  };
+  const frameJobs: FrameJob[] = [];
+  let framePumpRunning = false;
+  const frameIsLive = (job: FrameJob) => clients.get(job.clientId) === job.state && !job.signal?.aborted && socket.readyState === WebSocket.OPEN;
+  const requestFrameCredit = (job: FrameJob): Promise<string> => {
+    const requestId = randomUUID();
+    job.creditRequestId = requestId;
+    return new Promise<string>((resolve, reject) => {
+      // A lost credit response must not leave this job pending forever.
+      const timer = setTimeout(() => { pendingCredits.delete(requestId); reject(new Error("relay traffic credit response timed out")); }, 10_000);
+      pendingCredits.set(requestId, { resolve, reject, timer });
+      try {
+        socket.send(JSON.stringify({ type: "host-frame-credit", clientId: job.clientId,
+          bytes: job.plaintext.byteLength + 24, requestId, trafficClass: job.trafficClass }));
+      } catch (error) {
+        clearTimeout(timer); pendingCredits.delete(requestId); reject(error);
+      }
+    });
+  };
+  const pumpFrames = async () => {
+    if (framePumpRunning) return;
+    framePumpRunning = true;
+    try {
+      while (frameJobs.length) {
+        const now = Date.now();
+        for (let i = frameJobs.length - 1; i >= 0; i--) {
+          const job = frameJobs[i]!;
+          if (!frameIsLive(job)) { frameJobs.splice(i, 1); job.resolve(); }
+        }
+        if (!frameJobs.length) break;
+        if (now < nextFrameSendAt) {
+          // Let the relay's connection guard replenish before sending another frame.
+          await new Promise<void>(resolve => setTimeout(resolve, Math.min(25, nextFrameSendAt - now)));
+          continue;
+        }
+        let index = frameJobs.findIndex(job => job.notBefore <= now && job.trafficClass === "text");
+        if (index < 0) index = frameJobs.findIndex(job => job.notBefore <= now);
+        // Every remaining job is waiting for its next credit attempt.
+        if (index < 0) { await new Promise<void>(resolve => setTimeout(resolve, 25)); continue; }
+        const job = frameJobs.splice(index, 1)[0]!;
+        try {
+          const status = await requestFrameCredit(job);
+          if (!frameIsLive(job)) {
+            if (status === "granted" && socket.readyState === WebSocket.OPEN)
+              socket.send(JSON.stringify({ type: "host-frame-credit-cancel", clientId: job.clientId, requestId: job.creditRequestId }));
+            job.resolve(); continue;
+          }
+          if (status === "wait") { job.notBefore = Date.now() + 250; frameJobs.push(job); continue; }
+          if (status !== "granted") throw new Error("relay traffic credit unavailable");
+          const sealed = job.state.channel.seal(job.plaintext);
+          if (!sealed.ok) throw new Error(`relay response encryption failed: ${sealed.reason}`);
+          socket.send(clientPrefixed(job.clientId, sealed.value));
+          // Keep below the relay's unchanged 1 MiB/s connection guard.
+          nextFrameSendAt = Date.now() + Math.ceil((sealed.value.byteLength + 4) * 1000 / (960 * 1024));
+          job.resolve();
+        } catch (error) { job.reject(error instanceof Error ? error : new Error(String(error))); }
+      }
+    } finally {
+      framePumpRunning = false;
+      if (frameJobs.length) void pumpFrames();
+    }
+  };
+  const sendEncrypted = async (clientId: number, state: ClientChannel, plaintext: Uint8Array, signal?: AbortSignal, trafficClass: "text" | "bulk" = "bulk") => {
+    if (!hostFrameCredit) {
+      if (clients.get(clientId) !== state || signal?.aborted || socket.readyState !== WebSocket.OPEN) return;
+      const sealed = state.channel.seal(plaintext);
+      if (!sealed.ok) throw new Error(`relay response encryption failed: ${sealed.reason}`);
+      socket.send(clientPrefixed(clientId, sealed.value));
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      frameJobs.push({ clientId, state, plaintext, signal, trafficClass, notBefore: 0, resolve, reject });
+      void pumpFrames();
+    });
+  };
+
   const sendResponse = async (
     clientId: number,
     state: ClientChannel,
@@ -715,6 +891,7 @@ export async function connectRelayHost(
     response: Response | undefined,
     // 출처: #39009 — 스트리밍 중 앱 요청 중단(소비자 연결 해제)을 감지한다.
     signal?: AbortSignal,
+    rawStream = false,
   ) => {
     if (clients.get(clientId) !== state) return;
     // 출처: #39009 — SSE(text/event-stream) 응답은 바디가 무한해 단일
@@ -727,7 +904,8 @@ export async function connectRelayHost(
     )
       .toLowerCase()
       .startsWith("text/event-stream");
-    if (response && isEventStream) {
+    const isTextResponse = /^(text\/|application\/json(?:;|$))/i.test(response?.headers.get("content-type") ?? "");
+    if (response && (isEventStream || (rawStream && response.body && ![204, 205, 304].includes(response.status)))) {
       const streamEnvelope = await responseEnvelope(response, true);
       const envelopeFrame = state.encoder.encode({
         streamId,
@@ -738,43 +916,44 @@ export async function connectRelayHost(
         throw new Error(
           `relay response mux encode failed: ${envelopeFrame.reason}`,
         );
-      const sealedEnvelope = state.channel.seal(envelopeFrame.value);
-      if (!sealedEnvelope.ok)
-        throw new Error(
-          `relay response encryption failed: ${sealedEnvelope.reason}`,
-        );
-      if (socket.readyState !== WebSocket.OPEN) return;
-      socket.send(clientPrefixed(clientId, sealedEnvelope.value));
+      await sendEncrypted(clientId, state, envelopeFrame.value, signal, "text");
       const reader = response.body?.getReader();
       if (reader) {
-        for (;;) {
-          const part = await reader.read();
-          if (part.done) break;
-          if (clients.get(clientId) !== state || signal?.aborted) {
-            // 출처: #39009 — 소비자가 끊기면 앱 스트림도 취소해 교착을 막는다.
-            void reader.cancel().catch(() => {});
-            return;
+        let complete = false;
+        const cancelReader = () => { void reader.cancel().catch(() => {}); };
+        signal?.addEventListener("abort", cancelReader, { once: true });
+        const sendPiece = async (piece: Uint8Array) => {
+          if (clients.get(clientId) !== state || signal?.aborted) throw new Error("relay stream cancelled");
+          let data: Uint8Array;
+          if (rawStream) {
+            data = new Uint8Array(piece.byteLength + 1);
+            data.set(piece, 1);
+          } else data = new TextEncoder().encode(JSON.stringify({ chunk: Buffer.from(piece).toString("base64") }));
+          const chunkFrame = state.encoder.encode({ streamId, kind: "data", data });
+          if (!chunkFrame.ok) throw new Error(`relay response mux encode failed: ${chunkFrame.reason}`);
+          await sendEncrypted(clientId, state, chunkFrame.value, signal, isEventStream || isTextResponse ? "text" : "bulk");
+        };
+        // Coalesce only binary file data. Interactive text is emitted immediately.
+        const chunker = rawStream && !isEventStream && !isTextResponse ? new RelayFileChunker(monthlyPacing ? 4 * 1024 : PACED_FILE_CHUNK_BYTES) : undefined;
+        try {
+          if (signal?.aborted) return;
+          for (;;) {
+            const part = await reader.read();
+            if (clients.get(clientId) !== state || signal?.aborted) return;
+            if (part.done) break;
+            if (chunker) await chunker.write(part.value, sendPiece);
+            else for (let offset = 0; offset < part.value.byteLength; offset += INTERACTIVE_CHUNK_BYTES) {
+              await sendPiece(part.value.subarray(offset, offset + INTERACTIVE_CHUNK_BYTES));
+            }
+            if (clients.get(clientId) !== state || signal?.aborted) return;
           }
-          const chunkFrame = state.encoder.encode({
-            streamId,
-            kind: "data",
-            data: new TextEncoder().encode(
-              JSON.stringify({
-                chunk: Buffer.from(part.value).toString("base64"),
-              }),
-            ),
-          });
-          if (!chunkFrame.ok)
-            throw new Error(
-              `relay response mux encode failed: ${chunkFrame.reason}`,
-            );
-          const sealedChunk = state.channel.seal(chunkFrame.value);
-          if (!sealedChunk.ok)
-            throw new Error(
-              `relay response encryption failed: ${sealedChunk.reason}`,
-            );
-          if (socket.readyState !== WebSocket.OPEN) return;
-          socket.send(clientPrefixed(clientId, sealedChunk.value));
+          if (chunker) await chunker.finish(sendPiece);
+          if (clients.get(clientId) !== state || signal?.aborted) return;
+          complete = true;
+        } finally {
+          signal?.removeEventListener("abort", cancelReader);
+          if (!complete) cancelReader();
+          reader.releaseLock();
         }
       }
       const closeFrame = state.encoder.encode({
@@ -784,13 +963,7 @@ export async function connectRelayHost(
       });
       if (!closeFrame.ok)
         throw new Error(`relay response mux close failed: ${closeFrame.reason}`);
-      const sealedCloseFrame = state.channel.seal(closeFrame.value);
-      if (!sealedCloseFrame.ok)
-        throw new Error(
-          `relay response close encryption failed: ${sealedCloseFrame.reason}`,
-        );
-      if (socket.readyState !== WebSocket.OPEN) return;
-      socket.send(clientPrefixed(clientId, sealedCloseFrame.value));
+      await sendEncrypted(clientId, state, closeFrame.value, signal, "text");
       return;
     }
     const envelope = await responseEnvelope(response);
@@ -801,20 +974,11 @@ export async function connectRelayHost(
     });
     if (!data.ok)
       throw new Error(`relay response mux encode failed: ${data.reason}`);
-    const sealed = state.channel.seal(data.value);
-    if (!sealed.ok)
-      throw new Error(`relay response encryption failed: ${sealed.reason}`);
-    if (socket.readyState !== WebSocket.OPEN) return;
-    socket.send(clientPrefixed(clientId, sealed.value));
+    await sendEncrypted(clientId, state, data.value, signal, data.value.byteLength <= 8 * 1024 ? "text" : "bulk");
     const close = state.encoder.encode({ streamId, kind: "close", reason: "" });
     if (!close.ok)
       throw new Error(`relay response mux close failed: ${close.reason}`);
-    const sealedClose = state.channel.seal(close.value);
-    if (!sealedClose.ok)
-      throw new Error(
-        `relay response close encryption failed: ${sealedClose.reason}`,
-      );
-    socket.send(clientPrefixed(clientId, sealedClose.value));
+    await sendEncrypted(clientId, state, close.value, signal, "text");
   };
 
   const dispatchRequest = (
@@ -851,6 +1015,7 @@ export async function connectRelayHost(
           streamId,
           response,
           active.controller.signal,
+          hostFrameCredit && pending.open.headers["x-elanous-pacing-stream"] === "1",
         );
     })()
       .catch((error) => {
@@ -1049,11 +1214,19 @@ export async function connectRelayHost(
       capabilities?: unknown;
       requestId?: unknown;
       result?: unknown;
+      state?: unknown;
+      endsAt?: unknown;
     };
     try {
       control = JSON.parse(raw) as typeof control;
     } catch {
       throw new Error("invalid relay control message");
+    }
+    if (authenticated && control.type === "relay-traffic-state" &&
+        (control.state === "ok" || control.state === "near" || control.state === "slow") &&
+        typeof control.endsAt === "string" && /^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(control.endsAt)) {
+      options.onTrafficState?.({ state: control.state, endsAt: control.endsAt });
+      return;
     }
     if (
       !authenticated &&
@@ -1077,6 +1250,8 @@ export async function connectRelayHost(
     }
     if (control.type === "authenticated") {
       authenticated = true;
+      hostFrameCredit = Array.isArray(control.capabilities) && control.capabilities.includes("host-frame-credit-v1");
+      monthlyPacing = Array.isArray(control.capabilities) && control.capabilities.includes("monthly-pacing-v1");
       clearTimeout(readyTimer);
       if (
         !serviceOnly && // (출처: #106092) ⓑ — 서비스 연결은 room.host 슬롯이 없다: 미전송.
@@ -1093,6 +1268,15 @@ export async function connectRelayHost(
         );
       }
       resolveReady();
+    }
+    if (control.type === "host-frame-credit-result" && typeof control.requestId === "string") {
+      const pending = pendingCredits.get(control.requestId);
+      if (pending) {
+        pendingCredits.delete(control.requestId);
+        clearTimeout(pending.timer);
+        const status = (control as { status?: unknown }).status;
+        pending.resolve(typeof status === "string" ? status : "unavailable");
+      }
     }
     if (control.type === "host-public-key-accepted") {
       publicKeyAccepted = true;
@@ -1159,6 +1343,7 @@ export async function connectRelayHost(
       options.onError?.(new Error("relay host WebSocket error"));
   });
   socket.addEventListener("close", (event) => {
+    enrollmentLease?.stop();
     closed = true;
     failPendingControls();
     clearTimeout(readyTimer);
@@ -1182,6 +1367,7 @@ export async function connectRelayHost(
 
   try {
     await ready;
+    enrollmentLease?.start(() => socket.close(1008, "host enrollment expired"));
   } catch (error) {
     clearTimeout(readyTimer);
     options.signal?.removeEventListener("abort", abortConnection);
@@ -1204,8 +1390,10 @@ export async function connectRelayHost(
     unregisterPublicApp(input) {
       return sendAppControl("public-app-unregister", input).then(() => undefined);
     },
-    pinPublicHandle(user: string, memberId: string) {
-      return sendAppControl("public-handle-pin", { user, memberId }).then(() => undefined);
+    async pinPublicHandle(user: string, memberId: string) {
+      const token = await options.getMemberToken?.(serverId, options.signal);
+      if (token !== undefined && !/^emt_[A-Za-z0-9_-]+$/.test(token)) throw new Error("invalid relay member token");
+      await sendAppControl("public-handle-pin", { user, memberId, ...(token ? { token } : {}) });
     },
     publicHandlePinQuery(user: string, memberId: string) {
       // (출처: #39104 FU #105876) 회답 2초 상한 — relay 무응답 false, 늦은 회답은 무시.
@@ -1223,7 +1411,8 @@ export async function connectRelayHost(
     },
     publicHandleClaimsQuery() {
       type Claim = { handle: string; memberId: string };
-      const reply = sendAppControl("public-handle-claims-query", {}).then(
+      const reply = Promise.resolve().then(() => options.getMemberToken?.(serverId, options.signal))
+        .then(token => sendAppControl("public-handle-claims-query", token ? { token } : {})).then(
         (result) =>
           Array.isArray(result)
             ? result.filter(
@@ -1255,6 +1444,7 @@ export async function connectRelayHost(
       });
     },
     close(code = 1000, reason = "host connector stopped") {
+      enrollmentLease?.stop();
       if (closed) return;
       closed = true;
       failPendingControls();

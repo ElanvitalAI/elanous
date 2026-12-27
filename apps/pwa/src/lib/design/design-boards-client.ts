@@ -9,6 +9,7 @@ import type {
   DesignBoard,
   DesignDevice,
 } from '../../../../desktop/src/design/design-model';
+import type { StyleKitUse } from '../../../../../src/design/style-kit-by-use';
 import type { DaemonClient } from '../daemon-client';
 import { pageProjectId, withProject } from './design-project';
 
@@ -138,11 +139,11 @@ export function createDesignBoard(client: Client, input: NewDesignBoardInput): P
   });
 }
 
-export async function createDesignBoardFromPrompt(client: Client, prompt: string, device: DesignDevice = 'web'): Promise<DesignBoardResult | { ok: true; question: string }> {
+export async function createDesignBoardFromPrompt(client: Client, prompt: string, device: DesignDevice = 'web', use?: StyleKitUse, styleGuide?: { use: string; hash: string } | null): Promise<DesignBoardResult | { ok: true; question: string }> {
   let res: Response;
   try {
     res = await client.fetchResponse(withProject(DESIGN_BOARDS_API), {
-      method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', 'x-design-operation-id': randomId() }, body: JSON.stringify({ action: 'from-prompt', prompt, device }),
+      method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', 'x-design-operation-id': randomId() }, body: JSON.stringify({ action: 'from-prompt', prompt, device, ...(use ? { use } : {}), ...(styleGuide ? { styleGuide } : {}) }),
     });
   } catch {
     return { ok: false, reason: 'offline', status: 0 };
@@ -154,6 +155,17 @@ export async function createDesignBoardFromPrompt(client: Client, prompt: string
   }
   return { ok: false, reason: typeof body?.reason === 'string' ? body.reason : 'invalid-response', status: res.status,
     ...(Array.isArray(body?.errors) ? { errors: body.errors.map(String) } : {}) };
+}
+
+export interface DesignTheme { readonly id: string; readonly name: string; readonly category: string; readonly swatch: { readonly bg: string; readonly fg: string; readonly accent: string }; readonly fonts: { readonly display: string; readonly body: string } }
+
+/** Every bundled system a board can take (null = the list could not be read). */
+export async function listDesignThemes(client: Client): Promise<readonly DesignTheme[] | null> {
+  try {
+    const res = await client.fetchResponse(`${DESIGN_BOARDS_API}?themes=1`);
+    const body = await readBody(res);
+    return res.ok && Array.isArray(body?.themes) ? body.themes as DesignTheme[] : null;
+  } catch { return null; }
 }
 
 export function applyDesignSystem(client: Client, id: string, systemId: string): Promise<DesignBoardResult> {
@@ -202,13 +214,42 @@ export function rereadDesignLayer(client: Client, boardId: string, dataEl: strin
   });
 }
 
-export async function requestDesignEdit(client: Client, boardId: string, frameId: string, say: string): Promise<unknown> {
+export async function requestDesignEdit(client: Client, boardId: string, frameId: string, say: string, layerId?: string): Promise<unknown> {
   const response = await client.fetchResponse(withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}`), {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'propose-edit', frameId, say }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'propose-edit', frameId, say, ...(layerId === undefined ? {} : { layerId }) }),
   });
   const body = await readBody(response);
   if (!response.ok || !body) throw new Error(typeof body?.why === 'string' ? body.why : 'Could not get a proposal');
   return body;
+}
+
+export type DesignNoteRequest =
+  | { action: 'add-layer-note'; frameId: string; layerId: string; text: string; revision: string }
+  | { action: 'add-moment-note'; momentSeconds: number; text: string; revision: string }
+  | { action: 'change-moment-note'; noteId: string; text: string; revision: string }
+  | { action: 'execute-layer-note' | 'execute-moment-note'; noteId: string; revision: string }
+  | { action: 'execute-all-notes'; revision: string };
+
+export interface DesignNoteChangeResult {
+  readonly board: DesignBoard;
+  readonly edits?: readonly { readonly layerId: string; readonly property: string; readonly before: string | number | null; readonly after: string | number }[];
+  readonly executions?: readonly { readonly noteId: string; readonly ok: boolean; readonly edits: readonly { readonly layerId: string; readonly property: string; readonly before: string | number | null; readonly after: string | number }[]; readonly why?: string }[];
+  readonly why?: string;
+}
+
+export async function changeLayerNote(client: Client, boardId: string, request: DesignNoteRequest): Promise<DesignNoteChangeResult> {
+  const response = await client.fetchResponse(withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}`), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request),
+  });
+  const body = await readBody(response);
+  if (!body?.board) throw new Error(typeof body?.why === 'string' ? body.why : 'Could not change note');
+  if (!response.ok && body.ok !== false) throw new Error(typeof body.why === 'string' ? body.why : 'Could not change note');
+  return {
+    board: body.board as DesignBoard,
+    ...(Array.isArray(body.edits) ? { edits: body.edits as DesignNoteChangeResult['edits'] } : {}),
+    ...(Array.isArray(body.executions) ? { executions: body.executions as DesignNoteChangeResult['executions'] } : {}),
+    ...(typeof body.why === 'string' ? { why: body.why } : {}),
+  };
 }
 
 /** Go back to the version before the last save. Throws the daemon's one-line reason. */

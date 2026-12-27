@@ -36,6 +36,7 @@ export function registerParallelsSnapshotDoor(win: Command, deps: {
         const rows = snapshotRows(card);
         debug.log('rtcu.snapshot-test', 'result', { ref: card.ref, status: card.status, rows });
         emit(o.json ? JSON.stringify({ ...card, rows }) : [
+          `ref: ${card.ref.graph}/${card.ref.run}/${card.ref.node}`,
           ...rows.map(row => `${row.step}: ${row.status}`), card.result, card.blocked?.humanAction,
         ].filter(Boolean).join('\n'));
         exit(card.status === 'done' ? 0 : 1);

@@ -3,9 +3,11 @@
 // has to each server: small texts and commits only. It lends seats while the captain lives, and starts a body with the port every body of the fleet has.
 // A captain is another server too: HQ takes from it which piece, the commit to go on from and one line of report. The goal of the body is HQ's own.
 // Observe = the book and `seats-lent` rows · judge = the lent row (seat and epoch) · recover = a job that has no body any more is said to be lost.
+import { defaultGraphsDir } from '../../self-implement/graphs-dir.js';
 import { spawnSync } from 'node:child_process';
 import { goalOf, joinMain, type Chunk } from './captain-live.js';
-import { envelopeId } from './envelope.js';
+import { envelopeId, type WorkEnvelope } from './envelope.js';
+import { lessonSafe, recallLessons, recordLessons, type LessonProposal } from './lessons.js';
 import { joinSkills, resolveSkillPins, teach } from './skills.js';
 import { opsNumber } from '../ops-values/reader.js';
 import { READER_ASKED, READER_BUSY, readersBusy, rememberReaderQuestions, type ReaderQuestion, type ReaderDaily } from './ask-reader.js';
@@ -22,6 +24,7 @@ import type { MeasurementResult, Proposal } from '../undo-records/measure.js';
 interface Running { readonly host: string; readonly seat: string; readonly epoch: number; readonly goal: string; misses: number; /** as the captain wrote it, for the captain after it */ readonly job?: GridJob }
 export interface CarryBook { readonly batch: string; readonly captain: string; /** the captain's server and its folder there */ at: string; dir: string; /** end of the chunk, ms */ readonly until: number; readonly want: number; /** the chunk as HQ gave it */ readonly chunk: Chunk;
   checks?: Record<string, Check>; seats: Seat[]; running: Record<string, Running>; /** jobs the captain has an answer for */ done: string[]; /** tries to get a commit home */ keepMisses?: Record<string, number>; over?: string;
+  /** The gathered branch and head that HQ has retained, not just the captain's receipt. */ gathered?: { branch: string; head: string }; gatherPending?: boolean;
   /** what the next captain goes on from (./next-captain.ts): the rows of the captain's own book as far as HQ read it, and the commits HQ has of each piece */ rows?: Record<string, unknown>[]; rowsRead?: number; kept?: Record<string, string[]>;
   /** where the unfinished pieces stand, by the name of their goal: the bodies save on their server, HQ takes the commits */ saved?: Record<string, SavedWork>; /** saves a newer one took the place of */ savedBefore?: string[];
   /** servers that cannot start pieces of this chunk yet, and when to ask them again */ notYet?: Record<string, number>;
@@ -32,12 +35,14 @@ export interface CarryBook { readonly batch: string; readonly captain: string; /
   readerDaily?: Record<string, Record<string, ReaderDaily>>;
   /** Questions started for each piece, across its commits and captain handovers. */
   readerTries?: Record<string, number>;
+  /** Captain elapsed minutes from end.json, keyed by turn so repeated reads do not add again. */ endMinutes?: Record<string, number>;
   turn?: number; /** end of the last lease that was given to the captain */ leaseUntil?: number; begunAt?: number; /** since when its server does not answer */ unheard?: number; /** captains this chunk had */ captains?: number; /** servers whose captain is gone */ past?: readonly string[]; restarted?: string; /** the seat the captain itself works on */ own?: { readonly seat: string; readonly epoch: number } }
-export interface Looked { readonly out: readonly GridJob[]; /** commits the captain wants at HQ before it calls them green */ readonly keep: readonly { readonly envelope: string; readonly head: string }[]; readonly questions?: readonly ReaderQuestion[]; readonly without: readonly string[]; readonly ended: boolean; /** it ended because its lease was over, with work left */ readonly cut?: boolean; /** ms since the captain said it lives */ readonly quiet: number; /** its process · absent = it did not say which */ readonly running?: boolean; /** lines of its book after those HQ has */ readonly rows?: readonly string[] }
+export interface Looked { readonly out: readonly GridJob[]; /** commits the captain wants at HQ before it calls them green */ readonly keep: readonly { readonly envelope: string; readonly head: string }[]; readonly questions?: readonly ReaderQuestion[]; readonly without: readonly string[]; readonly ended: boolean; /** Bounded, untrusted end receipt from the captain. */ readonly end?: unknown; /** it ended because its lease was over, with work left */ readonly cut?: boolean; /** ms since the captain said it lives */ readonly quiet: number; /** its process · absent = it did not say which */ readonly running?: boolean; /** lines of its book after those HQ has */ readonly rows?: readonly string[] }
 /** `keep` = no server can do it, so the captain does it itself */
 export interface NoStart { readonly no: string; readonly keep?: true }
 export interface CarryPorts extends Partial<Pick<NextPorts, 'place' | 'begin' | 'machineEnded'>> {
   readonly now: () => number; /** where the runs of the round are written down */ readonly root: string;
+  /** HQ's current known server names; an unavailable inventory disables learning. */ readonly lessonHosts?: () => readonly string[];
   readonly measured?: (host: string, dir: string, head: string) => Measured | null;
   readonly lendCheck?: (envelope: string, without: readonly string[]) => Promise<readonly Seat[]>;
   readonly renewCheck?: (envelope: string) => Promise<readonly Seat[]>;
@@ -50,6 +55,8 @@ export interface CarryPorts extends Partial<Pick<NextPorts, 'place' | 'begin' | 
   /** null means no measured subscription can take the question this round. */
   readonly reader?: (question: ReaderQuestion) => (() => Promise<ReaderEnd>) | null;
   readonly renew: () => Promise<readonly Seat[]>; readonly lend: (want: number, without: readonly string[]) => Promise<readonly Seat[]>; readonly back: (seats: readonly Pick<Seat, 'seat' | 'epoch'>[]) => Promise<unknown>;
+  /** Retain the exact gathered branch at HQ before the captain's server can be released. */
+  readonly keepGathered?: (branch: string, head: string) => ReturnType<CarryPorts['keep']>;
   readonly hostOf: (seat: string, epoch: number) => string | null;
   /** brings the commit a job starts from to the server of the seat, and says HQ's goal for it · `no` = why not */ readonly start: (job: GridJob, from: string, to: string) => ReturnType<typeof goalOf> | NoStart;
   /** the commit of a finished body, to the captain under `ref` */ readonly bring: (branch: string, head: string, from: string, to: string, ref: string) => string | null;
@@ -81,7 +88,7 @@ for f in keep/*.json; do [ -f "$f" ] && [ ! -f "kept/\${f#keep/}" ] && { printf 
 for f in ask/*.json; do case "$f" in *.answer.json|*.status.json) continue;; esac; [ -f "$f" ] && [ ! -f "\${f%.json}.answer.json" ] && [ ! -f "\${f%.json}.status.json" ] && { printf 'ASK '; cat "$f"; echo; }; done | head -c ${MOST.bytes / 2}; echo
 [ -f without.json ] && { printf 'WITHOUT '; cat without.json; echo; }
 [ -f beat.json ] && { printf 'BEAT '; cat beat.json; echo; }
-[ -f end.json ] && { echo ENDED; grep -Eq '"stopped": *"lease-lost"' end.json && echo CUT; }
+[ -f end.json ] && { echo ENDED; printf 'END '; head -c ${MOST.bytes / 4} end.json | base64 | tr -d '\\n'; echo; grep -Eq '"stopped": *"lease-lost"' end.json && echo CUT; }
 [ -f captain.json ] && p=$(sed -n 's/.*"pid":\\([0-9][0-9]*\\).*/\\1/p' captain.json) && [ -n "$p" ] && { if kill -0 "$p" 2>/dev/null; then echo 'RUN true'; else echo 'RUN false'; fi; }
 [ -f receipts.jsonl ] && tail -n +${Math.max(0, Math.floor(rowsRead)) + 1} receipts.jsonl | head -c ${MOST.bytes / 2} | sed 's/^/ROW /'; echo
 echo "NOW $(date +%s)000"`;
@@ -89,7 +96,8 @@ export function lookedAt(r: { readonly status: number | null; readonly stdout: s
   const lines = r.stdout.split('\n'); if (r.status !== 0 || r.stdout.length > MOST.bytes * 2) return null;
   const of = <T>(w: string): T[] => lines.filter(l => l.startsWith(`${w} `)).flatMap(l => { try { return [JSON.parse(l.slice(w.length + 1)) as T]; } catch { return []; } });
   const run = of<boolean>('RUN')[0];
-  return { rows: lines.filter(l => l.startsWith('ROW ')).map(l => l.slice(4)), ...(typeof run === 'boolean' ? { running: run } : {}), out: of<GridJob>('OUT').filter(j => typeof j?.name === 'string' && typeof j.goal?.id === 'string' && typeof j.goal.base === 'string' && Array.isArray(j.pieces)),
+  let end: unknown; try { const line = lines.find(l => l.startsWith('END ')); if (line) end = JSON.parse(Buffer.from(line.slice(4), 'base64').toString('utf8')); } catch { /* an unreadable receipt is not zero */ }
+  return { end, rows: lines.filter(l => l.startsWith('ROW ')).map(l => l.slice(4)), ...(typeof run === 'boolean' ? { running: run } : {}), out: of<GridJob>('OUT').filter(j => typeof j?.name === 'string' && typeof j.goal?.id === 'string' && typeof j.goal.base === 'string' && Array.isArray(j.pieces)),
     keep: of<Looked['keep'][number]>('KEEP').filter(k => typeof k?.envelope === 'string' && typeof k.head === 'string' && SHA.test(k.head)),
     questions: of<ReaderQuestion>('ASK'),
     without: of<unknown[]>('WITHOUT').flat().filter((x): x is string => typeof x === 'string' && /^r-[0-9a-f]+$/u.test(x)), ended: lines.includes('ENDED'), ...(lines.includes('CUT') ? { cut: true } : {}), quiet: (now ?? of<number>('NOW')[0] ?? 0) - (of<number>('BEAT')[0] ?? 0) };
@@ -101,25 +109,45 @@ export const refusedJob = (book: Pick<CarryBook, 'chunk' | 'seats'>, j: GridJob)
     : !j.pieces.length || new Set(j.pieces).size !== j.pieces.length || j.pieces.some(p => !book.chunk.envelopes.some(e => envelopeId(e) === p)) || j.goal.id !== `${book.chunk.batch}-${j.pieces[0]!.slice(0, 10)}` ? 'it is no piece of this chunk' : null;
 /** The goal of a job, made from HQ's chunk. The start is checked in HQ's repository, where it was just fetched: a first try begins where the chunk
  *  says, with today's main merged in for a pull request, and a second one goes on from there. */
-export function goalOfJob(repo: string, chunk: Chunk, job: GridJob): ReturnType<typeof goalOf> | NoStart {
+export function goalOfJob(repo: string, chunk: Chunk, job: GridJob, lessons?: ReturnType<typeof recallLessons>): ReturnType<typeof goalOf> | NoStart {
   const git = (...a: string[]) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' }), after = (a: string) => git('merge-base', '--is-ancestor', a, job.goal.base).status === 0, tree = (c: string) => git('rev-parse', `${c}^{tree}`).stdout.trim();
-  const group = job.pieces.map(p => chunk.envelopes.find(e => envelopeId(e) === p)!), from = group[0]!.from, start = job.goal.base;
+  const group = job.pieces.map(p => chunk.envelopes.find(e => envelopeId(e) === p)!); if (!group.length || group.some(e => !e)) return { no: 'its pieces are not in the chunk', keep: true };
+  const from = group[0]!.from, start = job.goal.base;
   if (group.some(e => (e.verb ?? 'make') !== (group[0]!.verb ?? 'make') || (e.gives ?? 'code') !== (group[0]!.gives ?? 'code'))) return { no: 'a body cannot mix verbs or result kinds', keep: true };
   if (!after(chunk.base) || from && !after(from.head)) return { no: 'its start does not come after the start of the chunk', keep: true };
   const joined = from ? joinMain(repo, chunk.base, from.head) : undefined; if (joined === null) return { no: 'main cannot be merged into this pull request', keep: true };
   if (!job.why && (from ? tree(start) !== tree(joined!.start) : start !== chunk.base)) return { no: 'its start is not the start of this piece', keep: true };
   // The body on another server reads the same skills as one beside the captain.
   const skills = resolveSkillPins(repo, chunk.base, group.flatMap(e => e.skills)); if (!skills.ok) return { no: skills.reason, keep: true };
-  return teach(goalOf(chunk, group, job.why ? { head: start, why: String(job.why).slice(0, 400) } : undefined, joined && { ...joined, start }), joinSkills(skills.skills));
+  const byKind = new Map<string, NonNullable<WorkEnvelope['lessons']>>();
+  for (const e of group) byKind.set(e.kind, (lessons ?? []).filter(l => l.kind === e.kind).map(({ text, evidence }) => ({ text, evidence })));
+  return teach(goalOf(chunk, group, job.why ? { head: start, why: String(job.why).slice(0, 400) } : undefined, joined && { ...joined, start }, byKind), joinSkills(skills.skills));
 }
 
 /** The captain's book as far as it is whole. A line that is still being written is read in the next round. */
-function readRows(book: CarryBook, lines: readonly string[], save: CarryPorts['save']): void {
+function readRows(book: CarryBook, lines: readonly string[], p: CarryPorts): void {
   for (const [n, l] of lines.entries()) {
-    try { (book.rows ??= []).push(JSON.parse(l) as Record<string, unknown>); } catch { if (n === lines.length - 1) break; }
+    let row: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(l);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
+      row = parsed as Record<string, unknown>;
+    } catch {
+      // A final line may still be in flight. Never skip a broken middle line.
+      if (n === lines.length - 1) break;
+      p.save(book);
+      throw new Error(`Invalid captain receipt at line ${(book.rowsRead ?? 0) + 1}`);
+    }
+    const piece = book.chunk.envelopes.find(e => envelopeId(e) === row.envelope);
+    if (piece && (row.settled === 'taken' || row.settled === 'answered') && Array.isArray(row.lessons) && p.lessonHosts) {
+      try { const hosts = p.lessonHosts(); if (!lessonSafe(p.root, piece.kind, hosts)) { delete row.lessons; } else recordLessons(p.root, book.batch, piece, String(row.envelope), row.lessons as LessonProposal[], hosts); } catch { return; } // retry this row, never advance past an unavailable ledger
+    }
+    // Raw proposals need not be copied into the HQ carry book.
+    delete row.lessons;
+    (book.rows ??= []).push(row);
     book.rowsRead = (book.rowsRead ?? 0) + 1;
+    p.save(book);
   }
-  if (lines.length) save(book);
 }
 /** Commits the captain is about to call green come home first. A piece of another chunk is none of ours. */
 function keepSeen(book: CarryBook, p: CarryPorts, seen: Looked, offers: { envelope: string; head: string }[]): number {
@@ -161,7 +189,7 @@ export function keepCommit(p: { /** null = done · else the error */ readonly gi
 }
 
 interface Said { started: number; answered: number; lost: number; kept?: number; note?: string }
-export const CARRY_ROUND = join(import.meta.dir, '../../../graphs/units/grid/carry-round.yaml');
+export const CARRY_ROUND = join(defaultGraphsDir(), 'units/grid/carry-round.yaml');
 /** Never block the carry round on a reader; the chunk book owns the answer until it reaches the current captain. */
 /** Questions this process waits for. The book of a process that ended may still say asking, and nobody will answer that one. */
 const asked = new Set<string>();
@@ -196,7 +224,7 @@ const unsavedLists = (book: CarryBook): boolean => book.chunk.envelopes.some(e =
 export const checksEnd = (book: Pick<CarryBook, 'until'>): number => book.until + opsNumber('grid-green-measure.yaml#check_grace_min') * 60_000;
 export function carryingIsOver(book: CarryBook, p: Pick<CarryPorts, 'now' | 'machineEnded'>): boolean {
   if (book.over) return true;
-  if (p.now() <= book.until || Object.keys(book.running).length) return false;
+  if (p.now() <= book.until || Object.keys(book.running).length || book.gatherPending) return false;
   return p.now() > checksEnd(book) || !uncheckedPiece(book) && !unsavedLists(book) && (book.unheard === undefined || p.machineEnded?.(book.at) === true);
 }
 
@@ -209,7 +237,22 @@ export async function carryOnce(book: CarryBook, p: CarryPorts): Promise<Said> {
     'grid-look': step(async () => {
       seen = p.look(book.at, book.dir, book.rowsRead ?? 0); if (book.own) await p.holdOwn?.();
       const offers: { envelope: string; head: string }[] = [];
-      if (seen) { delete book.unheard; readRows(book, seen.rows ?? [], p.save); const kept = keepSeen(book, p, seen, offers); if (kept) said.kept = kept; if (rememberReaderQuestions(book, (seen.questions ?? []).map(q => ({ ...q, partLists: book.chunk.envelopes.some(e => envelopeId(e) === q.envelope && e.kind === 'part-lists') ? true as const : undefined })), id => lastHead(book.rows ?? [], id))) p.save(book); carryReaders(book, p); takeSaves(book, p); } else book.unheard ??= p.now();
+      const end = seen?.end as { batch?: unknown; minutes?: unknown } | undefined;
+      if (seen?.ended && end?.batch === book.batch && typeof end.minutes === 'number' && Number.isFinite(end.minutes) && end.minutes >= 0) {
+        (book.endMinutes ??= {})[String(book.turn ?? 1)] = end.minutes; p.save(book);
+      }
+      if (seen?.ended && p.keepGathered) {
+        const e = seen.end as { batch?: unknown; branch?: unknown; head?: unknown } | undefined;
+        if (e?.batch !== book.batch || !(e.branch === null && e.head === null || e.branch === `grid/${book.batch}` && typeof e.head === 'string' && SHA.test(e.head))) {
+          book.gatherPending = true; p.save(book); said.note = 'the gathered branch receipt could not be read';
+        } else if (typeof e.branch === 'string' && typeof e.head === 'string' && (book.gathered?.branch !== e.branch || book.gathered.head !== e.head)) {
+          book.gatherPending = true; p.save(book);
+          const kept = p.keepGathered(e.branch, e.head);
+          if ('ok' in kept) { book.gathered = { branch: e.branch, head: e.head }; delete book.gatherPending; p.save(book); }
+          else said.note = 'again' in kept ? kept.again : kept.no;
+        } else if (book.gatherPending) { delete book.gatherPending; p.save(book); }
+      }
+      if (seen) { delete book.unheard; readRows(book, seen.rows ?? [], p); if (p.lessonHosts) { try { const lessons = recallLessons(p.root, p.lessonHosts()); p.put(book.at, book.dir, 'lessons.json', lessons); } catch { p.put(book.at, book.dir, 'lessons.json', []); } } const kept = keepSeen(book, p, seen, offers); if (kept) said.kept = kept; if (rememberReaderQuestions(book, (seen.questions ?? []).map(q => ({ ...q, partLists: book.chunk.envelopes.some(e => envelopeId(e) === q.envelope && e.kind === 'part-lists') ? true as const : undefined })), id => lastHead(book.rows ?? [], id))) p.save(book); carryReaders(book, p); takeSaves(book, p); } else book.unheard ??= p.now();
       for (const e of book.chunk.envelopes.filter(e => e.kind === 'part-lists')) {
         const id = envelopeId(e), rows = (book.rows ?? []).filter(r => r.envelope === id), agreed = rows.filter(r => r.settled === 'agreed').at(-1), head = agreed?.head;
         if (typeof head !== 'string' || lastHead(rows, id) !== head || !book.kept?.[id]?.includes(head) || book.listKept?.[id] === head) continue;
@@ -300,7 +343,7 @@ async function carryJobs(book: CarryBook, p: CarryPorts, seen: Looked, said: Sai
   for (const [host, ids] of byHost) p.alive(host, ids);
   // 12-24: the guardian saw no lease, no batch and no check on the captains' servers and deleted them. Whoever works here is named.
   // The server of a silent captain too, until the time of the chunk is over: what it did last may not be at HQ yet.
-  p.working([...(seen.ended || p.now() >= book.until ? [] : [book.at]), ...byHost.keys(), ...Object.values(book.checks ?? {}).flatMap(c => c.host ? [c.host] : [])]);
-  if (seen.ended && !byHost.size && !Object.values(book.checks ?? {}).some(c => c.host) && !unsavedLists(book)) { await p.back([...book.seats, ...(book.own ? [book.own] : [])]); book.seats = []; delete book.own; book.over = 'the captain has ended'; p.save(book); }
+  p.working([...(book.gatherPending || !seen.ended && p.now() < book.until ? [book.at] : []), ...byHost.keys(), ...Object.values(book.checks ?? {}).flatMap(c => c.host ? [c.host] : [])]);
+  if (seen.ended && !book.gatherPending && !byHost.size && !Object.values(book.checks ?? {}).some(c => c.host) && !unsavedLists(book)) { await p.back([...book.seats, ...(book.own ? [book.own] : [])]); book.seats = []; delete book.own; book.over = 'the captain has ended'; p.save(book); }
   if (!said.kept && book.want > 0 && dead && !byHost.size && book.seats.every(s => p.hostOf(s.seat, s.epoch) === null)) said.note = 'the captain is silent and its seats have ended';
 }

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/VM-LEASE-EXTEND-DOOR-REST-CLAMP-REASON": {
+      "expect": "green",
+      "reason": "Clamp VM lease extensions to TTL and budget caps and record supplied reason including guardian requests",
+      "greenSince": "2026-12-26"
+    },
+    "supervisors/VM-LEASE-EXTEND-DOOR-REST-CLAMP-REASON-MAIN": {
+      "expect": "green",
+      "reason": "Preserve main lease clamp, guardian and rollback checks",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

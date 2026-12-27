@@ -3,6 +3,7 @@
 // route) ⊕ focused tests on the test-run hosts (gate-remote), kit/incident cards, the TRAIN-MANAGER knowhow ledger, the
 // supervisors who know the work (req/v1 requests · kit/supervision · bounded wait) and the guardian brain door (role-llm agentVoiceLlm).
 // HQ never runs tsc or tests here — both go to remote hosts; no host → «unmeasured» (the train's own combined check still runs).
+import { askBlock } from './block-check.js';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -188,18 +189,23 @@ export function doorResolveWith(policy: SmartMergeGraphPolicy, llm: Pick<import(
   return async (path, conflicted, _worktree, context) => {
     if (conflicted.length >= policy.llm.hunkFirstMinChars) {
       // SMART-MERGE-HUNK-FIRST: the door brain writes only the conflict blocks too (bytes outside them stay as git left them)
-      const { resolveConflictByHunks, hasConflictMarkers, DEFAULT_MERGE_CONFLICT_INPUT_MAX_CHARS } = await import('../../autopilot/build/llm-conflict-merge.js');
+      const { resolveConflictByHunks, findConflictHunks, hasConflictMarkers, DEFAULT_MERGE_CONFLICT_INPUT_MAX_CHARS } = await import('../../autopilot/build/llm-conflict-merge.js');
       const sys = 'You resolve one git merge conflict block. ours = the PR branch, theirs = main. Keep BOTH changes — never take one side wholesale, never drop main\'s lines unless the PR deliberately removed them. Reply with the replacement lines for the block only, no markers, no markdown fences, no commentary.';
       const ctx = context ? `${context}\n` : '';
-      const stitched = await resolveConflictByHunks(path, conflicted, 'origin/main', DEFAULT_MERGE_CONFLICT_INPUT_MAX_CHARS, async (prompt) => (await llm.complete(sys, `${ctx}${prompt}`)).text);
+      // CLASH-BLOCK-ASKED-AGAIN: the blocks are asked in order, one at a time
+      const lines = conflicted.split('\n'), blocks = findConflictHunks(conflicted) ?? []; let k = 0;
+      const stitched = await resolveConflictByHunks(path, conflicted, 'origin/main', DEFAULT_MERGE_CONFLICT_INPUT_MAX_CHARS, async (prompt) => {
+        const { start, end } = blocks[k++]!;
+        return askBlock(path, lines.slice(start, end + 1).join('\n'), [...lines.slice(0, start), ...lines.slice(end + 1)].join('\n'), policy.llm.blockTries,
+          async more => (await llm.complete(sys, `${ctx}${more}${prompt}`)).text);
+      });
       // a block answer that still holds markers is no resolution → the whole-file door below (r1 m1)
       if (stitched !== null && !hasConflictMarkers(stitched)) return stitched;
     }
     const system = 'You resolve git merge conflicts. ours = the PR branch, theirs = main. Resolve hunk by hunk so BOTH changes survive — never take one side wholesale, never drop main\'s lines unless the PR deliberately removed them. Reply with the complete resolved file only, no markdown fences, no commentary.';
     const r = await llm.complete(system, [`File: ${path}`, context ?? '', '--- conflicted file ---', conflicted].join('\n'));
     const t = r.text.replace(/^```[a-z]*\n/, '').replace(/\n```\s*$/, '');
-    if (!t.trim()) throw new Error('door: empty answer');
-    return t.endsWith('\n') || !conflicted.endsWith('\n') ? t : `${t}\n`;
+    return !t.trim() || t.endsWith('\n') || !conflicted.endsWith('\n') ? t : `${t}\n`;
   };
 }
 

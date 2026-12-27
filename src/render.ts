@@ -2,6 +2,9 @@
 // status glyphs, spinner, theme colors, markdown/table rendering, tool lines.
 
 import chalk from 'chalk';
+import { parseDocument, visit as visitYaml } from 'yaml';
+import { renderChartRows, type ChartPaint } from './els/chart-render.js';
+import { CHART_MAX_BYTES, readChart, type ChartRead } from './ui/chart-spec.js';
 import { FILE_REF_RE } from './file-ref.js';
 
 // ═══════════════════════════════════════════════════════════
@@ -335,6 +338,43 @@ export function renderTable(headers: string[], rows: string[][], opts?: {
   return lines.join('\n');
 }
 
+const CHART_PAINT: ChartPaint = {
+  bar: (text, series) => [chalk.cyan, chalk.magenta, chalk.yellow, chalk.green][series % 4]!(text),
+  dim: (text) => chalk.dim(text),
+  bold: (text) => chalk.bold(text),
+  key: (text) => chalk.bold(text),
+};
+
+/** The description of a ```chart block, parsed with aliases and tags refused. */
+function readChartSource(source: string): ChartRead {
+  if (Buffer.byteLength(source, 'utf8') > CHART_MAX_BYTES) {
+    return { ok: false, reason: `the description is over ${CHART_MAX_BYTES.toLocaleString('en-US')} bytes` };
+  }
+  try {
+    const document = parseDocument(source);
+    if (document.errors.length > 0) return { ok: false, reason: 'the description is not valid YAML' };
+    let refused = '';
+    visitYaml(document, {
+      Alias: () => { refused = 'YAML aliases are not allowed'; return visitYaml.BREAK; },
+      Node: (_key, node) => {
+        if (!('tag' in node) || !node.tag) return undefined;
+        refused = 'YAML tags are not allowed';
+        return visitYaml.BREAK;
+      },
+    });
+    return refused ? { ok: false, reason: refused } : readChart(document.toJS());
+  } catch {
+    return { ok: false, reason: 'the description is not valid YAML' };
+  }
+}
+
+/** A closed ```chart block: the chart, or one line that says what is wrong and the block as it was written. */
+function chartFenceRows(lines: readonly string[], columns: number): string[] {
+  const read = readChartSource(lines.join('\n'));
+  if (read.ok) return renderChartRows(read.chart, { w: columns }, CHART_PAINT);
+  return [chalk.yellow(`chart: ${read.reason}`), ...lines.map((line) => chalk.dim(`    ${line}`))];
+}
+
 /**
  * Simple markdown-to-ANSI converter.
  * Handles: **bold**, *italic*, `code`, headings, lists, blockquotes, tables.
@@ -343,6 +383,8 @@ export function renderMarkdown(text: string, opts?: { readonly columns?: number 
   const lines = text.split('\n');
   const result: string[] = [];
   let codeFenceWidth = 0;
+  /** The lines of an open ```chart block; null in every other block. */
+  let chartLines: string[] | null = null;
 
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i]!;
@@ -354,14 +396,19 @@ export function renderMarkdown(text: string, opts?: { readonly columns?: number 
       const closing = /^ {0,3}(`{3,})[ \t]*$/.exec(line);
       if (closing && closing[1]!.length >= codeFenceWidth) {
         codeFenceWidth = 0;
+        if (chartLines) result.push(...chartFenceRows(chartLines, opts?.columns ?? 80));
+        chartLines = null;
+      } else if (chartLines) {
+        chartLines.push(line);
       } else {
         result.push(chalk.dim(`    ${line}`));
       }
       continue;
     }
-    const opening = /^ {0,3}(`{3,})[^`]*$/.exec(line);
+    const opening = /^ {0,3}(`{3,})[ \t]*([^\s`]*)[^`]*$/.exec(line);
     if (opening) {
       codeFenceWidth = opening[1]!.length;
+      if (opening[2] === 'chart') chartLines = [];
       continue;
     }
 
@@ -427,6 +474,8 @@ export function renderMarkdown(text: string, opts?: { readonly columns?: number 
     result.push(applyInlineStyles(line));
   }
 
+  // The answer is still arriving: none of the description is shown until the block is closed.
+  if (chartLines) result.push(chalk.dim('drawing chart…'));
   return result.join('\n');
 }
 

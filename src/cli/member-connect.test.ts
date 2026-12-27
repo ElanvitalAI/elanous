@@ -50,9 +50,10 @@ test('only a server-exchanged app session with a verified owner becomes a privat
     if (String(input).endsWith('/v1/member/keys')) return Response.json({ id: '11111111-1111-4111-8111-111111111111', key: 'emk_syntheticOnly' }, { status: 201 });
     return Response.json({ memberId: 'member-server-verified' });
   }) as typeof fetch;
-  const input = handoff(fetchImpl);
-  expect(await connectApprovedMemberSession(input)).toEqual({ expiresAt });
-  expect(requests).toEqual([
+  // No relay answers here, so the session is kept and the missing address is said.
+  const input = { ...handoff(fetchImpl), sleep: async () => {} };
+  expect(await connectApprovedMemberSession(input)).toEqual({ expiresAt, relayAddressNotReady: 'later' });
+  expect(requests.filter(request => !request.url.includes('/v1/relay/'))).toEqual([
     { url: 'https://api.elanous.ai/v1/members/app-slot/exchange', method: 'POST',
       authorization: null, credentials: 'omit' },
     { url: 'https://api.elanous.ai/v1/members/owner?appSlug=demo-app', method: 'GET',
@@ -60,6 +61,7 @@ test('only a server-exchanged app session with a verified owner becomes a privat
     { url: 'https://api.elanous.ai/v1/member/keys', method: 'POST',
       authorization: `Bearer ${token}`, credentials: 'omit' },
   ]);
+  expect(JSON.parse(readFileSync(join(input.configDir, 'config.json'), 'utf8')).nexus.relay.enabled).toBe(true);
   const file = join(input.configDir, 'member-session.json');
   expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ nexusUrl: input.nexusUrl,
@@ -149,10 +151,10 @@ test('expiry is rechecked after owner verification at the publication boundary',
       clock = expiry + delta;
       return Response.json({ memberId: 'member-server-verified' });
     }) as unknown as typeof fetch;
-    const input = { ...handoff(fetchImpl), now: () => clock };
+    const input = { ...handoff(fetchImpl), now: () => clock, sleep: async () => {} };
     const file = join(input.configDir, 'member-session.json');
     if (delta < expiredBoundaryDelta) {
-      await expect(connectApprovedMemberSession(input)).resolves.toEqual({ expiresAt: new Date(expiry).toISOString() });
+      await expect(connectApprovedMemberSession(input)).resolves.toEqual({ expiresAt: new Date(expiry).toISOString(), relayAddressNotReady: 'later' });
       expect(readTuiMemberSession(file, clock)?.appSlug).toBe('demo-app');
       expect(readdirSync(input.configDir).includes('config.json')).toBe(true);
     } else {

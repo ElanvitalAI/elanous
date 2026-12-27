@@ -13,6 +13,10 @@
 export const ELANOUS_ASK_REQUEST_METHOD = 'elanous/ask/request' as const;
 export const ELANOUS_ASK_CANCEL_METHOD = 'elanous/ask/cancel' as const;
 
+/** Server → client notification: this approval question has ended (answered elsewhere, stopped, or out of time) — an open card for it closes.
+ *  Payload = { sessionId, toolCallId }. */
+export const ELANOUS_APPROVAL_ENDED_METHOD = 'elanous/approval/ended' as const;
+
 /** One option within a question. */
 export interface AskQuestionOption {
   label: string;

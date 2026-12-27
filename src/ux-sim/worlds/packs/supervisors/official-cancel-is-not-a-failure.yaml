@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OFFICIAL-CANCEL-IS-NOT-A-FAILURE
+    module: src/ux-sim/sim-world/supervisors/official-cancel-is-not-a-failure.ts

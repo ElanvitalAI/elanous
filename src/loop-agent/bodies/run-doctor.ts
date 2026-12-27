@@ -1,3 +1,4 @@
+import { handReadFacts } from '../../kit/remote-hand/read-facts.js';
 import { budget, tickHasTime, tickRead, tickTimeoutMs, withTickBudget, TickBudgetExpired } from '../../kit/tick-clock/index.js';
 import { doctorDesk, doctorDoors, repairQueue, type DoctorDesk } from '../../kit/elan-organ/run-repair.js';
 import { postedMsgRef } from '../posted-ref.js';
@@ -362,12 +363,14 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
     desk: () => doctorDesk(stateRoot),
     fleet(now) {
       const { readLedger, ledgerReadState } = require('../../kit/fleet-conductor/graph-nodes.js') as typeof import('../../kit/fleet-conductor/graph-nodes.js');
-      const { fleetFailures } = require('../../kit/fleet-conductor/doctor-triage.js') as typeof import('../../kit/fleet-conductor/doctor-triage.js');
+      const { fleetFailures, recordLostOutcomes } = require('../../kit/fleet-conductor/doctor-triage.js') as typeof import('../../kit/fleet-conductor/doctor-triage.js');
       const dir = agentHome(stateRoot, 'fleet-conductor');
-      const l = readLedger({ dir });
+      let l: ReturnType<typeof readLedger>;
+      try { l = readLedger({ dir }); } catch { return null; }
       const { waitingGoals } = require('../../kit/fleet-conductor/goal-queue.js') as typeof import('../../kit/fleet-conductor/goal-queue.js');
       // No goal in a ledger that can be read is zero failures; a ledger that cannot be read is not measured. It is large, so it is read again only when it gave nothing.
       if (!Object.keys(l.goals).length && ledgerReadState({ dir }) === 'corrupt') return null;
+      recordLostOutcomes(l.batches, stateRoot, now.getTime());
       return fleetFailures(l.goals, l.batches, { now: now.getTime(), windowMs: pn('window_h') * 3_600_000, settleMs: pn('settle_min') * 60_000, waitMs: pn('fleet_card_wait_min') * 60_000, waiting: waitingGoals(dir) });
     },
     sendGoal(f, now) {
@@ -519,6 +522,25 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
       releaseZombie: releaseStalledCell,
       quarantine: (seat, now) => quarantineZombie(seat, now, stateRoot),
       build() { try { return (require('../../fed-observe/sources-live.js') as typeof import('../../fed-observe/sources-live.js')).installedBuildSha(); } catch { return null; } },
+      relaunchEvents(now) {
+        const path = join(stateRoot, 'logs', 'logs.db');
+        if (!existsSync(path)) return [];
+        const { LogStore } = require('../../mss/logging/log-store.js') as typeof import('../../mss/logging/log-store.js');
+        const store = LogStore.openReadOnly(path);
+        try {
+          const rows = store.queryAll({ exactCategories: ['turn-life'], events: ['turn-life:seat-control-relaunch'],
+            sinceMs: now.getTime() - pn('hand_relaunch_fresh_min') * 60_000, untilMs: now.getTime() });
+          return rows.flatMap(row => {
+            try {
+              const data = JSON.parse(row.data ?? '{}') as { eventId?: string; sessionId?: string; outcome?: string };
+              if (!data.eventId || !/^[a-zA-Z0-9_-]{1,128}$/.test(data.eventId) || !data.sessionId) return [];
+              const handoff = JSON.parse(readFileSync(join(stateRoot, 'seat-control', `${data.eventId}.json`), 'utf8')) as { seat?: string; sessionId?: string; mode?: string };
+              if (!handoff.seat || handoff.sessionId !== data.sessionId || handoff.mode !== 'migrate') return [];
+              return [{ seat: handoff.seat, sessionId: data.sessionId, atMs: row.ts_ms, eventId: data.eventId, outcome: data.outcome }];
+            } catch { return []; }
+          });
+        } finally { store.close(); }
+      },
       account: row => append(join(home, 'kpi-accountability.jsonl'), row),
     },
     loops: liveLoopDeps(stateRoot, (() => {
@@ -722,7 +744,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     stalls = new Map(); elanRows = new Map(); elanFacet = undefined; elanKpis = null;
     censusComplete = !deps.handStall;
     if (!deps.handStall) return [];
-    facts.push(...(deps.handStall.duplicates?.() ?? []));
+    facts.push(...(deps.handStall.duplicates?.() ?? []), ...handReadFacts(env.stateRoot));
     let views: readonly HandView[] | null = null; let policy: HandStallPolicy;
     try { policy = deps.handStall.policy(); } catch (e) { facts.push(`hand-stall.yaml 읽기 실패 — ${String(e).slice(0, 80)}`); return []; }
     const carried = new Set<string>();
@@ -733,14 +755,13 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       return [];
     }
     const nowMs = ctx.now.getTime();
-    if (deps.handStall.reap && ctx.level === 'live') {
+    if (deps.handStall.reap && ctx.level === 'live' && !ctx.state?.marks?.[STALL_PENDING]) {
       try {
         const { reapHands } = await import('../../kit/stall-elan/hand-reap.js');
         const doors = deps.handStall.reap(env.stateRoot, new Date(nowMs - pn('window_h') * 3_600_000).toISOString(), policy.zombie.probeText, deps.handStall.post);
-        const fresh = views.map(v => carried.has(v.address) ? { ...v, screen: undefined } : v);
         const conflicts = Array.from(deps.handStall.holderConflicts ?? [], ([seat]) =>
           ({ seat, address: '', status: { state: 'lease-conflict' } }));
-        const report = await reapHands(env.stateRoot, [...fresh, ...conflicts], nowMs, doors);
+        const report = await reapHands(env.stateRoot, [...views, ...conflicts], nowMs, doors);
         if (report.breach) reapIncident = report.detail;
         facts.push(report.detail);
         views = views.filter(v => v.approval || v.status?.state === 'WAITING_APPROVAL' || !report.managed.has(v.seat));
@@ -808,22 +829,18 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
           const lastMigrateAtMs = Number.isFinite(lastMigRaw) && lastMigRaw > 0 ? lastMigRaw : null;
           const batch = checkMigrateMinInterval({ lastMigrateAtMs, nowMs, minIntervalMin: migrateMinIntervalMin });
           if (!batch.allowed && lastMigrateAtMs !== null) {
-            const skipMark = `elan:migrate-skipped:${seat}:${desiredSha ?? 'unknown'}:${lastMigrateAtMs}`;
-            if (!marks[skipMark]) {
-              marks[skipMark] = ctx.now.toISOString();
-              const lastIso = new Date(lastMigrateAtMs).toISOString();
-              deps.handStall?.record({
-                at: ctx.now.toISOString(),
-                seat: c.seat,
-                kind: c.kind,
-                action: 'migrate-skipped',
-                ok: true,
-                line: `${c.seat} migrate skipped within ${migrateMinIntervalMin}m min-interval (desired ${desiredSha ?? '?'} · last ${lastIso})`,
-                minIntervalMin: migrateMinIntervalMin,
-                desiredSha,
-                lastMigrateAt: lastIso,
-              });
-            }
+            const lastIso = new Date(lastMigrateAtMs).toISOString();
+            deps.handStall?.record({
+              at: ctx.now.toISOString(),
+              seat: c.seat,
+              kind: c.kind,
+              action: 'migrate-skipped',
+              ok: true,
+              line: `${c.seat} migrate skipped within ${migrateMinIntervalMin}m min-interval (desired ${desiredSha ?? '?'} · last ${lastIso})`,
+              minIntervalMin: migrateMinIntervalMin,
+              desiredSha,
+              lastMigrateAt: lastIso,
+            });
             cls = null;
           }
         }

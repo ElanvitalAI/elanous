@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GH-LIMIT-BACKS-OFF-BY-KIND
+    module: src/ux-sim/sim-world/supervisors/GH-LIMIT-BACKS-OFF-BY-KIND.ts

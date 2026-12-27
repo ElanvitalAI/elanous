@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-15008A51DAF2-PROOF": {
+      "expect": "green",
+      "reason": "The recovery test call satisfies the actual config override source type.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

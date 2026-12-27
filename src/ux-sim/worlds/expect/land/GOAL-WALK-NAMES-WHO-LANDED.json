@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-WALK-NAMES-WHO-LANDED": {
+      "expect": "green",
+      "greenSince": "GOAL-WALK-NAMES-WHO-LANDED",
+      "reason": "A PR landed on the count of the fleet is the system's landing, also when the count is written a moment after the merge."
+    }
+  }
+}

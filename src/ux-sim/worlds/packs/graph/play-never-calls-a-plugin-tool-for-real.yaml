@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: PLAY-NEVER-CALLS-A-PLUGIN-TOOL-FOR-REAL
+    module: src/ux-sim/sim-world/graph/play-never-calls-a-plugin-tool-for-real.ts

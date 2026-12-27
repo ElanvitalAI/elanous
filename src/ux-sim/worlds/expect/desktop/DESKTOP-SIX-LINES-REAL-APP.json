@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SIX-LINES-REAL-APP": {
+      "expect": "green",
+      "reason": "Six measured lines per system (build · sign · install · launch · update · uninstall) on the real Mac and Windows apps: machine-less systems stay visible as «못 잼», any missing line blocks ready, stale receipts from another release are invalid, and graph steps earn receipts only when done with exit 0.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48414": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "An unknown primary counter holds only its bucket and is rechecked."
+    }
+  }
+}

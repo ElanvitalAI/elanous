@@ -1,3 +1,4 @@
+import { findGitDir } from '../git-fs/locate.js';
 // self-implement 실 seam 어댑터 (2026-07-19 · P1) — 오케스트레이터의 각 단계를 실제
 // 재사용 함수에 연결한다. 미션 plan/build 코드 무접촉(함수만 호출·조사 실측).
 //
@@ -2031,7 +2032,10 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
         return { path: s.path, branch: s.branch, base, resolvedBase, invokedHead };
       }
       // P1 — 대상 repo: 명시 repoRoot(외부 개발) 우선, 없으면 데몬 cwd 의 repo(=elanous 자신·현행).
-      const repoRoot = o.repoRoot ?? resolveMainRepoRoot(process.cwd()) ?? process.cwd();
+      // A fleet capsule owns its checkout. Parenting a repair under the shared
+      // main checkout makes the capsule unable to find and deliver that repair.
+      const repoRoot = o.repoRoot ?? (process.env.ELANOUS_HARNESS_ENTRANCE === 'fleet-child-harness'
+        ? findGitDir(process.cwd())?.root : resolveMainRepoRoot(process.cwd())) ?? process.cwd();
       // Keep the optional Pod-only implementation out of the TUI's static module graph.
       const inPlaceCandidate = process.env.ELANOUS_POD_INPLACE_WORKTREE === '1'
         ? (await import('./pod-inplace-worktree.js')).tryCreatePodInplaceWorktree({ repoRoot, cwd: process.cwd(), branch, ...(base ? { base } : {}), runId, ...(goalFile ? { goalFile } : {}), env: process.env })
@@ -2167,13 +2171,15 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
           if (value !== undefined) brainEnv[key] = value;
         }
       }
-      const ptyChildEnv = capsuleRoot ? {
-        ...o.childEnv,
-        ...brainEnv,
-        ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
-        ...(process.env.ELANOUS_LLM_MODE ? { ELANOUS_LLM_MODE: process.env.ELANOUS_LLM_MODE } : {}),
-        ...(process.env.ELANOUS_TEST_FAKE_LLM === '1' ? { ELANOUS_TEST_FAKE_LLM: '1' } : {}),
-      } : o.childEnv;
+      const askedReal: Record<string, string> = {};
+      if (process.env.ELANOUS_LLM_MODE === 'real') askedReal.ELANOUS_LLM_MODE = 'real';
+      const ptyChildEnv: Record<string, string> = { ...o.childEnv, ...askedReal };
+      if (capsuleRoot) {
+        Object.assign(ptyChildEnv, brainEnv, { ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness' });
+        const mode = process.env.ELANOUS_LLM_MODE;
+        if (typeof mode === 'string') ptyChildEnv.ELANOUS_LLM_MODE = mode;
+        if (process.env.ELANOUS_TEST_FAKE_LLM === '1') ptyChildEnv.ELANOUS_TEST_FAKE_LLM = '1';
+      }
       // A repair starts on an existing PR diff. Only changes since this launch count on a capped exit.
       const startHead = git(cwd, ['rev-parse', '--verify', 'HEAD']);
       const treeNow = () => [['rev-parse', 'HEAD'], ['status', '--porcelain', ...NOT_OUR_OWN_LEAVINGS], ['diff', 'HEAD', ...NOT_OUR_OWN_LEAVINGS]].map(a => git(cwd, a).out).join('\n');
@@ -2360,6 +2366,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
           ...childLlmSelectionEnv(childLlm ?? (fallbackImplementRole
             ? { provider: fallbackImplementRole.provider, model: fallbackImplementRole.model, source: 'config' }
             : undefined)),
+          ...askedReal,
           ...((): Record<string, string> => {
             const sp = getHarnessSpace() ?? { inHarness: true as const, kind: 'self-implement' as const, id: normalizeSpaceId(basename(cwd)), runId: getHarnessRunId() };
             // ★ K run-identity 공백 방어 — driver 와 동일 계약(호출자 > 상속 > canonical mint). 빈 runId 는
@@ -2430,19 +2437,20 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       }
       // ★ #25 P1/P2(2026-07-21) — 외부 target 이면 target(그림자 포함)의 manifest 로 gate 명령 감지
       //   (elanous bun test 부적합). P1=외부 git repo(o.repoRoot), P2=비-git dir 그림자(o.targetKind).
-      //   감지 실패=skip-with-warn(검증은 리뷰/diff). elanous 자신(둘 다 미설정)은 아래 종전 integrity-gate
+      //   감지 실패는 미실행으로 기록하고 리뷰로 계속한다. elanous 자신(둘 다 미설정)은 아래 종전 integrity-gate
       //   유지(회귀 0). cwd=그림자 git repo 라 detectGateCommand 가 그림자 manifest 를 검사. [[DESIGN-harness-target-generalization-2026-07-21]].
       if (o.repoRoot || o.targetKind === 'non-git-dir') {
         const detected = detectGateCommand(cwd);
         if (!detected) {
           debug.log('self-implement', 'gate.skipped', { reason: 'no-manifest', target: cwd.slice(-40) });
-          return { passed: true, log: '외부 target: manifest 미감지 → gate skip(검증은 diff/리뷰 HITL 로).' };
+          return { passed: false, skippedNoTestCommand: true, testStepExecuted: false, log: 'External repository: no test command detected; checks were not run.' };
         }
         debug.log('self-implement', 'gate.detected', { cmd: detected.label, target: cwd.slice(-40) });
         const gr = spawnSync(detected.cmd, detected.args, { cwd, encoding: 'utf8', timeout: 300_000, maxBuffer: 32 * 1024 * 1024 });
         const passed = gr.status === 0;
         debug.log('self-implement', 'gate.result', { passed, cmd: detected.label, exit: gr.status }, { level: passed ? 'info' : 'warn' });
-        return { passed, log: tailWithOmissionMarker(`[gate: ${detected.label}]\n${gr.stdout ?? ''}${gr.stderr ?? ''}`, 4000) };
+        const result = gr.status === null ? `not completed${gr.signal ? ` (signal ${gr.signal})` : ''}` : `exit ${gr.status}`;
+        return { passed, testStepExecuted: gr.status !== null, log: `[test] ${passed ? 'PASS' : 'FAIL'} ${detected.label} — ${result}\n${tailWithOmissionMarker(`${gr.stdout ?? ''}${gr.stderr ?? ''}`, 4000)}` };
       }
       // ⑤ gate 스코프(2026-07-20 → **2026-07-26 근본 재작성**) — 풀 `bun test` 는 느리고(10분+)
       // 통합/네트워크 테스트가 불안정하다. 종전엔 "변경에 테스트 파일이 없으면 풀 폴백"이었는데

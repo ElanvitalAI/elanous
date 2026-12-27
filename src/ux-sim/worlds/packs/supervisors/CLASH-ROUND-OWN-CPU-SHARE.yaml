@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLASH-ROUND-OWN-CPU-SHARE
+    module: src/ux-sim/sim-world/supervisors/CLASH-ROUND-OWN-CPU-SHARE.ts

@@ -59,7 +59,10 @@ const AGENT_OF_PROVIDER: Readonly<Record<string, MissionAgent>> = { codex: 'code
 async function door(root: string) {
   const { BrainDoor, liveDoorIo } = await import('../kit/brain-door/live.js');
   // the refusal goes back to the caller — a mission's own filtered ask is not an all-out card
-  const { card: _card, ...io } = liveDoorIo(root);
+  // Read the same mission state root that receives the door's ledger facts. Without
+  // an explicit read root, isolated mission selection silently reads the host usage
+  // cache and can ignore a measured over-cap account.
+  const { card: _card, ...io } = liveDoorIo(root, root);
   return new BrainDoor(io);
 }
 

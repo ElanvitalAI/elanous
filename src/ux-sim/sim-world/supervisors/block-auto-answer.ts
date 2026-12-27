@@ -20,7 +20,7 @@
 // Expected values are literals or come from how the world was built (not from product code).
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadPullPolicy } from '../../../kit/work-pull/index.js';
+import { loadPullPolicy, type PullPolicy } from '../../../kit/work-pull/index.js';
 import { liveBlockView } from '../../../kit/work-pull/block-view.js';
 import { appendBlockAnswer, blockAnswersPath, readBlockAnswers } from '../../../kit/work-pull/block-answers.js';
 import { applyBlockAnswer, blockFacts, decideBlockAnswer, type ApplyDeps, type OpenBlock } from '../../../kit/mail-route/block-answer.js';
@@ -40,9 +40,8 @@ const ago = (min: number, from = AT): string => new Date(from - min * MIN).toISO
 
 interface Mail { key: string; to: string; kind: string; body: string; refs: string[] }
 
-function tableScene(seed: number, root: string, policy: StewardMailPolicy): SimWorldScenarioOutcome | Record<string, unknown> {
+function tableScene(seed: number, root: string, policy: StewardMailPolicy, pull: PullPolicy): SimWorldScenarioOutcome | Record<string, unknown> {
   const hand = (n: number) => `HAND-${(seed % 7) + n}`;
-  const pull = loadPullPolicy();
   mkdirSync(join(root, 'steward'), { recursive: true });
   const cells = [
     { id: 'A-OTHER', status: 'yellow', owner: 'OP' }, { id: 'A-WIP', status: 'yellow', owner: hand(1) },
@@ -51,13 +50,15 @@ function tableScene(seed: number, root: string, policy: StewardMailPolicy): SimW
     { id: 'C-STALE', status: 'yellow', owner: 'OP', writer: { seat: 'HAND-W', at: ago(300) } },
     { id: 'D-LAUNCH', status: 'yellow', owner: 'OP' }, { id: 'K-MONEY', status: 'yellow', owner: 'OP' },
     { id: 'Q-NONE', status: 'yellow', owner: 'OP' }, { id: 'T-TC', status: 'yellow', owner: 'TC' },
+    { id: 'J-JUD', status: 'yellow', owner: 'JUD' },
   ];
   const prs = [{ number: 91, title: 'feat: own pr', branch: `${hand(2)}/a-own`, body: '칸: A-OWN', updatedAt: ago(5), author: hand(2) }];
   const b = (cell: string, by: string, extra: Partial<OpenBlock> = {}): OpenBlock => ({ version: V, cell, by, on: 'OP', at: ago(3), reason: 'waits', ...extra });
   const blocks: Array<[OpenBlock, string]> = [
     [b('A-OTHER', hand(1)), 'A:release'], [b('A-OWN', hand(2)), 'A:proceed'], [b('B-REC', hand(3), { kind: 'receipt' }), 'B:proceed'],
     [b('C-LIVE', hand(4)), 'C:release'], [b('C-STALE', hand(4)), 'C:proceed'], [b('D-LAUNCH', hand(5), { about: 'launch-path' }), 'D:proceed'],
-    [b('K-MONEY', hand(6), { about: 'money' }), 'crown'], [b('Q-NONE', hand(6)), 'wait'], [b('T-TC', hand(6), { on: 'TC', kind: 'receipt' }), 'B:proceed'],
+    [b('K-MONEY', hand(6), { about: 'money' }), 'crown'], [b('Q-NONE', hand(6)), 'wait'],
+    [b('T-TC', hand(6), { on: 'TC', kind: 'receipt' }), 'B:proceed'], [b('J-JUD', hand(6), { on: 'JUD', kind: 'receipt' }), 'wait'],
   ];
   writeFileSync(cellBlocksPath(root), blocks.map(([x]) => JSON.stringify({ op: 'block', ...x } satisfies CellBlockRow)).join('\n') + '\n');
   const mails: Mail[] = [];
@@ -93,8 +94,7 @@ function tableScene(seed: number, root: string, policy: StewardMailPolicy): SimW
   return { seed, rows: rows.length, mails: mails.length };
 }
 
-function persistScene(seed: number, root: string): SimWorldScenarioOutcome | Record<string, unknown> {
-  const pull = loadPullPolicy();
+function persistScene(seed: number, root: string, pull: PullPolicy): SimWorldScenarioOutcome | Record<string, unknown> {
   mkdirSync(join(root, 'steward'), { recursive: true });
   const blockAt = ago(20 + (seed % 5));
   writeFileSync(cellBlocksPath(root), [
@@ -133,8 +133,8 @@ function trustScene(seed: number, policy: StewardMailPolicy): SimWorldScenarioOu
   return { seed, systemSenders: sys.size };
 }
 
-function digestScene(seed: number, policy: StewardMailPolicy): SimWorldScenarioOutcome | Record<string, unknown> {
-  const clock = loadPullPolicy().blockClock!;
+function digestScene(seed: number, policy: StewardMailPolicy, pull: PullPolicy): SimWorldScenarioOutcome | Record<string, unknown> {
+  const clock = pull.blockClock!;
   const blocks = Array.from({ length: 14 }, (_, i) => ({ version: V, cell: `DG-${i}`, by: `HAND-${(i + seed) % 4}`, on: 'OP', at: ago(46 + i), answered: false, kind: i % 2 ? 'receipt' : 'decision' }));
   const posts: BlockClockPost[] = [
     ...blocks.slice(0, 12).map((x) => ({ key: `block-unanswered:block:${V}:${x.cell}:${x.at}:notice`, to: 'OP', body: 'n' })),
@@ -166,7 +166,7 @@ function digestScene(seed: number, policy: StewardMailPolicy): SimWorldScenarioO
   return { seed, key: d1[0]!.key };
 }
 
-function floodScene(seed: number, policy: StewardMailPolicy): SimWorldScenarioOutcome | Record<string, unknown> {
+export function floodScene(seed: number, policy: StewardMailPolicy): SimWorldScenarioOutcome | Record<string, unknown> {
   // 11-29 20:5x OP hour: 209 mails. Mix (literal): 117 BLOCK-CLOCK case notices (the shape the clock sends now) · 30 LAND-GRAPH reports · 25 replies to OP's
   // mail · 15 JUDGE-BUTLER info · 10 ORCHESTRATOR block exceptions whose block is answered · 6 acks · 2 crown · 2 questions · 2 ✋.
   // `was` = the shape the 11-29 hour actually carried (the block clock sent kind alert per case) — the old router baseline.
@@ -204,7 +204,10 @@ function floodScene(seed: number, policy: StewardMailPolicy): SimWorldScenarioOu
   const turns = wake + windows.size;
   if (mails.length !== 209) return fail('flood-size', `${mails.length}`);
   if (mustWake.size) return fail('flood-silenced', `seed ${seed}: ${mustWake.size} crown/question/✋ mails did not wake`);
-  if (turns > policy.kpi.wakesPerHourMax || turns > 20) return fail('flood-wakes', `seed ${seed}: ${turns} OP turns/h (wake ${wake} ⊕ digest ${windows.size})`);
+  // An unknown limit must not make a failed comparison look like a passing flood.
+  if (!Number.isFinite(policy.kpi.wakesPerHourMax)) return fail('flood-invalid-kpi', `invalid max wakes ${policy.kpi.wakesPerHourMax}`);
+  // KPI is total OP turns/h (wake-now ⊕ one per digest window) from steward-mail.yaml; no fixed 20-turn ceiling.
+  if (turns > policy.kpi.wakesPerHourMax) return fail('flood-wakes', `seed ${seed}: ${turns} OP turns/h (wake ${wake} ⊕ digest ${windows.size}, max wakes ${policy.kpi.wakesPerHourMax})`);
   if (old <= 100) return fail('flood-baseline', `seed ${seed}: the old router opened ${old} (world no longer shows the flood)`);
   return { seed, turns, wakeNow: wake, digestWindows: windows.size, oldRouterTurns: old };
 }
@@ -213,11 +216,12 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   const policy = readStewardMailPolicy({ override: join(ctx.universeRoot, 'no-override.yaml') });
   if (!policy.recipients.has('OP') || !policy.blockAnswer.answerFor.has('OP'))
     return fail('policy-changed', `steward-mail.yaml recipients ${[...policy.recipients].join(',')} — the scene assumes OP`);
+  const pull = loadPullPolicy();
   const rows: Array<Record<string, unknown>> = [];
   for (let k = 0; k < 5; k++) {
     const seed = (ctx.seed + k) >>> 0;
     const base = join(ctx.universeRoot, `s${seed}`);
-    const scenes = [tableScene(seed, join(base, 'table'), policy), persistScene(seed, join(base, 'persist')), trustScene(seed, policy), digestScene(seed, policy), floodScene(seed, policy)];
+    const scenes = [tableScene(seed, join(base, 'table'), policy, pull), persistScene(seed, join(base, 'persist'), pull), trustScene(seed, policy), digestScene(seed, policy, pull), floodScene(seed, policy)];
     for (const s of scenes) if ('ok' in s && s.ok === false) return s as SimWorldScenarioOutcome;
     rows.push({ seed, table: scenes[0], persist: scenes[1], trust: scenes[2], digest: scenes[3], flood: scenes[4] });
   }

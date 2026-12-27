@@ -145,7 +145,7 @@ export interface RoomSummary {
 
 const ROOM_ID_RE = /^rm-[0-9a-f]{12}$/;
 const SPACE_RE = /^(org|personal):[A-Za-z0-9_.-]{1,96}$/;
-const AGENT_RE = /^(agent:[a-z0-9-]{1,32}|elan:[A-Za-z0-9_.-]{1,64}|seat:[A-Za-z0-9_-]{1,64}|hand:[A-Za-z0-9_-]{1,64})$/;
+const AGENT_RE = /^(agent:[a-z0-9-]{1,32}|bot:[A-Za-z0-9_.-]{1,64}|elan:[A-Za-z0-9_.-]{1,64}|seat:[A-Za-z0-9_-]{1,64}|hand:[A-Za-z0-9_-]{1,64})$/;
 const HUMAN_RE = /^human:[A-Za-z0-9_.@-]{1,128}$/;
 
 export const isRoomId = (v: unknown): v is string => typeof v === 'string' && ROOM_ID_RE.test(v);
@@ -588,8 +588,8 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
         else notInvited.add(t);
       }
       for (const a of mentionedAgents(body, room.agents.keys())) addressed.add(a);
-      // ROOMS-DM: in a direct message with an agent, every line of the person is for that agent (no @ needed).
-      if (room.dm && human) for (const a of room.agents.keys()) if (room.dm.includes(a)) addressed.add(a);
+      // ROOMS-DM: legacy agents receive each person line; bots still require an explicit name.
+      if (room.dm && human) for (const a of room.agents.keys()) if (!a.startsWith('bot:') && room.dm.includes(a)) addressed.add(a);
       // @here / @channel: every person in the room (agents are woken only by name — ask-only).
       const broadcast = /(^|\s)@channel\b/.test(body) ? 'channel' as const : /(^|\s)@here\b/.test(body) ? 'here' as const : undefined;
       if (broadcast) for (const member of room.members.keys()) addressed.add(member);
@@ -601,7 +601,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
         ...(to.length ? { to } : {}), ...(replyTo ? { replyTo: replyTo.id } : {}), ...(thread ? { thread } : {}), ...(card ? { card } : {}), ...(broadcast ? { broadcast } : {}),
       }, telegram);
       if (human) append({ type: 'read.marked', room: room.id, member: principal.address, seq: message.seq, at: message.at });
-      return accept({ message, route: to.filter((a) => room.agents.has(a)), notInvited: [...notInvited] });
+      return accept({ message, route: to.filter((a) => room.agents.has(a) && (human || (!principal.address.startsWith('bot:') && !a.startsWith('bot:')))), notInvited: [...notInvited] });
     },
     system(roomId, body, replyTo) {
       const room = rooms.get(roomId);

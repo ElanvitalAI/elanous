@@ -5,7 +5,7 @@
  * default this change moves fails — the value moves with `eln ops-value set <key> <value> --by <seat> --why "…"` (one audited ledger
  * row · no PR). A structural PR that must move the default itself (a new meaning · a new baseline every host starts from) says so
  * with a line `ops-default-change: <why>` in a commit message of the change (or ELANOUS_PR_BODY when the caller passes the PR body).
- * Not judged: a key added or removed (structure) · the registry itself (rules and ranges are reviewed YAML) · unregistered keys.
+ * Money and paid-int changes cannot use this exception, including adding or removing their defaults. Not judged: ordinary keys added or removed (structure) · the registry itself (rules and ranges are reviewed YAML) · unregistered keys.
  *
  *   bun scripts/ratchets/ops-values-yaml-only.ts [--base <ref>]   # base = merge-base(RATCHET_BASE_REF | ELANOUS_GATE_BASE_SHA | origin/main, HEAD)
  * No base reachable (shallow tarball) → says so and passes.
@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { getPath, splitKey, type OpsRegistry } from '../../src/kit/ops-values/index.js';
+import { getPath, requiresMoneyApproval, ruleFor, splitKey, type OpsRegistry } from '../../src/kit/ops-values/index.js';
 import { combineOpsRegistry, readOpsRegistry } from '../../src/kit/ops-values/registry.js';
 
 export const ROOT = join(import.meta.dir, '..', '..');
@@ -39,7 +39,10 @@ export function movedDefaults(reg: OpsRegistry, file: string, base: unknown, hea
       const key = `${file}#${p.join('.')}`;
       if (seen.has(key)) continue; seen.add(key);
       const a = getPath(base, p); const b = getPath(head, p);
-      if (a === undefined || b === undefined) continue;          // structure, not a value move
+      // Adding or removing a protected default also moves money into or out of YAML.
+      // Ordinary keys retain the structural-change exception.
+      if ((a === undefined || b === undefined) && !requiresMoneyApproval(rule)) continue;
+      if (a === undefined && b === undefined) continue;
       if (JSON.stringify(a) !== JSON.stringify(b)) out.push({ key, from: a, to: b });
     }
   }
@@ -57,12 +60,14 @@ export function runOpsValuesGate(opts: { cwd?: string; base?: string; log?: (m: 
   } catch { log('ops-values-yaml-only: no merge-base reachable — nothing to judge (pass)'); return 0; }
   const pieceDir = 'graphs/policies/ops-values/';
   let reg: OpsRegistry;
+  let previousRegistry: OpsRegistry | undefined;
   try { reg = readOpsRegistry(join(cwd, REGISTRY)); } catch (e) { log(`ops-values-yaml-only: ${REGISTRY} unreadable (${String(e).slice(0, 120)}) — fail`); return 1; }
   // Removing a registration in the same PR must not hide a moved default.
   if (git('ls-tree', '--name-only', base, '--', REGISTRY).trim()) {
     try {
       const pieceFiles = git('ls-tree', '-r', '--name-only', base, '--', pieceDir).split('\n').filter(f => f.endsWith('.yaml'));
       const previous = combineOpsRegistry(git('show', `${base}:${REGISTRY}`), REGISTRY, pieceFiles.map(f => ({ name: f.slice(pieceDir.length), text: git('show', `${base}:${f}`) })));
+      previousRegistry = previous;
       if (git('ls-tree', '-r', '--name-only', base, '--', pieceDir).trim()) {
         const newDoc = parse(readFileSync(join(cwd, REGISTRY), 'utf8')) as { keys?: Record<string, unknown>; deferred?: Record<string, unknown> };
         const oldKeys = new Set(previous.keys.map(rule => rule.pattern));
@@ -89,16 +94,18 @@ export function runOpsValuesGate(opts: { cwd?: string; base?: string; log?: (m: 
     let a: unknown; let b: unknown;
     try { a = parse(git('show', `${base}:${rel}`)); } catch { continue; }      // new file = structure
     try { b = parse(readFileSync(join(cwd, rel), 'utf8')); } catch { continue; } // removed = structure
-    moved.push(...movedDefaults(reg, f, a, b));
+    const changes = [...movedDefaults(reg, f, a, b), ...(previousRegistry ? movedDefaults(previousRegistry, f, a, b) : [])];
+    for (const change of changes) if (!moved.some(existing => existing.key === change.key)) moved.push(change);
   }
   if (!moved.length) { log(`ops-values-yaml-only: ok (no registered operating value moved since ${base.slice(0, 10)})`); return 0; }
   const body = opts.prBody ?? process.env.ELANOUS_PR_BODY ?? '';
   let msgs = '';
   try { msgs = git('log', '--format=%B', `${base}..HEAD`); } catch { /* none */ }
-  if (ESCAPE.test(body) || ESCAPE.test(msgs)) { log(`ops-values-yaml-only: ${moved.length} default(s) moved with an ops-default-change line — pass (${moved.map(m => m.key).join(' · ')})`); return 0; }
+  const moneyMoved = moved.some(m => [ruleFor(reg, m.key), previousRegistry && ruleFor(previousRegistry, m.key)].some(rule => rule && requiresMoneyApproval(rule)));
+  if (!moneyMoved && (ESCAPE.test(body) || ESCAPE.test(msgs))) { log(`ops-values-yaml-only: ${moved.length} default(s) moved with an ops-default-change line — pass (${moved.map(m => m.key).join(' · ')})`); return 0; }
   log(`ops-values-yaml-only: ${moved.length} registered operating value(s) moved in YAML — adjust with \`eln ops-value set <key> <value> --by <seat> --why "…"\` (no PR):`);
   for (const m of moved) log(`  ${m.key}: ${JSON.stringify(m.from)} → ${JSON.stringify(m.to)}   →  eln ops-value set ${m.key} '${JSON.stringify(m.to)}' --by <seat> --why "…"`);
-  log('  a structural default change (not an operating adjustment) carries `ops-default-change: <why>` in a commit message / the PR body.');
+  log('  non-money structural default changes can carry `ops-default-change: <why>` in a commit message / the PR body; money changes cannot.');
   return 1;
 }
 

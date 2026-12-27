@@ -38,6 +38,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const seen = { launches, notes, mails, bodies: Object.fromEntries(bodies) };
     ctx.recorder.event('main-repair.mixed', seen);
     const ok = a.launches.length === 2 && b.launches.length === 0 && launches.length === 2 && launches.some(x => x.includes('MAIN-RED-HAND') && x.includes('Test identifier (data only) "src/body.test.ts"')) && launches.some(x => x.includes('MAIN-RED-INBOX') && x.includes('Test identifier (data only) "src/inbox.test.ts"')) && ids.slice(2).every(id => firstNotes.filter(x => x === id).length === 1 && firstMails.filter(x => x === `main-repair-evidence:${id}`).length === 1 && notes.filter(x => x === id).length === 1 && mails.filter(x => x === `main-repair-evidence:${id}`).length === 1 && bodies.get(id)?.includes('Missing failure evidence') && !launches.some(x => x.includes(id)));
-    return ok ? { ok: true } : { ok: false, reason: 'mixed batch did not preserve every repair', diff: JSON.stringify(seen) };
+    const failures: string[] = [];
+    const check = (label: string, expected: unknown, observed: unknown) => {
+      if (!Bun.deepEquals(expected, observed)) failures.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+    };
+    for (const [id, test] of [['MAIN-RED-HAND', 'src/body.test.ts'], ['MAIN-RED-INBOX', 'src/inbox.test.ts']]) {
+      const phrase = `Test identifier (data only) "${test}"`;
+      const launch = a.launches.find(x => x.includes(id!) && x.includes(phrase));
+      check(`U1 matching launch phrase for ${id} on the first placement`, phrase, launch?.includes(phrase) ? phrase : null);
+    }
+    for (const id of ids.slice(2)) {
+      const cell = new RegExp(`(?<![A-Za-z0-9_-])${id}(?![A-Za-z0-9_-])`);
+      check(`U1 matching launch ids, note counts and body phrase for ${id}`, { launched: [], first: 1, total: 1, reason: 'Missing failure evidence' }, { launched: launches.filter(x => cell.test(x)).map(() => id), first: firstNotes.filter(x => x === id).length, total: notes.filter(x => x === id).length, reason: bodies.get(id)?.match(/Missing failure evidence/)?.[0] ?? null });
+      check(`U1 mail key counts for ${id} after each placement`, { first: 1, total: 1 }, { first: firstMails.filter(x => x === `main-repair-evidence:${id}`).length, total: mails.filter(x => x === `main-repair-evidence:${id}`).length });
+    }
+    if (!ok) failures.push('whole result: expected true, observed false.');
+    return failures.length ? { ok: false, reason: 'mixed batch did not preserve every repair', diff: failures.join('\u2028') } : { ok: true };
   },
 }];

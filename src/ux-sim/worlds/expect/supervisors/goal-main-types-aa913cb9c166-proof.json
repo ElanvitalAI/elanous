@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-AA913CB9C166-PROOF": {
+      "expect": "green",
+      "reason": "Desktop fixture contexts provide the required product reader and detect its removal.",
+      "greenSince": "2026-12-25",
+      "productFiles": ["package.json"]
+    }
+  }
+}

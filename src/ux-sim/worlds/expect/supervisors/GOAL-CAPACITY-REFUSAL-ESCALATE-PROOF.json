@@ -4,7 +4,7 @@
     "supervisors/GOAL-CAPACITY-REFUSAL-ESCALATE-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-19 CAPACITY-REFUSAL-ESCALATE",
-      "reason": "Two same-purpose refusals wake guarded spot supply. A ready worker closes the request, failed supply opens one OP incident, and the doctor pins the refusal streak with the measured infra-RED ratio."
+      "reason": "Tests only: preserve existing immediate noCandidateNeed wake and streak-gated escalation behavior; no product behavior changes. One refusal, a grant reset, or different purposes do not escalate. Two same-purpose refusals drive guarded supply; failure opens one OP incident and the doctor pins the streak with the measured infra-RED ratio."
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/CORE-FINDING-49736": {
+      "expect": "green",
+      "greenSince": "CORE-FINDING-49736",
+      "reason": "Resolved failure in 24h lookback does not suppress alert for new PR write failure while preserving same-incident duplicate suppression."
+    }
+  }
+}

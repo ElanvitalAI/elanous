@@ -1,7 +1,7 @@
 import { projectMiniBoard, type MiniBoardCard } from '@/lib/mini-board-projection';
 import type { BoardColumn, TaskCardEntry } from '@/lib/task-card-model';
 
-export type MemberBoardState = 'proposed' | 'approved' | 'developing' | 'testing' | 'deployed' | 'failed';
+export type MemberBoardState = 'proposed' | 'approved' | 'developing' | 'testing' | 'deployed' | 'taken-down' | 'failed';
 
 export interface MemberBoardAttachment {
   kind: 'diagram' | 'diagram-source' | 'pdf' | 'html';
@@ -23,6 +23,7 @@ export interface MemberBoardCard {
   runId?: string;
   resultUrl?: string;
   publicUrl?: string;
+  appSlug?: string;
   retryable?: boolean;
   attachments?: MemberBoardAttachment[];
   updatedAt?: string;
@@ -63,7 +64,7 @@ export const MINI_BOARD_COLUMNS: readonly { id: BoardColumn; label: string }[] =
 ];
 
 const sectionForState: Record<MemberBoardState, TaskCardEntry['section']> = {
-  proposed: 'intake', approved: 'landing', developing: 'workspace', testing: 'release', deployed: 'release', failed: 'release',
+  proposed: 'intake', approved: 'landing', developing: 'workspace', testing: 'release', deployed: 'release', 'taken-down': 'release', failed: 'release',
 };
 
 /** Adapt the member API response to the shared JSON event contract; #36158 owns projection semantics. */
@@ -85,6 +86,7 @@ export function memberBoardEvents(card: MemberBoardCard): TaskCardEntry[] {
       ...(card.progress ? { progress: card.progress } : {}),
       ...(card.reason ? { reason: card.reason } : {}),
       ...(card.state === 'deployed' ? { status: 'done', ...((card.resultUrl || card.publicUrl) ? { resultUrl: card.resultUrl || card.publicUrl } : {}) }
+        : card.state === 'taken-down' ? { status: 'done', summary: 'The published page was taken down' }
         : card.state === 'failed' ? { status: 'failed' } : card.state === 'testing' ? { status: 'testing' } : {}),
     },
   };

@@ -68,9 +68,18 @@ test('readers that want the open jobs only never ask for the finished ones', () 
     expect(judgeEvidenceDemand(root, now + 60_000)).toMatchObject({ queuedJobs: 1, busyJobs: 0 });
     expect(deskPregateWaiting(root)).toBe(1);
     const store = { ...base, list: () => { throw Error('full list'); } };
-    expect(finisherDesk(store, kinds, () => now, root).headMoves!()).toEqual([]);
     expect(finisherDesk(store, kinds, () => now, root).open()).toEqual([]);
     expect(landDesk(store, kinds, () => now).open()).toEqual([]);
     expect(base.list().filter(j => j.key.startsWith('trap')).length).toBe(2); // the traps are real: a full read does find them
+
+    // Head moves also reserve completed answers until they are acknowledged (#55577).
+    const finished: Job = { ...job('finished-move', 'done', 'offload-run'), by: 'land-graph-head-move', params: { candidates: '[{"pr":{"number":42},"kind":"refresh"}]' } };
+    base.write(finished);
+    const finisher = finisherDesk(base, kinds, () => now, root);
+    expect(finisher.headMoves!()).toEqual([42]);
+    expect(finisher.collectHeadMoves!().map(j => j.key)).toEqual(['finished-move']);
+    finisher.ackHeadMove!(finished);
+    expect(finisher.headMoves!()).toEqual([]);
+    expect(finisher.collectHeadMoves!()).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

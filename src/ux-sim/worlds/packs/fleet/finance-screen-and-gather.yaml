@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FINANCE-SCREEN-AND-GATHER
+    module: src/ux-sim/sim-world/fleet/finance-screen-and-gather.ts

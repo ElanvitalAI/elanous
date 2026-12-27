@@ -27,6 +27,7 @@ import { verifyFailureCauses } from '../kit/release-desktop-gate/index.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { fileDigest, lookupFileTrace } from '../release-loop/file-trace.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -175,11 +176,15 @@ function sha256(path: string): string {
 /** SHA256SUMS 의 모든 줄을 파일과 다시 대조한다 — 하나라도 다르면 이름을 댄다. */
 export function verifyChecksums(dist: string): string[] {
   const bad: string[] = [];
+  let count = 0;
   for (const line of readFileSync(join(dist, 'SHA256SUMS'), 'utf8').split('\n')) {
+    if (!line.trim()) continue;
     const m = /^([0-9a-f]{64})\s+(\S+)$/.exec(line.trim());
-    if (!m) continue;
+    if (!m) { bad.push('invalid SHA256SUMS line'); continue; }
+    count++;
     if (!existsSync(join(dist, m[2]!)) || sha256(join(dist, m[2]!)) !== m[1]) bad.push(m[2]!);
   }
+  if (!count) bad.push('empty SHA256SUMS');
   return bad;
 }
 
@@ -414,12 +419,15 @@ export async function publishRelease(opts: { dir: string; notesFile: string; yes
     : undefined;
   const repoRoot = resolve(opts.repoRoot ?? join(import.meta.dir, '..', '..'));
   checkSourceTag(m.version, m.sourceCommit, repoRoot, run);
+  // Capture the bytes being uploaded, after any desktop signing.
+  const traceFiles = [...new Set([...m.files.map(f => f.name), 'SHA256SUMS'])].map(name => ({ name, sha256: fileDigest(join(m.distDir, name)) }));
   for (const s of steps) must(run(s.command, s.args, s.cwd), s.what);
   applySourceTag(m.version, m.sourceCommit, repoRoot, run);
   // 판 기록은 이 우주 ⊕ 기계 단위 릴리스 원장(`releaseLedgerRoot()` · 다음 판 gate 가 기준선으로 읽는 자리) 두 곳에 남긴다.
   // 공개는 이미 끝났으니 한 자리가 실패해도 다른 자리는 쓰고, 실패는 숨기지 않고 알린다(되돌릴 수 없는 단계 뒤라 던지지 않는다).
   const publishedAt = new Date().toISOString();
-  const body = `${JSON.stringify({ ...m, ...(dmgReceipt ? { desktopDmgReceipt: dmgReceipt } : {}), publishedAt }, null, 2)}\n`;
+  const fileTrace = { sourceCommit: m.sourceCommit, server: `github.com/${m.publicRepo}`, checks: { checksums: 'passed' as const, e2e: m.e2e }, files: traceFiles };
+  const body = `${JSON.stringify({ ...m, fileTrace, ...(dmgReceipt ? { desktopDmgReceipt: dmgReceipt } : {}), publishedAt }, null, 2)}\n`;
   // 설정 디렉터리를 명시로 바꿔 끼운 경우(시험·`--config-dir`)는 그 우주만 — 다른 원장으로 넘지 않는다(gate 의 `releaseLedgerRoot` 와 같은 규칙).
   const roots = getElanousConfigDirOverride() ? [effectiveInstanceRoot()]
     : [...new Set([opts.instanceRoot ?? effectiveInstanceRoot(), opts.ledgerRoot ?? releaseLedgerRoot()])];
@@ -1013,6 +1021,11 @@ export async function stageReleaseNotes(
 export function registerReleaseCommands(program: Command, releaseRunDeps: UnattendedReleaseDeps = {}, landedDeps: LandedButYellowDeps = {}, hqDeps: HqDeps = {}, lightRcDeps: LightRcDeps = {}, rehearsalDeps: RehearsalDeps = {}, resumeDeps: RecoverReleaseDeps = {}, checklistEvidenceReader?: ChecklistEvidenceReader, manualSeatClaimDeps: ManualSeatClaimDeps = {}): void {
   registerRfcCommands(program);
   const release = program.command('release').description('공개 배포 한 판 — prepare(로컬) → publish(--yes) → verify (docs/manual/MANUAL-versioning-and-release-2026-09-25.md)');
+  release.command('trace <file>').description('Find published release records matching file content')
+    .action((file: string) => {
+      const matches = lookupFileTrace(releaseLedgerRoot(), file);
+      console.log(matches.length ? JSON.stringify(matches, null, 2) : 'No traceability record exists for this file content.');
+    });
   release.command('roster-reconcile').description('Repair release evidence and remove landed train entries')
     .requiredOption('--version <v>', 'Release board').option('--since <iso>', 'Start of the landing window')
     .option('--repo <dir>', 'Repository checkout').option('--json', 'Print JSON')
@@ -1510,7 +1523,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       const { version, json } = context(cmd);
       if (opts.status !== undefined && !['green', 'yellow', 'red', 'done'].includes(opts.status)) throw new CliUserError(`잘못된 상태: ${opts.status}`, 'green|yellow|red|done');
       if (opts.disposition !== undefined && !['move', 'known-issue', 'block'].includes(opts.disposition)) throw new CliUserError(`잘못된 처분: ${opts.disposition}`, 'move|known-issue|block');
-      if (opts.contract === undefined && opts.proofUniverse === undefined && opts.proofCommand === undefined && opts.status === undefined && opts.evidence === undefined && opts.owner === undefined && opts.disposition === undefined && opts.kind === undefined && opts.priority === undefined && opts.deadlineVersion === undefined && opts.predecessor === undefined && opts.ceoMinutes === undefined && opts.ceoDate === undefined && opts.accelerator === undefined && opts.reserve === undefined && opts.ref === undefined && opts.body === undefined && opts.done === undefined && opts.source === undefined) throw new CliUserError('갱신할 칸을 지정하라', '--ref · --body · --done · --proof-universe · --source · --status · --evidence · --owner · --disposition · --kind · --priority · --deadline-version · --predecessor · --ceo-minutes · --ceo-date · --accelerator · --no-accelerator · --reserve · --no-reserve 중 하나');
+      if (opts.contract === undefined && opts.proofUniverse === undefined && opts.proofCommand === undefined && opts.status === undefined && opts.evidence === undefined && opts.owner === undefined && opts.disposition === undefined && opts.kind === undefined && opts.priority === undefined && opts.deadlineVersion === undefined && opts.predecessor === undefined && opts.ceoMinutes === undefined && opts.ceoDate === undefined && opts.accelerator === undefined && opts.reserve === undefined && opts.ref === undefined && opts.body === undefined && opts.done === undefined && opts.source === undefined) throw new CliUserError(opts.reason !== undefined ? '--reason requires an option that changes the cell; nothing was written' : '갱신할 칸을 지정하라', '--ref · --body · --done · --proof-universe · --source · --status · --evidence · --owner · --disposition · --kind · --priority · --deadline-version · --predecessor · --ceo-minutes · --ceo-date · --accelerator · --no-accelerator · --reserve · --no-reserve 중 하나');
       // JUD-GREEN-CREDENTIAL: the same writer rule as the light leaf (judges JUD*/REVIEW* ⊕ OP — judging.yaml authority.green_writers);
       // this path used to allow OP/OPC only, so a judge seat signing through the full entry was refused.
       const { resolveChecklistWriter } = await import('./release-checklist-set-cli.js');
@@ -1599,7 +1612,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       }
     });
   withContext(checklist.command('rows <id>').description('Rewrite the edge and the event of one cell after a model of another company checked them'))
-    .option('--file <file>', 'JSON: expected (the contract that was read), edge, event, leaving, author, checker, verdict, why').option('--undo', 'Put back the contract from before the last rewrite')
+    .option('--file <file>', 'JSON: expected (the contract that was read), edge (or noEdge: why the text before the work names no boundary; an ordinary cell also needs boundary: "none" from the checker), event, leaving, author, checker, verdict, why').option('--undo', 'Put back the contract from before the last rewrite')
     .action(async (id: string, opts: { file?: string; undo?: boolean }, cmd: Command) => {
       const { version, json } = context(cmd);
       if (Boolean(opts.file) === Boolean(opts.undo)) throw new CliUserError('Give --file or --undo', 'eln release checklist rows <id> --file <file>');
@@ -1607,14 +1620,41 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       let input: Record<string, unknown> = {};
       if (opts.file) try { input = JSON.parse(readFileSync(opts.file, 'utf8')) as Record<string, unknown>; }
         catch (error) { throw new CliUserError(`${opts.file} cannot be read: ${error instanceof Error ? error.message : String(error)}`); }
-      const absent = opts.file ? ['expected', 'edge', 'event', 'leaving', 'author', 'checker', 'verdict'].filter(k => !input[k]) : [];
+      const absent = opts.file ? ['expected', input.noEdge ? 'noEdge' : 'edge', 'event', 'leaving', 'author', 'checker', 'verdict'].filter(k => !input[k]) : [];
       if (absent.length) throw new CliUserError(`${opts.file} has no ${absent.join(', ')}`);
       if (!mayWrite(cmd)) return;
       const by = process.env.ELANOUS_TRACK || 'cli';
       const contract = opts.undo ? undoRows(version, id, by)
         : amendRows({ why: '', ...input, version, id } as unknown as Parameters<typeof amendRows>[0], by);
       if (json) console.log(JSON.stringify({ version, id, undone: Boolean(opts.undo), contract }));
-      else console.log(`✅ ${id} · ${opts.undo ? 'old rows are back' : 'new rows written'}\n  edge: ${contract.edges[0]?.case ?? '-'}\n  event: ${contract.universe?.[0]?.event ?? '-'}`);
+      else console.log(`✅ ${id} · ${opts.undo ? 'old rows are back' : 'new rows written'}\n  edge: ${contract.edges[0]?.case ?? contract.fault_without_edge ?? '-'}\n  event: ${contract.universe?.[0]?.event ?? '-'}`);
+    });
+  withContext(checklist.command('fault-gone').description('Close cells of a failing test that passes on main again without a repair: done, never green'))
+    .requiredOption('--file <file>', 'JSON lines, one test file each: file, main, cases {case: pass|fail}, host; two servers are needed for a cell')
+    .option('--read <cell...>', 'Confirm you read changed expected values for these cells')
+    .option('--dry-run', 'Say what would be closed')
+    .action(async (opts: { file: string; read?: string[]; dryRun?: boolean }, cmd: Command) => {
+      const { version, json } = context(cmd);
+      const { closeGoneFaults, readTestReadings } = await import('../release-loop/fault-gone.js');
+      const readings = readTestReadings(readFileSync(opts.file, 'utf8'));
+      if (!opts.dryRun && !mayWrite(cmd)) return;
+      const { readLedger } = await import('../kit/fleet-conductor/graph-nodes.js'), { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const goals = readLedger({ dir: join(elanousStateRoot(), 'loop-agents', 'fleet-conductor') }).goals;
+      const said = closeGoneFaults(version, readings, { repo: process.cwd(), repairOf: id => goals[id]?.pr ?? undefined, dryRun: !!opts.dryRun, now: () => new Date(), read: opts.read });
+      for (const row of said) console.log(json ? JSON.stringify(row) : `${row.cell} ${row.closed ? 'done' : 'open'}: ${row.why}`);
+    });
+  withContext(checklist.command('fold-mail').description('End cells that were made of one letter each: done, never green · into the cell the letter is about, or as past'))
+    .requiredOption('--file <file>', 'JSON lines: {cell, into, why} or {cell, past: true, why}')
+    .option('--limit <n>', 'At most this many cells')
+    .option('--dry-run', 'Say what would be ended')
+    .action(async (opts: { file: string; limit?: string; dryRun?: boolean }, cmd: Command) => {
+      const { version, json } = context(cmd);
+      const { foldMailCells, readFolds } = await import('../release-loop/fold-mail.js');
+      const folds = readFolds(readFileSync(opts.file, 'utf8')), limit = opts.limit === undefined ? folds.length : Number(opts.limit);
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new CliUserError('--limit is a whole number of cells');
+      if (!opts.dryRun && !mayWrite(cmd)) return;
+      const said = foldMailCells(version, folds, { by: process.env.ELANOUS_TRACK || 'cli', limit, dryRun: !!opts.dryRun, now: () => new Date() });
+      for (const row of said) console.log(json ? JSON.stringify(row) : `${row.cell} ${row.folded ? 'done' : 'open'}: ${row.why}`);
     });
   withContext(checklist.command('retitle <id> <title>').description('칸 제목 수정')).option('--strict', '대상 경로·완료 경계 경고가 있으면 저장 전 거부').action(async (id: string, title: string, opts: { strict?: boolean }, cmd: Command) => {
     const { version, json } = context(cmd);
@@ -1634,6 +1674,14 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       : undefined);
     if (json) console.log(JSON.stringify(listChecklist(version))); else console.log(`✅ ${id} 제목 수정`);
   });
+  withContext(checklist.command('rename <old> <new>').description('Rename a cell id in one transaction (preserves history, PR links, and predecessors)'))
+    .action((oldId: string, newId: string, _opts: unknown, cmd: Command) => {
+      const { json } = context(cmd);
+      if (!mayWrite(cmd)) return;
+      const result = features.rename(oldId, newId, actor());
+      if (json) console.log(JSON.stringify({ ok: true, ...result }));
+      else console.log(`✅ renamed ${result.from} → ${result.to} (boards: ${result.versions.join(', ') || 'none'}, predecessors updated: ${result.updatedPredecessors})`);
+    });
   // GOAL-CONTRACT-AT-REGISTRATION: the board's yellow contractless code cells → a draft contract (--apply writes it through the
   // checklist's own set door) or needs-contract with its reason · the BRD queue file is rewritten every run (src/kit/contract-intake)
   withContext(checklist.command('contract-intake').description('계약 없는 노랑 code 칸 → 계약 초안(--apply 로 붙임) 또는 needs-contract(사유) · BRD 대기열 파일 갱신 · --undo 로 그 쓰기만 되돌림'))
@@ -1705,13 +1753,21 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
   withContext(checklist.command('history <id>').description('칸의 판 이동·변경 이력')).action((id: string, _opts: unknown, cmd: Command) => {
     const { json } = context(cmd);
     const rows = features.history(id).map(decodeClaimHistoryEntry);
-    if (json) { console.log(JSON.stringify(rows)); return; }
     const info = features.details(id);
+    if (!rows.length && !info) {
+      const renamed = features.renamedTo(id);
+      if (renamed) {
+        if (json) console.log(JSON.stringify({ id, status: 'renamed', renamedTo: renamed.newId, renamedAt: renamed.renamedAt, renamedBy: renamed.renamedBy, message: `renamed → ${renamed.newId}` }));
+        else console.log(`renamed → ${renamed.newId} (${renamed.renamedAt} ${renamed.renamedBy})`);
+        return;
+      }
+    }
+    if (json) { console.log(JSON.stringify(rows)); return; }
     if (info) {
       console.log(`${info.id} · ${info.title} · 담당 ${info.owner ?? '-'} · 종류 ${info.kind ?? '-'} · 처음 ${info.createdAt}`);
       for (const ev of info.evidence) console.log(`  근거 ${ev.version} ${ev.ref} (${ev.at} ${ev.by})`);
     }
-    for (const row of rows) console.log(`${row.at} ${row.version} ${row.by} ${row.field}: ${JSON.stringify(row.from)} → ${JSON.stringify(row.to)}`);
+    for (const row of rows) console.log(`${row.at} ${row.version} ${row.by} ${row.field}: ${JSON.stringify(row.from)} → ${JSON.stringify(row.to)}${row.reason ? ` · reason: ${row.reason}` : ''}`);
   });
   withContext(checklist.command('export').description('SQLite 에서 checklist.json 스냅샷 생성')).action((_opts: unknown, cmd: Command) => {
     const { version, json } = context(cmd);
@@ -2002,7 +2058,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
         const { runTrafficPrepCommand } = await import('../../scripts/release-loop/traffic-node.js');
         const result = await runTrafficPrepCommand({ version: o.version, ...(o.prerelease !== undefined ? { prerelease: o.prerelease } : {}),
           ...(o.cutAt !== undefined ? { cutAt: o.cutAt } : {}), ...(o.restore ? { restore: true } : {}) });
-        log(result.ok ? `✅ traffic-prep ${result.version}${o.restore ? ' 원복' : ''} · ${result.receiptPath}`
+        log(result.ok ? ('detail' in result ? result.detail : `✅ traffic-prep ${result.version}${o.restore ? ' 원복' : ''} · ${result.receiptPath}`)
           : `⛔ traffic-prep ${result.version} ${result.reason}: ${result.detail}`);
         return result;
       }, (result) => result.ok);

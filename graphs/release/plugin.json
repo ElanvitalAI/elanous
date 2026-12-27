@@ -73,6 +73,7 @@
               "win-signed-upload",
               "desktop-assets-upload",
               "desktop-feed-release",
+              "release-outside-update-check",
               "npm-publish",
               "docs-land",
               "verify",

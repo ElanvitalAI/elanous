@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56996-PROOF": {
+      "expect": "green",
+      "reason": "PR #56996 merges origin/main, resolves GU once in scripts/dr/hq-golden-bake.sh, keeps GOAL-DR-GOLDEN-DAILY-REVIVE-PROOF green, and clears proof-only gate without editing the PR body.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

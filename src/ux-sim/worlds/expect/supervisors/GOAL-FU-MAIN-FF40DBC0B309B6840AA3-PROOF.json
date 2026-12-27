@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FF40DBC0B309B6840AA3-PROOF": {
+      "expect": "green",
+      "reason": "own revert goes to the writer without a refresh (seed 2) is already green on main; taking that assertion out makes the same name fail.",
+      "greenSince": "FU-MAIN-FF40DBC0B309B6840AA3"
+    }
+  }
+}

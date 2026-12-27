@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PROMISE-KEPT-REVIEW-ROUNDS-PER-PR-METRIC, module: src/ux-sim/sim-world/supervisors/promise-kept-review-rounds-per-pr-metric.ts }

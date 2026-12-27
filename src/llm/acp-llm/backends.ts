@@ -44,6 +44,8 @@ export interface AcpLlmBackendProfile {
   sessionMeta: Record<string, unknown>;
   /** How the vendor's own tools are kept out of a call. `native` = removed by `sessionMeta`; `deny` = refused at permission time (+ preamble). */
   toolsOff: 'native' | 'deny';
+  /** A model version the session does not list still runs when `session/new` names it in `_meta` at `path`. `id` = the names this is done for. */
+  unlistedModel?: { readonly path: readonly string[]; readonly id: RegExp };
   /** After a refused tool request the turn may end with no text; ask once more for the answer. */
   reaskAfterEmptyDeny: boolean;
   /** Model id suffixes the backend uses for effort tiers (agy: `gemini-4-neon-high`). Empty = no effort suffix. */
@@ -55,6 +57,9 @@ export interface AcpLlmBackendProfile {
   mcp: {
     /** Transports in order of preference; the first one the backend can take is used (`http` needs `mcpCapabilities.http`; `stdio` every ACP agent takes). */
     transports: readonly ('http' | 'stdio')[];
+    /** The backend takes http servers without advertising it (measured). A version that does not read the list over http gets
+     *  stdio on the second try; when that is not read either, the call fails as `tools_unattached` — never an answer without tools. */
+    httpUnadvertised?: boolean;
     /** How one of our MCP tools shows up in a permission request / tool_call update. `{server}` `{tool}` are filled in. */
     toolLabel: { from: 'title' | 'claudeToolName'; template: string };
     /** Extra `_meta` merged into `session/new` when our tools are served (claude: pre-allow them so no permission round trip). */
@@ -168,9 +173,11 @@ export const ACP_LLM_BACKENDS: Readonly<Record<AcpLlmBackendId, AcpLlmBackendPro
     toolsOff: 'deny',
     reaskAfterEmptyDeny: true,
     effortSuffixes: ['low', 'medium', 'high', 'xhigh'],
-    // agy 1.5.20 advertises no mcpCapabilities.http; a stdio server works and asks permission as «Run mcp_<server>_<tool>».
-    // listsOnSessionOpen: agy 1.5.20 was not captured connecting at session open (its relay is spawned on demand) — not checked.
-    mcp: { transports: ['http', 'stdio'], toolLabel: { from: 'title', template: 'Run mcp_{server}_{tool}' }, sessionMeta: {}, listsOnSessionOpen: false },
+    // Captured 12-25 (agy 1.5.25): http servers work although mcpCapabilities.http is not advertised, and tools/list is read
+    // before session/new answers. A stdio relay that starts late (seconds on a busy computer) is dropped in silence: the model
+    // then runs without our tools. A stdio relay also outlives its closed session (183 left on HQ), and a resumed session keeps
+    // calling that old one. Permission is asked as «Run mcp_<server>_<tool>».
+    mcp: { transports: ['http', 'stdio'], httpUnadvertised: true, toolLabel: { from: 'title', template: 'Run mcp_{server}_{tool}' }, sessionMeta: {}, listsOnSessionOpen: true },
     session: { forkNeedsResume: false },
     usage: { command: 'agy', args: ['-p', '/usage'], parse: (text) => parseAgyUsage(text) },
   },
@@ -187,6 +194,9 @@ export const ACP_LLM_BACKENDS: Readonly<Record<AcpLlmBackendId, AcpLlmBackendPro
       disableBuiltInTools: true,
       claudeCode: { options: { strictMcpConfig: true, mcpServers: {}, persistSession: true } },
     },
+    // Captured 12-25 (claude-agent-acp 0.114.0): the session lists «Sonnet 5.5» only, and this option runs claude-sonnet-5-6 (the
+    // API records name it). Without it the default model (opus) answered under the asked name.
+    unlistedModel: { path: ['claudeCode', 'options', 'model'], id: /^claude-[a-z]+-\d/ },
     toolsOff: 'native',
     reaskAfterEmptyDeny: false,
     effortSuffixes: [],
@@ -302,8 +312,13 @@ export function toolCallNameNote(profile: AcpLlmBackendProfile, mcpServer: strin
 
 /** The `session/new` `_meta` for one call: the backend's fixed meta plus the system prompt at its declared path.
  *  `mcpServer` = the name our tools are served under (native tool calling) — adds the backend's MCP meta and the tools preamble. */
-export function buildSessionMeta(profile: AcpLlmBackendProfile, system: string, mcpServer?: string): Record<string, unknown> {
+export function buildSessionMeta(profile: AcpLlmBackendProfile, system: string, mcpServer?: string, unlistedModel?: string): Record<string, unknown> {
   const meta = structuredClone(profile.sessionMeta) as Record<string, unknown>;
+  if (unlistedModel && profile.unlistedModel) {
+    const named: Record<string, unknown> = {};
+    profile.unlistedModel.path.reduce<Record<string, unknown>>((node, key, i, all) => (node[key] = i === all.length - 1 ? unlistedModel : {}) as Record<string, unknown>, named);
+    deepMerge(meta, named);
+  }
   if (mcpServer) deepMerge(meta, fillServer(profile.mcp.sessionMeta, mcpServer) as Record<string, unknown>);
   const preamble = mcpServer ? MCP_TOOLS_PREAMBLE.replace('"elanous"', `"${mcpServer}"`) : PURE_LLM_PREAMBLE;
   const base = profile.toolsOff === 'deny' || !system ? [preamble, system].filter(Boolean).join('\n\n') : system;

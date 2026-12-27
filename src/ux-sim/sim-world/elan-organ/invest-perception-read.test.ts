@@ -29,6 +29,7 @@ describe('elan-organ/INVEST-PERCEPTION-READ', () => {
       recorder: {
         event: (name: string, data?: Readonly<Record<string, unknown>>) => events.push({ name, data }),
       } as never,
+      readProduct: () => { throw new Error('Unexpected product read'); },
     });
     expect(outcome).toEqual({ ok: true });
     expect(events).toEqual([

@@ -8,7 +8,7 @@ import { createMissionOutStore, createProcessAgentRunner, runMissionOutWorker } 
 import { missionScratchProbe, registerMissionScratch } from '../../../agent-mission/mission-scratch.js';
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
-import { liveRoleCtx, sweepReadiness } from '../../../kit/host-readiness/live.js';
+import { sweepReadiness } from '../../../kit/host-readiness/live.js';
 import { writeSyntheticMissionLease } from '../worker/mission-env-lease.js';
 
 const roots: string[] = [];
@@ -54,7 +54,7 @@ test('the readiness sweep files one HEAL host intake only for oversized stale or
   const policy = { ...loadReadinessPolicy(), scratchMaxMiB: 1 };
   const host = crypto.randomUUID();
   const probe = missionScratchProbe(policy.scratchHours);
-  const role = liveRoleCtx();
+  const role = { hqVersion: '1.2.3', maxPatchLag: 0, mirrorMaxMainAgeS: 3600 };
   const sweep = () => sweepReadiness({ policy, role, done: null, now: () => new Date(), inboxRoot: root, writeRows: rows => rows.length,
     hosts: [{ host, tags: ['role:hand'], roles: [], paid: false, paidApproved: false, hq: false, health: 'healthy', priority: 1, ncpu: 1, note: null, source: 'ledger' }],
     ssh: async (_, script) => {
@@ -70,7 +70,8 @@ test('the readiness sweep files one HEAL host intake only for oversized stale or
         work_tree: 'true', git_name: 'Synthetic', git_email: 'synthetic@example.invalid', gh: 'synthetic', codex: 'synthetic',
         remote_peer: 'ok', data_disk: 'ok', brain_login: 'ok', eln_version: role.hqVersion!,
         origin_url: 'https://example.invalid/repo.git', root_free_kb: '209715200',
-        tailnet_name: 'ok', unheld: 'ok', gate_role: 'ok', gate_mirror: 'ok', pty_spawn: 'ok',
+        tailnet_name: 'ok', unheld: 'ok', gate_role: 'ok', gate_mirror: 'ok',
+        gate_mirror_main: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', gate_mirror_main_epoch: '1000', gate_mirror_now: '1001', pty_spawn: 'ok',
       }).map(([key, value]) => `${key}=${value}`).join('\n');
       return { status: 0, stdout, stderr: '', startMs: now, endMs: now };
     } });

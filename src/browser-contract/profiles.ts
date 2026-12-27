@@ -1,10 +1,10 @@
-// ELANOUS-BROWSER-PROFILES stage 0 — named browser boxes for agents, one per account.
-// A profile = partition name (stage 1, built-in browser) + the Aside sub-profile it maps to now + the vault reference its
+// ELANOUS-BROWSER-PROFILES — named browser boxes for agents, one per account.
+// A profile = the built-in browser partition + the Aside sub-profile it can use after consent + the vault reference its
 // sign-in uses (names only) + the Elan that owns it. The one browser contract (contract.ts) creates a profile on first use
 // and reuses it after; this file keeps the book and the rules. Policy = graphs/policies/browser-profiles.yaml.
 // Three faces: observe = book in <config dir>/browser-profiles/profiles.json · cards.jsonl · `[browser-profiles]` debug lines /
 // judge = owner · name rules · max count · per-site sign-in state / repair & hand-off = one sign-in card per profile · site
-// until a step there succeeds; a box that cannot be kept apart (stage 0: the built-in browser has one agent jar) is refused.
+// until a step there succeeds; a box that cannot be kept apart is refused.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -51,15 +51,29 @@ export interface BrowserProfile {
   owner: string;
   /** Stage-1 partition of this box in the built-in browser. */
   partition: string;
-  aside: { profile: string; account: string | null };
+  aside: { profile: string; account: string | null; allowed?: boolean; used?: boolean };
   createdAt: string;
   /** body → site → state. `signed-in` after a step there succeeded; `needs-sign-in` after a wall (card raised). */
   sites: Record<string, Record<string, 'signed-in' | 'needs-sign-in'>>;
+  /** Remember the account selected for each host in this box. Older books may omit this field. */
+  accounts?: Record<string, string>;
+  signOutPending?: boolean;
 }
 
 export interface SignInCard { id: string; profile: string; body: string; host: string; title: string; text: string; at: string }
 
-interface BookData { profiles: Record<string, BrowserProfile> }
+export function profileOwner(value: unknown): string {
+  return typeof value === 'string' && value.trim() ? value.trim() : 'agent';
+}
+
+interface BookData { profiles: Record<string, BrowserProfile>; retired?: Record<string, true>; choices?: Record<string, string>; signOutPending?: Record<string, true> }
+
+export function boxCandidatesForSite(profiles: readonly BrowserProfile[], owner: string, host: string, choices?: Record<string, string>): string[] {
+  return profiles.filter((profile) => profile.owner === owner && (
+    profile.sites.desktop?.[host] === 'signed-in' ||
+    typeof profile.accounts?.[host] === 'string' || choices?.[`${owner}\u0000${host}`] === profile.name
+  )).map((profile) => profile.name);
+}
 
 export interface ProfileStore { read(): BookData | null; write(data: BookData): void; appendCard(card: SignInCard): void }
 
@@ -92,7 +106,7 @@ export function fileProfileStore(configDir: string, policy: ProfilesPolicy): Pro
   };
 }
 
-export type ProfileRefusal = { ok: false; code: 'bad-name' | 'limit' | 'owned' | 'shared-box'; detail: string };
+export type ProfileRefusal = { ok: false; code: 'bad-name' | 'limit' | 'owned' | 'shared-box' | 'retired'; detail: string };
 
 function fill(template: string, vars: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (_, k: string) => vars[k] ?? `{${k}}`);
@@ -123,17 +137,19 @@ export class ProfileBook {
 
   /** Create on first use, reuse after. Another Elan's box is refused (owners do not share sign-ins). */
   ensure(req: { name: string; owner: string; asideProfile?: string; asideAccount?: string }): { ok: true; profile: BrowserProfile; created: boolean } | ProfileRefusal {
-    const name = req.name.trim();
+    const name = req.name;
     if (!this.policy.namePattern.test(name)) return { ok: false, code: 'bad-name', detail: `profile name «${name}» must match ${this.policy.namePattern.source}` };
-    const owner = req.owner.trim() || 'agent';
+    const owner = profileOwner(req.owner);
     const data = this.load();
+    if (data.retired && Object.hasOwn(data.retired, name)) return { ok: false, code: 'retired', detail: `browser box name «${name}» was retired and cannot be reused` };
     const found = own(data.profiles, name);
     if (found) {
       if (found.owner !== owner) return { ok: false, code: 'owned', detail: `profile ${name} belongs to ${found.owner}` };
       return { ok: true, profile: found, created: false };
     }
     if (Object.keys(data.profiles).length >= this.policy.maxProfiles) {
-      return { ok: false, code: 'limit', detail: `this machine already has ${this.policy.maxProfiles} browser profiles (graphs/policies/browser-profiles.yaml max_profiles)` };
+      const names = Object.keys(data.profiles).sort();
+      return { ok: false, code: 'limit', detail: `this machine already has ${this.policy.maxProfiles} browser profiles (graphs/policies/browser-profiles.yaml max_profiles). Existing boxes: ${names.length ? names.join(', ') : '(none)'}` };
     }
     const aside = { profile: req.asideProfile?.trim() || fill(this.policy.asideProfileTemplate, { name }), account: req.asideAccount?.trim() || null };
     // One Aside sub-profile = one cookie jar: two profiles on it would share an account.
@@ -154,6 +170,163 @@ export class ProfileBook {
   }
 
   vaultRef(name: string, host: string): string { return fill(this.policy.vaultRefTemplate, { name, host }); }
+  /** Account last selected for this box on a host, or null when no choice exists. */
+  accountOf(name: string, host: string): string | null {
+    const p = own(this.load().profiles, name);
+    const account = own(p?.accounts, host);
+    return typeof account === 'string' && account ? account : null;
+  }
+
+  /** Persist the account selected for this box on a host. */
+  setAccount(name: string, host: string, account: string): void {
+    const data = this.load();
+    const p = own(data.profiles, name);
+    if (!p) return;
+    if (!p.accounts) p.accounts = {};
+    Object.defineProperty(p.accounts, host, { value: account, enumerable: true, writable: true, configurable: true });
+    this.store.write(data);
+  }
+
+  boxForSite(owner: string, host: string): string | null {
+    const data = this.load();
+    const choice = own(data.choices, `${owner}\u0000${host}`);
+    return typeof choice === 'string' && own(data.profiles, choice)?.owner === owner ? choice : null;
+  }
+
+  noBoxForSite(owner: string, host: string): boolean {
+    const data = this.load();
+    return data.choices?.[`${owner}\u0000${host}`] === '';
+  }
+
+  setNoBoxForSite(owner: string, host: string): boolean {
+    const data = this.load();
+    if (!Object.values(data.profiles).some((profile) => profile.owner === owner)) return false;
+    data.choices ??= {};
+    Object.defineProperty(data.choices, `${owner}\u0000${host}`, { value: '', enumerable: true, writable: true, configurable: true });
+    this.store.write(data);
+    return true;
+  }
+
+  candidatesForSite(owner: string, host: string): string[] {
+    const data = this.load();
+    return boxCandidatesForSite(Object.values(data.profiles), owner, host, data.choices);
+  }
+
+  setBoxForSite(owner: string, host: string, name: string): boolean {
+    const data = this.load();
+    const profile = own(data.profiles, name);
+    if (!profile || profile.owner !== owner) return false;
+    data.choices ??= {};
+    Object.defineProperty(data.choices, `${owner}\u0000${host}`, { value: name, enumerable: true, writable: true, configurable: true });
+    this.store.write(data);
+    return true;
+  }
+
+  /** Whether the person has allowed this box to run in Aside when Elanous cannot. */
+  asideAllowed(name: string): boolean {
+    const p = own(this.load().profiles, name);
+    return p?.aside.allowed === true || p?.aside.used === true || Object.keys(own(p?.sites, 'aside') ?? {}).length > 0;
+  }
+
+  /** A legacy/stage-0 box that already has an Aside sign-in stays on Aside. */
+  asideResident(name: string): boolean {
+    const p = own(this.load().profiles, name);
+    return p?.aside.used === true || Object.keys(own(p?.sites, 'aside') ?? {}).length > 0;
+  }
+
+  /** Record a successful Aside step for this box. */
+  markAsideUsed(name: string): void {
+    const data = this.load();
+    const p = own(data.profiles, name);
+    if (!p) return;
+    p.aside.used = true;
+    this.store.write(data);
+  }
+
+  markAsideAllowed(name: string): void {
+    const data = this.load();
+    const p = own(data.profiles, name);
+    if (!p) return;
+    p.aside.allowed = true;
+    this.store.write(data);
+  }
+
+  rename(oldName: string, newName: string, owner: string): { ok: true; profile: BrowserProfile } | ProfileRefusal {
+    if (!this.policy.namePattern.test(newName)) return { ok: false, code: 'bad-name', detail: `profile name «${newName}» must match ${this.policy.namePattern.source}` };
+    const data = this.load();
+    const current = own(data.profiles, oldName);
+    if (!current) return { ok: false, code: 'bad-name', detail: `browser box «${oldName}» does not exist` };
+    if (current.owner !== profileOwner(owner)) return { ok: false, code: 'owned', detail: `profile ${oldName} belongs to ${current.owner}` };
+    if (own(data.profiles, newName) || (data.retired && Object.hasOwn(data.retired, newName))) return { ok: false, code: 'shared-box', detail: `browser box «${newName}» already exists or was retired` };
+    const renamed = { ...current, name: newName };
+    delete data.profiles[oldName];
+    Object.defineProperty(data.profiles, newName, { value: renamed, enumerable: true, writable: true, configurable: true });
+    if (data.choices) for (const [key, selected] of Object.entries(data.choices)) if (selected === oldName) data.choices[key] = newName;
+    if (data.signOutPending?.[`${current.owner}\u0000${oldName}`]) {
+      delete data.signOutPending[`${current.owner}\u0000${oldName}`];
+      data.signOutPending[`${current.owner}\u0000${newName}`] = true;
+    }
+    data.retired ??= {};
+    data.retired[oldName] = true;
+    this.store.write(data);
+    return { ok: true, profile: renamed };
+  }
+
+  signOut(name: string, owner: string): boolean {
+    const data = this.load();
+    const p = own(data.profiles, name);
+    if (!p || p.owner !== profileOwner(owner)) return false;
+    p.sites = {};
+    if (data.choices) for (const [key, selected] of Object.entries(data.choices)) if (selected === name) delete data.choices[key];
+    this.store.write(data);
+    return true;
+  }
+
+  /** Remove a box after its partition has been signed out and cleared. */
+  remove(name: string, owner: string): boolean {
+    const data = this.load();
+    const p = own(data.profiles, name);
+    if (!p || p.owner !== profileOwner(owner)) return false;
+    delete data.profiles[name];
+    if (data.choices) for (const [key, selected] of Object.entries(data.choices)) if (selected === name) delete data.choices[key];
+    const key = `${p.owner}\u0000${name}`;
+    if (data.signOutPending) delete data.signOutPending[key];
+    this.store.write(data);
+    debug.log('browser-profiles', 'removed', { name, owner: p.owner });
+    return true;
+  }
+
+  markSignOutPending(name: string, owner: string): boolean {
+    const data = this.load();
+    const p = own(data.profiles, name);
+    if (!p || p.owner !== profileOwner(owner)) return false;
+    data.signOutPending ??= {};
+    data.signOutPending[`${p.owner}\u0000${name}`] = true;
+    p.signOutPending = true;
+    this.store.write(data);
+    return true;
+  }
+
+  pendingSignOuts(): Array<{ name: string; owner: string }> {
+    const data = this.load();
+    const marked = Object.entries(data.profiles).filter(([, profile]) => profile.signOutPending === true).map(([name, profile]) => ({ name, owner: profile.owner }));
+    const indexed = Object.keys(data.signOutPending ?? {}).flatMap((key) => {
+      const [owner, name] = key.split('\u0000');
+      return owner && name && own(data.profiles, name)?.owner === owner ? [{ name, owner }] : [];
+    });
+    return [...marked, ...indexed].filter((item, index, all) => all.findIndex(other => other.name === item.name && other.owner === item.owner) === index);
+  }
+
+  clearSignOutPending(name: string, owner: string): void {
+    const data = this.load();
+    const key = `${profileOwner(owner)}\u0000${name}`;
+    const profile = own(data.profiles, name);
+    if ((!data.signOutPending || !Object.hasOwn(data.signOutPending, key)) && profile?.signOutPending !== true) return;
+    if (data.signOutPending) delete data.signOutPending[key];
+    if (profile) delete profile.signOutPending;
+    this.store.write(data);
+  }
+
 
   /** Sign-in state of a box on a site ('' = not seen). */
   siteState(name: string, body: string, host: string): 'signed-in' | 'needs-sign-in' | '' {

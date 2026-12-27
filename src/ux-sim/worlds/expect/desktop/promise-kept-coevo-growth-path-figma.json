@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-COEVO-GROWTH-PATH-FIGMA": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Shipped COEVO-GROWTH-PATH-FIGMA flow produces 1 Figma frame (central hand, 6 surrounding nodes, 6 bidirectional arrows), links card/recipe/weave/video under one runId, preserves SimKit fallback, RED on secret frame, invalid on remote rehearsal, and needs-human on destructive-screen OK."
+    }
+  }
+}

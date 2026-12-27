@@ -139,7 +139,12 @@ export function registerPersonaCommands(program: Command): void {
         try {
           if (opts.from !== undefined && (opts.as !== undefined || opts.name !== undefined || opts.title !== undefined)) throw new Error('--from cannot be combined with --as, --name or --title');
           if (opts.as !== undefined && (opts.name !== undefined || opts.title !== undefined)) throw new Error('--as cannot be combined with --name or --title');
-          const result = clonePreset(preset, opts.from !== undefined ? query : opts.as!);
+          const name = opts.from !== undefined ? query : opts.as!;
+          const displayName = `${name.trim()} · ${preset.role}`.toLocaleLowerCase();
+          if (readStoredPersonas().some((p) => p.displayName.trim().toLocaleLowerCase() === displayName)) {
+            throw new Error(`persona already exists: ${name.trim()}`);
+          }
+          const result = clonePreset(preset, name);
           debug.log('persona.cli', 'cloned', { preset: preset.personaId, personaId: result.personaId });
           if (opts.json) console.log(JSON.stringify({ personaId: result.personaId, displayName: result.displayName, preset: preset.personaId, path: result.path }, null, 2));
           else {

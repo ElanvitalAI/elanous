@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/BUS-WATCH-ONE-TAIL": {
+      "expect": "green",
+      "reason": "C1/E1/E2/U1 of BUS-WATCH-ONE-TAIL: one added line is parsed once across 25 watchers, partial/replaced/shortened/restarted/late/resumed cases lose or duplicate nothing, read and watcher failures catch up alone, and 28 lines post within 5s with 25 hand streams open.",
+      "greenSince": "2026-12-25 SCENE-WRITE-BUS-WATCH-ONE-TAIL"
+    }
+  }
+}

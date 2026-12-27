@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
+import { oldFormText } from '../../src/graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,7 +26,7 @@ test('verb-make routes a maker without an artifact through its declared failed e
   roots.push(root);
   const units = join(root, 'units');
   mkdirSync(units, { recursive: true });
-  writeFileSync(join(units, 'verb-make.yaml'), readFileSync(new URL('../../graphs/units/verbs/make.yaml', import.meta.url), 'utf8'));
+  writeFileSync(join(units, 'verb-make.yaml'), oldFormText(readFileSync(new URL('../../graphs/units/verbs/make.yaml', import.meta.url), 'utf8'), fileURLToPath(new URL('../../graphs/units/verbs/make.yaml', import.meta.url))));
   writeFileSync(join(units, 'recipes.yaml'), readFileSync(new URL('../../graphs/units/verbs/recipes.yaml', import.meta.url), 'utf8'));
   writeFileSync(join(root, 'recipes.yaml'), '{}\n');
   const graph = join(root, 'parent.yaml');
@@ -79,7 +81,7 @@ test('verb-decide runs a capability and carries graph-v2 skill metadata through 
   roots.push(root);
   const units = join(root, 'units');
   mkdirSync(units, { recursive: true });
-  writeFileSync(join(units, 'verb-decide.yaml'), readFileSync(new URL('../../graphs/units/verbs/decide.yaml', import.meta.url), 'utf8'));
+  writeFileSync(join(units, 'verb-decide.yaml'), oldFormText(readFileSync(new URL('../../graphs/units/verbs/decide.yaml', import.meta.url), 'utf8'), fileURLToPath(new URL('../../graphs/units/verbs/decide.yaml', import.meta.url))));
   writeFileSync(join(units, 'recipes.yaml'), readFileSync(new URL('../../graphs/units/verbs/recipes.yaml', import.meta.url), 'utf8'));
   writeFileSync(join(root, 'recipes.yaml'), '{}\n');
   const graph = join(root, 'parent.yaml');
@@ -132,7 +134,7 @@ test('verb-decide routes an off-menu capability choice through its declared fail
   roots.push(root);
   const units = join(root, 'units');
   mkdirSync(units, { recursive: true });
-  writeFileSync(join(units, 'verb-decide.yaml'), readFileSync(new URL('../../graphs/units/verbs/decide.yaml', import.meta.url), 'utf8'));
+  writeFileSync(join(units, 'verb-decide.yaml'), oldFormText(readFileSync(new URL('../../graphs/units/verbs/decide.yaml', import.meta.url), 'utf8'), fileURLToPath(new URL('../../graphs/units/verbs/decide.yaml', import.meta.url))));
   writeFileSync(join(units, 'recipes.yaml'), readFileSync(new URL('../../graphs/units/verbs/recipes.yaml', import.meta.url), 'utf8'));
   writeFileSync(join(root, 'recipes.yaml'), '{}\n');
   const graph = join(root, 'parent.yaml');
@@ -187,7 +189,7 @@ test('verb-make-doc receives the previous result and routes its named rework exi
   mkdirSync(units, { recursive: true });
 
   const unitPath = join(units, 'verb-make-doc.yaml');
-  writeFileSync(unitPath, readFileSync(new URL('../../graphs/units/verbs/make-doc.yaml', import.meta.url), 'utf8'));
+  writeFileSync(unitPath, oldFormText(readFileSync(new URL('../../graphs/units/verbs/make-doc.yaml', import.meta.url), 'utf8'), fileURLToPath(new URL('../../graphs/units/verbs/make-doc.yaml', import.meta.url))));
   writeFileSync(join(root, 'recipes.yaml'), 'seed:\n  command: seed\n');
   writeFileSync(join(units, 'recipes.yaml'), readFileSync(new URL('../../graphs/units/verbs/recipes.yaml', import.meta.url), 'utf8'));
 
@@ -286,7 +288,7 @@ edges:
   - { from: invoke, on: outcome, map: { done: done, rework: done, needs-human: failed, failed: failed } }
 `);
 
-  const run = await runGraph(graph, {
+  const run = await runGraph(graph, { madeByUs: true,
     input: { ask: 'Exercise nested fallback', context: {}, prior: null },
     deps: { root, runBash: async (body, opts) => {
       if (body.includes('/scripts/graph-units/verbs-envelope.ts')) return executeActualRecipe(body, opts.env);
@@ -346,12 +348,12 @@ test('research-report permits a second verify visit after the first verify exits
   const units = join(root, 'units');
   mkdirSync(units, { recursive: true });
   for (const unit of ['research', 'make-doc', 'verify']) {
-    writeFileSync(join(units, `verb-${unit}.yaml`), readFileSync(new URL(`../../graphs/units/verbs/${unit}.yaml`, import.meta.url), 'utf8'));
+    writeFileSync(join(units, `verb-${unit}.yaml`), oldFormText(readFileSync(new URL(`../../graphs/units/verbs/${unit}.yaml`, import.meta.url), 'utf8'), fileURLToPath(new URL(`../../graphs/units/verbs/${unit}.yaml`, import.meta.url))));
   }
   writeFileSync(join(units, 'recipes.yaml'), readFileSync(new URL('../../graphs/units/verbs/recipes.yaml', import.meta.url), 'utf8'));
   writeFileSync(join(root, 'recipes.yaml'), '{}\n');
   const graph = join(root, 'research-report.yaml');
-  writeFileSync(graph, readFileSync(new URL('../../graphs/work/research-report.yaml', import.meta.url), 'utf8'));
+  writeFileSync(graph, oldFormText(readFileSync(new URL('../../graphs/work/research-report.yaml', import.meta.url), 'utf8'), fileURLToPath(new URL('../../graphs/work/research-report.yaml', import.meta.url))));
 
   let gateCalls = 0;
   let reviewCalls = 0;
@@ -461,7 +463,7 @@ test('verb-verify executes actual unit YAML, recipes and CLI through the default
   const units = join(root, 'units');
   mkdirSync(units, { recursive: true });
 
-  writeFileSync(join(units, 'verb-verify.yaml'), readFileSync(new URL('../../graphs/units/verbs/verify.yaml', import.meta.url), 'utf8'));
+  writeFileSync(join(units, 'verb-verify.yaml'), oldFormText(readFileSync(new URL('../../graphs/units/verbs/verify.yaml', import.meta.url), 'utf8'), fileURLToPath(new URL('../../graphs/units/verbs/verify.yaml', import.meta.url))));
   writeFileSync(join(root, 'recipes.yaml'), 'seed:\n  command: seed\n');
   writeFileSync(join(units, 'recipes.yaml'), readFileSync(new URL('../../graphs/units/verbs/recipes.yaml', import.meta.url), 'utf8'));
 

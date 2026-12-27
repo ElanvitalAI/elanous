@@ -1,6 +1,7 @@
 // SUBAGENT-ASKED-BRAIN: goals of one batch ask for different subscriptions. Each body is handed the provider its goal asked for; a brain that
 // provider cannot run is refused. Real: runFleetBatch, the subagent driver, the live body options, the runner's model rule, git worktrees.
 // Synthetic: the model's words (a test universe answers every call itself, so the scene reads the provider and model handed to the runner).
+import { addLocalOrigin } from './local-origin.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,6 +35,8 @@ export async function askedBrainScene(root: string, level: 'L0' | 'L2b') {
   const repo = join(root, 'repo'); mkdirSync(repo, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
   git('init', '-q', '-b', 'main'); writeFileSync(join(repo, 'part'), 'base\n'); git('add', '.'); git('commit', '-qm', 'base');
+  addLocalOrigin(repo, root);
+  const base = git('rev-parse', 'HEAD').toString().trim();
   const calls = new Set<string>(), rounds = new Set<number | undefined>(), live = await liveCapsuleAgentOptions();
   const store = new WorkerRegistryStore(':memory:');
   try {
@@ -43,11 +46,11 @@ export async function askedBrainScene(root: string, level: 'L0' | 'L2b') {
       const kept = resolveAgentModel(options.definition.model, provider ? { currentProviderName: () => provider } : { currentProviderName: () => 'openai-codex' }).model;
       rounds.add(options.maxTurns); calls.add(`${/GOAL-(\w+)/u.exec(body.goal)?.[1]} ${provider} ${kept}`); return options;
     }, { ...realChildHarnessHost, prExists: () => true },
-      { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null, salvagePushPolicy: null }, { read: () => undefined });
+      { env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined }, rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null, salvagePushPolicy: null }, { read: () => undefined });
     const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'asked', repo }), universe: 'sim',
       stateRoot: join(root, 'state'), configDir: join(root, 'config'), prodRoot: join(root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
     const result = await runFleetBatch({ goals: Object.entries(ASKED).map(([id, brainEnv]) => ({ id, goal: `GOAL-${id}: answer.`, isolationLevel: level, isolationTags: [level === 'L2b' ? 'verb:make' : 'kind:doc'], files: [id], brainEnv })),
-      kind: 'subagent', params: { repo, workdir }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),
+      kind: 'subagent', params: { repo, workdir, base }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),
       host: { hostname: 'synthetic', totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }, policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(5) });
     const wrong = result.envelopes.find(e => e.id === 'wrong')!;
     return { all: result.envelopes.map(e => `${e.id} ${e.state} ${e.summary}`.slice(0, 260)), calls: [...calls].sort(), rounds: [...rounds], wrong: `${wrong.state} ${wrong.summary}` };

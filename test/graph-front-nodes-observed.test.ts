@@ -8,7 +8,7 @@ import { join } from 'node:path';
 /** ⭐ RFC §5 5단계 — 전반부 노드가 «선언»과 «관측»에 둘 다 있나.
  *  🩸 이 시험 전에는 `default-loop.yaml` 이 author/plan/decompose 를 선언만 하고 원장 표본이 0이었다. */
 const specOf = (file: string) =>
-  parseGraphTemplateYaml(readFileSync(join(defaultGraphsDir(), file), 'utf8'), file).template;
+  parseGraphTemplateYaml(readFileSync(join(defaultGraphsDir(), file), 'utf8'), file, join(defaultGraphsDir(), file)).template;
 
 describe('전반부 노드 관측', () => {
   // ⛔ 판정 함수들은 «컴파일 전 spec» 을 받는다 — 컴파일된 템플릿을 넣으면 «런타임엔 통과하고»

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/NEXUS-STALL-NAMES-ITS-JOB": {
+      "expect": "green",
+      "reason": "SCENE-WRITE-NEXUS-STALL-NAMES-ITS-JOB: shipped runNexus logs nexus.loop stalled with the blocking function on a 1.5s stall (>1s), and published versions log time only.",
+      "greenSince": "2026-12-25 SCENE-WRITE-NEXUS-STALL-NAMES-ITS-JOB"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-90E15766FC05-PROOF": {
+      "expect": "green",
+      "reason": "The affected source files type-check and preserve missing measurements and pregate failures.",
+      "greenSince": "MAIN-TYPES-90E15766FC05"
+    }
+  }
+}

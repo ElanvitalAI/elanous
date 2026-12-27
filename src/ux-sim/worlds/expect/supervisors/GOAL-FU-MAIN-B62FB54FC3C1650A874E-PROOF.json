@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B62FB54FC3C1650A874E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The recovery record names no failing test; the focused clean-main expectation-loader test runs with 10 pass and 0 fail."
+    }
+  }
+}

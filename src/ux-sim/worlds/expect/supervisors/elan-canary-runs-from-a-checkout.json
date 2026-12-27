@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-CANARY-RUNS-FROM-A-CHECKOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 ELAN-CANARY-RUNS-FROM-A-CHECKOUT",
+      "reason": "Daily lifecycle records a completed run and preserves an unmeasured sample when the headquarters repository is unavailable."
+    }
+  }
+}

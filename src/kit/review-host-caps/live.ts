@@ -7,6 +7,10 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { loadOfficialReviewCapRange, loadReviewHostCapsPolicy, reviewCapsOf, type ReviewHostCapsPolicy, type ReviewHostIn } from './index.js';
+import { isSpotFact } from '../resource-facts/spot-fact.js';
+
+export const reviewHostIsPreemptible = (fact: { preemptible?: boolean; tags?: readonly string[] } | undefined): boolean =>
+  fact !== undefined && isSpotFact(fact);
 
 const seatState = (): string => (require('../../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../../loop-agent/bodies/run-lifecycle-shared.js')).seatStateRoot();
 export const resolveSeatPath = (p: string, seat = seatState()): string => p.replace('{seatState}', seat);
@@ -38,7 +42,7 @@ export function liveReviewHostCapsInputs(stateRoot = elanousStateRoot(), route?:
     })();
     hosts = names.map((host) => {
       const f = facts.hosts.find(h => h.host === host); const c = catalog.find(h => h.host === host);
-      return { host, preemptible: f?.preemptible === true, ncpu: f?.ncpu ?? c?.cpu ?? null, ramGiB: c?.ramGiB ?? null, load1: f?.load1 ?? c?.load1 ?? null, cap: typeof caps[host] === 'number' ? caps[host]! : null };
+      return { host, preemptible: reviewHostIsPreemptible(f), ncpu: f?.ncpu ?? c?.cpu ?? null, ramGiB: c?.ramGiB ?? null, load1: f?.load1 ?? c?.load1 ?? null, cap: typeof caps[host] === 'number' ? caps[host]! : null };
     });
   } catch { hosts = []; }
   return { policy, waitP50: typeof w === 'number' && Number.isFinite(w) ? w : null, hosts };

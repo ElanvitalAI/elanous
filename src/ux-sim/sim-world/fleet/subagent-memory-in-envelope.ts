@@ -1,4 +1,5 @@
 // SUBAGENT-MEMORY-IN-ENVELOPE: a subagent shares the batch process, so a finished goal reports that process's peak RSS.
+import { addLocalOrigin } from './local-origin.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -69,7 +70,10 @@ export async function worktreeMemoryEnvelope(root: string) {
   const origin = join(root, 'origin.git');
   git(repo, ['init', '-q', '-b', 'main']); writeFileSync(join(repo, 'note'), 'base'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'base']);
   // The subagent now resolves remote main before opening a worktree: supply a local origin, not a network remote.
-  git(root, ['clone', '-q', '--bare', repo, origin]); git(repo, ['remote', 'add', 'origin', origin]);
+  addLocalOrigin(repo, root);
+  if (!git(repo, ['remote']).split(/\s+/).includes('origin')) {
+    git(root, ['clone', '-q', '--bare', repo, origin]); git(repo, ['remote', 'add', 'origin', origin]);
+  }
   const provider: LLMProvider = { name: 'fake', defaultModel: 'fake', available: () => true,
     async *streamChat() { await Bun.sleep(60); yield { type: 'text', delta: 'read the note' } as LLMStreamEvent; }, async *chat() { /* unused */ } };
   const store = new WorkerRegistryStore(':memory:');

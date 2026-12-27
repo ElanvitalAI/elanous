@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DOCTOR-GATE-SCENE-DIFFERS-BY-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-26 DOCTOR-GATE-SCENE-DIFFERS-BY-SERVER",
+      "reason": "A gate move survives a concurrent late mail lookup and a contended wrapper."
+    }
+  }
+}

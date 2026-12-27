@@ -13,6 +13,7 @@ import {
   withPlacedBrainAccount, type PlacedReviewBrain, type ReviewBrainRequest,
 } from './review-brain-placement.js';
 import { EX_TEMPFAIL, loadReviewPlacementPolicy, placeSelfReview, withRelayHosts, type PlacementHost, type PlacementRunDeps } from './review-placement.js';
+import { reviewHostIsPreemptible } from '../kit/review-host-caps/live.js';
 import { runSelfReviewCliCommand, type SelfReviewCliDeps } from './self-review-cli.js';
 import { HEAD_NORMAL, OPTS, harness, isolateReviewState } from './self-review-cli-test-fixture.js';
 
@@ -66,7 +67,7 @@ function scene(o: { hosts: PlacementHost[]; signedIn: Record<string, boolean>; r
     }) } : {}),
     recordRetryFailure: (_pr, _head, reviewer, reason) => { retryFailures.push(`${reviewer}: ${reason}`); },
     ssh: (host, command) => {
-      if (!command.includes(' self review ')) return { rc: 0 };
+      if (!command.includes(' self review ')) return { rc: 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') };
       const raw = /ELANOUS_REVIEW_BRAIN='([^']+)'/u.exec(command)?.[1];
       const brain = placedReviewBrain({ [REVIEW_BRAIN_ENV]: raw })!;
       dispatched.push({ host, brain, command });
@@ -80,10 +81,10 @@ function scene(o: { hosts: PlacementHost[]; signedIn: Record<string, boolean>; r
   /** An unstructured placement: the caller takes no structured results and no --json of its own. `withDecision` = the CLI's
    *  --full / --since-review path (reviewBrainRequest always carries a decision) · without = an explicit reviewer with no mix decision
    *  (the type requires one today; the placement must still not depend on it). */
-  const runExplicit = (pr: number, withDecision = false) => {
+  const runExplicit = (pr: number, withDecision = false, reviewer: Reviewer = 'claude-acp') => {
     const decision = decisionFor(pr);
     const arg = String(pr);
-    const brain = (withDecision ? { reviewer: 'claude-acp', decision } : { reviewer: 'claude-acp' }) as unknown as ReviewBrainRequest;
+    const brain = (withDecision ? { reviewer, decision } : { reviewer }) as unknown as ReviewBrainRequest;
     return placeSelfReview({ localHost: HQ, reviewArgv: [arg], prArgs: [arg], env: {}, policy: placement(),
       brain, remoteArgv: b => placedReviewArgv(arg, [], [], b, false) }, deps);
   };
@@ -131,6 +132,21 @@ test('policy: hq_relay.bodies.review = remote · reviewer → backend (grok none
   expect(ask('claude-acp', PERM)).toMatchObject({ refused: expect.stringContaining('permanent host') });
   expect(relayReviewChoice({ reviewer: 'claude-acp', host: SPOT, hostKind: { kind: 'relay', why: 'x' }, backends: p.backends,
     backendEnabled: () => true, pin: { url: null, why: 'hq_relay.bodies.review is off' } })).toEqual({ refused: 'relay: hq_relay.bodies.review is off' });
+});
+
+test('each supported reviewer is dispatched to a spot through its named relay; grok stays off spot', async () => {
+  for (const [reviewer, backend] of [['terra', 'codex'], ['claude-acp', 'claude'], ['gemini-acp', 'agy']] as const) {
+    const s = scene({ hosts, signedIn: {}, relay: true });
+    expect(await s.runExplicit(PR, false, reviewer)).toBe(0);
+    expect(s.dispatched).toHaveLength(1);
+    expect(s.dispatched[0]).toMatchObject({ host: SPOT, brain: { reviewer, relay: { backend } } });
+  }
+  const taggedSpot = reviewHostIsPreemptible({ tags: ['billing:spot'] });
+  expect(taggedSpot).toBe(true);
+  expect(reviewHostIsPreemptible({ tags: ['billing:fixed'] })).toBe(false);
+  const grok = scene({ hosts: hosts.map(h => h.host === SPOT ? { ...h, preemptible: taggedSpot } : h), signedIn: { [SPOT]: true }, relay: true });
+  expect(await grok.runExplicit(PR, false, 'grok')).toBe(EX_TEMPFAIL);
+  expect(grok.dispatched).toEqual([]);
 });
 
 test('a spot review thinks through the relay: relayed:true · the same receipt and ledger row · no login looked up on the body', async () => {

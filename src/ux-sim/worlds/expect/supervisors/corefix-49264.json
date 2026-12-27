@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49264": {
+      "expect": "green",
+      "reason": "A batch completed during join grace restarts the retirement idle clock.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

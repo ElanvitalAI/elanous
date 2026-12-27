@@ -15,6 +15,7 @@ import type { ChecklistItem } from '../../../release-loop/checklist.js';
 import { readGreenTriageSources, triageGreen } from '../../../release-loop/green-triage.js';
 import { cellWaitOf, lanesOfTriage } from '../../../steward/space/cell-wait.js';
 import { readyCells, type BoardCell } from '../../../steward/space/work-next.js';
+import { quotingReader } from '../judge/SCENE-READ-WHERE-IT-STANDS.js';
 import type { SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
@@ -70,7 +71,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       freshFacts: c => new Map([...facts].filter(([pr]) => c.evidence?.includes(`#${pr}`))),
       sign() { throw new Error('Unexpected signature'); },
       decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
-      judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({
+      judgeCriterion: async input => input.sceneReview ? quotingReader(input) : ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({
         id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'Receipt present',
       })) }),
       simSummaries: () => summaries, prSimSummaries: () => [],

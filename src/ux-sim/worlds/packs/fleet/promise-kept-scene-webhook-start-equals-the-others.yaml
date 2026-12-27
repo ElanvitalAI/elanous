@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PROMISE-KEPT-SCENE-WEBHOOK-START-EQUALS-THE-OTHERS
+    module: src/ux-sim/sim-world/fleet/promise-kept-scene-webhook-start-equals-the-others.ts

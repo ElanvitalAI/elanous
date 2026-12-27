@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/MASKED-EDIT-KEEPS-THE-PAID-PICTURE": {
+      "expect": "green",
+      "reason": "Masked image edits resize differing answer dimensions to source, validate mask dimensions before requesting, and keep valid paid answers on composite failure.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

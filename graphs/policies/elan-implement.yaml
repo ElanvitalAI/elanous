@@ -23,14 +23,14 @@ max_leases_per_task: 3
 max_failures_per_body: 2
 # A body that ended its turn with no new commit on the PR head for this many ticks = stalled → another body.
 stall_ticks: 1
-# Wall clock of one lease: past it with ≥1 commit = harvest · with 0 commits = another body.
+# Wall clock: past it with ≥1 commit = harvest. A working body without commits stays leased; silence is not proof of death.
 lease_wall_min: 120
 # Recent success rate (harvests ÷ ended leases of that body in the Elan's ledger inside success_window_h) picks between the bodies of
 # one tier; a body with no history starts at success_prior.
 success_window_h: 72
 success_prior: 0.5
 # The bodies. door = how the Elan borrows it (live.ts) · kinds = prescription kinds it may carry · stall_min = no commit inside this
-# window from the lease start = stalled even while it says «working».
+# window is retained for compatibility; commit silence alone does not prove a working body stalled.
 # A subagent's brain is not chosen here: the live body-fallback weights (the LLM subscription pace rubric · graphs/policies/llm/mix.yaml
 # body_fallback × the pace factors) rank every subscribed brain; weight 0 or absent = not now. `brain_doors` = the brains the subagent
 # door can start (a door capability, not a preference).

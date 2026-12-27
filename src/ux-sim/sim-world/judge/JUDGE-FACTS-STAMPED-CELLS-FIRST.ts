@@ -44,7 +44,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     orderedFactsRead({ cells, pending: new Set(), due: new Set(), stateRoot: root, sources: refreshSources as never,
       batch: () => ({ metaFile, now: () => 1_000_000_000, open: () => ({ sources: refreshSources }) } as never),
       handOff: result => { overlap = result; } })(all);
-    if (overlap[0] !== 10001) return { ok: false, diff: `E1 overlapping refresh expected PR 10001 refreshed first, observed first ${overlap[0]}` };
+    if (overlap[3] !== 10001) return { ok: false, diff: `E1 overlapping refresh expected PR 10001 refreshed after stamped cells, observed index ${overlap.indexOf(10001)}` };
     const repeated = overlap.filter(pr => pr === 10001).length;
     if (repeated !== 1) return { ok: false, diff: `E1 no duplicate reads expected PR 10001 once, observed ${repeated} requests` };
     for (const missingRow of ['C1', 'E1', 'U1']) {

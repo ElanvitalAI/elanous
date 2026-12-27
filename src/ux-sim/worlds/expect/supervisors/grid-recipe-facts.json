@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRID-RECIPE-FACTS": {
+      "expect": "green",
+      "reason": "Thirty public facts are gathered by many bodies with source+date, not found on empty, 5% rechecked by another body, within shared per-minute limits.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

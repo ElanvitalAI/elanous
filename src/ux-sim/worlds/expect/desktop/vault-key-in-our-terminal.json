@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/VAULT-KEY-IN-OUR-TERMINAL": {
+      "expect": "green",
+      "reason": "A real vault-loading service opens real web terminals and runs the real CLI for inherited and personal keys.",
+      "greenSince": "2026-12-27 VAULT-KEY-IN-OUR-TERMINAL"
+    }
+  }
+}

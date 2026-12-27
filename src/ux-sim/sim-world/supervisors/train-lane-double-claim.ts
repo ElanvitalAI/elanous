@@ -200,7 +200,7 @@ async function runTrainLaneDoubleClaim(ctx: SimWorldScenarioContext): Promise<Si
     refreshes: 1,
     failures: 0,
   };
-  const snapPath = localGitLatestPath(e1State, { slug: null });
+  const snapPath = localGitLatestPath(e1State, { slug: null, cwd: e1Repo });
   mkdirSync(dirname(snapPath), { recursive: true });
   writeFileSync(snapPath, `${JSON.stringify(snapState)}\n`);
 

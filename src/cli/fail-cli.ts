@@ -18,7 +18,7 @@ export function registerFailureCommands(program: Command) {
   });
   fail.command('close <id>').requiredOption('--evidence <receipt>', 'PR merged #number | test green <receipt> | host ready <receipt> | pr-closed #N | superseded-by <row|#PR> | merged-into <row> | subject-gone | test-gone <main commit> | obsolete-backfill')
     .action(async (id, options) => print(await (await kit()).closeFailure(id, options.evidence)));
-  fail.command('close-bulk <ids...>').requiredOption('--evidence <receipt>')
+  fail.command('close-bulk <ids...>').requiredOption('--evidence <receipt>', 'test green <receipt> | pr-closed #N | superseded-by <row|#PR> | merged-into <row> | subject-gone | test-gone <main commit> | obsolete-backfill')
     .option('--dry-run', 'List eligibility without closing (default)')
     .option('--apply', 'Reverify and close each eligible row')
     .action(async (ids, options) => print(await (await kit()).bulkCloseFailures(ids, options.evidence, !options.apply || !!options.dryRun)));

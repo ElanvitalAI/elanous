@@ -339,7 +339,7 @@ test('RLA-ALL-LIVE sim: receipt audit rejects host attribution gaps and residual
       }
       return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok' }), stderr: '' };
     };
-    const pending = await runGraph(graphPath, { runId: 'rla-all-live-pod-retry', input: {
+    const pending = await runGraph(graphPath, { madeByUs: true, runId: 'rla-all-live-pod-retry', input: {
       version: '0.3.7', previousVersion: '0.3.6', gateExecutor: 'host', gatePodPool: 'pool-aws2@aws2:1', gateImagePin: 'cut-commit',
     }, deps: { root, runBash } });
     const state = await approveSignedUpload(pending, graphPath, { root, runBash });

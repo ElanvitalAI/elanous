@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TOPBAR-EMPTY-NOTE-KOREAN": {
+      "expect": "green",
+      "reason": "ELAN-ASK-RUN-47D18494-970B-45D5-9D12-0C2F877891E0-4: TopBar menu/close controls and desktop-modes empty note render Korean in ko-KR and retain English in en-US.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

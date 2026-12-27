@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-LINE-OWN-CLOCK": {
+      "expect": "green",
+      "reason": "Solved clashes are taken and the next ones handed out by a short tick of their own; the land tick keeps out while it is alive and takes over when it stops; a held pull request is solved last, keeps its hold, and is left alone when its reason says so or it was just touched",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

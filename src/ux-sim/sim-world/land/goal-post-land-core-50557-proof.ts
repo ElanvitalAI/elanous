@@ -1,5 +1,5 @@
 // An interrupted first count must leave progress, not a fabricated completed tally.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { triageCountOnce } from '../../../cli/land-graph-cli.js';
 import { livePrTriagePolicy } from '../../../kit/pr-aging/index.js';
@@ -16,16 +16,42 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const pol = livePrTriagePolicy();
     if (!pol) return simWorldFailure('triage policy unreadable');
     const prs: PrInfo[] = [1, 2].map(number => ({ number, head: String(number).repeat(40), base: 'main', draft: false, state: 'OPEN', title: `PR ${number}`, author: 'human', files: [] }));
+    // Interrupt the progress writer itself, outside the per-PR read isolation boundary.
+    // Move the directory aside so the already-written progress survives the interruption.
+    const landDir = join(stateRoot, 'land-graph');
+    const savedDir = join(stateRoot, 'land-graph-saved');
+    let blocked = false;
     try {
       await triageCountOnce({ stateRoot, now: () => new Date('2026-12-22T06:00:00Z'), listPrs: async () => prs }, pol,
-        { seatRoot: join(ctx.universeRoot, 'seat'), cellOf: () => null, reviewMust: p => { if (p.number === 2) throw new Error('interrupted'); return null; } });
+        { seatRoot: join(ctx.universeRoot, 'seat'), cellOf: () => null, reviewMust: p => {
+          if (p.number === 2) {
+            renameSync(landDir, savedDir);
+            writeFileSync(landDir, 'block progress');
+            blocked = true;
+          }
+          return null;
+        } });
       return simWorldFailure('interruption did not propagate');
-    } catch (e) { if (!(e instanceof Error) || e.message !== 'interrupted') throw e; }
+    } catch (e) {
+      if (!blocked || !(e instanceof Error) || !('code' in e) || (e.code !== 'EEXIST' && e.code !== 'ENOTDIR')) throw e;
+    } finally {
+      if (blocked) { unlinkSync(landDir); renameSync(savedDir, landDir); }
+    }
     if (!existsSync(file)) return simWorldFailure('interrupted first count did not persist progress');
     const body = JSON.parse(readFileSync(file, 'utf8')) as { counting?: { seen?: number; total?: number }; kpi?: unknown; inventory?: unknown };
     if (body.counting?.seen !== 1 || body.counting.total !== 2 || body.kpi !== undefined || body.inventory !== undefined)
       return simWorldFailure(`interrupted first count presented an invalid tally: ${JSON.stringify(body)}`);
     ctx.recorder.event('interrupted-first-count', { seen: body.counting.seen, total: body.counting.total });
+
+    // A bad PR read, unlike an interrupted writer, is isolated so later PRs can finish.
+    const isolatedRoot = join(ctx.universeRoot, 'isolated');
+    const isolated = await triageCountOnce({ stateRoot: isolatedRoot, now: () => new Date('2026-12-22T06:00:00Z'), listPrs: async () => prs }, pol,
+      { seatRoot: join(ctx.universeRoot, 'seat'), cellOf: () => null, reviewMust: p => { if (p.number === 1) throw new Error('bad read'); return null; } });
+    const isolatedFile = JSON.parse(readFileSync(join(isolatedRoot, 'land-graph', 'pr-triage.json'), 'utf8')) as { unanswered?: number; counting?: unknown };
+    const log = readFileSync(join(isolatedRoot, 'land-graph', 'pr-triage.jsonl'), 'utf8');
+    if (isolated.kpi.open_prs !== 2 || isolatedFile.unanswered !== 1 || isolatedFile.counting !== undefined || !log.includes('bad read'))
+      return simWorldFailure('failed PR read was not isolated and recorded');
+    ctx.recorder.event('isolated-read', { unanswered: isolatedFile.unanswered });
 
     // Each fresh process starts over budget. A failed review is retried, but must not steal the one allowed ask forever.
     const root = join(ctx.universeRoot, 'budget');

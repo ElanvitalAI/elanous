@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useState, type ChangeEvent, type DragEvent } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { NexusApiError } from '@/nexus/client';
 import {
   computeBucketQuotaStatus,
   formatBucketBytes,
@@ -28,13 +29,16 @@ interface BucketPutResponse {
   readonly usedFiles: number;
 }
 
+/** The server keeps the company file space closed for now: not a broken connection. */
+const isPausedFeature = (err: unknown): boolean => err instanceof NexusApiError && (err.body as { error?: unknown } | null)?.error === 'company-feature-paused';
+
 export interface EnterpriseBucketViewProps {
   readonly orgId?: string;
 }
 
 export function EnterpriseBucketView({ orgId = 'org-default' }: EnterpriseBucketViewProps) {
   const { client } = useDaemon();
-  const [state, setState] = useState<'loading' | 'ready' | 'offline'>('loading');
+  const [state, setState] = useState<'loading' | 'ready' | 'offline' | 'paused'>('loading');
   const [files, setFiles] = useState<BucketFileRow[]>([]);
   const [usedBytes, setUsedBytes] = useState(0);
   const [usedFiles, setUsedFiles] = useState(0);
@@ -53,9 +57,9 @@ export function EnterpriseBucketView({ orgId = 'org-default' }: EnterpriseBucket
       setUsedFiles(res.usedFiles);
       setQuota(res.quota);
       setState('ready');
-    } catch {
+    } catch (err) {
       setFiles([]);
-      setState('offline');
+      setState(isPausedFeature(err) ? 'paused' : 'offline');
     }
   }, [client, orgId]);
 
@@ -134,6 +138,8 @@ export function EnterpriseBucketView({ orgId = 'org-default' }: EnterpriseBucket
       </header>
 
       {state === 'loading' && <p role="status" className="text-sm text-muted-foreground">버킷 정보를 불러오는 중…</p>}
+
+      {state === 'paused' && <p role="status" className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">지금은 준비 중이에요.</p>}
 
       {state === 'offline' && (
         <section role="status" className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">

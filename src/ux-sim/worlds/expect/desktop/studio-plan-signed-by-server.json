@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-PLAN-SIGNED-BY-SERVER": {
+      "expect": "green",
+      "reason": "STUDIO-PLAN-SIGNED-BY-SERVER: server-signed entitlement verification, local tamper rejection, replay/forged refusal, and declared offline-validity expiry.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

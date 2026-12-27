@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-E07882074DB9-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The existing casing proof checks the shipped module, imports and pack, and runs the real scene."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-JUDGE-LANDED-HEAD-REVIEW-CARRY": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FU-EDGE-JUDGE-LANDED-HEAD-REVIEW-CARRY",
+      "reason": "The shared review carry door fetches the second PR head and carries its same-change review when only that PR's objects are missing."
+    }
+  }
+}

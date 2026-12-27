@@ -231,6 +231,10 @@ export interface PrTriagePolicy {
   readonly harvest?: DraftHarvestPolicy;
   /** FLEET-ELANOUS-KEEP-LABEL: the fleet's own draft mark (`elanous:fleet`). Not a keep label — triage counts, pregates and readies it. */
   readonly fleetLabels: readonly string[];
+  readonly checkCeiling: number;
+  readonly roomMaxAgeMin: number;
+  readonly roomLastMaxAgeMin: number;
+  readonly unmeasuredCeilingShare: number;
 }
 
 /** PR-TRIAGE-DRAFT-HARVEST (12-19 15:2x KST): 499 open drafts · the fleet used to open every draft with `--label elanous:keep`
@@ -286,6 +290,14 @@ export function parsePrTriagePolicy(text: string): PrTriagePolicy {
     readyHold: { bodyChars: num(rh, 'triage.ready_hold.', 'body_chars', 1), markers },
     ...(t?.harvest === undefined ? {} : { harvest: parseHarvest(sec('harvest'), num, names) }),
     fleetLabels: names(s, 'triage.', 'fleet_labels'),
+    checkCeiling: num(s, 'triage.', 'check_ceiling'),
+    roomMaxAgeMin: num(s, 'triage.', 'room_max_age_min', 1),
+    roomLastMaxAgeMin: num(s, 'triage.', 'room_last_max_age_min', 1),
+    unmeasuredCeilingShare: (() => {
+      const share = num(s, 'triage.', 'unmeasured_ceiling_share');
+      if (share <= 0 || share > 1) throw new Error('pr-triage policy: invalid triage.unmeasured_ceiling_share');
+      return share;
+    })(),
   };
 }
 
@@ -372,7 +384,7 @@ export interface TriagePr {
 /** The case ledger domain of triage incidents (kit/incident · the same ladder and clock as land-refusal, its own cases). */
 export const TRIAGE_DOMAIN = 'pr-triage';
 
-export type TriageClass = 'keep' | 'close' | 'dup-candidate' | 'land' | 'incident' | 'ready' | 'pregate' | 'candidate' | 'wait';
+export type TriageClass = 'keep' | 'close' | 'dup-candidate' | 'land' | 'incident' | 'ready' | 'pregate' | 'candidate' | 'wait' | 'already-done' | 'work-left' | 'record-only';
 export interface TriageRow {
   readonly pr: number; readonly head: string; readonly cls: TriageClass; readonly why: string;
   /** Duplicate candidate or superseded close: the newer open PR providing the evidence. */
@@ -445,6 +457,9 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
     // A fleet label does not override any separate keep label.
     const harvest = pol.harvest && !keepTitle && !p.held && !fleet && agentKept(p, pol) ? pol.harvest : null;
     if (harvest) { harvestRow(p, pol, harvest, age, green, supersededBy.get(p.pr)?.by, row); continue; }
+    // HELD-PR-IS-CHECKED-TOO (12-26: 46 of 48 held PRs that waited to be read had never been checked). A hold stops the landing, not the measuring: whoever
+    // reads the PR needs its result. Only the first check of a head, however old it is; it stays held and is never readied, closed or landed here.
+    if (p.held && !keepLabel && !keepTitle && p.green === null && !p.redSteps.length) { row('pregate', 'land hold · this head was never checked'); continue; }
     if (keepLabel || keepTitle || p.held) { row('keep', keepLabel ? `label ${keepLabel}` : keepTitle ? `title ${keepTitle}` : 'land hold'); continue; }
     const dup = supersededBy.get(p.pr);
     if (dup) {
@@ -457,7 +472,8 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
       const days = Math.floor(age / 24);
       if (p.cell === undefined) { row('keep', `head ${days}d unchanged · board unreadable — cell status unknown, not closed`); continue; }
       if (p.cell && !pol.closeCellStatuses.includes(p.cell.status)) { row('keep', `head ${days}d unchanged · cell ${p.cell.id} ${p.cell.status} (in progress) — not closed`); continue; }
-      row('close', `head ${days}d unchanged ≥ ${pol.inactiveDays}d · ${p.cell ? `cell ${p.cell.id} ${p.cell.status}` : 'no cell'} · no same-head GREEN`);
+      if (p.cell) { row('keep', `head ${days}d unchanged · cell ${p.cell.id} ${p.cell.status} — completion alone does not prove this PR is done`); continue; }
+      row('close', `head ${days}d unchanged ≥ ${pol.inactiveDays}d · no cell · no same-head GREEN`);
       continue;
     }
     if (!snapshot && !p.draft) { row('land', 'not draft — the land graph decides it'); continue; }
@@ -560,6 +576,7 @@ export interface TriageDeletionLinesResult {
 export interface TriageEffects {
   expired?(): boolean;
   ready(pr: number): { ok: boolean; why?: string };
+  currentHead?(pr: number): string | null;
   close(pr: number, comment: string): { ok: boolean; why?: string };
   /** TRIAGE-DUP-EVIDENCE: one PR comment (dup-candidate «possible duplicate of #N — keep or close?») · absent = not posted */
   comment?(pr: number, body: string): { ok: boolean; why?: string };
@@ -648,6 +665,10 @@ export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx:
     }
     if (r.cls === 'ready' || r.cls === 'close') {
       if (done[r.cls] >= pol.perRun[r.cls]) { act('deferred', `${r.why} · per-run cap ${pol.perRun[r.cls]}`); continue; }
+      if (r.cls === 'ready' && fx.currentHead) {
+        const cur = fx.currentHead(r.pr);
+        if (cur !== null && cur !== r.head) { act('deferred', `${r.why} · head moved to ${cur.slice(0, 12)}`); continue; }
+      }
       const res = r.cls === 'ready' ? tryFx(() => fx.ready(r.pr)) : tryFx(() => closeTriagePr(r, fx, book, now));
       if (!res.ok) { act('failed', `${r.why} · ${res.why ?? 'gh failed'}`); continue; }
       done[r.cls] += 1;
@@ -664,7 +685,7 @@ export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx:
       const l = res as { pid?: number; log?: string };
       book[key(r.pr, r.head)] = { pr: r.pr, head: r.head, at: now.toISOString(), ...(l.pid !== undefined ? { pid: l.pid } : {}), ...(l.log ? { log: l.log } : {}) };
       done.pregate += 1;
-      act('launched', roomWhy?.includes('room not measured') ? `${r.why} · ${roomWhy}` : r.why);
+      act('launched', roomWhy && (roomWhy.includes('room not measured') || roomWhy.includes('last measured')) ? `${r.why} · ${roomWhy}` : r.why);
     }
   }
   const inc = rows.filter(r => r.cls === 'incident');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-QUESTION-SURVIVES-RECONNECT": {
+      "expect": "green",
+      "greenSince": "CHAT-QUESTION-SURVIVES-RECONNECT",
+      "reason": "A real chat approval card returns with its remaining deadline after a socket cut; one approval dispatches the tool once."
+    }
+  }
+}

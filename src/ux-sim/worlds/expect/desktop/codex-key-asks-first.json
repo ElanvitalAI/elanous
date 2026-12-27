@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CODEX-KEY-ASKS-FIRST": {
+      "expect": "green",
+      "reason": "Codex sign-in requires consent; decline is remembered and undo checks authentication ownership.",
+      "greenSince": "2026-12-26 CODEX-KEY-ASKS-FIRST"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-TURN-BOUNDARY-RESTART-STALL-REPAIR": {
+      "expect": "green",
+      "greenSince": "HAND-TURN-BOUNDARY-RESTART-STALL",
+      "reason": "The shipped run-doctor consumes recorded relaunch and held-turn evidence."
+    }
+  }
+}

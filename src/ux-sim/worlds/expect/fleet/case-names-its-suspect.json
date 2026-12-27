@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CASE-NAMES-ITS-SUSPECT": {
+      "expect": "green",
+      "greenSince": "CASE-NAMES-ITS-SUSPECT",
+      "reason": "Mass failure cases name a landing PR added 2h before first failure, a newer build when seen only on servers with that build, or «no suspect» without delaying the case; timed-out searches leave the case open and whole."
+    }
+  }
+}

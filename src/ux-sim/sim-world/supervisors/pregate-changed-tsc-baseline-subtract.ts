@@ -42,7 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         runTscCmd: compile,
         readBaselineDiagnostics: (ref, command) => { baselineCommands.push(command); return unavailable
           ? { unavailable: 'simulated baseline read failure' }
-          : readMergeBaseDiagnostics(ref, command, repo, (cmd, exec) => {
+          : readMergeBaseDiagnostics(ref, command, repo, (cmd, exec = execSync) => {
             try {
               const paths = String(exec(`node -p 'JSON.stringify(["node_modules", "apps/pwa/node_modules"].map(p => { try { return require("fs").realpathSync(p) } catch { return null } }))'`, { encoding: 'utf8' })).trim();
               baselineDependencies.push(JSON.parse(paths));

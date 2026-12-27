@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: QUALITY-GO-ON-FROM-STEP
+    module: src/ux-sim/sim-world/fleet/quality-go-on-from-step.ts
+  - id: QUALITY-GO-ON-AFTER-SLOT-REFUSAL
+    module: src/ux-sim/sim-world/fleet/quality-go-on-from-step.ts

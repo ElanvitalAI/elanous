@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FU-PICKED-DRAFT-GEMINI": {
+      "expect": "green",
+      "greenSince": "FU-PICKED-DRAFT-GEMINI",
+      "reason": "The Gemini provider omits empty tools, returns the scripted response, and retains only PagePart for bookings."
+    }
+  }
+}

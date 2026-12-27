@@ -118,8 +118,9 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
     return { status: 'deferred', line: r.line };
   }
   ctx.state.acted[key] = at;
-  if (r.ok) delete streaks[key];
-  else {
+  const awaitingVerify = r.ok && Boolean(ports.incidents && (r.readback || hasContract(pa.action)));
+  if (r.ok && !awaitingVerify) delete streaks[key];
+  else if (!r.ok) {
     const cur = streaks[key]; const n = (cur?.n ?? 0) + 1; const since = cur?.since ?? at;
     streaks[key] = { n, since, last: r.line.slice(0, 200), ...(n >= PARK_AFTER_FAILS ? { parkedAt: at } : {}) };
     if (n >= PARK_AFTER_FAILS && !cur?.parkedAt) {
@@ -141,8 +142,10 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
 /** SUPERVISOR-CORRECTION-JOURNAL: one journal row for one decided correction (before = what the body saw of the target). */
 function journalRow(card: AgentCard, at: string, status: JournalRow['status'], pa: PlannedAction, line: string, by: string, obs: Observation, r: ActionResult | null): JournalRow {
   const seen = obs.subjects.find(s => s.id === pa.target || s.id.endsWith(`:${pa.target}`) || pa.target.endsWith(`:${s.id}`));
+  const expected = (r?.expectedImprovement ?? (r?.readback ? `${r.readback.action}:${r.readback.target ?? pa.target}` : pa.why)).trim();
   return { v: 1, at, agent: card.id, status, action: pa.action, target: pa.target, what: line.slice(0, 300), why: pa.why.slice(0, 300),
     before: r?.before ?? (seen ? `${seen.kind} · ${seen.summary}`.slice(0, 200) : null), after: status === 'acted' ? (r?.after ?? line).slice(0, 200) : null,
+    ...(expected ? { expectedImprovement: expected.slice(0, 300) } : {}),
     evidence: [`case:${card.id}@${at}`, ...(r?.ref ? [r.ref] : [])], undo: r?.undo ?? null, source: by === card.address ? 'tick' : 'voice', by,
     ...(status === 'acted' ? {} : { reason: line.slice(0, 300) }) };
 }
@@ -550,7 +553,40 @@ async function closedLoop(r: TickRun, obs: Observation, ctx: BodyCtx): Promise<v
     }
     const climbed = incidentTick(io, now, { only: i => i.meta.detectors.includes(card.address) });
     r.readback = { met: chk.met.length, retried, failed: chk.failed.map(f => f.id), waiting: chk.waiting, climbed: [...climbed.climbed, ...climbed.carded] };
-    for (const f of chk.failed) ports.memory.appendCase({ at: r.at, kind: 'readback-failed', subject: `${f.action}:${f.target}`, why: f.why ?? 'no readback', refs: [`incident:${f.unmeasured ? 'unmeasured' : 'readback'}:${f.id}`], decidedBy: card.address, supervisedBy: card.supervisor });
+    for (const m of chk.met) {
+      const key = `${m.act ?? m.action}:${m.actTarget ?? m.target}`;
+      if (ctx.state.failStreak?.[key]) delete ctx.state.failStreak[key];
+      r.journal.push({
+        v: 1, at: r.at, agent: card.id, status: 'acted', action: m.act ?? m.action, target: m.actTarget ?? m.target,
+        what: `verified met: ${m.action}:${m.target}`, why: m.why ?? `readback ${m.id} verified`,
+        before: null, after: 'met', expectedImprovement: `${m.action}:${m.target}`, verification: 'met',
+        evidence: [`readback:${m.id}`, ...(m.ref ? [m.ref] : [])], undo: null, source: 'tick', by: card.address,
+      });
+    }
+    for (const f of chk.failed) {
+      const vStatus = f.unmeasured ? 'unmeasured' : 'no-effect';
+      r.journal.push({
+        v: 1, at: r.at, agent: card.id, status: 'failed', action: f.act ?? f.action, target: f.actTarget ?? f.target,
+        what: `verified ${vStatus}: ${f.action}:${f.target}`, why: f.why ?? `readback ${f.id} ${vStatus}`,
+        before: null, after: vStatus, expectedImprovement: `${f.action}:${f.target}`, verification: vStatus,
+        evidence: [`readback:${f.id}`, ...(f.ref ? [f.ref] : [])], undo: null, source: 'tick', by: card.address,
+        reason: `${vStatus}: ${f.why ?? f.action}`,
+      });
+      if (!f.unmeasured) {
+        const key = `${f.act ?? f.action}:${f.actTarget ?? f.target}`;
+        const streaks = (ctx.state.failStreak ??= {});
+        const cur = streaks[key]; const n = (cur?.n ?? 0) + 1; const since = cur?.since ?? r.at;
+        const lastLine = `verified no-effect: ${f.action}:${f.target}${f.why ? ` (${f.why})` : ''}`.slice(0, 200);
+        streaks[key] = { n, since, last: lastLine, ...(n >= PARK_AFTER_FAILS ? { parkedAt: r.at } : {}) };
+        if (n >= PARK_AFTER_FAILS && !cur?.parkedAt) {
+          const parkTo = routeDecisionLive({ kind: 'act-parked', from: card.address, fallback: card.supervisor }).to;
+          const id = ports.post(`act-parked:${card.id}:${key}:${since}`, parkTo,
+            `[${card.name} → ${parkTo === card.supervisor ? `L0 ${parkTo}` : parkTo}] ${key} 가 ${n}번 연속 효과 없음 — 같은 대상 재시도를 멈춘다(${PARK_RETRY_H}h 뒤 한 번 다시) · 마지막: ${lastLine} · 판단: @loop:${card.id} 또는 eln loop agent ${card.id} status`, 'request');
+          ports.memory.appendCase({ at: r.at, kind: 'act-parked', subject: key, why: `${n}번 연속 효과 없음 — ${lastLine.slice(0, 160)}`, ...(id !== null ? { refs: [postedMsgRef(id)] } : {}), decidedBy: card.address, supervisedBy: card.supervisor });
+        }
+      }
+      ports.memory.appendCase({ at: r.at, kind: 'readback-failed', subject: `${f.action}:${f.target}`, why: f.why ?? 'no readback', refs: [`incident:${f.unmeasured ? 'unmeasured' : 'readback'}:${f.id}`], decidedBy: card.address, supervisedBy: card.supervisor });
+    }
   } catch { /* fail-open: a broken ledger never stops the tick */ }
 }
 
@@ -693,7 +729,7 @@ export interface VoiceMessage { readonly id: number | string; readonly from: str
   readonly kind?: string | null; readonly priority?: number | null; readonly refs?: readonly string[]; readonly rawBody?: string }
 /** `withheld` (DSP-VOICE-REFUSAL-LOOP): the voice refused its own role on every model asked — the reply is NOT mailed (the own-inbox
  *  door acks the mail instead) and incident `voice-refused:<agent>` (owner TC) carries it. */
-export interface VoiceResult { readonly msg: VoiceMessage; readonly folded: boolean; readonly reply: string; readonly refs: string[]; readonly actions: string[]; readonly model: string | null; readonly escalated: boolean; readonly withheld?: boolean }
+export interface VoiceResult { readonly msg: VoiceMessage; readonly folded: boolean; readonly reply: string; readonly refs: string[]; readonly actions: string[]; readonly model: string | null; readonly escalated: boolean; readonly withheld?: boolean; readonly retryable?: boolean }
 
 export type VoiceCmd =
   | { cmd: 'write'; path: string; content: string; why?: string }
@@ -955,7 +991,7 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
   if (why) {
     mem.writeState(state);
     if (answer) foldedActionIncident(deps, msg, why, now);
-    return finish({ folded: true, reply: foldedReply(card, obs, state, why, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false });
+    return finish({ folded: true, ...(answer && msg.channel === 'mail' ? { retryable: true } : {}), reply: foldedReply(card, obs, state, why, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false });
   }
   // the batched info bodies (durable overflow ledger + inline state.json, in arrival order) ride this immediate turn — cleared only after the LLM answered
   const digest = readPendingVoiceDigest(mem, state);
@@ -965,6 +1001,7 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
   try {
     try { out = await llm!.complete(prompt.system, prompt.user); if (!out.text.trim()) throw new Error('empty answer'); }
     catch (e) {
+      // Action replies must not be lost to a transient brain failure. Retry only before any actions execute.
       // Action answers cannot be lost to one transient brain failure. Retry the same turn once;
       // the brain's own routing/cooldown selects an available provider.
       if (!answer) throw e;
@@ -976,7 +1013,7 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
     mem.writeState(state);
     const why2 = `LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`;
     if (answer) foldedActionIncident(deps, msg, why2, now);
-    return finish({ folded: true, reply: foldedReply(card, obs, state, why2, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false });
+    return finish({ folded: true, ...(answer && msg.channel === 'mail' ? { retryable: true } : {}), reply: foldedReply(card, obs, state, why2, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false });
   }
   // DSP-VOICE-REFUSAL-LOOP (0.4.5 P0): a reply that refuses the agent's own role is not an answer — never mailed. One retry on the
   // next model of the chain (the refusing model excluded) · refused again (or no other model) → incident voice-refused:<agent>

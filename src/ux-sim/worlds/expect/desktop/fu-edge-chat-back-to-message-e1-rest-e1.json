@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FU-EDGE-CHAT-BACK-TO-MESSAGE-E1-REST-E1": {
+      "expect": "green",
+      "reason": "Preserves all desktop/CHAT-BACK-TO-MESSAGE checks (fork draft, ChatLayout/ChatHistory UI entry, transcript preservation) for E1.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

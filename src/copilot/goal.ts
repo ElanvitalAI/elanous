@@ -24,12 +24,12 @@ export interface CopilotPolicy {
     readonly openEndings?: readonly string[]; readonly openStarts?: readonly string[];
     readonly webWords?: readonly string[]; readonly webWorkWords?: readonly string[]; readonly webMadeNouns?: readonly string[];
     readonly boothWords?: readonly string[]; readonly boothWorkWords?: readonly string[];
-    readonly oneReply?: OneReplyWords };
+    readonly oneReply?: OneReplyWords; readonly oneThing?: OneThingWords };
   readonly plan: { readonly maxParts: number; readonly maxReplans: number; readonly kinds: readonly string[] };
   readonly bodies: Readonly<Record<CopilotBodyId, CopilotBodyPolicy>>;
   readonly modes: Readonly<Record<string, readonly CopilotBodyId[]>>;
   readonly assign: { readonly supplyFloorPct: number; readonly unknownSupplyFactor: number; readonly loadPenalty: number; readonly outcomesLedger: string; readonly minSamples: number; readonly measuredWeight: number };
-  readonly drive: { readonly partTimeoutMs: number; readonly maxMessagesPerPart: number; readonly messageMaxChars: number; readonly triesPerBody: number; readonly previewMaxBytes: number; readonly snapshotMaxFiles: number; readonly ignore: readonly string[] };
+  readonly drive: { readonly partTimeoutMs: number; readonly maxMessagesPerPart: number; readonly messageMaxChars: number; readonly triesPerBody: number; readonly previewMaxBytes: number; readonly pictureMaxBytes: number; readonly snapshotMaxFiles: number; readonly ignore: readonly string[] };
   readonly verify: { readonly commandTimeoutMs: number; readonly judgeMaxBytes: number };
   readonly loop: { readonly maxRounds: number };
   readonly human: { readonly waitMs: number; readonly answerMaxChars: number; readonly category: string };
@@ -63,6 +63,8 @@ export const DEFAULT_LOOKUP_WORK_VERBS: readonly string[] = ['만들', '만든',
 export const DEFAULT_LOOKUP_TIME_NOUNS: readonly string[] = ['후', '후에', '뒤', '뒤에', '다음', '다음에', '이후', '이후에', '직후', '뒤로'];
 
 /** FIRST-LINE-ONE-REPLY-NO-CARD — the words by which a line shows that one chat answer is all it asks for (entry-draft.ts isOneReplyLine). */
+export interface OneThingWords { readonly nouns: readonly string[]; readonly verbs: readonly string[]; readonly blockers: readonly string[]; readonly quantities: readonly string[] }
+
 export interface OneReplyWords { readonly greetings: readonly string[]; readonly lengths: readonly string[]; readonly say: readonly string[]; readonly translate: readonly string[]; readonly work: readonly string[]; readonly maxChars: number }
 
 export function parseCopilotPolicy(text: string): CopilotPolicy {
@@ -104,6 +106,7 @@ export function parseCopilotPolicy(text: string): CopilotPolicy {
       boothWorkWords: c.booth_work_words === undefined ? [] : strs(c.booth_work_words, 'clarify.booth_work_words').filter(Boolean),
       webWorkWords: c.web_work_words === undefined ? [] : strs(c.web_work_words, 'clarify.web_work_words').filter(Boolean),
       webMadeNouns: c.web_made_nouns === undefined ? [] : strs(c.web_made_nouns, 'clarify.web_made_nouns').filter(Boolean),
+      ...(isObj(c.one_thing) ? { oneThing: { nouns: strs(c.one_thing.nouns, 'clarify.one_thing.nouns'), verbs: strs(c.one_thing.verbs, 'clarify.one_thing.verbs'), blockers: strs(c.one_thing.blockers, 'clarify.one_thing.blockers'), quantities: strs(c.one_thing.quantities, 'clarify.one_thing.quantities') } } : {}),
       ...(isObj(c.one_reply) ? { oneReply: { greetings: strs(c.one_reply.greetings, 'clarify.one_reply.greetings'), lengths: strs(c.one_reply.lengths, 'clarify.one_reply.lengths'), say: strs(c.one_reply.say, 'clarify.one_reply.say'),
         translate: strs(c.one_reply.translate, 'clarify.one_reply.translate'), work: strs(c.one_reply.work, 'clarify.one_reply.work'), maxChars: num(c.one_reply, 'max_chars', 'clarify.one_reply') } } : {}) },
     plan: { maxParts: num(p, 'max_parts', 'plan'), maxReplans: num(p, 'max_replans', 'plan'), kinds: strs(p.kinds, 'plan.kinds') },
@@ -112,7 +115,7 @@ export function parseCopilotPolicy(text: string): CopilotPolicy {
     assign: { supplyFloorPct: num(a, 'supply_floor_pct', 'assign'), unknownSupplyFactor: num(a, 'unknown_supply_factor', 'assign'), loadPenalty: num(a, 'load_penalty', 'assign'),
       outcomesLedger: str(a, 'outcomes_ledger', 'assign'), minSamples: num(a, 'min_samples', 'assign'), measuredWeight: num(a, 'measured_weight', 'assign') },
     drive: { partTimeoutMs: num(d, 'part_timeout_ms', 'drive'), maxMessagesPerPart: num(d, 'max_messages_per_part', 'drive'), messageMaxChars: num(d, 'message_max_chars', 'drive'), triesPerBody: num(d, 'tries_per_body', 'drive'),
-      previewMaxBytes: num(d, 'preview_max_bytes', 'drive'), snapshotMaxFiles: num(d, 'snapshot_max_files', 'drive'), ignore: strs(d.ignore, 'drive.ignore') },
+      previewMaxBytes: num(d, 'preview_max_bytes', 'drive'), pictureMaxBytes: num(d, 'picture_max_bytes', 'drive'), snapshotMaxFiles: num(d, 'snapshot_max_files', 'drive'), ignore: strs(d.ignore, 'drive.ignore') },
     verify: { commandTimeoutMs: num(v, 'command_timeout_ms', 'verify'), judgeMaxBytes: num(v, 'judge_max_bytes', 'verify') },
     loop: { maxRounds: num(l, 'max_rounds', 'loop') },
     human: { waitMs: num(h, 'wait_ms', 'human'), answerMaxChars: num(h, 'answer_max_chars', 'human'), category: str(h, 'category', 'human') },

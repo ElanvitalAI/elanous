@@ -9,9 +9,11 @@ import {
   readMemory,
   readQueueTreatmentEvents,
   recordMemory,
+  reinforce,
   rememberTreatment,
 } from '../../../kit/immune/memory-ledger.js';
 import { runQueueImmunePatrol } from '../../../kit/immune/queue-patrol.js';
+import { signatureKey } from '../../../kit/immune/types.js';
 import { readVaccineEvents, replayVerifier } from '../../../kit/immune/vaccine.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -124,6 +126,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (secondReceipt?.meta.memory !== 'hit') return simWorldFailure('reinjection must record memory=hit');
       if (!readFileSync(queueFile, 'utf8').includes(`${secondPr}|immune requeue:`)) {
         return simWorldFailure('queue file missing reinjected car');
+      }
+
+      const otherSignature = { ...signature, antigen: `${signature.antigen}-other` };
+      for (let i = 1; i <= 2; i++) {
+        recordMemory(rememberTreatment({ signature: otherSignature, treatment, reason: 'other memory', simReplaySha: sha },
+          { at: new Date(start + 110 + i).toISOString(), eventId: `other-success-${i}`, result: 'success' }), stateRoot);
+        recordMemory(reinforce(signatureKey(otherSignature), { at: new Date(start + 120 + i).toISOString(),
+          eventId: `other-false-${i}`, result: 'false-positive' }, treatment), stateRoot);
+      }
+      const checkRecovery = (label: string, target: number, at: number) => {
+        inject(target, at);
+        const result = patrol(at + 2);
+        return result.recovered.includes(target) && readFileSync(queueFile, 'utf8').includes(`${target}|immune requeue:`)
+          ? undefined : simWorldFailure(`${label}: expected treatment for ${target}; observed ${JSON.stringify(result)} queue=${JSON.stringify(readFileSync(queueFile, 'utf8'))}`);
+      };
+      const otherResult = checkRecovery('two false alarms on another memory', pr + 200, start + 130);
+      if (otherResult) return otherResult;
+      recordMemory(reinforce(signatureKey(signature), { at: new Date(start + 140).toISOString(),
+        eventId: 'false-1', result: 'false-positive' }, treatment), stateRoot);
+      const oneResult = checkRecovery('one false alarm', pr + 300, start + 150);
+      if (oneResult) return oneResult;
+      recordMemory(reinforce(signatureKey(signature), { at: new Date(start + 160).toISOString(),
+        eventId: 'false-2', result: 'false-positive' }, treatment), stateRoot);
+      const target = pr + 400;
+      inject(target, start + 170);
+      const beforeAlerts = alerts.length;
+      const stopped = patrol(start + 172);
+      const queue = readFileSync(queueFile, 'utf8');
+      if (stopped.recovered.length || queue !== '' || alerts.length !== beforeAlerts + 1) {
+        return simWorldFailure(`two false alarms: expected no treatment and one signal; observed ${JSON.stringify(stopped)} queue=${JSON.stringify(queue)} signals=${alerts.length - beforeAlerts}`);
       }
 
       recorder.event('immune.reinjection', {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/UNCHANGED-CAPSULE-COPY-GOES": {
+      "expect": "green",
+      "greenSince": "UNCHANGED-CAPSULE-COPY-GOES",
+      "reason": "The real cleanup removes and reports an unchanged ended capsule while preserving changed and ignored work and retaining live or mounted copies."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-AWS-12260459-3889FA38-2612262257-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-27 synchronous host-check isolation, blocking and killed holder recovery",
+      "reason": "Both the synchronous fleet-read isolation and synchronous retirement replays preserve subsequent work; killed-holder recovery is exercised. Recovery of an external actuator surviving a killed worker remains unmeasured."
+    }
+  }
+}

@@ -108,7 +108,7 @@ export function graphWebhookEntries(document: unknown): WebhookEntry[] {
     if (typeof value.path !== 'string' || !value.path.startsWith('/')) throw new Error(`${label}.path is required and must start with '/'`);
     const auth = parseGraphWebhookAuth(value.auth, label);
     return {
-      workflowName: `graph:${graph.graph_id}`,
+      workflowName: `graph:${graphId}`,
       nodeId: `webhook:${index}`,
       trigger: { method: method as WebhookEntry['trigger']['method'], path: value.path, ...(auth ? { auth } : {}) },
     };

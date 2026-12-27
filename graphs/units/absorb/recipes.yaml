@@ -1,0 +1,10 @@
+make:
+  prompt: |
+    Use the requested skill and the provided ask, context, and prior data to make the requested result.
+    Return only one JSON object with outcome set to done, rework, needs-human, or failed, plus result and evidence fields.
+    Input: $ARGUMENTS
+decide:
+  prompt: |
+    Use the requested skill and the provided ask, context, and prior data to make the requested decision or summary.
+    Return only one JSON object with outcome set to done, rework, needs-human, or failed, plus result and evidence fields.
+    Input: $ARGUMENTS

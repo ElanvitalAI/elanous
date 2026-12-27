@@ -152,10 +152,15 @@ export function registerPolicyCommands(program: Command): void {
     .requiredOption('--action <action>', 'demote|skip|tier_down|credits_deny|credits_allow|fallback:<n>|mode:<phase>|land-budget:<seconds>|land-mode:inline|land-mode:fanout (landing scope: land-decide)')
     .requiredOption('--why <text>').option('--until <time>', 'ISO time or <n>m|h|d').option('--until-event <event>', 'reset:<provider>:<account>[,…]')
     .option('--crown <decision-id>', 'carry out a CEO decision (decisions ledger id) answered with the option naming «<action> <scope>» (mode:/fallback: alone) — ranks CEO').option('--json')
-    .action(async (o: { scope: string; action: string; why: string; until?: string; untilEvent?: string; crown?: string; json?: boolean }) => {
+    .option('--exception-use <use>', 'a Claude login ban only: the one use that may still go through (relay)')
+    .option('--exception-model <id>', 'the model that use may run').option('--exception-until <time>', 'ISO time or <n>m|h|d, at most 7d ahead')
+    .option('--exception-weekly <percent>', 'the exception ends at this share of the weekly window')
+    .action(async (o: { scope: string; action: string; why: string; until?: string; untilEvent?: string; crown?: string; json?: boolean; exceptionUse?: string; exceptionModel?: string; exceptionUntil?: string; exceptionWeekly?: string }) => {
       const m = await import('./llm-override.js');
       const r = m.setOverride({ by: actorOf(o.crown), scope: o.scope, action: o.action, why: o.why,
-        ...(o.until ? { until: o.until } : {}), ...(o.untilEvent ? { untilEvent: o.untilEvent } : {}), ...(o.crown ? { ref: o.crown } : {}) });
+        ...(o.until ? { until: o.until } : {}), ...(o.untilEvent ? { untilEvent: o.untilEvent } : {}), ...(o.crown ? { ref: o.crown } : {}),
+        ...([o.exceptionUse, o.exceptionModel, o.exceptionUntil, o.exceptionWeekly].some(v => v !== undefined)
+          ? { exception: { use: o.exceptionUse, model: o.exceptionModel, until: o.exceptionUntil, weeklyPercent: Number(o.exceptionWeekly) } } : {}) });
       if ('error' in r) { console.error(`policy override set: ${r.error}`); process.exitCode = 1; return; }
       console.log(o.json ? JSON.stringify(r.event) : `${r.event.id} · ${r.event.by} ${r.event.scope} ${r.event.action} until ${r.event.until}${r.event.untilEvent ? ` | ${r.event.untilEvent}` : ''}`);
       const reach = await import('./policy-reach.js');
@@ -169,7 +174,7 @@ export function registerPolicyCommands(program: Command): void {
       const dec = d.llmAccountDecision();
       if (o.json) { console.log(JSON.stringify(o.all ? dec.overrides : { active: dec.overrides.active })); return; }
       if (!dec.overrides.active.length) console.log('(no active override)');
-      for (const x of dec.overrides.active) console.log(`${x.id} ${x.by.padEnd(8)} ${x.scope} ${x.action} until ${x.until}${x.untilEvent ? ` | ${x.untilEvent}` : ''} — ${x.why}`);
+      for (const x of dec.overrides.active) console.log(`${x.id} ${x.by.padEnd(8)} ${x.scope} ${x.action} until ${x.until}${x.untilEvent ? ` | ${x.untilEvent}` : ''}${x.exception ? ` | exception ${x.exception.use} ${x.exception.model} until ${x.exception.until} below ${x.exception.weeklyPercent}%` : ''} — ${x.why}`);
       if (o.all) for (const x of dec.overrides.expired) console.log(`✗ ${x.o.id} ${x.o.by.padEnd(8)} ${x.o.scope} ${x.o.action} — ${x.why}`);
     });
   ov.command('clear <id>').description('Clear an override (at or below your rank)').requiredOption('--why <text>').option('--crown <decision-id>', 'clear as the CEO (a decision answered with the option naming clear:<id>)')

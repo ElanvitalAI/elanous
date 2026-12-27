@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RESOURCE-LEDGER-READ-ONCE": {
+      "expect": "red",
+      "reason": "main breaks C1/U1 (no cross-process snapshot for plain/shared/kinds) and E2 (plain reader throws on half-written line at resource-ledger.ts:417)",
+      "redReason": "E2(plain) resource-ledger.ts:417 threw on half-written line: resource ledger malformed at line 2 | C1(shared) resource-ledger.ts:267 read 8030/7518 bytes (expected <= 1382) | C1(kinds) kind-reader.ts:20 read 15036/7518 bytes (expected <= 1382) | C1(plain) resource-ledger.ts:278-281 read 7518/7518 bytes (expected <= 1382)"
+    }
+  }
+}

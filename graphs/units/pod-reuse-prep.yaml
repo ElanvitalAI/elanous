@@ -1,17 +1,22 @@
-graph_id: pod-reuse-prep
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: pod-reuse-prep
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [cutSha, candidatePath]
-  outputs: [verdict, reason, receiptPath]
-  exits: [reuse, legacy, skip, failed, error]
-entry_node: pending
-terminal_nodes: [legacy, reuse, skip, failed, error]
+  inputs: [ cutSha, candidatePath ]
+  outputs: [ verdict, reason, receiptPath ]
+  exits: [ reuse, legacy, skip, failed, error ]
+entry: pending
+terminal: [ legacy, reuse, skip, failed, error ]
 nodes:
-  - { node_id: pending, kind: agent, recipe: 'cmd:pod-reuse-prep-pending', max_visits: 1 }
-  - { node_id: legacy, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: reuse, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: skip, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: error, kind: gate, recipe: none, max_visits: 1 }
+  - { id: pending, type: agent, recipe: 'cmd:pod-reuse-prep-pending', max_visits: 1 }
+  - { id: legacy, type: gate, max_visits: 1 }
+  - { id: reuse, type: gate, max_visits: 1 }
+  - { id: skip, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+  - { id: error, type: gate, max_visits: 1 }
 edges:
   - { from: pending, on: outcome, map: { legacy: legacy } }

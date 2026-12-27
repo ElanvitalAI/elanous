@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GOAL-FLOOR-KEEPS-THE-FAILURE": {
+      "expect": "green",
+      "greenSince": "GOAL-FLOOR-KEEPS-THE-FAILURE",
+      "reason": "When a scene standing in for a planned scene fails, the cell's waiting reason names that scene and why it failed."
+    }
+  }
+}

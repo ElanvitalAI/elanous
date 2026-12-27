@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-LEAVES-THE-LANDING-RULE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A repair that widens the rule that refused its pull request is refused, and a scene cell says that a scene is all it asks."
+    }
+  }
+}

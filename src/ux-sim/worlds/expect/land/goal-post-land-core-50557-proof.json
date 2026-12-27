@@ -4,7 +4,7 @@
     "land/GOAL-POST-LAND-CORE-50557-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-24",
-      "reason": "Interrupted first counts persist progress, and repeated unreadable reviews do not starve later PRs after the budget expires."
+      "reason": "Interrupted progress writes preserve the first count; failed PR reads are isolated, and repeated unreadable reviews do not starve later PRs after the budget expires."
     }
   }
 }

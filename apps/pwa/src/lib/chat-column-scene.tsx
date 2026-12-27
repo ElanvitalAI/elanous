@@ -3,16 +3,20 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ChatInput } from '../components/chat/ChatInput';
 import { ChatQueueChips } from '../components/chat/ChatQueueChips';
+import { ContextRoom } from '../components/chat/ContextRoom';
+import { SideQuestion, SideQuestionButton } from '../components/chat/SideQuestion';
 import { DaemonProvider } from '../components/providers/DaemonProvider';
 import type { ChatBlock } from './chat-message-types';
 
-export function renderChatColumn(tools: number, waiting: number): string {
+export function renderChatColumn(tools: number, waiting: number, side = false): string {
   const blocks: ChatBlock[] = Array.from({ length: tools }, (_, i) => ({ kind: 'tool_use', id: `t${i}`, name: 'feature_control', status: 'done', summary: 'feature_control' }));
   return renderToStaticMarkup(<div className="relative flex h-full flex-col">
     <div className="relative flex min-h-0 flex-1" data-history="" />
-    <ChatQueueChips messages={[{ id: 'answer', role: 'assistant', text: '', timestamp: 1, blocks }]} onRemove={() => {}} onClear={() => {}}
+    <ChatQueueChips messages={[{ id: 'answer', role: 'assistant', text: '', timestamp: 1, blocks }]} onRemove={() => {}} onClear={() => {}} turn={waiting > 0 ? { onStop: () => {} } : null}
       queue={Array.from({ length: waiting }, (_, id) => ({ id, text: `다음에 할 일 ${id}` })) as never} />
-    <DaemonProvider><ChatInput onSubmit={() => {}} /></DaemonProvider>
+    {/* the app's own message box, not a copy: its classes decide the width the scene measures */}
+    <SideQuestion open={side} context={{ messages: [] } as never} onInsert={() => {}} />
+    <DaemonProvider><ChatInput writing={waiting > 0} onSubmit={() => {}} tools={<><SideQuestionButton open={side} onToggle={() => {}} /><ContextRoom report={{ used: 100, size: 100 }} breakdown={[]} request={null} /></>} /></DaemonProvider>
   </div>);
 }
 

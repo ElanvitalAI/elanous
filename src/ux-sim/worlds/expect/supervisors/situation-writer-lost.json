@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SITUATION-WRITER-LOST": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SITUATION-WRITER-LOST",
+      "reason": "After install, stage-meter ticks every 5m for 1h and keeps situation.json <= 20m old (max 15m); stalled writes fail instead of succeeding"
+    }
+  }
+}

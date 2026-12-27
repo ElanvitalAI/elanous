@@ -14,6 +14,8 @@ import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../../../../src/instance/resolve.js';
 import { elanousCliArgv } from '../../../../src/instance/cli-bin.js';
 import type { ReconcileDeps, ReconcileReport } from '../../../../src/resource-ledger/host-registry.js';
+import { loadHostTagSchema } from '../../../../src/kit/resource-facts/host-tags.js';
+import { debug } from '../../../../src/debug/log.js';
 import { reconcileCloudInventory, type CloudInventoryPrevious, type CloudInventoryResult } from '../../../../src/guardian/cloud-inventory-reconcile.js';
 import { rebalanceHostPools } from '../../../../src/guardian/host-pools.js';
 import { writeGraphOrganFile } from '../../../../src/kit/elan-resident/contract.js';
@@ -51,10 +53,15 @@ export async function reconcileStep(root: string, deps: ReconcileDeps): Promise<
   // HOST-CHANGE-RECORD: a reaction GUARDIAN could not apply (registry write refused · meter append failed) fails the run like a heal.
   const failedReactions = (rep.power?.reactions ?? []).filter(x => x.result === 'failed');
   const failedPoolMoves = pools.results.filter(r => r.result === 'refused' || r.result === 'proposed').map(r => `${r.kind}:${r.host}`);
-  const ok = rep.measured.length > 0 && failedPoolMoves.length === 0 && rep.unavailable.length === 0 && blind.length === 0 && !failedHeal && rep.escalationFailures.length === 0 && failedReactions.length === 0;
+  const required = (deps.schema ?? loadHostTagSchema()).reconcile.providers;
+  const inventoryOnlyBlind = blind.filter(p => !required.includes(p));
+  if (inventoryOnlyBlind.length) {
+    try { debug.log('loop.guardian', 'inventory-census-unavailable', { providers: inventoryOnlyBlind }, { level: 'info' }); } catch { /* observation must not break reconcile */ }
+  }
+  const ok = required.every(p => rep.measured.includes(p) && !rep.unavailable.includes(p) && !blind.includes(p)) && failedPoolMoves.length === 0 && !failedHeal && rep.escalationFailures.length === 0 && failedReactions.length === 0;
   return { outcome: ok ? 'ok' : 'fail', measured: rep.measured, drift: rep.drift.length, applied: rep.applied.length, proposed: rep.proposed.length,
     failedHeals: rep.applied.filter(a => a.result === 'refused' || a.result === 'proposed').map(a => `${a.kind}:${a.host}`), escalationFailures: rep.escalationFailures.length,
-    pools: { moves: pools.moves.map(m => `${m.kind}:${m.host}`), failed: failedPoolMoves },
+    pools: { moves: pools.moves.map(m => `${m.kind}:${m.host}`), reasons: pools.moves.map(m => m.reason), failed: failedPoolMoves },
     power: rep.power ? { drift: rep.power.drift.length, recorded: rep.power.recorded.filter(x => x.result === 'recorded').length, failedReactions: failedReactions.map(x => `${x.host}:${x.change}`) } : null };
 }
 
@@ -86,8 +93,9 @@ export function verifyStep(root: string, sinceMs: number): Record<string, unknow
     const inventory = JSON.parse(readFileSync(join(dir(root), 'inventory.json'), 'utf8')) as CloudInventoryResult;
     if (inventory.at !== rep.at || !Array.isArray(inventory.incidents)) return { outcome: 'fail', why: 'inventory report missing or mismatched' };
     const blind = inventory.incidents.filter(i => i.kind === 'census-blind').map(i => i.provider);
-    if (blind.length) return { outcome: 'fail', why: `cloud census blind: ${blind.join(',')}` };
-    if (!rep.measured.length || rep.unavailable.length) return { outcome: 'fail', why: `cloud census incomplete (measured: ${rep.measured.join(',') || '-'} · unavailable: ${rep.unavailable.join(',')})` };
+    const required = loadHostTagSchema().reconcile.providers;
+    const missing = required.filter(p => !rep.measured.includes(p) || rep.unavailable.includes(p) || blind.includes(p));
+    if (missing.length) return { outcome: 'fail', why: `cloud census incomplete for reconcile providers: ${missing.join(',')}` };
     const pools = JSON.parse(readFileSync(join(dir(root), 'pools.json'), 'utf8')) as import('../../../../src/guardian/host-pools.js').HostPoolReport;
     if (pools.at !== rep.at) return { outcome: 'fail', why: 'pool report mismatched' };
     const failedPools = pools.results.filter(r => r.result === 'refused' || r.result === 'proposed');
@@ -106,11 +114,13 @@ export function verifyStep(root: string, sinceMs: number): Record<string, unknow
 export function autopsyCause(root: string): { cls: string; detail: string } {
   try {
     const rep = JSON.parse(readFileSync(join(dir(root), 'last.json'), 'utf8')) as ReconcileReport;
-    if (!rep.measured.length || rep.unavailable.length) return { cls: `census-unavailable:${rep.unavailable.join('+') || 'all'}`, detail: `measured ${rep.measured.join(',') || '-'} · unavailable ${rep.unavailable.join(',')}` };
+    const required = loadHostTagSchema().reconcile.providers;
+    const missing = required.filter(p => !rep.measured.includes(p) || rep.unavailable.includes(p));
+    if (missing.length) return { cls: `census-unavailable:${missing.join('+')}`, detail: `required census incomplete: ${missing.join(',')}` };
     try {
       const inventory = JSON.parse(readFileSync(join(dir(root), 'inventory.json'), 'utf8')) as CloudInventoryResult;
       if (inventory.at !== rep.at || !Array.isArray(inventory.incidents)) return { cls: 'inventory-report-invalid', detail: 'inventory report missing or mismatched' };
-      const blind = inventory.incidents.filter(i => i.kind === 'census-blind').map(i => i.provider);
+      const blind = inventory.incidents.filter(i => i.kind === 'census-blind' && required.includes(i.provider)).map(i => i.provider);
       if (blind.length) return { cls: `census-unavailable:${blind.join('+')}`, detail: `cloud census blind: ${blind.join(',')}` };
     } catch { return { cls: 'inventory-report-invalid', detail: 'inventory report missing or invalid' }; }
     const f = rep.applied.find(a => a.result === 'refused' || a.result === 'proposed');

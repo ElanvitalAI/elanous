@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-RED-CAUSE-TRAIN": {
+      "expect": "green",
+      "reason": "boardableQueue excludes PRs parked in land-graph/train.jsonl (such as 27/112 review-failed PRs routed to AUTHOR and 85 review-pending holds), so train queue reflects only boardable cars (26 < 36) and the next two CEO ticks no longer list train.",
+      "greenSince": "2026-12-25 STAGE-RED-CAUSE-TRAIN"
+    }
+  }
+}

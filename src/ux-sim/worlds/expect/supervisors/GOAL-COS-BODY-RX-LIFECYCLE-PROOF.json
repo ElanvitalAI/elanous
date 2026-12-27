@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COS-BODY-RX-LIFECYCLE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Overdue council and OP-ledger Rx skip observe-only COS to reach an acting successor, council minutes keep the active prescribed id and holder non-empty, dead chains escalate, malformed no_reader fails closed, overdue prescription mail reassigns to an acting body, and recovered Rx close once."
+    }
+  }
+}

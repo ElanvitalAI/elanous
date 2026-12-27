@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-76936FF3450D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 MAIN-TYPES-76936FF3450D",
+      "reason": "The real delta assessment returns valid=true and an empty mustFix list for a FIXED finding."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FINDING-REPAIR-BROWSER-EXT-PERMISSION-REVIEW-SCREEN": {
+      "expect": "green",
+      "reason": "The elevated input gate refuses a broker without release before delivery.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

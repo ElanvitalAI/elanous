@@ -35,8 +35,10 @@ import {
 } from './contract.js';
 import type { ElanResidentSpec } from './spec.js';
 import { blindKpiStep, type LadderPort } from './ladder.js';
+import { runThinkingTick, THINK_ENABLED_DEFAULT, type ThinkScoreSummary } from './think.js';
 
 export * from './contract.js';
+export * from './think.js';
 export { parseElanResident, type ElanResidentSpec } from './spec.js';
 
 type Obj = Record<string, unknown>;
@@ -56,6 +58,8 @@ export interface ElanFacet {
   readonly organChoices?: readonly PlannedAction[];
   /** the body's other declared KPIs as typed readings (the card KPI is read from obs.kpi). */
   readonly kpis?: readonly ContractKpi[];
+  /** Source timestamp for the primary KPI, when supplied by its reader. */
+  readonly primaryObservedAt?: string;
   /** organ → why it could not act this tick (no reason = silence when its KPI is breached). */
   readonly contradiction?: string;
   readonly declined?: Readonly<Record<string, string>>;
@@ -108,6 +112,13 @@ export interface ElanOrganDeps {
   stageContract?(now: Date): StageContractPort | null;
   /** the activation repair card (idempotent by key) — the id, or null when it could not be written. */
   repair?(key: string, to: string, body: string): number | string | null;
+  /** ORGAN-THINKING-TICK: single-pass thinking stage config (disabled by default until ≥80% on 20 cases). */
+  readonly think?: {
+    readonly enabled?: boolean;
+    readonly readOnly?: boolean;
+    readonly scoreSummary?: ThinkScoreSummary | null;
+    readonly liaisonMap?: import('../liaison/index.js').LiaisonMap | null;
+  };
 }
 
 /** The owner contract as the organs read it (kit/pipeline-check/owner-contract OwnerContract — structural, no import). */
@@ -486,7 +497,7 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
                 if (got === null) brainLine = `두뇌 답 형식 밖(${out.model}) — 규칙 경로만`;
                 else {
                   picks = got.filter(p => !rules.some(r => keyOf(r) === keyOf(p))); brainTag = out.model;
-                  brainLine = `두뇌 ${out.model}${periodic ? '(주기)' : ''} 고름 ${picks.length}${picks.length ? `: ${picks.map(keyOf).join(' · ')}` : ''}${brainMissing.length ? ` · 없는 기관 ${brainMissing.map(m => `${m.organ}${m.owner ? `(주인 ${m.owner}${m.due ? ` · ${m.due}` : ''})` : ''}`).join('·')}` : ''}`;
+                  brainLine = `두뇌 ${out.model}${periodic ? '(주기)' : ''} 고름 ${picks.length}${picks.length ? `: ${picks.map(keyOf).join(' · ')}` : ''}${got.length > picks.length ? ` · 규칙이 이미 세운 것 ${got.length - picks.length}` : ''}${brainMissing.length ? ` · 없는 기관 ${brainMissing.map(m => `${m.organ}${m.owner ? `(주인 ${m.owner}${m.due ? ` · ${m.due}` : ''})` : ''}`).join('·')}` : ''}`;
                 }
                 // ELAN-DECISION-TEMPLATE — on a breach turn the answer owes a decision: picks in the table, or every missing organ with
                 // a known owner (action body) ⊕ a due. Anything else (an unparseable answer included) is no decision: rejected on the
@@ -547,8 +558,45 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         const report = f.listed && turnFailure ? causes.filter(c => !c.startsWith('acted-0:')) : causes;
         if (f.listed && turnFailure === 'blocked') incidents.push({ key: `elan-brain-blocked:${deps.agentId}`, owner: ctx.card.supervisor,
           detail: brainLine, refs: [`loop:${deps.agentId}`] });
+        const readings = [
+          { name: ctx.card.kpi.name, reading: obs.kpi === null ? null : valueReading(obs.kpi), observedAt: f.primaryObservedAt },
+          ...(f.kpis ?? []),
+        ].map(k => `${k.name} ${readingLine(k.reading)} (measured ${k.observedAt ?? 'unknown'})`).join(' · ');
         if (report.length) incidents.push({ key: `elan-contradiction:${deps.agentId}:${report.map(c => c.slice(0, c.indexOf(':'))).join('+')}`, owner: ctx.card.supervisor,
-          detail: `[${ctx.card.address} · 엘란 자기 점검] ${report.join(' · ')} · ${brainLine} · 시작 ${marks[MARK_SINCE]}`, refs: [`loop:${deps.agentId}`] });
+          detail: `[${ctx.card.address} · 엘란 자기 점검] ${readings} · ${report.join(' · ')} · ${brainLine} · 시작 ${marks[MARK_SINCE]}`, refs: [`loop:${deps.agentId}`] });
+      }
+      if (f && (turnFailure === 'blocked' || !!f.contradiction || Object.keys(f.declined ?? {}).length > 0)) {
+        const blockedReason = f.contradiction || (turnFailure === 'blocked' ? brainLine : Object.entries(f.declined ?? {}).map(([k, v]) => `${k}: ${v}`).join('; '));
+        const thinkRes = await runThinkingTick(
+          {
+            organ: ctx.card.address || deps.agentId.toUpperCase(),
+            kpi: kpiName,
+            blockedReason,
+            facts: observed.facts,
+            stateKey: `${at.slice(0, 13)}:${blockedReason.slice(0, 80)}`,
+            readOnly: deps.think?.readOnly ?? false,
+            enabled: deps.think?.enabled ?? THINK_ENABLED_DEFAULT,
+            scoreSummary: deps.think?.scoreSummary ?? null,
+          },
+          {
+            brain: timeoutMs => (brainSpec ? deps.brain(brainSpec.model, timeoutMs) : null),
+            liaisonMap: deps.think?.liaisonMap,
+            marks,
+            now: () => ctx.now,
+            receipt: deps.receipt,
+          },
+        );
+        if (thinkRes.status !== 'disabled') {
+          facts.push(thinkRes.reportLine);
+          if (thinkRes.status === 'ok' && !thinkRes.readOnly && thinkRes.judgment === 'escalate') {
+            incidents.push({
+              key: `elan-think-escalate:${deps.agentId}`,
+              owner: thinkRes.targetOwner,
+              detail: thinkRes.reportLine,
+              refs: [`loop:${deps.agentId}`],
+            });
+          }
+        }
       }
 
       // ── ⑤ the contract: every declared KPI → action · missing-organ · unobservable (silence / `?` = defect) ──

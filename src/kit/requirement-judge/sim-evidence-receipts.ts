@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { receiptNameParts } from '../../land-graph/pr-binding.js';
@@ -128,7 +128,7 @@ function freezeSummary(value: unknown): void {
 
 /** Live reader: <root>/sim-world/<runId>/summary.json for runIds shaped like a PR-head binding («<digits>-<hex12>…») or a main
  *  baseline (`main_red.baseline_run_id` · «main-<hex12>…»). */
-export function readSimSummaries(policy: SimEvidencePolicy = loadSimEvidencePolicy()): SimSummaryIn[] {
+export function readSimSummaries(policy: SimEvidencePolicy = loadSimEvidencePolicy(), unread?: (summaryPath: string) => void): SimSummaryIn[] {
   const out: SimSummaryIn[] = [];
   for (const root of policy.roots) {
     const dir = resolve(expand(root), 'sim-world');
@@ -150,15 +150,40 @@ export function readSimSummaries(policy: SimEvidencePolicy = loadSimEvidencePoli
       }
       try {
         const summary = JSON.parse(readFileSync(join(dir, runId, 'summary.json'), 'utf8')) as SimSummaryIn['summary'];
-        if (!Array.isArray(summary?.scenarios)) continue;
+        if (!Array.isArray(summary?.scenarios)) { unread?.(join(dir, runId, 'summary.json')); continue; }
         freezeSummary(summary);
         const entry = Object.freeze({ runId, summary });
         memo.set(runId, entry);
         out.push(entry);
-      } catch { /* unreadable summary = not evidence */ }
+      } catch { unread?.(join(dir, runId, 'summary.json')); /* unreadable summary = not evidence */ }
     }
   }
   return out;
+}
+
+/** One round's reader. A new or removed run changes its root folder; a run still without a readable summary is looked at again by itself.
+ *  HQ keeps more than 15,000 run folders, so they are never looked at one by one. */
+export function roundSimSummaries(policy: SimEvidencePolicy = loadSimEvidencePolicy()): () => SimSummaryIn[] {
+  const dirs = policy.roots.map(root => resolve(expand(root), 'sim-world'));
+  let previous: string | undefined, value: SimSummaryIn[] | undefined, waiting = new Map<string, string>();
+  const fileStamp = (path: string): string => { try { const s = statSync(path, { bigint: true, throwIfNoEntry: false }); return s ? `${s.ino}:${s.size}:${s.mtimeNs}` : 'missing'; } catch { return 'unreadable'; } };
+  const stamp = (): string | undefined => {
+    try {
+      return dirs.map(dir => {
+        const s = statSync(dir, { bigint: true, throwIfNoEntry: false });
+        return s ? `${s.dev}:${s.ino}:${s.mtimeNs}:${s.ctimeNs}` : 'missing';
+      }).join('|');
+    } catch { return undefined; }
+  };
+  return () => {
+    const before = stamp();
+    if (value && before !== undefined && before === previous && ![...waiting].some(([path, was]) => fileStamp(path) !== was)) return value;
+    waiting = new Map();
+    value = readSimSummaries(policy, path => waiting.set(path, fileStamp(path)));
+    // Taken before the read: a folder that changed while it was read is read again next time.
+    previous = before;
+    return value;
+  };
 }
 
 /**

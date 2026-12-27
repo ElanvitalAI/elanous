@@ -68,7 +68,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(launches.length, 0, 'never relax onto the broken host');
       dispatch(hosts);
       assert.deepEqual(launches.map(j => j.host), [good], readFileSync(join(root, 'gate-desk/events.jsonl'), 'utf8'));
-      const payload = { head, focused, steps: [{ name: 'focused', exit: 0 }], focusedRaw: '1 pass\n0 fail\n' };
+      const payload = { head, focused, steps: [{ name: 'focused', exit: 0 }, { name: 'ratchet', exit: 0 }], focusedRaw: '1 pass\n0 fail\n' };
       const result = runPregateLightJob(launches[0]!, { stateRoot: root, seatState: root, timeoutMs: kinds.kinds.get(job.kind)!.timeoutMin * 60000,
         ensureCommit: () => ({ ok: true }), runRemote: () => ({ kind: 'done', rc: 0, stderr: '',
           stdout: '__GATE_DESK_PREGATE_BEGIN__\n' + JSON.stringify(payload) + '\n__GATE_DESK_PREGATE_END__' }) });

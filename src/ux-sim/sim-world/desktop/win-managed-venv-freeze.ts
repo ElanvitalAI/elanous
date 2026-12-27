@@ -78,6 +78,80 @@ function windows(freezeFails: boolean, lang: 'en' | 'ko') {
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
+/** Additional real doctor paths: three extras, no extras, absent venv, and an unrunnable old Python. */
+function windowsEdges(mode: 'three' | 'zero' | 'absent' | 'broken') {
+  const home = mkdtempSync(join(tmpdir(), 'venv-freeze-edges-'));
+  try {
+    const pin = declaredPythonVersion();
+    assert.ok(pin, '.python-version pin');
+    const root = join(home, '.local', 'share', 'elanous', 'python');
+    const venv = join(root, 'venv');
+    const python = join(venv, 'Scripts', 'python.exe');
+    const uv = join(root, 'uv', '0.12.18', 'uv.exe');
+    mkdirSync(dirname(uv), { recursive: true });
+    writeFileSync(uv, 'uv fixture');
+    if (mode !== 'absent') {
+      mkdirSync(dirname(python), { recursive: true });
+      writeFileSync(join(venv, '.elanous-managed'), '3.11.9');
+      writeFileSync(python, 'old');
+    }
+    const sentinel = 'ENV_SECRET_SENTINEL_9824_DO_NOT_LOG';
+    const env = { PATH: 'C:\\Windows', LANG: 'en', SCENE_SECRET: sentinel } as NodeJS.ProcessEnv;
+    const declared = 'requests==2.32.3\r\npandas==2.2.3\r\nnumpy==2.2.6\r\n';
+    const freeze = mode === 'three' ? FREEZE + 'custom-third-addon==1.0.0\r\n' : declared;
+    let packages = false;
+    const freezes: string[] = [];
+    const run: WindowsPythonRun = (cmd, args, childEnv) => {
+      if (cmd.endsWith('python.exe') && existsSync(cmd)) {
+        const old = readFileSync(cmd, 'utf8') === 'old';
+        if (args[0] === '--version') return old && mode === 'broken' ? null : { code: 0, stdout: `Python ${old ? '3.11.9' : pin}\r\n` };
+        if (args[0] === '-m' && args[1] === 'pip' && args[2] === 'freeze') {
+          assert.ok(old, 'freeze must run before replacing the old venv');
+          assert.equal(childEnv.SCENE_SECRET, sentinel);
+          freezes.push(cmd);
+          return mode === 'broken' ? null : { code: 0, stdout: freeze };
+        }
+        assert.deepEqual(args.slice(0, 4), ['-I', '-X', 'utf8', '-c']);
+        return { code: packages ? 0 : 1, stdout: join(root, 'cpython') + '\r\n' };
+      }
+      assert.equal(cmd, uv);
+      if (args[0] === '--version') return { code: 0, stdout: 'uv 0.12.18' };
+      if (args[0] === 'venv') {
+        const stage = args.at(-2)!;
+        mkdirSync(join(stage, 'Scripts'), { recursive: true });
+        writeFileSync(join(stage, 'Scripts', 'python.exe'), 'managed');
+      } else if (args[0] === 'pip') packages = true;
+      return { code: 0, stdout: '' };
+    };
+    const fixes: DoctorFixDeps = { env, home, exists: p => existsSync(p), readdir: () => [], keyNames: [], runWindowsPython: run,
+      readiness: { platform: 'win32', pythonEnv: { status: 'fixable', evidence: 'python 3.11' } } };
+    const item = applyDoctorFixes(fixes, true, new Set(['python-managed'])).items.find(i => i.id === 'python-managed');
+    assert.equal(item?.result, 'fixed', item?.reason);
+    assert.equal(readFileSync(python, 'utf8'), 'managed');
+    const found = logs(root);
+    if (mode === 'absent') {
+      assert.deepEqual(freezes, []);
+      assert.deepEqual(found, [], 'no old venv means no freeze log');
+      assert.doesNotMatch(item!.reason!, /freeze|extra packages| · list /i);
+    } else {
+      assert.deepEqual(freezes, [python]);
+      assert.equal(found.length, 1, 'replacement writes one freeze log');
+      const log = found[0]!;
+      const text = readFileSync(log, 'utf8');
+      assert.ok(!text.includes(sentinel), 'freeze log must not contain environment secret');
+      if (mode === 'broken') {
+        assert.ok(item!.reason!.endsWith(`freeze failed · ${python} not runnable · list ${log}`), item!.reason);
+      } else {
+        for (const line of freeze.trim().split('\r\n')) assert.ok(text.includes(line), `log keeps ${line}`);
+        const count = mode === 'three' ? 3 : 0;
+        assert.match(text, new RegExp(`# extra \\(${count}\\):`));
+        assert.ok(item!.reason!.endsWith(`extra packages ${count} · list ${log}`), item!.reason);
+      }
+    }
+    return item!.reason!.replaceAll(home, '~');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
 /** Linux: python-managed reinstalls the base Python and `python setup` recreates the venv. Same record, same line. */
 function linux() {
   const home = mkdtempSync(join(tmpdir(), 'venv-freeze-linux-'));
@@ -131,6 +205,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       windowsKo: windows(false, 'ko'),
       windowsFreezeFails: windows(true, 'en'),
       windowsFreezeFailsKo: windows(true, 'ko'),
+      threeExtras: windowsEdges('three'),
+      zeroExtras: windowsEdges('zero'),
+      noVenv: windowsEdges('absent'),
+      brokenPython: windowsEdges('broken'),
       linux: linux(),
       darwin: darwin(),
     });

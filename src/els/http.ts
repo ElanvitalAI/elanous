@@ -230,7 +230,7 @@ async function routeClose(core: ElsCore, hostName: string, info: ElsHttpRequestI
     policy.audit({ source, op: 'close', result: 'refused: source not in do-allow.json' });
     return json(403, { error: 'this source may not close panes here' });
   }
-  let request: { address?: unknown; from?: unknown };
+  let request: { address?: unknown; from?: unknown; duplicate?: unknown };
   try { request = JSON.parse(info.body ?? '') as typeof request; }
   catch { policy.audit({ source, op: 'close', result: 'bad request: body is not JSON' }); return json(400, { error: 'body must be JSON' }); }
   if (typeof request.address !== 'string' || typeof request.from !== 'string') {
@@ -242,7 +242,10 @@ async function routeClose(core: ElsCore, hostName: string, info: ElsHttpRequestI
     ? address.host === '' || address.host === hostName ? core.locate(address.ws, address.tab, address.pane) : undefined
     : core.paneExists(request.address);
   if (!paneId) { policy.audit({ source, op: 'close', from: request.from, address: request.address, result: 'unknown pane' }); return json(404, { error: 'unknown pane' }); }
-  const done = duplicate ? core.closeDuplicate(paneId, request as Parameters<ElsCore['closeDuplicate']>[1]) : await core.close(paneId);
+  const dupGuard = duplicate && request.duplicate && typeof request.duplicate === 'object' ? request.duplicate : undefined;
+  const done = duplicate
+    ? (dupGuard ? core.closeDuplicate(paneId, dupGuard as Parameters<ElsCore['closeDuplicate']>[1]) : { exitCode: 1, message: 'Duplicate guard required' })
+    : await core.close(paneId);
   policy.audit({ source, op: 'close', from: request.from, address: request.address, result: done.message });
   return done.exitCode === 0 ? json(200, { message: done.message }) : json(done.exitCode === 2 ? 400 : 409, { error: done.message });
 }

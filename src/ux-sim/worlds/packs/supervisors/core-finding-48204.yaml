@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CORE-FINDING-48204
+    module: src/ux-sim/sim-world/supervisors/core-finding-48204.ts

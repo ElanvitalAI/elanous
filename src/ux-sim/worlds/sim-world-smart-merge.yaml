@@ -51,3 +51,10 @@ scenarios:
   - { id: LBT-BISECT, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: LBT-EXCLUDE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: PR-GUARD-HUNK-OVERLAP-STALE-BASE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: WORK-NEXT-STALE-SNAPSHOT-90S-CLAIMABLE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: WORK-NEXT-STALE-SNAPSHOT-30M-OVERLAP-ONLY, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: WORK-NEXT-STALE-SNAPSHOT-EMPTY-REASON, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: WORK-NEXT-STALE-SNAPSHOT-SKIPPED-FAILS-CLOSED, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: WORK-NEXT-STALE-SNAPSHOT-LATE-REFRESHER-WRITE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: WORK-NEXT-STALE-SNAPSHOT-REPAIR-OFF-RED, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: WORK-NEXT-STALE-SNAPSHOT-CLI-JSON, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }

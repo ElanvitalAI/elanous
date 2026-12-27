@@ -1,4 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - { id: MEMBER-ENTITLEMENT-SYNC, module: src/ux-sim/sim-world/supervisors/member-entitlement-sync.ts }

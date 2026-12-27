@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { writePregateReceipt } from '../../../kit/receipt/index.js';
 import { createGreenIntake } from '../../../land-graph/train/green-intake.js';
@@ -20,25 +21,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const old = '0b24094aa4396c4e55df46cb8aa886d77d4c59b7';
     const current = { head: 'b'.repeat(40), state: 'OPEN' as const, draft: false, roundCap: false };
     let live = current.head;
+    const at = Date.UTC(2026, 11, 21, 12, 34);
     const intake = createGreenIntake({
-      dir, queue, ledgerFile: join(root, 'train.jsonl'),
+      dir, queue, ledgerFile: join(root, 'train.jsonl'), now: () => at,
       ledger: ({ event, why, receipt }) => ctx.recorder.event('train.intake', { event, why, receipt }),
       facts: async () => new Map([[48807, current]]), readCurrent: () => ({ ...current, head: live }),
     }, { cap: 2, windowMs: 60_000, tickMs: 1000 });
     writePregateReceipt(join(dir, '48807-0b24094aa439-old'), {
       pr: 48807, head: old, status: 'GATES_PASS_REVIEW_REQUIRED',
     });
+    utimesSync(join(dir, '48807-0b24094aa439-old', 'receipt.json'), at / 1000, at / 1000);
     await intake.sweep();
     assert.equal(queue.snapshot().trim(), '');
     writePregateReceipt(join(dir, '48807-bbbbbbbbbbbb-new'), {
       pr: 48807, head: current.head, status: 'GATES_PASS_REVIEW_REQUIRED',
     });
+    utimesSync(join(dir, '48807-bbbbbbbbbbbb-new', 'receipt.json'), at / 1000, at / 1000);
     live = 'c'.repeat(40);
     await intake.sweep();
     assert.equal(queue.snapshot().trim(), '');
     live = current.head;
     await intake.sweep();
-    assert.match(queue.snapshot().trim(), /^48807\|.*head=bbbbbbbbbbbb receipt=48807-bbbbbbbbbbbb-new$/);
+    assert.equal(queue.snapshot(), '48807|p1 green-intake head=bbbbbbbbbbbb receipt=48807-bbbbbbbbbbbb-new green=2026-12-21T12:34Z\n');
     return { ok: true };
   },
 }];

@@ -76,7 +76,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(ledgerPath({ dir }), JSON.stringify(retry));
     nodeAutopsy({ ...d, now: new Date('2026-12-23T07:01:00Z') });
     const closed = readLedger(d).goals.unknown;
-    if (closed?.status !== 'card' || closed.cls !== 'its own last line' || closed.wait) return simWorldFailure(JSON.stringify(closed), 'second unnamed failure closes with its own last line');
+    if (closed?.status !== 'card' || closed.cls !== 'cause-unnamed' || closed.why !== 'its own last line' || closed.wait) return simWorldFailure(JSON.stringify(closed), 'second unnamed failure closes with a fixed cause word and its own last line');
     ctx.recorder.event('fleet.doctor', { answered: moved.status, silent: closed.status, cause: closed.cls, questions: first });
     return { ok: true };
   },

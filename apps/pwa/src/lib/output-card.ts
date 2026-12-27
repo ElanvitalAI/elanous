@@ -25,8 +25,10 @@ function isCard(rec: Record<string, unknown>): boolean {
     && (evidence.stepLines === undefined || (Array.isArray(evidence.stepLines) && evidence.stepLines.every(text)))
     && Array.isArray(evidence.frameHashes) && evidence.frameHashes.every(text)
     && text(rec.title) && text(rec.result) && text(rec.status)
-    && !!replay && typeof replay === 'object' && text(replay.href) && text(replay.label)
-    && (blocked === undefined || (!!blocked && text(blocked.what) && text(blocked.humanAction)))
+    && !!replay && typeof replay === 'object' && text(replay.href) && !!replay.href.trim() && text(replay.label)
+    && (blocked === undefined ? rec.status !== 'failed' && rec.status !== 'needs-human' :
+      !!blocked && text(blocked.what) && text(blocked.humanAction)
+      && (rec.status !== 'failed' && rec.status !== 'needs-human' || !!blocked.what.trim() && !!blocked.humanAction.trim()))
     && Array.isArray(rec.buttons) && rec.buttons.every(b => !!b && typeof b === 'object'
       && text((b as Record<string, unknown>).door) && text((b as Record<string, unknown>).label)
       && text((b as Record<string, unknown>).runId) && typeof (b as Record<string, unknown>).disabled === 'boolean');

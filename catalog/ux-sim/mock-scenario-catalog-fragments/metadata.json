@@ -27,9 +27,9 @@
     "limits": "sourceModules is a curated runtime index; every src/ux-sim/**/*-world.ts simulation world must be registered, while other runtime modules may be indexed selectively."
   },
   "candidateAudit": {
-    "source": "~/elanous-hq/seat-state/OP/MOCK-DEVICES-INVENTORY-1031.md §3 + targeted fake-Telegram consumer scan",
+    "source": "~/elanous-hq/seat-state/OP/MOCK-DEVICES-INVENTORY-1031.md \u00a73 + targeted fake-Telegram consumer scan",
     "baseCommit": "533845484cf2c901cfee902a3586354278e7cae8",
-    "sourceRows": 52,
+    "sourceRows": 71,
     "existingPaths": 35,
     "excludedPaths": 27
   }

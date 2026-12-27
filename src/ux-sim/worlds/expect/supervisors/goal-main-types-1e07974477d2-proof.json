@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-1E07974477D2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Each named desktop fixture supplies the required productReader context field; the focused compiler check finds zero readProduct TS2741 diagnostics."
+    }
+  }
+}

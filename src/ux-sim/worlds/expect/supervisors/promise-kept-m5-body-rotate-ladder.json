@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-M5-BODY-ROTATE-LADDER": {
+      "expect": "green",
+      "reason": "PROMISE-KEPT-M5-BODY-ROTATE-LADDER: timed-out body turns rotate through all four stages and commit once",
+      "greenSince": "2026-12-25 PROMISE-KEPT-M5-BODY-ROTATE-LADDER"
+    }
+  }
+}

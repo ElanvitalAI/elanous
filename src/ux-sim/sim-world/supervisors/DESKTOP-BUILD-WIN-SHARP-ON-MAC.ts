@@ -9,6 +9,7 @@ import { desktopReleaseManifest, desktopReleasePolicy } from '../../../../script
 import { readGraphContext } from '../../../../scripts/release-loop/node-verdict.js';
 import { simWorldScenarios as desktopGraph } from '../desktop/release-desktop-assets-in-graph.js';
 import type { SimWorldScenario } from '../types.js';
+import { desktopBuildPositive } from './desktop-build-positive.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-BUILD-WIN-SHARP-ON-MAC',
@@ -107,6 +108,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         failures.push(`${row.part}: expected ${row.expected}, observed ${String(error).replace(/[\r\n\u2028\u2029]+/g, ' ')}`);
       }
     }
+    try { await desktopBuildPositive(join(ctx.universeRoot, 'desktop-build-positive'), ctx.seed); }
+    catch (error) { failures.push(`positive journey: ${String(error).replace(/[\r\n\u2028\u2029]+/g, ' ')}`); }
     if (!positive.ok) failures.push(`existing desktop graph: expected success, observed ${positive.diff.replace(/[\r\n\u2028\u2029]+/g, ' ')}`);
     return failures.length ? { ok: false, diff: failures.join('\u2028') } : { ok: true };
   },

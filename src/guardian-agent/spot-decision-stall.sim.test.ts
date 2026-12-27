@@ -66,6 +66,14 @@ test('no candidate → pulse wakes the real trigger → one guarded spot launch 
   } finally { db.close(); }
 }, 30_000);
 
+test('runaway budget pace asks OP and never launches', async () => {
+  const { w } = scene(3, 2_000_000);
+  const messages: string[] = [];
+  await w.walk(graph, { ...w.deps(), askOp: key => { messages.push(key); } });
+  expect(w.calls.filter(call => call.startsWith('launch:'))).toHaveLength(0);
+  expect(messages).toEqual(['guardian-spot-budget-2026-12-15']);
+}, 30_000);
+
 test('the desk asks again while the round reads prices: the round goes on with the new id and need; an ask filled meanwhile ends it', async () => {
   const per = loadSpotPolicy().demand.slotsPerWorker, later = new Date(+now + 60_000);
   const round = async (need: number, answer?: 'refused' | 'approved') => {

@@ -1,3 +1,4 @@
+import { greenLoopReceipt } from '../ops/loop-green-fixture.js';
 import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
 import { closeFailure, failures, submitFailure, sweepFailures } from '../../../kit/failure-inbox/index.js';
@@ -42,12 +43,13 @@ export async function proveOwnerHandoff(root: string) {
     }
     assert.equal(store.list('RECOVERY').length, 0);
   } finally { store.close(); }
-  await closeFailure(a.id, 'test green fixture-loop-a receipt', root, now + 4);
-  await sweepFailures(root, now + 5, helpers);
+  const proof = 'test green ' + await greenLoopReceipt(root, 'fixture-loop-a', 'repaired');
+  await closeFailure(a.id, proof, root, Date.now());
+  await sweepFailures(root, Date.now(), helpers);
   const closed = failures(root).find(r => r.id === a.id)!;
   assert.equal(closed.status, 'closed');
   assert.equal(closed.owner, 'FIXTURE-OWNER-A');
-  assert.equal(closed.proof, 'test green fixture-loop-a receipt');
+  assert.equal(closed.proof, proof);
   return { owners: rows.map(r => r.owner), repeatedCount: rows[0]!.count, closed: closed.status };
 }
 

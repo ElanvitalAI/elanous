@@ -10,17 +10,18 @@ import { loadJobKinds } from '../../kit/gate-desk/live.js';
 import { carryAcrossMain } from '../../kit/receipt-carry/index.js';
 import { REHOME_IDENTITY_BY, rehomeState } from '../land-desk.js';
 
+const over = { stands: false, measured: 'overlapping' } as const;
 const never = () => { throw new Error('the desk is not read for a non-overlapping main'); };
 
 test('touching · disjoint · unmeasured main carry without reading the desk', () => {
-  for (const v of ['touching', 'disjoint', undefined]) expect(carryAcrossMain(v, never).verdict).toBe('carry');
+  for (const v of ['touching', 'disjoint', 'unmeasured'] as const) expect(carryAcrossMain({ stands: true, measured: v }, never).verdict).toBe('carry');
 });
 
 test('overlapping main: never re-gated → rerun once · in flight → rerun (rehome reports in-flight) · done → carry · failed → aside', () => {
-  expect(carryAcrossMain('overlapping', () => 'none')).toEqual({ verdict: 'rerun', why: 'Main impact since pregate' });
-  expect(carryAcrossMain('overlapping', () => 'open').verdict).toBe('rerun');
-  expect(carryAcrossMain('overlapping', () => 'done').verdict).toBe('carry');
-  expect(carryAcrossMain('overlapping', () => 'failed').verdict).toBe('aside');
+  expect(carryAcrossMain(over, () => 'none')).toEqual({ verdict: 'rerun', why: 'Main impact since pregate' });
+  expect(carryAcrossMain(over, () => 'open').verdict).toBe('rerun');
+  expect(carryAcrossMain(over, () => 'done').verdict).toBe('carry');
+  expect(carryAcrossMain(over, () => 'failed').verdict).toBe('aside');
 });
 
 test('rehomeState reads the one re-gate of the head: none · open · done · failed · gc-dropped job with identity mark = done', () => {

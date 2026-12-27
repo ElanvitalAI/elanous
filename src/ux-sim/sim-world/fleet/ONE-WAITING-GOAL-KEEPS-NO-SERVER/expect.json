@@ -1,0 +1,11 @@
+{
+  "round": {
+    "started": [
+      { "host": "relay", "goals": ["ASK"], "body": "mission" },
+      { "host": "login", "goals": ["LAND-REPAIR-7"], "body": "mission" }
+    ],
+    "held": [{ "host": "relay", "id": "LAND-REPAIR-7", "reason": "repair needs a login server" }]
+  },
+  "proof": { "started": [{ "host": "proof-spot", "goals": ["PROOF"], "body": "child-harness" }], "waiting": ["EXTRA"] },
+  "otherHolds": ["relay seats full", "split body stopped", "clock ran out"]
+}

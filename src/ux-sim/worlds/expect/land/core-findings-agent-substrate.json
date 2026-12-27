@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CORE-FINDINGS-AGENT-SUBSTRATE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 allocation partial",
+      "reason": "Partial cell evidence: the real allocation entry reads account values despite unrelated corruption and uses zero caps when the pack is missing. Review and failover cases remain to be added."
+    }
+  }
+}

@@ -1,6 +1,6 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { gitAt, type GitRun } from '../../../git-fs/smart-run.js';
 import { decisionBusSync } from '../../../loops/trigger-nodes.js';
 import { readBus } from '../../../op-context-bus/bus.js';
@@ -15,7 +15,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mkdirSync(repo);
     const git = gitAt(repo);
     if (git(['init', '-q', '-b', 'main']).status !== 0) throw new Error('Cannot initialize mirror');
-    const graph = parse(readFileSync(new URL('../../../../graphs/triggers/decision-bus.yaml', import.meta.url), 'utf8'));
+    const graph = readGraphFile(new URL('../../../../graphs/triggers/decision-bus.yaml', import.meta.url).pathname);
     const nodeInput = { ...graph.nodes.find((n: { node_id: string }) => n.node_id === graph.entry_node).input, ref: 'main' };
     const windows = [];
     for (const window of [1, 2]) {

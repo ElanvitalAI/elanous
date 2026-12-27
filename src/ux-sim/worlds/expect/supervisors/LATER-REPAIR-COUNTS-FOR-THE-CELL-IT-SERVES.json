@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LATER-REPAIR-COUNTS-FOR-THE-CELL-IT-SERVES": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A registered follow-up carries its served cell's proof and review through the judge."
+    }
+  }
+}

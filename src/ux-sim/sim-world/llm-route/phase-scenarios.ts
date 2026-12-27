@@ -1,8 +1,9 @@
 // Isolated guardian-phase simulation: fixture policy, fake usage and memory-only ports; no live provider calls.
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { resetLlmAccountPackCache } from '../../../kit/resource-facts/llm-accounts.js';
+import { llmAccountsViewYaml } from '../../../kit/resource-facts/llm-pack.js';
 import { decidedCreditAccounts, latestState, llmAccountDecision, readLlmPolicyEvents, resetAppliedBeats, resetLlmDecisionCache } from '../../../kit/resource-facts/llm-decide.js';
 import { setOverride } from '../../../kit/resource-facts/llm-override.js';
 import { nextLevel } from '../../../guardian-agent/fuel-phase.js';
@@ -16,7 +17,7 @@ function withWorld(check: (w: ReturnType<typeof world>) => string | null): strin
   const saved = Object.fromEntries(ENV.map(k => [k, process.env[k]]));
   const dir = mkdtempSync(join(tmpdir(), 'llm-phase-sim-'));
   try {
-    copyFileSync(resolve(import.meta.dir, '../../../../graphs/policies/llm-accounts.yaml'), join(dir, 'pack.yaml'));
+    writeFileSync(join(dir, 'pack.yaml'), llmAccountsViewYaml());
     process.env.LLM_ACCOUNT_POLICY_PACK = join(dir, 'pack.yaml');
     process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(dir, 'overlay.yaml');
     process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');
@@ -32,7 +33,7 @@ function withWorld(check: (w: ReturnType<typeof world>) => string | null): strin
 function world() {
   const base = Date.now(); const day = new Date(base).toISOString().slice(0, 10);
   const w = {
-    used: { team: 10, third: 10, default: 10 } as Record<string, number>, balance: 30_000,
+    used: { team: 10, third: 10, fourth: 10, default: 10 } as Record<string, number>, balance: 30_000,
     sent: {} as Record<string, string>, cards: [] as PhaseCard[],
     tick(min: number) {
       const ports: FuelPhasePorts = {
@@ -59,15 +60,16 @@ export function phaseDwell(seed: number): string | null {
 export function phaseLadder(seed: number): string | null {
   return withWorld(w => {
     const phases = [w.tick(0)]; const order = rng(seed)() < 0.5 ? ['team', 'third'] : ['third', 'team'];
+    w.used.fourth = 100;
     w.used[order[0]!] = 100; phases.push(w.tick(2)); w.used[order[1]!] = 100; phases.push(w.tick(4));
     w.used.default = 100; phases.push(w.tick(6)); w.balance = 0; phases.push(w.tick(10));
-    w.used = { team: 0, third: 0, default: 0 }; w.balance = 40_000; w.tick(12); w.tick(40); phases.push(w.tick(60));
+    w.used = { team: 0, third: 0, fourth: 0, default: 0 }; w.balance = 40_000; w.tick(12); w.tick(40); phases.push(w.tick(60));
     return equal('phase ladder', phases, ['normal', 'normal', 'subscription-tight', 'credits-default', 'fallback-openrouter', 'normal']);
   });
 }
 export function phaseCeoOverride(_seed: number): string | null {
   return withWorld(w => {
-    w.used = { team: 100, third: 100, default: 100 };
+    w.used = { team: 100, third: 100, fourth: 100, default: 100 };
     const phase = w.tick(0); const before = decidedCreditAccounts('openai-codex');
     const override = setOverride({ by: 'CEO', scope: '*', action: 'credits_deny', why: 'no credits today', until: '1h', ref: 'synthetic-crown', now: new Date(), crownApproves: ref => ref === 'synthetic-crown' });
     if (!('event' in override)) return `synthetic override rejected: ${override.error}`;

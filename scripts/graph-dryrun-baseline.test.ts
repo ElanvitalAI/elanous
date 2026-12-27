@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { oldFormText } from '../src/graph-v2/graph-document.js';
 
 const root = process.cwd();
 const script = join(import.meta.dir, 'graph-dryrun-baseline.ts');
@@ -17,6 +18,8 @@ describe('graph dry-run baseline entrypoint', () => {
     for (const checkout of [checkoutA, checkoutB]) {
       mkdirSync(checkout, { recursive: true });
       for (const name of ['graphs', 'samples/workflows', 'workflows']) cpSync(join(root, name), join(checkout, name), { recursive: true });
+      // A copy in another folder is not our graph: it keeps the form that needs no trust.
+      const seed = 'graphs/demo/inside-seed.yaml'; writeFileSync(join(checkout, seed), oldFormText(readFileSync(join(root, seed), 'utf8'), join(root, seed)));
       symlinkSync(join(root, 'src'), join(checkout, 'src'), 'dir');
     }
     mkdirSync(unrelatedCwd, { recursive: true });

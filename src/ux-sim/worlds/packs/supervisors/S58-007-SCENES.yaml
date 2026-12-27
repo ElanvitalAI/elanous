@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: archive-side-effect-import, module: src/ux-sim/sim-world/supervisors/S58-007-SCENES.ts }
+  - { id: succession-retry-after-three-failures, module: src/ux-sim/sim-world/supervisors/S58-007-SCENES.ts }
+  - { id: succession-held-alert, module: src/ux-sim/sim-world/supervisors/S58-007-SCENES.ts }
+  - { id: retired-op-seatless-pane, module: src/ux-sim/sim-world/supervisors/S58-007-SCENES.ts }
+  - { id: RX-NO-DOOR-UNLISTED-ACTOR, module: src/ux-sim/sim-world/supervisors/S58-007-SCENES.ts }
+  - { id: S58-007-SCENES, module: src/ux-sim/sim-world/supervisors/S58-007-SCENES.ts }

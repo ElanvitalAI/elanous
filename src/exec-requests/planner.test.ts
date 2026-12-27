@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -78,7 +79,7 @@ test('attachments and newest photo-bearing field folder reach the judge and imag
   // The attached card photo is an upload, not a photo of that field folder — the feed must not guess the folder (review r1).
   expect(plan.map(p => p.inputs)).toEqual([{ image: photo }, {}]);
   expect(plan[1]!.reason).toContain('folder');
-  expect(readFileSync(join(defaultGraphsDir(), 'field', 'field-feed.yaml'), 'utf8')).toContain('exec_request: true');
+  expect(oldFormText(readFileSync(join(defaultGraphsDir(), 'field', 'field-feed.yaml'), 'utf8'), join(defaultGraphsDir(), 'field', 'field-feed.yaml'))).toContain('exec_request: true');
 });
 
 test('field feed does not infer a folder from a photo attached from another event or an unassociated upload', async () => {

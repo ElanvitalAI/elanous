@@ -15,6 +15,7 @@
 //   KPI-OWN-SHIPPED  — the shipped tree: 0 KPIs without an owner · 0 KPIs with two owners · 0 detectors nobody owns · each
 //                      detector in exactly one supervises row · top = the six supervisors · the deleted detectors are gone and
 //                      their job is named by the guardian sub that absorbed it.
+import { readGraphFile, oldFormText } from '../../../graph-v2/graph-document.js';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Command } from 'commander';
@@ -48,18 +49,18 @@ const SHIPPED: ReadonlyArray<readonly [string, string]> = [['world-sweep', 'guar
 function tree(root: string, graph: string, owner: string): void {
   const t = join(root, 'graphs', 'triggers');
   mkdirSync(t, { recursive: true });
-  const text = readFileSync(join(REPO, 'graphs', 'triggers', `${graph}.yaml`), 'utf8');
+  const text = oldFormText(readFileSync(join(REPO, 'graphs', 'triggers', `${graph}.yaml`), 'utf8'), join(REPO, 'graphs', 'triggers', `${graph}.yaml`));
   writeFileSync(join(t, `${graph}.yaml`), text);
-  const stripped = text.replace(/\nsupervisors:\n(?: {2}- .*\n)+/u, '\n').replace(`graph_id: ${graph}`, 'graph_id: orphan-watch');
+  const stripped = text.replace(/\nsupervisors:\n(?: {2}.*\n)+/u, '\n').replace(`graph_id: ${graph}`, 'graph_id: orphan-watch');
   writeFileSync(join(t, 'orphan-watch.yaml'), stripped);
   writeFileSync(join(t, 'ghost-watch.yaml'), text.replace(`graph_id: ${graph}`, 'graph_id: ghost-watch').replace(`loop:${owner}@1`, 'loop:macrophage@1'));
   const twoOwners = text
     .replace(`graph_id: ${graph}`, 'graph_id: two-owners-watch')
-    .replace(/\nsupervisors:\n(?: {2}- .*\n)+/u, `\nsupervisors:\n  - { ref: 'loop:${owner}@1', role: primary }\n  - { ref: 'loop:rival@1', role: primary }\n`);
+    .replace(/\nsupervisors:\n(?: {2}.*\n)+/u, `\nsupervisors:\n  - { ref: 'loop:${owner}@1', role: primary }\n  - { ref: 'loop:rival@1', role: primary }\n`);
   writeFileSync(join(t, 'two-owners-watch.yaml'), twoOwners);
   const emptyOwner = text
     .replace(`graph_id: ${graph}`, 'graph_id: empty-owner-watch')
-    .replace(/\nsupervisors:\n(?: {2}- .*\n)+/u, `\nsupervisors:\n  - { ref: '', role: primary }\n`);
+    .replace(/\nsupervisors:\n(?: {2}.*\n)+/u, `\nsupervisors:\n  - { ref: '', role: primary }\n`);
   writeFileSync(join(t, 'empty-owner-watch.yaml'), emptyOwner);
   mkdirSync(join(root, 'graphs', 'loop-agents', owner), { recursive: true });
   copyFileSync(join(REPO, 'graphs', 'loop-agents', owner, 'agent.yaml'), join(root, 'graphs', 'loop-agents', owner, 'agent.yaml'));
@@ -160,7 +161,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (notes.length !== 1 || !notes[0]!.why.startsWith(DEPUTY_PREFIX)) return fail('one-deputy-note', `seed ${seed}: ${JSON.stringify(notes.map(h => h.why.slice(0, 80)))}`);
         if (JSON.stringify(retries) !== JSON.stringify([`${graph}@${window}`, `${graph}@${window}`])) return fail('normalize-then-deputy-retry', `seed ${seed}: ${JSON.stringify(retries)}`);
         if (posts.length !== 1) return fail('one-card', `seed ${seed}: ${JSON.stringify(posts.map(p => p.key))}`);
-        const rawOwner = String((parse(readFileSync(join(REPO, 'graphs', 'triggers', `${graph}.yaml`), 'utf8')) as { loop: { owner: string } }).loop.owner).toUpperCase();
+        const rawOwner = String((readGraphFile(join(REPO, 'graphs', 'triggers', `${graph}.yaml`)) as { loop: { owner: string } }).loop.owner).toUpperCase();
         // DECISION-TIERS-COORDINATOR-OWN (#42011 · decision-routing.yaml loop-exception): OP-owned trigger exceptions route to TC.
         const seat = rawOwner === 'OP' ? 'TC' : rawOwner;
         if (posts[0]!.to !== seat) return fail('card-seat', `seed ${seed}: ${posts[0]!.to} ≠ ${seat}`);
@@ -173,7 +174,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'KPI-OWN-BURST',
     title: 'paid burst host readiness is the guardian KPI: a failed ready run = one incident (merges) · a ready run resolves it · the snapshot drives burst_hosts_ready',
     async run(ctx) {
-      const graph = parse(readFileSync(join(REPO, 'graphs', 'triggers', 'res-burst-lease.yaml'), 'utf8')) as { graph_id: string; nodes: Array<{ node_id: string; input?: Record<string, unknown> }> };
+      const graph = readGraphFile(join(REPO, 'graphs', 'triggers', 'res-burst-lease.yaml')) as { graph_id: string; nodes: Array<{ node_id: string; input?: Record<string, unknown> }> };
       const input = (id: string) => graph.nodes.find(n => n.node_id === id)?.input ?? {};
       const guardian = lintSupervisor('guardian', join(REPO, 'graphs', 'loop-agents')).compiled!;
       const policy = loadIncidentPolicy().policy!;

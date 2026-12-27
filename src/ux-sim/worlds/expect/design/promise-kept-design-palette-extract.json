@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/PROMISE-KEPT-DESIGN-PALETTE-EXTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-DESIGN-PALETTE-EXTRACT",
+      "reason": "Page palette extraction deterministically returns representative HEX colours from painted content only, matching image HEX format and refusing single-colour pages."
+    }
+  }
+}

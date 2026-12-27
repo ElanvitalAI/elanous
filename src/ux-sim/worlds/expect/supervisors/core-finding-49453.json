@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDING-49453": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDING-49453",
+      "reason": "Legacy mustFix in readTerraReview preserves verbatim findings (whitespace and >120 chars) in rebuild queue input and launchArgs[2]."
+    }
+  }
+}

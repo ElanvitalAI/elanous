@@ -74,6 +74,12 @@ describe('DESKTOP-SIMPLE-MODE browser widget', () => {
     expect(seen).toEqual([CHAT_STOP_EVENT]);
   });
 
+  it('a page outside a box drops the name of the box before it', () => {
+    const inBox = tool('o', 'desktop_browser_open', 'done', 0, 1, { url: 'https://a.example/' }, { url: 'https://a.example/', box: 'work' });
+    expect(browserWidget([inBox], false, 2)!.box).toBe('work');
+    expect(browserWidget([inBox, tool('p', 'desktop_browser_open', 'done', 2, 3, { url: 'https://b.example/' }, { url: 'https://b.example/' })], false, 4)!.box).toBeNull();
+  });
+
   it('a new page drops the old page\'s title and capture (never one card mixing two pages)', () => {
     const w = browserWidget([
       tool('a', 'desktop_browser_open', 'done', 0, 1, { url: 'https://a.example/' }, { url: 'https://a.example/', title: 'A', capture: 'data:image/png;base64,AAAA' }),

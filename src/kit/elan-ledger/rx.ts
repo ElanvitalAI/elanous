@@ -3,7 +3,7 @@
 import { organId, resolveOrganAlias } from '../../loop-agent/organ-id.js';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { liveOwnerLiveness } from './owner-liveness.js';
+import { liveOwnerLiveness, type OwnerLiveness } from './owner-liveness.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import { debug } from '../../debug/log.js';
 import { isObj, MIN_MS, loadElanLedgerPolicy, rxPath, type ElanLedgerPolicy } from './policy.js';
@@ -126,8 +126,9 @@ export function appendRxOnce(path: string, list: readonly RxRow[], extra?: (r: R
 
 export interface RxStep { readonly id: string; readonly from: RxStatus; readonly to: RxStatus; readonly row: RxRow }
 /** Pure sweep on one clock: verify true → verified · due passed → next succession address (same tick) · chain spent → escalated. */
-export function sweepRx(list: readonly RxRow[], now: Date, read: KpiRead, p: ElanLedgerPolicy, probe?: ProbeRead): RxStep[] {
+export function sweepRx(list: readonly RxRow[], now: Date, read: KpiRead, p: ElanLedgerPolicy, probe?: ProbeRead, liveness?: OwnerLiveness): RxStep[] {
   const at = now.toISOString(); const out: RxStep[] = [];
+  const actorKey = (role: string) => organId(role.trim().replace(/^role:/iu, '').split('/')[0]!);
   for (const r of list) {
     const spentLease = r.status === 'failed' && r.successionOnFailure === true;
     if (!OPEN.has(r.status) && !spentLease) continue;
@@ -139,11 +140,15 @@ export function sweepRx(list: readonly RxRow[], now: Date, read: KpiRead, p: Ela
     if (!spentLease && ok === true) { out.push({ id: r.id, from: r.status, to: 'verified', row: { ...base, status: 'verified', at, why: `verify holds: ${r.verify}` } }); continue; }
     if (!spentLease && now.getTime() <= Date.parse(r.due)) continue;
     // a legacy row written without a chain still climbs the policy tail (OP · DIRECTOR) — never «spent» on an empty chain
-    // noReader addresses are skipped in place — the chain and the step index keep their positions (a legacy [DIRECTOR, OP] at step 1
-    // still hands to OP), so a skipped address never shifts the next owner
+    // noReader and non-acting (liveness === false) addresses are skipped in place — the chain and the step index keep their positions,
+    // so a skipped address never shifts or re-visits the next owner
     const noReader = new Set((p.rx.noReader ?? []).map(a => a.toUpperCase()));
     const chain = r.succession.length ? r.succession : p.rx.successionTail.filter(a => a !== r.actor);
-    let at_ = r.step; while (at_ < chain.length && noReader.has(chain[at_]!.toUpperCase())) at_ += 1;
+    let at_ = r.step;
+    while (at_ < chain.length && (
+      noReader.has(chain[at_]!.toUpperCase())
+      || (liveness !== undefined && liveness.live(actorKey(chain[at_]!)) === false)
+    )) at_ += 1;
     const next = chain[at_];
     const why = spentLease ? `${r.why ?? 'body leases spent'} · succession requested` : `due ${r.due} passed · ${ok === null ? (pred ? `${pred.kpi} unmeasured` : pr ? `probe ${pr.kind} unmeasured` : 'verify is text only') : `verify false: ${r.verify}`} · ${r.actor} missed`;
     out.push(next
@@ -155,13 +160,13 @@ export function sweepRx(list: readonly RxRow[], now: Date, read: KpiRead, p: Ela
 /** Live sweep of one ledger file (read · sweep · append the steps) · each step row keeps its writer's own fields (readers keep working). */
 /** `view` (TC-ELAN-ACT-ZERO): how the sweep READS a stored row (a writer's read-time policy · e.g. a pre-ladder row read on the declared
  *  ladder) — the stored line is never rewritten; only the sweep's own transition line (hand-off · verified …) is appended, as for any row. */
-export function sweepRxFile(path: string, now: Date, read: KpiRead, p: ElanLedgerPolicy, probe?: ProbeRead, view?: (r: RxRow) => RxRow | null): RxStep[] {
+export function sweepRxFile(path: string, now: Date, read: KpiRead, p: ElanLedgerPolicy, probe?: ProbeRead, view?: (r: RxRow) => RxRow | null, liveness?: OwnerLiveness): RxStep[] {
   // #47630 r1b must 3: read ⊕ sweep ⊕ append under ONE ledger lock — a «carded» close (cardRx) and a due hand-off never interleave
   // (neither writes over a transition the other made after its read)
   mkdirSync(dirname(path), { recursive: true });
   return withFileLockSync(`${path}.lock`, () => {
     const latest = latestRx(path);
-    const steps = sweepRx([...latest.values()].map(x => (view ? view(x.row) : x.row)).filter((r): r is RxRow => r !== null), now, read, p, probe);
+    const steps = sweepRx([...latest.values()].map(x => (view ? view(x.row) : x.row)).filter((r): r is RxRow => r !== null), now, read, p, probe, liveness);
     // OWNER-BODY-RESOLVE r1c: a hand-off names its new body (resolvedTo · the succession) — never the previous actor's raw value
     const ob = require('../owner-body/index.js') as typeof import('../owner-body/index.js');
     const addr = (a: string) => a.trim().replace(/^role:/iu, '').split('/')[0]!.toUpperCase();
@@ -315,10 +320,10 @@ export function reportNonCompliant(contracts: Readonly<Record<string, { readonly
   return { reported: Object.entries(contracts).filter(([, c]) => c.v2 === undefined).map(([id]) => id), stopped: [] };
 }
 /** Direct entry: triage every row, record outcomes, then sweep the same fake-universe ledger. */
-export async function run(input: { readonly universeRoot: string; readonly family?: string; readonly vars?: Readonly<Record<string, string>>; readonly now: Date; readonly triage: readonly TriageInput[]; readonly outcomes?: readonly OutcomeInput[]; readonly read?: KpiRead }): Promise<LedgerRunResult> {
-  const family = input.family ?? 'default'; const vars = input.vars ?? { elan: 'op' }; const p = loadElanLedgerPolicy();
-  const prescriptions = input.triage.map(row => triage(input.universeRoot, family, vars, row, input.now, p));
+export async function run(input: { readonly universeRoot: string; readonly family?: string; readonly vars?: Readonly<Record<string, string>>; readonly now: Date; readonly triage: readonly TriageInput[]; readonly outcomes?: readonly OutcomeInput[]; readonly read?: KpiRead; readonly policy?: ElanLedgerPolicy; readonly liveness?: OwnerLiveness }): Promise<LedgerRunResult> {
+  const family = input.family ?? 'default'; const vars = input.vars ?? { elan: 'op' }; const p = input.policy ?? loadElanLedgerPolicy();
+  const prescriptions = input.triage.map(row => triage(input.universeRoot, family, vars, row, input.now, p, input.liveness ? { liveness: input.liveness } : {}));
   const outcomes = (input.outcomes ?? []).map(row => closeRx(input.universeRoot, family, vars, row, input.now, p));
-  const steps = sweepRxFile(rxPath(input.universeRoot, family, vars, p), input.now, input.read ?? (() => null), p);
+  const steps = sweepRxFile(rxPath(input.universeRoot, family, vars, p), input.now, input.read ?? (() => null), p, undefined, undefined, input.liveness);
   return { prescriptions, outcomes, steps };
 }

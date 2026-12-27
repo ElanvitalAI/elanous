@@ -1,4 +1,8 @@
+import { bindBotConversation } from './bot-conversation.js';
+import { botTurnStop } from '../bots/turn-stop.js';
+import { awaitGlobalPersonaLoad, getGlobalPersonaRegistry } from '../persona/global-registry.js';
 import { rememberConversationAttachments } from '../browser-shared/browser-file-authority.js';
+import { withoutPerson } from '../mcp/call-approval.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { toolFailure } from '../acp/tool-outcome.js';
 import type { ResearchSourceAttribution, ResearchSourceUsage } from '../core-turn/types.js';
@@ -16,6 +20,10 @@ import {
 } from './daemon-history-helper.js';
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk';
 import { personaPromptForChat } from './daemon-runtime.js';
+import { CHAT_SHOWS_PROMPT } from '../acp/chat-shows.js';
+import { pageDraftsGuide, pageGuide } from '../design/page-guide.js';
+import { pageTurnNote, withPageTurn } from '../design/picked-draft-turn.js';
+import { pageOfChat } from '../works/chat-part.js';
 import type { DaemonHistoryMessages } from './daemon-runtime-contract.js';
 import type { DaemonPromptRequest } from './daemon-prompt-request.js';
 import type { DaemonToolSurface } from './daemon-tools/types.js';
@@ -31,6 +39,7 @@ import { appendWebtermContext } from './daemon-tools/webterm-context.js';
 import { buildTerminalCapableTurn } from '../agent/terminal-surface.js';
 import { PTY_SHELL_TOOL_NAMES } from './daemon-tools/pty-shell.js';
 import { createToolCwdResolver } from './tool-cwd.js';
+import { preserveFinalSupplement, type FinalSupplement } from '../core-turn/final-supplement.js';
 
 export interface DaemonPromptTurnResult {
   sessionId: string;
@@ -222,6 +231,17 @@ export async function runDaemonPromptTurn(opts: {
   dispatchToolErrorMessage: string;
 }): Promise<DaemonPromptTurnResult> {
   const { history, request, toolSurface, dispatchToolErrorMessage } = opts;
+  let botTurn: ReturnType<typeof botTurnStop.begin> | undefined;
+  if (typeof request.personaId === 'string' && request.personaId.trim()) {
+    await awaitGlobalPersonaLoad();
+    const { resolvePersonaAddress } = await import('../intake-plane/persona-answer.js');
+    const selected = resolvePersonaAddress(request.personaId, getGlobalPersonaRegistry());
+    if (selected?.bot) {
+      botTurn = botTurnStop.begin();
+      bindBotConversation(request.sessionId, selected.personaId);
+    }
+  }
+  try {
   const sourceResolution = resolveSurfaceKindFromInputSource(request.source);
   const surface = opts.surface ?? sourceResolution.surface;
   const surfaceResolutionReason = opts.surfaceResolutionReason ?? sourceResolution.reason;
@@ -243,7 +263,9 @@ export async function runDaemonPromptTurn(opts: {
     && toolSurface?.specs.some((tool) => RESEARCH_ROUTE_WEB_TOOLS.has(tool.name));
   const fast = shortVerdict.fast && !structuredWebRouteAvailable;
   const reason = shortVerdict.fast && structuredWebRouteAvailable ? 'structured-web-route' : shortVerdict.reason;
-  const activeToolSurface = fast ? undefined : toolSurface;
+  const drawingMeta = request.chatWidgets ? { elanous: { chatWidgets: true } } : undefined;
+  const hasPage = !!request.chatWidgets && !!pageOfChat(history.get(request.sessionId));
+  const activeToolSurface = fast ? undefined : withPageTurn(toolSurface, request.userText, drawingMeta, hasPage);
   const toolsBefore = toolSurface && toolSurface.kind !== 'none' ? toolSurface.specs.length : 0;
   const tools: LLMToolSpec[] = activeToolSurface && activeToolSurface.kind !== 'none'
     ? activeToolSurface.specs
@@ -261,6 +283,8 @@ export async function runDaemonPromptTurn(opts: {
     activeToolSurface,
   );
   const ctrl = new AbortController();
+  if (botTurn?.signal.aborted) ctrl.abort();
+  else botTurn?.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
   if (opts.signal) {
     if (opts.signal.aborted) ctrl.abort();
     else opts.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
@@ -278,7 +302,7 @@ export async function runDaemonPromptTurn(opts: {
           // Image-pipeline followup #1 (2026-05-05) — pass the current
           // request.sessionId through so WebTerminal* tools can auto-
           // resolve scope when the LLM omits sessionId from args.
-          return await activeToolSurface.dispatch(name, args, {
+          const run = () => activeToolSurface.dispatch(name, args, {
             cwd: toolCwdResolver.cwd!,
             resolveWriteCwd: toolCwdResolver.resolveWriteCwd,
             signal: dispatchCtrl.signal,
@@ -303,6 +327,7 @@ export async function runDaemonPromptTurn(opts: {
             // supply onFeedback (skill / CLI path).
             ...(opts.onFeedback ? { emitFeedback: opts.onFeedback } : {}),
           });
+          return await (coreTurnOriginOfInputSource(request.source?.kind) === 'machine' ? withoutPerson(run) : run());
         } finally {
           ctrl.signal.removeEventListener('abort', onAbort);
         }
@@ -348,6 +373,15 @@ export async function runDaemonPromptTurn(opts: {
         request.userText,
         effectiveSystemPrompt,
       );
+  if (!isFirstTurn && request.chatWidgets) {
+    const drawingGuide = pageDraftsGuide(request.userText, request.sessionId)
+      ?? pageGuide(request.userText, { chat: request.sessionId });
+    const drawingNote = pageTurnNote(request.userText, hasPage);
+    messages.unshift({
+      role: 'system',
+      content: [CHAT_SHOWS_PROMPT, drawingGuide, drawingNote].filter((part): part is string => !!part).join('\n\n'),
+    });
+  }
   if (fast && !isFirstTurn) {
     messages.unshift({ role: 'system', content: fastPathGuidance });
   }
@@ -364,10 +398,12 @@ export async function runDaemonPromptTurn(opts: {
   if (turnOrigin !== 'machine' && !(request.source?.kind === 'daemon-api' && request.source.route === '/a2a')) {
     rememberConversationAttachments(request.sessionId, opts.promptBlocks ?? []);
   }
-  const result = await runCoreTurn({
+  let finalSupplement: FinalSupplement | null = null;
+  const finished = await runCoreTurn({
     sessionId: request.sessionId,
     userText: request.userText,
     ...(turnOrigin ? { turnOrigin } : {}),
+    ...(turnOrigin === 'human' ? { personReads: true } : {}),
     messages,
     tools,
     dispatchTool,
@@ -375,9 +411,10 @@ export async function runDaemonPromptTurn(opts: {
     ...(opts.researchEntry ? { researchEntry: opts.researchEntry } : {}),
     ...(terminal?.llmOpts.budgetGrant ? { budgetGrant: terminal.llmOpts.budgetGrant } : {}),
     callbacks: {
+      onFinalAnswerSupplement: (info): void => { finalSupplement = info; },
       onTurnComplete: (newMessages: LLMMessage[]): void => {
         if (ctrl.signal.aborted) return;
-        appendAssistantMessages(history, request.sessionId, newMessages);
+        appendAssistantMessages(history, request.sessionId, preserveFinalSupplement(newMessages, finalSupplement));
       },
       onResearchSourceUsage: (usage, attribution): void => {
         researchSourceUsage = usage;
@@ -386,6 +423,7 @@ export async function runDaemonPromptTurn(opts: {
       ...(opts.onTextDelta
         ? {
             onText: (delta: string, full: string): void => {
+              if (delta === '' && finalSupplement !== null && full === finalSupplement.finalText) full = finalSupplement.answer;
               opts.onTextDelta!(delta, full);
             },
           }
@@ -446,6 +484,8 @@ export async function runDaemonPromptTurn(opts: {
         : {}),
     },
   });
+  const added = finalSupplement as FinalSupplement | null;
+  const result = added !== null && finished.finalText === added.finalText ? { ...finished, finalText: added.answer } : finished;
   if (researchSourceAttribution) researchSourceUsage = citedResearchSourceUsage(result.finalText, researchSourceAttribution);
   if (researchSourceUsage) opts.onResearchSourceUsage?.(researchSourceUsage);
   // Cleanup PR — fire Web Push to subscribed PWA clients ("agent done").
@@ -463,4 +503,5 @@ export async function runDaemonPromptTurn(opts: {
     ...(researchSourceUsage ? { sourceUsage: researchSourceUsage } : {}),
     ...(result.providerFinishReason ? { providerFinishReason: result.providerFinishReason } : {}),
   };
+  } finally { botTurn?.finish(); }
 }

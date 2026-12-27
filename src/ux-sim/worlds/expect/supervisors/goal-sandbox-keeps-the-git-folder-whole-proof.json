@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SANDBOX-KEEPS-THE-GIT-FOLDER-WHOLE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 SANDBOX-LEAVES-THE-GIT-FOLDER-WHOLE",
+      "reason": "Native capsule file tools refuse protected Git settings and outside writes while ordinary Git staging works."
+    }
+  }
+}

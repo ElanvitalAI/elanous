@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
+import { productReader } from '../product-files.js';
 import { simWorldScenarios } from './win-native-vault-dpapi.js';
 
 test('Windows DPAPI scenes exercise the real file backend', async () => {
@@ -13,7 +14,7 @@ test('Windows DPAPI scenes exercise the real file backend', async () => {
     for (const scenario of simWorldScenarios) {
       const result = await scenario.run({
         world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed: 1, universeRoot: join(universeRoot, scenario.id),
-        random: () => 0, device: () => { throw new Error('no device'); }, recorder,
+        random: () => 0, device: () => { throw new Error('no device'); }, readProduct: productReader(join(import.meta.dir, '../../../..'), recorder, new Set()), recorder,
       });
       expect(result).toEqual({ ok: true });
     }

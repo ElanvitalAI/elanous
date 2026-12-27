@@ -20,6 +20,13 @@ import { ResourceLedger } from '../control-plane/ledger.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { acquireLockAsync, withFileLockSync } from '../storage/file-lock.js';
+import { liveBuildFacts } from '../version/live-build-facts.js';
+
+function startupFacts(pid: number): { runningSha: string | null; startedAtMs: number | null } {
+  if (pid !== process.pid) return { runningSha: null, startedAtMs: null };
+  const facts = liveBuildFacts();
+  return { runningSha: facts?.runningSha ?? null, startedAtMs: facts?.startedAtMs ?? null };
+}
 
 const RESOURCE_ID = 'instance:msg-sse';
 const STANDALONE_OWNER = 'msg-sse';
@@ -106,7 +113,7 @@ export function writePostOffice(stateRoot: string, info: {
   const owner = STANDALONE_OWNER;
   const publish = () => new ResourceLedger(stateRoot).register({
     id: RESOURCE_ID, kind: 'instance', machine: hostname(), name: 'msg-sse', owner,
-    endpoint: value.url, attrs: { port: value.port, pid: value.pid, resident: false }, observedAt: Date.now(), ttlMs: RESOURCE_TTL_MS,
+    endpoint: value.url, attrs: { port: value.port, pid: value.pid, resident: false, ...startupFacts(value.pid) }, observedAt: Date.now(), ttlMs: RESOURCE_TTL_MS,
   }, owner);
   const registered = withFileLockSync(join(stateRoot, 'msg', 'sse-registration.lock'), () => {
     const current = readPostOffice(stateRoot);
@@ -188,7 +195,7 @@ export async function writeResidentPostOffice(stateRoot: string, info: { port: n
       throw new Error('post office resource owned by another service');
     if (previous && previous.owner !== RESIDENT_OWNER) ledger.delete(RESOURCE_ID, previous.owner);
     ledger.register({ id: RESOURCE_ID, kind: 'instance', machine: hostname(), name: 'msg-sse', owner: RESIDENT_OWNER,
-      endpoint: value.url, attrs: { port: value.port, pid: value.pid, resident: true }, observedAt: Date.now(), ttlMs: RESOURCE_TTL_MS,
+      endpoint: value.url, attrs: { port: value.port, pid: value.pid, resident: true, ...startupFacts(value.pid) }, observedAt: Date.now(), ttlMs: RESOURCE_TTL_MS,
     }, RESIDENT_OWNER);
     mkdirSync(dirname(postOfficeFile(stateRoot)), { recursive: true });
     writeFileSync(postOfficeFile(stateRoot), `${JSON.stringify(value)}\n`);

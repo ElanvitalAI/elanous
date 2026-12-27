@@ -20,6 +20,7 @@ test('same-head retry discovers a newly published actual GREEN receipt using the
     expect(again.cars[0]?.head).toBe(head);
     expect(resolved).toEqual([dir, dir]);
     expect(attempts[0]?.detail).toContain('merge lock: deadline');
+    expect(attempts.map(attempt => attempt.landed)).toEqual([false, true]);
     expect(attempts.map(({ head, receipt, held }) => ({ head, receipt, held }))).toEqual([{ head, receipt: dir, held: true }, { head, receipt: dir, held: false }]);
     expect(requeues[0]?.[0]?.pr).toBe(1);
     expect(requeues[0]?.[0]?.note).toContain(`receipt=1-${head.slice(0, 12)}-fixture`);

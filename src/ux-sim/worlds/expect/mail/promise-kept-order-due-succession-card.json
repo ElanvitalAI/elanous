@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/PROMISE-KEPT-ORDER-DUE-SUCCESSION-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Live silence-watch tick posts one due card (to federation-ladder parent or sender) and one rejected card (to sender) regardless of order-reference prefix, and none for completed requests."
+    }
+  }
+}

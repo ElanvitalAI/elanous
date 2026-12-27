@@ -34,19 +34,19 @@ describe('SetupDonePage — Phase 2 mount surface', () => {
       tree = create(createElement(NexusProvider, { client, children: createElement(SetupDonePage) }));
     });
     const html = JSON.stringify(tree.toJSON());
-    expect(html).toContain('곧장 chat 으로');
+    expect(html).toContain('Go straight to chat');
     expect(html).toContain('elanous doctor --fix --yes');
     expect(html).toContain('chat.fastPath=true');
     expect(html).toContain('elanous config set chat.fastPath false');
     expect(html).not.toContain('smart');
-    expect(html.indexOf('고칠 것 고치기')).toBeLessThan(html.indexOf('짧은 물음은 빠르게'));
-    expect(html.indexOf('짧은 물음은 빠르게')).toBeLessThan(html.indexOf('현재 LLM provider'));
-    expect(html).toContain('다음 셋업(선택)');
-    expect(html).toContain('필요하면 더 셋업하기');
+    expect(html.indexOf('Fix what can be fixed')).toBeLessThan(html.indexOf('Fast answers to short questions'));
+    expect(html.indexOf('Fast answers to short questions')).toBeLessThan(html.indexOf('Current LLM provider'));
+    expect(html).toContain('Next setup steps (optional)');
+    expect(html).toContain('Set up more if needed');
     expect(tree.root.findByProps({ 'data-testid': 'setup-done-link-channels' }).props.href).toBe('/settings#channels');
     expect(html).not.toContain('Slack');
-    expect(html.indexOf('곧장 chat 으로')).toBeLessThan(html.indexOf('다음 셋업(선택)'));
-    expect(html.indexOf('다음 셋업(선택)')).toBeLessThan(html.indexOf('필요하면 더 셋업하기'));
+    expect(html.indexOf('Go straight to chat')).toBeLessThan(html.indexOf('Next setup steps (optional)'));
+    expect(html.indexOf('Next setup steps (optional)')).toBeLessThan(html.indexOf('Set up more if needed'));
     for (const anchor of ['channels', 'voice', 'ios', 'providers', 'personas', 'tools', 'advanced']) {
       expect(html).toContain(`setup-done-link-${anchor}`);
     }
@@ -57,7 +57,7 @@ describe('SetupDonePage — Phase 2 mount surface', () => {
 describe('SETUP_LINKS inventory contract', () => {
   test('channels link stays on settings but describes only the supported bots', () => {
     const channels = SETUP_LINKS.find(link => link.anchor === 'channels');
-    expect(channels?.description).toBe('Telegram / Discord 봇 연결');
+    expect(channels?.description).toBe('Connect Telegram / Discord bots');
     expect(channels?.description).not.toContain('Slack');
   });
   test('exports 7 link cards', () => {
@@ -112,4 +112,23 @@ describe('SETUP_LINKS inventory contract', () => {
       'voice',
     ]);
   });
+});
+
+test.each(['en', 'ko'])('done page localizes settings links without changing their destinations (%s)', async (locale) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: locale, platform: 'Win32' } });
+  const { act, create } = await import('react-test-renderer');
+  const { NexusProvider } = await import('@/nexus/hooks/use-nexus-context');
+  const client = { getLlmProviders: async () => ({ activeProvider: 'test' }), getChatFastPath: async () => ({ enabled: false }) } as Parameters<typeof NexusProvider>[0]['client'];
+  let tree!: ReturnType<typeof create>;
+  try {
+    await act(async () => { tree = create(createElement(NexusProvider, { client, children: createElement(SetupDonePage) })); });
+    const text = JSON.stringify(tree.toJSON());
+    expect(text).toContain(locale === 'ko' ? '곧장 chat 으로' : 'Go straight to chat');
+    expect(text).toContain(locale === 'ko' ? 'Telegram / Discord 봇 연결' : 'Connect Telegram / Discord bots');
+    expect(tree.root.findByProps({ 'data-testid': 'setup-done-link-channels' }).props.href).toBe('/settings#channels');
+  } finally {
+    if (tree) await act(async () => { tree.unmount(); });
+    if (previous) Object.defineProperty(globalThis, 'navigator', previous); else Reflect.deleteProperty(globalThis, 'navigator');
+  }
 });

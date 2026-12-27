@@ -1,4 +1,5 @@
 // Room subscriptions are separate from the legacy owner-wide push list: that list broadcasts.
+import type { Later } from '../members/later.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -29,7 +30,7 @@ type RecordWithOwner = PushSubscriptionRecord & { owner: string };
 
 export function createRoomPush(opts: {
   dir: string; ledger: RoomLedger;
-  principalForOwner: (owner: string) => RoomPrincipal | null;
+  principalForOwner: (owner: string) => Later<RoomPrincipal | null>;
   send?: (record: PushSubscriptionRecord, payload: PushPayload) => Promise<{ ok: boolean; remove: boolean }>;
 }) {
   const path = join(opts.dir, 'push-subscriptions.json');
@@ -44,7 +45,7 @@ export function createRoomPush(opts: {
       for (const record of read()) {
         try {
           if (!isSafeRoomPushEndpoint(record.subscription?.endpoint)) continue;
-          const principal = opts.principalForOwner(record.owner);
+          const principal = await opts.principalForOwner(record.owner);
           if (!principal || principal.kind !== 'human' || principal.address === message.from || !room.members.has(principal.address) || !canSeeRoom(principal, room)) continue;
           const result = await (opts.send ?? sendPushToRecord)(record, {
             title: 'New room message', body: 'Open Rooms to view it.', url: '/app/rooms', tag: `room-${room.id}`,

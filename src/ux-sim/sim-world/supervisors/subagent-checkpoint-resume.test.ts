@@ -12,7 +12,7 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
   try {
     const recorder = createSimWorldRecorder({ dir: universeRoot, world: 'supervisors', scenario: scene.id, engine: 'legacy', seed: 1 });
     const result = await scene.run({ universeRoot, world: 'supervisors', scenarioId: scene.id, seed: 1,
-      engine: 'legacy', random: () => 0, recorder, device: () => { throw new Error('No UI required'); } });
+      engine: 'legacy', random: () => 0, recorder, device: () => { throw new Error('No UI required'); }, readProduct: () => { throw new Error('Unexpected product read'); } });
     expect(result).toEqual({ ok: true });
   } finally {
     if (previousUniverse === undefined) delete process.env.ELANOUS_SIM_UNIVERSE;

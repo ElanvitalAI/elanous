@@ -214,9 +214,9 @@ export function outOfTrainTick(policy: OutOfTrainPolicy, doors: OutOfTrainDoors,
     if (acts.length >= policy.maxActsPerTick) { stillPending.push(o.commit); continue; }
     let recheck: string; let recheckOk = true;
     if (policy.recheck === 'none') recheck = 'off(policy)';
-    else if (o.commit.pr === null) recheck = 'skipped(no-pr: re-gate needs a PR — 경보 받는 쪽이 판정)';
     else {
-      const r = doors.recheck(o.commit.pr, o.commit.sha);
+      // Keep OutOfTrainDoors.recheck(pr: number, sha) signature unchanged to avoid widening tsc to untouched main importers.
+      const r = doors.recheck(o.commit.pr as number, o.commit.sha);
       recheckOk = r.ok;
       recheck = r.ok ? `pregate-light ${r.job}` : `failed(${r.why}) — 다음 틱 재시도`;
     }

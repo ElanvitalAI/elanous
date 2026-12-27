@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { submit } from './index.js';
-import { liveDeskStore, loadJobKinds, runJobOnce, settlePullPregateJob } from './live.js';
+import { interruptSpotJobs, liveDeskStore, loadJobKinds, runJobOnce, settlePullPregateJob } from './live.js';
 import {
   acceptPullReceipt,
   claimPullEnvelope,
@@ -222,4 +222,31 @@ test('brain-relay accepts receipt upload even while draining and refuses conflic
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('uploaded result survives host interruption and a late result cannot cross the attempt fence', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pull-interrupt-'));
+  try {
+    const store = liveDeskStore(root);
+    const runner: GateRemoteRunner = { local: () => ({ rc: 0, stdout: '', stderr: '' }), ssh: () => { throw new Error('host unavailable'); } };
+    const mk = (pr: string, id: string) => {
+      const job = submit(store, loadJobKinds(), { kind: 'pregate-light', by: 'test', params: { pr, head: HEAD } }, 0).job;
+      store.write({ ...job, status: 'running', host: HOST, remoteRun: { id, transport: 'pull', delta: null } });
+      const stdout = '__GATE_DESK_PREGATE_BEGIN__\n' + JSON.stringify({ head: HEAD, steps: [{ name: 'diff-check', exit: 0 }, { name: 'focused', exit: 0 }, { name: 'changed-tsc', exit: 0 }] }) + '\n__GATE_DESK_PREGATE_END__\n';
+      const upload = makePullReceiptUpload({ id, jobKey: job.key, attempt: 1, host: HOST, head: HEAD }, { rc: 0, ms: 1, stdout, stderr: '\n__GATE_REMOTE_RC=0\n' });
+      return { job, upload };
+    };
+    const first = mk('1001', 'a'.repeat(32));
+    expect(acceptPullReceipt(root, first.upload).ok).toBe(true);
+    expect(acceptPullReceipt(root, first.upload)).toEqual({ ok: true, already: true, collected: true });
+    interruptSpotJobs(root, HOST, 1000);
+    interruptSpotJobs(root, HOST, 1000);
+    expect([store.read(first.job.key)?.status, store.read(first.job.key)?.attempt]).toEqual(['running', 1]);
+    const settled = settlePullPregateJob(root, first.job.key, 1, { pregateBoundary: { seatState: join(root, 'seat'), runner, pull: true } });
+    expect([settled?.status, settled?.result?.rc]).toEqual(['done', 0]);
+    const late = mk('1002', 'b'.repeat(32));
+    interruptSpotJobs(root, HOST, 2000);
+    expect([store.read(late.job.key)?.status, store.read(late.job.key)?.attempt]).toEqual(['queued', 2]);
+    expect(acceptPullReceipt(root, late.upload).ok).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

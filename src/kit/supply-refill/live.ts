@@ -25,6 +25,8 @@ export interface RefillWorld {
   openPrs(): readonly OpenPrRef[] | null;
   /** git against the ONE origin/main git dir · stdout or null */
   git(args: readonly string[]): string | null;
+  /** Repository used by git, when launch preflight can inspect origin/main. */
+  gitDir?: string;
   /** the cell ledger write (the board's own pin line) */
   setCellBody(version: string, id: string, body: string): void;
   hotFiles(): readonly string[];
@@ -210,7 +212,21 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
     } } : {}),
     clock: () => Date.now(),
     isScene: id => kindOf(id, conductorPolicy) === 'sim-scene',
-    verify: goal => verifyGoal(goal.id, goal.goal, conductorPolicy),
+    verify: goal => {
+      const errors = verifyGoal(goal.id, goal.goal, conductorPolicy);
+      if (errors.length) return errors;
+      try {
+        if (!world.gitDir) return [];
+        const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
+        const main = spawnSync('git', ['-C', world.gitDir, 'rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main^{commit}'], { encoding: 'utf8', timeout: 5_000 });
+        if (main.status !== 0 || !main.stdout.trim()) return [];
+        const { preflightBatchGoal } = require('../../worker/fleet-batch-preflight.js') as typeof import('../../worker/fleet-batch-preflight.js');
+        const { error } = preflightBatchGoal({ id: goal.id, goal: goal.goal, files: goal.files, contract: goal.contract }, world.gitDir, now, undefined, 'refs/remotes/origin/main');
+        return error ? [error] : [];
+      } catch {
+        return [];
+      }
+    },
     inject: (rows: readonly RefillGoal[], need: number) => {
       const at = now.toISOString();
       const w = withConductorLock(conductorDir, `dsp-supply-refill-${process.pid}`, now, policy.conductor_lock_stale_min, l => {
@@ -294,6 +310,7 @@ export async function liveSupplyRefill(stateRoot: string): Promise<string> {
   const gitDir = fedGitDir();
   const pipeline = loadPipelineCheckPolicy();
   const { line } = await runSupplyRefill(stateRoot, {
+    gitDir,
     now: () => new Date(),
     boards: lookahead => releaseBoards(lookahead, releaseLine(lookahead, { ledgerRoot: stateRoot }))
       .map(v => ({ version: v, items: listChecklist(v, stateRoot).items })),

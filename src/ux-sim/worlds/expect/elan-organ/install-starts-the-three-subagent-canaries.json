@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/INSTALL-STARTS-THE-THREE-SUBAGENT-CANARIES": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial evidence: verified installation reaches the fleet lead; automatic subagent canaries remain unproven."
+    }
+  }
+}

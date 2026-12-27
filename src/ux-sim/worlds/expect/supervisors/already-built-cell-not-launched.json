@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ALREADY-BUILT-CELL-NOT-LAUNCHED": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-ALREADY-BUILT-CELL-NOT-LAUNCHED",
+      "reason": "A cell with a landed PR and green GOAL-<cell>-PROOF on main is not launched again and awaits adjudication."
+    }
+  }
+}

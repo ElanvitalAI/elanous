@@ -1,6 +1,7 @@
 // The ELS server owns these markers. A view watches only its own directory,
 // even when hidden, so the first viewer can wake it without polling.
-import { existsSync, mkdirSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { liveWatch, type LiveWatcher } from '../util/live-watch.js';
 import { join } from 'node:path';
 import type { BoardVisibility } from '../tui/board-terminal.js';
 
@@ -12,8 +13,8 @@ export function loopViewVisibility(dir: string): BoardVisibility {
     subscribe(report) {
       const update = () => report(existsSync(marker(dir)));
       // Subscribe before reading so a change during startup cannot be lost.
-      let watcher: ReturnType<typeof watch>;
-      try { watcher = watch(dir, { persistent: false }, update); }
+      let watcher: LiveWatcher;
+      try { watcher = liveWatch(dir, { persistent: false }, update); }
       catch (error) {
         report((error as NodeJS.ErrnoException).code !== 'ENOENT');
         return () => {};

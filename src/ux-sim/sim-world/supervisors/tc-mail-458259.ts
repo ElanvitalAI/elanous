@@ -45,12 +45,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     checkStore.close();
     const mailEvidence = { intake, replay, filed, rows, unread: unread.length, replies: replies.map(m => ({ replyTo: m.replyTo, body: m.body })), receipts };
     ctx.recorder.event('tc-mail-intake', mailEvidence);
-    if (intake.read !== 1 || intake.routed?.['fleet-goal'] !== 1 || replay.read !== 0 || filed.length !== 1
-      || filed[0]?.cell !== 'TC-MAIL-458259' || filed[0]?.mail !== 458259 || filed[0]?.owner !== 'TC'
-      || filed[0]?.body !== ask || !filed[0]?.claim.includes('HAND-110·HAND-105')
-      || !rows.some(r => r.id === 'tc:mail#458259' && r.status === 'verified') || unread.length !== 0
-      || replies.filter(m => m.replyTo === 458259).length !== 1 || !receipts.some(r => r.state === 'seen')) {
-      return { ok: false, reason: 'TC mail intake did not file and acknowledge the request once', diff: JSON.stringify(mailEvidence) };
+    if (intake.read !== 1 || intake.routed?.['fleet-goal'] !== 1 || replay.read !== 0 || filed.length !== 0
+      || rows.filter(r => r.id === 'tc:mail#458259').length !== 1
+      || !rows.some(r => r.id === 'tc:mail#458259' && r.status === 'open' && r.why?.includes('cause not known')) || unread.length !== 1
+      || replies.filter(m => m.replyTo === 458259).length !== 0 || receipts.some(r => r.state === 'seen')) {
+      return { ok: false, reason: 'TC mail did not remain unread with one open row', diff: JSON.stringify(mailEvidence) };
     }
     const card = loadCard('dsp');
     const memory = fileAgentMemory(ctx.universeRoot, card.id, card.supervisor);

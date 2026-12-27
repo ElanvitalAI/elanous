@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BRD-FEEDS-THE-READY-LIST": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "BRD keeps a ready list in the order of the roster; landed, running, held or overlapping cells are not in it; a goal refused as too large comes back as parts and the whole is not started again."
+    }
+  }
+}

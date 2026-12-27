@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { MoreHorizontal, X } from 'lucide-react';
@@ -10,6 +10,7 @@ import { useShowBeta } from '@/lib/show-beta';
 import { NAV_GROUPS, NAV_SHOW_HIDDEN_KEY, NAV_SHOW_LABS_KEY, SIDEBAR_NAV_ITEMS, visibleNavGroups, type NavGroupId } from './sidebar-nav-items';
 import { NAV_PREFS_EVENT, readFlag } from './nav-visibility-prefs';
 import { userIntentLogger } from '@/lib/user-intent-logger';
+import { HeadquartersEntry } from '@/components/hq/HeadquartersEntry';
 
 export function MobileBottomTabs() {
   const pathname = usePathname();
@@ -82,11 +83,11 @@ export function MobileBottomTabs() {
     <>
       <nav aria-label="Bottom tabs" className="h-[calc(3.5rem+env(safe-area-inset-bottom))] shrink-0 border-t border-border bg-background pb-[env(safe-area-inset-bottom)]">
         <div className="flex h-full items-stretch">
-          {tabs.map((group) => {
+          {tabs.map((group, index) => {
             const Icon = group.icon;
             const selected = activeGroup?.id === group.id;
             const className = `flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${selected ? 'font-semibold text-primary' : 'text-muted-foreground'}`;
-            return group.items.length === 1 ? (
+            const tab = group.items.length === 1 ? (
               <Link key={group.id} href={group.items[0]!.href as never} aria-label={group.label} aria-current={selected ? 'page' : undefined} className={className} onClick={() => recordNavigation(group.items[0]!.href)}>
                 <Icon aria-hidden className="h-5 w-5" /><span>{group.label}</span>
                 {role === 'general' && showBeta && group.items[0]!.href !== '/settings' && routeMaturity(group.items[0]!.href) === 'beta' && <span className="text-[10px] text-primary">Beta</span>}
@@ -96,6 +97,8 @@ export function MobileBottomTabs() {
                 <Icon aria-hidden className="h-5 w-5" /><span>{group.label}</span>
               </button>
             );
+            // HQ-MENU — «Headquarters» is the tab after Chat.
+            return index === 0 ? <Fragment key={group.id}>{tab}<HeadquartersEntry variant="tab" /></Fragment> : tab;
           })}
           <button type="button" aria-label="More" aria-expanded={open === 'more'} aria-controls="mobile-nav-sheet" onClick={(event) => { triggerRef.current = event.currentTarget; setOpen('more'); }} className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${activeGroup && !activeGroup.bottomTab ? 'font-semibold text-primary' : 'text-muted-foreground'}`}>
             <MoreHorizontal aria-hidden className="h-5 w-5" /><span>More</span>

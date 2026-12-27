@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-51381-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A parked train wakes when its cheap check ends during or after replacement."
+    }
+  }
+}

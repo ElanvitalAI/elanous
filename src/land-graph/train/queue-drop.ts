@@ -95,7 +95,7 @@ export function parseQueueDrops(text: string, opts: { seatState?: string; repo?:
 
 /** The intake's `dropped` port: cache ledger bytes by size ⊕ mtime, but recheck receipts each read · no file = no drops. A read error
  *  throws (the intake records `train.green-intake-drops-unreadable` and reads no drops this sweep — the old behaviour). */
-export function queueDropReader(file: string, opts: { seatState?: string; repo?: string } = {}): () => ReadonlyMap<number, QueueDrop> {
+export function queueDropReader(file: string, opts: { seatState?: string; repo?: string; stateRoot?: string; raw?: boolean } = {}): () => ReadonlyMap<number, QueueDrop> {
   let cache: { key: string; text: string } | null = null;
   const releases = newReleaseCache();
   return () => {
@@ -103,7 +103,22 @@ export function queueDropReader(file: string, opts: { seatState?: string; repo?:
     try { const st = statSync(file); key = `${st.size}:${st.mtimeMs}`; }
     catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map(); throw e; }
     if (cache?.key !== key) cache = { key, text: readFileSync(file, 'utf8') };
-    return parseQueueDrops(cache.text, opts, releases);
+    const drops = parseQueueDrops(cache.text, opts, releases);
+    if (opts.raw || ![...drops.values()].some(d => d.why.startsWith('proof only:'))) return drops;
+    try {
+      const live = require('./live.js') as typeof import('./live.js');
+      const defaults = live.livePaths();
+      const paths = { ...defaults, ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}), ...(opts.repo ? { repo: opts.repo } : {}) };
+      const config = live.trainPolicyReader(paths.stateRoot)().proofOnly, open = config?.on ? live.sharedOpenList(paths) : null;
+      const byPr = new Map(open?.prs.map(p => [p.number, p]));
+      const aside = [...drops].filter(([, d]) => d.why.startsWith('proof only:')), rows = aside.flatMap(([pr, d]) => {
+        const record = byPr.get(pr), head = record?.headRefOid;
+        return record && typeof head === 'string' && (!record.state || record.state === 'OPEN') && (head.startsWith(d.head) || d.head.startsWith(head)) ? [{ pr, record }] : [];
+      });
+      const stands = config?.on ? (require('./proof-facts.js') as typeof import('./proof-facts.js')).proofStands(paths.stateRoot, rows, config) : new Set<number>();
+      for (const [pr] of aside) if (!stands.has(pr)) drops.delete(pr);
+    } catch { for (const [pr, d] of drops) if (d.why.startsWith('proof only:')) drops.delete(pr); }
+    return drops;
   };
 }
 

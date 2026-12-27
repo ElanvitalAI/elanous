@@ -62,6 +62,8 @@ test('a rail that registers a contract scene re-judges that cell next tick · a 
     decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
     judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]?.id ?? 'x'], reason: 'seeded' })) }),
     simSummaries: () => [], prSimSummaries: () => [],
+    // The synthetic landed heads contain a readable scene; no receipt is supplied.
+    simSourceAt: () => 'export const scene = () => true;',
     expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
   };
   const tick = () => withPolicies(policies, () => runTick({ now: new Date(nowMs), version: '0.4.19', build: 'b'.repeat(40), cells: [...cells.values()], prFacts: facts, holds: [], blocks: [], hands: [] }, ports));

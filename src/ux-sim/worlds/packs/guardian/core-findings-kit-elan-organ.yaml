@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: CORE-FINDINGS-KIT-ELAN-ORGAN
+    module: src/ux-sim/sim-world/guardian/core-findings-kit-elan-organ.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-SERVER-REACHES-BRAINS": {
+      "expect": "green",
+      "reason": "A check server reaches HQ's brains by the relay address in its own home; an expired key is rejected before a brain is asked without disclosing lease contents, a refused answer goes to the next brain, a security file only to codex and is held, and a server without a road hands the clash on",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -588,11 +588,8 @@ export function TerminalTabs({
       }
       const entries = parsed.entries as DaemonListEntry[];
       const daemonIds = entries.map((t) => t.terminalId);
-      const daemonIdSet = new Set(daemonIds);
-      for (const id of hiddenTabIdsRef.current) {
-        if (!daemonIdSet.has(id)) hiddenTabIdsRef.current.delete(id);
-      }
-      saveHiddenTabIds([...hiddenTabIdsRef.current]);
+      // A restarted daemon may temporarily list no terminals while older
+      // in-flight spawns are still arriving. Only an explicit Add unhides an id.
       setDaemonKnowledge({ sessionId, entries: new Map(entries.map((t) => [t.terminalId, t])) });
       debugLog('webterm.tabs.list', {
         sessionId,

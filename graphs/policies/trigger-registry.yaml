@@ -23,7 +23,8 @@ run_concurrency:
   # fleet-conductor deferred 4–8 ticks · 8 → 0. Was 12 (12-01 → 12-11).
   # LAND-GRAPH-RESERVE-MEMBER (OP 12-15 00:5x KST · 착지 KPI 1순위): 19 = reserve 11 ⊕ ordinary 8 — the land body joins the reserve with
   # its own slot (below) and the ordinary floor stays 8. Was 18 (12-11 → 12-15).
-  hq_max: 19
+  # FU-MAIN-F8010E2039EC0CE913C9: reserve 12 ⊕ ordinary 8; replay needs an extra supervisor slot and start.
+  hq_max: 20
   # TRIGGER-SUPERVISOR-RESERVED-SLOTS (12-09 08:2x KST): train-manager had no tick for 2 h while hq_max stayed full of ordinary
   # runs (185 deferred windows) and landing fell to 7–9/h. Supervisor loops admit into their own slots outside hq_max; a
   # supervisor window still deferred past lag_min sheds the newest ordinary live runs (exact pid ⊕ start · the run's own retry
@@ -79,7 +80,7 @@ run_concurrency:
     # (5/5) · as a batch it started 0 of 5 windows in that hour (27 defer ticks). Was 10.
     # GUARDIAN trigger.supervisor_reserve.slots default and bounds. Leave room for yield_last
     # at the low end and four landing slots plus one ordinary slot at the high end.
-    slots: 11
+    slots: 12
     slots_range: [2, 14]
     # exceptions (no supervises edge names them yet — the owner adds the edge to its agent.yaml, then the line goes · a batch here is
     # still classed out unless bounded by per_graph below):
@@ -131,17 +132,24 @@ run_concurrency:
     # ticks; at 14 it is never pushed. +2 bun boots a minute ≈ +0.05 core (≈1.5 CPU-s a boot) — the load shed (load1/core > 3 → 6)
     # stays the brake. Was 12 (TRIGGER-LAUNCH-CAP 12-11 08:59 · 30 starts/60 s at load1 52).
     # Keep six ordinary starts while admitting ten supervisor starts. Open slots and the load brake stay unchanged.
-    max: 16
+    max: 17
     # SUPERVISOR-RESERVE-RESHAPE (OP 12-11 · partition): the reserve's starts stop here too (12-10→11 the reserve-first pass took 8–11
     # of 12 every tick → 15,317 ordinary «max − supervisor_max reached» defers). 8 = the 25 members' due windows p90 4.5/min × one
     # full pass every ~2 min (12-11 02:54–03:38Z: launches in 24 of 44 minutes) → ~9 a pass; replay: 7 → 88 % · 8 → 97 %. Ordinary
     # 14 − 8 = 6 a minute (shed 6: reserve 5 · ordinary 1). Was 4.
     # SUPERVISOR-RESERVE-RESHAPE (12-17): replay 12-11 04:00–05:00Z with current declarations and 11 slots:
     # 8 starts → 85%, 9 → 87.5%, 10 → 90%. The earlier window runs 96.4% at 10.
-    supervisor_max: 10
+    # FU-MAIN-F8010E2039EC0CE913C9: with 12 slots, 11 starts replay at 96.2% / 94.7%.
+    # Keep six ordinary starts and the existing load shed while restoring both supervisor windows above 90%.
+    supervisor_max: 11
     shed:
       load1_per_core: 3
       max: 6
+      # Reflex, dedicated and short starts have separate limits and no longer fill the shared brake.
+      # The replay counts above predate this change; these four get bounded places when the gate is full.
+      own:
+        graphs: [review-loop-agent, judge-butler, hand-tab-health, land-graph]
+        max: 4
       # SHED-KEEPS-ITS-ORDER: with the brake on, these start before everything else and may use any free start; reports, counts and checks
       # wait behind them, and each pass writes how many waited and why (log `launch-cap`: held, heldSample).
       # dsp-agent (12-23): its windows of 20:24–21:14 and 21:45–22:14 KST waited here at load 60–70, so nobody looked at free seats and
@@ -240,6 +248,7 @@ run_timeout:
     # join 154 ⊕ onboard 551) — 1800 s is 2× the slowest; a run cut there is final (timeout · no retry) and the next cron window starts a fresh one (max_attempts 1 · the fleet
     # ledger keeps a half-onboarded host in its own state).
     guardian-spot-workers: 1800
+    guardian-spot-end-orders: 1800
     # gate-desk goal_deadline_min 5 — one desk pass is seconds; 5 min is a hung desk.
     gate-desk: 300
     # LATEST-REFRESH-STARVED-WAIVER-HELD: the generic 65 min cron deadline excluded this member as a batch.

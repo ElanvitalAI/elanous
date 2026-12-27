@@ -3,9 +3,11 @@
 // session-rotation deterministic handoff · runTurn wire messages) inside an isolated test universe (LLM 0 · network 0).
 // The provider double reads ONLY the actual wire messages received by runTurn — reverting any product door breaks the wire
 // payload and fails the verdict honestly.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { testFakeLlmFencesInjectedProvider } from '../ux-sim/fake-llm.js';
 import { debug } from '../debug/log.js';
 import type { LLMMessage, LLMProvider } from '../llm/types.js';
 import { memoryRoot } from '../memory.js';
@@ -199,6 +201,50 @@ async function tracedRecall<T>(fn: () => Promise<T> | T): Promise<{ value: T; ro
   try { return { value: await fn(), rows }; } finally { (debug as { log: typeof debug.log }).log = original; }
 }
 
+async function runEvalInUnfencedChild(opts: {
+  readonly universeRoot: string;
+  readonly seed: number;
+  readonly engine: string;
+  readonly command?: string;
+  readonly head?: string | null;
+  readonly receiptPath?: string;
+}): Promise<ContextMemoryUpgradeReceipt> {
+  const tempReceipt = !opts.receiptPath;
+  const targetReceiptPath = opts.receiptPath ?? join(opts.universeRoot, '.child-e4-receipt.json');
+  mkdirSync(opts.universeRoot, { recursive: true });
+  const script = `import { runContextMemoryUpgradeEval } from ${JSON.stringify(import.meta.url)};
+    await runContextMemoryUpgradeEval(JSON.parse(process.argv[1]));`;
+  const child = spawn(process.execPath, ['-e', script, JSON.stringify({ ...opts, receiptPath: targetReceiptPath })], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      NODE_ENV: 'test',
+      ELANOUS_TEST_FAKE_LLM: '1',
+      ELANOUS_LLM_MODE: '',
+      ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '',
+      ELANOUS_UX_SIM_RUN_ID: '',
+      ELANOUS_SIM_UNIVERSE: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  let err = '';
+  child.stdout?.on('data', (chunk) => { out += chunk; });
+  child.stderr?.on('data', (chunk) => { err += chunk; });
+  const code = await new Promise<number | null>((resolveClose, rejectClose) => {
+    child.on('error', rejectClose);
+    child.on('close', resolveClose);
+  });
+  if (code !== 0 || !existsSync(targetReceiptPath)) {
+    throw new Error(`context-memory-upgrade child eval failed (code=${code}): ${err || out}`);
+  }
+  try {
+    return JSON.parse(readFileSync(targetReceiptPath, 'utf8')) as ContextMemoryUpgradeReceipt;
+  } finally {
+    if (tempReceipt) rmSync(targetReceiptPath, { force: true });
+  }
+}
+
 /** Run the complete synthetic 5-query CONTEXT-MEMORY-UPGRADE evaluation + 4 failure paths inside `universeRoot`. */
 export async function runContextMemoryUpgradeEval(opts: {
   readonly universeRoot: string;
@@ -208,6 +254,9 @@ export async function runContextMemoryUpgradeEval(opts: {
   readonly head?: string | null;
   readonly receiptPath?: string;
 }): Promise<ContextMemoryUpgradeReceipt> {
+  if (testFakeLlmFencesInjectedProvider()) {
+    return runEvalInUnfencedChild(opts);
+  }
   const saved: Record<string, string | undefined> = {
     HOME: process.env.HOME,
     ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR,

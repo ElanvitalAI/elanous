@@ -26,6 +26,8 @@ describe('review-loop kit', () => {
   });
 
   test('a time limit is told from an unreachable host, also next to one', () => {
+    expect(ranOutOfTime('time limit')).toBe(true);
+    expect(ranOutOfTime('time limit · ssh 255')).toBe(true);
     expect(ranOutOfTime('time limit 386s')).toBe(true);
     expect(ranOutOfTime('time limit 386s · ssh 255')).toBe(true);
     expect(ranOutOfTime('ssh unavailable')).toBe(false);
@@ -41,8 +43,19 @@ describe('review-loop kit', () => {
 
   test('overload streak counts only inside the cool window', () => {
     const now = new Date('2027-01-01T01:00:00Z');
-    expect([...overloadedNow({ overload: { terra: { streak: 2, lastAt: '2027-01-01T00:45:00Z' }, grok: { streak: 1, lastAt: '2027-01-01T00:59:00Z' } } }, policy, now)]).toEqual(['terra']);
-    expect([...overloadedNow({ overload: { terra: { streak: 2, lastAt: '2027-01-01T00:20:00Z' } } }, policy, now)]).toEqual([]);
+    expect([...overloadedNow({ overload: { terra: { streak: 2, lastAt: '2027-01-01T00:45:00Z' }, grok: { streak: 1, lastAt: '2027-01-01T00:59:00Z' } } }, policy, now, dec(1, 'terra'))]).toEqual(['terra']);
+    expect([...overloadedNow({ overload: { terra: { streak: 2, lastAt: '2027-01-01T00:20:00Z' } } }, policy, now, dec(1, 'terra'))]).toEqual([]);
+  });
+
+  test('overload keeps the oldest usable reviewer and leaves other blocks in force', () => {
+    const now = new Date('2027-01-01T01:00:00Z');
+    const state = { overload: { terra: { streak: 2, lastAt: '2027-01-01T00:45:00Z' }, 'claude-acp': { streak: 2, lastAt: '2027-01-01T00:50:00Z' } } };
+    const both = dec(1, 'terra', { grok: 'quota' });
+    expect([...overloadedNow(state, policy, now, both)]).toEqual(['claude-acp']);
+    const quota = dec(1, 'terra', { 'claude-acp': 'quota', grok: 'quota' });
+    expect(pickReviewer(quota, overloadedNow(state, policy, now, quota)).reviewer).toBe('terra');
+    const blocked = dec(1, 'terra', { terra: 'quota', 'claude-acp': 'sign-in', grok: 'policy' });
+    expect(pickReviewer(blocked, overloadedNow(state, policy, now, blocked)).reviewer).toBeNull();
   });
 
   test('run state: result → done · alive past 15 min → stalled · dead with 529 → overload · dead otherwise → failed', () => {
@@ -56,6 +69,21 @@ describe('review-loop kit', () => {
       runState(run, { alive: false, result: null, logTail: 'error 529 overloaded_error', now: at(3), policy }),
       runState(run, { alive: false, result: null, logTail: 'diff read failed', now: at(3), policy }),
     ]).toEqual(['done', 'running', 'stalled', 'overload', 'failed']);
+  });
+
+  test('run state: preserves error provenance across intervening lines and resets on a new named source', () => {
+    const run: RunRow = { pr: 1, head: H, reviewer: 'terra', token: 't', pid: 1, startedAt: '2027-01-01T00:00:00Z', attempt: 1, log: '' };
+    const now = new Date('2027-01-01T00:03:00Z');
+    const classify = (logTail: string) => runState(run, { alive: false, result: null, logTail, now, policy });
+    expect([
+      classify('GitHub API error\nrequest failed\nrate limit exceeded'),
+      classify('gh-governor: GraphQL 429\nretrying after backoff\nrate limit exceeded'),
+      classify('Codex API error\nrequest failed\nrate limit exceeded'),
+      classify('Codex API error\nrequest failed\n{"failureReason":"rate limit exceeded"}'),
+      classify('GitHub API error\nrequest failed\n{"failureReason":"rate limit exceeded"}'),
+      classify('Codex API error\ngate API error\nrequest failed\nrate limit exceeded'),
+      classify('rate limit exceeded'),
+    ]).toEqual(['failed', 'failed', 'overload', 'overload', 'failed', 'failed', 'failed']);
   });
 
   test('an unparsed FAIL is never cleared as an over-strict finding', () => {

@@ -1,6 +1,16 @@
 {
   "schema": 1,
   "entries": {
+    "land/GOAL-GATE-RECEIPT-IDENTITY": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A gate receipt is reused only for matching head, complete inputs and graph contents; unknown inputs are asked again."
+    },
+    "land/WALK-GOES-ON-FROM-ITS-LAST-STEP": {
+      "expect": "green",
+      "reason": "A goal walk whose process died writes its step and «the process ended», skips young green gates at the same head once, waits on a running repair, and escalates on a second death.",
+      "greenSince": "2026-12-26"
+    },
     "land/GOAL-TO-MAIN-GREEN": {
       "expect": "green",
       "greenSince": "2026-12-22",
@@ -80,6 +90,11 @@
       "expect": "green",
       "reason": "Review of #51396: ticks that overlap, a typed run and a PR with the same head could start a second run of one PR or block another.",
       "greenSince": "2026-12-23 FLEET-PR-WALKS-ON"
+    },
+    "land/GOAL-TO-MAIN-REPAIR-NOT-BEGUN": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A repair that no body began is no try: the walk says what it waits for, asks once more, then a person reads the true reason."
     }
   }
 }

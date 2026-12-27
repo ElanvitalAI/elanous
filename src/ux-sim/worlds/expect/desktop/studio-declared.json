@@ -10,6 +10,11 @@
       "expect": "green",
       "reason": "A studio plugin without code installs from a signed market, is listed when its packs are known, passes verify and self-test, and is removed.",
       "greenSince": "2026-12-24"
+    },
+    "desktop/PROMISE-KEPT-STUDIO-DECLARED": {
+      "expect": "green",
+      "reason": "The original declaration checks hold, and activation names an unknown pack until installation; invalid access is rejected when read.",
+      "greenSince": "2026-12-26"
     }
   }
 }

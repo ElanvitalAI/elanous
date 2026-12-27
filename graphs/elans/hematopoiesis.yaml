@@ -1,30 +1,35 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: elan-hsc-cytokines
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 # ELAN-HSC-POOL-1 — declarative policy; execution belongs to the pool implementation.
 schema: hematopoiesis/1
 owner: GUARDIAN
-graph_id: elan-hsc-cytokines
-version: 1
 loop:
   trigger:
-    events: [cytokine.demand]
-entry_node: observe
-terminal_nodes: [done, failed]
+    events: [ cytokine.demand ]
+entry: observe
+terminal: [ done, failed ]
 nodes:
-  - { node_id: observe, kind: agent, recipe: 'handler:cytokine-observe', max_visits: 1 }
-  - { node_id: judge, kind: judge, recipe: 'handler:cytokine-judge', max_visits: 1 }
-  - { node_id: gate, kind: gate, recipe: 'handler:cytokine-gate', max_visits: 1 }
-  - { node_id: apply, kind: agent, recipe: 'handler:cytokine-apply', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: observe, type: agent, recipe: 'handler:cytokine-observe', max_visits: 1 }
+  - { id: judge, type: judge, recipe: 'handler:cytokine-judge', max_visits: 1 }
+  - { id: gate, type: gate, recipe: 'handler:cytokine-gate', max_visits: 1 }
+  - { id: apply, type: agent, recipe: 'handler:cytokine-apply', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: observe, on: outcome, map: { ok: judge, fail: failed } }
   - { from: judge, on: outcome, map: { ok: gate, fail: failed } }
   - { from: gate, on: outcome, map: { ok: apply, fail: failed } }
   - { from: apply, on: outcome, map: { ok: done, fail: failed } }
 pool:
-  hosts: [fleet, spot]
-  refuse_hosts: [hq]
+  hosts: [ fleet, spot ]
+  refuse_hosts: [ hq ]
   max_jobs_per_cell: 1
-  reset_on_release: [clean_worktree, revoke_temporary_credentials, record_state]
+  reset_on_release: [ clean_worktree, revoke_temporary_credentials, record_state ]
   reset_failure: terminate
   # ELAN-HSC-POOL 조각 2 (kit/elan-stem · the built-in supervisor): the same recipe ⊕ the same input differentiated this many times
   # inside the window is refused (elan.stem.runaway) — a pool that cannot catch its own loop is not allowed (대표 12-06 21:5x).
@@ -33,79 +38,79 @@ pool:
 stem:
   min: 1
   max: 20
-  needs: [shallow_main_checkout, core_bun_dependencies, subscription_brain, gh_auth, actor_registration]
-  excludes: [pwa, desktop, chrome, sim_world]
+  needs: [ shallow_main_checkout, core_bun_dependencies, subscription_brain, gh_auth, actor_registration ]
+  excludes: [ pwa, desktop, chrome, sim_world ]
 progenitors:
   pwa-build:
     parent: stem
-    hosts: [spot] # heavy pool; spot is the large-host class for this policy
+    hosts: [ spot ] # heavy pool; spot is the large-host class for this policy
     min: 0
     max: 2
-    needs: [pwa_dependencies, nexus_build_cache]
+    needs: [ pwa_dependencies, nexus_build_cache ]
   browser:
     parent: stem
-    hosts: [spot]
+    hosts: [ spot ]
     min: 0
     max: 2
-    needs: [chrome, browser_profile, browser_extension]
+    needs: [ chrome, browser_profile, browser_extension ]
   sim:
     parent: stem
-    hosts: [spot]
+    hosts: [ spot ]
     min: 0
     max: 2
-    needs: [userns, sim_world]
+    needs: [ userns, sim_world ]
 cytokines:
   writer: GUARDIAN
   formula: clamp_weighted_sum
-  upper_bounds: [lineage_max, monthly_budget, host_room]
+  upper_bounds: [ lineage_max, monthly_budget, host_room ]
   idle_zero_minutes: 30
   signals:
-    stem: {needs_merge: 1, stale_touch_over_threshold: 0.5, review_must_fix: 0.5, cell_decomposition: 0.2}
-    pwa-build: {pwa_build_requests: 1}
-    browser: {browser_requests: 1}
-    sim: {sim_requests: 1}
+    stem: { needs_merge: 1, stale_touch_over_threshold: 0.5, review_must_fix: 0.5, cell_decomposition: 0.2 }
+    pwa-build: { pwa_build_requests: 1 }
+    browser: { browser_requests: 1 }
+    sim: { sim_requests: 1 }
 recipes:
   - id: smart-merge
     lineage: stem
-    needs: [git, gh_auth]
-    tools: [smart-merge, remote_changed_file_tsc, focused_tests]
+    needs: [ git, gh_auth ]
+    tools: [ smart-merge, remote_changed_file_tsc, focused_tests ]
     brain: subscription
-    rights: [read_pr, write_resolution_receipt]
+    rights: [ read_pr, write_resolution_receipt ]
     supervisor: TRAIN-MANAGER
-    input_schema: {required: [pr, ownDiffId, main]}
+    input_schema: { required: [ pr, ownDiffId, main ] }
     output: resolution-patch-receipt
     max_wall_min: 30
     push_to_pr: false
   - id: stale-keeper
     lineage: stem
-    needs: [git, gh_auth]
-    tools: [smart-merge]
+    needs: [ git, gh_auth ]
+    tools: [ smart-merge ]
     brain: subscription
-    rights: [read_pr, write_resolution_receipt]
+    rights: [ read_pr, write_resolution_receipt ]
     supervisor: TRAIN-MANAGER
-    input_schema: {required: [pr, ownDiffId, main]}
+    input_schema: { required: [ pr, ownDiffId, main ] }
     output: refreshed-resolution-patch-receipt
     max_wall_min: 30
     push_to_pr: false
   - id: review-fix
     lineage: stem
-    needs: [git, gh_auth]
-    tools: [git, remote_changed_file_tsc, focused_tests]
+    needs: [ git, gh_auth ]
+    tools: [ git, remote_changed_file_tsc, focused_tests ]
     brain: subscription
-    rights: [read_review, write_own_diff, write_delta_receipt]
+    rights: [ read_review, write_own_diff, write_delta_receipt ]
     supervisor: TRAIN-MANAGER
-    input_schema: {required: [pr, must_fix]}
+    input_schema: { required: [ pr, must_fix ] }
     output: own-diff-delta-receipt
     max_wall_min: 30
     push_to_pr: false
   - id: reroll
     lineage: stem
-    needs: [git, gh_auth]
-    tools: [git]
+    needs: [ git, gh_auth ]
+    tools: [ git ]
     brain: subscription
-    rights: [read_pr, propose_new_goal, propose_close_old_pr]
+    rights: [ read_pr, propose_new_goal, propose_close_old_pr ]
     supervisor: TRAIN-MANAGER
-    input_schema: {required: [pr]}
+    input_schema: { required: [ pr ] }
     output: reroll-proposal-receipt
     max_wall_min: 30
     push_to_pr: false

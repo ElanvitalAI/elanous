@@ -41,7 +41,7 @@ export const reviewSupplyLedgerPath = (stateRoot: string): string => `${stateRoo
 let lastSupplyLine: { root: string; line: string } | null = null;
 function recordSupplySplit(stateRoot: string, supply: AdaptiveMix, now: number): void {
   // The rounded split can stay identical while a home's verdict or headroom changes.
-  const basis = JSON.stringify([supply.line, supply.rows.map(r => r.accounts.map(a => [a.account, a.headroom, a.why]))]);
+  const basis = JSON.stringify([supply.line, supply.rows.map(r => r.accounts.map(a => [a.account, a.headroom, a.hours, a.why]))]);
   if (lastSupplyLine?.root === stateRoot && lastSupplyLine.line === basis) return;
   try {
     const fs = require('node:fs') as typeof import('node:fs');
@@ -143,45 +143,35 @@ export function grokPlacementBlock(policy: Pick<ReviewMixPolicy, 'grokCapPercent
   return liveGrokUsable(policy.grokCapPercent, io) ? null : 'grok usage at/over the review cap or unmeasured';
 }
 
-// Use the existing review pool only. The ledger stores sevenDayUsed as a fraction, just like fuel.
-function claudeWeekly(root: string, now: number, selected?: string, asked?: typeof claudeIdentity): number[] | null {
+// Only an identity-bound fuel measurement can establish the current Claude weekly quota.
+function claudeWeekly(root: string, now: number, selected?: string, asked?: typeof claudeIdentity): number[] {
   const hands = loadClaudeHandsPolicy();
   const identify = asked ?? rememberedIdentity(root, hands.fuel.sampleMaxAgeMin * 60_000);
   const accounts = reviewAccounts(hands).filter(a => !selected || a === selected);
   const fuel = readFuel(claudeFuelPath(root));
-  let invalidLogin = false;
-  const values = accounts.flatMap(account => {
+  return accounts.flatMap(account => {
     const s = fuel[account];
-    if (s && !matchesLogin(s, account, identify(accountHome(account, hands), account === 'default'))) {
-      invalidLogin = true;
-      return [];
-    }
-    const week = s?.windows?.seven_day;
-    if (!s || s.account !== account || !Number.isFinite(s.at) || s.at > now || now - s.at > hands.fuel.sampleMaxAgeMin * 60_000
+    // A home-only Guardian rotation or usage row carries no measurement
+    // identity, even if another (possibly stale) sample matches this login.
+    if (!s || !matchesLogin(s, account, identify(accountHome(account, hands), account === 'default'))) return [];
+    const week = s.windows?.seven_day;
+    if (!Number.isFinite(s.at) || s.at > now || now - s.at > hands.fuel.sampleMaxAgeMin * 60_000
       || !week || !Number.isFinite(week.resetsAt) || week.resetsAt <= now || !Number.isFinite(week.used)) return [];
     return [week.status === 'rejected' || s.overage ? 100 : week.used * 100];
   });
-  if (values.length) return values;
-  // A home-only fallback cannot prove that it measured the replacement login.
-  if (invalidLogin) return null;
-  const { readLlmAllocationLedger } = require('../llm-allocation/index.js') as typeof import('../llm-allocation/index.js');
-  const ledger = readLlmAllocationLedger(root, { now: new Date(now), maxAgeMin: loadReviewMixPolicy().adaptive?.snapshotMaxAgeMin ?? hands.fuel.sampleMaxAgeMin });
-  if (!ledger.ok || Date.parse(ledger.snapshot.writtenAt) > now) return [];
-  return ledger.snapshot.claudeRotation.flatMap(a => accounts.includes(a.account) && a.reviewEligible && a.resetAt !== null && a.resetAt > now
-    && typeof a.sevenDayUsed === 'number' ? [a.sevenDayUsed * 100] : []);
 }
 
 /** One measured account with room suffices. Never substitute the leading session window for an explicit weekly observation. */
 export function liveWeeklyUsableAt(io: GrokQuotaIo, now = Date.now(), selectedClaude?: string): ReviewSignals['weeklyUsableAt'] {
   const fresh = (at: number | undefined) => typeof at === 'number' && at <= now && now - at <= LLM_USAGE_STALE_MS;
-  let pool: number[] | null | undefined;
+  let pool: number[] | undefined;
   return (cap, provider) => {
     const under = (used: unknown) => typeof used === 'number' && used >= 0 && used < cap;
     try {
-      if (provider === 'claude' && io.stateRoot) {
+      if (provider === 'claude') {
+        if (!io.stateRoot) return false;
         if (pool === undefined) pool = claudeWeekly(io.stateRoot, now, selectedClaude, io.claudeIdentity);
-        if (pool === null) return false;
-        if (pool.length) return pool.some(under);
+        return pool.some(under);
       }
       if (io.timestamp && !fresh(io.timestamp())) return false;
       const source = provider === 'openai-codex' ? 'codex' : provider === 'glm' ? 'zai' : provider;

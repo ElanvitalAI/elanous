@@ -1,7 +1,8 @@
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runSelfReviewCliCommand } from '../../../agent-substrate/self-review-cli.js';
-import { harness, OPTS } from '../../../agent-substrate/self-review-cli-test-fixture.js';
+import { harness, OPTS } from '../../../agent-substrate/self-review-cli-repo-fixture.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const old = 'da90ea29'.padEnd(40, '0'), fresh = '2b730fea'.padEnd(40, '0');
@@ -11,6 +12,9 @@ const ok = (stdout: string) => ({ status: 0, stdout, stderr: '' });
 async function review(root: string, race: 'stable' | 'settles' | 'persistent' | 'fork' | 'foreign' | 'missing' | 'diverged' | 'no-policy') {
   const previous = process.env.ELANOUS_STATE_DIR;
   process.env.ELANOUS_STATE_DIR = root;
+  const priorConfig = getElanousConfigDirOverride();
+  const priorSource = getElanousConfigDirOverrideSource();
+  setElanousConfigDir(root);
   const policy = process.env.ELANOUS_REVIEW_INTER_ROUND_POLICY;
   if (race === 'no-policy') process.env.ELANOUS_REVIEW_INTER_ROUND_POLICY = join(root, 'missing.yaml');
   try {
@@ -72,6 +76,7 @@ async function review(root: string, race: 'stable' | 'settles' | 'persistent' | 
   } finally {
     if (policy === undefined) delete process.env.ELANOUS_REVIEW_INTER_ROUND_POLICY;
     else process.env.ELANOUS_REVIEW_INTER_ROUND_POLICY = policy;
+    if (priorConfig === undefined) resetElanousConfigDir(); else setElanousConfigDir(priorConfig, priorSource);
     if (previous === undefined) delete process.env.ELANOUS_STATE_DIR;
     else process.env.ELANOUS_STATE_DIR = previous;
   }

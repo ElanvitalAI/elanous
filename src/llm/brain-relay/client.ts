@@ -34,6 +34,8 @@ export interface RelayClientDeps {
   fallback?: () => Promise<{ provider: LLMProvider; model: string } | null>;
   /** may a turn move to a brain that is paid per use? (default: the one switch, llm/accounts.yaml `fallback_credits`) */
   mayPay?: () => boolean;
+  /** A paid batch has one named brain and may neither retry a turn nor fall back. */
+  paidOnly?: boolean;
   log?: (event: string, data: Record<string, unknown>, level: 'info' | 'warn') => void;
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -147,7 +149,7 @@ async function relayTurn(deps: Required<Pick<RelayClientDeps, 'fetch'>> & RelayC
     let err: { code?: string; detail?: string; retryable?: boolean; retryAfterSec?: number; retryForSec?: number } = {};
     try { err = ((await res.json()) as { error?: typeof err }).error ?? {}; } catch { /* not json */ }
     throw new RelayFailure(err.code ?? `http-${res.status}`, pinned && err.retryable !== undefined
-      ? err.retryable : res.status >= 500 && !['disabled', 'payer-at-cap', 'cooling-down'].includes(err.code ?? ''), res.status, err.detail,
+      ? err.retryable : res.status >= 500 && !['disabled', 'payer-at-cap', 'account-banned', 'cooling-down'].includes(err.code ?? ''), res.status, err.detail,
       err.retryAfterSec && err.retryForSec ? { afterMs: err.retryAfterSec * 1000, forMs: err.retryForSec * 1000 }
         : err.code === 'capsule-busy' && !pinned ? busyWait() : undefined);
   }
@@ -209,6 +211,11 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
     const pinned = capsule.startsWith(REVIEW_RELAY_CAPSULE_PREFIX);
     const conversation = opts.sessionId ? short(opts.sessionId) : null;
     const u = url(); let t: string | undefined = token(u);
+    let paidOnly = deps.paidOnly === true || !!t?.startsWith('ebp_');
+    if (!paidOnly) {
+      try { paidOnly = (require('./policy.js') as typeof import('./policy.js')).liveRelayPolicy().policy.backends[backend]?.billing === 'credit'; }
+      catch { /* unknown policy leaves existing subscription behavior */ }
+    }
     // A mission's explicit capsule survives backend changes; otherwise sessions distinguish bodies in one process.
     const body = deps.capsuleBase ? capsule : opts.sessionId ?? (process.env.ELANOUS_BRAIN_RELAY_CAPSULE?.trim() ? capsule : undefined);
     const waitKey = body && u ? JSON.stringify([u, body]) : undefined;
@@ -246,6 +253,8 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
         } catch (e) {
           if (opts.signal?.aborted) throw e;
           failure = e instanceof RelayFailure ? e : new RelayFailure('client-error', false, 0, String((e as Error)?.message ?? e).slice(0, 120));
+          if (paidOnly && failure.code === 'empty-answer' && attempt === 0) { retried = true; continue; }
+          if (paidOnly) throw failure;
           if (!pinned && failure.code === 'quota') {
             exhausted = { capsule, url: u, failure };
             break;
@@ -279,13 +288,13 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
           }
           // An admission refusal leaves a review waiting for placement to retry.
           if (!failure.retryable || attempt === 1 || failure.code === 'unreachable' ||
-              (pinned && ['saturated', 'payer-at-cap', 'cooling-down', 'disabled'].includes(failure.code))) break;
+              (pinned && ['saturated', 'payer-at-cap', 'account-banned', 'cooling-down', 'disabled'].includes(failure.code))) break;
           retried = true;
           log('retry', { backend, capsule, code: failure.code, ms: now() - started }, 'warn');
         }
       }
     }
-    if (failure && (pinned || gateway(u) || ['saturated', 'payer-at-cap', 'cooling-down', 'disabled'].includes(failure.code))) {
+    if (failure && (paidOnly || pinned || gateway(u) || failure.code.startsWith('paid-') || ['saturated', 'payer-at-cap', 'account-banned', 'cooling-down', 'disabled'].includes(failure.code))) {
       log('retry-wait', { backend, capsule, code: failure.code, retried, ms: now() - started }, 'warn');
       throw failure;
     }

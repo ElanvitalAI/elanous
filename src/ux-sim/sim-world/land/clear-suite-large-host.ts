@@ -11,15 +11,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Clear suite shards wait for large hosts',
   async run(ctx) {
     const facts = [
-      { host: 'small-mac', guardian: { capacity: { memGb: 32 } } },
-      { host: 'large-server', guardian: { capacity: { memGb: 256 } } },
-      { host: 'spot', spotProfile: { tailnetIp: null, ramGiB: 64 } },
+      { host: 'small-mac', tags: ['os:macos', 'billing:owned'], guardian: { capacity: { memGb: 32 } } },
+      { host: 'large-mac', tags: ['os:macos', 'billing:owned'], guardian: { capacity: { memGb: 64 } } },
+      { host: 'large-server', paid: true, tags: ['os:linux', 'billing:fixed'], guardian: { capacity: { memGb: 256 } } },
+      { host: 'spot', preemptible: true, tags: ['os:linux', 'billing:spot'], spotProfile: { tailnetIp: null, ramGiB: 64 } },
       { host: 'unknown', guardian: {} },
-    ] as HostFact[];
+    ] as unknown as HostFact[];
     const pieces = (): Piece[] => Array.from({ length: 3 }, (_, index) => ({ check: 'suite', index, of: 3, state: 'queued', tries: 0 }));
     const makeRun = () => ({ at: '2026-12-23T00:00:00.000Z', main: 'abc', batch: { outcome: 'ok' }, pieces: pieces() });
     const launched: string[] = [];
-    let available = ['small-mac', 'large-server', 'spot', 'unknown'];
+    let available = ['small-mac', 'large-mac', 'large-server', 'spot', 'unknown'];
     const ports = {
       hosts: (p: Piece, main: string) => clearHosts(p, main, { placement: () => available, facts: () => facts }),
       launch: (p: Piece) => { launched.push(p.host!); return { state: 'running' as const }; },
@@ -30,9 +31,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const run = makeRun();
     advance(run, ctx.universeRoot, ports, now);
     ctx.recorder.event('placements', { launched });
-    if (launched.length !== 3 || launched.filter(h => h === 'small-mac').length !== 0 || launched.some(h => !['large-server', 'spot'].includes(h)))
-      return { ok: false, diff: `Expected 3 large-host placements and 0 small Macs; got ${JSON.stringify(launched)}` };
-    available = ['small-mac', 'unknown'];
+    if (launched.length !== 3 || launched.filter(h => h === 'small-mac' || h === 'large-mac').length !== 0 || launched.some(h => !['large-server', 'spot'].includes(h)))
+      return { ok: false, diff: `Expected 3 large-host placements and 0 Macs; got ${JSON.stringify(launched)}` };
+    available = ['small-mac', 'large-mac', 'unknown'];
     const waiting = makeRun();
     advance(waiting, ctx.universeRoot, ports, now);
     if (waiting.pieces.some(p => p.state !== 'queued') || launched.length !== 3)

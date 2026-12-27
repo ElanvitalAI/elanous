@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PROMISE-KEPT-STAGE-RATE-UNKNOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-STAGE-RATE-UNKNOWN",
+      "reason": "impl and pregate set target to null and appear in verdict.unmeasured when pr_lands or pregate_green has no samples or is zero-clamped."
+    }
+  }
+}

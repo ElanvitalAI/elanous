@@ -77,7 +77,7 @@ test('HQ-STATE-HUB-V1 | internal reads, incremental feed, fresh CLI parity, loss
     const delta = JSON.stringify({ at: Date.now() }) + '\n';
     appendFileSync(feed, delta);
     await Bun.sleep(liveHqGatePolicy().tickMs);
-    expect(await bytesRead()).toBe(initial + Buffer.byteLength(delta));
+    expect(await bytesRead()).toBe(initial + 9 + Buffer.byteLength(delta));
     const after = run(side);
     expect(JSON.parse(String(after.stdout)).organs[0].members.alive).toBe(before + 1);
     // E9: keep the inode and grow the file, but remove the live event.
@@ -89,7 +89,7 @@ test('HQ-STATE-HUB-V1 | internal reads, incremental feed, fresh CLI parity, loss
     expect(rewritten.status).toBe(200);
     const cli = run(side, '1');
     expect(await rewritten.text()).toBe(String(cli.stdout));
-    expect(await bytesRead()).toBe(initial + Buffer.byteLength(delta + replacement));
+    expect(await bytesRead()).toBe(initial + 9 + Buffer.byteLength(delta) + (9 + Buffer.byteLength(delta)) + Buffer.byteLength(replacement));
 
     // E8: even a successful hub response must never replace a custom child.
     const count = async () => (await fetch(env.ELANOUS_HQ_GATE_URL + '/count')).json();

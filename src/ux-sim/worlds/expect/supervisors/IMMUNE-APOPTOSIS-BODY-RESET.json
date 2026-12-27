@@ -1,6 +1,12 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/COREFIX-50136": {
+      "expect": "green",
+      "cell": "IMMUNE-APOPTOSIS-BODY-RESET",
+      "reason": "Concurrent leases and direct launch keep reset results associated with the initiating lease.",
+      "greenSince": "2026-12-22 COREFIX-50136"
+    },
     "supervisors/GOAL-IMMUNE-APOPTOSIS-BODY-RESET-PROOF": {
       "expect": "green",
       "cell": "IMMUNE-APOPTOSIS-BODY-RESET",

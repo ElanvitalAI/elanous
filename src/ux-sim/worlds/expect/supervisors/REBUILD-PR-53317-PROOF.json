@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-53317-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "PR #53317 regression: legacy envelopes and prior said receipts are handled correctly."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/OPEN-FINDINGS-CLOSED-MAIN-TYPES-B46B0A591348": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The real proof runs after landing and on a subsequent coordinator commit, and a missing proof is refused."
+    }
+  }
+}

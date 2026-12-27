@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-MAKES-ELANS-REST-C4": {
+      "expect": "green",
+      "reason": "After the job, no program remains for any resting Elan, and an interrupted Elan stops its running worker before resting.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

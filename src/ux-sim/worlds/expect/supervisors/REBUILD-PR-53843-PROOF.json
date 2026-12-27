@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-53843-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Synthetic supervisor proof exercises the real chaos drill Play door and verifies the canvas timeline renders all cards, detection, healing, MTTR, and the self-heal rate."
+    }
+  }
+}

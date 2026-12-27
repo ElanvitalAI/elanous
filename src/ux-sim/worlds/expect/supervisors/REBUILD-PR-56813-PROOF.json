@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-56813-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-56813-PROOF",
+      "reason": "Signup and setup render in both screen languages and preserve English-screen boundaries."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55695-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The release gate accepts the repaired scene, rejects its old port literal, and landing requires a green same-head receipt."
+    }
+  }
+}

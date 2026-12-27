@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-OTHER-5-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-OTHER-5-REST-U1",
+      "reason": "The shipped liaison loader resolves the split policy, preserves event routing, and observes a synthetic board edit."
+    }
+  }
+}

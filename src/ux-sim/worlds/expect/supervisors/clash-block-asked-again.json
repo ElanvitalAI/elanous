@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-BLOCK-ASKED-AGAIN": {
+      "expect": "green",
+      "reason": "A conflict block whose answer lost a line, copied one side or brought an old line back goes to the same brain again with that line named, at most block_tries times; blocks that were right are not written again; a busy brain is asked again",
+      "greenSince": "2026-12-25"
+    },
+    "supervisors/CLASH-HEARS-EVERY-REFUSAL": {
+      "expect": "green",
+      "reason": "Two answers were refused and the third brain was away: the first brain, asked again, hears both reasons with their lines and its next answer is taken",
+      "greenSince": "2026-12-25"
+    },
+    "supervisors/CLASH-NAMED-LINES": {
+      "expect": "green",
+      "reason": "A lost import, comment or sentence goes only when another brain answers for that very line, and the receipt names it; a lost line that decides refuses the answer without a question",
+      "greenSince": "2026-12-25"
+    },
+    "supervisors/CLASH-NAMES-ONLY-DECLARED": {
+      "expect": "green",
+      "reason": "An import both sides added a name to becomes one line with all names; when a name or any line is gone, a value became a type, or the line is a list of rights or a check, the answer is refused and nothing is pushed",
+      "greenSince": "2026-12-25"
+    },
+    "supervisors/CLASH-SECOND-READ": {
+      "expect": "green",
+      "reason": "Another brain reads each solved product file; an answer that keeps every line but kills one change goes to the next brain with the reason, and is never pushed",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

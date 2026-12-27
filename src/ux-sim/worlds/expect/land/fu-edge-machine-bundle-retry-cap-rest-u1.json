@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FU-EDGE-MACHINE-BUNDLE-RETRY-CAP-REST-U1": {
+      "expect": "green",
+      "reason": "The shipped CLI enforces the adapter retry cap for pending Mac and Windows bundles; the independent Windows runner remains available when no adapter exists.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

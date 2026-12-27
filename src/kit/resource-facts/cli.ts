@@ -24,7 +24,7 @@ export function registerFactsSubcommands(world: Command): void {
           kind: 'res-pregate', purpose: 'pregate', candidates: [], worldGates: true,
         })
         : g.factGet(resourceFacts(), key);
-      if (v === undefined) { console.error(`world facts get: unknown key ${key} (${g.FACT_KEYS_HELP})`); process.exitCode = 1; return; }
+      if (v === undefined) { console.error(`world facts get: unknown key ${key} (${g.factKeysHelp()})`); process.exitCode = 1; return; }
       console.log(o.json ? JSON.stringify(v) : g.formatFact(v));
     });
   facts.command('ls').description('Every fact with its source and the fallback warnings').option('--json')

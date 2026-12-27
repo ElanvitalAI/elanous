@@ -1,7 +1,16 @@
 // `eln loop butler tick|status` · `eln loop demote|promote judge-butler` — the judge-butler's doors (registered under `eln loop`).
 import { stageLabel } from '../org/stage-label.js';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { bindPlannedScenes } from '../kit/requirement-judge/contract-evidence.js';
+import { sceneRef } from '../kit/goal-contract/settled.js';
+import { listChecklist, devVersion } from '../release-loop/checklist.js';
+import { homeTestInstanceRoot } from '../instance/resolve.js';
+import { defaultInstallRoot, readInstallRecord } from '../cli/self-update.js';
+import { loadSimWorldPack } from '../ux-sim/sim-world/pack-loader.js';
+import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
+import { installedRunReceiptHolds, writeProofRecord, type InstalledRunReceipt } from '../kit/cell-proof/index.js';
 import { defaultHqRoot } from '../op-world/op-world.js';
 import type { Command } from 'commander';
 import { BUTLER_ID, BUTLER_LEVELS, butlerHome, fileMemory, type ButlerLevel } from './memory.js';
@@ -31,6 +40,49 @@ export function registerButlerCommands(loop: Command): void {
         const { liveFarmIntake } = await import('../kit/office-farm-receipt/index.js');
         console.log(JSON.stringify(await liveFarmIntake(stateRoot(), process.cwd(), await Bun.stdin.text())));
       } catch { console.error('Farm receipt intake failed; check receipt schema, identity, and intake lock'); process.exitCode = 1; }
+    });
+  b.command('installed-run').description('Run every contract scene from an installed build in a private test universe and seal an installed-build receipt')
+    .requiredOption('--cell <id>')
+    .option('--install-root <dir>', 'installed package root', defaultInstallRoot())
+    .option('--seeds <numbers>', 'two deterministic seeds', '1,2')
+    .action(async (o: { cell: string; installRoot: string; seeds: string }) => {
+      const fail = (reason: InstalledRunReceipt['result'] | string, detail: string): never => { throw new Error(`${reason}: ${detail}`); };
+      try {
+        if (!/^[A-Z0-9][A-Z0-9-]*$/u.test(o.cell)) fail('invalid-cell', 'cell id must be uppercase');
+        const board = listChecklist(devVersion());
+        const item = board.items.find(row => row.id === o.cell);
+        if (!item?.contract) throw new Error('missing-contract: the cell has no contract');
+        const contract = bindPlannedScenes(item.contract, o.cell);
+        const scenes = [...new Set([...contract.core, ...contract.edges, ...(contract.universe ?? [])].map(row => sceneRef(row.proof)).filter((x): x is string => !!x))];
+        if (!scenes.length) fail('missing-scene', 'the contract names no scene');
+        const install = readInstallRecord(o.installRoot);
+        const buildCommit = typeof install?.commit === 'string' ? install.commit : '';
+        const versionDir = typeof install?.versionDir === 'string' ? install.versionDir : '';
+        const sourceRoot = versionDir ? join(o.installRoot, versionDir, 'node_modules/elanous') : '';
+        if (!/^[0-9a-f]{40}$/u.test(buildCommit) || !sourceRoot || !existsSync(sourceRoot)) fail('missing-build', 'install.json or versions/<build> is missing');
+        const seeds = o.seeds.split(',').map(Number);
+        if (seeds.length !== 2 || seeds.some(seed => !Number.isSafeInteger(seed))) fail('invalid-seeds', 'exactly two integer seeds are required');
+        const runRoot = join(homeTestInstanceRoot(), 'installed-runs', `${o.cell}-${Date.now()}`);
+        const logPath = join(runRoot, 'run.log');
+        const lines: string[] = [`cell=${o.cell}`, `build=${buildCommit}`, `scenes=${scenes.join(',')}`];
+        let passed = true;
+        mkdirSync(runRoot, { recursive: true });
+        for (const seed of seeds) for (const ref of scenes) {
+          const [world, scene] = ref.split('/');
+          const packRoot = join(sourceRoot, 'src/ux-sim/worlds');
+          try {
+            const result = await runSimWorlds({ worldId: world as never, only: scene, seed, engine: 'both', stateRoot: runRoot, runId: `${scene}-${seed}`, sourceRoot, packRoot, expectFile: join(packRoot, 'sim-world-expect.json'), expectBaseFile: null, isolate: 'sandbox' });
+            lines.push(`${ref} seed=${seed} ok=${result.ok}`); passed &&= result.ok;
+          } catch (error) { lines.push(`${ref} seed=${seed} error=${error instanceof Error ? error.message : String(error)}`); passed = false; }
+        }
+        writeFileSync(logPath, `${lines.join('\\n')}\\n`);
+        const sceneHashes: Record<string, string> = {};
+        for (const ref of scenes) { const [world, scene] = ref.split('/'); const pack = loadSimWorldPack(world as never, join(process.cwd(), 'src/ux-sim/worlds')); const row = pack.scenarios.find(x => x.id === scene); if (!row) fail('missing-scene', `${ref} is not in the installed build`); const module = resolve(process.cwd(), row!.module); sceneHashes[row!.module] = createHash('sha256').update(readFileSync(module)).digest('hex'); }
+        const receipt: InstalledRunReceipt = { v: 1, kind: 'installed-run', cell: o.cell, buildCommit, scenes: sceneHashes, seeds, result: passed ? 'pass' : 'fail', at: new Date().toISOString(), logSha256: createHash('sha256').update(readFileSync(logPath)).digest('hex'), log: logPath };
+        writeProofRecord(stateRoot(), receipt);
+        console.log(JSON.stringify({ ...receipt, stateRoot: runRoot, receipt: join(stateRoot(), 'undo-records', 'cell-proofs.jsonl') }));
+        if (!passed) process.exitCode = 1;
+      } catch (e) { console.error(`installed-run: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
   b.command('finding-proof').description('Prove one core finding: a cell scene passes on main and turns red when only its fix lines (a patch on stdin) are undone')
     .requiredOption('--release <version>').requiredOption('--cell <id>').requiredOption('--pr <number>').requiredOption('--landed <commit>')

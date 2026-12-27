@@ -1,0 +1,6 @@
+schema: 1
+world: nexus
+proof_seeds: [1, 2, 3]
+scenarios:
+  - id: STRIP-CELL-SHOWS-TEXT
+    module: src/ux-sim/sim-world/nexus/strip-cell-shows-text.ts

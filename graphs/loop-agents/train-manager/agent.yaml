@@ -167,7 +167,7 @@ kpis:
   - { name: review_waiver_decision_age_min, tier: info, at_most: $policies.review_waiver_decision_age_max_min, unit: "분", source: review-waiver, note: "마지막 리뷰 면제 판정 나이 · 측정 = eln land review-waiver status (land-graph/review-waiver-tick.json) · 경보 = review-waiver-stale-absent 채널 1줄 (REVIEW-WAIVER-OWN-TICK)" }
   - { name: landing_heal_stall_min, tier: info, at_most: $policies.landing_heal_stall_max_min, unit: "분", source: pending, note: "landing-heal 마지막 성공 런 나이 · 측정원 = LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE" }
   # LAND-REFUSAL-PATTERN — 측정원 = land-train v2 그래프의 adapt 노드(이 에이전트가 감독자 · src/land-graph/train/refusals.ts) · 매 런 train-supervision.json
-  - { name: land_refusal_top1_cleared_1h, tier: info, at_least: $policies.land_refusal_top1_cleared_1h_min, unit: "0/1", from: { file: train-supervision.json, path: kpi.land_refusal_top1_cleared_1h }, note: "지난 1h 1위 거절 사유가 이번 1h 에 반 이하로 줄었나(꼴 없으면 1)" }
+  - { name: land_refusal_top1_cleared_1h, tier: primary, at_least: $policies.land_refusal_top1_cleared_1h_min, unit: "0/1", from: { file: train-supervision.json, path: kpi.land_refusal_top1_cleared_1h }, note: "지난 1h 1위 거절 사유가 이번 1h 에 반 이하로 줄었나(꼴 없으면 1)" }
   - { name: land_regate_same_identity, tier: info, at_most: $policies.land_regate_same_identity_max, unit: "건/1h", from: { file: train-supervision.json, path: kpi.land_regate_same_identity }, note: "같은 PR ⊕ head|patch-id ⊕ 사유 코드가 다시 찍힌 수 — 재검사·재판정 낭비" }
   - { name: land_ready_but_zero_ticks, tier: info, at_most: $policies.land_ready_but_zero_ticks_max, unit: "틱", from: { file: train-supervision.json, path: kpi.land_ready_but_zero_ticks }, note: "ready > 0 인데 착지 0 연속 틱 — 모순 자기 검사" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
@@ -209,6 +209,8 @@ supervises:
   # REPAIR-LANE (대표 12-01 08:5x): landing-heal's repair node is the train's R — repeatedly refused / stale PRs brought onto main
   # by policy (src/kit/smart-merge/policy.yaml repair_lane) · it serves the churn KPI (only what it cannot repair stays churn).
   - { graph: landing-heal, kpis: [hot_file_churn_refusals] }
+  # CLASH-LINE-OWN-CLOCK: the clashing pull requests, solved on check servers, apart from the long land tick.
+  - { graph: head-moves, kpis: [hot_file_churn_refusals] }
   # REPAIR-THROUGHPUT ④: the repair lane's event entrance (graphs/triggers/landing-repair.yaml) — a new churn refusal repaired at once.
   - { graph: landing-repair, kpis: [hot_file_churn_refusals] }
 wake:

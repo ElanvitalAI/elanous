@@ -21,12 +21,14 @@ writeFileSync(join(dir, 'hosts.yml'), 'github.com:\n    oauth_token: a-test-has-
 /** What every child of a test gets, also one started without an `env`. */
 export const GITHUB_BLOCK_ENV: Readonly<Record<string, string | undefined>> = {
   GH_CONFIG_DIR: dir, GH_TOKEN: undefined, GITHUB_TOKEN: undefined, GH_ENTERPRISE_TOKEN: undefined, GITHUB_ENTERPRISE_TOKEN: undefined, GH_HOST: undefined,
+  // ELS-TEST-HOLDER-CLEANUP: an els server or pane holder that a test leaves behind ends itself when this process is gone.
+  ELS_TEST_OWNER_PID: String(process.pid),
 };
 /** The env this process was born with (Bun's own default for children), with GitHub blocked. */
 export const BLOCKED_BIRTH_ENV: Readonly<Record<string, string | undefined>> = { ...BIRTH_ENV, ...GITHUB_BLOCK_ENV };
 /** An env the test wrote itself: only the folder is added, so its made-up tokens stay. A test that names its own GH_CONFIG_DIR keeps it. */
 export const blockOwnEnv = (env: Readonly<Record<string, string | undefined>>): Record<string, string | undefined> =>
-  env.GH_CONFIG_DIR === undefined ? { ...env, GH_CONFIG_DIR: dir } : env as Record<string, string | undefined>;
+  ({ ...env, GH_CONFIG_DIR: env.GH_CONFIG_DIR ?? dir, ELS_TEST_OWNER_PID: env.ELS_TEST_OWNER_PID ?? String(process.pid) });
 for (const [key, value] of Object.entries(GITHUB_BLOCK_ENV)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
 
 const shared = new SharedArrayBuffer(8), hits = new Int32Array(shared);

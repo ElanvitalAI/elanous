@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,10 +14,10 @@ test.each(['fail', 'error'] as const)('heal-loop closes an unclassified observe-
   const root = mkdtempSync(join(tmpdir(), 'ux-sim-heal-observe-failure-'));
   roots.push(root);
   const graphPath = join(import.meta.dir, '../../graphs/heal/heal-loop.yaml');
-  const graphSource = readFileSync(graphPath, 'utf8').replace('entry_node: collect', 'entry_node: observe-deeper');
+  const graphSource = oldFormText(readFileSync(graphPath, 'utf8'), graphPath).replace('entry_node: collect', 'entry_node: observe-deeper');
   let dispatched = 0;
 
-  const result = await runGraph(graphPath, {
+  const result = await runGraph(graphPath, { madeByUs: true,
     runId: `observe-deeper-${outcome}`,
     // Original failure evidence must not be mistaken for the observer's failure.
     input: { context: { death: { kind: 'run-died', cls: 'pod-died', text: '' } } },

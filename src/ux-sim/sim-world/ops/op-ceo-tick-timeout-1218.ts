@@ -72,7 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           live.decide.worktrees('OP');
           assert.deepEqual(calls, []);
         }
-        const graphState = await runGraph(graphPath, {
+        const graphState = await runGraph(graphPath, { madeByUs: true,
           quiet: true,
           deps: {
             root,

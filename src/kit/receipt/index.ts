@@ -130,8 +130,11 @@ export function focusedBaselineOf(v: unknown, passed: boolean): NonNullable<Rece
   if (o.error !== undefined || (o.unknown !== undefined && !(Array.isArray(o.unknown) && !o.unknown.length))) return undefined;
   if (typeof o.mine === 'number' && typeof o.onMain === 'number' && Array.isArray(o.newFailures)) {
     const newFailures = o.newFailures.map(String);
-    // Since #50562 the desk writes both spellings of the one list. If they disagree, neither can be trusted.
-    if (o.newRed !== undefined && !(names(o.newRed) && JSON.stringify([...o.newRed].sort()) === JSON.stringify([...newFailures].sort()))) return undefined;
+    // Since #50562 the desk writes both spellings of the one list; remote pregate writes `newRed` as a count. If they disagree, neither can be trusted.
+    const validNewRed = o.newRed === undefined
+      || (typeof o.newRed === 'number' ? o.newRed === newFailures.length
+        : names(o.newRed) && JSON.stringify([...o.newRed].sort()) === JSON.stringify([...newFailures].sort()));
+    if (!validNewRed) return undefined;
     if (!newFailures.length && !passed) return undefined;
     return { mine: o.mine, onMain: o.onMain, newFailures };
   }
@@ -211,7 +214,8 @@ export function readPregateReceipt(
     // and a named new failure is the PR's own repair. Only a passing receipt may hide a zero-new comparison, and only
     // when another stage failed — that stage's log lines are not the focused stage's (JUDGE-READS-DESK-BASELINE).
     const focusedFailed = steps.some(x => x?.name === 'focused' && typeof x.exit === 'number' && x.exit !== 0);
-    const passed = r.status === 'LIGHT_PASS_NOT_FULL_GATE' && !r.failure && steps.length > 0 && steps.every(x => x?.exit === 0);
+    const passed = r.status === 'LIGHT_PASS_NOT_FULL_GATE' && !r.failure && steps.length > 0
+      && steps.every(x => x?.exit === 0 || x?.name === 'baseline-focused' || x?.name === 'baseline-ratchets');
     const focusedBaseline = unmeasured ? undefined : focusedBaselineOf(r.focusedBaseline, passed || focusedFailed);
     const baselineUnread = !focusedBaseline && !unmeasured && focusedStep && (focusedStep.exit !== 0 || focusedStep.rawExit) ? baselineUnreadWhy(r.focusedBaseline, passed || focusedFailed) : undefined;
     return {

@@ -43,6 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           loaded = true;
           return ok();
         }
+        if (args[0] === 'kickstart') return ok();
         if (args[0] === 'bootout') { bootouts++; loaded = false; return ok(); }
         throw new Error(`unexpected launchctl command ${args[0]}`);
       };

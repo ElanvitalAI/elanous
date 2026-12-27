@@ -93,7 +93,7 @@ export function loadPolicy(root: string, world: ReadOptions = {}): CapacityPolic
 }
 
 function burstCatalogHosts(options: ReadOptions) {
-  const facts = resourceFacts({ ...options, fresh: true });
+  const facts = resourceFacts({ ...options, fresh: true, allowFallback: false });
   const registry = new Map(facts.hosts
     .filter(h => h.source === 'ledger' && !h.hq).map(h => [h.host, h]));
   const eligible = new Set([...registry.values()].filter(h => h.state === 'active' && h.paid && !h.hq

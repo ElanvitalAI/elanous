@@ -14,41 +14,45 @@
 #     already the train's classified verdict, so no LLM autopsy@1 call (deterministic · zero model spend).
 # Run: `eln graph run graphs/land/op-emergency-enqueue.yaml --input '{"pr":46900,"head":"<12–40 hex · optional>","by":"OP"}'`
 # 세 얼굴: 관측 = train.jsonl train.op-enqueue / train.op-enqueue-refused ⊕ the run · 판단 근거 = the train's judges · 수복과 인계 = autopsy row next door.
-graph_id: land-op-emergency-enqueue
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: land-op-emergency-enqueue
+  version: 1.0.0
+  layer: flow
+  purpose: OP emergency enqueue onto the land train
+cap: L3
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: OP emergency enqueue onto the land train
   root: 판정국
   owner: TRAIN-MANAGER
   description: >-
-    facts (the train's boarding envelope ⊕ intake history ⊕ drop book) → route (rule) → enqueue (p0 line under the queue flock) → verify
-    (read back) · repeat-cap → approve (hitl) · any refusal → autopsy (one ledger row naming cause and next door).
-entry_node: facts
-terminal_nodes: [done, refused]
+    facts (the train's boarding envelope ⊕ intake history ⊕ drop book) → route (rule) → enqueue (p0 line under the queue flock) → verify (read back) · repeat-cap → approve (hitl) · any refusal → autopsy (one ledger row naming cause and next door).
+entry: facts
+terminal: [ done, refused ]
 nodes:
-  - { node_id: facts, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: facts, pr: '$input.pr', head: '$input.head?' } }
-  - node_id: route
-    kind: decision
-    recipe: none
+  - { id: facts, type: 'kit:land-enqueue', max_visits: 1, with: { action: facts, pr: '$input.pr', head: '$input.head?' } }
+  - id: route
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [enqueue, approve, refuse]
+      choices: [ enqueue, approve, refuse ]
       rules:
         - { when: 'blocked == none', choice: enqueue, rationale: 'the train would board this head (same verdict as the serve)' }
         - { when: 'blocked == repeat_cap', choice: approve, rationale: 'the GREEN re-admission cap is reached — a person decides (as the intake)' }
       default_choice: refuse
-  - { node_id: approve, kind: hitl, recipe: 'approval:land-op-enqueue-repeat-cap', max_visits: 1 }
-  - { node_id: enqueue, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: enqueue, facts: '$facts.result', by: '$input.by?' } }
-  - { node_id: verify, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: verify, facts: '$facts.result' } }
+  - { id: approve, type: hitl, recipe: 'approval:land-op-enqueue-repeat-cap', max_visits: 1 }
+  - { id: enqueue, type: 'kit:land-enqueue', max_visits: 1, with: { action: enqueue, facts: '$facts.result', by: '$input.by?' } }
+  - { id: verify, type: 'kit:land-enqueue', max_visits: 1, with: { action: verify, facts: '$facts.result' } }
   # one autopsy step per stage, each bound only to outputs that exist on its path (an output binding never resolves to «absent»)
-  - { node_id: autopsy, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: autopsy, stage: judge, facts: '$facts.result' } }
-  - { node_id: autopsy-enqueue, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: autopsy, stage: enqueue, facts: '$facts.result', failed: '$enqueue.result' } }
-  - { node_id: autopsy-verify, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: autopsy, stage: verify, facts: '$facts.result', failed: '$verify.result' } }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: refused, kind: gate, recipe: none, max_visits: 1 }
+  - { id: autopsy, type: 'kit:land-enqueue', max_visits: 1, with: { action: autopsy, stage: judge, facts: '$facts.result' } }
+  - { id: autopsy-enqueue, type: 'kit:land-enqueue', max_visits: 1, with: { action: autopsy, stage: enqueue, facts: '$facts.result', failed: '$enqueue.result' } }
+  - { id: autopsy-verify, type: 'kit:land-enqueue', max_visits: 1, with: { action: autopsy, stage: verify, facts: '$facts.result', failed: '$verify.result' } }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: refused, type: gate, max_visits: 1 }
 terminal_status: { done: done, refused: failed }
 edges:
   - { from: facts, on: outcome, map: { ok: route, fail: refused, error: refused } }

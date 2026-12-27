@@ -66,6 +66,13 @@ export function bindDsp(card: AgentCard, stateRoot: string, facts: Readonly<Reco
   };
   return {
     body: createDspBody({ stateRoot, card }, deps),
+    expectationFacts: () => {
+      const closed = new Set(cells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
+      return {
+        idle_hands: hands.filter(h => h.state === 'idle').length,
+        ready_cells: cells.filter(c => !hints.has(c.id) && isReady(c, closed)).length,
+      };
+    },
     worldKpi: () => null,
     nodeRunners: {
       'dsp.supply-refill': async () => {

@@ -1,5 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { constants } from 'node:os';
+import { resolve } from 'node:path';
+import { installTestParentWatch } from '../instance/test-parent-watch.js';
 
 const GRACE_MS = 4_000; // not-policy: leaves 1000 ms for delivery and exit within the five-second SIGTERM contract.
 const SIGTERM_EXIT = 143;
@@ -62,7 +65,25 @@ export function needsCliWatchdog(args: readonly string[]): boolean {
   const managedTrain = !!process.send && process.env.ELANOUS_LAND_TRAIN_WORKER === '1';
   return root === 'land' && command === 'graph' && (subcommand === 'plan' || subcommand === 'tick')
     || root === 'land' && command === 'train' && subcommand === 'serve' && !managedTrain
+    || root === 'loop' && command === 'guardian' && subcommand === 'pulse'
     || root === 'loop' && command === 'agent' && action === 'tick';
+}
+
+const isGuardianPulse = (args: readonly string[]): boolean => cliCommandPath(args).join(' ') === 'loop guardian pulse';
+interface PulseGuard { root: string; capSec: number; startedAt: string; build: unknown }
+
+function pulseGuardConfig(scene?: { root: string; capSec: number }): PulseGuard {
+  const { extractConfigDirFlag } = require('./config-dir-flag.js') as typeof import('./config-dir-flag.js');
+  const { extractTestStateDirFlag } = require('./test-state-dir-flag.js') as typeof import('./test-state-dir-flag.js');
+  const { extractTestFlag, resolveTestRoot } = require('./test-flag.js') as typeof import('./test-flag.js');
+  const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+  const test = extractTestFlag(process.argv);
+  const testRoot = test.globalFound ? resolveTestRoot(process.cwd(), test.globalExplicitDir) : undefined;
+  if (test.globalFound && !testRoot) throw new Error('cannot resolve pulse test root');
+  const root = resolve(scene?.root ?? extractConfigDirFlag(process.argv).dir ?? testRoot ?? extractTestStateDirFlag(process.argv).dir ?? effectiveInstanceRoot());
+  const { pulseRunMaxSec } = require('../kit/guardian-pulse/pulse-turn.js') as typeof import('../kit/guardian-pulse/pulse-turn.js');
+  const { cliBuildIdentity } = require('../version/build-stamp.js') as typeof import('../version/build-stamp.js');
+  return { root, capSec: scene?.capSec ?? pulseRunMaxSec(root), startedAt: new Date().toISOString(), build: cliBuildIdentity() };
 }
 
 function relayParentIpc(child: ChildProcess): () => void {
@@ -82,14 +103,16 @@ function relayParentIpc(child: ChildProcess): () => void {
   };
 }
 
-export async function runCliWatchdog({ relayIpc = false } = {}): Promise<void> {
+export async function runCliWatchdog({ relayIpc = false, pulseScene }: { relayIpc?: boolean; pulseScene?: { root: string; capSec: number } } = {}): Promise<void> {
   const ownGroup = process.platform !== 'win32';
   const relay = relayIpc && !!process.send;
   const cliArgs = process.argv.slice(1);
+  const pulse = isGuardianPulse(cliArgs.slice(1));
+  const pulseConfig = pulse ? pulseGuardConfig(pulseScene) : undefined;
   const child = spawn(process.execPath, ownGroup ? [import.meta.path, String(process.pid), relay ? 'ipc' : 'inherit', ...cliArgs] : cliArgs, {
     stdio: ownGroup || relay ? ['inherit', 'inherit', 'inherit', 'ipc'] : 'inherit',
     detached: ownGroup,
-    env: { ...process.env, [SUPERVISED]: '1' },
+    env: { ...process.env, [SUPERVISED]: '1', ...(pulseConfig ? { ELANOUS_PULSE_GUARD: JSON.stringify(pulseConfig) } : {}) },
   });
   const closeRelay = relay ? relayParentIpc(child) : () => {};
   const signal = (sig: NodeJS.Signals) => {
@@ -100,6 +123,17 @@ export async function runCliWatchdog({ relayIpc = false } = {}): Promise<void> {
   };
 
   let deadline: ReturnType<typeof setTimeout> | undefined;
+  let pulseBackup: ReturnType<typeof setTimeout> | undefined;
+  let pulseBackupKill: ReturnType<typeof setTimeout> | undefined;
+  if (pulse) child.on('message', (message: unknown) => {
+    if (!message || typeof message !== 'object') return;
+    const m = message as { kind?: string; deadlineMs?: number };
+    if (m.kind !== 'guardian-pulse-deadline' || typeof m.deadlineMs !== 'number' || pulseBackup) return;
+    pulseBackup = setTimeout(() => {
+      signal('SIGTERM');
+      pulseBackupKill = setTimeout(() => signal('SIGKILL'), GRACE_MS);
+    }, Math.max(0, m.deadlineMs + GRACE_MS - Date.now()));
+  });
   const terminate = () => {
     if (deadline) return;
     deadline = setTimeout(() => {
@@ -117,20 +151,29 @@ export async function runCliWatchdog({ relayIpc = false } = {}): Promise<void> {
   for (const sig of shutdownSignals) process.on(sig, terminate);
   process.on('SIGINT', interrupt);
   if (relay) process.once('disconnect', terminate);
+  const parentWatch = installTestParentWatch({
+    argv: process.argv,
+    env: process.env,
+    // A pulse outlives its starter on purpose: its own limit ends it.
+    onParentExit: () => { if (!pulse) terminate(); },
+  });
   try {
     process.exitCode = await new Promise<number>((resolve, reject) => {
       child.once('error', reject);
       child.once('exit', (code, sig) => {
         // The train supervisor can stop the scheduler directly to recover
         // its scan snapshot. Reap any Git process left in the worker group.
-        if (deadline || relay) signal('SIGKILL');
+        if (deadline || relay || pulse) signal('SIGKILL');
         if (deadline) {
           resolve(SIGTERM_EXIT);
         } else resolve(exitStatus(code, sig));
       });
     });
   } finally {
+    parentWatch.stop();
     if (deadline) clearTimeout(deadline);
+    if (pulseBackup) clearTimeout(pulseBackup);
+    if (pulseBackupKill) clearTimeout(pulseBackupKill);
     for (const sig of shutdownSignals) process.off(sig, terminate);
     process.off('SIGINT', interrupt);
     process.off('disconnect', terminate);
@@ -149,14 +192,66 @@ async function guardCliGroup(watchdogPid: number, relay: boolean, cliArgs: strin
   const keepGuarding = () => {};
   process.on('SIGTERM', keepGuarding);
   process.on('SIGINT', keepGuarding);
+  const pulse = isGuardianPulse(cliArgs.slice(1));
+  const config = pulse ? JSON.parse(process.env.ELANOUS_PULSE_GUARD ?? 'null') as PulseGuard | null : null;
   const cli = spawn(process.execPath, cliArgs, {
-    stdio: relay ? ['inherit', 'inherit', 'inherit', 'ipc'] : 'inherit',
+    stdio: relay || pulse ? ['inherit', 'inherit', 'inherit', 'ipc'] : 'inherit',
   });
   const closeRelay = relay ? relayParentIpc(cli) : () => {};
 
   const killGroup = () => process.kill(-process.pid, 'SIGKILL');
+  let pulseDeadline: ReturnType<typeof setTimeout> | undefined;
+  let pulseActive = false;
+  let pulseRecorded = false;
+  const recordPulseCut = () => {
+    if (!config || !pulseActive || pulseRecorded || cli.exitCode !== null || cli.signalCode !== null) return;
+    // The child may have exited naturally but not yet been reaped by the guard.
+    if (process.platform === 'linux' && cli.pid) {
+      try {
+        const stat = readFileSync(`/proc/${cli.pid}/stat`, 'utf8');
+        if (stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z') return;
+      } catch { /* an unavailable observation is not evidence of a natural exit */ }
+    }
+    pulseRecorded = true;
+    const { root, startedAt, build } = config;
+    try {
+      const { fileAgentMemory } = require('../loop-agent/memory.js') as typeof import('../loop-agent/memory.js');
+      const { readPulseStep } = require('../kit/guardian-pulse/pulse-turn.js') as typeof import('../kit/guardian-pulse/pulse-turn.js');
+      const elapsedSec = (Date.now() - Date.parse(startedAt)) / 1000;
+      const step = readPulseStep(root, cli.pid);
+      fileAgentMemory(root, 'guardian', 'OP').appendCase({ at: new Date().toISOString(), kind: 'probe', subject: 'pulse-timeout', why: `step ${step} · ran ${elapsedSec}s`, decidedBy: 'GUARDIAN', supervisedBy: 'OP', extra: { step, elapsedSec, build, startedAt } });
+    } catch (error) {
+      process.stderr.write(`guardian pulse timeout ledger: ${String(error)}\n`);
+    }
+  };
+  if (pulse && config) {
+    const { startedAt, capSec } = config;
+    // An outer supervisor may cut the group before the pulse deadline.
+    process.on('SIGTERM', recordPulseCut);
+    pulseDeadline = setTimeout(() => {
+      recordPulseCut();
+      process.kill(-process.pid, 'SIGTERM');
+      setTimeout(killGroup, GRACE_MS);
+    }, Math.max(0, Date.parse(startedAt) + capSec * 1000 - Date.now()));
+    if (process.connected) process.send?.({ kind: 'guardian-pulse-deadline', deadlineMs: Date.parse(startedAt) + capSec * 1000 });
+  }
+  if (pulse) cli.on('message', (message: unknown) => {
+    if (!message || typeof message !== 'object') return;
+    const m = message as { kind?: string; root?: string };
+    if (typeof m.root !== 'string' || !config || resolve(m.root) !== config.root) return;
+    if (m.kind === 'guardian-pulse-finished') {
+      pulseActive = false;
+      if (pulseDeadline) clearTimeout(pulseDeadline);
+      return;
+    }
+    if (m.kind === 'guardian-pulse' && cli.connected) {
+      pulseActive = true;
+      cli.send({ kind: 'guardian-pulse-armed' }, () => {});
+    }
+  });
   let orphanDeadline: ReturnType<typeof setTimeout> | undefined;
   const parentDisconnected = () => {
+    recordPulseCut();
     orphanDeadline = setTimeout(() => {
       process.stderr.write('elanous: watchdog exited, killing the command group\n');
       killGroup();
@@ -173,6 +268,7 @@ async function guardCliGroup(watchdogPid: number, relay: boolean, cliArgs: strin
     });
   } finally {
     process.off('disconnect', parentDisconnected);
+    if (pulseDeadline) clearTimeout(pulseDeadline);
     if (orphanDeadline) clearTimeout(orphanDeadline);
     if (process.ppid !== watchdogPid) killGroup();
     process.off('SIGTERM', keepGuarding);

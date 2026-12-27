@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-EDGE-GRAPH-ADOPTION-CALLER-METRIC-E1
+    module: src/ux-sim/sim-world/supervisors/fu-edge-graph-adoption-caller-metric-e1.ts

@@ -141,7 +141,7 @@ export function askOptions(event: OrganEvent, policy: HitlPolicy): HitlOption[] 
 }
 
 export interface StampDeps {
-  readonly ledger: Pick<DecisionLedger, 'raiseOnce'>;
+  readonly ledger: Pick<DecisionLedger, 'raiseOnce'> & Partial<Pick<DecisionLedger, 'list'>>;
   readonly policy?: HitlPolicy;
   readonly now?: () => Date;
 }
@@ -180,10 +180,14 @@ export function askStamper(deps: StampDeps): (event: OrganEvent) => Record<strin
       dueAt,
     };
     try {
-      const entry = deps.ledger.raiseOnce(input, ref);
+      // The same question of the same part that is still open is that card, not a new one.
+      const said = text(event.decision);
+      const same = deps.ledger.list?.({ status: 'open' }).find((e) => e.id === said
+        || (e.title === input.title && !!e.refs?.includes(`organ:${event.organ}`) && !!e.refs.includes(`node:${node}`)));
+      const entry = same ?? deps.ledger.raiseOnce(input, ref);
       const stampTier = decisionTier(entry, policy);
       debug.log('work.hitl', 'raised', { organ: event.organ, node, decision: entry.id, tier: stampTier });
-      return { decisionId: entry.id, options: entry.options.map((o) => ({ key: o.key, label: o.label })), default: choice, dueAt: entry.dueAt ?? dueAt, tier: stampTier };
+      return { decisionId: entry.id, options: entry.options.map((o) => ({ key: o.key, label: o.label })), default: same && !('option' in same.recommendation) ? null : same && 'option' in same.recommendation ? same.recommendation.option : choice, dueAt: entry.dueAt ?? dueAt, tier: stampTier };
     } catch (error) {
       debug.log('work.hitl', 'raise-failed', { organ: event.organ, node, reason: error instanceof Error ? error.message.slice(0, 120) : 'unknown' }, { level: 'warn' });
       return null;

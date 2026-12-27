@@ -26,7 +26,8 @@ test('warm provider reaches the Nexus machine-pool route and fails closed on the
   const state = createNexusState({ nexusVersion: 'sim', phase: 'test' });
   const eventBus = new NexusEventBus();
   state.bus = eventBus;
-  const opts = { state, registry: new TabRegistry(state), eventBus, allowInsecureResourceLedgerLoopbackForTests: true } as NexusHttpServerOpts;
+  const opts = { state, registry: new TabRegistry(state), eventBus, allowInsecureResourceLedgerLoopbackForTests: true,
+    peerWhois: async () => ({ Node: { User: 1 } }) } as NexusHttpServerOpts;
   const server = { requestIP: (request: Request) => ({ address: new URL(request.url).hostname === '100.64.0.10' ? '100.64.0.20' : '127.0.0.1' }) } as never;
   const devProxy = createDevProxyRuntimeRef();
   const tailnetValidation = { readTailnetAddresses: () => ['100.64.0.10'] };
@@ -38,6 +39,10 @@ test('warm provider reaches the Nexus machine-pool route and fails closed on the
   try {
     const pools = await fetchMachinePoolDeclarationsFromNexus('http://100.64.0.10:8413/v1/resource-ledger/pools', token, simulatedFetch);
     expect(pools).toEqual([]);
+    const refused = await routeRequest(new Request('http://100.64.0.10:8413/v1/resource-ledger/pools', {
+      headers: { authorization: `Bearer ${token}` },
+    }), { ...opts, peerWhois: async () => { throw new Error('WhoIs unavailable'); } }, server, null, devProxy);
+    expect(refused?.status).toBe(403);
     await expect(fetchMachinePoolDeclarationsFromNexus('https://warm-control.test/v1/resource-ledger/pools', token, simulatedFetch))
       .rejects.toThrow('Nexus resource-ledger request failed: HTTP 404');
     await expect(fetchMachinePoolDeclarationsFromNexus('http://100.64.0.10:8413/v1/resource-ledger/pools', 'invalid-token', simulatedFetch))
@@ -159,7 +164,8 @@ test('five local and tailnet hosts build providers from only their own shared-le
   const state = createNexusState({ nexusVersion: 'sim', phase: 'test' });
   const eventBus = new NexusEventBus();
   state.bus = eventBus;
-  const opts = { state, registry: new TabRegistry(state), eventBus, allowInsecureResourceLedgerLoopbackForTests: true } as NexusHttpServerOpts;
+  const opts = { state, registry: new TabRegistry(state), eventBus, allowInsecureResourceLedgerLoopbackForTests: true,
+    peerWhois: async () => ({ Node: { User: 1 } }) } as NexusHttpServerOpts;
   const server = { requestIP: (request: Request) => ({ address: new URL(request.url).hostname === '100.64.0.10' ? '100.64.0.20' : '127.0.0.1' }) } as never;
   const tailnetValidation = { readTailnetAddresses: () => ['100.64.0.10'] };
   const simulatedFetch: typeof fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>

@@ -150,7 +150,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const k = world(join(universeRoot, 'clean'), true);
       await k.pass(5, { free: 35, total: 242 }, { free: 200, total: 242 }, 1); await k.pass(5, { free: 35, total: 242 }, { free: 200, total: 242 }, 1);
       ctx.recorder.event('room.clean', { doors: gc(k).length, listed: gc(w).length });
-      assert.deepEqual([gc(k).length, gc(k).every(c => c.includes('--last --detach --hq-host sim-hq'))], [2, true]);
+      assert.deepEqual([gc(k).length, gc(k).every(c => c.includes('--last --detach --allowed-by ') && c.includes('--hq-host sim-hq'))], [2, true]);
       assert.equal(gc(w).length, 1);
 
       // E3 a small disk is judged by its share; nobody answering at all is a failed pass, with its reason

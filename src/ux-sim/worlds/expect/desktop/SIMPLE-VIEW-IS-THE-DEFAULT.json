@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SIMPLE-VIEW-IS-THE-DEFAULT": {
+      "expect": "green",
+      "greenSince": "SIMPLE-VIEW-IS-THE-DEFAULT",
+      "reason": "The desktop starts in simple view."
+    }
+  }
+}

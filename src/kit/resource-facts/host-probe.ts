@@ -75,7 +75,8 @@ function* probeSteps(host: string, deps: ProbeDeps & { windows?: boolean }): Gen
   const parsed = (out: string) => {
     const all = out.replace(/\r/gu, '').trim().split('\n'), total = memGb(all.find(l => l.startsWith(MEM_TOTAL))?.slice(MEM_TOTAL.length));
     const lines = all.filter(l => !l.startsWith(MEM_TOTAL));
-    const ncpu = Number(lines[0]); const load = Number((lines[1] ?? '').replace(/[{}]/gu, '').trim().split(/\s+/u)[0]);
+    const loadText = (lines[1] ?? '').replace(/[{}]/gu, '').trim().split(/\s+/u)[0] ?? '';
+    const ncpu = Number(lines[0]); const load = loadText ? Number(loadText) : NaN;
     return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]), ...(total ? { memTotalGb: total } : {}), diskFreeMb: parseDiskFreeKb(lines[3]), ...(lines[4] ? { cpuTicks: cpuTicks(lines[4], new Date().toISOString()) } : {}) } : null;
   };
   const failed = { host, reachable: false, load1: null, ncpu: null };

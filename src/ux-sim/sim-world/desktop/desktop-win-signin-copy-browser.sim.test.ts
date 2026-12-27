@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { SimWorldScenarioContext } from '../types.js';
+import { productReader } from '../product-files.js';
 import { simWorldScenarios } from './desktop-win-signin-copy-browser.js';
 
 test('First-run sign-in browser copy scenario runs setup.html with FirstRunSetup on win32 and darwin', async () => {
@@ -15,6 +16,7 @@ test('First-run sign-in browser copy scenario runs setup.html with FirstRunSetup
       random: () => 0,
       device: () => { throw new Error('no device'); },
       recorder,
+      readProduct: productReader(process.cwd(), recorder, new Set()),
     });
     expect(res).toEqual({ ok: true });
   }

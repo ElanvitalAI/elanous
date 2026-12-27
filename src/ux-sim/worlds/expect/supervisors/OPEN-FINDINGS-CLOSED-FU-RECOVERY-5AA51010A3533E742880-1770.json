@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-FINDINGS-CLOSED-FU-RECOVERY-5AA51010A3533E742880-1770": {
+      "expect": "green",
+      "greenSince": "OPEN-FINDINGS-CLOSED-FU-RECOVERY-5AA51010A3533E742880-1770",
+      "reason": "Already-registered scope: host image-bake trigger updates to scope: hq on register --update and is fenced on standby hosts; damaged input refuses with reason and changes nothing."
+    }
+  }
+}

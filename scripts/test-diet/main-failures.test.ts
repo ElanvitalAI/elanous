@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parse as parseYaml } from 'yaml';
+import { weaveFromOldForm } from '../../src/graph-v2/from-old-form.js';
+import { graphDocument, isWeave, oldFormText, readGraphFile } from '../../src/graph-v2/graph-document.js';
 import { mainFailures } from './node.js';
 import { DEFAULT_MAIN_FAILURE_FILES, mainFailureFiles, mainFailureLedgerPath, mainFailureRow, writeMainFailureDay } from './lib.js';
 import { runGraph } from '../../src/graph-runner/runner.js';
@@ -128,10 +130,19 @@ describe('main failures shadow node', () => {
   test('graph connects the executable node after record and actually visits it before done', async () => {
     const root = mkdtempSync(join(tmpdir(), 'test-diet-graph-'));
     try {
-      const graph = parseYaml(readFileSync(graphPath, 'utf8')) as { nodes: Array<{ node_id: string; recipe?: string }>; edges: Array<{ from: string; map: Record<string, string> }> };
+      const source = readFileSync(graphPath, 'utf8');
+      const weaveSource = isWeave(parseYaml(source)) ? source : weaveFromOldForm(source).text;
+      const oldSource = oldFormText(source, graphPath);
+      const forms = [
+        readGraphFile(graphPath),
+        graphDocument(oldSource, graphPath, { justToShow: true }),
+        graphDocument(weaveSource, graphPath, { justToShow: true }),
+      ] as Array<{ nodes: Array<{ node_id: string; recipe?: string }>; edges: Array<{ from: string; map: Record<string, string> }> }>;
       const recipes = parseYaml(readFileSync(join(repo, 'graphs/test-diet/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
-      expect(graph.nodes.find((node) => node.node_id === 'main-failures')?.recipe).toBe('cmd:main-failures');
-      expect(graph.edges.find((edge) => edge.from === 'record')?.map.ok).toBe('main-failures');
+      for (const graph of forms) {
+        expect(graph.nodes.find((node) => node.node_id === 'main-failures')?.recipe).toBe('cmd:main-failures');
+        expect(graph.edges.find((edge) => edge.from === 'record')?.map.ok).toBe('main-failures');
+      }
       expect(recipes['main-failures']?.command).toBe('bun scripts/test-diet/node.ts main-failures');
       const state = await runGraph(graphPath, { deps: { root, runBash: async (command) => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({ outcome: 'ok', summary: command }) + '\n' }) } });
       expect(state.status).toBe('done');

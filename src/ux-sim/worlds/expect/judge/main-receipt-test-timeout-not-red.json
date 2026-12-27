@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-TEST-TIMEOUT-NOT-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A timed-out test is not a red main measurement."
+    }
+  }
+}

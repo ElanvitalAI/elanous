@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-ACE24D117098-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Pins the delivered child-stream absence behavior; the remaining diagnostic bundle is not measured by this scene.",
+      "greenSince": "MAIN-TYPES-ACE24D117098-REST-REMAINING"
+    }
+  }
+}

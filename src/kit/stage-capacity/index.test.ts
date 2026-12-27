@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { endedPrs } from './output.js';
 import { conversionRates, councilMinutes, foldStageTable, metMap, organFlow, parseStageCapacityPolicy, stageTargets, type StageReadings } from './index.js';
+import { gatherReadings } from './live.js';
+import { loadDoctor, observe } from '../bottleneck-doctor/live.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 const raw = parse(readFileSync(join(REPO, 'graphs/policies/stage-capacity.yaml'), 'utf8')) as Record<string, unknown> & { stages: Record<string, unknown>[] };
@@ -16,7 +19,7 @@ const NOW = Date.parse('2026-12-18T04:00:00.000Z');
 const base = (o: Partial<StageReadings> = {}): StageReadings => ({
   claimable: 200, handsWorking: 20, handsLive: 22, idleWithWork: 0, submitsPerHour: 60, pregateGreensPerHour: 40, pregateRedsPerHour: 10,
   flow: { pregate: { running: 0 } }, pregateWaiting: 2, pregateRoom: 3, reviewRequestsPerHour: 40, reviewResultsPerHour: 40, trainTakenPerHour: 35, landsPerHour: 32,
-  window: { taken: 200, landed: 160, reviewResults: 240, reviewPassed: 120, pregateDone: 300, pregateGreen: 180, submits: 360, handsWorkingMean: 18 },
+  window: { taken: 200, landed: 160, reviewResults: 240, reviewPassed: 120, pregateDone: 300, pregateGreen: 180, prsEnded: 100, prsLanded: 85, submits: 360, handsWorkingMean: 18 },
   reviewers: [{ reviewer: 'terra', assigned: 5, lastResultAt: NOW - 5 * 60_000 }], ...o,
 });
 
@@ -59,7 +62,7 @@ describe('back-solved targets', () => {
     const why = (window: Partial<StageReadings['window']>, id: string) => foldStageTable(base({ window: { ...base().window, ...window } }), 50, policy, NOW).stages.find(s => s.id === id)!.why;
     expect(why({}, 'pregate')).toContain('필요한 검사 시도 166.7/h = 통과 100 ÷ 통과율 0.6(측정 300건)');
     expect(why({ pregateDone: null, pregateGreen: null }, 'pregate')).toContain('통과율 0.6(기본값)');
-    expect(why({}, 'impl')).toContain('착지하는 몫 0.85(기본값)');
+    expect(why({ prsEnded: null, prsLanded: null }, 'impl')).toContain('착지하는 몫 0.85(기본값)');
     expect(why({ prsRead: 100, prsEnded: 80, prsLanded: 60 }, 'impl')).toContain('착지하는 몫 0.75(측정 80건) · 최근 닫힌 PR 100건 가운데');
     expect(foldStageTable(base({ window: { ...base().window, prsEnded: 80, prsLanded: 60 } }), 50, policy, NOW).stages.find(s => s.id === 'impl')!.target).toBe(66.7);
   });
@@ -86,11 +89,11 @@ describe('back-solved targets', () => {
     expect(zeroAndDefault.rates.train_success).toMatchObject({ source: 'measured', raw: 0, value: 0.3, clamped: true });
     expect(zeroAndDefault.rates.hand_pr_cycle_h).toMatchObject({ source: 'default', raw: null });
     expect(zeroAndDefault.stages.find(s => s.id === 'land')?.target).toBe(50);
-    for (const id of ['review', 'pregate', 'impl'] as const) {
+    for (const id of ['review'] as const) {
       expect(typeof zeroAndDefault.stages.find(s => s.id === id)?.target).toBe('number');
       expect(zeroAndDefault.verdict.unmeasured).not.toContain(id);
     }
-    for (const id of ['train', 'hands', 'supply'] as const) {
+    for (const id of ['train', 'pregate', 'impl', 'hands', 'supply'] as const) {
       expect(zeroAndDefault.stages.find(s => s.id === id)?.target).toBeNull();
       expect(zeroAndDefault.verdict.unmeasured).toContain(id);
     }
@@ -238,5 +241,44 @@ describe('r1n Ⓒ', () => {
     const k = t.organs.find(o => o.actor === 'REVIEW-LOOP' && o.kpi === 'review_throughput')!;
     expect([k.value, k.breached]).toEqual([4, null]);
     expect(organFlow(t, 'REVIEW-LOOP', 'review_throughput')?.value).toBeNull();
+  });
+});
+
+describe('LAND-KPI-TOTAL-AND-SYSTEM', () => {
+  test('E1 · E2: landsPerHour reports all main lands (hand + system) or null when unreadable, keeping systemLandsPerHour separate', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'stage-cap-land-kpi-'));
+    try {
+      mkdirSync(join(root, 'land-graph'), { recursive: true });
+      const oldAt = new Date(NOW - 90 * 60_000).toISOString();
+      const recentAt = new Date(NOW - 10 * 60_000).toISOString();
+      // E1: hour with hand lands only (system 0) → total > 0, system 0
+      writeFileSync(join(root, 'land-graph', 'train.jsonl'), JSON.stringify({ at: oldAt, event: 'train.take', prs: [100] }) + '\n');
+      const handOnly = gatherReadings(root, NOW, policy, {
+        idleWithWork: null, pregateWaiting: null, pregateRoom: null, landsPerHour: null,
+        output: { pulls: () => [], git: () => `${'a'.repeat(40)}\tfeat: hand land (#201)\n${'b'.repeat(40)}\tfeat: hand land 2 (#202)\n` },
+      });
+      expect(handOnly.landsPerHour).toBe(2);
+      expect(handOnly.systemLandsPerHour).toBe(0);
+
+      // E2: main land count unreadable → total null (never the system count as a stand-in), system count pinned separately
+      writeFileSync(join(root, 'land-graph', 'train.jsonl'), [
+        JSON.stringify({ at: oldAt, event: 'train.take', prs: [100] }),
+        JSON.stringify({ at: recentAt, event: 'train.landed', pr: 301 }),
+        JSON.stringify({ at: recentAt, event: 'train.landed', pr: 302 }),
+        JSON.stringify({ at: recentAt, event: 'individual.landed', lane: 'individual', pr: 303 }),
+      ].join('\n') + '\n');
+      const unreadable = gatherReadings(root, NOW, policy, {
+        idleWithWork: null, pregateWaiting: null, pregateRoom: null, landsPerHour: null,
+        output: { pulls: () => [], git: () => null },
+      });
+      expect(unreadable.landsPerHour).toBeNull();
+      expect(unreadable.systemLandsPerHour).toBe(3);
+      // stage-capacity and bottleneck-doctor read the exact same system_lands_per_hour for the same ledger (train.landed + individual.landed)
+      const docFacts = await observe(root, NOW, loadDoctor(), { gitLog: () => ({ status: 1, stdout: '' }), idle: async () => null, jobKindZeroSuccess: async () => [], env: {} });
+      expect(docFacts.metrics.lands_per_hour).toBeNull();
+      expect(docFacts.metrics.system_lands_per_hour).toBe(3);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

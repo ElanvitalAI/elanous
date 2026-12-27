@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HELD-WORK-DOES-NOT-RIDE-ALONG": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A pull request that brings the commits of a held one is not landed before the hold ends."
+    }
+  }
+}

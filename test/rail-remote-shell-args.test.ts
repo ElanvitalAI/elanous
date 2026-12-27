@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { readGraphFile } from '../src/graph-v2/graph-document.js';
 
 for (const platform of ['launchctl', 'systemctl'] as const) {
   test(`rail remote ${platform} passes intact shell arguments`, () => {
@@ -16,7 +16,7 @@ for (const platform of ['launchctl', 'systemctl'] as const) {
       stub('eln', 'printf "eln:<%s>\\n" "$*" >> "$CALLS"; if [ "$1" = --version ]; then echo "elanous version abc123"; fi');
       if (platform === 'launchctl') stub('launchctl', 'printf "launchctl:<%s>:<%s>:<%s>\\n" "$1" "$2" "$3" >> "$CALLS"; [ "$#" = 3 ] && [ "$3" = "gui/$(id -u)/dev.elanous.els" ]');
       else stub('systemctl', 'printf "systemctl:<%s>\\n" "$*" >> "$CALLS"; exit 0');
-      const graph = parse(readFileSync(new URL('../graphs/ops/rail.yaml', import.meta.url), 'utf8'));
+      const graph = readGraphFile(join(import.meta.dir, '../graphs/ops/rail.yaml'));
       const command = graph.nodes.find((node: { node_id: string }) => node.node_id === 'els-restart').input.run;
       const calls = join(root, 'calls');
       const result = Bun.spawnSync(['/bin/bash', '-c', command], { env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, OPS_STATE_ROOT: root, RAIL_HOSTS: 'remote-test', CALLS: calls, PLATFORM: platform }, stdout: 'pipe', stderr: 'pipe' });

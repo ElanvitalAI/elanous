@@ -19,7 +19,8 @@ import type { WorkerEvent } from '../worker/contract.js';
 import { debug } from '../debug/log.js';
 import type { CopilotAnswerHere } from './ask-here.js';
 import { COPILOT_BODIES, type CopilotBodyId } from './events.js';
-import { folderPreview, folderReadText, folderRunCommand, folderSnapshot, folderWorld } from './folder.js';
+import { folderPreview, folderFinishPages, folderReadText, folderRunCommand, folderSnapshot, folderWorld } from './folder.js';
+import { checkOpenListHere } from '../works/open-list-check.js';
 import { expandHome, type CopilotPolicy, type OutcomeRow } from './goal.js';
 import type { CopilotPorts, HumanCard, PartRunRequest, PartRunResult } from './graph.js';
 
@@ -89,6 +90,8 @@ export interface LiveCopilotOptions {
   readonly policy: CopilotPolicy;
   /** argv prefix for «eln …» (default: this process's own entry). */
   readonly eln?: readonly string[];
+  /** Bodies installed here that nobody is signed in to (default: each program's own answer). */
+  readonly signedOut?: (ids: readonly CopilotBodyId[]) => Promise<readonly CopilotBodyId[]>;
   /** The universe state root (mission ledger · events · previews). */
   readonly stateRoot: string;
   readonly signal?: AbortSignal;
@@ -119,6 +122,28 @@ export function presentBodies(policy: CopilotPolicy, pathEnv: string, win = proc
   const names = (bin: string): string[] => (win ? ['.com', '.exe', '.bat', '.cmd'].map((ext) => bin + ext) : [bin]);
   const onPath = (bin: string): boolean => dirs.some((d) => names(bin).some((n) => { try { accessSync(join(d, n), fsConstants.X_OK); return true; } catch { return false; } }));
   return COPILOT_BODIES.filter((b) => { const bin = policy.bodies[b].bin; return !bin || onPath(bin); });
+}
+
+/** The AI programs here that say nobody is signed in to them: they get no work (GOAL-ONLY-SIGNED-IN-AI). «Not known» stays in — only a clear
+ *  «no» takes a body out. agy is not asked: it has no such answer, only a slow one that uses the plan. */
+export async function signedOutBodies(ids: readonly CopilotBodyId[], ask?: (id: 'codex' | 'claude') => Promise<boolean | null>): Promise<CopilotBodyId[]> {
+  const kit = ask ? null : await import('../onboarding/subscription-sign-in.js');
+  const { timeoutMs } = kit ? { timeoutMs: kit.loadSubscriptionSignInPolicy().timeouts.status } : { timeoutMs: 0 };
+  const live = async (id: 'codex' | 'claude'): Promise<boolean | null> => {
+    if (id !== 'codex') return (await kit!.detectVendor(id)).signedIn;
+    const bin = kit!.findOnPath('codex');
+    if (bin) {
+      const said = await kit!.defaultCapture(bin, ['login', 'status'], timeoutMs);
+      if (said.status === null) return null;
+      if (said.status === 0) return true; // it ends with 1 when nobody is signed in; the words go to stderr in some versions
+    }
+    return (await kit!.detectVendor('codex')).signedIn; // Elanous' own ChatGPT sign-in counts too
+  };
+  const out = await Promise.all(ids.map(async (id) => {
+    if (id !== 'codex' && id !== 'claude') return false;
+    try { return await (ask ?? live)(id) === false; } catch { return false; }
+  }));
+  return ids.filter((_, i) => out[i]);
 }
 
 /** The ledger's fence on a computer that knows no headquarters (hq/hq.ts · msg/ledger-write-hq-guard.ts). A headquarters computer whose
@@ -205,7 +230,10 @@ export function liveCopilotPorts(o: LiveCopilotOptions): CopilotPorts {
     world: (w) => folderWorld(w, policy),
     // the Elanous body is this process's own entry (selfEln), so it is here even when PATH has no eln yet (the app right after a first install)
     present: async () => {
-      const found = presentBodies(policy, o.pathEnv ?? process.env.PATH ?? '');
+      const here = presentBodies(policy, o.pathEnv ?? process.env.PATH ?? '');
+      const out = await (o.signedOut ?? signedOutBodies)(here);
+      if (out.length) debug.log('copilot.live', 'not-signed-in', { bodies: out });
+      const found = here.filter((id) => !out.includes(id));
       return o.eln || found.includes('elanous') ? found : [...found, 'elanous'];
     },
     supply: async () => {
@@ -223,8 +251,10 @@ export function liveCopilotPorts(o: LiveCopilotOptions): CopilotPorts {
     },
     snapshot: (w) => folderSnapshot(w, policy),
     readText: folderReadText,
+    finishPages: folderFinishPages,
     runCommand: folderRunCommand,
     preview: (w, p, runId) => folderPreview(stateRoot, w, p, runId),
+    openList: checkOpenListHere,
     runPart: (req, onEvent) => (req.body === 'elanous' ? runElanous(req, onEvent) : runMission(req, onEvent)),
     askHuman: async (card: HumanCard, onRaised) => {
       const q = card.questions.map((x, i) => `${i + 1}) ${x}`).join(' ');

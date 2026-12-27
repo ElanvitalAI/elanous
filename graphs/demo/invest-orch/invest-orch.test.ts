@@ -2,7 +2,7 @@
 // graph runner, with the 15 panel/mentor nodes running in parallel, and the report/dashboard carry the demo contract.
 // Expectations are literals (independent of the handlers' own constants).
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseGraphTemplateYaml } from '../../../src/self-implement/graph-yaml.js';
@@ -31,7 +31,7 @@ const PANEL_NODES = ['panel-global-macro', 'panel-us-china-tech-geopol', 'panel-
   'panel-climate-power', 'panel-memory-cycle', 'panel-hbm-ai', 'panel-cross-asset-rotator', 'panel-dart-fundamentals', 'panel-soxx-flow', 'panel-tsmc-comparative'];
 
 test('graph file parses: 12 panel + 3 mentor branches, runtime split eln 7 · codex 4 · claude 4, joins named', () => {
-  const parsed = parseGraphTemplateYaml(readFileSync(graphPath, 'utf8'), 'invest-orch.yaml');
+  const parsed = parseGraphTemplateYaml(readFileSync(graphPath, 'utf8'), 'invest-orch.yaml', graphPath);
   expect(parsed.errors).toEqual([]);
   const t = parsed.template!;
   expect(t.graphId).toBe('invest-orch-demo');
@@ -178,4 +178,16 @@ test('scene feed reads the panelist note: runtime · model · verdict (and «fai
   expect(parsePanelNote('plan · fixtures')).toEqual({});
   const b = graphBindings(graphPath);
   expect([b.get('panel-hbm-ai'), b.get('panel-korean-flow'), b.get('plan')]).toEqual([{ runtime: 'codex' }, { runtime: 'eln', model: 'moonshotai/kimi-k2' }, {}]);
+});
+
+test('a branch of our graph runs because our file started it: the same text elsewhere, or with one word changed, starts nothing', async () => {
+  const text = readFileSync(graphPath, 'utf8'); let ran = 0;
+  const count = Object.fromEntries(Object.keys(h.createInvestDemoHandlers()).map((name) => [name, () => { ran += 1; return { ok: true, outcome: 'ok', result: {} }; }])) as unknown as ReturnType<Handlers['createInvestDemoHandlers']>;
+  const copy = join(root, 'copied.yaml'); writeFileSync(copy, text); writeFileSync(join(root, 'recipes.yaml'), readFileSync(join(import.meta.dir, 'recipes.yaml'), 'utf8'));
+  const go = (path: string, graphSource?: string) => runGraph(path, { input: { fixtures: true }, quiet: true, ...(graphSource ? { graphSource } : {}), deps: { root: join(root, 'refused'), inProcessHandlers: count } });
+  await expect(go(copy)).rejects.toThrow(/only allowed in verified shipped graphs/u);
+  await expect(go(graphPath, text.replace('id: plan,', 'id: plan, max_visits: 2,').replace(', max_visits: 1 }', ' }'))).rejects.toThrow(/only allowed in verified shipped graphs/u);
+  // Outputs of a parent given from outside make no branch of ours.
+  await expect(runGraph(copy, { input: {}, quiet: true, branchParentOutputs: {}, deps: { root: join(root, 'refused'), inProcessHandlers: count } })).rejects.toThrow(/only allowed in verified shipped graphs/u);
+  expect(ran).toBe(0);
 });

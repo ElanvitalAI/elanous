@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WIDE-SEARCH-STOPPED-AT-THE-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "HQ-wide, state-dir, and home-dir searches are refused before execution with alternative commands; orphaned searches (including under bash -s) are reaped by single PID after 90s only when no readers remain, while searches with active or uncertain readers stay alive."
+    }
+  }
+}

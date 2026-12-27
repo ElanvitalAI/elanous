@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INSTALL-GATE-DESKTOP-SECURITY-FILES": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An install range with a vault page, input on the screen or an update signature raises a council card; a layout file installs by itself."
+    }
+  }
+}

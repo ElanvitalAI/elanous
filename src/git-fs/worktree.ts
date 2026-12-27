@@ -10,6 +10,7 @@
 // because elanous's primary surface runs native git.
 
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { dlopen, FFIType } from 'bun:ffi';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync, rmdirSync, symlinkSync, lstatSync, unlinkSync, renameSync, readlinkSync, statSync, openSync, readSync, closeSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
@@ -307,6 +308,7 @@ export interface WorktreeDependencyLinkDeps {
   testHooks?: {
     lockWaitMs?: number;
     afterLockQuarantined?: (lockPath: string) => void;
+    beforeRecoveryGateQuarantineRename?: (gatePath: string) => void;
     onRecoveryGateWait?: (gatePath: string) => void;
   };
 }
@@ -423,9 +425,46 @@ function releaseOwnedDependencyLock(lockPath: string, token: string): void {
   } catch { /* never remove a lock whose ownership cannot be proven */ }
 }
 
+const RECOVERY_GATE_FLOCK_EX_NB = 2 | 4;
+const RECOVERY_GATE_FLOCK_UN = 8;
+let recoveryGateFlockFn: ((fd: number, op: number) => number) | null | undefined;
+
+function loadRecoveryGateFlock(): ((fd: number, op: number) => number) | null {
+  if (recoveryGateFlockFn !== undefined) return recoveryGateFlockFn;
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return (recoveryGateFlockFn = null);
+  try {
+    const lib = dlopen(process.platform === 'darwin' ? 'libSystem.B.dylib' : 'libc.so.6', {
+      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    });
+    return (recoveryGateFlockFn = (fd, op) => lib.symbols.flock(fd, op) as number);
+  } catch {
+    return (recoveryGateFlockFn = null);
+  }
+}
+
+function tryWithRecoveryGateFlock<T>(gatePath: string, action: () => T, onContended: () => T): T {
+  const flock = loadRecoveryGateFlock();
+  if (!flock) return action();
+  // Keep the flock inode in place: unlinking it would let a contender lock a new
+  // inode while the current holder still serializes reclamation on the old one.
+  const fd = openSync(`${gatePath}.flock`, 'a+', 0o600);
+  if (flock(fd, RECOVERY_GATE_FLOCK_EX_NB) !== 0) {
+    closeSync(fd);
+    return onContended();
+  }
+  try { return action(); }
+  finally {
+    try { flock(fd, RECOVERY_GATE_FLOCK_UN); } finally { closeSync(fd); }
+  }
+}
+
 /** Atomically move an aged orphan directory away; callers revalidate after the rename. */
-function quarantineStaleDependencyLock(lockPath: string): string | null {
+function quarantineStaleDependencyLock(
+  lockPath: string,
+  beforeQuarantineRename?: (lockPath: string) => void,
+): string | null {
   if (!dependencyStoreLockIsStale(lockPath)) return null;
+  beforeQuarantineRename?.(lockPath);
   const quarantinePath = `${lockPath}.stale-${process.pid}-${randomUUID()}`;
   try { renameSync(lockPath, quarantinePath); }
   catch (error) {
@@ -444,19 +483,51 @@ function quarantineStaleDependencyLock(lockPath: string): string | null {
   return quarantinePath;
 }
 
+function reapStaleDependencyRecoveryGateLocked(
+  gatePath: string,
+  beforeQuarantineRename?: (gatePath: string) => void,
+): boolean {
+  const quarantinePath = quarantineStaleDependencyLock(gatePath, beforeQuarantineRename);
+  if (!quarantinePath) return false;
+  rmSync(quarantinePath, { recursive: true, force: true });
+  return true;
+}
+
+/** Atomically quarantine and remove a stale recovery gate whose owner has died. */
+function reapStaleDependencyRecoveryGate(
+  gatePath: string,
+  beforeQuarantineRename?: (gatePath: string) => void,
+): boolean {
+  return tryWithRecoveryGateFlock(
+    gatePath,
+    () => reapStaleDependencyRecoveryGateLocked(gatePath, beforeQuarantineRename),
+    () => false,
+  );
+}
+
 /** Acquire an atomic gate that serializes stale-lock recovery with every new lock claimant. */
-function acquireDependencyRecoveryGate(gatePath: string): string | null {
-  try {
-    mkdirSync(gatePath);
-    const token = randomUUID();
-    writeFileSync(join(gatePath, 'owner.json'), JSON.stringify({ pid: process.pid, startedAt: Date.now(), token }), { flag: 'wx' });
-    return token;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
-    // Do not recursively reap the recovery gate: it is the mutex that makes
-    // stale-lock recovery safe. If its owner died, stop for explicit recovery.
-    return null;
-  }
+function acquireDependencyRecoveryGate(
+  gatePath: string,
+  beforeQuarantineRename?: (gatePath: string) => void,
+): string | null {
+  return tryWithRecoveryGateFlock(
+    gatePath,
+    () => {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          mkdirSync(gatePath);
+          const token = randomUUID();
+          writeFileSync(join(gatePath, 'owner.json'), JSON.stringify({ pid: process.pid, startedAt: Date.now(), token }), { flag: 'wx' });
+          return token;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+          if (!reapStaleDependencyRecoveryGateLocked(gatePath, beforeQuarantineRename)) return null;
+        }
+      }
+      return null;
+    },
+    () => null,
+  );
 }
 
 function dependencyRecoveryGateExists(lockPath: string): boolean {
@@ -468,10 +539,11 @@ function dependencyRecoveryGateExists(lockPath: string): boolean {
 function recoverDependencyStoreLock(
   lockPath: string,
   afterLockQuarantined?: (lockPath: string) => void,
+  beforeRecoveryGateQuarantineRename?: (gatePath: string) => void,
 ): boolean {
   if (!dependencyStoreLockIsStale(lockPath)) return false;
   const gatePath = `${lockPath}.recovery`;
-  const token = acquireDependencyRecoveryGate(gatePath);
+  const token = acquireDependencyRecoveryGate(gatePath, beforeRecoveryGateQuarantineRename);
   if (!token) return false;
   try {
     // A contender may have installed a fresh owner while this process acquired
@@ -541,9 +613,7 @@ function withWorktreeDependencyStoreLock<T>(
   for (;;) {
     if (dependencyRecoveryGateExists(lockPath)) {
       testHooks.onRecoveryGateWait?.(recoveryPath);
-      if (dependencyStoreLockIsStale(recoveryPath)) {
-        throw new Error(`stale dependency-store recovery gate; manual recovery required: ${recoveryPath}`);
-      }
+      if (reapStaleDependencyRecoveryGate(recoveryPath, testHooks.beforeRecoveryGateQuarantineRename)) continue;
       if (Date.now() >= deadline) throw new Error(`timed out waiting for dependency-store recovery gate: ${recoveryPath}`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
       continue;
@@ -554,7 +624,7 @@ function withWorktreeDependencyStoreLock<T>(
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (recoverDependencyStoreLock(lockPath, testHooks.afterLockQuarantined)) continue;
+      if (recoverDependencyStoreLock(lockPath, testHooks.afterLockQuarantined, testHooks.beforeRecoveryGateQuarantineRename)) continue;
       if (Date.now() >= deadline) throw new Error(`timed out waiting for dependency-store lock: ${lockPath}`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
@@ -563,10 +633,7 @@ function withWorktreeDependencyStoreLock<T>(
   // mkdir. Keep the newly-created lock idle until that recovery transaction ends.
   while (dependencyRecoveryGateExists(lockPath)) {
     testHooks.onRecoveryGateWait?.(recoveryPath);
-    if (dependencyStoreLockIsStale(recoveryPath)) {
-      releaseOwnedDependencyLock(lockPath, token);
-      throw new Error(`stale dependency-store recovery gate; manual recovery required: ${recoveryPath}`);
-    }
+    if (reapStaleDependencyRecoveryGate(recoveryPath, testHooks.beforeRecoveryGateQuarantineRename)) continue;
     if (Date.now() >= deadline) {
       releaseOwnedDependencyLock(lockPath, token);
       throw new Error(`timed out waiting for dependency-store recovery gate: ${recoveryPath}`);
@@ -1160,6 +1227,7 @@ export function acquireBaseFetchLock(path: string, waitMs: number = BASE_FETCH_L
   while (Date.now() <= deadline) {
     try {
       if (dependencyRecoveryGateExists(path)) {
+        if (reapStaleDependencyRecoveryGate(`${path}.recovery`)) continue;
         Atomics.wait(sleeper, 0, 0, 25);
         continue;
       }
@@ -1180,6 +1248,7 @@ export function acquireBaseFetchLock(path: string, waitMs: number = BASE_FETCH_L
         continue;
       }
       while (dependencyRecoveryGateExists(path)) {
+        if (reapStaleDependencyRecoveryGate(`${path}.recovery`)) continue;
         if (Date.now() > deadline) {
           releaseOwnedDependencyLock(path, token);
           return null;

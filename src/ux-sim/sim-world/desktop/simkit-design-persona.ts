@@ -75,8 +75,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       },
     };
     let view!: ReturnType<typeof create>;
+    const previousDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { documentElement: { lang: 'en' } };
     try {
       await act(async () => { view = create(createElement(DesignBoardScreen, { id, client, onOpenFrame: () => {} })); });
+      equal(view.root.findByProps({ 'data-el': 'design.check.tab' }).props.children, 'Check', 'board checks use the browser document language');
       const click = async () => {
         const run = view.root.findByProps({ 'data-el': 'design.board.simulate-personas' }).props.onClick as () => Promise<void>;
         await act(run);
@@ -91,10 +94,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const disconnectedRevision = (await call('GET', path)).body.board.revision;
       connected = false;
       await click();
-      equal(view.root.findByProps({ role: 'alert' }).props.children, 'Could not load persona simulation results.');
+      equal(view.root.findAllByProps({ role: 'alert' }).filter(node => node.props.children === 'Could not load persona simulation results.').length, 1);
       equal((await call('GET', path)).body.board.revision, disconnectedRevision);
     } finally {
-      if (view) await act(async () => { view.unmount(); });
+      try { if (view) await act(async () => { view.unmount(); }); }
+      finally {
+        if (previousDocument === undefined) delete (globalThis as { document?: unknown }).document;
+        else (globalThis as { document?: unknown }).document = previousDocument;
+      }
     }
     equal(first?.status, 200, 'The board action must call the real route');
     if (!first) throw new Error('missing Design simulation response');

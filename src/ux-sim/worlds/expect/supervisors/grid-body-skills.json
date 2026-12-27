@@ -20,6 +20,11 @@
       "expect": "green",
       "greenSince": "2026-12-25",
       "reason": "After a captain is replaced, pieces that a finished piece holds together go to one body."
+    },
+    "supervisors/GRID-BODY-SKILLS-ORIGINAL": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Invalid and keyed skills are refused before work."
     }
   }
 }

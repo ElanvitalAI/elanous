@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: GIT-LABEL-LEAVES-NESTED-CHECKOUTS
+    module: src/ux-sim/sim-world/els/GIT-LABEL-LEAVES-NESTED-CHECKOUTS.ts

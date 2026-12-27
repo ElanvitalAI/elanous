@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, realpathSync, existsSync, lstatSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parse } from 'yaml';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
@@ -57,7 +57,18 @@ async function officialArtifact(version: string): Promise<Artifact> {
   return { url: url.href, sha512: file.sha512, version };
 }
 const reasons = new Set(['uac-required', 'install-failed', 'doctor-unavailable', 'doctor-failed', 'signature-refused', 'installed']);
-/** The two things a scene cannot have here: Windows and its PowerShell. */
+export function decodeInstallResult(stdout: string): InstallResult {
+  try {
+    const { status, reason, win32 } = JSON.parse(stdout);
+    if (!['installed', 'failed', 'needs-human'].includes(status) || !reasons.has(reason)) throw new Error();
+    if (status === 'failed' && reason === 'install-failed') {
+      // ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL and ERROR_VIRUS_INFECTED / ERROR_VIRUS_DELETED.
+      if (win32 === 112 || win32 === 39) return { status, reason: 'install-disk' };
+      if (win32 === 225 || win32 === 226) return { status: 'needs-human', reason: 'av-blocked' };
+    }
+    return { status, reason };
+  } catch { return { status: 'needs-human', reason: 'remote-outcome-unknown' }; }
+}
 export type RolloutSystem = { platform: string; shell(): string };
 const here: RolloutSystem = { platform: process.platform, shell: () => resolvePowerShell().file };
 const production = (system: RolloutSystem): RolloutPorts => ({
@@ -69,11 +80,7 @@ const production = (system: RolloutSystem): RolloutPorts => ({
       resolve(import.meta.dir, '../../scripts/office-rollout.ps1')],
     { env: windowsPowerShellEnv(shell, process.env), timeout: timeoutMs, maxBuffer: 65536, windowsHide: true }, (error, stdout) => {
       if (error) return resolveResult({ status: 'needs-human', reason: 'remote-outcome-unknown' });
-      try {
-        const result = JSON.parse(stdout.trim());
-        if (!['installed', 'failed', 'needs-human'].includes(result.status) || !reasons.has(result.reason)) throw new Error();
-        resolveResult({ status: result.status, reason: result.reason });
-      } catch { resolveResult({ status: 'needs-human', reason: 'remote-outcome-unknown' }); }
+      resolveResult(decodeInstallResult(stdout));
     });
     // No target, publisher, credentials or codes in process argv or diagnostic logs.
     child.stdin?.on('error', () => {});
@@ -89,7 +96,11 @@ export async function runOfficeRollout(options: { root?: string; retry?: boolean
   mkdirSync(root, { recursive: true, mode: 0o700 });
   // User inventories and receipts must never be placed inside any checkout, including linked worktrees.
   for (let dir = realpathSync(root); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, '.git'))) throw new Error('Rollout storage must be outside git');
+    // A scratch directory may contain an empty .git placeholder. Linked worktrees use a file.
+    const marker = join(dir, '.git');
+    if (existsSync(marker) && (!lstatSync(marker).isDirectory() || existsSync(join(marker, 'HEAD')))) {
+      throw new Error('Rollout storage must be outside git');
+    }
     if (dirname(dir) === dir) break;
   }
   const dir = join(root, 'office-rollout');
@@ -104,6 +115,9 @@ export async function runOfficeRollout(options: { root?: string; retry?: boolean
   try {
     const plan = readPlan(join(dir, 'targets.json'));
     const planDigest = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+    if (!options.retry && existsSync(receiptPath)) {
+      throw new Error('Existing rollout receipt found; pass --retry or archive it before starting a new rollout');
+    }
     const previous: Receipt | undefined = options.retry ? JSON.parse(readFileSync(receiptPath, 'utf8')) : undefined;
     if (previous && previous.planDigest !== planDigest) throw new Error('Rollout plan changed; start a new rollout');
     const receipt: Receipt = { schema: 1, planDigest, rows: plan.targets.map(t =>
@@ -117,24 +131,33 @@ export async function runOfficeRollout(options: { root?: string; retry?: boolean
     try { artifact = await ports.artifact(plan.version); if (artifact.version !== plan.version) throw new Error(); }
     catch { receipt.rows.forEach(r => { if (r.status !== 'verified') { r.status = 'failed'; r.reason = 'feed-unavailable-or-refused'; } }); save(); return receipt; }
     let cursor = 0;
-    await Promise.all(Array.from({ length: Math.min(rolloutPolicy().throttleLimit, plan.targets.length) }, async () => {
-      while (cursor < plan.targets.length) {
+    let workerError: unknown;
+    const workers = Array.from({ length: Math.min(rolloutPolicy().throttleLimit, plan.targets.length) }, async () => {
+      while (!workerError && cursor < plan.targets.length) {
         const index = cursor++, target = plan.targets[index]!, row = receipt.rows[index]!;
         if (row.status === 'verified') continue;
-        row.reason = 'remote-outcome-unknown'; save();
         try {
-          const installed = await ports.install(target, plan, artifact, rolloutPolicy().timeoutMs);
-          if (installed.status !== 'installed') { row.status = installed.status; row.reason = installed.reason; }
-          else {
-            const screen = await ports.screen(target);
-            row.version = screen?.version ?? null;
-            row.status = screen === null ? 'needs-human' : screen.opened && screen.version === plan.version ? 'verified' : 'failed';
-            row.reason = screen === null ? 'skydive-check-required' : row.status === 'verified' ? 'first-screen-verified' : 'first-screen-mismatch';
-          }
-        } catch { row.status = 'needs-human'; row.reason = 'remote-outcome-unknown'; }
-        save();
+          row.reason = 'remote-outcome-unknown'; save();
+          try {
+            const installed = await ports.install(target, plan, artifact, rolloutPolicy().timeoutMs);
+            if (installed.status !== 'installed') { row.status = installed.status; row.reason = installed.reason; }
+            else {
+              const screen = await ports.screen(target);
+              row.version = screen?.version ?? null;
+              row.status = screen === null ? 'needs-human' : screen.opened && screen.version === plan.version ? 'verified' : 'failed';
+              row.reason = screen === null ? 'skydive-check-required' : row.status === 'verified' ? 'first-screen-verified' : 'first-screen-mismatch';
+            }
+          } catch { row.status = 'needs-human'; row.reason = 'remote-outcome-unknown'; }
+          save();
+        } catch (error) {
+          workerError ??= error;
+          throw error;
+        }
       }
-    }));
+    });
+    const settled = await Promise.allSettled(workers);
+    const rejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (rejected) throw rejected.reason;
     return receipt;
   } finally { rmSync(lock, { recursive: true }); }
 }

@@ -66,6 +66,7 @@ test('${name}', () => { const d = process.env.ELANOUS_STATE_DIR!; mkdirSync(d, {
     const late = ask('8', head.late);
     runJobOnce(root, alone, Date.now, { expectedAttempt: 1, pregateBoundary: { runner, seatState: root, pull: false }, onPregateLightDone: () => {} });
     const carried = [key.one, alone].map(k => store.read(k)!.riders?.length ?? 0);
+    const ridden = (store.read(key.one)!.riders ?? []).map(r => String(r.pr));
     const until = Date.now() + 90_000;
     while (done?.status === 'running' && Date.now() < until) { await Bun.sleep(300); pass(); done = step(); }
 
@@ -83,9 +84,25 @@ test('${name}', () => { const d = process.env.ELANOUS_STATE_DIR!; mkdirSync(d, {
     };
     const got = { trips, carried, next, one: say(key.one), two: say(key.two), broken: say(key.broken), four: say(key.four), open: say(key.open), notes: say(key.notes) };
     ctx.recorder.event('desk', got);
-    const green = (name: 'one' | 'two' | 'four') => { const g = got[name]; return g.status === 'done' && g.rc === 0 && g.head === head[name] && g.receipt === 'LIGHT_PASS_NOT_FULL_GATE' && g.tests?.join() === `src/${name}.test.ts`; };
-    const waits = (name: 'broken' | 'open') => got[name].status === 'queued' && got[name].rc === null;
+    const failures: string[] = [];
+    const check = (label: string, expected: unknown, observed: unknown) => {
+      if (!Bun.deepEquals(expected, observed)) failures.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+    };
+    check('C1 receipts carried by the first trip, one after another', 4, carried[0]);
+    check('U1 trips that carry others at the same time as the first', 0, carried[1]);
+    check('U1 trips sent in all', 3, trips);
+    check('C1 PRs carried again by the next trip', 'late', next);
+    for (const name of ['one', 'two', 'four'] as const) {
+      const g = got[name];
+      check(`C1 commit tested for landed PR ${name}`, head[name], g.head ?? null);
+      check(`C1 E1 U1 receipt of green landed PR ${name} after the trip`, ['done', 0, 'LIGHT_PASS_NOT_FULL_GATE', `src/${name}.test.ts`], [g.status, g.rc, g.receipt ?? null, g.tests?.join() ?? null]);
+    }
+    check('C1 receipt of a landed PR without a test', ['done', 0, notes], [got.notes.status, got.notes.rc, got.notes.head ?? null]);
     // the red one, the one that asked for its own run and the open PR all keep their place in the line
-    return trips === 3 && carried.join() === '4,0' && next === 'late' && green('one') && green('two') && green('four') && got.notes.status === 'done' && got.notes.rc === 0 && got.notes.head === notes && waits('broken') && waits('open') ? { ok: true } : simWorldFailure(JSON.stringify(got));
+    check('E1 place in the line and result of the PR that was red on the trip', ['queued', null], [got.broken.status, got.broken.rc]);
+    check('E1 receipt of the PR that was red on the trip', null, got.broken.receipt ?? null);
+    check('E1 place in the line and result of the open PR', ['queued', null], [got.open.status, got.open.rc]);
+    check('E1 landed PRs that travel with others although one asked for its own run or is still open', [], ridden.filter(pr => pr === '5' || pr === '6'));
+    return failures.length ? simWorldFailure(failures.join('\u2028')) : { ok: true };
   },
 }];

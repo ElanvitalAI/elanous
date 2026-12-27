@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CHILD-OF-A-BLOCKED-PARENT-RESTS": {
+      "expect": "green",
+      "greenSince": "0.4.29 CHILD-OF-A-BLOCKED-PARENT-RESTS",
+      "reason": "A PR stacked on a blocked one is read once per rest instead of at every look, and lands within one rest after its parent is free."
+    }
+  }
+}

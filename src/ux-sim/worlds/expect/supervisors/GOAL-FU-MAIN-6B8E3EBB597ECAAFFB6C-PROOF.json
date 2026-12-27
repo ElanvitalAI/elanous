@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-6B8E3EBB597ECAAFFB6C-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 FU-MAIN-6B8E3EBB597ECAAFFB6C",
+      "reason": "Contract proof for FU-MAIN-6B8E3EBB597ECAAFFB6C: named test in src/judge-butler/judge-main-red.sim.test.ts is already green on origin/main."
+    }
+  }
+}

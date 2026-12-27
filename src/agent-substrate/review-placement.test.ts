@@ -31,7 +31,7 @@ function sim(o: { localCap: number | null; refuse?: Set<string>; hosts?: Placeme
   const calls: Array<{ host: string; command: string }> = [];
   let t = 0;
   const d: PlacementRunDeps = {
-    ssh: (host, command) => { calls.push({ host, command }); return { rc: o.refuse?.has(host) ? 255 : 0, stdout: Buffer.alloc(0) }; },
+    ssh: (host, command) => { calls.push({ host, command }); return { rc: o.refuse?.has(host) ? 255 : 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') }; },
     localFiles: () => null, takeFiles: () => {}, overCapAllow: () => o.allow ?? null,
     seedOutbox: () => null, mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => 'c1',
     hosts: () => ({ localCap: o.localCap, hosts: o.hosts ?? HOSTS }),
@@ -65,15 +65,15 @@ describe('REVIEW-REMOTE-PLACEMENT', () => {
     expect(review?.host).toBe('minim5');
     expect(review?.command).toContain("ELANOUS_REVIEW_PLACED=1");
     expect(review?.command).toContain("self review '43107' '--json' '--save' 'land'");
-    expect(rows.map(r => r.event)).toEqual(['decision', 'done']);
-    expect(rows[1]!.data).toMatchObject({ host: 'minim5', rc: 0 });
+    expect(rows.map(r => r.event)).toEqual(['decision', 'outbox-merged', 'done']);
+    expect(rows.at(-1)!.data).toMatchObject({ host: 'minim5', rc: 0 });
   });
 
   test('scene: the idlest host is down → the next host takes it', async () => {
     const { d, rows, calls } = sim({ localCap: 0, refuse: new Set(['minim5']) });
     expect(await run(d)).toBe(0);
     expect(calls.filter(c => c.command.includes(' self review ')).map(c => c.host)).toEqual(['minim5', 'msb1']);
-    expect(rows.map(r => r.event)).toEqual(['decision', 'host-refused', 'done']);
+    expect(rows.map(r => r.event)).toEqual(['decision', 'host-refused', 'outbox-merged', 'done']);
   });
 
   test('scene: every remote host down → wait rows here (no review body runs) → EX_TEMPFAIL past wait_max_min', async () => {
@@ -99,7 +99,7 @@ describe('REVIEW-REMOTE-PLACEMENT', () => {
   test('a review result failure is the review answer, not a host refusal (no second host)', async () => {
     const calls: string[] = [];
     const { d } = sim({ localCap: 0 });
-    const d2: PlacementRunDeps = { ...d, ssh: (host, command) => { if (command.includes(' self review ')) calls.push(host); return { rc: command.includes(' self review ') ? 1 : 0 }; } };
+    const d2: PlacementRunDeps = { ...d, ssh: (host, command) => { if (command.includes(' self review ')) calls.push(host); return { rc: command.includes(' self review ') ? 1 : 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') }; } };
     expect(await run(d2)).toBe(1);
     expect(calls).toEqual(['minim5']);
   });
@@ -200,10 +200,55 @@ describe('a placement failure is one visible line, never a silent «no verdict»
   test('nothing came back from the host → «no review file came back from minim5 (remote rc 1)»', async () => {
     const { d } = sim({ localCap: 0 });
     const fails: string[] = [];
-    const d2: PlacementRunDeps = { ...d, ssh: (host, command) => ({ rc: command.includes(' self review ') ? 1 : 0, stdout: Buffer.alloc(0) }), fail: (w) => fails.push(w) };
+    const d2: PlacementRunDeps = { ...d, ssh: (host, command) => ({ rc: command.includes(' self review ') ? 1 : 0, stdout: Buffer.from(command.includes('review-outbox') && command.includes('tar -cf -') ? 'outbox' : '') }), fail: (w) => fails.push(w) };
     await run(d2);
     expect(fails).toEqual(['no review file came back from minim5 (remote rc 1)']);
   });
+  test('a fetched outbox is merged before the remote copy is deleted', async () => {
+    const { d, rows, calls } = sim({ localCap: 0 });
+    const merged: Buffer[] = [];
+    const d2: PlacementRunDeps = {
+      ...d,
+      mergeOutbox: async (tar) => { merged.push(tar); return { appended: {}, jud: [] }; },
+    };
+    expect(await run(d2)).toBe(0);
+    expect(merged.map(b => b.toString())).toEqual(['outbox']);
+    expect(rows.map(r => r.event)).toEqual(['decision', 'outbox-merged', 'done']);
+    const fetchAt = calls.findIndex(c => c.command.includes('review-outbox') && c.command.includes('tar -cf -'));
+    const deleteAt = calls.findIndex(c => c.command.startsWith('rm -rf '));
+    expect(fetchAt).toBeGreaterThanOrEqual(0);
+    expect(deleteAt).toBeGreaterThan(fetchAt);
+  });
+
+  test('an empty outbox fetch is not a success and the outbox is not deleted', async () => {
+    const { d, rows, calls } = sim({ localCap: 0 });
+    const d2: PlacementRunDeps = {
+      ...d,
+      ssh: (host, command) => {
+        calls.push({ host, command });
+        return { rc: command.includes('review-outbox') && command.includes('tar -cf -') ? 0 : 0, stdout: Buffer.alloc(0) };
+      },
+    };
+    expect(await run(d2)).toBe(EX_TEMPFAIL);
+    expect(rows.map(r => r.event)).toContain('outbox-retained');
+    expect(calls.some(c => c.command.startsWith('rm -rf '))).toBe(false);
+  });
+
+  test('a failed outbox fetch is not a success and the outbox is not deleted', async () => {
+    const { d, rows, calls } = sim({ localCap: 0 });
+    const d2: PlacementRunDeps = {
+      ...d,
+      ssh: (host, command) => {
+        calls.push({ host, command });
+        const fetch = command.includes('review-outbox') && command.includes('tar -cf -');
+        return { rc: fetch ? 1 : 0, stdout: Buffer.alloc(0) };
+      },
+    };
+    expect(await run(d2)).toBe(EX_TEMPFAIL);
+    expect(rows.map(r => r.event)).toContain('outbox-retained');
+    expect(calls.some(c => c.command.startsWith('rm -rf '))).toBe(false);
+  });
+
   test('every remote host busy past the wait → «no remote review host free …»', async () => {
     const fails: string[] = [];
     const { d } = sim({ localCap: 0, hosts: [{ host: 'msb1', cap: 0, load1: 0, ncpu: 8 }] });

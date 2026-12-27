@@ -137,7 +137,7 @@ describe('GUARDIAN-SITUATION-BOARD-HEAL', () => {
     expect(board).toContain('리터럴(원장 키 없음 · 칸 후보)');
     // ladder: the two doors ran once each through the shipped door steps · «[ladder]» act rows in world-actions.jsonl
     expect(s.execs).toEqual([
-      ['ssh', 'minim5', 'bash -lc "eln hand workspace gc --worktrees --last --detach --json"'],
+      ['ssh', 'minim5', 'bash -lc "eln hand workspace gc --worktrees --json"'],
       expect.arrayContaining(['eln', 'world', 'host', 'set', SPOT, '--health', 'down', '--by', 'GUARDIAN']),
     ]);
     // the blocked targets reached the board through the pulse's own world rows (not a side channel)

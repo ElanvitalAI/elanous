@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-A6309BB3BF0E467CC88E-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-A6309BB3BF0E467CC88E",
+      "reason": "The real proof-only boundary rejects a scene-only code-cell repair and accepts one product line."
+    }
+  }
+}

@@ -100,6 +100,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       restricted = true; // a security, money, deletion or customer cell
       await refused(/removes the whole change/, 0, { undo: undo(...file(trim, note)) });
       restricted = false;
+      // The second one is a finding of its own, so it can be proven, and the first stays open.
+      const unlisted = await prove({ finding: 2, undo: undo(...file(trim, note, refuse)) }, tell);
+      assert.ok('row' in unlisted && asked.at(-1)!.includes(LONG), `a must-fix line that the list does not name is an open finding: ${JSON.stringify(unlisted).slice(0, 200)}`);
+      assert.equal(clear(), false, 'the listed finding is still open');
+      rmSync(join(state, 'finding-proofs'), { recursive: true });
       review(fixer, fixHead, { verdict: 'FAIL', mustFix: [LONG], findings: [{ text: EMPTY, class: 'core', fixed: true }] });
       await refused(/still has open core findings/, 0, {});
       answered(); open(['A token is written to the log.']);

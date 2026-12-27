@@ -38,6 +38,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     const one = await extract({ source: 'page' }, fakeBrowser(['rgb(255, 255, 255)']));
     if (one.status !== 422 || one.body.reason !== 'Not enough distinct colours to map roles.' || one.body.palette?.length !== 1) return fail(`single colour was not refused: ${JSON.stringify(one)}`);
+    const unpaintedLeak = await extract({ source: 'page' }, async (tool, args) => {
+      if (tool !== 'desktop_browser_evaluate' || typeof args.expression !== 'string') return { ok: false, error: 'Unexpected browser request' };
+      const elements = [{
+        style: { display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'rgb(255, 255, 255)', color: 'rgb(17, 34, 51)', borderTopColor: 'rgb(68, 85, 102)', borderTopWidth: '0px', borderTopStyle: 'none' },
+        childNodes: [{ nodeType: 3, textContent: '   ' }],
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 10, bottom: 10 }),
+      }];
+      const execute = new Function('document', 'getComputedStyle', 'innerWidth', 'innerHeight', `return ${args.expression}`);
+      return { ok: true, value: JSON.stringify(execute({ querySelectorAll: () => elements }, (el: typeof elements[number]) => el.style, 10, 10)), truncated: false };
+    });
+    if (unpaintedLeak.status !== 422 || unpaintedLeak.body.reason !== 'Not enough distinct colours to map roles.' || unpaintedLeak.body.palette?.length !== 1) return fail(`unpainted text/border leaked into single-colour page: ${JSON.stringify(unpaintedLeak)}`);
     const failed = await extract({ source: 'page' }, async () => ({ ok: false, error: 'Browser unavailable' }));
     if (failed.status !== 422) return fail('failed browser read was accepted');
     ctx.recorder.event('design.palette.refused', { reason: one.body.reason });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/READY-HEAD-ALWAYS-HAS-A-CHECK-REST-E1": {
+      "expect": "green",
+      "reason": "Draft, hold, conflict, and current-head review failure suppress checks; a ready head gets one.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

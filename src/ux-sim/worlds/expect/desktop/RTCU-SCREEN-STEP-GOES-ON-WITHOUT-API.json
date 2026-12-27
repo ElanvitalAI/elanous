@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-SCREEN-STEP-GOES-ON-WITHOUT-API": {
+      "expect": "green",
+      "reason": "A missing shortcut should retain the approved screen recipe; an attempted API must not retry on screen.",
+      "greenSince": "not yet green — product repair pending"
+    }
+  }
+}

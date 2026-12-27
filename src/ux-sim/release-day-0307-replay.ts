@@ -268,7 +268,7 @@ async function simulateGraphProposal(graphSource: string, runId: string, policy:
   writeFileSync(join(proposalRoot, 'plugin.json'), `${JSON.stringify(plugin, null, 2)}\n`);
   try {
     const reroutes: Array<{ source: string; nodeId: string; event: string }> = [];
-    const state = await runGraph(proposalPath, { runId, input: { version: '0.3.7', previousVersion: '0.3.6', policyOverrides: {
+    const state = await runGraph(proposalPath, { madeByUs: true, runId, input: { version: '0.3.7', previousVersion: '0.3.6', policyOverrides: {
     'gate.plan.promoteToFull': [...policy],
   } }, pinChildUniverse: true, quiet: true, deps: { root: join(stateRoot, `proposal-${runId}`),
     inProcessHandlers: { 'emit-release-gap': async (context) => {
@@ -488,7 +488,7 @@ export async function runReleaseDay0307Replay(options: ReleaseDay0307ReplayOptio
     if (options.graphSource === undefined) throw new Error('route validation requires an injected graph source');
     const stateRoot = getTestStateRoot();
     if (!stateRoot) throw new Error('route validation requires an isolated test state root');
-    const actualRun = await runGraph(options.graphPath ?? GRAPH_PATH, { runId: `${runId}-mutated-route`, graphSource: options.graphSource,
+    const actualRun = await runGraph(options.graphPath ?? GRAPH_PATH, { madeByUs: true, runId: `${runId}-mutated-route`, graphSource: options.graphSource,
       input: { version: scenario.version, previousVersion: scenario.previousVersion, graphCutover: 'audit',
         graphCutoverEvidenceId: 'release-day-0307-sim', cutSha: 'b'.repeat(40), candidatePath: 'fixture:reuse' },
       pinChildUniverse: true, quiet: true,
@@ -537,7 +537,7 @@ export async function runReleaseDay0307Replay(options: ReleaseDay0307ReplayOptio
   let graphPath = graphCase?.path ?? [];
   const stateRoot = getTestStateRoot();
   if (options.graphSource !== undefined && stateRoot) {
-    const actualRun = await runGraph(GRAPH_PATH, { runId: `${runId}-mutated-route`, graphSource: options.graphSource,
+    const actualRun = await runGraph(GRAPH_PATH, { madeByUs: true, runId: `${runId}-mutated-route`, graphSource: options.graphSource,
       input: { version: scenario.version, previousVersion: scenario.previousVersion, graphCutover: 'audit',
         graphCutoverEvidenceId: 'release-day-0307-sim', cutSha: 'b'.repeat(40), candidatePath: 'fixture:reuse' },
       pinChildUniverse: true, quiet: true,

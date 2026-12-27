@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-GRAPH-ADOPTION-CALLER-METRIC-E1": {
+      "expect": "green",
+      "reason": "Exclude test and fixture paths by sighting path in adoption metric.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

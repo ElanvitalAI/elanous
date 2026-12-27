@@ -65,7 +65,12 @@ export function restCells(summary: string, goal: { readonly id: string; readonly
   const parent = goal.contract, device = parent.sim?.device ?? 'supervisors', security4 = parent.core.find(c => c.security4 !== 'none')?.security4 ?? 'none';
   return rows.map(([, name, done]) => {
     const id = `${goal.id}-REST-${name}`, proof = { kind: 'sim' as const, ref: `${device}/${id}`, status: 'new' as const };
-    return { id, version: goal.version, priority: goal.priority, title: `${name}: remaining piece of ${goal.id}`, done: done!.trim(), source: `rest of ${goal.id}`, edge: '',
+    const claim = done!.trim();
+    // Only an exact, scene-only board edge/event is evidence of provenance; free-form REST text cannot authorize this scope.
+    const asksForScene = /^(?:the checks of (?:the )?(?:named )?scene \S+ (?:stay|remain)(?: as they are)?|(?:a|the) case is sent through the shipped entry)[.!]?$/iu.test(claim);
+    const fromBoard = asksForScene && (parent.edges.some(row => row.case === claim) || parent.universe?.some(row => row.event === claim));
+    return { id, version: goal.version, priority: goal.priority, title: `${name}: remaining piece of ${goal.id}`, done: claim, source: `rest of ${goal.id}`, edge: '',
+      ...(fromBoard ? { body: 'Asks for: scenes only' } : {}),
       contract: { contract: 'goal-contract@1', goal: id, sim: { device, status: 'exists' }, core: [{ id: 'C1', claim: done!.trim(), security4, proof }],
         edges: [{ id: 'E1', case: `the piece of ${goal.id} already delivered stays as it is when ${name} is added`, expect: 'pinned', proof }],
         universe: [{ id: 'U1', universe: 'test', event: `a synthetic input for ${name} of ${goal.id} at the real entry point: ${done!.trim()}`, proof }] } };

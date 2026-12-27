@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: ROOMS-PAGE-SPEAKS-KOREAN
+    module: src/ux-sim/sim-world/pwa/ROOMS-PAGE-SPEAKS-KOREAN.ts

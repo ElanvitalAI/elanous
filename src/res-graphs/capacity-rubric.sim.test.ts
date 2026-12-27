@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parsePlaybook } from '../kit/homeostasis/playbook.js';
 import { loadCapacityPolicy } from '../kit/resource-facts/capacity.js';
-import { loadLandChecksPolicy, memFloorGb } from '../land-graph/land-checks-remote.js';
 import { capacityRubric, loadCapacityRubricPolicy, parseCapacityRubricPolicy, runCapacityRubric, spotRamGiB, type RubricInput } from './capacity-rubric.js';
 import { readSpotAsk, spotAskPath } from './kpi-capacity.js';
 import { resRoot } from './burst.js';
@@ -17,7 +16,8 @@ const LAND = "{\"at\":\"2026-12-13T07:13:03.305Z\",\"mode\":\"live\",\"pr\":4593
 const NOW = new Date('2026-12-13T07:25:00Z');
 const at = '2026-12-13T07:16:40Z';
 const pol = loadCapacityRubricPolicy();
-const floor = memFloorGb('tsc', loadLandChecksPolicy().slots!);
+// The 12-13 replay used 9 GB for tsc plus a 16 GB hand-host reserve; current policy has since changed (#53155).
+const floor = 25; // 출처: #46097 land-checks-remote.yaml 12-13 replay
 const input = (over: Partial<RubricInput> = {}): RubricInput => ({
   trainLines: TRAIN, landLines: LAND, capacity: loadCapacityPolicy(), tscFloorGb: floor,
   facts: [
@@ -42,7 +42,7 @@ describe('GUARDIAN-CAPACITY-RUBRIC · 12-13 replay', () => {
     expect(findings.find(f => f.rule === 'land_host_refusal_intake')?.why).toContain('#45932');
     // stranded = msb1 only (minim5 has no RAM · HQ and reserved never)
     expect(findings.filter(f => f.rule === 'stranded_capacity').map(f => f.subject)).toEqual(['msb1']);
-    // below the floor = the 15 GB gate spot only (30 GB = 30 ≥ 25 · 61 GB r7g · a gone worker is not graded)
+    // The historical replay uses the 25 GB floor; gone workers are not graded.
     expect(findings.filter(f => f.rule === 'spot_tsc_floor').map(f => f.subject)).toEqual(['spot-aws-12131519-f21bcbbd']);
   });
 
@@ -64,7 +64,8 @@ describe('GUARDIAN-CAPACITY-RUBRIC · 12-13 replay', () => {
       for (const r of rows) expect(r).toMatchObject({ state: 'open', action: 'land-host-reroute', hygiene_class: 'land-host-reroute', agent: 'GUARDIAN' });
       const ask = readSpotAsk(deps.root, NOW);
       expect(ask?.extra).toBe(1);
-      expect(JSON.parse(readFileSync(spotAskPath(deps.root), 'utf8')).minMemGb).toBe(floor);
+      expect(ask?.minMemGb).toBe(25); // 출처: #46097 land-checks-remote.yaml 12-13 replay
+      expect(JSON.parse(readFileSync(spotAskPath(deps.root), 'utf8')).minMemGb).toBe(25);
       runCapacityRubric(deps);   // same hour → the same finding ids are not written again
       expect(readFileSync(ledger, 'utf8').trim().split('\n')).toHaveLength(rows.length);
       expect(existsSync(join(deps.root, 'capacity-rubric', 'ledger.jsonl'))).toBe(true);
@@ -79,7 +80,7 @@ describe('GUARDIAN-CAPACITY-RUBRIC · 12-13 replay', () => {
       // a bigger KPI ask without a floor → count kept (3) · floor added
       writeFileSync(p, JSON.stringify({ extra: 3, why: 'kpi', until: '2026-12-13T09:00:00Z', by: 'GUARDIAN' }));
       runCapacityRubric(deps);
-      expect(JSON.parse(readFileSync(p, 'utf8'))).toMatchObject({ extra: 3, minMemGb: floor, until: '2026-12-13T09:00:00.000Z' });
+      expect(JSON.parse(readFileSync(p, 'utf8'))).toMatchObject({ extra: 3, minMemGb: 25, until: '2026-12-13T09:00:00.000Z' }); // 출처: #46097 land-checks-remote.yaml 12-13 replay
       // a standing higher floor (64) → kept when the rubric (floor 25) asks again
       writeFileSync(p, JSON.stringify({ extra: 0.5, why: 'other', until: '2026-12-13T07:30:00Z', by: 'GUARDIAN', minMemGb: 64 })); // 출처: 내부 문서 `CONDUCTOR` (synthetic capacity-ledger fixture)
       runCapacityRubric({ ...deps, now: new Date('2026-12-13T07:26:00Z') });

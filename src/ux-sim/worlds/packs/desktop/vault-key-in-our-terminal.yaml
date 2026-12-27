@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: VAULT-KEY-IN-OUR-TERMINAL
+    module: src/ux-sim/sim-world/desktop/vault-key-in-our-terminal.ts

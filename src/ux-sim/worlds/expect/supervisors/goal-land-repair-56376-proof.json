@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56376-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "#56376 merged GOAL-CLEAR-WORLDS-9D3DA4307975-PROOF passes on both engines, and proofOnly refuses without a product change or 'Changes: tests only — <why>' body and admits when that body line is present."
+    }
+  }
+}

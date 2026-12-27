@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { readGraphFile, oldFormText } from '../../../src/graph-v2/graph-document.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -60,7 +61,7 @@ test('판정: 장면 끝까지 도달하며 게시 대기 카드로 종결한다
     expect(done.status).toBe('done');
     expect(done.path).toEqual(['event-photos', 'reel', 'feed-text', 'brand-tone', 'feed-text', 'brand-tone', 'pre-post-check', 'done']);
     expect(done.path.at(-1)).toBe('done');
-    const graph = parseYaml(readFileSync(graphPath, 'utf-8')) as GraphSpec;
+    const graph = readGraphFile(graphPath) as GraphSpec;
     expect(graph.nodes.map(({ node_id }) => node_id)).not.toContain('post');
     expect(commands.length).toBeGreaterThan(0);
   } finally {
@@ -69,7 +70,7 @@ test('판정: 장면 끝까지 도달하며 게시 대기 카드로 종결한다
 }, 30000);
 
 test('마케터 장면 흐름(RFC §A3 ③): 행사 사진 → 세로 영상·피드 글 → 게시 전 확인(브랜드 톤 루프) → 게시 대기', () => {
-  const graph = parseYaml(readFileSync(graphPath, 'utf-8')) as GraphSpec;
+  const graph = readGraphFile(graphPath) as GraphSpec;
   expect(graph.entry_node).toBe('event-photos');
   expect(graph.terminal_nodes).toEqual(['done', 'failed']);
   expect(graph.nodes.map(({ node_id }) => node_id)).toEqual([
@@ -87,7 +88,7 @@ test('마케터 장면 흐름(RFC §A3 ③): 행사 사진 → 세로 영상·�
 });
 
 test('기존 필드 피드 기본 동작 보존 — 독립 마케터 데모가 필드 피드 선언을 바꾸지 않는다', () => {
-  const raw = readFileSync(fieldFeedPath, 'utf-8');
+  const raw = oldFormText(readFileSync(fieldFeedPath, 'utf-8'), fieldFeedPath);
   expect(raw).toContain('graph_id: field-feed');
   const fieldFeed = parseYaml(raw) as GraphSpec;
   expect(fieldFeed.graph_id).toBe('field-feed');

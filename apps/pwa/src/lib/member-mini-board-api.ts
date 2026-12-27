@@ -11,6 +11,7 @@ export interface MemberMiniBoardApi {
   getVerifiedOwner(): Promise<VerifiedMemberOwner>;
   getBoard(): Promise<unknown>;
   approveCard?(cardId: string): Promise<{ dispatch?: { acceptanceId: string } }>;
+  takeDownApp?(appSlug: string): Promise<void>;
   getBriefings(day: string, appSlug: string): Promise<unknown>;
   getBriefing?(id: string, appSlug: string): Promise<unknown>;
   getAppVersions?(appSlug: string): Promise<unknown>;
@@ -48,6 +49,13 @@ export function createMemberMiniBoardApi(
       return { memberId, appSlug };
     },
     getBoard: () => get('/v1/board'),
+    async takeDownApp(appSlug) {
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(appSlug)) throw new Error('유효하지 않은 앱 이름입니다.');
+      const response = await fetchImpl(`${base}/v1/apps/${encodeURIComponent(appSlug)}/deploy`, {
+        method: 'DELETE', credentials: 'include', headers: { accept: 'application/json' },
+      });
+      if (!response.ok) throw new Error(`페이지를 내리지 못했습니다 (HTTP ${response.status})`);
+    },
     async approveCard(cardId) {
       // Source: /v1/board/:id/approve CARD_ID contract in src/nexus/api/board-api.ts.
       if (!/^[A-Za-z0-9_-]{1,160}$/.test(cardId)) throw new Error('유효하지 않은 카드 ID입니다.');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-TC-MAIL-483041": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-TC-MAIL-483041",
+      "reason": "GOAL-HQ-LEASE-ASK-OSLOCK-PROOF hand cell, hands pack registration, green expect row, board lookup, and E4 resumption all pass on main (3 seeds)."
+    }
+  }
+}

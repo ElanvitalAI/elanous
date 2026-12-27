@@ -92,7 +92,7 @@ describe('scenes', () => {
   test('① record stopped (no provider named — the meter knows it) → cognition ⊕ health down ⊕ meter stop → no placement on it · the same record again = noop', () => {
     seedVm('aws2');
     meterStart('aws2', 'i-0f2a', at(-120).toISOString());
-    expect(hostsFor('ta-launch', { facts: facts() })).toContain('aws2');
+    expect(hostsFor('ta-launch', { facts: facts(), hqSeen: () => 1, hqOwn: () => 1 })).toContain('aws2');
     const p = recordHostChange({ host: 'aws2', change: 'stopped', reason: 'CEO 18:5x spot + local are enough', source: 'claude-op', by: 'OP', observedAt: '2026-12-06T08:52:00Z' }, deps());
     expect(p.result).toBe('recorded');
     const rs = reactToHostChanges(deps());
@@ -100,7 +100,7 @@ describe('scenes', () => {
     expect(rs[0]).toMatchObject({ host: 'aws2', change: 'stopped', result: 'acted' });
     expect(rs[0]!.cognition).toContain('out of every placement route');
     expect(rs[0]!.cognition).toContain('−$1.2768/h');
-    expect(hostsFor('ta-launch', { facts: facts() })).not.toContain('aws2');
+    expect(hostsFor('ta-launch', { facts: facts(), hqSeen: () => 1, hqOwn: () => 1 })).not.toContain('aws2');
     expect(meterRows().at(-1)).toMatchObject({ host: 'aws2', action: 'stop', result: 'confirmed', source: 'claude-op' });
     // the cognition row is in the ledger next to the change (shared state · `eln world host changes`)
     expect(changeLog(readResourceLedger(ledger), 'aws2')[0]!.cognition[0]).toMatchObject({ by: 'loop:guardian', result: 'acted' });
@@ -113,10 +113,10 @@ describe('scenes', () => {
     seedHost('msb1');
     recordHostChange({ host: 'msb1', change: 'stopped', reason: 'power off', by: 'OP' }, deps());
     reactToHostChanges(deps());
-    expect(hostsFor('ta-launch', { facts: facts() })).not.toContain('msb1');
+    expect(hostsFor('ta-launch', { facts: facts(), hqSeen: () => 1, hqOwn: () => 1 })).not.toContain('msb1');
     recordHostChange({ host: 'msb1', change: 'started', reason: 'power on', by: 'OP' }, deps(at(30)));
     expect(reactToHostChanges(deps(at(30)))[0]!.action).toContain('down → ready');
-    expect(hostsFor('ta-launch', { facts: facts(at(30)) })).toContain('msb1');
+    expect(hostsFor('ta-launch', { facts: facts(at(30)), hqSeen: () => 1, hqOwn: () => 1 })).toContain('msb1');
     // a reboot touches no registry field: GUARDIAN checks what is placed there
     recordHostChange({ host: 'msb1', change: 'rebooted', reason: 'os update', by: 'OP' }, deps(at(40)));
     expect(reactToHostChanges(deps(at(40)))[0]!.action).toMatch(/^checked/);
@@ -142,7 +142,7 @@ describe('scenes', () => {
     expect(first.recorded).toEqual([{ host: 'aws2', change: 'stopped', origin: 'out-of-band', result: 'recorded' }]);
     expect(first.reactions[0]).toMatchObject({ host: 'aws2', result: 'acted' });
     expect(lastPower(readResourceLedger(ledger), 'aws2')).toMatchObject({ origin: 'out-of-band', actor: 'arn:aws:iam::1:user/joosung', observedAt: '2026-12-06T08:40:00.000Z' });
-    expect(hostsFor('ta-launch', { facts: facts() })).not.toContain('aws2');
+    expect(hostsFor('ta-launch', { facts: facts(), hqSeen: () => 1, hqOwn: () => 1 })).not.toContain('aws2');
     const second = await reconcilePower(census, schema, { ...deps(at(30)), apply: true, audit });
     expect(second.drift).toEqual([]);
     expect(readResourceLedger(ledger).filter(e => e.event === 'world-host-change')).toHaveLength(1);
@@ -158,7 +158,7 @@ describe('scenes', () => {
     expect(rep.drift).toEqual([expect.objectContaining({ origin: 'door', observed: 'stopped' })]);
     expect(lastPower(readResourceLedger(ledger), 'aws2')).toMatchObject({ source: 'claude-op', origin: 'door' });
     expect(meterRows()).toHaveLength(2);
-    expect(hostsFor('ta-launch', { facts: facts() })).not.toContain('aws2');
+    expect(hostsFor('ta-launch', { facts: facts(), hqSeen: () => 1, hqOwn: () => 1 })).not.toContain('aws2');
     expect((await reconcilePower({ instances: [], measured: [] }, schema, { ...deps(), apply: true })).drift).toEqual([]);
   });
 

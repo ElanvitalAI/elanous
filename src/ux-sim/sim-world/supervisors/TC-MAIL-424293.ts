@@ -16,17 +16,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!organ) return { ok: false, diff: 'TC organ missing' };
     const mail = { id: 424293, from: 'OP', kind: 'request', at: '2026-12-18T20:00:00Z', body };
     const goals: string[] = [];
+    let seen = false;
     const port = ctx.recorder.wrapSeams({
-      unread: () => [mail], reply: () => {}, ack: () => {},
+      unread: () => [mail], reply: () => {}, ack: (_address: string, id: number) => { seen ||= id === mail.id; },
       fileGoal: (id: string, _title: string, owner: string, source: number | string, text: string) => {
-        if (owner === 'TC' && source === mail.id && id === 'TC-MAIL-424293') goals.push(text);
+        goals.push(text);
         return id;
       },
     });
     for (const at of ['2026-12-18T20:05:00Z', '2026-12-18T20:15:00Z'])
       intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, new Date(at), port);
     const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === 'tc:mail#424293');
-    if (row?.due !== '2026-12-18T20:30:00.000Z' || goals.length !== 1 || !goals[0]?.startsWith(body))
+    if (row?.due !== '2026-12-18T20:30:00.000Z' || row.status !== 'open' || row.door !== 'fleet-goal' || row.actor !== 'DSP' || row.symptom !== `mail #424293 from OP: ${body.slice(0, 160)}` || !row.why?.includes('cause not known') || goals.length || seen)
       return { ok: false, diff: 'lost order, duplicate delegation or deadline drift' };
 
     // Only the transports are doubles. A concurrent lease lookup publishes a new holder during curl.
@@ -77,7 +78,7 @@ esac
     const audit = readFileSync(join(home, '.elanous', 'hq-binding', 'forward.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     if (audit.map(r => r.transport + ':' + r.gateStatus).join('|') !== 'gate:403,200|ssh:403|ssh:403|ssh:503|ssh:none')
       return { ok: false, diff: 'missing gate attempt history' };
-    if (!['gateStatus', 'forward.jsonl', '/hq/mail/stream', '다음 틱', '승격 금지'].every(s => goals[0]!.slice(body.length).includes(s)))
+    if (!['gateStatus', 'forward.jsonl', '/hq/mail/stream', '다음 틱', '승격 금지'].every(s => row.why?.includes(s)))
       return { ok: false, diff: 'TC missing next-tick audit checks' };
     return { ok: true };
   },

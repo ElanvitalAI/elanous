@@ -20,16 +20,16 @@ test('judge/REVIEW-REJECT-REPAIR-DOOR-FIX passes and is registered green', async
 test('mutations: each old rule restored is RED on its own shape', async () => {
   const push = await runRepairDoorScene('push-done-only');
   // the old call site: nothing reaches the PR branch → the real batch result is a stranded launch → the ledger counts 0/3
-  expect([push.ok, push.observed.s1.remoteIsFix, push.observed.ledger.stranded?.result, push.observed.kpi.startsWith('자동 수리 성공 0/3')]).toEqual([false, false, 'stranded', true]);
+  expect([push.ok, push.observed.s1.remoteIsFix, push.observed.ledger.stranded?.result, push.observed.kpi.startsWith('Elan repaired PRs 0 (pushed head with PASS) · repair launches pushed 0/3')]).toEqual([false, false, 'stranded', true]);
   // #47545 r1gx ①: a relaunch clamped to wallclock.max_min again → the 180-min goal relaunches at 180 → RED
   const cap = await runRepairDoorScene('relaunch-clamped-to-max');
   expect([cap.ok, cap.observed.s2cap.timeoutMin]).toEqual([false, cap.observed.s2cap.firstMin]);
   // #47545 r1gx ②: the plan writes no attempt rows → no ledger, KPI 0/0 → RED (the KPI is read from what the plan wrote)
   const skip = await runRepairDoorScene('skip-attempt-record');
-  expect([skip.ok, skip.observed.ledger.file, skip.observed.kpi.startsWith('자동 수리 성공 0/0')]).toEqual([false, false, true]);
+  expect([skip.ok, skip.observed.ledger.file, skip.observed.kpi.startsWith('Elan repaired PRs 0 (pushed head with PASS) · repair launches pushed 0/0')]).toEqual([false, false, true]);
   // ② every finished launch recorded as pushed (with the old call site: a gate-failed launch that pushed nothing counts) → RED
   const lie = await runRepairDoorScene('record-failed-as-pushed');
-  expect([lie.ok, lie.observed.kpi.startsWith('자동 수리 성공 3/3')]).toEqual([false, true]);
+  expect([lie.ok, lie.observed.kpi.startsWith('Elan repaired PRs 0 (pushed head with PASS) · repair launches pushed 3/3')]).toEqual([false, true]);
   const timeout = await runRepairDoorScene('no-timeout-relaunch');
   expect([timeout.ok, timeout.observed.s2.kind]).toEqual([false, 'handed']);
   const lease = await runRepairDoorScene('no-lease-relaunch');

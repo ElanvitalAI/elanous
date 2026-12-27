@@ -30,7 +30,7 @@ export type CellOrigin =
   | { readonly by: 'hand'; readonly via?: string }
   | { readonly by: 'generator'; readonly generator: string; readonly purpose: 'work' | 'edge-fu' | 'e4-paper' };
 
-interface ContractContext { readonly goalText?: string; readonly repoRoot?: string; readonly targetPaths?: readonly string[] }
+interface ContractContext { readonly goalText?: string; readonly repoRoot?: string; /** the main of `repoRoot` (a git ref) decides which proofs exist, not its files */ readonly mainRef?: string; readonly targetPaths?: readonly string[] }
 
 export interface CellSubject extends ContractContext {
   readonly subject: 'cell';

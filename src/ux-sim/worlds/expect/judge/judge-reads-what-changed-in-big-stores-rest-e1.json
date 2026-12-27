@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-READS-WHAT-CHANGED-IN-BIG-STORES-REST-E1": {
+      "expect": "green",
+      "reason": "JUDGE-READS-WHAT-CHANGED-IN-BIG-STORES-REST-E1: rewritten, truncated, moved aside, and half-written last line all read whole once without taking the half line as a row.",
+      "greenSince": "JUDGE-READS-WHAT-CHANGED-IN-BIG-STORES-REST-E1"
+    }
+  }
+}

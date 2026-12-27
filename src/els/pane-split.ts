@@ -93,26 +93,26 @@ export function removeLeaf(tree: SplitTree | undefined, pane: string): SplitTree
 }
 
 /** Cells for each child of a split of `total` cells with n-1 one-cell dividers. */
-function spans(total: number, ratios: readonly number[]): number[] {
-  const room = Math.max(ratios.length, total - (ratios.length - 1));
+function spans(total: number, ratios: readonly number[], dividerWidth = 1): number[] {
+  const room = Math.max(ratios.length, total - (ratios.length - 1) * dividerWidth);
   return allocateSpans(room, ratios);
 }
 
 /** Every leaf's box and every divider, inside a w × h area (0-based, area-relative). */
-export function splitGeometry(tree: SplitTree, w: number, h: number): SplitGeometry {
+export function splitGeometry(tree: SplitTree, w: number, h: number, dividerWidth: 0 | 1 = 1): SplitGeometry {
   const leaves: LeafRect[] = [];
   const dividers: DividerRect[] = [];
   const visit = (node: SplitTree, x: number, y: number, width: number, height: number): void => {
     if (node.kind === 'pane') { leaves.push({ pane: node.paneId, x, y, w: width, h: height }); return; }
     const across = node.direction === 'horizontal';
-    const sizes = spans(across ? width : height, node.ratios);
+    const sizes = spans(across ? width : height, node.ratios, dividerWidth);
     let at = across ? x : y;
     node.children.forEach((child, index) => {
       if (index > 0) {
         dividers.push(across
           ? { split: node.id, index, orient: 'v', x: at, y, len: height, start: x, size: width }
           : { split: node.id, index, orient: 'h', x, y: at, len: width, start: y, size: height });
-        at += 1;
+        at += dividerWidth;
       }
       const size = sizes[index]!;
       if (across) visit(child, at, y, size, height); else visit(child, x, at, width, size);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDING-50931": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDING-50931",
+      "reason": "Real git repo with PR head present locally and lagging main after failed/stale/retained-timeout refresh falls back to GitHub without serving or re-caching stale long: file lists."
+    }
+  }
+}

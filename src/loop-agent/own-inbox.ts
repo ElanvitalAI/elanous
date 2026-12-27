@@ -72,7 +72,7 @@ export const OWN_INBOX_REPLY_MAX = 700; // not-policy: a display bound
  *  incident voice-refused:<agent> carries it) so the next tick does not ask again. */
 /** `model` = the LLM that answered · null = no LLM thought (the «묶음» batched lane answers folded:false with model null) · absent =
  *  unknown (a door answer · a sim spy) — never read as «thought». */
-export interface OwnInboxVoice { readonly reply: string; readonly refs: readonly string[]; readonly folded: boolean; readonly escalated?: boolean; readonly withheld?: boolean; readonly model?: string | null }
+export interface OwnInboxVoice { readonly reply: string; readonly refs: readonly string[]; readonly folded: boolean; readonly escalated?: boolean; readonly withheld?: boolean; readonly retryable?: boolean; readonly model?: string | null }
 
 /** seat-turn renders each visible item as "- [P0 ]<id> <type> …". A citation in a body or refs carries no payload. */
 export function mailDigestItemIds(text: string | null): Set<string> {
@@ -95,7 +95,9 @@ export interface OwnInboxDeps {
   /** One voice turn on one mail (the shell: voiceAgent). */
   voice(msg: VoiceMessage): Promise<OwnInboxVoice>;
   /** One typed bus item (idempotent by key) — the shell: op-context-bus busPost in `space`. Absent = no bus writes. */
-  bus?(item: { type: 'decision' | 'commitment' | 'status'; from: string; body: string; refs: string[]; key: string; owner?: string; doneWhen?: string }, space: string): string | null;
+  bus?(item: { type: 'decision' | 'commitment' | 'status'; from: string; body: string; refs: string[]; key: string; owner?: string; due?: string; doneWhen?: string }, space: string): string | null;
+  /** Close a commitment row on the bus when an order reply resolves it as done or blocked within its deadline. */
+  busAck?(id: string, actor: string, space: string): boolean | void;
   readonly now: Date;
   readonly max?: number;
   readonly phases?: PhaseClock;
@@ -113,7 +115,16 @@ export interface OwnInboxDeps {
 }
 /** A door's answer — a multi-line sheet (kept as lines, longer cap) with its refs. `retry` = the door could not finish (e.g. a fan-out
  *  row failed): no reply, no seen — the mail stays pending and the next tick runs the door again (its writes are idempotent). */
-export interface DoorReply { readonly citeInRefsOnly?: boolean; readonly reply: string; readonly refs: readonly string[]; readonly retry?: boolean }
+export interface DoorReply { readonly citeInRefsOnly?: boolean; readonly reply: string; readonly refs: readonly string[]; readonly retry?: boolean; readonly durableRetry?: boolean }
+
+/** A durable door retry remains protected until its original mail is answered or acknowledged. */
+export function isDurableInboxRetry(store: MsgStore, m: Message): boolean {
+  return !!store.db.query('SELECT 1 FROM msg_inbox_durable_retries WHERE message_id = ? AND recipient = ?').get(m.id, m.to);
+}
+
+function rememberDurableInboxRetry(store: MsgStore, m: Message): void {
+  store.db.query('INSERT OR IGNORE INTO msg_inbox_durable_retries(message_id, recipient) VALUES (?, ?)').run(m.id, m.to);
+}
 /** A door sheet (status) is longer than a one-line voice answer. */
 export const OWN_INBOX_DOOR_REPLY_MAX = 3_000; // not-policy: a display bound
 /** `contextRode` (ELAN-CONTEXT-RECEPTOR) = voice turns that carried the bus digest (`d.context`) and thought (not folded) — the
@@ -173,10 +184,19 @@ export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, 
   const addresses = shared !== upSeat(address) ? [...new Set([...ownAddresses, shared])] : ownAddresses;
   const names = JSON.stringify(addresses);
   const sharedFilter = shared !== upSeat(address) ? `AND (m.recipient != ? OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.refs_json) THEN m.refs_json ELSE '[]' END) WHERE value = 'voice:judge-butler'))` : '';
-  const page = opts.page ?? tickInboxPage(store, addresses, opts.afterId, opts.afterId !== undefined);
+  let page = opts.page ?? tickInboxPage(store, addresses, opts.afterId, opts.afterId !== undefined);
   if (!tickHasTime()) return [];
+  if (page) {
+    const retries = store.db.query(`SELECT r.message_id AS id FROM msg_inbox_durable_retries r
+      WHERE r.recipient IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM msg_message_acks a WHERE a.message_id = r.message_id AND a.recipient = r.recipient)
+        AND NOT EXISTS (SELECT 1 FROM msg_messages reply WHERE reply.reply_to = r.message_id AND reply.sender IN (SELECT value FROM json_each(?)))
+      ORDER BY r.message_id ASC LIMIT ?`).all(names, names, max) as Array<{ id: number }>;
+    page = { ...page, ids: [...new Set([...retries.map(r => r.id), ...page.ids])] };
+  }
   const rows = store.db.query(`SELECT m.id FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE m.recipient IN (SELECT value FROM json_each(?))
-    AND m.sender NOT IN (SELECT value FROM json_each(?)) AND m.created_at >= ?
+    AND m.sender NOT IN (SELECT value FROM json_each(?)) AND (m.created_at >= ? OR EXISTS
+      (SELECT 1 FROM msg_inbox_durable_retries retry WHERE retry.message_id = m.id AND retry.recipient = m.recipient))
     ${sharedFilter}
     AND ${INBOX_KIND_ALLOWED}
     AND (m.refs_json IS NULL OR (m.refs_json NOT LIKE '%"door-tier:%' AND m.refs_json NOT LIKE '%"block:%'))
@@ -184,7 +204,8 @@ export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, 
     AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
     AND NOT (m.kind = 'reply' AND m.reply_to IS NOT NULL AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender IN (SELECT value FROM json_each(?))))
     ${opts.retryUnackedAnswers ? '' : 'AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender IN (SELECT value FROM json_each(?)) AND r.reply_to = m.id)'}
-    ORDER BY CASE WHEN m.from_kind = 'human' AND m.refs_json LIKE ? THEN 0 ELSE 1 END,
+    ORDER BY CASE WHEN EXISTS (SELECT 1 FROM msg_inbox_durable_retries retry WHERE retry.message_id = m.id AND retry.recipient = m.recipient) THEN 0 ELSE 1 END,
+      CASE WHEN m.from_kind = 'human' AND m.refs_json LIKE ? THEN 0 ELSE 1 END,
       CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN 0 ELSE 1 END,
       CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN m.deadline_at END ASC,
       CASE WHEN ${QUESTION_SQL} THEN 0 ELSE 1 END, m.id DESC LIMIT ?`)
@@ -291,10 +312,46 @@ function inboxReceipts(store: MsgStore, messageId: number, recipient: string, fo
   return inputs;
 }
 
-/** The commitment's done condition: the order's own, else the reply contract — a result (done · evidence) or blocked (reason) on the
- *  order's thread by its deadline. A read-only «확인한다» is not either, so the open row stays open past the deadline and is seen. */
-export function orderDoneWhen(m: Pick<Message, 'id' | 'doneWhen' | 'deadlineAt'>): string {
-  return m.doneWhen?.trim() || `#${m.id} 결과(done · 근거) 또는 blocked(사유)를 --reply-to ${m.id} 로 ${m.deadlineAt} 까지 회신`;
+/** The commitment's done condition: the order's own, else the ordered action + reply contract — an action + result (done · verify/evidence) or
+ *  blocked (reason) on the order's thread by its deadline. A read-only «확인한다» is not either, so the open row stays open. */
+export function orderDoneWhen(m: Pick<Message, 'id' | 'doneWhen' | 'deadlineAt'> & { body?: string }): string {
+  const explicit = m.doneWhen?.trim();
+  if (explicit) return explicit;
+  const action = m.body ? cut(flat(m.body), 160) : '';
+  const due = m.deadlineAt?.trim() || '기한 내';
+  const task = action ? `행동(${action})` : '행동';
+  return `#${m.id} ${task}·결과(done · verify/근거) 또는 blocked(사유)를 --reply-to ${m.id} 로 ${due} 까지 회신`;
+}
+
+const READ_ONLY_ACK_RE = /미확인|확인한다|확인 중/u;
+const VERIFY_EVIDENCE_RE = /\b(?:verify|verified|evidence|proof|receipt)\s*[:=·(]?\s*[^\s·()]+|근거\s*[:=·(]\s*[^\s·()]+/i;
+
+/** Classify whether an order reply actually resolves the commitment as `done` or `blocked` (never bare `done` or a read-only ack). */
+export function orderOutcomeOfReply(reply: string): 'done' | 'blocked' | null {
+  const text = reply.trim();
+  if (!text) return null;
+  const blockedMatch = /\bblocked\b(?:\s*\(([^)]+)\)|\s*[:·]\s*(.+))?/i.exec(text);
+  const doneMatch = /\bdone\b(?:\s*\(([^)]+)\)|\s*[:·]\s*(.+))?/i.exec(text);
+  if (!blockedMatch && !doneMatch) return null;
+  if (blockedMatch && !doneMatch) {
+    const rawBlocked = blockedMatch[1] ?? blockedMatch[2] ?? text.slice(blockedMatch.index + blockedMatch[0].length);
+    const reason = rawBlocked
+      .replace(/\(#?\d+\)|(?<=^|\s)#\d+\b/g, '')
+      .replace(/[·:()\s-]+/g, ' ')
+      .trim();
+    if (!reason || READ_ONLY_ACK_RE.test(reason)) return null;
+    return 'blocked';
+  }
+  if (!doneMatch) return null;
+  const rawDone = doneMatch[1] ?? doneMatch[2] ?? text.slice(doneMatch.index + doneMatch[0].length);
+  const actionPart = rawDone
+    .split(/·/)[0]!
+    .replace(/\(#?\d+\)|(?<=^|\s)#\d+\b/g, '')
+    .replace(/[·:()\s-]+/g, ' ')
+    .trim();
+  if (!actionPart || READ_ONLY_ACK_RE.test(actionPart)) return null;
+  if (!VERIFY_EVIDENCE_RE.test(text)) return null;
+  return 'done';
 }
 
 const receipt = (store: MsgStore, id: number, recipient: string, state: 'delivered' | 'seen'): boolean => {
@@ -400,8 +457,10 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
   const ref = requestDoor(m);
   try { dr = ref?.owned === false ? d.rejectionReply?.(m) ?? null : await d.door?.(m) ?? null; }
   catch { if (ref) { out.failed.push(m.id); return; } }
+  if (dr?.retry && dr.durableRetry) { try { rememberDurableInboxRetry(d.store, m); } catch { /* leave the mail unanswered */ } }
   if (!tickHasTime()) { out.deferred = true; return; }
   if (dr?.retry) { out.failed.push(m.id); return; }
+  if (isDurableInboxRetry(d.store, m) && !dr) { out.failed.push(m.id); return; }
   // Without a namespace-specific explanation the rejection receipt stands alone.
   if (ref?.owned === false && !dr) {
     receipt(d.store, m.id, m.to, 'delivered');
@@ -446,6 +505,8 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
   }
   if (context && voiceThought(v)) out.contextRode = (out.contextRode ?? 0) + 1;
   if (!tickHasTime()) { out.deferred = true; return; }
+  // Delivery can auto-ack informational mail; leave retryable action answers untouched.
+  if (v.retryable) { out.failed.push(m.id); return; }
   // Some mail is auto-acked on delivery. Commit delivery only after a voice result.
   receipt(d.store, m.id, m.to, 'delivered');
   if (v.withheld) {
@@ -474,8 +535,10 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
     out.read += 1;
     let dr: DoorReply | null = null;
     try { dr = d.door ? await d.door(m) : null; } catch { dr = null; }
+    if (dr?.retry && dr.durableRetry) { try { rememberDurableInboxRetry(d.store, m); } catch { /* leave the mail unanswered */ } }
     if (!tickHasTime()) { out.deferred = true; return; }
     if (dr?.retry) { out.failed.push(m.id); continue; }
+    if (!dr && isDurableInboxRetry(d.store, m)) { out.failed.push(m.id); continue; }
     if (!dr) { voiceMails.push(m); continue; }
     receipt(d.store, m.id, m.to, 'delivered');
     try {
@@ -504,6 +567,7 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
   }
   if (context && voiceThought(v)) out.contextRode = (out.contextRode ?? 0) + 1;
   if (!tickHasTime()) { out.deferred = true; return; }
+  if (v.retryable) { out.failed.push(...voiceMails.map(m => m.id)); return; }
   if (v.withheld) {
     for (const m of voiceMails) receipt(d.store, m.id, m.to, 'delivered');
     // one refusal covers the sender's bundle — each mail is acked, none is mailed
@@ -569,10 +633,20 @@ function busPost(d: OwnInboxDeps, m: Message, replyId: number | null, v: OwnInbo
   const ans = replyId === null ? `${'답'} ${'접힘(우편 문이 소비)'}` : `${'답'} #${replyId}`;
   const head = type === 'decision' ? `${m.from} ${'결정 요청'} #${m.id} → ${d.address} ${ans}` : `${m.from} ${'요청'} #${m.id} → ${d.address} ${'맡음'} · ${ans}`;
   const item = { type, from: d.address, body: `${head}: ${cut(flat(v.reply), 300)}`, refs: replyId === null ? [`msg:${m.id}`] : [`msg:${m.id}`, `msg:${replyId}`], key: `own-inbox:${d.address}:${m.id}`,
-    ...(type === 'commitment' ? { owner: d.address, doneWhen: orderDoneWhen(m) } : {}) };
+    ...(type === 'commitment' ? { owner: d.address, ...(m.deadlineAt?.trim() ? { due: m.deadlineAt.trim() } : {}), doneWhen: orderDoneWhen(m) } : {}) };
   try {
     const id = d.bus(item, d.l0);
-    if (id) out.bus.push(`${type}:${id}`);
+    if (id) {
+      out.bus.push(`${type}:${id}`);
+      if (type === 'commitment' && d.busAck) {
+        const outcome = orderOutcomeOfReply(v.reply);
+        const deadlineMs = m.deadlineAt ? Date.parse(m.deadlineAt) : NaN;
+        const withinDeadline = !Number.isFinite(deadlineMs) || d.now.getTime() <= deadlineMs;
+        if (outcome && withinDeadline) {
+          try { d.busAck(id, d.address, d.l0); } catch { /* fail-soft: commitment row remains open */ }
+        }
+      }
+    }
   } catch {
     if (type === 'commitment') {
       try {
@@ -1016,6 +1090,7 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
       const m = d.store.getMessage(row.id);
       scanned += 1;
       if (!m) continue;
+      if (row.answered !== 1 && isDurableInboxRetry(d.store, m)) { keptReplyDuty += 1; continue; }
       const shape = inboxShapeKey(m);
       const createdAtMs = Date.parse(m.createdAt);
       const inWindow = !Number.isFinite(createdAtMs) || nowMs - createdAtMs < windowMs;

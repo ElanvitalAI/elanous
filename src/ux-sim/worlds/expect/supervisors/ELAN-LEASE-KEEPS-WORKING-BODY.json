@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-LEASE-KEEPS-WORKING-BODY": {
+      "expect": "green",
+      "greenSince": "ELAN-LEASE-KEEPS-WORKING-BODY",
+      "reason": "Live leases survive quiet work and replacement is pinned until the old body is confirmed stopped."
+    }
+  }
+}

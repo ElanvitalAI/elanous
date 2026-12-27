@@ -69,6 +69,23 @@ describe('scene: lint fails on a new literal', () => {
       expect(runHostPathLiteralGate({ cwd: root, args: ['--changed-files', 'src/y.ts'], log: () => {}, error: () => {} })).toBe(0);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+  test('simulation fixtures are data; product paths still fail in both scan modes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'hp-sim-'));
+    try {
+      const files = ['src/ux-sim/sim-world/demo/scene.ts', 'src/ux-sim/worlds/packs/demo/scene.yaml', 'src/worker/contract.sim.fixtures.ts'];
+      for (const file of files) {
+        mkdirSync(join(root, file, '..'), { recursive: true });
+        writeFileSync(join(root, file), `value: '${LINUX}/synthetic'\n`);
+      }
+      const gate = (args: string[]) => runHostPathLiteralGate({ cwd: root, args, log: () => {}, error: () => {} });
+      expect(gate([])).toBe(0);
+      expect(gate(['--changed-files', ...files])).toBe(0);
+      const product = 'src/ux-sim/runtime.ts';
+      writeFileSync(join(root, product), `const home = '${LINUX}/actual';\n`);
+      expect(gate([])).toBe(1);
+      expect(gate(['--changed-files', ...files, product])).toBe(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   test('baseline round-trips', () => {
     const m = new Map([['src/a.ts', 2], ['scripts/b.sh', 1]]);
     expect(readHostPathBaseline(renderHostPathBaseline(m))).toEqual(m);

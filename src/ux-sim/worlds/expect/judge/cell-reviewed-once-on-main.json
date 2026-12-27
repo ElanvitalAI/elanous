@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/CELL-REVIEWED-ONCE-ON-MAIN": {
+      "expect": "green",
+      "greenSince": "CELL-REVIEWED-ONCE-ON-MAIN",
+      "reason": "A cell with three landings gets one review of its code on main via the shipped review command and the shipped judge, and leaves the cell unsigned on still-there, new-core, unanswered, mismatched-landing, changed-code/rows, and security cases."
+    }
+  }
+}

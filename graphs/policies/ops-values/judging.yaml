@@ -1,4 +1,5 @@
 keys:
+  judging.yaml#pr_facts_cache.scene_migrations_per_round: { type: int, min: 1, max: 10000, owner: OP, reach: headquarters }
   judging.yaml#undo_remeasure.parts_per_run: { type: int, min: 1, max: 200, owner: OP }
   judging.yaml#undo_remeasure.time_limit_sec: { type: int, min: 1, max: 7200, owner: OP }
   judging.yaml#undo_remeasure.servers: { type: int, min: 1, max: 32, owner: OP }

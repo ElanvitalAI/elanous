@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: FU-EDGE-JUDGE-READS-EDGE-RULING
+    module: src/ux-sim/sim-world/judge/fu-edge-judge-reads-edge-ruling.ts

@@ -26,3 +26,13 @@ kinds:
     # (DIRECTOR 12-24, steady-green.ts). Security, money, deletion and a customer's PC never.
     steady_greens: 3
     paths: pr-own
+# ONE-JUDGE-ACROSS-MAIN: what ends a holder's proof when main moves (src/kit/receipt-carry/across-main.ts is the only reader of land-overlap's
+# measurement). any-touch = a shared file, a file that imports both, a shared ratchet scope or unread imports. shared-file = a shared file or
+# enough files importing both; this holder is checked on today's main before it lands, so an unread main ends nothing.
+across_main:
+  review-clear: any-touch
+  pregate-green: any-touch
+  merged-parent: any-touch
+  repair-proof: any-touch
+  freshness: any-touch
+  train-green: shared-file

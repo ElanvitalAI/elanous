@@ -200,6 +200,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
   const units: LiveUnit[] = [...input.units];
   const unitById = new Map(units.map(u => [u.id, u]));
   const aggregates: AggregateResult[] = []; let packaged = !spec.package || !deps.aggregate;
+  const toldRefused = new Set<string>();
   const humanLog: { node: string; decision: string | null; choice: string | null; by: string | null; refused?: string }[] = []; let humanRounds = 0;
   const since = deps.now().toISOString();
   const initialState = deps.recoverState?.();
@@ -574,6 +575,10 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
       if (raised && 'id' in raised) deps.markBlockedNotified?.(gen, unit, raised.id);
       // told to the log only: the unit counts as told, or it would hold the organ open for ever and be told again every tick
       if (raised && 'delegated' in raised) deps.markBlockedNotified?.(gen, unit, raised.delegated);
+      if (raised && 'refused' in raised) { // it is tried again at every tick and told once
+        if (toldRefused.has(q.node)) continue;
+        toldRefused.add(q.node);
+      }
       emit([{ v: 1, seq: seq + 1, at, organ: spec.id, gen, type: 'human.needed', node: q.node, unit, ask: reason,
         ...(raised && 'id' in raised ? { decision: raised.id } : {}), ...(raised && 'refused' in raised ? { refused: raised.refused } : {}) }]);
     }

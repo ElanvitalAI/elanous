@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PINNED-BRAIN-KEEPS-THE-90-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Relay admission follows the brain-door near-full line for new capsules while continuing existing ones, retaining hard-cap and unknown-usage behavior."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MIRROR-COPY-RESUMES
+    module: src/ux-sim/sim-world/supervisors/mirror-copy-resumes.ts

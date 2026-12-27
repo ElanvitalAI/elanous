@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PLACE-PASS-READS-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-26 PLACE-PASS-READS-FIRST",
+      "reason": "A placing pass reads history and measures repair sizes before taking the ledger turn."
+    }
+  }
+}

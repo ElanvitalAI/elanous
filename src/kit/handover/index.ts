@@ -115,6 +115,19 @@ export function handoverHandlers<P>(ports: HandoverPorts<P>): InProcessHandlerRe
 }
 const STEPS = ['notice', 'save', 'receive', 'ended', 'place', 'own', 'start'] as const;
 
+export {
+  answerPersonWait,
+  enterPersonWait,
+  personWaitFolderStore,
+  resumePersonWait,
+  type EnterPersonWaitInput,
+  type PersonWaitRecord,
+  type PersonWaitStatus,
+  type PersonWaitStore,
+  type ResumePersonWaitPorts,
+  type ResumePersonWaitResult,
+} from './person-wait.js';
+
 /** Of a graph that includes the unit without saying how its bodies are moved: nothing happens, and it says so. */
 export const unboundHandover: InProcessHandlerRegistry = handoverHandlers({ now: Date.now, midStep: () => { throw new Error('this graph has not said how its bodies are moved'); },
   receive: () => false, ended: () => false, place: () => null, own: () => null, start: () => 'nothing is bound', record: () => {} });

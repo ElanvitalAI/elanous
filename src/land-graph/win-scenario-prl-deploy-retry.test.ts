@@ -15,7 +15,7 @@ test('PRL-TRANSPORT-DEPLOY-RETRY: share copy · idempotent retry · other errors
 
 test('retryTransient retries only the exact transient answer · timeouts and other failures return at once', () => {
   expect(PRL_TRANSIENT.test('Failed to execute: PrlJob_GetResult: Invalid argument')).toBe(true);
-  expect(PRL_TRANSIENT.test('PrlJob_GetRetCode: Invalid argument. An invalid argument was passed.')).toBe(true);   // mshq form (감독15 12-18)
+  expect(PRL_TRANSIENT.test('PrlJob_GetRetCode: Invalid argument. An invalid argument was passed.')).toBe(false);
   expect(PRL_TRANSIENT.test('PrlJob_GetRetCode: Access denied')).toBe(false);
   const seq = (outs: { status: number | null; stdout: string; stderr?: string; timedOut?: boolean }[]) => { let i = 0; return () => outs[Math.min(i++, outs.length - 1)]!; };
   const sleeps: number[] = [];
@@ -34,7 +34,7 @@ test('retryTransient retries only the exact transient answer · timeouts and oth
   expect(retryTransient(seq([t]), { tries: 3, baseMs: 0, maxMs: 0 }, () => {})).toMatchObject({ transientExhausted: true });
   const rc = { status: 1, stdout: '', stderr: 'PrlJob_GetRetCode: Invalid argument. An invalid argument was passed.' };
   // 출처: #47958 — fixture back-off values
-  expect(retryTransient(seq([rc, { status: 0, stdout: 'no' }]), { tries: 5, baseMs: 0, maxMs: 0 }, () => {}).stdout).toBe('no');
+  expect(retryTransient(seq([rc, { status: 0, stdout: 'no' }]), { tries: 5, baseMs: 0, maxMs: 0 }, () => {}).status).toBe(1);
 });
 
 test('carrierShare: remote writes go through ssh stdin into <share>/<id> only · bad share paths refused', () => {

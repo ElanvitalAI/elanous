@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-WORKTREE-DEPS-RECOVERY-GATE-DEAD-OWNER-E2": {
+      "expect": "green",
+      "greenSince": "2026-12-25 FU-EDGE-WORKTREE-DEPS-RECOVERY-GATE-DEAD-OWNER-E2",
+      "reason": "Dead recovery-gate reclamation serializes concurrent waiters without displacing a replacement live gate, preserving live owners and single-copy execution."
+    }
+  }
+}

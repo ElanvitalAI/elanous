@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/MAIL-CELL-SWITCH":{"expect":"green","reason":"The off switch leaves the request unread and creates no board cell.","greenSince":"2026-12-25"}}}

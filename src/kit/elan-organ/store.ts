@@ -6,7 +6,7 @@
 //   <stateRoot>/elan/organs/<id>/memory.jsonl        one memory note per dissolution (kept · the next formation reads the last)
 //   <stateRoot>/elan/organs/hand-board.json          hand claims ⊕ open hand requests of every organ
 //   <stateRoot>/elan/missing-organs.jsonl            the Elan intelligence contract list (agent = organ:<id>) — `eln elan missing-organs`
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { isPidAlive } from '../../process/pid-liveness.js';
@@ -28,6 +28,32 @@ export const organStatePath = (stateRoot: string, id: string): string => join(or
 export const organMemoryPath = (stateRoot: string, id: string): string => join(organDir(stateRoot, id), 'memory.jsonl');
 export const organChannelPath = (stateRoot: string, id: string, generation: number): string => join(organDir(stateRoot, id), `channel-g${generation}.jsonl`);
 export const handBoardPath = (stateRoot: string): string => join(organsStateRoot(stateRoot), 'hand-board.json');
+
+/** Recover only a role recorded for this exact organ, slot, Elan and completed lifetime. Conflicts remain unknown. */
+export function legacyElanRole(stateRoot: string | undefined, row: Readonly<import('../../loop-agent/v5/elan-ledger.js').ElanRow>): string | null {
+  if (!stateRoot) return null;
+  const organ = /^organ:([A-Za-z0-9_-][A-Za-z0-9_.-]*)$/u.exec(row.owner)?.[1];
+  if (!organ || !row.parent?.startsWith(`${row.owner}:`) || !row.endedAt) return null;
+  const slot = row.parent.slice(row.owner.length + 1);
+  if (!slot) return null;
+  const from = Date.parse(row.claimedAt), to = Date.parse(row.endedAt);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return null;
+  const dir = organDir(stateRoot, organ);
+  let files: string[];
+  try { files = readdirSync(dir).filter(f => /^events-g\d+\.jsonl$/u.test(f)); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
+  const roles = new Set<string>();
+  for (const file of files) for (const line of readFileSync(join(dir, file), 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    const event: unknown = JSON.parse(line);
+    if (!event || typeof event !== 'object') throw new Error(`invalid organ event: ${file}`);
+    const e = event as Record<string, unknown>;
+    if (e.v !== 1 || e.type !== 'node.started' || e.organ !== organ || e.elan !== row.id || e.slot !== slot) continue;
+    const at = typeof e.at === 'string' ? Date.parse(e.at) : NaN;
+    if (at >= from && at <= to && typeof e.dept === 'string' && e.dept.trim()) roles.add(e.dept);
+  }
+  return roles.size === 1 ? [...roles][0]! : null;
+}
 
 const readJson = <T>(p: string): T | null => { if (!existsSync(p)) return null; try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return null; } };
 const writeJson = (p: string, v: unknown): void => { mkdirSync(join(p, '..'), { recursive: true }); const tmp = `${p}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(v, null, 1)); renameSync(tmp, p); };

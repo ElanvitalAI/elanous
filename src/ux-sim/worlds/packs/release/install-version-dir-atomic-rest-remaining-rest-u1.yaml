@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: INSTALL-VERSION-DIR-ATOMIC-REST-REMAINING-REST-U1
+    module: src/ux-sim/sim-world/release/install-version-dir-atomic-rest-remaining-rest-u1.ts

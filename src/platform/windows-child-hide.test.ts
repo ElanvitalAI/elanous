@@ -112,7 +112,8 @@ test('CLI and explicit process entries install first', () => {
     .replace(/^(?:#!.*|\/\/.*|\s|\/\*[\s\S]*?\*\/)+/, '').split('\n')[0]?.trim();
   const cli = readFileSync(new URL('../../bin/elanous.mjs', import.meta.url), 'utf8').split('\n')
     .map(line => line.trim()).filter(line => line && !line.startsWith('#!') && !line.startsWith('//'));
-  expect(cli.slice(0, 7)).toEqual([
+  expect(cli.slice(0, 8)).toEqual([
+    "if (Bun.isMainThread && (await import('../src/instance/test-process-signal.ts')).testProcessSignal()) (await import('../src/instance/test-cli-boot.ts')).guardTestCliBoot();",
     "const ownBun = await import('../src/nexus/install/own-bun.ts');",
     'ownBun.moveToOwnBun(import.meta.dir);',
     "if (process.argv[process.argv.indexOf('nexus') + 1] === 'run' && process.argv.includes('nexus')) ownBun.retryOwnBun(import.meta.dir);",

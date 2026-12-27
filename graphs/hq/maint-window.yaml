@@ -1,50 +1,50 @@
-graph_id: hq-maint-window
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hq-maint-window
+  version: 1.0.0
+  layer: flow
+  purpose: Daily HQ Maintenance Window
+cap: L3
 loop:
   title: Daily HQ Maintenance Window
   owner: GUARDIAN
   description: >-
-    Daily planned HQ maintenance window (HQ-DAILY-MAINT-WINDOW · reuses HQ-MOVE-AS-GRAPH):
-    avoids release/cut windows per graphs/policies/hq-maint-window.yaml, promotes standby
-    (promote --partial --planned), cleans merged/orphan worktrees (guarding open PRs & active runs)
-    and git refs (remote prune · gc · stale branches), and hands the HQ lease back to the primary HQ host.
+    Daily planned HQ maintenance window (HQ-DAILY-MAINT-WINDOW · reuses HQ-MOVE-AS-GRAPH): avoids release/cut windows per graphs/policies/hq-maint-window.yaml, promotes standby (promote --partial --planned), cleans merged/orphan worktrees (guarding open PRs & active runs) and git refs (remote prune · gc · stale branches), and hands the HQ lease back to the primary HQ host.
   trigger:
     cron: '30 14 * * *'
-    events: [manual]
-version: 1
-entry_node: window-guard
-terminal_nodes: [done, failed]
+    events: [ manual ]
+entry: window-guard
+terminal: [ done, failed ]
 nodes:
-  - node_id: window-guard
-    kind: gate
+  - id: window-guard
+    type: gate
     recipe: handler:hq-maint-window-guard
     max_visits: 1
-  - node_id: promote-planned
-    kind: gate
+  - id: promote-planned
+    type: gate
     recipe: handler:hq-maint-promote-planned
     max_visits: 1
-  - node_id: maint-worktrees
-    kind: gate
+  - id: maint-worktrees
+    type: gate
     recipe: handler:hq-maint-worktrees
     max_visits: 1
-  - node_id: maint-git-refs
-    kind: gate
+  - id: maint-git-refs
+    type: gate
     recipe: handler:hq-maint-git-refs
     max_visits: 1
-  - node_id: handback-primary
-    kind: gate
+  - id: handback-primary
+    type: gate
     recipe: handler:hq-maint-handback
     max_visits: 1
-  - node_id: handback-after-fail
-    kind: gate
+  - id: handback-after-fail
+    type: gate
     recipe: handler:hq-maint-handback
     max_visits: 1
-  - node_id: done
-    kind: gate
-    recipe: none
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
-    recipe: none
+  - id: failed
+    type: gate
     max_visits: 1
 edges:
   - from: window-guard

@@ -1,3 +1,4 @@
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { liveWorkNextContext } from '../../../kit/work-pull/board-walk-live.js';
@@ -14,6 +15,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = ctx.universeRoot;
     const prev = process.env.ELANOUS_STATE_DIR;
     process.env.ELANOUS_STATE_DIR = root;
+    const priorConfig = getElanousConfigDirOverride();
+    const priorSource = getElanousConfigDirOverrideSource();
+    setElanousConfigDir(root);
     try {
       const now = Date.now();
       const dir = join(root, 'gh-governor');
@@ -52,6 +56,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (rows.map(row => row.mode).join(',') !== 'stale-served,unreadable,unreadable') return simWorldFailure(`reason rows: ${JSON.stringify(rows)}`);
       return { ok: true };
     } finally {
+      if (priorConfig === undefined) resetElanousConfigDir(); else setElanousConfigDir(priorConfig, priorSource);
       if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev;
     }
   },

@@ -21,7 +21,7 @@ export function semver(v: string | undefined): [number, number, number] | null {
 }
 
 /** `missedBuild` = the build the last install could not put on this disposable host (RAIL-SPOT-LEFT). */
-export interface RoleJudgeCtx { readonly hqVersion: string | null; readonly maxPatchLag: number; readonly missedBuild?: string }
+export interface RoleJudgeCtx { readonly hqVersion: string | null; readonly maxPatchLag: number; readonly missedBuild?: string; readonly mirrorMaxMainAgeS?: number }
 export interface RoleCheck { readonly id: RoleCheckId; readonly ok: boolean; readonly value: string }
 
 function probeWorkTree(p: Record<string, string>): RoleCheck {
@@ -67,7 +67,17 @@ export const PROBES: Readonly<Record<string, ((p: Record<string, string>, c: Rol
   probeRootDisk: measured('root_disk'),
   probeRootScratch: measured('root_scratch'),
   probeDataDisk: measured('data_disk'),
-  probeGateMirror: measured('gate_mirror'),
+  probeGateMirror: (p, c) => {
+    const sha = p.gate_mirror_main ?? '';
+    const timestamp = Number(p.gate_mirror_main_epoch), now = Number(p.gate_mirror_now), limit = c.mirrorMaxMainAgeS;
+    if (!/^[0-9a-f]{40,64}$/.test(sha) || !p.gate_mirror_main_epoch || !p.gate_mirror_now ||
+      !Number.isSafeInteger(timestamp) || timestamp <= 0 || !Number.isSafeInteger(now) || now < timestamp ||
+      !Number.isSafeInteger(limit) || limit! <= 0)
+      return { id: 'gate_mirror', ok: false, value: 'mirror main age unmeasured or invalid' };
+    const age = now - timestamp;
+    return { id: 'gate_mirror', ok: p.gate_mirror === 'ok' && age <= limit!,
+      value: `main ${sha} age ${age}s (max ${limit}s); receive ${p.gate_mirror || 'failed'}` };
+  },
   probePtySpawn: measured('pty_spawn'),
   probeGateRole: measured('gate_role'),
   probeImplRole: measured('impl_role'),
@@ -133,6 +143,7 @@ export interface ReadinessContract {
   readonly placement?: { fixed_fallback: { pad: 'hand'; gate: 'gate' }; fixed_pads_max?: number; fixed_gates_max?: number; max_lead: number; actions: Record<string, PlacementProfile> };
   readonly checks: ReadonlyMap<string, string>;      // check id → probe function name
   readonly lanes: ReadonlyMap<string, ReadonlySet<string>>;   // lane → required check ids (union over enforced kinds)
+  readonly mirrorMaxMainAgeS: number;
   readonly maxPatchLag: number;
   /** enforced kinds that declare a lifecycle (absent = no age bound · the pre-contract behaviour) */
   readonly lifecycle?: ReadonlyMap<string, KindLifecycle>;
@@ -147,6 +158,9 @@ export function parseReadinessContract(text: string): { contract: ReadinessContr
   let j: unknown;
   try { j = parse(text); } catch (e) { return { contract: null, errors: [`yaml: ${e instanceof Error ? e.message : String(e)}`] }; }
   if (!isObj(j) || !isObj(j.checks) || !isObj(j.kinds)) return { contract: null, errors: ['root: checks and kinds required'] };
+  const mirror = j.checks.gate_mirror;
+  const mirrorMaxMainAgeS = isObj(mirror) ? mirror.max_main_age_s : undefined;
+  if (mirror !== undefined && (!Number.isSafeInteger(mirrorMaxMainAgeS) || (mirrorMaxMainAgeS as number) <= 0)) errors.push('checks.gate_mirror.max_main_age_s: positive integer required');
   const registryChecks = new Set<string>();
   const checks = new Map<string, string>();
   for (const [id, c] of Object.entries(j.checks)) {
@@ -269,7 +283,7 @@ export function parseReadinessContract(text: string): { contract: ReadinessContr
   if (checks.has('pod_capacity') && (!Number.isSafeInteger(podMinGb) || podMinGb < 1)) errors.push('pod_min_gb: positive integer');
   const lag = isObj(j.eln_version) ? j.eln_version.max_patch_lag : undefined;
   if (typeof lag !== 'number' || !Number.isInteger(lag) || lag < 0) errors.push('eln_version.max_patch_lag: integer ≥ 0');
-  return errors.length ? { contract: null, errors } : { contract: { ...(bodies && { bodies }), spotSubstitutions, localSubstitutions, bodySubstitutions, established, hostLanes, checks, bundles, capabilityAge, roles, registryChecks, hostChecks, podMinGb, lanes, placement: placement as ReadinessContract['placement'], maxPatchLag: lag as number, lifecycle }, errors };
+  return errors.length ? { contract: null, errors } : { contract: { ...(bodies && { bodies }), spotSubstitutions, localSubstitutions, bodySubstitutions, established, hostLanes, checks, mirrorMaxMainAgeS: mirrorMaxMainAgeS as number, bundles, capabilityAge, roles, registryChecks, hostChecks, podMinGb, lanes, placement: placement as ReadinessContract['placement'], maxPatchLag: lag as number, lifecycle }, errors };
 }
 
 /** Pure: the resource kind of a host fact — relay (onboard.done relay_host_when · the disposable spot) = spot-vm · a paid permanent

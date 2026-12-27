@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/CHAT-ATTACHED-PICTURE-AFTER-RESTART":{"expect":"green","greenSince":"CHAT-ATTACHED-PICTURE-AFTER-RESTART","reason":"The stored image path restores the original attachment reference."}}}

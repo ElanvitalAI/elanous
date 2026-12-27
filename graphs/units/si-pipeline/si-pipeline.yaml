@@ -7,15 +7,21 @@
 #
 # HARNESS-TO-GRAPH-COMPLETE 2b — also the unit `si-pipeline@1` the harness graph (graphs/journey/ta-journey.yaml) calls:
 # exits = terminal_nodes (one per pipeline stage outcome). Driven standalone by src/self-implement/stages/si-engine.ts.
-graph_id: si-pipeline
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: si-pipeline
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [ask, context, prior]
-  outputs: [result, evidence]
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence ]
   # success first: a dry-run walk takes the first exit (merged) — the order is the walk, the set is the contract
-  exits: [merged, merge-ready, pr-opened, worktree-completed, no-changes, aborted, timed-out, soft-stopped, parked, review-blocked, gate-failed, merge-conflict, pr-declined]
-entry_node: implement
-terminal_nodes:
+  exits: [ merged, merge-ready, pr-opened, worktree-completed, no-changes, aborted, timed-out, soft-stopped, parked, review-blocked, gate-failed, merge-conflict, pr-declined ]
+entry: implement
+terminal:
   - merged
   - merge-ready
   - pr-opened
@@ -44,57 +50,55 @@ terminal_status:
   merge-conflict: failed
   pr-declined: failed
 nodes:
-  - { node_id: implement, kind: agent, recipe: 'handler:si-implement', max_visits: 14 }
-  - { node_id: gate, kind: gate, recipe: 'handler:si-gate', max_visits: 13 }
-  - { node_id: review, kind: judge, recipe: 'handler:si-review', max_visits: 13 }
-  - node_id: decide-recovery
-    kind: decision
-    recipe: none
+  - { id: implement, type: agent, recipe: 'handler:si-implement', max_visits: 14 }
+  - { id: gate, type: gate, recipe: 'handler:si-gate', max_visits: 13 }
+  - { id: review, type: judge, recipe: 'handler:si-review', max_visits: 13 }
+  - id: decide-recovery
+    type: decision
     max_visits: 14
     decision:
       mode: rule
-      choices: [rework, abort, ask]
+      choices: [ rework, abort, ask ]
       rules:
         - { when: 'outcome == rework', choice: rework, rationale: 'The gate or review requested another repair round.' }
         - { when: 'outcome == stop', choice: abort, rationale: 'The existing stop is backed by verified autopsy evidence.' }
       default_choice: ask
-  - { node_id: rework, kind: agent, recipe: 'handler:si-rework', max_visits: 12 }
-  - { node_id: main-sync, kind: git, recipe: 'handler:si-main-sync', max_visits: 4 }
-  - { node_id: regate, kind: gate, recipe: 'handler:si-regate', max_visits: 4 }
-  - { node_id: gate-stop, kind: agent, recipe: 'handler:si-gate-stop', max_visits: 1 }
-  - node_id: autopsy
-    kind: subgraph
-    recipe: none
+  - { id: rework, type: agent, recipe: 'handler:si-rework', max_visits: 12 }
+  - { id: main-sync, type: git, recipe: 'handler:si-main-sync', max_visits: 4 }
+  - { id: regate, type: gate, recipe: 'handler:si-regate', max_visits: 4 }
+  - { id: gate-stop, type: agent, recipe: 'handler:si-gate-stop', max_visits: 1 }
+  - id: autopsy
+    type: subgraph
     call: autopsy@1
     max_visits: 1
     budget: { inner_steps: 2 }
-    input: { ask: '$gate-stop.result.ask', context: { run: '$gate-stop.result.run' } }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+    with: { ask: '$gate-stop.result.ask', context: { run: '$gate-stop.result.run' } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
   # The graph runner executes verification checks as gates.
-  - node_id: verify
-    kind: gate
+  - id: verify
+    type: gate
     recipe: 'handler:si-verify-autopsy'
     max_visits: 1
     contract:
-      inputs: [autopsy]
+      inputs: [ autopsy ]
       tools: none
-      outputs: [outcome, result, evidence]
-  - { node_id: ask-for-help, kind: hitl, recipe: 'handler:si-ask-for-help', max_visits: 1 }
-  - { node_id: open-pr, kind: git, recipe: 'handler:si-open-pr', max_visits: 4 }
-  - { node_id: merge, kind: git, recipe: 'handler:si-merge', max_visits: 4 }
-  - { node_id: aborted, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: timed-out, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: soft-stopped, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: parked, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: review-blocked, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: gate-failed, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: no-changes, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: merge-conflict, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: pr-declined, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: pr-opened, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: worktree-completed, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: merged, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: merge-ready, kind: gate, recipe: none, max_visits: 1 }
+      outputs: [ outcome, result, evidence ]
+  - { id: ask-for-help, type: hitl, recipe: 'handler:si-ask-for-help', max_visits: 1 }
+  - { id: open-pr, type: git, recipe: 'handler:si-open-pr', max_visits: 4 }
+  - { id: merge, type: git, recipe: 'handler:si-merge', max_visits: 4 }
+  - { id: aborted, type: gate, max_visits: 1 }
+  - { id: timed-out, type: gate, max_visits: 1 }
+  - { id: soft-stopped, type: gate, max_visits: 1 }
+  - { id: parked, type: gate, max_visits: 1 }
+  - { id: review-blocked, type: gate, max_visits: 1 }
+  - { id: gate-failed, type: gate, max_visits: 1 }
+  - { id: no-changes, type: gate, max_visits: 1 }
+  - { id: merge-conflict, type: gate, max_visits: 1 }
+  - { id: pr-declined, type: gate, max_visits: 1 }
+  - { id: pr-opened, type: gate, max_visits: 1 }
+  - { id: worktree-completed, type: gate, max_visits: 1 }
+  - { id: merged, type: gate, max_visits: 1 }
+  - { id: merge-ready, type: gate, max_visits: 1 }
 edges:
   - from: implement
     on: outcome
@@ -149,7 +153,7 @@ edges:
   - from: autopsy
     on: outcome
     map: { recover: verify, re-author: verify, split: verify, land-repair: verify, needs-human: verify, no-action: verify }
-    fallback: [{ node: verify, requires: [] }]
+    fallback: [ { node: verify, requires: [] } ]
   - { from: verify, on: outcome, map: { stop: decide-recovery, needs-human: decide-recovery } }
   - { from: ask-for-help, on: outcome, map: { continue: gate-failed } }
   - from: open-pr

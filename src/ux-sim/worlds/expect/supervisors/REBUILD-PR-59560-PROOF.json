@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-59560-PROOF": {
+      "expect": "green",
+      "reason": "The captain returns checked work, resumes after lease loss, and rejects incomplete or non-independent reader evidence.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

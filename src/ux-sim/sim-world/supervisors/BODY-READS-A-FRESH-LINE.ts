@@ -97,17 +97,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       secondOnly: { sent: 2, asked: 1, stops: ['finished'], kept: 94 },
     };
     if (JSON.stringify(seen) === JSON.stringify(want)) return { ok: true };
-    const promise: Record<keyof typeof want, string> = {
-      line: 'a body at 95 % usage stops before its next request',
-      oldRecord: 'a body whose usage record is old asks for fresh usage and goes on below 95 %',
-      oldRecordFull: 'a body whose fresh usage is over 95 % sends no request',
-      nobodySays: 'when nobody can say the usage, only that body stops and the next one goes on',
-      silentAnswers: 'answers without usage make the body ask for fresh usage once',
-      secondOnly: 'answers without the first usage number make the body ask for fresh usage once',
-    };
+    const failures: string[] = [];
+    if (seen.oldRecord.sent !== want.oldRecord.sent || JSON.stringify(seen.oldRecord.stops) !== JSON.stringify(want.oldRecord.stops))
+      failures.push(`C1 request count and stop reasons with an old usage record: expected ${want.oldRecord.sent} requests and ${JSON.stringify(want.oldRecord.stops)}, observed ${seen.oldRecord.sent} requests and ${JSON.stringify(seen.oldRecord.stops)}`);
+    if (seen.oldRecord.sent === want.oldRecord.sent && JSON.stringify(seen.oldRecord.stops) === JSON.stringify(want.oldRecord.stops) && seen.oldRecord.kept !== want.oldRecord.kept) {
+      failures.push(`E1 stored usage after responses with an old record: expected ${want.oldRecord.kept}, observed ${seen.oldRecord.kept}`);
+      failures.push(`U1 stored usage after responses with an old record: expected ${want.oldRecord.kept}, observed ${seen.oldRecord.kept}`);
+    }
     const broken = (Object.keys(want) as (keyof typeof want)[]).filter(k => JSON.stringify(seen[k]) !== JSON.stringify(want[k]));
     const words = (x: { sent: number; asked: number; stops: readonly string[]; kept: number | null }): string => `${x.sent} requests sent, usage asked ${x.asked} times, ended by ${x.stops.join(' and ')}, usage kept ${x.kept}`;
     return { ok: false, reason: 'A body went on past its line, or stopped more than itself',
-      diff: broken.map(k => `Broken: ${promise[k]} — expected ${words(want[k])}; observed ${words(seen[k])}`).join('\n') };
+      diff: [...failures, ...broken.map(k => `whole result: expected ${words(want[k])}, observed ${words(seen[k])}`)].join('\n') };
   },
 }];

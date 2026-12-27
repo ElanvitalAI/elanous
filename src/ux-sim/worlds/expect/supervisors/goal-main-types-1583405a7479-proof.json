@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-1583405A7479-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-1583405A7479: all 6 COREFIX supervisor .sim.test.ts fixtures provide explicit readProduct required by SimWorldScenarioContext and pass tsgo without TS2741 or type escapes."
+    }
+  }
+}

@@ -64,7 +64,7 @@ case $mode in
       p=$(strays); [[ -n $p ]] || break
       # shellcheck disable=SC2086
       kill -"$sig" $p 2>/dev/null
-      for _ in 1 2 3 4 5; do [[ -n $(strays) ]] || break; sleep 1; done   # a process needs a moment to end
+      for _ in 1 2 3 4 5; do [[ -n $(strays) ]] || break; sleep 0.25; done   # give a process time to end before escalating
     done
     echo "{\"procs\":$(strays | grep -c .)}" ;;
   clean)

@@ -42,15 +42,15 @@ export function liveActor(policy: RailPolicy, env: RailEnv = process.env, termin
  *  installed before RAIL-ACTOR-LEDGER has no ELANOUS_ACTOR in its plist/unit — it must not be refused on every run). */
 export async function liveRailDoor<T>(input: Omit<RailRequestInput, 'actor' | 'why' | 'approval'> & { actor?: string | null; why?: string | null; fallbackActor?: string | null },
   work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome;
-    patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly import('./rail.js').RailIsolatedHost[]; failedHosts?: readonly import('./rail.js').RailFailedHost[]; oldScreens?: readonly import('./rail.js').RailOldScreen[] }>,
-  opts: RailSeams & { env?: RailEnv } = {}): Promise<{ refused: true; reason: string; id: string | null; incidentKey: string | null } | { refused: false; id: string; value: T }> {
+    patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly import('./rail.js').RailIsolatedHost[]; failedHosts?: readonly import('./rail.js').RailFailedHost[]; oldScreens?: readonly import('./rail.js').RailOldScreen[]; brokenWork?: import('./rail-broken-work.js').InstallBrokenWork }>,
+  opts: RailSeams & { env?: RailEnv; now?: () => Date } = {}): Promise<{ refused: true; reason: string; id: string | null; incidentKey: string | null } | { refused: false; id: string; value: T }> {
   const env = opts.env ?? process.env;
   const { io, errors } = liveRailIo(opts);
   if (!io) return { refused: true, reason: `rail ledger policy refused: ${errors.slice(0, 3).join(' · ')}`, id: null, incidentKey: null };
   const actor = input.actor ? { actor: input.actor, basis: 'caller' }
     : liveActor(io.policy, env, opts.terminal ?? terminalOf()) ?? (input.fallbackActor ? { actor: input.fallbackActor, basis: 'fallback' } : null);
-  return throughDoor(io, { kind: input.kind, door: input.door, target: input.target ?? null, actor,
-    why: input.why ?? env.ELANOUS_WHY ?? null, approval: env.ELANOUS_APPROVAL ?? null }, work);
+  return throughDoor(io, { kind: input.kind, door: input.door, target: input.target ?? null, namedHosts: input.namedHosts, actor,
+    why: input.why ?? env.ELANOUS_WHY ?? null, approval: env.ELANOUS_APPROVAL ?? null }, work, opts.now);
 }
 
 export function liveRailProjection(filter: { host?: string | null; localHost?: string } = {}, stateRoot: string = liveStateRoot()): RailProjection {

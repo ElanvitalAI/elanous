@@ -31,6 +31,9 @@ export function seatPools(policy: RelayPolicy): RelayPolicy {
   const pools = Object.fromEntries((Object.keys(ACP_LLM_BACKENDS) as (keyof typeof ACP_LLM_BACKENDS)[]).filter(id => policy.backends[id]).map(id => [id, acpLlmPoolFor(id)]));
   const fitted = fitSeats(policy, Object.fromEntries(Object.entries(pools).map(([id, p]) => [id, { workers: p.stats().workers, memoryCapMb: p.policy.memoryCapMb }])),
     hostMemory().availableGb * 1024);
-  for (const [id, p] of Object.entries(pools)) p.resize(fitted.backends[id]!.maxSessions);
+  for (const [id, p] of Object.entries(pools)) {
+    p.resize(fitted.backends[id]!.maxSessions);
+    p.policy.startProbeMs = policy.brainStartSec * 1000;
+  }
   return fitted;
 }

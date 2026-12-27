@@ -1,6 +1,6 @@
 // ELAN-LEDGER-STALE-CLAIM units — expectations are literals; the dead pid is a real exited process.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createElanLedger, orphanWhy, type ElanRow } from './elan-ledger.js';
@@ -11,6 +11,51 @@ const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'elan-ledger-')
 const deadPid = (): number => Bun.spawnSync(['true']).pid;
 // 출처: #42511 — fixture: a one-hour wall budget (the run4 promo template's wall_min) · max_active 3
 const base = { template: 'promo-video', goal: 'g', owner: 'o', parent: null, maxActive: 3, staleMs: 3_600_000, reuse: null };
+
+test('a broken ledger is not mistaken for an empty pool', () => {
+  const root = tmp();
+  const l = createElanLedger(root, () => new Date('2026-12-04T00:00:00Z'));
+  for (const broken of ['{', 'null', '{"rows":null}']) {
+    writeFileSync(join(root, 'promo-video.json'), broken);
+    expect(() => l.claim({ ...base, area: 'x', holder: 'p' })).toThrow();
+  }
+});
+
+test('an organ role does not take a dormant Elan belonging to another role', () => {
+  const l = createElanLedger(tmp(), () => new Date('2026-12-04T00:00:00Z'));
+  const probe = l.claim({ ...base, area: 'x', holder: 'p', role: 'probe' });
+  if (!probe.ok) throw new Error(probe.detail);
+  l.end(probe.row.id, 'p', 'done', null, 60, 3);
+  const repro = l.claim({ ...base, area: 'x', holder: 'r', role: 'repro' });
+  if (!repro.ok) throw new Error(repro.detail);
+  expect(repro.row.id).toBe('elan-promo-video-2');
+  expect(repro.warm).toBe(false);
+  l.end(repro.row.id, 'r', 'done', null, 60, 3);
+  const again = l.claim({ ...base, area: 'x', holder: 'p2', role: 'probe' });
+  if (!again.ok) throw new Error(again.detail);
+  expect(again.row.id).toBe('elan-promo-video-1');
+  expect(again.warm).toBe(true);
+  expect(l.end(again.row.id, 'p2', 'done', null, 60, 3)?.state).toBe('dormant');
+  const third = l.claim({ ...base, area: 'x', holder: 'p3', role: 'probe' });
+  if (!third.ok) throw new Error(third.detail);
+  expect(third.row.id).toBe('elan-promo-video-1');
+  expect(third.row.generation).toBe(3);
+});
+
+test('legacy unknown roles are fallback only and explicit mismatched wakes remain locked', () => {
+  const l = createElanLedger(tmp(), () => new Date('2026-12-04T00:00:00Z'));
+  const known = l.claim({ ...base, area: 'x', holder: 'known', role: 'probe', lane: '1' });
+  const unknown = l.claim({ ...base, area: 'x', holder: 'unknown', lane: '2' });
+  if (!known.ok || !unknown.ok) throw new Error('fixture claims failed');
+  l.end(known.row.id, 'known', 'done', null, 60, 3);
+  l.end(unknown.row.id, 'unknown', 'done', null, 60, 3);
+  const preferred = l.claim({ ...base, area: 'x', holder: 'preferred', role: 'probe' });
+  expect(preferred).toMatchObject({ ok: true, warm: true, row: { id: known.row.id } });
+  l.end(known.row.id, 'preferred', 'done', null, 60, 3);
+  expect(l.claim({ ...base, area: 'x', holder: 'wrong', role: 'repro', reuse: known.row.id })).toMatchObject({ ok: false, refused: 'locked' });
+  const fallback = l.claim({ ...base, area: 'x', holder: 'fallback', role: 'repro', reuse: unknown.row.id });
+  expect(fallback).toMatchObject({ ok: true, warm: true, row: { id: unknown.row.id, role: 'repro', generation: 2 } });
+});
 
 describe('ELAN-LEDGER-STALE-CLAIM', () => {
   test('a dead holder pid on this host is retired at the next claim, long before wall_min', () => {

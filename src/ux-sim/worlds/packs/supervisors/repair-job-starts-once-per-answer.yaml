@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REPAIR-JOB-STARTS-ONCE-PER-ANSWER
+    module: src/ux-sim/sim-world/supervisors/repair-job-starts-once-per-answer.ts

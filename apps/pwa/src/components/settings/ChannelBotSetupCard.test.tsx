@@ -16,7 +16,7 @@ test('saving before status loads does not erase the existing allowlist', async (
   await act(async () => { tree = create(createElement(ChannelBotSetupCard as (props: { client: ChannelBotCardClient }) => ReturnType<typeof ChannelBotSetupCard>, { client })); });
   const input = tree!.root.findByProps({ id: 'telegram-bot-token' });
   await act(async () => { input.props.onChange({ target: { value: 'private-token' } }); });
-  const button = tree!.root.findAllByType('button').find(node => node.props.children === '확인하고 저장');
+  const button = tree!.root.findAllByType('button').find(node => node.props.children === 'Check and save');
   await act(async () => { button!.props.onClick(); });
   expect(calls).toEqual([{ platform: 'telegram', token: 'private-token' }]);
   expect(tree!.root.findByProps({ id: 'telegram-bot-token' }).props.value).toBe('');
@@ -49,7 +49,7 @@ test('a delayed status response preserves an in-progress allowlist edit when sav
   await act(async () => { input().props.onChange({ target: { value: '42, 43' } }); });
   await act(async () => { resolveStatus(snapshot); });
   expect(input().props.value).toBe('42, 43');
-  const button = tree!.root.findAllByType('button').find(node => node.props.children === '확인하고 저장');
+  const button = tree!.root.findAllByType('button').find(node => node.props.children === 'Check and save');
   await act(async () => { button!.props.onClick(); });
   expect(calls).toEqual([{ platform: 'telegram', allowedUsers: ['42', '43'] }]);
   act(() => { tree!.unmount(); });
@@ -64,7 +64,7 @@ test('a failed status request cannot turn an unknown allowlist into an empty upd
   let tree: ReturnType<typeof create>;
   await act(async () => { tree = create(createElement(ChannelBotSetupCard as (props: { client: ChannelBotCardClient }) => ReturnType<typeof ChannelBotSetupCard>, { client })); });
   await act(async () => { tree!.root.findByProps({ id: 'discord-bot-token' }).props.onChange({ target: { value: 'private-token' } }); });
-  const button = tree!.root.findAllByType('button').filter(node => node.props.children === '확인하고 저장')[1];
+  const button = tree!.root.findAllByType('button').filter(node => node.props.children === 'Check and save')[1];
   await act(async () => { button!.props.onClick(); });
   expect(calls).toEqual([{ platform: 'discord', token: 'private-token' }]);
   expect(tree!.root.findByProps({ id: 'discord-bot-token' }).props.value).toBe('');
@@ -89,18 +89,18 @@ test('submitting a masked token clears its input and renders the bot name and re
   expect(input().props.type).toBe('password');
   await act(async () => { input().props.onChange({ target: { value: 'private-token' } }); });
   expect(input().props.value).toBe('private-token');
-  const button = tree!.root.findAllByType('button').find(node => node.props.children === '확인하고 저장');
+  const button = tree!.root.findAllByType('button').find(node => node.props.children === 'Check and save');
   expect(button).toBeDefined();
   await act(async () => { button!.props.onClick(); });
   expect(calls).toEqual([{ platform: 'telegram', token: 'private-token', allowedUsers: ['19'] }]);
   expect(input().props.value).toBe('');
   const text = JSON.stringify(tree!.toJSON());
   expect(tree!.root.findByProps({ 'data-testid': 'channel-publish-stages-help-telegram' }).children.join(''))
-    .toContain('현재 상태 미표시');
+    .toContain('not the current status');
   expect(tree!.root.findByProps({ 'data-testid': 'channel-publish-stages-help-telegram' }).children.join(''))
-    .toContain('대기열 단계 안내');
-  expect(tree!.root.findAllByType('p').map(node => node.children.join(''))).toContain('봇 이름: test_bot');
-  expect(text).toContain('봇을 재시작해야 반영됩니다');
+    .toContain('queue stages');
+  expect(tree!.root.findAllByType('p').map(node => node.children.join(''))).toContain('Bot name: test_bot');
+  expect(text).toContain('Restart the bot for changes to take effect');
   expect(text).not.toContain('private-token');
   act(() => { tree!.unmount(); });
 });

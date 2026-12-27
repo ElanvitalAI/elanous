@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/COREFIX-49694":{"expect":"green","greenSince":"2026-12-24","reason":"CLI re-report and a failed finish remain eligible for escalation."}}}

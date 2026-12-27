@@ -1,5 +1,5 @@
 import { deepStrictEqual, equal, match } from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { loadSpotPolicy } from '../../../res-graphs/spot-workers.js';
@@ -18,7 +18,7 @@ const limit = budget.monthlyCapKrw / budget.usdKrw;
 const graph = 'guardian-spot-workers';
 
 export async function runDecisionStallProof(universeRoot: string, mutateWake = false): Promise<void> {
-  async function scene(needSlots: number, spend = 0, quota = 100, trigger = false, heldDuringProbe = 0) {
+  async function scene(needSlots: number, spend = 0, quota = 100, trigger = false, heldDuringProbe = 0, readySpots = 0) {
     const root = mkdtempSync(join(universeRoot, 'spot-decision-'));
     const req: RequestRow = { v: 1, id: 'desk-1', type: 'request', kind: 'scale-up', at: '2026-12-15T00:59:00Z', by: 'GATE-DESK', why: 'queue', lane: 'pregate', slots: 3, ttlMin: 10, expiresAt: '2026-12-15T01:09:00Z', reason: { queued: 30, oldestAgeMin: 5, estMin: 3, targetMin: 10, running: 0, room: 0, needSlots } };
     const answer = decideCapacity({ rows: [req], nowMs: now.getTime(), planCapSlots: cap, policy: parseCapacityPolicy(readFileSync(join(repo, 'graphs/policies/job-kinds.yaml'), 'utf8')), candidates: [], leases: [], failures: [], spend: { estKrw: 0, capKrw: budget.monthlyCapKrw, usdKrw: budget.usdKrw } }, { requestLease: () => { throw Error('unexpected lease'); }, releaseLease: () => {}, card: () => 'unexpected' });
@@ -26,6 +26,7 @@ export async function runDecisionStallProof(universeRoot: string, mutateWake = f
     const rows = [req, ...answer.rows];
     let probed = false;
     const w = spotWorld(root, { now, monthSpendUsd: spend, monthlyKrw: budget.monthlyCapKrw * 2,
+      firstTries: loadSpotPolicy().scaleUp.stepMax,
       quotaAvailable: () => {
         // A concurrent desk lease settles between the guard and the first reservation.
         if (!probed && heldDuringProbe) rows.push({ ...answer.room, id: 'concurrent-room', lanes: {
@@ -36,6 +37,18 @@ export async function runDecisionStallProof(universeRoot: string, mutateWake = f
       },
       deskRows: () => rows, askOp: (_, detail) => op.push(detail) });
     try {
+      if (readySpots > 0) {
+        const fleetDir = join(w.root, 'spot-workers');
+        mkdirSync(fleetDir, { recursive: true });
+        const at = new Date(now.getTime() - 600_000).toISOString();
+        const workers = Array.from({ length: readySpots }, (_, i) => ({
+          host: `spot-seed-${i + 1}`, offerId: 'aws-spot-r8g-2xl-c', provider: 'aws', market: 'spot',
+          region: 'ap-northeast-2', zone: 'ap-northeast-2a', type: 'r8g.2xlarge',
+          instanceId: `i-seed-${i + 1}`, publicIp: null, tailnetIp: null, hourlyUsd: 0.2,
+          state: 'ready', launchedAt: at, stateAt: at, readyAt: at,
+        }));
+        writeFileSync(join(fleetDir, 'fleet.json'), JSON.stringify({ workers, massHoldUntil: null }));
+      }
       if (trigger) {
         const db = openTriggerRegistry(root);
         try {
@@ -61,9 +74,9 @@ export async function runDecisionStallProof(universeRoot: string, mutateWake = f
         if (needSlots === 0) equal(wakeSpotWorkers(root, answer.responses, now), null);
         const path = await w.walk(graph);
         const { demand, scaleUp } = w.deps().policy;
-        const fits = Math.floor((cap - heldDuringProbe) / demand.slotsPerWorker);
+        const fits = Math.floor(cap / demand.slotsPerWorker) - readySpots;
         if (spend > limit || !fits) {
-          deepStrictEqual(path, !fits ? ['facts', 'guard', 'launch', 'report', 'done'] : ['facts', 'guard', 'report', 'done']);
+          deepStrictEqual(path, ['facts', 'guard', 'report', 'done']);
           equal(op.length, 1); match(op[0], !fits ? /scale_slots_max/ : /budget/);
           equal(w.calls.filter(x => x.startsWith('launch:')).length, 0);
         } else if (spend === limit - 1) {
@@ -85,8 +98,9 @@ export async function runDecisionStallProof(universeRoot: string, mutateWake = f
     } finally { w.restoreEnv(); rmSync(root, { recursive: true, force: true }); }
   }
   await scene(3, 0, 100, true);
-  await scene(26, 0, 100, false, cap - loadSpotPolicy().demand.slotsPerWorker); // #428988, one worker still fits
-  await scene(26, 0, 100, false, cap);
+  await scene(26, 0, 100, false, cap - loadSpotPolicy().demand.slotsPerWorker); // #51471: held fixed slots do not consume spot ceiling
+  await scene(26, 0, 100, false, 0, Math.floor(cap / loadSpotPolicy().demand.slotsPerWorker) - 1); // #428988: one spot worker still fits
+  await scene(26, 0, 100, false, 0, Math.floor(cap / loadSpotPolicy().demand.slotsPerWorker)); // ceiling full: asks OP
   await scene(26);
   await scene(cap + 1);
   await scene(3, limit + 1); await scene(0); await scene(3, 0, 0); await scene(3, limit - 1); await scene(cap);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINALS-SPLIT-SIMPLY-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-27 directional split and shell mount",
+      "reason": "The scene checks both split directions through button and keyboard paths, exact area coverage, and two distinct fake shell views; it does not check shell I/O."
+    }
+  }
+}

@@ -19,11 +19,12 @@
 // 세 얼굴: 관측 = `eln hold ls` ⊕ fed-state `hold:*` facts ⊕ the snapshot's hold-freeze rule (reads this ledger) ·
 // 판단 근거 = {@link covers} / {@link frozenBy} / {@link unlockMet} (structured fields only, never body words) ·
 // 수복과 인계 = expiry auto-lifts with an audit row; an unregistered broadcast HOLD older than 30 min becomes one OP card.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { DIRECTIVE_TTL_MS, STANDING_TTL_MS } from '../msg/directive-expiry.js';
+import { readJsonlTailCached, type TailCursor } from '../kit/incremental-tail/index.js';
 
 /** Pack path is resolved relative to the source module, not the caller's working directory. */
 export const JUDGING_POLICY_PATH = fileURLToPath(new URL('../../graphs/policies/judging.yaml', import.meta.url));
@@ -179,10 +180,14 @@ export function frozenBy(holds: readonly Hold[], blocks: readonly HoldBlock[], n
 export const holdHome = (stateRoot: string): string => join(stateRoot, 'hold-ledger');
 export const holdEventsPath = (stateRoot: string): string => join(holdHome(stateRoot), 'events.jsonl');
 
+const holdTailCache = new Map<string, TailCursor<HoldEvent>>();
+const decodeHoldEvent = (line: string): HoldEvent | null => {
+  if (!line.trim()) return null;
+  try { return JSON.parse(line) as HoldEvent; } catch { return null; }
+};
+
 export function readHoldEvents(stateRoot: string): HoldEvent[] {
-  const p = holdEventsPath(stateRoot);
-  if (!existsSync(p)) return [];
-  return readFileSync(p, 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l) as HoldEvent]; } catch { return []; } });
+  return readJsonlTailCached(holdTailCache, holdEventsPath(stateRoot), { decode: decodeHoldEvent, decodeTrailing: decodeHoldEvent }).rows.slice();
 }
 export function readHolds(stateRoot: string, now: Date = new Date()): Hold[] { return foldHolds(readHoldEvents(stateRoot), now); }
 

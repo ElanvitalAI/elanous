@@ -1,7 +1,12 @@
-graph_id: director-catch-watch
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: director-catch-watch
+  version: 1.0.0
+  layer: flow
+  purpose: Catch landing and federation incidents
+cap: L3
 supervisors:
-  - { ref: 'loop:fed-auditor@1', role: primary, scope: run, authority: [repair] }
+  - { ref: 'loop:fed-auditor@1', role: primary, scope: run, authority: [ repair ] }
 loop:
   title: Catch landing and federation incidents
   root: FED-AUDITOR
@@ -12,13 +17,13 @@ loop:
   description: FED-AUDITOR submits incident fingerprints to the RECOVERY desk and batches Director notifications.
   trigger: { cron: '* * * * *', period_key: 'director-catch.yaml#period_min' }
   goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/fed-auditor/catch/ticks.jsonl' }
-  failure: { goal_deadline_min: 3, max_attempts: 1, backoff_sec: [60] }
-entry_node: detect
-terminal_nodes: [done, failed]
+  failure: { goal_deadline_min: 3, max_attempts: 1, backoff_sec: [ 60 ] }
+entry: detect
+terminal: [ done, failed ]
 terminal_status: { done: done, failed: failed }
 nodes:
-  - { node_id: detect, kind: decision, recipe: 'cmd:director-catch', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: detect, type: decision, recipe: 'cmd:director-catch', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: detect, on: outcome, map: { ok: done, fail: failed, error: failed } }

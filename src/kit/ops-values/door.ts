@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
-import { requiresMoneyApproval, boundedMoney, usedValue, applyOverlay, checkValue, expiryPoints, getPath, parseValueText, rowLive, ruleFor, splitKey, type OpsRegistry, type OpsValue, type OpsValueRow } from './index.js';
+import { isSecretOrPermissionKey, requiresMoneyApproval, boundedMoney, usedValue, applyOverlay, checkValue, expiryPoints, getPath, parseValueText, rowLive, ruleFor, splitKey, type OpsRegistry, type OpsValue, type OpsValueRow } from './index.js';
 import { buildCache, invalidateOpsValues, loadOpsRegistry, opsRegistryPath, policiesDir, readersDir, repoRoot, resolveOpsValues, snapshotState, writeCacheFile, type Resolved } from './reader.js';
 import { CHECK_POOL_OPS_KEY, gateHostsMovedForShare, isEligibleGateHost, SHARE_OPS_KEY } from '../resource-facts/check-pool.js';
 import { OpsValueStore } from './store.js';
@@ -93,7 +93,7 @@ function transitionError(reg: OpsRegistry, file: string, doc: unknown, rows: rea
   return null;
 }
 
-export interface WriteIn { readonly expected?: number; readonly key: string; readonly value: string | OpsValue; readonly by: string; readonly why: string; readonly untilMs?: number | null; readonly ref?: string | null }
+export interface WriteIn { readonly expected?: number; readonly key: string; readonly value: string | OpsValue; readonly by: string; readonly why: string; readonly untilMs?: number | null; readonly ref?: string | null; readonly restorePrevious?: boolean }
 
 /** OPS-VALUE-AUDIT-WHY: the crown / decision id a write cites — `--ref` first, else the first `crown-…` / `dec-…` / `decision-…` id in the reason. */
 export function auditRefOf(why: string, ref?: string | null): string | null {
@@ -150,6 +150,9 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
   try {
     const out = store.atomic((): WriteOut => {
       const refuse = (e: string, v: unknown): WriteOut => { store.reject(w.key, v, by || '-', why || '-', `${op}: ${e}`, now.toISOString(), { ref }); return { ok: false, error: e }; };
+      if (isSecretOrPermissionKey(w.key) || (rule && isSecretOrPermissionKey(rule.pattern))) {
+        return { ...refuse(`${w.key} is a secret or permission value and cannot be changed by an organ`, w.value), forbidden: true };
+      }
       if (reg.deferred[w.key] !== undefined) return refuse(`${w.key} is not ledger-adjustable yet (${reg.deferred[w.key]}) — its YAML stays canonical`, w.value);
       if (!rule || !sp) return refuse(`${w.key} is not a registered operating value (graphs/policies/ops-values.yaml keys) — a rule change is a PR`, w.value);
       // CROWN-OWNED: a value the CEO owns (money, or the switch that deletes fixed machines) moves on the CEO's words only. Going back to the
@@ -157,30 +160,40 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
       // A switch marked `on_needs_ceo` is the same for turning it on only.
       const money = requiresMoneyApproval(rule);
       const turnsOn = rule.onNeedsCeo === true && op === 'set' && String(w.value).trim().toLowerCase() !== 'false';
+      const isOwnOrganKey = Boolean(rule.owner && by === rule.owner.toUpperCase());
       if (money || turnsOn || rule.owner === 'CROWN' && op === 'set' && String(w.value).trim() !== String(getPath(doc, sp.path))) {
         if (w.key !== rule.pattern) return refuse('Use the canonical key', w.value);
-        const quote = /\bCEO\b[^«“"\n]*(?:«([^»\n]+)»|“([^”\n]+)”|"([^"\n]+)")/iu.exec(why);
+        // Money approval must occupy a whole signature line, not a quote embedded in commentary.
+        const quote = (money
+          ? /^[\t ]*CEO[\t ]*(?:«([^»\n]+)»|“([^”\n]+)”|"([^"\n]+)")[\t ]*\r?$/imu
+          : /\bCEO\b[^«“"\n]*(?:«([^»\n]+)»|“([^”\n]+)”|"([^"\n]+)")/iu).exec(why);
         if (!['CROWN', 'DIRECTOR'].includes(by) || !quote?.slice(1).some(text => text?.trim()))
-          return { ...refuse((money ? 'Money' : w.key) + ' requires CROWN or DIRECTOR and a CEO quote in --why (CEO «…»)', w.value), forbidden: true };
-      } else if (!reg.writers.includes(by)
+          return { ...refuse((money ? 'Money requires CROWN or DIRECTOR and a CEO quote on a separate signature line in --why (CEO «…»)' : w.key + ' requires CROWN or DIRECTOR and a CEO quote in --why (CEO «…»)'), w.value), forbidden: true };
+      } else if (!reg.writers.includes(by) && !isOwnOrganKey
         && !(by === 'RECOVERY' && w.key === 'land-train.yaml#train.max_cars' && (op === 'unset' || w.value === 1))
         // READS-AFTER-LANDING · GREEN-KEEPS: it may only make these rules stricter.
-        && !(by === 'TRAIN-MANAGER' && ['land-train.yaml#freshness.reads_after_landing', 'land-train.yaml#freshness.receipt_keep_h'].includes(w.key) && op === 'set' && String(w.value).trim() === '0')
+        && !(by === 'TRAIN-MANAGER' && ['land-train.yaml#freshness.reads_after_landing', 'land-train.yaml#freshness.receipt_keep_h', 'land-train.yaml#freshness.big_green_lands'].includes(w.key) && op === 'set' && String(w.value).trim() === '0')
         && !(by === 'TRAIN-MANAGER' && w.key === 'land-train.yaml#urgent_first.on' && op === 'set' && String(w.value).trim() === '0')
         && !(by === 'TRAIN-MANAGER' && w.key === SHARE_OPS_KEY && op === 'set' && stopOrPutBack(store, w, now))) return refuse(`--by ${by || '(none)'} may not write operating values (writers: ${reg.writers.join(' · ')})`, w.value);
       if (!why) return refuse('--why is required (the CEO line or the reason)', w.value);
+      if (money) {
+        const rev = store.rev();
+        const state = snapshotState(stateRoot, rev);
+        if (state !== `matches rev ${rev}`) return refuse(`Money snapshot ${state}; run eln ops-value sync`, w.value);
+      }
       if (docError) return refuse(docError, w.value);
-      const live = store.current().filter(r => r.key !== w.key && rowLive(r, now.getTime()));
+      const live = store.current().filter(r => r.key !== w.key);
       const current = store.get(w.key);
-      if (by === 'RECOVERY' && current && current.by !== by && rowLive(current, now.getTime()))
-        return refuse('Another operator owns this override', w.value);
       if (deps.expectedKeyRev !== undefined && (current?.rev ?? 0) !== deps.expectedKeyRev)
         return refuse(`${w.key} changed since observation`, w.value);
+      if (by === 'RECOVERY' && current && current.by !== by && rowLive(current, now.getTime()))
+        return refuse('Another operator owns this override', w.value);
       if (deps.expectedRev !== undefined && current?.rev !== deps.expectedRev) return refuse('operating value changed during write', w.value);
       const prevRow = current; const prev = prevRow?.value ?? null;
-      // OPS-VALUE-AUDIT-WHY: «before» = the value readers saw — an expired ledger row no longer applies (the YAML default did)
+      let effective = current;
+      while (effective && !rowLive(effective, now.getTime())) effective = effective.previous ?? null;
       const yamlNow = (rule && sp ? getPath(doc, sp.path) ?? null : null) as OpsValue | null;
-      const before = boundedMoney(rule, prevRow && rowLive(prevRow, now.getTime()) ? prevRow.value : yamlNow) as OpsValue | null;
+      const before = boundedMoney(rule, effective ? effective.value : yamlNow) as OpsValue | null;
       if (op === 'unset') {
         if (prev === null) return refuse(`${w.key} has no ledger value (already the YAML default)`, null);
         const bad = transitionError(reg, rule.file, doc, live, now.getTime(), check);
@@ -189,19 +202,23 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
         if (w.key === SHARE_OPS_KEY) syncCheckPoolRow(store, reg, Number(yamlNow ?? 0), by, why, null, now, ref);
         return { ok: true, rev, prev };
       }
+      if (w.untilMs !== undefined && w.untilMs !== null && (!Number.isFinite(w.untilMs) || !Number.isFinite(new Date(w.untilMs).getTime())))
+        return refuse('--until is not a valid time', w.value);
       if (w.untilMs !== undefined && w.untilMs !== null && w.untilMs <= now.getTime()) return refuse('--until is in the past', w.value);
       let value: OpsValue;
       try { value = typeof w.value === 'string' ? parseValueText(rule, w.value) : w.value; } catch (e) { return refuse(e instanceof Error ? e.message : String(e), w.value); }
       const yamlDefault = getPath(doc, sp.path);
-      if (w.expected !== undefined && w.expected !== (current && rowLive(current, now.getTime()) ? current.value : yamlDefault))
+      if (w.expected !== undefined && w.expected !== (effective ? effective.value : yamlDefault))
         return refuse('operating value changed during request', value);
       const bad = checkValue(rule, w.key, value, yamlDefault);
       if (bad) return refuse(bad, value);
       const until = w.untilMs ? new Date(w.untilMs).toISOString() : null;
-      const candidate: OpsValueRow = { key: w.key, value, rev: 0, by, why, until, setAt: now.toISOString() };
+      if (w.restorePrevious && !until) return refuse('restorePrevious requires an expiry', value);
+      const previous = w.restorePrevious ? current : null;
+      const candidate: OpsValueRow = { key: w.key, value, rev: 0, by, why, until, setAt: now.toISOString(), previous };
       const badT = transitionError(reg, rule.file, doc, [...live, candidate], now.getTime(), check);
       if (badT) return refuse(badT, value);
-      const rev = store.set(w.key, value, by, why, until, now.toISOString(), { before, after: value, ref });
+      const rev = store.set(w.key, value, by, why, until, now.toISOString(), { before, after: value, ref, previous });
       if (w.key === SHARE_OPS_KEY && typeof value === 'number') syncCheckPoolRow(store, reg, value, by, why, until, now, ref);
       deps.beforeSetCommit?.(rev);
       return { ok: true, rev, prev, yamlDefault, value };
@@ -240,8 +257,9 @@ export function showRows(deps: DoorDeps = {}): { rows: ShowRow[]; resolved: Reso
       if (!rule || !sp) continue;
       const def = defOf(rule.file, sp.path);
       const led = resolved.rows.find(r => r.key === key) ?? null;
-      const live = !!led && rowLive(led, now.getTime());
-      rows.push({ key, owner: rule.owner, yamlDefault: def, ledger: led, effective: live ? usedValue(rule, led!.value) : boundedMoney(rule, def), source: led ? (live ? 'ledger' : 'expired') : 'yaml' });
+      let live = led;
+      while (live && !rowLive(live, now.getTime())) live = live.previous ?? null;
+      rows.push({ key, owner: rule.owner, yamlDefault: def, ledger: led, effective: live ? usedValue(rule, live.value) : boundedMoney(rule, def), source: led ? (live ? 'ledger' : 'expired') : 'yaml' });
     }
     for (const key of Object.keys(reg.deferred).sort()) {
       const sp = splitKey(key)!; const def = defOf(sp.file, sp.path);

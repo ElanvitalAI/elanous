@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-04569CEC2F2D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Reader, dispatch and cut-worktree runtime paths remain intact; focused compiler checks cover TS7006, TS2345 and TS2353."
+    }
+  }
+}

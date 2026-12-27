@@ -22,7 +22,7 @@ export function countReader(book: { readerDaily?: Record<string, Record<string, 
     const notes = notesOnlyMakers();
     const actual = (event.end?.answeredBy ?? []).map(b => answeredProvider(b));
     if (notes && actual.some(m => m && notesOnlyMaker(m, notes))) row.noted = (row.noted ?? 0) + 1;
-    else { const verdict = readVerdict(event.end ?? null, q.envelope, q.open, q.makers, b => answeredProvider(b), q.partLists === true).verdict; row[verdict]++; }
+    else { const verdict = readVerdict(event.end ?? null, q.envelope, q.open, q.makers, b => answeredProvider(b), q.partLists === true, q.makerSessions).verdict; row[verdict]++; }
     row.charsOut += event.chars;
   }
 }
@@ -52,6 +52,8 @@ export function takeSlot(slot: string, pid = process.pid): boolean {
   }
   return false;
 }
+/** The pool was measured with the default login, the only one this text client has. */
+const defaultLogin = (row: object): boolean => { const seen = (row as { quotaObservations?: readonly { account?: string }[] }).quotaObservations; return !!seen?.length && seen.every(q => q.account === 'default'); };
 /** HQ picks only a measured subscription and makes exactly one text turn. */
 export type ReaderEvent = { readonly kind: 'question' | 'answer'; readonly maker: string; readonly chars: number; readonly end?: ReaderEnd };
 export function liveReader(root: string, question: ReaderQuestion, outside?: ReaderOutside, observe?: (event: ReaderEvent) => void): (() => Promise<ReaderEnd>) | null {
@@ -61,11 +63,11 @@ export function liveReader(root: string, question: ReaderQuestion, outside?: Rea
   // Reading is a review; a maker with no route of its own there is asked as for other work.
   const candidates = [...reviews.map(c => ({ role: 'review', c })), ...door.candidatesFor('implement').filter(c => !reviews.some(r => r.provider === c.provider)).map(c => ({ role: 'implement', c }))];
   // Reading is a review: a notes-only maker is never asked, also when nobody else is free. The piece then stays unread until the next round.
-  for (const maker of rules.makers.filter(m => !notesOnlyMaker(m, rules.notes))) {
-    if (!question.partLists && question.makers.some(m => m === maker || notesOnlyMaker(m, [maker]))) continue;
+  for (const maker of rules.makers.filter(m => !notesOnlyMaker(m, rules.notes) && !(question.excludedMakers ?? []).some(n => n === m || notesOnlyMaker(n, [m])))) {
     const limit = rules.limits[maker] ?? 0;
     for (const { role, c: candidate } of candidates.filter(({ c }) => c.billing === 'subscription' && !c.relayOnly && !c.unresolved && (c.provider === maker || notesOnlyMaker(c.provider, [maker])))) {
-      const rows = facts.usage.filter(u => u.provider === candidate.provider && u.account === 'default');
+      // A subscription with several pools is measured by pool: the pool of this model counts, and another one that is used up does not close it.
+      const rows = facts.usage.filter(u => u.provider === candidate.provider && (u.account === 'default' || !!candidate.pool && u.account === candidate.pool && defaultLogin(u)));
       const allLogins = facts.logins?.filter(l => l.provider === candidate.provider) ?? [];
       const logins = allLogins.filter(l => l.account === 'default');
       // This text client uses the default login; do not infer that a different login pays for it.
@@ -97,19 +99,21 @@ export function liveReader(root: string, question: ReaderQuestion, outside?: Rea
   return null;
 }
 
-export function readerTurn(deps: Pick<ReturnType<typeof liveRoleLlmDeps>, 'stream'>, provider: unknown, model: string, text: string): Promise<string> {
+export function readerTurn(deps: Pick<ReturnType<typeof liveRoleLlmDeps>, 'stream'>, provider: unknown, model: string, text: string, evidence?: { answer?: { provider: string; model: string; sessionId: string } }): Promise<string> {
   // One question means one turn: streamLLM otherwise automatically continues a length-limited answer.
-  return deps.stream([{ role: 'user', content: redactSecretText(text) }], { provider, model, maxTokensExplicit: true, usageSite: 'grid:reader' });
+  let selected = false;
+  return deps.stream([{ role: 'user', content: redactSecretText(text) }], { provider, model, maxTokensExplicit: true, usageSite: 'grid:reader', ...(evidence ? { onResolvedProvider: (provider: string, actualModel: string) => { if (!selected) { selected = true; return; } evidence.answer = provider.startsWith('acp:') ? undefined : { provider, model: actualModel, sessionId: randomUUID() }; }, onUnnamedAnswer: () => { evidence.answer = undefined; }, onAnswerSession: (provider: string, actualModel: string, sessionId: string) => { evidence.answer = { provider, model: actualModel, sessionId }; }, onAnswer: (provider: string, actualModel: string, sessionId: string) => { evidence.answer = { provider, model: actualModel, sessionId }; } } : {}) });
 }
 
 async function askLiveReader(door: ReturnType<typeof liveBrainDoor>, candidate: BrainCandidate, choice: Extract<BrainChoice, { ok: true }>, q: ReaderQuestion): Promise<ReaderEnd> {
   try {
     const route = catalogRoute(candidate.id), deps = liveRoleLlmDeps(), provider = deps.provider(route.provider, route.modelId);
     if (!provider) throw new Error('reader is not available');
-    const reply = await readerTurn(deps, provider, route.modelId, q.text);
+    const evidence: { answer?: { provider: string; model: string; sessionId: string } } = {};
+    const reply = await readerTurn(deps, provider, route.modelId, q.text, evidence);
     if (!reply.trim()) throw new Error('reader returned no answer');
     door.report({ candidate: { id: choice.id, provider: choice.provider, account: choice.account }, result: { ok: true }, consumer: 'grid:reader' });
-    return { state: 'done', summary: '', reply: redactSecretText(reply), answeredBy: [{ provider: choice.provider, model: route.modelId }] };
+    return { state: 'done', summary: '', reply: redactSecretText(reply), ...(evidence.answer ? { sessionId: evidence.answer.sessionId, answeredBy: [{ provider: evidence.answer.provider, model: evidence.answer.model }] } : {}) };
   } catch (error) {
     door.report({ candidate: { id: choice.id, provider: choice.provider, account: choice.account }, result: { ok: false, error: String(error) }, consumer: 'grid:reader' });
     throw error;
@@ -171,7 +175,36 @@ export function readerQuestionLimit(): number | null {
 }
 
 /** A durable question is named by both the piece and the exact commit it describes. */
-export interface ReaderQuestion { readonly envelope: string; readonly head: string; readonly makers: readonly string[]; readonly open: readonly OpenLine[]; readonly text: string; readonly partLists?: true }
+export interface ReaderQuestion { readonly envelope: string; readonly head: string; readonly makers: readonly string[]; readonly makerSessions?: readonly string[]; readonly excludedMakers?: readonly string[]; readonly open: readonly OpenLine[]; readonly text: string; readonly partLists?: true }
+
+/** A short, ordinary reader turn used to propose a counterfactual product line for a scene-only cell. */
+export interface BreakProposal { readonly file: string; readonly from: string; readonly to: string }
+const BREAK_QUESTION_CHARS = 120_000;
+const BREAK_QUESTION_SKIP = /(?:^|\/)(?:test|tests|__tests__|fixture|fixtures|generated|gen)(?:\/|$)|\.(?:test|spec|generated)\./iu;
+export function breakProposalQuestion(rows: readonly { readonly id: string; readonly text: string }[], _scene: string, productFiles: readonly { readonly file: string; readonly text: string }[]): string {
+  let used = 0; const shown: string[] = [], cut: string[] = [];
+  for (const file of productFiles) {
+    if (BREAK_QUESTION_SKIP.test(file.file) || /(?:^|\/)src\/ux-sim\//u.test(file.file)) { cut.push(file.file); continue; }
+    const piece = `// ${file.file}\n${file.text}`;
+    if (used + piece.length > BREAK_QUESTION_CHARS) { cut.push(file.file); continue; }
+    shown.push(piece); used += piece.length;
+  }
+  return ['Find one product line whose removal would make this promise fail.',
+    'Return JSON only: {"breaks":[{"file":"...","from":"exact text","to":"replacement"}]} or {"breaks":[]}.',
+    'Never choose a scene, test, comment, message text, type, permission, secret, deletion, money or customer-data line.',
+    'PROMISE ROWS:', rows.map(r => `${r.id}: ${r.text}`).join('\n'),
+    'SCENE: omitted from this question by policy.', 'REACHED PRODUCT FILES (direct imports first):', shown.join('\n\n'),
+    ...(cut.length ? [`FILES CUT OR OMITTED (names only): ${[...new Set(cut)].join(', ')}`] : [])].join('\n\n');
+}
+export function parseBreakProposal(text: string): BreakProposal[] | null {
+  try {
+    const value = JSON.parse(text.match(/\{[\s\S]*\}/u)?.[0] ?? '');
+    if (!Array.isArray(value.breaks) || value.breaks.length > 3) return null; // not-policy: the proof contract caps a proposal at three lines
+    if (value.breaks.length === 0) return [];
+    if (value.breaks.some((b: unknown) => !b || typeof b !== 'object' || typeof (b as BreakProposal).file !== 'string' || typeof (b as BreakProposal).from !== 'string' || typeof (b as BreakProposal).to !== 'string')) return null;
+    return value.breaks as BreakProposal[];
+  } catch { return null; }
+}
 export function writeReaderQuestion(dir: string, q: ReaderQuestion): string | null {
   if (!/^[0-9a-f]{64}$/u.test(q.envelope) || !/^[0-9a-f]{40}$/u.test(q.head)) return 'the piece or commit is not valid';
   const limit = readerQuestionLimit(), text = redactSecretText(q.text);
@@ -194,12 +227,12 @@ export function notesOnlyMaker(maker: string, notes: readonly string[]): boolean
 }
 
 /** An answer is bound to the exact piece and head the captain still has. */
-export function readerAnswer(dir: string, envelope: string, head: string, open: readonly OpenLine[], makers: readonly string[], companyOf: CompanyOf, partLists = false): (ReadVerdict & { models: readonly string[] }) | null {
+export function readerAnswer(dir: string, envelope: string, head: string, open: readonly OpenLine[], makers: readonly string[], companyOf: CompanyOf, partLists = false, makerSessions: readonly string[] = []): (ReadVerdict & { models: readonly string[] }) | null {
   if (!/^[0-9a-f]{64}$/u.test(envelope) || !/^[0-9a-f]{40}$/u.test(head)) return null;
   try {
     const a = JSON.parse(readFileSync(join(dir, 'ask', `${envelope}-${head}.answer.json`), 'utf8')) as { envelope?: unknown; head?: unknown; end?: ReaderEnd };
     if (a.envelope !== envelope || a.head !== head || !a.end || typeof a.end.state !== 'string' || typeof a.end.summary !== 'string' || (a.end.reply !== undefined && typeof a.end.reply !== 'string') || !Array.isArray(a.end.answeredBy) || !a.end.answeredBy.every(b => b && typeof b.provider === 'string' && typeof b.model === 'string')) return null;
-    return { ...readVerdict(a.end, envelope, open, makers, companyOf, partLists), models: [...new Set(a.end.answeredBy.map(b => redactSecretText(b.model)))] };
+    return { ...readVerdict(a.end, envelope, open, makers, companyOf, partLists, makerSessions), models: [...new Set(a.end.answeredBy.map(b => redactSecretText(b.model)))] };
   } catch { return null; }
 }
 

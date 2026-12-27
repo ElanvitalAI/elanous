@@ -62,7 +62,7 @@ placement:
   # HQ must recover review files and the outbox before acknowledging completion (otherwise retry wait).
   relay:
     route_purposes: [review, hand-placement]   # role:review spots ⊕ the hand spots (they hold the brain-relay lease)
-    cap: 1                                     # review bodies at once on one relay host with no POOL-CAPS review_cap row
+    cap: 2                                     # review bodies at once on one relay host with no POOL-CAPS review_cap row
     backends: { claude-acp: claude, gemini-acp: agy, terra: codex }
   # REVIEW-ROOM-OWN-LOGIN (12-22): the review route held two hosts, both over the load line → 0 review room while signed-in hand
   # hosts sat free. A permanent host on these routes takes a review with its own sign-in (the brain door names the account).

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-READS-THE-FILES-THAT-LANDED": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "C1/E1/U1: collectPrFacts and its live reader read changed files from the landing commit against its parent on main once per PR, refresh stale stored facts once, keep sensitive landings held, and preserve the PR-page list while naming unreadable PRs."
+    }
+  }
+}

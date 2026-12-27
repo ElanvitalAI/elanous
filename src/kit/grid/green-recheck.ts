@@ -64,7 +64,7 @@ export async function checkRound(book: CarryBook, p: CarryPorts, offers: readonl
       if (!started) { c.past.push(host); await p.back([seat]); delete c.host; delete c.seat; if (c.tries >= opsNumber('grid-green-measure.yaml#check_tries')) c.no = 'the sample could not be measured'; p.save(book); }
     }
     if ((c.no || c.yes) && offers.some(o => o.envelope === envelope && o.head === c.head)) {
-      if (c.yes && !p.saveProposals(envelope, c.head, c.data.proposals.filter(r => c.data.whole.includes(r.cell)))) { note = 'whole proposals could not be saved'; continue; }
+      if (c.yes && !c.saved && !p.saveProposals(envelope, c.head, c.data.proposals.filter(r => c.data.whole.includes(r.cell)))) { note = 'whole proposals could not be saved'; continue; }
       if (c.yes && !c.saved) { c.saved = true; p.save(book); }
       p.put(book.at, book.dir, `kept/${envelope}.json`, { head: c.head, ...(c.no ? { no: redactSecretText(c.no).slice(0, 300) } : {}) });
     }

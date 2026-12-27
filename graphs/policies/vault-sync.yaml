@@ -1,0 +1,19 @@
+version: 1
+padding_bytes: 256
+max_ciphertext_bytes: 262144
+max_text_bytes: 256
+nonce_bytes: 24
+aead_tag_bytes: 16
+sealed_key_bytes: 80
+sender_bytes: 32
+signature_bytes: 64
+recovery_secret_bytes: 32
+recovery_public_bytes: 32
+sender_secret_bytes: 64
+pull_limit: 100
+full_fetch_after_hours: 6       # everything is asked for again this often, also when nothing seems to have changed
+watch_interval_ms: 900000       # the change signal can be lost, so a sync runs this often anyway
+watch_retry_ms: 30000           # after a wait that could not be asked
+tries: 4                        # looks again this often when another computer wrote in the same moment
+held_answer_ms: 40000           # the server holds the change signal back for up to 25 s (member-vault-sync.yaml)
+ask_from_missing: 2             # this many keys gone at once, none removed by a command here: asked first, never deleted for the others

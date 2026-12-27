@@ -1,7 +1,8 @@
 // PR-FIX-MAIL-REACHES-REPAIR (12-23): the owner of repairs is told about a pull request once a day (land-refusal incidents, the check desk's
 // open findings). A mail is not a repair: 60 of 114 open pull requests with open findings had none, and nobody counted it. Each hourly audit
 // counts the told ones that are still open and have no repair goal. It launches nothing: the repair lines read the list.
-import { existsSync, readFileSync } from 'node:fs';
+import { readLargeJson } from '../large-json.js';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalMessageAddress } from '../../msg/msg-address.js';
 import { openMsgStore } from '../../msg/msg-store.js';
@@ -39,7 +40,7 @@ export function toldWithoutRepair(stateRoot: string, nowMs: number, p: ToldPolic
         if (pr && !first.has(pr)) first.set(pr, Date.parse(m.createdAt));
       }
     } finally { store.close(); }
-    for (const g of Object.values((JSON.parse(readFileSync(goalPath, 'utf8')) as { goals: Record<string, { id?: string }> }).goals)) {
+    for (const g of Object.values(readLargeJson<{ goals: Record<string, { id?: string }> }>(goalPath).goals)) {
       if (g.id?.startsWith(p.goal_prefix)) goals.add(Number(g.id.slice(p.goal_prefix.length)));
     }
   } catch { return null; }

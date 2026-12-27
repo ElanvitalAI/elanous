@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DOCTOR-GATE-SCENE-DIFFERS-BY-SERVER
+    module: src/ux-sim/sim-world/desktop/doctor-gate-scene-differs-by-server.ts

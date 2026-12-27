@@ -7,13 +7,13 @@ import { hostPlacement } from '../llm/brain-relay/body-door.js';
 import { placeBatch, type BatchGoal, type BatchHost, type FleetBatchPolicy } from './fleet-batch.js';
 import { decideBatchDispatch } from './fleet-batch-run-record.js';
 
-export function preflightBatchGoal(goal: Omit<BatchGoal, 'contract'> & { contract?: unknown }, repoRoot: string, now = new Date(), policy = loadPrinciplesPolicy()) {
+export function preflightBatchGoal(goal: Omit<BatchGoal, 'contract'> & { contract?: unknown }, repoRoot: string, now = new Date(), policy = loadPrinciplesPolicy(), mainRef?: string) {
   // A repair works on a pull request that is open already: its tests are there, and the files its text names are where it conflicts, not
   // what its scene must import (12-24: #52312's scene was on main and imported none of the three files in conflict).
   const repairs = new RegExp(`^${loadRepairCellPolicy().cell.idPrefix}\\d+$`).test(goal.id ?? '');
   const contract = contractFromGoal(goal);
   const lint = lintStage('launch', { subject: 'goal', id: goal.id ?? '', evidenceTags: [], contract,
-    goalText: goal.goal, targetPaths: repairs ? [] : goal.files, repoRoot }, policy, { now });
+    goalText: goal.goal, targetPaths: repairs ? [] : goal.files, repoRoot, ...(mainRef ? { mainRef } : {}) }, policy, { now });
   const refused = lint.findings.filter(f => f.level === 'refuse');
   let error = lint.policyProblems.length ? lint.lines.join('\n') : refused.length ? refused.map(principleFindingLine).join('\n')
     : 'error' in contract ? contract.error : null;

@@ -2,16 +2,19 @@ import { test, expect } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SimWorldScenarioContext } from '../types.js';
+import { productReader } from '../product-files.js';
+import { createSimWorldRecorder } from '../recorder.js';
 import { simCli } from '../../in-process-cli.js';
 import { simWorldScenarios } from './GOAL-OFFICE-RELAY-CROSS-PC-HANDOFF-PROOF.js';
 
 for (const scene of simWorldScenarios) test(scene.id, async () => {
   const root = mkdtempSync(join(tmpdir(), 'office-relay-scene-'));
   try {
+    const recorder = createSimWorldRecorder({ dir: root, world: 'desktop', scenario: scene.id, engine: 'legacy', seed: 1 });
     expect(await scene.run({ world: 'desktop', scenarioId: scene.id, seed: 1, engine: 'legacy', universeRoot: root,
       random: () => 0, device: () => { throw new Error('No device'); },
-      recorder: { event() {} } as unknown as SimWorldScenarioContext['recorder'],
+      recorder,
+      readProduct: productReader(join(import.meta.dir, '../../../..'), recorder, new Set()),
     })).toEqual({ ok: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

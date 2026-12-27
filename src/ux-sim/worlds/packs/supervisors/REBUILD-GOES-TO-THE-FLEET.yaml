@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REBUILD-GOES-TO-THE-FLEET, module: src/ux-sim/sim-world/supervisors/REBUILD-GOES-TO-THE-FLEET.ts }

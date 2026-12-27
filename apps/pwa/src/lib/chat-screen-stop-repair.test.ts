@@ -13,6 +13,23 @@ const irreversible = { text: ':screen Notes: delete old note', via: 'text' as co
 const bounded = <T>(p: Promise<T>) => Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), 40))]);
 
 describe('desktop screen stop repair', () => {
+  test('leaving and remounting cannot revive an outstanding approval', async () => {
+    const approval = deferred<boolean>();
+    const actions: string[] = [];
+    const entry = createChatScreenEntry({
+      isDesktop: true, sessionId: 'test-session', providers: { screen: 'test', voice: 'test' },
+      consent: { granted: () => false, grant: () => {} },
+      acp: { send: async (_method, params) => { actions.push(String(params.action)); return prep; } },
+      askStart: () => approval.promise, confirm: async () => true, onCard: () => {}, onMessage: () => {},
+    });
+    const result = entry.submit(input);
+    await Promise.resolve(); await Promise.resolve();
+    entry.leave();
+    entry.leave(false);
+    approval.resolve(true);
+    expect(await bounded(result)).toMatchObject({ state: 'declined', runs: 0 });
+    expect(actions).toEqual(['prepare']);
+  });
   for (const phase of ['prepare', 'start approval'] as const) test(`Esc twice during ${phase} stops the shipped entry`, async () => {
     const waitPrepare = deferred<typeof prep>();
     const waitApproval = deferred<boolean>();

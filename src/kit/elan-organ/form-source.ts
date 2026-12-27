@@ -31,6 +31,10 @@ export const LAND_REPAIR_DONE_WHEN = 'probe:pr-ready';
 export function landRepairUnitGoal(pr: number, head: string, cls: string, why: string): string {
   return `PR #${pr} @ ${head.slice(0, 12)} — refused ${cls}: ${why.slice(0, 160)}`;
 }
+/** The same unit with everything the asker knows. The unit's line has room for 160 characters, and a review names its finding after them. */
+export function landRepairAsk(pr: number, head: string, cls: string, why: string): string {
+  return `${landRepairUnitGoal(pr, head, cls, why)}${why.length > 160 ? `\n\n${why}` : ''}`;
+}
 /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: a goal text whose first line is a land repair unit → its PR ⊕ head prefix ⊕ refusal class ·
  *  null = not a land repair unit (the fleet conductor's overflow door gives it the PR's one repair goal). */
 export function landRepairUnitOf(text: string): { pr: number; head: string; cls: string } | null {

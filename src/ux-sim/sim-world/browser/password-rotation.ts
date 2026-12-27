@@ -94,6 +94,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = ['change', 'deny',
       if (edge === 'app-exit') {
         if (result.ok) throw new Error('A stopped app reported success');
         await ext!.stop();
+        ext!.disconnect();
         hub = new CompanionHub({ home: ctx.universeRoot, port: 0, log: line => logs.push(line) });
         await connect();
       }
@@ -101,8 +102,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = ['change', 'deny',
         const unknown = await rotate();
         if (!unknown.ok || unknown.rotation !== 'pending' || await getSecretAsync(id) !== previous || !await pending()) throw new Error('An unknown result changed the saved sign-in');
       }
-      const settled = refused ? null : await rotate();
-      if (!refused && (!settled!.ok || await pending() || settlePrompts.length !== (edge === 'no-response' ? 2 : 1))) throw new Error('The person was not asked, or the change stayed pending');
+      // Reconnection already prompts for pending rotations. Wait for that real path rather
+      // than asking the tool to rotate again after the first change has been accepted.
+      if (edge === 'app-exit') await waitFor(() => logs.includes('[companion] password rotation confirmation outcome=accepted'));
+      const settled = refused || edge === 'app-exit' ? null : await rotate();
+      if (!refused && ((edge !== 'app-exit' && !settled!.ok) || await pending() || settlePrompts.length !== (edge === 'no-response' ? 2 : 1))) throw new Error('The person was not asked, or the change stayed pending');
       const current = await getSecretAsync(id);
       const revisions = await revisionIds();
       if (prompts !== 1) throw new Error('Rotation did not require fresh consent');
@@ -120,7 +124,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = ['change', 'deny',
         const recovery = JSON.parse((await getSecretAsync(revisions[0]!))!);
         if (recovery.previous !== previous || recovery.next !== inputs[1]!.value) throw new Error('The refused password was lost');
       } else if (edge === 'no-response' || edge === 'app-exit') {
-        if (settled!.rotation !== 'accepted' || changes !== 1 || current !== sitePassword || current === previous || revisions.length !== 1) throw new Error('A later confirmation did not reach the saved sign-in');
+        if ((edge === 'no-response' && settled!.rotation !== 'accepted') || changes !== 1 || current !== sitePassword || current === previous || revisions.length !== 1) throw new Error('A later confirmation did not reach the saved sign-in');
         const recovery = JSON.parse((await getSecretAsync(revisions[0]!))!);
         if (recovery.previous !== previous || recovery.next !== current) throw new Error('Interrupted rotation lost recovery');
       } else if (result.ok || changes !== 0 || current !== previous || revisions.length !== 0 || inputs.some(input => input.value)) {

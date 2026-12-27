@@ -23,8 +23,8 @@ import { agentHome } from '../memory.js';
 import { readJournal } from '../journal.js';
 import { pn } from '../policy-context.js';
 import {
-  fleetPolicy, healPlan, hourKey, judgeFleet, ledgerTable, noteRung, readAuditMemory, readFleetReading, redStep, rollScores, summaryLines, writeAuditMemory,
-  flagKo, whyLine, withListed, type AuditMemory, type FleetFlag, type FleetMember, type FleetPolicy, type FleetReading, type FleetVerdict, type HealStep,
+  fleetPolicy, healPlan, hourKey, judgeFleet, ledgerTable, noteRung, readAuditMemory, readElanSimPassRates, readFleetReading, reassessKpiState, redStep, rollScores, summaryLines, writeAuditMemory,
+  flagKo, whyLine, withListed, type AuditMemory, type ElanSimPassRate, type FleetFlag, type FleetMember, type FleetPolicy, type FleetReading, type FleetVerdict, type HealStep,
 } from '../../kit/fleet-audit/index.js';
 import {
   appendSupAgenda, readSupAgenda, readSupReportPolicy, renderSupPage, supCard, supFailedBy, supOverlaps, supPaths, supProposals, supRows, supSlot, type SupReportPolicy,
@@ -78,6 +78,10 @@ export interface FleetAuditDeps {
   /** AUD-SUP-REPRESENTATIVE (대표 11-30 10:3x): the «SUP 한 장» doors (graphs/policies/sup-report.yaml · kit/fleet-audit/sup-report) —
    *  absent = not wired (sims that do not exercise it · the page is off). */
   sup?: SupDeps;
+  /** ELAN-SIM-AUDIT-AXIS: per-ELAN expectation-table pass rates (absent = not wired). */
+  simPassRates?(now: Date): ReadonlyMap<string, ElanSimPassRate>;
+  /** AUD-FALSE-GREEN-WORLD-CROSSCHECK: cross-check liaison-map primary_kpi against dashboard figures (null = unmeasured). */
+  worldPrimaryKpi?(m: FleetMember, now: Date, windowMin: number): { readonly ok: boolean | null } | null;
 }
 
 export interface SupDeps {
@@ -114,8 +118,28 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
     if (members === null) { verdicts = []; steps = []; return { kpi: null, subjects: [], facts: ['루프 에이전트 정의·레지스트리 읽기 실패 → 모름'] }; }
     let acct: ReadonlyMap<string, AccountabilityFacts> | null = null; let acctErr: string | null = ap.error;
     if (ap.policy && deps.accountability) { try { acct = deps.accountability(members, ctx.now, ap.policy, p.windowMin); } catch (e) { acctErr = e instanceof Error ? e.message.slice(0, 120) : String(e); } }
+    const simRates = deps.simPassRates ? deps.simPassRates(ctx.now) : null;
+    const primaryBreachSince = (mem.primaryBreachSince ??= {});
     const readings: FleetReading[] = []; const unread: string[] = [];
-    for (const m of members) { const r = deps.reading(m, ctx.now, p.windowMin); if (r) readings.push(acct?.has(m.id) ? { ...r, acct: acct.get(m.id)! } : r); else unread.push(m.id); }
+    for (const m of members) {
+      const r = deps.reading(m, ctx.now, p.windowMin);
+      if (r) {
+        const withAcct = acct?.has(m.id) ? { ...r, acct: acct.get(m.id)! } : r;
+        const simPassRate = simRates?.get(m.id) ?? null;
+        const withSim = simPassRate !== null ? { ...withAcct, simPassRate } : withAcct;
+        let wp: { readonly ok: boolean | null } | null = null;
+        if (deps.worldPrimaryKpi) { try { wp = deps.worldPrimaryKpi(m, ctx.now, p.windowMin); } catch { wp = null; } }
+        if (wp?.ok === false) {
+          primaryBreachSince[m.id] ??= ctx.now.toISOString();
+          readings.push(reassessKpiState(withSim, { ok: false, breachSince: withSim.breachSince ?? primaryBreachSince[m.id] }));
+        } else if (wp?.ok === true) {
+          delete primaryBreachSince[m.id];
+          readings.push(reassessKpiState(withSim, { ok: true }));
+        } else {
+          readings.push(withSim);
+        }
+      } else unread.push(m.id);
+    }
     const independent = deps.independent?.(ctx.now);
     verdicts = judgeFleet(readings.map(r => ({ ...r, auditOutcome: assessOutcome(r, independent?.get(r.id), outcomeP) })), p, ctx.now);
     rollScores(mem, verdicts, ctx.now);
@@ -339,11 +363,51 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
       const refusal = r0 ? lintRefusalsAt(now).get(m.id) : undefined;
       const r = r0 && refusal ? { ...r0, lintRefused: refusal.detail } : r0;
       const v3 = listedOf(m.id);
-      if (!r || !v3) return r;
-      try {
+      if (!r) return r;
+      let listed = r;
+      if (v3) try {
         const l = (require('./listed.js') as typeof import('./listed.js')).listedRow(v3, stateRoot, env.card.supervisor);
-        return withListed(r, { lastTickAt: l.lastTickAt, kpiOk: l.kpiOk, kpisRead: l.kpis.length });
-      } catch { return r; }
+        listed = withListed(r, { lastTickAt: l.lastTickAt, kpiOk: l.kpiOk, kpisRead: l.kpis.length });
+      } catch { /* retain the reading */ }
+      return (require('../../kit/fleet-audit/world-kpi.js') as typeof import('../../kit/fleet-audit/world-kpi.js')).liveWorldKpi(listed, addressOf(m.id), stateRoot);
+    },
+    simPassRates: () => readElanSimPassRates(stateRoot),
+    worldPrimaryKpi(m, now, windowMin) {
+      const { loadLiaisonMap, SITUATION_FILE } = require('../../kit/liaison/index.js') as typeof import('../../kit/liaison/index.js');
+      const { situationDir } = require('../../kit/liaison/live.js') as typeof import('../../kit/liaison/live.js');
+      const { resolveOrganAlias } = require('../organ-id.js') as typeof import('../organ-id.js');
+      const { valueAt } = require('./listed.js') as typeof import('./listed.js');
+      const { organTargetInForce } = require('../../kit/op-phase/live.js') as typeof import('../../kit/op-phase/live.js');
+      const { standingThroughputTarget } = require('./agent-yaml.js') as typeof import('./agent-yaml.js');
+      const map = loadLiaisonMap();
+      if (!map) return null;
+      const addr = addressOf(m.id);
+      const owner = resolveOrganAlias(addr);
+      const primary = map.actors.get(owner)?.primaryKpi ?? map.actors.get(addr)?.primaryKpi;
+      if (!primary) return null;
+      const stage = map.kpiTree.stages.find(st => st.kpi === primary && (st.owner === owner || !st.owner)) ?? map.kpiTree.stages.find(st => st.kpi === primary);
+      if (!stage || !stage.measure || !stage.want) return null;
+      let s: Record<string, unknown> | null = null;
+      try { s = JSON.parse(readFileSync(join(situationDir(stateRoot), SITUATION_FILE), 'utf8')) as Record<string, unknown>; } catch { return null; }
+      if (!s || typeof s.at !== 'string') return null;
+      const atMs = Date.parse(s.at);
+      if (!Number.isFinite(atMs) || atMs > now.getTime() + 60_000 || now.getTime() - atMs > Math.max(windowMin, 60) * 60_000) return null;
+      const value = valueAt(s, stage.measure);
+      if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+      const dir = 'at_least' in stage.want ? 'at_least' : 'at_most';
+      const ref = 'at_least' in stage.want ? stage.want.at_least : stage.want.at_most;
+      let target: number | null = typeof ref === 'number' ? ref : null;
+      if (target === null && typeof ref === 'string') {
+        const tm = /^\$targets\.([a-z0-9_]+)$/u.exec(ref);
+        if (tm) {
+          const key = tm[1]!;
+          const inForce = organTargetInForce(addr, key, {}, stateRoot, now.getTime());
+          const boardTarget = (s.targets as Record<string, unknown> | undefined)?.[key];
+          target = inForce ?? (typeof boardTarget === 'number' ? boardTarget : standingThroughputTarget(key));
+        }
+      }
+      if (typeof target !== 'number' || !Number.isFinite(target)) return null;
+      return { ok: dir === 'at_least' ? value >= target : value <= target };
     },
     // SUP-AUDIT-KPI-REPLACE: one read per source per tick (msg store · journals · trigger fires) — a source that fails is «모름»
     accountability(members, now, ap, windowMin) {

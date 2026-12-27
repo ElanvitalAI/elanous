@@ -25,6 +25,11 @@
       "expect": "green",
       "greenSince": "2026-12-24",
       "reason": "After an installation a refused repair is asked about once: pushed when nothing is lost any more, else refused and left."
+    },
+    "fleet/REPAIR-COUNTS-ITS-OWN-FILES-GOES-ON": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A repair that dropped a test line goes on once from its commit with the line named; the second time it takes the heavier body."
     }
   }
 }

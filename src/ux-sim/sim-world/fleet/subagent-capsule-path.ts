@@ -9,20 +9,26 @@ import { testFakeLlmProvider } from '../../fake-llm.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { getTestStateRoot, setTestStateRoot } from '../../../nexus/paths.js';
 import { createWorkerFleet } from '../../../worker/fleet.js';
-import { loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch.js';
+import { loadFleetBatchPolicy, loadBatchBodyKinds, runFleetBatch } from '../../../worker/fleet-batch.js';
 import { currentElanWorkdirFacts, resolveElanWorkdirContract, loadElanWorkdirPolicy } from '../../../worker/workdir-contract.js';
 import { createSubagentCapsuleFleetDriver } from '../../../worker/fleet-subagent-capsule.js';
 import type { ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import type { SimWorldScenario } from '../types.js';
 import { loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 
-export async function capsuleScene(root: string, overlap: boolean, scale?: { count: number; serial?: boolean }, overlay = false, fresh?: { failFetch?: boolean; explicitBase?: boolean }, prOrigin = 'https://example.invalid/repo', isolationLevel?: 'L2a' | 'L2b') {
+export async function capsuleScene(root: string, overlap: boolean, scale?: { count: number; serial?: boolean }, overlay = false, fresh?: { failFetch?: boolean; explicitBase?: boolean }, prOrigin = 'https://example.invalid/repo', isolationLevel?: 'L2a' | 'L2b', refusePr = false, document?: { level: 'L1' | 'L2a'; artifact: 'empty' | 'broken' | 'valid' }) {
   const env: Record<string, string | undefined> = {
     ELANOUS_LLM_MODE: 'fake', ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'Update', name: 'Write', args: {} }),
     ELANOUS_TEST_FAKE_LLM_RESPONSE: 'The requested change is complete and ready for handoff.',
     ELANOUS_TEST_FAKE_LLM_RESPONSE_RULES: undefined, ELANOUS_TEST_FAKE_LLM_SCRIPT: undefined,
     ELANOUS_UNIVERSE_HEAD_SHA: undefined,
   };
+  if (document) {
+    const envelope = JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: 'test.report', kind: 'doc', title: 'Report', path: 'report.md', producedBy: { elan: 'test', template: 'test', role: 'test' }, version: 1, facts: {} });
+    const content = document.artifact === 'valid' ? envelope : '{';
+    const command = document.artifact === 'empty' ? 'true' : `mkdir -p artifacts && printf '%s' '${content}' > artifacts/result.artifact.json && printf '| report |\\n| --- |\\n| ready |\\n' > artifacts/report.md`;
+    env.ELANOUS_TEST_FAKE_LLM_TOOL_CALL = JSON.stringify({ when: 'Update', name: 'Bash', args: { command } });
+  }
   const saved = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
   for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   const previous = getTestStateRoot();
@@ -68,6 +74,7 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
     start() { childStarts++; throw new Error('In-process capsule must not start a child harness'); },
     rssBytes: () => null,
     openDraftPr(cwd, pr) {
+      if (refusePr) throw new Error('Synthetic PR door refusal');
       const head = overlay ? pr.head : 'HEAD';
       const file = scale ? git(cwd, ['diff-tree', '--no-commit-id', '--name-only', '-r', head]).trim() : 'shared.txt';
       drafts.push(git(cwd, ['show', `${head}:${file}`]).trim()); requests.push({ head: git(cwd, ['rev-parse', head]).trim(), branch: pr.head, base: pr.base, title: pr.title, body: pr.body, isDraft: pr.draft === true }); timeline.push(`draft:${drafts.at(-1)}`); return `${prOrigin}/pull/${drafts.length}`; },
@@ -78,6 +85,11 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
       const id = String(worktrees.length + 1);
       if (fresh) bases.push(git(body.cwd, ['rev-parse', 'HEAD']).trim());
       worktrees.push(body.cwd); artifacts.push(body.workdir.body!.artifactsDir); timeline.push(`start:${id}`);
+      if (document) {
+        const tools = buildCliAgentTools(undefined, undefined, body.cwd);
+        return { definition: { name: 'capsule-proof', tools: ['Bash'], systemPrompt: 'Perform the requested work.', omitInheritedContext: true },
+          provider: testFakeLlmProvider, tools: tools.specs.filter(spec => spec.name === 'Bash'), dispatchTool: (name, args) => tools.dispatch(name, args) };
+      }
       return { definition: { name: 'capsule-proof', tools: ['Write'], systemPrompt: 'Perform the requested edit.', omitInheritedContext: true },
         provider: testFakeLlmProvider, tools: [{ name: 'Write', description: 'Write the requested file', parameters: { type: 'object', properties: {} } }],
         dispatchTool: async () => {
@@ -96,9 +108,10 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
       universe: 'sim', stateRoot: join(root, 'state'), configDir: join(root, 'config'), prodRoot: join(root, 'prod'),
       stateDirSource: 'sim' }, loadElanWorkdirPolicy());
     const result = await runFleetBatch({
-      goals: scale ? Array.from({ length: scale.count }, (_, i) => ({ id: `task-${i}`, goal: `Update result ${i}`, files: [scale.serial ? 'shared.txt' : `result-${i}.txt`] })) : [{ id: 'first', goal: 'Update shared.txt', files: ['shared.txt'] },
+      goals: document ? [{ id: 'doc', goal: 'Update document', deliverable: 'document', isolationLevel: document.level, isolationTags: ['verb:verify'] }] : scale ? Array.from({ length: scale.count }, (_, i) => ({ id: `task-${i}`, goal: `Update result ${i}`, files: [scale.serial ? 'shared.txt' : `result-${i}.txt`] })) : [{ id: 'first', goal: 'Update shared.txt', files: ['shared.txt'] },
         ...(overlap ? [{ id: 'second', goal: 'Update shared.txt again', files: ['shared.txt'] },
           { id: 'independent', goal: 'Update a separate checkout', files: ['other.txt'] }] : [])],
+      ...(document ? { bodyKinds: await loadBatchBodyKinds() } : {}),
       kind: 'subagent', params: { repo, workdir, isolationTags: ['verb:make'], ...(isolationLevel ? { isolationLevel } : {}), ...(fresh?.explicitBase ? { base: originalBase } : {}) }, owner: 'sim', fleet,
       host: { hostname: 'synthetic', totalRamMb: scale ? 65536 : 16384, freeRamMb: scale ? 65536 : 16384, cpus: 8 },
       policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(1),

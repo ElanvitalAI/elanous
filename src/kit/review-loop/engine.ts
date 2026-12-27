@@ -34,6 +34,7 @@ export function reviewAtCap(input: {
 export interface ReviewLoopPolicy {
   readonly overloadStreakMax: number;
   readonly overloadCoolMin: number;
+  readonly overloadTrialMin?: number;
   /** A reviewer a lever took out is back when no review has started this many minutes after it (absent = only overloadCoolMin). */
   readonly swapNoStartMin?: number;
   readonly noResultMin: number;
@@ -48,7 +49,7 @@ export interface ReviewLoopPolicy {
   readonly trainRequestMaxAgeMin: number;
 }
 export function reviewLoopPolicy(pn: (name: string) => number): ReviewLoopPolicy {
-  return { overloadStreakMax: pn('overload_streak_max'), overloadCoolMin: pn('overload_cool_min'), swapNoStartMin: pn('swap_no_start_min'), noResultMin: pn('no_result_min'),
+  return { overloadStreakMax: pn('overload_streak_max'), overloadCoolMin: pn('overload_cool_min'), overloadTrialMin: pn('overload_trial_min'), swapNoStartMin: pn('swap_no_start_min'), noResultMin: pn('no_result_min'),
     retryMax: pn('retry_max'), sameHeadRunMax: pn('same_head_run_max'), stallMaxPerHead: pn('stall_max_per_head'), retryExpireMin: pn('retry_expire_min'), reviewWaitingMax: pn('review_waiting_max'), trainRequestMaxAgeMin: pn('train_request_max_age_min') };
 }
 
@@ -96,6 +97,8 @@ export interface ReviewLoopState {
   /** TRAIN-REVIEW-SELF-DISPATCH: pr@head12 whose review the door refuses over the r5 cap without an OP allow-list grant — one OP line
    *  each, never a dispatch. */
   overCapNoted?: string[];
+  /** REVIEW-BUDGET-STOPS-ONE-PR: pr@head12 whose post-check left core findings and whose repair cell is on the board. */
+  repairAsked?: string[];
   /** REVIEW-LOOP-HOL-ROUND-CAP (12-10 03:3x: #43890 · #44096 · #44292 dispatched every tick all night — the door refused each
    *  `waiver-needed` (r5 cap), the settle did not charge a retry, the next tick picked the same three heads again · 0 reviews ran):
    *  run key (PR-own diff identity) → the door's own cap refusal of that head. The plan skips it without a slot, routes it to its
@@ -106,7 +109,7 @@ export interface ReviewLoopState {
   headNow?: Record<string, { old: string; now: string; at: string }>;
   /** REVIEW-POOL-NO-VERDICT (12-13 measured: #45628 — 77 terra runs on one head in 24h, 73 «failed» · a stale-head refusal and a
    *  reviewer failure are not charged to `retries`, so nothing bounded the key): run key → runs that ended with no result (failed ·
-   *  stalled · overload · refused). At `same_head_run_max` the key is held (no slot · an L0 incident) until a new PR-own diff gives
+   *  stalled · refused; provider overload is excluded). At `same_head_run_max` the key is held (no slot · an L0 incident) until a new PR-own diff gives
    *  the PR a new key — a same-head re-review with no new diff is 0. */
   headRuns?: Record<string, { n: number; at: string }>;
   /** pr@head a judgment asked for whose own run found the PR on another head: nothing can read it, so it is not started again. */
@@ -220,13 +223,18 @@ export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultV
   const said = failureReasonFromLog(o.logTail), ours = /github|graphql|gh-governor/iu;
   // A vendor's own wire words name it as well as its name does: no tool of ours prints them.
   const provider = /\b(?:provider|model|terra|codex|openai|claude|anthropic|gemini|google|agy|grok|xai|llm)\b|overloaded_error|rate_limit_(?:error|exceeded)|resource_exhausted|\b529\b|hit your (?:[\w-]+ )?limit/iu;
-  if (said) return OVERLOAD_RE.test(said) && !ours.test(said) && provider.test(said) ? 'overload' : 'failed';
-  // A new explicitly named source starts a new message; blank lines may be inside one error.
+  // A new explicitly named source starts a new message; intervening lines preserve the active provenance.
+  const otherSource = /\b[\w.-]+\s+api\s+error\b/iu;
   let source: 'ours' | 'provider' | null = null;
   for (const line of o.logTail.split(/\r?\n/u)) {
     if (ours.test(line)) source = 'ours';
     else if (provider.test(line)) source = 'provider';
-    if (OVERLOAD_RE.test(line) && source === 'provider') return 'overload';
+    else if (otherSource.test(line)) source = null;
+    if (!said && OVERLOAD_RE.test(line) && source === 'provider') return 'overload';
+  }
+  if (said) {
+    if (!OVERLOAD_RE.test(said) || ours.test(said)) return 'failed';
+    return provider.test(said) || source === 'provider' ? 'overload' : 'failed';
   }
   return 'failed';
 }
@@ -355,7 +363,7 @@ export const refusalWantsFull = (refusal: string | null): boolean =>
 const FORBIDDEN = /glm|z-?ai|zhipu/iu;
 
 /** Reviewers out for overload now: streak ≥ overload_streak_max and the last one inside overload_cool_min. */
-export function overloadedNow(s: Pick<ReviewLoopState, 'overload'> & Partial<Pick<ReviewLoopState, 'picks'>>, policy: ReviewLoopPolicy, now: Date): Set<Reviewer> {
+export function overloadedNow(s: Pick<ReviewLoopState, 'overload'> & Partial<Pick<ReviewLoopState, 'picks'>>, policy: ReviewLoopPolicy, now: Date, decision: ReviewDecision): Set<Reviewer> {
   const out = new Set<Reviewer>();
   for (const [r, v] of Object.entries(s.overload)) {
     // A swap that left the loop starting nothing did harm, not good: the reviewer is back without anyone undoing it.
@@ -363,10 +371,32 @@ export function overloadedNow(s: Pick<ReviewLoopState, 'overload'> & Partial<Pic
       && !s.picks?.some(p => p.at > v.lastAt && Date.parse(p.at) - Date.parse(v.lastAt) < policy.swapNoStartMin! * 60_000)) continue;
     if (v.streak >= policy.overloadStreakMax && now.getTime() - Date.parse(v.lastAt) < policy.overloadCoolMin * 60_000) out.add(r as Reviewer);
   }
+  const usable = [...new Set([...decision.order, ...decision.fallback])].filter(r => liveReviewerKeys().includes(r) && !decision.blocked[r]);
+  if (usable.length && usable.every(r => out.has(r))) {
+    const oldest = usable.reduce((a, b) => Date.parse(s.overload[a]!.lastAt) <= Date.parse(s.overload[b]!.lastAt) ? a : b);
+    out.delete(oldest);
+  }
   return out;
 }
 
-export interface ReviewerPick { readonly reviewer: Reviewer | null; readonly line: string }
+/** All usable reviewers last answered with overload, the latest inside overload_cool_min. */
+export function overloadTrial(s: Pick<ReviewLoopState, 'overload' | 'runs'>, policy: ReviewLoopPolicy, now: Date, decision: ReviewDecision): { running: boolean; cooling: boolean } | null {
+  const usable = [...new Set([...decision.order, ...decision.fallback])].filter(r => liveReviewerKeys().includes(r) && !decision.blocked[r]);
+  if (!usable.length || !usable.every(r => s.overload[r] && !s.overload[r]!.swap && s.overload[r]!.streak >= policy.overloadStreakMax)) return null;
+  const last = Math.max(...Object.values(s.overload).filter(row => !row.swap && row.streak > 0).map(row => Date.parse(row.lastAt)));
+  // A trial that keeps failing renews the time, so only a quiet spell ends the one-at-a-time rule.
+  if (now.getTime() - last >= policy.overloadCoolMin * 60_000) return null;
+  return { running: s.runs.length > 0, cooling: now.getTime() - last < (policy.overloadTrialMin ?? 0) * 60_000 };
+}
+
+export function trialHold(trial: { running: boolean; cooling: boolean } | null | undefined, started = false): string | null {
+  if (!trial) return null;
+  if (trial.running || started) return 'already running';
+  if (trial.cooling) return 'cooling down';
+  return null;
+}
+
+export interface ReviewerPick { readonly reviewer: Reviewer | null; readonly line: string; readonly trial?: { running: boolean; cooling: boolean } | null }
 /** The mix decision (sticky by PR · blocked halves) minus reviewers out for overload. Both halves out → grok when the decision
  *  allows it (usage under its cap) and grok did not overload too; else none (→ 판정국 delta-waiver card). Never GLM. */
 export function pickReviewer(d: ReviewDecision, overloaded: ReadonlySet<Reviewer>): ReviewerPick {
@@ -482,6 +512,7 @@ export function planReviewTick(i: PlanInput): Plan {
   const slotWaits: { pr: number; head: string; since: string }[] = [];
   const stuck: { target: string; pr: number; head: string; why: string }[] = [];
   const seen: ReviewWait[] = [];
+  let trialStarted = false;
   // #46492 r1 edge ②: the head each PR's train ask names — an equal-identity wait on ANOTHER head (a land row the merge could not
   // join · a cold identity memo) yields to it, and the ask itself is deduped only by a wait on its own head, whatever the order.
   const trainHead = new Map(i.waits.filter(w => w.trainAskedAt).map(w => [w.pr, w.head] as const));
@@ -563,6 +594,11 @@ export function planReviewTick(i: PlanInput): Plan {
       held.push({ target: k, pr: w.pr, why: pick.line || `#${w.pr} @${w.head.slice(0, 12)} 미발사: 리뷰어 없음` });
       waiting += 1; continue;
     }
+    const trialReason = trialHold(pick.trial, trialStarted);
+    if (trialReason) {
+      const why = `#${w.pr} review waiting: all reviewers overloaded; trial ${trialReason}`;
+      lines.push(why); held.push({ target: k, pr: w.pr, why }); waiting += 1; continue;
+    }
     if (free <= 0) {
       const why = `#${w.pr} @${w.head.slice(0, 12)} 미발사: ${i.free === null ? '리뷰 슬롯 cap 을 읽지 못함' : '빈 슬롯 0'}`;
       lines.push(why);
@@ -571,6 +607,7 @@ export function planReviewTick(i: PlanInput): Plan {
       waiting += 1; continue;
     }
     free -= 1;
+    if (pick.trial) trialStarted = true;
     steps.push({ action: 'review', target: k, pr: w.pr, head: w.head, reviewer: pick.reviewer, why: pick.line, ...(w.scope ? { scope: w.scope } : {}), ...(w.trainRepo ? { trainRepo: w.trainRepo } : {}) });
   }
   if (i.free === null) lines.push('리뷰 슬롯 cap 을 읽지 못함 — 새 리뷰 0 (fail closed)');

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/GREEN-COMMAND-LIVE-UNREADABLE":{"expect":"green","greenSince":"2026-12-25","reason":"Every fact that cannot be read is named and starts nothing, and the trigger's own command runs."}}}

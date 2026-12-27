@@ -131,7 +131,8 @@ export interface SeatAssignDeps {
   /** FED-DYNAMIC-HANDS-SEAT-LOOKUP: dynamic hand matching `federation.yaml` `dynamic.hands.match` globs. */
   readonly isDynamicHand?: (seat: string) => boolean;
   readonly findCell: (cellId: string, version?: string) => { readonly version: string; readonly item: ChecklistItem } | undefined;
-  /** Open PRs and recent main commits touching any of these paths. A throw = the check is unavailable (never a refusal). */
+  /** Open PRs and recent main commits touching any of these paths. FAIL-CLOSED (CELL-PR-LINK-READ-BY-ASSIGN-REST-FAIL-CLOSED):
+   *  a throw = the PR list is unknown — the assignment is blocked («writer-check-unknown») unless a human passes --force. */
   readonly writers: (paths: readonly string[]) => readonly WriterRow[];
   readonly assign: (version: string, cellId: string, seat: string, options: { actor: string; reason: string; force?: boolean }) => { readonly from: string | null; readonly outcome: 'assigned' | 'same' };
   readonly post: (mail: { from: string; to: string; body: string; kind: string; intent: 'request'; doneWhen: string; deadlineAt: string; refs: string[] }) => { readonly id: number };
@@ -220,7 +221,7 @@ export type SeatAssignResult =
     readonly opDirect?: { readonly steward: string; readonly pressure: IdlePressure; readonly by: 'op-direct' | 'coord-direct' };
     /** WIP1-ASSIGN-GUARD: cells of the hand put back on the board (lower priority preempted · stale). */
     readonly returned?: readonly string[] }
-  | { readonly ok: false; readonly code: 'not-coordinator' | 'unknown-seat' | 'unknown-cell' | 'live-writer' | 'pool-empty' | 'judge-hand' | 'steward-owns' | 'off-target' | 'off-area' | 'rate-folded' | 'wip-1' | 'crown-directive' | 'single-writer' | 'force-needs-reason'; readonly reason: string; readonly writers?: readonly AttributedWriter[]; readonly suggest?: string };
+  | { readonly ok: false; readonly code: 'not-coordinator' | 'unknown-seat' | 'unknown-cell' | 'live-writer' | 'pool-empty' | 'judge-hand' | 'steward-owns' | 'off-target' | 'off-area' | 'rate-folded' | 'wip-1' | 'crown-directive' | 'single-writer' | 'force-needs-reason' | 'writer-check-unknown'; readonly reason: string; readonly writers?: readonly AttributedWriter[]; readonly suggest?: string };
 
 const PATH_TOKEN = /(?:^|[\s`'"(])((?:src|scripts|docs|bin|tests?|packages|apps|\.rules)\/[A-Za-z0-9_.\/-]+)/g;
 
@@ -271,7 +272,9 @@ export function assignmentMailBody(input: { seat: string; item: ChecklistItem; v
     ...(input.modelLine ? [input.modelLine] : []),
     ...(input.lendFrom ? [`borrowed from the ${input.lendFrom} pool — you return to the pool when this cell is green/done or its PR lands`] : []),
     `target paths: ${input.paths.length ? input.paths.join(' · ') : 'none declared in the cell'}`,
-    `writer check is built in: open PRs/recent commits on the cell's paths shown below (${input.writerCheck}) — no other live writer, so do not ask «기존 writer·중복» first`,
+    ...(input.writerCheck.startsWith('PR list unknown')
+      ? [`writer check UNKNOWN (${input.writerCheck}) — a human forced this assignment past an unreadable PR list; re-check open PRs on the paths before writing`]
+      : [`writer check is built in: open PRs/recent commits on the cell's paths shown below (${input.writerCheck}) — no other live writer, so do not ask «기존 writer·중복» first`]),
     ...(input.writers.length ? input.writers.map(writerLine) : ['- none']),
     preapprovalLine(input.pool),
     'You own this cell now. Start; reply only with a PR number or a blocked line.',
@@ -317,9 +320,10 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
   // POOL never preempts or returns work just to make a candidate available.
   let busy: Set<string>;
   try {
-    busy = new Set((deps.heldCells?.() ?? [])
+    if (!deps.heldCells || !deps.wip1Policy || !deps.wip1Policy()) throw new Error('missing or unreadable WIP checklist or policy');
+    busy = new Set(deps.heldCells()
       .filter(c => c.status === 'yellow' && !isNeverWork(c))
-      .map(c => (c.writer?.seat ?? c.owner ?? '').split('/')[0]!.trim().toUpperCase()));
+      .flatMap(c => [c.writer?.seat, c.owner].map(heldSeat => (heldSeat ?? '').split('/')[0]!.trim().toUpperCase())));
   } catch (error) {
     log('seat.assign.wip1-unavailable', { seat, cellId, actor, error: String(error).slice(0, 160) });
     return { ok: false, code: 'pool-empty', reason: 'seat assign: cannot verify pool WIP — retry when the board is available' };
@@ -385,6 +389,11 @@ async function assignToHand(context: {
     return { ok: false, code: 'single-writer', reason: `seat assign: ${cellId} ${prLink.reason}${prWarning ? ` · ${prWarning}` : ''}` };
   }
   if (prLink.reason) log('seat.assign.force-past-pr', { seat, cellId, actor, reason: prLink.reason });
+  if (prLink.unchecked && !input.force) {
+    log('seat.assign.refused', { seat, cellId, actor, code: 'writer-check-unknown', why: prWarning });
+    return { ok: false, code: 'writer-check-unknown', reason: `seat assign: ${cellId}'s PR list is unknown — ${prWarning}; assignment is blocked (fail-closed), retry when the PR list is readable, or a human passes --force` };
+  }
+  if (prLink.unchecked) log('seat.assign.force-past-unknown-writers', { seat, cellId, actor, why: prWarning });
   // ASSIGN-IDEMPOTENT: the same seat+cell assigned < 30 min ago, still unanswered → no new mail, no wake, no owner write.
   const nowMs = deps.now().getTime();
   let recent: ReturnType<NonNullable<SeatAssignDeps['recentAssign']>> = null;
@@ -510,10 +519,19 @@ async function assignToHand(context: {
   const now = deps.now();
   const paths = cellTargetPaths(cell.item);
   let writers: AttributedWriter[] = [];
-  let writerCheck = paths.length ? 'checked' : 'no target paths declared';
+  let writerCheck = prLink.unchecked ? `PR list unknown: ${prLink.unchecked}`.slice(0, 160) : paths.length ? 'checked' : 'no target paths declared';
   if (paths.length) {
     try { writers = deps.writers(paths).map(row => attributeWriter(row, seats, now)); }
-    catch (error) { writerCheck = `writer check unavailable: ${error instanceof Error ? error.message : String(error)}`.slice(0, 160); }
+    catch (error) {
+      // FAIL-CLOSED (CELL-PR-LINK-READ-BY-ASSIGN-REST-FAIL-CLOSED): an unreadable PR list is «unknown», and an unknown
+      // writer table must not hand the cell to a second hand — refuse; a human's --force passes (logged).
+      writerCheck = `PR list unknown: ${error instanceof Error ? error.message : String(error)}`.slice(0, 160);
+      if (!input.force) {
+        log('seat.assign.refused', { seat, cellId: cell.item.id, actor, code: 'writer-check-unknown', why: writerCheck });
+        return { ok: false, code: 'writer-check-unknown', reason: `seat assign: ${cell.item.id}'s PR list is unknown — the writer table cannot be read, so the assignment is blocked (fail-closed); retry when the PR list is readable, or a human passes --force` };
+      }
+      log('seat.assign.force-past-unknown-writers', { seat, cellId: cell.item.id, actor, why: writerCheck });
+    }
   }
   const blocking = writers.filter(w => w.live && w.seat !== seat && !(continuingPr && w.kind === 'pr' && w.ref === `#${continuingPr}`));
   const forcedPast = blocking.length && input.force ? blocking.map(w => `${w.seat ?? 'unattributed'} ${w.ref}`).join(' · ') : '';

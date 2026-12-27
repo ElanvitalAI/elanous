@@ -55,15 +55,15 @@ export function measureSessionLockTurn(root: string): string | null {
   if (child.exitCode !== 0) {
     const stderr = child.stderr.toString();
     const timeout = stderr.match(/SessionLockTimeoutError: timed out after[^\n]*/)?.[0];
-    return `U1 expected both session turns to complete before the worker-held turn, observed ${timeout ?? `child exit ${child.exitCode}`}. ${stderr.replaceAll('\n', ' | ')}`;
+    return `${timeout ? 'U1 second turn output and saved messages' : 'whole result'}: expected both session turns completed before the worker-held turn, observed ${timeout ?? `child exit ${child.exitCode}`}. ${stderr.replaceAll('\n', ' | ')}`;
   }
   let o: any;
-  try { o = JSON.parse(child.stdout.toString().trim()); } catch { return `U1 expected turn observations as JSON, observed ${JSON.stringify(child.stdout.toString())}`; }
+  try { o = JSON.parse(child.stdout.toString().trim()); } catch { return `whole result: expected turn observations as JSON, observed ${JSON.stringify(child.stdout.toString())}`; }
   const first = [['user', 'first question'], ['assistant', 'scene reply']];
   const second = [...first, ['user', 'second question'], ['assistant', 'scene reply']];
-  if (o.first !== 'scene reply' || JSON.stringify(o.firstMessages) !== JSON.stringify(first)) return `U1 expected the first real turn and persisted reply ${JSON.stringify(first)}, observed ${JSON.stringify({text:o.first,messages:o.firstMessages})}`;
-  if (!o.leaked || !o.owner?.startsWith(String(o.pid)) || !o.logged) return `U1 expected the live-pid lock and release EACCES log immediately after the first reply, observed ${JSON.stringify({leaked:o.leaked,owner:o.owner,pid:o.pid,logged:o.logged})}`;
-  if (o.second !== 'scene reply' || o.elapsed >= 10_000 || JSON.stringify(o.messages) !== JSON.stringify(second)) return `U1 expected the next real reply saved within 10000ms as ${JSON.stringify(second)}, observed ${JSON.stringify({text:o.second,elapsed:o.elapsed,messages:o.messages})}`;
-  if (!o.before?.startsWith(String(o.pid)) || o.before !== o.after || o.error?.name !== 'SessionLockTimeoutError' || JSON.stringify(o.blockedMessages) !== JSON.stringify(second)) return `U1 expected the same-pid worker lock unchanged and the blocked turn to time out without a save, observed ${JSON.stringify({pid:o.pid,before:o.before,after:o.after,error:o.error,messages:o.blockedMessages})}`;
+  if (o.first !== 'scene reply' || JSON.stringify(o.firstMessages) !== JSON.stringify(first)) return `whole result: expected the first real turn and persisted reply ${JSON.stringify(first)}, observed ${JSON.stringify({text:o.first,messages:o.firstMessages})}`;
+  if (!o.leaked || !o.owner?.startsWith(String(o.pid)) || !o.logged) return `${!o.logged ? `U1 release log match after the first turn: expected release EACCES log, observed ${JSON.stringify(o.logged)}\u2028` : ''}whole result: expected the live-pid lock and release EACCES log immediately after the first reply, observed ${JSON.stringify({leaked:o.leaked,owner:o.owner,pid:o.pid,logged:o.logged})}`;
+  if (o.second !== 'scene reply' || o.elapsed >= 10_000 || JSON.stringify(o.messages) !== JSON.stringify(second)) return `U1 second turn output and saved messages: expected the next real reply saved within 10000ms as ${JSON.stringify(second)}, observed ${JSON.stringify({text:o.second,elapsed:o.elapsed,messages:o.messages})}`;
+  if (!o.before?.startsWith(String(o.pid)) || o.before !== o.after || o.error?.name !== 'SessionLockTimeoutError' || JSON.stringify(o.blockedMessages) !== JSON.stringify(second)) return `whole result: expected the same-pid worker lock unchanged and the blocked turn to time out without a save, observed ${JSON.stringify({pid:o.pid,before:o.before,after:o.after,error:o.error,messages:o.blockedMessages})}`;
   return null;
 }

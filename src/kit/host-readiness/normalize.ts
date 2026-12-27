@@ -65,7 +65,8 @@ export function repairs(h: HostFact, r: HostSweepResult, pulled = false): Repair
   return actions;
 }
 
-export function liveApply(policy: ReadinessPolicy, ssh: SshPort, toolsHome = homedir(), stateRoot?: string): Apply {
+export function liveApply(policy: ReadinessPolicy, ssh: SshPort, toolsHome = homedir(), stateRoot?: string,
+  pushMirror?: (host: string) => { rc: number }): Apply {
   return async (action, fact, missing) => {
     const host = fact.host;
     if (action === 'brain-copy-cleanup') {
@@ -128,6 +129,7 @@ node -e '
         const kit = spot.liveDeps().relay;
         return !!kit && (await spot.relayReadiness(kit, host)).relay === 'ok';
       }
+      if (pushMirror) return pushMirror(host).rc === 0;
       const mirror = await import('../../../graphs/loop-agents/guardian/nodes/codex-mirror.js');
       return mirror.liveDeps().push(host).rc === 0;
     }

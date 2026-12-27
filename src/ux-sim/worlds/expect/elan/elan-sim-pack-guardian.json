@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-PACK-GUARDIAN": {
+      "expect": "green",
+      "reason": "Partial evidence: all three behavior rows lint and the existing guardian pulse scene runs deterministically; the default scenes remain to be implemented.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

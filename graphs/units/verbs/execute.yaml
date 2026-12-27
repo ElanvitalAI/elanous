@@ -1,25 +1,31 @@
 # Live actions: graphs/policies/verb-execute.yaml. Supply context.action, context.params.graphId and context.undo.
-graph_id: verb-execute
-version: 1
-entry_node: execute
-terminal_nodes: [done, rework, needs-human, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: verb-execute
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+entry: execute
+terminal: [ done, rework, needs-human, failed ]
 unit:
-  shape_points: { recipe: [execute] }
-  inputs: [ask, context, prior]
-  outputs: [result, evidence, undo]
-  exits: [done, rework, needs-human, failed]
+  shape_points: { recipe: [ execute ] }
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence, undo ]
+  exits: [ done, rework, needs-human, failed ]
 nodes:
-  - node_id: execute
-    kind: agent
+  - id: execute
+    type: agent
     recipe: 'handler:ta-execute'
     max_visits: 1
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence, undo] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence, undo] } }
-  - { node_id: rework, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence, undo] } }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence, undo] } }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence, undo] } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ outcome, result, evidence, undo ] }
+  - { id: done, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence, undo ] } }
+  - { id: rework, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence, undo ] } }
+  - { id: needs-human, type: hitl, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence, undo ] } }
+  - { id: failed, type: observe, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence, undo ] } }
 edges:
   - from: execute
     on: outcome
     map: { done: done, rework: rework, needs-human: needs-human, failed: failed }
-    fallback: [{ node: failed, requires: [] }]
+    fallback: [ { node: failed, requires: [] } ]

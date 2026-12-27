@@ -14,6 +14,7 @@ test('weekly reaction bench through the registered CLI and real store', async ()
     expect(await scene.run({ universeRoot: root, scenarioId: scene.id, seed: 1,
       world: 'supervisors', engine: 'legacy', random: () => 0.5,
       device: () => { throw new Error('This scene uses no devices'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder: { ...recorder, event: (name, data) => { recorder.event(name, data); events.push(data); } },
     })).toEqual({ ok: true });
     expect(events).toEqual([{ samples: 2, undated: 1 }]);

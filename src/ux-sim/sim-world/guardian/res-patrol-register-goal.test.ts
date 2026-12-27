@@ -17,6 +17,7 @@ test('Guardian registration checks evidence written by RES patrol', async () => 
       world, engine, seed, scenarioId: scene.id, universeRoot, recorder,
       random: () => { throw new Error('No random inputs expected'); },
       device: () => { throw new Error('No devices expected'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     })).toEqual({ ok: true });
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });

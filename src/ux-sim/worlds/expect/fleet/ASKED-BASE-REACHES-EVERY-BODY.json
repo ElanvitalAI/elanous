@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ASKED-BASE-REACHES-EVERY-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-26 ASKED-BASE-REACHES-EVERY-BODY",
+      "reason": "A requested base is seeded before any body starts, and an unavailable base cannot silently become main."
+    }
+  }
+}

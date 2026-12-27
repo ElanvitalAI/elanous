@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55620-PROOF": {
+      "expect": "green",
+      "reason": "Owner handoffs persist and the linear and reference folds agree.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

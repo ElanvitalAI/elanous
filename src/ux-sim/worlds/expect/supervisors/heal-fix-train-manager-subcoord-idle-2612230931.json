@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-TRAIN-MANAGER-SUBCOORD-IDLE-2612230931": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "TC observes the recorded idle readings; three failed pulls are carded, independent train cars land, and a later breach acts after rest without releasing the card. The wake capacity check retains queued entries."
+    }
+  }
+}

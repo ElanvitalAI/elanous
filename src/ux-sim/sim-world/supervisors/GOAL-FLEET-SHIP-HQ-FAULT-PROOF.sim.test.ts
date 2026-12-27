@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { classifyEnvelope } from '../../../kit/fleet-conductor/index.js';
 import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { openPrOfHead } from '../../../kit/fleet-conductor/open-pr-of-head.js';
-import { liveShipToHq, loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, prViewOf, readLedger, takesSlot, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { liveShipToHq, loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePrBook, prViewOf, readLedger, takesSlot, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const x of dirs.splice(0)) rmSync(x, { recursive: true, force: true }); });
@@ -50,7 +50,7 @@ function world(summary: string, work: boolean) {
   const d = (tick: number): ConductorDeps => ({ now: new Date(NOW + tick * 600_000), dir, runId: 'sim', policy, ports });
   const seed = (goal: Partial<GoalRow>) => writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { CELL: { ...readLedger(d(0)).goals.CELL!, ship: undefined, ...goal } }, pregates: {},
     batches: { B: { id: 'B', host: 'pad', goals: ['CELL'], at: new Date(NOW - 1_800_000).toISOString(), state: 'placed', executionPath: 'mission', missionDoor: 'native', missionId: 'M', missionVerifiedAt: new Date(NOW).toISOString() } } }));
-  return { state, mails, policy, checkout: pad, origin, ports, seed, batch: () => readLedger(d(0)).batches.B!, tick: async (n: number) => { nodeHarvest(d(n)); await nodeShipRound(d(n)); }, autopsy: (n: number) => nodeAutopsy(d(n)), goal: () => readLedger(d(0)).goals.CELL!,
+  return { state, mails, policy, checkout: pad, origin, ports, seed, batch: () => readLedger(d(0)).batches.B!, tick: async (n: number) => { nodeHarvest(d(n)); await nodePrBook(d(n)); await nodeShipRound(d(n)); }, autopsy: (n: number) => nodeAutopsy(d(n)), goal: () => readLedger(d(0)).goals.CELL!,
     events: (kind: string) => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.kind === kind),
     onOrigin: () => git(origin, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/fleet') };
 }
@@ -359,7 +359,6 @@ test('C18 · somebody put more commits on the PR, and it still waits, was merged
     const moved = git(w.checkout, 'rev-parse', 'more');
     git(w.checkout, 'checkout', '-q', 'main');
     if (state === 'MERGED') { git(w.checkout, 'merge', '-q', '--no-ff', '-m', 'land', 'more'); git(w.checkout, 'push', '-q', 'origin', 'main'); }
-    else git(w.checkout, 'push', '-q', 'origin', 'more:fleet/cell');   // the branch stands at the later commit: it refuses a push of this one
     w.state.gh = null;
     w.state.ended['fleet/cell'] = { number: 51394, state, headRefOid: moved };
     if (state !== 'MERGED') {
@@ -368,6 +367,7 @@ test('C18 · somebody put more commits on the PR, and it still waits, was merged
       expect(w.goal().ship!.why).toContain('could not be read');
       expect(w.state.made).toBe(0);
     }
+    if (state !== 'MERGED') git(w.checkout, 'push', '-q', 'origin', 'more:fleet/cell');
     git(w.checkout, 'push', '-q', 'origin', 'more:refs/pull/51394/head');
     await w.tick(1);
     expect(w.goal()).toMatchObject({ pr: 51394, ship: { pr: 51394 } });

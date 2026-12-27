@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-REPAIR-THAT-TURNS-A-REFUSAL-WAITS": {
+      "expect": "green",
+      "reason": "HQ stops a directly reversed sensitive assertion before shipment; partial cell proof",
+      "greenSince": "0.4.28"
+    }
+  }
+}

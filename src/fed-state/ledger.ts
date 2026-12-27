@@ -11,7 +11,8 @@
 // read reverse-tails the legacy prefix (bytes before the first segmented write) and the day files that
 // overlap [since, until). Hand and work:empty rows older than the KPI carry window live in `facts.jsonl.hands.jsonl`
 // (one index build, then append-only) so idle state still crosses the window edge.
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import factPolicy from '../../graphs/policies/fed-facts.yaml';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
@@ -303,7 +304,7 @@ function parseLines(lines: readonly string[], bytesRead: number): FactRead {
 /** Keep the latest hand and latest work:empty independently so idleWithWorkHands can compare their timestamps. */
 export function readHandFactsBefore(path: string | undefined, beforeMs: number, endMs: number, buildIndex = false): Fact[] {
   const p = path ?? fedStatePath();
-  if (buildIndex) ensureHandIndex(p);
+  if (buildIndex) return indexedHandFactsBefore(p, beforeMs, endMs);
   const hp = handSidecarPath(p);
   if (!existsSync(hp)) return [];
   const text = readFileSync(hp, 'utf8');
@@ -318,6 +319,62 @@ export function readHandFactsBefore(path: string | undefined, beforeMs: number, 
     if (!prev || Date.parse(prev.ts) <= t) latest.set(key, f);
   }
   return [...latest.values()];
+}
+
+// A disposable per-ledger index. Retain all hand-state events because callers may ask
+// for different historical cutoffs; a single latest row would lose earlier answers.
+function indexedHandFactsBefore(path: string, beforeMs: number, endMs: number): Fact[] {
+  let fd: number;
+  try { fd = openSync(path, 'r'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw e;
+  }
+  try {
+    const stat = fstatSync(fd);
+    const cachePath = `${path}.hand-state-cache.json`;
+    let cache: { version: number; dev: number; ino: number; offset: number; rows: Fact[] } =
+      { version: 1, dev: stat.dev, ino: stat.ino, offset: 0, rows: [] };
+    try {
+      const saved = JSON.parse(readFileSync(cachePath, 'utf8'));
+      if (saved.version === 1 && saved.dev === stat.dev && saved.ino === stat.ino &&
+          Number.isSafeInteger(saved.offset) && saved.offset >= 0 && saved.offset <= stat.size && Array.isArray(saved.rows)) cache = saved;
+    } catch { /* rebuild */ }
+    const rows = [...cache.rows];
+    let pending = Buffer.alloc(0);
+    let at = cache.offset;
+    const buf = Buffer.alloc(256 * 1024);
+    const take = (line: string, into: Fact[]) => {
+      try {
+        const f = JSON.parse(line) as Fact;
+        if (isHandState(f) && f.seat && Number.isFinite(Date.parse(f.ts))) into.push(f);
+      } catch { /* malformed */ }
+    };
+    while (at < stat.size) {
+      const n = readSync(fd, buf, 0, Math.min(buf.length, stat.size - at), at);
+      if (!n) throw new Error('short ledger read');
+      at += n;
+      pending = Buffer.concat([pending, buf.subarray(0, n)]);
+      const cut = pending.lastIndexOf(10);
+      if (cut >= 0) {
+        for (const line of pending.subarray(0, cut).toString('utf8').split('\n')) take(line, rows);
+        pending = pending.subarray(cut + 1);
+      }
+    }
+    const next = { version: 1, dev: stat.dev, ino: stat.ino, offset: at - pending.length, rows };
+    const tmp = `${cachePath}.${process.pid}.${randomUUID()}.tmp`;
+    try { writeFileSync(tmp, JSON.stringify(next)); renameSync(tmp, cachePath); }
+    catch { try { unlinkSync(tmp); } catch { /* best effort */ } }
+    if (pending.length) take(pending.toString('utf8'), rows);
+    const latest = new Map<string, Fact>();
+    for (const f of rows) {
+      const t = Date.parse(f.ts);
+      if (t >= beforeMs || t >= endMs) continue;
+      const key = JSON.stringify([f.type, f.seat]);
+      const prev = latest.get(key);
+      if (!prev || Date.parse(prev.ts) <= t) latest.set(key, f);
+    }
+    return [...latest.values()];
+  } finally { closeSync(fd); }
 }
 
 /** One forward pass over the monolith, then the hot path never repeats it. Fail-open. */

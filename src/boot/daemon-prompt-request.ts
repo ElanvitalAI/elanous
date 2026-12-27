@@ -44,6 +44,8 @@ export interface DaemonPromptBody {
   projectId?: string;
   /** CHAT-DRAWS-ON-THE-SECOND-ROAD — this page draws a table and a page of an answer (src/acp/chat-shows.ts); only `true` counts. */
   chatWidgets?: boolean;
+  /** Ephemeral turn: run without persisting a session to disk. */
+  ephemeral?: boolean;
 }
 
 export interface DaemonPromptRequest {
@@ -60,6 +62,8 @@ export interface DaemonPromptRequest {
    *  null as "use the daemon's boot-time surface". */
   tools: DaemonToolSurfaceKind | null;
   personaId?: string;
+  chatWidgets?: boolean;
+  ephemeral?: boolean;
 }
 
 export type DaemonPromptRequestParseResult =
@@ -112,10 +116,11 @@ export function parseDaemonPromptBody(
     };
   }
   const userText = hasText ? body.userText! : liftUserTextFromContent(body.userContent!);
+  const sessionId = body.sessionId ?? buildPromptSessionId();
   return {
     ok: true,
     value: {
-      sessionId: body.sessionId ?? buildPromptSessionId(),
+      sessionId,
       userText,
       userContent: hasContent ? body.userContent! : null,
       source: body.source ?? null,
@@ -124,9 +129,14 @@ export function parseDaemonPromptBody(
         body.source || body.chatWidgets === true
           ? { ...(body.source ? writeInputSourceMeta(body.source) : {}), ...(body.chatWidgets === true ? { elanous: { chatWidgets: true } } : {}) }
           : undefined,
+        undefined,
+        userText,
+        sessionId,
       ),
       tools: body.tools ?? null,
+      ...(body.chatWidgets === true ? { chatWidgets: true } : {}),
       ...(typeof body.personaId === 'string' && body.personaId.trim() ? { personaId: body.personaId } : {}),
+      ...(body.ephemeral === true ? { ephemeral: true } : {}),
     },
   };
 }

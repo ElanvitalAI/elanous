@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OPS-VALUE-EXPIRY-STOPS-WORK-SPEAKS
+    module: src/ux-sim/sim-world/supervisors/ops-value-expiry-stops-work-speaks.ts

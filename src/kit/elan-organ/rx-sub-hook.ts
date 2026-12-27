@@ -17,6 +17,7 @@ import { judgeGuards, judgeDemand } from './judge-caps.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { appendRx, cardRx, closeRx, loadElanLedgerPolicy, rxPath, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
+import { councilExecutes, isCouncilRx } from '../council-acts/index.js';
 import { owedRx, type OwedRx } from './rx-actor.js';
 import { leverFailsInRow, leverHistory, leverLogPath, leverPullsInHour } from './lever-pulls.js';
 
@@ -134,8 +135,10 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
   const table = pol.levers[actor];
   const ledger = o.ledger ?? loadElanLedgerPolicy();
   let demand: ReturnType<typeof judgeDemand> | undefined;
+  let councilActs: boolean | undefined;
+  const mayCouncilAct = (): boolean => (councilActs ??= councilExecutes(o.stateRoot));
   const auth = o.authority ?? loadAuthority;
-  const read = owedRx(o.stateRoot, actor, o.organIds, { includeEscalated: true });
+  const read = owedRx(o.stateRoot, actor, o.organIds, { includeEscalated: true, includeCouncil: true });
   const at = o.now.toISOString(); const day = at.slice(0, 10);
   const incidents: Array<{ organ: string; why: string }> = [];
   for (const u of read.unreadable) {
@@ -202,9 +205,15 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
       incidents.push({ organ: r.organ, why: `${r.id}: structural card failed: ${String(e)}` });
     }
   };
-  const rests = (lever: string, cause: string): boolean => {
+  const stalledSubScope = (id: string): string | null => {
+    const m = /^([a-z0-9-]+):subcoord:stalled:([^@]+)@/u.exec(id);
+    return m ? `${m[1]}:${organId(m[2]!)}` : null;
+  };
+  const rests = (lever: string, cause: string, row: OwedRx): boolean => {
     if (!pol.stop) return false;
-    const { n, lastAt } = leverFailsInRow(o.stateRoot, actor, lever, rx => rxCauseOf(rx)?.cause === cause);
+    // A silent sub is a distinct failure domain: one broken loop (including its aliases) must not stop relaunches of other loops.
+    const scope = cause === 'subcoord-stalled' ? stalledSubScope(row.id) : null;
+    const { n, lastAt } = leverFailsInRow(o.stateRoot, actor, lever, rx => rxCauseOf(rx)?.cause === cause && (!scope || stalledSubScope(rx) === scope));
     return n >= pol.stop.afterFails && o.now.getTime() - Date.parse(lastAt!) < pol.stop.restMin * MIN_MS;
   };
   const toRepair = (r: OwedRx, cause: string, why: string): void => {
@@ -229,16 +238,21 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
     if (r.id.startsWith('tc:conductor:') && rule?.lever !== r.door) { handUp(r, 'ordered door changed'); continue; }
     if (!rule) { noDoor(r, c, `no lever for ${c.cause} in rx-levers.yaml`); continue; }
     if (rule.none !== undefined) { noDoor(r, c, `no lever by design for ${c.cause}: ${rule.none}`); continue; }
+    if (isCouncilRx(r.id) && !mayCouncilAct()) {
+      const a = auth(pol.organ, rule.authority);
+      if (!a?.owner.trim()) noDoor(r, c, `no authority owner for ${pol.organ}.${rule.authority}`);
+      continue;
+    }
     // What an earlier tick already did comes first: a row cut between its lever and its receipt is closed, never given to another lever.
     const before = r.status === 'escalated' ? undefined : leverHistory(o.stateRoot, actor, 'rx-levers')
       .map(path => lastLeverResult(path, r.id)).find(result => result !== null);
     if (before === 'pulled') { receipt(r, 'done', `${rule.lever}: pulled on an earlier tick (closed now)`); pulled.push({ rx: r.id, lever: rule.lever, why: 'pulled on an earlier tick' }); continue; }
     if (before === 'intent') { handUp(r, `lever ${rule.lever} began on an earlier tick with no result logged (died mid-pull) — not pulled twice`); continue; }
-    // LEVER-STOPS-AFTER-THREE: the same lever is not pulled a fourth time for the same answer. A conductor's order names its door: no other lever.
-    if (o.repair && r.status !== 'escalated' && rests(rule.lever, c.cause)) {
-      const next = r.id.startsWith('tc:conductor:') ? undefined : rule.next;
+    // LEVER-STOPS-AFTER-THREE: the same lever is not pulled a fourth time for the same answer.
+    if (o.repair && r.status !== 'escalated' && rests(rule.lever, c.cause, r)) {
+      const next = rule.next;
       const owner = next && o.levers[next.lever] && auth(pol.organ, next.authority)?.owner;
-      if (!next || !owner || organId(owner) !== actor || rests(next.lever, c.cause)) {
+      if (!next || !owner || organId(owner) !== actor || rests(next.lever, c.cause, r)) {
         toRepair(r, c.cause, `${rule.lever} failed ${pol.stop!.afterFails} times in a row${next ? ` and ${next.lever} cannot take over` : ' and no other lever is named'}`); continue;
       }
       rule = next;

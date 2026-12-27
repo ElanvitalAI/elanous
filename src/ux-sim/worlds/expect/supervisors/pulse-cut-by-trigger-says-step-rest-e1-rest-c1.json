@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PULSE-CUT-BY-TRIGGER-SAYS-STEP-REST-E1-REST-C1": {
+      "expect": "green",
+      "reason": "A naturally finished pulse leaves no cut row; a live pulse records its active step.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

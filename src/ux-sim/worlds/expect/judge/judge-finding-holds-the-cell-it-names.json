@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-FINDING-HOLDS-THE-CELL-IT-NAMES": {
+      "expect": "green",
+      "reason": "The named cell waits while the other cells keep their own verdicts.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

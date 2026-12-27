@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOGIN-JOB-ONE-OWNER": {
+      "expect": "green",
+      "reason": "A concurrent bootstrap loser leaves the sole winner's success receipt untouched.",
+      "greenSince": "LOGIN-JOB-ONE-OWNER"
+    }
+  }
+}

@@ -7,7 +7,7 @@
 // The engines are src/graph-v2/play/** ⊕ src/ux-sim/simkit/assumptions.ts: this file parses requests and maps verdicts to HTTP.
 // The stored graph is only read (pinActiveGraph); a Play never writes it.
 import { compareAv, type AvPorts } from '../../graph-v2/play/av-compare.js';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
@@ -17,7 +17,7 @@ import { readEdgeFailure, runEdgeScenarios } from '../../graph-v2/play/edges.js'
 import { comparePlayWeaves, playDir, playWeave, readPlay } from '../../graph-v2/play/play.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from '../../graph-v2/play/policy.js';
 import { parseScreenRecordings, type ScreenRecording } from '../../graph-v2/play/screen-recording.js';
-import { loadGraphPublishPolicy, type GraphPublishPolicy } from '../../graph-runner/graph-publish.js';
+import { getActiveGraphVersion, loadGraphPublishPolicy, type GraphPublishPolicy } from '../../graph-runner/graph-publish.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { emptyAssumptions, mergeAssumptions, parseAssumptions, pickSet, stringifyAssumptions, validateAssumptions } from '../../ux-sim/simkit/assumptions.js';
 import { jsonResponse } from './json-response.js';
@@ -90,6 +90,45 @@ function refusalStatus(error: string): number {
 export async function handleWeavePlay(method: string, pathname: string, req: Request, deps: WeavePlayApiDeps = {}): Promise<Response> {
   const root = deps.root ?? effectiveInstanceRoot();
   const policy = deps.policy ?? loadWeavePlayPolicy();
+
+  if (PAST.exec(pathname)?.[2] === 'compare') {
+    if (method !== 'POST') return jsonResponse({ ok: false, error: 'method-not-allowed' }, 405);
+    const parsed = await body(req);
+    if (parsed instanceof Response) return parsed;
+    const id = PAST.exec(pathname)![1]!;
+    const sides = [parsed.a, parsed.b];
+    const resolved: { yaml: string; set: import('./weave-play-wire.js').PlayAssumptionSet; recipes?: string }[] = [];
+    for (const side of sides) {
+      if (!side || typeof side !== 'object' || Array.isArray(side)) return jsonResponse({ ok: false, error: 'invalid-side' }, 400);
+      const item = side as Record<string, unknown>;
+      if ((item.yaml === undefined) === (item.version === undefined)) return jsonResponse({ ok: false, error: 'select-yaml-or-version' }, 400);
+      let yaml: string;
+      if (item.version !== undefined) {
+        if (typeof item.version !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(item.version)) return jsonResponse({ ok: false, error: 'invalid-version' }, 400);
+        try {
+          const record = getActiveGraphVersion(id, root, deps.publishPolicy);
+          const version = item.version === 'active' ? record?.activeVersion : item.version;
+          const snapshot = version && record && Object.hasOwn(record.versions, version) ? record.versions[version] : undefined;
+          if (!snapshot) return jsonResponse({ ok: false, error: 'version-not-found' }, 404);
+          yaml = readFileSync(snapshot.snapshotPath, 'utf8');
+        } catch { return jsonResponse({ ok: false, error: 'version-read-failed' }, 500); }
+      } else {
+        if (typeof item.yaml !== 'string') return jsonResponse({ ok: false, error: 'invalid-yaml' }, 400);
+        yaml = item.yaml;
+      }
+      if (weavePlayGraphId(yaml) !== id) return jsonResponse({ ok: false, error: 'graph_id_mismatch' }, 400);
+      const valid = validateAssumptions({ apiVersion: 'elanous.dev/simkit-assumptions/v1', graph: id, sets: [item.set] });
+      if (!valid.ok) return jsonResponse({ ok: false, error: 'assumptions-invalid', lines: valid.errors }, 422);
+      if (item.recipes !== undefined && typeof item.recipes !== 'string') return jsonResponse({ ok: false, error: 'invalid-recipes' }, 400);
+      resolved.push({ yaml, set: valid.doc.sets[0]!, ...(typeof item.recipes === 'string' ? { recipes: item.recipes } : {}) });
+    }
+    if (!Array.isArray(parsed.seeds) || !parsed.seeds.every(seed => typeof seed === 'number') || typeof parsed.edgeCount !== 'number')
+      return jsonResponse({ ok: false, error: 'invalid-comparison-options' }, 400);
+    try {
+      const result = await comparePlayWeaves({ root, a: resolved[0]!, b: resolved[1]!, seeds: parsed.seeds, edgeCount: parsed.edgeCount });
+      return jsonResponse({ ok: true, result });
+    } catch (error) { return jsonResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }, 400); }
+  }
 
   if (PAST.exec(pathname)?.[2] === 'compare-ab') {
     if (method !== 'POST') return jsonResponse({ ok: false, error: 'method-not-allowed' }, 405);
@@ -182,7 +221,7 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
           const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown;
           screenRecordings = parseScreenRecordings(JSON.stringify(Array.isArray(raw) ? raw : [raw])).filter(r => r.id === ref.run);
         } else screenRecordings = readStoredScreenRecordings(ref.graph, { ...deps, root })?.filter(r => r.id === ref.run);
-        if (!screenRecordings?.length) return jsonResponse({ ok: false, error: 'The recording for this run is unavailable.' }, 404);
+        if (!screenRecordings?.length) return jsonResponse({ ok: false, error: 'There is no recording for this run. Record the screen task in the app browser, then open it as a weave again.' }, 404);
       } else screenRecordings = readStoredScreenRecordings(id, { ...deps, root });
     } catch { return jsonResponse({ ok: false, error: 'screen-recordings-invalid' } satisfies PlayResponse, 500); }
     const out = await playWeave({ yaml, root, policy, by: 'canvas', ...(recipes !== undefined ? { recipes } : {}),
@@ -197,7 +236,16 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
       ...(ask.override !== undefined ? { override: ask.override } : {}) });
     debug.log('nexus.weave-play', 'play', { id, ok: out.ok, ...(out.ok ? { status: out.play.status, playId: out.play.playId } : { error: out.error }) });
     if (!out.ok) return jsonResponse({ ok: false, error: out.error, ...(out.lines ? { lines: out.lines } : {}) } satisfies PlayResponse, refusalStatus(out.error));
-    if (!ask.edges) return jsonResponse({ ok: true, play: out.play } satisfies PlayResponse);
+    // A continued Play reuses its id. Continuing without a new edge run must not leave the previous
+    // edges.json for GET to pair with the updated Play. A report that cannot be removed stays an error.
+    if (!ask.edges) {
+      if (ask.continuePlayId !== undefined) {
+        const stale = join(playDir(root, out.play.playId), 'edges.json');
+        try { if (existsSync(stale)) unlinkSync(stale); }
+        catch { return jsonResponse({ ok: false, error: 'edge-report-stale' } satisfies PlayResponse, 500); }
+      }
+      return jsonResponse({ ok: true, play: out.play } satisfies PlayResponse);
+    }
     const set = pickSet(mergeAssumptions(stored, ask.assumptions), ask.set, policy.sim.defaultSet);
     const edges = await runEdgeScenarios({ yaml, root, set, count: ask.edges.count, seed: ask.edges.seed, policy, batch: out.play.playId.replace(/^play-/, ''),
       ...(recipes !== undefined ? { recipes } : {}), ...(screenRecordings ? { screenRecordings } : {}) });

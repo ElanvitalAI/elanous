@@ -3,6 +3,7 @@ import { parse } from 'yaml';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
 import { renderGoalContractSection } from '../../self-implement/goal-contract-fields.js';
 import { prCellIds } from '../cell-busy/index.js';
+import { contractDocumentBlock, missingContractBlocks, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
 import { draftRows } from '../goal-contract/copied-rows.js';
 
 export interface WatermarkPolicy {
@@ -13,16 +14,19 @@ export interface WatermarkPolicy {
   batch_cells: number;
   observation_max_age_min: number;
   exhaustion_to: string;
+  conductor_lock_stale_min?: number;
+  goal_status_live?: readonly string[];
 }
 
-export function loadWatermarkPolicy(): WatermarkPolicy & Required<Pick<WatermarkPolicy, 'green_per_30m_below' | 'lookahead_boards'>> {
+export function loadWatermarkPolicy(): WatermarkPolicy & Required<Pick<WatermarkPolicy, 'green_per_30m_below' | 'lookahead_boards' | 'conductor_lock_stale_min' | 'goal_status_live'>> {
   const p = parse(readFileSync(new URL('../../../graphs/policies/supply-low-watermark.yaml', import.meta.url), 'utf8')) as
-    WatermarkPolicy & Required<Pick<WatermarkPolicy, 'green_per_30m_below' | 'lookahead_boards'>>;
+    WatermarkPolicy & Required<Pick<WatermarkPolicy, 'green_per_30m_below' | 'lookahead_boards' | 'conductor_lock_stale_min' | 'goal_status_live'>>;
   if (!p || ![
     p.queue_below, p.green_per_30m_below, p.active_batches_at_most,
-    p.lookahead_boards, p.batch_cells, p.observation_max_age_min,
+    p.lookahead_boards, p.batch_cells, p.observation_max_age_min, p.conductor_lock_stale_min,
   ].every(x => Number.isSafeInteger(x) && x >= 0)
-    || !p.batch_cells || !p.observation_max_age_min || !p.exhaustion_to) {
+    || !p.batch_cells || !p.observation_max_age_min || !p.conductor_lock_stale_min || !p.exhaustion_to
+    || !Array.isArray(p.goal_status_live) || !p.goal_status_live.length) {
     throw new Error('invalid supply-low-watermark policy');
   }
   return p;
@@ -87,26 +91,62 @@ export function extractOpenPrCellIds(prs: readonly OpenPrRef[]): Set<string> {
   return ids;
 }
 
-function buildSupplyGoal(c: ChecklistItem, version: string, files: readonly string[]) {
-  const claim = c.doneCriterion!.trim().replace(/\s+/gu, ' ');
-  const contract = {
+function resolveSupplyContract(c: ChecklistItem, claim: string): GoalContract {
+  const fallbackSim: NonNullable<GoalContract['sim']> = { device: 'ops', status: 'exists' };
+  const fallbackEdges: GoalContract['edges'] = [{
+    id: 'E1', case: draftRows(claim).edge, expect: 'fixed',   // main's draft edge row (copied-rows), not a fixed sentence
+    proof: { kind: 'sim', ref: `ops/${c.id}-EDGE`, status: 'new' },
+  }];
+  const fallbackUniverse: NonNullable<GoalContract['universe']> = [{
+    id: 'U1', universe: 'ops-synthetic',
+    event: `${c.id} 완료 조건을 검증하는 합성 이벤트`,
+    proof: { kind: 'sim', ref: `ops/${c.id}-CORE`, status: 'new' },
+  }];
+  if (c.contract) {
+    const parsed = parseGoalContract(c.contract);
+    if ('value' in parsed && !parsed.legacy) {
+      const base = parsed.value.goal && parsed.value.goal !== c.id ? { ...parsed.value, goal: c.id } : parsed.value;
+      if (!missingContractBlocks(base).length) return base;
+      return {
+        ...base,
+        sim: base.sim ?? fallbackSim,
+        edges: base.edges.length && !base.edges_none_reason ? base.edges : fallbackEdges,
+        universe: base.universe?.length ? base.universe : fallbackUniverse,
+      };
+    }
+  }
+  return {
     contract: 'goal-contract@1',
+    goal: c.id,
     core: [{ id: 'C1', claim, security4: 'none', proof: { kind: 'sim', ref: `ops/${c.id}-CORE`, status: 'new' } }],
-    edges: [{
-      id: 'E1', case: draftRows(claim).edge, expect: 'fixed',
-      proof: { kind: 'sim', ref: `ops/${c.id}-EDGE`, status: 'new' },
-    }],
+    edges: fallbackEdges,
+    sim: fallbackSim,
+    universe: fallbackUniverse,
     proof_budget: { scenes_max: 8, seeds: 5 },
   };
+}
+
+function buildSupplyGoal(c: ChecklistItem, version: string, files: readonly string[]) {
+  const claim = c.doneCriterion!.trim().replace(/\s+/gu, ' ');
+  const contract = resolveSupplyContract(c, claim);
+  const isCode = (f: string) => /^(?:src|apps)\/.+\.(?:ts|tsx|js|jsx|mjs|cjs)$/u.test(f) && !f.endsWith('.d.ts');
+  const hasTest = files.some(f => /\.test\.(?:ts|tsx|js|jsx|mjs|cjs)$/u.test(f));
+  const firstCode = files.find(isCode);
+  const kebab = c.id.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '');
+  const testCandidate = firstCode && !hasTest && kebab ? `${firstCode.slice(0, firstCode.lastIndexOf('/'))}/${kebab}.sim.test.ts` : null;
   const goal = [
     `${version} ${c.priority} · ${c.owner ?? 'BRD'} · ${c.id}`, c.title, c.body,
     `Done-when: ${claim}`, `대상 경로: ${files.join(' · ')}`,
+    ...(testCandidate ? [`newFiles(시험 신설 후보): ${testCandidate}`] : []),
     `SimKit에서 ${c.id}-CORE와 ${c.id}-EDGE를 실제 제품 진입점으로 검증한다. PR 제목 끝에 (${c.id}), 본문에 «칸: ${c.id}»를 남긴다.`,
-    '집중 테스트와 pregate-light 결과를 남긴다.',
-    renderGoalContractSection(claim), '## CONTRACT', '\x60\x60\x60yaml', JSON.stringify(contract, null, 2), '\x60\x60\x60',
+    'Run FOCUSED tests only. do not hand it to background subagents.',
+    'Co-authored-by: fleet-batch <fleet-batch@elanous.local>',
+    `CHILD_RESULT ${c.id} pr=<number>`,
+    renderGoalContractSection(claim), contractDocumentBlock(contract),
   ].filter(Boolean).join('\n');
   return {
-    id: c.id, cell: c.id, cellId: c.id, version, goal, files: [...files],
+    id: c.id, cell: c.id, cellId: c.id, version, title: c.title, done: claim,
+    world: contract.sim?.device ?? 'ops', goal, files: [...files],
     completion: 'code-pr', deliverable: 'code', priority: c.priority, owner: c.owner, contract,
   };
 }
@@ -160,7 +200,7 @@ export function selectGoals(cells: readonly ChecklistItem[], version: string, ho
 export type SupplyGoal = ReturnType<typeof selectGoalsAcrossBoards>[number];
 export interface SupplyPorts {
   goals: () => SupplyGoal[];
-  place: (goals: readonly SupplyGoal[], reason: string) => { host: string | null; detail: string };
+  place: (goals: readonly SupplyGoal[], reason: string) => { host: string | null; detail: string; count?: number };
   exhaust: () => void;
 }
 
@@ -184,7 +224,7 @@ export function supplyTick(observation: SupplyObservation, policy: WatermarkPoli
   }
   const placed = ports.place(goals, reason);
   return {
-    status: placed.host ? 'fired' : 'deferred', count: placed.host ? goals.length : 0,
+    status: placed.host ? 'fired' : 'deferred', count: placed.host ? (placed.count ?? goals.length) : 0,
     host: placed.host, reason: `${reason} · ${placed.detail}`, observation,
   };
 }

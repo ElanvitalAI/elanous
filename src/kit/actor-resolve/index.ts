@@ -72,6 +72,7 @@ export function parseCapabilities(raw: unknown, at = 'capabilities'): { caps: Ca
   if (!Array.isArray(raw) || !raw.length) return { caps, errors: [`${at}: a non-empty list of { verbs · domains · doors · kpis }`] };
   raw.forEach((c, i) => {
     if (!isObj(c)) { errors.push(`${at}[${i}]: a map`); return; }
+    const before = errors.length;
     for (const k of Object.keys(c)) if (!(FIELDS as readonly string[]).includes(k)) errors.push(`${at}[${i}].${k}: unknown field (verbs · domains · doors · kpis)`);
     const out: Record<string, string[]> = {};
     for (const f of FIELDS) {
@@ -81,7 +82,7 @@ export function parseCapabilities(raw: unknown, at = 'capabilities'): { caps: Ca
       if (bad.length) errors.push(`${at}[${i}].${f}: tokens only (${bad.map(String).join(' · ')})`);
       out[f] = v.filter((x): x is string => typeof x === 'string' && TOKEN.test(x));
     }
-    caps.push(out as unknown as Capability);
+    if (errors.length === before) caps.push(out as unknown as Capability);
   });
   return { caps, errors };
 }
@@ -180,7 +181,7 @@ export function appendGenesisRequest(stateRoot: string, row: GenesisRequestRow, 
   return withFileLockSync(`${path}.lock`, () => {
     const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
     for (const line of text.split('\n')) { if (!line.includes(row.key)) continue; try { const r = JSON.parse(line) as { t?: string; key?: string }; if (r.t === 'signal' && r.key === row.key) return false; } catch { /* torn line */ } }
-    appendFileSync(path, `${JSON.stringify(row)}\n`);
+    appendFileSync(path, `${text && !text.endsWith('\n') ? '\n' : ''}${JSON.stringify(row)}\n`);
     return true;
   }, { breakDeadHolder: true });
 }
@@ -190,6 +191,15 @@ if (import.meta.main) {
   const a = process.argv.slice(2);
   const many = (f: string): string[] => a.flatMap((x, i) => (x === f && a[i + 1] ? [a[i + 1]!] : []));
   const one = (f: string): string => many(f)[0] ?? '';
+  if (a[0] === 'recruit') {
+    const stateRoot = one('--state-root');
+    if (!stateRoot) throw new Error('actor-resolve recruit: --state-root required');
+    const p = loadActorResolvePolicy(); const caps = loadElanCaps(join(REPO, p.agentsRoot));
+    if (caps.errors.length) throw new Error(`actor-resolve recruit: invalid declarations: ${caps.errors.join('; ')}`);
+    const { recruitGoalPosts } = require('./goal-post.js') as typeof import('./goal-post.js');
+    console.log(JSON.stringify(recruitGoalPosts(stateRoot, p, caps.elans, new Date(), () => ({ health: null, load: null }))));
+    process.exit(0);
+  }
   if (a[0] !== 'resolve') { console.error('usage: index.ts resolve --role R --goal G [--kpi k]… [--verb v]… [--domain d]… [--door x]… [--json]'); process.exit(2); }
   const p = loadActorResolvePolicy(); const caps = loadElanCaps(join(REPO, p.agentsRoot));
   const res = resolveActor({ role: one('--role'), goal: one('--goal'), kpis: many('--kpi'), verbs: many('--verb'), domains: many('--domain'), doors: many('--door') },

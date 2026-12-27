@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { refuseProductionLedgerWriteInTest } from '../harness/ledger-write-guard.js';
 import { parseResourceLedgerEvents, resourceLedgerPath, type ResourceLedgerEvent } from './resource-ledger.js';
+import { readHeldRows } from './held-overlay.js';
 import { emptyWorldFold, finishWorld, foldWorldInto, worldFoldFromJson, worldFoldToJson, type WorldFold, type WorldView } from './world-registry.js';
 
 export interface RoomLedgerView {
@@ -129,7 +130,11 @@ export function readRoomLedgerView(path = resourceLedgerPath()): RoomLedgerView 
     if (source === 'full' || h.size - h.savedSize >= MEMO_REWRITE_TAIL_BYTES) saveMemo(path, h);
     lastRead = { path, source, fromBytes: from, tailBytes: whole, why };
     if (source === 'full') { try { debug.log('resource-ledger', 'room-view-full-fold', { why, bytes: whole }); } catch { /* observe only */ } }
-    return { worldFold: h.fold, slotEvents: h.slotEvents };
+    const held = readHeldRows(path);
+    if (held.length === 0) return { worldFold: h.fold, slotEvents: h.slotEvents };
+    const worldFold = { ...h.fold, m: new Map(h.fold.m) };
+    foldWorldInto(worldFold, held);
+    return { worldFold, slotEvents: h.slotEvents };
   } finally { closeSync(fd); }
 }
 

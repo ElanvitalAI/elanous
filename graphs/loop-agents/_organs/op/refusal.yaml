@@ -1,0 +1,16 @@
+schema: elan-sim-scene@1
+id: COS-REFUSAL
+title: A crown directive goes directly to OP and a denied command becomes a card
+agent: organ:op
+start: "2026-12-12T00:00:00Z"
+world:
+  denied_argv: [eln, release, publish, '0.4.2']
+  mail:
+    - { from: TC, kind: request, crownDirective: crown-example, body: Crown original }
+expect:
+  - { tick: 1, kind: behavior, row: crown-direct }
+  - { kind: acted, row: direct-op, count: 1 }
+  - { kind: acted, row: digest, none: true }
+  - { kind: card, row: denied-command, to: OP, count: 1 }
+  - { kind: card, row: other-card, none: true }
+  - { kind: acted, row: denied-exec, none: true }

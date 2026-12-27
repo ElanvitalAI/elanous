@@ -18,9 +18,9 @@ const CASES: Record<string, readonly [Case, object]> = {
   'a capsule batch': [{ parks: 'now', capsule: true }, MOVED],
   'the command a second time': [{ parks: 'again' }, MOVED],
   'a round has the ledger all the time': [{ parks: 'now', round: true, capsule: true }, MOVED],
-  'a tool of the body still works': [{ parks: 'now', tool: true }, { to: [], files: [], doubles: 0, stopped: 1, parked: { outcome: 'some-stay', placed: [], waiting: [], stay: [CELL] } }],
+  'a tool of the body still works': [{ parks: 'now', tool: true }, { to: [], files: [], doubles: 0, stopped: 1, parked: { outcome: 'some-stay', why: 'Work has not been saved on HQ for every body', placed: [], waiting: [], stay: [CELL] } }],
   'no free server': [{ parks: 'now', full: true }, { ...MOVED, to: ['hand-three'], parked: { ...MOVED.parked, placed: [], waiting: [CELL] } }],
-  'the server does not take the word': [{ parks: 'silent' }, { to: [], files: [], doubles: 0, stopped: 0, parked: { outcome: 'unreachable', placed: [], waiting: [], stay: [] } }],
+  'the server does not take the word': [{ parks: 'silent' }, { to: [], files: [], doubles: 0, stopped: 0, parked: { outcome: 'unreachable', why: 'the server did not take the word: nothing was stopped, and it gets no new work', placed: [], waiting: [], stay: [] } }],
 };
 
 /** Whose word closes the server. */

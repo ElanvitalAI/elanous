@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-OF-THE-CUT-MEASURES": {
+      "expect": "green",
+      "reason": "A missing spot mirror branch is sent before verification and a different ref stays red.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

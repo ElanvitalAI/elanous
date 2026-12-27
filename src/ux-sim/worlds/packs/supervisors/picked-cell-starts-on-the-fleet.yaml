@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PICKED-CELL-STARTS-ON-THE-FLEET
+    module: src/ux-sim/sim-world/supervisors/picked-cell-starts-on-the-fleet.ts
+  - id: PICKED-CELL-FLEET-LAUNCH-EVIDENCE
+    module: src/ux-sim/sim-world/supervisors/picked-cell-starts-on-the-fleet.ts

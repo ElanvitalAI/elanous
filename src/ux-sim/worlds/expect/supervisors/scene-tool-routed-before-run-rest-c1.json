@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-TOOL-ROUTED-BEFORE-RUN-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Readiness inventories scene tools and preserves the existing missing-tool check."
+    }
+  }
+}

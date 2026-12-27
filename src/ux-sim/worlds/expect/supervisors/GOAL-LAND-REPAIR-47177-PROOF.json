@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47177-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LAND-REPAIR-47177",
+      "reason": "The repaired checklist contract survives CLI move/export, a merge-main conflict is refused, and the real land tick accepts the repaired head only with a same-head green receipt and lands it once."
+    }
+  }
+}

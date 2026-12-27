@@ -25,7 +25,8 @@ function fakeCliSource(): string {
   return [
     'const version = JSON.parse(await Bun.file(new URL("../package.json", import.meta.url)).text()).version;',
     'const args = process.argv.slice(2);',
-    'if (args[0] === "--version") console.log(`elanous ${version}`);',
+    'if (args[0] === "brain" && args[1] === "relay") { const fs = require("node:fs"); if (process.env.RELAY_TEST_LOG) fs.appendFileSync(process.env.RELAY_TEST_LOG, `${args.slice(2).join(" ")} ${version}\\n`); if (args[2] === "resident") console.log(process.env.RELAY_TEST_RESIDENT ?? "resident=yes · current"); }',
+    'else if (args[0] === "--version") console.log(`elanous ${version}`);',
     'else if (args[0] === "where" && args.includes("--json")) console.log(JSON.stringify({ kind: "prod", layer: "installed" }));',
     'else if (args[0] === "argv-probe") console.log(JSON.stringify({ entry: process.argv[1], args: args.slice(1) }));',
     'else if (args[0] === "setup") console.log("Setup: external command check");',

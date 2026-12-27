@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PUBLISH-ENDS-WITH-LINK-AND-QR
+    module: src/ux-sim/sim-world/desktop/publish-ends-with-link-and-qr.ts

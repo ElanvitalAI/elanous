@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-TEN-JOBS-BESIDE-ASIDE-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The existing ten-job scene also drives a hung job through the real runner and checks its persisted timeout and the next job.",
+      "productFiles": ["src/cli/browser-door.ts", "src/browser-contract/contract.ts", "src/browser-contract/jobs.ts", "src/browser-contract/jobs-runner.ts", "src/browser-contract/jobs-adapter.ts", "src/browser-contract/jobs-fixture.ts", "apps/desktop/src/browser-pane.ts", "apps/desktop/src/browser-signed-recipe.ts"]
+    }
+  }
+}

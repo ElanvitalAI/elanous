@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loopCronLogPath } from '../../../loops/loop-log.js';
 import { tickLoadPolicy } from '../../../loops/tick-load.js';
@@ -24,10 +24,24 @@ export async function proveOwnCpuShare(ctx: SimWorldScenarioContext, spec: OwnCp
   chmodSync(stateRoot, 0o700);
 
   const startsFile = join(root, 'starts.jsonl');
+  const eventsFile = join(root, 'desk-events.jsonl');
   writeFileSync(
     join(dir, 'bin', 'elanous.mjs'),
-    `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(startsFile)}, JSON.stringify({ argv: process.argv.slice(2), root: process.env.ELANOUS_STATE_DIR }) + '\\n');\nawait Bun.sleep(250);\n`,
+    `import { appendFileSync } from 'node:fs';
+const runId = process.argv.at(-1) ?? 'unknown';
+const startedAt = performance.now();
+appendFileSync(${JSON.stringify(startsFile)}, JSON.stringify({ argv: process.argv.slice(2), root: process.env.ELANOUS_STATE_DIR, runId }) + '\\n');
+// Representative synthetic desk workload; dispatch and the process boundary remain real.
+for (let item = 0; item < 24; item++) {
+  let work = 0;
+  for (let spin = 0; spin < 25_000; spin++) work = (work + spin + item) % 97;
+  appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ runId, kind: 'desk-item', item, work, at: performance.now() }) + '\\n');
+}
+appendFileSync(${JSON.stringify(eventsFile)}, JSON.stringify({ runId, kind: 'desk-cycle-complete', at: performance.now(), startedAt }) + '\\n');
+await Bun.sleep(250);\n`,
   );
+
+  try {
 
   // C1 / U1: Shipped policy assigns ownCpuGroup to every graph in this share.
   const policy = tickLoadPolicy(undefined, { stateRoot });
@@ -65,7 +79,7 @@ export async function proveOwnCpuShare(ctx: SimWorldScenarioContext, spec: OwnCp
     const text = readFileSync(file!, 'utf8');
     const strings = (part: string) => [...part.matchAll(/<string>([^<]*)<\/string>/g)].map(m => m[1]!);
     const cmd = strings(/<key>ProgramArguments<\/key><array>(.*?)<\/array>/s.exec(text)![1]!);
-    const env = Object.fromEntries([...text.matchAll(/<key>([A-Z_]+)<\/key><string>([^<]*)<\/string>/g)].map(m => [m[1]!, m[2]!]));
+    const env = Object.fromEntries([...text.matchAll(/<key>([A-Z_]+)<\/key><string>([^<]*)<\/string>/g)].map(m => [m[1]!, m[2]!])) as NodeJS.ProcessEnv;
     const child = spawn(cmd[0]!, cmd.slice(1), { env, detached: true, stdio: 'ignore' });
     const job = { pid: child.pid!, done: false };
     child.on('exit', () => { job.done = true; });
@@ -114,9 +128,34 @@ export async function proveOwnCpuShare(ctx: SimWorldScenarioContext, spec: OwnCp
     return simWorldFailure(`${spec.cell} E1 failed: fallback did not record launchd refusal in graph-trigger-tick log`);
   }
 
+  const eventRows = existsSync(eventsFile)
+    ? readFileSync(eventsFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { runId: string; kind: string; item?: number; at: number; startedAt?: number })
+    : [];
+  const startsWithIds = existsSync(startsFile)
+    ? readFileSync(startsFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { runId: string })
+    : [];
+  const completed = eventRows.filter(row => row.kind === 'desk-cycle-complete');
+  const measuredCycles = completed.map(row => {
+    const items = eventRows.filter(item => item.runId === row.runId && item.kind === 'desk-item');
+    const uniqueItems = new Set(items.map(item => item.item).filter((item): item is number => Number.isSafeInteger(item)));
+    return { runId: row.runId, cycleMs: row.at - (row.startedAt ?? row.at), missedItems: 24 - uniqueItems.size };
+  });
+  // C1: independent literal checks of the real child outputs; the live contention comparison stays explicitly unmeasured.
+  ctx.recorder.event('own-cpu-share.measurement', { cell: spec.cell, cycles: measuredCycles, baselineCycleSeconds: [76, 91], baselineMissedItems: [14, 35], baselineComparison: 'not-measured' });
+  if (measuredCycles.length !== startsWithIds.length || measuredCycles.some(cycle => !(cycle.cycleMs >= 0 && cycle.cycleMs < 76_000) || !(cycle.missedItems >= 0 && cycle.missedItems < 14))) {
+    return simWorldFailure(`${spec.cell} C1 failed: every shipped desk cycle must complete below 76s with fewer than 14 missed items`);
+  }
+  // U1: every shipped start must consume the synthetic event and complete a cycle.
+  if (startsWithIds.some(start => !completed.some(done => done.runId === start.runId))) {
+    return simWorldFailure(`${spec.cell} U1 failed: a shipped desk start did not produce a completed synthetic event cycle`);
+  }
+
   // Live HQ measurement cannot be reproduced in a deterministic simulation; record explicitly without imitating it.
   ctx.recorder.event('own-cpu-share.live-measurement-note', { cell: spec.cell, note: spec.liveMeasurementNote });
   return { ok: true } as const;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

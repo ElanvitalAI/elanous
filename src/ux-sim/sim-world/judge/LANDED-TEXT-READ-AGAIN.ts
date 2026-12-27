@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { collectPrFacts, type CollectorDeps } from '../../../judge-butler/collector.js';
 import { judgeCell } from '../../../judge-butler/done-when.js';
@@ -10,6 +10,7 @@ import { orderedFactsRead } from '../../../kit/pr-facts/read-order.js';
 import { judgeMirror } from '../../../kit/pr-facts/judge-mirror.js';
 import { signingCache } from '../../../kit/pr-facts/sign-cache.js';
 import { preserveSnapshotMeta } from '../../../kit/pr-facts/snapshot-meta.js';
+import { readMeta, writeMeta } from '../../../kit/pr-facts/meta-batch.js';
 import { butlerHome } from '../../../judge-butler/memory.js';
 import { refusalDecision, refusalKey } from '../../../kit/judge-refusal-cache/index.js';
 import { assessSimEvidence } from '../../../kit/requirement-judge/sim-evidence.js';
@@ -57,7 +58,7 @@ function exercise(root: string): string[] {
       handOff: selected => { jobs = selected; if (selected.length) collectLocalFacts(d, selected); } })(new Set());
     return jobs;
   };
-  const saved = () => JSON.parse(readFileSync(file, 'utf8')) as Record<string, { head: string; body: string; textReadAt: number }>;
+  const saved = () => readMeta(file);
   const view = () => collectPrFacts([1], sources()).get(1)!;
   const first = view();
   const scene = (fact: ReturnType<typeof view>) => {
@@ -82,7 +83,7 @@ function exercise(root: string): string[] {
   cache = makeCache();
   check('restart makes no call', round().length === 0 && calls.length === 2);
   const bound = saved(); bound['1'] = { ...bound['1']!, textReadAt: clock - 3_600_001 }; // source: #55043
-  writeFileSync(file, JSON.stringify(bound));
+  writeMeta(file, bound);
   check('bound cell is never selected', round().length === 0 && calls.length === 2);
   const prior = saved()['1']!;
   preserveSnapshotMeta(root, [{ number: 1, headRefOid: head, headRefName: 'feature', title: 'old', body: 'old', labels: [], files: [{ path: 'file' }], changedFiles: 1 }]);
@@ -92,7 +93,7 @@ function exercise(root: string): string[] {
   check('a corrected open text is taken', saved()['100']?.body === 'corrected');
   for (const mode of ['unchanged', 'failed', 'cut', 'other-head'] as const) {
     const row = saved(); row['1'] = { ...row['1']!, body: '칸: OTHER-CELL', textReadAt: clock - 3_600_001 }; // source: #55043
-    writeFileSync(file, JSON.stringify(row)); answer = mode;
+    writeMeta(file, row); answer = mode;
     if (mode === 'cut') check('cut response is not metadata', read([1]).rows.size === 0);
     if (mode === 'other-head') git('update-ref', 'refs/pull/1/head', base);
     const beforeRow = saved()['1']!; const was = calls.length; round(); const afterRow = saved()['1']!;
@@ -107,14 +108,14 @@ function exercise(root: string): string[] {
     } else check(`${mode} preserves row`, JSON.stringify(afterRow) === JSON.stringify(beforeRow));
   }
   const alongside = saved(); alongside['1'] = { ...alongside['1']!, body: '칸: OTHER-CELL', textReadAt: clock - 3_600_001 }; // source: #55043
-  writeFileSync(file, JSON.stringify(alongside));
+  writeMeta(file, alongside);
   cells.push({ id: 'CELL-26', status: 'yellow', evidence: 'pr:26' }); merged.set(26, head); // source: #55043
   git('update-ref', 'refs/pull/26/head', head); answer = 'named';
   const n = calls.length; round([26]);
   check('missing and due share one query', calls.length === n + 1 && JSON.stringify(calls[n]) === JSON.stringify([1, 26])); // source: #55043
   const other = saved();
   for (const pr of [27, 28]) other[String(pr)] = { ...other['1']!, body: '칸: OTHER-CELL', textReadAt: 1 }; // source: #55043
-  writeFileSync(file, JSON.stringify(other));
+  writeMeta(file, other);
   cells.push({ id: 'CELL-27', status: 'green', evidence: 'pr:27' }, { id: 'CELL-28', status: 'yellow', evidence: 'pr:28' }); // source: #55043
   merged.set(27, head); // source: #55043
   const after = calls.length, unexpected = round();

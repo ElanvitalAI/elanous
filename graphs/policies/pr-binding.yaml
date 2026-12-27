@@ -11,6 +11,7 @@ bases:                       # which bases bind a PR to a cell (order = how the 
   - branch                   # <ID> in the head branch name (ids ≥ 6 chars)
   - pipeline                 # its post-merge sweep bound it: cell-link.jsonl attach (title/branch/files) · auto-cell · cell source «PR #N»
   - own-evidence             # legacy PRs only (below)
+  - follow-up                # registered follow-up names the served cell on its own Cells: line
 # JUDGE-GREEN-PR-BINDING-LEGACY (11-28 · butler greens 13/h → 2/h after #40647): PRs older than the «칸:» body convention and
 # the cell-link sweep (#40348 family · #40270 · #40268 · #38969 …) say nothing about any cell. For such a PR — no «칸» line at
 # all, title/branch/sweep naming no cell of the release — the cell's own evidence may bind it: a clause written by the cell's

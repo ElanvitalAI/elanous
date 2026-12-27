@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-51698-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-51698",
+      "reason": "Exploration zero stops ordinary capsule allocation while preserving split retries, subagents, and positive exploration."
+    }
+  }
+}

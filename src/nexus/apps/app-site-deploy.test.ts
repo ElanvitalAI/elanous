@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  createAppSiteDeployRoute,
+  createAppSiteDeployRoute, createAppSiteTakeDownRoute,
   createGeneralAppDeploymentOperations,
   createLectureScrapDeploymentOperations,
   createSimulationReceiptVerifier,
@@ -41,6 +41,25 @@ test('DEPLOY-1 simulation runs template → build → public publish → HTTP/co
     'publish:https://lecture-scrap--kaist-demo.elanous.app:/sim/apps/lecture-scrap/out:free',
     'verify:https://lecture-scrap--kaist-demo.elanous.app:강의 자료를 모으고 노트를 적는다',
   ]);
+});
+
+test('published app take-down is owner-only and closes the public address through the same route', async () => {
+  const calls: string[] = [];
+  const route = createAppSiteTakeDownRoute({
+    configuredPublicUserId: 'kaist-demo', resolveOwner: async request => request.headers.get('authorization') === 'Bearer member-owner'
+      ? { memberId: 'member-7', userSlug: 'kaist-demo', plan: 'free', entitlements: {} } : null,
+    createFromTemplate: async () => ({ appRoot: '/sim/app' }), build: async () => ({ appRoot: '/sim/out', verifyText: 'unused' }),
+    publish: async () => {}, verify: async () => ({ status: 200, body: 'unused' }),
+    takeDown: async input => { calls.push(input.publicUrl); },
+  });
+  const request = (authorization?: string) => new Request('http://nexus.invalid/v1/apps/lecture-scrap/deploy', {
+    method: 'DELETE', ...(authorization ? { headers: { authorization } } : {}),
+  });
+  expect((await route(request()) )?.status).toBe(401);
+  const response = await route(request('Bearer member-owner'));
+  expect(response?.status).toBe(200);
+  expect(await response?.json()).toEqual({ rawOutput: { kind: 'site-take-down', status: 'success', publicUrl: 'https://lecture-scrap--kaist-demo.elanous.app' } });
+  expect(calls).toEqual(['https://lecture-scrap--kaist-demo.elanous.app']);
 });
 
 test('DEPLOY-1 simulation denies non-owners before template creation and validates request fields', async () => {

@@ -1,0 +1,16 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: green-verify, version: 1.0.0, layer: flow, purpose: Prove yellow cells by their scene on servers and read the proofs at HQ }
+entry: look
+nodes:
+  - { id: look, type: agent, recipe: 'handler:green-verify-look' }
+  - { id: collect, type: agent, recipe: 'handler:green-verify-collect' }
+  - { id: prove, type: agent, recipe: 'handler:green-verify-prove' }
+  - { id: read, type: agent, recipe: 'handler:green-verify-read' }
+  - { id: say, type: agent, recipe: 'handler:green-verify-say' }
+edges:
+  - { from: look, on: outcome, map: { ok: collect, failed: failed } }
+  - { from: collect, on: outcome, map: { ok: prove, failed: failed } }
+  - { from: prove, on: outcome, map: { ok: read, failed: read } }
+  - { from: read, on: outcome, map: { ok: say, failed: failed } }
+  - { from: say, on: outcome, map: { ok: done, failed: failed } }
+terminal: [done, failed]

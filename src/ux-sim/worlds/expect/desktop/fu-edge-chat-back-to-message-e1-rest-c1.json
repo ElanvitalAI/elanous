@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FU-EDGE-CHAT-BACK-TO-MESSAGE-E1-REST-C1": {
+      "expect": "green",
+      "reason": "Back-to-message explicitly names files changed since the selected message in both the fork response and confirmation prompt, while preserving conversation/input restore.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

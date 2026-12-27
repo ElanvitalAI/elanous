@@ -28,6 +28,8 @@ async function forecast(root: string, c: Case): Promise<Record<string, Row>> {
     await w.walk('guardian-spot-workers');
     warm = false;
     w.tick(w.deps().policy.launchWhen.maxFactAgeMin);
+    // The conductor's fresh placeable count is the source of impl demand when conductorDir is set.
+    if (c.impl > 0) writeFileSync(join(root, c.name, 'place-stuck.json'), JSON.stringify({ at: w.now.toISOString(), placeable: c.impl, placeableRepairs: 0 }));
     if (c.repairs) {
       const policy = loadFleetConductorPolicy();
       const kind = policy.board.kinds.find(k => k.repairsPr)!;
@@ -76,6 +78,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const full = await forecast(root, { name: 'full', relay: 20, impl: 6, review: 20, reviewRoom: 0 });
       expectRow('full impl', full.impl, { forecast: 6, servable: 6, workers: 2 });
       expectRow('full review', full.review, { forecast: 20, servable: 0, workers: 0, reason: 'Reviewer capacity' });
+      // 4. A stage-tagged impl capacity ask overlaps gate-only repairs, even with no reviewer room.
+      const fullRepair = await forecast(root, { name: 'full-repair', relay: 20, impl: 0, review: 20, reviewRoom: 0, repairs: true });
+      expectRow('zero-room capacity.stage impl repair limit', fullRepair.impl, { forecast: 20, servable: 20, workers: 1 });
+      expectRow('zero-room repair review', fullRepair.review, { forecast: 20, servable: 0, workers: 0, reason: 'Reviewer capacity' });
       return diffs.length ? simWorldFailure(diffs.join('\n'), diffs[0]) : { ok: true };
     },
   },

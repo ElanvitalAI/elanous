@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-EDITOR-COMFORT-REST-C2": {
+      "expect": "green",
+      "reason": "A person builds a five node weave (5 nodes, 4 edges, terminal) in GraphCanvasEditor using only keyboard interactions.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -9,6 +9,8 @@
 // grounds: every cell left out of the layout carries why (`absent[].why`), every folded cell is marked `mode: 'row'` ·
 // repair: a stored layout that does not read back falls back field by field (never a blank centre).
 
+import { isLauncherId } from './ssh-launchers.js';
+
 // `app` = an app run from the Apps screen (DESKTOP-APPS-FIND-RUN · DESKTOP-SHELL-REDESIGN §5h) — one app, one cell.
 export type CellKind = 'chat' | 'terminal' | 'browser' | 'files' | 'app' | 'canvas' | 'screen';
 const KINDS: readonly CellKind[] = ['chat', 'terminal', 'browser', 'files', 'app', 'canvas', 'screen'];
@@ -21,6 +23,7 @@ export interface DesktopCellLayoutPolicy {
   readonly strip: { readonly minPx: number; readonly maxPx: number; readonly miniHeightPx: number; readonly previewLines: number; readonly rowHeightPx: number };
   readonly dualFocus: { readonly minWindowPx: number; readonly centerRatio: number; readonly driverRatio: number; readonly minDriverRatio: number; readonly maxDriverRatio: number };
   readonly grid: { readonly columns: readonly { readonly minWindowPx: number; readonly columns: number }[]; readonly maxRows: number };
+  readonly terminalSplit: { readonly minWidthPx: number; readonly minHeightPx: number };
   readonly collapsePriority: readonly CollapseRank[];
 }
 
@@ -55,6 +58,7 @@ export function parseDesktopCellLayout(raw: unknown): DesktopCellLayoutPolicy {
   const strip = record(doc.strip, 'strip');
   const dual = record(doc.dual_focus, 'dual_focus');
   const grid = record(doc.grid, 'grid');
+  const terminalSplit = record(doc.terminal_split ?? {}, 'terminal_split');
   const out: DesktopCellLayoutPolicy = {
     cells: { kinds, defaultCells, maxCells, storageKey: (cells.storage_key as string).trim() },
     sidebar: { widthPx: positive(sidebar.width_px, 'sidebar.width_px'), hideBelowWindowPx: whole(sidebar.hide_below_window_px, 'sidebar.hide_below_window_px') },
@@ -79,6 +83,7 @@ export function parseDesktopCellLayout(raw: unknown): DesktopCellLayoutPolicy {
       maxDriverRatio: share(dual.max_driver_ratio, 'dual_focus.max_driver_ratio'),
     },
     grid: { columns: [], maxRows: positive(grid.max_rows, 'grid.max_rows') },
+    terminalSplit: { minWidthPx: positive(terminalSplit.min_width_px ?? 240, 'terminal_split.min_width_px'), minHeightPx: positive(terminalSplit.min_height_px ?? 160, 'terminal_split.min_height_px') },
     collapsePriority: [],
   };
   if (!(out.focus.minRatio <= out.focus.ratio && out.focus.ratio <= out.focus.maxRatio)) fail('focus.ratio', 'must sit between focus.min_ratio and focus.max_ratio');
@@ -114,10 +119,136 @@ export interface CellSpec {
   /** Terminal cells: the daemon PTY (a `split-…` id) and what runs in it (null = the picker shows, no PTY yet). */
   readonly terminalId?: string;
   readonly launcher?: string | null;
+  /** Split from this terminal cell, right or below it. */
+  readonly split?: { readonly target: string; readonly direction: 'right' | 'down' };
   /** App cells: which app, its name, where it runs (an https address · checked when read back) and the devices allowed. */
   readonly app?: { readonly id: string; readonly name: string; readonly entry: string; readonly allow: readonly string[] };
   /** Screen cells: one screen of the menu tree (its id, label and `/route`). */
   readonly screen?: { readonly id: string; readonly label: string; readonly route: `/${string}` };
+}
+
+export type TerminalSplitDirection = 'right' | 'down';
+export interface TerminalSplitLeaf { readonly kind: 'pane'; readonly id: string }
+export interface TerminalSplitBranch {
+  readonly kind: 'split';
+  readonly direction: TerminalSplitDirection;
+  /** Share of the first child. Every split remembers its own pane and direction. */
+  readonly ratio: number;
+  readonly a: TerminalSplitNode;
+  readonly b: TerminalSplitNode;
+}
+export type TerminalSplitNode = TerminalSplitLeaf | TerminalSplitBranch;
+export interface TerminalSplitState {
+  readonly root: TerminalSplitNode;
+  readonly focus: string | null;
+}
+
+export interface TerminalSplitRect extends CellRect { readonly id: string }
+export interface TerminalSplitDivider { readonly path: string; readonly direction: TerminalSplitDirection; readonly x: number; readonly y: number; readonly w: number; readonly h: number; readonly start: number; readonly size: number }
+
+export function terminalSplitLeaves(node: TerminalSplitNode): string[] {
+  return node.kind === 'pane' ? [node.id] : [...terminalSplitLeaves(node.a), ...terminalSplitLeaves(node.b)];
+}
+
+const mapTerminalSplit = (node: TerminalSplitNode, visit: (leaf: TerminalSplitLeaf) => TerminalSplitNode): TerminalSplitNode => {
+  if (node.kind === 'pane') return visit(node);
+  const a = mapTerminalSplit(node.a, visit);
+  const b = mapTerminalSplit(node.b, visit);
+  return a === node.a && b === node.b ? node : { ...node, a, b };
+};
+
+/** Split the selected leaf and give the new shell half of that leaf's rectangle. */
+export function splitTerminalTree(root: TerminalSplitNode, paneId: string, direction: TerminalSplitDirection, newPaneId: string): TerminalSplitNode {
+  if (!terminalSplitLeaves(root).includes(paneId) || terminalSplitLeaves(root).includes(newPaneId)) return root;
+  return mapTerminalSplit(root, (leaf) => leaf.id === paneId
+    ? { kind: 'split', direction, ratio: 0.5, a: leaf, b: { kind: 'pane', id: newPaneId } }
+    : leaf);
+}
+
+/** Remove a leaf; the sibling takes its parent's rectangle. A final leaf removes the split surface. */
+export function removeTerminalTree(root: TerminalSplitNode | undefined, paneId: string): TerminalSplitNode | null {
+  if (!root || !terminalSplitLeaves(root).includes(paneId)) return root ?? null;
+  const remove = (node: TerminalSplitNode): TerminalSplitNode | null => {
+    if (node.kind === 'pane') return node.id === paneId ? null : node;
+    const a = remove(node.a);
+    const b = remove(node.b);
+    if (!a) return b;
+    if (!b) return a;
+    return a === node.a && b === node.b ? node : { ...node, a, b };
+  };
+  return remove(root);
+}
+
+const splitRatio = (value: number): number => Math.min(0.95, Math.max(0.05, Number.isFinite(value) ? value : 0.5));
+
+export function setTerminalSplitRatio(root: TerminalSplitNode, path: string, ratio: number): TerminalSplitNode {
+  if (root.kind === 'pane') return root;
+  if (!path) return { ...root, ratio: splitRatio(ratio) };
+  return path[0] === 'a'
+    ? { ...root, a: setTerminalSplitRatio(root.a, path.slice(1), ratio) }
+    : { ...root, b: setTerminalSplitRatio(root.b, path.slice(1), ratio) };
+}
+
+export function terminalSplitRects(root: TerminalSplitNode, width: number, height: number): TerminalSplitRect[] {
+  const out: TerminalSplitRect[] = [];
+  const walk = (node: TerminalSplitNode, x: number, y: number, w: number, h: number): void => {
+    if (node.kind === 'pane') { out.push({ id: node.id, x, y, w, h }); return; }
+    if (node.direction === 'right') {
+      const first = Math.round(w * splitRatio(node.ratio));
+      walk(node.a, x, y, first, h);
+      walk(node.b, x + first, y, w - first, h);
+    } else {
+      const first = Math.round(h * splitRatio(node.ratio));
+      walk(node.a, x, y, w, first);
+      walk(node.b, x, y + first, w, h - first);
+    }
+  };
+  walk(root, 0, 0, Math.max(0, Math.round(width)), Math.max(0, Math.round(height)));
+  return out;
+}
+
+export function terminalSplitNeighbor(root: TerminalSplitNode, paneId: string, direction: 'left' | 'right' | 'up' | 'down'): string | null {
+  const rects = terminalSplitRects(root, 10000, 10000);
+  const from = rects.find((rect) => rect.id === paneId);
+  if (!from) return null;
+  const overlap = (a0: number, a1: number, b0: number, b1: number): number => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+  let best: { id: string; gap: number; shared: number } | null = null;
+  for (const rect of rects) {
+    if (rect.id === paneId) continue;
+    let gap: number; let shared: number;
+    if (direction === 'right') { gap = rect.x - (from.x + from.w); shared = overlap(from.y, from.y + from.h, rect.y, rect.y + rect.h); }
+    else if (direction === 'left') { gap = from.x - (rect.x + rect.w); shared = overlap(from.y, from.y + from.h, rect.y, rect.y + rect.h); }
+    else if (direction === 'down') { gap = rect.y - (from.y + from.h); shared = overlap(from.x, from.x + from.w, rect.x, rect.x + rect.w); }
+    else { gap = from.y - (rect.y + rect.h); shared = overlap(from.x, from.x + from.w, rect.x, rect.x + rect.w); }
+    if (gap < 0 || shared <= 0) continue;
+    if (!best || gap < best.gap || (gap === best.gap && shared > best.shared)) best = { id: rect.id, gap, shared };
+  }
+  return best?.id ?? null;
+}
+
+export function canSplitTerminalPane(root: TerminalSplitNode, paneId: string, direction: TerminalSplitDirection, width: number, height: number, minimum: { readonly minWidthPx: number; readonly minHeightPx: number }): boolean {
+  const rect = terminalSplitRects(root, width, height).find((item) => item.id === paneId);
+  return !!rect && (direction === 'right' ? rect.w >= minimum.minWidthPx * 2 : rect.h >= minimum.minHeightPx * 2);
+}
+
+export function terminalSplitDividers(root: TerminalSplitNode, width: number, height: number): TerminalSplitDivider[] {
+  const out: TerminalSplitDivider[] = [];
+  const walk = (node: TerminalSplitNode, path: string, x: number, y: number, w: number, h: number): void => {
+    if (node.kind === 'pane') return;
+    if (node.direction === 'right') {
+      const first = Math.round(w * splitRatio(node.ratio));
+      out.push({ path, direction: 'right', x: x + first, y, w: 1, h, start: x, size: w });
+      walk(node.a, `${path}a`, x, y, first, h);
+      walk(node.b, `${path}b`, x + first, y, w - first, h);
+    } else {
+      const first = Math.round(h * splitRatio(node.ratio));
+      out.push({ path, direction: 'down', x, y: y + first, w, h: 1, start: y, size: h });
+      walk(node.a, `${path}a`, x, y, w, first);
+      walk(node.b, `${path}b`, x, y + first, w, h - first);
+    }
+  };
+  walk(root, '', 0, 0, Math.max(0, Math.round(width)), Math.max(0, Math.round(height)));
+  return out;
 }
 
 export interface CellState {
@@ -128,6 +259,10 @@ export interface CellState {
   /** Cells that lost the focus most recently, newest first: they head the strip (after the ⚠ cells). */
   readonly stripTop: readonly string[];
   readonly view: 'focus' | 'grid';
+  /** Only split-made terminal panes share this tree; ordinary new terminals remain in the strip. */
+  readonly terminalSplit?: TerminalSplitState;
+  /** Terminal-mode split orientation. The terminal cells themselves own the full center area. */
+  readonly terminalSplitDirection?: 'right' | 'down';
   /** Dragged shares (remembered per project); null = the policy's. */
   readonly sizes: { readonly focusRatio: number | null; readonly driverRatio: number | null };
   /** An agent drives the browser: who, which browser, and the focus to go back to when it stops. */
@@ -240,6 +375,36 @@ export function setCellSizes(state: CellState, policy: DesktopCellLayoutPolicy, 
   };
 }
 
+/**
+ * Terminals opened with «+» stand beside the others at full height, like the ones made by a split, instead of as a small
+ * preview with empty space under it whose click swapped it with the large one (CEO 12-27). A terminal goes into the largest pane that can give it half; one that
+ * finds no room stays in the strip. The panes that already stand keep their places and shares. Same state = nothing to do.
+ */
+export function terminalsBeside(state: CellState, policy: DesktopCellLayoutPolicy, width: number, height: number): CellState {
+  if (state.view === 'grid' || state.driving || (!state.terminalSplit && state.terminalSplitDirection)) return state;
+  const terminals = state.cells.filter((cell) => cell.kind === 'terminal' && !cell.poppedOut);
+  if (terminals.length < 2 || terminals.some((cell) => cell.split)) return state;
+  const before = state.terminalSplit?.root;
+  // A pane whose terminal is gone gives its place back.
+  let kept: TerminalSplitNode | null = before ?? null;
+  for (const id of before ? terminalSplitLeaves(before) : []) if (kept && !terminals.some((cell) => cell.id === id)) kept = removeTerminalTree(kept, id);
+  let root: TerminalSplitNode = kept ?? { kind: 'pane', id: terminals[0]!.id };
+  for (const cell of terminals) {
+    if (terminalSplitLeaves(root).includes(cell.id)) continue;
+    const tree = root;
+    const room = terminalSplitRects(tree, width, height).sort((a, b) => b.w * b.h - a.w * a.h)
+      .flatMap((rect) => (rect.w >= rect.h ? ['right', 'down'] as const : ['down', 'right'] as const).map((direction) => ({ id: rect.id, direction })))
+      .find((at) => canSplitTerminalPane(tree, at.id, at.direction, width, height, policy.terminalSplit));
+    if (!room) break;
+    root = splitTerminalTree(root, room.id, room.direction, cell.id);
+  }
+  const panes = terminalSplitLeaves(root);
+  if (root === before || (!before && panes.length < 2)) return state;
+  if (panes.length < 2) return { ...state, terminalSplit: undefined };
+  const focus = state.terminalSplit?.focus ?? state.focus;
+  return { ...state, terminalSplit: { root, focus: focus && panes.includes(focus) ? focus : panes[0]! } };
+}
+
 // ── the layout of one window size ───────────────────────────────────────────────────────────────────────────────────
 
 export interface CellRect { readonly x: number; readonly y: number; readonly w: number; readonly h: number }
@@ -259,6 +424,7 @@ export interface CellLayout {
   readonly strip: (CellRect & { readonly items: readonly StripItem[] }) | null;
   readonly absent: readonly { readonly id: string; readonly why: 'empty-browser' | 'popped-out' }[];
   readonly columns: number;
+  readonly terminalDividers: readonly TerminalSplitDivider[];
 }
 
 const round = (n: number): number => Math.round(n);
@@ -294,7 +460,7 @@ export function cellLayout(policy: DesktopCellLayoutPolicy, state: CellState, wi
   const x0 = sidebarW;
   const content = Math.max(0, width - sidebarW);
   const columnsAvail = gridColumnsFor(policy, windowWidth);
-  const base = { sidebar, absent, columns: columnsAvail };
+  const base = { sidebar, absent, columns: columnsAvail, terminalDividers: [] as readonly TerminalSplitDivider[] };
   if (live.length === 0) return { ...base, view: 'focus', slots: [], stripAs: 'none', strip: null };
   const byId = new Map(live.map((c) => [c.id, c]));
   const focus = byId.get(s.focus!) ?? live[0]!;
@@ -319,6 +485,42 @@ export function cellLayout(policy: DesktopCellLayoutPolicy, state: CellState, wi
   };
   // A window smaller than the tab bar (or the strip) still answers sizes ≥ 0 — the cell is there, just 0 px tall.
   const place = (c: CellSpec, role: SlotRole, r: CellRect): PlacedCell => ({ id: c.id, kind: c.kind, role, attention: !!c.attention, x: round(r.x), y: round(r.y), w: Math.max(0, round(r.w)), h: Math.max(0, round(r.h)) });
+  // Split-made terminal panes use their own tree. Ordinary terminals opened from the button/list remain in the strip.
+  const split = s.terminalSplit;
+  const splitIds = split ? terminalSplitLeaves(split.root).filter((id) => byId.has(id)) : [];
+  // A cell outside the split that has the focus is drawn large as before; a click on a split pane brings the split back.
+  if (split && splitIds.length >= 2 && s.view !== 'grid' && splitIds.includes(focus.id)) {
+    const splitCells = splitIds.map((id) => byId.get(id)!).filter(Boolean);
+    const others = orderOthers(live.filter((cell) => !splitIds.includes(cell.id)));
+    const stripW = others.length ? Math.min(policy.strip.maxPx, Math.max(policy.strip.minPx, round(content * 0.18))) : 0;
+    const paneW = Math.max(0, content - stripW);
+    const slots = terminalSplitRects(split.root, paneW, height)
+      .filter((rect) => splitCells.some((cell) => cell.id === rect.id))
+      .map((rect) => place(byId.get(rect.id)!, 'focus', { x: x0 + rect.x, y: rect.y, w: rect.w, h: rect.h }));
+    const strip = others.length ? { x: x0 + paneW, y: 0, w: stripW, h: height, items: stripItems(others, height, true) } : null;
+    return {
+      ...base,
+      view: 'focus',
+      slots,
+      stripAs: strip ? 'column' : 'none',
+      strip,
+      terminalDividers: terminalSplitDividers(split.root, paneW, height).map((divider) => ({ ...divider, x: divider.x + x0, ...(divider.direction === 'right' ? { start: divider.start + x0 } : {}) })),
+    };
+  }
+
+  // Older flat terminal state: retain its direction while it is migrated or when no split tree exists.
+  if (!split && state.terminalSplitDirection && live.length > 1 && live.every((cell) => cell.kind === 'terminal')) {
+    const down = state.terminalSplitDirection === 'down';
+    const count = live.length;
+    const ratio = count === 2 ? (state.sizes.focusRatio ?? 0.5) : 1 / count;
+    const slots = live.map((cell, index) => {
+      const first = index === 0;
+      return place(cell, 'focus', down
+        ? { x: x0, y: first ? 0 : height * ratio, w: content, h: first ? height * ratio : height * (1 - ratio) }
+        : { x: first ? x0 : x0 + content * ratio, y: 0, w: first ? content * ratio : content * (1 - ratio), h: height });
+    });
+    return { ...base, view: 'focus', slots, stripAs: 'none', strip: null };
+  }
 
   // ⌘⇧G — the grid: focus first, then by collapse priority; what does not fit waits in the strip as one line each.
   // The grid's columns also have to fit the centre itself: a column is never narrower than a strip column (strip.min_px),
@@ -344,7 +546,16 @@ export function cellLayout(policy: DesktopCellLayoutPolicy, state: CellState, wi
     // As square as it gets within the window's columns: 4 → 2 × 2 · 6 → 3 × 2 (2560) · 6 at 1440 → 2 × 2 + 2 in the strip.
     const cols = Math.min(gridColumns, Math.max(Math.ceil(inGrid.length / policy.grid.maxRows), Math.ceil(Math.sqrt(inGrid.length))));
     const rows = Math.ceil(inGrid.length / cols);
-    const slots = inGrid.map((c, i) => place(c, 'grid', { x: x0 + (i % cols) * (gridW / cols), y: Math.floor(i / cols) * (height / rows), w: gridW / cols, h: height / rows }));
+    const slots = inGrid.map((c, i) => {
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      const rowCols = Math.min(cols, inGrid.length - row * cols);
+      const left = round(col * gridW / rowCols);
+      const right = round((col + 1) * gridW / rowCols);
+      const top = round(row * height / rows);
+      const bottom = round((row + 1) * height / rows);
+      return place(c, 'grid', { x: x0 + left, y: top, w: right - left, h: bottom - top });
+    });
     const strip = over.length ? { x: x0 + gridW, y: 0, w: stripW, h: height, items: stripItems(over, height, true) } : null;
     return { ...base, view: 'grid', slots, stripAs: strip ? 'column' : 'none', strip };
   }
@@ -419,16 +630,36 @@ export function cellStateStorageKey(policy: DesktopCellLayoutPolicy, projectId: 
   return `${policy.cells.storageKey}.${projectId && projectId.trim() ? projectId.trim() : 'none'}`;
 }
 
+const writeTerminalSplit = (node: TerminalSplitNode): unknown => node.kind === 'pane'
+  ? { kind: 'pane', id: node.id }
+  : { kind: 'split', direction: node.direction, ratio: node.ratio, a: writeTerminalSplit(node.a), b: writeTerminalSplit(node.b) };
+
+const readTerminalSplit = (raw: unknown, seen = new Set<string>(), depth = 0): TerminalSplitNode | null => {
+  if (!raw || typeof raw !== 'object' || depth > 16) return null;
+  const r = raw as Record<string, unknown>;
+  if (r.kind === 'pane') {
+    if (typeof r.id !== 'string' || !ID_RE.test(r.id) || seen.has(r.id)) return null;
+    seen.add(r.id);
+    return { kind: 'pane', id: r.id };
+  }
+  if (r.kind !== 'split' || (r.direction !== 'right' && r.direction !== 'down')) return null;
+  const a = readTerminalSplit(r.a, seen, depth + 1);
+  const b = readTerminalSplit(r.b, seen, depth + 1);
+  if (!a || !b) return null;
+  const ratio = typeof r.ratio === 'number' && r.ratio > 0 && r.ratio < 1 ? r.ratio : 0.5;
+  return { kind: 'split', direction: r.direction, ratio, a, b };
+};
+
 /** What is remembered: the cells (attention is live state — not kept), the focus, the dragged sizes, the view. */
 export function writeCellState(state: CellState): string {
   return JSON.stringify({
     cells: state.cells.map((c) => ({
       id: c.id, kind: c.kind, ...(c.empty ? { empty: true } : {}), ...(c.poppedOut ? { poppedOut: true } : {}),
-      ...(c.terminalId ? { terminalId: c.terminalId, launcher: c.launcher ?? null } : {}),
+      ...(c.terminalId ? { terminalId: c.terminalId, launcher: c.launcher ?? null, ...(c.split ? { split: c.split } : {}) } : {}),
       ...(c.kind === 'app' && c.app ? { app: c.app } : {}),
       ...(c.kind === 'screen' && c.screen ? { screen: c.screen } : {}),
     })),
-    focus: state.focus, companion: state.companion, stripTop: state.stripTop, view: state.view, sizes: state.sizes,
+    focus: state.focus, companion: state.companion, stripTop: state.stripTop, view: state.view, ...(state.terminalSplitDirection ? { terminalSplitDirection: state.terminalSplitDirection } : {}), ...(state.terminalSplit ? { terminalSplit: { root: writeTerminalSplit(state.terminalSplit.root), focus: state.terminalSplit.focus } } : {}), sizes: state.sizes,
   });
 }
 
@@ -449,14 +680,17 @@ export function readCellState(text: string | null, policy: DesktopCellLayoutPoli
     if (cells.length >= policy.cells.maxCells) break;
     seen.add(c.id);
     const terminal = c.kind === 'terminal' && typeof c.terminalId === 'string' && ID_RE.test(c.terminalId)
-      ? { terminalId: c.terminalId, launcher: typeof c.launcher === 'string' && /^[a-z][a-z0-9-]*$/.test(c.launcher) ? c.launcher : null }
+      ? { terminalId: c.terminalId, launcher: isLauncherId(c.launcher) ? c.launcher : null }
       : {};
     const app = c.kind === 'app' ? readAppCell(c.app) : undefined;
     if (c.kind === 'app' && !app) continue; // an app cell that does not say what to run is dropped
     const screen = c.kind === 'screen' ? readScreenCell(c.screen) : undefined;
     if (c.kind === 'screen' && !screen) continue;
+    const splitValue = c.split && typeof c.split === 'object' ? c.split as Record<string, unknown> : null;
+    const split = c.kind === 'terminal' && splitValue && typeof splitValue.target === 'string' && ID_RE.test(splitValue.target) && splitValue.target !== c.id && (splitValue.direction === 'right' || splitValue.direction === 'down')
+      ? { split: { target: splitValue.target, direction: splitValue.direction } } as const : {};
     // A terminal without a PTY id is kept (a picker not answered yet); the host mints its id before it starts one.
-    cells.push({ id: c.id, kind: c.kind as CellKind, ...(c.empty === true ? { empty: true } : {}), ...(c.poppedOut === true ? { poppedOut: true } : {}), ...terminal, ...(app ? { app } : {}), ...(screen ? { screen } : {}) });
+    cells.push({ id: c.id, kind: c.kind as CellKind, ...(c.empty === true ? { empty: true } : {}), ...(c.poppedOut === true ? { poppedOut: true } : {}), ...terminal, ...split, ...(app ? { app } : {}), ...(screen ? { screen } : {}) });
   }
   if (cells.length === 0) return fallback;
   // Only an empty or popped-out browser left: the centre would be blank — the default cells come back in front of it.
@@ -467,12 +701,26 @@ export function readCellState(text: string | null, policy: DesktopCellLayoutPoli
   const id = (v: unknown): string | null => (typeof v === 'string' && seen.has(v) ? v : null);
   const ratio = (v: unknown, lo: number, hi: number): number | null => (typeof v === 'number' && v >= lo && v <= hi ? v : null);
   const sizes = (r.sizes && typeof r.sizes === 'object' ? r.sizes : {}) as Record<string, unknown>;
+  const rawSplit = r.terminalSplit && typeof r.terminalSplit === 'object' ? r.terminalSplit as Record<string, unknown> : null;
+  const splitRoot = rawSplit ? readTerminalSplit(rawSplit.root) : null;
+  const splitIds = splitRoot ? terminalSplitLeaves(splitRoot) : [];
+  const oldDirection = r.terminalSplitDirection === 'down' || r.terminalSplitDirection === 'right' ? r.terminalSplitDirection : undefined;
+  const terminalIds = cells.filter((cell) => cell.kind === 'terminal').map((cell) => cell.id);
+  const oldRoot = oldDirection && !splitRoot && terminalIds.length > 1
+    ? terminalIds.slice(1).reduce<TerminalSplitNode>((node, pane) => ({ kind: 'split', direction: oldDirection, ratio: 1 / (terminalIds.indexOf(pane) + 1), a: node, b: { kind: 'pane', id: pane } }), { kind: 'pane', id: terminalIds[0]! })
+    : null;
+  const acceptedRoot = splitRoot ?? oldRoot;
+  const acceptedIds = acceptedRoot ? terminalSplitLeaves(acceptedRoot) : [];
+  const terminalSplit = acceptedRoot && acceptedIds.length >= 2 && acceptedIds.every((pane) => cells.some((cell) => cell.id === pane && cell.kind === 'terminal'))
+    ? { root: acceptedRoot, focus: id(rawSplit?.focus) ?? acceptedIds[0]! } : undefined;
   return settle({
     cells,
     focus: id(r.focus),
     companion: id(r.companion),
     stripTop: Array.isArray(r.stripTop) ? r.stripTop.map(id).filter((x): x is string => !!x) : [],
     view: r.view === 'grid' ? 'grid' : 'focus',
+    ...(oldDirection ? { terminalSplitDirection: oldDirection } : {}),
+    ...(terminalSplit ? { terminalSplit } : {}),
     sizes: {
       focusRatio: ratio(sizes.focusRatio, policy.focus.minRatio, policy.focus.maxRatio),
       driverRatio: ratio(sizes.driverRatio, policy.dualFocus.minDriverRatio, policy.dualFocus.maxDriverRatio),

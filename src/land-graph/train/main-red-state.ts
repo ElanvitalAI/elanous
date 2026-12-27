@@ -1,10 +1,11 @@
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { LAND_TRAIN_GRAPH } from './body.js';
 import { appendJsonl, readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { opsNumber } from '../../kit/ops-values/reader.js';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { webBuildPath, type WebBuildRow } from './main-web-build.js';
 import { mainRedStatePath, type MainRedState } from '../../kit/silence-sources/index.js';
 
 export type Incident = MainRedState & { ratchetComplete?: boolean; ratchetScope?: string; checkedAt?: string; ratchetNames?: string[]; incidentHead?: string; mergedAt?: string; /** the same test name was RED on two measured commits in a row */ repeated?: boolean; files?: string[]; repairAt?: string; waiver?: boolean; slowdown?: number; goalId?: string; suspect?: string };
@@ -17,13 +18,28 @@ export function ratchetIncident(root: string): Incident | undefined {
   if (row.status === 'red' && /^[a-f0-9]{7,40}$/i.test(row.head) && row.failingChecks?.some(check => /ratchet/i.test(check))) return row;
 }
 
-export function saveIncident(root: string, row: Incident) {
-  const file = mainRedStatePath(root);
+/** For a person who opens the file: the first word says the whole state of main. `status` stays the result of the tests, because landings
+ *  and the install rail read it and a broken screen must not stop them; `checkStatus` says the same under its full name. */
+function writeStatus(root: string, row: Incident) {
+  const file = mainRedStatePath(root), { overall: _old, checkStatus: _same, ...rest } = row as Incident & { overall?: string; checkStatus?: string };
+  const overall = readJson<WebBuildRow>(webBuildPath(root))?.ok === false && row.status !== 'red' ? 'web-broken' : row.status;
   mkdirSync(dirname(file), { recursive: true });
   const tmp = file + '.' + randomUUID();
-  writeFileSync(tmp, JSON.stringify(row));
+  writeFileSync(tmp, JSON.stringify({ overall, checkStatus: row.status, ...rest }));
   renameSync(tmp, file);
+}
+
+export function saveIncident(root: string, row: Incident) {
+  writeStatus(root, row);
   recordInstallable(root, row);
+}
+
+/** The web build ends at another time than the tests: write the overall word again when it no longer fits. */
+export function freshenOverall(root: string) {
+  const row = readJson<Incident & { overall?: string }>(mainRedStatePath(root));
+  if (!row?.status || !row.head) return;
+  const broken = readJson<WebBuildRow>(webBuildPath(root))?.ok === false && row.status !== 'red';
+  if (row.overall !== (broken ? 'web-broken' : row.status)) writeStatus(root, row);
 }
 
 /** RAIL-RED-NEVER-STOPS-INSTALLS: the newest measured commit an install may use. A new RED keeps the last GREEN commit here, so installs go on
@@ -51,7 +67,7 @@ export function closeRatchetIncident(root: string, pr: number, sha: string, now 
   if (!/^[a-f0-9]{40}$/i.test(sha) || red?.fixPr !== pr) return false;
   // MAIN-GREEN-MEASURED: a merge closes the repair but measures nothing. `verify` reads stale, so the 30 s poll checks main next.
   closeInterval(root, red, now);
-  saveIncident(root, { status: 'verify', head: sha, mergedAt: now.toISOString(), failingChecks: red.failingChecks, fixPr: pr });
+  saveIncident(root, { status: 'verify', head: sha, mergedAt: now.toISOString(), failingChecks: red.failingChecks, fixPr: pr, goalId: red.goalId });
   return true;
 }
 
@@ -60,9 +76,16 @@ function closeInterval(root: string, red: Incident | undefined, now: Date) {
   if (red?.redSince) appendJsonl(historyPath(root, now), { ...red, greenAt: now.toISOString() });
 }
 
-export function recordGreen(root: string, sha: string, now: Date, red = ratchetIncident(root)) {
+export function pendingRatchetIncident(root: string): Incident | undefined {
+  const red = ratchetIncident(root);
+  if (red) return red;
+  const row = readJson<Incident>(mainRedStatePath(root));
+  return row?.status === 'verify' ? row : undefined;
+}
+
+export function recordGreen(root: string, sha: string, now: Date, red = pendingRatchetIncident(root)) {
   closeInterval(root, red, now);
-  saveIncident(root, { status: 'green', head: sha, checkedAt: now.toISOString(), failingChecks: [], fixPr: red?.fixPr });
+  saveIncident(root, { status: 'green', head: sha, checkedAt: now.toISOString(), failingChecks: [], fixPr: red?.fixPr, goalId: red?.goalId });
 }
 
 export const historyPath = (root: string, now: Date) =>
@@ -71,7 +94,7 @@ export const historyPath = (root: string, now: Date) =>
 export const retryableRepair = (status: string) => ['failed', 'carded', 'done'].includes(status);
 
 export function mainRepairPolicy() {
-  const graph = parseYaml(readFileSync(LAND_TRAIN_GRAPH, 'utf8')) as {
+  const graph = readGraphFile(LAND_TRAIN_GRAPH) as {
     supervisors: { role: string; params: { main_ratchet_repair: { kind: string; world: string } } }[];
   };
   return graph.supervisors.find(s => s.role === 'primary')!.params.main_ratchet_repair;

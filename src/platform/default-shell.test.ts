@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 
+import policy from '../../graphs/policies/shell-profiles.yaml';
 import { posixShellHint, requirePosixShell, requirePosixShellCommand, resolvePosixShell, quoteFor, scriptShell, shellArgsFor, userShell } from './default-shell.js';
 
 describe('resolvePosixShell', () => {
@@ -164,4 +165,33 @@ test('an empty policy read cannot reuse the default policy', () => {
     expect(() => userShell({ readShellProfiles })).toThrow('shell-profiles');
     expect(() => scriptShell({ readShellProfiles })).toThrow('shell-profiles');
   }
+});
+
+test('webterm selection and argv come from the same injected policy', () => {
+  const changed = {
+    ...policy,
+    webterm: { ...policy.webterm, login_args: ['-l', '--login-from-policy'], powershell_utf8: ['-NoExit', '-Command', 'Write-Output policy-utf8'] },
+    profiles: {
+      ...policy.profiles,
+      pwsh: { ...policy.profiles.pwsh, interactive: ['-NoLogo', '-CustomInteractive'] },
+    },
+  };
+  const readShellProfiles = () => changed;
+  expect(userShell({
+    platform: 'win32', readShellProfiles, env: { PATH: 'C:\\Tools' },
+    existsSync: (path) => path === 'C:\\Tools\\pwsh.exe', gitExecPath: () => undefined,
+  }, 'webterm')).toEqual({
+    path: 'C:\\Tools\\pwsh.exe', kind: 'pwsh',
+    args: ['-NoLogo', '-CustomInteractive', '-NoExit', '-Command', 'Write-Output policy-utf8'],
+  });
+  expect(userShell({
+    platform: 'linux', readShellProfiles, shellPath: '/bin/zsh',
+    env: { SHELL: '/bin/bash', PATH: '/bin' },
+    existsSync: (path) => path === '/bin/zsh',
+  }, 'webterm')).toEqual({ path: '/bin/zsh', kind: 'zsh', args: ['-l', '--login-from-policy'] });
+  // The cached default policy is unchanged for a lookup that injects nothing.
+  expect(userShell({
+    platform: 'linux', shellPath: '/bin/zsh', env: { PATH: '/bin' },
+    existsSync: (path) => path === '/bin/zsh',
+  }, 'webterm').args).toEqual(['-l', '-i']);
 });

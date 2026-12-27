@@ -29,6 +29,7 @@ import { envLiteral } from '../platform/env-literal.js';
 import { describeResetCreditExpiry } from './codex-reset-credit-state.js';
 import { visibleWidth } from '../tui-string-width.js';
 import { debug } from '../debug/log.js';
+import { sharedAcpUsage } from './shared-acp-usage.js';
 import { listCodexResetCredits, type CodexResetCreditsResult } from './codex-reset-credits.js';
 import {
   buildZaiUsageView, fetchZaiQuota, getZaiApiKey, readZaiLedger,
@@ -167,20 +168,26 @@ export function resetAcpUsageCacheForTest(): void {
   acpUsageCache.clear();
 }
 
-async function liveAcpUsage(backend: 'agy' | 'claude'): Promise<AcpUsagePools | null> {
+async function liveAcpUsage(backend: 'agy' | 'claude'): Promise<{ at: number; value: AcpUsagePools } | null> {
   const { ACP_LLM_BACKENDS, acpBackendInstalled } = await import('../llm/acp-llm/backends.js');
   const profile = ACP_LLM_BACKENDS[backend];
   // The status command is the vendor CLI itself (`agy` · `claude`), not the ACP adapter.
   if (!acpBackendInstalled({ ...profile, bin: { command: profile.usage.command, extra: profile.bin.extra } })) return null;
   const { readAcpSubscriptionUsage } = await import('../llm/acp-llm/provider.js');
-  return await readAcpSubscriptionUsage(backend);
+  const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+  // A vendor read is stopped after 60 s; a claim older than two of them belongs to a process that is gone.
+  return await sharedAcpUsage(backend, async () => ({ pools: (await readAcpSubscriptionUsage(backend)).pools }),
+    { stateRoot: elanousStateRoot(), shareMs: 10 * 60_000, failMs: 2 * 60_000, claimMs: 2 * 60_000 }); // not-policy: how long one reading is shared (DIRECTOR 12-25)
 }
 
 /** One row per vendor pool: the five-hour window on the credits axis, the weekly window on the subscription axis.
  *  No CLI (or the test runtime without a seam) = no rows (0 rows ≠ 0% used). */
 async function collectAcpRows(backend: 'agy' | 'claude', deps: UnifiedUsageDeps): Promise<AccountUsageRow[]> {
-  const read = deps.readAcpUsage ?? (process.env.NODE_ENV === 'test' ? async () => null : liveAcpUsage);
   const nowMs = (deps.now ?? Date.now)();
+  const read = async (): Promise<{ at: number; value: AcpUsagePools | null }> => {
+    if (deps.readAcpUsage) return { at: nowMs, value: await deps.readAcpUsage(backend) };
+    return (process.env.NODE_ENV === 'test' ? null : await liveAcpUsage(backend)) ?? { at: nowMs, value: null };
+  };
   let value: AcpUsagePools | null;
   const cached = deps.readAcpUsage ? undefined : acpUsageCache.get(backend);
   let observedAtMs = nowMs;
@@ -195,7 +202,8 @@ async function collectAcpRows(backend: 'agy' | 'claude', deps: UnifiedUsageDeps)
     if (!cached.ok) return failed('ACP quota query failed');
     value = cached.value;
   } else {
-    try { value = await read(backend); acpUsageCache.set(backend, { at: nowMs, ok: true, value }); }
+    // The stamp is the reading's own: a shared answer may be some minutes old.
+    try { ({ at: observedAtMs, value } = await read()); acpUsageCache.set(backend, { at: observedAtMs, ok: true, value }); }
     catch (err) {
       acpUsageCache.set(backend, { at: nowMs, ok: false, value: null });
       const detail = err instanceof Error ? err.message : String(err);
@@ -725,7 +733,7 @@ function logOpenRouterKeyUnavailable(reason: OpenRouterKeyUnavailableReason, det
   debug.log('usage', OPENROUTER_KEY_UNAVAILABLE_EVENT, detail === undefined ? { reason } : { reason, detail });
 }
 
-async function collectOpenRouterRows(deps: UnifiedUsageDeps): Promise<AccountUsageRow[]> {
+export async function collectOpenRouterRows(deps: UnifiedUsageDeps = {}): Promise<AccountUsageRow[]> {
   // ⛔ 시험 런타임은 seam 이 없으면 «키 없음»으로 본다 — 키 캐시는 «파일»이라 env 스크럽을 통과해
   //   기존 시험들이 실제 네트워크를 치게 된다(seam 을 모르는 옛 시험이 다수).
   const key = (deps.openRouterKey ?? (process.env.NODE_ENV === 'test' ? () => undefined : getOpenRouterApiKey))();

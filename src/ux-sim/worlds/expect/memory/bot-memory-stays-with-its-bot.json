@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/BOT-MEMORY-STAYS-WITH-ITS-BOT": {
+      "expect": "green",
+      "greenSince": "BOT-MEMORY-STAYS-WITH-ITS-BOT",
+      "reason": "Bot memories are isolated, filtered by provenance, and can be forgotten; read failures are visible."
+    }
+  }
+}

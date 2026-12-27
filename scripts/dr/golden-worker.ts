@@ -1,5 +1,6 @@
 // Controller side only. The guest receives a shell script, never the controller's credentials.
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { serverBunPolicy } from '../../src/kit/server-bun/index.js';
@@ -172,6 +173,8 @@ export function checkImage(output: string, tip: number, version: string, now = D
   const row = judgeReadiness(p, asked, Math.abs(now / 1000 - Number(p.epoch)), tip,
     { hqVersion: version, maxPatchLag: contract.maxPatchLag }, 'bake');
   const failed: string[] = [...row.failed];
+  const sceneTools = ['typst', 'pwsh'] as const;
+  for (const tool of sceneTools) if (row.toolchain?.tools[tool] !== true) failed.push(`scene tool: ${tool}`);
   for (const action of ['gate-pregate', 'test-shard', 'fleet-goal', 'hand-tab']) {
     const lane = contract.placement?.actions[action]?.runtime;
     if (!lane || !contract.lanes.has(lane)) throw Error('Missing readiness lane for ' + action);
@@ -194,16 +197,25 @@ export function verifyWorker(output: string, tip: number, version: string, now =
   return said;
 }
 
+function stageWorker(dir: string) {
+  for (const file of tools) {
+    const dest = join(dir, file);
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(join(process.env.ELANOUS_SEAT_STATE || join(process.env.HOME!, seat), file.slice(seat.length)), dest);
+  }
+}
+
 if (import.meta.main) {
   const [, , mode, arg, version] = process.argv;
   switch (mode) {
-    case 'stage':
-      for (const file of tools) {
-        const dest = join(arg!, file);
-        mkdirSync(dirname(dest), { recursive: true });
-        copyFileSync(join(process.env.ELANOUS_SEAT_STATE || join(process.env.HOME!, seat), file.slice(seat.length)), dest);
-      }
+    case 'stage': stageWorker(arg!); break;
+    case 'prepare': {
+      stageWorker(arg!);
+      const scan = spawnSync('bash', [join(import.meta.dir, 'golden-secret-scan.sh'), arg!], { stdio: ['ignore', 'ignore', 'inherit'] });
+      if (scan.status !== 0) throw Error('Worker secret scan failed');
+      console.log(workerSetup(arg!));
       break;
+    }
     case 'setup': console.log(workerSetup(arg!)); break;
     case 'probe': console.log(workerProbe()); break;
     case 'user': console.log(spot.providers.gcp.user); break;

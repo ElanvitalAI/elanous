@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MsgStore } from '../msg/msg-store.js';
 import { busPost, readBus } from '../op-context-bus/bus.js';
-import { answerOwnInbox, busItemFor, mailDigestItemIds, oneLineReply, pendingOwnMail } from './own-inbox.js';
+import { answerOwnInbox, busItemFor, mailDigestItemIds, oneLineReply, orderDoneWhen, orderOutcomeOfReply, pendingOwnMail } from './own-inbox.js';
 
 const root = mkdtempSync(join(tmpdir(), 'own-inbox-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -82,6 +82,22 @@ test('a voice that throws leaves the mail delivered (not seen · not acked) and 
   } finally { store.close(); }
 });
 
+test('retryable action reply remains pending until the voice succeeds', async () => {
+  const { store } = fresh();
+  try {
+    const id = store.post({ from: 'HAND-11', to: 'COS', kind: 'request', body: 'Please handle this action reply' }).id;
+    const base = { address: 'COS', store, l0: 'OP', now: new Date() };
+    const first = await answerOwnInbox({ ...base, voice: async () => ({ reply: 'timeout', refs: [], folded: true, retryable: true }) });
+    expect(first).toMatchObject({ answered: 0, failed: [id] });
+    expect(store.explicitAck('COS', id)).toBeNull();
+    expect(pendingOwnMail(store, 'COS', Date.now()).map(m => m.id)).toContain(id);
+    const next = await answerOwnInbox({ ...base, voice: async () => ({ reply: 'Handled', refs: [], folded: false }) });
+    expect(next.answered).toBe(1);
+    expect(store.explicitAck('COS', id)).not.toBeNull();
+    expect((await answerOwnInbox({ ...base, voice: async () => { throw new Error('duplicate'); } })).read).toBe(0);
+  } finally { store.close(); }
+});
+
 test('reverse direction: loop requests a tab, tab replies via reply_to, loop marks the reply seen/acked without ping-pong', async () => {
   const { store } = fresh();
   try {
@@ -100,4 +116,57 @@ test('reverse direction: loop requests a tab, tab replies via reply_to, loop mar
     expect(store.explicitAck('COS', tabReplyId)).toBe('acked');
     expect(store.listReplies(tabReplyId)).toEqual([]);
   } finally { store.close(); }
+});
+
+test('deadline-only order includes ordered action and due in commitment row, read-only reply stays open, done/blocked closes on time', async () => {
+  const { dir, store } = fresh();
+  try {
+    const now = new Date();
+    const deadline = new Date(now.getTime() + 30 * 60_000).toISOString();
+    const action1 = '열차 대기 PR 3개 먼저 태워라';
+    const action2 = '수리 레인 막힘 해소';
+    const id1 = store.post({ from: 'OP', to: 'TRAIN-MANAGER', kind: 'request', intent: 'request', needsAck: true, deadlineAt: deadline, body: action1 }).id;
+    const id2 = store.post({ from: 'OP', to: 'TRAIN-MANAGER', kind: 'request', intent: 'request', needsAck: true, deadlineAt: deadline, body: action2 }).id;
+    expect(orderDoneWhen(store.getMessage(id1)!)).toContain(action1);
+    expect(orderDoneWhen(store.getMessage(id1)!)).toContain(deadline);
+    const acked: string[] = [];
+    const rep = await answerOwnInbox({
+      address: 'TRAIN-MANAGER',
+      store,
+      l0: 'OP',
+      now,
+      voice: async (m) => ({
+        reply: m.id === id1 ? `미확인 · 확인한다 (#${m.id})` : `done: 수리 레인 해소 완료 · verify: lane=clear (#${m.id})`,
+        refs: [`mail:${m.id}`],
+        folded: false,
+      }),
+      bus: (item, space) => { const res = busPost(dir, item, { space }); return res.kind === 'posted' ? res.entry.id : res.id; },
+      busAck: (id) => { acked.push(id); return true; },
+    });
+    expect(rep.answered).toBe(2);
+    const commitments = readBus(dir, 'OP').filter(i => i.type === 'commitment');
+    expect(commitments.length).toBe(2);
+    const c1 = commitments.find(c => c.refs[0] === `msg:${id1}`)!;
+    const c2 = commitments.find(c => c.refs[0] === `msg:${id2}`)!;
+    expect(c1.due).toBe(deadline);
+    expect(c1.doneWhen).toContain(action1);
+    expect(c2.due).toBe(deadline);
+    expect(c2.doneWhen).toContain(action2);
+    expect(acked).toEqual([c2.id]);
+  } finally { store.close(); }
+});
+
+test('orderOutcomeOfReply rejects bare done, bare blocked, unverified done, and read-only acks; accepts verified done and reasoned blocked', () => {
+  expect(orderOutcomeOfReply('')).toBeNull();
+  expect(orderOutcomeOfReply('done')).toBeNull();
+  expect(orderOutcomeOfReply('done (#12)')).toBeNull();
+  expect(orderOutcomeOfReply('done: PR 3개 병합 완료')).toBeNull();
+  expect(orderOutcomeOfReply('done: 확인한다 · verify: ok')).toBeNull();
+  expect(orderOutcomeOfReply('미확인 · 확인한다 (#12)')).toBeNull();
+  expect(orderOutcomeOfReply('blocked')).toBeNull();
+  expect(orderOutcomeOfReply('blocked (#12)')).toBeNull();
+  expect(orderOutcomeOfReply('blocked: 확인 중')).toBeNull();
+  expect(orderOutcomeOfReply('done: PR 3개 병합 완료 · verify: train-status green (#12)')).toBe('done');
+  expect(orderOutcomeOfReply('done: fixed · 근거: bun test pass')).toBe('done');
+  expect(orderOutcomeOfReply('blocked: CI 잠금 해제 대기 · verify: lock-owner=OP (#12)')).toBe('blocked');
 });

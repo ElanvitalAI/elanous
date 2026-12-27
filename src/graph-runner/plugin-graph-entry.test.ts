@@ -100,6 +100,28 @@ test('plugin graph API validates declared input before enqueue and rejects ambig
   expect((await handlePluginGraphApiRun(request('{"item":"ok"}'), 'fixture', { graphFiles: [file, file], dispatch })).status).toBe(409);
 });
 
+test('v2 graph API finds graph.id and retains validation and ambiguity guards', async () => {
+  const file = fixture();
+  writeFileSync(file, readFileSync(file, 'utf8').replace('graph_id: fixture', 'apiVersion: elanous.dev/graph/v2\ngraph: { id: fixture }'));
+  const calls: unknown[] = [];
+  const dispatch = (async (input: unknown) => { calls.push(input); return {} as never; }) as NonNullable<Parameters<typeof handlePluginGraphApiRun>[2]>['dispatch'];
+  const request = (body = '{"item":"ok"}') => new Request('http://localhost/v1/graph-plugins/fixture/run', {
+    method: 'POST', headers: { 'idempotency-key': 'request-0001' }, body,
+  });
+  const deps = { graphFiles: [file], stateRoot: dirname(file), dispatch };
+  expect((await handlePluginGraphApiRun(request(), 'unknown', deps)).status).toBe(404);
+  expect((await handlePluginGraphApiRun(request('{"item":7}'), 'fixture', deps)).status).toBe(422);
+  expect((await handlePluginGraphApiRun(request(), 'fixture', { ...deps, graphFiles: [file, file] })).status).toBe(409);
+  expect((await handlePluginGraphApiRun(request(), 'fixture', deps)).status).toBe(202);
+  expect(calls).toHaveLength(1);
+});
+
+test('v2 hook declaration uses graph.id and refuses invalid identity', () => {
+  const doc = { apiVersion: 'elanous.dev/graph/v2', graph: { id: 'fixture' }, triggers: { hook_in: { hook: 'fixture-hook', secret_ref: 'fixture.secret', danger: 'read' } } };
+  expect(graphHookInTriggers(doc)).toEqual([{ graphId: 'fixture', hook: 'fixture-hook', secretRef: 'fixture.secret', danger: 'read' }]);
+  expect(() => graphHookInTriggers({ ...doc, graph: { id: '../bad' } })).toThrow('valid graph_id');
+});
+
 test('API declaration rejects missing operator auth and malformed schema', () => {
   expect(() => graphApiTrigger({ graph_id: 'fixture', triggers: { api: { auth: 'none', input_schema: { type: 'object' } } } })).toThrow();
   expect(() => graphApiTrigger({ graph_id: 'fixture', triggers: { api: { auth: 'operator', input_schema: { type: 'object', properties: { item: { type: 'secret' } } } } } })).toThrow();
@@ -169,8 +191,21 @@ test('API trigger binds concurrent and restarted delivery to one run and rejects
 test('TRIGGER-WEBHOOK-ONE-DOOR: workflow-runtime webhook-router graph path and legacy declarations fail closed', async () => {
   const file = fixture();
   const source = createWebhookSource();
-  expect(() => source.subscribeGraph(file, async () => ({ ok: true, runId: 'unexpected' })))
-    .toThrow(/TRIGGER-WEBHOOK-ONE-DOOR/);
+  const calls: string[] = [];
+  source.subscribeGraph(file, async () => { calls.push('hook-in'); return { ok: true, runId: 'unexpected' }; });
+  await source.start();
+  expect(source.subscriptions()).toEqual([]);
+  expect((await source.dispatch({ method: 'POST', path: '/hooks/fixture', headers: {}, body: '{}' }))?.status).toBe(404);
+  expect(calls).toEqual([]);
+
+  const graphFile = join(dirname(file), 'webhook-graph.yaml');
+  writeFileSync(graphFile, 'graph_id: direct\ntriggers:\n  webhook:\n    method: POST\n    path: /hooks/direct\n    auth: { type: bearer, token: test-token }\n');
+  source.subscribeGraph(graphFile, async request => { calls.push(request.body); return { ok: true, runId: 'direct-run' }; });
+  expect((await source.dispatch({ method: 'POST', path: '/hooks/direct', headers: {}, body: 'denied' }))?.status).toBe(401);
+  expect(calls).toEqual([]);
+  expect((await source.dispatch({ method: 'POST', path: '/hooks/direct', headers: { authorization: 'Bearer test-token' }, body: 'accepted' }))?.status).toBe(202);
+  expect(calls).toEqual(['accepted']);
+  await source.stop();
   const legacyResult = await handlePluginGraphWebhook(file, { method: 'POST', path: '/hooks/fixture', body: '{}' });
   expect(legacyResult.ok).toBe(false);
   expect(legacyResult.error).toContain('TRIGGER-WEBHOOK-ONE-DOOR');

@@ -107,7 +107,7 @@ import { isOpenRouterDeepSeekWireModel, nonEmptyReasoningDetails, openRouterDeep
 import { resolveModelAlias } from './intelligence-map/model-alias.js';
 import { BUILTIN_CATALOG, reasoningEffortCeiling as reasoningEffortCeilingOf } from './intelligence-map/model-catalog.js';
 import { inferProviderFromModel as registryInferProviderFromModel } from './registry/normalize.js';
-import { isOpenRouterNativeModelId } from './llm/runtime-model-family.js';
+import { inferRuntimeLlmModelFamily, isOpenRouterNativeModelId } from './llm/runtime-model-family.js';
 import { closestMatches } from './tool-name-suggest.js';
 import { createProviderToolNameMap } from './llm-tool-name.js';
 import { assertNoTopLevelToolSchemaCombinators, isOpenRouterGrokModel } from './llm-tool-schema.js';
@@ -1891,7 +1891,7 @@ export async function* streamCodexResponsesEvents(
      *  capture the id and thread `previousResponseId` on the next
      *  call. Best-effort; null/undefined if the backend skips the
      *  event. */
-    onResponseCreated?: (id: string, model?: string) => void;
+    onResponseCreated?: (id: string | undefined, model?: string) => void;
     /** The answer's headers, before its body: the account's used percent is in them. */
     onAnswerHeaders?: (headers: Headers) => void;
     /** Unused configured fallbacks. Overload k times switches before retries. */
@@ -2033,10 +2033,9 @@ export async function* streamCodexResponsesEvents(
       // full-input mode automatically (no id, no continuation).
       if (type === 'response.created') {
         const id = parsed.response?.id;
-        if (typeof id === 'string' && id.length > 0 && extra.onResponseCreated) {
-          const model = parsed.response?.model;
-          extra.onResponseCreated(id, typeof model === 'string' && model.length > 0 ? model : undefined);
-        }
+        const model = parsed.response?.model;
+        extra.onResponseCreated?.(typeof id === 'string' && id.length > 0 ? id : undefined,
+          typeof model === 'string' && model.length > 0 ? model : undefined);
       }
       if (type === 'response.output_item.added' || type === 'response.output_item.done') {
         if (parsed.item?.type === 'message') {
@@ -3415,8 +3414,9 @@ function buildLocalProvider(opts: {
   baseUrlOverride?: string;
   modelOverride?: string;
   apiKey?: string;
+  redirect?: RequestRedirect;
 } = {}): LLMProvider {
-  const { baseUrlOverride, modelOverride, apiKey } = opts;
+  const { baseUrlOverride, modelOverride, apiKey, redirect } = opts;
   const defaultModel = modelOverride || LOCAL_LLM_MODEL;
   return {
     name: 'local',
@@ -3502,13 +3502,22 @@ function buildLocalProvider(opts: {
           autoNoThink: !!preset.behaviors.auto_prepend_no_think,
         });
       }
-      yield* streamOpenAIEvents(url, apiKey, body, opts.signal, undefined, undefined, allowAutomaticContinuation(opts), undefined, undefined, undefined, opts);
+      yield* streamOpenAIEvents(url, apiKey, body, opts.signal, undefined, undefined, allowAutomaticContinuation(opts), undefined, redirect, undefined, opts);
     },
     async *chat(messages, opts = {}) { yield* textOnly(this.streamChat!(messages, opts)); },
   };
 }
 
 export const LocalProvider: LLMProvider = buildLocalProvider();
+
+/** On-device only: no DNS, configured remote endpoint, or HTTP redirect. */
+export function makeOnDeviceProvider(baseUrl: string, model: string): LLMProvider {
+  const url = new URL(baseUrl);
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password || url.search || url.hash)
+    throw new Error('On-device model endpoint must use HTTP on 127.0.0.1');
+  if (!model.trim() || /^(local-llm|local):/i.test(model.trim())) throw new Error('Invalid on-device model identifier');
+  return buildLocalProvider({ baseUrlOverride: url.href.replace(/\/$/, ''), modelOverride: model, redirect: 'error' });
+}
 
 /** Config-routed Local LLM provider. Mirrors makeAnthropic / makeCodex /
  *  makeGemini precedence: `cfg.baseUrl > LOCAL_LLM_URL env`,
@@ -3779,7 +3788,7 @@ function configuredHqProxyProvider(): LLMProvider {
 }
 
 const AUTOMATIC_PROVIDER_ORDER = ['grok', 'anthropic', 'gemini', 'local'] as const;
-const PROVIDER_DECISION_ORDER = ['grok', 'anthropic', 'openai', 'gemini', 'local', 'openrouter', 'timelyrouter'] as const;
+export const PROVIDER_DECISION_ORDER = ['grok', 'anthropic', 'openai', 'gemini', 'local', 'openrouter', 'timelyrouter'] as const;
 const SUBSCRIPTION_DECISION_ORDER = ['openai-codex', 'grok'] as const;
 
 type AutomaticProviderName = typeof AUTOMATIC_PROVIDER_ORDER[number];
@@ -3849,12 +3858,7 @@ export function codexOAuthAvailable(): boolean {
   // SIM-RUN-NO-ACCOUNT-ROTATION: sim / fake-LLM runs never probe host Codex mirrors or trigger real account rotation.
   if (!testLiveActive() && process.env.ELANOUS_LLM_MODE !== 'real' && testFakeLlmFencesInjectedProvider(process.env)) return false;
   if (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1' || codexAccountReadStorePath(authStorePath()) !== authStorePath()) {
-    try {
-      readCodexOwnerMirrorForRun();
-      return true;
-    } catch {
-      return false;
-    }
+    return probeCodexOwnerMirror();
   }
   try {
     const account = resolveCodexAccount(process.env, { storedHome: (key) => loadTokens(key)?.codexHome });
@@ -4403,7 +4407,7 @@ function finalizeStreamingProviderModel(provider: LLMProvider, model: string): {
   // ACP-PARITY-MODEL-REFS — an `agy:`/`claude:` ref is a route: whatever provider a caller pinned, the ref's
   // subscription CLI answers (never an HTTP provider sent a model name it cannot serve, never a paid fallback).
   const acp = acpLlmProviderForModel(model);
-  if (acp) return { provider: acp, model };
+  if (acp) return { provider: acp.name === 'acp:hq' && provider.name === acp.name && provider.defaultModel === model ? provider : acp, model };
   if (!isKnownProviderName(provider.name)) return { provider, model };
 
   const finalized = finalizeProviderModelCompatibility({
@@ -4890,6 +4894,10 @@ async function consumeProviderText(
     const event = typeof step.result.value === 'string' ? { type: 'text' as const, delta: step.result.value } : step.result.value;
     if ((event.type === 'text' && event.delta.length > 0)
       || (event.type === 'reasoning' && event.kind !== 'summary_part_added' && event.delta.length > 0)) receivedToken = true;
+    if (event.type === 'context_window') {
+      try { opts.onContextWindow?.({ used: event.used, size: event.size, ...(event.breakdown ? { breakdown: event.breakdown } : {}) }); } catch { /* telemetry must not interrupt text */ }
+      continue;
+    }
     if (event.type === 'usage') {
       usage = accumulateUsage(usage, event.usage);
       try {
@@ -5079,10 +5087,13 @@ async function streamLLMCore(
     if (!opts.usageRole) debug.log('llm.role', 'outside-role', {
       provider: activeProvider.name, model: activeModel, site: opts.usageSite ?? 'stream-llm',
     }, { level: 'warn' });
-    let answeredModel = activeModel;
+    let answeredModel: string | null = activeModel;
     const effectiveOpts = { ...opts, onResolvedProvider: (name: string, model: string) => {
       answeredModel = model;
       opts.onResolvedProvider?.(name, model);
+    }, onUnnamedAnswer: (name: string) => {
+      answeredModel = null;
+      opts.onUnnamedAnswer?.(name);
     }, ...(maxTokens !== undefined ? { maxTokens } : {}),
       llmCallSelectionSource: opts.llmCallSelectionSource ?? (modelOverride === undefined && attemptedProviders.size > 1 ? 'fallback'
         : opts.preferExplicitProvider || opts.initialProvider || opts.sessionId ? 'session'
@@ -5145,7 +5156,7 @@ async function streamLLMCore(
     if (consumed.ok) {
       await recordChildFirstLlmResponse({ status: 'ok' });
       try {
-        logAgentTurnUsage(answeredModel, consumed.usage, { providerName: activeProvider.name, startedOn, site: opts.usageSite ?? 'stream-llm', role: opts.usageRole, phase: opts.usagePhase, jobKind: opts.usageJobKind, ...(opts.sessionId ? { sessionId: opts.sessionId } : {}) });
+        logAgentTurnUsage(answeredModel, consumed.usage, { providerName: activeProvider.name, requestedModel: activeModel, startedOn, site: opts.usageSite ?? 'stream-llm', role: opts.usageRole, phase: opts.usagePhase, jobKind: opts.usageJobKind, ...(opts.sessionId ? { sessionId: opts.sessionId } : {}) });
       } catch { /* best-effort observation */ }
       debug.log('llm', 'outcome', { provider: activeProvider.name, status: 'ok', kind: 'streamLLM', finishReason: consumed.finishReason ?? null, durationMs: Date.now() - started });
       debug.log('llm.router.done', 'streamLLM', {
@@ -5419,6 +5430,8 @@ export interface StreamWithToolsHandlers {
   onText(delta: string, fullAcrossTurns: string): void;
   /** Transient user-visible status emitted by stream recovery (not model text). */
   onStatus?(line: string): void;
+  /** Restricted catalogs can explain a denied call without dispatching or repairing it. */
+  refuseUnknownTool?: (name: string) => Record<string, string>;
   /** Dispatch a tool call. Returning undefined/null throws in the loop so
    *  callers should always return a JSON-serializable value (can be an
    *  error object — the model will see it as a tool_result either way).
@@ -5479,6 +5492,7 @@ export interface StreamWithToolsHandlers {
   ): void;
   /** Optional: notify with per-request usage telemetry emitted by provider streams. */
   onUsage?(usage: import('./prompt-cache/types.js').AnthropicUsage): void;
+  onContextWindow?(window: { used: number; size: number; breakdown?: Record<string, number> }): void;
   /** Y2·1 (2026-05-17) — server-side image generation result. Fires
    *  when the Codex provider streams an `image` event (Responses API
    *  `image_generation_call` output item). Callers that opted into
@@ -7240,13 +7254,13 @@ function maybeEnrichFinalAnswerWithVerifyContext(
   return `${finalText.trim()}\n\n${supplement}`;
 }
 
-function maybeEnrichFinalAnswerWithFinalizationSnapshot(
+function buildFinalAnswerSupplementFromSnapshot(
   finalText: string,
   editedFiles: readonly string[],
   verificationState: VerificationLoopState,
   snapshot: FinalizationPolicySnapshot,
   workDepth?: { difficulty: WorkDifficulty } | null,
-): string {
+): string | null {
   const trimmed = finalText.trim();
   const supplement = snapshot.finalVerificationSummary;
   // ELN-DEPTH-BY-DIFFICULTY-AND-RETRO — 턴 끝 관문(CX-6 과 같은 관문 코드): 최종 답이
@@ -7254,9 +7268,9 @@ function maybeEnrichFinalAnswerWithFinalizationSnapshot(
   // 못 미치면 supplement 유무·needsHelp 와 무관하게 관문 줄을 붙여 되돌린다.
   if (workDepth && !checkDepthRequirement(workDepth.difficulty, trimmed).ok) {
     const gated = injectDepthGateIntoSupplement(workDepth.difficulty, trimmed, supplement);
-    if (gated) return `${trimmed}\n\n${gated}`;
+    if (gated) return gated;
   }
-  if (!supplement) return finalText;
+  if (!supplement) return null;
   const mentionsEditedFile = editedFiles.some((file) => trimmed.includes(file));
   const mentionsVerifyCommand = verificationState.lastCommand ? trimmed.includes(verificationState.lastCommand) : false;
   const mentionsVerifySummary = verificationState.lastSummary ? trimmed.includes(verificationState.lastSummary) : false;
@@ -7277,8 +7291,8 @@ function maybeEnrichFinalAnswerWithFinalizationSnapshot(
     || (!mentionsVerifyHint && verificationDisplayHints.length > 0)
     || (!mentionsResolutionHint && snapshot.recommendation.resolutionHints.length > 0)
     || (!mentionsVerifyHistory && verificationState.history.length > 1);
-  if (!needsHelp) return finalText;
-  return `${finalText.trim()}\n\n${supplement}`;
+  if (!needsHelp) return null;
+  return supplement;
 }
 
 const EMPTY_EXECUTION_SIGNAL_DETAILS: ExecutionSignalDetails = {
@@ -8584,7 +8598,7 @@ function ambientSeatForUsage(): string | undefined {
 }
 
 /** Observe usage with optional site/role metadata; a provider-name string remains supported. */
-export function logAgentTurnUsage(model: string, usage: LLMUsage | 'unmeasured', providerNameOrOptions?: string | { providerName?: string; site?: string; role?: UsageRole; phase?: string; jobKind?: string; sessionId?: string; missingReason?: 'provider-call-failed'; startedOn?: string }): void {
+export function logAgentTurnUsage(model: string | null, usage: LLMUsage | 'unmeasured', providerNameOrOptions?: string | { providerName?: string; requestedModel?: string; site?: string; role?: UsageRole; phase?: string; jobKind?: string; sessionId?: string; missingReason?: 'provider-call-failed'; startedOn?: string }): void {
   try {
     const providerName = typeof providerNameOrOptions === 'string' ? providerNameOrOptions : providerNameOrOptions?.providerName;
     const seatStamp = ambientSeatForUsage();
@@ -8596,9 +8610,10 @@ export function logAgentTurnUsage(model: string, usage: LLMUsage | 'unmeasured',
     //   tokens even on paths that run outside an ambient session scope (logs.db session_id column).
     const sessionId = (typeof providerNameOrOptions === 'string' ? undefined : providerNameOrOptions?.sessionId)
       ?? getAmbientSessionId() ?? undefined;
-    const billing = billingRouteForProvider(providerName, model);
+    const costModel = model ?? (typeof providerNameOrOptions === 'string' ? undefined : providerNameOrOptions?.requestedModel);
+    const billing = billingRouteForProvider(providerName, costModel ?? '');
     const values = usage === 'unmeasured' ? undefined : usage;
-    const costFields = values ? llmUsageCostFields(model, values, undefined, billing) : null;
+    const costFields = values && costModel ? llmUsageCostFields(costModel, values, undefined, billing) : null;
     debug.log('llm.usage', 'llm-usage', {
       site,
       ...(role !== undefined ? { role } : {}),
@@ -8607,6 +8622,7 @@ export function logAgentTurnUsage(model: string, usage: LLMUsage | 'unmeasured',
       ...(sessionId ? { sessionId } : {}),
       ...(seatStamp ? { seat: seatStamp } : {}),
       model,
+      ...(model === null && costModel && values ? { costModel: 'requested' } : {}),
       ...(values?.provider !== undefined && { provider: values.provider }),
       // ⭐ `provider` 는 «선 어댑터»(openai/anthropic)다 — 과금 주체는 별칭 칸으로(BACKLOG B10).
       ...(providerName ? { billingProvider: providerName.replace(/^auto:/, ''), billing } : {}),
@@ -8616,9 +8632,9 @@ export function logAgentTurnUsage(model: string, usage: LLMUsage | 'unmeasured',
       ...(values?.estimated ? { estimated: true } : {}),
       ...(values?.cacheReadInputTokens !== undefined && { cacheReadInputTokens: values.cacheReadInputTokens }),
       ...(values?.cacheCreationInputTokens !== undefined && { cacheCreationInputTokens: values.cacheCreationInputTokens }),
-      ...(costFields ?? { measured: false, missingReason: (typeof providerNameOrOptions === 'string' ? undefined : providerNameOrOptions?.missingReason) ?? 'provider-usage-absent', cost: { kind: 'unknown', model } }),
+      ...(costFields ?? { measured: false, missingReason: model === null ? 'answer-model-unknown' : (typeof providerNameOrOptions === 'string' ? undefined : providerNameOrOptions?.missingReason) ?? 'provider-usage-absent', cost: { kind: 'unknown', model } }),
       // ⭐ 모델 오케스트레이션 코어 — 호출마다 {등급·계기}(토큰·비용·계정은 위 칸). 문면 0 · 사다리에 없으면 칸 없음.
-      ...(() => { try { return modelOrchestrationCore().callFields({ provider: providerName, model }); } catch { return {}; } })(),
+      ...(() => { try { return model ? modelOrchestrationCore().callFields({ provider: providerName, model }) : {}; } catch { return {}; } })(),
     });
     const rawCost = costFields?.cost as { kind?: string; usd?: number | null; apiEquivalentUsd?: number } | undefined;
     const startedOn = typeof providerNameOrOptions === 'string' ? undefined : providerNameOrOptions?.startedOn;
@@ -8626,7 +8642,7 @@ export function logAgentTurnUsage(model: string, usage: LLMUsage | 'unmeasured',
       (require('./kit/resource-facts/auto-paid.js') as typeof import('./kit/resource-facts/auto-paid.js')).recordAutoPaid({
         provider: providerName.replace(/^auto:/, ''), run: seatStamp ?? sessionId ?? site, usd: typeof rawCost?.usd === 'number' ? rawCost.usd : null });
     }
-    if (values && (values.inputTokens !== undefined || values.outputTokens !== undefined || typeof rawCost?.usd === 'number')) {
+    if (costModel && values && (values.inputTokens !== undefined || values.outputTokens !== undefined || typeof rawCost?.usd === 'number')) {
       try {
         const { meterLlmCallSpend } = require('./kit/alloc/index.js') as typeof import('./kit/alloc/index.js');
         const allocBilling = rawCost?.kind === 'included' ? 'subscription' as const
@@ -8636,7 +8652,7 @@ export function logAgentTurnUsage(model: string, usage: LLMUsage | 'unmeasured',
         const provider = (providerName?.replace(/^auto:/, '') || values.provider || 'unknown');
         meterLlmCallSpend({
           provider,
-          model,
+          model: costModel,
           ...(values.inputTokens !== undefined ? { inputTokens: values.inputTokens } : {}),
           ...(values.outputTokens !== undefined ? { outputTokens: values.outputTokens } : {}),
           usd,
@@ -8673,20 +8689,18 @@ export type FinalAnswerSupplementAttachment = (
 ) => string | null | undefined;
 
 /** Final-answer supplement attachment point: call the optional
- *  `onAppendFinalAnswerSupplement` handler and return the final answer text
- *  with its supplement appended (or the original text when the handler is
- *  absent or yields nothing). No numeric thresholds are applied. */
+ *  `onAppendFinalAnswerSupplement` handler and return the final text and
+ *  the exact normalized supplement that was appended. */
 export function attachFinalAnswerSupplement(
   handlers: { onAppendFinalAnswerSupplement?: FinalAnswerSupplementAttachment },
   req: FinalAnswerSupplementAttachmentRequest,
-): string {
-  const provider = handlers.onAppendFinalAnswerSupplement;
-  if (!provider) return req.finalText;
-  const supplement = provider(req);
-  if (typeof supplement !== 'string' || supplement.trim().length === 0) return req.finalText;
+): { finalText: string; supplement: string | null } {
+  const value = handlers.onAppendFinalAnswerSupplement?.(req);
+  const supplement = typeof value === 'string' ? value.trim() : '';
+  if (!supplement) return { finalText: req.finalText, supplement: null };
   const base = req.finalText;
-  if (base.length === 0 || base.endsWith('\n')) return base + supplement.trim();
-  return base + '\n\n' + supplement.trim();
+  const separator = base.length === 0 || base.endsWith('\n') ? '' : '\n\n';
+  return { finalText: base + separator + supplement, supplement };
 }
 
 export const GPT6_CODEX_GUARD_IDS = [
@@ -8884,6 +8898,7 @@ export async function streamLLMWithTools(
         opts.onResolvedProvider?.(name, model);
       },
       onUsage: usage => { opts.onUsage?.(usage); handlers.onUsage?.(usage); },
+      onContextWindow: window => { opts.onContextWindow?.(window); handlers.onContextWindow?.(window); },
     });
     // Even the no-tools path emits onTurnComplete so callers can treat
     // tool and text-only turns uniformly when persisting chat history.
@@ -9524,7 +9539,7 @@ export async function streamLLMWithTools(
       return turn === 0 ? base : { ...base, toolChoice: undefined };
     };
     let turnOpts = buildTurnOpts();
-    let answeredModel = activeModel;
+    let answeredModel: string | null = activeModel;
     // reasoning-heavy family(codex/claude/gemini/grok/local)는 침묵 추론 구간이 길어 idle watchdog 를
     // family-aware 로 상향(2026-07-19 goal-exec → 아크4 전-family). fast/mini(gpt·other)만 45s 유지.
     const idleTimeout = resolveStreamIdleTimeout(opts, activeProvider, activeModel);
@@ -9677,6 +9692,10 @@ export async function streamLLMWithTools(
             onResolvedProvider: (name, model) => {
               answeredModel = model;
               opts.onResolvedProvider?.(name, model);
+            },
+            onUnnamedAnswer: name => {
+              answeredModel = null;
+              opts.onUnnamedAnswer?.(name);
             },
             ...(providerRequestSizeGuard ? { requestSizeGuard: providerRequestSizeGuard } : {}),
             signal: attemptAbort.signal,
@@ -10163,6 +10182,9 @@ export async function streamLLMWithTools(
         turnFinishReason = ev.reason;
         opts.onFinishReason?.(ev.reason);
         debug.log('llm.stream', 'provider-finish', { provider: activeProvider.name, model: activeModel, turn, finishReason: ev.reason });
+      } else if (ev.type === 'context_window') {
+        const room = { used: ev.used, size: ev.size, ...(ev.breakdown ? { breakdown: ev.breakdown } : {}) };
+        for (const tell of [opts.onContextWindow, handlers.onContextWindow]) try { tell?.(room); } catch { /* a report must not end the answer */ }
       } else if (ev.type === 'text_phase') {
         turnTextPhase = ev.phase;
         turnCodexTextPhase = ev.phase === 'final' ? 'final_answer' : 'commentary';
@@ -10228,8 +10250,8 @@ export async function streamLLMWithTools(
         if (observedPromptTokens > 0) previousInputTokens = observedPromptTokens;
         // ⭐ 주 에이전트 턴의 토큰·비용을 «게이트 없이» 남긴다(2026-09-24 실측: 이 줄이 없어 3시간 `llm.usage`
         //   18행이 전부 곁가지 두 자리였고, 하니스 런 비용의 거의 전부가 관측 밖이었다). 곁가지와 같은 모양 ·
-        //   모르는 모델은 금액 대신 `cost.kind='unknown'`. runId 는 debug.log 가 붙인다. 실패해도 턴은 계속.
-        logAgentTurnUsage(answeredModel, ev.usage, { providerName: activeProvider.name, startedOn, role: opts.usageRole, phase: opts.usagePhase, jobKind: opts.usageJobKind, ...(opts.sessionId ? { sessionId: opts.sessionId } : {}) });
+        //   응답 모델이 없으면 요청 모델로 비용을 계산한다. runId 는 debug.log 가 붙인다. 실패해도 턴은 계속.
+        logAgentTurnUsage(answeredModel, ev.usage, { providerName: activeProvider.name, requestedModel: activeModel, startedOn, role: opts.usageRole, phase: opts.usagePhase, jobKind: opts.usageJobKind, ...(opts.sessionId ? { sessionId: opts.sessionId } : {}) });
         // Wave A1 (2026-05-04) — turn-level cache hit rate forensic.
         // Each provider's usage event carries inputTokens / outputTokens
         // / cacheReadInputTokens (when cache hit). Emit the per-turn
@@ -10371,20 +10393,22 @@ export async function streamLLMWithTools(
         executionLoopState,
         verificationLoopState,
       );
-      const finalText = maybeEnrichFinalAnswerWithFinalizationSnapshot(
+      const snapshotSupplement = buildFinalAnswerSupplementFromSnapshot(
         visibleText,
         editedFilePaths,
         verificationLoopState,
         finalization,
         opts.workDepth,
       );
+      const finalText = snapshotSupplement ? `${visibleText.trim()}\n\n${snapshotSupplement}` : visibleText;
       // 검증 보충 — final-answer supplement attachment point: let the caller
       // append verification-recency / loop-closure wording after the final
       // answer (on top of the onFinalAnswerSupplement foundation from PR #27520).
-      const attachedText = attachFinalAnswerSupplement(handlers, { answer: visibleText.trim(), finalText });
-      if (attachedText !== visibleText) {
-        const answer = visibleText.trim();
-        handlers.onFinalAnswerSupplement?.({ answer, supplement: attachedText.slice(answer.length).trim(), finalText: attachedText });
+      const attachment = attachFinalAnswerSupplement(handlers, { answer: visibleText.trim(), finalText });
+      const attachedText = attachment.finalText;
+      const supplement = [snapshotSupplement, attachment.supplement].filter((text): text is string => !!text).join('\n\n');
+      if (supplement) {
+        handlers.onFinalAnswerSupplement?.({ answer: visibleText.trim(), supplement, finalText: attachedText });
       }
       if (attachedText !== fullText) handlers.onText('', attachedText);
       emitTurnComplete(attachedText);
@@ -11393,6 +11417,9 @@ export async function streamLLMWithTools(
         // just-summoned tool as a hallucination, which is exactly the
         // summon→re-summon→give-up loop this arc fixes.
         const knownToolNames = activeTools.map(t => t.name);
+        if (handlers.refuseUnknownTool && !knownToolNames.includes(call.name)) {
+          return { result: handlers.refuseUnknownTool(call.name), isError: true, phaseRejected: false };
+        }
         if (knownToolNames.length > 0 && !knownToolNames.includes(call.name)) {
           const repair = resolveToolCallRepair(call.name, knownToolNames);
           if (repair.kind === 'repaired') {
@@ -12841,7 +12868,7 @@ import { resolveCodexAccount, effectiveCodexHome, accountNameFromStoreKey as cod
 import { codexCreditSpendReason } from './oauth/codex-billing-route.js';
 import { join } from 'node:path';
 import {
-  CODEX_API_BASE_URL, getCodexUserAgent, loadFreshCodexAuthState, readCodexOwnerMirrorForRun,
+  CODEX_API_BASE_URL, getCodexUserAgent, loadFreshCodexAuthState, probeCodexOwnerMirror,
 } from './oauth/codex.js';
 import { extractChatGPTClaims } from './oauth/jwt.js';
 
@@ -14118,7 +14145,24 @@ export function getProviderForConfig(
     }
     // LLM-PROVIDER-ACP-CLAUDE-CONFIG — the configured provider itself is the route (no model ref required).
     case 'acp:claude': {
-      const route = acpLlmProviderForModel(decision.model.startsWith('claude:') ? decision.model : 'claude:');
+      let target = decision.model;
+      if (!target.startsWith('claude:')) {
+        const isClaudeFamily = Boolean(target) && (
+          inferRuntimeLlmModelFamily(target) === 'anthropic'
+          || inferProviderFromModel(target) === 'anthropic'
+        );
+        if (isClaudeFamily) {
+          target = `claude:${target}`;
+        } else {
+          if (target) {
+            debug.log('llm.router', 'acp-claude-non-claude-model-dropped', {
+              model: target,
+            }, { level: 'warn' });
+          }
+          target = 'claude:';
+        }
+      }
+      const route = acpLlmProviderForModel(target);
       if (!route) throw new Error('unknown provider: acp:claude');
       return route;
     }

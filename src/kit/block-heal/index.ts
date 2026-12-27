@@ -138,7 +138,7 @@ export function stepBody(s: HealStep, p: BlockHealPolicy): string {
   const b = s.block; const head = `[${p.sender} · 막힌 칸 자가 치유 · ${s.cls}] ${b.cell} (${b.version}) — ${b.by} 가 ${b.on} 를 기다림 ${b.at.slice(0, 16)}Z`;
   const reason = b.reason ? `\n막힌 이유: ${b.reason.slice(0, 240)}` : '';
   switch (s.action) {
-    case 'disk': return `${head}${reason}\n할 일: ${b.by} 의 호스트에서 hand-wt-age 정리(eln hand workspace gc --worktrees --detach) — 끝나면 eln work resume ${b.cell}`;
+    case 'disk': return `${head}${reason}\n할 일: ${b.by} 의 호스트에서 hand-wt-age 정리(eln hand workspace gc --worktrees (삭제는 --apply --allowed-by <허용 근거>)) — 끝나면 eln work resume ${b.cell}`;
     case 'nudge': return `${head}${reason}\n할 일: 이 칸의 판정(영수·head 대조)을 이번 틱에 — 판정이 막혔으면 이유를 한 줄로 ${b.by} 에게`;
     case 'assign-owner': return `${head}${reason}\n할 일: 이 칸의 주인으로 다음 작성자를 지정하거나 직접 이어받는다(인계)`;
     case 'repoint': return `${head}${reason}\n${b.on} 는 답하지 않는다(${s.why.slice(0, 160)}) — 이 막힘을 ${s.to} 로 옮겼다. 답 또는 해제를 부탁한다`;

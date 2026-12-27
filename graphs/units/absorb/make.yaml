@@ -1,0 +1,13 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: absorb-make, version: 1.0.0, layer: unit, purpose: "Make absorb content using the configured model" }
+entry: make
+terminal: [done, rework, needs-human, failed]
+unit: { inputs: [ask, context, prior], outputs: [result, evidence], exits: [done, rework, needs-human, failed] }
+nodes:
+  - { id: make, type: prompt, recipe: 'prompt:make', max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: rework, type: gate, max_visits: 1 }
+  - { id: needs-human, type: hitl, max_visits: 1 }
+  - { id: failed, type: observe, max_visits: 1 }
+edges:
+  - { from: make, on: outcome, map: { done: done, rework: rework, needs-human: needs-human, failed: failed }, fallback: [{ node: failed, requires: [] }] }

@@ -37,6 +37,7 @@ function setup(backend: AcpLlmBackendId, opts: { callShape?: 'agy-1.5.27'; claud
   if (opts.callShape) env.FAKE_ACP_LLM_MCP_CALL_SHAPE = opts.callShape;
   if (opts.rejectMcp) env.FAKE_ACP_LLM_REJECT_MCP = '1';
   if (opts.mcpFail) env.FAKE_ACP_LLM_MCP_FAIL = opts.mcpFail;
+  if (opts.mcpFail?.startsWith('stdio')) env.FAKE_ACP_LLM_MCP_NO_HTTP = '1'; // the second try is the stdio relay
   const pool = new AcpLlmPool(profile, { policy: { ...POLICY, ...opts.policy }, env, readRssMb: opts.readRssMb ?? (async () => 100) });
   pools.push(pool);
   const metrics: AcpCallMetrics[] = [];
@@ -75,14 +76,14 @@ async function toolLoop(provider: ReturnType<typeof setup>['provider'], model: s
 }
 
 describe('A12 native tools over MCP — two round trips, then the answer', () => {
-  test('agy: stdio relay · permission for our tools allowed · same process and session across the three calls', async () => {
+  test('agy: http without being advertised · permission for our tools allowed · same process and session across the three calls', async () => {
     const { provider, metrics, pool } = setup('agy');
     const { rounds } = await toolLoop(provider, 'agy:gemini-4-neon-high', { get_weather: 'sunny 21C', get_time: '09:00' });
     expect(rounds.map((r) => callsOf(r).map((c) => [c.name, c.args]))).toEqual([[['get_weather', { city: 'Seoul' }]], [['get_time', { city: 'Seoul' }]], []]);
     expect(rounds.map((r) => r.at(-1))).toEqual([{ type: 'finish', reason: 'tool_calls' }, { type: 'finish', reason: 'tool_calls' }, { type: 'finish', reason: 'stop' }]);
     expect(textOf(rounds[2]!)).toBe('Seoul: sunny 21C · 09:00');
     expect(metrics.map((m) => [m.tools, m.session, m.prompts, m.nativeToolCalls, m.emulatedToolCalls, m.agentToolCalls])).toEqual([
-      ['stdio', 'fresh', 1, 1, 0, 0], ['stdio', 'parked', 0, 1, 0, 0], ['stdio', 'parked', 0, 0, 0, 0],
+      ['http', 'fresh', 1, 1, 0, 0], ['http', 'parked', 0, 1, 0, 0], ['http', 'parked', 0, 0, 0, 0],
     ]);
     expect(metrics.map((m) => [m.permissionAsked, m.permissionDenied])).toEqual([[1, 0], [1, 0], [0, 0]]);
     expect(pool.stats()).toMatchObject({ workers: 1, busy: 0 });
@@ -153,7 +154,8 @@ describe('A12 native tools over MCP — two round trips, then the answer', () =>
   test('a peer with neither transport falls back to the JSON reply contract', () => {
     const agent = { getCapabilities: () => ({ mcp: { http: false, sse: false } }) } as unknown as PoolAgent;
     expect(pickMcpTransport({ ...ACP_LLM_BACKENDS.claude, mcp: { ...ACP_LLM_BACKENDS.claude.mcp, transports: ['http'] } }, agent)).toBeNull();
-    expect(pickMcpTransport(ACP_LLM_BACKENDS.agy, agent)).toBe('stdio');
+    expect(pickMcpTransport(ACP_LLM_BACKENDS.agy, agent)).toBe('http'); // agy takes http without advertising it (12-25, 1.5.25)
+    expect(pickMcpTransport({ ...ACP_LLM_BACKENDS.agy, mcp: { ...ACP_LLM_BACKENDS.agy.mcp, httpUnadvertised: false } }, agent)).toBe('stdio');
     const http = { getCapabilities: () => ({ mcp: { http: true, sse: true } }) } as unknown as PoolAgent;
     expect(pickMcpTransport(ACP_LLM_BACKENDS.claude, http)).toBe('http');
   });
@@ -270,7 +272,7 @@ describe('A15 steering and goal (claude extensions, used when advertised)', () =
     const { provider, metrics, pool } = setup('claude', { claude: true });
     let given = false;
     const drain = () => { if (given) return []; given = true; return ['please also mention XYZ']; };
-    const run = collect(provider.streamChat!([user('MARK:steer')], { model: 'claude:x', sessionId: 'eln-steer-1', drainPendingUserInput: drain }));
+    const run = collect(provider.streamChat!([user('MARK:steer')], { model: 'claude:claude-opus-5-5-high', sessionId: 'eln-steer-1', drainPendingUserInput: drain }));
     await new Promise((r) => setTimeout(r, 400));
     signalUrgentSteer('eln-steer-1');
     const text = textOf(await run);
@@ -291,9 +293,10 @@ describe('A15 steering and goal (claude extensions, used when advertised)', () =
 
   test('a goal set between turns is on the session the next turn continues', async () => {
     const { provider } = setup('claude', { claude: true });
-    const r1 = textOf(await collect(provider.streamChat!([user('MARK:echo start')], { model: 'claude:x', sessionId: 'eln-goal-1' })));
+    const r1 = textOf(await collect(provider.streamChat!([user('MARK:echo start')], { model: 'claude:x', sessionId: 'eln-goal-1', personReads: true })));
     expect(await acpLlmSteer('eln-goal-1', { goal: 'ship the release' })).toBe('goal-set');
     const r2 = textOf(await collect(provider.streamChat!([user('MARK:echo start'), { role: 'assistant', content: r1 }, user('MARK:goal')], { model: 'claude:x', sessionId: 'eln-goal-1' })));
+    expect(r1).toContain('x is not available right now'); // the line about the model is part of the answer, and the session still goes on
     expect(r2).toBe('goal=ship the release');
     expect(await acpLlmSteer('eln-nobody', { goal: null })).toBe('no-session');
   }, 15_000);

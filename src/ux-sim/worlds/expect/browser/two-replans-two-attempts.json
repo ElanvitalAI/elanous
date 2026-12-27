@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/TWO-REPLANS-TWO-ATTEMPTS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Concurrent replans have unique attempts and sequential runs count on."
+    }
+  }
+}

@@ -27,8 +27,8 @@ export function situationDir(root?: string): string {
 export function writeSituation(
   stateRoot: string,
   tp: TpSnap,
-  dir: string = situationDir(),
-  options: { reviewCap?: () => number | null; handSwitch?: HandSwitchRead; resourceLedger?: string; aExecutionKpi?: () => Situation['aExecutionKpi'] } = {},
+  dir: string = situationDir(stateRoot),
+  options: { reviewCap?: () => number | null; handSwitch?: HandSwitchRead; resourceLedger?: string; aExecutionKpi?: () => Situation['aExecutionKpi']; outputDir?: string } = {},
 ): Situation | null {
   try {
     let openBlocks: Record<string, number> | null = null; let judgeWaitMin: number | null = null;
@@ -190,9 +190,10 @@ export function writeSituation(
       pickableWhy: supply?.pickableWhy ?? null, pickableFloor: supply?.pickableFloor ?? null, blockResolveP50Min, fleetGoalsDonePerHour, fleetGoalsToPrRatio, ...deskKpi, ...inventory, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs)?.p50Min ?? null,
       ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, reviewDeadRows, ...pipe,
       handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, hqStandby, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
-    mkdirSync(dir, { recursive: true });
-    const tmp = join(dir, `${SITUATION_FILE}.${process.pid}.tmp`);
-    writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, join(dir, SITUATION_FILE));
+    const outputDir = options.outputDir ?? dir;
+    mkdirSync(outputDir, { recursive: true });
+    const tmp = join(outputDir, `${SITUATION_FILE}.${process.pid}.tmp`);
+    writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, join(outputDir, SITUATION_FILE));
     unmeasuredKpiRx(stateRoot, s as unknown as Record<string, unknown>, new Date(Number.isFinite(nowMs) ? nowMs : Date.now()));
     return s;
   } catch { return null; }

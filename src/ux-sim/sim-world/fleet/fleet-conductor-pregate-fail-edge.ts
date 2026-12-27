@@ -129,6 +129,7 @@ export async function runPregateBoardEdge(root: string) {
         ports: {
           ...live.ports,
           mergedOnMain: () => false,
+          openPrs: () => [], openPrsStrict: () => null, boardDedup: () => ({ unread: 'synthetic' }),
           hosts: () => [],
           pregatePoll: pr => ({ rc: 1, lastLine: JSON.stringify({
             status: 'RED', head: HEAD, receipt: '/receipt.json', receiptSha256: hash(receipt(pr)),

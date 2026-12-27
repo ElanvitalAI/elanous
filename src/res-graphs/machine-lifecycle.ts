@@ -1,3 +1,4 @@
+import { healing } from './supply-value.js';
 import { appendFileSync, statSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -41,6 +42,8 @@ export interface MachineDoors {
   hold?(): void | Promise<void>;
   /** The replacement still serves — the old worker never retires without it. */
   serving?(fresh: string): boolean;
+  /** A separate real-work proof, when readiness is not enough for this kind of worker. */
+  work?(fresh: string): Promise<boolean>;
 }
 /** volumeGb = the provider's size before this step (null = unread) · expanded = the volume was already larger than the guest. */
 export interface DiskGrowth { outcome: 'grown' | 'expanded' | 'cooldown' | 'capped' | 'error' | 'no-door'; volumeGb: number | null; targetGb?: number; error?: string }
@@ -122,9 +125,9 @@ export function machinePlan(root: string, h: HostFact, event: MachineEvent) {
   const gate = liveReadinessGate();
   const replace = readinessRemedy(h, null, gate.contract ?? null).remedy === 'replace' || h.preemptible;
   const disk = diskPlan(root, h, event);
-  // An absent disk measurement is not evidence that the disk hold has cleared.
-  const diskCleared = !disk.low && (typeof h.diskFreeMb === 'number' && Number.isFinite(h.diskFreeMb) && h.diskFreeMb > 0
-    || typeof event.diskPercent === 'number' && Number.isFinite(event.diskPercent) && event.diskPercent >= 0 && event.diskPercent <= 100);
+  // Zero free bytes are a full disk, not an unread probe. A percentage with no free-byte reading is not a clearance either:
+  // only a finite free amount above the grow line, with the plan not low, is evidence the hold's cause is gone.
+  const diskCleared = typeof h.diskFreeMb === 'number' && Number.isFinite(h.diskFreeMb) && h.diskFreeMb >= 0 && !disk.low && h.diskFreeMb / 1024 >= growBelowGb(root);
   // The base probe can pass while every granted role is still blocked by sanity.
   const roles = new Set([...h.roles, ...(h.tags ?? []).filter(t => t.startsWith('role:')).map(t => t.slice(5))]);
   const blocked = event.passed && roles.size > 0 && [...roles].every(role =>
@@ -155,7 +158,10 @@ export async function machineLifecycle(root: string, h: HostFact, event: Machine
   const state: MachineState = { ...prev, at: event.measuredAt, failures };
   if (diskCleared) delete state.held;
   // Recovery may have finished a preparation that failed earlier: hand over to that machine, never launch a second one.
-  const successor = prev.successor ?? (reason === 'disk' && prev.preparing && doors.serving?.(prev.preparing) ? prev.preparing : undefined);
+  // A replacement that reached readiness but failed its real-work proof is
+  // still the same candidate. Reuse its recorded name once it serves; never
+  // buy a second machine for the same cause.
+  const successor = prev.successor ?? (prev.preparing && doors.serving?.(prev.preparing) ? prev.preparing : undefined);
   const save = () => {
     const tmp = file + '.' + crypto.randomUUID();
     writeFileSync(tmp, JSON.stringify(state));
@@ -170,7 +176,7 @@ export async function machineLifecycle(root: string, h: HostFact, event: Machine
     let timedOut = false;
     const grow = async () => {
       const unlock = tryAdvisoryFileLock(file + '.grow.lock');
-      if (!unlock) { replace = false; return; }
+      if (!unlock) { replace = prev.preparing !== undefined; return; }
       try {
         let growth: DiskGrowth = { outcome: 'no-door', volumeGb: null };
         if (doors.growDisk) try { growth = await doors.growDisk(gb => diskNext(root, gb)); }
@@ -188,7 +194,10 @@ export async function machineLifecycle(root: string, h: HostFact, event: Machine
               try {
                 const report = JSON.parse(readFileSync(join(root, 'host-readiness/last.json'), 'utf8')) as { results: (MachineEvent & { host: string })[] };
                 const latest = report.results.filter(row => row.host === old).sort((a, b) => Date.parse(b.measuredAt) - Date.parse(a.measuredAt))[0];
-                if (latest && Date.parse(latest.measuredAt) > Date.parse(event.measuredAt) && latest.outcome === 'ready') return;
+                if (latest && Date.parse(latest.measuredAt) > Date.parse(event.measuredAt) && latest.outcome === 'ready'
+                  && typeof latest.diskPercent === 'number' && Number.isFinite(latest.diskPercent) && latest.diskPercent >= 0 && latest.diskPercent <= 100
+                  && typeof h.diskFreeMb === 'number' && Number.isFinite(h.diskFreeMb) && h.diskFreeMb / 1024 >= growBelowGb(root)
+                  && !diskPlan(root, h, latest).low) return;
               } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
             }
             await doors.hold?.();
@@ -218,6 +227,7 @@ export async function machineLifecycle(root: string, h: HostFact, event: Machine
   }
   if (reason === 'disk' && replace && may.buy && h.paid && !h.preemptible) state.preparing ??= '';
   save();
+  let finish: (() => void) | undefined;
   let claimed = false;
   let release: (() => void) | null = null;
   try {
@@ -230,6 +240,10 @@ export async function machineLifecycle(root: string, h: HostFact, event: Machine
       },
       async withdraw(fresh) { if (fresh) { state.successor = fresh; state.cause ??= reason; save(); } await doors.withdraw(fresh); },
       retire() { doors.retire(); delete state.successor; delete state.preparing; delete state.cause; save(); } };
+    if (successor && doors.work && !await doors.work(successor)) {
+      doors.escalate('drain: replacement ' + successor + ' has not done real work — the old worker stays');
+      return;
+    }
     await executeMachine(root, old, reason, handover, () => {
       if (!h.paid || reason === 'keep' || reason === 'disk' && !replace) return 'keep';
       if (successor && doors.serving && !doors.serving(successor)) {
@@ -262,10 +276,12 @@ export async function machineLifecycle(root: string, h: HostFact, event: Machine
       writeFileSync(claim, event.measuredAt, { flag: 'wx' });
       claimed = true;
       if (reason === 'repair' || reason === 'recover') return reason;
+      if (!successor && h.preemptible && reason !== 'idle') finish = healing(root, old, 'replacement',
+        new Date(Date.now() + opsNumber('supply-value.yaml#replacement_min', root) * 60_000));
       return reason === 'idle' || successor ? 'idle' : 'replace';
     }, h.preemptible, successor);
   } finally {
-    try { if (claimed) unlinkSync(claim); }
+    try { (finish as (() => void) | undefined)?.(); if (claimed) unlinkSync(claim); }
     finally { (release as (() => void) | null)?.(); }
   }
 }
@@ -289,6 +305,11 @@ export async function executeMachine(root: string, old: string, reason: string |
         case 'verify': if (!await doors.verify(fresh)) throw Error('Not ready'); break;
         case 'live':
           await doors.live(fresh || old);
+          // Readiness is only admission. Before the old worker can be withdrawn,
+          // the replacement must complete one real unit of work. A failed proof
+          // leaves the old worker serving and is retried by the normal lifecycle
+          // state, rather than proceeding to drain.
+          if (decision === 'replace' && fresh && doors.work && !await doors.work(fresh)) throw Error('Replacement real work failed');
           // Without leave to delete, the new machine is simply one more: the old one is asked about on the next pass.
           if (decision !== 'replace') outcome = decision;
           else if (doors.keepsOld) outcome = 'scale-out';
@@ -319,5 +340,5 @@ export async function executeMachine(root: string, old: string, reason: string |
     appendFileSync(join(dir, 'ledger.jsonl'), JSON.stringify(row) + '\n');
     return { ok: true, outcome, result: row };
   } } } });
-  if (fault || result.status !== 'done') throw Error('Machine lifecycle failed at ' + (fault || decision), { cause });
+  if (fault || result.status !== 'done') throw Error('Machine lifecycle failed at ' + (fault || decision) + (error ? ': ' + error : ''), { cause });
 }

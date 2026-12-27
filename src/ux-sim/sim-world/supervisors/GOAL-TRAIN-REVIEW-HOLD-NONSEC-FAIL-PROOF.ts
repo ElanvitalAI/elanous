@@ -71,7 +71,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       for (const kind of ['legacy', 'core', 'unknown', 'mixed'] as const) {
         const pr: PrInfo = { number: prs.length + 1, head, base: 'main', draft: false, state: 'OPEN', title: 'Synthetic repair', author: 'fixture', files: [file] };
         prs.push(pr);
-        const dir = join(liveGreenDir(seat, {}), `${pr.number}-${head.slice(0, 12)}-fixture`);
+        const dir = join(liveGreenDir(seat, { NODE_ENV: 'test' }), `${pr.number}-${head.slice(0, 12)}-fixture`);
         const receipt = { pr: pr.number, head, host: 'fixture', status: 'GREEN', focused: ['fixture.test.ts'],
           steps: [{ name: 'focused', exit: 0 }], security: { scanned: true, status: 'CLEAR', candidates: [] } };
         writePregateReceipt(dir, receipt, receipt);

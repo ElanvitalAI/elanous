@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57491-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The merged scene resolves with consistent casing and a landing tick admits only a same-head green receipt."
+    }
+  }
+}

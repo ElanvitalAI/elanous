@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { simSceneIndex } from '../kit/requirement-judge/sim-evidence.js';
 import { tickTimeoutMs } from '../kit/tick-clock/index.js';
 import { collectPrFacts } from './collector.js';
+import { readMetaPr } from '../kit/pr-facts/meta-batch.js';
 import { contractSecurityClear, contractUnregisteredScenes } from '../kit/requirement-judge/contract-evidence.js';
 import type { GoalContract } from '../kit/goal-contract/index.js';
 
@@ -37,7 +38,7 @@ describe('scene sets cached per scene registry', () => {
     const s = setup({ diffScenes: [], diffScenesHead: H, diffScenesScoped: true });
     expect(collectPrFacts([44562], s.deps).get(44562)!.diffScenes).toEqual([SCENE]);
     expect(s.reads()).toBe(1);
-    const row = JSON.parse(readFileSync(join(s.cacheDir, 'pr-meta.json'), 'utf8'))['44562'];
+    const row = readMetaPr(join(s.cacheDir, 'pr-meta.json'), 44562)!;
     expect(row.diffScenesIndex).toMatch(/^\d+:[0-9a-f]+$/);
     const again = setup({ diffScenes: [SCENE], diffScenesHead: H, diffScenesScoped: true, diffScenesIndex: row.diffScenesIndex, diffScenesPolicy: row.diffScenesPolicy });
     expect(collectPrFacts([44562], again.deps).get(44562)!.diffScenes).toEqual([SCENE]);

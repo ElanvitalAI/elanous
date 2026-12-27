@@ -6,7 +6,8 @@ import { afterEach, expect, it, test } from 'bun:test';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { ElanStage } from './ElanStage';
-import { daemonOf, fakeDaemon, KD_OPEN, page, statusOf, tiles } from './ElanStage.browser-test-support';
+import { foldStage } from '../../../../../src/work-canvas/elan-stage';
+import { daemonOf, fakeDaemon, KD_OPEN, page, statusOf, tiles, POLICY } from './ElanStage.browser-test-support';
 
 let tree: ReactTestRenderer | undefined;
 afterEach(async () => { if (tree) await act(async () => { tree!.unmount(); }); tree = undefined; });
@@ -119,4 +120,15 @@ test('the lesson still lands when memory.saved is appended after the organ read 
   await d.release(page(169, 170, true));
   expect(text(root.find((n) => n.props['data-elanous-stage-summary'] !== undefined))).toContain('Lesson saved: 17 done · 0 left over');
   expect(d.asked[d.asked.length - 1]).toBe('/v1/organs?after=2&waitMs=25000');
+});
+
+test('a captainless union replay draws its actual members without inventing a captain', async () => {
+  const state = foldStage([
+    { seq: 1, organ: 'run-1', gen: 1, type: 'organ.formed', title: 'Union' },
+    { seq: 2, organ: 'run-1', gen: 1, type: 'member.joined', member: { id: 'reader-a' } },
+    { seq: 3, organ: 'run-1', gen: 1, type: 'member.joined', member: { id: 'reader-b' } },
+  ], POLICY);
+  await act(async () => { tree = create(<ElanStage project={null} replay={{ state, policy: POLICY }} />); });
+  expect(tiles(tree!.root).map(n => n.props['data-elanous-stage-tile'])).toEqual(['reader-a', 'reader-b']);
+  expect(tiles(tree!.root).some(n => n.props['data-captain'] !== undefined)).toBe(false);
 });

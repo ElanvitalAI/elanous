@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ROOM-WAIT-HAS-A-NAME": {
+      "expect": "green",
+      "reason": "Every goal without a seat names the limit that keeps it shut, and GUARDIAN answers for the minutes.",
+      "greenSince": "2026-12-23 ROOM-WAIT-HAS-A-NAME"
+    }
+  }
+}

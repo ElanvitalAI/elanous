@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: LANDED-RECEIPT-AFTER-LATER-CHANGE
+    module: src/ux-sim/sim-world/judge/landed-receipt-after-later-change.ts

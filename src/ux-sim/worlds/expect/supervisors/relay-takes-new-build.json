@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-TAKES-NEW-BUILD": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Busy stale detection, overdue alert and real overlapping relay turns are checked."
+    }
+  }
+}

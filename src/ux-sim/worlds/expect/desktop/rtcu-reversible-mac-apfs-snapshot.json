@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-REVERSIBLE-MAC-APFS-SNAPSHOT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Filesystem-backed SimKit proof: one APFS snapshot, one verified rollback, serial VM fallback, and dangerous-install recovery."
+    }
+  }
+}

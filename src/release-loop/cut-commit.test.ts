@@ -4,10 +4,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scheduleGraphTick } from '../cli/release-graph-cli.js';
+import { Command } from 'commander';
+import { registerReleaseGraphCommands, scheduleGraphTick } from '../cli/release-graph-cli.js';
 import { checkMainWebBuild } from '../land-graph/train/main-web-build.js';
-import { measuredCutCommit } from './cut-commit.js';
-import { createRun, defaultHandCut, loadRun, readLedger, tickRelease, type ExecDeps } from './release-graph-exec.js';
+import { clearCutCommit, measuredCutCommit, nameCutCommit } from './cut-commit.js';
+import { createRehearsal, createRun, defaultHandCut, loadRun, readLedger, rehearsalKey, rehearsalSteps, tickRelease, type ExecDeps } from './release-graph-exec.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -45,7 +46,7 @@ function world() {
     },
     post: (_to, _kind, body) => { mail.push(body); return `msg#${mail.length}`; },
     planOptions: { seatState: root, repo, worktree: wt, instanceRoot: root, cli: 'synthetic' },
-    handCut: defaultHandCut({ worktree: () => wt }), cutCommit: now => measuredCutCommit(root, repo, now),
+    handCut: defaultHandCut({ worktree: () => wt }), cutCommit: (now, version) => measuredCutCommit(root, repo, now, version),
   };
   const run = () => createRun(root, { version: V, quick: true, clock: CLOCK, notesFile: join(root, 'notes.md'), prepDir: join(root, 'home', 'prep'), by: 'sim' }, w.now);
   return Object.assign(w, { deps, run, tick: () => tickRelease(V, deps) });
@@ -114,4 +115,80 @@ test('an hour before the cut, OP is told once which commit it would take or why 
     expect([before, told.length, told[0]!.includes(good ? `would take ${w.c[1]!.slice(0, 12)}` : 'would wait: no commit of main')]).toEqual([0, 1, true]);
     expect(w.started).toEqual([]);
   }
+});
+
+test('CUT-TAKES-THE-NAMED-COMMIT: landings go on after the app was looked at, and the cut takes the commit that was named', async () => {
+  const w = world(); w.green(w.c[0]!, w.c[1]!, w.c[3]!); w.built('web', { ok: true, commit: w.c[4] }); w.built('desktop', { ok: true, commit: w.c[4] });
+  const name = (ref: string) => nameCutCommit(w.root, w.repo, V, ref, 'OP', 'the app of this commit was looked at', w.now);
+  expect(() => name(w.c[2]!)).toThrow('was not measured green');
+  w.git('checkout', '-q', '-b', 'side', w.c[0]!); w.git('commit', '-q', '--allow-empty', '-m', 'side');
+  expect(() => name('side')).toThrow('is not on main');
+  expect(name(w.c[1]!.slice(0, 12)).sha).toBe(w.c[1]!);
+  w.run(); await w.tick();
+  expect(w.cut()).toBe(w.c[1]!);
+  expect(readLedger(w.root, V).find(r => r.kind === 'cut-from')).toMatchObject({ sha: w.c[1], behind: 3, named: { by: 'OP' } });
+  expect(w.mail.some(m => m.includes('the commit OP named'))).toBe(true);
+});
+
+test('a named commit that cannot be cut any more never stops the release: the newest measured one is cut, and the card says why', async () => {
+  for (const spoil of [
+    (w: ReturnType<typeof world>) => w.built('web', { ok: true, commit: w.c[4], broken: { after: w.c[0], until: w.c[2] } }),
+    (w: ReturnType<typeof world>) => w.green(w.c[3]!), // measured again, and red this time
+    (w: ReturnType<typeof world>) => writeFileSync(join(w.root, 'release', V, 'cut-from.json'), '{'),
+  ]) {
+    const w = world(); w.green(w.c[1]!, w.c[3]!); w.built('web', { ok: true, commit: w.c[4] }); w.built('desktop', { ok: true, commit: w.c[4] });
+    nameCutCommit(w.root, w.repo, V, w.c[1]!, 'OP', 'looked at', w.now);
+    spoil(w); w.run(); await w.tick();
+    expect(w.cut()).toBe(w.c[3]!);
+    expect(w.mail.filter(m => m.includes('Not the one that was named'))).toHaveLength(1);
+  }
+});
+
+test('a cleared name leaves the cut as it was before', async () => {
+  const w = world(); w.green(w.c[1]!, w.c[3]!); w.built('web', { ok: true, commit: w.c[4] }); w.built('desktop', { ok: true, commit: w.c[4] });
+  nameCutCommit(w.root, w.repo, V, w.c[1]!, 'OP', 'looked at', w.now); clearCutCommit(w.root, V);
+  w.run(); await w.tick();
+  expect(w.cut()).toBe(w.c[3]!);
+  expect(readLedger(w.root, V).find(r => r.kind === 'cut-from')).not.toHaveProperty('named');
+});
+
+test('eln release graph cut-from names, refuses and clears', async () => {
+  const w = world(); w.green(w.c[1]!); w.built('web', { ok: true, commit: w.c[4] }); w.built('desktop', { ok: true, commit: w.c[4] });
+  const cli = async (...args: string[]) => {
+    const said: string[] = [], write = process.stdout.write, code = process.exitCode;
+    process.stdout.write = ((chunk: string) => { said.push(String(chunk)); return true; }) as typeof process.stdout.write;
+    try {
+      const program = new Command().exitOverride(); registerReleaseGraphCommands(program.command('release'), { stateRoot: w.root, exec: () => w.deps });
+      await program.parseAsync(['node', 'elanous', 'release', 'graph', 'cut-from', V, ...args, '--by', 'OP', '--json']);
+      return JSON.parse(said.join('')) as { ok: boolean; error?: string };
+    } finally { process.stdout.write = write; process.exitCode = code ?? 0; }
+  };
+  expect(await cli(w.c[2]!, '--reason', 'x')).toMatchObject({ ok: false, error: expect.stringContaining('was not measured green') });
+  expect(await cli(w.c[1]!, '--reason', 'looked at')).toMatchObject({ ok: true, cutFrom: { sha: w.c[1] } });
+  expect(await cli('--clear')).toMatchObject({ ok: true, cutFrom: null });
+  await cli(w.c[1]!, '--reason', 'looked at'); w.run(); await w.tick();
+  expect(w.cut()).toBe(w.c[1]!);
+  expect(await cli('--clear')).toMatchObject({ ok: false, error: expect.stringContaining('was already cut') });
+});
+
+test('REHEARSAL-TAKES-THE-NAMED-COMMIT: the rehearsal cuts the commit that was named; unnamed, cleared or unusable, it cuts the tip as before', async () => {
+  for (const [named, spoil, want] of [[true, false, 1], [false, false, 4], [true, true, 4]] as const) {
+    const w = world(); w.green(w.c[1]!, w.c[3]!); w.built('web', { ok: true, commit: w.c[4] }); w.built('desktop', { ok: true, commit: w.c[4] });
+    if (named) nameCutCommit(w.root, w.repo, V, w.c[1]!, 'OP', 'looked at', w.now);
+    if (spoil) w.green(w.c[3]!); // measured again, and red this time
+    createRehearsal(w.root, { version: V, clock: { ...CLOCK, rehearsalAt: CUT } }, w.now, w.deps.planOptions);
+    await tickRelease(rehearsalKey(V), w.deps);
+    const at = execFileSync('git', ['-C', join(w.repo, '.claude', 'wt', `release-${V}-rehearsal`), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    expect([named, spoil, w.c.indexOf(at)]).toEqual([named, spoil, want]);
+    expect(readLedger(w.root, rehearsalKey(V)).find(r => r.kind === 'cut-from')).toMatchObject({ rehearsal: true, sha: w.c[want] });
+    expect(w.mail.filter(m => m.includes('The cut takes'))).toEqual([]);
+  }
+});
+
+test('rehearsal steps accept PlanPaths and derive the rehearsal worktree from the requested repo', () => {
+  const root = mkdtempSync(join(tmpdir(), 'plan-paths-')); roots.push(root);
+  const repo = join(root, 'repo');
+  const worktree = join(root, 'cut-worktree');
+  const steps = rehearsalSteps(V, CLOCK, { notesFile: join(root, 'notes.md'), prepDir: join(root, 'prep') }, { repo, worktree, instanceRoot: root });
+  expect(steps.find(step => step.id === 'cut')?.cmd).toContain(join(repo, '.claude', 'wt', `release-${V}-rehearsal`));
 });

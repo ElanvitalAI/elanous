@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - { id: REVIEW-GATE-LANDED-ANSWER, module: src/ux-sim/sim-world/land/review-gate-landed.ts }
+  - { id: REVIEW-GATE-LANDED-NEVER-ADMITS, module: src/ux-sim/sim-world/land/review-gate-landed.ts }
+  - { id: REVIEW-GATE-CLOSED-UNMERGED, module: src/ux-sim/sim-world/land/review-gate-landed.ts }
+  - { id: REVIEW-GATE-OPEN-FILES-UNKNOWN, module: src/ux-sim/sim-world/land/review-gate-landed.ts }

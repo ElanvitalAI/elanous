@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-ACTOR-EVENT-LOG-ONE": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-ACTOR-EVENT-LOG-ONE",
+      "reason": "The shipped browser bridge appends receipts to the canonical log and world ledger; original actor event log checks remain green."
+    }
+  }
+}

@@ -6,6 +6,9 @@ import { ACP_LLM_BACKENDS } from '../../../llm/acp-llm/backends.js';
 import { runSelfImplement } from '../../../self-implement/orchestrator.js';
 import { detectUncommittedWork } from '../../../self-implement/uncommitted-work.js';
 import { seams } from '../../../self-implement/test-seams.js';
+import { defaultSeams } from '../../../self-implement/seams.js';
+import { getPty, onPtyEvent } from '../../../pty-shell/registry.js';
+import { getCapturedEnv, setCapturedEnvForTesting } from '../../../shell-env-bootstrap.js';
 import { realChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import type { SimWorldScenario } from '../types.js';
 import { repairWorld } from './FLEET-BATCH-PR-REPAIR-NO-COMMIT.js';
@@ -19,7 +22,7 @@ export function bootProof(home: string) {
     writeFileSync(log, '');
     const run = spawnElanousSync(['llm', '--json', 'MARK:stream', ...flags], {
       cwd, stateDir: root, encoding: 'utf8', timeout: 60_000,
-      env: { HOME: home, PATH: home, ACP_FIXTURE: join(cwd, 'test/fixtures/fake-acp-llm-server.ts'),
+      env: { HOME: home, ELANOUS_CONFIG_DIR: root, PATH: home, ACP_FIXTURE: join(cwd, 'test/fixtures/fake-acp-llm-server.ts'),
         FAKE_ACP_LLM_CALL_LOG: log, FAKE_ACP_LLM_ONESHOT: '1',
         ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
         ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_STATE_DIR: root, ELANOUS_LLM_MODEL: model, ...env } as unknown as NodeJS.ProcessEnv,
@@ -48,6 +51,76 @@ export function bootProof(home: string) {
     explicit: boot(model, ['--fake-llm']),
     forced: boot(model, undefined, { ELANOUS_TEST_FAKE_LLM: '1' }),
   };
+}
+
+// Observe the actual OS process created by the implement PTY transport. A clean
+// login-shell snapshot ensures that the capsule env cannot arrive by accident.
+export async function capsulePtyEnvProof(home: string) {
+  const state = join(home, '.elanous-test');
+  const bin = join(home, 'bin');
+  const codex = join(home, 'codex');
+  for (const dir of [state, bin, codex]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(bin, ACP_LLM_BACKENDS.agy.bin.command), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(codex, 'auth.json'), JSON.stringify({ version: 1, providers: {
+    'openai-codex:fixture': { authMode: 'chatgpt', accountUuid: 'fixture-account', tokens: {
+      accessToken: 'fixture-access', refreshToken: '', refresh_token: '', expiresAt: Date.now() + 86_400_000,
+    } },
+  } }));
+  const saved = process.env;
+  const captured = { ...getCapturedEnv() };
+  const path = `${bin}:${process.env.PATH ?? ''}`;
+  const keys = ['ELANOUS_HARNESS_ENTRANCE', 'ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE',
+    'ELANOUS_LLM_MODEL', 'ELANOUS_LLM_PROVIDER', 'ELANOUS_BRAIN_RELAY_URL', 'ELANOUS_BRAIN_RELAY_FALLBACK_MODEL'];
+  const results: Record<string, unknown> = {};
+  try {
+    for (const [name, model, provider] of [
+      ['relay', 'hq:agy', 'auto'], ['acp', 'agy:fixture', 'auto'], ['codex', catalogRouteModelId('terra'), 'openai-codex'],
+    ]) {
+      process.env = { ...saved, HOME: home, PATH: path, NODE_ENV: 'production', ELANOUS_CONFIG_DIR: state,
+        ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness', ELANOUS_STATE_DIR: state,
+        ELANOUS_LLM_MODEL: model, ELANOUS_LLM_PROVIDER: provider,
+        ELANOUS_BRAIN_RELAY_URL: 'http://127.0.0.1:1', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'fixture:fallback',
+        ...(name === 'codex' ? { ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1', ELANOUS_CODEX_ACCOUNT: 'fixture',
+          ELANOUS_CODEX_ACCOUNT_HOME: codex, CODEX_HOME: codex } : {}) };
+      for (const key of ['ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID', 'ELANOUS_LLM_MODE', 'ELANOUS_TEST_FAKE_LLM',
+        ...(name === 'codex' ? [] : ['ELANOUS_REMOTE_CODEX_ACCESS_ONLY', 'CODEX_HOME', 'ELANOUS_CODEX_ACCOUNT'])]) delete process.env[key];
+      setCapturedEnvForTesting({ HOME: home, PATH: path, NODE_ENV: 'production',
+        ...(name === 'codex' ? { ELANOUS_CODEX_ACCOUNT: 'fixture', ELANOUS_CODEX_ACCOUNT_HOME: codex } : {}) });
+      const expected: Record<string, string> = { ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
+        ELANOUS_STATE_DIR: state, ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_LLM_MODEL: model,
+        ELANOUS_LLM_PROVIDER: provider, ELANOUS_BRAIN_RELAY_URL: 'http://127.0.0.1:1',
+        ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'fixture:fallback' };
+      let observed: Record<string, string> | undefined, pid = 0, starts = 0;
+      const unsubscribe = onPtyEvent(event => {
+        if (event.type !== 'spawned') return;
+        const child = getPty(event.id);
+        if (!child || child.kind !== 'self') return;
+        starts++;
+        pid = child.pid;
+        try {
+          observed = Object.fromEntries(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean)
+            .map(entry => { const at = entry.indexOf('='); return [entry.slice(0, at), entry.slice(at + 1)]; })
+            .filter(([key]) => keys.includes(key!)));
+        } finally {
+          // Stop before the child can contact a real model. This observation is
+          // about transport, not a claim that the child completed an LLM turn.
+          child.kill();
+        }
+      });
+      try {
+        await defaultSeams({ configDir: state, stateDir: state, implementMaxWaitSec: 10 })
+          .implement({ cwd: home, feature: 'Fixture implement goal', runId: `capsule-pty-${name}` });
+      } finally { unsubscribe(); }
+      results[name] = { pid, starts, observed };
+      if (starts !== 1) throw new Error(`${name} expected one implement PTY, observed ${starts}`);
+      for (const key of keys) if (observed?.[key] !== expected[key])
+        throw new Error(`${name} child ${key}: expected ${JSON.stringify(expected[key])}, observed ${JSON.stringify(observed?.[key] ?? null)}`);
+    }
+    return results;
+  } finally {
+    process.env = saved;
+    setCapturedEnvForTesting(captured);
+  }
 }
 
 export async function commitProof(root: string, fail: boolean) {
@@ -134,6 +207,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (!agy.asked || agy.fake || agy.provider !== 'acp:agy' || agy.reply !== 'one two three' || claude.provider !== 'acp:claude'
         || Object.values(isolated).some(route => route.provider !== 'test-fake-llm' || route.requests !== 0))
         throw new Error(JSON.stringify({ boot }));
+      const capsulePty = await capsulePtyEnvProof(join(dir, 'capsule'));
+      ctx.recorder.event('fleet.capsule-pty-env', capsulePty);
       const noop = await commitProof(join(dir, 'noop'), false);
       ctx.recorder.event('fleet.unchanged', noop);
       if (noop.stage !== 'worktree-completed' || noop.status !== 'unchanged' || !noop.unchanged || noop.state !== 'done' || !noop.reported || !noop.delivered)

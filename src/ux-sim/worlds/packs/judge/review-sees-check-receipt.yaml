@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-SEES-CHECK-RECEIPT
+    module: src/ux-sim/sim-world/judge/review-sees-check-receipt.ts

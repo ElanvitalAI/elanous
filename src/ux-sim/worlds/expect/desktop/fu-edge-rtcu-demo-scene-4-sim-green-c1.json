@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FU-EDGE-RTCU-DEMO-SCENE-4-SIM-GREEN-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Shipped remote-support CLI blocks viewer HEAD requests without consent, advances to the next scenario host when one is unreachable, and completes C-level Scene 4 spoken task and dry-run planning across seeds 1-3."
+    }
+  }
+}

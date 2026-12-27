@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48061": {
+      "expect": "green",
+      "reason": "Real phone poller reports the saved request and sent card after ledger failure, and refuses a duplicate.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

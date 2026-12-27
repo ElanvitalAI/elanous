@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MONEY-VALUE-STALE-COPY-STOPS-SPENDING-FU
+    module: src/ux-sim/sim-world/supervisors/money-value-stale-copy-stops-spending-fu.ts

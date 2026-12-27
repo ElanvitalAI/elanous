@@ -17,6 +17,7 @@ import { actorCheckpoint, emptyWorldFold, foldWorldInto, judgeActor } from './wo
 import { validWorldLedgerEvent, type WorldActorEvent, type WorldSweepEvent } from './world-ledger-events.js';
 import { validResourceObservationEvent } from './resource-observation.js';
 import { SEED_ID } from './world-seed.js';
+import { readHeldRows, writeHeldRows } from './held-overlay.js';
 import { parseResourceLedgerEvents, resourceLedgerPath, withResourceLedgerLock } from './resource-ledger.js';
 
 const HOUR = 3_600_000;
@@ -138,6 +139,11 @@ export function planCompaction(lines: readonly (string | Buffer)[], cutMs: numbe
           const measured = Date.parse(beat);
           if (measured > (latest.get(key)?.time ?? -Infinity)) latest.set(key, { index: i, time: measured });
         }
+        // A departure settles the previous successful sweep's implicit observation.
+        if (e.ok && e.gone.length) {
+          const previous = latest.get('ok:' + e.scope);
+          if (previous) latest.set('departure:' + i, previous);
+        }
         latest.set('sweep:' + e.scope, { index: i, time });
         if (e.ok) latest.set('ok:' + e.scope, { index: i, time });
       }
@@ -183,12 +189,16 @@ export function planCompaction(lines: readonly (string | Buffer)[], cutMs: numbe
   for (const { index } of latest.values()) moved[index] = false;
   for (const suffix of failures.values()) for (const i of suffix) moved[i] = false;
   const retired: string[] = [];
+  const protectedRetirements: string[] = [];
   for (const [id, group] of actors) {
     if (protectedIds.has(id)) continue;
     const actor = world.m.get(id)!;
-    const retire = policy?.retireKinds.includes(actor.kind) && !keep?.has(id) && !actor.present
+    // Registered actors can be revived by a state-only owner patch, even after this pass.
+    const eligible = policy?.retireKinds.includes(actor.kind) && !keep?.has(id) && !actor.present
       && (actor.scope || actor.declaredState === 'off') && old('world-actor', lastTouch.get(id)!)
       && judgeActor(actor, new Date(now)).state === 'off';
+    if (eligible && actor.registered) protectedRetirements.push(id);
+    const retire = eligible && !actor.registered;
     if (!retire && group.length === 1) continue;
     for (const i of group) moved[i] = true;
     if (retire) { retired.push(id); continue; }
@@ -204,7 +214,7 @@ export function planCompaction(lines: readonly (string | Buffer)[], cutMs: numbe
       for (const k of sets) said.add(k);
     }
   }
-  return { moved, ids, replacements, retired };
+  return { moved, ids, replacements, retired, protectedRetirements };
 }
 
 /** The actors these appended rows speak about · null = a row cannot be read, so it may speak about any of them. */
@@ -273,7 +283,25 @@ export function compactResourceLedger(path: string, policy: CompactPolicy, now =
   const cutMs = now.getTime() - policy.retainClosedAllocHours * HOUR;
   let plan = planCompaction(lines, cutMs, policy);
   let movedRows = plan.moved.filter(Boolean).length;
-  if (!movedRows) return { at, outcome: 'nothing', beforeBytes, movedRows: 0, allocations: 0 };
+  if (!movedRows) {
+    if (!plan.protectedRetirements.length) return { at, outcome: 'nothing', beforeBytes, movedRows: 0, allocations: 0 };
+    // Even a no-op pass observes concurrent revivals of protected registrations under the writer lock.
+    try {
+      seam.beforeLock?.();
+      let deferred = 0;
+      withResourceLedgerLock(path, () => {
+        const cur = statSync(path);
+        if (cur.ino !== st.ino || cur.dev !== st.dev || cur.size < end) throw new Error('the ledger was replaced since the read — the next run compacts');
+        const tail = readFrom(path, end);
+        if (tail.length !== cur.size - end) throw new Error('short ledger tail read — retry');
+        const named = actorsNamed(tail);
+        deferred = named ? plan.protectedRetirements.filter(id => named.has(id)).length : plan.protectedRetirements.length;
+      });
+      return { at, outcome: 'nothing', beforeBytes, movedRows: 0, allocations: 0, ...(deferred ? { retireDeferred: deferred } : {}) };
+    } catch (e) {
+      return { at, outcome: 'error', why: (e instanceof Error ? e.message : String(e)).slice(0, 200), beforeBytes };
+    }
+  }
   const archiveDir = join(dirname(path), 'archive'); mkdirSync(archiveDir, { recursive: true });
   const segment = join(archiveDir, `events-${at.replace(/[-:]/g, '').slice(0, 15)}-${randomUUID()}.jsonl`);
   const archive = segment + '.gz';
@@ -316,8 +344,10 @@ export function compactResourceLedger(path: string, policy: CompactPolicy, now =
           appendFileSync(pending, gzipSync(tail), { flush: true });
           appendFileSync(tmp, tail);
         }
+        const held = readHeldRows(path); // the last measurements belong to one ledger file: hand them to the new one
         renameSync(pending, archive);
         renameSync(tmp, path); done = null;
+        if (held.length) writeHeldRows(path, held);
       });
       if (!again) break;
       deferred = keep.size;

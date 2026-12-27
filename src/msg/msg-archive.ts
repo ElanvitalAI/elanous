@@ -69,6 +69,7 @@ function quoteIdent(name: string): string {
 const ARCHIVE_CHILDREN: ReadonlyArray<readonly [string, string]> = [
   ['msg_receipts', 'message_id'],
   ['msg_message_acks', 'message_id'],
+  ['msg_inbox_durable_retries', 'message_id'],
   ['msg_provenance', 'message_id'],
   ['msg_ta_delivery', 'request_id'],
   ['msg_ta_claim', 'request_id'],
@@ -127,6 +128,10 @@ export function archiveDeliveredRows(
     const ackClause = tableExists(db, 'main', 'msg_message_acks')
       ? 'OR EXISTS (SELECT 1 FROM msg_message_acks a WHERE a.message_id = m.id AND a.recipient = m.recipient)' : '';
     const expiryClause = hasExpiry ? 'AND (m.expires_at IS NULL OR m.expires_at > ?)' : '';
+    const retryClause = tableExists(db, 'main', 'msg_inbox_durable_retries')
+      ? `AND NOT EXISTS (SELECT 1 FROM msg_inbox_durable_retries r WHERE r.message_id = m.id AND r.recipient = m.recipient
+          ${tableExists(db, 'main', 'msg_message_acks') ? 'AND NOT EXISTS (SELECT 1 FROM msg_message_acks a WHERE a.message_id = m.id AND a.recipient = m.recipient)' : ''}
+          AND NOT EXISTS (SELECT 1 FROM msg_messages reply WHERE reply.reply_to = m.id AND reply.sender = m.recipient))` : '';
     // ① 자식 표 — 운영에 있는 표만 이행 대상이다. 보관에만 있는 표(역방향 스키마 차이 — 보관 전용
     // 표)는 이행 대상이 아니므로 건너뛴다: 존재하지 않는 운영 표를 조회하다 이행이 실패하지 않게.
     // 운영에 있는데 보관에 없으면 자식을 복사할 수 없으므로 지울 수도 없다 — 이행 전에 안전 중단한다(복사 없이 지우면 자식 유실).
@@ -146,7 +151,7 @@ export function archiveDeliveredRows(
       db.query('DELETE FROM archive_batch').run();
       const rows = db.query(`SELECT DISTINCT m.id AS id FROM msg_messages m
         WHERE m.recipient <> 'ALL' AND m.recipient NOT LIKE 'group:%'
-          AND m.created_at <= ? ${expiryClause}
+          AND m.created_at <= ? ${expiryClause} ${retryClause}
           AND (EXISTS (SELECT 1 FROM msg_cursors c WHERE c.recipient = m.recipient AND c.last_id >= m.id) ${ackClause})`)
         .all(...(hasExpiry ? [cutoffIso, nowIso] : [cutoffIso])) as Array<{ id: number }>;
       for (let index = 0; index < rows.length; index += 500) {

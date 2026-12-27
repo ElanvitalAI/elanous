@@ -24,6 +24,7 @@ export interface ListedTickResult {
 export async function runListedTick(o: {
   readonly agentId: string; readonly stateRoot: string; readonly home: string; readonly compiled: CompiledAgent; readonly level: string;
   readonly wall: TickBudget<never>; readonly startedMs: number;
+  readonly scalePorts?: import('./scale-dispatch.js').ScaleDispatchPorts;
   readonly runners?: Readonly<Record<string, KindRunner>>;
   /** the organ pass ports (live: liveElanOrganDeps) · the incident post · the clock of the organ pass (tests) */
   readonly deps: () => Promise<ElanOrganDeps>;
@@ -47,7 +48,7 @@ export async function runListedTick(o: {
   const bound = c.actions.filter(a => a.node && organs.has(a.id));
   const actionNodes = Object.fromEntries(bound.map(a => [a.id, a.node!]));
   const walk = () => withTickBudget(o.wall, () => runAgentBody({ agentId: o.agentId, stateRoot: o.stateRoot, ...(o.nowMs !== undefined ? { nowMs: o.nowMs } : {}), body: c.body,
-    ...(o.runners ? { runners: o.runners } : {}), ...(dec ? { picks: queued, actionNodes } : {}) }));
+    ...(o.scalePorts ? { scalePorts: o.scalePorts } : {}), ...(o.runners ? { runners: o.runners } : {}), ...(dec ? { picks: queued, actionNodes } : {}) }));
   const recovery = dec ? await dec.runListedGraphRefresh({ picks: queued, agentId: o.agentId, graphOrgans: c.elan!.contract!.graphOrgans,
     home: o.home, nowMs: o.startedMs, maxAgeMin, walk }) : null;
   const walked = recovery ? recovery.walked : await walk();

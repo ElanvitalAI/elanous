@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-DESKTOP-FANOUT-PARTIAL-FAIL-CARD": {
+      "expect": "green",
+      "reason": "The desktop fanout returns one successful result and one unreachable device receipt.",
+      "greenSince": "LAND-REPAIR-50739"
+    }
+  }
+}

@@ -4,10 +4,10 @@
 // A: join produced PR identity to harvest outcomes and report trailing [start, end) windows.
 // Observation: counts/rates and unattributed bucket. Basis: git commit time + harvest provenance.
 // Recovery: restore missing outcomes; CAPSULE-HARVEST-OUTCOME-ROW (#49846) owns production.
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ExecutionBatch } from '../kit/fleet-conductor/execution-yield.js';
 import { mainCommits } from './main-landings.js';
+import { readLargeJson } from '../kit/large-json.js';
 
 const HOUR = 3_600_000;
 const HOURS_PER_DAY = 24; // not-policy: 24 hours per day; trailing duration, not a timezone calendar boundary.
@@ -76,7 +76,7 @@ export function readFleetLandingKpi(root: string, now: number): FleetLandingKpi 
   if (commits === null) return null;
   let batches: HarvestBatch[] | null = null;
   try {
-    const ledger = JSON.parse(readFileSync(join(root, 'loop-agents/fleet-conductor/ledger.json'), 'utf8'));
+    const ledger = readLargeJson(join(root, 'loop-agents/fleet-conductor/ledger.json'));
     if (ledger?.batches && typeof ledger.batches === 'object' && !Array.isArray(ledger.batches)) batches = Object.values(ledger.batches);
   } catch { /* Missing/corrupt provenance leaves Git landings unattributed. */ }
   return fleetLandingKpi(commits, now, batches);

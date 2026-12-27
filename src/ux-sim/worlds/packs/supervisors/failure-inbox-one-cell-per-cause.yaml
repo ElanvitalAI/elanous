@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FAILURE-INBOX-ONE-CELL-PER-CAUSE
+    module: src/ux-sim/sim-world/supervisors/failure-inbox-one-cell-per-cause.ts

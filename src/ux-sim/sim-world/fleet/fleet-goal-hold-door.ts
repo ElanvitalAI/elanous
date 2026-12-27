@@ -1,13 +1,17 @@
 // FLEET-GOAL-HOLD-DOOR — Explicit goal hold door excludes held goals, reports reason/owner, rejects missing expiry, and auto-releases when condition or expiry is met
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { Command } from 'commander';
+import { registerAutopilotGoalCommands } from '../../../cli/autopilot-goal-cli.js';
 import {
   addGoalHold,
   GOAL_HOLDS_FILE,
   loadFleetConductorPolicy,
   nodePlace,
   placeHolds,
+  readGoalHolds,
   readLedger,
   type ConductorDeps,
   type GoalRow,
@@ -180,7 +184,105 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         tick(30);
         assert.deepEqual(sent, ['CELL-UNRELATED', 'CELL-HELD-BY-ID', 'CELL-HELD-BY-CLASS', 'CELL-HELD-BY-TIME', 'CELL-HELD-BY-EXPIRY'], 'expired hold releases on next tick');
 
-        ctx.recorder.event('simkit.metric', { tasks: 5, completed: sent.length, hints: 0, calls: 5, costUsd: 0, timeMs: 5 });
+        // Finding 10: two holds with the same owner and why keep distinct id and door in place-tick.
+        const lAfter5 = readLedger(d);
+        lAfter5.goals['CELL-DUP-1'] = makeGoal('CELL-DUP-1');
+        lAfter5.goals['CELL-DUP-2'] = makeGoal('CELL-DUP-2');
+        writeFileSync(join(dir, 'ledger.json'), JSON.stringify(lAfter5));
+        assert.equal(addGoalHold({ ...d, now: new Date(AT + 31 * 60_000) }, {
+          id: 'hold-dup-1',
+          cell: 'CELL-DUP-1',
+          why: 'shared reason',
+          owner: 'TC',
+          release: { kind: 'cell-landed', cell: 'FIX-DUP-1' },
+          expiresAt: iso(90),
+        }).ok, true);
+        assert.equal(addGoalHold({ ...d, now: new Date(AT + 31 * 60_000) }, {
+          id: 'hold-dup-2',
+          cell: 'CELL-DUP-2',
+          why: 'shared reason',
+          owner: 'TC',
+          release: { kind: 'installed-commit', sha: 'cafebabe12345678', host: 'hold-probe-host' },
+          expiresAt: iso(90),
+        }).ok, true);
+        tick(31);
+        const dupPlaceTick = events().filter(e => e.kind === 'place-tick').at(-1) as { holds?: Array<{ owner?: string; door?: string; why: string }> };
+        const dupDoors = (dupPlaceTick.holds ?? []).map(h => h.door ?? '');
+        assert.ok(dupDoors.some(door => door.includes('hold-dup-1') && door.includes('land FIX-DUP-1')), `expected hold-dup-1 door in ${JSON.stringify(dupPlaceTick.holds)}`);
+        assert.ok(dupDoors.some(door => door.includes('hold-dup-2') && door.includes('install cafebabe1234')), `expected hold-dup-2 door in ${JSON.stringify(dupPlaceTick.holds)}`);
+
+        // Finding 9: lookup errors keep the hold active and do not block unrelated goals.
+        const lBeforeFault = readLedger(d);
+        lBeforeFault.goals['CELL-UNRELATED-2'] = makeGoal('CELL-UNRELATED-2');
+        writeFileSync(join(dir, 'ledger.json'), JSON.stringify(lBeforeFault));
+        nodePlace({
+          ...d,
+          now: new Date(AT + 32 * 60_000),
+          ports: {
+            ...d.ports,
+            crossStatus: () => { throw new Error('board down'); },
+            mainSubjectsRead: () => { throw new Error('git log down'); },
+            installedVersions: (host: string) => {
+              if (host === 'hold-probe-host') throw new Error('host down');
+              return { good: null, current: { sha: installedSha, root: '/opt/elanous', home: '/opt' }, other: null };
+            },
+          },
+        } as unknown as ConductorDeps);
+        assert.ok(sent.includes('CELL-UNRELATED-2'), 'unrelated goal must still be placed when hold lookup throws');
+        assert.equal(readGoalHolds(d).map(h => h.id).sort().join(','), 'hold-dup-1,hold-dup-2', 'holds must stay active on lookup error');
+
+        // Finding 11: removeGoalHold is wired to `autopilot goal release-hold <id>`.
+        const cliOut: string[] = [];
+        const cliErr: string[] = [];
+        const program = new Command().exitOverride();
+        registerAutopilotGoalCommands(program, { conductorDir: () => dir, out: { log: l => cliOut.push(l), error: e => cliErr.push(e) } });
+        await program.parseAsync(['node', 'eln', 'autopilot', 'goal', 'release-hold', 'hold-dup-1']);
+        assert.deepEqual(cliErr, []);
+        assert.ok(cliOut.some(l => l.includes('hold-dup-1 → released')), `expected CLI release output, got ${JSON.stringify(cliOut)}`);
+        tick(33);
+        assert.ok(sent.includes('CELL-DUP-1'), 'goal released via CLI must be placed on next tick');
+        assert.ok(!sent.includes('CELL-DUP-2'), 'remaining hold must still hold CELL-DUP-2');
+
+        // Finding 8: concurrent addGoalHold during applyGoalHolds is serialized and not lost.
+        const concDir = join(ctx.universeRoot, 'concurrent-holds');
+        mkdirSync(concDir, { recursive: true });
+        writeFileSync(join(concDir, 'ledger.json'), JSON.stringify({
+          goals: { 'CELL-CONC-OLD': makeGoal('CELL-CONC-OLD'), 'CELL-CONC-FREE': makeGoal('CELL-CONC-FREE') },
+          batches: {},
+          pregates: {},
+        }));
+        writeFileSync(join(concDir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'capsule' }, spot: {} }, limited: {} }));
+        const concDeps = { ...d, dir: concDir, now: new Date(AT) } as unknown as ConductorDeps;
+        assert.equal(addGoalHold(concDeps, {
+          id: 'hold-conc-old',
+          cell: 'CELL-CONC-OLD',
+          why: 'waiting for FIX-CONC',
+          owner: 'TC',
+          release: { kind: 'cell-landed', cell: 'FIX-CONC' },
+          expiresAt: iso(90),
+        }).ok, true);
+        let childExit: Promise<number | null> | null = null;
+        const graphNodesMod = resolve(import.meta.dir, '../../../kit/fleet-conductor/graph-nodes.ts');
+        const doneFlag = join(concDir, 'child-done.flag');
+        nodePlace({
+          ...concDeps,
+          now: new Date(AT + 5 * 60_000),
+          ports: {
+            ...d.ports,
+            crossStatus: () => {
+              const script = `import { writeFileSync } from 'node:fs'; import { addGoalHold } from ${JSON.stringify(graphNodesMod)}; const r = addGoalHold({ dir: ${JSON.stringify(concDir)}, now: new Date(${AT + 5 * 60_000}) }, { id: 'hold-conc-new', cell: 'CELL-CONC-FREE', why: 'concurrent add', owner: 'TC', release: { kind: 'at', at: ${JSON.stringify(iso(100))} }, expiresAt: ${JSON.stringify(iso(120))} }); if (!r.ok) process.exit(2); writeFileSync(${JSON.stringify(doneFlag)}, '1');`;
+              const child = spawn(process.execPath, ['-e', script], { stdio: 'ignore' });
+              childExit = new Promise(res => child.once('exit', code => res(code)));
+              const deadline = Date.now() + 1500;
+              while (Date.now() < deadline && !existsSync(doneFlag)) { /* if unlocked, child finishes addGoalHold before applyGoalHolds overwrites */ }
+              return new Map([['FIX-CONC', 'green']]);
+            },
+          },
+        } as unknown as ConductorDeps);
+        assert.equal(await childExit, 0, 'concurrent addGoalHold child must exit 0');
+        assert.ok(readGoalHolds({ dir: concDir }).some(h => h.id === 'hold-conc-new'), 'concurrent addGoalHold must not be lost during applyGoalHolds');
+
+        ctx.recorder.event('simkit.metric', { tasks: 5, completed: 5, hints: 0, calls: 5, costUsd: 0, timeMs: 5 });
         return { ok: true };
       } catch (e) {
         return simWorldFailure(e instanceof Error ? e.message : String(e), e instanceof Error ? e.message : String(e));

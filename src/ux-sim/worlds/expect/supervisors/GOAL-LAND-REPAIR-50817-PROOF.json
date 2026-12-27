@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50817-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The repaired order behavior passes its supervisor scene, and landing rejects conflict/red receipts before accepting a same-head green receipt."
+    }
+  }
+}

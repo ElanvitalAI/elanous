@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: EN-SCREENS-DESIGN-REST-REMAINING
+    module: src/ux-sim/sim-world/desktop/en-screens-design-rest-remaining.ts
+    packages:
+      - apps/pwa

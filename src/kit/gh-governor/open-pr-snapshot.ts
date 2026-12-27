@@ -34,6 +34,8 @@ export interface SnapshotRun {
 export interface SnapshotDeps {
   /** Landing readers only: also read merge state, from the synced refs and, for heads that are not here, with one GraphQL call per refresh. */
   readonly mergeHints?: boolean;
+  /** The checkout whose refs are synced before the merge answers are renewed (absent = whatever latest-refresh left). */
+  readonly syncRepo?: string;
   /** The PRs of the landing line: their merge state is read first. */
   readonly markFirst?: () => ReadonlySet<number>;
   readonly stateRoot: string;
@@ -187,11 +189,17 @@ function withChanges<T extends { readonly prs: readonly OpenPrRecord[]; readonly
     if (c.left) { prs = prs.filter(p => p.number !== c.pr); skipped = skipped?.filter(p => p.number !== c.pr); continue; }
     prs = prs.map(p => {
       if (p.number !== c.pr) return p;
+      const baseChanged = c.base !== undefined && c.base !== p.baseRefName;
       const row = { ...p, ...(c.base === undefined ? {} : { baseRefName: c.base }), ...(c.draft === undefined ? {} : { isDraft: c.draft }) };
       // A head that is neither the one before the change nor the one after it is newer than both.
       if (c.head && p.headRefOid !== c.head && (c.from === undefined || p.headRefOid === c.from)) {
         const { mergeable: _m, mergeStateStatus: _s, changedFiles: _c, ...rest } = row;
         return { ...rest, headRefOid: c.head, files: (c.files ?? []).map(path => ({ path })), changedFiles: c.files?.length ?? 0 };
+      }
+      // Retargeting to another base invalidates mergeability computed against the previous base.
+      if (baseChanged) {
+        const { mergeable: _m, mergeStateStatus: _s, ...rest } = row;
+        return rest;
       }
       return row;
     });
@@ -269,16 +277,23 @@ function refresh(d: SnapshotDeps, t: SnapshotTarget): { prs: OpenPrRecord[]; ski
   const missing: Array<{ number: number; head: string; base?: string }> = [];
   // OPEN-PR-FILES-FROM-LOCAL-GIT: the repository the latest-refresh keeps in sync, for every reader. Only while that sync is fresh: a main
   // ref left behind by a failed fetch would give an old merge base.
+  if (d.syncRepo) try { // the answers are of the main of now: the refs first, on their own clock
+    refreshLocalGitLatestAtTickStart(t, { stateRoot: d.stateRoot, repo: d.syncRepo, now: d.now, policy: d.policy, prNumbers: raw.map(p => Number(p.number)), ...(d.git ? { git: d.git } : {}) });
+  } catch { /* no sync: no answer is made or claimed for this main */ }
   const local = assessLocalGitLatest(d.stateRoot, t, d.policy, d.now());
   const longKeys = new Set<string>();
+  const trusted = (base: string | undefined): boolean => local.ok && !retainedAfterTimeout(local.state) && (base === undefined || base === local.state.mainRef.replace(/^.*\//, ''));
   const longFiles = (n: number, head: string, base: string | undefined): string[] | null => {
     // A fetch that ran out of time keeps the old main ref and still reads as fresh for land readers. Here it is not good enough.
-    if (!local.ok || retainedAfterTimeout(local.state) || (base !== undefined && base !== local.state.mainRef.replace(/^.*\//, ''))) return null;
+    if (!local.ok || !trusted(base)) return null;
     const answer = localPrFiles(d, local.state.repo, local.state.mainRef, head, opts);
     if (answer) longKeys.add(keyOf(n, head));
     return answer;
   };
   const skipped: SkippedPr[] = [];
+  const tip = local.ok ? refTip(d, local.state.repo, local.state.mainRef, opts) : null, readAt = cache[LONG_READ_AT]?.[0];
+  const same = local.ok && tip && readAt
+    ? sameMergeBase(d, local.state.repo, readAt, tip, raw.map(p => String(p.headRefOid ?? '')).filter((h, i) => Array.isArray(cache[`long:${keyOf(Number(raw[i]!.number), h)}`])), opts) : new Set<string>();
   for (const p of raw) {
     const n = Number(p.number); const head = String(p.headRefOid ?? '');
     if (!Number.isInteger(n) || n <= 0) throw new Error('gh pr list: row without valid number');
@@ -286,18 +301,19 @@ function refresh(d: SnapshotDeps, t: SnapshotTarget): { prs: OpenPrRecord[]; ski
     // A list answer that already carries files (older gh shims · tests) is used as is.
     if (Array.isArray(p.files)) { files.set(keyOf(n, head), (p.files as Array<{ path?: unknown }>).map(f => String(f?.path ?? '')).filter(Boolean)); continue; }
     const base = typeof p.baseRefName === 'string' ? p.baseRefName : undefined;
-    // A git answer is kept apart (`long:`) and asked again on every refresh, because main can move its merge base. While git cannot answer,
-    // the last one stands: for one head, main can only take commits of the PR in, so an older answer names every file a newer one would
-    // and maybe more. It can hold a goal back, never let two edits of one file through. GitHub's pages would cost 30 calls per PR here. A plain list over 100 came from GitHub's file pages, which count from an old merge base and stop at 3000.
-    const last = cache[`long:${keyOf(n, head)}`]; const hit = last ?? cache[keyOf(n, head)];
-    if (!Array.isArray(hit)) {
+    // A git answer is kept apart (`long:`) and asked again when main has moved its merge base (SAME-MERGE-BASE-SAME-FILES). When local git is failed,
+    // stale, or cannot answer, do not serve or re-cache the outdated `long:` entry — fall back to GitHub instead. A plain list over 100
+    // came from GitHub's file pages, so fresh local git replaces it while an unavailable local git keeps GitHub's cached list.
+    const last = Array.isArray(cache[`long:${keyOf(n, head)}`]) ? cache[`long:${keyOf(n, head)}`] : undefined;
+    const hit = last ?? cache[keyOf(n, head)];
+    if (last && same.has(head) && trusted(base)) { longKeys.add(keyOf(n, head)); files.set(keyOf(n, head), last); continue; }
+    if (!Array.isArray(hit) || last) {
       const localFiles = longFiles(n, head, base);
       if (localFiles !== null) files.set(keyOf(n, head), localFiles);
       else missing.push({ number: n, head, ...(base ? { base } : {}) });
       continue;
     }
-    files.set(keyOf(n, head), (last || hit.length > 100 ? longFiles(n, head, base) : null) ?? hit);
-    if (last) longKeys.add(keyOf(n, head));
+    files.set(keyOf(n, head), (hit.length > 100 ? longFiles(n, head, base) : null) ?? hit);
   }
   for (let i = 0; i < missing.length; i += d.policy.snapshot.filesBatch) {
     const batch = missing.slice(i, i + d.policy.snapshot.filesBatch);
@@ -348,21 +364,15 @@ function refresh(d: SnapshotDeps, t: SnapshotTarget): { prs: OpenPrRecord[]; ski
     }
   }
   // Keep only the open heads' entries (the cache never grows past the open set).
-  writeAtomic(filesCachePath(d.stateRoot, t), JSON.stringify(Object.fromEntries([...files].map(([k, v]) => [longKeys.has(k) ? `long:${k}` : k, v]))));
+  writeAtomic(filesCachePath(d.stateRoot, t), JSON.stringify(Object.fromEntries([...files].map(([k, v]) => [longKeys.has(k) ? `long:${k}` : k, v] as [string, string[]]).concat(tip ? [[LONG_READ_AT, [tip]]] : []))));
   const listed = raw.filter(p => files.has(keyOf(Number(p.number), String(p.headRefOid)))).map(p => {
     const n = Number(p.number); const head = String(p.headRefOid);
     const rest: Record<string, unknown> = { ...p };
     delete rest.files;
     return { ...(rest as Omit<OpenPrRecord, 'files'>), number: n, headRefOid: head, files: files.get(keyOf(n, head))!.map(path => ({ path })) };
   });
-  const marks = keptMarks(d.stateRoot, t, listed, d.now());
-  if (d.mergeHints) {
-    readMarks(d, listed, marks, opts, local.ok ? local.state : null);
-    try { writeAtomic(marksPath(d.stateRoot, t), JSON.stringify(Object.fromEntries(listed.flatMap(p => { const m = marks.get(p.number); return m ? [[keyOf(p.number, p.headRefOid), m]] : []; })))); }
-    catch (e) { debug.log('gh-governor', 'merge-marks-not-kept', { why: String(e) }, { level: 'warn' }); }
-  }
-  const prs = marks.size ? listed.map(p => { const { mergeable, mergeStateStatus } = said(marks.get(p.number)); return { ...p, ...(mergeable ? { mergeable } : {}), ...(mergeStateStatus ? { mergeStateStatus } : {}) }; }) : listed;
-  return { prs, skipped };
+  const synced = d.mergeHints && local.ok && successfulLocalGitSync(local.state) ? local.state : null;
+  return { prs: d.mergeHints ? renewMarks(d, t, listed, synced, opts) : keptWords(d.stateRoot, t, listed, d.now(), synced?.mainSha ?? null), skipped };
 }
 
 /** MARKS-STAY (12-24: 0 of 1,432 open PRs said whether they clash with main. A landing reader marked fifty, and the next refresh, by anyone, wrote the list
@@ -385,6 +395,29 @@ function keptMarks(stateRoot: string, t: SnapshotTarget, prs: readonly OpenPrRec
   return new Map(prs.flatMap(p => { const m = kept?.[`${p.number}@${p.headRefOid}`]; return m ? [[p.number, now - m.at < MARK_KEPT_MS ? m : { at: 0, tried: m.tried, away: m.away }] as const] : []; }));
 }
 
+const marked = (prs: readonly OpenPrRecord[], marks: ReadonlyMap<number, Mark>): OpenPrRecord[] => prs.map(p => { const { mergeable: _old, mergeStateStatus: _state, ...row } = p, { mergeable, mergeStateStatus } = said(marks.get(p.number));
+  return { ...row, ...(mergeable ? { mergeable } : {}), ...(mergeStateStatus ? { mergeStateStatus } : {}) }; });
+
+/**
+ * What a reader of the list says about each head and `main`: the kept answers, and nobody tests a merge here (CLASH-LINE-SEES-THE-SHARED-LIST, DIRECTOR 12-26 10:48).
+ * An answer is of one (head, main): «clean» at another main is not known. An old clash still is one, or each landing would empty the line; who acts on it asks again.
+ */
+export function keptWords(stateRoot: string, t: SnapshotTarget, prs: readonly OpenPrRecord[], now: number, main: string | null): OpenPrRecord[] {
+  return sureAt(prs, keptMarks(stateRoot, t, prs, now), main);
+}
+const sureAt = (prs: readonly OpenPrRecord[], marks: ReadonlyMap<number, Mark>, main: string | null): OpenPrRecord[] =>
+  marked(prs, new Map([...marks].map(([n, m]) => [n, m.main && m.main !== main ? { ...m, again: true as const } : m])));
+
+/** The one writer of the marks, inside the refresh that holds the lock of the list: a head without a mark, a moved head and one whose files main changed are measured. */
+function renewMarks(d: SnapshotDeps, t: SnapshotTarget, prs: readonly OpenPrRecord[], synced: LocalGitLatestState | null,
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): OpenPrRecord[] {
+  const marks = keptMarks(d.stateRoot, t, prs, d.now());
+  readMarks(d, prs, marks, opts, synced);
+  try { writeAtomic(marksPath(d.stateRoot, t), JSON.stringify(Object.fromEntries(prs.flatMap(p => { const m = marks.get(p.number); return m ? [[`${p.number}@${p.headRefOid}`, m]] : []; })))); }
+  catch (e) { debug.log('gh-governor', 'merge-marks-not-kept', { why: String(e) }, { level: 'warn' }); }
+  return sureAt(prs, marks, synced?.mainSha ?? null);
+}
+
 /**
  * Merge state is a hint for landing readers (SMART-MERGE-AUTO-ON-HEAD-MOVE); a failed read never fails the snapshot. LOCAL-ANSWERS-FIRST (12-24: GitHub said
  * UNKNOWN for 49 of 50 open PRs, because main moves before it has worked them out; the synced refs answered all 50 and 20 clash). A PR is merged with main here once
@@ -401,7 +434,7 @@ function readMarks(d: SnapshotDeps, prs: readonly OpenPrRecord[], marks: Map<num
       main2files.set(m.main, r?.status === 0 ? new Set(r.stdout.split('\n')) : null);
     }
     const changed = m.main === main ? new Set<string>() : main2files.get(m.main);
-    if (changed) marks.set(p.number, p.files.some(f => changed.has(f.path)) ? { ...m, again: true } : { ...m, main, at: now });
+    marks.set(p.number, !changed || p.files.some(f => changed.has(f.path)) ? { ...m, again: true } : { ...m, main, at: now }); // what main changed cannot be read: not known
   }
   const front = (() => { try { return d.markFirst?.() ?? new Set<number>(); } catch { return new Set<number>(); } })();
   const rank = (p: OpenPrRecord): number => (front.has(p.number) ? 0 : p.isDraft ? 2 : 1), asked = (p: OpenPrRecord): number => marks.get(p.number)?.tried ?? 0;
@@ -412,7 +445,7 @@ function readMarks(d: SnapshotDeps, prs: readonly OpenPrRecord[], marks: Map<num
   for (const [n, hint] of hints) marks.set(n, { ...hint, at: now, tried: now, ...(main ? { main } : {}) });
   const elsewhere = new Set(absent), batch = todo.filter(p => elsewhere.has(p.number) || away(p)).slice(0, Date.now() < until ? d.policy.snapshot.mergeBatch : 0), answers = askGitHub(d, batch, { ...opts, timeoutMs: Math.min(opts.timeoutMs, until - Date.now()) });
   // No answer, or GitHub has not worked it out yet: what was known stays, and the others have their turn first.
-  for (const { number: n } of batch) { const got = answers.get(n), { at, mergeable, mergeStateStatus, away: since, again } = marks.get(n) ?? { at: 0 }, gone = since === undefined ? {} : { away: since }; marks.set(n, got && got.mergeable !== 'UNKNOWN' ? { ...got, at: now, tried: now, ...gone } : { at, ...gone, ...(again ? { again } : {}), ...(mergeable ? { mergeable } : {}), ...(mergeStateStatus ? { mergeStateStatus } : {}), tried: now }); }
+  for (const { number: n } of batch) { const got = answers.get(n), { at, mergeable, mergeStateStatus, away: since, again, main: of } = marks.get(n) ?? { at: 0 }, gone = since === undefined ? {} : { away: since }; marks.set(n, got && got.mergeable !== 'UNKNOWN' ? { ...got, at: now, tried: now, ...gone } : { at, ...gone, ...(of ? { main: of } : {}), ...(again ? { again } : {}), ...(mergeable ? { mergeable } : {}), ...(mergeStateStatus ? { mergeStateStatus } : {}), tried: now }); }
 }
 
 /** One GraphQL call for one batch; only values read at the listed head. */
@@ -428,7 +461,7 @@ function askGitHub(d: SnapshotDeps, batch: readonly OpenPrRecord[], opts: { cwd?
       const got = repo?.[`p${p.number}`];
       if (got?.headRefOid === p.headRefOid) hints.set(p.number, { ...(got.mergeable ? { mergeable: got.mergeable } : {}), ...(got.mergeStateStatus ? { mergeStateStatus: got.mergeStateStatus } : {}) });
     }
-  } catch (e) { debug.log('gh-governor', 'merge-hints-unread', { batch: batch.length, why: e instanceof Error ? e.message : String(e) }, { level: 'warn' }); }
+  } catch (e) { if (e instanceof SnapshotDeadline) throw e; debug.log('gh-governor', 'merge-hints-unread', { batch: batch.length, why: e instanceof Error ? e.message : String(e) }, { level: 'warn' }); }
   return hints;
 }
 
@@ -477,6 +510,38 @@ function localPrFiles(d: SnapshotDeps, repo: string, mainRef: string, rev: strin
   return [...new Set(diff.stdout.split('\n').map(s => s.trim()).filter(Boolean))].sort();
 }
 
+/** The commit of main that every `long:` list of the files cache was read or confirmed against. */
+const LONG_READ_AT = 'long-main';
+const refTip = (d: SnapshotDeps, repo: string, ref: string, opts: { timeoutMs: number }): string | null => {
+  const r = (d.git ?? defaultLocalGitRunner)(repo, ['rev-parse', '--verify', `${ref}^{commit}`], opts.timeoutMs), sha = r.stdout.trim();
+  return r.status === 0 && /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+};
+/**
+ * SAME-MERGE-BASE-SAME-FILES (12-25: every refresh ran `git diff` for each of the 686 open PRs that git had answered before, 163 s, because main had moved,
+ * and every reader of the list waited). A PR's files change with main only when main's new commits reach into the PR. Three git calls say for all PRs at once
+ * where that is so. In the answer = its list stands; anything unread, and a main that was rewritten, is asked again.
+ */
+function sameMergeBase(d: SnapshotDeps, repo: string, from: string, to: string, heads: readonly string[], opts: { timeoutMs: number }): Set<string> {
+  if (from === to || !heads.length) return new Set(heads);
+  const git = d.git ?? defaultLocalGitRunner, none = new Set<string>();
+  if (git(repo, ['merge-base', '--is-ancestor', from, to], opts.timeoutMs).status !== 0) return none;
+  const added = git(repo, ['rev-list', `${from}..${to}`], opts.timeoutMs), walked = added.status === 0 ? git(repo, ['rev-list', '--parents', '--ignore-missing', ...heads, `^${from}`], opts.timeoutMs) : added;
+  if (walked.status !== 0) return none;
+  const main = new Set(added.stdout.split('\n').filter(Boolean)), parents = new Map(walked.stdout.split('\n').filter(Boolean).map(l => { const [sha, ...up] = l.split(' '); return [sha!, up] as const; }));
+  const clear = new Set<string>();
+  return new Set(heads.filter(head => {
+    if (!parents.has(head)) return false; // not here, or already in the older main
+    const seen = new Set<string>(), left = [head];
+    for (let c = left.pop(); c; c = left.pop()) {
+      if (main.has(c)) return false;
+      if (seen.has(c) || clear.has(c)) continue;
+      seen.add(c); left.push(...(parents.get(c) ?? []));
+    }
+    for (const c of seen) clear.add(c);
+    return true;
+  }));
+}
+
 const fromFile = (f: SnapshotFile, source: 'cache' | 'stale'): SnapshotRead =>
   ({ prs: f.prs, fetchedAt: f.fetchedAt, source, ...(f.skipped?.length ? { skipped: f.skipped } : {}) });
 
@@ -491,7 +556,9 @@ export function readOpenPrSnapshot(t: SnapshotTarget, d: SnapshotDeps): Snapshot
     git: (repo, args, ms) => {
       const remaining = deadline - d.now();
       if (remaining <= 0) throw new SnapshotDeadline('open PR snapshot: total timeout');
-      return git(repo, args, Math.min(ms, remaining));
+      const result = git(repo, args, Math.min(ms, remaining));
+      if (d.now() >= deadline) throw new SnapshotDeadline('open PR snapshot: total timeout');
+      return result;
     },
     run: (args, opts) => {
       const remaining = deadline - d.now();
@@ -535,6 +602,7 @@ function readSnapshotWithinDeadline(t: SnapshotTarget, d: SnapshotDeps, totalDea
       let got: { prs: OpenPrRecord[]; skipped: SkippedPr[] };
       const askedAt = d.now();
       try { got = refresh(d, t); rmSync(failedPath(d.stateRoot, t), { force: true }); } catch (e) {
+        if (e instanceof SnapshotDeadline) throw e;
         // One reader's own short time budget or seat budget says nothing about the next reader's.
         if (!(e instanceof GhGovernorRefusal) && !(e instanceof SnapshotDeadline)) writeAtomic(failedPath(d.stateRoot, t), JSON.stringify({ at: d.now(), why: e instanceof Error ? e.message : String(e) }));
         if (staleOk(again ?? first)) return fromFile((again ?? first)!, 'stale');
@@ -747,6 +815,9 @@ const timeoutFallbackPrefix = 'batch PR fetch timed out; serving last good heads
 const retainedAfterTimeout = (state: LocalGitLatestState): boolean =>
   state.lastFailure?.retainedHeads === true && state.lastFailure.at === state.lastTryAt && state.lastTryAt !== state.lastOkAt;
 
+/** Partial fetches may retain readable heads but do not establish a successful synchronization for merge assessment. */
+export const successfulLocalGitSync = (s: LocalGitLatestState): boolean => !!s.mainSha && !(s.lastFailure && s.lastTryAt === s.lastFailure.at && (s.lastOkAt === null || s.lastTryAt >= s.lastOkAt));
+
 const isFutureClock = (ts: number, nowMs: number): boolean => ts > nowMs + 5_000;
 
 /**
@@ -801,7 +872,12 @@ export function refreshLocalGitLatest(t: SnapshotTarget, d: LocalGitRefreshDeps)
   const release = tryLockFile(`${localGitLatestPath(d.stateRoot, t)}.refresh.lock`, {
     nowMs: now, staleMs: Math.max(3 * timeoutMs, timeoutMs + d.policy.localGitLatest.retryTimeoutSec * 1000), pid: d.pid ?? process.pid, alive: d.alive ?? defaultAlive,
   });
-  if (!release && prev) return { ok: true, skipped: 'busy', recovered: false, missingPrs: notHeld(prev), state: prev };
+  if (!release) {
+    if (prev && prev.lastError === null && prev.lastOkAt !== null) return { ok: true, skipped: 'busy', recovered: false, missingPrs: notHeld(prev), state: prev };
+    const reason = prev?.lastError ?? 'git refresh already in progress';
+    const state: LocalGitLatestState = prev ?? { v: 1, slug: t.slug, repo: d.repo, mainRef, mainSha: null, prRefPrefix, prHeads: {}, lastOkAt: null, lastTryAt: null, lastError: reason, lastFailure: null, lastRecovery: null, refreshes: 0, failures: 0 };
+    return { ok: false, reason, state };
+  }
   try {
     return refreshLocalGitLatestLocked(t, d, { now, git, remote, mainBranch, mainRef, prRefPrefix, timeoutMs, uniqPrs, prev });
   } finally { release?.(); }

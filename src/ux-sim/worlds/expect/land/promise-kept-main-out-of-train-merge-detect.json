@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROMISE-KEPT-MAIN-OUT-OF-TRAIN-MERGE-DETECT": {
+      "expect": "green",
+      "reason": "Direct push without PR number triggers ratchet recheck and retries on recheck failure.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

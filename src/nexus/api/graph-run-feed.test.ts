@@ -142,10 +142,27 @@ describe(`in-process daemon · ${SIM_SEEDS} seeds × 2 runs — real runner → 
     expect(failed).toBeGreaterThan(0);
     console.log(`run-feed sim: seeds ${SIM_SEEDS} · runs ${runsTotal} · pass ${pass} · reworks ${reworks} · failed ${failed}`);
 
+    // The same existing run: missing record, malformed record, then an empty but readable record.
+    const eventPath = join(root, 'graph-runs', 'feed-1', 'r0-1.events.jsonl');
+    rmSync(eventPath);
+    const missing = await d.get<{ ledger: GraphRunFeedLedger }>('/v1/graphs/feed-1/run-feed/r0-1');
+    expect(missing.ledger.eventsMissing).toBe(true);
+    expect(missing.ledger.eventsUnreadable).toBe(false);
+    writeFileSync(eventPath, '{broken}\n');
+    const broken = await d.get<{ ledger: GraphRunFeedLedger }>('/v1/graphs/feed-1/run-feed/r0-1');
+    expect(broken.ledger.eventsMissing).toBe(false);
+    expect(broken.ledger.eventsUnreadable).toBe(true);
+    writeFileSync(eventPath, '');
+    const empty = await d.get<{ ledger: GraphRunFeedLedger }>('/v1/graphs/feed-1/run-feed/r0-1');
+    expect(empty.ledger.eventsMissing).toBe(false);
+    expect(empty.ledger.eventsUnreadable).toBe(false);
+
     // operator gate: no token → refused · unknown run → 404 · a run of another graph is not served under this id
     const refused = await d.send('/v1/graphs/feed-1/run-feed', null);
     expect([401, 403]).toContain(refused.status);
     expect((await d.send('/v1/graphs/feed-1/run-feed/nope')).status).toBe(404);
+    writeFileSync(join(root, 'graph-runs', 'feed-1', 'corrupt.json'), '{broken');
+    expect((await d.send('/v1/graphs/feed-1/run-feed/corrupt')).status).toBe(500);
     expect((await d.send('/v1/graphs/feed-2/run-feed/r0-1')).status).toBe(404);
   }, 120_000); // 출처: 내부 문서 `WORKFLOW-CANVAS` §9 — 24 real runner runs in-process on a loaded host
 });
@@ -173,6 +190,12 @@ describe('state facts → organ refs · map evidence · ARG rewires (pure)', () 
     ev(3, 'node-arrival', 'm', { visit: 1 }), ev(4, 'node-leave', 'm', { nextNodeId: 'o' }),
     ev(5, 'node-arrival', 'o', { visit: 1 }), ev(6, 'node-leave', 'o', { outcome: 'done' }),
   ];
+  test('recorded stop reason survives the feed to the canvas badge', async () => {
+    const failedState = { ...state, nodes: [{ nodeId: 'a', ok: false, output: JSON.stringify({ outcome: 'fail' }) }] } as GraphRunState;
+    const ledger = graphRunFeedLedger(failedState, [ev(1, 'node-arrival', 'a'), ev(2, 'node-leave', 'a', { outcome: 'fail', reason: 'The approval expired' })]);
+    const { nodeBadgeText } = await import('../../../apps/pwa/src/components/workflows/run-overlay.js');
+    expect(nodeBadgeText(runOverlay(overlayLedgerFromFeed(ledger as never, {}, null)).nodes.a!)).toBe('✗ failed · The approval expired');
+  });
   test('ledger projection keeps the ledger seqs; the exit word is the declared outcome of the node record first, then the leave line', () => {
     const l = graphRunFeedLedger(state, events);
     expect(l.graphVersion).toBe('h1');
@@ -201,3 +224,35 @@ describe('state facts → organ refs · map evidence · ARG rewires (pure)', () 
 });
 
 afterAll(() => { process.chdir(startCwd); });
+
+
+test('generic lifecycle markers and duplicate outcomes do not become diagnostics', () => {
+  const state: GraphRunState = { graphId: 'fixture', runId: 'one', status: 'failed', path: [], nodes: [], executed: 0, dryRun: false, statePath: 'fixture' };
+  const events = [
+    { type: 'node-leave', sequence: 1, data: { nodeId: 'a', outcome: 'fail', reason: 'terminal' } },
+    { type: 'node-leave', sequence: 2, data: { nodeId: 'b', outcome: 'fail', reason: 'fail' } },
+    { type: 'node-leave', sequence: 3, data: { nodeId: 'c', outcome: 'fail', reason: 'no-outgoing-edge' } },
+  ].map(e => ({ ...e, graphId: 'fixture', runId: 'one', source: { kind: 'node' }, eventId: `event-${e.sequence}`, emittedAt: 't' })) as import('../../graph-runner/graph-events.js').GraphEvent[];
+  expect(graphRunFeedLedger(state, events).steps).toEqual([
+    { seq: 1, ts: 't', type: 'node-exit', node: 'a', outcome: 'fail' },
+    { seq: 2, ts: 't', type: 'node-exit', node: 'b', outcome: 'fail' },
+    { seq: 3, ts: 't', type: 'node-exit', node: 'c', outcome: 'fail' },
+  ]);
+});
+
+test('visit diagnostics stay attached to the matching leave, including a budget stop', () => {
+  const state = { graphId: 'fixture', runId: 'one', status: 'failed', startedAt: 't', nodes: [
+    { nodeId: 'step', ok: false, executed: true, exit: 1, error: 'Service unavailable.' },
+    { nodeId: 'step', ok: false, executed: true, exit: 1, reason: 'Permission denied.' },
+  ] } as GraphRunState;
+  const events = [
+    { type: 'node-leave', sequence: 1, data: { nodeId: 'step', outcome: 'fail', reason: 'terminal' } },
+    { type: 'node-leave', sequence: 2, data: { nodeId: 'step', outcome: 'fail' } },
+    { type: 'node-leave', sequence: 3, data: { nodeId: 'limit', reason: 'budget-exceeded' } },
+  ].map(e => ({ ...e, graphId: 'fixture', runId: 'one', source: { kind: 'node' }, eventId: `event-${e.sequence}`, emittedAt: 't' })) as import('../../graph-runner/graph-events.js').GraphEvent[];
+  expect(graphRunFeedLedger(state, events).steps).toEqual([
+    { seq: 1, ts: 't', type: 'node-exit', node: 'step', outcome: 'fail', reason: 'Service unavailable.' },
+    { seq: 2, ts: 't', type: 'node-exit', node: 'step', outcome: 'fail', reason: 'Permission denied.' },
+    { seq: 3, ts: 't', type: 'node-exit', node: 'limit', outcome: 'budget-exceeded', reason: 'budget-exceeded' },
+  ]);
+});

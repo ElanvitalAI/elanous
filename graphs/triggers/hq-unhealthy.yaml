@@ -1,17 +1,21 @@
 # HQ-MAINT-EVENT-TRIGGER (0.4.3 P0 · GUARDIAN):
 # Host-scoped trigger on topic `hq.unhealthy` (maint-drill automatic TRANSFER / 3x dual-detection emergency).
-graph_id: hq-unhealthy
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hq-unhealthy
+  version: 1.0.0
+  layer: flow
+  purpose: HQ Unhealthy / Maint-Drill Event Trigger (hq.unhealthy)
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: HQ Unhealthy / Maint-Drill Event Trigger (hq.unhealthy)
   owner: GUARDIAN
   scope: host
   description: >-
-    Listens for hq.unhealthy trigger events (scope host · supervisor GUARDIAN).
-    Routes maint-drill markers to automatic full A3 promote -> maintenance -> handback,
-    requires 3x arbiter dual-detection for genuine failures, and ignores unmarked short blips.
+    Listens for hq.unhealthy trigger events (scope host · supervisor GUARDIAN). Routes maint-drill markers to automatic full A3 promote -> maintenance -> handback, requires 3x arbiter dual-detection for genuine failures, and ignores unmarked short blips.
   trigger:
     condition:
       when:
@@ -24,21 +28,19 @@ loop:
   failure:
     goal_deadline_min: 30
     max_attempts: 1
-    backoff_sec: [60]
-entry_node: dispatch
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: dispatch
+terminal: [ done, failed ]
 nodes:
-  - node_id: dispatch
-    kind: agent
+  - id: dispatch
+    type: agent
     recipe: cmd:hq-maint-event-run
     max_visits: 1
-  - node_id: done
-    kind: gate
-    recipe: none
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
-    recipe: none
+  - id: failed
+    type: gate
     max_visits: 1
 edges:
   - from: dispatch

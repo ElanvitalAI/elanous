@@ -33,6 +33,7 @@ rights:
     - crown-draft
     - reopen
     - unanswered
+    - downline-deputy
   never_auto:
     - CEO 원문(crown · 위임 · 사람 · proxy 차선) ack·답
     - 돈·보안·발행·되돌릴 수 없는 결정
@@ -84,6 +85,7 @@ policies:
   thread_calibrate_lag_target_min: 70
   thread_backlog_ticks: 3
   cos_stall_after_min: 15
+  downline_silence_ticks: 3
   op_inbound_total_per_day_max: 100
   stage_balance_breaches_max: 0
   cooldown_min: 2
@@ -112,6 +114,7 @@ authority:
     - close
     - crown-draft
     - unanswered
+    - downline-deputy
   undo:
     answer: reopen
     delegate: reopen
@@ -121,6 +124,7 @@ authority:
     close: reopen
     crown-draft: observe-only
     unanswered: observe-only
+    downline-deputy: observe-only
   limits:
     - max_per_tick
     - cooldown_min
@@ -141,4 +145,5 @@ authority:
     - thread_delegate_items_max
     - thread_backlog_ticks
     - cos_stall_after_min
+    - downline_silence_ticks
   respect_hold: true

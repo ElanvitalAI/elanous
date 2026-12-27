@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RELAY-STATION
+    module: src/ux-sim/sim-world/supervisors/relay-station.ts

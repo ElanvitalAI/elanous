@@ -396,6 +396,19 @@ export const nativeToolCatalog: NativeToolCatalogEntry[] = [
   // PFC-S1 P4: team-mailbox LLM tools. Group subagent spawns and
   // exchange messages between them via ~/.elanous/team-mailbox/.
   {
+    id: 'work_together',
+    kind: 'delegate',
+    aliases: ['work_together'],
+    displayName: 'work_together',
+    description: 'Run bounded subagent bodies from one Union document.',
+    promptSummary: '`work_together(document)` (shared six-pattern contract)',
+    host: ['skill', 'tui', 'mcp'],
+    safety: ['agent'],
+    supportsParallel: false,
+    defaultEnabled: true,
+    intentScope: 'ops-fleet',
+  },
+  {
     id: 'team_create',
     kind: 'other',
     aliases: ['TeamCreate', 'team_create'],

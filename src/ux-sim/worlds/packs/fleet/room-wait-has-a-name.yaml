@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ROOM-WAIT-HAS-A-NAME
+    module: src/ux-sim/sim-world/fleet/room-wait-has-a-name.ts

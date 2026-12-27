@@ -1,3 +1,4 @@
+import { loadRelayIssuerPublicKeys } from './issuer-public-keys.js';
 import type { Command } from "commander";
 import { join } from "node:path";
 import { getElanousConfigDir } from "../elanous-config-dir.js";
@@ -117,6 +118,8 @@ export function registerRelayCommand(
       "--trusted-host-keys <file>",
       "JSON object of X25519-derived serverId to Ed25519 public key (base64url)",
     )
+    .option("--managed-host-issuers <file>", "Owner-only JSON issuer IDs to Ed25519 PUBLIC keys; enables managed enrollment")
+    .option("--published-sites", "Serve pages members published from the member server (needs --public-domain, --member-required and the member service token)")
     .option("--port <port>", "Listening port", "8765")
     .option(
       "--public-domain <domain>",
@@ -177,6 +180,8 @@ export function registerRelayCommand(
     .action(
       async (opts: {
         trustedHostKeys: string;
+        managedHostIssuers?: string;
+        publishedSites?: boolean;
         port: string;
         publicDomain?: string;
         publicServerId?: string;
@@ -230,11 +235,13 @@ export function registerRelayCommand(
             "--visitor-write-config requires public domain, member-required and public-read config",
           );
         }
+        if (opts.publishedSites && (!opts.publicDomain || !opts.memberRequired))
+          throw new Error("--published-sites requires --public-domain and --member-required");
         const memberOptions = opts.memberRequired
           ? await (async () => {
               const { createNexusRelayMemberVerifier, loadRelayHostOwners } =
                 await import("./relay-member-verifier.js");
-              const { createPublicHomeDispatch } = await import("./public-dispatch.js");
+              const { createNexusRelayHandleClaimVerifier, createNexusRelayCurrentHandleReader } = await import("./relay-handle-claim-verifier.js");
               const { loadRelayTrafficCap } = await import("./relay-server.js");
               // (출처: #39104) 회원 서버 역할 서비스 토큰 — env 또는 0600 권한
               // 파일로 회전한다(없으면 서비스 자격 게이트 자체가 꺼진다).
@@ -242,15 +249,22 @@ export function registerRelayCommand(
                 "./member-service-token.js",
               );
               const memberServiceToken = resolveMemberServiceToken();
+              if (opts.publishedSites && !memberServiceToken) throw new Error("--published-sites requires the member service token");
+              const { createPublishedSites } = await import("./published-sites.js");
+              const { enrollmentPolicy } = await import("./enrollment-policy.js");
               return {
                 memberRequired: true,
-                publicHomeDispatch: createPublicHomeDispatch(opts.memberNexusUrl!),
                 hostOwnerMemberIds: loadRelayHostOwners(opts.hostOwnerMembers!),
                 validateMemberToken: createNexusRelayMemberVerifier(
                   opts.memberNexusUrl!,
                 ),
+                verifyCurrentHandle: createNexusRelayHandleClaimVerifier(opts.memberNexusUrl!),
+                readCurrentHandle: createNexusRelayCurrentHandleReader(opts.memberNexusUrl!),
                 ...(memberServiceToken
                   ? { memberServiceToken } // (출처: #39104) «핀 읽기»만 넓힌다
+                  : {}),
+                ...(opts.publishedSites
+                  ? { publishedSites: createPublishedSites({ memberUrl: opts.memberNexusUrl!, token: memberServiceToken!, timeoutMs: enrollmentPolicy.requestTimeoutMs }) }
                   : {}),
                 ...(opts.trafficCapConfig
                   ? { trafficCap: loadRelayTrafficCap(opts.trafficCapConfig) }
@@ -295,6 +309,7 @@ export function registerRelayCommand(
           await import("./relay-traffic-ledger.js");
         let trafficStore:
           ReturnType<typeof createRelayTrafficLedger> | undefined;
+        let usageReporter: ReturnType<typeof import("./relay-usage-reporter.js").startRelayUsageReporter> | undefined;
         let publicVisitorWriteLedger:
           | import("./public-app-visitor-write.js").VisitorWriteLedger
           | undefined;
@@ -341,8 +356,12 @@ export function registerRelayCommand(
         let registrar:
           ReturnType<typeof createRelayAutoAppRegistrar> | undefined;
         try {
+          const reportingRelayId = process.env.ELANOUS_RELAY_USAGE_ID?.trim() || undefined;
+          const { readRelayUsageCredential } = await import('./relay-usage-credential.js');
+          const usageCredential = readRelayUsageCredential(process.env.ELANOUS_RELAY_USAGE_CREDENTIAL_FILE);
+          const coordinateNear = !!(reportingRelayId && usageCredential && opts.memberNexusUrl);
           trafficStore = opts.trafficCapConfig
-            ? createRelayTrafficLedger()
+            ? createRelayTrafficLedger(undefined, undefined, reportingRelayId)
             : undefined;
           publicVisitorWriteLedger = visitorPolicy
             ? visitorPolicy.createVisitorWriteLedger(
@@ -354,6 +373,7 @@ export function registerRelayCommand(
             port,
             hostname: "127.0.0.1",
             trustedHostKeys: loadTrustedHostKeys(opts.trustedHostKeys),
+            ...(opts.managedHostIssuers ? { managedHostEnrollment: { issuerPublicKeys: loadRelayIssuerPublicKeys(opts.managedHostIssuers) } } : {}),
             ...(opts.publicDomain
               ? {
                   publicDomain: opts.publicDomain as
@@ -373,6 +393,7 @@ export function registerRelayCommand(
               : {}),
             ...(customDomainRoutes ? { customDomainRoutes } : {}),
             ...(trafficStore ? { trafficStore } : {}),
+            ...(coordinateNear ? { globalNearCoordination: true } : {}),
             ...memberOptions,
             ...(initialPolicy ?? {}),
             ...(policyFiles
@@ -408,6 +429,15 @@ export function registerRelayCommand(
                         throw new Error("relay app registrar unavailable");
                       registrar.pinHandle(serverId, ownerId, input);
                     },
+                    pinVerifiedHandle: (
+                      serverId: string,
+                      ownerId: string,
+                      input: { user: string; memberId: string },
+                    ) => {
+                      if (!registrar)
+                        throw new Error("relay app registrar unavailable");
+                      registrar.pinVerifiedHandle(serverId, ownerId, input);
+                    },
                     queryHandlePin: (
                       serverId: string,
                       ownerId: string,
@@ -435,6 +465,14 @@ export function registerRelayCommand(
                 }
               : {}),
           });
+          if (trafficStore && reportingRelayId && opts.memberNexusUrl) {
+            if (usageCredential) {
+              const { startRelayUsageReporter } = await import('./relay-usage-reporter.js');
+              usageReporter = startRelayUsageReporter({ nexusUrl: opts.memberNexusUrl, credential: usageCredential, ledger: trafficStore,
+                canNotifyNear: memberId => relay.canNotifyNear(memberId),
+                onNearClaimed: (memberId, month) => relay.notifyClaimedNear(memberId, month) });
+            }
+          }
           if (policyFiles)
             reloader = createRelayPublicPolicyReloader(
               initialPolicy!,
@@ -462,6 +500,7 @@ export function registerRelayCommand(
               apply: (candidate) => reloader!.apply(candidate),
             });
         } catch (error) {
+          usageReporter?.stop();
           trafficStore?.close();
           appKillSwitch?.close();
           publicVisitorWriteLedger?.close();
@@ -490,10 +529,12 @@ export function registerRelayCommand(
         );
         process.once("SIGINT", () => {
           if (policyTimer) clearInterval(policyTimer);
+          usageReporter?.stop();
           relay.stop();
         });
         process.once("SIGTERM", () => {
           if (policyTimer) clearInterval(policyTimer);
+          usageReporter?.stop();
           relay.stop();
         });
       },

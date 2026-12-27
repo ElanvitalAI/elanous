@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-E1384972AEB9-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "GOAL-MAIN-TYPES-E1384972AEB9-PROOF: release-loop test files typecheck with required NODE_ENV on ProcessEnv."
+    }
+  }
+}

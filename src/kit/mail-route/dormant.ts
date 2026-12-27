@@ -27,7 +27,7 @@ export function routeDormant(m: RerouteInput, opts: { isLive?: (address: string)
     if (from === to || isLive(to)) return null;
     const reader = dormant.routes[to] ?? 'GUARDIAN';
     const target = to === 'RES' && from !== 'RES-INFRA' && isLive('RES-INFRA') ? 'RES-INFRA' : reader;
-    if (target === from) return null;
+    if (target === from) return to === 'RES' ? dormantReroute(m, { isLive }) : null;
     return {
       to: target,
       refs: [...(m.refs ?? []).filter((r) => !r.startsWith(REROUTED_FROM_REF)), `${REROUTED_FROM_REF}${to}`],

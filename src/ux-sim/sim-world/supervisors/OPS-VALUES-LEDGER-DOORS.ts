@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { runOpsValuesGate } from '../../../../scripts/ratchets/ops-values-yaml-only.js';
 import { elanousStateRoot } from '../../../autopilot/state-paths.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { registerOpsValueCommands } from '../../../cli/ops-value-cli.js';
 import { loadClaudeHandsPolicy } from '../../../kit/claude-hands/index.js';
 import { liveHandPoolScalePolicy } from '../../../kit/hand-pool-scale/live.js';
@@ -20,8 +21,11 @@ const MIN = 'burst-actuators.yaml#hand_pool.min_hands';
 
 async function exerciseCli(root: string) {
   const previous = process.env.ELANOUS_STATE_DIR;
+  const previousConfig = getElanousConfigDirOverride();
+  const previousSource = getElanousConfigDirOverrideSource();
   const exit = process.exitCode;
   process.env.ELANOUS_STATE_DIR = root;
+  setElanousConfigDir(root);
   try {
     assert.equal(elanousStateRoot(), root);
     const set = async (key: string, value: string, status = 0, by = 'GUARDIAN', why = 'synthetic demand') => {
@@ -74,6 +78,8 @@ async function exerciseCli(root: string) {
   } finally {
     if (previous === undefined) delete process.env.ELANOUS_STATE_DIR;
     else process.env.ELANOUS_STATE_DIR = previous;
+    if (previousConfig === undefined) resetElanousConfigDir();
+    else setElanousConfigDir(previousConfig, previousSource);
     process.exitCode = exit ?? 0;
     resetOpsValuesMemo();
     resetLlmPackCache();
@@ -158,7 +164,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('ops-values.ledger-doors', await runOpsValuesLedgerDoors(ctx.universeRoot));
       return { ok: true };
     } catch (error) {
-      if (error instanceof assert.AssertionError) return simWorldFailure(`Ledger door assertion failed: ${error.message}`);
+      if (error instanceof assert.AssertionError) return simWorldFailure(`Ledger door assertion failed: ${JSON.stringify({ actual: error.actual, expected: error.expected, stack: error.stack })}`);
       throw error;
     }
   },

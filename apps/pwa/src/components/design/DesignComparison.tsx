@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
+import { useWords, type Words } from '@/lib/screen-words';
 import { validateDesignBoard, type DesignBoard } from '../../../../desktop/src/design/design-model';
 // the verdict alone — ./ab.ts is a node runner whose import graph is thousands of src files (PWA-SIMKIT-AB-TYPE-LEAK)
 import { SIMKIT_AB_VERDICTS, type SimKitAbVerdict } from '../../../../../src/ux-sim/simkit/ab-verdict';
@@ -19,21 +20,21 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function readComparison(text: string, base: DesignBoard) {
+function readComparison(text: string, base: DesignBoard, t: Words) {
   const input = record(JSON.parse(text));
   const alternatives = input?.alternatives;
-  if (!Array.isArray(alternatives) || alternatives.length !== 2) throw new Error('A와 B 시안이 필요합니다.');
+  if (!Array.isArray(alternatives) || alternatives.length !== 2) throw new Error(t('A and B designs are required.'));
   const drafts = ['A', 'B'].map((label) => {
     const matches = alternatives.filter((item) => record(item)?.label === label);
-    if (matches.length !== 1) throw new Error('A와 B 시안이 각각 하나씩 필요합니다.');
+    if (matches.length !== 1) throw new Error(t('Exactly one design each for A and B is required.'));
     const raw = record(matches[0].design);
     const result = validateDesignBoard(raw);
     if (!result.ok) throw new Error(`${label} · ${result.errors.join(' · ')}`);
     if (result.board.id !== base.id || result.board.projectId !== base.projectId) {
-      throw new Error(`${label} · 현재 보드와 프로젝트가 일치해야 합니다.`);
+      throw new Error(`${label} · ${t('The current board and project must match.')}`);
     }
     if (raw && 'revision' in raw && (!('revision' in base) || raw.revision !== base.revision)) {
-      throw new Error(`${label} · 현재 보드 버전과 일치하는 시안을 불러오세요.`);
+      throw new Error(`${label} · ${t('Load designs matching the current board version.')}`);
     }
     return { label, design: result.board };
   });
@@ -49,6 +50,7 @@ interface DesignComparisonProps {
 }
 
 export function DesignComparison({ board, busy, onChoose, onEvidence }: DesignComparisonProps) {
+  const t = useWords();
   const [comparison, setComparison] = useState<{ base: DesignBoard; card: ReturnType<typeof readComparison> }>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -62,11 +64,11 @@ export function DesignComparison({ board, busy, onChoose, onEvidence }: DesignCo
     setComparison(undefined);
     onEvidence?.(board, null);
     try {
-      const card = readComparison(await file.text(), board);
+      const card = readComparison(await file.text(), board, t);
       setComparison({ base: board, card });
       onEvidence?.(board, card.badge === '미측정' ? null : card.badge);
     } catch (cause) {
-      setError(cause instanceof SyntaxError ? '올바른 JSON 파일을 불러오세요.' : cause instanceof Error ? cause.message : String(cause));
+      setError(cause instanceof SyntaxError ? t('Load a valid JSON file.') : cause instanceof Error ? cause.message : String(cause));
     } finally {
       setLoading(false);
     }
@@ -78,16 +80,16 @@ export function DesignComparison({ board, busy, onChoose, onEvidence }: DesignCo
     try {
       await onChoose(pickDesignAlternative(card.alternatives, label));
       setComparison(undefined);
-      setSaved(`${label} 시안을 저장했습니다.`);
+      setSaved(t('Saved design {label}.', { label }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
   return (
-    <section aria-label="시안 비교" className="space-y-3 rounded-lg border p-4">
+    <section aria-label={t('Compare designs')} className="space-y-3 rounded-lg border p-4">
       <label className="block text-sm font-medium">
-        시안 비교 파일 불러오기
+        {t('Load a design comparison file')}
         <input type="file" accept=".json,application/json" disabled={busy || loading}
           data-el="design.compare.import" aria-describedby="design-compare-format" className="mt-1 block text-sm"
           onChange={(event) => {
@@ -97,11 +99,11 @@ export function DesignComparison({ board, busy, onChoose, onEvidence }: DesignCo
           }} />
       </label>
       <p id="design-compare-format" className="text-xs text-muted-foreground">
-        JSON에 A와 B 보드를 alternatives 배열의 label과 design으로 넣으세요. SimKit receipt는 선택 사항입니다.
+        {t('Put A and B boards in the alternatives array with label and design in JSON. A SimKit receipt is optional.')}
       </p>
       {card && (
         <div data-el="design.compare.card" className="space-y-3">
-          <p data-el="design.compare.badge" className="text-sm" aria-live="polite">SimKit · {card.badge}</p>
+          <p data-el="design.compare.badge" className="text-sm" aria-live="polite">SimKit · {card.badge === '미측정' ? t('Not measured') : card.badge}</p>
           <ComparisonGrid>
             {card.alternatives.map(({ label, design }) => (
               <article key={label} className="min-w-0 space-y-3 rounded-lg border bg-card p-3">
@@ -110,20 +112,20 @@ export function DesignComparison({ board, busy, onChoose, onEvidence }: DesignCo
                   {design.frames.map((frame) => (
                     <li key={frame.id} className="flex min-h-40 w-32 shrink-0 flex-col gap-2 rounded border p-2">
                       <span className="break-words text-xs">{frame.title}</span>
-                      <WireframeThumb frame={frame} />
+                      <WireframeThumb board={design} frame={frame} />
                     </li>
                   ))}
                 </ul>
                 <button type="button" data-el={`design.compare.pick.${label}`} disabled={busy || loading}
                   onClick={() => void choose(label)} className="rounded border px-3 py-1 text-sm disabled:opacity-50">
-                  {label} 시안 저장
+                  {t('Save design {label}', { label })}
                 </button>
               </article>
             ))}
           </ComparisonGrid>
         </div>
       )}
-      {comparison && !card && <p role="status" className="text-sm">보드가 변경되었습니다. 시안 파일을 다시 불러오세요.</p>}
+      {comparison && !card && <p role="status" className="text-sm">{t('The board changed. Load the design file again.')}</p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {saved && <p role="status" className="text-sm">{saved}</p>}
     </section>

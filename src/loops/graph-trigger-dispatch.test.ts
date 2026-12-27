@@ -60,6 +60,42 @@ test('a published event starts its declared target once and duplicate delivery a
   expect(listGraphRuns(f.root).runs.filter(run => run.graphId === 'target')).toHaveLength(1);
 });
 
+test('a v2 graph with graph.id and no graph_id starts from its declared event', async () => {
+  const f = fixture();
+  writeFileSync(join(f.graphs, 'target.yaml'), `apiVersion: elanous.dev/graph/v2
+graph: { id: target, version: 1.0.0, layer: flow, purpose: event start }
+triggers: { event: { from: source, on: demo.ready } }
+entry: step
+nodes:
+  - { id: step, type: gate }
+edges:
+  - { from: step, on: outcome, map: { ok: done, failed: failed } }
+terminal: [done, failed]
+`);
+  const event = { graphId: 'source', runId: 'source-run', eventId: 'event-1', sequence: 1,
+    type: 'demo.ready', emittedAt: '2026-01-01T00:00:00Z', source: { kind: 'runner' as const } };
+  const options = { graphRoot: f.root, registryRoot: f.root, stateRoot: f.root };
+  const result = await dispatchGraphEventToDeclaredTargets(event, options);
+  expect(result.map(row => [row.state?.graphId, row.state?.status])).toEqual([['target', 'done']]);
+  await dispatchGraphEventToDeclaredTargets(event, options);
+  expect(listGraphRuns(f.root).runs.map(run => [run.graphId, run.status])).toEqual([['target', 'done']]);
+});
+
+test('v2 event identity wins over a top-level id and duplicates fail closed across versions', async () => {
+  const f = fixture();
+  const v2 = join(f.graphs, 'v2.yaml');
+  writeFileSync(v2, `apiVersion: elanous.dev/graph/v2\ngraph: { id: target, version: 1.0.0, layer: flow, purpose: event start }\ngraph_id: different\ntriggers: { event: { from: source, on: demo.ready } }\n`);
+  writeTarget(f.graphs, 'target', 'source', 'demo.ready');
+  const event = { graphId: 'source', runId: 'source-run', eventId: 'event-1', sequence: 1,
+    type: 'demo.ready', emittedAt: '2026-01-01T00:00:00Z', source: { kind: 'runner' as const } };
+  const options = { graphRoot: f.root, registryRoot: f.root, stateRoot: f.root };
+  await expect(dispatchGraphEventToDeclaredTargets(event, options)).rejects.toThrow('duplicate graph event target id: target');
+  expect(listGraphRuns(f.root).runs).toEqual([]);
+  writeFileSync(v2, `apiVersion: elanous.dev/graph/v2\ngraph: { id: '', version: 1.0.0 }\ngraph_id: fallback\ntriggers: { event: { from: source, on: demo.ready } }\n`);
+  await expect(dispatchGraphEventToDeclaredTargets(event, options)).rejects.toThrow('invalid graph event trigger declaration');
+  expect(listGraphRuns(f.root).runs).toEqual([]);
+});
+
 test('one event starts every exact {from,on} match and ignores nonmatching declarations', async () => {
   const f = fixture();
   writeTarget(f.graphs, 'target-a', 'source', 'demo.ready');

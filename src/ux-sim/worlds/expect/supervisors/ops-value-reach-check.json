@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-REACH-CHECK": {
+      "expect": "green",
+      "reason": "Partial evidence only: known launch reach metadata and malformed reach refusal; full cell is not yet complete.",
+      "greenSince": "OPS-VALUE-REACH-CHECK partial"
+    }
+  }
+}

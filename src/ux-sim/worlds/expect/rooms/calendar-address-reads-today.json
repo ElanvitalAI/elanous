@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/CALENDAR-ADDRESS-READS-TODAY": {
+      "expect": "green",
+      "reason": "Connection-derived notes reject web addresses on creation and edit; other calendar requirements remain unimplemented.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

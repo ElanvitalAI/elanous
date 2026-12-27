@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-55984-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 POST-LAND-CORE-55984",
+      "reason": "macOS fseventsd read failure is recorded on file-watcher-memory without failing playbook-done.ok or blocking disk-pressure duty-fact completion."
+    }
+  }
+}

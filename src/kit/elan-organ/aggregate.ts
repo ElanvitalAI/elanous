@@ -28,6 +28,8 @@ import type { OrganAggregateSpec, OrganSpec } from './spec.js';
 export interface OrganPart {
   readonly part: string;
   readonly units: readonly string[];
+  /** Host that ran this member (when assigned across a multi-host union). */
+  readonly host?: string;
   /** done · failed · needs-human … (the part's body outcome). */
   readonly code?: CodeDeliverable;
   readonly outcome: string;
@@ -40,13 +42,13 @@ export interface AggregateCheck { readonly check: string; readonly ok: boolean; 
 export interface AggregateOut {
   readonly outcome: 'done' | 'conflict' | 'needs-human';
   readonly merged: Readonly<Record<string, readonly string[]>>;
-  /** Member evidence links; absent in receipts produced before this field was introduced. */
-  readonly members?: readonly { part: string; evidence: readonly string[] }[];
+  /** Member evidence links (and host assignment when reported); absent in receipts produced before this field was introduced. */
+  readonly members?: readonly { part: string; evidence: readonly string[]; host?: string }[];
   readonly checks: readonly AggregateCheck[];
 }
 
 /** The consistency checks (closed vocabulary — organ.yaml names which run and where a failure goes). */
-const CHECKS: Readonly<Record<string, (parts: readonly OrganPart[], units: readonly string[]) => AggregateCheck>> = {
+const CHECKS: Readonly<Record<string, (parts: readonly OrganPart[], units: readonly string[], expectedMembers?: readonly string[]) => AggregateCheck>> = {
   'all-parts-done': (parts) => {
     const bad = parts.filter(p => p.outcome !== 'done');
     return { check: 'all-parts-done', ok: !bad.length, detail: bad.length ? bad.map(p => `${p.part} ${p.outcome}`).join(' · ') : `${parts.length} parts done`, parts: bad.map(p => p.part) };
@@ -67,13 +69,19 @@ const CHECKS: Readonly<Record<string, (parts: readonly OrganPart[], units: reado
     return { check: 'no-file-overlap', ok: !clash.length, detail: clash.length ? clash.map(([f, ps]) => `${f} ← ${ps.join('+')}`).join(' · ') : 'no file written by two parts',
       parts: [...new Set(clash.flatMap(([, ps]) => ps))].sort() };
   },
-  'members-linked': (parts) => {
+  'members-linked': (parts, _units, expectedMembers) => {
     const ids = parts.map(p => p.part);
     const bad = parts.filter(p => !p.part?.trim() || ids.filter(id => id === p.part).length !== 1 ||
       !Array.isArray(p.evidence) || !p.evidence.length || p.evidence.some(link => typeof link !== 'string' || !link.trim()));
-    return { check: 'members-linked', ok: parts.length > 0 && !bad.length,
-      detail: bad.length || !parts.length ? 'Every member needs a unique id and evidence links' : `${parts.length} members linked`,
-      parts: bad.map(p => p.part) };
+    const missing = expectedMembers ? expectedMembers.filter(m => !ids.includes(m)) : [];
+    const unexpected = expectedMembers ? ids.filter(id => !expectedMembers.includes(id)) : [];
+    const ok = parts.length > 0 && !bad.length && !missing.length && !unexpected.length;
+    const detail = [
+      bad.length || !parts.length ? 'Every member needs a unique id and evidence links' : '',
+      missing.length ? `missing expected members: ${missing.join(',')}` : '',
+      unexpected.length ? `unexpected members: ${unexpected.join(',')}` : '',
+    ].filter(Boolean).join(' · ') || `${parts.length} members linked`;
+    return { check: 'members-linked', ok, detail, parts: [...new Set([...bad.map(p => p.part), ...unexpected])] };
   },
   'same-base': (parts) => {
     const bases = [...new Set(parts.map(p => p.base).filter((b): b is string => !!b))];
@@ -84,7 +92,7 @@ const CHECKS: Readonly<Record<string, (parts: readonly OrganPart[], units: reado
 export const AGGREGATE_CHECKS = Object.keys(CHECKS);
 
 /** Merge ⊕ check (pure). An unknown check name fails as needs-human (never skipped). needs-human outranks conflict. */
-export function aggregateParts(parts: readonly OrganPart[], units: readonly string[], spec: Pick<OrganAggregateSpec, 'merge' | 'checks'>): AggregateOut {
+export function aggregateParts(parts: readonly OrganPart[], units: readonly string[], spec: Pick<OrganAggregateSpec, 'merge' | 'checks'>, expectedMembers?: readonly string[]): AggregateOut {
   const merged: Record<string, string[]> = {};
   for (const field of spec.merge) {
     const vals = parts.flatMap(p => { const v = (p as unknown as Record<string, unknown>)[field]; return Array.isArray(v) ? v.map(String) : typeof v === 'string' ? [v] : []; });
@@ -93,17 +101,26 @@ export function aggregateParts(parts: readonly OrganPart[], units: readonly stri
   const checks: AggregateCheck[] = []; let outcome = 'done' as AggregateOut['outcome'];
   for (const c of spec.checks) {
     const fn = CHECKS[c.check];
-    const r = fn ? fn(parts, units) : { check: c.check, ok: false, detail: `unknown check ${c.check} (known: ${AGGREGATE_CHECKS.join(', ')})`, parts: [] };
+    const r = fn ? fn(parts, units, expectedMembers) : { check: c.check, ok: false, detail: `unknown check ${c.check} (known: ${AGGREGATE_CHECKS.join(', ')})`, parts: [] };
     checks.push(r);
     if (!r.ok) outcome = !fn || c.onFail === 'needs-human' || outcome === 'needs-human' ? 'needs-human' : 'conflict';
   }
-  return { outcome, merged, checks, members: parts.map(p => ({ part: p.part, evidence: [...(p.evidence ?? [])] })) };
+  return {
+    outcome,
+    merged,
+    checks,
+    members: parts.map(p => ({
+      part: p.part,
+      evidence: [...(p.evidence ?? [])],
+      ...(p.host ? { host: p.host } : {}),
+    })),
+  };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /** `handler:organ-aggregate` — reads parts · units · aggregate spec from the run context (or from `current` when the captain graph
  *  re-runs parts between rounds). */
-export function createOrganAggregateHandler(current?: () => { parts: readonly OrganPart[]; units: readonly string[]; spec: OrganAggregateSpec }): InProcessHandler {
+export function createOrganAggregateHandler(current?: () => { parts: readonly OrganPart[]; units: readonly string[]; spec: OrganAggregateSpec; expectedMembers?: readonly string[] }): InProcessHandler {
   return async (ctx) => {
     let got = current?.();
     if (!got) {
@@ -118,9 +135,10 @@ export function createOrganAggregateHandler(current?: () => { parts: readonly Or
       if (!Array.isArray(parts) || !Array.isArray(c.units) || !isObj(c.aggregate)) {
         return { ok: true, outcome: 'needs-human', result: { reason: 'aggregate needs context.parts · context.units · context.aggregate' }, evidence: { handler: 'organ-aggregate' } };
       }
-      got = { parts: parts as OrganPart[], units: c.units as string[], spec: c.aggregate as unknown as OrganAggregateSpec };
+      const expectedMembers = Array.isArray(c.expected_members) ? c.expected_members.map(String) : undefined;
+      got = { parts: parts as OrganPart[], units: c.units as string[], spec: c.aggregate as unknown as OrganAggregateSpec, expectedMembers };
     }
-    const r = aggregateParts(got.parts, got.units, got.spec);
+    const r = aggregateParts(got.parts, got.units, got.spec, got.expectedMembers);
     if (r.outcome === 'done' && got.parts.some(p => p.code)) {
       const input = isObj(ctx.input) && isObj(ctx.input.context) ? ctx.input.context : {};
       const target = isObj(input.codeUnion) ? input.codeUnion : {};
@@ -203,7 +221,9 @@ export async function runOrganAggregate(w: { readonly spec: OrganSpec; readonly 
     }
     return { ok: true, outcome: 'ok', result: { reran: clash.slice(1) } };
   };
-  const state = await runGraph(path, {
+  // The captain graph is our frame. Only the part it calls comes from the organ's file, so it is ours as long as that is the frame's own part.
+  const ownPart = (readGraphFile(captainFramePath(REPO)) as CaptainFrame).nodes.some(n => n.call === spec.call);
+  const state = await runGraph(path, { ...(ownPart ? { madeByUs: true as const } : {}),
     runId: w.runId, input: { ask: `aggregate organ ${w.spec.id}`, context: { units: [...w.units] }, prior: {} }, quiet: true,
     deps: { root: w.root, inProcessHandlers: { 'organ-aggregate': counted, 'organ-resolve': resolve } },
   });

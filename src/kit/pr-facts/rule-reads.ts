@@ -108,6 +108,7 @@ export function currentRuleReads(): RuleReads | null {
   const scope = scopes.getStore();
   return scope && !scope.violation ? { ...scope.reads } : null;
 }
+export function currentRuleRoot(): string | undefined { return scopes.getStore()?.root; }
 export function currentRuleViolation(): string | undefined { return scopes.getStore()?.violation; }
 export function invalidateRuleReads(reason: string): void {
   const scope = scopes.getStore();

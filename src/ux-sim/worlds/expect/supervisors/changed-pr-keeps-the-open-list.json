@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHANGED-PR-KEEPS-THE-OPEN-LIST": {
+      "expect": "green",
+      "reason": "Base and draft changes update only that PR in the shared open list; new head re-reads the PR's files",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

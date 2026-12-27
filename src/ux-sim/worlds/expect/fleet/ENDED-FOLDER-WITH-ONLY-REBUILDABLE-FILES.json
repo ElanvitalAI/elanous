@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ENDED-FOLDER-WITH-ONLY-REBUILDABLE-FILES": {
+      "expect": "green",
+      "reason": "Only the recorded ended worktree is removed, and only when its files are rebuildable; other files and other goals are preserved.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CHECK-FOLDER-GOES-WHEN-DONE": {
+      "expect": "green",
+      "reason": "A landing check removes its own folder and leaves a receipt; a folder that a cut-off check left is removed by the regular cleaner when its checkout stands on a commit the check was given, with nothing changed or added.",
+      "greenSince": "CHECK-FOLDER-GOES-WHEN-DONE"
+    }
+  }
+}

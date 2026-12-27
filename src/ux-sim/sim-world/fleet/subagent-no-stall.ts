@@ -1,8 +1,9 @@
 // RESIDENCE-NO-STALL: several subagents in one process, each needing slow folder work, never stop each other's event loop.
 // Real: runFleetBatch, the subagent driver, its threads, git worktrees and dependencies. Synthetic: the model's words and how slow git is.
+import { addLocalOrigin } from './local-origin.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AgentRegistry } from '../../../agent/registry.js';
 import { testFakeLlmProvider } from '../../fake-llm.js';
@@ -20,16 +21,21 @@ import { options, slowHost, SLOW_MS } from './subagent-no-stall-hands.js';
 const GOALS = ['one', 'two', 'three', 'four'], account = new AsyncLocalStorage<string>();
 
 /** One batch of four subagents · `hands` 0 = the folder work stays on the loop, as before. */
-export async function noStallScene(root: string, hands: number, die = false, pollMs = 5, ids = GOALS) {
+export async function noStallScene(root: string, hands: number, die = false, pollMs = 5, ids = GOALS, onPulse?: (observed: ReadonlySet<string>) => void) {
   const previous = getTestStateRoot(); setTestStateRoot(join(root, 'state'));
   const repo = join(root, 'repo'); mkdirSync(repo, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   git('init', '-q', '-b', 'main'); writeFileSync(join(repo, 'part'), 'base\n'); git('add', '.'); git('commit', '-qm', 'base');
+  addLocalOrigin(repo, root);
   writeFileSync(join(root, 'die'), '');
-  const before = process.env.NO_STALL_DIE; if (die) process.env.NO_STALL_DIE = join(root, 'die');
+  const before = process.env.NO_STALL_DIE, beforeMarker = process.env.NO_STALL_MARKER;
+  const marker = join(root, 'slow-checkouts'), active = join(marker, 'active'), completed = join(marker, 'completed');
+  mkdirSync(active, { recursive: true }); mkdirSync(completed, { recursive: true }); process.env.NO_STALL_MARKER = marker;
+  if (die) process.env.NO_STALL_DIE = join(root, 'die');
   const store = new WorkerRegistryStore(':memory:'), accounts: (string | undefined)[] = [], folders = new Set<string>();
   let longest = 0, onLoop = 0, last = performance.now();
-  const pulse = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; }, 5);
+  const observed = new Set<string>();
+  const pulse = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; for (const id of readdirSync(active)) observed.add(id); onPulse?.(observed); }, 5);
   // Without threads the loop does every checkout in one stretch: a quarter as slow shows it (two engines took 52 s of the test's 60, 12-25).
   const slow = slowHost(false, hands ? SLOW_MS : SLOW_MS / 4);
   try {
@@ -42,22 +48,31 @@ export async function noStallScene(root: string, hands: number, die = false, pol
     const result = await account.run('third', () => runFleetBatch({ goals: ids.map(id => ({ id, goal: `Make ${id}.`, isolationTags: ['verb:make'], files: [id] })),
       kind: 'subagent', params: { repo, workdir, base: 'HEAD' }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),
       host: { hostname: 'synthetic', totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }, policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(pollMs) }));
-    return { longest: Math.round(longest), onLoop, together: result.maxConcurrent, states: result.envelopes.map(e => e.state), said: result.envelopes.map(e => e.summary), accounts, folders: folders.size,
+    return { longest: Math.round(longest), onLoop, observed: [...observed], completed: readdirSync(completed), together: result.maxConcurrent, states: result.envelopes.map(e => e.state), said: result.envelopes.map(e => e.summary), accounts, folders: folders.size,
       left: git('worktree', 'list', '--porcelain').split('\n').filter(l => l.startsWith('worktree ')).length - 1 };
   } finally {
     clearInterval(pulse); store.close(); setTestStateRoot(previous ?? null);
     if (before === undefined) delete process.env.NO_STALL_DIE; else process.env.NO_STALL_DIE = before;
+    if (beforeMarker === undefined) delete process.env.NO_STALL_MARKER; else process.env.NO_STALL_MARKER = beforeMarker;
   }
 }
 
+export function everyCheckoutProgressed(completed: string[], observed: string[]) {
+  return completed.length >= GOALS.length && new Set(completed).size === completed.length && completed.every(id => observed.includes(id));
+}
+
 const judge = (ok: boolean, got: unknown) => (ok ? { ok: true as const } : { ok: false as const, diff: JSON.stringify(got).slice(0, 1500) });
+export function checkoutRunUnblocked(got: { longest: number; completed: string[]; observed: string[] }, inlineLongest: number) {
+  return got.longest < SLOW_MS && got.longest < inlineLongest && everyCheckoutProgressed(got.completed, got.observed);
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SUBAGENT-NO-STALL', title: 'Four subagents share one process; slow folder work never holds its event loop, and each keeps its own account and folder',
   async run(ctx) {
     const inline = await noStallScene(join(ctx.universeRoot, 'inline'), 0), got = await noStallScene(join(ctx.universeRoot, 'hands'), 2);
-    // Counted, not timed: with threads no checkout runs on the loop. A stall under SLOW_MS was asked of the clock before; on a server with work of its own the loop
-    // stood 2.0 s with no checkout on it and the scene was red (four times, 12-24 and 12-25). The inline run shows what the loop looks like when it does the work.
-    return judge(inline.onLoop > 0 && inline.longest >= SLOW_MS && got.onLoop === 0 && got.longest < inline.longest && got.together >= 2 && got.folders === 4 && got.accounts.every(a => a === 'third') && got.accounts.length === 4
+    // Require both a pulse for each checkout and the original loop-stall ceiling.
+    // The inline run shows what the loop looks like when it does the work.
+    return judge(inline.onLoop > 0 && inline.longest >= SLOW_MS && inline.completed.length >= GOALS.length && inline.observed.length === 0 && got.onLoop === 0 && checkoutRunUnblocked(got, inline.longest) && got.together >= 2 && got.folders === 4 && got.accounts.every(a => a === 'third') && got.accounts.length === 4
       && JSON.stringify(got.states) === JSON.stringify(inline.states) && got.left === inline.left, { inline, got });
   },
 }, {

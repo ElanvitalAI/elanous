@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: AFFECTED-TESTS-THROUGH-SCENES
+    module: src/ux-sim/sim-world/supervisors/affected-tests-through-scenes.ts

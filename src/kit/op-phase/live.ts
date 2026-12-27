@@ -9,6 +9,7 @@
 //   `until` (expired, once).
 import { createHash } from 'node:crypto';
 import { withOpsValues } from '../ops-values/reader.js';
+import { readJsonlTail, type JsonlTailState } from '../incremental-tail/index.js';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -56,9 +57,14 @@ export function standingTargets(root = repoRoot()): PhaseTargets {
   });
 }
 
+const rowTails = new Map<string, JsonlTailState<PhaseRow>>();
 export function readRows(stateRoot = elanousStateRoot()): PhaseRow[] {
   const p = phaseLedgerPath(stateRoot);
-  return cached(`rows:${p}`, p, () => (existsSync(p) ? parseLedger(readFileSync(p, 'utf8')) : []));
+  if (!existsSync(p)) return [];
+  const previous = rowTails.get(p);
+  const read = readJsonlTail(p, previous, { decode: line => { try { return JSON.parse(line) as PhaseRow; } catch { return null; } } });
+  if (read.state) rowTails.set(p, read.state);
+  return parseLedger(read.rows.map(row => JSON.stringify(row)).join('\n'));
 }
 export function appendRow(stateRoot: string, row: DesiredRow, mode?: 'renew' | 'shorten'): DesiredRow;
 export function appendRow(stateRoot: string, row: PhaseRow): PhaseRow;
@@ -141,11 +147,17 @@ export function liveAgentDefs(policy: PhasePolicy, root = repoRoot()): AgentDefs
 // Calibration may replace the desired row while preserving the same expiry.
 const expiryKey = (phase: string, until: string): string => `op-phase-expiry:${phase}:${until}`;
 
-export function liveActive(stateRoot = elanousStateRoot(), now = Date.now(), opts: { write?: boolean } = {}): { policy: PhasePolicy; active: ActivePhase; rows: PhaseRow[] } {
+export function liveActive(stateRoot = elanousStateRoot(), now = Date.now(), opts: { write?: boolean; mail?: CosTickDeps['mail'] } = {}): { policy: PhasePolicy; active: ActivePhase; rows: PhaseRow[] } {
   const policy = livePhasePolicy();
   const rows = readRows(stateRoot);
   const active = activePhase(rows, policy, standingTargets(), now);
-  if (opts.write === false) return { policy, active, rows };
+  // PHASE-ACCEL-EXPIRY-SILENT: a read (phaseValue / phasePolicies) used to return the post-expiry
+  // NORMAL phase with no decision row, so the gate ceiling and judge parallelism dropped 27→8 and
+  // 12→8 with nobody notified. An expired window is recorded on the read path too. ELANOUS_PHASE_EXPIRY_SILENT=1
+  // keeps the old quiet read (the cell's repair-off RED). A plain read with nothing expired still returns
+  // without the expiry lock — taking that lock on every read hung the first post-expiry call.
+  const recordOnRead = !!active.toExpire && process.env.ELANOUS_PHASE_EXPIRY_SILENT !== '1';
+  if (opts.write === false && !recordOnRead) return { policy, active, rows };
   const due = (a: ActivePhase) => a.until && Date.parse(a.until) - now <= policy.expiryWarningMin * MIN;
   if (!active.toExpire && (!due(active) || rows.some(r => r.type === 'op-card' && r.key === expiryKey(active.phase, active.until!)))) {
     return { policy, active, rows };
@@ -164,7 +176,8 @@ export function liveActive(stateRoot = elanousStateRoot(), now = Date.now(), opt
         appendRow(stateRoot, { v: 1, type: 'expiry-warning', id: rowId('expiry-warning', at, of), at,
           by: policy.calibrator, decision: 'expiring', phase, until, of, why });
       }
-      opCard(stateRoot, { kind: 'info', of, key, sig: null, body: why, refs: [`op-phase:${of}`] }, new Date(now), {});
+      // Write the info card without re-entering liveActive (which would deadlock on this same expiry lock).
+      writeOpCard(stateRoot, policy, rows, { kind: 'info', of, key, sig: null, body: why, refs: [`op-phase:${of}`] }, new Date(now), { mail: opts.mail });
     };
     // Catch up a missed warning before recording expiry, including when a prior window resumes.
     if (active.toExpire?.until) warn(active.toExpire.phase, active.toExpire.until, active.toExpire.id);
@@ -366,6 +379,7 @@ export function raiseCard(
   detail: string,
   now: Date,
   postMail?: (from: string, key: string, to: string, body: string) => unknown,
+  coordinator?: string,
 ): string {
   try {
     const k = require('../incident/index.js') as typeof import('../incident/index.js');
@@ -373,9 +387,9 @@ export function raiseCard(
     const mail = postMail
       ? (mailKey: string, to: string, body: string) => postMail(by, mailKey, to, body)
       : live.msgStoreMail(by);
-    const io = live.liveIncidentIo(stateRoot, mail, { now: () => now });
+    const io = live.liveIncidentIo(stateRoot, mail, { preserveRecipient: coordinator === 'OP', now: () => now });
     if (!io) return '사건 정책 없음 — 카드 미발행';
-    const r = k.raise(io, { key, owner, by, detail }, now);
+    const r = k.raise(io, { key, owner, by, detail, ...(coordinator ? { coordinator } : {}) }, now);
     return `카드 ${key} ${r.outcome}`;
   } catch (e) { return `카드 실패: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
 }
@@ -630,8 +644,14 @@ export function liveCrownCard(stateRoot: string): (c: CrownCard) => string {
 const fmtDiff = (rec: CalibrationRow): string => Object.entries(rec.diff ?? {}).flatMap(([a, kv]) => Object.entries(kv).map(([k, v]) => `${a}.${k} ${v.from}→${v.to}`)).join(' · ') || '없음';
 const predLine = (rec: CalibrationRow): string => { const b = rec.plans?.find(p => p.name === rec.best); return b ? `«${b.name}» 착지 ${b.lands.mean}±${b.lands.sd} · 초록 ${b.greens.mean}±${b.greens.sd}(sim-world 시드 ${b.seeds.join(',')})` : '없음'; };
 
-export function opCard(stateRoot: string, c: { kind: 'decision' | 'info'; of: string; key: string; sig: string | null; body: string; refs: readonly string[] }, now: Date, deps: CosTickDeps): string {
-  const { policy, rows } = liveActive(stateRoot, now.getTime(), { write: false });
+function writeOpCard(
+  stateRoot: string,
+  policy: PhasePolicy,
+  rows: readonly PhaseRow[],
+  c: { kind: 'decision' | 'info'; of: string; key: string; sig: string | null; body: string; refs: readonly string[] },
+  now: Date,
+  deps: CosTickDeps,
+): string {
   if (rows.some(r => r.type === 'op-card' && r.key === c.key)) return `카드 있음 ${c.key}`;
   const deadlineAt = c.kind === 'decision' ? new Date(now.getTime() + policy.opCard.deadlineMin * MIN).toISOString() : null;
   const mailId = (deps.mail ?? liveOpMail(stateRoot, policy.calibrator))({ key: c.key, to: policy.decider, body: c.body, decision: c.kind === 'decision', deadlineAt, refs: [...c.refs, c.key] });
@@ -639,6 +659,10 @@ export function opCard(stateRoot: string, c: { kind: 'decision' | 'info'; of: st
   const row: OpCardRow = { v: 1, id: rowId('op-card', at, c.key.replace(/[^a-z0-9]/giu, '').slice(-8).toLowerCase()), type: 'op-card', at, by: policy.calibrator, why: c.body.split('\n')[0]!.slice(0, 200), kind: c.kind, of: c.of, key: c.key, sig: c.sig, mailId, deadlineAt };
   appendRow(stateRoot, row);
   return `${c.kind === 'decision' ? 'OP 결정 카드' : 'OP 정보 카드'} ${c.key}${mailId === null ? ' (우편 없음)' : ` 우편 #${mailId}`}${deadlineAt ? ` · 기한 ${deadlineAt.slice(11, 16)}Z` : ''}`;
+}
+
+export function opCard(stateRoot: string, c: { kind: 'decision' | 'info'; of: string; key: string; sig: string | null; body: string; refs: readonly string[] }, now: Date, deps: CosTickDeps): string {
+  return writeOpCard(stateRoot, livePhasePolicy(), readRows(stateRoot), c, now, deps);
 }
 
 /** An OP decision card for a calibration outside the delegation · deduped by the diff (an open unanswered card of the same diff = no second card). */

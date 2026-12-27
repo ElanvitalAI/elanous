@@ -42,6 +42,8 @@ export interface NexusRuntimeMeta {
   /** Code head (40 hex) this nexus pinned at start — the app-build bridge refuses other heads
    *  (RAIL-STALE-TUI-HEAD). A TUI compares it to its own pinned head to show «재기동 필요». */
   sourceHead?: string;
+  /** The Windows app's service in one script (src/version/service-file.ts) · absent = the source files. */
+  oneFile?: true;
 }
 
 export function writeNexusRuntime(meta: NexusRuntimeMeta): void {

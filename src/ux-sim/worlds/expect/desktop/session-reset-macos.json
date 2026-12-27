@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SESSION-RESET-MACOS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "macOS session reset previews and removes grant links, session keys (including session keychain items while keeping others untouched), and caches, and the onboarding doctor reports clean."
+    }
+  }
+}

@@ -21,7 +21,17 @@ if [ "${ask%%:*}" -gt 0 ] && [ -x "$eln" ] && grep -q '"check"' "$seats" 2>/dev/
 fi
 root=${ELN_BOX_ROOT:-}                            # scenes only: a stand-in for / (proc, sys, var)
 none() { printf '\nCHECK_BOX none: %s\n' "$1" >&2; }
-[ -r "$root/proc/meminfo" ] || { none 'not a Linux host'; exec "$@"; }
+if [ "$(uname -s)" = Darwin ]; then
+  # ELN_BOX_ROOT is a scene-only stand-in. A real Mac has no Linux memory files,
+  # so keep the historical unboxed fallback and preserve the check's exit status.
+  if [ -z "$root" ]; then none 'not a Linux host'; exec "$@"; fi
+  # A scene with an explicit root can model an unavailable memory box.
+  printf '\nCHECK_BOX_MEMORY macOS memory box unavailable; check not run\n' >&2
+  exit 125
+fi
+if [ ! -r "$root/proc/meminfo" ]; then
+  none 'not a Linux host'; exec "$@"
+fi
 total=$(awk '/^MemTotal:/{print int($2/1048576)}' "$root/proc/meminfo")
 room=$((total - reserve)); [ "$room" -ge $((total / 2)) ] || room=$((total / 2))
 [ "$gb" -le "$room" ] || gb=$room

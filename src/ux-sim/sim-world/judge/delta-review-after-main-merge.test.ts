@@ -251,11 +251,11 @@ afterEach(() => {
     process.env.ELANOUS_STATE_DIR = root;
     mkdirSync(join(root, 'review-results'), { recursive: true });
     writeFileSync(join(root, 'review-results', `baseline-5502-${HEAD_NORMAL.slice(0, 12)}.json`), JSON.stringify({
-      pr: '5502', headCommit: HEAD_NORMAL, reviewed: true, verdict: 'fail', mustFix: ['Prior finding'],
+      pr: '5502', headCommit: HEAD_NORMAL, reviewed: true, verdict: 'fail', mustFix: ['Missing input validation', 'Incorrect output formatting'],
       reviewInputChars: 3000, reviewDurationMs: 3000,
     }));
     const PR_OWN_DIFF = 'diff --git a/shared.ts b/shared.ts\n-MAIN line\n+RESOLVED PR+MAIN line\n';
-    const h = harness({ review: { verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [] } });
+    const h = harness({ review: { verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [], requirements: ['DELTA-FINDING 1: FIXED'] } });
     const originalGh = h.deps.gh;
     h.deps.gh = (args, timeoutMs) => {
       const url = args[1] ?? '';
@@ -328,12 +328,12 @@ afterEach(() => {
     process.env.ELANOUS_STATE_DIR = root;
     mkdirSync(join(root, 'review-results'), { recursive: true });
     writeFileSync(join(root, 'review-results', `baseline-5502-${HEAD_NORMAL.slice(0, 12)}.json`), JSON.stringify({
-      pr: '5502', headCommit: HEAD_NORMAL, reviewed: true, verdict: 'fail', mustFix: ['Prior finding'],
+      pr: '5502', headCommit: HEAD_NORMAL, reviewed: true, verdict: 'fail', mustFix: ['Missing input validation', 'Incorrect output formatting'],
       reviewInputChars: 3000, reviewDurationMs: 3000,
     }));
     const PR_OWN_DIFF = git('diff', `${MERGE_BASE_SHA}...${HEAD_B}`);
     const DELTA_DIFF = git('diff', `${HEAD_NORMAL}..${HEAD_B}`);
-    const h = harness({ review: { verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [] } });
+    const h = harness({ review: { verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [], requirements: ['DELTA-FINDING 1: FIXED'] } });
     const originalGh = h.deps.gh;
     h.deps.gh = (args, timeoutMs) => {
       const url = args[1] ?? '';
@@ -358,7 +358,8 @@ afterEach(() => {
     try {
       const outcome = await runSelfReviewCliCommand(['5502'], { ...OPTS, json: true, noContextPack: true }, h.deps);
       expect(outcome.failed).toBe(1);
-      expect(h.reviewInputs).toHaveLength(1);
+      expect(h.reviewInputs).toHaveLength(2);
+      expect(h.reviewInputs[1]?.phaseIntent).toContain('Incorrect output formatting');
       expect(outcome.results[0]).toMatchObject({ reviewed: false, deltaOutcome: 'refused', deltaRefusal: 'delta-assessment-incomplete' });
       expect(h.emitted.some(row => row.event === 'review.delta-heal' && row.data.prescription === 'full-review-once')).toBe(false);
     } finally {
@@ -401,11 +402,11 @@ afterEach(() => {
     process.env.ELANOUS_STATE_DIR = root;
     mkdirSync(join(root, 'review-results'), { recursive: true });
     writeFileSync(join(root, 'review-results', `baseline-5502-${HEAD_NORMAL.slice(0, 12)}.json`), JSON.stringify({
-      pr: '5502', headCommit: HEAD_NORMAL, reviewed: true, verdict: 'fail', mustFix: ['Prior finding'],
+      pr: '5502', headCommit: HEAD_NORMAL, reviewed: true, verdict: 'fail', mustFix: ['Missing input validation', 'Incorrect output formatting'],
       reviewInputChars: 3000, reviewDurationMs: 3000,
     }));
     const PR_OWN_DIFF = 'diff --git a/shared.ts b/shared.ts\n-MAIN line\n+RESOLVED PR+MAIN line\n';
-    const h = harness({ reviews: [{ verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [] },
+    const h = harness({ reviews: [{ verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [], requirements: ['DELTA-FINDING 1: FIXED'] },
       { verdict: 'fail', reviewed: false, mustFix: [], shouldFix: [], failureReason: 'sim transport failure' }] });
     const originalGh = h.deps.gh;
     h.deps.gh = (args, timeoutMs) => {
@@ -432,9 +433,9 @@ afterEach(() => {
       const outcome = await runSelfReviewCliCommand(['5502'], { ...OPTS, json: true, noContextPack: true, model: REVIEW_FIXTURE_MODEL }, h.deps);
       expect(h.reviewInputs).toHaveLength(2);
       expect(outcome.failed).toBe(1);
-      expect(outcome.results[0]).toMatchObject({ reviewed: false, verdict: null, failureReason: 'sim transport failure',
+      expect(outcome.results[0]).toMatchObject({ reviewed: false, verdict: null, failureReason: 'sim transport failure [full-review-once]',
         deltaOutcome: 'refused', deltaHeal: { cause: 'delta-assessment-incomplete', prescription: 'full-review-once',
-          result: 'refused-sim transport failure' } });
+          result: 'refused-sim transport failure [full-review-once]' } });
 
     } finally {
       if (typeof previousRoot === 'undefined') delete process.env.ELANOUS_STATE_DIR;

@@ -4,6 +4,8 @@
 import { describe, expect, test } from 'bun:test';
 import { createBody, type DspDeps, type StuckRead } from '../../loop-agent/bodies/hand-steward.js';
 import { createBody as createRunDoctor } from '../../loop-agent/bodies/run-doctor.js';
+import { loadCard } from '../../loop-agent/card.js';
+import { withPolicies } from '../../loop-agent/policy-context.js';
 import { blockedScreenLine, paneStatus, turnQuestionLine } from '../../els/pane-status.js';
 import { createFederation } from '../../els/federation.js';
 import { blockedHandsIncidents, fuelIncidentKey, fuelLines, optionLines, stuckHandsLine, tallyStuckHands, type HandPaneView, type StuckSignal } from './index.js';
@@ -122,6 +124,7 @@ describe('els status on a remote pane (③)', () => {
 });
 
 describe('HAND-QUESTION-AUTO-CONTINUE sim (run-doctor body · 12-01 07:4x)', () => {
+  const card = loadCard('run-doctor');
   for (const seed of [1, 2, 3, 4, 5]) {
     test(`seed ${seed}: 질문으로 멈춘 손 3 → 2분 안 모두 재개(한 번만) · 파괴 승인 질문 1 → OP 카드`, async () => {
       const r = rng(seed);
@@ -138,12 +141,12 @@ describe('HAND-QUESTION-AUTO-CONTINUE sim (run-doctor body · 12-01 07:4x)', () 
         handQuestions: async () => ({ questions, afterMin: 2 }),
         continueHand: async (address: string, text: string) => { typed.push(`${address}|${text}`); return { ok: true, line: 'sent' }; },
       };
-      const body = await createRunDoctor({ stateRoot: '/nonexistent', card: { address: 'RUN-DOCTOR' } } as never, deps as never);
+      const body = await createRunDoctor({ stateRoot: '/nonexistent', card } as never, deps as never);
       const state = { acted: {}, marks: {} } as never;
-      const early = await body.observe({ now: new Date(t0 + mins(1)), state } as never);
+      const early = await withPolicies(card.policies, async () => await body.observe({ now: new Date(t0 + mins(1)), state } as never));
       expect(typed).toEqual([]);
       expect(early.incidents ?? []).toEqual([]);
-      const due = await body.observe({ now: new Date(t0 + mins(2)), state } as never);
+      const due = await withPolicies(card.policies, async () => await body.observe({ now: new Date(t0 + mins(2)), state } as never));
       expect(typed).toEqual([
         'remote-a:HANDS/t0/p1|추천 1안으로 진행하세요 · 끝나면 eln work next',
         'remote-a:HANDS/t1/p1|추천 1안으로 진행하세요 · 끝나면 eln work next',
@@ -151,7 +154,7 @@ describe('HAND-QUESTION-AUTO-CONTINUE sim (run-doctor body · 12-01 07:4x)', () 
       ]);
       expect((due.incidents ?? []).map(i => i.owner)).toEqual(['OP']);
       expect((due.incidents ?? [])[0]!.key.startsWith('hand-question-auto-continue:HAND-19:')).toBe(true);
-      await body.observe({ now: new Date(t0 + mins(3)), state } as never);
+      await withPolicies(card.policies, async () => await body.observe({ now: new Date(t0 + mins(3)), state } as never));
       expect(typed.length).toBe(3);
     });
   }
@@ -170,8 +173,8 @@ describe('HAND-QUESTION-AUTO-CONTINUE sim (run-doctor body · 12-01 07:4x)', () 
       handQuestions: async () => ({ questions: [q], afterMin: 2 }),
       continueHand: async (address: string, text: string) => { typed.push(`${address}|${text}`); return { ok: true, line: 'sent' }; },
     };
-    const body = await createRunDoctor({ stateRoot: '/nonexistent', card: { address: 'RUN-DOCTOR' } } as never, deps as never);
-    await body.observe({ now: new Date(t0 + mins(2)), state: { acted: {}, marks: {} } } as never);
+    const body = await createRunDoctor({ stateRoot: '/nonexistent', card } as never, deps as never);
+    await withPolicies(card.policies, async () => await body.observe({ now: new Date(t0 + mins(2)), state: { acted: {}, marks: {} } } as never));
     expect(typed).toEqual(['HQ/t2/p1|1안은 진행 중인 작업(#41190 · PANE-BLOCKED-FIX · HAND-05)과 겹칩니다 — 그 안은 빼고 eln work next 로 다음 칸을 잡으세요']);
     expect(optionLines(['작업 둘이 가능합니다', '❯ 1. 새 수정 PR', '  2) 기존 칸', '어느 쪽?'])).toEqual(['1. 새 수정 PR', '2) 기존 칸']);
   });

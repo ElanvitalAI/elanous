@@ -259,6 +259,25 @@ function run(args: string[], env: ReturnType<typeof setup> = setup(), path = hos
   return { ...env, result, fakeBunCalls, fakeBunEnvCalls, fakeBinCalls };
 }
 
+bunTest('an installed busy stale HQ relay is asked to swap immediately, but unknown and pinned relays are not', () => {
+  for (const [resident, shouldSwap] of [
+    ['resident=no · old old-build since 2026-12-23 · stale, reinstall', true],
+    ['resident=yes · current (pinned versions/previous)', false],
+    ['resident=no · relay unreachable or predates build reporting', false],
+  ] as const) {
+    const env = setup();
+    const fake = join(env.dir, 'darwin-bin'); mkdirSync(fake);
+    writeFileSync(join(fake, 'uname'), '#!/bin/sh\nif [ "$1" = -s ]; then echo Darwin; else exec /usr/bin/uname "$@"; fi\n', { mode: 0o755 });
+    const log = join(env.dir, 'relay.log');
+    const { result } = run(['--no-modify-path', '--no-setup'], env, `${fake}:${hostPathWithoutEln()}`, repoRoot,
+      { RELAY_TEST_LOG: log, RELAY_TEST_RESIDENT: resident });
+    expect(result.status, result.stderr).toBe(0);
+    const lines = readFileSync(log, 'utf8').trim().split('\n');
+    expect(lines[0]).toBe(`resident --hq ${packageJson.version}`);
+    expect(lines.slice(1)).toEqual(shouldSwap ? [`install --hq --drain --background ${packageJson.version}`] : []);
+  }
+}, 120_000);
+
 const requiredFromCatalog = (tier: string) => catalogCommands(join(repoRoot, 'catalog/external-commands.yaml'), tier);
 
 function spawnHelper(prefix: string): string {
@@ -1127,13 +1146,26 @@ exec /usr/bin/stat "$@"
     const installerRequired = readFileSync(installer, 'utf8').match(/REQUIRED_COMMANDS=\(([^)]*)\)/)?.[1].trim().split(/\s+/).sort();
     expect(installerRequired).toEqual(requiredFromCatalog('required'));
     expect(installerRequired).toEqual(['bun']);
-    const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string>; elanousOptionalIntegrations?: Record<string, string> };
-    expect(manifest.optionalDependencies).not.toHaveProperty('node-pty');
+    const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { optionalDependencies?: Record<string, string>; devDependencies?: Record<string, string>; peerDependencies?: Record<string, string>; elanousOptionalIntegrations?: Record<string, string> };
+    expect(manifest.optionalDependencies ?? {}).not.toHaveProperty('node-pty');
     expect(manifest.peerDependencies).not.toHaveProperty('node-pty');
     expect(manifest.peerDependencies).not.toHaveProperty('telegram');
-    expect(manifest.optionalDependencies).toMatchObject({ telegram: '^2.26.22' });
+    // Its parts compile themselves on Linux: without python and make the whole install ended with rc 1 (12-26). Only our own test scripts use it.
+    expect(manifest.optionalDependencies ?? {}).not.toHaveProperty('telegram');
+    expect(manifest.devDependencies).toHaveProperty('telegram');
     expect(manifest.elanousOptionalIntegrations).toMatchObject({ 'node-pty': '^1.1.0' });
   });
+
+  test('desktop installer records app ownership and ordinary installs do not', () => {
+    const packed = pack(fixture());
+    for (const owner of ['desktop-app', '']) {
+      const env = setup();
+      const installed = run(['--source', packed, '--no-modify-path', '--no-setup'], env, undefined, undefined, { ELANOUS_INSTALL_OWNER: owner });
+      expect(installed.result.status, installed.result.stderr).toBe(0);
+      const metadata = JSON.parse(readFileSync(join(env.prefix, 'install.json'), 'utf8'));
+      expect(metadata.owner).toBe(owner ? 'desktop-app' : undefined);
+    }
+  }, 120_000);
 
   test('--source reads version from the installed tarball and JSON-encodes a quoted source path', () => {
     const packed = pack(fixture());

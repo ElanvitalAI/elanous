@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WEAVE-TESTS-INTAKE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 ELAN-ASK-RUN-2C9A6CB5-2296-494B-8BED-6C9C91059466-2",
+      "reason": "intake-news and intake-social tests read graphs/intake/intake-daily.yaml via readGraphFile/graphDocument and pass on both Weave and old forms."
+    }
+  }
+}

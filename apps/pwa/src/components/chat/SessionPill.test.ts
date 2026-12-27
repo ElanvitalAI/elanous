@@ -151,14 +151,14 @@ describe('대화 화면 문면과 기존 동작', () => {
         createElement(SessionPill)),
     ); });
     const buttons = () => tree!.root.findAllByType('button');
-    expect(buttons().find((b) => b.props['aria-label'] === '대화 메뉴')).toBeDefined();
-    await act(async () => buttons().find((b) => b.props['aria-label'] === '대화 메뉴')!.props.onClick());
-    expect(renderedText(tree!)).not.toContain('다른 대화로 전환');
-    expect(renderedText(tree!)).not.toContain('이 대화 지우기');
-    expect(renderedText(tree!)).toContain('대화 ID');
-    expect(renderedText(tree!)).toContain('새 대화 시작 (두 번 클릭)');
+    expect(buttons().find((b) => b.props['aria-label'] === 'Conversation menu')).toBeDefined();
+    await act(async () => buttons().find((b) => b.props['aria-label'] === 'Conversation menu')!.props.onClick());
+    expect(renderedText(tree!)).not.toContain('Switch to');
+    expect(renderedText(tree!)).not.toContain('Delete this');
+    expect(renderedText(tree!)).toContain('Conversation ID');
+    expect(renderedText(tree!)).toContain('Start a new conversation (press twice)');
     expect(renderedText(tree!)).not.toContain('세션');
-    await act(async () => buttons().find((b) => b.findAllByType('span').some((s) => s.children.includes('새 대화 시작')))!.props.onClick());
+    await act(async () => buttons().find((b) => b.findAllByType('span').some((s) => s.children.includes('Start a new conversation')))!.props.onClick());
     expect(selected).toHaveLength(1);
     expect(selected[0]).not.toBe(currentId);
   });
@@ -169,10 +169,10 @@ describe('대화 화면 문면과 기존 동작', () => {
       createElement(SessionIdChip, { sessionId: currentId }),
       createElement(SessionDeleteConfirm, { open: true, session: currentSession, onCancel: () => {}, onConfirm: () => { confirms++; } }),
     )); });
-    expect(tree!.root.findByProps({ 'data-elanous-session-id': currentId }).props['aria-label']).toBe(`대화 ID ${currentId} 복사`);
-    expect(renderedText(tree!)).toContain('대화 지우기');
+    expect(tree!.root.findByProps({ 'data-elanous-session-id': currentId }).props['aria-label']).toBe(`Copy conversation ID ${currentId}`);
+    expect(renderedText(tree!)).toContain('Delete conversation');
     expect(renderedText(tree!)).not.toContain('세션');
-    await act(async () => tree!.root.findAllByType('button').find((b) => b.children.includes('지우기'))!.props.onClick());
+    await act(async () => tree!.root.findAllByType('button').find((b) => b.children.includes('Delete'))!.props.onClick());
     expect(confirms).toBe(1);
   });
 });

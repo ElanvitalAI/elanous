@@ -13,6 +13,7 @@ const T = mkdtempSync(join(tmpdir(), 'hq-gate-wrapper-'));
 const BIN = join(T, 'bin');
 const SSH_LOG = join(T, 'ssh.log');
 let server: ReturnType<typeof Bun.serve>;
+const seenClientVersions: Array<string | null> = [];
 const asked: string[] = [];
 const models: Array<string | undefined> = [];
 
@@ -31,7 +32,7 @@ beforeAll(() => {
       return { kind: 'answered', code: 3, stdout: '일감 0 — HAND-07 claimable 0 (0.4.3)\n', stderr: '', ageMs: 840, source: 'cache' };
     },
   });
-  server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: (r) => gate.handle(r) });
+  server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: (r) => { seenClientVersions.push(r.headers.get('x-eln-version')); return gate.handle(r); } });
 });
 afterAll(() => { server.stop(true); });
 
@@ -105,6 +106,18 @@ describe('remote hand wrapper — HQ gate first, ssh on any miss', () => {
     expect([r.rc, r.out]).toEqual([0, 'via ssh\n']);
     expect(r.ssh).toContain('ELANOUS_TRACK=HAND-07');
   });
+  test('ledger write uses the REST gate and never SSH', async () => {
+    const r = await runWrapper('HAND-07', ['work', 'hq-tool', 'msg_post', '--args-b64', 'e30='], `http://127.0.0.1:${server.port}`);
+    expect([r.rc, r.ssh, asked.at(-1)]).toEqual([3, '', 'hq-tool HAND-07 msg_post']);
+  });
+  test('ledger write with unavailable gate fails without SSH', async () => {
+    const dead = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('') });
+    const port = dead.port;
+    dead.stop(true);
+    const r = await runWrapper('HAND-07', ['work', 'hq-tool', 'msg_post', '--args-b64', 'e30='], `http://127.0.0.1:${port}`);
+    expect([r.rc, r.ssh]).toEqual([255, '']);
+    expect(r.err).toContain('request may not have completed');
+  });
   test('writes never touch the gate', async () => {
     const before = asked.length;
     const r = await runWrapper('HAND-07', ['msg', 'ack', '--to', 'HAND-07', '41'], `http://127.0.0.1:${server.port}`);
@@ -115,9 +128,42 @@ describe('remote hand wrapper — HQ gate first, ssh on any miss', () => {
     expect(w.includes('gate_try')).toBe(true);
     const g = remoteHandWrapper('mshq', 'HAND-07', '/Users/x/elanous-hq/seats', { gateDomain: 'tail00000.ts.net' });
     expect(g).toContain('GATE_DOMAIN=tail00000.ts.net');
-    expect(g).toContain('local base="${ELANOUS_HQ_GATE_URL:-https://$hq.$GATE_DOMAIN:31415}" d st e a');
+    expect(g).toContain('local base="${ledger_gate_url:-${ELANOUS_HQ_GATE_URL:-${GATE_DOMAIN:+https://$hq.$GATE_DOMAIN:31415}}}" d st e a');
     expect(() => remoteHandWrapper('mshq', 'HAND-07', '/x', { gateDomain: 'a;b' })).toThrow('remote hand: invalid gate domain a;b');
   });
+});
+
+test('a loopback gate reached over SSH is audited as SSH', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'hq-gate-ssh-audit-'));
+  try {
+    const wrapper = join(home, 'eln');
+    writeFileSync(wrapper, remoteHandWrapper('fixture', 'HAND-AUDIT', home), { mode: 0o700 });
+    writeFileSync(join(home, 'ssh'), '#!/bin/sh\necho hop >> "$HOME/hops"\nprintf "HTTP/1.1 200 OK\\r\\nx-eln-exit: 0\\r\\n\\r\\nanswer\\n"\n', { mode: 0o700 });
+    const p = Bun.spawnSync(['bash', wrapper, 'work', 'next'], {
+      env: { HOME: home, PATH: home + ':/usr/bin:/bin', ELANOUS_HQ_HOLDER: 'fixture', ELANOUS_HQ_WAIT_SECONDS: '0' },
+    });
+    expect(p.exitCode).toBe(0);
+    expect(readFileSync(join(home, 'hops'), 'utf8')).toBe('hop\n');
+    const audit = JSON.parse(readFileSync(join(home, '.elanous/hq-binding/forward.jsonl'), 'utf8'));
+    expect(audit.transport).toBe('ssh-gate');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('forward audit preserves the local client version and an unreadable version is unknown', async () => {
+  const pkg = join(T, '.local/share/elanous/current/node_modules/elanous/package.json');
+  mkdirSync(join(T, '.local/share/elanous/current/node_modules/elanous'), { recursive: true });
+  const auditPath = join(T, '.elanous/hq-binding/forward.jsonl');
+  try {
+    writeFileSync(pkg, '{"version":"0.4.27"}\n');
+    await runWrapper('HAND-VERSION', ['work', 'next'], `http://127.0.0.1:${server.port}`);
+    expect(seenClientVersions.at(-1)).toBe('0.4.27');
+    writeFileSync(pkg, '{"version":"0.4.27"');
+    await runWrapper('HAND-VERSION', ['fed', 'status'], `http://127.0.0.1:${server.port}`);
+    rmSync(pkg);
+    await runWrapper('HAND-VERSION', ['fed', 'status'], `http://127.0.0.1:${server.port}`);
+    const rows = readFileSync(auditPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.seat === 'HAND-VERSION');
+    expect(rows.map(row => [row.transport, row.clientVersion])).toEqual([['gate', '0.4.27'], ['ssh', 'unknown'], ['ssh', 'unknown']]);
+  } finally { rmSync(pkg, { force: true }); }
 });
 
 test('PR-40171: wrapper forwards federation CLI calls, streams body files, and audits terminal failures once', async () => {

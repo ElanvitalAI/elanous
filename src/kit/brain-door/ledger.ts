@@ -82,6 +82,10 @@ export function brainFaults(book: BrainBook, work: string, provider: string, bod
   return { here: new Set(lost(runs.filter(r => r.host === host)).map(r => r.at)).size, servers: new Set(lost(runs).map(r => r.host)).size };
 }
 
+/** Pure: from when finished work counts in a success rate: the newest install, never further back than the policy's window (CEO 12-22: a rate
+ *  counts only runs of the installed version). Old runs outweighed new ones: 1,900 of codex against 46 of agy on 12-25. */
+export const successSince = (windowDays: number, nowMs: number, installedAtMs?: number): number => Math.max(nowMs - windowDays * 86_400_000, installedAtMs ?? 0);
+
 /** Pure: per provider, how much finished work of a kind succeeded since `sinceMs`. */
 export function successRates(book: BrainBook, work: string, sinceMs: number): Map<string, { ok: number; runs: number }> {
   const out = new Map<string, { ok: number; runs: number }>();

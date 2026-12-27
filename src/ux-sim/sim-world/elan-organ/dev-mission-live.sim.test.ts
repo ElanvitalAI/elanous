@@ -60,12 +60,20 @@ test('elan-organ/M5-DEV-MISSION-SHADOW-REMOVE', async () => {
     expect(outputs).toEqual(['part-a']);
     expect(readOrganMemory(root, spec.id)).toMatchObject([{ unitsDone: ['part-a'], verbsRun: { make: 1, verify: 1, remember: 1 } }]);
 
-    // Two consecutive idle generations must reach the supervisor through the durable gap ledger.
+    // Idle requests a progress check, not dissolution; two empty wall-expired generations still reach the supervisor.
+    let start = now;
     for (const repeated of [false, true]) {
-      await runOrganTick(spec, root, facts, now);
-      const idle = new Date(now.getTime() + spec.dissolve.idleMin * 60_000 + 1);
-      const end = await runOrganTick(spec, root, facts, idle);
+      const pending = { ...facts, pending: [{ id: 'part-a', since: start.toISOString() }] };
+      await runOrganTick(spec, root, pending, start);
+      const idle = new Date(start.getTime() + spec.dissolve.idleMin * 60_000 + 1);
+      const check = await runOrganTick(spec, root, pending, idle);
+      expect(check.note).toBeNull();
+      expect(check.state.phase).toBe('active');
+      expect(check.moves.some(m => m.kind === 'progress-check')).toBe(true);
+      const expired = new Date(start.getTime() + spec.budget.wallMin * 60_000 + 1);
+      const end = await runOrganTick(spec, root, pending, expired);
       expect(end.note?.unitsDone).toEqual([]);
+      start = new Date(expired.getTime() + 1);
       const gaps = readMissingOrgans(root).filter(g => g.organ === spec.supervisor.ref);
       expect(gaps.length).toBe(repeated ? 1 : 0);
       if (repeated) {

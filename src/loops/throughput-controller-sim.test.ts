@@ -9,7 +9,7 @@
  * Expected decisions are literals written from the doc's lever table (not derived from the controller's LEVERS).
  */
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readConflictBacklog, liveThroughputActuators, longestPhaseOf, throughputLedgerPath } from './throughput-controller-live.js';
@@ -19,6 +19,7 @@ import * as currentVersion from '../ops-dashboard/current-version.js';
 import * as greenTriage from '../release-loop/green-triage.js';
 import * as desk from '../kit/gate-desk/index.js';
 import * as deskLive from '../kit/gate-desk/live.js';
+import { _setCliBinSearchForTesting } from '../storage/cli-bin.js';
 import { landOrder, type LedgerRow, type PrInfo } from '../land-graph/land-graph.js';
 import { NOW, ago, base, rng, seedWorld, HOT } from '../../test/fixtures/throughput-controller-sim-fixtures.js';
 
@@ -118,10 +119,14 @@ describe('throughput controller — HOLD-aware live snapshot', () => {
     { id: 'CELL-C', mergedPrs: [40303] }, { id: 'CELL-D', mergedPrs: [40304] },
   ];
   const mockSnapshotInputs = () => {
+    const fakeGh = join(liveRoot, 'gh');
+    writeFileSync(fakeGh, '#!/bin/sh\nprintf "[]\\n"\n');
+    chmodSync(fakeGh, 0o755);
+    _setCliBinSearchForTesting(name => name === 'gh' ? [fakeGh] : []);
     const checklistSpy = spyOn(checklist, 'listChecklist').mockReturnValue({ items: [] } as unknown as ReturnType<typeof checklist.listChecklist>);
     const versionSpy = spyOn(currentVersion, 'resolveCurrentVersion').mockReturnValue({ version: '0.3.38', source: 'board', theme: null, rosterCount: null, schedule: null, published: false });
     const triageSpy = spyOn(greenTriage, 'triageGreen').mockReturnValue({ rows: { judge: candidates } } as ReturnType<typeof greenTriage.triageGreen>);
-    return () => { checklistSpy.mockRestore(); versionSpy.mockRestore(); triageSpy.mockRestore(); };
+    return () => { checklistSpy.mockRestore(); versionSpy.mockRestore(); triageSpy.mockRestore(); _setCliBinSearchForTesting(null); };
   };
 
   test('throughput follows changes to the isolated current board', async () => {
@@ -190,17 +195,17 @@ describe('throughput controller — seeded 11-26 worlds', () => {
     expect(v.lever.actions).toEqual([]);
   });
 
-  test('hot lane routes a shared GitHub author to COS for an OP branch', async () => {
+  test('hot lane routes a shared GitHub author to COS for an OP branch', async () => { // Historical name; policy #52567 now routes to RUN-DOCTOR.
     const world = seedWorld(1);
     const prs = world.openPrs!.map((p, i) => i === 0 ? { ...p, author: 'joosung80', headRefName: 'OP/foo' } : p);
     const verdict = decideThroughput({ ...world, openPrs: prs });
     expect(verdict.binding.kind).toBe('hot-file-churn');
     const action = verdict.lever.actions.find(a => a.key.startsWith(`merge-main:${prs[0]!.pr}:`))!;
-    expect(action.to).toEqual(['COS']);
+    expect(action.to).toEqual(['RUN-DOCTOR']);
     const posted: string[] = [];
     await executeThroughput({ ...verdict, safety: [], lever: { ...verdict.lever, actions: [action] } },
       { card: to => { posted.push(to); return '1'; }, sentKeys: () => new Set(), record: () => {} }, 'live');
-    expect(posted).toEqual(['COS']);
+    expect(posted).toEqual(['RUN-DOCTOR']);
   });
 
   test('hot lane routes unknown GitHub authors to OP and honors an explicit writer seat', () => {

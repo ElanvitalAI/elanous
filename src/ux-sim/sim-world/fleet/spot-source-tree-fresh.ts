@@ -11,15 +11,24 @@ function candidates(host: string, health: string | undefined): string[] {
   return hostsByTag('role:test-shard', { facts: { hosts: [row] } as unknown as ResourceFacts });
 }
 
+function observationsValid(observed: string[][][]): boolean {
+  return observed.every(run => run.length > 0 && run.every(candidates => candidates.length === 0));
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SPOT-SOURCE-TREE-FRESH',
   title: 'Spot source readiness before shard placement',
   async run(ctx) {
-    const observed: string[][] = [];
+    const observed: string[][][] = [];
+    if (observationsValid([[[]], []]) || !observationsValid([[[], []], [[]]]) || observationsValid([[[]], [['host']]])) {
+      return { ok: false, diff: 'observation validation failed' };
+    }
     for (const fail of [false, true]) {
+      const runObserved: string[][] = [];
+      observed.push(runObserved);
       const w = spotWorld(join(ctx.universeRoot, fail ? 'failure' : 'success'), {
         sourceFails: fail,
-        onSource: (host, health) => observed.push(candidates(host, health)),
+        onSource: (host, health) => runObserved.push(candidates(host, health)),
       });
       try {
         w.setPressure(true);
@@ -35,7 +44,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (!passed) return { ok: false, diff: `unexpected admission: ${JSON.stringify({ fail, selected, calls: w.calls })}` };
       } finally { w.restoreEnv(); }
     }
-    return observed.length === 2 && observed.every(a => a.length === 0)
+    return observationsValid(observed)
       ? { ok: true } : { ok: false, diff: `onboarding selected: ${JSON.stringify(observed)}` };
   },
 }];

@@ -1,0 +1,17 @@
+# GUARDIAN admission and placement. HEAL owns the active restoration ETA.
+low: 0.7
+high: 0.9
+local: 100
+spot: 40
+fixed: 10
+migration: 5
+margin_min: 15
+replacement_min: 120
+fixed_max: 2
+# WATCH integrates observed worker and work-unit time over the council window.
+window_h: 1
+sample_gap_min: 5
+local_pct: 80
+spot_pct: 70
+valid_pct: 100
+unjustified_hours: 0

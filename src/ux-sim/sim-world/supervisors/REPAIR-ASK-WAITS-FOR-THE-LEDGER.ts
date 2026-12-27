@@ -23,7 +23,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ask = (who: string, pr: number, head: string) => door(who).spawn({ target: 'child-harness', owner: who, params: { elan: who },
       goal: `PR #${pr} @ ${head.repeat(12)} — refused review-must-fix: review fail\nrepo: /repo\ngate: pregate\ndone when: probe:pr-ready` } as never);
     const goals = () => readLedger({ dir }).goals as Parameters<typeof applyGoalWrite>[0];
-    const round = (): void => { hold(); nodeHarvest({ dir, now: new Date(at), policy, runId: 'round', ports: { hosts: () => [], mainSubjects: () => [] } as unknown as ConductorPorts }); rmSync(lock); };
+    const unexpected = () => { throw new Error('unexpected conductor port'); };
+    const ports: ConductorPorts = {
+      boards: unexpected, throughput: unexpected, boardList: unexpected, boardSet: unexpected,
+      readBatch: unexpected, pregateStart: unexpected, pregatePoll: unexpected, prReady: unexpected,
+      brain: unexpected, batchHost: unexpected, accountPin: unexpected, prView: unexpected,
+      launch: unexpected, mail: unexpected, hosts: () => [], mainSubjects: () => [],
+    };
+    const round = (): void => { hold(); nodeHarvest({ dir, now: new Date(at), policy, runId: 'round', ports }); rmSync(lock); };
     const put = (id: string, more: object): void => { const l = JSON.parse(readFileSync(book, 'utf8')); l.goals[id] = { ...l.goals[id], id, ...more }; writeFileSync(book, JSON.stringify(l)); };
     const id = 'LAND-REPAIR-101';
 
@@ -38,6 +45,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.deepEqual([goals()[id]?.status, goals()[id]?.repairHead, !!goals()[id]?.contract, goals()[id]?.attempts, waitingGoals(dir).size], ['routed', 'a'.repeat(12), true, 0, 0]);
 
     // the same ask while it runs joins it, held or not · another head waits for the one that runs
+    put(id, { status: 'placed' });
     at += 60_000;
     hold();
     const joined = await ask('desk-3', 101, 'a'), other = await ask('desk-3', 101, 'b');

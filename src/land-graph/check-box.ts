@@ -12,5 +12,8 @@ export function checkBox(slots: { boxGb?: number; memReserveGb: number; memGb?: 
 /** What the box said when a check went over its memory. Such a check measured nothing, whatever else it printed. */
 export function overMemory(stderr: string): string | null {
   const m = /^CHECK_BOX_MEMORY (.*)$/mu.exec(stderr);
-  return m && `memory: ${m[1]}`;
+  if (!m) return null;
+  const steps = [...stderr.slice(0, m.index).matchAll(/^__CHEAP_STEP__ ([a-z-]+)$/gmu)];
+  const step = steps.at(-1)?.[1];
+  return step ? `memory: ${step} ${m[1]}` : `memory: ${m[1]}`;
 }

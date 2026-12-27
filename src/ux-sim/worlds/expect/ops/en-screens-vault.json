@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/EN-SCREENS-VAULT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The credential vault component renders in English with a simulated Windows navigator, and its Korean word remains available. A real Windows screenshot is not measured.",
+      "productFiles": [
+        "apps/pwa/src/app/credentials/CredentialVaultView.tsx",
+        "apps/pwa/src/app/credentials/page.tsx",
+        "apps/pwa/src/components/ui/oauth-paste-back.tsx"
+      ]
+    }
+  }
+}

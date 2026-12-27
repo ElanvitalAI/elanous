@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-59707-REST-REMAINING-REST-C1-REST-E1": {
+      "expect": "green",
+      "reason": "Existing standby selection and mirror probe classification scenarios remain green against the real readiness and drill paths.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PULSE-CUT-BY-TRIGGER-SAYS-STEP-REST-C1": {
+      "expect": "green",
+      "reason": "A shortened real runner timeout records the real guardian step and the next pulse reports it once; the 600-second edge itself remains unmeasured.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

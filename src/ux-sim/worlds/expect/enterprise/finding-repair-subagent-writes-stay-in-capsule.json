@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/FINDING-REPAIR-SUBAGENT-WRITES-STAY-IN-CAPSULE": {
+      "expect": "green",
+      "greenSince": "0.4.24",
+      "reason": "Real capsule Bash protects missing worktree config and refuses unexpected sandbox setup errors."
+    }
+  }
+}

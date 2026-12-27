@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-1BBC1F468B0E-PROOF": {
+      "expect": "green",
+      "reason": "The target has no TS5097 diagnostics under the existing compiler configuration.",
+      "greenSince": "2026-12-26",
+      "productFiles": [
+        "src/graph-v2/from-old-form.ts",
+        "src/graph-v2/same-engine-input.ts",
+        "tsconfig.json"
+      ]
+    }
+  }
+}

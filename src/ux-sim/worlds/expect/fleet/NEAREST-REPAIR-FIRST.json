@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/NEAREST-REPAIR-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-26 NEAREST-REPAIR-FIRST",
+      "reason": "The waiting repair with a clear review and the smallest change starts first, and new goals keep three of ten places while one waits."
+    }
+  }
+}

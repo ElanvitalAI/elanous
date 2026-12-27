@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LLM-ACCOUNT-SELF-CHECK-LIVE-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LLM-ACCOUNT-SELF-CHECK-LIVE-REST-C1",
+      "reason": "Guardian supply tick live reader (runResidentPulse -> runGuardianSupplyAccountSelfCheck) writes a lease-transition row when a leased account is exhausted, dedupes repeated ticks, fails closed on stale/unknown/expired/below-cap readings, and preserves E1 stale-refresh behavior."
+    }
+  }
+}

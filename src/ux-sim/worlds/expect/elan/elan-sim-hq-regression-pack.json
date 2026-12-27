@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-HQ-REGRESSION-PACK": {
+      "expect": "green",
+      "reason": "Partial coverage: BRD, DSP and gate-desk behavior scenes and separate unsupported-scene sweep accounting; the HQ-wide daily pack remains outstanding.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

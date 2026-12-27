@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-HAND-TURN-BOUNDARY-RESTART-STALL": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-HAND-TURN-BOUNDARY-RESTART-STALL",
+      "reason": "RUN-DOCTOR migrates each hand at most once per min-interval and writes a migrate-skipped ledger row for every skipped migrate including repeated skips."
+    }
+  }
+}

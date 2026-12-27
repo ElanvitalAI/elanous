@@ -5,6 +5,8 @@ import { missionBrainFor } from '../../../kit/fleet-conductor/mission-brain.js';
 import { BACKENDS, makeDoor } from './FAILED-GOAL-NEXT-BRAIN.js';
 import { simWorldScenarios as review } from '../ops/fu-recovery-98f7731b2fc7d707f353-20.js';
 import type { SimWorldScenario } from '../types.js';
+import { contractDocumentBlock } from '../../../kit/goal-contract/index.js';
+import { simCellContract } from '../fleet/cell-contract.js';
 
 const id = 'FU-RECOVERY-98F7731B2FC7D707F353-20';
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -17,7 +19,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const dir = join(ctx.universeRoot, 'loop-agents', 'fleet-conductor');
     mkdirSync(dir, { recursive: true });
     const policy = loadFleetConductorPolicy();
-    const goal: GoalRow = { id, title: id, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal', done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [], goal: 'Edit.' };
+    const goal: GoalRow = { id, title: id, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal', done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [], files: ['src/kit/fleet-conductor/mission-brain.ts'], goal: `Task: Repair the failed capsule recovery.\n\n${contractDocumentBlock(simCellContract(id))}` };
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [id]: goal }, batches: {}, pregates: {} }));
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim-run', paths: { local: { implement: 'capsule' }, spot: { implement: 'mission' } }, limited: {} }));
     const door = makeDoor(ctx.universeRoot, +now, Date.parse('2026-12-26T21:58:00Z'));
@@ -29,6 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       boards: never, throughput: never, boardList: never, boardSet: never, brain: never, pregateStart: never, pregatePoll: never,
       prView: () => openPr, prReady: () => true, mail: () => true,
       hosts: () => ['sim-host'], gateway: () => false, readBatch: () => output,
+      findEvidence: () => ({ files: ['src/kit/fleet-conductor/mission-brain.ts'], notes: ['A failed capsule must be placed again.'] }),
       launch: () => { launches++; return { ok: true, detail: 'launched' }; },
       accountPin: (host, spread) => accountPinFor(false, policy.placement.account, provider => ({ verdict: 'credits', provider, account: null, model: 'fixture/fallback', why: 'sim' }), undefined,
         missionBrainFor(door, { backends: BACKENDS, hqHost: 'hq', probe: () => null, relay: () => ({ why: 'no relay' }) }, { host, native: true, relay: false, capsule: true, ...(spread?.busy.length ? { avoid: spread.busy } : {}) })),

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FAILURE-CLOSE-WAITS-FOR-CONDUCTOR": {
+      "expect": "green",
+      "reason": "Closing a fixed failure record while the conductor holds the ledger queues the close, applies it on the next run without a second command, refuses if the record changed in between, and deduplicates two requests for the same record; a test-green close waits durably for the conductor ledger and the next sweep applies one request.",
+      "greenSince": "FAILURE-CLOSE-WAITS-FOR-CONDUCTOR"
+    }
+  }
+}

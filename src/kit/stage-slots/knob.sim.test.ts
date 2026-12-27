@@ -189,6 +189,29 @@ test('foreign finisher applied row is not swept by stage slots', () => {
 });
 
 describe('runtime policy overrides', () => {
+  test('admitted replacement survives a lower policy ceiling and supersedes history at expiry', () => {
+    const { applyStageSlotsOverrides, validateStageSlotsOverride } = require('./knob.js');
+    const original = { ...P, stages: { ...P.stages, test: { ...P.stages.test!, floor: 1, ceiling: 4 } } };
+    const lowered = { ...original, stages: { ...original.stages, test: { ...original.stages.test, ceiling: 3 } } };
+    const first = { actor: 'OP', stage: 'test', floor: 2, reason: 'first', at: at(0).toISOString(), expiresAt: at(60).toISOString(), admittedCeiling: 4 };
+    const replacement = { ...first, floor: 4, at: at(1).toISOString(), expiresAt: at(10).toISOString() };
+    validateStageSlotsOverride(first, original, at(0)); validateStageSlotsOverride(replacement, original, at(1));
+    expect(applyStageSlotsOverrides(lowered, [first, replacement], at(2)).stages.test.floor).toBe(3);
+    expect(applyStageSlotsOverrides(lowered, [first, replacement], at(10)).stages.test.floor).toBe(1);
+    expect(applyStageSlotsOverrides(lowered, [first, { ...replacement, floor: 5 }], at(2)).stages.test.floor).toBe(2);
+  });
+  test('legacy replacement cannot revive prior decision under lowered ceiling', () => {
+    const { applyStageSlotsOverrides, validateStageSlotsOverride } = require('./knob.js');
+    const original = { ...P, stages: { ...P.stages, test: { ...P.stages.test!, floor: 1, ceiling: 4 } } };
+    const lowered = { ...original, stages: { ...original.stages, test: { ...original.stages.test, ceiling: 3 } } };
+    const first = { actor: 'OP', stage: 'test', floor: 2, reason: 'first', at: at(0).toISOString(), expiresAt: at(60).toISOString() };
+    const replacement = { ...first, floor: 4, at: at(1).toISOString(), expiresAt: at(10).toISOString() };
+    validateStageSlotsOverride(first, original, at(0)); validateStageSlotsOverride(replacement, original, at(1));
+    expect(applyStageSlotsOverrides(lowered, [first, replacement], at(2)).stages.test.floor).toBe(1);
+    expect(applyStageSlotsOverrides(lowered, [first, replacement], at(10)).stages.test.floor).toBe(1);
+    expect(applyStageSlotsOverrides(lowered, [first, { ...replacement, reason: '' }], at(2)).stages.test.floor).toBe(2);
+    expect(applyStageSlotsOverrides(lowered, [first, { ...replacement, admittedCeiling: 'invalid' }], at(2)).stages.test.floor).toBe(2);
+  });
   test('valid guardian override changes floor and expires back to policy', () => {
     const { applyStageSlotsOverrides } = require('./knob.js');
     const row = { actor: 'GUARDIAN', stage: 'test', floor: 7, reason: 'supply refill', at: at(0).toISOString(), expiresAt: at(10).toISOString() };

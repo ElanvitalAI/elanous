@@ -3,21 +3,32 @@
 // local host or a failing majority of remotes leaves the run failed, so the rail door
 // restores the previous pin; a failing remote minority is isolated (rail-ledger-cli
 // worldInstallVerdict · RAIL-INSTALL-FAIL-NO-REASON).
-import { PWA_BUILD_MARKER } from '../../cli/pwa-build.js';
+import { PWA_BUILD_MARKER, readPwaBuildMarkerCommit, staticExportProblem } from '../../cli/pwa-build.js';
 import { execFile, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { parse } from 'yaml';
 import { opsNumber, policiesDir, withOpsValues } from '../ops-values/reader.js';
 import type { HostFact, ResourceFacts } from '../resource-facts/types.js';
-import type { HostInstallCall, HostInstallOutcome } from './rail-desired.js';
+import type { BuiltScreenPool, HostInstallCall, HostInstallOutcome } from './rail-desired.js';
 
 /** `transportRc` = ssh's own exit code (255 · the host did not answer) — set only by the ssh transport, never parsed from text. */
 export type RailInstallOutcome = HostInstallOutcome & { readonly patchPath?: string; readonly transportRc?: number;
+  /** What the server ran short of (time, memory, processes, disk) when that ended the install. */
+  readonly limit?: string;
   /** The commit the host's web screen was built from · null = no readable marker. */
-  readonly screenSha?: string | null };
+  readonly screenSha?: string | null;
+  /** Host that supplied the web screen ('local' when already present on this host). */
+  readonly screenFrom?: string;
+  /** Whether HQ verified both the commit mark and servability of the reused web screen. */
+  readonly screenChecked?: { readonly commit: boolean; readonly servable: boolean };
+  /** False when HQ skipped the local web build because a verified screen was already in place. */
+  readonly localWebBuild?: boolean;
+  /** Optional ISO timestamp when this host switched to the new build. */
+  readonly switchAt?: string;
+  readonly previousSha?: string | null };
 
 /** One device step that failed: the step's exit code and whether ssh carried it (rc 255 over ssh = transport, not the step). */
 class RailStepError extends Error {
@@ -58,7 +69,7 @@ export function worldRailTargets(facts: ResourceFacts, localHost: string, select
     if (!validHost(host)) throw new Error(`invalid host ${JSON.stringify(host)}`);
     if (registered.has(host)) continue;
     if (skipped && known.has(host) && host !== localHost && !known.get(host)!.hq) { skipped(host); targets.splice(targets.indexOf(host), 1); }
-    else throw new Error(`host ${host} is not an eligible world-facts rail target`);
+    else throw new Error(`host ${host} is not an eligible world-facts rail target; registered hosts: ${facts.hosts.filter(h => h.source !== 'default').map(h => h.host).join(', ') || 'none'}`);
   }
   if (!targets.length) throw new Error('world facts have no eligible rail targets');
   return [...new Set(targets)];
@@ -218,6 +229,97 @@ function provenVersions(read?: () => readonly string[]): string[] {
   try { const good = read?.() ?? []; return good.length ? [`ELANOUS_PROVEN_VERSIONS=${good.slice(0, 200).join(',')}`] : []; } catch { return []; }
 }
 
+export type WebScreenCheck =
+  | { readonly ok: true; readonly commit: string }
+  | { readonly ok: false; readonly reason: string };
+
+/** Verify both servability (index.html, non-error shell, _next assets) and commit mark of a web screen directory. */
+export function verifyWebScreenDir(outDir: string, expectedSha: string): WebScreenCheck {
+  const want = expectedSha.trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/u.test(want)) return { ok: false, reason: 'invalid-sha' };
+  const problem = staticExportProblem(outDir);
+  if (problem) return { ok: false, reason: problem };
+  const commit = readPwaBuildMarkerCommit(outDir).toLowerCase();
+  if (!commit) return { ok: false, reason: 'marker-missing' };
+  if (commit !== want) return { ok: false, reason: 'marker-mismatch' };
+  return { ok: true, commit };
+}
+
+/** Coordinate built web screen offers from peer servers so HQ wakes on the first valid offer and never hangs on slow servers. */
+/** Who may give HQ its web screen. The screen opens HQ with its owner's rights, and the commit mark only says what the giver wrote. So never a cloud
+ *  server or one the cloud may take back, even when the policy names it: code written by an AI runs there. */
+export function screenGivers(hosts: readonly HostFact[], named: string = namedScreenGivers()): string[] {
+  const names = named.split(/[\s,]+/u);
+  return hosts.filter(host => names.includes(host.host) && !host.paid && !host.preemptible && !host.hq).map(host => host.host);
+}
+
+function namedScreenGivers(): string {
+  const doc = withOpsValues('rail-install.yaml', parse(readFileSync(join(policiesDir(), 'rail-install.yaml'), 'utf8'))) as { screen_from?: unknown };
+  return String(doc.screen_from ?? 'none');
+}
+
+export function createBuiltScreenPool(
+  sha: string,
+  peerHosts: readonly string[],
+  opts: { readonly waitMs?: number; readonly clock?: () => number } = {},
+): BuiltScreenPool {
+  const givers = new Set(peerHosts.filter(h => validHost(h)));
+  const remaining = new Set(givers);
+  const queue: string[] = [];
+  const rejected = new Set<string>();
+  const clock = opts.clock ?? Date.now;
+  const waitMs = opts.waitMs ?? opsNumber('rail-install.yaml#screen_wait_seconds') * 1000;
+  const deadline = clock() + Math.max(0, waitMs);
+  let waiter: ((host: string | null) => void) | null = null;
+  const wake = (host: string | null) => {
+    const resolve = waiter;
+    if (!resolve) return;
+    waiter = null;
+    resolve(host);
+  };
+  const popQueued = (): string | null => {
+    while (queue.length > 0) {
+      const next = queue.shift()!;
+      if (!rejected.has(next)) return next;
+    }
+    return null;
+  };
+  return {
+    offer(host: string) {
+      if (!/^[0-9a-f]{40}$/iu.test(sha) || !givers.has(host) || rejected.has(host)) return;
+      remaining.delete(host);
+      if (!queue.includes(host)) queue.push(host);
+      if (waiter) {
+        const next = popQueued();
+        if (next) wake(next);
+      }
+    },
+    decline(host: string) {
+      remaining.delete(host);
+      if (remaining.size === 0 && queue.length === 0) wake(null);
+    },
+    reject(host: string) {
+      rejected.add(host);
+      remaining.delete(host);
+    },
+    async nextOffer(): Promise<string | null> {
+      const queued = popQueued();
+      if (queued) return queued;
+      if (remaining.size === 0) return null;
+      const left = deadline - clock();
+      if (left <= 0) return null;
+      return new Promise<string | null>(resolve => {
+        // Bound how long HQ waits for a peer server's built-screen offer so slow peers fall back to a local build.
+        const timer = setTimeout(() => wake(null), left);
+        waiter = host => {
+          clearTimeout(timer);
+          resolve(host);
+        };
+      });
+    },
+  };
+}
+
 /** Device transport for the pinned install binding. SSH carries one argv at a time. */
 export function createRailInstallDevice(localHost: string, pinRepo: string | undefined, boundary?: {
   origin: () => Promise<string>;
@@ -234,15 +336,15 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
     return url;
   };
 
-  return async ({ host, sha, env }: HostInstallCall): Promise<RailInstallOutcome> => {
-    const run = async (argv: readonly [string, ...string[]], timeout = 30_000) => {
+  return async ({ host, sha, env, screenPool }: HostInstallCall): Promise<RailInstallOutcome> => {
+    const runOn = async (targetHost: string, argv: readonly [string, ...string[]], timeout = 30_000) => {
       const [bin, ...args] = argv;
-      if (boundary) return boundary.run(host, argv, timeout);
+      if (boundary) return boundary.run(targetHost, argv, timeout);
       try {
-        if (host === localHost) return (await exec(bin, args, { cwd: homedir(), timeout })).stdout;
+        if (targetHost === localHost) return (await exec(bin, args, { cwd: homedir(), timeout })).stdout;
         return (await exec(transport.sshCommand ?? 'ssh', ['-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
           // RAIL-LEFT-HOSTS: a host that stops answering in the middle of a step leaves this rail in 30 s, not at the step's 800 s limit.
-          '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', '--', host,
+          '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', '--', targetHost,
           remoteStepScript(boxedStep(argv, timeout))], { timeout })).stdout;
       } catch (error) {
         // execFile includes argv in errors. Keep origin and environment values out of receipts.
@@ -251,9 +353,69 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
         const over = /^RAIL_BOX over (.{1,60})$/mu.exec(String((error as { stderr?: unknown }).stderr ?? ''))?.[1];
         const printed = bin === 'env' ? String((error as { stdout?: unknown }).stdout ?? '') + String((error as { stderr?: unknown }).stderr ?? '') : '';
         const short = /not enough disk for a build: [^"\n]{1,160}/u.exec(printed)?.[0];
-        throw new RailStepError(`${bin === 'env' ? 'self-update' : bin} failed (${code})${printed.includes('PWA 빌드 실패') ? ' · the web screen did not build' : ''}${short ? ` · ${short}` : ''}${over ? ` · over the install limit: ${over}` : ''}`, code, host !== localHost, over);
+        throw new RailStepError(`${bin === 'env' ? 'self-update' : bin} failed (${code})${printed.includes('PWA 빌드 실패') ? ' · the web screen did not build' : ''}${short ? ` · ${short}` : ''}${over ? ` · over the install limit: ${over}` : ''}`, code, targetHost !== localHost, over);
       }
     };
+    const run = (argv: readonly [string, ...string[]], timeout = 30_000) => runOn(host, argv, timeout);
+    const verifyScreen = async (outDir: string): Promise<WebScreenCheck> => {
+      if (host === localHost && !boundary) {
+        return verifyWebScreenDir(outDir.startsWith('/') ? outDir : join(homedir(), outDir), sha);
+      }
+      const script = [
+        'set -eu',
+        'd=$1; want=$2',
+        'if [ ! -f "$d/index.html" ]; then echo "SCREEN_ERR:out-missing"; exit 0; fi',
+        'if grep -q "__next_error__" "$d/index.html" 2>/dev/null; then echo "SCREEN_ERR:out-error-shell"; exit 0; fi',
+        'if [ ! -d "$d/_next" ] || [ -z "$(ls -A "$d/_next" 2>/dev/null)" ]; then echo "SCREEN_ERR:out-no-assets"; exit 0; fi',
+        `if [ ! -r "$d/${PWA_BUILD_MARKER}" ]; then echo "SCREEN_ERR:marker-missing"; exit 0; fi`,
+        `cat "$d/${PWA_BUILD_MARKER}"`,
+      ].join('\n');
+      const out = await run(['sh', '-c', script, 'verify-screen', outDir, sha], 30_000).catch(() => '');
+      const trimmed = out.trim();
+      if (!trimmed) return { ok: false, reason: 'out-unreadable' };
+      if (trimmed.startsWith('SCREEN_ERR:')) return { ok: false, reason: trimmed.slice('SCREEN_ERR:'.length) };
+      const commit = /"commit":\s*"([0-9a-f]{40})"/u.exec(trimmed)?.[1]?.toLowerCase() ?? '';
+      if (!commit) return { ok: false, reason: 'marker-missing' };
+      if (commit !== sha.toLowerCase()) return { ok: false, reason: 'marker-mismatch' };
+      return { ok: true, commit };
+    };
+    const copyScreenFromPeer = async (peerHost: string, remoteOutDir: string, targetOutDir: string): Promise<WebScreenCheck> => {
+      const b64 = (await runOn(peerHost, ['sh', '-c', 'tar -C "$(dirname "$1")" -czf - "$(basename "$1")" | base64', 'pack-screen', remoteOutDir], 120_000)).replace(/\s+/gu, '');
+      if (!b64) return { ok: false, reason: 'empty-archive' };
+      const stageDir = `${targetOutDir}.incoming-${process.pid}-${Date.now()}`;
+      try {
+        if (host === localHost && !boundary) {
+          const absStage = stageDir.startsWith('/') ? stageDir : join(homedir(), stageDir);
+          const absTarget = targetOutDir.startsWith('/') ? targetOutDir : join(homedir(), targetOutDir);
+          const tmpTar = join(tmpdir(), `elanous-screen-${process.pid}-${Date.now()}.tar.gz`);
+          try {
+            writeFileSync(tmpTar, Buffer.from(b64, 'base64'));
+            mkdirSync(absStage, { recursive: true });
+            await exec('tar', ['-C', absStage, '-xzf', tmpTar], { timeout: 60_000 });
+          } finally {
+            try { unlinkSync(tmpTar); } catch { /* ignore */ }
+          }
+          const check = verifyWebScreenDir(join(absStage, 'out'), sha);
+          if (!check.ok) return check;
+          rmSync(absTarget, { recursive: true, force: true });
+          await exec('mv', [join(absStage, 'out'), absTarget], { timeout: 30_000 });
+          return check;
+        }
+        await run(['sh', '-c', 'rm -rf "$1" && mkdir -p "$1" && { printf "%s" "$2" | base64 -d 2>/dev/null || printf "%s" "$2" | base64 -D; } | tar -C "$1" -xzf -', 'unpack-screen', stageDir, b64], 120_000);
+        const check = await verifyScreen(`${stageDir}/out`);
+        if (!check.ok) return check;
+        await run(['sh', '-c', 'rm -rf "$1" && mv "$2" "$1"', 'swap-screen', targetOutDir, `${stageDir}/out`], 30_000);
+        return check;
+      } finally {
+        if (host === localHost && !boundary) {
+          const absStage = stageDir.startsWith('/') ? stageDir : join(homedir(), stageDir);
+          try { rmSync(absStage, { recursive: true, force: true }); } catch { /* ignore */ }
+        } else {
+          await run(['rm', '-rf', stageDir], 15_000).catch(() => '');
+        }
+      }
+    };
+    const version = async () => (await run(['eln', '--version'])).trim().split(/\s+/u).at(-1) || null;
     let patchPath: string | undefined;
     try {
       if (!validHost(host)) throw new Error(`invalid host ${JSON.stringify(host)}`);
@@ -294,13 +456,46 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       const head = (await run(['git', '-C', checkout, 'rev-parse', 'HEAD'])).trim();
       if (head !== sha) throw new Error(`checkout SHA mismatch: ${head}`);
       await run(['bun', 'install', '--cwd', checkout, '--frozen-lockfile'], 180_000);
-      await run(['bun', 'install', '--cwd', `${checkout}/apps/pwa`, '--frozen-lockfile'], 180_000);
+      const outDir = `${checkout}/apps/pwa/out`;
+      let hasValidScreen = (await verifyScreen(outDir)).ok;
+      let screenFrom: string | undefined = hasValidScreen ? 'local' : undefined;
+      let screenChecked: { readonly commit: boolean; readonly servable: boolean } | undefined =
+        hasValidScreen ? { commit: true, servable: true } : undefined;
+      if (!hasValidScreen && screenPool) {
+        while (true) {
+          const peer = await screenPool.nextOffer();
+          if (!peer) break;
+          const taken = await copyScreenFromPeer(peer, outDir, outDir).catch(() => ({ ok: false as const, reason: 'copy-failed' }));
+          if (taken.ok) {
+            hasValidScreen = true;
+            screenFrom = peer;
+            screenChecked = { commit: true, servable: true };
+            break;
+          }
+          screenPool.reject(peer);
+        }
+      }
+      if (!hasValidScreen) {
+        await run(['bun', 'install', '--cwd', `${checkout}/apps/pwa`, '--frozen-lockfile'], 180_000);
+      }
+      const previousSha = host === localHost ? await version().catch(() => null) : undefined; // only HQ is asked: its watchers start again when its build changed
+      let answered: string | undefined;
       await run(['env', `ELANOUS_ACTOR=${env.ELANOUS_ACTOR ?? ''}`, `ELANOUS_WHY=${env.ELANOUS_WHY ?? ''}`, ...(host === localHost ? [] : provenVersions(transport.proven)),
         'ELANOUS_INSTALL_INTERACTIVE=1', 'ELANOUS_INSTALL_ANSWER=y', 'ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true',
         // Run the pinned updater outside current. It survives a broken package and
         // enforces the health check even when the prior CLI predates this gate.
-        'bun', `${checkout}/bin/elanous.mjs`, 'self-update', '--from', checkout, '--dev', '--restart'], 800_000);
-      const installedSha = (await run(['eln', '--version'])).trim().split(/\s+/u).at(-1) || null;
+        'bun', `${checkout}/bin/elanous.mjs`, 'self-update', '--from', checkout, '--dev', '--restart'], 800_000).catch(async (error: unknown) => {
+        // RAIL-ASKS-AFTER-LOST-CONNECTION: a lost connection says nothing about the install, which goes on in its box on the server.
+        if (!(error instanceof RailStepError && error.viaSsh && error.code === 255 && !error.over)) throw error;
+        for (let left = opsNumber('rail-install.yaml#lost_connection.asks'); left > 0; left--) {
+          const rest = opsNumber('rail-install.yaml#lost_connection.every_sec') * 1000;
+          // Why wait: the install goes on in its box; asking at once would only meet the same server still building.
+          await new Promise(done => setTimeout(done, transport.restMs ?? rest));
+          if (await version().catch(() => null) === sha) { answered = sha; return; }
+        }
+        throw error;
+      });
+      const installedSha = answered ?? await version(); // the answer that ended the wait is the answer
       // Verify ancestry in the host's checkout; a concurrent self-update may have advanced it.
       let verified = installedSha === sha;
       if (!verified && installedSha && /^[a-f0-9]{40}$/iu.test(installedSha)) {
@@ -311,7 +506,17 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       // The updater installs with the web screen it already had when the new one does not build, and still ends rc 0.
       const marker = await run(['cat', `${checkout}/apps/pwa/out/${PWA_BUILD_MARKER}`]).catch(() => '');
       const screenSha = /"commit":\s*"([0-9a-f]{40})"/u.exec(marker)?.[1] ?? null;
-      return { ok: verified, installedSha, screenSha, ...(patchPath ? { patchPath } : {}), ...(verified ? {} : { detail: 'installed SHA mismatch' }) };
+      return {
+        ok: verified,
+        installedSha,
+        ...(previousSha === undefined ? {} : { previousSha }),
+        screenSha,
+        ...(screenFrom ? { screenFrom } : {}),
+        ...(screenChecked ? { screenChecked } : {}),
+        localWebBuild: !hasValidScreen,
+        ...(patchPath ? { patchPath } : {}),
+        ...(verified ? {} : { detail: 'installed SHA mismatch' }),
+      };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const transport = error instanceof RailStepError && error.viaSsh && error.code === 255;
@@ -320,7 +525,8 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       const freeGb = transport || message.includes('not enough disk') ? NaN
         : Number((await run(['df', '-Pk', '.']).catch(() => '')).trim().split('\n').at(-1)?.split(/\s+/u)[3] || NaN) / 1024 ** 2;
       const detail = freeGb < need ? `${message} · not enough disk for a build: ${freeGb.toFixed(1)} GB free, ${need} GB needed. The version it runs is unchanged` : message;
-      return { ok: false, installedSha: null, detail, ...(patchPath ? { patchPath } : {}), ...(transport ? { transportRc: 255 } : {}) };
+      return { ok: false, installedSha: null, detail, ...(patchPath ? { patchPath } : {}), ...(transport ? { transportRc: 255 } : {}),
+        ...(error instanceof RailStepError && error.over ? { limit: error.over } : freeGb < need ? { limit: 'disk' } : {}) };
     }
   };
 }

@@ -1,7 +1,7 @@
 import { visitLayerTree, type DesignBoard } from './design-model.js';
 
 export type ScreenName = 'mac' | 'windows' | 'phone';
-export interface ScreenMeasure { screen: ScreenName; ok: boolean; why?: string; layers: Record<string, { x: number; y: number; width: number; height: number }> }
+export interface ScreenMeasure { screen: ScreenName; ok: boolean; why?: string; viewport?: { width: number; height: number }; layers: Record<string, { x: number; y: number; width: number; height: number }> }
 export interface ScreenPin { screen: ScreenName; dataEl: string; kind: 'moved' | 'missing' | 'outside' | 'size'; by: number }
 
 /** Compare CSS-pixel boxes against the saved frame, in a stable order. */
@@ -28,8 +28,8 @@ export function comparePins(board: DesignBoard, frameId: string, measures: reado
     if (matches.length !== 1 || !measure?.ok || !measure.layers || Object.values(measure.layers).some(box => !box || ![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width < 0 || box.height < 0)) {
       notMeasured.push(screen); continue;
     }
-    const width = screen === 'phone' ? 390 : frame.width;
-    const height = screen === 'phone' ? 844 : frame.height;
+    const width = measure.viewport?.width ?? (screen === 'phone' ? 390 : frame.width);
+    const height = measure.viewport?.height ?? (screen === 'phone' ? 844 : frame.height);
     for (const { dataEl, bounds } of layers) {
       const box = Object.hasOwn(measure.layers, dataEl) ? measure.layers[dataEl] : undefined;
       if (!box) { pins.push({ screen, dataEl, kind: 'missing', by: 0 }); continue; }

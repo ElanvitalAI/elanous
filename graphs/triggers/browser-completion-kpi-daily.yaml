@@ -1,0 +1,25 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: browser-completion-kpi-daily
+  version: 1.0.0
+  layer: flow
+  purpose: Daily no-hint browser completion KPI
+cap: L3
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, cleanup ] }
+loop:
+  title: Daily no-hint browser completion KPI
+  managed_by: trigger-registry
+  owner: OP
+  lane: reflex
+  goal: { kind: file-mtime, path: '{stateRoot}/browser-world/daily-kpi.jsonl' }
+  description: Seal exactly one daily no-hint browser completion KPI row per UTC day.
+  trigger: { cron: '15 0 * * *', time_zone: UTC }
+entry: daily
+terminal: [ done, failed ]
+nodes:
+  - { id: daily, type: agent, recipe: 'cmd:browser-completion-kpi-daily', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: daily, on: outcome, map: { ok: done, fail: failed, error: failed } }

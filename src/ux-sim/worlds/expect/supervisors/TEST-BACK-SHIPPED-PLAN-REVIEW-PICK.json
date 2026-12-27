@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TEST-BACK-SHIPPED-PLAN-REVIEW-PICK": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Shipped handPlan() never gives a review to GLM across all tiers and hard has a reviewer when budget is open."
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/GREEN-COMMAND-LISTS-FIRST":{"expect":"green","greenSince":"2026-12-25","reason":"A cell without a part list for its present text gets the list first and is measured after."}}}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COREFIX-47158-B
+    module: src/ux-sim/sim-world/supervisors/corefix-47158-b.ts

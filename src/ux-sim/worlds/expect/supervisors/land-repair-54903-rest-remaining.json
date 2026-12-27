@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-54903-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Grid recovery remains intact and synthetic landing requires a successful receipt for the current head.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

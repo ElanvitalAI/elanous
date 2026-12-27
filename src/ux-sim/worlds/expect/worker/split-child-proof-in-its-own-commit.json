@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/SPLIT-CHILD-PROOF-IN-ITS-OWN-COMMIT": {
+      "expect": "green",
+      "reason": "A split child whose work leaves through HQ is judged by its own commit, not by a pull request it never opens.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

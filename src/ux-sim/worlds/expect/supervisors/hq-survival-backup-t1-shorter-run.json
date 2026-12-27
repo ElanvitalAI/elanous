@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-SURVIVAL-BACKUP-T1-SHORTER-RUN": {
+      "expect": "green",
+      "reason": "Successful and unchanged backups record their measured stage durations.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-58655-PROOF": {
+      "expect": "green",
+      "reason": "The existing remaining type proof passes and supplement cleanup respects last-assistant, nonmatching and absent-supplement boundaries.",
+      "greenSince": "REBUILD-PR-58655-PROOF"
+    }
+  }
+}

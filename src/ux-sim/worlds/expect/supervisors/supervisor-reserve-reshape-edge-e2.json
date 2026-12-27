@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPERVISOR-RESERVE-RESHAPE-EDGE-E2": {
+      "expect": "green",
+      "reason": "A member retry holds the ordinary share and leaves the reserve free.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

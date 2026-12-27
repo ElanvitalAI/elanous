@@ -12,9 +12,13 @@ profiles:
 groups:
   contact: { ko: 연락처, en: Contact, status: active }
   company: { ko: 회사, en: Company, status: active }
-  travel: { ko: 여행 — 나중에, en: Travel — later, status: later }
+  travel: { ko: 여행, en: Travel, status: active }
   card: { ko: 카드 — 나중에, en: Card — later, status: later }
 fields:
+  travel.passport_name: { ko: 여권 영문 이름, en: Passport name, max: 120 }
+  travel.passport_number: { ko: 여권 번호, en: Passport number, max: 20 }
+  travel.passport_expiry: { ko: 여권 만료일, en: Passport expiry, max: 10 }
+  travel.frequent_flyer: { ko: 마일리지 번호, en: Frequent-flyer number, max: 40 }
   contact.full_name_ko: { ko: 한글 이름, en: Korean full name, max: 80 }
   contact.family_name_ko: { ko: 한글 성, en: Korean family name, max: 40 }
   contact.given_name_ko: { ko: 한글 이름(성 제외), en: Korean given name, max: 60 }

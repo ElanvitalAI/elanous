@@ -101,5 +101,32 @@ test('proposals are frame-scoped and never write the board', async () => {
   expect(readFileSync(file, 'utf8')).toBe(before);
 });
 
+test('a layer-scoped request rejects edits to another layer and missing targets', async () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'design-note-scope-'));
+  roots.push(repoRoot);
+  const base = createDesignBoard({ id: 'note-scope', projectId: 'p', title: 'Price', updatedAt: '2026-12-12T00:00:00.000Z', frames: [{ id: 'f1', title: 'Price', stepId: null, device: 'mobile', width: 390, height: 844, layers: [
+    { id: 'price', name: 'Price', kind: 'button', tokenRefs: {}, style: { radius: 4 } },
+    { id: 'other', name: 'Other', kind: 'button', tokenRefs: {} },
+  ] }] });
+  createDesignStore({ projectRoot: repoRoot }).saveBoard(base);
+  let answer = '{"edits":[{"layerId":"other","property":"radius","value":16}]}';
+  let calls = 0;
+  const deps: Partial<DesignBoardsRouteDeps> = { resolveRepository: () => ({ repoRoot, repoSource: 'config' }), askEdit: async () => { calls++; return answer; } };
+  const path = `${DESIGN_BOARDS_PATH}/note-scope`;
+  const request = (layerId: string) => call('POST', path, deps, { action: 'propose-edit', frameId: 'f1', layerId, say: 'Round price' });
+  const refused = await request('price');
+  expect(refused.status).toBe(422);
+  expect(await refused.json()).toEqual({ ok: false, why: 'Proposal changes another layer' });
+  const missing = await request('removed');
+  expect(missing.status).toBe(422);
+  expect(await missing.json()).toEqual({ ok: false, why: 'Layer not found' });
+  expect(calls).toBe(1);
+  answer = '{"edits":[{"layerId":"price","property":"radius","value":16}]}';
+  const good = await request('price');
+  expect(good.status).toBe(200);
+  expect((await good.json() as { edits: unknown }).edits).toEqual([{ layerId: 'price', property: 'radius', before: 4, after: 16 }]);
+  expect(createDesignStore({ projectRoot: repoRoot }).loadBoard('note-scope')).toEqual(base);
+});
+
 import { testDesktopDeviceIds } from '../../../test/design-device-frames-regression';
 testDesktopDeviceIds();

@@ -21,6 +21,7 @@ test('WIN-ONBOARD-CLAUDE-DESKTOP and WIN-ONBOARD-CLAUDE-DESKTOP-2 sim scenarios 
       device: () => {
         throw new Error('Unexpected device access');
       },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder,
     });
     expect(res).toEqual({ ok: true });

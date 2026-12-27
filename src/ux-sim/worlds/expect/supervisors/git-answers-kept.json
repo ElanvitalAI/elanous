@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GIT-ANSWERS-KEPT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "GIT-ANSWERS-KEPT: second process repeating 100 fixed-commit questions starts 0 git processes; pruned commits fail like plain git; all 6 shapes match plain git."
+    }
+  }
+}

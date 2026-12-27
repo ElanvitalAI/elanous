@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/VERB-WATCH-TICK-ENTRY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Supervisor ticks produce the expected verb-watch records."
+    },
+    "supervisors/VERB-WATCH-STALE-MARKER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Supervisor ticks produce the expected verb-watch records."
+    },
+    "supervisors/VERB-WATCH-HUNG-TICK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Supervisor ticks produce the expected verb-watch records."
+    },
+    "supervisors/VERB-WATCH-RUN-ID": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Supervisor ticks produce the expected verb-watch records."
+    },
+    "supervisors/S58-009-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Supervisor ticks produce the expected verb-watch records."
+    }
+  }
+}

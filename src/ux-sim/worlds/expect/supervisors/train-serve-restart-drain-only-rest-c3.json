@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY-REST-C3": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A real train defect parks, survives restart with its age, and automatically retries; drain leaves the waiting car in place."
+    }
+  }
+}

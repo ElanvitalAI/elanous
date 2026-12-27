@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-REMOVED-LINE-FAR-REWRITE": {
+      "expect": "green",
+      "reason": "Main took a line out and the branch had rewritten it wholly: the answer that keeps the branch's line is refused and the next brain hears it; a line the branch added beside it stays",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

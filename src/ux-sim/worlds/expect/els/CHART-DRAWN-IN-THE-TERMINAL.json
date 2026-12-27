@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/CHART-DRAWN-IN-THE-TERMINAL": {
+      "expect": "green",
+      "greenSince": "0.4.29 CHART-DRAWN-IN-THE-TERMINAL",
+      "reason": "A chart block in an answer and the chart node of a YAML screen are drawn through the real log view, screen host and turn path in an isolated universe."
+    }
+  }
+}

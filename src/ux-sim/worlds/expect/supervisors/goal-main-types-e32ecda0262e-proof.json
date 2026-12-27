@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-E32ECDA0262E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The five desktop fixture contexts typecheck with required readProduct and missing product reads fail closed. Five fixture contexts compile without diagnostics and failed product reads are reported.",
+      "productFiles": ["apps/desktop/src/browser-world-drawer-agent-receipts.ts"]
+    }
+  }
+}

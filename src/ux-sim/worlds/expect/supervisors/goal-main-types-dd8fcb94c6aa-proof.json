@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-DD8FCB94C6AA-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "src/harness/harness-cli-command.ts typechecks under tsconfig.gate.json with zero diagnostics."
+    }
+  }
+}

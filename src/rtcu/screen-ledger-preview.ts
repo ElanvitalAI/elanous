@@ -6,7 +6,7 @@ interface Row { kind: string; runId?: string; app?: string; thumb?: string; thum
 
 /** Copies the first ledger thumbnail, which was stored with its secret areas already masked. A blocked app gives no picture.
  * Commands and later pictures are left out: they can hold what the person typed. */
-export async function keepWeavePreview(root: string, ledgerDir: string, runId: string): Promise<boolean> {
+export async function keepWeavePreview(root: string, ledgerDir: string, runId: string, recordingId = runId): Promise<boolean> {
   const first = readFileSync(join(ledgerDir, 'ledger.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as Row)
     .find(row => (row.runId ?? basename(ledgerDir)) === runId && row.kind === 'action' && row.thumb && row.thumbSize);
   if (!first?.thumb || !first.thumbSize || !first.app || first.masked?.some(area => area.reason === 'blocked-app') || !/^thumbs\/[\w-]+\.rgba$/.test(first.thumb)) return false;
@@ -15,7 +15,7 @@ export async function keepWeavePreview(root: string, ledgerDir: string, runId: s
   const dir = join(root, 'recordings');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // «wx»: a recording of this run that is already there is the fuller one. It is never written over.
-  try { writeFileSync(join(dir, `${runId}.json`), JSON.stringify({ id: runId, targetApp: first.app, mode: 'dry-run', lines: ['observe'], frames: [image.toString('base64')],
+  try { writeFileSync(join(dir, `${recordingId}.json`), JSON.stringify({ id: recordingId, targetApp: first.app, mode: 'dry-run', lines: ['observe'], frames: [image.toString('base64')],
     inputsInjected: 0, source: 'one masked picture of a screen run; that run may have sent input' }), { mode: 0o600, flag: 'wx' }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   return true;

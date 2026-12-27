@@ -109,7 +109,9 @@ export async function rehomeCurrent(
   r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, currentHead: () => Promise<string | null>,
   securityRepairWhy?: string, supplyWhy?: string, train = false, ratchet = false,
 ): Promise<RehomeOutcome> {
-  const current = await currentHead().catch(() => null);
+  let current: string | null;
+  try { current = await currentHead(); }
+  catch (e) { return { pr, head, action: 'skipped', why: `rehome-skip: ${String(e instanceof Error ? e.message : e).slice(0, 200)}` }; }
   if (!current) return { pr, head, action: 'skipped', why: 'rehome-skip:head-unavailable' };
   if (current !== head) return { pr, head, action: 'skipped', why: 'rehome-skip:stale-head' };
   return rehomeOne(r, pr, head, requestedThisTick, securityRepairWhy, supplyWhy, train, ratchet);

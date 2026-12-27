@@ -22,7 +22,14 @@ export function tickChecklist(version: string, load = listChecklist, write = set
     refresh(cell.id, write(version, cell.id, { evidence: `${cell.evidence}\n${line}` }, BUTLER_SEAT,
       { title: cell.title ?? '', status: cell.status as ChecklistItem['status'], evidence: cell.evidence, doneCriterion: cell.doneCriterion }));
   };
-  return { items, byId, sign, append, refresh, get hits() { return hits; },
+  const setBack: NonNullable<ButlerPorts['setBack']> = (id, line, at = version) => {
+    const item = at === version ? byId.get(id) : load(at).items.find(row => row.id === id);
+    if (!item) throw new Error(`${id} is not on the board`);
+    const done = write(at, id, { status: 'yellow', evidence: `${item.evidence ? `${item.evidence}\n` : ''}🟡 ${line}` }, BUTLER_SEAT, { title: item.title, status: item.status, evidence: item.evidence });
+    if (at === version) refresh(id, done);
+  };
+  const statusOn = (id: string, at: string): string | undefined => (at === version ? byId.get(id) : load(at).items.find(row => row.id === id))?.status;
+  return { items, byId, sign, setBack, statusOn, append, refresh, get hits() { return hits; },
     reader(project: (item: ChecklistItem) => NonNullable<ReturnType<ButlerPorts['readCell']>>): ButlerPorts['readCell'] {
       return id => {
         const item = byId.get(id);

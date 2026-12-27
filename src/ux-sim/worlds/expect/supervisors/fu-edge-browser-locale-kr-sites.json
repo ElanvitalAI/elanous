@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-BROWSER-LOCALE-KR-SITES": {
+      "expect": "green",
+      "reason": "The focused test requires real certificate reporting, ledger state, and manual card decision even without menu help.",
+      "greenSince": "2026-12-26 FU-EDGE-BROWSER-LOCALE-KR-SITES"
+    }
+  }
+}

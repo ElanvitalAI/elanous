@@ -89,6 +89,7 @@ test('the watch scene records a live launch and the executed unit exit', async (
       recorder: { ...recorder, event: (kind, data) => {
         if (kind === 'verbs-default.execution') observed.push(data);
       } },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     });
     expect(outcome).toEqual({ ok: true });
     const expected: Partial<VerbExecutionEvidence> = { completion: 'watch-brief', launched: true };

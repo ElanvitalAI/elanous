@@ -84,6 +84,7 @@ if (import.meta.main && process.env.NODE_ENV === 'test') {
         engine: 'legacy', universeRoot: root, random: () => 0.5,
         device: () => { throw new Error('unexpected device'); },
         recorder: { ...recorder, event: (kind, data = {}) => { recorded.set(kind, data); recorder.event(kind, data); } },
+        readProduct: () => { throw new Error('Unexpected product read'); },
       });
       expect(recorded.get('prescription.ledger')?.message).toStartWith('Assign a hand, update the RES address book, and resume the blocked hand');
       expect(recorded.get('prescription.overdue')?.expiry).toMatchObject({ outcome: 'expired', waker: { status: 'expired' } });

@@ -11,9 +11,9 @@
 //   units = the graph's department nodes (files = [lane:<lane>] so the fleet-batch split gives one Elan per department),
 //   a unit leaves `pending` when its node finishes, the convener (captain Elan) is this live process.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../src/graph-v2/graph-document.js';
 import { join, resolve } from 'node:path';
 import { propHandlers } from './booth-prop.js';
-import { parse as parseYaml } from 'yaml';
 import { effectiveInstanceRoot, prodInstanceRoot, treeDerivedRootFor } from '../../src/instance/resolve.js';
 
 if (!process.env.ELANOUS_STATE_DIR && effectiveInstanceRoot() === prodInstanceRoot()) {
@@ -51,7 +51,7 @@ const spec = parsed.spec;
 
 // graph nodes → department lanes ⊕ step kind (the graph file is the one place that says which Elan holds which node and how it runs)
 type NodeDoc = { node_id: string; kind: string; recipe: string; input?: { lane?: Lane; dept?: string; need?: string; verb?: string; step?: string } };
-const graphDoc = parseYaml(readFileSync(graphPath, 'utf8')) as { nodes: NodeDoc[]; edges: Array<{ from: string; map?: Record<string, string>; branches?: Record<string, string[]>; join?: string; warning_branches?: string[] }> };
+const graphDoc = readGraphFile(graphPath) as { nodes: NodeDoc[]; edges: Array<{ from: string; map?: Record<string, string>; branches?: Record<string, string[]>; join?: string; warning_branches?: string[] }> };
 const nodeMeta = new Map(graphDoc.nodes.filter((n) => n.input?.lane).map((n) => [n.node_id, { ...n.input!, kind: n.kind, recipe: n.recipe }] as const));
 const laneOf = (node: string): Lane => (nodeMeta.get(node)?.lane ?? 'captain');
 // node kind badges for the visual: step class (llm · llm+tool · code · human · judge · llm-decision) ⊕ runner kind ⊕ fan-out/join

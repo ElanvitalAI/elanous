@@ -8,6 +8,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DesktopHealthDoctor, requestDesktopDoctor, type DoctorState } from '@/lib/desktop-health-doctor';
+import { OfficeDesktopEntry } from '../views/OfficeDesktopEntry';
+import { officeDataSource } from '../../lib/office-data';
 import { ArrowUp } from 'lucide-react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
@@ -55,6 +57,7 @@ export function GraphKindUsagePanel({ usage }: { usage?: HomeWithGraphUsage['gra
 
 export function DesktopHome() {
   const { client, config, daemonAvailable, setSessionId } = useDaemon();
+  const officeSource = useMemo(() => officeDataSource(client), [client]);
   const [doctorState, setDoctorState] = useState<DoctorState>('healthy');
   const wasAvailable = useRef(false);
   const doctor = useMemo(() => new DesktopHealthDoctor(requestDesktopDoctor, setDoctorState), []);
@@ -131,16 +134,17 @@ export function DesktopHome() {
     if (daemonAvailable) {
       wasAvailable.current = true;
       doctor.healthy();
-    } else if (wasAvailable.current) {
+    } else if (wasAvailable.current || loadError !== null) {
       void doctor.unreachable();
     }
-  }, [config.baseUrl, daemonAvailable, doctor]);
+  }, [config.baseUrl, daemonAvailable, doctor, loadError]);
 
   useEffect(() => { if (doctorState === 'recovered') void load(); }, [doctorState, load]);
 
-  const health = useMemo(() => !body && loadError === null && doctorState === 'healthy'
-    ? [{ id: 'daemon', label: 'Loading Elanous…', status: 'idle' as const }]
-    : healthStrip(doctorState === 'healthy' ? body : null, usage, HOME.lowSubscriptionPercent), [body, usage, doctorState, loadError]);
+  const reach = doctorState === 'needs-you' || loadError !== null
+    ? 'refused' as const
+    : body ? 'answered' as const : 'loading' as const;
+  const health = useMemo(() => healthStrip(doctorState === 'healthy' ? body : null, usage, HOME.lowSubscriptionPercent, reach), [body, usage, doctorState, loadError, reach]);
   const working = body ? workingNow(body) : [];
   const hint = routeHint(projects, sessions, picked, now, HOME.routeRecentMs, activeRef.current);
 
@@ -214,6 +218,7 @@ export function DesktopHome() {
         </p>
       </header>
 
+      <OfficeDesktopEntry source={officeSource} />
       <section aria-label="Composer" className="rounded-[14px] border border-border bg-card p-3">
         <div className="flex items-end gap-2">
           <textarea aria-label="Ask, build, or run anything" value={text} rows={2} onChange={(event) => setText(event.target.value)}

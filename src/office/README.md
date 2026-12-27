@@ -26,10 +26,10 @@ Recovery/handoff: no match returns nearest groups; ambiguity requests a pick;
 large membership requires confirmation; unavailable facts request human help.
 
 Proof: four registered desktop SimKit scenes inject synthetic sentences at this
-resolver. Each has an expect row. Disabling matching, ambiguity, proximity ordering,
-or the policy guard makes its corresponding scene RED. The unit suite also covers
-scope mismatch, ledger loss, empty/oversized input, aliases and membership deduplication.
+resolver, and `desktop/PROMISE-KEPT-OFFICE-HELPDESK-LOCATION-RESOLVE` drives
+`resolveDesktopHelpdeskLocation` against `OFFICE-DEVICE-GROUP-LEDGER` (`listOffice`
+and `mayWrite` scoping via `createWorldLedgerDeviceGroupPort`).
 
-Integration status: blocked=needs OFFICE-DEVICE-GROUP-LEDGER. Follow-up must adapt
-its published schema, wire the desktop caller and localized card renderer, and
-verify that UI path. This slice does not claim a live desktop/Windows execution.
+Integration status: `createWorldLedgerDeviceGroupPort` and
+`resolveDesktopHelpdeskLocation` adapt `OFFICE-DEVICE-GROUP-LEDGER`. Localized card
+rendering and live Windows execution remain outside this slice.

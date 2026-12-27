@@ -180,6 +180,23 @@ test('install creates the tick entry once through the schedule CRUD; a second in
   expect(logs.at(-1)).toContain('"installed": false');
 });
 
+test('install recognizes an existing loop trigger tick for the same state root under any mark and reports which line it found', async () => {
+  const otherMark = `*/2 * * * * /bin/hq-fence cron 'cd /r && bun bin/elanous.mjs loop trigger tick --state-root ${dir} --json' # HQ-RETURN-1205`;
+  const sameRootCalls: Array<Record<string, unknown>> = [];
+  await program([{ id: 'hq1', command: otherMark.slice(0, 120), command_full: otherMark }], sameRootCalls)
+    .parseAsync(['loop', 'trigger', 'install', '--yes'], { from: 'user' });
+  expect(sameRootCalls.map(c => c.action)).toEqual(['list']);
+  const out = JSON.parse(logs.at(-1)!) as { installed: boolean; lines?: string[] };
+  expect(out.installed).toBe(false);
+  expect(out.lines).toEqual([otherMark]);
+
+  const otherRoot = `*/2 * * * * bun bin/elanous.mjs loop trigger tick --state-root ${dir}-other --json # elanous-loop=graph-trigger-tick`;
+  const otherRootCalls: Array<Record<string, unknown>> = [];
+  await program([{ id: 'other1', command: otherRoot, command_full: otherRoot }], otherRootCalls)
+    .parseAsync(['loop', 'trigger', 'install', '--yes'], { from: 'user' });
+  expect(otherRootCalls.map(c => c.action)).toEqual(['list', 'create']);
+});
+
 test('install without --yes only previews', async () => {
   const calls: Array<Record<string, unknown>> = [];
   await program([], calls).parseAsync(['loop', 'trigger', 'install'], { from: 'user' });

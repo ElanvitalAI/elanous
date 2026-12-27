@@ -1,0 +1,11 @@
+{
+  "_comment": "Expectation for the real-process monthly relay scene.",
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-MONTH-LIMIT-SLOWS": {
+      "expect": "green",
+      "greenSince": "not-yet-observed",
+      "reason": "Monthly relay limits must slow authenticated free members without cutting the connection."
+    }
+  }
+}

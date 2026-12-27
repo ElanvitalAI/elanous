@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-THAT-CANNOT-START-IS-NOT-SENT": {
+      "expect": "green",
+      "greenSince": "2026-12-27 GOAL-THAT-CANNOT-START-IS-NOT-SENT",
+      "reason": "A goal whose contract the launch lint will refuse is refused at headquarters before taking a place, goes once to the author road with the lint words, waits as one case on a second refusal with the same words, and lets unreadable lints through with a recorded reason."
+    }
+  }
+}

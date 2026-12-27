@@ -122,7 +122,7 @@ export async function checkMainTypes(root: string, head: string, io: MainTypesIo
     };
     /** Which of these errors main still has, in the words of this round. */
     const stillOpen = (was: readonly string[]) => [...new Set(was.flatMap(e => errors.has(e) ? [e] : active.filter(cur => sameDiagnostic(e, cur))))];
-    const { submitFailure, closeFailure, failures, markFailureP0, failureEvidenceMaxChars } = await import('../../kit/failure-inbox/index.js');
+    const { submitFailure, closeFailure, closeMainTypesFixed, failures, markFailureP0, failureEvidenceMaxChars } = await import('../../kit/failure-inbox/index.js');
     const { ledgerReadState, loadFleetConductorPolicy, readLedger } = await import('../../kit/fleet-conductor/graph-nodes.js');
     const { waitingGoals } = await import('../../kit/fleet-conductor/goal-queue.js');
     const { loadPipelineCheckPolicy } = await import('../../kit/pipeline-check/index.js');
@@ -135,7 +135,13 @@ export async function checkMainTypes(root: string, head: string, io: MainTypesIo
     // 1. Reconcile existing bundles from state (plus legacy main-types rows that already have a goalId): close resolved ones, release ended ones (up to 3 tries/file).
     const allMainRows = failures(root).filter(r => r.closed === undefined && r.ref?.startsWith('main-types:'));
     const knownBundleIds = new Set((last?.bundles ?? []).map(b => b.id));
-    const oldMap = new Map((last?.open ?? []).map(o => [o.id, o]));
+    // Legacy rounds could record the same failure more than once, with different errors.
+    // Reconcile the union before deciding whether that failure can be closed or migrated.
+    const oldMap = new Map<string, Open>();
+    for (const row of last?.open ?? []) {
+      const previous = oldMap.get(row.id);
+      oldMap.set(row.id, previous ? { ...previous, errors: [...new Set([...previous.errors, ...row.errors])] } : row);
+    }
     const migratedBundles: Bundle[] = [];
     for (const r of allMainRows) {
       if (!r.goalId || knownBundleIds.has(r.id)) continue;
@@ -147,7 +153,7 @@ export async function checkMainTypes(root: string, head: string, io: MainTypesIo
     for (const b of [...(last?.bundles ?? []), ...migratedBundles]) {
       const remaining = stillOpen(b.errors);
       if (!remaining.length) {
-        try { await closeFailure(b.id, `test green main types have none of these errors at ${head}`, root, +now); } catch { /* retry next round */ }
+        try { await closeMainTypesFixed(b.id, `main types have none of these errors at ${head}`, root, +now); } catch { /* retry next round */ }
         continue;
       }
       if (b.exhausted) { nextBundles.push({ ...b, errors: remaining }); continue; }
@@ -179,7 +185,7 @@ export async function checkMainTypes(root: string, head: string, io: MainTypesIo
       const rawErrs = was?.errors ?? (r.evidence?.split('\n').filter(l => l.includes(': error TS')) ?? []);
       const rem = stillOpen(rawErrs);
       if (!rem.length) {
-        try { await closeFailure(r.id, `test green main types have none of these errors at ${head}`, root, +now); } catch { /* retry next round */ }
+        try { await closeMainTypesFixed(r.id, `main types have none of these errors at ${head}`, root, +now); } catch { /* retry next round */ }
       } else {
         oldErrors.push({ rowId: r.id, files: new Set(rem.map(fileOf)), errors: rem });
         if (was) keptOpen.push({ ...was, errors: rem });

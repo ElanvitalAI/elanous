@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-SUITE-B54036E9B19E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CLEAR-SUITE-B54036E9B19E",
+      "reason": "Symlinking src/ in install-vm-self-watch.test.ts resolves all self-update.ts imports and passes installed rollback in an isolated test universe."
+    }
+  }
+}

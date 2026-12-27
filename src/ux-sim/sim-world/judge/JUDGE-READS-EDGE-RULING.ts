@@ -1,11 +1,14 @@
 // JUDGE-READS-EDGE-RULING — 12-23: DIRECTOR ruled what the reviews of 205 landed PRs left open an edge case, and not one of their cells got
 // free: the judge reads the review and never the ruling. Real: the review ledger and the saved review files, the reader of the decision
 // rows, the judge's review reading, its tick and the line it signs with. Seeded: the rows, the cells, their receipts and scene runs.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runTick, type ButlerPorts, type ButlerView } from '../../../judge-butler/body.js';
 import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
+import { gitAt, SMART_MERGE_IDENTITY } from '../../../git-fs/smart-run.js';
+import { proofsFile, writeProofRecord, type CellProof } from '../../../kit/cell-proof/index.js';
+import { namedSceneGreen } from '../../../kit/cell-proof/named-scene.js';
 import { parseGoalContract } from '../../../kit/goal-contract/index.js';
 import { contractReviewAtLanded } from '../../../kit/requirement-judge/contract-review.js';
 import { edgeRuling } from '../../../kit/requirement-judge/edge-ruling.js';
@@ -23,10 +26,15 @@ const T0 = Date.parse('2026-12-23T06:00:00.000Z'), RULED = '2026-12-23T05:20:26Z
 const OPEN = 'The cache reads an entry that has no office.', PROOF = 'The scene writes the value it expects by itself.';
 const proof = { kind: 'sim', ref: `judge/${SCENE}`, status: 'exists' } as const;
 
+type Measured = 'green' | 'red-on-main' | 'green-without-the-change' | 'before-the-landing' | 'not-sealed' | 'not-measured';
 interface Case {
   readonly cell: string; readonly signs: boolean; readonly findings?: readonly Record<string, unknown>[]; readonly security?: readonly string[]; readonly at?: string; readonly ledger?: true;
   /** What the signature says (default: one edge case). */
   readonly says?: readonly string[];
+  /** Scenes that every PROOF-OK row of the case names, each with what the store of scene proofs holds about it, oldest first. */
+  readonly named?: readonly (readonly Measured[])[];
+  /** What stands behind each scene name in the row: the whole word is the name. */
+  readonly written?: string;
   /** The decision rows: what is written, for which head, by whom. */
   readonly rows: readonly (readonly [kind: string, head: 'this' | 'other', by?: string, at?: string])[];
 }
@@ -34,6 +42,7 @@ const ruled = ['EDGE', 'this'] as const, sorted = ['PROOF-OK', 'this'] as const,
 const EDGE = ` 엣지로 넘긴 지적 1건(DIRECTOR 행 ${RULED})`, FIXED = ` 고쳐진 지적 1건, 증명은 DIRECTOR 가 읽음(행 ${RULED})`;
 /** The reviewer of this head answered «fixed», and the scene it names is registered nowhere. */
 const fixed = { text: OPEN, class: 'core', fixed: true } as const;
+const weak = { text: '증명 부족: the scene never enters through the shipped entry.', class: 'core' } as const, WEAK = ` 증명이 약하다는 지적 1건, 장면 judge/NAMED-`;
 const CASES: readonly Case[] = [
   { cell: 'RULED', signs: true, rows: [ruled, sorted] },
   { cell: 'RULED-LEDGER', signs: true, ledger: true, rows: [ruled, sorted] },
@@ -61,6 +70,31 @@ const CASES: readonly Case[] = [
   { cell: 'FIXED-DOUBTED', signs: false, findings: [fixed], rows: [sorted, ['PROOF-OPEN', 'this', 'a-reviewer', LATER]] },
   { cell: 'FIXED-SECURITY-KIND', signs: false, findings: [{ ...fixed, category: 'auth' }], rows: [sorted] },
   { cell: 'FIXED-UNFINISHED', signs: false, findings: [{ ...fixed, text: '새 기능 미완: the new reader is called by nothing.' }], rows: [sorted] },
+  { cell: 'WEAK-SCENE', signs: true, findings: [weak], rows: [sorted], named: [['green']], says: [WEAK] },
+  { cell: 'WEAK-SCENE-LEDGER', signs: true, ledger: true, findings: [weak], rows: [sorted], named: [['green']], says: [WEAK] },
+  { cell: 'WEAK-NOT-CORE', signs: true, findings: [{ ...weak, class: 'edge' }], rows: [sorted], named: [['green']], says: [WEAK] },
+  { cell: 'WEAK-BESIDE-EDGE', signs: true, findings: [weak, { text: OPEN, class: 'core' }], rows: [ruled, sorted], named: [['green']], says: [EDGE, WEAK] },
+  { cell: 'WEAK-REPAIRED-SCENE', signs: true, findings: [weak], rows: [sorted], named: [['green-without-the-change', 'green', 'not-measured']], says: [WEAK] },
+  { cell: 'WEAK-NO-SCENE-NAMED', signs: false, findings: [weak], rows: [ruled, sorted] },
+  { cell: 'WEAK-NO-MEASUREMENT', signs: false, findings: [weak], rows: [ruled, sorted], named: [[]] },
+  { cell: 'WEAK-ONLY-TRIED', signs: false, findings: [weak], rows: [ruled, sorted], named: [['not-measured']] },
+  { cell: 'WEAK-RED-ON-MAIN', signs: false, findings: [weak], rows: [ruled, sorted], named: [['red-on-main']] },
+  { cell: 'WEAK-RED-SINCE', signs: false, findings: [weak], rows: [ruled, sorted], named: [['green', 'red-on-main']] },
+  { cell: 'WEAK-GREEN-WITHOUT-THE-CHANGE', signs: false, findings: [weak], rows: [ruled, sorted], named: [['green-without-the-change']] },
+  { cell: 'WEAK-BEFORE-THE-LANDING', signs: false, findings: [weak], rows: [ruled, sorted], named: [['before-the-landing']] },
+  { cell: 'WEAK-NOT-SEALED', signs: false, findings: [weak], rows: [ruled, sorted], named: [['not-sealed']] },
+  { cell: 'WEAK-ONE-OF-TWO', signs: false, findings: [weak], rows: [ruled, sorted], named: [['green'], ['red-on-main']] },
+  { cell: 'WEAK-OTHER-HEAD', signs: false, findings: [weak], rows: [['PROOF-OK', 'other']], named: [['green']] },
+  { cell: 'WEAK-READ-BY-MAKER', signs: false, findings: [weak], rows: [['PROOF-OK', 'this', 'OP']], named: [['green']] },
+  { cell: 'WEAK-DOUBTED', signs: false, findings: [weak], rows: [sorted, ['PROOF-OPEN', 'this', 'a-reviewer', LATER]], named: [['green']] },
+  { cell: 'WEAK-REVIEWED-LATER', signs: false, at: '2026-12-23T05:40:00.000Z', findings: [weak], rows: [sorted], named: [['green']] },
+  { cell: 'WEAK-SECURITY', signs: false, findings: [weak], security: ['A token is written to the log.'], rows: [sorted], named: [['green']] },
+  { cell: 'WEAK-SECURITY-KIND', signs: false, findings: [{ ...weak, category: 'auth' }], rows: [sorted], named: [['green']] },
+  { cell: 'WEAK-BESIDE-SECURITY-KIND', signs: false, findings: [weak, { text: OPEN, class: 'edge', category: 'auth' }], rows: [sorted], named: [['green']] },
+  { cell: 'WEAK-LONGER-NAME', signs: false, findings: [weak], rows: [sorted], named: [['green']], written: '.old' },
+  { cell: 'WEAK-BESIDE-OPEN', signs: false, findings: [weak, { text: OPEN, class: 'core' }], rows: [sorted], named: [['green']] },
+  { cell: 'UNFINISHED-SCENE', signs: false, findings: [{ text: '새 기능 미완: the new reader is called by nothing.', class: 'core' }], rows: [ruled, sorted], named: [['green']] },
+  { cell: 'WEAK-BESIDE-UNFINISHED', signs: false, findings: [weak, { text: '새 기능 미완: the new reader is called by nothing.', class: 'edge' }], rows: [ruled, sorted], named: [['green']] },
   { cell: 'FIXED-REVIEWED-LATER', signs: false, at: '2026-12-23T05:40:00.000Z', findings: [fixed], rows: [sorted] },
 ];
 
@@ -72,16 +106,34 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const io = liveReviewIo(root);
     if (!io) throw new Error('liveReviewIo returned null (review stage policy missing)');
     const rows: string[] = [], cells = new Map<string, CellIn>(), facts = new Map<number, PrFacts>(), disk: SimSummaryIn[] = [];
+    const repo = join(root, 'repo');
+    mkdirSync(repo, { recursive: true });
+    const git = (...args: string[]): string => { const r = gitAt(repo)([...SMART_MERGE_IDENTITY, ...args]); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
+    const landed = (subject: string): string => { git('commit', '-q', '--allow-empty', '-m', subject); return git('rev-parse', 'HEAD'); };
+    git('init', '-q');
+    const before = landed('Before every landing');
+    CASES.forEach((c, n) => { if (c.named) landed(`The landing of ${c.cell} (#${9_100_001 + n})`); });
+    const main = landed('A later landing (#9200001)');
+    const measure = (scene: string, how: Measured): void => {
+      const run = (green: boolean) => [{ scene, green, crash: false, line: green ? '' : 'expected true, observed false', seconds: 1 }];
+      const record = { v: 1, kind: 'proof', cell: 'ANOTHER-CELL', version: '9.9.32', contractHash: 'c', pr: 9_200_001, commit: main, parent: before, main: how === 'before-the-landing' ? before : main, scenes: [scene],
+        reverted: ['src/kit/approval.ts'], kept: [], with: run(true), without: run(how === 'green-without-the-change'), onmain: run(how !== 'red-on-main'), cause: '', seconds: 1,
+        outcome: how === 'red-on-main' ? 'main-red' : how === 'green-without-the-change' ? 'scene-does-not-measure' : how === 'not-measured' ? 'cannot-measure' : 'proved' } as unknown as CellProof;
+      if (how === 'not-sealed') appendFileSync(proofsFile(root), `${JSON.stringify(record)}\n`); else writeProofRecord(root, record);
+    };
     CASES.forEach((c, n) => {
+      const names = (c.named ?? []).map((_, i) => `judge/NAMED-${n}-${i}`);
+      c.named?.forEach((all, i) => all.forEach(how => measure(names[i]!, how)));
       const pr = 9_100_001 + n, head = (n + 1).toString(16).padStart(2, '0').repeat(20), findings = c.findings ?? [{ text: OPEN, class: 'core' }];
-      const must = findings.filter(f => f.fixed !== true).map(f => String(f.text)), verdict = must.length ? 'fail' : 'warn', security = [...c.security ?? []], at = c.at ?? REVIEWED;
+      const must = findings.filter(f => f.fixed !== true && f.class !== 'edge').map(f => String(f.text)), verdict = must.length ? 'fail' : 'warn', security = [...c.security ?? []], at = c.at ?? REVIEWED;
       if (c.ledger) {
+        if (!io) throw new Error('review stage policy unavailable; cannot record the review');
         const said = recordReviewResult(io, { pr, head, actor: 'REVIEW-LOOP', via: 'review-loop', reviewed: true, reviewer: 'reviewer-a', model: resourceFacts().review.primary, verdict, findings, must, securityFindings: security } as unknown as Parameters<typeof recordReviewResult>[1], new Date(at));
         if (!said.ok) throw new Error(`the review was not recorded: ${JSON.stringify(said)}`);
       } else writeFileSync(join(results, `pr-${pr}-${head.slice(0, 12)}.json`), `${JSON.stringify({ pr, reviewed: true, headCommit: head, at, verdict, mustFix: must, securityFindings: security, findings })}\n`);
       for (const [kind, of, by = 'DIRECTOR', written = RULED] of c.rows) {
         const named = of === 'this' ? head : 'e'.repeat(40);
-        rows.push([written, `REVIEW-${pr}-${kind}`, `@${named.slice(0, 12)} the review left only this`, by, by].join('\t'));
+        rows.push([written, `REVIEW-${pr}-${kind}`, `@${named.slice(0, 12)} the review left only this${kind === 'PROOF-OK' ? names.map(name => `; scene: ${name}${c.written ?? ''}`).join('') : ''}`, by, by].join('\t'));
       }
       const parsed = parseGoalContract({ contract: 'goal-contract@1', sim: { device: 'judge', status: 'exists' }, core: [{ id: 'C1', claim: `${c.cell} works`, security4: 'none', proof }],
         edges: [{ id: 'E1', case: `Input number ${n} is refused`, expect: 'pinned', proof }], universe: [{ id: 'U1', universe: 'test', event: `Run number ${n} ends`, proof }] });
@@ -94,7 +146,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     writeFileSync(decisions, `${rows.join('\n')}\n`);
     for (const [pr, f] of facts) {
-      const review = contractReviewAtLanded(root, pr, f.landedHead!, { sceneRegistered: () => true, ruling: (n, h) => edgeRuling(n, h, decisions) });
+      const review = contractReviewAtLanded(root, pr, f.landedHead!, { sceneRegistered: () => true, ruling: (n, h) => edgeRuling(n, h, decisions), sceneGreen: (n, scene) => namedSceneGreen(repo, n, scene, () => root) });
       facts.set(pr, { ...f, ...review, securityClear: true });
     }
 
@@ -104,7 +156,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       readCell: id => cells.get(id) ?? null, runEvidence: () => ({ rc: 0, out: '' }),
       freshFacts: cell => { const pr = Number(/#(\d+)/u.exec(cell.evidence!)![1]); return new Map([[pr, facts.get(pr)!]]); },
       decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
-      judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
+      judgeCriterion: async input => {
+        const source = input.evidence[0]?.text ?? '';
+        const quote = source.split(/\r?\n/u).map(line => line.trim()).find(line => line.startsWith('return JSON.stringify(signed) === JSON.stringify(want)') && line.includes('told.every(Boolean)'));
+        return { trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: quote !== undefined, evidenceIds: [input.evidence[0]!.id], reason: quote ? `Measured by ${quote}` : 'scene assertion line missing' })) };
+      },
       simSummaries: () => disk, prSimSummaries: () => [], simSourceAt: (_h, path) => readFileSync(join(REPO, path), 'utf8'),
       expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
     };

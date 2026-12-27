@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-39731E0A1E8D538C2FA4-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-39731E0A1E8D538C2FA4",
+      "reason": "Removing the release-outside-update-check path update reproduces the mac-smoke warning-only failure and the repaired test passes."
+    }
+  }
+}

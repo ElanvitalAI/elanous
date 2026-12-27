@@ -23,6 +23,7 @@ test('elan-organ exercises supervisor recovery through the registered scene', as
       }),
       random: () => 0.5,
       device: () => { throw new Error('Unexpected simulation device'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     });
     expect(result).toEqual({ ok: true });
   } finally {

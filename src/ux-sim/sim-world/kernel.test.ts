@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getTestStateRoot, setTestStateRoot } from '../../nexus/paths.js';
+import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
 import { deviceFidelityStatus } from '../device-fidelity.js';
 import { loadSimWorldPack, runSimWorlds, simWorldReplayOptions, type SimWorldRunOptions } from './kernel.js';
 import { SIM_WORLD_IDS } from './types.js';
@@ -47,6 +48,25 @@ const TABLE = {
 };
 
 describe('SIM-WORLD-KERNEL', () => {
+  test('inline isolation removes the retired variable and restores the caller config', async () => {
+    const { root, run } = fixture({ 'simkit/TASK-HELLO': GREEN }, [], EXAMPLE);
+    const beforeEnv = process.env.ELANOUS_CONFIG_DIR;
+    const beforeConfig = getElanousConfigDirOverride();
+    const config = join(root, 'config');
+    mkdirSync(config);
+    process.env.ELANOUS_CONFIG_DIR = join(root, 'retired');
+    setElanousConfigDir(join(root, 'caller'));
+    try {
+      const summary = await run('inline-config', { worldId: 'simkit', only: 'TASK-HELLO', packRoot: undefined,
+        configDir: config, env: { ELANOUS_CONFIG_DIR: join(root, 'wrong'), ELANOUS_SIMKIT_PORT_BASE: '44000', ELANOUS_SIMKIT_PORT_COUNT: '4' } });
+      expect(summary.scenarios.map(row => row.verdict)).toEqual(['pass']);
+      expect(process.env.ELANOUS_CONFIG_DIR).toBe(join(root, 'retired'));
+      expect(getElanousConfigDirOverride()).toBe(join(root, 'caller'));
+    } finally {
+      if (beforeEnv === undefined) delete process.env.ELANOUS_CONFIG_DIR; else process.env.ELANOUS_CONFIG_DIR = beforeEnv;
+      if (beforeConfig === undefined) resetElanousConfigDir(); else setElanousConfigDir(beforeConfig);
+    }
+  });
   test('SCENE-ASSERT-IS-RED: an assertion that does not hold is a red scene; any other throw is still a runner failure', async () => {
     const { run } = fixture({ 'memory/K13': GREEN, 'memory/K03': GREEN, 'memory/K14': GREEN, 'memory/K15': GREEN }, ['K13', 'K03', 'K14', 'K15']);
     const summary = await run('assert');
@@ -92,6 +112,7 @@ describe('SIM-WORLD-KERNEL', () => {
     expect(written.mainSha).toMatch(/^[0-9a-f]{40}$/);
     expect(JSON.parse(readFileSync(join(root, 'sim-world', 'full', 'memory', 'K02', 'verdict.json'), 'utf8'))).toEqual({
       actual: 'fail', diffFirstLine: 'context.memory: expected 1 line, got 0', engine: 'legacy', expected: 'red', observedReason: 'memory fixed to []',
+      brainPath: { door: 'scripted', network: 'scripted', provider: 'scripted' },
       scenario: 'K02', seed: 1, verdict: 'xfail', world: 'memory',
     });
   });

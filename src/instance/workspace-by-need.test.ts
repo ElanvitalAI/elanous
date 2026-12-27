@@ -16,7 +16,20 @@ import { liveLaunch, openJobScratch } from '../kit/gate-desk/live.js';
 
 const temps: string[] = [];
 const fresh = (p: string): string => { const d = realpathSync(mkdtempSync(join(tmpdir(), p))); temps.push(d); return d; };
+// Fake only the installed CLI boundary: preserve the real shell, cwd and environment behind the isolated entry.
+const shellBin = (): string => {
+  const bin = join(fresh('wbn-bin-'), 'shell.cjs');
+  writeFileSync(bin, "const { spawnSync } = require('node:child_process'); const r = spawnSync('/bin/sh', process.argv.slice(4), { stdio: 'inherit' }); process.exit(r.status ?? 1);\n");
+  return bin;
+};
 afterEach(() => { while (temps.length) { const d = temps.pop()!; try { chmodSync(d, 0o755); } catch { /* gone */ } rmSync(d, { recursive: true, force: true }); } });
+
+// A child entry point observes the actual launch environment without invoking an installed CLI.
+const observingEntry = (): string => {
+  const entry = join(fresh('wbn-entry-'), 'observe.js');
+  writeFileSync(entry, 'console.log(process.cwd()); console.log(`T=${process.env.TMPDIR}`); console.log(`W=${process.env.ELANOUS_WORK_ROOT ?? "unset"}`);\n');
+  return entry;
+};
 
 const REPO = join(import.meta.dir, '../..');
 const KINDS = parseJobKinds(readFileSync(join(REPO, 'graphs/policies/job-kinds.yaml'), 'utf8'));
@@ -54,12 +67,13 @@ describe('WORKSPACE-BY-NEED — launches', () => {
   test('land-run and e4 job launch (ELANOUS_TRACK = a loop name) on a host with no work folder at all: rc 0 · cwd and TMPDIR untouched · 0 folders made', () => {
     const home = fresh('wbn-home-');
     const cwd = fresh('wbn-cwd-');
+    const entry = observingEntry();
     const prevHome = process.env.HOME;
     process.env.HOME = home; // a host with no ~/elanous-hq at all
     try {
       for (const by of ['land-graph', 'JUDGE-BUTLER']) {
         const r = spawnElanousSync(['-c', 'pwd; echo "T=$TMPDIR"; echo "W=${ELANOUS_WORK_ROOT:-unset}"'],
-          { executable: '/bin/sh', cwd, env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: '/tmp/wbn-parent-tmp', ELANOUS_TRACK: by }, encoding: 'utf8' });
+          { executable: '/bin/sh', bin: entry ?? shellBin(), cwd, env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: '/tmp/wbn-parent-tmp', ELANOUS_TRACK: by }, encoding: 'utf8' });
         expect(r.status).toBe(0);
         expect(String(r.stdout).trim().split('\n')).toEqual([cwd, 'T=/tmp/wbn-parent-tmp', 'W=unset']);
       }
@@ -71,12 +85,16 @@ describe('WORKSPACE-BY-NEED — launches', () => {
     const home = fresh('wbn-loop-');
     const hq = join(home, 'elanous-hq');
     mkdirSync(hq);
+    const entry = observingEntry();
     for (const seat of ['GATE-DESK', 'RUN-DOCTOR', 'OP']) {
       expect(resolveHandWorkRoots({ seat, cwd: hq, hqRoot: hq, homeDir: home, ensureDirs: true, kind: 'job' })).toBeNull();
       expect(resolveHandWorkRoots({ cwd: hq, env: { ELANOUS_TRACK: seat }, hqRoot: hq, homeDir: home, ensureDirs: true })).toBeNull();
-      const r = spawnElanousSync(['-c', 'pwd'], { executable: '/bin/sh', cwd: hq, env: { PATH: '/usr/bin:/bin', ELANOUS_TRACK: seat }, encoding: 'utf8' });
+      const shell = spawnElanousSync(['-c', 'pwd'], { executable: '/bin/sh', bin: shellBin(), cwd: hq, env: { PATH: '/usr/bin:/bin', ELANOUS_TRACK: seat }, encoding: 'utf8' });
+      expect(shell.status).toBe(0);
+      expect(String(shell.stdout).trim().split('\n')[0]).toBe(hq);
+      const r = spawnElanousSync([], { bin: entry, cwd: hq, env: { PATH: '/usr/bin:/bin', ELANOUS_TRACK: seat }, encoding: 'utf8' });
       expect(r.status).toBe(0);
-      expect(String(r.stdout).trim()).toBe(hq);
+      expect(String(r.stdout).trim().split('\n')[0]).toBe(hq);
     }
     expect(readdirSync(hq)).toEqual([]);
   });

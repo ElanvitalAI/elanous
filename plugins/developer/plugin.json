@@ -1,0 +1,33 @@
+{
+  "id": "developer",
+  "name": "Developer",
+  "version": "0.1.0",
+  "description": "Connect a repository, generate and verify its install-and-check recipe in a clean directory, and require human approval for the recipe and any later changes.",
+  "studio": {
+    "id": "developer",
+    "name": { "en": "Developer", "ko": "디벨로퍼" },
+    "packs": [],
+    "look": { "theme": "developer", "icon": "developer" },
+    "home": "repos",
+    "menu": [
+      { "id": "repos", "label": { "en": "Repositories", "ko": "저장소" }, "open": "repos" }
+    ],
+    "elans": [],
+    "weaves": ["developer/*"],
+    "access": { "mode": "free" },
+    "web": { "pictures": ["/app/studio-art/developer.svg"], "availability": "available" }
+  },
+  "extensions": {
+    "ai.elanous": {
+      "capabilities": ["developer"],
+      "graphs": ["./graph/repo-recipe.yaml"],
+      "graphProviders": {
+        "graph/repo-recipe.yaml": {
+          "module": "src/graph-runner/capability-providers/developer-repo-recipe.ts",
+          "factory": "createDeveloperRepoRecipeRegistry",
+          "withGraphRoot": true
+        }
+      }
+    }
+  }
+}

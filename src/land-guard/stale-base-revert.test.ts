@@ -160,6 +160,7 @@ for (const seed of [1, 2, 3]) {
         ...args, scenarioId: scenario.id, universeRoot: root,
         recorder: createSimWorldRecorder({ ...args, dir: join(root, 'rec') }),
         random: () => 0.5, device: () => { throw new Error('no devices'); },
+        readProduct: () => { throw new Error('unexpected product read'); },
       });
       expect(result).toEqual({ ok: true });
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -409,6 +410,7 @@ test('land/STALE-BASE-REVERT-SPLIT-FAILOPEN: exemption only when the shard union
       ...args, scenarioId: scenario.id, universeRoot: root,
       recorder: createSimWorldRecorder({ ...args, dir: join(root, 'rec') }),
       random: () => 0.5, device: () => { throw new Error('no devices'); },
+        readProduct: () => { throw new Error('unexpected product read'); },
     });
     expect(result).toEqual({ ok: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -423,6 +425,7 @@ test('land/STALE-BASE-REVERT-SPLIT-FALSE-POSITIVE: a kept/renamed file edited by
       ...args, scenarioId: scenario.id, universeRoot: root,
       recorder: createSimWorldRecorder({ ...args, dir: join(root, 'rec') }),
       random: () => 0.5, device: () => { throw new Error('no devices'); },
+        readProduct: () => { throw new Error('unexpected product read'); },
     });
     expect(result).toEqual({ ok: true });
   } finally { rmSync(root, { recursive: true, force: true }); }

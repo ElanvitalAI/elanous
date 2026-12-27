@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/FINDING-REPAIR-M5-CROSS-HOST-LEASE-RECLAIM": {
+      "expect": "green",
+      "reason": "The shipped union and live assignment doors observe repeated check failures, distinct normalized host identities, and cross-host lease reclaim.",
+      "greenSince": "FINDING-REPAIR-M5-CROSS-HOST-LEASE-RECLAIM"
+    }
+  }
+}

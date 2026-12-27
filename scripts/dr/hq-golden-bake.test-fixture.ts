@@ -15,13 +15,19 @@ mem_total_kb=32000000
 git_name=elanous-capsule
 git_email=capsule@elanous.invalid
 work_tree=true
+origin_url=https://example.invalid/repo.git
+mirror_clean=ok
+source_managed=ok
+source_whole=ok
+history_whole=ok
 gh=ok
 codex=ok
 eln_version=0.4.14
 gate_mirror=ok
 pty_spawn=ok
 gate_runtime=\${FAKE_GUARD:-ok}
-worker_layout=ok"`;
+worker_layout=ok
+logins=LOGINS none"`;
 
 export const FAKE_GCLOUD = `#!/bin/bash
 echo "$*" >> "$FAKE_LOG"

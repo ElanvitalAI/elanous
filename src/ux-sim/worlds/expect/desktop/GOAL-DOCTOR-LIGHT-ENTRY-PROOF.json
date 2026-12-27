@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-DOCTOR-LIGHT-ENTRY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 DOCTOR-LIGHT-ENTRY",
+      "reason": "Real CLI import traces exclude diagnostics on help, version and offline remedy catalog paths."
+    }
+  }
+}

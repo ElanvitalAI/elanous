@@ -249,6 +249,30 @@ describe('PtyLiveView live read/takeover', () => {
     await act(async () => view.unmount());
   });
 
+  test('Windows Ctrl+D sends EOT as a terminal key without creating a split', async () => {
+    snapshotCalls.length = textCalls.length = keyCalls.length = inputHandlers.length = options.length = routed.length = 0;
+    let view!: import('react-test-renderer').ReactTestRenderer;
+    try {
+      await act(async () => {
+        view = create(react.createElement(PtyLiveView, { terminal, client, onClose: () => {} }), {
+          createNodeMock: (element) => (element.props as Record<string, unknown>)['aria-label'] === `${terminal.id} 화면` ? {} : null,
+        });
+      });
+      await act(async () => view.root.findAllByType('button').find((button) => button.props.children === 'takeover')?.props.onClick());
+      await act(async () => { inputHandlers[0]?.('\x04'); });
+      expect(textCalls).toEqual([]);
+      expect(keyCalls).toEqual(['\x04']);
+      expect(routed).toEqual([
+        ['snapshot', terminal.id, { ansi: true, sourceRoot: terminal.sourceRoot.dbPath }],
+        ['takeover', terminal.id, { sourceRoot: terminal.sourceRoot.dbPath }],
+        ['key', terminal.id, { sourceRoot: terminal.sourceRoot.dbPath }],
+      ]);
+      expect(spawnCalls).toBe(0);
+    } finally {
+      if (view) await act(async () => view.unmount());
+    }
+  });
+
   test('blocks new input during release and restores writing if release is denied', async () => {
     routed.length = inputHandlers.length = textCalls.length = 0;
     let finish: (() => void) | undefined;

@@ -63,6 +63,7 @@ export async function registerServiceWorker(): Promise<RegisterSwOutcome> {
     const reg = await navigator.serviceWorker.register(SW_PATH, { scope: SW_SCOPE });
     cachedRegistration = reg;
     debugLog('pwa.sw.registered', { scope: reg.scope });
+    watchStorageTrouble();
 
     // Detect when an updated SW is waiting. Phase 1 doesn't act on
     // this beyond logging — Phase 4 will surface a toast prompt.
@@ -89,6 +90,34 @@ export async function registerServiceWorker(): Promise<RegisterSwOutcome> {
   }
 }
 
+interface StorageTrouble { reason: string; times: number }
+let storageWatched = false;
+
+/** PAGE-SHOWN-WITHOUT-STORAGE — the browser's storage refused and the worker went on without it: one line in the log per page says so.
+ *  The worker is asked now and when it takes this page over (a first install); it speaks by itself of a refusal that comes later. */
+function watchStorageTrouble(): void {
+  if (storageWatched || typeof MessageChannel === 'undefined') return;
+  storageWatched = true;
+  let said = false;
+  const say = (trouble: StorageTrouble | null | undefined) => {
+    if (said || !trouble) return;
+    said = true;
+    debugLog('pwa.sw.storage-refused', trouble);
+  };
+  const ask = () => {
+    const worker = navigator.serviceWorker.controller;
+    if (!worker) return;
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = (event: MessageEvent<StorageTrouble | null>) => { say(event.data); port1.close(); };
+    worker.postMessage('elanous-storage-trouble', [port2]);
+  };
+  navigator.serviceWorker.addEventListener?.('message', (event: MessageEvent<{ type?: string; trouble?: StorageTrouble } | null>) => {
+    if (event.data?.type === 'elanous-storage-trouble') say(event.data.trouble);
+  });
+  navigator.serviceWorker.addEventListener?.('controllerchange', ask);
+  ask();
+}
+
 /** Ask the active waiting SW to skip-waiting and become the
  *  controller. Used by future "Update now" prompts (Phase 4). */
 export function postSkipWaiting(): void {
@@ -103,4 +132,5 @@ export function postSkipWaiting(): void {
  *  never invoke this. */
 export function _resetRegisterSwCache(): void {
   cachedRegistration = null;
+  storageWatched = false;
 }

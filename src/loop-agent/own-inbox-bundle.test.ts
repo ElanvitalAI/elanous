@@ -2,7 +2,10 @@
 // convergence sim of the live symptom: 38 unanswered assignment requests to DSP across 12 hands (oldest
 // 183 min) must drain to <=5 unanswered · oldest <=15 min within a bounded tick count, one bundled reply
 // per hand per tick (the reply lists each item), and the voice-turn budget policy parses fail-closed.
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { describe, expect, test } from 'bun:test';
 import type { Message, MsgStore } from '../msg/msg-store.js';
 import { answerOwnInbox, loadOwnInboxPolicy, ownInboxPolicyPath, parseOwnInboxPolicy, pendingOwnMail } from './own-inbox.js';
@@ -37,7 +40,8 @@ function fakeStore(): { store: MsgStore; rows: Row[]; replies: Reply[]; receipts
       }).slice(0, limit);
   };
   const store = {
-    db: { query: (sql: string): { all: (...params: unknown[]) => Array<{ id: number }> } => ({
+    db: { query: (sql: string): { get: (...params: unknown[]) => undefined; all: (...params: unknown[]) => Array<{ id: number }> } => ({
+      get: () => undefined,
       all: (...params: unknown[]): Array<{ id: number }> => {
         if (sql.includes('ORDER BY m.id ASC')) return []; // ackInboundReplies: no inbound tab replies in the sim
         const addresses = JSON.parse(String(params[0])) as string[]; // pendingOwnMail binds the complete recipient set
@@ -83,6 +87,54 @@ const mkDeps = (store: MsgStore, now: Date, log: Array<{ id: VoiceMessage['id'];
     bus.push(`${item.type}:${item.key}`);
     return item.key;
   },
+});
+
+test('policy recovery returns non-actor PR requests to the voice path', () => {
+  const root = mkdtempSync(join(tmpdir(), 'inbox-policy-recovery-'));
+  try {
+    const child = spawnSync(process.execPath, ['-e', `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const read = fs.readFileSync;
+      let broken = true;
+      fs.readFileSync = function(path, ...args) {
+        if (broken && String(path).endsWith('/graphs/policies/request-cells.yaml')) throw new Error('policy unavailable');
+        return read.call(fs, path, ...args);
+      };
+      syncBuiltinESMExports();
+      const { MsgStore } = await import(${JSON.stringify(resolve(import.meta.dir, '../msg/msg-store.ts'))});
+      const { liveOwnInboxPass } = await import(${JSON.stringify(resolve(import.meta.dir, 'own-inbox-pass.ts'))});
+      const { pendingOwnMail } = await import(${JSON.stringify(resolve(import.meta.dir, 'own-inbox.ts'))});
+      const { budget, withTickBudget } = await import(${JSON.stringify(resolve(import.meta.dir, '../kit/tick-clock/index.ts'))});
+      const root = ${JSON.stringify(root)};
+      let store = new MsgStore(root + '/messages.db'), voices = 0;
+      const { id } = store.post({ from: 'OP', to: 'TC', kind: 'request', intent: 'request', body: 'Please review #49104' }, { dedupe: false });
+      const tick = () => withTickBudget(budget('mail', { mail: 120 }), () => liveOwnInboxPass('tc', {
+        stateRoot: root, now: new Date(), fallback: { address: 'TC', l0: 'OP' }, l0: 'OP',
+        openStore: () => ({ store, close() {} }),
+        voice: async () => { voices++; return { reply: 'Reviewed', refs: [], folded: false, model: 'test' }; },
+      }));
+      const snapshot = () => ({ voices, pending: pendingOwnMail(store, 'TC', Date.now()).some(m => m.id === id),
+        replies: store.db.query("SELECT body FROM msg_messages WHERE sender = 'TC' AND reply_to = ?").all(id).map(r => r.body),
+        retries: store.db.query('SELECT count(*) AS n FROM msg_inbox_durable_retries WHERE message_id = ?').get(id).n });
+      await tick(); await tick();
+      const held = snapshot();
+      store.close(); store = new MsgStore(root + '/messages.db');
+      broken = false;
+      await tick(); await tick();
+      const recovered = snapshot();
+      store.close();
+      console.log(JSON.stringify({ held, recovered }));
+    `], { encoding: 'utf8', timeout: 30000 });
+    expect(child.status).toBe(0);
+    const result = JSON.parse(child.stdout.trim().split('\n').at(-1)!);
+    expect(result.held).toEqual({ voices: 0, pending: true, replies: [], retries: 1 });
+    expect(result.recovered.voices).toBe(1);
+    expect(result.recovered.pending).toBe(false);
+    expect(result.recovered.replies).toHaveLength(1);
+    expect(result.recovered.replies[0]).toContain('Reviewed');
+    expect(result.recovered.retries).toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 const HANDS = Array.from({ length: 12 }, (_, i) => `HAND-${String(i + 1).padStart(2, '0')}`);

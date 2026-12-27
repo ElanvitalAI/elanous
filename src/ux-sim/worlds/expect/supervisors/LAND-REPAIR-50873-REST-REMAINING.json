@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50873-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The real railLedgerRun entrypoint terminates install children with SIGTERM and SIGKILL and records one lost end row for each.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -1,10 +1,11 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { spawn } from 'node:child_process';
 import { llmModeBeforeIndex } from './llm-mode-before-index';
+import { isInsideOpsRoot } from '../instance/test-write-guard';
 import { program } from '../index';
 import { buildUserConfig, parseCliHelpRole } from '../user-config';
 import { FEATURE_MATURITY } from './feature-maturity';
@@ -110,28 +111,32 @@ describe('MAT1a CLI root maturity', () => {
 
   test('real isolated CLI help switches roles, help-all, and direct hidden-command help', async () => {
     const root = join(import.meta.dir, '../..');
-    // A fresh checkout (Linux gate Pod) has no .elanous-test yet — mkdtemp needs the parent.
-    mkdirSync(join(root, '.elanous-test'), { recursive: true });
+    // Capsule worktrees and TMPDIR can live under ~/.elanous-hqstate (symlinked from ~/.elanous),
+    // which testCliBootRefusal treats as the ops root; place isolated CLI state outside opsRoots().
+    const tempBase = isInsideOpsRoot(tmpdir()) && process.platform !== 'win32' ? '/tmp' : tmpdir();
+    if (isInsideOpsRoot(tempBase)) throw new Error(`No isolated temporary directory available: ${tempBase}`);
     const dirs: string[] = [];
     // MAT1a — each child boots the whole CLI module graph (~3.6s import on a loaded host); four of them
     //   in a row ran into the 20s budget. Each invocation gets its own isolated state dir + config, so
     //   the four children run side by side and the wall time is one boot, not four.
     const invoke = async (helpRole: 'general' | undefined, ...args: string[]) => {
-      const dir = mkdtempSync(join(root, '.elanous-test/maturity-cli-'));
+      const dir = mkdtempSync(join(tempBase, 'elanous-maturity-cli-'));
       dirs.push(dir);
       writeFileSync(join(dir, 'config.json'), JSON.stringify(helpRole ? { cli: { helpRole } } : {}));
       const child = spawn('bun', ['bin/elanous.mjs', `--test=${dir}`, ...args], {
         cwd: root,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, NODE_ENV: 'test', XDG_CONFIG_HOME: '', ELANOUS_CONFIG_DIR: '', ELANOUS_STATE_DIR: dir },
+        env: { ...process.env, NODE_ENV: 'test', XDG_CONFIG_HOME: '', ELANOUS_CONFIG_DIR: '', ELANOUS_STATE_DIR: dir, ELANOUS_STATE_DIR_SOURCE: 'test' },
       });
       let stdout = '';
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
-      child.stderr.resume();
-      const status = await new Promise<number | null>((resolve) => {
-        child.on('error', () => resolve(null));
+      let stderr = '';
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+      const status = await new Promise<number | null>((resolve, reject) => {
+        child.on('error', reject);
         child.on('close', (code) => resolve(code));
       });
+      if (status !== 0) throw new Error(`CLI ${args.join(' ')} exited ${status}: ${stderr}`);
       return { status, stdout };
     };
     try {

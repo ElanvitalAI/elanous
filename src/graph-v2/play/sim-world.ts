@@ -93,6 +93,9 @@ export interface SimWorldInput {
   readonly podNodes?: ReadonlySet<string>;
   /** RTCU-WEAVE-PLAY-NODE — recorded brains for `computer-use.run@1` nodes (absent = every such node is «녹화 없음»). */
   readonly screenRecordings?: readonly ScreenRecording[];
+  /** WEAVE-OPS-PLAY-EDGES — when true, every outside effect (capability · handler · bash) must have a simulation stand-in. */
+  readonly requireStandIns?: boolean;
+  readonly onMissingStandIn?: (info: { nodeId: string; kind: 'capability' | 'handler' | 'bash'; key: string }) => void;
 }
 
 /** Pure in-process handlers that may run as is in sim (no I/O): the policy decider. Everything else is stubbed. */
@@ -157,7 +160,7 @@ export function classifyPlayOutput(node: string, contract: string | undefined, p
   return { ...base, kind: 'json', body: clip(JSON.stringify(payload ?? null, null, 2)) };
 }
 
-function createSimGrid({ set, clock, devices, priorGrid, podNodes }: SimWorldInput) {
+function createSimGrid({ set, clock, devices, priorGrid, podNodes, policy: playPolicy }: SimWorldInput) {
   const entries = Object.entries(set.grid ?? {});
   if (!entries.length) return undefined;
   const raw: unknown = parseYaml(readFileSync(WEAVE_PLAY_POLICY_FILE, 'utf8'));
@@ -197,7 +200,7 @@ function createSimGrid({ set, clock, devices, priorGrid, podNodes }: SimWorldInp
       activeLeases: entries.reduce((sum, [host]) => sum + ledger.who({ host }).leases.filter(row => row.state !== 'ended').length, 0),
       costUsd: vm.statusAll().reduce((sum, device) => sum + device.estimatedCost, 0),
     }),
-    async run<T>(node: string, execute: () => T | Promise<T>, unavailable: (outcome: 'rework' | 'fail') => T): Promise<T> {
+    async run<T>(node: string, execute: () => T | Promise<T>, unavailable: (outcome: 'rework' | 'fail' | 'timeout') => T): Promise<T> {
       const preferred = devices?.get(node);
       const usable = (name: string) => {
         const device = inventory.get(name)!;
@@ -220,7 +223,14 @@ function createSimGrid({ set, clock, devices, priorGrid, podNodes }: SimWorldInp
           vmLease = true;
         }
         record('leased');
-        if (device.state === 'slow') clock.advance(device.latencyMs ?? 0);
+        if (device.state === 'slow') {
+          const latency = device.latencyMs ?? 0;
+          clock.advance(Math.min(latency, playPolicy.sim.nodeTimeoutMs));
+          if (latency > playPolicy.sim.nodeTimeoutMs) {
+            record('timeout', `device latency ${latency}ms exceeds ${playPolicy.sim.nodeTimeoutMs}ms`);
+            return unavailable('timeout');
+          }
+        }
         if (device.state === 'reclaimed' || device.preset === 'notice' || device.preset === 'reclaim') {
           if (device.kind === 'spot' && device.preset !== 'reclaim') {
             record('warning');
@@ -250,10 +260,12 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
   const { set, policy, clock } = input;
   const grid = createSimGrid(input);
   let currentNode = '';
-  const onDevice = <T>(node: string, execute: () => T | Promise<T>, unavailable: (outcome: 'rework' | 'fail') => T) =>
+  const onDevice = <T>(node: string, execute: () => T | Promise<T>, unavailable: (outcome: 'rework' | 'fail' | 'timeout') => T) =>
     grid ? grid.run(currentNode || node, execute, unavailable) : execute();
-  const deviceFailure = (outcome: 'rework' | 'fail'): InProcessHandlerResult => ({
-    ok: outcome === 'rework', outcome, result: {}, evidence: { reason: 'grid-device-unavailable' },
+  const deviceFailure = (outcome: 'rework' | 'fail' | 'timeout'): InProcessHandlerResult => ({
+    ok: outcome === 'rework', outcome: outcome === 'timeout' ? 'fail' : outcome, result: {},
+    ...(outcome === 'timeout' ? { error: 'grid device timed out' } : {}),
+    evidence: { reason: outcome === 'timeout' ? 'grid-device-timeout' : 'grid-device-unavailable' },
   });
   const calls: SimBoundaryCall[] = [];
   const outputs: PlayOutput[] = [];
@@ -283,11 +295,16 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
 
   const answer = (kind: 'capability' | 'handler', c: InProcessHandlerContext, key: string, okOutcome: string): InProcessHandlerResult => {
     const row = { kind, key, nodeId: c.nodeId, graphId: c.graphId, runId: c.runId };
+    const stub = stubFor(set, c.nodeId, key);
+    if (input.requireStandIns && !stub) {
+      push({ ...row, answer: 'stub', ok: false });
+      input.onMissingStandIn?.({ nodeId: c.nodeId, kind, key });
+      return { ok: false, outcome: 'failed', error: `missing-stand-in: ${c.nodeId} (${kind} ${key}) has no simulation stand-in`, costUsd: 0 };
+    }
     if (failFirst(c.nodeId, key)) {
       push({ ...row, answer: 'fail-first', ok: false });
       return { ok: false, outcome: 'fail', error: `${key} unavailable (assumption failFirst)` };
     }
-    const stub = stubFor(set, c.nodeId, key);
     if (delayed(stub)) {
       push({ ...row, answer: 'timeout', ok: false });
       return { ok: false, outcome: 'fail', error: `${key} timed out on the fake clock (${stub?.delayMs}ms > ${policy.sim.nodeTimeoutMs}ms)` };
@@ -369,6 +386,10 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
       if (ELAN_SIM_HANDLERS.has(name) && !outputs.some(o => o.node === c.nodeId && o.contract === `handler:${name}`)) {
         outputs.push({ kind: 'json', node: c.nodeId, contract: `handler:${name}`, title: `${c.nodeId} · 엘란 시뮬 미연결 (Elan sim not connected · stub)`, body: '{"stub":true}' });
       }
+      if (ELAN_SIM_HANDLERS.has(name) && !stubFor(set, c.nodeId, `handler:${name}`)) {
+        push({ kind: 'handler', key: name, nodeId: c.nodeId, graphId: c.graphId, runId: c.runId, answer: 'stub', ok: false });
+        return { ok: false, outcome: 'failed', error: 'Elan simulation is not connected' };
+      }
       return answer('handler', c, `handler:${name}`, 'done');
     };
   };
@@ -387,11 +408,16 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
   // Play last entered (`enterNode`): its stub · failFirst · delay apply exactly as for a capability or handler.
   const runBash = async (body: string): Promise<{ stdout: string; stderr: string; exitCode: number }> => {
     const row = { kind: 'bash' as const, key: `bash:${sha(body).slice(0, 12)}`, nodeId: currentNode };
+    const stub = stubFor(set, currentNode, row.key);
+    if (input.requireStandIns && !stub) {
+      push({ ...row, answer: 'stub', ok: false });
+      input.onMissingStandIn?.({ nodeId: currentNode, kind: 'bash', key: row.key });
+      return { stdout: JSON.stringify({ outcome: 'fail' }), stderr: `missing-stand-in: ${currentNode} (bash ${row.key}) has no simulation stand-in`, exitCode: 1 };
+    }
     if (failFirst(currentNode, row.key)) {
       push({ ...row, answer: 'fail-first', ok: false });
       return { stdout: JSON.stringify({ outcome: 'fail' }), stderr: `${currentNode} unavailable (assumption failFirst)`, exitCode: 1 };
     }
-    const stub = stubFor(set, currentNode, row.key);
     if (delayed(stub)) {
       push({ ...row, answer: 'timeout', ok: false });
       return { stdout: JSON.stringify({ outcome: 'fail' }), stderr: `${currentNode} timed out on the fake clock`, exitCode: 124 };
@@ -410,10 +436,22 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
     return `stub answer [${sha(prompt).slice(0, 8)}]`;
   };
   const resolveGraphSecret = async (): Promise<string | undefined> => undefined;
+  const toolAnswer = (kind: string): string => {
+    const text = `(stub) plugin tool · ${kind}`;
+    outputs.push(classifyPlayOutput(currentNode, kind, text, policy.sim.outputBodyMax));
+    return text;
+  };
 
   return { clock, calls, outputs, llm, stubbedHandlers, grid, enterNode: (nodeId) => { currentNode = nodeId; }, screenInputs: screen.inputs,
     deps: { capabilityProviders: registry, inProcessHandlers, callLLM, resolveGraphSecret,
+      toolNode: {
+        resolvePluginSecrets: () => ({}),
+        fetch: async () => Response.json({ stub: true, text: toolAnswer('http') }),
+        callMcp: async () => ({ structuredContent: { stub: true, text: toolAnswer('mcp') } }),
+        runSkill: async () => toolAnswer('skill'),
+        runCft: async () => ({ stub: true, text: toolAnswer('cft') }),
+      },
       runBash: async (body) => onDevice(currentNode, () => runBash(body), outcome => ({
-        stdout: JSON.stringify({ outcome }), stderr: 'grid device unavailable', exitCode: outcome === 'rework' ? 0 : 1,
+        stdout: JSON.stringify({ outcome: outcome === 'timeout' ? 'fail' : outcome }), stderr: outcome === 'timeout' ? 'grid device timed out' : 'grid device unavailable', exitCode: outcome === 'rework' ? 0 : 1,
       })) } };
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-REVIEW-LOOP-SUBCOORD-IDLE-2612230948": {
+      "expect": "green",
+      "greenSince": "2026-12-25 HEAL-FIX-REVIEW-LOOP-SUBCOORD-IDLE-2612230948",
+      "reason": "REVIEW-LOOP subcoord-idle isolates its hold on a repair goal after 3 reviewer-swap failures, lets unrelated REVIEW-LOOP and TRAIN-MANAGER work continue, and expires automatically after rest_min."
+    }
+  }
+}

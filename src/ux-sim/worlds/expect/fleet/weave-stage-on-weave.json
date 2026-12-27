@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-STAGE-ON-WEAVE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Union and captain fleet movements come from their weave run ledgers."
+    }
+  }
+}

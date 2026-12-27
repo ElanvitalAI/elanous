@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-011A8F0DCE75-PROOF": {
+      "expect": "green",
+      "reason": "The real settings test-device source has no diagnostics, and removing its children-prop repair reproduces TS2769.",
+      "greenSince": "2026-12-26",
+      "productFiles": [
+        "apps/pwa/src/test-devices/en-screens-setup-rest-remaining.ts"
+      ]
+    }
+  }
+}

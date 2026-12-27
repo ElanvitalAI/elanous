@@ -3,6 +3,7 @@
 // Random paths are invented here. They are not collected by grepping
 // http-server.ts: a gate in front of routing must 401 even when no route exists.
 
+import { PUBLISHED_PAGE_DOOR } from '../src/members/published-pages.js';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 
 import { debug } from '../src/debug/log.js';
@@ -111,11 +112,21 @@ describe('nexus /v1 default-deny', () => {
         expect(await statusOf(server, `${route.path}probe`, { method: route.method })).toBe(401);
         continue;
       }
+      if (PUBLISHED_PAGE_DOOR.test(route.path)) {
+        // Open only on a server that was told the bucket of members' pages (open-store.test.ts has that side).
+        expect(isPublicRoute(route.method, `${route.path}probe`, { setupMode: false })).toBe(false);
+        continue;
+      }
       if (route.selfVerified) {
         // The handler answers 401 itself without its own token — so the status
         // cannot tell gate from handler. The gate's own observation must stay silent.
         const probePath = route.match === 'grant-id' || route.match === 'approval-id'
-          ? `${route.path}11111111-1111-4111-8111-111111111111${route.suffix ?? ''}` : route.path;
+          ? `${route.path}11111111-1111-4111-8111-111111111111${route.suffix ?? ''}`
+          : route.match === 'scrap-id'
+            ? `${route.path}0123456789abcdef${route.suffix ?? ''}`
+            : route.match === 'share-token'
+              ? `${route.path}mfs1_abcdefghijklmnopqrst`
+              : route.path;
         const logSpy = spyOn(debug, 'log');
         try {
           await statusOf(server, probePath, { method: route.method });
@@ -130,6 +141,15 @@ describe('nexus /v1 default-deny', () => {
       const code = await statusOf(server, route.path, { method: route.method });
       expect(code).not.toBe(401);
     }
+  });
+
+  test('malformed scrap and share paths remain default-denied', async () => {
+    const server = start();
+    expect(await statusOf(server, '/v1/scraps/', { method: 'PATCH' })).toBe(401);
+    expect(await statusOf(server, '/v1/scraps/0123456789abcdeg/folder', { method: 'PATCH' })).toBe(401);
+    expect(await statusOf(server, '/v1/scraps/0123456789abcdef/class-date/extra', { method: 'PATCH' })).toBe(401);
+    expect(await statusOf(server, '/v1/share-links/')).toBe(401);
+    expect(await statusOf(server, '/v1/share-links/mfs1_short')).toBe(401);
   });
 
   test('the Pod grok relay POST passes the gate (the handler checks its own token)', async () => {

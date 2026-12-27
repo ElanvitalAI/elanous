@@ -1,17 +1,16 @@
-graph_id: weekly-rnd-package
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph: { id: weekly-rnd-package, version: 1.0.0, layer: flow, purpose: "Collect, render and verify the weekly R&D package" }
+cap: L3
 supervisors:
   - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
-entry_node: compute
-terminal_nodes: [done, failed]
+entry: compute
+terminal: [done, failed]
 nodes:
-  - { node_id: compute, kind: gate, recipe: 'handler:weekly-rnd-package', max_visits: 1 }
-  - { node_id: render-pdf, kind: gate, recipe: 'handler:weekly-rnd-package', max_visits: 1 }
-  - { node_id: ko-book, kind: gate, recipe: 'handler:weekly-rnd-package', max_visits: 1 }
-  - { node_id: verify, kind: judge, recipe: 'handler:weekly-rnd-package', max_visits: 1 }
-  - { node_id: autopsy, kind: observe, recipe: 'handler:weekly-rnd-package', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: compute, type: capability, requires: weekly-rnd.compute@1, max_visits: 1 }
+  - { id: render-pdf, type: capability, requires: weekly-rnd.render-pdf@1, max_visits: 1 }
+  - { id: ko-book, type: capability, requires: weekly-rnd.ko-book@1, max_visits: 1 }
+  - { id: verify, type: capability, requires: weekly-rnd.verify@1, max_visits: 1 }
+  - { id: autopsy, type: capability, requires: weekly-rnd.autopsy@1, max_visits: 1 }
 edges:
   - { from: compute, on: outcome, map: { ok: render-pdf, fail: autopsy } }
   - { from: render-pdf, on: outcome, map: { ok: ko-book, fail: autopsy } }

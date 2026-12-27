@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/RECEIPT-SAYS-TYPES-AFTER-LANDING": {
+      "expect": "green",
+      "greenSince": "RECEIPT-SAYS-TYPES-AFTER-LANDING",
+      "reason": "Landed receipts disclose types omitted by policy; open and measured receipts do not, and own failures remain red."
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { judgeEvidenceDemand } from './judge-evidence.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileDeskStore } from '../gate-desk/index.js';
 import { deskRoot } from '../gate-desk/paths.js';
@@ -7,6 +7,7 @@ import { stageLedgerPath } from '../stage-ledger/index.js';
 import { loadRailPolicy, projectRail, readRailRows } from '../stage-ledger/rail.js';
 import { previousStage, queueAgeMinutes } from './index.js';
 import { QUEUE_STAGES, type StageSlotsPolicy } from './policy.js';
+import { readLargeJson } from '../large-json.js';
 
 type Item = Record<string, unknown>;
 
@@ -14,7 +15,7 @@ type Item = Record<string, unknown>;
 export function queueSignals(root: string, now: number, policy: StageSlotsPolicy, prev: unknown) {
   const sources = new Map<string, Item[]>();
   const agents = join(root, 'loop-agents');
-  const read = (name: string) => JSON.parse(readFileSync(join(agents, name), 'utf8'));
+  const read = (name: string) => readLargeJson(join(agents, name));
   const judge = judgeEvidenceDemand(root, now);
   let fleetRunning = 0;
   /** jobs of the desk that hold a place now, by kind */ const deskRunning = new Map<string, number>();
@@ -23,7 +24,8 @@ export function queueSignals(root: string, now: number, policy: StageSlotsPolicy
     const goals = Object.values<Item>(ledger.goals ?? {});
     sources.set('fleet', goals.filter(g => g.status === 'verified'));
     for (const b of Object.values<Item>(ledger.batches ?? {})) {
-      if (b.state === 'placed' && !b.adopted && Array.isArray(b.goals)) fleetRunning += b.goals.length;
+      const adopted = b.adopted as { endedAt?: string } | undefined;
+      if (b.state === 'placed' && !adopted?.endedAt && Array.isArray(b.goals)) fleetRunning += b.goals.length;
     }
   } catch { /* no fleet sample */ }
   try {

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-FLEET-PR-OPEN-READY": {
+      "expect": "green",
+      "greenSince": "0.4.28",
+      "reason": "Fleet implement template and capsule PR opening open ready PRs when own pregate is GREEN and draft PRs with Draft reason when unverified, preserving shipGoalText rewrite.",
+      "productFiles": [
+        "graphs/policies/fleet-conductor.yaml"
+      ]
+    }
+  }
+}

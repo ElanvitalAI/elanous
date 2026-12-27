@@ -5,7 +5,16 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { BudgetThresholdModal } from './BudgetThresholdModal';
 
 describe('M3-1 · BudgetThresholdModal · mount surface', () => {
-  test('renders warning case with amber accents · 3 radio options', () => {
+  test('does not offer an unenforced local-only choice', () => {
+    const html = renderToStaticMarkup(
+      <BudgetThresholdModal status="warning" percent={80} monthlyUsdCap={50} monthSoFarUsd={40}
+        recommendedFallback="budget" notifyAtPct={80} onApply={() => {}} onAdjustCap={() => {}} onDismiss={() => {}} />,
+    );
+    expect(html).not.toContain('budget-threshold-choice-local-only');
+    expect(html).not.toContain('Use local-only models');
+  });
+
+  test('renders warning case with amber accents · 2 radio options', () => {
     const html = renderToStaticMarkup(
       <BudgetThresholdModal
         status="warning"
@@ -23,7 +32,6 @@ describe('M3-1 · BudgetThresholdModal · mount surface', () => {
     expect(html).toContain('budget-threshold-choices');
     expect(html).toContain('budget-threshold-choice-switch');
     expect(html).toContain('budget-threshold-choice-continue');
-    expect(html).toContain('budget-threshold-choice-local-only');
     expect(html).toContain('budget-threshold-apply');
     expect(html).toContain('budget-threshold-adjust-cap');
     expect(html).toContain('amber');

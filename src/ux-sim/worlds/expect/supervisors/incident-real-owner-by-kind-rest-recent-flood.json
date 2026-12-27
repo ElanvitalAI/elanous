@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INCIDENT-REAL-OWNER-BY-KIND-REST-RECENT-FLOOD": {
+      "expect": "green",
+      "reason": "Recent reobservations control the flood threshold; new kinds and detector ownership are preserved.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

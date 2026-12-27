@@ -50,9 +50,12 @@ export interface AppSiteDeploymentRuntime {
   readonly discard?: (source: AppSiteDeploymentSource) => Promise<void>;
   readonly build: (input: { appSlug: string; source: AppSiteDeploymentSource }) => Promise<AppSiteDeploymentBuild>;
   readonly publish: (input: { appSlug: string; userSlug: string; publicUrl: string; build: AppSiteDeploymentBuild; owner: AppSiteDeploymentOwner }) => Promise<void>;
+  /** Removes the mounted public address for an authenticated owner. */
+  readonly takeDown?: (input: { appSlug: string; publicUrl: string; owner: AppSiteDeploymentOwner }) => Promise<void>;
   readonly verify: (input: { publicUrl: string; verifyText: string }) => Promise<{ status: number; body: string }>;
   /** Persist the member board result only after the deployed content has been verified. */
   readonly recordPublished?: (input: { appSlug: string; owner: AppSiteDeploymentOwner; publicUrl: string; runId: string }) => Promise<void>;
+  readonly recordTakenDown?: (input: { appSlug: string; owner: AppSiteDeploymentOwner; publicUrl: string }) => Promise<void>;
   /** Optional shared lock that serializes source publication with receipt-gated promotion. */
   readonly withSourceLock?: <T>(appSlug: string, run: (assertHeld: () => void) => T | Promise<T>) => Promise<T>;
 }
@@ -390,6 +393,12 @@ export interface AppSiteDeployRawOutput {
   readonly publicUrl?: string;
 }
 
+export interface AppSiteTakeDownRawOutput {
+  readonly kind: 'site-take-down';
+  readonly status: 'success' | 'failed';
+  readonly publicUrl?: string;
+}
+
 function jsonError(error: string, status: number): Response {
   return Response.json({ error }, { status, headers: { 'cache-control': 'no-store' } });
 }
@@ -505,6 +514,35 @@ export function createAppSiteDeployRoute(runtime?: AppSiteDeploymentRuntime) {
     };
     try { return runtime.withSourceLock ? await runtime.withSourceLock(appSlug, assertHeld => deploy(assertHeld)) : await deploy(); }
     catch { return jsonError('app-source-lock-unavailable', 503); }
+  };
+}
+
+/** Owner-only removal route for a deployed app address. It uses the same owner resolver as deployment. */
+export function createAppSiteTakeDownRoute(runtime?: AppSiteDeploymentRuntime) {
+  return async (request: Request): Promise<Response | undefined> => {
+    const url = new URL(request.url);
+    const match = /^\/v1\/apps\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/deploy$/.exec(url.pathname);
+    if (!match) return undefined;
+    if (request.method.toUpperCase() !== 'DELETE') return undefined;
+    const appSlug = match[1]!;
+    if (!runtime) return jsonError('app-site-deploy-not-wired', 503);
+    let owner: AppSiteDeploymentOwner | null = null;
+    try { owner = await runtime.resolveOwner(request, appSlug); } catch { /* fail closed */ }
+    if (!owner) return jsonError('unauthorized', 401);
+    let userSlug: string;
+    try { userSlug = resolveAppDeploymentOwner('member', runtime.configuredPublicUserId, owner); }
+    catch { return jsonError('unauthorized', 401); }
+    const publicUrl = publicAppAddress({ appSlug, userSlug });
+    if (!runtime.takeDown) return jsonError('app-site-take-down-not-wired', 503);
+    try {
+      await runtime.takeDown({ appSlug, publicUrl, owner });
+      await runtime.recordTakenDown?.({ appSlug, publicUrl, owner });
+      const rawOutput: AppSiteTakeDownRawOutput = { kind: 'site-take-down', status: 'success', publicUrl };
+      return Response.json({ rawOutput }, { status: 200, headers: { 'cache-control': 'no-store' } });
+    } catch {
+      const rawOutput: AppSiteTakeDownRawOutput = { kind: 'site-take-down', status: 'failed' };
+      return Response.json({ rawOutput }, { status: 502, headers: { 'cache-control': 'no-store' } });
+    }
   };
 }
 

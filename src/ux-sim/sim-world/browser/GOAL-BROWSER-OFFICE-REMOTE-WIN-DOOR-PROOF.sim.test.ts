@@ -5,12 +5,12 @@ import { join } from 'node:path';
 import { runSimWorldPackInProcess, SIM_WORLD_PACK_ROOT } from '../kernel.js';
 import { simWorldScenarios } from './GOAL-BROWSER-OFFICE-REMOTE-WIN-DOOR-PROOF.js';
 
-test.each(simWorldScenarios.map(s => s.id))('%s', async (only) => {
+test.each(simWorldScenarios.flatMap(s => [1, 2, 3].map(seed => [s.id, seed] as const)))('%s seed %i', async (only, seed) => {
   const runDir = mkdtempSync(join(tmpdir(), 'office-browser-'));
   try {
     const result = await runSimWorldPackInProcess({
       world: 'browser',
-      seed: 1,
+      seed,
       engine: 'both',
       only,
       runDir,

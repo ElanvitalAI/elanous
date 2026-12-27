@@ -17,6 +17,10 @@
 #          read error is a miss · enabled:false turns either off without a release.
 version: 1
 
+# Advisory only: larger incremental spot bundles are still delivered and logged.
+spot_source:
+  bundle_advisory_bytes: 2400000
+
 mirror_seed:
   enabled: true
   # Forge URL = https://<git-hygiene.yaml fetch.forge_host>/<repos.repo_root.forge_repo>.git (one source of the forge name).
@@ -28,7 +32,10 @@ git_memo:
   # ttl_ms.pure_git (disk hygiene only — a SHA-keyed answer never changes).
   max_output_bytes: 1048576      # larger answers are not stored (they pass through)
   sweep_every_writes: 200        # one expiry sweep per this many cache writes
-  commands:                      # the only shapes cached (args after `git -C <repo>`) — every positional is a revision
+  commands:                      # the only shapes cached (args after `git -C <repo>`) — every positional is a revision (new shapes: full commit SHAs only, no pathspecs)
+    rev-parse: { flags: ['--verify', '-q', '--quiet'], full_sha_only: true }
+    diff-tree: { flags: ['-r', '--no-commit-id', '--name-only', '--name-status', '--numstat', '--shortstat', '--raw', '--no-renames', '--no-abbrev', '--no-color', '--no-ext-diff', '-U0', '-z', '-M', '-p', '--binary', '--root'], full_sha_only: true }
     merge-base: { flags: ['--is-ancestor'] }
-    rev-list: { flags: ['--count'], require: ['--count'] }
+    rev-list: { flags: ['--count', '--no-merges', '--first-parent', '--reverse'], require_any: ['--count', '--no-merges'] }
     diff: { flags: ['--name-only', '--numstat', '--name-status', '-U0', '--no-color', '--no-ext-diff', '--shortstat', '--no-renames', '-z'] }
+    log: { flags: ['--format=%(trailers*)'], require: ['--format=%(trailers*)'], full_sha_only: true }

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"green-grid/MEASURING-SERVER-HAS-TODAYS-MAIN":{"expect":"green","greenSince":"0.4.30","reason":"A proving door carries missing main commits into the server checkout and stops before cell tries when the transfer is cut."}}}

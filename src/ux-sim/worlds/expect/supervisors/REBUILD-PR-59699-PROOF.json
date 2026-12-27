@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/REBUILD-PR-59699-PROOF":{"expect":"green","greenSince":"REBUILD-PR-59699-PROOF","reason":"Equal fleet failures form one mass case and one letter, while distinct signatures and mass thresholds remain separate."}}}

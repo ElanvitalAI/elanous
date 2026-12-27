@@ -63,7 +63,7 @@ export async function runLatestRefreshTimeout(root: string, retryOutcome: 'timeo
   const prNow = (n: number, readAt = now) => resolveLandPrNow(n, {
     repo, stateRoot: root, now: () => readAt, policy, git: reads, snapshot: { fetchedAt: readAt, prs },
   });
-  const d = { stateRoot: root, prNow: async (n: number) => prNow(n), listPrs: async () => prs, receipt: () => null } as unknown as LandDeps;
+  const d = { stateRoot: root, now: () => new Date(now), prNow: async (n: number) => prNow(n), listPrs: async () => prs, receipt: () => null } as unknown as LandDeps;
   const paths = { seatState: root, repo: root, tools: root, stateRoot: root, ledgerFile: '', landLock: '', predictorFile: '', knowhowFile: '' };
   const intake = await resolveCars(prNumbers, paths, d, undefined, () => null);
   const heads = prNumbers.map(n => prNow(n)?.head ?? null);

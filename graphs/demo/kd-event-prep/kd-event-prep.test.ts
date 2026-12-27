@@ -2,6 +2,7 @@
 // elects the captain and splits one Elan per department lane; the admin workbook keeps live formulas; the captain's
 // cross-department checks catch a 3D footprint that disagrees with the RFP. Expectations are literals (no product constants).
 import { expect, test } from 'bun:test';
+import { oldFormText } from '../../../src/graph-v2/graph-document.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -16,7 +17,7 @@ import { bindKdVerbHandlers, kdVerbCodeHandlers } from '../../../scripts/demo-kd
 import { propHandlers } from '../../../scripts/demo-kd-event-prep/booth-prop.js';
 
 const dir = resolve(import.meta.dir);
-const graphText = readFileSync(join(dir, 'kd-event-prep.yaml'), 'utf8');
+const graphText = oldFormText(readFileSync(join(dir, 'kd-event-prep.yaml'), 'utf8'), join(dir, 'kd-event-prep.yaml'));
 const rfp = readFileSync(join(dir, 'fixtures', 'rfp-nurion-living-fair-2027.md'), 'utf8');
 const req: Requirements = {
   client: '누리온 홈테크', clientEn: 'NURION HomeTech', event: '2027 스마트홈 리빙페어', eventEn: 'Smart Home Living Fair 2027', venue: '가람컨벤션센터 제2전시홀', boothNo: 'C-12',

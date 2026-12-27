@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-FAIL-STRUCT-40DF513603014A32EEE9-2089-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 PROMISE-KEPT-FAIL-STRUCT-40DF513603014A32EEE9-2089-REST-U1",
+      "reason": "Live device-topic ticks reach recovery with empty fleetGoals and create one count=1 incident."
+    }
+  }
+}

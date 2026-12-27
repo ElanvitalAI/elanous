@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FDA77235F18D5FB08EBC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The harvest-settled-keyed-by-head source has no TS2367 diagnostic, while reverting the independent read-count literal repair restores TS2367."
+    }
+  }
+}

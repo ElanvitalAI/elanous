@@ -1,7 +1,7 @@
 // VERB-WATCH-REAL: verifies that graphs/units/verbs/watch.yaml evaluates real observation/condition
 // predicates (replacing the old empty gate) and routes success (done) and failure (failed / rework / needs-human) exits.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
@@ -20,15 +20,8 @@ afterEach(() => {
 });
 
 function createWatchCallerGraph(root: string): string {
-  mkdirSync(join(root, 'units'), { recursive: true });
-  copyFileSync(join(process.cwd(), 'graphs/units/verbs/watch.yaml'), join(root, 'units/verb-watch.yaml'));
-  // Point unit recipe directly at the repo's scripts/graph-units/verbs/watch.ts so isolated temp dirs resolve cleanly.
-  const watchScript = join(process.cwd(), 'scripts/graph-units/verbs/watch.ts');
-  writeFileSync(
-    join(root, 'units/recipes.yaml'),
-    `watch:\n  command: 'bun "${watchScript}"'\n  timeout_ms: 30000\n`,
-    'utf8',
-  );
+  // The caller is a text of this test; the part it calls is the shipped graphs/units/verbs/watch.yaml with its shipped recipe.
+  // A copy of a Weave part in a temp folder is not ours for the runner, so the test runs the real file and says the caller is made by us.
   writeFileSync(join(root, 'recipes.yaml'), '{}\n', 'utf8');
   const parent = join(root, 'parent.yaml');
   writeFileSync(
@@ -117,6 +110,31 @@ describe('VERB-WATCH-REAL: real observation & condition evaluation + success/fai
     expect(missing.result.unknown).toBe(true);
   });
 
+  test('unreadable JSON watch is unknown rather than an unmet observation', async () => {
+    const path = join(workDir, 'missing.json');
+    const input = { context: { condition: { kind: 'json-field', path, field: 'status', equals: 'ready' } } };
+    expect((await watchUnitOutput(input)).result.unknown).toBe(true);
+    writeFileSync(path, '{broken', 'utf8');
+    expect((await watchUnitOutput(input)).result.unknown).toBe(true);
+    writeFileSync(path, '{"status":"waiting"}', 'utf8');
+    expect((await watchUnitOutput(input)).result.unknown).toBeUndefined();
+  });
+
+  test('last read time is attached only to successful observations', async () => {
+    const path = join(workDir, 'time.json');
+    const condition = { kind: 'json-field', path, field: 'status', equals: 'ready' };
+    const probes = { ...defaultConditionProbes(), now: () => new Date('2026-01-02T03:04:05.000Z') };
+    const unread = await watchUnitOutput({ context: { condition } }, probes);
+    expect(unread.result.lastReadAt).toBeUndefined();
+    writeFileSync(path, '{"status":"waiting"}');
+    const read = await watchUnitOutput({ context: { condition } }, probes);
+    expect(read.result.lastReadAt).toBe('2026-01-02T03:04:05.000Z');
+    expect(read.evidence.lastReadAt).toBe('2026-01-02T03:04:05.000Z');
+    const partial = await watchUnitOutput({ context: { condition: { kind: 'any', of: [condition, { ...condition, path: join(workDir, 'absent') }] } } }, probes);
+    expect(partial.result.unknown).toBe(true);
+    expect(partial.result.lastReadAt).toBeUndefined();
+  });
+
   test('production runGraph executes verb-watch@1 subgraph for both done and failed exits', async () => {
     const parent = createWatchCallerGraph(workDir);
     const parsed = parseGraphTemplateYaml(readFileSync(parent, 'utf8'), parent);
@@ -135,6 +153,7 @@ describe('VERB-WATCH-REAL: real observation & condition evaluation + success/fai
         context: {},
         prior: {},
       },
+      madeByUs: true,
       deps: { root: workDir },
     });
     expect(passRun.status).toBe('done');
@@ -149,6 +168,7 @@ describe('VERB-WATCH-REAL: real observation & condition evaluation + success/fai
         context: {},
         prior: {},
       },
+      madeByUs: true,
       deps: { root: workDir },
     });
     expect(failRun.unitCalls?.[0]?.exit).toBe('failed');

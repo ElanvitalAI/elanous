@@ -68,6 +68,9 @@ repos:
     allow_no_remote: true
     ref_budget: 500
 
+pack_refs:
+  loose_threshold: 500
+
 # Guardian reap reuses repos above on each sanitized host.
 git_lock_stale_min: 60
 git_lock_names: [shallow.lock, index.lock, HEAD.lock, config.lock, packed-refs.lock]

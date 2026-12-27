@@ -1,0 +1,10 @@
+app/setup/page.tsx
+app/setup/done/page.tsx
+app/setup/done/SetupNextSteps.tsx
+app/setup/done/setup-links.ts
+app/signup/page.tsx
+components/shell/PwaRolePicker.tsx
+components/settings/ChildLlmPreferenceCard.tsx
+components/settings/AnswerDepthCard.tsx
+components/settings/ChannelBotSetupCard.tsx
+components/settings/ObsidianSkillsCard.tsx

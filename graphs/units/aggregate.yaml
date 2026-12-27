@@ -4,25 +4,31 @@
 # (closed vocabulary: all-parts-done · units-covered · no-file-overlap · same-base) · a failed check takes its declared exit.
 # Exits: done = merged and consistent · conflict = parts disagree (the captain resolves: organ.yaml `aggregate.resolve`) ·
 # needs-human = a part did not finish (nothing to merge safely).
-graph_id: aggregate
-version: 1
-entry_node: merge
-terminal_nodes: [done, conflict, needs-human]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: aggregate
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+entry: merge
+terminal: [ done, conflict, needs-human ]
 unit:
-  inputs: [ask, context, prior]
-  outputs: [result, evidence]
-  exits: [done, conflict, needs-human]
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence ]
+  exits: [ done, conflict, needs-human ]
 nodes:
-  - node_id: merge
-    kind: agent  # handler nodes are `agent` (verb units do the same)
+  - id: merge
+    type: agent # handler nodes are `agent` (verb units do the same)
     recipe: 'handler:organ-aggregate'
     max_visits: 1
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: conflict, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ outcome, result, evidence ] }
+  - { id: done, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: conflict, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: needs-human, type: hitl, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
 edges:
   - from: merge
     on: outcome
     map: { done: done, conflict: conflict, needs-human: needs-human }
-    fallback: [{ node: needs-human, requires: [] }]
+    fallback: [ { node: needs-human, requires: [] } ]

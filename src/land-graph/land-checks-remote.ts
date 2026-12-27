@@ -189,7 +189,16 @@ export function cachedSlotProbe(probe: SlotProbe, ttlSec: number, now: () => num
     const hit = seen.get(host);
     if (hit && now() - hit.at < ttlSec * 1000) return hit.answer;
     const seq = ++nextProbeSeq;
-    const answer = probe(host);
+    let raw: ReturnType<SlotProbe>;
+    try {
+      raw = probe(host);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    const answer = raw.catch((err) => {
+      if (seen.get(host)?.seq === seq) seen.delete(host);
+      throw err;
+    });
     seen.set(host, { at: now(), seq, answer });
     return answer;
   };
@@ -325,27 +334,31 @@ export function createTscSlotReserve(opts: TscSlotReserveOptions): TscSlotReserv
         let measured = 0;
         for (const host of hosts) {
           const fallbackSeq = ++nextProbeSeq;
-          const probePromise = opts.probe(host);
-          const probeSeq = probeStartedSeq.get(opts.probe)?.(host) ?? fallbackSeq;
-          const raced = await raceProbe(probePromise, acquireOpts?.signal, deadlineMs);
-          if (raced.kind !== 'probe') return { ok: false, reason: raced.kind };
-          if (deadlineMs !== undefined && now() >= deadlineMs) return { ok: false, reason: 'timeout' };
-          const p = raced.value;
-          if (p.status !== 0) continue;
-          const parsed = parseSlotProbe(p.stdout);
-          if (!parsed) continue;
-          measured++;
-          const s = hostSlots(opts.slots, opts.knobs?.(host));
-          const hk = opts.hostKind?.(host) ?? 'permanent';
-          const { floor, notCounted } = countReserved(host, probeSeq, p);
-          const effectiveTscN = Math.max(parsed.tscN, floor) + notCounted;
-          const extraReserved = effectiveTscN - parsed.tscN;
-          const verdict = slotVerdictFromParsed('tsc', {
-            ...parsed,
-            tscN: effectiveTscN,
-            availGb: Math.max(0, parsed.availGb - extraReserved * s.memGb.tsc),
-          }, s, hk);
-          if (verdict.ok) return { ok: true, host, ...reserve(host) };
+          try {
+            const probePromise = opts.probe(host);
+            const probeSeq = probeStartedSeq.get(opts.probe)?.(host) ?? fallbackSeq;
+            const raced = await raceProbe(probePromise, acquireOpts?.signal, deadlineMs);
+            if (raced.kind !== 'probe') return { ok: false, reason: raced.kind };
+            if (deadlineMs !== undefined && now() >= deadlineMs) return { ok: false, reason: 'timeout' };
+            const p = raced.value;
+            if (p.status !== 0) continue;
+            const parsed = parseSlotProbe(p.stdout);
+            if (!parsed) continue;
+            measured++;
+            const s = hostSlots(opts.slots, opts.knobs?.(host));
+            const hk = opts.hostKind?.(host) ?? 'permanent';
+            const { floor, notCounted } = countReserved(host, probeSeq, p);
+            const effectiveTscN = Math.max(parsed.tscN, floor) + notCounted;
+            const extraReserved = effectiveTscN - parsed.tscN;
+            const verdict = slotVerdictFromParsed('tsc', {
+              ...parsed,
+              tscN: effectiveTscN,
+              availGb: Math.max(0, parsed.availGb - extraReserved * s.memGb.tsc),
+            }, s, hk);
+            if (verdict.ok) return { ok: true, host, ...reserve(host) };
+          } catch {
+            continue;
+          }
         }
         if (measured === 0) return { ok: false, reason: 'unmeasured' };
         if (deadlineMs === undefined && !hosts.some(h => (inFlight.get(h)?.length ?? 0) > 0)) return { ok: false, reason: 'no-free-slot' };

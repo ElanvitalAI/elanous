@@ -15,6 +15,7 @@ import { parseArgs } from 'node:util';
 import { parse } from 'yaml';
 import { clampOpsNumber, withOpsValues } from '../kit/ops-values/reader.js';
 import { REVIEW_HOST_CAPS_POLICY_FILE } from '../kit/review-host-caps/index.js';
+import { reviewHostIsPreemptible } from '../kit/review-host-caps/live.js';
 import { REVIEW_BRAIN_ENV, RELAY_REVIEW_ACCOUNT, RELAY_REVIEW_REFUSAL, explicitReviewerOf, relayFailureCode, type PlacedReviewBrain, type ReviewBrainRequest } from './review-brain-placement.js';
 import { readAuthorSource, reviewAuthors } from '../kit/review-mix/author.js';
 import { authorFamilies, decideReviewer, loadReviewMixPolicy, reviewerModel, weightOf, type ReviewMixPolicy, type Reviewer, type StickyReview } from '../kit/review-mix/index.js';
@@ -23,6 +24,7 @@ import { liveGrokQuotaIo, weeklyPlacementBlock, livePrHeadRetrySpent, liveReview
 import { projectLegacyReviewResult, projectReviewLedger } from '../kit/stage-ledger/review.js';
 import type { StageRow } from '../kit/stage-ledger/index.js';
 import { redactSecretText } from '../debug/log.js';
+import { recordPlacementFallback } from '../kit/review-mix/fallback-ledger.js';
 import type { BrainChoice } from '../kit/brain-door/door.js';
 import { DEFAULT_HQ_REPO_SEGMENTS } from '../kit/resource-facts/defaults.js';
 
@@ -255,6 +257,7 @@ export interface PlacementRunDeps {
   readonly out?: (stdout: Buffer) => void;
   /** `runId` = this review run's identity (the loop's slot token or this call ⊕ the reviewer) — the PR-head bound counts runs. */
   readonly recordRetryFailure?: (pr: number, head: string, reviewer: Reviewer, reason: string, runId?: string) => void;
+  readonly recordFallback?: (input: { prs: readonly number[]; attemptId: string; from: Reviewer; to: Reviewer; reason: string; now: number }) => boolean;
   /** Why this reviewer is out now (its failure-streak line) · true = out with no line · false/null = in. */
   readonly reviewerBlocked?: (reviewer: Reviewer) => boolean | string | null;
   readonly sticky?: {
@@ -526,11 +529,17 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     candidate !== reviewer && !tried.has(candidate) && !blocked(candidate));
   const advance = (next: Reviewer, reason: string, refusedDispatch = false) => {
     const from = reviewer;
+    if (from && d.recordFallback && !d.recordFallback({ prs, attemptId: callRun, from, to: next, reason: redactSecretText(reason).slice(0, 400), now: d.now() })) {
+      d.log('fallback-ledger-write-failed', { prs, from, reviewer: next });
+      d.fail?.('review fallback ledger write failed');
+      return false;
+    }
     if (from) tried.add(from);
     if (pin && !refusedDispatch && (from !== pin.reviewer || !reassignmentWhy)) fallbackReasons.push(reason);
     fallback = reason;
     reviewer = next;
     d.log('fallback', { prs, from, reviewer, fallback });
+    return true;
   };
   // A failed review result → its failure row (the reason the PR-head bound and the streak read) · null = not a recordable failure.
   const failureOf = (rc: number, results: readonly Record<string, unknown>[]): { pr: number; head: string; reason: string } | null => {
@@ -558,8 +567,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     //   left — spent → this call ends with the failure (no reviewer burned on a diff no reviewer can assess).
     const spent = d.prHeadSpent?.(pr, expectedHead);
     if (spent) { d.log('pr-head-retry-spent', { prs, reviewer, head: expectedHead, why: spent }); return false; }
-    advance(next, `${reviewer} review failed: ${reason}`);
-    return true;
+    return advance(next, `${reviewer} review failed: ${reason}`);
   };
   // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ③: a real sign-in failure (Authentication required · session expired · not logged in) is the
   //   host's fault, not the PR's or the mix's — fed back to the brain door so that host × provider is HELD until a sign-in or a
@@ -701,9 +709,11 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const structured = Boolean(i.brain?.decision && i.takeResults);
         // REVIEW-ON-SPOT-VIA-RELAY: a relayed body always answers in JSON (captured) — an explicit-reviewer placement (no decision)
         //   must still read the relay refusal and end «retry wait», never a reviewer failure.
+        // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ③: an explicit `--json` caller is unstructured (it takes stdout itself), but still
+        //   needs capture so its failure row reaches the brain door and the caller. `takeResults` is the only structured marker.
         const relayJson = Boolean(brain?.relay) && !structured;
         const userJson = argv.includes('--json');
-        const wantJson = structured || relayJson;
+        const wantJson = structured || relayJson || userJson;
         const command = remoteReviewCommand(i.policy, wantJson && !userJson ? [...argv, '--json'] : argv, allow, outbox, brain, i.env.ELANOUS_REVIEW_SLOT_TOKEN, allowReasons);
         const done = d.trackBody?.(host, outboxId, prs);
         const run = async () => i.loopBody
@@ -762,18 +772,22 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           }
         }
         const rc = r.rc ?? 1;
-        try {
-          const rows = await d.ssh(host, outboxBackCommand(outbox), { capture: true });
-          if (rows.rc !== 0 || ((i.loopBody || relayRequired(host)) && !rows.stdout?.length)) throw new Error(`Outbox fetch failed (rc ${rows.rc}, bytes ${rows.stdout?.length ?? 0})`);
-          if (rows.stdout?.length) {
+        // An explicit brain caller owns the JSON answer through stdout (`--json` / `takeStdout`) when unstructured and has no
+        // ledger rows to merge. Legacy placement without a brain still uses the outbox contract, and structured review-loop calls
+        // retain the hard failure because their ledger publication is part of their success contract.
+        if (structured || !i.brain) {
+          try {
+            const rows = await d.ssh(host, outboxBackCommand(outbox), { capture: true });
+            // A failed or empty fetch is not a merged ledger. Deleting the outbox here would drop this run's rows, so keep it and refuse success.
+            if (rows.rc !== 0 || !rows.stdout?.length) throw new Error(`Outbox fetch failed (rc ${rows.rc}, bytes ${rows.stdout?.length ?? 0})`);
             const run = handoff && brain?.runId && pr !== undefined ? { pr, reviewer: brain.reviewer, runId: brain.runId } : undefined;
             const m = await d.mergeOutbox(rows.stdout, run);
             d.log('outbox-merged', { host, appended: m.appended, jud: m.jud });
             if (m.jud.some(j => !j.ok)) throw new Error('Outbox verdict save failed');
+          } catch (error) {
+            d.log('outbox-retained', { host, outbox, reviewer, prs, why: String(error).slice(0, 160) });
+            return EX_TEMPFAIL;
           }
-        } catch (error) {
-          d.log('outbox-retained', { host, outbox, reviewer, prs, why: String(error).slice(0, 160) });
-          return EX_TEMPFAIL;
         }
         await d.ssh(host, `rm -rf ${rpath(outbox)}`, {});
         d.log('done', { host, rc, ms: d.now() - t0 });
@@ -839,7 +853,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
       if (next) {
         if (await waitBusy(next)) continue;
         if (busyWaitEnded) return EX_TEMPFAIL;
-        advance(next, fallback, refusals.length > 0);
+        if (!advance(next, fallback, refusals.length > 0)) return EX_TEMPFAIL;
         continue;
       }
     }
@@ -847,7 +861,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     if (next) {
       if (await waitBusy(next)) continue;
       if (busyWaitEnded) return EX_TEMPFAIL;
-      advance(next, `${reviewer} placement: ${placed.kind === 'wait' ? 'no eligible host' : why}`, refusals.length > 0);
+      if (!advance(next, `${reviewer} placement: ${placed.kind === 'wait' ? 'no eligible host' : why}`, refusals.length > 0)) return EX_TEMPFAIL;
       continue;
     }
     if (decision || d.now() - t0 >= i.policy.waitMaxMin * 60_000) {
@@ -923,7 +937,7 @@ function liveRouteReviewHosts(own: boolean, purposes: readonly string[], caps: R
     const names = routes.keys();
     return [...names].filter(host => Boolean(gatewayHost(host) || liveOnboardKind(host).kind === 'relay') !== own).map(host => {
       const f = facts.hosts.find(h => h.host === host);
-      return { host, preemptible: f?.preemptible === true, route: routes.get(host), cap: typeof caps[host] === 'number' ? caps[host]! : null, load1: f?.load1 ?? null, ncpu: f?.ncpu ?? null, inflight: placed.get(host) ?? 0 };
+      return { host, preemptible: reviewHostIsPreemptible(f), route: routes.get(host), cap: typeof caps[host] === 'number' ? caps[host]! : null, load1: f?.load1 ?? null, ncpu: f?.ncpu ?? null, inflight: placed.get(host) ?? 0 };
     });
   } catch { return []; }
 }
@@ -975,6 +989,7 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
   const localHost = thisHost();
   return {
     localHost,
+    recordFallback: input => recordPlacementFallback(stateRoot, input),
     isHq: () => declaredHqHost() === localHost,
     brainChoices: () => {
       const door = liveBrainDoor();
@@ -1103,7 +1118,7 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
       process.once('SIGTERM', onTerm);
     }),
     now: () => Date.now(),
-    fail: (why) => { try { process.stderr.write(`${REVIEW_PLACEMENT_FAILED}: ${why}\n`); } catch { /* best effort */ } },
+    fail: (why) => { try { console.error(`${REVIEW_PLACEMENT_FAILED}: ${why}`); } catch { /* best effort */ } },
     log: (event, data) => { try { debug.log('self-review.placement', event, { localHost, ...data }, { level: event === 'wait-expired' || event === 'host-refused' ? 'warn' : 'info' }); } catch { /* observation only */ } },
   };
 }

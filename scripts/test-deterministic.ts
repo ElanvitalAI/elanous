@@ -32,6 +32,7 @@
 //   - 2026-12-23: a runner that dies without a signal handler left its child running (minih: one test run at 100 GB for 100 minutes
 //     after its remote gate was gone, and 56 browsers of finished runs). `endGroupWithRunner` ends the group in both cases.
 
+import { SUITE_PROCESS_KILLED } from '../src/kit/gate-desk/failure-compare.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
@@ -1062,6 +1063,8 @@ export async function runDeterministicTests(deps: DeterministicRunnerDeps = {}):
         else if (outcome.code === 0) sawNameMatch = true;
         else exitCode = outcome.code ?? 1;
         child = undefined;
+        // Ended by a signal (memory, crash): its files have no result, and the processes after it still print a normal summary.
+        if (outcome.code === null || outcome.code > 128) report(`${SUITE_PROCESS_KILLED} (exit ${outcome.code ?? 'signal'}): process ${commandIndex + 1} of ${commands.length}`);
         if (exitCode !== 0 && stopOnFirstFailure) break;
         continue;
       }
@@ -1128,8 +1131,14 @@ export function markHandWork(home = homedir(), pid = process.pid): () => void {
   if (!existsSync(join(home, '.elanous', 'spot'))) return () => {};
   const mark = join(home, '.cache', 'elanous-hand-work', String(pid));
   try { mkdirSync(join(mark, '..'), { recursive: true }); writeFileSync(mark, 'test-deterministic'); }
-  catch (error) { console.error(`hand-work mark not written: ${error instanceof Error ? error.message : String(error)}`); }
-  return () => rmSync(mark, { force: true });
+  catch (error) {
+    console.error(`hand-work mark not written: ${error instanceof Error ? error.message : String(error)}`);
+    return () => {};
+  }
+  return () => {
+    try { rmSync(mark, { force: true }); }
+    catch (error) { console.error(`hand-work mark not removed: ${error instanceof Error ? error.message : String(error)}`); }
+  };
 }
 
 if (import.meta.main) {

@@ -50,15 +50,16 @@ export function trainLandedPrs(stateRoot: string): Set<number> {
   trainCache.set(p, { key, prs });
   return prs;
 }
-const gitCache = new Map<number, boolean>();
+const gitCache = new Map<string, boolean>();
 export function gitMainHasPr(pr: number, repo = (require('node:path') as typeof import('node:path')).join(import.meta.dir, '../../..')): boolean {
-  const c = gitCache.get(pr); if (c !== undefined) return c;
+  const key = `${(require('node:path') as typeof import('node:path')).resolve(repo)}\0${pr}`;
+  const c = gitCache.get(key); if (c !== undefined) return c;
   let ok = false;
   for (const ref of ['origin/main', 'main']) {
     const r = Bun.spawnSync(['git', '-C', repo, 'log', '-1', '--format=%H', '--fixed-strings', `--grep=(#${pr})`, ref], { stdout: 'pipe', stderr: 'pipe', timeout: 5_000 }); // not-policy: a read bound
     if (r.exitCode === 0 && r.stdout.toString().trim()) { ok = true; break; }
   }
-  if (ok) gitCache.set(pr, true); // a negative is re-read next time (main moves)
+  if (ok) gitCache.set(key, true); // a negative is re-read next time (main moves)
   return ok;
 }
 /** The default confirm: the train ledger first, then main's history. */

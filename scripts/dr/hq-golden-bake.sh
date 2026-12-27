@@ -106,11 +106,12 @@ run G compute instances create $B --zone $ZONE --machine-type $BMT --image $SRCI
   --service-account $SA --scopes cloud-platform --labels role=hq-golden-builder,owner=guardian,cell=dr-golden-image --metadata enable-oslogin=FALSE --quiet >/dev/null || fail "빌더 생성"
 [ $APPLY = 1 ] && { waitssh $B || fail "빌더 ssh"; }
 # ④ guest build and standby service units
+GU=${GOLDEN_USER:-$(bun "$T/golden-worker.ts" user)}
 UNIT_COUNT=$(cd "$T/../.." && bun -e 'import { standbyHqServiceSpecs } from "./src/hq/standby-services.ts"; import { homedir } from "node:os"; console.log(standbyHqServiceSpecs({ home: homedir(), platform: "linux" }).length)')
 [[ "$UNIT_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "standby unit inventory unavailable"
 EXPECTED_UNITS="units $UNIT_COUNT/$UNIT_COUNT"
 UNITS_JSON=null
-UNIT_COMMAND="sudo -u ${GOLDEN_USER:-user} -H bash -c 'export PATH=\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH; eln hq standby-units --install'"
+UNIT_COMMAND="sudo -u $GU -H bash -c 'export PATH=\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH; eln hq standby-units --install'"
 if [ $APPLY = 1 ]; then
   G compute scp $W/src.tar.zst $W/dr-tools.tar $T/golden-build-guest.sh $T/golden-els-hand-prep.sh $T/golden-sanitize-live.sh $T/golden-secret-scan.sh $T/hq-cloud-startup.sh $B:/tmp/ --zone $ZONE --tunnel-through-iap --quiet >/dev/null 2>&1 || fail "scp src"
   G compute scp $W/repo.bundle $B:/tmp/ --zone $ZONE --tunnel-through-iap --quiet >/dev/null 2>&1 || fail "scp repo bundle"
@@ -154,7 +155,7 @@ run G compute instances delete $B --zone $ZONE --delete-disks=all --quiet >/dev/
 boot_g4(){
   # 12-14 01:01: the ssh user of the boot test is not the image owner (impersonated SA → OS Login user) and the owner's home is
   # 0700 → «cd: Permission denied» failed a correct image. Check the tools AS the owner.
-  local o rc; o=$(stage_ssh "$1" boot "sudo -u ${GOLDEN_USER:-user} -H bash -c 'cd \$HOME/$HQD/seat-state/OP/dr-1213/tools && for f in $DRLIST; do test -s \$f || exit 9; done && echo TOOLS-OK'; sudo DR_STARTUP_ROLE=hq-cloud-hq DR_STARTUP_PULL=true DR_STARTUP_STATE=/tmp/g4st DR_STARTUP_HQ_DIR=$HQD /usr/local/bin/hq-cloud-startup.sh"); rc=$?; [ "$rc" = 0 ] || return "$rc"
+  local o rc; o=$(stage_ssh "$1" boot "sudo -u $GU -H bash -c 'cd \$HOME/$HQD/seat-state/OP/dr-1213/tools && for f in $DRLIST; do test -s \$f || exit 9; done && echo TOOLS-OK'; sudo DR_STARTUP_ROLE=hq-cloud-hq DR_STARTUP_PULL=true DR_STARTUP_STATE=/tmp/g4st DR_STARTUP_HQ_DIR=$HQD /usr/local/bin/hq-cloud-startup.sh"); rc=$?; [ "$rc" = 0 ] || return "$rc"
   echo "$o" | sed 's/^/  boot-g4: /'; echo "$o" | grep -q '^TOOLS-OK' && echo "$o" | grep -q '"outcome":"noop-no-decision"'; }
 verify_worker(){
   local secret tag line probe answer tip
@@ -176,7 +177,6 @@ verify_worker(){
   [ -z "$said" ] || jq -c --arg image "$IMG" --arg family "$FAMILY" --arg sha "$SHA" '{image:$image,family:$family,sha:$sha} + .' <<<"$said" >> "${LEDGER%/*}/image-checks.jsonl" || ledger_error
   return "$rc"
 }
-GU=${GOLDEN_USER:-$(bun "$T/golden-worker.ts" user)}
 BOOTR=skip
 if [ $BOOT = 1 ] && [ $APPLY = 1 ]; then
   bt0=$(date +%s)

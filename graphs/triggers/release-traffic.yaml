@@ -15,8 +15,9 @@ loop:
     release-phase-autotraffic.sh). Compound condition — times resolve from the release graph's own clock, never a fixed
     wall clock: reserve when (now ≥ cutAt − 2h OR rehearsalAt − 15m) AND the rehearsal is scheduled/started/passed/failed;
     re-converge when the absorb lease (role:release-absorb) or the publish state changes; restore when publish is confirmed OR the
-    publishAt + 2h timeout passes. The node converges pregate slots (release host → 1, absorb host → 5, back to baseline/5 after publish ·
-    update-all once), adopts hand-set values, never overwrites a value changed by hand since its write (card instead),
+    publishAt + 2h timeout passes. The node remeasures release-host load every five minutes regardless of release time, and
+    converges the absorb host to its reserve value and back to baseline after publish ·
+    update-all once, adopts hand-set values, never overwrites a value changed by hand since its write (card instead),
     writes an audit row + undo per change, single-flight.
     Absorbed res-reservation (LOOP-AUDIT-APPLY 11-26 · two writers on one release-host knob off the same release clock): the
     reservation class (pre-cut · window → publish + 45m · idle) is one more `any` branch, and the `reserve` node after the
@@ -38,6 +39,8 @@ loop:
           - { fact: res.lease.absorb.live, equals: false }
           # res-reservation's edge: always met, keyed on the reservation class (reserved@version | idle) → one fire per transition.
           - { kind: res, check: release-phase }
+          # Recheck load even without a release or a schedule transition (same five-minute bucket as RES lease checks).
+          - { kind: res, check: release-load-tick }
         timeout: { after: 'release.publishAt + 2h', then: abort-restore }
       cooldown_min: 0
   goal:

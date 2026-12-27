@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-NO-DOOR-RUN-DOCTOR-WORKTREES": {
+      "expect": "green",
+      "reason": "Worktree orders route via order-routes.yaml act:worktree-reclaim to GUARDIAN, which executes reclaimWorktrees and fails closed when unreadable.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

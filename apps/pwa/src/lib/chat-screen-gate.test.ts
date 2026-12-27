@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractConjoinedFillValues, hasConcreteFillValues, parseFillRequest, parseScreenCommand } from './chat-screen-gate';
+import { extractConjoinedFillValues, hasConcreteFillValues, parseFillRequest, parseNotepadRequest, parseScreenCommand } from './chat-screen-gate';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +31,16 @@ describe('chat screen gate · command parsing', () => {
     expect(parseScreenCommand('Notes: new note', 'voice')).toBeNull();
     expect(parseScreenCommand(':screen Notes: new note', 'voice')).toEqual({ app: 'Notes', say: 'new note', irreversible: [] });
   });
+});
+
+test('plain Notepad requests require explicit content and an affirmative save', () => {
+  expect(parseNotepadRequest('메모장에 이 글을 적어 저장해 줘')).toBeNull();
+  expect(parseNotepadRequest('메모장에 "안녕"을 적어 저장해 줘')).toEqual({ app: 'Notepad', say: 'type "안녕" and save', irreversible: [] });
+  expect(parseNotepadRequest('메모장 열어서 안녕이라고 써 줘')).toEqual({ app: 'Notepad', say: 'type "안녕"', irreversible: [] });
+  expect(parseNotepadRequest('메모장을 열고 "좋은 아침"이라고 적어서 저장해 줘')).toEqual({ app: 'Notepad', say: 'type "좋은 아침" and save', irreversible: [] });
+  for (const text of ['메모장 열어 줘', '메모장 열어서 안녕이라고 쓰지 마', '메모장 열어서 이 글을 써 줘']) expect(parseNotepadRequest(text)).toBeNull();
+  expect(parseNotepadRequest('Write "hello" in Notepad and save it')).toEqual({ app: 'Notepad', say: 'type "hello" and save', irreversible: [] });
+  for (const text of ['메모장에 이 글을 적어 저장하지 마', '메모장에 ""을 적어 저장해 줘', '메모장에 "안녕"을 적어 저장하지 마', 'Write "hello" in Notepad and do not save it', '메모장에 "한\n줄"을 적어 저장해 줘']) expect(parseNotepadRequest(text)).toBeNull();
 });
 
 describe('plain request to fill Excel', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-CB8853C8954C4C0AF5AB-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The receipt scene passes and its prior fixture reproduces the focused failure."
+    }
+  }
+}

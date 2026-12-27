@@ -8,6 +8,8 @@ import {
 } from './operating-dashboard.js';
 import { formatSeatRetroPrompt } from '../seat/seat-retro.js';
 import { buildCoordinatorProfileAddendum } from '../prompt-library/universal-preamble.js';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
+import { resetResourceFactsCache } from '../kit/resource-facts/index.js';
 
 const NOW = new Date('2026-11-24T10:08:00.000Z');
 const ctx = (over: Partial<ProbeContext> = {}): Omit<ProbeContext, 'metrics'> & { metrics?: Record<string, number> } => ({
@@ -50,9 +52,34 @@ describe('OP-CEO-ALLOCATION-LOOP operating dashboard', () => {
       if (args.includes('msb1')) return '20\n 10:08  up 1 day, load averages: 6.00 5.00 4.00\n';
       throw new Error('Connection timed out');
     };
-    const r = await hostsProbe({ ...ctx({ run }), metrics: {} } as ProbeContext);
-    // the probe list is the registry's pregate hosts (code defaults when no ledger: minim5 · mbp · msb1 · minih)
+    const hosts = () => ['minim5', 'mbp', 'msb1', 'minih'];
+    const r = await hostsProbe({ ...ctx({ run, hosts }), metrics: {} } as ProbeContext);
     expect(r.value).toBe('local 0.50/core · minim5 unmeasured(Connection timed out) · mbp unmeasured(Connection timed out) · msb1 0.30/core · minih unmeasured(Connection timed out)');
+  });
+
+  test('hosts: default registry path includes an eligible registry host', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'op-dashboard-registry-'));
+    const saved = { ledger: process.env.RESOURCE_FACTS_LEDGER, policy: process.env.RESOURCE_FACTS_POLICY, state: process.env.ELANOUS_STATE_DIR };
+    try {
+      process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');
+      process.env.RESOURCE_FACTS_POLICY = join(dir, 'policy.json');
+      process.env.ELANOUS_STATE_DIR = join(dir, 'state');
+      const at = new Date().toISOString();
+      recordWorldEvents([{ event: 'world-actor', at, by: 'loop:guardian', actor: {
+        id: 'host:fixture-worker', kind: 'host', mode: 'owner', registered: true, host: 'fixture-worker', owner: 'RES',
+        meta: { roles: ['gate'], health: 'healthy', registryHealth: 'ready', diskFreeMb: 1000000, factsAt: at },
+      } }], process.env.RESOURCE_FACTS_LEDGER);
+      resetResourceFactsCache();
+      const run = async () => '10\nload averages: 5.00 4.00 3.00\n';
+      const r = await hostsProbe({ ...ctx({ run }), metrics: {} } as ProbeContext);
+      expect(r.value).toContain('fixture-worker 0.50/core');
+    } finally {
+      if (saved.ledger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = saved.ledger;
+      if (saved.policy === undefined) delete process.env.RESOURCE_FACTS_POLICY; else process.env.RESOURCE_FACTS_POLICY = saved.policy;
+      if (saved.state === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = saved.state;
+      resetResourceFactsCache();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('last decisions: decisions appended since the previous snapshot with before→after numbers', async () => {

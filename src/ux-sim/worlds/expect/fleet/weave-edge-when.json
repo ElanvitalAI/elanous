@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-EDGE-WHEN": {
+      "expect": "green",
+      "reason": "Conditional routes and missing default are checked through the runner.",
+      "greenSince": "2026-12-24 WEAVE-EDGE-WHEN"
+    }
+  }
+}

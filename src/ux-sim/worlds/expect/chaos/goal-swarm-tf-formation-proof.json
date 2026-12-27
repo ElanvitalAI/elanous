@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "chaos/GOAL-SWARM-TF-FORMATION-PROOF": {
+      "expect": "green",
+      "reason": "Partial formation proof: goal-post roles resolve through the signal tick and invalid or missing capabilities produce a durable genesis gap.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

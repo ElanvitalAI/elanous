@@ -37,6 +37,7 @@ import { isBinary, refuseSensitive, resolveSafe } from './path-guard.js';
 import { ToolSafetyError, type DaemonToolDispatchCtx } from './types.js';
 import { debug } from '../../debug/log.js';
 import { resolveReadPathArg, READ_PATH_SCHEMA_PROPS } from '../../agent/read-args.js';
+import { extractExcel } from './read-excel.js';
 
 export const READ_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -75,8 +76,9 @@ export function buildReadTool(): LLMToolSpec {
       'Path is resolved relative to the daemon\'s tool-cwd. A file the person attached in ' +
       'this conversation (the path in an «[attached]» line) is readable too. Other paths escaping that ' +
       'cwd, paths matching credential / key deny-list patterns (.ssh/, .env, *.pem, ' +
-      'id_rsa, etc.), and binary files are refused. Files larger than 10 MB return ' +
-      'the first 10 MB with `truncated: true`.',
+      'id_rsa, etc.), and binary files other than XLSX are refused. XLSX sheets are returned as cell text; ' +
+      'formula values are cached and may be stale. XLSX files over 10 MB are refused. Other files larger than ' +
+      '10 MB return the first 10 MB with `truncated: true`.',
     parameters: {
       type: 'object',
       // ★ Phase 4a(2026-07-22) — file_path canonical(+path 레거시 별칭). daemon Edit/Write 의
@@ -100,7 +102,7 @@ export async function dispatchRead(
   // The path alone opens nothing: the service itself noted which file a person attached in which conversation.
   const attached = attachedFilePath(inputPath);
   if (attached && !(ctx.sessionId && conversationAttachment(ctx.sessionId, resolvePath(inputPath)))) {
-    throw new ToolSafetyError('path-traversal', `${inputPath} escapes cwd: it was not attached in this conversation since Elanous last started. Ask the person to attach the file again.`);
+    throw new ToolSafetyError('path-traversal', `${inputPath} escapes cwd: it was not attached in this conversation or the attachment has changed. Ask the person to attach the file again.`);
   }
   const safe = attached ? refuseSensitive(inputPath, attached) : resolveSafe(inputPath, ctx.cwd);
   const stat = statSync(safe);
@@ -116,6 +118,23 @@ export async function dispatchRead(
       ...(ctx.sessionId ? { session: ctx.sessionId } : {}),
     });
   } catch { /* fail-open */ }
+  // Do not truncate an archive. Bound the actual read as well as the stat,
+  // since another process could grow the file between those operations.
+  if (/\.xlsx$/i.test(safe)) {
+    if (stat.size > READ_MAX_BYTES) throw new ToolSafetyError('binary', `${inputPath} is an Excel file larger than the 10 MB read limit`);
+    const fd = openSync(safe, 'r');
+    try {
+      const bytes = Buffer.alloc(READ_MAX_BYTES + 1);
+      let used = 0;
+      while (used < bytes.length) {
+        const n = readSync(fd, bytes, used, bytes.length - used, used);
+        if (!n) break;
+        used += n;
+      }
+      if (used > READ_MAX_BYTES) throw new ToolSafetyError('binary', `${inputPath} is an Excel file larger than the 10 MB read limit`);
+      return { path: safe, content: extractExcel(bytes.subarray(0, used)), size: used, truncated: false };
+    } finally { closeSync(fd); }
+  }
   const emitEnabled =
     !!(ctx.emitFeedback && ctx.sessionId)
     && stat.size >= READ_PROGRESS_THRESHOLD_BYTES;

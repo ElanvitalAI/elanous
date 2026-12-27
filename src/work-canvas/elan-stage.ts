@@ -88,11 +88,14 @@ export function foldStage(lines: readonly StageLine[], policy: StagePolicy, from
 export function reduceStage(prev: StageState, line: StageLine, policy: StagePolicy): StageState {
   const type = str(line.type);
   const seq = typeof line.seq === 'number' ? line.seq : prev.lastSeq + 1;
-  if (!type || seq <= prev.lastSeq) return prev;
+  if (!type) return prev;
   const gen = typeof line.gen === 'number' ? line.gen : 1;
+  // Sequence numbers belong to an organ; a different organ may start again at one.
+  const newOrgan = !!(prev.organ && str(line.organ) && line.organ !== prev.organ);
+  if (!newOrgan && seq <= prev.lastSeq) return prev;
   // A new generation of the organ (or another organ) starts the stage over.
   let base = prev;
-  if ((prev.organ && str(line.organ) && line.organ !== prev.organ) || (prev.gen && gen > prev.gen)) base = { ...initialStage() };
+  if (newOrgan || (prev.gen && gen > prev.gen)) base = { ...initialStage() };
 
   const tiles: Record<string, StageTile> = { ...base.tiles };
   let order = [...base.order];

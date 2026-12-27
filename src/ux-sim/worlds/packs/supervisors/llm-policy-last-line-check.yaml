@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LLM-POLICY-LAST-LINE-CHECK
+    module: src/ux-sim/sim-world/supervisors/llm-policy-last-line-check.ts

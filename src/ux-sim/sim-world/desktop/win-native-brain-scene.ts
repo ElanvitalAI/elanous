@@ -52,7 +52,7 @@ async function chatHello(baseUrl: string) {
     const completion = await chat.send('session/prompt', {
       sessionId, prompt: [{ type: 'text', text: 'hello' }],
     });
-    assert.deepEqual(completion, { stopReason: 'end_turn' });
+    assert.deepEqual(completion, { stopReason: 'end_turn', _meta: { elanousAnswer: 'Hello from Codex.' } });
     const transcript = await new SessionsStoreApi(client).transcript(sessionId);
     assert.equal(transcript.meta.id, sessionId);
     const user = transcript.messages.find((message) => message.role === 'user');
@@ -232,7 +232,6 @@ async function runNativeBrain(root: string, edges: boolean) {
               }
             },
             codexSignIn: async (print) => {
-              assert.ok(existsSync(wrapper), 'Codex must be installed before opening OAuth');
               const result = new Promise<boolean>((resolve) => { browserActions.push(resolve); });
               print(`1) Open in any browser: ${BROWSER_URL}`);
               if (!(await result)) return false;
@@ -304,14 +303,10 @@ async function runNativeBrain(root: string, edges: boolean) {
       const list = setup.snapshot().aiList;
       assert.equal(list?.continueTo, 'no-ai');
       const missing = list?.rows.find((row) => row.id === 'codex');
-      assert.deepEqual(missing?.actions, ['install']);
-      assert.equal(missing?.installUrl, 'https://learn.chatgpt.com/docs/codex/cli#install-codex');
-      await setup.answerAiSignIn('codex');
-      assert.equal(browserActions.length, 0);
-
-      installCodex();
-      await setup.retry('brain');
-      assert.ok(setup.snapshot().aiList?.rows.find((row) => row.id === 'codex')?.actions.includes('sign-in'));
+      assert.deepEqual(missing?.actions, ['sign-in', 'key']);
+      assert.equal(missing?.installUrl, undefined);
+      assert.equal(missing?.connected, false);
+      assert.equal(existsSync(wrapper), false);
       const cancelled = setup.answerAiSignIn('codex');
       assert.equal(setup.snapshot().aiList?.busy, 'codex');
       assert.equal(await Promise.race([browserOpened.promise, cancelled.then(() => null)]), BROWSER_URL);
@@ -321,6 +316,10 @@ async function runNativeBrain(root: string, edges: boolean) {
       assert.equal(setup.snapshot().state, 'needs-brain');
       assert.equal(setup.snapshot().aiList?.found, 0);
       assert.equal(setup.snapshot().aiList?.busy, undefined);
+      // The app-server fixture is needed for the subsequent verification/turn, not OAuth.
+      installCodex();
+      await setup.retry('brain');
+      assert.deepEqual(setup.snapshot().aiList?.rows.find((row) => row.id === 'codex')?.actions, ['sign-in', 'key']);
     }
     browserOpened = Promise.withResolvers<string>();
     const signIn = setup.answerAiSignIn('codex');

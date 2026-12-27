@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SOURCE-ARCHIVE-TRIES-AGAIN
+    module: src/ux-sim/sim-world/supervisors/source-archive-tries-again.ts

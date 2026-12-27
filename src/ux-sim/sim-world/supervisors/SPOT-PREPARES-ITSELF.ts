@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { sanitizeSourceTreeAsync } from '../../../kit/remote-hand/cloud-vm-ready.js';
 import { onboardHostAsync } from '../../../res-graphs/onboard-door.js';
 import { nodeFacts, nodeGuard, nodeLaunch, runSpotNode, type SpotDeps } from '../../../res-graphs/spot-workers.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
@@ -177,6 +178,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
               now: w.now,
               smokePr: 'spot-task',
               spot: true,
+              sourceTree: host => sanitizeSourceTreeAsync(host, 'linux', undefined, undefined, 'a'.repeat(40)),
               registryHealth: () => ({ ok: true, detail: 'healthy' }),
               registryLedgerPath: ledgerPath,
             }),

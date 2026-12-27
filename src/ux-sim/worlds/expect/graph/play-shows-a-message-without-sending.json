@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"graph/PLAY-SHOWS-A-MESSAGE-WITHOUT-SENDING":{"expect":"green","reason":"Play previews the message with stand-ins and advice; real runs refuse.","greenSince":"PLAY-SHOWS-A-MESSAGE-WITHOUT-SENDING"}}}

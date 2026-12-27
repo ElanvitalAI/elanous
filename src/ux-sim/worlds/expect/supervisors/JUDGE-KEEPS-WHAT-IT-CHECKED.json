@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-KEEPS-WHAT-IT-CHECKED": {
+      "expect": "green",
+      "reason": "Cut rounds keep validated slices, prioritize proven cells and refuse changed evidence.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

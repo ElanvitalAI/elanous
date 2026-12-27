@@ -21,7 +21,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const dir = join(ctx.universeRoot, 'proof-fleet', 'loop-agents', 'fleet-conductor');
     mkdirSync(dir, { recursive: true });
     const policy = loadFleetConductorPolicy();
-    const goal: GoalRow = { id, title: id, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal', done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [], goal: 'Repair the screen gate test.' };
+    const goal: GoalRow = { id, title: id, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal', done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [], files: ['apps/pwa/src/lib/chat-screen-gate.test.ts'], goal: 'Repair the screen gate test.' };
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [id]: goal }, batches: {}, pregates: {} }));
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim-run', paths: { local: { implement: 'capsule' }, spot: { implement: 'mission' } }, limited: {} }));
     const door = makeDoor(ctx.universeRoot, +now, Date.parse('2026-12-26T21:58:00Z'));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-CORE-FINDINGS-CLI-2": {
+      "expect": "red",
+      "reason": "Partial regression evidence: the registered spot mission has no execution record; shipment is not verified.",
+      "redReason": "registered mission has no execution record"
+    }
+  }
+}

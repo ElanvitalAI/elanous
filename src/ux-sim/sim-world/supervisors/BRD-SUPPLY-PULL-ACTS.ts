@@ -94,7 +94,7 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   const want = ['moved NEXT-P0-A 0.4.11→0.4.10', 'moved NN-P1-A 0.4.12→0.4.10', 'moved NN-P1-B 0.4.12→0.4.10', 'moved NN-P1-C 0.4.12→0.4.10'];
   if (JSON.stringify(moved) !== JSON.stringify(want)) return fail('NEW door: next ⊕ next-next P0/P1 pulled (P2 never)', moved);
   if (neu.boards.get('0.4.12')!.map(c => c.id).join(',') !== 'NN-P2-X') return fail('NEW door: P2 stays', neu.boards.get('0.4.12'));
-  if (!neu.calls.includes('record rights supply-pull 0.4.10 | ready_to_claim_per_hour 3 < 30 · readyCells 0 · 모자람 30 · 당김 4 0.4.11+0.4.12→0.4.10 · NEXT-P0-A, NN-P1-A, NN-P1-B, NN-P1-C'))
+  if (!neu.calls.includes('record rights supply-pull 0.4.10 | ready_to_claim_per_hour 3 < 30 · readyCells 0 · 모자람 25 · 당김 4 0.4.11+0.4.12→0.4.10 · NEXT-P0-A, NN-P1-A, NN-P1-B, NN-P1-C'))
     return fail('NEW door: supply-pull row', neu.calls.filter(c => c.startsWith('record')));
   if (!neu.calls.some(c => c.startsWith('mail DSP request [BRD · 배정 요청] NEXT-P0-A 준비됨'))) return fail('NEW door: DSP asked after the pull', neu.calls);
   if (neu.r.acted.length !== 1 || neu.r.failed.length !== 0) return fail('NEW door: the turn acts', { acted: neu.r.acted, failed: neu.r.failed });

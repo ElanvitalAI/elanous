@@ -1,3 +1,4 @@
+import type { McpToolAsk } from '../mcp/tool-asks.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 // ── ToolRuntime — the shared dispatch contract ──
 //
@@ -48,6 +49,8 @@ export interface ToolRuntimeContext {
   surface: ToolRuntimeSurface;
   /** Caller-visible tool catalog for surface-scoped discovery runtimes such as ToolSearch. */
   surfaceSpecs?: readonly LLMToolSpec[];
+  /** Browser batch policy supplied by a restricted surface; absent means the full desktop browser catalog. */
+  allowedBrowserVerbs?: readonly string[];
   /** When true, the runtime should treat the invocation as
    *  untrusted and prompt the user before taking side effects.
    *  Runtime may ignore for read-only ops. */
@@ -75,6 +78,10 @@ export interface ToolRuntimeContext {
   signal?: AbortSignal;
   /** Parent catalog and dispatcher inherited by an Agent runtime's child. */
   parentSessionId?: string;
+  /** Trusted nesting and budget facts for bounded multi-agent tools. */
+  agentDepth?: number;
+  agentBudgetMinutes?: number;
+  agentTaskId?: string;
   agentHostTools?: LLMToolSpec[];
   /** Host-selected working directory for an Agent spawned through MCP. */
   agentCwd?: string;
@@ -172,4 +179,6 @@ export interface ToolRuntime<Req = Record<string, unknown>, Out extends ToolRunR
    *  every proxied tool to Claude Code / Cursor / Codex. Native
    *  runtimes leave it undefined and rely on the catalog. */
   surfaces?: ToolSurface[];
+  /** A connected server's tool: what a chat asks the person before it runs (`undefined` = nothing). */
+  asksPerson?(): McpToolAsk | undefined;
 }

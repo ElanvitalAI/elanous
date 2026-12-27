@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FAIL-CLOSE-BULK-REVERIFIES-GREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "FAIL-CLOSE-BULK-REVERIFIES-GREEN: bulk and single-item test green closure independently verify test reading file, test name, main commit, and server."
+    }
+  }
+}

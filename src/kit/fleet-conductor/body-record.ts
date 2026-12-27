@@ -9,8 +9,8 @@ export interface BodyRun {
   readonly graphRunId?: string; readonly stageTimings?: readonly import('../../worker/child-harness-graph.js').CapsuleStageTiming[];
   readonly goal: string; readonly batch: string; readonly host: string; readonly body: ExecutionPath; readonly brain: RunBrain | null;
   /** the subscription's short name, never a mail or an id */ readonly account: string | null;
-  readonly version: string | null; readonly at: string; readonly endedAt: string; readonly minutes: number | null; readonly peakRssMb: number | 'unmeasured';
-  readonly work: 'implement' | 'scene'; readonly result: RunResult; /** the autopsy's class for it */ readonly cause: string; readonly why: string; readonly pr: number | null; readonly landed: boolean | null;
+  readonly version: string | null; readonly at: string; readonly endedAt: string; readonly minutes: number | null; readonly peakRssMb: number | 'unmeasured'; readonly toolCalls: number | 'unmeasured'; readonly firstReviewCoreCount: number | 'unmeasured';
+  readonly work: 'implement' | 'scene'; readonly result: RunResult; /** the autopsy's class for it, else its named cause */ readonly cause: string; readonly why: string; readonly pr: number | null; readonly landed: boolean | null;
   /** the batch that tried this goal before */ readonly after: string | null; /** where the body's own output lies */ readonly evidence: string }
 export interface RecordedBatch {
   readonly id: string; readonly host: string; readonly at: string; readonly finishedAt?: string; readonly state: string; readonly executionPath?: ExecutionPath;
@@ -22,7 +22,8 @@ export interface BodyRecordFacts {
   /** is the PR on main? null = unread */ readonly merged: (pr: number) => boolean | null;
   /** does this reason say the body had no working environment? */ readonly environment?: (reason: string) => boolean;
   /** the task's own record held nothing to work on (asked for failed runs only) */ readonly emptyTask?: (goal: string) => boolean;
-  /** files a landed PR changed · null = unread */ readonly files: (pr: number) => readonly string[] | null }
+  /** files a landed PR changed · null = unread */ readonly files: (pr: number) => readonly string[] | null;
+  /** core finding count of the PR's first completed review · null = unread or unreviewed */ readonly firstReviewCoreCount?: (pr: number) => number | null }
 
 const DONE = new Set(['pr', 'closed-with-evidence']);
 const NOTHING = new Set(['no-change', 'verified-elsewhere']);
@@ -39,6 +40,10 @@ function resultOf(o: GoalOutcome, batchState: string, f: BodyRecordFacts): RunRe
   if (batchState === 'refused' && o.class !== 'environment') return 'returned';
   return ENVIRONMENT.has(o.class) ? 'environment' : 'failed';
 }
+
+/** The class says what the conductor did next. Where it knows none, the named cause says why (12-25: 157 failures stood as «unclassified», and half had a name). */
+const causeName = (o: GoalOutcome): string => o.failureClass !== undefined && o.failureClass !== 'unclassified' ? o.failureClass
+  : o.cause !== undefined && o.cause !== 'unnamed' ? o.cause : o.failureClass ?? o.class;
 
 /** A cell whose code was already on main ends as a PR of scenes only: that is scene work, whatever the goal was called. */
 export const scenesOnly = (files: readonly string[]): boolean => files.length > 0 && files.every(f => f.startsWith('src/ux-sim/') || /\.test\.tsx?$/.test(f));
@@ -62,9 +67,13 @@ export function bodyRuns(batches: readonly RecordedBatch[], since: string, f: Bo
       const files = pr !== null && landed ? f.files(pr) : null;
       // A PR on record is a finished run, whatever the autopsy read in its last words (12-22: 14 finished runs were filed as refusals).
       const measuredAs = pr !== null ? 'done' : resultOf(o, b.state, f); const result = measuredAs === 'failed' && f.emptyTask?.(o.goal) ? 'empty' : measuredAs;
+      const reviewCore = pr === null ? null : f.firstReviewCoreCount?.(pr);
       out.push({ ...(o.graphRunId ? { graphRunId: o.graphRunId } : {}), ...(o.stageTimings ? { stageTimings: o.stageTimings } : {}), goal: o.goal, batch: b.id, host: b.host, body: b.executionPath, brain: brainOf(b, o, f), account: b.brain?.account ?? b.account ?? null, version: b.version?.sha ?? null,
-        at: b.at, endedAt: b.finishedAt, minutes: o.wallMin, peakRssMb: typeof o.peakRssMb === 'number' && Number.isFinite(o.peakRssMb) && o.peakRssMb >= 0 ? o.peakRssMb : 'unmeasured', work: f.kindOf(o.goal) === 'sim-scene' || (files && scenesOnly(files)) ? 'scene' : 'implement',
-        result, cause: o.failureClass ?? o.class, why: o.reason, pr, landed, after, evidence: `${b.host}:fleet-work/${b.id}/` });
+        at: b.at, endedAt: b.finishedAt, minutes: o.wallMin, peakRssMb: typeof o.peakRssMb === 'number' && Number.isFinite(o.peakRssMb) && o.peakRssMb >= 0 ? o.peakRssMb : 'unmeasured',
+        toolCalls: typeof o.toolCalls === 'number' && Number.isFinite(o.toolCalls) && o.toolCalls >= 0 ? o.toolCalls : 'unmeasured',
+        firstReviewCoreCount: typeof reviewCore === 'number' && Number.isFinite(reviewCore) && reviewCore >= 0 ? reviewCore : 'unmeasured',
+        work: f.kindOf(o.goal) === 'sim-scene' || (files && scenesOnly(files)) ? 'scene' : 'implement',
+        result, cause: causeName(o), why: o.reason, pr, landed, after, evidence: `${b.host}:fleet-work/${b.id}/` });
     }
   }
   return out;

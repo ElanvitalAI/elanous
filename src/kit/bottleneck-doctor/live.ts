@@ -34,12 +34,13 @@ import { reviewWaitSplitOf } from '../review-loop/index.js';
 import { previousStage } from '../stage-slots/index.js';
 import { trainBundleKpi } from '../../land-graph/train/plan.js';
 import { isRepairParkedNote, landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
+import { parkedNow } from '../stage-capacity/causes.js';
 import { stageSlotsSnapshotPath } from '../stage-slots/live.js';
 import { MINUTE, organStallMetric, readyBinding, recovered, stageThroughputMetric, verification, type DoctorPolicy, type Facts, type Probe } from './index.js';
 import { organTargetInForce } from '../op-phase/live.js';
 import { acquireTickLock } from '../tick-lock/index.js';
 import { doctorHome, type Episode, type Ports } from './cycle.js';
-import { stageCapacityTick } from '../stage-capacity/live.js';
+import { stageCapacityTick, systemLandsPerHourFromRows, tailSince } from '../stage-capacity/live.js';
 import type { StageTable } from '../stage-capacity/index.js';
 
 export const ADDRESS = 'BOTTLENECK-DOCTOR';
@@ -141,7 +142,17 @@ export function boardableQueue(root: string, env: NodeJS.ProcessEnv = process.en
   // only a missing file falls back (null) — a permission/I/O error throws: the caller reads it as unmeasured, never the flapping snapshot
   try { text = readFileSync(landTrainQueuePath(root, env), 'utf8'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
-  return parseQueue(text).filter(line => !isRepairParkedNote(line.note)).length;
+  let trainRows: Record<string, unknown>[] = [];
+  try { trainRows = readTailRows(join(root, 'land-graph', 'train.jsonl'), 3_000_000); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  const parked = parkedNow(trainRows, []);
+  return parseQueue(text).filter(line => {
+    if (isRepairParkedNote(line.note)) return false;
+    const p = parked.get(line.pr);
+    if (!p) return true;
+    const noteHead = /(?:^|\s)head=([0-9a-f]{12,40})(?=\s|$)/u.exec(line.note)?.[1];
+    return !!noteHead && !!p.head && !p.head.startsWith(noteHead) && !noteHead.startsWith(p.head);
+  }).length;
 }
 
 /** The land queue the stall reads: the train queue file · no file → the stage-slots snapshot · unreadable file → null (unmeasured). */
@@ -156,12 +167,13 @@ export function landQueueOf(root: string, snapshotQueue: unknown, env?: NodeJS.P
  *  12-10 20:18~23:02 KST: landed 0 for 2 h+ · queue 42~54 · GREEN intake ~25/h — and the doctor, blind to all of it, said «supply». */
 export function landStageFacts(root: string, now: number, policy: DoctorPolicy, queueDepth: number | null, landsPerHour: number | null) {
   const land = policy.land_stage;
-  const empty = { train_since_landed_min: null, train_stall_min: null, land_queue_depth: queueDepth, cars_per_landing_train: null, green_receipts_per_hour: null, land_per_green_ratio: null, landed_per_hour: landsPerHour };
+  const empty = { train_since_landed_min: null, train_stall_min: null, land_queue_depth: queueDepth, cars_per_landing_train: null, green_receipts_per_hour: null, land_per_green_ratio: null, landed_per_hour: landsPerHour, system_lands_per_hour: null as number | null };
   const p = join(root, 'land-graph', 'train.jsonl');
   if (!land || !policy.train_tail_bytes || !existsSync(p)) return empty;
-  const rows = readTailRows(p, policy.train_tail_bytes);
-  const atOf = (r: Record<string, unknown>) => Date.parse(String(r.at ?? ''));
   const from = now - land.window_min * MINUTE;
+  const tail = tailSince(p, policy.train_tail_bytes, from);
+  const rows = tail?.rows ?? [];
+  const atOf = (r: Record<string, unknown>) => Date.parse(String(r.at ?? ''));
   const lastLanded = rows.filter(r => r.event === 'train.landed' && atOf(r) <= now).map(atOf).filter(Number.isFinite).at(-1);
   // the tail is the ledger's newest bytes: no landed row in it = at least as old as its first row
   const firstAt = rows.map(atOf).find(Number.isFinite);
@@ -169,8 +181,9 @@ export function landStageFacts(root: string, now: number, policy: DoctorPolicy, 
   const stall = queueDepth === null ? null : queueDepth === 0 ? 0 : age(lastLanded ?? firstAt);
   const intake = new Set(rows.filter(r => r.event === 'train.green-intake' && atOf(r) >= from && atOf(r) <= now).map(r => String(r.pr)));
   const greens = Math.round(intake.size * 60 / land.window_min);
+  const systemLands = systemLandsPerHourFromRows(rows, now, land.window_min, tail?.covers ?? false);
   return { train_since_landed_min: age(lastLanded), train_stall_min: stall, land_queue_depth: queueDepth, cars_per_landing_train: trainBundleKpi(rows.filter(r => atOf(r) <= now), from).carsPerLanding,
-    green_receipts_per_hour: greens, land_per_green_ratio: landsPerHour === null || greens === 0 ? null : Math.round((landsPerHour / greens) * 100) / 100, landed_per_hour: landsPerHour };
+    green_receipts_per_hour: greens, land_per_green_ratio: landsPerHour === null || greens === 0 ? null : Math.round((landsPerHour / greens) * 100) / 100, landed_per_hour: landsPerHour, system_lands_per_hour: systemLands };
 }
 
 /** BOTTLENECK-DOCTOR-FRONT-RED-ORDER: distinct PRs the land door held for review in the landing audit's window — the audit's own row
@@ -615,7 +628,7 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   if (streaks?.length) facts.refusalPurpose = streaks[0]!.purpose;
   // PIPELINE-STAGE-CAPACITY-OWNER (대표 12-18 13:0x): the stage throughput table (kit/stage-capacity · TC flow owner) — targets back-solved
   // from the land target by measured conversion rates · written as the desired row every tick · its front red drives decide()
-  const stageTable = probe<StageTable | null>('stage_capacity', null, () => stageCapacityTick(root, now, targets.landsPerHour, {
+  const stageTable = probe<StageTable | null>('stage_capacity', null, () => stageCapacityTick(root, now, landTarget, {
     output: io.output,
     idleWithWork: facts.metrics.idle_with_work ?? null, idleWithWorkSeats: idle?.idleWithWork.map(h => h.seat) ?? [],
     pregateWaiting: facts.metrics.pregate_waiting ?? null, pregateRoom: facts.metrics.pregate_desk_room ?? null,

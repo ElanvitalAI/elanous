@@ -1,4 +1,5 @@
 piece_cells: 20
+list_cells: 5              # cells of one piece that writes part lists: every row of a contract is read twice, by the writer and by another brain
 # The first chunk starts small; raise it by the minutes a piece really took.
 piece_promises: 60
 sample_cells: 1

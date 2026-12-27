@@ -10,7 +10,7 @@ import type { SimWorldScenarioContext } from '../types.js';
 function context(root: string, id: string): SimWorldScenarioContext {
   return { universeRoot: root, scenarioId: id, world: 'desktop', engine: 'legacy', seed: 1,
     random: () => 0, device: () => { throw Error('No physical device in synthetic proof'); },
-    recorder: createSimWorldRecorder({ dir: root, world: 'desktop', scenario: id, engine: 'legacy', seed: 1 }) };
+    recorder: createSimWorldRecorder({ dir: root, world: 'desktop', scenario: id, engine: 'legacy', seed: 1 }), readProduct: () => { throw new Error('Unexpected product read'); } };
 }
 for (const scene of simWorldScenarios) test(scene.id, async () => {
   const root = mkdtempSync(join(tmpdir(), 'office-rehearsal-'));

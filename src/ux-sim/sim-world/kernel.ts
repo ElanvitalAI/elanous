@@ -15,6 +15,7 @@ import { availableParallelism, loadavg } from 'node:os';
 import { loadSimKitPolicy } from '../simkit/policy.js';
 import { debug } from '../../debug/log.js';
 import { getTestStateRoot, setTestStateRoot } from '../../nexus/paths.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
 import { isOperationalEnv } from '../operational-env.js';
 import { withIsolatedOperationalEnv } from '../isolated-operational-env.js';
 import { sandboxedRunnerCommand, sandboxIsolationEvents } from '../world.js';
@@ -24,6 +25,7 @@ import { readSimWorldExpectTable } from './expect-load.js';
 import { checkSimWorldRatchet } from './ratchet.js';
 import { canonicalJson, createSimWorldRecorder, SIM_WORLD_RECORD_FILES, type SimWorldRecorderOptions } from './recorder.js';
 import { loadSimWorldPack } from './pack-loader.js';
+import { preparePavilionThree } from './desktop/pavilion-three.js';
 import { pinProductFiles, productReader } from './product-files.js';
 export { loadSimWorldPack } from './pack-loader.js';
 import { beginSceneChildren, reapSceneChildren } from './scene-children.js';
@@ -47,6 +49,7 @@ export interface SimWorldPackRequest {
   readonly only: string | null;
   readonly runDir: string;
   readonly packRoot: string;
+  readonly sourceRoot?: string;
   readonly expectFile: string;
   readonly expectBaseFile: string | null;
 }
@@ -56,6 +59,8 @@ export interface SimWorldRunOptions extends Omit<SimWorldPackRequest, 'world' | 
   readonly runId: string;
   readonly packRoot?: string;
   readonly expectFile?: string;
+  /** Repository tree whose scene modules and product files are measured. */
+  readonly sourceRoot?: string;
   /** 'sandbox' (default) spawns one network-zero process per non-empty pack; 'inline' runs in this process. */
   readonly isolate?: 'sandbox' | 'inline';
   /** With worldId 'all': run exactly these worlds (a replay restores the recorded list, not the current registry). */
@@ -75,6 +80,8 @@ export interface SimWorldRunOptions extends Omit<SimWorldPackRequest, 'world' | 
   /** SIMKIT-PORT-FIXTURES: extra env for the sandboxed pack process (the run's config dir and port block). Inline mode applies it
    *  to this process for the run and restores it after. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Explicit config root for the scene runner. */
+  readonly configDir?: string;
 }
 
 export const isReservedSimWorldId = (id: string, packRoot: string = SIM_WORLD_PACK_ROOT): id is SimWorldReservedId =>
@@ -109,7 +116,7 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
   const devices = new Map<string, SimWorldDeviceDef | 'conflict'>();
   for (const module of new Set(selected.map((row) => row.module))) {
     try {
-      const loaded = await import(join(REPO_ROOT, module)) as { simWorldScenarios?: unknown; simWorldDevices?: unknown };
+      const loaded = await import(join(request.sourceRoot ?? REPO_ROOT, module)) as { simWorldScenarios?: unknown; simWorldDevices?: unknown };
       if (!Array.isArray(loaded.simWorldScenarios)) throw new Error('module does not export simWorldScenarios[]');
       const defs = (Array.isArray(loaded.simWorldDevices) ? loaded.simWorldDevices : []) as SimWorldDeviceDef[];
       for (const def of defs) {
@@ -137,6 +144,7 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
       let actual: SimWorldVerdictRecord['actual'];
       let diff: string | null = null;
       let observedReason: string | null = null;
+      let brainTurn: SimWorldVerdictRecord['brainTurn'];
       const contractProblems: string[] = [];
       const productFiles = new Set<string>();
       const prior = getTestStateRoot();
@@ -159,9 +167,16 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
           created.push([def, await def.create(deviceCtx)]);
         }
         const instances = new Map(created.map(([def, instance]) => [def.id, instance]));
-        const raw: unknown = await scenario.run({ ...deviceCtx, readProduct: productReader(REPO_ROOT, recorder, productFiles), random: seededRandom(`${seed}:${world}:${row.id}:${engine}`), ...(request.only ? { only: request.only } : {}),
+        const raw: unknown = await scenario.run({ ...deviceCtx, readProduct: productReader(request.sourceRoot ?? REPO_ROOT, recorder, productFiles), random: seededRandom(`${seed}:${world}:${row.id}:${engine}`), ...(request.only ? { only: request.only } : {}),
           device: <T>(id: string): T => { if (!instances.has(id)) throw new Error(`device ${id} is not listed by ${row.id}`); return instances.get(id) as T; } });
         const outcome = classifySimWorldOutcome(raw);
+        if (raw && typeof raw === 'object' && 'brainTurn' in raw) {
+          const turn = raw.brainTurn as Record<string, unknown> | null;
+          if (turn && turn.status === 'completed' && typeof turn.id === 'string' && turn.id.trim() && typeof turn.provider === 'string' && turn.provider.trim())
+            brainTurn = { status: 'completed', id: turn.id, provider: turn.provider };
+          else if (turn && turn.status === 'timeout' && typeof turn.reason === 'string' && turn.reason.trim())
+            brainTurn = { status: 'timeout', reason: turn.reason };
+        }
         actual = outcome.actual;
         if (actual === 'fail' && outcome.diff !== null) recorder.event('kernel.failure-text', { text: outcome.diff.slice(0, 2000) });
         diff = outcome.diff === null ? null : firstLine(outcome.diff);
@@ -212,7 +227,13 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
         diff = contractProblems[0]!;
         kernelEvent(events, 'contract-violation', world, `${dirName}: ${contractProblems.length} problem(s), first ${contractProblems[0]}`);
       }
-      let record: SimWorldVerdictRecord = { world, scenario: row.id, engine, seed, expected: expectation.expected, actual, verdict, diffFirstLine: diff, observedReason };
+      const declared = scenario?.brainPath;
+      const brainPath = {
+        door: declared?.door === 'real' ? 'real' as const : 'scripted' as const,
+        network: declared?.network === 'real' ? 'real' as const : 'scripted' as const,
+        provider: declared?.provider === 'real' ? 'real' as const : 'scripted' as const,
+      };
+      let record: SimWorldVerdictRecord = { world, scenario: row.id, engine, seed, expected: expectation.expected, actual, verdict, diffFirstLine: diff, observedReason, brainPath, ...(brainTurn ? { brainTurn } : {}) };
       let written = recorder.finalize(record);
       // A failed recorder is not a green run and must never publish proof.
       if (written.ok) {
@@ -245,17 +266,24 @@ function stripOperationalEnv(env: Record<string, string | undefined>): void {
 }
 
 /** Apply the isolated environment for one inline pack run and restore it even on throw. */
-async function withEnv<T>(env: Readonly<Record<string, string>> | undefined, run: () => Promise<T>): Promise<T> {
+async function withEnv<T>(env: Readonly<Record<string, string>> | undefined, configDir: string | undefined, run: () => Promise<T>): Promise<T> {
   return withIsolatedOperationalEnv(async () => {
     const prior = { ...process.env };
     const overrides = { ...env };
     stripOperationalEnv(overrides);
     stripOperationalEnv(process.env);
+    delete overrides.ELANOUS_CONFIG_DIR;
+    delete process.env.ELANOUS_CONFIG_DIR;
+    const priorConfig = getElanousConfigDirOverride();
+    const priorSource = getElanousConfigDirOverrideSource();
+    if (configDir) setElanousConfigDir(configDir, 'flag');
     Object.assign(process.env, overrides);
     try { return await run(); }
     finally {
-      for (const key of Object.keys(process.env)) if (isOperationalEnv(key) || (env && key in env)) delete process.env[key];
-      for (const [key, value] of Object.entries(prior)) if ((isOperationalEnv(key) || (env && key in env)) && value !== undefined) process.env[key] = value;
+      if (priorConfig === undefined) resetElanousConfigDir();
+      else setElanousConfigDir(priorConfig, priorSource);
+      for (const key of Object.keys(process.env)) if (key === 'ELANOUS_CONFIG_DIR' || isOperationalEnv(key) || (env && key in env)) delete process.env[key];
+      for (const [key, value] of Object.entries(prior)) if ((key === 'ELANOUS_CONFIG_DIR' || isOperationalEnv(key) || (env && key in env)) && value !== undefined) process.env[key] = value;
     }
   });
 }
@@ -290,18 +318,26 @@ function armReapOnExit(): void {
 }
 
 /** Same JSON request through the network-zero runner (scripts/sim-world-runner.ts). */
-export function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string, extraEnv: Readonly<Record<string, string>> = {},
-  killMs: number = SIM_WORLD_PACK_KILL_MS, runnerPath: string = join(REPO_ROOT, 'scripts/sim-world-runner.ts')): Promise<{ rows: Row[]; events: SimWorldKernelEvent[] }> {
+export async function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string, extraEnv: Readonly<Record<string, string>> = {},
+  killMs: number = SIM_WORLD_PACK_KILL_MS, runnerPath: string = join(REPO_ROOT, 'scripts/sim-world-runner.ts'), configDir?: string): Promise<{ rows: Row[]; events: SimWorldKernelEvent[] }> {
+  const pavilionIds = new Set(['PAVILION-COMMANDS-IN-ELANOUS', 'PAVILION-COMMAND-SCENE-RUNS-ON-EVERY-CHECK-SERVER', 'FU-EDGE-RTCU-KILL-SWITCH-HOTKEY']);
+  const needsThree = (request.world === 'desktop' || request.world === 'supervisors') &&
+    loadSimWorldPack(request.world, request.packRoot).scenarios.some(row => pavilionIds.has(row.id) && (request.only === null || request.only === row.id));
+  if (needsThree) mkdirSync(request.runDir, { recursive: true });
+  const prepared = needsThree ? await preparePavilionThree(request.runDir) : undefined;
+  try {
   const runner = runnerPath;
   const sandbox = sandboxedRunnerCommand(stateRoot, process.cwd());
   // A proxy-only fallback cannot constrain a gh child that ignores the proxy or supplies its own environment.
   // Refuse before starting the pack, rather than describe that run as network-isolated.
   if (sandbox.isolation !== 'os') throw new Error('sim pack requires OS network isolation; refusing to run with an in-process network guard');
   const { command, args } = sandbox;
-  return new Promise((resolveRun, reject) => {
-    const env = { ...process.env, ...(sandbox.env ?? {}), ...extraEnv };
+  return await new Promise((resolveRun, reject) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...(sandbox.env ?? {}), ...extraEnv, ...(prepared ? { PAVILION_PREPARED_THREE: prepared.path } : {}) };
     stripOperationalEnv(env);
-    const child = spawn(command, [...args, runner, `--sim-launcher-pid=${process.pid}`], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+    delete env.ELANOUS_CONFIG_DIR;
+    const configArgs = configDir ? ['--config-dir', configDir] : [];
+    const child = spawn(command, [...args, runner, `--sim-launcher-pid=${process.pid}`, ...configArgs], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], detached: true,
       env: { ...env, ELANOUS_SIM_WORLD_PARENT_PID: String(process.pid),
       ELANOUS_SIM_WORLD_STATE_ROOT: stateRoot, ELANOUS_SIM_WORLD_OS_SANDBOXED: '1', ELANOUS_SIM_WORLD_KERNEL_REQUEST: JSON.stringify(request) } });
     armReapOnExit();
@@ -338,6 +374,7 @@ export function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string
       catch { reject(new Error(`sandbox runner returned invalid JSON: ${firstLine(stdout)}${isoTail}`)); }
     });
   });
+  } finally { await prepared?.cleanup(); }
 }
 
 /** Quality bar 5: each world finishes on minim5 in under 3 minutes. Over budget is a warning event, not a failure. */
@@ -388,7 +425,7 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
   const runDir = join(options.stateRoot, 'sim-world', options.runId);
   if (existsSync(runDir)) throw new Error(`sim world run already exists: ${runDir}`);
   mkdirSync(runDir, { recursive: true });
-  const packRoot = options.packRoot ?? SIM_WORLD_PACK_ROOT;
+  const packRoot = options.packRoot ?? (options.sourceRoot ? join(options.sourceRoot, 'src/ux-sim/worlds') : SIM_WORLD_PACK_ROOT);
   const worlds: SimWorldPackId[] = options.worldId === 'all' ? [...(options.worlds ?? discoverSimWorldIds(packRoot))] : [options.worldId];
   const expectFile = options.expectFile ?? join(packRoot, 'sim-world-expect.json');
   const events: SimWorldKernelEvent[] = [];
@@ -415,16 +452,16 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
   const runWorld = async (world: SimWorldPackId) => {
     const startedAt = performance.now();
     const request: SimWorldPackRequest = { world, seed: options.seed, engine: options.engine, only: options.only, runDir: worldRunDir(world),
-      packRoot, expectFile, expectBaseFile: options.expectBaseFile };
+      packRoot, expectFile, expectBaseFile: options.expectBaseFile, ...(options.sourceRoot ? { sourceRoot: options.sourceRoot } : {}) };
     const pack = packs.get(world)!;
     const local: SimWorldKernelEvent[] = [];
     let result: { readonly rows: Row[]; readonly events: SimWorldKernelEvent[] };
     if (pack.scenarios.length === 0) {
       kernelEvent(local, 'pack-empty', world, `sim-world-${world}.yaml has no scenarios`);
       result = { rows: [], events: local };
-    } else if (inline) result = await withEnv(options.env, () => runSimWorldPackInProcess(request, options.recorderFs));
+    } else if (inline) result = await withEnv(options.env, options.configDir, () => runSimWorldPackInProcess(request, options.recorderFs));
     else {
-      try { result = await (options.runPack ?? ((packRequest: SimWorldPackRequest) => runPackInSandbox(packRequest, options.stateRoot, options.env, options.packKillMs)))(request); }
+      try { result = await (options.runPack ?? ((packRequest: SimWorldPackRequest) => runPackInSandbox(packRequest, options.stateRoot, options.env, options.packKillMs, undefined, options.configDir)))(request); }
       catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         kernelEvent(local, 'sandbox-failed', world, detail);
@@ -515,7 +552,7 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
   const sha = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main^{commit}'], { cwd: options.mainRefRoot ?? REPO_ROOT, encoding: 'utf8' });
   const mainSha = sha.status === 0 && /^[0-9a-f]{40}$/u.test(sha.stdout.trim()) ? sha.stdout.trim() : null;
   if (mainSha === null) kernelEvent(events, 'main-sha-unmeasured', null, `refs/remotes/origin/main not found${sha.stderr?.trim() ? `: ${firstLine(sha.stderr)}` : ''}`);
-  const headRun = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: REPO_ROOT, encoding: 'utf8' });
+  const headRun = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: options.sourceRoot ?? REPO_ROOT, encoding: 'utf8' });
   const sourceHead = headRun.status === 0 && /^[0-9a-f]{40}$/u.test(headRun.stdout.trim()) ? headRun.stdout.trim() : null;
   const fatal = events.some((event) => event.kind.startsWith('ratchet-') || ['only-matched-nothing', 'sandbox-failed', 'replay-mismatch', 'world-unmeasured'].includes(event.kind));
   const summary: SimWorldSummary = { schema: 'sim-world.summary/1', runId: options.runId, seed: options.seed, engine: options.engine, only: options.only,

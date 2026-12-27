@@ -53,6 +53,8 @@ export interface NativeFallbackPolicy {
   readonly startArgs: readonly string[];
   readonly stopArgs: readonly string[];
   readonly wakeWaitMs: number;
+  /** The longer wait while the process this app started is still alive. */
+  readonly wakeWaitAliveMs: number;
   readonly runtimeFile: string;
   readonly installTimeoutMs: number;
   /** How long ending the installer's tree may take before the attempt is reported as «could not be stopped». */
@@ -101,7 +103,7 @@ export function parseNativeFallbackPolicy(raw: unknown): NativeFallbackPolicy {
     stateDir: s('state_dir'), markerFile: s('marker_file'), daemonLog: s('daemon_log'),
     installPrefix: s('install_prefix'), shim: s('shim'),
     startArgs: l('start_args'), stopArgs: l('stop_args'),
-    wakeWaitMs: n('wake_wait_ms'), runtimeFile: s('runtime_file'), installTimeoutMs: n('install_timeout_ms'), killCapMs: n('kill_cap_ms'),
+    wakeWaitMs: n('wake_wait_ms'), wakeWaitAliveMs: n('wake_wait_alive_ms'), runtimeFile: s('runtime_file'), installTimeoutMs: n('install_timeout_ms'), killCapMs: n('kill_cap_ms'),
     readyLine: s('ready_line'),
     installShells: need(isList(shells) && shells.length === 2, shells as [string, string], 'install_shells'),
     installShellPaths: l('install_shell_paths'),
@@ -240,10 +242,10 @@ export function createNativeHost(deps: NativeHostDeps) {
   let remedyMiss: string | undefined;
   /** FIRSTRUN_DEPS_MISSING: the app's package has no dependency cache beside it → a verified part from the PC's store or a
    *  mirror (DOCTOR-REMEDY-CATALOG). None → the installer's registry road, and the line says what to allow or import. */
-  const remedyDepsCache = async (run: KitRun): Promise<string | undefined> => {
+  const remedyDepsCache = async (run: KitRun): Promise<{ path: string; kind: string; sha256: string } | undefined> => {
     remedyMiss = undefined;
     const tarball = run.cliPackage?.tarball;
-    if (!tarball || !existsSync(tarball) || existsSync(join(tarball, '..', 'elanous-deps-cache.tgz'))) return undefined;
+    if (!tarball || !existsSync(tarball) || existsSync(join(tarball, '..', 'elanous-tree.tgz'))) return undefined;
     try {
       const policy = deps.remedyPolicy ?? repairPolicy();
       const store = join(deps.localAppData, ...policy.storeDir.split('\\'));
@@ -256,7 +258,7 @@ export function createNativeHost(deps: NativeHostDeps) {
       // the PC keeps the current part and one earlier generation (roll back) — never user files
       const keep = storeKeepSet(store, found.part.sha256, policy.keepGenerations, policy);
       for (const gone of pruneStore(store, keep)) run.onLine(`[repair] removed an older part ${gone.slice(0, 12)}…`);
-      return found.path;
+      return { path: found.path, kind: found.part.kind, sha256: found.part.sha256 };
     } catch (error) {
       run.onLine(`[repair] dependency cache lookup failed: ${String((error as Error)?.message ?? error).slice(0, 160)}`);
       return undefined;
@@ -321,6 +323,8 @@ export function createNativeHost(deps: NativeHostDeps) {
 
   let version: string | null = null;
   let recoveryChild: ReturnType<Spawn> | null = null;
+  /** The daemon process of the last start(), until it ends. */
+  let started: ReturnType<Spawn> | null = null;
   const host = {
     shimPath,
     /** The daemon version its last health answer named. */
@@ -416,7 +420,8 @@ export function createNativeHost(deps: NativeHostDeps) {
         }
         const child = spawnImpl(s.bun, [s.entry, ...native.startArgs], { cwd: deps.home, env: daemonEnv, windowsHide: true, detached: true, stdio: ['ignore', fd, fd] });
         if (trackRecovery) recoveryChild = child;
-        const clearRecoveryChild = () => { if (recoveryChild === child) recoveryChild = null; };
+        started = child;
+        const clearRecoveryChild = () => { if (recoveryChild === child) recoveryChild = null; if (started === child) started = null; };
         child.once('error', clearRecoveryChild);
         child.once('exit', clearRecoveryChild);
         child.unref();
@@ -434,7 +439,9 @@ export function createNativeHost(deps: NativeHostDeps) {
       if (first.up) return first;
       if (!host.start()) return { up: false, reason: `Elanous is not installed on Windows (${shimPath} missing)` };
       let last: HealthAnswer = first;
-      for (let waited = 0; waited < waitMs; waited += 1_000) {
+      // Files just unpacked are read by the virus scanner on their first start (129 s on a clean PC, 12-25): giving up on a
+      // process that is still starting sent the setup back to its beginning.
+      for (let waited = 0; waited < waitMs || (started !== null && waited < native.wakeWaitAliveMs); waited += 1_000) {
         await sleep(1_000);
         last = await host.health();
         if (last.up) return last;
@@ -458,10 +465,12 @@ export function createNativeHost(deps: NativeHostDeps) {
       return !(await host.health()).up;
     },
 
-    async detect(): Promise<Detected> {
+    /** `appVersion` = the app that asks. A program older than it is replaced by the next step, so nobody waits for the old one to
+     *  start: its first start took 142 s on a clean PC (12-25), all of it under «Checking this computer…». */
+    async detect(appVersion?: string): Promise<Detected> {
       if (!shim()) return { state: 'not-installed', bin: null, kitMode: 'user' };
-      const h = await host.wake();
       const cliVersion = host.installedVersion();
+      const h = appVersion && needsCliUpgrade(cliVersion, appVersion) ? await host.health() : await host.wake();
       if (!h.up) return { state: 'unhealthy', bin: shimPath, cliVersion };
       return { state: h.setupMode ? 'needs-brain' : 'healthy', bin: shimPath, baseUrl: h.baseUrl, cliVersion };
     },
@@ -487,7 +496,7 @@ export function createNativeHost(deps: NativeHostDeps) {
         }
       };
       let progress = marks.start;
-      run.onProgress(progress, 'Installing Elanous on Windows (≈6 min)');
+      run.onProgress(progress, 'Installing Elanous on Windows');
       const depsCache = await remedyDepsCache(run);
       const bunPart = await remedyBunRuntime(run);
       const [streamingShell, legacyShell] = native.installShells;
@@ -525,7 +534,7 @@ export function createNativeHost(deps: NativeHostDeps) {
               child = spawnWindowsPowerShell((exe, args, childEnv) => spawnImpl(exe, args, {
                 cwd: deps.home, env: childEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
               }), nativeInstallArgs(scriptPath, run.cliPackage?.tarball),
-                { ...env, ELANOUS_INSTALL_LANG: 'en', ...(depsCache ? { ELANOUS_DEPS_CACHE_ARCHIVE: depsCache } : {}),
+                { ...env, ELANOUS_INSTALL_LANG: 'en', ELANOUS_INSTALL_OWNER: 'desktop-app', ...(depsCache ? (depsCache.kind === 'cli-tree' ? { ELANOUS_TREE_ARCHIVE: depsCache.path, ELANOUS_TREE_SHA256: depsCache.sha256 } : { ELANOUS_DEPS_CACHE_ARCHIVE: depsCache.path }) : {}),
                   ...(bunPart ? { ELANOUS_BUN_ARCHIVE: bunPart.path, ELANOUS_BUN_ARCHIVE_SHA256: bunPart.sha256 } : {}) }, shell);
             } catch {
               resolve({ code: null, retry: true, timedOut: false });
@@ -899,10 +908,10 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
     pathForDaemon(rawWindowsPath: string, distro?: string): string | null {
       return bridgeWindowsPath(rawWindowsPath, distro, onNative());
     },
-    async detect(): Promise<Detected> {
+    async detect(appVersion?: string): Promise<Detected> {
       const m = native.marker();
       if (!m) return { ...await wsl.detect(), canReturnNative: native.canReturn() };
-      if (!m.handover) return native.detect();
+      if (!m.handover) return native.detect(appVersion);
       // WSL was being added across a Windows restart: follow its kit; WSL answering = it took over.
       const d = await wsl.detect();
       if (d.state === 'healthy' || d.state === 'needs-brain') {

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { prodInstanceRoot } from '../instance/resolve.js';
 import { requestSecurityClassification } from './security-classification-request.js';
 
 const head = 'a'.repeat(40);
@@ -51,7 +52,9 @@ v=lambda k: args[args.index(k)+1]
 print(json.dumps({'id':71,'from':v('--from'),'to':v('--to'),'body':v('--body')}))
 `, { mode: 0o755 });
     const cli = fileURLToPath(new URL('./security-classification-request.ts', import.meta.url));
-    const run = spawnSync(process.execPath, [cli, path, 'CX', 'JUD'], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    const run = spawnSync(process.execPath, [cli, path, 'CX', 'JUD'], {
+      encoding: 'utf8', env: { ...process.env, ELANOUS_STATE_DIR: prodInstanceRoot(), PATH: `${dir}:${process.env.PATH}` },
+    });
     expect(run.status).toBe(0); expect(JSON.parse(run.stdout)).toMatchObject({ status: 'stored', messageId: 71 });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

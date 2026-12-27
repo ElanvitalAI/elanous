@@ -60,7 +60,8 @@ test('WSL keeps four native tools, PATH, configuration and Codex bytes and retur
     const recorder = { ...createSimWorldRecorder({ dir: universeRoot, world: 'desktop', scenario: scene.id, engine: 'legacy', seed: 1 }),
       event(_name: string, data: unknown) { receipts.push(data); } };
     expect(await scene.run({ world: 'desktop', scenarioId: scene.id, engine: 'legacy', seed: 1, universeRoot,
-      readProduct: productReader(process.cwd(), recorder, new Set()), random: () => 0, device: () => { throw new Error('unexpected device'); }, recorder })).toEqual({ ok: true });
+      random: () => 0, device: () => { throw new Error('unexpected device'); }, recorder,
+      readProduct: productReader(join(import.meta.dir, '../..'), recorder, new Set()) })).toEqual({ ok: true });
     expect(receipts).toEqual([{ status: 'ok', mode: 'native', launches: 0 }]);
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 });

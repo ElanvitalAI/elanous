@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FU-EDGE-MACHINE-BUNDLE-RETRY-CAP-REST-E1": {
+      "expect": "green",
+      "reason": "All original retry-cap and delivered operator-handoff checks remain exercised",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

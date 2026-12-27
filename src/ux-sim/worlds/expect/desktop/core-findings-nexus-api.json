@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CORE-FINDINGS-NEXUS-API": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A continued Play returns no previous edge report, a pregate retry stays on the current ledger, and a snapshot whose first status query or final rollback failed cannot pass."
+    }
+  }
+}

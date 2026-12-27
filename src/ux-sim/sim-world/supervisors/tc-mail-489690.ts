@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-observe.js';
 // Synthetic intake and pregate hold only: this does not claim the real review finding was fixed.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,16 +18,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const body = 'review-must-open: PR #49970 head 6db27e2ea2e84d46145b4c7fc81b7bd842ce7a98 review FAIL must 1 → review-rounds: resolve the open findings and push a new head before pregate.';
     const filed: Array<{ cell: string; body: string }> = [];
     const acked: number[] = [];
+    let replies = 0;
     const ports = {
       unread: () => [{ id: 489690, from: 'REVIEW-LOOP', kind: 'request', body }],
-      reply() {}, ack(_address: string, id: number) { acked.push(id); },
+      reply() { replies++; }, ack(_address: string, id: number) { acked.push(id); },
       fileGoal(cell: string, _title: string, _owner: string, _mail: number | string, goalBody: string) { filed.push({ cell, body: goalBody }); return cell; },
     };
     const now = new Date('2026-12-23T00:00:00Z');
     intakeOrganMail(organ, 'tc-super-agent', root, now, ports);
     intakeOrganMail(organ, 'tc-super-agent', root, now, ports);
-    if (filed.length !== 1 || filed[0]?.cell !== 'TC-MAIL-489690' || filed[0]?.body !== body || !acked.includes(489690))
-      return { ok: false, diff: `mail intake: ${JSON.stringify({ filed, acked })}` };
+    const mailRows = readRx(prescriptionsPath(root, organ.id)).filter(r => r.id === 'tc:mail#489690');
+    if (filed.length || acked.length || replies || mailRows.length !== 1 || mailRows[0]?.status !== 'open' || !mailRows[0]?.why?.includes('cause not known')) return { ok: false, diff: `mail intake: ${JSON.stringify({ filed, acked, replies, mailRows })}` };
     const dir = join(root, 'review-results');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'synthetic-49970-6db27e2ea2e8.json'), JSON.stringify({ pr: 49970, headCommit: '6db27e2ea2e84d46145b4c7fc81b7bd842ce7a98', reviewer: 'synthetic', reviewed: true, at: '2026-12-23T00:00:00Z', verdict: 'fail', mustFix: ['synthetic open finding'], reviewRounds: { owner: 'OP' } }));

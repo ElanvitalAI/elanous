@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { TERM_FOCUS_DISABLED_KEY, TERM_FONT_DEFAULT, TERM_FONT_KEY, TERM_FONT_MAX, TERM_FONT_MIN, clampFontSize, fontStepKey, isFocusToggleKey, publishTermFontSize, subscribeTermFontSize, readTermFocusStartDisabled, readTermFontSize, writeTermFocusStartDisabled, writeTermFontSize } from './term-focus';
+import { TERM_FOCUS_DISABLED_KEY, TERM_FONT_DEFAULT, TERM_FONT_KEY, TERM_FONT_MAX, TERM_FONT_MIN, clampFontSize, fontStepKey, isFocusToggleKey, isPhoneScreen, publishTermFontSize, subscribeTermFontSize, readTermFocusStartDisabled, readTermFontSize, writeTermFocusStartDisabled, writeTermFontSize } from './term-focus';
 
 const k = (over: Partial<KeyboardEvent>) => ({ key: '', code: '', ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...over }) as KeyboardEvent;
 
@@ -101,4 +101,11 @@ describe('terminal focus mode keys', () => {
     expect(readTermFontSize(broken)).toBe(TERM_FONT_DEFAULT);
     expect(() => writeTermFontSize(broken, 20)).not.toThrow();
   });
+});
+
+test('the terminal fills the screen by itself on a phone, never on an iPad held either way', () => {
+  expect(isPhoneScreen({ width: 440, height: 956 })).toBe(true);
+  expect(isPhoneScreen({ width: 834, height: 1210 })).toBe(false);
+  expect(isPhoneScreen({ width: 1210, height: 834 })).toBe(false);
+  expect(isPhoneScreen({ width: 744, height: 1133 })).toBe(false);
 });

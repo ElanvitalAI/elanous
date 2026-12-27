@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-8817C282502B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "MAIN-TYPES-8817C282502B: all 4 release-loop test files provide NODE_ENV on ProcessEnv without type escapes or weakened product types, and tsgo reports 0 diagnostics for them."
+    }
+  }
+}

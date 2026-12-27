@@ -66,7 +66,7 @@ const SCREEN_VERBS: readonly FeatureVerb[] = ['open', 'close', 'focus', 'state']
 /** The features the page itself opens. */
 export function pageFeatureRows(tree: DesktopMenuTree): readonly FeatureRow[] {
   return [
-    { id: 'chat', label: 'Chat', verbs: ['open', 'focus', 'state'], note: 'open or focus = the chat alone fills the window' },
+    { id: 'chat', label: 'Chat', verbs: SCREEN_VERBS, note: 'open or focus = the chat alone fills the window · close = return to the workspace beside it' },
     {
       id: 'terminal', label: 'Terminal', verbs: SCREEN_VERBS,
       note: 'open args: count (how many), agent (shell | claude | codex | agy | eln; default shell) · close and focus args: which (1, 2 … or "all" for close)',
@@ -91,4 +91,11 @@ export interface FeatureClosedDetail { readonly n: number; readonly result: Feat
 export function parseFeatureCloseLine(line: string): { feature: string; n: number; confirm: boolean } | null {
   const found = new RegExp(`^${FEATURE_CLOSE_LINE} ([a-z][a-z0-9-]{0,62}) ([1-9][0-9]{0,8})( confirm)?$`).exec(line);
   return found ? { feature: found[1]!, n: Number(found[2]), confirm: found[3] !== undefined } : null;
+}
+
+/** The page's line to open one of the main's windows, or bring it to the front (`elanous-feature-open <id> <n>`). Answered as a close is. */
+export const FEATURE_OPEN_LINE = 'elanous-feature-open';
+export function parseFeatureOpenLine(line: string): { feature: string; n: number } | null {
+  const found = new RegExp(`^${FEATURE_OPEN_LINE} ([a-z][a-z0-9-]{0,62}) ([1-9][0-9]{0,8})$`).exec(line);
+  return found ? { feature: found[1]!, n: Number(found[2]) } : null;
 }

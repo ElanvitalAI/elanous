@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-FAIL-STRUCT-40DF513603014A32EEE9-2089-REST-C1": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-FAIL-STRUCT-40DF513603014A32EEE9-2089-REST-C1",
+      "reason": "Browser device evidence remains visible without creating a fleet shortage; existing fleet dispatch remains intact."
+    }
+  }
+}

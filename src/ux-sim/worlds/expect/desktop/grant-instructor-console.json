@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GRANT-INSTRUCTOR-CONSOLE": {
+      "expect": "green",
+      "reason": "Desktop instructor view shows remaining share and per-seat usage across providers, supports immediate single-seat revocation, revokes all seats with resetSignal on end-session, and shows stale age without zeroing when the relay is unreachable.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

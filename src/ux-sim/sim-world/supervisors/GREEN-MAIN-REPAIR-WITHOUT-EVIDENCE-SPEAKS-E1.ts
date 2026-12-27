@@ -43,6 +43,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const second = { notes, mails, launches, body, row: readLedger({ dir }).goals[id] };
     ctx.recorder.event('main-repair.retry', { first, second });
     const ok = first.notes === 1 && first.mails === 1 && first.launches === 0 && second.notes === 1 && second.mails === 2 && second.launches === 0 && second.body === first.body && second.body.includes('Missing failure evidence');
-    return ok ? { ok: true } : { ok: false, reason: 'mail retry or single missing-evidence note failed', diff: JSON.stringify({ first, second }) };
+    const failures: string[] = [];
+    const check = (label: string, expected: unknown, observed: unknown) => {
+      if (!Bun.deepEquals(expected, observed)) failures.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+    };
+    check('E1 note counts, body and phrase on two placements', { first: 1, second: 1, body: first.body, reason: 'Missing failure evidence' }, { first: first.notes, second: second.notes, body: second.body, reason: second.body.match(/Missing failure evidence/)?.[0] ?? null });
+    check('E1 mail call counts on two placements', { first: 1, second: 2 }, { first: first.mails, second: second.mails });
+    check('E1 launches of the repair without a test on two placements', { first: 0, second: 0 }, { first: first.launches, second: second.launches });
+    if (!ok) failures.push('whole result: expected true, observed false.');
+    return failures.length ? { ok: false, reason: 'mail retry or single missing-evidence note failed', diff: failures.join('\u2028') } : { ok: true };
   },
 }];

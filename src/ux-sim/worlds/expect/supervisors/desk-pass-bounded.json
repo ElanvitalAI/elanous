@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DESK-PASS-BOUNDED-BY-ROOM-PROOF": {
+      "expect": "green",
+      "reason": "A desk pass debits accepted lane work from the measured room once; overflow remains queued and requester-owned work does not consume lane room.",
+      "greenSince": "DESK-PASS-BOUNDED-BY-ROOM"
+    }
+  }
+}

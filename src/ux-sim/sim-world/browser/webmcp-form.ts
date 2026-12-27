@@ -35,6 +35,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(({ id, t
       const nodeId = String(ctx.seed);
       let heuristicCalls = 0;
       const cdp: Cdp = async (method, params) => {
+        if (method === 'DOM.getDocument') return { root: { nodeId: 1, backendNodeId: 1 } };
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url: 'https://example.invalid/', loaderId: '1' } } };
         if (method === 'Accessibility.getFullAXTree') return { nodes: [{
           nodeId, backendDOMNodeId: 1, role: { value: 'textbox' }, name: { value: 'Password' },
         }] };
@@ -53,8 +55,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(({ id, t
       const prefix = `[ref=${nodeId} ${expected}] `;
       const annotation = await probe();
       const { snapshot } = await snapshotAction(cdp, { snapshotMaxLines: 1, snapshotLineChars: 256 });
+      const snapshotRef = /^\[(e\d+)\] /.exec(snapshot)?.[1];
       ctx.recorder.event('webmcp-form', { heuristicCalls });
-      if (heuristicCalls || annotation !== prefix || snapshot !== prefix + 'textbox "Password"') {
+      if (heuristicCalls || annotation !== prefix || !snapshotRef || snapshot !== `[${snapshotRef}] [ref=${snapshotRef} ${expected}] textbox "Password"`) {
         return simWorldFailure(`Expected declared metadata and zero heuristic calls, observed ${heuristicCalls} calls`);
       }
       // Removing a required attribute must restore classification on the same node.

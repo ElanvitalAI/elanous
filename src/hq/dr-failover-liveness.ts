@@ -168,7 +168,12 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
     const names = peers && standbyClaimNames(target, peers);
     if (!names) add('tailnet-name', 'unmeasured', 'tailscale status unreadable');
     else {
-      add('tailnet-name', names.length <= 1 ? 'ok' : 'broken', names.length <= 1 ? `${target}: ${names[0] ?? 'free'}` : `${target} name contention: ${names.join(', ')} — the booted VM joins under another name: give ${target} to the node of its current boot disk`);
+      // One offline holder is evidence that the name may be occupied, not proof of contention: report that we cannot tell and keep the green/no-card path.
+      const soleOfflineHolder = names.length === 1 && names[0]!.endsWith('(offline)');
+      add('tailnet-name', names.length <= 1 ? 'ok' : 'broken', names.length <= 1
+        ? soleOfflineHolder ? `${target}: cannot tell whether the sole offline holder still owns the name`
+          : `${target}: ${names[0] ?? 'free'}`
+        : `${target} name contention: ${names.join(', ')} — the booted VM joins under another name: give ${target} to the node of its current boot disk`);
     }
   }
 
@@ -198,7 +203,8 @@ export function reportPolicyFailure(argv: readonly string[], ports: DoorPorts, l
 async function publish(argv: readonly string[], ports: DoorPorts, lp: Ctx['lp'], out: Ctx['out'], r: LivenessReport, alertUnknown: boolean) {
   const bad = r.rings.filter(x => x.state === 'broken' || (alertUnknown && x.state === 'unmeasured'));
   const summary = livenessLine(r);
-  const command = 'bun src/hq/dr-failover-door.ts liveness' + (argv.includes('--json') ? ' --json' : '') + (argv.includes('--no-send') ? ' --no-send' : '');
+  const quote = (s: string) => /^[A-Za-z0-9_./:=+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+  const command = ['bun', 'src/hq/dr-failover-door.ts', ...argv].map(quote).join(' ');
   let card = null;
   if (bad.length && !argv.includes('--no-send')) {
     const text = bad.map(x => `• ${x.id}: ${x.text}`).join('\n');

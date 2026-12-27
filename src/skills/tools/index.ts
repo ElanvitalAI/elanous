@@ -45,10 +45,12 @@ import { debug } from '../../debug/log.js';
 import { registerOwnedChildPid } from '../../tui/defunct-reaper.js';
 import { harnessCommandWriteReject, notifyHarnessCommandStart } from '../../harness/harness-write-boundary.js';
 import { massKillRefusal, massKillTrap } from '../../shell-primitive/mass-kill-trap.js';
+import { wideSearchRefusal, wideSearchTrap } from '../../shell-primitive/wide-search-trap.js';
 import {
   SHELL_KILL_GRACE_MS, SHELL_MIN_TIMEOUT_MS, shellTimeLimits,
   createShellWatchdog, reportShellWatchdog, resolveShellStallMs, type ShellWatchdogResult,
 } from '../../tool-runtime/shell-watchdog.js';
+import { workLimits } from '../../worker/work-limits.js';
 import { knownLongShellRunner, type CapsulePolicy, type CapsuleStatus } from '../../turn-capsule/contract.js';
 import { runShellCapsule, shellCapsulePolicy, type ShellCapsuleDeps } from '../../turn-capsule/shell-capsule.js';
 import { terminateTree } from '../../shell-primitive/terminate-tree.js';
@@ -68,6 +70,8 @@ export interface BashToolOpts {
   /** CWD for spawned subprocesses. Almost always the skill directory —
    *  that's where scripts/ lives in a typical claude-code skill. */
   cwd: string;
+  /** Environment supplied by the owning body, without changing the shared process environment. */
+  env?: Readonly<Record<string, string>>;
   /** Platform, shell lookup and spawn; a test gives its own. */
   processDeps?: ProcessTreeDeps;
   /** Interpreter to exec. Default 'bash'. 'zsh' / 'sh' fallbacks when
@@ -241,11 +245,19 @@ export async function dispatchBash(
   // surface (seat TUI · ACP brain · daemon tools) dispatches through here, OP included; exact-PID kill is the safe form.
   const killTrap = massKillTrap(command);
   if (killTrap) return rejectedResult(massKillRefusal(killTrap));
+  // WIDE-SEARCH-TRAP (12-25 incident): reject HQ-wide, state-dir-wide, and home-wide searches before spawn.
+  const wideTrap = wideSearchTrap(command, opts.cwd);
+  if (wideTrap) return rejectedResult(wideSearchRefusal(wideTrap, 'Bash'));
 
   const shell = opts.shell && ALLOWED_SHELLS.has(opts.shell) ? opts.shell : DEFAULTS.shell;
-  const limits = shellTimeLimits();
-  const defaultTimeout = clamp(opts.defaultTimeoutMs ?? limits.defaultMs, SHELL_MIN_TIMEOUT_MS, limits.maxMs);
-  const maxTimeout = clamp(opts.maxTimeoutMs ?? limits.maxMs, SHELL_MIN_TIMEOUT_MS, limits.maxMs);
+  const work = workLimits();
+  const limits = shellTimeLimits(work);
+  const defaultFloorMs = (work.command_default_sec ?? 0) * 1000;
+  const maxFloorMs = Math.max(defaultFloorMs, (work.command_max_sec ?? 0) * 1000);
+  const callerDefault = typeof opts.defaultTimeoutMs === 'number' && Number.isFinite(opts.defaultTimeoutMs) ? opts.defaultTimeoutMs : limits.defaultMs;
+  const callerMax = typeof opts.maxTimeoutMs === 'number' && Number.isFinite(opts.maxTimeoutMs) ? opts.maxTimeoutMs : limits.maxMs;
+  const defaultTimeout = clamp(Math.max(callerDefault, defaultFloorMs), SHELL_MIN_TIMEOUT_MS, limits.maxMs);
+  const maxTimeout = clamp(Math.max(callerMax, maxFloorMs), SHELL_MIN_TIMEOUT_MS, limits.maxMs);
   const requested = typeof args.timeout === 'number' && Number.isFinite(args.timeout) ? args.timeout : defaultTimeout;
   const timeout = clamp(requested, SHELL_MIN_TIMEOUT_MS, maxTimeout);
   const stallMs = resolveShellStallMs(opts.stallMs);
@@ -265,7 +277,7 @@ export async function dispatchBash(
     command: [shell, '-c', command], cwd: opts.cwd,
     approval: 'none', signal: opts.signal, network: networkMode,
   }, opts.priorHumanApproval === true);
-  if (gate) return rejectedResult(gate.outcome === 'aborted' ? 'shell command aborted before execution' : 'shell command denied by approval');
+  if (gate) return rejectedResult(gate.outcome === 'aborted' ? 'shell command aborted before execution' : `shell command denied by approval${gate.guardian ? ` (${gate.guardian.reason})` : ''}`);
 
   // Sandbox wrapping (Track G). Reuses the same applySandbox the
   // shell-primitive uses — keeps one canonical SBPL profile across
@@ -307,8 +319,10 @@ export async function dispatchBash(
     // early return with [spawn-error] style output.
     void SandboxUnavailableError;
   } catch (err) {
-    if (err instanceof Error && err.name === 'SandboxUnavailableError') {
-      const msg = `[sandbox unavailable: ${err.message}]`;
+    if (sandboxMode === 'strict' || (err instanceof Error && err.name === 'SandboxUnavailableError')) {
+      const cause = err instanceof Error ? err.message : String(err);
+      debug.log('sandbox', 'refused', { cause });
+      const msg = `[sandbox unavailable: ${cause}]`;
       return Promise.resolve({
         stdout: '', stderr: msg, output: msg, exitCode: 127,
         timedOut: false, aborted: false, durationMs: 0,
@@ -412,6 +426,7 @@ export async function dispatchBash(
       ...treeOptions(opts.processDeps),
       env: {
         ...process.env,
+        ...opts.env,
         // Same env flag Claude Code sets for its children — some skills check
         // this flag to adjust output format when run under an agent.
         CLAUDECODE: '1',

@@ -34,7 +34,7 @@ export async function fleetDemand(root: string, c: Case = {}) {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-FLEET-DEMAND-ONE-COUNT-PROOF',
-  title: 'A busy HQ sends fleet work out: demand is the fleet count, and HQ load holds only relayed brains above a hard line',
+  title: 'A busy HQ sends fleet work out: demand is the fleet count, and granted relay sessions bound the machines even above the HQ load line',
   async run(ctx) {
     const over = loadSpotPolicy().demand.relayHqLoadPerCpuMax, age = loadSpotPolicy().launchWhen.placeCountMaxAgeMin;
     const run = (name: string, c: Case) => fleetDemand(join(ctx.universeRoot, name), c);
@@ -43,7 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // 12-23: the conductor's next count comes 51 min after the last one, and the machines for its goals wait for it.
       betweenRounds: await run('between', { directSlots: 30, placeable: 30, placeableRepairs: 4, countAgeMin: 51 }) };
     const n = TODAY.waiting;
-    const want = { today: [n, TODAY.relayFree, 'Relay capacity'], direct: [n, 10 + TODAY.relayFree, 'Relay capacity'], relayOver: [n, 0, 'HQ overloaded'], directOver: [n, 10, 'HQ overloaded'], placeable: [30, 30, null], none: null, stale: [n, n, null], betweenRounds: [30, 30, null] };
+    const want = { today: [n, TODAY.relayFree, 'Relay capacity'], direct: [n, 10 + TODAY.relayFree, 'Relay capacity'], relayOver: [n, TODAY.relayFree, 'Relay capacity'], directOver: [n, 10 + TODAY.relayFree, 'Relay capacity'], placeable: [30, 30, null], none: null, stale: [n, n, null], betweenRounds: [30, 30, null] };
     ctx.recorder.event('fleet-demand-one-count', got);
     return JSON.stringify(got) === JSON.stringify(want) ? { ok: true } : { ok: false, reason: 'a busy HQ hid the fleet work, or the board was counted twice', diff: JSON.stringify({ got, want }) };
   },

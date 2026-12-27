@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setElanousConfigDir, resetElanousConfigDir } from '../elanous-config-dir.js';
+import { addItem, listChecklist } from './checklist.js';
 import {
   buildLiveDebtChecklistInput,
+  ensureLiveDebt,
   formatSimForwardMixVector,
   liveDebtCellId,
   rejudgeSimForwardHoleLive,
@@ -292,4 +298,20 @@ describe('SIM-FORWARD-HOLE (RFC-hybrid-sim-real §4 H6)', () => {
     expect(debtItem?.evidence).toContain('WDA smoke passed on physical iPhone 16 Duo');
     expect(debtItem?.evidence).toContain('provenance: prod/real · device=iphone-16-duo · clock=real');
   });
+});
+
+test('live debt is registered once through the checklist store', () => {
+  const root = mkdtempSync(join(tmpdir(), 'live-debt-store-'));
+  setElanousConfigDir(root);
+  try {
+    addItem('9.9.9', { id: 'SOURCE', title: 'Source', dispatchKind: 'ops', disposition: 'block', origin: { by: 'generator', generator: 'test', purpose: 'work' } });
+    const spec = { cellId: 'SOURCE', version: '9.9.9', boundary: 'server', missingReason: 'no receipt', device: 'judge', universe: 'sim' as const };
+    const input = buildLiveDebtChecklistInput(spec, { universe: 'sim', source: 'sim', device: 'judge' }, 'mix: server=sim(judge)');
+    ensureLiveDebt('9.9.9', input); ensureLiveDebt('9.9.9', input); ensureLiveDebt('9.9.9', input);
+    const rows = listChecklist('9.9.9').items.filter(item => item.id === 'SOURCE-LIVE');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.predecessors).toEqual(['SOURCE']);
+    expect(rows[0]?.source).toBe(input.source);
+    expect(() => ensureLiveDebt('9.9.9', { ...input, source: 'unrelated' })).toThrow();
+  } finally { resetElanousConfigDir(); rmSync(root, { recursive: true, force: true }); }
 });

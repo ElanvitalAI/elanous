@@ -52,17 +52,17 @@ export function redText(receipt: string, raw: (step: string) => string | null): 
     ...logs.map(s => `End of ${s.name}:\n${s.text.trimEnd().split('\n').slice(-TAIL_LINES).join('\n')}`)].join('\n').slice(0, TEXT_MAX);
 }
 
-function onlyBunTimeouts(raw: string): boolean {
+function onlyBunTimeouts(raw: string, junit?: string): boolean {
   const clean = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   const summary = [...clean.matchAll(/^[ \t]*(\d+) fail[ \t]*\r?$/gm)];
-  const count = Number(summary[0]?.[1]);
-  return summary.length === 1 && count > 0 &&
+  const count = Number((junit !== undefined ? summary.at(-1) : summary.length === 1 ? summary[0] : undefined)?.[1]);
+  return count > 0 &&
     !/^[ \t]*(?:error:|# Unhandled error|[1-9]\d* errors?[ \t]*\r?$)/im.test(clean) &&
-    parseFailureAttempts(clean).length === count && parseFailureAttempts(clean, 'timeout').length === count;
+    parseFailureAttempts(clean, undefined, junit).length === count && parseFailureAttempts(clean, 'timeout', junit).length === count;
 }
 
 export function classifyPregateRed(
-  digest: string, receipt: string, focused: string, pr: number, head: string | null | undefined,
+  digest: string, receipt: string, focused: string, pr: number, head: string | null | undefined, focusedJunit?: string,
 ): 'timeout-only' | 'host' | 'defect' | 'unreadable' {
   if (sha256(receipt) !== digest) return 'unreadable';
   try {
@@ -77,6 +77,7 @@ export function classifyPregateRed(
     if (!failed.some(step => step.name === 'focused' && step.exit === 1) ||
         failed.some(step => !['focused', 'baseline-focused'].includes(step.name))) return 'defect';
     if (sha256(focused) !== row.rawSha256?.['focused.raw']) return 'unreadable';
-    return onlyBunTimeouts(focused) ? 'timeout-only' : 'defect';
+    if (focusedJunit !== undefined && row.rawSha256?.['focused.junit.xml'] && sha256(focusedJunit) !== row.rawSha256['focused.junit.xml']) return 'unreadable';
+    return onlyBunTimeouts(focused, focusedJunit) ? 'timeout-only' : 'defect';
   } catch { return 'unreadable'; }
 }

@@ -469,6 +469,20 @@ describe('CODEX-ORDER ② — 리셋권 자동 소비(주입 가짜만 · 실물
     } finally { t.restore(); }
   });
 
+  test('an observational decision refuses a reset-only account without spending or recording it', () => {
+    const t = setup();
+    try {
+      expect(inspectCodexRotation(process.env, { storePath: t.store }).reason).toBe('reset-credit-available');
+      t.events.length = 0;
+      const before = readFileSync(t.store);
+      expect(() => resolveCodexAccountForRun(process.env, { storePath: t.store, counterPath: t.counterPath, observeOnly: true })).toThrow('reset credit required');
+      expect(readFileSync(t.store)).toEqual(before);
+      expect(existsSync(t.counterPath)).toBe(false);
+      expect(t.events.filter(e => e.event === 'rotation' || e.event === 'reset-consumed')).toEqual([]);
+      expect(t.consumed).toEqual([]);
+    } finally { t.restore(); }
+  });
+
   test('오늘 이미 상한(1)이면 소비하지 않고 reset-consume-skipped 에 상한 이유를 남긴다', async () => {
     const t = setup();
     try {

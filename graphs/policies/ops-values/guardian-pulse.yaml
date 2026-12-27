@@ -1,0 +1,2 @@
+keys:
+  guardian-pulse.yaml#pulse_run_max_sec: { type: int, min: 1, max: 86400, owner: GUARDIAN, reach: headquarters }

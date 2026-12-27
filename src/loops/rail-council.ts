@@ -7,7 +7,7 @@ import { landingPolicy } from './rail-landing-policy.js';
 import { decisions, receipts } from './rail-landing.js';
 
 /** RAIL-COUNCIL-VETO: one seat's approval installs, one seat's veto stops it until the install writes to a host. */
-interface Row { at?: string; pair?: string; batch?: string; decision?: string; card?: string; writing?: string; rolledBack?: string; veto?: string }
+interface Row { at?: string; pair?: string; batch?: string; decision?: string; card?: string; writing?: string; rolledBack?: string; limitStop?: string; veto?: string }
 const log = (root: string) => join(root, 'loops/rail-council.jsonl'); // install starts, rollbacks and late vetoes; the decisions keep their own ledger
 const read = (file: string): Row[] => existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
 const rows = (root: string) => read(decisions(root));
@@ -75,6 +75,13 @@ export function beginInstallWrites(root: string, sha: string, onStart?: () => vo
 /** The rail put DESIRED back from this commit. The council's question moves on to a newer one (RAIL-ASKS-AFTER-ROLLBACK). */
 export const installRolledBack = (root: string, sha: string, now = new Date()): void =>
   locked(root, () => put(log(root), { at: now.toISOString(), rolledBack: sha }));
+
+/** The first time a server's own limit stops a commit, the commit may be tried once more. The second time it waits for a newer one. */
+export const installLimitStop = (root: string, sha: string, now = new Date()): boolean => locked(root, () => {
+  if (read(log(root)).some(r => r.limitStop === sha)) return false;
+  put(log(root), { at: now.toISOString(), limitStop: sha });
+  return true;
+});
 
 export type VetoResult = { outcome: 'stopped' } | { outcome: 'too-late'; review: string };
 export function veto(root: string, ledger: DecisionLedger, input: { card: string; seat: string; why: string }, now = new Date()): VetoResult {

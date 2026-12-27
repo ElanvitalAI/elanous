@@ -58,7 +58,8 @@ export async function runConductorScene(root: string): Promise<ConductorSceneRes
     { id: D, title: 'Organ live start', status: 'yellow', priority: 'P0', doneCriterion: '', contract: simCellContract(D) },
     { id: E, title: 'Pick the RFC for the inbox', status: 'yellow', priority: 'P1', doneCriterion: '', contract: simCellContract(E) },
     { id: 'DOCS-REFRESH', title: 'Docs', status: 'yellow', priority: 'P0', doneCriterion: '', contract: simCellContract('DOCS-REFRESH') },
-    { id: 'MEMORY-COHERENCE-DIRECTORY', title: 'Memory', status: 'yellow', priority: 'P0', doneCriterion: '완료 증거 명령: eln sim run memory/MEMORY-COHERENCE-DIRECTORY (sim 장면 PR #49999)', contract: simCellContract('MEMORY-COHERENCE-DIRECTORY') },
+    // 0387b651c0: a command alone is only a plan; this fixture represents a completed proof.
+    { id: 'MEMORY-COHERENCE-DIRECTORY', title: 'Memory', status: 'yellow', priority: 'P0', doneCriterion: '완료 증거 명령: eln sim run memory/MEMORY-COHERENCE-DIRECTORY --cell MEMORY-COHERENCE-DIRECTORY (sim 장면 PR #123 · 착지 뒤 유효)', contract: simCellContract('MEMORY-COHERENCE-DIRECTORY') },
     { id: 'GREEN-ONE', title: 'Already green', status: 'green', priority: 'P0', doneCriterion: '' },
   ];
   // harvest runs before place (CONDUCTOR-HARVEST-BEFORE-PLACE): a batch is first read on the tick after it was placed
@@ -97,7 +98,8 @@ export async function runConductorScene(root: string): Promise<ConductorSceneRes
     hosts: (purpose) => (purpose === 'ta-launch' ? ['hand-a', 'hand-b'] : purpose === 'pregate' ? ['gate-a', 'gate-b'] : []),
     accountPin: () => ({ account: 'acct-b', why: 'sim pick' }),
     launch: (host: string, batchId: string, goals: readonly BatchGoalRow[], env) => { launches.push({ host, ids: goals.map(g => g.id), env: { ...env } }); batchIds.push(batchId); return { ok: true, detail: 'launched' }; },
-    readBatch: (_host, batchId) => { const q = batchReplies[batchIds.indexOf(batchId)]; return q && q.length ? q.shift()! : null; },
+    // A batch output is a file: repeated reads during the same tick do not consume it.
+    readBatch: (_host, batchId) => batchReplies[batchIds.indexOf(batchId)]?.[0] ?? null,
     pregateStart: (pr, host) => { pregateStarts.push([pr, host]); return { ok: true, detail: 'started' }; },
     pregatePoll: (pr) => { const q = pollReplies[pr]; return q && q.length ? q.shift()! : null; },
     prView: (pr) => views[pr] ?? null,
@@ -139,7 +141,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: eq(r.paths[1], ['read', 'route', 'write', 'verify', 'harvest', 'execution', 'place', ...tail, 'report', 'done']), reason: 'tick 1 did not walk read → route → write → verify → harvest → execution → place' },
       { ok: eq(r.launches.map(x => x.ids), [[A, B, C], [A, B, C], [B]]), reason: 'goals were launched for cells other than the small ones' },
       { ok: eq(r.launches.map(x => x.host), ['hand-a', 'hand-b', 'hand-b']), reason: 'the refused batch was not placed again on the next host' },
-      { ok: eq(r.launches[0]?.env, { ELANOUS_CODEX_ACCOUNT: 'acct-b', ELANOUS_CAPSULE_PROD_DISPATCH: '1' }), reason: 'the account pin from the llm-accounts route was not put on the placement' },
+      { ok: eq(r.launches[0]?.env, { ELANOUS_CODEX_ACCOUNT: 'acct-b', ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CAPSULE_RELAY: '1' }), reason: 'the account pin from the llm-accounts route was not put on the placement' },
       { ok: eq(r.mails.filter(m => m.to === 'OP' && m.key.startsWith('fleet-card:')).map(m => m.key), [`fleet-card:${D}:0`, `fleet-card:${E}:0`]), reason: 'the organ cell or the design cell did not become a card' },
       // FLEET-HOLD-SCOPED-RAIL (#49194): once the board is drained the idle fleet places nothing for longer than idle_min — one WATCH to OP, not one per tick.
       { ok: r.mails.filter(m => m.to === 'OP' && m.key.startsWith('fleet-place-stall:')).length === 1, reason: 'an idle fleet with nothing to place did not raise exactly one stall watch' },

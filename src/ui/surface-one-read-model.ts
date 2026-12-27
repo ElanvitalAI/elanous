@@ -10,7 +10,7 @@ import { parse as parseYaml } from 'yaml';
 
 export const SURFACE_ONE_READ_MODEL_SCHEMA = 'surface-one-read-model@1' as const;
 
-/** Closed vocabulary of the 12 primitive families (16 concrete YAML node tags) from ELS-UI-YAML §3. */
+/** Closed vocabulary of the 12 primitive families (17 concrete YAML node tags) from ELS-UI-YAML §3. */
 export const ELS_UI_PRIMITIVE_FAMILIES = [
   'text',
   'layout',
@@ -38,6 +38,7 @@ export const ELS_UI_PRIMITIVE_TAGS = [
   'list',
   'sparkline',
   'bar',
+  'chart',
   'gauge',
   'badge',
   'button',
@@ -53,7 +54,7 @@ const PRIMITIVE_TAG_SET: ReadonlySet<string> = new Set(ELS_UI_PRIMITIVE_TAGS);
 
 export function primitiveFamilyOf(tag: ElsUiPrimitiveTag): ElsUiPrimitiveFamily {
   if (tag === 'box' || tag === 'row' || tag === 'column' || tag === 'stack') return 'layout';
-  if (tag === 'sparkline' || tag === 'bar') return 'chart';
+  if (tag === 'sparkline' || tag === 'bar' || tag === 'chart') return 'chart';
   return tag;
 }
 

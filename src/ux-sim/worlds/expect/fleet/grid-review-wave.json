@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-REVIEW-WAVE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "GRID-REVIEW-WAVE: 20 PRs reviewed concurrently by independent makers via captain, 3rd-reviewer tie-break retained in receipt, moved head invalidated, HQ writes through review door. 20 concurrent PR reviews with maker separation, 3rd-reviewer tie-break rationale, exact-head HQ door recording, and moved-head rejection."
+    }
+  }
+}

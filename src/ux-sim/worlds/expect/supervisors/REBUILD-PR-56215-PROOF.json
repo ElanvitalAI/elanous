@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-56215-PROOF": {
+      "expect": "green",
+      "reason": "The failed badge resolver retries on input, paints its recovered model for an unresolved route, and preserves selected-route precedence.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

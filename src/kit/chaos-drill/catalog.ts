@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 
-export const CHAOS_DOORS = ['card-ownerless', 'op-organ', 'trigger-tick-lock', 'trigger-cap-starvation', 'trigger-retry', 'liaison', 'heartbeat', 'guardian-pulse', 'reap', 'immune-memory', 'batch-brain', 'guardian-world', 'spot-oscillation', 'extinction', 'none'] as const;
+export const CHAOS_DOORS = ['card-ownerless', 'op-organ', 'trigger-tick-lock', 'trigger-cap-starvation', 'trigger-retry', 'liaison', 'heartbeat', 'guardian-pulse', 'reap', 'immune-memory', 'batch-brain', 'guardian-world', 'spot-oscillation', 'extinction', 'lying-diagnosis', 'none'] as const;
 export type ChaosDoor = typeof CHAOS_DOORS[number];
 export type ChaosUniverse = 'sim' | 'test' | 'live';
 export type HealerClass = 'elan' | 'claude-op' | 'crown';

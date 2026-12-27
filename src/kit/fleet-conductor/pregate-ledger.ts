@@ -10,6 +10,8 @@ export interface PregateRow {
   redUnread?: number;
   /** When it was last measured again because its red could not be read: once a day. */
   redAgainAt?: string;
+  /** A red refused only for its unknown board was measured once more. */
+  unknownBoardRetried?: boolean;
   /** The time of the first shared list of open pull requests that did not have it. */
   goneSince?: number;
   /** Its install failed on this server although it changes no dependency; a second server that says the same makes it the pull request's. */

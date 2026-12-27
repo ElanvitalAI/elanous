@@ -9,7 +9,7 @@ import { spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { isUndoProductPath } from './product-path.js';
 
 export type Proposal = { cell: string; row: string; text: string; scene: string; replacesParts?: boolean; parts: { text: string; number?: NumberPromise; patch: string }[] };
-export type SceneRun = { status: 'green' | 'red' | 'error'; firstRedLine: string; runId: string; numbers: Record<string, number> };
+export type SceneRun = { status: 'green' | 'red' | 'error'; firstRedLine: string; runId: string; numbers: Record<string, number>; /** synthetic contract rows observed by the shipped recorder */ events?: readonly string[]; eventIds?: readonly string[] };
 type Measured = { record: Measurement; reason: string; withRunId: string; withoutRunId: string };
 /** «not measured» takes the place of a red or green that holds for nothing: its reason says why, and the store has no such record. */
 export type MeasurementResult = Omit<Measured, 'record'> & { record: Omit<Measurement, 'without'> & { without: Measurement['without'] | 'not measured' } };
@@ -104,8 +104,12 @@ function baselineResult(result: MeasurementResult): MeasurementResult {
 
 /** The commits on main whose subject ends with a pull request number that the evidence of the cell names. */
 function landedCommits(repo: string, main: string, evidence: string): { pr: string; commit: string }[] {
-  return [...new Set([...evidence.matchAll(/#(\d{3,6})\b/gu)].map(m => m[1]!))].flatMap(pr => {
-    const line = git(repo, ['log', '--format=%H %s', '--fixed-strings', `--grep=(#${pr})`, main]).split('\n').find(l => l.trimEnd().endsWith(`(#${pr})`));
+  const named = [...new Set([...evidence.matchAll(/#(\d{3,6})\b/gu)].map(m => m[1]!))];
+  if (!named.length) return [];
+  // One walk over main for all of them. A search of its own for each number walked every commit each time (12-25: ten measurings, one core each).
+  const subjects = git(repo, ['log', '--format=%H %s', main]).split('\n');
+  return named.flatMap(pr => {
+    const line = subjects.find(l => l.trimEnd().endsWith(`(#${pr})`));
     return line ? [{ pr, commit: line.split(' ')[0]! }] : [];
   });
 }
@@ -132,7 +136,11 @@ export function measuringCheckout(start: string, home: string, paths: readonly s
     git(repo, ['cat-file', '-e', `${namedCommit}^{commit}`]);
     return repo;
   }
-  const fetched = spawnSync('git', ['-C', repo, 'fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main'], { encoding: 'utf8', timeout: 120_000 });
+  // The proving door passes its ask's main as namedCommit. A private measured ref
+  // alone is not proof that this ordinary measurement has the commits it needs.
+  // At HQ many programs move origin/main at once; git then says that it cannot lock it, and the next try finds it moved.
+  const once = () => spawnSync('git', ['-C', repo, 'fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main'], { encoding: 'utf8', timeout: 120_000 });
+  let fetched = once(); for (let again = 0; again < 2 && fetched.status !== 0 && /cannot lock ref/u.test(fetched.stderr ?? ''); again++) fetched = once();
   const why = fetched.stderr?.trim().split('\n')[0] || fetched.error?.message || 'git fetch failed';
   if (fetched.status !== 0) throw new Error(`not measured: main could not be fetched in ${repo}: ${why}`);
   return repo;
@@ -185,12 +193,16 @@ export function sceneRunner(dependencies: string, timeoutMs = 400_000, launch: t
       if (receipt.runs.length !== seeds.length || !seeds.every(seed => receipt.runs.some(r => r.seed === seed))) throw new Error('incomplete scene runs');
       const first = receipt.runs.find(r => r.seed === seeds[0])!;
       const numbers: Record<string, number> = {};
+      const events = new Set<string>();
       const summary = JSON.parse(readFileSync(first.summaryPath, 'utf8')) as { scenarios: { dir: string }[] };
       for (const scenario of summary.scenarios.slice(0, 1)) {
         const file = join(scenario.dir, 'events.jsonl');
         if (!existsSync(file)) continue;
         for (const entry of readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
-          const event = JSON.parse(entry) as { kind?: string; data?: { part?: unknown; value?: unknown } };
+          const event = JSON.parse(entry) as { kind?: string; data?: { part?: unknown; value?: unknown; row?: unknown; id?: unknown } };
+          if (typeof event.kind === 'string') events.add(event.kind);
+          if (typeof event.data?.row === 'string') events.add(event.data.row);
+          if (typeof event.data?.id === 'string') events.add(event.data.id);
           if (event.kind === 'undo.number' && typeof event.data?.part === 'string' && typeof event.data.value === 'number' && Number.isFinite(event.data.value)) numbers[event.data.part] = event.data.value;
         }
       }
@@ -210,8 +222,8 @@ export function sceneRunner(dependencies: string, timeoutMs = 400_000, launch: t
       // A patch that no longer parses turns every scene red and proves nothing.
       if (failed && /module load failed|SyntaxError|Parse error/iu.test(failed.firstDiff!)) throw new Error(`the patched code does not load: ${failed.firstDiff!.split('\n')[0]}`);
       const status = receipt.verdict === 'green' && receipt.runs.every(r => r.status === 'pass') ? 'green' : failed ? 'red' : 'error';
-      return { status, firstRedLine: failureText, runId: first.runId, numbers };
-    } catch (e) { return { status: 'error', firstRedLine: String(e), runId: '', numbers: {} }; }
+      return { status, firstRedLine: failureText, runId: first.runId, numbers, events: [...events] };
+    } catch (e) { return { status: 'error', firstRedLine: String(e), runId: '', numbers: {}, events: [] }; }
     finally { rmSync(state, { recursive: true, force: true }); }
   };
 }

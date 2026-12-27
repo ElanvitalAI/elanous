@@ -1,7 +1,12 @@
-graph_id: elan-canary-mission
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: elan-canary-mission
+  version: 1.0.0
+  layer: flow
+  purpose: Daily hint-free Elan mission canary
+cap: L3
 supervisors:
-  - { ref: 'loop:tc-super-agent@2', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:tc-super-agent@2', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Daily hint-free Elan mission canary
   root: TC
@@ -16,12 +21,12 @@ loop:
   failure:
     goal_deadline_min: 60
     max_attempts: 1
-    backoff_sec: [60]
-entry_node: sample
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: sample
+terminal: [ done, failed ]
 nodes:
-  - { node_id: sample, kind: agent, recipe: 'cmd:elan-canary-mission', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: sample, type: agent, recipe: 'cmd:elan-canary-mission', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: sample, on: outcome, map: { ok: done, fail: failed, error: failed } }

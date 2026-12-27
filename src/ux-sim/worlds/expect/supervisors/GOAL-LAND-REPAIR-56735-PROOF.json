@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56735-PROOF": {
+      "expect": "green",
+      "reason": "PR #56735 merges origin/main, fixes Organ tick stale closure for retired organs in director-catch/live.ts while keeping HEAL-FIX-ORGAN-TICK-STALE-2612250522 green, and clears proofOnly without editing the PR body.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

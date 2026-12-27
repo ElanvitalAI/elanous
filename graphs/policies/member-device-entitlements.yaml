@@ -1,0 +1,14 @@
+# FREE-MEMBERSHIP D1; seed only absent catalogue keys, preserving operator changes.
+# Also the limit of a plan row that names none (company and operator plans).
+freeDevicesMax: 5
+# A computer clock may run behind the server by this much; more than that is said to the person.
+clockSkewMs: 600000
+challengeTtlMs: 300000
+maxBodyBytes: 16384
+maxLabelLength: 256
+entitlementRefreshMs: 3600000
+entitlementLifetimeMs: 86400000
+entitlementKeyId: member-primary
+# Provision up to two Ed25519 SPKI PEM public keys keyed by keyId before deployment.
+# Keep the outgoing public key during rotation; private keys never ship to clients.
+publicKeys: {}

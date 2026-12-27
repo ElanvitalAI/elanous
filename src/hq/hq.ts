@@ -399,6 +399,20 @@ export function readHqLease(deps: HqDeps = {}) {
   return { record, ageSeconds: record ? now - record.renewedAt : null, expired: record ? leaseExpired(record, now) : null };
 }
 
+/** The generation of this HQ as the arbiter records it now · null = the lease is not ours, has ended, or cannot be read. */
+export function ownHqGeneration(deps: HqDeps = {}): number | null {
+  try {
+    const { record, expired } = readHqLease(deps);
+    return record && expired === false && record.holder === resolve(deps).me && Number.isSafeInteger(record.generation) && record.generation > 0 ? record.generation : null;
+  } catch { return null; }
+}
+
+/** The generation this machine last held the lease with, from its own copy · null = it is not the holder there. No arbiter is asked. */
+export function heldHqGeneration(deps: HqDeps = {}): number | null {
+  const r = resolve(deps), local = readLocal(r.localPath);
+  return local.holder === r.me && typeof local.generation === 'number' && Number.isSafeInteger(local.generation) ? local.generation : null;
+}
+
 /** Same configured arbiter as the lease reader, without a lease round trip. */
 export function hqArbiterHost(): string { return resolve().arbiter; }
 

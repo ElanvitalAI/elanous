@@ -5,9 +5,13 @@
 # 12 since 12-23 23:55: at 1 h each hourly install was followed by a swap, and bodies still running older code ended in it (26 turns, six hosts).
 # Back to a short time when a swap no longer refuses new questions (RELAY-OVERLAP-HANDOVER). An idle relay is still replaced at once.
 max_age_hours: 12
+stale_alert_ms: 1800000    # alert when a build mismatch persists for 30 minutes
 drain_ms: 90000            # at 30 s the 22:12 swap still cut 7 answers (12-23) · a body asks again for 150 s (client.ts), longer than drain plus start
 bootstrap_wait_ms: 30000   # launchd refuses a start (error 5) until the old process is gone; ask again for this long
 poll_ms: 250
-verify_ms: 6000
-probe_ms: 500
+verify_ms: 20000           # at 6 s a busy HQ (7 s and more to start) took a good new relay for dead and restarted it: 4 times in two days (12-25)
+probe_ms: 3000             # at 500 a busy relay read as «none there»: a swap started beside it and took its address away (12-25 15:22)
+stuck_after_ms: 600000     # a relay writes its capacity row every minute: no answer and no row for this long means that it hangs, and the swap ends it
 launchctl_ms: 1500
+overlap_max_ms: 1200000    # an old generation keeps its waiting conversations this long; answers it is giving still end after it
+take_confirm_ms: 5000      # an old generation that gave up the port and hears nothing for this long takes it back

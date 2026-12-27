@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GRID-CAPTAIN-LEASES-CHUNKS
+    module: src/ux-sim/sim-world/supervisors/grid-captain-leases-chunks.ts

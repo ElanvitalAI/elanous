@@ -9,7 +9,7 @@ import { liveDeskStore, liveRoom, loadJobKinds } from '../../../kit/gate-desk/li
 import { resolveGateRemoteSettings } from '../../../self-implement/gate-remote.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
 
-test('host override above default allows a third dispatch', () => {
+test('host override above default opens that many seats for landing checks', () => {
   const root = mkdtempSync(join(tmpdir(), 'host-override-'));
   try {
     const now = Date.parse('2026-12-22T05:10:00Z');
@@ -32,6 +32,7 @@ test('host override above default allows a third dispatch', () => {
     const report = dispatchOnce(store, kinds, { nowMs: now, runnerHost: 'sim-hq', alive: () => true, kill: () => {},
       room: lane => lane === 'cheap-check' ? room() : [], registryHosts: () => new Set([host]), launch: () => process.pid });
     expect(report.launched.filter(job => job.host === host).length).toBe(3);
+    expect(report.waiting ?? []).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

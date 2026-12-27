@@ -1,0 +1,16 @@
+schema: recipe@1
+kind: test
+id: terminal-type-korean
+title: { en: Type Korean in terminal, ko: 터미널에서 한글 입력 }
+why: The terminal accepts and shows Korean input.
+area: terminal
+machines: [mac, windows]
+inputs: { text: { default: "안녕하세요 엘라누스" } }
+steps:
+  - { id: open, do: app.open, expect: { visible: { role: button, name: Terminal } } }
+  - { id: terminal, do: click, target: { role: button, name: Terminal }, expect: { visible: { role: button, name: New } } }
+  - { id: new, do: click, target: { role: button, name: New }, expect: { contains: "Open in new pane" } }
+  - { id: shell, do: press, keys: "5", expect: { visible: { role: textbox, name: "Terminal input" } }, within_s: 20 }
+  - { id: type, do: type, target: { role: textbox, name: "Terminal input" }, text: "${text}", expect: { visible: { role: textbox, name: "Terminal input" } } }
+  - { id: seen, do: wait, expect: { visible: { role: textbox, name: "Terminal input" } }, within_s: 10, shot: true }
+always: [ { do: app.close } ]

@@ -4,12 +4,15 @@ import { join } from 'node:path';
 export function opTickets(config: string, enabled: boolean) {
   const dir = join(config, 'review-results');
   function read(pr: number, head: string, core = false) {
-    if (!enabled || !/^[a-f0-9]{40}$/.test(head)) return;
+    if (!enabled || !Number.isSafeInteger(pr) || pr <= 0 || !/^[a-f0-9]{40}$/.test(head)) return;
     const name = `opwaiver-${core ? 'core-' : ''}${pr}-${head.slice(0, 12)}.json`;
     try {
       const stamp = JSON.parse(readFileSync(join(dir, name), 'utf8'));
       const w = stamp.waiver, run = w?.headTestRun;
-      if (Number(stamp.pr) === pr && stamp.headCommit === head && w?.by === 'OP' &&
+      if (Number(stamp.pr) === pr && stamp.headCommit === head &&
+          stamp.reviewer === 'OP-waiver' &&
+          (stamp.verdict === undefined || stamp.verdict === 'pass') &&
+          w?.by === 'OP' && typeof w.approvedBy === 'string' && w.approvedBy.trim().length > 0 &&
           w.pregate === 'post-land' && run?.sha === head && run.fail === 0 && (run.exit === undefined || run.exit === 0))
         return name;
     } catch { /* missing or incomplete stamp */ }

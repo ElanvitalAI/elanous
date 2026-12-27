@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CUT-TESTS-RUN-AFTER-LANDING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial evidence: omitted test filenames are preserved; completed green and red full suites close covered landed rows. Tracking cells and overdue jobs remain."
+    }
+  }
+}

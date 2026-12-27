@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "desktop/OFFICE-QA-INSTALLER-WALK": {
+      "expect": "green",
+      "reason": "Synthetic desktop frames enter the office recipe runner; asserts 3 parallel clones, 3 recipes with per-step captures, installer UI replan/repair, and bounded slow update-feed waits.",
+      "greenSince": "2026-12-25"
+    },
     "desktop/GOAL-OFFICE-QA-INSTALLER-WALK-PROOF": {
       "expect": "green",
       "reason": "Synthetic desktop frames enter the office recipe runner; asserts captures, repair, bounded waits or human/stop handoff. Native remote transport remains an integration port.",

@@ -9,7 +9,7 @@ const base = { mirror: '/m', commit: 'a'.repeat(40), fetchShas: [], argv: ['bun'
 
 test('E4-SCENE-DESKTOP-DEPS: remoteScript installs a declared package (scripts off · infra on failure) and nothing when none declared', () => {
   const withPkg = remoteScript({ ...base, installPackages: ['apps/desktop'] });
-  expect(withPkg).toContain(`(cd 'apps/desktop' && ELECTRON_SKIP_BINARY_DOWNLOAD=1 bun install --ignore-scripts) >>"$W/setup.log" 2>&1 || infra bun-install-scene-package`);
+  expect(withPkg).toContain(`(cd 'apps/desktop' && NODE_ENV=development ELECTRON_SKIP_BINARY_DOWNLOAD=1 bun install --ignore-scripts) >>"$W/setup.log" 2>&1 || infra bun-install-scene-package`);
   expect(withPkg.indexOf('infra bun-install-scene-package')).toBeGreaterThan(withPkg.indexOf('infra bun-install\n'));
   expect(remoteScript(base)).not.toContain('bun-install-scene-package');
   expect(remoteScript({ ...base, installPackages: [] })).not.toContain('bun-install-scene-package');

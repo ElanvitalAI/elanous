@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gateImageReadinessPendingPath, gateImageReadinessSignalPath, readGateImageReadinessSignal, releaseReadiness, waitForGateImageT60,
   type ReleaseReadinessDeps } from './release-readiness.js';
+import { writeSixLineReceipt } from '../../src/release-loop/rehearsal-six-lines.js';
 import { setElanousConfigDir, resetElanousConfigDir } from '../../src/elanous-config-dir.js';
 import { setSchedule } from '../../src/release-loop/release-schedule.js';
 import { addItem, listChecklist } from '../../src/release-loop/checklist.js';
@@ -294,4 +295,44 @@ test('the production release graph routes every version through the cut-time rea
   expect(recipes['readiness-countdown']?.command).toBe('bun scripts/release-loop/release-readiness.ts --image-t60-hold');
   expect(recipes['readiness-countdown']?.timeout_ms).toBe(0);
   expect(graph.nodes.find((node) => node.node_id === 'readiness-countdown')?.recipe).toBe('cmd:readiness-countdown');
+});
+
+// DESKTOP-SIX-LINES-REAL-APP: from 0.4.26 the rehearsal six-lines table gates ready.
+test('0.4.26 with no six-lines receipts is six-lines-blocked — the honest «못 잼» table, all twelve lines missing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'release-readiness-six-'));
+  const v = '0.4.26';
+  const dir = join(root, 'release', v);
+  mkdirSync(dir, { recursive: true });
+  try {
+    const verdict = releaseReadiness(v, { ledgerRoot: root, checklist: () => clear });
+    expect(verdict.ready).toBe(false);
+    expect(verdict).toMatchObject({ reason: 'six-lines-blocked' });
+    if (!verdict.ready && verdict.reason === 'six-lines-blocked') {
+      expect(verdict.details.missing).toHaveLength(12);
+      expect(verdict.details.missing).toContain('mac/build');
+      expect(verdict.details.missing).toContain('windows/uninstall');
+      const rendered = verdict.details.table.rows.map(row => `${row.system}:${row.machine}`).join(',');
+      expect(rendered).toBe('mac:false,windows:false');
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('0.4.26 becomes ready once all twelve measured lines land; 0.4.25 is never six-lines-blocked', () => {
+  const root = mkdtempSync(join(tmpdir(), 'release-readiness-six-'));
+  const v = '0.4.26';
+  const dir = join(root, 'release', v);
+  mkdirSync(dir, { recursive: true });
+  try {
+    for (const system of ['mac', 'windows'] as const) {
+      for (const line of ['build', 'sign', 'install', 'launch', 'update', 'uninstall'] as const) {
+        writeSixLineReceipt(join(dir, 'rehearsal', 'six-lines'), {
+          version: v, system, line, at: '2026-12-24T09:00:00Z', evidence: `real-app:${system}/${line}`,
+        });
+      }
+    }
+    expect(releaseReadiness(v, { ledgerRoot: root, checklist: () => clear })).toEqual({ ready: true, reason: 'ready', details: clear });
+    const old = join(root, 'release', '0.4.25');
+    mkdirSync(old, { recursive: true });
+    expect(releaseReadiness('0.4.25', { ledgerRoot: root, checklist: () => clear })).toEqual({ ready: true, reason: 'ready', details: clear });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

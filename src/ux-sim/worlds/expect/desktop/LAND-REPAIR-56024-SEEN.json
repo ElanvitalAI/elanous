@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LAND-REPAIR-56024-SEEN": {
+      "expect": "green",
+      "reason": "Attended chat honors a person-configured approval deadline and waits only when no deadline is set.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

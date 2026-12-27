@@ -473,6 +473,10 @@ export async function runJudKingdomDay(options: JudKingdomDayOptions): Promise<J
         return null;
       },
       simSummaries: () => simSummaryStore,
+      simSourceAt: (head, path, pr) => {
+        if (!e4Specs.some(e => e.pr === pr) || head !== syntheticHead(pr)) return null;
+        try { return readFileSync(join(import.meta.dir, '../../../', path), 'utf8'); } catch { return null; }
+      },
       runSimScene(_world, scene, pr, h) {
         const e4Cell = e4Specs.find((e) => e.pr === pr)?.id ?? `PR-${pr}`;
         if (!e4ExecutedSet.has(e4Cell)) {

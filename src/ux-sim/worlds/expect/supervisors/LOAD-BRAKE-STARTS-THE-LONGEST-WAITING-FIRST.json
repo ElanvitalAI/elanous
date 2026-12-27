@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOAD-BRAKE-STARTS-THE-LONGEST-WAITING-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Shared starts obey the brake, own places remain available and the longest waiting graph uses the bounded forced allowance."
+    }
+  }
+}

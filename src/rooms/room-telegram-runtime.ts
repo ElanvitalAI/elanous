@@ -34,14 +34,14 @@ export function readRoomTelegramBindings(path: string): RoomTelegramBinding[] {
   });
 }
 
-export function startRoomTelegramBridge(
+export async function startRoomTelegramBridge(
   token: string,
   options: Omit<RoomTelegramBridgeOptions, 'bot' | 'log'>,
-): () => void {
+): Promise<() => void> {
   const log: RoomTelegramBridgeOptions['log'] = (event, fields) => debug.log('rooms.telegram', event, fields);
   for (const binding of options.bindings) {
     const room = options.ledger.roomState(binding.roomId);
-    const principal = options.principalFor(Object.values(binding.users)[0]!);
+    const principal = await options.principalFor(Object.values(binding.users)[0]!);
     const seq = Number(binding.thread.split('-')[1]);
     const page = principal && options.ledger.read(principal, binding.roomId, { after: seq - 1, limit: 1 });
     const root = page && page.ok ? page.value.messages[0] : undefined;
@@ -60,7 +60,7 @@ export function startRoomTelegramBridge(
       allowedUsers: [...new Set(options.bindings.flatMap((binding) => Object.keys(binding.users).map(Number)))],
       onMessage: async () => undefined,
       conflictAlert: async () => false,
-      onForumText: (message) => bridge.receive(message),
+      onForumText: async (message) => await bridge.receive(message),
     });
     const bridge = createRoomTelegramBridge({ ...options, bot, log });
     const unsubscribe = bot.onCallbackQuery((query) => bridge.approve(query));

@@ -1,5 +1,5 @@
 // CHAT-OPENS-EVERY-SCREEN — the answer of the chat's feature_control tool → a small card (what opened, where, Close).
-import { FEATURE_CLOSE_LINE, FEATURE_CLOSED_EVENT, PAGE_FEATURES_GLOBAL, type FeatureClosedDetail, type FeatureRequest, type FeatureResult, type OpenFeature } from '../../../../src/maturity/desktop-features';
+import { FEATURE_CLOSE_LINE, FEATURE_CLOSED_EVENT, FEATURE_OPEN_LINE, PAGE_FEATURES_GLOBAL, type FeatureClosedDetail, type FeatureRequest, type FeatureResult, type OpenFeature } from '../../../../src/maturity/desktop-features';
 
 export interface FeatureCardData {
   readonly feature: string;
@@ -40,7 +40,7 @@ const MAIN_ANSWER_MS = 5_000;
 let asked = 0;
 
 /** Ask the desktop's main (one console line) and wait for how it went. */
-function closeByMain(page: EventTarget, card: FeatureCardData, confirm: boolean, waitMs: number): Promise<FeatureResult> {
+function askMain(page: EventTarget, line: (n: number) => string, silent: string, waitMs: number): Promise<FeatureResult> {
   const n = (asked += 1);
   return new Promise((resolve) => {
     const done = (result: FeatureResult): void => { clearTimeout(timer); page.removeEventListener(FEATURE_CLOSED_EVENT, heard); resolve(result); };
@@ -48,10 +48,10 @@ function closeByMain(page: EventTarget, card: FeatureCardData, confirm: boolean,
       const detail = (event as CustomEvent<FeatureClosedDetail>).detail;
       if (detail?.n === n) done(detail.result);
     };
-    const timer = setTimeout(() => done({ ok: false, code: 'failed', message: `${card.label} did not close.` }), waitMs); // wait-reason: the app may never answer; the card then says so instead of waiting
+    const timer = setTimeout(() => done({ ok: false, code: 'failed', message: silent }), waitMs); // wait-reason: the app may never answer; the card then says so instead of waiting
     page.addEventListener(FEATURE_CLOSED_EVENT, heard);
     // eslint-disable-next-line no-console -- the console is the wire to the desktop main process
-    console.info(`${FEATURE_CLOSE_LINE} ${card.feature} ${n}${confirm ? ' confirm' : ''}`);
+    console.info(line(n));
   });
 }
 
@@ -62,5 +62,10 @@ export async function closeFeatureFromCard(page: EventTarget, card: FeatureCardD
   if (typeof handle !== 'function') return null;
   const answer = await handle({ feature: card.feature, verb: 'close', args: { ...(card.ids ? { ids: card.ids } : card.count > 1 ? { which: 'all' } : {}), ...(confirm ? { confirm: true } : {}) } });
   const native = !answer.ok && (answer.code === 'unknown-feature' || (card.where !== 'beside-chat' && answer.code === 'not-open'));
-  return native ? closeByMain(page, card, confirm, waitMs) : answer;
+  return native ? askMain(page, (n) => `${FEATURE_CLOSE_LINE} ${card.feature} ${n}${confirm ? ' confirm' : ''}`, `${card.label} did not close.`, waitMs) : answer;
+}
+
+/** Open one of the desktop app's windows, or bring it to the front when it is open. Only inside the app: nobody else answers. */
+export function openFeatureWindow(page: EventTarget, feature: string, waitMs = MAIN_ANSWER_MS): Promise<FeatureResult> {
+  return askMain(page, (n) => `${FEATURE_OPEN_LINE} ${feature} ${n}`, `${feature} did not open.`, waitMs);
 }

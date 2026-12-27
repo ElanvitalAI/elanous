@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HANDS-OFF-LANDING-LANES-IN-THE-SYSTEM": {
+      "expect": "green",
+      "greenSince": "2026-12-24 HANDS-OFF-LANDING-LANES-IN-THE-SYSTEM",
+      "reason": "Partial evidence only: a train queue read failure is surfaced rather than reported as an empty queue; throughput, stage reporting and restart remain unproven."
+    }
+  }
+}

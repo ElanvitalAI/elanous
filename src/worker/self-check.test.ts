@@ -20,7 +20,7 @@ async function ask(files: Record<string, string | null>, cuts: unknown[], red: (
   const run: CheckRun = async cwd => { const out = red(f => readFileSync(join(cwd, f), 'utf8'), cwd); return { code: out === null ? 0 : 1, out: out ?? '' }; };
   return selfCheck({ git, checkout: repo, base, dir, runMs: 1000, run, signal: new AbortController().signal });
 }
-const none = { unread: 'the change adds no read at all', stuck: 'the change adds no loop at all' };
+const none = { unread: 'the change adds no read at all', stuck: 'the change adds no loop at all', race: 'nothing runs next to this change', stale: 'the change keeps nothing between runs' };
 
 test.each(['graphs/policies/x.yaml', 'scripts/x.py', 'bin/x.mjs', 'src/x.go', 'x.toml'])('%s is product: without evidence it does not pass', async file => {
   expect((await ask({ [file]: 'limit: 2\n' }, [], () => null)).no).toContain('no cut for «fix»');
@@ -43,11 +43,11 @@ test.each(['ReferenceError: gone is not defined', "TypeError: undefined is not a
 });
 test('one line for all three points is refused', async () => {
   const cut = { file: 'src/a.ts', was: 'return 1;', now: 'return 2;' };
-  expect((await ask({ 'src/a.ts': 'return 1;\n' }, ['fix', 'unread', 'stuck'].map(proves => ({ proves, ...cut })), read => read('src/a.ts').includes('2') ? 'red' : null)).no).toContain('one line stands for all three');
+  expect((await ask({ 'src/a.ts': 'return 1;\n' }, ['fix', 'unread', 'stuck'].map(proves => ({ proves, ...cut })), read => read('src/a.ts').includes('2') ? 'red' : null, none)).no).toContain('one line stands for all 3 points');
 });
 test('a catch that lets the error through again is a fair cut', async () => {
   const file = 'src/a.ts', text = "try { go(); } catch { skip(); }\nreturn 1;\n";
-  const r = await ask({ [file]: text }, [{ proves: 'fix', file, was: 'return 1;', now: 'return 2;' }, { proves: 'stuck', file, was: 'catch { skip(); }', now: 'catch (e) { throw e; }' }], read => read(file) === text ? null : 'Error: item two', { unread: none.unread });
+  const r = await ask({ [file]: text }, [{ proves: 'fix', file, was: 'return 1;', now: 'return 2;' }, { proves: 'stuck', file, was: 'catch { skip(); }', now: 'catch (e) { throw e; }' }], read => read(file) === text ? null : 'Error: item two', { ...none, stuck: undefined });
   expect(r.no).toBeNull();
 });
 test('a test that only looks for the line in the source is not evidence', async () => {

@@ -56,6 +56,9 @@ import { assertVaultWriteAllowed } from '../../obsidian/vault-write-guard.js';
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
+import { crc32 } from '../../llm/bedrock-eventstream.js';
+import sharp from 'sharp';
 import type { ObsidianVault } from '../../auto-research/obsidian-bridge.js';
 import { debug } from '../../debug/log.js';
 
@@ -366,11 +369,38 @@ export async function handleImageEdit(
     return badRequest('sourceBase64 must be valid base64-encoded PNG bytes');
   }
   let maskBytes: Buffer | null = null;
-  if (typeof b.maskBase64 === 'string' && b.maskBase64.length > 0) {
+  if (b.maskBase64 != null) {
+    if (typeof b.maskBase64 !== 'string' || b.maskBase64.length === 0) {
+      return badRequest('maskBase64 must be valid base64-encoded PNG bytes when supplied');
+    }
     try {
       maskBytes = Buffer.from(b.maskBase64, 'base64');
+      if (maskBytes.length === 0) throw new Error('empty');
     } catch {
       return badRequest('maskBase64 must be valid base64-encoded PNG bytes when supplied');
+    }
+  }
+
+  let sourceMetadata: sharp.Metadata | undefined;
+  if (maskBytes) {
+    let maskMetadata: sharp.Metadata;
+    try {
+      [sourceMetadata, maskMetadata] = await Promise.all([
+        sharp(sourceBytes).metadata(),
+        sharp(maskBytes).metadata(),
+      ]);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: 'image_mask_composite_failed', reason: (err as Error).message }, 400);
+    }
+    if (!sourceMetadata.width || !sourceMetadata.height ||
+        !maskMetadata.width || !maskMetadata.height ||
+        maskMetadata.width !== sourceMetadata.width ||
+        maskMetadata.height !== sourceMetadata.height) {
+      return jsonResponse({
+        ok: false,
+        error: 'image_mask_composite_failed',
+        reason: 'source and mask image dimensions must match',
+      }, 400);
     }
   }
 
@@ -440,12 +470,103 @@ export async function handleImageEdit(
     }, 500);
   }
 
+  let outputBytes: Buffer = Buffer.from(b64, 'base64');
+  let composited = true;
+  let compositeError: string | undefined;
+  if (maskBytes) {
+    let editedMeta: sharp.Metadata;
+    try {
+      editedMeta = await sharp(outputBytes).metadata();
+      if (!editedMeta.width || !editedMeta.height) {
+        throw new Error('edited image has invalid dimensions');
+      }
+    } catch (err) {
+      return jsonResponse({
+        ok: false,
+        error: 'image_mask_composite_failed',
+        reason: `paid answer is damaged: ${(err as Error).message}`,
+      }, 400);
+    }
+
+    const meta = sourceMetadata!;
+    const targetWidth = meta.width!;
+    const targetHeight = meta.height!;
+    const sixteenBit = meta.depth === 'ushort';
+    const colourspace = sixteenBit ? 'rgb16' : 'srgb';
+    const rawDepth = sixteenBit ? 'ushort' : 'uchar';
+
+    try {
+      let editedPipeline = sharp(outputBytes);
+      if (editedMeta.width !== targetWidth || editedMeta.height !== targetHeight) {
+        editedPipeline = editedPipeline.resize(targetWidth, targetHeight, { fit: 'fill' });
+      }
+      const editedPromise = editedPipeline
+        .toColourspace(colourspace)
+        .ensureAlpha()
+        .raw({ depth: rawDepth })
+        .toBuffer({ resolveWithObject: true });
+
+      const sourcePixels = meta.icc
+        ? (sixteenBit ? sharp(sourceBytes).toColourspace('rgb16') : sharp(sourceBytes))
+          .keepIccProfile().ensureAlpha().raw({ depth: rawDepth }).toBuffer({ resolveWithObject: true })
+        : sharp(sourceBytes).toColourspace(colourspace).ensureAlpha().raw({ depth: rawDepth }).toBuffer({ resolveWithObject: true });
+
+      const [source, mask, edited] = await Promise.all([
+        sourcePixels,
+        sharp(maskBytes).toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
+        editedPromise,
+      ]);
+
+      if (mask.info.width !== source.info.width || mask.info.height !== source.info.height ||
+          edited.info.width !== source.info.width || edited.info.height !== source.info.height) {
+        throw new Error('source, mask, and edited image dimensions must match');
+      }
+      const pixelBytes = sixteenBit ? 8 : 4;
+      for (let pixel = 0; pixel < mask.data.length / 4; pixel++) {
+        const offset = pixel * pixelBytes;
+        if (mask.data[pixel * 4 + 3] < 255) edited.data.copy(source.data, offset, offset, offset + pixelBytes);
+      }
+      const raw = sixteenBit
+        ? new Uint16Array(source.data.buffer, source.data.byteOffset, source.data.byteLength / 2)
+        : source.data;
+      outputBytes = await sharp(raw, {
+        raw: { width: source.info.width, height: source.info.height, channels: 4 },
+      }).toColourspace(colourspace).png().toBuffer();
+      if (meta.icc) {
+        const data = Buffer.concat([Buffer.from('ICC\0\0'), deflateSync(meta.icc)]);
+        const typeAndData = Buffer.concat([Buffer.from('iCCP'), data]);
+        const length = Buffer.alloc(4);
+        const checksum = Buffer.alloc(4);
+        length.writeUInt32BE(data.length);
+        checksum.writeUInt32BE(crc32(typeAndData));
+        outputBytes = Buffer.concat([outputBytes.subarray(0, 33), length, typeAndData, checksum, outputBytes.subarray(33)]);
+      }
+    } catch (err) {
+      let answerDecodable = false;
+      try {
+        await sharp(outputBytes).raw().toBuffer();
+        answerDecodable = true;
+      } catch {
+        answerDecodable = false;
+      }
+      if (!answerDecodable) {
+        return jsonResponse({
+          ok: false,
+          error: 'image_mask_composite_failed',
+          reason: `paid answer is damaged: ${(err as Error).message}`,
+        }, 400);
+      }
+      composited = false;
+      compositeError = (err as Error).message;
+    }
+  }
+
   const relPath = buildRelPath({ ts, prompt: `edit:${prompt}` });
   const absPath = join(opts.vault.root, relPath);
   try {
     assertVaultWriteAllowed(absPath);   // ⛔ 격리 우주는 운영 볼트에 쓰지 않는다(아래 catch 가 500 과 사유로 돌려준다)
     mkdirSync(dirname(absPath), { recursive: true });
-    const bytes = Buffer.from(b64, 'base64');
+    const bytes = outputBytes;
     writeFileSync(absPath, bytes);
     if (debug.enabled) {
       debug.log('image-edit.write', relPath, {
@@ -466,6 +587,8 @@ export async function handleImageEdit(
       savedAt,
       sizeBytes: bytes.length,
       mimeType: 'image/png',
+      ...(maskBytes && composited ? { imageBase64: outputBytes.toString('base64') } : {}),
+      ...(maskBytes && !composited ? { composited: false, compositeError } : {}),
     }, 201);
   } catch (err) {
     return jsonResponse({

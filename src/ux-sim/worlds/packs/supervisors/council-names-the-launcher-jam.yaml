@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COUNCIL-NAMES-THE-LAUNCHER-JAM
+    module: src/ux-sim/sim-world/supervisors/council-names-the-launcher-jam.ts

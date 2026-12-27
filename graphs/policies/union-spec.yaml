@@ -12,3 +12,7 @@ limits:
   ladderUp: { default: 2, cap: 2 }
   retry: { default: 1, cap: 5 }
   maxShare: { default: 0.8, cap: 1 }
+  maxHandoffs: { default: 8, cap: 64 }
+  maxRounds: { default: 3, cap: 16 }
+  maxTurns: { default: 9, cap: 48 }
+  claimForMs: { default: 60000, cap: 3600000 }

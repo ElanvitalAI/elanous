@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-LIMIT-SLOWS-NOT-CUTS": {
+      "expect": "green",
+      "greenSince": "not-yet-observed",
+      "reason": "A bounded, fair relay must preserve large transfers and interactive traffic."
+    }
+  }
+}

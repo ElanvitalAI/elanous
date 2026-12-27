@@ -117,3 +117,48 @@ test('configured silence floor applies to option and environment, including zero
   expect(resolveShellStallMs(undefined, { ...env, ELANOUS_SHELL_STALL_MS: '' })).toBe(7200000);
   expect(resolveShellStallMs(undefined, { ...env, ELANOUS_SHELL_STALL_MS: 'unknown' })).toBe(7200000);
 });
+
+test('dispatchBash applies work-limits floor to both caller defaultTimeoutMs and maxTimeoutMs', async () => {
+  const before = process.env.ELANOUS_WORK_LIMITS;
+  const original = globalThis.setTimeout;
+  const armed: number[] = [];
+  globalThis.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+    armed.push(ms ?? 0);
+    return original(fn, ms, ...args);
+  }) as typeof setTimeout;
+  try {
+    process.env.ELANOUS_WORK_LIMITS = JSON.stringify({ command_max_sec: 14_400 });
+    armed.length = 0;
+    const capped = await dispatchBash({ command: 'echo ok', timeout: 5_400_000 }, { cwd, maxTimeoutMs: 600_000 });
+    expect(capped.exitCode).toBe(0);
+    expect(armed).toContain(5_400_000);
+    expect(armed).not.toContain(600_000);
+
+    process.env.ELANOUS_WORK_LIMITS = JSON.stringify({ command_default_sec: 7_200 });
+    armed.length = 0;
+    const defaulted = await dispatchBash({ command: 'echo ok' }, { cwd, defaultTimeoutMs: 60_000 });
+    expect(defaulted.exitCode).toBe(0);
+    expect(armed).toContain(7_200_000);
+    expect(armed).not.toContain(60_000);
+
+    armed.length = 0;
+    const zeroDefault = await dispatchBash({ command: 'echo ok' }, { cwd, defaultTimeoutMs: 0 });
+    expect(zeroDefault.exitCode).toBe(0);
+    expect(armed).toContain(7_200_000);
+
+    armed.length = 0;
+    const nanDefault = await dispatchBash({ command: 'echo ok' }, { cwd, defaultTimeoutMs: Number.NaN });
+    expect(nanDefault.exitCode).toBe(0);
+    expect(armed).toContain(7_200_000);
+
+    delete process.env.ELANOUS_WORK_LIMITS;
+    armed.length = 0;
+    const unfloored = await dispatchBash({ command: 'echo ok', timeout: 30_000 }, { cwd, maxTimeoutMs: 2_000 });
+    expect(unfloored.exitCode).toBe(0);
+    expect(armed).toContain(2_000);
+  } finally {
+    globalThis.setTimeout = original;
+    if (before === undefined) delete process.env.ELANOUS_WORK_LIMITS;
+    else process.env.ELANOUS_WORK_LIMITS = before;
+  }
+});

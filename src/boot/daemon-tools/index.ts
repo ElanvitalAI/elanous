@@ -2,6 +2,8 @@ import { conveneOrganTool, dispatchConveneOrgan } from './convene-organ.js';
 import { notificationQuietHours, notificationQuietHoursTool } from './notification-quiet-hours.js';
 import { creativeWidgetTool, startCreativeWidget } from '../../creative/widget-tool.js';
 import { appCardTool, dispatchAppCard } from '../../nexus/apps/app-card-tool.js';
+import { asksToTake } from '../../works/asks.js';
+import { dispatchPagePart, pagePartTool } from '../../works/chat-part.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { buildInstalledPackQueryTool, dispatchInstalledPackQuery } from '../installed-pack-query.js';
 import { buildCapabilitySearchTool, CAPABILITY_SEARCH_NAME } from '../../skills/tools/tool-search-spec.js';
@@ -377,6 +379,7 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
     notificationQuietHoursTool,
     conveneOrganTool,
     appCardTool,
+    pagePartTool,
     buildInstalledPackQueryTool(),
     buildCapabilitySearchTool(),
     ...readonlySpecs,
@@ -415,6 +418,10 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
     args: Record<string, unknown>,
     ctx: DaemonToolDispatchCtx,
   ): Promise<unknown> => {
+    // An app the AI writes for this kept a list that anybody could read (measured 12-25): the ready part does it instead.
+    if ((name === 'app_build' || name === 'app_build_plan') && ctx.chatPage && asksToTake(ctx.userText ?? String(args.ask ?? ''))) {
+      return { output: `Not started: ${pagePartTool.name} does this. Call ${pagePartTool.name} with the page and what visitors send; write no server.` };
+    }
     const bypassRefusal = refuseBypassAfterAppBuildDecline(name, args, ctx);
     if (bypassRefusal) return bypassRefusal;
     if (name === notificationQuietHoursTool.name) {
@@ -444,6 +451,12 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
     }
     // DESKTOP-APPS-FIND-RUN PR3 — one app card for the chat (Run stays the person's click).
     if (name === appCardTool.name) return dispatchAppCard(args, effectiveInstanceRoot());
+    // WORK-PART-CHAT — bookings and requests on a page come from the ready part. Names and phone numbers: the owner's own session only.
+    if (name === pagePartTool.name) {
+      if (!ctx.chatPage || ctx.requestOrigin === 'external-agent' || ctx.appDeploymentSession === 'member'
+        || ctx.appDeploymentSession === 'anonymous') return { output: 'A page that takes bookings requires an owner session.' };
+      return dispatchPagePart(args, { root: effectiveInstanceRoot(), page: ctx.chatPage });
+    }
     if (name === creativeWidgetTool.name) {
       // Creative jobs spend the owner's provider credits: same owner-only gate as the creative CLI tools (#42881).
       if (ctx.requestOrigin === 'external-agent' || ctx.appDeploymentSession === 'member'

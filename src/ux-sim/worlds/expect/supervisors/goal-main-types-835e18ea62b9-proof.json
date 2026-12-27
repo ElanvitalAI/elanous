@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-835E18EA62B9-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-835E18EA62B9: all 5 sim-world test SimWorldScenarioContext fixtures provide an explicit throwing readProduct and pass tsgo without TS2741."
+    }
+  }
+}

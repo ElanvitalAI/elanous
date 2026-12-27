@@ -12,7 +12,9 @@ test('REPL 우편 브리지는 생산 MsgStore의 게시·조회·ack만 열고 
     expect(['MsgList', 'MsgPost', 'MsgAsk', 'MsgAck'].every(isReplMessageTool)).toBe(true);
     expect(isReplMessageTool('ChecklistMove')).toBe(false);
     await expect(dispatchReplMessageTool('ChecklistMove', {})).rejects.toThrow('not a REPL message tool');
-    const posted = await dispatchReplMessageTool('MsgPost', { from: 'OP', to: 'TC', body: '문자 하나' }, { ledger: { openStore } });
+    await expect(dispatchReplMessageTool('MsgPost', { from: 'OP', to: 'TC', body: '문자 하나' }, { ledger: { openStore } }))
+      .rejects.toThrow('no-act-door');
+    const posted = await dispatchReplMessageTool('MsgPost', { from: 'OP', to: 'TC', body: '문자 하나', intent: 'info' }, { ledger: { openStore } });
     const id = (posted.message as { id: number }).id;
     const listed = await dispatchReplMessageTool('MsgList', { to: 'TC' }, { ledger: { openStore } });
     expect((listed.messages as Array<{ id: number }>)[0]?.id).toBe(id);

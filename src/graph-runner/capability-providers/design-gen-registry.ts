@@ -10,6 +10,8 @@ import { SubmitRefused, type GenPorts } from '../gen-job.js';
 import type { DesignGenPorts } from '../genjob-design-provider.js';
 import { createDefaultMarketDataRegistry } from './market-data/registry.js';
 import { registerDesignGenJob } from './genjob-design.js';
+import { registerVideoGenJob, seatVideoProvider } from './genjob-video.js';
+import type { GenProvider } from '../gen-job.js';
 
 /** Resolve a stored design result without accepting paths from the reference. */
 export function readDesignMedia(root: string, mediaRef: string): { bytes: Uint8Array; mime: string } {
@@ -69,7 +71,7 @@ export function createGuardedDesignDevice(options: { root: string; projectRoot?:
   };
 }
 
-export function createDesignGenRegistry(options: { root?: string; device?: DesignGenPorts; ports?: GenPorts; brain?: () => Promise<DesignBrain | null> } = {}) {
+export function createDesignGenRegistry(options: { root?: string; device?: DesignGenPorts; ports?: GenPorts; videoProvider?: GenProvider; brain?: () => Promise<DesignBrain | null> } = {}) {
   const root = options.root ?? effectiveInstanceRoot();
   const dir = join(root, 'design-generation');
   const fileFor = (key: string) => join(dir, 'ledger', `${createHash('sha256').update(key).digest('hex')}.json`);
@@ -98,5 +100,6 @@ export function createDesignGenRegistry(options: { root?: string; device?: Desig
     log(row) { mkdirSync(dir, { recursive: true, mode: 0o700 }); appendFileSync(join(dir, 'cost.jsonl'), `${JSON.stringify(row)}\n`, { mode: 0o600 }); },
   };
   const guardedDevice = options.device ?? createGuardedDesignDevice({ root, brain: options.brain });
-  return registerDesignGenJob(createDefaultMarketDataRegistry(), guardedDevice, ports, timing);
+  const design = registerDesignGenJob(createDefaultMarketDataRegistry(), guardedDevice, ports, timing);
+  return registerVideoGenJob(design, options.videoProvider ?? seatVideoProvider(root), ports, timing);
 }

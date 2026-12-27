@@ -1,4 +1,5 @@
 // Done-when: a batch result names the brain that really answered, not the one asked for, for a light body and a worktree body.
+import { addLocalOrigin } from './local-origin.js';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,6 +23,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     const repo = join(root, 'repo'); mkdirSync(repo, { recursive: true });
     git(repo, ['init', '-q', '-b', 'main']); writeFileSync(join(repo, 'note'), 'base'); git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'base']);
+    addLocalOrigin(repo, root);
     const store = new WorkerRegistryStore(':memory:');
     try {
       const answer = async (tag: string, relay: boolean) => {
@@ -31,7 +33,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const driver = createSubagentCapsuleFleetDriver(new AgentRegistry(), () => ({
           definition: { name: 'brain', tools: [], systemPrompt: 'Read.', omitInheritedContext: true }, provider, tools: [],
         }), { ...realChildHarnessHost, git }, { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null, salvagePushPolicy: null }, { read: () => undefined });
-        const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'brain', repo }), universe: 'sim',
+        const base = git(repo, ['rev-parse', 'HEAD']).trim();
+        const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'brain', repo, base: { ref: base, sha: base } }), universe: 'sim',
           stateRoot: join(root, 'state'), configDir: join(root, 'config'), prodRoot: join(root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
         const batch = await runFleetBatch({ goals: [{ id: `${tag}-${relay}`, goal: 'Read the note.', isolationTags: [tag] }], kind: 'subagent',
           params: { repo, workdir }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),

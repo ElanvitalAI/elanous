@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ALLOCATOR-CURVE-BOUNDARY": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "At the first zero below the fixed cap the allocator steps down or queues. Positive and unknown usage still grant the original provider."
+    }
+  }
+}

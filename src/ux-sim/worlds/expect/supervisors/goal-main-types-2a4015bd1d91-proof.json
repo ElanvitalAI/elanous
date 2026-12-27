@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-2A4015BD1D91-PROOF": {
+      "expect": "green",
+      "reason": "MAIN-TYPES-2A4015BD1D91: all 5 desktop .sim.test.ts SimWorldScenarioContext fixtures provide a valid productReader readProduct without TS2741 or forbidden type escapes.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

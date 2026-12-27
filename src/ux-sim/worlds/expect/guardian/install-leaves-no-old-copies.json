@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/INSTALL-LEAVES-NO-OLD-COPIES": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial: unrecognized tarball cache entries are retained and named."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: KEY-BACKUP-IS-ASKED-ONLY-WHEN-A-KEY-CAN-GO
+    module: src/ux-sim/sim-world/desktop/KEY-BACKUP-IS-ASKED-ONLY-WHEN-A-KEY-CAN-GO.ts

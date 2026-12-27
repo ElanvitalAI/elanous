@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-53582-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Both reported tests stay out and an unrelated retained test runs through public export."
+    }
+  }
+}

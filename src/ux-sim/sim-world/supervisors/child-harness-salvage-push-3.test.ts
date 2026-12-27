@@ -21,6 +21,7 @@ test.each(['legacy', 'graph'] as const)('CHILD-HARNESS-SALVAGE-PUSH-3 (%s)', asy
         if (kind === 'salvage.seed-result') exits.push(data);
         if (kind === 'salvage.restart') events.push(data);
       } },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     })).toEqual({ ok: true });
     expect(exits).toMatchObject([
       { axis: 'DONE-NEEDS-ARTIFACT', turns: 1, endState: 'done', remoteTip: true },

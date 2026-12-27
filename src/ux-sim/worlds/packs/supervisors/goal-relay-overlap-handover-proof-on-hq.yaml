@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RELAY-OVERLAP-HANDOVER-PROOF-ON-HQ
+    module: src/ux-sim/sim-world/supervisors/goal-relay-overlap-handover-proof-on-hq.ts

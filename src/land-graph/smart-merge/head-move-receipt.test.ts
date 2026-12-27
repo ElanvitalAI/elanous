@@ -13,11 +13,11 @@ test('a pinned clash result keeps main, and wrong head, tree or author advance n
     w.write({ 'story.txt': 'author\nmain fix\n' });
     const resolved = w.commit('resolve');
     const resultTree = w.a(['rev-parse', `${resolved}^{tree}`]);
-    const headPatch = w.a(['diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', head, resolved]) + '\n';
+    const mainPatch = w.a(['diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', main, resolved]) + '\n';
     w.l(['fetch', '-q', 'origin', 'main', 'feature']);
     const expected = { pr: 1, branch: 'feature', head, main }; // not-policy: fixture PR number
     const receipt: HeadMoveReceipt = { schema: 'smart-merge-receipt/1', pr: expected.pr, branch: expected.branch, headBefore: head, headAfter: head, main,
-      status: 'merged', state: 'conflict', resolutions: [], verify: { markers: 'ok', revertGuard: 'ok', staleBase: 'ok', moved: 0, checks: 'green', detail: '' }, at: new Date().toISOString(), headPatch, resultTree }; // not-policy: no moved lines in fixture
+      status: 'merged', state: 'conflict', resolutions: [], verify: { markers: 'ok', revertGuard: 'ok', staleBase: 'ok', moved: 0, checks: 'green', detail: '' }, at: new Date().toISOString(), mainPatch, resultTree }; // not-policy: no moved lines in fixture
     const push = (r = receipt) => pushHeadMoveReceipt(w.landRun, w.root, 'origin', expected, r);
     expect(() => push({ ...receipt, headBefore: main })).toThrow('receipt');
     expect(() => push({ ...receipt, resultTree: head })).toThrow('tree mismatch');
@@ -30,5 +30,29 @@ test('a pinned clash result keeps main, and wrong head, tree or author advance n
     expect(w.l(['rev-list', '--parents', '-n', '1', after]).split(' ').slice(1)).toEqual([head, main]); // not-policy: one commit and its parents
     expect(() => push()).toThrow('head moved');
     expect(w.remoteHead('feature')).toBe(after);
+  } finally { w.dispose(); }
+});
+
+test('a check-server receipt cannot push a tree that drops a main export exclusion', () => {
+  const path = 'release/public-export.yaml';
+  const base = 'include:\n  - src/**\nexclude:\n  - private/base/** # base\n';
+  const pr = base.replace('# base', '# pr') + '  - private/pr/**\n';
+  const mainText = base.replace('# base', '# main') + '  - private/main/**\n';
+  const w = new GitWorld({ [path]: base });
+  try {
+    const head = w.onBranch('export-pr', { [path]: pr }, 'author', 'main');
+    const main = w.onMain({ [path]: mainText });
+    w.a(['fetch', '-q', 'origin']); w.checkout('export-pr');
+    expect(w.authorRun(['merge', '--no-commit', '--no-ff', main]).status).not.toBe(0);
+    w.write({ [path]: pr });
+    const bad = w.commit('lossy brain result');
+    const resultTree = w.a(['rev-parse', `${bad}^{tree}`]);
+    const mainPatch = w.a(['diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', main, bad]) + '\n';
+    w.l(['fetch', '-q', 'origin', 'main', 'export-pr']);
+    const expected = { pr: 2, branch: 'export-pr', head, main };
+    const receipt: HeadMoveReceipt = { schema: 'smart-merge-receipt/1', pr: 2, branch: expected.branch, headBefore: head, headAfter: head, main,
+      status: 'merged', state: 'conflict', resolutions: [], verify: { markers: 'ok', revertGuard: 'ok', staleBase: 'ok', moved: 0, checks: 'green', detail: '' }, at: new Date().toISOString(), mainPatch, resultTree };
+    expect(() => pushHeadMoveReceipt(w.landRun, w.root, 'origin', expected, receipt)).toThrow('The lines that block publication would shrink. DIRECTOR reads it.');
+    expect(w.remoteHead('export-pr')).toBe(head);
   } finally { w.dispose(); }
 });

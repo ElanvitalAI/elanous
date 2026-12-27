@@ -5,11 +5,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import policy from '../../graphs/policies/rtcu-demo-rehearsal.yaml';
+import { createMacRecipeReplay, type MacRecipeReplayConfig } from '../graph-runner/capability-providers/computer-use-recipe-mac.js';
 import { recipeKey, runWithRecipe, type RecipeRunDeps, type ReactionRow } from '../graph-runner/capability-providers/computer-use-recipe.js';
 
 export interface RecipeRehearsalInput {
   request: Parameters<typeof runWithRecipe>[0];
   deps: RecipeRunDeps;
+  mac?: Omit<MacRecipeReplayConfig, 'runId'>;
   root: string;
   head: string;
   universe: 'test' | 'real';
@@ -19,9 +21,10 @@ export interface RecipeRehearsalInput {
 
 export async function rehearseRecipe(input: RecipeRehearsalInput) {
   const { request, deps } = input;
+  const hasMac = Boolean(input.mac ?? deps.mac);
   if (!/^[a-f0-9]{40}$/.test(input.head) || !['test', 'real'].includes(input.universe)
-    || deps.driver.mode !== 'drive' || !deps.windows === !deps.mac) throw Error('Native replay (Windows or Mac, one) and a commit are required');
-  const api = (deps.mac ?? deps.windows)!;
+    || deps.driver.mode !== 'drive' || !deps.windows === !hasMac) throw Error('Native replay (Windows or Mac, one) and a commit are required');
+  const api = (input.mac ?? deps.mac ?? deps.windows)!;
   const key = recipeKey(request.goal, request.target_app);
   const recipe = deps.store.load(key);
   if (!recipe) throw Error('A saved recipe is required');
@@ -45,7 +48,12 @@ export async function rehearseRecipe(input: RecipeRehearsalInput) {
       await input.prepare(attempt);
       if (deps.store.load(key)?.id !== recipe.id) throw Error('Recipe changed');
       const before = deps.store.reactions().length;
-      const result = await runWithRecipe(request, deps.mac ? { ...deps, mac: { ...deps.mac, runId } } : { ...deps, windows: { ...deps.windows!, runId } });
+      const runDeps = input.mac
+        ? { ...deps, mac: createMacRecipeReplay({ ...input.mac, runId }) }
+        : deps.mac
+          ? { ...deps, mac: { ...deps.mac, runId } }
+          : { ...deps, windows: { ...deps.windows!, runId } };
+      const result = await runWithRecipe(request, runDeps);
       const added = deps.store.reactions().slice(before);
       reaction = added[0];
       if (result.outcome === 'done' && result.path === 'recipe' && result.modelCalls === 0

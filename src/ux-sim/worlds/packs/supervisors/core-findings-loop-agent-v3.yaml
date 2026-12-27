@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CORE-FINDINGS-LOOP-AGENT-V3
+    module: src/ux-sim/sim-world/supervisors/core-findings-loop-agent-v3.ts

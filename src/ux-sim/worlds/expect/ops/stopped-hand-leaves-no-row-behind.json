@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/STOPPED-HAND-LEAVES-NO-ROW-BEHIND": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A spawned hand's federation edits are reversible without removing other users or human edits."
+    }
+  }
+}

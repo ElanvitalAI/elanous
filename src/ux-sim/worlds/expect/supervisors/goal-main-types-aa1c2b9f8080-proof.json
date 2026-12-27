@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-AA1C2B9F8080-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 MAIN-TYPES-AA1C2B9F8080",
+      "reason": "All five desktop .sim.test.ts SimWorldScenarioContext fixtures provide readProduct with zero TS diagnostics and no type suppressions; removing readProduct fails TS2741.",
+      "productFiles": [
+        "apps/desktop/src/browser-world-drawer-agent-receipts.ts"
+      ]
+    }
+  }
+}

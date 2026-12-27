@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57178-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "PR #57178 repairs apps/pwa/src/components/chat/ChatLayout.tsx backToMessage user-message trim symmetry, keeps FU-EDGE-CHAT-BACK-TO-MESSAGE-E1-REST-E1 green, and clears train proofOnly."
+    }
+  }
+}

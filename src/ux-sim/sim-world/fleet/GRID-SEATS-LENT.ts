@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { loadFleetConductorPolicy, readLedger, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { nodeRefill } from '../../../kit/fleet-conductor/refill.js';
 import { lendSeats, reclaimSeats, renewSeats, residenceOf, returnSeats, seatFolder, seatHost } from '../../../kit/fleet-conductor/seat-lease.js';
+import { turnHolder } from '../../../kit/fleet-conductor/turn.js';
 import { fleetInflight } from '../../../kit/stage-slots/live.js';
 import { goal } from './fleet-place-in-two-minutes.js';
 import type { SimWorldScenario } from '../types.js';
@@ -66,6 +67,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.ok(a.seats.length + b.seats.length > 0, 'the captains got seats');
       await nodeRefill(w.d('again'), []);
       for (const h of w.hosts) assert.ok((fleetInflight(readLedger(w.d())).get(h)?.length ?? 0) <= 2, `after another pass: ${h}`);
+    }
+
+    // C8: A full fleet. Goals run on 30 of 32 light seats: a captain that waits still gets the two free ones, since a quarter is a quarter of all 32.
+    {
+      const w = world('c8'), file = join(w.dir, 'ledger.json'), l = JSON.parse(readFileSync(file, 'utf8')) as { batches: Record<string, unknown> };
+      w.hosts.forEach((host, h) => { for (let i = 0; i < (h ? 8 : 6); i++) l.batches[`run-${h}-${i}`] = { host, goals: [`R${h}-${i}`], state: 'placed', at: new Date(T0).toISOString(), resourceBody: 'subagent' }; });
+      writeFileSync(file, JSON.stringify(l));
+      assert.equal([...fleetInflight(readLedger(w.d())).values()].flat().length, 30);
+      const got = await lendSeats(w.d(), 'one', { batch: 'b1', want: 3, until: end });
+      assert.equal(got.seats.reduce((n, s) => n + s.places, 0), 2, got.short);
+      assert.match(got.short!, /no more residence/u);
+      assert.equal((await lendSeats(w.d(), 'two', { batch: 'b2', want: 1, until: end })).seats.length, 0, 'and no seat is made out of nothing');
+    }
+
+    // C9 · E3: What the servers and the accounts say is read before the turn, so other work goes on meanwhile. A server that leaves after it was read is not lent.
+    {
+      const w = world('c9'), d = w.d(), held: boolean[] = [], pin = d.ports.accountPin;
+      let rooms = 0;
+      const ports: ConductorPorts = { ...d.ports, accountPin: h => { held.push(!!turnHolder(d)); w.away.add('spot-a'); return pin(h); }, roomReader: () => { rooms++; held.push(!!turnHolder(d)); return d.ports.resourceRoom!; } };
+      const got = await lendSeats({ ...d, ports }, 'one', { batch: 'b1', want: 8, until: end });
+      assert.equal(rooms, 1, 'the facts are read once for all servers');
+      assert.ok(held.length > 1 && held.every(h => !h), 'nothing was read while the ledger was held');
+      assert.ok(got.seats.length > 0 && !got.seats.some(s => s.residence === residenceOf('spot-a')), 'a server that left is not lent');
     }
 
     // C5 · E2: The captain dies. Its rows end by themselves, are not used any more, and go back when the server has no body of them. A silent server keeps them.

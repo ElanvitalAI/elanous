@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-QUESTION-PER-LAND-METRIC
+    module: src/ux-sim/sim-world/supervisors/promise-kept-question-per-land-metric.ts

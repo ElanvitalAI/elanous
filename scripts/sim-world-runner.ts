@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { setTestStateRoot } from '../src/nexus/paths.js';
 import { executeWorldScenario, loadWorld } from '../src/ux-sim/world.js';
+import { applyConfigDirFlagFromArgv } from '../src/cli/config-dir-flag.js';
+
+applyConfigDirFlagFromArgv();
 
 const root = process.env.ELANOUS_SIM_WORLD_STATE_ROOT;
 const worldId = process.env.ELANOUS_SIM_WORLD_ID;
@@ -93,3 +96,7 @@ try {
   console.error(`sim world run: ${error instanceof Error ? error.message : String(error)}`);
   process.exitCode = 2;
 }
+// A completed isolated run must not stay alive because a scene left an unref'ed worker.
+// Drain the receipt before ending this dedicated process; the exit hook stops its watchdog.
+await new Promise<void>(resolve => process.stdout.write('', () => resolve()));
+process.exit(process.exitCode ?? 0);

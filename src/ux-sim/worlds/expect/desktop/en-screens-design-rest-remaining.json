@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/EN-SCREENS-DESIGN-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped design group and canvas route follow the device language, preserving the delivered design scene."
+    }
+  }
+}

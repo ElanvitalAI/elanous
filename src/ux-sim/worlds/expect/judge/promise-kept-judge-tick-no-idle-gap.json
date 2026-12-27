@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/PROMISE-KEPT-JUDGE-TICK-NO-IDLE-GAP": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-JUDGE-TICK-NO-IDLE-GAP",
+      "reason": "Wakes during a running judge tick coalesce into one following tick within 10s of lock release."
+    }
+  }
+}

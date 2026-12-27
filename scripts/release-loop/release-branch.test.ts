@@ -572,7 +572,7 @@ test('RELEASE-BRANCH: the real release graph, failed at gate and resumed after -
     expect(dispatches.some((entry) => (entry.data as { nodeId?: string }).nodeId === 'failed')).toBe(false);
     expect(new Set(seen.map((item) => item.commit))).toEqual(new Set([tip]));
     // The real gate node reads that context and measures the repaired tip.
-    const gate = gateOptions(['--json'], { ELANOUS_GRAPH_CONTEXT: seen[0]!.context });
+    const gate = gateOptions(['--json'], { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: seen[0]!.context });
     expect(gate !== 'help' && gate.commit).toBe(tip);
     expect(git(f.origin, 'rev-parse', 'main')).toBe(fix);
     expect(f.versionOn('main')).toBe('0.2.18-dev.3');
@@ -597,10 +597,10 @@ test('RELEASE-POSTPUB: a wrongly saved post-gate binding is rejected before any 
     const { runGraph } = await import('../../src/graph-runner/runner.js');
     // The CLI can hand the runner a relative graph path; this must use the same binding guard.
     const relativeGraphPath = relative(process.cwd(), graphPath);
-    const first = await runGraph(relativeGraphPath, { input: { version: '0.2.28' }, deps: { root: join(probe, 'state'), runBash } });
+    const first = await runGraph(relativeGraphPath, { madeByUs: true, input: { version: '0.2.28' }, deps: { root: join(probe, 'state'), runBash } });
     expect(first.status).toBe('failed');
     expect(childCalls).toBe(1);
-    const resume = () => runGraph(relativeGraphPath, { resumeRunId: first.runId, fromNodeId: 'version-release', useCurrentGraph: true,
+    const resume = () => runGraph(relativeGraphPath, { madeByUs: true, resumeRunId: first.runId, fromNodeId: 'version-release', useCurrentGraph: true,
       deps: { root: join(probe, 'state'), runBash } });
     writeFileSync(recipePath, recipes.replace('bun scripts/release-loop/npm-publish-node.ts', 'bun scripts/release-loop/publish-node.ts'));
     await expect(resume()).rejects.toThrow('release node dispatch mismatch before execution: npm-publish');
@@ -622,7 +622,7 @@ test('RELEASE-POSTPUB: a wrongly saved post-gate binding is rejected before any 
     saved.graphSnapshot.graphSha = createHash('sha256').update(badSnapshot).digest('hex');
     saved.sourceHash = createHash('sha256').update(badSnapshot).update('\0').update(recipes).digest('hex');
     writeFileSync(first.statePath, JSON.stringify(saved));
-    await expect(runGraph(relativeGraphPath, { resumeRunId: first.runId, fromNodeId: 'version-release',
+    await expect(runGraph(relativeGraphPath, { madeByUs: true, resumeRunId: first.runId, fromNodeId: 'version-release',
       deps: { root: join(probe, 'state'), runBash } })).rejects.toThrow('release node dispatch mismatch before execution: verify');
     expect(childCalls).toBe(1);
   } finally { rmSync(probe, { recursive: true, force: true }); }

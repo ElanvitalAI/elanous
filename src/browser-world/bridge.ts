@@ -1,4 +1,5 @@
 import { browserFilesPolicy } from '../browser-shared/browser-files-policy.js';
+import { BrowserActionError } from '../browser-shared/browser-action-error.js';
 // ELANOUS-BROWSER-WORLD-BRIDGE — «one window = one world»: from the page the person is on (desktop built-in browser · the
 // Elanous side panel in their own Chrome/Edge/Whale) a world verb calls Elanous back — memory recall, HWP/sheet documents, a
 // command, «build this», an Elan — with the page as its input. The result comes back beside the page and into the chat, and the
@@ -32,6 +33,8 @@ import {
   type WorldVerb,
 } from './policy.js';
 import { StepLedger, stepCardView, type BrainPick, type StepCard, type StepCardView, type StepReceipt, type StepSurface } from './receipts.js';
+import { nexusRootDir } from '../nexus/paths.js';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 
 export interface ToolRun { ok: boolean; text: string; code?: string }
 
@@ -100,12 +103,29 @@ export class WorldBridge {
   readonly ledger: StepLedger;
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
+  private watchFailure: string | null = null;
   private toolCache: { at: number; names: string[] | null } | null = null;
 
   constructor(private readonly o: WorldBridgeOptions) {
     this.now = o.now ?? (() => new Date());
     this.log = o.log ?? ((l) => console.log(l));
-    this.ledger = new StepLedger(o.configDir, o.policy, this.now);
+    this.ledger = new StepLedger(o.configDir, o.policy, this.now, {
+      appendEvent: (event) => {
+        // The step has happened and its receipt is saved: a log that cannot be written must not turn it into an error. The desktop app
+        // has no bun:sqlite, so there every step would have failed (12-26).
+        try {
+          // Load the registry only when recording: its dependency graph reads policies at module initialization.
+          const { WorkerRegistryStore } = require('../nexus/worker-registry/store.js') as typeof import('../nexus/worker-registry/store.js');
+          const store = new WorkerRegistryStore(join(nexusRootDir(), 'worker-registry.sqlite'), this.now, { worldLedgerPath: resourceLedgerPath() });
+          try { return store.appendEvent(event); } finally { store.close(); }
+        } catch (error) {
+          const why = error instanceof Error ? error.message : String(error);
+          if (why !== this.watchFailure) this.log(`[world] the worker event log did not take this step: ${why}`);
+          this.watchFailure = why;
+          return undefined;
+        }
+      },
+    });
   }
 
   get policy(): WorldPolicy { return this.o.policy; }
@@ -209,12 +229,17 @@ export class WorldBridge {
     return out;
   }
 
-  requestBrowserConfirmation(action: 'click' | 'type', selector: string, target: CursorTarget, page: Pick<PageContext, 'url' | 'title'>, reason?: string,
+  requestBrowserConfirmation(action: 'click' | 'type' | 'site-open', selector: string, target: CursorTarget, page: Pick<PageContext, 'url' | 'title'>, reason?: string,
     continuation?: { pending: BrowserPendingClick; locale: string; verify: (reply: BrowserApprovalReply, proof: string) => boolean | Promise<boolean> }): BrowserConfirmation {
-    const verb = action === 'click' ? 'click' : 'submit';
+    const verb = action === 'click' ? 'click' : action === 'site-open' ? 'open' : 'submit';
     const card = this.ledger.raiseCard({
       surface: this.o.surface, verb, ...(continuation ? { chatBrowserAction: true as const, approvalLocale: continuation.locale } : { manualBrowserAction: true as const }),
-      question: continuation ? browserApprovalWords('Run this action?', continuation.locale) : reason ? `Do you want to complete this action in the browser?\n${reason}` : 'Do you want to complete this action in the browser?',
+      question: continuation?.pending.summary.kind === 'box-choice'
+        ? browserApprovalWords('Which browser box should sign in to {host}?', continuation.locale).replace('{host}', () => continuation.pending.summary.site)
+        : continuation?.pending.summary.kind === 'account-choice'
+          ? browserApprovalWords('Which saved sign-in should Elanous use for {host}?', continuation.locale).replace('{host}', () => continuation.pending.summary.site)
+
+        : continuation ? browserApprovalWords('Run this action?', continuation.locale) : reason ? `Do you want to complete this action in the browser?\n${reason}` : 'Do you want to complete this action in the browser?',
       detail: continuation ? `${continuation.pending.summary.site} · ${continuation.pending.summary.button}${continuation.pending.summary.credit ? ` · ${continuation.pending.summary.credit.price ?? browserApprovalWords('The price is not shown', continuation.locale)}` : ''}` : `${verb} · ${target.label || selector}`.slice(0, this.o.policy.receipts.inputChars),
       ...page, ctx: { ...page, input: selector },
     }, continuation?.pending.summary.kind?.startsWith('file-') ? browserFilesPolicy.approvalTimeoutMs : continuation?.pending.summary.kind === 'saved-sign-in' ? BROWSER_CHAT_APPROVAL_TIMEOUT_MS : undefined);
@@ -236,14 +261,17 @@ export class WorldBridge {
   }
 
   /** Internal reply transport; deliberately absent from world verbs and the model tool catalog. */
-  async answerBrowserConfirmation(ticket: string, decision: string, proof = ''): Promise<Record<string, unknown>> {
+  async answerBrowserConfirmation(ticket: string, decision: string, proof = '', trusted = false): Promise<Record<string, unknown>> {
     const held = this.browserPending.get(ticket);
     if (!held) return { ok: false, code: 'card-closed', output: 'This approval is closed. Nothing was clicked.' };
-    if ((decision === 'allow-once' || (decision === 'allow-always' && held.pending.summary.kind === 'saved-sign-in')) && !await Promise.resolve().then(() => held.verify({ ticket, decision, digest: held.pending.digest,
+    const choice = decision.startsWith('choice:') ? decision.slice('choice:'.length) : '';
+    const offeredChoice = (held.pending.summary.kind === 'box-choice' || held.pending.summary.kind === 'account-choice') && !!choice && held.pending.summary.choices?.some((item) => item.id === choice);
+    if (held.used && decision !== 'cancelled') return { ok: false, code: 'card-closed', output: 'This approval is closed. Nothing was clicked.' };
+    if (!trusted && (decision === 'allow-once' || decision.startsWith('choice:') || (decision === 'allow-always' && (held.pending.summary.kind === 'saved-sign-in' || held.pending.summary.kind === 'site-open'))) && !await Promise.resolve().then(() => held.verify({ ticket, decision, digest: held.pending.digest,
       expiresAt: this.ledger.card(held.cardId)?.expiresAt ?? '' }, proof)).catch(() => false)) {
       return { ok: false, code: 'approval-unverified', output: browserApprovalWords('The approval reply could not be verified. Nothing was clicked. Ask again.', held.locale) };
     }
-    if (decision !== 'allow-once' && !(decision === 'allow-always' && held.pending.summary.kind === 'saved-sign-in')) held.controller.abort();
+    if (decision === 'cancelled' || (decision !== 'allow-once' && !offeredChoice && !(decision === 'allow-always' && (held.pending.summary.kind === 'saved-sign-in' || held.pending.summary.kind === 'site-open')))) held.controller.abort();
     if (held.used) return { ok: false, code: 'card-closed', output: browserApprovalWords('This approval is closed. Nothing was clicked.', held.locale) };
     held.used = true; // consume before the first await, but let Stop abort an in-flight recheck
     const words = (s: string) => browserApprovalWords(s, held.locale);
@@ -252,15 +280,16 @@ export class WorldBridge {
     const card = this.ledger.card(held.cardId);
     try {
       if (!card || card.status !== 'pending' || Date.parse(card.expiresAt) <= this.now().getTime()) return closed('approval-expired', 'The approval expired. Nothing was clicked.');
-      const allowed = decision === 'allow-once' || (decision === 'allow-always' && held.pending.summary.kind === 'saved-sign-in');
+      const allowed = decision === 'allow-once' || offeredChoice || (decision === 'allow-always' && (held.pending.summary.kind === 'saved-sign-in' || held.pending.summary.kind === 'site-open'));
       const answered = this.ledger.answerCard(card.id, allowed ? 'approve' : 'decline', 'chat-permission');
       if (!answered.ok) return closed('card-closed', 'This approval is closed. Nothing was clicked.');
       if (!allowed) return closed(decision === 'timeout' ? 'approval-expired' : 'approval-denied', decision === 'timeout'
-        ? 'The approval expired. Nothing was clicked.' : decision === 'cancelled' ? 'The action was stopped. Nothing was clicked.' : 'The action was declined. Nothing was clicked.');
+          ? 'The approval expired. Nothing was clicked.' : decision === 'cancelled' ? 'The action was stopped. Nothing was clicked.' : 'The action was declined. Nothing was clicked.');
       if (fileTransfer) clearTimeout(held.timer); // Approval expiry ends the question; an approved file has its separate transfer deadline.
       const result = await held.pending.run(held.controller.signal, decision);
       if (result.ok !== true) {
-        if (fileTransfer) return { ...result, output: words(typeof result.output === 'string' ? result.output : 'No file was transferred.') };
+        if (result.code === 'login-required') return result;
+        if (fileTransfer) return { ...result, output: words(typeof result.output === 'string' ? result.output : result.change === 'page' ? 'The page changed while the question was open. No file was given.' : 'No file was transferred.') };
         const text = result.code === 'approval-result-unknown' ? 'The click result could not be received. Check the page before asking again; do not repeat this click.'
           : result.handoff ? 'The person has this page now. Nothing was clicked.'
           : result.change === 'page' ? 'The page changed. Nothing was clicked. Ask again.'
@@ -270,11 +299,13 @@ export class WorldBridge {
         return { ...result, output: words(text) };
       }
       try {
-        this.recordAction({ action: card.verb, url: String(result.url ?? card.url), title: String(result.title ?? card.title), approvalLocale: held.locale,
+        this.recordAction({ action: card.verb, url: held.pending.summary.kind === 'site-open' ? card.url : String(result.url ?? card.url), title: String(result.title ?? card.title), approvalLocale: held.locale,
           input: '', ok: true, result: words('Completed through chat permission'), ms: 0 });
       } catch { result.auditFailed = true; } // the click already happened; never claim it did not
       return result;
-    } catch {
+    } catch (error) {
+      // The person said yes and the file still did not go in: say why, in our own words. Anything else stays unnamed.
+      if (fileTransfer && error instanceof BrowserActionError) return { ok: false, code: 'file-not-transferred', output: words(error.message) };
       return closed('approval-cancelled', 'The action could not be verified. Nothing was clicked.');
     } finally {
       clearTimeout(held.timer);

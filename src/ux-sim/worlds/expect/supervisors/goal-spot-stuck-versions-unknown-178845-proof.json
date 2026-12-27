@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-STUCK-VERSIONS-UNKNOWN-178845-PROOF": {
+      "expect": "green",
+      "reason": "Versions preparation passes both reported fixed-golden hosts by allowing the pinned bubblewrap and gh downgrade; the pre-repair actuator reproduces apt's refusal.",
+      "greenSince": "0.4.29",
+      "productFiles": [
+        "scripts/res/spot-actuator.sh"
+      ]
+    }
+  }
+}

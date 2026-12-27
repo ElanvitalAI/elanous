@@ -16,8 +16,8 @@ for (const app of existsSync(join(source, '.fixture-dependency-source')) ? readd
   if (!app.isDirectory()) continue;
   const original = join(source, 'apps', app.name, 'node_modules');
   const disposable = join('apps', app.name, 'node_modules');
-  if (existsSync(original) && !existsSync(disposable)) throw Error('C1.1 app dependency folder is missing: expected ' + original + ', observed no ' + disposable);
-  if (!existsSync(original) && lstatSync(disposable, { throwIfNoEntry: false })) throw Error('E1.1 an app without dependencies got a link: expected none for ' + app.name + ', observed ' + disposable);
+  if (existsSync(original) && !existsSync(disposable)) throw Error('C1.1 dependency path in the checkout for ' + app.name + ': expected ' + original + ', observed no ' + disposable);
+  if (!existsSync(original) && lstatSync(disposable, { throwIfNoEntry: false })) throw Error('E1.1 dependency path in the checkout for ' + app.name + ': expected none, observed ' + disposable);
 }
 const scene = process.argv[process.argv.indexOf('run') + 1];
 if (scene.endsWith('missing') && lstatSync('apps/missing/node_modules', { throwIfNoEntry: false })) throw Error('E1 expected no missing app link, observed a dependency folder');
@@ -52,7 +52,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       mkdirSync(dirname(repo), { recursive: true }); execFileSync('git', ['clone', '-q', origin, repo]);
       execFileSync(process.execPath, ['pm', 'pack', '--ignore-scripts', '--destination', root], { cwd: runtimeRoot(), stdio: 'ignore', timeout: 120_000 });
       const archive = readdirSync(root).find(name => name.endsWith('.tgz'));
-      if (!archive) throw new Error('U1 expected an install archive, observed none');
+      if (!archive) throw new Error('U1 install archive: expected an install archive, observed none');
       execFileSync('tar', ['-xzf', join(root, archive), '-C', root], { timeout: 120_000 });
       const installed = join(root, 'package'); symlinkSync(join(runtimeRoot(), 'node_modules'), join(installed, 'node_modules'), 'dir');
       for (const app of ['one', 'two']) {
@@ -83,27 +83,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         env: { ...process.env, HOME: home, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ''}`, ELANOUS_RUNTIME_ROOT: '', ELANOUS_STATE_DIR: state, ELANOUS_STATE_DIR_SOURCE: 'explicit' }, bin: join(installed, fixtureBin),
       });
       const child = measure(); const line = String(child.stdout).split('\n').find(text => text.startsWith('[{'));
-      if (!line) throw new Error(`U1 expected a measurement from the installed command, observed status ${child.status}: ${String(child.stderr).slice(-300)}`);
+      if (!line) throw new Error(`U1 installed measurement: expected a measurement, observed status ${child.status}: ${String(child.stderr).slice(-300)}`);
       const results = JSON.parse(line), measured = results[0], missing = results[1];
-      if (measured?.record.greenSeeds.join(',') !== '1,2,3,4,5') throw new Error(`C1 expected green seeds 1,2,3,4,5, observed ${measured?.record.greenSeeds.join(',') || 'none'}; ${String(measured?.reason ?? 'no result').split('\n')[0]}`);
-      if (measured?.record.without !== 'red' || measured.record.firstRedLine !== 'expected n = 1, observed 2' || !measured.withRunId || !measured.withoutRunId) throw new Error(`U1 expected two runs and red 'expected n = 1, observed 2', observed ${measured?.record.without ?? 'no result'} and ${measured?.record.firstRedLine ?? 'no line'}`);
-      if (missing?.record.without !== 'not measured' || !missing?.reason.includes('fixture-missing')) throw new Error(`E1 expected not measured with fixture-missing, observed ${missing?.record.without ?? 'no result'} and ${String(missing?.reason ?? 'no reason').split('\n')[0]}`);
+      if (measured?.record.greenSeeds.join(',') !== '1,2,3,4,5') {
+        const observed = String(measured?.reason ?? 'no result').replaceAll('\n', ' / ');
+        const parts: string[] = [];
+        if (observed.includes('C1 expected root dependency, observed none')) parts.push(`C1 root dependency path in the checkout: expected the root dependency folder, observed none`);
+        const missingApp = observed.match(/observed no apps\/[^/ ]+\/node_modules/u);
+        if (missingApp) parts.push(`C1.1 app dependency path in the checkout: expected the app dependency folder, ${missingApp[0]}`);
+        if (observed.includes('E1.1 dependency path') || observed.includes('observed apps/missing/node_modules')) parts.push(`E1.1 dependency path for an app without one in the source: expected no dependency-folder link, observed ${observed}`);
+        parts.push(`U1 green seed ids for the installed measurement: expected 1,2,3,4,5, observed ${measured?.record.greenSeeds.join(',') || 'none'}; ${observed}`);
+        throw new Error(parts.join('\u2028'));
+      }
+      if (measured?.record.without !== 'red' || measured.record.firstRedLine !== 'expected n = 1, observed 2' || !measured.withRunId || !measured.withoutRunId) throw new Error(`U1 undo run of a scene that imports a package of one app: expected two runs and red 'expected n = 1, observed 2', observed ${measured?.record.without ?? 'no result'} and ${measured?.record.firstRedLine ?? 'no line'}`);
+      if (missing?.record.without !== 'not measured' || !missing?.reason.includes('fixture-missing')) throw new Error(`E1 record of a scene whose app package is missing: expected not measured with fixture-missing, observed ${missing?.record.without ?? 'no result'} and ${String(missing?.reason ?? 'no reason').split('\n')[0]}`);
       const remainingDependencies = snapshotDependencies();
       const changedFiles = Object.keys(originalDependencies).filter(path => remainingDependencies[path] !== originalDependencies[path]);
-      if (changedFiles.length) throw new Error(`E1.4 real dependency files did not survive checkout removal: expected all ${Object.keys(originalDependencies).length} unchanged, observed ${changedFiles.length} missing or changed (${changedFiles.join(', ')})`);
+      if (changedFiles.length) throw new Error(`E1.4 original dependency files after checkout removal: expected 0 missing or changed, observed ${changedFiles.length} (${changedFiles.join(', ')})`);
       const worktrees = git(repo, 'worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).length;
-      if (worktrees !== 1) throw new Error(`E1 expected one remaining checkout, observed ${worktrees}`);
+      if (worktrees !== 1) throw new Error(`E1 remaining checkout: expected one, observed ${worktrees}`);
       for (const path of ['apps/one/node_modules/fixture-one/index.js', 'apps/two/node_modules/fixture-two/index.js', 'node_modules/root-fixture/index.js']) {
         const contents = existsSync(join(repo, path)) ? readFileSync(join(repo, path), 'utf8') : 'missing';
-        if (contents !== 'module.exports = 1;\n') throw new Error(`E1 expected intact ${path}, observed ${JSON.stringify(contents)}`);
+        if (contents !== 'module.exports = 1;\n') throw new Error(`E1 dependency file ${path}: expected intact content, observed ${JSON.stringify(contents)}`);
       }
       const checkout = join(root, 'existing'); put(checkout, fixtureBin, entry); put(checkout, 'src/product.ts', 'export const n = 1;\n');
       for (const app of ['one', 'two', 'missing']) put(checkout, `apps/${app}/screen.mjs`, `import 'fixture-${app}';\n`);
       put(checkout, 'apps/one/node_modules/fixture-one/index.js', 'module.exports = "existing";\n');
       const existing = sceneRunner(join(repo, 'node_modules'))(checkout, 'demo/fixture', [1]);
       const kept = readFileSync(join(checkout, 'apps/one/node_modules/fixture-one/index.js'), 'utf8');
-      if (existing.status !== 'green' || kept !== 'module.exports = "existing";\n') throw new Error(`E1 expected existing app folder unchanged and green, observed ${existing.status} and ${JSON.stringify(kept)}`);
-      if (lstatSync(join(checkout, 'apps/missing/node_modules'), { throwIfNoEntry: false })) throw new Error('E1 expected no link for missing app, observed a dependency folder');
+      if (existing.status !== 'green' || kept !== 'module.exports = "existing";\n') throw new Error(`E1 dependency folder that the checkout already had: expected it unchanged and the scene green, observed ${existing.status} and ${JSON.stringify(kept)}`);
+      if (lstatSync(join(checkout, 'apps/missing/node_modules'), { throwIfNoEntry: false })) throw new Error('E1 dependency path for the missing app in the existing checkout: expected no link, observed a dependency folder');
       // The real store door reads its landing evidence from the test universe's board.
       put(state, 'release/9.9.9/checklist.json', JSON.stringify({ version: '9.9.9', released: '', dev: 'test', items: [{ id: 'CELL', title: 'fixture', status: 'yellow', evidence: '#1001 landed', updatedAt: '2026-01-01T00:00:00Z', updatedBy: 'OP' }], history: [] }));
       writeFileSync(file, JSON.stringify({ version: '9.9.9', rows: [rows[0]] }));
@@ -113,25 +122,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           env: { ...process.env, HOME: home, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ''}`, ELANOUS_RUNTIME_ROOT: '', ELANOUS_STATE_DIR: state, ELANOUS_STATE_DIR_SOURCE: 'explicit' }, bin: join(installed, fixtureBin),
         });
         const output = String(run.stdout).split('\n').find(text => text.startsWith('[{'));
-        if (!output) throw new Error(`E2 expected a measurement from the shipped command, observed status ${run.status}: ${String(run.stderr).slice(-300)}`);
+        if (!output) throw new Error(`E2 shipped measurement: expected a measurement, observed status ${run.status}: ${String(run.stderr).slice(-300)}`);
         return JSON.parse(output)[0];
       };
       const first = storeMeasure();
-      const records = join(state, 'nexus/undo-records/records.jsonl'), rowFile = join(state, 'nexus/undo-records/rows.jsonl');
-      if (first?.record.without !== 'red' || !existsSync(records)) throw new Error(`E2 expected a sealed red record, observed ${first?.record.without ?? 'none'}: ${first?.reason ?? ''}`);
-      const sealed = sealedOnly(join(state, 'nexus'), readUndoStore(join(state, 'nexus')).records);
-      if (sealed.records.length !== 1 || sealed.unsealed !== 0) throw new Error(`E2 expected one sealed record, observed ${sealed.records.length} sealed and ${sealed.unsealed} unsealed`);
-      const before = readFileSync(records), beforeRows = readFileSync(rowFile), beforeNames = readdirSync(join(state, 'nexus/undo-records')).sort().join(',');
+      const records = join(state, 'undo-records/records.jsonl'), rowFile = join(state, 'undo-records/rows.jsonl');
+      if (first?.record.without !== 'red' || !existsSync(records)) throw new Error(`whole result: expected a sealed red record, observed ${first?.record.without ?? 'none'}: ${first?.reason ?? ''}`);
+      const sealed = sealedOnly(state, readUndoStore(state).records);
+      if (sealed.records.length !== 1 || sealed.unsealed !== 0) throw new Error(`whole result: expected one sealed record, observed ${sealed.records.length} sealed and ${sealed.unsealed} unsealed`);
+      const before = readFileSync(records), beforeRows = readFileSync(rowFile), beforeNames = readdirSync(join(state, 'undo-records')).sort().join(',');
       rmSync(join(repo, 'apps/one/node_modules'), { recursive: true, force: true });
       const failed = storeMeasure();
-      if (failed?.record.without !== 'not measured' || !failed?.reason.includes('fixture-one')) throw new Error(`E2 expected not measured with fixture-one, observed ${failed?.record.without ?? 'none'}: ${failed?.reason ?? ''}`);
-      if (!before.equals(readFileSync(records)) || !beforeRows.equals(readFileSync(rowFile)) || beforeNames !== readdirSync(join(state, 'nexus/undo-records')).sort().join(',')) throw new Error(`E2 expected no new store bytes, observed records ${readFileSync(records).length - before.length} and rows ${readFileSync(rowFile).length - beforeRows.length} extra bytes`);
+      if (failed?.record.without !== 'not measured' || !failed?.reason.includes('fixture-one')) throw new Error(`whole result: expected not measured with fixture-one, observed ${failed?.record.without ?? 'none'}: ${failed?.reason ?? ''}`);
+      if (!before.equals(readFileSync(records)) || !beforeRows.equals(readFileSync(rowFile)) || beforeNames !== readdirSync(join(state, 'undo-records')).sort().join(',')) throw new Error(`whole result: expected no new store bytes, observed records ${readFileSync(records).length - before.length} and rows ${readFileSync(rowFile).length - beforeRows.length} extra bytes`);
       put(repo, 'apps/one/node_modules/fixture-one/package.json', JSON.stringify({ name: 'fixture-one', main: 'index.js' }));
       put(repo, 'apps/one/node_modules/fixture-one/index.js', 'module.exports = 1;\n');
       const restored = storeMeasure(), after = readFileSync(records);
-      if (restored?.record.without !== 'red' || !after.subarray(0, before.length).equals(before) || after.length <= before.length) throw new Error(`E2 expected a new red record after package restoration, observed ${restored?.record.without ?? 'none'} and ${after.length - before.length} new bytes`);
+      if (restored?.record.without !== 'red' || !after.subarray(0, before.length).equals(before) || after.length <= before.length) throw new Error(`whole result: expected a new red record after package restoration, observed ${restored?.record.without ?? 'none'} and ${after.length - before.length} new bytes`);
       ctx.recorder.event('undo-measure.app-packages', { without: measured.record.without }); return { ok: true };
-    } catch (e) { return { ok: false, reason: String(e), diff: String(e) }; }
+    } catch (e) { const message = e instanceof Error ? e.message : String(e); return { ok: false, reason: message, diff: /^(?:[CEU]\d|whole result)/u.test(message) ? message : `whole result: expected scenario to complete, observed ${message}` }; }
     finally { rmSync(root, { recursive: true, force: true }); }
   },
 }];

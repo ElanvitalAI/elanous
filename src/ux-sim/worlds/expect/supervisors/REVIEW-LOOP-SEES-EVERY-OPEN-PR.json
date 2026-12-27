@@ -4,7 +4,7 @@
     "supervisors/REVIEW-LOOP-SEES-EVERY-OPEN-PR": {
       "expect": "green",
       "greenSince": "2026-12-23 REVIEW-LOOP-SEES-EVERY-OPEN-PR",
-      "reason": "Open PRs without a GREEN receipt are reviewed after the GREEN heads: customer files first, then the roster, then the oldest. Young, draft, documents-only and already reviewed heads are not started."
+      "reason": "Open PRs without a GREEN receipt are reviewed after the GREEN heads: customer files first, then the roster, then the oldest, including newly opened heads. Draft, documents-only and already reviewed heads are not started."
     }
   }
 }

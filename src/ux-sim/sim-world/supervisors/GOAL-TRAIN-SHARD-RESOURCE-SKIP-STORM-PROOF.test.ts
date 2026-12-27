@@ -26,7 +26,7 @@ test('C1/U1 · filter before round robin, spread in one pass and report once per
       recordWorldEvents([{ event: 'world-actor', at, by: 'loop:guardian', actor: {
         id: 'host:' + host, kind: 'host', host, mode: 'owner', registered: true, owner: 'RES',
         meta: { ...worker, health: 'healthy', registryHealth: 'ready', factsAt: at, ncpu: 32, load1: 0,
-          readiness: { at, verdict: 'ready', passed: ['base', 'pty_spawn'], failed: [] }, diskFreeMb: 65536,
+          readiness: { at, verdict: 'ready', passed: ['base', 'gate_mirror', 'pty_spawn', 'data_disk'], failed: [] }, diskFreeMb: 65536,
           capacity: { memGb: 64 }, memAvailGb },
       } }], env.RESOURCE_FACTS_LEDGER);
     };

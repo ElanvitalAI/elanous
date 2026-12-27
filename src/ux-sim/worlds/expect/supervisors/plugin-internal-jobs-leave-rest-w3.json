@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PLUGIN-INTERNAL-JOBS-LEAVE-REST-W3": {
+      "expect": "green",
+      "reason": "Empty capability is rejected and existing plugin jobs remain available.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

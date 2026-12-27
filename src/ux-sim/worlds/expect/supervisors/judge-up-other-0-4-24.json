@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-UP-OTHER-0-4-24": {
+      "expect": "green",
+      "greenSince": "2026-12-25 JUDGE-UP-OTHER-0-4-24",
+      "reason": "Tests only: the review-ledger producer already exists on main; this scene proves missing-review refusal and same-head review recovery without changing product code."
+    }
+  }
+}

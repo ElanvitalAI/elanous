@@ -1,10 +1,10 @@
 // kit/mail-door — expected values are literals (rule 11). The ledger is a real MsgStore in a temp dir; the predicate is the
 // shipped graphs/triggers/op-silence-absent.yaml condition, evaluated with the live lastMailAt rule over that ledger.
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { openMsgStore, type MsgStore } from '../../msg/msg-store.js';
 import { evaluatePredicate, parsePredicate, type ConditionProbes } from '../../loops/trigger-conditions.js';
 import { MAIL_DOOR_ENV, enterMailDoor, lastTurnMailAt, mailDoorOf, normalizeMailDoor } from './index.js';
@@ -64,7 +64,7 @@ describe('ledger door column', () => {
 });
 
 describe('op-silence-absent counts only turn mail', () => {
-  const decl = parseYaml(readFileSync(join(import.meta.dir, '../../../graphs/triggers/op-silence-absent.yaml'), 'utf8')) as { loop: { trigger: { condition: { predicate: unknown } } } };
+  const decl = readGraphFile(join(import.meta.dir, '../../../graphs/triggers/op-silence-absent.yaml')) as { loop: { trigger: { condition: { predicate: unknown } } } };
   const pred = parsePredicate(decl.loop.trigger.condition.predicate, 'op-silence-absent');
   const probesOver = (s: MsgStore) => ({
     now: () => new Date(T), handsUpCount: async () => 1,

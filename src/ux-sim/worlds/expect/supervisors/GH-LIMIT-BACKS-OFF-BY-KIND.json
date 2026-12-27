@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GH-LIMIT-BACKS-OFF-BY-KIND": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Recorded limit answers hold the affected roads through the GitHub door."
+    }
+  }
+}

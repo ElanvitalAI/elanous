@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-49542-PROOF": {
+      "expect": "green",
+      "reason": "Proves all four review findings of PR #49542 are resolved through the real reconcileStep, verifyStep, and resourceFacts paths.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

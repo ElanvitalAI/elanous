@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56575-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #56575 fixes publicExportChangedFiles in scripts/ci-public-export-leak-gate.ts for non-git roots, keeps both merged cli-maturity.test.ts behaviors, passes focused tests and state-dir provenance ratchet, and clears proofOnly."
+    }
+  }
+}

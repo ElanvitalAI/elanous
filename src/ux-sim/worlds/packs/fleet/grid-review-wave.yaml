@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GRID-REVIEW-WAVE
+    module: src/ux-sim/sim-world/fleet/grid-review-wave.ts

@@ -1,3 +1,10 @@
+import { dispatchBotControl } from './bot-control.js';
+import { dispatchBotMemory } from './bot-memory.js';
+import { dispatchSecretaryFirstRun } from './secretary-first-run.js';
+import { handleFinanceStudio } from './finance-studio.js';
+import { relayHostChannelRequest } from './meta-auth.js';
+import { relayStoreDeadline } from '../../relay/relay-store-deadline.js';
+import { RELAY_HANDLE_CLAIM_PATH } from '../../members/relay-handle-claim-path.js';
 import { handleCapsuleDetail, type CapsuleDetailSource } from './desktop-capsule-detail.js';
 import { DESKTOP_OWN_NEXUS_PATH, handleDesktopOwnNexus } from './desktop-own-nexus.js';
 import { verifyDesktopSecretHeader } from '../../boot/desktop-secret.js';
@@ -65,6 +72,9 @@ import {
   createDraftMetricsSource,
   type DraftMetricsSource,
 } from "./draft-metrics.js";
+import { handleOwnerQuestion } from "./browser-owner-question.js";
+import { OWNER_QUESTION_PATH } from "../../browser-shared/owner-question.js";
+import { telegramDecisionService } from "../../decisions/telegram-decision-cards.js";
 import {
   DECISIONS_PATH,
   handleDecisions,
@@ -103,6 +113,7 @@ import { listChecklist, type Checklist } from "../../release-loop/checklist.js";
 import { pushEvent, type NexusState } from "../state/state.js";
 import { loggedInIphone, spotAccess, type PeerWhois } from "./spot-access.js";
 import { DEFAULT_NEXUS_HTTP_PORT } from "../default-port.js";
+import { resolveCurrentInstance } from "../../instance/current.js";
 import { effectiveInstanceRoot } from "../../instance/resolve.js";
 import {
   machineForToken,
@@ -274,6 +285,7 @@ import {
   type NotesFromImagesOpts,
 } from "./notes-from-images.js";
 import { handleNotesSave, type NotesSaveOpts } from "./notes-save.js";
+import { handleMeetingNotes, type MeetingNotesOpts } from "./meeting-notes.js";
 import {
   handleImageGenerate,
   handleImageEdit,
@@ -334,6 +346,10 @@ import {
 } from "./fabric-plans.js";
 import { dispatchPersonaRoute } from "./personas.js";
 import { handleMe, operatorSignal } from "./operator.js";
+import { createPlaybookRoute, PlaybookRunner } from "../../kit/test-playbooks/index.js";
+import { runtimeRoot } from "../../instance/cli-bin.js";
+
+let headquartersPlaybookRunner: PlaybookRunner | undefined;
 import { requestDebugAudience } from "./debug-audience.js";
 import { handleGraphRunRoute } from "../../graph-runner/graph-run-api.js";
 import { handleGraphRunFeed, isGraphRunFeedRoute } from "./graph-run-feed.js";
@@ -553,11 +569,13 @@ import {
   handleStaticAppRequest,
   pathMatchesStaticPrefix,
 } from "./static-app.js";
+import { neverKept, sendStatic } from "./static-keep.js";
 import {
   createWsBridge,
   type WsBridgeOpts,
   type WsHandlers,
   type BunServerLike,
+  WS_ACP_PATH,
 } from "../../boot/ws-bridge.js";
 import {
   handleAttachmentGet,
@@ -598,6 +616,7 @@ import {
   handleSessionsStorePlace,
   handleSessionsStoreDelete,
   handleSessionsStorePatch,
+  handleSessionsStoreAppend,
 } from "./sessions-store.js";
 import {
   handleLogsQuery,
@@ -727,7 +746,11 @@ import {
   createConfiguredMembersApi,
   type MembersApi,
 } from "../members/members-api.js";
-import { createMemberStore, type MemberStore } from "../members/member-store.js";
+import { publishedPagesSet } from "../../members/published-pages.js";
+import { startMemberLeaving } from "../members/member-leaving-clock.js";
+import { notReadySentence } from "../../members/not-ready.js";
+import { memberDatabaseIsSet, openMemberServerStore } from "../members/open-member-store.js";
+import type { MemberServerStore } from "../members/member-store.js";
 import { defaultMembersSqlitePath } from "../members/org-admin-store.js";
 import { createNexusRoomsApi, type NexusRoomsApi } from "../../rooms/rooms-nexus.js";
 import { resolveChannelBotToken } from "../../channel-bot-token.js";
@@ -912,6 +935,7 @@ export function membersApiWebChatServingGate(
  * 일치할 때만 뚫린다(원장 recordPin 확장이 여기를 채운다).
  */
 const membersApiWebChatHandleOwners = new WeakMap<object, Map<string, string>>();
+const membersApiWebChatPinVersions = new WeakMap<object, { next: number; members: Map<string, number>; pins: Map<string, number> }>();
 
 /**
  * HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓑ (#39003) — pin-success ledger seam shared by
@@ -929,6 +953,8 @@ export function createRelayWebChatLedger(appHost: object): {
   /** Records a pin attempt: the handle and its owner are recorded only when
    * the pin resolves. */
   recordPin: (handle: string, memberId: string, pin: Promise<unknown>) => void;
+  /** A newly committed claim withdraws this member’s previous local route immediately. */
+  recordClaimedPin: (handle: string, memberId: string, pin: Promise<unknown>) => void;
   /** Clears every recorded handle — the relay connection dropped. */
   onConnectionClosed: () => void;
   /** OP #105017 ⓐ① — 연결 수립 시 «핀 읽기» 채널을 묶는다(끊기면 지워진다). */
@@ -940,27 +966,52 @@ export function createRelayWebChatLedger(appHost: object): {
   const pinOwners =
     membersApiWebChatHandleOwners.get(appHost) ?? new Map<string, string>();
   membersApiWebChatHandleOwners.set(appHost, pinOwners);
+  const versions = membersApiWebChatPinVersions.get(appHost) ?? { next: 0, members: new Map<string, number>(), pins: new Map<string, number>() };
+  membersApiWebChatPinVersions.set(appHost, versions);
+  const recordPin = (handle: string, memberId: string, pin: Promise<unknown>) => {
+    const version = ++versions.next;
+    versions.pins.set(handle, version);
+    // A replacement pin is not trusted until the relay confirms it. Withdraw the
+    // previous route while the new handshake is pending instead of serving a
+    // stale owner through the repin window.
+    const previousOwner = pinOwners.get(handle);
+    handles.delete(handle);
+    pinOwners.delete(handle);
+    if (previousOwner !== undefined)
+      membersApiWebChatPinQueryCache.get(appHost)?.delete(`${previousOwner}\n${handle}`);
+    const memberVersion = versions.members.get(memberId);
+    const current = () => versions.pins.get(handle) === version && versions.members.get(memberId) === memberVersion;
+    void pin.then(() => {
+      if (!current()) return;
+      pinOwners.set(handle, memberId);
+      handles.add(handle);
+      seedWebChatPinQueryCache(appHost, handle, memberId);
+    }, (error) => {
+      if (!current()) return;
+      pinOwners.delete(handle);
+      handles.delete(handle);
+      debug.log("nexus.relay-host", "handle-pin-failed", { errorType: error instanceof Error ? error.name : typeof error });
+    });
+  };
   return {
     handles,
     pinOwners,
-    // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — 핀 성공 시에만 소유자를
-    // 기록하고, 실패 핀은 (회원 홈 링크와 같은 원칙으로) 오래된 소유자 기록까지 지운다.
-    recordPin: (handle, memberId, pin) =>
-      recordWebChatHandlePinOutcome(handles, handle, pin.then(
-        (value) => {
-          pinOwners.set(handle, memberId);
-          // OP #105017 ⓐ① — relay 가 핀을 확인한 순간 질의 캐시를 예열한다.
-          seedWebChatPinQueryCache(appHost, handle, memberId);
-          return value;
-        },
-        (error) => {
-          pinOwners.delete(handle);
-          throw error;
-        },
-      )),
+    recordPin,
+    recordClaimedPin: (handle, memberId, pin) => {
+      versions.members.set(memberId, ++versions.next);
+      for (const [oldHandle, owner] of pinOwners) {
+        if (owner !== memberId || oldHandle === handle) continue;
+        handles.delete(oldHandle);
+        pinOwners.delete(oldHandle);
+        membersApiWebChatPinQueryCache.get(appHost)?.delete(`${memberId}\n${oldHandle}`);
+      }
+      recordPin(handle, memberId, pin);
+    },
     onConnectionClosed: () => {
       handles.clear();
       pinOwners.clear();
+      versions.members.clear();
+      versions.pins.clear();
       // OP #105017 ⓐ② — 끊김: «핀 읽기» 채널·캐시도 비운다(즉시 숨김).
       membersApiWebChatPinQueries.delete(appHost);
       membersApiWebChatPinQueryCache.delete(appHost);
@@ -972,30 +1023,6 @@ export function createRelayWebChatLedger(appHost: object): {
 }
 
 /**
- * HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓑ (#39003) — a handle enters the serving
- * ledger only after the relay confirms the pin; a failed pin removes any stale
- * record so the member home never links a dead chat origin
- * (MEMBER-HOME-WEBCHAT-LINK-WRONG).
- */
-function recordWebChatHandlePinOutcome(
-  webChatHandles: Set<string>,
-  handle: string,
-  pin: Promise<unknown>,
-): void {
-  pin.then(
-    () => {
-      webChatHandles.add(handle);
-    },
-    (error) => {
-      webChatHandles.delete(handle);
-      debug.log("nexus.relay-host", "handle-pin-failed", {
-        errorType: error instanceof Error ? error.name : typeof error,
-      });
-    },
-  );
-}
-
-/**
  * WEBCHAT-PIN-LEDGER-RECONNECT (OP #104299/#104391) — onClose 는 서빙 원장을
  * 비우지만 재연결 배선은 핀 콜백만 다시 건다. 그대로 두면 어떤 내구 claim 도
  * 다시 기록되지 않아 webChatServing 이 false 로 남는다(MEMBER-HOME-WEBCHAT-LINK-WRONG).
@@ -1004,10 +1031,10 @@ function recordWebChatHandlePinOutcome(
  * 거부된 재핀은 그 핸들을 원장 밖에 둔다(fail-closed — 게이트는 false 를 내는 채).
  * 스토어 손잡이는 시험과 공유하는 심(seam)이다.
  */
-export function restoreWebChatHandlePins(
+export async function restoreWebChatHandlePins(
   ledger: ReturnType<typeof createRelayWebChatLedger>,
   pin: (handle: string, memberId: string) => Promise<unknown>,
-  store: Pick<MemberStore, "handleClaims" | "close"> = createMemberStore(),
+  store: Pick<MemberServerStore, "handleClaims" | "close"> = openMemberServerStore(),
   /**
    * WEBCHAT-PIN-RESTORE (POOL-4 #109017) — 핸들 Nexus(minim5) 로컬 스토어는 재시작 뒤
    * 비어 있다(내구 claim 은 GCP 회원 스토어 · relay 정적 claim). relay 가 «이 연결의
@@ -1015,7 +1042,7 @@ export function restoreWebChatHandlePins(
    * relay 가 싣지 않고, 싣더라도 핀 쓰기가 소유자 대조로 거부되어 원장 밖에 남는다.
    */
   relayClaims?: () => Promise<readonly { handle: string; memberId: string }[]>,
-): void {
+): Promise<void> {
   const seen = new Set<string>();
   const replay = (claim: { handle: string; memberId: string }) => {
     const key = `${claim.memberId}\n${claim.handle}`;
@@ -1024,7 +1051,7 @@ export function restoreWebChatHandlePins(
     ledger.recordPin(claim.handle, claim.memberId, pin(claim.handle, claim.memberId));
   };
   try {
-    for (const claim of store.handleClaims()) replay(claim);
+    for (const claim of (await store.handleClaims())) replay(claim);
   } finally {
     store.close();
   }
@@ -1598,6 +1625,7 @@ export function routeBareWebChatHostRequest(
     forwardApi?: (request: Request) => Promise<Response>;
     /** WEBCHAT-SESSION-HANDOFF — 발급된 일회용 토큰의 교환 원장. */
     webChatHandoff?: WebChatHandoffLedger;
+    relayTrafficState?: () => { state: "ok" | "near" | "slow"; endsAt: string } | undefined;
   },
 ): Response | Promise<Response> | undefined {
   let url: URL;
@@ -1612,6 +1640,13 @@ export function routeBareWebChatHostRequest(
   if (!opts.pinnedHandles.has(handle))
     return jsonResponse({ error: "handle-not-pinned" }, 404);
   const pathname = url.pathname;
+  if (pathname === "/app/chat/relay-status" && request.method === "GET") {
+    const refused = webChatCookieRequestRefusal(request, handle);
+    if (refused) return refused;
+    const memberId = webChatSessionMember(request, handle, opts.webChatHandoff);
+    if (!memberId || memberId !== opts.pinOwners?.get(handle)) return jsonResponse({ error: "webchat-session-invalid" }, 401);
+    return Response.json(opts.relayTrafficState?.() ?? { state: "ok" }, { headers: { "cache-control": "no-store" } });
+  }
   // Bare relay requests bypass routeRequest and its browser shell guard.
   if (pathname === "/" || pathname === BARE_WEBCHAT_ENTRY_PREFIX ||
       pathname.startsWith(`${BARE_WEBCHAT_ENTRY_PREFIX}/`)) {
@@ -1683,7 +1718,7 @@ export function routeBareWebChatHostRequest(
   if (isBareStaticAssetRequest(request.method, pathname)) {
     if (!opts.staticDir)
       return jsonResponse({ error: "static-not-wired" }, 404);
-    return handleBareStaticAsset(url, { staticDir: opts.staticDir }, request.method);
+    return sendStatic(request, handleBareStaticAsset(url, { staticDir: opts.staticDir }, request.method));
   }
   if (pathname.startsWith(`${BARE_WEBCHAT_ENTRY_PREFIX}/`)) {
     // 출처: OP #108575 — 착지 문서 갈래(/app/chat/ · 그 하위 자산)도 채팅 쌍
@@ -1713,6 +1748,7 @@ export function routeBareWebChatHostRequest(
       return jsonResponse({ error: "static-not-wired" }, 404);
     return markBareWebChatDocument(handleStaticAppRequest(url, { staticDir: opts.staticDir }))
       .then(markBrowserAppShell)
+      .then((response) => sendStatic(request, response))
       .then((response) => protectBrowserShellResponse(request, response));
   }
   // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — 릴레이 신뢰채널 배선:
@@ -1770,17 +1806,17 @@ let nexusRoomsSingleton: NexusRoomsApi | undefined;
 function nexusRoomsApi(opts: { metaApi?: Parameters<typeof checkAuth>[1] }): NexusRoomsApi {
   if (nexusRoomsSingleton) return nexusRoomsSingleton;
   // Members server only (same switch as defaultMembersApi): signed-in members and their enterprise spaces.
-  const memberStore = process.env.GOOGLE_OAUTH_REDIRECT_URI?.trim() ? createMemberStore() : undefined;
+  const memberStore = process.env.GOOGLE_OAUTH_REDIRECT_URI?.trim() ? openMemberServerStore() : undefined;
   nexusRoomsSingleton = createNexusRoomsApi({
     isOwner: (request) => (opts.metaApi ? checkAuth(request, opts.metaApi) : false),
     ...(memberStore
       ? {
-          memberForSession: (token: string) => {
-            const member = memberStore.memberForSession(token, new Date().toISOString());
-            return member && memberStore.activeForAuth(member.id) ? { id: member.id, name: member.name } : null;
+          memberForSession: async (token: string) => {
+            const member = await memberStore.memberForSession(token, new Date().toISOString());
+            return member && await memberStore.activeForAuth(member.id) ? { id: member.id, name: member.name } : null;
           },
-          memberActive: (memberId: string) => memberStore.activeForAuth(memberId),
-          orgsForMember: (memberId: string) => memberStore.orgsForMember(memberId),
+          memberActive: async (memberId: string) => await memberStore.activeForAuth(memberId),
+          orgsForMember: async (memberId: string) => await memberStore.orgsForMember(memberId),
         }
       : {}),
   });
@@ -1798,7 +1834,8 @@ function defaultMembersApi(
       try {
         const nexusAppHost = candidate as NexusAppHost | undefined;
         if (!process.env.GOOGLE_OAUTH_REDIRECT_URI?.trim()) return null;
-        const memberStore = createMemberStore();
+        const memberStore = openMemberServerStore();
+        startMemberLeaving(memberStore);
         const deploymentAuthority = nexusAppHost
           ? (() => {
               const path = join(
@@ -1810,30 +1847,30 @@ function defaultMembersApi(
               const grantStore = openDeploymentGrantStore(path);
               const resolveOwner = async (appSlug: string, token: string) => {
                 if (!token.startsWith("aps_")) return null;
-                const owner = resolveVerifiedOwner(
+                const owner = await resolveVerifiedOwner(
                   nexusAppHost,
                   appSlug,
                   token,
                   memberStore,
                 );
                 const slot =
-                  owner && memberStore.appSlotForMember(owner.memberId);
+                  owner && await memberStore.appSlotForMember(owner.memberId);
                 return owner &&
-                  memberStore.activeForAuth(owner.memberId) &&
+                  await memberStore.activeForAuth(owner.memberId) &&
                   slot?.appSlug === appSlug &&
                   owner.entitlements["relay.connect"] === true
                   ? { memberId: owner.memberId }
                   : null;
               };
               const activeBinding = async (binding: DeploymentGrantBinding) => {
-                const slot = memberStore.appSlotForMember(binding.memberId);
-                const plan = memberStore.memberPlanForMember(binding.memberId);
+                const slot = await memberStore.appSlotForMember(binding.memberId);
+                const plan = await memberStore.memberPlanForMember(binding.memberId);
                 return (
-                  memberStore.activeForAuth(binding.memberId) &&
+                  await memberStore.activeForAuth(binding.memberId) &&
                   slot?.appSlug === binding.appSlug &&
                   nexusAppHost.slugs.includes(binding.appSlug) &&
                   plan?.entitlements["relay.connect"] === true &&
-                  memberStore.isActiveMemberKeyId(
+                  await memberStore.isActiveMemberKeyId(
                     binding.memberId,
                     binding.relayKeyId,
                   )
@@ -1852,12 +1889,12 @@ function defaultMembersApi(
                   )
                   ?.slice("__Host-elanous_member_session=".length);
                 if (!token) return null;
-                const member = memberStore.memberForSession(
+                const member = await memberStore.memberForSession(
                   decodeURIComponent(token),
                 );
-                const slot = member && memberStore.appSlotForMember(member.id);
+                const slot = member && await memberStore.appSlotForMember(member.id);
                 return member &&
-                  memberStore.activeForAuth(member.id) &&
+                  await memberStore.activeForAuth(member.id) &&
                   slot?.appSlug === appSlug &&
                   nexusAppHost.slugs.includes(appSlug)
                   ? { memberId: member.id }
@@ -1884,7 +1921,9 @@ function defaultMembersApi(
           // ENT-DAEMON-ENTERPRISE-DBPATH: the daemon's own member store lives at
           // defaultMembersSqlitePath(); pass it so the org bucket and market routes
           // (and /v1/space/home storage) are live. Injected test stores stay off.
-          enterpriseDbPath: defaultMembersSqlitePath(),
+          // Its tables sit beside the companies of that file; with the member database the companies live elsewhere, so those routes say they are not ready yet.
+          companyFeaturesPaused: memberDatabaseIsSet(),
+          enterpriseDbPath: memberDatabaseIsSet() ? undefined : defaultMembersSqlitePath(),
           ...(deploymentAuthority ?? {}),
           pinPublicHandle: candidate
             ? (handle, memberId) =>
@@ -1924,19 +1963,19 @@ function defaultMembersApi(
             : undefined,
           ...(nexusAppHost
             ? {
-                issueOwnerSession: (appId, memberId) =>
-                  nexusAppHost.issueOwnerSession(appId, memberId),
+                issueOwnerSession: (appId, memberId) => nexusAppHost.issueOwnerSession(appId, memberId),
+                issueEmailOwnerSession: (appId, memberId) => nexusAppHost.issueOwnerSession(appId, memberId, 'email'),
                 // MEMBER-CONNECT-NO-MOUNT: an unbuilt slot app is not mounted; connect then uses the member issuer.
                 appMounted: (appSlug) => nexusAppHost.slugs.includes(appSlug),
-                resolveVerifiedOwner: (appSlug, credential, members) =>
-                  resolveVerifiedOwner(
+                resolveVerifiedOwner: async (appSlug, credential, members) =>
+                  await resolveVerifiedOwner(
                     nexusAppHost,
                     appSlug,
                     credential,
                     members,
                   ),
-                resolveVerifiedMemberOwner: (credential, members) =>
-                  resolveVerifiedAppMemberOwner(
+                resolveVerifiedMemberOwner: async (credential, members) =>
+                  await resolveVerifiedAppMemberOwner(
                     nexusAppHost,
                     credential,
                     members,
@@ -1955,7 +1994,9 @@ function defaultMembersApi(
             : {}),
           ...(capabilityProviders ? { capabilityProviders } : {}),
         });
-      } catch {
+      } catch (error) {
+        // Said once, or a wrong setting looks like a server that has no members.
+        debug.log('members.api', 'not-opened', { reason: error instanceof Error ? error.message : 'unknown' }, { level: 'error' });
         return null;
       }
     });
@@ -1984,6 +2025,9 @@ export function probeNexusHttpPort(
 export type NexusWsBridgeInit = Omit<WsBridgeOpts, "hostname" | "port">;
 
 export interface NexusHttpServerOpts {
+  /** Outside market data seam for the read-only finance studio. */
+  financeStudioProvider?: import('../../domains/finance-studio.js').FinanceProvider;
+  financeStudioClock?: () => Date;
   /** Optional board screen ports and repository seam; absent ports are reported as unmeasured. */
   designBoards?: Partial<DesignBoardsRouteDeps>;
   peerWhois?: PeerWhois;
@@ -2069,6 +2113,8 @@ export interface NexusHttpServerOpts {
    *  omitted, every meta-API path returns 503 (handlers wired but no
    *  caller). PR i / PR j boot rewire flips this on. */
   metaApi?: MetaApiOpts;
+  /** Headquarters-only YAML test playbook door. */
+  testPlaybooks?: { runner?: PlaybookRunner; /** Is this a PC of the headquarters (default: does it belong to a federation)? */ federation?: boolean };
   /** Isolated simulation home for the desktop secret verifier. */
   desktopSecretHome?: string;
   /** Public member signup API is self-authenticated by OAuth state and member session. */
@@ -2178,6 +2224,8 @@ export interface NexusHttpServerOpts {
    *  installed). Bundled with notesFromImage as the R-OCR.2/3
    *  dogfood unit. */
   notesSave?: NotesSaveOpts;
+  /** MEETING-NOTES-TO-TASKS — POST/GET /v1/notes/meeting and action-item approval/rejection. */
+  meetingNotes?: MeetingNotesOpts;
   /** PR Y2 (PLAN §5 popup synergy follow-up · 2026-05-17) — POST
    *  /v1/image/generate dependencies (vault + OpenAI key). When omitted
    *  the endpoint returns 503. Wired at runNexus boot — vault shared
@@ -2327,8 +2375,8 @@ export function startNexusHttpServer(
 ): NexusHttpServer {
   // Resolve each member-owned app label from its private canonical slot binding.
   // Unbound legacy apps retain the configured host label; retired labels fail at appHost.
-  opts.appHost?.setPublicUserSlugResolver?.((appSlug) =>
-    (
+  opts.appHost?.setPublicUserSlugResolver?.(async (appSlug) =>
+    await (
       opts.membersApi ??
       defaultMembersApi(opts.appHost, opts.capabilityProviders)
     )?.publicUserSlugForApp?.(appSlug),
@@ -2412,11 +2460,12 @@ export function startNexusHttpServer(
   let boundBridge: ReturnType<typeof createWsBridge> | null = null;
   const remoteElsCapabilities = createRemoteElsCapabilities();
 
+  const probeProductionPorts = resolveCurrentInstance().kind === "prod";
   for (let i = 0; i < range; i += 1) {
     const port = startPort + i;
     let occupied = false;
     try {
-      occupied = readProbeVerdict(portProbe(port)) === "occupied";
+      occupied = probeProductionPorts && readProbeVerdict(portProbe(port)) === "occupied";
     } catch {
       occupied = false;
     }
@@ -2444,8 +2493,7 @@ export function startNexusHttpServer(
             ...wsBridgeInit,
             hostname,
             port,
-            acpAudienceForUpgrade: (req) =>
-              requestDebugAudience(req, opts.metaApi),
+            acpAudienceForUpgrade: (req) => acpAudiences.get(req) ?? 'unknown',
           })
         : null;
       // #39009 deadPath ①: expose the winning binding's bridge to the relay
@@ -2560,7 +2608,12 @@ export function startNexusHttpServer(
       if (!/^\d+:[^\s:]+$/.test(roomsTelegramToken) || otherTokens.some((token) => token?.split(":")[0] === botId)) {
         debug.log("rooms.telegram", "poller-refused", { reason: "invalid-or-shared-bot-token" });
       } else {
-        stopRoomsTelegram = nexusRoomsApi(opts).startTelegram(roomsTelegramToken);
+        // The server is up before the poller; a stop that comes first ends the poller as soon as it is there.
+        let stopped = false, stopPoller: (() => void) | undefined;
+        stopRoomsTelegram = () => { stopped = true; stopPoller?.(); };
+        void Promise.resolve(nexusRoomsApi(opts).startTelegram(roomsTelegramToken))
+          .then((stop) => { if (stopped) stop(); else stopPoller = stop; })
+          .catch(() => debug.log("rooms.telegram", "poller-refused", { reason: "invalid-binding-policy-or-poll-lock" }));
       }
     } catch {
       debug.log("rooms.telegram", "poller-refused", { reason: "invalid-binding-policy-or-poll-lock" });
@@ -2578,6 +2631,7 @@ export function startNexusHttpServer(
   const stopInsideRelay = startInsideEventRelay();
   let serverStopped = false;
   let relayConnection: RelayHostConnection | undefined;
+  let relayTrafficState: { state: "ok" | "near" | "slow"; endsAt: string } | undefined;
   let relayAttemptController: AbortController | undefined;
   let relayRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let relayRetryDelayMs = 1_000;
@@ -2616,11 +2670,24 @@ export function startNexusHttpServer(
           // WEBCHAT-SESSION-HANDOFF: 핀 원장과 수명을 같이하는 핸드오프 원장.
           const handoffLedger = createWebChatHandoffLedger(opts.appHost!);
           const identity = await loadOrCreateRelayHostIdentity(identityPath);
+          let managedHandle: string | undefined;
           const connection = await connectRelayHost({
             relayUrl: relayConfig.url!,
             daemonKeys: identity.daemonKeys,
             hostSigningKey: identity.hostSigningKey,
+            onTrafficState: (state) => { relayTrafficState = state; },
             ...(getMemberToken ? { getMemberToken } : {}),
+            ...(relayConfig.memberNexusUrl && memberKeyPath ? { managedEnrollment: {
+              nexusUrl: relayConfig.memberNexusUrl,
+              readMemberKey: () => readRelayMemberKeyFile(memberKeyPath),
+              onEnrolled: (lease) => {
+                if (managedHandle && managedHandle !== lease.user) {
+                  ledger.handles.delete(managedHandle); ledger.pinOwners.delete(managedHandle);
+                }
+                managedHandle = lease.user;
+                ledger.recordPin(lease.user, lease.ownerMemberId, Promise.resolve());
+              },
+            } } : {}),
             // (출처: #39104) 서비스 자격 — 핀 읽기만. JUD must ⓑ(#105797): 배선은
             // 조건부다 — 토큰 회전 경로가 없으면 getMemberServiceToken 가
             // undefined 라 이 필드가 아예 빠진다. 연결은 그대로 성립하고 핀 읽기
@@ -2640,6 +2707,7 @@ export function startNexusHttpServer(
                 pinOwners: ledger.pinOwners,
                 // WEBCHAT-SESSION-HANDOFF — 일회용 토큰 교환 원장.
                 webChatHandoff: handoffLedger,
+                relayTrafficState: () => relayTrafficState,
                 ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
                // #39009 deadPath ①: appHost.handle 404s every `--`-less
                 // bare host, so the allowlisted chat pair never reached a
@@ -2730,7 +2798,7 @@ export function startNexusHttpServer(
             membersApiPublicHandlePins.set(
               opts.appHost!,
               (handle, memberId) =>
-                ledger.recordPin(handle, memberId, pin(handle, memberId)),
+                ledger.recordClaimedPin(handle, memberId, pin(handle, memberId)),
             );
             // WEBCHAT-PIN-LEDGER-RECONNECT (OP #104299/#104391) — 위 배선은 새
             // 핀만 기록한다. 끊김(onClose)이 이미 원장을 비웠으므로 연결이
@@ -2739,7 +2807,7 @@ export function startNexusHttpServer(
             // OP #105017 ⓐ① — 연결 수립마다 «핀 읽기» 채널을 묶는다(자격은
             // 연결의 host 인증 · 판정은 relay 불리언 응답만).
             ledger.setPinQueryChannel(connection.publicHandlePinQuery.bind(connection));
-            restoreWebChatHandlePins(
+            void restoreWebChatHandlePins(
               ledger,
               pin,
               undefined,
@@ -2919,14 +2987,21 @@ function remoteElsRequestOrigin(req: Request, opts: NexusHttpServerOpts, server:
  * routeRequest opts 객체마다 한 번만 묶인다(WeakSet 중복 방지).
  */
 const relayHostChannelMemberWired = new WeakSet<object>();
-function wireRelayHostChannelMember(opts: NexusHttpServerOpts): void {
+/** What the member store said about this request, for the two checks that cannot wait. No answer = refused. */
+const relayHostMembers = new WeakMap<Request, { memberId: string }>();
+const acpAudiences = new WeakMap<Request, Awaited<ReturnType<typeof requestDebugAudience>>>();
+/** Every other request goes on at once. */
+function wireRelayHostChannelMember(req: Request, opts: NexusHttpServerOpts): Promise<void> | undefined {
   const memberForScope = opts.membersApi?.memberForScope?.bind(opts.membersApi);
-  if (!opts.metaApi || !memberForScope || relayHostChannelMemberWired.has(opts.metaApi)) return;
-  relayHostChannelMemberWired.add(opts.metaApi);
-  if (!opts.metaApi.relayHostChannelMember) {
-    opts.metaApi.relayHostChannelMember = (req: Request) =>
-      memberForScope(req, 'relay.connect') ?? null;
+  if (!opts.metaApi || !memberForScope) return;
+  if (!relayHostChannelMemberWired.has(opts.metaApi)) {
+    if (opts.metaApi.relayHostChannelMember) return;
+    relayHostChannelMemberWired.add(opts.metaApi);
+    opts.metaApi.relayHostChannelMember = (asked: Request) => relayHostMembers.get(asked) ?? null;
   }
+  if (!relayHostChannelRequest(req) || !req.headers.get('authorization')?.startsWith('Bearer emt_')) return;
+  return Promise.resolve(memberForScope(req, 'relay.connect'))
+    .then((member) => { if (member) relayHostMembers.set(req, { memberId: member.memberId }); });
 }
 
 export async function routeRequest(
@@ -2947,7 +3022,8 @@ export async function routeRequest(
   const peer = (server as BunServerLike & {
     requestIP?: (request: Request) => { address: string } | null;
   }).requestIP?.(req)?.address;
-  const access = await spotAccess(req, peer, opts.peerWhois);
+  const accessResult = spotAccess(req, peer, opts.peerWhois);
+  const access = accessResult instanceof Promise ? await accessResult : accessResult;
   if (access === "deny" || (access !== "query" &&
       mainListenerRequiresTailnetIdentity(inboundPath) && !isVerifiedTailnetRequest(req))) {
     return jsonResponse({ error: "forbidden" }, 403);
@@ -2956,7 +3032,8 @@ export async function routeRequest(
   // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — 위
   // wireRelayHostChannelMember 로 decideAuth 의 emt_ 신뢰채널 갈래에 회원 토큰
   // 검증기를 주입한다(라우팅 첫 checkAuth 전).
-  wireRelayHostChannelMember(opts);
+  const relayMember = wireRelayHostChannelMember(req, opts);
+  if (relayMember) await relayMember;
   // ADMIN-ELANOUS-AI-HQ-NEXUS (0.4.12 P0) — pin admin.elanous.ai as default-deny
   // operator-only HQ Nexus before appHost or any unauthenticated /app or /v1 route.
   const adminNexusHost = isAdminNexusHostRequest(req);
@@ -3265,6 +3342,7 @@ async function routeShellRequest(
   // no Response is sent here. On a Response, the path matched a WS
   // endpoint but couldn't upgrade (e.g., adapter unavailable → 404).
   if (bridge) {
+    if (new URL(req.url).pathname === WS_ACP_PATH) acpAudiences.set(req, await requestDebugAudience(req, opts.metaApi).catch(() => 'unknown' as const));
     const wsRes = bridge.tryUpgrade(req, server);
     if (wsRes !== undefined) return wsRes;
     // wsRes === undefined here covers both 'upgraded successfully'
@@ -3284,6 +3362,18 @@ async function routeShellRequest(
   const url = new URL(req.url);
   const { pathname } = url;
   const method = req.method;
+
+  // TEST-PLAYBOOKS-RUN — the headquarters' own page only, behind the same proof as that page (decisions-route.ts: the owner's credential
+  // on a PC of the headquarters). Anyone else receives a not-found response so the hidden door is not disclosed.
+  if (pathname === "/v1/playbooks" || pathname.startsWith("/v1/playbooks/")) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return new Response(null, { status: 404 });
+    // A customer is the owner of their own PC too: the tests belong to a PC of the headquarters, as on its page (decisions-route.ts).
+    const { inFederation } = require("../../kit/elan-organ/blocked-route.js") as typeof import("../../kit/elan-organ/blocked-route.js");
+    const { orgFilePath } = require("../../org/org-map.js") as typeof import("../../org/org-map.js");
+    if (!(opts.testPlaybooks?.federation ?? inFederation(orgFilePath()))) return new Response(null, { status: 404 });
+    const runner = opts.testPlaybooks?.runner ?? (headquartersPlaybookRunner ??= new PlaybookRunner({ root: runtimeRoot(), stateRoot: effectiveInstanceRoot() }));
+    return (await createPlaybookRoute({ runner, authorize: () => true }))(req);
+  }
 
   // Operator proxy credentials are distinct from the owner bearer. The ops handler
   // performs its own operatorSignal gate before reading any run or checklist data.
@@ -3350,10 +3440,8 @@ async function routeShellRequest(
         credential !== "bearer-match" &&
         credential !== "temp-token")
     ) {
-      debug.log("graphs.run", "refused", {
-        path: pathname,
-        source: signal.operatorSource,
-      });
+      // The graph id is caller-controlled and may contain credentials. Do not log it.
+      debug.log("graphs.run", "refused", { source: signal.operatorSource });
       return jsonResponse({ error: "forbidden" }, 403);
     }
     const routed = handleGraphRunRoute(method, pathname);
@@ -3410,7 +3498,7 @@ async function routeShellRequest(
     if (!isResourceLedgerTransportSecure(req, opts, server))
       return jsonResponse({ error: "secure-transport-required" }, 403);
     let binding: { memberId: string; sessionDigest: string } | null | undefined;
-    try { binding = (opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))?.sessionBinding?.(req); }
+    try { binding = await (opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))?.sessionBinding?.(req); }
     catch { return jsonResponse({ error: "forbidden" }, 403); }
     if (!binding || new URL(req.url).search) return jsonResponse({ error: "forbidden" }, 403);
     const nonce = randomBytes(16).toString("base64");
@@ -3514,7 +3602,7 @@ retry.addEventListener('click',async()=>{
     if (req.headers.get("origin") !== origin || new URL(req.url).search)
       return jsonResponse({ error: "forbidden" }, 403);
     let binding: { memberId: string; sessionDigest: string } | null | undefined;
-    try { binding = (opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))?.sessionBinding?.(req); }
+    try { binding = await (opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))?.sessionBinding?.(req); }
     catch { return jsonResponse({ error: "forbidden" }, 403); }
     return binding && remoteElsCapabilities?.revoke(revokeRemoteEls[1]!, origin, binding)
       ? jsonResponse({ ok: true }) : jsonResponse({ error: "not-found" }, 404);
@@ -3532,7 +3620,7 @@ retry.addEventListener('click',async()=>{
     let binding: { memberId: string; sessionDigest: string } | null | undefined;
     try {
       const members = opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders);
-      binding = members?.sessionBinding?.(req);
+      binding = await members?.sessionBinding?.(req);
       if (!members?.activeSessionDigest || !binding) return jsonResponse({ error: "consent-required" }, 403);
     } catch { return jsonResponse({ error: "consent-required" }, 403); }
     if (!binding || !remoteElsCapabilities) return jsonResponse({ error: "consent-required" }, 403);
@@ -3573,7 +3661,7 @@ retry.addEventListener('click',async()=>{
     let scoped = false;
     if (scopedBinding) {
       try {
-        scoped = !!(opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))
+        scoped = !!await (opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))
           ?.activeSessionDigest?.(scopedBinding.memberId, scopedBinding.sessionDigest);
       } catch { scoped = false; }
     }
@@ -3589,7 +3677,7 @@ retry.addEventListener('click',async()=>{
       if (scopedBinding) {
         try {
           if (!remoteElsCapabilities?.bindingFor(presented, remoteElsRequestOrigin(req, opts, server), method, pathname)
-            || !(opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))
+            || !await (opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))
             ?.activeSessionDigest?.(scopedBinding.memberId, scopedBinding.sessionDigest))
             return jsonResponse({ error: "unauthorized" }, 401);
         } catch { return jsonResponse({ error: "unauthorized" }, 401); }
@@ -3709,7 +3797,7 @@ retry.addEventListener('click',async()=>{
         requestIP?: (request: Request) => { address: string } | null;
       }
     ).requestIP?.(req)?.address;
-    const memberToken = membersApi?.memberForScope?.(req, "llm.proxy", peer);
+    const memberToken = await membersApi?.memberForScope?.(req, "llm.proxy", peer);
     const host = req.headers.get("host") ?? new URL(req.url).host;
     const tailPeer =
       !!peer &&
@@ -3783,6 +3871,13 @@ retry.addEventListener('click',async()=>{
     });
   }
 
+  if (pathname === "/v1/internal/relay-usage") {
+    if (method !== "POST" || !secureMemberTransport(req, opts, server))
+      return jsonResponse({ error: "not-found" }, 404);
+    const membersApi = opts.membersApi ?? defaultMembersApi(opts.appHost);
+    return membersApi?.handleRelayUsage?.(req) ?? jsonResponse({ error: "not-found" }, 404);
+  }
+
   if (pathname === "/v1/tokens/introspect") {
     if (method !== "POST")
       return jsonResponse({ error: "method-not-allowed" }, 405);
@@ -3792,9 +3887,17 @@ retry.addEventListener('click',async()=>{
     if (!audience || !/^[a-f0-9]{64}$/.test(audience))
       return jsonResponse({ error: "invalid-request" }, 400);
     const membersApi = opts.membersApi ?? defaultMembersApi(opts.appHost);
-    const member = membersApi?.memberForScope?.(req, "relay.connect", audience);
+    let member: Awaited<ReturnType<NonNullable<MembersApi["memberForScope"]>>> | undefined;
+    try { member = await relayStoreDeadline(() => membersApi?.memberForScope?.(req, "relay.connect", audience)); }
+    catch { return jsonResponse({ error: "member-store-unavailable" }, 503); }
+    let monthLimit: "free" | "unlimited" = "free";
+    if (member) {
+      try { if (await relayStoreDeadline(() => membersApi?.relayMonthLimit?.(member!.memberId)) === "unlimited") monthLimit = "unlimited"; }
+      catch { /* A missing or unavailable plan never grants an exemption. */ }
+    }
     return member
-      ? new Response(JSON.stringify({ memberId: member.memberId }), {
+      ? new Response(JSON.stringify({ memberId: member.memberId,
+          monthLimit }), {
           status: 200,
           headers: {
             "content-type": "application/json",
@@ -3812,7 +3915,7 @@ retry.addEventListener('click',async()=>{
       opts.membersApi ??
       defaultMembersApi(opts.appHost, opts.capabilityProviders);
     return membersApi?.handleToken
-      ? membersApi.handleToken(req)
+      ? await membersApi.handleToken(req)
       : jsonResponse({ error: "members-not-configured" }, 503);
   }
 
@@ -3865,7 +3968,7 @@ retry.addEventListener('click',async()=>{
         const passed = !!opts.metaApi && checkAuth(req, opts.metaApi);
         // A server with members needs the signed-in one: the owner's key alone names nobody there.
         // One person's own computer has no members, so its owner is the person.
-        if (members) person = passed ? members.sessionBinding?.(req)?.memberId ?? null : null;
+        if (members) person = passed ? (await members.sessionBinding?.(req))?.memberId ?? null : null;
         else if (passed && ownerCredentialAuth(req)) person = "owner";
       } catch { /* fail closed */ }
       return handleDesignBoards(req, pathname, { ...opts.designBoardsDeps, person });
@@ -3986,6 +4089,13 @@ retry.addEventListener('click',async()=>{
     const { handleElsPopupTerminal } = await import("./els-popup-terminal-route.js");
     return handleElsPopupTerminal(req, effectiveInstanceRoot());
   }
+  if (pathname === "/v1/desktop/elan-sim") {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, OPTIONS");
+    const { handleDesktopElanSim } = await import("./desktop-elan-sim.js");
+    const response = await handleDesktopElanSim(req, request => !!opts.metaApi && checkAuth(request, opts.metaApi));
+    response.headers.set("access-control-allow-origin", "*");
+    return response;
+  }
   if (pathname === DESKTOP_ELAN_CARDS_PATH) {
     const { handleDesktopElanCards } = await import("./desktop-elan-cards.js");
     const { effectiveInstanceRoot } = await import("../../instance/resolve.js");
@@ -4048,11 +4158,14 @@ retry.addEventListener('click',async()=>{
       tuiMemberSessionPath(elanousConfigDir(), process.env.ELANOUS_MEMBER_SESSION_FILE),
     ));
   }
-  if (pathname === MEMBER_ORG_CODE_PATH && req.headers.has("authorization") &&
+  if ((pathname === MEMBER_ORG_CODE_PATH || pathname === RELAY_HANDLE_CLAIM_PATH) && req.headers.has("authorization") &&
       !secureMemberTransport(req, opts, server)) {
     return jsonResponse({ error: "secure-transport-required" }, 403);
   }
   if (orgMarketRoute && opts.orgMarketApi) {
+    const memberPolicy = opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders);
+    if (await memberPolicy?.authMethodForRequest?.(req) === 'email')
+      return jsonResponse({ error: 'google-signin-required-for-company' }, 403);
     const response = await opts.orgMarketApi.handle(req);
     if (response) return response;
   }
@@ -4060,7 +4173,8 @@ retry.addEventListener('click',async()=>{
     enterpriseMemberRoute ||
     pathname.startsWith("/v1/members") ||
     pathname.startsWith("/v1/member/keys") ||
-    pathname.startsWith("/v1/member/tokens")
+    pathname.startsWith("/v1/member/tokens") ||
+    (pathname.startsWith("/v1/sites/") && publishedPagesSet())
   ) {
     const membersApi =
       opts.membersApi ??
@@ -4077,7 +4191,7 @@ retry.addEventListener('click',async()=>{
     // forwarded address only when the immediate socket is that loopback proxy;
     // never let a direct caller select another caller's rate bucket.
     if (
-      pathname.startsWith("/v1/members/connect/") &&
+      (pathname.startsWith("/v1/members/connect/") || pathname === "/v1/members/email-code/request" || pathname === "/v1/members/desktop/start") &&
       (socketAddress === "127.0.0.1" || socketAddress === "::1")
     ) {
       const forwarded = req.headers.get("x-forwarded-for");
@@ -4161,6 +4275,9 @@ retry.addEventListener('click',async()=>{
     }
     if (typeof memberId !== "string" || !memberId)
       return jsonResponse({ error: "unauthorized" }, 401);
+    // What Telegram saves asks the member file from before the member database, so a new connection would do nothing.
+    if (memberDatabaseIsSet())
+      return jsonResponse({ error: "telegram-paused", message: notReadySentence(req.headers.get("accept-language")) }, 503);
     return jsonResponse({
       code: issueTelegramMemberCode(opts.scraps.instanceRoot, memberId),
       expiresInSeconds: 600,
@@ -4284,6 +4401,19 @@ retry.addEventListener('click',async()=>{
       },
     });
     return (await api(req)) ?? jsonResponse({ error: "not-found" }, 404);
+  }
+  if (
+    pathname === "/v1/notes/meeting" ||
+    pathname.startsWith("/v1/notes/meeting/")
+  ) {
+    if (!opts.meetingNotes) {
+      return jsonResponse({ error: "meeting-notes-not-wired" }, 503);
+    }
+    return handleMeetingNotes(req, {
+      ...opts.meetingNotes,
+      checkAuth: opts.meetingNotes.checkAuth ?? (opts.metaApi ? (r) => checkAuth(r, opts.metaApi!) : undefined),
+      metaApi: opts.meetingNotes.metaApi ?? opts.metaApi,
+    });
   }
   // OAuth 동적 클라이언트 등록(RFC 7591) — Elanous 는 OAuth 를 쓰지 않는다. 405 대신 «이렇게 등록하라»를 돌려준다.
   if (method === "POST" && pathname === "/register") {
@@ -5092,6 +5222,7 @@ retry.addEventListener('click',async()=>{
       policy: () => loadDesktopTerminalLaunchers(),
       which: (command: string) => (installedOnPath(command, getCapturedEnv() as NodeJS.ProcessEnv) ? command : null),
       signIn: () => desktopLauncherSignIn(loadDesktopTerminalLaunchers().signIn.cacheMs),
+      sshHosts: async () => (await import("./ssh-hosts.js")).readSshHosts(),
     });
   }
   // DESKTOP-TERM-SPLIT — the desktop panes' shells: alive and last output (the sidebar's status dots).
@@ -5124,6 +5255,27 @@ retry.addEventListener('click',async()=>{
       // COPILOT-ABSORB — the entry line (first screen · chat) drafts the checks and runs in the chat's project folder.
       draft: liveCopilotDraft(stateRoot),
       projectFolder: (id: string) => copilotProject(id)?.primaryFolder ?? null,
+    });
+  }
+  // CHAT-PAGE-OPENS-IN-BROWSER — a chat card's page in a browser tab (made-page-tab-route.ts): the owner hands it over, the page itself has no rights.
+  if (pathname === "/v1/made-pages") {
+    if (method === "OPTIONS") return corsPreflight("POST, OPTIONS");
+    const { handleMadePages } = await import("./made-page-tab-route.js");
+    return handleMadePages(req, (request) => !!opts.metaApi && checkAuth(request, opts.metaApi) && ownerCredentialAuth(request));
+  }
+  if (pathname.startsWith("/made/")) {
+    const { madePageAt } = await import("./made-page-tab-route.js");
+    const page = madePageAt(method, pathname);
+    if (page) return page;
+  }
+  // WORK-PARTS — the made pages of this computer and what visitors sent to them (works-route.ts). Owner only.
+  if (pathname === "/v1/works" || pathname.startsWith("/v1/works/")) {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, PUT, OPTIONS");
+    const { handleWorks } = await import("./works-route.js");
+    return handleWorks(req, {
+      // names and phone numbers: the owner's own credential, not a member's, a setup key's or an open door's
+      authorize: (request) => !!opts.metaApi && checkAuth(request, opts.metaApi) && ownerCredentialAuth(request),
+      root: effectiveInstanceRoot(),
     });
   }
   // DESKTOP-UTILITIES-MENU · Notes — Markdown notes in the folder the person picked (Obsidian vault or any plain folder ·
@@ -5277,6 +5429,12 @@ retry.addEventListener('click',async()=>{
     });
     if (answer) return answer;
   }
+  if (pathname === OWNER_QUESTION_PATH || pathname.startsWith(`${OWNER_QUESTION_PATH}/`)) {
+    return handleOwnerQuestion(req, {
+      authorize: (request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
+      hurry: () => { void telegramDecisionService()?.tick().catch(() => undefined); },
+    });
+  }
   if (method === "GET" && pathname === DECISIONS_PATH) {
     return handleDecisions(req, {
       authorize: (request) =>
@@ -5417,6 +5575,11 @@ retry.addEventListener('click',async()=>{
   // Templates POST handled here too (PR κ).
   // Config / secrets PUT/POST/DELETE here too (PR μ).
   if (method !== "GET") {
+    if (pathname.startsWith('/v1/secretary/')) {
+      if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: 'unauthorized' }, 401);
+      const result = await dispatchSecretaryFirstRun(req, pathname);
+      if (result) return result;
+    }
     if (pathname === "/v1/board" || pathname.startsWith("/v1/board/")) {
       const response = await handleBoardRoute(req, pathname, {
         store: opts.boardEventStore,
@@ -5987,10 +6150,20 @@ retry.addEventListener('click',async()=>{
         ? handleChildLlmSet(req)
         : handleAnswerPrioritySet(req);
     }
+    if (pathname === "/v1/bots/control") {
+      if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+      const result = await dispatchBotControl(req, pathname);
+      if (result) return result;
+    }
+    if (pathname.startsWith("/v1/bots/") && pathname.includes("/memory")) {
+      if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+      const result = await dispatchBotMemory(req, pathname);
+      if (result) return result;
+    }
     // Persona creation and editing require owner auth before parsing a write body.
     if (
       (method === "POST" && pathname === "/v1/personas") ||
-      (method === "PATCH" && pathname.startsWith("/v1/personas/"))
+      ((method === "PATCH" || method === "DELETE") && pathname.startsWith("/v1/personas/"))
     ) {
       if (!opts.metaApi || !checkAuth(req, opts.metaApi))
         return jsonResponse({ error: "unauthorized" }, 401);
@@ -6385,6 +6558,18 @@ retry.addEventListener('click',async()=>{
     // 라이브 세션 관리 — POST /v1/sessions/store/:id/fork (히스토리 복사 새 세션).
     if (
       pathname.startsWith("/v1/sessions/store/") &&
+      pathname.endsWith("/messages") &&
+      method === "POST"
+    ) {
+      if (!opts.metaApi)
+        return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
+      const id = decodeURIComponent(
+        pathname.slice("/v1/sessions/store/".length, -"/messages".length),
+      );
+      return handleSessionsStoreAppend(req, id, opts.metaApi);
+    }
+    if (
+      pathname.startsWith("/v1/sessions/store/") &&
       pathname.endsWith("/fork") &&
       method === "POST"
     ) {
@@ -6465,6 +6650,10 @@ retry.addEventListener('click',async()=>{
     // (2026-05-09) since `method !== 'GET'` outer guards it out.
     if (pathname === "/v1/hitl/test-pushcut" && method === "POST") {
       return handleHitlTestPushcut(req);
+    }
+    if (pathname === "/v1/finance/screen" && method === "POST") {
+      if (!opts.metaApi) return jsonResponse({ error: "unauthorized" }, 401);
+      return handleFinanceStudio(req, opts.metaApi, opts.financeStudioProvider, opts.financeStudioClock);
     }
     // P8c — daemon-integrated HITL 매매 제안. verify 게이트 → Pushcut(아이폰)
     // 2단계 승인(requestConfirmation이 pending 등록 → 콜백 resolve). executor
@@ -6750,7 +6939,9 @@ retry.addEventListener('click',async()=>{
   // through to the 404 below.
   if (pathMatchesStaticPrefix(pathname)) {
     if (opts.staticDir) {
-      return markBrowserAppShell(handleStaticAppRequest(url, { staticDir: opts.staticDir }));
+      const answer = await markBrowserAppShell(handleStaticAppRequest(url, { staticDir: opts.staticDir }));
+      // The HQ address opens only after a sign-in: nothing from it stays in a browser.
+      return sendStatic(req, isAdminNexusHostRequest(req) ? neverKept(answer) : answer);
     }
     return jsonResponse({ error: "static-not-wired" }, 404);
   }
@@ -6758,9 +6949,14 @@ retry.addEventListener('click',async()=>{
   // false unless this daemon's config has operator.enabled.
   if (pathname === "/v1/me" && req.method === "GET")
     return handleMe(req, opts.metaApi ?? ({} as MetaApiOpts));
+  if (pathname === "/v1/feature-viewer" && req.method === "GET") {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401); // 출처: existing authenticated local meta API.
+    return jsonResponse(await opts.metaApi.featureViewerRefresh?.() ?? { member: false, company: false });
+  }
   if (pathname === "/v1/health") {
     return handleHealth(opts.state, opts.registry, {
       bindHost: bind.hostname,
+      bindPort: bind.port,
       ...(opts.setup ? { setup: opts.setup } : {}),
     });
   }
@@ -7622,10 +7818,25 @@ retry.addEventListener('click',async()=>{
     });
     if (result) return result;
   }
+  if (pathname === "/v1/bots/control") {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+    const result = await dispatchBotControl(req, pathname);
+    if (result) return result;
+  }
+  if (pathname.startsWith("/v1/bots/") && pathname.includes("/memory")) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+    const result = await dispatchBotMemory(req, pathname);
+    if (result) return result;
+  }
   // R3 (BACKLOG-pwa-mobile-readiness #5 · 2026-05-09) —
   // POST /v1/notification-action lives in the method!=='GET' block
   // above (around line 445) where the other POST routes are.
   // §6.4 (2026-05-09) — personas REST (read-only · global registry).
+  if (pathname.startsWith('/v1/secretary/')) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: 'unauthorized' }, 401);
+    const result = await dispatchSecretaryFirstRun(req, pathname);
+    if (result) return result;
+  }
   // /v1/personas[/:personaId]
   if (pathname === "/v1/personas" || pathname.startsWith("/v1/personas/")) {
     const result = await dispatchPersonaRoute(req, pathname);

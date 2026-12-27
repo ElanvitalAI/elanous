@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/BOT-TEMPLATE-CARRIES-NO-MEMORY": {
+      "expect": "green",
+      "greenSince": "BOT-TO-TEMPLATE-SHOWS-WHAT-LEAVES",
+      "reason": "A template is reviewed and checked without carrying private bot data."
+    }
+  }
+}

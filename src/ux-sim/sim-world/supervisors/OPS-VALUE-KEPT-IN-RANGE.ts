@@ -33,9 +33,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const store = OpsValueStore.open(stateRoot)!;
     store.set(SEATS, 7.5, 'OP', 'synthetic', null, new Date().toISOString()); store.close(); resetOpsValuesMemo();
     const wrongShape = seats({ min: 0, max: 32 });
-    const seen = { before, taken, oldBuild, newBuild, narrower, wrongShape, aboveEveryBuild: await set(SEATS, '65'), moneyWithoutTheCeo: await set(MONEY, '900') };
+    const aboveEveryBuildSet = await set(SEATS, '65');
+    const aboveEveryBuild = seats({ min: 0, max: 32 });
+    const moneyWithoutTheCeo = await set(MONEY, '900');
+    const moneyWithApproval = await setOpsValue({ key: MONEY, value: '10001', by: 'CROWN', why: 'synthetic CEO «approved money boundary test»' }, { stateRoot });
+    const moneyRow = OpsValueStore.open(stateRoot)!;
+    const moneyEvents = moneyRow.history(MONEY, 20);
+    moneyRow.close();
+    const seen = {
+      before, taken, oldBuild, newBuild, narrower, wrongShape, aboveEveryBuild, aboveEveryBuildSet,
+      moneyWithoutTheCeo,
+      moneyWithApproval: moneyWithApproval.ok,
+      moneyApprovalError: moneyWithApproval.error,
+      moneyRejectedEvent: moneyEvents.some(event => event.type === 'rejected' && event.value === 10001),
+    };
     recorder.event('ops-value.kept', seen);
-    const want = { before: 3, taken: true, oldBuild: 32, newBuild: 40, narrower: 48, wrongShape: 3, aboveEveryBuild: false, moneyWithoutTheCeo: false };
-    return JSON.stringify(seen) === JSON.stringify(want) ? { ok: true } : { ok: false, reason: 'A value outside the running build went to the default, or a refusal was lost', diff: JSON.stringify({ seen, want }) };
+    const want = { before: 3, taken: true, oldBuild: 32, newBuild: 40, narrower: 48, wrongShape: 3, aboveEveryBuild: 32 };
+    const coreMatches = JSON.stringify({ before: seen.before, taken: seen.taken, oldBuild: seen.oldBuild, newBuild: seen.newBuild, narrower: seen.narrower, wrongShape: seen.wrongShape, aboveEveryBuild: seen.aboveEveryBuild }) === JSON.stringify(want);
+    // The current write registry allows 65 (max 160); the older read registry must still clamp it to 32.
+    const writeMatches = seen.aboveEveryBuildSet === true;
+    const moneyMatches = seen.moneyWithoutTheCeo === false && seen.moneyWithApproval === false && seen.moneyRejectedEvent === true;
+    return coreMatches && writeMatches && moneyMatches ? { ok: true } : { ok: false, reason: 'A value outside the running build went to the default, or a refusal was lost', diff: JSON.stringify({ seen, want: { ...want, aboveEveryBuildSet: true, moneyWithoutTheCeo: false, moneyWithApproval: false, moneyRejectedEvent: true } }) };
   },
 }];

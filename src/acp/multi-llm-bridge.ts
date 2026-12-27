@@ -450,6 +450,7 @@ export function bridgeMultiLlmCoreTurnsToAcp(
               sessionId: turnCtx.sessionId,
               userText: turnCtx.userText,
               ...(turnOrigin ? { turnOrigin } : {}),
+              personReads: true,
               messages,
               tools,
               dispatchTool: deps.dispatchTool,

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { recordWorking, workingHosts } from './captain-working.js';
 import { captainCodeStart, type CaptainCodePorts } from './captain-code.js';
+import { HQ_RELAY_PROVIDER_NAME } from '../../llm/brain-relay/client.js';
 
 const base = 'a'.repeat(40);
 const head = 'b'.repeat(40);
@@ -110,4 +111,43 @@ test('a server is named as working while a member runs there, and no longer afte
     recordWorking(root, 'run-2', 4242)(new Map([['worker', 1]])); writeFileSync(join(root, 'captain-working', 'run-3.json'), '{');
     expect(workingHosts(root, () => true)).toEqual({ hosts: { worker: 1 }, unreadable: ['run-3.json'] });
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('retains later model and subscription refusal causes alongside earlier refusal causes', async () => {
+  const git: NonNullable<CaptainCodePorts['git']> = args => {
+    if (args[0] === 'ls-remote') return `${head}\t${args[4]}`;
+    if (args[0] === 'rev-list') return '1';
+    if (args[0] === 'diff') return 'changed.ts\0';
+    return '';
+  };
+  const runWith = async (answeredBy: unknown[]) => {
+    const start = captainCodeStart(async () => { throw new Error('local must not run'); }, {
+      code: () => true, source: () => ({ branch: 'member', base }),
+      room: () => ({ slots: { worker: 1 }, skipped: [] }), localHost: 'captain',
+      sleep: async () => {}, git,
+      remote: {
+        leaseMs: 1, ready: async () => true,
+        run: async (_host, goal) => ({
+          state: 'finished',
+          envelope: {
+            state: 'done', summary: 'finished', pid: 123,
+            selectedBrain: { model: 'codex:test', provider: 'codex', billing: 'subscription' },
+            answeredBy,
+            measurement: { driver: 'other-body', rss_mb: 1024, minutes: 1, source: 'synthetic' },
+            code: { kind: 'CODE', branch: goal.branch!, base, head, files: ['changed.ts'], tests: { head, command: 'test', exitCode: 0, receipt: 'passed' } },
+          },
+        } as any),
+      },
+    });
+    const started = await start({ template: 'code', goal: 'make it', units: [{ id: 'unit', verb: 'make', body: 'child-harness' }], brain: { model: 'codex:test' } } as any);
+    if ('refused' in started) throw new Error(started.refused);
+    return started.done;
+  };
+  const missingModel = await runWith([]);
+  expect(missingModel.verdict).toBe('failed');
+  expect(missingModel.reason).toBe('Asked for a child-harness body, worker ran other-body · The child-harness body did not say which model answered');
+
+  const unknownPayer = await runWith([{ provider: HQ_RELAY_PROVIDER_NAME, model: 'mystery-model' }]);
+  expect(unknownPayer.verdict).toBe('failed');
+  expect(unknownPayer.reason).toBe('Asked for a child-harness body, worker ran other-body · Nobody knows whose subscription mystery-model is');
 });

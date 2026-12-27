@@ -19,6 +19,7 @@ test('capsule PTY carries the live brain while simulation stays fake', async () 
         ...createSimWorldRecorder({ ...run, dir: universeRoot, scenario: scenario.id }),
         event: (channel, data) => { events.push({ channel, data }); },
       },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     };
     expect(await scenario.run(ctx)).toEqual({ ok: true });
     expect(events).toEqual([{ channel: 'capsule.pty.brain', data: { carried: true, modes: ['default', 'fake', 'fake'] } }]);

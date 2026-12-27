@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: DISPATCH-RUNNER-CONSUMES-BRAIN-PICK, module: src/ux-sim/sim-world/supervisors/DISPATCH-RUNNER-CONSUMES-BRAIN-PICK.ts }
+  - { id: GOAL-REPAIR-48655-PROOF, module: src/ux-sim/sim-world/supervisors/DISPATCH-RUNNER-CONSUMES-BRAIN-PICK.ts }

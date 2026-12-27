@@ -161,6 +161,7 @@ export function desiredCapsuleCount(input: {
   readonly policy: AgentScalePolicy;
   readonly queue: readonly ScaleWorkItem[];
   readonly activeCount: number;
+  readonly requestLease?: boolean;
   readonly totalHostSlots: number;
   readonly nowMs: number;
   /** observed real ÷ estimated duration (≥ 1 · learned from committed capsules) — an optimistic estimate scales the work up */
@@ -184,7 +185,9 @@ export function desiredCapsuleCount(input: {
   }
   const remainingWindowMs = Math.max(1, targetMs - oldestAgeMs);
   const needed = Math.ceil(totalWorkMs / remainingWindowMs);
-  return Math.max(1, Math.min(hardCap, needed));
+  // A self pick requests one new assignment even when existing workers cover the age target.
+  const requested = input.requestLease ? activeCount + 1 : 1;
+  return Math.min(hardCap, Math.max(requested, needed));
 }
 
 export interface ScaleOutExecutorOpts {
@@ -257,6 +260,8 @@ export class ScaleOutExecutor {
   private readonly attempts = new Map<string, { n: number; lastAtMs: number; reason: string; infra?: number }>();
   private readonly notBefore = new Map<string, number>();
   private readonly parked = new Map<string, { untilMs: number; atMs: number; reason: string; attempts: number; shardKey?: string }>();
+  // The listed pulse has one outstanding pick batch per agent. Keep its assignment through routine wakes.
+  lastDispatchPick?: ScaleOutState['lastDispatchPick'];
   /** SCALE-POISON-PARK breaker: open = at most `probe` new capsules this tick (half-open) — null = closed */
   private breakerProbe: number | null = null;
 
@@ -539,6 +544,7 @@ export class ScaleOutExecutor {
 
   /** One dispatch tick: reap expired leases, size concurrency from queue age, enforce host slots + guardian budget, acquire atomic leases. */
   dispatchTick(input: {
+    readonly requestLease?: boolean;
     readonly hosts: readonly ScaleHostCapacity[];
     readonly budgetGate: GuardianBudgetGate;
     readonly nowMs?: number;
@@ -575,6 +581,7 @@ export class ScaleOutExecutor {
       policy: this.policy,
       queue: this.queue,
       activeCount: liveWorkers.length,
+      requestLease: input.requestLease ?? false,
       totalHostSlots: totalHostLimit,
       nowMs,
       durationRatio: this.durationRatio(),
@@ -874,6 +881,10 @@ export class ScaleOutExecutor {
     return [...this.active.values()].map((e) => e.lease);
   }
 
+  isCommitted(shardKey: string): boolean {
+    return this.committedShards.has(shardKey);
+  }
+
   queuedItems(): readonly ScaleWorkItem[] {
     return [...this.queue];
   }
@@ -898,6 +909,7 @@ export class ScaleOutExecutor {
   exportState(): ScaleOutState {
     return {
       v: 1,
+      ...(this.lastDispatchPick ? { lastDispatchPick: this.lastDispatchPick } : {}),
       queue: [...this.queue],
       active: [...this.active.values()].filter((e) => e.state === 'working' || e.state === 'stalled').map((e) => ({ lease: e.lease, expiresAtMs: e.expiresAtMs, state: e.state })),
       committed: [...this.committedShards],
@@ -915,6 +927,7 @@ export class ScaleOutExecutor {
 
   importState(st: ScaleOutState | null): void {
     if (!st || st.v !== 1) return;
+    this.lastDispatchPick = st.lastDispatchPick;
     this.queue.splice(0, this.queue.length, ...st.queue);
     this.active.clear();
     for (const a of st.active) this.active.set(a.lease.workerId, { lease: a.lease, completeCb: null, state: a.state === 'stalled' ? 'stalled' : 'working', expiresAtMs: a.expiresAtMs });
@@ -967,6 +980,11 @@ export class ScaleOutExecutor {
 
 
 export interface ScaleOutState {
+  readonly lastDispatchPick?: {
+    readonly at: string;
+    readonly shardKey: string;
+    readonly shardKeys?: readonly string[];
+  };
   readonly v: 1;
   readonly queue: readonly ScaleWorkItem[];
   readonly active: ReadonlyArray<{ readonly lease: LeasedCapsule; readonly expiresAtMs: number; readonly state: 'working' | 'stalled' | 'done' | 'failed' }>;

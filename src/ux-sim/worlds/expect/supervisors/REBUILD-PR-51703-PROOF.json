@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-51703-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A landed post-check with core findings opens one repair cell, while open PRs, wrong heads and unreadable reviews wait."
+    }
+  }
+}

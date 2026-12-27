@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAVY-REMOTE-TSC-OOM
+    module: src/ux-sim/sim-world/supervisors/heavy-remote-tsc-oom.ts

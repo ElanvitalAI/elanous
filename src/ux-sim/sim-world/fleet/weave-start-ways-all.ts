@@ -1,8 +1,10 @@
 // Event declarations must not stay stale when a same-size file is replaced with its timestamp preserved.
 import assert from 'node:assert/strict';
-import { mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { dispatchGraphEventToDeclaredTargets } from '../../../loops/graph-trigger-dispatch.js';
+import { graphWebhookEntries } from '../../../workflow-runtime/triggers/registry.js';
 import { createScheduleSource } from '../../../workflow-runtime/triggers/schedule-source.js';
 import { graphTick } from '../../../graph-runner/graph-tick.js';
 import { listGraphRuns } from '../../../graph-runner/runner.js';
@@ -67,6 +69,23 @@ terminal: [done, failed]
     assert.deepEqual(ticks.map(tick => [tick.action, tick.status]), [['started', 'done'], ['idle', 'done']]);
     assert.deepEqual(listGraphRuns(root).runs.map(run => [run.graphId, run.status]).sort(),
       [['follow', 'done'], ['scheduled', 'done'], ['target', 'done']]);
+    // Promised result: a v2 graph with graph.id (and no top-level graph_id) registers its webhook under graph:<id>, never graph:undefined.
+    const webhooked = join(dir, 'webhooked.yaml');
+    writeFileSync(webhooked, `apiVersion: elanous.dev/graph/v2
+graph: { id: webhooked, version: 1.0.0, layer: flow, purpose: webhook start }
+triggers: { webhook: { method: POST, path: /hooks/webhooked } }
+entry: step
+nodes:
+  - { id: step, type: gate }
+edges:
+  - { from: step, on: outcome, map: { ok: done, failed: failed } }
+terminal: [done, failed]
+`);
+    const webhookEntries = graphWebhookEntries(parseYaml(readFileSync(webhooked, 'utf8')));
+    assert.deepEqual(
+      webhookEntries.map(entry => [entry.workflowName, entry.nodeId, entry.trigger.path]),
+      [['graph:webhooked', ['webhook', '0'].join(':'), '/hooks/webhooked']],
+    );
     ctx.recorder.event('event-start', { result: 'done', runs: 1 });
     return { ok: true };
   },

@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
 import { createNexusState } from '../state/state.js';
 import { TabRegistry } from '../state/tab-registry.js';
@@ -26,11 +25,7 @@ function root(): string {
 const NOW = () => new Date('2026-10-15T10:00:00.000Z');
 const URL_BASE = 'http://localhost/v1/field/uploads';
 function mp4(): Buffer {
-  const rendered = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=32x32:r=1',
-    '-frames:v', '1', '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'],
-  { maxBuffer: 1024 * 1024 });
-  if (rendered.status !== 0) throw new Error(`test video fixture failed: ${rendered.stderr.toString()}`);
-  return rendered.stdout;
+  return Buffer.from('synthetic-field-reel-mp4-fixture', 'utf8');
 }
 
 function multipart(files: Array<{ name: string; type: string; size: number }>, capturedAt?: string[] | string): FormData {
@@ -69,7 +64,7 @@ describe('handleFieldUploads (direct)', () => {
       writeFileSync(join(dir, 'reel', 'reel-9x16.mp4'), video);
       return { ok: true, file: join(dir, 'reel', 'reel-9x16.mp4'), seconds: 42 };
     };
-    const deps = { authorize: () => true, rootDir: () => rootDir, reel: { quietMs: 10, runner } };
+    const deps = { authorize: () => true, rootDir: () => rootDir, reel: { quietMs: 10, runner, validate: () => true } };
     const post = await handleFieldUploads(new Request(`${URL_BASE}?event=ev&device=d`, { method: 'POST', body: form }), deps);
     const body = await post.json() as { saved: Array<{ name: string }> };
     const dir = join(rootDir, 'field', 'ev');

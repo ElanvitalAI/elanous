@@ -79,7 +79,10 @@ export function applyOffice(command: OfficeCommand, by: string, path = resourceL
       for (const row of actors.filter(a => a.kind === 'office-device')) {
         const group = row.meta.groupId;
         if (typeof group !== 'string' || groups.has(group)) continue;
-        own(row); // Fail the entire batch rather than leave partially removed membership.
+        // A removal must still reject a foreign member of the group being removed.
+        // Unrelated orphans are repaired only when this writer may update them.
+        if (command.op === 'remove-group' && group === command.id) own(row);
+        else if (!mayWrite(by, row.owner)) continue;
         emit({ id: row.id, kind: row.kind, mode: 'owner', meta: {
           groupId: null, role: 'member', previousGroup: group, repair: 'needs-group', repairReason: 'group-removed',
         } });

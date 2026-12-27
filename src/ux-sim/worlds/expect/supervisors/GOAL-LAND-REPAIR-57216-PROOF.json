@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57216-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-57216",
+      "reason": "The Nexus child provenance and synthetic land tick exercise red, conflict, stale and same-head green outcomes; live pregate is separate."
+    }
+  }
+}

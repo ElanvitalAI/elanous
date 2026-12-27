@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +17,7 @@ const decode = (bytes: Uint8Array | undefined) => new TextDecoder().decode(bytes
 
 describe('guardian Commander production entry', () => {
   test('manual graph resolves a real shadow-only command and config parses guardian.mode', () => {
-    const yaml = readFileSync('graphs/ops/guardian.yaml', 'utf8');
+    const yaml = oldFormText(readFileSync('graphs/ops/guardian.yaml', 'utf8'), 'graphs/ops/guardian.yaml');
     const graph = parse(yaml);
     const parsedGraph = parseGraphTemplateYaml(yaml, 'graphs/ops/guardian.yaml');
     expect(parsedGraph.errors).toEqual([]);

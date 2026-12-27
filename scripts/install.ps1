@@ -849,6 +849,93 @@ $versionSuffix = ''
   if ($packageVersion -match '[\\/]|\.\.') { Fail "unsafe package version: $packageVersion" 1 }
   $versionName = "$packageVersion$versionSuffix"
   $versionDirectory = Join-Path $Prefix "versions\$versionName"
+  $versionsDirectory = Join-Path $Prefix 'versions'
+  New-Item -ItemType Directory -Force -Path $versionsDirectory | Out-Null
+  $treeInstalled = $false
+  $treeArchive = $null
+  if ($env:ELANOUS_TREE_ARCHIVE -and (Test-Path -LiteralPath $env:ELANOUS_TREE_ARCHIVE -PathType Leaf)) {
+    $treeArchive = $env:ELANOUS_TREE_ARCHIVE
+    $treeExpected = [string]$env:ELANOUS_TREE_SHA256 # from the signed manifest, handed over by the app
+  } elseif ($Source -and -not ($Source -match '^https?://')) {
+    $candidateTree = Join-Path (Split-Path -Parent $Source) 'elanous-tree.tgz'
+    if (Test-Path -LiteralPath $candidateTree -PathType Leaf) {
+      $treeArchive = $candidateTree
+      $treeExpected = if (Test-Path -LiteralPath "$candidateTree.sha256" -PathType Leaf) { [string](Get-Content -LiteralPath "$candidateTree.sha256" -TotalCount 1) } else { '' }
+    }
+  }
+  if ($treeArchive -and -not (Test-Path -LiteralPath $versionDirectory)) {
+    $treeNear = Join-Path $tempDirectory 'elanous-tree.tgz'
+    try { New-Item -ItemType HardLink -Path $treeNear -Target $treeArchive -ErrorAction Stop | Out-Null }
+    catch { Copy-Item -LiteralPath $treeArchive -Destination $treeNear -ErrorAction Stop }
+    Push-Location -LiteralPath $tempDirectory
+    try { $treeHeader = Invoke-Quiet { tar -xzOf 'elanous-tree.tgz' 'elanous-tree.json' } } finally { Pop-Location }
+    $treeReason = ''
+    try {
+      if (-not $treeHeader.ok) { throw 'archive cannot be read' }
+      $treeInfo = $treeHeader.out | ConvertFrom-Json -ErrorAction Stop
+      if ($treeInfo.format -ne 1 -or $treeInfo.os -ne 'win32' -or $treeInfo.cpu -ne 'x64' -or $treeInfo.packageSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'archive metadata is invalid' }
+      $packageHash = (Get-FileHash -LiteralPath $installTarball -Algorithm SHA256 -ErrorAction Stop).Hash
+      if ($treeInfo.packageSha256 -eq $packageHash) {
+        # A short name: the longest packed path is 173 characters and a plain Windows path ends at 260.
+        $partial = Join-Path $versionsDirectory ('p-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $partial -ErrorAction Stop | Out-Null
+        try {
+          $partialArchive = Join-Path $partial 'elanous-tree.tgz'
+          try { New-Item -ItemType HardLink -Path $partialArchive -Target $treeNear -ErrorAction Stop | Out-Null }
+          catch { Copy-Item -LiteralPath $treeNear -Destination $partialArchive -ErrorAction Stop }
+          # The very file that is unpacked next, whole: one changed byte refuses it.
+          if ("$treeExpected".Trim() -notmatch '^[0-9a-fA-F]{64}$') { throw 'archive hash is missing' }
+          if ((Get-FileHash -LiteralPath $partialArchive -Algorithm SHA256 -ErrorAction Stop).Hash -ne "$treeExpected".Trim()) { throw 'archive hash does not match' }
+          Push-Location -LiteralPath $partial
+          try { $treeExtracted = Invoke-Quiet { tar -xzf 'elanous-tree.tgz' } } finally { Pop-Location }
+          Remove-Item -LiteralPath $partialArchive -Force -ErrorAction Stop
+          if (-not $treeExtracted.ok) { throw 'archive extraction failed' }
+          $modules = Join-Path $partial 'node_modules'
+          $binDir = Join-Path $modules '.bin'
+          New-Item -ItemType Directory -Path $binDir -Force -ErrorAction Stop | Out-Null
+          foreach ($command in $treeInfo.commands) {
+            if ($command.name -notmatch '^[a-zA-Z0-9._-]+$' -or $command.file -notmatch '^[a-zA-Z0-9_@./+ -]+$' -or $command.file -match '(^|/)\.\.(/|$)') { throw 'command metadata is invalid' }
+            $target = Join-Path $modules $command.file
+            if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw 'command target is missing' }
+            $shimBun = Get-ShimBunPath $bunPath $binDir
+            $entry = $command.file.Replace('/', '\')
+            $content = '@echo off' + "`r`n" + '"' + $shimBun + '" "%~dp0..\' + $entry + '" %*' + "`r`n"
+            [IO.File]::WriteAllText((Join-Path $binDir ($command.name + '.cmd')), $content, [Text.Encoding]::ASCII)
+          }
+          $actualFiles = @(Get-ChildItem -LiteralPath $modules -Recurse -File -Force -ErrorAction Stop | Where-Object { -not $_.FullName.StartsWith($binDir + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) })
+          $totalBytes = [long]0
+          $actual = @{}
+          foreach ($file in $actualFiles) {
+            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'archive contains a link' }
+            $totalBytes += $file.Length
+            $relative = 'node_modules/' + $file.FullName.Substring($modules.Length + 1).Replace('\', '/')
+            $actual[$relative] = $file.FullName
+          }
+          if ($actualFiles.Count -ne [long]$treeInfo.files -or $totalBytes -ne [long]$treeInfo.bytes) { throw 'file count or size does not match' }
+          $seen = @{}
+          foreach ($line in (Get-Content -LiteralPath (Join-Path $partial 'elanous-tree.sha256') -Encoding UTF8 -ErrorAction Stop)) {
+            if ($line -notmatch '^([0-9a-fA-F]{64})  (node_modules/.+)$') { throw 'file list is invalid' }
+            $expected = $Matches[1]; $relative = $Matches[2]
+            if ($seen.ContainsKey($relative) -or -not $actual.ContainsKey($relative)) { throw 'file list does not match' }
+            $seen[$relative] = $true
+            # The whole archive matched its SHA-256 just before it was unpacked.
+            # Opening all 37,000 files again costs minutes: the virus scanner reads each one. Hash what Windows runs directly.
+            if ($relative -match '^node_modules/elanous/(package\.json$|bin/)' -or $relative -match '\.(node|dll|exe)$') {
+              if ((Get-FileHash -LiteralPath $actual[$relative] -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) { throw 'file hash does not match' }
+            }
+          }
+          if ($seen.Count -ne $actual.Count) { throw 'file list does not match' }
+          Move-Item -LiteralPath $partial -Destination $versionDirectory -ErrorAction Stop
+          $treeInstalled = $true
+        } finally { if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Recurse -Force -ErrorAction SilentlyContinue } }
+      }
+    } catch { $treeReason = $_.Exception.Message }
+    if ($treeReason) {
+      # Nothing of the archive was kept. The package is installed the way it was before the archive existed.
+      Write-Output "Bundled files not used: $treeReason. Installing the dependencies one by one"
+    }
+  }
+  if (-not $treeInstalled) {
   New-Item -ItemType Directory -Force -Path $versionDirectory | Out-Null
   $packagePath = Join-Path $versionDirectory 'package.json'
   if (-not (Test-Path -LiteralPath $packagePath)) { Set-Content -LiteralPath $packagePath -Value '{"private":true}' -NoNewline }
@@ -917,14 +1004,7 @@ $versionSuffix = ''
     if (-not $offline.ok) {
       & bun add --no-save $installTarball
       $registryExit = $LASTEXITCODE
-      if ($registryExit -ne 0 -and -not $bundledForThisPackage) {
-        # The registry is out of reach: the packages may still be here (an older cache without a fingerprint, the person's own cache).
-        Write-Output 'Registry road failed - trying the packages already on this computer'
-        if ($bundledDepsCache) { $env:BUN_CONFIG_REGISTRY = 'https://registry.npmjs.org/' }
-        try { $offline = Invoke-Quiet { bun add --no-save --offline $installTarball } }
-        finally { $env:BUN_CONFIG_REGISTRY = $registryBefore }
-      }
-      if ($registryExit -ne 0 -and -not $offline.ok) {
+      if ($registryExit -ne 0) {
         # 12-24 Azure PC without a network: hundreds of "DNSResolveFailed" lines, three quiet minutes, then nothing. The last line says what to do.
         $script:lastWords = (Say 'The files needed could not be downloaded. Connect to the internet, then try again.' '\ud544\uc694\ud55c \ud30c\uc77c\uc744 \ub0b4\ub824\ubc1b\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4. \uc778\ud130\ub137\uc5d0 \uc5f0\uacb0\ud55c \ub4a4 \ub2e4\uc2dc \ub20c\ub7ec \uc8fc\uc138\uc694.')
         exit $registryExit
@@ -933,6 +1013,7 @@ $versionSuffix = ''
   } finally {
     $env:BUN_INSTALL_CACHE_DIR = $cacheDirBefore
     Pop-Location
+  }
   }
 
   $installedEntrypoint = Join-Path $versionDirectory 'node_modules\elanous\bin\elanous.mjs'
@@ -994,6 +1075,7 @@ $versionSuffix = ''
   $version = (Read-Text $installedPackage | ConvertFrom-Json).version
   if (-not $version) { Fail "package version missing: $installedPackage" 1 }
   $metadata = [ordered]@{ version = $version; versionDir = "versions/$versionName"; source = $metadataSource; installedAt = [DateTime]::UtcNow.ToString('o') }
+  if ($env:ELANOUS_INSTALL_OWNER -eq 'desktop-app') { $metadata.owner = 'desktop-app' }
   $metadata.channel = if ($releaseDirectory -and $version -match '^\d+\.\d+\.\d+$') { 'official' } else { 'dev' }
   $packedBuildPath = Join-Path $versionDirectory 'node_modules\elanous\src\version\packed-revision.json'
   $packedBuild = if (Test-Path -LiteralPath $packedBuildPath) { try { Read-Text $packedBuildPath | ConvertFrom-Json } catch { $null } } else { $null }
@@ -1051,6 +1133,10 @@ $versionSuffix = ''
     Fail "failed to write aside cleanup manifest ($($_.Exception.Message))" 1
   }
   $script:installTxCommitted = $true
+  # What an interrupted install left behind goes last: removing it first held a second try up for two minutes.
+  Get-ChildItem -LiteralPath $versionsDirectory -Directory -Force -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -cmatch '^p-[0-9a-f]{8}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $_.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddMinutes(-30)
+  } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
   $installedMessage = Say 'Installed elanous {0} at {1}' 'elanous {0} \uc744(\ub97c) \uc124\uce58\ud588\uc2b5\ub2c8\ub2e4: {1}'
   Write-Output ($installedMessage -f $version, $shimPath)
   Write-Output ("ELN command: {0}" -f $elnShim)

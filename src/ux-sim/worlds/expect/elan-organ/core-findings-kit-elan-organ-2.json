@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/CORE-FINDINGS-KIT-ELAN-ORGAN-2": {
+      "expect": "green",
+      "reason": "Live organ leases reclaim across hosts and union children distinguish full hostnames.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

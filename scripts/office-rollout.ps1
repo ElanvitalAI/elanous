@@ -36,12 +36,24 @@ try {
             & $doctor.Source doctor --onboarding --fix --yes *> $null
             if ($LASTEXITCODE -ne 0) { return @{ status = 'failed'; reason = $reason } }
             $status = 'installed'; $reason = 'installed'
-        } catch { } finally {
+        } catch {
+            # Only transport native setup errors. Never forward exception text or paths.
+            if ($reason -eq 'install-failed') {
+                for ($ex = $_.Exception; $null -ne $ex; $ex = $ex.InnerException) {
+                    if ($ex -is [ComponentModel.Win32Exception]) {
+                        return @{ status = 'failed'; reason = $reason; win32 = $ex.NativeErrorCode }
+                    }
+                    if (($ex.HResult -band 0xffff0000) -eq 0x80070000) {
+                        return @{ status = 'failed'; reason = $reason; win32 = ($ex.HResult -band 0xffff) }
+                    }
+                }
+            }
+        } finally {
             if ($scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
         }
         @{ status = $status; reason = $reason }
     }
-    @{ status = $result.status; reason = $result.reason } | ConvertTo-Json -Compress
+    @{ status = $result.status; reason = $result.reason; win32 = $result.win32 } | ConvertTo-Json -Compress
 } catch {
     # A disconnected remoting call may still be running. Inspect it before retrying.
     @{ status = 'needs-human'; reason = 'remote-outcome-unknown' } | ConvertTo-Json -Compress

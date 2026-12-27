@@ -6,9 +6,9 @@
 //   VM-ROSTER-IDLE            leased ⊕ no work → wait before idle_min → stop at idle_min · a keep: lease is never stopped
 //   VM-ROSTER-OWNERLESS-BUSY  VM-MANUAL-START-LEASED (12-10 aws2): hand start ⊕ work → TTL lease (one incident · 0 stops) · then only
 //                             resident daemons (bun · cpu 0) for idle_min → stop row · a stale keep-off tag = one warn · cost line written
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { resRoot, saveLeases, type Lease } from '../../../res-graphs/burst.js';
 import { runNode } from '../../../res-graphs/res-nodes.js';
 import { loadVmRosterPolicy, vmRosterPolicyPath } from '../../../res-graphs/vm-roster.js';
@@ -18,7 +18,7 @@ const REPO = resolve(import.meta.dir, '../../../..');
 const BASE_NOW = new Date('2026-12-01T00:00:00.000Z'); // 12-01 09:00 KST
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 const pickInt = (r: () => number, lo: number, hi: number): number => lo + Math.floor(r() * (hi - lo + 1));
-const rosterGraphId = () => (parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', 'vm-roster.yaml'), 'utf8')) as { graph_id: string }).graph_id;
+const rosterGraphId = () => (readGraphFile(join(REPO, 'graphs', 'triggers', 'vm-roster.yaml')) as { graph_id: string }).graph_id;
 const at = (min: number) => new Date(BASE_NOW.getTime() + min * 60_000);
 
 const PROTECTED = { host: 'dream', name: 'elanous-dream', type: 'n2-standard-4' };

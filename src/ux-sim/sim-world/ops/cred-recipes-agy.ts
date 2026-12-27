@@ -164,7 +164,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             await flushCards();
             const rows = readRenewalRows(vaultDir);
             assert.equal(rows.length, 1);
-            assert.equal(rows[0].outcome, 'handoff');
+            assert.equal(rows[0].outcome, 'repair');
             assert.equal(cards.length, 1);
             const frictionPath = join(stateRoot, 'recipe-friction.jsonl');
             assert.equal(existsSync(frictionPath), true);

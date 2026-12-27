@@ -4,7 +4,7 @@
     "browser/GOAL-BROWSER-OFFICE-REMOTE-WIN-DOOR-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-22",
-      "reason": "Five pull receipts equal local CLI receipts."
+      "reason": "Six pull receipts equal local CLI receipts; typing is delivered once without receipt or log disclosure, and password fields are refused."
     },
     "browser/BROWSER-OFFICE-WIN-OFFLINE": {
       "expect": "green",

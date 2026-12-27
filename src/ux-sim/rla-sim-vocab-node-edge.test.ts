@@ -49,7 +49,7 @@ test('release graph learns incident vocabulary and appends a node and live edge 
           repairSummary: item.description,
           rationale: item.rationale,
         }));
-        const state = await runGraph(releaseGraphPath, {
+        const state = await runGraph(releaseGraphPath, { madeByUs: true,
           graphSource: stringifyYaml(graphDocument), runId,
           input: scenario.input, pinChildUniverse: true, quiet: true, eventBus: bus,
           deps: {

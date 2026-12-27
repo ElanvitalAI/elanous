@@ -103,6 +103,33 @@ describe('COS stage capacity decision', () => {
     const c = contract(); const src = sources([-10, -5].map(m => cap('REVIEW-LOOP', m, { queue: 30, running: 8, executed: 8, failed: 0 })));
     expect(decideStageCapacity(c, foldPipelineBoard(c, src), src, ctx(16)).filter(d => d.stage === 'review')).toEqual([]);
   });
+  test('COS-STAGE-STARVATION-IS-BREACH: wait 0 across all stages with land 4/h < 50/h → breach + 1 OP cause card for most under-supplied stage', () => {
+    const c = contract();
+    const rows = [
+      cap('GATE-DESK', -5, { queue: 0, running: 0, executed: 2, failed: 0, rate_per_h: 2 }),
+      cap('REVIEW-LOOP', -5, { queue: 0, running: 0, executed: 2, failed: 0, rate_per_h: 12 }),
+      cap('TRAIN-MANAGER', -5, { queue: 0, running: 0, executed: 2, failed: 0, rate_per_h: 4 }),
+      cap('JUDGE-BUTLER', -5, { queue: 0, running: 0, executed: 2, failed: 0, rate_per_h: 8 }),
+    ];
+    const src: BoardSources = { ...sources(rows), targets: { landsPerHour: 50, greensPerHour: 10 } };
+    const board = foldPipelineBoard(c, src);
+    expect(board.balanceBreaches).toEqual(['pregate']);
+    expect(decideStageCapacity(c, board, src, ctx(16))).toEqual([
+      expect.objectContaining({ stage: 'pregate', route: 'op-cause', actor: 'GATE-DESK', ratePerH: 2, target: 50 }),
+    ]);
+    const metSrc: BoardSources = {
+      ...sources([
+        cap('GATE-DESK', -5, { queue: 0, running: 0, executed: 2, failed: 0, rate_per_h: 50 }),
+        cap('REVIEW-LOOP', -5, { queue: 0, running: 0, executed: 2, failed: 0, rate_per_h: 50 }),
+        cap('TRAIN-MANAGER', -5, { queue: 0, running: 0, executed: 2, failed: 0, rate_per_h: 50 }),
+        cap('JUDGE-BUTLER', -5, { queue: 0, running: 0, executed: 2, failed: 0, rate_per_h: 10 }),
+      ]),
+      targets: { landsPerHour: 50, greensPerHour: 10 },
+    };
+    const metBoard = foldPipelineBoard(c, metSrc);
+    expect(metBoard.balanceBreaches).toEqual([]);
+    expect(decideStageCapacity(c, metBoard, metSrc, ctx(16))).toEqual([]);
+  });
 });
 
 // COS-CAP-CARD-LANE-MIX (12-18 22:33Z): the GATE-DESK capacity row sums every desk lane (pregate 21 ⊕ pr-facts 44 ⊕ sim-scene 26 = 91)

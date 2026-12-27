@@ -6,8 +6,14 @@
 # 옛 셸에 박혀 있던 고정값(이 그래프에는 없다): 자리 이름 15개 배열 · 화면을 읽는 자리 5개 · 우편 커서 기본값 184500 · 증거 절대 경로(날짜 11-26 고정 →
 #   HHMM 폴더를 매일 덮어씀) · pgrep 프로세스 이름. 여기서는 경로를 {stateRoot} 로만 쓰고, 실행 상한·캐시 같은 숫자는 제품 정책 팩(fed-observe.yaml)이 갖는다.
 # 등록(운영 · 이 PR 밖) = `eln loop trigger register graphs/ops/fed-observe.yaml` — 같은 트랜잭션에서 absorbs 의 host-schedule 트리거가 은퇴한다.
-graph_id: fed-observe
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: fed-observe
+  version: 1.0.0
+  layer: flow
+  purpose: Federation snapshot floor
+cap: L3
 ops:
   owner: GUARDIAN
   purpose: 연방 스냅숏(latest.json)이 30분 동안 갱신되지 않으면 `eln fed snapshot` 을 한 번 실행한다. 실패하면 수호자 앞으로 사건 하나를 연다
@@ -19,21 +25,17 @@ ops:
 # KPI-OWNERS: 레지스트리는 주인 없는 감지기를 거부한다 — 연방 맥박의 주인은 수호자다(fed-analyst-agent 와 같다). 단계 하나짜리 고정 그래프라서
 # ops.supervisor 는 두지 않는다(구조 변경 0).
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ hitl ] }
 loop:
   group: periodic-fed-observe
   title: Federation snapshot floor
   root: 자원국
   description: >-
-    Fires only when the saved federation snapshot ({stateRoot}/fed-state/snapshots/latest.json) has not changed for 30 min — the
-    OP pulse refreshes it far more often, so on a healthy day this graph stays quiet. One step runs the product command
-    `fed snapshot --quiet` in the graph's own universe (single flight and the hard deadline are the command's, from fed-observe.yaml);
-    a failure raises one incident to GUARDIAN. No screen reads and no evidence-folder writes: the mail and turn log is
-    `eln fed chatlog`, the 30-min analysis is fed-analyst-agent.
+    Fires only when the saved federation snapshot ({stateRoot}/fed-state/snapshots/latest.json) has not changed for 30 min — the OP pulse refreshes it far more often, so on a healthy day this graph stays quiet. One step runs the product command `fed snapshot --quiet` in the graph's own universe (single flight and the hard deadline are the command's, from fed-observe.yaml); a failure raises one incident to GUARDIAN. No screen reads and no evidence-folder writes: the mail and turn log is `eln fed chatlog`, the 30-min analysis is fed-analyst-agent.
   # FED-OBSERVE-TRIGGER-FAIL (12-19): the lane owner was OP, so trigger exception cards (#437839) landed on OP, which does not run
   # single ops. R&R (liaison-map «연방 항상성»): re-register/retry = GUARDIAN · diagnosis cross = FED-AUDITOR — the same owner as ops.owner.
   owner: GUARDIAN
-  absorbs: [cron-fed-chatlog-collect-1126-25b8]
+  absorbs: [ cron-fed-chatlog-collect-1126-25b8 ]
   trigger:
     condition:
       # 30 = the old shell's crontab cadence (*/30): at worst the snapshot is as fresh as before, usually fresher (the pulse).
@@ -45,19 +47,19 @@ loop:
   failure:
     goal_deadline_min: 10
     max_attempts: 1
-entry_node: snapshot
-terminal_nodes: [done, failed]
+entry: snapshot
+terminal: [ done, failed ]
 nodes:
-  - node_id: snapshot
-    kind: agent
+  - id: snapshot
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 1
     # The runtime that runs this graph, in this graph's universe: the installed package in production, the tree in a test universe.
-    input: { run: 'bun "$OPS_RUNTIME/bin/elanous.mjs" --config-dir "$OPS_STATE_ROOT" fed snapshot --quiet' }
-  - { node_id: done-mark, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: done } }
-  - { node_id: incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: fed-observe-failed, owner: GUARDIAN, severity: P2, detail: 'fed snapshot floor run failed (see the snapshot step output)' } }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+    with: { run: 'bun "$OPS_RUNTIME/bin/elanous.mjs" --config-dir "$OPS_STATE_ROOT" fed snapshot --quiet' }
+  - { id: done-mark, type: agent, recipe: 'cmd:ops-step', max_visits: 1, with: { builtin: done } }
+  - { id: incident, type: agent, recipe: 'cmd:ops-step', max_visits: 1, with: { builtin: incident, key: fed-observe-failed, owner: GUARDIAN, severity: P2, detail: 'fed snapshot floor run failed (see the snapshot step output)' } }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: snapshot, on: outcome, map: { ok: done-mark, fail: incident, error: incident, denied: incident } }
   - { from: done-mark, on: outcome, map: { ok: done, fail: done, error: done } }

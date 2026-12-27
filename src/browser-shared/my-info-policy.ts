@@ -8,7 +8,7 @@ export const myInfoPolicy = policy as {
 };
 export const MY_INFO_PREFIX = 'my-info:';
 export const isMyInfoId = (id: string): boolean => id.startsWith(MY_INFO_PREFIX);
-export const myInfoRefusal = 'This vault keeps contact and company details only.';
+export const myInfoRefusal = 'This value cannot be kept in My details.';
 export function oneLine(value: string): string {
   return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim();
 }
@@ -45,7 +45,16 @@ export function forbiddenShape(value: string, field = ''): boolean {
 export function checkedValue(field: unknown, raw: unknown): string {
   if (typeof field !== 'string' || !Object.hasOwn(myInfoPolicy.fields, field) || typeof raw !== 'string') throw Error(myInfoRefusal);
   const value = oneLine(raw);
-  if (!value || value.length > Math.min(myInfoPolicy.fields[field]!.max, myInfoPolicy.limits.value) || forbiddenShape(value, field)) throw Error(myInfoRefusal);
+  if (!value || value.length > Math.min(myInfoPolicy.fields[field]!.max, myInfoPolicy.limits.value)) throw Error(myInfoRefusal);
+  // Travel identifiers have deliberate formats: do not disable the forbidden-shape guard
+  // for names, nor allow arbitrary text (including card data) into identifier slots.
+  if (field === 'travel.passport_number' || field === 'travel.frequent_flyer') {
+    if (!/^[A-Za-z0-9-]{5,20}$/.test(value) || !/\d/.test(value) || forbiddenShape(value.replace(/[A-Za-z]/g, ''), 'contact.phone')) throw Error(myInfoRefusal);
+  } else if (field === 'travel.passport_expiry') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw Error(myInfoRefusal);
+    const date = new Date(value + 'T00:00:00Z');
+    if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== value) throw Error(myInfoRefusal);
+  } else if (forbiddenShape(value, field)) throw Error(myInfoRefusal);
   return value;
 }
 export function withoutMyInfo<T>(secrets: Record<string, T>): Record<string, T> {

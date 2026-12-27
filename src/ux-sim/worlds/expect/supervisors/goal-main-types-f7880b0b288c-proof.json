@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-F7880B0B288C-PROOF": {
+      "expect": "green",
+      "reason": "Verify src/agent/app-build-plugin.test.ts has zero TS2322 errors under repo tsconfig and preserves local-build behavior with page.",
+      "greenSince": "MAIN-TYPES-F7880B0B288C"
+    }
+  }
+}

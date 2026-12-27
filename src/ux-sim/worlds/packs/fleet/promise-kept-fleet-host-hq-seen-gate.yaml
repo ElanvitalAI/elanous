@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PROMISE-KEPT-FLEET-HOST-HQ-SEEN-GATE
+    module: src/ux-sim/sim-world/fleet/promise-kept-fleet-host-hq-seen-gate.ts

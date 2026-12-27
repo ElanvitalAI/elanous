@@ -3,6 +3,10 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/nexus/members/member-leaving-clock.ts
+    count: 1
+    status: registered
+    reason: MEMBER-DB-LEAVING — one unref timer per member server process, only when members live in the database, deletes what has come due of people who left at member-leaving.yaml erase_every_minutes.
   - file: src/acp/server.ts
     count: 1
     status: registered
@@ -43,6 +47,14 @@ entries:
     count: 1
     status: registered
     reason: ELS-SLOW-LINE-LATEST-FRAME — one unref timer per attached els screen writes its line measurements for `els line` every els-slow-line.yaml publish_ms; cleared and its file removed when the screen closes.
+  - file: src/els/test-holder-cleanup.ts
+    count: 1
+    status: registered
+    reason: ELS-TEST-HOLDER-CLEANUP — one unref timer per els server or pane holder that a test started; looks at the test process every els-lifecycle.yaml test_owner_poll_ms and ends its own process when that one is gone. Never runs outside a test.
+  - file: src/instance/test-parent-watch.ts
+    count: 1
+    status: registered
+    reason: TEST-CHILD-ENDS-WITH-ITS-PARENT — one unref timer per test-launched eln process in its own test dir; polls parent liveness every 2 s and exits with a logged reason when the parent test process disappears.
   - file: src/worker/residence-live.ts
     count: 1
     status: registered
@@ -394,6 +406,10 @@ entries:
     status: registered
     reason: HOST-SCHEDULE-INTERNAL daemon beat — nexus runs the registered trigger tick every policy.everySec
       (graphs/policies/trigger-clock.yaml) · unref'd · fail-open (the one crontab trigger-tick line stays the safety net)
+  - file: src/kit/judge-queue/worker.ts
+    count: 1
+    status: registered
+    reason: JUDGE-LISTENER-KNOWS-ITS-CLOCK — the one resident listener asks the headquarters lease every trigger-clock every_sec, so a lease that moves takes it along; it ends with its worker thread.
   - file: src/loops/train/worker-lifecycle.ts
     count: 1
     status: frozen-legacy
@@ -505,10 +521,9 @@ entries:
     reason: existing resident setInterval inventory (lines 192,548) — migrate to
       trigger registry or register
   - file: src/nexus/index.ts
-    count: 6
-    status: frozen-legacy
-    reason: existing resident setInterval inventory (lines
-      2735,2750,2860,2882,3081,4303) — migrate to trigger registry or register
+    count: 8
+    status: registered
+    reason: Seven existing resident timers plus frame-log diagnosis polling every five seconds; all stop on shutdown.
   - file: src/nexus/members/cloud-secret-vault.ts
     count: 1
     status: frozen-legacy
@@ -585,10 +600,29 @@ entries:
     reason: existing resident setInterval inventory (lines 471) — migrate to trigger
       registry or register
   - file: src/relay/relay-server.ts
+    count: 3
+    status: registered
+    reason: socket heartbeat, enrollment lease checks and ledger retry live and end with the relay server
+  - file: src/relay/relay-usage-reporter.ts
     count: 1
-    status: frozen-legacy
-    reason: existing resident setInterval inventory (lines 2549) — migrate to
-      trigger registry or register
+    status: registered
+    reason: flushes the durable usage outbox while the reporter is running
+  - file: src/relay/relay-notice-poll.ts
+    count: 1
+    status: registered
+    reason: RelayTrafficNotice refreshes only while mounted and the page is visible
+  - file: src/ux-sim/sim-world/supervisors/relay-limit-slows-server.ts
+    count: 1
+    status: registered
+    reason: fixture announces readiness once the host key is available and clears the timer
+  - file: src/ux-sim/sim-world/supervisors/relay-shared-limit-server.ts
+    count: 1
+    status: registered
+    reason: fixture announces readiness once all host keys are available and clears the timer
+  - file: src/ux-sim/sim-world/supervisors/relay-month-relay-server.ts
+    count: 1
+    status: registered
+    reason: fixture checks readiness of its hosts and stops the timer on shutdown
   - file: src/release-loop/graph-event-adapters.ts
     count: 1
     status: frozen-legacy
@@ -769,3 +803,11 @@ entries:
     count: 1
     status: registered
     reason: SPOT-LAUNCH-APART — while a new worker waits for a preparation slot its row says so every third of join_timeout_min, so the wait never counts as stuck; cleared when the slot is had or the wait ends.
+  - file: src/nexus/members/enterprise-trial-notify-trigger.ts
+    count: 1
+    status: registered
+    reason: ENT-TRIAL-NOTIFY-TRIGGER — daily members-server trigger (boot + 24h) calling emitDueNotifications for 30/7/0-day enterprise trial milestones; unref'd and stopped on Nexus shutdown.
+  - file: src/util/live-watch.ts
+    count: 1
+    status: registered
+    reason: WATCH-COMES-BACK — on macOS one unref beat per program that watches a folder, every live-watch.yaml beat_ms; it asks for the watches again when the system stopped telling. Cleared with the last watch. It tests the program's own watch, so no trigger outside it can.

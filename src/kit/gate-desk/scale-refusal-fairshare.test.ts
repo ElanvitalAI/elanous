@@ -6,11 +6,11 @@
 //   S3 the fact collector the spot fleet's budget pace reads (vm-roster) runs in the reflex lane — never behind hq_max again
 //      (21:12–23:03 every window «hq_max − supervisor reserve reached» → snapshot stale → «budget pace unknown» on every spot launch).
 // Numbers = the shipped graphs/policies/job-kinds.yaml · graphs/triggers/vm-roster.yaml. Host names are scene names (vm*).
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { dispatchOnce, fileDeskStore, parseJobKinds, submit } from './index.js';
 import { parseRefusalIncidentPolicy, refusalStreaks } from './live.js';
 import type { CapRow } from './capacity.js';
@@ -55,7 +55,7 @@ test('S2 repeated refusal → one incident key to GUARDIAN · below the count or
 });
 
 test('S3 vm-roster (the spot fleet budget-pace source) is a reflex trigger — outside hq_max', () => {
-  const doc = parseYaml(readFileSync(join(repo, 'graphs/triggers/vm-roster.yaml'), 'utf8')) as { loop?: { lane?: string }; nodes?: Array<{ kind: string; recipe?: string }> };
+  const doc = readGraphFile(join(repo, 'graphs/triggers/vm-roster.yaml')) as { loop?: { lane?: string }; nodes?: Array<{ kind: string; recipe?: string }> };
   expect(doc.loop?.lane).toBe('reflex');
   // reflex = deterministic: every node is a command recipe or a gate (LLM 0)
   expect((doc.nodes ?? []).every((n) => n.kind === 'gate' || (n.kind === 'agent' && /^cmd:/u.test(n.recipe ?? '')))).toBe(true);

@@ -1,5 +1,6 @@
 // SUBAGENT-CAPSULE-CLEANUP-RECEIPT: what a finished batch says about folders must match the disk.
 // Only the model provider and the clock are synthetic; the batch, git worktrees and workspace collector are real.
+import { addLocalOrigin } from './local-origin.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,18 +24,22 @@ export async function cleanupReceiptScene(root: string, kind: 'light' | 'failed'
     '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   git(repo, ['init', '-q', '-b', 'main']); writeFileSync(join(repo, 'note'), 'base');
   git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'base']);
+  addLocalOrigin(repo, root);
+  const base = git(repo, ['rev-parse', 'HEAD']).trim();
   const store = new WorkerRegistryStore(':memory:'); const folders: string[] = [];
   const now = new Date('2026-12-22T00:00:00.000Z');
   try {
+    // The enclosing fleet's dispatch pin belongs to another repository, not this synthetic local repo.
+    const env = { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined };
     const driver = createSubagentCapsuleFleetDriver(new AgentRegistry(), body => {
       if (body.workdir.body!.worktree) folders.push(body.cwd);
       if (kind === 'failed') throw new Error('synthetic body failure');
       return { definition: { name: 'receipt', tools: [], systemPrompt: 'Decide.', omitInheritedContext: true }, provider: testFakeLlmProvider, tools: [] };
-    }, { ...realChildHarnessHost, git }, { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null, salvagePushPolicy: null, now: () => now }, { read: () => undefined });
+    }, { ...realChildHarnessHost, git }, { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null, salvagePushPolicy: null, now: () => now, env }, { read: () => undefined });
     const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'receipt', repo }), universe: 'sim',
       stateRoot: join(root, 'state'), configDir: join(root, 'config'), prodRoot: join(root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
     const result = await runFleetBatch({ goals: [{ id: 'one', goal: 'Decide.', isolationTags: [kind === 'light' ? 'verb:decide' : 'verb:make'] }],
-      kind: 'subagent', params: { repo, workdir }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),
+      kind: 'subagent', params: { repo, workdir, base }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),
       host: { hostname: 'synthetic', totalRamMb: 16384, freeRamMb: 16384, cpus: 8 },
       policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(1) });
     const envelope = result.envelopes[0]!; const onDisk = folders.filter(f => existsSync(f)).length;

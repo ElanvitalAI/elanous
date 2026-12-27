@@ -27,16 +27,19 @@ export function requiredSimRuns(cell: CellIn, facts: ReadonlyMap<number, PrFacts
 /** Only a cited, cell-bound PR with a real landing can supply a scene receipt. */
 export function linkedSimEvidence(
   cell: CellIn, version: string, facts: ReadonlyMap<number, PrFacts>,
-  jobs: readonly Job[],
+  jobs: readonly Job[], previousIds: readonly string[] = [],
 ): string[] {
   const req = requiredSimRuns(cell, facts);
   if (!req) return [];
   const { prs, missing } = req;
+  const accepted = [cell.id, ...previousIds];
   const lines = jobs.flatMap(job => {
     if (!missing.runs!.scenes.some(s => s.world === job.params.world && s.scene === job.params.scene)) return [];
     const target = prs.find(p => String(p.pr) === job.params.pr);
     if (!target) return [];
-    const line = simE4Receipt(job, { cell: cell.id, version, pr: target.pr, head: target.head });
+    const receiptCell = accepted.find(id => id === job.params.cell);
+    if (!receiptCell) return [];
+    const line = simE4Receipt(job, { cell: receiptCell, version, pr: target.pr, head: target.head });
     return line ? [line] : [];
   });
   return [...new Set(lines)];

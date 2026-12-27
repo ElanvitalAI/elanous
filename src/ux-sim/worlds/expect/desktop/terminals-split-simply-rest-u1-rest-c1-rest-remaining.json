@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINALS-SPLIT-SIMPLY-REST-U1-REST-C1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-27 real server split shell I/O",
+      "reason": "Both button and keyboard split right and down fill the area exactly and every resulting pane runs a working shell on a real ACP/PTY server with verified input and output across two seeds."
+    }
+  }
+}

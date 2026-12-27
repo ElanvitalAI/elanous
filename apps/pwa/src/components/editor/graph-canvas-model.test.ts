@@ -31,6 +31,7 @@ import {
   setTerminal,
   terminalNodes,
   toYaml,
+  canvasOperationsSummary,
   updateNode,
   validateGraph,
   type CanvasGraph,
@@ -56,6 +57,25 @@ function threeNodeLine(): CanvasGraph {
   return setTerminal(connect(graph, 'B', 'C'), 'C', true);
 }
 
+describe('operations weave metadata', () => {
+  test('projects owner, trigger, handlers and commands without changing source bytes', () => {
+    const source = `apiVersion: elanous.dev/graph/v2\ngraph: { id: ops-demo, version: 1.0.0, layer: flow, purpose: ops }\nloop:\n  owner: OP\n  trigger: { cron: '0 9 * * *', events: [manual] }\nentry: start\nnodes:\n  - { id: start, type: agent, recipe: 'handler:observe' }\n  - { id: run, type: agent, recipe: 'cmd:focused-tests' }\nedges: [{ from: start, to: run }]\nterminal: [run]\n`;
+    const graph = fromYaml(source);
+    expect(canvasOperationsSummary(graph)).toEqual({ owner: 'OP', trigger: '{"cron":"0 9 * * *","events":["manual"]}', handlers: ['observe'], commands: ['focused-tests'] });
+    expect(toYaml(graph)).toBe(source);
+  });
+
+  test('empty metadata is absent and ops owner takes precedence over loop owner', () => {
+    expect(canvasOperationsSummary(emptyGraph('empty'))).toEqual({ owner: null, trigger: null, handlers: [], commands: [] });
+    const graph = fromYaml(readFileSync('graphs/ops/rail.yaml', 'utf8'));
+    const summary = canvasOperationsSummary(graph);
+    expect(summary.owner).toBe('RELEASE-ROCKET');
+    expect(summary.trigger).toContain('rail.now');
+    expect(summary.handlers).toContain('rail-canary');
+    expect(summary.commands).toContain('ops-step');
+  });
+});
+
 describe('provider selection in v2 YAML', () => {
   test('changes and clears only the provider, preserving other fields and refusing unrelated edits', () => {
     const source = `apiVersion: elanous.dev/graph/v2\ngraph: { id: demo }\nentry: image\nnodes:\n  - id: image\n    type: media/generate\n    with: { size: square, provider: alpha }\n  - id: other\n    type: gate\nedges: []\n`;
@@ -79,10 +99,10 @@ describe('design generation palette', () => {
     expect(designGenCard()).toEqual({ label: 'Design', cost: 'cost not told', connect: 'Connect a design provider' });
     expect(designGenCard({ installed: true, costWords: '2 credits' })).toEqual({ label: 'Design', cost: '2 credits', connect: null });
     const { graph, id } = addDesignGenNode(emptyGraph('demo'), { options: { size: 'square' } });
-    expect(graph.nodes[0]).toMatchObject({ id, kind: 'extract', extra: { requires: 'generation.design@1', with: { kind: 'screen', ask: '$input.ask', size: 'square' } } });
+    expect(graph.nodes[0]).toMatchObject({ id, kind: 'extract', extra: { requires: 'gen-job.generate@1', with: { provider: 'design', options: { size: 'square' }, result: 'mediaRef' } } });
     const yaml = toYaml(graph);
     expect(parseYaml(yaml).apiVersion).toBe('elanous.dev/graph/v2');
-    expect(fromYaml(yaml).nodes[0]).toMatchObject({ id, kind: 'extract', extra: { requires: 'generation.design@1', with: { kind: 'screen', ask: '$input.ask', size: 'square' } } });
+    expect(fromYaml(yaml).nodes[0]).toMatchObject({ id, kind: 'extract', extra: { requires: 'gen-job.generate@1', with: { provider: 'design', options: { size: 'square' }, result: 'mediaRef' } } });
   });
 });
 

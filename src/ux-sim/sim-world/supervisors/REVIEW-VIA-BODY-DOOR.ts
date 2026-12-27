@@ -1,3 +1,4 @@
+import { fixtureConfigRoot } from './fixture-config-root.js';
 import { strict as assert } from 'node:assert';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,6 +21,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const root = join(ctx.universeRoot, mode);
       mkdirSync(root, { recursive: true });
       process.env.ELANOUS_STATE_DIR = root;
+      const restoreConfig = fixtureConfigRoot(root);
+      try {
       const { deps } = harness({});
       deps.reviewPullRequest = reviewPullRequest;
       let api = 0;
@@ -70,6 +73,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.deepEqual(meta.must, ['Concurrent writes lose the previous result']);
       }
       return Object.keys(meta).filter(k => k !== 'runId').sort();
+      } finally { restoreConfig(); }
     }
     try {
       const keys = await round('ordinary');

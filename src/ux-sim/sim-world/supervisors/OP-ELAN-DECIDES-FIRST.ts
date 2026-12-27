@@ -192,7 +192,7 @@ async function mailbox(ctx: SimWorldScenarioContext, p: OpDecidePolicy): Promise
     await runCeoTick({ root: w.root, nowMs: min(minute), version: 'sim', mandate, decide: w.ports, door: w.door,
       noReader, ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }),
         loadPerCpu: () => minute === 0 ? 2.72 : 0,
-        hqCauses: mm => groupLoadCauses(mm.hq_overload, [], [{ seat: 'OP', count: 97 }]) } });
+        hqCauses: mm => groupLoadCauses(mm.hq_overload, [], [{ seat: 'OP', count: 97 }]).map(s => s.cause === 'worktrees' ? { ...s, costPerRun: 2.5, runsPerHour: 20 } : s) } });
     for (const argv of w.sent.slice(start).filter(a => a[0] === 'msg')) {
       const program = new Command();
       registerMsgCommands(program, {
@@ -217,16 +217,40 @@ async function mailbox(ctx: SimWorldScenarioContext, p: OpDecidePolicy): Promise
   return null;
 }
 
+const flagVal = (a: readonly string[], flag: string): string | undefined => {
+  const i = a.indexOf(flag);
+  return i >= 0 ? a[i + 1] : undefined;
+};
+
+export const isGateDeskOrder = (a: readonly string[]): boolean =>
+  (a[0] === 'msg' && a[1] === 'post' && flagVal(a, '--to') === 'GATE-DESK')
+  || (a[0] === 'release' && a[1] === 'checklist' && a[2] === 'add' && a[3] === 'HQ-LOCAL-CHECKS-MOVE-OFF'
+    && flagVal(a, '--owner') === 'TC' && (a[4]?.startsWith('GATE-DESK cannot act on tests-gates:') ?? false));
+
+export type TickRowShape = {
+  heal: { orders?: { decide?: boolean }[] } | null;
+  rc?: number;
+  routed?: { symptom: string; named: string; cell?: string; to?: string; act?: string }[];
+  decide?: { rows: { kind: string; tier: string }[] };
+};
+
+export function checkTickResult(row: TickRowShape, sent: readonly string[][]): SimWorldScenarioOutcome | null {
+  const removed = sent.filter(a => a[0] === 'git').length;
+  const routedGateDesk = row.routed?.some(x => x.symptom === 'tests-gates' && x.named === 'GATE-DESK' && (x.cell === 'HQ-LOCAL-CHECKS-MOVE-OFF' || (x.to === 'GATE-DESK' && x.act === 'tests-gates-offload'))) ?? false;
+  if (!row.heal?.orders?.[0]?.decide || removed !== 2 || row.rc !== 0 || !noDeadMail(sent) || !routedGateDesk || !sent.some(isGateDeskOrder) || sent.filter(isDigest).length !== 1)
+    return fail('TICK: worktrees@OP decided by OP (2 removed) · tests-gates still ordered to GATE-DESK · one digest · no dead mail', { row, sent });
+  return null;
+}
+
 async function tick(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome | null> {
   const m = loadMandate();
   const w = world(ctx, 'tick', { worktrees: WTS });
   seedReports(w.root, m);
   const row = await runCeoTick({ root: w.root, nowMs: min(0), version: 'sim', mandate: m, door: w.door, noReader: ['CLAUDE-OP', 'DIRECTOR'], decide: w.ports,
     ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }), loadPerCpu: () => 2.72,
-      hqCauses: mm => groupLoadCauses(mm.hq_overload, [{ pcpu: 110, cmd: 'bun test src/kit' }], [{ seat: 'OP', count: 97 }]) } }) as { heal: { orders?: { decide?: boolean }[] } | null; rc?: number; decide?: { rows: { kind: string; tier: string }[] } };
-  const removed = w.sent.filter(a => a[0] === 'git').length;
-  if (!row.heal?.orders?.[0]?.decide || removed !== 2 || row.rc !== 0 || !noDeadMail(w.sent) || !w.sent.some(a => a.includes('GATE-DESK')) || w.sent.filter(isDigest).length !== 1)
-    return fail('TICK: worktrees@OP decided by OP (2 removed) · tests-gates still ordered to GATE-DESK · one digest · no dead mail', { row, sent: w.sent });
+      hqCauses: mm => groupLoadCauses(mm.hq_overload, [{ pcpu: 110, cmd: 'bun test src/kit' }], [{ seat: 'OP', count: 97 }]).map(s => s.cause === 'worktrees' ? { ...s, costPerRun: 2.5, runsPerHour: 20 } : s) } }) as TickRowShape;
+  const tickErr = checkTickResult(row, w.sent);
+  if (tickErr) return tickErr;
   // an Elan dead past its whole ladder (OP · OP · RUN-DOCTOR) → OP-DECIDE re-fires it; a no-reader rung (CLAUDE-OP) on any ladder is decided too
   const chain = [0, 1, 2].reduce<ReturnType<typeof ceoTick>[]>((acc, n) => [...acc, ceoTick({ facts: { ...healthy, elans: [{ address: 'GUARDIAN', tickAgeMin: 90, freshMin: 30 }] }, mandate: m, prev: acc, nowMs: min(n * 15), version: 'sim' })], []);
   const last = ceoTick({ facts: { ...healthy, elans: [{ address: 'GUARDIAN', tickAgeMin: 90, freshMin: 30 }] }, mandate: m, prev: chain, nowMs: min(60), version: 'sim' });
@@ -277,7 +301,7 @@ function r1b(ctx: SimWorldScenarioContext, p: OpDecidePolicy): SimWorldScenarioO
   const m = loadMandate();
   // the ladder rung is OP-DECIDE while the cause's declared owner stays GATE-DESK (= a cause that climbed, not one OP owns)
   const climbed = { ...m, symptoms: { ...m.symptoms, 'hq-overload': { ...m.symptoms['hq-overload']!, ladder: ['OP-DECIDE'] } } };
-  const f = (cause: string): CeoFacts => ({ ...healthy, hq: { loadPerCpu: 2.7, rebooting: false, causes: [{ cause, value: cause === 'worktrees' ? 97 : 2 , ...(cause === 'worktrees' ? { subject: 'OP' } : {}) }] } });
+  const f = (cause: string): CeoFacts => ({ ...healthy, hq: { loadPerCpu: 2.7, rebooting: false, causes: [{ cause, value: cause === 'worktrees' ? 97 : 2, ...(cause === 'worktrees' ? { subject: 'OP', costPerRun: 2.5, runsPerHour: 20 } : {}) }] } });
   const t1 = ceoTick({ facts: f('tests-gates'), mandate: climbed, prev: [], nowMs: min(0), version: 'sim' });
   const t2 = ceoTick({ facts: f('tests-gates'), mandate: climbed, prev: [t1], nowMs: min(15), version: 'sim' });
   const w1 = ceoTick({ facts: f('worktrees'), mandate: m, prev: [], nowMs: min(0), version: 'sim' });

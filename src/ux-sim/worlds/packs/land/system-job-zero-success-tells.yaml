@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: SYSTEM-JOB-ZERO-SUCCESS-TELLS
+    module: src/ux-sim/sim-world/land/system-job-zero-success-tells.ts

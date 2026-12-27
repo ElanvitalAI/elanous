@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RELAY-INSTALL-REATTACHES
+    module: src/ux-sim/sim-world/supervisors/relay-install-reattaches.ts
+  - id: GOAL-LAND-REPAIR-51305-PROOF
+    module: src/ux-sim/sim-world/supervisors/relay-install-reattaches.ts

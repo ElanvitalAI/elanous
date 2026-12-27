@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WATCH-RECORD-DEVICE-EVIDENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "WATCH-RECORD-DEVICE-EVIDENCE: sandboxed real-device evidence helper acquires harness, captures 6 evidence domains, reports blockers, and releases resources even on throw."
+    }
+  }
+}

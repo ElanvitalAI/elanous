@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-CLAUDE-ACCOUNT-SWITCH-LEDGER-SYNC": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A healthy alias remains selectable and stale identity-free weekly quota is refused in either reader order."
+    }
+  }
+}

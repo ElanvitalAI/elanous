@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-23",
       "reason": "Partial evidence: work-next blocks when the PR snapshot cannot be read."
+    },
+    "supervisors/CELL-PR-LINK-READ-BY-ASSIGN-REST-FAIL-CLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The assign door refuses an unreadable PR list (fail-closed) before any owner write, mail or wake; a human's --force passes audited with the UNKNOWN warning in the mail."
     }
   }
 }

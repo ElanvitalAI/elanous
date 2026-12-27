@@ -129,6 +129,37 @@ test('classification reads only crownDirective: alert / human-origin / request m
   expect(goalFeedBlock(null)).toBeNull();
 });
 
+test('clearing a goal while autopilot is off or on hold drops goal and derived from memory, disk, and restart', () => {
+  for (const mode of ['off', 'hold'] as const) {
+    const modeFile = join(dir, mode, 'state.json');
+    const modePilot = createAutopilot({ file: modeFile, now: () => T0, coordinator: true });
+    modePilot.refresh();
+    modePilot.set({ on: true }, 'slash');
+    expect(modePilot.observeMail([crown])).toBe(true);
+    expect(modePilot.state().goal).toBe('[지시] 데모 전 TUI 답변 소멸 결함 먼저 고쳐라');
+    if (mode === 'off') modePilot.set({ on: false }, 'slash');
+    else modePilot.set({ on: true, hold: true }, 'slash');
+
+    const res = modePilot.set({ goalDone: true, kind: 'autopilot', outcome: 'dropped', reason: 'cleared by user' }, 'slash');
+    expect(res.ok).toBe(true);
+    expect(res.text).toContain('지금 골: (없음)');
+    expect(modePilot.state().goal).toBeUndefined();
+    expect(modePilot.derivedGoal()).toBeNull();
+    expect(modePilot.goalFeed() ?? '').not.toContain('🎯 지금 골:');
+
+    const persisted = readAutopilotState(modeFile);
+    expect(persisted?.goal).toBeUndefined();
+    expect(persisted?.derived).toBeUndefined();
+
+    const restarted = createAutopilot({ file: modeFile, now: () => T0, coordinator: true });
+    restarted.refresh();
+    expect(restarted.state().goal).toBeUndefined();
+    expect(restarted.derivedGoal()).toBeNull();
+    expect(restarted.goalFeed() ?? '').not.toContain('🎯 지금 골:');
+    expect(restarted.observeMail([crown])).toBe(false);
+  }
+});
+
 // #40017 FED-MAIL-WORK-ORDER framing (literal — the exact notice text a trusted crown mail produces).
 const FRAMED = '연방 자리가 보낸 업무 지시입니다(신뢰 발신자). 네 역할·헌장 안에서 실행하고, 받은 턴 첫 줄에 «받음 + 첫 행동»을 쓴다. 파괴적 작업(삭제·발행·돈·비밀)은 평소 승인 규칙을 따른다.\n'
   + '<federation_work_order from="OPC" intent="request" msg="4242" crown="yes">\n[from OPC · request · crown]\nmsg:4242 · 시험 1급 골\n세부는 칸 참조\n</federation_work_order>\n\n[미읽음 총 3통]';

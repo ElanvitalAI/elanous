@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIGHT-CHECK-RUNS-FROM-THE-INSTALL": {
+      "expect": "green",
+      "reason": "The light check is written by an app folder without seat-state, and a check whose extra tests cannot be chosen still runs the others.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

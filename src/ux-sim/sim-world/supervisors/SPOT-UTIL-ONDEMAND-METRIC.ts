@@ -1,7 +1,7 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { deepStrictEqual, equal, ok } from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { parse } from 'yaml';
 import { liveDeps, loadFleet, loadSpotPolicy, runSpotNode, saveFleet, type SpotDeps, type SpotWorker } from '../../../res-graphs/spot-workers.js';
 import { readResourceLedger, recordWorldEvents, resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import { REPO_ROOT } from '../../elan-sim/policy.js';
@@ -17,7 +17,7 @@ type Graph = {
   nodes: { node_id: string; recipe?: string; max_visits: number }[];
   edges: { from: string; map: Record<string, string> }[];
 };
-const graphOf = (name: string): Graph => parse(readFileSync(join(REPO, 'graphs/triggers', `${name}.yaml`), 'utf8')) as Graph;
+const graphOf = (name: string): Graph => readGraphFile(join(REPO, 'graphs/triggers', `${name}.yaml`)) as Graph;
 
 const jevFollowsRule: JevAsk = async (state) => ({
   ok: true,

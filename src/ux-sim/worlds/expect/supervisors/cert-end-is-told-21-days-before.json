@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CERT-END-IS-TOLD-21-DAYS-BEFORE": {
+      "expect": "green",
+      "greenSince": "CERT-END-IS-TOLD-21-DAYS-BEFORE full",
+      "reason": "Four public addresses are read from the wire with threshold tells, and a name-record (DNS-01) renewal is told at once through the name servers the world asks, even when they are not the ones the record is written to."
+    }
+  }
+}

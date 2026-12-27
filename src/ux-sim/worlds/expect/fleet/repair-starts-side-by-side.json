@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-STARTS-SIDE-BY-SIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Repair starts share the round with other work, and a slow or refusing host does not stop the others."
+    }
+  }
+}

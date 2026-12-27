@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: POST-LAND-CORE-50533-REST-REMAINING
+    module: src/ux-sim/sim-world/land/post-land-core-50533-rest-remaining.ts

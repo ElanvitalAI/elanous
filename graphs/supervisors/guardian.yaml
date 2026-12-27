@@ -1,4 +1,10 @@
-graph_id: guardian-supervisor
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: guardian-supervisor
+  version: 1.0.0
+  layer: flow
+  purpose: Guardian supervisor
+cap: L3
 loop:
   title: Guardian supervisor
   description: Unified supervisor/v1 cleanup recipe consolidating resource lease, dead PTY, and idle VM reapers behind one observe -> reap -> report graph.
@@ -15,15 +21,14 @@ supervisors:
     authority:
       - repair
       - hitl
-version: 1
-entry_node: observe
-terminal_nodes:
+entry: observe
+terminal:
   - done
   - failed
 
 nodes:
-  - node_id: observe
-    kind: observe
+  - id: observe
+    type: observe
     recipe: handler:guardian-observe
     max_visits: 1
     contract:
@@ -34,8 +39,8 @@ nodes:
         - result
         - evidence
 
-  - node_id: reap
-    kind: agent
+  - id: reap
+    type: agent
     recipe: handler:guardian-reap
     max_visits: 1
     contract:
@@ -46,8 +51,8 @@ nodes:
         - result
         - evidence
 
-  - node_id: report
-    kind: observe
+  - id: report
+    type: observe
     recipe: handler:guardian-report
     max_visits: 1
     contract:
@@ -58,14 +63,12 @@ nodes:
         - result
         - evidence
 
-  - node_id: done
-    kind: gate
-    recipe: none
+  - id: done
+    type: gate
     max_visits: 1
 
-  - node_id: failed
-    kind: observe
-    recipe: none
+  - id: failed
+    type: observe
     max_visits: 1
 
 edges:

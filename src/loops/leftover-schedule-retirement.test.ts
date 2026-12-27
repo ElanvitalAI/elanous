@@ -1,6 +1,6 @@
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { parse } from 'yaml';
 import { approvedRetirementCoverage, retirementEvidence } from '../ux-sim/sim-world/supervisors/leftover-schedule-retirement.js';
 import type { RetirementEvidence } from './leftover-schedule-retirement.js';
 import { verifyLeftoverScheduleRetirement } from './leftover-schedule-retirement.js';
@@ -62,7 +62,7 @@ test('requires the scope manifest to come from the same OP decision', () => {
 });
 
 test('the federation analyst collects before analysis and routes collection failure to failed', () => {
-  const load = (file: string) => parse(readFileSync(new URL(`../../graphs/triggers/${file}`, import.meta.url), 'utf8'));
+  const load = (file: string) => readGraphFile(new URL(`../../graphs/triggers/${file}`, import.meta.url).pathname);
   const graph = load('fed-analyst-agent.yaml');
   const recipes = load('recipes.yaml');
   expect(graph.entry_node).toBe('collect');

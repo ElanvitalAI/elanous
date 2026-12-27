@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/KNOWHOW-TRANSFER-PIPE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-KNOWHOW-TRANSFER-PIPE",
+      "reason": "KNOWHOW-TRANSFER-PIPE: synthetic Claude-memory rules convert into active owner knowhow.md cards with measurement commands (unbundled, visible in knowhow ls), harvest via live HQ trigger with ledger rows, meet resident-pack filtered-card KPI = 0, and keep missing-measure rules as pending owner measurement requests without rejection; reverts to RED when #53141 is removed."
+    }
+  }
+}

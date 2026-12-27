@@ -11,7 +11,19 @@ import { generatePlannedFiles } from '../app-build/file-generation.js';
 import { createSourceBuildRegistry } from './source-build.js';
 import type { InProcessHandlerContext } from '../in-process-registry.js';
 import { APP_BUILD_RICH_CONTRACTS, bindRichPlanningContext, preserveBuildFailureReasons,
-  registerAppBuildRichTraversal } from './app-build-rich-traversal.js';
+  createRichSourceBuildWithApprovalRegistry, registerAppBuildRichTraversal } from './app-build-rich-traversal.js';
+
+test('shipped app build registry supplies owner-bound catalog wrappers', async () => {
+  const registry = createRichSourceBuildWithApprovalRegistry();
+  expect(registry.contracts['app-build-node.file-plan@1']).toBeDefined();
+  expect(registry.providers.some(provider => provider.id === 'app-build-catalog-node-wrapper')).toBe(true);
+  const denied = await dispatchGraphContract('app-build-node.file-plan@1', {
+    graphId: 'app-build', runId: 'no-owner', nodeId: 'file-plan', requires: 'app-build-node.file-plan@1',
+    input: { stage: 'file-plan' }, outputs: {},
+  }, registry);
+  expect(denied.ok).toBe(false);
+  expect(createRichSourceBuildWithApprovalRegistry().contracts['app-build-node.publish@1']).toBeDefined();
+});
 
 const ASK = 'Build a restaurant reservation app with synthetic tables and publish it.';
 const OWNER = 'verified-owner';

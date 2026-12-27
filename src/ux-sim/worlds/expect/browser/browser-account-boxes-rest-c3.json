@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-ACCOUNT-BOXES-REST-C3": {
+      "expect": "green",
+      "reason": "The real profile contract preserves the other box when either site's session ends.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

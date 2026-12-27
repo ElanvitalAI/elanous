@@ -1,3 +1,4 @@
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -169,7 +170,7 @@ describe('CORE D18 — guardian supervises hand-model-enforce trigger and recipe
       supervises?: Array<{ graph: string; kpis: string[] }>;
       kpis: Array<{ name: string; from?: { file?: string; path?: string } }>;
     };
-    const graphText = readFileSync(join(REPO, 'graphs/triggers/hand-model-enforce.yaml'), 'utf8');
+    const graphText = oldFormText(readFileSync(join(REPO, 'graphs/triggers/hand-model-enforce.yaml'), 'utf8'), join(REPO, 'graphs/triggers/hand-model-enforce.yaml'));
     const graph = parse(graphText) as { graph_id: string; supervisors: Array<{ ref: string; role: string }> };
     const recipes = parse(readFileSync(join(REPO, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, unknown>;
 

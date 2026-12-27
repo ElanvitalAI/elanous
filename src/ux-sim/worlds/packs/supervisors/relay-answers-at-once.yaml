@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: relay-answers-at-once
+    module: src/ux-sim/sim-world/supervisors/relay-answers-at-once.ts

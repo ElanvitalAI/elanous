@@ -15,10 +15,10 @@ import { isPublicRoute } from './public-routes.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-function fixture() {
+function fixture(now: () => Date = () => new Date('2026-10-04T00:00:00Z')) {
   const root = mkdtempSync(join(tmpdir(), 'decisions-api-'));
   roots.push(root);
-  const ledger = new DecisionLedger({ stateDir: root, now: () => new Date('2026-10-04T00:00:00Z'), resolveVersion: () => ({ released: null, dev: '0.2.13', codename: null }) });
+  const ledger = new DecisionLedger({ stateDir: root, now, resolveVersion: () => ({ released: null, dev: '0.2.13', codename: null }) });
   const first = ledger.raise({ title: '첫 결정', category: 'money', scqa: { s: '가'.repeat(220), c: '결정이 필요하다', q: '어느 쪽인가?', a: '지금 정한다' },
     options: [{ key: 'a', label: '진행', consequence: '진행한다' }, { key: 'b', label: '대기', consequence: '대기한다' }],
     recommendation: { option: 'a', why: '빠르다' }, raisedBy: { agent: 'OP', track: 'OP' }, alternative: 'b', dissent: '반대 의견',
@@ -131,7 +131,32 @@ test('GET is owner-only, open-only, and returns full decision card material', as
   expect([item.tier, item.surfaces, item.ask]).toEqual(['first_class', { badge: true, os: true, push: true, telegram: true }, undefined]);
   expect(body.decisions.find(row => row.id === second.id)).toMatchObject({ irreversible: false, crossCheckSkipped: '시간 부족' });
   expect(debug.events(20)).toContainEqual(expect.objectContaining({ category: 'decisions.api', event: 'listed', data: expect.objectContaining({ count: 2 }) }));
-  expect((await dispatch(ledger, '/v1/decisions?status=decided', { headers: auth }))?.status).toBe(400);
+  expect((await dispatch(ledger, '/v1/decisions?status=all', { headers: auth }))?.status).toBe(400);
+});
+
+test('HQ-MENU: only the owner of a federation PC is «headquarters», and only that screen reads the past decisions', async () => {
+  let ticks = 0;
+  const { ledger, first, second } = fixture(() => new Date(Date.parse('2026-10-04T00:00:00Z') + 1000 * ticks++));
+  const council = ledger.raise({
+    title: '설치 위험 변경', category: 'scope', scqa: { s: '상황', c: '결정 필요' },
+    options: [{ key: 'a', label: '설치', consequence: '설치한다' }, { key: 'b', label: '대기', consequence: '기다린다' }],
+    recommendation: { option: 'a', why: '권고' }, raisedBy: { agent: 'rail' }, refs: ['tier:delegated'],
+  });
+  const ask = (query: string, deps: Partial<Parameters<typeof handleDecisions>[1]>) => handleDecisions(
+    new Request(`http://localhost/v1/decisions?status=${query}`), { ledger, authorize: () => true, ...deps });
+  for (const [ownerProof, federation, headquarters] of [[true, true, true], [true, false, false], [false, true, false]] as const) {
+    const deps = { ownerProof: () => ownerProof, federation };
+    expect((await (await ask('open', deps)).json() as { headquarters: boolean }).headquarters).toBe(headquarters);
+    expect((await ask('decided', deps)).status).toBe(headquarters ? 200 : 403);
+  }
+  expect((await ask('decided', { authorize: () => false, ownerProof: () => true, federation: true })).status).toBe(401);
+  const human = { kind: 'human', via: 'pwa', platformUserId: 'pwa-owner' } as const;
+  ledger.decide(first.id, 'b', human);
+  ledger.decide(council.id, 'a', human);
+  ledger.decide(second.id, 'a', human);
+  const past = (await (await ask('decided', { ownerProof: () => true, federation: true })).json() as { decisions: Array<{ id: string; choice: string; decidedBy: string }> }).decisions;
+  expect(past.map(row => row.id)).toEqual([second.id, first.id]);
+  expect(past[1]).toMatchObject({ choice: '대기', decidedBy: 'human' });
 });
 
 test('S longer than 200 characters is not cut in SCQA while legacy situation remains capped', async () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59322-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-59322",
+      "reason": "PR #59322 fleet scene timeout carries a wait-lines-reason comment and a land tick accepts only one green same-head receipt."
+    }
+  }
+}

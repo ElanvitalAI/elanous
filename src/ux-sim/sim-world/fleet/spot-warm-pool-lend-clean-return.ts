@@ -101,6 +101,16 @@ async function replaced(p: World, is: Check, fault: Fault) {
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  scene('-SHORT-VISIT-RETURNS', 'A short visit to a clean spot ends → the spot can be borrowed again', async (p, is) => {
+    const host = await p.warm();
+    p.occupy(host); p.w.tick(3); await p.keep();
+    p.w.tick(20); await p.keep();
+    is('the visitor has not taken the lending role away', p.w.fleet().workers.find(x => x.host === host)?.stage, 'warm/lend');
+    p.end(host, 'visitor'); p.w.tick(3); await p.keep();
+    is('the spot is open after the visitor leaves', poolSpots({ root: p.w.root }).find(x => x.host === host)?.open, true);
+    is('a job can borrow the spot', p.start(host, 'after-visit'), null);
+    is('the spot stayed in the lending stage', p.w.fleet().workers.find(x => x.host === host)?.stage, 'warm/lend');
+  }),
   scene('', 'Waiting work → warm, lend, clean, return; nothing of the first job reaches the second; no work → 0', async (p, is) => {
     const host = await p.warm();
     is('one warm spot', p.live().length, 1);
@@ -246,6 +256,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     const host = p.live()[0]!;
     p.occupy(host); p.w.tick(3); await p.keep();
     is('not at once', p.w.fleet().workers.find(x => x.host === host)?.stage, 'warm/lend');
+    // Observe the deadline on a separate, still-busy spot without altering the original timeline.
+    const deadline = poolWorld(join(p.w.root, 'deadline'));
+    try {
+      deadline.s.waiting = 1; await deadline.guard();
+      const ready = deadline.live()[0]!;
+      deadline.occupy(ready); deadline.w.tick(3); await deadline.keep();
+      deadline.w.tick(7); await deadline.keep();
+      const atTen = deadline.w.fleet().workers.find(x => x.host === ready);
+      is('check server within ten minutes', [atTen?.stage, atTen?.roles?.includes('hand'), atTen?.roles?.includes('test'), deadline.w.cloud[ready]?.state], ['test', false, true, 'running']);
+    } finally { deadline.w.restoreEnv(); }
     p.w.tick(9); await p.keep();
     const row = p.w.fleet().workers.find(x => x.host === host);
     is('a check server', [row?.stage, row?.roles?.includes('hand'), row?.roles?.includes('test'), p.w.cloud[host]?.state], ['test', false, true, 'running']);
@@ -255,6 +275,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     is('a new one is warm', p.live().filter(h => h !== host).length, 1);
   }),
   scene('-OTHER-WORK-STAYS', 'After a job, other work never leaves the spot → after an hour it is a check server, and nobody is called', async (p, is) => {
+    // The separate short-visit case below checks that eligibility returns when the visitor leaves.
     const host = await p.warm();
     is('first loan', p.start(host, 'job-1'), null);
     p.end(host, 'job-1'); p.box(host).atWork = 'bash, bun'; p.w.tick(3); await p.keep();
@@ -268,6 +289,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     is('nothing deleted', p.box(host).files, ['file of job-1']);
   }),
   scene('-EVERY-WAIT-ENDS', 'HQ cannot say its build, or work that never borrowed the clean spot stays on it → each wait ends, and the spot serves checks', async (p, is) => {
+    // The long-visit input remains occupied; the short-visit recovery has its own spot below.
     const at = (h: string) => p.w.fleet().workers.find(x => x.host === h), hq = p.s as { hq: string | null }, build = hq.hq;
     p.s.waiting = 1; await p.guard(); const first = p.live()[0]!;
     hq.hq = null; p.w.tick(1); await p.keep(); p.w.tick(3); await p.keep();
@@ -282,6 +304,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     is('a long one does', [at(second)?.stage, /did not borrow it has run for \d+ min/.test(String(at(second)?.checksOnly)), p.w.cloud[second]?.state], ['test', true, 'running']);
   }),
   scene('-UNSAVED-AND-FOREIGN', 'HQ has no copy of the last job, HQ cannot say its build, and another hand starts work there → nobody ends that work, and the spot is kept', async (p, is) => {
+    // C1: the last job's data must remain on the billed machine while a person is called.
     const host = await p.warm(), hq = p.s as { hq: string | null };
     is('first loan', p.start(host, 'job-1'), null);
     p.end(host, 'job-1'); p.box(host).unsaved = true; hq.hq = null; p.w.tick(3); await p.keep();
@@ -289,6 +312,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     is('nobody ends it', p.box(host).procs, ['a body of someone else']);
     is('still the pool\'s, not a check server', p.w.fleet().workers.find(x => x.host === host)?.stage, 'warm/lend');
     is('a person is called', p.w.incidents.filter(i => i.includes(host)).length > 0);
+    is('unsaved job data is preserved', p.box(host).files, ['file of job-1']);
+    is('unsaved spot remains running', p.w.cloud[host]?.state, 'running');
+    is('unsaved spot is not open for lending', poolSpots({ root: p.w.root }).find(x => x.host === host)?.open, false);
+    is('the hold names the unsaved checkpoint', p.acts('wait').some(e => e.host === host && e.why === 'checkpoint of 1 work trees did not arrive'), true);
   }),
   scene('-SPLIT-IS-NO-FAIL', 'The proof goal is answered with «split it» → no body ran, so the image has neither passed nor failed; the next goal decides', async (p, is) => {
     const host = await p.warm(), { offers, onboard } = p.deps().policy, family = offers.find(o => o.id === p.w.fleet().workers.find(x => x.host === host)?.offerId)!.imageFamily!;
@@ -301,6 +328,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     is('ledger', p.w.events().filter(e => e.kind === 'hand-proof').map(e => e.ok), [null, false, true]);
   }),
   scene('-E8', 'A spot far behind HQ\'s build → not lent, replaced, never updated in place', async (p, is) => {
+    // Existing stale-build case remains independent of the short-visit case.
     const host = await p.warm();
     p.s.hq = NEXT;
     is('not lent', /h behind/.test(String(p.start(host, 'job-1'))));

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LOOP-STATUS-CHECK-REFUSES-ITS-OWN-HOME
+    module: src/ux-sim/sim-world/supervisors/loop-status-check-refuses-its-own-home.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58403-PROOF": {
+      "expect": "green",
+      "reason": "The public probe import is checked, and the landing tick refuses stale, conflict and red receipts before accepting a synthetic same-head green once.",
+      "greenSince": "LAND-REPAIR-58403"
+    }
+  }
+}

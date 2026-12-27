@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7819F60B0337ECAD3079-PROOF": {
+      "expect": "green",
+      "reason": "The renamed current review test runs and passes; restoring its pre-#56092 test expectation in an isolated temporary tree reproduces the original assertion failure against the current product.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

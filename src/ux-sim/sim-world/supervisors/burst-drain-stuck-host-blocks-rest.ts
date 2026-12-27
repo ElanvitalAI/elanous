@@ -1,6 +1,6 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { loadIncidentPolicy, raise as incidentRaise, readIncidents, resolve as incidentResolve, type IncidentIo } from '../../../kit/incident/index.js';
 import { evaluatePredicate, parsePredicate, type ConditionProbes } from '../../../loops/trigger-conditions.js';
 import { loadLeases, requestLease, updateLease } from '../../../res-graphs/burst.js';
@@ -20,7 +20,7 @@ interface GraphTriggerDoc {
 }
 
 function loadBurstLeaseGraph(): GraphTriggerDoc {
-  return parse(readFileSync(join(REPO, 'graphs', 'triggers', 'res-burst-lease.yaml'), 'utf8')) as GraphTriggerDoc;
+  return readGraphFile(join(REPO, 'graphs', 'triggers', 'res-burst-lease.yaml')) as GraphTriggerDoc;
 }
 
 function recipeCommand(recipe: string | undefined): string {

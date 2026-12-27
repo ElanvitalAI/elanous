@@ -87,12 +87,17 @@ export async function liveStuckHands(input: { now?: number; hands?: readonly str
       for (const h of opens) signals.push({ seat: h.blockedSeat, source: 'hand', owner: h.receiver, sinceMs: h.createdAtMs, ...(h.reason ? { why: `✋ #${h.id} ${h.reason}` } : { why: `✋ #${h.id}` }) });
     } finally { store.close(); }
   } catch { /* no ledger → no ✋ signal */ }
-  // ② open work blocks (all boards · the last day)
+  // ② open work blocks (all boards · the last day, excluding answered blocks)
   try {
     const { openBlocksAllBoards } = await import('../../fed-state/block-clock.js');
     const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
     const { cellBlocksPath, readCellBlockRows } = await import('../../steward/space/cell-block.js');
-    for (const b of openBlocksAllBoards(readCellBlockRows(cellBlocksPath(effectiveInstanceRoot())))) {
+    const { answersByBlock, blockAnswerKey, blockAnswersPath, readBlockAnswers } = await import('../work-pull/block-answers.js');
+    const root = effectiveInstanceRoot();
+    let answered: ReadonlyMap<string, unknown> | undefined;
+    try { answered = answersByBlock(readBlockAnswers(blockAnswersPath(root))); } catch { answered = undefined; }
+    for (const b of openBlocksAllBoards(readCellBlockRows(cellBlocksPath(root)))) {
+      if (answered?.has(blockAnswerKey(b.version, b.cell, b.at))) continue;
       const at = Date.parse(b.at);
       if (!Number.isFinite(at) || now - at > policy.blockLookbackH * 3_600_000) continue;
       signals.push({ seat: b.by, source: 'block', owner: b.on, sinceMs: at, why: `block ${b.cell}${b.reason ? ` ${b.reason}` : ''}` });

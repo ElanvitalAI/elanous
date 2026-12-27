@@ -86,6 +86,13 @@ async function goneWithin(pid: number, ms: number): Promise<boolean> {
   return !alive(pid);
 }
 
+test('ACP brain context window travels through the real provider stream', async () => {
+  const { provider } = setup('agy');
+  const events: LLMStreamEvent[] = [];
+  for await (const event of provider.streamChat!([user('MARK:echo')], {})) events.push(event);
+  expect(events.filter(event => event.type === 'context_window')).toEqual([{ type: 'context_window', used: 0, size: 1048576 }]); // 출처: 내부 문서 `SIMKIT` §4 — fake ACP peer's reported window
+});
+
 test('aborting startup wakes the next caller queued for the only worker slot', async () => {
   // Source: #45396 Terra startup regression. Count spec reads from zero and stall only the first.
   let attempts = 0;
@@ -163,7 +170,9 @@ describe.each(['agy', 'claude'] as const)('ACP abort honor — %s', (backend) =>
     const { provider } = setup(backend, done);
     const ctl = new AbortController();
     const stream = provider.streamChat!([user('MARK:echo')], { signal: ctl.signal });
-    expect((await stream.next()).value).toMatchObject({ type: 'text' });
+    let first = await stream.next();
+    while (!first.done && first.value.type !== 'text') first = await stream.next();
+    expect(first.value).toMatchObject({ type: 'text' });
     await buffered;
     ctl.abort(new DOMException('Budget expired', 'TimeoutError'));
     await expect(stream.next()).rejects.toMatchObject({ kind: 'timeout' });
@@ -174,7 +183,9 @@ describe.each(['agy', 'claude'] as const)('ACP abort honor — %s', (backend) =>
     const pid = await warmPid(provider);
     const ctl = new AbortController();
     const stream = provider.streamChat!([user('MARK:late-cancel')], { signal: ctl.signal });
-    expect((await stream.next()).value).toMatchObject({ type: 'text', delta: 'partial ' });
+    let first = await stream.next();
+    while (!first.done && first.value.type !== 'text') first = await stream.next();
+    expect(first.value).toMatchObject({ type: 'text', delta: 'partial ' });
     ctl.abort();
     await expect(stream.next()).rejects.toMatchObject({ kind: 'aborted' });
     expect(await seenWithin(join(state, 'cancel-received'), GRACE_MS)).toBe(true);

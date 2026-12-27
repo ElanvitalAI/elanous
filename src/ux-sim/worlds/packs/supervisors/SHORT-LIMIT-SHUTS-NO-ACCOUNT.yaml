@@ -1,0 +1,12 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SHORT-LIMIT-RESTS-SECONDS, module: src/ux-sim/sim-world/supervisors/SHORT-LIMIT-SHUTS-NO-ACCOUNT.ts }
+  - { id: SHORT-LIMIT-NEW-ONE-GOES-ELSEWHERE, module: src/ux-sim/sim-world/supervisors/SHORT-LIMIT-SHUTS-NO-ACCOUNT.ts }
+  - { id: SHORT-LIMIT-NUMBER-ENDS, module: src/ux-sim/sim-world/supervisors/SHORT-LIMIT-SHUTS-NO-ACCOUNT.ts }
+  - { id: SHORT-LIMIT-USED-UP-STILL-SHUTS, module: src/ux-sim/sim-world/supervisors/SHORT-LIMIT-SHUTS-NO-ACCOUNT.ts }
+  - { id: SHORT-LIMIT-NO-ROOM-ELSEWHERE-WAITS, module: src/ux-sim/sim-world/supervisors/SHORT-LIMIT-SHUTS-NO-ACCOUNT.ts }
+  - { id: SHORT-LIMIT-SLOW-ACCOUNT-GETS-FEWER, module: src/ux-sim/sim-world/supervisors/SHORT-LIMIT-SHUTS-NO-ACCOUNT.ts }
+  - { id: SHORT-LIMIT-CROWDED-AND-FULL-WAITS, module: src/ux-sim/sim-world/supervisors/SHORT-LIMIT-SHUTS-NO-ACCOUNT.ts }
+  - { id: SHORT-LIMIT-CROWDED-AND-LOGIN-LOST-WAITS, module: src/ux-sim/sim-world/supervisors/SHORT-LIMIT-SHUTS-NO-ACCOUNT.ts }
+  - { id: SHORT-LIMIT-LONG-TALK-GOES-ON, module: src/ux-sim/sim-world/supervisors/SHORT-LIMIT-SHUTS-NO-ACCOUNT.ts }

@@ -79,8 +79,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // main took the same file: the conflict is known as the pull request opens, no gate runs for it, and the repair starts in the next look
       const a = world(join(root, 'opens'), 'same file'); await a.ship();
       const opens = [a.goal('CELL')!.status, a.row()!.state, a.row()!.repairCell, a.goal()?.status, /conflicts with main in chain\.ts/.test(a.goal()?.title ?? '')];
-      a.pregate(); const [first] = await a.place(), text = first?.goals[0];
-      const starts = [a.gates.length, a.boards.length, text?.id, text?.pr, text?.goal.includes('it conflicts with main in chain.ts'), first?.goals.map(g => g.id).join()];
+      a.pregate(); a.pregate(); const [first] = await a.place(), text = first?.goals[0];
+      a.pregate(); const repeated = await a.place();
+      const starts = [a.gates.length, a.boards.length, text?.id, text?.pr, text?.goal.includes('it conflicts with main in chain.ts'), first?.goals.map(g => g.id).join(), repeated.length];
       const was = a.tip(); if (first) a.repair(first); a.harvest();
       const mended = [a.goal()?.status, a.tip() !== was, a.row()!.state, a.row()!.repairCell ?? null]; a.pregate();
       const gated = [a.gates.join(), a.row()!.state];
@@ -100,7 +101,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       e.lose(); e.moves(); e.pregate();
       const moved = [e.goal() ?? null, e.row()!.state, e.row()!.repairCell ?? null, e.gates.join()];
       const got = { opens, starts, mended, gated, clean, later, seat, lost, moved };
-      const want = { opens: ['done', 'red', ID, 'routed', true], starts: [0, 0, ID, PR, true, `${ID},NEW-CELL`], mended: ['done', true, 'queued', null], gated: ['77', 'running'],
+      const want = { opens: ['done', 'red', ID, 'routed', true], starts: [0, 0, ID, PR, true, `${ID},NEW-CELL`, 0], mended: ['done', true, 'queued', null], gated: ['77', 'running'],
         clean: ['done', 'running', null, '77'], later: [ID, 'routed', 0, true, ID], seat: [null, '0.4.25'], lost: ['routed', ID, null, true, 0], moved: [null, 'running', null, '77'] };
       return JSON.stringify(got) === JSON.stringify(want) ? { ok: true as const } : simWorldFailure('OWN-PR-CONFLICT', `${JSON.stringify(got)}\n${a.log().slice(-1500)}\n${b.log().slice(-900)}`);
     } finally { setTestStateRoot(previous ?? null); }

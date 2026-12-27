@@ -1,7 +1,7 @@
 // RAIL-LEFT-HOSTS: an install where one or a minority of remote hosts disconnect must not block HQ's later steps
 // (canary, trigger-register, ledger-rc, update-all, els-restart), and the left-behind hosts stay in the rail ledger
 // so the next install can pick them up.
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { railLedgerRun, railLedgerView } from '../../../cli/rail-ledger-cli.js';
 import { runGitCommand } from '../../../git-fs/runner.js';
@@ -66,6 +66,18 @@ function setupWorld(root: string, hostNames: readonly string[], seed: number) {
   });
 
   const calls: string[] = [];
+  const bin = join(root, 'fake-bin');
+  const commandLog = join(root, 'commands.log');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(root, 'seat'), { recursive: true });
+  mkdirSync(join(root, 'seats/OP'), { recursive: true });
+  // These are outside-device boundaries; the actual graph shell bodies still run unchanged.
+  for (const [name, body] of Object.entries({
+    eln: 'if [ "$1 $2 $3" = "rail ledger --json" ]; then printf "%s\\n" "$SIM_LEDGER"; else printf "eln %s\\n" "$*" >> "$SIM_COMMAND_LOG"; if [ "$*" = "--version" ]; then echo "eln version sim-sha"; fi; fi',
+    els: 'printf "els %s\\n" "$*" >> "$SIM_COMMAND_LOG"',
+    systemctl: 'printf "systemctl %s\\n" "$*" >> "$SIM_COMMAND_LOG"',
+  })) writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  const commandCalls = () => existsSync(commandLog) ? readFileSync(commandLog, 'utf8').trim().split('\n') : [];
   const incident = { stateRoot: root, policy: loadIncidentPolicy().policy!, fanout: () => {} };
 
   const run = (failing: readonly string[]) => runGraph(join(RUNTIME_ROOT, 'graphs/ops/rail.yaml'), {
@@ -81,9 +93,9 @@ function setupWorld(root: string, hostNames: readonly string[], seed: number) {
           raise: () => 'sim',
           shell: async (body, o) => {
             const lines: string[] = [];
-            if (body.includes('eln rail ledger')) {
+            if (['trigger-register', 'ledger-rc', 'update-all', 'els-restart', 'all-hosts'].includes(String(o.env.OPS_NODE))) {
               railLedgerView({ json: true }, { stateRoot: root, out: line => lines.push(line) });
-              return liveShell('eln() { echo "$SIM_LEDGER"; }\n' + body, { ...o, env: { ...o.env, SIM_LEDGER: lines.join('\n') } });
+              return liveShell(body, { ...o, env: { ...o.env, PATH: `${bin}:${o.env.PATH}`, SIM_LEDGER: lines.join('\n'), SIM_COMMAND_LOG: commandLog } });
             }
             const rc = o.env.OPS_NODE !== 'install'
               ? 0
@@ -104,7 +116,7 @@ function setupWorld(root: string, hostNames: readonly string[], seed: number) {
                     return { ok: false, installedSha: null, detail: 'self-update failed (255)', transportRc: 255 };
                   }
                   if (call.host === hq) installed = call.sha;
-                  return { ok: true, installedSha: call.sha };
+                  return { ok: true, installedSha: call.sha, screenSha: call.sha };
                 },
               }, { worldHosts: true, railDir: join(root, 'rail'), pinRepo: root });
             return { rc, stdout: lines.join('\n'), stderr: '', timedOut: false };
@@ -128,6 +140,7 @@ function setupWorld(root: string, hostNames: readonly string[], seed: number) {
     hq,
     sha,
     calls,
+    commandCalls,
     run,
     canaries,
     lastLedgerEntry,
@@ -146,6 +159,11 @@ async function verifyPartialRail(
   const missingSteps = HQ_LATER_STEPS.filter(step => !first.path.includes(step));
   if (missingSteps.length) {
     return { ok: false, diff: `${label}: expected all HQ later steps ${HQ_LATER_STEPS.join(',')}, observed path=${first.path.join('->')} (missing=${missingSteps.join(',')})` };
+  }
+  const commands = s.commandCalls();
+  const expectedCommands = ['eln loop trigger register --update', 'els update-all --background', 'eln --version', 'systemctl --user cat dev.elanous.els.service', 'systemctl --user restart dev.elanous.els.service', 'eln side refresh'];
+  if (JSON.stringify(commands) !== JSON.stringify(expectedCommands)) {
+    return { ok: false, diff: `${label}: expected HQ commands ${JSON.stringify(expectedCommands)}, observed ${JSON.stringify(commands)}` };
   }
   const canaries = s.canaries();
   if (canaries.length !== 1 || canaries[0] !== s.sha) {
@@ -196,7 +214,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   // E1: 3 unresponsive servers out of 10 total — HQ canary and els-restart run without stopping, and left hosts stay in ledger for the next install.
   const e1Hosts = [`hq-${ctx.seed}`, 'ok-1', 'ok-2', 'ok-3', 'ok-4', 'ok-5', 'ok-6', 'left-1', 'left-2', 'left-3'];
   const e1 = await verify(ctx, 'e1', e1Hosts, ['left-1', 'left-2', 'left-3']);
-  const failures = [c1, e1].flatMap(result => result.ok ? [] : [result.diff.replace(/[\r\n]+/g, ' ')]);
+  const failures = [c1, e1].flatMap(result => result.ok ? [] : [result.diff.replace(/[\r\n]+/g, ' ').replace(/^c1:/, 'C1 U1:').replace(/^e1:/, 'E1:')]);
   if (failures.length) return simWorldFailure(failures.join(' | '));
 
   return { ok: true };

@@ -194,12 +194,14 @@ export async function harvestScene(root: string, options: { zeroTurnWithoutAuth?
     renameSync(`${queue}.lock`, `${queue}.lock.away`);
     await nodePass(deps(t1 + 60_000, 'sim-mah-2'));
     const laneAfterFirstPass = readFileSync(queue, 'utf8').split('\n').filter(Boolean);
+    const laneFailureState = readLedger({ dir }).pregates[String(PR[SHIP])]?.state ?? null;
     const stackAfterFirstPass = readLedger({ dir }).pregates[String(PR[STACK])]?.state ?? null;
     const eventsAfterFirstPass = readFileSync(join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map(x => JSON.parse(x));
     renameSync(`${queue}.lock.away`, `${queue}.lock`);
     parentState = 'MERGED';   // FU ②: the parent landed
     await nodePass(deps(t1 + 2 * 60_000, 'sim-mah-3'));
     const headLaneAfterSecondPass = readFileSync(queue, 'utf8').split('\n').filter(l => l.startsWith(`${PR[HEADMOVE]}|`));
+    const evidenceFailureState = readLedger({ dir }).pregates[String(PR[HEADMOVE])]?.state ?? null;
     headEvidenceFails = false;
     views.set(PR[HEADMOVE]!, { draft: false, head: '5'.repeat(40) });   // FU ⓑ: the author pushed a new head
     nodePregate(deps(t1 + 2 * 60_000, 'sim-mah-3'));
@@ -220,6 +222,7 @@ export async function harvestScene(root: string, options: { zeroTurnWithoutAuth?
     return {
       eventsAfterFirstPass,
       events,
+      retryStates: { laneFailureState, evidenceFailureState },
       observed: {
         registered,
         shipped: shipped.map(s => `${s.cell} · ${s.draft ? 'draft' : 'ready'} · ${s.repo} · ${s.title}`).sort(),

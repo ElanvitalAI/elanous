@@ -660,11 +660,11 @@ test('gen3d seat fallback: Meshy refused budget-exhausted before a hold → RunP
     expect('glb_path' in result && result.engine).toBe('runpod');
   }));
 
-test('gen3d seat fallback: both engines out of credit → no-credit after trying each once', () =>
+test('gen3d seat fallback: both engines out of credit → seat-ended after trying each once', () =>
   withFallbackSeats({ 'image-to-3d-meshy': 'budget-exhausted', 'image-to-3d': 'seat-cap-reached' }, async (run, jobsCalled) => {
     const result = await run();
     expect(jobsCalled).toEqual(['image-to-3d-meshy', 'image-to-3d']);
-    expect(result).toEqual({ refused: 'no-credit' });
+    expect(result).toEqual({ refused: 'seat-ended' });
   }));
 
 test('gen3d seat fallback: Meshy success never calls RunPod', () =>

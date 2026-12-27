@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-F914D8C99C67-PROOF": {
+      "expect": "green",
+      "reason": "The five implicated scenario tests compile and pass with fully typed recorder fakes.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

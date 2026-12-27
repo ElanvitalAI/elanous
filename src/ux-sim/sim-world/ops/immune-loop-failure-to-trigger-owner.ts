@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { closeFailure, failures, submitFailure, sweepFailures } from '../../../kit/failure-inbox/index.js';
 import { openTriggerRegistry, registerTrigger } from '../../../loops/trigger-registry.js';
 import { openMsgStore } from '../../../msg/msg-store.js';
+import { greenLoopReceipt } from './loop-green-fixture.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
@@ -13,7 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'Loop failure automatically hands off to registered trigger owner',
     async run(ctx) {
       const root = mkdtempSync(join(ctx.universeRoot, `loop-owner-s${ctx.seed}-`));
-      const now = Date.parse('2026-12-22T09:00:00Z');
+      const now = Date.now() - 1000;
       try {
         const db = openTriggerRegistry(root);
         try {
@@ -97,13 +98,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           store.close();
         }
 
-        await closeFailure(alpha.id, 'test green fixture-loop-alpha receipt', root, now + 4);
-        await sweepFailures(root, now + 5, helpers);
+        const proof = 'test green ' + await greenLoopReceipt(root, 'fixture-loop-alpha', 'repaired');
+        await closeFailure(alpha.id, proof, root, Date.now());
+        await sweepFailures(root, Date.now(), helpers);
 
         const closedAlpha = failures(root).find(r => r.id === alpha.id)!;
         assert.equal(closedAlpha.status, 'closed');
         assert.equal(closedAlpha.owner, 'OWNER-ALPHA');
-        assert.equal(closedAlpha.proof, 'test green fixture-loop-alpha receipt');
+        assert.equal(closedAlpha.proof, proof);
 
         ctx.recorder.event('simkit.metric', { tasks: 4, completed: 4, hints: 0, calls: 0 });
         ctx.recorder.event('immune.loop-owner-handoff', {

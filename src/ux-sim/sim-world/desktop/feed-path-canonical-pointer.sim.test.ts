@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { SimWorldScenarioContext } from '../types.js';
+import { productReader } from '../product-files.js';
 import { simWorldScenarios } from './feed-path-canonical-pointer.js';
 
 test('records one canonical pointer path from each checked-in desktop update document', async () => {
@@ -16,6 +17,7 @@ test('records one canonical pointer path from each checked-in desktop update doc
     world: 'desktop', scenarioId: id, engine: 'legacy', seed: 1,
     universeRoot: '', random: () => 0, device: () => { throw new Error('Unexpected device access'); },
     recorder,
+    readProduct: productReader(process.cwd(), recorder, new Set()),
   })).toEqual({ ok: true });
   expect(events).toEqual([
     {

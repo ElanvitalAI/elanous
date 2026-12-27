@@ -176,7 +176,7 @@ test('⑥d HQ-HOLDER-TTL-CACHE: a holder seen < TTL s ago skips the arbiter cold
     writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, 'sleep'), 0o755);
     writeFileSync(join(seat, 'eln'), remoteHandWrapper('hqhost', 'HAND-17', '/Users/x/hq/seats')); chmodSync(join(seat, 'eln'), 0o755);
     const holder = (h: string) => writeFileSync(lease, `{"ok": true, "record": {"holder": "${h}", "generation": 5}, "expired": false}`);
-    const call = (ttl = '60') => spawnSync('/bin/sh', ['-c', `${join(seat, 'eln')} work hq-tool seat-mail-rest`], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, ELANOUS_HQ_WAIT_SECONDS: '100', ELANOUS_HQ_HOLDER_TTL: ttl } });
+    let calls = 0; const call = (ttl = '60') => spawnSync('/bin/sh', ['-c', `${join(seat, 'eln')} ${calls++ % 2 === 0 ? 'msg list --to HAND-17' : 'release status'}`], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, ELANOUS_HQ_WAIT_SECONDS: '100', ELANOUS_HQ_HOLDER_TTL: ttl } });
     const n = (f: string) => existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean) : [];
     // first call asks the arbiter once · the next four reuse the cached holder (0 more cold starts)
     holder('gcp1');

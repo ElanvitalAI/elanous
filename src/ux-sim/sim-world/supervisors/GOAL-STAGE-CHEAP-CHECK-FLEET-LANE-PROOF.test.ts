@@ -50,11 +50,12 @@ test('fast lane → desk → ten pull measurements → nine green, one new ratch
     const capacity = loadCapacityPolicy();
     const demand = Math.ceil(cars.length * capacity.estDefaultMin['cheap-check']! / capacity.targetWaitMin['cheap-check']!);
     expect(scale.lanes.find(l => l.lane === 'cheap-check' && l.queued === cars.length)?.needSlots).toBe(demand);
-    const host = randomUUID();
-    // one tick starts a bounded number (job-kinds admission.new_per_tick)
-    const launched = cars.flatMap(() => dispatchOnce(store, kinds, { nowMs, runnerHost: host, alive: () => true, kill() {},
-      room: lane => lane === 'cheap-check' ? [{ host, free: cars.length, slotCap: cars.length }] : [], launch: () => process.pid }).launched);
-    expect(launched).toHaveLength(cars.length);
+    const hosts = Array.from({ length: 10 }, () => randomUUID());
+    // Cheap checks are limited to one per host, even across dispatch passes.
+    const launched = cars.flatMap(() => dispatchOnce(store, kinds, { nowMs, runnerHost: 'sim-runner', alive: () => true, kill() {},
+      room: lane => lane === 'cheap-check' ? hosts.map(host => ({ host, free: 1, slotCap: 1 })) : [], launch: () => process.pid }).launched);
+    expect(launched).toHaveLength(10);
+    expect(new Set(launched.map(row => row.host)).size).toBe(10);
     const policy = { ...loadPregateRatchet()!, tests: ['guard.test.ts'] };
     const rows = store.list().map(job => {
       const id = randomUUID().replaceAll('-', '');
@@ -62,7 +63,7 @@ test('fast lane → desk → ten pull measurements → nine green, one new ratch
       git('checkout', '-q', '--detach', job.params.head!);
       const r = Bun.spawnSync(['bun', '-e', cheapScript(job.params, policy)], { cwd });
       if (!r.stdout.length) throw Error(r.stderr.toString());
-      const upload = makePullReceiptUpload({ id, host, head: job.params.head!, jobKey: job.key, attempt: job.attempt },
+      const upload = makePullReceiptUpload({ id, host: job.host!, head: job.params.head!, jobKey: job.key, attempt: job.attempt },
         { rc: 0, ms: 1, stdout: r.stdout.toString(), stderr: '\n__GATE_REMOTE_RC=' + r.exitCode + '\n' });
       expect(acceptPullReceipt(root, upload).ok).toBe(true);
       const done = runJobOnce(root, job.key)!;

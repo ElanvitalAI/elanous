@@ -11,11 +11,15 @@ const QUOTE = 'Item,Qty,Amount\nDesk,2,2400\nChair,4,600\nTotal,6,3000\n';
 describe('rich widgets in the chat', () => {
   it('CHAT-DRAWS-TABLES-AND-PAGES: a whole page in the answer is drawn in the closed frame · a piece of HTML, a page still arriving and a page the person pasted stay code', () => {
     const page = '<!doctype html>\n<html><head><title>주간 매출: 12/21</title></head><body><h1>매출</h1></body></html>';
-    const draw = (text: string, role: 'assistant' | 'user' = 'assistant') => renderToStaticMarkup(<ChatMessageView message={msg({ role, text, blocks: [{ kind: 'text', text }] })} />);
+    const draw = (text: string, role: 'assistant' | 'user' = 'assistant', streaming = false, stopped = false) => renderToStaticMarkup(<ChatMessageView message={msg({ role, text, streaming, ...(stopped ? { incomplete: true, meta: { stopReason: 'aborted' } } : {}), blocks: [{ kind: 'text', text }] })} />);
     const shown = draw('보고서입니다.\n\n```html-page\n' + page + '\n```');
     expect(shown).toContain('data-elanous-chat-page="card"');
     expect(shown).toContain('주간 매출 12 21.html');
     expect(shown).toContain('data-elanous-chat-page-code');
+    expect(shown).not.toContain('data-elanous-chat-page-themes');
+    // PAGE-KIT: a page made with the kit offers six themes, its own first and pressed
+    const kit = draw('```html-page\n' + page.replace('<html>', '<html lang="ko" data-kit="sage">') + '\n```');
+    expect([...kit.matchAll(/data-elanous-chat-page-theme="(\w+)" aria-pressed="(\w+)"/g)].map((m) => `${m[1]}:${m[2]}`)).toEqual(['sage:true', 'sand:false', 'rose:false', 'cobalt:false', 'ink:false', 'coral:false']);
     // code somebody asked for stays code, one press from being drawn
     const code = draw('```html\n' + page + '\n```');
     expect(code).toContain('data-elanous-chat-page-draw');
@@ -24,6 +28,19 @@ describe('rich widgets in the chat', () => {
     const half = draw('```html-page\n' + page.slice(0, 70));
     expect(half).toContain('data-elanous-chat-page-writing');
     expect(half).not.toContain('<iframe');
+    // PAGE-DRAFTS-APPEAR-ONE-BY-ONE: a section that has closed is drawn while the next one is still being written
+    const growing = '<!doctype html><html lang="ko" data-kit="sand"><head><title>골목</title></head><body><section class="hero"><h1>골목</h1></section><section class="sec say"><h2>한 줄</h2></section><section class="sec list"><h2>';
+    const mid = draw('```html-page\n' + growing, 'assistant', true);
+    expect(mid).toContain('data-elanous-chat-page="card"');
+    expect(mid).toContain('data-elanous-chat-page-making');
+    expect(mid).toContain('Writing the next part of the page.');
+    expect(mid).toContain('골목');
+    expect(mid).toContain('한 줄');
+    expect(mid).not.toContain('<h2>');
+    const stopped = draw('```html-page\n' + growing, 'assistant', false, true);
+    expect(stopped).toContain('data-elanous-chat-page-stopped');
+    expect(stopped).toContain('Stopped here. What was written stays.');
+    expect(stopped).not.toContain('data-elanous-chat-page-making');
     for (const other of ['```html\n<div>one part</div>\n```', '```html\n' + page.slice(0, 70), '```js\n' + page + '\n```']) expect(draw(other)).not.toContain('data-elanous-chat-page');
     for (const fence of ['html', 'html-page']) expect(draw('```' + fence + '\n' + page + '\n```', 'user')).not.toContain('data-elanous-chat-page');
   });

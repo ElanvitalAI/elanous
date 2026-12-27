@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MERGED-FILES-PARSE": {
+      "expect": "green",
+      "reason": "Merged files are parsed before boarding, broken main is reported, and non-UTF-8 bytes do not prevent whole subsequent files from landing.",
+      "greenSince": "2026-12-26 MERGED-FILES-PARSE"
+    }
+  }
+}

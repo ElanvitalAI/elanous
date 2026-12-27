@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-PROMISE-KEPT-OPS-VALUES-MONEY-KEYS-REST-REMAINING-REST-U1
+    module: src/ux-sim/sim-world/supervisors/promise-kept-promise-kept-ops-values-money-keys-rest-remaining-rest-u1.ts

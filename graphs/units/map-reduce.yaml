@@ -10,29 +10,35 @@
 # Input: { split: { strategy?, items? | groups? | shards? }, run: { kind: agent, prompt, subagentType?, budgetMinutes? } |
 #          { kind: command, argv }, reduce?: concat | aggregate | none, description? }
 # Code callers use the same core directly: src/worker/map-reduce.ts runMapReduce.
-graph_id: map-reduce
-version: 1
-entry_node: map
-terminal_nodes: [pass, refuse, fallback, cancelled]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: map-reduce
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+entry: map
+terminal: [ pass, refuse, fallback, cancelled ]
 unit:
-  inputs: [ask, context, prior]
-  outputs: [result, evidence]
-  exits: [pass, refuse, fallback, cancelled]
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence ]
+  exits: [ pass, refuse, fallback, cancelled ]
 nodes:
-  - node_id: map
-    kind: agent  # handler nodes are `agent` (verb units do the same)
+  - id: map
+    type: agent # handler nodes are `agent` (verb units do the same)
     recipe: 'handler:map-reduce-map'
     max_visits: 1
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
-  - node_id: decide
-    kind: agent
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ outcome, result, evidence ] }
+  - id: decide
+    type: agent
     recipe: 'handler:map-reduce-decide'
     max_visits: 1
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
-  - { node_id: pass, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: refuse, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: fallback, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: cancelled, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ outcome, result, evidence ] }
+  - { id: pass, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: refuse, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: fallback, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: cancelled, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
 edges:
   - from: map
     on: outcome

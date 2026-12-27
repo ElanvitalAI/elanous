@@ -33,22 +33,57 @@ function desktopArgs() {
         while (ts.isConditionalExpression(parent) || ts.isAsExpression(parent)) parent = parent.parent;
         const call = ts.isCallExpression(parent) ? parent.expression.getText(file).split('.').pop() : '';
         const bin = ts.isCallExpression(parent) ? parent.arguments[0]?.getText(file) : '';
-        if (call === 'run' && bin?.includes('schtasks.exe')) return;
+        // These are process-management commands, not desktop CLI argv. Keep the contract focused on
+        // arrays that can enter the real Commander program rather than treating `ps` flags as roots.
+        // Process-management argv (for example macOS `ps`) does not enter Commander.
+        // Keep this contract limited to arrays that can be desktop CLI argv.
+        if (call === 'run' && (bin?.includes('schtasks.exe') || path === 'apps/desktop/src/service-recovery.ts'
+          || path === 'apps/desktop/src/skydive-trial-process.ts')) return;
         const first = n.elements[0]!;
         const root = ts.isStringLiteral(first) ? first.text : '';
         if (root && (['cli', 'runCli', 'transferCli', 'backupCli', 'run'].includes(call ?? '')
           || (['execFile', 'spawn', 'spawnSync', 'execFileSync'].includes(call ?? '') && /^(bin|policy\.cli\.bin|['"](eln|elanous)['"])$/.test(bin ?? ''))
           || (ts.isVariableDeclaration(parent) && parent.name.getText(file).endsWith('_ARGS')))) {
+          const unwrap = (expr: ts.Expression): ts.Expression => ts.isParenthesizedExpression(expr) ? unwrap(expr.expression) : expr;
+          const literalUnion = (expr: ts.Expression): string[] | null => {
+            if (!ts.isIdentifier(expr)) return null;
+            for (let cur: ts.Node | undefined = expr.parent; cur; cur = cur.parent) {
+              if (ts.isFunctionLike(cur)) {
+                const param = cur.parameters.find(p => ts.isIdentifier(p.name) && p.name.text === expr.text);
+                if (param?.type && ts.isUnionTypeNode(param.type) && param.type.types.every(t => ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal))) {
+                  return param.type.types.map(t => ((t as ts.LiteralTypeNode).literal as ts.StringLiteral).text);
+                }
+              }
+            }
+            return null;
+          };
+          const branchArgs = (expr: ts.Expression): string[] | null => {
+            const inner = unwrap(expr);
+            return ts.isArrayLiteralExpression(inner) ? inner.elements.map(el => ts.isStringLiteral(el) ? el.text : 'value') : null;
+          };
           const args = n.elements.map(e => ts.isStringLiteral(e) ? e.text : 'value');
-          const optional = n.elements.find(e => ts.isSpreadElement(e) && e.expression.getText(file).includes('?'));
+          const hasBranch = n.elements.some(e => (ts.isSpreadElement(e) && e.expression.getText(file).includes('?')) || (ts.isExpression(e) && literalUnion(e) !== null));
           if (call === 'backupCli') backups.push(args);
           else if (call === 'cli' && n.elements.some(e => e.getText(file) === '...args')) wrapper = args;
-          else if (optional) {
-            const flags = optional.getText(file).match(/--[a-z-]+/g);
-            if (!flags || n.elements.at(-1) !== optional) throw new Error('Unresolved argv in ' + path);
-            const base = args.slice(0, -1);
-            const variants = base[1] === 'value' ? ['--native', '--wsl'].map(m => [root, m, ...base.slice(2)]) : [base];
-            for (const variant of variants) rows.push(variant, [...variant, ...flags]);
+          else if (hasBranch) {
+            let variants: string[][] = [[]];
+            for (const e of n.elements) {
+              if (ts.isSpreadElement(e) && e.expression.getText(file).includes('?')) {
+                const cond = unwrap(e.expression);
+                const t = ts.isConditionalExpression(cond) ? branchArgs(cond.whenTrue) : null;
+                const f = ts.isConditionalExpression(cond) ? branchArgs(cond.whenFalse) : null;
+                if (!t || !f) throw new Error('Unresolved argv in ' + path);
+                variants = variants.flatMap(v => [[...v, ...t], [...v, ...f]]);
+              } else {
+                const union = ts.isExpression(e) ? literalUnion(e) : null;
+                const tokens = union ?? [ts.isStringLiteral(e) ? e.text : 'value'];
+                variants = variants.flatMap(v => tokens.map(tok => [...v, tok]));
+              }
+            }
+            for (const v of variants) {
+              const expanded = v[1] === 'value' ? ['--native', '--wsl'].map(m => [root, m, ...v.slice(2)]) : [v];
+              rows.push(...expanded);
+            }
           } else rows.push(args);
         }
       }

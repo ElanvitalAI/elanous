@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/OUR-WEAVES-NO-AND-INSTALLED-COPY": {
+      "expect": "green",
+      "reason": "Web no and waiting do not publish, and the installed copy skipping the ask is refused for the named step.",
+      "greenSince": "2026-12-26",
+      "productFiles": [
+        "plugins/app-publish-preview/graph/app-publish-preview.yaml"
+      ]
+    }
+  }
+}

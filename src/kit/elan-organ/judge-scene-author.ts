@@ -50,13 +50,13 @@ function liveDoors(): Doors {
   };
 }
 
-function workItem(cell: string, source: GoalContract, id: string, ref: string, delta: string): ChecklistAddInput {
+export function workItem(cell: string, source: GoalContract, id: string, ref: string, delta: string, existing = false): ChecklistAddInput {
   const [world, scene] = ref.split('/');
   const device = SIM_WORLD_IDS.find(w => w === world)!;
   const proof = { kind: 'sim', status: 'new', ref } as const;
   const path = `src/ux-sim/sim-world/${ref}.ts`;
   const claim = `Prove ${cell} with synthetic events at the real entry point in ${path}`;
-  const doneCriterion = [claim, `Register ${ref} in the world pack. Run both engines and show the disabling mutation fails.`,
+  const doneCriterion = [claim, existing ? `Extend the existing scene ${ref} to measure every named row. Run both engines and show the disabling mutation fails.` : `Register ${ref} in the world pack. Run both engines and show the disabling mutation fails.`,
     'Open a small scene PR with this exact line so the judge binds the new head to both cells:',
     `칸: ${cell} · ${id}`, 'Review the landed change with git show at the commit below.', delta,
     ...source.core.map(c => `${c.id} [${c.proof.ref}, security4=${c.security4}] ${c.claim}`),

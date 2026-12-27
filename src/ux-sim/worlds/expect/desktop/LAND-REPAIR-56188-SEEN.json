@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LAND-REPAIR-56188-SEEN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Nothing shows when the size is not known; one short word when it is; the numbers and a localized reason after a press."
+    }
+  }
+}

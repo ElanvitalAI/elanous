@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-ASKS-THE-HOST-LIST-AGAIN-REST-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Unanswered placement is an unmeasured rehearsal fault"
+    }
+  }
+}

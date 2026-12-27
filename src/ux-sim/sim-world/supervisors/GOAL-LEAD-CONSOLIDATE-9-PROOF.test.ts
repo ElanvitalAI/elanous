@@ -15,6 +15,7 @@ import { canonicalMessageAddress, MsgStore } from '../../../msg/msg-store.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
 const titles = ['⭐ TC', 'SUPPLY', 'DISPATCH', 'FLEET', 'GATE', 'REVIEW', 'LAND', 'RECOVERY', 'RELEASE'];
+const councilTitles = [...titles, '⭐ GUARDIAN'];
 const temp = () => mkdtempSync(join(tmpdir(), 'tc-leads-'));
 
 test('legacy mail and ledger actors converge on the same owner', () => {
@@ -46,8 +47,14 @@ test('els TC has exactly nine views', () => {
 
 test('council prescriptions name the responsible leads', () => {
   const { policy, owners } = loadCouncil();
-  for (const s of policy.signals) expect(titles).toContain(elsLoopTabTitle(owners[s.domain]!));
-  expect(owners).toMatchObject({ 'PR 재고': 'RUN-DOCTOR', '손 정지': 'RUN-DOCTOR', '판정': 'REVIEW-LOOP',
+  for (const s of policy.signals) expect(councilTitles).toContain(elsLoopTabTitle(owners[s.domain]!));
+  const guardianSignals = ['served_nexus', 'memory_floor'];
+  expect(policy.signals.filter(s => guardianSignals.includes(s.id)).map(s => s.id).sort()).toEqual(['memory_floor', 'served_nexus']);
+  for (const s of policy.signals) {
+    if (guardianSignals.includes(s.id)) expect(owners[s.domain]).toBe('GUARDIAN');
+    else expect(titles).toContain(elsLoopTabTitle(owners[s.domain]!));
+  }
+  expect(owners).toMatchObject({ 'PR 재고': 'TC', '손 정지': 'RUN-DOCTOR', '판정': 'REVIEW-LOOP',
     '리뷰': 'REVIEW-LOOP', 'rail-install': 'RELEASE-ROCKET', '병목 진단': 'TC' });
 });
 
@@ -66,12 +73,18 @@ test('stage meter registration retires an installed doctor and fresh installs ca
 test('ops-value edits and stage KPIs name the same leads as the council', () => {
   const registry = loadOpsRegistry().reg!;
   const stages = loadLiaisonMap()!.kpiTree.stages;
-  for (const [owner, kpi, keys] of [
-    ['RUN-DOCTOR', 'open_pr_inventory', ['pr-aging.yaml#triage.lead_batch_size', 'pr-aging.yaml#triage.room_max_age_min', 'land-train.yaml#intake.repair_workers']],
-    ['REVIEW-LOOP', 'greens_per_hour', ['judge-butler-shards.yaml#k_max', 'judge-butler-shards.yaml#cells_per_shard']],
-    ['RELEASE-ROCKET', 'ops_install_lag_min', ['rail-on-landing.yaml#spacing_min', 'stage-capacity.yaml#board.rail_installs_per_hour']],
+  for (const [stageOwner, kpi, ruleOwner, keys] of [
+    ['TC', 'open_pr_inventory', 'RUN-DOCTOR', ['pr-aging.yaml#triage.lead_batch_size', 'pr-aging.yaml#triage.room_max_age_min', 'land-train.yaml#intake.repair_workers']],
+    ['REVIEW-LOOP', 'greens_per_hour', 'REVIEW-LOOP', ['judge-butler-shards.yaml#k_max', 'judge-butler-shards.yaml#cells_per_shard']],
+    ['RELEASE-ROCKET', 'ops_install_lag_min', 'RELEASE-ROCKET', ['rail-on-landing.yaml#spacing_min', 'stage-capacity.yaml#board.rail_installs_per_hour']],
   ] as const) {
-    expect(stages.find(s => s.kpi === kpi)?.owner).toBe(owner);
-    for (const key of keys) expect(ruleFor(registry, key)?.owner).toBe(owner);
+    expect(stages.find(s => s.kpi === kpi)?.owner).toBe(stageOwner);
+    for (const key of keys) expect(ruleFor(registry, key)?.owner).toBe(ruleOwner);
   }
+});
+
+test('council signal owners remain visible in the council title set', () => {
+  const { policy, owners } = loadCouncil();
+  const expectedTitles = ['⭐ TC', 'SUPPLY', 'DISPATCH', 'FLEET', 'GATE', 'REVIEW', 'LAND', 'RECOVERY', 'RELEASE', '⭐ GUARDIAN'];
+  for (const signal of policy.signals) expect(expectedTitles).toContain(elsLoopTabTitle(owners[signal.domain]!));
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-4E548B67D79EF37881BE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FU-MAIN-4E548B67D79EF37881BE",
+      "reason": "The recorded test runs and passes. Repair removal is not measured because main was already green."
+    }
+  }
+}

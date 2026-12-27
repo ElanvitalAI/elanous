@@ -11,7 +11,7 @@ test('transient_retry scene records same engine, retry timing and exhaustion', a
   const base = createSimWorldRecorder({ dir: join(root, 'records'), world: 'enterprise', scenario: 'ELAN-TRANSIENT-RETRY', seed: 1, engine: 'legacy' });
   const recorder = { ...base, event: (kind: string, data: Readonly<Record<string, unknown>> = {}) => { events.push({ kind, data }); base.event(kind, data); } };
   try {
-    const result = await simWorldScenarios[0]!.run({ world: 'enterprise', scenarioId: 'ELAN-TRANSIENT-RETRY', seed: 1, engine: 'legacy', universeRoot: root, recorder, random: () => 0, device: () => { throw new Error('unexpected device'); } });
+    const result = await simWorldScenarios[0]!.run({ world: 'enterprise', scenarioId: 'ELAN-TRANSIENT-RETRY', seed: 1, engine: 'legacy', universeRoot: root, recorder, random: () => 0, device: () => { throw new Error('unexpected device'); }, readProduct: () => { throw new Error('Unexpected product read'); } });
     expect(result).toEqual({ ok: true });
     const pushes = events.filter(e => e.kind === 'github.push-write');
     const retries = events.filter(e => e.kind === 'elan.organ.retry');

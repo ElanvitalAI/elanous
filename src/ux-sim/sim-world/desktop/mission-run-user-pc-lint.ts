@@ -17,13 +17,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     function check(name: string, cwd: string, prompt: string, refuse: boolean) {
       writeFileSync(promptFile, prompt);
       const stateDir = join(user, 'config');
+      // A user PC has neither the server's home nor its HQ seat-state marker.
       const { status, stderr, stdout, error } = spawnElanousSync([
         '--config-dir', stateDir, 'mission', 'run',
         '--agent', 'codex', '--prompt-file', promptFile, '--out', join(user, 'result.md'), '--dry-run', '--json',
-      ], { cwd, stateDir, encoding: 'utf8', env: sceneChildTestEnv() as NodeJS.ProcessEnv });
+      ], { cwd, stateDir, encoding: 'utf8', env: { ...(sceneChildTestEnv() as NodeJS.ProcessEnv), HOME: user, ELANOUS_HQ_ROOT: join(user, 'hq') } });
       if (error) throw error;
-      const refused = String(stderr).includes('PrinciplesRefusedError: principles-lint core-edge-proof @launch');
-      const resolved = status === 0 && JSON.parse(String(stdout)).resolved === true;
+      let output: { refused?: boolean; reason?: string; resolved?: boolean } = {};
+      try { output = JSON.parse(String(stdout)); } catch { /* invalid JSON must fail the check */ }
+      const refused = output.refused === true && typeof output.reason === 'string'
+        && output.reason.includes('PrinciplesRefusedError: principles-lint core-edge-proof @launch');
+      const resolved = status === 0 && output.resolved === true;
       ctx.recorder.event('desktop.check', { name, status, refused, resolved });
       if (refuse ? status !== 1 || !refused : !resolved || refused) failures.push(`${name}: exit ${status} ${String(stderr).trim()}`);
     }

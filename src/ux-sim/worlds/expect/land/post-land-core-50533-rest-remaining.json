@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-50533-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "readOpenPrSnapshot and resolveLandPrNow compute local merge hints from synced refs when GraphQL is refused (E1/U1 pinned; C1 review target not specified in cell)."
+    }
+  }
+}

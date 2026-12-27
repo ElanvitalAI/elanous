@@ -8,7 +8,7 @@ import { createLiveReviewHold, expectChanges, loadReviewHoldPolicy, writeReviewW
 import { trainReviewVerdict } from '../../../land-graph/train/review-dispatch.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-const scenario: SimWorldScenario = {
+export const landWeakerTestsWaitScenario: SimWorldScenario = {
   id: 'LAND-WEAKER-TESTS-WAIT',
   title: 'Weaker test changes wait for an exact-head ruling',
   async run(ctx) {
@@ -88,10 +88,18 @@ const scenario: SimWorldScenario = {
       git('add', '-A'); git('commit', '-qm', 'delete dir test'); const dirTestDelHead = git('rev-parse', 'HEAD'); receiptFor(dirTestDelHead);
       const dirTestDelResult = gate().admission({ number: pr, head: dirTestDelHead, title: 'delete dir test', files: ['tests/foo.ts'] }, receipt, null);
       assert.equal(dirTestDelResult.admit, false); assert.match(dirTestDelResult.why, /deleted test file/);
-      ctx.recorder.event('weaker-tests-held', { deleted: true, skip: true, movedSkip: true, fewer: true, unreadable: true, missingRepo: true, exactHead: true, product: true, dirTest: true });
+      git('checkout', '-q', '--detach', 'origin/main');
+      const pyTestFile = join(repo, 'test_sample.py');
+      writeFileSync(pyTestFile, "import unittest\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1, 1)\n");
+      git('add', 'test_sample.py'); git('commit', '-qm', 'py test on main'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+      writeFileSync(pyTestFile, "import unittest\nclass SampleTest(unittest.TestCase):\n    @unittest.skip('wip')\n    def test_ok(self):\n        self.assertEqual(1, 1)\n");
+      git('add', 'test_sample.py'); git('commit', '-qm', 'add unittest.skip'); const pySkipHead = git('rev-parse', 'HEAD'); receiptFor(pySkipHead);
+      const pySkipResult = gate().admission({ number: pr, head: pySkipHead, title: 'py skip', files: ['test_sample.py'] }, receipt, null);
+      assert.equal(pySkipResult.admit, false); assert.match(pySkipResult.why, /added test skip/);
+      ctx.recorder.event('weaker-tests-held', { deleted: true, skip: true, unittestSkip: true, movedSkip: true, fewer: true, unreadable: true, missingRepo: true, exactHead: true, product: true, dirTest: true });
       return { ok: true };
     } catch (error) { return simWorldFailure(error instanceof Error ? error.stack ?? String(error) : String(error), 'weaker test admission failed'); }
   },
 };
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [scenario, { ...scenario, id: 'GOAL-LAND-REPAIR-51572-PROOF' }];
+export const simWorldScenarios: readonly SimWorldScenario[] = [landWeakerTestsWaitScenario, { ...landWeakerTestsWaitScenario, id: 'GOAL-LAND-REPAIR-51572-PROOF' }];

@@ -2,29 +2,34 @@
 # S/C: A public RFP attachment can be downloaded, but its document and certificate instructions need separate treatment.
 # Q/A: Can the browser produce a sourced checklist and hand certificate work to the person? Route by the read result.
 # The graph ledger records outcomes and the autopsy records the failed stage. The browser keeps the source for recovery.
-graph_id: kr-docs
-version: 1
-entry_node: download-read
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: kr-docs
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: download-read
+terminal: [ done, failed ]
 nodes:
-  - { node_id: download-read, kind: observe, recipe: 'handler:kr-docs-download-read', max_visits: 1 }
-  - { node_id: summarize, kind: prompt, recipe: 'prompt:kr-docs-summarize', max_visits: 1 }
-  - { node_id: write-report, kind: agent, recipe: 'handler:kr-docs-write-report', max_visits: 1 }
-  - { node_id: verify, kind: gate, recipe: 'handler:kr-docs-verify', max_visits: 1 }
-  - node_id: certificate
-    kind: decision
-    recipe: none
+  - { id: download-read, type: observe, recipe: 'handler:kr-docs-download-read', max_visits: 1 }
+  - { id: summarize, type: prompt, recipe: 'prompt:kr-docs-summarize', max_visits: 1 }
+  - { id: write-report, type: agent, recipe: 'handler:kr-docs-write-report', max_visits: 1 }
+  - { id: verify, type: gate, recipe: 'handler:kr-docs-verify', max_visits: 1 }
+  - id: certificate
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [mentioned, unknown]
+      choices: [ mentioned, unknown ]
       rules:
         - { when: 'download_read_certificatementioned == true', choice: mentioned }
       default_choice: unknown
-  - { node_id: handoff, kind: hitl, recipe: 'handler:kr-docs-handoff', max_visits: 1 }
-  - { node_id: autopsy, kind: subgraph, recipe: 'handler:kr-docs-autopsy', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: handoff, type: hitl, recipe: 'handler:kr-docs-handoff', max_visits: 1 }
+  - { id: autopsy, type: subgraph, recipe: 'handler:kr-docs-autopsy', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: download-read, on: outcome, map: { ok: summarize, fail: autopsy } }
   - { from: summarize, on: outcome, map: { ok: write-report, fail: autopsy } }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/USAGE-ANSWER-SHARED": {
+      "expect": "green",
+      "reason": "Unrecognized usage is reported as a failure and retried.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

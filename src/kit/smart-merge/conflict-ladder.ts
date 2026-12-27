@@ -22,9 +22,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseDocument, stringify as stringifyYaml } from 'yaml';
 import type { GitRun } from '../../git-fs/smart-run.js';
 import { mergeAppendOnly } from './append-merge.js';
-import { blockAppendUnion, unionModeFor } from './block-union.js';
+import { blockAppendUnion, scanCode, unionModeFor } from './block-union.js';
 import { hasLadderConflictMarkers } from './conflict-markers.js';
 import { isRegistryFile, ledgerMaps, mergeRegistry } from './registry-merge.js';
+import ts from 'typescript';
+import { exportListPolicies, guardExportList } from './export-list-guard.js';
 import { mergeJson, structuredPath, validStructured } from './structured-merge.js';
 import { validSyntax } from './syntax-check.js';
 
@@ -99,7 +101,7 @@ export function mergeYamlFlowMapLine(base: string, ours: string, theirs: string)
   return `${bm[1]}${rendered}${tail}`;
 }
 export interface LadderResult {
-  resolved: Array<{ path: string; rule: HunkRule | 'rerere' | 'llm' }>;
+  resolved: Array<{ path: string; rule: HunkRule | 'rerere' | 'llm'; gone?: string[] }>;
   remaining: FileConflict[];
 }
 
@@ -203,8 +205,10 @@ export function resolveHunkStructurally(path: string, h: Hunk, prefix?: readonly
       ? (at: number) => {
         if (prefix === undefined || suffix === undefined) return false;
         const before = [...prefix, ...h.base.slice(0, at)];
-        const last = before.slice().reverse().find(l => l.trim());
-        const terminated = last ? last.trimEnd().endsWith(';') && !/\/\/|\/\*/.test(last)
+        const scanned = scanCode(before);
+        if (!scanned) return false;
+        const last = scanned.code.slice().reverse().find(Boolean);
+        const terminated = last ? last.endsWith(';')
           : ![...h.base.slice(at), ...suffix].some(l => l.trim());
         return terminated && validSyntax(path, block(before));
       }
@@ -285,6 +289,42 @@ export function resolveFileStructurally(path: string, text: string): { text: str
   return { text: out.join('\n'), rules, left };
 }
 
+/** Whole source lines are forgiven only when they contain exactly one replaced field. */
+export function expectMainLines(path: string, base: string | null, branch: string, main: string, out: string): string[] {
+  if (!/^src\/ux-sim\/worlds\/expect\/.+\.json$/u.test(path)) return [];
+  try {
+    const o = JSON.parse(branch), t = JSON.parse(main), r = JSON.parse(out), b = base === null ? { entries: {} } : JSON.parse(base);
+    if (!o?.entries || !t?.entries || !r?.entries || !b?.entries) return [];
+    const doc = ts.parseJsonText(path, branch);
+    if ((doc as typeof doc & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics.length) return [];
+    const root = doc.statements[0];
+    if (!root || !ts.isExpressionStatement(root) || !ts.isObjectLiteralExpression(root.expression)) return [];
+    const property = (obj: ts.ObjectLiteralExpression, name: string) => obj.properties.find(p => ts.isPropertyAssignment(p) && p.name && (ts.isStringLiteral(p.name) || ts.isIdentifier(p.name)) && p.name.text === name) as ts.PropertyAssignment | undefined;
+    const entries = property(root.expression, 'entries')?.initializer;
+    if (!entries || !ts.isObjectLiteralExpression(entries)) return [];
+    const lines = branch.split('\n'), gone: string[] = [];
+    for (const scene of entries.properties) {
+      if (!ts.isPropertyAssignment(scene) || !ts.isStringLiteral(scene.name) || !ts.isObjectLiteralExpression(scene.initializer)) continue;
+      const id = scene.name.text;
+      if (!Object.hasOwn(o.entries, id) || !Object.hasOwn(t.entries, id) || !Object.hasOwn(r.entries, id)) continue;
+      const a = o.entries[id], m = t.entries[id], result = r.entries[id], prior = Object.hasOwn(b.entries, id) ? b.entries[id] : {};
+      if (!a || !m || !result || !prior || typeof a !== 'object' || typeof m !== 'object' || typeof result !== 'object' || typeof prior !== 'object') continue;
+      for (const field of ['reason', 'greenSince', 'title']) {
+        if (!Object.hasOwn(a, field) || !Object.hasOwn(m, field) || !Object.hasOwn(result, field) ||
+            JSON.stringify(a[field]) === JSON.stringify(prior[field]) || JSON.stringify(m[field]) === JSON.stringify(prior[field]) ||
+            JSON.stringify(result[field]) !== JSON.stringify(m[field])) continue;
+        const p = property(scene.initializer, field); if (!p) continue;
+        const start = doc.getLineAndCharacterOfPosition(p.getStart(doc)).line, end = doc.getLineAndCharacterOfPosition(p.end).line;
+        if (start !== end) continue;
+        const line = lines[start]!, before = branch.slice(doc.getPositionOfLineAndCharacter(start, 0), p.getStart(doc));
+        const after = line.slice(before.length + p.end - p.getStart(doc));
+        if (/^\s*$/u.test(before) && /^\s*,?\s*$/u.test(after)) gone.push(line.trim());
+      }
+    }
+    return gone;
+  } catch { return []; }
+}
+
 export const unmergedPaths = (git: GitRun): string[] =>
   git(['diff', '--name-only', '-z', '--diff-filter=U']).stdout.split('\0').filter(Boolean);
 
@@ -296,19 +336,42 @@ export function runLadderSync(git: GitRun, worktree: string): LadderResult {
   const resolved: LadderResult['resolved'] = [];
   const remaining: FileConflict[] = [];
   for (const path of unmergedPaths(git)) {
+    const exportList = exportListPolicies().find(x => x.path === path);
+    let exportStages: string[] | null = null;
     let text: string;
     try { text = readFileSync(join(worktree, path), 'utf8'); } catch { remaining.push({ path, text: '', hunks: [] }); continue; }
     // LAND-SMART-MERGE-NOT-REFUSE ②: JSON (every file) and the policy's registry YAML merge by key with every untouched
     // line kept byte-identical (registry-merge.ts) — a re-serialized file reads as «main lines removed» to the revert guard.
     if (/\.json$/i.test(path) || (/\.ya?ml$/i.test(path) && isRegistryFile(path))) {
       const st = [1, 2, 3].map(n => git(['show', `:${n}:${path}`]));
-      if (st.every(s => s.status === 0)) {
-        const rm = mergeRegistry(path, st[0]!.stdout, st[1]!.stdout, st[2]!.stdout);
+      // Add/add expect records have no stage 1. Only synthesize the empty base
+      // when both records explicitly agree on their schema; all other files
+      // and malformed records retain the ordinary missing-stage behavior.
+      let base = st[0]!.status === 0 ? st[0]!.stdout : null;
+      if (base === null && /^src\/ux-sim\/worlds\/expect\/.+\.json$/u.test(path) && st[1]!.status === 0 && st[2]!.status === 0) {
+        try {
+          const a = JSON.parse(st[1]!.stdout), b = JSON.parse(st[2]!.stdout);
+          if (a && b && typeof a === 'object' && typeof b === 'object' && Object.hasOwn(a, 'schema') &&
+              typeof a.schema === 'number' && a.schema === b.schema && a.entries && b.entries &&
+              typeof a.entries === 'object' && typeof b.entries === 'object' && !Array.isArray(a.entries) && !Array.isArray(b.entries)) {
+            base = JSON.stringify({ schema: a.schema, entries: {} });
+          }
+        } catch { /* invalid JSON stays unresolved */ }
+      }
+      if (base !== null && st[1]!.status === 0 && st[2]!.status === 0) {
+        if (exportList) exportStages = [base, st[1]!.stdout, st[2]!.stdout];
+        const rm = mergeRegistry(path, base, st[1]!.stdout, st[2]!.stdout);
         if (rm.ok) {
           writeFileSync(join(worktree, path), rm.text);
-          if (git(['add', '--', path]).status === 0) { resolved.push({ path, rule: 'registry-structural' }); continue; }
+          if (git(['add', '--', path]).status === 0) {
+            const gone = expectMainLines(path, st[0]!.status === 0 ? st[0]!.stdout : null, st[1]!.stdout, st[2]!.stdout, rm.text);
+            resolved.push({ path, rule: 'registry-structural', ...(gone.length ? { gone } : {}) }); continue;
+          }
         } else if (rm.semantic) { remaining.push({ path, text, hunks: [], clash: { keys: rm.keys, lines: rm.lines } }); continue; }
       }
+    }
+    if (exportList && (!exportStages || guardExportList(exportStages[0]!, exportStages[1]!, exportStages[2]!, exportStages[0]!, exportList).removedBlock)) {
+      remaining.push({ path, text, hunks: parseDiff3(text) ?? [] }); continue;
     }
     // Never let a hunk rule bypass an unverified ledger merge.
     if (/\.ya?ml$/i.test(path) && ledgerMaps(path).length) { remaining.push({ path, text, hunks: [] }); continue; }
@@ -326,6 +389,9 @@ export function runLadderSync(git: GitRun, worktree: string): LadderResult {
     const r = resolveFileStructurally(path, text);
     if (!r) { remaining.push({ path, text, hunks: [] }); continue; }
     if (r.left.length === 0 && r.rules.length > 0 && validSyntax(path, r.text)) {
+      if (exportList && exportStages && !guardExportList(exportStages[0]!, exportStages[1]!, exportStages[2]!, r.text, exportList).ok) {
+        remaining.push({ path, text, hunks: parseDiff3(text) ?? [] }); continue;
+      }
       writeFileSync(join(worktree, path), r.text);
       git(['add', '--', path]);
       resolved.push({ path, rule: r.rules[0]! });

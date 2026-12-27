@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/JOB-STAGE-BAR": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Each job shows one stacked, color-coded bar with every stage's duration and human waiting time, parts add up to the total, and missing/empty/unreadable timings show 'not measured'."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEWER-SUPPLY-METRIC": {
+      "expect": "green",
+      "reason": "The shipped review policy and placement doors record availability windows, reviewer decisions, agy→grok and claude→agy→terra fallback rows, and distinguish a governed route from an explicit outside-policy refusal; the KPI assertions report governed outside-policy routing as 0 and the synthetic outside-policy attempt as nonzero.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

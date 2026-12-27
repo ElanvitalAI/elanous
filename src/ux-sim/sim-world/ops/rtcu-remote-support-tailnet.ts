@@ -94,6 +94,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               { preconnect: fetch.preconnect },
             ) as typeof fetch,
             record: code => cliAudit.push(code),
+            consent: () => true,
           },
         });
         await program.parseAsync(['browser', 'remote-support', '--host', facts.alias, ...args], {

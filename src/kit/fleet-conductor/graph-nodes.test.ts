@@ -1,3 +1,11 @@
+import { closeFailure, failures, recordFailure } from '../failure-inbox/index.js';
+import { bulkCloseFailures } from '../failure-inbox/index.js';
+import { simWorldScenarios as closeWaitScene } from '../../ux-sim/sim-world/supervisors/failure-close-waits-for-conductor.js';
+import { simWorldScenarios as mainTypesScene } from '../../ux-sim/sim-world/supervisors/goal-main-types-863382599387-proof.js';
+import { closeQueueFiles } from './close-queue.js';
+import { goalQueueFiles, queueGoalWrite } from './goal-queue.js';
+import { takeQueuedGoals } from './graph-nodes.js';
+import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
 import { admittedWorkers } from '../../ux-sim/sim-world/fleet/admitted-workers.js';
 import { appendHarvestRow, harvestPaths, parseHarvestRoutePolicy } from '../fleet-harvest-route/index.js';
 import { runDoor } from '../fleet-harvest-route/door.js';
@@ -8,7 +16,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { nodeShipRound } from './ship-round.js';
-import { capsuleLaunchEnv, dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodeHarvest, nodePlace, nodeRead, nodeReport, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+import { capsuleLaunchEnv, dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodeAutopsy, nodeHarvest, nodePlace, nodeRead, nodeReport, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
 import { ENVIRONMENT_REFUSAL } from './body-environment.js';
 import { loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import { classifyEnvelope, evidenceDone, inheritedContract, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
@@ -16,14 +24,17 @@ import { simWorldScenarios } from '../../ux-sim/sim-world/supervisors/goal-condu
 import { measureGoalTimeout } from './execution-yield.js';
 import { simWorldScenarios as reauthorScene } from '../../ux-sim/sim-world/supervisors/reauthor-inherits-goal-contract.js';
 import { simWorldScenarios as postlandScene } from '../../ux-sim/sim-world/supervisors/GOAL-MISSION-HARVEST-POSTLAND-BUNDLE-FU-PROOF.js';
+import { simWorldScenarios as closedPrRecheckScene } from '../../ux-sim/sim-world/supervisors/corefix-47158-b.js';
 import { contractFromDocument } from '../goal-contract/index.js';
 import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
 import { simWorldScenarios as spotGoalContract } from '../../ux-sim/sim-world/worker/fleet-conductor-spot-goal-contract.js';
 import { simWorldScenarios as skipContractlessCells } from '../../ux-sim/sim-world/fleet/conductor-skip-contractless-cells.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { simWorldScenarios as mergedDoneScene } from '../../ux-sim/sim-world/fleet/fleet-pregate-merged-is-done.js';
+import { runPregateRowCellFromGoal } from '../../ux-sim/sim-world/ops/pregate-row-cell-from-goal.js';
 import { conductorTestDir } from './conductor-test-dir.js';
 import { pregateVerdict } from './index.js';
+import type { GitRun } from '../../git-fs/smart-run.js';
 
 test('a conductor pin carries the brain but cannot stamp the remote capsule root', () => {
   const policy = loadFleetConductorPolicy();
@@ -703,4 +714,232 @@ test('BODY-ENVIRONMENT-ERROR-R2: mission startup failure caused by environment g
     expect(l.batches.bm1!.state).toBe('refused');
     expect(l.batches.bm1!.outcomes?.map(o => o.class)).toEqual(['environment']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('AUTOPSY-QUOTA-AUTH-CLASSES: quota/auth/turn failures retry off host & brain, already-on-main closes as next, nothing-to-ship retries', () => {
+  const dir = conductorTestDir('autopsy-quota-auth-');
+  try {
+    const policy = loadFleetConductorPolicy();
+    const start = '2026-12-25T05:00:00.000Z';
+    const now = new Date('2026-12-25T05:05:00.000Z');
+
+    expect(classifyEnvelope('brain relay payer-at-cap', policy)).toEqual({ cls: 'brain-quota-exhausted', action: 'retry', organ: null, avoidHost: true });
+    expect(classifyEnvelope('tried agy:payer-at-cap codex:payer-at-cap claude:payer-at-cap', policy)).toEqual({ cls: 'brain-quota-exhausted', action: 'retry', organ: null, avoidHost: true });
+    expect(classifyEnvelope("incomplete blocked · subagent incomplete or aborted: You've hit your usage limit · turns 2", policy)).toEqual({ cls: 'brain-quota-exhausted', action: 'retry', organ: null, avoidHost: true });
+    expect(classifyEnvelope('codex token refresh 400', policy)).toEqual({ cls: 'brain-auth-refused', action: 'retry', organ: null, avoidHost: true });
+    expect(classifyEnvelope('codex turn failed (400)', policy)).toEqual({ cls: 'brain-turn-failed', action: 'retry', organ: null, avoidHost: true });
+    expect(classifyEnvelope('already-on-main: abc1234 · src/foo.ts:10', policy)).toEqual({ cls: 'already-on-main', action: 'next', organ: null });
+    expect(classifyEnvelope('HQ relay mission: nothing to ship', policy)).toEqual({ cls: 'relay-nothing-to-ship', action: 'retry', organ: null, onMain: 'judge' });
+
+    const base = { version: '0.4.28', kind: 'implement', world: 'ops', priority: 'P1', done: 'd', route: 'goal' as const, why: '', attempts: 0, at: start, triedHosts: [] as string[], goal: 'Task: work\n\n## CONTRACT\n{}' };
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
+      pregates: {},
+      batches: {
+        b1: { id: 'b1', host: 'spot-1', goals: ['G-CAP', 'G-LIMIT', 'G-REFRESH', 'G-TURN', 'G-MAIN', 'G-NTS'], at: start, state: 'harvested', account: 'acct-1', brain: { route: 'codex', payer: 'codex', account: 'acct-1' } },
+      },
+      goals: {
+        'G-CAP': { ...base, id: 'G-CAP', title: 'cap', status: 'autopsy', host: 'spot-1', batch: 'b1', summary: 'brain relay payer-at-cap' },
+        'G-LIMIT': { ...base, id: 'G-LIMIT', title: 'limit', status: 'autopsy', host: 'spot-1', batch: 'b1', summary: 'codex answered a usage limit' },
+        'G-REFRESH': { ...base, id: 'G-REFRESH', title: 'refresh', status: 'autopsy', host: 'spot-1', batch: 'b1', summary: 'codex token refresh 400' },
+        'G-TURN': { ...base, id: 'G-TURN', title: 'turn', status: 'autopsy', host: 'spot-1', batch: 'b1', summary: 'codex turn failed (400)' },
+        'G-MAIN': { ...base, id: 'G-MAIN', title: 'main', status: 'autopsy', host: 'spot-1', batch: 'b1', summary: 'already-on-main: deadbeef1234' },
+        'G-NTS': { ...base, id: 'G-NTS', title: 'nts', status: 'autopsy', host: 'spot-1', batch: 'b1', summary: 'HQ relay mission: nothing to ship' },
+        'G-OLD-CARD': { ...base, id: 'G-OLD-CARD', title: 'old-main', status: 'carded', cls: 'already-on-main', summary: 'already-on-main: deadbeef1234' },
+      },
+    }));
+
+    const ports = { mail: () => true, mainSubjectsRead: () => [] } as unknown as ConductorPorts;
+    nodeAutopsy({ dir, now, runId: 'r-autopsy', policy, ports });
+    nodeRoute({ dir, now, runId: 'r-route', policy, ports });
+    const goals = readLedger({ dir }).goals;
+
+    for (const [id, cls] of [['G-CAP', 'brain-quota-exhausted'], ['G-LIMIT', 'brain-quota-exhausted'], ['G-REFRESH', 'brain-auth-refused'], ['G-TURN', 'brain-turn-failed']] as const) {
+      expect(goals[id]).toMatchObject({ status: 'verified', cls, attempts: 1, triedHosts: ['spot-1'], triedBrains: ['codex:acct-1'] });
+    }
+    expect(goals['G-MAIN']).toMatchObject({ status: 'failed', cls: 'already-on-main' });
+    expect(goals['G-OLD-CARD']).toMatchObject({ status: 'failed', cls: 'already-on-main' });
+    expect(goals['G-NTS']).toMatchObject({ status: 'verified', cls: 'relay-nothing-to-ship', attempts: 1 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('PREGATE-ROW-CELL-FROM-GOAL: queuePregate falls back to goal id and world when CHILD_RESULT lacks cell or world and records evidence on pass/merge', async () => {
+  const dir = conductorTestDir('fleet-pregate-cell-fallback-');
+  try {
+    const res = await runPregateRowCellFromGoal(dir);
+    expect(res.ok).toBe(true);
+    expect(res.cells['49101']).toEqual({ cell: 'CELL-FALLBACK', world: 'ops' });
+    expect(res.cells['49102']).toEqual({ cell: 'CELL-MERGED', world: 'ops' });
+    expect(res.cells['49103']).toEqual({ cell: 'LAND-REPAIR-49103', world: 'ops' });
+    expect(res.cells['49104']).toEqual({ cell: 'EXPLICIT-SCENE', world: 'supervisors' });
+    expect(res.passHandled).toContainEqual({ pr: 49101, evidence: true });
+    expect(res.mergedDone).toContainEqual({ pr: 49102, cell: 'CELL-MERGED', evidence: true });
+    expect(res.boardSets.map(([c]) => c)).toEqual(['CELL-FALLBACK', 'CELL-MERGED', 'LAND-REPAIR-49103']);
+    expect(res.boardSets.some(([c]) => c === 'ORIG-CELL')).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('FAILURE-CLOSE-WAITS-FOR-CONDUCTOR: graph import hunk stays conflict-free and the conductor module loads', async () => {
+  const source = readFileSync(new URL('./graph-nodes.ts', import.meta.url), 'utf8');
+  expect(source).not.toContain('<<<<<<<');
+  expect(source).not.toContain('=======');
+  expect(source).not.toContain('>>>>>>>');
+  expect(source).toContain("import { goalQueueState, takeGoalQueue } from './goal-queue.js';");
+  expect(source).toContain("import { takeCloseQueue } from './close-queue.js';");
+  const graph = await import('./graph-nodes.js');
+  expect(typeof graph.takeQueuedGoals).toBe('function');
+});
+
+test('FAILURE-CLOSE-WAITS-FOR-CONDUCTOR: failure inbox loads with both recovery and close queue imports', async () => {
+  const source = readFileSync(new URL('../failure-inbox/index.ts', import.meta.url), 'utf8');
+  expect(source).not.toMatch(/^(?:<<<<<<<|=======|>>>>>>>)/m);
+  expect(source).toContain("import { reapRecoveryGoals, LedgerBusyError } from './recovery-goals.js';");
+  expect(source).toContain("import { closeQueueFiles, queueCloseRequest, takeCloseQueue, type CloseRequest } from '../fleet-conductor/close-queue.js';");
+  const inbox = await import('../failure-inbox/index.js');
+  expect(typeof inbox.closeFailure).toBe('function');
+  expect(typeof inbox.applyPendingClose).toBe('function');
+});
+
+test('conductor drains goal writes and verified close requests together, then drains nothing on retry', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'close-and-goal-'));
+  try {
+    const now = Date.now();
+    const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
+    mkdirSync(dir, { recursive: true });
+    const id = recordFailure('test failed', { kind: 'test', ref: 'test/example.test.ts > case one' }, root, now);
+    const receipt = join(root, 'receipt.json');
+    writeFileSync(receipt, JSON.stringify({ file: 'test/example.test.ts', host: 'host-a', main: '1111111111111111111111111111111111111111', cases: { 'case one': 'pass' } }));
+    const lock = join(dir, 'conductor.lock');
+    writeFileSync(lock, JSON.stringify({ run: 'held', at: new Date(now).toISOString() }));
+    const git: GitRun = () => ({ status: 0, stdout: '', stderr: '' });
+    const pending = await closeFailure(id, 'test green ' + receipt, root, now, { git });
+    expect(pending.closed).toBeUndefined();
+    queueGoalWrite(dir, { op: 'retire', id: 'separate-goal', at: new Date(now).toISOString(), why: 'fixture', summary: 'retired' });
+    const ledger = readLedger({ dir });
+    ledger.goals['separate-goal'] = { id: 'separate-goal', status: 'verified', why: 'fixture' } as GoalRow;
+    const deps = { dir, now: new Date(now + 1000), policy: loadFleetConductorPolicy(), runId: 'next' } as ConductorDeps;
+    expect(takeQueuedGoals(deps, ledger).taken).toEqual(['separate-goal']);
+    expect(ledger.goals['separate-goal']?.status).toBe('done');
+    expect(failures(root).find(row => row.id === id)?.status).toBe('closed');
+    expect(goalQueueFiles(dir)).toBe(0);
+    expect(closeQueueFiles(dir)).toBe(0);
+    expect(takeQueuedGoals(deps, ledger).taken).toEqual([]);
+    expect(failures(root).filter(row => row.id === id)).toHaveLength(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('verified test closure waits for a busy conductor without accepting a missing receipt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'close-verified-'));
+  try {
+    const now = Date.now();
+    const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
+    mkdirSync(dir, { recursive: true });
+    const id = recordFailure('test failed', { kind: 'test', ref: 'test/example.test.ts > case one' }, root, now);
+    const lock = join(dir, 'conductor.lock');
+    writeFileSync(lock, JSON.stringify({ run: 'held', at: new Date(now).toISOString() }));
+    await expect(closeFailure(id, 'test green ' + join(root, 'missing'), root, now)).rejects.toThrow('Unreadable test receipt');
+    expect(closeQueueFiles(dir)).toBe(0);
+    const receipt = join(root, 'receipt.json');
+    writeFileSync(receipt, JSON.stringify({ file: 'test/example.test.ts', host: 'host-a', main: '1111111111111111111111111111111111111111', cases: { 'case one': 'pass' } }));
+    const git: GitRun = () => ({ status: 0, stdout: '', stderr: '' });
+    const pending = await closeFailure(id, 'test green ' + receipt, root, now, { git });
+    expect(pending.closed).toBeUndefined();
+    expect(pending.pendingProof).toBe('test green ' + receipt);
+    expect(closeQueueFiles(dir)).toBe(1);
+    rmSync(lock);
+    nodeHarvest({ dir, now: new Date(now + 1000), policy: loadFleetConductorPolicy(), runId: 'next', ports: { hosts: () => [], mainSubjects: () => [] } as unknown as ConductorPorts });
+    expect(failures(root).find(row => row.id === id)?.status).toBe('closed');
+    expect(closeQueueFiles(dir)).toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('bulk close reports waiting when a verified close is queued behind the conductor', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bulk-close-busy-'));
+  try {
+    const now = Date.now();
+    const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
+    mkdirSync(dir, { recursive: true });
+    const id = recordFailure('test failed', { kind: 'test', ref: 'test/example.test.ts > case one' }, root, now);
+    const receipt = join(root, 'receipt.json');
+    writeFileSync(receipt, JSON.stringify({ file: 'test/example.test.ts', host: 'host-a', main: '1111111111111111111111111111111111111111', cases: { 'case one': 'pass' } }));
+    const git: GitRun = () => ({ status: 0, stdout: '', stderr: '' });
+    const lock = join(dir, 'conductor.lock');
+    writeFileSync(lock, JSON.stringify({ run: 'held', at: new Date(now).toISOString() }));
+    const result = await bulkCloseFailures([id], 'test green ' + receipt, false, root, now, { git });
+    expect(result[0]?.status).toBe('waiting');
+    expect(failures(root).find(row => row.id === id)?.closed).toBeUndefined();
+    expect(closeQueueFiles(dir)).toBe(1);
+    rmSync(lock);
+    nodeHarvest({ dir, now: new Date(now + 1000), policy: loadFleetConductorPolicy(), runId: 'next', ports: { hosts: () => [], mainSubjects: () => [] } as unknown as ConductorPorts });
+    expect(failures(root).find(row => row.id === id)?.status).toBe('closed');
+    expect(closeQueueFiles(dir)).toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('merged main types scene runs both type checks and the close queue scene', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'merged-main-types-'));
+  const events: string[] = [];
+  try {
+    const ctx = { universeRoot: root, recorder: { step: () => undefined, event: (name: string) => events.push(name) } } as unknown as SimWorldScenarioContext;
+    expect(await mainTypesScene[0]!.run(ctx)).toEqual({ ok: true });
+    expect(events).toContain('main-types.863382599387.typecheck-clean');
+    expect(events).toContain('main-types.863382599387.runtime-pass');
+    expect(events).toContain('fixture-typecheck');
+    expect(events).toContain('u1.deduped');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 120000);
+
+test('failure close waits scene exercises the real conductor queue', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'close-wait-scene-'));
+  try {
+    const ctx = { universeRoot: root, recorder: { step: () => undefined, event: () => undefined } } as unknown as SimWorldScenarioContext;
+    expect(await closeWaitScene[0]!.run(ctx)).toEqual({ ok: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('DSP-KPI-PICKABLE-HONEST: snapshot-read-route reassigns a CLOSED goal without losing the next tick', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-closed-pr-recheck-'));
+  try {
+    const ctx = { universeRoot: root, recorder: { step: () => undefined, event: () => undefined } } as unknown as SimWorldScenarioContext;
+    expect(await closedPrRecheckScene[0]!.run(ctx)).toEqual({ ok: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('nodeHarvest records fleet outcome once across replay after a cut', () => {
+  const root = mkdtempSync(join(tmpdir(), 'harvest-fleet-outcome-'));
+  try {
+    const now = Date.parse('2026-12-27T12:00:00Z');
+    const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
+      goals: {},
+      pregates: {},
+      batches: {
+        b1: {
+          id: 'b1',
+          host: 'host-a',
+          goals: ['G1'],
+          at: new Date(now - 5_000).toISOString(),
+          finishedAt: new Date(now - 1_000).toISOString(),
+          state: 'harvested',
+          account: null,
+          executionPath: 'mission',
+          hostClass: 'spot',
+          outcomes: [{ goal: 'G1', class: 'blocked', reason: 'other\nnetwork timeout on the last line', cause: 'net-timeout', failureClass: 'S7', body: 'child-harness', wallMin: 12 }],
+        },
+      },
+    }));
+    const deps: ConductorDeps = {
+      dir,
+      now: new Date(now),
+      policy: loadFleetConductorPolicy(),
+      runId: 'harvest-replay',
+      ports: { hosts: () => [], mainSubjects: () => [] } as unknown as ConductorPorts,
+    };
+    nodeHarvest(deps);
+    nodeHarvest(deps);
+    const rows = failures(root);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.count).toBe(1);
+    expect(rows[0]?.fleetSources).toEqual([JSON.stringify(['b1', 'G1'])]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -4,10 +4,10 @@
 // Windows, inherited-fd) N/A: every process is a short child of the test.
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { loadSpotPolicy, offerArg, spotStepTimeoutMs } from '../../../res-graphs/spot-workers.js';
+import { failureHolds, loadSpotPolicy, offerArg, prepId, spotStepTimeoutMs, type SpotWorker } from '../../../res-graphs/spot-workers.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 
 const ORIGIN = 'https://github.invalid/owner/repo.git', MIRROR = 'mirror/repo.git', SEED = 'hq/repo.git';
@@ -225,7 +225,7 @@ test('onboarding puts the source in place before it judges the tree, and names a
         spot: ((step, host, offer) => {
           if (step !== 'source') return base.spot(step, host, offer);
           world.calls.push(`source:${host}`); args.push(offer);
-          return { status, stdout: '{"main":"x"}\n', stderr: status ? 'source: no source came from the bucket' : '' };
+          return { status, stdout: JSON.stringify({ main: 'a'.repeat(40) }), stderr: status ? 'source: no source came from the bucket' : '' };
         }) as typeof base.spot };
       await world.walk('guardian-spot-workers', d);
       const calls = world.calls.map(c => c.split(':')[0]!);
@@ -240,3 +240,52 @@ test('onboarding puts the source in place before it judges the tree, and names a
   expect(bad.order[1]).toBe(-1);
   expect(bad.failed[0]).toEqual(['sanitize', 'source: no source came from the bucket']);
 }, 60_000);
+
+test('repairing only scripts/res/spot-source.sh changes prepId and allows retry for the same failed rows', () => {
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'spot-prep-source-'));
+  try {
+    mkdirSync(join(tmpRepo, 'scripts'), { recursive: true });
+    cpSync(resolve('scripts/res'), join(tmpRepo, 'scripts/res'), { recursive: true });
+    symlinkSync(resolve('src'), join(tmpRepo, 'src'));
+    symlinkSync(resolve('graphs'), join(tmpRepo, 'graphs'));
+    const policy = loadSpotPolicy();
+    const offer = policy.offers.find(o => o.provider === 'aws' && o.market === 'spot')!;
+    const before = prepId(tmpRepo);
+    expect(before).toBe(prepId());
+    const now = new Date('2026-12-23T00:00:00Z');
+    const rows: SpotWorker[] = Array.from({ length: policy.scaleUp.providerStop.failures }, (_, i) => {
+      const at = new Date(+now - (i + 1) * (policy.scaleUp.failureBackoffMin + 5) * 60_000).toISOString();
+      return {
+        stage: 'pregate',
+        host: `spot-fail-${i}`,
+        offerId: offer.id,
+        provider: offer.provider,
+        market: offer.market,
+        region: offer.region,
+        zone: offer.zone,
+        type: offer.type,
+        imageFamily: offer.imageFamily,
+        instanceId: '',
+        publicIp: '',
+        tailnetIp: '',
+        hourlyUsd: offer.maxHourlyUsd,
+        prepId: before,
+        state: 'failed',
+        launchedAt: at,
+        stateAt: at,
+        failureAt: at,
+        endedAt: at,
+        failureWhy: 'onboard sanitize exit 1: source: main could not be pushed',
+      };
+    });
+    const kind = `${offer.provider}/${offer.imageFamily}`;
+    expect(failureHolds({ workers: rows }, policy, now, before).get(kind)).toStartWith('stopped:');
+    const senderPath = join(tmpRepo, 'scripts', 'res', 'spot-source.sh');
+    writeFileSync(senderPath, `${readFileSync(senderPath, 'utf8')}\n# sender repair\n`);
+    const after = prepId(tmpRepo);
+    expect(after).not.toBe(before);
+    expect(failureHolds({ workers: rows }, policy, now, after).size).toBe(0);
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});

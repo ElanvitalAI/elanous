@@ -17,6 +17,7 @@ const scenario: SimWorldScenario = {
   id: 'SMART-RECEIPT-GAPS-E4',
   title: 'Missing scene at receipt head requests scene supply',
   async run(ctx) {
+    const failures: string[] = [];
     try {
       const repo = join(ctx.universeRoot, 'repo');
       mkdirSync(repo, { recursive: true });
@@ -87,33 +88,34 @@ const scenario: SimWorldScenario = {
         return { invoke, observed, readsAt, collected };
       };
       const check = (ok: boolean, what: string, expected: unknown, observed: unknown) => {
-        if (!ok) throw new Error(`${what}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+        if (!ok) failures.push(`${what}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
       };
       const missing = await tickCase('missing', false);
       for (let n = 0; n < 2; n++) {
         const result = await missing.invoke();
         const why = [...result.notSigned, ...result.signRefused].map(x => x.why).join(' ');
-        check(why.includes(scene) && /supply.*scene.*PR/i.test(why), 'missing scene supply answer', `supply ${scene} in a PR`, why);
-        check(!/unreadable|fetch the PR head/i.test(why), 'missing scene wrong advice', 'neither unreadable nor fetch the PR head', why);
-        check(missing.observed.length === 0, 'missing scene reruns', [], missing.observed);
-        check(result.signed.length === 0, 'missing scene signed', [], result.signed);
+        check(why.includes(scene) && /supply.*scene.*PR/i.test(why), 'C1 U1 refusal text with a missing scene', `supply ${scene} in a PR`, why);
+        check(!/unreadable|fetch the PR head/i.test(why), 'C1 U1 unreadable-head wording with a missing scene', 'neither unreadable nor fetch the PR head', why);
+        check(missing.observed.length === 0, 'C1 U1 run calls with a missing scene', [], missing.observed);
+        check(result.signed.length === 0, 'C1 U1 signed entries with a missing scene', [], result.signed);
       }
-      check(missing.readsAt.includes(42529) && missing.readsAt.includes(42530), 'tick used both collected heads', [42529, 42530], missing.readsAt);
+      check(missing.readsAt.includes(42529) && missing.readsAt.includes(42530), 'C1 cited PR IDs read during the tick', [42529, 42530], missing.readsAt);
       for (const failedPr of [42529, 42530]) {
         const broken = await tickCase(`unreadable-${failedPr}`, false, failedPr);
         const result = await broken.invoke();
         const why = [...result.notSigned, ...result.signRefused].map(x => x.why).join(' ');
         const productText = new SceneHeadUnavailable(broken.collected.get(failedPr)!.landedHead!, failedPr, 'read failed').message;
-        check(why.includes('not measured') && why.includes(productText), 'unreadable head answer', `not measured · ${productText}`, why);
-        check(!/supply.*scene.*PR/i.test(why), 'unreadable head supply advice', 'no supply advice', why);
-        check(broken.observed.length === 0, 'unreadable head reruns', [], broken.observed);
-        if (failedPr === 42530) check(broken.readsAt.indexOf(42529) < broken.readsAt.indexOf(42530), 'earlier head read first', [42529, 42530], broken.readsAt);
+        const label = failedPr === 42530 ? 'E1 refusal text when the later head read fails' : 'C1 E1 refusal text when a head read fails';
+        check(why.includes('not measured') && why.includes(productText), label, `not measured · ${productText}`, why);
+        check(!/supply.*scene.*PR/i.test(why), failedPr === 42530 ? 'E1 supply wording when the later head read fails' : 'C1 E1 supply wording when a head read fails', 'no supply advice', why);
+        check(broken.observed.length === 0, 'C1 E1 run calls when a head read fails', [], broken.observed);
+        if (failedPr === 42530) check(broken.readsAt.indexOf(42529) < broken.readsAt.indexOf(42530), 'E1 head read order', [42529, 42530], broken.readsAt);
       }
       const both = await tickCase('mixed', true);
       const mixedTick = await both.invoke();
       const mixedWhy = [...mixedTick.notSigned, ...mixedTick.signRefused].map(x => x.why).join(' ');
-      check(mixedWhy.includes(scene) && /supply.*scene.*PR/i.test(mixedWhy), 'mixed missing scene answer', `supply ${scene} in a PR`, mixedWhy);
-      check(both.observed.length === 1 && both.observed[0].startsWith('supervisors/SMART-RECEIPT-GAPS-E4 #'), 'mixed runnable scene execution', 'one supervisors/SMART-RECEIPT-GAPS-E4 run', both.observed);
+      check(mixedWhy.includes(scene) && /supply.*scene.*PR/i.test(mixedWhy), 'C1 E1 refusal text with mixed scene availability', `supply ${scene} in a PR`, mixedWhy);
+      check(both.observed.length === 1 && both.observed[0].startsWith('supervisors/SMART-RECEIPT-GAPS-E4 #'), 'C1 E1 run calls with mixed scene availability', 'one supervisors/SMART-RECEIPT-GAPS-E4 run', both.observed);
       const input = { cellId: 'EXAMPLE', criterion: '', e4Line: null, prs: [{ pr: 7, head: missingHead, scenes: [scene], files: ['base'] }], requiredScenes: [`judge/${scene}`] };
       const assess = () => assessSimEvidence(input, { summaries: summaries(7, missingHead), index: simSceneIndex(), policy, sourceAt: read });
       for (let i = 0; i < 2; i++) {
@@ -163,10 +165,12 @@ const scenario: SimWorldScenario = {
       assert.deepEqual(calls, ['supervisors/SMART-RECEIPT-GAPS-E4']);
       assert.deepEqual(tick.signed, []);
       ctx.recorder.event('scene-supply.checked', { repeated: 2, supply: supplied.need, failedRead: failed.need, laterRead: laterFailed.need, mixed: mixed.need, sameHead: sameHead.need, retried: calls });
+      if (failures.length) return { ok: false, diff: failures.join('\u2028') };
       return { ok: true };
     } catch (e) {
-      if (e instanceof assert.AssertionError) return { ok: false, diff: `Scene assertion failed: expected ${JSON.stringify(e.expected)}, observed ${JSON.stringify(e.actual)}.\n${e.stack ?? ''}` };
-      return { ok: false, diff: e instanceof Error ? `${e.message.split('\n')[0]}\n${e.stack ?? ''}` : `Scene failed: expected success, observed ${String(e)}.` };
+      if (e instanceof assert.AssertionError) failures.push(`whole result: expected ${JSON.stringify(e.expected)}, observed ${JSON.stringify(e.actual)}.`);
+      else failures.push(e instanceof Error ? `${e.message.split('\n')[0]}` : `Scene failed: expected success, observed ${String(e)}.`);
+      return { ok: false, diff: failures.join('\u2028') };
     }
   },
 };

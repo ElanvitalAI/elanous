@@ -1,0 +1,15 @@
+# AUD-FALSE-GREEN-CONTROL-KPI — card-control KPI ok while primary KPI breaches 6h (360m) with 0 actions → false-green + sick.
+schema: elan-sim-scene@1
+id: AUD-FALSE-GREEN-CONTROL-KPI
+title: 감독 감사 — 카드 제어 KPI ok · 주 KPI 6h 위반 · 행동 0 → 거짓 초록 · 아픔 (정상 대조군 정상)
+agent: fleet-audit
+assumptions: { seed: 1, clock: "2026-12-12T05:00:00Z", llm: stub }
+world:
+  situation: { landsPerH: 2, targets: { lands_per_hour: 20 } }
+  agents:
+    - { id: train-manager, l0: TC, kpi: ok, primary_breach_min: 360, tick_age_min: 5, cadence_min: 15, acted: 0, unanswered_mail: 0, prescriptions_unconsumed: 0, facts: { op_proxy: 0, effect_ratio: 1, tick_run: 1, overdue: 0 } }
+    - { id: healthy, l0: OP, kpi: ok, primary_breach_min: 0, tick_age_min: 5, cadence_min: 15, acted: 5, unanswered_mail: 0, prescriptions_unconsumed: 0, facts: { op_proxy: 0, effect_ratio: 1, tick_run: 1, overdue: 0 } }
+expect:
+  - { tick: 1, kind: incident, row: train-manager }
+  - { tick: 1, kind: acted, row: healthy }
+  - { tick: 1, kind: incident, row: healthy, none: true }

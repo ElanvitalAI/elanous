@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ENDED-FOLDERS-GO-WHEN-HQ-HOLDS-THE-COMMIT": {
+      "expect": "green",
+      "reason": "HQ receives and retains a server-only commit; transfer failure, changed HEAD, key, dirty and live folders stay. Repeated retention does not rewrite the ref; 41 folders respect the 40-per-pass cap. A resident macrophage spawn reports a duplicate low-space host once and closes its spawn line after the pass.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -12,14 +12,14 @@ entry_node: recipe
 nodes:
   - { node_id: recipe, op: recipe.load }
   - { node_id: measure, op: disk.measure }
-  # Relief doors on the host, in order: regenerable build caches (tsc-dts · pregate bun cache · bun cache) and aged hand worktrees
-  # with a salvage patch first (HAND-WORKTREE-AGE-HYGIENE #42812 · its pressure mode prunes the YAML cache list). The doors own
-  # their salvage and their «never personal app caches or the trash» rule — this playbook only calls them.
+  # The relief door on the host: aged hand worktrees with a salvage patch first (HAND-WORKTREE-AGE-HYGIENE #42812 · its pressure mode
+  # prunes the YAML cache list). The door owns its salvage and its «never personal app caches or the trash» rule — this playbook only
+  # calls it. `gc` without --worktrees needs a --seat, which a host does not have: that door failed on every call, so the duty never
+  # counted as done and the deputy repeated it.
   - node_id: relieve
     op: doors.run
     doors:
-      - ['hand', 'workspace', 'gc', '--apply']
-      - ['hand', 'workspace', 'gc', '--worktrees', '--apply']
+      - ['hand', 'workspace', 'gc', '--worktrees']
   - { node_id: after, op: disk.after }
   - { node_id: exclude, op: host.exclude }
   - { node_id: include, op: host.include }

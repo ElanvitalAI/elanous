@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5E40EB1A321D74DA99E5-PROOF": {
+      "expect": "green",
+      "greenSince": "68e3e51824d77ac4558d28c9516fd347293b4a97",
+      "reason": "The named recovery test runs and passes on the current checkout."
+    }
+  }
+}

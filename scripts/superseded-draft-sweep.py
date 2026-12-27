@@ -208,8 +208,11 @@ def apply_check_args() -> tuple[str, ...]:
     return ("git", "apply", "--check")
 
 
+DRAFT_LIST_LIMIT = 3000
+
+
 def draft_list_args() -> tuple[str, ...]:
-    return ("gh", "pr", "list", "--state", "open", "--draft", "--limit", "1000", "--json", "number,title")
+    return ("gh", "pr", "list", "--state", "open", "--draft", "--limit", str(DRAFT_LIST_LIMIT), "--json", "number,title")
 
 
 def draft_diff_args(number: int) -> tuple[str, ...]:
@@ -286,9 +289,11 @@ def _drafts(result: CommandResult) -> list[dict[str, object]] | None:
         rows = json.loads(result.stdout)
     except json.JSONDecodeError:
         return None
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or len(rows) >= DRAFT_LIST_LIMIT:
         return None
-    return [row for row in rows if isinstance(row, dict) and isinstance(row.get("number"), int)]
+    if any(not isinstance(row, dict) or type(row.get("number")) is not int for row in rows):
+        return None
+    return rows
 
 
 def sweep_open_drafts(

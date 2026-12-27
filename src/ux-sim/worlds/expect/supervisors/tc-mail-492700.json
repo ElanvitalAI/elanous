@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-492700": {
+      "expect": "green",
+      "reason": "A stopped saturated notice door stays open during silence and resolves only after a successful probe.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

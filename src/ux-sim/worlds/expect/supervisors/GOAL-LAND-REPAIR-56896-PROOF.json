@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56896-PROOF": {
+      "expect": "green",
+      "reason": "The prebuilt spot scene passes; stale, red and conflicting attempts are refused before a simulated same-head green lands once.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -25,7 +25,7 @@ scenarios:
   - { id: HOSTFACTS-LEDGER-FAULT, module: src/ux-sim/sim-world/machine-infra/host-facts-scenarios.ts }
   - { id: HOSTFACTS-ON-CHANGE, module: src/ux-sim/sim-world/machine-infra/host-facts-scenarios.ts }
   - { id: RF-UNHEALTHY, module: src/ux-sim/sim-world/machine-infra/resource-facts.ts }
-  - { id: RF-MAINTENANCE, module: src/ux-sim/sim-world/machine-infra/resource-facts.ts }
+  - { id: RF-MAINTENANCE, module: src/ux-sim/sim-world/machine-infra/RF-MAINTENANCE.ts }
   - { id: RF-PAID-NOT-APPROVED, module: src/ux-sim/sim-world/machine-infra/resource-facts.ts }
   - { id: RF-LEDGER-DOWN, module: src/ux-sim/sim-world/machine-infra/resource-facts.ts }
   - { id: RF-LEDGER-RECOVERS, module: src/ux-sim/sim-world/machine-infra/resource-facts.ts }
@@ -41,5 +41,3 @@ scenarios:
   - { id: CLOUD-VM-REMOTE-TAB, module: src/ux-sim/sim-world/machine-infra/cloud-vm-remote-tab.ts }
   - { id: WORKER-HOST-SSH-MESH-4, module: src/ux-sim/sim-world/machine-infra/worker-mesh-policy.ts }
   - { id: RES-ONBOARD-AINUC, module: src/ux-sim/sim-world/machine-infra/ainuc-onboarding-scene.ts }
-  - { id: NEXUS-SERVE-TAILNET-AUTH, module: src/ux-sim/sim-world/machine-infra/nexus-serve-tailnet-auth.ts }
-  - { id: NEXUS-TAILNET-LOOPBACK-GATE, module: src/ux-sim/sim-world/machine-infra/nexus-serve-tailnet-auth.ts }

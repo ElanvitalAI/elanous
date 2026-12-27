@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-COPIES-AND-DEAD-CODE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 QUALITY-COPIES-AND-DEAD-CODE",
+      "reason": "Measures >=30-line duplicate blocks and unused exports against main, enforces non-increasing main total, excludes generated files via explicit list, and wires into cheap-check PR output."
+    }
+  }
+}

@@ -4,6 +4,7 @@ import { selfBreachLogPath } from '../../kit/elan-organ/lever-pulls.js';
 import { opsNumber } from '../../kit/ops-values/reader.js';
 import { mainRedStatePath, defaultSilenceSourcesPolicy, evaluateMainRedSilence, type MainRedSilence } from '../../kit/silence-sources/index.js';
 import type { Incident } from './main-red-state.js';
+import { webBuildPath, type WebBuildRow } from './main-web-build.js';
 
 const sha = /^[a-f0-9]{40}$/i;
 const edge = (root: string, head: string) => join(root, 'land-rail', 'fast-main', head + '.json');
@@ -37,12 +38,20 @@ export function mainStatus(root: string, now: Date, head: string) {
   const path = recent && row?.status === 'green' ? fastPath(root, head, row.head) : undefined;
   const red = recent && sha.test(head) && row?.head === head && row.status === 'red' &&
     Number.isFinite(Date.parse(row.redSince ?? '')) && Array.isArray(row.failingChecks) && row.failingChecks.length;
-  const status = path ? (row?.head === head ? 'green' : 'green-at-ancestor') : red ? 'red' : 'stale';
+  const checkStatus = path ? (row?.head === head ? 'green' : 'green-at-ancestor') : red ? 'red' : 'stale';
+  const build = readJson<WebBuildRow>(webBuildPath(root));
+  // The last build answers for main until a newer one builds: main moves on while a build runs, and is not green again by moving.
+  const web = build?.ok === false ? build : undefined;
+  const status = web ? 'web-broken' as const : checkStatus;
+  const startRow = readJson<WebBuildRow>(webBuildPath(root, 'start'));
+  const start = startRow?.ok === false ? startRow : undefined;
+  const webSummary = web ? `The web screen does not build since ${web.since ?? web.at}; last good ${web.broken?.after ?? 'unknown'}; ${web.first ? `first bad ${web.first.commit}${web.first.pr ? ` (#${web.first.pr})` : ''}` : `between ${web.between?.good ?? web.broken?.after ?? 'unknown'} and ${web.between?.bad ?? web.commit}`}.` : undefined;
+  const summary = [webSummary, start && `Main cannot start with root packages since ${start.since ?? start.at}; last good ${start.broken?.after ?? 'unknown'}.`].filter(Boolean).join('\n') || undefined;
   // A moved tip excuses an old GREEN only for a while: 21 empty checks in 23 min were filed as «info» and nobody heard (12-22 14:14).
   const overdue = age >= defaultSilenceSourcesPolicy().sources.mainRed.silenceMin;
   const movedGreen = !overdue && sha.test(head) && sha.test(row?.head ?? '') && row?.head !== head && row?.status === 'green'
     && !!row.checkedAt && Number.isFinite(Date.parse(row.checkedAt)) && !row.failingChecks?.length && !row.redSince;
-  return { row, age, limit, status, stale: status === 'stale', movedGreen, overdue, path };
+  return { row, age, limit, status, checkStatus, web, start, summary, stale: checkStatus === 'stale', movedGreen, overdue, path };
 }
 
 // Independent of the verification tick. Neither a claim nor a linked PR excuses stale evidence.

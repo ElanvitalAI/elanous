@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SMALLFIX-1219-46911-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 SMALLFIX-1219-46911",
+      "reason": "PR #46911 merged with origin/main clears conflict/tsc checks and passes DR ladder handback, main-only cron, and land-graph admission assertions."
+    }
+  }
+}

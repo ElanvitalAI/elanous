@@ -153,6 +153,34 @@ export function carryProofAt(repo: string, oldHead: string, head: string, mainRe
 export const carriesOwnDiff = (repo: string, oldHead: string, head: string, mainRef = 'origin/main'): boolean => carryProofAt(repo, oldHead, head, mainRef).ok;
 
 export type LandedIn = { ok: true; via: 'ancestor' | 'squash'; commit: string } | { ok: false; reason: string };
+const NAMED_MAX = 5; // not-policy: the newest commits that name the PR, as `git log -n 5` gave them
+/** The first-parent line of main, newest first, and who names which PR. Commits never change, so one reading answers every older tip. */
+let mainLine: { readonly repo: string; readonly from: string; readonly at: ReadonlyMap<string, number>; readonly named: ReadonlyMap<string, readonly number[]>; readonly line: readonly string[] } | undefined;
+/** The newest commits on the first-parent line of `tip` whose message holds «(#pr)». HISTORY-READ-ONCE: the judge asked git for each cell, and each
+ *  question walked 45,000 commits (12-28: 15 of them took 49 s of the 120 s it has to sign). A tip off the line of main is asked by itself, as before. */
+function namedOnMain(git: GitRun, pr: number, tip: string): string[] {
+  const dir = git(['rev-parse', '--absolute-git-dir']), repo = dir.status === 0 ? dir.stdout.trim() : '';
+  if (repo && !(mainLine?.repo === repo && mainLine.at.has(tip))) {
+    const from = rev(git, 'refs/remotes/origin/main') ?? tip;
+    const all = mainLine?.repo === repo && mainLine.from === from ? null : git(['log', '--first-parent', '--format=%H%x00%B%x01', from]);
+    if (all?.status === 0) {
+      const at = new Map<string, number>(), named = new Map<string, number[]>(), line: string[] = [];
+      for (const record of all.stdout.split('\x01')) {
+        const [sha, said] = record.trim().split('\0');
+        if (!sha || !SHA40.test(sha)) continue;
+        at.set(sha, line.length);
+        for (const n of new Set(Array.from((said ?? '').matchAll(/\(#(\d+)\)/gu), m => m[1]!))) { const rows = named.get(n); if (rows) rows.push(line.length); else named.set(n, [line.length]); }
+        line.push(sha);
+      }
+      mainLine = { repo, from, at, named, line };
+    }
+  }
+  const start = repo && mainLine?.repo === repo ? mainLine.at.get(tip) : undefined;
+  if (start !== undefined) return (mainLine!.named.get(String(pr)) ?? []).filter(i => i >= start).slice(0, NAMED_MAX).map(i => mainLine!.line[i]!);
+  const log = git(['log', '--first-parent', '--format=%H', '-F', `--grep=(#${pr})`, '-n', String(NAMED_MAX), tip]);
+  return log.status === 0 ? log.stdout.split('\n').map(x => x.trim()).filter(x => SHA40.test(x)) : [];
+}
+
 /**
  * SIM-RECEIPT-CARRY: does the tree built from `treeRef` carry PR `pr`'s landed head `head`? Yes ⇔ `head` is an ancestor
  * (merge landing) · or a first-parent commit of `treeRef` that names «(#pr)» is the squash of it — its own change lines
@@ -165,8 +193,7 @@ export function landedIn(git: GitRun, pr: number, head: string, treeRef: string)
   if (!h) return { ok: false, reason: `head ${head.slice(0, 12)} unreadable` };
   if (!t) return { ok: false, reason: `tree ${treeRef.slice(0, 12)} unreadable` };
   if (git(['merge-base', '--is-ancestor', h, t]).status === 0) return { ok: true, via: 'ancestor', commit: h };
-  const log = git(['log', '--first-parent', '--format=%H', '-F', `--grep=(#${pr})`, '-n', '5', t]);
-  const candidates = log.status === 0 ? log.stdout.split('\n').map(x => x.trim()).filter(x => SHA40.test(x)) : [];
+  const candidates = namedOnMain(git, pr, t);
   for (const c of candidates) {
     const parent = rev(git, `${c}^1`);
     if (!parent) continue;

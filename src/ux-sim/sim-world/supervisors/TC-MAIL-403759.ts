@@ -13,18 +13,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const mail = { id: 403759, from: 'OP', kind: 'request', body };
     const other = { ...mail, id: 403760, body: body.replace('LAND-REPAIR-40558-3', 'LAND-REPAIR-40558-4') };
     const goals: { id: string; owner: string; source: number; body: string }[] = [];
+    const seen: number[] = [];
     const port = ctx.recorder.wrapSeams({
-      unread: () => [mail, other], reply: () => {}, ack: () => {},
+      unread: () => [mail, other], reply: () => {}, ack: (_address: string, id: number) => { seen.push(id); },
       fileGoal: (id: string, _title: string, owner: string, source: number, goalBody: string) => { goals.push({ id, owner, source, body: goalBody }); return id; },
     });
     const now = new Date('2026-12-15T20:00:00Z');
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === 'tc:mail#403759');
-    const goal = goals[0];
-    if (goals.length !== 2 || goal?.id !== 'TC-MAIL-403759' || goal.owner !== 'TC' || goal.source !== mail.id || row?.actor !== 'DSP' || row.door !== 'fleet-goal') return { ok: false, diff: 'mail not delegated exactly once' };
-    if (!goal.body.startsWith(body + '\n\n') || !['msg:403759', 'BRD #403666', 'LAND-REPAIR-40558-2', 'HAND-09', 'v3/evolve.ts', '중복 배정하지', '20:40Z', '검증', 'green', '미결', '회신은 필요 없다'].every(s => goal.body.includes(s))) return { ok: false, diff: 'missing ownership or verification boundary' };
-    if (goals[1]?.body !== other.body) return { ok: false, diff: 'guidance leaked to unrelated cell' };
+    const rows = readRx(prescriptionsPath(ctx.universeRoot, organ.id));
+    const row = rows.find(r => r.id === 'tc:mail#403759');
+    const otherRow = rows.find(r => r.id === 'tc:mail#403760');
+    if (goals.length || seen.includes(mail.id) || seen.includes(other.id) || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'open' || row.symptom !== `mail #403759 from OP: ${body.slice(0, 160)}` || !row.why?.includes('cause not known')) return { ok: false, diff: 'expected unread mail and an open fleet row without a cell' };
+    if (!['msg:403759', 'BRD #403666', 'LAND-REPAIR-40558-2', 'HAND-09', 'v3/evolve.ts', '중복 배정하지', '20:40Z', '검증', 'green', '미결', '회신은 필요 없다'].every(s => row.why?.includes(s))) return { ok: false, diff: 'missing ownership or verification boundary' };
+    if (otherRow?.status !== 'open' || otherRow.door !== 'fleet-goal' || otherRow.symptom !== `mail #403760 from OP: ${other.body.slice(0, 160)}` || otherRow.why !== 'cause not known') return { ok: false, diff: 'guidance leaked to unrelated mail' };
     return { ok: true };
   },
 }];

@@ -8,7 +8,7 @@ import { loadCard } from '../card.js';
 import { agentHome, fileAgentMemory } from '../memory.js';
 import type { AgentPorts } from '../runtime.js';
 import { supervisorTick } from './supervisor.js';
-import { createCanaryBody, type CanaryDeps, type CanaryWorkerCollection, type RunResult } from './canary-kind.js';
+import { createCanaryBody, readProbe, type CanaryDeps, type CanaryWorkerCollection, type RunResult } from './canary-kind.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 const T0 = Date.parse('2026-12-07T00:00:00Z');
@@ -146,4 +146,25 @@ test('rail-canary v4 executes ladder in worker within budget, honors HOLD, rever
   expect(finalState.rollbacks[0]?.verdict).toBe('reversed');
   expect(finalState.sha).toBe(B.slice(0, 12));
   expect(finalState.bad).toContain(B.slice(0, 12));
+});
+
+test('JSONL file probes read the last row and preserve malformed or missing readings as unknown', () => {
+  const source = readFileSync(join(REPO, 'graphs/policies/rail-canary.yaml'), 'utf8').replace(
+    "read: { file: '{stateRoot}/land-graph/fired.json', json: { age_of: progressAt } }",
+    "read: { file: '{stateRoot}/land-graph/train.jsonl', format: jsonl-last, json: { age_of: at } }");
+  const parsed = parseCanaryPack(source);
+  expect(parsed.errors).toEqual([]);
+  const probe = parsed.pack!.probes.find(p => p.id === 'land-tick-age')!;
+  let text: string | null = '{"at":"2026-12-06T23:00:00Z"}\n{"at":"2026-12-06T23:44:00Z"}\n';
+  const deps = { vars: { stateRoot: '/state' }, readFile: () => text === null ? null : { text, mtimeMs: T0 } } as unknown as CanaryDeps;
+  expect(readProbe(probe, deps, new Date(T0)).value).toBe(16);
+  text = '{"at":"2026-12-06T23:44:59.999Z"}\n';
+  expect(readProbe(probe, deps, new Date(T0)).value).toBeGreaterThan(15);
+  text = '{"at":"2026-12-06T23:45:00.000Z"}\n';
+  expect(readProbe(probe, deps, new Date(T0)).value).toBe(15);
+  text = '{"at":"2026-12-06T23:44:00Z"}\n{';
+  expect(readProbe(probe, deps, new Date(T0)).value).toBeNull();
+  text = ''; expect(readProbe(probe, deps, new Date(T0)).value).toBeNull();
+  text = '{"at":"unknown"}\n'; expect(readProbe(probe, deps, new Date(T0)).value).toBeNull();
+  text = null; expect(readProbe(probe, deps, new Date(T0)).value).toBeNull();
 });

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createBodyHandler } from '../../../src/graph-runner/body-handler.js';
 import { parseHandoffReference } from '../../../src/kit/hetero-body/contract.js';
-import { changedDocs, folderSnapshot, parsePlainVerdict, plainDraft, plainGate, plainReview, plainWorkdir, type PlainContext } from './plain-dir.js';
+import { changedDocs, folderSnapshot, parsePlainVerdict, plainDraft, plainGate, plainReview, plainWorkdir, writeDocEnvelopes, type PlainContext } from './plain-dir.js';
 
 const dirs: string[] = [];
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'plain-dir-')); dirs.push(d); mkdirSync(join(d, 'w')); return d; };
@@ -17,6 +17,20 @@ test('a worktree keeps the code path · a plain workdir is the plain path', () =
   expect(plainWorkdir({ input: { context: { workdir: join(d, 'w'), worktree: '/x' } }, outputs: {} })).toBeNull();
   expect(plainWorkdir({ input: { context: { workdir: join(d, 'w') } }, outputs: { prepare: { worktree: '/x' } } })).toBeNull();
   expect(() => plainWorkdir({ input: { context: { workdir: 'rel' } }, outputs: {} })).toThrow('absolute');
+});
+
+test('document envelope publication rejects escaping paths before any copy', () => {
+  const d = tmp(); const workdir = join(d, 'w'); const artifactsDir = join(d, 'a');
+  writeFileSync(join(workdir, 'safe.md'), 'safe');
+  writeFileSync(join(d, 'outside.md'), 'outside');
+  symlinkSync(join(d, 'outside.md'), join(workdir, 'link.md'));
+  const publish = (path: string) => writeDocEnvelopes({ workdir, artifactsDir, docs: ['safe.md', path], graphId: 'verb-make-doc', nodeId: 'draft' });
+  for (const path of ['../outside.md', '/outside.md', 'link.md', '', 'missing.md']) {
+    expect(() => publish(path)).toThrow();
+    expect(() => readdirSync(artifactsDir)).toThrow();
+  }
+  expect(writeDocEnvelopes({ workdir, artifactsDir, docs: ['safe.md'], graphId: 'verb-make-doc', nodeId: 'draft' })).toHaveLength(1);
+  expect(readFileSync(join(artifactsDir, 'safe.md'), 'utf8')).toBe('safe');
 });
 
 test('the folder snapshot finds changed documents without git and skips the artifacts dir', () => {

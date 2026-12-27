@@ -220,6 +220,13 @@
     "smart-merge/LBT-FOUR-READY": { "expect": "green", "greenSince": "LAND-BATCH-TRAIN", "reason": "four disjoint ready PRs ride one batch, one gate on the merged result, landed in input order" },
     "smart-merge/LBT-BISECT": { "expect": "green", "greenSince": "LAND-BATCH-TRAIN", "reason": "a failing merged gate bisects to the culprit; the other three land in order, the culprit does not" },
     "smart-merge/LBT-EXCLUDE": { "expect": "green", "greenSince": "LAND-BATCH-TRAIN", "reason": "review-pending and HOLD PRs ride neither lane, a serial pin lands alone first, an overlapping PR is deferred" },
+    "smart-merge/WORK-NEXT-STALE-SNAPSHOT-90S-CLAIMABLE": { "expect": "green", "greenSince": "WORK-NEXT-STALE-PR-SNAPSHOT", "reason": "A recent stale snapshot permits the free cell while blocking the PR cell." },
+    "smart-merge/WORK-NEXT-STALE-SNAPSHOT-30M-OVERLAP-ONLY": { "expect": "green", "greenSince": "WORK-NEXT-STALE-PR-SNAPSHOT", "reason": "Unverified snapshot facts block overlaps while permitting a free cell." },
+    "smart-merge/WORK-NEXT-STALE-SNAPSHOT-EMPTY-REASON": { "expect": "green", "greenSince": "WORK-NEXT-STALE-PR-SNAPSHOT", "reason": "Empty degraded results report the reason and write a ledger row." },
+    "smart-merge/WORK-NEXT-STALE-SNAPSHOT-SKIPPED-FAILS-CLOSED": { "expect": "green", "greenSince": "WORK-NEXT-STALE-PR-SNAPSHOT", "reason": "Skipped snapshot reads fail closed." },
+    "smart-merge/WORK-NEXT-STALE-SNAPSHOT-LATE-REFRESHER-WRITE": { "expect": "green", "greenSince": "WORK-NEXT-STALE-PR-SNAPSHOT", "reason": "A late refresher write is read after the failed refresh." },
+    "smart-merge/WORK-NEXT-STALE-SNAPSHOT-REPAIR-OFF-RED": { "expect": "green", "greenSince": "WORK-NEXT-STALE-PR-SNAPSHOT", "reason": "Disabling stale snapshot repair fails closed." },
+    "smart-merge/WORK-NEXT-STALE-SNAPSHOT-CLI-JSON": { "expect": "green", "greenSince": "WORK-NEXT-STALE-PR-SNAPSHOT", "reason": "The real JSON CLI reports unverified facts and writes one ledger row." },
     "smart-merge/PR-GUARD-HUNK-OVERLAP-STALE-BASE": {
       "expect": "green",
       "greenSince": "PR-GUARD-HUNK-OVERLAP-STALE-BASE",

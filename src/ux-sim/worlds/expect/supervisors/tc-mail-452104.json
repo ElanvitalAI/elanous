@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-452104": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-452104",
+      "reason": "Unknown incident mail remains unfiled under the intentional no-cell route, while an explicit incident reference preserves the filed goal's evidence, recovery guidance and ownership boundaries."
+    }
+  }
+}

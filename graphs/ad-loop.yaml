@@ -4,85 +4,91 @@
 # ⛔ 이 수를 손으로 고치지 말고 «다시 재라»:
 #    bun bin/elanous.mjs logs --category ad-pipeline.graph --event pipeline-node-entry --limit 400 --json --json-data
 #    (data.gate|data.from · data.outcome · data.node 셋으로 묶어 센다)
-graph_id: ad-loop
-version: 1
-entry_node: survey
-terminal_nodes: [deliver]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: ad-loop
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: survey
+terminal: [ deliver ]
 runner_inputs: []
 
 nodes:
-  - node_id: survey
-    kind: agent
+  - id: survey
+    type: agent
     recipe: survey-market
     # 다중 컨텍스트를 다시 짓기 위한 방문 예산이다.
     max_visits: 3
     contract:
-      inputs: [campaign]
+      inputs: [ campaign ]
       tools: web-crawl
-      outputs: [survey-candidates]
+      outputs: [ survey-candidates ]
 
-  - node_id: select
-    kind: gate
+  - id: select
+    type: gate
     recipe: select-survey-candidate
     max_visits: 3
     contract:
-      inputs: [survey-candidates]
+      inputs: [ survey-candidates ]
       tools: human-selection
-      outputs: [selected-survey]
+      outputs: [ selected-survey ]
 
-  - node_id: concept
-    kind: agent
+  - id: concept
+    type: agent
     recipe: generate-concept
     max_visits: 3
     contract:
-      inputs: [selected-survey]
+      inputs: [ selected-survey ]
       tools: concept-generation
-      outputs: [concept]
+      outputs: [ concept ]
 
-  - node_id: brief
-    kind: gate
+  - id: brief
+    type: gate
     recipe: brief-ok
     max_visits: 3
     contract:
-      inputs: [concept]
+      inputs: [ concept ]
       tools: gate-evaluation
-      outputs: [brief]
+      outputs: [ brief ]
 
-  - node_id: shoot
-    kind: agent
+  - id: shoot
+    type: agent
     recipe: shoot-master-pick
     max_visits: 3
     contract:
-      inputs: [brief]
+      inputs: [ brief ]
       tools: video-generation
-      outputs: [master]
+      outputs: [ master ]
 
-  - node_id: assemble
-    kind: agent
+  - id: assemble
+    type: agent
     recipe: assemble-pack
     max_visits: 3
     contract:
-      inputs: [master]
+      inputs: [ master ]
       tools: video-assembly
-      outputs: [pack]
+      outputs: [ pack ]
 
-  - node_id: qc
-    kind: gate
+  - id: qc
+    type: gate
     recipe: video-qc
     max_visits: 3
     contract:
-      inputs: [pack]
+      inputs: [ pack ]
       tools: quality-measurement
-      outputs: [approved-video]
+      outputs: [ approved-video ]
 
-  - node_id: deliver
-    kind: agent
+  - id: deliver
+    type: agent
     recipe: retain-output
     max_visits: 1
     contract:
-      inputs: [approved-video]
+      inputs: [ approved-video ]
       tools: output-retention
-      outputs: [delivery]
+      outputs: [ delivery ]
 
 edges:
   - from: survey
@@ -91,7 +97,7 @@ edges:
       candidate: select
       empty: survey
       unknown: survey
-    observed: 5                  # 📏 전부 candidate→select · empty·unknown 0
+    observed: 5 # 📏 전부 candidate→select · empty·unknown 0
 
   - from: select
     to: concept
@@ -103,7 +109,7 @@ edges:
       pass: brief
       fail: survey
       unknown: survey
-    observed: 5                  # 📏 전부 pass · fail·unknown 0
+    observed: 5 # 📏 전부 pass · fail·unknown 0
 
   - from: brief
     on: BRIEF_OK
@@ -111,7 +117,7 @@ edges:
       pass: shoot
       fail: concept
       unknown: concept
-    observed: 5                  # 📏 전부 pass · fail·unknown 0
+    observed: 5 # 📏 전부 pass · fail·unknown 0
 
   - from: shoot
     on: MASTER_PICK
@@ -119,7 +125,7 @@ edges:
       pass: assemble
       fail: shoot
       unknown: shoot
-    observed: 5                  # 📏 전부 pass · fail·unknown 0
+    observed: 5 # 📏 전부 pass · fail·unknown 0
 
   - from: assemble
     on: PACK_OK
@@ -127,7 +133,7 @@ edges:
       pass: qc
       fail: assemble
       unknown: assemble
-    observed: 5                  # 📏 전부 pass · fail·unknown 0
+    observed: 5 # 📏 전부 pass · fail·unknown 0
 
   - from: qc
     on: VIDEO_OK
@@ -135,4 +141,4 @@ edges:
       pass: deliver
       fail: assemble
       unknown: assemble
-    observed: 5                  # 📏 전부 pass · fail·unknown 0
+    observed: 5 # 📏 전부 pass · fail·unknown 0

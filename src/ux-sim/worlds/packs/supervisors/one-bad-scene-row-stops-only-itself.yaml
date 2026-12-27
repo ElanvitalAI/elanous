@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ONE-BAD-SCENE-ROW-STOPS-ONLY-ITSELF
+    module: src/ux-sim/sim-world/supervisors/one-bad-scene-row-stops-only-itself.ts

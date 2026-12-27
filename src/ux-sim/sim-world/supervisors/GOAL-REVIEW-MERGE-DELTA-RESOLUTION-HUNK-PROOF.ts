@@ -23,6 +23,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const evidence = mergeResolutionEvidence(old, head, git);
     if (!evidence.includes('해소 변경') || !evidence.includes('resolved') || mergeResolutionEvidence(head, head, git))
       return { ok: false, diff: 'resolution evidence missing or clean range nonempty' };
+    // the same clash given whole to main: git's combined diff is empty, the review still sees the line that was left out
+    run('checkout', '-qB', 'one-side', old); if (git(['merge', '--no-commit', 'main']).status === 0) throw new Error('expected conflict');
+    put('main\n'); run('add', 'x'); run('commit', '-qm', 'take main');
+    if (run('show', '--cc', '--format=', 'HEAD') || !mergeResolutionEvidence(old, run('rev-parse', 'HEAD'), git).includes('-feature'))
+      return { ok: false, diff: 'a one-sided resolution is not shown' };
+    // a merge saved with its marks and settled by a later commit: the review sees what stands at the head, and no mark as left in
+    run('checkout', '-qB', 'marked', old); if (git(['merge', '--no-commit', 'main']).status === 0) throw new Error('expected conflict');
+    run('add', 'x'); run('commit', '-qm', 'conflicts marked for the repair');
+    const marked = mergeResolutionEvidence(old, run('rev-parse', 'HEAD'), git);
+    put('settled\n'); run('commit', '-qam', 'settle the conflict');
+    const settled = mergeResolutionEvidence(old, run('rev-parse', 'HEAD'), git);
+    ctx.recorder.event('review.settled-marks', { marked, settled });
+    if (!marked.includes('<<<<<<<') || /<{7}|>{7}/.test(settled) || !settled.includes('+settled'))
+      return { ok: false, diff: `expected marks only while the head has them; observed ${JSON.stringify({ marked, settled })}` };
     const prompts: string[] = [];
     const text = evidence + '+resolution-line\n'.repeat(10000) + '+resolution-end\n';
     const review = await reviewPullRequest({ prDiff: text, phaseIntent: 'resolution', deltaReview: true }, async prompt => {

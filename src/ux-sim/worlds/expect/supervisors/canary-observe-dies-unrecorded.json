@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-OBSERVE-DIES-UNRECORDED": {
+      "expect": "green",
+      "greenSince": "CANARY-OBSERVE-DIES-UNRECORDED",
+      "reason": "Started observations remain visible after early failure"
+    }
+  }
+}

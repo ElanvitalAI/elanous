@@ -121,6 +121,7 @@ export type ShardRun =
 export interface MapReducePorts {
   /** Capture the parent once, when this map first dispatches remotely. */
   readonly parentUniverse?: () => Promise<UniverseCapture>;
+  readonly reserveRemote?: (host: string) => void;
   readonly runLocal: (env: SubagentEnvelope, signal?: AbortSignal) => Promise<ChildResult>;
   readonly runRemote: (env: SubagentEnvelope, host: string, target: OverflowTarget, signal?: AbortSignal, capture?: UniverseCapture) => Promise<ChildResult>;
   readonly hosts: () => readonly OverflowHost[];
@@ -208,6 +209,7 @@ export async function runMapReduceMap(input: {
     ports: {
       runLocal: input.ports.runLocal,
       runRemote: async (env, host, target, signal) => {
+        input.ports.reserveRemote?.(host);
         if (!captureParent) return input.ports.runRemote(env, host, target, signal);
         const held = capturing.get(host) ?? 0;
         capturing.set(host, held + 1);

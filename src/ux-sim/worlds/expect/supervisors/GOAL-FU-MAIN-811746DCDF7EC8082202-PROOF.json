@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-811746DCDF7EC8082202-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-811746DCDF7EC8082202",
+      "reason": "The pwa-env config selects the canonical module only, and restoring its case-only alias reproduces TS1149 in an isolated compiler program."
+    }
+  }
+}

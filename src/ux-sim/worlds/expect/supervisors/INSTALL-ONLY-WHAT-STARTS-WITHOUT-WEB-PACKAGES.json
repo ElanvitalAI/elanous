@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/INSTALL-ONLY-WHAT-STARTS-WITHOUT-WEB-PACKAGES":{"expect":"green","greenSince":"2026-12-26","reason":"A root-only start failure keeps the last measured good commit until a repair starts."}}}

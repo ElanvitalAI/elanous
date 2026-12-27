@@ -271,3 +271,18 @@ describe('skill-only packs (no main) boot quietly', () => {
     expect(warnings.some((w) => w.includes('broken-pack') && w.includes('main not found'))).toBe(true);
   });
 });
+
+test('discovery selects the newer installed studio version', async () => {
+  const root = createDir('elanous-studio-versions-');
+  const userDir = createDir('elanous-studio-user-');
+  const studio = { id: 'sample-studio', name: { en: 'Sample' }, packs: [], look: { theme: 'basic', icon: 'basic' }, home: 'chat', menu: [], elans: [], weaves: [], access: { mode: 'free' } };
+  for (const version of ['1.0.0', '2.0.0']) {
+    const source = join(root, `source-${version}`);
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, 'plugin.json'), JSON.stringify({ id: 'sample-studio', version, studio }));
+    await installPlugin(source, { root, yes: true });
+  }
+  const host = new PluginHost(hooks, null, { userDir, stateRoot: root });
+  await host.discover();
+  expect(host.list().find(entry => entry.manifest.id === 'sample-studio')?.manifest.version).toBe('2.0.0');
+});

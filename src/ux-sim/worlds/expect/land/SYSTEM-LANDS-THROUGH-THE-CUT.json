@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SYSTEM-LANDS-THROUGH-THE-CUT": { "expect": "green", "greenSince": "2026-12-25", "reason": "The night of 12-25: landings go on from the cut to the publication; only a release file waits, and only until the cut commit is there." }
+  }
+}

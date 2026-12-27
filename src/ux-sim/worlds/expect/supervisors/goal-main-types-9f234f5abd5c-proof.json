@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-9F234F5ABD5C-PROOF": {
+      "expect": "green",
+      "reason": "Both reported files typecheck with zero diagnostics under strict tsconfig and their real scenes pass.",
+      "greenSince": "2026-12-27",
+      "productFiles": [
+        "src/instance/spawn-elanous.ts",
+        "tsconfig.json"
+      ]
+    }
+  }
+}

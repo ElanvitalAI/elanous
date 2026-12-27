@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-FAIL-STRUCT-40DF513603014A32EEE9-2089-REST-E1
+    module: src/ux-sim/sim-world/supervisors/promise-kept-fail-struct-40df513603014a32eee9-2089-rest-e1.ts

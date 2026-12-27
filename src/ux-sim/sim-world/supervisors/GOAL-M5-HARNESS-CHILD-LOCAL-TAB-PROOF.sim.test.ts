@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
-import { simWorldScenarios } from './GOAL-M5-HARNESS-CHILD-LOCAL-TAB-PROOF.js';
+import { realLocalPlacement, simWorldScenarios } from './GOAL-M5-HARNESS-CHILD-LOCAL-TAB-PROOF.js';
 
 test('supervisors/GOAL-M5-HARNESS-CHILD-LOCAL-TAB-PROOF sim scenario passes and matches shard', async () => {
   const root = resolve(import.meta.dir, '../../../..');
@@ -19,4 +19,8 @@ test('supervisors/GOAL-M5-HARNESS-CHILD-LOCAL-TAB-PROOF sim scenario passes and 
     const result = await simWorldScenarios[0]!.run(ctx);
     expect(result, JSON.stringify(events)).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+}, 240_000);
+
+test('supervisors/GOAL-M5-HARNESS-CHILD-LOCAL-TAB-PROOF gives a real local holder an explicit fixture environment', async () => {
+  await realLocalPlacement('C1.1');
 }, 240_000);

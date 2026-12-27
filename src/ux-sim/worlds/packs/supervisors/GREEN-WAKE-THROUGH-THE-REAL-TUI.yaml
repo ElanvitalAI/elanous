@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GREEN-WAKE-THROUGH-THE-REAL-TUI, module: src/ux-sim/sim-world/supervisors/GREEN-WAKE-THROUGH-THE-REAL-TUI.ts }

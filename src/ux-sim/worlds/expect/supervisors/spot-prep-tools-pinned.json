@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-PREP-TOOLS-PINNED": {
+      "expect": "green",
+      "reason": "Preparation pins are checked, unversioned requests fail at the real entrypoint, and synthetic Azure and catch-up requests exercise the real paths.",
+      "greenSince": "2026-12-24 pinned native, node-gyp and apt preparation"
+    }
+  }
+}

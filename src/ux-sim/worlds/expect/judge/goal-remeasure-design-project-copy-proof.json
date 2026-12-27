@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GOAL-REMEASURE-DESIGN-PROJECT-COPY-PROOF": {
+      "expect": "green",
+      "reason": "The Design page copies a project through the real daemon client and Nexus HTTP server.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

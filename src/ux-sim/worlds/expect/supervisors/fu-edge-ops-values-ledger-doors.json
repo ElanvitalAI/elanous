@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-OPS-VALUES-LEDGER-DOORS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Legacy ledger writes and history and expiry transitions use the real doors."
+    }
+  }
+}

@@ -180,14 +180,14 @@ export function runPwaBuildGate(io: PwaGateIo = {}): number {
     ? parse(readFileSync(policyPath, 'utf8')) as PwaGatePolicy
     : defaultPolicy;
   const { appDir } = policy;
-  if (!io.graph && !existsSync(join(root, appDir, 'package.json'))) {
-    log(`[pwa-gate] 해당 없음 — 이 트리에 ${appDir} 가 없다.`);
-    return 0;
-  }
   const changed = parseChangedFiles(io.args ?? process.argv.slice(2)) ?? (io.changedFiles ?? defaultChangedFiles)(root);
   if (changed === null) {
     error('[pwa-gate] 측정 불가 — 변경 파일 목록을 못 얻었다(git diff 실패).');
     return 1;
+  }
+  if (!io.graph && !existsSync(join(root, appDir, 'package.json')) && !changed.some(f => f.startsWith(`${appDir}/`))) {
+    log(`[pwa-gate] 해당 없음 — 이 트리에 ${appDir} 가 없다.`);
+    return 0;
   }
   const reach = pwaReach(changed, () => io.graph ? io.graph(root) : pwaGraph(root, appDir), appDir);
   try { debug.log('gate.pwa', reach.reaches ? 'reach' : 'skip', { changed: changed.length, hits: reach.hits.slice(0, 20), reason: reach.reason }); } catch { /* fail-soft */ }

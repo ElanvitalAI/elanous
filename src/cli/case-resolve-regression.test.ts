@@ -70,3 +70,21 @@ describe('case resolve persistence and failures', () => {
     } finally { chmodSync(ledger, 0o644); rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+test('an open case survives a fresh reader and climbs once at its deadline', () => {
+  const { root, io } = fixture();
+  try {
+    open(io);
+    const modulePath = join(import.meta.dir, '../kit/incident/index.ts');
+    const code = `import { loadIncidentPolicy, readIncidents, tick } from ${JSON.stringify(modulePath)};
+      const io = { stateRoot: ${JSON.stringify(root)}, policy: loadIncidentPolicy().policy };
+      const before = readIncidents(io).find(i => i.key === ${JSON.stringify(id)});
+      const first = tick(io, new Date(${at(60).getTime()}));
+      const second = tick(io, new Date(${at(60).getTime()}));
+      const after = readIncidents(io).find(i => i.key === ${JSON.stringify(id)});
+      console.log(JSON.stringify({ owner: before.owner, deadline: before.meta.deadlineAt, holder: after.meta.holder, first: first.climbed, second: second.climbed }));`;
+    const child = Bun.spawnSync([process.execPath, '-e', code], { stdout: 'pipe', stderr: 'pipe' });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(JSON.parse(child.stdout.toString())).toEqual({ owner: 'HAND-01', deadline: '2026-12-07T22:35:00.000Z', holder: 'OP', first: ['readback:request:HAND-01:msg:synthetic→OP'], second: [] });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

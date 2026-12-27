@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isGuardianDisabled } from '../ask-user-question/guardian.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { massKillTrap } from './mass-kill-trap.js';
+import { wideSearchTrapArgv } from './wide-search-trap.js';
 
 export type RelaxHoldClass = 'destructive' | 'secret' | 'exposure' | 'guardian-off' | 'member-mail' | 'empty';
 export interface RelaxHold { readonly class: RelaxHoldClass; readonly reason: string }
@@ -431,5 +432,7 @@ export function relaxHold(argv: readonly string[], cwd: string = process.cwd()):
   // the whole command (pipes such as `pgrep … | xargs kill`, shell bodies and wrappers included), same detector as the Bash tool.
   const trap = massKillTrap(argv.map(a => `'${a.replace(/'/gu, `'\\''`)}'`).join(' '));
   if (trap) return { class: 'destructive', reason: `mass kill: ${trap.reason}` };
+  const wideTrap = wideSearchTrapArgv(argv, cwd);
+  if (wideTrap) return { class: 'destructive', reason: `wide search: ${wideTrap.reason}. ${wideTrap.suggestion}` };
   return holdFor(argv, cwd, 0);
 }

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-LAND-REPAIR-52499-PROOF":{"expect":"green","greenSince":"2026-12-27 LAND-REPAIR-52499","reason":"Merged scenes retain behavior and the land tick requires a same-head green receipt."}}}

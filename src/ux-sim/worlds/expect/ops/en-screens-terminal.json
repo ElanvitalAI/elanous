@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/EN-SCREENS-TERMINAL": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The production terminal word lookup leaves English devices free of fixed Korean and preserves the Korean translation for Korean devices."
+    }
+  }
+}

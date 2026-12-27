@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gatePlacement } from '../../../kit/gate-desk/placement.js';
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { resourceFacts } from '../../../kit/resource-facts/facts.js';
 import { setOpsValue } from '../../../kit/ops-values/door.js';
 import { writeHost } from '../../../resource-ledger/host-registry.js';
@@ -19,12 +20,14 @@ function scene() {
   d.onboardSafety = { sourceTree: d.onboardSafety!.sourceTree };
   d.facts.register = (name, row) => editFactsPolicy(policyFile, rows => { rows[name] = row; });
   const ms = Date.now(), epoch = Math.floor(ms / 1000);
-  d.readiness = { policyFile, tipEpoch: epoch, ssh: async () => ({
+  const { maxPatchLag, mirrorMaxMainAgeS } = loadReadinessContract();
+  d.readiness = { policyFile, tipEpoch: epoch, role: { hqVersion: null, maxPatchLag, mirrorMaxMainAgeS, main: null }, ssh: async () => ({
     status: 0, startMs: ms, endMs: ms, stderr: '', stdout: [
       'os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok',
       'repo=/work', 'modules=/work', 'native=ok', 'disk_free_kb=209715200', 'mem_total_kb=33554432',
       'root_free_kb=209715200', 'data_disk=ok', 'tailnet_name=ok', 'tailnet_addrs=192.0.2.1', 'remote_peer=ok', 'gate_mirror=ok', 'pty_spawn=ok', 'gate_runtime=ok', 'work_tree=true', 'git_name=sim', 'git_email=sim@example.invalid',
-      'epoch=' + epoch, 'head_epoch=' + epoch,
+      'epoch=' + epoch, 'head_epoch=' + epoch, 'gate_mirror_main=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'gate_mirror_main_epoch=' + epoch, 'gate_mirror_now=' + epoch, 'origin_url=https://example.invalid/sim.git',
     ].join('\n'),
   }) };
   const hosts = () => resourceFacts({ ledgerPath, policyFile, fresh: true }).hosts;

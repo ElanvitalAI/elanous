@@ -55,13 +55,15 @@ export function orchestrationSkipReason(
   if (pool.length > 0 && seat && coordinatorSeats.has(seat.toUpperCase())) return 'coordinator-orchestrates';
   if (toolNames.some((name) => isIdentifierShapedToolName(name) && words.has(name))) return 'pool-tool-named';
   const asked = personAskedBrowserTool(userText, toolNames);
-  return asked === undefined ? null : asked === 'desktop_browser_open' ? 'browser-open-request' : 'form-fill-request';
+  return asked === undefined ? null : (asked === 'desktop_browser_open' || asked === 'desktop_browser_steps') ? 'browser-open-request' : 'form-fill-request';
 }
 
 /** The browser tool that the person's line itself asks for, when it is in the live pool: the turn holds it from its first call
  *  (no ToolSearch hop). */
-export function personAskedBrowserTool(userText: string | undefined, toolNames: readonly string[]): 'desktop_browser_open' | 'desktop_browser_fill_form' | undefined {
-  if (toolNames.includes('desktop_browser_open') && isBrowserOpenRequest(userText)) return 'desktop_browser_open';
+export function personAskedBrowserTool(userText: string | undefined, toolNames: readonly string[]): 'desktop_browser_open' | 'desktop_browser_steps' | 'desktop_browser_fill_form' | undefined {
+  if ((toolNames.includes('desktop_browser_open') || toolNames.includes('desktop_browser_steps')) && isBrowserOpenRequest(userText)) {
+    return toolNames.includes('desktop_browser_open') ? 'desktop_browser_open' : 'desktop_browser_steps';
+  }
   if (toolNames.includes('desktop_browser_fill_form') && isFormFillRequest(userText)) return 'desktop_browser_fill_form';
   return undefined;
 }

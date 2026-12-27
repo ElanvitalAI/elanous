@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -92,7 +93,7 @@ describe('REL-RIGHTS-RAIL — release-rocket rights table + graphs/ops/rail.yaml
     expect(eff).not.toBeNull();
     expect(eff!.tables.some(t => t.agent === 'RELEASE-ROCKET')).toBe(true);
 
-    const railGraphYaml = readFileSync(join(REPO, 'graphs/ops/rail.yaml'), 'utf8');
+    const railGraphYaml = oldFormText(readFileSync(join(REPO, 'graphs/ops/rail.yaml'), 'utf8'), join(REPO, 'graphs/ops/rail.yaml'));
     const parsed = parseGraphTemplateYaml(railGraphYaml, 'graphs/ops/rail.yaml');
     expect(parsed.errors).toEqual([]);
     expect(parsed.template?.graphId).toBe('rail');

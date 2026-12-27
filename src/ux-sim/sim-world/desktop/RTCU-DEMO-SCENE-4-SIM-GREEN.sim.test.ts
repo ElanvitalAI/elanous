@@ -15,6 +15,7 @@ for (const seed of [1, 2]) test(`RTCU demo scene 4: real entry points, seed ${se
     expect(await scenario.run({ world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed,
       universeRoot, random: () => 0, device: () => { throw Error('No device expected'); },
       recorder: { ...recorder, event(name, data) { events.push(name); recorder.event(name, data); } },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     })).toEqual({ ok: true });
     expect(events.filter(name => name === 'rtcu.chat-voice-screen.voice')).toHaveLength(1);
     expect(events.filter(name => name === 'desktop.expect.plan')).toHaveLength(6);

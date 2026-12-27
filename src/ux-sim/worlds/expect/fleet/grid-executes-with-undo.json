@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-EXECUTES-WITH-UNDO": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The captain carries out operating steps through allowed doors with declared and sim-tried undo, stops and undoes on failure, and refuses forbidden steps before start."
+    },
+    "fleet/GRID-STEP-UNDO-HAS-A-CALLER": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The live undo caller restores failed changes or stops for a person when undo fails."
+    }
+  }
+}

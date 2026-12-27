@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHAT-DRAFTS-EDIT-REDRAWS-CARDS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CHAT-DRAFTS-EDIT-REDRAWS-CARDS",
+      "reason": "The daemon redraws edited unpicked cards and keeps picked-page editing."
+    }
+  }
+}

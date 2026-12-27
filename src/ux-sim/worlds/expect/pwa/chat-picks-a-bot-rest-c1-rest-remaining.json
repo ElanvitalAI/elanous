@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/CHAT-PICKS-A-BOT-REST-C1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "CHAT-PICKS-A-BOT-REST-C1-REST-REMAINING",
+      "reason": "The selected bot prompt and identity are carried through the real PWA turn path."
+    }
+  }
+}

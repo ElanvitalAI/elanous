@@ -1,8 +1,8 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { loadIncidentPolicy, raise, readIncidents, resolve as resolveIncident, type IncidentIo } from '../../../kit/incident/index.js';
 import { runUpdateAllStep, renderUpdateAllWave, type UpdateAllStep } from '../../../els/update-all-graph.js';
 import { fileWaveIo } from '../../../els/update-all-wave.js';
@@ -17,7 +17,7 @@ test.each([
 ])('remote failure and restarted local seat on $localResult build', async ({ restartedSha, migrateOutcome, localResult }) => {
   const root = mkdtempSync(join(tmpdir(), 'update-all-remote-failure-'));
   try {
-    const graph = parse(readFileSync(resolve(import.meta.dir, '../../../../graphs/triggers/els-update-all.yaml'), 'utf8')) as {
+    const graph = readGraphFile(resolve(import.meta.dir, '../../../../graphs/triggers/els-update-all.yaml')) as {
       entry_node: string; terminal_nodes: string[]; edges: { from: string; map: Record<string, string> }[];
     };
     const { policy } = loadIncidentPolicy();

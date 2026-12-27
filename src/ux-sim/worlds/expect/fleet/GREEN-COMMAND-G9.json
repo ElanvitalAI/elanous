@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-COMMAND-G9": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GREEN-COMMAND-STATE",
+      "reason": "Synthetic empty and large boards and zero or 200 parts are classified."
+    }
+  }
+}

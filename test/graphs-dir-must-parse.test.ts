@@ -35,7 +35,7 @@ describe('graphs/ 디렉토리는 «전부» 파싱돼야 한다', () => {
 
   test('WORK-COMPOSE-WEBAPP 선언은 작업 그래프 로더가 읽고 web-app@1 단위는 graph-run 으로 해석된다', () => {
     const file = join(import.meta.dir, '../graphs/work/web-app.yaml');
-    const parsed = parseGraphTemplateYaml(readFileSync(file, 'utf8'), 'graphs/work/web-app.yaml');
+    const parsed = parseGraphTemplateYaml(readFileSync(file, 'utf8'), 'graphs/work/web-app.yaml', file);
     expect(parsed.errors).toEqual([]);
     expect(parsed.template?.graphId).toBe('work-web-app');
     expect(parsed.template?.nodes.find((node) => node.nodeId === 'compose-web-app')).toMatchObject({

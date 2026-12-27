@@ -7,8 +7,15 @@ export function recordPathsEligible(files: readonly string[]): boolean {
   return !security4Hits(files).length && !files.some(path => sensitive.test(path));
 }
 
+/** What the cell promises. The standing rules of a contract («no customer names in git» in `stop`) name these words and say nothing about the work. */
+const promised = (cell: CellIn, contract: GoalContract): string => [cell.id, cell.title, cell.doneCriterion, ...contract.core.map(r => r.claim),
+  ...(contract.edges ?? []).map(r => r.case), ...(contract.universe ?? []).map(r => r.event)].join('\n');
+
+/** Nothing the cell promises touches money, customers, deletion or one of the four guarded kinds. */
+export const promiseOrdinary = (cell: CellIn, contract: GoalContract): boolean =>
+  contract.core.every(row => row.security4 === 'none') && !sensitive.test(promised(cell, contract));
+
 export function recordEligible(cell: CellIn, contract: GoalContract | null | undefined, facts: readonly PrFacts[]): boolean {
-  return !!contract && contract.core.every(row => row.security4 === 'none') &&
-    !sensitive.test(`${cell.id} ${cell.title ?? ''} ${cell.doneCriterion ?? ''} ${JSON.stringify(contract)}`) &&
-    facts.length > 0 && facts.every(f => !!f.landedHead && !!f.files && recordPathsEligible(f.files));
+  return !!contract && promiseOrdinary(cell, contract) &&
+    facts.length > 0 && facts.every(f => !!f.landedHead && !!f.files && !f.landingFilesUnread && recordPathsEligible(f.files));
 }

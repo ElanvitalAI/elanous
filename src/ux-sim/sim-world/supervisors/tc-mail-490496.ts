@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-mail.js';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { intakeOrganMail } from '../../../kit/elan-organ/coordinator-mail.js';
@@ -30,14 +32,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!tc) return { ok: false, reason: 'TC organ unavailable', diff: 'tc' };
     const filed: Array<{ cell: string; body: string; mail: number | string }> = [];
     const acked: number[] = [];
-    const intake = intakeOrganMail(tc, 'tc-super-agent', join(ctx.universeRoot, `mail-490496-intake-${ctx.seed}-${ctx.engine}`), new Date('2026-12-23T00:00:00Z'), {
-      unread: () => [{ id: 490496, from: 'REVIEW-LOOP', kind: 'request', body }],
-      reply() {}, ack(_address, id) { acked.push(id); },
-      fileGoal(cell, _title, _owner, mail, goalBody) { filed.push({ cell, body: goalBody, mail }); return cell; },
-    });
-    if (filed.length !== 1 || filed[0]?.cell !== 'TC-MAIL-490496' || filed[0]?.mail !== 490496 || !filed[0]?.body.includes(body) || acked.length !== 1 || acked[0] !== 490496) {
-      return { ok: false, reason: 'synthetic mail intake failed', diff: JSON.stringify({ filed, acked, intake }) };
-    }
+    const mailRoot = join(ctx.universeRoot, `mail-490496-intake-${ctx.seed}-${ctx.engine}`);
+    let replies = 0;
+    const port = {
+      unread: () => acked.length ? [] : [{ id: 490496, from: 'REVIEW-LOOP', kind: 'request', body }],
+      reply() { replies++; }, ack(_address: string, id: number) { acked.push(id); },
+      fileGoal(cell: string, _title: string, _owner: string, mail: number | string, goalBody: string) { filed.push({ cell, body: goalBody, mail }); return cell; },
+    };
+    const intake = intakeOrganMail(tc, 'tc-super-agent', mailRoot, new Date('2026-12-23T00:00:00Z'), port);
+    intakeOrganMail(tc, 'tc-super-agent', mailRoot, new Date('2026-12-23T00:00:00Z'), port);
+    const mailRows = readRx(prescriptionsPath(mailRoot, tc.id)).filter(r => r.id === 'tc:mail#490496');
+    if (filed.length || acked.length || replies || mailRows.length !== 1 || mailRows[0]?.status !== 'open' || !mailRows[0]?.why?.includes('cause not known')) return { ok: false, reason: 'synthetic mail intake', diff: JSON.stringify({ filed, acked, replies, mailRows, intake }) };
     ctx.recorder.event('mail-490496.e4', { e4, intake });
     return { ok: true };
   },

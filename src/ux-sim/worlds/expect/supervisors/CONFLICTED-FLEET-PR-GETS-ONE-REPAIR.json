@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/CONFLICTED-FLEET-PR-GETS-ONE-REPAIR":{"expect":"green","greenSince":"CONFLICTED-FLEET-PR-GETS-ONE-REPAIR","reason":"A conflicting fleet PR reaches one repair goal before landing."}}}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-50028": {
+      "expect": "green",
+      "reason": "Execute respects admission and repairs only with a checked prior receipt.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

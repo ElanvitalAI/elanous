@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENTERPRISE-FINAL-ANSWER-SUPPLEMENT-NOT-CUT-BY-LENGTH": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A real ACP turn preserves its generated verification only in history and never recovers it by answer length."
+    }
+  }
+}

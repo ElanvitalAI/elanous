@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-ACCOUNT-BOXES-REST-E1": {
+      "expect": "green",
+      "reason": "Real browser contract and profile book refuse at the cap with every name and preserve the existing boxes.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

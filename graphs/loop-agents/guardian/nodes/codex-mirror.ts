@@ -14,7 +14,7 @@
  *          A retired / untagged host is simply not a target — no list to edit.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { effectiveInstanceRoot } from '../../../../src/instance/resolve.js';
 import { elanousCliArgv } from '../../../../src/instance/cli-bin.js';
@@ -61,14 +61,16 @@ export function mirrorTargets(facts: ResourceFacts, schema: HostTagSchema, spotH
   const hq = new Set(facts.hosts.filter(h => h.hq).map(h => h.host));
   const selected = hostsByTag(topic.select, { facts, schema });
   // CODEX-MIRROR-TARGETS-DROP-TAGGED-HOST-1: an HQ host the selector picked is skipped with a reason, never silently dropped.
-  // SPOT-NO-LOGIN-COPY: a spot gets no login, and an unread fleet ledger clears no host (the push itself refuses too).
-  const spot = (h: string) => { try { return spotHost(h.toLowerCase()); } catch { return true; } };
-  const why = new Map(selected.map(h => [h, hq.has(h) ? 'hq' as const : spot(h) ? 'spot' as const : null]));
+  // SPOT-NO-LOGIN-COPY: a spot gets no login. An unread fleet ledger throws: skipping every host would end the run quietly while the
+  // fixed servers' logins run out.
+  const why = new Map(selected.map(h => [h, hq.has(h) ? 'hq' as const : spotHost(h) ? 'spot' as const : null]));
   return { selector: topic.select, targets: selected.filter(h => !why.get(h)), skipped: selected.flatMap(h => { const reason = why.get(h); return reason ? [{ host: h, reason }] : []; }) };
 }
 
 export function runNode(step: string, d: NodeDeps): Record<string, unknown> {
   if (step === 'targets') {
+    // The last run's record must not stand in for a run that chose no targets: autopsy would blame the old run.
+    rmSync(runPath(d.stateRoot), { force: true });
     const { selector, targets, skipped } = mirrorTargets(d.facts(), d.schema(), d.spotHost);
     const at = d.now().toISOString();
     writeJson(runPath(d.stateRoot), { runId: `cm-${at}`, at, selector, targets } satisfies MirrorRun);
@@ -92,7 +94,7 @@ export function runNode(step: string, d: NodeDeps): Record<string, unknown> {
   if (step === 'autopsy') {
     // A failed run → classified autopsy row ⊕ lesson (organs.ts autopsyStep) — the class names the failing hosts and their first line.
     const bad = (run?.results ?? []).filter(r => r.rc !== 0);
-    const cause = !run ? { cls: 'targets-failed', detail: 'targets wrote no run.json (registry or schema read failed)' }
+    const cause = !run ? { cls: 'targets-failed', detail: 'targets wrote no run.json (host registry, tag schema or spot fleet ledger read failed)' }
       : !run.results ? { cls: 'push-not-recorded', detail: `${run.runId}: push never wrote its results` }
       : bad.length ? { cls: `push-failed:${bad.map(r => r.host).sort().join('+')}`, detail: bad.map(r => `${r.host} rc=${r.rc} ${r.line}`).join(' · ').slice(0, 300) }
       : relayBad(readRelay(d.stateRoot)).length ? { cls: 'relay-lease-not-renewed', detail: relayBad(readRelay(d.stateRoot)).join(' · ').slice(0, 300) }

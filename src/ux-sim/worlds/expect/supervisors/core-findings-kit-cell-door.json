@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-KIT-CELL-DOOR": {
+      "expect": "green",
+      "reason": "Partial: the actual receipt reuse path refuses unmeasured passes, and worker rc 2 remains red.",
+      "greenSince": "2026-12-26 CORE-FINDINGS-KIT-CELL-DOOR partial"
+    }
+  }
+}

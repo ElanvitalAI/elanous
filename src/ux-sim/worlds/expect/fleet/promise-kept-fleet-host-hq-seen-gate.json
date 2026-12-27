@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-FLEET-HOST-HQ-SEEN-GATE": {
+      "expect": "green",
+      "reason": "Main already enforces HQ seen generation in eln res host pick (ta-launch); this scene verifies C1/E1/U1 including the existing FLEET-HOST-HQ-SEEN-GATE checks.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

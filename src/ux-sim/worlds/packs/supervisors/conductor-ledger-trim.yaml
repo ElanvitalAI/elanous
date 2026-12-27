@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CONDUCTOR-LEDGER-TRIM
+    module: src/ux-sim/sim-world/supervisors/conductor-ledger-trim.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LLM-POLICY-LAST-LINE-CHECK": {
+      "expect": "green",
+      "reason": "Policy writes reject torn tails and accept complete lines.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

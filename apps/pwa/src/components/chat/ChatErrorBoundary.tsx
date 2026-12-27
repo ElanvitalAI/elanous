@@ -2,6 +2,7 @@
 
 import { Component, type ReactNode } from 'react';
 import { clearLegacyVoiceToken, saveDaemonConfig } from '@/lib/daemon-config';
+import { useWords } from '@/lib/screen-words';
 
 // 출처: #39459 WEBCHAT-REJECTED-TOKEN-NO-CRASH — 거부·만료 토큰으로 /app/chat 를
 // 열 때 챗 런타임의 잡히지 않은 render throw 가 Next.js 기본 «Application error»
@@ -14,6 +15,24 @@ import { clearLegacyVoiceToken, saveDaemonConfig } from '@/lib/daemon-config';
 
 type ChatErrorBoundaryProps = { children: ReactNode };
 type ChatErrorBoundaryState = { error: Error | null };
+
+function ChatStopped({ onRetry }: { onRetry: () => void }) {
+  const t = useWords();
+  return (
+    <div role="alert" className="flex min-h-[100dvh] flex-col items-center justify-center gap-3 p-6 text-center">
+      <p className="text-base font-semibold">{t('The conversation did not open')}</p>
+      <p className="text-sm opacity-80">{t('Connect again to go on where you were.')}</p>
+      <div className="flex gap-2">
+        <button type="button" onClick={onRetry} className="rounded border px-3 py-1.5 text-sm">
+          {t('Try again')}
+        </button>
+        <button type="button" onClick={reconnectRejectedDevice} className="rounded border px-3 py-1.5 text-sm">
+          {t('Connect again')}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export class ChatErrorBoundary extends Component<ChatErrorBoundaryProps, ChatErrorBoundaryState> {
   override state: ChatErrorBoundaryState = { error: null };
@@ -36,18 +55,7 @@ export class ChatErrorBoundary extends Component<ChatErrorBoundaryProps, ChatErr
     const { error } = this.state;
     if (error) {
       return (
-        <div role="alert" className="flex min-h-[100dvh] flex-col items-center justify-center gap-3 p-6 text-center">
-          <p className="text-base font-semibold">대화를 열지 못했습니다</p>
-          <p className="text-sm opacity-80">연결을 다시 만들면 이어서 계속할 수 있습니다</p>
-          <div className="flex gap-2">
-            <button type="button" onClick={() => this.reset()} className="rounded border px-3 py-1.5 text-sm">
-              다시 시도
-            </button>
-            <button type="button" onClick={reconnectRejectedDevice} className="rounded border px-3 py-1.5 text-sm">
-              다시 연결
-            </button>
-          </div>
-        </div>
+        <ChatStopped onRetry={() => this.reset()} />
       );
     }
     return this.props.children;

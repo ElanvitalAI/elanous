@@ -1,8 +1,9 @@
 import { Option, type Command } from 'commander';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { getTestStateRoot, nexusRootDir, setTestStateRoot } from '../nexus/paths.js';
@@ -33,6 +34,7 @@ import type { SimWorldReservedId } from '../ux-sim/sim-world/types.js';
 type UserSimulationProfile = { credentials: string; network: string; storage: string };
 type SimAppCliCommand = (args: string[], allowedStatus?: readonly number[]) => Promise<{ status: number; stdout: string; stderr?: string }>;
 type SimAppRuntime = {
+  cellProof?: { onHq: boolean; run?: import('../kit/cell-proof/prove.js').ProvePorts['run']; ask?: import('../kit/cell-proof/read.js').Ask } & Partial<import('../kit/cell-proof/door.js').DoorPorts>;
   assertNetworkIsolation?: typeof assertNetworkZeroSandboxAvailable;
   executeCli?: SimAppCliCommand;
   undoMeasure?: { repo?: string; start?: string; home?: string; stateRoot?: string; ports: import('../kit/undo-records/measure.js').MeasurePorts; onHq?: boolean; evidenceOf?: (cell: string) => string | undefined; execute?: typeof import('../kit/host-exec/index.js').execOnHost };
@@ -114,6 +116,29 @@ async function runReservedSimWorld(worldId: SimWorldReservedId, scenarioFile: st
   }
 }
 
+// The grid's reader pool admits other makers. Here even the next choice after a failure must be a Codex subscription.
+const askCodex: import('../kit/cell-proof/read.js').Ask = async prompt => {
+  const [{ liveBrainDoor }, { doorTextTurn }, { readerTurn }, { PROVIDERS }, { redactSecretText }] = await Promise.all([import('../kit/brain-door/index.js'),
+    import('../kit/brain-door/text-turn.js'), import('../kit/grid/ask-reader.js'), import('../llm.js'), import('../debug/secret-redaction.js')]);
+  const door = liveBrainDoor(), candidates = door.candidatesFor('review').filter(c => c.provider === 'codex' && c.billing === 'subscription' && !c.relayOnly && !c.unresolved);
+  const end = await doorTextTurn(door, { role: 'review', candidates }, 'grid:reader', async choice => {
+    const provider = PROVIDERS['openai-codex']!;
+    if (choice.provider !== 'codex' || choice.billing !== 'subscription' || !provider.available()) throw new Error('no Codex subscription for this reading');
+    // This provider opens a fresh OAuth conversation for each chat. Its callback comes from response.created.
+    // streamLLM also announces the requested model before a response arrives, so that announcement cannot name a reader.
+    let model = '';
+    const text = await readerTurn({ stream: async messages => {
+      let reply = '';
+      for await (const part of provider.chat(messages, { model: choice.model, subscriptionOnly: true, maxTokensExplicit: true, usageSite: 'grid:reader',
+        onResolvedProvider: (name, answered) => { model = name === provider.name ? answered : ''; }, onUnnamedAnswer: () => { model = ''; } })) reply += part;
+      return reply;
+    } }, provider, choice.model, prompt);
+    if (!model.trim()) throw new Error('Codex did not name the answering model');
+    return { text: redactSecretText(text), model };
+  });
+  return { text: end.text, brain: end.model, conversation: randomUUID() }; // our own number, not the provider's
+};
+
 export function registerSimCommands(program: Command, simAppRuntime: SimAppRuntime = {}): void {
   const sim = program.command('sim').description('격리 시나리오를 실행하고 화면·로그 기대값을 대조한다');
   sim.command('undo-remote <file>', { hidden: true })
@@ -124,6 +149,95 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
         const results = measureOnHost({ repo: input.repo, stateRoot: input.stateRoot, rows: [input.proposal], host: input.host, evidenceOf: () => input.evidence, timeoutMs: input.timeoutMs });
         console.log('UNDO_REMOTE ' + JSON.stringify(results));
       } catch (error) { console.error(String(error)); process.exitCode = 2; }
+    });
+  sim.command('cell-proof')
+    .description('Store scene proofs and their readings of whole cells (headquarters only)')
+    .requiredOption('--file <path>', 'one JSON record per line')
+    .option('--version <v>', 'board version')
+    .option('--json', 'structured output')
+    .action(async (opts: { file: string; version?: string; json?: boolean }) => {
+      try {
+        const { recordCellProofs } = await import('../kit/cell-proof/door.js');
+        const { onHq } = await import('../kit/heavy-offload/live.js');
+        const { onHq: atHq, ...ports } = simAppRuntime.cellProof ?? { onHq: onHq() };
+        if (!atHq) throw new Error('scene proofs are stored on headquarters only');
+        const { listChecklist, addItem } = await import('../release-loop/checklist.js');
+        const { boardVersion } = await import('../release-loop/board-version.js');
+        const { undoStoreRoot } = await import('../kit/undo-records/store.js');
+        const version = opts.version ?? boardVersion(), items = new Map(listChecklist(version).items.map(item => [item.id, item]));
+        const lines = readFileSync(resolve(opts.file), 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as unknown);
+        const results = recordCellProofs(lines, { repo: process.cwd(), root: undoStoreRoot(), now: () => new Date(),
+          cell: id => items.get(id), register: input => { addItem(version, input); }, onBoard: id => listChecklist(version).items.some(item => item.id === id), ...ports });
+        for (const r of results) console.log(opts.json ? JSON.stringify(r) : `${r.cell}\t${r.kind}\t${r.stored ? `${r.outcome}${r.fu?.length ? ` ${r.fu.join(' ')}` : ''}` : `not stored: ${r.why}`}`);
+        if (results.some(r => !r.stored)) process.exitCode = 2;
+      } catch (error) {
+        console.error(`sim cell-proof: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
+  sim.command('prove-ask <cell>')
+    .description('What a server has to measure for one cell: its landing, scenes and product files')
+    .option('--version <v>', 'board version')
+    .option('--json', 'structured output')
+    .action(async (id: string, opts: { version?: string; json?: boolean }) => {
+      try {
+        const [{ askAgain, proveAsk }, { listChecklist }, { boardVersion }, { evidencePrRefs }, { sceneModule }, { measuringCheckout }] = await Promise.all([import('../kit/cell-proof/prove.js'), import('../release-loop/checklist.js'),
+          import('../release-loop/board-version.js'), import('../release-loop/green-triage.js'), import('../kit/requirement-judge/sim-evidence-scenes.js'), import('../kit/undo-records/measure.js')]);
+        const { onHq } = await import('../kit/heavy-offload/live.js');
+        if (!(simAppRuntime.cellProof?.onHq ?? onHq())) throw new Error('the board and the store of proofs are on headquarters; ask there');
+        const version = opts.version ?? boardVersion(), cell = listChecklist(version).items.find(item => item.id === id);
+        if (!cell) throw new Error(`${id} is not on the board of ${version}`);
+        const repo = simAppRuntime.cellProof?.repo ?? measuringCheckout(process.cwd(), homedir(), []);
+        const main = execFileSync('git', ['-C', repo, 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'], { encoding: 'utf8', timeout: 30_000 }).trim();
+        const fresh = proveAsk(cell as Parameters<typeof proveAsk>[0], version, evidencePrRefs(cell.evidence ?? ''), repo, main, ref => { const [world, scene] = ref.split('/'); return sceneModule(world, scene ?? ''); });
+        // proved before and only other lines moved since: the server runs main alone
+        const { readProofRecords } = await import('../kit/cell-proof/index.js'), { undoStoreRoot } = await import('../kit/undo-records/store.js');
+        const last = readProofRecords(simAppRuntime.cellProof?.root ?? undoStoreRoot()).filter((r): r is import('../kit/cell-proof/index.js').CellProof => r.kind === 'proof' && r.cell === id).at(-1);
+        const ask = typeof fresh === 'string' ? fresh : askAgain(fresh, last, repo);
+        if (typeof ask === 'string') { console.log(opts.json ? JSON.stringify({ cell: id, cannot: ask }) : `${id}: ${ask}`); process.exitCode = 3; return; }
+        console.log(opts.json ? JSON.stringify(ask) : `${id}: #${ask.pr} · ${ask.scenes.join(', ')} · ${ask.prior ? 'main alone again' : `${ask.reverted.length} file(s) to take back`}`);
+      } catch (error) { console.error(`sim prove-ask: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 2; }
+    });
+  sim.command('verify-cell <cell>')
+    .description('Read one proved scene on headquarters and print the reading for cell-proof')
+    .requiredOption('--proof <file>', 'one proved cell')
+    .option('--version <v>', 'board version')
+    .option('--json', 'structured output')
+    .action(async (id: string, opts: { proof: string; version?: string }) => {
+      try {
+        const { onHq } = await import('../kit/heavy-offload/live.js'), ports = simAppRuntime.cellProof;
+        if (!(ports?.onHq ?? onHq())) throw new Error('the board and the store of proofs are on headquarters; ask there');
+        const [{ verifyCell }, { listChecklist }, { boardVersion }, { measuringCheckout }] = await Promise.all([import('../kit/cell-proof/read.js'),
+          import('../release-loop/checklist.js'), import('../release-loop/board-version.js'), import('../kit/undo-records/measure.js')]);
+        const version = opts.version ?? boardVersion(), cell = ports?.cell ? ports.cell(id) : listChecklist(version).items.find(item => item.id === id);
+        if (!cell) throw new Error(`${id} is not on the board of ${version}`);
+        const proof = JSON.parse(readFileSync(resolve(opts.proof), 'utf8')) as import('../kit/cell-proof/index.js').CellProof;
+        console.log(JSON.stringify(await verifyCell(ports?.repo ?? measuringCheckout(process.cwd(), homedir(), []), cell, proof, ports?.ask ?? askCodex)));
+      } catch (error) { console.error(`sim verify-cell: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 2; }
+    });
+  sim.command('prove-cell')
+    .description('Measure one ask on this server: green with the change, red without it, green on main')
+    .requiredOption('--ask <file>', 'answer of prove-ask --json')
+    .option('--minutes <n>', 'time for the whole cell', '15')
+    .option('--json', 'structured output')
+    .action(async (opts: { ask: string; minutes: string; json?: boolean }) => {
+      try {
+        const { onHq } = await import('../kit/heavy-offload/live.js');
+        if (simAppRuntime.cellProof?.onHq ?? onHq()) throw new Error('scenes are measured on a server, not on headquarters');
+        const minutes = Number(opts.minutes);
+        if (!Number.isInteger(minutes) || minutes < 1) throw new Error('--minutes takes a whole number from 1');
+        const ask = JSON.parse(readFileSync(resolve(opts.ask), 'utf8')) as import('../kit/cell-proof/index.js').ProveAsk;
+        if (ask?.v !== 1 || !ask.cell || !Array.isArray(ask.scenes) || !Array.isArray(ask.reverted) || !Array.isArray(ask.kept)) throw new Error('this file is not an answer of prove-ask');
+        const [{ proveCell }, { measuringCheckout, sceneRunner }, { runtimeRoot }, { parseReadinessPolicy, readinessPolicyPath }] = await Promise.all([import('../kit/cell-proof/prove.js'), import('../kit/undo-records/measure.js'),
+          import('../instance/cli-bin.js'), import('../kit/host-readiness/index.js')]);
+        // The door has already checked every commit in the ask and carried missing
+        // objects into refs/elanous/measured-main. Naming main here prevents an
+        // ordinary worker measurement from fetching a different origin/main.
+        const repo = simAppRuntime.cellProof?.repo ?? measuringCheckout(runtimeRoot(), homedir(), parseReadinessPolicy(readFileSync(readinessPolicyPath(), 'utf8')).policy?.repoPaths ?? [], ask.main);
+        const proof = proveCell(ask, { repo, run: simAppRuntime.cellProof?.run ?? sceneRunner(join(repo, 'node_modules'), 240_000), now: () => Date.now(), wallMs: minutes * 60_000, host: hostname() });
+        console.log(opts.json ? JSON.stringify(proof) : `${proof.cell}: ${proof.outcome}${proof.cause ? ` (${proof.cause})` : ''} · ${proof.seconds}s`);
+        if (proof.outcome === 'cannot-measure') process.exitCode = 2;   // may be asked again
+      } catch (error) { console.error(`sim prove-cell: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 2; }
     });
   sim.command('undo-measure')
     .description('Measure undo proposals on an isolated checkout of main')

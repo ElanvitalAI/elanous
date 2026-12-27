@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SIDE-ANSWER-KEEPS-ITS-PLACE": {
+      "expect": "green",
+      "greenSince": "SIDE-ANSWER-KEEPS-ITS-PLACE",
+      "reason": "A side answer put into the conversation while an answer is written is saved below that answer and above the next question, also when the answer is stopped. With nothing running it is saved at once."
+    }
+  }
+}

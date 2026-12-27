@@ -19,8 +19,8 @@ function scene() {
   const g = (...a: string[]) => { const r = git(a); if (r.status !== 0) throw new Error(`${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
   const put = (f: string, body: string, msg: string) => { writeFileSync(join(repo, f), body); g('add', '-A'); g('commit', '-q', '-m', msg); return g('rev-parse', 'HEAD'); };
   g('init', '-q', '-b', 'main'); g('config', 'user.name', 't'); g('config', 'user.email', 't@t'); g('config', 'commit.gpgsign', 'false');
-  put('a.ts', 'a1\na2\na3\n', 'init');
-  g('checkout', '-q', '-b', 'pr'); const h0 = put('a.ts', 'a1\na2 PR\na3\n', 'pr');
+  put('a.ts', '// a1\n// a2\n// a3\n', 'init');
+  g('checkout', '-q', '-b', 'pr'); const h0 = put('a.ts', '// a1\n// a2 PR\n// a3\n', 'pr');
   g('checkout', '-q', 'main'); put('b.ts', 'b\n', 'main moves'); g('update-ref', 'refs/remotes/origin/main', 'main');
   g('checkout', '-q', 'pr'); g('merge', '-q', '--no-edit', 'main'); const h1 = g('rev-parse', 'HEAD');
   g('checkout', '-q', 'main'); put('c.ts', 'c\n', 'main moves again'); g('update-ref', 'refs/remotes/origin/main', 'main');

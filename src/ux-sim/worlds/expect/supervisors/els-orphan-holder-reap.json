@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-ORPHAN-HOLDER-REAP": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-ELS-ORPHAN-HOLDER-REAP",
+      "reason": "ELS-ORPHAN-HOLDER-REAP: green on main (C1 temp holder reap + journal join + SIGTERM + 1 ledger row + run-doctor tick, C2 test-helper teardown 0 holders even on mid-test failure + #52685 guard, E1 journal-known pane pin; unmet prod/claude-child/duplicate-inner gaps recorded as events) and red when #52685 is removed."
+    }
+  }
+}

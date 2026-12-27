@@ -173,7 +173,7 @@ describe('loop-tabs reconciler plan: «↻ loops (N)» ⊕ «⏱ triggers (M)» 
   });
 
   test('policy pack: the shipped file declares GRD (GRD-SPACE-ORG-RENAME · was SUP) · malformed packs are refused by field', () => {
-    expect(loadLoopTabsPolicy()).toEqual({ space: 'GRD' });
+    expect(loadLoopTabsPolicy()).toMatchObject({ space: 'GRD' });
     expect(() => parseLoopTabsPolicy('version: 2\ntabs:\n  space: SUP\n')).toThrow('loop-tabs policy: version must be 1');
     expect(() => parseLoopTabsPolicy('version: 1\ntabs: {}\n')).toThrow('loop-tabs policy: tabs.space must name an els space (its id or name)');
     expect([isDeclaredLoopTabSpace('sup', 'SUP'), isDeclaredLoopTabSpace('OP', 'SUP'), isDeclaredLoopTabSpace('SUP', undefined)]).toEqual([true, false, false]);

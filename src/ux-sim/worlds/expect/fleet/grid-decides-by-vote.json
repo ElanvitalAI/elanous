@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-DECIDES-BY-VOTE": {
+      "expect": "red",
+      "reason": "The captain has not yet been shown to invoke the multi-question decision path.",
+      "redReason": "captain integration not measured"
+    }
+  }
+}

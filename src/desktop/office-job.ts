@@ -4,6 +4,7 @@ import { policiesDir } from '../kit/ops-values/reader.js';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { SCREEN_LAYERS, type ScreenLayer } from '../graph-runner/capability-providers/computer-use-recipe.js';
+import { openOfficeRun, type OfficeTarget } from '../office/stop-all.js';
 
 export interface OfficeStep {
   readonly layer: ScreenLayer;
@@ -11,6 +12,9 @@ export interface OfficeStep {
   readonly reason?: 'unit-not-applicable' | 'explicit-screen-required';
 }
 export interface OfficePorts {
+  /** Trusted identity and transport-backed stop operations for this office target. */
+  readonly owner: string;
+  readonly target: OfficeTarget;
   // Trusted unit registry, not planner claims. PS/COM/CIM/UIA units use the API lane.
   layers(step: number): readonly ScreenLayer[];
   guard(step: number): Promise<'ready' | 'stopped' | 'needs-human'>;
@@ -53,6 +57,8 @@ export async function runOfficeJob(plan: readonly OfficeStep[], ports: OfficePor
   const errors = lintOfficePlan(plan, inventory);
   for (const row of errors) ports.receipt(row);
   if (errors.length) return { status: 'lint-red' as const };
+  const run = openOfficeRun(ports.owner, [ports.target]);
+  try {
   for (const [step, unit] of plan.entries()) {
     let layer = unit.layer;
     let reason: string = unit.reason ?? 'planned-layer';
@@ -65,8 +71,18 @@ export async function runOfficeJob(plan: readonly OfficeStep[], ports: OfficePor
       }
       ports.receipt({ step, layer, reason, status: 'selected' });
       let result: Awaited<ReturnType<OfficePorts['execute']>>;
-      try { result = await ports.execute(step, layer); }
-      catch { result = { status: 'failed', noEffects: false }; }
+      try {
+        let work: ReturnType<OfficePorts['execute']> | undefined;
+        if (!run.bind(ports.target.handle)(() => { work = ports.execute(step, layer); })) {
+          ports.receipt({ step, layer, reason: 'input-boundary', status: 'stopped' });
+          return { status: 'stopped' as const };
+        }
+        result = await work!;
+        if (run.rows()[0]?.status !== 'running') {
+          ports.receipt({ step, layer, reason: 'input-boundary', status: 'stopped' });
+          return { status: 'stopped' as const };
+        }
+      } catch { result = { status: 'failed', noEffects: false }; }
       ports.receipt({ step, layer, reason, status: result.status });
       if (result.status === 'done') break;
       if (result.status !== 'failed') return { status: result.status };
@@ -80,4 +96,7 @@ export async function runOfficeJob(plan: readonly OfficeStep[], ports: OfficePor
     }
   }
   return { status: 'done' as const };
+  } finally { run.close(); }
 }
+
+export { resolveDesktopHelpdeskLocation } from '../office/helpdesk-location-resolver.js';

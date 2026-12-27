@@ -185,3 +185,51 @@ test('words for the times in both languages', () => {
   const job = { id: 'x', title: 'Report', prompt: 'Write it', rule: '0 9 * * *', timezone: 'Asia/Seoul', session_id: null, organ: 0, since: '', last_due: null };
   expect(runLine({ job, due: '2026-12-28T00:00:00.000Z', skipped: 1, late: true })).toContain('The 1 earlier run missed before it will not be done.');
 });
+
+test('bot automation stop aborts only owned jobs and does not resume them implicitly', async () => {
+  const { stopBotAutomations } = await import('./chat-clock.js');
+  const { open } = world();
+  const at = { now: kst('2026-12-24T13:00:00') };
+  let db = open();
+  const owned = setChatClockJob(db, { ...JOB, automationId: 'owned' }, at.now);
+  const unrelated = setChatClockJob(db, { ...JOB, automationId: 'ordinary' }, at.now);
+  db.close();
+  at.now = kst('2026-12-25T09:00:01');
+  const started: string[] = [];
+  const clock = new ChatClock({ openDb: open, now: () => at.now, policy, turn: ({ jobId, sessionId, signal }) => {
+    started.push(jobId);
+    if (jobId === unrelated) return Promise.resolve({ sessionId: sessionId!, stopReason: 'end_turn' });
+    return new Promise(done => signal!.addEventListener('abort', () => done({ sessionId: sessionId!, stopReason: 'cancelled' }), { once: true }));
+  } });
+  const running = clock.check();
+  expect(started.sort()).toEqual([owned, unrelated].sort());
+  db = open();
+  stopBotAutomations(db, [owned]);
+  db.close();
+  expect(await running).toBe(2);
+  db = open();
+  expect(db.query('SELECT id, enabled FROM schedule_registry ORDER BY id').all()).toEqual([{ id: unrelated, enabled: 1 }, { id: owned, enabled: 0 }]);
+  changeChatClockJob(db, owned, 'enable', at.now);
+  db.close();
+  at.now = kst('2026-12-26T09:00:01');
+  // This time the callback is not needed; check that explicit enable was required.
+  db = open();
+  expect(chatClockJobs(db).map(job => job.id).sort()).toEqual([owned, unrelated].sort());
+  db.close();
+});
+
+test('bot automation stop fails rather than silently ignoring unsupported scheduler ownership', async () => {
+  const { stopBotAutomations } = await import('./chat-clock.js');
+  const { open } = world(); const db = open();
+  expect(() => stopBotAutomations(db, ['missing'])).toThrow();
+  db.close();
+});
+
+test('unsupported bot automation leaves every known job unchanged', async () => {
+  const { stopBotAutomations } = await import('./chat-clock.js');
+  const { open } = world(); const db = open();
+  const id = setChatClockJob(db, { ...JOB, automationId: 'valid' });
+  expect(() => stopBotAutomations(db, [id, 'missing'])).toThrow('Unsupported bot automation');
+  expect(db.query('SELECT enabled FROM schedule_registry WHERE id = ?').get(id)).toEqual({ enabled: 1 });
+  db.close();
+});

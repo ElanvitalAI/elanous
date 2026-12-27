@@ -4,8 +4,10 @@ import { basename, extname, isAbsolute, relative, resolve } from 'node:path';
 
 export interface AskPathCandidateOptions {
   readonly cwd: string;
-  readonly run?: (command: string, args: readonly string[], options: { cwd: string; encoding: 'utf8' }) => string;
+  readonly run?: (command: string, args: readonly string[], options: { cwd: string; encoding: 'utf8'; maxBuffer?: number }) => string;
 }
+
+const rgOptions = (cwd: string) => ({ cwd, encoding: 'utf8' as const, maxBuffer: 32 * 1024 * 1024 });
 
 export interface AskPathCandidates {
   readonly tokens: string[];
@@ -108,7 +110,7 @@ export function findAskPathCandidates(askText: string, { cwd, run = execFileSync
   if (tokens.length > 0) {
     let files: string;
     try {
-      files = run('rg', ['--files', '--glob', '!*.test.ts', 'src', 'scripts'], { cwd, encoding: 'utf8' });
+      files = run('rg', ['--files', '--glob', '!*.test.ts', 'src', 'scripts'], rgOptions(cwd));
     } catch (error) {
       if ((error as { status?: number }).status === 1) files = '';
       else return { tokens, paths: [], error: error instanceof Error ? error.message : String(error) };
@@ -126,7 +128,7 @@ export function findAskPathCandidates(askText: string, { cwd, run = execFileSync
   for (const token of tokens) {
     let matches: string;
     try {
-      matches = run('rg', ['-l', '-F', '--glob', '!*.test.ts', '--', token, 'src', 'scripts'], { cwd, encoding: 'utf8' });
+      matches = run('rg', ['-l', '-F', '--glob', '!*.test.ts', '--', token, 'src', 'scripts'], rgOptions(cwd));
     } catch (error) {
       if ((error as { status?: number }).status === 1) continue; // rg: no matches
       return { tokens, paths: [], error: error instanceof Error ? error.message : String(error) };

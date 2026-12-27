@@ -1,7 +1,7 @@
 import { prCellIds } from '../../kit/cell-busy/index.js';
 import { readOpenPrSnapshotFile } from '../../kit/gh-governor/open-pr-snapshot.js';
-import { savedLanded } from '../../land-graph/landed-local.js';
-import { unverifiedLine } from '../../land-graph/review-budget.js';
+import { gitAt as landedGitAt, savedLandings, type GitRun } from '../../land-graph/landed-local.js';
+import { postCheckRepairs, unverifiedLine, type PostCheckRepair, type SavedPostCheck } from '../../land-graph/review-budget.js';
 import { authorRatioLine, readAuthorSource, reviewAuthors, type authorSource } from '../../kit/review-mix/author.js';
 import { liveGhGovernorPolicy } from '../../kit/gh-governor/index.js';
 import { indexPregateReceiptDirs } from '../../kit/receipt/index.js';
@@ -41,15 +41,16 @@ import { appendJournal } from '../journal.js';
 import { pn } from '../policy-context.js';
 import { ranOutOfTime, type ReviewDecision, type Reviewer } from '../../kit/review-mix/index.js';
 import {
-  chargeReviewStall, stallBudgetSpent, chargeSameHeadRun, returnUnreadRuns, countsReviewRetry, sameHeadSpent, countsSameHeadRun, failureReasonFromLog, rekeyStaleWaits, onCurrentHeads, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, judgeRequestWaits, mergeWaits, trainRequestWaits, overloadedNow, pickReviewer, planReviewTick, prioritizeWaits, openUnreviewedWaits, proactiveGreenWaits, readReviewLoopState, reviewLoopPolicy, reviewWaitSplit, reviewWaitsFromLedger, runKey, runState, triageReview,
+  chargeReviewStall, stallBudgetSpent, chargeSameHeadRun, returnUnreadRuns, countsReviewRetry, sameHeadSpent, countsSameHeadRun, failureReasonFromLog, rekeyStaleWaits, onCurrentHeads, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, judgeRequestWaits, mergeWaits, trainRequestWaits, overloadedNow, overloadTrial, trialHold, pickReviewer, planReviewTick, prioritizeWaits, openUnreviewedWaits, proactiveGreenWaits, readReviewLoopState, reviewLoopPolicy, reviewWaitSplit, reviewWaitsFromLedger, runKey, runState, triageReview,
   verdictClears, withReviewLoopStateLock, writeReviewLoopState, type ReviewLoopState, type ReviewResultView, type ReviewWait, type RunRow, type RunState, type Step, type VerdictRow,
 } from '../../kit/review-loop/index.js';
 import {
   decideReviewFromAllocation,
   readLlmAllocationLedger,
 } from '../../kit/llm-allocation/index.js';
-import { assignReview, projectReviewLedger, reviewSubject, recordReviewResult, requestReview, startReviewRun } from '../../kit/stage-ledger/review.js';
-import { liveReviewIo } from '../../kit/stage-ledger/review-live.js';
+import { assignReview, projectReviewLedger, readReviewRoundStats, reviewSubject, recordReviewResult, requestReview, startReviewRun } from '../../kit/stage-ledger/review.js';
+import { liveReviewIo, runReviewLoopTick } from '../../kit/stage-ledger/review-live.js';
+import { loadInterRoundPolicy, triageOver3RoundPr, type RoundTriage } from '../../kit/review-loop/inter-round.js';
 import { createReceiptIdentity, loadReceiptIdentityPolicy, sharedIdentityStore } from '../../kit/receipt-identity/index.js';
 import { REVIEW_LOOP_MIX_ENV } from '../../agent-substrate/review-placement.js';
 import { gitAt } from '../../git-fs/smart-run.js';
@@ -58,6 +59,7 @@ import { budget as tickBudget, withTickBudget, type TickBudget } from '../../kit
 import { budgetWaits, identityMemo } from './review-loop-budget.js';
 import { knobPath, loadElanLedgerPolicy, readKnobs, type KnobRow } from '../../kit/elan-ledger/index.js';
 import { cardsRoot } from '../card.js';
+import { observeReviewerZeroResults, type ReviewerZeroRouting } from './reviewer-zero-results.js';
 
 import { landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
 import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
@@ -106,6 +108,7 @@ function reviewTickLimit(env: BodyEnv): { count: number; source: string } {
 }
 
 export interface ReviewLoopDeps {
+  reviewerZeroRouting?(now: Date): ReviewerZeroRouting | null;
   fleetRoom?: typeof liveFleetRoom;
   production?(now: number, minutes: number): ReviewProduction | null;
   nowMs?(): number;
@@ -123,10 +126,14 @@ export interface ReviewLoopDeps {
    *  absent = none (old deps). */
   judgeRequests?(): ReviewWait[];
   /** REVIEW-BUDGET-STOPS-ONE-PR: one line · how many landed heads no reviewer has checked yet · null = ledger unreadable. */
-  unverified?(gone: readonly string[]): string | null;
+  unverified?(gone: readonly string[], now: number, maxMin: number): string | null;
   /** P0 GREEN intake receipts waiting for their first review of this head. */
   p0GreenWaits?(): ReviewWait[];
   directRounds?(now: Date): Promise<number>;
+  /** Core findings of post-checks of landed heads (REVIEW-BUDGET) · null = unreadable. */
+  landedRepairs?(done: (r: PostCheckRepair) => boolean): readonly PostCheckRepair[] | null;
+  /** One repair cell for one landed PR · a string = why not. */
+  repairPostCheck?(r: PostCheckRepair): 'added' | 'exists' | { why: string };
   proactiveGreenWaits?(nowMs: number): ReviewWait[];
   proactiveStillEligible?(pr: number, head: string, nowMs: number): boolean;
   /** TRAIN-REVIEW-SELF-DISPATCH: the land train's requests in the review ledger (kit/review-loop trainRequestWaits) · absent = none. */
@@ -170,12 +177,16 @@ export interface ReviewLoopDeps {
   post(key: string, to: string, body: string, kind: string): number | string | null | false;
 }
 
+const repairKey = (r: PostCheckRepair): string => `${r.pr}@${r.head.slice(0, 12)}`;
 export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveReviewLoopDeps(env)): AgentBody {
   const home = agentHome(env.stateRoot, env.card.id);
   const nowMs = deps.nowMs ?? Date.now;
   let fleet: ReturnType<typeof reviewFleet>;
   const scale = () => fleet?.needsAct ? [{ action: 'fleet-scale', target: 'queues', why: fleet.why }] : [];
   let directionsDue = false;
+  let owedRepairs: readonly PostCheckRepair[] = [];
+  let unreadRepairs: readonly string[] = [];
+  const repairSteps = () => owedRepairs.map(r => ({ action: 'landed-repair', target: repairKey(r), why: `#${r.pr} 착지 뒤 확인에 핵심 지적 ${r.findings.length} · 수리 칸 없음` }));
   let hostRoom: number | null = null;
   let actionLimit = 0;
   let attempted = 0;
@@ -218,6 +229,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
 
   const observe = async (ctx: Pick<BodyCtx, 'now'> & Partial<Pick<BodyCtx, 'state'>>): Promise<ElanObservation> => {
     const startedMs = nowMs();
+    const roundsTick = runReviewLoopTick(env.stateRoot, ctx.now);
     // POST-LAND-FAIL-OPENS-REPAIR: first and on every tick, also when nothing waits for a review. Its own state file says when it could not.
     try { deps.repairLanded?.(ctx.now); } catch (e) { console.error(`post-land repair cells: ${String(e).slice(0, 200)}`); }
     steps = [];
@@ -265,6 +277,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     });
     const ids = memo.cached;
     st = readReviewLoopState(home); results.clear(); unreadableResults.clear(); capRequests.clear(); waiverCards.clear(); organReviews.clear(); organSettles.clear();
+    let reviewerZeroFacts: string[] = [];
     const rows = deps.landRows();
     // JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests (landed heads · scope security-4) join the same queue —
     // read on their own: a land-ledger outage does not stop security judgments already in the review ledger
@@ -279,11 +292,15 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     let greenError: string | undefined;
     try { green = deps.proactiveGreenWaits?.(ctx.now.getTime()) ?? []; }
     catch (error) { greenError = String(error); }
-    const unverified = deps.unverified ? [deps.unverified(st.askedHeadGone ?? []) ?? '착지 뒤 확인 안 됨: 원장을 읽지 못함'] : [];
-    if (!rows && !judgeWaits.length && !trainWaits.length && !p0Waits.length && !green.length) {
+    const unverified = deps.unverified ? [deps.unverified(st.askedHeadGone ?? [], ctx.now.getTime(), pn('landed_unverified_max_min')) ?? '착지 뒤 확인 안 됨: 원장을 읽지 못함'] : [];
+    // Repairs do not need the land ledger, so its outage does not hold them.
+    const found = deps.repairPostCheck ? deps.landedRepairs?.(r => !!st.repairAsked?.includes(repairKey(r))) ?? [] : [];
+    owedRepairs = found.filter(r => r.findings.length);
+    unreadRepairs = found.filter(r => !r.findings.length).map(r => `#${r.pr}`);
+    if (!rows && !judgeWaits.length && !trainWaits.length && !p0Waits.length && !green.length && !owedRepairs.length) {
       if (deps.fleetRoom) fleet = reviewFleet(env.stateRoot, ctx.now.getTime(), null, 0, deps.fleetRoom);
       phaseMs.observe = nowMs() - startedMs;
-      return { phaseMs, kpi: null, subjects: [], facts: ['착지 그래프 원장을 읽지 못했다 — review-required 목록 없음', ...unverified, ...(greenError ? [greenError] : [])], unreadable: 'land-graph ledger unreadable (src/loop-agent/v3/review-loop-kind.ts observe)' };
+      return { phaseMs, kpi: null, subjects: [], facts: ['착지 그래프 원장을 읽지 못했다 — review-required 목록 없음', ...unverified, ...(unreadRepairs.length ? [`착지 뒤 확인: 읽지 못한 리뷰 ${unreadRepairs.join(' ')} · 다시 읽는다`] : []), ...(greenError ? [greenError] : [])], unreadable: 'land-graph ledger unreadable (src/loop-agent/v3/review-loop-kind.ts observe)' };
     }
     // REVIEW-CAP-ZERO-1209 E3: a wait still on a head a stale-head run moved past is keyed by the PR's current head
     // REVIEW-POOL-NO-VERDICT (12-13 measured: #45628 — the land train kept asking for d5d6 after a stale-head run had seen the PR at
@@ -308,9 +325,22 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const current = rekeyStaleWaits(green, st.headNow);
     if (rows) st.headNow = { ...current.keep, ...rekeyedJudge.keep, ...rekeyedTrain.keep, ...rekeyedP0.keep, ...rekeyed.keep };
     waits = mergeWaits(mergeWaits(mergeWaits(landWaits, judgeWaits, memo.warm.sameIdentity), trainWaits, memo.warm.sameIdentity), p0Waits, memo.warm.sameIdentity);
+    (require('../../kit/watchdog-plane/index.js') as typeof import('../../kit/watchdog-plane/index.js'))
+      .recordCoreLoopBeatSafe('review-loop', { stateRoot: env.stateRoot, at: ctx.now, saw: waits.length });
     // Never transfer a GREEN to a newer head without its own receipt. Explicit waits win.
     const explicit = new Set(waits.map(w => w.pr));
     waits.push(...green.filter((w, i) => !explicit.has(w.pr) && current.waits[i]?.head === w.head && onItsHead(w) && !resultOf(w.pr, w.head)));
+    if (deps.reviewerZeroRouting && rows) {
+      try {
+        const routing = deps.reviewerZeroRouting(ctx.now);
+        const windowMin = pn('reviewer_zero_results_min');
+        const workSubjects = new Set([...waits, ...st.runs].map(w => `${w.pr}@${w.head.toLowerCase()}`));
+        reviewerZeroFacts = routing
+          ? observeReviewerZeroResults({ stateRoot: env.stateRoot, home, now: ctx.now, windowMin, routing, runs: st.runs,
+            workSubjects, logTail: deps.logTail, post: (key, message) => deps.post(key, env.card.supervisor, message, 'info') })
+          : ['Reviewer zero-results unavailable: routing or policy unreadable'];
+      } catch (e) { reviewerZeroFacts = [`Reviewer zero-results unavailable: ${String(e)}`]; }
+    } else if (deps.reviewerZeroRouting) reviewerZeroFacts = ['Reviewer zero-results unavailable: review demand unreadable'];
     // Judge and train asks already come from the stage ledger. Queue land and P0 receipt
     // waits on the head selected by the merge before asking the seat's reviewer policy.
     const queueFailures = new Map<ReviewWait, string>();
@@ -341,7 +371,25 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       runStates.set(runKey(run.pr, run.head), s);
       if (s === 'running' || s === 'stalled') deps.heartbeat(run.token);
     }
-    const overloaded = overloadedNow(st, policy, ctx.now);
+    // Include answers observed this tick before planning starts; settlement runs before dispatch.
+    const trialState = { ...st, overload: { ...st.overload }, runs: st.runs.filter(r => runStates.get(runKey(r.pr, r.head)) === 'running') };
+    for (const run of st.runs) {
+      const status = runStates.get(runKey(run.pr, run.head));
+      if (status === 'overload') {
+        const reviewer = lastReviewPlacementFromLog(deps.logTail(run.log))?.reviewer ?? run.reviewer;
+        trialState.overload[reviewer] = { streak: (trialState.overload[reviewer]?.streak ?? 0) + 1, lastAt: ctx.now.toISOString() };
+      }
+      if (status === 'done') {
+        const reviewer = resultOf(run.pr, run.head)?.reviewer || run.reviewer;
+        trialState.overload[reviewer] = { streak: 0, lastAt: ctx.now.toISOString() };
+      }
+    }
+    const overloaded = new Set<Reviewer>();
+    const exclusions = (decision: ReviewDecision) => {
+      const out = overloadedNow(st, policy, ctx.now, decision);
+      for (const reviewer of out) overloaded.add(reviewer);
+      return out;
+    };
     const minutes = Math.max(1, Math.min(60, Math.floor(pn('production_window_min'))));
     const production = deps.production?.(ctx.now.getTime(), minutes);
     const breach = production?.review_production_zero
@@ -408,16 +456,17 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     if (budget.backPressure && wall.hasTime()) {
       try { deps.post(`${env.card.id}:back-pressure:${new Date().toISOString().slice(0, 13)}`, 'COS', budget.backPressure, 'info'); } catch { /* the facts line still says it */ }
     }
-    const planWaits = queueUnreadable || (!p0First && !trainFirst) ? eligible : prioritizeWaits(eligible, {
+    const planWaits = prioritizeWaits(eligible, {
       p0,
       mustToday,
-      trainAsked: new Set(trainFirst ? trainWaits.map(w => `${w.pr}@${w.head}`) : []),
+      trainAsked: new Set(trainFirst && !queueUnreadable ? trainWaits.map(w => `${w.pr}@${w.head}`) : []),
     });
     const overCapWaits: { pr: number; head: string; why: string }[] = [];
     const blockedWaits: Array<{ pr: number; head: string; trainRepo?: string; why: string }> = [];
     const plan = planReviewTick({ waits: planWaits, now: ctx.now, state: st, runStates, hasResult: (pr, head) => resultOf(pr, head) !== null, free: startable, sameIdentity: ids.sameIdentity, identityKey: ids.identityKey,
       decide: (pr, wait) => {
-        const pick = pickReviewer(deps.decide(pr, families(wait)), overloaded);
+        const decision = deps.decide(pr, families(wait));
+        const pick = { ...pickReviewer(decision, exclusions(decision)), trial: overloadTrial(trialState, policy, ctx.now, decision) };
         if (!pick.reviewer && !wait.proactive) blockedWaits.push({ pr, head: wait.head, ...(wait.trainRepo ? { trainRepo: wait.trainRepo } : {}), why: pick.line });
         return pick;
       }, policy,
@@ -503,7 +552,42 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const reviewWaiting = baseWaiting + deferredStarts.length;
     // REVIEW-WAIT-COUNT-MISMATCH: the ONE wait split the guardian's stage signal reads (supply = reviewable · blocked = held by this loop)
     const split = reviewWaitSplit(plan, [...deferredWaits, ...deferredStarts, ...badResult, ...unread]);
-    const kpi = { ...production, review_queue_depth: waiting.length, review_wait_p50_min: pressure(waiting, ctx.now.getTime()), review_waiting: reviewWaiting, review_dead_rows: deadWaiting, review_stuck: stuckWaiting, running, ...(hostRoom === null ? {} : { host_room: hostRoom }), cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
+    // Read the review ledger once for this turn; unavailable is distinct from an empty ledger.
+    const roundsRead = rio?.store.read();
+    const roundProjection = roundsRead?.ok ? projectReviewLedger(roundsRead.rows) : null;
+    const rounds = roundProjection ? readReviewRoundStats(roundProjection) : null;
+    const roundRulings: RoundTriage[] = [];
+    let roundRulingsError: string | null = roundProjection ? null : roundsRead?.error ?? 'Review ledger unavailable';
+    if (roundProjection && rounds?.over3Prs.length) try {
+      const roundPolicy = loadInterRoundPolicy();
+      const over3 = new Set(rounds.over3Prs);
+      const histories = new Map<number, typeof roundProjection.list[number][]>();
+      for (const entry of roundProjection.list) if (over3.has(entry.pr)) {
+        const history = histories.get(entry.pr) ?? [];
+        history.push(entry); histories.set(entry.pr, history);
+      }
+      for (const [pr, history] of histories) {
+        const entries = history.filter(e => e.reviewed);
+        // An unreviewed newer head is a normal next round, not a finding to judge.
+        const latest = history.at(-1);
+        if (!latest?.reviewed || latest.head !== entries.at(-1)?.head) continue;
+        if (!latest.must.length && !latest.edge.length && !latest.securityFindings.length) {
+          if (latest.verdict && ['pass', 'warn'].includes(latest.verdict.toLowerCase())) continue;
+          roundRulingsError = `Review findings unavailable for PR ${pr}`;
+          continue;
+        }
+        if (entries.some(e => !e.reviewer || !e.verdict || !['pass', 'warn', 'fail'].includes(e.verdict.toLowerCase()))) {
+          roundRulingsError = `Review history incomplete for PR ${pr}`;
+          continue;
+        }
+        const result = triageOver3RoundPr({ pr, rounds: entries.map(e => ({
+          head: e.head, reviewer: e.reviewer!, verdict: e.verdict!, mustFix: [...new Set([...e.must, ...e.edge, ...e.securityFindings])],
+        })), rejected: entries.flatMap(e => e.rejected.map(r => r.text)) }, roundPolicy, ctx.now);
+        if (result) roundRulings.push(result);
+      }
+    } catch (error) { roundRulingsError = String(error); }
+    if (roundRulingsError) roundRulings.length = 0;
+    const kpi = { ...production, review_round_rulings: !roundProjection || roundRulingsError ? null : roundRulings, review_round_rulings_error: roundRulingsError, review_rounds_per_pr_p50: rounds?.p50 ?? null, review_rounds_per_pr_p90: rounds?.p90 ?? null, review_rounds_per_pr_max: rounds?.max ?? null, review_queue_depth: waiting.length, review_wait_p50_min: pressure(waiting, ctx.now.getTime()), review_waiting: reviewWaiting, review_dead_rows: deadWaiting, review_stuck: stuckWaiting, running, ...(hostRoom === null ? {} : { host_room: hostRoom }), cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
     // REVIEW-LOOP-OBSERVE-NO-LOST-UPDATE (12-09 measured: observe ran 20–38 min, then wrote back the WHOLE state it read at its start —
     // the runs another tick had recorded in between (10 reviews started 09:36) vanished, their slots stayed held by a dead pid, and
     // nothing could settle or release them). Observe writes only what it decided (KPI · new incidents · retry resets) onto a fresh read.
@@ -536,6 +620,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       }))); } catch (error) { plan.lines.unshift(`리뷰 재시도 초기화 일지 쓰기 실패 — ${String(error)}`); }
     }
     const subjects: Subject[] = [
+      ...roundRulings.map(r => ({ id: `${r.pr}@${r.head}`, kind: 'review-round-ruling', summary: `${r.verdict}: ${r.prescription.actor} · ${r.prescription.door} · due ${r.prescription.due} · verify ${r.prescription.verify}` })),
       ...steps.map(s => ({ id: s.target, kind: s.action, summary: s.why.slice(0, 160) })),
       ...deferredStarts.map(w => ({ id: keyOfWait(w), kind: 'hold', summary: '리뷰 틱 예산 — 다음 틱으로 이월' })),
       ...plan.held.map(h => ({ id: h.target, kind: 'hold', summary: h.why.slice(0, 160) })),
@@ -548,7 +633,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const choices: PlannedAction[] = steps.map(s => ({ action: s.action, target: s.target, why: s.why }));
     directionsDue = !!deps.directRounds && existsSync(join(env.stateRoot, 'review-results'));
     if (directionsDue) choices.splice(startMin, 0, direction);
-    choices.unshift(...scale());
+    choices.unshift(...scale(), ...repairSteps());
     const organChoices: PlannedAction[] = [];
     for (const w of overCapWaits) {
       if (steps.some(s => s.action === 'over-cap-note' && s.pr === w.pr && s.head === w.head)) continue;
@@ -602,8 +687,9 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         const target = keyOfWait(w);
         const heldWhy = heldByTarget.get(target) ?? (free !== null && free <= 0 ? '빈 슬롯 0' : '대기 리뷰');
         const dec = deps.decide(w.pr, families(w));
-        const pick = pickReviewer(dec, overloaded);
+        const pick = pickReviewer(dec, exclusions(dec));
         const reviewer = pick.reviewer;
+        if (overloadTrial(st, policy, ctx.now, dec)) continue;
         if (!reviewer) continue; // Recovery must honor the same policy and overload exclusions as a normal start.
         const why = `#${w.pr} @${w.head.slice(0, 12)} 리뷰 실행/슬롯·계정 복구 (${heldWhy})`;
         organReviews.set(target, {
@@ -661,12 +747,19 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       ...(breach ? { kpiBreach: breach } : {}),
       facts: [
         `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''}${trainWaits.length ? ` (착지 열차 요청 ${trainWaits.length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'}${hostRoom === null ? '' : ` · 호스트 자리 ${hostRoom}`} · 대기 ${reviewWaiting}${stuckWaiting ? ` · 새 diff·사람 대기 ${stuckWaiting}` : ''} · 재시도 소진 ${deadWaiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
+        roundsTick.ok
+          ? `Review rounds per PR: p50 ${roundsTick.kpi.p50 ?? 'unknown'} · p90 ${roundsTick.kpi.p90 ?? 'unknown'} · max ${roundsTick.kpi.max ?? 'unknown'} · over three ${roundsTick.kpi.over3Prs.length} · decisions ${roundsTick.decisions.length}`
+          : `Review round KPI unavailable: ${roundsTick.error}`,
+        ...(roundRulingsError ? [`Review round ruling unavailable: ${roundRulingsError}`] : []),
+        ...reviewerZeroFacts,
         ...(breach ? [breach] : production === null ? ['Review production unavailable · check review-results and pregate GREEN access'] : []),
         ...(greenError ? [`GREEN 선제 요청 보류 · 다음 틱 재시도: ${greenError}`] : []),
         ...(green.length ? [`GREEN 선제 후보 ${waits.filter(w => w.proactive && !w.noReceipt).length} · 요청 없던 열린 PR ${waits.filter(w => w.noReceipt).length} · 슬롯·리뷰어 확인 후 요청`] : []),
         ...Array.from(queueFailures, ([w, why]) => `#${w.pr} 리뷰 큐 등록 실패 · 다음 틱 재시도: ${why.slice(0, 160)}`).slice(0, 3),
         budget.line,
         ...unverified,
+        ...(owedRepairs.length ? [`착지 뒤 확인에 핵심 지적이 남아 수리 칸을 기다리는 PR ${owedRepairs.length}`] : []),
+        ...(unreadRepairs.length ? [`착지 뒤 리뷰 파일을 읽지 못해 수리 칸을 미룬 PR ${unreadRepairs.length} (${unreadRepairs.slice(0, 10).join(' ')})`] : []),
         `틱 행동 상한 ${actionLimit} (${limit.source}) · 예산 이월 ${plan.steps.length - steps.length}`,
         ...(budget.backPressure ? [budget.backPressure] : []),
         ...(queueUnreadable ? ['착지 열차 큐를 읽지 못했다 — 이번 틱은 기존 리뷰 대기 순서를 사용'] : []),
@@ -682,6 +775,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
   const direction = { action: 'review-direction', target: 'open', why: 'Check open review rounds and retry queued decisions' };
   const plan: AgentBody['plan'] = (): PlannedAction[] => [
     ...scale(),
+    ...repairSteps(),
     ...steps.slice(0, startMin).map(s => ({ action: s.action, target: s.target, why: s.why })),
     ...(directionsDue ? [direction] : []),
     ...steps.slice(startMin).map(s => ({ action: s.action, target: s.target, why: s.why })),
@@ -765,7 +859,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         if (fams === null) return { ok: false, deferred: true, line: `#${cand.pr} 작성자 계열 미확인 — 다음 틱` };
         const proactive = waits.some(w => w.proactive && w.pr === cand.pr && w.head === cand.head);
         const initialReviewer = !proactive && knownFamilies === undefined && fams !== undefined
-          ? pickReviewer(deps.decide(cand.pr, fams), overloadedNow(readReviewLoopState(home), reviewLoopPolicy(pn), ctx.now)).reviewer
+          ? ((decision) => pickReviewer(decision, overloadedNow(readReviewLoopState(home), limits, ctx.now, decision)).reviewer)(deps.decide(cand.pr, fams))
           : cand.reviewer;
         if (!initialReviewer) return { ok: false, deferred: true, line: `#${cand.pr} 독립 리뷰어 없음 — 다음 틱` };
         let reviewer = initialReviewer;
@@ -773,7 +867,8 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         let freed = 0;
         // Both planned and recovery starts reserve the key through spawn and publication.
         // A crossed tick can finish a stall or take the key during author confirmation.
-        const dispatch = withReviewLoopStateLock(home, () => {
+        let dispatch: { held: string } | { r: { ok: true; token: string | null; pid: number }; attempt: number } | null;
+        try { dispatch = withReviewLoopStateLock(home, () => {
           st = readReviewLoopState(home);
           if (!s) {
             const keep: RunRow[] = [];
@@ -791,6 +886,9 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
             }
             if (freed || pending) { st.runs = keep; writeReviewLoopState(home, st); }
           }
+          const trial = overloadTrial(st, limits, ctx.now, deps.decide(cand.pr, fams));
+          const trialReason = trialHold(trial);
+          if (trialReason) return { held: `#${cand.pr} review waiting: all reviewers overloaded; trial ${trialReason}` };
           if (stallBudgetSpent(st, cand.pr, cand.head, limits)) {
             return { held: `#${cand.pr} review held at the stall limit for this head` };
           }
@@ -800,12 +898,20 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           if (st.runs.some(r => r.runKey === target || (r.pr === cand.pr && r.head === cand.head))) {
             return { held: `${target} 이미 리뷰 진행 중` };
           }
+          // Another hand finished this head after the tick had read «no result»: its verdict is settled next tick, not asked for again.
+          const seen = runKey(cand.pr, cand.head);
+          if (!cand.scope && results.get(seen) === null) {
+            let late: ReviewResultView | null = null;
+            try { late = deps.result(cand.pr, cand.head); } catch { /* the settle path names an unreadable file */ }
+            if (late) return { held: `#${cand.pr} @${cand.head.slice(0, 12)} 리뷰 시작 안 함 — 이 틱 도중에 결과가 나왔다 (${late.verdict})` };
+          }
           if (!s && (deps.freeSlots(false) ?? 0) <= 0) return null;
           if (proactive) {
             if (deps.proactiveStillEligible && !deps.proactiveStillEligible(cand.pr, cand.head, nowMs()))
               return { held: `#${cand.pr} GREEN snapshot changed or stale — next tick` };
             // An earlier start in this batch may have consumed the last pace allowance.
-            const pick = pickReviewer(deps.decide(cand.pr, fams), overloadedNow(st, limits, ctx.now));
+            const decision = deps.decide(cand.pr, fams);
+            const pick = pickReviewer(decision, overloadedNow(st, limits, ctx.now, decision));
             if (!pick.reviewer) return { held: `#${cand.pr} GREEN review deferred until a reviewer is available` };
             reviewer = pick.reviewer;
             if ((deps.freeSlots(false) ?? 0) <= 0) return { held: 'GREEN review slot unavailable' };
@@ -826,7 +932,18 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           const fleetHost = !cand.scope ? unusedHosts.find(host => !excluded.has(host)) : undefined;
           if (!cand.scope && excluded.size && !fleetHost) return { held: 'Review fleet placement cooling for #' + cand.pr };
           if (!cand.scope && fleet?.overdue && fleet.reviewHosts.length && !fleetHost) return { held: 'Fleet capacity exhausted' };
-          const r = deps.start(cand.pr, cand.head, reviewer, log, { fleetHost, ...(cand.trainRepo ? { trainRepo: cand.trainRepo } : {}), ...(cand.scope ? { scope: cand.scope } : {}), ...(fams !== undefined ? { authorFamilies: fams } : {}), ...(full ? { full: true } : {}) });
+          // Train asks already exist in the review ledger. Do not start a body
+          // when that ledger cannot be locked or read: its request must remain
+          // requested and visible for the next tick.
+          const stage = liveReviewIo(env.stateRoot);
+          if (!stage) return { held: `#${cand.pr} 리뷰 원장 정책 없음 — 다음 틱` };
+          const admission = stage.store.withLock<{ held: string } | { run: ReturnType<ReviewLoopDeps['start']> }>(() => {
+            const read = stage.store.read();
+            if (!read.ok) return { held: `#${cand.pr} 리뷰 원장 읽기 실패 — 다음 틱: ${read.error ?? 'unreadable'}` } as const;
+            return { run: deps.start(cand.pr, cand.head, reviewer, log, { fleetHost, ...(cand.trainRepo ? { trainRepo: cand.trainRepo } : {}), ...(cand.scope ? { scope: cand.scope } : {}), ...(fams !== undefined ? { authorFamilies: fams } : {}), ...(full ? { full: true } : {}) }) } as const;
+          }, () => ({ held: `#${cand.pr} 리뷰 원장 잠금 실패 — 다음 틱` } as const));
+          if ('held' in admission) return admission;
+          const r = admission.run;
           if (!r.ok) return s ? { held: `#${cand.pr} 리뷰 시작 안 함 — ${r.why} (다음 틱)` } : null;
           if (!s) {
             delete st.retries[target];
@@ -839,8 +956,11 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           st.picks.push({ at, pr: cand.pr, reviewer });
           writeReviewLoopState(home, st);
           return { r, attempt };
-        });
-        if (dispatch && dispatch.held !== undefined) return { ok: true, line: dispatch.held };
+        }); } catch (error) {
+          if (String(error).includes('state lock busy')) return { ok: false, deferred: true, line: `#${cand.pr} @${cand.head.slice(0, 12)} 리뷰 루프 상태 잠금 대기 초과 — 다음 틱` };
+          throw error;
+        }
+        if (dispatch && 'held' in dispatch) return { ok: true, line: dispatch.held };
         if (!dispatch) {
           const body = `[리뷰 루프 → GUARDIAN · 리뷰 슬롯/계정 복구 요청] #${cand.pr} @${cand.head.slice(0, 12)} (${reviewer}) — ${cand.why} · 빈 슬롯 0·리뷰어 실패 복구 요청`;
           const id = deps.post(`${env.card.id}:review-recover:${target}`, 'GUARDIAN', body, 'request');
@@ -913,7 +1033,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
             const rio = liveReviewIo(env.stateRoot);
             if (rio) recordReviewResult(rio, { pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer, reviewed: false, verdict: null, overload: true, ...(routed?.fallback ? { reason: `fallback: ${routed.fallback}` } : {}), failureReason: 'provider overload' }, ctx.now);
           } catch { /* fail-soft */ }
-          chargeSameHeadRun(st, target, at, reviewLoopPolicy(pn).sameHeadRunMax);
+          // Provider overload before a verdict spends neither the head budget nor the failure retry budget.
           line = `#${run.pr} ${reviewer} 과부하 ${prev + 1}회 연속`;
         } else {
           const tail = s.state === 'failed' ? deps.logTail(run.log) : '';
@@ -1000,6 +1120,21 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         if (id === false) return { ok: false, line: `${env.card.supervisor} 우편 실패` };
         mark();
         return { ok: true, line: `#${s.pr} 상한 줄 → ${env.card.supervisor} ${id === null ? '이미 있음' : `#${id}`}`, ...(typeof id === 'number' ? { ref: `msg:${id}` } : {}) };
+      },
+    },
+    'landed-repair': {
+      describe: 'Open one repair cell for a landed PR whose review after landing left core findings',
+      run: (target): ActionResult => {
+        const r = owedRepairs.find(x => repairKey(x) === target);
+        if (!r || !deps.repairPostCheck) return { ok: false, line: `${target}: no landed finding waits for a cell` };
+        const done = deps.repairPostCheck(r), id = `POST-LAND-CORE-${r.pr}`;
+        if (typeof done === 'object') return { ok: false, line: `#${r.pr} 수리 칸 실패, 다음 틱에 다시: ${done.why}` };
+        locked(() => {
+          st = readReviewLoopState(home); st.repairAsked = [...(st.repairAsked ?? []), target].slice(-200);
+          writeReviewLoopState(home, st);
+          return { ok: true, line: '' };
+        });
+        return { ok: true, line: `#${r.pr} 핵심 지적 ${r.findings.length} → 수리 칸 ${id} ${done === 'added' ? '등록' : '이미 있음'}`, ref: `cell:${id}` };
       },
     },
     'slot-reclaim': {
@@ -1098,7 +1233,13 @@ export const triagePath = (dir: string, pr: number, head: string): string => joi
 /** A saved completed review of this head (the same file the land graph reads) as the loop's view. */
 export function readReviewResultView(dir: string, pr: number, head: string): ReviewResultView | null {
   let j: Record<string, unknown>;
-  try { j = JSON.parse(readFileSync(join(dir, `pr-${pr}-${head.slice(0, 12)}.json`), 'utf8')) as Record<string, unknown>; } catch { return null; }
+  try { j = JSON.parse(readFileSync(join(dir, `pr-${pr}-${head.slice(0, 12)}.json`), 'utf8')) as Record<string, unknown>; }
+  catch (error) {
+    // No file means no result yet. An existing but unreadable result must not be
+    // mistaken for that case: observation holds the wait and retries next tick.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
   if (j.reviewed !== true || j.invalid === true || typeof j.verdict !== 'string' || j.headCommit !== head) return null;
   const { readTerraReview } = require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js');
   const t = readTerraReview(dir, pr, head);
@@ -1163,6 +1304,8 @@ function readProduction(results: string, green: string, now: number, minutes: nu
 export interface ReviewLoopLiveIo {
   resultsDir?: string;
   greenDir?: string;
+  /** Asks origin which head a merged PR landed on. */
+  landedGit?: GitRun;
   now?: () => number;
   slotRoot?: string;
   reviewCap?: () => number | null;
@@ -1217,6 +1360,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
     return resolveLandRepo({ defaultRoot: HQ_REPO_DIR });
   }
   const resultsDir = () => io.resultsDir ?? join(getElanousConfigDir(), 'review-results');
+  const landings = () => savedLandings(env.stateRoot, io.landedGit ?? landedGitAt(resolveRepo().root ?? process.cwd(), 20_000));
   const pidAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ESRCH'; } };
   const root = io.slotRoot ?? process.env.ELANOUS_REVIEW_SLOT_ROOT ?? join(homedir(), 'elanous-hq/seat-state/OP/review-acp-slots');
   const ledgerDeps = { root, stateRoot: env.stateRoot, capOverride: io.reviewCap, now: io.now ?? Date.now, host: hostname(), pid: process.pid, pidAlive };
@@ -1248,6 +1392,16 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
       } catch { return false; }
     },
     fleetRoom: io.reviewCap ? undefined : liveFleetRoom,
+    reviewerZeroRouting(now) {
+      const { loadReviewMixPolicy } = require('../../kit/review-mix/index.js') as typeof import('../../kit/review-mix/index.js');
+      const policy = loadReviewMixPolicy();
+      const allocation = readLlmAllocationLedger(env.stateRoot, { now, ...(policy.adaptive?.snapshotMaxAgeMin === undefined ? {} : { maxAgeMin: policy.adaptive.snapshotMaxAgeMin }) });
+      if (!allocation.ok) return null;
+      if (!allocation.snapshot.reviewRouting.blocked || typeof allocation.snapshot.reviewRouting.blocked !== 'object'
+          || Array.isArray(allocation.snapshot.reviewRouting.blocked)) return null;
+      return { mix: policy.mix, blocked: { ...allocation.snapshot.reviewRouting.blocked,
+        ...Object.fromEntries(policy.forbid.map(reviewer => [reviewer, 'forbidden by review policy'])) } };
+    },
     production: (now, minutes) => readProduction(resultsDir(), io.greenDir ?? liveGreenDir(seatStateRoot()), now, minutes),
     landRows() {
       const p = join(env.stateRoot, 'land-graph', 'ledger.jsonl');
@@ -1301,9 +1455,34 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
       if (!read.ok) return [];
       return judgeRequestWaits(projectReviewLedger(read.rows));
     },
-    unverified(gone) {
+    unverified(gone, now, maxMin) {
       const read = liveReviewIo(env.stateRoot)?.store.read();
-      return read?.ok ? unverifiedLine(projectReviewLedger(read.rows), savedLanded(env.stateRoot), gone) : null;
+      return read?.ok ? unverifiedLine(projectReviewLedger(read.rows), landings(), gone, now, maxMin) : null;
+    },
+    landedRepairs(done) {
+      const read = liveReviewIo(env.stateRoot)?.store.read();
+      return read?.ok ? postCheckRepairs(projectReviewLedger(read.rows), landings(), (pr, head) => {
+        try {
+          const row = JSON.parse(readFileSync(join(resultsDir(), `pr-${pr}-${head.slice(0, 12)}.json`), 'utf8')) as SavedPostCheck & { reviewed?: boolean; invalid?: boolean; headCommit?: string; verdict?: unknown };
+          return row.reviewed === true && row.invalid !== true && row.headCommit === head && typeof row.verdict === 'string' ? row : null;
+        } catch { return null; }
+      }, done) : null;
+    },
+    repairPostCheck(r) {
+      const { repairCellDeps } = require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js');
+      const { planCellNew, loadCellDoorPolicy } = require('../../kit/cell-door/index.js') as typeof import('../../kit/cell-door/index.js');
+      const rc = repairCellDeps().repairCell!, board = rc.board(), id = `POST-LAND-CORE-${r.pr}`;
+      if (!board) return { why: 'no current board' };
+      if (board.ids.has(id)) return 'exists';
+      try {
+        const { cell } = rc.policy(), plan = planCellNew({ id, sceneId: `GOAL-${id}-PROOF`, bindGoal: false, universeUsesScene: true, claims: r.findings,
+          edges: [`Inputs outside the reported failure keep their result: ${r.findings[0]}`], universeEvent: `The reported failure is made with synthetic input: ${r.findings[0]}` }, loadCellDoorPolicy());
+        rc.add(board.version, { id, title: `Repair core findings left on landed PR #${r.pr}`, owner: cell.owner, dispatchKind: 'code', source: `PR #${r.pr}`,
+          priority: cell.priority, contract: plan.contract, doneCriterion: plan.doneCriterion,
+          body: [`PR #${r.pr} landed on head ${r.head.slice(0, 12)} after its review rounds were used up. The review after the landing found:`, ...r.findings.map(f => `- ${f}`),
+            'Repair main. Findings in the same file go into one PR.'].join('\n') });
+        return 'added';
+      } catch (e) { return { why: String(e).slice(0, 200) }; }
     },
     landQueueP0() {
       try {
@@ -1559,7 +1738,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
           return { ok: false, why };
         }
         const spawnOpts = {
-          bin: join(import.meta.dir, '../../agent-substrate/review-body.ts'),
+          bin: join(import.meta.dir, '../../agent-substrate/review-wait.ts'),
           detached: true,
           stdio: ['ignore', fd, fd] as ['ignore', number, number],
           ...(repo.root ? { cwd: repo.root } : {}),

@@ -23,7 +23,14 @@ import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { prodInstanceRoot } from '../../instance/resolve.js';
-import { assertNotTestWritingOps, physicalPath, testProcessSignal } from '../../instance/test-write-guard.js';
+import { assertNotTestWritingOps, opsRoots, physicalPath, testProcessSignal } from '../../instance/test-write-guard.js';
+
+/** Signal identifying a mission process (which must never write the host's own config). */
+export function missionProcessSignal(env: Readonly<Record<string, string | undefined>> = process.env): string | null {
+  if (env.ELANOUS_MISSION_CONTEXT?.trim()) return 'ELANOUS_MISSION_CONTEXT';
+  if (env.ELANOUS_TRACK?.trim().startsWith('MISSION-')) return 'ELANOUS_TRACK';
+  return null;
+}
 
 /** Why a caller may drop a protected block: an explicit reset/uninstall flow, or a restore of earlier bytes. */
 export type ConfigWriteIntent = 'reset' | 'restore';
@@ -67,11 +74,23 @@ export class ConfigOverwriteRefusedError extends Error {
   }
 }
 
+export class MissionHostConfigWriteRefusedError extends Error {
+  readonly signal: string;
+  constructor(path: string, signal: string) {
+    super(`[config-guard] refused: a mission (${signal}) tried to write the host's own configuration (${path}). `
+      + 'Use an isolated --config-dir / ELANOUS_STATE_DIR instead.');
+    this.name = 'MissionHostConfigWriteRefusedError';
+    this.signal = signal;
+  }
+}
+
 export interface ConfigGuardDeps {
-  /** The ops-universe config path(s). Default: `<prodInstanceRoot()>/config.json`. */
+  /** The ops-universe config path(s). Default: `<prodInstanceRoot()>/config.json` and account `opsRoots()`. */
   opsConfigPaths?: string[];
   /** Test-process signal. Default: instance/test-write-guard. Injected null lets a unit test reach the shrink logic. */
   testSignal?: () => string | null;
+  /** Mission-process signal. Default: {@link missionProcessSignal}. */
+  missionSignal?: () => string | null;
   policy?: ConfigGuardPolicy;
   log?: (event: string, data: Record<string, unknown>) => void;
   now?: () => number;
@@ -106,7 +125,7 @@ function pruneBackups(path: string, keep: number | undefined): void {
   for (const row of rows.slice(keep)) rmSync(join(dir, row.n), { force: true });
 }
 
-/** Run before writing `nextText` to `path`. Throws {@link TestOpsWriteRefusedError} / {@link ConfigOverwriteRefusedError};
+/** Run before writing `nextText` to `path`. Throws {@link TestOpsWriteRefusedError} / {@link MissionHostConfigWriteRefusedError} / {@link ConfigOverwriteRefusedError};
  *  otherwise returns what it did (a backup is already on disk when `backup` is set). */
 export function guardConfigWrite(
   path: string,
@@ -119,12 +138,18 @@ export function guardConfigWrite(
   // 1 — a test process never writes the account's ops root, whatever the intent.
   if (signal() !== null) assertNotTestWritingOps(path, what);
   // 2 — isolated universes are not this guard's business.
-  const opsPaths = deps.opsConfigPaths ?? [join(prodInstanceRoot(), 'config.json')];
+  const opsPaths = deps.opsConfigPaths ?? [...new Set([join(prodInstanceRoot(), 'config.json'), ...opsRoots().map((r) => join(r, 'config.json'))])];
   if (!isOpsConfig(path, opsPaths)) return { kind: 'not-ops' };
-  const pol = deps.policy ?? policy();
   const log = deps.log ?? ((event: string, data: Record<string, unknown>) => {
-    try { debug.log('config.guard', event, data, { level: event === 'overwrite-refused' ? 'warn' : 'info' }); } catch { /* the verdict stands */ }
+    try { debug.log('config.guard', event, data, { level: event === 'overwrite-refused' || event === 'mission-overwrite-refused' ? 'warn' : 'info' }); } catch { /* the verdict stands */ }
   });
+  // 2b — a mission never writes the host's own configuration, whatever the intent or keys.
+  const missionSig = (deps.missionSignal ?? missionProcessSignal)();
+  if (missionSig !== null) {
+    log('mission-overwrite-refused', { path, what, signal: missionSig, intent: opts.intent ?? null, ...actor() });
+    throw new MissionHostConfigWriteRefusedError(path, missionSig);
+  }
+  const pol = deps.policy ?? policy();
   const newBytes = Buffer.byteLength(nextText, 'utf8');
   if (!existsSync(path)) return { kind: 'allowed', dropped: [], oldBytes: 0, newBytes };
   const oldText = readFileSync(path, 'utf8');

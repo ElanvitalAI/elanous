@@ -76,10 +76,10 @@ describe('judgeCell — the 11-27 live refusals', () => {
 
 describe('green_rules — policy in goal.yaml', () => {
   test('the shipped goal.yaml carries the default rules', () => {
-    expect(loadGreenRules()).toEqual({ sameHead: ['exact', 'patch-id'], focusedOk: ['pass', 'step-exit-0', 'preexisting-on-main', 'doc-only-L0'], prBinding: ['cell-line', 'title', 'branch', 'pipeline', 'own-evidence'], prMetaFetchPerTick: 40 });
+    expect(loadGreenRules()).toEqual({ sameHead: ['exact', 'patch-id'], focusedOk: ['pass', 'step-exit-0', 'preexisting-on-main', 'doc-only-L0'], prBinding: ['cell-line', 'title', 'branch', 'pipeline', 'own-evidence', 'follow-up'], prMetaFetchPerTick: 40 });
   });
   test('parse: lists narrow the rules · unknown names dropped · missing/malformed → default', () => {
-    expect(parseGreenRules('green_rules:\n  same_head: [exact]\n  focused_ok: [pass, bogus]\n')).toEqual({ sameHead: ['exact'], focusedOk: ['pass'], prBinding: ['cell-line', 'title', 'branch', 'pipeline', 'own-evidence'], prMetaFetchPerTick: 40 });
+    expect(parseGreenRules('green_rules:\n  same_head: [exact]\n  focused_ok: [pass, bogus]\n')).toEqual({ sameHead: ['exact'], focusedOk: ['pass'], prBinding: ['cell-line', 'title', 'branch', 'pipeline', 'own-evidence', 'follow-up'], prMetaFetchPerTick: 40 });
     expect(parseGreenRules('green_rules:\n  pr_binding: [cell-line, bogus]\n  pr_meta_fetch_per_tick: 3\n')).toMatchObject({ prBinding: ['cell-line'], prMetaFetchPerTick: 3 });
     expect(parseGreenRules('green_rules:\n  pr_meta_fetch_per_tick: -1\n')).toMatchObject({ prMetaFetchPerTick: 40 });
     expect(parseGreenRules('kpi: {}\n')).toEqual(DEFAULT_GREEN_RULES);

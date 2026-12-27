@@ -30,10 +30,12 @@ const good = {
   work_tree: 'true', origin_url: 'https://example.invalid/repo.git', git_name: 'sim', git_email: 'sim@example.invalid', gh: 'ok', codex: 'ok', brain_login: 'ok',
   gh_auth: 'ok', pod_host: 'ok', docker_bytes: String(contract.podMinGb! * 1073741824), brain_auth: 'ok', desktop: 'ok', eln_version: '1.0.0',
 };
-async function scene(lane: string, fault = '', active = contract, fixed = false) {
+async function scene(lane: string, fault = '', active = contract, fixed = false, paidFixed = false) {
   const baseFact = fixed ? permFact : spotFact;
   const h = baseFact('synthetic', { health: fault === 'unheld' ? 'reserved' : 'healthy',
-    tags: fault === 'impl_role' ? ['role:gate'] : fault === 'gate_role' ? ['role:hand'] : undefined });
+    ...(paidFixed ? { preemptible: false } : {}),
+    tags: paidFixed ? ['billing:fixed', 'role:gate', 'role:test', 'role:test-shard', 'role:hand']
+      : fault === 'impl_role' ? ['role:gate'] : fault === 'gate_role' ? ['role:hand'] : undefined });
   const stdout = Object.entries(good).map(([key, value]) => key + '=' + (fault === key ? '' : value)).join('\n');
   const rows: ReadinessRow[] = [];
   await sweepReadiness({ policy, done: null, hosts: [h], now: () => new Date(1000), role: { hqVersion: good.eln_version, maxPatchLag: contract.maxPatchLag },
@@ -42,16 +44,19 @@ async function scene(lane: string, fault = '', active = contract, fixed = false)
   expect(rows).toHaveLength(1);
   return readinessBlocks({ ...h, readiness: rows[0] }, lane, policy, null, active, 1000);
 }
-for (const [lane, id, fault = id, fixed = false] of [
-  ['pregate', 'root_disk', 'root_free_kb'], ['pregate', 'data_disk'], ['pregate', 'unheld'], ['pregate', 'tailnet_name'],
+for (const [lane, id, fault = id, fixed = false, paidFixed = false] of [
+  ['pregate', 'root_disk', 'root_free_kb'], ['pregate', 'data_disk', 'data_disk', false, true], ['pregate', 'unheld'], ['pregate', 'tailnet_name'],
   ['pregate', 'gate_mirror'], ['pregate', 'gate_role'], ['tsc', 'pty_spawn'], ['ta-launch', 'impl_role', 'impl_role', true],
   ['ta-launch', 'worker_identity', 'remote_peer'], ['ta-launch', 'git_identity', 'git_name'], ['ta-launch', 'eln_version'],
   ['ta-launch', 'work_tree', 'origin_url'],
   ['review', 'gh_auth', 'gh_auth', true], ['brain-account', 'brain_login'], ['harness-pod', 'pod_capacity', 'docker_bytes'],
   ['harness-pod', 'pod_capacity', 'pod_host'], ['relay', 'relay_status', 'brain_auth'], ['desktop-real-device', 'desktop'],
 ] as const) test(`${lane}: ${fault} holds until repaired`, async () => {
-  expect(await scene(lane, fault, contract, fixed)).toContain(id);
-  expect(await scene(lane, '', contract, fixed)).toBeNull();
+  expect(await scene(lane, fault, contract, fixed, paidFixed)).toContain(id);
+  expect(await scene(lane, '', contract, fixed, paidFixed)).toBeNull();
+});
+test('pregate: spot root disk substitutes for a missing data disk', async () => {
+  expect(await scene('pregate', 'data_disk')).toBeNull();
 });
 test('mutation: dropping the mirror requirement admits the same broken gate', async () => {
   const mutant = rollout(policy, parseReadinessContract(

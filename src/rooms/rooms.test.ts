@@ -19,7 +19,7 @@ const claude: RoomPrincipal = { kind: 'agent', address: 'agent:claude' };
 describe('rooms policy (graphs/policies/rooms.yaml)', () => {
   test('the shipped file parses and names codex and claude as cli agents', () => {
     expect(policy.agents.map((a) => `${a.address}=${a.runtime}`)).toEqual(['agent:codex=cli', 'agent:claude=cli']);
-    expect(policy.families.map((f) => f.prefix)).toEqual(['elan:', 'seat:', 'hand:']);
+    expect(policy.families.map((f) => f.prefix)).toEqual(['bot:', 'elan:', 'seat:', 'hand:']);
   });
   test('a malformed file throws instead of falling back to numbers in code', () => {
     expect(() => parseRoomsPolicy({ ledger: {}, router: {}, agents: [], families: [] })).toThrow('rooms policy: reactions must be a map');

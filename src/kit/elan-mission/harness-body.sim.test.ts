@@ -10,13 +10,16 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runHarnessBody, type BodyWorld } from './harness-body.js';
+import { graphDocument } from '../../graph-v2/graph-document.js';
+import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
+import { parse } from 'yaml';
+import { runHarnessBody, worldBodyYaml, type BodyWorld } from './harness-body.js';
 
 let root = '';
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'harness-body-')); });
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
-const SUCCESS: Record<string, string> = { si: 'pr-opened' };
+const SUCCESS: Record<string, string> = { si: 'pr-opened', recover: 'rerun' };
 const world = (fail: Record<string, { times: number; outcome: string; death: { kind: 'run-died' | 'land-refused' | 'hand-raise'; cls: string | null } }> = {}): { w: BodyWorld; seen: string[] } => {
   const seen: string[] = []; const n = new Map<string, number>();
   return { seen, w: (node) => {
@@ -73,3 +76,25 @@ test('BODY-SUP-DOWN: run-doctor down → the Elan supervises as captain · the g
   expect(r.supervisor).toEqual({ declared: 'loop:run-doctor@1', acting: 'loop:elan-dev-mission-1-captain@1', fallback: 'supervisor loop:run-doctor@1 down → the Elan elan-dev-mission-1 supervises as captain' });
   expect(readFileSync(join(root, 'elan-bodies', 'ta-journey.yaml'), 'utf8')).toContain('ref: loop:elan-dev-mission-1-captain@1');
 }, 60_000); // not-policy: test timeout of a real runGraph run
+
+test('REBUILD-PR-46358-PROOF: synthetic supervisor scene runs in both engines', async () => {
+  const result = await runSimWorlds({ stateRoot: root, runId: 'split-proof', worldId: 'supervisors',
+    only: 'REBUILD-PR-46358-PROOF', seed: 1, engine: 'both', isolate: 'inline', expectBaseFile: null });
+  expect(result.scenarios.map(row => [row.engine, row.actual, row.verdict])).toEqual([
+    ['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass'],
+  ]);
+  expect(result.ok).toBe(true);
+}, 120_000);
+
+test('BODY-GRAPH: world rewrite preserves topology and the real autopsy unit', () => {
+  const file = join(import.meta.dir, '../../../graphs/journey/ta-journey.yaml');
+  const text = readFileSync(file, 'utf8');
+  const original = graphDocument(text, file) as { edges: unknown; terminal_nodes: unknown };
+  const transformed = worldBodyYaml(text, file, 'loop:scene-captain@1');
+  const rewritten = parse(transformed.yaml) as { edges: unknown; terminal_nodes: unknown; supervisors: { ref: string }[]; nodes: { call?: string }[] };
+  expect(rewritten.edges).toEqual(original.edges);
+  expect(rewritten.terminal_nodes).toEqual(original.terminal_nodes);
+  expect(rewritten.supervisors[0].ref).toBe('loop:scene-captain@1');
+  expect(rewritten.nodes.some((node) => node.call === 'autopsy@1')).toBe(true);
+  expect(transformed.units).toContain('si');
+});

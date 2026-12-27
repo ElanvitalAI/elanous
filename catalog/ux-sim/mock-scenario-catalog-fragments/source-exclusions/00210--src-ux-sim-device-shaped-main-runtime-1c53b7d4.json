@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/next-context-soak.ts",
+  "reason": "Reusable TUI soak helper used by its focused consumer test; it is not a standalone fake device or registered scene."
+}

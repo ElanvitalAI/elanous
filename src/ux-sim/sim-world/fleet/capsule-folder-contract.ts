@@ -12,6 +12,7 @@
 //    pins what a body that writes outside its folder leaves today, and what the report names.
 // 세 얼굴: 관측 = the recorded per-body paths in the scenario event · 판단 근거 = the disjointness / cleanliness checks below
 //          ⊕ the batch envelope · 수복과 인계 = the escape row names the residue so a fix can flip it without rewriting the scene.
+import { addLocalOrigin } from './local-origin.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
@@ -59,6 +60,12 @@ export async function folderContractScene(root: string, kind: 'proof' | 'escape'
   const git = gitHost(repo);
   git(repo, ['init', '-q', '-b', 'main']); writeFileSync(join(repo, 'note'), 'base');
   git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'base']);
+  addLocalOrigin(repo, root);
+  const remote = join(root, 'remote.git');
+  git(repo, ['init', '-q', '--bare', remote]);
+  git(repo, ['remote', 'remove', 'origin']);
+  git(repo, ['remote', 'add', 'origin', remote]);
+  git(repo, ['push', '-qu', 'origin', 'main']);
   // The real repo's own checkout ignores nothing of .worktrees (its .gitignore has no worktree line); the fixture
   // mirrors that, so an untracked path under .worktrees shows in the base checkout's `git status --porcelain`.
   const stateRoot = join(root, 'state');
@@ -79,7 +86,8 @@ export async function folderContractScene(root: string, kind: 'proof' | 'escape'
       if (kind === 'escape') writeFileSync(join(body.cwd, '..', 'escape.txt'), 'escaped');
       return { definition: { name: 'folders', tools: [], systemPrompt: 'Decide.', omitInheritedContext: true }, provider: testFakeLlmProvider, tools: [] };
     }, { ...realChildHarnessHost, git, prExists: () => null },
-      { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null, salvagePushPolicy: null, now: () => now },
+      { env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined },
+        rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null, salvagePushPolicy: null, now: () => now },
       { read: () => undefined });
     const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'folders', repo }), universe: 'sim',
       stateRoot, configDir: join(root, 'config'), prodRoot: join(root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());

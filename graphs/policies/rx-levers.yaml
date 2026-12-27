@@ -61,6 +61,8 @@ levers:
     subcoord-idle: { lever: land-repair-lane, authority: land-repair }
     subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
   REVIEW-LOOP:
+    # TC's judge throughput order uses the existing guarded evidence supply door.
+    stage-judge: { lever: judge-evidence-rerequest, authority: judge-rerequest }
     # «no reviewer failed: the waits are cap or new-diff holds» → ask again for the reviews that wait in the queue
     judge-queue-jam: { lever: judge-evidence-rerequest, authority: judge-rerequest }
     review-held: { lever: reviewer-swap, authority: reviewer-swap, next: { lever: review-queued-refire, authority: reviewer-swap } }
@@ -81,8 +83,6 @@ levers:
     # #47893 r1t m2: a stalled-hands row restarts the unhealthy hand tabs now — the hand-tab-health graph (RUN-DOCTOR owns it · same-session
     # restart · ≤ tab_restarts_per_tick) is re-fired through the registry's one door; the hand-stall ladder keeps the per-hand rungs
     hands-stalled: { lever: hand-tab-restart, authority: hand-restart }
-  JUDGE-BUTLER:
-    stage-judge: { lever: yellow-green-sign, authority: judge-sign }
   TC:
     stage-rail-install: { lever: rail-now, authority: rail-now }
   # GATE-DESK (ORG-SUPPLY-UNDER-TC · OP 12-18 ⑥): its own room-request door — demand → capacity request rows for GUARDIAN (gate-desk
@@ -93,3 +93,5 @@ levers:
     subcoord-idle: { lever: gate-room-request, authority: gate-room-request, next: { lever: closed-hosts-recheck, authority: closed-hosts-recheck } }
     stage-pregate: { lever: gate-room-request, authority: gate-room-request, next: { lever: closed-hosts-recheck, authority: closed-hosts-recheck } }
     pregate_throughput: { lever: gate-room-request, authority: gate-room-request, next: { lever: closed-hosts-recheck, authority: closed-hosts-recheck } }
+  GUARDIAN:
+    stage-hands: { lever: guardian-hands-supply, authority: guardian-hands-supply }

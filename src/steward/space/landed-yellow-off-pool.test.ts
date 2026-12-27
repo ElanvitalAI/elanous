@@ -33,3 +33,27 @@ test.each(['judge', 'evidence'] as const)('judge pull retains access to %s lane'
   expect(result.code).toBe(0);
   expect(claimed).toEqual(['JUD-CELL']);
 });
+
+test.each([
+  ['judge', 'awaiting judge review'],
+  ['evidence', 'attach evidence only'],
+] as const)('waiting %s work only stops a pull when PR handoff needs attention', (lane, message) => {
+  const cells = [
+    { id: 'WAITING', title: 'waiting', status: 'yellow', owner: 'HAND-1', updatedAt: '2026-11-01T00:00:00Z' },
+    { id: 'FRESH', title: 'fresh', status: 'yellow', updatedAt: '2026-11-02T00:00:00Z' },
+  ];
+  const claimed: string[] = [];
+  const deps = {
+    now: () => Date.parse('2026-12-01T03:00:00Z'), version: '0.4.20', cells: () => cells,
+    lanes: () => ({ cells: { WAITING: lane } }), waitOf: (cell: { id: string }) => cell.id === 'WAITING' ? 'awaiting-verdict' as const : null,
+    scopeOf: () => 'TC', lastActiveMs: () => undefined, isCoordinator: () => false, isJudge: () => false,
+    swap: (id: string) => { claimed.push(id); return { outcome: 'swapped' as const }; },
+  };
+  const waiting = workNext('HAND-1', { ...deps, prDone: () => 'push changes' });
+  expect(waiting.code).toBe(4);
+  expect(waiting.line).toContain(message);
+  expect(claimed).toEqual([]);
+  const next = workNext('HAND-1', { ...deps, prDone: () => null });
+  expect(next.code).toBe(0);
+  expect(claimed).toEqual(['FRESH']);
+});

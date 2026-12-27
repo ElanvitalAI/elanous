@@ -359,3 +359,38 @@ test('canvas author emits one outcome without logging the request body', async (
     expect(JSON.stringify(events)).not.toContain('private prompt');
   } finally { off(); }
 });
+
+test('PROMISE-KEPT-WEAVE-FORMATION-FROM-PURPOSE: rejects fleet for one-Elan purpose and missing explanation, allows solo and user edits', async () => {
+  const mkDoc = (purpose: string, nodes: string, edges: string) => `apiVersion: elanous.dev/graph/v2
+graph: { id: formation-test, version: 1.0.0, layer: flow, purpose: '${purpose}' }
+entry: start
+nodes:
+${nodes}
+  - { id: done, type: gate }
+  - { id: failed, type: gate }
+edges:
+${edges}
+terminal: [done, failed]
+`;
+  const soloOk = mkDoc(
+    'solo because one Elan can summarize a document',
+    `  - { id: start, type: agent, account: llm-main, costUsd: 0.01, why: 'summary failed' }`,
+    `  - { from: start, on: outcome, map: { ok: done, fail: failed } }`,
+  );
+  const fleet = mkDoc(
+    'captain-led fleet for coordinated delegation',
+    `  - { id: start, type: agent, title: captain, account: llm-main, costUsd: 0.02, why: 'c failed' }\n  - { id: w1, type: agent, account: llm-main, costUsd: 0.01, why: 'w1 failed' }\n  - { id: w2, type: agent, account: llm-main, costUsd: 0.01, why: 'w2 failed' }`,
+    `  - { from: start, on: outcome, map: { ok: w1, fail: failed } }\n  - { from: w1, on: outcome, map: { ok: w2, fail: failed } }\n  - { from: w2, on: outcome, map: { ok: done, fail: failed } }`,
+  );
+  const noWhy = mkDoc(
+    'Summarize a document',
+    `  - { id: start, type: agent, account: llm-main, costUsd: 0.01, why: 'summary failed' }`,
+    `  - { from: start, on: outcome, map: { ok: done, fail: failed } }`,
+  );
+
+  expect((await authorGraph({ request: 'Summarize a document' }, { ...deps, callLLM: async () => fleet })).applicable).toBe(false);
+  expect((await authorGraph({ request: 'Summarize a document' }, { ...deps, callLLM: async () => noWhy })).applicable).toBe(false);
+  expect((await authorGraph({ request: 'Summarize a document' }, { ...deps, callLLM: async () => soloOk })).applicable).toBe(true);
+  expect((await authorGraph({ request: 'Draft and polish in sequential handoffs' }, { ...deps, callLLM: async () => fleet })).applicable).toBe(false);
+  expect((await authorGraph({ request: 'Change to fleet', currentYaml: soloOk }, { ...deps, callLLM: async () => fleet })).applicable).toBe(true);
+});

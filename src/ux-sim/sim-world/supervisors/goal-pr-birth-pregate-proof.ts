@@ -5,6 +5,7 @@ import { fileDeskStore } from '../../../kit/gate-desk/index.js';
 import { loadJobKinds } from '../../../kit/gate-desk/live.js';
 import { rehomeDesk } from '../../../land-graph/land-desk.js';
 import { finisherDesk } from '../../../land-graph/finisher-desk.js';
+import { jobKey, readBook, runFinisher, writeBook } from '../../../land-graph/finisher.js';
 import { tickLand, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
 import * as birth from '../../../worker/capsule-pregate.js';
 import type { SimWorldScenario } from '../types.js';
@@ -93,6 +94,56 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { ok: false, reason: 'PR birth or land tick job counts', diff: JSON.stringify(metrics) };
     }
     ctx.recorder.event('pregate-birth-counts', metrics);
+    const finisherRoot = join(root, 'prior-pass-finisher');
+    mkdirSync(finisherRoot, { recursive: true });
+    const priorPassPr: PrInfo = {
+      number: 201, head, base: 'main', draft: false, state: 'OPEN', title: 'Synthetic prior-pass PR', author: 'TC', files: ['src/x.ts'],
+    };
+    const priorKey = jobKey(priorPassPr.number, priorPassPr.head, 'pregate');
+    writeBook(finisherRoot, {
+      jobs: {
+        [priorKey]: {
+          pr: priorPassPr.number,
+          head: priorPassPr.head,
+          kind: 'pregate',
+          state: 'pass',
+          at: '2026-12-10T23:00:00Z',
+          settledAt: '2026-12-10T23:10:00Z',
+          why: 'prior pass',
+        },
+      },
+    }, Date.parse('2026-12-11T00:00:00Z'));
+    const loadedBook = readBook(finisherRoot);
+    let priorPassLaunches = 0;
+    const finisherOutcomes = runFinisher(
+      loadedBook,
+      [{ pr: priorPassPr, kind: 'pregate', need: 'receipt' }],
+      {
+        stateRoot: finisherRoot,
+        now: () => new Date('2026-12-11T00:00:00Z'),
+        launchPregate: () => { priorPassLaunches++; return { ok: true, pid: 4242 }; },
+        alive: () => false,
+        hasReceipt: () => null,
+        refresh: () => ({ result: 'busy' }),
+      },
+      true,
+    );
+    const priorOutcome = finisherOutcomes[0];
+    if (priorPassLaunches !== 1 || priorOutcome?.state !== 'queued' || priorOutcome?.cached === true || loadedBook.jobs[priorKey]?.state !== 'running') {
+      return {
+        ok: false,
+        reason: 'finisher did not relaunch prior-pass PR with missing receipt',
+        diff: JSON.stringify({
+          expected: { launches: 1, state: 'queued', cached: undefined, bookState: 'running' },
+          observed: { launches: priorPassLaunches, state: priorOutcome?.state, cached: priorOutcome?.cached, bookState: loadedBook.jobs[priorKey]?.state },
+        }),
+      };
+    }
+    ctx.recorder.event('finisher-prior-pass-missing-receipt', {
+      launches: priorPassLaunches,
+      state: priorOutcome.state,
+      bookState: loadedBook.jobs[priorKey]?.state,
+    });
     return { ok: true };
   },
 }];

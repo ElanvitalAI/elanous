@@ -15,7 +15,7 @@ export interface UnionMapPlan { topology: Pattern; shards: Shard[]; run: ShardRu
 /** Pure given policies and resolved input. Glob/fromNode resolution belongs to the controller. */
 export function compileUnionMap(spec: UnionSpec, resolved?: { items?: unknown[]; groups?: unknown[] }, policy = loadMapReducePolicy()): UnionMapPlan {
   const t = spec.spec.topology;
-  if (!('map' in t)) throw new Error(`Not a map pattern: ${t.pattern}`);
+  if (!('map' in t) || t.pattern === 'orchestrator-workers') throw new Error(`Not a map pattern: ${t.pattern}`);
   const p = { ...policy, split: { ...policy.split }, retry: { ...policy.retry, perShard: spec.spec.failure.retry } };
   let shards: Shard[];
   if (t.pattern === 'map-reduce') {
@@ -39,9 +39,13 @@ export interface UnionReduction {
 /** Rows must be supplied in completion order for first-ok. A member gets only one vote. */
 export function reduceUnionMap(plan: UnionMapPlan, rows: readonly ShardRow[]): UnionReduction {
   const members = new Map<string, ShardRow>();
-  for (const row of rows) if (plan.shards.some(s => s.id === row.shard) && !members.get(row.shard)?.ok) {
-    members.delete(row.shard); // A successful retry's position is its completion, not its earlier failure.
-    members.set(row.shard, row);
+  for (const original of rows) {
+    // A completed body that said nothing has not voted, and may be retried.
+    const row = plan.topology.pattern === 'vote' && original.ok && !original.output.trim() ? { ...original, ok: false } : original;
+    if (plan.shards.some(s => s.id === row.shard) && !members.get(row.shard)?.ok) {
+      members.delete(row.shard); // A successful retry's position is its completion, not its earlier failure.
+      members.set(row.shard, row);
+    }
   }
   const unique = [...members.values()];
   const good = unique.filter(r => r.ok), failed = unique.filter(r => !r.ok).map(r => r.shard);
@@ -57,6 +61,8 @@ export function reduceUnionMap(plan: UnionMapPlan, rows: readonly ShardRow[]): U
     }
     return result('no-quorum', null);
   }
+  // Missing deliveries are failures too: callers need the shard IDs for recovery.
+  for (const shard of plan.shards) if (!members.has(shard.id)) failed.push(shard.id);
   if (t.reduce.strategy !== 'merge-patch') {
     const output = reduceRows(unique, t.reduce.strategy, plan.shards).output;
     if (t.reduce.strategy === 'aggregate') return result((output as { outcome: UnionReduction['outcome'] }).outcome, output);
@@ -84,6 +90,8 @@ export function reduceUnionMap(plan: UnionMapPlan, rows: readonly ShardRow[]): U
 }
 
 export interface UnionLaunchPort {
+  /** Optional caller-owned placement: receives a declared pool, never a concrete model or host. */
+  launchPool?(pool: string, env: SubagentEnvelope, signal?: AbortSignal): Promise<ChildResult>;
   manifest(): readonly BodyManifestRow[];
   policy: BodyPickPolicy;
   ledger(): readonly BodyPickRow[];
@@ -134,9 +142,12 @@ export async function runUnionMap(spec: UnionSpec, port: UnionLaunchPort, option
     const task = (async () => {
       let pick: BodyPickRow | undefined;
       try {
+        if (signal?.aborted || options.signal?.aborted) return { ok: false, output: '' };
+        if (port.launchPool) return await port.launchPool(plan.topology.map.body, env, signal);
         pick = pickUnionMapBody(spec, plan, port.manifest(), port.policy, port.ledger(), port.now(), union, failedHosts.get(shard));
         port.picked(pick, env.taskId);
-        const result = await port.launch(pick, env, signal);
+        const answer = await port.launch(pick, env, signal);
+        const result = plan.topology.pattern === 'vote' && answer.ok && !answer.output.trim() ? { ...answer, ok: false } : answer;
         if (!result.ok) failedHosts.set(shard, [...(failedHosts.get(shard) ?? []), pick.host]);
         if (result.ok && !signal?.aborted && !winner) {
           completed.push({ shard, ...result, ranOn: pick.host, attempts: Number(env.taskId.split('#').at(-1)) });

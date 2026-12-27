@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-MEMBER-CANNOT-REACH-INSIDE": {
+      "expect": "green",
+      "reason": "Runner and plugin loader reject untrusted internal references, including called units, while shipped recipes run.",
+      "greenSince": "2026-12-24",
+      "productFiles": [
+        "graphs/weave-words-and-our-recipes/graph.yaml"
+      ]
+    }
+  }
+}

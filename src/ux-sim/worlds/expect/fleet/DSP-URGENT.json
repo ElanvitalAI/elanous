@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/URGENT-IS-A-RULE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 URGENT-IS-A-RULE-NOT-AN-ASK",
+      "reason": "A goal its asker marks urgent is named by DSP and takes the next free seat before the board's P0 goals; the mark ends when it is placed."
+    },
+    "fleet/URGENT-MARKS-CHECKED": {
+      "expect": "green",
+      "greenSince": "2026-12-26 URGENT-IS-A-RULE-NOT-AN-ASK",
+      "reason": "A mark from a seat outside the policy is refused with its reason, at most urgent.max stand in front, a mark waits for a goal on its way and ends after urgent.ttl_min."
+    },
+    "fleet/URGENT-HOLDS-STAND": {
+      "expect": "green",
+      "greenSince": "2026-12-26 URGENT-IS-A-RULE-NOT-AN-ASK",
+      "reason": "An urgent goal under a person's hold is not placed, and a second mark does not replace the first."
+    }
+  }
+}

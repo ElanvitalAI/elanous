@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SCENES-START-AT-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The original fleet assertions and the start-at-main guard run against local origins."
+    }
+  }
+}

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { getTestStateRoot, setTestStateRoot } from '../../../nexus/paths.js';
 import { nexusSigint } from '../../../nexus/sigint.js';
 import { clearRestartState } from '../../../nexus/supervisor/graceful-exit.js';
+import sigintPolicy from '../../../../graphs/policies/nexus-sigint.yaml';
 import type { SimWorldScenario } from '../types.js';
 
 export async function signalProbe(failClose: boolean) {
@@ -92,6 +93,70 @@ async function runHttpReadySigintProbe(phase: 'restore' | 'share import', root: 
   }
 }
 
+// Exercise runNexus's real headless SIGINT path with two independent external
+// operations in flight. Neither operation is a replacement for a cleanup step:
+// Guardian waits for its worker observation and share waits for Tailscale mount.
+async function slowParallelSigintProbe(root: string) {
+  const nexusDir = new URL('../../../nexus/', import.meta.url).pathname;
+  const modulePath = (file: string) => JSON.stringify(join(nexusDir, file));
+  const child = Bun.spawn([process.execPath, '-e', `
+    import { nexusSigint } from ${modulePath('sigint.ts')};
+    import { setTestStateRoot } from ${modulePath('paths.ts')};
+    setTestStateRoot(process.env.HOME);
+    const { runNexus } = await import(${modulePath('index.ts')});
+    const isolatedSigint = nexusSigint(code => process.exit(code));
+    process.once('SIGINT', isolatedSigint.onSignal);
+    let resolveObservation;
+    let observationStarted = false;
+    let mounts = 0;
+    const adapter = {
+      observe: () => { observationStarted = true; return new Promise(r => { resolveObservation = r; }); },
+      requestedWorkers: () => 0, releasePhase: () => 'idle', now: () => new Date(),
+      restart() {}, start() {}, stop() {},
+    };
+    await runNexus({ headless: true, isolatedSigint, httpHost: '127.0.0.1', httpStartPort: 41234,
+      startNexusHttpServerFn: () => ({ port: 41234, hostname: '127.0.0.1', url: 'http://127.0.0.1:41234', stop() {} }),
+      toolCwd: process.cwd(), skipRuntimeApi: true, skipHeadlessSetupCheckForTesting: true,
+      autoStartDaemonTab: false, autoStartChannelBots: false, autoStartPwaHostTab: false,
+      trainWorkerLifecycle: { adapter }, shareCoordinatorIntervalMsForTesting: 100,
+      mountShareIfEnabledFn: async () => {
+        if (++mounts === 1) return { outcome: 'skipped', reason: 'tailscale-missing' };
+        if (!observationStarted) { console.error('observation never started'); process.exit(2); }
+        console.error('SLOW_INPUTS_READY');
+        process.kill(process.pid, 'SIGINT');
+        // Independent external completions, both below the policy step timeout.
+        setTimeout(() => { console.error('OBSERVATION_FINISHED'); resolveObservation([]); }, 3000);
+        await Bun.sleep(3000);
+        console.error('MOUNT_FINISHED');
+        return { outcome: 'skipped', reason: 'tailscale-missing' };
+      },
+    });
+  `], {
+    cwd: root, stdout: 'ignore', stderr: 'pipe',
+    env: { HOME: root, PATH: process.env.PATH, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_CONFIG_DIR: root },
+  });
+  const timer = setTimeout(() => child.kill('SIGKILL'), 25_000);
+  try {
+    const [code, log] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    const match = /SIGINT cleanup (\w+)(?: budget exceeded)? (\d+)ms.*guardian=(\d+)ms\(([^)]+)\).*share=(\d+)ms\(([^)]+)\).*stores=\d+ms\(ok\)/.exec(log);
+    const elapsed = Number(match?.[2]);
+    const guardianMs = Number(match?.[3]);
+    const shareMs = Number(match?.[5]);
+    const policy = sigintPolicy as Record<string, number>;
+    const budgetMs = policy.budgetMs!;
+    const stepMs = policy.stepMs!;
+    const ok = budgetMs === 8000 && stepMs === 3500 && code === 0 && log.includes('SLOW_INPUTS_READY')
+      && log.includes('OBSERVATION_FINISHED') && log.includes('MOUNT_FINISHED')
+      && match?.[1] === 'ok' && match[4] === 'ok' && match[6] === 'ok'
+      && elapsed >= 2800 && elapsed < budgetMs && guardianMs >= 2800 && guardianMs < stepMs
+      && shareMs >= 2800 && shareMs < stepMs && elapsed < guardianMs + shareMs - 1000
+      && !log.includes('budget exceeded');
+    return { ok, expected: 'exit 0; guardian and share clean slow drains overlap within 3500ms each and 8000ms total', code, elapsed, guardianMs, shareMs, log };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function strictClearStateProbe(root: string) {
   const previous = getTestStateRoot();
   setTestStateRoot(root);
@@ -151,9 +216,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const restoreRoot = join(root, 'restore');
     const shareRoot = join(root, 'share');
     const strictRoot = join(root, 'strict');
+    const slowRoot = join(root, 'slow');
     mkdirSync(restoreRoot, { recursive: true });
     mkdirSync(shareRoot, { recursive: true });
     mkdirSync(strictRoot, { recursive: true });
+    mkdirSync(slowRoot, { recursive: true });
     try {
       const [clean, failed, bootRestore, bootShare, strictClear, guardStages] = await Promise.all([
         signalProbe(false),
@@ -163,11 +230,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         strictClearStateProbe(strictRoot),
         guardStagesProbe(),
       ]);
+      const slowParallel = await slowParallelSigintProbe(slowRoot);
       ctx.recorder.event('sigint', { clean, failed, bootRestore, bootShare, strictClear, guardStages });
+      ctx.recorder.event('sigint-slow-parallel', slowParallel);
       const ok = clean.exits.join() === '0' && clean.closed && clean.withinBudget
         && clean.lines.length === 1 && /warning.*supervisor=\d+ms\(ok\).*share=\d+ms\(timeout\)/.test(clean.lines[0]!)
         && failed.exits.join() === '1' && !failed.closed && failed.lines.join().includes('db close failed')
         && bootRestore.ok && bootShare.ok && strictClear.ok && guardStages.ok;
+      if (!slowParallel.ok) return { ok: false, diff: `expected SIGINT clean parallel drains; observed ${JSON.stringify(slowParallel)}`, reason: 'SIGINT exit codes, overlap and timings' };
       return { ok, diff: ok ? '' : JSON.stringify({ clean, failed, bootRestore, bootShare, strictClear, guardStages }), reason: 'SIGINT exit codes, overlap and timings' };
     } finally {
       rmSync(root, { recursive: true, force: true });

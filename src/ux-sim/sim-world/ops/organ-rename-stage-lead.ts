@@ -2,11 +2,14 @@
 // The real resolver (`src/loop-agent/organ-id.ts`) runs twice against fixture worlds in ctx.universeRoot:
 // once on the shipped liaison-map (repair on → every name resolves to its seat) and once on a copy with the four
 // «-LEAD» aliases removed (repair off → the names are unknown, which is the RED state this scene must catch).
-import { equal, notEqual } from 'node:assert/strict';
+import { equal, notEqual, throws } from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MsgStore } from '../../../msg/msg-store.js';
+import { loadAuthority } from '../../../kit/elan-organ/rx-sub-hook.js';
+import { loadSelfAuthority, selfBreachLogPath } from '../../../kit/elan-organ/self-breach-act.js';
 import { loadCard } from '../../../loop-agent/card.js';
+import { agentHome } from '../../../loop-agent/memory.js';
+import { MsgStore } from '../../../msg/msg-store.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const REPO = join(import.meta.dir, '../../../..');
@@ -19,6 +22,13 @@ const SEATS: Record<(typeof NAMES)[number], string> = {
   'JUDGE-LEAD': 'REVIEW-LOOP',
   'LAND-LEAD': 'TRAIN-MANAGER',
 };
+
+const STAGES = [
+  { canonical: 'GATE-DESK', lead: 'GATE-LEAD', oldAliases: [] as readonly string[], authKey: 'gate-room-request', dir: 'gate-desk', hasCard: false },
+  { canonical: 'REVIEW-LOOP', lead: 'REVIEW-LEAD', oldAliases: [] as readonly string[], authKey: 'review-direction', dir: 'review-loop', hasCard: true },
+  { canonical: 'REVIEW-LOOP', lead: 'JUDGE-LEAD', oldAliases: ['JUDGE-BUTLER'] as readonly string[], authKey: 'judge-review-core-request', dir: 'review-loop', hasCard: true },
+  { canonical: 'TRAIN-MANAGER', lead: 'LAND-LEAD', oldAliases: [] as readonly string[], authKey: 'land-order-pin', dir: 'train-manager', hasCard: true },
+] as const;
 
 type Resolver = { organId: (v: string) => string };
 
@@ -64,16 +74,40 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         equal(got, name);
       }
 
-      // The real mail path and the installed card follow the same names (shipped code, not the fixture).
+      // Mail, self-breach ledger, coordinator-authority owner, and loop-agents directory all resolve to the same owner.
       const store = new MsgStore(':memory:');
       try {
-        store.post({ from: 'TC', to: 'JUDGE-BUTLER', body: 'Check the evidence' });
-        const mail = store.list('JUDGE-LEAD').map(m => [m.to, m.body]);
-        if (JSON.stringify(mail) !== JSON.stringify([['REVIEW-LOOP', 'Check the evidence']])) {
-          return simWorldFailure(`JUDGE-LEAD mailbox mismatch: ${JSON.stringify(mail)}`);
+        for (const stage of STAGES) {
+          for (const alias of [stage.lead, ...stage.oldAliases]) {
+            const body = `Check ${alias}`;
+            store.post({ from: 'TC', to: alias, body });
+            const got = store.list(stage.canonical).map(m => [m.to, m.body]);
+            if (!got.some(([to, b]) => to === stage.canonical && b === body)) {
+              return simWorldFailure(`${alias} mail did not resolve to ${stage.canonical}: ${JSON.stringify(got)}`);
+            }
+            const aliasMail = store.list(alias).map(m => [m.to, m.body]);
+            if (!aliasMail.some(([to, b]) => to === stage.canonical && b === body)) {
+              return simWorldFailure(`${alias} mailbox mismatch: ${JSON.stringify(aliasMail)}`);
+            }
+            equal(selfBreachLogPath(ctx.universeRoot, alias), selfBreachLogPath(ctx.universeRoot, stage.canonical),
+              `${alias} self-breach ledger must match ${stage.canonical}`);
+          }
+          equal(agentHome(ctx.universeRoot, stage.lead), join(ctx.universeRoot, 'loop-agents', stage.dir),
+            `${stage.lead} loop-agents dir must match ${stage.dir}`);
+          equal(agentHome(ctx.universeRoot, stage.canonical), join(ctx.universeRoot, 'loop-agents', stage.dir),
+            `${stage.canonical} loop-agents dir must match ${stage.dir}`);
+          if (stage.hasCard) {
+            equal(loadCard(stage.lead.toLowerCase()).address, stage.canonical,
+              `${stage.lead} card address must match ${stage.canonical}`);
+          }
+          equal(loadSelfAuthority('tc', stage.authKey)?.owner, stage.canonical,
+            `coordinator-authority self owner for ${stage.authKey} must be ${stage.canonical}`);
+          equal(loadAuthority('tc', stage.authKey)?.owner, stage.canonical,
+            `coordinator-authority owner for ${stage.authKey} must be ${stage.canonical}`);
         }
       } finally { store.close(); }
       equal(loadCard('land-lead').address, 'TRAIN-MANAGER');
+      throws(() => loadCard('land-lead', join(ctx.universeRoot, 'no-land-card')), /no card/);
       return { ok: true };
     },
   },

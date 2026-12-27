@@ -54,7 +54,7 @@ export interface HostTagSchema {
 }
 
 /** One host pool row: its members carry `tag` · a member over `loadMax` (load1 / cores) is overloaded · `minHosts` a lender keeps. */
-export interface HostPoolRule { readonly id: string; readonly tag: string; readonly loadMax: number; readonly minHosts: number }
+export interface HostPoolRule { readonly id: string; readonly tag: string; readonly loadMax: number; readonly minHosts: number; readonly returnLoad: number; readonly returnAfterMin: number }
 
 export interface CapacityKnobRule { readonly min: number; readonly max: number; readonly perPurpose: boolean; readonly integer?: boolean; readonly means: string }
 
@@ -174,7 +174,11 @@ function parseHostPools(v: unknown, axes: HostTagSchema['axes']): HostPoolRule[]
     if (bad) throw new Error(`host-registry policy: host_pools.${id}.tag ${bad}`);
     const minHosts = r.min_hosts ?? 0;
     if (typeof minHosts !== 'number' || !Number.isInteger(minHosts) || minHosts < 0) throw new Error(`host-registry policy: host_pools.${id}.min_hosts must be an integer ≥ 0`);
-    return { id, tag: r.tag, loadMax: positive(r.load_max, `host_pools.${id}.load_max`), minHosts };
+    const loadMax = positive(r.load_max, `host_pools.${id}.load_max`);
+    const returnLoad = positive(r.return_load, `host_pools.${id}.return_load`);
+    const returnAfterMin = positive(r.return_after_min, `host_pools.${id}.return_after_min`);
+    if (returnLoad >= loadMax) throw new Error(`host-registry policy: host_pools.${id}.return_load must be below load_max`);
+    return { id, tag: r.tag, loadMax, minHosts, returnLoad, returnAfterMin };
   });
   if (pools.length < 2 || new Set(pools.map(p => p.tag)).size !== pools.length) throw new Error('host-registry policy: host_pools needs at least two pools with distinct tags');
   return pools;

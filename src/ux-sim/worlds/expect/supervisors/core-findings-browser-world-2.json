@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-BROWSER-WORLD-2": {
+      "expect": "green",
+      "greenSince": "CORE-FINDINGS-BROWSER-WORLD-2",
+      "reason": "Nexus HTTP pane, in-process browser bridge and separately started companion CLI deliver events to both ledgers."
+    }
+  }
+}

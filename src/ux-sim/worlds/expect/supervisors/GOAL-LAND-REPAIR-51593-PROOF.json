@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51593-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 LAND-REPAIR-51593",
+      "reason": "The merged Windows runner retains hostless wait, retry and queue behavior; the landing tick rejects conflict, stale and red receipts and selects the repaired head with a synthetic same-head green receipt."
+    }
+  }
+}

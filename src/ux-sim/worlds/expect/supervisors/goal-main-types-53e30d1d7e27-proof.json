@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-53E30D1D7E27-PROOF": {
+      "expect": "green",
+      "reason": "The failure-close scene has no TypeScript diagnostics and its real close path succeeds.",
+      "greenSince": "GOAL-MAIN-TYPES-53E30D1D7E27-PROOF"
+    }
+  }
+}

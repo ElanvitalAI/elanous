@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHAT-CHOICES-FINISHED-WRONG-LIST-FU": {
+      "expect": "green",
+      "reason": "The desktop scene exercises invalid finished choices, a mounted waiting card, and nested page section boundaries.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

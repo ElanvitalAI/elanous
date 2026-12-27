@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: CELL-REVIEWED-ONCE-ON-MAIN
+    module: src/ux-sim/sim-world/judge/cell-reviewed-once-on-main.ts

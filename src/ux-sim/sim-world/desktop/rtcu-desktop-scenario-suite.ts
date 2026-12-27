@@ -15,6 +15,7 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const SUITE_YAML = resolve(import.meta.dir, '../../../../graphs/policies/desktop-scenarios/suite.yaml');
 const SECRET = 'S3CR3T-vault-only-literal';
+const USERNAME = 'scene-account-alex-4826';
 const FAIL_FRAME_HASH = '9314dff5986d4d4f85528b721970e72cdac32cc8355525bc0d026335bb0940bf'; // sha256('LAST-FRAME-darwin-auto-update-offer')
 const FLOWS = ['atelier-3d-card', 'auto-update', 'chat-turn', 'first-run', 'first-run-korean-name', 'login', 'menu-two-level', 'press-icon-while-open', 'right-browser', 'wsl'];
 const AT = () => new Date('2026-12-21T00:00:00Z');
@@ -29,7 +30,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     const suite = loadSuite();
 
-    // Test universe: recordings of every screen step (menu + vault steps never reach the screen).
+    // Test universe: recorded screen steps and observed menu snapshots; vault stays separate.
     const rec = join(ctx.universeRoot, 'recordings');
     const tape = {
       'first-run': ['launch', 'first-window', 'no-wsl'], login: ['open-sign-in', 'signed-in'],
@@ -52,14 +53,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       async play(os, flow, step) {
         seenActions.push(step.do);
         if (throwOn === `${os}/${flow}`) throw SECRET;
+        if (step.do === 'menu') return { ok: true, frame: `menu:${os}`, menuEntries: menuEntriesFor(os, parse(readFileSync(resolve(import.meta.dir, '../../../../graphs/policies/desktop-app-menu.yaml'), 'utf8'))) };
         const row = (JSON.parse(readFileSync(join(rec, os, `${flow}.json`), 'utf8')) as Record<string, { ok: boolean; frame: string }>)[step.id];
         if (row) seenFrames.push(row.frame);
         return row;
       },
     });
     const injected: string[] = [];
+    const injectedUsers: string[] = [];
+    const account = { username: USERNAME, secret: SECRET };
     const vault = (ok = true): Vault => ({
-      async inject(ref, os) { injected.push(`${os}:${ref}`); return ok; },
+      async inject(ref, os) {
+        injectedUsers.push(account.username);
+        injected.push(`${os}:${ref}`); return ok; },
     });
     const dir = join(ctx.universeRoot, 'desktop-scenario-suite');
     const ledgerText = () => readFileSync(join(dir, DESKTOP_SCENARIO_LEDGER), 'utf8');
@@ -116,6 +122,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     expectEq('E1 vault refs', injected.sort(), suite.os.map(os => `${os}:${suite.flows.find(f => f.id === 'login')!.steps[os]!.find(s => s.do === 'vault_login')!.accountRef}`).sort());
     expectEq('E1 screen actions never include a credential step', seenActions.filter(x => x === 'vault_login' || x === 'type').length, 0);
     expectEq('E1 secret absent from ledger and frames', [ledgerText().includes(SECRET), seenFrames.join('\n').includes(SECRET)], [false, false]);
+    expectEq('C1 username supplied to vault on both OS', injectedUsers, suite.os.map(() => USERNAME));
+    expectEq('C1 username absent from ledger and frames', [ledgerText().includes(USERNAME), seenFrames.join('\n').includes(USERNAME)], [false, false]);
     expectEq('E1 no credential-ish key in the ledger', /"(password|username|secret|token|user)"/i.test(ledgerText()), false);
     const nh = await runDesktopScenarioSuite({ ...base, cut: 'c0ffee123456', hosts: both, screen: screen(), vault: vault(false) });
     expectEq('E1 failed vault → login needs-human on both OS', nh.receipts.filter(r => r.result === 'needs-human').map(r => `${r.os}/${r.flow}/${r.failedStep}`).sort(), ['darwin/login/vault-sign-in', 'win32/login/vault-sign-in']);
@@ -165,6 +173,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const disconnected = await desktopAtCut(cut, dir, facts, async () => undefined);
     expectEq('offline transport cannot pass a declaration-only menu', disconnected.counts.missing, 20);
     expectEq('exceptions stay private', ledgerText().includes(SECRET), false);
+    await runDesktopScenarioSuite({ ...base, cut: 'facebead1234', hosts: both, screen: screen(), vault: {
+      async inject() { throw new Error(USERNAME); },
+    } });
+    expectEq('C1 vault exception username absent from ledger and frames', [ledgerText().includes(USERNAME), seenFrames.join('\n').includes(USERNAME)], [false, false]);
 
     // E1 menu — the OS's own declaration.
     const menuFlow = (t: { receipts: FlowReceipt[] }, os: string) => t.receipts.find(r => r.os === os && r.flow === 'menu-two-level')!.result;
@@ -175,7 +187,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     wrong.flows.find(f => f.id === 'menu-two-level')!.darwin = [{ id: 'declared', do: 'menu', present: ['File > Development environment > Linux side (WSL)…'], absent: [] }];
     const wrongRun = await runDesktopScenarioSuite({ ...base, cut: '0badc0de1234', hosts: both, screen: screen(), vault: vault(), suite: parseSuite(wrong) });
     const wrongDarwin = wrongRun.receipts.find(r => r.os === 'darwin' && r.flow === 'menu-two-level')!;
-    expectEq('E1 an entry the OS does not declare fails there', [wrongDarwin.result, wrongDarwin.reason], ['fail', 'missing File > Development environment > Linux side (WSL)…']);
+    expectEq('E1 an entry the OS does not declare fails there', [wrongDarwin.result, wrongDarwin.reason], ['fail', 'observed menu differs from OS expectations']);
     expectEq('E1 …and not on the other OS', menuFlow(wrongRun, 'win32'), 'pass');
     const layout = parse(readFileSync(resolve(import.meta.dir, '../../../../graphs/policies/desktop-app-menu.yaml'), 'utf8'));
     const win = menuEntriesFor('win32', layout);

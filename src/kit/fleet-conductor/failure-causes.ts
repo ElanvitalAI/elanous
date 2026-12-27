@@ -13,18 +13,19 @@ import type { GoalOutcome } from './execution-yield.js';
 export const WAYS = ['again', 'prerequisite', 'split', 'partial', 'criteria', 'done'] as const;
 export type Way = typeof WAYS[number];
 export interface CauseRow { readonly way?: Way; readonly cause: string; readonly classes: readonly string[]; readonly match: readonly RegExp[]; readonly owner: string; readonly action: string }
-export interface CausePolicy { readonly causes: readonly CauseRow[]; readonly unnamed: { readonly owner: string; readonly action: string }; readonly maxWords: number }
+export interface CausePolicy { readonly causes: readonly CauseRow[]; readonly unnamed: { readonly owner: string; readonly action: string }; readonly maxWords: number; readonly workspaceRefusalRetryMax: number }
 
 /** Outcomes that are not failures. `handed-over` is a finished commit HQ is still publishing. */
-export const FINE: readonly GoalOutcome['class'][] = ['continue', 'pr', 'closed-with-evidence', 'verified-elsewhere', 'handed-over'];
+export const FINE: readonly GoalOutcome['class'][] = ['cancelled', 'continue', 'pr', 'closed-with-evidence', 'verified-elsewhere', 'handed-over'];
 export const UNNAMED = 'unnamed';
 /** Joins what HQ said about a refused publication to the body's own answer. Only the first part names the cause. */
 export const BODY = '\nbody: ';
 
 const text = (v: unknown, at: string): string => { if (typeof v !== 'string' || !v.trim()) throw new Error(`fleet-failure-causes policy: ${at} must be text`); return v; };
 export function loadCausePolicy(file = join(policiesDir(), 'fleet-failure-causes.yaml')): CausePolicy {
-  const d = parse(readFileSync(file, 'utf8')) as { causes?: unknown; unnamed?: Record<string, unknown>; max_words?: unknown };
+  const d = parse(readFileSync(file, 'utf8')) as { causes?: unknown; unnamed?: Record<string, unknown>; max_words?: unknown; workspace_refusal_retry_max?: unknown };
   if (!Array.isArray(d.causes) || !d.causes.length || typeof d.max_words !== 'number') throw new Error('fleet-failure-causes policy: causes and max_words are required');
+  if (typeof d.workspace_refusal_retry_max !== 'number' || !Number.isInteger(d.workspace_refusal_retry_max) || d.workspace_refusal_retry_max < 0) throw new Error('fleet-failure-causes policy: workspace_refusal_retry_max must be a non-negative integer');
   const causes = d.causes.map((row: Record<string, unknown>, i): CauseRow => {
     const at = `causes[${i}]`, classes = Array.isArray(row.classes) ? row.classes.map(String) : [];
     // «(?i)» in front of an alternative makes only that alternative ignore case.
@@ -33,7 +34,7 @@ export function loadCausePolicy(file = join(policiesDir(), 'fleet-failure-causes
     if (row.way !== undefined && !WAYS.includes(row.way as Way)) throw new Error(`fleet-failure-causes policy: ${at}.way is not one of ${WAYS.join(', ')}`);
     return { ...(row.way === undefined ? {} : { way: row.way as Way }), cause: text(row.cause, `${at}.cause`), classes, match, owner: text(row.owner, `${at}.owner`), action: text(row.action, `${at}.action`) };
   });
-  return { causes, maxWords: d.max_words, unnamed: { owner: text(d.unnamed?.owner, 'unnamed.owner'), action: text(d.unnamed?.action, 'unnamed.action') } };
+  return { causes, maxWords: d.max_words, workspaceRefusalRetryMax: d.workspace_refusal_retry_max, unnamed: { owner: text(d.unnamed?.owner, 'unnamed.owner'), action: text(d.unnamed?.action, 'unnamed.action') } };
 }
 
 /** The first row that fits. The words decide before the class: a class is what the conductor did next, not why the body failed. */

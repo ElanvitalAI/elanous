@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"land/FEW-UNREAD-AT-ONCE":{"expect":"green","greenSince":"2026-12-25","reason":"The shipped queue worker over a synthetic line; reads that last too long are timers."}}}

@@ -30,7 +30,7 @@ import { join } from 'node:path';
 import { readScheduledRunsChoice, scheduledRunsLine, writeScheduledRunsChoice, type ScheduledRunsChoice } from '../loops/scheduled-runs-root.js';
 
 export interface Smoke { id: string; argv: string[] }
-export interface SmokeResult { id: string; ok: boolean; detail: string; failure?: 'missing-tools' }
+export interface SmokeResult { id: string; ok: boolean; detail: string; elapsedMs?: number; failure?: 'missing-tools' }
 export interface Suspect { pr: number; sha: string; title: string }
 
 /** Read-only, fast (< 2 s each on mshq 11-26), and on the paths a broken build breaks first: boot, land graph, triggers, decisions. */
@@ -59,6 +59,8 @@ export interface RollbackRx {
   at: string; sha: string; prev: string; smokes: string[];
   door: string; undo: string; verifyBy: string;
   status: 'open' | 'verified' | 'false-rollback';
+  /** Failed readings leading to this rollback, in observation order. */
+  checks?: SmokeResult[];
   checkedAt?: string;
 }
 
@@ -94,6 +96,8 @@ export interface RailWatchDeps {
   post(to: string, body: string): void;
   recipients: readonly string[];
   intake?: IntakeCanary;
+  /** Measure landing stall even when no new rail was installed. */
+  landingStall?(now: Date): void;
   /** RAIL-WATCH-ROLLBACK (absent = card only, the pre-12-09 behaviour). */
   rollbackPolicy?: RailWatchRollbackPolicy;
   /** install.json `source` of the installed build (null = unreadable). */
@@ -186,6 +190,7 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
   const sha = d.installedSha();
   const st = readRailWatch(d.stateRoot);
   const at = d.now().toISOString();
+  d.landingStall?.(new Date(at));
   if (d.intake) tickIntakeCanary(d.intake, d.stateRoot, Date.parse(at), sha, (to, body) => d.post(to, body));
   if (!sha) return { status: 'unknown-sha', sha: null, prev: st.sha };
   if (d.railBusy?.()) return { status: 'rail-busy', sha, prev: st.sha };
@@ -236,13 +241,22 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
   const p = d.rollbackPolicy;
   const regression = failed.length > 0;
   // Scheduled-run routing always requires a re-read, including a known break and when rollback is disabled.
-  const confirms = Math.max(confirmedTools && d.scheduledRuns ? 1 : 0, p?.enabled && d.rollback && regression ? p.confirmReads : 0);
+  const confirms = Math.max(failed.some(timeout) ? 1 : 0, confirmedTools && d.scheduledRuns ? 1 : 0, p?.enabled && d.rollback && regression ? p.confirmReads : 0);
+  const checks = [...failed];
   for (let i = 0; i < confirms && (failed.length || confirmedTools); i++) {
     if (d.railBusy?.()) return { status: 'rail-busy', sha, prev: st.sha };
-    const again = d.runSmokes();
+    let again = d.runSmokes();
     if (d.railBusy?.() || again.some(s => s.detail === 'rail-busy')) return { status: 'rail-busy', sha, prev: st.sha };
     if (hostSlow(again)) return inconclusive();
+    checks.push(...again.filter(a => !a.ok && failed.some(f => f.id === a.id)));
+    // A control run must precede the last new-build reading, even when the last confirmation timed out.
+    if (i === confirms - 1 && again.some(timeout)) {
+      again = d.runSmokes();
+      if (d.railBusy?.() || again.some(s => s.detail === 'rail-busy')) return { status: 'rail-busy', sha, prev: st.sha };
+      checks.push(...again.filter(a => !a.ok && failed.some(f => f.id === a.id)));
+    }
     if (d.installedSha() !== sha) return { status: 'unknown-sha', sha, prev: st.sha };
+    if (failed.some(f => !again.some(a => a.id === f.id))) { timeoutReason = 'new-check-missing'; return inconclusive(); }
     failed = failed.filter(f => again.some(a => a.id === f.id && !a.ok));
     confirmedTools = confirmedTools && missingTools(again);
   }
@@ -265,7 +279,7 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
     else {
       const r = d.rollback();
       if (!r.ok) rollbackSkipped = `rollback door refused: ${r.reason}`;
-      else rolled = { at, sha, prev: r.to ?? d.installedSha() ?? st.sha, smokes: failed.map(f => f.id), door: 'self-update --rollback (install.json previous)',
+      else rolled = { at, sha, prev: r.to ?? d.installedSha() ?? st.sha, smokes: failed.map(f => f.id), checks: checks.filter(c => failed.some(f => f.id === c.id)), door: 'self-update --rollback (install.json previous)',
         undo: `self-update reinstall of ${sha.slice(0, 12)} (the rail's next install)`, verifyBy: new Date(d.now().getTime() + p.verifyMin * MIN_MS).toISOString(), status: 'open' };
     }
   }

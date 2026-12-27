@@ -19,6 +19,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { resolveHostRef, type HostLayout } from './host-layout.js';
+import { downloadPaths } from './spot-downloads.js';
 import { NOTE_SUFFIX } from './handover-note.js';
 
 export interface SpotCheckpointPolicy {
@@ -154,6 +155,7 @@ export function parseCheckpointMessage(body: string): { goal: string | null; rea
 export function snapshotCheckpoint(input: {
   readonly goalId: string; readonly baseSha: string; readonly reason: string; readonly refPrefix: string;
   readonly git: CheckpointGit; readonly tmpIndex: string; readonly force?: boolean; readonly neverCopy?: readonly string[];
+  readonly downloads?: () => string[];
   /** what the body knows (handover-note.ts) · null = nothing to tell */
   readonly note?: () => string | null;
 }): SnapshotResult {
@@ -177,7 +179,15 @@ export function snapshotCheckpoint(input: {
     // From a copy of the checkout's own index git reads only the changed files (12-23: 2–4 s in a full checkout, 33–56 s from HEAD).
     try { copyFileSync(git(['rev-parse', '--path-format=absolute', '--git-path', 'index']).trim(), input.tmpIndex); }
     catch { git(['read-tree', 'HEAD'], env); }
-    git(['add', '-A'], env);
+    let downloads: string[] = [];
+    try { downloads = (input.downloads ?? downloadPaths)(); } catch { /* without the list everything is saved */ }
+    // Avoid hashing untracked runtimes. Refresh tracked paths, including edits under matching names.
+    git(['add', '-A', '--', '.', ...downloads.map(p => p.replace('top,', 'top,exclude,'))], env);
+    if (downloads.length) {
+      git(['add', '-u'], env);
+      const added = git(['diff', '--cached', '--no-renames', '--name-only', '-z', '--diff-filter=A', 'HEAD', '--', ...downloads], env).split('\0').filter(Boolean);
+      while (added.length) git(['update-index', '--force-remove', '--', ...added.splice(0, 100)], env);
+    }
     const never = (input.neverCopy ?? []).map(x => `:(glob)${x}`);
     // Hang the copy on the base and not on the capsule's commits when one of them holds what never leaves a server: the rest of the work still goes.
     let parent = head;
@@ -332,11 +342,14 @@ export function startCapsuleCheckpointer(input: {
     void input.poll().then((n) => {
       polling = false;
       if (!n || notice || stopped) return;
+      const first = !heard;
       notice = heard = n;
-      input.emit(`INTERRUPTION-NOTICE action=${n.action} time=${n.time}`);
+      if (first) {
+        input.emit(`INTERRUPTION-NOTICE action=${n.action} time=${n.time}`);
+        input.onNotice?.();
+      }
       try { take(`interruption-notice action=${n.action} time=${n.time}`, true); }
       catch (error) { notice = null; input.emit(`checkpoint failed: ${String(error).slice(0, 200)}`); }
-      input.onNotice?.();
     }, () => { polling = false; });
   });
   return { stop: () => { stopped = true; stopSnap(); stopPoll(); }, noticed: () => heard };

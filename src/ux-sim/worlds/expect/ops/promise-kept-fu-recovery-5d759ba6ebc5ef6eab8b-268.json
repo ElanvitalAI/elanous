@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PROMISE-KEPT-FU-RECOVERY-5D759BA6EBC5EF6EAB8B-268": {
+      "expect": "green",
+      "reason": "Invalid Codex CLI mirror is renewed on the owner host via brain-auth repair, independently verified as ready, and its failure row is closed while relay auth stays ok.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

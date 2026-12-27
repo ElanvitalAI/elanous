@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MARKET-WEB-PAGE": {
+      "expect": "green",
+      "reason": "The public studio route renders declared pictures and installation, shares declarations with the shelf, and retains unavailable pages.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

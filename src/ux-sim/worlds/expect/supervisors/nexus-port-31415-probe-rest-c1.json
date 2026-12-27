@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NEXUS-PORT-31415-PROBE-REST-C1": {
+      "expect": "green",
+      "reason": "Production boot refuses a mismatched port and the pulse probe records the responding listener port.",
+      "greenSince": "0.4.28 NEXUS-PORT-31415-PROBE-REST-C1"
+    }
+  }
+}

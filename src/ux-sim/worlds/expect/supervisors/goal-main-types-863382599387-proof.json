@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-863382599387-PROOF": {
+      "expect": "green",
+      "reason": "Main has no TS2352 error in src/kit/fleet-conductor/graph-nodes.test.ts; GitRun test doubles return full GitOut. The real git fixture initializers typecheck against GitRun and the failure-close queue scene passes.",
+      "greenSince": "MAIN-TYPES-863382599387"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50387": { "expect": "green", "reason": "Union errors point to their fields and independent errors are all reported.", "greenSince": "2026-12-24" }
+  }
+}

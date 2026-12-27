@@ -101,21 +101,21 @@ test('run records persist on disk: a fresh load (another shell, after reattach) 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('device fanout refuses shell and screen actions before any hand runs', async () => {
+test('device fanout refuses empty sentences before any hand runs', async () => {
   let calls = 0;
-  await expect(runDeviceFanout(tmpdir(), 'role:els', '화면을 클릭해 $(id)', {
+  await expect(runDeviceFanout(tmpdir(), 'role:els', '   ', {
     localNames: [], read: async () => { calls++; return {}; },
-  })).rejects.toThrow('RTCU-NATIVE-SCREEN-LEDGER');
+  })).rejects.toThrow('Expected an instruction sentence');
   expect(calls).toBe(0);
 });
 
-test('els fanout --tag handles a sentence without a workspace or shell fallback', async () => {
+test('els fanout --tag handles a composite sentence without a workspace or shell fallback', async () => {
   const cli = new Command().exitOverride();
   const answers: unknown[] = [];
   registerFanoutCommands(cli, { stateRoot: tmpdir, emit: r => answers.push(r),
     childStateEnv: () => ({}), close: async () => { throw Error('unexpected close'); } });
   await cli.parseAsync(['fanout', '--tag', 'role:els', '화면을 클릭해'], { from: 'user' });
-  expect(answers).toEqual([{ exitCode: 2, message: expect.stringContaining('RTCU-NATIVE-SCREEN-LEDGER') }]);
+  expect(answers).toEqual([{ exitCode: 2, message: 'World ledger unavailable' }]);
 });
 
 test('device selector refuses a literal host even in a tag disjunction', async () => {

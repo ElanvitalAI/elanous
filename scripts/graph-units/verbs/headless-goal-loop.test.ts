@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { readGraphFile } from '../../../src/graph-v2/graph-document.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -47,8 +48,8 @@ test('the implementation entry request carries prepare prior and the recipe chil
 
 test('make-doc and verify rework use the configured-default recipe with its timeout', () => {
   const recipes = parseYaml(readFileSync(resolve(repositoryRoot, 'graphs/units/verbs/recipes.yaml'), 'utf8')) as Record<string, { command?: string; timeout_ms?: number }>;
-  const makeDoc = parseYaml(readFileSync(resolve(repositoryRoot, 'graphs/units/verbs/make-doc.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; recipe: string }> };
-  const verify = parseYaml(readFileSync(resolve(repositoryRoot, 'graphs/units/verbs/verify.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; recipe: string }> };
+  const makeDoc = readGraphFile(resolve(repositoryRoot, 'graphs/units/verbs/make-doc.yaml')) as { nodes: Array<{ node_id: string; recipe: string }> };
+  const verify = readGraphFile(resolve(repositoryRoot, 'graphs/units/verbs/verify.yaml')) as { nodes: Array<{ node_id: string; recipe: string }> };
   const draftRecipe = makeDoc.nodes.find((node) => node.node_id === 'document-draft')?.recipe;
   const reworkRecipe = verify.nodes.find((node) => node.node_id === 'rework-loop')?.recipe;
   const configured = recipes['headless-goal-loop'];

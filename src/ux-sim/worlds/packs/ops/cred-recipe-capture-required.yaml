@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CRED-RECIPE-CAPTURE-REQUIRED
+    module: src/ux-sim/sim-world/ops/cred-recipe-capture-required.ts

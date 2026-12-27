@@ -64,7 +64,7 @@ export function recoverWorkers(root: string, hosts: string[], now: Date, ledgerP
     if (evaluated) {
       // Invalidate the pre-sweep facts before the allocator reads eligibility.
       resourceFacts({ ledgerPath, fresh: true });
-      lines.push(`stage-slots=${attempt(() => String((ports?.stage ?? stageSlotsNodeTick)('live').outcome))}`);
+      lines.push(`stage-slots=${attempt(() => String((ports?.stage ?? stageSlotsNodeTick)('live', undefined, { stateRoot: root, ...(ledgerPath ? { ledgerPath } : {}), now: now.getTime() }).outcome))}`);
       writeJsonAtomic(path, last);
     }
     appendFileSync(join(dir, 'sweep.jsonl'), JSON.stringify({ at: now.toISOString(), recovery: lines }) + '\n');

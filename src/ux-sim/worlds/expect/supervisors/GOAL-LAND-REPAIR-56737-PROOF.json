@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56737-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #56737 main-thread next-wake repair passes; stale, red, and conflicting landing attempts are refused before a simulated same-head green lands once."
+    }
+  }
+}

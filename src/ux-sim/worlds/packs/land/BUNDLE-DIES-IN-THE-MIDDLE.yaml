@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: BUNDLE-DIES-IN-THE-MIDDLE, module: src/ux-sim/sim-world/land/BUNDLE-DIES-IN-THE-MIDDLE.ts }

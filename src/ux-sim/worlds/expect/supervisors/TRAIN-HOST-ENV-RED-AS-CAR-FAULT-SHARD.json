@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/TRAIN-HOST-ENV-RED-AS-CAR-FAULT-SHARD":{"expect":"green","greenSince":"2026-12-23","reason":"A declared native module failure is retried after the host bench expires without blaming the car."}}}

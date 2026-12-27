@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { oldFormText, readGraphFile } from '../graph-v2/graph-document.js';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -27,13 +28,13 @@ test('spawned steward graph and node scripts store decision rows in isolated log
     const dir = join(root, 'graphs', 'steward');
     mkdirSync(dir, { recursive: true });
     symlinkSync(join(repo, 'src'), join(root, 'src'));
-    const installed = parse(readFileSync(graph, 'utf8')) as { nodes: Array<{ node_id: string; recipe?: string }> };
+    const installed = readGraphFile(graph) as { nodes: Array<{ node_id: string; recipe?: string }> };
     const recipes = parse(readFileSync(join(repo, 'graphs/steward/recipes.yaml'), 'utf8')) as Record<string, { command: string; timeout_ms: number }>;
     const stages = ['sync', 'triage', 'schedule', 'report'] as const;
     expect(installed.nodes.filter(node => stages.includes(node.node_id as typeof stages[number])).map(node => [node.node_id, node.recipe])).toEqual(
       stages.map(name => [name, `cmd:steward-${name}`]));
     for (const name of stages) expect(recipes[`steward-${name}`]?.command).toContain(`src/steward/triage.ts\" ${name}`);
-    writeFileSync(join(dir, 'steward.yaml'), readFileSync(graph));
+    writeFileSync(join(dir, 'steward.yaml'), oldFormText(readFileSync(graph, 'utf8'), graph));
     // Preserve the installed graph and recipe commands, adding only an offline preload to each node process.
     const preload = join(root, 'offline.ts');
     writeFileSync(preload, `import { mock } from 'bun:test';

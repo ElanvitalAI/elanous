@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/REVIEWED-HEADS-GET-THEIR-CHECK-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A clear review gets its check before those that only waited longer; a tick that does not get round is told."
+    }
+  }
+}

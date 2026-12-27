@@ -12,6 +12,7 @@ import { putReceiptRow, readReceiptRows } from '../receipt/index.js';
 import { loadReceiptLedgerShape, receiptLedgerPath } from '../receipt/ledger-policy.js';
 import { compareIdentity, identityAt, loadReceiptIdentityPolicy, ownBase, type OwnIdentity, type ReceiptIdentityPolicy } from '../receipt-identity/index.js';
 import { SHA40 } from '../smart-merge/delta.js';
+import type { AcrossMain } from './across-main.js';
 import { isCode, mergedTree, ownLines, reachOf } from './reads.js';
 import { gateStandsWhy, greenMainsInARow } from './steady-green.js';
 import { DEFAULT_CORE_PATHS } from '../../agent-mission/review-depth.js';
@@ -33,6 +34,10 @@ type Input = {
   readsLater?: boolean;
   /** NEW-RATCHET-ALONE: the check of the always-ratchets main gained gave no answer in time. With readsLater they run after the landing as well. */
   ratchetsLater?: boolean;
+  /** The caller takes no GREEN older than its age limit: what main changed decides, not how many commits it moved (max_behind). Guarded files keep both. */
+  ageBounded?: boolean;
+  /** The tests the measurement ran beside the always-run ones, when it was not a landing check (which runs every test next to the change). */
+  measuredTests?: readonly string[];
   /** DIRECTOR's decisions file (scenes; default = the live one). */
   decisions?: string;
   inspectOnly?: boolean; reserve?: boolean; check?: string; stateRoot?: string; waiverReason?: string; baseline?: boolean; recordedPatchId?: string;
@@ -46,6 +51,10 @@ type Evidence = {
   newRatchets?: string[];
   /** …and those files alone need to run: no own file moved, and nothing here is measured in full first (gate, security, money, deletion, a customer's PC). */
   ratchetsAlone?: boolean;
+  /** Tests next to the change that the measurement did not run. */
+  unmeasuredTests?: string[];
+  /** …and `tests` alone need to run: the always-run ones and the rest are answered (as ratchetsAlone). */
+  testsAlone?: boolean;
   /** GREEN on this many different mains in a row: the tests that read what main changed are not run once more. */
   steadyGreens?: number;
   /** Tests that read what main changed: they run after landing. */
@@ -118,6 +127,7 @@ export function ratchetsGained(git: ReturnType<typeof gitAt>, from: string, to: 
 }
 export const READS_LATER_KEY = 'land-train.yaml#freshness.reads_after_landing';
 const reads = 'main or the head changed what these tests read';
+const notRun = 'the measurement left out tests next to the change';
 const ownDiff = 'own change differs or unproven';
 const suppressed = 'rerun-same-head-suppressed';
 export const winCheck = 'win-real-machine';
@@ -276,7 +286,9 @@ export function carryReceipt(input: Input): Decision {
       const maxBehind = Math.floor(Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, values.freshness.max_behind, raw)));
       if (git(['merge-base', '--is-ancestor', from, to]).status !== 0) return 'main is not a descendant';
       const count = git(['rev-list', '--count', from + '..' + to]);
-      if (count.status !== 0 || !/^\d+$/.test(count.stdout.trim()) || Number(count.stdout) > maxBehind) return 'main too far behind';
+      if (count.status !== 0 || !/^\d+$/.test(count.stdout.trim())) return 'main too far behind';
+      const far = Number(count.stdout) > maxBehind;
+      if (far && !input.ageBounded) return 'main too far behind';
       // GREEN-OUTLIVES-MAIN (대표 12-22): the PR's files, their paired tests and what the PR's tests read decide (RECEIPT-CARRY-READS). A blanket test/policy scope voided 360 of
       // 372 GREEN checks in one night while 8 of them shared a file with main. Continuous main verification backs this after landing.
       const names = (...args: string[]) => {
@@ -303,6 +315,8 @@ export function carryReceipt(input: Input): Decision {
       const { security4Hits } = require('../../judge-butler/done-when.js') as typeof import('../../judge-butler/done-when.js');
       // Gate and security code never goes by a list: once anything it reads moved, everything runs.
       const strict = own.some(f => gate.some(g => g.test(f))) || security4Hits(own).length > 0;
+      const { keptFile } = require('../fleet-conductor/light-repair.js') as typeof import('../fleet-conductor/light-repair.js');
+      if (far && (strict || keptFile(own))) return 'main too far behind';
       if (touched.length && strict) return 'gate or security code changed or overlaps main';
       if (touched.some(f => !isCode(f))) return evidence.overlap.length ? 'main touches relevant paths' : ownDiff;
       const tree = mergedTree(git, to, newHead);
@@ -312,12 +326,19 @@ export function carryReceipt(input: Input): Decision {
       if (touched.length && !reached.length) return evidence.overlap.length ? 'main touches relevant paths' : ownDiff;
       evidence.newRatchets = ratchetsGained(git, from, to);
       if (!strict && (reached.length || evidence.newRatchets.length)) evidence.tests = reached;
-      const { keptFile } = require('../fleet-conductor/light-repair.js') as typeof import('../fleet-conductor/light-repair.js');
       const need = policy.kinds[kind]?.steady_greens, later = input.readsLater && !strict, root = input.stateRoot ?? effectiveInstanceRoot();
       const first = regs(hold.review_first.paths), skip = regs(hold.review_first.skip);
       const plain = !strict && !touched.length && !keptFile(own) && !own.some(f => !skip.some(x => x.test(f)) && first.some(x => x.test(f)));
       const mayWait = (): boolean => !!later && plain && opsNumber(READS_LATER_KEY, root) > 0;
       if (plain && evidence.newRatchets.length) evidence.ratchetsAlone = true;
+      const left = input.measuredTests ? reach.near.filter(t => !input.measuredTests!.includes(t)) : [];
+      if (left.length) {
+        evidence.unmeasuredTests = left;
+        if (strict) return notRun;
+        evidence.tests = [...new Set([...left, ...(mayWait() ? [] : reached), ...evidence.newRatchets])];
+        if (plain) evidence.testsAlone = true;
+        return notRun;
+      }
       if (reached.length) {
         // Security, money, deletion and what a customer's PC receives are measured on the newest main every time.
         if (touched.length || keptFile(own) || !(need || later)) return reads;
@@ -473,8 +494,8 @@ export type MainCarry = { readonly verdict: 'carry' | 'rerun' | 'aside'; readonl
  * S: 12-21 13:10 KST 212 «re-gate … already done (desk retries spent)» rows in 30 min (5 heads × 20 · train landed 1/30 min):
  *    #48918 re-gated every non-disjoint impact and asked the desk again each pick for a head it had already re-gated.
  */
-export function carryAcrossMain(impact: string | undefined, regate: () => RegateState): MainCarry {
-  if (impact !== 'overlapping') return { verdict: 'carry', why: `main ${impact ?? 'unmeasured'} since pregate · carried (train check on current main)` };
+export function carryAcrossMain(across: Pick<AcrossMain, 'stands' | 'measured'>, regate: () => RegateState): MainCarry {
+  if (across.stands) return { verdict: 'carry', why: `main ${across.measured} since pregate · carried (train check on current main)` };
   const state = regate();
   if (state === 'done') return { verdict: 'carry', why: 'main overlapping since pregate · re-gate already done · carried' };
   if (state === 'failed') return { verdict: 'aside', why: 'main overlapping since pregate · re-gate failed (desk retries spent) · repair lane' };

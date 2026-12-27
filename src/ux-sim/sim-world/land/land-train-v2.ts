@@ -262,14 +262,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ...Array.from({ length: 4 }, () => ({ event: 'train.shard', host: 'wk-b', verdict: 'green' })),
         ...Array.from({ length: 5 }, () => ({ event: 'train.check', verdict: 'green' })), { event: 'train.flaky' }, { event: 'train.flaky' },
       ].map((e) => ({ at: SIM_T0, ...e }));
-      // 745c19539b changed the default; the adaptation still adds exactly one eject.
-      const initialEjects = policy().isolate.maxEjects;
+      // The policy starts at zero; the flaky spike must raise the limit to one.
       const queue = [car(1501, ['src/ah/a.ts']), car(1502, ['src/ah/b.ts'])];
       const { res, ledger } = await run(ctx, queue, { history, brokenHosts: new Set(['wk-a']) });
       const hosts = [...new Set(ledger.filter((e) => e.event === 'train.shard').map((e) => e.host))];
       ctx.recorder.event('arg-host', { adjustments: res.adjustments, hosts, ...brief(res) });
       if (res.status !== 'done' || hosts.join(',') !== 'wk-b' || !res.adjustments.some((a) => a.knob === 'check.avoid_host' && a.to === 'avoid wk-a')
-        || !res.adjustments.some((a) => a.knob === 'isolate.max_ejects' && a.from === initialEjects && a.to === initialEjects + 1) || prs(res.landed) !== '1501,1502')
+        || !res.adjustments.some((a) => a.knob === 'isolate.max_ejects' && a.from === 0 && a.to === 1) || prs(res.landed) !== '1501,1502')
         return fail('placement not adapted', 'shards only on wk-b · avoid wk-a · max_ejects increases by one · both land', { adjustments: res.adjustments, hosts, ...brief(res) });
       return { ok: true };
     },

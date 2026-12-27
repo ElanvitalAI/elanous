@@ -11,7 +11,7 @@ const now = new Date('2026-12-22T12:00:00Z');
 const expiresAt = '2026-12-22T00:00:00.000Z';
 const id = 'site:renew.example:key';
 const canary = 'SYNTHETIC-SECRET-MUST-NOT-APPEAR';
-export const cases = ['daily', 'stale', 'empty', 'corrupt'] as const;
+export const cases = ['daily', 'stale', 'empty', 'corrupt', 'text', 'nonexistent-date'] as const;
 
 /** Synthetic disk events enter the production Commander action, without replacing the report reader. */
 export async function proveDailyReport(root: string, scene: typeof cases[number]) {
@@ -29,13 +29,14 @@ export async function proveDailyReport(root: string, scene: typeof cases[number]
   try {
     mkdirSync(join(dir, 'renewals'));
     if (scene !== 'empty') item(id, expiresAt);
-    if (scene === 'daily') {
+    if (scene === 'daily' || scene === 'text') {
       receipt(id, expiresAt, 'stored', now.toISOString());
       item('site:other.example:key', expiresAt);
       receipt('site:other.example:key', expiresAt, 'pending', '2026-12-21T23:59:59Z');
       item('site:unknown.example:key');
     }
     if (scene === 'stale') receipt(id, '2026-12-21T00:00:00.000Z', 'stored', now.toISOString());
+    if (scene === 'nonexistent-date') receipt(id, expiresAt, 'stored', '2026-02-30T00:00:00Z');
     if (scene === 'corrupt') receipt(id, expiresAt, 'stored', 'invalid-' + canary);
     const program = new Command().exitOverride();
     registerCredCommands(program, {
@@ -45,13 +46,18 @@ export async function proveDailyReport(root: string, scene: typeof cases[number]
       storageBackend: () => 'unused', initializeBackend: () => { throw new Error('must not initialize backend'); },
       output: { log: line => logs.push(line), error: line => errors.push(line) }, setExitCode: value => { code = value; },
     });
-    await program.parseAsync(['cred', 'renew', 'status', '--json'], { from: 'user' });
+    await program.parseAsync(scene === 'text' ? ['cred', 'renew', 'status'] : ['cred', 'renew', 'status', '--json'], { from: 'user' });
     assert.ok(!JSON.stringify([logs, errors]).includes(canary));
-    if (scene === 'corrupt') {
+    if (scene === 'corrupt' || scene === 'nonexistent-date') {
       assert.equal(code, 1); assert.equal(logs.length, 0); assert.match(errors[0]!, /unavailable/);
       return;
     }
     assert.equal(code, 0); assert.deepEqual(errors, []);
+    if (scene === 'text') {
+      assert.match(logs[0]!, /2026-12-22T12:00:00\.000Z/);
+      assert.match(logs[0]!, /needs attention: 2/);
+      return;
+    }
     const report = JSON.parse(logs[0]!);
     assert.equal(report.day, '2026-12-22');
     if (scene === 'daily') {

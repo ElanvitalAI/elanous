@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: BOTTLENECK-STALE-CAUSE-EXPIRE, module: src/ux-sim/sim-world/supervisors/bottleneck-stale-cause-expire.ts }

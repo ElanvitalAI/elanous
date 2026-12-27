@@ -34,6 +34,7 @@ test('land/PR-REBUILD-RETRY-TARGET-PATHS passes (target paths ≥ 1 · requeue o
       },
       random: () => 0.5,
       device: () => { throw new Error('no devices'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     };
     expect(await scenario.run(ctx)).toEqual({ ok: true });
     expect(events.map(e => e.name)).toEqual(['repair-lane.rebuild-retry']);

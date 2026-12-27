@@ -9,8 +9,9 @@ import { join } from 'node:path';
 import { claimLaunch, finishLaunch } from '../../loops/trigger-launch.js';
 import { openTriggerRegistry } from '../../loops/trigger-registry.js';
 import { loadOpDecide } from '../op-decide/index.js';
+import { hqReliefStatePath } from '../host-load-relief/hq.js';
 import { loadMandate } from './index.js';
-import { buildLiveTick, runCeoTick, tickCalls, ticksPath, type Started } from './live.js';
+import { verifyTick, buildLiveTick, liveFacts, runCeoTick, tickCalls, ticksPath, type Started } from './live.js';
 
 const pol = loadOpDecide();
 const m = loadMandate();
@@ -292,6 +293,99 @@ test('WAITING-IS-NOT-DOWN: an unreadable registry hides nothing — an old tick 
     expect(row.waiting).toBeUndefined();
     expect(row.deviations.some(d => d.symptom === 'elans-down' && d.detail.includes('RUN-DOCTOR'))).toBe(true);
     expect(row.heal?.revive?.some(r => r.address === 'RUN-DOCTOR')).toBe(true);
+  } finally { w.close(); }
+});
+
+test('an order refused until its time is over reaches the Director as one card a day', async () => {
+  const w = world();
+  try {
+    const h = hangingIo(w);
+    const io = { ...h.io, ps: () => '', cwds: () => [] as string[], git: () => null, spawn: (a: readonly string[]) =>
+      a[0] === 'msg' && a[1] === 'post' && !a.includes('decision') ? { status: 1, stdout: '', stderr: 'msg: store busy' } : { status: 0, stdout: 'null', stderr: '' } };
+    const carded: string[] = []; const waits: number[] = [];
+    for (let k = 0; k < 14; k++) {
+      const at = NOW + k * 15 * 60_000;
+      allUp(w.root, at);
+      const t = await buildLiveTick({ ...io, nowMs: at });
+      const row = await runCeoTick({ root: w.root, nowMs: at, version: '0.4.25', door: t.door, detach: t.detach, ports: { ...t.ports, loadPerCpu: () => 0, fedKpi: () => ({ landedPerHour: 0 }) }, mandate: t.mandate, noReader: t.noReader, decide: t.decide });
+      waits.push(row.unsent?.length ?? 0);
+      carded.push(...(row.undelivered ?? []).filter(x => x.carded).map(x => x.cause));
+    }
+    expect(waits.slice(0, 4)).toEqual([1, 1, 1, 1]);
+    expect(carded).toEqual(['kpi-below-target:lands_per_hour']);
+  } finally { w.close(); }
+});
+
+test('a Director card that could not go out is asked again on the next tick, also when the tick between them could not decide, and once it is out it is not repeated', async () => {
+  const w = world();
+  try {
+    const h = hangingIo(w);
+    let down = true; const cards: string[] = [];
+    const io = { ...h.io, ps: () => '', cwds: () => [] as string[], git: () => null, spawn: (a: readonly string[]) => {
+      if (a[0] === 'msg' && a[1] === 'post') {
+        if (!a.includes('decision') || down) return { status: null, stdout: '', stderr: '' };
+        if (a.at(-1)!.includes('was never delivered')) cards.push(a.at(-1)!);
+      }
+      return { status: 0, stdout: 'null', stderr: '' };
+    } };
+    const seen: string[] = []; const verdicts: unknown[] = [];
+    for (let k = 0; k < 14; k++) {
+      const at = NOW + k * 15 * 60_000;
+      allUp(w.root, at);
+      const mute = seen.length === 1; // this tick has no decision step: the failed card must stay on the row
+      if (seen.length === 3) down = false;
+      const t = await buildLiveTick({ ...io, nowMs: at });
+      const row = await runCeoTick({ root: w.root, nowMs: at, version: '0.4.25', door: t.door, detach: t.detach, ports: { ...t.ports, loadPerCpu: () => 0, fedKpi: () => ({ landedPerHour: 0 }) }, mandate: t.mandate, noReader: t.noReader, ...(mute ? {} : { decide: t.decide }) });
+      if (mute) verdicts.push(verifyTick(w.root, t.mandate, at, 30).outcome);
+      seen.push(...(row.undelivered ?? []).flatMap(x => x.carded ? ['carded'] : x.cardFailed ? ['failed'] : []));
+    }
+    expect(seen).toEqual(['failed', 'failed', 'failed', 'carded']);
+    expect(verdicts).toEqual(['fail']); // its orders have no exit code, and that is not a success
+    expect(cards.length).toBe(1);
+  } finally { w.close(); }
+});
+
+test('a failed order beside a delivered first one fails the tick · a decline of a resent order is found by its new message id', async () => {
+  const w = world();
+  try {
+    const h = hangingIo(w);
+    let post = 0;
+    const io = { ...h.io, ps: () => '', cwds: () => [] as string[], git: () => null, spawn: (a: readonly string[]) => {
+      if (a[0] === 'msg' && a[1] === 'post') return ++post === 1 ? { status: 0, stdout: 'posted #700', stderr: '' } : { status: null, stdout: '', stderr: '' };
+      return { status: 0, stdout: 'null', stderr: '' };
+    } };
+    allUp(w.root, NOW);
+    for (const f of m.inputs.guardian_diagnosis!.files ?? []) rmSync(join(w.root, f), { force: true });
+    const t = await buildLiveTick({ ...io, nowMs: NOW });
+    const row = await runCeoTick({ root: w.root, nowMs: NOW, version: '0.4.25', door: t.door, detach: t.detach, ports: { ...t.ports, fedKpi: () => ({ landedPerHour: 0 }) }, mandate: t.mandate, noReader: t.noReader, decide: t.decide });
+    expect(row.heal?.failed ?? row.heal?.orders?.[0]?.failed).toBeUndefined();
+    expect(row.also?.some(x => x.failed || x.orders?.some(o => o.failed))).toBe(true);
+    expect(row.rc).not.toBe(0);
+
+    const asked: number[] = [];
+    const prev = [{ ...row, heal: null, also: [], resent: [{ owner: 'TC', cause: 'tests-gates', rc: 0, msgId: 912 }] }];
+    const facts = liveFacts(w.root, t.mandate, NOW + 60_000, { ...t.ports, loadPerCpu: () => 100, replies: id => { asked.push(id); return [{ body: 'no action', atMs: NOW + 30_000 }]; } }, prev);
+    expect(asked).toEqual([912]);
+    expect(facts.hq.declines?.map(d => d.cause)).toEqual(['tests-gates']);
+    // HQ-LOAD-WATCH-HEALS: the guardian's measure of the origins stands on the facts while it is fresh, and not after
+    const file = hqReliefStatePath(w.root); mkdirSync(join(file, '..'), { recursive: true });
+    writeFileSync(file, JSON.stringify({ relief: { hosts: {} }, acts: [], retryAt: {}, origins: { at: new Date(NOW).toISOString(), until: new Date(NOW + 60_000).toISOString(), sec: 10, rows: [{ name: 'pool.py', cpuSec: 23, starts: 42 }] } }));
+    const origins = (at: number) => liveFacts(w.root, t.mandate, at, { ...t.ports, loadPerCpu: () => 100 }, []).hq.origins;
+    expect([origins(NOW), origins(NOW + 60_000)]).toEqual([['pool.py 23s cpu 42 starts'], undefined]);
+  } finally { w.close(); }
+});
+
+test("OP's own part runs when an order to someone else comes first in the same tick", async () => {
+  const w = world();
+  try {
+    const h = hangingIo(w);
+    allUp(w.root, NOW);
+    for (const f of m.inputs.guardian_diagnosis!.files ?? []) rmSync(join(w.root, f), { force: true });
+    const t = await buildLiveTick({ ...h.io, nowMs: NOW, ps: () => '1 0 100.0 bun test\n', cwds: () => [] as string[], git: () => null, spawn: () => ({ status: 0, stdout: 'null', stderr: '' }) });
+    const row = await runCeoTick({ root: w.root, nowMs: NOW, version: '0.4.25', door: t.door, detach: t.detach, ports: t.ports, mandate: t.mandate, noReader: t.noReader, decide: t.decide });
+    expect(row.heal?.symptom).toBe('guardian-diagnosis-missing');
+    expect(row.also?.find(x => x.symptom === 'hq-overload')?.orders?.length).toBeGreaterThan(0);
+    expect(row.decide?.rows.length).toBeGreaterThan(0);
   } finally { w.close(); }
 });
 

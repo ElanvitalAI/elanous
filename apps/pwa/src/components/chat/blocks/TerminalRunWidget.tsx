@@ -6,6 +6,7 @@ import { answerAgent } from '@/components/agents/agents-api';
 import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
 import { decide } from '@/lib/decisions-api';
 import { debugLog } from '@/lib/debug';
+import { useWords } from '@/lib/screen-words';
 import { durationWords } from '@/lib/browser-activity';
 import {
   requestTerminalFocus, terminalApprovalOptions, terminalStateLabel, type TerminalWidgetData,
@@ -14,6 +15,7 @@ import {
 const buttonClass = 'rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50';
 
 export function TerminalRunWidget({ data }: { data: TerminalWidgetData }) {
+  const t = useWords();
   const daemon = useOptionalDaemon();
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -35,13 +37,13 @@ export function TerminalRunWidget({ data }: { data: TerminalWidgetData }) {
     }
   };
   const summary = <>
-    {data.tail.length > 0 && <pre aria-label="Terminal output" className="overflow-x-auto rounded-md bg-muted p-2 font-mono text-xs">
+    {data.tail.length > 0 && <pre aria-label={t('Terminal output')} className="overflow-x-auto rounded-md bg-muted p-2 font-mono text-xs">
       {data.tail.join('\n')}
     </pre>}
-    {data.commands.length > 0 && <ul aria-label="Commands" className="space-y-1">
+    {data.commands.length > 0 && <ul aria-label={t('Commands')} className="space-y-1">
       {data.commands.map(({ cmd, exit, ms }, index) => <li key={index} className="flex flex-wrap items-baseline gap-x-2 text-xs">
         <code className="min-w-0 break-all">{cmd}</code>
-        {exit !== null && <span className={exit === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'}>● Exit {exit}</span>}
+        {exit !== null && <span className={exit === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'}>● {t('Exit code {code}', { code: exit })}</span>}
         {ms !== null && <span className="text-muted-foreground">{durationWords(ms)}</span>}
       </li>)}
     </ul>}
@@ -55,21 +57,21 @@ export function TerminalRunWidget({ data }: { data: TerminalWidgetData }) {
       <code className="min-w-0 break-all text-xs text-muted-foreground">{sessionId}</code>
     </header>
     <div role="status" className="border-l-2 border-current pl-2 text-xs font-medium text-muted-foreground">
-      {terminalStateLabel(state)} · Step {data.step.i}/{data.step.n}
+      {t(terminalStateLabel(state))} · {t('Step {number} of {count}', { number: data.step.i, count: data.step.n })}
       {data.step.label !== terminalStateLabel(state) && <> · {data.step.label}</>}
     </div>
     {state === 'done' && data.commands.length > 0 ? <details className="space-y-2">
       <summary className="cursor-pointer text-xs">
-        Ran {data.commands.length} {data.commands.length === 1 ? 'command' : 'commands'}
+        {t('Commands run: {count}', { count: data.commands.length })}
       </summary>
       {summary}
     </details> : summary}
-    {(data.artifacts.length > 0 || data.recording) && <ul aria-label="Artifacts" className="flex flex-wrap gap-1">
+    {(data.artifacts.length > 0 || data.recording) && <ul aria-label={t('Artifacts')} className="flex flex-wrap gap-1">
       {data.artifacts.map((artifact, index) => <li key={index} className="break-all rounded bg-muted px-1.5 text-xs">{artifact}</li>)}
-      {data.recording && <li className="break-all rounded bg-muted px-1.5 text-xs">Recording · {data.recording}</li>}
+      {data.recording && <li className="break-all rounded bg-muted px-1.5 text-xs">{t('Recording')} · {data.recording}</li>}
     </ul>}
     {approval && answered !== approval.id && <DecisionCard
-      decision={{ id: approval.id, title: 'Terminal approval', situation: approval.prompt,
+      decision={{ id: approval.id, title: t('Terminal approval'), situation: approval.prompt,
         recommendation: { skipped: true, reason: '' }, options: terminalApprovalOptions }}
       busy={busy || !daemon}
       onChoose={option => { void runAction(async () => {
@@ -84,7 +86,7 @@ export function TerminalRunWidget({ data }: { data: TerminalWidgetData }) {
         }
         setAnswered(approval.id);
         debugLog('desktop.terminal-widget', { op: 'approve', session: sessionId, from: 'chat', choice: option.id });
-      }, 'Could not send the decision.'); }} />}
+      }, t('Could not send the decision.')); }} />}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     <div className="flex flex-wrap gap-2">
       {active && <button type="button" className={buttonClass} disabled={busy || !daemon} onClick={() => {
@@ -93,12 +95,12 @@ export function TerminalRunWidget({ data }: { data: TerminalWidgetData }) {
           const result = await daemon.client.sendTerminalKey(data.ptyId ?? sessionId, '\x03');
           if (result.status !== 'success') throw new Error('Interrupt failed');
           debugLog('desktop.terminal-widget', { op: 'stop', session: sessionId, from: 'chat' });
-        }, 'Could not stop this terminal.');
-      }}>Stop</button>}
+        }, t('Could not stop this terminal.'));
+      }}>{t('Stop')}</button>}
       <button type="button" className={buttonClass} onClick={() => {
         requestTerminalFocus(sessionId);
         debugLog('desktop.terminal-widget', { op: 'open-in-workbench', session: sessionId, from: 'chat' });
-      }}>Open in Workbench ↗</button>
+      }}>{t('Open in the terminal screen')} ↗</button>
     </div>
   </section>;
 }

@@ -64,10 +64,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal((await tick()).r.ledger[0]?.state, 'launched');
     assert.equal((await tick()).r.ledger[0]?.state, 'kept');
     assert.deepEqual(closed, [3]);
-    assert.deepEqual(calls.map(c => c.slice(0, 2)), [['land', 'smart-merge'], ['job', 'submit'], ['land', 'repair'], ['job', 'submit']]);
-    assert.deepEqual(calls[0]!.slice(2, 7), ['1', '--head', head(1), '--branch', branch(1)]);
-    assert.deepEqual(calls[2]!.slice(2, 8), ['one', '2', '--head', head(2), '--branch', branch(2)]);
-    for (const gate of [calls[1]!, calls[3]!]) {
+    assert.equal(calls.length, 4);
+    const merge = calls.filter(c => c[1] === 'smart-merge');
+    const repairs = calls.filter(c => c[1] === 'repair');
+    const gates = calls.filter(c => c[0] === 'job');
+    assert.equal(merge.length, 1);
+    assert.equal(repairs.length, 1);
+    assert.equal(gates.length, 2);
+    assert.deepEqual(merge[0]!.slice(2, 7), ['1', '--head', head(1), '--branch', branch(1)]);
+    assert.deepEqual(repairs[0]!.slice(2, 8), ['one', '2', '--head', head(2), '--branch', branch(2)]);
+    for (const gate of gates) {
       assert(gate.includes('pregate-light') && gate.includes('pr=1') && gate.includes('head=' + head(9)));
     }
     assert.deepEqual(readRepairRows(root).map(r => [r.pr, r.head]), [[2, head(2)]]);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LLM-ACCOUNT-SELF-CHECK-LIVE-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LLM-ACCOUNT-SELF-CHECK-LIVE-REST-E1",
+      "reason": "Stale usage sample triggers exactly one fresh measurement, uses the refreshed result, does not remeasure within the same check or on fresh samples, and fails closed on refresh failure while preserving decideAccountSelfCheck."
+    }
+  }
+}

@@ -2,13 +2,14 @@
 // (TERM → grace → KILL → LEFT=0) next to a bystander group that is never touched.
 import { afterEach, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { listProcs, readLocalRegistry, type Proc, type Registration } from '../reap/index.js';
 import { groupKillScript, isHqWideSearch, parseKillOutput, parseOverrunPolicy, planOverruns, planSearchWatches, singlePidKillScript, strikeVerdicts, type LedgerRow, type OverrunFinding } from './index.js';
-import { liveCapResolver, liveKill, loadOverrunPolicy, OVERRUN_POLICY_FILE, registerJob } from './live.js';
+import { liveCapResolver, liveKill, loadOverrunPolicy, OVERRUN_POLICY_FILE, readLedger, registerJob } from './live.js';
+import { runOverrunNode } from './node.js';
 
 const roots: string[] = [];
 const pids: number[] = [];
@@ -236,6 +237,16 @@ test('search_watch: detects HQ-wide grep/ugrep/rg/find, spares narrow & <90s, se
   expect(isHqWideSearch('grep -r -e elanous-hq /tmp/narrow', sw)).toBe(false);
   expect(isHqWideSearch('grep -r -e foo ~/elanous-hq', sw)).toBe(true);
   expect(isHqWideSearch('find /tmp/narrow -name elanous-hq', sw)).toBe(false);
+  expect(isHqWideSearch('grep -rn hold ~/.elanous', sw)).toBe(true);
+  expect(isHqWideSearch('rg hold /Users/op/.elanous/', sw)).toBe(true);
+  expect(isHqWideSearch('find ~/elanous-hq/seat-state -type f', sw)).toBe(true);
+  expect(isHqWideSearch('rg foo $ELANOUS_STATE_DIR', sw)).toBe(true);
+  expect(isHqWideSearch('grep -rn foo ~', sw)).toBe(true);
+  expect(isHqWideSearch('rg foo $HOME', sw)).toBe(true);
+  expect(isHqWideSearch('find /Users/op -name "*.log"', sw)).toBe(true);
+  expect(isHqWideSearch('rg foo /home/alice', sw)).toBe(true);
+  expect(isHqWideSearch('bash -c "rg foo ~/.elanous"', sw)).toBe(true);
+  expect(isHqWideSearch('rg foo ~/.elanous/job-overrun', sw)).toBe(false);
 
   const findings = planSearchWatches(
     [{
@@ -247,6 +258,16 @@ test('search_watch: detects HQ-wide grep/ugrep/rg/find, spares narrow & <90s, se
         { pid: 102, ppid: 1, pgid: 102, ageMs: 120_000, cpu: 90, command: 'ugrep -rl bar ~/elanous-hq' },
         { pid: 103, ppid: 1, pgid: 103, ageMs: 89_000, cpu: 90, command: 'grep -rl foo ~/elanous-hq' },
         { pid: 104, ppid: 1, pgid: 104, ageMs: 300_000, cpu: 90, command: 'grep -rn foo ~/elanous-hq/src/kit' },
+        // Search left running under orphaned bash -s (launcher disappeared, bash -s has ppid 1)
+        { pid: 105, ppid: 1, pgid: 105, ageMs: 120_000, cpu: 0, command: 'bash -s' },
+        { pid: 106, ppid: 105, pgid: 105, ageMs: 95_000, cpu: 95, command: 'rg hold ~/.elanous' },
+        // Search under bash -s whose launcher (bun pid 107) is STILL ALIVE -> must NOT be killed
+        { pid: 107, ppid: 1, pgid: 107, ageMs: 200_000, cpu: 5, command: 'bun run seat' },
+        { pid: 108, ppid: 107, pgid: 108, ageMs: 120_000, cpu: 0, command: 'bash -s' },
+        { pid: 109, ppid: 108, pgid: 108, ageMs: 95_000, cpu: 95, command: 'rg hold /Users/op' },
+        // A script that launchd started (parent 1) is the launcher of its own search -> must NOT be killed
+        { pid: 110, ppid: 1, pgid: 110, ageMs: 200_000, cpu: 0, command: '/bin/bash /Users/op/bin/nightly-sweep.sh -c' },
+        { pid: 111, ppid: 110, pgid: 110, ageMs: 95_000, cpu: 95, command: 'find /Users/op -name core' },
       ],
     }],
     sw,
@@ -256,10 +277,12 @@ test('search_watch: detects HQ-wide grep/ugrep/rg/find, spares narrow & <90s, se
   expect(findings.map((f) => [f.verdict, 'pid' in f ? f.pid : 0])).toEqual([
     ['search-overrun', 101],
     ['search-active', 102],
+    ['search-overrun', 106],
   ]);
   const script = singlePidKillScript({ pid: 101, cmd: 'grep -rl foo ~/elanous-hq', minAgeSec: 90 }, 10, 40);
   expect(script).toContain('kill -TERM "$p"');
   expect(script).not.toContain('-100');
+  expect(script).toContain('sh|bash|zsh|dash|ksh');
 });
 
 test('liveHasOutputReceiver: incomplete /proc pipe scan (unreadable fd dir) stays unknown/true, readable empty returns false', async () => {
@@ -290,5 +313,95 @@ test('liveHasOutputReceiver: incomplete /proc pipe scan (unreadable fd dir) stay
   } finally {
     try { chmodSync(unreadableFd, 0o755); } catch { /* ignore */ }
     rmSync(fakeProc, { recursive: true, force: true });
+  }
+});
+
+test('search_watch: the kill script ends a search left under a fed shell and leaves one under a script file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'elanous-test-fed-shell-'));
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const left: number[] = [];
+  try {
+    // Both shells end up under process 1, as after a lost connection and as under launchd.
+    const start = (name: string, how: string) => {
+      const pidFile = join(dir, `${name}.pid`), body = `sleep 60 & echo $! > ${pidFile}; wait`;
+      writeFileSync(join(dir, `${name}.sh`), body);
+      Bun.spawnSync(['sh', '-c', how.replace('FILE', join(dir, `${name}.sh`)).replace('BODY', `'${body}'`)], { stdout: 'ignore', stderr: 'ignore', stdin: 'ignore' });
+      return pidFile;
+    };
+    const files = [start('fed', 'bash -c BODY >/dev/null 2>&1 &'), start('script', 'bash FILE >/dev/null 2>&1 &')];
+    for (let i = 0; i < 40 && !files.every(f => existsSync(f) && readFileSync(f, 'utf8').trim()); i++) await Bun.sleep(50);
+    const [fed, script] = files.map(f => Number(readFileSync(f, 'utf8'))) as [number, number]; left.push(fed, script);
+    const run = (pid: number) => Bun.spawnSync(['sh', '-s'], { stdin: Buffer.from(singlePidKillScript({ pid, cmd: 'sleep 60', minAgeSec: 0 }, 1, 40)) }).stdout.toString();
+    expect(run(script)).toContain('REFUSED parent alive');
+    expect(alive(script)).toBe(true);
+    expect(run(fed)).toContain('TERM');
+    expect(alive(fed)).toBe(false);
+  } finally { for (const pid of left) if (alive(pid)) process.kill(pid, 'SIGKILL'); rmSync(dir, { recursive: true, force: true }); }
+}, 15_000);
+
+test('search_watch (LONG-ROOT-SEARCH-ENDED): enforces 90s/300s policy limits, spares terminal/unknown launchers, records pid and reason', async () => {
+  expect(policy.searchWatch?.maxAgeSec).toBe(90);
+  expect(policy.searchWatch?.maxAgeWithReceiverSec).toBe(300);
+  expect(() => parseOverrunPolicy(readFileSync(OVERRUN_POLICY_FILE, 'utf8').replace('max_age_with_receiver_sec: 300', 'max_age_with_receiver_sec: 0'))).toThrow();
+  const sw = policy.searchWatch!;
+  expect(isHqWideSearch('find . -name "*.ts"', sw, 0, '/Users/op/elanous-hq')).toBe(true);
+  expect(isHqWideSearch('rg pattern', sw, 0, '/home/ubuntu')).toBe(true);
+  expect(isHqWideSearch('find . -name "*.ts"', sw, 0, '/Users/op/elanous-hq/src')).toBe(false);
+
+  const findings = planSearchWatches(
+    [{
+      host: 'hq',
+      reachable: true,
+      registry: [],
+      procs: [
+        { pid: 201, ppid: 1, pgid: 200, ageMs: 1200_000, cpu: 90, command: 'find /home/ubuntu -name "*.log"' },
+        { pid: 202, ppid: 1, pgid: 202, ageMs: 180_000, cpu: 90, command: 'find ~ -name "*.ts"' },
+        { pid: 203, ppid: 1, pgid: 203, ageMs: 305_000, cpu: 90, command: 'rg needle /Users/op' },
+        { pid: 204, ppid: 1, pgid: 204, ageMs: 600_000, cpu: 90, command: 'rg foo ~', tty: 'pts/0' },
+        { pid: 205, ppid: 9999, pgid: 205, ageMs: 600_000, cpu: 90, command: 'find /Users/op -name core' },
+        { pid: 206, ppid: 0, pgid: 206, ageMs: 600_000, cpu: 90, command: 'rg bar ~' },
+      ],
+    }],
+    sw,
+    new Set([1]),
+    (_host, pid) => pid === 202 || pid === 203,
+  );
+  expect(findings.map((f) => [f.verdict, 'pid' in f ? f.pid : 0])).toEqual([
+    ['search-overrun', 201],
+    ['search-active', 202],
+    ['search-overrun', 203],
+  ]);
+
+  const root = mkdtempSync(join(tmpdir(), 'elanous-test-root-search-ledger-'));
+  try {
+    let procs = [
+      { pid: 301, ppid: 1, pgid: 301, ageMs: 95_000, cpu: 90, command: 'find ~ -name "*.log"' },
+      { pid: 302, ppid: 1, pgid: 302, ageMs: 305_000, cpu: 90, command: 'rg needle ~/elanous-hq' },
+    ];
+    const io = {
+      now: () => Date.parse('2026-12-23T11:42:00Z'),
+      policy: () => policy,
+      capMin: () => null,
+      hosts: () => ({ hosts: [{ host: 'hq', factor: 1.5, local: false }] }),
+      snapshot: () => ({ host: 'hq', reachable: true as const, procs: [...procs], registry: [] }),
+      kill: () => ({ result: 'refused' as const, term: false, kill: false, left: null, why: 'unused' }),
+      killSearch: (_h: unknown, f: { pid: number }) => {
+        procs = procs.filter((p) => p.pid !== f.pid);
+        return parseKillOutput('TERM\nLEFT=0\n');
+      },
+      hasOutputReceiver: (_h: unknown, pid: number) => pid === 302,
+      raise: () => 'opened',
+      self: () => new Set([1]),
+    };
+    const observe = runOverrunNode({ nodeInput: { operation: 'observe' }, input: { vars: { stateRoot: root } } }, io);
+    runOverrunNode({ nodeInput: { operation: 'reap' }, input: { vars: { stateRoot: root } }, outputs: { observe } }, io);
+    runOverrunNode({ nodeInput: { operation: 'verify' }, input: { vars: { stateRoot: root } }, outputs: { observe } }, io);
+    runOverrunNode({ nodeInput: { operation: 'record' }, input: { vars: { stateRoot: root } }, outputs: { observe } }, io);
+    const reaped = readLedger(root).filter((r) => r.verdict === 'reaped');
+    expect(reaped.map((r) => r.pid)).toEqual([301, 302]);
+    expect(reaped[0]?.why).toContain('90s');
+    expect(reaped[1]?.why).toContain('300s');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-ORGAN-BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The isolated organ device constructs its release ledger with all three tables."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-FOLLOWS-INSTALL": {
+      "expect": "green",
+      "greenSince": "2026-12-26 RELAY-FOLLOWS-INSTALL",
+      "reason": "Resident check flags busy stale relay immediately, host-baseline and installRelayAgent replace it within 30m via overlap handover (0 turns cut), schema-changing install at age 1s replaces at once, 30m overdue alert fires once, and legacy busy cuts record each relay-generated turn ID or an explicit count when IDs are unavailable, without turn text."
+    }
+  }
+}

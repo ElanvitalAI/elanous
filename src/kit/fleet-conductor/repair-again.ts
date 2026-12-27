@@ -109,12 +109,17 @@ export async function repairAgainManyDoor(d: ConductorDeps, rs: readonly Omit<Re
   return out as RepairAgain[];
 }
 
-/** `eln autopilot goal repair`: the PR is open and still at the red head, or nothing is written. */
+/** `eln autopilot goal repair`: the read and ledger turn share the caller's time bound. */
 export async function repairAgainDoor(d: ConductorDeps, r: Omit<RepairAsk, 'failures'>, seatState: string, waitMs: number): Promise<RepairAgain> {
-  const now = d.ports.prView(r.pr);
+  const started = Date.now();
+  if (waitMs <= 0) return refused(`PR #${r.pr} could not be read in time`);
+  const now = d.ports.prView(r.pr, waitMs);
   if (!now) return refused(`PR #${r.pr} could not be read`);
   if (now.state === 'MERGED') return { outcome: 'merged', why: `PR #${r.pr} is MERGED` };
   if (now.state !== 'OPEN') return refused(`PR #${r.pr} is ${now.state}`);
   if (now.head !== r.head) return refused(`PR #${r.pr} moved to ${now.head.slice(0, 12)}`);
-  return repairAgain(d, { ...r, failures: newFailureNames(r.pr, r.head, seatState) }, waitMs);
+  const failures = newFailureNames(r.pr, r.head, seatState);
+  const left = waitMs - (Date.now() - started);
+  if (left <= 0) return refused(`PR #${r.pr} could not be repaired in time`);
+  return repairAgain(d, { ...r, failures }, left);
 }

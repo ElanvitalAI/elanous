@@ -67,10 +67,13 @@ export function salvageCheckout(worktree: string, checkouts: readonly string[], 
   return worktree;
 }
 
+/** Finished, and only its pull request was missing: with that pull request it is done, and the pull request says so too. */
+const onlyPrMissing = (end: ChildHarnessContinueResult): boolean => end.reason.startsWith('done without artifact');
+
 /** Pure: does this end get its leftover work pushed? Not when a supervisor stopped it · not when it is done with its PR. */
 export function needsSalvagePush(end: ChildHarnessContinueResult, stopped: boolean): boolean {
   if (stopped) return false;
-  if (end.state === 'done' && !end.reason.startsWith('done without artifact')) return false;
+  if (end.state === 'done' && !onlyPrMissing(end)) return false;
   return true;
 }
 
@@ -99,6 +102,8 @@ export interface SalvagePushResult {
   readonly pushed: boolean;
   readonly branch: string | null;
   readonly prUrl: string | null;
+  /** The result line of a finished goal: its number and head. */
+  readonly result?: string;
   /** One line for the end reason. */
   readonly line: string;
 }
@@ -106,7 +111,7 @@ export interface SalvagePushResult {
 /** A draft has no pregate receipt or reviewed contract yet: never fabricate either. Keep its compact card parseable. */
 export function salvageDraftBody(id: string, goal: string, state: ChildHarnessContinueResult['state'], branch: string, pregate?: SalvagePregateProof): string {
   const cell = goal.replace(/\s+/g, ' ').slice(0, 80);
-  const ready = pregate?.green === true;
+  const ready = state === 'done' && pregate?.green === true;
   const card = {
     card: 'pr-card@1',
     goal: { id: cell },
@@ -115,9 +120,9 @@ export function salvageDraftBody(id: string, goal: string, state: ChildHarnessCo
   };
   const pregateLine = ready
     ? `Pregate: GREEN (${pregate.status ?? 'PASS'}${pregate.host ? ` on ${pregate.host}` : ''}) — opened ready for review.`
-    : `Draft reason: ${pregate?.reason ?? 'no pregate receipt yet — run pregate before landing.'}`;
+    : `Draft reason: ${state !== 'done' ? `capsule ended ${state}; finish the work before review.` : pregate?.green === false ? pregate.reason : 'no pregate receipt yet — run pregate before landing.'}`;
   return [
-    `Capsule ${id.slice(0, 80)} ended ${state}; its ${ready ? 'verified' : 'unfinished'} work was preserved on \`${branch}\`.`,
+    `Capsule ${id.slice(0, 80)} ended ${state}; its ${ready ? 'verified' : state === 'done' ? 'finished' : 'unfinished'} work was preserved on \`${branch}\`.`,
     '', `Goal: ${cell}`, '', pregateLine, '', '<!-- pr-card@1 -->', '```json', JSON.stringify(card), '```',
     '', '## CONTRACT', 'No verified goal contract yet; attach the original contract before review.',
   ].join('\n');
@@ -143,6 +148,21 @@ export function ownCommits(git: (args: readonly string[]) => string, baseSha: st
   return untouched && untouched === tree(commit) ? '0' : own;
 }
 
+/** Commit any dirty work in the salvage checkout so pregate and salvagePush see the final commit. */
+export function commitSalvageWork(
+  id: string,
+  goal: string,
+  end: ChildHarnessContinueResult,
+  git: (args: readonly string[]) => string,
+): void {
+  if (!git(['status', '--porcelain']).trim()) return;
+  const state = onlyPrMissing(end) ? 'done' : end.state;
+  const firstLine = goal.trim().split('\n')[0]!.slice(0, 80);
+  git(['add', '-A']);
+  git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--no-verify',
+    '-m', `capsule ${id}: salvage of «${firstLine}»`, '-m', `The capsule ended ${state} (${end.reason.slice(0, 200)}) with this work uncommitted; the parent committed it (CHILD-HARNESS-SALVAGE-PUSH).`]);
+}
+
 /** Commit what is left, push it to `<prefix><id>`, open a draft PR. No change after the base → nothing pushed. */
 export function salvagePush(input: {
   readonly id: string;
@@ -159,13 +179,11 @@ export function salvagePush(input: {
   const { ops, policy } = input;
   const branch = `${policy.branchPrefix}${input.id}`;
   let pushed = false;
+  // 12-26: 6 bodies whose walk ended «pr ok» left drafts that said «ended blocked», so nobody checked or reviewed them.
+  const state = onlyPrMissing(input.end) ? 'done' : input.end.state;
   const firstLine = input.goal.trim().split('\n')[0]!.slice(0, 80);
   try {
-    if (!input.commit && ops.git(['status', '--porcelain']).trim()) {
-      ops.git(['add', '-A']);
-      ops.git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--no-verify',
-        '-m', `capsule ${input.id}: salvage of «${firstLine}»`, '-m', `The capsule ended ${input.end.state} (${input.end.reason.slice(0, 200)}) with this work uncommitted; the parent committed it (CHILD-HARNESS-SALVAGE-PUSH).`]);
-    }
+    if (!input.commit) commitSalvageWork(input.id, input.goal, input.end, ops.git);
     const commit = input.commit ?? 'HEAD';
     if (input.commit) { ops.git(['merge-base', '--is-ancestor', input.baseSha, commit]); ops.git(['update-ref', `refs/heads/${branch}`, commit]); }
     const ahead = ownCommits(ops.git, input.baseSha, commit, policy.remote);
@@ -186,16 +204,18 @@ export function salvagePush(input: {
     let head = '';
     try { head = ops.git(['symbolic-ref', '--quiet', '--short', `refs/remotes/${policy.remote}/HEAD`]).trim(); } catch { head = ''; }
     const base = head.startsWith(`${policy.remote}/`) ? head.slice(policy.remote.length + 1) : 'main';
-    const draft = input.pregate?.green !== true;
+    const draft = state !== 'done' || input.pregate?.green !== true;
     const prUrl = ops.openDraftPr({
       head: branch, base, title: `${policy.titlePrefix} ${firstLine}${cell ? ` (${cell})` : ''}`,
       draft,
-      body: salvageDraftBody(input.id, firstLine, input.end.state, branch, input.pregate)
+      body: salvageDraftBody(input.id, firstLine, state, branch, input.pregate)
         + (cell ? `\n\nCell: ${cell}\nProof scenes and expectations:\n${proofs.length ? proofs.map(p => `- ${p}`).join('\n') : 'Unmeasured: no proof scenes in this patch.'}` : ''),
     });
     if (!prUrl.trim()) throw new Error('Missing draft PR URL');
     input.record?.({ stage: 'draft', branch, prUrl });
-    return { pushed: true, branch, prUrl, line: `salvaged to ${prUrl} (${draft ? 'draft' : 'ready'} · ${branch})` };
+    const no = /\/pull\/(\d+)/.exec(prUrl)?.[1];
+    const result = cell && no && state === 'done' ? `CHILD_RESULT ${cell} pr=${no} head=${ops.git(['rev-parse', commit]).trim()}` : undefined;
+    return { pushed: true, branch, prUrl, ...(result ? { result } : {}), line: `salvaged to ${prUrl} (${draft ? 'draft' : 'ready'} · ${branch})` };
   } catch (error) {
     const detail = (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200);
     input.record?.({ stage: 'autopsy', branch, pushed, reason: detail });
@@ -213,8 +233,15 @@ export function salvagePush(input: {
 export function endAfterSalvage(end: ChildHarnessContinueResult, s: SalvagePushResult): ChildHarnessContinueResult {
   if (s.noChange) return { ...end, reply: `${end.reply}\nCAPSULE_NO_CHANGE ${s.noChange.goal} base=${s.noChange.base}` };
   if (!s.pushed || !s.prUrl) return s.line === 'nothing to salvage' ? end : { ...end, reason: `${end.reason} · ${s.line}` };
-  if (end.reason.startsWith('done without artifact')) {
-    return { ...end, state: 'done', reason: `${s.line} (was: ${end.reason})`, reply: `${end.reply}\n${s.prUrl}` };
+  if (onlyPrMissing(end)) {
+    // The body wrote «pr=none» before its pull request existed, and the conductor reads the first such line.
+    let reply = end.reply;
+    if (s.result) {
+      const own = new RegExp(`^CHILD_RESULT ${s.result.split(' ')[1]!.replaceAll('.', '\\.')} pr=none(?: head=\\S+)?`, 'gm');
+      reply = reply.replace(own, s.result);
+      if (!reply.includes(s.result)) reply += `\n${s.result}`;
+    }
+    return { ...end, state: 'done', reason: `${s.line} (was: ${end.reason})`, reply: `${reply}\n${s.prUrl}` };
   }
   return { ...end, reason: `${end.reason} · ${s.line} — continue there`, reply: `${end.reply}\n${s.prUrl}` };
 }

@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,7 +60,7 @@ test('E3: the same recipe ⊕ input past runaway_max inside the window is refuse
 test('E5: hematopoiesis.yaml without pool.runaway_max fails closed', () => {
   const dir = mkdtempSync(join(tmpdir(), 'elan-stem-'));
   try {
-    const raw = parse(readFileSync(new URL('../../../graphs/elans/hematopoiesis.yaml', import.meta.url), 'utf8'));
+    const raw = readGraphFile(fileURLToPath(new URL('../../../graphs/elans/hematopoiesis.yaml', import.meta.url)));
     delete raw.pool.runaway_max;
     const path = join(dir, 'h.yaml');
     writeFileSync(path, stringify(raw));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/SUBAGENT-VERB-MAKE-L2B": {
+      "expect": "green",
+      "reason": "Exercises createSubagentFleetDriver + createMakeL2bSubagentPort + CapsuleView CoW overlay: changed tests & changed-typecheck before commit, test-slot wait, L3 service-start promotion without burning attempt, and #55144 failure/abort paths.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

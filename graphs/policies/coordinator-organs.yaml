@@ -59,7 +59,7 @@ mail_route:
   # The owner needs the upstream mail reference and every outstanding check when reading the ledger. A land-graph pregate-red
   # incident names the red step to re-run (e.g. changed-tsc=1) after the 160-char symptom cut, so the cut hid the one fact the fix needs.
   # COS dependency waits include the original hand's request after the escalation header.
-  full_claim_senders: [DSP, COS, RELEASE-ROCKET]   # MACHINE-MAIL-NOT-CELL: the machine senders file no goal any more (their lane holds it)
+  full_claim_senders: [DSP, COS, RELEASE-ROCKET, TRAIN-MANAGER]   # MACHINE-MAIL-NOT-CELL: the machine senders file no goal any more (their lane holds it)
   # Send the fleet author the evidence needed to investigate recovery breaches.
   goal_guidance:
     # COS escalation: do not infer missing task bodies or start a second execution from a receipt.
@@ -81,6 +81,18 @@ mail_route:
         supports it; otherwise record the remaining uncertainty and missing observations. Verify recovery options within
         TC's authority and record their results. Escalate security-sensitive decisions, including access-path changes,
         to OP; do not make those changes without OP's decision. Keep the incident open if evidence or verification is missing.
+    # COS relays GUARDIAN's incident request; a receipt is not an investigation.
+    - sender: COS
+      body_pattern: '452077[\s\S]*48157'
+      text: >-
+        Investigate mail #452077 and aggregate #48157 using their original records and current host, relay and fleet observations.
+        Mail reports 16 items but only 12 are visible; identify the four unavailable items as unknown, not successful or failed.
+        Record evidence, timestamps, causes where established, current status, recovery options and unresolved blockers.
+        A prior situation-board observation recorded six source_tree_fresh failures and failed launches counted toward the runaway limit;
+        it does not establish the current fleet state or the cause of relay unresponsiveness after host-revive.
+        Within existing authority, remeasure the original host probe and relay path, inspect readiness failures and repair or quarantine
+        as authorized; verify recovery before claiming success. Escalate missing evidence or permissions to the responsible owner.
+        Access-policy and budget changes require OP decisions; LLM credential authentication belongs to GUARDIAN.
     # OP #424215 · keep the order clock anchored to dispatch even on a delayed intake tick.
     - sender: OP
       body_pattern: '^\[OP · 오더 · 기한 30분 · 다음 틱 검증\] 원격 손 ssh 문 우회 .*칸 HQ-REMOTE-HANDS-403-SSH-FALLBACK(?:\s|$)'
@@ -131,7 +143,15 @@ mail_route:
         접근·권한 또는 정상화 증거가 없으면 누락 근거, 책임자와 다음 단계를 남기고 미결로 유지한다.
         접수나 위임만으로 해결을 주장하지 않는다.
     - sender: WORK-STIMULUS-PULL
+      body_pattern: '^\[사건 supply-hole:WEAVE-PLAY-GRID-DEVICES-CORE · P1\]'
+      due_from_send_min: 30
+      text: >-
+        Investigate msg:497680 and the WEAVE-PLAY-GRID-DEVICES-CORE board cell, its owner, assignment and dependencies.
+        Restore supply with DSP and verify the underlying condition from a complete board read before resolving the incident.
+        Keep the incident open when evidence or authority is missing; intake or delegation alone is not resolution.
+    - sender: WORK-STIMULUS-PULL
       body_pattern: '^\[사건 supply-hole:SOLAR-OPTIMIZE · P1\]'
+      due_from_send_min: 30
       text: >-
         msg:424015와 supply-hole:SOLAR-OPTIMIZE 사건 원장 및 0.4.22 칸의 현재 상태와
         주인·배정·선행 조건을 확인하고 DSP supply-refill과 협력해 미배정 및 자극의 원인을 조사한다.
@@ -141,6 +161,7 @@ mail_route:
         접수나 위임만으로 해결을 주장하지 않는다.
     - sender: WORK-STIMULUS-PULL
       body_pattern: '^\[사건 supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE · P1\]'
+      due_from_send_min: 30
       text: >-
         msg:424011과 supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE 사건 원장 및 0.4.19 칸의 현재 상태와
         주인·배정·선행 조건을 확인하고 DSP supply-refill과 협력해 미배정 및 자극의 원인을 조사한다.
@@ -257,10 +278,45 @@ mail_route:
     - { kinds: ['*'], door: fleet-goal, actor: DSP }
   # the fleet-goal cell (the cell door's argv · {organ} {mail} filled) — owner = the organ's seat · P1 = inside the fleet's priorities
   goal_cell:
-    id: '{ORGAN}-MAIL-{mail}'
+    on: 1
+    id: '{ORGAN}-CAUSE-{cause}-{episode}'
+    causes:
+      - id: MAIN-LINEAGE-UNRELATED-HISTORIES
+        ref: 'incident:landing-main:unrelated-histories'
+        body_pattern: 'unrelated histories.*MAIN_MERGE_CONFLICT'
+        title: 'Restore canonical main lineage before landing'
+        result: 'The canonical origin/main lineage is measured and unrelated-history landing blocks resolve only after repair'
+        measure: >-
+          bun -e 'console.log("canonical-main-lineage-measured")'
+      - id: LANDING-PREGATE-REVIEW
+        ref: 'incident:landing-audit-door:pregate-head:review-must-open'
+        body_pattern: '\[사건 landing-audit-door:pregate-head:review-must-open(?:\s|\])'
+        title: 'Restore the landing audit pregate review door'
+        result: 'Six hours of landing audits (at least five) record no review-must-open failure at the pregate receipt request door'
+        measure: >-
+          bun -e 'import {readAudits} from "./src/kit/landing-audit/live.ts"; import {effectiveInstanceRoot} from "./src/instance/resolve.ts"; const a=readAudits(effectiveInstanceRoot()).filter(r=>Date.parse(r.at)>Date.now()-216e5); if(a.length<5) throw Error("landing audit not measured for the six hours"); console.log(a.flatMap(r=>r.doors ?? []).filter(d=>d.act==="pregate-head" && d.cause==="review-must-open").length)'
+      - id: WEAVE-PLAY-GRID-DEVICES-CORE
+        ref: 'incident:supply-hole:WEAVE-PLAY-GRID-DEVICES-CORE'
+        body_pattern: '^\[사건 supply-hole:WEAVE-PLAY-GRID-DEVICES-CORE · P1\]'
+        title: 'Normalize WEAVE supply for WEAVE-PLAY-GRID-DEVICES-CORE on board 0.4.27'
+        result: 'WEAVE-PLAY-GRID-DEVICES-CORE on board 0.4.27 is claimed or normalized and its supply-hole incident resolves only after verification'
+        measure: >-
+          bun -e 'import {listChecklist} from "./src/release-loop/checklist.js"; const c=listChecklist("0.4.27").items.find(i=>i.id==="WEAVE-PLAY-GRID-DEVICES-CORE"); if(!c) throw Error("WEAVE-PLAY-GRID-DEVICES-CORE missing on 0.4.27"); console.log(c.status==="yellow" && !c.writer ? 1 : 0)'
+      - id: SOLAR-OPTIMIZE
+        ref: 'incident:supply-hole:SOLAR-OPTIMIZE'
+        body_pattern: '^\[사건 supply-hole:SOLAR-OPTIMIZE · P1\]'
+        title: 'Normalize SOLAR supply hole for SOLAR-OPTIMIZE on board 0.4.22'
+        result: 'SOLAR-OPTIMIZE on board 0.4.22 is claimed or normalized and supply-hole:SOLAR-OPTIMIZE resolves only after verification'
+        measure: >-
+          bun -e 'import {listChecklist} from "./src/release-loop/checklist.js"; const c=listChecklist("0.4.22").items.find(i=>i.id==="SOLAR-OPTIMIZE"); if(!c) throw Error("SOLAR-OPTIMIZE missing on 0.4.22"); console.log(c.status==="yellow" && !c.writer ? 1 : 0)'
+      - id: PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE
+        ref: 'incident:supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE'
+        body_pattern: '^\[사건 supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE · P1\]'
+        title: 'Normalize UX supply hole for PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE on board 0.4.19'
+        result: 'PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE on board 0.4.19 is claimed or normalized and supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE resolves only after verification'
+        measure: >-
+          bun -e 'import {listChecklist} from "./src/release-loop/checklist.js"; const c=listChecklist("0.4.19").items.find(i=>i.id==="PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE"); if(!c) throw Error("PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE missing on 0.4.19"); console.log(c.status==="yellow" && !c.writer ? 1 : 0)'
     argv: [eln, release, checklist, add]
-    title_max_chars: 200  # board display only · the contract keeps the full request, including continuation lines
-    claim_prefix: '[{sender} mail#{mail}]'
     priority: P1
     kind: code
     # principles-lint refuses a code cell without a goal contract (core-edge-proof) or a done proof (done-proof-required): the

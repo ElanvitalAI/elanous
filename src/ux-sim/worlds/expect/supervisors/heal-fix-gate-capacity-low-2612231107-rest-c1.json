@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-GATE-CAPACITY-LOW-2612231107-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-25 HEAL-FIX-GATE-CAPACITY-LOW-2612231107-REST-C1",
+      "reason": "Replaying Gate capacity low wakes spot-workers, keeps the rest of WATCH and gate-desk running, and closes/resumes automatically when capacity returns without manual clearing."
+    }
+  }
+}

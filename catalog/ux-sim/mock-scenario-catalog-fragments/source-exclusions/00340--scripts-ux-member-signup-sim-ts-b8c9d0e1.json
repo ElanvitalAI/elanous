@@ -1,0 +1,4 @@
+{
+  "path": "scripts/ux/member-signup-sim.ts",
+  "reason": "Standalone UX fixture script used by its focused test; it is not a reusable device catalog entry."
+}

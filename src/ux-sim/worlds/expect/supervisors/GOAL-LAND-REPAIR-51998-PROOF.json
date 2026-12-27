@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-LAND-REPAIR-51998-PROOF":{"expect":"green","greenSince":"2026-12-26","reason":"Reconciliation preserves unknown PRs and the simulated land tick admits only a same-head green receipt."}}}

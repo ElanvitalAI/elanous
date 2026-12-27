@@ -1,3 +1,4 @@
+import { measureFailures } from '../ux-sim/sim-world/supervisors/SMART-RECEIPT-GAPS-WIN.js';
 import { expect, test } from 'bun:test';
 import { reviewIsolation, simWorldScenarios } from '../ux-sim/sim-world/land/win-real-machine-gate.js';
 import { mergeFixture } from '../ux-sim/sim-world/land/smart-receipt-common.js';
@@ -5,6 +6,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLiveReviewHold } from './review-hold.js';
+import { appendLedger } from './land-graph.js';
+import { failureIds, matchesRunnerBaseline, runOnce, runnerJournal, runnerPolicy } from './win-receipt-runner.js';
 import { landTrainPolicyPath } from './train/live.js';
 import { winPolicy, winStore } from './win-real-machine.js';
 import { winPolicy as directWinPolicy } from './win-real-machine-policy.js';
@@ -50,6 +53,12 @@ const waiver = { pr: pr.number, head, result: 'waived', by: 'OP', reason: 'lab o
 function fixture(run: (store: ReturnType<typeof winStore>, root: string) => void) {
   const root = mkdtempSync(join(tmpdir(), 'win-gate-'));
   try { run(winStore(root, () => patchId), root); }
+  finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+async function asyncFixture(run: (store: ReturnType<typeof winStore>, root: string) => Promise<void>) {
+  const root = mkdtempSync(join(tmpdir(), 'win-gate-'));
+  try { await run(winStore(root, () => patchId), root); }
   finally { rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -196,6 +205,125 @@ test('review request throws: Windows PR stays queued and the next unrelated PR b
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('merge alone carries runner-backed baseline waiver', () => asyncFixture(async (_, root) => {
+  const f = mergeFixture(root);
+  await measureFailures(root, f, pr.number, ['A']);
+  const store = winStore(root, f.patch, undefined, f.repo);
+  store.write({ ...waiver, head: f.oldHead, baseline: true, reason: '기준선 실패 재현' });
+  expect(store.decide({ ...pr, head: f.oldHead })).toBe('waived');
+  expect(store.decide({ ...pr, head: f.newHead })).toBe('waived');
+  expect(() => store.write({ ...waiver, head: f.oldHead, baseline: true, reason: '기준선 아님' })).toThrow();
+  expect(() => store.write({ ...waiver, head: f.oldHead, baseline: true, reason: 'baseline is not the issue' })).toThrow();
+  expect(store.decide({ ...pr, head: f.overlap })).toBe('missing');
+}), 30000);
+
+test('same patch cannot carry PASS across another Windows path on main', () => fixture((_, root) => {
+  const f = mergeFixture(root);
+  const store = winStore(root, f.patch, undefined, f.repo);
+  store.write({ ...pass, head: f.oldHead });
+  expect(store.decide({ ...pr, head: f.newHead })).toBe('receipt-pass');
+  expect(store.decide({ ...pr, head: f.overlap })).toBe('missing');
+}), 30000);
+
+test('latest matching FAIL supersedes a PASS even across a main merge', () => fixture((_, root) => {
+  const f = mergeFixture(root);
+  const store = winStore(root, f.patch, undefined, f.repo);
+  store.write({ ...pass, head: f.oldHead });
+  store.write({ ...pass, head: f.newHead, result: 'fail', summary: '2 pass · 1 fail' });
+  expect(store.decide({ ...pr, head: f.oldHead })).toBe('receipt-fail');
+  expect(store.decide({ ...pr, head: f.overlap })).toBe('missing');
+}), 30000);
+
+test('RED sim scene with different failure identifiers does not carry baseline waiver', () => asyncFixture(async (_, root) => {
+  const f = mergeFixture(root);
+  const store = winStore(root, f.patch, undefined, f.repo);
+  expect(failureIds(JSON.stringify({
+    pass: 0, fail: 0, green: 0, red: 1, failures: ['scene:desktop/s1'],
+  }))).toBeUndefined();
+  const runA = JSON.stringify(['scene', 'desktop/s1', 's1', 1, 'legacy=fail', 'expected A']);
+  const runB = JSON.stringify(['scene', 'desktop/s1', 's1', 1, 'legacy=fail', 'expected B']);
+  const runC = JSON.stringify(['scene', 'desktop/s1', 's1', 2, 'legacy=fail', 'expected C']);
+  const mainIds = failureIds(JSON.stringify({ pass: 0, fail: 0, green: 0, red: 1, failures: [runA, runC] }));
+  const topicIds = failureIds(JSON.stringify({ pass: 0, fail: 0, green: 0, red: 1, failures: [runB] }));
+  const sameIds = failureIds(JSON.stringify({ pass: 0, fail: 0, green: 0, red: 1, failures: [runA] }));
+  expect(mainIds).toHaveLength(2);
+  expect(topicIds).toHaveLength(1);
+  expect(topicIds).not.toEqual(sameIds);
+
+  // Exercise runOnce on a real sim-scene PR and verify run.ps1 extracts per-run/verdict/firstDiff failure IDs.
+  f.git('checkout', '-q', 'main');
+  mkdirSync(join(f.repo, 'src/ux-sim/sim-world/desktop'), { recursive: true });
+  mkdirSync(join(f.repo, 'src/ux-sim/worlds/packs/desktop'), { recursive: true });
+  f.commit('src/ux-sim/sim-world/desktop/s1.ts', "import '../../../platform/win-scene.js';\n");
+  f.commit('src/ux-sim/worlds/packs/desktop/s1.yaml', 'scenarios: [{id: s1, module: src/ux-sim/sim-world/desktop/s1.ts}]\n');
+  f.git('update-ref', 'refs/remotes/origin/main', 'main');
+  f.git('checkout', '-qb', 'scene-pr');
+  mkdirSync(join(f.repo, 'src/platform'), { recursive: true });
+  const sceneHead = f.commit('src/platform/win-scene.ts', 'export const winScene = 1;\n');
+  const sceneBase = f.git('merge-base', 'origin/main', sceneHead).trim();
+  const scenePr = { number: 125, head: sceneHead, files: ['src/platform/win-scene.ts'], title: 'scene', author: 'OP', base: 'main', draft: false, state: 'OPEN' as const };
+  appendLedger(root, { pr: scenePr.number, head: sceneHead, mode: 'live', event: 'decision', action: 'hold', at: new Date().toISOString(), why: 'win-real-machine-missing' });
+  let capturedScript = '';
+  let runs = 0;
+  const policy = runnerPolicy();
+  const runResult = await runOnce({
+    root, repo: f.repo, pr: scenePr.number, store,
+    open: () => [scenePr],
+    hosts: () => [{ host: sceneHead.slice(0, 12), tags: [policy.host_tag, 'role:' + policy.host_role], roles: [], hq: false, paid: false, paidApproved: false, health: 'healthy' }],
+    remote(cmd, args) {
+      if (cmd === 'scp') capturedScript = readFileSync(args.at(-2)!, 'utf8');
+      const body = Buffer.from(args.at(-1)!, 'base64').toString('utf16le');
+      if (cmd === 'ssh' && body.includes('run.ps1')) {
+        const failures = runs++ ? [runA, runC] : [runB];
+        return { status: 0, stdout: JSON.stringify({ pass: 0, fail: 0, green: 0, red: 1, failures }) };
+      }
+      return { status: 0, stdout: '' };
+    },
+  });
+  expect(runResult.reason).toBe('fail');
+  expect(runs).toBe(2);
+  expect(capturedScript).not.toContain("'scene:desktop/s1'");
+  expect(capturedScript).toContain('$receipt.runs');
+  expect(capturedScript).toContain('$_.verdicts.PSObject.Properties');
+  expect(capturedScript).toContain('$_.firstDiff');
+  expect(capturedScript).toContain('$receipt.why');
+  store.write({ ...waiver, pr: scenePr.number, head: sceneHead, baseline: true, reason: '기준선 실패 재현' });
+  expect(matchesRunnerBaseline(root, scenePr.number, sceneHead, sceneBase)).toBe(false);
+  expect(store.decide({ number: scenePr.number, head: sceneHead, files: scenePr.files })).toBe('missing');
+
+  // Matching subset of failing RED scene runs carries baseline waiver across main merge.
+  const base = f.git('merge-base', 'main', f.oldHead).trim();
+  const journal = runnerJournal(root);
+  mkdirSync(join(journal, '..'), { recursive: true });
+  writeFileSync(journal, JSON.stringify({
+    at: new Date().toISOString(),
+    pr: pr.number,
+    head: f.oldHead,
+    attempt: 1,
+    reason: 'fail',
+    summary: '0 pass · 0 fail · 장면 1 RED',
+    pair: {
+      writer: 'win-receipt-runner',
+      main: { head: base, base, hostKind: policy.host_tag, failures: mainIds },
+      topic: { head: f.oldHead, base, hostKind: policy.host_tag, failures: sameIds },
+    },
+  }) + '\n');
+  store.write({ ...waiver, head: f.oldHead, baseline: true, reason: '기준선 실패 재현' });
+  expect(matchesRunnerBaseline(root, pr.number, f.oldHead, base)).toBe(true);
+  expect(store.decide({ ...pr, head: f.oldHead })).toBe('waived');
+  expect(store.decide({ ...pr, head: f.newHead })).toBe('waived');
+}), 30000);
+
+test('intermediate receipt for another patch preserves valid baseline waiver across main merge', () => asyncFixture(async (_, root) => {
+  const f = mergeFixture(root);
+  await measureFailures(root, f, pr.number, ['A']);
+  const store = winStore(root, f.patch, undefined, f.repo);
+  store.write({ ...waiver, head: f.oldHead, baseline: true, reason: '기준선 실패 재현' });
+  store.write({ ...pass, head: f.changed, result: 'fail', summary: '1 pass · 1 fail' });
+  expect(store.decide({ ...pr, head: f.newHead })).toBe('waived');
+  expect(store.decide({ ...pr, head: f.overlap })).toBe('missing');
+}), 30000);
+
 test('real-machine pass carries across a docs-only descendant, not a Windows descendant', async () => {
   const root = mkdtempSync(join(tmpdir(), 'win-descendant-'));
   try {
@@ -212,5 +340,30 @@ test('real-machine pass carries across a docs-only descendant, not a Windows des
     expect(store.decide({ ...pr, head: docs })).toBe('receipt-fail');
     store.write({ ...waiver, head: f.oldHead });
     expect(store.decide({ ...pr, head: docs })).toBe('missing');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('newer non-baseline waiver on same head does not resurrect earlier baseline waiver across main merge', () => asyncFixture(async (_, root) => {
+  const f = mergeFixture(root);
+  await measureFailures(root, f, pr.number, ['A']);
+  const store = winStore(root, f.patch, undefined, f.repo);
+  store.write({ ...waiver, head: f.oldHead, baseline: true, reason: '기준선 실패 재현' });
+  store.write({ ...waiver, head: f.oldHead, reason: 'lab offline' });
+  expect(store.decide({ ...pr, head: f.newHead })).toBe('missing');
+}), 30000);
+
+test('exact pass vs latest fail uses exact.patchId for forward carry check', () => {
+  const root = mkdtempSync(join(tmpdir(), 'win-exact-fail-'));
+  try {
+    const f = mergeFixture(root);
+    f.git('checkout', '-q', '--detach', f.oldHead);
+    mkdirSync(join(f.repo, 'docs/conductor'), { recursive: true });
+    const docs = f.commit('docs/conductor/notes.md', 'docs only\\n');
+    const store = winStore(root, f.patch, undefined, f.repo);
+    store.write({ ...pass, head: f.oldHead });
+    store.write({ ...pass, head: f.changed, result: 'fail', summary: '1 pass · 1 fail' });
+    expect(store.decide({ ...pr, head: f.oldHead })).toBe('receipt-pass');
+    store.write({ ...pass, head: docs, result: 'fail', summary: '1 pass · 1 fail' });
+    expect(store.decide({ ...pr, head: f.oldHead })).toBe('receipt-fail');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

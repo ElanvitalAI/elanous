@@ -1,60 +1,62 @@
-graph_id: work-ops-action
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: work-ops-action
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 launcher: graph-run
-entry_node: execute
-terminal_nodes: [done, failed]
+entry: execute
+terminal: [ done, failed ]
 terminal_status: { done: done, failed: failed }
 nodes:
-  - node_id: execute
-    kind: subgraph
-    recipe: none
+  - id: execute
+    type: subgraph
     max_visits: 1
     call: verb-execute@1
     budget: { inner_steps: 2 }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence, undo] }
-  - node_id: verify
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence, undo ] }
+  - id: verify
+    type: subgraph
     max_visits: 1
     call: verb-verify@1
     budget: { inner_steps: 16 }
-    input:
+    with:
       prior: $execute.result
-    contract: { inputs: [ask, context, prior], tools: read-and-run-tests, outputs: [result, evidence] }
-  - node_id: remember
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: read-and-run-tests, outputs: [ result, evidence ] }
+  - id: remember
+    type: subgraph
     max_visits: 1
     call: verb-remember@1
     budget: { inner_steps: 2 }
-    input:
+    with:
       prior: $verify.result
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - node_id: autopsy
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - id: autopsy
+    type: subgraph
     max_visits: 1
     call: autopsy@1
     budget: { inner_steps: 2 }
-    input:
+    with:
       context: { death: { kind: run-died, text: "A work step failed." } }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+      prior: { result: $execute.result, undo: $execute.undo }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - from: execute
     on: outcome
     map: { done: verify, failed: autopsy, rework: autopsy, needs-human: autopsy }
-    fallback: [{ node: autopsy, requires: [] }]
+    fallback: [ { node: autopsy, requires: [] } ]
   - from: verify
     on: outcome
     map: { done: remember, failed: autopsy, rework: autopsy, needs-human: autopsy }
-    fallback: [{ node: autopsy, requires: [] }]
+    fallback: [ { node: autopsy, requires: [] } ]
   - from: remember
     on: outcome
     map: { done: done, failed: autopsy, rework: autopsy, needs-human: autopsy }
-    fallback: [{ node: autopsy, requires: [] }]
+    fallback: [ { node: autopsy, requires: [] } ]
   - from: autopsy
     on: outcome
     map: { recover: failed, re-author: failed, split: failed, land-repair: failed, needs-human: failed, no-action: failed }
-    fallback: [{ node: failed, requires: [] }]
+    fallback: [ { node: failed, requires: [] } ]

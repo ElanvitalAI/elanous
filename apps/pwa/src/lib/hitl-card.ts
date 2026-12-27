@@ -10,7 +10,7 @@ import type { OpenDecision } from './decisions-api';
 export interface HitlSurfaces { badge: boolean; os: boolean; push: boolean; telegram: boolean }
 export type HitlDecision = OpenDecision & { tier?: string; surfaces?: HitlSurfaces; ask?: { organ: string; node: string } };
 
-export interface HitlPagePolicy { readonly pollVisibleMs: number; readonly pollHiddenMs: number; readonly pulseMs: number }
+export interface HitlPagePolicy { readonly pollVisibleMs: number; readonly pollHiddenMs: number; readonly pulseMs: number; readonly approvalMaxAgeMs: number }
 
 const positiveInt = (value: unknown, field: string): number => {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error(`desktop-hitl-card: ${field} must be a positive integer`);
@@ -23,7 +23,8 @@ export function parseHitlPagePolicy(raw: unknown): HitlPagePolicy {
   if (!doc || typeof doc !== 'object' || doc.version !== 1) throw new Error('desktop-hitl-card: version must be 1');
   const p = doc.page;
   if (!p || typeof p !== 'object') throw new Error('desktop-hitl-card: page must be a map');
-  return { pollVisibleMs: positiveInt(p.poll_visible_ms, 'page.poll_visible_ms'), pollHiddenMs: positiveInt(p.poll_hidden_ms, 'page.poll_hidden_ms'), pulseMs: positiveInt(p.pulse_ms, 'page.pulse_ms') };
+  return { pollVisibleMs: positiveInt(p.poll_visible_ms, 'page.poll_visible_ms'), pollHiddenMs: positiveInt(p.poll_hidden_ms, 'page.poll_hidden_ms'), pulseMs: positiveInt(p.pulse_ms, 'page.pulse_ms'),
+    approvalMaxAgeMs: positiveInt(p.approval_max_age_hours, 'page.approval_max_age_hours') * 3_600_000 };
 }
 
 let cached: HitlPagePolicy | null = null;

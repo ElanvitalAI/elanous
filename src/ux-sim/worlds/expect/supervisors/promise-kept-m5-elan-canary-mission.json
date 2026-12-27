@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-M5-ELAN-CANARY-MISSION": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-M5-ELAN-CANARY-MISSION",
+      "reason": "Daily canary records external workdir as a workdir hint (invalidating hint-free completion) while keeping world-supplied locations hint-free; existing proof scene checks remain green."
+    }
+  }
+}

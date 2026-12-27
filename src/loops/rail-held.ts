@@ -1,6 +1,7 @@
 // RAIL-SAYS-WHY-IT-WAITS: on 12-23 the 5-minute spacing ended at 14:00 by its own end time, the default of 60 minutes came back, and a GREEN
 // build with the repair the fleet waited for sat until somebody looked. What holds the next install is said once, when it begins.
 import { Database } from 'bun:sqlite';
+import { noInstallUntil } from './rail-landing-policy.js';
 import { triggerRegistryPath } from './trigger-ledger-read.js';
 
 export interface Held { key: string; text: string; to?: string }
@@ -9,6 +10,8 @@ const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { timeZon
 
 /** Only asked while a GREEN build newer than the installed one waits. `null` = nothing holds it for `sayMin` or longer. */
 export function railHeld(root: string, base: string, now: number, c: { due: number; spacingMin: number; sayMin: number; ask?: { id: string; actor: string; why: string } }): Held | null {
+  const until = noInstallUntil(root, now);
+  if (until) return { key: `${base}/no-start-${until}`, text: `rail-on-landing.yaml#no_start holds every install until ${clock(until)}` };
   if (c.ask) return { key: `${base}/ask-${c.ask.id}`, text: c.ask.why, to: c.ask.actor };
   const long = c.sayMin * 60_000;
   let t: Trigger | null = null;

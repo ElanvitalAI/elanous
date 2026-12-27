@@ -1,0 +1,15 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: verified-landing-approval-check, version: 1.0.0, layer: flow, purpose: Verify then land }
+entry: verify
+terminal: [done, failed]
+nodes:
+  - { id: verify, type: verify, gate: same-head, max_visits: 1, budget: { inner_steps: 16 } }
+  - id: land
+    type: execute
+    max_visits: 1
+    budget: { inner_steps: 4 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence, undo] }
+    with: { action: land, auto: true, context: { action: land, undo: reverse-land } }
+edges:
+  - { from: verify, on: outcome, map: { done: land, rework: failed, needs-human: failed, failed: failed } }
+  - { from: land, on: outcome, map: { done: done, rework: failed, needs-human: failed, failed: failed } }

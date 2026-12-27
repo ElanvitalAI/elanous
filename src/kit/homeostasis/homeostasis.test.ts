@@ -163,6 +163,10 @@ test('repo contract: GUARDIAN · RUN-DOCTOR · TRAIN-MANAGER adopt homeostasis w
   const dir = join(REPO, 'graphs', 'loop-agents', 'guardian', 'homeostasis');
   for (const f of readdirSync(dir)) expect({ f, errors: parsePlaybook(readFileSync(join(dir, f), 'utf8')).errors }).toEqual({ f, errors: [] });
   expect(parsePlaybook(readFileSync(join(REPO, 'graphs', 'policies', 'homeostasis-default-playbook.yaml'), 'utf8')).errors).toEqual([]);
+  // `hand workspace gc` without a scope refuses (exit 1): one such door in the disk duty kept it from ever counting as done
+  const gc = readdirSync(dir).flatMap(f => parsePlaybook(readFileSync(join(dir, f), 'utf8')).pb!.nodes.filter(n => n.op === 'doors.run').flatMap(n => n.doors)).filter(d => d.slice(0, 3).join(' ') === 'hand workspace gc');
+  expect(gc.length).toBeGreaterThan(0);
+  for (const d of gc) expect({ d, scoped: d.some(a => a === '--worktrees' || a === '--test-folders' || a === '--seat') }).toEqual({ d, scoped: true });
   expect(parseKitPolicy(readKitPolicyRaw()).errors).toEqual([]);
 });
 
@@ -298,6 +302,37 @@ test('periodic load hold release failure propagates to playbook-done and skips d
     expect(doneRow?.ok).toBe(false);
     expect(doneRow?.failed?.length).toBeGreaterThan(0);
     expect(existsSync(join(root, 'homeostasis', 'duty-facts', 'guardian.disk-pressure.GUARDIAN.json'))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('macOS fseventsd read failure is recorded separately without failing playbook-done or skipping duty fact update', () => {
+  const root = mkdtempSync(join(tmpdir(), 'homeostasis-fseventsd-unreadable-'));
+  try {
+    const p = kitPorts(root);
+    const rows: Record<string, unknown>[] = [];
+    const ports = {
+      ...p,
+      hosts: () => [{ host: 'mac-node', hq: false, tags: ['os:macos'], health: 'healthy', note: null }],
+      diskSpace: () => ({ totalGb: 1000, freeGb: 300 }),
+      fileWatcherMemory: () => null,
+      card: () => {},
+      row: (row: Record<string, unknown>) => { rows.push(row); p.row(row); },
+    };
+    const res = runPlaybook('graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml', 'K-GUARDIAN-DUTY-DISK', ports, {
+      owner: 'guardian',
+      duty: 'disk-pressure',
+      by: 'GUARDIAN',
+      degraded: false,
+      forbidArgv: [],
+    });
+    expect(res.failed).toEqual([]);
+    expect(rows.some(r => r.kind === 'file-watcher-memory' && r.host === 'mac-node' && r.outcome === 'unreadable')).toBe(true);
+    const doneRow = rows.find(r => r.kind === 'playbook-done') as { ok?: boolean; failed?: string[] } | undefined;
+    expect(doneRow?.ok).toBe(true);
+    expect(doneRow?.failed).toEqual([]);
+    expect(existsSync(join(root, 'homeostasis', 'duty-facts', 'guardian.disk-pressure.GUARDIAN.json'))).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

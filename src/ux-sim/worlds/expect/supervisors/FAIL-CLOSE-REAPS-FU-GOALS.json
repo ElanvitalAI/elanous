@@ -14,7 +14,7 @@
     "supervisors/FAIL-CLOSE-REAPS-LEDGER-BUSY": {
       "expect": "green",
       "greenSince": "2026-12-21",
-      "reason": "Ledger contention defers closure until retry can retire goals."
+      "reason": "Ledger contention queues closure and the next run retires goals and closes without a second close command."
     }
   }
 }

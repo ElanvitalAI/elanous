@@ -21,7 +21,8 @@ const options = (files: Record<string, string>) => ({
 });
 
 type ParsedGraph = {
-  graph_id: string;
+  graph_id?: string;
+  graph?: { id?: string };
   runner_inputs?: unknown;
   nodes: Array<{ call?: string; contract?: { inputs?: string[]; outputs?: string[] } }>;
 };
@@ -53,6 +54,8 @@ const REFERENCE_GRAPH = 'implement-loop.yaml';
  *    계약이 붙는 순간 «빨강»이 되어 여기서 지우라고 말한다(스스로 은퇴하는 면제).
  */
 const CONTRACTLESS_EXEMPT: Record<string, string> = {
+  'browser-session-stall.yaml': 'legacy browser stall graph has no node contracts yet; add contracts before removing this debt row',
+  'credential-renewal.yaml': 'legacy credential renewal graph has no node contracts yet; add contracts before removing this debt row',
   'plan-loop.yaml': '노드 4개 «전부» contract 가 없다 — 계약이 서면 이 줄을 지운다',
 };
 
@@ -352,7 +355,7 @@ describe('graph-contract-flow', () => {
       const graph = parsed.get(graphName)!;
       const actual = declaredRunnerInputs(graph, graphName);
       const otherOutputs = new Set([...parsed]
-        .filter(([, other]) => other.graph_id !== graph.graph_id)
+        .filter(([otherName]) => otherName !== graphName)
         .flatMap(([, other]) => other.nodes.flatMap(node => node.contract?.outputs ?? [])));
       const normalizedOtherOutputs = new Set([...otherOutputs].map(name => name.replace(/[-_]/g, '').toLowerCase()));
       const consumedInputs = new Set(graph.nodes.flatMap(node => node.contract?.inputs ?? []));
@@ -379,7 +382,7 @@ describe('graph-contract-flow', () => {
       const outputs = new Set(graph.nodes.flatMap(node => node.contract?.outputs ?? []));
       return declaredRunnerInputs(graph, graphName)
         .filter(input => outputs.has(input))
-        .map(input => `${graph.graph_id}:${input}`);
+        .map(input => `${graph.graph_id ?? graph.graph?.id}:${input}`);
     });
     // `worktree` enters research-loop from the shared runner, then cleanup and
     // pr-head-checkout return its updated value. Keep that intentional overlap

@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { resolve } from 'node:path';
 import { checkWeaveFiles, operationsGraphFiles, weaveFromOldForm, writeWeaveFile } from '../../../graph-v2/from-old-form.js';
 import { lowerGraphV2 } from '../../../graph-v2/lower.js';
@@ -71,6 +72,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const stops = { command: writeWeaveFile(from('command', old.replace('recipe: none', 'recipe: cmd:danger')), out('command')), word: writeWeaveFile(from('word', `${old}mystery: true\n`), out('word')) };
     const written = { first: first.status, second: second.status, sameBytes: readFileSync(out('first'), 'utf8') === readFileSync(out('second'), 'utf8') && readFileSync(out('first'), 'utf8').includes('id: sample'), again: /EEXIST/u.test(again),
       loop: [looped.status, loop?.root, loop?.parent, loop?.stage].join(), command: JSON.stringify(stops.command).includes('recipe') && !existsSync(out('command')), word: JSON.stringify(stops.word).includes('mystery') && !existsSync(out('word')) };
+    // Exercise the shipped CLI, not just its conversion helpers. Each output is new.
+    const cliInput = from('cli-good', old);
+    const cliBadInput = from('cli-word', `${old}mystery: true\n`);
+    const cliOut = (name: string): string => out(`cli-${name}`);
+    const cli = (input: string, output: string) => spawnElanousSync(['graph', 'weave', input, '--out', output], { stateDir: ctx.universeRoot, encoding: 'utf8', timeout: 60000 });
+    const cliFirst = cli(cliInput, cliOut('first'));
+    const cliSecond = cli(cliInput, cliOut('second'));
+    const cliBad = cli(cliBadInput, cliOut('word'));
+    const parseRow = (text: string | Buffer): { status?: string; notCarried?: { word?: string }[] } | undefined => {
+      const textStr = typeof text === 'string' ? text : Buffer.isBuffer(text) ? text.toString('utf8') : '';
+      try { return JSON.parse(textStr.trim()); } catch { return undefined; }
+    };
+    const firstRow = parseRow(String(cliFirst.stdout)), secondRow = parseRow(String(cliSecond.stdout)), badRow = parseRow(String(cliBad.stdout));
+    const firstExists = existsSync(cliOut('first')), secondExists = existsSync(cliOut('second'));
+    const firstBytes = firstExists ? readFileSync(cliOut('first')) : undefined;
+    const secondBytes = secondExists ? readFileSync(cliOut('second')) : undefined;
+    const cliObserved = {
+      first: { exit: cliFirst.status, row: firstRow, stderr: cliFirst.stderr, error: String(cliFirst.error ?? ''), file: firstExists },
+      second: { exit: cliSecond.status, row: secondRow, stderr: cliSecond.stderr, error: String(cliSecond.error ?? ''), file: secondExists },
+      sameBytes: !!firstBytes && !!secondBytes && firstBytes.equals(secondBytes),
+      differences: firstBytes ? sameEngineInput(old, firstBytes.toString('utf8')) : ['no output'],
+      bad: { exit: cliBad.status, row: badRow, stderr: cliBad.stderr, error: String(cliBad.error ?? ''), file: existsSync(cliOut('word')) },
+    };
+    ctx.recorder.event('weave.cli', cliObserved);
+    if (cliFirst.status !== 0 || firstRow?.status !== 'same' || !firstExists
+      || cliSecond.status !== 0 || secondRow?.status !== 'same' || !secondExists || !cliObserved.sameBytes || cliObserved.differences.length
+      || cliBad.status !== 1 || !badRow || badRow.status === 'same' || !badRow.notCarried?.some(item => item.word === 'mystery') || cliObserved.bad.file) {
+      return simWorldFailure(`expected graph weave --out to write equivalent identical bytes twice and refuse mystery without a file; observed ${JSON.stringify(cliObserved)}`, 'graph weave CLI contract failed');
+    }
     const result = { written, files: files.length, rows: rows.length, same, baseline: baseline.same, differences, convertedDifferences, oldPathNodes, weavePathNodes, oldStatus: oldRun.status, weaveStatus: weaveRun.status };
     ctx.recorder.event('weave.from-old-form', result);
     if (!converted.text.includes('# preserved') || converted.notCarried.length || JSON.stringify(lost.notCarried) !== '[{"path":"nodes[0].mystery","word":"mystery"}]' || !lost.text.includes('mystery: kept')

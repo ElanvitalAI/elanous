@@ -129,16 +129,26 @@ export function runNeedsResApproval(run: RunRequest, pool: PreapprovedPool): Run
 export function preapprovalLine(pool: PreapprovedPool): string {
   if (!pool.hosts.length) return 'resources: the pre-approved pool is empty (RES ledger or policy) — ask RES before running';
   try {
-    const facts = resourceFacts({ fresh: true });
+    const facts = resourceFacts({ fresh: true, allowFallback: false });
+    if (facts.registryRead === false) return 'resources: could not read host facts — ask RES before running';
+    const exclusions = new Set<string>();
     const available = pool.hosts.filter(host => {
       const fact = facts.hosts.find(f => f.host.toLowerCase() === host.toLowerCase());
-      return facts.registryRead !== false && fact?.health === 'healthy' && (!fact.state || fact.state === 'active') && (!fact.registryHealth || fact.registryHealth === 'ready');
+      if (facts.activeReservations?.some(r => r.host.toLowerCase() === host.toLowerCase()) || fact?.health === 'reserved') {
+        exclusions.add('reservation');
+        return false;
+      }
+      if (fact?.state && fact.state !== 'active') {
+        exclusions.add('maintenance or inactive state');
+        return false;
+      }
+      if (!fact || fact.health !== 'healthy' || (fact.registryHealth && fact.registryHealth !== 'ready')) {
+        exclusions.add('health unavailable, unhealthy, or inactive');
+        return false;
+      }
+      return true;
     });
-    const unknown = facts.registryRead === false || pool.hosts.some(host => {
-      const fact = facts.hosts.find(f => f.host.toLowerCase() === host.toLowerCase());
-      return !fact || fact.health === 'unknown' || fact.registryHealth === 'unmeasured';
-    });
-    const suffix = unknown ? ' · health unavailable for some approved hosts; check with RES' : '';
+    const suffix = exclusions.size ? ` · excluded: ${[...exclusions].join(', ')}; check with RES` : '';
     return available.length
       ? `resources: pre-approved pool ${available.join(' · ')} — ${PREAPPROVED_SCOPE} need no RES approval and no per-case authorization; just run (prod universe · shared-state writes · hosts outside the pool still ask RES)${suffix}`
       : `resources: no healthy pre-approved hosts available — check with RES${suffix}`;

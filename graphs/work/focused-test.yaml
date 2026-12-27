@@ -1,12 +1,18 @@
 # Child-harness work graph used by make-review-verify.
-graph_id: focused-test
-version: 1
-entry_node: test
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: focused-test
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: test
+terminal: [ done, failed ]
 terminal_status: { done: done, failed: failed }
 nodes:
-  - { node_id: test, kind: gate, recipe: 'cmd:focused-handoff-test', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: test, type: gate, recipe: 'cmd:focused-handoff-test', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: test, on: outcome, map: { pass: done, fail: failed } }

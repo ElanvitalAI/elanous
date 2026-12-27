@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: MERGED-FILES-PARSE-COUNTS-BYTES-FU
+    module: src/ux-sim/sim-world/land/merged-files-parse.ts

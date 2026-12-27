@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APPROVED-INSTALL-REACHES-ITS-RUN
+    module: src/ux-sim/sim-world/supervisors/APPROVED-INSTALL-REACHES-ITS-RUN.ts

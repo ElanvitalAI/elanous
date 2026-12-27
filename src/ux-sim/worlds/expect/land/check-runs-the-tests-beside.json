@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"land/CHECK-RUNS-THE-TESTS-BESIDE":{"expect":"green","greenSince":"CHECK-RUNS-THE-TESTS-BESIDE","reason":"The real light check catches a newly broken neighboring test and subtracts a main-only failure."}}}

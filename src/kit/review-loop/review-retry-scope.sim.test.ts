@@ -90,9 +90,10 @@ function world(stateRoot: string, count: number) {
 const key = (pr: number) => runKey(pr, head);
 const targets = (plan: readonly { action: string; target: string }[], action = 'review') => plan.filter(step => step.action === action).map(step => step.target);
 
-// #46188 REVIEW-LOOP-TICK-CEILING: every action of a tick (review starts ⊕ settles) counts against the tick ceiling — the GUARDIAN
-// knob (absent → the stage-slots review ceiling) — and starts stay under the free review slots. The old counters still reset on the
-// first tick; the remaining heads start in wait order on later ticks, never more than the ceiling's actions per tick.
+// #51302 REVIEW-LOOP-STARTS-NOT-EATEN-BY-SETTLE: review starts and settlements have separate tick allowances;
+// starts also stay under free review slots. Old counters reset on the first tick and remaining heads start in wait order.
+// #51302: review starts and settlements have separate per-tick allowances; starts also stay under the free review slots.
+// Old counters reset on the first tick; later ticks settle the completed batch and start the next batch in wait order.
 test('12-07 17:4x: old auth and waiver counters recover within the live slot cap and the tick ceiling', async () => {
   await scene(authHeads + terraHeads, async sim => {
     appendKnob(knobPath(sim.stateRoot, 'GUARDIAN', loadElanLedgerPolicy()), [{
@@ -113,16 +114,26 @@ test('12-07 17:4x: old auth and waiver counters recover within the live slot cap
     expect(sim.state().retries).toEqual({});
     expect(sim.state().incidents).toEqual([]);
     const started = [...targets(first)];
-    sim.complete(sim.waits.filter(w => started.includes(key(w.pr))));
+    let completedBatch = [...started];
+    sim.complete(sim.waits.filter(w => completedBatch.includes(key(w.pr))));
     let at = now;
     for (let ticks = 1; started.length < all.length && ticks <= all.length; ticks += 1) {
       at = new Date(at.getTime() + msPerMinute);
       const plan = await sim.tick(at);
-      expect(plan.length).toBeLessThanOrEqual(tickCeiling);
+// #51302 REVIEW-LOOP-STARTS-NOT-EATEN-BY-SETTLE: review starts and settlements have separate tick allowances;
+// starts also stay under free review slots. Old counters reset on the first tick and remaining heads start in wait order.
+      expect(targets(plan, 'settle')).toHaveLength(10); // The previous ten completed reviews settle without consuming start allowance.
+      expect(plan.filter(step => step.action !== 'settle').length).toBeLessThanOrEqual(10); // 출처: #51302 independent start allowance with #46188 fixture
       const fresh = targets(plan);
+      const settled = targets(plan, 'settle');
+      expect(fresh.length).toBeLessThanOrEqual(10); // 출처: #51302 independent start allowance · fixture knob 10
+      expect(settled.length).toBeLessThanOrEqual(10); // 출처: #51302 independent settle allowance · fixture knob 10
+      expect(settled).toEqual(completedBatch);
+      expect(fresh).toEqual(all.slice(started.length, started.length + 10));
       expect(fresh).not.toEqual([]);
       started.push(...fresh);
-      sim.complete(sim.waits.filter(w => fresh.includes(key(w.pr))));
+      completedBatch = fresh;
+      sim.complete(sim.waits.filter(w => completedBatch.includes(key(w.pr))));
     }
     expect(started).toEqual(all);
     expect(readJournal(sim.home, now.getTime(), at.getTime()).filter(row => row.action === 'retry-reset').map(row => row.target)).toEqual(all);

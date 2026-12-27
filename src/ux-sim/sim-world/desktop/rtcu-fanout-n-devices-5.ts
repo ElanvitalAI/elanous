@@ -27,6 +27,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       for (const mode of ['all', 'silent', 'partial'] as const) {
         const calls: string[] = [], cards: string[] = [], published: OfficeReceipt[] = [];
         const host: OfficeHost = {
+          owner: 'fixture', target: pc => ({ handle: pc.id, stopInputs: async () => true, cancelJobs: async () => true, onReconnect: () => () => {} }),
           ledger: async () => devices,
           plan: async sentence => { assert.equal(sentence, task); return [{ layer: 'cim', task: sentence, readOnly: true }]; },
           stopped: () => false,

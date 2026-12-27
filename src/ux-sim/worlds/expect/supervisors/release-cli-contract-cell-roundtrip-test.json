@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-CLI-CONTRACT-CELL-ROUNDTRIP-TEST": {
+      "expect": "green",
+      "greenSince": "2026-12-17 RELEASE-CLI-CONTRACT-CELL-ROUNDTRIP-TEST",
+      "reason": "The judge-signed cell keeps its original contract in the destination ledger and exported JSON after CLI edits and a move."
+    }
+  }
+}

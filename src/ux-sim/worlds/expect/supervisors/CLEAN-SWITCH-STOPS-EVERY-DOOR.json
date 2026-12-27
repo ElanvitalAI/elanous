@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLEAN-SWITCH-STOPS-EVERY-DOOR": {
+      "expect": "green",
+      "reason": "Each clean-up door and the host command observe the same authorization.",
+      "greenSince": "2026-12-25 CLEAN-SWITCH-STOPS-EVERY-DOOR"
+    }
+  }
+}

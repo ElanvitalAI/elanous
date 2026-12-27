@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/WEAVE-IMPLEMENT-LOOP-RECIPES-TEST-BOTH-FORMS": {
+      "expect": "green",
+      "reason": "Both graph forms run the same recipe tests with matching assertions.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -4,6 +4,7 @@
 //   number→name 변환 ④resize 인자 순서 swap(gotcha). registry 는 **주입 seam** 으로 스텁
 //   (mock.module 은 프로세스 전역 오염 → 타 테스트 getPty 파괴하므로 금지).
 import { test, expect, describe } from 'bun:test';
+import policy from '../../../graphs/policies/shell-profiles.yaml';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -240,6 +241,25 @@ test('Git-free Windows starts interactive PowerShell 7 in UTF-8', () => {
   });
   expect(s.getStartOpts().cmd).toBe('C:\\Tools\\pwsh.exe');
   expect(s.getStartOpts().args).toEqual(['-NoLogo', '-NoExit', '-Command', '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)']);
+});
+
+test('an injected shell policy changes the arguments the Windows webterm actually starts', () => {
+  const s = stubRegistry();
+  createRegistryBackend({}, {
+    ...s.deps,
+    shellDeps: {
+      platform: 'win32', env: { PATH: 'C:\\Tools' },
+      existsSync: path => path === 'C:\\Tools\\pwsh.exe',
+      gitExecPath: () => undefined,
+      readShellProfiles: () => ({
+        ...policy,
+        profiles: { ...policy.profiles, pwsh: { ...policy.profiles.pwsh, interactive: ['-NoLogo', '-FromPolicy'] } },
+        webterm: { ...policy.webterm, powershell_utf8: ['-NoExit', '-Command', 'Write-Output from-policy'] },
+      }),
+    },
+  });
+  expect(s.getStartOpts().cmd).toBe('C:\\Tools\\pwsh.exe');
+  expect(s.getStartOpts().args).toEqual(['-NoLogo', '-FromPolicy', '-NoExit', '-Command', 'Write-Output from-policy']);
 });
 
 test('explicit shell and argv independently override discovery and defaults', () => {

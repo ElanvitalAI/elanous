@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/PROMISE-KEPT-BOT-TEMPLATES-ARE-PACKS": {
+      "expect": "green",
+      "reason": "Publishing refuses private bot content through the CLI.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

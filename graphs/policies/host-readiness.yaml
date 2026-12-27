@@ -86,3 +86,13 @@ platforms:
   windows:
     required: [ssh, platform, bun, node, git, repo, repo_fresh, disk, memory, clock, defender, long_paths]
     purposes: [review, mission]
+  # OFFICE-PC-READINESS: an office PC runs the installed app and answers over the relay. HQ never logs in to it, and it holds no source,
+  # bun, node or git, so the worker checks above could never pass. A host is one by its tag, never by its name.
+  # It takes office checks only: whatever other role tag it carries, no build, review or mission goes there.
+  office:
+    tag: role:office-pc
+    required: [relay, app, disk]
+    min_free_gb: 5
+    # An older answer does not count. The PC may have been switched off since.
+    max_age_s: 3600
+    purposes: [office-check]

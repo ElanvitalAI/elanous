@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BASH-CALLER-LIMIT-KEEPS-FLOOR
+    module: src/ux-sim/sim-world/fleet/bash-caller-limit-keeps-floor.ts

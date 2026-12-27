@@ -82,6 +82,8 @@ export interface RightsTurnPull {
   readonly contract?: string;
   /** the situation key counting ready cells on the working board (the stock the deficit is taken from) */
   readonly stock: string;
+  /** Optional policy key in `policies:` for the stock lower bound (`deficit = max(0, pv(stockMin) - stock)`). Absent = `card.kpi.target`. */
+  readonly stockMin?: string;
   /** rights row moving ONE cell (args cell · from · to · reason) */
   readonly action: string;
   /** rights row run once after the pull (args cell · why) · null = none */
@@ -115,18 +117,19 @@ export function parseRightsTurnSpec(raw: unknown): { spec: RightsTurnSpec | null
   if (o.pull !== undefined && o.pull !== null) {
     const q = typeof o.pull === 'object' && !Array.isArray(o.pull) ? o.pull as Record<string, unknown> : null;
     const id = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
-    const stock = id(q?.stock); const action = id(q?.action); const then = q?.then === undefined || q?.then === null ? null : id(q.then);
+    const stock = id(q?.stock); const stockMin = q?.stock_min === undefined || q?.stock_min === null ? undefined : id(q.stock_min); const action = id(q?.action); const then = q?.then === undefined || q?.then === null ? null : id(q.then);
     const priorities = Array.isArray(q?.priorities) ? q!.priorities.map(x => String(x).trim().toUpperCase()) : ['P0', 'P1'];
     const max = typeof q?.max === 'number' && Number.isInteger(q.max) ? q.max : 30;
     const boards = q?.boards === undefined ? 1 : typeof q.boards === 'number' && Number.isInteger(q.boards) ? q.boards : NaN;
     if (!q) errors.push('rights_turn.pull must be an object { stock, action, then?, priorities?, max? }');
     else if (!/^[a-zA-Z][a-zA-Z0-9]{0,63}$/u.test(stock)) errors.push('rights_turn.pull.stock must be a situation key (e.g. readyCells)');
+    else if (stockMin !== undefined && !/^[a-z][a-z0-9_]{0,63}$/u.test(stockMin)) errors.push('rights_turn.pull.stock_min must be a policy key (e.g. ready_cells_min)');
     else if (!/^[a-z][a-z0-9-]{0,63}$/u.test(action) || (then !== null && !/^[a-z][a-z0-9-]{0,63}$/u.test(then))) errors.push('rights_turn.pull.action/then must be rights row ids');
     else if (!priorities.length || priorities.some(p => !/^P[0-2]$/u.test(p))) errors.push('rights_turn.pull.priorities must be P0|P1|P2');
     else if (max < 1 || max > 100) errors.push('rights_turn.pull.max must be 1..100');
     else if (!(boards >= 1 && boards <= 2)) errors.push('rights_turn.pull.boards must be 1..2 (next · next-next — the live boards door reads two)');
     else if (q.contract !== undefined && !/^[a-z][a-z_]*$/u.test(id(q.contract))) errors.push('rights_turn.pull.contract must name a right');
-    else pull = { stock, action, then, priorities, max, boards, ...(q.contract ? { contract: id(q.contract) } : {}) };
+    else pull = { stock, ...(stockMin !== undefined ? { stockMin } : {}), action, then, priorities, max, boards, ...(q.contract ? { contract: id(q.contract) } : {}) };
   }
   const rowId = /^[a-z][a-z0-9-]{0,63}$/u;
   const txt = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
@@ -346,6 +349,13 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
     st.leverAsks = [...(st.leverAsks ?? []).filter(x => now.getTime() - Date.parse(x) < 3_600_000), now.toISOString()];
     writeTurnState(home, st);
   };
+  const pullTarget = (p: RightsTurnPull): number => {
+    if (!p.stockMin) return card.kpi.target;
+    const fallback = card.policies?.[p.stockMin];
+    const v = pv(p.stockMin, typeof fallback === 'number' && Number.isFinite(fallback) ? fallback : NaN);
+    if (!Number.isFinite(v) || v < 0) throw new Error(`rights_turn.pull.stock_min policy ${p.stockMin} is not set`);
+    return v;
+  };
   const leverCandidates = (ctx: { now: Date; state?: { acted: Record<string, string> } }, cooldownMin: number): PlannedAction[] => {
     if (!spec?.breach || !table) return [];
     const rows = new Set(table.actions.map(a => a.id));
@@ -359,13 +369,14 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
       if (c.row === spec.pull?.action && b && spec.pull) {
         const p = spec.pull;
         let stock: number | null = null;
-        try { stock = deps.measure(p.stock); } catch { stock = null; }
-        const deficit = stock === null ? 0 : Math.ceil(card.kpi.target - stock);
+        let target: number | null = null;
+        try { stock = deps.measure(p.stock); target = pullTarget(p); } catch { stock = null; target = null; }
+        const deficit = stock === null || target === null ? 0 : Math.ceil(target - stock);
         const sources = [...new Set([b.next, ...(b.later ?? [])].filter((v): v is string => !!v && v !== b!.current))].slice(0, p.boards ?? 1);
         const have = new Set(readyOn(b.current).map(x => x.id));
         const can = sources.some(v => readyOn(v).some(x => p.priorities.includes((x.priority ?? '').toUpperCase()) && !have.has(x.id)));
         const t = `lever:${c.row}`;
-        if (deficit > 0 && can && !cooling(t)) out.push({ action: RIGHTS_NEXT_LEVER_ACTION, target: t, why: `${c.hint} — 턴 쿨다운 중 다음 지렛대(정책 당김 · ${p.stock} ${stock} < ${card.kpi.target})` });
+        if (deficit > 0 && can && !cooling(t)) out.push({ action: RIGHTS_NEXT_LEVER_ACTION, target: t, why: `${c.hint} — 턴 쿨다운 중 다음 지렛대(정책 당김 · ${p.stock} ${stock} < ${target})` });
       } else if (c.row === 'ask-dsp' && b && !askGate(ctx.now)) {
         const cell = readyOn(b.current).find(x => !cooling(`lever:${c.row}:${x.id}`));
         if (cell) out.push({ action: RIGHTS_NEXT_LEVER_ACTION, target: `lever:${c.row}:${cell.id}`, why: `${c.hint} — 턴 쿨다운 중 다음 지렛대(준비 칸 ${cell.id} 배정 요청)` });
@@ -438,10 +449,13 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
         return { ran: true, ok: true, deferred: true, done: 0, refused: 0, lines: ['턴 쿨다운 안 — 동시 당김 중복 생략'], refs: [] };
       }
       const out = { ran: true, ok: true, done: 0, refused: 0, lines: [] as string[], refs: [] as string[] };
-      const target = card.kpi.target;
+      let target = card.kpi.target;
       let stock: number | null = null;
       let readErr: string | null = null;
-      try { stock = deps.measure(p.stock); } catch (e) { readErr = `재고 읽기 실패(${p.stock}): ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
+      try { target = pullTarget(p); } catch (e) { readErr = `당김 하한 정책 읽기 실패(${p.stockMin ?? 'kpi.target'}): ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
+      if (!readErr) {
+        try { stock = deps.measure(p.stock); } catch (e) { readErr = `재고 읽기 실패(${p.stock}): ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
+      }
       if (!readErr && (stock === null || !Number.isFinite(stock))) readErr = `재고 읽기 실패(${p.stock} null)`;
       let b: { current: string; next: string | null; later?: readonly string[] } | null = null;
       if (!readErr && deps.boards) {
@@ -519,7 +533,7 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
         return out;
       }
 
-      const why = `${card.kpi.name} ${value ?? '?'} < ${target} · ${p.stock} ${stockBefore} · 모자람 ${deficit} · 당김 ${moved.length}${b ? ` ${sources.length ? sources.join('+') : '(다음 판 없음)'}→${b.current}` : ' (판 못 읽음)'}${moved.length ? ` · ${moved.slice(0, 12).join(', ')}${moved.length > 12 ? ' …' : ''}` : ''}`;
+      const why = `${card.kpi.name} ${value ?? '?'} < ${card.kpi.target} · ${p.stock} ${stockBefore} · 모자람 ${deficit} · 당김 ${moved.length}${b ? ` ${sources.length ? sources.join('+') : '(다음 판 없음)'}→${b.current}` : ' (판 못 읽음)'}${moved.length ? ` · ${moved.slice(0, 12).join(', ')}${moved.length > 12 ? ' …' : ''}` : ''}`;
       try {
         out.refs.push(deps.ports.record('rights', `supply-pull ${b?.current ?? '?'}`, why, out.refs));
         out.refs.push(deps.ports.record('rights', `supply-pull-stock ${b?.current ?? '?'}`, `당김 전후 재고 합 ${beforeSum}→${afterSum} (현재 ${stockBefore}→${stockAfter} · 다음 ${nextBefore}→${nextAfter}) · 모자람 ${deficit} · 이동 ${moved.length}`, out.refs));
@@ -554,10 +568,15 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
     if (!table || !spec) return { ok: false, line: `${target}: 행동권 표 없음` };
     const llm = policyOnly || (!supply && env.card.kpi.name === 'pickable_per_idle') ? null : deps.llm(spec.brain?.model);
     const decision = supply && llm ? supply : null;
-    const pulled: Awaited<ReturnType<typeof pullSupply>> = decision
-      ? { ran: false, ok: true, done: 0, refused: 0, lines: [], refs: [] }
-      : await pullSupply(now);
-    if (pulled.deferred) {
+    // The yellow-count floor is a policy obligation, so it runs at the shipped
+    // turn boundary even when the supply brain also has a decision to execute.
+    // The LLM receives the pull result below and can add only table-validated
+    // commands after the deterministic floor repair.
+    const pulled: Awaited<ReturnType<typeof pullSupply>> = await pullSupply(now);
+    const pullStatus = pulled.deferred
+      ? '## Policy pull status\nThe policy pull is on cooldown; continue with the LLM decision without running another pull.'
+      : '';
+    if (pulled.deferred && !llm) {
       return { ok: true, deferred: true, line: `${target}: ${pulled.lines.join(' · ')}` };
     }
 
@@ -607,6 +626,7 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
         : readRule,
       '## 답 형식', decision ? `Return JSON {"summary":"reason","commands":[]}. Choose up to ${maxCmds} rows. ${breach ? 'Breach requires an action.' : ''}` : `오직 JSON 한 덩어리: {"summary":"<한국어 한 줄 · 무엇을 왜>","commands":[<위 명령 0~${maxCmds}개>]}. KPI ${card.kpi.name} 를 목표로 되돌리는 명령만 · 겹침·중복이면 만들지 않는다(삭제>병합>유지>신규) · ${breachRule}`].filter(Boolean).join('\n\n');
     const user = [`## 지금 ${now.toISOString().slice(0, 16)}Z`, decision ? JSON.stringify({ ...decision, 'needs-contract': decision.queue, queue: undefined }) : kpiFields.join('\n'),
+      pullStatus,
       pulled.ran ? (pulled.ok ? `## 이번 턴 정책 당김(이미 실행 · 다시 하지 않는다)\n${pulled.lines.join('\n')}`
         : `## 이번 턴 정책 당김 막힘(cell-move 다시 하지 않는다 · 막힌 사유를 보고 다른 행으로 메운다)\n${pulled.lines.join('\n')}`) : '', deps.situation(), ctxText].filter(Boolean).join('\n\n');
     let text: string;

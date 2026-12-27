@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-CALLS-BUILT-IN-HANDLERS": {
+      "expect": "green",
+      "greenSince": "2026-12-25 WEAVE-CALLS-BUILT-IN-HANDLERS",
+      "reason": "A shipped weave invokes a registered handler with node values, preserves migrated values and rejects unknown handlers before execution."
+    }
+  }
+}

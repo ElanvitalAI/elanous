@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-KPI-TARGET-FROM-TARGETS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "SCENE-WRITE-LAND-KPI-TARGET-FROM-TARGETS: #52987 $targets drop-ratio (50*0.5=25), E1 restoration, and U1 12-12 night replay (2-8/h vs 50) pass on main."
+    }
+  }
+}

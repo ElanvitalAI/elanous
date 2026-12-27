@@ -2,7 +2,7 @@
 // Done-when: recent activity, missing or RED receipts, a lane receipt and a rejected push cannot move an owner's branch.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ledgerPath, loadFleetConductorPolicy, proposalLedgerPorts, nodeHarvest, nodeReport, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { ledgerPath, loadFleetConductorPolicy, proposalLedgerPorts, nodePrBook, nodeReport, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { pregateLaneDir, writePregateReceipt } from '../../../kit/receipt/index.js';
 import { fileReviewLedgerStore, projectReviewLedger } from '../../../kit/stage-ledger/review.js';
 import type { SimWorldScenario } from '../types.js';
@@ -13,7 +13,7 @@ const createdAt = '2026-12-16T00:00:00Z';
 const now = new Date('2026-12-16T02:00:00Z');
 const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-export function proposalProof(root: string) {
+export async function proposalProof(root: string) {
   const dir = join(root, 'loop-agents', 'fleet-conductor');
   const policy = loadFleetConductorPolicy();
   mkdirSync(dir, { recursive: true });
@@ -71,7 +71,7 @@ export function proposalProof(root: string) {
     prComment: (n, body) => { comments.push([n, body]); return true; },
   };
   const d = { dir, policy, runId: 'proof', now, ports: ports as ConductorPorts };
-  nodeHarvest(d);
+  await nodePrBook(d);
   const tick = nodeReport(d).proposals;
   const ledger = readLedger(d);
   const first = ledger.proposalSweep;
@@ -87,7 +87,7 @@ export function proposalProof(root: string) {
   ];
   landed = true;
   ids = [4, 5, 6, 7, 8, 10, 12];
-  nodeHarvest(d);
+  await nodePrBook(d);
   const second = readLedger(d).proposalSweep!;
   checks.push(
     { ok: second.counts?.['landed-after-adopt'] === 1 && second.rows[104]?.why === 'recent-or-unknown-activity' &&
@@ -96,15 +96,15 @@ export function proposalProof(root: string) {
         second.rows[107]?.why === 'no-sealed-green' && eq(closed, [101, 112]) && second.rows[110]?.why === 'no-sealed-green', reason: 'E2 refused push, RED, missing or stale owner' },
   );
   ids = [11];
-  nodeHarvest(d);
+  await nodePrBook(d);
   checks.push({ ok: readLedger(d).proposalSweep?.rows[111]?.why === 'ancestry-unverified' && eq(pushes, [
       ['push', 'origin', head + ':refs/heads/UX/work-1'],
       ['push', 'origin', head + ':refs/heads/UX/work-5'],
     ]),
     reason: 'E2 unexpected push or force retry' });
   ids = [13];
-  nodeHarvest(d);
-  nodeHarvest(d); // The next sweep must not retry the push or close the draft as stale.
+  await nodePrBook(d);
+  await nodePrBook(d); // The next sweep must not retry the push or close the draft as stale.
   const raced = readLedger(d);
   const refusals = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n')
     .map(line => JSON.parse(line)).filter(event => event.kind === 'push-refused').map(event => event.proposalPr);
@@ -125,7 +125,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'A verified proposal fast-forwards an idle owner, waits on activity and hands merged-parent drafts to PR Steward',
   async run(ctx) {
     ctx.recorder.step('fleet-proposal-adopt');
-    const checks = proposalProof(ctx.universeRoot);
+    const checks = await proposalProof(ctx.universeRoot);
     for (const check of checks) ctx.recorder.event('conductor.check', check);
     const failed = checks.find(c => !c.ok);
     return failed ? { ok: false, reason: failed.reason, diff: JSON.stringify(checks) } : { ok: true };

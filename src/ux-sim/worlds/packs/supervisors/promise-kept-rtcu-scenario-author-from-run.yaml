@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-RTCU-SCENARIO-AUTHOR-FROM-RUN
+    module: src/ux-sim/sim-world/supervisors/promise-kept-rtcu-scenario-author-from-run.ts

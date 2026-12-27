@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-49BB3218F9BF-PROOF": {
+      "expect": "green",
+      "reason": "The five main-failing scenario-context call sites type-check (TS2741 gone) and readProduct serves the real product entry with a literal digest; a missing product file reports its raw error.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

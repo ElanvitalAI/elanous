@@ -1,4 +1,3 @@
-import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { captainCodeStart } from '../../../kit/elan-organ/captain-code.js';
@@ -12,7 +11,7 @@ import { CODEX_DEFAULT_MODEL, getProviderForConfig } from '../../../llm.js';
 import { saveTokens } from '../../../oauth/store.js';
 import type { UserConfig } from '../../../user-config/types.js';
 import { withRealProviderFakeFetchDevice } from '../../fake-fetch.js';
-import type { SimWorldScenario } from '../types.js';
+import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 // Only the wire and the hop to the other host are synthetic: the provider, the subagent runner that keeps who answered, the captain, the
 // union and the receipt writer are real. The fake wire says a model; nothing in this scene hands that name on.
@@ -67,13 +66,17 @@ async function body(says: readonly (string | undefined)[], broken: number) {
 }
 
 const scene = async (ctx: Parameters<SimWorldScenario['run']>[0]): ReturnType<SimWorldScenario['run']> => {
+    const failures: string[] = [];
+    const check = (label: string, expected: unknown, observed: unknown) => {
+      if (!Bun.deepEquals(expected, observed)) failures.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+    };
     // Who the runner says answered, before any union: the wire's name, nothing invented, and the last one after a break.
     for (const [says, broken, last] of [[['other-model'], 0, 'other-model'], [['other-model', model], 1, model], [[model, 'other-model'], 1, 'other-model'], [[undefined], 0, null]] as const) {
       const { task, asked, priced } = await body(says, broken);
       ctx.recorder.event('union.body-answered', { says, asked, answeredBy: task.answeredBy ?? null, state: task.state });
-      assert.deepEqual([asked, task.answeredBy?.at(-1)?.model], [broken + 1, last], JSON.stringify([says, task.answeredBy, task.state, task.error]));
+      check(`E1 U1 answeredBy model of a member whose answers named ${says.map(m => m ?? 'no model').join(' then ')}`, [broken + 1, last], [asked, task.answeredBy?.at(-1)?.model ?? null]);
       // The usage rows name the same models: a broken answer too, its tokens unknown. An answer without a name counts on the model that was asked.
-      assert.deepEqual(priced, says.map((m, i) => ({ model: m ?? model, tokens: i < broken ? null : 7 })), JSON.stringify([says, priced]));
+      check(`E1 U1 llm-usage rows of a member whose answers named ${says.map(m => m ?? 'no model').join(' then ')}`, says.map((m, i) => ({ model: m ?? model, tokens: i < broken ? null : 7 })), priced);
     }
     for (const mode of ['matching', 'dated', 'mismatch', 'smaller', 'missing', 'other-then-right', 'right-then-other'] as const) {
       let head = base, serial = 0, prs = 0, clock = 0;
@@ -115,19 +118,22 @@ const scene = async (ctx: Parameters<SimWorldScenario['run']>[0]): ReturnType<Si
       // A dated name is the same model; a smaller one or another one is not.
       const passes = mode === 'matching' || mode === 'dated' || mode === 'other-then-right', named = mode === 'dated' ? `${model}-20261201` : model;
       const receipt = JSON.parse(readFileSync(join(root, 'union-receipts.jsonl'), 'utf8').trim());
-      assert.equal(receipt.status, passes ? 'PASS' : 'FAIL', `${mode} ${receipt.failure}`);
-      assert.equal(result.ok, passes);
+      const rows = passes ? 'C1 E1' : 'C1 U1';
+      check(`${rows} union receipt status, first member ${mode}`, passes ? 'PASS' : 'FAIL', receipt.status);
+      check(`${rows} union result, first member ${mode}`, passes, result.ok);
       if (passes) {
-        assert.equal(prs, 1);
-        assert.equal(receipt.verbs.length, 5);
-        assert.ok(receipt.verbs.every((v: { ok: boolean; brain: string; brainMeasured: boolean }) => v.ok && v.brain === named && v.brainMeasured === true));
-        assert.ok(receipt.members.every((v: { brain: string; brainMeasured: boolean }) => v.brain === named && v.brainMeasured === true));
+        check(`E1 pull requests opened, first member ${mode}`, 1, prs);
+        check(`E1 pieces of work in the receipt, first member ${mode}`, 5, receipt.verbs.length);
+        type Named = { ok?: boolean; brain: string; brainMeasured: boolean };
+        check(`C1 E1 model named on every piece of work in the receipt, first member ${mode}`, [[true, named, true]], [...new Set((receipt.verbs as Named[]).map(v => JSON.stringify([v.ok, v.brain, v.brainMeasured])))].map(v => JSON.parse(v) as unknown));
+        check(`C1 E1 model named on every member in the receipt, first member ${mode}`, [[named, true]], [...new Set((receipt.members as Named[]).map(v => JSON.stringify([v.brain, v.brainMeasured])))].map(v => JSON.parse(v) as unknown));
       } else {
-        assert.equal(prs, 0);
-        assert.ok(!receipt.verbs.some((v: { unit: string; ok: boolean }) => v.unit === 'u0' && v.ok));
-        assert.match(receipt.failure, mode === 'mismatch' || mode === 'right-then-other' ? new RegExp(`Member model mismatch: selected ${model}, answered other-model`) : mode === 'smaller' ? new RegExp(`selected ${model}, answered ${model}-mini`) : /did not say which model answered/);
+        check(`C1 U1 pull requests opened, first member ${mode}`, 0, prs);
+        check(`U1 accepted work of the first member, ${mode}`, 0, receipt.verbs.filter((v: { unit: string; ok: boolean }) => v.unit === 'u0' && v.ok).length);
+        const reason = mode === 'mismatch' || mode === 'right-then-other' ? `Member model mismatch: selected ${model}, answered other-model` : mode === 'smaller' ? `selected ${model}, answered ${model}-mini` : 'did not say which model answered';
+        check(`U1 reason in the failed receipt, first member ${mode}`, reason, String(receipt.failure).includes(reason) ? reason : receipt.failure ?? null);
       }
       ctx.recorder.event('union.answered-model', { mode, status: receipt.status, failure: receipt.failure ?? null });
     }
-    return { ok: true };
+    return failures.length ? simWorldFailure(failures.join('\u2028')) : { ok: true };
 };

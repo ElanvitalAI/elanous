@@ -1,3 +1,4 @@
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -5,10 +6,11 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { foldedWindows } from '../../loops/trigger-ledger-read.js';
 import { policiesDir } from '../ops-values/reader.js';
-import { loadIncidentPolicy, resolve } from '../incident/index.js';
+import { loadIncidentPolicy, readIncidents, resolve } from '../incident/index.js';
 import { settleCuts, watchHeal, watchHealPolicy } from './heal.js';
 import { isSurgery, operate, type SurgeryPorts } from './surgery.js';
-import { READS } from './live.js';
+import { CLOSURE_RULES, READS } from './live.js';
+import { collectDetectableWatchLines, findUncoveredWatchLines } from './watch-coverage.js';
 import { liveSurgery } from './surgery-live.js';
 import { openTriggerRegistry, registerTrigger } from '../../loops/trigger-registry.js';
 import { writeJsonAtomic } from '../homeostasis/ledger.js';
@@ -16,7 +18,7 @@ import { writeJsonAtomic } from '../homeostasis/ledger.js';
 const file = (name: string) => readFileSync(join(policiesDir(), name), 'utf8');
 
 test('every stop WATCH can see has a first step it takes by itself; no step touches money, secrets or permissions', () => {
-  const own = new Set(['restart-tick']), keys = file('ops-values.yaml');
+  const own = new Set(['wake-writer']), keys = file('ops-values.yaml');
   const seen = [...file('../../src/kit/director-catch/live.ts').matchAll(/\bhit\('([^']+)'/g), ...file('../../src/kit/director-catch/axes.ts').matchAll(/\bhit\('([^']+)'/g)].map(m => m[1]!);
   const { recipes } = watchHealPolicy();
   expect(seen.filter(line => !recipes[line])).toEqual([]);
@@ -24,7 +26,7 @@ test('every stop WATCH can see has a first step it takes by itself; no step touc
     expect([line, isSurgery(r.actions[0]) || own.has(r.actions[0]!)]).toEqual([line, true]);
     for (const a of r.actions.filter(isSurgery)) {
       expect([a, /budget|usd|cost|price|secret|token|account|login|permission|delete/i.test(a)]).toEqual([a, false]);
-      if (a.startsWith('wake:')) expect(parse(file(`../triggers/${a.slice(5)}.yaml`)).graph_id).toBe(a.slice(5));
+      if (a.startsWith('wake:')) expect(readGraphFile(join(policiesDir(), `../triggers/${a.slice(5)}.yaml`)).graph_id).toBe(a.slice(5));
       else expect(keys).toContain(`  ${/^value:([^:]+):/.exec(a)![1]}:`);
     }
   }
@@ -128,15 +130,29 @@ test('a busy incident ledger holds back the one case whose recipe changed: its o
     tick(t0 + 6 * 60_000, new Map([stop('Main status stale', 'main'), stop('Train stalled', 'land')]));
     expect(state().episodes['Main status stale:main']).toEqual(e);
     expect(woke).toEqual(['four-hour-clear-sweep', 'land-graph']);
+    expect(state().episodes['Train stalled:land'].incidentPending).toBe(true);
     rmSync(join(root, 'incidents/incident.lock'));
+    tick(t0 + 7 * 60_000, new Map([stop('Main status stale', 'main')]));
+    expect(state().episodes['Train stalled:land'].incidentPending).toBeUndefined();
+    expect(readIncidents({ stateRoot: root, policy: loadIncidentPolicy().policy! }).some(i => i.key === 'watch:Train stalled:land' && i.state !== 'resolved')).toBe(true);
     tick(t0 + 9 * 60_000, new Map([stop('Main status stale', 'main'), stop('Train stalled', 'land')]));
     expect(state().episodes['Main status stale:main'].owner).not.toBe('OLD-OWNER');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('every stop WATCH can name has a rule for when it is over', () => {
-  const src = ['live.ts', 'axes.ts'].map(f => readFileSync(join(import.meta.dir, f), 'utf8')).join('\n');
-  const named = [...src.matchAll(/\bhit\('([^']+)'/g)].map(m => m[1]!), rule = (line: string) => line in READS || src.includes(`h.line === '${line}'`) || src.includes(`hit('${line}', 'dispatch'`);
+  const sources = ['live.ts', 'axes.ts'].map(name => ({ name, text: readFileSync(join(import.meta.dir, name), 'utf8') }));
+  const named = collectDetectableWatchLines(sources);
   expect(named).toContain('Batch requeue');
-  expect(named.filter(line => !rule(line))).toEqual([]);
+  expect(named).toContain('Receipt regate spike');
+  expect(named).toContain('Stale cells awaiting dispatch');
+  expect(named).toContain('PR inventory below target');
+  expect(findUncoveredWatchLines(sources, CLOSURE_RULES)).toEqual([]);
+
+  // Unrelated string matches (`h.line === '...'`), `dispatch` hits, and nonliteral pushes without a registered rule must fail coverage.
+  const synthetic = [
+    { name: 'live.ts', text: sources[0]!.text + "\nif (false) { const x = (h: { line: string }) => h.line === 'Unruled dispatch fault'; hit('Unruled dispatch fault', 'dispatch', 'e'); }\n" },
+    { name: 'axes.ts', text: sources[1]!.text + "\nif (false) active.push('Unruled axis fault:ref');\n" },
+  ];
+  expect(findUncoveredWatchLines(synthetic, CLOSURE_RULES)).toEqual(['Unruled dispatch fault', 'Unruled axis fault']);
 });

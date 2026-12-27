@@ -5,13 +5,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { opsNumber } from '../ops-values/reader.js';
+import { keepsParts } from '../undo-records/store.js';
 import { redactSecretText } from '../../debug/secret-redaction.js';
 import { isLandedProduct, sampleCells } from './green-chunk.js';
 import { measureOnHost, measureProposals, type MeasurePorts, type MeasurementResult, type Proposal } from '../undo-records/measure.js';
 import type { execOnHost } from '../host-exec/index.js';
 
 export type LockedPart = { row: string; part: string; kind: 'promise' | 'incident' | 'live' | 'not-product'; event: string; expect: string };
-export type LockedCell = { cell: string; rows: [string, string][]; parts: LockedPart[]; written_by: string; second_reader: string; at: string; sha256: string };
+export type LockedCell = { cell: string; rows: [string, string][]; parts: LockedPart[]; written_by: string; second_reader: string; at: string; sha256: string; /** seal of the list this one adds parts to, and why it had to */ grows?: string; why?: string };
 const canonical = (value: unknown): string => {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (value && typeof value === 'object') return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
@@ -30,13 +31,19 @@ const unusable = (c: LockedCell): string | null => {
   return c.parts.some(p => p.kind === 'promise') ? null : 'no promise to measure';
 };
 
-/** The first seal of each exact contract wins; a later contract selects its own first seal.
+const asText = (p: LockedPart) => ({ text: JSON.stringify([p.row, p.part, p.kind, p.event, p.expect]) });
+/** Every part of the list before is still there, word for word and of the same kind. */
+export const partsStay = (before: readonly LockedPart[], after: readonly LockedPart[]): boolean => keepsParts(before.map(asText), after.map(asText));
+const adds = (was: LockedCell, row: LockedCell): boolean => row.grows === was.sha256 && !!row.why?.trim() && lockedHash(was) === was.sha256 && lockedHash(row) === row.sha256 && row.parts.length > was.parts.length && partsStay(was.parts, row.parts);
+
+/** The first seal of each exact contract wins; a later contract selects its own first seal. A list may only grow: a later seal of the same contract counts when it
+ *  names the seal it adds to, says why, and leaves every part of it in place.
  *  `now` = the contract rows as they stand: a cell whose text has no seal yet gets none, whatever older text was sealed. */
 export function selectLocked(list: readonly LockedCell[], now: Readonly<Record<string, readonly (readonly string[])[]>> = {}): Map<string, LockedCell> {
   const versions = new Map<string, LockedCell>(), selected = new Map<string, LockedCell>();
   for (const row of list) {
     const id = JSON.stringify([row.cell, row.rows]);
-    if (!versions.has(id)) versions.set(id, row);
+    const was = versions.get(id); if (!was || adds(was, row)) versions.set(id, row);
     selected.set(row.cell, versions.get(id)!);
   }
   for (const [cell, rows] of Object.entries(now)) { const seal = versions.get(JSON.stringify([cell, rows])); if (seal) selected.set(cell, seal); else selected.delete(cell); }
@@ -54,7 +61,7 @@ export function makePieces(names: readonly string[], list: readonly LockedCell[]
     else if (lockedHash(row) !== row.sha256) omitted.push({ cell, reason: 'locked hash mismatch' });
     else if (unusable(row)) omitted.push({ cell, reason: unusable(row)! });
     else if (!Object.hasOwn(files, cell)) omitted.push({ cell, reason: 'product files unknown' });
-    else valid.push(row);
+    else { const { grows: _grows, why: _why, ...list } = row; valid.push(list); }
   }
   const groups: LockedCell[][] = [];
   for (const row of valid) {

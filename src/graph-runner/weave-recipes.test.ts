@@ -63,3 +63,33 @@ test('copied graph, escaping symlink and changed source do not execute recipes',
     await expect(runGraph(path, { graphSource, deps: { root } })).rejects.toThrow('only allowed in verified shipped graphs');
   }
 });
+
+test('untrusted weave rejects references in recursively called units before the first node', async () => {
+  const root = scratch();
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(join(root, 'units'));
+  const source = `apiVersion: elanous.dev/graph/v2
+graph: { id: caller, version: 1.0.0, layer: flow, purpose: test }
+entry: approve
+nodes:
+  - id: approve
+    type: hitl
+    hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }
+  - id: call
+    type: execute
+    call: outer-unit@^1
+    budget: { inner_steps: 3 }
+    contract: { inputs: [], tools: read-only, outputs: [] }
+edges:
+  - { from: approve, on: outcome, map: { approved: call, rejected: done } }
+  - { from: call, on: outcome, map: { done: done } }
+terminal: [done]
+`;
+  // 출처: #38482 linear fixture graph visits each node once.
+  const unit = (id: string, node: string) => `graph_id: ${id}\nversion: 1\nentry_node: start\nterminal_nodes: [done]\nunit: { inputs: [], outputs: [], exits: [done] }\nnodes:\n  - ${node}\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: start, on: outcome, map: { done: done } }\n`;
+  writeFileSync(join(root, 'units', 'outer.yaml'), unit('outer-unit', '{ node_id: start, kind: subgraph, recipe: none, call: inner-unit@^1, budget: { inner_steps: 1 }, max_visits: 1, contract: { inputs: [], tools: read-only, outputs: [] } }'));
+  writeFileSync(join(root, 'units', 'inner.yaml'), unit('inner-unit', "{ node_id: start, kind: agent, recipe: 'handler:kit-trigger-lock-simulation', max_visits: 1 }"));
+  const file = join(root, 'member.yaml');
+  writeFileSync(file, source);
+  await expect(runGraph(file, { deps: { root: join(root, 'state') } })).rejects.toThrow('handler and command references are only allowed');
+});

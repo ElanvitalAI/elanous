@@ -136,7 +136,7 @@ export interface GrantPolicy {
   /** result files kept on the relay past the provider's signed link (files.ts · GRANT-MESHY-GLB-KEEP) */
   files: GrantFilesPolicy;
   /** DESKTOP-CODE-DEFAULT-RELAY — where a bare code (ELN-XXXX-XXXX, no link) is redeemed · null = ask for the link */
-  redeem: { defaultRelay: string | null };
+  redeem: { defaultRelay: string | null; };
 }
 
 // CUSTOMER-A-REHEARSAL-1208 P0: the desktop main bundles this module and runs on Electron's Node, where Bun's `import.meta.dir`

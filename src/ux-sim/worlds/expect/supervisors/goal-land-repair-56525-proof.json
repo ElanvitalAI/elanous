@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56525-PROOF": {
+      "expect": "green",
+      "reason": "Revoked and expired grants keep their refusal after a spent seat is released.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

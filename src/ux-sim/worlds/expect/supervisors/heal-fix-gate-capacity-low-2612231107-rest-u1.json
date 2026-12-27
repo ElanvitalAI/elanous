@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-GATE-CAPACITY-LOW-2612231107-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Unreadable gate capacity records gate-capacity in missing without firing Gate capacity low or closing an open episode; healthy capacity closes it."
+    }
+  }
+}

@@ -1,5 +1,10 @@
-graph_id: host-registry-reconcile
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: host-registry-reconcile
+  version: 1.0.0
+  layer: flow
+  purpose: Host registry ↔ cloud reconcile (drift → proposal / safe self-heal · no cloud deletes)
+cap: L3
 # HOSTS-FROM-REGISTRY-TAGS (0.4.6 P0 · 대표 12-05 15:45 «수호자는 원장을 넥서스와 연계해서 관리 · CRUD» · cloud reality sync = GUARDIAN).
 # The registry (nexus world registry · `eln world host ls --all`) against the real clouds (aws ec2 describe-instances · gcloud
 # compute instances list · read-only). Drift: a cloud VM not in the registry · an active cloud:<p> row with no VM · a retired row
@@ -11,14 +16,13 @@ version: 1
 # measured every cloud) · autopsy = a failed run's class ⊕ lesson. Organs: registry-reconcile (host_registry_drift) · vm-retire
 # (remnant_cost_usd_per_day) — agent.yaml elan.contract.graph_organs.
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Host registry ↔ cloud reconcile (drift → proposal / safe self-heal · no cloud deletes)
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Every 5 min on the HQ: census both clouds read-only, compare with the registry, apply the safe heals as loop:guardian, record
-    the rest as proposals (once a day per host · op), escalate a failed act. Never stops or deletes a cloud resource.
+    Every 5 min on the HQ: census both clouds read-only, compare with the registry, apply the safe heals as loop:guardian, record the rest as proposals (once a day per host · op), escalate a failed act. Never stops or deletes a cloud resource.
   owner: GUARDIAN
   trigger:
     cron: '*/5 * * * *'
@@ -28,17 +32,17 @@ loop:
   failure:
     goal_deadline_min: 20
     max_attempts: 1
-    backoff_sec: [60]
-entry_node: reconcile
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: reconcile
+terminal: [ done, failed ]
 nodes:
-  - { node_id: reconcile, kind: agent, recipe: 'cmd:host-registry-reconcile', max_visits: 1 }
-  - { node_id: verify, kind: judge, recipe: 'cmd:host-registry-reconcile-verify', max_visits: 1 }
+  - { id: reconcile, type: agent, recipe: 'cmd:host-registry-reconcile', max_visits: 1 }
+  - { id: verify, type: judge, recipe: 'cmd:host-registry-reconcile-verify', max_visits: 1 }
   # autopsy (대표 12-05 16:21): every failed run → a classified row ⊕ a lesson in GUARDIAN's memory · the same class 3× in 7 days =
   # a policy-YAML candidate (graphs/loop-agents/guardian/nodes/organs.ts autopsyStep · knowhow.md «호스트 원장 절차»).
-  - { node_id: autopsy, kind: agent, recipe: 'cmd:host-registry-reconcile-autopsy', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: autopsy, type: agent, recipe: 'cmd:host-registry-reconcile-autopsy', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: reconcile, on: outcome, map: { ok: verify, fail: verify, error: autopsy } }
   - { from: verify, on: outcome, map: { ok: done, fail: autopsy, error: autopsy } }

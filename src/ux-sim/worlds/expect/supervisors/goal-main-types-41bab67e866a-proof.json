@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-41BAB67E866A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-41BAB67E866A: all 5 sim.test.ts SimWorldScenarioContext fixtures provide an explicit throwing readProduct."
+    }
+  }
+}

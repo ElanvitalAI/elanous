@@ -3,6 +3,7 @@ export const CHAT_QUEUE_LIMIT = 5;
 export interface ChatQueueEntry {
   id: number;
   text: string;
+  literal?: boolean;
 }
 
 export function enqueueChat(queue: readonly ChatQueueEntry[], entry: ChatQueueEntry): { queue: ChatQueueEntry[]; error?: string } {

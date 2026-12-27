@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-KEEPS-5000-LINES": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TERMINAL-KEEPS-5000-LINES",
+      "reason": "The PWA terminal retains thousands of lines at two widths and bounds coloured history."
+    }
+  }
+}

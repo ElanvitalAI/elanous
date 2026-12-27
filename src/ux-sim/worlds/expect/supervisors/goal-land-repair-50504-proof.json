@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50504-PROOF": {
+      "expect": "green",
+      "reason": "PR #50504 preserves RTCU-NATIVE-PERMISSIONS-MAC-REAL after merge, refuses merge-conflict/pregate-red heads, and lands on a same-head green receipt.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

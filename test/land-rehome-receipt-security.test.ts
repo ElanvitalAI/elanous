@@ -131,7 +131,7 @@ describe('LAND-REHOME-RECEIPT-SECURITY', () => {
       expect(admission.admission(prInfo, rehomedDir, null)).toMatchObject({ admit: false, cls: 'review-required' });
 
       const landed: number[] = [];
-      let verifyOutcome: { reviewRequired: boolean } | { why: string } | null = null;
+      const verifyOutcomes: ({ reviewRequired: boolean } | { why: string })[] = [];
       const ports: TrainPorts = {
         now: () => 1_700_000_001_000,
         ledger: () => {},
@@ -143,7 +143,7 @@ describe('LAND-REHOME-RECEIPT-SECURITY', () => {
             : rh.cls === 'review-required'
               ? { reviewRequired: true }
               : { why: rh.why };
-          verifyOutcome = out;
+          verifyOutcomes.push(out);
           return out;
         },
         securityRequired: (car) => car.reviewRequired === true,
@@ -180,7 +180,8 @@ describe('LAND-REHOME-RECEIPT-SECURITY', () => {
         { root: join(root, 'train-graph') },
       );
 
-      expect(verifyOutcome as { reviewRequired?: boolean; why?: string } | null).toEqual({ reviewRequired: true });
+      expect(verifyOutcomes[0]).toEqual({ reviewRequired: true });
+      expect(verifyOutcomes.at(-1)).toEqual({ reviewRequired: false });
       expect(readTerraReview(reviewDir, pr, head)).toEqual({ verdict: 'WARN', securityFindings: [] });
       expect(admission.admission(prInfo, rehomedDir, null)).toMatchObject({ admit: true, via: 'clear' });
       expect(trainOut.status).toBe('done');

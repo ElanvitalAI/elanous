@@ -86,6 +86,48 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const t0 = Date.now();
       try {
+        type Observation = { paused: string[]; cards: OfficeHumanCard[]; resumed: OfficeStep[]; aborted: OfficeStep[]; events: string[]; runId: string };
+        const observe = async (kind: 'elevation' | 'secure' | 'human' | 'timeout' | 'group'): Promise<Observation> => {
+          const runId = `table-${kind}-s${ctx.seed}`;
+          const f = createFakeDevice(ctx.universeRoot, ctx.seed, runId);
+          const pc = kind === 'secure' ? 'pc-secure' : 'pc-elevated';
+          await f.runner.run(f.step(pc));
+          if (kind === 'group') await f.runner.run(f.step('pc-secure'));
+          if (kind === 'human') await f.runner.humanActed(f.reply(pc));
+          if (kind === 'timeout') {
+            f.expire();
+            await f.runner.run(f.step('pc-unblocked'));
+          }
+          return { paused: f.events.filter(e => e.includes(':paused:')), cards: [...f.cards.values()], resumed: f.resumed, aborted: f.aborted, events: f.events, runId };
+        };
+        const cases: { part: string; event: 'elevation' | 'secure' | 'human' | 'timeout' | 'group'; expect: (o: Observation) => [unknown, unknown] }[] = [
+          { part: 'C1.1 elevation pauses with one card', event: 'elevation', expect: o => [['pc-elevated:paused:elevation-required', 1], [o.paused[0], o.cards.length]] },
+          { part: 'C1.2 secure desktop pauses with one card', event: 'secure', expect: o => [['pc-secure:paused:secure-desktop', 1], [o.paused[0], o.cards.length]] },
+          ...(['elevation', 'secure'] as const).flatMap(event => [
+            { part: 'C1.3 card identifies PC', event, expect: (o: Observation): [unknown, unknown] => [[event === 'secure' ? 'pc-secure' : 'pc-elevated'], o.cards[0]?.targets.map(t => t.pc)] },
+            { part: 'C1.4 card gives reason', event, expect: (o: Observation): [unknown, unknown] => [[event === 'secure' ? 'secure-desktop' : 'elevation-required'], o.cards[0]?.targets.map(t => t.reason)] },
+            { part: 'C1.5 card gives one action', event, expect: (o: Observation): [unknown, unknown] => ['Review and respond to the Windows prompt on each listed PC.', o.cards[0]?.blocked.humanAction] },
+          ]),
+          { part: 'C1.6 same run resumes', event: 'human', expect: o => [[o.runId], o.resumed.map(s => s.ref.run)] },
+          { part: 'E1.1 step aborted at TTL', event: 'timeout', expect: o => [['pc-elevated'], o.aborted.map(s => s.pc)] },
+          { part: 'E1.2 other PCs continue', event: 'timeout', expect: o => [true, o.events.includes('pc-unblocked:done')] },
+          { part: 'E2.1 one grouped card', event: 'group', expect: o => [[1, ['pc-elevated', 'pc-secure']], [o.cards.length, o.cards[0]?.targets.map(t => t.pc).sort()]] },
+          { part: 'U1.1 synthetic event pauses with one card', event: 'elevation', expect: o => [['pc-elevated:paused:elevation-required', 1], [o.paused[0], o.cards.length]] },
+          { part: 'U1.2 synthetic card identifies PC', event: 'elevation', expect: o => [['pc-elevated'], o.cards[0]?.targets.map(t => t.pc)] },
+          { part: 'U1.3 synthetic card gives reason', event: 'elevation', expect: o => [['elevation-required'], o.cards[0]?.targets.map(t => t.reason)] },
+          { part: 'U1.4 synthetic card gives one action', event: 'elevation', expect: o => ['Review and respond to the Windows prompt on each listed PC.', o.cards[0]?.blocked.humanAction] },
+          { part: 'U1.5 synthetic event resumes same run', event: 'human', expect: o => [[o.runId], o.resumed.map(s => s.ref.run)] },
+        ];
+        const failures: string[] = [];
+        for (const row of cases) {
+          try {
+            const [expected, observed] = row.expect(await observe(row.event));
+            if (JSON.stringify(expected) !== JSON.stringify(observed)) failures.push(`${row.part}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+          } catch (error) {
+            failures.push(`${row.part}: expected successful observation, observed ${String(error)}`);
+          }
+        }
+        if (failures.length) throw new Error(failures.join('\u2028'));
         // 1. C1: UAC interruption creates exactly one card; human consent resumes once with original run ID.
         const runId = `run-uac-s${ctx.seed}`;
         const f1 = createFakeDevice(ctx.universeRoot, ctx.seed, runId);
@@ -157,7 +199,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         });
         return { ok: true };
       } catch (error) {
-        return simWorldFailure('Office Windows needs-human card failed', String(error));
+        return simWorldFailure(String(error), String(error));
       }
     },
   },

@@ -50,3 +50,35 @@ never_reap:
   - { class: system-daemon, command: '(^|/)(fseventsd|mds|mds_stores|mdworker\S*|kernel_task|launchd|WindowServer)(\s|$)|^/System/|^/usr/(libexec|sbin)/' }
   - { class: user-app, command: '/Applications/|\.app/Contents/' }
   - { class: els-holder, command: 'holder-main\.ts|\bels\b.*\bholder\b' }
+
+# HQ-LOAD-WATCH-HEALS (12-27) — the same organ on HQ, which no probe measures (src/kit/host-load-relief/hq.ts).
+# S: a 5-minute load of 60 to 90 on 18 cores for hours. C: HQ is not among the probed machines, so the watches saw it and nothing was taken off.
+# A: over the line, one step at a time: heavy housekeeping rests, then reports and counts keep a gap between two starts. Each step is judged by the
+# 5-minute load; one that did not help is taken back, and both end under the recovery line. New code goals leave a busy HQ already (fleet batch slots).
+hq:
+  # Source: the CEO's target of 12-27, a 5-minute load under 60 on 18 cores = 3.33 per core.
+  over_load5_per_cpu: 3.3
+  # Source: 12-27 01:47 KST, load 47 on 18 cores = 2.6, was an ordinary good hour. Under it everything goes back.
+  recover_load5_per_cpu: 2.7
+  # Source: op-mandate.yaml hq_overload.load_per_cpu. From there on the OP tick asks where the load comes from.
+  measure_from_per_cpu: 1.6
+  sustain_min: 10           # Source: sustain_min above. Two pulses.
+  hold_min: 30              # Source: five to six pulses. Renewed every pulse; a guardian that stops gives everything back.
+  sample_count: 6           # Source: with sample_gap_ms, ten seconds of a pulse that uses 60 of its 240 seconds.
+  sample_gap_ms: 2000
+  origins_top: 8            # Source: top_procs above.
+  origins_fresh_min: 20     # Source: op-ceo-tick every 15 min, plus one pulse.
+  judge_after_min: 10       # Source: the 5-minute load has forgotten what was before the step after two of its spans.
+  helped_drop: 0.05         # Source: 12-27 02:15 to 02:23 KST the load moved by 4 to 8 % by itself. Less than that is no help.
+  retry_after_min: 60       # Source: human_card_every_min above.
+  card_after_min: 30        # Source: both steps have been tried and judged by then.
+  card_every_min: 60        # Source: human_card_every_min above.
+  # Two allow lists, so that a new trigger is never slowed by accident. Nothing that lands, places, reviews, proves, releases, backs up, leases or carries
+  # mail. A member of the supervisor reserve is not held even when it stands here (trigger-registry.ts).
+  # Heavy housekeeping. Source: 12-27 02:28 to 02:38 KST, one repository packing used four threads for ten minutes and the folder pass 0.3 core.
+  rest_gap_min: 120         # Source: 12-27, the packing ran five times in six hours. Twice the gap is still twelve times a day.
+  rest_graphs: [repo-pack-maint, cron-wt-hygiene-*, els-update-all, world-sweep, memory-steward-agent, elan-sim-fed-sweep, knowhow-harvest, plugin-scout, qa-retro]
+  # Reports, counts and checks of others.
+  space_gap_min: 30         # Source: 12-27, they ran every 4 to 15 minutes. A report half an hour old still serves its reader.
+  space_graphs: [vm-roster, dev-review-post-impl, ops-dash-snapshot-*, res-patrol, org-change-notify, op-phase-calibrate, watchers-check-agent, risk-phase, op-bulletin,
+    world-guide-refresh, cron-loop-status-*, guardian-spot-status, hand-model-enforce, cos-capacity, silence-watch-agent]

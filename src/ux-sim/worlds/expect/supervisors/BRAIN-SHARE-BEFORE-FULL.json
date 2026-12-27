@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRAIN-SHARE-BEFORE-FULL": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "From 70 % of a five-hour window on, a brain gets half of the running long work while another can take it; a refusal by a server that could not read the numbers closes no account."
+    },
+    "supervisors/TOO-MANY-AT-ONCE-IS-NOT-USED-UP": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Too many turns at once shuts an account for five minutes, a used-up window for its hour or until its reset."
+    }
+  }
+}

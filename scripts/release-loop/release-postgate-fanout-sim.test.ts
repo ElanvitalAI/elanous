@@ -46,7 +46,7 @@ test('RELEASE-GRAPH-POSTGATE-FANOUT sim: all three checks run after the gate; ex
     writeFileSync(fixtureGraphPath, stringifyYaml(fixtureGraph));
     writeFileSync(join(dirname(fixtureGraphPath), 'recipes.yaml'), readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8'));
 
-    const state = await runGraph(fixtureGraphPath, {
+    const state = await runGraph(fixtureGraphPath, { madeByUs: true,
       input: { version: '9.9.9', previousVersion: '0.2.3', branchCut: true },
       deps: {
         root,
@@ -145,7 +145,7 @@ test('RELEASE-GRAPH-POSTGATE-FANOUT sim: all three checks run after the gate; ex
       writeFileSync(warningGraphPath, stringifyYaml(warningGraph));
       writeFileSync(join(dirname(warningGraphPath), 'recipes.yaml'), readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8'));
       const warningStarted: string[] = [];
-      const warningState = await runGraph(warningGraphPath, {
+      const warningState = await runGraph(warningGraphPath, { madeByUs: true,
         input: { version: '9.9.9', previousVersion: '0.2.3', branchCut: true },
         deps: { root: warningRoot, runBash: async (_body, options) => {
           const contextPath = options.env?.ELANOUS_GRAPH_CONTEXT;
@@ -189,7 +189,7 @@ test('RELEASE-GRAPH-POSTGATE-FANOUT sim: all three checks run after the gate; ex
       writeFileSync(pwaGraphPath, stringifyYaml(pwaGraph));
       writeFileSync(join(dirname(pwaGraphPath), 'recipes.yaml'), readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8'));
       const pwaStarted: string[] = [];
-      const pwaState = await runGraph(pwaGraphPath, {
+      const pwaState = await runGraph(pwaGraphPath, { madeByUs: true,
         input: { version: '9.9.9', previousVersion: '0.2.3', branchCut: true },
         deps: { root: pwaRoot, postOpAlert: () => {}, runBash: async (_body, options) => {
           const contextPath = options.env?.ELANOUS_GRAPH_CONTEXT;

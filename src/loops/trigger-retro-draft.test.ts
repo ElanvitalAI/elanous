@@ -1,6 +1,7 @@
 // OP-RETRO-STRUCTURAL — the op-retro graph writes the measured half itself and opens ONE retro turn (not a wake).
 // Expectations are literals written here (rule 11): section headings, ledger path and prompt words are spelled out,
 // never rebuilt from the product's own helpers.
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { Database } from 'bun:sqlite';
 import { MsgStore } from '../msg/msg-store.js';
 import { proxyLessonReport, fillProxyLesson } from '../msg/op-proxy-lesson.js';
@@ -163,8 +164,8 @@ describe('retro-draft node', () => {
   });
 
   test('pulse edges bypass retro and the independent hourly graph owns the four measurements', () => {
-    const pulse = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-pulse.yaml'), 'utf8'));
-    const hourly = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'), 'utf8'));
+    const pulse = readGraphFile(join(REPO, 'graphs/triggers/op-pulse.yaml'));
+    const hourly = readGraphFile(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'));
     expect(pulse.nodes.some((node: { recipe?: string }) => node.recipe === 'cmd:trigger-retro-draft')).toBe(false);
     expect(pulse.edges.map((edge: { map: Record<string, string> }) => edge.map)).toEqual([
       { turn: 'turn', green: 'done', fail: 'failed', error: 'failed' },
@@ -291,7 +292,7 @@ describe('TUI feed opens the retro turn through the internal-turn door, never th
 
 
 test('hourly graph expands the seat path inside both shell measures', () => {
-  const graph = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'), 'utf8'));
+  const graph = readGraphFile(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'));
   const ran: string[][] = [];
   const c = ctx('live', graph.nodes[0].input.measures);
   retroDraft(c, { now: fixed, run: (cmd) => { ran.push(cmd); return { status: 0, stdout: '1', stderr: '' }; }, enqueueTurn: () => {} });
@@ -300,7 +301,7 @@ test('hourly graph expands the seat path inside both shell measures', () => {
 });
 
 test('hourly graph is independent and writes a per-window receipt even when pulse already drafted', () => {
-  const graph = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'), 'utf8'));
+  const graph = readGraphFile(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'));
   expect(graph.loop.trigger.cron).toBe('11 * * * *');
   expect(graph.nodes[0].input.skip_night).toBeUndefined();
   const c = ctx('live');
@@ -316,7 +317,7 @@ test('hourly graph is independent and writes a per-window receipt even when puls
 });
 
 test('an hourly retry crossing the hour recovers the scheduled draft', () => {
-  const graph = parseYaml(readFileSync(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'), 'utf8'));
+  const graph = readGraphFile(join(REPO, 'graphs/triggers/op-hourly-retro.yaml'));
   const c = {
     ...ctx('live'),
     graphId: 'op-hourly-retro',

@@ -22,6 +22,8 @@ export interface ResolvedBackupPlan {
   t2Sqlite: string[];
   t2Paths: string[];
   pruneSegments: string[];
+  /** Seconds without a successful t2 before exactly one incident is opened. Absent when the graph does not set it. */
+  t2SuccessLimitSec: number | null;
   targets: BackupTarget[];
 }
 
@@ -139,7 +141,7 @@ export function buildBackupPlan(
     }
   }
 
-  return { peer, t1Sqlite, t1Paths, t2Sqlite, t2Paths, pruneSegments, targets };
+  return { peer, t1Sqlite, t1Paths, t2Sqlite, t2Paths, pruneSegments, t2SuccessLimitSec: null, targets };
 }
 
 /** Loads the guardian backup graph from an explicit graph file or `graphs/policies/hq-survival-backup.yaml`. */
@@ -158,10 +160,22 @@ export function loadGuardianBackupPlan(options: {
   const rawPrune = parsed && typeof parsed === 'object' && Array.isArray((parsed as { prune_segments?: unknown }).prune_segments)
     ? (parsed as { prune_segments: unknown[] }).prune_segments.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
     : undefined;
+  const rawLimit = parsed && typeof parsed === 'object' ? (parsed as { t2_success_limit_sec?: unknown }).t2_success_limit_sec : undefined;
+  const t2SuccessLimitSec = typeof rawLimit === 'number' && Number.isInteger(rawLimit) && rawLimit >= 0 ? rawLimit : null;
+  if (rawLimit !== undefined && t2SuccessLimitSec === null) {
+    throw new Error('Backup graph t2_success_limit_sec must be a non-negative integer');
+  }
 
   const entries = normalizeGraphEntries(parsed);
+  if (!entries.some((entry) => entry.tags.includes('backup'))) {
+    throw new Error('Backup graph has no backup entries');
+  }
   const standbyHost = resolveStandbyHost(options.srcDir, repoRoot);
-  return buildBackupPlan(entries, { standbyHost, pruneSegments: rawPrune });
+  const plan = { ...buildBackupPlan(entries, { standbyHost, pruneSegments: rawPrune }), t2SuccessLimitSec };
+  if (plan.targets.length === 0) {
+    throw new Error('Backup graph has no backup targets after pruning');
+  }
+  return plan;
 }
 
 function parseCliArgs(argv: readonly string[]): { format: 'tsv' | 'json'; srcDir?: string; graphFile?: string } {
@@ -196,6 +210,7 @@ if (import.meta.main) {
       ['T2_SQLITE', plan.t2Sqlite.join(' ')],
       ['T2_PATHS', plan.t2Paths.join(' ')],
       ['PRUNE_SEGMENTS', plan.pruneSegments.join(' ')],
+      ['T2_SUCCESS_LIMIT_SEC', plan.t2SuccessLimitSec === null ? '' : String(plan.t2SuccessLimitSec)],
     ];
     for (const [k, v] of rows) {
       process.stdout.write(`${k}\t${v}\n`);

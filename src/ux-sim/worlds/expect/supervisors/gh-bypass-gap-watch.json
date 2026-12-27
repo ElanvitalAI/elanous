@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GH-BYPASS-GAP-WATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GH-BYPASS-GAP-WATCH",
+      "reason": "Unknown pagination cannot be reported as a precise bypass gap on a refusal."
+    }
+  }
+}

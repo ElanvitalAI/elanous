@@ -1,5 +1,6 @@
 // Partial evidence: work-next refuses an unreadable PR snapshot.
 import { liveBusyOf } from '../../../kit/cell-busy/live.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
@@ -19,7 +20,61 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const busy = liveBusyOf('HAND-1', '0.4.25', 0, source, ctx.universeRoot);
     const result = busy?.({ id: 'CELL-A' } as BoardCell, 'HAND-1');
     ctx.recorder.event('unreadable-pr-list', { result });
-    return result === 'PR status unknown' ? { ok: true } : { ok: false, diff: `expected PR status unknown, got ${String(result)}` };
+    if (result !== 'PR status unknown') return { ok: false, diff: `expected PR status unknown, got ${String(result)}` };
+
+    // Exercise the assignment door, not just its work-next busy predicate. Only
+    // the board, PR snapshot and side-effect devices are synthetic.
+    const oldRoot = process.env.ELANOUS_STATE_DIR, oldSource = process.env.ELANOUS_STATE_DIR_SOURCE;
+    const oldConfig = getElanousConfigDirOverride(), oldConfigSource = getElanousConfigDirOverrideSource();
+    process.env.ELANOUS_STATE_DIR = ctx.universeRoot;
+    process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
+    setElanousConfigDir(ctx.universeRoot, 'flag');
+    try {
+      const target = resolveGhTarget(undefined, liveGhTargetDeps());
+      const slug = target.args[0] === '--repo' ? target.args[1]! : null;
+      const snapshot = snapshotPath(ctx.universeRoot, { slug, ...(target.cwd ? { cwd: target.cwd } : {}) });
+      const ledger = join(ctx.universeRoot, 'loop-agents/fleet-conductor/ledger.json');
+      mkdirSync(dirname(snapshot), { recursive: true });
+      mkdirSync(dirname(ledger), { recursive: true });
+      writeFileSync(ledger, JSON.stringify({ goals: {} }));
+      const putPrs = (prs: unknown[]) => writeFileSync(snapshot, JSON.stringify({ v: 1, slug, fetchedAt: Date.now(), prs }));
+      const cellId = 'SIM-READ-BY-ASSIGN';
+      const item: ChecklistItem = { id: cellId, title: 'test', status: 'yellow', priority: 'P1', updatedAt: '2026-12-25T00:00:00.000Z', updatedBy: 'OP' };
+      const effects = { assign: 0, post: 0, wake: 0 };
+      const live = liveSeatAssignDeps();
+      const deps = (cell: ChecklistItem): SeatAssignDeps => ({
+        now: () => new Date('2026-12-25T09:00:00.000Z'), coordinators: () => ({ hq: 'OP', spaces: [] }),
+        federationSeats: () => new Set(['OP', 'HAND-1']), findCell: () => ({ version: '0.4.28', item: cell }),
+        writers: live.writers, cellPrLink: live.cellPrLink,
+        assign: () => { effects.assign++; return { from: null, outcome: 'assigned' }; },
+        post: () => { effects.post++; return { id: 1 }; },
+        wake: async () => { effects.wake++; return { result: 'injected' }; },
+        pool: () => ({ hosts: [], scope: 'test-universe', source: 'code-default' }), log: () => {},
+      });
+      const run = (cell = item) => seatAssign({ seat: 'HAND-1', actor: 'OP', cellId }, deps(cell));
+      putPrs([{ number: 301, title: `${cellId} — open`, body: '', headRefName: 'feature/open', headRefOid: 'a'.repeat(40), updatedAt: '2026-12-25T08:50:00.000Z', files: [] }]);
+      const open = await run();
+      ctx.recorder.event('assignment-open-pr', { result: open, effects: { ...effects } });
+      if (open.ok || !open.reason.includes('#301')) return { ok: false, diff: `open PR must refuse with #301: ${JSON.stringify(open)}` };
+      putPrs([]);
+      const landed = await run({ ...item, evidence: 'landed pr:302' });
+      ctx.recorder.event('assignment-landed-pr', { result: landed, effects: { ...effects } });
+      if (landed.ok || !landed.reason.includes('#302')) return { ok: false, diff: `landed PR must refuse with #302: ${JSON.stringify(landed)}` };
+      unlinkSync(snapshot);
+      const unknown = await run();
+      ctx.recorder.event('assignment-unreadable-prs', { result: unknown, effects: { ...effects } });
+      if (unknown.ok || unknown.code !== 'writer-check-unknown' || !unknown.reason.includes('PR list is unknown')) return { ok: false, diff: `unreadable PR list must refuse as unknown: ${JSON.stringify(unknown)}` };
+      if (effects.assign || effects.post || effects.wake) return { ok: false, diff: `refusals must not assign, post, or wake: ${JSON.stringify(effects)}` };
+      putPrs([]);
+      const clean = await run();
+      ctx.recorder.event('assignment-no-pr', { result: clean, effects: { ...effects } });
+      if (!clean.ok || effects.assign !== 1 || effects.post !== 1 || effects.wake !== 1) return { ok: false, diff: `readable empty list must assign once: ${JSON.stringify({ clean, effects })}` };
+      return { ok: true };
+    } finally {
+      if (oldRoot === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = oldRoot;
+      if (oldSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE; else process.env.ELANOUS_STATE_DIR_SOURCE = oldSource;
+      if (oldConfig === undefined) resetElanousConfigDir(); else setElanousConfigDir(oldConfig, oldConfigSource);
+    }
   },
 }, {
   id: 'CELL-PR-LINK-AT-ASSIGN',
@@ -27,8 +82,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const oldRoot = process.env.ELANOUS_STATE_DIR, oldSource = process.env.ELANOUS_STATE_DIR_SOURCE;
     const oldPath = process.env.PATH;
+    const oldConfig = getElanousConfigDirOverride(), oldConfigSource = getElanousConfigDirOverrideSource();
     process.env.ELANOUS_STATE_DIR = ctx.universeRoot;
     process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
+    setElanousConfigDir(ctx.universeRoot, 'flag');
     try {
       const target = resolveGhTarget(undefined, liveGhTargetDeps());
       const slug = target.args[0] === '--repo' ? target.args[1]! : null;
@@ -93,12 +150,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       unlinkSync(snapshot);
       putLedger({ [id]: { id, version: '0.4.27', status: 'placed', pr: 108 } });
       result = await run();
-      if (!result.ok || !result.lines.join(' ').includes('pull requests not checked')) return { ok: false, diff: `ledger with unreadable list: expected assignment and pull requests not checked for #108, observed ${JSON.stringify(result)}` };
+      if (result.ok || result.code !== 'writer-check-unknown' || !result.reason.includes('PR list is unknown') || !result.reason.includes('pull requests not checked')) return { ok: false, diff: `ledger with unreadable list: expected refusal with unknown PR list for #108, observed ${JSON.stringify(result)}` };
       putLedger({});
       const missingStart = Date.now();
       for (let i = 0; i < 2; i++) {
         result = await run();
-        if (!result.ok || !result.lines.join(' ').includes('pull requests not checked') || !result.lines.join(' ').includes('open PR list:')) return { ok: false, diff: `unreadable attempt ${i + 1}: expected assignment and pull requests not checked with open PR list reason, observed ${JSON.stringify(result)}` };
+        if (result.ok || result.code !== 'writer-check-unknown' || !result.reason.includes('PR list is unknown') || !result.reason.includes('open PR list:')) return { ok: false, diff: `unreadable attempt ${i + 1}: expected refusal with unknown PR list and open PR list reason, observed ${JSON.stringify(result)}` };
       }
       const missingElapsed = Date.now() - missingStart;
       if (missingElapsed >= 1000) return { ok: false, diff: `unreadable list with 50000 historical PRs: expected two assignments under 1000ms, observed ${missingElapsed}ms` };
@@ -115,6 +172,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (oldRoot === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = oldRoot;
       if (oldSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE; else process.env.ELANOUS_STATE_DIR_SOURCE = oldSource;
       if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+      if (oldConfig === undefined) resetElanousConfigDir(); else setElanousConfigDir(oldConfig, oldConfigSource);
     }
   },
 }];

@@ -17,6 +17,7 @@ function ctx(id: string): SimWorldScenarioContext {
     recorder: createSimWorldRecorder({ dir: join(universeRoot, 'record'), world: 'elan-organ', scenario: id, engine: 'legacy', seed: 1 }),
     random: () => 0.5,
     device: () => { throw new Error('no device'); },
+    readProduct: () => { throw new Error('Unexpected product read'); },
   };
 }
 

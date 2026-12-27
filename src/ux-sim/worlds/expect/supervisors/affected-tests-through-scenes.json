@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AFFECTED-TESTS-THROUGH-SCENES": {
+      "expect": "green",
+      "reason": "Manual lane selects the test importing the scene.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -43,19 +43,21 @@ function liveRoot(): string {
   return resRoot(process.env.ELANOUS_SEAT_STATE ?? seatStateRoot());
 }
 
-/** Ask about the spots that run a desk job now, and record an interruption for each one the cloud is taking back. The desk pass that
+/** Ask about the spots that run a desk job now, and, while a job waits, about every spot this pass could place one on (12-23: a spot that
+ *  had ended idle got three more jobs, and each failed). Record an interruption for each one the cloud is taking back. The desk pass that
  *  follows puts their jobs back in line; a job moves by its attempt number, so an answer of the old run is ignored. Never throws. */
 export function askLeavingSpots(stateRoot: string, nowMs: number, jobs: readonly Pick<Job, 'status' | 'host'>[], io?: LeavingIo): LeavingAsk | null {
   try {
     const { acceptSpotSignal, saidLeaving, spotDrain } = require('../worker/spot-park.js') as typeof import('../worker/spot-park.js');
     // A machine that said it is taken back is asked about too, also when it has no work: it must not get any.
     const busy = new Set([...jobs.flatMap(j => (j.status === 'running' && j.host ? [j.host] : [])), ...saidLeaving(stateRoot, nowMs)]);
-    if (!busy.size) return null;
+    const placing = jobs.some(j => j.status === 'queued');
+    if (!busy.size && !placing) return null;
     const root = io?.root ?? liveRoot();
     const ledger = join(root, 'spot-workers', 'fleet.json');
     if (!existsSync(ledger)) return null; // this HQ never had a spot
     // An unreadable ledger throws: the report below then says why nobody was asked.
-    const spots = (JSON.parse(readFileSync(ledger, 'utf8')) as { workers: SpotWorker[] }).workers.filter(w => busy.has(w.host) && w.market === 'spot' && w.instanceId && !w.endedAt && spotDrain(stateRoot, w.host)?.signal !== 'interrupt');
+    const spots = (JSON.parse(readFileSync(ledger, 'utf8')) as { workers: SpotWorker[] }).workers.filter(w => (busy.has(w.host) || placing && w.state === 'ready') && w.market === 'spot' && w.instanceId && !w.endedAt && spotDrain(stateRoot, w.host)?.signal !== 'interrupt');
     if (!spots.length) return null;
     const live = io ?? liveIo(root);
     const until = performance.now() + live.askS * 1000; // not-policy: unit conversion

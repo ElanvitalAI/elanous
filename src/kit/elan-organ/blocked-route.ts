@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
+import { brainCallError } from '../brain-door/door.js';
 
 export const ORGAN_BLOCKED_KIND = 'organ-part-refused';
 /** CUSTOMER-NO-INTERNAL-DECISION-CARD — an organ's own trouble (a part that cannot start · a unit that keeps failing) is a question for
@@ -23,6 +24,10 @@ export const ORGAN_RECORDED_ONLY = 'recorded on this PC';
 /** A federation file, not a workspace file: a person who arranges their own terminal spaces has that one too. */
 export const inFederation = (declaration: string | undefined): boolean => declaration !== undefined && /^federation\./.test(basename(declaration));
 export const isOrganTrouble = (node: string): boolean => node === 'world-blocked' || node.startsWith('unit-blocked:');
+
+/** BRAIN-WAIT-IS-NOT-A-QUESTION (12-25 07:03: 42 decision cards in 14 minutes for one part that had no brain). A brain that is full, held or
+ *  cannot be reached comes back by itself: the part waits for it. */
+export const waitsForBrain = (reason: string): boolean => brainCallError(reason) !== null;
 
 /** A row older than this (hours) with no open card starts a fresh episode (the owner is told again once a day at most). */
 export const ORGAN_BLOCKED_STALE_H = 24; // not-policy: the re-tell period of one unresolved refusal

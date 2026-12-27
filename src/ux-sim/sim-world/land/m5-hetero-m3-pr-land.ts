@@ -8,7 +8,7 @@ import { acceptUnion } from '../../../kit/elan-organ/union-accept.js';
 import { runUnionImplementation } from '../../../kit/elan-organ/union-impl.js';
 import type { SimWorldScenario } from '../types.js';
 
-type Mode = 'landed' | 'opened-only' | 'quota-resume';
+type Mode = 'landed' | 'opened-only' | 'non-owner' | 'quota-resume';
 
 async function runMode(root: string, mode: Mode, prNumber: number) {
   const baseSha = 'a'.repeat(40);
@@ -123,7 +123,7 @@ async function runMode(root: string, mode: Mode, prNumber: number) {
     pr: async () => { prsOpened++; return prNumber; },
     autopsy: async () => 'retry',
     accept: (pr, pin) => acceptUnion(pr, pin, {
-      owns: () => true,
+      owns: () => mode !== 'non-owner',
       now: () => 0,
       wait: async () => {},
       view: async () => ({
@@ -181,6 +181,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(openedOnly.result.acceptance, undefined);
       assert.match(openedOnly.result.failure ?? '', /Union landing not accepted/);
 
+      const nonOwner = await runMode(join(ctx.universeRoot, 'non-owner'), 'non-owner', 50404);
+      assert.equal(nonOwner.result.ok, false);
+      assert.equal(nonOwner.result.status, 'FAIL');
+      assert.equal(nonOwner.prsOpened, 1);
+      assert.equal(nonOwner.landedCount, 0);
+      assert.equal(nonOwner.result.pr, 50404);
+      assert.equal(nonOwner.result.acceptance?.landed, false);
+      assert.match(nonOwner.result.failure ?? '', /Union PR opened without landing/);
+      const nonOwnerRow = nonOwner.receipts.find(r => r.kind === 'union-impl');
+      assert.equal(nonOwnerRow?.status, 'FAIL');
+
       const resumed = await runMode(join(ctx.universeRoot, 'quota-resume'), 'quota-resume', 50403);
       assert.equal(resumed.result.ok, true);
       assert.equal(resumed.result.status, 'PASS');
@@ -198,6 +209,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         landedPr: landed.result.pr,
         mergeSha: landed.result.acceptance?.mergeSha,
         openedOnlyStatus: openedOnly.result.status,
+        nonOwnerStatus: nonOwner.result.status,
         resumedPr: resumed.result.pr,
       });
       ctx.recorder.event('simkit.metric', {

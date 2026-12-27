@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/UNDO-RECORD-LINE-SAYS-WHAT-WAS-READ": {
+      "expect": "green",
+      "greenSince": "UNDO-RECORD-LINE-SAYS-WHAT-WAS-READ",
+      "reason": "The line of a judge round about undo records names the path that was read and the number of rows, and says «not read» with the cause when nothing was read."
+    }
+  }
+}

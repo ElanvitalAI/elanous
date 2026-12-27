@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESIGN-START-WITHOUT-FOLDER": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "New canvas asks for a project folder."
+    }
+  }
+}

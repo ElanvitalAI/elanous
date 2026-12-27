@@ -13,10 +13,12 @@ import { bulkHeld, canaryLedger, queueCanary } from '../../../worker/fleet-canar
 import { afterRail, applyCanaryFact, openCanaryByDecision, verifyCanary, type Ports } from '../../../worker/fleet-canary.js';
 import { closeRequest, loadRailPolicy, openRequest } from '../../../kit/stage-ledger/rail.js';
 import { resetOpsValuesMemo, setOpsValue } from '../../../kit/ops-values/live.js';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import { railCanaryNode } from '../../../worker/rail-canary-nodes.js';
 
 const policySource = readFileSync(new URL('../../../../graphs/policies/fleet-canary.yaml', import.meta.url), 'utf8');
-const railSource = readFileSync(new URL('../../../../graphs/ops/rail.yaml', import.meta.url), 'utf8');
+const railFile = join(import.meta.dir, '../../../../graphs/ops/rail.yaml');
+const railSource = oldFormText(readFileSync(railFile, 'utf8'), railFile);
 const sha = 'c'.repeat(40);
 
 type Outcome = { implement: boolean; repairs: [boolean, boolean] };

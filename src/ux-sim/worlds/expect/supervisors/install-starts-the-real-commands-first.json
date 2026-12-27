@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INSTALL-STARTS-THE-REAL-COMMANDS-FIRST": {
+      "expect": "green",
+      "reason": "C1 and C2: real commands and server retries protect the rail. E1 and E2: refusals and silence keep their meanings. E3: red then green keeps the reason and permits the commit. E4: red then silence keeps the last row.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -62,24 +62,25 @@ function repairRepo(dir: string, mutation: RepairDoorMutation | undefined) {
   git(dir, ['init', '-q', '--bare', remote]);
   git(dir, ['init', '-q', '-b', 'main', repo]);
   for (const [k, v] of [['user.name', 'sim'], ['user.email', 'sim@sim.invalid']]) git(repo, ['config', k!, v!]);
-  writeFileSync(join(repo, 'base.ts'), 'export const base = 0;\n');
-  git(repo, ['add', 'base.ts']); git(repo, ['commit', '-q', '-m', 'main']);
+  writeFileSync(join(repo, 'base.txt'), 'export const base = 0;\n');
+  git(repo, ['add', 'base.txt']); git(repo, ['commit', '-q', '-m', 'main']);
   git(repo, ['remote', 'add', 'origin', remote]);
   git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/main']);
   git(repo, ['checkout', '-q', '-b', branch]);
-  writeFileSync(join(repo, 'a.ts'), 'export const a = 1;\n');
-  git(repo, ['add', 'a.ts']); git(repo, ['commit', '-q', '-m', 'pr head']);
+  writeFileSync(join(repo, 'a.txt'), 'export const a = 1;\n');
+  git(repo, ['add', 'a.txt']); git(repo, ['commit', '-q', '-m', 'pr head']);
   git(repo, ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`]);
   git(repo, ['checkout', '-q', 'main']);
   git(repo, ['fetch', '-q', 'origin']);
   const head = git(repo, ['rev-parse', `refs/heads/${branch}`]).trim();
+  const base = git(repo, ['rev-parse', 'refs/heads/main']).trim();
   const host: ChildHarnessHost = {
     git: (cwd, args) => git(cwd, args),
     start(_argv, cwd) {
       // the self-implement checkout under the capsule worktree's .worktrees/ (capsuleCheckouts) — the repair committed on self-impl/…
       const self = `${cwd}.worktrees/self-impl-repair-r1`;
       git(cwd, ['worktree', 'add', '-q', '-b', 'self-impl/this-capsule-repairs-open-pr-46596-on-it-4e3c7520-r4c7f1a', self, 'HEAD']);
-      writeFileSync(join(self, 'a.ts'), 'export const a = 2;\n');
+      writeFileSync(join(self, 'a.txt'), 'export const a = 2;\n');
       git(self, ['-c', 'user.name=sim', '-c', 'user.email=sim@sim.invalid', 'commit', '-q', '-am', 'repair']);
       const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean; pid: number };
       child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => true; child.pid = 0;
@@ -88,9 +89,10 @@ function repairRepo(dir: string, mutation: RepairDoorMutation | undefined) {
     },
     rssBytes: () => null,
     prExists: () => true,
-    prHead: (pr) => (pr === 46596 ? { branch, head, state: 'OPEN', crossRepository: false } : null),
+    prHead: (pr) => (pr === 46596 ? { branch, head, base, state: 'OPEN', crossRepository: false } : null),
   };
   const driver = createChildHarnessFleetDriver(host, { afterDone: null, rulesGatePolicy: null,
+    env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_CAPSULE_SHIP: undefined },
     // the mutation restores the old call site: a run that did not end done is never pushed
     ...(mutation === 'push-done-only' ? { repairPushDecision: (e: { state: string }) => e.state === 'done' } : {}) });
   /** What `eln fleet batch --json --goals-file <goalsFile>` does with this goal file — its stdout goes to `logFile`. */
@@ -141,7 +143,7 @@ function noCarryShape(repo: string, pr: number, oldHead: string, newHead: string
   const rule = shipped.absenceRepairPush!;
   // an author's own push on the same PR (no mark) — a real commit on the old head
   git(repo, ['checkout', '-q', '--detach', oldHead]);
-  writeFileSync(join(repo, 'a.ts'), 'export const a = 3;\n');
+  writeFileSync(join(repo, 'a.txt'), 'export const a = 3;\n');
   git(repo, ['commit', '-q', '-am', 'author fix']);
   const ordinary = git(repo, ['rev-parse', 'HEAD']).trim();
   // the r3 bypass (#47545 risk ②): an author's unmarked push on top of the marked RED repair
@@ -152,12 +154,12 @@ function noCarryShape(repo: string, pr: number, oldHead: string, newHead: string
   git(repo, ['checkout', '-q', 'main']);
   // the mutation reads the head commit only (the r3 rule) — the stacked head then rides the absence window
   const mark = (h: string) => repairPushMarkOf(g, h, rule, ip.mainRef, { headOnly: mutation === 'mark-head-only' });
-  const facts = (head: string, carries: () => IdentityMatch, reviews: readonly object[], waivers: readonly object[] = []) => ({ pr, head, title: 'fix(sim): repair door', labels: [], files: ['a.ts'], landHold: null,
+  const facts = (head: string, carries: () => IdentityMatch, reviews: readonly object[], waivers: readonly object[] = []) => ({ pr, head, title: 'fix(sim): repair door', labels: [], files: ['a.txt'], landHold: null,
     pregateSecurity: { status: 'PASS', candidates: 0 } as never, postLand: true, now: Date.parse('2026-12-17T07:00:00Z'),
     reviews: reviews as never, waivers: waivers as never, carries, repairPush: () => mark(head) });
   const oldPass = [{ head: oldHead, verdict: 'PASS', reviewer: 'sim', at, must: 0 }];
   const oldWaiver = [{ pr, head: oldHead, by: 'CROWN', reason: 'sim', at, via: 'telegram' }];
-  const oldFail = [{ head: oldHead, verdict: 'FAIL', reviewer: 'sim', at, must: 1, security: 0 }];
+  const oldFail = [{ head: oldHead, verdict: 'FAIL', reviewer: 'sim', at, must: 1, security: 0, proof: { findings: [{ class: 'edge', text: 'edge finding', fixed: false }] } }];
   const differ = (): IdentityMatch => ({ same: false, unmeasured: false, reason: 'PR-own diff changed' });
   return {
     carried: match.same,
@@ -197,7 +199,7 @@ function ownClearShape(dir: string, repo: string, pr: number, oldHead: string, n
     save(repairCommit, 'PASS', '2026-12-17T06:00:00Z');
     const hold = () => createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true, postLand: () => true, policy: () => o.policy ?? policy,
       nowIso: () => o.nowIso, carries: (_k, old, head) => identity(old, head), repairPushMark: (head) => o.mark(head) });
-    const info = { number: pr, head: newHead, title: 'fix(sim): repair door', labels: [], files: o.files ?? ['a.ts'] };
+    const info = { number: pr, head: newHead, title: 'fix(sim): repair door', labels: [], files: o.files ?? ['a.txt'] };
     const before = hold().admission(info, null, null).admit;
     save(newHead, 'PASS', '2026-12-17T06:30:00Z');
     return [before, hold().admission(info, null, null).admit] as const;
@@ -238,7 +240,7 @@ export interface RepairDoorObserved {
 
 export async function repairDoorScene(dir: string, mutation?: RepairDoorMutation): Promise<RepairDoorObserved> {
   const base = loadRepairOwnerPolicy(join(TREE, 'graphs/policies/review-reject-repair-owner.yaml'));
-  const policy: RepairOwnerPolicy = { ...base, launch: { ...base.launch, gateCell: null },
+  const policy: RepairOwnerPolicy = { ...base, perTickMax: 3, launch: { ...base.launch, gateCell: null },
     // ① the r1gx rule: a relaunch clamped to wallclock.max_min again (relaunch_max_min = max_min)
     timeout: mutation === 'no-timeout-relaunch' ? { ...base.timeout, retries: 0 }
       : mutation === 'relaunch-clamped-to-max' ? { ...base.timeout, relaunchMaxMin: base.wallclock.maxMin } : base.timeout,
@@ -249,7 +251,7 @@ export async function repairDoorScene(dir: string, mutation?: RepairDoorMutation
     const rr = repairRepo(join(dir, 'git'), mutation);
     const state = join(dir, 'state');
     const rro = join(state, policy.launch.dir);
-    const strandedPr: PrInfo = { number: 46596, head: rr.head, base: 'main', draft: false, state: 'OPEN', author: 'sim', files: ['a.ts', 'a.test.ts'], headRef: rr.branch,
+    const strandedPr: PrInfo = { number: 46596, head: rr.head, base: 'main', draft: false, state: 'OPEN', author: 'sim', files: ['a.txt', 'a.test.ts'], headRef: rr.branch,
       title: 'fix(land-graph): close fleet proposals when their parent lands (FLEET-PROPOSAL-CLOSE-ON-PARENT-LAND)' };
     const timeoutPr = PR(45910, ['src/sim/a.ts', 'src/sim/a.test.ts']);
     // ① a goal already at the first-wallclock cap (50 + 10 × 1 + 2 × 65 files = 190 → 180) that timed out
@@ -326,7 +328,7 @@ export const EXPECTED: RepairDoorObserved = {
   s3: { kind: 'relaunched', avoidHosts: ['msb1'], room: ['minim5'] },
   // the stranded PR's first wallclock: 50 + 10 × 1 must + 2 × 2 files = 64
   ledger: { file: true, attempts: 3, stranded: { result: 'pushed', newHeadIsRemote: true, wallclockMin: 64 } },
-  kpi: '자동 수리 성공 1/3 · 재리뷰 PASS 0 · FAIL 0 · 대기 1 · timeout 1 · lease-lost 1',
+  kpi: 'Elan repaired PRs 0 (pushed head with PASS) · repair launches pushed 1/3 · re-review PASS 0 · FAIL 0 · pending 1 · timeout 1 · lease-lost 1',
   s5: { carried: false, admit: false, admitIfCarried: true, marked: true, absenceMarked: false, absenceOrdinary: true, absenceStackedOnMark: false, absenceStackedNewClear: true, absenceMarkedNewClear: true, absenceUnreadable: false },
   s6: { sameDiff: true, beforeOwnClear: false, afterOwnClear: true, unreadableOutsideBefore: false, unreadableOutsideAfter: true, noFailOutsideBefore: true,
     docsInWindow: [false, true], docsOutsideWindow: [false, true], noAbsenceRow: [false, true] },

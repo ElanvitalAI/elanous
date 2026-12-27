@@ -20,12 +20,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const w = new GitWorld({ [path]: base });
     const fail = (diff: string) => ({ ok: false as const, diff });
     try {
-      const branch = 'OP/semantic-guard-scene';
+      const branch = 'TC/semantic-guard-scene';
       const head = w.onBranch(branch, { [path]: diagnosis + base }, 'diagnostic contract', 'main');
       const main = w.onMain({ [path]: base + duties }, 'duty contract');
       const pr: PrInfo = {
         number: 1, head, headRef: branch, base: 'main', state: 'OPEN', draft: false,
-        title: 'Add diagnostic contract', author: 'fixture-writer', files: [path], body: 'Writer: OP',
+        title: 'Add diagnostic contract', author: 'fixture-writer', files: [path], body: 'Writer: TC',
       };
       const req = { repo: w.land, pr: pr.number, head, branch, lockDir: w.lockDir };
       ctx.recorder.event('concurrent-definitions', { pr: pr.number, key: 'homeostasis' });
@@ -54,7 +54,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         post: (to, body) => { notices.push({ to, body }); },
       });
       const rework = landExcludedDetail(stateRoot, [{ number: pr.number, head }], policy).get(pr.number);
-      const writerNotices = notices.filter(notice => notice.to === 'OP' && notice.body.includes('.homeostasis'));
+      const writerNotices = notices.filter(notice => notice.to === 'TC' && notice.body.includes('.homeostasis'));
       if (lane.targets.length || lane.cases?.opened.length !== 1 || rework?.state !== 'rework' || writerNotices.length !== 1) {
         return fail(`Expected one writer rework case with the key, observed ${JSON.stringify({ lane, rework, notices })}`);
       }

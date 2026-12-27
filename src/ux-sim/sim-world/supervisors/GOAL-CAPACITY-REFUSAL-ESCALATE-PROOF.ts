@@ -10,6 +10,7 @@ import { loadIncidentPolicy, raise, readIncidents } from '../../../kit/incident/
 import { openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers } from '../../../loops/trigger-registry.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 import { runSpotNode } from '../../../res-graphs/spot-workers.js';
+import { proofAsks } from '../../../land-graph/train/proof-only.js';
 import type { SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
@@ -21,6 +22,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-CAPACITY-REFUSAL-ESCALATE-PROOF',
   title: 'Consecutive capacity refusals trigger guarded supply and pin the doctor diagnosis',
   async run(ctx) {
+    const proofFacts = { body: '', names: ['CAPACITY-REFUSAL-ESCALATE'],
+      cells: [{ id: 'CAPACITY-REFUSAL-ESCALATE', kind: 'code', owner: 'GUARDIAN' }], exemptKinds: [], exemptIds: /^$/ };
+    equal(proofAsks(proofFacts)?.reason, 'proof only: CAPACITY-REFUSAL-ESCALATE asks for a repair and this changes no product line. Add it, or write «Changes: tests only — <why>» in the body.');
+    equal(proofAsks({ ...proofFacts, body: 'Changes: tests only — preserve existing immediate wake and streak-gated escalation behavior; this PR changes no product behavior.' }), null);
+    // The declaration must be a complete PR body line with a non-empty explanation.
+    equal(proofAsks({ ...proofFacts, body: 'Summary\nChanges: tests only — preserve existing immediate wake and streak-gated escalation behavior; this PR changes no product behavior.\n' }), null);
+    equal(proofAsks({ ...proofFacts, body: 'Changes: tests only — ' })?.cell, 'CAPACITY-REFUSAL-ESCALATE');
+    equal(proofAsks({ ...proofFacts, body: 'Summary: Changes: tests only — no product change' })?.cell, 'CAPACITY-REFUSAL-ESCALATE');
     const policy = loadCapacityPolicy();
     const config = loadDoctor();
     function pair(i: number, requiredHostTag = tag, grant = false): CapRow[] {
@@ -34,6 +43,44 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       equal(answer.refusalClass, 'catalog-empty');
       return [req, grant ? { ...answer, decision: 'approved', grantedSlots: 3 } : answer];
     }
+    // Tests only: guard the existing immediate wake and streak-gated escalation together; no product behavior changes.
+    async function noEscalationBeforeStreak(label: string, rows: CapRow[]) {
+      const root = mkdtempSync(join(ctx.universeRoot, `${label}-`));
+      const ledger = capacityLedgerPath(root);
+      mkdirSync(dirname(ledger), { recursive: true });
+      writeFileSync(ledger, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      const notices: string[] = [];
+      const io = { stateRoot: root, policy: loadIncidentPolicy().policy! };
+      const world = spotWorld(root, { now, deskRows: () => readCapRows(ledger), quotaAvailable: () => 0,
+        askOp(key, detail) {
+          const result = raise(io, { key, owner: 'OP', by: 'GUARDIAN', detail }, now);
+          ok(result.outcome !== 'refused', result.error);
+          notices.push(...result.notices.filter(n => n.to === 'GUARDIAN').map(n => n.key));
+        } });
+      const db = openTriggerRegistry(root);
+      try {
+        world.setPressure(false);
+        registerTrigger(db, readTriggerDecl(join(repo, 'graphs/triggers/guardian-spot-workers.yaml'), repo), { now, packageRoot: repo });
+        await tickTriggers(db, { vars: { stateRoot: root, seatState: join(root, 'seat') }, now: () => new Date(+now - 60000),
+          scheduleAction: async () => {}, postCard: async () => 'sim', runGraph: async (_, __, runId) => ({ status: 'done', runId }) });
+        const last = rows.at(-1)!;
+        ok(last.type === 'response' && last.noCandidateNeed === 3, `${label}: fixture must be a real no-candidate refusal`);
+        ok(wakeSpotWorkers(root, [last], now), `${label}: immediate noCandidateNeed wake is retained`);
+        const paths: string[][] = [];
+        await tickTriggers(db, { vars: { stateRoot: root, seatState: join(root, 'seat') }, now: () => now,
+          scheduleAction: async () => {}, postCard: async () => 'sim',
+          runGraph: async (_, __, runId) => { paths.push(await world.walk(graph)); return { status: 'done', runId }; } });
+        deepStrictEqual(paths.map(p => p.slice(0, 3)), [['facts', 'guard', 'launch']], `${label}: noCandidateNeed wake remains eligible for ordinary supply`);
+        await runSpotNode('report', world.deps(), ['report']);
+        deepStrictEqual(JSON.parse(readFileSync(join(world.root, 'spot-workers/last.json'), 'utf8')).escalations, [], `${label}: no escalation before same-purpose refusal streak`);
+        deepStrictEqual(notices, [], `${label}: no premature OP escalation`);
+        deepStrictEqual(readIncidents(io), [], `${label}: no premature incident`);
+        ctx.recorder.event('guardian.single-refusal-no-escalation', { label, paths, notices });
+      } finally { db.close(); world.restoreEnv(); }
+    }
+    await noEscalationBeforeStreak('single-refusal', pair(0));
+    await noEscalationBeforeStreak('grant-resets-streak', [...pair(-2), ...pair(-1, tag, true), ...pair(0)]);
+    await noEscalationBeforeStreak('different-purpose', [...pair(-1), ...pair(0, 'capability:other')]);
     for (const rows of [[...pair(-2), ...pair(-1, tag, true), ...pair(0)], [...pair(-1), ...pair(0, 'capability:other')], [...pair(0), ...pair(0)]])
       deepStrictEqual(activeRefusals(rows, +now), []);
 

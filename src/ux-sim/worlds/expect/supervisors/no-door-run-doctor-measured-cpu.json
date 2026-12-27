@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NO-DOOR-RUN-DOCTOR-MEASURED-CPU": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A measured-cpu order routes to RUN-DOCTOR, spaces the dominant green-command trigger and is verified on the next tick; reused PIDs remain independently measured."
+    }
+  }
+}

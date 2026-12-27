@@ -213,6 +213,8 @@ async function runContinues(opts: Parameters<typeof continueChildHarness>[0]): P
     // A done line without the artifact contract is not the end — continue the same session.
     if (end?.state === 'done' || (!end && ran.exitCode === 0 && !childHarnessReplyIsInterim(reply))) {
       const gap = await opts.rejectDone?.(reply) ?? null;
+      const stoppedAfter = opts.stopped?.() ?? null;
+      if (stoppedAfter !== null) return { state: 'blocked', turns, sessionId, reply, reason: `stopped: ${stoppedAfter}` };
       if (!gap) return { state: 'done', turns, sessionId, reply, reason: end?.text || 'done' };
       if (!open || gap.startsWith(GAVE_UP)) return { state: 'blocked', turns, sessionId, reply, reason: end?.text ? `${gap} (${end.text})` : gap };
       feedback = `Your last turn said done, but the delivery is not complete: ${gap}`;

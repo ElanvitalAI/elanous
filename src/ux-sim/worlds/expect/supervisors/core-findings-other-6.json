@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-OTHER-6": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-OTHER-6",
+      "reason": "The shipped mission entry starts a real worker; the mock Grok CLI reads stdin's output-path instruction and writes the artifact. Status, final reply, artifact, and broken-instruction failure are independently checked."
+    }
+  }
+}

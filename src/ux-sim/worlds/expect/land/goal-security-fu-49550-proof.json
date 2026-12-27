@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49550-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "padMirrorProbe enforces access-only mirrors (rejecting leased, non-mirror, and refresh-token entries) without exposing credentials; brainLoginProbe preserves leased mirror checks."
+    }
+  }
+}

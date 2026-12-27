@@ -3,13 +3,15 @@
 // (tick children · judge shards · hand host cap · remote-check capacity ⊕ RAM reserve · land/test/review stage slots · spot fleet) ·
 // out of range / a broken cross-key pair is refused (rejected audit row) · every write is in history with by · why · before → after ·
 // until · ref (crown / decision id) · a write with no reason is refused.
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { auditRefOf, opsRegistryPath, repoRoot, resetOpsValuesMemo, setOpsValue, unsetOpsValue } from './live.js';
+import { showRows } from './door.js';
 import { parseOpsRegistry } from './index.js';
+import { opsValuesSig, resolveOpsValues, withOpsValues } from './reader.js';
 import { OpsValueStore } from './store.js';
 import { tickLoadPolicy } from '../../loops/tick-load.js';
 import { shardPolicy } from '../judge-queue/shards.js';
@@ -27,6 +29,12 @@ afterEach(() => { rmSync(root, { recursive: true, force: true }); if (prevState 
 const set = (key: string, value: string, why = 'capacity scene') => setOpsValue({ key, value, by: 'GUARDIAN', why }, { stateRoot: root });
 const yamlOf = (f: string): unknown => parse(readFileSync(join(repoRoot(), 'graphs', 'policies', f), 'utf8'));
 const at = (doc: unknown, path: string): unknown => path.split('.').reduce<unknown>((o, s) => (o as Record<string, unknown> | undefined)?.[s], doc);
+
+test('HQ-LOAD-WATCH-HEALS: one ledger row moves the load at which short runs get fewer places', async () => {
+  expect((await set('tick-spawn.yaml#short_runs.busy_load1', '70')).ok).toBe(true);
+  expect(tickLoadPolicy(undefined, { stateRoot: root }).short?.busyLoad1).toBe(70);
+  expect((await set('tick-spawn.yaml#short_runs.busy_load1', '5')).ok).toBe(false);
+});
 
 describe('capacity keys are registered and exist in their YAML', () => {
   test('every CAPACITY-OPS-VALUES key (wildcards expanded) names an existing YAML number', () => {
@@ -101,6 +109,17 @@ describe('one ledger row moves each capacity reader (no PR · no rail)', () => {
     const p = loadSpotPolicy();
     expect([p.fleet.maxWorkers, p.scaleUp.stepMax]).toEqual([30, 10]);
   });
+  test('SPOT-AGE-IS-A-VALUE: the age at which a spot leaves can be raised, and has an end on both sides', async () => {
+    const key = 'guardian-spot-workers/fleet.yaml#fleet.max_life_h', before = loadSpotPolicy().fleet.maxLifeH;
+    for (const hours of [6, 240, 120]) {
+      expect((await set(key, String(hours))).ok).toBe(true);
+      expect(loadSpotPolicy().fleet.maxLifeH).toBe(hours);
+    }
+    for (const hours of ['5', '241']) expect((await set(key, hours)).error).toContain('outside');
+    expect(loadSpotPolicy().fleet.maxLifeH).toBe(120);
+    expect((await unsetOpsValue(key, 'GUARDIAN', 'back to default', { stateRoot: root })).ok).toBe(true);
+    expect(loadSpotPolicy().fleet.maxLifeH).toBe(before);
+  });
   test('no ledger row = the YAML default (unset returns it)', async () => {
     await set('judge-butler-shards.yaml#k_max', '16');
     expect((await unsetOpsValue('judge-butler-shards.yaml#k_max', 'GUARDIAN', 'back to default', { stateRoot: root })).ok).toBe(true);
@@ -129,6 +148,149 @@ describe('OPS-VALUE-AUDIT-WHY — every change carries who · why · before → 
     expect(first).toMatchObject({ type: 'set', by: 'GUARDIAN', why: 'crown-1221-0150-capacity «DB 로 관리»', before: 8, after: 12, ref: 'crown-1221-0150-capacity', until: new Date(untilMs).toISOString() });
     expect(second).toMatchObject({ type: 'set', by: 'OP', before: 12, after: 16, ref: 'decision-77', until: null });
     expect(un).toMatchObject({ type: 'unset', by: 'OP', why: 'queue drained', before: 16, after: 8, ref: null });
+  });
+  test('invalid expiry is rejected and audited without changing the ceiling', async () => {
+    const key = 'stage-slots.yaml#stages.cheap-check.ceiling';
+    const now = new Date('2026-12-21T00:00:00Z');
+    for (const untilMs of [Infinity, NaN, 1e20]) {
+      const result = await setOpsValue({ key, value: '11', by: 'GUARDIAN', why: 'temporary ceiling', untilMs, restorePrevious: true }, { stateRoot: root, now });
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe('--until is not a valid time');
+    }
+    const store = OpsValueStore.open(root, { readonly: true })!;
+    try {
+      expect(store.get(key)).toBeNull();
+      expect(store.history(key, 10).map(e => e.type)).toEqual(['rejected', 'rejected', 'rejected']);
+    } finally { store.close(); }
+  });
+
+  test('concurrent guardians cannot both update the same observed ceiling', async () => {
+    const key = 'stage-slots.yaml#stages.cheap-check.ceiling';
+    const now = new Date('2026-12-21T00:00:00Z');
+    const request = { key, value: '9', by: 'GUARDIAN', why: 'temporary ceiling', untilMs: now.getTime() + 60_000, restorePrevious: true };
+    const outcomes = await Promise.all([
+      setOpsValue(request, { stateRoot: root, now, expectedKeyRev: 0 }),
+      setOpsValue(request, { stateRoot: root, now, expectedKeyRev: 0 }),
+    ]);
+    expect(outcomes.filter(result => result.ok)).toHaveLength(1);
+    expect(outcomes.filter(result => !result.ok)).toHaveLength(1);
+    const store = OpsValueStore.open(root, { readonly: true })!;
+    try {
+      expect(store.get(key)?.value).toBe(9);
+      expect(store.history(key, 10).map(e => e.type)).toEqual(['rejected', 'set']);
+    } finally { store.close(); }
+  });
+
+  test('a temporary guardian stage ceiling returns to the previous operator value at expiry', async () => {
+    const key = 'stage-slots.yaml#stages.cheap-check.ceiling';
+    const now = new Date('2026-12-21T00:00:00Z');
+    const untilMs = now.getTime() + 60_000;
+    expect((await setOpsValue({ key, value: '10', by: 'OP', why: 'operator ceiling' }, { stateRoot: root, now })).ok).toBe(true);
+    expect((await setOpsValue({ key, value: '11', by: 'GUARDIAN', why: 'temporary ceiling', untilMs, restorePrevious: true }, { stateRoot: root, now })).ok).toBe(true);
+    const read = (time: number) => at(withOpsValues('stage-slots.yaml', yamlOf('stage-slots.yaml'), { stateRoot: root, now: time }), 'stages.cheap-check.ceiling');
+    expect(read(untilMs - 1)).toBe(11);
+    expect(read(untilMs)).toBe(10);
+    expect(opsValuesSig(root, untilMs - 1)).not.toBe(opsValuesSig(root, untilMs));
+    expect(opsValuesSig(root, untilMs)).toContain(`${key}:1`);
+    const shown = showRows({ stateRoot: root, now: new Date(untilMs) }).rows.find(row => row.key === key);
+    expect(shown?.effective).toBe(10);
+    expect(shown?.source).toBe('ledger');
+  });
+  test('the live stage-slot policy consumes a temporary ceiling and restores it on expiry', async () => {
+    const { liveStageSlotsPolicy, stageSlotsPolicyPath } = await import('../stage-slots/live.js');
+    const key = 'stage-slots.yaml#stages.cheap-check.ceiling';
+    const now = new Date('2026-12-21T00:00:00Z');
+    const until = now.getTime() + 60_000;
+    try {
+      setSystemTime(now);
+      expect(liveStageSlotsPolicy(stageSlotsPolicyPath(), { stateRoot: root }).stages['cheap-check']?.ceiling).toBe(8);
+      expect((await setOpsValue({ key, value: 9, by: 'GUARDIAN', why: 'temporary raise', untilMs: until, restorePrevious: true }, { stateRoot: root, now })).ok).toBe(true);
+      expect(liveStageSlotsPolicy(stageSlotsPolicyPath(), { stateRoot: root }).stages['cheap-check']?.ceiling).toBe(9);
+      setSystemTime(new Date(until));
+      expect(liveStageSlotsPolicy(stageSlotsPolicyPath(), { stateRoot: root }).stages['cheap-check']?.ceiling).toBe(8);
+    } finally { setSystemTime(); }
+  });
+
+  test('the desk reads the ceiling from its own state root, not another universe', async () => {
+    const { liveDeskStageSlots, stageSlotsSnapshotPath } = await import('../stage-slots/live.js');
+    const key = 'stage-slots.yaml#stages.cheap-check.ceiling';
+    const now = new Date('2026-12-21T00:00:00Z');
+    const path = stageSlotsSnapshotPath(root);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ at: now.toISOString(), stages: { 'cheap-check': { cap: 9, why: 'measured demand' } } }));
+    expect(liveDeskStageSlots('cheap-check', { stateRoot: root, now: now.getTime() })?.cap).toBe(8);
+    expect((await setOpsValue({ key, value: 9, by: 'GUARDIAN', why: 'temporary raise', untilMs: now.getTime() + 60_000, restorePrevious: true }, { stateRoot: root, now })).ok).toBe(true);
+    expect(liveDeskStageSlots('cheap-check', { stateRoot: root, now: now.getTime() })?.cap).toBe(9);
+    expect(liveDeskStageSlots('cheap-check', { stateRoot: root, now: now.getTime() + 60_000 })?.cap).toBe(8);
+  });
+
+  test('temporary ceiling never revives an operator value that expired while masked', async () => {
+    const key = 'stage-slots.yaml#stages.cheap-check.ceiling';
+    const t = Date.parse('2026-12-21T00:00:00Z');
+    const now = new Date(t);
+    expect((await setOpsValue({ key, value: 10, by: 'OP', why: 'operator limit', untilMs: t + 60_000 }, { stateRoot: root, now })).ok).toBe(true);
+    expect((await setOpsValue({ key, value: 11, by: 'GUARDIAN', why: 'temporary raise', untilMs: t + 120_000, restorePrevious: true }, { stateRoot: root, now })).ok).toBe(true);
+    const read = (time: number) => at(withOpsValues('stage-slots.yaml', yamlOf('stage-slots.yaml'), { stateRoot: root, now: time }), 'stages.cheap-check.ceiling');
+    expect(read(t + 60_000)).toBe(11);
+    expect(read(t + 119_999)).toBe(11);
+    expect(read(t + 120_000)).toBe(8);
+  });
+
+  test('two processes cannot apply the same observed ceiling raise twice', async () => {
+    const key = 'stage-slots.yaml#stages.cheap-check.ceiling';
+    const now = new Date('2026-12-21T00:00:00Z');
+    const initial = await setOpsValue({ key, value: 10, by: 'OP', why: 'operator ceiling' }, { stateRoot: root, now });
+    expect(initial.ok).toBe(true);
+    if (!initial.ok || initial.rev === undefined) throw new Error('initial ceiling was not recorded');
+    const moduleUrl = new URL('./door.ts', import.meta.url).href;
+    const code = `import { setOpsValue } from ${JSON.stringify(moduleUrl)};
+      const [root, key, revision] = process.argv.slice(1);
+      const result = await setOpsValue({ key, value: 11, by: 'GUARDIAN', why: 'one step', untilMs: Date.parse('2026-12-21T00:01:00Z'), restorePrevious: true },
+        { stateRoot: root, now: new Date('2026-12-21T00:00:00Z'), expectedKeyRev: Number(revision) });
+      console.log(JSON.stringify(result));`;
+    const start = () => Bun.spawn([process.execPath, '-e', code, root, key, String(initial.rev)], { stdout: 'pipe', stderr: 'pipe' });
+    const children = [start(), start()];
+    const results = await Promise.all(children.map(async child => {
+      const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      if (exit !== 0) throw new Error(`child exited ${exit}: ${stderr}`);
+      return JSON.parse(stdout) as { ok: boolean; error?: string };
+    }));
+    expect(results.filter(r => r.ok)).toHaveLength(1);
+    expect(results.filter(r => !r.ok && r.error?.includes('changed since observation'))).toHaveLength(1);
+    const store = OpsValueStore.open(root, { readonly: true })!;
+    try {
+      expect(store.get(key)?.value).toBe(11);
+      expect(store.history(key, 10).filter(e => e.type === 'set')).toHaveLength(2);
+    } finally { store.close(); }
+  });
+
+  test('an interrupted temporary ceiling write leaves the operator ceiling intact', async () => {
+    const key = 'stage-slots.yaml#stages.cheap-check.ceiling';
+    const now = new Date('2026-12-21T00:00:00Z');
+    expect((await setOpsValue({ key, value: 10, by: 'OP', why: 'operator ceiling' }, { stateRoot: root, now })).ok).toBe(true);
+    await expect(setOpsValue({ key, value: 11, by: 'GUARDIAN', why: 'temporary raise', untilMs: now.getTime() + 60_000, restorePrevious: true }, {
+      stateRoot: root, now, beforeSetCommit: () => { throw new Error('interrupted'); },
+    })).rejects.toThrow('interrupted');
+    const store = OpsValueStore.open(root, { readonly: true })!;
+    try {
+      expect(store.get(key)?.value).toBe(10);
+      expect(store.history(key, 10).map(e => e.type)).toEqual(['set']);
+    } finally { store.close(); }
+  });
+
+  test('temporary restoration respects earlier expiry and later operator writes', async () => {
+    const key = 'stage-slots.yaml#stages.cheap-check.ceiling';
+    const now = new Date('2026-12-21T00:00:00Z');
+    const t = now.getTime();
+    const read = (time: number) => at(withOpsValues('stage-slots.yaml', yamlOf('stage-slots.yaml'), { stateRoot: root, now: time }), 'stages.cheap-check.ceiling');
+    expect((await setOpsValue({ key, value: 10, by: 'OP', why: 'temporary operator', untilMs: t + 120_000 }, { stateRoot: root, now })).ok).toBe(true);
+    expect((await setOpsValue({ key, value: 11, by: 'GUARDIAN', why: 'temporary raise', untilMs: t + 60_000, restorePrevious: true }, { stateRoot: root, now })).ok).toBe(true);
+    expect(read(t + 60_000)).toBe(10);
+    expect(read(t + 120_000)).toBe(8);
+    expect((await setOpsValue({ key, value: 12, by: 'OP', why: 'operator takes over' }, { stateRoot: root, now: new Date(t + 30_000) })).ok).toBe(true);
+    expect(read(t + 120_000)).toBe(12);
+    expect((await setOpsValue({ key, value: 13, by: 'GUARDIAN', why: 'missing expiry', restorePrevious: true }, { stateRoot: root, now: new Date(t + 130_000) })).ok).toBe(false);
+    expect(read(t + 130_000)).toBe(12);
   });
   test('an expired ledger row is not «before» — the YAML default readers saw is (r1 C2)', async () => {
     const t0 = new Date('2026-12-21T00:00:00Z');
@@ -163,8 +325,11 @@ describe('OPS-VALUE-AUDIT-WHY — every change carries who · why · before → 
     const db = new Database(opsLedgerPath(root), { create: true });
     db.run(`CREATE TABLE ops_values (key TEXT PRIMARY KEY, value TEXT NOT NULL, rev INTEGER NOT NULL, written_by TEXT NOT NULL, why TEXT NOT NULL, until TEXT, set_at TEXT NOT NULL)`);
     db.run(`CREATE TABLE ops_value_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('set', 'unset', 'rejected')), value TEXT, prev TEXT, written_by TEXT NOT NULL, why TEXT NOT NULL, until TEXT, error TEXT, at TEXT NOT NULL)`);
+    db.run(`INSERT INTO ops_value_events (key, type, value, prev, written_by, why, at) VALUES ('stage-slots.yaml#stages.cheap-check.ceiling', 'set', '10', NULL, 'OP', 'old cap', '2026-12-20T00:00:00Z')`);
+    db.run(`INSERT INTO ops_values (key, value, rev, written_by, why, set_at) VALUES ('stage-slots.yaml#stages.cheap-check.ceiling', '10', 1, 'OP', 'old cap', '2026-12-20T00:00:00Z')`);
     db.run(`INSERT INTO ops_value_events (key, type, value, prev, written_by, why, at) VALUES ('judge-butler-shards.yaml#k_max', 'rejected', '1', NULL, 'OP', 'old', '2026-12-20T00:00:00Z')`);
     db.close();
+    expect(resolveOpsValues(root).rows.find(r => r.key === 'stage-slots.yaml#stages.cheap-check.ceiling')?.value).toBe(10);
     expect((await set('judge-butler-shards.yaml#k_max', '10', 'after migration')).ok).toBe(true);
     const s = OpsValueStore.open(root)!; const [now, old] = s.history('judge-butler-shards.yaml#k_max'); s.close();
     expect(now).toMatchObject({ before: 8, after: 10 });

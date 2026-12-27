@@ -2,19 +2,22 @@
 # release graph target stayed on 0.3.39) and nothing noticed. One condition: the active release's cutAt + 10 min has passed
 # (and publishAt has not) while its graph is still in a rehearsal-* state (no cut step ever left pending) → one incident.
 # The key is the resolved instant (one fire per release). A separately scheduled cut with no run is also checked.
-graph_id: outcome-cut-run-absent
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: outcome-cut-run-absent
+  version: 1.0.0
+  layer: flow
+  purpose: release cut absent — cutAt + 10 min passed and the release graph never left rehearsal (absent)
+cap: L3
 supervisors:
-  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: release cut absent — cutAt + 10 min passed and the release graph never left rehearsal (absent)
   root: 발행국
   managed_by: trigger-registry
   description: >-
-    Condition: time after release.cutAt + 10m (before release.publishAt) AND release.graph.state is still rehearsal-*.
-    Fires once per release (the key is the resolved cut instant). The node raises ONE kit/incident (owner RELEASE-ROCKET · P0 · the
-    clock ladder climbs to the CEO card if nobody starts the cut). Live from the first tick (no shadow stage · CEO 11-29).
-    Done-when = the absent/mismatch receipt ledger has this window's line.
+    Condition: time after release.cutAt + 10m (before release.publishAt) AND release.graph.state is still rehearsal-*. Fires once per release (the key is the resolved cut instant). The node raises ONE kit/incident (owner RELEASE-ROCKET · P0 · the clock ladder climbs to the CEO card if nobody starts the cut). Live from the first tick (no shadow stage · CEO 11-29). Done-when = the absent/mismatch receipt ledger has this window's line.
   owner: RELEASE-ROCKET
   trigger:
     condition:
@@ -24,7 +27,7 @@ loop:
           - kind: all
             of:
               - { kind: time, after: 'release.cutAt + 10m', before: 'release.publishAt' }
-              - { kind: fact, fact: release.graph.state, in: [rehearsal-none, rehearsal-scheduled, rehearsal-started, rehearsal-passed, rehearsal-failed] }
+              - { kind: fact, fact: release.graph.state, in: [ rehearsal-none, rehearsal-scheduled, rehearsal-started, rehearsal-passed, rehearsal-failed ] }
           - { kind: time, after: 'release.absentCut.cutAt + 10m' }
       cooldown_min: 60
   goal:
@@ -34,22 +37,22 @@ loop:
   failure:
     goal_deadline_min: 5
     max_attempts: 2
-    backoff_sec: [60]
-entry_node: raise
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: raise
+terminal: [ done, failed ]
 nodes:
-  - node_id: raise
-    kind: agent
+  - id: raise
+    type: agent
     recipe: 'cmd:trigger-outcome-incident'
     max_visits: 1
-    input:
+    with:
       owner: RELEASE-ROCKET
       notify_also: OP
       by: OUTCOME-CHECK
       severity: P0
       receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
       detail: '[부재 · 컷 시각 +10분 · 컷 런 없음] 처방 — eln release status 로 release.graph.version 과 컷 판 번호가 같은지 보고 컷을 시작한다(why 의 컷 시각).'
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: raise, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -8,11 +8,20 @@ import { runGraph, validateUnitCalls } from '../graph-runner/runner.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { handTask, readTaskCard, selectTaskComposition } from '../task-agent/task-hand.js';
 import { composeMissionGraph, missionGraphIssues } from './mission-compose.js';
+import { oldFormText } from '../graph-v2/graph-document.js';
 
 const root = join(import.meta.dir, '../..');
-const standard = readFileSync(join(root, 'graphs/work/research-report.yaml'), 'utf8');
+const standardFile = join(root, 'graphs/work/research-report.yaml');
+const standard = oldFormText(readFileSync(standardFile, 'utf8'), standardFile);
 const answer = (yaml: string) => `BASE: work-research-report-rehearsal\nSLUG: mission-report\nSUMMARY: 보고서 작성 검증\n\`\`\`yaml\n${yaml}\`\`\``;
-const rearranged = standard.replace('done: verify, rework: make-doc', 'done: verify, rework: verify');
+type Edges = { edges: { from: string; map: Record<string, string> }[] };
+/** One word of the map of one edge, changed in the text. */
+const reroute = (text: string, from: string, outcome: string, to: string): string => {
+  const doc = parseYaml(text) as Edges, map = doc.edges.find(edge => edge.from === from)!.map;
+  expect(map[outcome]).toBeString(); map[outcome] = to;
+  return stringifyYaml(doc, { lineWidth: 0 });
+};
+const rearranged = reroute(standard, 'make-doc', 'rework', 'verify');
 
 test('MISSION-GRAPH-COMPOSE: 정상 미션은 가장 가까운 표준 조합에서 동사 단위만 조합하고 원장 옆에 검증 그래프와 선택 이유를 남긴다', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mission-compose-'));
@@ -30,10 +39,9 @@ test('MISSION-GRAPH-COMPOSE: 정상 미션은 가장 가까운 표준 조합에�
     expect(result.card.composition!.file).toStartWith(dir);
     const yaml = readFileSync(result.card.composition!.file, 'utf8');
     expect(validateGraphYaml('harness', yaml).ok).toBe(true);
-    expect(yaml).toContain('done: verify, rework: verify');
-    expect(yaml).not.toContain('done: verify, rework: make-doc');
+    expect((parseYaml(yaml) as Edges).edges.find(edge => edge.from === 'make-doc')?.map).toMatchObject({ done: 'verify', rework: 'verify' });
     expect(validateUnitCalls(parseGraphTemplateYaml(yaml).template!, result.card.composition!.file).size).toBe(3);
-    const dry = await runGraph(result.card.composition!.file, { dryRun: true, deps: { root: join(dir, 'dry-run'), log: () => {} } });
+    const dry = await runGraph(result.card.composition!.file, { dryRun: true, madeByUs: true, deps: { root: join(dir, 'dry-run'), log: () => {} } });
     expect(dry.status).toBe('done');
     expect(dry.executed).toBe(0);
     const graph = parseYaml(yaml) as { nodes: Array<{ kind: string; call?: string }> };
@@ -112,7 +120,7 @@ test('MISSION-GRAPH-COMPOSE: 권한 표는 동사 밖 노드와 런처 변경을
   expect(missionGraphIssues(unguardedMerge, standard, root).join(' ')).toContain('I1~I3: merge 앞 gate 없음');
   const escalated = standard.replace('tools: worktree-write', 'tools: harness-say');
   expect(missionGraphIssues(escalated, standard, root).join(' ')).toContain('권한');
-  const rerouted = standard.replace('done: verify, rework:', 'done: done, rework:');
+  const rerouted = reroute(standard, 'make-doc', 'done', 'done');
   expect(missionGraphIssues(rerouted, standard, root).join(' ')).toContain('I4:');
 });
 
@@ -177,8 +185,10 @@ test('MISSION-GRAPH-COMPOSE: 원장 옆 shadow 유닛은 권한 검증에서 강
   const dir = mkdtempSync(join(tmpdir(), 'mission-compose-shadow-unit-'));
   const ledger = join(dir, 'task-agent-actions.json');
   mkdirSync(join(dir, 'units'));
-  writeFileSync(join(dir, 'units/make-doc.yaml'), readFileSync(join(root, 'graphs/units/verbs/make-doc.yaml'), 'utf8')
-    .replace("recipe: 'cmd:headless-goal-loop'", "recipe: 'cmd:unreviewed-execution'"));
+  const unitFile = join(root, 'graphs/units/verbs/make-doc.yaml'), unit = oldFormText(readFileSync(unitFile, 'utf8'), unitFile);
+  const shadow = unit.replace(/recipe: '?cmd:headless-goal-loop'?/u, "recipe: 'cmd:unreviewed-execution'");
+  expect(shadow).not.toBe(unit);
+  writeFileSync(join(dir, 'units/make-doc.yaml'), shadow);
   try {
     const result = await composeMissionGraph({ text: '보고서 작성 검증', completion: 'research-report', ledgerPath: ledger,
       cardId: 'ta-shadow-unit', root, standard: selectTaskComposition('research-report') }, { callLLM: async () => answer(standard) });

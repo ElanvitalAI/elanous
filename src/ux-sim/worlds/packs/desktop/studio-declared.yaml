@@ -5,3 +5,5 @@ scenarios:
     module: src/ux-sim/sim-world/desktop/studio-declared.ts
   - id: STUDIO-INSTALLS-FROM-MARKET
     module: src/ux-sim/sim-world/desktop/studio-declared.ts
+  - id: PROMISE-KEPT-STUDIO-DECLARED
+    module: src/ux-sim/sim-world/desktop/promise-kept-studio-declared.ts

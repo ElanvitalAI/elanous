@@ -31,8 +31,18 @@ describe('ChatMessageView — blocks renderer (Phase B-2)', () => {
       text: '답변입니다.', sourceUsage: { firecrawl: 1, grok: 0, market: 1 },
     })} />);
     expect(html.indexOf('답변입니다.')).toBeLessThan(html.indexOf('data-elanous-sources-used'));
-    expect(html).toContain('쓴 출처: firecrawl 1 · grok(X·레딧) 0 · 시세 1');
+    expect(html).toContain('Sources used: firecrawl 1 · grok (X, Reddit) 0 · prices 1');
   });
+  it('renders the selected bot face and name on its answer', () => {
+    const html = renderToStaticMarkup(<ChatMessageView message={makeMessage({
+      text: 'Mira answers.', persona: { personaId: 'mira', displayName: 'Mira', avatarUrl: 'https://example.test/mira.png', brandColor: '#2457d6' },
+    })} />);
+    expect(html).toContain('data-elanous-persona="mira"');
+    expect(html).toContain('Mira');
+    expect(html).toContain('https://example.test/mira.png');
+    expect(html).toContain('#2457d6');
+  });
+
   it('renders a markdown paragraph from `text` when blocks are absent (legacy path)', () => {
     const html = renderToStaticMarkup(
       <ChatMessageView message={makeMessage({ text: 'hello world' })} />,

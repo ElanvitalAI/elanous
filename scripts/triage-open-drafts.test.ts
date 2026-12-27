@@ -659,9 +659,18 @@ describe('triage-open-drafts main acceptance measurement', () => {
     expect(second.stdout).not.toContain('가져오기 안내');
   });
 
+  test('main rejects a list at the safety cap and malformed rows', () => {
+    const row = { isDraft: false, headRefName: 'other' };
+    for (const input of [Array.from({ length: 3000 }, () => row), [{}], {}]) {
+      const result = runPython('main', { gh: [JSON.stringify(input)] });
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toContain('Unable to read a complete open PR list.');
+    }
+  });
+
   test('main returns exit code 2 when the PR list cannot be obtained', () => {
     const result = runPython('main', { gh: [''] });
     expect(result.exitCode).toBe(2);
-    expect(result.stderr).toContain('⛔ PR 목록을 못 얻었다 — 「0건」이 아니라 «못 셌음»이다');
+    expect(result.stderr).toContain('Unable to read a complete open PR list.');
   });
 });

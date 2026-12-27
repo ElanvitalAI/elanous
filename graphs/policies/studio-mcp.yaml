@@ -1,5 +1,5 @@
 owners: [elanous-desktop, atelier]
-commands: [gen3d, open.in_atelier, booth.place, panel.generate, image, video, booth.render, export.psd, promo.make, concept.propose, concept.choose, project.open, project.list, project.save, proposal.make, booth.edit, booth.state]
+commands: [gen3d, open.in_atelier, booth.place, panel.generate, image, video, booth.render, export.psd, promo.make, concept.propose, concept.choose, project.open, project.list, project.save, proposal.make, booth.edit, booth.state, pavilion.one-run]
 # What the chat of Elanous may do by itself. A command is here only when it works inside this PC, costs nothing, sends
 # nothing out and deletes nothing; `changes` and `undo` say so in one line each, and the chat reads them. A command
 # that is not here asks with its price. The paid ones (gen3d · image · video) never belong here.
@@ -33,6 +33,9 @@ chat:
   promo.make:
     changes: { en: Saves the promotion pieces of the open booth in Downloads. The booth does not change. Costs nothing., ko: 열린 부스의 홍보물을 다운로드 폴더에 저장합니다. 부스는 바뀌지 않습니다. 돈이 들지 않습니다. }
     undo: { en: 'Nothing to undo: only files are saved.', ko: '되돌릴 것이 없습니다. 파일만 저장됩니다.' }
+  pavilion.one-run:
+    changes: { en: 'Makes a booth and saves pictures and promotion pieces on this PC. Costs nothing.', ko: '이 PC 에서 부스를 만들고 그림과 홍보물을 저장합니다. 돈이 들지 않습니다.' }
+    undo: { en: 'Undo in Pavilion restores the booth; saved files remain.', ko: '파빌리온에서 되돌리면 부스가 돌아갑니다. 저장된 파일은 남습니다.' }
   project.save:
     changes: { en: 'Saves the open booth as a project under this name in Documents/Pavilion. Another project of that name is not replaced. Costs nothing.', ko: '열린 부스를 이 이름의 프로젝트로 문서 폴더의 Pavilion 안에 저장합니다. 같은 이름의 다른 프로젝트는 바꾸지 않습니다. 돈이 들지 않습니다.' }
     undo: { en: 'Nothing to undo: only a file is saved.', ko: '되돌릴 것이 없습니다. 파일만 저장됩니다.' }

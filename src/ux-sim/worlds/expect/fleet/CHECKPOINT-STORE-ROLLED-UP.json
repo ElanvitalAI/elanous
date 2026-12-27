@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHECKPOINT-STORE-ROLLED-UP": {
+      "expect": "green",
+      "greenSince": "0.4.29 CHECKPOINT-STORE-ROLLED-UP",
+      "reason": "A fetch that finds many packs starts one roll-up beside it; the packs become few and every save is still whole."
+    }
+  }
+}

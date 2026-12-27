@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-7D8DB369063A-PROOF": {
+      "expect": "green",
+      "reason": "Five Windows simulation fixtures satisfy the required SimWorldScenarioContext readProduct contract.",
+      "greenSince": "2026-12-26",
+      "productFiles": [
+        "src/cli/self-update.ts"
+      ]
+    }
+  }
+}

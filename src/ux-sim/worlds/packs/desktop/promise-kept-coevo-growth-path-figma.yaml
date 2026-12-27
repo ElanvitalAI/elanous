@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PROMISE-KEPT-COEVO-GROWTH-PATH-FIGMA
+    module: src/ux-sim/sim-world/desktop/promise-kept-coevo-growth-path-figma.ts

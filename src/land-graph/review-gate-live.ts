@@ -18,6 +18,7 @@ export type ReviewGateDeps = Pick<LandDeps, 'stateRoot' | 'receipt' | 'reviewHol
 
 /** The review gate's admission for one resolved PR — the exact computation of `eln land review-gate` (null = receipt unverifiable). */
 export function reviewGateAdmission(d: ReviewGateDeps, hold: () => LiveReviewHold, pr: PrInfo): ReviewAdmission | null {
+  if (pr.state !== 'OPEN') return { admit: false, cls: 'review-required', why: 'PR is not open — not a review admission' };
   const veto = vetoFor(d, readHolds(d.stateRoot), pr);
   if (veto) return { admit: false, cls: 'held', why: `held (${veto})` };
   const receipt = d.receipt(pr.number, pr.head);
@@ -28,14 +29,16 @@ export function reviewGateAdmission(d: ReviewGateDeps, hold: () => LiveReviewHol
 export interface ReviewGateRead {
   readonly pr: PrInfo;
   admission(): ReviewAdmission | null;
+  answer(): { readonly result: 'already-landed'; readonly mergeSha: string } | null;
 }
 
 /** Resolve the PR through the land deps and hand back the admission as a lazy, memoized read · null = the PR is unreadable. */
-export async function readReviewGate(d: ReviewGateDeps & Pick<LandDeps, 'prNow'>, prNumber: number, hold: () => LiveReviewHold): Promise<ReviewGateRead | null> {
-  const pr = await d.prNow(prNumber);
+export async function readReviewGate(d: ReviewGateDeps & Pick<LandDeps, 'prNow' | 'landedPr'>, prNumber: number, hold: () => LiveReviewHold): Promise<ReviewGateRead | null> {
+  const pr = (d.landedPr ? await d.landedPr(prNumber) : null) ?? await d.prNow(prNumber);
   if (!pr) return null;
   let memo: { readonly a: ReviewAdmission | null } | undefined;
-  return { pr, admission: () => (memo ??= { a: reviewGateAdmission(d, hold, pr) }).a };
+  return { pr, answer: () => pr.state === 'MERGED' && pr.mergeSha ? { result: 'already-landed', mergeSha: pr.mergeSha } : null,
+    admission: () => (memo ??= { a: reviewGateAdmission(d, hold, pr) }).a };
 }
 
 /** The train reader's answer in the shape `pr land`'s review evidence asks for (src/cli/pr-land-overlap-evidence.ts). */

@@ -16,6 +16,10 @@ import type { AgentBody } from '../../../loop-agent/runtime.js';
 import { loadElanLedgerPolicy, readRx, rxPath } from '../../../kit/elan-ledger/index.js';
 import { valueReading, withElanOrgans, type ElanContractFile, type ElanOrganDeps, type ElanResidentSpec } from '../../../kit/elan-resident/index.js';
 import { LADDER_ORGAN, liveLadder } from '../../../kit/elan-resident/ladder.js';
+import { pendingOwnMail } from '../../../loop-agent/own-inbox.js';
+import { runOwnInboxPass } from '../../../loop-agent/own-inbox-pass.js';
+import { MsgStore } from '../../../msg/msg-store.js';
+import { busPost, readAcks, readBus } from '../../../op-context-bus/bus.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext, type SimWorldScenarioOutcome } from '../types.js';
 
 const T0 = Date.parse('2026-12-19T00:00:00.000Z');
@@ -117,6 +121,55 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   // With no ladder, a bodyless organ remains visible to the brain and its missing report survives.
   const { spec: offSpec, actions: offActions } = dsp();
   const ghostSpec = { ...offSpec, contract: { ...offSpec.contract!, organs: { ...offSpec.contract!.organs, ghost_metric: ['ghost-organ'] } } };
+  // With the live ladder, a declared contract organ without an action body produces 1 COS lint card, is excluded from
+  // the brain waiting organs and missing reports, and routes its breached KPI to the prescription ladder.
+  const bodylessDir = join(ctx.universeRoot, 'bodyless-organ'); mkdirSync(bodylessDir, { recursive: true });
+  const bodylessPrompts: string[] = [];
+  const bodylessContracts: ElanContractFile[] = [];
+  const bodylessLints: Array<{ key: string; to: string; body: string }> = [];
+  const bodylessState = { acted: {}, marks: {} };
+  const bodylessBody: AgentBody = {
+    observe: () => ({
+      kpi: 0, subjects: [], facts: ['sim'],
+      elan: { demand: 0, demandLine: 'sim', choices: [], kpis: [{ name: 'ghost_metric', dir: 'at_least' as const, target: 15, reading: valueReading(11) }] },
+    }) as never,
+    plan: () => [],
+    actions: Object.fromEntries(offActions.map(a => [a, { describe: a, run: () => ({ ok: true, line: 'ok' }) }])),
+  };
+  const bodylessWrapped = withElanOrgans(bodylessBody, ghostSpec, {
+    agentId: 'dsp', existence: 'DSP',
+    brain: () => ({ async complete(_system, user) { bodylessPrompts.push(user); return { model: 'sim', text: '{"picks":[],"missing":[]}' }; } }),
+    contract: {
+      write: f => { bodylessContracts.push(f); },
+      missing: () => undefined,
+      measureOwner: () => null,
+      lint: (key, to, text) => { bodylessLints.push({ key, to, body: text }); return bodylessLints.length; },
+      ladder: liveLadder(bodylessDir),
+    },
+    receipt: () => undefined, repair: () => 1, owners: () => ['OP', 'DSP', 'GUARDIAN', 'FED-AUDITOR'],
+  });
+  for (const m of [0, 5]) {
+    await bodylessWrapped.observe({ now: at(m), card: loadCard('dsp'), state: bodylessState, recall: null, level: 'live' } as unknown as Parameters<AgentBody['observe']>[0]);
+  }
+  if (bodylessLints.length !== 1 || bodylessLints[0]!.to !== 'COS' || bodylessLints[0]!.key !== 'contract-bodyless-organ:dsp:ghost-organ') {
+    return fail('expected exactly 1 COS lint card for bodyless ghost-organ', bodylessLints);
+  }
+  if (bodylessPrompts.some(p => p.includes('ghost-organ'))) {
+    return fail('bodyless ghost-organ must be excluded from brain waiting organs', bodylessPrompts);
+  }
+  const bodylessRecs = bodylessContracts.flatMap(c => c.records as ReadonlyArray<Record<string, unknown>>);
+  if (bodylessRecs.some(r => r.kind === 'missing-organ' && String(r.organ).includes('ghost-organ'))) {
+    return fail('bodyless ghost-organ must be excluded from missing reports', bodylessRecs);
+  }
+  const bodylessLadder = rows(bodylessDir).filter(r => r.kpi === 'ghost_metric');
+  if (bodylessLadder.length !== 1 || bodylessLadder[0]!.actor !== 'DSP' || bodylessLadder[0]!.succession[0] !== 'GUARDIAN') {
+    return fail('breached KPI of bodyless organ must route to prescription ladder (DSP -> GUARDIAN -> OP)', bodylessLadder);
+  }
+  if (!bodylessRecs.some(r => r.kind === 'action' && r.organ === 'rx-ladder')) {
+    return fail('breached KPI of bodyless organ must record rx-ladder action', bodylessRecs);
+  }
+  ctx.recorder.event('bodyless-organ', { lints: bodylessLints.length, ladder: bodylessLadder.map(r => [r.actor, r.succession]) });
+
   const prompts: string[] = []; const missingContracts: ElanContractFile[] = [];
   const offBody = withElanOrgans(body(offActions, () => 0), ghostSpec, {
     agentId: 'dsp', existence: 'DSP', stageContract: stage(11),
@@ -128,6 +181,53 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   if (!prompts.some(p => p.includes('ghost-organ'))) return fail('no ladder keeps the idle organ in the brain input', prompts);
   const missingRows = missingContracts.flatMap(c => c.records as ReadonlyArray<Record<string, unknown>>);
   if (!missingRows.some(r => r.kind === 'missing-organ' && r.organ === 'ghost-organ')) return fail('no ladder keeps the brain missing report', missingRows);
+
+  // TM-ORDER-COMMITMENT-CLOSE: bare "done" and read-only replies must not close commitments; 3 OP orders close via verified done/blocked by deadline.
+  const tmOpenRoot = join(ctx.universeRoot, 'tm-open');
+  const tmClosedRoot = join(ctx.universeRoot, 'tm-closed');
+  mkdirSync(join(tmOpenRoot, 'msg'), { recursive: true });
+  mkdirSync(join(tmClosedRoot, 'msg'), { recursive: true });
+  const tmOpenStore = new MsgStore(join(tmOpenRoot, 'msg', 'messages.db'));
+  const tmClosedStore = new MsgStore(join(tmClosedRoot, 'msg', 'messages.db'));
+  try {
+    const tmNow = at(10);
+    const tmDeadline = at(70).toISOString();
+    const bareOrders = ['열차 대기 PR 3개 먼저 태워라', 'land-ratchet 거절 원인 보고', '수리 레인 막힘 해소'].map((txt) =>
+      tmOpenStore.post({ from: 'OP', to: 'TRAIN-MANAGER', kind: 'request', intent: 'request', needsAck: true, deadlineAt: tmDeadline, body: txt }).id);
+    const bareReplies = new Map<string | number, string>([
+      [bareOrders[0]!, 'done'],
+      [bareOrders[1]!, `done (#${bareOrders[1]})`],
+      [bareOrders[2]!, `미확인 · 확인한다 (#${bareOrders[2]})`],
+    ]);
+    const bareRep = await runOwnInboxPass({
+      address: 'TRAIN-MANAGER', store: tmOpenStore, stateRoot: tmOpenRoot, l0: 'OP', space: 'OP', now: tmNow, noFold: true,
+      voice: async (m) => ({ reply: bareReplies.get(m.id) ?? 'done', refs: [`mail:${m.id}`], folded: false }),
+      bus: (item, space) => { const res = busPost(tmOpenRoot, item, { space }); return res.kind === 'posted' ? res.entry.id : res.id; },
+    });
+    if (bareRep.answered !== 3) return fail('bare/read-only TM pass answers 3 orders', bareRep);
+    if (readAcks(tmOpenRoot).length !== 0) return fail('bare "done" and read-only replies must not close commitment rows', readAcks(tmOpenRoot));
+
+    const closedOrders = ['열차 대기 PR 3개 머지 실행', 'land-ratchet 거절 원인 점검', '수리 레인 막힘 해제'].map((txt) =>
+      tmClosedStore.post({ from: 'OP', to: 'TRAIN-MANAGER', kind: 'request', intent: 'request', needsAck: true, deadlineAt: tmDeadline, body: txt }).id);
+    const verifiedReplies = new Map<string | number, string>([
+      [closedOrders[0]!, `done: PR 3개 병합 완료 · verify: train-status green (#${closedOrders[0]})`],
+      [closedOrders[1]!, `done: 거절 사유 격리 확인 · verify: receipt=ok (#${closedOrders[1]})`],
+      [closedOrders[2]!, `blocked: CI 잠금 해제 대기 · verify: lock-owner=OP (#${closedOrders[2]})`],
+    ]);
+    const closedRep = await runOwnInboxPass({
+      address: 'TRAIN-MANAGER', store: tmClosedStore, stateRoot: tmClosedRoot, l0: 'OP', space: 'OP', now: tmNow, noFold: true,
+      voice: async (m) => ({ reply: verifiedReplies.get(m.id) ?? 'done', refs: [`mail:${m.id}`], folded: false }),
+      bus: (item, space) => { const res = busPost(tmClosedRoot, item, { space }); return res.kind === 'posted' ? res.entry.id : res.id; },
+    });
+    if (closedRep.answered !== 3) return fail('verified TM pass answers 3 orders', closedRep);
+    const tmRows = readBus(tmClosedRoot, 'OP').filter(r => r.type === 'commitment');
+    const tmAcks = new Set(readAcks(tmClosedRoot).map(a => a.id));
+    if (tmRows.length !== 3 || tmRows.some(r => !tmAcks.has(r.id))) return fail('3 OP orders must close as verified done or blocked by deadline', { tmRows, tmAcks: [...tmAcks] });
+    if (pendingOwnMail(tmClosedStore, 'TRAIN-MANAGER', tmNow.getTime()).length !== 0) return fail('zero re-asks expected after TM closure', pendingOwnMail(tmClosedStore, 'TRAIN-MANAGER', tmNow.getTime()));
+  } finally {
+    tmOpenStore.close();
+    tmClosedStore.close();
+  }
   return { ok: true };
 }
 

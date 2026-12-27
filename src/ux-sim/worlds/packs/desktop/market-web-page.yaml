@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: MARKET-WEB-PAGE
+    module: src/ux-sim/sim-world/desktop/market-web-page.ts

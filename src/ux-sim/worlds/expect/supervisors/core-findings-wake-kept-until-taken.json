@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-WAKE-KEPT-UNTIL-TAKEN": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDINGS-WAKE-KEPT-UNTIL-TAKEN",
+      "reason": "The entry door retains and rearms a scheduled wake until actual intake, including without confirmation."
+    }
+  }
+}

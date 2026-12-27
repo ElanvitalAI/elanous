@@ -24,8 +24,15 @@ type ReactDomClientLike = { createRoot: (el: Element) => { render: (node: unknow
 
 const QUESTIONS = ['Which product is launching?', 'Which date goes on the page?'];
 const ASKING: SimGoal = {
-  ...SIM_GOALS[1]!, id: 'G4', goal: 'Make the landing page for the launch.', files: { 'notes.txt': 'launch soon\n' },
-  clarify: { ...(SIM_GOALS[1]!.clarify as Record<string, unknown>), questions: QUESTIONS },
+  id: 'G4', goal: 'Make the landing page for the launch.', files: { 'notes.txt': 'launch soon\n' },
+  clarify: {
+    deliverable: 'index.html launch page', constraints: ['no build step'], questions: QUESTIONS,
+    doneWhen: [{ id: 'c1', kind: 'file', path: 'index.html', contains: '<ul' }, { id: 'c2', kind: 'command', argv: ['grep', '-q', 'Lin', 'index.html'], expectExit: 0 }],
+  },
+  plan: { parts: [{ id: 'p1', title: 'Launch page', kind: 'design', brief: 'Write index.html with a visitor-readable launch headline, date, and team list.', dependsOn: [], checks: ['c1', 'c2'] }] },
+  judge: {},
+  correct: { p1: { 'index.html': '<!doctype html><title>Solar 1.0 launch</title><h1>Solar 1.0 launches Jan 4</h1><p>See what is arriving and who is bringing it to you.</p><ul><li>Ada — lead</li><li>Lin — design</li></ul>\n' } },
+  flawed: { p1: { 'index.html': '<!doctype html><title>Solar 1.0 launch</title><h1>Solar 1.0 launches Jan 4</h1><p>See what is arriving.</p><ul><li>Ada — lead</li></ul>\n' } },
 };
 
 /** A daemon: the copilot door is the real route; the decision door releases the card the conductor is waiting on. */

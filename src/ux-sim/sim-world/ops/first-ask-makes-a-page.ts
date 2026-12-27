@@ -52,7 +52,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (frame.ok !== false || full.ok !== true) return { ok: false, diff: `homepage file check: frame=${frame.ok}, full=${full.ok}` };
     // The real draft and run doors over an empty folder; only brain and worker are simulated.
     const goal: SimGoal = {
-      id: 'FIRST-PAGE', goal: 'Make me a homepage', files: {},
+      id: 'FIRST-PAGE', goal: 'Make me a homepage and publish it', files: {},
       clarify: { deliverable: 'index.html', constraints: [], questions: [], doneWhen: [{ id: 'c1', kind: 'file', path: 'index.html' }] },
       plan: { parts: [{ id: 'p1', title: 'Homepage', kind: 'design', brief: 'Create a useful static homepage.', dependsOn: [], checks: ['c1'] }] },
       judge: {},

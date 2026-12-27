@@ -35,7 +35,7 @@ export async function parkServer(fresh: () => ConductorDeps, stateRoot: string, 
   if (start.ports.watchedSpot?.(host)) return { outcome: 'refused', why: `${host} is a spot: its guardian parks it`, ...none };
   const free = hold(start, host);
   if (!free) return { outcome: 'refused', why: 'another command is parking this server', ...none };
-  let told = false;
+  let told = false, completed = false;
   try {
     const at = clock(), goneBy = new Date(at + minutes * 60_000).toISOString(), notice: SpotNotice = { noticeAt: new Date(at).toISOString(), goneBy, provider: 'park' };
     const until = at + (minutes + 5) * 60_000;   // not-policy: the end of the move comes `afterSec` after goneBy; past this HQ died and the order is void
@@ -47,12 +47,13 @@ export async function parkServer(fresh: () => ConductorDeps, stateRoot: string, 
     event(start, { kind: 'park-server', step: 'told', host, reason, goals: bodies, goneBy });
     const got = await moveServer(() => { const d = fresh(); return { ...d, ports: { ...d.ports, noteNotice: undefined } }; }, p, host, notice);
     const placed = [...new Set(got.placed)], waiting = [...new Set(got.handed)].filter(id => !placed.includes(id)), sec = Math.round((clock() - at) / 1000);
-    const r: ParkResult = { outcome: got.left.length ? 'some-stay' : 'parked', host, bodies, placed, waiting, stay: got.left, sec };
+    completed = got.left.length === 0;
+    const r: ParkResult = { outcome: completed ? 'parked' : 'some-stay', ...(completed ? {} : { why: 'Work has not been saved on HQ for every body' }), host, bodies, placed, waiting, stay: got.left, sec };
     event(start, { kind: 'park-server', step: 'done', ...r, reason });
     return r;
   } finally {
     if (told) for (let i = 0; i < 3 && !await start.ports.tellServer(host, null).catch(() => false); i++);   // else a body that starts there later would stop at once, until the word is old
-    parkedServer(stateRoot, host, clock());
+    if (completed) parkedServer(stateRoot, host, clock());
     free();
   }
 }

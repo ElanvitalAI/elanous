@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GREEN-GOAL-SAYS-IT-ASKED-FOR-A-SCENE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Product work cannot get a tests-only line from a scene-like done-when; the landing rule still refuses a scene-only delivery."
+    }
+  }
+}

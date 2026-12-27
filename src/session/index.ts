@@ -374,6 +374,8 @@ export function parseMessageSource(value: unknown): MessageSource | undefined {
 }
 
 export interface SerializedMessage {
+  /** Complete runtime-generated check text, separate from the answer. */
+  finalAnswerCheckText?: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;
   ts: string;
@@ -1322,16 +1324,76 @@ export function findSessionByTelegramChat(
  *  BEFORE the Nth (1-based) user message — codex ForkSnapshot의
  *  TruncateBeforeNthUserMessage 동형 (`acp/session-fork.ts` 엔진 첫
  *  프로덕션 배선). N=1 ⇒ 빈 히스토리, N>사용자턴수 ⇒ 전체 복사(클램프). */
+const FILE_CHANGE_TOOL_NAMES = new Set([
+  'Write',
+  'Edit',
+  'MultiEdit',
+  'NotebookEdit',
+  'ApplyPatch',
+  'write_file',
+  'edit_file',
+]);
+
+function extractChangedFilePath(toolName: unknown, toolArgs: unknown, toolFailure: unknown): string | null {
+  if (toolFailure) return null;
+  if (typeof toolName !== 'string' || !toolName.trim()) return null;
+  const normalized = toolName.trim().replace(/^functions\./, '');
+  if (!FILE_CHANGE_TOOL_NAMES.has(normalized)) return null;
+  let args: Record<string, unknown> | null = null;
+  if (typeof toolArgs === 'string') {
+    try {
+      const parsed = JSON.parse(toolArgs);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  } else if (toolArgs && typeof toolArgs === 'object' && !Array.isArray(toolArgs)) {
+    args = toolArgs as Record<string, unknown>;
+  }
+  if (!args) return null;
+  const raw = args.file_path ?? args.path ?? args.filePath ?? args.target_file ?? args.notebook_path;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
+function changedFilesSinceBeforeUser(messages: readonly SerializedMessage[], beforeUser: number): string[] {
+  if (!Number.isInteger(beforeUser) || beforeUser < 1) return [];
+  let userCount = 0;
+  let boundary = -1;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (m.role === 'user' && typeof m.content === 'string' && m.content.trim()) {
+      userCount++;
+      if (userCount === beforeUser) {
+        boundary = i;
+        break;
+      }
+    }
+  }
+  if (boundary < 0) return [];
+  const seen = new Set<string>();
+  const files: string[] = [];
+  for (let i = boundary; i < messages.length; i++) {
+    const m = messages[i]!;
+    const path = extractChangedFilePath(m.toolName, m.toolArgs, m.toolFailure);
+    if (path && !seen.has(path)) {
+      seen.add(path);
+      files.push(path);
+    }
+  }
+  return files;
+}
+
 export function forkSessionById(
   sourceId: string,
   opts: { beforeUser?: number; origin?: string } = {},
   root: string = sessionRoot(),
-): (LoadedSession & { draft?: string }) | null {
+): (LoadedSession & { draft?: string; changedFiles?: string[] }) | null {
   const src = historyFromSession(sourceId, root);
   if (!src) return null;
   let messages: ForkSessionMessage[] = src.history;
   let titleMark = '⑂';
   let draft: string | undefined;
+  let changedFiles: string[] | undefined;
   if (opts.beforeUser !== undefined) {
     draft = src.history.filter(m => m.role === 'user')[opts.beforeUser - 1]?.content;
     const { items } = truncateBeforeNthUser(
@@ -1340,6 +1402,9 @@ export function forkSessionById(
     );
     messages = items as ForkSessionMessage[];
     titleMark = `⑂@u${opts.beforeUser}`;
+    const rawMessages = loadSession(sourceId, root)?.messages ?? [];
+    const found = changedFilesSinceBeforeUser(rawMessages, opts.beforeUser);
+    if (found.length > 0) changedFiles = found;
   }
   const fork = forkSessionFromHistory({
     messages,
@@ -1351,7 +1416,11 @@ export function forkSessionById(
     origin: opts.origin ?? src.meta.origin,
     title: `${titleMark} ${src.meta.title}`.slice(0, 60),
   }, root);
-  return draft === undefined ? fork : { ...fork, draft };
+  return {
+    ...fork,
+    ...(draft !== undefined ? { draft } : {}),
+    ...(changedFiles !== undefined ? { changedFiles } : {}),
+  };
 }
 
 /** Find the session bound to a Discord channel (S1 · 텔레그램

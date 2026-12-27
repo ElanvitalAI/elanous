@@ -1,10 +1,15 @@
-graph_id: verb-on-subagent
-version: 1
-entry_node: body
-terminal_nodes: [done, failed]
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: verb-on-subagent
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: body
+terminal: [ done, failed ]
 nodes:
-  - { node_id: body, kind: agent, recipe: 'handler:m1-subagent', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+  - { id: body, type: agent, recipe: 'handler:m1-subagent', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: observe, max_visits: 1 }
 edges:
   - { from: body, on: outcome, map: { done: done, failed: failed } }

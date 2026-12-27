@@ -88,7 +88,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { text, kept };
     };
     const build = async () => {
-      const local = await runLocalAppBuild({ ask: '홈페이지 만들어 줘', cwd: root }, {
+      const local = await runLocalAppBuild({ ask: '홈페이지 만들어 줘', cwd: root }, { addressDoor: async () => 'open',
         probe: async () => ({ llmSecrets: [], secretNames: [], local: { tools: [] } }),
         start: (workspace) => startLocalApp(workspace, { runEnv: async () => ({ env: {}, missing: [] }), share: async () => ({ reason: 'not shared' }) }) });
       if (local.run.pid) pids.push(local.run.pid);

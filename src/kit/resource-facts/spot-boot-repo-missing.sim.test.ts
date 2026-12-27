@@ -65,13 +65,13 @@ test('simulate spot-boot: repository does not exist is quarantined before pregat
 
 test('CHEAP-CHECK-ON-TEST-HOSTS: a spot without the hand role takes cheap checks; a host that only reviews does not, and no brain work follows', () => {
   const spot = host({ host: 'spot-aws-tests', roles: ['gate', 'test'], bootPush: 'ok' }), small = host({ host: 'spot-aws-small', roles: ['test'], bootPush: 'ok' });
-  const pad = host({ host: 'pad', roles: ['hand'], preemptible: false, readiness: { ...ready(), passed: [
+  const pad = host({ host: 'pad', roles: ['hand'], preemptible: false, readiness: { ...ready(), hqGeneration: 1, passed: [
     ...ready().passed, 'work_tree', 'git_identity', 'impl_role', 'worker_identity', 'gh', 'codex', 'eln_version',
   ] } }), reviewer = host({ host: 'reviewer', roles: ['review'], preemptible: false });
   const facts = world([spot, small, pad, reviewer]);
   expect(hostsFor('cheap-check', { facts, capacity: null })).toEqual(['spot-aws-tests', 'spot-aws-small', 'pad']);
   expect(eligibility(reviewer, 'cheap-check').why).toBe('no role hand');
-  for (const purpose of ['ta-launch', 'hand-placement'] as const) expect(hostsFor(purpose, { facts, capacity: null, probe })).toEqual(['pad']);
+  for (const purpose of ['ta-launch', 'hand-placement'] as const) expect(hostsFor(purpose, { facts, capacity: null, probe, hqOwn: () => 1 })).toEqual(['pad']);
 });
 
 test('one repository-missing failure records the host but waits for the second before replacement', () => {

@@ -1,0 +1,14 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: green-prepare, version: 1.0.0, layer: flow, purpose: Say one next step for every yellow cell and send small bundles to the bodies that do it }
+entry: look
+nodes:
+  - { id: look, type: agent, recipe: 'handler:green-prepare-look' }
+  - { id: collect, type: agent, recipe: 'handler:green-prepare-collect' }
+  - { id: open, type: agent, recipe: 'handler:green-prepare-open' }
+  - { id: say, type: agent, recipe: 'handler:green-prepare-say' }
+edges:
+  - { from: look, on: outcome, map: { ok: collect, failed: failed } }
+  - { from: collect, on: outcome, map: { ok: open, failed: failed } }
+  - { from: open, on: outcome, map: { ok: say, failed: say } }
+  - { from: say, on: outcome, map: { ok: done, failed: failed } }
+terminal: [done, failed]

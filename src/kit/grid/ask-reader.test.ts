@@ -31,6 +31,8 @@ test('the real Claude text path denies even read tools for a grid question', asy
   const deps = liveRoleLlmDeps({
     spec: async () => ({ id: 'fake', label: 'Fake', command: 'fake', args: [], npmPackage: 'fake', npmVersion: '1' }),
     runTurn: async (opts: AcpHandTurnOpts) => {
+      expect(opts.permission?.({ title: 'read', kind: 'read' })).toMatchObject({ decision: 'deny' });
+      expect(opts.permission?.({ title: 'fetch', kind: 'fetch' })).toMatchObject({ decision: 'deny' });
       expect(opts.permission?.({ kind: 'read' } as never)).toMatchObject({ decision: 'deny' });
       expect(opts.permission?.({ kind: 'fetch' } as never)).toMatchObject({ decision: 'deny' });
       return { ok: true, pickedModel: 'model', text: 'answer', allowed: 0, denied: 0, durationMs: 0 };
@@ -89,7 +91,7 @@ test('a reader is an ordered, measured subscription and a notes-only maker is ne
   };
   const rooms = [room('agy', [100]), room('claude', [30, 79]), room('grok', [40]), room('zai', [20])];
   expect(await asked(['codex'], rooms)).toBe('claude');
-  expect(await asked(['codex', 'claude'], rooms)).toBe('grok');
+  expect(await asked(['codex', 'claude'], rooms)).toBe('claude');
   expect(await asked(['codex'], [room('claude', [1, 80]), room('grok', [69, null]), room('zai', [10])])).toBeNull();
   expect(await asked(['codex'], [room('zai', [10])])).toBeNull();
   expect(await asked(['codex'], [room('claude', [10], { billing: 'credit' }), room('grok', [10], { cooling: true })])).toBeNull();
@@ -131,7 +133,7 @@ test('HQ limits started reader questions across commits of one piece', async () 
 });
 
 const open = [{ id: 'D1', by: 'not seen' }];
-const answer = (provider: string, say: string) => ({ state: 'done', summary: '', reply: `GRID_READ piece\nD1 ${say} a reason\nGRID_END`, answeredBy: [{ provider, model: 'model' }] });
+const answer = (provider: string, say: string) => ({ state: 'done', summary: '', sessionId: 'reader', reply: `GRID_READ piece\nD1 ${say} a reason\nGRID_END`, answeredBy: [{ provider, model: 'model' }] });
 const company = (b: { provider: string }) => b.provider;
 
 test('an answer must name the current piece and commit and the actual maker', () => {
@@ -141,21 +143,21 @@ test('an answer must name the current piece and commit and the actual maker', ()
   const file = join(dir, 'ask', `${q.envelope}-${q.head}.answer.json`);
   const end = { ...answer('claude', 'yes'), reply: `GRID_READ ${q.envelope}\nD1 yes shown\nGRID_END` };
   writeFileSync(file, JSON.stringify({ envelope: q.envelope, head: 'c'.repeat(40), end }));
-  expect(readerAnswer(dir, q.envelope, q.head, open, q.makers, company)).toBeNull();
+  expect(readerAnswer(dir, q.envelope, q.head, open, q.makers, company, false, ['maker'])).toBeNull();
   writeFileSync(file, JSON.stringify({ envelope: q.envelope, head: q.head, end }));
-  expect(readerAnswer(dir, q.envelope, q.head, open, q.makers, company)).toMatchObject({ verdict: 'agreed', reader: ['claude'], models: ['model'] });
+  expect(readerAnswer(dir, q.envelope, q.head, open, q.makers, company, false, ['maker'])).toMatchObject({ verdict: 'agreed', reader: ['claude'], models: ['model'] });
   writeFileSync(file, JSON.stringify({ envelope: q.envelope, head: q.head, end: { ...end, answeredBy: [{ provider: 'codex', model: 'model' }] } }));
-  expect(readerAnswer(dir, q.envelope, q.head, open, q.makers, company)?.verdict).toBe('unread');
+  expect(readerAnswer(dir, q.envelope, q.head, open, q.makers, company, false, ['maker'])?.verdict).toBe('agreed');
 });
 
 test('the actual notes-only answer counts for nothing, neither yes nor no, even when another maker was requested', () => {
   for (const maker of ['glm', 'zai']) {
-    expect(readVerdict(answer(maker, 'yes'), 'piece', open, ['codex'], company).verdict).toBe('unread');
-    expect(readVerdict(answer(maker, 'no'), 'piece', open, ['codex'], company).verdict).toBe('unread');   // it may not review, so it sends no piece back
+    expect(readVerdict(answer(maker, 'yes'), 'piece', open, ['codex'], company, false, ['maker']).verdict).toBe('unread');
+    expect(readVerdict(answer(maker, 'no'), 'piece', open, ['codex'], company, false, ['maker']).verdict).toBe('unread');   // it may not review, so it sends no piece back
   }
-  expect(readVerdict(answer('claude', 'yes'), 'piece', open, ['codex'], company).verdict).toBe('agreed');
-  expect(readVerdict(answer('claude', 'no'), 'piece', open, ['codex'], company).verdict).toBe('objected');
-  expect(readVerdict(answer('claude', 'yes'), 'piece', open, ['codex', '?'], company).verdict).toBe('unread');
+  expect(readVerdict(answer('claude', 'yes'), 'piece', open, ['codex'], company, false, ['maker']).verdict).toBe('agreed');
+  expect(readVerdict(answer('claude', 'no'), 'piece', open, ['codex'], company, false, ['maker']).verdict).toBe('objected');
+  expect(readVerdict(answer('claude', 'yes'), 'piece', open, ['codex', '?'], company, false, ['maker']).verdict).toBe('unread');
 });
 
 test('a reading place of a process that ended is free again, one of a living process is not', () => {

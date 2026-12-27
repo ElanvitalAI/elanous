@@ -3,6 +3,7 @@ import { restoreModuleMocksAfterAll } from '@/lib/testing/restore-module-mocks';
 import { createRequire } from 'node:module';
 
 import { createReactHookHarness } from '@/lib/testing/react-hook-harness';
+import { createTerminalInputSender } from './terminal-input-sender';
 import { sendToTerminal, setStickyModifiers, takeStickyModifiers } from './terminal-input-registry';
 import { COMPACT_MAX_WIDTH } from '@/lib/compact-mode';
 import { publishTermFontSize, subscribeTermFontSize, TERM_FOCUS_DISABLED_KEY } from '@/lib/term-focus';
@@ -30,6 +31,7 @@ let onAcpSession: ((sessionId: string) => void) | undefined;
 let onSessionUpdate: ((frame: { params?: unknown }) => void) | undefined;
 let spawnResponse: { status: string; snapshot?: string; missed?: string; shell?: string; at?: number } = { status: 'attached', snapshot: 'ready' };
 let capabilityResponse = '';
+let spawnPromise: Promise<unknown> | undefined;
 const terminals: Terminal[] = [];
 const logs: Array<{ event: string; details: unknown }> = [];
 let sends: string[] = [];
@@ -42,6 +44,10 @@ const windowListeners = new Map<string, Set<() => void>>();
 // 프로세스 전역이라, 안 되돌리면 뒤에 도는 파일이 가짜를 받는다(2026-09-27 전 스위트: `IntakeFrontDoor.test.tsx`
 // 6건이 `instanceof window.HTMLElement` 로 깨졌다 · 이 파일과 짝으로 돌리면 재현). 원본을 잡아 두고 끝에 되돌린다.
 const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+const englishNavigator = Object.create(globalThis.navigator ?? null);
+Object.defineProperty(englishNavigator, 'language', { value: 'en-US', configurable: true });
+Object.defineProperty(globalThis, 'navigator', { value: englishNavigator, configurable: true });
 const originalDateNow = Date.now;
 const MOCKED_MODULES = [
   'react/jsx-dev-runtime', 'react/jsx-runtime',
@@ -53,6 +59,8 @@ await restoreModuleMocksAfterAll(MOCKED_MODULES, (specifier) => import(specifier
 afterAll(() => {
   if (originalWindowDescriptor) Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
   else delete (globalThis as { window?: unknown }).window;
+  if (originalNavigatorDescriptor) Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor);
+  else delete (globalThis as { navigator?: unknown }).navigator;
   Date.now = originalDateNow;
   mock.module('@/components/providers/DaemonProvider', () => actualDaemonProvider);
 });
@@ -145,7 +153,7 @@ const acp = {
   },
   send: (method: string, params: unknown) => {
     sends.push(method);
-    if (method === 'terminal/spawn') return Promise.resolve(spawnResponse);
+    if (method === 'terminal/spawn') return spawnPromise ?? Promise.resolve(spawnResponse);
     if (method !== 'terminal/input') return Promise.resolve({});
     const { data, sessionId } = params as { data: string; sessionId: string };
     return sendInput(data, sessionId);
@@ -221,6 +229,7 @@ function resetState(): void {
   onAcpSession = undefined;
   onSessionUpdate = undefined;
   spawnResponse = { status: 'attached', snapshot: 'ready' };
+  spawnPromise = undefined;
   sendInput = async () => ({});
   acp.ready = Promise.resolve('s1');
   capabilityResponse = '';
@@ -232,6 +241,24 @@ function resetState(): void {
   storage.clear();
   windowListeners.clear();
 }
+
+test('an explicit initial focus request reaches the opened terminal exactly once', () => {
+  resetState();
+  let requests = 0;
+  try {
+    harness.render(() => XtermView({ sessionId: 's1', terminalId: 't1', takeInitialFocus: () => { requests++; return true; } }));
+    expect(requests).toBe(1);
+    expect(terminals[0]?.focusCount).toBe(1);
+  } finally { harness.unmount(); }
+});
+
+test('a terminal without an explicit initial focus request does not take focus', () => {
+  resetState();
+  try {
+    render();
+    expect(terminals[0]?.focusCount).toBe(0);
+  } finally { harness.unmount(); }
+});
 
 describe('XtermView pinch events', () => {
   test('suppresses remaining pinch contact until release, then permits a fresh scroll', () => {
@@ -408,17 +435,17 @@ describe('XtermView pinch events', () => {
     resetState();
     const changes: number[] = [];
     harness.render(() => XtermView({ sessionId: 's1', terminalId: 't1', onFontSizeChange: (size) => changes.push(size) }));
-    const plus = harness.find((element) => element.props['aria-label'] === '터미널 글자 크게');
-    const minus = harness.find((element) => element.props['aria-label'] === '터미널 글자 작게');
-    let prevented = 0;
-    for (const button of [plus, minus]) (button.props.onMouseDown as (event: { preventDefault(): void }) => void)({ preventDefault: () => { prevented++; } });
-    expect(prevented).toBe(2);
+    const plus = harness.find((element) => element.props['aria-label'] === 'Increase terminal text size');
+    const minus = harness.find((element) => element.props['aria-label'] === 'Decrease terminal text size');
+    expect(plus.props.onMouseDown).toBeUndefined();
+    expect(minus.props.onMouseDown).toBeUndefined();
     const zoomClass = harness.find((element) => element.props['data-zoom-controls'] === true).props.className as string;
     expect(zoomClass).not.toContain('absolute');
-    expect(zoomClass).toContain('self-start');
+    expect(zoomClass).toContain('flex');
+    expect(harness.find((element) => element.props['data-terminal-controls-menu'] === true).type).toBe('details');
     (plus.props.onClick as (event: { detail: number }) => void)({ detail: 1 });
     (minus.props.onClick as (event: { detail: number }) => void)({ detail: 0 });
-    expect(terminals[0]?.focusCount).toBe(1);
+    expect(terminals[0]?.focusCount).toBe(0);
     expect(changes).toEqual([14, 13]);
     expect(storage.get('elanous.pwa.termFontSize')).toBe('13');
     expect(sends).toEqual([]);
@@ -476,7 +503,7 @@ describe("OP119481 pinch shared font race", () => {
       const points = (distance: number) => [{ clientX: 0, clientY: 0 }, { clientX: distance, clientY: 0 }];
       start({ touches: points(100) });
       second.render(() => XtermView({ sessionId: "s1", terminalId: "second" }));
-      const plus = second.find((item) => item.props["aria-label"] === "터미널 글자 크게");
+      const plus = second.find((item) => item.props["aria-label"] === "Increase terminal text size");
       for (let i = 0; i < 7; i++) (plus.props.onClick as (event: { detail: number }) => void)({ detail: 0 });
       expect(first.options.fontSize).toBe(20);
       expect(terminals[1]?.options.fontSize).toBe(20);
@@ -538,7 +565,7 @@ describe('XtermView shared font size', () => {
     try {
       draw();
       const before = storage.get('elanous.pwa.termFontSize');
-      const click = () => (harness.find((item) => item.props['aria-label'] === '터미널 글자 크게').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
+      const click = () => (harness.find((item) => item.props['aria-label'] === 'Increase terminal text size').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
       click();
       expect(requests).toEqual([19]);
       expect(terminals[0]?.options.fontSize).toBe(18);
@@ -584,7 +611,7 @@ describe('XtermView shared font size', () => {
     const unsubscribe = subscribeTermFontSize((size) => observed.push(size));
     try {
       harness.render(() => XtermView({ sessionId: 's1', terminalId: 't1', onFontSizeChange: (size) => changes.push(size) }));
-      (harness.find((item) => item.props['aria-label'] === '터미널 글자 크게').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
+      (harness.find((item) => item.props['aria-label'] === 'Increase terminal text size').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
       expect(terminals[0]?.options.fontSize).toBe(14);
       expect(changes).toEqual([14]);
       expect(observed).toEqual([13, 14]);
@@ -598,7 +625,7 @@ describe('XtermView shared font size', () => {
     const unsubscribe = subscribeTermFontSize((size) => observed.push(size));
     try {
       harness.render(() => XtermView({ sessionId: 's1', terminalId: 't1', sharedFontSize: null, onFontSizeChange: publishTermFontSize }));
-      (harness.find((item) => item.props['aria-label'] === '터미널 글자 크게').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
+      (harness.find((item) => item.props['aria-label'] === 'Increase terminal text size').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
       expect(observed).toEqual([13, 14]);
     } finally { unsubscribe(); harness.unmount(); }
   });
@@ -609,7 +636,7 @@ describe('XtermView shared font size', () => {
     try {
       render();
       expect(observed).toEqual([13]);
-      (harness.find((item) => item.props['aria-label'] === '터미널 글자 크게').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
+      (harness.find((item) => item.props['aria-label'] === 'Increase terminal text size').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
       expect(terminals[0]?.options.fontSize).toBe(14);
       expect(observed).toEqual([13, 14]);
       expect(sends).toEqual([]);
@@ -636,7 +663,7 @@ describe('XtermView shared font size', () => {
     resetState();
     try {
       harness.render(() => XtermView({ sessionId: 's1', terminalId: 't1', sharedFontSize: 18 }));
-      (harness.find((item) => item.props['aria-label'] === '터미널 글자 크게').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
+      (harness.find((item) => item.props['aria-label'] === 'Increase terminal text size').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
       expect(terminals[0]?.options.fontSize).toBe(19);
     } finally { harness.unmount(); }
   });
@@ -646,7 +673,7 @@ describe('XtermView shared font size', () => {
     Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new Error('blocked'); } });
     try {
       render('t1', 0, false);
-      (harness.find((item) => item.props['aria-label'] === '터미널 글자 크게').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
+      (harness.find((item) => item.props['aria-label'] === 'Increase terminal text size').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
       expect(terminals.at(-1)?.options.fontSize).toBe(14);
       render('t1', 0, true);
       expect(terminals.at(-1)?.options.fontSize).toBe(14);
@@ -694,7 +721,7 @@ describe('XtermView font zoom resize isolation', () => {
       await harness.settle(); // Exclude the legitimate attach size sync.
       sends = [];
       const beforeFits = fits;
-      (harness.find((item) => item.props['aria-label'] === '터미널 글자 크게').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
+      (harness.find((item) => item.props['aria-label'] === 'Increase terminal text size').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
       await harness.settle();
       expect(fits).toBe(beforeFits + 1);
       expect([terminals[0]!.cols, terminals[0]!.rows]).toEqual([74, 22]);
@@ -718,10 +745,10 @@ describe('XtermView compact touch focus start', () => {
     render();
     expect(host().props['data-focus-mode']).toBe('1');
     expect(host().props.className).toContain('fixed inset-0');
-    expect(harness.find((item) => item.props['aria-pressed'] === true).props['aria-label']).toBe('집중 모드 끄기');
+    expect(harness.find((item) => item.props['aria-pressed'] === true).props.children).toBe('Exit focus mode');
     (harness.find((item) => typeof item.props.onClick === 'function' && item.props['aria-pressed'] === true).props.onClick as () => void)();
     expect(host().props['data-focus-mode']).toBeUndefined();
-    expect(harness.find((item) => item.props['aria-pressed'] === false).props['aria-label']).toBe('집중 모드 — 터미널만 크게');
+    expect(harness.find((item) => item.props['aria-pressed'] === false).props.children).toBe('Focus mode');
     expect(storage.get(TERM_FOCUS_DISABLED_KEY)).toBe('1');
     harness.unmount();
     render();
@@ -801,7 +828,7 @@ describe('XtermView zoom persistence and Ctrl+B routing', () => {
     try {
       render('terminal-a');
       await harness.settle();
-      (harness.find((item) => item.props['aria-label'] === '터미널 글자 크게').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
+      (harness.find((item) => item.props['aria-label'] === 'Increase terminal text size').props.onClick as (event: { detail: number }) => void)({ detail: 0 });
       expect(storage.get('elanous.pwa.termFontSize')).toBe('14');
       for (const state of ['CLOSED', 'CONNECTING', 'OPEN'] as const) {
         listeners.forEach((listener) => listener(state));
@@ -1022,45 +1049,46 @@ describe('XtermView local clear', () => {
 });
 
 describe('XtermView ACP status surface', () => {
-  test('shows deterministic connecting duration, target, and daemon address, then hides them after opening', () => {
+  test('shows connecting status without exposing target or duration, then hides it after opening', () => {
     resetState();
     const cleanup = mount('terminal-a');
     listeners.forEach((listener) => listener('CONNECTING'));
     const connecting = render('terminal-a');
-    expect(textOf(connecting)).toContain('ACP: 연결 중 · 0초 · terminal-a · http://127.0.0.1:4242');
-    expect(liveTextOf(connecting)).toBe('ACP: 연결 중');
+    expect(textOf(connecting)).toContain('ACP: Connecting');
+    expect(liveTextOf(connecting)).toBe('ACP: Connecting');
 
     now = 65_000;
     intervals.forEach((callback) => callback());
     const waiting = render('terminal-a');
-    expect(textOf(waiting)).toContain('ACP: 연결 중 · 65초 · terminal-a · http://127.0.0.1:4242');
-    expect(liveTextOf(waiting)).toBe('ACP: 연결 중');
+    expect(textOf(waiting)).toContain('ACP: Connecting');
+    expect(liveTextOf(waiting)).toBe('ACP: Connecting');
     expect(statusClassOf(waiting)).toContain('text-amber-300');
 
     listeners.forEach((listener) => listener('OPEN'));
     const opened = render('terminal-a');
-    expect(textOf(opened)).toContain('ACP: 연결됨');
+    expect(textOf(opened)).not.toContain('ACP:');
     expect(textOf(opened)).not.toContain('65초');
     expect(textOf(opened)).not.toContain('terminal-a');
     expect(textOf(opened)).not.toContain('http://127.0.0.1:4242');
-    expect(statusClassOf(opened)).toContain('text-emerald-300');
+    expect(statusClassOf(opened)).toBe('');
+    expect(liveTextOf(opened)).toBe('');
     cleanup();
   });
 
-  test('uses a target fallback, preserves failure and closed labels and tones, and clears timers on unmount', () => {
+  test('preserves failure and closed labels and tones, and clears timers on unmount', () => {
     resetState();
     const cleanup = mount('   ');
-    expect(textOf(render('   '))).toContain('ACP: 연결 중 · 0초 · 대상 미지정 · http://127.0.0.1:4242');
+    expect(textOf(render('   '))).toContain('ACP: Connecting');
     expect(statusClassOf(render('   '))).toContain('text-amber-300');
 
     listeners.forEach((listener) => listener('FAILED', new Error('offline')));
     const failed = render('   ');
-    expect(textOf(failed)).toContain('ACP: 연결 실패');
+    expect(textOf(failed)).toContain('ACP: Connection failed · reconnecting');
     expect(statusClassOf(failed)).toContain('text-red-300');
 
     listeners.forEach((listener) => listener('CLOSED'));
     const closed = render('   ');
-    expect(textOf(closed)).toContain('ACP: 연결 끊김 · 곧 다시 붙습니다');
+    expect(textOf(closed)).toContain('ACP: Connection lost · reconnecting');
     expect(statusClassOf(closed)).toContain('text-red-300');
 
     cleanup();
@@ -1114,32 +1142,56 @@ describe('XtermView ACP status surface', () => {
     onTerminalData?.('lost');
     await harness.settle();
     const alert = harness.find((element) => element.props.role === 'alert');
-    expect(harness.textOf(alert)).toContain('4바이트가 버려졌습니다');
+    expect(harness.textOf(alert)).toContain('4 bytes were dropped. A command may have run only in part.');
     // Warnings occupy their own row instead of covering the terminal or focus control.
     expect(alert.props.className).toContain('shrink-0');
     expect(alert.props.className).not.toContain('absolute');
     onTerminalData?.('later');
     await harness.settle();
     expect(sent).toEqual(['lost', 'later']);
-    expect(harness.textOf(harness.find((element) => element.props.role === 'alert'))).toContain('버려졌습니다');
+    expect(harness.textOf(harness.find((element) => element.props.role === 'alert'))).toContain('were dropped');
     cleanup();
+  });
+
+  test('shows discarded input in Korean and keeps the warning after later input', async () => {
+    resetState();
+    const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'ko-KR', platform: 'Linux' } });
+    const sent: string[] = [];
+    sendInput = async (data) => { sent.push(data); if (data === 'lost') throw new Error('offline'); return {}; };
+    const cleanup = mount('terminal-a');
+    try {
+      await harness.settle();
+      onTerminalData?.('lost');
+      await harness.settle();
+      const alert = harness.find((element) => element.props.role === 'alert');
+      expect(harness.textOf(alert)).toContain('4바이트가 버려졌습니다');
+      onTerminalData?.('later');
+      await harness.settle();
+      expect(sent).toEqual(['lost', 'later']);
+      expect(harness.textOf(harness.find((element) => element.props.role === 'alert'))).toContain('버려졌습니다');
+    } finally {
+      cleanup();
+      if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
+      else delete (globalThis as { navigator?: unknown }).navigator;
+    }
   });
 
   test('renders a replacement terminal as connecting before its replacement effects run', () => {
     resetState();
     const firstCleanup = mount('terminal-a');
     listeners.forEach((listener) => listener('OPEN'));
-    expect(textOf(render('terminal-a'))).toContain('ACP: 연결됨');
+    expect(textOf(render('terminal-a'))).not.toContain('ACP:');
 
     now = 42_000;
     const replacementBeforeEffects = render('terminal-b');
-    expect(textOf(replacementBeforeEffects)).toContain('ACP: 연결 중 · 0초 · terminal-b · http://127.0.0.1:4242');
-    expect(textOf(replacementBeforeEffects)).not.toContain('연결됨');
+    expect(textOf(replacementBeforeEffects)).toContain('ACP: Connecting');
+    expect(liveTextOf(replacementBeforeEffects)).toBe('ACP: Connecting');
     expect(statusClassOf(replacementBeforeEffects)).toContain('text-amber-300');
 
     firstCleanup();
     const secondCleanup = mount('terminal-b');
-    expect(textOf(render('terminal-b'))).toContain('ACP: 연결 중 · 0초 · terminal-b · http://127.0.0.1:4242');
+    expect(textOf(render('terminal-b'))).toContain('ACP: Connecting');
     secondCleanup();
   });
 });
@@ -1182,7 +1234,7 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
     spawnResponse = { status: 'attached', snapshot: '$ after-restart' };
     sends = [];
     listeners.forEach((listener) => listener('FAILED', new Error('connect ECONNREFUSED 127.0.0.1:4242')));
-    expect(textOf(render('terminal-a'))).toContain('ACP: 연결 실패 · 곧 다시 붙습니다');
+    expect(textOf(render('terminal-a'))).toContain('ACP: Connection failed · reconnecting');
 
     // Daemon is back: the first back-off (1 s) reconnects the same terminal id on the same route.
     await new Promise((resolve) => setTimeout(resolve, 1_150));
@@ -1193,7 +1245,7 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
     expect(sends.filter((method) => method === 'terminal/spawn')).toEqual(['terminal/spawn']);
     expect(terminals[0]!.writes.join('')).toContain('\x1b[2J\x1b[H$ after-restart');
     listeners.forEach((listener) => listener('OPEN'));
-    expect(textOf(render('terminal-a'))).toContain('ACP: 연결됨');
+    expect(textOf(render('terminal-a'))).not.toContain('ACP:');
     cleanup();
   });
 
@@ -1234,7 +1286,7 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
   });
 
   /** The line drops, keys are typed, the line comes back with `answer`. */
-  async function comesBack(answer: typeof spawnResponse, secondTry = false): Promise<{ sent: string[]; screen: string[]; lost: number }> {
+  async function comesBack(answer: typeof spawnResponse, secondTry = false, typed = 'rm -rf old', afterMs = 0): Promise<{ sent: string[]; screen: string[]; lost: number }> {
     resetState();
     spawnResponse = { status: 'attached', snapshot: '$ before', shell: 'one', at: 8 };
     const sent: string[] = [];
@@ -1251,12 +1303,17 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
     render('terminal-a');
     if (!secondTry) listeners.forEach((listener) => listener('CONNECTING'));
     render('terminal-a');
-    onTerminalData?.('rm -rf old');
+    onTerminalData?.(typed);
     await new Promise((resolve) => setTimeout(resolve, 2_100)); // longer than the cap of a first attach
     expect(sent).toEqual([]);
-    connect('s1');
-    await harness.settle();
-    await harness.settle();
+    const now = Date.now;
+    Date.now = () => now() + afterMs;
+    try {
+      connect('s1');
+      await harness.settle();
+      render('terminal-a');
+      await harness.settle();
+    } finally { Date.now = now; }
     expect(terminals).toHaveLength(1);
     const lost = logs.filter(({ event }) => event === 'webterm.input.send-error').length;
     return { sent, screen: terminals[0]!.writes.slice(written), lost };
@@ -1266,17 +1323,103 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
     const { sent, screen, lost } = await comesBack({ status: 'attached', shell: 'one', at: 12, missed: 'more' });
     expect(screen).toEqual(['more']);
     expect(sent).toEqual(['rm -rf old']);
+    expect(sent.join('')).toBe('rm -rf old');
     expect(lost).toBe(0);
     harness.unmount();
   });
 
-  test('a try that was given up neither writes on the screen when its answer comes late nor loses keys without a word', async () => {
+  test('a try that was given up neither writes on the screen when its answer comes late nor loses its keys', async () => {
     const { sent, screen, lost } = await comesBack({ status: 'attached', shell: 'one', at: 12, missed: 'more' }, true);
     expect(screen).toEqual(['more']);
-    expect(sent).toEqual([]);
-    expect(lost).toBe(1);
+    expect(sent).toEqual(['rm -rf old']);
+    expect(lost).toBe(0);
+  });
+
+  test('a try that was given up does not write on the screen when its answer comes late, and its keys go with the next try', async () => {
+    const { sent, screen, lost } = await comesBack({ status: 'attached', shell: 'one', at: 12, missed: 'more' }, true);
+    expect(screen).toEqual(['more']);
+    expect(sent.join('')).toBe('rm -rf old');
+    expect(lost).toBe(0);
     harness.unmount();
   });
+
+  for (const [shell, gets] of [['one', ['early', 'while', 'later']], ['two', ['later']]] as const) {
+    test(`keys typed from the moment the line is lost: ${shell === 'one' ? 'the same shell gets all of them, in order' : 'a new shell gets none, and the loss is told once'}`, async () => {
+      resetState();
+      spawnResponse = { status: 'attached', snapshot: '$ before', shell: 'one', at: 8 };
+      const sent: string[] = [];
+      sendInput = async (data) => { sent.push(data); return {}; };
+      render('terminal-a');
+      await harness.settle();
+      let connect!: (sessionId: string) => void;
+      acp.ready = new Promise<string>((resolve) => { connect = resolve; });
+      spawnResponse = { status: 'attached', shell, at: 8, missed: '' };
+      listeners.forEach((listener) => listener('CLOSED', new Error('socket closed: 1006')));
+      onTerminalData?.('early');
+      render('terminal-a');
+      await new Promise((resolve) => setTimeout(resolve, 1_150));
+      render('terminal-a');
+      onTerminalData?.('while');
+      expect(sent).toEqual([]);
+      connect('s1');
+      await harness.settle();
+      await harness.settle();
+      onTerminalData?.('later');
+      await new Promise((resolve) => setTimeout(resolve, 2_100)); // past the cap of a shell that says nothing
+      await harness.settle();
+      expect(sent).toEqual([...gets]);
+      expect(logs.filter(({ event }) => event === 'webterm.input.send-error').map(({ details }) => (details as { dropped: number }).dropped)).toEqual(shell === 'one' ? [] : [10]);
+      harness.unmount();
+    });
+  }
+
+  test('keys already queued before a lost line stay ahead of keys typed after it', async () => {
+    const held: string[] = [];
+    const sent: string[] = [];
+    let ready!: (session: string) => void;
+    const sender = createTerminalInputSender({
+      ready: new Promise<string>((resolve) => { ready = resolve; }),
+      send: async (_method, params) => { sent.push(params.data); },
+      getSessionId: () => 's1', terminalId: 'terminal-a', getPeerId: () => 'peer',
+      hold: (data) => { held.push(data); return true; }, log: () => {},
+    });
+    sender.push('before');
+    sender.lineLost();
+    sender.lineLost();
+    sender.push('after');
+    ready('s1');
+    await Promise.resolve();
+    sender.handOver('connection-closed');
+    sender.dispose();
+    expect(held).toEqual(['before', 'after']);
+    expect(sent).toEqual([]);
+  });
+
+  test('keys of a terminal that was left do not go to the next one', async () => {
+    resetState();
+    const sent: string[] = [];
+    sendInput = async (data) => { sent.push(data); return {}; };
+    render('terminal-a');
+    await harness.settle();
+    listeners.forEach((listener) => listener('CLOSED', new Error('socket closed: 1006')));
+    onTerminalData?.('for a');
+    render('terminal-b');
+    await harness.settle();
+    onTerminalData?.('for b');
+    await harness.settle();
+    expect(sent).toEqual(['for b']);
+    harness.unmount();
+  });
+
+  test('keys typed too long ago, or too many of them, are reported and never run', async () => {
+    for (const [typed, afterMs] of [['make deploy\r', 11_000], [`${'x'.repeat(600)}\r`, 0]] as const) {
+      const { sent, lost } = await comesBack({ status: 'attached', shell: 'one', at: 8, missed: '' }, true, typed, afterMs);
+      expect(sent).toEqual([]);
+      expect(lost).toBeGreaterThan(0);
+      expect(textOf(render('terminal-a'))).not.toContain(typed.trim());
+      harness.unmount();
+    }
+  }, 15_000);
 
   test('a key typed right after the line was lost, before the next try, is reported and never sent later', async () => {
     resetState();
@@ -1285,7 +1428,7 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
     await harness.settle();
     const sent: string[] = [];
     sendInput = async () => { throw new Error('socket is CLOSED'); };
-    listeners.forEach((listener) => listener('CLOSED', new Error('socket closed: 1006')));
+    listeners.forEach((listener) => listener('FAILED', new Error('unauthorized')));
     onTerminalData?.('early');
     render('terminal-a');
     await harness.settle();
@@ -1307,6 +1450,10 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
       expect(screen.join('')).toContain('A new shell started here');
       expect(screen.join('')).not.toContain('\x1b[2J');
       expect(lost).toBe(1);
+      harness.render(() => XtermView({ sessionId: 's1', terminalId: 'terminal-a' }));
+      const alert = harness.textOf(harness.find((element) => element.props.role === 'alert'));
+      expect(alert).toContain('was not run, because a new shell started (10 bytes)');
+      expect(alert).not.toContain('in part');
       expect(textOf(render('terminal-a'))).toContain('A new shell started. What the old one showed is above it.');
       onTerminalData?.('ls');
       await new Promise((resolve) => setTimeout(resolve, 2_100));
@@ -1315,4 +1462,58 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
       harness.unmount();
     });
   }
+});
+
+test('a lost recovery request is retried without a socket state change', async () => {
+  resetState();
+  spawnPromise = new Promise(() => {});
+  const cleanup = mount('terminal-a');
+  try {
+    await harness.settle();
+    expect(sends.filter((method) => method === 'terminal/spawn')).toHaveLength(1);
+    spawnPromise = undefined;
+    spawnResponse = { status: 'attached', snapshot: '$ recovered' };
+    await new Promise((resolve) => setTimeout(resolve, 5_300));
+    await harness.settle();
+    expect(sends.filter((method) => method === 'terminal/spawn')).toHaveLength(2);
+    expect(terminals[0]!.writes.join('')).toContain('$ recovered');
+  } finally { cleanup(); }
+});
+
+test('closing a terminal cancels its lost recovery request', async () => {
+  resetState();
+  spawnPromise = new Promise(() => {});
+  const cleanup = mount('terminal-a');
+  await harness.settle();
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 5_300));
+  expect(sends.filter((method) => method === 'terminal/spawn')).toHaveLength(1);
+});
+
+test('a pasted picture goes to this terminal, text and read-only stay untouched, and dropped files are left to the drop zone', async () => {
+  resetState();
+  const originalFetch = globalThis.fetch;
+  const inputs: string[] = [];
+  let uploads = 0;
+  globalThis.fetch = (async () => { uploads++; return Response.json({ path: "/tmp/a picture's.png" }, { status: 201 }); }) as typeof fetch;
+  sendInput = async (data) => { inputs.push(data); return {}; };
+  const file = new File(['image'], 'image.png', { type: 'image/png' });
+  const evt = (types: string[], files: File[]) => ({ clipboardData: { types, files }, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {} });
+  try {
+    render(); await harness.settle(); listeners.forEach((listener) => listener('OPEN')); await harness.settle();
+    const host = () => harness.find((item) => item.props['data-xterm-host'] === true);
+    const text = evt(['text/plain', 'Files'], [file]);
+    (host().props.onPasteCapture as (e: unknown) => void)(text);
+    expect(text.prevented).toBe(false); expect(uploads).toBe(0);
+    const pasted = evt(['Files'], [file]);
+    (host().props.onPasteCapture as (e: unknown) => void)(pasted);
+    expect(pasted.prevented).toBe(true); await harness.settle();
+    // TerminalDropZone takes every dropped file (several, and not only pictures): the terminal must not stand before it.
+    expect(host().props.onDrop).toBeUndefined();
+    expect(uploads).toBe(1);
+    expect(inputs).toEqual(["'/tmp/a picture'\\''s.png'"]);
+    render('t1', 0, true); await harness.settle();
+    (host().props.onPasteCapture as (e: unknown) => void)(evt(['Files'], [file])); await harness.settle();
+    expect(uploads).toBe(1); expect(inputs.length).toBe(1);
+  } finally { harness.unmount(); globalThis.fetch = originalFetch; }
 });

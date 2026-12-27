@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "elan-organ/COREFIX-49934": {
+      "expect": "green",
+      "reason": "Unsettled evictions and split pools preserve shared host reservations.",
+      "greenSince": "SC-2072"
+    },
     "elan-organ/SUBAGENT-FLEET-MEMORY-ADMIT-REPAIR": {
       "expect": "green",
       "reason": "Real fleet launch and tick use alternative bodies and reflected host memory.",

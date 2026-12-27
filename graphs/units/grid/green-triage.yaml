@@ -1,0 +1,25 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: green-triage, version: 1.0.0, layer: flow, purpose: Say what one yellow cell needs - the cheapest look that can tell decides }
+# One node for each depth (the CEO's plan 12-25, GREEN-TRIAGE-DEPTHS). A look that ends in a whole card ends the run. A look that cannot tell goes one
+# depth down; so does an answer that dodges the question, and then another conversation of another company reads. Two dodges and the cell stands on
+# DIRECTOR's list.
+entry: machine
+nodes:
+  - { id: machine, type: agent, recipe: 'handler:green-triage-machine' }   # D0: the records, main and the scenes
+  - { id: words, type: agent, recipe: 'handler:green-triage-words' }       # D1: does this cell still mean something, and do its lines say one thing
+  - { id: terms, type: agent, recipe: 'handler:green-triage-terms' }       # D2: is it really done when these lines hold
+  - { id: code, type: agent, recipe: 'handler:green-triage-code' }         # D3: does main keep the promise, and which line does
+  - { id: proof, type: agent, recipe: 'handler:green-triage-proof' }       # D4: does the scene go through that line and turn red without it
+  - { id: doubt, type: agent, recipe: 'handler:green-triage-doubt' }       # new work for a hand: another company tries to show that it is not needed
+  - { id: second, type: agent, recipe: 'handler:green-triage-second' }     # one card of twenty is judged again by another company
+  - { id: person, type: agent, recipe: 'handler:green-triage-person' }
+edges:
+  - { from: machine, on: outcome, map: { card: second, deeper: words, failed: failed } }
+  - { from: words, on: outcome, map: { card: second, deeper: terms, person: person, failed: failed } }
+  - { from: terms, on: outcome, map: { card: second, deeper: code, person: person, failed: failed } }
+  - { from: code, on: outcome, map: { card: second, doubt: doubt, deeper: proof, person: person, failed: failed } }
+  - { from: proof, on: outcome, map: { card: second, doubt: doubt, deeper: person, person: person, failed: failed } }
+  - { from: doubt, on: outcome, map: { card: second, failed: failed } }
+  - { from: second, on: outcome, map: { ok: done, failed: done } }
+  - { from: person, on: outcome, map: { ok: done, failed: failed } }
+terminal: [done, failed]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-LOAD-TICK-SPAWN-BUDGET": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Simultaneous synthetic tick fires stay within the shared child budget."
+    }
+  }
+}

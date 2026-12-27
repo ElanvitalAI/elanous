@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-MEASURES": {
+      "expect": "green",
+      "reason": "Partial evidence: local startup durations and seven-day install success shares contain no content.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

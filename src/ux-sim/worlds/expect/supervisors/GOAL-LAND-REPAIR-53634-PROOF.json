@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-53634-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 LAND-REPAIR-53634",
+      "reason": "Runs the result-card scene and verifies conflict, red, missing and stale receipts refuse while a synthetic same-head green lands once."
+    }
+  }
+}

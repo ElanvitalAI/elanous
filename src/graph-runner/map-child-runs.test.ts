@@ -1,5 +1,6 @@
 // GRAPH-MAP-CHILD-RUNS (SMALL-FIXES 1c · GAP 행 9) — fan_out children run as separate child runs with dynamic N.
 import { afterEach, describe, expect, test } from 'bun:test';
+import { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration } from './capabilities.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -228,7 +229,7 @@ describe('GRAPH-MAP-CHILD-RUNS end-to-end runGraph integration', () => {
         terminal_nodes: ['done', 'failed'],
         unit: { inputs: ['ask', 'context', 'prior'], outputs: ['result', 'evidence'], exits: ['done', 'failed'] },
         nodes: [
-          { node_id: 'work', kind: 'observe', recipe: 'handler:piece-work', max_visits: singleVisit },
+          { node_id: 'work', kind: 'capability', recipe: 'none', requires: 'piece.work@1', max_visits: singleVisit },
           { node_id: 'done', kind: 'gate', recipe: 'none', max_visits: singleVisit },
           { node_id: 'failed', kind: 'observe', recipe: 'none', max_visits: singleVisit },
         ],
@@ -267,13 +268,13 @@ describe('GRAPH-MAP-CHILD-RUNS end-to-end runGraph integration', () => {
     let peak = 0;
     const childRunIdsObserved: string[] = [];
 
-    const run = await runGraph(flowPath, {
-      quiet: true,
-      input: { items: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'] },
-      deps: {
-        root: stateRoot,
-        inProcessHandlers: {
-          'piece-work': async (ctx) => {
+    const registry = registerGraphCapabilityProviderDeclaration(
+      registerGraphCapabilityContract(emptyGraphCapabilityRegistry(), {
+        id: 'piece.work@1', input: { type: 'object' }, output: { type: 'object' },
+      }),
+      {
+        id: 'piece-work', provides: ['piece.work@1'], tier: 'free',
+        invoke: async (ctx) => {
             active += 1;
             if (active > peak) peak = active;
             await new Promise((r) => setTimeout(r, 5));
@@ -286,9 +287,13 @@ describe('GRAPH-MAP-CHILD-RUNS end-to-end runGraph integration', () => {
               result: { piece: inp.piece, idx: inp.mapIndex, runId: ctx.runId },
               evidence: { separateRun: true },
             };
-          },
         },
       },
+    );
+    const run = await runGraph(flowPath, {
+      quiet: true,
+      input: { items: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'] },
+      deps: { root: stateRoot, capabilityProviders: registry },
     });
 
     if (run.status !== 'done') {

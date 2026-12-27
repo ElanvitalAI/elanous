@@ -1,23 +1,21 @@
-graph_id: vm-roster
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: vm-roster
+  version: 1.0.0
+  layer: flow
+  purpose: Cloud VM roster watch — ownerless 15m · lease expired · idle 30m → stop
+cap: L3
 # CLOUD-VM-ROSTER (0.4.2 · 대표 12-01 07:1x) — gcp3 ran 153 h with 0 work (~$206) because nobody looked at «running VM without a lease».
 # KPI-OWNERS: 수호자 임대관(lease) — its agent.yaml supervises: names this graph back.
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Cloud VM roster watch — ownerless 15m · lease expired · idle 30m → stop
   root: 수호자
   managed_by: trigger-registry
-  lane: reflex   # GUARDIAN-SCALE-CANDIDATES-LEDGER (12-09): deterministic sense tick (LLM 0 · ~17 s) — 21:12–23:03 KST every window sat «hq_max − supervisor reserve reached», the snapshot went stale → spot-workers denied every launch «budget pace unknown» while the desk starved
+  lane: reflex # GUARDIAN-SCALE-CANDIDATES-LEDGER (12-09): deterministic sense tick (LLM 0 · ~17 s) — 21:12–23:03 KST every window sat «hq_max − supervisor reserve reached», the snapshot went stale → spot-workers denied every launch «budget pace unknown» while the desk starved
   description: >-
-    Every running non-protected cloud VM must hold a lease in RES/graph-state/leases.json (the res-burst-lease ledger).
-    No lease and no work for ownerless_min, an expired lease, or idle_min without a work signal stops it through the RES
-    actuator (cloud-vm.sh --apply · meter ledger · PROTECT refused) and raises one guardian incident (kit/incident).
-    No lease but work = warn only. A VM outside the host table = warn only. Exceptions only as a lease
-    (eln res lease adopt <host> --ends-at … --reason "keep: …"). Every number lives in graphs/policies/vm-roster.yaml.
-    A failed provider lookup opens a Guardian incident with the affected mapped hosts. Only confirmed rows can reach the
-    stop decision, and a later successful lookup resolves the incident.
-    Report = «클라우드 오늘 $N (VM별)» from 10-minute samples · over the daily cap = one incident a day.
+    Every running non-protected cloud VM must hold a lease in RES/graph-state/leases.json (the res-burst-lease ledger). No lease and no work for ownerless_min, an expired lease, or idle_min without a work signal stops it through the RES actuator (cloud-vm.sh --apply · meter ledger · PROTECT refused) and raises one guardian incident (kit/incident). No lease but work = warn only. A VM outside the host table = warn only. Exceptions only as a lease (eln res lease adopt <host> --ends-at … --reason "keep: …"). Every number lives in graphs/policies/vm-roster.yaml. A failed provider lookup opens a Guardian incident with the affected mapped hosts. Only confirmed rows can reach the stop decision, and a later successful lookup resolves the incident. Report = «클라우드 오늘 $N (VM별)» from 10-minute samples · over the daily cap = one incident a day.
   owner: OP
   trigger:
     cron: '4-59/10 * * * *'
@@ -27,20 +25,20 @@ loop:
   failure:
     goal_deadline_min: 35
     max_attempts: 1
-    backoff_sec: [60]
+    backoff_sec: [ 60 ]
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/vm-roster'
   cutover_after: 0
-entry_node: collect
-terminal_nodes: [done, failed]
+entry: collect
+terminal: [ done, failed ]
 nodes:
-  - { node_id: collect, kind: agent, recipe: 'cmd:res-roster-collect', max_visits: 1 }
-  - { node_id: judge, kind: agent, recipe: 'cmd:res-roster-judge', max_visits: 1 }
-  - { node_id: stop, kind: agent, recipe: 'cmd:res-roster-stop', max_visits: 1 }
-  - { node_id: report, kind: agent, recipe: 'cmd:res-roster-report', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: collect, type: agent, recipe: 'cmd:res-roster-collect', max_visits: 1 }
+  - { id: judge, type: agent, recipe: 'cmd:res-roster-judge', max_visits: 1 }
+  - { id: stop, type: agent, recipe: 'cmd:res-roster-stop', max_visits: 1 }
+  - { id: report, type: agent, recipe: 'cmd:res-roster-report', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: collect, on: outcome, map: { ok: judge, fail: failed, error: failed } }
   - { from: judge, on: outcome, map: { stop: stop, none: report, fail: failed, error: failed } }

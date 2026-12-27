@@ -7,14 +7,16 @@
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { createDesktopBrowserBridge, type DesktopBrowserBridge } from '@/lib/design/desktop-browser-bridge';
 import Link from 'next/link';
+import { useWords } from '@/lib/screen-words';
 import { useSearchParams } from 'next/navigation';
 import { DesignCanvasEditor } from '@/components/design/DesignCanvasEditor';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { designBoardHref, getDesignBoard, saveDesignBoard, type DesignBoard } from '@/lib/design/design-boards-client';
 
 export default function DesignCanvasPage() {
+  const t = useWords();
   return (
-    <Suspense fallback={<p className="p-6 text-sm text-muted-foreground">캔버스를 불러오는 중…</p>}>
+    <Suspense fallback={<p className="p-6 text-sm text-muted-foreground">{t('Loading canvas…')}</p>}>
       <DesignCanvasRoute />
     </Suspense>
   );
@@ -26,6 +28,7 @@ type Load =
   | { readonly state: 'failed'; readonly reason: string };
 
 function DesignCanvasRoute() {
+  const t = useWords();
   const params = useSearchParams();
   const boardId = params.get('board') ?? '';
   const frameParam = params.get('frame');
@@ -63,15 +66,15 @@ function DesignCanvasRoute() {
       <header className="flex items-center gap-3 px-4 py-2 text-sm">
         {boardId ? (
           <Link href={`${designBoardHref(boardId)}${runId ? `&runId=${encodeURIComponent(runId)}` : ''}`} data-el="design.canvas.back" className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
-            ← Board
+            {t('← Board')}
           </Link>
         ) : null}
-        <span className="font-medium">Canvas{load.state === 'ready' ? ` — ${load.board.title}` : ''}</span>
+        <span className="font-medium">{t('Canvas')}{load.state === 'ready' ? ` — ${load.board.title}` : ''}</span>
       </header>
-      {load.state === 'loading' && <p className="p-6 text-sm text-muted-foreground">캔버스를 불러오는 중…</p>}
+      {load.state === 'loading' && <p className="p-6 text-sm text-muted-foreground">{t('Loading canvas…')}</p>}
       {load.state === 'failed' && (
         <p data-el="design.canvas.load-failed" role="status" className="p-6 text-sm text-muted-foreground">
-          {load.reason === 'no-board' ? '열 보드가 없습니다 (?board=<id>).' : `보드를 열 수 없습니다 (${load.reason}).`}
+          {load.reason === 'no-board' ? t('No board was specified (?board=<id>).') : t('Could not open the board ({reason}).', { reason: load.reason })}
         </p>
       )}
       {load.state === 'ready' && (() => {

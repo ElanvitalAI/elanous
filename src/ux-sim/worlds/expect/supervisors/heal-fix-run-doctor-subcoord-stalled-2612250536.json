@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-RUN-DOCTOR-SUBCOORD-STALLED-2612250536": {
+      "expect": "green",
+      "greenSince": "2026-12-25 HEAL-FIX-RUN-DOCTOR-SUBCOORD-STALLED-2612250536",
+      "reason": "A failed JUDGE-BUTLER relaunch cannot consume another sub's relaunch budget."
+    }
+  }
+}

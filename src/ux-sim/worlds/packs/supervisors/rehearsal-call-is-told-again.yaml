@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REHEARSAL-CALL-IS-TOLD-AGAIN
+    module: src/ux-sim/sim-world/supervisors/rehearsal-call-is-told-again.ts

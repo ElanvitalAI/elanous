@@ -14,6 +14,7 @@ import { codeSliceBody, loadHeteroBodyContract } from '../hetero-body/contract.j
 import { independentOf, memberAvoids } from './union-placement.js';
 import type { ElanBrain } from './brain.js';
 import type { CaptainPlacement, LiveOrganDeps, LiveUnit } from './live.js';
+import { openUnionWeaveRecord } from './union-weave-record.js';
 
 /** A completed union run has one receipt even when its result is collected again. */
 function appendUnionResult(root: string, row: { kind: string; runId: string; cell: string }): void {
@@ -85,6 +86,9 @@ export interface UnionImplPorts {
   git: CodeGit;
   pr(branch: string, cell: string, goal: string, note?: string): Promise<number>;
   autopsy(reason: string): Promise<string>;
+  /** Durable stage observation after placement and after the captain validates an attempt.
+   *  Absent: the runner writes the one weave record the stage draws. Present: the caller already observes, so no second record is written. */
+  stage?(event: { type: 'started' | 'done' | 'failed'; unit: string }): Promise<void>;
   /** whose subscription a provider name is · absent = the name itself */ payer?(provider: string): string;
 }
 /** Only the captain publishes. Rejected pushes rebase onto the shared branch; no force update. */
@@ -110,6 +114,15 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
   const autopsies: string[] = [];
   const payer = (provider: string) => p.payer?.(provider) ?? provider;
   const diagnose = async (reason: string) => { try { return await p.autopsy(reason); } catch { return 'needs-human'; } };
+  // The stage draws this run from one weave record. A record that cannot be written is said once; the union goes on.
+  const weave = p.stage ? null : openUnionWeaveRecord(root, runId, cell, () => new Date(clock.now()).toISOString());
+  const stage = async (event: { type: 'started' | 'done' | 'failed'; unit: string }) => {
+    await p.stage?.(event);
+    if (event.type === 'started') {
+      weave?.note('member.joined', { member: { id: event.unit, name: event.unit } });
+      weave?.note('node.started', { elan: event.unit, node: event.unit });
+    } else weave?.note(event.type === 'done' ? 'node.done' : 'node.failed', { elan: event.unit, node: event.unit });
+  };
   const madeHosts = new Set<string>(); const madeBodies = new Set<string>(); const makerHosts = new Set<string>(); const gone = new Set<string>();
   const using = new Map<string, number>();
   let acceptance: Awaited<ReturnType<UnionImplPorts['accept']>> | undefined;
@@ -142,12 +155,12 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
       const avoids = (attempt: number) => memberAvoids(asks(attempt), avoidFor(role), known);
       const nth = ordered.filter(u => u.role === role).indexOf(unit);
       let brain = p.brain(role, index, 0, madeBodies, avoids(0), unit.brain), body: string | undefined;
-      let complete = false, quotaResumes = 0, promotion: { level: string; reason: string } | undefined;
+      let complete = false, quotaResumes = 0, handFailure: string | undefined, promotion: { level: string; reason: string } | undefined;
       /** What an earlier body of this slice committed. The next one starts there, and its work still counts from the commit the slice was cut from. */
       let start = unit.start;
       for (let attempt = 0; attempt < policy.attempts && !complete; attempt++) {
         brain = p.brain(role, index, attempt, madeBodies, avoids(attempt), unit.brain);
-        body = p.body?.(role, nth, attempt);
+        body = !attempt && unit.body === 'hand' ? codeSliceBody(loadHeteroBodyContract(), unit.body) : p.body?.(role, nth, attempt);
         let lease = '', launches = 0;
         const release = () => { if (leases.delete(lease)) p.door.release(runId, lease); };
         let quotaReason: string | undefined, resetAt: number | undefined, stuck: Error | undefined, held: string | undefined, startedAt: string | undefined, noRoom = false;
@@ -190,13 +203,14 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
             await clock.wait(policy.room_poll_ms);
             opened = await launch();
           }
-          if ('refused' in opened) { quotaReason = opened.refused; if (opened.busy) { queued = true; next = 'queue'; } noRoom = !!opened.busy; throw Error(opened.refused); }
+          if ('refused' in opened) { quotaReason = opened.refused; noRoom = !!opened.busy && !(unit.body === 'hand' && attempt === 0); if (noRoom) { queued = true; next = 'queue'; } throw Error(opened.refused); }
           const { host, base } = opened;
           if (promotion) {
             appendReceiptRow(join(root, 'union-receipts.jsonl'), { kind: 'union.member.promotion', organ: runId, slot: lease, unit: unit.id, from: 'subagent', level: promotion.level, body, reason: promotion.reason });
             promotion = undefined;
           }
           startedAt = new Date(clock.now()).toISOString();
+          await stage({ type: 'started', unit: unit.id });
           debug.log('union', 'member-start', { cell, runId, unit: unit.id, role, attempt, host, route: brain.route, base, start });
           const running = opened.handle;
           let timer: ReturnType<typeof setTimeout> | undefined;
@@ -215,13 +229,16 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
           try { p.git(['merge', '--no-edit', d.head]); }
           catch (error) { try { p.git(['merge', '--abort']); } catch { /* nothing to abort */ } throw error; }
           pushUnion(p.git, branch);
-          rows.push({ unit: unit.id, verb, role, body: end.bodyKind, member: end.memberBody ?? body, host: hash(host), pid: end.pid, ladderLevel: attempt, brain: end.selectedBrain ?? brain.model, brainMeasured: end.brainMeasured === true, gbHours: end.gbHours ?? null, ok: true, commit: d.head, startedAt, endedAt: new Date(clock.now()).toISOString() });
+          rows.push({ unit: unit.id, verb, role, body: end.bodyKind, member: end.memberBody ?? body, host: hash(host), pid: end.pid, ladderLevel: attempt, brain: end.selectedBrain ?? brain.model, brainMeasured: end.brainMeasured === true, gbHours: end.gbHours ?? null, ok: true, ...(handFailure && body !== 'hand' ? { why: handFailure } : {}), commit: d.head, startedAt, endedAt: new Date(clock.now()).toISOString() });
+          await stage({ type: 'done', unit: unit.id });
           debug.log('union', 'member-end', { cell, runId, unit: unit.id, role, host, ok: true, brain: end.selectedBrain, commit: d.head });
           if (role === 'make') { madeHosts.add(host); madeBodies.add(end.bodyKind); }
           complete = true;
         } catch (error) {
+          if (unit.body === 'hand' && body === 'hand') handFailure = String(error).slice(0, 300);
           const placed = startedAt ? placements.filter(x => x.slot === lease).at(-1)!.host! : '';
           if (startedAt && String(error).includes('pod-vanished')) gone.add(placed);
+          if (startedAt) await stage({ type: 'failed', unit: unit.id });
           if (startedAt) debug.log('union', 'member-end', { cell, runId, unit: unit.id, role, attempt, ok: false, why: String(error).slice(0, 300) });
           if (handle && !('refused' in handle)) { handle.stop?.('Union member failed'); await handle.done.catch(() => {}); }
           // A slice that was finished and then turned down is not gone on from: its commit is why it was turned down.
@@ -285,6 +302,7 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
       acceptance = await p.accept(pr, head);
       if (acceptance.pr !== pr || acceptance.head !== head || !acceptance.url.startsWith('https://') || !acceptance.url.endsWith(`/pull/${pr}`)
           || (acceptance.landed ? !/^[a-f0-9]{40}$/.test(acceptance.mergeSha ?? '') : acceptance.mergeSha !== undefined) || !acceptance.checks) throw Error('Invalid landing receipt');
+      if (!acceptance.landed) throw Error('Union PR opened without landing');
     }
   } catch (error) {
     failure = String(error);
@@ -305,6 +323,8 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
     elapsedMs, cost: unionCostReceipt(costs, elapsedMs ?? Number.NaN),
     pr, prUrl: acceptance?.url, acceptance, failure, next, autopsies, leasesLeft: leases.size, at: new Date().toISOString() };
   appendUnionResult(root, receipt);
+  weave?.close(!failure);
   debug.log('union', 'implementation', { cell, runId, status: receipt.status, hosts: receipt.hosts, pr, leasesLeft: receipt.leasesLeft });
-  return { ...receipt, ok: !failure };
+  const weaveRecord = weave?.refused ? `Weave record unwritten: ${weave.refused}` : undefined;
+  return { ...receipt, ok: !failure, ...(weaveRecord ? { weaveRecord } : {}) };
 }

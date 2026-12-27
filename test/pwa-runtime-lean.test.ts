@@ -21,6 +21,8 @@ function installedPackage(opts: { marker?: string; out?: 'valid' | 'error-shell'
   roots.push(root);
   const app = join(root, 'apps', 'pwa');
   mkdirSync(join(root, 'src', 'version'), { recursive: true });
+  // Installed packages include the policy directory staged by static builds.
+  mkdirSync(join(root, 'graphs', 'policies'), { recursive: true });
   writeFileSync(join(root, 'src', 'version', 'packed-revision.json'), JSON.stringify({ commit: PACKED, builtAt: 1 }));
   mkdirSync(app, { recursive: true });
   writeFileSync(join(app, 'package.json'), '{"name":"@elanous/pwa"}');
@@ -111,7 +113,7 @@ describe('adoptPackagedOut', () => {
 describe('build marker', () => {
   test('runStaticBuild in an installed package stamps the packed commit into the published generation', async () => {
     const { root, app } = installedPackage({ out: 'none' });
-    for (const path of ['scripts', 'skills/omni-crawl', 'scenarios', 'catalog', 'docs/profiles', 'plugins', 'node_modules']) {
+    for (const path of ['scripts', 'skills/omni-crawl', 'scenarios', 'catalog', 'docs/profiles', 'plugins', 'graphs/policies', 'node_modules']) {
       mkdirSync(join(root, path), { recursive: true });
     }
     let seenSha = '';
@@ -134,7 +136,7 @@ describe('build marker', () => {
 
   test('installed fallback over a real-directory out: swapped only after the build, restored when publishing fails', async () => {
     const { root, app } = installedPackage({ out: 'error-shell' });
-    for (const path of ['scripts', 'skills/omni-crawl', 'scenarios', 'catalog', 'docs/profiles', 'plugins', 'node_modules']) {
+    for (const path of ['scripts', 'skills/omni-crawl', 'scenarios', 'catalog', 'docs/profiles', 'plugins', 'graphs/policies', 'node_modules']) {
       mkdirSync(join(root, path), { recursive: true });
     }
     await expect(replaceInstalledRealDirOut(app, async () => { throw new Error('disk full'); })).rejects.toThrow('disk full');

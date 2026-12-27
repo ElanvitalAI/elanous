@@ -1,3 +1,4 @@
+// Shared by the command line and the web page. No React and no Node module here: the first has no web packages, the second runs in a browser.
 export interface StudioDeclaration {
   id: string;
   name: { en: string; ko?: string };
@@ -8,6 +9,8 @@ export interface StudioDeclaration {
   elans: string[];
   weaves: string[];
   access: { mode: 'free' | 'part' | 'paid' | 'company' | 'hidden'; plans?: string[]; features?: Record<string, string> };
+  /** Keep published declarations with availability=unavailable when taking a studio down; the public URL is its tombstone. */
+  web?: { pictures: string[]; availability: 'available' | 'unavailable' };
 }
 
 const modes = ['free', 'part', 'paid', 'company', 'hidden'] as const;
@@ -45,7 +48,21 @@ function localized(value: unknown, where: string): { en: string; ko?: string } {
   return { en: word(v.en, `${where}.en`), ...(v.ko === undefined ? {} : { ko: word(v.ko, `${where}.ko`) }) };
 }
 export function parseStudio(value: unknown, where = 'studio'): StudioDeclaration {
-  const v = object(value, where, ['id', 'name', 'packs', 'look', 'home', 'menu', 'elans', 'weaves', 'access']);
+  const v = object(value, where, ['id', 'name', 'packs', 'look', 'home', 'menu', 'elans', 'weaves', 'access', 'web']);
+  let web: StudioDeclaration['web'];
+  if (v.web !== undefined) {
+    const data = object(v.web, `${where}.web`, ['pictures', 'availability']);
+    if (data.availability !== 'available' && data.availability !== 'unavailable') throw new Error(`${where}.web.availability: expected available or unavailable`);
+    const pictures = words(data.pictures, `${where}.web.pictures`, (value, path) => {
+      const text = word(value, path);
+      if (/^\/app\/studio-art\/[a-zA-Z0-9._-]+\.(?:svg|png|jpg|webp)$/.test(text)) return text;
+      let url: URL;
+      try { url = new URL(text); } catch { throw new Error(`${path}: expected an HTTPS URL or studio image path`); }
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error(`${path}: expected an HTTPS URL`);
+      return text;
+    });
+    web = { pictures, availability: data.availability };
+  }
   const look = object(v.look, `${where}.look`, ['theme', 'icon']);
   const access = object(v.access, `${where}.access`, ['mode', 'plans', 'features']);
   if (!modes.includes(access.mode as typeof modes[number])) throw new Error(`${where}.access.mode: ${JSON.stringify(access.mode)} is not one of ${modes.join(', ')}`);
@@ -65,12 +82,17 @@ export function parseStudio(value: unknown, where = 'studio'): StudioDeclaration
       return [id(key, path), typeof value === 'string' ? plan(value, path) : plan(object(value, path, ['plan']).plan, `${path}.plan`)];
     }));
   }
-  return { id: id(v.id, `${where}.id`), name: localized(v.name, `${where}.name`), packs: words(v.packs, `${where}.packs`), look: { theme: id(look.theme, `${where}.look.theme`), icon: id(look.icon, `${where}.look.icon`) }, home: id(v.home, `${where}.home`), menu, elans: words(v.elans, `${where}.elans`), weaves: words(v.weaves, `${where}.weaves`, weave), access: { mode: access.mode as StudioDeclaration['access']['mode'], ...(plans === undefined ? {} : { plans }), ...(features === undefined ? {} : { features }) } };
+  return { id: id(v.id, `${where}.id`), name: localized(v.name, `${where}.name`), packs: words(v.packs, `${where}.packs`), look: { theme: id(look.theme, `${where}.look.theme`), icon: id(look.icon, `${where}.look.icon`) }, home: id(v.home, `${where}.home`), menu, elans: words(v.elans, `${where}.elans`), weaves: words(v.weaves, `${where}.weaves`, weave), access: { mode: access.mode as StudioDeclaration['access']['mode'], ...(plans === undefined ? {} : { plans }), ...(features === undefined ? {} : { features }) }, ...(web === undefined ? {} : { web }) };
 }
 
 /** A studio may be a declaration alone: no `main` was written and the default entry file is not there. */
 export function isDeclarationOnlyStudio(loaded: { manifest: { studio?: StudioDeclaration }; mainDeclared: boolean }, entryExists: boolean): boolean {
   return loaded.manifest.studio !== undefined && !loaded.mainDeclared && !entryExists;
+}
+
+export function unknownStudioPacks(studio: StudioDeclaration, available: Iterable<string>): string[] {
+  const known = new Set(available);
+  return studio.packs.flatMap((pack, i) => known.has(pack) ? [] : [`studio.packs[${i}]: unknown ${JSON.stringify(pack)}`]);
 }
 
 export interface StudioKnown { packs: Iterable<string>; screens: Iterable<string>; elans: Iterable<string>; themes: Iterable<string> }
@@ -89,6 +111,23 @@ export function studioProblems(studio: StudioDeclaration, known: StudioKnown): s
 
 export function listStudios(manifests: Iterable<{ studio?: StudioDeclaration }>): StudioDeclaration[] {
   const rows = ['Chat', 'Terminal', 'Browser', 'Automations'];
-  const basic: StudioDeclaration = { id: 'basic', name: { en: 'Basic' }, packs: [], look: { theme: 'basic', icon: 'basic' }, home: 'chat', menu: rows.map((name) => ({ id: name.toLowerCase(), label: { en: name }, open: name.toLowerCase() })), elans: [], weaves: [], access: { mode: 'free' } };
+  const basic: StudioDeclaration = { id: 'basic', name: { en: 'Basic' }, packs: [], look: { theme: 'basic', icon: 'basic' }, home: 'chat', menu: rows.map((name) => ({ id: name.toLowerCase(), label: { en: name }, open: name.toLowerCase() })), elans: [], weaves: [], access: { mode: 'free' }, web: { pictures: ['/app/studio-art/basic.svg'], availability: 'available' } };
   return [basic, ...Array.from(manifests, (manifest) => manifest.studio).filter((studio): studio is StudioDeclaration => studio !== undefined)];
+}
+
+export function validatePublicStudios(manifests: Array<{ studio?: StudioDeclaration }>): StudioDeclaration[] {
+  const ids = new Set<string>(['basic']);
+  for (const { studio } of manifests) {
+    if (!studio) continue;
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(studio.id)) throw new Error(`invalid studio id: ${studio.id}`);
+    if (ids.has(studio.id)) throw new Error(`duplicate studio: ${studio.id}`);
+    ids.add(studio.id);
+  }
+  const studios = listStudios(manifests).filter(s => s.access.mode !== 'hidden' || s.web?.availability === 'unavailable');
+  for (const studio of studios) {
+    if (!studio.web || (studio.web.availability === 'available' && studio.web.pictures.length === 0)) {
+      throw new Error(`public studio ${studio.id} needs web availability and pictures`);
+    }
+  }
+  return studios;
 }

@@ -3,6 +3,8 @@ world: land
 scenarios:
   - id: GOAL-TO-MAIN-GREEN
     module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-TO-MAIN-REPAIR-NOT-BEGUN
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
   - id: GOAL-TO-MAIN-REPAIR-RECHECKS
     module: src/ux-sim/sim-world/land/goal-to-main.ts
   - id: GOAL-TO-MAIN-LADDER-THEN-PERSON
@@ -32,4 +34,8 @@ scenarios:
   - id: GOAL-TO-MAIN-TYPES-UNMEASURED
     module: src/ux-sim/sim-world/land/goal-to-main.ts
   - id: GOAL-TO-MAIN-ONE-RUN-PER-PR
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: WALK-GOES-ON-FROM-ITS-LAST-STEP
+    module: src/ux-sim/sim-world/land/goal-to-main.ts
+  - id: GOAL-GATE-RECEIPT-IDENTITY
     module: src/ux-sim/sim-world/land/goal-to-main.ts

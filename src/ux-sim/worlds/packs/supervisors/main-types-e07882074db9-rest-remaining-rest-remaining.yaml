@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-TYPES-E07882074DB9-REST-REMAINING-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/main-types-e07882074db9-rest-remaining-rest-remaining.ts

@@ -74,6 +74,7 @@ function rig(opts: {
   const results = [...(opts.results ?? [])];
   let n = 0;
   const deps: WakeupSchedulerDeps = {
+    confirmStarted: (_turnId, done) => done(true),
     startTurnIfIdle: (input, o) => {
       calls.push({ input, opts: o });
       return results.shift() ?? { opened: true, turnId: `auto-${++n}` };
@@ -109,6 +110,24 @@ describe('ScheduleWakeup — 예약 → 그 시각에 H2 문 1회', () => {
     expect(r.s.list()).toHaveLength(0);
     r.clock.advance(10 * 60_000);
     expect(r.calls).toHaveLength(1);
+  });
+
+  test('legacy scheduler callers without intake confirmation still consume an opened one-shot once', () => {
+    const clock = fakeClock();
+    const calls: string[] = [];
+    const scheduler = createWakeupScheduler({
+      startTurnIfIdle: (input) => { calls.push(input); return { opened: true, turnId: 'auto-1' }; },
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      notify: () => {},
+      log: () => {},
+    });
+    expect(scheduler.schedule({ delaySeconds: 60, reason: 'legacy wake' }).ok).toBe(true);
+    clock.advance(60_000);
+    expect(calls).toHaveLength(1);
+    expect(scheduler.list()).toHaveLength(0);
+    scheduler.dispose();
   });
 
   test('at «HH:MM» → 오늘 그 시각 · 지났으면 내일', () => {
@@ -692,8 +711,10 @@ describe('LLM 도구', () => {
     });
     gate.port.attach(() => { yields++; return true; });
     const events: string[] = [];
+    let confirm: ((started: boolean) => void) | undefined;
     const scheduler = createDashboardWakeupScheduler(gate, {
       now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+      confirmStarted: (_id, done) => { confirm = done; },
       log: (_category, event) => events.push(event),
     });
     const host = new PluginHost({ log: () => {}, hudSet: () => {}, requestRender: () => {}, focusPane: () => {} });
@@ -723,6 +744,7 @@ describe('LLM 도구', () => {
     clock.advance(60_000);
     expect(yields).toBe(1);
     expect(gate.takePending()).toMatchObject({ origin: 'scheduled', reason: '교정 예약' });
+    confirm?.(true);
     expect(events).toEqual(['rejected', 'scheduled', 'fired']);
     scheduler.dispose();
   });

@@ -12,6 +12,7 @@ import { capabilityView } from '../host-readiness/capability.js';
 import { resourceFacts } from '../resource-facts/facts.js';
 import { readSpotOnboardFailures } from '../res-organs/world-rows-live.js';
 import { eligibility, newWorkHold, onboardStateRoot, PURPOSE_ROLE, type RoutePurpose } from '../resource-facts/route.js';
+import { placementValue, valuePolicy } from '../resource-facts/supply-value.js';
 import { barredGateHostSet, landingGateHostSet } from '../resource-facts/check-pool.js';
 import { hostCostClass } from '../resource-facts/cost-class.js';
 import { ledgerInflight, liveHostSlots, type Inflight } from '../stage-slots/live.js';
@@ -61,7 +62,7 @@ type Request = {
   allows?: (tags?: readonly string[]) => boolean;
   requiredTools?: readonly string[];
 };
-type Score = { costClass: number; idleSpot?: boolean; tried?: boolean; assigned: number; host: string; score: number; free: number; ageMs: number; load: number; memAvailGb: number; busy?: boolean };
+type Score = { value?: number; fresh?: number; costClass: number; idleSpot?: boolean; tried?: boolean; assigned: number; host: string; score: number; free: number; ageMs: number; load: number; memAvailGb: number; busy?: boolean };
 
 /** CPU baseline (⌊cpus ÷ cores⌋); on a spot with a RAM measure, the larger RAM room (⌊GiB ÷ gibPerBatch⌋, never above cpus) —
  *  SPOT-HAND-FLEET-BODY · bounded by max · at least 1 · unmeasured = 1. */
@@ -181,7 +182,7 @@ export function placementPolicy() {
   return { text, policy, slots: parseLandChecksPolicy(text).slots };
 }
 
-function snapshot(now: number, inputs?: Inputs) {
+function snapshot(now: number, root: string, inputs?: Inputs) {
   const facts = resourceFacts({ now: new Date(now), fresh: true });
   const gate = liveReadinessGate(now, inputs?.evidence);
   const placement = gate.contract?.placement;
@@ -194,13 +195,17 @@ function snapshot(now: number, inputs?: Inputs) {
   };
   const slots = inputs?.slots ?? landSlots;
   if (!slots) throw new Error('Missing slot policy');
-  return { facts, hosts: inputs?.facts ?? facts.hosts, gate, placement, diskGb: (f: HostFact) => withDiskLine(gate.policy!, f).minFreeGb, policy, slots, ...liveHostSlots(now),
+  return { value: valuePolicy(root), facts, hosts: inputs?.facts ?? facts.hosts, gate, placement, diskGb: (f: HostFact) => withDiskLine(gate.policy!, f).minFreeGb, policy, slots, ...liveHostSlots(now),
     load: weight(weights.load), memory: weight(weights.memory), room: weight(weights.slots) };
 }
 
 export function gatePlacement(now = Date.now(), store?: { event(row: Record<string, unknown>): void },
   stateRoot = effectiveInstanceRoot(), inputs?: Inputs, jobs?: () => DeskJobs) {
   let view: ReturnType<typeof snapshot> | null | undefined;
+  // The pass clock can precede the ledger read by minutes. Advance it by elapsed
+  // monotonic time, while preserving injected clocks used by synthetic worlds.
+  const started = performance.now();
+  let factsReadAt = now;
   let unseen: ReturnType<typeof unseenCores> | undefined, seenJobs: DeskJobs | undefined;
   // ROOM-ASKED-ONCE (12-23 12:38Z: 52 s of a pass of 174 s went to the room question; each one read the whole failure inbox and the last 4000
   // acts again, 40 ms or more). One caller of this function decides over one snapshot, so both are read once for it.
@@ -217,7 +222,10 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
     const details: Record<string, string> = {};
     const all: Record<string, string[]> = {};
     if (view === undefined) {
-      try { view = snapshot(now, inputs); } catch (error) {
+      try {
+        view = snapshot(now, stateRoot, inputs);
+        factsReadAt = now + (performance.now() - started);
+      } catch (error) {
         console.warn('Gate placement snapshot unavailable', error);
         view = null;
       }
@@ -342,13 +350,13 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
         if (rooms && profile?.bundle && !bundled(body)) {
           if (refuse(`${profile.bundle} unavailable`)) continue;
         }
-        const ageMs = now - Date.parse(f.loadAt ?? '');
+        const ageMs = factsReadAt - Date.parse(f.loadAt ?? '');
         // LOCAL-FIRST-PLACEMENT: a gate-role host keeps gate_reserve_cores free for gates (the ledger value) instead of going last
         // A spot rented to implement keeps none: with 8 cores and 8 reserved, any load at all kept the fleet out of it (12-23 10:35).
         // Nor does the one that is to prove its image: it is still a check machine then, and checks kept its one goal out three times (12-23 20:06).
         const gateReserve = action === 'fleet-goal' && !proof && f.roles.includes(PURPOSE_ROLE.pregate) && !(f.preemptible && f.roles.includes(PURPOSE_ROLE['ta-launch'])) ? profile?.gate_reserve_cores ?? 0 : 0;
         if (gateReserve > 0 && f.ncpu != null && f.load1 != null && f.ncpu - f.load1 < gateReserve) { if (refuse('gate cores reserved')) continue; }
-        if (!(Math.abs(ageMs) <= policy.maxFactAgeMin * 60_000)) { refuse('stale or missing facts'); all[host] = refusals; continue; }
+        if (!(ageMs <= policy.maxFactAgeMin * 60_000)) { refuse('stale or missing facts'); all[host] = refusals; continue; }
         if (![f.ncpu, f.load1, f.memAvailGb].every(n => typeof n === 'number' && Number.isFinite(n)) || !f.ncpu || f.ncpu < 0 || f.load1 == null || f.load1 < 0 || f.memAvailGb == null) { refuse('incomplete facts'); all[host] = refusals; continue; }
         // REVIEW-ROOM-BY-CAP: a review body waits for a model. The CPU load of other work and the slots it holds do not refuse it.
         const waitsOnModel = kind === 'review-body';
@@ -379,6 +387,15 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
         if (refusals.length) { all[host] = refusals; continue; }
         // The desk's own seats are sized by type checks. A subagent on a spot runs none, so its host's room for that body is the whole limit.
         const free = Math.min(c.free ?? Infinity, (action === 'fleet-goal' || action === 'mission') && !checksTypes ? left : room);
+        const row = readinessCurrent(f);
+        const valued = action === 'fleet-goal' || action === 'gate-pregate';
+        const parsedFresh = Date.parse(row ? (row.at ?? '') : (f.loadAt ?? ''));
+        const fresh = Number.isFinite(parsedFresh) ? (row ? Date.parse(row.at ?? '') : parsedFresh) : 0;
+        if (valued && (f.health !== 'healthy' || f.registryHealth && f.registryHealth !== 'ready' ||
+          (row && (row.verdict !== 'ready' || (row.passed !== undefined && !row.passed?.includes('base')) || !(parsedFresh <= now))) || readinessBlocks(f, route, view.gate.policy, view.gate.done, view.gate.contract, now) || (!first && load >= view.value.high))) {
+          skipped[host] = 'outside placement target or unready'; continue;
+        }
+        const value = valued ? placementValue(view.value, f, load, free, ramSlots, !!c.tried) : undefined;
         if (rooms) rooms[host] = { cap: batchCap, left, slots: Math.max(0, free) };
         if (free < need) { if (rooms) delete rooms[host]; skipped[host] = 'room-0'; continue; }
         const score = idlePlacementPenalty(stateRoot, host, now) + view.load * load + view.memory * floor / Math.max(1, f.memAvailGb) + view.room / free;
@@ -396,7 +413,7 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
           }
         }
         if (starts) starts[host] = free;
-        top.push({ costClass: hostCostClass(f), ...(action === 'fleet-goal' ? { idleSpot: !!c.idleSpot, tried: !!c.tried } : {}),
+        top.push({ value, fresh, costClass: hostCostClass(f), ...(action === 'fleet-goal' ? { idleSpot: !!c.idleSpot, tried: !!c.tried } : {}),
           assigned: Math.max(recent[host] ?? 0, c.spent ?? 0, c.inflight ?? 0, activeOf(host)), host, score, free, ageMs, load, memAvailGb: f.memAvailGb, ...(first && busy ? { busy: true } : {}) });
       }
       // Measure the binding against hosts that passed every ordinary routing/capacity guard.
@@ -435,8 +452,11 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
       for (const h of top) floors.set(rank(h), Math.min(h.assigned, floors.get(rank(h)) ?? Infinity));
       const maxLead = view.placement.max_lead;
       const capped = (h: Score) => first ? 0 : Number(h.assigned >= floors.get(rank(h))! + maxLead);
-      top.sort((a, b) => rank(a) - rank(b) || capped(a) - capped(b) || Number(b.host === expressHost) - Number(a.host === expressHost)
-        || (action === 'fleet-goal' ? Number(b.idleSpot) - Number(a.idleSpot) || Number(a.tried) - Number(b.tried) || a.score - b.score : 0)
+      top.sort((a, b) => rank(a) - rank(b) || capped(a) - capped(b)
+        || (action === 'fleet-goal' ? Number(b.idleSpot) - Number(a.idleSpot) : 0)
+        || Number(b.host === expressHost) - Number(a.host === expressHost)
+        || (a.value != null && b.value != null ? b.value - a.value || b.fresh! - a.fresh! : 0)
+        || (action === 'fleet-goal' ? Number(a.tried) - Number(b.tried) || a.score - b.score : 0)
         || a.load - b.load || a.score - b.score);
     }
     const order = top.map(c => c.host);

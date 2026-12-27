@@ -70,6 +70,9 @@ export async function exerciseMainChat(rootDir: string): Promise<void> {
     check(sent() === 1 && calls[0]!.body.cardName === 'Send', 'Main chat did not route the named card');
     const cards = messages().flatMap(message => message.blocks ?? []).filter((block: any) => block.kind === 'weave_draft');
     const result = cards.at(-1)?.draft;
+    const expectedNodes = structuredClone(seed.weave.nodes);
+    expectedNodes[0]!.label = 'Send later';
+    check(JSON.stringify(result?.nodes) === JSON.stringify(expectedNodes), `Main chat edit: expected cards ${JSON.stringify(expectedNodes)}, observed ${JSON.stringify(result?.nodes)}`);
     check(result?.nodes[0]?.label === 'Send later' && result.nodes[1].label === seed.weave.nodes[1].label, 'Main chat did not change only the named card');
     await send('Undo.');
     const shown = messages().flatMap(message => message.blocks ?? []).filter((block: any) => block.kind === 'weave_draft');

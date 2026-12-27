@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B519BDB798B4D7DFA51D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The real file door refuses unreadable PR lists for repairs while preserving the running-only policy for open owners."
+    }
+  }
+}

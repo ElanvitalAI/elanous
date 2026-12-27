@@ -84,16 +84,17 @@ export async function tickScene(root: string) {
 const refusal = (summary: string) => JSON.stringify({ envelopes: [{ state: 'refused', summary }] });
 
 export async function againScene(root: string) {
-  const [universe, room, twice] = [46711, 46712, 46713];
-  const prs = [universe!, room!, twice!].map(fleetPr);
+  const [universe, other, twice] = [46711, 46712, 46713];
+  const prs = [universe!, other!, twice!].map(fleetPr);
   const w = ownerWorld(root, { prs });
   const base = join(root, loadRepairOwnerPolicy().launch.dir);
   const MISMATCH = 'workdir contract refused: universe-mismatch — universe prod but state root is not the operating root';
+  const OTHER = 'child-harness spawn: the PR could not be read';
   for (const p of prs) for (let i = 0; i < 6; i++) {
     const dir = join(base, `rro-${p.info.number}-${p.info.head.slice(0, 8)}-2026121401000${i}`);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'goals.json'), '[]\n');
-    writeFileSync(join(dir, 'batch.log'), refusal(p.info.number === room ? 'waiting for room: no host' : MISMATCH));
+    writeFileSync(join(dir, 'batch.log'), refusal(p.info.number === other ? OTHER : MISMATCH));
     if (p.info.number === twice && i > 3) writeFileSync(join(dir, HANDOFF_MARK), 'handed\n');
   }
   const kinds = async () => Object.fromEntries(((await w.tick('green')).owners ?? []).map(o => [o.pr, o.kind]));
@@ -101,7 +102,7 @@ export async function againScene(root: string) {
   const launched = w.launches.map(l => prOf(l.goalsFile));
   // the new launch is refused as well: it counts from one, it is not handed on at once
   const newest = readdirSync(base).filter(n => n.startsWith(`rro-${universe}-`)).sort().at(-1)!;
-  writeFileSync(join(base, newest, 'batch.log'), refusal('waiting for room: no host'));
+  writeFileSync(join(base, newest, 'batch.log'), refusal(OTHER));
   const third = await kinds();
   // five more refusals and a handoff whose mark cannot be written: the card alone must end it
   for (let i = 0; i < 5; i++) {
@@ -113,8 +114,8 @@ export async function againScene(root: string) {
   }
   const ended = [(await kinds())[universe!], (await kinds())[universe!], (await kinds())[universe!]];
   return { observed: { first, second, launched, third, ended, launches: w.launches.length }, expected: {
-    first: { [universe!]: 'handoff', [room!]: 'handoff', [twice!]: 'assigned' }, second: { [universe!]: 'assign', [room!]: 'assigned', [twice!]: 'assigned' },
-    launched: [universe], third: { [universe!]: 'waiting', [room!]: 'assigned', [twice!]: 'assigned' }, ended: ['handoff', 'assigned', 'assigned'], launches: 1 } };
+    first: { [universe!]: 'handoff', [other!]: 'handoff', [twice!]: 'assigned' }, second: { [universe!]: 'assign', [other!]: 'assigned', [twice!]: 'assigned' },
+    launched: [universe], third: { [universe!]: 'waiting', [other!]: 'assigned', [twice!]: 'assigned' }, ended: ['handoff', 'assigned', 'assigned'], launches: 1 } };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

@@ -1,3 +1,4 @@
+import { PUBLISHED_PAGE_DOOR, publishedPagesSet } from '../../members/published-pages.js';
 import { MEMBER_ORG_CODE_PATH } from './rest-route-paths.js';
 // NEXUS `/v1` default-deny allowlist — one code constant.
 //
@@ -27,6 +28,32 @@ export interface PublicRoute {
 }
 
 export const PUBLIC_ROUTES: Array<PublicRoute> = [
+  { method: 'POST', match: 'exact', path: '/v1/members/logout', selfVerified: true,
+    why: 'logout verifies the member session and allowed origin before revoking it' },
+  { method: 'OPTIONS', match: 'exact', path: '/v1/members/logout', selfVerified: true,
+    why: 'logout preflight checks the configured website origin' },
+  { method: 'GET', match: 'exact', path: '/v1/members/email-code/status', selfVerified: true,
+    why: 'reports only whether the email sender is available' },
+  { method: 'POST', match: 'exact', path: '/v1/members/email-code/request', selfVerified: true,
+    why: 'validates origin and intent and bounds requests before issuing a browser-bound challenge' },
+  { method: 'POST', match: 'exact', path: '/v1/members/email-code/verify', selfVerified: true,
+    why: 'validates origin and a browser-bound, expiring one-use code before issuing a member session' },
+  ...['status', 'request', 'verify'].map(part => ({ method: 'OPTIONS', match: 'exact' as const,
+    path: `/v1/members/email-code/${part}`, selfVerified: true as const,
+    why: 'email sign-in preflight checks the configured website origin' })),
+  ...['/v1/members/hq-ticket', '/v1/members/hq-ticket/redeem'].map(path => ({ method: 'POST', match: 'exact' as const, path, selfVerified: true as const,
+    why: 'an HQ ticket is given to a signed-in HQ operator and checked by its own one-time secret' })),
+  { method: 'OPTIONS', match: 'exact', path: '/v1/members/hq-ticket', selfVerified: true,
+    why: 'HQ ticket preflight checks the configured website origin' },
+  { method: 'POST', match: 'exact', path: '/v1/members/relay/enroll', selfVerified: true,
+    why: 'relay enrollment verifies the connected member key, current handle, plan and host key proof' },
+  ...['/v1/members/home/handle', '/v1/members/home/owner'].map(path => ({ method: '*', match: 'exact' as const, path, selfVerified: true as const, why: 'member home parts verify their owner session and write origin' })),
+  ...['start', 'exchange', 'verify', 'logout'].map(door => ({ method: 'POST', match: 'exact' as const,
+    path: `/v1/members/desktop/${door}`, selfVerified: true as const, why: 'native desktop authentication verifies its own state or bearer' })),
+  { method: 'GET', match: 'exact', path: '/v1/members/desktop/sessions', selfVerified: true,
+    why: 'desktop sessions require the member desktop bearer' },
+  { method: 'DELETE', match: 'prefix', path: '/v1/members/desktop/sessions/', selfVerified: true,
+    why: 'desktop session revocation verifies ownership' },
   { method: 'POST', match: 'exact', path: '/v1/members/deployment-approvals/intents', selfVerified: true,
     why: 'approval intent requires a fresh verified app owner session and active binding' },
   { method: 'POST', match: 'approval-id', path: '/v1/members/deployment-approvals/intents/', suffix: '/poll', selfVerified: true,
@@ -41,6 +68,8 @@ export const PUBLIC_ROUTES: Array<PublicRoute> = [
     why: 'grant introspection verifies the private credential against the live server ledger and binding' },
   { method: 'DELETE', match: 'grant-id', path: '/v1/members/deployment-grants/', selfVerified: true,
     why: 'grant revocation verifies a fresh app owner session and the exact owned grant record' },
+  { method: 'POST', match: 'exact', path: '/v1/members/relay/handle-claim', selfVerified: true,
+    why: 'the relay verifies an audience-bound member credential and only its owner’s live handle' },
   { method: 'PUT', match: 'exact', path: '/v1/members/handle', selfVerified: true,
     why: 'handle registration verifies its own member web session or app owner session before claiming a name' },
   { method: 'GET', match: 'exact', path: '/v1/members/handle', selfVerified: true,
@@ -58,6 +87,8 @@ export const PUBLIC_ROUTES: Array<PublicRoute> = [
   ...(['GET', 'POST', 'PUT', 'OPTIONS'] as const).map(method => ({ method, match: 'prefix' as const,
     path: '/v1/members/recipe-buckets/', selfVerified: true as const,
     why: 'recipe reads, writes, sharing and grants verify the member session and independent bucket ACLs' })),
+  { method: 'POST', match: 'exact', path: '/v1/internal/relay-usage', selfVerified: true,
+    why: 'relay usage reports require the separate relay service credential' },
   { method: 'POST', match: 'exact', path: '/v1/tokens/introspect', selfVerified: true,
     why: 'relay.connect bearer is checked against current expiry, key revocation, plan and audience' },
   { method: 'GET', match: 'exact', path: '/v1/member/keys', selfVerified: true,
@@ -134,12 +165,20 @@ export const PUBLIC_ROUTES: Array<PublicRoute> = [
     method: 'POST', match: 'exact', path: '/v1/telegram/member-enrollment', selfVerified: true,
     why: 'Telegram enrollment resolves the member from a revocable server session before issuing a one-use code',
   },
+  ...(['GET', 'POST', 'DELETE', 'OPTIONS'] as const).flatMap(method => [
+    { method, match: 'exact' as const, path: '/v1/members/devices', selfVerified: true as const, why: 'member device route verifies member credentials and write origin' },
+    { method, match: 'prefix' as const, path: '/v1/members/devices/', selfVerified: true as const, why: 'member device route verifies ownership and single-use device signature for approval' },
+  ]),
+  { method: 'GET', match: 'exact', path: '/v1/members/export', selfVerified: true, why: 'member export requires a live browser session and scopes every record to that member' },
+  { method: 'GET', match: 'exact', path: '/v1/members/me/entitlements', selfVerified: true, why: 'member credential resolves the signed plan owner' },
   {
     method: 'GET', match: 'exact', path: '/v1/members', selfVerified: true,
     why: 'member profile uses only the revocable HttpOnly member-session cookie',
   },
   { method: 'GET', match: 'exact', path: MEMBER_ORG_CODE_PATH, selfVerified: true,
     why: 'organization affiliations are read only for the authenticated member' },
+  { method: 'OPTIONS', match: 'exact', path: MEMBER_ORG_CODE_PATH, selfVerified: true,
+    why: 'company code preflight checks the configured website origin' },
   { method: 'POST', match: 'exact', path: MEMBER_ORG_CODE_PATH, selfVerified: true,
     why: 'the authenticated member provides a company code and explicit consent' },
   { method: 'GET', match: 'exact', path: '/v1/members/public-home', selfVerified: true,
@@ -152,6 +191,9 @@ export const PUBLIC_ROUTES: Array<PublicRoute> = [
     method: 'GET', match: 'exact', path: '/v1/members/webchat-handoff', selfVerified: true,
     why: 'webchat handoff issuance verifies the revocable HttpOnly member-session cookie before issuing a one-use bound token',
   },
+  { method: 'GET', match: 'exact', path: '/v1/members/sites', selfVerified: true, why: 'the list of a member’s published pages requires the app sign-in' },
+  ...['PUT', 'POST'].map(method => ({ method, match: 'prefix' as const, path: '/v1/members/sites/', selfVerified: true as const, why: 'changing a published page requires the app sign-in of its member' })),
+  ...['GET', 'HEAD', 'POST'].map(method => ({ method, match: 'prefix' as const, path: '/v1/sites/', selfVerified: true as const, why: 'a published page is given only to the relay, which shows the token it shares with this server' })),
   { method: 'GET', match: 'exact', path: '/v1/members/secret-backups', selfVerified: true,
     why: 'E2E ciphertext listing derives owner from the revocable member session' },
   { method: 'POST', match: 'exact', path: '/v1/members/secret-backups', selfVerified: true,
@@ -160,6 +202,8 @@ export const PUBLIC_ROUTES: Array<PublicRoute> = [
     why: 'E2E ciphertext read derives owner from the revocable member session' },
   { method: 'PUT', match: 'prefix', path: '/v1/members/secret-backups/', selfVerified: true,
     why: 'E2E ciphertext rotation derives owner from the revocable member session and checks CAS' },
+  { method: 'POST', match: 'prefix', path: '/v1/members/vault/', selfVerified: true,
+    why: 'the key-by-key vault doors require the member sign-in and the signature of one of the member’s computers' },
   { method: 'DELETE', match: 'prefix', path: '/v1/members/secret-backups/', selfVerified: true,
     why: 'E2E ciphertext deletion derives owner from the revocable member session and checks CAS' },
   {
@@ -339,6 +383,7 @@ export function isPublicRoute(
   pathname: string,
   ctx: PublicRouteContext,
 ): boolean {
+  if (PUBLISHED_PAGE_DOOR.test(pathname) && !publishedPagesSet()) return false;
   for (const route of PUBLIC_ROUTES) {
     if (route.method !== '*' && route.method !== method) continue;
     if (route.path.startsWith('/v1/setup/') && route.path !== '/v1/setup/claim' && !route.selfVerified && !ctx.setupMode) continue;

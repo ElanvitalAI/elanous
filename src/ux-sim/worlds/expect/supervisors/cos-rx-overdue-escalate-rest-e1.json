@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COS-RX-OVERDUE-ESCALATE-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 COS-RX-OVERDUE-ESCALATE-REST-E1",
+      "reason": "In-deadline COS prescriptions (before and at exact dueAt across observePrescription, elan-ledger op sweep, core4 board fold/council, and pipeline-council reviewRx) produce zero escalations, invalid clocks/deadlines fail loudly, and overdue RX escalation ladders stay pinned."
+    }
+  }
+}

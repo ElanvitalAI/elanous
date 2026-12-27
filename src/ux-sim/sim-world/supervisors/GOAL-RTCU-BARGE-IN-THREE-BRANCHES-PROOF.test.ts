@@ -18,6 +18,7 @@ for (const scene of simWorldScenarios) {
       world: 'supervisors', scenarioId: scene.id, engine: 'legacy', seed: 1, universeRoot: tmpdir(),
       random: () => 0, device: () => { throw new Error('No device requested'); },
       recorder: { ...recorder, event: (name, data) => { recorder.event(name, data); events.push(data); } },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     };
     expect(await scene.run(ctx)).toEqual({ ok: true });
     expect(events.length).toBeGreaterThan(0);

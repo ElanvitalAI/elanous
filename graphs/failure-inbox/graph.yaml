@@ -1,14 +1,19 @@
-graph_id: failure-inbox
-version: 1
-entry_node: classify
-terminal_nodes: [done, failed]
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: failure-inbox
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: classify
+terminal: [ done, failed ]
 nodes:
-  - { node_id: classify, kind: agent, recipe: 'handler:classify-llm', max_visits: 1 }
-  - { node_id: act, kind: agent, recipe: 'handler:act', max_visits: 1 }
-  - { node_id: watch, kind: observe, recipe: 'handler:watch', max_visits: 1 }
-  - { node_id: close-escalate, kind: agent, recipe: 'handler:finish', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: classify, type: agent, recipe: 'handler:classify-llm', max_visits: 1 }
+  - { id: act, type: agent, recipe: 'handler:act', max_visits: 1 }
+  - { id: watch, type: observe, recipe: 'handler:watch', max_visits: 1 }
+  - { id: close-escalate, type: agent, recipe: 'handler:finish', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: classify, on: outcome, map: { done: act, failed: failed } }
   - { from: act, on: outcome, map: { done: watch, failed: failed } }

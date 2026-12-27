@@ -27,6 +27,7 @@
 // Related: src/acp/client.ts (elanous-as-client path — pre-MT5 work).
 
 import halfAnswerPolicy from '../../graphs/policies/chat-half-answer.yaml';
+import toolApprovalPolicy from '../../graphs/policies/tool-approval.yaml';
 import { ACP_LOGIN_METHOD_ID, acpAuthMethods } from './auth-methods.js';
 import { turnFailureError } from './turn-failure.js';
 // The v1 entry with the unstable set — what SDK 1.5's default entry carried (no schema narrowing).
@@ -43,7 +44,7 @@ import type {
   SessionConfigOption,
   CancelNotification,
   ContentBlock,
-  RequestPermissionRequest,
+  RequestPermissionRequest, RequestPermissionResponse,
   SessionNotification,
 } from '@agentclientprotocol/sdk/unstable';
 import { randomBytes } from 'node:crypto';
@@ -82,6 +83,7 @@ import { ElanousAwarePeers } from './elanous-aware-peers.js';
 import { enqueuePendingUserInput } from '../session/pending-input.js';
 import {
   ELANOUS_ASK_CANCEL_METHOD,
+  ELANOUS_APPROVAL_ENDED_METHOD,
   ELANOUS_ASK_DISABLED,
   ELANOUS_ASK_REQUEST_METHOD,
   coerceAskResult,
@@ -116,6 +118,7 @@ import type { CodexPlugin } from './codex-plugins.js';
 import { flattenMcpServersToCodexConfig } from './codex-approval-adapter.js';
 import { runAcpTurn } from './turn-runner.js';
 import type { AcpPermissionApprovalRequest } from './client.js';
+import type { McpToolAsk } from '../mcp/tool-asks.js';
 import { automationMayUse } from './automation-tools.js';
 import { readInputSourceMeta } from './input-source-meta.js';
 import { acpApprovalTitle, createAcpSessionApprovalPolicy, type AcpToolApprovalResult } from './tool-approval.js';
@@ -242,8 +245,13 @@ export interface AcpServerSession {
   /** CHAT-ONE-ANSWER-AT-A-TIME — the turn that runs now, and the messages that wait for it (other windows, a phone). */
   running?: AcpRunningTurn;
   waiting?: AcpWaitingPrompt[];
+  /** Stable chat submission identities survive a peer disconnect for this session. */
+  chatMessages?: Map<string, { fingerprint: string; result: Promise<PromptResponse> }>;
   /** End the approval questions that still wait when the person presses Stop. */
   stopQuestions?: Set<() => void>;
+  pendingApprovals?: Set<{ offer: (peer: SessionPeer) => void; withdraw: (peer: SessionPeer) => void }>;
+  /** Called when a turn nobody sits in front of begins to wait behind the running one. */
+  onUnattendedWait?: Set<() => void>;
   /** Current ordinary ACP answer, only while its prompt is running. */
   activeAnswer?: () => string;
   saveActiveHalfAnswer?: () => void;
@@ -252,12 +260,22 @@ export interface AcpServerSession {
 
 /** `stopped` stays true for this turn even when the next turn of the session has begun. */
 interface AcpRunningTurn { stopped: boolean; ended: Promise<void> }
-interface AcpWaitingPrompt { owner: object; start: (run: boolean) => void }
+interface AcpWaitingPrompt { owner: object; attended: boolean; start: (run: boolean) => void }
+
+/** A person sits in front of this turn's chat. A scheduled turn, or one a tool or the daemon began, has nobody to wait for. */
+function isAttendedChat(meta: PromptRequest['_meta']): boolean {
+  const source = readInputSourceMeta(meta)?.kind, chat = meta?.elanous;
+  return !!chat && typeof chat === 'object' && (chat as Record<string, unknown>).chatWidgets === true
+    && source !== 'scheduled' && source !== 'llm-tool' && source !== 'daemon-api';
+}
 
 /** One turn per session. Resolves with the end of this turn, or null when its sender stopped the message while it waited. */
-async function takeAcpTurn(s: AcpServerSession, owner: object): Promise<{ turn: AcpRunningTurn; end: () => void } | null> {
+async function takeAcpTurn(s: AcpServerSession, owner: object, attended: boolean): Promise<{ turn: AcpRunningTurn; end: () => void } | null> {
   if (s.running) {
-    const run = await new Promise<boolean>((start) => { (s.waiting ??= []).push({ owner, start }); });
+    const run = await new Promise<boolean>((start) => {
+      (s.waiting ??= []).push({ owner, attended, start });
+      if (!attended) for (const tell of s.onUnattendedWait ?? []) tell();
+    });
     if (!run) return null;
   }
   let ended!: () => void;
@@ -342,6 +360,8 @@ export interface AcpServerOptions {
    *  sessionId was known (and now flagged), `false` when unknown
    *  (already disposed / never opened). */
   onAbortHandle?: (cancel: (sessionId: string) => boolean) => void;
+  /** Same shape: when the answer that runs in a session now is over (saved, stopped or failed). undefined = none runs. */
+  onAnswerEndsHandle?: (ends: (sessionId: string) => Promise<void> | undefined) => void;
   /** RC — inbound prompt interception. Fires before the default
    *  echo / runTurn. Return `'consume'` to indicate the hook has
    *  fully handled the prompt (stopReason will be 'end_turn' with
@@ -808,6 +828,7 @@ export function acpServerDisposeSessions(
 ): readonly string[] {
   const ids = [...sessions.keys()];
   for (const id of ids) {
+    for (const end of sessions.get(id)?.stopQuestions ?? []) end();
     try { dualRole.serverSessionUnregister(id); }
     catch { /* ignore — best-effort */ }
   }
@@ -938,6 +959,9 @@ export interface AcpTurnContext {
     toolName: string;
     toolArgs?: Record<string, unknown>;
     timeoutMs?: number;
+    signal?: AbortSignal;
+    /** Set for a connected server's tool that has to be asked about. */
+    mcpAsk?: McpToolAsk;
   }) => Promise<AcpApprovalDecision>;
   /** The session-scoped gate used by core-turn tool dispatchers. */
   approveTool?: (req: Parameters<AcpTurnContext['requestApproval']>[0]) => Promise<AcpToolApprovalResult>;
@@ -953,11 +977,11 @@ export type AcpApprovalDecision =
   | 'deny-once'
   | 'deny-always'
   | 'cancelled'
-  | 'timeout';
+  | 'timeout'
+  | `choice:${string}`;
 
-/** F1 — default approval timeout. 60s matches hermes'
- *  `_PERMISSION_DEFAULT_TIMEOUT_S`; overrideable per call. */
-export const DEFAULT_APPROVAL_TIMEOUT_MS = 60_000;
+/** Default deadline from policy; overrideable per call or in user configuration. */
+export const DEFAULT_APPROVAL_TIMEOUT_MS = toolApprovalPolicy.timeout_ms;
 
 export {
   acpToolDenialResult,
@@ -1108,6 +1132,7 @@ interface AcpServerContext {
  *  caps captured at initialize time stay fresh). */
 interface SessionPeer {
   sessionUpdate: (u: unknown) => Promise<void>;
+  requestPermission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
   /** Resolves when this peer's network has taken nearly everything sent to it. */
   caughtUp: () => Promise<void>;
   getUiCaps: () => ElanousUiClientCapabilities;
@@ -1193,6 +1218,7 @@ function wireAcpConnection(
         extNotification: (method: string, params: unknown) => Promise<void>;
       }
     | null = null;
+  let requestPeerPermission: SessionPeer['requestPermission'] | undefined;
   let clientUiCaps: ElanousUiClientCapabilities = { ...ELANOUS_UI_DISABLED };
   let clientTermCaps: ElanousTermClientCapabilities = { ...ELANOUS_TERM_DISABLED };
   let clientAskCaps: ElanousAskClientCapabilities = { ...ELANOUS_ASK_DISABLED };
@@ -1201,6 +1227,7 @@ function wireAcpConnection(
   // ids it has registered. Cleanup on `.closed` walks `ownedSessionIds`
   // and removes `peer` from each session's set in `ctx.sessionPeers`.
   const peer: SessionPeer = {
+    requestPermission: (request) => requestPeerPermission ? requestPeerPermission(request) : Promise.reject(new Error('peer unavailable')),
     sessionUpdate: (u) => {
       if (!boundConnection) return Promise.resolve();
       return boundConnection.sessionUpdate(u);
@@ -1545,9 +1572,8 @@ function wireAcpConnection(
   // SDK opens the connection (AgentApp.onConnect runs before the first inbound
   // message), so every handler below can call back into this client.
   const bindHandlers = (client: acp.AgentContext) => {
-    const connection = {
-      requestPermission: (p: RequestPermissionRequest) => client.request(acp.methods.client.session.requestPermission, p),
-    };
+    const connection = {};
+    requestPeerPermission = (p) => client.request(acp.methods.client.session.requestPermission, p);
     boundConnection = {
       sessionUpdate: (u) => client.notify(acp.methods.client.session.update, u as SessionNotification),
       extMethod: (method, params) => client.request(method, params),
@@ -1697,6 +1723,10 @@ function wireAcpConnection(
           debug.log('acp.session', 'tool-cwd', { sessionId, cwd: sessionCwd, source: 'session' });
         }
         registerPeer(sessionId);
+        // The load response must be sent before the card, so a page can finish attaching its handler.
+        setTimeout(() => {
+          if (sessionPeers.get(sessionId)?.has(peer)) for (const pending of sessions.get(sessionId)?.pendingApprovals ?? []) pending.offer(peer);
+        }, 0);
         // CHAT-RECONNECTS-ITSELF — a page that comes back while an answer is written gets what it missed of it.
         const activeAnswer = sessions.get(sessionId)?.activeAnswer;
         if (activeAnswer) {
@@ -1728,18 +1758,41 @@ function wireAcpConnection(
     async prompt(req: PromptRequest): Promise<PromptResponse> {
       const known = sessions.get(req.sessionId);
       if (!known) throw new Error(`unknown session: ${req.sessionId}`);
-      const waited = known.running !== undefined;
-      const tell = (phase: 'waiting' | 'started'): Promise<unknown> => peer.sessionUpdate({
-        sessionId: req.sessionId,
-        update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase } } },
-      }).catch(() => undefined);
-      const place = takeAcpTurn(known, connection);
-      if (waited) await tell('waiting');
-      const taken = await place;
-      if (waited && taken) await tell('started');
-      debug.log('acp.session', 'turn-order', { sessionId: req.sessionId, waited, ran: taken !== null });
-      if (!taken) return { stopReason: 'cancelled' };
-      try { return await this.runPrompt(req, taken.turn); } finally { taken.end(); }
+      const agent = this;
+      const chat = req._meta?.elanous;
+      const id = chat && typeof chat === 'object' ? (chat as Record<string, unknown>).messageId : undefined;
+      const messageId = typeof id === 'string' && id.length > 0 ? id : undefined;
+      const fingerprint = messageId ? JSON.stringify({ prompt: req.prompt, meta: req._meta }) : '';
+      if (messageId) {
+        const prior = known.chatMessages?.get(messageId);
+        if (prior) {
+          if (prior.fingerprint !== fingerprint) throw RequestError.invalidParams(undefined, 'message ID reused with different content');
+          return prior.result;
+        }
+        let resolve!: (value: PromptResponse) => void;
+        let reject!: (error: unknown) => void;
+        const result = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
+        void result.catch(() => undefined);
+        (known.chatMessages ??= new Map()).set(messageId, { fingerprint, result });
+        void execute().then(resolve, reject);
+        return result;
+      }
+      return execute();
+
+      async function execute(): Promise<PromptResponse> {
+        const waited = known!.running !== undefined;
+        const tell = (phase: 'waiting' | 'started'): Promise<unknown> => peer.sessionUpdate({
+          sessionId: req.sessionId,
+          update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase } } },
+        }).catch(() => undefined);
+        const place = takeAcpTurn(known!, connection, isAttendedChat(req._meta));
+        if (waited) await tell('waiting');
+        const taken = await place;
+        if (waited && taken) await tell('started');
+        debug.log('acp.session', 'turn-order', { sessionId: req.sessionId, waited, ran: taken !== null });
+        if (!taken) return { stopReason: 'cancelled' };
+        try { return await agent.runPrompt(req, taken.turn); } finally { taken.end(); }
+      }
     },
 
     async runPrompt(req: PromptRequest, turn: AcpRunningTurn): Promise<PromptResponse> {
@@ -1850,7 +1903,7 @@ function wireAcpConnection(
         await broadcast(req.sessionId, {
           sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: '' },
-          _meta: { elanousTurn: { phase: 'end', text: aggregatorAgentText, stopReason } },
+          _meta: { elanousTurn: { phase: 'end', text: aggregatorAgentText, stopReason, ...((req._meta?.elanous as Record<string, unknown> | undefined)?.messageId ? { messageId: (req._meta!.elanous as Record<string, unknown>).messageId } : {}) } },
         });
       };
       /** Send to the windows of this chat, unless a later answer has begun: a late tool card would land in that one. */
@@ -2011,31 +2064,57 @@ function wireAcpConnection(
         );
       };
       const requestApproval: AcpTurnContext['requestApproval'] = async (approvalReq) => {
-        const timeoutMs = approvalReq.timeoutMs
-          ?? (await import('../user-config.js')).getUserConfig().acp.toolApproval?.timeoutMs
-          ?? DEFAULT_APPROVAL_TIMEOUT_MS;
+        const userApproval = (await import('../user-config.js')).getUserConfig().acp.toolApproval;
+        const timeoutMs = approvalReq.timeoutMs ?? (isAttendedChat(req._meta)
+          ? (userApproval?.explicitTimeoutMs ?? toolApprovalPolicy.attended_chat_timeout_ms)
+          : (userApproval?.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS));
         const { toolPermissionOptions } = await import('./approval-options.js');
-        const options = toolPermissionOptions(approvalReq.toolCallId, approvalReq.toolName, String(approvalReq.toolArgs?.locale ?? 'en'));
-        const permissionPromise = connection.requestPermission({
-          sessionId: req.sessionId,
-          toolCall: {
-            toolCallId: approvalReq.toolCallId,
-            title: acpApprovalTitle(approvalReq.toolName, approvalReq.toolArgs),
-            ...(approvalReq.toolArgs !== undefined ? { rawInput: approvalReq.toolArgs } : {}),
-          },
-          options,
-          _meta: { elanousApprovalTimeoutMs: timeoutMs },
-        });
-        // A late rejection after the timeout won the race must not go unhandled.
-        permissionPromise.catch(() => undefined);
+        const options = toolPermissionOptions(approvalReq.toolCallId, approvalReq.toolName, String(approvalReq.toolArgs?.locale ?? 'en'), approvalReq.mcpAsk?.every, approvalReq.toolArgs);
+        let deadline = timeoutMs === null ? Infinity : Date.now() + timeoutMs;
+        let finishPermission!: (response: RequestPermissionResponse) => void;
+        const permissionPromise = new Promise<RequestPermissionResponse>((resolve) => { finishPermission = resolve; });
+        let settled = false;
+        const offered = new Map<SessionPeer, object>();
+        const pending = { offer(target: SessionPeer) {
+          const remaining = deadline - Date.now();
+          if (settled || remaining <= 0 || offered.has(target) || target.audience !== peer.audience) return;
+          const attempt = {};
+          offered.set(target, attempt);
+          void target.requestPermission({
+            sessionId: req.sessionId,
+            toolCall: { toolCallId: approvalReq.toolCallId, title: acpApprovalTitle(approvalReq.toolName, approvalReq.toolArgs),
+              ...(approvalReq.toolArgs !== undefined ? { rawInput: approvalReq.toolArgs } : {}) },
+            options, _meta: { elanousApprovalTimeoutMs: Number.isFinite(remaining) ? remaining : null },
+          }).then((response) => {
+            if (settled || Date.now() >= deadline || offered.get(target) !== attempt || !sessionPeers.get(req.sessionId)?.has(target)) return;
+            settled = true;
+            finishPermission(response);
+          }, () => { /* a disconnected peer is not an answer */ });
+        }, withdraw(target: SessionPeer) { offered.delete(target); } };
+        (s.pendingApprovals ??= new Set()).add(pending);
+        for (const target of sessionPeers.get(req.sessionId) ?? []) pending.offer(target);
         let timer: ReturnType<typeof setTimeout> | null = null;
+        let othersWait!: () => void;
         const timeoutPromise = new Promise<'timeout'>((resolve) => {
-          timer = setTimeout(() => resolve('timeout'), timeoutMs);
-          (timer as unknown as { unref?: () => void }).unref?.();
+          const endIn = (ms: number): void => {
+            if (timer) return;
+            deadline = Date.now() + ms;
+            timer = setTimeout(() => resolve('timeout'), ms); // the person may never answer
+            (timer as unknown as { unref?: () => void }).unref?.();
+          };
+          // A question without a deadline waits for the person, but not in the way of work nobody sits in front of: once such a turn waits
+          // behind this one, the question has the ordinary deadline from then on.
+          othersWait = () => endIn(userApproval?.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS);
+          if (timeoutMs !== null) endIn(timeoutMs);
+          else if (s.waiting?.some((entry) => !entry.attended)) othersWait();
         });
+        if (timeoutMs === null) (s.onUnattendedWait ??= new Set()).add(othersWait);
         let endQuestion!: () => void;
         const stopped = new Promise<'cancelled'>((resolve) => { endQuestion = () => resolve('cancelled'); });
         (s.stopQuestions ??= new Set()).add(endQuestion);
+        const abortQuestion = () => endQuestion();
+        approvalReq.signal?.addEventListener('abort', abortQuestion, { once: true });
+        if (approvalReq.signal?.aborted) abortQuestion();
         try {
           const result = turn.stopped ? 'cancelled' : await Promise.race([
             permissionPromise.then((resp) => resp),
@@ -2046,6 +2125,8 @@ function wireAcpConnection(
           const outcome = result.outcome;
           if (outcome.outcome === 'cancelled') return result._meta?.reason === 'timeout' ? 'timeout' : 'cancelled';
           const selected = options.find((o) => o.optionId === outcome.optionId);
+          const choicePrefix = `${approvalReq.toolCallId}-choice-`;
+          if (selected?.kind === 'allow_once' && selected.optionId.startsWith(choicePrefix)) return `choice:${selected.optionId.slice(choicePrefix.length)}`;
           switch (selected?.kind) {
             case 'allow_once': return 'allow-once';
             case 'allow_always': return 'allow-always';
@@ -2053,8 +2134,16 @@ function wireAcpConnection(
             default: return 'cancelled';
           }
         } finally {
+          settled = true;
+          s.pendingApprovals?.delete(pending);
+          // APPROVAL-CARD-ENDS-WITH-ITS-QUESTION: a card still open in another window would take a press that nothing hears.
+          for (const target of offered.keys()) if (target.getAskCaps().askUserQuestion) {
+            void target.extNotification(ELANOUS_APPROVAL_ENDED_METHOD, { sessionId: req.sessionId, toolCallId: approvalReq.toolCallId }).catch(() => { /* its window is gone */ });
+          }
           if (timer) clearTimeout(timer);
           s.stopQuestions?.delete(endQuestion);
+          approvalReq.signal?.removeEventListener('abort', abortQuestion);
+          s.onUnattendedWait?.delete(othersWait);
         }
       };
       const pushUsage: AcpTurnContext['pushUsage'] = async (usage) => {
@@ -2379,7 +2468,7 @@ function wireAcpConnection(
           } catch { /* retain snapshot unless persistence is confirmed */ }
         }
         await endAnswer(turn.stopped ? 'cancelled' : 'end_turn');
-        return { stopReason: turn.stopped ? 'cancelled' : 'end_turn' };
+        return { stopReason: turn.stopped ? 'cancelled' : 'end_turn', _meta: { elanousAnswer: aggregatorAgentText } };
       } catch (err) {
         await endAnswer('error');
         // ⚠️ 실패도 반드시 남긴다 — 종전엔 던지고 끝이라 "무출력으로 죽은" 턴의 사유가
@@ -3788,11 +3877,12 @@ function wireAcpConnection(
       const set = sessionPeers.get(sid);
       if (!set) continue;
       set.delete(peer);
+      for (const pending of sessions.get(sid)?.pendingApprovals ?? []) pending.withdraw(peer);
       const remaining = set.size;
       if (remaining === 0) {
         sessionPeers.delete(sid);
         plainEnvelopeLogged.delete(sid);
-        approvalPolicy.clearSession(sid);
+        approvalPolicy.clearGrants(sid);
       }
       {
         debug.log('acp.peer.unregister', sid, () => ({ remainingPeers: remaining }));
@@ -3927,6 +4017,7 @@ export async function runAcpServer(opts: AcpServerOptions = {}): Promise<void> {
     stopAcpTurn(s);
     return true;
   });
+  opts.onAnswerEndsHandle?.((sessionId) => sessions.get(sessionId)?.running?.ended);
   const sessionPeers = new Map<string, Set<SessionPeer>>();
   const awarePeers = new ElanousAwarePeers(sessionPeers);
   const plainEnvelopeLogged = new Set<string>();

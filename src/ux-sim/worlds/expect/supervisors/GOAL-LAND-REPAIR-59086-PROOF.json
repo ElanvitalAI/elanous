@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59086-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-59086",
+      "reason": "Both inventory test paths pass, original assertions remain, and landing reads the repaired head with review admission."
+    }
+  }
+}

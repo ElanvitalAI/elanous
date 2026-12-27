@@ -17,7 +17,7 @@
 //   수복과 인계 = 발화 → 자리 우편 notice(자동 깨움) · 만료 → «expired» notice(자리가 다시 걸거나 blocked/dropped 로 정리)
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -447,20 +447,30 @@ function needProbe<T>(probe: T | undefined, kind: string): T {
 }
 
 /** One measurement: met ⊕ the evidence line a watch closes its commitment with. */
-async function conditionMet(r: Resolved, waker: WakerRecord, now: Date): Promise<{ met: boolean; evidence: string; reason?: PregateReceiptRejectReason }> {
+async function conditionMet(r: Resolved, waker: WakerRecord, now: Date, staleRecovery = false): Promise<{ met: boolean; evidence: string; reason?: PregateReceiptRejectReason; lateObservation?: boolean }> {
   const c = parseWaitCondition(waker.condition);
   const yes = (met: boolean, evidence: string) => ({ met, evidence });
   switch (c.kind) {
     case 'time': return yes(now.getTime() >= Date.parse(waker.fireAt ?? waker.deadlineAt), `time reached ${waker.fireAt ?? waker.deadlineAt}`);
     case 'pr-merged': {
       const merged = await r.probes.prMerged(c.pr);
-      return yes(merged, merged ? `PR #${c.pr} merged` : `no merge recorded for PR #${c.pr}`);
+      if (typeof merged !== 'boolean') throw new Error(`Unknown state for PR #${c.pr}`);
+      const observedAt = r.now();
+      const beforeWindow = observedAt.getTime() < Date.parse(waker.armedAt);
+      const afterWindow = waker.id !== 'predicate' && observedAt.getTime() >= Date.parse(waker.deadlineAt);
+      if (merged && (beforeWindow || (afterWindow && !staleRecovery))) throw new Error('PR read outside watch window');
+      const evidence = merged ? `PR #${c.pr} merged (source=gh pr view, observedAt=${observedAt.toISOString()})` : `no merge recorded for PR #${c.pr}`;
+      if (merged && afterWindow) return { met: false, evidence, lateObservation: true };
+      return yes(merged, evidence);
     }
     case 'review': return yes(await r.probes.reviewArrived(c.pr, waker.armedAt), `review on PR #${c.pr} after ${waker.armedAt}`);
     case 'mail-reply': return yes(await r.probes.mailReplied(c.message), `reply to mail #${c.message}`);
     case 'file': {
       const exists = await r.probes.fileExists(c.path);
-      return yes(exists, exists ? `file exists ${c.path}` : `file not found ${c.path} (host=${hostname()}, checkedAt=${now.toISOString()})`);
+      if (typeof exists !== 'boolean') throw new Error(`Unknown state for file ${c.path}`);
+      const observedAt = r.now();
+      if (exists && (observedAt.getTime() < Date.parse(waker.armedAt) || (waker.id !== 'predicate' && observedAt.getTime() >= Date.parse(waker.deadlineAt)))) throw new Error('File read outside watch window');
+      return yes(exists, exists ? `file exists ${c.path} (source=filesystem host=${hostname()}, observedAt=${observedAt.toISOString()})` : `file not found ${c.path} (host=${hostname()}, checkedAt=${now.toISOString()})`);
     }
     case 'pregate-receipt': {
       const result = await needProbe(r.probes.pregateReceipt, c.kind).call(r.probes, c.pr, c.head, waker.armedAt, r.probes.hostReachable);
@@ -512,6 +522,8 @@ export type PredicateResult =
 export async function measurePredicate(condition: string, input: { seat: string; sinceIso: string }, deps: SelfTimerDeps = {}): Promise<PredicateResult> {
   const r = resolveDeps(deps);
   const now = r.now();
+  const since = Date.parse(input.sinceIso);
+  if (!Number.isFinite(since) || since > now.getTime()) return { kind: 'missing', reason: 'Invalid or future observation window' };
   const probeWaker: WakerRecord = { id: 'predicate', seat: canonicalSeatId(input.seat), commitmentId: 'predicate', condition,
     armedAt: input.sinceIso, deadlineAt: now.toISOString(), status: 'armed', checks: 0 };
   try {
@@ -627,7 +639,7 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
     return { outcome: 'fired', waker };
   }
   if (met && !lateFile) {
-    const messageId = await r.postNotice(s, formatFiredNotice(current, commitment));
+    const messageId = await r.postNotice(s, `${formatFiredNotice(current, commitment)} · ${evidence}`);
     const waker = updateWaker(r, s, id, { ...checked, status: 'fired', closedAt: now.toISOString(), ...(messageId === null ? {} : { noticeMessageId: messageId }) });
     r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.fired, { seat: s, wakerId: id, commitmentId: current.commitmentId, condition: current.condition, noticeMessageId: messageId });
     return { outcome: 'fired', waker };
@@ -723,9 +735,17 @@ export async function retireStaleWaker(seat: string, id: string, deps: SelfTimer
   try { kind = parseWaitCondition(current.condition).kind; } catch { kind = null; }
   let rejectionReason: PregateReceiptRejectReason | undefined;
   let rejectionEvidence = '';
+  let lateObservation = false;
   if (current.autoClose && kind !== null && STALE_MEASURED_KINDS.has(kind)) {
     let met = false; let evidence = '';
-    try { ({ met, evidence, reason: rejectionReason } = await conditionMet(r, current, now)); rejectionEvidence = evidence; }
+    try {
+      ({ met, evidence, reason: rejectionReason, lateObservation = false } = await conditionMet(r, current, now, true));
+      rejectionEvidence = evidence;
+      if (lateObservation && !current.evidence?.startsWith('Late PR observation: ')) {
+        updateWaker(r, s, id, { evidence: `Late PR observation: ${evidence}` });
+        throw new Error('PR read outside watch window; retry for handoff');
+      }
+    }
     catch (error) {
       r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.probeError, { seat: s, wakerId: id, condition: current.condition, error: `stale: ${String(error).slice(0, 180)}` });
       if (kind === 'pr-merged') {
@@ -748,12 +768,13 @@ export async function retireStaleWaker(seat: string, id: string, deps: SelfTimer
     }
   }
   const baseReason = `stale: horizon ${current.deadlineAt} passed unmeasured (no watcher) — retired at ${now.toISOString()} without a wake`;
-  const reason = rejectionReason && rejectionEvidence ? `${baseReason} · ${rejectionEvidence}` : baseReason;
+  const reason = lateObservation ? `${baseReason} · observation outside watch window; hand off to owner · ${rejectionEvidence}`
+    : rejectionReason && rejectionEvidence ? `${baseReason} · ${rejectionEvidence}` : baseReason;
   const waker = updateWaker(r, s, id, {
     status: 'cancelled',
     closedAt: now.toISOString(),
     cancelReason: reason,
-    ...(rejectionReason && rejectionEvidence ? { evidence: rejectionEvidence } : {}),
+    ...((lateObservation || rejectionReason) && rejectionEvidence ? { evidence: rejectionEvidence } : {}),
   });
   r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.cancelled, { seat: s, wakerId: id, commitmentId: current.commitmentId, condition: current.condition, reason: rejectionReason ?? 'stale' });
   return { outcome: 'stale-cancelled', waker };
@@ -940,7 +961,13 @@ export function defaultWaitProbes(stateRoot?: string): WaitProbes {
         return replyMatchLogged(store, question) !== null;
       } finally { store.close(); }
     },
-    async fileExists(path) { return existsSync(path); },
+    async fileExists(path) {
+      try { accessSync(path); return true; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return false;
+        throw error;
+      }
+    },
     async hostReachable(host) {
       return isLedgerHostReachable(host, resolveWatchResourceLedgerPath(stateRoot));
     },

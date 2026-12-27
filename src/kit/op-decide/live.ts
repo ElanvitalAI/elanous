@@ -72,7 +72,8 @@ export function resolveCoverCard(root: string, from: string, caseKey: string, af
 
 export interface DecideResult { readonly rows: readonly DecisionRow[]; readonly digest: { readonly sent: boolean; readonly n: number } | null; readonly deferred: number }
 
-export function runOpDecide(o: { root: string; nowMs: number; heal: HealLike | null; dev?: { readonly detail: string; readonly owner?: string }; extraHeals?: readonly { readonly heal: HealLike; readonly dev?: { readonly detail: string; readonly owner?: string } }[]; door: Door | null; ports: OpDecidePorts; policy?: OpDecidePolicy }): DecideResult {
+type HealDev = { readonly detail: string; readonly owner?: string };
+export function runOpDecide(o: { root: string; nowMs: number; heal?: HealLike | null; dev?: HealDev; heals?: readonly { readonly heal: HealLike; readonly dev?: HealDev }[]; extraHeals?: readonly { readonly heal: HealLike; readonly dev?: HealDev }[]; door: Door | null; ports: OpDecidePorts; policy?: OpDecidePolicy }): DecideResult {
   const p = o.policy ?? o.ports.policy ?? loadOpDecide(undefined, opKnobs(o.root));
   const at = new Date(o.nowMs).toISOString();
   // inbox after the cursor (a byte offset · a row is read once · the rest waits when per_tick_max is spent)
@@ -84,7 +85,8 @@ export function runOpDecide(o: { root: string; nowMs: number; heal: HealLike | n
   const fresh: { line: string; bytes: number }[] = [];
   for (let s0 = Math.min(cursor, buf.length), nl = buf.indexOf(0x0a, s0); nl !== -1; s0 = nl + 1, nl = buf.indexOf(0x0a, s0)) fresh.push({ line: buf.subarray(s0, nl).toString('utf8'), bytes: nl + 1 - s0 });
   const allTickDecisions = [
-    ...decisionsFromHeal(o.heal, o.dev, p),
+    ...(o.heal !== undefined ? decisionsFromHeal(o.heal, o.dev, p) : []),
+    ...(o.heals ?? []).flatMap(x => decisionsFromHeal(x.heal, x.dev, p)),
     ...(o.extraHeals ?? []).flatMap(x => decisionsFromHeal(x.heal, x.dev, p)),
   ];
   const tickDecisions = allTickDecisions.slice(0, p.per_tick_max);

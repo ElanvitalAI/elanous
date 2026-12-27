@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: TOPBAR-EMPTY-NOTE-KOREAN
+    module: src/ux-sim/sim-world/desktop/topbar-empty-note-korean.ts

@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { markUrgent } from '../kit/dispatch/fleet-line.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { batchSlots, liveBatchHost, loadFleetBatchPolicy, placeRemoteBatch, type BatchHost, type FleetBatchPolicy } from '../worker/fleet-batch.js';
@@ -6,11 +8,45 @@ import { liveWorkerCensus } from '../worker/census.js';
 import type { WorkerFleet } from '../worker/fleet.js';
 import type { AskedRow } from '../execution-loop/launch-gate.js';
 import type { RunLedgerEntry } from '../self-implement/run-ledger.js';
+import { contractFromDocument } from '../kit/goal-contract/index.js';
+import { PrinciplesRefusedError, principlesDoor } from '../kit/principles-lint/live.js';
+
+/** What the door of a mission (`eln mission run`, principles-lint @launch) says to this goal text, asked at headquarters before a server is.
+ *  S: that door stands on the server. C (12-26): 11 goals of green-hands went to servers, were refused there, and came back with no cause.
+ *  A: the same shipped lint, with the proofs read from main as the server's fresh checkout has them. null = the door takes it, or nobody can tell here
+ *  (main cannot be read in `repo`): then the server answers as before. */
+export function askLaunchDoor(goal: string, repo: string, mainRef = 'refs/remotes/origin/main', onUnreadable?: (reason: string) => void): string | null {
+  const main = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${mainRef}^{commit}`], { encoding: 'utf8', timeout: 20_000 });
+  if (main.status !== 0 || !main.stdout.trim()) {
+    onUnreadable?.(`launch lint unreadable: ${mainRef} not found in ${repo}`);
+    return null;
+  }
+  try { principlesDoor('launch', { subject: 'goal', id: 'mission run', evidenceTags: [], contract: contractFromDocument(goal), goalText: goal, repoRoot: repo, mainRef }, { warn: () => {} }); return null; }
+  catch (e) {
+    if (e instanceof PrinciplesRefusedError) return e.message.split('\n')[0]!.slice(0, 600); // not-policy: length of one refusal line in the run ledger
+    onUnreadable?.(`launch lint threw: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
+    return null;
+  }
+}
 
 export async function submitAskFleet(input: {
   fleet: Pick<WorkerFleet, 'spawn'>; runId: string; goal: string; host: string; why: string;
   base?: string; seat?: string; correlation?: string; requestId?: string; terms?: import('../kit/fleet-conductor/ask-terms.js').AskTerms | null; append: (entry: RunLedgerEntry) => void;
+  /** asked before anything is sent: a sentence = the door of a mission would refuse this goal (askLaunchDoor) */ door?: (goal: string, onUnreadable?: (reason: string) => void) => string | null;
+  /** URGENT-IS-A-RULE-NOT-AN-ASK: the asker marks the goal urgent. A mark for DSP (its home `dspDir`), not a place: DSP's policy decides. */
+  urgent?: { why: string; by: string; dspDir: string; now?: Date };
 }) {
+  const recordUnreadable = (reason: string) => {
+    input.append({ runId: input.runId, event: 'fleet-lint-unreadable', data: { substrate: 'fleet', reason, ...(input.correlation !== undefined ? { correlation: input.correlation } : {}) } });
+  };
+  let no: string | null = null;
+  try { no = input.door?.(input.goal, recordUnreadable) ?? null; }
+  catch (e) { recordUnreadable(`launch lint threw: ${String((e as Error)?.message ?? e).slice(0, 300)}`); }
+  if (no) {
+    input.append({ runId: input.runId, event: 'fleet-refused', data: { substrate: 'fleet', host: null, reason: no, next: 'repair the contract of the goal and ask again',
+      ...(input.correlation !== undefined ? { correlation: input.correlation } : {}) } });
+    return { ok: false as const, refused: no, selection: null };
+  }
   const result = await input.fleet.spawn({ target: 'child-harness', owner: input.seat ?? 'harness-ask', goal: input.goal,
     params: { askRunId: input.runId, askHost: input.host, ...(input.terms ? { terms: input.terms } : {}), ...(input.base !== undefined ? { base: input.base } : {}),
       ...(input.seat !== undefined ? { seat: input.seat } : {}), ...(input.correlation !== undefined ? { correlation: input.correlation } : {}), ...(input.requestId !== undefined ? { requestId: input.requestId } : {}) } });
@@ -18,6 +54,7 @@ export async function submitAskFleet(input: {
     data: { substrate: 'fleet', host: input.host, hostStatus: 'planned', why: input.why,
       ...(input.correlation !== undefined ? { correlation: input.correlation } : {}),
       ...(result.ok ? { workerId: result.workerId } : { reason: result.refused, next: 'check fleet conductor and retry' }) } });
+  if (result.ok && input.urgent) markUrgent(input.urgent.dspDir, { id: result.workerId.replace(/^conductor:/u, '').replace(/#.*$/u, ''), by: input.urgent.by, why: input.urgent.why, at: (input.urgent.now ?? new Date()).toISOString() });
   return result;
 }
 

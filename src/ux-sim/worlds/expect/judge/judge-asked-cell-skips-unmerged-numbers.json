@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-ASKED-CELL-SKIPS-UNMERGED-NUMBERS": {
+      "expect": "green",
+      "greenSince": "JUDGE-ASKED-CELL-SKIPS-UNMERGED-NUMBERS",
+      "reason": "A yellow cell asked for by name is judged on its merged pull requests only; a mail number or a closed pull request does not stop the answer, and a merged pull request without facts still does."
+    }
+  }
+}

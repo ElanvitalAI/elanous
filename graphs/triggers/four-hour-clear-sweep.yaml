@@ -1,7 +1,12 @@
-graph_id: four-hour-clear-sweep
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: four-hour-clear-sweep
+  version: 1.0.0
+  layer: flow
+  purpose: Verify main and settle landed reviews
+cap: L3
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair] }
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ repair ] }
 loop:
   title: Verify main and settle landed reviews
   root: 조율자
@@ -12,18 +17,18 @@ loop:
   # The four-hour period is in the policy; the tick is short: it starts a run when one is due and collects finished pieces.
   trigger: { cron: '*/5 * * * *' }
   goal: { kind: file-mtime, path: '{stateRoot}/land-graph/clear-run.json' }
-  failure: { goal_deadline_min: 30, max_attempts: 1, backoff_sec: [60] }
-entry_node: batch
-terminal_nodes: [done, failed]
+  failure: { goal_deadline_min: 30, max_attempts: 1, backoff_sec: [ 60 ] }
+entry: batch
+terminal: [ done, failed ]
 terminal_status: { done: done, failed: failed }
 nodes:
-  - { node_id: batch, kind: agent, recipe: 'cmd:clear-sweep-batch', max_visits: 1 }
-  - { node_id: checks, kind: agent, recipe: 'cmd:clear-sweep-checks', max_visits: 1 }
-  - { node_id: review, kind: agent, recipe: 'cmd:clear-sweep-review', max_visits: 1 }
-  - { node_id: judge, kind: agent, recipe: 'cmd:clear-sweep-judge', max_visits: 1 }
-  - { node_id: report, kind: agent, recipe: 'cmd:clear-sweep-report', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: batch, type: agent, recipe: 'cmd:clear-sweep-batch', max_visits: 1 }
+  - { id: checks, type: agent, recipe: 'cmd:clear-sweep-checks', max_visits: 1 }
+  - { id: review, type: agent, recipe: 'cmd:clear-sweep-review', max_visits: 1 }
+  - { id: judge, type: agent, recipe: 'cmd:clear-sweep-judge', max_visits: 1 }
+  - { id: report, type: agent, recipe: 'cmd:clear-sweep-report', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: batch, on: outcome, map: { ok: checks, idle: done, error: failed } }
   - { from: checks, on: outcome, map: { pending: done, ok: review, error: failed } }

@@ -19,7 +19,7 @@ import { loadSpotCheckpointPolicy, snapshotCheckpoint, spotCheckpointPolicyPath,
 import { BACKENDS, makeDoor } from '../supervisors/FAILED-GOAL-NEXT-BRAIN.js';
 import type { SimWorldScenario } from '../types.js';
 import { makeWorld } from './spot-work-checkpoint.js';
-import { childHarness, failedChild } from './child-gets-the-whole-context.js';
+import { FOUND, childHarness, failedChild } from './child-gets-the-whole-context.js';
 import { codeMemberScene } from './subagent-code-member.js';
 
 const ID = 'GOAL-CUT-BODY-GOES-ON-PROOF', GOAL = 'CUT-CELL', HOSTS = ['worker-a', 'worker-b'];
@@ -63,7 +63,7 @@ export async function run(universe: string, ends: readonly End[], path: 'capsule
     seedResume: (host, row) => liveSeedResume(host, row, door2),
   };
   const at = (min: number): ConductorDeps => ({ now: new Date(start + min * 60_000), dir, runId: 'sim', ports, checkpoint,
-    policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, forcedCapsule: false, ...(path === 'subagent' ? { subagentShare: 1 } : {}) } } });
+    policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, forcedCapsule: prefers === 'capsule', ...(path === 'subagent' ? { subagentShare: 1 } : {}) } } });
   const base = git(world.spot, ['rev-parse', 'HEAD']);
   let files: string[] = [];
   const placed: number[] = [], late = shut > 0;
@@ -124,6 +124,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event(`told-${path}`, { bodies: r.bodies.length, told: r.bodies[1]?.text.includes('FIRST WORDS') });
       assert.ok(r.bodies[1]?.text.includes(SAID), `${path}: the next body was not told how the last one ended`);
     }
+    // The real child: its summary names one line of a longer answer, and the next real child still reads all of it.
+    for (const graph of [true, false]) {
+      const said = await failedChild(join(ctx.universeRoot, `said-${graph}`), graph);
+      assert.ok(said.state === 'failed' && !said.summary.includes('SECOND') && (graph || !said.summary.includes('FIRST')), said.summary);
+      const r = await run(join(ctx.universeRoot, `told-real-${graph}`), [{ said }, 'incomplete blocked · blocked on decision: a person decides']);
+      assert.equal(r.bodies.length, 2, `the unmodified failed child (graph ${graph}) was not re-placed: ${said.summary}`);
+      const second = await childHarness(join(ctx.universeRoot, `second-${graph}`), r.bodies[1]!.text, { out: '{}' }, graph ? { deliverable: 'code' } : { runtime: 'eln' });
+      const ff = second.args.indexOf('--feature-file');
+      const delivered = [second.goalFile ?? '', ff >= 0 && existsSync(second.args[ff + 1]!) ? readFileSync(second.args[ff + 1]!, 'utf8') : '', ...second.args].join('\n');
+      ctx.recorder.event('told-real', { graph, bodies: r.bodies.length });
+      for (const line of FOUND.split('\n')) assert.ok(delivered.includes(line), `the second child was not told «${line}» (graph ${graph}): ${delivered.slice(0, 400)}`);
+    }
     // The real child fails in the middle of a longer answer. Nothing of what it hands over is touched: the conductor reads it, and the child
     // harness that goes on is a real process too. All of the answer (start, middle, end) stands in what that process was started with.
     const SAID_ALL = ['FIRST: the reader opens the wrong file', ...Array.from({ length: 60 }, (_, i) => `I looked at part ${i} and it is right`),
@@ -131,7 +143,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const [name, graph, detail, reply] of [
       ['graph', true, `implement-abort=brain-call-failed: LLM API 429: usage limit\n${SAID_ALL}`, ''],
       ['agent', false, '', `${SAID_ALL}\nCHILD_HARNESS_END budget the tool budget is spent`]] as const) {
-      const first = await failedChild(join(ctx.universeRoot, `said-${name}`), graph, detail, reply);
+      const first = await failedChild(join(ctx.universeRoot, `said-${name}`), graph, detail, reply, 'gate-failed');
       assert.ok(first.state === 'failed' && !first.summary.includes('MIDDLE'), `${name}: ${first.state} · ${first.summary}`);
       const r = await run(join(ctx.universeRoot, `told-real-${name}`), [{ said: first }, 'incomplete blocked · blocked on decision: a person decides']);
       assert.deepEqual(r.bodies.map(b => b.kind), ['child-harness', 'child-harness'], `${name}: nobody went on after ${first.summary}`);

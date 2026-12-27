@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-SUITE-D855FE84820D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The partial proof runs focused DR bake, docs lint, archive, REPL mail and GC discovery checks, and rejects an unread mirror; the complete suite remains unverified."
+    }
+  }
+}

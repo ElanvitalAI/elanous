@@ -52,10 +52,16 @@ export function relayRoute(relayJson: NonNullable<FederationDeps['postJson']>): 
 /** One way to reach a host's owner for the remote tab words. Each call is one request and one answer; the owner
  *  THERE decides (allow list, audit) and owns the pane. `new` answers the created-pane JSON; `close` takes the
  *  host's own `ws/tab/pane` or pane id. */
+export interface DuplicateCloseGuard {
+  readonly keep: string;
+  readonly seat: string;
+  readonly idleMs: number;
+  readonly remoteKeep?: boolean;
+}
 export interface RemoteTabRoute {
   readonly kind: HostRouteKind;
   readonly newPane: (host: FederatedHost, payload: { ws: string; cwd: string; command: readonly string[]; title?: string; uniqueSeat?: string; from: string; cols?: number; rows?: number; showPopup?: boolean }) => Promise<{ status: number; body: unknown }>;
-  readonly closePane: (host: FederatedHost, payload: { address: string; from: string }) => Promise<{ status: number; body: unknown }>;
+  readonly closePane: (host: FederatedHost, payload: { address: string; from: string; duplicate?: DuplicateCloseGuard }) => Promise<{ status: number; body: unknown }>;
 }
 
 /** Stage 1 route (`ssh` — direct tailnet reach): POST on the host's tailnet window. */

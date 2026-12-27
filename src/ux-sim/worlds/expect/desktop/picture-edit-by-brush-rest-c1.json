@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PICTURE-EDIT-BY-BRUSH-REST-C1": {
+      "expect": "green",
+      "reason": "Masked image edits preserve unpainted pixels and unmasked edits retain provider output.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

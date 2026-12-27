@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-F323774F59F366303105": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "test/cli/pr-cli.test.ts isolates ELANOUS_TRACK and ELANOUS_TRAIN_RUNNER in beforeEach/afterEach so elanous pr land tests pass under mission/seat environments."
+    }
+  }
+}

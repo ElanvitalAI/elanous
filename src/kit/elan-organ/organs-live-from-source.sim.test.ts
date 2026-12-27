@@ -11,6 +11,7 @@
 //                the doctor reaps → re-split onto a new Elan → all done → dissolved
 //   RUN-NODES    verify ok/fail · autopsy classes a died-Elan run
 //   TRIGGER      graphs/triggers/land-repair-organ.yaml: cron · run-doctor primary · train-manager observer · recipes · supervises
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -214,7 +215,7 @@ test('RUN-NODES: verify reads the run report · autopsy classes a run whose Elan
 test('TRIGGER: land-repair-organ runs live on the HQ every 30 min · run-doctor primary · TRAIN-MANAGER observer · recipes · supervises', () => {
   const decl = readTriggerDecl('graphs/triggers/land-repair-organ.yaml', REPO);
   expect([decl.cron, decl.owner, decl.supervisor, decl.goal.path, 'legacy' in decl, 'scope' in decl]).toEqual(['7,37 * * * *', 'RUN-DOCTOR', 'run-doctor', '{stateRoot}/elan/organs/land-repair/last-run.json', false, false]);
-  const g = parse(readFileSync(join(REPO, 'graphs/triggers/land-repair-organ.yaml'), 'utf8')) as { supervisors: { ref: string; role: string }[]; nodes: { node_id: string; kind: string; recipe?: string }[] };
+  const g = readGraphFile(join(REPO, 'graphs/triggers/land-repair-organ.yaml')) as { supervisors: { ref: string; role: string }[]; nodes: { node_id: string; kind: string; recipe?: string }[] };
   expect(g.supervisors.map(x => `${x.ref}:${x.role}`)).toEqual(['loop:run-doctor@1:primary', 'loop:train-manager@1:observer']);
   expect(g.nodes.map(x => `${x.node_id}:${x.kind}`)).toEqual(['run:agent', 'verify:judge', 'autopsy:agent', 'done:gate', 'failed:gate']);
   const recipes = parse(readFileSync(join(REPO, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/PROMISE-KEPT-M5-UNION-SCALE-OUT-PACK": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Union scale-out pack passes all five scenes and records N>=5 across >=2 hosts in one receipt."
+    }
+  }
+}

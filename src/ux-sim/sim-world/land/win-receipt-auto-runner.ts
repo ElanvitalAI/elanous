@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitAt } from '../../../git-fs/smart-run.js';
 import { loadReceiptIdentityPolicy, ownIdentity } from '../../../kit/receipt-identity/index.js';
@@ -54,6 +54,14 @@ export async function exerciseRunner(root: string, junitCount?: (script: string,
   mixed.files = [file, 'src/platform/win-unpaired.ts'];
   const large = hold(105);
   large.files = [file, ...extra.map(name => name + '.ts')];
+  remote.setMode('absent');
+  const waits: unknown[] = [];
+  for (const pr of [mixed.number, large.number]) {
+    const wait = await runOnce({ ...args, pr });
+    waits.push([wait.reason, 'handoff' in wait]);
+  }
+  assert.deepEqual([waits, existsSync(runnerJournal(root))], [[['no-host', false], ['no-host', false]], false]);
+  remote.setMode('pass');
   for (const [pr, expected] of [[104, 'uncovered:1'], [105, 'over-cap:' + (extra.length + 2)]] as const) {
     const row = await runOnce({ ...args, pr });
     assert.equal(row.reason, expected);
@@ -87,14 +95,17 @@ export async function exerciseRunner(root: string, junitCount?: (script: string,
   assert.equal(store.decide(second), 'receipt-fail');
   hold(103);
   remote.setMode('absent');
+  // WIN-REAL-MACHINE-STANDING-EXECUTOR: no host is a wait — no attempt, no backoff, no handoff, the queue age reported
+  const waited = await runOnce(args);
+  assert.equal(waited.reason, 'no-host');
+  assert('queued' in waited && typeof waited.queued === 'number' && waited.queued >= 1 &&
+    'oldestAgeMin' in waited && typeof waited.oldestAgeMin === 'number' && waited.oldestAgeMin >= 0);
   assert.equal((await runOnce(args)).reason, 'no-host');
-  assert.equal((await runOnce(args)).reason, 'idle');
-  for (const mode of ['ssh', 'timeout']) {
-    clock += policy.backoff_sec * 1000;
+  for (const mode of ['ssh', 'timeout', 'timeout']) {
     remote.setMode(mode);
     assert.equal((await runOnce(args)).reason, mode);
+    clock += policy.backoff_sec * 1000;
   }
-  clock += policy.backoff_sec * 1000;
   assert.equal((await runOnce(args)).reason, 'idle');
   const partial = hold(107);
   partial.files.push('src/platform/win-extra-0.ts');
@@ -110,11 +121,11 @@ export async function exerciseRunner(root: string, junitCount?: (script: string,
   assert(source && xml && xml.startsWith(policy.remote_root + '/') && xml !== source && !xml.startsWith(source + '/'));
   assert(runnerScript.includes('Get-FileHash -LiteralPath $xml') && runnerScript.includes('Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $hash'));
   const { cleanups, transfers } = remote.counts();
-  assert.equal(cleanups, 5);
+  assert.equal(cleanups, 6);
   assert.equal(remote.marker(), 'preserved');
   assert.equal(store.show(103).length, 0);
   const journal = readFileSync(runnerJournal(root), 'utf8');
-  assert(journal.includes('실기 불가 · OP waive 필요') && journal.includes('no-host'));
+  assert(journal.includes('실기 불가 · OP waive 필요') && !journal.includes('no-host'));
   assert(!['secret', 'username'].some(s => (journal + JSON.stringify([pass, store.show(101), store.show(102)])).includes(s)));
   assert(!journal.includes('"host"') && !JSON.stringify(store.show(101)).includes('"' + alias + '"'));
   return { cleanups, transfers, locked: (await Promise.all(remote.locks())).every(r => r.reason === 'locked') };

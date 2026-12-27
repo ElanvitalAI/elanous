@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: FU-EDGE-CELL-MEASURED-ON-ANY-SERVER-E1
+    module: src/ux-sim/sim-world/judge/fu-edge-cell-measured-on-any-server-e1.ts

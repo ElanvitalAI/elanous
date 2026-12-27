@@ -173,6 +173,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await sweep();
       await sweep();
       assert.equal(failures(root)[0]?.error, undefined);
+      const landedCells = board().items.filter(i => i.id === cell);
+      assert.deepEqual(landedCells.map(i => ({ id: i.id, status: i.status, receipt: i.evidence?.split('\n').includes('PR merged #42') ?? false })),
+        [{ id: cell, status: 'done', receipt: true }], 'landed repair must complete exactly its recovery cell with the merged PR receipt');
       assert.deepEqual(board().items.map(({ id, status, evidence }) => ({ id, status, evidence })), [{ id: cell, status: 'done', evidence: 'First attempt\nPR merged #42' }]);
       assert.equal((board().history.filter(h => h.field === 'status' && h.to === 'done')).length, 1);
       assert.deepEqual(failures(root).map(({ id, status, proof }) => ({ id, status, proof })), [{ id, status: 'closed', proof: 'PR merged #42' }]);

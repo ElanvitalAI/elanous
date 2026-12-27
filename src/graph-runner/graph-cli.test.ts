@@ -35,7 +35,7 @@ for (const seed of [1, 2, 3]) {
 
 async function spawnGraphAt(stateRoot: string, cwd: string, ...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const result = await simCli(['graph', ...args], {
-    allowPaths: [['graph', 'policy-check'], ['graph', 'import-n8n'], ['graph', 'adapt-report'], ['graph', 'promote', 'evaluate'], ['graph', 'tick'], ['graph', 'runs', 'list'], ['graph', 'approve'], ['graph', 'notify'], ['graph', 'run'], ['graph', 'status'], ['graph', 'runs', 'status']], stateRoot, cwd,
+    allowPaths: [['graph', 'lint'], ['graph', 'policy-check'], ['graph', 'import-n8n'], ['graph', 'adapt-report'], ['graph', 'promote', 'evaluate'], ['graph', 'tick'], ['graph', 'runs', 'list'], ['graph', 'approve'], ['graph', 'notify'], ['graph', 'run'], ['graph', 'status'], ['graph', 'runs', 'status']], stateRoot, cwd,
   });
   return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
 }
@@ -902,3 +902,40 @@ test('real CLI walks docs publication in dry-run mode without executing commands
   expect(status.exitCode).toBe(0);
   expect(JSON.parse(status.stdout)).toMatchObject({ runId: state.runId, path: state.path, executed: 0 });
 }, 30000);
+
+test('graph lint names wait edges without reason and passes once an edge reason is declared', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'graph-lint-wait-'));
+  dirs.push(dir);
+  const stateRoot = join(dir, 'state');
+  const weavePath = join(dir, 'new-weave.yaml');
+  const unreasoned = [
+    'apiVersion: elanous.dev/graph/v2',
+    'graph: { id: new-weave-cli, version: 1.0.0, layer: flow, purpose: verify graph lint }',
+    'entry: first',
+    'terminal: [done]',
+    'nodes:',
+    '  - { id: first, type: gate, contract: { inputs: [ask], tools: read-only, outputs: [doc] } }',
+    '  - { id: second, type: gate, contract: { inputs: [other], tools: read-only, outputs: [out] } }',
+    '  - { id: done, type: gate }',
+    'edges:',
+    '  - { from: first, to: second }',
+    '  - { from: second, to: done }',
+    '',
+  ].join('\n');
+  writeFileSync(weavePath, unreasoned);
+
+  const rejected = await spawnGraphAt(stateRoot, root, 'lint', weavePath, '--json');
+  expect(rejected.code).toBe(1);
+  const parsed = JSON.parse(rejected.stdout);
+  expect(parsed.errors).toEqual([
+    expect.objectContaining({
+      code: 'wait-without-reason',
+      nodeId: 'first → second',
+    }),
+  ]);
+
+  writeFileSync(weavePath, unreasoned.replace('  - { from: first, to: second }', "  - { from: first, to: second, reason: 'second waits for first side effect' }"));
+  const accepted = await spawnGraphAt(stateRoot, root, 'lint', weavePath, '--json');
+  expect(accepted.code).toBe(0);
+  expect(JSON.parse(accepted.stdout).errors).toEqual([]);
+});

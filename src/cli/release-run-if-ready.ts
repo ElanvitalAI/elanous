@@ -21,7 +21,9 @@ export async function runReleaseIfReady<T>(version: string, deps: {
   const skip = (readiness: Exclude<ReleaseReadiness, { ready: true }>): ReleaseIfReadySkip => {
     const detail = readiness.reason === 'checklist-blocked'
       ? [...readiness.details.red, ...readiness.details.undecided, ...readiness.details.blocked].join(', ')
-      : readiness.details;
+      : readiness.reason === 'six-lines-blocked'
+        ? `missing: ${readiness.details.missing.join(', ')}`
+        : readiness.details;
     debug.log('release-loop.readiness', readiness.reason, { version, detail });
     return { skipped: true, reason: readiness.reason, detail };
   };

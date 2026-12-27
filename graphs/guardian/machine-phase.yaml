@@ -1,17 +1,22 @@
-graph_id: machine-phase
-version: 1
-unit: { inputs: [], outputs: [], entries: [join, registry], exits: [done, failed] }
-entry_node: join
-terminal_nodes: [done, failed]
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: machine-phase
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+unit: { inputs: [], outputs: [], entries: [ join, registry ], exits: [ done, failed ] }
+entry: join
+terminal: [ done, failed ]
 nodes:
-  - { node_id: join, kind: agent, recipe: 'handler:machine', max_visits: 1 }
-  - { node_id: verify, kind: judge, recipe: 'handler:machine', max_visits: 1 }
-  - { node_id: registry, kind: agent, recipe: 'handler:machine', max_visits: 1 }
-  - { node_id: delete-device, kind: agent, recipe: 'handler:machine', max_visits: 1 }
-  - { node_id: terminate, kind: agent, recipe: 'handler:machine', max_visits: 1 }
-  - { node_id: reuse, kind: agent, recipe: 'handler:machine', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: join, type: agent, recipe: 'handler:machine', max_visits: 1 }
+  - { id: verify, type: judge, recipe: 'handler:machine', max_visits: 1 }
+  - { id: registry, type: agent, recipe: 'handler:machine', max_visits: 1 }
+  - { id: delete-device, type: agent, recipe: 'handler:machine', max_visits: 1 }
+  - { id: terminate, type: agent, recipe: 'handler:machine', max_visits: 1 }
+  - { id: reuse, type: agent, recipe: 'handler:machine', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: join, on: outcome, map: { ok: verify, error: failed } }
   - { from: verify, on: outcome, map: { ok: done, error: failed } }

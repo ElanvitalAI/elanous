@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-53030-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 LAND-REPAIR-53030",
+      "reason": "Checks the merged mission dependency declaration and exercises landing decisions with synthetic green, conflicting, red, stale and missing receipts."
+    }
+  }
+}

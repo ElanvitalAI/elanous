@@ -74,6 +74,12 @@ wait_causes:
   no-proof:       { label: 증명 장면이나 시험이 없음, domain: 배정 }
   proof-not-accepted: { label: 장면이 main 에 있지만 인정되지 않음, domain: 리뷰 }
   proof-red:      { label: 증명 장면이 빨강, author: true }
+  hands-stalled:  { label: 손이 멈춰 있음, domain: 손 정지 }
+  hands-idle:     { label: 일할 수 있는 손이 놀고 있음, domain: 배정 }
+  hands-no-pane:  { label: 손 탭이 보이지 않음, domain: 파이프라인 공급 }
+  hands-pool-blocked: { label: 손 풀 증설이 막혀 있음, domain: 파이프라인 공급 }
+  dsp-silent:     { label: 배정자(DSP) 틱이 멈춰 있음, domain: TC 기술 파이프라인 조율 }
+  launcher-jam:   { label: 함대 발사기가 밀려 있음, domain: 구현-공급 }
   no-record:      { label: 기록이 없어 모름, unknown: true }
   other:          { label: 분류 안 됨, unknown: true }
 

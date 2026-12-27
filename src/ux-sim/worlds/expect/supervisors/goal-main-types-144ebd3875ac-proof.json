@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-144EBD3875AC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The shipped review-pick source, test, pack, and expect use one canonical case, lowercase aliases are rejected, and the real scenario passes."
+    }
+  }
+}

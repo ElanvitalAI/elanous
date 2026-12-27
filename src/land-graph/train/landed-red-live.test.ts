@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { liveDeskStore } from '../../kit/gate-desk/live.js';
@@ -57,6 +57,39 @@ test('a pass asks the desk about the landing before the red, then a second serve
   answer('server-2'); await landedRedPass(paths, now + 244_000);
   const c = JSON.parse(readFileSync(join(dir, 'land-graph/landed-red.json'), 'utf8')).cases['7'];
   expect([Object.keys(c.tests), c.tests[red].proven, c.repairId, typeof c.repairAt]).toEqual([[red], true, 'FU-MAIN-1', 'number']);
+});
+
+test('a landing is read once, all new ones with one git, and the worker does its other work between two of them', async () => {
+  const dir = root(), repo = join(dir, 'repo'), log = join(dir, 'log'), path = process.env.PATH;
+  const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), git = (...a: string[]) => execFileSync(real, ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
+  mkdirSync(repo); git('init', '-q', '-b', 'main'); put(repo, 'src/a/x.test.ts', "import './y.js';"); put(repo, 'src/a/y.ts', '0'); git('add', '-A'); git('commit', '-qm', 'base');
+  const parents: string[] = [], merges = [1, 2, 3, 4, 5, 6].map(i => { parents.push(git('rev-parse', 'HEAD')); put(repo, 'src/a/y.ts', String(i)); git('commit', '-qam', `land ${i}`); return git('rev-parse', 'HEAD'); });
+  // the sixth one lands as a merge of two parents: what it changed is what it brought to main, not what main had meanwhile
+  git('checkout', '-q', '-b', 'side', parents[0]!); put(repo, 'src/c/w.test.ts', "import './w.js';"); put(repo, 'src/c/w.ts', '1'); git('add', '-A'); git('commit', '-qm', 'side');
+  git('checkout', '-q', 'main'); git('reset', '-q', '--hard', parents[5]!); git('merge', '-q', '--no-ff', '-m', 'land 6', 'side'); merges[5] = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', merges[5]!);
+  // the real git, and a line for each question it was asked
+  put(dir, 'bin/git', `#!/bin/sh\necho "$*" >> '${log}'\nexec '${real}' "$@"\n`); chmodSync(join(dir, 'bin/git'), 0o755);
+  const now = Date.now(), at = new Date(now - 5 * 60_000).toISOString(), row = (pr: number, mergeSha: string) => JSON.stringify({ at, event: 'individual.landed', pr, head: 'h', mergeSha }) + '\n';
+  put(dir, 'land-graph/train.jsonl', merges.slice(0, 5).map((m, i) => row(i + 1, m)).join('') + row(99, 'f'.repeat(40)));   // the last one is not in this checkout yet
+  put(dir, 'land-graph/known-tests.json', JSON.stringify({ rows: [] }));
+  const paths = { stateRoot: dir, repo, ledgerFile: join(dir, 'land-graph/train.jsonl') }, store = liveDeskStore(dir);
+  const pass = async (n: number) => { writeFileSync(log, ''); await landedRedPass(paths, now + n * 61_000); return readFileSync(log, 'utf8').trim().split('\n').filter(l => !l.includes('rev-parse HEAD')); };
+  process.env.PATH = `${join(dir, 'bin')}:${path}`;
+  try {
+    let turns = 0, on = true; const other = (): void => { turns++; if (on) setImmediate(other); }; setImmediate(other);
+    const first = await pass(0); on = false;
+    expect(first.filter(l => / log /.test(l)).length).toBe(1);
+    expect(first.filter(l => /diff-tree|rev-parse/.test(l))).toEqual([]);
+    expect(turns).toBeGreaterThanOrEqual(5);
+    expect(store.list('cheap-check-').map(j => [j.params.pr, j.params.head, j.params.main, j.params.only]).sort()).toEqual([1, 2, 3, 4, 5].map(i => [String(i), merges[i - 1]!, parents[i - 1]!, 'landed src/a/x.test.ts']));
+    // nobody answered yet, and nothing landed: git is not asked about them again; the one that is not here is
+    expect((await pass(1)).map(l => l.includes('f'.repeat(40)) && !merges.some(m => l.includes(m)))).toEqual([true]);
+    put(dir, 'land-graph/train.jsonl', merges.map((m, i) => row(i + 1, m)).join(''));
+    const third = await pass(2);
+    expect(third.length).toBeGreaterThan(0); expect(third.filter(l => merges.slice(0, 4).some(m => l.includes(m)))).toEqual([]);
+    expect(store.list('cheap-check-').filter(j => j.params.pr === '6').map(j => [j.params.main, j.params.only])).toEqual([[parents[5]!, 'landed src/c/w.test.ts']]);
+  } finally { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('three reverts stop system_share_pct, and clearing the 72h window restores it so unrelated PRs may land again', async () => {

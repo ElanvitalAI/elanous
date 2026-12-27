@@ -1,0 +1,321 @@
+# Presentation only; this table is not an authorization boundary.
+features:
+  - {"id":"notes","name":{"ko":"노트","en":"Notes"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"stock-indicators","name":{"ko":"주가 지표","en":"Stock indicators"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"elanous","name":{"ko":"엘라누스","en":"Elanous"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"chat","name":{"ko":"대화","en":"Chat"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"rooms","name":{"ko":"공간","en":"Rooms"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"live-run","name":{"ko":"실행 현황","en":"Runs"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"board","name":{"ko":"내 보드","en":"Board"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"term","name":{"ko":"터미널","en":"Terminal"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"editor","name":{"ko":"그래프","en":"Graph"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"apps","name":{"ko":"앱","en":"Apps"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"design","name":{"ko":"디자인","en":"Design"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"vault","name":{"ko":"노트","en":"Notes"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"voice-notes","name":{"ko":"음성 메모","en":"Voice notes"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"settings","name":{"ko":"설정","en":"Settings"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"credentials","name":{"ko":"자격 증명","en":"Credentials"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"home","name":{"ko":"홈","en":"Home"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"overview","name":{"ko":"전체 보기","en":"Overview"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"work","name":{"ko":"작업","en":"Work"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"copilot","name":{"ko":"코파일럿","en":"Copilot"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"search","name":{"ko":"검색","en":"Search"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"project","name":{"ko":"프로젝트","en":"Project"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"browser","name":{"ko":"브라우저","en":"Browser"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"design-check","name":{"ko":"디자인 확인","en":"Design check"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"agents","name":{"ko":"에이전트","en":"Agents"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"utility","name":{"ko":"도구","en":"Utilities"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"automations","name":{"ko":"자동화","en":"Automations"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"space","name":{"ko":"공간","en":"Space"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"preview","name":{"ko":"PR과 브랜치 미리 보기","en":"PR and branch preview"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"pty","name":{"ko":"터미널 세션","en":"Terminal sessions"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"pane","name":{"ko":"창 분할","en":"Panes"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"side","name":{"ko":"작업 공간","en":"Workspace"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"input","name":{"ko":"입력 전달","en":"Send input"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"pr","name":{"ko":"풀 리퀘스트","en":"Pull requests"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"repo","name":{"ko":"저장소","en":"Repository"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"role","name":{"ko":"운영 역할","en":"Operator roles"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"machine","name":{"ko":"기기","en":"Machines"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"image","name":{"ko":"실행 이미지","en":"Runtime images"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"agent-env","name":{"ko":"에이전트 환경","en":"Agent environment"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"where","name":{"ko":"현재 실행 환경","en":"Current instance"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"bench","name":{"ko":"성능 비교","en":"Benchmarks"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"rtcu","name":{"ko":"실시간 컴퓨터 사용","en":"Realtime computer use"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"shadow","name":{"ko":"폴더 변경 기록","en":"Folder history"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"llm","name":{"ko":"모델에 질문","en":"Ask a model"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"orchestrate","name":{"ko":"작업 조율","en":"Orchestration"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"api","name":{"ko":"API 사용","en":"API access"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"storage","name":{"ko":"저장 공간","en":"Storage"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"leader","name":{"ko":"운영 리더","en":"Operator leader"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"pod","name":{"ko":"실행 포드","en":"Execution pods"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"runs","name":{"ko":"실행 기록","en":"Run history"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"questions","name":{"ko":"질문 목록","en":"Questions"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"usage","name":{"ko":"사용량","en":"Usage"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"live","name":{"ko":"실행 현황","en":"Live activity"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"research","name":{"ko":"자료 조사","en":"Research"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"rfc","name":{"ko":"설계 제안","en":"Design proposals"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"release","name":{"ko":"출시 관리","en":"Release management"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"know","name":{"ko":"지식 관리","en":"Knowledge management"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"life","name":{"ko":"수명 관리","en":"Lifecycle management"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"notify","name":{"ko":"알림","en":"Notifications"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"away","name":{"ko":"자리 비움","en":"Away status"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"freeze","name":{"ko":"실행 중지","en":"Freeze execution"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"herdr","name":{"ko":"에이전트 감독","en":"Agent supervision"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"flow","name":{"ko":"작업 흐름","en":"Workflows"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"hq","name":{"ko":"본부 운영","en":"Headquarters"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"seat","name":{"ko":"운영 자리","en":"Operator seats"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"model-watch","name":{"ko":"모델 감시","en":"Model monitoring"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"bootstrap","name":{"ko":"초기 설정","en":"Initial setup"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"doctor","name":{"ko":"문제 진단","en":"Diagnostics"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"control","name":{"ko":"실행 제어","en":"Execution control"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"resources","name":{"ko":"운영 자원","en":"Operational resources"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"train","name":{"ko":"배포 열차","en":"Release train"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"hooks","name":{"ko":"자동화 연결","en":"Automation hooks"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"setup","name":{"ko":"설정","en":"Setup"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"member","name":{"ko":"회원 계정","en":"Member account"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"members","name":{"ko":"회원 관리","en":"Membership"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"start","name":{"ko":"시작","en":"Get started"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"grounding","name":{"ko":"근거 확인","en":"Grounding"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"graph","name":{"ko":"그래프","en":"Graphs"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"loop","name":{"ko":"반복 작업","en":"Loops"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"def","name":{"ko":"정의","en":"Definitions"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"land","name":{"ko":"변경 착지","en":"Land changes"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"land-graph","name":{"ko":"그래프 착지","en":"Land graph"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"win","name":{"ko":"윈도우 설정","en":"Windows setup"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"resource","name":{"ko":"자원 원장","en":"Resource ledger"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"card","name":{"ko":"작업 카드","en":"Task cards"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"launch-head","name":{"ko":"실행 기준 커밋","en":"Launch revision"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"a2a","name":{"ko":"에이전트 연결","en":"Agent connections"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"plugin","name":{"ko":"플러그인","en":"Plugins"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"make","name":{"ko":"만들기","en":"Create"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"skills","name":{"ko":"스킬","en":"Skills"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"connect","name":{"ko":"서비스 연결","en":"Connect services"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"import","name":{"ko":"가져오기","en":"Import"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"team","name":{"ko":"팀","en":"Teams"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"team-set","name":{"ko":"팀 설정","en":"Team configuration"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"persona","name":{"ko":"페르소나","en":"Personas"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"market","name":{"ko":"마켓","en":"Marketplace"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"steward","name":{"ko":"운영 관리자","en":"Steward"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"pulse","name":{"ko":"운영 현황","en":"Operations pulse"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"phase","name":{"ko":"운영 단계","en":"Operations phase"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"readiness","name":{"ko":"준비 상태","en":"Readiness"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"ops-value","name":{"ko":"운영 성과","en":"Operations value"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"capsule","name":{"ko":"캡슐 작업 공간","en":"Capsule workspaces"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"fail","name":{"ko":"실패 기록","en":"Failure records"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"risk","name":{"ko":"위험 관리","en":"Risk management"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"recipe","name":{"ko":"레시피","en":"Recipes"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"coach","name":{"ko":"작업 도우미","en":"Coach"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"op","name":{"ko":"운영 관리","en":"Operations"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"world","name":{"ko":"시뮬레이션 세계","en":"Simulation worlds"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"signal","name":{"ko":"운영 신호","en":"Operational signals"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"route","name":{"ko":"경로 관리","en":"Routing"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"brain","name":{"ko":"모델 설정","en":"Model settings"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"ai","name":{"ko":"인공지능 도구","en":"AI tools"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"grant","name":{"ko":"접근 권한","en":"Access grants"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"job","name":{"ko":"작업","en":"Jobs"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"cli","name":{"ko":"명령줄 도구","en":"Command line"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"hand","name":{"ko":"실행 에이전트","en":"Worker agents"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"policy","name":{"ko":"정책","en":"Policies"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"alloc","name":{"ko":"자원 배정","en":"Resource allocation"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"hold","name":{"ko":"작업 보류","en":"Put work on hold"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"qa","name":{"ko":"품질 검사","en":"Quality checks"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"pipeline","name":{"ko":"작업 파이프라인","en":"Pipelines"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"fed","name":{"ko":"연합 상태","en":"Federation state"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"world-phase","name":{"ko":"세계 단계","en":"World phases"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"directive","name":{"ko":"지시 사항","en":"Directives"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"connector","name":{"ko":"서비스 연결","en":"Connectors"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"storyboard","name":{"ko":"스토리보드","en":"Storyboards"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"python","name":{"ko":"파이썬 환경","en":"Python environment"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"rail","name":{"ko":"착지 관리","en":"Landing rail"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"desktop","name":{"ko":"데스크톱 앱","en":"Desktop app"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"self-update","name":{"ko":"업데이트","en":"Updates"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"measure-fabric-arc-ab","name":{"ko":"패브릭 비교 측정","en":"Fabric comparison"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"mcp","name":{"ko":"외부 도구 연결","en":"MCP connections"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"relay","name":{"ko":"중계 연결","en":"Relay connections"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"telegram-test","name":{"ko":"텔레그램 연결 검사","en":"Telegram connection test"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"telegram","name":{"ko":"텔레그램","en":"Telegram"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"discord-test","name":{"ko":"디스코드 연결 검사","en":"Discord connection test"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"sync","name":{"ko":"동기화","en":"Sync"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"status","name":{"ko":"상태","en":"Status"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"git","name":{"ko":"버전 관리","en":"Version control"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"gh","name":{"ko":"깃허브","en":"GitHub"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"theme","name":{"ko":"화면 테마","en":"Themes"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"history","name":{"ko":"기록","en":"History"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"inspect","name":{"ko":"상세 보기","en":"Inspect"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"retro","name":{"ko":"회고","en":"Retrospectives"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"memory","name":{"ko":"기억","en":"Memory"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"memory-backfill","name":{"ko":"기억 보충","en":"Memory backfill"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"decide","name":{"ko":"의사결정","en":"Decisions"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"ax-screen","name":{"ko":"화면 접근성 검사","en":"Screen accessibility"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"decide-recipe","name":{"ko":"의사결정 레시피","en":"Decision recipes"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"signals","name":{"ko":"운영 신호","en":"Operational signals"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"loops","name":{"ko":"반복 실행","en":"Loop management"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"buzz","name":{"ko":"운영 알림","en":"Operations alerts"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"harness","name":{"ko":"작업 하니스","en":"Task harness"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"context","name":{"ko":"작업 맥락","en":"Task context"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"coord","name":{"ko":"운영 조율","en":"Coordination"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"incident","name":{"ko":"장애 관리","en":"Incident management"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"case","name":{"ko":"운영 사례","en":"Operational cases"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"self","name":{"ko":"자기 인식","en":"Self awareness"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"factcheck","name":{"ko":"사실 확인","en":"Fact checking"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"provider","name":{"ko":"모델 제공자","en":"Model providers"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"status-bar","name":{"ko":"상태 표시줄","en":"Status bar"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"schedule","name":{"ko":"예약 작업","en":"Schedules"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"guardian","name":{"ko":"운영 감시","en":"Operations guardian"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"review","name":{"ko":"변경 검토","en":"Reviews"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"res","name":{"ko":"자원 관리","en":"Resource management"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"watch","name":{"ko":"상태 감시","en":"Monitoring"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"intake","name":{"ko":"자료 수집","en":"Intake"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"stage","name":{"ko":"작업 단계","en":"Stages"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"logs","name":{"ko":"실행 로그","en":"Logs"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"turn","name":{"ko":"대화 기록","en":"Conversation turns"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"cred","name":{"ko":"자격 증명","en":"Credentials"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"secret","name":{"ko":"비밀 보관함","en":"Secret vault"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"sim","name":{"ko":"시뮬레이션","en":"Simulations"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"ad","name":{"ko":"광고 도구","en":"Advertising"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"docs","name":{"ko":"문서","en":"Documentation"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"decisions","name":{"ko":"의사결정 목록","en":"Decision records"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"claims","name":{"ko":"주장 관리","en":"Claims"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"lesson","name":{"ko":"학습 기록","en":"Lessons"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"directives","name":{"ko":"운영 지시","en":"Operational directives"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"fleet","name":{"ko":"기기 군집","en":"Device fleet"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"green","name":{"ko":"확인 진행","en":"Proof runs"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"receipt","name":{"ko":"실행 증거","en":"Execution receipts"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"ops","name":{"ko":"운영 현황","en":"Operations"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"catalog","name":{"ko":"카탈로그","en":"Catalog"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"host","name":{"ko":"호스트","en":"Host"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"hosts","name":{"ko":"호스트 목록","en":"Hosts"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"auth","name":{"ko":"인증","en":"Authentication"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"body","name":{"ko":"에이전트 실행체","en":"Agent bodies"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"org","name":{"ko":"조직","en":"Organizations"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"rnr","name":{"ko":"역할과 책임","en":"Roles and responsibilities"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"federation","name":{"ko":"연합","en":"Federation"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"bus","name":{"ko":"메시지 버스","en":"Message bus"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"proxy","name":{"ko":"프록시","en":"Proxy"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"app","name":{"ko":"앱","en":"Apps"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"outputs","name":{"ko":"작업 결과","en":"Outputs"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"publish","name":{"ko":"게시","en":"Publish"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"env","name":{"ko":"환경","en":"Environment"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"agent-mission","name":{"ko":"에이전트 미션","en":"Agent missions"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"dev","name":{"ko":"개발","en":"Development"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"keys","name":{"ko":"연결 키","en":"Connection keys"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"finance","name":{"ko":"금융","en":"Finance"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"config","name":{"ko":"환경 설정","en":"Configuration"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"mission","name":{"ko":"미션","en":"Missions"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"tasks","name":{"ko":"작업","en":"Tasks"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"brief","name":{"ko":"브리핑","en":"Briefings"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"burst-board","name":{"ko":"증설 현황","en":"Capacity board"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"workers-board","name":{"ko":"작업자 현황","en":"Worker board"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"demo","name":{"ko":"데모","en":"Demos"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"labels","name":{"ko":"라벨","en":"Labels"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"msg","name":{"ko":"메시지","en":"Messages"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"room","name":{"ko":"대화방","en":"Rooms"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"artifacts","name":{"ko":"산출물","en":"Artifacts"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"organs","name":{"ko":"에이전트 기능","en":"Agent capabilities"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"autopilot","name":{"ko":"자동 실행","en":"Autopilot"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"announce","name":{"ko":"공지","en":"Announcements"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"chaos","name":{"ko":"장애 주입","en":"Failure simulation"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"immune","name":{"ko":"상태 복구","en":"Health recovery"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"commitment","name":{"ko":"약속","en":"Commitments"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"statusline","name":{"ko":"상태줄","en":"Status line"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"shell-init","name":{"ko":"셸 연결 설정","en":"Shell integration"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"q","name":{"ko":"빠른 질문","en":"Quick questions"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"ask","name":{"ko":"질문하기","en":"Ask"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"do","name":{"ko":"작업 실행","en":"Run a task"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"onboarding","name":{"ko":"시작 안내","en":"Getting started"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"login","name":{"ko":"로그인","en":"Sign in"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"session","name":{"ko":"대화 세션","en":"Sessions"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"repl","name":{"ko":"연속 대화","en":"Interactive conversation"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"agent","name":{"ko":"에이전트","en":"Agents"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"registry","name":{"ko":"모델 목록","en":"Model catalog"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"tier","name":{"ko":"모델 등급","en":"Model tiers"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"elan","name":{"ko":"작업 에이전트","en":"Task agents"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"local","name":{"ko":"로컬 모델","en":"Local models"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"scheduler","name":{"ko":"예약 도구","en":"Scheduler"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"attach","name":{"ko":"실행 중인 세션 연결","en":"Attach to session"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"wf","name":{"ko":"워크플로","en":"Workflows"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"nexus","name":{"ko":"서비스 상태","en":"Nexus service"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"phone","name":{"ko":"휴대전화 연결","en":"Phone connection"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"token","name":{"ko":"접근 토큰","en":"Access tokens"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"acp","name":{"ko":"에이전트 연결 프로토콜","en":"Agent protocol"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"voice","name":{"ko":"음성","en":"Voice"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"help","name":{"ko":"도움말","en":"Help"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"feature","name":{"ko":"기능 공개 상태","en":"Feature availability"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"brave-search","name":{"ko":"브레이브 검색","en":"Brave Search"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"creative-higgsfield","name":{"ko":"히그스필드 제작","en":"Higgsfield creation"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"bookforge","name":{"ko":"책 만들기","en":"Bookforge"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"invest-arg","name":{"ko":"투자 논거","en":"Investment arguments"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"elanous-sim","name":{"ko":"엘라누스 시뮬레이션","en":"Elanous simulations"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"steward-mail","name":{"ko":"운영 메일","en":"Steward mail"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"job-coach","name":{"ko":"취업 코치","en":"Job coach"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"graph-instance-view","name":{"ko":"그래프 실행 보기","en":"Graph run view"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"demo-plugin-wizard","name":{"ko":"플러그인 마법사 데모","en":"Plugin wizard demo"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"elanous-app-build","name":{"ko":"앱 제작 계획","en":"App build planning"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"gcp-architect-expand","name":{"ko":"클라우드 설계 확장","en":"Cloud architecture expansion"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"mss-instrument-agent","name":{"ko":"측정 도구","en":"Instrumentation assistant"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"marketplace-market-data","name":{"ko":"마켓 데이터","en":"Marketplace data"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"lecture-prep","name":{"ko":"강의 준비","en":"Lecture preparation"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"firecrawl","name":{"ko":"파이어크롤","en":"Firecrawl"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"release-win-smoke","name":{"ko":"윈도우 출시 검사","en":"Windows release check"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"booth-edit-sample-app","name":{"ko":"전시 부스 편집기","en":"Exhibition booth editor"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"inquiry-proposal","name":{"ko":"문의 제안","en":"Inquiry proposal"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"aside-bridge","name":{"ko":"어사이드 연결","en":"Aside connection"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"plugin-gap","name":{"ko":"플러그인 공백 검사","en":"Plugin gap check"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"booth-studio","name":{"ko":"전시 부스 스튜디오","en":"Booth studio"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"run-doctor","name":{"ko":"실행 진단","en":"Run diagnostics"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"demo-brief-to-requirements","name":{"ko":"요구사항 작성 데모","en":"Requirements demo"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"admin","name":{"ko":"관리","en":"Administration"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"demo-linear-secretary","name":{"ko":"업무 비서 데모","en":"Task assistant demo"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"smart-router","name":{"ko":"스마트 라우터","en":"Smart router"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"exa-search","name":{"ko":"엑사 검색","en":"Exa Search"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"elanous-observe","name":{"ko":"엘라누스 관측","en":"Elanous observation"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"app-publish-preview","name":{"ko":"앱 게시 미리보기","en":"App publishing preview"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"geo-check","name":{"ko":"지리 정보 검사","en":"Geographic check"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"judge-butler","name":{"ko":"판정 도우미","en":"Judging assistant"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"elanous-app-deploy","name":{"ko":"앱 배포","en":"App deployment"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"research-brief","name":{"ko":"조사 브리핑","en":"Research briefing"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"agent-team","name":{"ko":"에이전트 팀","en":"Agent team"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"market-chain-steward","name":{"ko":"시장 데이터 관리","en":"Market data steward"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"doc-draft","name":{"ko":"문서 초안","en":"Document draft"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"market-playbooks","name":{"ko":"시장 분석 도구","en":"Market playbooks"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"weekly-rnd-rollup","name":{"ko":"주간 연구 요약","en":"Weekly research summary"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"rail-canary","name":{"ko":"착지 사전 검사","en":"Landing canary"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"elanous-release","name":{"ko":"엘라누스 출시","en":"Elanous releases"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"consensus-trader","name":{"ko":"투자 의견 종합","en":"Investment consensus"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"card-followup","name":{"ko":"카드 후속 작업","en":"Card follow-up"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"elanous-design","name":{"ko":"엘라누스 디자인","en":"Elanous Design"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"demo-research","name":{"ko":"조사 데모","en":"Research demo"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"demo-absorption-briefing","name":{"ko":"자료 흡수 브리핑 데모","en":"Intake briefing demo"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"elanous-mail","name":{"ko":"엘라누스 메일","en":"Elanous mail"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"brd","name":{"ko":"업무 요구사항 문서","en":"Business requirements"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"mkt-playbook-screen","name":{"ko":"시장 분석 화면","en":"Market analysis screen"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"demo-browser-hand","name":{"ko":"브라우저 에이전트 데모","en":"Browser agent demo"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"iul-shared","name":{"ko":"범용 생명 보험 공유 도구","en":"IUL shared tools"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"review-loop","name":{"ko":"검토 반복","en":"Review loop"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"cloud-burst","name":{"ko":"클라우드 확장","en":"Cloud scaling"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"general-app-build-recipe","name":{"ko":"앱 제작 레시피","en":"App build recipe"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"examples","name":{"ko":"예제","en":"Examples"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"atelier-studio","name":{"ko":"아틀리에","en":"Atelier"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"botlab","name":{"ko":"봇 실험실","en":"Bot lab"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"showroom-template","name":{"ko":"쇼룸 템플릿","en":"Showroom template"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"demo-video-briefing","name":{"ko":"영상 브리핑 데모","en":"Video briefing demo"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"release-rocket","name":{"ko":"출시 도우미","en":"Release assistant"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"upstage-information-extract","name":{"ko":"업스테이지 정보 추출","en":"Upstage information extraction"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"upstage-solar-decide","name":{"ko":"업스테이지 의사결정","en":"Upstage decision"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"iul-presets","name":{"ko":"범용 생명 보험 프리셋","en":"IUL presets"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"elanous-app-create","name":{"ko":"앱 소스 만들기","en":"App source creation"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"upstage-embeddings","name":{"ko":"업스테이지 임베딩","en":"Upstage embeddings"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"mkt-provider-gdelt","name":{"ko":"세계 사건 데이터","en":"GDELT event data"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"train-manager","name":{"ko":"배포 열차 관리","en":"Release train manager"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"absorb","name":{"ko":"자료 흡수","en":"Knowledge intake"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"kr-flow-composites","name":{"ko":"한국 시장 수급 분석","en":"Korean market flows"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"dsp","name":{"ko":"자원 공급 관리","en":"Resource supply management"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"architecture-deliverables","name":{"ko":"아키텍처 산출물","en":"Architecture deliverables"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"weave-md-outputs","name":{"ko":"마크다운 산출물","en":"Markdown outputs"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"web-build-template","name":{"ko":"웹 제작 템플릿","en":"Web build template"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"tui","name":{"ko":"터미널 화면","en":"Terminal interface"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"repro","name":{"ko":"재현 도구","en":"Reproduction tools"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available","audience":"hq"}
+  - {"id":"provider:set","name":{"ko":"모델 제공자 선택","en":"Choose model provider"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"provider:restore","name":{"ko":"모델 제공자 복원","en":"Restore model provider"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"provider:rotate","name":{"ko":"모델 제공자 전환","en":"Rotate model provider"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"provider:use","name":{"ko":"모델 제공자 사용","en":"Use model provider"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}

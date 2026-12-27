@@ -56,7 +56,7 @@ export function liveStageTargets(stateRoot: string, now: Date): StageTargets {
   const { liveTargetsInForce, standingTargets } = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
   try {
     const t = liveTargetsInForce(standingTargets(), stateRoot, now.getTime());
-    return { lands_per_hour: t.landsPerHour, greens_per_hour: t.greensPerHour };
+    return { lands_per_hour: t.landsPerHour, ready_to_claim_per_hour: t.landsPerHour, greens_per_hour: t.greensPerHour };
   } catch { return {}; }
 }
 

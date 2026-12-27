@@ -26,6 +26,7 @@ async function judge(id: string) {
     recorder: createSimWorldRecorder({ dir: join(universeRoot, 'record'), world: base.world, scenario: id, engine: base.engine, seed: base.seed }),
     random: () => 0.5,
     device: (deviceId) => { throw new Error(`no device ${deviceId}`); },
+    readProduct: () => { throw new Error('Unexpected product read'); },
   };
   const outcome = classifySimWorldOutcome(await scenario.run(ctx));
   const row = table.entries[`supervisors/${id}`] ?? null;
@@ -36,8 +37,27 @@ async function judge(id: string) {
   return { verdict, diff: outcome.diff };
 }
 
+// These expectations belong to independently executed scenario modules or focused tests,
+// not to the loop-agent pack above. Keep each entry tied to its real owner, not a GOAL prefix exemption.
+const standaloneOwners = [
+  { id: 'GOAL-IMMUNE-FAILURE-OPEN-OVER-4H-KPI-PROOF', file: 'GOAL-IMMUNE-FAILURE-OPEN-OVER-4H-KPI-PROOF.ts', marker: "id: 'GOAL-IMMUNE-FAILURE-OPEN-OVER-4H-KPI-PROOF'" },
+  { id: 'GOAL-CLOUD-SUPPLY-UNIFIED-3PROVIDER-V2-PROOF', file: 'goal-cloud-supply-unified-3provider-v2-proof.test.ts', marker: "test('supervisors/GOAL-CLOUD-SUPPLY-UNIFIED-3PROVIDER-V2-PROOF'" },
+  { id: 'GOAL-BROWSER-TAB-GROUP-AGENT-SPACE-UI-PROOF', file: 'GOAL-BROWSER-TAB-GROUP-AGENT-SPACE-UI-PROOF.ts', marker: "id: 'GOAL-BROWSER-TAB-GROUP-AGENT-SPACE-UI-PROOF'" },
+  { id: 'GOAL-IMMUNE-SELF-HEAL-RATE-KPI-PROOF', file: 'GOAL-IMMUNE-SELF-HEAL-RATE-KPI-PROOF.ts', marker: "id: 'GOAL-IMMUNE-SELF-HEAL-RATE-KPI-PROOF'" },
+  { id: 'GOAL-BROWSER-AGENT-CURSOR-OVERLAY-PROOF', file: 'GOAL-BROWSER-AGENT-CURSOR-OVERLAY-PROOF.ts', marker: "id: 'GOAL-BROWSER-AGENT-CURSOR-OVERLAY-PROOF'" },
+  { id: 'GOAL-RELEASE-NEXT-VERSION-NO-RUN-ALERT-QUIET-PROOF', file: 'GOAL-RELEASE-NEXT-VERSION-NO-RUN-ALERT-QUIET-PROOF.test.ts', marker: 'after publish is info; cut +10 min alerts once; later days cannot reset the deadline' },
+  { id: 'GOAL-RELEASE-NEXT-VERSION-NO-RUN-ALERT-QUIET-PROOF-MISSING', file: 'GOAL-RELEASE-NEXT-VERSION-NO-RUN-ALERT-QUIET-PROOF.test.ts', marker: 'edge: missing schedule without a publication handoff alerts once under concurrent ticks' },
+  { id: 'GOAL-RELEASE-NEXT-VERSION-NO-RUN-ALERT-QUIET-PROOF-UNREADABLE', file: 'GOAL-RELEASE-NEXT-VERSION-NO-RUN-ALERT-QUIET-PROOF.test.ts', marker: 'edge: store failure cannot masquerade as expected next-version quiet time' },
+  ...['kill', 'corrupt', 'budget', 'identity'].map((edge) => ({ id: `GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF/${edge}`, file: 'GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF.test.ts', marker: `'${edge}'` })),
+  { id: 'GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF', file: 'GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF.test.ts', marker: 'GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF/${edge}' },
+  { id: 'GOAL-IMMUNE-STUCK-HAND-REAP-PROOF', file: 'GOAL-IMMUNE-STUCK-HAND-REAP-PROOF.sim.test.ts', marker: "expectations.entries['supervisors/GOAL-IMMUNE-STUCK-HAND-REAP-PROOF']" },
+] as const;
+
 test('every scenario has exactly one expectation row', () => {
-  expect(simWorldScenarios.map((row) => `supervisors/${row.id}`).sort()).toEqual(Object.keys(table.entries).sort());
+  for (const owner of standaloneOwners) expect(readFileSync(join(import.meta.dir, owner.file), 'utf8')).toContain(owner.marker);
+  const scenarioKeys = Object.keys(table.entries).sort();
+  const owners = [...simWorldScenarios.map((row) => row.id), ...standaloneOwners.map((row) => row.id)];
+  expect(owners.map((id) => `supervisors/${id}`).sort()).toEqual(scenarioKeys);
 });
 
 test('skipped loop agents name the PR that brings their code (literal list)', () => {

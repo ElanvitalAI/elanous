@@ -92,14 +92,16 @@ function contrast(board: DesignBoard, frameId: string, edits: ProposedEdit[]): C
   return { ratio: worst, passes, line: `${passes ? 'Contrast' : 'Warning: contrast'} ${worst.toFixed(2)}:1${passes ? ' passes' : ' is below 4.5:1'}` };
 }
 
-export async function proposeEdit(input: { board: DesignBoard; frameId: string; say: string }, ask: (system: string, user: string) => Promise<string>): Promise<Proposal & ({ ok: false } | { ok: true; contrast: Contrast })> {
+export async function proposeEdit(input: { board: DesignBoard; frameId: string; say: string; layerId?: string }, ask: (system: string, user: string) => Promise<string>): Promise<Proposal & ({ ok: false } | { ok: true; contrast: Contrast })> {
   const frame = input.board.frames.find((f) => f.id === input.frameId);
   if (!frame) return { ok: false, why: 'Frame not found' };
+  if (input.layerId !== undefined && !findDesignLayer(frame.layers, input.layerId)) return { ok: false, why: 'Layer not found' };
   if (!input.say.trim()) return { ok: false, why: 'Describe a change' };
   let raw: string;
   try {
-    raw = await ask('Return JSON only: {"edits":[{"layerId":"...","property":"color|fill|radius|font|variant","value":...}]}. color is the colour of the text and fill is the background behind it; both are HEX like "#2563EB". radius is a number of pixels. font is text like "Pretendard SemiBold 24". variant is primary, secondary or ghost. Change only what the request asks, in the supplied frame.', JSON.stringify({ request: input.say, frame }));
+    raw = await ask('Return JSON only: {"edits":[{"layerId":"...","property":"color|fill|radius|font|variant","value":...}]}. color is the colour of the text and fill is the background behind it; both are HEX like "#2563EB". radius is a number of pixels. font is text like "Pretendard SemiBold 24". variant is primary, secondary or ghost. Change only what the request asks, in the supplied frame.', JSON.stringify({ request: input.say, frame, ...(input.layerId === undefined ? {} : { targetLayerId: input.layerId }) }));
   } catch { return { ok: false, why: 'Could not get a proposal' }; }
   const parsed = parseProposal(raw, input.board, input.frameId);
+  if (parsed.ok && input.layerId !== undefined && parsed.edits.some((edit) => edit.layerId !== input.layerId)) return { ok: false, why: 'Proposal changes another layer' };
   return parsed.ok ? { ...parsed, contrast: contrast(input.board, input.frameId, parsed.edits) } : parsed;
 }

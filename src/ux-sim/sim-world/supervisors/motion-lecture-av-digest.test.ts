@@ -16,6 +16,7 @@ test('MOTION-LECTURE-AV-DIGEST real entry: synthetic ten-minute own lecture and 
     const result = await simWorldScenarios[0]!.run({ universeRoot: dir,
       world: 'supervisors', scenarioId: 'GOAL-MOTION-LECTURE-AV-DIGEST-PROOF', engine: 'legacy', seed: 1,
       random: () => 0, device: () => { throw new Error('Unexpected device'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder: { event: (_name: string, data: unknown) => { events.push(data); } } as SimWorldScenarioContext['recorder'],
     });
     expect(result).toEqual({ ok: true });

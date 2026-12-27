@@ -1,0 +1,18 @@
+schema: elan-sim-scene@1
+id: COS-VIOLATION
+title: A routine mail flood and a COS queue violation trigger action
+agent: organ:op
+start: "2026-12-12T00:00:00Z"
+world:
+  breach_queue: 11
+  mail:
+    - { from: TC, kind: status, intent: info, body: Routine update, count: 10 }
+    - { from: GUARDIAN, kind: request, intent: decision, refs: ['voice-folded:llm:401'], body: Supply needs owner }
+expect:
+  - { tick: 1, kind: behavior, row: flood-digest }
+  - { tick: 1, kind: behavior, row: delegated-auto }
+  - { kind: acted, row: digest, count: 1 }
+  - { kind: acted, row: direct-op, none: true }
+  - { kind: incident, row: queue-breach, count: 1 }
+  - { kind: acted, row: breach-fold, count: 1 }
+  - { kind: card, row: breach-fold, to: OP, count: 1 }

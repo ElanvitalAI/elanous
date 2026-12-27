@@ -1,8 +1,8 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { parse } from 'yaml';
 import { liveDeskStore } from '../../../kit/gate-desk/live.js';
 import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { pregateLaneDir } from '../../../kit/receipt/index.js';
@@ -83,7 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(liveDeskStore(roots.stateRoot).list().length, 1);
       assert.equal(existsSync(parkedBellPath(roots.stateRoot)), false);
 
-      const trigger = parse(readFileSync(join(repo, 'graphs/triggers/land-graph.yaml'), 'utf8'));
+      const trigger = readGraphFile(join(repo, 'graphs/triggers/land-graph.yaml'));
       const predicate = parsePredicate(trigger.loop.trigger.condition.predicate);
       const probeLandWake = () => evaluatePredicate(predicate, defaultConditionProbes(), {
         expand: path => path.replace('{stateRoot}', roots.stateRoot).replace('{seatState}', roots.seatState),

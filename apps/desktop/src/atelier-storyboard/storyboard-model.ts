@@ -1,4 +1,5 @@
 import {
+  chosen,
   policy,
   shots,
   splitDurations,
@@ -23,6 +24,8 @@ export type State = {
   engines: Engines;
   selected?: string;
   error?: string;
+  errorVars?: Record<string, string>;
+  capPrompt?: string;
   statuses: Record<string, 'running' | 'failed' | 'stopped'>;
   running?: { id: string; note: string; retry: number };
   stopping?: boolean;
@@ -33,6 +36,13 @@ export type State = {
   brainGuidance?: string;
   costCard?: { usd: number; unknown: number; budget?: number | null; spent?: number };
   budgetPrompt?: boolean;
+  /** The app holds at least one recorded browser session. */
+  browserSessions?: boolean;
+  browserMotion?: {
+    shots: readonly { id: string; sentence: string }[];
+    videoPath?: string;
+    error?: string;
+  };
 };
 export function initial(locale: Brief['locale']): State {
   return {
@@ -45,13 +55,13 @@ export function initial(locale: Brief['locale']): State {
 export function phase(s: State) {
   if (!s.board) return 'brief';
   if (s.running) return 'gen';
-  if (shots(s.board).every((x) => x.takes.length)) return 'done';
+  if (shots(s.board).every((x) => chosen(x))) return 'done';
   return shots(s.board).some((x) => x.takes.length) || Object.keys(s.statuses).length ? 'gen' : 'board';
 }
 export const available = (s: State, shot: Shot) =>
   s.engines.rows.some((r) => r.source === shot.pick.source && r.provider === shot.pick.provider);
 export function canGenerate(s: State) {
-  const remaining = s.board && shots(s.board).filter((x) => !x.takes.length);
+  const remaining = s.board && shots(s.board).filter((x) => !chosen(x));
   return !!(s.thumbnail && !s.running && remaining?.length && remaining.every((x) => available(s, x)));
 }
 export const templateDirector: DirectorPort = async (brief, signal) => {

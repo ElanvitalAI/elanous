@@ -50,6 +50,27 @@ test('runGraph, app command, ordered polling and DELETE freeze', async () => {
   expect(failures).toEqual([]);
 });
 
+test('the daemon scene reports terminal provider reasons and unaffected card outcomes', async () => {
+  for (const withProvider of [false, true]) {
+    const checks = new Map<string, { actual: unknown; expected: unknown }>();
+    await exerciseDoor(withProvider, (name, actual, expected) => {
+      if (name === 'foreign provider reason' || name === 'other card outcomes') checks.set(name, { actual, expected });
+    });
+    expect(checks.get('foreign provider reason')).toEqual({
+      actual: withProvider ? undefined : 'provider-missing',
+      expected: withProvider ? undefined : 'provider-missing',
+    });
+    expect(checks.get('other card outcomes')).toEqual({
+      actual: withProvider
+        ? [['image', 'done'], ['gen3d', 'done'], ['placement', 'done'], ['panel', 'done'], ['video', 'failed']]
+        : [['image', 'done'], ['gen3d', 'done'], ['placement', 'done'], ['panel', 'done']],
+      expected: withProvider
+        ? [['image', 'done'], ['gen3d', 'done'], ['placement', 'done'], ['panel', 'done'], ['video', 'failed']]
+        : [['image', 'done'], ['gen3d', 'done'], ['placement', 'done'], ['panel', 'done']],
+    });
+  }
+});
+
 test('restart keeps completed cards and marks an orphaned run interrupted', async () => {
   const f = canvasFixture();
   try {

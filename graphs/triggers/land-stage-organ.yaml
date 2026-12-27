@@ -1,8 +1,13 @@
-graph_id: land-stage-organ
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: land-stage-organ
+  version: 1.0.0
+  layer: flow
+  purpose: 착지 단계 캡틴 — 슬롯과 순서 결정
+cap: L3
 supervisors:
-  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
-  - { ref: 'loop:train-manager@1', role: observer, scope: run, authority: [hitl] }
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [ repair, hitl ] }
+  - { ref: 'loop:train-manager@1', role: observer, scope: run, authority: [ hitl ] }
 loop:
   title: 착지 단계 캡틴 — 슬롯과 순서 결정
   root: 판정국
@@ -11,18 +16,17 @@ loop:
   owner: RUN-DOCTOR
   trigger: { cron: '*/5 * * * *' }
   goal: { kind: file-mtime, path: '{stateRoot}/elan/organs/land-stage/decisions.jsonl' }
-  failure: { goal_deadline_min: 10, max_attempts: 1, backoff_sec: [60] }
-entry_node: captain
-terminal_nodes: [done, failed]
+  failure: { goal_deadline_min: 10, max_attempts: 1, backoff_sec: [ 60 ] }
+entry: captain
+terminal: [ done, failed ]
 nodes:
-  - node_id: captain
-    kind: subgraph
-    recipe: none
+  - id: captain
+    type: subgraph
     call: land-stage-captain@1
     max_visits: 1
     budget: { inner_steps: 5 }
     contract: { inputs: [], tools: none, outputs: [] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: captain, on: outcome, map: { done: done, failed: failed } }

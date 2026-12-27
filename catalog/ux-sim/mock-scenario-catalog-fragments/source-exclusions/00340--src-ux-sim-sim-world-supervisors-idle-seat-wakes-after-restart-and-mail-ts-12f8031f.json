@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/supervisors/IDLE-SEAT-WAKES-AFTER-RESTART-AND-MAIL.ts",
+  "reason": "Supervisor proof scene exercises restart wake and idle mail through the real TUI using the existing mock seat PTY and fake-LLM devices; it is not a reusable device."
+}

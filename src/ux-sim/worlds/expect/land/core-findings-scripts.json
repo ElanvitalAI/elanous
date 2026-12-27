@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CORE-FINDINGS-SCRIPTS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-SCRIPTS",
+      "reason": "An unreadable or unparseable published source exits 2, a hung tailscale status cannot hold VM termination past 30s, and stageWindowsFeed refuses a caller key, runner, and trust list."
+    }
+  }
+}

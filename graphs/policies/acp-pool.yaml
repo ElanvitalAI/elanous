@@ -8,3 +8,11 @@ stop_grace_ms: 3000
 # CHAT-ONE-ANSWER-AT-A-TIME — read by src/acp/server.ts: after Stop the next message of that chat waits this many milliseconds for
 # the stopped answer to end; a tool that ignores Stop does not hold the chat longer.
 stopped_turn_grace_ms: 5000
+
+# RELAY-READS-ONCE (12-25): the machine's process list, read after an answer for the worker's memory, serves every worker for this long.
+# A worker over its memory cap is seen up to this much later.
+rss_read_shared_ms: 10000
+
+# RELAY-SAYS-WHY: raise one alarm when this many failed answers share a reason within this window (ms).
+failure_burst_window_ms: 60000
+failure_burst_threshold: 10

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-55134-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Korean Notepad requests are approved before input, shown in Korean, and declined or ambiguous requests cannot run."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-FACTS-CARRY-KNOWS-RULES": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "C1/E1/U1: collectPrFacts records policy section reads per PR in pr-facts.json and serves a carried fact on timeout only when all recorded sections match the current policy documents (missing rules or unreadable policy yields waiting)."
+    }
+  }
+}

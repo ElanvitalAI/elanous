@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-A3F46D8B4E1EB5BDB2F7-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-A3F46D8B4E1EB5BDB2F7",
+      "reason": "The real no-stall test passes in both engines without losing a collect during cleanup."
+    }
+  }
+}

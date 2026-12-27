@@ -110,7 +110,7 @@ export interface GateResult {
   autoheals?: GateAutohealDecision[];
 }
 
-export interface GateCommandResult { rc: number; output: string; passedIds?: string[]; stalledEnv?: Array<{ file: string; reason: 'no-output' }>; timedOut?: boolean;
+export interface GateCommandResult { rc: number; output: string; junit?: string; validatedFailureIds?: string[]; passedIds?: string[]; stalledEnv?: Array<{ file: string; reason: 'no-output' }>; timedOut?: boolean;
   /** Same-Pod per-file retry passed with complete log/JUnit evidence; these original ids are excluded from introduced. */
   loadFlaky?: string[];
   retryPass?: RetryPassEvidence[];

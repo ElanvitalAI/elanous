@@ -1,9 +1,11 @@
 import { localMyInfoPresence } from '../nexus/config/secrets/file-backend.js';
 import { MY_INFO_PREFIX, isMyInfoId, validProfile } from '../browser-shared/my-info-policy.js';
+import { selectSiteCredentialIds, siteAccountTag } from '../browser-shared/site-credentials.js';
 // BROWSER-SECRET-INJECT (0.4.5) · `elanous secret site <host> [--check]` — the desktop app's one door to a saved site sign-in.
 // The Elanous desktop main process (Electron/Node — it cannot load the bun-only vault backend) runs this command with a pipe,
-// gets {username?, password?} for site:<host>:username / site:<host>:password, and fills the page itself; agents never call it
-// and never see its output. --check answers presence only (no value is read). Values go to a pipe only: a terminal is refused,
+// gets {username?, password?} for the legacy ids or the account-tagged ids, and fills the page itself; agents never call it
+// and never see its output. Account names arrive in stdin JSON and --check answers presence only (no value is read).
+// Values go to a pipe only: a terminal is refused,
 // like `secret env`. Ids come from graphs/policies/desktop-browser.yaml (credentials.id_prefix / *_suffix).
 
 import type { Command } from 'commander';
@@ -12,6 +14,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isatty } from 'node:tty';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { checkVaultOwner, holdsCompanyVault, readVaultOwner, vaultOwnerPath, writeVaultOwner, type VaultAccount, type VaultClaim } from './vault-owner.js';
 import policyPack from '../../graphs/policies/desktop-browser.yaml';
 import { getSecretAsync, listSecretIdsAsync, selectBackendFromConfig, importSecretBatchAsync } from '../nexus/config/secrets/index.js';
 
@@ -31,6 +34,10 @@ export interface SecretSiteCliDeps {
   myInfoPresence?: (profile: string) => ReturnType<typeof localMyInfoPresence>;
   output?: { log: (line: string) => void; error: (line: string) => void };
   setExitCode?: (code: number) => void;
+  /** The account signed in now, null when nobody is. */
+  readAccount?: (session?: string) => Promise<VaultAccount | null>;
+  companyKeys?: () => boolean;
+  ownerPath?: string;
 }
 
 function siteIds(host: string): { username: string; password: string } {
@@ -39,6 +46,56 @@ function siteIds(host: string): { username: string; password: string } {
     throw new Error('desktop-browser policy: credentials.id_prefix / username_suffix / password_suffix missing');
   }
   return { username: `${c.id_prefix}${host}${c.username_suffix}`, password: `${c.id_prefix}${host}${c.password_suffix}` };
+}
+function siteCredentialRules(): { idPrefix: string; usernameSuffix: string; passwordSuffix: string; httpHosts: readonly string[] } {
+  const c = (policyPack as { credentials?: { id_prefix?: unknown; username_suffix?: unknown; password_suffix?: unknown } }).credentials;
+  if (typeof c?.id_prefix !== 'string' || typeof c.username_suffix !== 'string' || typeof c.password_suffix !== 'string') throw new Error('desktop-browser policy: credential suffixes missing');
+  return { idPrefix: c.id_prefix, usernameSuffix: c.username_suffix, passwordSuffix: c.password_suffix, httpHosts: [] };
+}
+
+function accountTag(host: string, account: string): string {
+  return siteAccountTag(host, account);
+}
+
+function accountSiteIds(host: string, account: string): { username: string; password: string } {
+  const ids = siteIds(host);
+  const tag = `-${accountTag(host, account)}`;
+  const username = `${ids.username}${tag}`;
+  const password = `${ids.password}${tag}`;
+  if (username.length > 128 || password.length > 128) throw new Error('saved sign-in name is too long');
+  return { username, password };
+}
+
+function accountName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  const normalized = value.trim().normalize('NFC').toLowerCase();
+  return normalized || undefined;
+}
+
+function parseAccountInput(text: string): { account?: string; credential?: { username?: string; password: string }; claim?: VaultClaim; session?: string } {
+  if (Buffer.byteLength(text) > 64 * 1024) throw new Error('input too large');
+  if (!text.trim()) return {};
+  const value: unknown = JSON.parse(text);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid input');
+  const record = value as Record<string, unknown>;
+  const account = record.account === undefined ? undefined : accountName(record.account);
+  if (record.account !== undefined && !account) throw new Error('invalid account');
+  const claimRaw = record.claim;
+  const claim = claimRaw && typeof claimRaw === 'object' ? claimRaw as Record<string, unknown> : undefined;
+  const parsedClaim = claim && (claim.kind === 'personal' || claim.kind === 'company') ? { kind: claim.kind, ...(typeof claim.org === 'string' && claim.org ? { org: claim.org } : {}) } as VaultClaim : undefined;
+  const hasCredential = 'password' in record || 'username' in record;
+  if (!hasCredential) return { account };
+  if (claimRaw !== undefined && !parsedClaim) throw new Error('invalid input');
+  if (record.session !== undefined && (typeof record.session !== 'string' || !record.session)) throw new Error('invalid input');
+  if (Object.keys(record).some(k => !['account', 'username', 'password', 'claim', 'session'].includes(k)) || typeof record.password !== 'string' || !record.password ||
+      (record.username !== undefined && typeof record.username !== 'string')) throw new Error('invalid input');
+  return { account, credential: { ...(record.username !== undefined ? { username: record.username } : {}), password: record.password }, ...(parsedClaim ? { claim: parsedClaim } : {}), ...(record.session ? { session: record.session as string } : {}) };
+}
+const signedInAccount = async (session?: string): Promise<VaultAccount | null> => (await import('./secret-backup-cli.js')).signedInVaultAccount(session);
+/** Only a known reason word leaves this command; anything else leaves without one. */
+function safeReason(error: unknown): string | undefined {
+  const message = error instanceof Error ? error.message : '';
+  return message.includes(':401') ? 'BACKUP_SESSION_EXPIRED' : /^BACKUP_[A-Z_]+/.exec(message)?.[0];
 }
 
 interface BrowserFieldStore {
@@ -134,29 +191,65 @@ export function registerSecretSiteCommand(secret: Command, deps: SecretSiteCliDe
       }
     });
 
-  const parseCredential = (text: string): { username?: string; password: string } => {
-    if (Buffer.byteLength(text) > 64 * 1024) throw new Error('input too large');
-    const value: unknown = JSON.parse(text);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid input');
-    const record = value as Record<string, unknown>;
-    if (Object.keys(record).some(k => k !== 'username' && k !== 'password') || typeof record.password !== 'string' || !record.password || (record.username !== undefined && typeof record.username !== 'string')) throw new Error('invalid input');
-    return record as { username?: string; password: string };
-  };
   /** One question about one site, for the one-shot command and for the command that stays up. */
-  const answerSite = async (host: string, ask: { check?: boolean; credential?: { username?: string; password: string } }): Promise<Record<string, unknown>> => {
+  const answerSite = async (host: string, ask: { check?: boolean; list?: boolean; account?: string; claim?: VaultClaim; session?: string; credential?: { username?: string; password: string } }): Promise<Record<string, unknown>> => {
     init();
-    const ids = siteIds(host);
+    const legacy = siteIds(host);
     if (ask.credential) {
       const { username, password } = ask.credential;
-      const result = await (deps.importSecrets ?? importSecretBatchAsync)({ [ids.password]: password, ...(username !== undefined ? { [ids.username]: username } : {}) }, true);
+      const ownerPath = deps.ownerPath ?? vaultOwnerPath();
+      const recorded = readVaultOwner(ownerPath), companyKeys = (deps.companyKeys ?? holdsCompanyVault)();
+      const account = await (deps.readAccount ?? signedInAccount)(ask.session);
+      // Nobody is signed in, nobody owns this vault and it holds no company keys: the sign-in stays on this computer, as before.
+      const ownerless = !recorded && !companyKeys && !account;
+      if (!ownerless && !account) throw new Error('BACKUP_SESSION_MISSING');
+      const owner = account ? checkVaultOwner({ owner: recorded, account, companyKeys, claim: recorded ? undefined : ask.claim }) : null;
+      const selection = await selectSiteCredentialIds(host, siteCredentialRules(), ask.account, username, get, list);
+      let ids = selection.primary;
+      if (ask.account) {
+        if (typeof username !== 'string' || !username || accountTag(host, username) !== accountTag(host, ask.account)) throw new Error('account does not match username');
+      } else if (!username && ((await get(legacy.username)) !== undefined || (await get(legacy.password)) !== undefined || (await list()).some(id => id.startsWith(`${legacy.username}-`) || id.startsWith(`${legacy.password}-`)))) {
+        throw new Error('a sign-in without a username can only be saved when the site has no saved sign-in');
+      }
+      const values = {
+        [ids.password]: password,
+        ...(username !== undefined ? { [ids.username]: username } : {}),
+        ...(selection.secondary ? { [selection.secondary.password]: password, ...(username !== undefined ? { [selection.secondary.username]: username } : {}) } : {}),
+      };
+      const result = await (deps.importSecrets ?? importSecretBatchAsync)(values, true);
       if (!result.imported) throw new Error('save failed');
+      if (owner && !recorded) writeVaultOwner(ownerPath, owner);
       return { saved: true };
     }
     if (ask.check) {
+      const selection = await selectSiteCredentialIds(host, siteCredentialRules(), ask.account, undefined, get, list);
+      const ids = selection.primary;
       const present = new Set(await list());
-      return { username: present.has(ids.username), password: present.has(ids.password) };
+      const username = present.has(ids.username), password = present.has(ids.password);
+      if (!ask.account) return { username, password };
+      if (username && password) return { username: true, password: true, ...(ids.username === legacy.username ? { legacy: true } : {}) };
+      return { username: false, password: false };
     }
+    if (ask.list) {
+      const prefix = `${siteIds(host).username}-`;
+      const names = new Set<string>();
+      const present = new Set(await list());
+      for (const id of present) {
+        if (!id.startsWith(prefix) || !/^[0-9a-f]{16}$/.test(id.slice(prefix.length))) continue;
+        const passwordId = `${siteIds(host).password}-${id.slice(prefix.length)}`;
+        if (!present.has(passwordId)) continue;
+        const value = await get(id);
+        if (typeof value === 'string' && value && accountTag(host, value) === id.slice(prefix.length)) names.add(value);
+      }
+      const [legacyUsername, legacyPassword] = await Promise.all([get(legacy.username), get(legacy.password)]);
+      if (typeof legacyUsername === 'string' && legacyUsername && typeof legacyPassword === 'string' && legacyPassword) names.add(legacyUsername);
+      let vault: string | undefined;
+      try { vault = readVaultOwner(deps.ownerPath ?? vaultOwnerPath())?.kind; } catch { /* the save itself refuses an unreadable record */ }
+      return { accounts: [...names], ...(vault ? { vault } : {}) };
+    }
+    const ids = (await selectSiteCredentialIds(host, siteCredentialRules(), ask.account, undefined, get, list)).primary;
     const [username, password] = await Promise.all([get(ids.username), get(ids.password)]);
+    if (ask.account && (typeof username !== 'string' || !username || typeof password !== 'string' || !password || accountTag(host, username) !== accountTag(host, ask.account))) return {};
     return { ...(username ? { username } : {}), ...(password ? { password } : {}) };
   };
 
@@ -171,12 +264,16 @@ export function registerSecretSiteCommand(secret: Command, deps: SecretSiteCliDe
         try {
           const ask = JSON.parse(line) as Record<string, unknown>;
           id = ask.id;
+          if (!Number.isInteger(id) || !['capabilities', 'list', 'check', 'read', 'save'].includes(String(ask.op))) throw new Error('invalid input');
+          if (ask.op === 'capabilities') { io.log(JSON.stringify({ id, answer: { accounts: true } })); continue; }
           const host = String(ask.host).toLowerCase();
-          if (!Number.isInteger(id) || !SITE_HOST.test(host) || !['check', 'read', 'save'].includes(String(ask.op))) throw new Error('invalid input');
-          const answer = await answerSite(host, ask.op === 'save' ? { credential: parseCredential(JSON.stringify(ask.credential)) } : { check: ask.op === 'check' });
+          if (!SITE_HOST.test(host)) throw new Error('invalid input');
+          const input = ask.credential && typeof ask.credential === 'object' ? parseAccountInput(JSON.stringify(ask.credential)) : {};
+          if (ask.op === 'save' && !input.credential) throw new Error('invalid input');
+          const answer = await answerSite(host, ask.op === 'save' ? input : { account: input.account ?? accountName(ask.account), check: ask.op === 'check', list: ask.op === 'list' });
           io.log(JSON.stringify({ id, answer }));
-        } catch {
-          io.log(JSON.stringify({ id: Number.isInteger(id) ? id : null, failed: true }));
+        } catch (error) {
+          io.log(JSON.stringify({ id: Number.isInteger(id) ? id : null, failed: true, ...(safeReason(error) ? { code: safeReason(error) } : {}) }));
         }
       }
       exit(0);
@@ -186,18 +283,23 @@ export function registerSecretSiteCommand(secret: Command, deps: SecretSiteCliDe
     .description('For the Elanous desktop app: a saved site sign-in (site:<host>:username/password) as JSON to a pipe; --check reports presence only.')
     .option('--check', 'Report which of username/password are saved, without reading values')
     .option('--save-stdin', 'Save a sign-in from a JSON object on stdin')
+    .option('--account-stdin', 'Read the account name from the JSON object on stdin')
+    .option('--list', 'List account names saved for this host')
     .allowExcessArguments(false)
-    .action(async (rawHost: string, opts: { check?: boolean; saveStdin?: boolean }) => {
+    .action(async (rawHost: string, opts: { check?: boolean; saveStdin?: boolean; accountStdin?: boolean; list?: boolean }) => {
       const host = rawHost.toLowerCase();
       if (!SITE_HOST.test(host)) { io.error('secret site: invalid host'); exit(2); return; }
       try {
-        if (opts.saveStdin && (opts.check || (deps.isStdinTTY ?? (() => isatty(0)))())) throw new Error('invalid input');
+        if (opts.saveStdin && (opts.check || opts.list || (deps.isStdinTTY ?? (() => isatty(0)))())) throw new Error('invalid input');
+        if (opts.accountStdin && (deps.isStdinTTY ?? (() => isatty(0)))()) throw new Error('terminal');
         if (!opts.saveStdin && !opts.check && stdoutTTY()) { io.error('secret site refuses terminal output; it is read by the desktop app through a pipe'); exit(1); return; }
-        const credential = opts.saveStdin ? parseCredential(await (deps.readInput ?? readStdin)()) : undefined;
-        io.log(JSON.stringify(await answerSite(host, { check: opts.check, credential })));
+        const needsInput = opts.accountStdin || opts.saveStdin;
+        const input = needsInput ? parseAccountInput(await (deps.readInput ?? readStdin)()) : {};
+        if (opts.accountStdin && !input.account) throw new Error('invalid account');
+        io.log(JSON.stringify(await answerSite(host, { ...input, check: opts.check, list: opts.list })));
         exit(0);
-      } catch {
-        io.error('secret site failed');
+      } catch (error) {
+        io.error(['secret site failed', safeReason(error)].filter(Boolean).join(' '));
         exit(1);
       }
     });

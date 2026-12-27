@@ -73,6 +73,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const visits = Object.keys(whole.detail.visits).filter(v => v.startsWith('step-'));
     if (visits.length !== 5 || whole.detail.screenInputs !== 0)
       return simWorldFailure(`The Play did not visit all five step nodes with zero inputs: ${visits.join('/')}`);
+    // U1: observe the real screen capability boundary, not keys from the visits map.
+    const allWholeCalls = whole.detail.calls.map(c => `${c.nodeId}:${c.key}:${c.answer}:${c.ok}`);
+    const expectedWholeCalls = ['step-1:computer-use.run@1:replay:true', 'step-2:computer-use.run@1:replay:true',
+      'step-3:computer-use.run@1:replay:true', 'step-4:computer-use.run@1:replay:true', 'step-5:computer-use.run@1:replay:true'];
+    if (JSON.stringify(allWholeCalls) !== JSON.stringify(expectedWholeCalls))
+      return simWorldFailure(`The whole Play capability order is wrong: expected ${JSON.stringify(expectedWholeCalls)}, observed ${JSON.stringify(allWholeCalls)}`);
     if (readPlay(ctx.universeRoot, playId)?.status !== 'done')
       return simWorldFailure('The green Play is not readable back under its play id');
     // U1's execution order at the actual Play capability boundary; recordings are previews, not live browser actions.
@@ -100,6 +106,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const resumed = await playWeave({ yaml, root: ctx.universeRoot, screenRecordings, by: 'recipe-weave', playId: `${RUN_ID}-resume`, continuePlayId: partialId });
     if (!resumed.ok || resumed.play.status !== 'done')
       return simWorldFailure(`The continued partial Play is not done: ${resumed.ok ? resumed.play.status : resumed.error}`);
+
+    // E1: start inside the graph, execute only steps 2–3, and stop before step 4.
+    const slice = await playWeave({ yaml, root: ctx.universeRoot, screenRecordings, by: 'recipe-weave',
+      playId: `${RUN_ID}-slice`, from: 'step-2', stopBefore: 'step-4', recordedPlayId: playId });
+    if (!slice.ok)
+      return simWorldFailure(`The selected partial Play did not start: expected paused at step-4, observed ${slice.error}`);
+    if (slice.play.status !== 'paused' || slice.play.pausedAt !== 'step-4')
+      return simWorldFailure(`The selected partial Play stopped incorrectly: expected paused at step-4, observed ${slice.play.status}@${slice.play.pausedAt}`);
+    const sliceCalls = slice.detail.calls.map(c => `${c.nodeId}:${c.key}:${c.answer}:${c.ok}`);
+    const expectedSliceCalls = ['step-2:computer-use.run@1:replay:true', 'step-3:computer-use.run@1:replay:true'];
+    if (JSON.stringify(sliceCalls) !== JSON.stringify(expectedSliceCalls))
+      return simWorldFailure(`The selected partial Play executed the wrong interval: expected ${JSON.stringify(expectedSliceCalls)}, observed ${JSON.stringify(sliceCalls)}`);
 
     // 5) temper — edge scenarios shake the recipe and every failed row lands in the recipe ledger under the run id.
     const temper = await temperRecipe({ recipe, root: ctx.universeRoot, storeDir, runId: RUN_ID, screenRecordings, count: 4, seed: ctx.seed });

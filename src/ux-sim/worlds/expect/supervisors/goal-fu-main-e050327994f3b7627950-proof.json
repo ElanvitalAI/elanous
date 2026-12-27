@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-E050327994F3B7627950-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FU-MAIN-E050327994F3B7627950",
+      "reason": "Seed 1 runs green on main and the historical single-dispatch scene reproduces its launch budget failure."
+    }
+  }
+}

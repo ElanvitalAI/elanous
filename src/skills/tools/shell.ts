@@ -42,6 +42,7 @@ import { knownLongShellRunner, type CapsulePolicy, type CapsuleStatus } from '..
 import { runShellCapsule, shellCapsulePolicy, type ShellCapsuleDeps } from '../../turn-capsule/shell-capsule.js';
 import { commandRequiresSecretIsolation, runInlineIsolatedSecretCommand, triageShellIsolation, type SecretLeaseVault } from '../../shell-runner/isolation-triage.js';
 import { prepareRunnerRunShell } from '../../shell-runner/prepare-runshell.js';
+import { wideSearchRefusal, wideSearchTrapArgv } from '../../shell-primitive/wide-search-trap.js';
 import { resolve } from 'node:path';
 import { acquireGitLimiterForArgv, withGitLimiterForArgv } from '../../harness/git-limiter.js';
 import { scriptCommandPolicy, runShellScript } from './run-shell-script.js';
@@ -893,6 +894,15 @@ export async function dispatchRunShell(
   if (boundaryReject) throw new Error(boundaryReject);
   // RUNSHELL-SEARCH-PARITY — read-only search argv: refuse rewrite/exec flags, add configured roots when
   // the cwd is stale or the filter is markdown, then cite result paths (repo:<id>/… · ref:<id>/…).
+  const wideTrap = wideSearchTrapArgv(command, effectiveCwd);
+  if (wideTrap) {
+    const msg = wideSearchRefusal(wideTrap, 'RunShell');
+    logShellDispatch('wide-search.rejected', { reason: wideTrap.reason }, argsTrace);
+    return {
+      output: msg, exitCode: null, outcome: 'denied', elapsedMs: 0, stdout: '', stderr: msg, truncated: false,
+      approvalKey: 'rejected:wide-search', sandboxed: false, sandboxTool: 'none',
+    };
+  }
   const searchView = runShellSearchView(command, opts.scriptGitRead === true);
   if (searchCommandPolicy(searchView) === 'deny') {
     const reason = parseRunShellSearch(searchView)?.refused ?? 'refused';

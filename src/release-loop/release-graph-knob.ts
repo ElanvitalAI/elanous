@@ -126,6 +126,17 @@ export const CUT_WAKE_TRIGGER = 'idle-with-work-wake';
 const BARE = /^\d+\.\d+\.\d+$/u;
 const cmpV = (a: string, b: string): number => { const x = a.split('.').map(Number); const y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! - y[i]!; return 0; };
 
+function scheduleClock(
+  r: { version: string; rehearsalAt?: string | null; cutAt: string; publishAt?: string | null },
+  cadence: ReturnType<typeof loadReleaseCadencePolicy>,
+): ReleaseClock | null {
+  if (!BARE.test(r.version) || !r.publishAt) return null;
+  const cut = Date.parse(r.cutAt); const pub = Date.parse(r.publishAt);
+  const reh = r.rehearsalAt ? Date.parse(r.rehearsalAt) : pub - cadence.primary.rehearsalBeforePublishMin * 60_000; // 출처: 내부 문서 `YAML-SYSTEM` §3 #12
+  if (![cut, pub, reh].every(Number.isFinite) || !(reh < cut && cut < pub)) return null;
+  return { rehearsalAt: new Date(reh).toISOString(), cutAt: new Date(cut).toISOString(), publishAt: new Date(pub).toISOString() };
+}
+
 /**
  * The cut-due version — pure. The highest scheduled version whose cutAt has passed and which is not published; null when the
  * knob is already on it with a run, when it is older than the knob (the knob never moves back), or when nothing is due.
@@ -139,16 +150,14 @@ export function cutDueOf(input: {
   handCut?(version: string): string | null;
 }): CutDue | null {
   const t = input.now.getTime();
+  const cadence = loadReleaseCadencePolicy();
   let best: { version: string; clock: ReleaseClock } | null = null;
   for (const r of input.schedules) {
-    if (!BARE.test(r.version) || !r.publishAt) continue;
-    const cadence = loadReleaseCadencePolicy();
-    const cut = Date.parse(r.cutAt); const pub = Date.parse(r.publishAt);
-    const reh = r.rehearsalAt ? Date.parse(r.rehearsalAt) : pub - cadence.primary.rehearsalBeforePublishMin * 60_000; // 출처: 내부 문서 `YAML-SYSTEM` §3 #12
-    if (![cut, pub, reh].every(Number.isFinite) || !(reh < cut && cut < pub) || cut > t) continue;
+    const clock = scheduleClock(r, cadence);
+    if (!clock || Date.parse(clock.cutAt) > t) continue;
     if (best && cmpV(r.version, best.version) <= 0) continue;
     if (input.published(r.version)) continue;
-    best = { version: r.version, clock: { rehearsalAt: new Date(reh).toISOString(), cutAt: new Date(cut).toISOString(), publishAt: new Date(pub).toISOString() } };
+    best = { version: r.version, clock };
   }
   if (!best) return null;
   const gv = input.graph.version && BARE.test(input.graph.version) ? input.graph.version : null;
@@ -156,6 +165,43 @@ export function cutDueOf(input: {
   const hasRun = input.hasRun(best.version);
   if (gv === best.version && hasRun) return null;
   return { version: best.version, clock: best.clock, graphVersion: input.graph.version, graphMode: input.graph.mode, hasRun, handCut: input.handCut?.(best.version) ?? null };
+}
+
+/** The scheduled release whose rehearsal window [rehearsalAt, cutAt) is open without a rehearsal run yet (REHEARSAL-STARTS-BY-ITSELF). */
+export interface RehearsalDue {
+  readonly version: string;
+  readonly clock: ReleaseClock;
+  /** Another version whose release run (cut/publish) is currently in flight — rehearsal waits. */
+  readonly blockedByRun: string | null;
+}
+
+/**
+ * The rehearsal-due version — pure. Highest scheduled version whose rehearsalAt has arrived (and cutAt has not),
+ * which is not published and has neither a release run nor a rehearsal run yet.
+ */
+export function rehearsalDueOf(input: {
+  now: Date;
+  schedules: readonly { version: string; rehearsalAt?: string | null; cutAt: string; publishAt?: string | null }[];
+  hasRun(version: string): boolean;
+  hasRehearsal(version: string): boolean;
+  published(version: string): boolean;
+  otherRunning?(version: string): string | null;
+}): RehearsalDue | null {
+  const t = input.now.getTime();
+  if (!Number.isFinite(t)) return null;
+  const cadence = loadReleaseCadencePolicy();
+  let best: { version: string; clock: ReleaseClock } | null = null;
+  for (const r of input.schedules) {
+    const clock = scheduleClock(r, cadence);
+    if (!clock) continue;
+    const reh = Date.parse(clock.rehearsalAt); const cut = Date.parse(clock.cutAt);
+    if (reh > t || t >= cut) continue;
+    if (best && cmpV(r.version, best.version) <= 0) continue;
+    if (input.published(r.version) || input.hasRun(r.version) || input.hasRehearsal(r.version)) continue;
+    best = { version: r.version, clock };
+  }
+  if (!best) return null;
+  return { version: best.version, clock: best.clock, blockedByRun: input.otherRunning?.(best.version) ?? null };
 }
 
 /** The one-per-version marker of the cut wake (`<stateRoot>/release-graph/<v>/cut-wake.json` · written before the wake). */

@@ -1451,7 +1451,12 @@ export class TelegramBot {
             continue;
           }
           // An owner stop must bypass text capture and the serialized turn queue.
-          if (/^\/stop(?:@\w+)?$/i.test(incoming.text.trim()) && stopOfficeFromTelegram(incoming.userId)) continue;
+          if (/^\/stop(?:@\w+)?$/i.test(incoming.text.trim())) {
+            if (!stopOfficeFromTelegram(incoming.userId)) {
+              await this.sendMessage(incoming.chatId, 'Nothing is running.', { threadId: incoming.threadId });
+            }
+            continue;
+          }
           // HITL "Other" free-text: consume inline (before the turn
           // chain) so it isn't queued behind the turn awaiting it.
           if (this.tryConsumeTextCapture(incoming)) continue;

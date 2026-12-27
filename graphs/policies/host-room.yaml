@@ -29,3 +29,4 @@ test_folders_host: ""
 test_folders_every_min: 120
 # fseventsd top MEM (including compressed and swapped pages): notify GUARDIAN once per excursion.
 fseventsd_memory_gb: 8
+records_max_mb: 5

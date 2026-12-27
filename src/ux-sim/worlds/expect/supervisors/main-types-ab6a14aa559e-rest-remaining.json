@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-AB6A14AA559E-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Original focused type regression proof and latest local rail request with expiry.",
+      "greenSince": "MAIN-TYPES-AB6A14AA559E-REST-REMAINING"
+    }
+  }
+}

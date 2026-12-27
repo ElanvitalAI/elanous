@@ -32,7 +32,7 @@ describe('policy YAML', () => {
   test('the built-in file loads without problems', () => {
     const p = policy();
     expect(p.problems).toEqual([]);
-    expect([...p.recipients]).toEqual(['OP']);
+    expect([...p.recipients]).toEqual(['OP', 'TC']);
     expect(p.digestMs).toBe(600_000);
     expect(p.duplicateWindowMs).toBe(1_800_000);
     expect(p.jev.minProbability).toBe(0.7);
@@ -198,7 +198,7 @@ describe('ledger I/O — tick and CLI', () => {
       await stewardMailShadowTick(deps);
       expect(readFileSync(ledger, 'utf8').trim().split('\n')).toHaveLength(2);
       expect(calls).toBe(1);
-      expect(events).toEqual(['steward.mail.shadow', 'steward.mail.shadow']);
+      expect(events).toEqual(['steward.mail.shadow', 'steward.mail.shadow', 'steward.mail.shadow', 'steward.mail.shadow']);
       expect(existsSync(join(dir, 'steward', 'mail-shadow.json'))).toBe(true);
     } finally { s.close(); }
   });

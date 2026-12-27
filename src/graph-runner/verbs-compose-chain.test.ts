@@ -3,12 +3,16 @@
 // (research -> decide -> make-code -> verify -> remember -> done) and verifies the simulation
 // receipt across all 5 verb subgraph unit calls + failure short-circuit behavior.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { runGraph, validateUnitCalls } from './runner.js';
 import { taDecideHandler } from './ta-decide-make-handlers.js';
+
+/** A copy outside graphs/ may only be in the old form: a Weave names our commands only where it was shipped. */
+const copyAsOldForm = (from: string, to: string): void => writeFileSync(to, oldFormText(readFileSync(from, 'utf8'), from));
 
 let workDir: string;
 
@@ -24,11 +28,11 @@ function setupComposeSimWorld(root: string, opts: { verifyOutcome?: 'pass' | 'fa
   const unitsDir = join(root, 'units');
   mkdirSync(unitsDir, { recursive: true });
   const srcVerbs = join(process.cwd(), 'graphs/units/verbs');
-  copyFileSync(join(srcVerbs, 'research.yaml'), join(unitsDir, 'verb-research.yaml'));
-  copyFileSync(join(srcVerbs, 'decide.yaml'), join(unitsDir, 'verb-decide.yaml'));
-  copyFileSync(join(srcVerbs, 'make-code.yaml'), join(unitsDir, 'make-code.yaml'));
-  copyFileSync(join(srcVerbs, 'verify.yaml'), join(unitsDir, 'verb-verify.yaml'));
-  copyFileSync(join(srcVerbs, 'remember.yaml'), join(unitsDir, 'verb-remember.yaml'));
+  copyAsOldForm(join(srcVerbs, 'research.yaml'), join(unitsDir, 'verb-research.yaml'));
+  copyAsOldForm(join(srcVerbs, 'decide.yaml'), join(unitsDir, 'verb-decide.yaml'));
+  copyAsOldForm(join(srcVerbs, 'make-code.yaml'), join(unitsDir, 'make-code.yaml'));
+  copyAsOldForm(join(srcVerbs, 'verify.yaml'), join(unitsDir, 'verb-verify.yaml'));
+  copyAsOldForm(join(srcVerbs, 'remember.yaml'), join(unitsDir, 'verb-remember.yaml'));
 
   const gateOutcome = opts.verifyOutcome ?? 'pass';
   writeFileSync(
@@ -58,7 +62,7 @@ verify-output-failed:
   );
   writeFileSync(join(root, 'recipes.yaml'), '{}\n', 'utf8');
   const graphPath = join(root, 'compose-research-to-remember.yaml');
-  copyFileSync(join(process.cwd(), 'graphs/sim/compose-research-to-remember.yaml'), graphPath);
+  copyAsOldForm(join(process.cwd(), 'graphs/sim/compose-research-to-remember.yaml'), graphPath);
   return graphPath;
 }
 

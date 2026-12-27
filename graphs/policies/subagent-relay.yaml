@@ -9,5 +9,6 @@ wall_budget_pct: 90
 host_load: 2
 max_legs: 3
 # SUBAGENT-RELAY-LIVE: 1 = a code subagent hands its folder to a fresh one at a threshold above · 0 = it goes on compacting in place.
-live: 0
+# New installations default to relay; the ops-value ledger can override this baseline per deployment.
+live: 1
 stop_wait_sec: 60    # the old subagent, its tools and its processes must all have ended by then, or no new one starts

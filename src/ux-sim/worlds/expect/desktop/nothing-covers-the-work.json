@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/NOTHING-COVERS-THE-WORK": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Terminal controls should not cover the work."
+    }
+  }
+}

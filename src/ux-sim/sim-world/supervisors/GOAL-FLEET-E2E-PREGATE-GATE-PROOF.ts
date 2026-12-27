@@ -16,13 +16,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const shipped = readFileSync(resolve(import.meta.dir, '../../../..', PATH_REQUIRED_SCENES_POLICY_PATH), 'utf8');
     const policy = join(ctx.universeRoot, PATH_REQUIRED_SCENES_POLICY_PATH);
     mkdirSync(dirname(policy), { recursive: true });
-    const run = (kind: string, file: string) => {
+    const run = (kind: string | null, file: string) => {
       const tests: string[] = [], errors: string[] = [];
       const code = runPathRequiredScenesCli(['--list', '--changed', file], ctx.universeRoot, {
         log: line => tests.push(line), error: line => errors.push(line),
       });
       const receipt = { code, tests, errors };
-      ctx.recorder.event(kind, receipt);
+      if (kind !== null) ctx.recorder.event(kind, receipt);
       return receipt;
     };
 
@@ -37,6 +37,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.deepEqual(run('pending', change), { code: 0, tests: [], errors: [] });
     writeFileSync(policy, JSON.stringify({ ...base, rules: [{ ...rule, scenes: ['../escape.test.ts'] }] }));
     assert.equal(run('unsafe', change).code, 1);
+
+    // The traversal resolves to a real file: a missing-file error cannot mask a lost validator.
+    const unsafe = 'present/../present.test.ts';
+    mkdirSync(join(ctx.universeRoot, 'present'), { recursive: true });
+    writeFileSync(join(ctx.universeRoot, 'present.test.ts'), '');
+    writeFileSync(policy, JSON.stringify({ ...base, rules: [{ ...rule, scenes: [unsafe] }] }));
+    const expectedUnsafe = { code: 1, tests: [], errors: [`ALWAYS_RATCHETS_POLICY_INVALID: unsafe path segment in "${unsafe}"`] };
+    // These assertions augment the existing unsafe event without changing its public sequence.
+    const c1Unsafe = run(null, change);
+    assert.deepEqual(c1Unsafe, expectedUnsafe, `C1: present unsafe scene must be rejected with ${JSON.stringify(expectedUnsafe)}; observed ${JSON.stringify(c1Unsafe)}`);
+    const e1Unsafe = run(null, change);
+    assert.deepEqual(e1Unsafe, expectedUnsafe, `E1: present unsafe scene must be rejected with ${JSON.stringify(expectedUnsafe)}; observed ${JSON.stringify(e1Unsafe)}`);
 
     writeFileSync(policy, shipped);
     for (const file of parsePathRequiredScenesPolicy(shipped).rules.flatMap(row => row.scenes)) {

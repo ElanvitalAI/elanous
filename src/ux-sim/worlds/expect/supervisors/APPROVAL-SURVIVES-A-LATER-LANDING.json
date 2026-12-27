@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APPROVAL-SURVIVES-A-LATER-LANDING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A yes to an install is not dropped when main changes a read file afterwards."
+    }
+  }
+}

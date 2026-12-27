@@ -1,16 +1,21 @@
 # PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — replaces the legacy `feed-sync` cron (RES-FEED-SYNC · feed-sync-1112.py).
 # Condition `absent`: no fresh feed-sync heartbeat/output within 20 min -> wakes RES/OP once per absence episode.
-graph_id: feed-sync-absent
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: feed-sync-absent
+  version: 1.0.0
+  layer: flow
+  purpose: feed sync freshness — no feed-sync update in 20 min (absent · replaces feed-sync cron)
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: feed sync freshness — no feed-sync update in 20 min (absent · replaces feed-sync cron)
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Condition `absent`: `{stateRoot}/loops/feed-sync-heartbeat.json` has not updated within 20 min. Replaces the legacy
-    `RES-FEED-SYNC` 10-minute crontab entry with a declarative trigger and cutover marker.
+    Condition `absent`: `{stateRoot}/loops/feed-sync-heartbeat.json` has not updated within 20 min. Replaces the legacy `RES-FEED-SYNC` 10-minute crontab entry with a declarative trigger and cutover marker.
   owner: OP
   trigger:
     condition:
@@ -28,24 +33,24 @@ loop:
   failure:
     goal_deadline_min: 5
     max_attempts: 2
-    backoff_sec: [60]
+    backoff_sec: [ 60 ]
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/feed-sync-absent'
-entry_node: wake
-terminal_nodes: [done, failed]
+entry: wake
+terminal: [ done, failed ]
 nodes:
-  - node_id: wake
-    kind: agent
+  - id: wake
+    type: agent
     recipe: 'cmd:trigger-wake'
     max_visits: 1
-    input:
+    with:
       from: trigger-absent
       to: RES
       kind: alert
       receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
       body: '[Feed sync stale] The heartbeat has not updated in 20 minutes. Check feed-sync-absent in eln loop trigger list and the sync ledger.'
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

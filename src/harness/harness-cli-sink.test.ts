@@ -2,7 +2,7 @@ import { setDefaultTimeout, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { Command } from 'commander';
-import { installHarnessCliCommand } from './harness-cli-command.js';
+import { installHarnessCliCommand, fleetUnsupportedOptions } from './harness-cli-command.js';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -248,11 +248,28 @@ describe('harness CLI sink hook', () => {
     expect(calls).toEqual(['sink:harness', 'ask']);
   });
 
+  test('a fleet launch takes every option the fleet itself added, --urgent too, and names the ones it cannot honour', async () => {
+    const parsed = async (...args: string[]): Promise<object> => {
+      const { program, harnessCmd } = productionHarness(async () => {}, undefined, async () => {});
+      await program.parseAsync(['node', 'elanous', 'harness', 'ask', '/goals/a.md', '--seat', 'OP', ...args]);
+      return harnessCmd.commands.find((command) => command.name() === 'ask')!.opts();
+    };
+    const taken = await parsed('--urgent', 'the cut is at four', '--commit-only', '--minutes', '30', '--whole', '--measures', 'A');
+    expect(taken).toMatchObject({ urgent: 'the cut is at four' });
+    expect(fleetUnsupportedOptions(taken)).toEqual([]);
+    expect(fleetUnsupportedOptions(await parsed('--urgent', 'now', '--target', 'elsewhere'))).toEqual(['target']);
+  });
+
   test('ask help exposes exactly the landed launch knobs (a new option must be added here on purpose)', () => {
     const { harnessCmd } = productionHarness(async () => {}, undefined, async () => {});
     const ask = harnessCmd.commands.find((command) => command.name() === 'ask');
 
     expect(ask?.options.map((option) => option.long)).toEqual([
+      '--commit-only',
+      '--minutes',
+      '--whole',
+      '--urgent',
+      '--measures',
       '--json',
       '--base',
       '--no-auto-merge',
@@ -463,7 +480,8 @@ describe('harness CLI sink hook', () => {
   test('plan help shares the ask/say common launch knobs and adds only role-llm', () => {
     const { harnessCmd } = productionHarness(async () => {}, undefined, async () => {}, async () => {}, async () => {});
     const options = (name: string) => harnessCmd.commands.find((command) => command.name() === name)!.options.map((option) => option.long);
-    const common = options('ask').slice(0, 7);
+    expect(options('ask').slice(0, 5)).toEqual(['--commit-only', '--minutes', '--whole', '--urgent', '--measures']);
+    const common = options('ask').slice(5, 12);
 
     expect(options('say').slice(0, 7)).toEqual(common);
     expect(common).toEqual(['--json', '--base', '--no-auto-merge', '--merge-by-host', '--observe-only', '--no-supervise', '--dry-run']);

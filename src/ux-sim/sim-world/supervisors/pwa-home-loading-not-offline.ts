@@ -1,6 +1,6 @@
 // PWA-HOME-LOADING-NOT-OFFLINE (0.4.24 · P1): «홈이 첫 응답 전에 «Can't reach Elanous» red 라인을 보인다».
 // 실제 진입점: DesktopHome(apps/pwa) — healthStrip(apps/pwa/src/lib/desktop-home.ts)은 body 가 null 이면
-// 즉시 red 라인("Can't reach Elanous")을 내보낸다. 수리는 load 미해결 동안 로딩 라인("Loading Elanous…")을
+// 즉시 red 라인("Can't reach Elanous")을 내보낸다. 수리는 load 미해결 동안 로딩 라인("Looking at what is going on…")을
 // 보이는 것 — 판정을 렌더 여부가 아니라 요청 상태에서 한다.
 // REAL: DesktopHome 렌더 ⊕ healthStrip — 실제 라벨 문자열 그대로 관측. FAKE: client(fetchJson 제어)·
 //   window(가짜 타이머·location)·daemon 문맥 — 장면이 주입하는 동적 값. No shadow mode.
@@ -125,15 +125,15 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     // (1) 첫 홈 요청이 15초 미해결인 동안 — 로딩 라인, red 라인 부재(핵심 결함 단언 · 수리 끄면 RED).
     const home = await mountHome();
     strictEqual(home.paths.includes('/v1/desktop/home'), true, '첫 홈 요청이 발생해야 한다');
-    strictEqual(home.text().includes('Loading Elanous…'), true, '요청 미해결 동안 로딩 라인이 보여야 한다');
+    strictEqual(home.text().includes('Looking at what is going on…'), true, '요청 미해결 동안 로딩 라인이 보여야 한다');
     strictEqual(home.text().includes("Can't reach Elanous"), false, '미해결 동안 red 라인이 뜨면 안 된다 — 셀 결함의 직접 단언');
     strictEqual(home.text().includes('Elanous is not answering right now.'), false, '미해결 동안 실패 문구도 부재');
     await home.advance(15_000);
-    strictEqual(home.text().includes('Loading Elanous…'), true, '15초 미해결 후에도 로딩 유지');
+    strictEqual(home.text().includes('Looking at what is going on…'), true, '15초 미해결 후에도 로딩 유지');
     strictEqual(home.text().includes("Can't reach Elanous"), false, '15초 미해결 후에도 red 라인 부재');
     // (2) 첫 응답 — 로딩 종료·running 표시.
     await reactTestRenderer.act(async () => { home.pending[0]!.resolve(homeResponse); });
-    strictEqual(home.text().includes('Loading Elanous…'), false, '첫 응답 후 로딩 종료');
+    strictEqual(home.text().includes('Looking at what is going on…'), false, '첫 응답 후 로딩 종료');
     strictEqual(home.text().includes('Elanous is running'), true, '첫 응답 후 running 표시');
     strictEqual(home.text().includes("Can't reach Elanous"), false, '응답 후 red 라인 부재');
     await home.unmount();
@@ -141,7 +141,7 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     const refused = await mountHome();
     strictEqual(refused.pending.length, 1, '거부 시나리오의 첫 요청');
     await reactTestRenderer.act(async () => { refused.pending[0]!.reject(new Error('ECONNREFUSED')); });
-    strictEqual(refused.text().includes('Loading Elanous…'), false, '거부 후에는 로딩이 아니다');
+    strictEqual(refused.text().includes('Looking at what is going on…'), false, '거부 후에는 로딩이 아니다');
     strictEqual(refused.text().includes("Can't reach Elanous"), true, '거부된 연결은 Can\'t reach Elanous 표시');
     await refused.unmount();
     // (4) 프로젝트 A 요청 대기 중 B 로 전환하면 A 의 지연 응답은 무시하고, 동일 목적지 B 의 느린 첫 응답은 허용한다.

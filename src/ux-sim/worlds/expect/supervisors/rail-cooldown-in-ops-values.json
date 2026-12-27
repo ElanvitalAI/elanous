@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-COOLDOWN-IN-OPS-VALUES": {
+      "expect": "green",
+      "reason": "A runtime cooldown change releases a pending rail request on the next tick; the held emit names the reason and release time.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

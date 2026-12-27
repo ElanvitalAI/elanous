@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: TERMINAL-VIEW-COMES-BACK-EVERY-TIME
+    module: src/ux-sim/sim-world/desktop/TERMINAL-VIEW-COMES-BACK-EVERY-TIME.ts

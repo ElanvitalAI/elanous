@@ -9,12 +9,16 @@
 // 세 얼굴: 관측 = Finding[] ⊕ ledger 행 · 판단 근거 = graphs/policies/job-overrun-reaper.yaml ⊕ job-kinds.yaml ⊕ 호스트 원장 knob ·
 //   수복과 인계 = groupKillScript(정확한 pgid · 접두어 재대조 · TERM → 유예 → KILL → 남은 수) ⊕ strikeVerdicts.
 import { parse } from 'yaml';
+import {
+  DEFAULT_WIDE_ROOTS, extractSearchTargets, extractShellBody, isWideSearchTarget, splitShellSegments, unwrapCommandPrefix,
+} from '../../shell-primitive/wide-search-trap.js';
 import type { Proc, Registration } from '../reap/index.js';
 
 export interface KindCapFrom { readonly file: string; readonly path: string; readonly unit: 'ms' | 'sec' | 'min' }
 export interface KindCapDecl { readonly timeoutMin?: number; readonly from?: KindCapFrom }
 export interface SearchWatchPolicy {
   readonly maxAgeSec: number;
+  readonly maxAgeWithReceiverSec: number;
   readonly binaries: readonly string[];
   readonly hqRoots: readonly string[];
   readonly indexHint: string;
@@ -83,6 +87,7 @@ export function parseOverrunPolicy(text: string, factorRange?: { min: number; ma
     const sw = rec(d.search_watch, 'search_watch');
     searchWatch = {
       maxAgeSec: pos(sw.max_age_sec, 'search_watch.max_age_sec'),
+      maxAgeWithReceiverSec: pos(sw.max_age_with_receiver_sec, 'search_watch.max_age_with_receiver_sec'),
       binaries: strList(sw.binaries, 'search_watch.binaries'),
       hqRoots: strList(sw.hq_roots, 'search_watch.hq_roots'),
       indexHint: str(sw.index_hint, 'search_watch.index_hint'),
@@ -133,7 +138,7 @@ export type Finding =
   | (JobRef & { readonly verdict: 'ungrouped'; readonly ageMin: number; readonly capMin: number; readonly limitMin: number; readonly why: string })
   | (JobRef & { readonly verdict: 'no-cap'; readonly ageMin: number })
   | (JobRef & { readonly verdict: 'pid-reused'; readonly why: string })
-  | { readonly host: string; readonly verdict: 'search-overrun'; readonly pid: number; readonly pgid: number; readonly ageSec: number; readonly cmd: string; readonly minAgeSec: number; readonly seat?: string }
+  | { readonly host: string; readonly verdict: 'search-overrun'; readonly pid: number; readonly pgid: number; readonly ageSec: number; readonly cmd: string; readonly minAgeSec: number; readonly hasReceiver?: boolean; readonly seat?: string; readonly why?: string }
   | { readonly host: string; readonly verdict: 'search-active'; readonly pid: number; readonly pgid: number; readonly ageSec: number; readonly cmd: string; readonly seat?: string; readonly why: string }
   | { readonly host: string; readonly verdict: 'unmeasurable'; readonly why: string };
 export type OverrunFinding = Extract<Finding, { verdict: 'overrun' }>;
@@ -311,99 +316,59 @@ export function passCounts(findings: readonly Finding[]): {
   };
 }
 
-const WRAPPER_BINS = new Set(['env', 'nice', 'ionice', 'nohup', 'command', 'exec']);
+const SHELL_BINS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 
-function tokenizeCommand(command: string): string[] {
-  const out: string[] = [];
-  const re = /'([^']*)'|"([^"]*)"|(\S+)/gu;
-  for (const m of command.matchAll(re)) out.push(m[1] ?? m[2] ?? m[3] ?? '');
-  return out;
-}
-
-const GREP_VALUE_LONG_FLAGS = new Set([
-  '--regexp', '--file', '--max-count', '--after-context', '--before-context', '--context',
-  '--include', '--exclude', '--exclude-dir', '--exclude-from', '--label', '--binary-files',
-  '--color', '--colour', '--devices', '--directories', '--glob', '--iglob', '--type',
-  '--type-not', '--type-add', '--threads', '--max-columns', '--encoding', '--replace',
-  '--path-separator', '--sort', '--sortr', '--engine', '--pre', '--pre-glob', '--hostname-bin',
-]);
-
-function extractSearchTargets(bin: string, args: readonly string[]): string[] {
-  if (bin === 'find') {
-    const targets: string[] = [];
-    let afterDoubleDash = false;
-    for (let k = 0; k < args.length; k++) {
-      const arg = args[k]!;
-      if (!afterDoubleDash && targets.length === 0) {
-        if (arg === '--') { afterDoubleDash = true; continue; }
-        if (arg === '-D') { k++; continue; }
-        if (arg === '-H' || arg === '-L' || arg === '-P' || /^-O\d*$/u.test(arg)) continue;
-      }
-      if (arg === '!' || arg === '(' || arg.startsWith('-')) break;
-      targets.push(arg);
-    }
-    return targets;
-  }
-
-  const shortValueFlags = bin === 'rg'
-    ? new Set(['e', 'f', 'm', 'A', 'B', 'C', 'g', 't', 'T', 'j', 'M', 'E', 'r'])
-    : new Set(['e', 'f', 'm', 'A', 'B', 'C', 'd', 'D']);
-  let hasExplicitPattern = false;
-  let afterDoubleDash = false;
-  const positionals: string[] = [];
-  for (let k = 0; k < args.length; k++) {
-    const arg = args[k]!;
-    if (!afterDoubleDash && arg === '--') { afterDoubleDash = true; continue; }
-    if (!afterDoubleDash && arg.startsWith('--')) {
-      const eq = arg.indexOf('=');
-      const flag = eq >= 0 ? arg.slice(0, eq) : arg;
-      if (flag === '--regexp' || flag === '--file') hasExplicitPattern = true;
-      if (eq < 0 && GREP_VALUE_LONG_FLAGS.has(flag)) k++;
-      continue;
-    }
-    if (!afterDoubleDash && arg.startsWith('-') && arg.length > 1) {
-      let takesNext = false;
-      for (let c = 1; c < arg.length; c++) {
-        const ch = arg[c]!;
-        if (ch === 'e' || ch === 'f') hasExplicitPattern = true;
-        if (shortValueFlags.has(ch)) {
-          takesNext = c === arg.length - 1;
-          break;
-        }
-      }
-      if (takesNext) k++;
-      continue;
-    }
-    positionals.push(arg);
-  }
-  return hasExplicitPattern ? positionals : positionals.slice(1);
-}
-
-/** Pure: true when `command` invokes a watched search binary across an HQ-wide root (never a narrow subpath). */
-export function isHqWideSearch(command: string, sw: SearchWatchPolicy): boolean {
-  const tokens = tokenizeCommand(command);
-  let i = 0;
-  while (i < tokens.length) {
-    const t = tokens[i]!;
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(t)) { i++; continue; }
-    const base = t.split('/').pop() ?? t;
-    if (WRAPPER_BINS.has(base)) { i++; continue; }
-    if (base === 'timeout') { i += 2; continue; }
-    break;
-  }
-  const binToken = tokens[i];
+function isWideSegment(seg: readonly string[], sw: SearchWatchPolicy, depth: number, cwd?: string): boolean {
+  const words = unwrapCommandPrefix(seg);
+  const binToken = words[0];
   if (!binToken) return false;
+  const body = extractShellBody(words);
+  if (body !== undefined) return depth <= 4 && isHqWideSearch(body, sw, depth + 1, cwd);
   const bin = binToken.split('/').pop() ?? binToken;
   if (!sw.binaries.includes(bin)) return false;
+  const { targets, implicitDot } = extractSearchTargets(bin, words.slice(1));
+  const roots = [...sw.hqRoots, ...DEFAULT_WIDE_ROOTS];
+  const candidates = implicitDot && cwd ? ['.'] : targets;
+  return candidates.some((arg) => isWideSearchTarget(arg, cwd, roots));
+}
 
-  const rootBasenames = new Set(sw.hqRoots.map((r) => r.replace(/\/+$/u, '').split('/').pop()!).filter(Boolean));
-  const normalizedRoots = new Set(sw.hqRoots.map((r) => r.replace(/\/+$/u, '')));
-  for (const arg of extractSearchTargets(bin, tokens.slice(i + 1))) {
-    const clean = arg === '/' ? '/' : arg.replace(/\/+$/u, '');
-    if (clean === '~' || clean === '/') return true;
-    if (normalizedRoots.has(clean)) return true;
-    const last = clean.split('/').pop() ?? '';
-    if (rootBasenames.has(last) && (clean === last || clean.endsWith(`/${last}`))) return true;
+/** Pure: true when `command` invokes a watched search binary across an HQ-wide, state, or home root (never a narrow subpath). */
+export function isHqWideSearch(command: string, sw: SearchWatchPolicy, depth = 0, cwd?: string): boolean {
+  if (depth > 4) return false;
+  for (const seg of splitShellSegments(command)) {
+    if (isWideSegment(seg, sw, depth, cwd)) return true;
+  }
+  return false;
+}
+
+function procBinName(command: string): string {
+  const seg = splitShellSegments(command)[0];
+  const first = seg?.[0] ?? '';
+  return (first.split('/').pop() ?? first).replace(/^-/u, '');
+}
+
+/** `bash -s`, `sh -c …`: a shell that somebody fed. A shell that runs a script file, or one that a person sits at, is a launcher of its own (launchd starts such scripts with parent 1). */
+function isFedShell(command: string): boolean {
+  if (!SHELL_BINS.has(procBinName(command))) return false;
+  for (const word of command.trim().split(/\s+/u).slice(1)) {
+    if (!word.startsWith('-')) return false;
+    if (/^-[^-]*[sc]/u.test(word)) return true;
+  }
+  return false;
+}
+
+/** Pure: true when the search's launcher is confirmed gone (ppid 1, or only orphaned fed shells such as `bash -s` above it).
+ *  Terminal-attached commands (`tty` set) and processes whose launcher is unknown (`ppid > 1` not in `procByPid`, or invalid `ppid`) stay untouched. */
+export function isSearchLauncherGone(p: Proc, procByPid: ReadonlyMap<number, Proc>): boolean {
+  if (p.tty && p.tty !== '?' && p.tty !== '??' && p.tty !== '-') return false;
+  let cur: Proc = p;
+  for (let depth = 0; depth < 16; depth++) {
+    if (!Number.isSafeInteger(cur.ppid) || cur.ppid <= 0) return false;
+    if (cur.ppid === 1) return true;
+    const parent = procByPid.get(cur.ppid);
+    if (!parent) return false;
+    if (!isFedShell(parent.command)) return false;
+    cur = parent;
   }
   return false;
 }
@@ -419,7 +384,7 @@ export function extractSearchSeat(command: string): string | undefined {
 /**
  * Pure: inspect every reachable host's process table for HQ-wide searches older than `sw.maxAgeSec`.
  * - If an output receiver is active → `search-active` (notify, never kill).
- * - Else if orphaned (`ppid <= 1` or parent dead) → `search-overrun` (reap ONLY that single PID).
+ * - Else if launcher is gone (directly or via orphaned shell such as `bash -s`) → `search-overrun` (reap ONLY that single PID).
  */
 export function planSearchWatches(
   snaps: readonly HostSnapshot[],
@@ -429,21 +394,31 @@ export function planSearchWatches(
 ): Finding[] {
   const out: Finding[] = [];
   const capMs = sw.maxAgeSec * 1000;
+  const receiverCapMs = sw.maxAgeWithReceiverSec * 1000;
   for (const snap of snaps) {
     if (!snap.reachable) continue;
-    const alive = new Set(snap.procs.map((p) => p.pid));
+    const procByPid = new Map(snap.procs.map((p) => [p.pid, p] as const));
     for (const p of snap.procs) {
       if (p.pid <= 1 || isZombie(p) || self.has(p.pid)) continue;
-      if (!isHqWideSearch(p.command, sw) || p.ageMs < capMs) continue;
+      if (!isHqWideSearch(p.command, sw, 0, p.cwd) || p.ageMs < capMs) continue;
       const seat = extractSearchSeat(p.command);
       const ageSec = Math.round(p.ageMs / 1000);
       const cmd = p.command.slice(0, 200);
-      if (hasReceiver(snap.host, p.pid, snap.procs)) {
+      const receiver = hasReceiver(snap.host, p.pid, snap.procs);
+      if (receiver && p.ageMs < receiverCapMs) {
         out.push({ host: snap.host, verdict: 'search-active', pid: p.pid, pgid: p.pgid, ageSec, cmd, ...(seat ? { seat } : {}), why: 'output receiver active — not killed' });
         continue;
       }
-      if (p.ppid <= 1 || !alive.has(p.ppid)) {
-        out.push({ host: snap.host, verdict: 'search-overrun', pid: p.pid, pgid: p.pgid, ageSec, cmd, minAgeSec: Math.max(0, Math.floor((p.ageMs - 5_000) / 1000)), ...(seat ? { seat } : {}) });
+      if (isSearchLauncherGone(p, procByPid)) {
+        const limitSec = receiver ? sw.maxAgeWithReceiverSec : sw.maxAgeSec;
+        const why = receiver
+          ? `active output receiver search exceeded ${limitSec}s (${ageSec}s)`
+          : `orphaned root search without output receiver exceeded ${limitSec}s (${ageSec}s)`;
+        out.push({
+          host: snap.host, verdict: 'search-overrun', pid: p.pid, pgid: p.pgid, ageSec, cmd,
+          minAgeSec: Math.max(0, Math.floor((p.ageMs - 5_000) / 1000)),
+          hasReceiver: receiver, why, ...(seat ? { seat } : {}),
+        });
       }
     }
   }
@@ -452,7 +427,7 @@ export function planSearchWatches(
 
 /**
  * Pure: host shell script that ends ONE orphaned HQ-wide search PID (never `-pgid`, never `pkill`).
- * Re-verifies alive, non-zombie, command prefix, minAgeSec, and orphan status right before signalling.
+ * Re-verifies alive, non-zombie, command prefix, minAgeSec, and gone launcher (walking up orphaned shell wrappers such as `bash -s`) right before signalling.
  */
 export function singlePidKillScript(f: Pick<SearchOverrunFinding, 'pid' | 'cmd' | 'minAgeSec'>, graceSec: number, prefixChars: number): string {
   const p = Math.floor(f.pid);
@@ -463,11 +438,25 @@ export function singlePidKillScript(f: Pick<SearchOverrunFinding, 'pid' | 'cmd' 
     `p=${p}; exp=${sq(f.cmd.slice(0, prefixChars))}`,
     'kill -0 "$p" 2>/dev/null || { echo "GONE"; exit 0; }',
     'st=$(ps -o stat= -p "$p" 2>/dev/null); case "$st" in Z*) echo "GONE"; exit 0;; esac',
-    `c=$(ps -o command= -p "$p" 2>/dev/null | cut -c1-${prefixChars}); pp=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')`,
+    `c=$(ps -o command= -p "$p" 2>/dev/null | cut -c1-${prefixChars})`,
     `et=$(ps -o etime= -p "$p" 2>/dev/null | awk -F'[-:]' '{n=NF; s=$n+$(n-1)*60; if(n>=3)s+=$(n-2)*3600; if(n>=4)s+=$(n-3)*86400; print s}')`,
     '[ "$c" = "$exp" ] || { echo "REFUSED command"; exit 0; }',
     `[ -n "$et" ] && [ "$et" -ge ${minAge} ] || { echo "REFUSED younger than watch cap"; exit 0; }`,
-    'if [ -n "$pp" ] && [ "$pp" -gt 1 ] && kill -0 "$pp" 2>/dev/null; then echo "REFUSED parent alive"; exit 0; fi',
+    'cur="$p"; depth=0',
+    'while [ "$depth" -lt 16 ]; do',
+    '  pp=$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d \' \')',
+    '  [ -n "$pp" ] || { echo "REFUSED unknown parent"; exit 0; }',
+    '  [ "$pp" -eq 1 ] && break',
+    '  pc=$(ps -o comm= -p "$pp" 2>/dev/null | awk -F/ \'{print $NF}\' | sed \'s/^-//\')',
+    '  [ -n "$pc" ] || break',
+    '  case "$pc" in sh|bash|zsh|dash|ksh) ;; *) echo "REFUSED parent alive"; exit 0 ;; esac',
+    // Only a fed shell (`-s`, `-c`) can be left behind; one that runs a script file is at work.
+    '  fed=; set -f; set -- $(ps -o args= -p "$pp" 2>/dev/null); set +f; [ "$#" -gt 0 ] && shift',
+    '  for a in "$@"; do case "$a" in --*) ;; -*[sc]*) fed=1; break ;; -*) ;; *) break ;; esac; done',
+    '  [ -n "$fed" ] || { echo "REFUSED parent alive"; exit 0; }',
+    '  cur="$pp"; depth=$((depth + 1))',
+    'done',
+    'if [ "$depth" -ge 16 ]; then echo "REFUSED parent alive"; exit 0; fi',
     'kill -TERM "$p" 2>/dev/null; echo TERM',
     `sleep ${Math.max(0, graceSec)}`,
     `n=$(${count}); if [ "$n" -gt 0 ]; then kill -KILL "$p" 2>/dev/null; echo KILL; sleep 1; fi`,

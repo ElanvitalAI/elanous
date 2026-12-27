@@ -4,6 +4,9 @@
 // map → no registered row. Expected values are literals counted from how the universe is built (rule 11).
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { brain, loadDoctor } from '../bottleneck-doctor/live.js';
+import { brain as splitBrain } from '../bottleneck-doctor/live-brain.js';
+import { loadDoctor as splitLoadDoctor } from '../bottleneck-doctor/live-policy.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseLivenessPolicy } from '../pin-liveness/index.js';
@@ -328,6 +331,25 @@ describe('HOT-FILE-SPLIT structure receipt', () => {
     const r = splitStructureReceipt([mod('a/x.ts', [])], RP);
     expect(r.ok).toBe(false);
     expect(r.reason).toContain('모듈 1');
+  });
+  test('the live doctor split retains its responsibilities and has a cycle-free reference receipt', () => {
+    const root = join(import.meta.dir, '../../..');
+    const dir = 'src/kit/bottleneck-doctor';
+    // The split's reference graph, including the shared doctor types and judge module.
+    const paths = ['live.ts', 'live-brain.ts', 'live-policy.ts', 'judge-kpi.ts', 'index.ts'].map(p => `${dir}/${p}`);
+    const mods = paths.map(path => ({ path, text: readFileSync(join(root, path), 'utf8') }));
+    const receipt = splitStructureReceipt(mods, RP);
+    const live = `${dir}/live.ts`, brainPath = `${dir}/live-brain.ts`, policyPath = `${dir}/live-policy.ts`;
+    expect(brain).toBe(splitBrain);
+    expect(loadDoctor).toBe(splitLoadDoctor);
+    expect(mods.find(m => m.path === brainPath)?.text).toMatch(/export\s+async\s+function\s+brain\s*\(/);
+    expect(mods.find(m => m.path === policyPath)?.text).toMatch(/export\s+function\s+loadDoctor\s*\(/);
+    expect(receipt.edges).toContainEqual([live, brainPath]);
+    expect(receipt.edges).toContainEqual([live, policyPath]);
+    expect(receipt.modules.every(m => m.lines > 0)).toBe(true);
+    expect(receipt.cycles).toEqual([]);
+    expect(receipt.ok).toBe(true);
+    console.log('live doctor structure receipt:', JSON.stringify(receipt));
   });
   test('the real split of src/kit/review-mix/supply.sim.test.ts: ≥ 2 modules · cycles 0', () => {
     const paths = ['src/kit/review-mix/supply.sim.test.ts', 'src/kit/review-mix/supply-agy.sim.test.ts', 'src/kit/review-mix/supply-identity.sim.test.ts', 'test/fixtures/review-mix-supply-sim-fixtures.ts'];

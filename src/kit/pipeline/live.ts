@@ -51,7 +51,7 @@ export function liveBoardSources(stateRoot: string, now: number): BoardSources |
     let deskScale: unknown;
     let deskRead = false;
     return {
-      now, phase: active.phase, rows: rows as unknown as BoardSources['rows'], slots: readJson(sl.stageSlotsSnapshotPath(stateRoot)),
+      now, phase: active.phase, targets: active.targets, rows: rows as unknown as BoardSources['rows'], slots: readJson(sl.stageSlotsSnapshotPath(stateRoot)),
       lane: (actor, stage) => {
         if (actor !== 'GATE-DESK') return null;
         if (!deskRead) { deskScale = readJson(join(stateRoot, 'gate-desk', 'last-scale.json')); deskRead = true; }
@@ -178,6 +178,22 @@ function applyStageDecision(stateRoot: string, d: StageCapacityDecision, now: Da
   const op = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
   const opk = require('../op-phase/index.js') as typeof import('../op-phase/index.js');
   if (d.route === 'owner') return `${d.stage} ${d.state} → ${d.owner} 몫(상한 고정) — ${d.why}`;
+  if (d.route === 'op-cause') {
+    const key = `pipeline-starvation:${d.stage}`;
+    return op.opCard(
+      stateRoot,
+      {
+        kind: 'info',
+        of: `stage-starvation:${d.stage}`,
+        key,
+        sig: key,
+        refs: [`pipeline:${d.stage}`],
+        body: `[COS · Stage Starvation] ${d.stage} (${d.actor}) — ${d.why}\nAction: inspect upstream supply for ${d.stage} (${d.actor})`,
+      },
+      now,
+      deps.mail ? { mail: deps.mail } : {},
+    );
+  }
   const { policy, active } = op.liveActive(stateRoot, now.getTime());
   const at = now.toISOString();
   if (d.route === 'auto') {

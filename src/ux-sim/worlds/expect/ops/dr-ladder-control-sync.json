@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DR-LADDER-CONTROL-SYNC": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Healthy mshq closes the cloud incident silently and dream runs the ladder from main."
+    }
+  }
+}

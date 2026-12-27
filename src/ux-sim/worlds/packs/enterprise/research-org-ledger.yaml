@@ -1,5 +1,0 @@
-schema: 1
-world: enterprise
-scenarios:
-  - id: RESEARCH-ORG-LEDGER
-    module: src/ux-sim/sim-world/enterprise/research-org-ledger.ts

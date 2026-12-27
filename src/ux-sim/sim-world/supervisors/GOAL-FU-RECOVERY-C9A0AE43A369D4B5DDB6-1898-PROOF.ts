@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fleetMissionCheckoutScript } from '../../../kit/fleet-conductor/index.js';
 import { proposalGoalText } from '../../../kit/fleet-conductor/foreign-pr.js';
 import { loadFleetConductorPolicy, missionLaunchScript } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { installCapsulePush } from '../../../worker/capsule-pre-push.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -96,6 +97,41 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert(readFileSync(join(work, 'diff-refused'), 'utf8').includes('outside target 4/3: o1, o2, o3, o4'));
       }
 
+      // Exercise the installed Git hook itself with a configured repair remote
+      // distinct from origin, which deliberately remains stale.
+      {
+        const work = join(root, 'hook-checkout');
+        execFileSync('git', ['clone', '-q', remote, work]);
+        const runGit = (...args: string[]) => execFileSync('git', args, { cwd: work, encoding: 'utf8' }).trim();
+        runGit('config', 'user.name', 'sim'); runGit('config', 'user.email', 'sim@example.invalid');
+        runGit('fetch', '-q', 'origin', 'refs/pull/7/head:refs/heads/repair');
+        runGit('checkout', '-q', 'repair');
+        writeFileSync(join(work, 't1'), 'owner\nfixed\n');
+        runGit('add', 't1'); runGit('commit', '-qm', 'fix');
+        runGit('merge', '-q', '--no-edit', m1);
+        const hooks = installCapsulePush(work)!;
+        writeFileSync(join(hooks, 'repair-head'), head);
+        writeFileSync(join(hooks, 'repair-base'), m0);
+        const settings = JSON.parse(readFileSync(join(hooks, 'settings.json'), 'utf8')) as { repairRemote: string };
+        // Model a capsule configured to repair from a named upstream; the hook
+        // reads this same installed setting in production.
+        settings.repairRemote = 'repair-upstream';
+        writeFileSync(join(hooks, 'settings.json'), JSON.stringify(settings));
+        runGit('remote', 'add', settings.repairRemote, remote);
+        runGit('fetch', '-q', settings.repairRemote, 'main');
+        runGit('update-ref', 'refs/remotes/origin/main', m0);
+        const pushed = spawnSync('git', ['push', 'origin', 'HEAD:refs/heads/hook-proof'], { cwd: work, encoding: 'utf8', timeout: 30000 });
+        ctx.recorder.event('repair.installed-hook', { status: pushed.status, stderr: pushed.stderr });
+        const refusal = existsSync(join(hooks, 'diff-refused')) ? readFileSync(join(hooks, 'diff-refused'), 'utf8') : '';
+        assert.equal(pushed.status, 0, `expected installed repair hook to accept merged main; observed status ${pushed.status}: ${refusal || pushed.stderr}`);
+        assert.equal(runGit('ls-remote', 'origin', 'refs/heads/hook-proof').split('\t')[0], runGit('rev-parse', 'HEAD'), 'expected accepted repair to reach remote');
+        for (const name of ['o1', 'o2', 'o3', 'o4']) writeFileSync(join(work, name), 'outside\n');
+        runGit('add', '.'); runGit('commit', '-qm', 'outside');
+        const outside = spawnSync('git', ['push', 'origin', 'HEAD:refs/heads/hook-proof'], { cwd: work, encoding: 'utf8', timeout: 30000 });
+        const outsideReason = existsSync(join(hooks, 'diff-refused')) ? readFileSync(join(hooks, 'diff-refused'), 'utf8') : '';
+        assert.notEqual(outside.status, 0, `expected installed hook to refuse four real outside files; observed status ${outside.status}`);
+        assert.match(outsideReason, /outside target 4\/3: o1, o2, o3, o4/, `expected actual outside files named; observed ${outsideReason}`);
+      }
       return { ok: true };
     } finally {
       rmSync(root, { recursive: true, force: true });

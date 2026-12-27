@@ -7,21 +7,21 @@ import { promptVerifiedAppDeploymentOwner, promptVerifiedOwner } from './meta-ap
 const req = (auth?: string) => new Request('http://x/v1/prompt', { method: 'POST', headers: auth ? { authorization: auth } : {} });
 
 describe('promptVerifiedOwner', () => {
-  test('a matching bearer token alone yields no owner', () => {
-    expect(promptVerifiedOwner(req('Bearer secret'), { bearerToken: 'secret' })).toBeUndefined();
+  test('a matching bearer token alone yields no owner', async () => {
+    expect(await promptVerifiedOwner(req('Bearer secret'), { bearerToken: 'secret' })).toBeUndefined();
   });
-  test('only the server-side verifier grants an owner', () => {
-    expect(promptVerifiedOwner(req('Bearer secret'), { bearerToken: 'secret', resolveVerifiedOwner: () => ({ id: ' owner:me ' }) })).toEqual({ id: 'owner:me' });
-    expect(promptVerifiedOwner(req(), { resolveVerifiedOwner: () => ({ id: '  ' }) })).toBeUndefined();
+  test('only the server-side verifier grants an owner', async () => {
+    expect(await promptVerifiedOwner(req('Bearer secret'), { bearerToken: 'secret', resolveVerifiedOwner: () => ({ id: ' owner:me ' }) })).toEqual({ id: 'owner:me' });
+    expect(await promptVerifiedOwner(req(), { resolveVerifiedOwner: () => ({ id: '  ' }) })).toBeUndefined();
   });
-  test('deployment owner is resolved for the server-selected app, with complete member-plan receipt', () => {
+  test('deployment owner is resolved for the server-selected app, with complete member-plan receipt', async () => {
     const resolveVerifiedOwner = (_request: Request, appSlug = '') => ({
       id: 'member-1', appSlug, memberId: 'member-1', userSlug: 'alice', plan: 'free', entitlements: {},
     });
-    const owner = promptVerifiedAppDeploymentOwner(req(), { resolveVerifiedOwner });
+    const owner = await promptVerifiedAppDeploymentOwner(req(), { resolveVerifiedOwner });
     expect(owner?.appSlug).toBe('lecture-scrap');
     expect(owner).toMatchObject({ id: 'member-1', memberId: 'member-1', userSlug: 'alice', plan: 'free', entitlements: {} });
-    expect(promptVerifiedAppDeploymentOwner(req(), { resolveVerifiedOwner: (_request, appSlug) => ({
+    expect(await promptVerifiedAppDeploymentOwner(req(), { resolveVerifiedOwner: (_request, appSlug) => ({
       id: 'member-1', appSlug: `${appSlug}-spoofed`, memberId: 'member-1', userSlug: 'alice', plan: 'free', entitlements: {},
     }) })).toBeUndefined();
   });

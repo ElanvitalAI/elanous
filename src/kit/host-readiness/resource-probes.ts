@@ -44,7 +44,9 @@ D=$(dev ${WORK_ROOT})
 [ -n "$D" ] && [ "$D" != "$(dev /)" ] && { [ -z "\${TMPDIR:-}" ] || [ "$D" = "$(dev "$TMPDIR")" ]; } && echo data_disk=ok`,
   `B="$HOME/mirror/elanous-agent.git"
 if [ -n "$R" ] && [ -w "$B/objects" ] && [ -w "$B/refs" ] && [ "$(git -C "$B" rev-parse --is-bare-repository 2>/dev/null)" = true ]; then
-  git -C "$B" rev-parse --verify -q "refs/heads/main^{commit}" >/dev/null &&
+  sha=$(git -C "$B" rev-parse --verify -q "refs/heads/main^{commit}") &&
+  timestamp=$(git -C "$B" show -s --format=%ct "$sha") &&
+  echo "gate_mirror_main=$sha" && echo "gate_mirror_main_epoch=$timestamp" && echo "gate_mirror_now=$(date +%s)" &&
   # A dry run misses receive-hook failures. Send only an empty blob and remove only our own ref.
   (ref=refs/elanous/readiness/$(node -p 'require("crypto").randomUUID()') &&
    oid=$(git -C "$R" hash-object -w --stdin </dev/null) &&

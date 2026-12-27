@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { askedRow, askedState, askStopFile, askTerms, readAskStop, stopAsked, type AskStopIo } from '../../../kit/fleet-conductor/ask-terms.js';
 import { conductorOverflowFleet, withConductorLock } from '../../../kit/fleet-conductor/external-goal.js';
 import { nodeHarvest, nodePlace, readLedger, sendShipHere, takeShipTicketsFromLedger, writeShipResultToLedger, loadFleetConductorPolicy, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { measuresOn } from '../../../kit/fleet-conductor/measures.js';
 import { contractDocumentBlock } from '../../../kit/goal-contract/index.js';
 import { submitAskFleet } from '../../../self-dev/harness-ask-fleet.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
@@ -29,10 +30,10 @@ export async function world(root: string) {
     shipToHq: (input: Record<string, unknown>) => { ships.push(input); return { ok: true, pr: input.branchOnly ? 0 : 7, head: HEAD }; } } as unknown as ConductorPorts;
   const deps = (min: number): ConductorDeps => ({ dir, runId: `ask-${min}`, now: at(min), ports, checkpoint: loadSpotCheckpointPolicy(spotCheckpointPolicyPath(REPO)),
     policy: { ...policy, placement: { ...policy.placement, hostBatchesMax: 1, hostCoresPerBatch: 1 }, yield: { ...policy.yield, subagentShare: 0, explorationShare: 0 } } }) as unknown as ConductorDeps;
-  const ask = async (name: string, terms: Parameters<typeof askTerms>[0] = {}): Promise<string> => {
+  const ask = async (name: string, terms: Parameters<typeof askTerms>[0] = {}, heading = `Implement ${name} in src/example/${name}.ts`): Promise<string> => {
     const read = askTerms(terms, policy.board.askMinutesMax!); if ('refused' in read) return read.refused;
     const runId = `run-${name.toLowerCase()}`, fleet = conductorOverflowFleet({ dir, staleMin: policy.lock.staleMin, policy: {} as never, world: 'ops', version: 'ask', runId, now: () => at(0) });
-    const said = await submitAskFleet({ fleet, runId, goal: `Implement ${name} in src/example/${name}.ts\n\n${contractDocumentBlock(simCellContract(name))}`, host: 'one', why: 'sim', seat: 'OP', terms: read.terms, append: () => {} });
+    const said = await submitAskFleet({ fleet, runId, goal: `${heading}\n\n${contractDocumentBlock(simCellContract(name))}`, host: 'one', why: 'sim', seat: 'OP', terms: read.terms, append: () => {} });
     return said.ok ? runId : said.refused;
   };
   const told: string[] = [];
@@ -44,14 +45,14 @@ export async function world(root: string) {
   return { dir, deps, ask, io, told, launched, ships, ended, words, home: (h: string) => hostPathAbsolute(policy.placement.remoteWork, join(root, 'home', h)), goal: (runId: string): GoalRow => Object.values(readLedger({ dir } as ConductorDeps).goals).find(g => g.askRunId === runId)! };
 }
 
-const CASES: Record<string, { title: string; run(root: string): Promise<unknown>; ok(r: never): boolean }> = {
+const CASES: Record<string, { title: string; run(root: string): Promise<unknown>; want: unknown }> = {
   'REACH-THE-BODY': { title: 'Minutes, one body and no pull request reach the server with the goal',
     async run(root) {
       const w = await world(root); await w.ask('LONG', { minutes: 200, whole: true, commitOnly: true }); nodePlace(w.deps(1));
       await w.ask('PLAIN'); nodePlace(w.deps(2));
       const [long, plain] = ['LONG', 'PLAIN'].map(n => w.launched.find(x => String(x.goal.goal).includes(`Implement ${n} `)));
       return { long: [long?.goal.timeoutMin, long?.goal.indivisible, Object.keys(long?.env ?? {}).includes('ELANOUS_CAPSULE_SHIP')], plain: [plain?.goal.timeoutMin ?? null, plain?.goal.indivisible ?? null, Object.keys(plain?.env ?? {}).includes('ELANOUS_CAPSULE_SHIP')] };
-    }, ok: (r: { long: unknown[]; plain: unknown[] }) => JSON.stringify(r) === JSON.stringify({ long: [200, true, true], plain: [null, null, false] }) },
+    }, want: { long: [200, true, true], plain: [null, null, false] } },
   'COMMIT-COMES-BACK': { title: 'A commit-only goal ends with its commit at HQ, no pull request and no next body',
     async run(root) {
       const w = await world(root), out: unknown[] = [];
@@ -63,7 +64,7 @@ const CASES: Record<string, { title: string; run(root: string): Promise<unknown>
         nodePlace(w.deps(4)); out.push([said.status, said.commit, said.pr, Object.keys(l.pregates).length, w.launched.length]);
       }
       return out;
-    }, ok: (r: unknown) => JSON.stringify(r) === JSON.stringify([['done', { head: HEAD, ref: 'refs/heads/elanous/dev/QUIET' }, null, 0, 0], ['done', null, 7, 1, 0]]) },
+    }, want: [['done', { head: HEAD, ref: 'refs/heads/elanous/dev/QUIET' }, null, 0, 0], ['done', null, 7, 1, 0]] },
   'STOP-ONE': { title: 'Its asker ends one body by number: that one leaves its copy, the other goes on, and nobody else may end it',
     async run(root) {
       const w = await world(root), a = await w.ask('FIRST'), b = await w.ask('SECOND'); nodePlace(w.deps(1)); nodePlace(w.deps(2));
@@ -73,17 +74,23 @@ const CASES: Record<string, { title: string; run(root: string): Promise<unknown>
       w.ended.add(ga.host!); nodeHarvest(w.deps(6)); const launches = w.launched.length; nodePlace(w.deps(7));
       const end = w.goal(a);
       return { hosts: ga.host !== gb.host, other, mute, before, deaf, yes, none, file: existsSync(askStopFile(ga.id, w.home(ga.host!))), heard, end: [end.status, end.why, end.commit?.head], goes: w.goal(b).status, again: w.launched.length - launches };
-    }, ok: (r: unknown) => JSON.stringify(r) === JSON.stringify({ hosts: true, other: false, mute: false, before: 0, deaf: 'false,false', yes: true, none: null, file: true, heard: ['stop', null], end: ['failed', 'stopped by OP: written twice', HEAD], goes: 'placed', again: 0 }) },
+    }, want: { hosts: true, other: false, mute: false, before: 0, deaf: 'false,false', yes: true, none: null, file: true, heard: ['stop', null], end: ['failed', 'stopped by OP: written twice', HEAD], goes: 'placed', again: 0 } },
   'ONE-BODY-ONLY': { title: 'A commit-only goal whose body did not finish ends with the copy it left, and no next body starts',
     async run(root) {
       const w = await world(root), a = await w.ask('HALF', { commitOnly: true }); nodePlace(w.deps(1)); w.ended.add(w.goal(a).host!); nodeHarvest(w.deps(3)); nodePlace(w.deps(4));
       const g = w.goal(a); return { status: g.status, head: g.commit?.head, launches: w.launched.length };
-    }, ok: (r: unknown) => JSON.stringify(r) === JSON.stringify({ status: 'failed', head: HEAD, launches: 1 }) },
+    }, want: { status: 'failed', head: HEAD, launches: 1 } },
   'REFUSED-AT-ONCE': { title: 'Too many minutes are refused before a row exists, and a waiting goal leaves the line',
     async run(root) {
       const w = await world(root), long = await w.ask('TOO-LONG', { minutes: 300 }), rows = Object.keys(readLedger({ dir: w.dir } as ConductorDeps).goals).length, a = await w.ask('WAITS'), left = stopAsked(w.io, a, 'OP', 'not needed')?.ok;
-      nodePlace(w.deps(6)); return { long, rows, left, told: w.told.length, status: w.goal(a).status, launches: w.launched.length, said: JSON.parse(readFileSync(join(w.dir, 'ledger.json'), 'utf8')).goals[w.goal(a).id].why };
-    }, ok: (r: unknown) => JSON.stringify(r) === JSON.stringify({ long: '--minutes takes a whole number from 1 to 240', rows: 0, left: true, told: 0, status: 'failed', launches: 0, said: 'stopped by OP: not needed' }) },
+      nodePlace(w.deps(6));
+      let heldAsk!: Promise<string>;
+      withConductorLock(w.dir, 'other', at(0), w.deps(0).policy.lock.staleMin, () => {
+        heldAsk = w.ask('QUEUED', { measures: measuresOn(['OPEN-1'], 'sim', [{ id: 'OPEN-1', status: 'yellow' }]) });
+      });
+      const queuedRun = await heldAsk, qState = askedState(w.dir, queuedRun, '~/work');
+      return { long, rows, left, told: w.told.length, status: w.goal(a).status, launches: w.launched.length, said: JSON.parse(readFileSync(join(w.dir, 'ledger.json'), 'utf8')).goals[w.goal(a).id].why, queued: [queuedRun, qState?.status ?? null, qState?.why ?? null] };
+    }, want: { long: '--minutes takes a whole number from 1 to 240', rows: 0, left: true, told: 0, status: 'failed', launches: 0, said: 'stopped by OP: not needed', queued: ['run-queued', 'verified', 'waits in the line for the conductor’s next round'] } },
 };
 export const simWorldScenarios: readonly SimWorldScenario[] = Object.entries(CASES).map(([name, c]): SimWorldScenario => ({ id: `ASKED-GOAL-${name}`, title: c.title,
-  async run(ctx) { const r = await c.run(ctx.universeRoot); ctx.recorder.event('asked-goal', r as Record<string, unknown>); return c.ok(r as never) ? { ok: true as const } : { ok: false as const, reason: 'the goal did not go as its asker said', diff: JSON.stringify(r) }; } }));
+  async run(ctx) { const r = await c.run(ctx.universeRoot); ctx.recorder.event('asked-goal', r as Record<string, unknown>); return JSON.stringify(r) === JSON.stringify(c.want) ? { ok: true as const } : { ok: false as const, reason: 'the goal did not go as its asker said', diff: JSON.stringify({ r, want: c.want }) }; } }));

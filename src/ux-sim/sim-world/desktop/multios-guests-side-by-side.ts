@@ -24,6 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return { status: 0, stdout: `VM ${id} exist ${states.get(id)}\n` };
       };
       const host: OfficeHost = {
+          owner: 'fixture', target: pc => ({ handle: pc.id, stopInputs: async () => true, cancelJobs: async () => true, onReconnect: () => () => {} }),
         ledger: async () => ids.map(id => ({ id, tags: ['branch'] })),
         plan: async task => [{ layer: 'cim', task, readOnly: true }],
         stopped: () => stopped,

@@ -9,6 +9,7 @@ import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.share
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import type { DaemonClient } from '@/lib/daemon-client';
 import { SidebarNav } from './SidebarNav';
+import { featureTable } from '../../../../../src/members/feature-access-rules';
 
 const originals = { window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement, Node: globalThis.Node, Event: globalThis.Event,
   CustomEvent: globalThis.CustomEvent, navigator: globalThis.navigator, act: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT };
@@ -106,6 +107,17 @@ test('Utilities opens the first utility and lists the registry inside; Automatio
   expect(row('automations').getAttribute('href')).toBe('/automations');
 });
 
+test('a hidden utility is removed from its rail link and inside list', async () => {
+  const feature = featureTable.find((item) => item.id === 'absorb')!;
+  const previous = feature.state;
+  feature.state = 'hidden';
+  try {
+    await mount('/utility/');
+    expect(row('utilities').getAttribute('href')).not.toContain('id=absorb');
+    expect(host.querySelector('[data-el="desktop.rail.utilities.inside.absorb"]')).toBeNull();
+  } finally { feature.state = previous; }
+});
+
 test('a real click walk over the rendered rail: every enabled row navigates to its page, Browser asks for the browser, Rooms goes nowhere', async () => {
   await mount('/home/');
   const walk: string[] = [];
@@ -145,4 +157,14 @@ test('browser handoff shows My turn badge on the Browser rail item and clears wh
     window.dispatchEvent(new CustomEvent('elanous:browser-turn', { detail: { turn: null } }));
   });
   expect(row('browser').querySelector('[data-browser-turn-badge]')).toBeNull();
+});
+
+test('Bots appears under Chat with its icon, including on a bot detail page', async () => {
+  await mount('/bots/detail/');
+  expect(row('chats').getAttribute('aria-current')).toBe('page');
+  const bots = host.querySelector('[data-el="desktop.rail.chats.inside.bots"]');
+  expect(bots?.getAttribute('href')).toBe('/bots');
+  expect(bots?.getAttribute('aria-current')).toBe('page');
+  expect(bots?.textContent).toContain('🤖');
+  expect(bots?.textContent).toContain('Bots');
 });

@@ -9,6 +9,7 @@ import type { PluginMaker, PluginWizardPairDecomposition } from '../graph-wizard
 import { registerTasksCommands } from './tasks-cli.js';
 import type { AskUserQuestionRequest } from '../ask-user-question/types.js';
 import { createTaskPluginWizardHostDeps } from './task-plugin-wizard-host.js';
+import { oldFormText } from '../graph-v2/graph-document.js';
 
 describe('task plugin wizard host adapters', () => {
   test('routes wizard questions and reports through injected channel adapters', async () => {
@@ -201,7 +202,8 @@ describe('task plugin wizard host adapters', () => {
     const workGraphs = join(compositionRoot, 'graphs', 'work');
     mkdirSync(packagePath, { recursive: true });
     mkdirSync(workGraphs, { recursive: true });
-    const standardYaml = readFileSync(join(import.meta.dir, '../..', 'graphs/work/research-report.yaml'), 'utf8');
+    const standardFile = join(import.meta.dir, '../..', 'graphs/work/research-report.yaml');
+    const standardYaml = oldFormText(readFileSync(standardFile, 'utf8'), standardFile);
     writeFileSync(join(workGraphs, 'research-report.yaml'), standardYaml);
     writeFileSync(join(workGraphs, 'recipes.yaml'), readFileSync(join(import.meta.dir, '../..', 'graphs/work/recipes.yaml'), 'utf8'));
     writeFileSync(join(packagePath, 'plugin.json'), JSON.stringify({ id: 'csv-export', name: 'csv-export', version: '1.0.0',

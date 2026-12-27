@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/EN-SCREENS-HAVE-NO-KOREAN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Every page file listed in english-screens/ has no fixed Korean, what it says has a Korean row, and no English line is written twice in the word files."
+    }
+  }
+}

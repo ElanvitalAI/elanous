@@ -2,17 +2,22 @@
 # Every 15 min: observe the required inputs (the guardian's diagnosis first) → the largest deviation → one heal inside the mandate
 # through its door (an order to the owner · a report request · a missing-organ cell · a crown card only when irreversible) → the next
 # tick verifies it and climbs the ladder on a repeat. One row per tick in {stateRoot}/elan/organs/op/ceo-ticks.jsonl.
-graph_id: op-ceo-tick
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: op-ceo-tick
+  version: 1.0.0
+  layer: flow
+  purpose: OP 기관 CEO 틱 — 관측 → 인지 → 힐링(위임장) → 다음 틱 검증
+cap: L3
 supervisors:
-  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: OP 기관 CEO 틱 — 관측 → 인지 → 힐링(위임장) → 다음 틱 검증
-  root: 조율자  # OP organ belongs to the coordinator root; owner remains OP.
+  root: 조율자 # OP organ belongs to the coordinator root; owner remains OP.
   managed_by: trigger-registry
   description: >-
-    Every 15 min the OP organ reads the guardian's diagnosis, the KPI tree and every Elan's report, picks the largest deviation and
-    runs one action inside its mandate through a real door; the next tick verifies it.
+    Every 15 min the OP organ reads the guardian's diagnosis, the KPI tree and every Elan's report, picks the largest deviation and runs one action inside its mandate through a real door; the next tick verifies it.
   owner: OP
   trigger:
     cron: '*/15 * * * *'
@@ -22,14 +27,14 @@ loop:
   failure:
     goal_deadline_min: 10
     max_attempts: 1
-    backoff_sec: [60]
-entry_node: run
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: run
+terminal: [ done, failed ]
 nodes:
-  - { node_id: run, kind: agent, recipe: 'cmd:op-ceo-tick-run', max_visits: 1 }
-  - { node_id: verify, kind: judge, recipe: 'cmd:op-ceo-tick-verify', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: run, type: agent, recipe: 'cmd:op-ceo-tick-run', max_visits: 1 }
+  - { id: verify, type: judge, recipe: 'cmd:op-ceo-tick-verify', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: run, on: outcome, map: { ok: verify, fail: verify, error: failed } }
   - { from: verify, on: outcome, map: { ok: done, fail: failed, error: failed } }

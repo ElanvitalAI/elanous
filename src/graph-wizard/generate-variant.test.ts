@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { GRAPH_SPECS } from '../self-implement/graph-templates.js';
-import { designGraphVariantPlan, listKnownGraphUnits } from './generate.js';
+import { designGraphVariantPlan, HARNESS_EXAMPLE, listKnownGraphUnits } from './generate.js';
 
 const template = GRAPH_SPECS['self-implement']!;
 const input = { goal: 'g_ambiguous_docs', prompt: '문서와 코드를 함께 바꾼다. 검증 반복 상한을 어떻게 잡을까?', template };
@@ -76,6 +79,48 @@ test('a known unit with mismatched input or output contract falls back to the st
     expect(result.status).toBe('fallback-standard');
     if (result.status === 'fallback-standard') expect(result.template).toBe(template);
   }
+});
+
+test('unit inventory reflects edits, invalid files, removals and first valid duplicate', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wizard-units-'));
+  const first = join(dir, 'a.yaml');
+  const second = join(dir, 'b.yaml');
+  const base = HARNESS_EXAMPLE.replace('graph_id: example-digest', 'graph_id: inventory-fixture');
+  const unit = `${base}\nunit:\n  inputs: [ask]\n  outputs: [result]\n  exits: [done, failed]\n`;
+  try {
+    writeFileSync(first, unit);
+    expect(listKnownGraphUnits(dir)).toEqual([{ id: 'inventory-fixture', call: 'inventory-fixture@1', inputs: ['ask'], outputs: ['result'], exits: ['done', 'failed'] }]);
+    expect(listKnownGraphUnits(dir)).toEqual([{ id: 'inventory-fixture', call: 'inventory-fixture@1', inputs: ['ask'], outputs: ['result'], exits: ['done', 'failed'] }]);
+    writeFileSync(first, unit.replace('inputs: [ask]', 'inputs: [question]'));
+    expect(listKnownGraphUnits(dir)[0]?.inputs).toEqual(['question']);
+    writeFileSync(first, 'graph_id: inventory-fixture\ninvalid: [');
+    expect(listKnownGraphUnits(dir)).toEqual([]);
+    writeFileSync(first, base);
+    writeFileSync(second, unit);
+    expect(listKnownGraphUnits(dir)).toEqual([]);
+    rmSync(first);
+    expect(listKnownGraphUnits(dir)[0]?.inputs).toEqual(['ask']);
+    rmSync(second);
+    expect(listKnownGraphUnits(dir)).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('duplicate precedence is independent of file creation order', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wizard-order-'));
+  const base = HARNESS_EXAMPLE.replace('graph_id: example-digest', 'graph_id: inventory-order');
+  try {
+    for (let i = 0; i < 100; i++) writeFileSync(join(dir, `file-${String(i).padStart(3, '0')}.yaml`), '');
+    const names = readdirSync(dir);
+    const first = names[0]!;
+    const earlier = names.find((name) => name < first);
+    const nonUnit = earlier ?? first;
+    const unit = earlier ? first : names[1]!;
+    writeFileSync(join(dir, unit), `${base}\nunit:\n  inputs: [ask]\n  outputs: [result]\n  exits: [done, failed]\n`);
+    writeFileSync(join(dir, nonUnit), base);
+    expect(listKnownGraphUnits(dir)).toEqual([]);
+    rmSync(join(dir, nonUnit));
+    expect(listKnownGraphUnits(dir)).toEqual([{ id: 'inventory-order', call: 'inventory-order@1', inputs: ['ask'], outputs: ['result'], exits: ['done', 'failed'] }]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('known units are read from validated unit templates', () => {

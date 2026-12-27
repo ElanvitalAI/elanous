@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-SCENE-WEBHOOK-START-EQUALS-THE-OTHERS": {
+      "expect": "green",
+      "reason": "Preserves the existing scene, checks Nexus v2 and unknown routes, and compares settled cross-entry records with per-run fields checked separately; full parity across all entry methods remains unmeasured.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

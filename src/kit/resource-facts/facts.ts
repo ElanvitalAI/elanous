@@ -1,9 +1,10 @@
 // RESOURCE-FACTS resolver — world registry (lease ledger) ⊕ policy file ⊕ code defaults, cached for a short TTL.
 // Never throws: a missing/corrupt ledger or policy file falls through to the next layer with a warning (logs.db).
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
+import { refuseProductionLedgerWriteInTest } from '../../harness/ledger-write-guard.js';
 import { activeReservations, liveAvailabilityPolicy, liveReservations, type HostReservation } from './availability.js';
 import { llmPackView } from './llm-pack.js';
 import { readinessRowOf } from '../host-readiness/index.js';
@@ -67,7 +68,7 @@ export interface ResolveInput {
 }
 
 /** World-row meta keys only GUARDIAN writes (host-registry.yaml guardian_only_fields · src/resource-ledger/host-registry.ts). */
-export const GUARDIAN_META_KEYS = ['lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'sanitizeVerdict', 'goldenImage', 'capacity'] as const;
+export const GUARDIAN_META_KEYS = ['lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'restoreEta', 'sanitizeVerdict', 'goldenImage', 'capacity', 'poolLoans'] as const;
 
 /** The row is reserved, and the low disk is the only reason it gives. A window someone else opened wins. */
 const reservedForDisk = (m: Readonly<Record<string, unknown>>): boolean => {
@@ -389,7 +390,65 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
 
 // ── live reads (never throw) ──
 
-export interface ReadOptions { readonly policyFile?: string; readonly ledgerPath?: string; readonly now?: Date; readonly fresh?: boolean; readonly tagSchema?: import('./host-tags.js').HostTagSchema | null }
+export interface ReadOptions { readonly policyFile?: string; readonly ledgerPath?: string; readonly now?: Date; readonly fresh?: boolean; readonly allowFallback?: boolean; readonly tagSchema?: import('./host-tags.js').HostTagSchema | null }
+
+interface WorldActorsCache {
+  readonly v: 1;
+  readonly ledgerPath: string;
+  readonly readAt: string;
+  readonly actors: readonly ActorLike[];
+}
+
+export function worldActorsCachePath(stateRoot = elanousStateRoot()): string {
+  return join(stateRoot, 'resource-facts', 'last-world-actors.json');
+}
+
+function resolvedLedgerPath(ledgerPath?: string): string {
+  if (ledgerPath) return ledgerPath;
+  const envPath = process.env.RESOURCE_FACTS_LEDGER?.trim();
+  if (envPath) return envPath;
+  const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
+  return r.resourceLedgerPath();
+}
+
+function isActorLike(v: unknown): v is ActorLike {
+  if (!isObj(v)) return false;
+  return typeof v.id === 'string' && typeof v.kind === 'string'
+    && (v.host === null || typeof v.host === 'string')
+    && typeof v.declaredState === 'string' && typeof v.state === 'string'
+    && (v.reason === null || typeof v.reason === 'string')
+    && isObj(v.meta);
+}
+
+function loadWorldActorsCache(ledgerPath: string, cacheFile = worldActorsCachePath()): WorldActorsCache | null {
+  try {
+    if (!existsSync(cacheFile)) return null;
+    const j = JSON.parse(readFileSync(cacheFile, 'utf8')) as Record<string, unknown>;
+    if (!isObj(j) || j.v !== 1 || j.ledgerPath !== ledgerPath || typeof j.readAt !== 'string' || !Number.isFinite(Date.parse(j.readAt)) || !Array.isArray(j.actors)) return null;
+    if (!j.actors.every(isActorLike)) return null;
+    return { v: 1, ledgerPath: j.ledgerPath, readAt: j.readAt, actors: j.actors };
+  } catch {
+    return null;
+  }
+}
+
+function saveWorldActorsCache(ledgerPath: string, actors: readonly ActorLike[], now: Date, cacheFile = worldActorsCachePath()): void {
+  try {
+    const dir = dirname(cacheFile);
+    if (refuseProductionLedgerWriteInTest(dir, 'resource-facts-cache')) return;
+    const actorsJson = JSON.stringify(actors);
+    const existing = loadWorldActorsCache(ledgerPath, cacheFile);
+    if (existing && JSON.stringify(existing.actors) === actorsJson) return;
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${cacheFile}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify({ v: 1, ledgerPath, readAt: now.toISOString(), actors }));
+      renameSync(tmp, cacheFile);
+    } catch {
+      try { rmSync(tmp, { force: true }); } catch { /* ignore cleanup failure */ }
+    }
+  } catch { /* cache persistence must never break callers */ }
+}
 
 export function readPolicyFile(path = policyPath()): { policy: PolicyFile | null; warning: string | null } {
   try {
@@ -423,13 +482,33 @@ const warned = new Set<string>();
 export function resourceFacts(opts: ReadOptions = {}): ResourceFacts {
   const now = opts.now ?? new Date();
   const pfile = opts.policyFile ?? policyPath();
+  const allowFallback = opts.allowFallback !== false;
   const key = `${pfile}|${opts.ledgerPath ?? process.env.RESOURCE_FACTS_LEDGER ?? ''}`;
-  if (!opts.fresh && cache && cache.key === key && now.getTime() < cache.expires && now.getTime() >= cache.at) return cache.facts;
+  if (!opts.fresh && cache && cache.key === key && now.getTime() < cache.expires && now.getTime() >= cache.at && (allowFallback || cache.facts.fallbackAgeMin === undefined)) return cache.facts;
   let facts: ResourceFacts;
   try {
     const p = readPolicyFile(pfile);
-    const w = readWorldActors(opts.ledgerPath, now);
-    facts = resolveFacts({ actors: w.actors, policy: p.policy, warnings: [p.warning, w.warning].filter((x): x is string => !!x), now, hqHost: liveHqHost(), reservations: liveReservations(), ...(opts.tagSchema !== undefined ? { tagSchema: opts.tagSchema } : {}) });
+    const ledger = resolvedLedgerPath(opts.ledgerPath);
+    const w = readWorldActors(ledger, now);
+    let actors = w.actors;
+    const warnings = [p.warning, w.warning].filter((x): x is string => !!x);
+    let fallbackAgeMin: number | undefined;
+    if (actors !== null) {
+      saveWorldActorsCache(ledger, actors, now);
+    } else if (allowFallback) {
+      const maxAgeMin = liveAvailabilityPolicy().ledgerFallbackMaxAgeMin ?? 0;
+      const cached = maxAgeMin > 0 ? loadWorldActorsCache(ledger) : null;
+      if (cached) {
+        const ageMs = now.getTime() - Date.parse(cached.readAt);
+        if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= maxAgeMin * 60_000) {
+          fallbackAgeMin = Math.floor(ageMs / 60_000);
+          actors = [...cached.actors];
+          warnings.push(`using cached world ledger from ${fallbackAgeMin} min ago`);
+        }
+      }
+    }
+    facts = resolveFacts({ actors, policy: p.policy, warnings, now, hqHost: liveHqHost(), reservations: liveReservations(), ...(opts.tagSchema !== undefined ? { tagSchema: opts.tagSchema } : {}) });
+    if (fallbackAgeMin !== undefined) facts = { ...facts, fallbackAgeMin };
   } catch (e) {
     facts = resolveFacts({ actors: null, policy: null, reservations: liveReservations(), warnings: [`resolver failed (${(e as Error).message.slice(0, 80)})`], now });
   }

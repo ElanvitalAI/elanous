@@ -70,6 +70,9 @@ camera:
     top: { azimuth_deg: 0, elevation_deg: 84 }
 
 export:
+  # Chromium may drop bursts of anchor downloads; a missing completion must not hang the set.
+  download_interval_ms: 150
+  download_reply_timeout_ms: 15000
   width_px: 1920
   height_px: 1080
   # {w} {d} = booth size in metres · {stamp} = local time YYYYMMDD-HHMM.

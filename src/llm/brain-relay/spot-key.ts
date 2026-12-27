@@ -3,8 +3,9 @@
 // 세 얼굴: 관측 = lease ledger ⊕ relay audit rows · 판단 근거 = lease ⊕ fleet row ⊕ peer · 수복과 인계 = refused → the capsule reports why; HQ re-issues.
 import { createHash } from 'node:crypto';
 import type { SpotFleet } from '../../res-graphs/spot-workers.js';
-import { readStaticLeaseRecords, staticLeaseStatus, revokeStaticLeases, type StaticLeaseDeps, type StaticLeaseRecord } from '../../secret/static-lease.js';
+import { readStaticLeaseRecords, staticLeaseStatus, revokeStaticLeases, STATIC_LEASE_LEDGER_DIR, type StaticLeaseDeps, type StaticLeaseRecord } from '../../secret/static-lease.js';
 import { spotKeyOpens, type RelayPolicy } from './policy.js';
+import { relayLeaseRows } from './serve-facts.js';
 
 /** Pure. A voluntary drain keeps the key: the machine leaves only after its running work ends. A reclaim notice ends it at once. */
 export function spotKeyOf(bearer: string, peer: string, policy: Pick<RelayPolicy, 'spotKey'>, leases: readonly StaticLeaseRecord[], fleet: Pick<SpotFleet, 'workers'>, now: number): { backends: string[] } | null {
@@ -32,7 +33,9 @@ function live() {
 export function liveSpotKey(bearer: string, peer: string, policy: RelayPolicy): { backends: string[] } | null {
   if (!policy.spotKey || !bearer.startsWith('esk_')) return null;
   const l = live();
-  return spotKeyOf(bearer, peer, policy, readStaticLeaseRecords(l.configDir), l.fleet(), Date.now());
+  // Every question of every spot asks this. Reading all 1,697 lease files each time kept the relay from anything else for up to 4.6 s, and its
+  // brains then «did not start within 5 seconds» (12-25: 1,120 answers).
+  return spotKeyOf(bearer, peer, policy, relayLeaseRows(l.configDir, readStaticLeaseRecords, STATIC_LEASE_LEDGER_DIR), l.fleet(), Date.now());
 }
 
 /** Every key still leased to a spot that has been returned is taken back in the ledger. The copy went with the machine. */

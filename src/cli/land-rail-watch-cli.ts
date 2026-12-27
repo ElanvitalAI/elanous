@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { liveGhGovernorPolicy } from '../kit/gh-governor/index.js';
 import { landTrainQueuePath } from '../land-graph/train/queue.js';
+import { tickRailStallIncident } from '../land-graph/train/rail-stall-incident.js';
+import { liveIncidentIo, msgStoreMail } from '../kit/incident/live.js';
 import { configuredLandRepo } from '../land-graph/land-repo.js';
 import { landingOwner } from '../org/land-authority.js';
 import { installJsonCommit, parseSuspects, SMOKES, tickRailWatch, type RailWatchDeps, type RailWatchRollbackPolicy, type SmokeResult } from '../land-graph/rail-watch.js';
@@ -30,12 +32,14 @@ import { scheduledRunsSwitchedOn } from '../loops/scheduled-runs-root.js';
 export function runSmokesWith(bin: string, timeoutMs = opsNumber('rail-watch.yaml#rollback.smoke_timeout_ms'), ids?: readonly string[], busy: () => boolean = () => false): SmokeResult[] {
   return SMOKES.filter(s => !ids || ids.includes(s.id)).map(s => {
     if (busy()) return { id: s.id, ok: false, detail: 'rail-busy' };
+    const started = performance.now();
     const out = spawnElanousSync(s.argv, { bin, encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, NO_COLOR: '1' } });
+    const elapsedMs = Math.round(performance.now() - started);
     const ok = out.status === 0;
     const timedOut = (out.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
     const tail = `${out.stderr ?? ''}\n${out.stdout ?? ''}`.trim().split('\n').filter(Boolean).slice(-2).join(' ⏎ ');
     const code = timedOut ? `timeout (${Math.round(timeoutMs / 1000)} s)` : out.status !== null ? String(out.status) : `signal ${out.signal ?? '?'}`;
-    return { id: s.id, ok, detail: ok ? 'exit 0' : `exit ${code} · ${tail.slice(0, 200)}` };
+    return { id: s.id, ok, elapsedMs, detail: ok ? 'exit 0' : `exit ${code} · ${tail.slice(0, 200)}` };
   });
 }
 
@@ -128,6 +132,11 @@ export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWat
   return {
     now: () => new Date(),
     stateRoot,
+    landingStall: now => {
+      const io = liveIncidentIo(stateRoot, msgStoreMail('rail-watch'));
+      if (!io) throw new Error('Landing stall incident policy unavailable');
+      tickRailStallIncident(stateRoot, now, io);
+    },
     ...(policy && train.root ? { intake: { target: { slug: train.slug, cwd: train.root }, policy, owner, queue: landTrainQueuePath(stateRoot) } } : {}),
     installedSha: () => installJsonCommit(defaultInstallRoot()),
     // The installed build's own CLI (the commit install.json names), not this module's tree.

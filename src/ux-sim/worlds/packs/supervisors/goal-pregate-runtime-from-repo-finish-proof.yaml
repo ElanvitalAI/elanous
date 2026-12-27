@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PREGATE-RUNTIME-FROM-REPO-FINISH
+    module: src/ux-sim/sim-world/supervisors/GOAL-PREGATE-RUNTIME-FROM-REPO-FINISH-PROOF.ts

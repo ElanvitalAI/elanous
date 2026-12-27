@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { readGraphFile } from '../../src/graph-v2/graph-document.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -66,11 +67,11 @@ test('weekly release uses earliest cutoff not passed, including cutoff equality,
 
 test('weekly graph loads from YAML with Monday 09:00 KST stages and recipes', () => {
   const rhythm = join(dirname(import.meta.dir), '..', 'graphs', 'rhythm');
-  const weekly = parseYaml(readFileSync(join(rhythm, 'weekly.yaml'), 'utf8'));
+  const weekly = readGraphFile(join(rhythm, 'weekly.yaml'));
   expect(weekly.graph_id).toBe('rhythm-weekly');
-  expect(weekly.nodes.map((node: { node_id: string; recipe?: string }) => [node.node_id, node.recipe])).toEqual([
+  expect(weekly.nodes.map((node: { node_id: string; recipe?: string }) => [node.node_id, node.recipe ?? 'none'])).toEqual([
     ['collect', 'cmd:weekly-collect'], ['compose', 'cmd:weekly-compose'], ['deliver', 'cmd:weekly-deliver'],
-    ['done', undefined], ['failed', undefined],
+    ['done', 'none'], ['failed', 'none'],
   ]);
   expect(weekly.loop.trigger.cron).toBe('0 9 * * 1');
   expect(weekly.edges.map((edge: { map: Record<string, string> }) => edge.map)).toEqual([

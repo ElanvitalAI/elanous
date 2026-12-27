@@ -38,7 +38,7 @@ export async function runAgyAcpMission(
   prompt: string,
   deps: { baseEnv?: Parameters<typeof missionChildEnv>[2]; runTurn?: (opts: AcpHandTurnOpts) => ReturnType<typeof runAcpHandTurn> } = {},
 ): Promise<{ code: number | null; stderr?: string; failureClass?: string; turns?: number }> {
-  const env = missionChildEnv(root, record.missionId, deps.baseEnv, undefined, 'agy') as Record<string, string>;
+  const env = missionChildEnv(root, record.missionId, deps.baseEnv, undefined, 'agy', record.prompt) as Record<string, string>;
   let turns = 0;
   const ledger = createHandEventLedger(root, record.missionId);
   const result = await (deps.runTurn ?? runAcpHandTurn)({

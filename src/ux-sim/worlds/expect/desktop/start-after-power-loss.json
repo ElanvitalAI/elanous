@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/START-AFTER-POWER-LOSS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Elanous starts again after a power cut or forced stop even when another program took its old PID, while a live owner never loses its lock."
+    }
+  }
+}

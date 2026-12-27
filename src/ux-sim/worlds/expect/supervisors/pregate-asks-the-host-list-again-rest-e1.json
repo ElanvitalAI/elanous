@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-ASKS-THE-HOST-LIST-AGAIN-REST-E1": {
+      "expect": "green",
+      "reason": "Empty world facts placement is refused after one read.",
+      "greenSince": "0.4.29"
+    }
+  }
+}

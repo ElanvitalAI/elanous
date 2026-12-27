@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: SUBAGENT-VERB-MAKE-L2B
+    module: src/ux-sim/sim-world/elan-organ/subagent-verb-make-l2b.ts

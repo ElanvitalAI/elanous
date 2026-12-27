@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DECIDED-FAILURE-REACHES-A-HAND": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A decided failure refused by the ledger is picked before new work."
+    }
+  }
+}

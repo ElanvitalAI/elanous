@@ -2,27 +2,33 @@
 # is recorded on the ledger row and NEVER becomes a cell (NO-AUTO-PAPER-CELLS · 대표 11-29 17:0x «엣지 FU 는 만들지 않는다»).
 # A TA goal document also goes through the TA's own precheckGoalDocument ⊕ scoreGoalRubric (ask-launch-flow's functions).
 # Called by: implement-loop node `pre-impl` (after decompose) · `eln work review cell` right after cell-review.
-graph_id: pre-impl
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: pre-impl
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [cell, requirements]
-  outputs: [core, edges]
-  exits: [core, hold]
-entry_node: core-edge
-terminal_nodes: [core, hold]
+  inputs: [ cell, requirements ]
+  outputs: [ core, edges ]
+  exits: [ core, hold ]
+entry: core-edge
+terminal: [ core, hold ]
 nodes:
-  - node_id: core-edge
-    kind: judge
+  - id: core-edge
+    type: judge
     recipe: 'handler:dev-review-split'
     max_visits: 1
-    contract: { inputs: [cell, requirements], tools: read-only, outputs: [core, edges] }
-  - node_id: record
-    kind: agent
+    contract: { inputs: [ cell, requirements ], tools: read-only, outputs: [ core, edges ] }
+  - id: record
+    type: agent
     recipe: 'handler:dev-review-record-split'
     max_visits: 1
-    contract: { inputs: [core, edges], tools: read-only, outputs: [core, edges] }
-  - { node_id: core, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: hold, kind: gate, recipe: none, max_visits: 1 }
+    contract: { inputs: [ core, edges ], tools: read-only, outputs: [ core, edges ] }
+  - { id: core, type: gate, max_visits: 1 }
+  - { id: hold, type: gate, max_visits: 1 }
 edges:
   - { from: core-edge, on: outcome, map: { core: record, hold: record, fail: record, error: record } }
   - { from: record, on: outcome, map: { core: core, hold: hold, fail: hold, error: hold } }

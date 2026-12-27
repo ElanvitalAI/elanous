@@ -1,20 +1,26 @@
 # The caller supplies decoded-export/renderer ports and the shared perceive.av adapter.
-graph_id: motion-av-review
-version: 1
-entry_node: review
-terminal_nodes: [reviewed, needs-human]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: motion-av-review
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: review
+terminal: [ reviewed, needs-human ]
 nodes:
-  - node_id: review
-    kind: gate
+  - id: review
+    type: gate
     recipe: review.video
     max_visits: 1
-    contract: { inputs: [review_shots, review_ports], tools: read-and-run, outputs: [critique, regenerations, costUsd, autopsy] }
-  - node_id: reviewed
-    kind: judge
+    contract: { inputs: [ review_shots, review_ports ], tools: read-and-run, outputs: [ critique, regenerations, costUsd, autopsy ] }
+  - id: reviewed
+    type: judge
     recipe: terminal-delivered
     max_visits: 1
-  - node_id: needs-human
-    kind: judge
+  - id: needs-human
+    type: judge
     recipe: terminal-needs-human
     max_visits: 1
 edges:

@@ -124,8 +124,9 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
     const ownPulseBeat = env.to.toUpperCase() === 'OP' && isPulseBeat({ from: env.from, to: env.to, kind: resolved.kind, body: env.body });
     const ref = orderRef(env.to, env.refs ?? []);
     const doors = doorsFor(env.to);
+    const dormantRerouted = (env.refs ?? []).some((r) => r.startsWith('rerouted-from:'));
     const strict = (deps.prescription !== undefined ? deps.prescription : readPrescriptionMailPolicy())?.requestDuty.senders.includes(env.from.trim().toUpperCase());
-    if (!ownPulseBeat && (ref ? !ref.owned : (strict && doors) || (env.intent === 'request' && deps.prescription !== null && deps.isOrgan?.(env.to)))) {
+    if (!ownPulseBeat && (ref ? !ref.owned : !dormantRerouted && ((strict && doors) || (env.intent === 'request' && deps.prescription !== null && deps.isOrgan?.(env.to))))) {
       const list = [...(doors ?? [])].sort().join(', ');
       const error = ref
         ? `no-act-door: ${env.to} has no door ${ref.id} · doors: ${list}`

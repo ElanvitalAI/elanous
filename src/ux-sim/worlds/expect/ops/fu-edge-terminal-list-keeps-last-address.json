@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-EDGE-TERMINAL-LIST-KEEPS-LAST-ADDRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-27 FU-EDGE-TERMINAL-LIST-KEEPS-LAST-ADDRESS",
+      "reason": "The shipped federation listing sees both hosts after repeated load writes, keeps each latest address, and does not retain every ledger row."
+    }
+  }
+}

@@ -15,6 +15,7 @@ import {
 } from '../../../../src/maturity/desktop-terminal-launchers';
 
 export type { DesktopTerminalLauncher, DesktopTerminalLauncherStatus, DesktopTerminalLaunchers };
+import { isLauncherId, sshCommand, sshLauncher } from '../../../../src/maturity/ssh-launchers';
 export { launcherFixLine };
 
 /** The pack as the bundler hands it over: webpack gives the YAML text (asset/source), bun test the parsed object. */
@@ -233,9 +234,9 @@ export function focusNeighbor(layout: PaneLayout, direction: FocusDirection): Pa
 }
 
 // ── the keyboard ────────────────────────────────────────────────────────────────────────────────────────────────────────
-// macOS (DESKTOP-SHELL-REDESIGN §4d): ⌘T new pane · ⌘D split right · ⌘⇧D split down · ⌘W close the pane · ⌥⌘←↑→↓ move
-// focus · ⌘⇧G grid. Windows/Linux (Windows Terminal's keys): Alt+Shift+T new · Alt+Shift+= right · Alt+Shift+- down ·
-// Alt+Shift+W close · Alt+←↑→↓ focus · Alt+Shift+G grid. Every new pane opens on the picker. None of them is a desktop menu shortcut (apps/desktop/src/main.ts: ⌘⇧B/L/E/W/S · ⌘0–5 · ⌘O · Ctrl+`).
+// macOS: ⌘D splits right · ⌘⇧D splits down · ⌥⌘←↑→↓ moves focus. On Ctrl keyboards Ctrl+D belongs to the
+// shell (EOF), so terminal splitting deliberately uses Ctrl+Alt+D / Ctrl+Alt+Shift+D and Ctrl+Alt+arrows. Every new
+// pane is a plain shell in the same folder; the app menu never claims these terminal accelerators.
 
 export type PaneKeyAction =
   | { readonly kind: 'split'; readonly direction: SplitDirection }
@@ -259,13 +260,17 @@ export function paneKeyAction(event: KeyLike, isMac: boolean): PaneKeyAction | n
     if (event.shiftKey && key === 'g') return { kind: 'grid' };
     return null;
   }
-  if (!event.altKey || event.ctrlKey || event.metaKey) return null;
-  if (!event.shiftKey) return ARROWS[key] ? { kind: 'focus', direction: ARROWS[key]! } : null;
-  if (key === '+' || key === '=') return { kind: 'split', direction: 'right' };
-  if (key === '_' || key === '-') return { kind: 'split', direction: 'down' };
-  if (key === 'w') return { kind: 'close' };
-  if (key === 't') return { kind: 'new' };
-  if (key === 'g') return { kind: 'grid' };
+  // Ctrl+D must reach a Windows shell as EOF. Alt is the terminal-only namespace on Ctrl keyboards.
+  if (!event.altKey || event.metaKey) return null;
+  if (ARROWS[key] && !event.shiftKey) return { kind: 'focus', direction: ARROWS[key]! };
+  if (key === 'd' && !event.ctrlKey) return null;
+  if (key === 'd' && event.ctrlKey) return { kind: 'split', direction: event.shiftKey ? 'down' : 'right' };
+  // Keep the historical Windows Terminal aliases as well as the explicit Ctrl+Alt contract.
+  if (!event.ctrlKey && event.shiftKey && (key === '+' || key === '=')) return { kind: 'split', direction: 'right' };
+  if (!event.ctrlKey && event.shiftKey && (key === '_' || key === '-')) return { kind: 'split', direction: 'down' };
+  if (key === 'w' && (event.ctrlKey || event.shiftKey) && event.shiftKey) return { kind: 'close' };
+  if (key === 't' && (event.ctrlKey || event.shiftKey) && event.shiftKey) return { kind: 'new' };
+  if (key === 'g' && (event.ctrlKey || event.shiftKey) && event.shiftKey) return { kind: 'grid' };
   return null;
 }
 
@@ -289,6 +294,8 @@ export function launcherStartLine(
     const path = statuses?.find((status) => status.id === launcherId)?.resolvedPath;
     return path ? `${shellQuote(path)}\r` : null;
   }
+  const remote = sshLauncher(launcherId);
+  if (remote) return `${sshCommand(remote.kind, remote.host)}\r`;
   const launcher = policy.launchers.find((candidate) => candidate.id === launcherId);
   return launcher && launcher.command !== '' ? `${launcher.command}\r` : null;
 }
@@ -308,7 +315,7 @@ function readNode(raw: unknown, depth: number): PaneNode | null {
   const r = raw as Record<string, unknown>;
   if (r.kind === 'pane') {
     if (typeof r.id !== 'string' || !ID_RE.test(r.id) || typeof r.terminalId !== 'string' || !ID_RE.test(r.terminalId)) return null;
-    const launcher = typeof r.launcher === 'string' && /^[a-z][a-z0-9-]*$/.test(r.launcher) ? r.launcher : null;
+    const launcher = isLauncherId(r.launcher) ? r.launcher : null;
     return { kind: 'pane', id: r.id, terminalId: r.terminalId, launcher };
   }
   if (r.kind === 'split') {
@@ -352,6 +359,18 @@ export function savePaneLayout(storage: StorageLike | null, policy: DesktopTermi
 
 /** localStorage key: the launcher picked last on this device (the picker's Enter). */
 export const LAST_LAUNCHER_KEY = 'elanous.desktop.termLastLauncher';
+
+/** localStorage key: the ssh launchers opened lately on this device, newest first (the picker's order). */
+export const RECENT_SSH_KEY = 'elanous.desktop.termRecentSsh';
+const RECENT_SSH_KEPT = 8; // not-policy: more than the picker shows at once
+
+export function readRecentSsh(text: string | null): string[] {
+  try {
+    const raw: unknown = JSON.parse(text ?? '[]');
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string' && sshLauncher(id) !== null).slice(0, RECENT_SSH_KEPT) : [];
+  } catch { return []; }
+}
+export const withRecentSsh = (recent: readonly string[], id: string): string[] => (sshLauncher(id) ? [id, ...recent.filter((one) => one !== id)].slice(0, RECENT_SSH_KEPT) : [...recent]);
 
 /** Enter in the picker: the last pick when it is still installed, else the first installed (Claude Code in the policy order). */
 export function defaultLauncher(launchers: readonly DesktopTerminalLauncherStatus[], last: string | null): string | null {
@@ -430,7 +449,7 @@ export type TerminalPanesCommand = { readonly action: 'new'; readonly launcher?:
 export function parseTerminalPanesCommand(detail: unknown): TerminalPanesCommand | null {
   if (!detail || typeof detail !== 'object') return null;
   const d = detail as { action?: unknown; paneId?: unknown; launcher?: unknown };
-  if (d.action === 'new') return typeof d.launcher === 'string' && /^[a-z][a-z0-9-]*$/.test(d.launcher) ? { action: 'new', launcher: d.launcher } : { action: 'new' };
+  if (d.action === 'new') return isLauncherId(d.launcher) ? { action: 'new', launcher: d.launcher } : { action: 'new' };
   if (d.action === 'focus' && typeof d.paneId === 'string' && ID_RE.test(d.paneId)) return { action: 'focus', paneId: d.paneId };
   return null;
 }

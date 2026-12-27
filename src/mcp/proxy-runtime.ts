@@ -47,7 +47,8 @@ import { mcpMediaJobs, mcpResultImages } from '../feedback/media.js';
 import { getHarnessRunId } from '../harness/harness-space.js';
 import { McpServerError } from './client.js';
 import { atelierServerId, studioCommandPaid } from '../kit/studio-mcp/paid-policy.js';
-import { consumeMcpCallApproval } from './call-approval.js';
+import { consumeMcpCallApproval, runsWithoutPerson } from './call-approval.js';
+import { mcpToolAsksEveryTime } from './tool-asks.js';
 import type { McpClient, McpTool, McpToolCallResult } from './client.js';
 
 export interface McpToolGrant {
@@ -157,6 +158,8 @@ export interface McpProxyRuntimeOpts {
   client: Pick<McpClient, 'callTool'>;
   /** Shared authorization ledger. Every outbound MCP proxy is fail-closed. */
   authorizer: Pick<McpToolAuthorizer, 'isGranted'> & Partial<Pick<McpToolAuthorizer, 'checkGrant'>>;
+  /** Keeps «always allow this tool» for later calls and restarts. */
+  remember?: (toolName: string) => void;
   /** ⛔ **Test seam only** — 이 저장소 관례(`_clientForTesting` · `_threadIndexForTesting`)를 따라
    *  이름에 `ForTest` 를 박았다. ***사용자 손잡이가 아니다.***
    *  프로덕션 호출자는 없다(`registerMcpClients` 는 안 넘긴다) — 상한이 실제로 «무는지»를
@@ -278,6 +281,12 @@ export function createMcpProxyRuntime(
     // 'tui', the tool runtime's conversation surface, so catalog-less
     // proxy tools participate in `listToolRuntimes('tui')` discovery.
     surfaces: ['mcp', 'tui'],
+    asksPerson() {
+      if (opts.serverId === atelierServerId) return undefined; // our own commands: paid-policy.ts says which ask
+      const every = mcpToolAsksEveryTime(opts.mcpTool);
+      if (!every && opts.authorizer.isGranted(opts.serverId, opts.mcpTool.name)) return undefined;
+      return { every, remember: () => opts.remember?.(opts.mcpTool.name) };
+    },
     async run(
       req: Record<string, unknown>,
       ctx: ToolRuntimeContext,
@@ -293,7 +302,17 @@ export function createMcpProxyRuntime(
         ?? (opts.authorizer.isGranted(opts.serverId, opts.mcpTool.name)
           ? { granted: true as const }
           : { granted: false as const, reason: 'absent' as const });
-      if (!paid && !decision.granted) {
+      // A conversation that has no way to ask (the phone apps, the terminal) does not delete or spend on the list's word alone.
+      const every = !paid && ctx.surface === 'tui' && opts.serverId !== atelierServerId && mcpToolAsksEveryTime(opts.mcpTool);
+      const approved = !paid && (every || !decision.granted) && consumeMcpCallApproval(id);
+      if (every && !approved && !runsWithoutPerson()) {
+        return {
+          ok: false,
+          classification: 'mcp-authorization-denied',
+          output: `${id} was not run: it can delete or spend, so a person must allow every call, and this conversation has no window to ask in. Say so and point to the chat in the Elanous app, which asks.`,
+        };
+      }
+      if (!paid && !decision.granted && !approved) {
         return {
           ok: false,
           classification: 'mcp-authorization-denied',

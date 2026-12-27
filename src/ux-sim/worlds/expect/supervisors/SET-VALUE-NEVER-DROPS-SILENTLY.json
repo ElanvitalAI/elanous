@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SET-VALUE-NEVER-DROPS-SILENTLY": {
+      "expect": "green",
+      "greenSince": "LEDGER-VALUE-IS-NEVER-LOST-IN-SILENCE",
+      "reason": "Each falling value is observed once and impending expiry is warned before it happens."
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-B098A598EA05-PROOF": {
+      "expect": "green",
+      "reason": "All five desktop context fixtures type-check with the required product reader and missing readProduct reproduces TS2741.",
+      "greenSince": "2026-12-25",
+      "productFiles": [
+        "src/kit/undo-records/seal.ts"
+      ]
+    }
+  }
+}

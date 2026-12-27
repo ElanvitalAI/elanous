@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLASH-FOLLOW-UP-ON-THE-SERVER
+    module: src/ux-sim/sim-world/supervisors/clash-follow-up-on-the-server.ts

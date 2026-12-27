@@ -211,6 +211,26 @@ test('an ask whose commit was installed meanwhile ends without a second install;
   expect(s.calls.map(c => c.sha)).toEqual([shas[2]!, shas[2]!]);
 }, 60_000);
 
+// 12-26 10:07: an ask that failed first waited through a hold, although another run had installed its commit. It then ran before the newly approved build.
+test.each([[false, 0], [true, 1]] as const)('a waiting ask for the build that is installed ends before its next try; servers left behind: %p', async (partial, waiting) => {
+  const { s, shas } = threeLanded(undefined, 4);
+  const pair = s.info.commit + '..' + shas[2];
+  mkdirSync(join(s.dir, 'loops'), { recursive: true });
+  writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
+  s.ask(4, 'OP', { expected_sha: shas[2]! });
+  await s.tick(4, { regular: true });
+  const own = s.fires().filter(f => f.status === 'retry-wait').map(f => f.runId);
+  expect(own).toHaveLength(1);
+  await s.tick(5, { partial });
+  const before = s.calls.length;
+  s.info.commit = shas[2]!;
+  s.land(8, secret);
+  s.ask(9, 'DIRECTOR');
+  await s.tick(9);
+  expect(s.fires().filter(f => own.includes(f.runId) && f.status === 'retry-wait')).toHaveLength(waiting);
+  expect(s.calls).toHaveLength(before);
+}, 60_000);
+
 // INSTALLED-ASK-ENDS-WITHOUT-A-GONE-SPOT: a vanished spot should not restart the whole fleet.
 test.each(['disposable', 'non-disposable', 'mixed'] as const)('a waiting ask after a %s host failure', async how => {
   const { s, shas } = threeLanded(undefined, 4);
@@ -334,6 +354,7 @@ test('RAIL-ASK-ONE-COMMIT · with a security file the question ends at the named
 // OLDER-ASK-DOES-NOT-REPLACE, 12-24 12:02: another hand named an older commit while the card of the first ask was open.
 test('an ask for an older commit does not take the place of an open ask that contains it; asked on purpose it does', async () => {
   const { s, shas } = threeLanded(secret);
+  expect(s.host).toBe(`sim-${process.pid}`);
   s.ask(4, 'OP', { expected_sha: shas[2]! });
   await s.tick(4);
   const [card] = s.ledger.list({ status: 'open' });

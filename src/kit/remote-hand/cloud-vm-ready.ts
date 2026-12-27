@@ -153,28 +153,42 @@ export function sourceTreeFailure(r: { status: number | null; stdout: string; st
   const text = lines(r.stderr).slice(-3).join(' · ') || said || `exit ${r.status ?? 'none'}`;
   return text.length > 240 ? `…${text.slice(-239)}` : text;
 }
+const SOURCE_MIRROR = `
+mirror=
+config=$(git config --global --get-regexp '^url\\..*\\.insteadof$') || { echo bundle-missing; exit 1; }
+while read -r key value; do
+  [ "$value" = "$origin" ] || continue
+  path=\${key#url.}; path=\${path%.insteadof}
+  case "$path" in "$HOME"/*) ;; *) echo bundle-mirror-invalid; exit 1;; esac
+  [ -z "$mirror" ] || { echo bundle-mirror-ambiguous; exit 1; }
+  mirror=$path
+done <<< "$config"
+[ -n "$mirror" ] && [ "$(git --git-dir="$mirror" rev-parse --is-bare-repository 2>/dev/null)" = true ] || { echo bundle-missing; exit 1; }
+# A rewritten or misconfigured URL must never fall back to a network credential helper.
+git() { GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 command git -c credential.helper= "$@"; }
+`;
 const SOURCE_PROBE = `set -euo pipefail
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 repo="$HOME/$1"; origin="$2"; max="$3"; lock="$4"; stamp="$5"
+${SOURCE_MIRROR}
 [ -d "$repo/.git" ] || { echo source-tree-missing; exit 1; }
 status=$(git -C "$repo" status --porcelain --untracked-files=normal) || { echo status-failed; exit 1; }
 [ -z "$status" ] || { echo dirty-tree; exit 1; }
 [ "$(git -C "$repo" config --get remote.origin.url)" = "$origin" ] || { echo origin-mismatch; exit 1; }
 head=$(git -C "$repo" rev-parse HEAD)
-remote=$(git -C "$repo" ls-remote --exit-code "$origin" refs/heads/main | cut -f1)
+remote=$(git --git-dir="$mirror" rev-parse --verify 'refs/heads/main^{commit}')
 [ -n "$remote" ] || exit 1
-if [ "$head" != "$remote" ]; then
-  # SPOT-SOURCE-PROBE-FETCH (12-07): ls-remote names a sha it does not fetch — main moves during the prepare's bun install
-  # (≈ 20–50 lands/h), so the re-probe judged a merely-behind tree «unknown» and failed onboarding. Fetch the named commit first.
-  git -C "$repo" cat-file -e "$remote^{commit}" 2>/dev/null || git -C "$repo" fetch -q origin main >/dev/null 2>&1 || true
-  git -C "$repo" merge-base --is-ancestor "$head" "$remote" || { echo unknown-or-diverged-head; exit 1; }
-  first=$(git -C "$repo" rev-list --reverse "$head..$remote" | head -1)
-  age=$(( $(date +%s) - $(git -C "$repo" show -s --format=%ct "$first") ))
-  [ "$age" -ge 0 ] && [ "$age" -le "$((max * 60))" ] || { echo source-tree-stale; exit 1; }
-fi
+[ -n "\${6:-}" ] || { echo source-head-missing; exit 1; }
+[ "$remote" = "$6" ] || { echo bundle-head-mismatch; exit 1; }
+[ "$head" = "$remote" ] || { echo source-tree-stale; exit 1; }
 [ -f "$repo/$lock" ] && [ -f "$repo/$stamp" ] && [ -x "$repo/node_modules/.bin/tsc" ] || { echo dependencies-missing; exit 1; }
 [ "$(sha "$repo/$lock")" = "$(cat "$repo/$stamp")" ] || { echo lock-mismatch; exit 1; }
 node -e 'require(process.argv[1])' "$repo/node_modules/node-pty" || { echo node-pty-load-failed; exit 1; }
+if [ -f "$repo/node_modules/.native-bundle-verified" ]; then
+  for mod in keytar utf-8-validate bufferutil; do
+    node -e 'require(process.argv[1])' "$repo/node_modules/$mod" || { echo "\${mod}-load-failed"; exit 1; }
+  done
+fi
 echo source-tree-fresh
 `;
 export const SOURCE_MANAGED_DIR_CHECK = '[ -d "$repo/.git" ] && [ ! -L "$repo/.git" ]';
@@ -183,9 +197,13 @@ const SOURCE_PREPARE = `set -euo pipefail
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 repo="$HOME/$1"; origin="$2"; lock="$4"; stamp="$5"
 [ "$(uname -s)" = Linux ] || { echo not-linux; exit 1; }
+${SOURCE_MIRROR}
+[ -n "\${6:-}" ] || { echo source-head-missing; exit 1; }
+[ "$(git --git-dir="$mirror" rev-parse --verify 'refs/heads/main^{commit}')" = "$6" ] || { echo bundle-head-mismatch; exit 1; }
 if [ ! -e "$repo" ]; then
   mkdir -p "$(dirname "$repo")"
-  git clone --branch main "$origin" "$repo"
+  git clone --branch main "$mirror" "$repo"
+  git -C "$repo" remote set-url origin "$origin"
   touch "$repo/.git/elanous-source-tree-managed"
 fi
 # SPOT-X86-IMAGE-TREE: an image can ship the clone without our marker (every x86 spot stopped here). Take it over only when each
@@ -198,7 +216,7 @@ adopt() {
   hidden=$(git -C "$repo" ls-files -v) && ! grep -q '^[a-zS]' <<<"$hidden" || { echo hidden; return 1; }
   stash=$(git -C "$repo" for-each-ref refs/stash) && [ -z "$stash" ] || { echo stash; return 1; }
   count=$(git -C "$repo" worktree list --porcelain) && [ "$(grep -c '^worktree ' <<<"$count")" = 1 ] || { echo worktrees; return 1; }
-  said=$(git -C "$repo" fetch -q origin +refs/heads/main:refs/remotes/origin/main 2>&1) || { echo "fetch: $(tail -n 1 <<<"$said")"; return 1; }
+  said=$(git -C "$repo" fetch -q "$mirror" +refs/heads/main:refs/remotes/origin/main 2>&1) || { echo "fetch: $(tail -n 1 <<<"$said")"; return 1; }
   own=$(git -C "$repo" rev-list -n 1 HEAD --branches --not refs/remotes/origin/main) && [ -z "$own" ] || { echo commits; return 1; }
   # An ignored file is not in status either, and a plain checkout would write a newly tracked file over it.
   git -C "$repo" checkout -q --no-overwrite-ignore --detach refs/remotes/origin/main 2>/dev/null || { echo ignored-file; return 1; }
@@ -211,13 +229,94 @@ worktrees=$(git -C "$repo" worktree list --porcelain | awk '/^worktree / {n++} E
 [ "$worktrees" = 1 ] || { echo linked-worktrees-present; exit 1; }
 status=$(git -C "$repo" status --porcelain --untracked-files=normal) || { echo status-failed; exit 1; }
 [ -z "$status" ] || { echo dirty-tree; exit 1; }
-git -C "$repo" fetch origin main
+git -C "$repo" fetch "$mirror" +refs/heads/main:refs/remotes/origin/main
 # main may have moved since adopt, and a tree of ours can hold an ignored file too
 said=$(git -C "$repo" checkout -q --no-overwrite-ignore --detach origin/main 2>&1) || { echo "checkout-refused: $(head -n 2 <<<"$said" | tr -d '\n')"; exit 1; }
 cd "$repo"
 export PATH="$HOME/.bun/bin:$PATH"
 mkdir -p "$(dirname "$stamp")"
 : > "$stamp"
+rm -rf "$repo"/.native-bundle-stage.* "$repo"/node_modules/*/.build.tmp.* 2>/dev/null || true
+bundle_url="\${7:-}"; bundle_sha="\${8:-}"; bundle_prefallback="\${9:-}"; bundle_mode="\${10:-0}"
+if [ "$bundle_mode" = "1" ]; then
+  bundle_status=""
+  if [ -n "$bundle_prefallback" ]; then
+    bundle_status="fallback:$bundle_prefallback"
+  elif [ -z "$bundle_url" ] || [ -z "$bundle_sha" ]; then
+    bundle_status="fallback:missing"
+  else
+    stage=$(mktemp -d "$repo/.native-bundle-stage.XXXXXX")
+    cleanup_stage() { rm -rf "$stage" "$repo"/node_modules/*/.build.tmp.* 2>/dev/null || true; }
+    trap cleanup_stage EXIT
+    dl_ok=0
+    case "$bundle_url" in
+      file://*) cp "\${bundle_url#file://}" "$stage/bundle.tar.gz" 2>/dev/null && dl_ok=1 || dl_ok=0 ;;
+      /*) cp "$bundle_url" "$stage/bundle.tar.gz" 2>/dev/null && dl_ok=1 || dl_ok=0 ;;
+      *) curl -fsSL --max-time 60 -o "$stage/bundle.tar.gz" "$bundle_url" 2>/dev/null && dl_ok=1 || dl_ok=0 ;;
+    esac
+    if [ "$dl_ok" != "1" ] || [ ! -s "$stage/bundle.tar.gz" ]; then
+      bundle_status="fallback:download-failed"
+    elif [ "$(sha "$stage/bundle.tar.gz")" != "$bundle_sha" ]; then
+      bundle_status="fallback:sha256-mismatch"
+    else
+      entries=$(tar -tzf "$stage/bundle.tar.gz" 2>/dev/null) || entries=""
+      if [ -z "$entries" ]; then
+        bundle_status="fallback:unpack-failed"
+      else
+        bad_entry=""
+        while IFS= read -r entry; do
+          [ -z "$entry" ] && continue
+          case "$entry" in
+            *..*|/*|*\\\\*) bad_entry="$entry"; break ;;
+            ./node_modules/node-pty/build|./node_modules/node-pty/build/*|node_modules/node-pty/build|node_modules/node-pty/build/*) ;;
+            ./node_modules/keytar/build|./node_modules/keytar/build/*|node_modules/keytar/build|node_modules/keytar/build/*) ;;
+            ./node_modules/utf-8-validate/build|./node_modules/utf-8-validate/build/*|node_modules/utf-8-validate/build|node_modules/utf-8-validate/build/*) ;;
+            ./node_modules/bufferutil/build|./node_modules/bufferutil/build/*|node_modules/bufferutil/build|node_modules/bufferutil/build/*) ;;
+            *) bad_entry="$entry"; break ;;
+          esac
+        done <<< "$entries"
+        if [ -n "$bad_entry" ]; then
+          bundle_status="fallback:forbidden-entry"
+        fi
+      fi
+    fi
+    if [ -z "$bundle_status" ]; then
+      mkdir -p "$stage/unpack"
+      if ! tar -xzf "$stage/bundle.tar.gz" -C "$stage/unpack" 2>/dev/null; then
+        bundle_status="fallback:unpack-failed"
+      elif ! bun install --frozen-lockfile --ignore-scripts >&2; then
+        bundle_status="fallback:bun-install-failed"
+      else
+        for mod in node-pty keytar utf-8-validate bufferutil; do
+          if [ -d "$stage/unpack/node_modules/$mod/build" ]; then
+            mkdir -p "$repo/node_modules/$mod"
+            rm -rf "$repo/node_modules/$mod/.build.tmp.$$"
+            cp -R "$stage/unpack/node_modules/$mod/build" "$repo/node_modules/$mod/.build.tmp.$$"
+            rm -rf "$repo/node_modules/$mod/build"
+            mv "$repo/node_modules/$mod/.build.tmp.$$" "$repo/node_modules/$mod/build"
+          fi
+        done
+        for mod in node-pty keytar utf-8-validate bufferutil; do
+          if ! node -e 'require(process.argv[1])' "$repo/node_modules/$mod" >&2; then
+            bundle_status="fallback:load-failed-$mod"
+            break
+          fi
+        done
+      fi
+    fi
+    cleanup_stage
+    trap - EXIT
+  fi
+  if [ -z "$bundle_status" ]; then
+    touch "$repo/node_modules/.native-bundle-verified"
+    echo "native-bundle-installed" >&2
+    sha "$lock" > "$stamp"
+    echo source-tree-prepared
+    exit 0
+  fi
+  rm -f "$repo/node_modules/.native-bundle-verified"
+  echo "native-bundle-fallback: \${bundle_status#fallback:}" >&2
+fi
 # Several packages compile at once and each one fetches node-gyp into the same folder under /tmp. On a machine that has just started, one
 # reads it half written and dies, and bun still exits 0 (12-22: two spots without node-pty). So fetch it first, then load what was built.
 bun x --silent node-gyp --version >&2 || { echo node-gyp-unavailable; exit 1; }
@@ -233,9 +332,29 @@ sha "$lock" > "$stamp"
 echo source-tree-prepared
 `;
 
+export interface NativeBundleSpec {
+  readonly url: string;
+  readonly sha256: string;
+  readonly key?: string;
+  readonly expiresAtMs?: number;
+  readonly nowMs?: number;
+}
+
+function parseBundleStatus(stderr: string): { readonly bundleStatus?: 'installed' | 'fallback'; readonly fallbackReason?: string } {
+  const lines = stderr.split(/[\r\n]+/u).map(l => l.trim());
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (line === 'native-bundle-installed') return { bundleStatus: 'installed' };
+    if (line.startsWith('native-bundle-fallback: ')) {
+      return { bundleStatus: 'fallback', fallbackReason: line.slice('native-bundle-fallback: '.length).trim() };
+    }
+  }
+  return {};
+}
+
 /** Probe, prepare only Linux, then re-probe. Neither a successful SSH exit nor install alone proves freshness. */
-export function sanitizeSourceTree(host: string, platform: RemoteHandPlatform, policy = loadSourceTreePolicy(), run: SourceTreeExec = sshSourceTree): CloudVmCheckResult {
-  const steps = sourceTreeSteps(host, platform, policy);
+export function sanitizeSourceTree(host: string, platform: RemoteHandPlatform, policy = loadSourceTreePolicy(), run: SourceTreeExec = sshSourceTree, expectedHead = '', nativeBundle?: NativeBundleSpec): CloudVmCheckResult {
+  const steps = sourceTreeSteps(host, platform, policy, expectedHead, nativeBundle);
   let next = steps.next();
   while (!next.done) next = steps.next(run(host, ...next.value));
   return next.value;
@@ -243,25 +362,47 @@ export function sanitizeSourceTree(host: string, platform: RemoteHandPlatform, p
 
 /** The same check for a caller that prepares several machines in one process: a clone takes about 50 s, and the others go on meanwhile. */
 export async function sanitizeSourceTreeAsync(host: string, platform: RemoteHandPlatform, policy = loadSourceTreePolicy(),
-  run: (...ask: Parameters<SourceTreeExec>) => SourceTreeRun | Promise<SourceTreeRun> = sshSourceTreeAsync): Promise<CloudVmCheckResult> {
-  const steps = sourceTreeSteps(host, platform, policy);
+  run: (...ask: Parameters<SourceTreeExec>) => SourceTreeRun | Promise<SourceTreeRun> = sshSourceTreeAsync, expectedHead = '', nativeBundle?: NativeBundleSpec): Promise<CloudVmCheckResult> {
+  const steps = sourceTreeSteps(host, platform, policy, expectedHead, nativeBundle);
   let next = steps.next();
   while (!next.done) next = steps.next(await run(host, ...next.value));
   return next.value;
 }
 
-function* sourceTreeSteps(host: string, platform: RemoteHandPlatform, policy: ReturnType<typeof loadSourceTreePolicy>):
+function* sourceTreeSteps(host: string, platform: RemoteHandPlatform, policy: ReturnType<typeof loadSourceTreePolicy>, expectedHead: string, nativeBundle?: NativeBundleSpec):
   Generator<[script: string, args: readonly string[]], CloudVmCheckResult, SourceTreeRun> {
   if (!HOST_RE.test(host)) throw new Error(`cloud-vm sanitize: invalid host ${host}`);
-  const args = [policy.checkout, policy.origin, String(policy.maxBehindMinutes), policy.lockFile, policy.installStamp];
-  let r = yield [SOURCE_PROBE, args];
+  if (!expectedHead) return { id: 'source_tree_fresh', ok: false, remediated: false, detail: 'source-head-missing' };
+  if (!/^[a-f0-9]{40}$/.test(expectedHead)) throw new Error('invalid source bundle head');
+  const preFallback = !nativeBundle ? ''
+    : !nativeBundle.url ? 'missing'
+    : !nativeBundle.sha256 ? 'sha256-missing'
+    : !/^[a-f0-9]{64}$/i.test(nativeBundle.sha256) ? 'sha256-invalid'
+    : nativeBundle.expiresAtMs !== undefined && (nativeBundle.nowMs ?? Date.now()) > nativeBundle.expiresAtMs ? 'expired'
+    : '';
+  const args = [policy.checkout, policy.origin, String(policy.maxBehindMinutes), policy.lockFile, policy.installStamp, expectedHead];
+  const prepareArgs = nativeBundle
+    ? [...args, preFallback ? '' : nativeBundle.url, preFallback ? '' : nativeBundle.sha256.toLowerCase(), preFallback, '1']
+    : args;
+  const checked = (r: SourceTreeRun, expected: string): SourceTreeRun => r.status === 0 && r.stdout.trim() !== expected
+    ? { status: 1, stdout: 'source-tree-response-invalid', stderr: '' } : r;
+  let r = checked(yield [SOURCE_PROBE, args], 'source-tree-fresh');
   let remediated = false;
+  let bundleMeta: { readonly bundleStatus?: 'installed' | 'fallback'; readonly fallbackReason?: string } = {};
   if (r.status !== 0 && platform === 'linux') {
-    const preparation = yield [SOURCE_PREPARE, args];
-    if (preparation.status === 0) { r = yield [SOURCE_PROBE, args]; remediated = r.status === 0; }
+    const preparation = checked(yield [SOURCE_PREPARE, prepareArgs], 'source-tree-prepared');
+    bundleMeta = parseBundleStatus(preparation.stderr);
+    if (preparation.status === 0) { r = checked(yield [SOURCE_PROBE, args], 'source-tree-fresh'); remediated = r.status === 0; }
     else r = preparation;
   }
-  return { id: 'source_tree_fresh', ok: r.status === 0, remediated, detail: redactSecrets(r.status === 0 ? r.stdout.trim().slice(0, 300) : sourceTreeFailure(r)) };
+  return {
+    id: 'source_tree_fresh',
+    ok: r.status === 0,
+    remediated,
+    detail: redactSecrets(r.status === 0 ? r.stdout.trim().slice(0, 300) : sourceTreeFailure(r)),
+    ...(bundleMeta.bundleStatus ? { bundleStatus: bundleMeta.bundleStatus } : {}),
+    ...(bundleMeta.fallbackReason ? { fallbackReason: bundleMeta.fallbackReason } : {}),
+  };
 }
 
 /** Render the persistent `systemd --user` unit for `els serve` on Linux cloud VMs (replaces ephemeral `nohup`). */
@@ -349,6 +490,8 @@ export interface CloudVmCheckResult {
   readonly ok: boolean;
   readonly remediated: boolean;
   readonly detail: string;
+  readonly bundleStatus?: 'installed' | 'fallback';
+  readonly fallbackReason?: string;
 }
 
 export interface CloudVmReadinessReport {

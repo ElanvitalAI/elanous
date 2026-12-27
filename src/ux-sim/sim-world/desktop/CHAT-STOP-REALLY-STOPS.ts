@@ -129,6 +129,11 @@ async function judge(ctx: Parameters<SimWorldScenario['run']>[0], kinds: readonl
     && !run.commandFinished && run.nextAnswered && run.requestAccepted && !run.wroteToTheEnd);
   // The exact milliseconds stay out of the recorded event: they differ from run to run.
   ctx.recorder.event('chat.stop', { runs: runs.map(({ stopMs: _ms, ...run }) => run) });
+  if (kinds.includes('question')) {
+    const noStart = await checkApprovalToolNeverStarts(ctx.universeRoot);
+    ctx.recorder.event('chat.stop.approval_no_start', noStart.recorded);
+    if (ok && !noStart.ok) return { ok: false as const, diff: noStart.diff };
+  }
   return ok ? { ok: true as const } : { ok: false as const, diff: JSON.stringify(runs) };
 }
 
@@ -145,3 +150,106 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Stop ends an answer that is being written, also when the brain goes on after its stop signal',
   run: (ctx) => judge(ctx, ['writing']),
 }];
+
+async function checkApprovalToolNeverStarts(root: string) {
+  const cwd = join(root, 'question-not-started');
+  mkdirSync(cwd, { recursive: true });
+  const started = join(cwd, 'the-command-started');
+  const finished = join(cwd, 'the-command-finished');
+  const env = {
+    ELANOUS_TEST_FAKE_LLM: '1',
+    ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({
+      when: 'RUN-SLOW',
+      name: 'Bash',
+      args: { command: `touch the-command-started && sleep ${TOOL_SECONDS} && touch the-command-finished` },
+    }),
+    ELANOUS_TEST_FAKE_LLM_RESPONSE: 'Done.',
+    ELANOUS_TEST_FAKE_LLM_CHUNK_SIZE: '5',
+    ELANOUS_TEST_FAKE_LLM_CHUNK_DELAY_MS: '0',
+    ELANOUS_TEST_FAKE_LLM_DELAY_MS: '0',
+    ELANOUS_TEST_FAKE_LLM_DELAY_WHEN: 'signature=',
+  };
+  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const stop = new AbortController();
+  let accept!: (handler: AcpConnectionHandler) => void;
+  const accepting = new Promise<AcpConnectionHandler>((resolve) => { accept = resolve; });
+  const history = new DaemonSessionHistory();
+  const server = runAcpServer({
+    shutdownSignal: stop.signal,
+    toolApproval: 'ask',
+    runTurn: createDaemonRunTurn(history, { tools: 'chat', toolCwd: cwd }),
+    transportFactory: async (handler) => {
+      accept(handler);
+      return { kind: 'websocket', address: 'loopback', close: async () => {} };
+    },
+  });
+  let socket: ReturnType<typeof Bun.serve> | undefined;
+  let connection: ReturnType<DaemonClient['connectAcp']> | undefined;
+  try {
+    const handler = await accepting;
+    type Peer = { feed: WritableStreamDefaultWriter<Uint8Array>; closed: Promise<void> };
+    socket = Bun.serve<Peer | undefined>({
+      port: 0, hostname: '127.0.0.1',
+      fetch: (req, srv) => srv.upgrade(req, { data: undefined }) ? undefined : new Response('no', { status: 400 }),
+      websocket: {
+        open(ws) {
+          const inbound = new TransformStream<Uint8Array, Uint8Array>();
+          const writable = new WritableStream<Uint8Array>({ write: (chunk) => { ws.send(chunk); } });
+          ws.data = {
+            feed: inbound.writable.getWriter(),
+            closed: Promise.resolve(handler({ readable: inbound.readable, writable, peerId: 'chat', close: async () => ws.close() })),
+          };
+        },
+        message(ws, frame) {
+          const text = typeof frame === 'string' ? frame : new TextDecoder().decode(frame);
+          void ws.data!.feed.write(new TextEncoder().encode(text));
+        },
+        close(ws) { void ws.data?.feed.close().catch(() => undefined); },
+      },
+    });
+    const client = new DaemonClient({ baseUrl: `http://127.0.0.1:${socket.port}`, token: '', provider: '' } as never);
+    connection = client.connectAcp();
+    const sessionId = await connection.ready;
+    if (!sessionId) throw new Error('the chat did not connect');
+    const button = new AbortController();
+    let pressedAt = 0;
+    const press = () => { if (pressedAt) return; pressedAt = Date.now(); button.abort(); };
+    connection.onRequest('session/request_permission', () => { setTimeout(press, 50); return new Promise(() => {}); });
+    const outcome = await runChatTurnAcp(connection, 'RUN-SLOW please', { sessionId } as never, {
+      signal: button.signal,
+    });
+    const stopMs = Date.now() - pressedAt;
+    const next = await runChatTurnAcp(connection, 'And now something short', { sessionId } as never);
+    await wait(200);
+    const expected = {
+      pressed: true,
+      endedAs: 'cancelled',
+      withinLimit: true,
+      commandStarted: false,
+      commandFinished: false,
+      nextAnswered: true,
+    };
+    const recorded = {
+      pressed: pressedAt > 0,
+      endedAs: outcome.message.meta?.stopReason,
+      withinLimit: stopMs <= LIMIT_MS,
+      commandStarted: existsSync(started),
+      commandFinished: existsSync(finished),
+      nextAnswered: next.message.meta?.stopReason === 'end_turn' && next.message.text.length > 0,
+    };
+    const ok = recorded.pressed && recorded.endedAs === expected.endedAs && recorded.withinLimit
+      && !recorded.commandStarted && !recorded.commandFinished && recorded.nextAnswered;
+    return {
+      ok,
+      recorded,
+      diff: JSON.stringify({ expected, observed: { ...recorded, stopMs } }),
+    };
+  } finally {
+    connection?.close();
+    if (socket) await socket.stop(true);
+    stop.abort();
+    await server;
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
+}

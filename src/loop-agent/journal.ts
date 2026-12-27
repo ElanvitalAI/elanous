@@ -43,6 +43,10 @@ export interface JournalRow {
    *  happen. Written by every writer since; {@link appendJournal} fills it from `what` when a writer leaves it out, and says
    *  «(원인 미기록)» when there is nothing — the voice reports that honestly. Absent on rows written before this field. */
   readonly reason?: string | null;
+  /** PROMISE-KEPT-ORGAN-ACTION-VERIFY: what this action is expected to improve on the next tick. */
+  readonly expectedImprovement?: string | null;
+  /** PROMISE-KEPT-ORGAN-ACTION-VERIFY: next-tick verification result from the ledger/readback. */
+  readonly verification?: 'met' | 'no-effect' | 'unmeasured' | null;
 }
 
 export const REASON_MISSING = '(원인 미기록)';
@@ -237,6 +241,8 @@ export function summarize(agent: string, rows: readonly JournalRow[], top = JOUR
   const by = new Map<string, { key: string; status: JournalStatus; n: number; sample: string }>();
   let acted = 0; let failed = 0; let refused = 0;
   for (const r of rows) {
+    // A next-tick verification is evidence about the correction above, not another correction.
+    if (r.verification) continue;
     if (r.status === 'acted') acted += 1; else if (r.status === 'failed') failed += 1; else refused += 1;
     const k = `${r.status}:${r.action}`;
     const e = by.get(k) ?? { key: r.action, status: r.status, n: 0, sample: `${r.action}:${r.target}` };
@@ -324,7 +330,7 @@ export function journalBrief(home: string, agent: string, now: Date, policy: Jou
 /** Failed rows grouped by reason (ids and numbers folded so «pid 77987» and «pid 43850» are one group), most frequent first;
  *  `missing` = failed rows whose journal line does not say why. */
 export function failureReasons(rows: readonly JournalRow[]): { failed: number; missing: number; groups: Array<{ action: string; n: number; sample: string }> } {
-  const failed = rows.filter(r => r.status === 'failed');
+  const failed = rows.filter(r => r.status === 'failed' && !r.verification);
   const groups = new Map<string, { action: string; n: number; sample: string }>();
   let missing = 0;
   for (const r of failed) {

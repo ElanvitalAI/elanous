@@ -76,6 +76,13 @@ test('refuses a conflicting rename instead of dropping a word', () => {
     .toThrow('nodes[0].node_id: cannot rename node_id to existing id');
 });
 
+test('names a sentinel when reader-only words are not carried outside our graphs', () => {
+  const result = weaveFromOldForm(`${old}loop:\n  owner: TC\n`);
+  expect(result.notCarried).toEqual([{ path: 'sentinel', word: 'sentinel' }]);
+  expect(result.text).toContain('owner: TC');
+  expect(weaveFromOldForm(old).notCarried).toEqual([]);
+});
+
 test('reports unsupported nested loop words without removing them', () => {
   const result = weaveFromOldForm(`${old}\nloop:\n  mystery: kept\n  budget:\n    extra: 5\n`);
   expect(result.notCarried).toContainEqual({ path: 'loop.mystery', word: 'mystery' });

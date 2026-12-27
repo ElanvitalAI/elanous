@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-INSTALL-WAITS-FOR-A-MERGE-UNDER-WAY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The real rail waits for the train merge lock, proceeds after its bounded wait with a notice, and ignores a stale lock file."
+    }
+  }
+}

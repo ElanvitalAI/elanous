@@ -32,9 +32,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       finally { mail.close(); }
     };
     const tick = (root: string, at: number) => liveDispatch(root, at, boundary);
-    const early = setup('early', 1, start); tick(early.root, start + 29 * minute); eq('E1-before-30', rows(early.root).length, 0);
+    const early = setup('early', 1, start); tick(early.root, start + 29 * minute); eq('E1-before-30', rows(early.root).length, 0); eq('E1-before-30-calls', calls(early.root).length, 0);
     tick(early.root, start + 30 * minute); eq('C1-exactly-30', rows(early.root).length, 1);
-    const empty = setup('empty', 0, start); tick(empty.root, start + 87 * minute); eq('E1-empty', rows(empty.root).length, 0);
+    eq('C1-exactly-30-detail', rows(early.root)[0]?.meta.detail, 'pregate-light: 1 waiting, oldest 30 min, lane cap ×1');
+    eq('C1-exactly-30-call-count', calls(early.root).length, 1);
+    eq('C1-exactly-30-call-detail', calls(early.root)[0]?.body, '[사건 job-kind-standstill:pregate-light] pregate-light: 1 waiting, oldest 30 min, lane cap ×1');
+    const empty = setup('empty', 0, start); tick(empty.root, start + 87 * minute); eq('E1-empty', rows(empty.root).length, 0); eq('E1-empty-no-call', calls(empty.root).length, 0);
     const held = setup('held', 1, start);
     requestRecovery(held.root, { cause: 'manual-hold', count: 1, hands: [], owner: 'TC', kinds: ['pregate-light'] }, new Date(start + 86 * minute));
     eq('hold-active', liveRecoveryHold(held.root, start + 87 * minute)?.kinds.has('pregate-light'), true);
@@ -46,6 +49,45 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     finish(recent.store, recentJob.key, recentJob.attempt, { rc: 0 }, recentAt);
     tick(recent.root, start + 87 * minute); eq('E1-recent-no-incident', rows(recent.root).length, 0);
     eq('E1-recent-no-call', calls(recent.root).length, 0);
+    const running = setup('running', 2, start);
+    const runningJob = running.store.open()[0]!;
+    const runningAt = start + 80 * minute;
+    running.store.write({ ...runningJob, status: 'running', host: 'desk-sim', runner: { host: 'desk-sim', pid: process.pid }, startedAt: new Date(runningAt).toISOString(), updatedAt: new Date(runningAt).toISOString() });
+    tick(running.root, start + 87 * minute);
+    eq('E1-in-flight-no-incident', rows(running.root).length, 0);
+    eq('E1-in-flight-no-call', calls(running.root).length, 0);
+    const runningEvent = setup('running-event', 2, start);
+    const eventAt = start + 80 * minute;
+    const eventLaunch = dispatchOnce(runningEvent.store, kinds, {
+      nowMs: eventAt, runnerHost: 'sim', room: () => [{ host: 'desk-sim', free: 1 }],
+      registryHosts: () => new Set(['desk-sim']), launch: () => process.pid, alive: () => true, kill: () => {},
+    });
+    const eventJob = eventLaunch.launched[0] && runningEvent.store.read(eventLaunch.launched[0].key);
+    if (eventJob) runningEvent.store.write({ ...eventJob, remoteRun: { id: 'e'.repeat(32), delta: null } });
+    const eventStarted = eventJob && runJobOnce(runningEvent.root, eventJob.key, () => eventAt, {
+      expectedAttempt: eventJob.attempt,
+      execPregateLight: (_job, _stateRoot, _timeoutMs) => ({ kind: 'pending', why: 'simulated started', confirmed: true } as never),
+    });
+    eq('E1-in-flight-event-started', eventStarted?.status, 'running');
+    tick(runningEvent.root, start + 87 * minute);
+    eq('E1-in-flight-event-no-incident', rows(runningEvent.root).length, 0);
+    eq('E1-in-flight-event-no-call', calls(runningEvent.root).length, 0);
+    const u1Boundary = { room: () => [{ host: 'desk-sim', free: 20 }], laneCap: (lane: string) => lane === 'pregate' ? 0 : null, launch: () => process.pid, sameHead: () => () => null };
+    const otherPr = setup('other-pr', 0, start);
+    submit(otherPr.store, kinds, { kind: 'pr-repair', by: 'SIM', params: { pr: '1001', head: 'a'.repeat(40) } }, start + 80 * minute);
+    const otherPrStart = dispatchOnce(otherPr.store, kinds, { nowMs: start + 80 * minute, runnerHost: 'sim', room: () => [{ host: 'desk-sim', free: 20 }], registryHosts: () => new Set(['desk-sim']), launch: () => process.pid, alive: () => true, kill: () => {} });
+    const otherReview = setup('other-review', 0, start);
+    submit(otherReview.store, kinds, { kind: 'review-repair', by: 'SIM', params: { pr: '1002', head: 'b'.repeat(40) } }, start + 81 * minute);
+    const otherReviewStart = dispatchOnce(otherReview.store, kinds, { nowMs: start + 81 * minute, runnerHost: 'sim', room: () => [{ host: 'desk-sim', free: 20 }], registryHosts: () => new Set(['desk-sim']), launch: () => process.pid, alive: () => true, kill: () => {} });
+    const u1 = setup('u1', 74, start);
+    const u1Report = liveDispatch(u1.root, start + 87 * minute, u1Boundary);
+    eq('U1-other-line-first-start', otherPrStart.launched.filter(job => job.kind === 'pr-repair').length, 1);
+    eq('U1-other-line-second-start', otherReviewStart.launched.filter(job => job.kind === 'review-repair').length, 1);
+    eq('U1-other-lines-running', [otherPr.store.open(), otherReview.store.open()].flat().filter(job => job.status === 'running').map(job => job.kind).sort(), ['pr-repair', 'review-repair']);
+    eq('U1-boundary-waiting', u1Report.queued['pregate-light']?.count, 74);
+    eq('U1-boundary-reason', u1Report.waiting?.filter(wait => wait.why === 'lane cap').length, 74);
+    eq('U1-boundary-owner-call-count', calls(u1.root).length, 1);
+    eq('U1-boundary-owner-call-detail', calls(u1.root)[0]?.body, '[사건 job-kind-standstill:pregate-light] pregate-light: 74 waiting, oldest 87 min, lane cap ×74');
     const busy = setup('busy', 2, start);
     const launched = dispatchOnce(busy.store, kinds, { nowMs: start + minute, runnerHost: 'sim', room: () => [{ host: 'desk-sim', free: 1 }], registryHosts: () => new Set(['desk-sim']), launch: () => process.pid, alive: () => true, kill: () => {} });
     eq('busy-launch', launched.launched.length, 1);

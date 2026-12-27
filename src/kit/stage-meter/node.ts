@@ -6,6 +6,8 @@
 // Measure = kit/bottleneck-doctor observe() with followUps:false (no doctor state lock · no Rx). No shadow mode.
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { acquireTickLock } from '../tick-lock/index.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { loadDoctor, observe, type Config, type ObserveIo } from '../bottleneck-doctor/live.js';
 import type { Facts } from '../bottleneck-doctor/index.js';
@@ -21,28 +23,57 @@ type Observe = (root: string, now: number, config: Config, io: ObserveIo) => Pro
 
 /** Measure once and append one row · the last-tick stamp is replaced atomically. */
 export async function meterOnce(root: string, now: number, io: { observe: Observe; output?: ObserveIo['output'] } = { observe, output: liveOutput }, config: Config = loadDoctor()): Promise<MeterRow> {
-  const facts = await io.observe(root, now, config, { followUps: false, ...(io.output ? { output: io.output } : {}) });
-  const row: MeterRow = { at: new Date(facts.at).toISOString(), metrics: facts.metrics, throughputAt: facts.throughputAt, ...(facts.probes ? { probes: facts.probes } : {}) };
   const home = stageMeterHome(root);
   mkdirSync(home, { recursive: true });
-  appendFileSync(stageMeterLogPath(root), JSON.stringify(row) + '\n');
-  const tmp = join(home, `last-tick.json.${process.pid}.tmp`);
-  writeFileSync(tmp, JSON.stringify({ at: row.at, metrics: Object.keys(row.metrics).length }) + '\n');
-  renameSync(tmp, join(home, 'last-tick.json'));
-  return row;
+  const lock = acquireTickLock(home, new Date(now), { fileName: 'measure.lock', staleMs: Infinity });
+  if (lock.held) throw new Error('Stage meter observation is already running');
+  const pendingPath = join(home, 'observation-pending.json');
+  const atomic = (path: string, value: unknown) => {
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(value) + '\n');
+    renameSync(tmp, path);
+  };
+  const failure = (pending: { id: string; at: string }) => {
+    let log = '';
+    try { log = readFileSync(stageMeterLogPath(root), 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+    const rows = log.split('\n').filter(Boolean).map(line => JSON.parse(line) as { tick_id?: string });
+    if (!rows.some(row => row.tick_id === pending.id)) appendFileSync(stageMeterLogPath(root), JSON.stringify({
+      at: pending.at, tick_id: pending.id, event: 'observation-failure', outcome: 'unmeasured', cause: null, metrics: null, throughputAt: null,
+    }) + '\n');
+  };
+  try {
+    let pending: { id: string; at: string } | null = null;
+    try { pending = JSON.parse(readFileSync(pendingPath, 'utf8')); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+    if (pending) failure(pending);
+    const current = { id: randomUUID(), at: new Date(now).toISOString() };
+    atomic(pendingPath, current);
+    atomic(join(home, 'last-tick.json'), { at: current.at, outcome: 'unmeasured', cause: null, degraded: 'tick-incomplete' });
+    try {
+      const facts = await io.observe(root, now, config, { followUps: false, ...(io.output ? { output: io.output } : {}) });
+      const row: MeterRow = { at: new Date(facts.at).toISOString(), metrics: facts.metrics, throughputAt: facts.throughputAt, ...(facts.probes ? { probes: facts.probes } : {}) };
+      appendFileSync(stageMeterLogPath(root), JSON.stringify({ ...row, tick_id: current.id }) + '\n');
+      atomic(join(home, 'last-tick.json'), { at: row.at, metrics: Object.keys(row.metrics).length });
+      atomic(pendingPath, null);
+      return row;
+    } catch (error) {
+      failure(current);
+      atomic(pendingPath, null);
+      throw error;
+    }
+  } finally { lock.release(); }
 }
 
 /** Rewrite the situation file only when it is older than refresh_min (declared on the trigger node): BRD and other readers
  *  refuse it after 30 minutes, one write takes about 15 s, and the meter runs every 5 minutes. */
-export interface SituationIo { writtenAt: (root: string) => number | null; write: (root: string, now: Date) => Promise<void> }
+export interface SituationIo { writtenAt: (root: string) => number | null; write: (root: string, now: Date, readBudgetMs?: number) => Promise<void> }
 
 const liveSituation: SituationIo = {
   writtenAt: root => {
     try { const at = Date.parse(JSON.parse(readFileSync(join(situationDir(root), 'situation.json'), 'utf8')).at); return Number.isFinite(at) ? at : null; } catch { return null; }
   },
-  write: async (root, now) => {
+  write: async (root, now, readBudgetMs) => {
     const seatState = (await import('../../loops/trigger-cli.js')).seatStateRoot();
-    await (await import('../../loops/throughput-controller-live.js')).writeSituationNow({ stateRoot: root, seatState }, now);
+    await (await import('../../loops/throughput-controller-live.js')).writeSituationNow({ stateRoot: root, seatState }, now, readBudgetMs);
   },
 };
 
@@ -52,15 +83,15 @@ export function situationDue(at: number | null, now: number, refreshMin: number)
 
 /** SITUATION-WRITER-LOST: the retired op-pulse (12-18) was the only schedule that wrote situation.json, so BRD judged from
  *  whatever someone's hand had last refreshed. A write that leaves the file old is an error, never a quiet ok. */
-export async function refreshSituation(root: string, now: number, refreshMin: number, io: SituationIo = liveSituation): Promise<{ outcome: 'ok'; situation: 'fresh' | 'written' }> {
+export async function refreshSituation(root: string, now: number, refreshMin: number, io: SituationIo = liveSituation, readBudgetMs?: number): Promise<{ outcome: 'ok'; situation: 'fresh' | 'written' }> {
   const old = (at: number | null) => situationDue(at, now, refreshMin);
   if (!old(io.writtenAt(root))) return { outcome: 'ok', situation: 'fresh' };
-  await io.write(root, new Date(now));
+  await io.write(root, new Date(now), readBudgetMs);
   if (old(io.writtenAt(root))) throw new Error('situation.json is still old after its write');
   return { outcome: 'ok', situation: 'written' };
 }
 
-interface Context { input?: { vars?: { stateRoot?: string } }; nodeInput: { operation: string; refresh_min?: number } }
+interface Context { input?: { vars?: { stateRoot?: string } }; nodeInput: { operation: string; refresh_min?: number; read_budget_ms?: number } }
 
 export async function runStageMeterNode(context: Context, io?: { observe?: Observe; situation?: Partial<SituationIo> }): Promise<{ outcome: 'ok' | 'due'; at: string; metrics: number } | { outcome: 'ok'; situation: 'fresh' | 'written' }> {
   const root = context.input?.vars?.stateRoot ?? elanousStateRoot();
@@ -68,7 +99,9 @@ export async function runStageMeterNode(context: Context, io?: { observe?: Obser
   const refreshMin = context.nodeInput.refresh_min;
   if (typeof refreshMin !== 'number' || !Number.isFinite(refreshMin) || refreshMin <= 0) throw new Error('stage meter node requires positive refresh_min');
   if (context.nodeInput.operation === 'situation') {
-    return refreshSituation(root, Date.now(), refreshMin, { ...liveSituation, ...io?.situation });
+    const budget = context.nodeInput.read_budget_ms;
+    if (budget !== undefined && (!Number.isFinite(budget) || budget <= 0 || budget > 60_000)) throw new Error('stage meter read_budget_ms must be between 0 and 60000');
+    return refreshSituation(root, Date.now(), refreshMin, { ...liveSituation, ...io?.situation }, budget);
   }
   const row = await meterOnce(root, Date.now(), io?.observe ? { observe: io.observe } : undefined);
   return { outcome: situationDue((io?.situation?.writtenAt ?? liveSituation.writtenAt)(root), Date.now(), refreshMin) ? 'due' : 'ok', at: row.at, metrics: Object.keys(row.metrics).length };

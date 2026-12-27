@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55178-PROOF": {
+      "expect": "green",
+      "reason": "The recipe replan path and synthetic landing tick reject missing, stale, conflicting, and red receipts and admit one same-head green receipt; the real pregate is separate.",
+      "greenSince": "LAND-REPAIR-55178"
+    }
+  }
+}

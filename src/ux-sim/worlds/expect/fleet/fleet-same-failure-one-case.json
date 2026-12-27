@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-SAME-FAILURE-ONE-CASE": {
+      "expect": "green",
+      "greenSince": "FLEET-SAME-FAILURE-ONE-CASE",
+      "reason": "229 equal fleet failures form one mass inbox case with one letter and one structural cell; reason, threshold and cut edges are covered."
+    }
+  }
+}

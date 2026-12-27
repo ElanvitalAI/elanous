@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-49359-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LAND-REPAIR-49359-REST-REMAINING",
+      "reason": "The real remote gate reports the original SSH rc=97 setup failure, and the landed registry suite passes through the test-universe scene."
+    }
+  }
+}

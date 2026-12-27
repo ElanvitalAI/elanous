@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REHEARSAL-STARTS-BY-ITSELF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "REHEARSAL-STARTS-BY-ITSELF: verifies next release rehearsal starts once automatically in the evening before cut, skips duplicate when already running/done, and waits while another version's cut/publish runs."
+    }
+  }
+}

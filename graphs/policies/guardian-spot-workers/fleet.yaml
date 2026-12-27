@@ -18,6 +18,7 @@ fleet:
     # a worker ready less than this is neither idle nor the budget-shrink pick. Ledger key (ops-value) — never a PR to change it.
     join_grace_min: 45
   quarantine_running_min: 30         # explicit off + observed still running for this long → owner-only termination
+  replace_daily_max: 4               # spots that are not ready (a full disk) and leave while work waits, in 24 h; above it demand keeps them again
   max_life_h: 12                     # retired at the first window with no lease, batch or desk job after this (SPOT-LIFE-RETIRE-BUSY) · never mid-lease
   join_timeout_min: 30               # launching/joining/onboarding longer than this → retire (failed)
   # SPOT-ZOMBIE-BUSY (12-11 22:49: a spot running capsule fc-202612111305-61158 at load 15 failed its lease probes → registry reflex

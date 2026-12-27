@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-WALK-SEES-ITS-PR-LAND": {
+      "expect": "green",
+      "greenSince": "GOAL-WALK-SEES-ITS-PR-LAND",
+      "reason": "A walk whose PR landed while a gate still waited goes on to confirm; a PR that was closed without landing goes to a person."
+    }
+  }
+}

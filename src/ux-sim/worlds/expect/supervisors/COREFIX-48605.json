@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48605": {
+      "expect": "green",
+      "greenSince": "REVIEW-POLICY-PR-INTENDED-REVERT-LOOP",
+      "reason": "An uncertain command refusal is remeasured before repair or own-only hold."
+    }
+  }
+}

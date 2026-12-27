@@ -43,6 +43,8 @@ export const STATIC_LEASE_MIN_TTL_MS = 60 * 1000;
 
 export const STATIC_LEASE_RECORD_FORMAT = 'elanous-secret-lease/v1';
 export const STATIC_LEASE_LEDGER_DIR = join('secret-lease-ledger', 'static');
+/** Reclaimed records stay auditable in a side ledger; they are never deleted. */
+export const STATIC_LEASE_REVOKED_LEDGER_DIR = join('secret-lease-ledger', 'static-revoked');
 export const STATIC_LEASE_POLICY_FILE = 'secret-lease-policy.json';
 // Owner-only companion policy: wslHosts maps an allowlisted host to its WSL distribution, user and Bun executable.
 const STATIC_LEASE_WSL_POLICY_FILE = 'secret-lease-policy.yaml';
@@ -263,7 +265,8 @@ function defaultPolicy(configDir: string): (itemId: string) => StaticLeasePolicy
   };
 }
 
-export function defaultSpotHost(host: string): boolean {
+export function defaultSpotHost(name: string): boolean {
+  const host = name.trim().toLowerCase().replace(/^.*@/, '').replace(/\.$/, '');
   const { seatStateRoot } = require('../seat/seat-identity.js') as typeof import('../seat/seat-identity.js');
   const { resRoot } = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js');
   const seat = process.env.ELANOUS_SEAT_STATE ?? seatStateRoot();
@@ -477,6 +480,7 @@ type Resolved = ReturnType<typeof resolveDeps>;
 // ── 원장(값 0) ──────────────────────────────────────────────────────────────
 
 function ledgerDir(configDir: string): string { return join(configDir, STATIC_LEASE_LEDGER_DIR); }
+function revokedLedgerDir(configDir: string): string { return join(configDir, STATIC_LEASE_REVOKED_LEDGER_DIR); }
 
 function atomicWrite(path: string, contents: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -497,8 +501,7 @@ export function writeStaticLeaseRecord(configDir: string, record: StaticLeaseRec
   atomicWrite(join(ledgerDir(configDir), `${record.leaseId}.json`), `${JSON.stringify(record, null, 2)}\n`);
 }
 
-export function readStaticLeaseRecords(configDir: string): StaticLeaseRecord[] {
-  const dir = ledgerDir(configDir);
+function readLedgerRecords(dir: string): StaticLeaseRecord[] {
   let names: string[];
   try { names = readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return []; }
   const out: StaticLeaseRecord[] = [];
@@ -508,7 +511,18 @@ export function readStaticLeaseRecords(configDir: string): StaticLeaseRecord[] {
       if (r && r.format === STATIC_LEASE_RECORD_FORMAT && r.kind === 'static') out.push(r);
     } catch { /* 깨진 줄은 건너뛴다 — 목록은 관측일 뿐 */ }
   }
-  return out.sort((a, b) => a.issuedAt.localeCompare(b.issuedAt));
+  return out;
+}
+
+const byIssue = (rows: StaticLeaseRecord[]): StaticLeaseRecord[] => rows.sort((a, b) => a.issuedAt.localeCompare(b.issuedAt));
+
+/** The ledger that is read often. Records taken back long ago are in the side folder and are not read here. */
+export function readStaticLeaseRecords(configDir: string): StaticLeaseRecord[] { return byIssue(readLedgerRecords(ledgerDir(configDir))); }
+
+/** The ledger and the records that were moved aside: for a refusal, and for a list that shows history. A record in both folders counts once, as the ledger has it. */
+export function readAllStaticLeaseRecords(configDir: string): StaticLeaseRecord[] {
+  const live = readLedgerRecords(ledgerDir(configDir)), ids = new Set(live.map((r) => r.leaseId));
+  return byIssue([...live, ...readLedgerRecords(revokedLedgerDir(configDir)).filter((r) => !ids.has(r.leaseId))]);
 }
 
 export type StaticLeaseStatus = 'active' | 'expired' | 'revoked' | 'revoke-pending';
@@ -718,7 +732,9 @@ export function issueStaticLease(req: StaticLeaseRequest, deps: StaticLeaseDeps 
 
 /** (서비스, env 슬롯, 대상) 의 가장 최근 원장 줄 — 회수된 줄도 건너뛰지 않는다. */
 function latestFor(r: Resolved, item: StaticLeaseItem, target: string): StaticLeaseRecord | undefined {
-  return readStaticLeaseRecords(r.configDir).filter((x) => x.id === item.id && x.envName === item.envName && x.target === target).pop();
+  const last = (rows: StaticLeaseRecord[]) => rows.filter((x) => x.id === item.id && x.envName === item.envName && x.target === target).pop();
+  // Nothing in the ledger: the side folder says whether the key was taken back, before anybody makes a first one.
+  return last(readStaticLeaseRecords(r.configDir)) ?? last(readAllStaticLeaseRecords(r.configDir));
 }
 
 const leaseFresh = (current: StaticLeaseRecord, ttlMs: number, own: readonly string[] | undefined, now: number): boolean =>
@@ -745,7 +761,7 @@ async function renewStaticLeaseUnlocked(req: StaticLeaseRequest & { leaseId?: st
   if ('ok' in checked) return checked;
   const target = checked.target.target;
   const current = req.leaseId
-    ? readStaticLeaseRecords(r.configDir).find((x) => x.leaseId === req.leaseId && x.id === checked.item.id && x.envName === checked.item.envName && x.target === target)
+    ? readAllStaticLeaseRecords(r.configDir).find((x) => x.leaseId === req.leaseId && x.id === checked.item.id && x.envName === checked.item.envName && x.target === target)
     : latestFor(r, checked.item, target);
   if (!current) {
     if (req.leaseId) return refuse(r, checked.item.id, target, 'not-found', `임대 ${req.leaseId} 가 원장에 없다 — 새로 만들지 않는다`);
@@ -925,11 +941,49 @@ export function revokeStaticLeases(sel: { leaseId?: string; to?: string; id?: st
   return withLeaseLock(deps, async () => revokeStaticLeasesUnlocked(sel, deps));
 }
 
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const MOVES_PER_PASS = 200; // not-policy: bounds how long one pass holds the lease lock; the next pass takes the rest
+
+/** Move old, fully revoked host records to the append-only side ledger while the lease lock is held.
+ *  Tidying never stops a lease: a record that cannot move stays where it is, is counted in one event, and nothing is thrown. */
+export function moveTakenBackStaticLeases(deps: StaticLeaseDeps = {}, limit = MOVES_PER_PASS): string[] {
+  const moved: string[] = [], kept: { leaseId: string; why: string }[] = [];
+  let failed: string | undefined;
+  const why = (e: unknown): string => (e as NodeJS.ErrnoException)?.code ?? 'unreadable';
+  try {
+    const dir = (deps.configDir ?? defaultConfigDir)(), now = (deps.now ?? Date.now)(), side = revokedLedgerDir(dir);
+    const records = readLedgerRecords(ledgerDir(dir));
+    const liveTargets = new Set(records
+      .filter((record) => record.targetType === 'host' && !record.revokedAt && !record.revokePending && now < Date.parse(record.expiresAt))
+      .map((record) => record.target.toLowerCase()));
+    for (const record of records) {
+      if (moved.length + kept.length >= limit) break;
+      if (record.targetType !== 'host' || !record.revokedAt || record.revokePending ||
+          !(now - Date.parse(record.revokedAt) > MS_PER_DAY) || liveTargets.has(record.target.toLowerCase())) continue;
+      try {
+        if ((deps.spotHost ?? defaultSpotHost)(record.target)) continue;
+        const target = join(side, `${record.leaseId}.json`);
+        if (existsSync(target)) { kept.push({ leaseId: record.leaseId, why: 'already in the side folder' }); continue; }
+        mkdirSync(side, { recursive: true, mode: 0o700 });
+        chmodSync(side, 0o700);
+        renameSync(join(ledgerDir(dir), `${record.leaseId}.json`), target);
+        moved.push(record.leaseId);
+      } catch (e) { kept.push({ leaseId: record.leaseId, why: why(e) }); }
+    }
+  } catch (e) { failed = why(e); }
+  if (kept.length || failed) {
+    try { (deps.log ?? defaultLog)('secret', 'secret.lease.move-skipped', { kind: 'static', count: kept.length, first: kept[0], moved: moved.length, ...(failed ? { failed } : {}) }, 'warn'); } catch { /* the lease goes on */ }
+  }
+  return moved;
+}
+
 /** Hold the lease lock across registry retirement and cleanup, so an in-flight issue cannot recreate access. */
 export function lockStaticLeases(deps: StaticLeaseDeps = {}): () => void {
   const dir = (deps.configDir ?? defaultConfigDir)();
   mkdirSync(dir, { recursive: true });
-  return acquireLockSync(join(dir, `${STATIC_LEASE_POLICY_FILE}.lock`), { staleMs: Infinity, breakDeadHolder: true });
+  const lock = acquireLockSync(join(dir, `${STATIC_LEASE_POLICY_FILE}.lock`), { staleMs: Infinity, breakDeadHolder: true });
+  moveTakenBackStaticLeases(deps);
+  return lock;
 }
 
 /** Called under lockStaticLeases before the registry commit. */

@@ -77,6 +77,10 @@
     "recipe": "cmd:desktop-feed-release",
     "command": "bun scripts/release-loop/desktop-feed-release-node.ts"
   },
+  "release-outside-update-check": {
+    "recipe": "cmd:release-outside-update-check",
+    "command": "bun scripts/release-loop/release-outside-update-check-node.ts"
+  },
   "desktop-win-feed-stage": { "recipe": "cmd:desktop-win-feed-stage", "command": "bun scripts/release-loop/desktop-win-sign-node.ts" },
   "desktop-feed-publish": { "recipe": "cmd:desktop-feed-publish", "command": "bun scripts/release-loop/desktop-win-sign-node.ts" },
   "desktop-win-sign": {

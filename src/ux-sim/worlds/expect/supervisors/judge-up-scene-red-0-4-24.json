@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-UP-SCENE-RED-0-4-24": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Changes: tests only — this proof scene changes no product line. Reproduces the unexported-scenario / unlisted scene-red failure on RAIL-GRAPH-TRIGGER-CONDITION-STALE, verifies the shipped export + expect entry on main yields pass / met in assessSimEvidence, and confirms the sign check still refuses failing runs with scene-red regression."
+    }
+  }
+}

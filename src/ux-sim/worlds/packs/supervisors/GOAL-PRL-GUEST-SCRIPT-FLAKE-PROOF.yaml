@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-PRL-GUEST-SCRIPT-FLAKE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-PRL-GUEST-SCRIPT-FLAKE-PROOF.ts }

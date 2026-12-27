@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORKER-MESH-HAS-A-REPAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-25 WORKER-MESH-HAS-A-REPAIR",
+      "reason": "Guardian repairs broken worker SSH mesh through the shared mesh operation using existing rights and keys, opens one incident when a right is missing, and leaves returning or off hosts pinned."
+    }
+  }
+}

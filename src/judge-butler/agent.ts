@@ -152,7 +152,7 @@ export async function wakeButler(input: WakeInput): Promise<WakeResult> {
     return { action: 'resolve' as const, text: res.reply, owner: hand.blockedSeat, deadline: new Date(view.now.getTime() + ANSWER_DEADLINE_MS).toISOString() };
   };
   const smart = input.smart && mem.level().level === 'live' ? await smartButlerPorts(view, ports, input.smart, planTick(view, mem.readState()).frozen.size).catch(() => null) : null;
-  const tick = await runTick(view, { ...(smart?.ports ?? ports), voiceHand });
+  const tick = await runTick(view, { ...(smart?.ports ?? ports), voiceHand }, { measureWaits: true });
   smart?.session.save();
   const voice: VoiceResult[] = [];
   if (tick.level !== 'off' && tick.level !== 'shadow' && input.inbox) {

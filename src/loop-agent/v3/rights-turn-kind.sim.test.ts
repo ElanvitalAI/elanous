@@ -3,11 +3,36 @@
 // from the kind, the table or the card.
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { simWorldScenarios } from '../../ux-sim/sim-world/elan/elan-sim-scenes.js';
+import { loadSimWorldPack, SIM_WORLD_PACK_ROOT } from '../../ux-sim/sim-world/kernel.js';
+import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { loadCard } from '../card.js';
 import { tickAgent, voiceAgent } from '../runtime.js';
 import { loadRights } from '../../kit/agent-rights/index.js';
 import { liveReplacedTab, parseRightsTurnSpec, parseTurn, rightsTurnSpecOf } from './rights-turn-kind.js';
 import { fakeLlm, world } from './rights-turn-kind.fixture.js';
+
+test('elan SimKit pack runs the registered BRD rights-turn scene in an isolated universe', async () => {
+  const pack = loadSimWorldPack('elan', SIM_WORLD_PACK_ROOT);
+  expect(pack.scenarios.some(s => s.id === 'BRD-RATE-VS-STOCK')).toBe(true);
+  const scenario = simWorldScenarios.find(s => s.id === 'BRD-RATE-VS-STOCK');
+  expect(scenario).toBeDefined();
+  const universeRoot = mkdtempSync(join(tmpdir(), 'brd-absorb-'));
+  const events: Array<{ name: string; data: any }> = [];
+  try {
+    const ctx = { universeRoot, recorder: { event: (name: string, data: unknown) => events.push({ name, data }) } } as unknown as SimWorldScenarioContext;
+    expect(await scenario!.run(ctx)).toEqual({ ok: true });
+    const receipt = events.find(event => event.name === 'elan-sim.receipt')?.data.receipt;
+    expect(receipt.verdict).toBe('pass');
+    expect(receipt.kind).toBe('rights-turn.observe');
+    expect(receipt.ticks[0].kpi).toEqual({ name: 'ready_to_claim_per_hour', value: 11, ok: false });
+    expect(receipt.ticks[0].actions.map((action: { row: string }) => action.row)).toEqual(['ask-dsp']);
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
+});
 
 describe('BRD-LOOP-AGENT · the plugin and its rights table', () => {
   test('the shipped card: address BRD · L0 OP · control KPI pickable per idle host ≥ 1 · body actions rights-turn ⊕ next-lever', () => {

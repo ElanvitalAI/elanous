@@ -1,0 +1,12 @@
+# OWNER-ACCOUNT-TOP-TIER — what the premium plan holds. Given by an operator command only; paying stays closed (studio-access.yaml).
+# A key that is not here has the free plan's value. The largest values the member server carries for one person today.
+plan: premium
+entitlements:
+  devices.max: 100
+  relay.maxHosts: 100
+  apps.max: 100
+  vault.maxItems: 2000
+  backup.sync: true
+  backup.maxSyncBytes: 5368709120     # 5 GB; the free plan has 256 MB
+  backup.maxGenerations: 1000
+  backup.maxItemBytes: { secrets: 4194304 }   # a sealed backup may be 8 MB on the way

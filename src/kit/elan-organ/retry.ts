@@ -6,6 +6,8 @@ export interface OrganRetryPolicy {
   readonly generationStaleSeconds: number;
   readonly backoffSeconds: number;
   readonly maxPerUnit: number;
+  /** How long a part waits when no brain could be given to it. */
+  readonly brainWaitSeconds?: number;
   readonly stop: { readonly graceSeconds: number; readonly killWaitMs: number };
   readonly lock: { readonly waitMs: number; readonly retryMs: number };
 }
@@ -27,6 +29,7 @@ export function parseOrganRetryPolicy(text: string): OrganRetryPolicy {
   const lock = 'lock' in data ? data.lock : undefined;
   return {
     backoffSeconds: backoff, maxPerUnit: max,
+    ...(retry.brain_wait_s === undefined ? {} : { brainWaitSeconds: positiveBound(retry, 'brain_wait_s', 'retry.brain_wait_s') }),
     stop: { graceSeconds: positiveBound(stop, 'grace_s', 'stop.grace_s'), killWaitMs: positiveBound(stop, 'kill_wait_ms', 'stop.kill_wait_ms') },
     lock: { waitMs: positiveBound(lock, 'wait_ms', 'lock.wait_ms'), retryMs: positiveBound(lock, 'retry_ms', 'lock.retry_ms') },
     generationStaleSeconds: positiveBound(data, 'generation_stale_s', 'generation_stale_s'),

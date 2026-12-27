@@ -76,9 +76,12 @@ export async function runRepairGoalOwnName(root: string): Promise<string | null>
   incident(same(open(), ['TC fleet-goal-refused']) && same(told, ['TC fleet-goal-refused']), { open: ['TC fleet-goal-refused'], told: ['TC fleet-goal-refused'] }, { open: open(), told, why: second[WRONG[1]!]?.why });
   await tick(T0 + 2 * HOUR, [wrong(OTHER, 'OTHER')]);
   incident(open().length === 1 && told.length === 1, { open: 1, told: 1 }, { open: open().length, told: told.length });
-  // 4. A day later nothing is refused for it any more → the next verify closes the incident.
+  // 4. A quiet day is not proof of recovery: every affected goal must verify.
   await tick(T0 + 27 * HOUR, []);
+  if (open().length !== 1) return `quiet day closed an uncorrected incident: ${JSON.stringify(open())}`;
+  await tick(T0 + 27 * HOUR, [wrong(WRONG[0]!, WRONG[0]!), wrong(WRONG[1]!, WRONG[1]!), wrong(OTHER, OTHER)]);
   incident(open().length === 0, [], open());
+  if (open().length) return `corrected goals did not resolve: ${JSON.stringify(open())}`;
   goals = { ...goals, ...await tick(T0 + 27 * HOUR, [[COUSIN, ORIGINAL]]) };
   incident(!!goals[COUSIN]?.rejected && open().length === 0, { rejected: true, open: [] }, { rejected: !!goals[COUSIN]?.rejected, open: open() });
   // 5. Another cause that names the goal in its text: two documents without the CHILD_RESULT line are one incident, not one each.

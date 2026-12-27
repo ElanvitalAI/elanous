@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/CORE-FINDINGS-GRAPHS-2": {
+      "expect": "green",
+      "greenSince": "CORE-FINDINGS-GRAPHS-2",
+      "reason": "Both landed receipts disclose omitted checks and the open controls enforce them; step predicates recognize exit-coded steps."
+    }
+  }
+}

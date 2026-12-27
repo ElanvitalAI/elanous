@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/BOTS-HOME-MAKE-ONE": {
+      "expect": "green",
+      "reason": "A person makes and looks after bots, removes memory, and stops and restarts their work.",
+      "greenSince": "2026-12-27",
+      "productFiles": ["apps/pwa/src/lib/bots-home.ts"]
+    }
+  }
+}

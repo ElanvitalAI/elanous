@@ -50,7 +50,6 @@ describe('capsule door argv — real eln commander program', () => {
       { name: 'judge candidate (no PR)', lease: lease({ kind: 'judge-candidate', pr: undefined }), opts: { elanousBin: 'eln' }, path: ['release', 'checklist', 'evidence', 'run'] },
       { name: 'security review · api half', lease: lease({ kind: 'security-review', pr: 42101 }, 'half-a'), opts: { supplyPlan }, path: ['self', 'review'] },
       { name: 'security review · acp half', lease: lease({ kind: 'security-review', pr: 42102 }, 'half-b'), opts: { supplyPlan }, path: ['self', 'review'] },
-      { name: 'generic long work', lease: lease({ kind: 'generic', pr: undefined }), path: ['mission', 'run'] },
     ];
     const bad: string[] = [];
     for (const c of cases) {

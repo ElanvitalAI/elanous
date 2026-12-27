@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-TESTS-BROLL-AND-APPROVAL": {
+      "expect": "green",
+      "reason": "Both graph forms pass the broll and approval tests.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

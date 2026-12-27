@@ -12,4 +12,7 @@ tabs:
   # finds it in `els ls` by id first, then by name; a space that is not there = a named error and no tab is closed or opened.
   # GRD-SPACE-ORG-RENAME (대표 12-21): the supervision space SUP became the guardian space GRD (liaison-map GUARDIAN space_coordinator).
   space: GRD
+  # One reconcile pass starts no further tab change after this many seconds; what is left waits for the next pass (12-25: 738 s
+  # inside the install, about 20 s for each tab at load 90).
+  pass_budget_sec: 300
   auto_open: [heal] # HQ reconciler opens the new HEAL body without a pre-existing view cache.

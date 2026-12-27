@@ -29,6 +29,8 @@ function orphans<T extends Goal>(goals: T[], rows: Failure[]) {
 export function orphanRecoveryGoals(root: string, rows: Failure[]) {
   return orphans(fleetGoals(root), rows);
 }
+export class LedgerBusyError extends Error {}
+
 export function reapRecoveryGoals(root: string, rows: Failure[]) {
   if (!rows.some(row => row.closed !== undefined)) return [];
   if (!orphanRecoveryGoals(root, rows).length) return [];
@@ -42,6 +44,6 @@ export function reapRecoveryGoals(root: string, rows: Failure[]) {
     }
     return stale.map(({ goal, failure, reason }) => ({ id: goal.id, failure, reason }));
   });
-  if (!result.ok) throw Error(result.busy);
+  if (!result.ok) throw new LedgerBusyError(result.busy);
   return result.value;
 }

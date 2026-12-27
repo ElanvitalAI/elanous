@@ -1224,8 +1224,7 @@ describe('searchCodebase — term grep 동시 실행 상한', () => {
     expect(files[0]).toBe('src/core.ts');
     expect(state.maxActive).toBeLessThanOrEqual(3);
     expect(state.maxActive).toBeGreaterThan(1);
-    expect(state.greps.filter((args) => args.includes('alpha') && primaryShape(args))).toHaveLength(1);
-    expect(state.greps.filter((args) => args.includes('alpha') && !primaryShape(args))).toHaveLength(1);
+    expect(state.greps.filter((args) => args.includes('alpha'))).toHaveLength(1);
 
     const batch = logs.find((log) => log.category === 'grounding.search' && log.event === 'term-grep-batch')?.data as Record<string, unknown> | undefined;
     expect(batch).toBeDefined();

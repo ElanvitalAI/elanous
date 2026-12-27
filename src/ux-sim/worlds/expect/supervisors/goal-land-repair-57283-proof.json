@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57283-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "GOAL-LAND-REPAIR-57283-PROOF: rehearsalSteps accepts PlanPaths and PR #57283 target files have zero TypeScript semantic diagnostics under tsconfig.pwa-env.json."
+    }
+  }
+}

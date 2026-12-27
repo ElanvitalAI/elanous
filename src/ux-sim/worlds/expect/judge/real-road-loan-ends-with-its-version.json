@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REAL-ROAD-LOAN-ENDS-WITH-ITS-VERSION": {
+      "expect": "green",
+      "reason": "A failed board write leaves a versioned loan that settles as not-signed after ten minutes, without blocking today's version.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

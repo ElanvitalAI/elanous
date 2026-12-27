@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { graphDocument } from '../../graph-v2/graph-document.js';
+import { graphDocument, isWeave, oldFormText } from '../../graph-v2/graph-document.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
 import { defaultGraphsDir, loadGraphTemplatesFrom } from '../../self-implement/graph-templates.js';
@@ -14,8 +14,10 @@ import { validateGraphYaml } from './graph-kinds.js';
 import { parseWizardSteps, readWizardSteps, withWizardSteps } from '../../graph-wizard/saved-steps.js';
 import type { WizardNodeStep } from '../../graph-wizard/steps.js';
 import { jsonResponse } from './json-response.js';
+import { recordOwnerSave } from '../../graph-runner/owner-saves.js';
 import { clearPeerEdit, peerEditRefusalBody, peerEditRunGate, readPeerEdit, writePeerEdit } from './graph-peer-edit.js';
 import { decideGraphApproval, readGraphRun, runGraph } from '../../graph-runner/runner.js';
+import { parseDocument } from 'yaml';
 
 const DESIGN_GRAPH = 'design-one-line';
 const designGraphPath = () => join(defaultGraphsDir(), 'demo', DESIGN_GRAPH, `${DESIGN_GRAPH}.yaml`);
@@ -273,6 +275,12 @@ function detailOf(id: string, source: 'core' | 'mine', editable: boolean, dir: s
 
 /** Rewrite only the declared graph_id scalar. Every other byte, including comments, stays. */
 export function rewriteGraphId(text: string, newId: string): string | null {
+  const doc = parseDocument(text);
+  if (!doc.errors.length && isWeave(doc.toJS())) {
+    if (!GRAPH_ID.test(String(doc.getIn(['graph', 'id'])))) return null;
+    doc.setIn(['graph', 'id'], newId);
+    return doc.toString({ lineWidth: 0 });
+  }
   const match = /^([ \t]*graph_id:[ \t]*)([^\n#]*?)([ \t]*(?:#.*)?)$/m.exec(text);
   if (!match || match.index === undefined) return null;
   const current = match[2]!.trim().replace(/^['"]|['"]$/g, '');
@@ -447,6 +455,7 @@ export async function handleGraphsPut(pathname: string, req: Request, deps: Grap
   }
   catch (error) { return saveFailed(id, error); }
   const { version, previous } = written;
+  if (!editedBy) recordOwnerSave(join(mineDir, `${id}.yaml`), body.yaml);
   debug.log('nexus.graphs', 'saved', { id, version, previous, steps: steps ? Object.keys(steps).length : 0, ...(layoutOnly ? { layoutOnly } : {}), ...(editedBy ? { editedBy } : {}) });
   return jsonResponse({ id, source: 'mine', editable: true, saved: true, version, previous, ...(layoutOnly ? { layoutOnly } : {}), ...(editedBy ? { editedBy } : {}) });
 }
@@ -555,6 +564,7 @@ export async function handleGraphsRevert(pathname: string, req: Request, deps: G
   const rejected = rejectGraphYaml(text, id, target);
   if (rejected) return rejected;
   const { version, previous } = writeWithVersion(owned.mineDir, id, owned.existing, text);
+  recordOwnerSave(join(owned.mineDir, `${id}.yaml`), text);
   debug.log('nexus.graphs', 'reverted', { id, version, previous, restoredFrom: target });
   return jsonResponse({ id, source: 'mine', editable: true, reverted: true, version, previous, restoredFrom: target });
 }
@@ -611,6 +621,7 @@ export async function handleGraphsCreate(req: Request, deps: GraphsApiDeps = {})
       }
     });
   } catch (error) { return saveFailed(id, error); }
+  recordOwnerSave(join(mineDir, `${id}.yaml`), body.yaml);
   debug.log('nexus.graphs', 'saved', { id, version, created: true, steps: steps ? Object.keys(steps).length : 0 });
   return jsonResponse({ id, source: 'mine', editable: true, saved: true, version, previous: null }, 201);
 }
@@ -642,12 +653,14 @@ export async function handleGraphsClone(pathname: string, req: Request, deps: Gr
   if (indexByDeclaredId(mineDir).has(body.newId) || indexByDeclaredId(coreDir).has(body.newId)) {
     return jsonResponse({ error: 'conflict', id: body.newId }, 409);
   }
-  const rewritten = rewriteGraphId(source.text, body.newId);
+  // A copy of our own graph is not ours any more, and a Weave that is not ours may not name our commands: the copy keeps the old form, as it always had.
+  const rewritten = rewriteGraphId(fromCore ? oldFormText(source.text, join(coreDir, source.file)) : source.text, body.newId);
   if (rewritten === null) return jsonResponse({ error: 'bad_request', reason: 'source graph_id is not rewritable' }, 400);
   const checked = validateInTemp(rewritten, body.newId);
   if (!checked.ok) return jsonResponse({ error: 'invalid-graph', errors: checked.errors }, 400);
   mkdirSync(mineDir, { recursive: true });
   writeFileSync(join(mineDir, `${body.newId}.yaml`), rewritten);
+  if (fromCore) recordOwnerSave(join(mineDir, `${body.newId}.yaml`), rewritten);   // a copy of something else is the owner's once he saves it
   return jsonResponse({ id: body.newId, source: 'mine', editable: true, clonedFrom: id }, 201);
 }
 
@@ -674,6 +687,7 @@ export async function handleGraphsApprove(pathname: string, req: Request, deps: 
   const approved = { version: record.version, at: new Date().toISOString() };
   try { writePeerEdit(owned.mineDir, id, { ...record, approved }); }
   catch (error) { return saveFailed(id, error); }
+  recordOwnerSave(join(owned.mineDir, owned.existing.file), readFileSync(join(versionsDir(owned.mineDir, id), `${record.version}.yaml`), 'utf8'));   // the version he saw, whatever the file holds by now
   debug.log('nexus.graphs', 'peer-edit-approved', { id, version: record.version, editedBy: record.editedBy });
   return jsonResponse({ id, approved: true, version: record.version, editedBy: record.editedBy });
 }

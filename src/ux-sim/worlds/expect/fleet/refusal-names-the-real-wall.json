@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REFUSAL-NAMES-THE-REAL-WALL": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A brain shortage on a server with room is named as brain-wait, not a request for servers."
+    }
+  }
+}

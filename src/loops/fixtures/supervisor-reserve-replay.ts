@@ -40,12 +40,13 @@ interface Stat { started: number; capCoalesced: number; deferTicks: number }
 /** One scene through the real admission: windows coalesce while waiting (a window covered by the graph's own open run is not a miss). */
 export function replay(policy: RunTimeoutPolicy, sc: Scene): { stats: Map<string, Stat>; floorZero: number; maxOpen: number } {
   const reserved = new Set(policy.reserve?.graphs ?? []); const inputs = new Set(policy.reserve?.inputs ?? []);
+  const capacity = new Set(policy.startRate?.capacityReserve ?? []); const priority = new Set(policy.startRate?.priorityReserve ?? []);
   const ids = Object.keys(sc.graphs).sort();
   // 출처: docs/goals/SUPERVISOR-RESERVE-RESHAPE.contract.yaml (the pre-change pack · counters start at zero · scene literals)
   const stats = new Map<string, Stat>(ids.map(g => [g, { started: 0, capCoalesced: 0, deferTicks: 0 }]));
   const next = new Map<string, number>(); const pending = new Map<string, number>(); const open = new Map<string, number>();
   const lastEnd = new Map<string, number>(); const last = new Map<string, number>(); const used = new Map<string, number>();
-  const starts: { t: number; reserved: boolean }[] = [];
+  const starts: { t: number; reserved: boolean; priority: boolean }[] = [];
   const isReflex = (g: string) => !!sc.graphs[g]!.reflex && !!policy.reflex;
   for (const g of ids) { const o = sc.graphs[g]!.open; if (o !== undefined) { open.set(g, o); lastEnd.set(g, o); last.set(g, -1); } }
   // 출처: docs/goals/SUPERVISOR-RESERVE-RESHAPE.contract.yaml (the pre-change pack · counters start at zero · scene literals)
@@ -63,19 +64,22 @@ export function replay(policy: RunTimeoutPolicy, sc: Scene): { stats: Map<string
     }
     const order = ids.filter(g => pending.has(g) && !open.has(g)).sort((a, b) => Number(reserved.has(b)) - Number(reserved.has(a))
       || Number(inputs.has(b)) - Number(inputs.has(a)) || (last.get(a) ?? -Infinity) - (last.get(b) ?? -Infinity) || a.localeCompare(b));
-    const gate = startRateGate(policy.startRate!, { load1: null, ncpu: 18 }, () => starts.filter(s => s.t > t - 60).length,
-      () => starts.filter(s => s.t > t - 60 && s.reserved).length);
+    const since = t - policy.startRate!.windowSec;
+    const gate = startRateGate(policy.startRate!, { load1: null, ncpu: 18 }, () => starts.filter(s => s.t > since).length,
+      () => starts.filter(s => s.t > since && s.reserved).length,
+      () => starts.filter(s => s.t > since && s.priority).length);
     let ordinaryStarted = 0;
     for (const g of order) {
       const holders: SlotHolder[] = [...open.keys()].map(h => ({ graphId: h, live: true, lane: isReflex(h) ? 'reflex' : 'think' }));
       const sup = reserved.has(g) && !isReflex(g);
-      const ok = isReflex(g)
-        ? admitLaneLaunch(policy, g, 'reflex', holders, 1).ok && (!!policy.reflex!.startRateExempt || gate.admit(false) === null)
-        : gate.admit(sup) === null && admitLaneLaunch(policy, g, 'think', holders, 1).ok;
+      const cap = !isReflex(g) && capacity.has(g); const pri = !isReflex(g) && priority.has(g);
+      const exempt = isReflex(g) && !!policy.reflex!.startRateExempt;
+      const ok = (exempt || gate.admit(sup || cap || pri, cap, pri) === null)
+        && admitLaneLaunch(policy, g, isReflex(g) ? 'reflex' : 'think', holders, 1).ok;
       if (!ok) { stats.get(g)!.deferTicks++; continue; }
       const k = used.get(g) ?? 0; const d = sc.graphs[g]!.d[k % sc.graphs[g]!.d.length]!; used.set(g, k + 1);
       open.set(g, t + d); lastEnd.set(g, t + d); last.set(g, t); pending.delete(g); stats.get(g)!.started++;
-      starts.push({ t, reserved: sup }); gate.take();
+      if (!exempt) { starts.push({ t, reserved: (sup || pri) && !cap, priority: pri }); gate.take(); }
       if (!sup && !isReflex(g)) ordinaryStarted++;
     }
     const think = [...open.keys()].filter(h => !isReflex(h));

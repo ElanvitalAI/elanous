@@ -140,7 +140,7 @@ test('a chat line → Weave card → «Open in Weave» click → canvas → Save
   const doc = chatDom.window.document;
   const card = doc.querySelector('[data-elanous-weave-draft-card]')!;
   expect(card.getAttribute('data-status')).toBe('ready');
-  expect(card.querySelector('[data-weave-node-count]')?.getAttribute('data-weave-node-count')).toBe('4');
+  expect(card.querySelector('[data-weave-node-count]')?.getAttribute('data-weave-node-count')).toBe('5');
   expect([...card.querySelectorAll('[data-weave-check][data-pass="true"]')]).toHaveLength(5);
   const open = card.querySelector<HTMLAnchorElement>('[data-weave-open]')!;
   let navigatedTo = '';

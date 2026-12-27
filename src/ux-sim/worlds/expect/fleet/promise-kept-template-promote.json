@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-TEMPLATE-PROMOTE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-TEMPLATE-PROMOTE",
+      "reason": "runArgVariantAb opens a promotion PR for the next template revision when a variant wins with full samples, and blocks promotion on insufficient samples or regression."
+    }
+  }
+}

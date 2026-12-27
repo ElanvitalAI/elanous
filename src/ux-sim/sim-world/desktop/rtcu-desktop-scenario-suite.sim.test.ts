@@ -14,7 +14,7 @@ test('RTCU-DESKTOP-SCENARIO-SUITE runs the release cut proof under the cell scen
     const scenario = simWorldScenarios[0]!;
     expect(await scenario.run({
       world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed: 1, universeRoot,
-      random: () => 0, device: () => { throw new Error('no device'); }, recorder,
+      random: () => 0, device: () => { throw new Error('no device'); }, readProduct: () => { throw new Error('Unexpected product read'); }, recorder,
     })).toEqual({ ok: true });
     expect(events).toEqual(['suite', 'simkit.metric']);
   } finally {

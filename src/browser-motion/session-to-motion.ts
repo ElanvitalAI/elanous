@@ -1,3 +1,4 @@
+import { onSecretWindowClose, secretCapture, secretWindowActive, secretWindows, type SecretWindow } from '../security/vault-sidechannel.js';
 // BROWSER-RUN-TO-MOTION — one browser session record becomes an atelier storyboard,
 // then one Atelier Motion file. Secret frames never leave the session record.
 // The repair switch is the redaction step: off, the same session must not produce a video.
@@ -27,6 +28,7 @@ export interface MotionStoryboardShot {
 }
 
 export interface MotionStoryboard {
+  readonly secretWindows?: readonly SecretWindow[];
   readonly schema: 'atelier-storyboard/browser-session@1';
   readonly sessionId: string;
   readonly shots: readonly MotionStoryboardShot[];
@@ -39,6 +41,14 @@ export interface SessionToMotionResult {
   readonly maskLedgerPath?: string;
 }
 
+/** A failed local render still leaves its already-redacted storyboard available to the caller. */
+export class MotionRenderError extends Error {
+  constructor(readonly storyboard: MotionStoryboard, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'MotionRenderError';
+  }
+}
+
 const SECRET = /secret|token|password|cookie|otp/i;
 
 export function storyboardFromSession(session: BrowserSessionRecord, repair: boolean): MotionStoryboard {
@@ -49,12 +59,18 @@ export function storyboardFromSession(session: BrowserSessionRecord, repair: boo
     .filter(step => !step.secret && !SECRET.test(step.sentence))
     .map(step => ({ id: step.id, sentence: step.sentence, redacted: true as const }));
   if (!shots.length) throw new Error('session has no publishable steps after redaction');
-  return { schema: 'atelier-storyboard/browser-session@1', sessionId: session.id, shots };
+  return { secretWindows: secretWindows(), schema: 'atelier-storyboard/browser-session@1', sessionId: session.id, shots };
 }
 
 /** Render the redacted storyboard through the bounded local MP4 renderer. */
 export function writeMotionFile(dir: string, board: MotionStoryboard, tools?: MotionTools): { videoPath: string; bytes: number } {
-  return renderStoryboardVideo(board, dir, tools);
+  const rendered = renderStoryboardVideo(board, dir, tools);
+  writeFileSync(
+    rendered.videoPath + '.manifest.json',
+    JSON.stringify({ secretWindows: board.secretWindows ?? [], audio: 'none', pixels: 'none', secretSteps: 'excluded' }),
+    { mode: 0o600 },
+  );
+  return { videoPath: rendered.videoPath, bytes: rendered.bytes };
 }
 
 export async function sessionToMotion(session: BrowserSessionRecord, dir: string, repair = true, tools?: MotionTools): Promise<SessionToMotionResult> {
@@ -69,6 +85,60 @@ export async function sessionToMotion(session: BrowserSessionRecord, dir: string
     writeFileSync(videoPath, recording.bytes, { mode: 0o600 });
     return { storyboard, videoPath, maskLedgerPath, bytes: recording.bytes.length };
   }
-  const file = writeMotionFile(dir, storyboard, tools);
-  return { storyboard, ...file };
+  try {
+    const file = writeMotionFile(dir, storyboard, tools);
+    return { storyboard, ...file };
+  } catch (cause) {
+    throw new MotionRenderError(storyboard, cause);
+  }
+}
+
+/** Atelier capture adapter: frame and PCM chunks are filtered before any file is created. */
+export function createMotionCapture(dir: string) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let sequence = 0;
+  let stopped = false;
+  let unlisten: (() => void) | undefined;
+  let settledPromise: Promise<void> | undefined;
+  const writeManifest = () => {
+    writeFileSync(join(dir, 'capture.manifest.json'), JSON.stringify({ secretWindows: secretWindows() }), { mode: 0o600 });
+  };
+  const capture = secretCapture((frame, audio, manifest) => {
+    const name = String(++sequence);
+    writeFileSync(join(dir, name + '.rgba'), frame, { mode: 0o600, flag: 'wx' });
+    writeFileSync(join(dir, name + '.f32'), new Uint8Array(audio.buffer, audio.byteOffset, audio.byteLength), { mode: 0o600, flag: 'wx' });
+    writeFileSync(join(dir, 'capture.manifest.json'), JSON.stringify(manifest), { mode: 0o600 });
+  });
+  const finalize = () => {
+    if (!stopped) throw new Error('Cannot finalize motion capture before stop()');
+    if (settledPromise) return settledPromise;
+    if (!secretWindowActive()) {
+      writeManifest();
+      settledPromise = Promise.resolve();
+      return settledPromise;
+    }
+    settledPromise = new Promise<void>(resolve => {
+      const check = () => {
+        if (secretWindowActive()) return;
+        unlisten?.();
+        unlisten = undefined;
+        writeManifest();
+        resolve();
+      };
+      unlisten = onSecretWindowClose(check);
+      check();
+    });
+    return settledPromise;
+  };
+  return {
+    ...capture,
+    stop() {
+      if (stopped) return finalize();
+      stopped = true;
+      capture.stop();
+      writeManifest();
+      return finalize();
+    },
+    finalize,
+  };
 }

@@ -20,6 +20,7 @@ import { effectiveCodexAccountName, withCodexAccountOverride } from '../oauth/co
 import { debug } from '../debug/log.js';
 import type { ReviewImage } from './pr-reviewer.js';
 import { isReadOnlyReviewTool } from './review-channel.js';
+import { extractOpenedFilePathsFromToolCall } from './review-context-neighbors.js';
 
 /** REVIEW-POOL-NO-VERDICT: the failure text of an ACP review turn the agent stopped (non-`end_turn`) with no text. */
 export const ACP_REVIEW_STOP_PREFIX = 'acp-stop:';
@@ -44,6 +45,8 @@ export interface AcpReviewerOpts {
   door?: Pick<BrainDoor, 'ask'>;
   /** Called once after a completed turn: `acp:<backend>` ⊕ the session's own current model (undefined = not advertised). */
   onResolved?: (provider: string, model: string | undefined) => void;
+  /** Called once after a completed turn with normalized repo-relative paths opened by read-only tool calls. */
+  onOpenedFiles?: (files: readonly string[]) => void;
   /** Prompt deadline in milliseconds. Defaults to 600 seconds for Claude and agy, 300 for other backends. */
   timeoutMs?: number;
   /** One deadline for spawn → initialize → session/new → model select (ms). A child that never answers ACP must not hang the review. Default min(timeoutMs, 60000). */
@@ -186,6 +189,8 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
     let allowed = 0;
     let denied = 0;
     const observedToolCalls = new Set<string>();
+    const toolCallRecords = new Map<string, { kind?: unknown; title?: unknown; rawInput?: unknown; locations?: unknown; status?: unknown }>();
+    const approvedPermissionPaths = new Set<string>();
     let capabilitiesObserved = false;
     const agentOpts: Omit<AcpAgentOpts, 'backendId'> = {
       cwd: opts.cwd,
@@ -210,7 +215,11 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
       //   Edit 등 변경·실행 툴은 거부(자율 리뷰라 HITL 없음·프리앰블만으론 인젝션 방어 불가·구조적 차단).
       permissionApprover: async (req) => {
         const ok = isReadOnlyReviewTool(req.kind, req.title);
-        if (ok) { allowed++; debug.log('acp-review', 'permission-allow', { backend, n: allowed, title: req.title.slice(0, 80), kind: req.kind ?? null }); }
+        if (ok) {
+          allowed++;
+          for (const path of extractOpenedFilePathsFromToolCall(req, opts.cwd)) approvedPermissionPaths.add(path);
+          debug.log('acp-review', 'permission-allow', { backend, n: allowed, title: req.title.slice(0, 80), kind: req.kind ?? null });
+        }
         else { denied++; debug.log('acp-review', 'permission-deny', { backend, n: denied, title: req.title.slice(0, 80), kind: req.kind ?? null }); }
         return ok;
       },
@@ -305,6 +314,15 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
       const onUpdate = (u: Parameters<Parameters<AcpAgent['prompt']>[2]>[0]): void => {
         if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
           observedToolCalls.add(u.toolCallId);
+          const rec = u as unknown as { kind?: unknown; title?: unknown; rawInput?: unknown; locations?: unknown; status?: unknown };
+          const prev = toolCallRecords.get(u.toolCallId) ?? {};
+          toolCallRecords.set(u.toolCallId, {
+            kind: rec.kind !== undefined ? rec.kind : prev.kind,
+            title: rec.title !== undefined ? rec.title : prev.title,
+            rawInput: rec.rawInput !== undefined ? rec.rawInput : prev.rawInput,
+            locations: rec.locations !== undefined ? rec.locations : prev.locations,
+            status: rec.status !== undefined ? rec.status : prev.status,
+          });
         }
         if (u.sessionUpdate === 'agent_message_chunk') {
           const c = u.content;
@@ -378,6 +396,13 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
     }
     debug.log('acp-review', 'done', { backend, chars: text.length, toolCalls: observedToolCalls.size, allowed, denied, respondedModel: respondedModel ?? null });
     try { opts.onResolved?.(`acp:${backend}`, respondedModel); } catch { /* observation seam must not fail a completed review */ }
+    try {
+      const opened = new Set<string>(approvedPermissionPaths);
+      for (const entry of toolCallRecords.values()) {
+        for (const path of extractOpenedFilePathsFromToolCall(entry, opts.cwd)) opened.add(path);
+      }
+      opts.onOpenedFiles?.([...opened]);
+    } catch { /* observation seam must not fail a completed review */ }
     return text;
   };
   return async (prompt, images) => {

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/B9-DOC-GOAL-DONE-NEEDS-ENVELOPE-1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The batch retries and blocks missing or malformed document envelopes."
+    },
+    "supervisors/B9-DOC-GOAL-DONE-NEEDS-ENVELOPE-2": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The batch returns the checked envelope ID and artifacts folder."
+    }
+  }
+}

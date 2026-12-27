@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-STATION": {
+      "expect": "green",
+      "greenSince": "2026-12-26 RELAY-STATION door implemented in brain-relay/server.ts + relay-station.ts",
+      "reason": "Relay station door validates wrong-goal, stale-batch, oversized, unknown-base, key-containing, and path-traversal batons, stores once under HQ-chosen name, refuses read/list, and falls back to HQ checkpoint fetch."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58383-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The guardian scene and preserved assertions pass on the merged head; landing admits same-head pass and warn reviews and refuses fail."
+    }
+  }
+}

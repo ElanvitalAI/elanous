@@ -8,8 +8,14 @@
 # 실행: `eln graph run graphs/ops/direct-land.yaml --input '{"pr":"…","head":"<40>","reason":"…","extra":"<path>","batch_receipt":"<path>"}'`
 # 저장소 코드는 러너의 런타임($OPS_RUNTIME = 설치본 · 시험 우주는 트리)에서 · git 은 cwd 착지 체크아웃에서(자리 가지와 무관).
 # (행위자 = ELANOUS_ACTOR · 차선 이름 land-train·op-land-chain 은 ops-work.yaml step.actor_aliases 로 TRAIN-MANAGER).
-graph_id: direct-land
-version: 2
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: direct-land
+  version: 2.0.0
+  layer: flow
+  purpose: Land one PR (train · land graph · OP · Claude OP · CROWN)
+cap: L3
 ops:
   owner: TRAIN-MANAGER
   purpose: 착지의 한 길 — 열차·land-graph·OP·Claude OP 직권 착지(영수 원문 ⊕ 사유). 가드 사슬 전부 통과 뒤 잠금 안 재확인 ⊕ squash merge(head 고정 · 열차가 쓴 메시지)
@@ -19,77 +25,80 @@ ops:
   effect: 착지 뒤 24시간 안 되돌림 0 · 가드 STOP 사유가 원장에 이름으로 남는 비율 100% · GREEN 열차 5대 < 7분(가드 병렬 · 병합 직렬)
   inputs: { pr: pr, head: head40, reason: text, extra: path, batch_receipt: path }
   rights:
-    run: [OP, DIRECTOR, CLAUDE-OP, CROWN, TRAIN-MANAGER]   # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR CEO 12-19)
+    run: [ OP, DIRECTOR, CLAUDE-OP, CROWN, TRAIN-MANAGER ] # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR CEO 12-19)
     # TRAIN-MANAGER = 착지 몸(열차 land-train · land-graph op-land-chain 차선 · step.actor_aliases) — 조율자 LLM 의 graph run 은
     # agent-rights coordinator.yaml 이 따로 거부한다(merge · direct-land 의도).
     nodes:
-      merge: [OP, DIRECTOR, CLAUDE-OP, CROWN, TRAIN-MANAGER]
+      merge: [ OP, DIRECTOR, CLAUDE-OP, CROWN, TRAIN-MANAGER ]
 loop:
   title: Land one PR (train · land graph · OP · Claude OP · CROWN)
   root: 판정국
   description: >-
-    Guard chain of the old op-direct-land-v2.sh as nodes — failure-name diff (baseline) · fetch main (pinned for the run) · base = main ·
-    stale-base-revert (main's own guard module) · failure-name diff (main) · batch receipt OR ratchet + tsc + isolation preflight · waiver ·
-    JUD HOLD · squash message (customer names out) · merge under the land-merge lock (head pinned · main moved on this PR's files → guard
-    again) · post-merge fetch (never fatal). Any STOP raises one incident to TRAIN-MANAGER naming the guard.
-entry_node: name-diff-base
-terminal_nodes: [done, stopped]
+    Guard chain of the old op-direct-land-v2.sh as nodes — failure-name diff (baseline) · fetch main (pinned for the run) · base = main · stale-base-revert (main's own guard module) · failure-name diff (main) · batch receipt OR ratchet + tsc + isolation preflight · waiver · JUD HOLD · squash message (customer names out) · merge under the land-merge lock (head pinned · main moved on this PR's files → guard again) · post-merge fetch (never fatal). Any STOP raises one incident to TRAIN-MANAGER naming the guard.
+entry: name-diff-base
+terminal: [ done, stopped ]
 nodes:
-  - node_id: name-diff-base
-    kind: agent
+  - id: name-diff-base
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 1
-    input: { run: 'python3 "$OPS_SEAT_STATE/OP/tools/land-name-diff-check.py" "$OPS_IN_HEAD" - "$OPS_IN_REASON" "$OPS_IN_EXTRA" || { echo "STOP baseline failure-name diff"; exit 8; }', timeout_ms: 300000 }
+    with: { run: 'python3 "$OPS_SEAT_STATE/OP/tools/land-name-diff-check.py" "$OPS_IN_HEAD" - "$OPS_IN_REASON" "$OPS_IN_EXTRA" || { echo "STOP baseline failure-name diff"; exit 8; }', timeout_ms: 300000 }
   # The run's main: fetched once (retried once · a «cannot lock ref» race → HOLD 75 · any other fetch failure → rc 3 as the old chain ·
   # an archive failure → rc 3 (pipefail)) and pinned in OPS_RUN_DIR/main — every later
   # guard measures the same main, and the merge node rechecks against it. main's own guard modules are unpacked from it (git archive) so a
   # stale seat checkout never runs an old guard. Through a file, not a pipe: tar ends at the archive's own end mark, and git that was still
   # writing the padding died of it with no word (rc 141 · 12-23 stopped the first system landing, #52024).
-  - node_id: fetch-main
-    kind: agent
+  - id: fetch-main
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
-    input:
+    with:
       run: 'set -o pipefail; test -n "${OPS_RUN_DIR:-}" || { echo "STOP no run dir"; exit 3; }; e=$(git fetch -q origin main 2>&1) || { sleep 3; e=$(git fetch -q origin main 2>&1); } || { printf "%s\n" "$e" >&2; case "$e" in *"cannot lock ref"*) echo "HOLD fetch origin main: cannot lock ref — requeue"; exit 75;; esac; echo "STOP fetch origin main failed"; exit 3; }; M=$(git rev-parse origin/main) || exit 3; printf "%s\n" "$M" > "$OPS_RUN_DIR/main"; git fetch -q origin "refs/pull/$OPS_IN_PR/head" 2>/dev/null || echo "WARN pr-head-fetch-failed($OPS_IN_PR)"; rm -rf "$OPS_RUN_DIR/main-src" && mkdir -p "$OPS_RUN_DIR/main-src" && git archive "$M" src/land-guard src/kit/smart-merge src/kit/customer-name-guard src/git-fs > "$OPS_RUN_DIR/main-src.tar" && tar -x -f "$OPS_RUN_DIR/main-src.tar" -C "$OPS_RUN_DIR/main-src" || { echo "STOP main guard modules archive"; exit 3; }; echo "MAIN $M visit=$OPS_VISIT"'
       cwd: '{seatState}/../seats/OP'
       timeout_ms: 180000
-  - node_id: base-main
-    kind: agent
+  - id: base-main
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
     # GH-BUDGET-DIRECT-LAND-GIT: head · base · merge-base · diff from git + shared snapshot (0 gh GraphQL calls) · rc 4 «REFUSE base=…» ·
     # 75 HOLD (fetch lock) · head moved (meta 9) = the old chain's merge refusal «STOP merge rc=1» (rc 7 · requeue) · other = 3.
-    input: { run: 'bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo .; rc=$?; case $rc in 0|4|75) exit $rc;; 9) echo "STOP merge rc=1 (PR head moved since the land was asked — requeue)"; exit 7;; *) exit 3;; esac', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
-  - node_id: stale-base-revert
-    kind: agent
+    with: { run: 'bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo .; rc=$?; case $rc in 0|4|75) exit $rc;; 9) echo "STOP merge rc=1 (PR head moved since the land was asked — requeue)"; exit 7;; *) exit 3;; esac', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
+  - id: stale-base-revert
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
     # 11-25 P0 STALE-BASE-REVERT: main's own module (fetch-main archive) · PR body from the snapshot / commit log (0 gh calls).
-    input: { infra_hold: stale-base-revert, run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; b="$OPS_RUN_DIR/pr-body.md"; bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --body-out "$b" >/dev/null || exit 3; g="$OPS_RUN_DIR/stale-base-revert-output"; bun "$OPS_RUN_DIR/main-src/src/land-guard/stale-base-revert.ts" "$M" "$OPS_IN_HEAD" --repo . --pr-body-file "$b" >"$g"; rc=$?; cat "$g"; echo; [ "$rc" -eq 0 ] && exit 0; if grep -q "^REFUSE stale-base-revert:" "$g"; then echo "STOP stale-base-revert rc=$rc"; exit 11; fi; echo "HOLD stale-base-revert infra rc=$rc"; exit 3', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
-  - node_id: name-diff-main
-    kind: agent
+    with: { infra_hold: stale-base-revert, run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; b="$OPS_RUN_DIR/pr-body.md"; bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --body-out "$b" >/dev/null || exit 3; g="$OPS_RUN_DIR/stale-base-revert-output"; bun "$OPS_RUN_DIR/main-src/src/land-guard/stale-base-revert.ts" "$M" "$OPS_IN_HEAD" --repo . --pr-body-file "$b" >"$g"; rc=$?; cat "$g"; echo; [ "$rc" -eq 0 ] && exit 0; if grep -q "^REFUSE stale-base-revert:" "$g"; then echo "STOP stale-base-revert rc=$rc"; exit 11; fi; echo "HOLD stale-base-revert infra rc=$rc"; exit 3', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+  # This PR-specific ratchet always runs, including when a train batch receipt skips the remote suite.
+  - id: shared-guard-reach
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
-    input: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; python3 "$OPS_SEAT_STATE/OP/tools/land-name-diff-check.py" "$OPS_IN_HEAD" "$M" "$OPS_IN_REASON" "$OPS_IN_EXTRA" || { echo "STOP baseline failure-name diff"; exit 8; }', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+    with: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; bun "$OPS_RUNTIME"/src/land-guard/shared-guard-reach.ts "$M" "$OPS_IN_HEAD" "$OPS_IN_PR" || { echo "STOP shared guard reach ratchet"; exit 6; }', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
+  - id: name-diff-main
+    type: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 6
+    with: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; python3 "$OPS_SEAT_STATE/OP/tools/land-name-diff-check.py" "$OPS_IN_HEAD" "$M" "$OPS_IN_REASON" "$OPS_IN_EXTRA" || { echo "STOP baseline failure-name diff"; exit 8; }', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
   # TRAIN-LIGHT: a batch receipt (this PR in a passed composite ≤ 90 min, its main an ancestor of the run's main) skips the three per-PR
   # preflights · DIRECT-LAND-IDENTITY: the receipt's head of this PR carries to this head through the shared identity door (a main merge
   # keeps it · an own-diff change does not) · the «OK batch-preflight» line is what train.jsonl / train last read. rc 0 = valid · 3 = none.
-  - node_id: batch-receipt
-    kind: agent
+  - id: batch-receipt
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
-    input:
+    with:
       run: 'R="${OPS_IN_BATCH_RECEIPT:-${LAND_BATCH_RECEIPT:-}}"; test -n "$R" || exit 3; M=$(cat "$OPS_RUN_DIR/main") || exit 3; bun "$OPS_RUNTIME"/src/land-guard/direct-land-identity.ts receipt "$R" "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" --repo .'
       cwd: '{seatState}/../seats/OP'
       timeout_ms: 60000
-      partial_rc: [3]
-  - node_id: ratchet-preflight
-    kind: agent
+      partial_rc: [ 3 ]
+  - id: ratchet-preflight
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
-    input: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; bun "$OPS_RUNTIME"/src/land-graph/land-checks-remote.ts ratchet "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" --repo . --worker "$OPS_SEAT_STATE/OP/tools/enqueue-ratchet-remote.sh" || { rc=$?; echo "STOP preflight rc=$rc"; exit 6; }', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
-  - node_id: tsc-preflight
-    kind: agent
+    with: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; bun "$OPS_RUNTIME"/src/land-graph/land-checks-remote.ts ratchet "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" --repo . --worker "$OPS_SEAT_STATE/OP/tools/enqueue-ratchet-remote.sh" || { rc=$?; echo "STOP preflight rc=$rc"; exit 6; }', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
+  - id: tsc-preflight
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
     # .md-only diffs skip the type check (same rule as the old chain)
@@ -97,14 +106,14 @@ nodes:
     # one bundle → scp → ssh bash -s scripts/land/*-remote.sh · graphs/policies/land-checks-remote.yaml) — HQ only does the git merge.
     # The old chain's enqueue-tsc-preflight.sh called the same runner (tsc-remote.sh → tsc-radius: skip / affected roots / full).
     # an unreadable diff never skips the check (the check runs) — review #45166 r2.
-    input: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; D=$(git diff --name-only "$M...$OPS_IN_HEAD") || D="(diff unreadable)"; test -z "$(printf "%s\n" "$D" | grep -v "\.md$" | grep -v "^$" | head -1)" || bun "$OPS_RUNTIME"/src/land-graph/land-checks-remote.ts tsc "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" --repo . || { rc=$?; echo "STOP tsc-preflight rc=$rc (land-enqueue 와 같은 main-delta 타입검사 · 11-20 #38817 main 빨강 재발 방지)"; exit 10; }', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
-  - node_id: isolation
-    kind: agent
+    with: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; D=$(git diff --name-only "$M...$OPS_IN_HEAD") || D="(diff unreadable)"; test -z "$(printf "%s\n" "$D" | grep -v "\.md$" | grep -v "^$" | head -1)" || bun "$OPS_RUNTIME"/src/land-graph/land-checks-remote.ts tsc "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" --repo . || { rc=$?; echo "STOP tsc-preflight rc=$rc (land-enqueue 와 같은 main-delta 타입검사 · 11-20 #38817 main 빨강 재발 방지)"; exit 10; }', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
+  - id: isolation
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
-    input: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; bun "$OPS_RUNTIME"/src/land-graph/land-checks-remote.ts isolation "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" --repo . || { rc=$?; echo "STOP isolation-gate rc=$rc (전체 트리 검사 — pr land 와 같은 검사)"; exit 9; }', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
-  - node_id: waiver
-    kind: agent
+    with: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; bun "$OPS_RUNTIME"/src/land-graph/land-checks-remote.ts isolation "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" --repo . || { rc=$?; echo "STOP isolation-gate rc=$rc (전체 트리 검사 — pr land 와 같은 검사)"; exit 9; }', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
+  - id: waiver
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
     # 11-20 OP: waiver only after the preflights (#39032) · rc 75 = GitHub quota/lookup → HOLD (not a refusal).
@@ -120,50 +129,57 @@ nodes:
     # `not-required` → rc 0 (no slowdown) · a FAIL / held / no clearing review outside the window → rc 3 «REFUSE review-gate …» STOP 5 ·
     # unreadable → STOP 5. Then: in force → the stamped waiver's approvedBy is the door's «APPROVED_BY …» line (built from the policy
     # row's id — op-waiver.sh's built-in 11-03 default never reaches a graph waiver; no such line → STOP 5) · not in force → --dry-run.
-    input: { run: 'test ! -f "$OPS_RUN_DIR/fast-verified" || exit 0; A=$(bun "$OPS_RUNTIME"/src/land-guard/absence-delegation.ts state); arc=$?; printf "%s\n" "$A"; case $arc in 0|1) ;; *) echo "STOP waiver rc=2 (absence delegation policy unreadable)"; exit 5;; esac; G=$(bun "$OPS_RUNTIME"/bin/elanous.mjs land review-gate "$OPS_IN_PR" 2>&1); grc=$?; printf "%s\n" "$G" | tail -3; case $grc in 0) ;; 3) echo "REFUSE review-gate (a FAIL · a held mark · or no clearing review / waiver on this PR-own diff): $(printf "%s" "$G" | grep "^REVIEW-GATE" | tail -1 | cut -c1-200)"; echo "STOP waiver rc=7"; exit 5;; *) echo "REFUSE review-gate unreadable rc=$grc (fail closed)"; echo "STOP waiver rc=7"; exit 5;; esac; DRY=""; case $arc in 0) AB=$(printf "%s\n" "$A" | sed -n "s/^APPROVED_BY //p"); [ -n "$AB" ] || { echo "STOP waiver rc=2 (absence delegation approvedBy unreadable)"; exit 5; }; export OP_WAIVER_APPROVED_BY="$AB";; *) DRY=--dry-run;; esac; zsh "$OPS_SEAT_STATE/OP/tools/op-waiver.sh" "$OPS_IN_PR" "$OPS_IN_HEAD" "$OPS_IN_REASON" "$OPS_IN_EXTRA" $DRY; rc=$?; [ $rc -eq 75 ] && { echo "HOLD waiver rc=75 (GitHub 한도·조회 실패 — 거절 아님 · 줄에 다시)"; exit 75; }; [ $rc -eq 0 ] || { echo "STOP waiver rc=$rc"; exit 5; }', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
-  - node_id: hold-check
-    kind: agent
+    with: { run: 'test ! -f "$OPS_RUN_DIR/fast-verified" || exit 0; A=$(bun "$OPS_RUNTIME"/src/land-guard/absence-delegation.ts state); arc=$?; printf "%s\n" "$A"; case $arc in 0|1) ;; *) echo "STOP waiver rc=2 (absence delegation policy unreadable)"; exit 5;; esac; G=$(bun "$OPS_RUNTIME"/bin/elanous.mjs land review-gate "$OPS_IN_PR" 2>&1); grc=$?; printf "%s\n" "$G" | tail -3; case $grc in 0) ;; 3) echo "REFUSE review-gate (a FAIL · a held mark · or no clearing review / waiver on this PR-own diff): $(printf "%s" "$G" | grep "^REVIEW-GATE" | tail -1 | cut -c1-200)"; echo "STOP waiver rc=7"; exit 5;; *) echo "REFUSE review-gate unreadable rc=$grc (fail closed)"; echo "STOP waiver rc=7"; exit 5;; esac; DRY=""; case $arc in 0) AB=$(printf "%s\n" "$A" | sed -n "s/^APPROVED_BY //p"); [ -n "$AB" ] || { echo "STOP waiver rc=2 (absence delegation approvedBy unreadable)"; exit 5; }; export OP_WAIVER_APPROVED_BY="$AB";; *) DRY=--dry-run;; esac; zsh "$OPS_SEAT_STATE/OP/tools/op-waiver.sh" "$OPS_IN_PR" "$OPS_IN_HEAD" "$OPS_IN_REASON" "$OPS_IN_EXTRA" $DRY; rc=$?; [ $rc -eq 75 ] && { echo "HOLD waiver rc=75 (GitHub 한도·조회 실패 — 거절 아님 · 줄에 다시)"; exit 75; }; [ $rc -eq 0 ] || { echo "STOP waiver rc=$rc"; exit 5; }', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+  - id: hold-check
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
     # JUD-RELAX(CEO 11-26): JUD keeps the veto — a JUD HOLD verdict file (hold-·jud-·judb-·jud3-·judb-security-) of this head, or of an
     # older head of the same change (DIRECT-LAND-IDENTITY · unmeasured = stop), stops the merge (rc 10).
-    input: { run: 'test ! -f "$OPS_RUN_DIR/fast-verified" || exit 0; bun "$OPS_RUNTIME"/src/land-guard/direct-land-identity.ts hold "$HOME/.elanous/review-results" "$OPS_IN_PR" "$OPS_IN_HEAD" --repo .', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
+    with: { run: 'test ! -f "$OPS_RUN_DIR/fast-verified" || exit 0; bun "$OPS_RUNTIME"/src/land-guard/direct-land-identity.ts hold "$HOME/.elanous/review-results" "$OPS_IN_PR" "$OPS_IN_HEAD" --repo .', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
   # CUSTOMER-NAME-SCRUB (#44425): main's squash message is written here (PR title (#N) · one body line without a customer name · cell · PR)
   # by main's own module — the branch commit list never reaches main. Title/body from the open-PR snapshot (0 gh) · else one gh view each.
-  - node_id: squash-message
-    kind: agent
+  - id: squash-message
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
-    input: { run: 'S="$OPS_RUN_DIR/squash"; mkdir -p "$S" || exit 12; bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --title-out "$S/title" --body-out "$S/body" >/dev/null; test -s "$S/title" || { ELANOUS_ACTOR=${ELANOUS_ACTOR:-op-land-chain} bun "$OPS_RUNTIME"/bin/elanous.mjs gh pr view "$OPS_IN_PR" --json title --jq .title 2>/dev/null | grep -v "^\[gh" > "$S/title"; ELANOUS_ACTOR=${ELANOUS_ACTOR:-op-land-chain} bun "$OPS_RUNTIME"/bin/elanous.mjs gh pr view "$OPS_IN_PR" --json body --jq .body 2>/dev/null | grep -v "^\[gh" > "$S/body"; }; bun "$OPS_RUN_DIR/main-src/src/kit/customer-name-guard/squash-message.ts" --pr "$OPS_IN_PR" --title-file "$S/title" --body-file "$S/body" --names-file "$OPS_STATE_ROOT/land-graph/customer-names.txt" --out-subject "$S/subject" --out-body "$S/msg" || { echo "STOP squash-message (title unreadable?) — never fall back to the branch commit list"; exit 12; }', cwd: '{seatState}/../seats/OP', timeout_ms: 180000 }
+    with: { run: 'S="$OPS_RUN_DIR/squash"; mkdir -p "$S" || exit 12; bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --title-out "$S/title" --body-out "$S/body" >/dev/null; test -s "$S/title" || { ELANOUS_ACTOR=${ELANOUS_ACTOR:-op-land-chain} bun "$OPS_RUNTIME"/bin/elanous.mjs gh pr view "$OPS_IN_PR" --json title --jq .title 2>/dev/null | grep -v "^\[gh" > "$S/title"; ELANOUS_ACTOR=${ELANOUS_ACTOR:-op-land-chain} bun "$OPS_RUNTIME"/bin/elanous.mjs gh pr view "$OPS_IN_PR" --json body --jq .body 2>/dev/null | grep -v "^\[gh" > "$S/body"; }; bun "$OPS_RUN_DIR/main-src/src/kit/customer-name-guard/squash-message.ts" --pr "$OPS_IN_PR" --title-file "$S/title" --body-file "$S/body" --names-file "$OPS_STATE_ROOT/land-graph/customer-names.txt" --out-subject "$S/subject" --out-body "$S/msg" || { echo "STOP squash-message (title unreadable?) — never fall back to the branch commit list"; exit 12; }', cwd: '{seatState}/../seats/OP', timeout_ms: 180000 }
+  # TRAIN-MERGES-BACK-TO-BACK: with LAND_GO_DIR the train ran the guards before its lock and says «go» here when this car's turn comes; without it nothing waits.
+  - id: go
+    type: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 6
+    with: { run: 'bun "$OPS_RUNTIME"/src/land-guard/land-go.ts', timeout_ms: 900000 }
   # The only node under the land lock: recheck (head pinned · main since the guard main on this PR's files) ⊕ merge (--match-head-commit ·
   # the squash message above). rc 76 = guard again (partial → fetch-main) · 75 = HOLD (gh quota · lock busy · reguard spent) · 7 = STOP merge.
   # GH-BUDGET-DIRECT-LAND-GIT: reserved op-land-chain lane · <= 2 gh calls.
-  - node_id: merge
-    kind: agent
+  - id: merge
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
-    input:
+    with:
       lock: land-merge
       run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; S="$OPS_RUN_DIR/squash"; ELANOUS_ACTOR=${ELANOUS_ACTOR:-op-land-chain} bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts merge "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --guard-main "$M" --visit "$OPS_VISIT" --subject-file "$S/subject" --body-file "$S/msg"; rc=$?; [ $rc -eq 0 ] && exit 0; [ $rc -eq 76 ] && exit 76; [ $rc -eq 75 ] && { echo "HOLD merge rc=75 (gh 한도 · reguard 한도 — 거절 아님 · 줄에 다시)"; exit 75; }; echo "STOP merge rc=$rc"; exit 7'
       cwd: '{seatState}/../seats/OP'
       timeout_ms: 300000
-      partial_rc: [76]
+      partial_rc: [ 76 ]
   # POSTMERGE-FETCH-NONFATAL (12-01 23:5x): parallel lands fetch in the same checkout → «cannot lock ref» after a merge that went through —
   # information only, never the land's result (every edge → done).
-  - node_id: post-fetch
-    kind: agent
+  - id: post-fetch
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 1
-    input: { run: 'git fetch -q origin main && git log origin/main --oneline -1 || echo "WARN post-merge fetch failed (merge already done · rc=0)"; exit 0', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
-  - { node_id: incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: direct-land-stop, shared_hold: stale-base-revert, owner: TRAIN-MANAGER, severity: P1, detail: 'direct land STOP' } }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: stopped, kind: gate, recipe: none, max_visits: 1 }
+    with: { run: 'git fetch -q origin main && git log origin/main --oneline -1 || echo "WARN post-merge fetch failed (merge already done · rc=0)"; exit 0', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
+  - { id: incident, type: agent, recipe: 'cmd:ops-step', max_visits: 1, with: { builtin: incident, key: direct-land-stop, shared_hold: stale-base-revert, owner: TRAIN-MANAGER, severity: P1, detail: 'direct land STOP' } }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: stopped, type: gate, max_visits: 1 }
 terminal_status: { done: done, stopped: failed }
 edges:
   - { from: name-diff-base, on: outcome, map: { ok: fetch-main, fail: incident, error: incident, denied: incident } }
   - { from: fetch-main, on: outcome, map: { ok: base-main, fail: incident, error: incident, denied: incident } }
   - { from: base-main, on: outcome, map: { ok: stale-base-revert, fail: incident, error: incident, denied: incident } }
-  - { from: stale-base-revert, on: outcome, map: { ok: name-diff-main, fail: incident, error: incident, denied: incident } }
+  - { from: stale-base-revert, on: outcome, map: { ok: shared-guard-reach, fail: incident, error: incident, denied: incident } }
+  - { from: shared-guard-reach, on: outcome, map: { ok: name-diff-main, fail: incident, error: incident, denied: incident } }
   - { from: name-diff-main, on: outcome, map: { ok: batch-receipt, fail: incident, error: incident, denied: incident } }
   - { from: batch-receipt, on: outcome, map: { ok: waiver, partial: ratchet-preflight, fail: incident, error: incident, denied: incident } }
   - { from: ratchet-preflight, on: outcome, map: { ok: tsc-preflight, fail: incident, error: incident, denied: incident } }
@@ -171,7 +187,8 @@ edges:
   - { from: isolation, on: outcome, map: { ok: waiver, fail: incident, error: incident, denied: incident } }
   - { from: waiver, on: outcome, map: { ok: hold-check, fail: incident, error: incident, denied: incident } }
   - { from: hold-check, on: outcome, map: { ok: squash-message, fail: incident, error: incident, denied: incident } }
-  - { from: squash-message, on: outcome, map: { ok: merge, fail: incident, error: incident, denied: incident } }
+  - { from: squash-message, on: outcome, map: { ok: go, fail: incident, error: incident, denied: incident } }
+  - { from: go, on: outcome, map: { ok: merge, fail: incident, error: incident, denied: incident } }
   - { from: merge, on: outcome, map: { ok: post-fetch, partial: fetch-main, fail: incident, error: incident, denied: incident } }
   - { from: post-fetch, on: outcome, map: { ok: done, fail: done, partial: done, error: done } }
   - { from: incident, on: outcome, map: { ok: stopped, fail: stopped, error: stopped } }

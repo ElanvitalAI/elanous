@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-CALLS-ELN-BESIDE-A-TEST": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Canary probes run eln --version from a shell naming a test file: refused builds fail red without opening work, unreachable/timed-out servers are unmeasured, and working builds stay green."
+    }
+  }
+}

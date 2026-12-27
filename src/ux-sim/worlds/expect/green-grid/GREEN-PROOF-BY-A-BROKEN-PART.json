@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "green-grid/GREEN-PROOF-BY-A-BROKEN-PART": {
+      "expect": "green",
+      "greenSince": "0.4.30",
+      "reason": "A scene-only landing is measured by a reachable broken product line, synthetic U1 evidence, and two independent readings."
+    }
+  }
+}

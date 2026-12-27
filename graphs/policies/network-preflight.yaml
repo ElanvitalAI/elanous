@@ -60,25 +60,25 @@ network_preflight:
       port: 443
       purpose: { ko: "Codex 체험 좌석·코드 중계", en: "Codex trial seats · codes relay" }
       required: true
-      alternatives: []
+      alternatives: [chatgpt, openai-api, kit]
     - id: chatgpt
       host: chatgpt.com
       url: https://chatgpt.com/
       port: 443
       purpose: { ko: "ChatGPT 앱·Codex 로그인", en: "ChatGPT app · Codex sign-in" }
       required: true
-      alternatives: []
+      alternatives: [openai-api, grant-relay]
     - id: openai-auth
       host: auth.openai.com
       url: https://auth.openai.com/
       port: 443
       purpose: { ko: "OpenAI 계정 로그인", en: "OpenAI account sign-in" }
       required: true
-      alternatives: []
+      alternatives: [openai-api, grant-relay]
     - id: openai-api
       host: api.openai.com
       url: https://api.openai.com/v1/models
       port: 443
       purpose: { ko: "OpenAI API(Codex 실행)", en: "OpenAI API (Codex runs)" }
       required: true
-      alternatives: []
+      alternatives: [chatgpt, grant-relay]

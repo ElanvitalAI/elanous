@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-59707-PROOF": {
+      "expect": "green",
+      "reason": "Only evidence belonging to the selected standby establishes readiness.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FU-STORYBOARD-STARTS-AT-THE-APP": {
+      "expect": "green",
+      "reason": "FU-STORYBOARD-STARTS-AT-THE-APP: storyboard opens from startAtelierApp, initializes via studio preload IPC, builds a board, and reuses the open window.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

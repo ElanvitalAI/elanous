@@ -3,12 +3,22 @@ import { Database } from 'bun:sqlite';
 import { simCli } from '../../in-process-cli.js';
 import { runGitCommand } from '../../../git-fs/runner.js';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { landTrainQueuePath } from '../../../land-graph/train/queue.js';
 
+function withoutGhRepo<T>(fn: () => T): T {
+  const prev = process.env.GH_REPO;
+  delete process.env.GH_REPO;
+  try { return fn(); } finally {
+    if (prev === undefined) delete process.env.GH_REPO;
+    else process.env.GH_REPO = prev;
+  }
+}
+
 test('Scene 4 through release roster-reconcile: rollback, 28 repairs and a clean restart', async () => {
-  const root = mkdtempSync(join('/tmp', 'roster-scene-'));
+  const root = mkdtempSync(join(tmpdir(), 'roster-scene-'));
   try {
     const version = '1.2.3';
     const repo = join(root, 'repo');
@@ -39,10 +49,12 @@ test('Scene 4 through release roster-reconcile: rollback, 28 repairs and a clean
     mkdirSync(dirname(file), { recursive: true });
     const queue = [1, 2, 3, 4, 5].map(n => `${46000 + n}|queued\n`).join('') + '47001|keep\n';
     writeFileSync(file, queue);
-    const snapshot = snapshotPath(root, { slug: null, cwd: repo });
+    // #50299: snapshotSlug reads GH_REPO before cwd; clear it so the fixture path matches the child's GH_REPO: ''.
+    const snapshot = withoutGhRepo(() => snapshotPath(root, { slug: null, cwd: repo }));
     mkdirSync(dirname(snapshot), { recursive: true });
-    const run = () => simCli(['--config-dir', root, 'release', 'roster-reconcile', '--version', version, '--repo', repo, '--json'],
-      { mode: 'spawn', stateRoot: root, allowPaths: [['release', 'roster-reconcile']],
+    const run = (mode: 'in-process' | 'spawn' = 'in-process') => simCli(
+      ['--config-dir', root, 'release', 'roster-reconcile', '--version', version, '--repo', repo, '--json'],
+      { mode, stateRoot: root, configRoot: root, allowPaths: [['release', 'roster-reconcile']],
         env: { HOME: root, GH_REPO: '', LAND_TRAIN_QUEUE: file, LAND_TRAIN_QUEUE_LOCK: file + '.lk' } });
     const unavailable = await run();
     expect(unavailable.stderr).toContain('Refresh the shared open PR snapshot');
@@ -51,8 +63,8 @@ test('Scene 4 through release roster-reconcile: rollback, 28 repairs and a clean
       prs: [{ number: 47001, title: 'Restored work', body, files: [] }] }));
     publish('Cell: OPEN-ONE');
     const path = join(root, 'release', 'features.sqlite');
-    const success = async () => {
-      const result = await run();
+    const success = async (mode: 'in-process' | 'spawn' = 'in-process') => {
+      const result = await run(mode);
       if (result.exitCode !== 0) throw new Error(result.stderr + result.stdout);
       return JSON.parse(result.stdout.trim());
     };
@@ -92,7 +104,7 @@ test('Scene 4 through release roster-reconcile: rollback, 28 repairs and a clean
       writeFileSync(file + '.roster-undo', JSON.stringify({ version, reason: 'interrupted',
         before: queue, after: '47001|keep\n' }));
       check.exec("UPDATE assignments SET evidence='#99001' WHERE feature_id='KEEP-GREEN'");
-      expect((await success()).by_kind).toMatchObject({ M3: 0, M4: 5, M5: 1 });
+      expect((await success('spawn')).by_kind).toMatchObject({ M3: 0, M4: 5, M5: 1 });
       const afterRecovery = events();
       expect((await success()).by_kind).toMatchObject({ M1: 0, M2: 0, M3: 0, M4: 0, M5: 1 });
       expect(events()).toEqual(afterRecovery);

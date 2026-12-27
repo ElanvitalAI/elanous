@@ -4,17 +4,20 @@
 // the host, the body commits there without a GitHub login, and HQ pushes: never forced, and only when the head is still the one it sent.
 // Observation: `repair-stays-heavy` and `hq-shipped` events. Decision: the pull request as read in this tick. Recovery: a head that moved
 // sends the goal back to start from the new head; a repair that failed in a subagent goes on in a heavier body.
-import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { findSameHeadPregateReceipt, listPregateReceiptDirs, readPregateRedReceipts } from '../receipt/index.js';
 import { security4Hits } from '../../judge-butler/done-when.js';
-import { holdsPath } from '../../land-graph/land-graph.js';
+import { holdsUnreadable, readHolds } from '../../land-graph/land-graph.js';
 import { heldMark, loadReviewHoldPolicy } from '../../land-graph/review-hold.js';
 import { prCellIds } from '../cell-busy/index.js';
 import type { PushRight } from './foreign-pr.js';
 import type { ConductorDeps, GoalRow, Ledger } from './graph-nodes.js';
-import { idleHours, idleKept } from './idle-branch.js';
+import { idleKept, personKept } from './idle-branch.js';
 import { repairPrOf, type FleetConductorPolicy } from './index.js';
+import { CHECK, TEST } from './lost-test.js';
+import { namedFirst } from './stage-share.js';
 import type { GatewayRepair } from './spot-repair.js';
 
 interface Gate { target(g: GoalRow): GatewayRepair | undefined; rightOf(g: GoalRow): PushRight | null; named(g: GoalRow): { title: string; labels: readonly string[] } }
@@ -24,31 +27,49 @@ export function keptFile(files: readonly string[]): string | null {
   const kept = security4Hits(files)[0] ?? files.find(f => loadReviewHoldPolicy().budgetSpentExcept?.some(x => x.test(f)));
   return kept ? `security, money or a customer's PC: ${kept}` : null;
 }
-export const NOT_FOR_LIGHT = 'the repair touched';
-
-const TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$|^src\/ux-sim\//, CHECK = /(?:\b(?:expect\w*|assert\w*)\b|(?<![.\w])(?:test|it)\b)(?:\.\w+)*\s*\(|\b(?:want|expected)\b\s*=/;
-/** A red pull request also turns green when its tests ask for less. The first test that a repair took away or changed what it asks · null = none.
- *  What main itself took away since the branch left it does not count. `show` reads one file of one commit, null = it is not there. */
-export function lostTest(show: (rev: string, path: string) => string | null, at: { from: string; head: string; main: string; base: string }, files: readonly string[]): string | null {
-  const lines = (text: string | null): string[] => (text ?? '').split('\n').map(x => x.trim()).filter(x => CHECK.test(x));
-  for (const f of files.filter(x => TEST.test(x))) {
-    const before = show(at.from, f);
-    if (before === null) continue;   // the repair adds this test
-    const after = show(at.head, f), main = show(at.main, f), base = show(at.base, f);
-    const count = (text: string | null) => { const all = lines(text); return (x: string): number => all.filter(y => y === x).length; };
-    const was = new Set(lines(before)), mine = count(before), now = count(after), inMain = count(main), inBase = count(base);
-    // Main went on and the repair took main's file: only when the pull request asks for nothing of its own in it.
-    if (after === main && base !== main && ![...was].some(x => mine(x) > inBase(x))) continue;
-    if (after === null) return `a test that is gone: ${f}`;
-    // Copy by copy: main took three of six equal lines out of one test, and nine finished repairs were refused for it on 12-23.
-    // A copy that both the pull request and main still have stays, whoever took the others.
-    for (const x of was) {
-      const theirs = Math.max(0, inBase(x) - inMain(x)), asks = Math.max(mine(x) - theirs, Math.min(mine(x), inMain(x)));
-      if (now(x) < asks) return `what a test asks: ${f}: ${x.slice(0, 120)}`;
-    }
-  }
-  return null;
+/** The rules of landing. A repair that rewrites the rule which refused it has repaired nothing (12-25: ten bodies widened `proof_only.exempt_ids`,
+ *  and one of them landed). A pull request that was about the rule before the repair keeps its file. */
+const LANDING_RULE = /^graphs\/policies\/(?:land-train|review-hold|judging|judge-standards)\.yaml$|^src\/land-graph\/train\/(?:proof-only|system-share)(?:\.test)?\.ts$/;
+/** Why this repair may not go out: it changed a rule of landing that neither main nor the pull request before it had changed · null = none. */
+export function ruleRewritten(git: (args: string[]) => { status: number | null; stdout: string }, main: string, from: string, head: string): string | null {
+  const unread: string[] = [];
+  const read = (...args: string[]): string => { const r = git(args); if (r.status !== 0) unread.push(args[0]!); return r.status === 0 ? r.stdout : ''; };
+  const files = (a: string, b: string): string[] => read('diff', '--no-renames', '--name-only', '-z', a, b).split('\0');
+  const named = files(from, head).some(f => LANDING_RULE.test(f));   // most repairs end here, with one read
+  const before = named ? files(read('merge-base', main, from).trim(), from) : [];
+  const rule = named ? files(read('merge-base', main, head).trim(), head).find(f => LANDING_RULE.test(f) && !before.includes(f)) : undefined;
+  if (unread.length) return `repair rule: ${unread[0]} could not be read`;
+  return rule ? `${NOT_FOR_LIGHT}: a rule of landing that this pull request was not about: ${rule}` : null;
 }
+/** A cell whose done-when is a scene on main is done by the scene: its pull request says so, in the words the train reads. */
+export const sceneCellSays = (id: string, done: string): string[] => /^The scene \S+ (?:is on main|looks at)(?![\w-])/u.test(done) ? ['', `Changes: tests only — ${id} asks for a scene and nothing else.`] : [];
+
+/** A worker's answer is a request, never evidence. Require the entire done-when to be the quoted scene sentence. */
+export function proofOnlyAnswer(answer: string, id: string, cell: { title: string; body?: string; doneCriterion?: string; contract?: { core: readonly { claim: string }[] } } | null): { line?: string; why: string; quote?: string } {
+  const match = /^PROOF_ONLY_ANSWER: tests only — "([^"\r\n]+)"\s*$/mu.exec(answer);
+  if (!match) return { why: 'no valid PROOF_ONLY_ANSWER' };
+  const quote = match[1]!;
+  if (!cell) return { quote, why: 'cell text could not be read' };
+  if (![cell.title, cell.body, cell.doneCriterion, ...cell.contract?.core.map(c => c.claim) ?? []].some(s => s?.includes(quote))) return { quote, why: 'quoted sentence is not in the cell text' };
+  // Fail closed on additional claims: a scene-like prefix does not erase a product requirement.
+  const done = cell.doneCriterion?.trim() ?? '';
+  if (quote !== done || !/\bscenes?\b/iu.test(cell.title) || !/^The scene \S+ (?:is on main|looks at)\b[^\n]*[.!?]$/u.test(done) || /[.!?]\s+\S/u.test(done) || /\b(?:and|also|repair|fix|change|implement|product)\b/iu.test(done) || cell.body?.trim() || cell.contract?.core.length) return { quote, why: 'cell does not establish scenes only' };
+  return { quote, line: `Changes: tests only — ${id}: ${done}`, why: 'cell asks for a scene only' };
+}
+/** A goal declares its scope on its own line, never by its heading. */
+export const asksForScenes = (goal: string): boolean => {
+  const explicit = /^Asks for: scenes only[\t ]*\r?$/mu.test(goal)
+    && !/\b(?:repair|fix|change|implement|modify|update)\s+(?:the\s+)?product\b/iu.test(goal);
+  const followUp = /^(?:FU:\s*)?author the (?:missing |proof )?scene(?: that is red on main)?[.!]?$/iu.test(goal.trim());
+  return explicit || followUp;
+};
+/** Every changed file is a scene or a test: read from the commit, so that the line below is never written over a product change. */
+export const onlyScenes = (files: readonly string[]): boolean => files.length > 0 && files.every(f => TEST.test(f));
+export const SCENES_ONLY = 'Changes: tests only — the goal asks for the scenes of these cells and nothing else.';
+export const NOT_FOR_LIGHT = 'the repair touched';
+/** The refusals of `lostTest` and `lostOfMain`: the repair may be right, and a test asks for less than before. */
+export const ASKS_LESS = /^the repair touched: (?:what a test|a test that is gone)/;
+export { lostTest } from './lost-test.js';
 
 /** A merge keeps what both sides ask: the first test line of main that the resolved merge no longer has, though the pull request itself had not
  *  taken it away · null = none. `lostTest` asks the same for the lines of the pull request. */
@@ -69,17 +90,112 @@ export function lostOfMain(show: (rev: string, path: string) => string | null, a
 
 /** 1 = this repair lost twice already: it goes behind all others, on any body. */
 const lostTwice = (g: GoalRow): number => Number((g.previousRepairs ?? []).filter(p => p.status === 'failed' || p.status === 'carded').length >= 2);   // not-policy: DIRECTOR 12-24, «lost twice goes to the back»
-/** The order in which waiting repairs are taken: one that lost twice comes last, then what the release asks for first, then the newest red. */
+/** Where a pull request stands for the line of repairs · `clear` = its head was read and nothing core is open · `lines` = how many it changes · null = not known yet */
+export interface RepairStanding { readonly clear: boolean; readonly lines: number | null }
+/** The order in which waiting repairs are taken: one that lost twice comes last, then the ones a goal walk waits for. Then, where the standing of the
+ *  pull requests is known, NEAREST-REPAIR-FIRST: an open P0 cell of the current release, a clear review that only a check keeps from landing, the
+ *  smallest change, the longest wait. Without it: what the release asks for first, then the newest red.
+ *  NEAREST-REPAIR-FIRST (DIRECTOR 12-26 11:38): 281 repairs of 30 hours waited, half of them over 9.3 hours, and 6 ran. The newest came first, so 106
+ *  pull requests with a clear review and one red check stood behind changes that were not even agreed.
+ *  WALK-REPAIR-STANDS-FIRST (12-25): the walk of #57040 asked for its repair at 12:54Z. The line takes the newest red first, about 400 repairs
+ *  waited, and at least 90 that were asked later got a body before this one was tried at 16:27Z. The walk waits 90 minutes for a new head, so it
+ *  wrote down two repairs that no body had begun, and the third sends it to a person. A living walk holds one of a few places and a clock; there
+ *  are never more such repairs than walks at once, so the others lose nothing but that many turns. */
 export function repairLine(d: ConductorDeps, rows: readonly GoalRow[]): GoalRow[] {
+  let walked: ReadonlySet<number> = new Set();
+  try { walked = d.ports.walkedPrs?.() ?? walked; } catch { /* unread = nobody is first */ }
+  const waitedFor = (g: GoalRow): number => { const pr = walked.size ? repairPrOf(g.id, d.policy) : null; return Number(pr !== null && walked.has(pr)); };
   let place = new Map<string, number>();
-  try { place = new Map((d.ports.roster?.() ?? []).map((id, i) => [id, i])); } catch { /* no order = the newest first */ }
-  const rank = new Map(rows.map(g => {
+  try { const boards = d.ports.boards(0); place = new Map((Array.isArray(boards) && boards[0] ? d.ports.roster?.(boards[0]) ?? [] : []).map((id, i) => [id, i])); } catch { /* no order = the newest first */ }
+  const cells = new Map(rows.map(g => {
     const pr = repairPrOf(g.id, d.policy); let title = '';
     try { title = (pr !== null && d.listedPr?.(pr)?.title) || ''; } catch { /* no list */ }
-    return [g.id, title ? Math.min(Infinity, ...[...prCellIds({ title })].map(c => place.get(c) ?? Infinity)) : Infinity];
+    return [g.id, title ? [...prCellIds({ title })] : []];
   }));
+  const rank = new Map(rows.map(g => [g.id, Math.min(Infinity, ...cells.get(g.id)!.map(c => place.get(c) ?? Infinity))]));
   const by = (a: number, b: number): number => (a === b ? 0 : a - b);
-  return [...rows].sort((a, b) => by(lostTwice(a), lostTwice(b)) || by(rank.get(a.id)!, rank.get(b.id)!) || (b.redAt ?? b.at).localeCompare(a.redAt ?? a.at));
+  const stands = new Map<string, RepairStanding>();
+  if (d.ports.repairStanding) for (const g of rows) {
+    const pr = repairPrOf(g.id, d.policy);
+    try { const head = pr === null ? undefined : d.listedPr?.(pr)?.head, s = head ? d.ports.repairStanding(pr!, head) : null; if (s) stands.set(g.id, s); } catch { /* unread = behind the ones that are known */ }
+  }
+  const lines = (g: GoalRow): number => stands.get(g.id)?.lines ?? Infinity;
+  let must: ReadonlySet<string> = new Set();
+  if (stands.size) try { must = d.ports.releaseP0?.() ?? must; } catch { /* unread = none stands first for it */ }
+  const p0 = (g: GoalRow): number => Number(cells.get(g.id)!.some(c => must.has(c)));
+  const asked = askedFirst(d.policy);
+  if (stands.size) return [...rows].sort((a, b) => by(lostTwice(a), lostTwice(b)) || asked(b) - asked(a) || by(waitedFor(b), waitedFor(a)) || by(p0(b), p0(a)) || Number(stands.get(b.id)?.clear ?? false) - Number(stands.get(a.id)?.clear ?? false)
+    || by(lines(a), lines(b)) || (a.redAt ?? a.at).localeCompare(b.redAt ?? b.at));
+  return [...rows].sort((a, b) => by(lostTwice(a), lostTwice(b)) || asked(b) - asked(a) || by(waitedFor(b), waitedFor(a)) || by(rank.get(a.id)!, rank.get(b.id)!) || (b.redAt ?? b.at).localeCompare(a.redAt ?? a.at));
+}
+
+/** The repairs that wait too long although nobody asks anything more of their change: a clear review, and a red for more than `hours`. The longest first. */
+export function clearWaits(d: ConductorDeps, rows: readonly GoalRow[], hours: number): { pr: number; hours: number }[] {
+  if (!d.ports.repairStanding) return [];
+  return rows.flatMap(g => {
+    const pr = repairPrOf(g.id, d.policy), waited = (+d.now - Date.parse(g.redAt ?? g.at)) / 3_600_000;
+    if (pr === null || !(waited > hours)) return [];
+    try { const head = d.listedPr?.(pr)?.head; return head && d.ports.repairStanding!(pr, head)?.clear ? [{ pr, hours: Math.floor(waited) }] : []; } catch { return []; }
+  }).sort((a, b) => b.hours - a.hours);
+}
+
+/** HELD-PR-REPAIR-FINDS-A-SEAT (12-25: 103 repairs waited for one of four hosts with a login because their pull request was held, while 20 spots were free).
+ *  A landing hold says when the change may land, not who may repair it: HQ pushes the repair and the hold stays on the pull request. It keeps the
+ *  repair from a light body only when the hold cannot be read, names work a light body may not do, or says that another round takes its place. */
+const KEPT_WORK = /secret|money|paid|payment|permission|delet|customer|security|credential|login|approval|signing key|비밀|돈|결제|권한|삭제|지우|고객|보안/iu;   // not-policy: the words of DIRECTOR's rule of 12-25
+const REPLACED = /not finished|unfinished|(?:next|second) round|open parts|superseded|replaces it|들어 있음|다시 짜/iu;   // not-policy: how such a hold is written
+export function holdKeepsRepair(hold: string | null): string | null {
+  if (!hold) return null;
+  if (!hold.startsWith(LANDING_HOLD)) return hold;
+  return KEPT_WORK.test(hold) ? 'the hold names guarded work' : REPLACED.test(hold) ? 'another round takes its place' : null;
+}
+
+// An asker without a board (a goal walk, an organ) writes the refusal into the task line (landRepairUnitGoal).
+const ASKED = /^Task: PR #\d+ @ [0-9a-f]+ — (.+)$/mu;
+/** Only titles that actually identify the repair are useful when the board is unavailable. */
+const REPAIR_TITLE = /^(?:proof only: .+ asks for a repair\b.*|Repair the red check of PR #\d+\b.*|salvaged-draft #\d+\b.*)$/iu;
+
+/** The named board cell, not the repair cell that repeats the landing's refusal. */
+export function proofRepairBrief(why: string | null, files: readonly string[] | null, read: (id: string) => { title: string; body?: string; doneCriterion?: string; contract?: { core: readonly { claim: string }[] } } | null): string {
+  const id = /proof only: ([^\s]+) asks for a repair/u.exec(why ?? '')?.[1];
+  if (!id) return '';
+  let cell: ReturnType<typeof read> = null;
+  try { cell = read(id); } catch { /* Never invent the missing cell. */ }
+  return [
+    `Proof-only refusal names cell ${id}.`,
+    cell ? `Cell title: ${cell.title}\nCell done-when: ${cell.doneCriterion || '(not available)'}\nCell body: ${cell.body || '(not available)'}\nCore claims: ${cell.contract?.core.map(c => c.claim).join('; ') || '(not available)'}` : 'Cell text could not be read at HQ; do not assume it asks for scenes only.',
+    `PR changed files: ${files?.join(', ') || '(not available)'}`,
+    'Make the product change the cell asks for, with its scene, or end with PROOF_ONLY_ANSWER: tests only — "<the sentence of the cell that asks for scenes only>". HQ must judge the answer against the cell.',
+  ].join('\n');
+}
+/** What refused this pull request, in the words its body gets: its cell, its own red check, or the one who asked · null = nobody said it. */
+export const refusalOf = (d: Pick<ConductorDeps, 'ports'>, g: GoalRow, target?: GatewayRepair): string | null => {
+  let board: string | null | undefined;
+  try { board = d.ports.repairWhy?.(g); } catch { /* the board is not available here */ }
+  const named = board?.trim() || g.ownPrRefused?.trim() || ASKED.exec(g.goal ?? '')?.[1]?.trim() || (g.title?.trim() && REPAIR_TITLE.test(g.title.trim()) ? g.title.trim() : null);
+  if (named || !target) return named;
+  try { return d.ports.repairHeadWhy?.(target.pr, target.head)?.trim() || null; } catch { return null; }
+};
+
+/** Only a receipt and review bound to this exact head may supply the missing refusal. */
+export function repairHeadWhyReader(stateRoot: string, seatState: string): (pr: number, head: string) => string | null {
+  return (pr, head) => {
+    if (!/^[a-f0-9]{40}$/.test(head)) return null;
+    try {
+      const receipt = readPregateRedReceipts(listPregateReceiptDirs(pr, 'PREGATE-RED', seatState), head, pr)[0];
+      const last = findSameHeadPregateReceipt(seatState, pr, head);
+      if (receipt && (!last || (receipt.mtimeMs ?? 0) > (last.mtimeMs ?? 0))) {
+        const raw = JSON.parse(readFileSync(join(receipt.dir, 'receipt.json'), 'utf8')) as { mode?: string; steps?: { name?: string; exit?: number }[] };
+        const failed = raw.mode === 'light' && raw.steps?.find(s => typeof s.name === 'string' && typeof s.exit === 'number' && s.exit !== 0);
+        if (failed) return `red light check: ${failed.name} exit ${failed.exit}`;
+      }
+    } catch { /* no readable receipt */ }
+    try {
+      const review = JSON.parse(readFileSync(join(stateRoot, 'review-results', `pr-${pr}-${head.slice(0, 12)}.json`), 'utf8')) as { headCommit?: string; findings?: { class?: string; text?: string }[] };
+      if (review.headCommit && review.headCommit !== head) return null;
+      return review.findings?.filter(f => f.class === 'core' && f.text?.trim()).map(f => f.text!.trim()).join('\n') || null;
+    } catch { return null; }
+  };
 }
 
 /** Why this repair needs a heavier body · `later` = for a reason that can go away, found without reading the change · a target = a subagent may
@@ -87,27 +203,50 @@ export function repairLine(d: ConductorDeps, rows: readonly GoalRow[]): GoalRow[
 function heavy(d: ConductorDeps, g: GoalRow, gate: Gate): string | { later: string } | GatewayRepair | undefined {
   const right = gate.rightOf(g);
   if (!right) return undefined;
-  if (right.right !== 'push') return right.right === 'proposal' ? { later: 'another seat owns the branch' } : undefined;
+  if (right.right === 'refuse') return undefined;
   const target = gate.target(g);
   if (!target) return 'its branch is not one HQ may push';
   if (d.policy.foreignPr.keepPrs.includes(target.pr) && !d.policy.foreignPr.ownBranch.test(target.branch)) return { later: 'it must end without help (foreign_pr.keep_prs)' };
-  const policy = loadReviewHoldPolicy(), held = heldMark(gate.named(g), policy) ?? d.ports.landHold?.(target.pr);
+  if (target.proposal) {
+    try {
+      const made = d.headAt ? d.headAt(target.head) : d.ports.headTimes?.([target.head]).get(target.head);
+      const lane = d.ports.hqLaneText?.();
+      if (/^release\//i.test(target.branch) || lane == null || lane.split('\n').some(x => x.split('|')[0]!.trim() === String(target.pr))) return { later: 'another seat owns the branch' };
+      if (!(d.policy.foreignPr.idlePushH > 0) || typeof made !== 'number' || !Number.isFinite(made) || +d.now - made < d.policy.foreignPr.idlePushH * 3_600_000 || d.ports.branchWork?.(target.branch, target.head) !== null)
+        return { later: 'the owner may still be working on the branch' };
+      if (personKept(gate.named(g))) return { later: 'stays with a person' };
+      const hold = d.ports.landHold?.(target.pr) ?? null;
+      if (hold === 'landing hold') return { later: 'held: landing hold has no reason' };
+    } catch { return { later: 'the owner may still be working on the branch' }; }
+  }
+  const policy = loadReviewHoldPolicy(), held = heldMark(gate.named(g), policy) ?? holdKeepsRepair(d.ports.landHold?.(target.pr) ?? null);
   if (held) return { later: `held: ${held}` };
-  if (!g.ownPrRefused && !d.ports.repairWhy?.(g)) return { later: 'nothing on the board says what was refused' };
+  if (!refusalOf(d, g, target)) return { later: 'no task, title, check or review says what was refused' };
   const facts = d.ports.repairFacts!(target);
   if (!facts) return undefined;
   if (!facts.files.length) return 'it changes nothing against main';
   // CONFLICT-REPAIRED-ON-SPOT: 47 of the 137 repairs that waited at 00:20 on 12-24 were conflicts, and only a host with a login took them.
-  return keptFile(facts.files) ?? (target.idle ? idleKept(facts.files) : null) ?? (facts.conflict ? { ...target, merge: true } : target);
+  return keptFile(facts.files) ?? (target.idle || target.proposal ? idleKept(facts.files) : null) ?? (facts.conflict ? { ...target, merge: true } : target);
 }
 
 // RED-REPAIR-STARTS-NOW: `subagent_share` draws who does new work. It also kept six of ten repairs from the light body, and the heavier one had two
 // hosts (12-23: 121 red pull requests in 11 hours, 17 repairs started, none within 5 minutes). A repair is judged by what it changes, not drawn.
 // A row that a build before 12-24 put on the heavier body does not say why, and most reasons were ones that go away: it is asked once more.
 const mayBeLight = (g: GoalRow): boolean =>
-  g.attempts <= (g.revived?.attempts ?? 0) && (!g.isolationLevel || g.isolationLevel === 'L2b' || (g.isolationLevel === 'L3' && !g.notLight && !g.childNext && !g.promotion)) && !g.askRunId && !g.triage && !g.missionAgent;
+  g.attempts <= (g.revived?.attempts ?? 0) && !g.isolationTags?.includes('risk:security4') && !(g.contract?.core ?? []).some(c => c.security4 !== 'none' && c.security4 !== 'unknown') && (!g.isolationLevel || g.isolationLevel === 'L2b' || (g.isolationLevel === 'L3' && !g.notLight && !g.childNext && !g.promotion)) && !g.askRunId && !g.triage && !g.missionAgent;
 /** Pull requests read in one tick for each body there is room for: most of them turn out to need a heavier body. */
 const READS_PER_SEAT = 2;
+
+/** The first repair line reads light candidates before the rest of the queue. */
+export function repairHeadsAhead(d: ConductorDeps, l: Ledger, listed: NonNullable<ConductorDeps['listedPr']>): string[] {
+  const rows = Object.values(l.goals).filter(g => g.status === 'verified' && repairPrOf(g.id, d.policy) !== null);
+  const first = d.ports.repairFacts && d.ports.seedRepair ? rows.filter(mayBeLight) : [];
+  const ids = new Set(first.map(g => g.id));
+  return [...first, ...rows.filter(g => !ids.has(g.id))].flatMap(g => {
+    const pr = repairPrOf(g.id, d.policy), head = pr === null ? undefined : listed(pr)?.head;
+    return head ? [head] : [];
+  });
+}
 
 /** PLACE-REPAIRS-ASKED-BEFORE (12-23 11:55Z: what the pull requests of the repairs change took 95 of the 301 s in which nobody else could write the ledger).
  *  The repairs next in line are read before the turn, each at the head the list names. One that could not be read is not waited for again in this pass. */
@@ -127,8 +266,12 @@ export function repairFactsAhead(d: ConductorDeps, l: Ledger, listed: NonNullabl
     if (!v?.branch || v.state !== 'OPEN' || v.isCrossRepository !== false || !/^[a-f0-9]{40}$/.test(v.head)) continue;
     // A seat's branch that its owner still moves is not for a light body, so nothing is read for it (as `repairPushRight` decides in the turn).
     const p = d.policy.foreignPr;
-    if (!p.ownBranch.test(v.branch) && !v.labels?.some(x => p.delegateLabels.includes(x)) &&
-      !(p.idlePushH > 0 && (idleHours(d, { pr, branch: v.branch, head: v.head, title: v.title ?? '', labels: v.labels ?? [] }) ?? -1) >= p.idlePushH)) continue;
+    if (!p.ownBranch.test(v.branch) && !v.labels?.some(x => p.delegateLabels.includes(x))) {
+      try {
+        const made = d.headAt ? d.headAt(v.head) : d.ports.headTimes?.([v.head]).get(v.head);
+        if (!(p.idlePushH > 0) || typeof made !== 'number' || !Number.isFinite(made) || +d.now - made < p.idlePushH * 3_600_000 || d.ports.branchWork?.(v.branch, v.head) !== null) continue;
+      } catch { continue; }
+    }
     const target = { pr, branch: v.branch, head: v.head };
     try { seen.set(key(target), ask(target)); } catch { seen.set(key(target), null); }
   }
@@ -136,11 +279,21 @@ export function repairFactsAhead(d: ConductorDeps, l: Ledger, listed: NonNullabl
 }
 
 /** The same line with the repairs that any host can take before those that need a host with a login. One that lost twice stays behind both. */
-export const lightFirst = (line: readonly GoalRow[], light: (id: string) => boolean): GoalRow[] =>
-  [...line].sort((a, b) => lostTwice(a) - lostTwice(b) || Number(light(b.id)) - Number(light(a.id)));
+export const lightFirst = (line: readonly GoalRow[], light: (id: string) => boolean, asked: (g: GoalRow) => number = () => 0): GoalRow[] =>
+  [...line].sort((a, b) => lostTwice(a) - lostTwice(b) || asked(b) - asked(a) || Number(light(b.id)) - Number(light(a.id)));
+/** NAMED-REPAIR-FIRST: 1 for a repair that the order of a person names (`board.first.cells`). It stands before every other one of the repairs' own places. */
+export const askedFirst = (policy: FleetConductorPolicy) => (g: GoalRow): number => Number(namedFirst(g.id, policy.board.first));
 
 /** GitHub is asked about so many pull requests that left the open list, before the turn. */
 const CLOSED_PER_ROUND = 5;   // not-policy: about five seconds of nobody's turn
+/** Read a PR's finished state from the same main and GitHub ports as the conductor. Unknown and open are not finished. */
+export function finishedPrState(d: ConductorDeps, pr: number): string | undefined {
+  try {
+    const state = d.ports.mergedOnMain?.(pr) ? 'MERGED' : d.ports.prView(pr)?.state;
+    return state && state.toUpperCase() !== 'OPEN' ? state : undefined;
+  } catch { return undefined; }
+}
+
 /** The pull requests of waiting repairs that are merged or closed. One that the list does not have but GitHub calls open is no such one: the list was old. */
 export function closedAhead(d: ConductorDeps, l: Ledger, listed: NonNullable<ConductorDeps['listedPr']>): ReadonlyMap<number, string> {
   const out = new Map<number, string>(), old = d.policy.refill.openPrsMaxAgeSec * 2000;
@@ -152,8 +305,8 @@ export function closedAhead(d: ConductorDeps, l: Ledger, listed: NonNullable<Con
     const now = [...all.filter(pr => pr > last), ...all.filter(pr => pr <= last)].slice(0, CLOSED_PER_ROUND);
     if (now.length) writeFileSync(file, JSON.stringify(now.at(-1)));
     for (const pr of now) {
-      const state = d.ports.mergedOnMain?.(pr) ? 'MERGED' : d.ports.prView(pr)?.state;
-      if (state && state !== 'OPEN') out.set(pr, state);
+      const state = finishedPrState(d, pr);
+      if (state) out.set(pr, state);
     }
   } catch { /* no list, or GitHub did not answer: asked again in the next round */ }
   return out;
@@ -208,11 +361,24 @@ export function liveRepairWhy(read = (version: string): readonly { id: string; b
   };
 }
 
+const LANDING_HOLD = 'landing hold';
 /** The landing hold on a pull request, from the file the landing reads. A file that cannot be read counts as a hold. */
 export function landHoldOf(stateRoot: string, pr: number): string | null {
-  const path = holdsPath(stateRoot);
-  if (!existsSync(path)) return null;
-  try { return String(pr) in (JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>) ? 'landing hold' : null; } catch { return 'the landing holds cannot be read'; }
+  try {
+    const held = readHolds(stateRoot);
+    if (holdsUnreadable(held)) return 'the landing holds cannot be read';
+    return held[String(pr)] ? `${LANDING_HOLD}: ${held[String(pr)]!.reason}` : null;
+  } catch { return 'the landing holds cannot be read'; }
+}
+
+/** READ-FIRST-HOLDS-ITSELF: a hold that somebody else put on it stays, and says both reasons. DIRECTOR's own hold is already enough.
+ *  Holds that cannot be read are thrown: the caller tries again. */
+export function holdForReading(stateRoot: string, pr: number, reason: string): void {
+  const { readHolds, setHold, holdsUnreadable } = require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js');
+  const view = readHolds(stateRoot), held = view[String(pr)];
+  if (holdsUnreadable(view)) throw new Error('the landing holds cannot be read');
+  if (held?.by === 'DIRECTOR' || held?.reason.includes(reason)) return;
+  setHold(stateRoot, pr, held ? `${reason} · ${held.reason}` : reason, 'OP', new Date());
 }
 
 export const gitIn = (policy: FleetConductorPolicy, cwd: string) => (...args: string[]) => {
@@ -220,6 +386,50 @@ export const gitIn = (policy: FleetConductorPolicy, cwd: string) => (...args: st
   return { ok: r.status === 0, code: r.status, out: String(r.stdout ?? '').trim(), why: String(r.stderr || r.error || `exit ${r.status}`).trim().split('\n').at(-1)!.slice(0, 200) };
 };
 const HEAD = 'refs/fleet-repair/head', MAIN = 'refs/fleet-repair/main';
+
+/** Heads measured in one round; the others keep their place behind until a later one. A head never changes size, so each is measured once. */
+const SIZES_PER_ROUND = 60;   // not-policy: about three seconds of local git
+/** UNREAD-SIZE-RESTS (12-26: two heads whose size git could not say took 20 to 50 s of CPU each, again in every round). One that failed after a long look is asked again after this;
+ *  one that HQ does not hold yet answers at once and is asked in the next round. */
+const UNREAD_SIZE_RESTS_MS = 6 * 60 * 60_000; // not-policy: a head never changes; only what HQ holds of it can
+const LONG_LOOK_MS = 1000; // not-policy: a size takes less than a tenth of this
+/** Reads `RepairStanding` from the review of exactly this head and from the commits HQ already has. Nothing is fetched for it. */
+export function repairStandingReader(stateRoot: string, dir: string, policy: FleetConductorPolicy, cwd: string,
+  measure: (head: string) => Promise<string | null> = head => new Promise(resolve => execFile('git', ['diff', '--numstat', '--no-renames', `refs/remotes/${policy.ship.remote}/${policy.ship.base}...${head}`],
+    { cwd, encoding: 'utf8', timeout: policy.ship.timeoutSec * 1000, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } },
+    (error, stdout) => resolve(error ? null : stdout)))): ((pr: number, head: string) => RepairStanding) & { ahead(heads: readonly string[]): Promise<void> } {
+  const file = join(dir, 'repair-sizes.json'), unreadFile = join(dir, 'repair-sizes-unread.json'), clear = new Map<string, boolean>();
+  const saved = (at: string): Record<string, number> => { try { return JSON.parse(readFileSync(at, 'utf8')) as Record<string, number>; } catch { return {}; } }; // nothing saved
+  const sizes = saved(file), unread = Object.fromEntries(Object.entries(saved(unreadFile)).filter(([, at]) => Date.now() - at < UNREAD_SIZE_RESTS_MS));
+  const read = (pr: number, head: string): RepairStanding => {
+    const key = `pr-${pr}-${head.slice(0, 12)}.json`;
+    if (!clear.has(key)) {
+      let ok = false;
+      try {
+        const v = JSON.parse(readFileSync(join(stateRoot, 'review-results', key), 'utf8')) as { verdict?: string; reviewed?: boolean; findings?: { class?: string }[] };
+        ok = v.reviewed !== false && typeof v.verdict === 'string' && v.verdict.toLowerCase() !== 'fail' && !(v.findings ?? []).some(x => x.class === 'core');
+      } catch { /* not reviewed at this head */ }
+      clear.set(key, ok);
+    }
+    return { clear: clear.get(key)!, lines: sizes[head] ?? null };
+  };
+  return Object.assign(read, { ahead: async (heads: readonly string[]) => {
+    const pending = [...new Set(heads)].filter(h => sizes[h] === undefined && unread[h] === undefined).slice(0, SIZES_PER_ROUND);
+    const work = async (): Promise<void> => {
+      for (;;) {
+        const head = pending.shift();
+        if (!head) return;
+        const began = Date.now();
+        let out: string | null;
+        try { out = await measure(head); } catch { out = null; }
+        if (out === null) { if (Date.now() - began >= LONG_LOOK_MS) unread[head] = Date.now(); }
+        else sizes[head] = out.split('\n').reduce((n, l) => { const [add, del] = l.split('\t'); return n + (Number(add) || 0) + (Number(del) || 0); }, 0);
+      }
+    };
+    await Promise.all(Array.from({ length: policy.placement.repairSizeConcurrency }, () => work()));
+    try { writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(sizes).slice(-5000)))); writeFileSync(unreadFile, JSON.stringify(unread)); } catch { /* measured again next round */ }
+  } });
+}
 
 /** Reads the head of the pull request into a ref of its own, and main as the remote has it now. */
 export function liveRepairFacts(t: GatewayRepair, policy: FleetConductorPolicy, cwd: string, heads?: ReadonlyMap<string, string>): { files: string[]; conflict: boolean } | null {

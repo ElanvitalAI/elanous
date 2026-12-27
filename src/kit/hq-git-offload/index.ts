@@ -4,14 +4,15 @@
  *  ② git memo: a pure git read (whitelisted shape, every revision a SHA) answered from a small on-disk cache. */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { gitCommonDir, gitReadCacheDir, gitReadTtlMs, sharedReadWithSource } from '../git-read-cache/index.js';
 
-export interface MemoCommandSpec { flags: string[]; require?: string[] }
+export interface MemoCommandSpec { flags: string[]; require?: string[]; require_any?: string[]; full_sha_only?: boolean }
 export interface HqGitOffloadPolicy {
+  spot_source?: { bundle_advisory_bytes: number };
   mirror_seed: { enabled: boolean; fetch_timeout_ms: number; forge_url: string | null };
   git_memo: { enabled: boolean; max_output_bytes: number; sweep_every_writes: number; commands: Record<string, MemoCommandSpec> };
 }
@@ -30,15 +31,22 @@ export function forgeUrlFromHygiene(text: string): string | null {
 }
 
 export function parseHqGitOffloadPolicy(text: string, hygieneText: string | null): HqGitOffloadPolicy {
-  const p = (parse(text) ?? {}) as { git_memo?: Partial<HqGitOffloadPolicy['git_memo']>; mirror_seed?: Partial<HqGitOffloadPolicy['mirror_seed']> };
+  const p = (parse(text) ?? {}) as { git_memo?: Partial<HqGitOffloadPolicy['git_memo']>; mirror_seed?: Partial<HqGitOffloadPolicy['mirror_seed']>; spot_source?: Partial<NonNullable<HqGitOffloadPolicy['spot_source']>> };
   const pos = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
   const m: Partial<HqGitOffloadPolicy['git_memo']> = p.git_memo ?? {};
   const commands: Record<string, MemoCommandSpec> = {};
   for (const [name, spec] of Object.entries(m.commands ?? {})) {
     if (!/^[a-z-]+$/.test(name) || !spec || !Array.isArray(spec.flags)) continue;
-    commands[name] = { flags: spec.flags.filter((f: unknown): f is string => typeof f === 'string' && f.startsWith('-')), ...(Array.isArray(spec.require) ? { require: spec.require } : {}) };
+    commands[name] = {
+      flags: spec.flags.filter((f: unknown): f is string => typeof f === 'string' && f.startsWith('-')),
+      ...(Array.isArray(spec.require) ? { require: spec.require } : {}),
+      ...(Array.isArray(spec.require_any) ? { require_any: spec.require_any } : {}),
+      ...(spec.full_sha_only === true ? { full_sha_only: true } : {}),
+    };
   }
   return {
+    ...(typeof p.spot_source?.bundle_advisory_bytes === 'number' && Number.isSafeInteger(p.spot_source.bundle_advisory_bytes) && p.spot_source.bundle_advisory_bytes > 0
+      ? { spot_source: { bundle_advisory_bytes: p.spot_source.bundle_advisory_bytes } } : {}),
     mirror_seed: {
       enabled: p.mirror_seed?.enabled === true,
       fetch_timeout_ms: pos(p.mirror_seed?.fetch_timeout_ms, 300_000),
@@ -108,6 +116,12 @@ export interface GitAnswer { status: number | null; stdout: string; stderr: stri
 type Resolve = (cwd: string, revs: string[]) => string[] | null;
 
 const REV_TOKEN = /^\^?[\w./@~^{}][\w./@~^{}-]*$/;
+const SHA_COMMIT_PART = /^([0-9a-f]{40})(?:\^\{commit\}|\^(?:[1-9]\d*)?)?$/;
+const SHA_REV_PARSE_PART = /^([0-9a-f]{40})(?:\^\{commit\}|\^(?:[1-9]\d*)?)$/;
+const baseCommitOf = (part: string): string | null => SHA_COMMIT_PART.exec(part)?.[1] ?? null;
+const flagMatches = (allowed: string, actual: string): boolean =>
+  allowed === '--format=%(trailers*)' ? /^--format=%\(trailers[^)]*\)$/.test(actual) : allowed === actual;
+
 /** The revisions of a cacheable read, or null when the shape is not one the policy lists. */
 export function pureShape(args: readonly string[], commands: Record<string, MemoCommandSpec>): { cmd: string; flags: string[]; positionals: string[] } | null {
   const [cmd, ...rest] = args;
@@ -116,13 +130,26 @@ export function pureShape(args: readonly string[], commands: Record<string, Memo
   const flags: string[] = []; const positionals: string[] = [];
   for (const a of rest) {
     if (a === '--') return null; // pathspecs: not cached
-    if (a.startsWith('-')) { if (!spec.flags.includes(a)) return null; flags.push(a); continue; }
+    if (a.startsWith('-')) { if (!spec.flags.some((allowed) => flagMatches(allowed, a))) return null; flags.push(a); continue; }
     if (!REV_TOKEN.test(a) || a.includes(':')) return null;
     positionals.push(a);
   }
-  if (!positionals.length || (spec.require ?? []).some((f) => !flags.includes(f))) return null;
+  if (!positionals.length) return null;
+  if ((spec.require ?? []).some((req) => !flags.some((f) => flagMatches(req, f)))) return null;
+  if (spec.require_any?.length && !spec.require_any.some((req) => flags.some((f) => flagMatches(req, f)))) return null;
   // `git diff <one rev>` compares the WORKING TREE — not a pure read. Only <a> <b> or <a>..<b> / <a>...<b>.
   if (cmd === 'diff' && !(positionals.length === 2 || (positionals.length === 1 && positionals[0]!.includes('..')))) return null;
+  if (cmd === 'diff-tree' && !(positionals.length === 1 || positionals.length === 2)) return null;
+  if (cmd === 'rev-parse' && positionals.some((p) => !SHA_REV_PARSE_PART.test(p))) return null;
+  const hasRange = positionals.some((p) => p.includes('..')) || (positionals.some((p) => !p.startsWith('^')) && positionals.some((p) => p.startsWith('^')));
+  if (cmd === 'log' && !hasRange) return null;
+  if (cmd === 'rev-list' && !flags.includes('--count') && !hasRange) return null;
+  if (spec.full_sha_only || (cmd === 'rev-list' && !flags.includes('--count'))) {
+    for (const p of positionals) {
+      const x = splitRev(p);
+      if (!x || x.parts.some((part) => !SHA_COMMIT_PART.test(part))) return null;
+    }
+  }
   return { cmd, flags, positionals };
 }
 
@@ -145,37 +172,144 @@ const gitResolve: Resolve = (cwd, revs) => {
 // GIT-MEMO-FREE-PIN: pinning started one git for EVERY remembered read, hit or miss (12-23: ~125 a minute from the land train alone).
 // What a pin needs is on disk: the ref files say where a branch is, and a commit git has shown once stays until the file that holds it goes.
 /** `packs` only ever grows inside one epoch: a fetch adds a pack, a gc / prune / repack takes one away and starts a new epoch. */
-interface Shown { sig: string; packs: Set<string>; epoch: number; commits: Map<string, { epoch: number; loose: boolean }>; packed: { sig: string; text: string } }
+interface Shown { sig: string; packs: Set<string>; epoch: number; commits: Map<string, { epoch: number; loose: boolean }>; diskSig: string }
+interface PackedRefsCache { sig: string; text: string; hasReplace: boolean }
 const shown = new Map<string, Shown>();
+const packedRefsCache = new Map<string, PackedRefsCache>();
+/** SHOWN-TO-ALL (12-25: 65 of the 203 git processes of one look at 35 PRs only asked whether a commit is here, for answers that were already remembered):
+ *  what git showed one process is written down for the next. The packs of that moment stand beside it: a process that misses one of them starts anew. */
+const SHOWN_MAX = 20_000, SHOWN_EVERY = 64; // not-policy: some 1 MB on disk · how many new ones are written down at once
+const shownFile = (common: string): string => join(gitReadCacheDir(), `shown-${createHash('sha1').update(common).digest('hex').slice(0, 12)}.json`);
+function readShown(common: string, s: Shown): void {
+  try {
+    const kept = JSON.parse(readFileSync(shownFile(common), 'utf8')) as { packs: string[]; commits: Record<string, 0 | 1> };
+    s.packs = new Set(kept.packs);
+    for (const [sha, loose] of Object.entries(kept.commits)) if (SHA40.test(sha)) s.commits.set(sha, { epoch: 0, loose: loose === 1 });
+  } catch { s.packs = new Set(); s.commits.clear(); /* nothing written down yet: git is asked as before */ }
+}
+const unwritten = new Map<string, number>();
+function writeShown(common: string): void {
+  if (!unwritten.get(common)) return;
+  unwritten.set(common, 0);
+  try {
+    const s = shownIn(common, safeCacheDir());   // looked at anew: a pack that came while git answered has to stand beside what it holds
+    if (!s) return;
+    const file = shownFile(common), tmp = `${file}.${process.pid}.tmp`;
+    const commits = [...s.commits].filter(([, c]) => c.epoch === s.epoch).slice(-SHOWN_MAX).map(([sha, c]) => [sha, c.loose ? 1 : 0]);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(tmp, JSON.stringify({ packs: [...s.packs], commits: Object.fromEntries(commits) })); renameSync(tmp, file);
+  } catch { /* the next process asks git */ }
+}
+let atExit = false;
+function noteShown(common: string, n: number): void {
+  if (!atExit) { atExit = true; process.once('exit', () => { for (const c of shown.keys()) writeShown(c); }); }
+  unwritten.set(common, (unwritten.get(common) ?? 0) + n);
+  if (unwritten.get(common)! >= SHOWN_EVERY) writeShown(common);
+}
 const loosePath = (common: string, sha: string): string => join(common, 'objects', sha.slice(0, 2), sha.slice(2));
+let seenWriteSeq = 0;
 
-function shownIn(common: string): Shown | null {
+function safeCacheDir(dir?: string): string | null {
+  if (dir) return dir;
+  try { return gitReadCacheDir(); } catch { return null; }
+}
+
+const seenFilePath = (cacheDir: string, common: string): string =>
+  join(cacheDir, 'seen', `${createHash('sha256').update(resolve(common)).digest('hex')}.json`);
+
+function readPackedRefs(common: string): PackedRefsCache {
+  const file = join(common, 'packed-refs');
+  let sig = '-';
+  try { const st = statSync(file, { bigint: true }); sig = `${st.ino}:${st.size}:${st.mtimeNs}`; } catch { /* no packed refs */ }
+  const prev = packedRefsCache.get(common);
+  if (prev && prev.sig === sig) return prev;
+  const text = sig === '-' ? '' : readFileSync(file, 'utf8');
+  const next: PackedRefsCache = { sig, text, hasReplace: text.includes(' refs/replace/') };
+  packedRefsCache.set(common, next);
+  return next;
+}
+
+export function resetHqGitOffloadMemo(): void {
+  shown.clear();
+  packedRefsCache.clear();
+}
+
+function readSeenDisk(file: string): { packs: string[]; commits: Record<string, boolean> } | null {
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as { packs?: unknown; commits?: unknown };
+    if (!raw || !Array.isArray(raw.packs) || typeof raw.commits !== 'object' || !raw.commits) return null;
+    const packs = raw.packs.filter((p): p is string => typeof p === 'string');
+    if (packs.length !== raw.packs.length) return null;
+    return { packs, commits: raw.commits as Record<string, boolean> };
+  } catch { return null; }
+}
+
+function shownIn(common: string, cacheDir: string | null): Shown | null {
   // Objects borrowed from another repository can go without a trace here.
   if (existsSync(join(common, 'objects', 'info', 'alternates'))) return null;
   const st = statSync(join(common, 'objects', 'pack'), { bigint: true });
   const sig = `${st.ino}:${st.mtimeNs}`;
   let s = shown.get(common);
-  if (!s) shown.set(common, s = { sig: '', packs: new Set(), epoch: 0, commits: new Map(), packed: { sig: '', text: '' } });
+  if (!s) { shown.set(common, s = { sig: '', packs: new Set(), epoch: 0, commits: new Map(), diskSig: '' }); readShown(common, s); }
   if (s.sig !== sig) {
     const now = new Set(readdirSync(join(common, 'objects', 'pack')).filter((f) => f.endsWith('.pack')));
-    for (const f of s.packs) if (!now.has(f)) { s.epoch++; s.commits.clear(); break; }
+    if (s.sig !== '') {
+      for (const f of s.packs) if (!now.has(f)) { s.epoch++; s.commits.clear(); break; }
+    }
     s.sig = sig; s.packs = now;
+  }
+  if (cacheDir) {
+    const file = seenFilePath(cacheDir, common);
+    let diskSig = '-';
+    try { const fst = statSync(file, { bigint: true }); diskSig = `${fst.ino}:${fst.size}:${fst.mtimeNs}`; } catch { /* absent */ }
+    if (diskSig !== '-' && s.diskSig !== diskSig) {
+      const saved = readSeenDisk(file);
+      if (saved) {
+        if (saved.packs.every((p) => s!.packs.has(p))) {
+          for (const [sha, loose] of Object.entries(saved.commits)) {
+            if (SHA40.test(sha) && typeof loose === 'boolean' && !s.commits.has(sha)) s.commits.set(sha, { epoch: s.epoch, loose });
+          }
+        } else {
+          s.epoch++; s.commits.clear();
+        }
+      }
+      s.diskSig = diskSig;
+    }
   }
   return s;
 }
 
+function persistSeen(common: string, s: Shown, cacheDir: string | null): void {
+  if (!cacheDir) return;
+  try {
+    const file = seenFilePath(cacheDir, common);
+    mkdirSync(dirname(file), { recursive: true });
+    const merged: Record<string, boolean> = {};
+    const existing = readSeenDisk(file);
+    if (existing && existing.packs.every((p) => s.packs.has(p))) {
+      for (const [sha, loose] of Object.entries(existing.commits)) {
+        if (SHA40.test(sha) && typeof loose === 'boolean') merged[sha] = loose;
+      }
+    }
+    for (const [sha, entry] of s.commits) {
+      if (entry.epoch === s.epoch) merged[sha] = entry.loose;
+    }
+    const tmp = `${file}.${process.pid}.${seenWriteSeq++}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ packs: [...s.packs], commits: merged }));
+    renameSync(tmp, file);
+    try { const fst = statSync(file, { bigint: true }); s.diskSig = `${fst.ino}:${fst.size}:${fst.mtimeNs}`; } catch { /* ignore */ }
+  } catch { /* fail-open: in-memory cache still works */ }
+}
+
 /** A full sha, or a remote branch read from the ref files (`origin/x` only while no other ref answers to that name) · null = ask git. */
-function shaOnDisk(common: string, s: Shown, rev: string): string | null {
+function shaOnDisk(common: string, rev: string): string | null {
   if (SHA40.test(rev)) return rev;
   const m = /^(refs\/remotes\/|(?=origin\/))([\w][\w./-]*)$/u.exec(rev);
   if (!m || existsSync(join(common, 'reftable'))) return null;
-  const file = join(common, 'packed-refs');
-  let sig = '-';
-  try { const st = statSync(file, { bigint: true }); sig = `${st.ino}:${st.size}:${st.mtimeNs}`; } catch { /* no packed refs */ }
-  if (s.packed.sig !== sig) s.packed = { sig, text: sig === '-' ? '' : readFileSync(file, 'utf8') };
+  const packedText = readPackedRefs(common).text;
   const packed = (ref: string): string | null => {
-    const at = s.packed.text.indexOf(` ${ref}\n`);
-    return at < 40 ? null : s.packed.text.slice(at - 40, at);
+    const at = packedText.indexOf(` ${ref}\n`);
+    return at < 40 ? null : packedText.slice(at - 40, at);
   };
   if (!m[1] && [rev, `refs/${rev}`, `refs/tags/${rev}`, `refs/heads/${rev}`].some((r) => existsSync(join(common, r)) || packed(r) !== null)) return null;
   const ref = m[1] ? rev : `refs/remotes/${rev}`;
@@ -184,12 +318,13 @@ function shaOnDisk(common: string, s: Shown, rev: string): string | null {
   return sha && SHA40.test(sha) ? sha : null;
 }
 
-const defaultResolve: Resolve = (cwd, revs) => {
+const defaultResolveWithDir = (cwd: string, revs: string[], dir?: string): string[] | null => {
+  const cacheDir = safeCacheDir(dir);
   let common: string | null = null; let s: Shown | null = null;
-  try { common = gitCommonDir(cwd); s = common ? shownIn(common) : null; } catch { s = null; }
+  try { common = gitCommonDir(cwd); s = common ? shownIn(common, cacheDir) : null; } catch { s = null; }
   if (!common || !s) return gitResolve(cwd, revs);
   let shas: (string | null)[];
-  try { shas = revs.map((r) => shaOnDisk(common!, s!, r)); } catch { return gitResolve(cwd, revs); }
+  try { shas = revs.map((r) => shaOnDisk(common!, r)); } catch { return gitResolve(cwd, revs); }
   const there = (sha: string): boolean => {
     const c = s!.commits.get(sha);
     return !!c && c.epoch === s!.epoch && (!c.loose || existsSync(loosePath(common!, sha)));
@@ -197,9 +332,14 @@ const defaultResolve: Resolve = (cwd, revs) => {
   if (shas.every((x) => x !== null && there(x))) return shas as string[];
   // The files were read before git answers: a pack that goes in between is seen at the next call.
   const out = gitResolve(cwd, revs);
-  for (const sha of out ?? []) s.commits.set(sha, { epoch: s.epoch, loose: existsSync(loosePath(common, sha)) });
+  if (out) {
+    for (const sha of out) s.commits.set(sha, { epoch: s.epoch, loose: existsSync(loosePath(common, sha)) });
+    persistSeen(common, s, cacheDir);
+  }
+  if (out?.length) noteShown(common, out.length);
   return out;
 };
+const defaultResolve: Resolve = (cwd, revs) => defaultResolveWithDir(cwd, revs);
 
 /** Everything besides the SHAs that can change a history / diff answer, as one token · null = do not cache:
  *  history boundary (`<common>/shallow` content) · replace refs present (they rewrite ancestry → never cached) · the repo,
@@ -210,7 +350,7 @@ const defaultContext: ContextToken = (cwd) => {
   const common = gitCommonDir(cwd);
   if (!common) return null;
   try { if (readdirSync(join(common, 'refs', 'replace')).length) return null; } catch { /* no loose replace refs */ }
-  try { if (readFileSync(join(common, 'packed-refs'), 'utf8').includes(' refs/replace/')) return null; } catch { /* no packed refs */ }
+  try { if (readPackedRefs(common).hasReplace) return null; } catch { /* no packed refs */ }
   if (existsSync(join(common, 'info', 'grafts'))) return null; // grafts rewrite ancestry too → never cached
   let boundary = 'full';
   try { boundary = createHash('sha1').update(readFileSync(join(common, 'shallow'))).digest('hex'); }
@@ -223,7 +363,10 @@ const defaultContext: ContextToken = (cwd) => {
   return createHash('sha1').update(JSON.stringify([boundary, files.map(statSig)])).digest('hex');
 };
 
-const PATH_LEVEL_DIFF = new Set(['--name-only', '--name-status', '--no-color', '--no-ext-diff', '--no-renames', '-z']);
+const PATH_LEVEL_DIFF = new Set([
+  '--name-only', '--name-status', '--no-color', '--no-ext-diff', '--no-renames', '-z',
+  '-r', '--no-commit-id', '--raw', '--no-abbrev', '-M', '--root',
+]);
 const isBareRoot = (cwd: string): boolean => gitCommonDir(cwd) === cwd;
 
 /** Repository / object overrides in the environment: the wrapped runner may or may not strip them — never cache then. */
@@ -233,24 +376,33 @@ const REPO_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE'
 export const repoEnvOverridden = (env: NodeJS.ProcessEnv = process.env): boolean =>
   REPO_ENV.some((k) => env[k] !== undefined && env[k] !== '') || Object.keys(env).some((k) => k.startsWith('GIT_CONFIG') && env[k] !== undefined);
 
+/** `rev-parse [--verify] [-q] <rev>^{commit}`: the same look, asked by itself. null = another question; git is asked. */
+function commitOnDisk(cwd: string, args: readonly string[], resolveRevs: Resolve): string | null {
+  const rev = args.at(-1) ?? '';
+  if (args[0] !== 'rev-parse' || args.length < 2 || !args.slice(1, -1).every((a) => ['--verify', '-q', '--quiet'].includes(a)) || !rev.endsWith('^{commit}')) return null;
+  const name = rev.slice(0, -'^{commit}'.length);
+  if (!SHA40.test(name) && !/^(refs\/remotes\/)?origin\/[\w./-]+$/u.test(name) || repoEnvOverridden()) return null;
+  return resolveRevs(cwd, [name])?.[0] ?? null;
+}
+
 export const memoStats = { hit: 0, miss: 0, pass: 0 };
 let writes = 0;
 
 /** A pure read pinned to SHAs: `args` = the same argv (flag order kept) with every revision replaced by its SHA — the
  *  command that runs is exactly the one the key names (no ref can move between key and run). null = not cacheable. */
 export function memoKey(cwd: string, args: readonly string[], policy: HqGitOffloadPolicy, resolveRevs: Resolve = defaultResolve,
-  contextOf: ContextToken = defaultContext): { key: string; args: string[] } | null {
+  contextOf: ContextToken = defaultContext, dir?: string): { key: string; args: string[] } | null {
   const shape = pureShape(args, policy.git_memo.commands);
   if (!shape) return null;
   const split = new Map<string, NonNullable<ReturnType<typeof splitRev>>>();
   for (const p of shape.positionals) { const x = splitRev(p); if (!x) return null; split.set(p, x); }
-  const all = [...split.values()].flatMap((x) => x.parts);
+  const all = [...split.values()].flatMap((x) => x.parts.map((part) => baseCommitOf(part) ?? part));
   // Every revision goes through rev-parse — a symbolic ref is pinned, a literal SHA is proven present (a pruned object
   // must fail like direct git, never hit an old answer).
   const symbolic = [...new Set(all)];
   const pinned = new Map<string, string>();
   if (symbolic.length) {
-    const shas = resolveRevs(cwd, symbolic);
+    const shas = resolveRevs === defaultResolve ? defaultResolveWithDir(cwd, symbolic, dir) : resolveRevs(cwd, symbolic);
     if (!shas) return null;
     symbolic.forEach((r, i) => pinned.set(r, shas[i]!));
   }
@@ -260,11 +412,11 @@ export function memoKey(cwd: string, args: readonly string[], policy: HqGitOfflo
   // A checkout reads `.gitattributes` from its working tree (any directory): content-sensitive diff output (binary → `-`,
   // textconv, hunks) can change without any SHA changing. There only path-level diff output is cached; a bare repo reads
   // attributes from the committed trees (SHA-covered) and info/attributes (in the context token).
-  if (shape.cmd === 'diff' && !isBareRoot(cwd) && shape.flags.some((f) => !PATH_LEVEL_DIFF.has(f))) return null;
+  if ((shape.cmd === 'diff' || shape.cmd === 'diff-tree') && !isBareRoot(cwd) && shape.flags.some((f) => !PATH_LEVEL_DIFF.has(f))) return null;
   const [cmd, ...rest] = args;
   const pinnedArgs = [cmd!, ...rest.map((a) => {
     const x = split.get(a);
-    return x ? x.neg + x.parts.map((r) => pinned.get(r) ?? r).join(x.sep) : a;
+    return x ? x.neg + x.parts.map((r) => (baseCommitOf(r) ? r : (pinned.get(r) ?? r))).join(x.sep) : a;
   })];
   // Repo path ⊕ context (boundary · replace · config) ⊕ the exact pinned argv (flag order kept — the last output format wins in git).
   return { key: createHash('sha256').update(JSON.stringify([resolve(cwd), boundary, pinnedArgs])).digest('hex'), args: pinnedArgs };
@@ -294,8 +446,11 @@ export function memoizeGit<A extends unknown[], R extends GitAnswer>(
   return (cwd, args, ...rest) => {
     const policy = opts.policy === undefined ? loadHqGitOffloadPolicy() : opts.policy;
     if (!policy?.git_memo.enabled) return run(cwd, args, ...rest);
+    let here: string | null = null;
+    try { here = commitOnDisk(cwd, args, opts.resolve ?? defaultResolve); } catch { here = null; }
+    if (here) { memoStats.hit++; return { status: 0, stdout: `${here}\n`, stderr: '' } as R; }
     let pinned: { key: string; args: string[] } | null = null;
-    try { pinned = memoKey(cwd, args, policy, opts.resolve, opts.shallow); } catch { pinned = null; }
+    try { pinned = memoKey(cwd, args, policy, opts.resolve, opts.shallow, opts.dir); } catch { pinned = null; }
     if (!pinned) { memoStats.pass++; return run(cwd, args, ...rest); }
     const { key } = pinned; const pinnedArgs = pinned.args;
     const ttlMs = gitReadTtlMs('pure_git');

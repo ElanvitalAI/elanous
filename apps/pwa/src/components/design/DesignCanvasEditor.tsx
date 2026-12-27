@@ -13,12 +13,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { useUnsavedEdit } from '@/lib/unsaved-edit';
-import { buildDesignSourceMap, DESIGN_DEVICES, DESIGN_DEVICE_SPECS, switchDesignDevice, type DesignBoard, type DesignDevice, type DesignFrame, type DesignLayer } from '../../../../../src/design/design-model';
+import { buildDesignSourceMap, DESIGN_DEVICES, DESIGN_DEVICE_SPECS, DESIGN_IMAGE_MAX_BYTES, isDesignImageSrc, switchDesignDevice, type DesignBoard, type DesignDevice, type DesignFrame, type DesignLayer } from '../../../../../src/design/design-model';
 import {
   applyLayerStyleEdit,
   createLatestWinsSaver,
   findDesignLayer,
   layerLayout,
+  framePaint,
   layerPaint,
   layerStyleFieldText,
   parseLayerStyleInput,
@@ -40,13 +41,18 @@ import {
   type SplitModeStorage,
 } from '../../../../../src/design/browser-split';
 
-import { exportDesignFrame, requestDesignEdit, rereadDesignLayer, undoDesignBoard, type DesignApplyClient } from '../../lib/design/design-boards-client';
+import { changeLayerNote, exportDesignFrame, requestDesignEdit, rereadDesignLayer, undoDesignBoard, type DesignApplyClient, type DesignNoteRequest } from '../../lib/design/design-boards-client';
+
 import { applyProposedEdits, parseProposal, type ProposedEdit } from '../../../../../src/design/propose-edit';
-import { useKorean } from '../../lib/screen-words';
+import { screenWords, useKorean, useWords } from '../../lib/screen-words';
 import { DesignApplyCard } from './DesignApplyCard';
+import { DesignPictureBrush } from './DesignPictureBrush';
 import {
   designBrowserTarget, designBrowserTargets, designLayerForBrowserPick, readDesignBrowserLayout,
 } from '../../../../desktop/src/design/live-preview';
+
+type WithoutRevision<T> = T extends unknown ? Omit<T, 'revision'> : never;
+type DesignNoteRequestWithoutRevision = WithoutRevision<DesignNoteRequest>;
 
 export interface DesignCanvasEditorProps {
   board: DesignBoard;
@@ -64,7 +70,7 @@ export interface DesignCanvasEditorProps {
 
 export type { DesignBrowserBridge };
 
-const MODE_LABEL: Record<DesignSplitMode, string> = { canvas: '캔버스만', split: '나란히', browser: '브라우저만' };
+const MODE_LABEL: Record<DesignSplitMode, string> = { canvas: 'Canvas only', split: 'Side by side', browser: 'Browser only' };
 
 function pageStorage(): SplitModeStorage | null {
   try { return typeof window !== 'undefined' ? (window.localStorage ?? null) : null; } catch { return null; }
@@ -74,16 +80,16 @@ type SaveState = 'clean' | 'dirty' | 'saving' | 'saved' | 'error';
 
 const FIELDS: ReadonlyArray<{ prop: LayerStyleProp; label: string; placeholder: string }> = [
   { prop: 'text', label: 'Text content', placeholder: 'Visible text' },
-  { prop: 'fill', label: '채우기', placeholder: '예: --accent' },
-  { prop: 'color', label: '글자색', placeholder: '예: #2563EB' },
-  { prop: 'radius', label: '모서리', placeholder: '예: 8' },
-  { prop: 'padding', label: '패딩', placeholder: '예: 16 · 24' },
-  { prop: 'font', label: '글꼴', placeholder: '예: Pretendard SemiBold 14' },
-  { prop: 'variant', label: '변형', placeholder: '예: primary' },
+  { prop: 'fill', label: 'Fill', placeholder: 'e.g. --accent' },
+  { prop: 'color', label: 'Text color', placeholder: 'e.g. #2563EB' },
+  { prop: 'radius', label: 'Corners', placeholder: 'e.g. 8' },
+  { prop: 'padding', label: 'Padding', placeholder: 'e.g. 16 · 24' },
+  { prop: 'font', label: 'Font', placeholder: 'e.g. Pretendard SemiBold 14' },
+  { prop: 'variant', label: 'Variant', placeholder: 'e.g. primary' },
 ];
 
 const editNames: Readonly<Record<string, readonly [en: string, ko: string]>> = {
-  color: ['text colour', '글자색'], fill: ['background', '바탕색'], radius: ['corners', '모서리'], font: ['font', '글꼴'], variant: ['variant', '변형'],
+  color: ['text colour', 'text colour'], fill: ['background', 'background'], radius: ['corners', 'corners'], font: ['font', 'font'], variant: ['variant', 'variant'],
 };
 
 /** The colour on the canvas now, when it comes from the theme and not from the layer itself. */
@@ -95,21 +101,21 @@ function shownNow(board: DesignBoard, frameId: string, edit: ProposedEdit): stri
 
 /** What the person reads when a change in words did not work: never the checker's own text. */
 export function editTroubleWords(why: string, korean: boolean): string {
-  if (why === 'Describe a change') return korean ? '바꿀 것을 적어 주세요. 예: 제목 색을 파랑으로' : 'Say what to change, for example: make the title blue.';
-  if (why === 'Could not get a proposal') return korean ? 'AI 에 연결하지 못했습니다. 잠시 뒤 다시 하거나, 설정에서 AI 연결을 확인하세요.' : 'The AI could not be reached. Try again in a moment, or check the AI connection in Settings.';
-  if (why.startsWith('The board changed')) return korean ? '그 사이 보드가 바뀌었습니다. 다시 미리 보세요.' : 'The board has changed since. Preview the change again.';
-  if (why === 'Nothing to undo') return korean ? '되돌릴 변경이 없습니다.' : 'There is nothing to undo.';
-  if (why === 'Could not undo') return korean ? '되돌리지 못했습니다. 잠시 뒤 다시 하세요.' : 'The change could not be undone. Try again in a moment.';
-  if (why.startsWith('Resolve the current edit')) return korean ? '아래의 잘못된 값을 먼저 고쳐 주세요.' : 'Fix the value below first.';
-  return korean ? '이 부탁대로 바꾸지 못했습니다. 색, 글자색, 모서리, 글꼴 가운데 무엇을 어떻게 바꿀지 다시 적어 주세요.' : 'That change could not be made. Say it again with what to change: background, text colour, corners or font.';
+  if (why === 'Describe a change') return screenWords("Say what to change, for example: make the title blue.", korean);
+  if (why === 'Could not get a proposal') return screenWords("The AI could not be reached. Try again in a moment, or check the AI connection in Settings.", korean);
+  if (why.startsWith('The board changed')) return screenWords("The board has changed since. Preview the change again.", korean);
+  if (why === 'Nothing to undo') return screenWords("There is nothing to undo.", korean);
+  if (why === 'Could not undo') return screenWords("The change could not be undone. Try again in a moment.", korean);
+  if (why.startsWith('Resolve the current edit')) return screenWords("Fix the value below first.", korean);
+  return screenWords("That change could not be made. Say it again with what to change: background, text colour, corners or font.", korean);
 }
 
 const SAVE_LABEL: Record<SaveState, string> = {
-  clean: '저장됨',
-  dirty: '저장 안 됨',
-  saving: '저장 중…',
-  saved: '저장됨',
-  error: '저장 실패',
+  clean: 'Saved',
+  dirty: 'Not saved',
+  saving: 'Saving…',
+  saved: 'Saved',
+  error: 'Save failed',
 };
 
 function firstLayerId(layers: readonly DesignLayer[]): string | null {
@@ -158,11 +164,13 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     return f ? firstLayerId(f.layers) : null;
   });
   // One refused field at a time; only that field fixing or replacing its value clears it (another field's blur does not).
-  const [refusal, setRefusal] = useState<{ readonly prop: LayerStyleProp; readonly reason: string } | null>(null);
+  const [refusal, setRefusal] = useState<{ readonly prop: LayerStyleProp; readonly reason: string; readonly code: string } | null>(null);
   const clearRefusalFor = (prop: LayerStyleProp) => setRefusal((r) => (r && r.prop !== prop ? r : null));
   // null = follow the selected layer (HEX mode when its fill is a stored HEX override); true/false = the person ticked it.
   const [hexChoice, setHexChoice] = useState<boolean | null>(null);
   const [saveState, setSaveState] = useState<SaveState>('clean');
+  const [imageError, setImageError] = useState('');
+  const imageRead = useRef(0);
   useUnsavedEdit(saveState !== 'clean' && saveState !== 'saved');
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState('');
@@ -172,7 +180,10 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
   const chatInput = useRef<HTMLInputElement | null>(null);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatNote, setChatNote] = useState('');
+  const [noteResult, setNoteResult] = useState<readonly string[]>([]);
+  const momentInput = useRef<HTMLInputElement | null>(null);
   const korean = useKorean();
+  const t = useWords();
   const [proposal, setProposal] = useState<{ frameId: string; edits: ProposedEdit[]; line: string } | null>(null);
   const inputs = useRef<Partial<Record<LayerStyleProp, HTMLInputElement | null>>>({});
   const onSaveRef = useRef(onSave);
@@ -199,7 +210,11 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     });
   }
 
-  useEffect(() => { setBoard(initialBoard); setSaveState('clean'); setRefusal(null); setEditedPropsByLayer({}); }, [initialBoard]);
+  useEffect(() => {
+    imageRead.current++;
+    setBoard(initialBoard); setSaveState('clean'); setRefusal(null); setImageError(''); setEditedPropsByLayer({});
+    return () => { imageRead.current++; };
+  }, [initialBoard]);
 
   // Another frame (or a selection that no longer exists in it) → select that frame's first layer.
   const selectedInFrame = frame && selectedId ? findDesignLayer(frame.layers, selectedId) : null;
@@ -214,6 +229,8 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
   const browserSelectors = useMemo(() => frame && [...new Set(designBrowserTargets(frame.layers).map(({ target }) => target.selector))], [frame]);
 
   const selectLayer = (id: string) => {
+    imageRead.current++;
+    setImageError('');
     setSelectedId(id);
     setRefusal(null);
     setHexChoice(null);
@@ -262,7 +279,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
   if (!frame) {
     return (
       <div data-el="design.canvas.missing" role="status" className="p-6 text-sm text-muted-foreground">
-        프레임을 찾을 수 없습니다 ({frameId})
+        {t('Frame not found ({id})', { id: frameId })}
       </div>
     );
   }
@@ -274,9 +291,9 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
       return;
     }
     const parsed = parseLayerStyleInput(board, prop, text, { explicitHex: prop === 'fill' && explicitHex });
-    if (!parsed.ok) { setRefusal({ prop, reason: parsed.reason }); return; }
+    if (!parsed.ok) { setRefusal({ prop, reason: parsed.reason, code: parsed.code }); return; }
     const applied = applyLayerStyleEdit(board, frame.id, layer.id, parsed.value, now?.() ?? new Date().toISOString());
-    if (!applied.ok) { setRefusal({ prop, reason: applied.reason }); return; }
+    if (!applied.ok) { setRefusal({ prop, reason: applied.reason, code: applied.code }); return; }
     clearRefusalFor(prop);
     if (prop === 'fill') setHexChoice(null);
     saverRef.current!.noteEdit();
@@ -286,6 +303,38 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     });
     setBoard(applied.value);
     setSaveState('dirty');
+  };
+
+  const chooseImage = (file: File | undefined) => {
+    const request = ++imageRead.current;
+    setImageError('');
+    if (!file || !layer || layer.kind !== 'image') return;
+    if (file.type !== 'image/png' || file.size === 0 || file.size > DESIGN_IMAGE_MAX_BYTES) {
+      setImageError('Choose a PNG image no larger than 4 MiB.');
+      return;
+    }
+    const targetBoard = board.id, targetFrame = frame.id, targetLayer = layer.id;
+    const reader = new FileReader();
+    reader.onerror = () => { if (request === imageRead.current) setImageError('Could not read the image.'); };
+    reader.onload = () => {
+      if (request !== imageRead.current || boardRef.current.id !== targetBoard) return;
+      if (!isDesignImageSrc(reader.result)) { setImageError('Could not read a valid PNG image.'); return; }
+      const imageSrc = reader.result;
+      let changed = false;
+      const patch = (layers: readonly DesignLayer[]): DesignLayer[] => layers.map(item => {
+        if (item.id === targetLayer && item.kind === 'image') { changed = true; return { ...item, imageSrc }; }
+        return item.children ? { ...item, children: patch(item.children) } : item;
+      });
+      const current = boardRef.current;
+      const frames = current.frames.map(item => item.id === targetFrame ? { ...item, layers: patch(item.layers) } : item);
+      if (!changed) return;
+      const next = { ...current, frames, updatedAt: now?.() ?? new Date().toISOString() };
+      saverRef.current!.noteEdit();
+      boardRef.current = next;
+      setBoard(next);
+      setSaveState('dirty');
+    };
+    reader.readAsDataURL(file);
   };
 
   const switchDevice = (device: DesignDevice) => {
@@ -307,22 +356,46 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     saverRef.current!.request(board);
   };
 
-  const propose = async (event: FormEvent) => {
+  const propose = async (event: FormEvent, targetLayerId?: string) => {
     event.preventDefault();
     const chatText = chatInput.current?.value ?? '';
     if (!applyClient || chatBusy) return;
     if (!chatText.trim()) { setChatNote('Describe a change'); return; }
     setProposal(null); setChatNote(''); setChatBusy(true);
     try {
-      const response = await requestDesignEdit(applyClient, boardId, frameId, chatText);
+      const response = await requestDesignEdit(applyClient, boardId, frameId, chatText, targetLayerId);
       if (!response || typeof response !== 'object') throw new Error('Invalid proposal');
       const data = response as { ok?: unknown; edits?: unknown; contrast?: { line?: unknown } };
       if (data.ok !== true || !Array.isArray(data.edits) || typeof data.contrast?.line !== 'string') throw new Error('Invalid proposal');
       const raw = data.edits as ProposedEdit[];
       const parsed = parseProposal(JSON.stringify({ edits: raw.map((e) => ({ layerId: e.layerId, property: e.property, value: e.after })) }), boardRef.current, frameId);
-      if (!parsed.ok || parsed.edits.some((e, i) => e.before !== raw[i]?.before || e.after !== raw[i]?.after)) throw new Error('The board changed; request a new preview');
+      if (!parsed.ok || parsed.edits.some((e, i) => e.before !== raw[i]?.before || e.after !== raw[i]?.after || (targetLayerId !== undefined && e.layerId !== targetLayerId))) throw new Error('The board changed; request a new preview');
       setProposal({ frameId, edits: parsed.edits, line: data.contrast.line });
     } catch (error) { setChatNote(error instanceof Error ? error.message : 'Could not get a proposal'); }
+    finally { setChatBusy(false); }
+  };
+  const changeNote = async (request: DesignNoteRequestWithoutRevision) => {
+    if (!applyClient || chatBusy || (saveState !== 'clean' && saveState !== 'saved')) return;
+    const asked = boardRef.current as DesignBoard & { revision?: string };
+    if (!asked.revision) { setChatNote('Save the board before changing notes'); return; }
+    setChatBusy(true); setChatNote(''); setNoteResult([]);
+    try {
+      const result = await changeLayerNote(applyClient, boardId, { ...request, revision: asked.revision });
+      const saved = result.board as DesignBoard & { revision?: string };
+      if (boardRef.current !== asked) {
+        setBoard(current => ({ ...current, ...(saved.revision ? { revision: saved.revision } : {}) }));
+        setChatNote('The board changed while the note was running; reload before saving');
+        return;
+      }
+      boardRef.current = saved; setBoard(saved); setSaveState('saved');
+      const lines = result.edits?.map(edit => `${edit.layerId}.${edit.property}: ${String(edit.before ?? 'unset')} → ${String(edit.after)}`)
+        ?? result.executions?.map(execution => `${execution.noteId}: ${execution.ok ? execution.edits.map(edit => `${edit.property} ${String(edit.before ?? 'unset')} → ${String(edit.after)}`).join(', ') : `failed — ${execution.why ?? 'Unknown reason'}`}`)
+        ?? [];
+      setNoteResult(lines);
+      if ((request.action === 'add-layer-note' || request.action === 'add-moment-note') && chatInput.current) chatInput.current.value = '';
+      if (request.action === 'add-moment-note' && momentInput.current) momentInput.current.value = '';
+      if (result.why) setChatNote(result.why);
+    } catch (error) { setChatNote(error instanceof Error ? error.message : 'Could not change note'); }
     finally { setChatBusy(false); }
   };
   /** The store keeps the versions of a board in its file, so this also works after a restart. Only a saved board can go back. */
@@ -351,31 +424,31 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     saverRef.current!.request(result.board);
   };
 
-  const columns = mode === 'canvas' ? 'grid-cols-[220px_minmax(0,1fr)_300px]'
-    : mode === 'split' ? 'grid-cols-[220px_minmax(0,1fr)_minmax(0,1fr)_300px]' : 'grid-cols-[220px_minmax(0,1fr)_300px]';
+  const columns = mode === 'canvas' ? 'md:grid-cols-[220px_minmax(0,1fr)_300px]'
+    : mode === 'split' ? 'md:grid-cols-[220px_minmax(0,1fr)_minmax(0,1fr)_300px]' : 'md:grid-cols-[220px_minmax(0,1fr)_300px]';
   return (
     <div className="flex h-full min-h-[480px] flex-col"
       data-design-browser-selectors={shows.browser ? JSON.stringify(browserSelectors) : undefined}>
-    <div role="group" aria-label="보기" data-el="design.canvas.view" className="flex items-center gap-2 border-t border-border px-4 py-2">
+    <div role="group" aria-label={t('View')} data-el="design.canvas.view" className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2">
       {DESIGN_SPLIT_MODES.map((m) => (
         <button key={m} type="button" data-el={`design.canvas.view.${m}`} aria-pressed={mode === m} onClick={() => setMode(m)}
           className="rounded border border-border bg-background px-3 py-1 text-sm aria-pressed:ring-2 aria-pressed:ring-primary">
-          {MODE_LABEL[m]}
+          {t(MODE_LABEL[m])}
         </button>
       ))}
       {linkNote && <span data-el="design.canvas.link-note" role="status" className="text-xs text-muted-foreground">{linkNote}</span>}
     </div>
-    <div data-el="design.canvas.editor" data-view={mode} className={`grid min-h-0 flex-1 ${columns} border-t border-border`}>
-      <nav data-el="design.canvas.layers" aria-label="레이어" className="overflow-auto border-r border-border p-3">
-        <h2 className="mb-2 text-sm font-semibold">레이어</h2>
+    <div data-el="design.canvas.editor" data-view={mode} className={`grid min-h-0 min-w-0 flex-1 grid-cols-1 overflow-y-auto md:overflow-y-hidden ${columns} border-t border-border`}>
+      <nav data-el="design.canvas.layers" aria-label={t('Layers')} className="overflow-auto border-r border-border p-3">
+        <h2 className="mb-2 text-sm font-semibold">{t('Layers')}</h2>
         <ul role="tree" className="space-y-0.5 text-sm">
           <LayerTree layers={frame.layers} depth={0} selectedId={selectedId} onSelect={selectLayer} />
         </ul>
       </nav>
 
       {shows.canvas && (
-      <section data-el="design.canvas.stage" aria-label="캔버스" className="flex flex-col items-center gap-4 overflow-auto bg-muted/40 p-8">
-        <div role="group" aria-label="Device frame" className="flex gap-2">
+      <section data-el="design.canvas.stage" aria-label={t('Canvas')} className="flex flex-col items-center gap-4 overflow-auto bg-muted/40 p-8">
+        <div role="group" aria-label={t('Device frame')} className="flex gap-2">
           {DESIGN_DEVICES.map((device) => (
             <button key={device} type="button" data-el={`design.canvas.device.${device}`}
               aria-pressed={frame.device === device} onClick={() => switchDevice(device)}
@@ -389,46 +462,78 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
       )}
 
       {shows.browser && (
-        <section ref={setBrowserSlot} data-el="design.canvas.browser" aria-label="브라우저" className="relative flex flex-col items-center justify-center gap-2 border-l border-border bg-background p-4 text-sm text-muted-foreground">
+        <section ref={setBrowserSlot} data-el="design.canvas.browser" aria-label={t('Browser')} className="relative flex flex-col items-center justify-center gap-2 border-l border-border bg-background p-4 text-sm text-muted-foreground">
           {browser && connected
-            ? <p data-el="design.canvas.browser.status">브라우저와 연결됨 — 요소를 고르면(🎯) 서로 강조됩니다.</p>
-            : <p data-el="design.canvas.browser.status" role="status">{browser ? '브라우저에 연결하는 중… (Elanous 데스크톱 앱에서만 연결됩니다)' : '브라우저가 연결되지 않았습니다. Elanous Browser 탭에서 페이지를 여세요.'}</p>}
+            ? <p data-el="design.canvas.browser.status">{t('Browser connected — selected elements are highlighted in both views.')}</p>
+            : <p data-el="design.canvas.browser.status" role="status">{browser ? t('Connecting to the browser… (available in the Elanous desktop app only)') : t('Browser not connected. Open a page in the Elanous Browser tab.')}</p>}
         </section>
       )}
 
-      <aside data-el="design.canvas.props" aria-label="속성" className="space-y-3 overflow-auto border-l border-border p-4">
-        {applyClient && <section aria-label={korean ? '말로 고치기' : 'Edit with chat'} className="space-y-2">
+      <aside data-el="design.canvas.props" aria-label={t('Properties')} className="space-y-3 overflow-auto border-l border-border p-4">
+        {applyClient && <section aria-label={t('Edit with chat')} className="space-y-2">
           <form onSubmit={propose} className="space-y-2">
-            <label htmlFor="design-chat-edit">{korean ? '바꿀 것을 적어 주세요' : 'Describe a change'}</label>
+            <label htmlFor="design-chat-edit">{t('Describe a change')}</label>
             <input id="design-chat-edit" data-el="design.chat.input" ref={chatInput} className="w-full border border-border bg-background p-2" />
-            <button type="submit" data-el="design.chat.propose" disabled={chatBusy} className="rounded border border-border px-2 py-1">{chatBusy ? (korean ? '생각하는 중…' : 'Thinking…') : korean ? '바뀔 모습 보기' : 'Preview change'}</button>
+            <button type="submit" data-el="design.chat.propose" disabled={chatBusy} className="rounded border border-border px-2 py-1">{chatBusy ? t('Thinking…') : t('Preview change')}</button>{' '}
+            <button type="button" data-el="design.chat.layer-note" disabled={chatBusy || !layer} onClick={(event) => { if (layer) void propose(event, layer.id); }} className="rounded border border-border px-2 py-1">Preview note for selected layer</button>
           </form>
+          <button type="button" data-el="design.note.add" disabled={chatBusy || !layer || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => { if (layer) void changeNote({ action: 'add-layer-note', frameId, layerId: layer.id, text: chatInput.current?.value ?? '' }); }} className="rounded border border-border px-2 py-1">Save note on selected layer</button>
+          <div className="flex items-center gap-2"><label htmlFor="design-note-moment">Moment (seconds)</label><input id="design-note-moment" data-el="design.note.moment" ref={momentInput} type="number" min="0" step="0.1" className="w-20 border border-border bg-background p-1" /><button type="button" data-el="design.note.add-moment" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'add-moment-note', momentSeconds: Number(momentInput.current?.value), text: chatInput.current?.value ?? '' })} className="rounded border border-border px-2 py-1">Save note at moment</button></div>
+          <button type="button" data-el="design.note.all" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved') || ![...(board.layerNotes ?? []), ...(board.momentNotes ?? [])].some(note => note.status === 'open')} onClick={() => void changeNote({ action: 'execute-all-notes' })} className="rounded border border-border px-2 py-1">Do all notes</button>
+          {(board.layerNotes ?? []).filter(note => note.frameId === frameId && note.status === 'open').map(note => <div key={note.id} data-el="design.note.open"><span>{note.text}</span> <span>({note.layerId})</span> {note.failureReason && <span role="alert">Failed: {note.failureReason}</span>} <button type="button" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'execute-layer-note', noteId: note.id })} className="rounded border border-border px-2 py-1">Do note</button></div>)}
+          {(board.momentNotes ?? []).map(note => <div key={note.id} data-el="design.note.open"><span>{note.text}</span> <span>(moment {note.momentSeconds}s · {note.status})</span> {note.failureReason && <span role="alert">Failed: {note.failureReason}</span>} <button type="button" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'change-moment-note', noteId: note.id, text: chatInput.current?.value ?? '' })} className="rounded border border-border px-2 py-1">Replace note with text above</button> {note.status === 'open' && <button type="button" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'execute-moment-note', noteId: note.id })} className="rounded border border-border px-2 py-1">Do note</button>}</div>)}
+          {noteResult.length > 0 && <div data-el="design.note.result" role="status">{noteResult.map((line, index) => <p key={`${index}:${line}`}>Before → after: {line}</p>)}</div>}
           {chatNote && <p role="alert">{editTroubleWords(chatNote, korean)}</p>}
-          <button type="button" data-el="design.chat.undo" disabled={saveState === 'dirty' || saveState === 'saving'} onClick={() => void undoSaved()} className="rounded border border-border px-2 py-1 disabled:opacity-50">{korean ? '마지막 변경 되돌리기' : 'Undo the last change'}</button>
+          <button type="button" data-el="design.chat.undo" disabled={saveState === 'dirty' || saveState === 'saving'} onClick={() => void undoSaved()} className="rounded border border-border px-2 py-1 disabled:opacity-50">{t('Undo the last change')}</button>
           {proposal && proposal.frameId === frameId && <div data-el="design.chat.preview" className="space-y-2">
-            {proposal.edits.map((edit) => <p key={`${edit.layerId}:${edit.property}`}>{(frame && findDesignLayer(frame.layers, edit.layerId)?.name) ?? edit.layerId} · {editNames[edit.property]?.[korean ? 1 : 0] ?? edit.property}: {String(edit.before ?? shownNow(board, frameId, edit) ?? (korean ? '없음' : 'unset'))} → {String(edit.after)}</p>)}
+            {proposal.edits.map((edit) => <p key={`${edit.layerId}:${edit.property}`}>{(frame && findDesignLayer(frame.layers, edit.layerId)?.name) ?? edit.layerId} · {(editNames[edit.property] ? t(editNames[edit.property]![0]) : undefined) ?? edit.property}: {String(edit.before ?? shownNow(board, frameId, edit) ?? t('unset'))} → {String(edit.after)}</p>)}
             <p role="status">{proposal.line}</p>
-            <button type="button" data-el="design.chat.apply" onClick={applyProposal} className="rounded border border-border px-2 py-1">{korean ? '바꾸기' : 'Apply'}</button>{' '}
-            <button type="button" data-el="design.chat.cancel" onClick={() => { setProposal(null); setChatNote(''); }} className="rounded border border-border px-2 py-1">{korean ? '취소' : 'Cancel'}</button>
+            <button type="button" data-el="design.chat.apply" onClick={applyProposal} className="rounded border border-border px-2 py-1">{t('Apply')}</button>{' '}
+            <button type="button" data-el="design.chat.cancel" onClick={() => { setProposal(null); setChatNote(''); }} className="rounded border border-border px-2 py-1">{t('Cancel')}</button>
           </div>}
         </section>}
         <h2 className="text-sm font-semibold" data-el="design.canvas.props.title">
-          속성{layer ? ` — ${layer.name}` : ''}
+          {t('Properties')}{layer ? ` — ${layer.name}` : ''}
         </h2>
         {layer ? (
           <>
+            {layer.kind === 'image' && <div className="space-y-1">
+              <label htmlFor="design-canvas-image">Picture (PNG, up to 4 MiB)</label>
+              <input id="design-canvas-image" data-el="design.canvas.image" type="file" accept="image/png" onChange={(event) => { chooseImage(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} />
+              {imageError && <p role="alert">{imageError}</p>}
+              {layer.imageSrc && <DesignPictureBrush key={`${board.id}:${frame.id}:${layer.id}:${layer.imageSrc}`} source={layer.imageSrc} client={applyClient} onEdited={(image, original) => {
+                const current = boardRef.current;
+                if (current.id !== board.id) return;
+                let changed = false;
+                const patch = (layers: readonly DesignLayer[]): DesignLayer[] => layers.map(item => {
+                  if (item.id === layer.id && item.kind === 'image' && item.imageSrc === original) { changed = true; return { ...item, imageSrc: image }; }
+                  return item.children ? { ...item, children: patch(item.children) } : item;
+                });
+                const frames = current.frames.map(item => item.id === frame.id ? { ...item, layers: patch(item.layers) } : item);
+                if (!changed) return;
+                const next = { ...current, frames, updatedAt: now?.() ?? new Date().toISOString() };
+                saverRef.current!.noteEdit(); boardRef.current = next; setBoard(next); setSaveState('dirty');
+              }} />}
+            </div>}
+            {(layer.kind === 'text' || layer.kind === 'button') && (
+              <p data-el="design.canvas.brush-guidance" className="text-xs text-muted-foreground">
+                {layer.kind === 'text'
+                  ? 'Text layers are not images and cannot be painted. Use Text content, Text color and Font below to change them.'
+                  : 'Buttons are not images and cannot be painted. Use Text content, Fill, Text color and Corners below to change them.'}
+              </p>
+            )}
             {FIELDS.map(({ prop, label, placeholder }) => {
               const text = layerStyleFieldText(board, layer, prop);
               return (
                 <form key={prop} onSubmit={submit(prop)} className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-2">
-                  <label htmlFor={`design-canvas-${prop}`} className="text-xs text-muted-foreground">{label}</label>
+                  <label htmlFor={`design-canvas-${prop}`} className="text-xs text-muted-foreground">{t(label)}</label>
                   <input
                     key={`${layer.id}:${prop}:${text}`}
                     id={`design-canvas-${prop}`}
                     data-el={`design.canvas.prop.${prop}`}
                     ref={(el) => { inputs.current[prop] = el; }}
                     defaultValue={text}
-                    placeholder={placeholder}
+                    placeholder={t(placeholder)}
                     list={prop === 'fill' && !explicitHex ? 'design-canvas-tokens' : undefined}
                     onBlur={(e) => apply(prop, e.currentTarget.value)}
                     className="h-8 rounded-md border border-border bg-background px-2 text-sm placeholder:italic placeholder:text-muted-foreground/50"
@@ -446,17 +551,22 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
                 checked={explicitHex}
                 onChange={(e) => setHexChoice(e.currentTarget.checked)}
               />
-              채우기 HEX 덮어쓰기 (토큰 대신)
+              {t('Override fill with HEX (instead of token)')}
             </label>
             <FillSource board={board} layer={layer} />
           </>
         ) : (
-          <p className="text-sm text-muted-foreground">레이어를 고르세요.</p>
+          <p className="text-sm text-muted-foreground">{t('Select a layer.')}</p>
         )}
         {refusal && (
-          <p data-el="design.canvas.refusal" role="alert" className="text-xs text-destructive">{refusal.reason}</p>
+          <p data-el="design.canvas.refusal" role="alert" className="text-xs text-destructive">{(() => {
+            const label = t(FIELDS.find(field => field.prop === refusal.prop)?.label ?? refusal.prop);
+            const detail = t(({ 'not-number': 'Not a number', negative: 'Negative values are not allowed', 'not-hex': 'Not a HEX colour', 'unknown-token': 'Token not found in the theme', 'bad-padding': 'Enter one or two numbers for vertical and horizontal padding', 'bad-text': 'This value cannot be used', 'no-layer': 'The layer or frame was not found' } as Record<string, string>)[refusal.code] ?? 'This value cannot be used');
+            const value = refusal.reason.match(/\(([^()]*)\)$/u)?.[1];
+            return `${label}: ${detail}${value === undefined ? '' : ` (${value === '빈 값' ? t('empty value') : value})`}`;
+          })()}</p>
         )}
-        <div className="flex items-center gap-3 pt-2">
+        <div className="flex flex-wrap items-center gap-3 pt-2">
           <button
             type="button"
             data-el="design.canvas.save"
@@ -464,9 +574,9 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
             disabled={refusal !== null || saveState === 'clean' || saveState === 'saved'}
             className="h-8 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground disabled:opacity-50"
           >
-            저장
+            {t('Save')}
           </button>
-          <span data-el="design.canvas.save-status" role="status" className="text-xs text-muted-foreground">{SAVE_LABEL[saveState]}</span>
+          <span data-el="design.canvas.save-status" role="status" className="text-xs text-muted-foreground">{t(SAVE_LABEL[saveState])}</span>
           {applyClient && (
             <button
               type="button"
@@ -475,12 +585,12 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
               onClick={async () => {
                 setExporting(true); setExportNote('');
                 const result = await exportDesignFrame(applyClient, board.id, frame.id);
-                setExportNote(result.ok ? `Exported ${result.files.join(' · ')}` : `Export failed — ${result.reason}`);
+                setExportNote(result.ok ? t('Exported {files}', { files: result.files.join(' · ') }) : t('Export failed — {reason}', { reason: result.reason }));
                 setExporting(false);
               }}
               className="h-8 rounded-md border px-3 text-sm disabled:opacity-50"
             >
-              Export (PNG·SVG·HTML)
+              {t('Export (PNG·SVG·HTML)')}
             </button>
           )}
         </div>
@@ -499,29 +609,38 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
                 const original = board;
                 setRereading(true); setRereadNote('');
                 const result = await rereadDesignLayer(applyClient, board.id, dataEl);
-                if (boardRef.current !== original) setRereadNote('The board changed. Save it and try again.');
-                else if (!result.ok) setRereadNote(`Could not read CSS: ${result.reason}`);
+                if (boardRef.current !== original) setRereadNote(t('The board changed. Save it and try again.'));
+                else if (!result.ok) setRereadNote(t('Could not read CSS: {reason}', { reason: result.reason }));
                 else {
                   const remote = buildDesignSourceMap(result.board)[dataEl];
                   const remoteFrame = result.board.frames.find(item => item.id === frameId);
                   const remoteLayer = remoteFrame && findDesignLayer(remoteFrame.layers, layer.id);
                   const radius = remoteLayer?.style?.radius;
                   if (!remote || JSON.stringify(remote.source) !== JSON.stringify(mapping?.source) || remote.frameId !== frameId || remote.layerId !== layer.id || typeof radius !== 'number') {
-                    setRereadNote('The layer mapping changed. Reload the board and try again.');
+                    setRereadNote(t('The layer mapping changed. Reload the board and try again.'));
                   } else {
                     const updated = applyLayerStyleEdit(original, frameId, layer.id, { prop: 'radius', value: radius }, now?.() ?? new Date().toISOString());
-                    if (!updated.ok) setRereadNote(`Could not read CSS: ${updated.reason}`);
-                    else { saverRef.current!.noteEdit(); setBoard(updated.value); setSaveState('dirty'); setRereadNote('Read from CSS. Save the board to keep it.'); }
+                    if (!updated.ok) setRereadNote(t('Could not read CSS: {reason}', { reason: updated.reason }));
+                    else { saverRef.current!.noteEdit(); setBoard(updated.value); setSaveState('dirty'); setRereadNote(t('Read from CSS. Save the board to keep it.')); }
                   }
                 }
                 setRereading(false);
-              }}>Read from code</button>
+              }}>{t('Read from code')}</button>
             {rereadNote && <p role="status">{rereadNote}</p>}
           <DesignApplyCard
             key={JSON.stringify([board.id, frame.id, layer.id, mapping?.source])}
             preview={browser?.preview ? () => (selector && targetUrl ? browser.preview!(selector, layerCssProperties(board, layer), targetUrl) : Promise.resolve(false)) : undefined}
             clearPreview={browser?.preview && targetUrl ? () => browser.preview!(null, {}, targetUrl) : undefined}
-            refreshComputed={browser?.refreshComputed && selector && targetUrl ? () => browser.refreshComputed!(selector, 'border-radius', targetUrl) : undefined}
+            refreshComputed={browser?.refreshComputed && selector && targetUrl ? async () => {
+              const properties = Object.keys(layerCssPropertiesForEdits(board, layer, editedPropsByLayer[layer.id]));
+              const values: string[] = [];
+              for (const property of properties) {
+                const value = await browser.refreshComputed!(selector, property, targetUrl);
+                if (!value) return null;
+                values.push(value);
+              }
+              return values.length ? values.join(' · ') : null;
+            } : undefined}
             client={applyClient}
             boardId={board.id}
             dataEl={dataEl}
@@ -538,10 +657,11 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
 }
 
 function FillSource({ board, layer }: { board: DesignBoard; layer: DesignLayer }) {
+  const t = useWords();
   const v = resolveLayerVisual(board, layer);
   const text = v.fillSource === 'hex'
-    ? `HEX 덮어쓰기 ${v.fill}${v.fillToken ? ` (토큰 ${v.fillToken} 위)` : ''}`
-    : v.fillSource === 'token' ? `토큰 ${v.fillToken} = ${v.fill}` : '채우기 없음';
+    ? t('HEX override {fill}{token}', { fill: v.fill ?? '', token: v.fillToken ? t(' (over token {token})', { token: v.fillToken }) : '' })
+    : v.fillSource === 'token' ? t('Token {token} = {fill}', { token: v.fillToken ?? '', fill: v.fill ?? '' }) : t('No fill');
   return <p data-el="design.canvas.fill-source" className="text-xs text-muted-foreground">{text}</p>;
 }
 
@@ -627,8 +747,8 @@ export function FramePreview({ board, frame, selectedId = null, onSelect, maxWid
       <div
         data-el="design.canvas.frame"
         data-frame-id={frame.id}
-        style={{ width: frame.width, height: frame.height, transform: `scale(${scale})`, transformOrigin: 'top left' }}
-        className="overflow-hidden bg-white text-neutral-900 shadow-sm ring-1 ring-border"
+        style={{ width: frame.width, height: frame.height, transform: `scale(${scale})`, transformOrigin: 'top left', ...framePaint(board) }}
+        className="overflow-hidden shadow-sm ring-1 ring-border"
       >
         {frame.layers.map((l) => <PreviewLayer key={l.id} board={board} layer={l} selectedId={selectedId} onSelect={onSelect} pins={frame.playtestPins ?? []} />)}
         {(frame.playtestPins ?? []).filter((pin) => pin.layerId === null).map((pin, index) => <PlaytestPinMarker key={index} pin={pin} />)}
@@ -649,7 +769,9 @@ function PreviewLayer({ board, layer, selectedId, onSelect, pins }: {
   // Same paint as the frame export (layerPaint): foreground colour and single-line body text, so preview = export.
   const paint = layerPaint(board, layer);
   let body: ReactNode = null;
-  if (layer.children?.length) {
+  if (layer.kind === 'image' && layer.imageSrc) {
+    body = <img src={layer.imageSrc} alt={layer.name} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} />;
+  } else if (layer.children?.length) {
     body = layer.children.map((c) => <PreviewLayer key={c.id} board={board} layer={c} selectedId={selectedId} onSelect={onSelect} pins={pins} />);
   } else if (paint.text !== null) {
     body = paint.text;
@@ -662,6 +784,8 @@ function PreviewLayer({ board, layer, selectedId, onSelect, pins }: {
     fontSize: paint.fontSize, lineHeight: `${paint.lineHeight}px`,
     padding: `${box.padding[0]}px ${box.padding[1]}px`,
     ...(box.column ? { display: 'flex', flexDirection: 'column', alignItems: 'stretch', justifyContent: 'flex-start', gap: box.gap } : {}),
+    ...(paint.radius !== null ? { borderRadius: paint.radius } : {}),
+    ...(layer.kind === 'input' && board.themeTokens[layer.tokenRefs.border ?? ''] ? { borderColor: board.themeTokens[layer.tokenRefs.border!] } : {}),
     ...(box.height !== null ? { height: box.height } : {}),
     ...(box.clip ? { whiteSpace: 'nowrap', overflow: 'hidden' } : {}),
   };

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHART-SAME-IN-APP-AND-TERMINAL
+    module: src/ux-sim/sim-world/desktop/CHART-SAME-IN-APP-AND-TERMINAL.ts

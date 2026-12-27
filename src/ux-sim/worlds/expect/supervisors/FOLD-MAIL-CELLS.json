@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FOLD-MAIL-CELLS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A letter cell ends as done after the open cell it names has written it down; other cells, a cell with a pull request and an ended receiver are refused."
+    }
+  }
+}

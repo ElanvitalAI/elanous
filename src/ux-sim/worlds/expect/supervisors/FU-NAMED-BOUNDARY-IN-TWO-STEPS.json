@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-NAMED-BOUNDARY-IN-TWO-STEPS": {
+      "expect": "green",
+      "reason": "Named boundaries survive rewrites unless DIRECTOR permits removal.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

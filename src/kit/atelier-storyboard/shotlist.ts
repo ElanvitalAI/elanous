@@ -7,6 +7,14 @@ import higgsfield from '../../../graphs/policies/higgsfield.yaml';
 import providers from '../../../graphs/policies/provider-pick.yaml';
 
 export type Camera = { move: string; lens: string; framing: string };
+export type ColorAdjustment = { brightness: number; contrast: number; saturation: number };
+export function validColorAdjustment(value: unknown): value is ColorAdjustment {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const color = value as Record<string, unknown>;
+  return ['brightness', 'contrast', 'saturation'].every((key) =>
+    typeof color[key] === 'number' && Number.isFinite(color[key]) && (color[key] as number) >= 0 && (color[key] as number) <= 2,
+  );
+}
 export type Source = 'own-key' | 'subscription';
 export type Brand = { primary: string; secondary: string; highlight: string; titleFont: string; bodyFont: string };
 export type Brief = {
@@ -26,11 +34,14 @@ export type Take = Engine & {
   file: string;
   verdict: 'keep' | 'retry' | null;
   note: string;
+  missing?: boolean;
 };
 export type Shot = {
+  handEdits?: { action?: { before: string; prompt?: string }; subtitle?: { before: string | null }; camera?: Partial<Record<keyof Camera, string>> };
   capture?: { recipeKey?: string; kind?: 'capture' | 'terminal'; reasons: string[] };
   id: string;
   dur_s: number;
+  color?: ColorAdjustment;
   camera: Camera;
   action: string;
   vo?: string;
@@ -68,7 +79,10 @@ export const policy = raw as {
   template: (Camera & { weight: number; action: string; prompt: string })[][];
 };
 export const shots = (board: Shotlist) => board.scenes.flatMap((s) => s.shots);
-export const chosen = (shot: Shot) => shot.takes.find((t) => t.verdict === 'keep') ?? shot.takes.at(-1);
+export const chosen = (shot: Shot) => {
+  const present = shot.takes.filter((t) => !t.missing);
+  return present.find((t) => t.verdict === 'keep') ?? present.at(-1);
+};
 export const serializeShotlist = (board: Shotlist) => yaml().stringify(board, { aliasDuplicateObjects: false });
 const validId = (s: unknown) => typeof s === 'string' && /^[a-zA-Z0-9_-]+$/.test(s);
 const filename = (s: unknown) => typeof s === 'string' && /^[^\\/:\0\r\n]+$/.test(s) && s !== '.' && s !== '..';
@@ -139,6 +153,7 @@ export function parseShotlist(input: unknown): { ok: true; value: Shotlist } | {
       if (!(typeof shot.dur_s === 'number' && shot.dur_s > 0 && Number.isInteger(shot.dur_s / policy.step)))
         bad('dur_s');
       else sum += shot.dur_s;
+      if (shot.color !== undefined && !validColorAdjustment(shot.color)) bad('color');
       for (const k of Object.keys(policy.camera) as (keyof Camera)[]) {
         if (!policy.camera[k].includes(shot.camera?.[k])) bad('camera.' + k);
       }
@@ -149,6 +164,13 @@ export function parseShotlist(input: unknown): { ok: true; value: Shotlist } | {
       )
         bad('action');
       if (!Array.isArray(shot.refs) || shot.refs.length !== 1 || shot.refs[0] !== 'prod') bad('refs');
+      if (shot.handEdits !== undefined) {
+        const e = shot.handEdits;
+        if (!e || typeof e !== 'object' || Array.isArray(e) ||
+            (e.action !== undefined && (!e.action || typeof e.action.before !== 'string' || (e.action.prompt !== undefined && typeof e.action.prompt !== 'string'))) ||
+            (e.subtitle !== undefined && (!e.subtitle || (e.subtitle.before !== null && typeof e.subtitle.before !== 'string'))) ||
+            (e.camera !== undefined && (!e.camera || typeof e.camera !== 'object' || Array.isArray(e.camera) || Object.entries(e.camera).some(([k, v]) => !Object.hasOwn(policy.camera, k) || !policy.camera[k as keyof Camera].includes(v as string))))) bad('handEdits');
+      }
       if (shot.capture !== undefined) {
         const c = shot.capture;
         if (!c || (c.recipeKey !== undefined && !/^recipe-[0-9a-f]+$/.test(c.recipeKey)) ||
@@ -240,9 +262,43 @@ export function totals(list: Shot[]) {
 export const canRegenerate = (s: Shot) => s.takes.length > 0 && s.takes.length <= Math.max(0, policy.regen_max);
 export function editAction(s: Shot, action: string) {
   if (action.trim() && action.trim() !== s.action) {
+    s.handEdits ??= {};
+    s.handEdits.action ??= { before: s.action, ...(s.prompt !== undefined ? { prompt: s.prompt } : {}) };
     s.action = action.trim();
     delete s.prompt;
   }
+}
+export function editSubtitle(s: Shot, value: string) {
+  if (value === (s.vo ?? '')) return;
+  s.handEdits ??= {};
+  s.handEdits.subtitle ??= { before: s.vo ?? null };
+  s.vo = value;
+}
+export function editCamera(s: Shot, key: keyof Camera, value: string) {
+  if (!policy.camera[key].includes(value) || s.camera[key] === value) return;
+  s.handEdits ??= {};
+  s.handEdits.camera ??= {};
+  s.handEdits.camera[key] ??= s.camera[key];
+  s.camera[key] = value;
+}
+export function removeHandEdit(s: Shot, key: string) {
+  const edits = s.handEdits;
+  if (!edits) return;
+  if (key === 'action' && edits.action) {
+    s.action = edits.action.before;
+    if (edits.action.prompt !== undefined) s.prompt = edits.action.prompt;
+    else delete s.prompt;
+    delete edits.action;
+  } else if (key === 'subtitle' && edits.subtitle) {
+    if (edits.subtitle.before === null) delete s.vo;
+    else s.vo = edits.subtitle.before;
+    delete edits.subtitle;
+  } else if (Object.hasOwn(policy.camera, key) && edits.camera?.[key as keyof Camera] !== undefined) {
+    s.camera[key as keyof Camera] = edits.camera[key as keyof Camera]!;
+    delete edits.camera[key as keyof Camera];
+    if (!Object.keys(edits.camera).length) delete edits.camera;
+  }
+  if (!edits.action && !edits.subtitle && !edits.camera) delete s.handEdits;
 }
 export function dialectPrompt(shot: Shot, brand: Brand | null, note = '') {
   const colors = brand

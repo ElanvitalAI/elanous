@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-GRID-LANDS-WHAT-IT-MADE": {
+      "expect": "green",
+      "reason": "A gathered chunk branch uses the guarded check/review/landing path and notifies its captain.",
+      "greenSince": "2026-12-27",
+      "redReason": "the retained gathered branch was not shipped through the guarded landing path"
+    }
+  }
+}

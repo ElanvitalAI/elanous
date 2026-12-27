@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/CORE-FINDINGS-ELS-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-ELS-REST-E1",
+      "reason": "The three existing ELS contracts and the delivered Git label edge remain green together; no previously refused behavior is widened."
+    }
+  }
+}

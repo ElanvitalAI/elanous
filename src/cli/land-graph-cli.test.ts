@@ -7,6 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tickLand } from '../land-graph/land-graph.js';
 import { defaultLandDeps, ghInvocation, landToolPath, landTscFirstHost, ratchetEnv, repoSlugFromUrl, resolveLandPrNow, resolveLandRepo, spawnLand } from './land-graph-cli.js';
+import * as landCli from './land-graph-cli.js';
+import * as landHosts from './land-graph-hosts.js';
+import * as landReplay from './land-graph-replay.js';
 import { invalidateOpenPrSnapshot, snapshotPath } from '../kit/gh-governor/open-pr-snapshot.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { runRepairLandingProof } from '../ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45695-PROOF.js';
@@ -175,6 +178,78 @@ test('repair CLI verifies the replacement and notices the exhausted original onc
   const { checked, open, noticed, once, closed } = await runRepairLandingProof(nonRepo);
   expect({ checked, open, noticed, once, closed }).toEqual({ checked: true, open: true, noticed: true, once: true, closed: true });
 }, 60_000);
+
+test('openSnapshot keeps the dropped snapshot only within the requested age', () => {
+  setElanousConfigDir(nonRepo);
+  process.env.GH_REPO = 'acme/widget';
+  writeFileSync(join(nonRepo, 'config.json'), JSON.stringify({ land: { graph: { repo: nonRepo } } }));
+  const stateRoot = join(nonRepo, 'isolated');
+  const target = { slug: 'acme/widget', cwd: nonRepo };
+  const file = snapshotPath(stateRoot, target);
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(file, JSON.stringify({ v: 1, fetchedAt: Date.now() - 5_000, prs: [{ number: 1 }] }));
+  invalidateOpenPrSnapshot(stateRoot, target);
+  const deps = defaultLandDeps({ stateRoot });
+  expect(deps.openSnapshot!()).toBeNull();
+  expect(deps.openSnapshot!(10)?.prs[0]?.number).toBe(1);
+  expect(deps.openSnapshot!(1)).toBeNull();
+});
+
+test('land CLI exposes the host and replay implementations without wrappers', () => {
+  expect(landCli.ratchetEnv).toBe(landHosts.ratchetEnv);
+  expect(landCli.retryHost).toBe(landHosts.retryHost);
+  expect(landCli.replayDay).toBe(landReplay.replayDay);
+  expect(landCli.replayMarkdown).toBe(landReplay.replayMarkdown);
+});
+
+test('CLI replay ignores incomplete attempts and retains completed attempts in file order', () => {
+  writeFileSync(join(nonRepo, 'coach-land-42.out'), 'starting');
+  writeFileSync(join(nonRepo, 'coach-land-42b.out'), '· rc=0 · MERGED');
+  writeFileSync(join(nonRepo, 'coach-land-7.out'), '· rc=0 · MERGED');
+  writeFileSync(join(nonRepo, 'unrelated.out'), '· rc=0 · MERGED');
+  const reads: number[] = [];
+  const rows = landCli.replayDay(nonRepo, pr => { reads.push(pr); return []; });
+  expect(reads).toEqual([42, 7]);
+  expect(rows.map(({ pr, attempt, actual, graph, match }) => ({ pr, attempt, actual, graph, match }))).toEqual([
+    { pr: 42, attempt: 'coach-land-42b', actual: 'MERGED', graph: 'land', match: true },
+    { pr: 7, attempt: 'coach-land-7', actual: 'MERGED', graph: 'land', match: true },
+  ]);
+  expect(landCli.replayDay(join(nonRepo, 'missing'), () => { throw new Error('unexpected read'); })).toEqual([]);
+});
+
+test('CLI retry host admits only eligible fresh routes and falls back to an eligible pick', () => {
+  const nowMs = Date.parse('2026-12-27T00:00:00Z');
+  const stateRoot = join(nonRepo, 'state');
+  mkdirSync(join(stateRoot, 'res'), { recursive: true });
+  const route = (host: string, at: string) => writeFileSync(join(stateRoot, 'res', 'route.json'), JSON.stringify({ host, at }));
+  const pick = () => 'lane-c';
+  const hosts = ['lane-a', 'lane-b', 'lane-c'];
+  route('lane-b', new Date(nowMs).toISOString());
+  expect(landCli.retryHost('lane-a', hosts, { stateRoot, nowMs, pick })).toBe('lane-b');
+  route('retired', new Date(nowMs).toISOString());
+  expect(landCli.retryHost('lane-a', hosts, { stateRoot, nowMs, pick })).toBe('lane-c');
+  route('lane-b', new Date(nowMs + 1).toISOString());
+  expect(landCli.retryHost('lane-a', hosts, { stateRoot, nowMs, pick })).toBe('lane-c');
+  expect(landCli.retryHost('lane-a', [], { stateRoot, nowMs, pick: () => { throw new Error('unexpected pick'); } })).toBe('');
+});
+
+test('land CLI split retains a smaller entrypoint than the pre-split baseline', () => {
+  // Before the split in #58812, land-graph-cli.ts was 4,314 lines.
+  const lines = (name: string) => readFileSync(join(import.meta.dir, name), 'utf8').split('\n').length - 1;
+  expect(lines('land-graph-cli.ts')).toBeLessThan(4314);
+  expect(lines('land-graph-hosts.ts')).toBeGreaterThan(0);
+  expect(lines('land-graph-replay.ts')).toBeGreaterThan(0);
+});
+
+test('host selection and replay are independent leaves of the land CLI', () => {
+  const scanner = new Bun.Transpiler({ loader: 'ts' });
+  const modules = ['./land-graph-cli.js', './land-graph-hosts.js', './land-graph-replay.js'];
+  const edges = modules.map(name => {
+    const source = readFileSync(join(import.meta.dir, name.replace(/\.js$/, '.ts')), 'utf8');
+    return [...new Set(scanner.scanImports(source).map(i => i.path).filter(path => modules.includes(path)))].sort();
+  });
+  expect(edges).toEqual([modules.slice(1), [], []]);
+});
 
 test('landed reads use the supplied state root for the shared open snapshot', async () => {
   setElanousConfigDir(nonRepo);

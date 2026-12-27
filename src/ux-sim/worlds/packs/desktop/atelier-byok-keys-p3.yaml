@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-BYOK-KEYS-P3
+    module: src/ux-sim/sim-world/desktop/atelier-byok-keys-p3.ts
+    packages: [apps/desktop]

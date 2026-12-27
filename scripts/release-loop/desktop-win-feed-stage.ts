@@ -247,10 +247,21 @@ export function verifyInstaller(file: string, publisher: string, sha256: string,
 
 type InstallerLocation = Pick<WinReceipt, 'version' | 'commit' | 'assetsDir' | 'assets'>;
 
-/** Public stage entry: signs only through a vault-checked, client-trusted FeedKey (readWindowsFeedKey) — never a PEM. */
-export function stageWindowsFeed(receipt: WinReceipt, policy: FeedPolicy, app: App, env: Record<string, string | undefined>,
+/** Signs with a FeedKey that already passed the vault receipt check and the client-trust gate. Tests and the release
+ *  graph pass that key in; a direct caller of the public entry cannot, because stageWindowsFeed never forwards one. */
+export function stageWindowsFeedWithKey(receipt: WinReceipt, policy: FeedPolicy, app: App, env: Record<string, string | undefined>,
   signer: FeedKey, live?: PublishPlan['pointer'], now = new Date(), verifier: Verifier = {}) {
   return stageInstaller(receipt, policy, app, env, live, now, verifier, receipt, signer);
+}
+
+/** Public stage entry. No signer, runner, or trust list is accepted: the pointer is signed only by readWindowsFeedKey
+ *  against the shipped client's trusted keys (repairPolicy). A caller that passes any of those is refused. */
+export function stageWindowsFeed(receipt: WinReceipt, policy: FeedPolicy, app: App, env: Record<string, string | undefined>,
+  signer?: FeedKey, live?: PublishPlan['pointer'], now = new Date(), verifier: Verifier = {},
+  vault?: { run?: WinSignCommandRunner; trusted?: TrustedKeys }) {
+  if (signer || vault) throw new Error('Feed signing uses the shipped client trust policy');
+  const key = readWindowsFeedKey(runWinSignCommand, repairPolicy().trustedKeys);
+  return stageInstaller(receipt, policy, app, env, live, now, verifier, receipt, key);
 }
 
 function stageInstaller(receipt: InstallerLocation, policy: FeedPolicy, app: App, env: Record<string, string | undefined>,
@@ -442,7 +453,7 @@ export async function runWindowsFeedNode(context: GraphContext, deps: {
         if (receipt.version !== manifest.version || receipt.commit !== manifest.sourceCommit) throw new Error('Wrong signed release');
         const live = await readLivePointer(windowsPolicy(policy, app), deps.fetchFeed ?? fetch);
         const stagedDir = 'outcome' in receipt
-          ? stageWindowsFeed(receipt, policy, app, secrets, feedKey!, live?.pointer, new Date(), deps.verifier)
+          ? stageInstaller(receipt, policy, app, secrets, live?.pointer, new Date(), deps.verifier ?? {}, receipt, feedKey!)
           : stageInstaller(receipt, policy, app, secrets, live?.pointer, new Date(), deps.verifier ?? {}, undefined, feedKey!);
         feeds.push({ app, stagedDir });
       } catch {

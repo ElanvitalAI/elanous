@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { simWorldScenarios as memoryScenes } from './immune-memory-llm-zero-reinject-v2.js';
 import { simWorldScenarios as tregScenes } from './immune-treg-overtreat-guard-live.js';
 import { simWorldScenarios as chaosScenes } from './immune-chaos-army-shared-id.js';
@@ -25,7 +25,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const host = await submitFailure('Synthetic unresolved capacity', { kind: 'host', ref: 'synthetic-worker' }, root, start);
     const irreversible = await submitFailure('Synthetic irreversible action required',
       { kind: 'disk', irreversible: true }, root, start);
-    const supply = await submitFailure('Synthetic unresolved supply', { kind: 'loop', ref: 'supply-refill' }, root, start);
+    const supplyRef = 'supply-refill';
+    const supply = await submitFailure('Synthetic unresolved supply', { kind: 'loop', ref: supplyRef }, root, start);
     const row = (id: string) => failures(root).find(r => r.id === id)!;
     await sweepFailures(root, start);
     assert.deepEqual(failures(root).map(r => r.owner), ['HEAL', 'HEAL', 'SUPPLY']);
@@ -42,7 +43,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // A failed real HEAL result stays unresolved and goes from guardian to OP.
     assert.equal(recordHealResult(root, host.id, start + 16 * minute, undefined, 'Synthetic treatment failed', 2), false);
     assert.equal(row(host.id).error, 'Synthetic treatment failed');
-    await closeFailure(supply.id, 'test green synthetic-supply-receipt', root, start + 16 * minute);
+    const supplyReceipt = join(root, 'synthetic-supply-receipt.json');
+    writeFileSync(supplyReceipt, JSON.stringify({
+      graphId: supplyRef,
+      status: 'done',
+      dryRun: false,
+      runId: 'synthetic-supply-run',
+      startedAt: new Date(start + minute).toISOString(),
+      finishedAt: new Date(start + 2 * minute).toISOString(),
+    }));
+    await closeFailure(supply.id, 'test green ' + supplyReceipt, root, start + 16 * minute);
     await sweepFailures(root, start + 30 * minute - 1);
     assert.equal(row(host.id).escalationStep, 1);
     await sweepFailures(root, start + 30 * minute);

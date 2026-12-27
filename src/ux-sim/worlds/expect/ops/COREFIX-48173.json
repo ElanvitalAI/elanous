@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COREFIX-48173": {
+      "expect": "green",
+      "reason": "The existing coordinator scene typechecks and checks default-off behavior.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

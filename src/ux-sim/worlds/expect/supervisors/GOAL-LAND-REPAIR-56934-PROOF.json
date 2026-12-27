@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56934-PROOF": {
+      "expect": "green",
+      "reason": "The actual ledger wait has a ratchet-recognized reason; simulated landing refuses stale, red, and conflicting attempts before a same-head green lands once.",
+      "greenSince": "2026-12-25",
+      "productFiles": [
+        "scripts/release-loop/release-outside-update-check-node.ts"
+      ]
+    }
+  }
+}

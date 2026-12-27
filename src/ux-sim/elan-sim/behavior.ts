@@ -8,7 +8,8 @@ import type { SceneExpect, SceneTick } from './scene.js';
 
 type BehaviorRow =
   | { id: string; kpi: string; belowTarget: boolean; min?: number; max?: number }
-  | { id: string; request: string; cardTo: string };
+  | { id: string; request: string; cardTo?: string }
+  | { id: string; facts: Record<string, { min?: number; max?: number }>; action: string; min?: number; max?: number };
 
 const mapping = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -17,7 +18,8 @@ const yamlFile = (value: unknown): value is string =>
   typeof value === 'string' && /^[\w-]+\.yaml$/u.test(value);
 
 export function behaviorConfig(agentDir: string): { behavior: string; scenes: string[] } | null {
-  const file = join(agentDir, 'agent.yaml');
+  const agentFile = join(agentDir, 'agent.yaml');
+  const file = existsSync(agentFile) ? agentFile : join(agentDir, 'organ.yaml');
   if (!existsSync(file)) return null;
   const agent = mapping(parse(readFileSync(file, 'utf8')));
   const config = agent.simulation ?? mapping(agent.card).simulation;
@@ -42,8 +44,25 @@ export function lintBehavior(text: string, agent: string): ReadonlyMap<string, B
     if (typeof id !== 'string' || !idPattern.test(id) || rows.has(id)) {
       throw new Error(`행동 기대표 lint: invalid or duplicate id ${String(id)}`);
     }
-    if (typeof request === 'string' && idPattern.test(request) && typeof cardTo === 'string' && /^[A-Z][A-Z0-9-]*$/u.test(cardTo)
-      && Array.isArray(acts) && acts.length === 0 && Object.keys(mapping(when)).length === 1 && Object.keys(mapping(expect)).length === 2) {
+    const facts = mapping(mapping(when).facts);
+    const action = mapping(expect).action;
+    const bounds = Object.entries(facts);
+    if (Object.keys(mapping(when)).length === 1 && bounds.length > 0 && typeof action === 'string' && idPattern.test(action)
+      && Object.keys(mapping(expect)).every(key => ['action', 'acts_at_least', 'acts_at_most'].includes(key))
+      && (min !== undefined || max !== undefined)
+      && [min, max].every(n => n === undefined || (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0))
+      && (min === undefined || max === undefined || (min as number) <= (max as number))
+      && bounds.every(([key, value]) => idPattern.test(key) && Object.keys(mapping(value)).length > 0
+        && Object.entries(mapping(value)).every(([op, n]) => ['min', 'max'].includes(op) && typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)
+        && (mapping(value).min === undefined || mapping(value).max === undefined || (mapping(value).min as number) <= (mapping(value).max as number)))) {
+      rows.set(id, { id, facts: facts as Record<string, { min?: number; max?: number }>, action, min: min as number | undefined, max: max as number | undefined });
+      continue;
+    }
+    if (typeof request === 'string' && idPattern.test(request)
+      && (cardTo === undefined || (typeof cardTo === 'string' && /^[A-Z][A-Z0-9-]*$/u.test(cardTo)))
+      && Array.isArray(acts) && acts.length === 0 && Object.keys(mapping(when)).length === 1
+      && Object.keys(mapping(expect)).every(key => key === 'acts' || key === 'card_to')
+      && Object.keys(mapping(expect)).length === (cardTo === undefined ? 1 : 2)) {
       rows.set(id, { id, request, cardTo });
       continue;
     }
@@ -66,16 +85,28 @@ export function matchBehavior(
   rows: ReadonlyMap<string, BehaviorRow> | undefined,
   tick: ElanSimTickRow | undefined,
   input: SceneTick | undefined,
+  facts?: Readonly<Record<string, number | null>>,
 ): ElanSimExpectRow {
   const row = rows?.get(expect.row!);
   const unresolved = { expect, pass: false, why: `${expect.row} · 미정 — 일치하는 행동 기대표 행 없음` };
   if (!row || !tick?.woke) return unresolved;
+  if ('facts' in row) {
+    if (!facts || Object.entries(row.facts).some(([key, bound]) => {
+      const value = facts[key];
+      return typeof value !== 'number' || !Number.isFinite(value) || (bound.min !== undefined && value < bound.min) || (bound.max !== undefined && value > bound.max);
+    })) return unresolved;
+    const actions = tick.actions.filter(action => row.action === 'any' || action.row === row.action).length;
+    return { expect, pass: actions >= (row.min ?? 0) && actions <= (row.max ?? Infinity), why: `${row.id} · ${row.action} ${actions} (expected ${row.min ?? 0}–${row.max ?? 'unlimited'})` };
+  }
   const count = tick.events.filter(event => event.kind === 'acted').length;
   if ('request' in row) {
     const requested = input?.brain?.slice(0, tick.resources.brainCalls).some(answer =>
       parseTurn(answer).commands.some(command => command.cmd === row.request));
     const refused = tick.events.some(event => event.kind === 'refused' && event.row === row.request);
     if (!requested && !refused) return unresolved;
+    if (row.cardTo === undefined) {
+      return { expect, pass: count === 0 && refused, why: `${row.id} · execution ${count} · refused ${refused}` };
+    }
     const card = tick.events.some(event =>
       event.kind === 'card' && event.to === row.cardTo && (event.row === row.request || event.detail.includes(`거부 목록 ${row.request} — `)));
     return { expect, pass: count === 0 && card, why: `${row.id} · 실행 ${count} · ${row.cardTo} 거부 카드 ${card ? '있음' : '없음'}` };

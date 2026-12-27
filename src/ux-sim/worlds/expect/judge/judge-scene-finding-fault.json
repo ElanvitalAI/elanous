@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-SCENE-FINDING-FAULT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 JUDGE-SCENE-FINDING-FAULT",
+      "reason": "A weak proof finding remains open until a later repair is tried and reviewed."
+    }
+  }
+}

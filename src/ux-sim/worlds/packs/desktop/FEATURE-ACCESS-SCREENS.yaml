@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: FEATURE-ACCESS-SCREENS
+    module: src/ux-sim/sim-world/desktop/FEATURE-ACCESS-SCREENS.ts
+    packages: [apps/pwa]

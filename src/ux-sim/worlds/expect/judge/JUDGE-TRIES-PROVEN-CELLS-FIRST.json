@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-TRIES-PROVEN-CELLS-FIRST": {
+      "expect": "green",
+      "greenSince": "JUDGE-TRIES-PROVEN-CELLS-FIRST",
+      "reason": "The judge signs the three proven cells before time runs out, still refuses an open review and preserves order without readable proofs."
+    }
+  }
+}

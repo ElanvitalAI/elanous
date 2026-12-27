@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RECEIPT-CROSSES-CHECK-KINDS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real receipt folder, carry door, desk store, check program, pass after landing and value ledger; the repository and its receipts are given."
+    },
+    "land/RECEIPT-CROSSES-GOES-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real receipt folder, carry door, desk store, check program, pass after landing and value ledger; the repository and its receipts are given."
+    },
+    "land/RECEIPT-CROSSES-LAST-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real receipt folder, value ledger, desk store and the last door before the merge; the merge itself is given."
+    }
+  }
+}

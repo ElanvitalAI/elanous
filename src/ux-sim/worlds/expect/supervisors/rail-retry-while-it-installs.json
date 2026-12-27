@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-RETRY-WHILE-IT-INSTALLS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Active install, already-installed queued retry, and failed install are checked on the real paths."
+    }
+  }
+}

@@ -82,8 +82,18 @@ test('RELEASE-RUN-LAUNCH-SEAT-GUARD refuses non-owner production launches and /t
     sourcePath: '/sim/home/worktrees/release' })).toContain('미설정');
   expect(releaseRunLaunchRefusal({ seat: '  ', instanceRoot: productionRoot, productionRoot,
     sourcePath: '/sim/home/worktrees/release' })).toContain('미설정');
-  expect(releaseRunLaunchRefusal({ instanceRoot: productionRoot, productionRoot,
-    sourcePath: '/sim/home/worktrees/release' })).toContain('미설정');
+  const originalTrack = process.env.ELANOUS_TRACK;
+  try {
+    delete process.env.ELANOUS_TRACK;
+    expect(releaseRunLaunchRefusal({ instanceRoot: productionRoot, productionRoot,
+      sourcePath: '/sim/home/worktrees/release' })).toContain('미설정');
+    process.env.ELANOUS_TRACK = 'POD-REUSE-2';
+    expect(releaseRunLaunchRefusal({ instanceRoot: productionRoot, productionRoot,
+      sourcePath: '/sim/home/worktrees/release' })).toContain('POD-REUSE-2');
+  } finally {
+    if (originalTrack === undefined) delete process.env.ELANOUS_TRACK;
+    else process.env.ELANOUS_TRACK = originalTrack;
+  }
   expect(releaseRunLaunchRefusal({ seat: 'OP', instanceRoot: productionRoot, productionRoot,
     sourcePath: '/private/tmp/pod-reuse-2-main.K2pGJE' })).toContain('/tmp 소스 경로');
   expect(releaseRunLaunchRefusal({ seat: 'OP', instanceRoot: '/sim/test/.elanous', productionRoot,
@@ -141,7 +151,16 @@ test('RELEASE-RUN-LAUNCH-SEAT-GUARD checks the executing module when argv points
 test('RELEASE-RUN-LAUNCH-SEAT-GUARD refuses a /tmp CLI imported by an outside wrapper when preflight is linked outside /tmp', () => {
   const repositoryRoot = process.cwd();
   const sourceRoot = mkdtempSync(join('/tmp', 'release-guard-source-'));
-  const wrapperRoot = mkdtempSync(join(homedir(), '.release-guard-wrapper-'));
+  const wrapperParent = [homedir(), repositoryRoot].find((dir) => {
+    if (['/tmp/', '/private/tmp/'].some((prefix) => `${dir}/`.startsWith(prefix))) return false;
+    try {
+      const probe = mkdtempSync(join(dir, '.release-guard-probe-'));
+      rmSync(probe, { recursive: true, force: true });
+      return true;
+    } catch { return false; }
+  });
+  if (!wrapperParent) throw new Error('No writable directory outside /tmp for release-guard wrapper');
+  const wrapperRoot = mkdtempSync(join(wrapperParent, '.release-guard-wrapper-'));
   try {
     expect(['/tmp/', '/private/tmp/'].some((prefix) => sourceRoot.startsWith(prefix))).toBe(true);
     expect(['/tmp/', '/private/tmp/'].some((prefix) => wrapperRoot.startsWith(prefix))).toBe(false);
@@ -185,7 +204,7 @@ test('RELEASE-RUN-LAUNCH-SEAT-GUARD refuses a /tmp CLI imported by an outside wr
     for (const command of ['run', 'preflight']) {
       // 출처: R-TST36 (.rules/30-harness/testing-gates.md); mirrors scripts/release-loop/gate-flow-sim.test.ts:394.
       const result = spawnSync('bun', [wrapper, command], { cwd: wrapperRoot, encoding: 'utf8', timeout: 30_000,
-        env: { ...process.env, ELANOUS_TRACK: 'OP', ELANOUS_STATE_DIR: '', NODE_ENV: 'production' } });
+        env: { ...process.env, HOME: wrapperRoot, GIT_CEILING_DIRECTORIES: wrapperParent, ELANOUS_TRACK: 'OP', ELANOUS_STATE_DIR: '', NODE_ENV: 'production' } });
       const output = `${result.stdout}\n${result.stderr}`;
       expect(result.status).toBe(1);
       expect(output).toContain('/tmp 소스 경로');

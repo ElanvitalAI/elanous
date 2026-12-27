@@ -329,6 +329,7 @@ export function serializeUserConfig(cfg: UserConfig, deps: UserConfigSerializerD
       factQuestion: cfg.chat.factQuestion.maxToolTurns !== CHAT_DEFAULTS.factQuestion.maxToolTurns
         ? { maxToolTurns: cfg.chat.factQuestion.maxToolTurns } : undefined,
       fastPath: cfg.chat.fastPath,
+      botsStopped: cfg.chat.botsStopped,
       // TURN-REQUEST-SIZE-LOSS — sparse like factQuestion: only a hand-set threshold is written back.
       requestSize: JSON.stringify(cfg.chat.requestSize) !== JSON.stringify(CHAT_DEFAULTS.requestSize)
         ? { ...cfg.chat.requestSize } : undefined,

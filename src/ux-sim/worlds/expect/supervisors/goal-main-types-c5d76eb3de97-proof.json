@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-C5D76EB3DE97-PROOF": {
+      "expect": "green",
+      "reason": "Reported type errors are absent and failure states remain visible.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

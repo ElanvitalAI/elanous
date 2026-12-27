@@ -4,7 +4,7 @@
     "desktop/COEVO-GROWTH-PATH-FIGMA": {
       "expect": "green",
       "greenSince": "2026-12-23",
-      "reason": "Partial evidence: one-run trace and rehearsal safety gates; Figma frame is not measured."
+      "reason": "Full evidence: one-run trace, rehearsal safety gates, 1 Figma growth-path frame (central hand, 6 surrounding nodes, 6 bidirectional arrows), and destructive-screen OK needs-human guard."
     }
   }
 }

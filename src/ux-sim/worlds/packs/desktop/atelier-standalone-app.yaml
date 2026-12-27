@@ -3,3 +3,4 @@ world: desktop
 scenarios:
   - id: ATELIER-STANDALONE-APP
     module: src/ux-sim/sim-world/desktop/atelier-standalone-app.ts
+    packages: [apps/desktop]   # E4-SCENE-DESKTOP-DEPS: runs electron-builder's app-builder-lib + dmg-builder offline

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-HANDS-OFF-NO-CLAUDE-DAY": {
+      "expect": "green",
+      "greenSince": "2026-12-27 PROMISE-KEPT-HANDS-OFF-NO-CLAUDE-DAY",
+      "reason": "The shipped pipeline-council entry self-counts 24 Claude-free hourly landing buckets, system merge share, and shortfall response evidence; the scene also removes the throughput line and records the observed red result."
+    }
+  }
+}

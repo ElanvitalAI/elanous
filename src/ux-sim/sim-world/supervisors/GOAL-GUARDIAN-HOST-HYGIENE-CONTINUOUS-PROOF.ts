@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { openDeletionList } from '../../../kit/reap/listed-first.js';
 import { DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH, guardianProcPaths } from '../../../kit/reap/hygiene.js';
 import { askHostHandWtAge, parseHandWtAgePolicy, runHandWtAge, sweepHandDisk, type HandWtAgeDeps } from '../../../kit/reap/hand-wt-age.js';
 import { readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
@@ -89,20 +91,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       || reasons.busy !== 3 || reasons.recent !== 2 || reasons['mission-status-unreadable'] !== 1 || reasons['mission-reap-failed'] !== 1) {
       return { ok: false, diff: JSON.stringify({ row, reasons, after }) };
     }
-    // The next passes, and the same for a finished capsule: quiet for four hours it stays, for seven it goes. Under 20 GB free it goes without the
-    // quiet time, but never with files nobody saved or with its launcher alive.
+    // The next passes, and the same for a finished capsule: quiet for four hours it stays, for seven it goes. Under 20 GB free its tree goes without the
+    // quiet time, but never with files nobody saved or with its launcher alive. Its records remain.
     const HOUR = 3600_000, GB = 1024, seen: string[] = [];
     for (const [hours, freeGb, state, left] of [[4, 100, 'clean', true], [7, 100, 'clean', false], [4, 10, 'clean', false], [7, 10, 'unsaved', true], [7, 10, 'alive', true]] as const) {
       const house = join(home, `${state}-${hours}h-${freeGb}`), fc = join(house, 'fleet-work', 'fc-1'), cell = join(house, 'fleet-work', 'batch', 'mended');
-      for (const t of [join(fc, 'tree'), cell]) mkdirSync(join(t, '.git'), { recursive: true });
+      const repo = join(house, 'source'), capsuleTree = join(fc, 'tree');
+      mkdirSync(repo, { recursive: true }); mkdirSync(fc, { recursive: true }); mkdirSync(join(cell, '.git'), { recursive: true });
+      const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      git(repo, 'init'); git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'test');
+      git(repo, 'worktree', 'add', '--detach', capsuleTree);
+      if (state === 'unsaved') writeFileSync(join(capsuleTree, 'notes.md'), 'unsaved');
       writeFileSync(join(fc, 'launch.pid'), state === 'alive' ? String(process.pid) : '999999999'); writeFileSync(`${cell}.out`, 'RESULT: mended pr=42 head=abc\n');
-      const last = runHandWtAge({ root: join(house, 'hands'), homeDir: house, stateRoot: join(house, 'state'), apply: true, fleetBelowMb: 200 * GB }, {
-        now: () => new Date(Date.now() + hours * HOUR), freeMb: () => freeGb * GB, busyPaths: () => [], removeDir: dir => { rmSync(dir, { recursive: true }); return true; },
-        git: args => ({ status: 0, stdout: args.includes('status') && state === 'unsaved' ? '?? notes.md\0' : gitSays(args) }),
-      });
-      seen.push(`${state} ${hours}h ${freeGb}GB: capsule ${existsSync(fc)} cell ${existsSync(cell)} ${JSON.stringify(last.kept)}`);
-      // The mission folder keeps its six hours however little is free.
-      if (existsSync(fc) !== left || existsSync(cell) !== (hours < 6 || state === 'unsaved')) return { ok: false, diff: seen.join('\n') };
+      const at = new Date(Date.now() + hours * HOUR), listPath = join(house, 'deletion-list.json');
+      const deps: HandWtAgeDeps = {
+        now: () => at, freeMb: () => freeGb * GB, busyPaths: () => [], removeDir: dir => { rmSync(dir, { recursive: true }); return true; },
+        git: (args, cwd) => {
+          if (cwd !== capsuleTree) return { status: 0, stdout: args.includes('status') && state === 'unsaved' ? '?? notes.md\0' : gitSays(args) };
+          if (args[0] === 'remote') return { status: 0, stdout: 'https://github.com/example/repo.git\n' };
+          if (args[0] === 'ls-remote') return { status: 0, stdout: `${git(repo, 'rev-parse', 'HEAD').trim()}\trefs/heads/main\n` };
+          try { return { status: 0, stdout: git(cwd, ...args) }; } catch { return { status: 1, stdout: '' }; }
+        },
+      };
+      const options = { root: join(house, 'hands'), homeDir: house, stateRoot: join(house, 'state'), apply: true, fleetBelowMb: 200 * GB };
+      const firstList = openDeletionList(listPath, at, 0);
+      runHandWtAge({ ...options, list: firstList }, deps); firstList.save();
+      const list = openDeletionList(listPath, at, 0);
+      const last = runHandWtAge({ ...options, list }, deps); list.save();
+      seen.push(`${state} ${hours}h ${freeGb}GB: capsule tree ${existsSync(capsuleTree)} cell ${existsSync(cell)} ${JSON.stringify(last.kept)}`);
+      if (existsSync(capsuleTree) !== left || !existsSync(fc) || existsSync(cell) !== (hours < 6 || state === 'unsaved')) return { ok: false, diff: seen.join('\n') };
     }
     ctx.recorder.event('finished-folders', { seen });
     return { ok: true };

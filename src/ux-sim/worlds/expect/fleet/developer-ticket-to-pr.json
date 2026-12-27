@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/DEVELOPER-TICKET-TO-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-24 DEVELOPER-TICKET-TO-PR partial",
+      "reason": "Partial: observed check results survive the PR body log excerpt; external issue delivery and clarification remain unimplemented."
+    }
+  }
+}

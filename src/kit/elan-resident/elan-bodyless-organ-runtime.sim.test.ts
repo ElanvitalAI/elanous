@@ -43,11 +43,16 @@ afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, 
 const tmp = (tag: string): string => { const r = mkdtempSync(join(tmpdir(), `elan-bodyless-${tag}-`)); roots.push(r); return r; };
 const AGENTS = join(import.meta.dir, '../../../graphs/loop-agents');
 type Compiled = NonNullable<ReturnType<typeof lintAgentDir>['compiled']>;
+const shippedCache = new Map<string, Compiled>();
 const shipped = (agent: string): Compiled => {
+  const hit = shippedCache.get(agent);
+  if (hit) return hit;
   const c = lintAgentDir(join(AGENTS, agent), { triggersDir: join(import.meta.dir, '../../../graphs/triggers') }).compiled;
   if (!c) throw new Error(`${agent} agent.yaml does not compile`);
+  shippedCache.set(agent, c);
   return c;
 };
+const cachedOrgans = loadOrgans().flatMap(x => (x.spec ? [x.spec] : []));
 // biome-ignore lint/suspicious/noExplicitAny: the compiled shape is read only at its elan.contract.organs path
 const organsOf = (c: Compiled): Record<string, string[]> => (c as any).elan?.contract?.organs ?? {};
 const ladderRows = (root: string) => readRx(rxPath(root, 'organ', { organ: LADDER_ORGAN }, loadElanLedgerPolicy()));
@@ -75,13 +80,13 @@ function tcWorld(): string {
     CREATE TABLE assignments (feature_id TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL, owner TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, priority TEXT, PRIMARY KEY(feature_id, version));
     CREATE TABLE release_schedules (version TEXT PRIMARY KEY, cut_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);`);
   db.run(`INSERT INTO release_schedules VALUES ('0.4.20', '2026-12-20T19:00:00.000Z', '2026-12-10T00:00:00.000Z', 'sim')`);
-  db.transaction(() => {
-    for (let i = 0; i < 230; i++) {
-      const id = `TC-WAIT-${String(i).padStart(3, '0')}`; const since = at(-200 + i % 60).toISOString();
-      db.run('INSERT INTO features VALUES (?, ?, ?, NULL, ?)', [id, id, 'TC', since]);
-      db.run('INSERT INTO assignments VALUES (?, ?, ?, NULL, ?, ?, ?)', [id, '0.4.20', 'yellow', since, 'sim', 'P1']);
-    }
-  })();
+  db.exec('BEGIN');
+  for (let i = 0; i < 230; i++) {
+    const id = `TC-WAIT-${String(i).padStart(3, '0')}`; const since = at(-200 + i % 60).toISOString();
+    db.run('INSERT INTO features VALUES (?, ?, ?, NULL, ?)', [id, id, 'TC', since]);
+    db.run('INSERT INTO assignments VALUES (?, ?, ?, NULL, ?, ?, ?)', [id, '0.4.20', 'yellow', since, 'sim', 'P1']);
+  }
+  db.exec('COMMIT');
   db.close();
   return root;
 }
@@ -90,9 +95,10 @@ async function tcTick(root: string, now: Date, seen: Seen, compiled: Compiled, l
   const train = join(root, 'loop-agents', 'train-manager');
   mkdirSync(train, { recursive: true });
   writeFileSync(join(train, 'last-tick.json'), JSON.stringify({ at: now.toISOString(), kpiOk: true, acted: 1 }));
-  const organ = elanOrganObserveWith({ mail: () => undefined, organs: () => loadOrgans(undefined, undefined, []).flatMap(x => (x.spec ? [x.spec] : [])), liveness: () => false });
+  const organ = elanOrganObserveWith({ mail: () => undefined, organs: () => cachedOrgans, liveness: () => false, railProbe: () => false });
   const runners: Record<string, KindRunner> = {
-    'elan-organ.observe': async o => { console.error('organ start', Date.now()); const r = await organ(o); console.error('organ end', Date.now()); return r; }, 'loop-scale-out.dispatch': async () => ({ summary: {}, text: 'stub' }), 'risk-report.respond': async () => ({ summary: {}, text: 'stub' }),
+    'board.read': async () => ({ summary: {}, text: 'stub' }),
+    'elan-organ.observe': organ, 'loop-scale-out.dispatch': async () => ({ summary: {}, text: 'stub' }), 'risk-report.respond': async () => ({ summary: {}, text: 'stub' }),
   };
   const deps = organDeps(AGENT, root, seen, ladder);
   console.error('tick start', now.toISOString(), Date.now());
@@ -104,9 +110,9 @@ async function tcTick(root: string, now: Date, seen: Seen, compiled: Compiled, l
 /** the shipped TC definition with the pre-#48192 contract line (and optionally one more organ nobody built) */
 const tcWith = (extra?: string): Compiled => {
   const c = structuredClone(shipped('tc-super-agent'));
-  organsOf(c).capsule_reassignments = ['scale-dispatch'];
+  // Recreate the historical bodyless action now that TC ships a dispatch binding.
   if (extra) organsOf(c).organ_contract_breaches = [...(organsOf(c).organ_contract_breaches ?? []), extra];
-  return c;
+  return { ...c, actions: c.actions.filter(a => a.id !== 'scale-dispatch') };
 };
 
 // ── the resident organ pass on a shipped spec (DSP · RUN-DOCTOR · GUARDIAN run through supervisor/pulse, not the listed walk) ──
@@ -313,7 +319,12 @@ describe('ELAN-BODYLESS-ORGAN-RUNTIME', () => {
     expect(supplySnapshotWhy(root, deps, rightsTurnSpecOf('brd').pull!, at(2), 30).why).toBe('fleet-conductor candidates.json capacity.freeHosts missing');
     writeFileSync(join(dir, 'candidates.json'), JSON.stringify({ at: at(1).toISOString(), eligible: { '0.4.19': 3 }, capacity: { freeHosts: 1 }, 'needs-contract': [] }));
     expect(supplySnapshotWhy(root, deps, rightsTurnSpecOf('brd').pull!, at(2), 30).why).toBe('fleet-conductor candidates.json eligible[0.4.20] missing (board 0.4.20 not in the conductor\'s boards)');
-    writeFileSync(join(dir, 'candidates.json'), JSON.stringify({ at: at(1).toISOString(), eligible: { '0.4.20': 3 }, capacity: { freeHosts: 1 }, 'needs-contract': [] }));
+    writeFileSync(join(dir, 'candidates.json'), JSON.stringify({ at: at(1).toISOString(), eligible: { '0.4.20': 3 }, capacity: { freeHosts: 1, room: 1 }, 'needs-contract': [] }));
+    expect(supplySnapshotWhy(root, deps, rightsTurnSpecOf('brd').pull!, at(2), 30).why).toBe('idle hands snapshot or fleet capacity unread or stale');
+    await createRightsTurnBody({ stateRoot: root, card }, deps).observe({ now: at(2), card } as unknown as Parameters<AgentBody['observe']>[0]);
+    expect(ladderRows(root).map(r => r.status)).toEqual(['handoff']);
+    mkdirSync(join(root, 'idle-hands'), { recursive: true });
+    writeFileSync(join(root, 'idle-hands', 'last.json'), JSON.stringify({ at: at(1).toISOString(), measures: { idleHands: 1 } }));
     await createRightsTurnBody({ stateRoot: root, card }, deps).observe({ now: at(2), card } as unknown as Parameters<AgentBody['observe']>[0]);
     expect(ladderRows(root).map(r => r.status)).toEqual(['verified']);
   });

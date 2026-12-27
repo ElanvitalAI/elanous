@@ -21,7 +21,8 @@
   "properties": {
     "personaId": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9-]{1,30}$"
+      "pattern": "^[a-z][a-z0-9-]{1,30}$",
+      "description": "Preset identifier, including secretary · 프리셋 식별자 (secretary 포함)"
     },
     "displayName": {
       "type": "string",
@@ -141,6 +142,210 @@
     },
     "forWhom": {
       "type": "string"
+    },
+    "bot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "memory",
+        "connections",
+        "automations"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "callableBy"
+          ],
+          "not": {
+            "required": [
+              "respond_to"
+            ]
+          }
+        },
+        {
+          "required": [
+            "respond_to"
+          ],
+          "not": {
+            "required": [
+              "callableBy"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "memory": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            }
+          ]
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "automations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "callableBy": {
+          "enum": [
+            "me",
+            "room"
+          ]
+        },
+        "respond_to": {
+          "enum": [
+            "owner",
+            "room"
+          ]
+        },
+        "workplace": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "tools",
+            "checks"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            }
+          }
+        },
+        "watch": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "what",
+            "wakes",
+            "healthy"
+          ],
+          "properties": {
+            "what": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "wakes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            },
+            "healthy": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
+        },
+        "may_alone": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "goal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "measure",
+            "report"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "measure": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "report": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
+        },
+        "budget": {
+          "type": "string",
+          "pattern": "^(?=.*\\S)(?!\\s*[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)\\s*$).+$"
+        },
+        "team": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(bot|elan):.+"
+          }
+        },
+        "hands_to": {
+          "type": "string",
+          "pattern": "^(captain|weave:.+|elan:.+)$"
+        },
+        "from": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pack",
+            "version"
+          ],
+          "properties": {
+            "pack": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
+        }
+      }
     }
   }
 }

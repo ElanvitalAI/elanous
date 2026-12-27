@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/sonnet-by-relay": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Claude Sonnet answers through the relay only for work that names it: a full brain never hands its turn over, a key issued before it was opened does not open it, and a key taken back opens nothing."
+    }
+  }
+}

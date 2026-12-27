@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-GRID-AUTHORING": {
+      "expect": "green",
+      "reason": "Mechanically green goal authoring still requires another brain's review before gathering.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

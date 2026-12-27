@@ -7,6 +7,7 @@ import type { NexusClient } from '@/nexus/client';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { DESKTOP_ELAN_CARDS_PATH } from '../../../../../src/nexus/api/rest-route-paths';
 import { CanvasAgentCard } from './CanvasAgentCard';
+import { ElanSim } from './ElanSim';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { visibleCanvasCards } from './canvas-card-audience';
 import { canvasViewAdapter, type CanvasGraphSource } from './canvas-view-adapter';
@@ -16,6 +17,8 @@ type Card = { id: string; canvas?: string; canvasGraphs?: Record<string, CanvasG
 
 function Agent({ card, client }: { card: Card; client: NexusClient }) {
   const yaml = card.canvas!;
+  const daemon = useContext(DaemonContext);
+  const [simOpen, setSimOpen] = useState(false);
   const [graphs, setGraphs] = useState<Record<string, CanvasGraphSource>>(card.canvasGraphs ?? {});
   const [units, setUnits] = useState<Record<string, CanvasGraphSource>>(card.canvasUnits ?? {});
   useEffect(() => {
@@ -48,7 +51,9 @@ function Agent({ card, client }: { card: Card; client: NexusClient }) {
     });
     return () => { active = false; };
   }, [yaml, client, card]);
-  return <CanvasAgentCard input={{ yaml, graphs, units }} />;
+  return <div><CanvasAgentCard input={{ yaml, graphs, units }} />
+    {daemon && <><button type="button" data-el="elan.sim.tab" aria-expanded={simOpen} onClick={() => setSimOpen(open => !open)}>Sim</button>{simOpen && <ElanSim agent={card.id} client={daemon.client} />}</>}
+  </div>;
 }
 
 export function CanvasAgentCatalog({ client, agentId, empty = null }: { client: NexusClient; agentId?: string; empty?: ReactNode }) {

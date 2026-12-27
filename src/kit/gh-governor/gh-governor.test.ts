@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  activeCooldown, classifyGhCall, cooldownPath, detectRateLimit, ghGovernorPolicyPath, governGhRun, governorActor, governorSeat, graphqlUsedLastHour,
+  activeCooldown, classifyGhCall, cooldownPath, detectRateLimit, ghGovernorPolicyPath, governGhRun, GOVERNOR_EXIT, governorActor, governorSeat, graphqlUsedLastHour,
   graphRunActor, observeGhCall, isActorKey, isGovernorRefusal, laneCapNow, laneOf, ledgerPath, noteRateLimit, parseGhGovernorPolicy, type GhGovernorPolicy, type GovernorDeps, type RawGhRun,
 } from './index.js';
 import { readRateWindowFile, writeRateWindowFile } from './rate-window.js';
@@ -157,10 +157,36 @@ describe('global cooldown', () => {
       ['pulls', 1, 'core'], ['contents/src/a.ts', 1, 'core'], ['pulls/:n/files', 1, 'core2']]);
     governGhRun(d, ['api', '--paginate', list], () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('HTTP 502') }));
     expect(JSON.parse(readFileSync(ledgerPath(root, T0), 'utf8').trim().split('\n').at(-1)!)).toMatchObject({ o: 'fail', nu: 1 });
-    // the words of a stop name what the ledger did not see: 100 spent, 38 of them recorded
-    const said = governGhRun({ ...d, rateWindow: () => ({ at: T0, core: { limit: 5000, remaining: 4900, reset: T0 / 1000 + 1800 }, graphql: null }) }, ['api', list],
+    // A failed paginated request may have spent unknown pages: do not claim a precise gap, and state 모름 n건.
+    const withRateWindow = { ...d, rateWindow: () => ({ at: T0, core: { limit: 5000, remaining: 4900, reset: T0 / 1000 + 1800 }, graphql: null }) };
+    const said = governGhRun(withRateWindow, ['api', list],
       () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('You have exceeded a secondary rate limit.') }));
-    expect([said.status, JSON.parse(readFileSync(cooldownPath(root), 'utf8')).reason]).toEqual([1, expect.stringContaining('gap: 62 (ledger sum 38, remaining 4900/5000)')]);
+    expect([said.status, JSON.parse(readFileSync(cooldownPath(root), 'utf8')).reason]).toEqual([1, expect.stringContaining('possible raw-gh bypass gap unavailable (모름 2건)')]);
+    const skipped = governGhRun(withRateWindow, ['api', list], () => ok('[]'));
+    expect(skipped.status).toBe(GOVERNOR_EXIT);
+    expect(skipped.stderr.toString('utf8')).toContain('모름 2건');
+  });
+  test('GH-GOVERNOR-UNKNOWN-PAGES-SAID: counts multiple unknown-page calls (failed or rate-limited) and omits 모름 when none', () => {
+    const rootWithNu = tmp();
+    const dWithNu = { ...gov(rootWithNu, 'OP', () => T0), rateWindow: () => ({ at: T0, core: { limit: 5000, remaining: 4850, reset: T0 / 1000 + 1800 }, graphql: null }) };
+    const paginated = ['api', '--paginate', 'repos/o/r/pulls?state=open&per_page=100'];
+    // Local pre-request failure must not count as an unknown-page GitHub call.
+    governGhRun(dWithNu, paginated, () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('no git remotes found') }));
+    // Two calls that reached GitHub without known page counts: one ordinary failure and one rate-limited paginated call.
+    governGhRun(dWithNu, paginated, () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('HTTP 502') }));
+    governGhRun(dWithNu, paginated, () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('You have exceeded a secondary rate limit.') }));
+    const reasonWithNu = JSON.parse(readFileSync(cooldownPath(rootWithNu), 'utf8')).reason as string;
+    expect(reasonWithNu).toContain('possible raw-gh bypass gap unavailable (모름 2건)');
+    const skippedWithNu = governGhRun(dWithNu, ['api', 'repos/o/r'], () => ok('{}'));
+    expect(skippedWithNu.stderr.toString('utf8')).toContain('모름 2건');
+
+    const rootNoNu = tmp();
+    const dNoNu = { ...gov(rootNoNu, 'OP', () => T0), rateWindow: () => ({ at: T0, core: { limit: 5000, remaining: 4900, reset: T0 / 1000 + 1800 }, graphql: null }) };
+    governGhRun(dNoNu, ['api', 'repos/o/r/pulls?state=open&per_page=100'], () => ok('[]'));
+    governGhRun(dNoNu, ['api', 'repos/o/r/pulls?state=open&per_page=100'], () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('You have exceeded a secondary rate limit.') }));
+    const reasonNoNu = JSON.parse(readFileSync(cooldownPath(rootNoNu), 'utf8')).reason as string;
+    expect(reasonNoNu).toContain('possible raw-gh bypass gap: 98 (ledger sum 2, remaining 4900/5000)');
+    expect(reasonNoNu).not.toContain('모름');
   });
   test('Retry-After wins · a repeat hit within the window doubles · capped at max', () => {
     const root = tmp(); let now = T0;
@@ -353,7 +379,9 @@ describe('open-PR snapshot', () => {
       prRefPrefix: 'refs/remotes/origin/pr', prHeads: {}, lastOkAt: now, lastTryAt: now, lastError: null, refreshes: 1, failures: 0 }));
     const r = readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run, { git: fakeGit }));
     expect(gh.calls).toEqual(['pr list']); // neither GraphQL files nor REST pagination ran
-    expect(gitCalls).toEqual(['a', 'b'].map(c => ({ repo: '/tmp/any-repo', args: ['diff', '--name-only', '--no-renames', `refs/remotes/origin/main...${c.repeat(40)}`] })));
+    // Where main is, once for the whole refresh (SAME-MERGE-BASE-SAME-FILES), then one comparison for each new head.
+    expect(gitCalls).toEqual([['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'], ...['a', 'b'].map(c => ['diff', '--name-only', '--no-renames', `refs/remotes/origin/main...${c.repeat(40)}`])]
+      .map(args => ({ repo: '/tmp/any-repo', args })));
     expect(r.prs.find(p => p.number === 2)!.files).toEqual([{ path: 'src/a.ts' }, { path: 'src/z.ts' }]); // sorted · deduped
     expect(r.skipped).toBeUndefined(); // contract: the field is present only when non-empty
     // Fallback: no local repo → the old path pages REST for that one PR only.
@@ -506,15 +534,18 @@ describe('ratchet: heavy readers go through the one door', () => {
     });
   }
   // LATEST-LOCAL-GIT-SOURCE: open PRs (the per-tick hot path) are read from local git + the shared snapshot — never `gh pr view`.
-  // MAIN-RED-GH-GOVERNOR-PR-VIEW-RATCHET (12-15): the snapshot holds OPEN PRs only, so three later single-PR reads of a PR it cannot
-  // answer go through the governed ghJson/json door (#45418 merged-repair reconcile · #45695 rebuild view · #45932 landed facts).
+  // MAIN-RED-GH-GOVERNOR-PR-VIEW-RATCHET (12-15): the snapshot holds OPEN PRs only, so later single-PR reads of a PR it cannot
+  // answer go through the governed ghJson/json door (#45418 merged-repair reconcile · #45695 rebuild view · #45932 landed facts,
+  // #53867 fresh-body verification · #53406 review-gate state).
   // The old «0 calls» regex went red on main 12-12 and failed every focused gate that touches this directory. The ratchet now pins
-  // each call site to its named non-open reader: a new `pr view` anywhere else (an open-PR hot-path read) is still refused.
+  // each call site to its named single-PR reader: a new `pr view` anywhere else (an open-PR hot-path read) is still refused.
   // Whole-file scan (\s spans newlines — a call split as `['pr',\n 'view']` is still a site); a site is allowed only inside what a
   // named reader opens: a top-level function up to its closing `}` line · a const up to the next `;` at line end.
   const PR_VIEW = /['"]pr['"]\s*,\s*['"]view['"]/g;
   const READERS: readonly (readonly [RegExp, RegExp])[] = [
     [/export function landedPrFromGh\(/g, /\n\}\n/], // a MERGED PR's facts for the post-land window (#45932)
+    [/export function readFreshLandBody\(/g, /\n\}\n/], // final fresh-body verification for one PR (#53867)
+    [/function reviewGatePrFromGh\(/g, /\n\}\n/],      // authoritative state and merge facts for one PR (#53406)
     [/const readPr = deps\.readPr \?\? /g, /;\s*\n/],  // merged-repair reconcile: state ⊕ mergeCommit of a landed repair PR (#45418)
     [/const viewRebuildPr = /g, /;\s*\n/],               // rebuild-or-close: one PR re-read before a rebuild decision (#45695)
     [/const viewStackBase = /g, /;\s*\n/],              // stack rebind: the base PR, merged / closed included (#47532)

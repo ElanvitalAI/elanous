@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/AGENT-PATTERNS-DEBATE-AND-BOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-27 AGENT-PATTERNS-DEBATE-AND-BOARD",
+      "reason": "Grid captain leases and settles board work; a bounded debate reaches a decision or stops on an unchanged round."
+    }
+  }
+}

@@ -1,4 +1,10 @@
-graph_id: harness-gc
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: harness-gc
+  version: 1.0.0
+  layer: flow
+  purpose: Harness GC
+cap: L3
 loop:
   title: Harness GC
   root: 수호자
@@ -6,13 +12,12 @@ loop:
   owner: OP
   trigger:
     cron: '*/10 * * * *'
-    events: [manual]
-version: 1
-entry_node: tick
-terminal_nodes: [done, failed]
+    events: [ manual ]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - { node_id: tick, kind: agent, recipe: 'cmd:harness-gc-tick', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: tick, type: agent, recipe: 'cmd:harness-gc-tick', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, skipped: done, fail: failed, error: failed } }

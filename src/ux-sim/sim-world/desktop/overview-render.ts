@@ -24,8 +24,11 @@ export async function renderPwa(
   answer: (path: string, method: string, body: unknown, signal?: AbortSignal | null) => unknown,
   props: Record<string, unknown> = {},
   opts: { readonly url?: string; readonly userAgent?: string; readonly sessionId?: string; readonly pretendToBeVisual?: boolean;
+    /** What this person's browser already remembers when the page starts. */
+    readonly localStorage?: Readonly<Record<string, string>>;
     /** What the page sends over the chat connection (absent = the page has no connectAcp). */
-    readonly acpSend?: (method: string, params: unknown) => unknown } = {},
+    readonly acpSend?: (method: string, params: unknown) => unknown;
+    readonly terminalClient?: { connectAcp: (...args: never[]) => unknown }; readonly terminalBaseUrl?: string } = {},
 ): Promise<RenderedPage> {
   const component = (await import(modulePath))[exportName];
   const providerModule = '../../../../apps/pwa/src/components/providers/DaemonProvider.tsx';
@@ -39,8 +42,18 @@ export async function renderPwa(
   }
   if (opts.userAgent) Object.defineProperty(dom.window.navigator, 'userAgent', { value: opts.userAgent, configurable: true });
   dom.window.localStorage.setItem('elanous.pwa.debug.forward', 'off');
+  for (const [key, value] of Object.entries(opts.localStorage ?? {})) dom.window.localStorage.setItem(key, value);
   const oldWindow = globalThis.window;
   const oldDocument = globalThis.document;
+  const oldRaf = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+  const oldCancelRaf = Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame');
+  const oldFetch = globalThis.fetch;
+  if (opts.terminalClient) {
+    dom.window.HTMLCanvasElement.prototype.getContext = (() => null) as typeof dom.window.HTMLCanvasElement.prototype.getContext;
+    Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, value: (fn: () => void) => setTimeout(fn, 16) });
+    Object.defineProperty(globalThis, 'cancelAnimationFrame', { configurable: true, value: (id: ReturnType<typeof setTimeout>) => clearTimeout(id) });
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => String(input) === '/app/libghostty/ghostty-vt.wasm' ? Promise.reject(new Error('synthetic display')) : oldFetch(input, init)) as typeof fetch;
+  }
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
   // the page reads `navigator` (desktop window or browser tab): the runtime's own navigator must not answer for the page
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -59,7 +72,7 @@ export async function renderPwa(
   };
   const client = {
     fetchJson,
-    ...(opts.acpSend ? { connectAcp: () => ({ send: async (method: string, params: unknown) => opts.acpSend!(method, params) }) } : {}),
+    ...(opts.terminalClient ? { connectAcp: opts.terminalClient.connectAcp.bind(opts.terminalClient) } : opts.acpSend ? { connectAcp: () => ({ send: async (method: string, params: unknown) => opts.acpSend!(method, params) }) } : {}),
     fetchResponse: async (path: string, init?: RequestInit) => Response.json(await fetchJson(path, init)),
   };
   const root = createRoot(dom.window.document.getElementById('root')!);
@@ -67,7 +80,7 @@ export async function renderPwa(
   const settle = async () => { for (let i = 0; i < 3; i++) await wrappedAct(() => new Promise((r) => setTimeout(r, 0))); };
   const update = async (next: Record<string, unknown>) => {
     await wrappedAct(() => root.render(createElement(DaemonContext.Provider, {
-      value: { client, config: { baseUrl: '', token: '', provider: '' }, setConfig: () => {}, sessionId: opts.sessionId ?? '', setSessionId: () => {} } as never,
+      value: { client, config: { baseUrl: opts.terminalBaseUrl ?? '', token: '', provider: '' }, setConfig: () => {}, sessionId: opts.sessionId ?? '', setSessionId: () => {} } as never,
     }, createElement(component, next))));
     await settle();
   };
@@ -78,6 +91,11 @@ export async function renderPwa(
       await wrappedAct(() => root.unmount());
       Object.assign(globalThis, { window: oldWindow, document: oldDocument, IS_REACT_ACT_ENVIRONMENT: false });
       if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator); else delete (globalThis as { navigator?: unknown }).navigator;
+      if (opts.terminalClient) {
+        if (oldRaf) Object.defineProperty(globalThis, 'requestAnimationFrame', oldRaf); else Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
+        if (oldCancelRaf) Object.defineProperty(globalThis, 'cancelAnimationFrame', oldCancelRaf); else Reflect.deleteProperty(globalThis, 'cancelAnimationFrame');
+        globalThis.fetch = oldFetch;
+      }
       dom.window.close();
     },
   };

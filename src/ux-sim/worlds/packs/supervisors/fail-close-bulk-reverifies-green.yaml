@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FAIL-CLOSE-BULK-REVERIFIES-GREEN
+    module: src/ux-sim/sim-world/supervisors/fail-close-bulk-reverifies-green.ts

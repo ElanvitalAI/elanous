@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { runRehearsal } from '../../../land-graph/rtcu-rehearsal-lane.js';
 import { replay } from '../desktop/rtcu-real-machine-spike.js';
@@ -53,11 +53,75 @@ export async function proveRehearsal(root: string) {
   return { runs: starts, overlap, competing: 'blocked', failure: 'retained-lock' };
 }
 
+export async function proveRehearsalEdge(root: string) {
+  const failoverRoot = join(root, 'failover');
+  mkdirSync(failoverRoot, { recursive: true });
+  const args = replay(failoverRoot, 138, pass);
+  const templateHost = args.hosts.find(h => !h.hq)!;
+  const hosts = [
+    { ...templateHost, host: 'parallels-x64', tags: [...templateHost.tags, 'cloud:azure', 'arch:x86_64', 'lane:rtcu-rehearsal'] },
+    { ...templateHost, host: 'azure-x64', tags: [...templateHost.tags, 'cloud:azure', 'arch:x86_64', 'lane:rtcu-rehearsal'] },
+  ];
+  const probed: string[] = [];
+  const failoverOut = await runRehearsal({
+    ...args,
+    hosts,
+    transport(alias: string, dir: string) {
+      const real = replay(failoverRoot, 138, pass).transport('host-a', dir);
+      return {
+        ...real,
+        async probe() {
+          probed.push(alias);
+          if (alias === 'parallels-x64') throw new Error('EHOSTUNREACH: parallels-x64 unreachable');
+        },
+      };
+    },
+  });
+  assert.equal(failoverOut.result, 'pass');
+  assert.equal(failoverOut.host, 'azure-x64');
+  assert.equal('rounds' in failoverOut && Array.isArray(failoverOut.rounds) && failoverOut.rounds.length, 3);
+  assert(probed.includes('parallels-x64'));
+
+  const queueRoot = join(root, 'queue');
+  mkdirSync(queueRoot, { recursive: true });
+  const qArgs = replay(queueRoot, 139, pass);
+  const qHosts = [{ ...templateHost, host: 'azure-x64', tags: [...templateHost.tags, 'cloud:azure', 'arch:x86_64', 'lane:rtcu-rehearsal'] }];
+  let qActive = 0, qOverlap = 0, qStarts = 0;
+  const qInput = (pr: number) => ({
+    ...replay(queueRoot, pr, pass),
+    hosts: qHosts,
+    transport(alias: string, dir: string) {
+      const real = replay(queueRoot, pr, pass).transport('host-a', dir);
+      return {
+        ...real,
+        async deploy(steps: Parameters<typeof real.deploy>[0], settings: Parameters<typeof real.deploy>[1]) {
+          qStarts++;
+          qActive++;
+          if (qActive > 1) qOverlap++;
+          await new Promise(r => setTimeout(r, 5));
+          await real.deploy(steps, settings);
+        },
+        async fetch(files: string[]) { await real.fetch(files); qActive--; },
+      };
+    },
+  });
+  const queued = await Promise.all([runRehearsal(qInput(139)), runRehearsal(qInput(140))]);
+  for (const res of queued) {
+    assert.equal(res.result, 'pass');
+    assert.equal('rounds' in res && Array.isArray(res.rounds) && res.rounds.length, 3);
+  }
+  assert.equal(qStarts, 6);
+  assert.equal(qOverlap, 0);
+  assert.equal(qActive, 0);
+  return { failoverHost: failoverOut.host, queuedRuns: queued.length, qStarts, qOverlap };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-RTCU-AZURE-X64-REHEARSAL-LANE-PROOF',
   title: 'Three serial Azure x64 lane rounds with zero overlap and fail-closed handoff',
   async run(ctx) {
     ctx.recorder.event('rtcu.rehearsal', await proveRehearsal(ctx.universeRoot));
+    ctx.recorder.event('rtcu.rehearsal.edge', await proveRehearsalEdge(join(ctx.universeRoot, 'edge')));
     return { ok: true };
   },
 }];

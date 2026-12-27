@@ -10,21 +10,25 @@ import { useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { LayoutGrid, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useWords } from '@/lib/screen-words';
+import { useKeysHere, useWords } from '@/lib/screen-words';
 import { DESKTOP_MENU_TREE } from '@/lib/desktop-menu-tree';
 import { DESKTOP_UTILITIES } from '@/lib/desktop-utilities';
 import { desktopModeView, DESKTOP_MODE_QUERY, SELECT_DESKTOP_MODE_EVENT, type DesktopSpace } from '@/lib/desktop-space';
 import { PinnedApps } from '@/components/apps/PinnedApps';
+import { HeadquartersEntry } from '@/components/hq/HeadquartersEntry';
 import { desktopRailOwner, desktopRailRows, desktopRailTarget, type DesktopRailEntry, type DesktopRailRow } from '../../../../../src/maturity/desktop-menu-tree';
 import { shownUtilities, utilityHref } from '../../../../../src/maturity/desktop-utilities';
 import { WSL_SETUP_URL } from '../../../../../src/ui/windows-limited-mode';
 import { useLimitedMode, WslBadge, wslBadgeText } from './LimitedModeBanner';
 import { DESKTOP_RAIL_EXTRA_ITEMS, SIDEBAR_NAV_ITEMS } from './sidebar-nav-items';
+import { mayUseFeature } from '../../../../../src/members/feature-access-rules';
+import type { FeatureViewer } from '../../../../../src/members/feature-access-rules';
 
 /** An item without an emoji (an advanced route) keeps its screen icon. */
 const SCREEN_ICON: ReadonlyMap<string, LucideIcon> = new Map([...DESKTOP_RAIL_EXTRA_ITEMS, ...SIDEBAR_NAV_ITEMS].map((item) => [item.href, item.icon]));
 
 interface Props {
+  viewer?: FeatureViewer;
   current: string;
   search: string;
   compact: boolean;
@@ -56,19 +60,23 @@ function readBrowserTurn(): string | null {
   return typeof v === 'string' && v ? v : null;
 }
 
-export function DesktopRail({ current, search, compact, advanced, enterprise, desktopMode, needsYou, onNavigate, onAction }: Props) {
-  const t = useWords();
+export function DesktopRail({ current, search, compact, advanced, enterprise, desktopMode, needsYou, onNavigate, onAction, viewer }: Props) {
+  const t = useWords(), keys = useKeysHere();
   const limited = useLimitedMode();
   const browserTurn = useSyncExternalStore(subscribeBrowserTurn, readBrowserTurn, () => null);
   const badgeFor = (route: string, capability?: string) => wslBadgeText(limited.mode, limited.locale, route, capability);
   const context = { advanced, enterprise };
-  const rows = desktopRailRows(DESKTOP_MENU_TREE, context);
-  const utilities = shownUtilities(DESKTOP_UTILITIES, context);
+  const baseRows = desktopRailRows(DESKTOP_MENU_TREE, context);
+  const featureId = (entry: DesktopRailEntry) => entry.action ? entry.id : entry.route.slice(1); // 출처: desktop routes start with '/'.
+  const filterRows = (rows: readonly DesktopRailRow[]) => rows.filter(({ entry }) => mayUseFeature(featureId(entry), viewer).allowed)
+    .map(({ entry, inside }) => ({ entry, inside: inside.filter(child => mayUseFeature(child.route.slice(1), viewer).allowed) })); // 출처: desktop routes start with '/'.
+  const rows = { top: filterRows(baseRows.top), bottom: filterRows(baseRows.bottom) };
+  const utilities = shownUtilities(DESKTOP_UTILITIES, context).filter(u => mayUseFeature(u.id, viewer).allowed);
   const project = new URLSearchParams(search).get('project');
   // «You are here»: the cells page (/chat) answers by its mode (Chat or Terminal); /utility by Utilities; else the owner.
   const here = current === '/chat' ? (desktopModeView(desktopMode).activeEntry === '/term' ? 'terminal' : 'chats')
     : current === '/utility' || utilities.some((u) => !utilityHref(u).startsWith('/utility') && current === utilityHref(u).replace(/\/+$/, '')) ? 'utilities'
-      : desktopRailOwner(DESKTOP_MENU_TREE, current)?.id;
+      : desktopRailOwner(DESKTOP_MENU_TREE, current === '/bots/detail' ? '/bots' : current)?.id;
 
   const glyph = (entry: DesktopRailEntry, active: boolean) => {
     if (entry.emoji) return <span aria-hidden data-rail-emoji className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[15px] leading-none">{entry.emoji}</span>;
@@ -91,8 +99,9 @@ export function DesktopRail({ current, search, compact, advanced, enterprise, de
     const badge = (entry.id === 'home' || entry.route === '/work') && needsYou > 0;
     // Action rows use their policy ID as the capability ID (Browser shares the Chat route).
     const wslBadge = badgeFor(entry.route, entry.action ? entry.id : undefined);
-    const name = t(entry.label);
-    const title = entry.disabled ? t('{name} — coming soon', { name }) : entry.shortcut ? `${name} (${entry.shortcut})` : name;
+    const state = mayUseFeature(featureId(entry), viewer).state;
+    const name = `${t(entry.label)}${state === 'preview' ? ` · ${t('Preview')}` : state === 'hidden' ? ` · ${t('Not yet public')}` : ''}`;
+    const title = entry.disabled ? t('{name} — coming soon', { name }) : entry.shortcut ? `${name} (${keys(entry.shortcut)})` : name;
     let control;
     if (entry.disabled) {
       // Inert: drawn and focusable (it is on the canonical screen) but a click or Enter does nothing.
@@ -117,7 +126,7 @@ export function DesktopRail({ current, search, compact, advanced, enterprise, de
       const actionTitle = turn ? `${title} · ${t(turn)}` : title;
       control = (
         <button type="button" data-el={`desktop.rail.${entry.id}`} data-elanous-rail-action={entry.id} data-browser-turn={turn ? '1' : undefined} onClick={() => onAction(entry)} title={actionTitle} aria-label={turn ? `${name}, ${t('My turn')}` : title}
-          aria-keyshortcuts={entry.shortcut === '⌘⇧B' ? 'Meta+Shift+B' : undefined} className={rowClass(false)}>
+          aria-keyshortcuts={entry.shortcut === '⌘⇧B' ? (keys('⌘⇧B') === '⌘⇧B' ? 'Meta+Shift+B' : 'Control+Shift+B') : undefined} className={rowClass(false)}>
           {glyph(entry, false)}
           {!compact && name}
           {turn && (
@@ -125,7 +134,7 @@ export function DesktopRail({ current, search, compact, advanced, enterprise, de
               {compact ? '!' : t('My turn')}
             </span>
           )}
-          {!compact && !turn && entry.shortcut && <kbd className="ml-auto text-[10px] text-sidebar-foreground/50">{entry.shortcut}</kbd>}
+          {!compact && !turn && entry.shortcut && <kbd className="ml-auto text-[10px] text-sidebar-foreground/50">{keys(entry.shortcut)}</kbd>}
         </button>
       );
     } else {
@@ -154,8 +163,11 @@ export function DesktopRail({ current, search, compact, advanced, enterprise, de
     }
     const open = active && !compact;
     const insideLinks = entry.id === 'utilities'
-      ? utilities.map((u) => ({ id: u.id, label: t(u.title), href: utilityHref(u), on: current === '/utility' ? new URLSearchParams(search).get('id') === u.id : current === utilityHref(u).replace(/\/+$/, '') }))
-      : inside.map((child) => ({ id: child.id, label: t(child.label), href: child.route, on: current === child.route }));
+      ? utilities.map((u) => {
+        const state = mayUseFeature(u.id, viewer).state;
+        return { id: u.id, emoji: undefined, label: `${t(u.title)}${state === 'preview' ? ` · ${t('Preview')}` : state === 'hidden' ? ` · ${t('Not yet public')}` : ''}`, href: utilityHref(u), on: current === '/utility' ? new URLSearchParams(search).get('id') === u.id : current === utilityHref(u).replace(/\/+$/, '') };
+      })
+      : inside.map((child) => ({ id: child.id, emoji: child.emoji, label: t(child.label), href: child.route, on: current === child.route || current.startsWith(`${child.route}/`) }));
     return (
       <li key={entry.id} className="group/nav relative" data-rail-row={entry.id}>
         {control}
@@ -171,7 +183,7 @@ export function DesktopRail({ current, search, compact, advanced, enterprise, de
                     target={label ? '_blank' : undefined} rel={label ? 'noreferrer' : undefined}
                     className={cn('flex items-center rounded px-2 py-1 text-xs transition-colors',
                       link.on ? 'bg-primary/10 font-semibold text-foreground' : 'text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground')}>
-                    {link.label}
+                    {link.emoji && <span aria-hidden className="mr-1">{link.emoji}</span>}{link.label}
                     {label && <WslBadge label={label} />}
                     {link.href === '/work' && needsYou > 0 && <span className="ml-auto rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold leading-4 text-black">{needsYou}</span>}
                   </Control>
@@ -182,6 +194,8 @@ export function DesktopRail({ current, search, compact, advanced, enterprise, de
         )}
         {/* DESKTOP-APPS-FIND-RUN — the last apps run, pinned under Apps (one click runs again). */}
         {!compact && entry.route === '/apps' && <PinnedApps onNavigate={onNavigate} />}
+        {/* HQ-MENU — under Chat, only on the headquarters owner's screen. */}
+        {entry.id === 'chats' && <HeadquartersEntry variant={compact ? 'rail' : 'row'} onNavigate={onNavigate} />}
       </li>
     );
   };

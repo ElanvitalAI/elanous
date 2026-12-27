@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CORE-FINDINGS-RESOURCE-LEDGER-REST-E1
+    module: src/ux-sim/sim-world/supervisors/core-findings-resource-ledger-rest-e1.ts

@@ -61,9 +61,12 @@ const nextConfig: NextConfig = {
   // DESKTOP-PANE-SPLIT — a policy pack (graphs/policies/*.yaml) imported by a page arrives as its text; the page parses it
   // (pane-split-state.ts). One file, one set of numbers for els and the desktop terminal page.
   webpack: (config: {
+    cache?: unknown;
     module: { rules: unknown[] };
-    resolve: { extensionAlias?: Record<string, string | string[]> };
+    resolve?: { extensionAlias?: Record<string, string | string[]> };
   }) => {
+    if (process.env.ELANOUS_PWA_NO_BUILD_CACHE === '1') config.cache = false;
+    config.resolve ??= {};
     config.resolve.extensionAlias = {
       ...config.resolve.extensionAlias,
       '.js': ['.ts', '.tsx', '.js'],

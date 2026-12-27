@@ -1,0 +1,11 @@
+keys:
+  dispatch.yaml#fleet_line.ttl_min: { type: int, min: 5, max: 120, owner: TC, reach: headquarters }   # FLEET-PLACES-BY-THE-DSP-LINE
+  dispatch.yaml#fleet_line.front_max: { type: int, min: 0, max: 40, owner: TC, reach: headquarters }
+  dispatch.yaml#fleet_line.front_ttl_min: { type: int, min: 5, max: 480, owner: TC, reach: headquarters }
+  dispatch.yaml#fleet_line.host_room_rounds: { type: int, min: 1, max: 20, owner: TC, reach: headquarters }
+  dispatch.yaml#fleet_line.board_p0.no_front_min: { type: int, min: 0, max: 10080, owner: TC, reach: headquarters }
+  dispatch.yaml#fleet_line.board_p0.max: { type: int, min: 0, max: 200, owner: TC, reach: headquarters }
+  dispatch.yaml#fleet_line.board_p0.share: { type: number, min: 0, max: 1, owner: TC, reach: headquarters }
+  dispatch.yaml#fleet_line.board_p0.per_kind.*: { type: int, min: 0, max: 100, owner: TC, reach: headquarters }
+  dispatch.yaml#fleet_line.urgent.max: { type: int, min: 0, max: 40, owner: TC, reach: headquarters }   # URGENT-IS-A-RULE-NOT-AN-ASK
+  dispatch.yaml#fleet_line.urgent.ttl_min: { type: int, min: 5, max: 1440, owner: TC, reach: headquarters }

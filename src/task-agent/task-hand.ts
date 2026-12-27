@@ -1315,7 +1315,7 @@ async function launchThroughMakeCode(input: {
       runId: graphRunId,
       input: { ask: input.card.text, prior: {},
         context: { cardId: input.card.id, harnessRunId: input.runId, launchId: input.launchId, ...(input.cwd ? { worktree: input.cwd } : {}) } },
-      quiet: true,
+      quiet: true, madeByUs: true,
       deps: { growthScope: 'task-agent', inProcessHandlers: { [MAKE_CODE_HANDLER]: handler } },
     });
   } catch (error) { graphError = error; }
@@ -1771,7 +1771,7 @@ export async function handTask(opts: HandTaskOptions): Promise<HandTaskResult> {
       state = await (opts.graphRunner ?? runGraph)(graphRunPath, {
         runId,
         input: { ask: text, context: project ? { worktree: project.target } : {}, prior: {} },
-        quiet: true,
+        quiet: true, madeByUs: true,
         deps: { growthScope: 'task-agent' },
       });
     } catch (error) {

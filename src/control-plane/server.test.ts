@@ -350,7 +350,14 @@ test('NEXUS boot starts the separate authenticated control listener and releases
     expect((await fetch(liveUrl)).status).toBe(401);
     const authorized = await fetch(liveUrl, { headers: { Authorization: `Bearer ${tokens.query}` } });
     expect(authorized.status).toBe(200);
-    expect(await authorized.json()).toEqual({ resources: [] });
+    const resources = await authorized.json();
+    expect(resources.resources).toHaveLength(1);
+    expect(resources.resources[0]).toMatchObject({
+      id: 'instance:msg-sse',
+      kind: 'instance',
+      name: 'msg-sse',
+      attrs: { resident: true },
+    });
     finish();
     await boot;
     await expect(fetch(liveUrl)).rejects.toThrow();

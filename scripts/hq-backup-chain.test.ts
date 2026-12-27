@@ -1,3 +1,4 @@
+import { readGraphFile } from '../src/graph-v2/graph-document.js';
 import * as fs from 'node:fs';
 import { cronMin } from '../src/ux-sim/sim-world/supervisors/hq-backup-incr-rpo-gap';
 import { haveTools, proveBackupRecovery, universe } from './hq-backup-chain.test-fixture';
@@ -42,7 +43,7 @@ describe('policy', () => {
   });
   test('triggers carry the policy crons (one source) and run the chain from the reference tree as GUARDIAN', () => {
     const cron = (name: string, arg: string) => {
-      const y = Bun.YAML.parse(readFileSync(join(REPO, `graphs/triggers/hq-backup-chain-${name}.yaml`), 'utf8')) as any;
+      const y = readGraphFile(join(REPO, `graphs/triggers/hq-backup-chain-${name}.yaml`)) as any;
       expect(y.loop.owner).toBe('GUARDIAN');
       expect(y.nodes[0].input.command).toContain(`scripts/hq-backup-chain.ts ${arg}`);
       // no human gcloud account: the ops shim sets CLOUDSDK_CONFIG to the automation SA (OPS-NO-HUMAN-REAUTH)

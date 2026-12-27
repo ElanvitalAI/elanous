@@ -2,7 +2,7 @@ import { cellWriterLeasePath, fileLeaseStore, foldLeases } from '../../nexus/cel
 import { brainOf, loadWorkerProfilePolicy } from '../../worker/profile.js';
 import { prCellIds, evidencePrNumbers } from '../cell-busy/index.js';
 import { readSupplyLedger, supplyLedgerPath } from '../supply-requisition/ledger.js';
-import { authorFamilies, type ReviewMixPolicy, type Reviewer } from './index.js';
+import { type ReviewMixPolicy, type Reviewer } from './index.js';
 
 export const authorFields = 'headRefName,commits,headRefOid,title,body';
 
@@ -45,7 +45,7 @@ export function reviewAuthors(root: string, pr: number, src: ReturnType<typeof a
   for (const row of leases) cells.add(row.cell);
   const receipts = cells.size ? readSupplyLedger(supplyLedgerPath(root)).filter(row =>
     row.kind === 'receipt' && row.workKind === 'implement' && cells.has(row.goalId)) : [];
-  if (!leases.length && !receipts.length) return authorFamilies(src, policy);
+  if (!leases.length && !receipts.length) return [];
 
   const profile = loadWorkerProfilePolicy();
   if (!profile) throw new Error('Worker brain policy unavailable');

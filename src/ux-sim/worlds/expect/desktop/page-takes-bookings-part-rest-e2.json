@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAGE-TAKES-BOOKINGS-PART-REST-E2": {
+      "expect": "green",
+      "reason": "Changes: tests only — the real works door saves one booking for the owner; this scene neither repairs nor exercises page takedown or subsequent retention.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

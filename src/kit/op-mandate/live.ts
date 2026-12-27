@@ -4,6 +4,7 @@
 // `--plan` prints the tick without running the door (a person reading it, never the trigger).
 // Facts this reader cannot observe yet (guardian brain windows · harmful acts · ledger split · turn/act counts) stay null and are
 // listed in `unobserved` — never a guessed symptom.
+import { originLine, readHqRelief } from '../host-load-relief/hq.js';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
@@ -24,7 +25,7 @@ import type { ActPort } from '../elan-organ/act-doors.js';
 import type { FlowFacts } from './flow-audit.js';
 import { runFlowAudit } from './flow-audit-live.js';
 import { mainGoalWords } from '../op-phase/goal-live.js';
-import { busiest, ceoTick, starters, groupLoadCauses, loadMandate, type CeoFacts, type CeoTickRow, type HqCauseSample, type HqTui, type Mandate } from './index.js';
+import { busiest, ceoTick, starters, groupLoadCauses, loadMandate, type CeoFacts, type CeoTickRow, type UnsentOrder, type HqCauseSample, type HqTui, type Mandate } from './index.js';
 
 import { sendOrder } from '../../msg/order-routes.js';
 import { tickRunning, verifyRevivals, type RevivalProbe } from './revival.js';
@@ -41,8 +42,6 @@ export function readTicks(root: string, m: Mandate): CeoTickRow[] {
   return readFileSync(p, 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l) as CeoTickRow]; } catch { return []; } });
 }
 
-/** the door did not finish: not started (null) or killed at the deadline (124 · 137 · 143). The CLI refusing an order is another code. */
-const cutShort = (rc: number | null): boolean => rc === null || rc === 124 || rc === 137 || rc === 143; // not-policy: exit codes
 export type Door = (argv: readonly string[]) => { rc: number | null; out: string };
 export interface LiveFactsPorts {
   /** reads that failed or came back as broken JSON in this tick — written on the row, so «nothing there» is never confused with «not read» */
@@ -52,6 +51,7 @@ export interface LiveFactsPorts {
   readonly loadPerCpu?: () => number;
   readonly hqCauses?: (m: Mandate) => HqCauseSample[];
   readonly hqTop?: () => readonly string[];
+  readonly hqUnobserved?: () => number | undefined;
   readonly hqUnread?: () => string | undefined;
   /** hand TUI sessions on this host (default none — the live main reads `side ls --json --local`) */
   readonly tuis?: () => HqTui[];
@@ -115,7 +115,7 @@ export function readMeasuredCpuShares(root: string): { present: boolean; samples
 
 /** live cause reader: measured CPU share ledger ⊕ `ps -Ao pid=,ppid=,pcpu=,command=` ⊕ hand TUI sessions →
  *  groupLoadCauses. A read failure reports via onUnread. */
-export function readHqCauses(m: Mandate, tuis: readonly HqTui[] = [], o: { stateRoot?: string; hqRoot?: string; ps?: () => string | null; onTop?: (top: string[]) => void; onUnread?: (why: string) => void } = {}): HqCauseSample[] {
+export function readHqCauses(m: Mandate, tuis: readonly HqTui[] = [], o: { stateRoot?: string; hqRoot?: string; ps?: () => string | null; onTop?: (top: string[]) => void; onUnobserved?: (count: number) => void; onUnread?: (why: string) => void } = {}): HqCauseSample[] {
   const p = m.hq_overload;
   const ledger = o.stateRoot ? readMeasuredCpuShares(o.stateRoot) : { present: false, samples: [] as HqCauseSample[] };
   if (ledger.unread) {
@@ -134,6 +134,7 @@ export function readHqCauses(m: Mandate, tuis: readonly HqTui[] = [], o: { state
     o.onUnread?.('could not read ps');
   }
   const procs = String(out ?? '').split('\n').flatMap(l => { const x = /^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(.*)$/u.exec(l); return x ? [{ pid: Number(x[1]), ppid: Number(x[2]), pcpu: Number(x[3]), cmd: x[4]! }] : []; });
+  if (!psFailed) o.onUnobserved?.(String(out).split('\n').filter(l => /^\s*\d+\s+\d+\s+/u.test(l) && !/^\s*\d+\s+\d+\s+[\d.]+\s+.+$/u.test(l)).length);
   o.onTop?.([...busiest(procs, p.top), ...starters(procs, p.top)]);
   const seats = join(o.hqRoot ?? (process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot()), p.worktrees.seats); // the HQ root convention (instance/work-root)
   const worktrees = existsSync(seats) ? readdirSync(seats).flatMap(seat => {
@@ -191,13 +192,15 @@ export function liveFacts(root: string, m: Mandate, nowMs: number, ports: LiveFa
       if (observed.rebooting || observed.unresponsive || loadPerCpu < m.hq_overload.load_per_cpu) return observed;
       let top: readonly string[] = [];
       let loadUnread: string | undefined;
+      let unobserved: number | undefined;
       let seen: readonly HqCauseSample[] = [];
       if (ports.hqCauses) {
         try { seen = ports.hqCauses(m); loadUnread = ports.hqUnread?.(); } catch (e) { loadUnread = `could not read hqCauses: ${String(e).slice(0, 80)}`; }
       } else {
-        seen = readHqCauses(m, ports.tuis ? ports.tuis() : [], { stateRoot: root, onTop: t => { top = t; }, onUnread: w => { loadUnread = w; } });
+        seen = readHqCauses(m, ports.tuis ? ports.tuis() : [], { stateRoot: root, onTop: t => { top = t; }, onUnobserved: n => { unobserved = n; }, onUnread: w => { loadUnread = w; } });
       }
       top = ports.hqTop?.() ?? top;
+      unobserved = ports.hqUnobserved?.() ?? unobserved;
       // CEO-ORDER-CARRY: a sweep that looked at every folder and may remove none cannot lower the load. It gives its place to the next
       // cause for one cooldown, then looks again (12-22: 81 folders, 0 removable, first in the ranking on every tick).
       const rest = (m.hq_overload.reissue?.cooldown_min ?? 0) * 60_000; // not-policy: unit conversion
@@ -214,10 +217,11 @@ export function liveFacts(root: string, m: Mandate, nowMs: number, ports: LiveFa
         // a decline holds from its own time: every order posted within two hold windows is read (a late reply to an older order still
         // counts) — no count cap: the cooldown already bounds posts to one per cause ⊕ owner per cooldown_min
         const sent = prevRows.filter(r => nowMs - Date.parse(r.at) <= 2 * rg.decline_hold_min * 60_000) // not-policy: unit conversion
-          .flatMap(r => r.heal?.orders ?? []).filter(o => !o.held && !o.failed && typeof o.msgId === 'number');
-        for (const o of sent) for (const r of ports.replies(o.msgId!)) if (re.test(r.body)) declines.push({ cause: o.cause, atMs: r.atMs });
+          .flatMap(r => [...[r.heal, ...(r.also ?? [])].flatMap(h => h?.orders ?? []).filter(o => !o.held && !o.failed), ...(r.resent ?? []).filter(o => o.rc === 0)]);
+        for (const o of sent) if (typeof o.msgId === 'number') for (const r of ports.replies(o.msgId)) if (re.test(r.body)) declines.push({ cause: o.cause, atMs: r.atMs });
       }
-      return { ...observed, causes, ...(loadUnread ? { loadUnread } : {}), top, openCells, declines };
+      const origins = readHqRelief(root, nowMs).origins.slice(0, m.hq_overload.top).map(originLine); // HQ-LOAD-WATCH-HEALS: measured by the guardian
+      return { ...observed, causes, ...(origins.length ? { origins } : {}), ...(unobserved !== undefined ? { unobserved } : {}), ...(loadUnread ? { loadUnread } : {}), top, openCells, declines };
     })(),
     elans: elans.map(e => ({ ...e, waitingSince: waits?.get(m.revival.triggers?.[e.address] ?? ''), failure: errors?.get(m.revival.triggers?.[e.address] ?? '') })),
     kpis: [
@@ -385,10 +389,16 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
   const m = o.mandate ?? loadMandate(undefined, opKnobs(o.root));
   const prev = readTicks(o.root, m);
   // CEO-ORDER-CARRY: an order the last tick made but had no time to post goes out first, before any fact read can spend the deadline again.
-  // It is saved in that tick's row. Older than order_due_min it is dropped: the world it was made for has passed.
-  const day = 24 * 3_600_000; // not-policy: unit conversion
-  const openCells = new Set(prev.filter(r => o.nowMs - Date.parse(r.at) < day).flatMap(r => r.routed ?? []).flatMap(r => r.cell ?? []));
+  // It is saved in that tick's row and goes the same way as a new order. Past its time it is not sent: the world it was made for has
+  // passed, and the Director hears once that nobody got it.
+  let unsent: UnsentOrder[] = []; const resent: NonNullable<CeoTickRow['resent']> = []; const undelivered: NonNullable<CeoTickRow['undelivered']> = [];
   const pendingResent: NonNullable<CeoTickRow['pendingOrders']> = [];
+  const day = 24 * 3_600_000; // not-policy: unit conversion
+  const cardOut = (list: 'undelivered' | 'pendingOrders', cause: string) =>
+    prev.some(r => o.nowMs - Date.parse(r.at) < day && r[list]?.some(y => y.carded && y.cause === cause));
+  for (const x of prev.at(-1)?.undelivered ?? []) if (!x.carded && !cardOut('undelivered', x.cause)) undelivered.push({ ...x });
+  const openCells = new Set(prev.filter(r => o.nowMs - Date.parse(r.at) < day).flatMap(r => r.routed ?? []).flatMap(r => r.cell ?? []));
+  const routedNow: NonNullable<CeoTickRow['routed']>[number][] = [];
   const recordOrderInto = (target: NonNullable<CeoTickRow['pendingOrders']>, owner: string, argv: readonly string[], result: ReturnType<Door>, cause?: string) => {
     if (o.rawOrderDoor) return result;
     const body = argv.indexOf('--body');
@@ -397,33 +407,32 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
     target.push({ owner, body: argv[body + 1]!, reason: 'no-act-door', rc: result.rc, ...(cause ? { cause } : {}) });
     return { rc: 0, out: `Order pending for ${owner} (no-act-door, rc 2)` };
   };
-  const unsent: NonNullable<CeoTickRow['unsent']> = []; const resent: NonNullable<CeoTickRow['resent']> = [];
-  // ORDER-REACHES-WHO-CAN: the order goes to the owner of the act that ends the symptom, or opens the cell that builds that act. A
-  // carried order takes the same way, so a search that was cut short becomes its cell and not a letter to the owner.
-  const routedNow: NonNullable<CeoTickRow['routed']>[number][] = [];
   const send = (argv: readonly string[], symptom: string) => {
     const { routed, ...r } = sendOrder(o.door!, argv, symptom, { version: o.version, openCells });
     if (routed) { routedNow.push(routed); if (routed.cell) openCells.add(routed.cell); }
     return r;
   };
   if (o.door) for (const x of prev.at(-1)?.unsent ?? []) {
-    if (o.nowMs - Date.parse(x.at) > 2 * m.order_due_min * 60_000) continue; // not-policy: unit conversion
+    if (o.nowMs - Date.parse(x.at) > 2 * m.order_due_min * 60_000) {
+      if (!undelivered.some(y => y.owner === x.owner && y.cause === x.cause)) undelivered.push({ owner: x.owner, cause: x.cause, rc: x.rc ?? null });
+      continue;
+    } // not-policy: unit conversion
     const r = send(x.argv, x.symptom ?? x.cause);
-    if (cutShort(r.rc)) { unsent.push(x); continue; }
+    const id = /#(\d+)/u.exec(r.out)?.[1];
     const recorded = recordOrderInto(pendingResent, x.owner, x.argv, r, x.cause);
-    if (recorded.rc !== 0) {
-      unsent.push(x);
-      const body = x.argv.indexOf('--body');
-      if (recorded.rc !== null && body >= 0 && x.argv[body + 1]) pendingResent.push({ owner: x.owner, body: x.argv[body + 1]!, reason: 'send-failed', rc: recorded.rc, cause: x.cause });
-    }
-    resent.push({ owner: x.owner, cause: x.cause, rc: recorded.rc });
+    if (recorded.rc !== 0) unsent.push({ ...x, rc: recorded.rc });
+    resent.push({ owner: x.owner, cause: x.cause, rc: recorded.rc, ...(id ? { msgId: Number(id) } : {}) });
   }
   const facts = liveFacts(o.root, m, o.nowMs, o.ports, prev);
   let row = ceoTick({ facts, mandate: m, prev, nowMs: o.nowMs, version: o.version, ...(o.noReader ? { noReader: o.noReader } : {}) }) as RecoveryTick & { rc?: number | null; out?: string; unobserved?: string[]; decide?: { rows: Pick<DecisionRow, 'key' | 'kind' | 'subject' | 'tier' | 'reason' | 'rc'>[]; digest: DecideResult['digest']; deferred: number; progress: boolean } };
   // not-landed = the reader exists only after that PR lands (the guardian world rows) — never a guessed symptom meanwhile
   row.unobserved = [...facts.kpis.filter(k => k.value === null).map(k => `kpis.${k.name} (not read)`), ...['guardian.brainExhausted', 'guardian.harmful', 'guardian.ledgerSplit', 'guardian.turns'].map(k => `${k} (not-landed: guardian world rows #44547)`)]
     .concat(['patterns (not-landed: org sensor OP-ELAN-ORG-SENSOR)', 'budgetOverrun (not-landed: quartermaster bill #44547)']);
-  for (const x of [row.heal, ...(row.also ?? [])].flatMap(h => h?.orders ?? [])) if (!x.held && resent.some(r => r.rc === 0 && r.cause === x.cause && r.owner === x.owner)) x.held = 'resent';
+  // the order is on its way already (its message id is on row.resent, where the next ticks look for a decline)
+  for (const x of [row.heal, ...(row.also ?? [])].flatMap(h => h?.orders ?? [])) {
+    const out = x.held ? undefined : resent.find(r => r.cause === x.cause && r.owner === x.owner);
+    if (out) { x.held = 'resent'; if (out.msgId) x.msgId = out.msgId; }
+  }
   let revivalHandled = false;
   if (o.door) {
     if (row.heal?.revive || prev.at(-1)?.reviveRows?.some(r => r.verify !== 'revived')) {
@@ -437,17 +446,24 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
     // without guessing an act or treating other CLI errors (also rc 2) as a successful handoff.
     const recordOrder = (owner: string, argv: readonly string[], result: ReturnType<Door>, cause?: string) =>
       recordOrderInto((row.pendingOrders ??= []), owner, argv, result, cause);
+    // An order nobody received stays on the row, whatever the reason: cut by the deadline (rc null · 143) or refused by the door.
+    const settle = (owner: string, cause: string, symptom: string, argv: readonly string[], raw: ReturnType<Door>) => {
+      const r = recordOrder(owner, argv, raw, cause);
+      const first = unsent.find(u => u.cause === cause && u.owner === owner);
+      unsent = unsent.filter(u => u !== first);
+      if (r.rc !== 0) unsent.push({ owner, cause, symptom, argv, at: first?.at ?? row.at, rc: r.rc });
+      return r;
+    };
     const sendHeal = (h: NonNullable<CeoTickRow['heal']>): { rc: number | null; out: string }[] => {
       if (h.held) return [{ rc: 0, out: `${h.key} held ${h.held}` }];
       if (h.orders) { // HQ overload: one order per ranked cause · a held one (open cell · cooldown · declined) is not sent
         const held = h.orders.filter(x => x.held).map(x => `${x.cause}→${x.owner} held ${x.held}`);
         const sent = h.orders.filter(x => !x.held && !x.decide).map(x => {
-          const r = send(x.argv, x.cause);
+          const r = send(x.argv, h.search ?? x.cause);
           const id = /#(\d+)/u.exec(r.out)?.[1];
           if (r.rc !== 0) x.failed = `rc ${r.rc}`;
           else if (id) x.msgId = Number(id);
-          if (cutShort(r.rc) && !unsent.some(u => u.cause === x.cause && u.owner === x.owner)) unsent.push({ owner: x.owner, cause: x.cause, argv: x.argv, at: row.at });
-          return recordOrder(x.owner, x.argv, r, x.cause);
+          return settle(x.owner, x.cause, x.cause, x.argv, r);
         });
         return held.length ? [...sent, { rc: 0, out: held.join(' · ') }] : sent;
       }
@@ -458,9 +474,9 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
         const id = /#(\d+)/u.exec(result.out)?.[1];
         if (id) h.msgId = Number(id);
       }
-      if (cutShort(result.rc) && !unsent.some(u => u.cause === h.key && u.owner === h.owner)) unsent.push({ owner: h.owner, cause: h.key, symptom: h.search ?? h.symptom, argv: h.argv, at: row.at });
-      return [h.door === 'order' ? recordOrder(h.owner, h.argv, result, h.key) : result];
+      return [h.door === 'order' ? settle(h.owner, h.key, h.symptom, h.argv, result) : result];
     };
+    const alreadyOut = (h: NonNullable<CeoTickRow['heal']>) => !h.orders && resent.some(r => r.cause === h.key && r.owner === h.owner);
     if (row.heal && !revivalHandled) {
       const detach = o.detach;
       let rs: { rc: number | null; out: string }[];
@@ -474,15 +490,17 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
           const f = m.inputs.elan_reports?.elans?.[address];
           return detach(argv, { address, tickFile: f ? join(o.root, 'loop-agents', f) : null });
         }));
-      } else rs = sendHeal(row.heal);
+      } else if (alreadyOut(row.heal)) { row.heal.held = 'resent'; rs = [{ rc: 0, out: `${row.heal.key}→${row.heal.owner} resent` }]; }
+      else rs = sendHeal(row.heal);
       const failedHeal = rs.find(r => r.rc !== 0);
       row.rc = failedHeal ? failedHeal.rc : 0; row.out = rs.map(r => r.out).join(' · ').slice(0, 480);
     }
     // CEO-TICK-EVERY-DEVIATION: revived or ordered, the other deviations still reach their owners. A cut-short one is carried like the first.
     for (const h of row.also ?? []) {
       if (h.held) continue;
-      if (resent.some(r => r.rc === 0 && r.cause === h.key && r.owner === h.owner)) { h.held = 'resent'; continue; }
-      sendHeal(h);
+      if (alreadyOut(h)) { h.held = 'resent'; continue; }
+      const bad = sendHeal(h).find(r => r.rc !== 0);
+      if (bad && (row.rc === undefined || row.rc === 0)) { row.rc = bad.rc; row.out = `${row.out ?? ''} · ${h.key}→${h.owner} rc ${bad.rc}`.slice(0, 480); }
     }
   }
   if (routedNow.length) row.routed = routedNow;
@@ -500,9 +518,23 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
     const missingDoor = x.reason === 'no-act-door';
     postToDecideInbox(o.root, { at: row.at, from: 'OP', key: `${x.reason}:${x.owner}:${x.cause}`, body: missingDoor ? `${x.owner} has no door that can act on «${x.cause}», so OP's order is refused every tick. Decide who owns it and by when.` : `The order to ${x.owner} for «${x.cause}» failed with rc ${x.rc} and remains retryable. Decide how to deliver it.`, ask: { kind: x.reason, subject: x.owner } }, o.decide.policy);
   }
+  if (undelivered.length) row.undelivered = undelivered;
+  // One card a day for each cause. The row is asked once and counts as carded only when the card is out, so a card that failed is asked again.
+  const asks: { x: { asked?: true; carded?: true; cardFailed?: true }; key: string }[] = [];
+  const ask = (list: 'undelivered' | 'pendingOrders', x: { cause?: string; asked?: true; carded?: true; cardFailed?: true }, key: string, subject: string, body: string) => {
+    if (!x.cause || cardOut(list, x.cause)) return;
+    if (!prev.at(-1)?.[list]?.some(y => y.asked && y.cause === x.cause)) postToDecideInbox(o.root, { at: row.at, from: 'OP', key, body, ask: { kind: 'no-act-door', subject } }, o.decide!.policy);
+    x.asked = true; delete x.cardFailed; asks.push({ x, key });
+  };
+  if (o.door && o.decide) for (const x of undelivered)
+    ask('undelivered', x, `order-undelivered:${x.owner}:${x.cause}`, x.owner, `OP's order to ${x.owner} on «${x.cause}» was never delivered (last rc ${x.rc ?? 'none: cut by the deadline'}). Decide who takes it and by when.`);
+  // An owner with no act door cannot receive the order, so the same order was refused every tick and nobody was told (12-21: file-watch
+  // and tests-gates). The missing door is raised as a Director card until it exists.
+  if (o.door && o.decide) for (const x of row.pendingOrders ?? [])
+    ask('pendingOrders', x, `no-act-door:${x.owner}:${x.cause}`, x.owner, `${x.owner} has no door that can act on «${x.cause}», so OP's order is refused every tick. Decide who owns it and by when.`);
   // 선 수습 · 후 보고: OP decides the parts that climbed to it ⊕ its decide inbox, every tick (the digest is due on its own clock)
   if (o.decide) {
-    // A revive and OP's own act never share one seat: on a revival tick OP still acts on the deviation it owns (the worktree sweep).
+    // A revive and OP's own act never share one seat: on a revival tick OP still acts on the deviation it owns.
     const hasDecide = (h: CeoTickRow['heal'] | undefined | null): h is NonNullable<CeoTickRow['heal']> =>
       !!h && !h.held && (h.door === 'decide' || !!h.orders?.some(x => x.decide && !x.held));
     const decideHeals = [
@@ -511,16 +543,17 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
     ];
     const [mine, ...more] = decideHeals;
     const top = mine ? row.deviations.find(d => d.key === mine.key) : undefined;
-    const extraHeals = more.map(h => {
-      const dev = row.deviations.find(d => d.key === h.key);
-      return { heal: h, ...(dev ? { dev } : {}) };
-    });
+    const extraHeals = more.map(h => ({ heal: h, dev: row.deviations.find(d => d.key === h.key) }));
     const d = runOpDecide({ root: o.root, nowMs: o.nowMs, heal: mine ?? null, ...(top ? { dev: top } : {}), ...(extraHeals.length ? { extraHeals } : {}), door: o.door, ports: o.decide });
+    for (const { x, key } of asks) {
+      const told = d.rows.find(r => r.key === key);
+      if (told) { delete x.asked; if (told.rc === 0) x.carded = true; else x.cardFailed = true; }
+  }
     // progress = one of OP's own acts for this heal ran a door with rc 0 (the next tick does not count it as a repeat)
-    const progress = d.rows.some(r => r.source === 'tick' && r.tier === 'act' && r.argv.length > 0 && r.rc === 0);
+    const progress = d.rows.some(r => r.source === 'tick' && row.heal !== null && r.key.startsWith(row.heal.symptom) && r.tier === 'act' && r.argv.length > 0 && r.rc === 0);
     row.decide = { rows: d.rows.map(r => ({ key: r.key, kind: r.kind, subject: r.subject, tier: r.tier, reason: r.reason, rc: r.rc ?? null })), digest: d.digest, deferred: d.deferred, progress };
     const failed = d.rows.find(r => r.source === 'tick' && r.rc !== undefined && r.rc !== null && r.rc !== 0);
-    if (failed && row.heal) { row.rc = row.rc && row.rc !== 0 ? row.rc : failed.rc!; row.out = `${row.out ?? ''} · decide ${failed.kind} ${failed.subject} rc ${failed.rc}`.slice(0, 480); }
+    if (failed && row.heal) { row.rc = row.rc === undefined || row.rc === 0 ? failed.rc! : row.rc; row.out = `${row.out ?? ''} · decide ${failed.kind} ${failed.subject} rc ${failed.rc}`.slice(0, 480); }
     else if (row.heal && row.rc === undefined && o.door) row.rc = 0;
   }
   if (o.flow) {
@@ -652,7 +685,8 @@ export async function buildLiveTick(io: LiveTickIo) {
     .filter(r => r.id !== msgId).map(r => ({ body: String(r.body ?? ''), atMs: Date.parse(String(r.createdAt ?? '')) || 0, ...(r.from ? { from: String(r.from) } : {}) }));
   let hqTop: readonly string[] = [];
   let hqUnread: string | undefined;
-  const hqCauses = (m: Mandate) => readHqCauses(m, tuis(), { stateRoot: io.root, onTop: t => { hqTop = t; }, onUnread: w => { hqUnread = w; }, hqRoot: io.hqRoot, ps: () => { const ms = calls.bound(10_000); return ms === null ? null : io.ps(ms); } }); // not-policy: one probe bound
+  let hqUnobserved: number | undefined;
+  const hqCauses = (m: Mandate) => readHqCauses(m, tuis(), { stateRoot: io.root, onTop: t => { hqTop = t; }, onUnobserved: n => { hqUnobserved = n; }, onUnread: w => { hqUnread = w; }, hqRoot: io.hqRoot, ps: () => { const ms = calls.bound(10_000); return ms === null ? null : io.ps(ms); } }); // not-policy: one probe bound
   const noReader = (() => { try { return mailPolicy().route.noReader; } catch { return []; } })();
   const liaison = loadLiaisonMap();
   // OP-ELAN-DECIDES-FIRST: the decision step's live ports (each read failure = null → critical / nothing removed · fail closed)
@@ -672,7 +706,7 @@ export async function buildLiveTick(io: LiveTickIo) {
     clock: io.clock,
     remainingMs: calls.remaining,
   };
-  const ports: LiveFactsPorts = { unread: () => calls.unread, fedKpi, tuis, openCells, replies, hqCauses, hqUnread: () => hqUnread, hqTop: () => hqTop, ...(io.loadPerCpu ? { loadPerCpu: io.loadPerCpu } : {}) };
+  const ports: LiveFactsPorts = { unread: () => calls.unread, fedKpi, tuis, openCells, replies, hqCauses, hqUnread: () => hqUnread, hqUnobserved: () => hqUnobserved, hqTop: () => hqTop, ...(io.loadPerCpu ? { loadPerCpu: io.loadPerCpu } : {}) };
   // a flow-audit init failure (policy · import) is the tick row's flow.error — never the CEO tick's death (#48678 r1 C5)
   const flow = await liveFlowPorts(io, calls).catch((e: unknown) => ({ facts: (): never => { throw e; }, ports: {} as Record<string, ActPort> }));
   return { calls, door: calls.run, detach, ports, noReader, decide, mandate: m0, flow };
@@ -680,6 +714,11 @@ export async function buildLiveTick(io: LiveTickIo) {
 
 /** OP-ELAN-IDLE-HAND-AUDIT: the flow audit's live facts ⊕ act ports — every read bounded by the tick deadline · a failed read = null
  *  (unmeasured · never a guessed violation). */
+/** An ask for everything new, never for one commit. An ask that names a commit gets that one or nothing, and a fresh landing is
+ *  seldom measured itself: on 12-25 such an ask (f99833b86eba) held every newer green commit back. */
+export function installAsk(from: string, why: string): string[] {
+  return ['loop', 'trigger', 'emit', 'rail.now', '--data', `actor=${from}`, `why=${why}`, '--json'];
+}
 async function liveFlowPorts(io: LiveTickIo, calls: ReturnType<typeof tickCalls>) {
   const { loadFlowAudit } = await import('./flow-audit.js');
   const { claimsFromWorkNext, idleSeatsFromCensus, mergeLogArgs, parseMergeLog } = await import('./flow-audit-live.js');
@@ -711,7 +750,7 @@ async function liveFlowPorts(io: LiveTickIo, calls: ReturnType<typeof tickCalls>
   };
   const ports: Record<string, ActPort> = {
     [p.idle.fallback.door]: { run: (_d, item) => { const r = claimForHandLive(item.id, { by: p.from, nowMs: io.nowMs }); return r.ok ? true : { ok: false, detail: `${r.reason} ${r.line}`, transient: r.reason === 'error' }; } },
-    [p.install.door]: { run: (_d, item) => { const r = calls.run(['loop', 'trigger', 'emit', 'rail.now', '--data', `actor=${p.from}`, `why=${item.why}`, `expected_sha=${item.id}`, '--json']); return r.rc === 0 ? true : { ok: false, detail: `rc=${r.rc} ${r.out}`, transient: r.rc === null }; } },
+    [p.install.door]: { run: (_d, item) => { const r = calls.run(installAsk(p.from, item.why)); return r.rc === 0 ? true : { ok: false, detail: `rc=${r.rc} ${r.out}`, transient: r.rc === null }; } },
   };
   return { facts, ports };
 }

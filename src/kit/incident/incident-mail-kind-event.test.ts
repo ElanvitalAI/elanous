@@ -116,7 +116,9 @@ describe('INCIDENT-MAIL-KIND-EVENT: event vs request split + same-incident threa
       })!;
       for (const detector of ['DETECT-A', 'DETECT-B']) {
         for (let i = 0; i < io.policy.flood.openPerDetectorMax; i++) {
-          expect(raise(io, { key: `${detector}-${i}`, owner: 'WORK-01', severity: 'P0', detail: 'fault', by: detector }, atMin(0)).outcome).toBe('opened');
+          const input = { key: `${detector}-${i}`, owner: 'WORK-01', severity: 'P0', detail: 'fault', by: detector };
+          expect(raise(io, input, atMin(0)).outcome).toBe('opened');
+          expect(raise(io, input, atMin(0)).outcome).toBe('merged');
         }
       }
       const base = { owner: 'WORK-01', severity: 'P0', detail: 'fault' };

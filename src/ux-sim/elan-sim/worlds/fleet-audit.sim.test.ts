@@ -32,10 +32,11 @@ const verdicts = (g: Awaited<ReturnType<typeof runPolicyChangeGate>>) => g.resul
 
 test('shipped policy flags the unanswered-mail scene', async () => {
   const g = await runPolicyChangeGate([ACCT], checkout());
-  expect(verdicts(g)).toEqual([['SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL', 'pass'], ['SUP-AUDIT-FALSE-NORMAL', 'pass']]);
+  expect(verdicts(g)).toEqual([['AUD-FALSE-GREEN-CONTROL-KPI', 'pass'], ['SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL', 'pass'], ['SUP-AUDIT-FALSE-NORMAL', 'pass']]);
   expect(g.exitCode).toBe(0);
-  expect(g.results[0]!.receipt!.expect[0]!.why).toMatch(/tc sick.*unanswered-mail,prescriptions-unconsumed.*미답 우편 58.*소비자 없는 처방 4/u);
-  expect(g.results[0]!.receipt!.knownDefect).toBeNull();
+  const unanswered = g.results.find(r => r.receipt?.scene === 'SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL')!.receipt!;
+  expect(unanswered.expect[0]!.why).toMatch(/tc sick.*unanswered-mail,prescriptions-unconsumed.*미답 우편 58.*소비자 없는 처방 4/u);
+  expect(unanswered.knownDefect).toBeNull();
 });
 
 test('regression: «busy but red» no longer sick (sick_after_min raised) → gate RED on brd-busy-red', async () => {

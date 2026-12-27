@@ -19,6 +19,10 @@ paths:
     re: '^src/org/(land-authority|org-map)\.ts$|^seat-state/OP/tools/[^/]*(land|waiver)[^/]*\.(sh|ts|py|mjs)$'
   - cls: secret
     re: '^src/secret/|(^|/)[^/]*(secrets?|credentials?|creds?|keychain|api-?keys?)([-_./]|$)'
+  # SEC4-KEY-CODE-BY-PLACE (12-26 · #57676): code that takes a person's key, or hands it to another program, whose file name
+  # says neither «secret» nor «api key» (provider-tool-wiring.ts · ai-connect-cli.ts landed as ordinary code).
+  - cls: secret
+    re: '^src/onboarding/[^/]*(key|secret|sign-in|connect|wiring|brain-route)[^/]*\.ts$|^src/cli/(ai-connect|vault)-|^src/(nexus/(api|members)/vault|setup/service-key)-|^apps/desktop/src/(vault|key)-'
   - cls: remote-exec
     re: '^src/(pty|pty-shell|shell-primitive|shell-runner|ssh|exec-requests|skills/tools/shell)([-_./]|$)|^scripts/[^/]*deploy|(^|/)[^/]*(pty|spawn|remote-exec)[^/]*\.(ts|tsx|sh|py)$'
   - cls: destroy

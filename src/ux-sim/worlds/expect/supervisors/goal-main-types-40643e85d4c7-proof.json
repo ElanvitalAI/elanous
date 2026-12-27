@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-40643E85D4C7-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "rtcu-element-anchor-stable.ts and play-shows-a-message-without-sending.ts typecheck with no TS2345 or TS2322."
+    }
+  }
+}

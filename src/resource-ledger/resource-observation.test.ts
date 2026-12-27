@@ -160,3 +160,17 @@ test('a malformed body is refused and nothing is appended', async () => {
   expect((await post({ observations: [{ event: 'pool-gate-observed', at: minutesAgo(1), by: 'res-script', host: 'host-a', registry: 'OK', imagePin: 'OK', credCall: 'OK', status: 'GREEN', inPool: 'Y' }] })).status).toBe(400);
   expect(readResourceLedger(ledger)).toEqual([]);
 });
+
+
+test('Guardian HQ observe is additive: existing status rows, latest facts and stale windows remain identical', async () => {
+  await post({ observations: observationsFromFixtures(minutesAgo(1)) });
+  const before = await statusLines(['host-a']);
+  recordResourceObservations([{
+    event: 'hq-memory-observed', at: minutesAgo(1), by: 'guardian', host: 'host-a',
+    swapUsedPercent: 94, swapThresholdPercent: 90, action: 'reclaim', actionRef: 'pid=101',
+    topRss: [{ pid: 101, rssKb: 1200000, version: '0.4.8', ageSec: 604800, command: 'bun elanous 0.4.8' }],
+    staleProcesses: [{ pid: 101, rssKb: 1200000, version: '0.4.8', ageSec: 604800, command: 'bun elanous 0.4.8' }],
+  }], ledger);
+  expect(await statusLines(['host-a'])).toEqual(before);
+  expect(readResourceLedger(ledger).filter(e => e.event === 'hq-memory-observed')).toHaveLength(1);
+});

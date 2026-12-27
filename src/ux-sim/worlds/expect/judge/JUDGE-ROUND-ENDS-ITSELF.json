@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-ROUND-ENDS-ITSELF": {
+      "expect": "green",
+      "greenSince": "0.4.30",
+      "reason": "Sixty asked cells and a five-minute post-sign door delay still leave a self-written report before the wall."
+    }
+  }
+}

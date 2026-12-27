@@ -1,0 +1,4 @@
+{
+  "path": "scripts/ratchets/cli-argv-contract.ts",
+  "reason": "Ratchet contract checker consumes CLI argv and is a validation script, not a fake TUI device."
+}

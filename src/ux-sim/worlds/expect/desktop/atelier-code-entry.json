@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-CODE-ENTRY": { "expect": "green", "reason": "Class-code flow retains credit seats and preserves Codex bytes.", "greenSince": "2026-12-14" },
+    "desktop/ATELIER-CODE-ENTRY-EDGES": { "expect": "green", "reason": "Rejected codes, skip, offline badges and revocation leave editing and PNG export available.", "greenSince": "2026-12-14" }
+  }
+}

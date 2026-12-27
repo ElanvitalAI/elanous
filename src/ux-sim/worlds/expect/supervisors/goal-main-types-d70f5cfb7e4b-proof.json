@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-D70F5CFB7E4B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "All five reported scenario contexts explicitly provide a throwing product reader."
+    }
+  }
+}

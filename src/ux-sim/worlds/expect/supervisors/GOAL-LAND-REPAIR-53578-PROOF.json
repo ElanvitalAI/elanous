@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-53578-PROOF": {
+      "expect": "green",
+      "reason": "The duplicate registration is gone, and the land tick refuses stale, red and conflicting receipts before accepting a simulated same-head green receipt.",
+      "greenSince": "2026-12-23 LAND-REPAIR-53578"
+    }
+  }
+}

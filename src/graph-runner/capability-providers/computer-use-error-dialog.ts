@@ -1,7 +1,7 @@
 // A bounded recovery on a fresh, in-scope capture; never interpret arbitrary dialog text as approval.
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import type { FrameRegion, Rect, ScreenFrame } from '../../../apps/desktop/src/computer-use-ledger.js';
+import type { FrameRegion, Rect, ScreenFrame } from '../../rtcu/screen-ledger-policy.js';
 import { COMPUTER_USE_POLICY_FILE } from './computer-use-supervisor.js';
 
 const validRect = ([x0, y0, x1, y1]: Rect, bx0: number, by0: number, bx1: number, by1: number) =>
@@ -56,5 +56,5 @@ export function errorDialogDismissal(frame: ScreenFrame, file: string | URL = CO
     (r.kind === 'vault' || r.role?.toLowerCase() === 'password') && rectsOverlap(r.rect, button.rect)))
     return { kind: 'blocked' } as const;
   const [x0, y0, x1, y1] = button.rect;
-  return { kind: 'dismiss', x: (x0 + x1) / 2, y: (y0 + y1) / 2 } as const;
+  return { kind: 'dismiss', title: rule.title, x: (x0 + x1) / 2, y: (y0 + y1) / 2 } as const;
 }

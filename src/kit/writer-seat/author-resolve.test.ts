@@ -154,6 +154,6 @@ describe('synthetic judge refusal → the cell\'s writer (not the coordinator ow
     const returned = mail.filter(([, b]) => b.startsWith('[판정 집사 · 필수 반송] CR-9'));
     expect(returned.map(([to]) => to)).toEqual(['HAND-27']);
     const refused = memory.cases().filter(k => k.kind === 'sign-refused' && k.subject === 'CR-9');
-    expect(refused.map(k => k.extra)).toEqual([{ to: 'HAND-27', toBasis: 'cell-writer', toPath: 'cell-writer HAND-27 ✓' }]);
+    expect(refused.map(k => k.extra)).toEqual([{ to: 'HAND-27', toBasis: 'cell-writer', toPath: 'cell-writer HAND-27 ✓', rowAnswers: {}, tier: 'signature-only' }]);
   });
 });

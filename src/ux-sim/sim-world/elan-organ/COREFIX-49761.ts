@@ -1,5 +1,5 @@
 import { join, resolve } from 'node:path';
-import { utimesSync } from 'node:fs';
+import { mkdirSync, utimesSync } from 'node:fs';
 import { runDailyCanary, readDailyCanary } from '../../../kit/elan-canary/daily.js';
 import { goalHolds, readTriggerDecl, openTriggerRegistry, registerTrigger, tickTriggers, listFires } from '../../../loops/trigger-registry.js';
 import type { SimWorldScenario } from '../types.js';
@@ -8,8 +8,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'COREFIX-49761',
   title: 'Daily trigger requires the durable completed UTC-day canary',
   async run(ctx) {
-    const repo = resolve(import.meta.dir, '../../../..');
-    const decl = readTriggerDecl('graphs/triggers/elan-canary-mission.yaml', repo);
+    const source = resolve(import.meta.dir, '../../../..');
+    const repo = join(ctx.universeRoot, 'hq-repo');
+    mkdirSync(repo, { recursive: true });
+    for (const args of [['init', '-q'], ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture']]) {
+      const r = Bun.spawnSync(['git', '-C', repo, ...args], { stdout: 'pipe', stderr: 'pipe' });
+      if (r.exitCode !== 0) throw new Error(new TextDecoder().decode(r.stderr));
+    }
+    const decl = readTriggerDecl('graphs/triggers/elan-canary-mission.yaml', source);
     const today = new Date().toISOString().slice(0, 10);
     const now = () => new Date();
     const window = `${today}T00:00:00.000Z`;
@@ -37,7 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let opened!: () => void;
     const ready = new Promise<void>(r => { opened = r; });
     const pending = new Promise<any>(r => { finish = r; });
-    const running = runDailyCanary({ stateRoot: runningRoot, policy, now, repo: () => null,
+    const running = runDailyCanary({ stateRoot: runningRoot, policy, now, repo: () => repo,
       open: async () => { opened(); return { handle: { id: 'run', done: pending }, close() {} } as any; } });
     await ready;
     const runningRow = readDailyCanary(runningRoot)[0];
@@ -47,13 +53,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await running;
     const doneGoal = holds(runningRoot);
     const failedRoot = join(ctx.universeRoot, 'failed');
-    const failed = await runDailyCanary({ stateRoot: failedRoot, policy, now, repo: () => null,
+    const failed = await runDailyCanary({ stateRoot: failedRoot, policy, now, repo: () => repo,
       open: async () => ({ refused: 'failed' }) });
     const failedGoal = holds(failedRoot);
     const failedTick = await tick(failedRoot, 'failed');
     const doneTick = await tick(runningRoot, 'done');
     const oldRoot = join(ctx.universeRoot, 'yesterday');
-    await runDailyCanary({ stateRoot: oldRoot, policy, now: () => new Date(Date.parse(window) - 1000), repo: () => null,
+    await runDailyCanary({ stateRoot: oldRoot, policy, now: () => new Date(Date.parse(window) - 1000), repo: () => repo,
       open: async () => ({ handle: { id: 'old', done: Promise.resolve({ verdict: 'done', hints: [], reason: 'done' }) }, close() {} } as any) });
     const oldGoal = holds(oldRoot);
     const errors: string[] = [];

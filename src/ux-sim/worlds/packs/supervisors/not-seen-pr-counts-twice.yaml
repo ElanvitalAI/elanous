@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: NOT-SEEN-PR-COUNTS-TWICE
+    module: src/ux-sim/sim-world/supervisors/not-seen-pr-counts-twice.ts

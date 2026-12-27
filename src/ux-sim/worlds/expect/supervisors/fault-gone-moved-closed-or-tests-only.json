@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FAULT-GONE-MOVED-CLOSED-OR-TESTS-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "fault-gone closes cells when the test moved to one other file, the repair PR closed unmerged, or the merged repair changed only tests/scenes/fixtures without weakening checks (with --read gate for changed expected values and human-only gate for sensitive topics)."
+    }
+  }
+}

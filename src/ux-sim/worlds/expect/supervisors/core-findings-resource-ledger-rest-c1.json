@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-RESOURCE-LEDGER-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-24 CORE-FINDINGS-RESOURCE-LEDGER-REST-C1",
+      "reason": "The actor's final implicit seen observation survives compaction."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: NEXUS-SERVES-NEW-SCREENS-WITHOUT-RESTART
+    module: src/ux-sim/sim-world/supervisors/nexus-serves-new-screens-without-restart.ts

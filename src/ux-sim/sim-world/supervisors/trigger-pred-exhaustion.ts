@@ -2,10 +2,10 @@
 // Scenario: pump burning gh GraphQL budget triggers 15m pre-exhaustion alert once per episode,
 // resets cleanly after rolling window rolls over, and disk/quota unit-13 triggers evaluate identically
 // across seeds 1-5 and both engines (legacy + graph).
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import {
   governGhRun,
   liveGhGovernorPolicy,
@@ -52,9 +52,7 @@ async function runTriggerPredExhaustion(ctx: SimWorldScenarioContext): Promise<S
     };
     const okRun = () => ({ status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) });
 
-    const ghYaml = parseYaml(
-      readFileSync(join(REPO_ROOT, 'graphs/triggers/gh-budget-exhaustion-forecast.yaml'), 'utf8'),
-    ) as { loop: { trigger: { condition: { predicate: Record<string, unknown> } } } };
+    const ghYaml = readGraphFile(join(REPO_ROOT, 'graphs/triggers/gh-budget-exhaustion-forecast.yaml')) as { loop: { trigger: { condition: { predicate: Record<string, unknown> } } } };
     const ghPred = parsePredicate({ ...ghYaml.loop.trigger.condition.predicate, cap });
 
     const baseProbes = defaultConditionProbes();
@@ -89,12 +87,8 @@ async function runTriggerPredExhaustion(ctx: SimWorldScenarioContext): Promise<S
     // 5. Verify disk & quota forecast triggers also fire within horizon from fuel-usage.json
     const fuelDir = join(stateRoot, 'loop-agents', 'guardian');
     const fuelFile = join(fuelDir, 'fuel-usage.json');
-    const diskYaml = parseYaml(
-      readFileSync(join(REPO_ROOT, 'graphs/triggers/disk-exhaustion-forecast.yaml'), 'utf8'),
-    ) as { loop: { trigger: { condition: { predicate: Record<string, unknown> } } } };
-    const quotaYaml = parseYaml(
-      readFileSync(join(REPO_ROOT, 'graphs/triggers/quota-exhaustion-forecast.yaml'), 'utf8'),
-    ) as { loop: { trigger: { condition: { predicate: Record<string, unknown> } } } };
+    const diskYaml = readGraphFile(join(REPO_ROOT, 'graphs/triggers/disk-exhaustion-forecast.yaml')) as { loop: { trigger: { condition: { predicate: Record<string, unknown> } } } };
+    const quotaYaml = readGraphFile(join(REPO_ROOT, 'graphs/triggers/quota-exhaustion-forecast.yaml')) as { loop: { trigger: { condition: { predicate: Record<string, unknown> } } } };
     const diskPred = parsePredicate(diskYaml.loop.trigger.condition.predicate);
     const quotaPred = parsePredicate(quotaYaml.loop.trigger.condition.predicate);
 

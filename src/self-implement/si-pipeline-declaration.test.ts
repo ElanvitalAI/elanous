@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test';
+import { oldFormText, readGraphFile } from '../graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
-import { parse as parseYaml } from 'yaml';
 import { PIPELINE_EDGES_BY_NODE, TERMINAL_STAGES_BY_NODE } from './pipeline-shape.js';
 import { parseGraphTemplateYaml } from './graph-yaml.js';
 
-const text = readFileSync(new URL('../../graphs/units/si-pipeline/si-pipeline.yaml', import.meta.url), 'utf8');
-const graph = parseYaml(text) as {
+const pipelinePath = fileURLToPath(new URL('../../graphs/units/si-pipeline/si-pipeline.yaml', import.meta.url));
+const text = oldFormText(readFileSync(pipelinePath, 'utf8'), pipelinePath);
+const graph = readGraphFile(pipelinePath) as {
   graph_id: string; entry_node: string; terminal_nodes: string[];
   nodes: { node_id: string; recipe: string }[];
   edges: { from: string; on: string; map: Record<string, string> }[];
@@ -29,8 +31,8 @@ describe('self-implement pipeline declaration', () => {
       for (const stage of TERMINAL_STAGES_BY_NODE[id]) {
         expect(map[stage]).toBe(stage === 'gate-failed' ? 'gate-stop' : stage);
       }
-      const stages = new Set<string>(TERMINAL_STAGES_BY_NODE[id]);
-      const flow = Object.entries(map).filter(([outcome]) => !stages.has(outcome)).map(([outcome, dest]) => {
+      const terminalStages = new Set(graph.terminal_nodes);
+      const flow = Object.entries(map).filter(([outcome]) => !terminalStages.has(outcome)).map(([outcome, dest]) => {
         if (outcome !== 'rework') return dest;
         expect(dest).toBe('decide-recovery');
         return graph.edges.find(candidate => candidate.from === dest)?.map.rework;
@@ -41,7 +43,7 @@ describe('self-implement pipeline declaration', () => {
   });
 
   test('implement-loop contains all pipeline nodes', () => {
-    const loop = parseYaml(readFileSync(new URL('../../graphs/implement-loop.yaml', import.meta.url), 'utf8')) as { nodes: { node_id: string }[] };
+    const loop = readGraphFile(fileURLToPath(new URL('../../graphs/implement-loop.yaml', import.meta.url))) as { nodes: { node_id: string }[] };
     const ids = loop.nodes.map(n => n.node_id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const node of nodes) expect(ids).toContain(node);

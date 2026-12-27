@@ -404,7 +404,7 @@ export function worldSeats(env: NodeJS.ProcessEnv = process.env): Set<string> {
   return new Set(raw.split(',').map(s => s.trim().toUpperCase()).filter(Boolean));
 }
 
-let cache: { seat: string; at: number; facts: WorldFacts } | null = null;
+let cache: { seat: string; instanceRoot: string | null; hqRoot: string | null; at: number; facts: WorldFacts } | null = null;
 const CACHE_MS = 60_000;
 
 /** The volatile WORLD block for this seat's turn ('' when the seat is not opted in). Never throws. */
@@ -412,13 +412,15 @@ export function worldBlockForSeatTurn(seat: string, deps: WorldDeps & { env?: No
   try {
     if (!worldSeats(deps.env).has(seat.toUpperCase())) return '';
     const now = deps.now ?? new Date();
+    const cacheInstance = deps.instanceRoot ?? null;
+    const cacheHq = deps.hqRoot ?? null;
     let facts: WorldFacts;
-    if (cache && cache.seat === seat && now.getTime() - cache.at < CACHE_MS) {
+    if (cache && cache.seat === seat && cache.instanceRoot === cacheInstance && cache.hqRoot === cacheHq && now.getTime() - cache.at < CACHE_MS) {
       // Facts stay cached for a minute; the coach delta is always fresh (it is the cheap, fast-moving part).
       facts = { ...cache.facts, coach: readCoach(deps.instanceRoot ?? defaultInstanceRoot(), seat, true, deps.coachCap ?? 5) };
     } else {
       facts = collectWorldFacts({ ...deps, seat, advanceCursor: true, now });
-      cache = { seat, at: now.getTime(), facts };
+      cache = { seat, instanceRoot: cacheInstance, hqRoot: cacheHq, at: now.getTime(), facts };
     }
     return renderWorldBlock(facts, now);
   } catch { return ''; }

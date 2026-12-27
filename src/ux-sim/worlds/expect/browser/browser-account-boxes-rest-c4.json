@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-ACCOUNT-BOXES-REST-C4": {
+      "expect": "green",
+      "reason": "Contract, command and chat share a file-backed Aside cookie jar per named box; distinct boxes remain isolated.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

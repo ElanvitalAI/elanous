@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56765-PROOF": {
+      "expect": "green",
+      "reason": "Approval behavior and landing admission are checked against stale, red, conflicting and current green simulated receipts.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

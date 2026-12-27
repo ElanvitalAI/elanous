@@ -9,23 +9,28 @@ import { writeJsonAtomic } from '../../../kit/homeostasis/ledger.js';
 import type { SimWorldScenario } from '../types.js';
 
 const dirOf = (root: string) => loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
-function fixture(root: string, label: string) {
-  const id = recordFailure(label, { kind: 'other' }, root, Date.now());
+function fixture(root: string, label: string, loop = false) {
+  const at = Date.now() - 2000;
+  const id = recordFailure(label, loop ? { kind: 'loop', ref: label } : { kind: 'other' }, root, at);
+  const receipt = join(root, 'completed-loop.json');
+  if (loop) writeJsonAtomic(receipt, { graphId: label, runId: 'simulated-run', status: 'done', dryRun: false,
+    startedAt: new Date(at + 100).toISOString(), finishedAt: new Date(at + 200).toISOString() });
+  const proof = `test green ${receipt}`;
   const goal: GoalRow = { id: 'FU-RECOVERY-' + id, version: 'fixture', kind: 'implement', world: 'ops',
     priority: 'P0', title: label, done: 'Repair failure', route: 'goal', why: 'failure-inbox ' + id,
     status: 'verified', attempts: 0, triedHosts: [], at: new Date().toISOString() };
   const ledger = readLedger({ dir: dirOf(root) });
   ledger.goals[goal.id] = goal;
   writeJsonAtomic(ledgerPath({ dir: dirOf(root) }), ledger);
-  return { id, goal };
+  return { id, goal, proof };
 }
-// main (137040bf9e) requires verified host-readiness evidence for `host ready ...`; use a test-green receipt here.
+// Legacy closure entries below intentionally predate the current receipt validation.
 const reason = 'test green retired worker; work preserved';
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'GOAL-FAIL-CLOSE-REAPS-FU-GOALS-PROOF', title: 'Closing an incident retires every linked recovery goal with its reason',
     async run({ universeRoot: root }) {
-      const { id, goal } = fixture(root, 'Stopped worker');
+      const { id, goal, proof: reason } = fixture(root, 'Stopped worker', true);
       const ledger = readLedger({ dir: dirOf(root) });
       ledger.goals[goal.id + '-retry'] = { ...goal, id: goal.id + '-retry', status: 'failed' };
       writeJsonAtomic(ledgerPath({ dir: dirOf(root) }), ledger);
@@ -68,17 +73,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     },
   },
   {
-    id: 'FAIL-CLOSE-REAPS-LEDGER-BUSY', title: 'Concurrent ledger owner defers closure; retry retires work before closing',
+    id: 'FAIL-CLOSE-REAPS-LEDGER-BUSY', title: 'Concurrent ledger owner queues closure; next run retires work and closes without a second command',
     async run({ universeRoot: root }) {
-      const { id } = fixture(root, 'Ledger contention');
+      const { id, proof: reason } = fixture(root, 'Ledger contention', true);
       const lock = join(dirOf(root), 'conductor.lock');
       writeJsonAtomic(lock, { run: 'synthetic-writer', at: new Date().toISOString() });
-      await assert.rejects(closeFailure(id, reason, root), /Failure sweep failed/);
-      assert.equal(failures(root)[0]?.closed, undefined);
-      assert.match(failures(root)[0]?.error ?? '', /holds the ledger/);
+      const pending = await closeFailure(id, reason, root);
+      assert.equal(pending.closed, undefined);
+      assert.equal(pending.pendingProof, reason);
+      assert.equal(failures(root)[0]?.error, 'conductor run synthetic-writer holds the ledger');
       assert.equal(fleetGoals(root)[0]?.status, 'verified');
       rmSync(lock);
-      await closeFailure(id, reason, root);
+      await sweepFailures(root);
+      assert.equal(failures(root)[0]?.status, 'closed');
       assert.equal(failures(root)[0]?.proof, reason);
       assert.equal(fleetGoals(root)[0]?.status, 'done');
       assert.equal(fleetGoals(root)[0]?.summary, reason);

@@ -91,3 +91,21 @@ describe('LAND-SUPPLY-BUDGET-PARKED', () => {
     expect(t2.rehome?.outcomes.some(o => o.action === 'capped')).toBe(true);
   });
 });
+
+test('budget-parked supply does not request blocked heads', async () => {
+  const s = scene(50);
+  await tickLand(s.deps());
+  s.reset();
+  const deps = s.deps();
+  s.prs.find(p => p.number === 60033)!.headMove = 'CONFLICTING';
+  const { setHold } = await import('./land-graph.js');
+  setHold(deps.stateRoot, 60035, 'wait', 'DIRECTOR');
+  deps.reviewHold = p => p.number === 60037
+    ? { admit: false, cls: 'review-fail', why: 'failed on current head' }
+    : { admit: true, via: 'clear', why: 'clear' };
+  const result = await tickLand(deps);
+  for (const n of [60033, 60035, 60037, 60039]) {
+    expect(result.decisions.find(d => d.pr === n)?.why).toContain('decide budget');
+    expect(parkedSupply(s).map(x => x.pr)).not.toContain(n);
+  }
+});

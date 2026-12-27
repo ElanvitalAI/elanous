@@ -1,8 +1,38 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ladderCases, ladderScene } from './capsule-isolation-ladder.js';
+import { ladderCases, ladderScene, runLadderBatch } from './capsule-isolation-ladder.js';
+import { loadFleetBatchPolicy } from '../../../worker/fleet-batch.js';
+import { loadFleetPoolPolicy } from '../../../worker/fleet-pool.js';
+
+for (const [label, shared, decision] of [
+  ['shared tags and source path', { isolationTags: ['verb:make'], files: ['src/shared.ts'] }, 'L2b/path:src'],
+  ['shared security', { security4: 'unknown' }, 'L3/risk:security4'],
+  ['shared duration', { expectedMinutes: 31 }, 'L3/risk:long'],
+  ['unknown shared tag', { isolationTags: ['unrecognized:shared'] }, 'L3/unknown:unrecognized:shared'],
+] as const) test(`batch capacity honors ${label} at the real spawn door`, async () => {
+  const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-capacity-'));
+  try {
+    const r = await runLadderBatch(root, [{ goal: 'Analyze the work item.', verb: 'research', isolationTags: ['size:small'] }], () => undefined, undefined, undefined, shared);
+    expect(r.rows.map(row => `${row.level}/${row.tag}`)).toEqual([decision]);
+    expect(r.result.plan.slots.perCapsuleMb).toBe(loadFleetPoolPolicy().bodies['in-process'].rssMb + loadFleetBatchPolicy().testPeakMb);
+    if (decision.startsWith('L2')) expect(r.events).toEqual([decision]);
+    else expect(r.result.envelopes[0]?.state).toBe('refused');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000);
+
+test('explicit isolation floor is the workspace decision in the ledger and event', async () => {
+  const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-floor-'));
+  try {
+    const r = await runLadderBatch(root, [{ goal: 'Analyze the work item.', verb: 'research', files: ['note'], isolationLevel: 'L2b' }], () => undefined);
+    expect(r.rows.map(row => `${row.level}/${row.tag}`)).toEqual(['L2b/isolationLevel:L2b']);
+    const ledger = readFileSync(join(root, 'state', 'capsule-workspace.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(ledger).toMatchObject([{ level: 'L2b', tag: 'isolationLevel:L2b' }]);
+    expect(r.events).toEqual(['L2b/isolationLevel:L2b']);
+    expect(r.result.envelopes[0]?.state).toBe('done');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000);
 for (const name of ladderCases) test(`capsule ladder ${name}`, async () => {
   const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-'));
   try { expect(await ladderScene(root, name)).toMatchObject({ ok: true }); }
@@ -18,9 +48,15 @@ test('capsule ladder mixed through symlinked state root', async () => {
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60000);
-for (const name of ['mixed', 'concurrent', 'missing-values'] as const) test(`mutation: worktree for all makes ${name} RED`, async () => {
+for (const name of ['mixed', 'concurrent', 'missing-values', 'research-write', 'source-writer'] as const) test(`mutation: worktree for all makes ${name} RED`, async () => {
   const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-mutant-'));
   try { expect(await ladderScene(root, name, true)).toMatchObject({ ok: false }); }
+  finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000);
+
+test('mutation: sending all twenty items to L3 makes the mixed proof RED', async () => {
+  const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-all-strong-'));
+  try { expect(await ladderScene(root, 'mixed', 'all-L3')).toMatchObject({ ok: false, folders: 0, counts: [0, 0, 0, 0] }); }
   finally { rmSync(root, { recursive: true, force: true }); }
 }, 60000);
 
@@ -47,7 +83,7 @@ import { runSimWorlds } from '../kernel.js';
 test('ladder proof is registered in both SimKit engines', async () => {
   const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-pack-'));
   try {
-    const result = await runSimWorlds({ worldId: 'fleet', seed: 1, engine: 'both', only: 'GOAL-CAPSULE-ISOLATION-LADDER-V2-PROOF',
+    const result = await runSimWorlds({ worldId: 'fleet', seed: 1, engine: 'both', only: 'GOAL-CAPSULE-ISOLATION-LADDER-PROOF',
       stateRoot: root, runId: 'ladder-proof', expectBaseFile: null, isolate: 'inline' });
     expect(result.scenarios.map(s => s.verdict)).toEqual(['pass', 'pass']);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -62,5 +98,14 @@ test('registered ledger values reach the parent resolver', async () => {
       by: 'OP', why: 'Synthetic isolation policy proof' }, { stateRoot: root });
     expect(write).toMatchObject({ ok: true });
     expect(resolveCapsuleIsolation(['verb:make'], isolationLedgerReader(root))).toMatchObject({ level: 'L2b', tag: 'verb:make' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('workspace ledger rows expose optional event kinds at the batch boundary', async () => {
+  const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-row-kind-'));
+  try {
+    const r = await runLadderBatch(root, [{ goal: 'Analyze the work item.', verb: 'research', files: ['note'] }], () => undefined);
+    expect(r.rows.every(row => row.kind === undefined || ['tool-refused', 'watch'].includes(row.kind))).toBe(true);
+    expect(r.rows.every(row => row.root === null)).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

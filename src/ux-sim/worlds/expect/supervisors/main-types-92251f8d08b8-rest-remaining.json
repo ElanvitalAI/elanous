@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-92251F8D08B8-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial proof: real earlier repair files have no file-local TypeScript diagnostics and their prior scene still passes; other diagnostics are not measured."
+    }
+  }
+}

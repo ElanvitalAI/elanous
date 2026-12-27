@@ -72,7 +72,7 @@ function isWeeklySlot(scheduledAt: unknown): boolean {
 function completedLessons(root: string): { completed: Lesson[]; runs: number } {
   const dir = join(root, 'graph-runs', 'weekly-lesson');
   let files: string[];
-  try { files = readdirSync(dir).filter((file) => file.endsWith('.json') && !file.endsWith('.decision.json')); }
+  try { files = readdirSync(dir).filter((file) => file.endsWith('.json') && !file.endsWith('.decision.json')).sort(); }
   catch { return { completed: [], runs: 0 }; }
   const completed: Lesson[] = [];
   let runs = 0;

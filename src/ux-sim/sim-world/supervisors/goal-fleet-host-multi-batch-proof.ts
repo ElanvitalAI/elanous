@@ -1,3 +1,4 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { admittedWorkers } from '../fleet/admitted-workers.js';
 // SIM-WORLD supervisors · FLEET-HOST-MULTI-BATCH — GOAL-FLEET-HOST-MULTI-BATCH-PROOF (contract C1 · C2 · E1 · E2 · E3 · U1).
 // OP 12-11 21:5x (fleet-conductor events.jsonl): 11 free slots · 7 goals waiting · the 32-core hand host took one goal per
@@ -10,10 +11,9 @@ import { admittedWorkers } from '../fleet/admitted-workers.js';
 //   the same tick (harvest → place) and takes a new batch.
 // - E1: a host already running a batch whose load/cpu ≥ placement.host_load_per_cpu_max takes no new batch, slots or not.
 // - E3: a held host (ledger hostHolds until > now) takes none.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import {
   loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger,
   type BatchRow, type ConductorDeps, type ConductorPorts, type GoalRow,
@@ -109,7 +109,7 @@ function c1MissionPathFillsBatchRoom(ctx?: SimWorldScenarioContext): SimWorldSce
 
 /** C2: harvest before place in the graph file · a host at its cap with one finished batch takes a new batch in the same tick. */
 function c2HarvestFreesRoomSameTick(ctx?: SimWorldScenarioContext): SimWorldScenarioOutcome {
-  const graph = parseYaml(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/fleet-conductor.yaml'), 'utf8')) as { edges: Array<{ from: string; map: Record<string, string> }> };
+  const graph = readGraphFile(join(import.meta.dir, '../../../../graphs/triggers/fleet-conductor.yaml')) as { edges: Array<{ from: string; map: Record<string, string> }> };
   const edge = (from: string) => graph.edges.find(e => e.from === from)?.map ?? {};
   if (edge('verify').pass !== 'harvest' || edge('harvest').ok !== 'execution' || edge('harvest').none !== 'execution' || edge('execution').ok !== 'place' || Object.values(edge('place')).some(n => n === 'harvest')) {
     return fail('C2: the conductor graph does not walk harvest before execution ⊕ place', graph.edges);

@@ -249,7 +249,7 @@ export function listGraphRunRowsWithReader(readRun: GraphRunReader, root = effec
   try { graphs = graph ? [graph] : readdirSync(base); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { runs: [], unreadable: 0 };
-    throw error;
+    return { runs: [], unreadable: 1 };
   }
   const runs: ListRow[] = [];
   let unreadable = 0;

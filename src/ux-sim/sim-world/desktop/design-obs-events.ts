@@ -50,19 +50,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // The filtered logs query selects the three operations, excluding home/create setup.
       const count = (event: string, outcome: string) => observed.filter(row => row.event === event && row.outcome === outcome).length;
       const cases = [
-        { part: 'U1.4 합성 이벤트 조회 결과', event: 'edit, apply, refusal', expect: 3, observed: synthetic.length },
-        { part: 'C1.1 Design 행위 기록', event: 'home success', expect: 1, observed: count('design.home', 'success') },
-        { part: 'E1.1 같은 이벤트 재전송 중복 제거', event: 'edit including retry', expect: 1, observed: observed.filter(row => row.event === 'design.edit').length },
-        { part: 'U1.1 합성 편집 이벤트 기록', event: 'edit success', expect: 1, observed: count('design.edit', 'success') },
-        { part: 'U1.2 합성 적용 이벤트 기록', event: 'apply success', expect: 1, observed: count('design.apply', 'success') },
-        { part: 'U1.3 합성 거부 이벤트 기록', event: 'apply refused', expect: 1, observed: count('design.apply', 'refused') },
+        { part: 'U1.4', event: 'filtered edit and apply log row count', expect: 3, observed: synthetic.length },
+        { part: 'C1.1', event: 'successful home log row count', expect: 1, observed: count('design.home', 'success') },
+        { part: 'E1.1', event: 'edit log row count after retry', expect: 1, observed: observed.filter(row => row.event === 'design.edit').length },
+        { part: 'U1.1', event: 'successful edit log row count', expect: 1, observed: count('design.edit', 'success') },
+        { part: 'U1.2', event: 'successful apply log row count', expect: 1, observed: count('design.apply', 'success') },
+        { part: 'U1.3', event: 'refused apply log row count', expect: 1, observed: count('design.apply', 'refused') },
       ];
       const failures: string[] = [];
       for (const row of cases) {
         if (row.observed !== row.expect) failures.push(`${row.part} ${row.event}: expected ${row.expect}, observed ${row.observed}`);
       }
       if (home.status !== 200 || created.status !== 201 || edited.status !== 200 || retry.status !== 409 || applied.status !== 200 || refusal.status !== 400 || JSON.stringify(observed) !== JSON.stringify(expected)) {
-        failures.push(`Existing request and log checks: expected statuses 200,201,200,409,200,400 and ${JSON.stringify(expected)}, observed statuses ${[home.status, created.status, edited.status, retry.status, applied.status, refusal.status]} and ${JSON.stringify(observed)}`);
+        failures.push(`C1 E1 U1 request statuses and design log rows: expected statuses 200,201,200,409,200,400 and ${JSON.stringify(expected)}, observed statuses ${[home.status, created.status, edited.status, retry.status, applied.status, refusal.status]} and ${JSON.stringify(observed)}`);
       }
       return failures.length ? { ok: false, diff: failures.join('\u2028') } : { ok: true };
     } finally {

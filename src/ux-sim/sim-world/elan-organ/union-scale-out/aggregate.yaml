@@ -18,7 +18,8 @@ nodes:
       action: append
       ledgerPath: '$input.context.ledger'
       status: PASS
-      details: { goal: '$input.ask', parts: '$input.context.parts' }
+      host: '$input.context.host'
+      details: { goal: '$input.ask', parts: '$input.context.parts', aggregate: '$aggregate.result' }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:

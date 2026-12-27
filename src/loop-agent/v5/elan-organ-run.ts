@@ -134,6 +134,8 @@ export interface LiveOrganPorts {
   stateRoot?: string;
   load?: typeof import('../../kit/elan-organ/spec.js').loadOrgans;
   decompose?: typeof captainDecompose;
+  /** Override only the external captain brain; decomposition and validation remain on the real path. */
+  captainVoice?: typeof organCaptainVoice;
   deps?: typeof import('../../kit/elan-organ/live-wiring.js').liveOrganDeps;
   post?: import('../../kit/elan-organ/mission-folder.js').StageFeedPorts['post'];
 }
@@ -182,7 +184,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   if (previous?.phase === 'active' && previous.liveUnits?.length) {
     units = [...previous.liveUnits];
   } else if (mission.line) {
-    const d = await (ports.decompose ?? captainDecompose)(stateRoot, organ.spec, mission.line, mission.context ?? null, mission.profile ?? 'auto', json);
+    const d = await (ports.decompose ?? captainDecompose)(stateRoot, organ.spec, mission.line, mission.context ?? null, mission.profile ?? 'auto', json, ports.captainVoice);
     if ('error' in d) return fail(2, d.error);
     units = d.units as typeof units; spec = d.spec; decomposed = d.record;
     const error = stagedUnitError(units);
@@ -355,14 +357,14 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
  *  mission line ⊕ the organ's task members ⊕ the project folder's facts → checked units ⊕ cites. The record is written to
  *  <organ>/decompositions/<stamp>.json and rides the organ line `captain.decomposed`. Under codex-only the members' brains are
  *  mapped to codex routes too (the person's only subscription). */
-async function captainDecompose(stateRoot: string, spec0: import('../../kit/elan-organ/spec.js').OrganSpec, line: string, contextDir: string | null, profileOpt: string, json: boolean):
+async function captainDecompose(stateRoot: string, spec0: import('../../kit/elan-organ/spec.js').OrganSpec, line: string, contextDir: string | null, profileOpt: string, json: boolean, voiceOf: typeof organCaptainVoice = organCaptainVoice):
   Promise<{ error: string } | { units: import('../../kit/elan-organ/captain-decompose.js').DecomposedUnit[]; spec: import('../../kit/elan-organ/spec.js').OrganSpec; record: Record<string, unknown> }> {
   const cd = await import('../../kit/elan-organ/captain-decompose.js');
   const { parseCheck } = await import('../../copilot/goal.js');
   const { organDir } = await import('../../kit/elan-organ/store.js');
   const { lintAgentDir } = await import('../v3/agent-yaml.js');
   let voice: Awaited<ReturnType<typeof organCaptainVoice>>;
-  try { voice = await organCaptainVoice(profileOpt, spec0.id); } catch (e) { return { error: (e as Error).message }; }
+  try { voice = await voiceOf(profileOpt, spec0.id); } catch (e) { return { error: (e as Error).message }; }
   const { policy, profile, members } = voice;
   const spec = Object.keys(members).length
     ? { ...spec0, members: spec0.members.map(m => (m.kind === 'task' && m.brain && members[m.brain] ? { ...m, brain: members[m.brain]! } : m)) } as typeof spec0

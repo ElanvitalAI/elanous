@@ -118,7 +118,7 @@ import { createPromptHistoryStore, mergePromptHistory, moveEditorLine, upDownTar
 import { nextFirstScreenLines } from './branches/first-screen.js';
 import type { NextTuiHarnessRunner } from './branches/harness.js';
 import type { GraphInstanceView } from '../../plugins/graph-instance-view/handlers/view-model.js';
-import { monotonicNowMs, requiresLongShellEscConfirmation } from '../esc-shell-timing.js';
+import { LONG_SHELL_ESC_CONFIRMATION_MS, monotonicNowMs, requiresLongShellEscConfirmation } from '../esc-shell-timing.js';
 import { graphProgressStatus } from '../graph-runner/graph-progress-observation.js';
 import { projectGraphLoopViews, type GraphLoopView, type GraphViewEvent } from '../graph-view/model.js';
 import { createGraphDetailController } from './graph-detail/controller.js';
@@ -187,8 +187,15 @@ export function nextTuiShellEscDecision(
   nowMs: number,
 ): 'abort' | 'confirm' | null {
   if (activeCalls.size === 0) return null;
-  return [...activeCalls.values()].some(({ name, startedAtMonotonicMs }) =>
-    requiresLongShellEscConfirmation(name, nowMs - startedAtMonotonicMs)) ? 'confirm' : 'abort';
+  return [...activeCalls.values()].some(({ name, startedAtMonotonicMs }) => {
+    const elapsedMs = nowMs - startedAtMonotonicMs;
+    // Keep the exact threshold stable when two fractional monotonic readings round apart by one ULP.
+    const precisionMs = Number.EPSILON * Math.max(1, Math.abs(nowMs), Math.abs(startedAtMonotonicMs), LONG_SHELL_ESC_CONFIRMATION_MS);
+    const thresholdElapsedMs = elapsedMs >= LONG_SHELL_ESC_CONFIRMATION_MS - precisionMs
+      ? LONG_SHELL_ESC_CONFIRMATION_MS
+      : elapsedMs;
+    return requiresLongShellEscConfirmation(name, thresholdElapsedMs);
+  }) ? 'confirm' : 'abort';
 }
 
 export { shellApprovalCommandViewport };
@@ -222,6 +229,21 @@ export function startChatTurnWithIntakeAck(input: {
     notifyTurnIntake(noticeId, started ? 'accepted' : 'failed', started ? input.acceptedTurn?.() : undefined);
     render();
   };
+}
+
+/** A dequeued internal turn is spent only if the real door starts its body. */
+export function startInternalTurnWithWakeAck(
+  request: { turnId: string },
+  start: () => boolean,
+  confirm: (turnId: string, started: boolean) => void,
+): boolean {
+  let started = false;
+  try {
+    started = start();
+    return started;
+  } finally {
+    confirm(request.turnId, started);
+  }
 }
 
 type NextTuiTermSession = {
@@ -602,6 +624,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   /** ELN-TURN-END-STALL: signs of life from the running turn; a long silence with nothing running ends it. */
   let turnStallWatch = createTurnStallWatch({ now: () => performance.now(), limitMs: options.turnStallLimitMs });
   let turnStallHandled = false;
+  let turnStallStatus: string | null = null;
   let measuredUsage: { inputTokens?: number; outputTokens?: number } | undefined;
   let streamedOutputChars: number | undefined;
   let telemetrySessionId: string | null = null;
@@ -632,6 +655,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const publicHistoryView = createNextTuiPublicHistoryView();
   /** Wall clock of the running turn's start — which saved answer is the running turn's own (public history ④). */
   let runningTurnStartedAt: number | undefined;
+  let chatTurnActive = false;
   // The compact path's retained-prefix measure gets its own slot so it never evicts the full history.
   const prepareRetainedHistory = createNextTuiHistoryCache();
   let compactSourcesCache: { messages: readonly SerializedMessage[]; sources: string[] } | null = null;
@@ -698,6 +722,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const residueWake: Key = { name: '', ctrl: false, shift: false, raw: '' };
   let residueTimer: ReturnType<typeof setTimeout> | null = null;
   let activity: string[] = [];
+  let nowPending = false;
   // Only the typed assistant-text lane may preview in basic chat. Unclassified
   // child output stays in the explicit diagnostic log; neither is persisted here.
   let streamPreview: { sessionId: string; text: string; assistantText: boolean } | null = null;
@@ -2828,6 +2853,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     // TUI-STEER-ECHO-BELOW-LATEST-TOOL — in the chat view a joined person line sits in this flow at its join point.
     // TURN-PROGRESS-CAPSULE — in basicChat when not expanded (Ctrl+O), keep tool rows encapsulated inside the single status line (0 tool lines).
     const capsuleCollapsed = basicChat && !toolRunsExpanded;
+    const hideTurnActivity = capsuleCollapsed && busy && chatTurnActive;
     const flowMarks = basicChat && busy ? steerJoinMarks : [];
     // PERSON-UTTERANCE-FOLD/COLOR — a joined person line draws like its saved row: banded, first lines then «… +N줄».
     const joinedPersonRows = (text: string): string[] => personUtteranceRows(text, chatColumns);
@@ -2839,7 +2865,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         toolActivityLines(partRows, performance.now(), { expanded: toolRunsExpanded }), joinedPersonRows), ...agentLines,
         // TUI-MODEL-SWITCH-EASY: the capsule folds a running turn's progress; an idle slash command's output (/model · /help ·
         // /status · /provider list) is the answer to the person and stays visible (it vanished behind Ctrl+O since #41165).
-        ...(capsuleCollapsed && busy ? [] : activity)],
+        ...(hideTurnActivity && !nowPending ? [] : activity)],
     TOOL_RUNNING_GLYPH, livenessView, Date.now());
     // GRAPH-VIEW-TRIGGER: the live block sits under the turn's flow and above the working row, updated in place.
     if (busy && id === telemetrySessionId && graphViewShowsBlock(graphViewMode) && graphView.events.length > 0) {
@@ -3480,7 +3506,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       const draft = input.editor.text;
       input.setText(draft ? `${result.text}\n${draft}` : result.text);
       input.clearHistory();
-      status = 'Response cancelled · sent text restored to the prompt · Enter to send';
+      if (!turnStallHandled) status = 'Response cancelled · sent text restored to the prompt · Enter to send';
       debug.log('tui.next', 'cancel-restore-original', { chars: result.text.length });
     } else if (result.kind === 'resubmit') {
       if (queuePanel) {
@@ -3533,6 +3559,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         log: (event, fields) => { debug.log('tui.next', event, fields); },
         held: () => entryDoor?.door.holds(reservation) === true,
         onSuperseded: () => { heldNotices.unshift(notice); },
+        onNotInjected: () => {
+          const followers = bundled?.slice(1) ?? [];
+          if (followers.length === 0) return;
+          heldNotices.unshift(...followers);
+          injectKey(queueWake);
+        },
         afterDispatch: () => { entryDoor?.releaseIfUnstarted(reservation); },
       }).finally(() => { noticesInFlight--; });
     } catch (error) {
@@ -4247,12 +4279,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const turnStartedAt = performance.now();
     const turnStartedWallAt = Date.now();
     runningTurnStartedAt = turnStartedWallAt;
+    chatTurnActive = true;
     turnElapsedMs = 0;
     measuredUsage = undefined;
     streamedOutputChars = 0;
     if (turnElapsedTimer !== null) clearInterval(turnElapsedTimer);
     turnStallWatch = createTurnStallWatch({ now: () => performance.now(), limitMs: options.turnStallLimitMs });
     turnStallHandled = false;
+    turnStallStatus = null;
     turnElapsedTimer = setInterval(() => {
       if (tuiClosed || !busy || id !== turnSessionId) return;
       turnElapsedMs = nextTuiElapsedMs(turnStartedAt, performance.now(), turnElapsedMs);
@@ -4269,8 +4303,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         debug.log('tui.next', 'turn.stalled', { sessionId: turnSessionId, idleMs: Math.round(verdict.idleMs), queued: queue.count,
           streamedChars: streamedOutputChars ?? 0, elapsedMs: Math.round(turnElapsedMs ?? 0) }, { level: 'warn' });
         queue.markInterrupted('stream-stall');
+        turnStallStatus = `No output for ${stallMinutes(verdict.idleMs)} min · turn stopped${queue.count > 0 ? ' · queued input is sent next' : ''}`;
+        status = turnStallStatus;
         turnAbort.abort('stall');
-        status = `No output for ${stallMinutes(verdict.idleMs)} min · turn stopped${queue.count > 0 ? ' · queued input is sent next' : ''}`;
       }
       renderBusyCapped();
     }, 250);
@@ -4583,10 +4618,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         pushNowPhase = null;
         const compactNote = outcome.compacted ? `${lastCompactCount ?? 'Compacted'} · ` : '';
         lastCompactCount = null;
-        status = outcome.kind === 'cancelled' ? `${compactNote}cancelled · Enter send`
+        status = turnStallStatus ?? (outcome.kind === 'cancelled' ? `${compactNote}cancelled · Enter send`
           : outcome.kind === 'failed' ? `${compactNote}reply failed`
             : outcome.goalStopReason === 'max_turns' ? 'Turn cap reached — continuing automatically · or send your next input'
-              : `${compactNote}Turn done · Enter send · Ctrl+Q quit`;
+              : `${compactNote}Turn done · Enter send · Ctrl+Q quit`);
         const failure = turnReplyFailureMessage(turnSessionId, outcome.kind === 'failed', outcome.authFailureKind, outcome.error);
         if (failure) {
           try {
@@ -4724,6 +4759,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           }
         }
         visibleToolActivity = [];
+        chatTurnActive = false;
         turnDelegationFailed = false;
         turnStep = undefined;
         steerJoinMarks = [];
@@ -5428,14 +5464,16 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           render();
           continue;
         }
-        const request = wakeup?.takePendingIfIdle();
+        const request = wakeup?.takePendingIfIdle(false);
         // OBSERVE-TURN-EVENT-LIFECYCLE — 꺼낸 내부 턴의 문 라벨(startChatTurn 관측이 텍스트로 대조해 읽는다).
         if (request !== null) turnStartLabel = { door: 'internal', text: request.input, source: request.origin, itemId: request.turnId, eventId: request.turnId }; // 출처: TC #92565 — itemId = eventId = turnId
         if (!request && doorHold) entryDoor?.releaseIfUnstarted(doorHold);
         // A calm English line (turn limit · next step · remaining plan · scheduled …), not the internal origin name.
         // MSG-SOURCE-HIERARCHY: a turn that delivers another seat's mail says that seat («⇢ OP · request · due 14:00 · #id»).
-        if (request) startChatTurn(request.input, request.from ? agentTurnBanner(request.from) : continueBanner(request.origin, request.reason),
-          request.from ?? { kind: 'system', origin: request.origin }, request.workReferences);
+        if (request) startInternalTurnWithWakeAck(request,
+          () => startChatTurn(request.input, request.from ? agentTurnBanner(request.from) : continueBanner(request.origin, request.reason),
+            request.from ?? { kind: 'system', origin: request.origin }, request.workReferences),
+          (turnId, started) => wakeup?.confirmPendingTurn(turnId, started));
         render();
         continue;
       }
@@ -6704,7 +6742,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         }
         if (route?.branchHost === 'now' && route.branchModule) {
           const branch = await import(route.branchModule) as typeof import('./branches/now.js');
-          activity = ['현재 맥락 조회 중…'];
+          activity = ['Loading current context…'];
+          nowPending = true;
           setBusy(true);
           // OBSERVE-TURN-EVENT-LIFECYCLE — 채팅 턴 밖의 busy(now 분기): internal 문 관측.
           try { emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: id, eventId: id, source: 'slash:now' }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
@@ -6719,6 +6758,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
             onUpdate: render,
           }).finally(() => {
             activity.shift();
+            nowPending = false;
             setBusy(false);
             turnAbort = null;
             status = 'Enter 전송';

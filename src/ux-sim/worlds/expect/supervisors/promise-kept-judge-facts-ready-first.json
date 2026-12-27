@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-JUDGE-FACTS-READY-FIRST": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-JUDGE-FACTS-READY-FIRST",
+      "reason": "Ready cells whose only missing requirement is PR facts are read before stamped, refreshed, and previously-tried less-ready cells; every PR is requested once."
+    }
+  }
+}

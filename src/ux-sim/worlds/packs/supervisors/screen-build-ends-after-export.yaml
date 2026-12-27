@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCREEN-BUILD-ENDS-AFTER-EXPORT
+    module: src/ux-sim/sim-world/supervisors/screen-build-ends-after-export.ts

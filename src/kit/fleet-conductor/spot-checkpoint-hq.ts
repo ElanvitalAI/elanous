@@ -15,8 +15,8 @@
 //          going-away facts ⊕ the checkpoint commit message (reason ⊕ base) / 수복과 인계 = a failed pull is retried next tick · a failed
 //          seed places the goal from main as before.
 import { copyDue, copyHosts, leftNames, noteCopy, type CopyLine, type LeftFile, type MissionCopies } from './mission-copy.js';
-import { execFile, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NOTE_SUFFIX, noteForNextBody, readHandoverNote, type HandoverNote } from '../../worker/handover-note.js';
 import { parseCheckpointMessage, type SpotCheckpointPolicy } from '../../worker/spot-checkpoint.js';
@@ -28,6 +28,8 @@ export interface CheckpointRow {
   /** what the body knew at this save (worker/handover-note.ts) */
   readonly note?: HandoverNote;
 }
+/** the `host` of a row whose commit HQ fetched itself */
+export const AT_HQ = 'hq';
 export interface CheckpointState {
   safety?: ReturnType<typeof import('../../worker/spot-park.js').spotSafety> & { lost_work: number; missing: string[] };
   /** `failed` pulls in a row since `since` · `stuck` = the page of runs names it now · `told` = the guardian has the letter about it */
@@ -130,12 +132,15 @@ export function checkpointPass(input: { ledger: LedgerView; state: CheckpointSta
       // a checkpoint of the goal's current placement — or of the one just lost there, before it is placed again
       if (!g || g.host !== host || (g.status !== 'placed' && g.status !== 'verified')) continue;
       const prev = s.goals[ref.goal];
+      if (prev?.host === AT_HQ && g.status === 'verified') continue;   // HQ has the finished commit; this is an earlier copy of it
       if (prev && prev.host === host && prev.head === ref.head) {
-        if (ref.note) s.goals[ref.goal] = { ...prev, note: { ...prev.note, ...ref.note } };   // the files are the same, the body knows more
+        // The latest validated note is authoritative, including its absence. Never retain a stale or rejected note.
+        const { note: _previousNote, ...withoutNote } = prev;
+        s.goals[ref.goal] = ref.note ? { ...withoutNote, note: ref.note } : withoutNote;
         continue;
       }
-      // a body that has not written down a plan yet still goes on with the plan of the one before it
-      s.goals[ref.goal] = checkpointRow(p, host, prev?.note ? { ...ref, note: { ...prev.note, ...ref.note } as HandoverNote } : ref, now);
+      // A note belongs only to the checkpoint it was validated against, never a newer commit.
+      s.goals[ref.goal] = checkpointRow(p, host, ref, now);
       const notice = (ref.reason ?? '').startsWith('interruption-notice');
       events.push({ kind: notice ? 'checkpoint-notice' : 'checkpoint', host, cell: ref.goal, head: ref.head, reason: ref.reason, ...(ref.note ? { noted: true } : {}) });
     }
@@ -226,9 +231,40 @@ export async function liveFetchCheckpointsAsync(host: string, input: Parameters<
       (error, stdout, stderr) => done({ status: !error ? 0 : typeof error.code === 'number' ? error.code : null, stdout, stderr: stderr || String(error ?? '') }))));
   }
 }
+/** CHECKPOINT-FETCH-ONE-AT-A-TIME: the copy of each minute waits its turn, one git fetch into the store at a time (12-25: three ran side by side all day
+ *  on a busy HQ). A server that is `leaving` is fetched at once; one that hears it while it waits is fetched by the stop itself (stopAndSave), which never waits here. A fetch that fails lets the next one go. */
+const fetchLines = new Map<string, Promise<unknown>>();
+export function liveFetchCheckpointsInLine(host: string, input: Parameters<typeof fetchSteps>[1], leaving: () => boolean): ReturnType<typeof liveFetchCheckpointsAsync> {
+  if (leaving()) return liveFetchCheckpointsAsync(host, input);
+  const mine = (fetchLines.get(input.storeAbs) ?? Promise.resolve()).then(() => liveFetchCheckpointsAsync(host, input));
+  fetchLines.set(input.storeAbs, mine.catch(() => {}));
+  return mine;
+}
+/** CHECKPOINT-STORE-ROLLED-UP: every fetch leaves one pack, and nothing rolled them up (12-26: 1,811 packs of three days; git opened each of them for every
+ *  object it looked for, 4 s of CPU per fetch, 190 s of the HQ in 10 minutes, and 1.4 s after one roll-up). So a fetch that finds many starts one, beside it and at
+ *  low priority. Only small packs are put together and nothing is thrown away; what the store borrows from HQ stays borrowed. One runs at a time. */
+const PACKS = 120; // not-policy: how many packs git still reads without a cost that shows
+const ROLL_UP_ENDS_MS = 60 * 60_000; // not-policy: a mark older than this was left by one that died
+export function rollUpPacks(storeAbs: string, packs = PACKS): boolean {
+  const mark = join(storeAbs, 'roll-up.running');
+  try {
+    if (readdirSync(join(storeAbs, 'objects', 'pack')).filter(name => name.endsWith('.pack')).length <= packs) return false;
+    if (existsSync(mark)) { if (Date.now() - statSync(mark).mtimeMs < ROLL_UP_ENDS_MS) return false; rmSync(mark, { force: true }); }
+    writeFileSync(mark, '', { flag: 'wx' });
+    const one = spawn('/bin/sh', ['-c', 'nice git --git-dir "$1" -c pack.threads=2 repack -d -l -q --geometric=2 --write-midx; rm -f "$2"', 'roll-up', storeAbs, mark], { detached: true, stdio: 'ignore' });
+    one.on('error', () => rmSync(mark, { force: true }));
+    one.unref();
+    return true;
+  } catch { return false; }   // the store works as before, only slower
+}
+
+// not-policy: how many refs are named one by one on a command line; more are asked for by their prefix
+const MOVED_BY_NAME = 100;
 function* fetchSteps(host: string, input: { policy: SpotCheckpointPolicy; storeAbs: string; objectsFromAbs: string; remoteRepo: string;
   /** the git URL of the host's fleet checkout — default `<host>:<repo>` over HQ's ssh alias (a sim passes a local path) */
-  url?: (host: string) => string }): Steps<ReturnType<CheckpointPorts['fetchCheckpoints']>> {
+  url?: (host: string) => string;
+  /** more packs than this are rolled up */
+  packs?: number }): Steps<ReturnType<CheckpointPorts['fetchCheckpoints']>> {
   if (!SAFE.test(host)) return { ok: false, detail: 'unsafe host' };
   const made = ensureCheckpointStore(input.storeAbs, input.objectsFromAbs);
   if (!made.ok) return made;
@@ -239,10 +275,28 @@ function* fetchSteps(host: string, input: { policy: SpotCheckpointPolicy; storeA
   // limit on a quiet minute). main alone names enough history; the borrowed objects stay readable either way.
   // CHECKPOINT-NAMES-LIVE-MAIN: origin/main is the one every fetch moves. HQ's own refs/heads/main had stood still for three days, so each new server sent those
   // days again: 83,780 objects in 46 s, past this limit, started over every two minutes (12-23 and 12-24: 283 cut receives, 41 GB). Now 3,534 in 8 s.
-  const f = yield ['-c', 'core.alternateRefsPrefixes=refs/remotes/origin/main refs/heads/main', 'fetch', '-q', '--prune', input.url ? input.url(host) : `${host}:${repo}`, `+${input.policy.capsule.refPrefix}*:${ns}*`];
-  if (f.status !== 0) return { ok: false, detail: why('fetch', f) };
-  const list = yield ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(parent)%00%(contents)%00', ns];   // one call: a host can hold 100+ refs
+  // CHECKPOINT-ONLY-WHAT-MOVED: a fetch that brings nothing still read the whole store first (12-25: 18 s and 2.7 s of CPU for 429 refs of one server, every
+  // two minutes for each server). So the server is asked for its names, and only those that moved are fetched, and those that went are dropped.
+  const url = input.url ? input.url(host) : `${host}:${repo}`, from = input.policy.capsule.refPrefix;
+  const said = yield ['ls-remote', url, `${from}*`];
+  if (said.status !== 0) return { ok: false, detail: why('fetch', said) };
+  const listed = ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(parent)%00%(contents)%00', ns];   // one call: a host can hold 100+ refs
+  let list = yield listed;
   if (list.status !== 0) return { ok: false, detail: why('for-each-ref', list) };
+  const there = new Map(said.stdout.split('\n').map(l => l.split('\t')).filter(x => x[1]?.startsWith(from)).map(([head, name]) => [name!.slice(from.length), head!] as const));
+  const parts = list.stdout.split('\0'), here = new Map<string, string>();
+  for (let i = 0; i + 3 < parts.length; i += 4) here.set(parts[i]!.trimStart().slice(ns.length), parts[i + 1]!);
+  const moved = [...there].filter(([name, head]) => here.get(name) !== head).map(([name]) => name), gone = [...here.keys()].some(name => !there.has(name));
+  if (moved.length || gone) {
+    const fetch = (specs: readonly string[]) => ['-c', 'core.alternateRefsPrefixes=refs/remotes/origin/main refs/heads/main', 'fetch', '-q', ...specs];
+    const all = fetch(['--prune', url, `+${from}*:${ns}*`]);
+    let f = yield gone || moved.length > MOVED_BY_NAME ? all : fetch([url, ...moved.map(name => `+${from}${name}:${ns}${name}`)]);
+    if (f.status !== 0 && /couldn't find remote ref/.test(f.stderr) && !gone) f = yield all;   // it went between the two questions
+    if (f.status !== 0) return { ok: false, detail: why('fetch', f) };
+    rollUpPacks(input.storeAbs, input.packs);
+    list = yield listed;
+    if (list.status !== 0) return { ok: false, detail: why('for-each-ref', list) };
+  }
   const refs: PulledRef[] = [];
   const cells = list.stdout.split('\0'), notes = new Map<string, { of: string; text: string }>();
   for (let i = 0; i + 3 < cells.length; i += 4) {
@@ -278,8 +332,21 @@ export function liveSeedResume(host: string, ck: CheckpointRow, input: { policy:
   if (!SAFE.test(host) || !SAFE.test(ck.goal) || !/^[0-9a-f]{40}$/.test(ck.head)) return { ok: false, detail: 'unsafe host, goal or head' };
   const ref = resumeRefOf(input.policy.hq, ck);
   const git = gitIn(input.storeAbs, input.policy.hq);
-  const r = git(['push', '-q', input.url ? input.url(host) : `${host}:${input.remoteRepo.replace(/^~\//, '')}`, `${ck.head}:${ref}`, ...(ck.branch ? [`${ck.head}:refs/heads/${parkBranch(ck.goal, ck.head)}`] : [])]);
-  if (r.status === 0) return { ok: true, ref };
+  const url = input.url ? input.url(host) : `${host}:${input.remoteRepo.replace(/^~\//, '')}`;
+  const r = git(['push', '-q', url, `${ck.head}:${ref}`, ...(ck.branch ? [`${ck.head}:refs/heads/${parkBranch(ck.goal, ck.head)}`] : [])]);
+  if (r.status === 0) {
+    // The note is advisory: a transfer failure must never prevent the saved work from starting.
+    // A commit-specific ref permits retries without overwriting another body's note.
+    // Clear an earlier seed first: a failed or missing transfer must not leave a stale note usable.
+    const cleared = git(['push', '-q', url, `:${ref}${NOTE_SUFFIX}`]);
+    if (cleared.status === 0 && ck.note) {
+      const found = git(['for-each-ref', '--format=%(objectname)%00%(parent)%00%(contents)%00', `${input.policy.hq.fetchRefPrefix}${ck.host}/${ck.goal}${NOTE_SUFFIX}`]);
+      const [object, parent, text] = found.stdout.split('\0');
+      if (found.status === 0 && /^[0-9a-f]{40}$/.test(object ?? '') && parent === ck.head && text && readHandoverNote(text, ck.goal))
+        git(['push', '-q', url, `${object}:${ref}${NOTE_SUFFIX}`]);
+    }
+    return { ok: true, ref };
+  }
   // A door that is shut opens again; work HQ cannot read any more never comes back, on this host or another.
   // Only mark broken when git confirms object loss; timeouts, spawn failures, or unreadable base preserve the checkpoint for retry.
   const gone = isCheckpointBroken(git, input.storeAbs, ck);

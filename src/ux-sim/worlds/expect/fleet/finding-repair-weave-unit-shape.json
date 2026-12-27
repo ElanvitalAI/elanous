@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FINDING-REPAIR-WEAVE-UNIT-SHAPE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A called Weave unit replaces and skips its declared steps."
+    }
+  }
+}

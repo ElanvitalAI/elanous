@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { formatChatCard } from '../../../domains/chat-card';
-import { createOfficeRolloutEntry, type OfficeRolloutPlan } from '../../../domains/office-rollout-card';
+import { createOfficeRolloutEntry, rolloutLines, type OfficeRolloutPlan } from '../../../domains/office-rollout-card';
 import { readScopedRolloutPlan } from '../../../domains/office-rollout-file';
 import { attachTelegramOfficeRollout } from '../../../telegram-office-rollout';
 import type { TelegramBot } from '../../../telegram';
@@ -33,10 +33,28 @@ export async function runRolloutScene(mode: Mode) {
       ], expectedMinutes: 12, humanSteps: ['login', 'code', 'secure-desktop'],
     };
     await writeFile(join(root, 'rollout.json'), JSON.stringify(plan));
+    // A second principal has a deliberately different plan. The resolver binds
+    // the entry to the authenticated scope, never to the other principal's file.
+    const otherScope = join(root, 'other-scope');
+    await mkdir(otherScope);
+    const otherPlan: OfficeRolloutPlan = {
+      id: '00000000-0000-4000-8000-000000000002',
+      targets: [{ handle: 'fixture-other-scope', reachable: false }],
+      expectedMinutes: 34, humanSteps: [],
+    };
+    await writeFile(join(otherScope, 'rollout.json'), JSON.stringify(otherPlan));
     const starts: string[] = [];
     const entry = createOfficeRolloutEntry({ readPlan: () => readScopedRolloutPlan(root),
       startOnce: async (p, key) => { assert.equal(p.id, key); starts.push(key); return { runId: 'fixture-run' }; } });
     const card = await entry.preview();
+    assert.equal(card.data.targetCount, plan.targets.length, 'authenticated scope target count');
+    assert.equal(card.data.unreachable, plan.targets.filter(t => !t.reachable).length, 'authenticated scope unreachable count');
+    assert.equal(card.data.plan, plan.id, 'authenticated scope plan id');
+    assert.equal(card.data.expectedMinutes, plan.expectedMinutes, 'authenticated scope expected minutes');
+    const lines = rolloutLines(card.data).join('\n');
+    for (const target of [...plan.targets, ...otherPlan.targets]) {
+      assert.equal(lines.includes(target.handle), false, 'rolloutLines must not render scope target handles');
+    }
     assert.equal(starts.length, 0);
     assert.equal(JSON.stringify(card).includes('fixture-target'), false);
     let callback: Parameters<TelegramBot['onCallbackQuery']>[0] = async () => {};

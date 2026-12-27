@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNION-MAP-REDUCE-ON-THE-GRID": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Missing map shard is identified by the reducer."
+    }
+  }
+}

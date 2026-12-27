@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-E16E68EBF809-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-E16E68EBF809",
+      "reason": "The guardian proof typechecks and exercises its protected temporary directory behavior."
+    }
+  }
+}

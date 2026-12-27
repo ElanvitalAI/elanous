@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHAOS-LYING-DIAGNOSIS-DRILLS": {
+      "expect": "green",
+      "reason": "All 6 lying-diagnosis drills pass with detectTruthful=true, false-green fails with false-detect, body-breaking drills keep existing verdicts, chaosReport counts detectTruthfulPct independently of selfHealPct, and AUD-FALSE-GREEN-CONTROL-KPI passes.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

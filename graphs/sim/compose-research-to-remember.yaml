@@ -2,49 +2,50 @@
 # End-to-end composition of the 5 verb units in a single production graph run:
 #   research (verb-research@1) -> decide (verb-decide@1) -> make-code (make-code@1)
 #   -> verify (verb-verify@1) -> remember (verb-remember@1) -> done
-graph_id: compose-research-to-remember
-version: 1
-entry_node: research
-terminal_nodes: [done, needs-human, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: compose-research-to-remember
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: research
+terminal: [ done, needs-human, failed ]
 nodes:
-  - node_id: research
-    kind: subgraph
-    recipe: none
+  - id: research
+    type: subgraph
     max_visits: 1
     call: verb-research@1
     budget: { inner_steps: 2 }
-    contract: { inputs: [ask], tools: none, outputs: [result, evidence] }
-  - node_id: decide
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask ], tools: none, outputs: [ result, evidence ] }
+  - id: decide
+    type: subgraph
     max_visits: 1
     call: verb-decide@1
     budget: { inner_steps: 2 }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - node_id: make-code
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - id: make-code
+    type: subgraph
     max_visits: 1
     call: make-code@1
     budget: { inner_steps: 2 }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - node_id: verify
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - id: verify
+    type: subgraph
     max_visits: 1
     call: verb-verify@1
     budget: { inner_steps: 8 }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - node_id: remember
-    kind: subgraph
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - id: remember
+    type: subgraph
     max_visits: 1
     call: verb-remember@1
     budget: { inner_steps: 2 }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: needs-human, type: hitl, max_visits: 1 }
+  - { id: failed, type: observe, max_visits: 1 }
 edges:
   - from: research
     on: outcome

@@ -62,7 +62,7 @@ const m2: SimWorldScenario = {
       messages: { read: (cwd, afterId) => readSeatMailMessages(cwd, afterId, { home: u.home, msgPath: u.msgPath, env: {} as NodeJS.ProcessEnv }), receipts: createLedgerReceiptWriter(u.msgPath) },
     });
     const polls = [watcher.poll(), watcher.poll()];
-    const queued = queue.items.filter((item) => item.source === 'seat-mail').map((item) => item.msgId ?? null);
+    const queued = queue.logicalItems.filter((item) => item.source === 'seat-mail').map((item) => item.msgId ?? null);
     ctx.recorder.event('m2-queued', { count: queued.length, first: queued[0] ?? null, last: queued.at(-1) ?? null });
     if (JSON.stringify(queued) === JSON.stringify(fresh)) return { ok: true };
     const reason = queued.length > fresh.length ? 'acknowledged mail replayed into the queue' : 'unacknowledged mail not queued';

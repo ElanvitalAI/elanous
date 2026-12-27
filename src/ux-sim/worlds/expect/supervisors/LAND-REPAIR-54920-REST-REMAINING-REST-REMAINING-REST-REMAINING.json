@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-54920-REST-REMAINING-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-54920-REST-REMAINING-REST-REMAINING-REST-REMAINING",
+      "reason": "The supervisor landing door preserves no-receipt, stale-head, and failed-focused refusals, then admits the repaired head once on a fresh same-head green receipt."
+    }
+  }
+}

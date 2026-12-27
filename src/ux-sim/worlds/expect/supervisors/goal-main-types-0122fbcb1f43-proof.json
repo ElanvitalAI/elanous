@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-0122FBCB1F43-PROOF": {
+      "expect": "green",
+      "reason": "All five fixture contexts satisfy the required product reader contract.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

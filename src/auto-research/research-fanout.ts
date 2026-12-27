@@ -131,8 +131,16 @@ function recordBrowserSource(
   searchSources: Map<string, ResearchFanoutSource>,
 ): void {
   // A successful navigation or state query does not mean page content was read.
-  if (name !== 'BrowserRead' && name !== 'desktop_browser_snapshot') return;
+  if (name !== 'BrowserRead' && name !== 'desktop_browser_snapshot' && name !== 'desktop_browser_steps') return;
   if (!reply || typeof reply !== 'object') return;
+  if (name === 'desktop_browser_steps') {
+    // Each read counts for the page it read, also when a later step of the list moved on or failed.
+    const steps = (reply as { results?: unknown }).results;
+    for (const step of Array.isArray(steps) ? steps as Array<{ verb?: unknown; result?: unknown }> : []) {
+      if (step?.verb === 'read' || step?.verb === 'snapshot') recordBrowserSource('desktop_browser_snapshot', {}, step.result, searchSources);
+    }
+    return;
+  }
   const record = reply as { ok?: unknown; url?: unknown; title?: unknown };
   if (record.ok !== true) return;
   const candidateUrl = typeof record.url === 'string' && record.url.trim()

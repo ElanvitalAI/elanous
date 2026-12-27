@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: COS-STAGE-STARVATION-IS-BREACH
+    module: src/ux-sim/sim-world/ops/cos-stage-starvation-is-breach.ts

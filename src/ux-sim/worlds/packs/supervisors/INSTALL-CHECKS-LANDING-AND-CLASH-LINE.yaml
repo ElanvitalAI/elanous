@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: INSTALL-CHECKS-LANDING-AND-CLASH-LINE, module: src/ux-sim/sim-world/supervisors/INSTALL-CHECKS-LANDING-AND-CLASH-LINE.ts }

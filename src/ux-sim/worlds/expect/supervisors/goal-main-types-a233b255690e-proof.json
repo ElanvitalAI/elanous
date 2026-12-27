@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-A233B255690E-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-A233B255690E",
+      "reason": "The default CLI store is type-safe and writes/lists an isolated memory, while explicit bot scopes remain separate and are rejected without a bot identity."
+    }
+  }
+}

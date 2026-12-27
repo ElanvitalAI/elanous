@@ -13,10 +13,17 @@ import { landNotes, notesCommitMessage, notesSource, writeNotesPage } from '../.
 import { prepareRemote, remotePrepareScript, type Exec } from '../../scripts/release-loop/prepare-remote.js';
 import { loadFeedPolicy } from '../../scripts/release-loop/desktop-feed-publish.js';
 import type { ConditionProbes } from '../loops/trigger-conditions.js';
-import { FETCH_MAIN, defaultStart,
-  desktopReleaseWarning, compareTable, configuredMode, createRehearsal, createRun, criticalPath, cutWorktree, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, runDir, saveRun, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
+import { FETCH_MAIN, defaultDetect, defaultStart,
+  desktopReleaseWarning, compareTable, configuredMode, createRehearsal, createRun, criticalPath, cutWorktree, hasPendingRehearsalNotices, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, rehearsalReceiptRow, rehearsalStepErrorLine, releaseSteps, resumeFrom, runDir, saveRun, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
   type Detected, type ExecDeps, type Mode, type StepDef,
 } from './release-graph-exec.js';
+
+test('failed zero exit remains a product fault even with an unmeasured refusal or network log', () => {
+  const failed = { status: 'failed' as const, exit: 0, warnings: [] };
+  expect(rehearsalReceiptRow('pregate', failed, '{"status":"RED","stages":[]}').fault).toBe('product');
+  expect(rehearsalReceiptRow('pregate', failed, 'Could not resolve host: rehearsal runner').fault).toBe('product');
+  expect(rehearsalReceiptRow('pregate', { ...failed, exit: 1 }, '{"status":"RED","stages":[]}').fault).toBe('rehearsal');
+});
 
 const CLOCK = { rehearsalAt: '2026-11-25T13:00:00.000Z', cutAt: '2026-11-25T19:00:00.000Z', publishAt: '2026-11-25T21:00:00.000Z' };
 const V = '0.3.36';
@@ -318,9 +325,14 @@ describe('plan', () => {
   test('release pregate waits for the pushed cut and runs a focused light gate with --release-ref', () => {
     const gate = releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, OPTS).find(s => s.id === 'pregate')!;
     expect(gate.needs).toEqual(['cut-push']);
+    expect(gate.cmd).toStartWith('cd /r/.claude/wt/release-0.3.36 && python3 ');
     expect(gate.cmd).toContain('--light --focused test/rules-contract.test.ts');
     expect(gate.cmd).toContain('refs/heads/release/0.3.36');
   });
+  test('spot release worker sends a missing branch and rejects a different release commit', () => {
+    const result = spawnSync('python3', ['-m', 'unittest', 'seat-state.RES.tools.test_pregate_send_head.SendHead.test_rehearsal_launcher_sends_cut_and_exposes_stages_and_mismatch'], { cwd: process.cwd(), encoding: 'utf8', timeout: 60_000 });
+    expect(result.status, result.stderr).toBe(0);
+  }, 60_000);
   test('quick path = the 21 golden steps + the board flip + notes-land; the full path adds the hard rehearsal and telemetry', () => {
     expect(stepsFor(loadRun(root, V)!, OPTS).map(s => s.id)).toEqual(['cli-fresh', 'notes', 'roster', 'schedule', 'cut', 'cut-push', 'pregate', 'prebuild',
       'prepare', 'rehearsal', 'go', 'notes-public', 'publish', 'board-flip', 'npm', 'verify', 'notes-land', 'docs', 'rail', 'els-restart', 'update-all', 'dev-bump', 'traffic-restore']);
@@ -461,6 +473,19 @@ describe('plan', () => {
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   });
 
+  test('the public note begins with its version, whatever the note began with (0.4.27: «# Next»)', () => {
+    const notesFile = join(root, 'final.md');
+    const run = (text: string) => {
+      writeFileSync(notesFile, text);
+      const { clock, prepDir } = loadRun(root, V)!;
+      const step = releaseSteps(V, clock, { notesFile, prepDir }, OPTS).find(s => s.id === 'notes-public')!;
+      return { ...spawnSync('sh', ['-c', step.cmd!], { encoding: 'utf8' }), note: readFileSync(join(root, 'final.public.md'), 'utf8') };
+    };
+    const next = run('# Next\n\n## Fix\n\n- Chat keeps its place. (#12345)\n');
+    expect([next.status, next.note]).toEqual([0, `# Elanous ${V}\n\n## Fix\n\n- Chat keeps its place.\n`]);
+    expect(run('## Fix\n\n- One thing.\n').note).toBe(`# Elanous ${V}\n\n## Fix\n\n- One thing.\n`);
+  });
+
   test('critical path with the measured warm durations', () => {
     const cp = criticalPath(stepsFor(loadRun(root, V)!, OPTS));
     // RELEASE-DOCS-ZERO-CHANGE: the notes PR's wait for main (20 min expected) is now the long pole after publish
@@ -538,7 +563,8 @@ describe('live', () => {
 
   test('hard stop: prepare exits 1 → REL wake + OP card, publish never runs, traffic-restore still runs; resume continues', async () => {
     exits.prepare = 1;
-    await tickFor('live', 10 * 60);
+    // Advance the same virtual window in larger increments; every tick still exercises the real executor.
+    await tickFor('live', 10 * 60, 5);
     const s = loadRun(root, V)!;
     expect(s.hardStop!.step).toBe('prepare');
     expect(s.hardStop!.reason).toBe('prepare exited 1');
@@ -548,7 +574,7 @@ describe('live', () => {
     expect(mail.filter(m => m.to === 'OP' && m.body.startsWith('[release graph NO-GO')).length).toBe(1);
     delete exits.prepare;
     resumeFrom(root, V, 'prepare', 'REL', now, OPTS);
-    await tickFor('live', 4 * 60);
+    await tickFor('live', 4 * 60, 5);
     expect(loadRun(root, V)!.done).toBe(true);
     expect(started.filter(x => x === 'prepare').length).toBe(2);
     expect(started.filter(x => x === 'cut').length).toBe(1);
@@ -749,6 +775,194 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
     expect((JSON.parse(readFileSync(rehearsalReceiptPath(V, root), 'utf8')) as { ok: boolean }).ok).toBe(false);
   });
 
+  test('a clean rehearsal does not send a blocked-cut notice', async () => {
+    createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
+    at('2026-11-25T13:00:00.000Z');
+    await tickR(20);
+    expect(mail.some(m => m.to === 'REL' && m.body.includes('real cut will be blocked'))).toBe(false);
+  });
+
+  test('REHEARSAL-CALL-IS-TOLD-AGAIN: refused owner notice retries on later tick with step log error line and never duplicates', async () => {
+    exits.prepare = 1;
+    createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
+    const base = deps('live');
+    let postAttempts = 0;
+    const d: ExecDeps = {
+      ...base,
+      start: (step, cmd, logPath, rcPath, secPath) => {
+        const pid = base.start(step, cmd, logPath, rcPath, secPath);
+        if (step.id === 'prepare') {
+          writeFileSync(logPath, 'start prepare\nERROR: synthetic prepare failure cause\ntrailing info\n');
+        }
+        return pid;
+      },
+      post: (to, kind, body) => {
+        if (to === 'REL' && body.includes('real cut will be blocked')) {
+          postAttempts += 1;
+          if (postAttempts === 1) throw new Error('mail store refused');
+        }
+        return base.post(to, kind, body);
+      },
+    };
+    at('2026-11-25T13:00:00.000Z');
+    for (let m = 0; m < 20 && !loadRun(root, RK)?.done; m += 1) {
+      await tickRelease(RK, d);
+      advance(1);
+    }
+    expect(loadRun(root, RK)?.done).toBe(true);
+    expect(mail.filter(m => m.to === 'REL' && m.body.includes('real cut will be blocked')).length).toBe(0);
+    expect(readLedger(root, RK).some(e => e.kind === 'wake-failed' && e.step === 'prepare')).toBe(true);
+
+    // Next tick delivers the pending notice with the step log error line.
+    await tickRelease(RK, d);
+    const relNotices = mail.filter(m => m.to === 'REL' && m.body.includes('real cut will be blocked'));
+    expect(relNotices.length).toBe(1);
+    expect(relNotices[0]!.body).toContain('ERROR: synthetic prepare failure cause');
+
+    // Subsequent tick must not duplicate.
+    advance(1);
+    await tickRelease(RK, d);
+    expect(mail.filter(m => m.to === 'REL' && m.body.includes('real cut will be blocked')).length).toBe(1);
+    expect(hasPendingRehearsalNotices(root, RK)).toBe(false);
+  });
+
+  test('crash after wake before clearing pending rehearsal notice file recovers without duplicate notice', async () => {
+    exits.prepare = 1;
+    createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
+    const base = deps('live');
+    let postAttempts = 0;
+    const d: ExecDeps = {
+      ...base,
+      post: (to, kind, body) => {
+        if (to === 'REL' && body.includes('real cut will be blocked')) {
+          postAttempts += 1;
+          if (postAttempts === 1) throw new Error('mail store refused');
+        }
+        return base.post(to, kind, body);
+      },
+    };
+    at('2026-11-25T13:00:00.000Z');
+    for (let m = 0; m < 20 && !loadRun(root, RK)?.done; m += 1) {
+      await tickRelease(RK, d);
+      advance(1);
+    }
+    expect(hasPendingRehearsalNotices(root, RK)).toBe(true);
+    const noticePath = join(runDir(root, RK), 'pending-rehearsal-notices.json');
+    const savedNotices = readFileSync(noticePath, 'utf8');
+    // Deliver once, then restore the pending file to simulate a crash between wake() and cleanup.
+    await tickRelease(RK, d);
+    expect(mail.filter(m => m.to === 'REL' && m.body.includes('real cut will be blocked')).length).toBe(1);
+    expect(hasPendingRehearsalNotices(root, RK)).toBe(false);
+    writeFileSync(noticePath, savedNotices);
+    expect(hasPendingRehearsalNotices(root, RK)).toBe(true);
+
+    // Next tick sees the post-finished wake in ledger, sends no duplicate, and removes the stale pending file.
+    await tickRelease(RK, d);
+    expect(mail.filter(m => m.to === 'REL' && m.body.includes('real cut will be blocked')).length).toBe(1);
+    expect(hasPendingRehearsalNotices(root, RK)).toBe(false);
+  });
+
+  test('rehearsalStepErrorLine picks error line or falls back to last non-empty line, and caps length', () => {
+    expect(rehearsalStepErrorLine('')).toBeUndefined();
+    expect(rehearsalStepErrorLine('\n  \n')).toBeUndefined();
+    expect(rehearsalStepErrorLine('line 1\nFATAL: bad cert\ncleanup\n')).toBe('FATAL: bad cert');
+    expect(rehearsalStepErrorLine('line 1\nsomething happened\n')).toBe('something happened');
+    const longLine = `error: ${'x'.repeat(350)}`;
+    expect(rehearsalStepErrorLine(longLine)?.length).toBe(300);
+  });
+
+  test('remeasure restarts the rehearsal from cut and prepare, survives a repeated request, and rejects a request at the cut', async () => {
+    exits['mac-sign-check'] = 1;
+    createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
+    at('2026-11-25T13:00:00.000Z');
+    await tickR(20);
+    expect(mail.some(m => m.to === 'REL' && m.body.includes('mac-sign-check') && m.body.includes('real cut will be blocked'))).toBe(true);
+    started = [];
+    exits['mac-sign-check'] = 0;
+    const d = deps('live');
+    await tickRelease(RK, d, 'mac-sign-check');
+    expect(JSON.parse(readFileSync(rehearsalReceiptPath(V, root), 'utf8')).productFailures).toEqual(['mac-sign-check']);
+    await tickRelease(RK, d, 'mac-sign-check');
+    for (let n = 0; n < 20 && !loadRun(root, RK)?.done; n++) { advance(1); await tickRelease(RK, d); }
+    expect(started).toContain('cut');
+    expect(started).toContain('prepare');
+    expect(started).toContain('mac-sign-check');
+    const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V, root), 'utf8'));
+    expect(receipt.productFailures).toEqual([]);
+    expect(receipt.steps.find((s: { step: string }) => s.step === 'mac-sign-check').exit).toBe(0);
+    await expect(tickRelease(RK, d, 'mac-sign-check')).rejects.toThrow('not a product failure');
+    at(CLOCK.cutAt);
+    await expect(tickRelease(RK, d, 'mac-sign-check')).rejects.toThrow('future cut');
+  });
+
+  test('REMEASURE-RUNS-PREPARE-AGAIN: official remeasure with an old release.json runs prepare on the new commit and clears old receipt results', async () => {
+    const oldSha = '1111111111111111111111111111111111111111';
+    const newSha = '2222222222222222222222222222222222222222';
+    let currentSha = oldSha;
+    exits.rehearsal = 1;
+    createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
+    const runState = loadRun(root, RK)!;
+    const home = dirname(runState.prepDir);
+    const base = deps('live');
+    const d: ExecDeps = {
+      ...base,
+      detect: defaultDetect({ seatState: join(root, 'seat-state'), repo: OPTS.repo }),
+      start: (step, cmd, logPath, rcPath, secPath) => {
+        if (step.id === 'cut') {
+          mkdirSync(home, { recursive: true });
+          writeFileSync(join(home, 'cut.sha'), `${currentSha}\n`);
+        }
+        if (step.id === 'prepare') {
+          mkdirSync(runState.prepDir, { recursive: true });
+          writeFileSync(join(runState.prepDir, 'release.json'), JSON.stringify({ version: V, sourceCommit: currentSha }));
+        }
+        const pid = base.start(step, cmd, logPath, rcPath, secPath);
+        writeFileSync(logPath, `commit=${currentSha} step=${step.id}\n`);
+        return pid;
+      },
+    };
+    at('2026-11-25T13:00:00.000Z');
+    for (let m = 0; m < 20; m += 1) { await tickRelease(RK, d); advance(1); }
+    const before = JSON.parse(readFileSync(rehearsalReceiptPath(V, root), 'utf8'));
+    expect(before.cutSha).toBe(oldSha);
+    expect(before.productFailures).toEqual(['rehearsal']);
+
+    currentSha = newSha;
+    exits.rehearsal = 0;
+    started = [];
+    await tickRelease(RK, d, 'rehearsal');
+    for (let n = 0; n < 20 && !loadRun(root, RK)?.done; n++) { advance(1); await tickRelease(RK, d); }
+    expect(started).toContain('cut');
+    expect(started).toContain('prepare');
+    expect(started).toContain('rehearsal');
+    expect(JSON.parse(readFileSync(join(runState.prepDir, 'release.json'), 'utf8')).sourceCommit).toBe(newSha);
+    const after = JSON.parse(readFileSync(rehearsalReceiptPath(V, root), 'utf8'));
+    expect(after.ok).toBe(true);
+    expect(after.cutSha).toBe(newSha);
+    expect(after.productFailures).toEqual([]);
+    expect(JSON.stringify(after)).not.toContain(oldSha);
+  });
+
+  test('remeasure with an empty or broken exit receipt never releases the product hold', async () => {
+    exits['mac-sign-check'] = 1;
+    createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
+    at('2026-11-25T13:00:00.000Z');
+    await tickR(20);
+    for (const rc of ['', 'unknown', 'broken']) {
+      const base = deps('live');
+      const d = { ...base };
+      d.start = (step, cmd, logPath, rcPath, secPath) => {
+        if (step.id !== 'mac-sign-check') return base.start(step, cmd, logPath, rcPath, secPath);
+        writeFileSync(logPath, 'no measurement'); writeFileSync(rcPath, rc); return 123;
+      };
+      await tickRelease(RK, d, 'mac-sign-check');
+      for (let n = 0; n < 10 && !loadRun(root, RK)?.done; n++) { advance(5); await tickRelease(RK, d); }
+      const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V, root), 'utf8'));
+      expect(receipt.productFailures).toEqual(['mac-sign-check']);
+      expect(receipt.steps.find((s: { step: string }) => s.step === 'mac-sign-check').exit).not.toBe(0);
+    }
+  });
+
   test('a transient network failure that step-heal retries and exits 0 leaves no productFailures and does not hold cut', async () => {
     createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
     at('2026-11-25T13:00:00.000Z');
@@ -806,12 +1020,12 @@ describe('resume preserves the instance run · step-heal decision ladder', () =>
   // one deps object per scene: deps() restarts its pid counter, so a fresh one per tick would hand a live step's pid to the next start
   let shared: ExecDeps | null = null;
   const healDeps = (): ExecDeps => { if (shared) return shared; const d = deps('live'); return (shared = { ...d, healPolicy: HEAL, networkUp: () => net, alive: (p) => !dead.has(p) && d.alive(p) }); };
-  async function tickHeal(minutes: number) { for (let m = 0; m < minutes; m++) { await tickRelease(V, healDeps()); advance(1); } }
+  async function tickHeal(minutes: number, stepMin = 1) { for (let m = 0; m < minutes; m += stepMin) { await tickRelease(V, healDeps()); advance(stepMin); } }
   beforeEach(() => { net = true; dead.clear(); shared = null; });
 
   test('a mid-run failure then --resume: earlier steps never re-run · later steps never marked done', async () => {
     exits.prepare = 1;
-    await tickHeal(10 * 60);
+    await tickHeal(10 * 60, 5);
     const before = loadRun(root, V)!;
     expect(before.hardStop?.step).toBe('prepare');
     const doneBefore = Object.entries(before.steps).filter(([, x]) => x.status === 'done').map(([id, x]) => [id, x.endedAt]);
@@ -822,7 +1036,7 @@ describe('resume preserves the instance run · step-heal decision ladder', () =>
     expect(Object.values(resumed.steps).filter(x => x.by?.endsWith('(resume)'))).toEqual([]);
     for (const [id, endedAt] of doneBefore) if (!['traffic-restore'].includes(id as string)) expect(resumed.steps[id as string]!.endedAt).toBe(endedAt as string);
     expect(readLedger(root, V).find(r => r.kind === 'resumed')!.markedDone).toEqual([]);
-    await tickHeal(4 * 60);
+    await tickHeal(4 * 60, 5);
     const after = loadRun(root, V)!;
     expect(after.done).toBe(true);
     // earlier steps: re-run 0

@@ -160,7 +160,12 @@ export function capsuleBaseSyncPolicy() {
     step: n('history_step', 1, 10000), rounds: n('history_rounds', 1, 16), remote: p.remote };
 }
 
-export type CapsuleGit = (cwd: string, args: readonly string[], timeoutMs?: number) => string;
+export type CapsuleGit = (cwd: string, args: readonly string[], timeoutMs?: number, env?: Readonly<Record<string, string>>) => string;
+
+export function batchCommitterName(runId: string, goalId?: string, prompt = ''): string {
+  const goal = goalId?.trim() || prompt.split(/\r?\n/, 1)[0]?.match(/\[([^\]\r\n]+)\]/)?.[1]?.trim();
+  return goal ? `${goal} · batch ${runId.slice(0, 8)}` : runId;
+}
 
 /** Read the current remote main and materialize that immutable commit through the capsule base door. */
 export function freshCapsuleMain(repo: string, git: CapsuleGit): string {

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APP-CLI-UPDATE-SAYS-USE-THE-APP
+    module: src/ux-sim/sim-world/supervisors/app-cli-update-says-use-the-app.ts
+  - id: SELF-UPDATE-NAMES-THE-APP-DOOR
+    module: src/ux-sim/sim-world/supervisors/app-cli-update-says-use-the-app.ts

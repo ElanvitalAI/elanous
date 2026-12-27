@@ -18,6 +18,7 @@ import { browserRunContext, receiptCursorPoint } from '../browser-world/receipts
 import { krDocsAttachmentExpression } from '../browser-shared/kr-docs-page.js';
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import {
   BrowserActionError,
@@ -28,7 +29,7 @@ import {
   typeAction,
   type Cdp,
 } from '../browser-shared/browser-agent-actions.js';
-import { credentialHostFor, credentialIds, fillSavedSignIn, savedSignInWhat, SiteConsent, type ConsentAnswer, type SiteVault } from '../browser-shared/site-credentials.js';
+import { credentialHostFor, siteAccountTag, fillSavedSignIn, savedSignInWhat, SiteConsent, type ConsentAnswer, type SiteVault } from '../browser-shared/site-credentials.js';
 import { verifyCompanionMemberAccount } from './member-account.js';
 import { rotatePassword, settlePasswordRotation } from './password-rotation.js';
 import { liveSiteVault } from './site-vault.js';
@@ -584,13 +585,32 @@ export class CompanionHub {
     const target = credentialHostFor(tab.url, rules);
     if (!('host' in target)) throw new CompanionError('refused', `${target.refused} — hand this step to the person: ask them to sign in in the shared tab themselves`);
     const host = target.host;
+    let account: string | undefined;
+    try {
+      const accounts = this.vault.listAccounts ? await this.vault.listAccounts(host) : [];
+      if (accounts.length === 1) account = accounts[0];
+      else if (accounts.length > 1) {
+        if (accounts.length > 2) throw new CompanionError('consent-required', 'There is more than one saved sign-in. Choose the account in the person browser.');
+        const choices = accounts.map((label) => ({ id: `account-${randomUUID()}`, label }));
+        const reply = await this.request({ type: 'request', op: 'consent', tabId: tab.id, host,
+          expectedUrl: tab.url, navigationId: tab.navigationId!, waitMs: rules.consentWaitMs,
+          question: { message: 'Which saved sign-in should Elanous use?', detail: 'Choose the account for this page. The account name stays with you.', buttons: { once: accounts[0]!, always: accounts[1]!, deny: 'Not now' }, choices } });
+        const selected = typeof reply.answer === 'string' && reply.answer.startsWith('choice:') ? reply.answer.slice('choice:'.length) : '';
+        const index = choices.findIndex((choice) => choice.id === selected);
+        if (!Number.isInteger(index) || index < 0 || index >= accounts.length) throw new CompanionError('consent-denied', 'The person did not choose a saved sign-in. Nothing was filled.');
+        account = accounts[index];
+      }
+    } catch (error) {
+      if (error instanceof CompanionError) throw error;
+      throw new CompanionError('no-credential', 'The saved sign-ins could not be listed. Hand this step to the person.');
+    }
     let present: Awaited<ReturnType<SiteVault['has']>>;
-    try { present = await this.vault.has(host); } catch {
+    try { present = await this.vault.has(host, account); } catch {
       throw new CompanionError('no-credential', 'the secret vault could not be read — hand this step to the person: ask them to sign in in the shared tab themselves');
     }
     if (present.pendingRotation) {
       await this.rotationQueue;
-      try { present = await this.vault.has(host); } catch {
+      try { present = await this.vault.has(host, account); } catch {
         throw new CompanionError('no-credential', 'The vault could not be checked. No sign-in was filled.');
       }
       if (args.rotate === true && !present.pendingRotation) return { filled: [], host, submitted: false, rotation: 'settled' };
@@ -604,13 +624,13 @@ export class CompanionHub {
             detail: 'Your saved sign-in still has the old password. Elanous keeps both passwords whatever you answer.',
             buttons: { once: 'Yes, use the new password', always: 'Not sure yet', deny: 'No, keep the old password' } } });
         return reply.answer === 'once' ? 'accepted' : reply.answer === 'deny' ? 'rejected' : 'unknown';
-      });
+      }, account);
       this.log(`[companion] password rotation settled host=${host} outcome=${result.rotation}`);
       return result;
     }
     if (present.pendingRotation) {
       await this.promptRotations({ kind: 'fill-failed', site: host }, { site: host, since: '' });
-      try { present = await this.vault.has(host); } catch {
+      try { present = await this.vault.has(host, account); } catch {
         throw new CompanionError('no-credential', 'The vault could not be checked. No sign-in was filled.');
       }
       if (present.pendingRotation) throw new CompanionError('consent-required', 'The password change is unconfirmed. No sign-in was filled; confirm the change with the person first.');
@@ -625,7 +645,7 @@ export class CompanionHub {
             detail: 'Elanous fills the current and new passwords and keeps both. Your saved sign-in changes only after you confirm that the site accepted the new one.',
             buttons: { once: 'Allow once', always: 'Allow this change', deny: "Don't allow" } } });
         return reply.answer === 'once' || reply.answer === 'always';
-      }, args.submit === true).catch((err: unknown) => {
+      }, args.submit === true, account).catch((err: unknown) => {
         void this.promptRotations({ kind: 'fill-failed', site: host }, { site: host, since: '' });
         throw err;
       });
@@ -633,17 +653,27 @@ export class CompanionHub {
       return result;
     }
     if (!present.password) {
-      throw new CompanionError('no-credential', `no saved sign-in for ${host} — hand this step to the person: ask them to sign in in the shared tab themselves (they can save one for next time with «eln secret set ${credentialIds(host, rules).password}»)`);
+      throw new CompanionError('no-credential', 'No saved sign-in is available. Hand this step to the person; after a successful sign-in Elanous will offer to save it.');
     }
     const text = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v : undefined);
     const usernameSelector = text(args.usernameSelector);
     const passwordSelector = text(args.passwordSelector);
+    const accountVault: SiteVault = account ? {
+      has: (site) => this.vault.has(site, account),
+      read: (site) => this.vault.read(site, account),
+      ...(this.vault.listPendingRotations ? { listPendingRotations: () => this.vault.listPendingRotations!() } : {}),
+    } : this.vault;
     try {
       const done = await fillSavedSignIn(this.cdpFor(tab.id, { generation: this.driveGeneration, url: tab.url }), {
-        host, vault: this.vault, present, submit: args.submit === true,
+        sidechannel: { confirm: async question => {
+          const reply = await this.request({ type: 'request', op: 'consent', tabId: tab.id, host,
+            expectedUrl: tab.url, navigationId: tab.navigationId!, question: { message: question, detail: 'Continue only if you trust the active capture.', buttons: { once: 'Continue once', always: 'Continue once', deny: 'Cancel' } }, waitMs: this.policy.credentials.consentWaitMs });
+          return reply.answer === 'once' || reply.answer === 'always';
+        } },
+        host, vault: accountVault, present, submit: args.submit === true,
         ...(usernameSelector ? { usernameSelector } : {}),
         ...(passwordSelector ? { passwordSelector } : {}),
-        ask: (fields) => this.askSignIn(tab, host, fields),
+        ask: (fields) => this.askSignIn(tab, host, fields, account && !present.legacy ? account : undefined),
       });
       this.log(`[companion] sign-in filled host=${host} fields=${done.fields.join(',')} submitted=${done.submitted}`);
       return { filled: done.fields, host, submitted: done.submitted, ...(present.pendingRotation ? { pendingRotation: true } : {}) };
@@ -659,8 +689,9 @@ export class CompanionHub {
   }
 
   /** The side-panel question, unless «Always allow» (stored) or «Don't allow» (this hub session) already answered it. */
-  private async askSignIn(tab: SharedTab, host: string, fields: { username: boolean; password: boolean }): Promise<boolean> {
-    const decided = this.siteConsent.decision(host);
+  private async askSignIn(tab: SharedTab, host: string, fields: { username: boolean; password: boolean }, account?: string): Promise<boolean> {
+    const consentKey = account ? `${host}\u0000${siteAccountTag(host, account)}` : host;
+    const decided = this.siteConsent.decision(consentKey);
     if (decided !== 'ask') return decided === 'allow';
     if (!tab.navigationId) return false;
     const reply = await this.request({ type: 'request', op: 'consent', tabId: tab.id, host, expectedUrl: tab.url, navigationId: tab.navigationId, question: signInQuestion(host, savedSignInWhat(fields)), waitMs: this.policy.credentials.consentWaitMs });
@@ -668,7 +699,7 @@ export class CompanionHub {
     // No answer in time (or anything unexpected) = not allowed this time, nothing stored.
     if (raw !== 'once' && raw !== 'always' && raw !== 'deny') { this.log(`[companion] sign-in question unanswered host=${host}`); throw new CompanionError('consent-timeout', `nobody answered in time: the saved sign-in for ${host}. Nothing was filled; the person can sign in in the shared tab themselves`); }
     const answer: ConsentAnswer = raw;
-    this.siteConsent.record(host, answer);
+    this.siteConsent.record(consentKey, answer);
     this.log(`[companion] sign-in consent host=${host} answer=${answer}`);
     return answer !== 'deny';
   }

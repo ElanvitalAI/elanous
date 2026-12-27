@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-58777-PROOF": {
+      "expect": "green",
+      "reason": "The existing land scene and synthetic bridge boundaries preserve isolated preload modules and IPC behavior.",
+      "greenSince": "REBUILD-PR-58777"
+    }
+  }
+}

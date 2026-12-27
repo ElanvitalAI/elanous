@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-TM-ORDER-COMMITMENT-CLOSE": {
+      "expect": "green",
+      "reason": "PROMISE-KEPT-TM-ORDER-COMMITMENT-CLOSE: 3 OP orders produce 3 actionable verifiable commitments with deadline and close on time with 0 re-asks",
+      "greenSince": "2026-12-25 PROMISE-KEPT-TM-ORDER-COMMITMENT-CLOSE"
+    }
+  }
+}

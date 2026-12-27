@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-SECURITY-FU-48597-PROOF
+    module: src/ux-sim/sim-world/land/goal-security-fu-48597-proof.ts

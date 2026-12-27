@@ -164,6 +164,9 @@ res-spot-prepare:
 res-spot-retire:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts retire'
   timeout_ms: 600000 # owner-only parallel terminations ⊕ at most one grouped incident.
+res-spot-end-orders:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts spot-end-orders'
+  timeout_ms: 3600000 # up to the policy's parallel save/terminate lanes; held orders are resumed next round.
 res-spot-report:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/spot-workers.ts report'
   timeout_ms: 180000 # tailnet names left behind ⊕ one JSON write.
@@ -261,6 +264,10 @@ review-waiver-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land review-waiver tick --json || echo "{\"outcome\":\"fail\"}"'
   # The priority replay takes 297 s to list, 375 s to measure, and 350 s to revalidate before waiver writes.
   timeout_ms: 1200000
+# CLASH-LINE-OWN-CLOCK (graphs/triggers/head-moves.yaml): one JSON line {"outcome":"ok",…}
+head-moves-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land graph head-moves --json || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 600000 # at most head_move_running_max answers, one plain push each (5-15 s), then the submits
 review-waiver-watch:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land review-waiver watch --json || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 60000 # one file read + at most one els channel line (10 s).
@@ -492,6 +499,9 @@ fleet-conductor-place:
 fleet-conductor-harvest:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts harvest'
   timeout_ms: 1020000 # lock.turn_wait_sec ⊕ one ssh read per placed batch (≤ placement.read_timeout_sec each).
+fleet-conductor-pr-book:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" pr-book'
+  timeout_ms: 1020000 # up to four short turns (lock.turn_wait_sec each) ⊕ the questions to GitHub and git, asked without the ledger.
 fleet-conductor-checkpoint:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts checkpoint'
   timeout_ms: 55000 # SPOT-WORK-CHECKPOINT-TO-HQ: inside its minute (no overlapping tick) · one ssh fetch per due host (≤ hq.timeout_sec) · no new host past hq.budget_sec.
@@ -507,6 +517,9 @@ fleet-ship:
 fleet-conductor-lend:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/lend-main.ts" lend'
   timeout_ms: 1200000 # grid.lend.loop_sec ⊕ its last round (ssh of one captain and its seats, lock.turn_wait_sec).
+green-command:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/grid/green-command-main.ts'
+  timeout_ms: 840000 # one look at the board, the stamps and the ledger (280 s) ⊕ fleet-conductor lock.turn_wait_sec (the seats of the doors) ⊕ the answers of one door go into the store (140 s). At 280 s the round ended while it waited for the turn, and no door opened (12-26 13:01 to 13:25).
 fleet-conductor-move:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/fleet-conductor/graph-nodes.ts move'
   timeout_ms: 1200000 # move.loop_sec ⊕ one move that began at its end: the cloud's two minutes ⊕ move.after_sec ⊕ move.turn_sec ⊕ a few launches.
@@ -754,3 +767,6 @@ elan-canary-mission:
 browser-device-daily:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" browser device-lane daily'
   timeout_ms: 30000
+browser-completion-kpi-daily:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" work browser world daily'
+  timeout_ms: 60000

@@ -70,6 +70,8 @@ function stage(kind: string): Stage {
     default: return 'impl';
   }
 }
+/** The same stage classifier used by stageOrder, exposed for answer telemetry. */
+export const stageOf = (kind: string): Stage => stage(kind);
 
 /** BOARD-FIRST: the cells an order names, by id or by the start of one («DESIGN-*») · '' names none. */
 export interface BoardFirst { readonly cells: readonly string[]; readonly share: number }

@@ -73,13 +73,19 @@ export class CapsuleView implements WorkspaceView {
     if (this.hidden(key)) throw Error('File deleted');
     return this.safe(this.lower, key);
   }
-  files(root: string, prefix = ''): string[] {
+  files(root: string, prefix = '', refuseDependencies = false): string[] {
     if (!existsSync(root)) return [];
-    // node_modules is the host's shared dependency link, never part of the tree a capsule reads as source or commits.
-    return readdirSync(join(root, prefix)).filter(n => n !== '.git' && n !== 'node_modules').flatMap(n => {
+    // Shared dependencies are omitted, but GC must not discard output hidden under that name.
+    return readdirSync(join(root, prefix)).filter(n => {
+      if (n === '.git') return false;
+      if (n !== 'node_modules') return true;
+      if (refuseDependencies && (root === this.upper || prefix !== '' || !lstatSync(join(root, n)).isSymbolicLink()))
+        throw Error('Workspace dependencies may contain work; retained');
+      return false;
+    }).flatMap(n => {
       const key = prefix ? `${prefix}/${n}` : n, stat = lstatSync(join(root, key));
       if (stat.isSymbolicLink()) { this.follow(root, key); return [key]; }
-      if (stat.isDirectory()) return this.files(root, key);
+      if (stat.isDirectory()) return this.files(root, key, refuseDependencies);
       if (!stat.isFile()) return this.refuse('special-file');
       return [key];
     });
@@ -116,21 +122,25 @@ export class CapsuleView implements WorkspaceView {
     debug.log('capsule-view', 'promoted', { upper: this.upper, target }); return target;
   }
   /** Temporary index lives outside the checkout; objects go into the repository's existing object store. */
-  commitWithPatch(repo: string, base: string, message: string): { commit: string | null; patch: string } {
+  commitWithPatch(repo: string, base: string, message: string, committerName?: string, includeIgnored = false): { commit: string | null; patch: string } {
+    if (includeIgnored && this.promoted && lstatSync(join(this.promoted, 'node_modules'), { throwIfNoEntry: false }) && !lstatSync(join(this.promoted, 'node_modules'))?.isSymbolicLink())
+      throw Error('Workspace dependencies may contain work; retained');
     mkdirSync(this.root, { recursive: true }); const index = join(this.root, `index-${randomUUID()}`);
-    const env = { ...process.env, GIT_INDEX_FILE: index };
+    const env = { ...process.env, ...(committerName ? { GIT_COMMITTER_NAME: committerName } : {}), GIT_INDEX_FILE: index };
     const git = (args: string[]) => command('git', ['-C', repo, ...args], env).trim();
     try {
       git(['read-tree', base]);
+      // Promotion omits dependencies from the upper; inspect it too before GC can remove it.
+      if (includeIgnored && this.promoted) this.files(this.upper, '', true);
       if (this.promoted) {
         // Shell output lives in the whole tree. git add skips ignored files and keeps modes, links and deletions.
-        this.files(this.promoted); // refuses a link the body pointed outside
+        this.files(this.promoted, '', includeIgnored); // refuses a link the body pointed outside
         const dir = git(['rev-parse', '--absolute-git-dir']);
-        command('git', ['-C', this.promoted, 'add', '-A', '--', '.', ':(exclude,glob)**/node_modules'], { ...env, GIT_DIR: dir, GIT_WORK_TREE: this.promoted });
+        command('git', ['-C', this.promoted, 'add', ...(includeIgnored ? ['-f'] : []), '-A', '--', '.', ':(exclude,glob)**/node_modules'], { ...env, GIT_DIR: dir, GIT_WORK_TREE: this.promoted });
       } else {
         // Only the deleted paths are listed: the whole tree of a large repository does not fit the output buffer.
         for (const key of this.whiteouts) git(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', `:(literal)${key}`]);
-        for (const key of this.files(this.upper)) {
+        for (const key of this.files(this.upper, '', includeIgnored)) {
           const path = this.safe(this.upper, key); const sha = git(['hash-object', '-w', '--no-filters', '--', path]);
           git(['update-index', '--add', '--cacheinfo', lstatSync(path).mode & 0o111 ? '100755' : '100644', sha, key]);
         }

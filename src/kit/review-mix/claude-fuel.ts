@@ -252,7 +252,14 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
       const fresh = (deps.probe ?? probeClaudeFuel)(account, home, isDefault, policy.claudePool.probeModel, now);
       const after = (deps.identity ?? claudeIdentity)(home, isDefault);
       const verified = validIdentity(after) && identityKey(after) === key;
-      if (!verified) { identityLost = true; sample = null; if (validIdentity(after)) { delete cache[account]; changed.add(account); } }
+      if (!verified) {
+        identityLost = true;
+        sample = null;
+        // Do not let a home whose post-probe identity changed claim this identity for
+        // later homes. A healthy home for the same login must still be measured.
+        if (seen.get(key) === account) seen.delete(key);
+        if (validIdentity(after)) { delete cache[account]; changed.add(account); }
+      }
       if (fresh && verified && fresh.account === account) { sample = { ...fresh, identity }; cache[account] = sample; changed.add(account); }
       // REVIEW-ROUTE-HONORS-MIX ②: the brain door's quota hold on THIS account stays until a success on it — no Claude review runs
       // while held, so none comes (12-14 → 12-18 self-perpetuating). A fresh sample of this account with room is that success.

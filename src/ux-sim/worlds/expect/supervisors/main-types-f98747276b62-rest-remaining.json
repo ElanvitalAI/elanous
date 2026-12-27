@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-F98747276B62-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial proof: the parent land proofs typecheck and their real recovery and GCP scenes remain green; remaining diagnostics are not identified."
+    }
+  }
+}

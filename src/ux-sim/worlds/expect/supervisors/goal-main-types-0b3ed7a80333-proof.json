@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-0B3ED7A80333-PROOF": {
+      "expect": "green",
+      "reason": "The self-review log callback typechecks and the real review test passes.",
+      "greenSince": "MAIN-TYPES-0B3ED7A80333"
+    }
+  }
+}

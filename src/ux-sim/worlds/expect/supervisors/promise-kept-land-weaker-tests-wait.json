@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-LAND-WEAKER-TESTS-WAIT": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-LAND-WEAKER-TESTS-WAIT",
+      "reason": "Test-only PRs with deleted test files, added skips including @unittest.skip, or fewer checks wait for an exact-head ruling; unreadable diffs wait."
+    }
+  }
+}

@@ -64,9 +64,13 @@ function runCore(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome>
   try { watchHeal(root, NOW, findings, () => true, door, 1000, surgery(woke)); }
   catch (error) { threw = error instanceof Error ? error.message : String(error); }
   const worked = wokeOf(root);
-  ctx.recorder.event('watch.closed-incident', { threw, woke, worked });
+  const state = JSON.parse(require('node:fs').readFileSync(join(root, 'loop-agents/fed-auditor/catch/heal.json'), 'utf8'));
+  const closedStatus = state.episodes['closed-by-other']?.status;
+  ctx.recorder.event('watch.closed-incident', { threw, woke, worked, closedStatus });
+  if (closedStatus !== 'closed') return Promise.resolve({ ok: false, diff: `expected closed-by-other status closed, observed ${closedStatus ?? 'missing'}`, reason: 'WATCH did not close the already-resolved case' });
   if (threw) return Promise.resolve({ ok: false, diff: threw, reason: 'a closed incident stopped WATCH' });
   if (!worked.includes('still-open')) return Promise.resolve({ ok: false, diff: `worked ${worked.join(',') || 'none'}`, reason: 'WATCH stopped after the closed incident' });
+  if (!woke.includes('pregate-receipt-collect')) return Promise.resolve({ ok: false, diff: `woke ${woke.join(',') || 'none'}`, reason: 'WATCH recorded a wake without invoking the open fault action' });
   return Promise.resolve({ ok: true });
 }
 
@@ -83,7 +87,7 @@ function runRepairOff(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   return Promise.resolve({ ok: true });
 }
 
-/** U1: a synthetic incident drawn in the shape of today's ledger (two rows, one already resolved). */
+/** U1: in a synthetic ledger-shaped case, WATCH closes the resolved case and works the open fault. */
 function runSynthetic(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const root = join(ctx.universeRoot, 'watch-ledger');
   const { io, findings } = seed(root);
@@ -93,7 +97,10 @@ function runSynthetic(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   let threw: string | null = null;
   try { watchHeal(root, NOW, findings, () => true, door, 1000, surgery(woke)); }
   catch (error) { threw = error instanceof Error ? error.message : String(error); }
-  ctx.recorder.event('watch.synthetic', { before, threw, woke });
+  const state = JSON.parse(require('node:fs').readFileSync(join(root, 'loop-agents/fed-auditor/catch/heal.json'), 'utf8'));
+  const closedStatus = state.episodes['closed-by-other']?.status;
+  ctx.recorder.event('watch.synthetic', { before, threw, woke, closedStatus });
+  if (closedStatus !== 'closed') return Promise.resolve({ ok: false, diff: `expected synthetic closed-by-other status closed, observed ${closedStatus ?? 'missing'}`, reason: 'WATCH did not close the synthetic resolved case' });
   const closed = before.some(i => i.state === 'resolved');
   const open = before.some(i => i.state !== 'resolved');
   if (!closed || !open) return Promise.resolve({ ok: false, diff: JSON.stringify(before), reason: 'synthetic ledger was not one closed and one open' });

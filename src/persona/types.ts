@@ -15,9 +15,26 @@
 export type PersonaBrand =
   | 'claude' | 'codex' | 'gemini' | 'elanous-as-child' | 'local-llm' | 'auto';
 
+export interface PersonaBot {
+  readonly memory: boolean;
+  readonly connections: readonly string[];
+  readonly automations: readonly string[];
+  readonly callableBy: 'me' | 'room';
+  readonly workplace?: { readonly kind: string; readonly tools: readonly string[]; readonly checks: readonly string[] };
+  readonly watch?: { readonly what: string; readonly wakes: readonly string[]; readonly healthy: string };
+  readonly may_alone?: readonly string[];
+  readonly goal?: { readonly text: string; readonly measure: string; readonly report: string };
+  readonly budget?: string;
+  readonly team?: readonly string[];
+  readonly hands_to?: string;
+  readonly from?: { readonly pack: string; readonly version: string };
+}
+
 /** Light persona profile loaded from yaml. */
 export interface PersonaProfile {
   readonly personaId: string;
+  readonly bot?: PersonaBot;
+  readonly botPreparation?: { readonly status: 'in preparation'; readonly fields: readonly string[] };
   readonly displayName: string;
   /** Seat address (title, id or alias) represented by this persona. */
   readonly seat?: string;

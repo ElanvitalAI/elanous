@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runMockModuleRestoreGate, scanMockModuleRestoreCandidates } from './ci-mock-module-restore-gate.js';
@@ -16,6 +16,24 @@ const expandedRestore = [
 ].join('\n');
 
 describe('ci-mock-module-restore-gate', () => {
+  test('ignores dangling and external symlinks while scanning actual tests', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mock-restore-links-'));
+    const outside = mkdtempSync(join(tmpdir(), 'mock-restore-outside-'));
+    try {
+      mkdirSync(join(root, '.elanous/debug'), { recursive: true });
+      symlinkSync(join(root, 'missing'), join(root, '.elanous/debug/latest'));
+      writeFileSync(join(outside, 'outside.test.ts'), "mock.module('outside', () => ({}));\n");
+      symlinkSync(outside, join(root, 'external'));
+      writeFileSync(join(root, 'real.test.ts'), "mock.module('real', () => ({}));\n");
+      const errors: string[] = [];
+      expect(runMockModuleRestoreGate({ cwd: root, args: [], loadBaseline: () => new Map([['debt.test.ts', 1]]), log: () => {}, error: s => errors.push(s) })).toBe(1);
+      expect(errors.join('\n')).toContain('real.test.ts');
+      expect(errors.join('\n')).not.toContain('outside.test.ts');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
   test('compares actual base tree debt and fails closed when the base is unavailable', () => {
     const root = mkdtempSync(join(tmpdir(), 'mock-restore-base-'));
     const git = (...args: string[]) => {

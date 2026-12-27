@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-SUITE-D60E56CAFEFA-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CLEAR-SUITE-D60E56CAFEFA",
+      "reason": "coord-digest.test.ts and coord-digest.ts pass in an isolated test universe without touching production state."
+    }
+  }
+}

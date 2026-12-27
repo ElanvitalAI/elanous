@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/EN-SCREENS-DESIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial: board not-found and code review follow device language; shipped design routes and components are read."
+    }
+  }
+}

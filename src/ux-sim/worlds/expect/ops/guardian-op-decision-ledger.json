@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GUARDIAN-OP-DECISION-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Guardian records OP standing decisions with refs and date, executes autonomous spot capacity increase on local overload + ready work, appends execution receipt, and falls back to OP on unsigned/expired/revoked/on-demand/over-budget."
+    }
+  }
+}

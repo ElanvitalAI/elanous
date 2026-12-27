@@ -108,8 +108,10 @@ export function readProbe(p: ProbeSpec, deps: CanaryDeps, now: Date): RawRead {
     if (!f) return { value: null, error: `${path} unreadable` };
     const stale = r.maxAgeMin !== null && now.getTime() - f.mtimeMs > r.maxAgeMin * 60_000;
     let j: unknown;
-    try { j = JSON.parse(f.text) as unknown; } catch { return { value: null, error: `${path} not JSON` }; }
-    return { value: extractValue(j, r.json, now.getTime()), ...(stale ? { stale: true } : {}) };
+    // Never fall back to an older row when the last ledger row is malformed.
+    const text = r.format === 'jsonl-last' ? f.text.trimEnd().split('\n').at(-1) ?? '' : r.jsonlLast ? f.text.replace(/\n$/, '').split('\n').at(-1) ?? '' : f.text;
+    try { j = JSON.parse(text) as unknown; } catch { return { value: null, error: `${path} not JSON` }; }
+    return { value: extractValue(j, r.json, now.getTime(), r.format === 'jsonl-last'), ...(stale ? { stale: true } : {}) };
   }
   const argv = expandArgv(r.argv, deps.vars, now);
   const out = deps.run(argv, r.timeoutSec);
@@ -149,8 +151,8 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
     writeCanaryState(home, st, kpiNow(now), v4);
   };
   const budgetLeftMs = () => (policy ? Math.max(0, policy.tickBudgetSec * 1000 - (clock() - lastTickStartMs)) : 0);
-  const hasBudget = (elapsedMs: number, sliceSec: number) =>
-    !policy || (budgetLeftMs() > policy.heavyFloorSec * 1000 && elapsedMs < sliceSec * 1000);
+  const hasBudget = (elapsedMs: number, sliceSec: number, reserveMs = 0) =>
+    !policy || (budgetLeftMs() - reserveMs > policy.heavyFloorSec * 1000 && elapsedMs + reserveMs < sliceSec * 1000);
   const run = (argv: readonly string[], now: Date): RunResult => deps.run(expandArgv(argv, deps.vars, now), policy?.stepTimeoutSec ?? 120);
 
   const executeRestart = async (sha: string, probes: readonly string[], now: Date): Promise<ActionResult> => {
@@ -268,7 +270,7 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
       observeDone += 1;
       // a read that failed (timeout · exit ≠ 0) is «측정 못 함» — re-read inside the window before it counts as unmeasured, within observe budget
       for (let i = 0; watching && r.unmeasured === true && i < policy.unmeasuredRetries; i++) {
-        if (!hasBudget(clock() - observeStartMs, policy.threadObserveBudgetSec)) {
+        if (!hasBudget(clock() - observeStartMs, policy.threadObserveBudgetSec, policy.confirmGapSec * 1000)) {
           observeDeferred += 1;
           enqueueCanaryWorkerJob(st, { action: 'confirm-unmeasured', sha: st.sha!, targetSha: st.prevSha, probes: [p.id], why: 'observe thread budget exhausted — deferred to worker' }, now);
           break;
@@ -279,7 +281,7 @@ export function createCanaryBody(env: BodyEnv, deps: CanaryDeps = liveCanaryDeps
       }
       // a candidate regression inside the window is confirmed by re-reads (bounded by observe budget)
       for (let i = 1; watching && isRegression(r, base[p.id]) && i < policy.confirmReads; i++) {
-        if (!hasBudget(clock() - observeStartMs, policy.threadObserveBudgetSec)) {
+        if (!hasBudget(clock() - observeStartMs, policy.threadObserveBudgetSec, policy.confirmGapSec * 1000)) {
           observeDeferred += 1;
           enqueueCanaryWorkerJob(st, { action: 'confirm-regression', sha: st.sha!, targetSha: st.prevSha, probes: [p.id], why: 'confirm retries deferred to worker inside decision budget' }, now);
           break;

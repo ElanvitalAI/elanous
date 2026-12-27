@@ -1,0 +1,15 @@
+schema: 1
+world: land
+scenarios:
+  - id: PROOF-ONLY-IS-NOT-DONE
+    module: src/ux-sim/sim-world/land/proof-only.ts
+  - id: PROOF-ONLY-SAYS-SO
+    module: src/ux-sim/sim-world/land/proof-only.ts
+  - id: PROOF-ONLY-UNREAD
+    module: src/ux-sim/sim-world/land/proof-only.ts
+  - id: PROOF-ONLY-COMES-BACK
+    module: src/ux-sim/sim-world/land/proof-only.ts
+  - id: PROOF-ONLY-ONE-LETTER
+    module: src/ux-sim/sim-world/land/proof-only.ts
+  - id: PROOF-ONLY-MANY-LINES
+    module: src/ux-sim/sim-world/land/proof-only.ts

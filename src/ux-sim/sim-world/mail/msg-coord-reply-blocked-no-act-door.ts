@@ -1,34 +1,58 @@
 import { join } from 'node:path';
+import { Command } from 'commander';
 import { MsgStore } from '../../../msg/msg-store.js';
-import { gatePost, storeGateDeps } from '../../../msg/post-gate.js';
+import { registerMsgCommands } from '../../../cli/msg-cli.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'MSG-COORD-REPLY-BLOCKED-NO-ACT-DOOR',
   title: 'OP can reply to coordination mail without issuing an order',
   async run(ctx) {
-    const store = new MsgStore(join(ctx.universeRoot, 'msg', 'messages.db'));
+    const path = join(ctx.universeRoot, 'msg', 'messages.db');
+    const store = new MsgStore(path);
     try {
-      const deps = storeGateDeps(store, join(ctx.universeRoot, 'diverted'));
       const ask = store.post({ from: 'RUN-DOCTOR', to: 'OP', kind: 'question', needsAck: true, body: 'Is the incident resolved?' });
-      if (ask.id <= 0) return simWorldFailure('Missing question', 'Expected a persisted thread root');
-      const coord = { from: 'OP', to: 'RUN-DOCTOR', kind: 'coord', body: 'Incident resolved.' };
-      const reply = { ...coord, replyTo: ask.id };
-      for (const envelope of [coord, { ...coord, replyTo: ask.id + 1 }, { ...reply, intent: 'request' as const },
-        { ...reply, refs: ['act:unknown'] }, { ...reply, needsAck: true }]) {
-        const result = gatePost({ entrance: 'tool', envelope }, deps);
-        if (result.action !== 'refuse' || !result.error.startsWith('no-act-door: RUN-DOCTOR'))
-          return simWorldFailure(JSON.stringify({ envelope, result }), 'Unverified replies and orders must still require a valid door');
+      const other = store.post({ from: 'OTHER', to: 'OP', kind: 'question', needsAck: true, body: 'Another question?' });
+      if (ask.id <= 0 || other.id <= 0) return simWorldFailure('Missing question', 'Expected persisted thread roots');
+      const send = async (extra: string[]) => {
+        const errors: string[] = [];
+        const exits: number[] = [];
+        const program = new Command();
+        registerMsgCommands(program, {
+          openStore: () => new MsgStore(path), divertedRoot: join(ctx.universeRoot, 'diverted'),
+          out: { log: () => {}, error: (line) => errors.push(String(line)) },
+          setExitCode: (code) => exits.push(code), callerSeat: () => null,
+          registerLogSink: async () => undefined,
+          wake: async (address, msgId) => ({ wake: 'none', source: 'unresolved', address, msgId, result: 'skipped-test-universe' }),
+          saveAckDigest: async () => {},
+        });
+        await program.parseAsync(['msg', 'post', '--from', 'OP', '--to', 'RUN-DOCTOR', '--kind', 'coord', '--body', 'Incident resolved.', '--no-coalesce', ...extra], { from: 'user' });
+        return { errors, exits };
+      };
+      // post-gate.ts coordAnswer / no-act-door check and msg-cli.ts non-post return: refusals cannot write rows.
+      for (const extra of [
+        ['--no-reply-to'], ['--reply-to', String(other.id + 1000)],
+        ['--reply-to', String(other.id)], // delegation-facts.ts replyToOwn rejects another sender's thread.
+        ['--reply-to', String(ask.id), '--intent', 'request', '--done', 'Resolve incident'],
+        ['--reply-to', String(ask.id), '--ref', 'act:unknown'],
+        ['--reply-to', String(ask.id), '--needs-ack'],
+      ]) {
+        const result = await send(extra);
+        const thread = store.listThread(ask.id);
+        const otherThread = store.listThread(other.id);
+        const inbox = store.list('RUN-DOCTOR', 0, 100, { includeAcked: true });
+        if (!result.exits.includes(2) || !result.errors.some((line) => line.includes('no-act-door: RUN-DOCTOR')) || thread.length !== 1 || otherThread.length !== 1 || inbox.length !== 0)
+          return simWorldFailure(JSON.stringify({ extra, result, thread, otherThread, inbox }), 'Each invalid post must be refused without delivery');
       }
-      const result = gatePost({ entrance: 'cli', envelope: reply }, deps);
-      if (result.action !== 'post') return simWorldFailure(JSON.stringify(result), 'Verified coord reply was blocked');
-      store.post(result.envelope);
+      // post-gate.ts coordAnswer skips requestDuty for a verified informational reply; msg-cli.ts persists the gated envelope.
+      const result = await send(['--reply-to', String(ask.id)]);
       const thread = store.listThread(ask.id);
       const answer = thread[1];
       ctx.recorder.event('coord.reply', { rows: thread.length, intent: answer?.intent, needsAck: answer?.needsAck });
-      if (thread.length !== 2 || answer?.replyTo !== ask.id || answer.kind !== 'coord' || answer.intent !== 'info'
-        || answer.needsAck !== false || answer.deadlineAt != null || answer.body !== 'Incident resolved.')
-        return simWorldFailure(JSON.stringify(thread), 'Expected one informational answer without a new obligation');
+      if (result.exits.length || thread.length !== 2 || answer?.replyTo !== ask.id || answer.kind !== 'coord' || answer.intent !== 'info'
+        || answer.needsAck !== false || answer.deadlineAt != null || answer.body !== 'Incident resolved.'
+        || (answer.refs ?? []).some((ref) => ref.startsWith('act:')))
+        return simWorldFailure(JSON.stringify({ result, thread }), 'Expected one informational answer without an action reference or new obligation');
       return { ok: true };
     } finally { store.close(); }
   },

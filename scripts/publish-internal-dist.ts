@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { packPwaOutput } from './lib/pack-pwa-output.js';
+import { packPwaOutput, packWorldsOutput } from './lib/pack-pwa-output.js';
 import { spawnSyncText } from '../src/util/spawn-sync-output.js';
 
 export function publishInternalDist(checkout: string, out: string, keep = 3): { ok: true; version: string; commit: string; sha256: string; out: string; pwaBuild: 'present' | 'missing' } {
@@ -32,7 +32,10 @@ export function publishInternalDist(checkout: string, out: string, keep = 3): { 
     const archive = join(staging, tgz);
     if (!existsSync(join(checkout, 'apps/pwa/out/index.html'))) throw new Error('PWA build missing: apps/pwa/out/index.html');
     packPwaOutput(checkout, archive);
-    const listed = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+    if (existsSync(join(checkout, 'src/ux-sim/worlds'))) {
+      packWorldsOutput(checkout, archive);
+    }
+    const listed = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8', maxBuffer: Infinity });
     if (listed.status !== 0 || !listed.stdout.split('\n').includes('package/scripts/botlab/bot-canary.ts')) {
       throw new Error('packed archive is missing scripts/botlab/bot-canary.ts');
     }

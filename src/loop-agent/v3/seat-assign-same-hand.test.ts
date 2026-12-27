@@ -10,7 +10,7 @@ import { fileAgentMemory } from '../memory.js';
 import { supervisorTick } from './supervisor.js';
 import { createMailQueueBody, liveMailQueueDeps } from './mail-queue-kind.js';
 
- test('two assignments to the same hand remain recoverable in one folded alert', async () => {
+ test('a folded assignment is alerted after the window, not silently lost', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cos-two-ticks-'));
   mkdirSync(join(root, 'msg'), { recursive: true });
   const path = join(root, 'msg', 'messages.sqlite');
@@ -46,5 +46,9 @@ import { createMailQueueBody, liveMailQueueDeps } from './mail-queue-kind.js';
   clock = at(51);
   await supervisorTick(card, body, ports, clock);
   expect(alerts()).toHaveLength(1);
+  expect(alerts().flatMap(a => a.refs ?? [])).not.toContain(`msg:${second.mailId}`);
+  clock = at(66);
+  await supervisorTick(card, body, ports, clock);
+  expect(alerts()).toHaveLength(2);
   expect(alerts().flatMap(a => a.refs ?? [])).toContain(`msg:${second.mailId}`);
 }, 30000);

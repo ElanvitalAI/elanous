@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-FLEET-PR-GOAL-FLOOR": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-FLEET-PR-GOAL-FLOOR",
+      "reason": "Fleet PRs pass goal floor only when required options are registered (comments/strings do not count), and missing floors refuse with goal-floor-miss and relaunch once."
+    }
+  }
+}

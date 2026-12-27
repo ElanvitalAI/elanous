@@ -95,6 +95,7 @@ export function liveRoleLlmDeps(claudeAcpDeps?: ClaudeAcpVoiceDeps): RoleLlmDeps
           ...(opts.signal instanceof AbortSignal ? { signal: opts.signal } : {}),
           ...(typeof opts.usageSite === 'string' ? { site: opts.usageSite } : {}),
           ...(opts.usageSite === 'grid:reader' ? { noTools: true } : {}),
+          ...(typeof opts.onAnswer === 'function' ? { onAnswer: opts.onAnswer as (provider: string, model: string, sessionId: string) => void } : {}),
         }, claudeAcpDeps);
       }
       const { streamLLM } = require('../llm.js') as typeof import('../llm.js');

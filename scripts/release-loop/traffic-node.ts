@@ -1,5 +1,8 @@
 #!/usr/bin/env bun
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { effectiveInstanceRoot } from '../../src/instance/resolve.js';
+import { trafficPrepReceiptPath } from './traffic-prep.js';
 import { debug } from '../../src/debug/log.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../../src/util/spawn-sync-output.js';
 import { releaseLoopConfig, resolveRunVersion } from './unattended-release.js';
@@ -92,12 +95,38 @@ function originMainSha(): string | null {
  * An rc rehearsal resolves its run version (`<v>-rc.<next>`) exactly as `release run --prerelease rc` does.
  */
 export async function runTrafficPrepCommand(command: TrafficPrepCommand, env: NodeJS.ProcessEnv = process.env,
-  deps: TrafficPrepDeps & { resolveVersion?: (version: string, prerelease: PrereleaseKind | undefined) => string } = {}): Promise<TrafficPrepResult & { version: string }> {
+  deps: TrafficPrepDeps & { resolveVersion?: (version: string, prerelease: PrereleaseKind | undefined) => string } = {}): Promise<(TrafficPrepResult | { ok: true; receiptPath: string; detail: string }) & { version: string }> {
   if (command.prerelease !== undefined && !isPrereleaseKind(command.prerelease)) throw new Error(`--prerelease supports rc only: ${command.prerelease}`);
   const prerelease = command.prerelease as PrereleaseKind | undefined;
   const version = (deps.resolveVersion ?? ((v, kind) => resolveRunVersion(v, kind)))(command.version, prerelease);
   const traffic = deps.traffic ?? trafficOptionsFromConfig(env, releaseLoopConfig());
   const prepDeps: TrafficPrepDeps = { ...deps, traffic, baseSha: deps.baseSha ?? originMainSha };
+  // The graph journal is authoritative only for this graph invocation. A missing or malformed
+  // journal/traffic file is not evidence that nothing happened, so leave the strict restore intact.
+  if (command.restore && env.ELANOUS_RELEASE_RESTORE_LEDGER) {
+    const receiptPath = trafficPrepReceiptPath(version, deps.root ?? effectiveInstanceRoot(env));
+    let missing = false;
+    try { readFileSync(receiptPath); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') missing = true; }
+    if (missing) {
+      try {
+        const lines = readFileSync(env.ELANOUS_RELEASE_RESTORE_LEDGER, 'utf8').trim().split('\n');
+        const rows = lines.map(line => JSON.parse(line) as { kind?: string; step?: string });
+        const created = rows.some(row => row.kind === 'created');
+        const ran = rows.some(row => (row.step === 'traffic-prep' || row.step === 'traffic-cut-start')
+          && (row.kind === 'started' || row.kind === 'marked'));
+        if (!traffic.trafficFile) throw new Error('traffic file is not configured');
+        const file = JSON.parse(readFileSync(traffic.trafficFile, 'utf8'));
+        if (!file || typeof file !== 'object' || Array.isArray(file) || !file.seats || typeof file.seats !== 'object')
+          throw new Error('invalid traffic file');
+        if (file.releaseLifecycle != null && (typeof file.releaseLifecycle !== 'object' || typeof file.releaseLifecycle.version !== 'string'
+          || ![0, 1, 2, 3].includes(file.releaseLifecycle.stage))) throw new Error('invalid traffic lifecycle');
+        const held = file.releaseLifecycle?.version === version && file.releaseLifecycle.stage !== 3;
+        if (created && !ran && !held) {
+          return { ok: true, version, receiptPath, detail: 'Nothing was changed.' };
+        }
+      } catch { /* no proof of a no-op; the normal restore reports the failure */ }
+    }
+  }
   const result = command.restore ? await restoreTrafficPrep(version, prepDeps)
     : await runTrafficPrep({ version, ...(command.cutAt !== undefined ? { cutAt: command.cutAt } : {}) }, prepDeps);
   return { ...result, version };

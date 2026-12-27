@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: OPS-VALUE-LAST-CALL, module: src/ux-sim/sim-world/supervisors/ops-value-last-call.ts }

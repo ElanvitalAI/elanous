@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { runGraph } from '../../../graph-runner/runner.js';
@@ -13,7 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Heal checks hosts and reads the list together only after room',
   async run(ctx) {
     try {
-      const graph = parse(readFileSync(source, 'utf8'));
+      const graph = readGraphFile(source);
       const roomRoute = graph.edges.find((e: any) => e.from === 'room');
       const roomEdge = graph.edges.find((e: any) => e.from === roomRoute?.map?.ok);
       if (graph.max_parallel_nodes !== 2 || JSON.stringify(roomEdge?.branches?.ok) !== JSON.stringify(['sanity', 'room-list'])

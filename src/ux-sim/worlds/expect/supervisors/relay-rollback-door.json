@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-ROLLBACK-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-25 RELAY-ROLLBACK-DOOR",
+      "reason": "brain relay install --previous switches the resident relay to the previous versions dir while HQ stays on the newer build, and the next normal install moves to the new build."
+    }
+  }
+}

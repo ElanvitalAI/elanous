@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-READER-NEW-CONVERSATION": {
+      "expect": "green",
+      "reason": "Only a distinct identified conversation can read, including one of the maker's company.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

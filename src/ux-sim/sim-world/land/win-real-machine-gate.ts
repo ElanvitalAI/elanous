@@ -11,7 +11,7 @@ import { registerWinReceiptCommands } from '../../../cli/land-graph-cli.js';
 import { fileQueueStore, pickTrain } from '../../../land-graph/train/queue.js';
 import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
 import { loadLandTrainPolicyFile, resolveCars } from '../../../land-graph/train/live.js';
-import { winPolicy, winStore } from '../../../land-graph/win-real-machine.js';
+import { winPatchReader, winPolicy, winStore } from '../../../land-graph/win-real-machine.js';
 import type { SimWorldScenario } from '../types.js';
 
 function intakeFixture(root: string, script = 'setup.ps1') {
@@ -45,7 +45,7 @@ function intakeFixture(root: string, script = 'setup.ps1') {
   const clock = { now: new Date('2026-12-15T13:25:00Z') };
   const windows = { ...policy };
   const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true,
-    nowIso: () => clock.now.toISOString(), postLand: () => true, winPatchId: patch, windowsPolicy: () => windows,
+    nowIso: () => clock.now.toISOString(), postLand: () => true, winPatchId: winPatchReader(repo, patch), windowsPolicy: () => windows,
     carries: () => ({ same: false, unmeasured: false, reason: 'fixture' }) });
   const number = 46741;
   const lane = join(root, 'sim-lane.queue');

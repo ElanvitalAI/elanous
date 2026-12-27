@@ -68,6 +68,31 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     return fail('e2-expected-option-miss', missOption);
   }
 
+  // U1: comment or string mentioning --onboarding without registering it -> still goal-floor-miss
+  for (const [label, snippet] of [
+    ['comment', '+// TODO: support --onboarding\n'],
+    ['string', '+const hint = "use --onboarding";\n'],
+    ['description-arg', '+program.option("--other", "see --onboarding");\n'],
+  ] as const) {
+    const unregistered = await assessCriterionForSign(
+      {
+        cellId: 'FLEET-PR-GOAL-FLOOR',
+        criterion: 'doctor --onboarding works',
+        evidence: [{ id: 'PR-44986', text: JSON.stringify({ pr: 44986 }) }],
+        goalFloor: floor,
+        prDiff: {
+          files: ['src/cli/doctor-onboarding.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
+          addedFiles: ['src/cli/doctor-onboarding.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
+          diffText: `diff --git a/src/cli/doctor-onboarding.ts b/src/cli/doctor-onboarding.ts\n${snippet}`,
+        },
+      },
+      { decompose, judge },
+    );
+    if (unregistered.sign || unregistered.refusalCode !== 'goal-floor-miss' || !unregistered.why.includes('--onboarding')) {
+      return fail(`u1-expected-unregistered-${label}-miss`, unregistered);
+    }
+  }
+
   // E1: a goal with no declared floor -> today's verdict unchanged (GREEN)
   const emptyFloor = extractGoalFloor('# COPY-ONLY\nFix typo in help text');
   const noFloorVerdict = await assessCriterionForSign(

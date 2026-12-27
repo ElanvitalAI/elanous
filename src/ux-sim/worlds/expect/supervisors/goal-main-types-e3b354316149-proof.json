@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-E3B354316149-PROOF": {
+      "expect": "green",
+      "reason": "MAIN-TYPES-E3B354316149: all five desktop sim-world test SimWorldScenarioContext fixtures provide readProduct without type escapes or compiler weakening, and pass TypeScript diagnostics.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

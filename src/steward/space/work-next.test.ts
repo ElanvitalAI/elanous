@@ -597,3 +597,22 @@ test('empty reports exclusion reasons against their own cell and respects extern
   expect(result.breakdown).toContain('RESERVED: coordinator-owned, needs-spec (if released)');
   expect(result.breakdown).toContain('WAITING: unmet-predecessors');
 });
+
+test('FIXTURE-LEAK-TO-BOARD: atomic WIP guard excludes fixture cells across every walked board without weakening real WIP', () => {
+  const earlier = '9.9.8';
+  ledger();
+  addItem(earlier, { id: 'P-1', title: 'fixture by id', owner: 'TC-1', doneCriterion: 'bun test x.test.ts passes' });
+  addItem(earlier, { id: 'OTHER', title: 'fixture by suffix', owner: 'TC-1', doneCriterion: 'x.test.ts' });
+  addItem(V, { id: 'REAL', title: 'real next-board cell', priority: 'P1', doneCriterion: 'bun test src/real.test.ts passes' });
+
+  const claimed = workNext('TC-1', deps({ walkedVersions: [earlier, V] }));
+  expect(claimed).toMatchObject({ code: 0, cell: { id: 'REAL' } });
+  expect(listChecklist(V).items.find((i) => i.id === 'REAL')?.owner).toBe('TC-1');
+  expect(listChecklist(earlier).items.map((i) => [i.id, i.owner]).sort()).toEqual([['OTHER', 'TC-1'], ['P-1', 'TC-1']]);
+
+  addItem(earlier, { id: 'REAL-OLD', title: 'real earlier cell', owner: 'TC-2', doneCriterion: 'bun test src/real-old.test.ts passes' });
+  addItem(V, { id: 'REAL-2', title: 'another real cell', priority: 'P1', doneCriterion: 'bun test src/real2.test.ts passes' });
+  const blocked = workNext('TC-2', deps({ walkedVersions: [earlier, V] }));
+  expect(blocked).toMatchObject({ code: 4, line: 'WIP 1 — concurrent claim already holds REAL-OLD' });
+  expect(listChecklist(V).items.find((i) => i.id === 'REAL-2')?.owner).toBeUndefined();
+});

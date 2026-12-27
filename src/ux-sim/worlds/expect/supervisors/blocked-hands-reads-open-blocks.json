@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BLOCKED-HANDS-READS-OPEN-BLOCKS": {
+      "expect": "green",
+      "reason": "Closed/answered blocks produce no blocked-hand incident, and all eight open blocks appear in the incident detail with their slot names.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

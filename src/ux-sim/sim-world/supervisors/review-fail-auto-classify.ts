@@ -23,7 +23,7 @@ export interface TriageSample { readonly pr: number; readonly expect: 'delegate'
 export const SAMPLES_1212: readonly TriageSample[] = [
   // #46224 r1 core #5: «only called from tests · the real path does not consume it» is an unwired defect of the PR (core · repair).
   { pr: 45305, expect: 'repair', findings: ['`layoutContract()`와 `resolveModeLayout()`은 새 테스트와 시뮬레이션에서만 호출되어 실제 데스크톱 모드 전환이나 레이아웃이 YAML 계약을 소비하지 않는다. 실제 소비 경로에 연결하고 네 모드와 미선언 모드를 그 경로로 실행해 관측 결과를 검증하라.'] },
-  { pr: 45651, expect: 'delegate', findings: ['PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).'] },
+  { pr: 45651, expect: 'repair', findings: ['PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).'] },
   { pr: 45720, expect: 'repair', findings: [
     '`cron-run` 외 cron·트리거 진입점의 열거와 공용 잠금·시간 상한 연결이 빠져 전체 실행 경로의 단일 실행 완료 조건을 충족하지 못한다. 실제 진입점들을 격리 환경에서 호출해 같은 키는 억제되고 다른 키는 진행하는 supervisors 시뮬레이션 및 요청된 C1/E1/U1 장면을 추가하라.',
     '실행 중 래퍼가 SIGKILL 등으로 죽으면 자식 프로세스 그룹은 살아남을 수 있는데 잠금 소유자는 죽은 래퍼이므로 다음 호출이 `breakDeadHolder`로 잠금을 회수해 같은 작업을 중복 실행할 수 있다. 자식이 살아 있는 동안 보호를 유지하거나 자식 트리를 확실히 종료하는 복구 방식을 구현하고 실제 래퍼 강제 종료 후 재호출 장면을 검증하라.',
@@ -78,8 +78,8 @@ export async function runTriageTick(samples: readonly TriageSample[], o: { triag
   /** The hand door's r1 evaluation saved on an earlier review row of these PRs (REVIEW-TRIAGE-AT-HAND-DOOR #46362 field shape). */
   r1Eval?: Readonly<Record<number, { core: readonly string[]; edges: readonly { text: string; cls: string; disposition: string }[] }>>;
   /** The door's regression_overlap the live port reads (review-r1-eval.yaml) · absent = no r1 comparison. */
-  r1Overlap?: number } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'review-fail-triage-'));
+  r1Overlap?: number; root?: string } = {}) {
+  const root = mkdtempSync(join(o.root ?? tmpdir(), 'review-fail-triage-'));
   try {
     // Saved FAIL rounds (review-results/pr-<n>-<head12>.json · the shape readSavedRounds reads): earlier heads of the same PR.
     if (o.historyUnreadable) writeFileSync(join(root, 'review-results'), 'not a directory');
@@ -179,10 +179,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (JSON.stringify(repaired) !== JSON.stringify(wantRepair)) return { ok: false, reason: 'core-not-repaired', diff: JSON.stringify({ want: wantRepair, got: repaired }) };
     const split = r.repair.find(x => x.pr === 45628);
     if (!split?.reasons[0]?.includes('split the rest into new cells')) return { ok: false, reason: 'split-not-named', diff: JSON.stringify(split) };
-    // #45149: the secret-in-argv finding also fails VM creation — its functional effect is core (terra r1 #3) · the unparsed
-    // placeholder and the edge findings are not named.
+    // #45149: both the functional security finding and the unreadable placeholder need attention.
     const sec = r.repair.find(x => x.pr === 45149);
-    if (!sec || !sec.reasons.some(x => x.includes('admin-password')) || sec.reasons.some(x => x.includes('미파싱'))) return { ok: false, reason: 'core-set-45149', diff: JSON.stringify(sec) };
+    if (!sec || !sec.reasons.some(x => x.includes('admin-password')) || !sec.reasons.some(x => x.includes('미파싱'))) return { ok: false, reason: 'core-set-45149', diff: JSON.stringify(sec) };
     if (r.autoRationale !== 0) return { ok: false, reason: 'blanket-ai-rationale', diff: String(r.autoRationale) };
     // The judge settles a delegated FAIL without reading its comments (the one read per PR is collect's priority scan).
     if (wantWaived.some(pr => r.commentReads.filter(x => x === pr).length > 1)) return { ok: false, reason: 'comments-read-for-delegated', diff: JSON.stringify(r.commentReads) };

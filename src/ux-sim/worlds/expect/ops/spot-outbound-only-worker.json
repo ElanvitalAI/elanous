@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-OUTBOUND-ONLY-WORKER": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real pull worker and relay complete nine kinds of work using the existing outbound-only integration test."
+    }
+  }
+}

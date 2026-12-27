@@ -127,6 +127,16 @@ test('out of stock holds that machine type in that zone; the next one is tried i
   }, stock);
 });
 
+// The real text of 12-23 06:49: a machine that was ready to join was given back and every AWS offer waited 20 minutes.
+const busyLedger = 'onboard register exit 1: ledger write failed: acquireLockSync: timed out at /made-up/events.jsonl.lock after 240 attempts';
+test('a busy HQ ledger holds no cloud: the next AWS machine launches in the same minute, and a run of real failures still counts', async () => {
+  expect([...failureHolds({ workers: [failed('aws', 1, 1, busyLedger)] }, policy, NOW).keys()]).toEqual([]);
+  await world([failed('aws', 1, 1, busyLedger)], async w => { await w.walk('guardian-spot-workers'); expect(launched(w)).toEqual(['aws']); });
+  const real = run('gcp', providerStop.failures, 2), later = failed('gcp', 9, 1, busyLedger);
+  expect(failureHolds({ workers: [...real, later] }, policy, NOW).get('gcp')).toStartWith('stopped:');
+  expect(failureHolds({ workers: [...real.slice(1), later] }, policy, NOW).get('gcp')).toBe(`failed launch backoff (${backoff}분)`);
+});
+
 test('no first work is our own failure: it holds every cloud', () => {
   expect([...failureHolds({ workers: [failed('aws', 1, 1, 'no first work in 30 min')] }, policy, NOW).keys()]).toEqual(['*']);
 });
@@ -193,13 +203,12 @@ test('a real return for no first work holds no cloud while work waits: the place
   expect(got.repairs).toHaveLength(1);
 });
 
-test('after no first work no cloud gets a machine for the whole wait, and one does when it is over', async () => {
+test('after no first work every cloud rests for the whole wait when no work waits, and none rests while work waits', async () => {
   const returned = { ...failed('aws', 1, 0, 'Burst retirement'), state: 'gone', failureWhy: 'no first work' } as SpotWorker;
-  await world([returned], async w => {
-    for (const min of [0, backoff - 1, 1]) { w.tick(min); await w.walk('guardian-spot-workers'); if (min !== 1) expect(launched(w)).toEqual([]); }
-    expect(launched(w)).toEqual(['aws']);
-    expect(policy.offers.map(o => o.provider)).toContain('gcp');   // another cloud was there to try
-  });
+  const rests = (min: number, deskQueued: number) => failureHolds({ workers: [returned] }, policy, new Date(+NOW + min * 60_000), undefined, { deskQueued }).has('*');
+  expect([0, backoff - 1, backoff].map(min => rests(min, 0))).toEqual([true, true, false]);
+  expect([0, backoff - 1, backoff].map(min => rests(min, 1))).toEqual([false, false, false]);
+  await world([returned], async w => { await w.walk('guardian-spot-workers'); expect(launched(w)).toEqual(['aws']); });
 });
 
 test('three launches refused by the cloud, each for another offer with another request id, count as one reason', async () => {

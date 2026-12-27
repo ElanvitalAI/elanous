@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-23630833850FFA2B2057-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FU-MAIN-23630833850FFA2B2057",
+      "reason": "The recorded relay quota fallback scene runs and passes. No repair was needed on main; regression on removal is not established."
+    }
+  }
+}

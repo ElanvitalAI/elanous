@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/AGENT-PATTERNS-HANDOFF-AND-VERIFY": {
+      "expect": "green",
+      "greenSince": "2026-12-27 AGENT-PATTERNS-HANDOFF-AND-VERIFY",
+      "reason": "The shared Union contract validates, selects and runs the supported patterns."
+    }
+  }
+}

@@ -1,5 +1,5 @@
 export const PWA_RETAINED_ROUTES = [
-  '/', '/chat', '/term', '/live-run', '/vault', '/settings', '/editor', '/setup', '/setup/done',
+  '/', '/chat', '/term', '/live-run', '/vault', '/settings', '/editor', '/setup', '/setup/done', '/hq',
   '/apps', '/design-check', '/404',
 ] as const;
 

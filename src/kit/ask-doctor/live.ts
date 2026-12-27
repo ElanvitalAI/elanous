@@ -8,6 +8,7 @@ import { appendAuditSafe, readAuditTail } from '../audit-ledger/index.js';
 import { parseDenylist } from '../customer-name-guard/index.js';
 import { readRunTable } from '../run-table/index.js';
 import { answerQuestion, askPolicy, readQuestion, type AskAnswer, type AskFacts, type AskPolicy, type AskRow } from './index.js';
+import { readLargeJson } from '../large-json.js';
 
 export const asksPath = (stateRoot: string): string => join(agentHome(stateRoot, 'run-doctor'), 'asks.jsonl');
 /** How many answers the counts look back on. */
@@ -43,7 +44,7 @@ export async function answerOnHq(stateRoot: string, raw: Readonly<Record<string,
   const page = readRunTable(stateRoot, now), rows = readAuditTail<AskRow>(asksPath(stateRoot), ROWS);
   if (page.parts.fleet!.at === null) return { ok: false, code: 'runs-not-read', status: 503 };
   let goals: Record<string, LedgerGoal> = {}, customers: string[] = [];
-  try { goals = (JSON.parse(readFileSync(join(agentHome(stateRoot, 'fleet-conductor'), 'ledger.json'), 'utf8')) as { goals: typeof goals }).goals; } catch { /* outcomes are not known: no step is taken out */ }
+  try { goals = (readLargeJson(join(agentHome(stateRoot, 'fleet-conductor'), 'ledger.json')) as { goals: typeof goals }).goals; } catch { /* outcomes are not known: no step is taken out */ }
   try { customers = parseDenylist(readFileSync(join(landHome(stateRoot), 'customer-names.txt'), 'utf8')); } catch { /* no list */ }
   const answer = await answerQuestion(q, {
     host, rows, now, runs: page.runs, outcome: outcomeFrom(goals),

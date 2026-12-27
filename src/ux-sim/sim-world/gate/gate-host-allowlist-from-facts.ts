@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -15,7 +16,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const { fixture } = parse(readFileSync(join(ROOT, 'src/ux-sim/worlds/packs/gate/gate-host-allowlist-from-facts.yaml'), 'utf8')) as {
       fixture: { graph_node: string; gate_host: string; non_gate_host: string; pr: string };
     };
-    const graph = parse(readFileSync(join(ROOT, 'graphs/ops/direct-land.yaml'), 'utf8')) as {
+    const graph = readGraphFile(join(ROOT, 'graphs/ops/direct-land.yaml')) as {
       ops: { replaces: string[] };
       nodes: { node_id: string; input: { run: string } }[];
     };

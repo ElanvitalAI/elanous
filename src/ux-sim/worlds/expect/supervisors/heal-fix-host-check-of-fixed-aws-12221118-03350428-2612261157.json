@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-FIXED-AWS-12221118-03350428-2612261157": {
+      "expect": "green",
+      "greenSince": "2026-12-26 HEAL-FIX-HOST-CHECK-OF-FIXED-AWS-12221118-03350428-2612261157",
+      "reason": "Replays the git bundle failure and a silent mirror check through host sanity, with another host continuing."
+    }
+  }
+}

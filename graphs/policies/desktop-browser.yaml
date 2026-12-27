@@ -21,6 +21,10 @@ pane:
   min_browser_width_px: 360
   # Toolbar strip (back · forward · reload · address · pick) above the page.
   toolbar_height_px: 44
+  # A notice has its own row, tall enough for two lines, and leaves by itself.
+  notice_height_px: 46
+  notice_ms: 20000
+  notice_char_ms: 250
   # The page a new browser opens on.
   home_url: about:blank
   # Address bar input with no scheme and no dot → search here (the typed words are appended URL-encoded).
@@ -29,6 +33,19 @@ pane:
   downloads_folder: Elanous Browser
   # Schemes the page may navigate to. Anything else (mailto:, zoommtg:, file:, custom app links) is blocked, not opened.
   allowed_schemes: [http, https, about]
+site_open_decision:
+  # OPENING-A-SITE-NEEDS-NO-QUESTION — address-derived navigation gate.
+  min_leak_text_chars: 8
+  max_memory_chars: 2000000
+  max_decode_rounds: 6
+  long_piece_chars: 32
+  encoded_piece_chars: 12
+  max_search_chars: 120
+  search_hosts: [duckduckgo.com, www.duckduckgo.com, google.com, www.google.com, bing.com, www.bing.com]
+  signed_in_cookie_name_parts: [sess, sid, auth, token, login, user, jwt, session, account, member, identity]
+  # Words that commonly occur in page copy and settings. They never come from page text.
+  ordinary_words: [analytics, application, applications, account, accounts, address, addresses, administrator, advanced, advertising, settings, documentation, document, documents, download, downloads, enable, enabled, example, examples, feature, features, security, privacy, password, passwords, profile, profiles, dashboard, dashboards, console, consoles, language, languages, notification, notifications, integration, integrations, configuration, configurations, connection, connections, information, interface, interfaces, management, manager, members, message, messages, navigation, network, networks, option, options, permission, permissions, preferences, project, projects, resource, resources, search, searches, service, services, session, sessions, status, system, systems, username, usernames, website, websites, welcome, continue, wikipedia, cloudflare, automation, automations, browser, browsers, calendar, calendars, category, categories, certificate, certificates, channel, channels, comment, comments, company, companies, completion, component, components, contact, contacts, content, contents, control, controls, customer, customers, database, databases, description, descriptions, developer, developers, directory, directories, display, displays, editor, editors, email, emails, enterprise, environment, environments, event, events, export, exports, extension, extensions, external, feedback, filter, filters, general, history, histories, identity, identities, import, imports, invitation, invitations, member, members, metadata, method, methods, mobile, monitor, monitoring, organization, organizations, overview, payment, payments, personal, platform, platforms, plugin, plugins, policy, policies, portal, portals, preview, previews, primary, product, products, release, releases, report, reports, repository, repositories, review, reviews, role, roles, routing, runtime, runtimes, screen, screens, selection, selections, shortcut, shortcuts, sidebar, signout, standard, storage, support, template, templates, token, tokens, transfer, transfers, update, updates, version, versions, workspace, workspaces, 일반설정, 개인정보, 보안설정, 알림설정, 계정관리, 사용자관리, 접근권한, 연결설정, 다운로드, 업로드, 검색결과, 도움말, 환경설정, 웹사이트, 애플리케이션, 통합설정, 인증설정, 결제정보, 프로필설정, 알림관리, 프로젝트관리, 문서관리, 서비스관리, 시스템관리, 네트워크설정, 계정정보, 사용자정보, 비밀번호, 로그인정보, 화면설정, 언어설정, 일반정보, 상세설정, 기본설정, 고급설정, 사용자인터페이스, 개인정보보호, 보안관리, 접근성설정, 작업관리, 기록관리, 데이터관리, 파일관리, 폴더관리, 저장공간, 저장설정, 동기화설정, 브라우저설정, 브라우저, 페이지, 페이지보기, 새로고침, 뒤로가기, 앞으로가기, 열기, 닫기, 저장하기, 취소하기, 확인하기, 선택하기, 변경하기, 생성하기, 삭제하기, 편집하기, 공유하기, 연결하기, 시작하기, 종료하기, 도움말보기, 안내사항, 사용방법, 고객지원, 지원센터, 회사정보, 연락처정보, 개인정보처리방침]
+
 agent:
   # The initial agent page or person-shared tab grants its origin. Additional exact origins only.
   navigation_origins: []
@@ -45,6 +62,10 @@ agent:
   element_wait_ms: 5000
   # The daemon side gives up on the HTTP round trip after this (action timeout + slack).
   request_timeout_ms: 20000
+  # The same for the actions that may first ask the person (open, upload, fill): credentials.consent_wait_ms + the action + slack.
+  question_timeout_ms: 90000
+  # The app said that the question is on the owner's phone too: then the caller waits this long.
+  phone_question_timeout_ms: 660000
   # «Agent driving» banner stays this long after the last agent action.
   banner_hold_ms: 3000
   # DESKTOP-SIMPLE-MODE (대표 12-06 18:1x «브라우저 화면은 명시 클릭했을 때만») — false = the agent's browser work shows as a card in
@@ -58,6 +79,16 @@ agent:
   evaluate_max_chars: 8000
   # Request body ceiling on the bridge (a typed text or an expression bigger than this is refused).
   max_body_bytes: 65536
+# DESKTOP-BROWSER-STEPS — one ordered chat call, using the same single-step doors.
+steps:
+  max_steps: 20
+  max_selectors: 20
+  selector_name_chars: 100
+  selector_chars: 500
+  missing_page_chars: 240
+  max_duration_ms: 120000
+  # A terminal command that waits longer than this says which step it waits for.
+  waiting_notice_ms: 2000
 pick:
   # outerHTML snippet attached to the chat is cut here.
   outer_html_chars: 1500
@@ -131,6 +162,8 @@ handoff:
   push_markers: ['approve on your device', 'approve the request', 'approve the sign-in', 'approve sign-in', 'check your device', '로그인 승인']
   captcha_markers: ['verify you are human', 'verify that you are human', 'complete the captcha']
   door_remote_timeout_ms: 180000
+  # `open` on another computer: its question may be on the owner's phone (agent.phone_question_timeout_ms there), so longer than that.
+  door_remote_open_timeout_ms: 720000
   screen_probe_ms: 3000
   door_poll_ms: 1500
   door_wait_ms: 300000
@@ -145,6 +178,7 @@ handoff:
   captcha_url_parts: [google.com/recaptcha, recaptcha.net, hcaptcha.com, challenges.cloudflare.com, arkoselabs.com, funcaptcha.com]
   # A frame or page whose URL contains one of these is a sign-in provider → hand off (no password field needed to see it).
   login_url_parts: [accounts.google.com, login.microsoftonline.com, login.live.com, appleid.apple.com, github.com/login, github.com/session]
+  sign_in_field_words: [username, user name, email, e-mail, email address, login, sign in, log in, 아이디, 이메일, 로그인]
   # Visible fields matching these are a one-time code (2FA) → hand off.
   otp_selectors: ['input[autocomplete="one-time-code"]', 'input[name*="otp" i]', 'input[id*="otp" i]', 'input[name*="totp" i]', 'input[name*="2fa" i]']
   # Sign-in popups (window.open with a size, or a provider URL) open as a real child window of this size so OAuth keeps window.opener.
@@ -167,10 +201,18 @@ credentials:
   http_hosts: [localhost, 127.0.0.1]
   # «Always allow for <host>» answers live in ~/.elanous/desktop/<this> (0600). Delete a line to be asked again.
   consent_file: browser-site-consent.json
+  # BROWSER-GO-AHEAD-SETTING — address-risk approvals, separate from saved-sign-in consent; 0600 and revocable in Site Settings.
+  go_ahead_file: browser-go-ahead.json
   # A manually submitted sign-in is held only briefly while its success is checked.
   save_offer_pending_ms: 60000
-  # The consent question closes itself (= not allowed this time) after this long, inside the bridge's request timeout.
-  consent_wait_ms: 15000
+  # The consent question closes itself (= not allowed this time) after this long, inside agent.question_timeout_ms.
+  # 15 s was gone before a person had read it (measured on a Windows PC, 2026-12-25).
+  consent_wait_ms: 60000
+  # BROWSER-SITE-QUESTION-ON-THE-PHONE — once the same question is really on the owner's phone, both wait this long
+  # (inside agent.phone_question_timeout_ms). Read every phone_poll_ms. At most this many of these cards are open at once.
+  phone_consent_wait_ms: 600000
+  phone_poll_ms: 2000
+  phone_questions_open_max: 3
   # The app reads the vault through one `elanous secret site-serve` that stays up (a pipe; the agent never sees it).
   # Give up after this long. Only its start is slow: 5.8 to 11.9 s measured on a Windows PC on 12-24; at 8 s a save was lost there.
   cli_timeout_ms: 30000

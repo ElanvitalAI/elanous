@@ -1,11 +1,14 @@
 // OFFICE-JEA-ENDPOINT-ONBOARD-CARD — JEA endpoint one-time admin onboarding card verifies 3-function restriction and marks unregistered PCs
 import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  buildJeaRegistrationScript,
   onboardJeaEndpointCard,
   verifySignedJeaScript,
   type JeaScriptSignature,
+  type TrustedJeaSigner,
   type WinRmEndpointPort,
   type WinRmEndpointProbe,
 } from '../../../office/jea-endpoint-onboard.js';
@@ -33,9 +36,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         },
       };
 
+      const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const trustedSigners: readonly TrustedJeaSigner[] = [
+        {
+          thumbprint: 'B'.repeat(40),
+          publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+          label: 'sim-trusted-signer',
+        },
+      ];
+      const rawScript = buildJeaRegistrationScript({ signed: false, signerThumbprint: null }).script;
       const signature: JeaScriptSignature = {
         signed: true,
         signerThumbprint: 'B'.repeat(40),
+        sha256: createHash('sha256').update(rawScript, 'utf8').digest('hex'),
+        signature: sign('sha256', Buffer.from(rawScript, 'utf8'), privateKey).toString('base64'),
+        trustedSigners,
       };
 
       const seedHealthy: WinRmEndpointProbe = {
@@ -46,6 +61,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         sessionType: 'RestrictedRemoteServer',
         exposedFunctions: [...EXPECTED_FUNCTIONS],
         exposedCmdlets: [],
+        exposedAliases: [],
         exposedExternalCommands: [],
       };
       const seedUnregistered: WinRmEndpointProbe = {
@@ -81,7 +97,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(initial.color, 'amber');
       assert.equal(initial.script.runOnceAdmin, true);
       assert.equal(initial.script.signed, true);
-      assert.equal(verifySignedJeaScript(initial.script), true);
+      assert.equal(verifySignedJeaScript(initial.script, trustedSigners), true);
       assert.ok(initial.script.script.includes('Register-PSSessionConfiguration'));
       assert.ok(initial.script.script.includes('RestrictedRemoteServer'));
       assert.equal(initial.verificationRow.exactlyThreeFunctions, false);
@@ -93,7 +109,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(initial.pcs[1]?.usable, false);
 
       // 2. Administrator runs the signed script once on unregistered PCs; re-verification confirms 3 functions only.
-      assert.equal(verifySignedJeaScript(initial.script), true);
+      assert.equal(verifySignedJeaScript(initial.script, trustedSigners), true);
       writeDevice('role-win-test-2', seedHealthy);
       writeDevice('role-win-test-3', seedHealthy);
       const verified = await onboardJeaEndpointCard({
@@ -170,6 +186,45 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       });
       assert.equal(noPort.status, 'refused');
       assert.equal(noPort.pcs[0]?.refusalReason, 'needs-WIN-PS-FANOUT-SUBCAPTAIN');
+
+      // 6. Promise-kept checks: metadata-only signature, missing inventories, and extra aliases fail closed.
+      const metadataOnly = await onboardJeaEndpointCard({
+        pcHandles: ['role-win-test-1'],
+        port,
+        signature: { signed: true, signerThumbprint: 'B'.repeat(40), trustedSigners },
+      });
+      assert.equal(metadataOnly.status, 'refused');
+      assert.equal(metadataOnly.color, 'red');
+      assert.equal(metadataOnly.script.signed, false);
+      assert.equal(metadataOnly.pcs[0]?.refusalReason, 'unsigned-script');
+
+      writeDevice('role-win-missing-inv', {
+        ...seedHealthy,
+        exposedCmdlets: undefined,
+        exposedAliases: undefined,
+      });
+      const missingInv = await onboardJeaEndpointCard({
+        pcHandles: ['role-win-missing-inv'],
+        port,
+        signature,
+      });
+      assert.equal(missingInv.status, 'refused');
+      assert.equal(missingInv.color, 'red');
+      assert.equal(missingInv.pcs[0]?.refusalReason, 'command-inventory-unavailable');
+
+      writeDevice('role-win-alias', {
+        ...seedHealthy,
+        exposedAliases: ['iex'],
+      });
+      const extraAlias = await onboardJeaEndpointCard({
+        pcHandles: ['role-win-alias'],
+        port,
+        signature,
+      });
+      assert.equal(extraAlias.status, 'refused');
+      assert.equal(extraAlias.color, 'red');
+      assert.equal(extraAlias.pcs[0]?.refusalReason, 'extra-commands-exposed');
+      assert.deepEqual(extraAlias.pcs[0]?.verificationRow.extraCommands, ['iex']);
 
       ctx.recorder.event('office.jea-onboard.verified', {
         cell: 'OFFICE-JEA-ENDPOINT-ONBOARD-CARD',

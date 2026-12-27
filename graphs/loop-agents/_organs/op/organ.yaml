@@ -14,6 +14,9 @@
 # wall_min (a day · the think layer's daily org diagnosis cadence ≤ 24h · §5) and the next tick re-forms it with its memory.
 apiVersion: elanous/elan-organ@1
 id: op
+simulation:
+  behavior: behavior.yaml
+  scenes: [quiet.yaml, violation.yaml, refusal.yaml]
 title: "OP 기관 — 캡틴 COS 가 신호를 흡수하고 감지 멤버가 측정하며, OP 사고 층에는 처방 초안이 붙은 요약만 간다"
 goal: "OP 에 닿는 모든 신호(우편 · 사건 · 버스 · 감지 · 표면 대표 말 · 깨움)가 COS 한 문을 지나 예산 안에서 처방 초안과 주인을 달고 움직인다"
 level: live  # no shadow mode — live from the first tick

@@ -898,6 +898,7 @@ app_version=__CLI_VERSION__
 cli_installer=__CLI_INSTALLER__
 cli_tarball=__CLI_TARBALL__
 raised=0
+export ELANOUS_INSTALL_OWNER=desktop-app
 if [ -n "$app_version" ] && [ -f "$cli_installer" ] && [ -f "$cli_tarball" ]; then
   # The desktop app's own release: install it, raise an older CLI to it, never lower a newer one.
   installed=$(python3 -c 'import json,os; p=os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),"elanous","install.json"); print(json.load(open(p)).get("version") or "")' 2>/dev/null || true)

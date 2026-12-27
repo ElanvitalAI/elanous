@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE-GUARDIAN": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Real Git refs and author cards distinguish unsafe LLM resolutions from preserved additions, import union and rerere."
+    }
+  }
+}

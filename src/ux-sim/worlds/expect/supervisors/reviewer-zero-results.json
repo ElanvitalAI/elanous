@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEWER-ZERO-RESULTS-1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real review loop records one reasoned alert, normal stops and closure after a result."
+    }
+  }
+}

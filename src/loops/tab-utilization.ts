@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { parse } from "yaml";
+import { fileURLToPath } from "node:url";
+import { readGraphFile } from "../graph-v2/graph-document.js";
+import { parseTabUtilizationPolicy } from "../graph-v2/tab-utilization-policy.js";
 
 export interface TabCandidateCell {
   id: string;
@@ -38,9 +39,9 @@ export interface TabAssignmentDecision {
   };
 }
 
-export const tabUtilizationPolicy = parse(readFileSync(new URL("../../graphs/ops/tab-utilization.yaml", import.meta.url), "utf8")).policy as {
-  min_idle_ms: number; nudge_cooldown_ms: number; max_context_percent: number; max_buffer_bytes: number;
-};
+export const tabUtilizationPolicy = parseTabUtilizationPolicy(
+  readGraphFile(fileURLToPath(new URL("../../graphs/ops/tab-utilization.yaml", import.meta.url))).policy,
+);
 const MIN_IDLE_MS = tabUtilizationPolicy.min_idle_ms;
 const NUDGE_COOLDOWN_MS = tabUtilizationPolicy.nudge_cooldown_ms;
 const MAX_CONTEXT_PERCENT = tabUtilizationPolicy.max_context_percent;

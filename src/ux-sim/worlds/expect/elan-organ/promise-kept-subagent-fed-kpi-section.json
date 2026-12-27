@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/PROMISE-KEPT-SUBAGENT-FED-KPI-SECTION": {
+      "expect": "green",
+      "reason": "Shipped fleet KPI section computes all six KPIs from live evidence and renders 24h trend with gaps.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -119,8 +119,8 @@ test('GOAL-LAND-REPAIR-45955-PROOF: the repaired head joins the batch only with 
     receipt(45956, companionHead);
     await intake.sweep();
     expect(queue.snapshot().trim().split('\n').sort()).toEqual([
-      '45955|p1 green-intake head=aaaaaaaaaaaa receipt=45955-aaaaaaaaaaaa-fixture',
-      '45956|p1 green-intake head=bbbbbbbbbbbb receipt=45956-bbbbbbbbbbbb-fixture',
+      '45955|p1 green-intake head=aaaaaaaaaaaa receipt=45955-aaaaaaaaaaaa-fixture green=2026-12-06T01:43Z',
+      '45956|p1 green-intake head=bbbbbbbbbbbb receipt=45956-bbbbbbbbbbbb-fixture green=2026-12-06T01:43Z',
     ]);
     const taken: number[] = [];
     const train = await pickTrain({
@@ -228,15 +228,18 @@ describe('STACK-4 — a 5-PR chain whose root lands: the other 4 ride ONE train'
       const res = await runLandTrain(train, ports, POLICY, { root });
       const expectedOrder = [42896, 42898, 42899, 42900, 43001];
       expect(res.status).toBe('done');
-      expect(checked).toEqual([{ main, commit, prs: expectedOrder }, ...(revokeAdmission ? [{ main, commit, prs: [42896, 43001] }] : [])]);
       expect(res.refused).toEqual([]);
       expect(res.culprits).toEqual([]);
       if (revokeAdmission) {
-        expect(attempts.map(({ pr, checksBeforeLand }) => ({ pr, checksBeforeLand }))).toEqual([42896, 43001].map((pr) => ({ pr, checksBeforeLand: 2 })));
-        expect(res.landed.map(({ pr }) => pr)).toEqual([42896, 43001]);
+        const survivors = [42896, 43001];
+        const survivorReceipt: LandReceipt = { main, commit, checks: 'ratchet+tsc+isolation', prs: Object.fromEntries(survivors.map((pr) => [pr, car(pr, 400).head])) };
+        expect(checked).toEqual([{ main, commit, prs: expectedOrder }, { main, commit, prs: survivors }]);
+        expect(attempts).toEqual(survivors.map((pr) => ({ pr, receipt: survivorReceipt, checksBeforeLand: 2 })));
+        expect(res.landed.map(({ pr, head, mergeSha }) => ({ pr, head, mergeSha }))).toEqual(survivors.map((pr) => ({ pr, head: survivorReceipt.prs[pr], mergeSha })));
         expect(res.sentBack).toEqual([{ pr: 42898, why: 'reboard-wait: no GREEN receipt for current head' },
           { pr: 42899, why: 'stack parent #42898 left the bundle' }, { pr: 42900, why: 'stack parent #42899 left the bundle' }]);
       } else {
+        expect(checked).toEqual([{ main, commit, prs: expectedOrder }]);
         const receipt: LandReceipt = { main, commit, checks: 'ratchet+tsc+isolation', prs: Object.fromEntries(expectedOrder.map((pr) => [pr, car(pr, 400).head])) };
         expect(attempts).toEqual(expectedOrder.map((pr) => ({ pr, receipt, checksBeforeLand: 1 })));
         expect(res.landed.map(({ pr, head, mergeSha }) => ({ pr, head, mergeSha }))).toEqual(expectedOrder.map((pr) => ({ pr, head: receipt.prs[pr], mergeSha })));

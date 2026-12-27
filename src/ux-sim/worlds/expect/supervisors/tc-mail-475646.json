@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-475646": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-475646",
+      "reason": "TC block digest and standard steward answers"
+    }
+  }
+}

@@ -121,6 +121,14 @@ test('SIM-SUPERVISORS-SHARD: nested expect/<world>/*.json shards merge determini
   writeFileSync(join(dupRoot, 'expect', 'supervisors', 'b.json'), JSON.stringify({ schema: 1, entries: { 'supervisors/DUP': redRow } }));
   expect(() => readSimWorldExpectTable(join(dupRoot, 'sim-world-expect.json'))).toThrow(/duplicated/u);
 
+  // Case-only aliases from a main/PR merge keep the lowercase filename as the canonical row.
+  const aliasRoot = scratch();
+  mkdirSync(join(aliasRoot, 'expect', 'supervisors'), { recursive: true });
+  writeFileSync(join(aliasRoot, 'expect', 'supervisors', 'TEST-BACK.json'), JSON.stringify({ schema: 1, entries: { 'supervisors/ALIAS': { ...redRow, reason: 'uppercase' } } }));
+  writeFileSync(join(aliasRoot, 'expect', 'supervisors', 'test-back.json'), JSON.stringify({ schema: 1, entries: { 'supervisors/ALIAS': { ...redRow, reason: 'lowercase' } } }));
+  const aliased = readSimWorldExpectTable(join(aliasRoot, 'sim-world-expect.json'));
+  expect(aliased.entries['supervisors/ALIAS']?.reason).toBe('lowercase');
+
   // Foreign key inside nested shard throws loud error
   const foreignRoot = scratch();
   mkdirSync(join(foreignRoot, 'expect', 'supervisors'), { recursive: true });

@@ -108,4 +108,61 @@ export function registerWatchCommands(program: Command, deps: WatchCliDeps = {})
       console.log(o.json ? JSON.stringify({ outcome: r.error ? 'fail' : 'ok', ...r }) : `${table(r.verdicts)}${r.card ? `\ncard ${r.posted ? 'posted' : 'NOT posted'}` : ''}`);
       if (r.error) process.exitCode = 1;
     });
+  watch.command('plane-beat <loop>').description('Record an isolated DB-free heartbeat for one of the 6 core loops')
+    .option('--saw <n>', 'items processed this pass', '0')
+    .option('--err <msg>', 'error recorded on this pass')
+    .option('--detail <text>', 'optional detail note')
+    .option('--at <iso>', 'override timestamp (ISO-8601)')
+    .option('--state-root <dir>', 'override instance state root')
+    .option('--json', 'JSON output')
+    .action(async (loop: string, o: { saw: string; err?: string; detail?: string; at?: string; stateRoot?: string; json?: boolean }) => {
+      try {
+        const [{ recordCoreLoopBeat }, { effectiveInstanceRoot }] = await Promise.all([
+          import('../kit/watchdog-plane/index.js'),
+          import('../instance/resolve.js'),
+        ]);
+        const stateRoot = o.stateRoot ?? effectiveInstanceRoot();
+        const beat = recordCoreLoopBeat(loop, {
+          stateRoot,
+          saw: Number(o.saw),
+          ...(o.err !== undefined ? { err: o.err } : {}),
+          ...(o.detail !== undefined ? { detail: o.detail } : {}),
+          ...(o.at !== undefined ? { at: o.at } : {}),
+        });
+        console.log(o.json ? JSON.stringify(beat) : `${beat.loop} ok=${beat.ok} at=${beat.at} saw=${beat.saw}`);
+      } catch (e) {
+        console.error(e instanceof Error ? e.message : String(e));
+        process.exitCode = 1;
+      }
+    });
+  watch.command('plane-sweep').description('Run DB-free dead-man sweep across the 6 core loops')
+    .option('--loops <ids>', 'comma-separated loop ids to inspect')
+    .option('--installed <ids>', 'comma-separated installed loop ids')
+    .option('--now <iso>', 'override clock timestamp (ISO-8601)')
+    .option('--state-root <dir>', 'override instance state root')
+    .option('--json', 'JSON output')
+    .action(async (o: { loops?: string; installed?: string; now?: string; stateRoot?: string; json?: boolean }) => {
+      try {
+        const [{ sweepWatchdogPlane, isCoreLoopId }, { effectiveInstanceRoot }] = await Promise.all([
+          import('../kit/watchdog-plane/index.js'),
+          import('../instance/resolve.js'),
+        ]);
+        const stateRoot = o.stateRoot ?? effectiveInstanceRoot();
+        const loops = o.loops ? o.loops.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+        const installed = o.installed
+          ? o.installed.split(',').map((s) => s.trim()).filter(isCoreLoopId)
+          : undefined;
+        const result = await sweepWatchdogPlane({
+          stateRoot,
+          ...(o.now ? { now: new Date(o.now) } : {}),
+          ...(loops ? { loops } : {}),
+          ...(installed ? { installed } : {}),
+        });
+        console.log(o.json ? JSON.stringify(result) : result.loops.map((v) => v.line).join('\n'));
+        if (result.summary.stale > 0 || result.summary.unknown > 0) process.exitCode = 3;
+      } catch (e) {
+        console.error(e instanceof Error ? e.message : String(e));
+        process.exitCode = 1;
+      }
+    });
 }

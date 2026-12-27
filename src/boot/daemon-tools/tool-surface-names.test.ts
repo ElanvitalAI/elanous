@@ -37,6 +37,8 @@ const CHAT_CORE = [
   'convene_organ',
   // DESKTOP-APPS-FIND-RUN PR3 — «Open Photo Booth» → an app card with Run.
   'app_card',
+  // WORK-PART-CHAT — a page of this chat takes bookings or requests.
+  'PagePart',
   // #37807 pack-only query and parent #37791 discovery are intentional chat/webterm tools.
   'KnowledgeQuery', 'capability_search',
   ...READONLY,

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FAILURE-CLOSE-WAITS-FOR-CONDUCTOR
+    module: src/ux-sim/sim-world/supervisors/failure-close-waits-for-conductor.ts

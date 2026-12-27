@@ -46,7 +46,7 @@ function workFolders(home: string, start: number): Command {
   const batch = (n: number) => plain(join(fleet, `fc-20261224-${n}`), 'goals.json', 'batch.rc');
   return { dirs: [hand, batch(1), old], swap: batch(2), later: () => batch(3), run: async (apply, minutes) => {
     const now = () => new Date(start + minutes * MIN);
-    const r = await said(() => handWorktreeAgeGc({ json: true, apply, fleetBelowGb: String(LINE_GB), hqHost: 'sim-hq' }, { home, root: join(home, 'elanous-hq/hands'), host: 'sim-worker', source: { openHeads: () => new Set(), cwds: () => [] },
+    const r = await said(() => handWorktreeAgeGc({ json: true, apply, allowedBy: 'host-room.yaml#clean=1', fleetBelowGb: String(LINE_GB), hqHost: 'sim-hq' }, { home, root: join(home, 'elanous-hq/hands'), host: 'sim-worker', source: { openHeads: () => new Set(), cwds: () => [] },
       deps: { ...liveHandWtAgeDeps, now, freeMb: () => FREE_MB, busyPaths: () => [] } }));
     same('refused', r.refused, undefined);
     return [...r.removed, ...r.sourceWorktrees.flatMap((x: { removed: string[] }) => x.removed)].map((p: string) => p.replace('(dry) ', ''));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57369-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 LAND-REPAIR-57369",
+      "reason": "Runs the L2b scene and checks dry land ticks against synthetic same-head green, conflict, changed-typecheck red, stale and missing receipts."
+    }
+  }
+}

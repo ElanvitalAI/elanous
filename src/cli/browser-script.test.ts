@@ -60,3 +60,18 @@ test('unreadable scripts, syntax errors and unknown verbs return failure', async
     });
   }
 });
+
+test('a step whose answer is late says what the script waits for, and a quick one says nothing', async () => {
+  await withScript('await browser.open(); await browser.snapshot();', async path => {
+    const said: string[] = [];
+    const late = Promise.withResolvers<void>();
+    const result = await runBrowserScript(path, ['open', 'snapshot'], async verb => {
+      if (verb === 'open') await late.promise;
+      return { ok: true };
+    }, undefined, undefined, { afterMs: 5, say: text => { said.push(text); late.resolve(); } });
+    expect(result.ok).toBe(true);
+    expect(said).toEqual(['Waiting for the Elanous browser to finish: step 1 (open)']);
+    const [open, snapshot] = result.results;
+    expect(open!.ms > snapshot!.ms).toBe(true);
+  });
+});

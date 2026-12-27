@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/TUNER-KEEPS-A-VALUE-A-PERSON-SET": {
+      "expect": "green",
+      "greenSince": "TUNER-KEEPS-A-VALUE-A-PERSON-SET",
+      "reason": "A live operator ceiling is preserved and the skipped change is recorded."
+    }
+  }
+}

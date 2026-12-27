@@ -98,17 +98,18 @@ export function captainCodeStart(local: LiveOrganDeps['start'], p: CaptainCodePo
             if (code.branch !== branch) throw new Error('CODE branch does not match the assigned member branch');
           }
         } catch (error) { refused = error instanceof Error ? error.message : String(error); }
+        const addRefusal = (why: string) => { refused = [refused, why].filter(Boolean).join(' · '); };
         const m = result.envelope.measurement;
         // The name of a body is not proof that it ran: the worker's own measurement says which one did.
-        if (unit.body && m && m.driver !== unit.body) refused = [refused, `Asked for a ${unit.body} body, ${host} ran ${m.driver}`].filter(Boolean).join(' · ');
+        if (unit.body && m && m.driver !== unit.body) addRefusal(`Asked for a ${unit.body} body, ${host} ran ${m.driver}`);
         const gbHours = m && m.rss_mb !== null && Number.isFinite(m.rss_mb) && m.rss_mb >= 0 && Number.isFinite(m.minutes) && m.minutes >= 0
           ? m.rss_mb / 1024 * m.minutes / 60 : null;
         const billing = result.envelope.selectedBrain?.billing;
         // The receipt names the brain that worked. A body that answered without a name leaves nothing to write down.
         const worked = result.envelope.answeredBy?.at(-1);
-        if (unit.verb && result.envelope.state === 'done' && !worked?.model) refused ??= `The ${unit.body ?? 'member'} body did not say which model answered`;
+        if (unit.verb && result.envelope.state === 'done' && !worked?.model) addRefusal(`The ${unit.body ?? 'member'} body did not say which model answered`);
         const payer = worked && answeredProvider(worked);
-        if (worked?.model && !payer) refused ??= `Nobody knows whose subscription ${worked.model} is`;
+        if (worked?.model && !payer) addRefusal(`Nobody knows whose subscription ${worked.model} is`);
         return { left: result.envelope.left?.length ?? 0, billing: billing === 'subscription' || billing === 'credit' ? billing : undefined, minutes: m && Number.isFinite(m.minutes) && m.minutes >= 0 ? m.minutes : null, gbHours, selectedBrain: worked ? worked.model ?? undefined : result.envelope.selectedBrain?.model, brainMeasured: !!worked?.model, memberBody: m?.driver, bodyKind: payer ?? result.envelope.selectedBrain?.provider ?? result.envelope.selectedBrain?.model.split(':')[0], code: result.envelope.code, pid: result.envelope.pid, verdict: result.envelope.state === 'done' && !refused ? 'done' as const : 'failed' as const,
           reason: refused ?? result.envelope.summary, artifacts: [] };
       } finally { release(); }

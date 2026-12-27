@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-17DC43DCE32363F2BDC7-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FU-MAIN-17DC43DCE32363F2BDC7",
+      "reason": "The relay quota supervisor typecheck passes with NODE_ENV literals and fails with both repair literals removed."
+    }
+  }
+}

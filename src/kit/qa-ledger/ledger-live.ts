@@ -1,7 +1,8 @@
 // kit/qa-ledger · live — read the existing ledgers into the pure view (ledger.ts). Read-only: the msg store is opened read-only,
 // the jsonl ledgers are read from their tail (policy ledger.tail_lines). A source that fails contributes zero rows and its error
 // (never a silent 0 · the retro prints it in its 출처 line).
-import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MsgStore } from '../../msg/msg-store.js';
 import {
@@ -188,7 +189,7 @@ export function machineAddresses(base: ReadonlySet<string>, triggersDir: string)
     for (const f of readdirSync(triggersDir)) {
       if (!f.endsWith('.yaml')) continue;
       try {
-        const doc = parse(readFileSync(join(triggersDir, f), 'utf8')) as { body?: { address?: unknown } } | null;
+        const doc = readGraphFile(join(triggersDir, f)) as { body?: { address?: unknown } } | null;
         const a = doc?.body?.address;
         if (typeof a === 'string' && /^[A-Z][A-Z0-9_-]{1,63}$/u.test(a.trim().toUpperCase())) out.add(a.trim().toUpperCase());
       } catch { /* an unreadable graph declares nothing */ }

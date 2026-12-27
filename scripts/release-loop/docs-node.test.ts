@@ -101,7 +101,7 @@ test('RELEASE-NOTES-EN-AUTOFIX translates only Hangul public lines through the p
   }));
   const pages = join(root, 'website/pages.json');
   const calls: string[] = [];
-  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
     stateRoot: state,
     translateLine: (line) => { calls.push(line); return 'Translated public line'; },
   });
@@ -127,7 +127,7 @@ test('RELEASE-NOTES-EN-AUTOFIX translates Hangul already present in a rendered r
   registry.pages.unshift({ id: 'releases/9.9.9', title: '9.9.9' });
   writeFileSync(pages, JSON.stringify(registry));
   const calls: string[] = [];
-  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
     stateRoot: state,
     translateLine: (line) => { calls.push(line); return 'Translated public line'; },
   });
@@ -146,7 +146,7 @@ test('RELEASE-NOTES-EN-AUTOFIX preserves Markdown blockquote markers while trans
   registry.pages.unshift({ id: 'releases/9.9.9', title: '9.9.9' });
   writeFileSync(pages, JSON.stringify(registry));
   const calls: string[] = [];
-  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
     stateRoot: state,
     translateLine: (line) => {
       calls.push(line);
@@ -182,7 +182,7 @@ test('RELEASE-NOTES-EN-AUTOFIX preserves inline comments and CRLF, accepts ASCII
   registry.pages.unshift({ id: 'releases/9.9.9', title: '9.9.9' });
   writeFileSync(pages, JSON.stringify(registry));
   const calls: string[] = [];
-  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
     stateRoot: state,
     translateLine: (line) => {
       calls.push(line);
@@ -205,7 +205,7 @@ test('RELEASE-NOTES-EN-AUTOFIX preserves inline code, comments, and the original
   registry.pages.unshift({ id: 'releases/9.9.9', title: '9.9.9' });
   writeFileSync(pages, JSON.stringify(registry));
   const calls: string[] = [];
-  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
     stateRoot: state,
     translateLine: (line) => {
       calls.push(line);
@@ -227,7 +227,7 @@ test('RELEASE-NOTES-EN-AUTOFIX preserves failed translations for the downstream 
     in: [{ sha: 'one', title: 'private title', line: 'English public line', kind: 'feat', docs: 'present' }], deferred: [], escalate: [],
   }));
   writeFileSync(join(root, 'release/public/docs/releases/9.9.9.md'), '## Also in this release\n\n- 한국어 공개 항목  \n');
-  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
     stateRoot: state, translateLine: () => '한국어 결과',
   });
   expect(result.outcome).toBe('ok');
@@ -247,7 +247,7 @@ test('RELEASE-NOTES-EN-AUTOFIX rejects non-Latin output and leaves fenced code/c
   const notes = join(root, 'release/public/docs/releases/9.9.9.md');
   writeFileSync(notes, '## Also in this release\n\n```text\n> ```\n한국어 인용 표식은 코드 안\n- ```\n한국어 목록 표식은 코드 안\n```\n한국어 root fence 후속\n> ```text\n>     ```\n> 한국어 인용 코드 줄\n> ```\n> 한국어 인용 fence 후속\n> ```text\n> 한국어 인용 코드\n> ```\n> - > ```text\n>   > 한국어 목록 인용 코드\n>   > ```\n> - 한국어 인용 후속 문장\n```text\n    ```\n한국어 들여쓴 코드 줄\n```\n한국어 fence 후속 문장\n\t```\n한국어 탭 표식 뒤 산문\n<!-- 한국어 주석 -->\n- 한국어 이모지 항목\n');
   const calls: string[] = [];
-  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
     stateRoot: state,
     translateLine: (line) => { calls.push(line); return line.includes('이모지') ? 'Fixed 🚀' : line.includes('후속') || line.includes('산문') ? 'Quoted follow-up' : 'Elanous 新機能を追加'; },
   });
@@ -269,10 +269,10 @@ test('RELEASE-NOTES-EN-AUTOFIX pins the approved model at the llm child process 
   try {
     // Run from a fixture directory with no bin/elanous.mjs to prove the child path is repo-rooted.
     process.chdir(root);
-    result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+    result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
       stateRoot: state,
       llmSpawn: (command, args, options) => {
-        calls.push({ command, args, cwd: options.cwd, env: options.env ?? {} });
+        calls.push({ command, args, cwd: options.cwd, env: options.env ?? { NODE_ENV: 'test' } });
         return { pid: 1, output: [], stdout: JSON.stringify({ reply: 'English public line' }), stderr: '', status: 0, signal: null, error: undefined };
       },
     });
@@ -297,7 +297,7 @@ for (const failedFile of ['9.9.9.md', 'harness.md', 'pages.json']) {
     const target = failedFile === 'pages.json' ? join(root, 'website/pages.json')
       : failedFile === 'harness.md' ? join(docsDir, failedFile) : join(notesDir, failedFile);
     const original = existsSync(target) ? readFileSync(target, 'utf8') : null;
-    const failed = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+    const failed = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
       stateRoot: state,
       writeTemp: (path, text) => {
         if (path.startsWith(join(dirname(target), `.${failedFile}.`))) {
@@ -311,7 +311,7 @@ for (const failedFile of ['9.9.9.md', 'harness.md', 'pages.json']) {
     expect(failed.error).toBe(`partial ${failedFile}`);
     expect(existsSync(target) ? readFileSync(target, 'utf8') : null).toBe(original);
     expect(readdirSync(dirname(target)).filter((name) => name.startsWith(`.${failedFile}.`))).toEqual([]);
-    const retry = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, { stateRoot: state });
+    const retry = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, { stateRoot: state });
     expect(retry.outcome).toBe('ok');
     expect(readFileSync(join(notesDir, '9.9.9.md'), 'utf8')).toStartWith('# 9.9.9\n');
     expect(readFileSync(join(docsDir, 'harness.md'), 'utf8')).toBe('✅ in v9.9.9\n');
@@ -347,7 +347,7 @@ test('a line a PR landed early and a headline paragraph are both kept around the
   const notes = join(notesDir, '9.9.9.md');
   const landed = '- 크레딧 정책일 때 매시 한도 알림이 세 계정의 크레딧 합계와 합계 소모 속도로 «언제 바닥나는지»를 말합니다.';
   writeFileSync(notes, `Elanous now drives coding agents from inside their own screens.\n\n${landed}\n`);
-  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+  const result = runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
     stateRoot: join(root, 'state'),
     translateLine: (line) => line.startsWith('크레딧 정책일 때') ? 'Credit alerts estimate when all three accounts run out.' : line,
   });
@@ -362,7 +362,7 @@ test('a line a PR landed early and a headline paragraph are both kept around the
   // Idempotent through the fold path itself: drop the pages entry the first run added, run again.
   pages.pages = pages.pages.filter((page: { id: string }) => page.id !== 'releases/9.9.9');
   writeFileSync(join(root, 'website/pages.json'), JSON.stringify(pages, null, 2) + '\n');
-  expect(runDocs(['--version', '9.9.9', '--base', root, '--json'], root, {}, {
+  expect(runDocs(['--version', '9.9.9', '--base', root, '--json'], root, { NODE_ENV: 'test' }, {
     stateRoot: join(root, 'state'), translateLine: () => 'Credit alerts estimate when all three accounts run out.',
   }).outcome).toBe('ok');
   expect(readFileSync(notes, 'utf8')).toBe(text);
@@ -479,7 +479,7 @@ test('GATE-NODES-PARALLEL: a staged prefetch is what the late tui and docs nodes
     ['version-release', { outcome: 'ok', commit }], ...['gate', 'prepare', 'upgrade', 'tui'].map((node) => [node, { outcome: 'ok' }]),
   ]) } as Parameters<typeof stagePrefetch>[0];
   writeFileSync(contextPath, JSON.stringify(context));
-  const env = { ELANOUS_GRAPH_CONTEXT: contextPath };
+  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath };
   const calls: string[] = [];
   let currentMain = main;
   const run = (command: string, args: string[], cwd?: string, timeout?: number, childEnv?: NodeJS.ProcessEnv) => {
@@ -567,7 +567,7 @@ test('GATE-NODES-PARALLEL: a prefetched raw tui-sim result (no outcome field) is
     ['version-release', { outcome: 'ok', commit }], ...['gate', 'prepare', 'upgrade'].map((node) => [node, { outcome: 'ok' }]),
   ]) } as Parameters<typeof stagePrefetch>[0];
   writeFileSync(contextPath, JSON.stringify(context));
-  const env = { ELANOUS_GRAPH_CONTEXT: contextPath };
+  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath };
   const run = (command: string, args: string[], cwd?: string, timeout?: number, childEnv?: NodeJS.ProcessEnv) => {
     if (command === process.execPath) return commandRunner(command, args, cwd, timeout, childEnv);
     if (command === 'git' && args[0] === 'rev-parse') return 'b'.repeat(40);
@@ -628,7 +628,7 @@ test('GATE-NODES-PARALLEL: an asynchronous worker spawn error is handled (cache 
   const context = { input: { version: '9.9.9', previousVersion: '9.9.8' }, outputs: {
     'version-release': { outcome: 'ok', commit }, upgrade: { outcome: 'ok' } } } as Parameters<typeof joinTui>[0];
   const ok = JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: 'tui pass' }) + '\n';
-  const env = { ELANOUS_GRAPH_CONTEXT: join(root, 'no-run.json') };
+  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: join(root, 'no-run.json') };
   expect(() => joinTui(context, env, root, () => ({ status: null, stdout: ok, stderr: 'timeout' }), state)).toThrow('tui fallback exited null');
   expect(() => joinTui(context, env, root, () => ({ status: 2, stdout: ok, stderr: '' }), state)).toThrow('tui fallback exited 2');
   expect(joinTui(context, env, root, () => ({ status: 0, stdout: ok, stderr: '' }), state)).toMatchObject({ outcome: 'ok' });
@@ -661,7 +661,7 @@ test('GATE-NODES-PARALLEL: a prefetch that publishes after the docs node missed 
     ['version-release', { outcome: 'ok', commit }], ...['gate', 'prepare', 'upgrade', 'tui'].map((node) => [node, { outcome: 'ok' }]),
   ]) } as Parameters<typeof stagePrefetch>[0];
   writeFileSync(contextPath, JSON.stringify(context));
-  const env = { ELANOUS_GRAPH_CONTEXT: contextPath };
+  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath };
   const calls: string[] = [];
   const run = (command: string, args: string[], cwd?: string, timeout?: number, childEnv?: NodeJS.ProcessEnv) => {
     // Docs staging is a real subprocess (the deadline must be able to stop it).
@@ -719,7 +719,7 @@ test('GATE-NODES-PARALLEL: the detached worker has one whole deadline — a docs
     return '';
   };
   const started = Date.now();
-  expect(() => stagePrefetch(context, { ELANOUS_GRAPH_CONTEXT: contextPath }, root, run, { stateRoot: state, tui: () => null, deadline: started + 1_500 }))
+  expect(() => stagePrefetch(context, { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath }, root, run, { stateRoot: state, tui: () => null, deadline: started + 1_500 }))
     .toThrow(/failed/);
   expect(Date.now() - started).toBeLessThan(8_000);
   expect(docsTimeout).toBeLessThanOrEqual(1_500);
@@ -743,7 +743,7 @@ test('GATE-NODES-PARALLEL: worker claimed first but its valid cache appears only
     ['version-release', { outcome: 'ok', commit }], ...['gate', 'prepare', 'upgrade', 'tui'].map((node) => [node, { outcome: 'ok' }]),
   ]) } as Parameters<typeof stagePrefetch>[0];
   writeFileSync(contextPath, JSON.stringify(context));
-  const env = { ELANOUS_GRAPH_CONTEXT: contextPath };
+  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath };
   const calls: string[] = [];
   const run = (command: string, args: string[], cwd?: string, timeout?: number, childEnv?: NodeJS.ProcessEnv) => {
     if (command === process.execPath) return commandRunner(command, args, cwd, timeout, childEnv);
@@ -805,7 +805,7 @@ test('GATE-NODES-PARALLEL: failed worktree add removes only its own tree, preser
     }
     return '';
   };
-  expect(() => stagePrefetch(context, { ELANOUS_GRAPH_CONTEXT: contextPath }, root, run, { stateRoot: state, tui: () => null }))
+  expect(() => stagePrefetch(context, { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath }, root, run, { stateRoot: state, tui: () => null }))
     .toThrow('worktree add: checkout failed');
   // The tree directory existed when add failed — the cleanup must run anyway and leave nothing behind (should-fix ①).
   expect(existsSync(tree)).toBe(false);
@@ -828,7 +828,7 @@ test('GATE-NODES-PARALLEL: failed worktree add removes only its own tree, preser
     if (command === process.execPath) return commandRunner(command, args, cwd, timeout, childEnv);
     return '';
   };
-  expect(stagePrefetch(context, { ELANOUS_GRAPH_CONTEXT: contextPath }, root, retry, { stateRoot: state, tui }).docs.outcome).toBe('ok');
+  expect(stagePrefetch(context, { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath }, root, retry, { stateRoot: state, tui }).docs.outcome).toBe('ok');
 });
 
 test('GATE-NODES-PARALLEL: a failed docs stage does not discard the finished tui — joinTui reuses the separate tui cache, fallback must not run', async () => {
@@ -847,7 +847,7 @@ test('GATE-NODES-PARALLEL: a failed docs stage does not discard the finished tui
   const context = { input: { version: '9.9.9', previousVersion: '9.9.8' }, outputs: {
     'version-release': { outcome: 'ok', commit }, upgrade: { outcome: 'ok' } } } as Parameters<typeof stagePrefetch>[0];
   writeFileSync(contextPath, JSON.stringify(context));
-  const env = { ELANOUS_GRAPH_CONTEXT: contextPath };
+  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath };
   const run = (command: string, args: string[], cwd?: string, timeout?: number, childEnv?: NodeJS.ProcessEnv) => {
     if (command === 'git' && args[0] === 'rev-parse') return 'b'.repeat(40);
     if (command === 'git' && args[0] === 'worktree' && args[1] === 'add') {
@@ -972,7 +972,7 @@ function ownedDocsFixture() {
     outputs: Object.fromEntries(['gate', 'prepare', 'upgrade', 'tui'].map((id) => [id, { outcome: 'ok' }])) });
   const runner = (command: string, args: string[], cwd?: string, timeout?: number, env?: NodeJS.ProcessEnv) =>
     command === 'bun' && args[0] === 'install' ? '' : commandRunner(command, args, cwd, timeout, env);
-  const execute = (runId?: string) => graphDocs(context(runId), {}, repo, runner, state);
+  const execute = (runId?: string) => graphDocs(context(runId), { NODE_ENV: 'test' }, repo, runner, state);
   return { root, bare, repo, state, git, execute };
 }
 

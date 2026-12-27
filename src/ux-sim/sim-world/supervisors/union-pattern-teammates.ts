@@ -6,6 +6,12 @@ import type { ElanBrain } from '../../../kit/elan-organ/brain.js';
 import { compileUnionPipeline, compileUnionTeam, runUnionTeam } from '../../../kit/union-spec/teammates.js';
 import { parseUnionSpec } from '../../../kit/union-spec/schema.js';
 import type { UnionSpec } from '../../../kit/union-spec/types.js';
+import { startShippedUnion } from '../../../kit/union-spec/weave.js';
+import { readGraphRunEvents, graphRunEventLedgerPath } from '../../../graph-runner/graph-run-event-ledger.js';
+import { graphRunFeedLedger } from '../../../nexus/api/graph-run-feed.js';
+import { overlayLedgerFromFeed } from '../../../../apps/pwa/src/components/workflows/run-feed.js';
+import { elanStagePolicy } from '../../../work-canvas/elan-stage-policy.js';
+import { workCanvasPolicy } from '../../../work-canvas/work-policy.js';
 import { loadBodyPickPolicy, type BodyManifestRow, type BodyPickRow } from '../../../worker/body-picker.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -29,7 +35,7 @@ const manifest = (f: Facts, drop: string[] = [], tools: string[] = []): BodyMani
   .filter(b => !drop.includes(b.id)).map((b, rank) => ({ body: b.id, rank, memoryMb: null, operations: b.verbs, measured: [], capability: {
     verbs: b.verbs, levels: [1, 2, 3, 4, 5], maxRuntimeMs: Number.MAX_SAFE_INTEGER, idleTimeoutMs: null, checkpoint: true, resume: true, relay: true,
     brains: b.brains, paths: ['.'], hosts: f.hosts.map(host => ({ host, os: 'linux' as const, spot: false, available: true, brains: b.brains, tools, expiresAt: Number.MAX_SAFE_INTEGER })) } }));
-async function run(f: Facts, root: string, s: UnionSpec, man: () => BodyManifestRow[]) {
+async function run(f: Facts, root: string, s: UnionSpec, man: () => BodyManifestRow[], weave = false, invalidReceipt = false) {
   let head = f.base, serial = 0, starts = 0, prs = 0; const open = new Set<string>();
   const picks: Record<string, BodyPickRow> = {}, goals: string[] = [], deliveries = new Map<string, string>();
   const git = (a: readonly string[]) => a[0] === 'rev-parse' ? head : a[0] === 'ls-remote' ? `${deliveries.get(a.at(-1)!)}\t${a.at(-1)}` :
@@ -43,15 +49,28 @@ async function run(f: Facts, root: string, s: UnionSpec, man: () => BodyManifest
       return { state: 'finished', envelope: { id: String(serial), goal: unit.goal, lane: '', workerId: String(serial), left: [], state: 'done', summary: 'done', pid: serial,
         measurement: { driver: 'child-harness', rss_mb: 1024, minutes: 60, source: 'synthetic' },
         answeredBy: [{ provider: f.bodies[role === 'review' ? 1 : 0]!, model: unit.brain! }], selectedBrain: { name: unit.brain!, model: unit.brain!, provider: f.bodies[role === 'review' ? 1 : 0]!, billing: 'subscription' },
-        code: { kind: 'CODE', branch: unit.branch!, base: unit.base!, head: sha, files: ['change.ts'], tests: { head: sha, command: 'bun test change.test.ts', exitCode: 0, receipt: 'PASS' } } } };
+        code: { kind: 'CODE', branch: unit.branch!, base: unit.base!, head: sha, files: ['change.ts'], tests: { head: sha, command: 'bun test change.test.ts', exitCode: invalidReceipt ? 1 : 0, receipt: 'PASS' } } } };
     } } });
-  const result = await runUnionTeam(s, root, { git, start, manifest: man, policy: loadBodyPickPolicy(), ledger: () => [], now: () => 1,
+  const ports: import('../../../kit/union-spec/teammates.js').TeamPorts = { git, start, manifest: man, policy: loadBodyPickPolicy(), ledger: () => [], now: () => 1,
     picked: (row, unit) => { picks[unit] = row; },
     brain: (_r, _i, level = 0) => ({ family: f.bodies[level], model: `${f.brain}-${level}`, route: f.brain } as ElanBrain),
     door: { async open(need, _brain, launch) { open.add(need.lease); const h = await launch(); return 'refused' in h ? h : { body: h.elan, host: h.host, handle: h }; }, release(_o, lease) { open.delete(lease); } },
     pr: async () => { prs++; return 42; }, autopsy: async () => 'needs-human',
-    accept: async (pr, pin) => ({ pr, head: pin, url: f.prUrl, mergeSha: pin, checks: 'green', landed: true }) }, 'team-run');
-  return { result, picks, goals, starts, leases: open.size, prs };
+    accept: async (pr, pin) => ({ pr, head: pin, url: f.prUrl, mergeSha: pin, checks: 'green', landed: true }) };
+  if (weave) {
+    const state = await startShippedUnion(s, root, ports);
+    const events = readGraphRunEvents(graphRunEventLedgerPath(root, state.graphId, state.runId));
+    const stage = overlayLedgerFromFeed(graphRunFeedLedger(state, events), {}, elanStagePolicy(workCanvasPolicy())).organs?.run;
+    return { result: { ok: state.status === 'done', launched: true }, picks, goals, starts, leases: open.size, prs, stage, lines: graphRunFeedLedger(state, events).stageLines.run ?? [] };
+  }
+  const result = await runUnionTeam(s, root, ports, 'team-run');
+  return { result, picks, goals, starts, leases: open.size, prs, stage: undefined, lines: [] };
+}
+
+/** Real captain-led union and real graph ledger, with only external bodies and git faked. */
+export async function captainWeaveStage(root: string, invalidReceipt = false) {
+  return run(facts(), root, team(), () => manifest(facts()), true, invalidReceipt);
+
 }
 const check = (ok: boolean, got: unknown) => ok ? { ok: true as const } : { ok: false as const, reason: 'Union teammates contract', diff: JSON.stringify(got) };
 

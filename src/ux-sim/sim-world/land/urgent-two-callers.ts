@@ -26,11 +26,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     changeUrgent(root, { pr: 91, head, by: 'again', why: 'again', at: 9 });
     const firstKept = readUrgent(root).find(row => row.pr === 91)?.at === 1;
     const moved = isUrgent(rows, 91, next);
+    const interruptedScript = `import { writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { changeUrgent } from ${JSON.stringify(module)};
+      changeUrgent(process.argv[1], { pr: 93, head: 'a'.repeat(40), by: 'test', why: 'urgent', at: 1 }, false, () => {
+        writeFileSync(join(process.argv[1], 'interrupted-ready'), ''); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+      });`;
+    const interrupted = Bun.spawn([process.execPath, '-e', interruptedScript, root], { stdout: 'pipe', stderr: 'pipe' });
+    await waitFor('interrupted-ready');
+    const reached = existsSync(join(root, 'interrupted-ready'));
+    interrupted.kill(); await interrupted.exited;
+    changeUrgent(root, { pr: 93, head, by: 'retry', why: 'urgent', at: 2 });
+    const recovered = readUrgent(root).map(row => row.pr).sort().join(',') === '91,92,93';
     writeFileSync(urgentFile(root), '{');
     const broken = readUrgent(root);
-    const got = { exits, prs: rows.map(row => row.pr).sort(), firstKept, moved, broken };
+    const got = { exits, prs: rows.map(row => row.pr).sort(), firstKept, moved, reached, recovered, broken };
     ctx.recorder.event('land.urgent-concurrent', got);
-    return exits.every(code => code === 0) && got.prs.join(',') === '91,92' && firstKept && !moved && !broken.length
+    return exits.every(code => code === 0) && got.prs.join(',') === '91,92' && firstKept && !moved && reached && recovered && !broken.length
       ? { ok: true } : { ok: false, reason: 'urgent records lost or not pinned', diff: JSON.stringify(got) };
   },
 }];

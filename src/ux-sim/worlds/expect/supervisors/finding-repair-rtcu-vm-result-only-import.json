@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FINDING-REPAIR-RTCU-VM-RESULT-ONLY-IMPORT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The shipped script runner exports explicit diffs; confirmed import rejects malformed UTF-8 and preserves file permissions."
+    }
+  }
+}

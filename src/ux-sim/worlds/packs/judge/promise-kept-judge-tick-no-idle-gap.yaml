@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: PROMISE-KEPT-JUDGE-TICK-NO-IDLE-GAP
+    module: src/ux-sim/sim-world/judge/promise-kept-judge-tick-no-idle-gap.ts

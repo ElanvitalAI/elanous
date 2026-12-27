@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ChatMessageView } from './ChatMessage';
-import { ChatPendingDecision } from './ChatPendingDecision';
 import { DeviceConnectCard, useAuthRequired } from './DeviceConnectCard';
 import type { ChatMessage } from '@/lib/chat-runtime';
 import { useWords } from '@/lib/screen-words';
@@ -24,6 +23,13 @@ interface Props {
   onWeaveDraft?: (messageId: string, choice: import('../../../../../src/graph-v2/author/chat-weave-types').WeaveCardChoice, draft: import('../../../../../src/graph-v2/author/chat-weave-types').WeaveDraftCard) => void;
   onContinue?: (message: ChatMessage) => void;
   onBackToMessage?: (index: number) => void;
+  onNextStep?: (text: string) => void;
+}
+
+/** Only a final, explicitly labelled list is offered as actions; leave the answer itself untouched. */
+function nextSteps(text: string): string[] {
+  const match = text.match(/(?:^|\n)#{1,6}\s+Next steps\s*\n((?:\s*[-*]\s+[^\n]+\n?){1,3})\s*$/i);
+  return match ? match[1]!.trim().split('\n').map((line) => line.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean) : [];
 }
 
 const SCROLL_PERSIST_DEBOUNCE_MS = 250;
@@ -32,7 +38,7 @@ const SCROLL_PERSIST_DEBOUNCE_MS = 250;
  *  CHAT-INPUT-ALWAYS-IN-VIEW: with 96 px the last answer was out of view beside a terminal, where the list is about 110 px high. */
 const COMPOSER_CLEARANCE = 'pb-6';
 
-export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDraft, onContinue, onBackToMessage }: Props) {
+export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDraft, onContinue, onBackToMessage, onNextStep }: Props) {
   const t = useWords();
   const endRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -241,12 +247,12 @@ export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDr
       return <div className="flex flex-1 flex-col items-center justify-center p-6"><DeviceConnectCard /></div>;
     }
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
+      // In a low window this gives way to the goal card below it (it scrolls) instead of lying under the card's words.
+      <div className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto p-8 text-center text-sm text-muted-foreground [justify-content:safe_center]">
         {/* The Elanous app icon — the same artwork the mobile app ships (DESKTOP-THEME-BRAND-POLISH). */}
         <img src="/app/icons/elanous-192.png" alt="" width={48} height={48} className="mb-2 h-12 w-12 rounded-xl" />
         <p className="text-lg font-semibold tracking-tight text-foreground">{t('What should we work on?')}</p>
         <p className="text-xs">{t('Type')} <code className="rounded bg-muted px-1.5 py-0.5 font-mono">:help</code> {t('for the command list.')}</p>
-        {!mobileSimple && <ChatPendingDecision />}
       </div>
     );
   }
@@ -263,10 +269,12 @@ export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDr
           {messages.map((m, index) => (
             <div key={m.id}>
               <ChatMessageView message={m} mobileSimple={mobileSimple} minimal onWeaveDraft={onWeaveDraft ? (choice, draft) => onWeaveDraft(m.id, choice, draft) : undefined} onContinue={onContinue && !pending && m.id === lastSaid ? () => onContinue(m) : undefined} />
+              {m.role === 'assistant' && m.id === lastSaid && !pending && !m.streaming && onNextStep && <div className="flex flex-wrap gap-2 px-4" data-elanous-next-steps>
+                {nextSteps(m.text).map((step, i) => <button key={i} type="button" className="rounded border px-3 py-1 text-sm" onClick={() => onNextStep(step)}>{step}</button>)}
+              </div>}
               {m.role === 'user' && onBackToMessage && <button type="button" disabled={pending} onClick={() => onBackToMessage(index)} className="ml-auto mr-4 block text-xs text-muted-foreground hover:underline">{t('Edit and restart from here')}</button>}
             </div>
           ))}
-          {!mobileSimple && <ChatPendingDecision />}
           <div ref={endRef} />
         </div>
       </ScrollArea>
@@ -279,7 +287,7 @@ export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDr
           data-elanous-jump-to-bottom="true"
           className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs shadow-lg backdrop-blur transition-colors hover:bg-accent"
         >
-          맨 아래로 ↓
+          {t('To the end')} ↓
         </button>
       )}
     </div>

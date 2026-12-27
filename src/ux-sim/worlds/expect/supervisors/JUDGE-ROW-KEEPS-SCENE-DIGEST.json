@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-ROW-KEEPS-SCENE-DIGEST": {
+      "expect": "green",
+      "reason": "Scene lists are shared, compared once and never assumed unchanged when missing.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

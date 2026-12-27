@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/FU-EDGE-EARLIER-FINDING-GONE-FROM-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Open core finding in the real review ledger of an earlier landing reaches the judge round by its own words and holds until answered gone; security and unreadable reviews name no finding and hold."
+    }
+  }
+}

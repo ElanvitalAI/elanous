@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-1E07974477D2-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The five desktop fixture contexts supply the required product reader.",
+      "greenSince": "0.4.29"
+    }
+  }
+}

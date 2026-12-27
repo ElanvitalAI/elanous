@@ -128,7 +128,7 @@ export async function buildPromptUserContentFromAttachments(
       blocks.push({
         type: 'resource_link',
         uri: att.path
-          ? `file://${att.path}`
+          ? localFileUri(att.path)
           : att.downloadUrl,
         mimeType: att.mediaType,
         name: att.filename,

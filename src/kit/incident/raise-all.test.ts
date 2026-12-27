@@ -3,7 +3,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { incidentReadStats, loadIncidentPolicy, raise, raiseAll, readIncidents, type IncidentIo, type RaiseInput } from './index.js';
+import { incidentReadStats, incidentTallyReads, loadIncidentPolicy, raise, raiseAll, readIncidents, type IncidentIo, type RaiseInput } from './index.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -26,8 +26,10 @@ test('a batch leaves the same incidents, counts, mails and outcomes as raising o
     const b = raiseAll(batch.io, sweep, at);
     expect(b.map(r => [r.outcome, r.incident?.key, r.incident?.meta.count])).toEqual(a.map(r => [r.outcome, r.incident?.key, r.incident?.meta.count]));
   }
-  expect(new Set(raiseAll(batch.io, sweep, T0).map(r => r.outcome))).toEqual(new Set(['merged', 'flooded']));
-  sweep.map(input => raise(one.io, input, T0));
+  const next = new Date(T0.getTime() + 120_000);
+  const nextSweep = [...sweep, hole(100)];
+  expect(new Set(raiseAll(batch.io, nextSweep, next).map(r => r.outcome))).toEqual(new Set(['merged', 'flooded']));
+  nextSweep.map(input => raise(one.io, input, next));
   const facts = (io: IncidentIo) => readIncidents(io).map(i => [i.key, i.state, i.owner, i.meta]);
   expect(facts(batch.io)).toEqual(facts(one.io));
   expect([batch.mails, batch.fanout]).toEqual([one.mails, one.fanout]);
@@ -40,6 +42,32 @@ test('a repeat sweep of any size reads the ledger once', () => {
   raiseAll(io, sweep, new Date(T0.getTime() + 60_000));
   expect(incidentReadStats().n - before).toBe(1);
   expect(raiseAll(io, [], T0)).toEqual([]);
+});
+
+test('repeat raises read the tally once per transaction and preserve unrelated counts', () => {
+  const { io } = world();
+  expect(raiseAll(io, [hole(1), hole(2)], T0).map(r => r.outcome)).toEqual(['opened', 'opened']);
+  const before = incidentTallyReads();
+  expect(raiseAll(io, [hole(1), hole(1)], T0).map(r => r.incident?.meta.count)).toEqual([2, 3]);
+  expect(incidentTallyReads() - before).toBe(1);
+  expect(raise(io, hole(2), T0).incident?.meta.count).toBe(2);
+  expect(readIncidents(io).map(i => [i.key, i.meta.count])).toEqual([['hole:1', 3], ['hole:2', 2]]);
+});
+
+test('concurrent producers preserve each repeat in the shared tally', async () => {
+  const { io } = world();
+  expect(raise(io, hole(1), T0).outcome).toBe('opened');
+  const script = `
+    import { loadIncidentPolicy, raise } from './src/kit/incident/index.ts';
+    const io = { stateRoot: process.argv[1], policy: loadIncidentPolicy().policy };
+    for (let i = 0; i < 20; i++) {
+      const result = raise(io, { key: 'hole:1', owner: 'TC', by: 'SWEEP', detail: 'hole 1' }, new Date('2026-12-22T00:00:00Z'));
+      if (result.outcome !== 'merged') process.exit(1);
+    }
+  `;
+  const children = Array.from({ length: 2 }, () => Bun.spawn([process.execPath, '-e', script, io.stateRoot], { stdout: 'ignore', stderr: 'ignore' }));
+  expect(await Promise.all(children.map(child => child.exited))).toEqual([0, 0]);
+  expect(readIncidents(io).map(i => [i.key, i.meta.count])).toEqual([['hole:1', 41]]);
 });
 
 test('bad input in a batch is refused alone', () => {

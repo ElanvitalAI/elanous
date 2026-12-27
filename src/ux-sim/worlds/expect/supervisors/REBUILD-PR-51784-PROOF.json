@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-51784-PROOF": {
+      "expect": "green",
+      "reason": "A mission never writes the host configuration even with reset intent or preserved keys, while isolated config writes and non-mission reset intents remain unaffected.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

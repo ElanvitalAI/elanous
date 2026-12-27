@@ -1,5 +1,0 @@
-schema: 1
-world: enterprise
-scenarios:
-  - id: MEMBER-PERKS-SYNC
-    module: src/ux-sim/sim-world/enterprise/member-perks-sync.ts

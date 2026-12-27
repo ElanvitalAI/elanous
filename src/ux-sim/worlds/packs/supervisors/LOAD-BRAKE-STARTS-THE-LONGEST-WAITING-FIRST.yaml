@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LOAD-BRAKE-STARTS-THE-LONGEST-WAITING-FIRST
+    module: src/ux-sim/sim-world/supervisors/LOAD-BRAKE-STARTS-THE-LONGEST-WAITING-FIRST.ts

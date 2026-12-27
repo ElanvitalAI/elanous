@@ -22,7 +22,8 @@ import { debug } from '../../debug/log.js';
 import { liveRelayPolicy } from '../brain-relay/policy.js';
 import type { AcpLlmBackendProfile } from './backends.js';
 import type { AcpMcpServerEntry, BridgeRoute } from './mcp-bridge.js';
-import { AcpLlmError, classifyAcpLlmError } from './errors.js';
+import { AcpLlmError, classifyAcpLlmError, redactAcpReasonText } from './errors.js';
+import { FailureBurstDetector, type FailureBurstAlarm } from './burst-alarm.js';
 
 export interface AcpPoolPolicy {
   maxWorkers: number;
@@ -61,14 +62,15 @@ const GB = 1024 ** 3;
 /** graphs/policies/acp-pool.yaml (ACP-POOL-STOP-GRACE-POLICY). */
 export const acpPoolPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'acp-pool.yaml');
 /** SIGTERM → SIGKILL grace for a pooled ACP child, from graphs/policies/acp-pool.yaml `stop_grace_ms` (a positive number). */
-export function acpPoolStopGraceMs(path: string = acpPoolPolicyPath()): number {
-  // Used only when the policy file cannot be read or has no valid value (the file is the source).
-  const fallbackMs = 3_000;
+export function acpPoolStopGraceMs(path: string = acpPoolPolicyPath()): number { return poolMs('stop_grace_ms', 3_000, path); }
+
+/** One positive number of the policy file. `fallbackMs` is used only when the file cannot be read or has no valid value (the file is the source). */
+function poolMs(key: string, fallbackMs: number, path: string = acpPoolPolicyPath()): number {
   try {
-    const doc = parseYaml(readFileSync(path, 'utf8')) as { stop_grace_ms?: unknown } | null;
-    const ms = doc?.stop_grace_ms;
+    const doc = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
+    const ms = doc?.[key];
     if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) return ms;
-    debug.log('llm.acp', 'pool-policy-invalid', { path, key: 'stop_grace_ms', fallbackMs: fallbackMs }, { level: 'warn' });
+    debug.log('llm.acp', 'pool-policy-invalid', { path, key, fallbackMs }, { level: 'warn' });
   } catch (err) {
     debug.log('llm.acp', 'pool-policy-unreadable', { path, message: err instanceof Error ? err.message : String(err), fallbackMs: fallbackMs }, { level: 'warn' });
   }
@@ -82,7 +84,8 @@ export function defaultPoolPolicy(totalMemBytes: number = totalmem()): AcpPoolPo
     idleMs: 10 * 60_000,
     memoryCapMb: [1024, 1536, 2048][tier]!,
     maxCallsPerWorker: 200,
-    startProbeMs: 5_000,
+    // 12-25: on a computer at load 110 a healthy agent needed longer than 5 s to start (every ACP backend: the load is the computer's)
+    startProbeMs: 20_000,
     sessionOpenMs: 30_000,
     answerMs: liveRelayPolicy().policy.turnTimeoutSec * 1000,
     cooldownMs: { auth_required: 5 * 60_000, quota: 60_000, handshake_hang: 60_000, not_installed: 5 * 60_000 },
@@ -107,6 +110,9 @@ interface Worker {
   agent: PoolAgent;
   busy: boolean;
   calls: number;
+  /** This process finished a real call (a warm start alone does not count). */
+  answered?: true;
+  startedAt: number;
   lastUsedAt: number;
   idleTimer?: ReturnType<typeof setTimeout>;
   spare?: { key: string; sessionId: string };
@@ -127,6 +133,8 @@ export interface Conversation {
   route: BridgeRoute | null;
   /** `_meta` the session was opened with (resume/load pass it again). */
   meta: Record<string, unknown>;
+  /** The model version it was opened with by name (profile.unlistedModel). */
+  named?: string;
 }
 
 export interface PoolDeps {
@@ -142,6 +150,8 @@ export interface PoolDeps {
   env?: Record<string, string>;
   /** Signal one exact pid (default `process.kill`) — the SIGKILL escalation after `stopGraceMs`. */
   kill?: (pid: number, signal: NodeJS.Signals) => void;
+  /** Optional hook when 10+ failures share one reason within a minute. */
+  onBurstAlarm?: (alarm: FailureBurstAlarm) => void;
 }
 
 // ACP-PARITY-WARM-POOL — every pool that ever started a worker, so the process exit hook can stop their children.
@@ -166,6 +176,26 @@ function installExitReap(): void {
     } catch { /* a dying process never throws from its exit hook */ }
   });
 }
+
+/** One read for the calls that end close together: `read` runs again only when the last one started longer than `ms` ago (a failed
+ *  read is not kept). Every caller meanwhile gets the same promise. */
+export function sharedRead<T>(read: () => Promise<T | null>, ms: number, now: () => number = Date.now): () => Promise<T | null> {
+  let last: { at: number; value: Promise<T | null> } | null = null;
+  return () => {
+    if (last && now() - last.at < ms) return last.value;
+    const mine = { at: now(), value: read() };
+    last = mine;
+    const drop = (): void => { if (last === mine) last = null; };
+    void mine.value.then(v => { if (v === null) drop(); }, drop);
+    return mine.value;
+  };
+}
+
+// RELAY-READS-ONCE (12-25): the whole machine's process list was read at the end of every answer, about twice a second on HQ, and the
+// worker stayed taken until it came back.
+/** A worker that grew is seen at the next answer after `rss_read_shared_ms`. Read at the first use, not when the module loads. */
+let sharedRss: (() => Promise<string | null>) | null = null;
+const rssSnapshot = (): Promise<string | null> => (sharedRss ??= sharedRead(psRssSnapshot, poolMs('rss_read_shared_ms', 10_000)))();
 
 function psRssSnapshot(): Promise<string | null> {
   return new Promise((resolve) => {
@@ -224,6 +254,10 @@ export interface ReleaseOutcome {
   nextKey?: string;
 }
 
+export function acpWorkerEnv(overlay?: Record<string, string>) {
+  return { ...(process.env as Record<string, string>), ...overlay };
+}
+
 export class AcpLlmPool {
   readonly profile: AcpLlmBackendProfile;
   readonly policy: AcpPoolPolicy;
@@ -232,10 +266,16 @@ export class AcpLlmPool {
   private readonly waiters: Array<{ wake: () => void; signal?: AbortSignal }> = [];
   private cooldown: { until: number; error: AcpLlmError } | null = null;
   private seq = 0;
-  private readonly now: () => number;
+  readonly now: () => number;
+  private readonly burstDetector = new FailureBurstDetector({
+    windowMs: poolMs('failure_burst_window_ms', 60_000),
+    threshold: poolMs('failure_burst_threshold', 10),
+  });
   /** First raw `initialize` result seen from this backend (null until a worker started). */
   initialize: Record<string, unknown> | null = null;
   private readonly conversations = new Map<string, Conversation>();
+  /** Model versions the sessions of this backend do not list and take by `_meta` (profile.unlistedModel). */
+  readonly unlisted = new Set<string>();
   private disposed = false;
   private warming: Promise<boolean> | null = null;
 
@@ -256,6 +296,12 @@ export class AcpLlmPool {
   /** Remember a route-away failure so the next calls fail fast. */
   coolDown(error: AcpLlmError): void {
     if (!error.routeAway) return;
+    // One process that is slow to start says nothing about the backend while another one is alive and has answered
+    // (12-25: 6 slow starts refused 389 calls within a minute each). The call itself still fails and goes elsewhere.
+    if (error.kind === 'handshake_hang' && this.workers.some(w => w.answered && w.agent?.alive)) {
+      debug.log('llm.acp', 'slow-start-alone', { backend: this.profile.id, ...this.stats() }, { level: 'warn' });
+      return;
+    }
     const base = this.policy.cooldownMs[error.kind as keyof AcpPoolPolicy['cooldownMs']] ?? 60_000;
     const reset = error.resetAt ? Date.parse(error.resetAt) : NaN;
     const until = Number.isFinite(reset) && reset > this.now() ? reset : this.now() + base;
@@ -275,8 +321,42 @@ export class AcpLlmPool {
     };
   }
 
+  /** Record a failed answer for burst detection; raises one alarm when 10+ share a reason within a minute. */
+  recordFailureBurst(rawReason: string): FailureBurstAlarm | null {
+    const alarm = this.burstDetector.record(this.profile.id, rawReason, this.now());
+    if (!alarm) return null;
+    debug.log('llm.acp', 'failure-burst-alarm', {
+      backend: alarm.backend,
+      reason: alarm.reason,
+      count: alarm.count,
+      windowMs: alarm.windowMs,
+    }, { level: 'error' });
+    if (this.deps.onBurstAlarm) {
+      this.deps.onBurstAlarm(alarm);
+    } else if (process.env.NODE_ENV !== 'test') {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { openMsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+        const store = openMsgStore();
+        try {
+          store.post({
+            from: 'RELAY',
+            to: 'GUARDIAN',
+            kind: 'request',
+            intent: 'request',
+            body: `ACP failure burst on ${alarm.backend}: ${alarm.count} failures in 60s — ${alarm.reason}`,
+          });
+        } finally {
+          store.close();
+        }
+      } catch { /* alarm notification must never throw */ }
+    }
+    return alarm;
+  }
+
   /** A worker for one call. `prefer` = the worker holding the conversation's open session, when it is free. */
-  async lease(signal?: AbortSignal, prefer?: number | null): Promise<Lease> {
+  async lease(signal?: AbortSignal, prefer?: number | null, spawnReason: string = 'call'): Promise<Lease> {
+    const waitStartedAt = this.now();
     for (;;) {
       if (signal?.aborted) throw new AcpLlmError({ kind: 'aborted', backend: this.profile.id, message: 'The request was cancelled.' });
       const idle = this.workers.find((w) => w.n === prefer && !w.busy && w.agent?.alive) ?? this.workers.find((w) => !w.busy && w.agent?.alive);
@@ -284,7 +364,7 @@ export class AcpLlmPool {
       // A dead idle worker is replaced, not reused.
       const dead = this.workers.find((w) => !w.busy && !w.agent?.alive);
       if (dead) this.drop(dead, 'dead');
-      if (this.workers.length < this.policy.maxWorkers) return this.take(await this.spawn(signal), false);
+      if (this.workers.length < this.policy.maxWorkers) return this.take(await this.spawn(signal, dead ? 'replace-dead' : spawnReason, waitStartedAt), false);
       debug.log('llm.acp', 'pool-full', { backend: this.profile.id, max: this.policy.maxWorkers, waiting: this.waiters.length + 1 }, { level: 'warn' });
       await new Promise<void>((resolve, reject) => {
         const entry = { wake: resolve, ...(signal ? { signal } : {}) };
@@ -304,7 +384,7 @@ export class AcpLlmPool {
     if (this.warming) return this.warming;
     if (this.disposed || this.workers.length > 0 || this.coolingDown()) return Promise.resolve(this.workers.length > 0);
     const startedAt = this.now();
-    this.warming = this.lease()
+    this.warming = this.lease(undefined, undefined, 'warm')
       .then((lease) => {
         lease.release({ healthy: true });
         debug.log('llm.acp', 'pool-warm', { backend: this.profile.id, ok: true, ms: this.now() - startedAt, ...this.stats() });
@@ -318,13 +398,14 @@ export class AcpLlmPool {
     return this.warming;
   }
 
-  private async spawn(signal?: AbortSignal): Promise<Worker> {
+  private async spawn(signal?: AbortSignal, reason: string = 'call', waitStartedAt: number = this.now()): Promise<Worker> {
     if (this.disposed) throw new AcpLlmError({ kind: 'aborted', backend: this.profile.id, message: 'The ACP pool is shutting down.' });
     livePools.add(this);
     installExitReap();
     const n = ++this.seq;
     // Take the slot before the first await so concurrent callers queue instead of over-spawning.
-    const worker: Worker = { n, agent: undefined as unknown as PoolAgent, busy: true, calls: 0, lastUsedAt: this.now(), live: [] };
+    const nowMs = this.now();
+    const worker: Worker = { n, agent: undefined as unknown as PoolAgent, busy: true, calls: 0, startedAt: nowMs, lastUsedAt: nowMs, live: [] };
     this.workers.push(worker);
     let spec: Awaited<ReturnType<AcpLlmPool['profile']['spec']>>;
     try { spec = await openingStep(signal, () => this.profile.spec()); }
@@ -334,8 +415,8 @@ export class AcpLlmPool {
       backendSpec: spec,
       cwd: this.deps.cwd ?? emptyCwd(),
       // With a backendSpec the client takes `env` as the whole child env — inherit, then overlay (the client scrubs billing keys).
-      env: { ...(process.env as Record<string, string>), ...(this.deps.env ?? {}) },
-      log: (message) => debug.log('llm.acp', 'agent-log', { backend: this.profile.id, worker: n, message }),
+      env: acpWorkerEnv(this.deps.env),
+      log: (message) => debug.log('llm.acp', 'agent-log', { backend: this.profile.id, worker: n, message: redactAcpReasonText(message) }),
       // No permission handler set = refuse (a plain LLM call never needs the vendor's tools).
       permissionApprover: async (req) => worker.permission?.(req) ?? false,
       // The raw initialize answer — capabilities are read from it, not assumed (vendor `_meta`, auth methods).
@@ -353,7 +434,7 @@ export class AcpLlmPool {
     try {
       await withDeadline(openingStep(signal, () => worker.agent.start()), this.policy.startProbeMs, 'ACP handshake');
     } catch (error) {
-      this.drop(worker, 'start-failed');
+      this.drop(worker, `start-failed: ${redactAcpReasonText((error as Error)?.message ?? String(error)).slice(0, 120)}`);
       this.wakeOne();
       throw classifyAcpLlmError(this.profile, error, 'handshake', { timeoutMs: this.policy.startProbeMs });
     }
@@ -367,7 +448,14 @@ export class AcpLlmPool {
       else void this.reap(worker.agent, n);
       throw new AcpLlmError({ kind: 'aborted', backend: this.profile.id, message: 'The ACP pool is shutting down.' });
     }
-    debug.log('llm.acp', 'worker-start', { backend: this.profile.id, worker: n, pid: worker.agent.pid, ms: this.now() - startedAt });
+    debug.log('llm.acp', 'worker-start', {
+      backend: this.profile.id,
+      worker: n,
+      pid: worker.agent.pid,
+      reason: redactAcpReasonText(reason),
+      ms: this.now() - startedAt,
+      waitMs: this.now() - waitStartedAt,
+    });
     return worker;
   }
 
@@ -411,6 +499,7 @@ export class AcpLlmPool {
   private release(worker: Worker, outcome: ReleaseOutcome): void {
     delete worker.permission;
     worker.calls++;
+    if (outcome.sessionId && outcome.healthy) worker.answered = true;
     worker.lastUsedAt = this.now();
     if (outcome.sessionId && worker.agent.alive) {
       if (outcome.keepSession && outcome.healthy) {
@@ -437,7 +526,7 @@ export class AcpLlmPool {
         if (this.deps.readRssMb) {
           mb = await this.deps.readRssMb(pid);
         } else {
-          const snapshot = await (this.deps.readRssSnapshot ?? psRssSnapshot)();
+          const snapshot = await (this.deps.readRssSnapshot ?? rssSnapshot)();
           const bytes = snapshot === null ? null : processTreeRssBytes(pid, snapshot);
           mb = bytes === null ? null : bytes / (1024 ** 2);
         }
@@ -529,7 +618,14 @@ export class AcpLlmPool {
     if (i >= 0) this.workers.splice(i, 1);
     for (const sid of worker.live.splice(0)) this.sessionGone(sid);
     if (worker.idleTimer) clearTimeout(worker.idleTimer);
-    debug.log('llm.acp', 'worker-stop', { backend: this.profile.id, worker: worker.n, reason, calls: worker.calls });
+    debug.log('llm.acp', 'worker-stop', {
+      backend: this.profile.id,
+      worker: worker.n,
+      reason: redactAcpReasonText(reason),
+      calls: worker.calls,
+      waitMs: Math.max(0, this.now() - worker.lastUsedAt),
+      uptimeMs: Math.max(0, this.now() - worker.startedAt),
+    });
     if (worker.agent) this.reaping.add(this.reap(worker.agent, worker.n));
   }
 
@@ -564,6 +660,14 @@ export class AcpLlmPool {
     let n = 0;
     for (const w of this.workers.splice(0)) {
       if (w.idleTimer) clearTimeout(w.idleTimer);
+      debug.log('llm.acp', 'worker-stop', {
+        backend: this.profile.id,
+        worker: w.n,
+        reason: 'exit-reap',
+        calls: w.calls,
+        waitMs: Math.max(0, this.now() - w.lastUsedAt),
+        uptimeMs: Math.max(0, this.now() - w.startedAt),
+      });
       if (!w.agent || w.agent.pid === null) continue;
       try { void Promise.resolve(w.agent.stop()).catch(() => { /* already gone */ }); n++; } catch { /* already gone */ }
     }
@@ -577,6 +681,7 @@ export class AcpLlmPool {
     for (const w of [...this.workers]) this.drop(w, 'dispose');
     for (const conv of this.conversations.values()) conv.route?.close('shutting down');
     this.conversations.clear();
+    this.burstDetector.clear();
     // Waiters would otherwise sleep forever: wake them so their lease sees the disposed pool and fails.
     for (const w of this.waiters.splice(0)) w.wake();
     await Promise.all([...this.reaping]);

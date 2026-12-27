@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CORE-FINDINGS-KIT-STAGE-LEDGER": {
+      "expect": "green",
+      "reason": "Concurrent ledger views serialize dead request recovery across abandoned locks.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -9,12 +9,20 @@ export type AskOrigin = (tree: string, starts: readonly string[]) => OriginAnswe
 
 const lines = (s: string): string[] => s.split('\n').map(l => l.trim()).filter(Boolean);
 
-interface Listing { readonly tips: ReadonlySet<string>; readonly main: string | null }
+interface Listing { readonly tips: ReadonlySet<string>; readonly tipRefs: ReadonlyMap<string, readonly string[]>; readonly main: string | null }
+
+const savedWhereByAsker = new WeakMap<AskOrigin, Map<string, string>>();
+
+/** Where `ask` last confirmed `sha` in `tree` remains saved on origin, or null when unconfirmed. */
+export function originSavedAt(ask: AskOrigin, tree: string, sha: string): string | null {
+  return savedWhereByAsker.get(ask)?.get(`${tree}\0${sha}`) ?? null;
+}
 
 /** One asker per pass: origin is listed once per address. A commit is saved when it is the tip of a branch or pull request there, is part
  *  of the main origin names now, or lies under a branch whose saved copy is still what origin holds. No answer = `unasked`: never removed. */
 export function originAsker(deps: Pick<HandWtAgeDeps, 'git'>, timeoutMs: number): AskOrigin {
   const seen = new Map<string, Listing | null>();
+  const whereMap = new Map<string, string>();
   const listing = (tree: string): Listing | null => {
     const url = deps.git(['remote', 'get-url', 'origin'], tree);
     const address = url.stdout.trim();
@@ -32,7 +40,17 @@ export function originAsker(deps: Pick<HandWtAgeDeps, 'git'>, timeoutMs: number)
       const valid = rows.length > 0 && rows.every(row => row.length === 2
         && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(row[0]!)
         && (row[1] === 'HEAD' || /^refs\/[^\s]+$/u.test(row[1]!)));
-      seen.set(key, valid ? { tips: new Set(rows.map(x => x[0]!)), main: rows.find(x => x[1] === 'refs/heads/main')?.[0] ?? null } : null);
+      if (valid) {
+        const tipRefs = new Map<string, string[]>();
+        for (const [sha, ref] of rows) {
+          const list = tipRefs.get(sha!) ?? [];
+          list.push(ref!);
+          tipRefs.set(sha!, list);
+        }
+        seen.set(key, { tips: new Set(rows.map(x => x[0]!)), tipRefs, main: rows.find(x => x[1] === 'refs/heads/main')?.[0] ?? null });
+      } else {
+        seen.set(key, null);
+      }
     }
     return seen.get(key)!;
   };
@@ -46,20 +64,34 @@ export function originAsker(deps: Pick<HandWtAgeDeps, 'git'>, timeoutMs: number)
     if (!came) unfetched.add(sha);
     return came;
   };
-  return (tree, starts) => {
+  const ask: AskOrigin = (tree, starts) => {
     if (!starts.length) return 'unasked';
     const at = listing(tree);
     if (!at) return 'unasked';
     let main: string | null | undefined;
     for (const sha of starts) {
-      if (at.tips.has(sha)) continue;
+      if (at.tips.has(sha)) {
+        const refs = at.tipRefs.get(sha) ?? [];
+        const ref = refs.find(r => r !== 'HEAD') ?? refs[0] ?? 'HEAD';
+        whereMap.set(`${tree}\0${sha}`, `origin:${ref}`);
+        continue;
+      }
       if (main === undefined) { if (at.main && !holds(tree, at.main)) return 'unasked'; main = at.main; }
-      if (main && deps.git(['merge-base', '--is-ancestor', sha, main], tree).status === 0) continue;
-      const over = deps.git(['for-each-ref', '--contains', sha, '--format=%(objectname)', 'refs/remotes/origin'], tree);
-      if (over.status !== 0 || !lines(over.stdout).some(s => at.tips.has(s))) return 'only-here';
+      if (main && deps.git(['merge-base', '--is-ancestor', sha, main], tree).status === 0) {
+        whereMap.set(`${tree}\0${sha}`, 'origin:refs/heads/main');
+        continue;
+      }
+      const over = deps.git(['for-each-ref', '--contains', sha, '--format=%(objectname) %(refname)', 'refs/remotes/origin'], tree);
+      const match = over.status === 0 ? lines(over.stdout).map(l => l.split(/\s+/)).find(([obj]) => obj && at.tips.has(obj)) : undefined;
+      if (!match) return 'only-here';
+      const refName = match[1] ?? '';
+      const short = refName.startsWith('refs/remotes/origin/') ? `refs/heads/${refName.slice('refs/remotes/origin/'.length)}` : refName || 'HEAD';
+      whereMap.set(`${tree}\0${sha}`, `origin:${short}`);
     }
     return 'saved';
   };
+  savedWhereByAsker.set(ask, whereMap);
+  return ask;
 }
 
 /** What removing this checkout would lose: a linked tree loses its HEAD, a clone its branches, tags and stash too. [] = git could not tell. */

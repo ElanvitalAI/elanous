@@ -34,6 +34,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           catalogs.push((options?.tools ?? []).map(tool => tool.name));
           const round = calls++;
           if (edge === 'write' && round === 1) assert.ok(JSON.stringify(_messages).includes('Refused: L0 research permits only WebSearch.'));
+          if (edge !== 'search' && round === (edge === 'write' ? 2 : 1)) assert.ok(JSON.stringify(_messages).includes(source), 'model receives search evidence before citing it');
           const tool = (name: string, args: Record<string, unknown>): LLMStreamEvent => ({ type: 'tool_call', id: `${round}`, name, args });
           if (edge === 'write' && round === 0) yield tool('Write', { file_path: '/must-not-exist/research.txt', content: 'forbidden' });
           else if (round === (edge === 'write' ? 1 : 0)) yield tool('WebSearch', { query: 'synthetic research question' });
@@ -98,6 +99,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.equal(events.filter(e => e.event === 'brain-paced').length, 1);
         assert.ok(events.every(e => e.row.runId === id));
       }
+      if (edge === 'happy') {
+        for (const siblingId of ['SUBAGENT-RESEARCH-L0-WRITE-REFUSED', 'SUBAGENT-RESEARCH-L0-QUOTA', 'SUBAGENT-RESEARCH-L0-SEARCH-UNAVAILABLE']) {
+          const sibling = simWorldScenarios.find(scene => scene.id === siblingId)!;
+          assert.deepEqual(await sibling.run(ctx), { ok: true }, `${siblingId} must pass`);
+        }
+        await proveRenewal(ctx);
+      }
       ctx.recorder.event('research-receipt', { note, row });
       return { ok: true };
     } finally {
@@ -107,3 +115,76 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     }
   },
 }));
+
+// Exercise the timer while the model is genuinely in flight. The clock and timer are
+// external ports; placement, lease ownership and the research runner are real.
+async function proveRenewal(ctx: Parameters<SimWorldScenario['run']>[0]) {
+  const policy = loadFleetPoolPolicy();
+  const ttl = policy.leaseTtlS * 1000;
+  let now = 0;
+  let interval: (() => void) | undefined;
+  const fakeHandle = { unref() {} } as ReturnType<typeof setInterval>;
+  const originalInterval = globalThis.setInterval;
+  const originalClear = globalThis.clearInterval;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const notes: PoolNotification[] = [];
+  const outputs = new Map<string, string>();
+  let round = 0;
+  const provider: LLMProvider = {
+    name: 'lease-fixture', defaultModel: 'fixture', available: () => true,
+    async *chat() {},
+    async *streamChat() {
+      if (round++ === 0) {
+        entered();
+        await gate;
+        yield { type: 'tool_call', id: 'search', name: 'WebSearch', args: { query: 'lease evidence' } };
+      } else {
+        yield { type: 'text', delta: 'lease evidence https://example.org/lease-evidence' };
+      }
+    },
+  };
+  const run = createResearchL0Runner({ brain: { next: async () => provider, pace: () => 1 },
+    search: async () => ({ numHits: 1, providerName: 'fixture', output: 'lease evidence https://example.org/lease-evidence' }) });
+  const pool = createFleetPool({ captain: 'lease-captain', policy, deliver: n => notes.push(n), ports: {
+    bodies: () => [{ id: 'lease/subagent', kind: 'in-process', host: 'fixture', universe: 'test', online: true,
+      ramTotalMb: 64000, ramFreeMb: 32000, cpus: 8, load1: 0 }],
+    account: () => ({ concurrency: null, factor: 1 }), run,
+    store: (key, value) => { outputs.set(key, value); return `mem://${key}`; }, now: () => now,
+  } });
+  try {
+    globalThis.setInterval = ((fn: () => void, delay?: number) => {
+      if (delay !== ttl / 2) return originalInterval(fn, delay);
+      interval = fn;
+      return fakeHandle;
+    }) as typeof setInterval;
+    globalThis.clearInterval = ((handle: ReturnType<typeof setInterval>) => {
+      if (handle === fakeHandle) return;
+      originalClear(handle);
+    }) as typeof clearInterval;
+    const launch = pool.launch(researchL0Envelope({ taskId: 'lease-research', description: 'lease', prompt: 'Research the question',
+      workKind: 'research', payer: null, universe: 'test' }));
+    assert.equal(launch.accepted, true);
+    await waiting;
+    assert.equal(pool.snapshot().leases[0]?.until, ttl, 'initial lease expiry');
+    assert.ok(interval, 'research heartbeat timer installed');
+    now = ttl / 2;
+    interval();
+    assert.equal(pool.snapshot().leases[0]?.until, ttl * 1.5, 'heartbeat must renew the lease');
+    now = ttl + 1;
+    pool.tick();
+    assert.equal(pool.snapshot().live, 1, 'renewed attempt remains live beyond original expiry');
+    release();
+    for (let turn = 0; turn < 200 && !notes.length; turn++) await new Promise<void>(resolve => setTimeout(resolve, 0));
+    assert.equal(notes.length, 1, 'renewed attempt delivers once');
+    assert.equal(notes[0]?.ok, true, `renewed research completes: ${JSON.stringify([...outputs])}`);
+    assert.equal(notes[0]?.attempts, 1, 'renewal avoids redispatch');
+    ctx.recorder.event('research-lease-renewed', { until: ttl * 1.5, now });
+  } finally {
+    release();
+    globalThis.setInterval = originalInterval;
+    globalThis.clearInterval = originalClear;
+  }
+}

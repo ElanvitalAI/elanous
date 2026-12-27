@@ -40,9 +40,8 @@ export const leavingScenes: Record<string, () => Promise<void>> = {
       burst(w, extra); await w.tick(demand(1)); assert.notEqual(w.row().state, 'ready');
     }
   }),
-  'overload and stale demand still hold': () => world(async w => {
-    burst(w); assert.equal(await w.tick([{ stage: 'test', forecast: 45, servable: 0, workers: 0, reason: 'HQ overloaded' }]), null);
-    assert.equal(await w.tick(demand(0), '2020-01-01T00:00:00Z'), null); assert.equal(w.s.terminated, 0);
+  'stale demand still holds': () => world(async w => {
+    burst(w); assert.equal(await w.tick(demand(0), '2020-01-01T00:00:00Z'), null); assert.equal(w.s.terminated, 0);
   }),
   'relay hand hold does not keep a leaving spot': () => world(async w => {
     burst(w, { handHeld: 'relay: unreachable' }); assert.equal((await w.tick(NONE))?.outcome, 'ok'); assert.equal(w.s.terminated, 1);
@@ -125,15 +124,29 @@ export const leavingScenes: Record<string, () => Promise<void>> = {
       const why = out?.outcome === 'fail' ? w.why() : ''; rmSync(folder, { recursive: true, force: true }); return { gone: w.s.terminated === 1, kept, why };
     };
     const fake = 'https://github.com/example/repo.git';
-    assert.deepEqual(await at('fake', fake, true), { gone: true, kept: false, why: '' });
-    // Outside a temporary folder, with a long history, or an address nobody here knows: held, and the reason is written.
-    for (const r of [await at('fake-home', fake, false), await at('fake-long', fake, true, 21), await at('unknown', 'https://github.com/someone/else.git', true)]) {
-      assert.equal(r.gone, false); assert.match(r.why, /HQ does not hold what it took/);
+    // A made-up remote is not proof of disposable work, even in a temporary folder.
+    // If HQ cannot fetch its advertised base, the machine must stay.
+    for (const r of [await at('fake', fake, true), await at('fake-home', fake, false), await at('fake-long', fake, true, 21), await at('unknown', 'https://github.com/someone/else.git', true)]) {
+      assert.equal(r.gone, false); assert.equal(r.kept, false); assert.match(r.why, /HQ does not hold what it took/);
     }
-    // No address: a short one in a temporary folder is a test's; any other is taken whole. Our own address: what only this machine has is taken.
-    assert.deepEqual(await at('none-tmp', null, true), { gone: true, kept: false, why: '' });
+    // No address: the work is taken whole, even for short temporary repositories.
+    assert.deepEqual(await at('none-tmp', null, true), { gone: true, kept: true, why: '' });
     assert.deepEqual(await at('none-long', null, true, 21), { gone: true, kept: true, why: '' });
     assert.deepEqual(await at('none', null, false), { gone: true, kept: true, why: '' });
+    // Relative or temp-path origins do not make work disposable, regardless of history length.
+    assert.deepEqual(await at('rel-dot-short', './origin', true), { gone: true, kept: true, why: '' });
+    assert.deepEqual(await at('rel-dot-long', './origin', true, 21), { gone: true, kept: true, why: '' });
+    assert.deepEqual(await at('rel-sub-short', 'sub/origin', true), { gone: true, kept: true, why: '' });
+    assert.deepEqual(await at('rel-sub-long', 'sub/origin', true, 21), { gone: true, kept: true, why: '' });
+    assert.deepEqual(await at('tmp-long', join(tmp, 'other.git'), true, 21), { gone: true, kept: true, why: '' });
+    burst(w); w.s.terminated = 0; rmSync(join(w.dir, 'checkpoints'), { recursive: true, force: true });
+    const sh = join(tmp, 'rel-shallow'), shTip = made(sh, './origin', 1); writeFileSync(join(sh, '.git/shallow'), shTip + '\n');
+    const shOut = await w.tick(NONE);
+    assert.equal(shOut?.outcome, 'fail');
+    assert.equal(w.s.terminated, 0);
+    assert.match(w.why() ?? '', /HQ does not hold what it took/);
+    rmSync(sh, { recursive: true, force: true });
+    rmSync(join(w.dir, 'checkpoints'), { recursive: true, force: true });
     git(w.repo, 'commit', '-q', '--allow-empty', '-m', 'ours, only here'); const ours = git(w.repo, 'rev-parse', 'HEAD');
     burst(w); w.s.terminated = 0; assert.equal((await w.tick(NONE))?.outcome, 'ok'); assert.equal(git(join(w.root, 'hq.git'), 'cat-file', '-t', ours), 'commit');
   }),

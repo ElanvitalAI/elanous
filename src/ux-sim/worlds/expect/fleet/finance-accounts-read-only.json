@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FINANCE-ACCOUNTS-READ-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "KIS and Toss accounts connect via local vault only, holdings and trades combine into one read-only view with zero secret leakage, and order calls are refused."
+    }
+  }
+}

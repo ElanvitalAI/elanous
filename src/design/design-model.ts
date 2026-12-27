@@ -27,6 +27,8 @@ export interface DesignLayer {
   readonly kind: DesignLayerKind;
   /** Visible content, independent of the layer name. */
   readonly text?: string;
+  /** Inline PNG for an image layer, kept with the board for the canvas preview. */
+  readonly imageSrc?: string;
   readonly componentId?: string;
   /** CSS custom-property token references (e.g. { fill: '--surface', foreground: '--text' }). */
   readonly tokenRefs: Readonly<Record<string, string>>;
@@ -192,7 +194,35 @@ export interface DesignFlowStep {
   readonly personaBlockers?: readonly { readonly personaId: string; readonly text: string }[];
 }
 
+export interface DesignLayerNote {
+  readonly id: string;
+  readonly frameId: string;
+  readonly layerId: string;
+  readonly text: string;
+  readonly status: 'open' | 'done';
+  readonly failureReason?: string;
+}
+
+export interface DesignTimelineCut {
+  readonly id: string;
+  readonly frameId: string;
+  readonly startSeconds: number;
+  readonly endSeconds: number;
+}
+
+export interface DesignMomentNote {
+  readonly id: string;
+  readonly cutId: string;
+  readonly momentSeconds: number;
+  readonly text: string;
+  readonly status: 'open' | 'done';
+  readonly failureReason?: string;
+}
+
 export interface DesignBoard {
+  readonly layerNotes?: readonly DesignLayerNote[];
+  readonly momentNotes?: readonly DesignMomentNote[];
+  readonly timeline?: { readonly cuts: readonly DesignTimelineCut[] };
   readonly schema: 1;
   readonly id: string;
   readonly projectId: string;
@@ -214,6 +244,9 @@ export interface CreateDesignBoardInput {
   readonly components?: Readonly<Record<string, DesignComponent>>;
   readonly steps?: readonly DesignFlowStep[];
   readonly frames?: readonly DesignFrame[];
+  readonly timeline?: { readonly cuts: readonly DesignTimelineCut[] };
+  readonly layerNotes?: readonly DesignLayerNote[];
+  readonly momentNotes?: readonly DesignMomentNote[];
   readonly updatedAt?: string;
 }
 
@@ -224,6 +257,15 @@ export type DesignValidationResult =
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isNonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const isDevice = (v: unknown): v is DesignDevice => v === 'web' || v === 'mobile' || v === 'desktop';
+import imagePolicy from './design-image-policy.json';
+export const DESIGN_IMAGE_MAX_BYTES = imagePolicy.maxBytes;
+export function isDesignImageSrc(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > Math.ceil(DESIGN_IMAGE_MAX_BYTES / 3) * 4 + 22
+      || !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/u.test(value)
+      || (value.length - 22) % 4 !== 0) return false;
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  return ((value.length - 22) / 4) * 3 - padding <= DESIGN_IMAGE_MAX_BYTES;
+}
 const isLayerKind = (v: unknown): v is DesignLayerKind =>
   v === 'container' || v === 'text' || v === 'button' || v === 'input' || v === 'image' || v === 'component';
 const isSourceAnchor = (v: unknown): v is DesignSourceAnchor =>
@@ -258,6 +300,7 @@ function validateLayer(raw: unknown, path: string, seenIds: Set<string>, errors:
   if (!isNonEmpty(raw.name)) errors.push(`${path}: missing layer name`);
   if (!isLayerKind(raw.kind)) errors.push(`${path}: invalid layer kind ${String(raw.kind)}`);
   if (raw.text !== undefined && (typeof raw.text !== 'string' || raw.text.length > DESIGN_LAYER_TEXT_MAX)) errors.push(`${path}.text: must be a string of at most ${DESIGN_LAYER_TEXT_MAX} characters`);
+  if (raw.imageSrc !== undefined && (raw.kind !== 'image' || !isDesignImageSrc(raw.imageSrc))) errors.push(`${path}.imageSrc: expected a PNG data URL on an image layer`);
   if (raw.componentId !== undefined && !isNonEmpty(raw.componentId)) errors.push(`${path}: invalid componentId`);
   if (raw.dataEl !== undefined && !isNonEmpty(raw.dataEl)) errors.push(`${path}: invalid dataEl`);
   if (raw.source !== undefined && !isSourceAnchor(raw.source)) errors.push(`${path}: invalid source anchor`);
@@ -304,6 +347,7 @@ function validateLayer(raw: unknown, path: string, seenIds: Set<string>, errors:
     ...(isBounds(raw.bounds) ? { bounds: { x: raw.bounds.x, y: raw.bounds.y, width: raw.bounds.width, height: raw.bounds.height } } : {}),
     tokenRefs,
     ...(typeof raw.text === 'string' ? { text: raw.text } : {}),
+    ...(raw.kind === 'image' && isDesignImageSrc(raw.imageSrc) ? { imageSrc: raw.imageSrc } : {}),
     ...(style !== undefined ? { style } : {}),
     ...(isNonEmpty(raw.flowTarget) ? { flowTarget: raw.flowTarget } : {}),
     ...(typeof raw.keyboardAccessible === 'boolean' ? { keyboardAccessible: raw.keyboardAccessible } : {}),
@@ -465,10 +509,53 @@ export function validateDesignBoard(raw: unknown, opts: { readonly requireDefine
     }
   }
 
+  let layerNotes: DesignLayerNote[] | undefined;
+  if (raw.layerNotes !== undefined) {
+    if (!Array.isArray(raw.layerNotes)) errors.push('board.layerNotes must be an array');
+    else {
+      layerNotes = [];
+      const ids = new Set<string>();
+      for (const note of raw.layerNotes) {
+        if (!isObj(note) || !isNonEmpty(note.id) || ids.has(note.id) || !isNonEmpty(note.frameId) || !isNonEmpty(note.layerId) || !isNonEmpty(note.text) || note.text.length > 4000 || (note.status !== 'open' && note.status !== 'done') || (note.failureReason !== undefined && (typeof note.failureReason !== 'string' || note.failureReason.length > 4000))) { errors.push('board.layerNotes: invalid note'); continue; }
+        ids.add(note.id);
+        layerNotes.push({ id: note.id, frameId: note.frameId, layerId: note.layerId, text: note.text, status: note.status, ...(typeof note.failureReason === 'string' && note.failureReason.length <= 4000 ? { failureReason: note.failureReason } : {}) });
+      }
+    }
+  }
+  let timeline: { readonly cuts: DesignTimelineCut[] } | undefined;
+  if (raw.timeline !== undefined) {
+    if (!isObj(raw.timeline) || !Array.isArray(raw.timeline.cuts)) errors.push('board.timeline.cuts must be an array');
+    else {
+      const ids = new Set<string>();
+      const cuts: DesignTimelineCut[] = [];
+      for (const cut of raw.timeline.cuts) {
+        if (!isObj(cut) || !isNonEmpty(cut.id) || ids.has(cut.id) || !isNonEmpty(cut.frameId) || !isFiniteNum(cut.startSeconds) || !isFiniteNum(cut.endSeconds) || cut.startSeconds < 0 || cut.endSeconds <= cut.startSeconds) { errors.push('board.timeline: invalid cut'); continue; }
+        ids.add(cut.id);
+        cuts.push({ id: cut.id, frameId: cut.frameId, startSeconds: cut.startSeconds, endSeconds: cut.endSeconds });
+      }
+      timeline = { cuts };
+    }
+  }
+  let momentNotes: DesignMomentNote[] | undefined;
+  if (raw.momentNotes !== undefined) {
+    if (!Array.isArray(raw.momentNotes)) errors.push('board.momentNotes must be an array');
+    else {
+      momentNotes = [];
+      const ids = new Set<string>();
+      for (const note of raw.momentNotes) {
+        if (!isObj(note) || !isNonEmpty(note.id) || ids.has(note.id) || !isNonEmpty(note.cutId) || !isFiniteNum(note.momentSeconds) || note.momentSeconds < 0 || !isNonEmpty(note.text) || note.text.length > 4000 || (note.status !== 'open' && note.status !== 'done') || (note.failureReason !== undefined && (typeof note.failureReason !== 'string' || note.failureReason.length > 4000))) { errors.push('board.momentNotes: invalid note'); continue; }
+        ids.add(note.id);
+        momentNotes.push({ id: note.id, cutId: note.cutId, momentSeconds: note.momentSeconds, text: note.text, status: note.status, ...(typeof note.failureReason === 'string' ? { failureReason: note.failureReason } : {}) });
+      }
+    }
+  }
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
     board: {
+      ...(layerNotes === undefined ? {} : { layerNotes }),
+      ...(momentNotes === undefined ? {} : { momentNotes }),
+      ...(timeline === undefined ? {} : { timeline }),
       schema: 1,
       id: raw.id as string,
       projectId: raw.projectId as string,
@@ -495,6 +582,9 @@ export function createDesignBoard(input: CreateDesignBoardInput): DesignBoard {
     components: input.components ?? {},
     steps: input.steps ?? [],
     frames: input.frames ?? [],
+    ...(input.timeline === undefined ? {} : { timeline: input.timeline }),
+    ...(input.layerNotes === undefined ? {} : { layerNotes: input.layerNotes }),
+    ...(input.momentNotes === undefined ? {} : { momentNotes: input.momentNotes }),
     updatedAt: input.updatedAt ?? new Date(0).toISOString(),
   };
   const checked = validateDesignBoard(candidate);

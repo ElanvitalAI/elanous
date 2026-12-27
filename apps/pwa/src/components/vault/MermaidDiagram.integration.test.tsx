@@ -97,9 +97,14 @@ test('SettingsPanel click updates an open MermaidDiagram SVG; default has a ligh
   await showDiagram('graph TD\nA-->B');
   expect(renderedSvg().svg).toContain('data-rendered-theme="default"');
   expect(renderedSvg().className).toContain('bg-white');
-  for (const theme of ['neutral', 'dark', 'forest', 'default', '자동']) {
-    await clickChoice(theme);
-    const expected = theme === '자동' ? 'default' : theme;
+  for (const [choice, expected] of [
+    ['neutral', 'neutral'],
+    ['dark', 'dark'],
+    ['forest', 'forest'],
+    ['default', 'default'],
+    ['Auto', 'default'],
+  ]) {
+    await clickChoice(choice);
     expect(renderedSvg().svg).toContain(`data-rendered-theme="${expected}"`);
     expect(renderedSvg().className.includes('bg-white')).toBe(expected !== 'dark');
     expect(renderCalls.at(-1)).toEqual({ source: 'graph TD\nA-->B', theme: expected });

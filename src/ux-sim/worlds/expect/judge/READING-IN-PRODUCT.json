@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/READING-IN-PRODUCT": {
+      "expect": "green",
+      "greenSince": "READING-IN-PRODUCT",
+      "reason": "Two independent readers must quote the scene on main. A critical gap stops the reading and an unsupported answer gets one retry."
+    }
+  }
+}

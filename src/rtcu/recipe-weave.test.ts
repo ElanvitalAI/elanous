@@ -87,14 +87,18 @@ test('a weave exported before «Submit» was a word that asks still comes in, an
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('screen draft asks the person for typed and masked steps and refuses remaining private values', () => {
+test('screen draft keeps a screen node for every step while excluding typed and masked values', () => {
   const { dir, recipe } = signed();
   try {
     const draft = screenRunRecipeDraft(recipe, new Set([1]));
     expect('yaml' in draft).toBe(true);
     if (!('yaml' in draft)) throw new Error(draft.error);
     expect(draft.yaml).not.toContain('Plan');
-    expect(draft.yaml.match(/The person types this/g)?.length).toBe(2);
+    const doc = parseYaml(draft.yaml) as { nodes: Array<{ type?: string; requires?: string; with?: { step?: { text?: string } } }> };
+    expect(doc.nodes).toHaveLength(recipe.steps.length);
+    expect(doc.nodes.every(node => node.type === 'computer-use' && node.requires === 'computer-use.run@1')).toBe(true);
+    expect(doc.nodes.every(node => node.with?.step?.text === undefined)).toBe(true);
+    expect(draft.yaml).not.toContain('hitl:');
     expect((screenRunRecipeDraft({ ...recipe, goal: 'Plan' }))).toEqual({ error: 'The draft could not be made without a private value.' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

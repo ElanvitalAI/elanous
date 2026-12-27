@@ -18,6 +18,7 @@ test('a stopped repair starts at the PR head and recovers the exact merge', asyn
       universeRoot,
       random: () => 0,
       device: () => { throw new Error('This scene has no devices'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder: {
         ...createSimWorldRecorder({ ...run, dir: universeRoot, scenario: scenario.id }),
         event: (_channel, data) => { events.push(String(data?.event)); },

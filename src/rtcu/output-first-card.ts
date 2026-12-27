@@ -15,6 +15,7 @@
 //   judge:    the outcome decides the card status; a focus change overrides «done» (the background promise broke).
 //   repair:   failed / needs-human cards carry the blocked step and one human action — the hand-off.
 import { deliverTelegramResultCard, type TelegramResultTarget } from './telegram-result-card.js';
+import { readPresence } from '../away/presence.js';
 import type { ScreenFrame } from '../../apps/desktop/src/computer-use-ledger.js';
 import { desktopOnly } from '../platform/desktop-only.js';
 import type { RecipeDriver, RecipeStore, RecipeRunResult } from '../graph-runner/capability-providers/computer-use-recipe.js';
@@ -39,6 +40,8 @@ export const THINKING_LINE = 'Thinking…';
 export interface SpokenInstruction {
   readonly say: string;
   readonly app: string;
+  /** Name of an already host-approved recipe composition, when requested. */
+  readonly recipe?: string;
   readonly irreversible?: readonly string[];
 }
 
@@ -169,14 +172,28 @@ export async function runOutputFirstCard(
   let outcome: unknown = 'failed';
   let evidence: Record<string, unknown> = {};
   let thrown = false;
+  let recipeResult: RecipeRunResult | undefined;
   try {
     if (!clean(instruction.say) || !clean(instruction.app)) {
       outcome = 'needs-human';
       evidence = { stopReason: 'goal, target app or irreversible list invalid' };
+    } else if (deps.host?.recipeStore && deps.host.recipeDriver) {
+      // This entry is a preview: never accept a driver that can inject real input.
+      if (deps.host.recipeDriver.mode !== 'dry-run') throw new Error('Recipe preview requires a dry-run driver');
+      const { runWithRecipe, plannerFromProvider } = await import('../graph-runner/capability-providers/computer-use-recipe.js');
+      recipeResult = await runWithRecipe({ goal: instruction.say, target_app: instruction.app, irreversible: instruction.irreversible }, {
+        store: deps.host.recipeStore, driver: deps.host.recipeDriver,
+        planner: plannerFromProvider(provider, { graphId: ref.graph, runId: ref.run, nodeId: ref.node, signal: deps.signal }),
+        now: Date.now, scenario: ref.graph,
+      });
+      outcome = recipeResult.outcome;
+      evidence = { mode: 'dry-run', lines: recipeResult.lines, stopReason: recipeResult.reason };
     } else {
       const reply = await provider({
         graphId: ref.graph, runId: ref.run, nodeId: ref.node, outputs: {},
-        input: { goal: instruction.say, target_app: instruction.app, irreversible: [...(instruction.irreversible ?? [])] },
+        input: instruction.recipe
+          ? { type: 'computer-use', recipe: instruction.recipe }
+          : { goal: instruction.say, target_app: instruction.app, irreversible: [...(instruction.irreversible ?? [])] },
         signal: deps.signal,
       } as Parameters<GraphCapabilityProvider>[0]);
       outcome = reply.outcome;
@@ -205,8 +222,11 @@ export async function runOutputFirstCard(
   }
   const app = clean(instruction.app);
   const title = clean(instruction.say) || '(Empty instruction)';
+  const mode = typeof evidence.mode === 'string' && evidence.mode.trim() ? evidence.mode.trim() : 'dry-run';
   const result = status === 'done'
-    ? `Planned ${steps} steps in ${app} (preview; no screen input).`
+    ? (mode === 'dry-run'
+      ? `Planned ${steps} steps in ${app} (preview; no screen input).`
+      : `Completed ${steps} steps in ${app} (${mode}).`)
     : `${status === 'needs-human' ? 'Needs your help' : 'Failed'} — ${step!.what}`;
   const card: OutputCard = {
     kind: OUTPUT_CARD_KIND,
@@ -218,7 +238,7 @@ export async function runOutputFirstCard(
     app,
     result,
     evidence: {
-      mode: typeof evidence.mode === 'string' ? evidence.mode : 'dry-run',
+      mode,
       steps,
       stepLines,
       layerCounts: layerCounts(evidence.layerCounts),
@@ -231,13 +251,19 @@ export async function runOutputFirstCard(
     ...(step ? { blocked: { what: step.what, humanAction: step.humanAction } } : {}),
     focus: { before, after, changed: focusChanged },
   };
-  return deps.telegram
-    ? { ...card, telegram: await deliverTelegramResultCard(card, deps.telegram) }
-    : card;
+  const recipeEvidence = asRecord(evidence.recipeResult);
+  const output = recipeResult
+    ? cardWithRecipeResult(card, recipeResult)
+    : recipeEvidence && Array.isArray(recipeEvidence.layerDecisions)
+      ? cardWithRecipeResult(card, recipeEvidence as Pick<RecipeRunResult, 'layerDecisions' | 'screenWarning'>)
+      : card;
+  return deps.telegram && readPresence().away
+    ? { ...output, telegram: await deliverTelegramResultCard(output, deps.telegram) }
+    : output;
 }
 
 /** Attach measured recipe evidence without exposing screen contents or command arguments. */
-export function cardWithRecipeResult(card: OutputCard, run: RecipeRunResult): OutputCard {
+export function cardWithRecipeResult<T extends Pick<RecipeRunResult, 'layerDecisions' | 'screenWarning'>>(card: OutputCard, run: T): OutputCard {
   const layerDetails = (run.layerDecisions ?? []).filter(d => d.selected !== null)
     .map(d => `Step ${d.step}: ${d.selected} — ${clean(d.reason)}`);
   return { ...card, evidence: { ...card.evidence, layerDetails,
@@ -356,9 +382,13 @@ function validateMotionFrame(motionFrame: ScreenFrame, app: string) {
     throw new Error('Provide a complete motion frame.');
 }
 
+/** The screen ledger is private desktop code: this is the one place in src/rtcu/ that opens it for a caller. */
+export async function openScreenLedger(options: { dir: string; runId?: string; allowedApps: string[] }) {
+  return (await desktopOnly(() => import('../../apps/desktop/src/computer-use-ledger.js'))).createScreenLedger(options);
+}
+
 async function missedMaskAreas(storeDir: string, run: string, app: string, motionFrame: ScreenFrame) {
-  const { createScreenLedger } = await desktopOnly(() => import('../../apps/desktop/src/computer-use-ledger.js'));
-  const ledger = createScreenLedger({ dir: storeDir, runId: run, allowedApps: [app] });
+  const ledger = await openScreenLedger({ dir: storeDir, runId: run, allowedApps: [app] });
   const safe = ledger.redact(motionFrame);
   if (safe.blocked) throw new Error('Remove the blocked app before capture.');
   // Compare the proposed motion frame with the ledger mask. Never persist pixels or field values.

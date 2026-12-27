@@ -44,8 +44,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       };
       async function tick(min: number, pickable = 1) {
         const now = new Date(Date.UTC(2026, 11, 17, 1, min));
+        mkdirSync(join(root, 'idle-hands'), { recursive: true });
+        writeFileSync(join(root, 'idle-hands', 'last.json'), JSON.stringify({ at: now.toISOString(), measures: { idleHands: 5 } }));
         writeFileSync(join(dir, 'candidates.json'), JSON.stringify({ at: now.toISOString(), eligible: { '0.4.18': pickable },
-          capacity: { freeHosts: 5 }, 'needs-contract': ['COUNT-A@0.4.18', 'COUNT-B@0.4.18', 'COUNT-C@0.4.18'] }));
+          capacity: { freeHosts: 5, room: 0 }, 'needs-contract': ['COUNT-A@0.4.18', 'COUNT-B@0.4.18', 'COUNT-C@0.4.18'] }));
         const body = createRightsTurnBody({ stateRoot: root, card }, deps);
         const r = await tickAgent(card, body, { memory: fileAgentMemory(root, 'brd', 'OP'), post: () => 1, beat() {}, llm: null }, now);
         ctx.recorder.event(name, { min, kpi: r.kpi, acted: r.acted, argv: [...argv], mail: [...mail], cards: [...cards] });
@@ -65,11 +67,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.match(w.prompts[0]!, /"0.4.19":\[\{"id":"NEAR"/);
       assert.match(w.prompts[0]!, /"0.4.20":\[\{"id":"FAR"/);
       assert.deepEqual(w.argv, [
+        ['release','checklist','move','NEAR','--from','0.4.19','--to','0.4.18','--reason','BRD 공급 당김 — readyCells 1 < 20 · ready_to_claim_per_hour 60'],
+        ['release','checklist','move','FAR','--from','0.4.20','--to','0.4.18','--reason','BRD 공급 당김 — readyCells 1 < 20 · ready_to_claim_per_hour 60'],
         ['release','checklist','contract-intake','--version','0.4.18','--cell','COUNT-A','--security4','none','--apply','--json'],
         ['release','checklist','contract-intake','--version','0.4.18','--cell','COUNT-C','--security4','authz','--apply','--json'],
         ['release','checklist','move','FAR','--from','0.4.20','--to','0.4.18','--reason','BRD unblock supply'],
       ]);
-      assert.deepEqual(w.mail, []);
+      assert.deepEqual(w.mail, ['DSP']);
       assert.equal((await w.tick(5, 5)).kpiOk, true);
       assert.equal(w.effect().after, 1);
       assert.equal(w.effect().misses, 0);
@@ -87,11 +91,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.match(stuck.missing()[0]!.why, /no-effect/);
       const deny = world('deny', [move, { cmd: 'merge' }, { cmd: 'spend' }]);
       await deny.tick(0);
-      assert.deepEqual([deny.argv, deny.mail, deny.cards], [[], [], ['OP']]);
+      // not-policy: the checked supply fixture begins with two mandatory moves.
+      const supplyMoves = w.argv.slice(0, 2);
+      const checkDeny = (argv: string[][]) => assert.deepEqual(argv, supplyMoves);
+      checkDeny(deny.argv);
+      assert.throws(() => checkDeny(deny.argv.map(a => a.map(arg => arg === 'move' ? 'delete' : arg))));
+      assert.deepEqual([deny.mail, deny.cards], [['DSP'], ['OP']]);
       for (const name of ['empty', 'offline', 'invalid']) {
         const empty = world(name, name === 'invalid' ? [{ ...contract, cell: 'INVENTED' }, { ...move, from: '0.4.19' }] : []);
         await empty.tick(0);
-        assert.deepEqual([empty.argv, empty.mail], [[], ['DSP']]);
+        assert.deepEqual([empty.argv, empty.mail], [supplyMoves, name === 'invalid' ? ['DSP'] : ['DSP', 'DSP']]);
       }
       const unavailable = world('unavailable', []);
       await unavailable.tick(0);

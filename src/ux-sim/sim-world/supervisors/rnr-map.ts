@@ -187,7 +187,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'RNR-SHOW-OP',
     title: '`eln rnr show OP` → the one sheet · `eln rnr show 착지` → A·R·D·C·I · unknown target → exit 2',
     async run(ctx) {
-      const map = mapWith();
+      const map = mapWith(y => { y.actors.OP.area = "HQ coordination"; });
       const run = async (args: string[]) => {
         const out: string[] = []; const errs: string[] = []; let code = 0;
         const prog = new Command(); prog.exitOverride();

@@ -1,5 +1,6 @@
 // cell: HQ-BACKUP-INCR-SCHEDULE-RPO-GAP — 백업 증분 일정이 RPO 기준(incr_min 300) 안에 들어온다.
 // 관측: graphs/policies/hq-backup-chain.yaml 의 crons(정책 하나 소스) · 판정: 세 구간의 최대 간격 < incr_min.
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -21,8 +22,8 @@ export const backupRpoScenario = (root: string): SimWorldScenario => ({
   title: 'Every backup incr gap — full→first incr · incr-to-incr · last incr→next full — stays under incr_min',
   async run(ctx) {
     const policy = parse(readFileSync(join(root, 'graphs/policies/hq-backup-chain.yaml'), 'utf8')) as any;
-    const trigger = parse(readFileSync(join(root, 'graphs/triggers/hq-backup-chain-incr.yaml'), 'utf8')) as any;
-    const fullTrigger = parse(readFileSync(join(root, 'graphs/triggers/hq-backup-chain-full.yaml'), 'utf8')) as any;
+    const trigger = readGraphFile(join(root, 'graphs/triggers/hq-backup-chain-incr.yaml')) as any;
+    const fullTrigger = readGraphFile(join(root, 'graphs/triggers/hq-backup-chain-full.yaml')) as any;
 
     const fullCron: string = policy.schedule.full_cron;
     const incrCron: string = policy.schedule.incr_cron;

@@ -109,3 +109,69 @@ test('a missing resolver result is identified without conflating it with a busy 
     { pr: 43182, kind: 'defer', reason: 'resolution-missing', why: 'queue resolution did not return a result' },
   ] }]);
 });
+
+test('settling verdict-refused rows preserves concurrent pushes without silently skipping or blocking healthy cars', async () => {
+  const pushed = car(43180, 'src/pushed.ts');
+  const unchanged = car(43181, 'src/unchanged.ts');
+  const healthy = car(43182, 'src/healthy.ts');
+  let lines = parseQueue(`43180|p1 head=${pushed.head}\n43181|p1 head=${unchanged.head}\n43182|p1`);
+  const nextHead = 'b'.repeat(40);
+  const s = scene([pushed, unchanged, healthy], '');
+  s.deps.queue = {
+    read: () => lines,
+    take: (prs) => { lines = lines.filter(({ pr }) => !prs.includes(pr)); },
+    requeue: (back) => { lines = [...back, ...lines]; },
+  };
+  s.deps.boardingVerdicts = () => (pr, id) => (pr === 43180 && id.head === pushed.head)
+    ? 'culprit'
+    : (pr === 43181 && id.head === unchanged.head) ? 'dropped' : undefined;
+  s.deps.resolve = async () => {
+    lines = lines.map(line => line.pr === 43180 ? { pr: 43180, note: `p1 head=${nextHead}` } : line);
+    return { cars: [pushed, unchanged, healthy], skipped: [] };
+  };
+  expect(await pickTrain(s.deps, policy, new Set(), new Set())).toEqual([healthy]);
+  expect(lines).toEqual([{ pr: 43180, note: `p1 head=${nextHead}` }]);
+  expect(s.events).toEqual([
+    {
+      event: 'train.intake-skip',
+      skipped: [
+        { pr: 43180, why: `culprit @${pushed.head}` },
+        { pr: 43181, why: `dropped @${unchanged.head}` },
+      ],
+    },
+    { event: 'train.take', prs: [43182] },
+  ]);
+});
+
+test('settling resolver-refused rows preserves concurrent pushes while dropping unchanged skips', async () => {
+  const nextHead = 'c'.repeat(40);
+  let lines = parseQueue('43180|p1 head=aaaaaaaaaaaa\n43181|p1 head=bbbbbbbbbbbb');
+  const s = scene([], '');
+  s.deps.queue = {
+    read: () => lines,
+    take: (prs) => { lines = lines.filter(({ pr }) => !prs.includes(pr)); },
+    requeue: (back) => { lines = [...back, ...lines]; },
+  };
+  s.deps.resolve = async () => {
+    lines = [...lines, { pr: 43180, note: `p1 head=${nextHead}` }];
+    return {
+      cars: [],
+      skipped: [
+        { pr: 43180, why: 'no same-head GREEN receipt' },
+        { pr: 43181, why: 'state CLOSED' },
+      ],
+    };
+  };
+  expect(await pickTrain(s.deps, policy, new Set(), new Set())).toEqual([]);
+  expect(lines).toEqual([
+    { pr: 43180, note: 'p1 head=aaaaaaaaaaaa' },
+    { pr: 43180, note: `p1 head=${nextHead}` },
+  ]);
+  expect(s.events).toEqual([{
+    event: 'train.intake-skip',
+    skipped: [
+      { pr: 43180, why: 'no same-head GREEN receipt' },
+      { pr: 43181, why: 'state CLOSED' },
+    ],
+  }]);
+});

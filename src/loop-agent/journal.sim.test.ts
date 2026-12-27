@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { parseCard } from './card.js';
 import { fileAgentMemory } from './memory.js';
 import { tickAgent, voiceAgent, type AgentBody, type AgentPorts, type VoiceLlm, type VoiceMessage } from './runtime.js';
-import { backfillTodayFromCases, emitWindowRollups, journalKpi, journalRowsFromCase, parseJournalPolicy, readJournal, readJournalPolicy, summarize, type JournalRow } from './journal.js';
+import { appendJournal, backfillTodayFromCases, emitWindowRollups, journalBrief, journalKpi, journalRowsFromCase, parseJournalPolicy, readJournal, readJournalPolicy, summarize, type JournalRow } from './journal.js';
 import { resetExhaustedVoiceProviders, roleLlm, type RoleLlmDeps } from './role-llm.js';
 import { fileMemory } from '../judge-butler/memory.js';
 import { opDigestFolds, renderOpDigest } from '../msg/op-machine-digest.js';
@@ -232,4 +232,24 @@ describe('voice LLM ladder (router tier · skip exhausted)', () => {
     expect(asked.slice(3)).toEqual(['haiku-x']);
     resetExhaustedVoiceProviders();
   });
+});
+
+test('next-tick verification is evidence, not a second correction in journal rollups', () => {
+  const at = '2026-12-26T01:00:00.000Z';
+  const rows: JournalRow[] = [
+    { v: 1, at, agent: 'review-loop', status: 'acted', action: 'review', target: 'pr:42', what: 'dispatched review pr:42', why: 'review completes', before: null, after: 'dispatched', evidence: [], undo: null, source: 'tick', by: 'review-loop' },
+    { v: 1, at: '2026-12-26T01:02:00.000Z', agent: 'review-loop', status: 'acted', action: 'review', target: 'pr:42', what: 'verified met: review:pr:42', why: 'readback verified', before: null, after: 'met', expectedImprovement: 'review:pr:42', verification: 'met', evidence: [], undo: null, source: 'tick', by: 'review-loop' },
+    { v: 1, at: '2026-12-26T01:04:00.000Z', agent: 'review-loop', status: 'failed', action: 'review', target: 'pr:43', what: 'verified no-effect: review:pr:43', why: 'readback no-effect', before: null, after: 'no-effect', expectedImprovement: 'review:pr:43', verification: 'no-effect', evidence: [], undo: null, source: 'tick', by: 'review-loop', reason: 'no-effect' },
+    { v: 1, at: '2026-12-26T01:06:00.000Z', agent: 'review-loop', status: 'failed', action: 'review', target: 'pr:44', what: 'verified unmeasured: review:pr:44', why: 'readback unmeasured', before: null, after: 'unmeasured', expectedImprovement: 'review:pr:44', verification: 'unmeasured', evidence: [], undo: null, source: 'tick', by: 'review-loop', reason: 'unmeasured' },
+  ];
+  const summary = summarize('review-loop', rows);
+  expect(summary).toEqual({ agent: 'review-loop', acted: 1, failed: 0, refused: 0, top: [{ key: 'review', status: 'acted', n: 1, sample: 'review:pr:42' }] });
+  expect(journalKpi([summary], 86_400_000).correctionsPerDay).toBe(1);
+
+  const home = mkdtempSync(join(tmpdir(), 'journal-verification-'));
+  appendJournal(home, rows);
+  const brief = journalBrief(home, 'review-loop', new Date('2026-12-26T02:00:00.000Z'));
+  expect(brief.summary).toEqual(summary);
+  expect(brief.text).toContain('오늘(2026-12-26) 교정 1건: 행동 1 · 실패 0 · 거절 0');
+  expect(brief.text).not.toContain('실패 원인:');
 });

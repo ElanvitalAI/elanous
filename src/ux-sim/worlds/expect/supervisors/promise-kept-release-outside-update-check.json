@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-RELEASE-OUTSIDE-UPDATE-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The shipped release graph tail independently checks public latest.yml, artifact SHA-512, signature, and bundled CLI version; every result is ledgered and failures raise an OP card.",
+      "priorExpectation": {
+        "greenSince": "2026-12-23",
+        "reason": "Partial: rejects empty published artifacts; post-publication ledger, alert and bundled CLI checks remain."
+      }
+    }
+  }
+}

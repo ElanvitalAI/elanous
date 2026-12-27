@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 
-export type RoomAgentRuntime = 'cli' | 'mail';
+export type RoomAgentRuntime = 'cli' | 'mail' | 'persona';
 
 export interface RoomAgentSpec {
   readonly address: string;
@@ -67,8 +67,8 @@ const posInt = (o: Record<string, unknown>, key: string, where: string): number 
   return v;
 };
 const runtime = (v: unknown, where: string): RoomAgentRuntime => {
-  if (v === 'cli' || v === 'mail') return v;
-  throw new Error(`rooms policy: ${where}.runtime must be cli or mail`);
+  if (v === 'cli' || v === 'mail' || v === 'persona') return v;
+  throw new Error(`rooms policy: ${where}.runtime must be cli, mail or persona`);
 };
 
 export function parseRoomsPolicy(raw: unknown): RoomsPolicy {

@@ -31,6 +31,7 @@ test(simWorldScenarios[0]!.title, async () => {
       universeRoot,
       random: () => 0,
       device: () => { throw new Error('no device'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder,
     });
     expect(res).toEqual({ ok: true });

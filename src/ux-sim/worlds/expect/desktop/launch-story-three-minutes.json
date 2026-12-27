@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LAUNCH-STORY-THREE-MINUTES": {
+      "expect": "red",
+      "reason": "First-screen, draft rendering, page-to-booking, form-submit approval and publishing are exercised independently; the end-to-end story, all handoffs, payment and password approvals, retry and English screens remain unmeasured.",
+      "redReason": "Full launch story is not measured"
+    }
+  }
+}

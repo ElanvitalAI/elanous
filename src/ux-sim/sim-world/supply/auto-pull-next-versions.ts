@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ChecklistItem } from '../../../release-loop/checklist.js';
-import { liveDeps } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { liveDeps, nodePlace, nodeVerify, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadPipelineCheckPolicy } from '../../../kit/pipeline-check/index.js';
 import { supplyHome } from '../../../kit/supply-watermark/kpi.js';
 import { selectGoalsAcrossBoards, type SupplyGoal } from '../../../kit/supply-watermark/index.js';
@@ -128,7 +128,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       let c1Signals = 0;
       let c1LaunchedCells: string[] = [];
       let c1LaunchedVersions: string[] = [];
+      const unexpected = () => { throw new Error('unexpected port'); };
+      const simPorts = (onLaunch: ConductorPorts['launch'], onMail: ConductorPorts['mail']): ConductorPorts => ({
+        boards: unexpected, throughput: unexpected, boardList: unexpected, boardSet: unexpected, brain: unexpected,
+        readBatch: () => null, pregateStart: unexpected, pregatePoll: unexpected, prView: () => null, prReady: unexpected,
+        mail: onMail, openPrs: () => [],
+        hosts: () => ['synthetic-idle'], preemptible: () => false,
+        accountPin: () => ({ account: 'synthetic-account', why: 'synthetic brain' }),
+        missionAvailable: () => ({ door: 'none', why: 'sim' }),
+        resourceRoom: () => ({ cap: 20, left: 20, slots: 20, why: 'sim' }),
+        launch: onLaunch,
+      });
       const fleet1 = liveDeps({ input: { vars: { stateRoot: r1 } } });
+      const conductor1 = () => ({
+        ...fleet1,
+        ports: simPorts((_host, _key, goals) => {
+          c1Launches++;
+          const ledgerGoals = readLedger(fleet1).goals;
+          const allVerified = Object.values(ledgerGoals).filter(g => g.status === 'verified' || g.status === 'placed');
+          if (goals.length > 0 && allVerified.length > 0) {
+            c1LaunchedCells = allVerified.map(g => g.id);
+            c1LaunchedVersions = [...new Set(allVerified.map(g => g.version))];
+          }
+          return { ok: true, detail: 'accepted' };
+        }, () => { c1Signals++; return true; }),
+      });
       const line1 = await runSupplyWatermark(r1, {
         now: () => now1,
         census: async () => ({ sourceErrors: [], kpi: { working: 0, byHost: {} } }),
@@ -138,27 +162,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         checklist: (v: string) => ({ items: boardMap[v] ?? [] }),
         pick: () => ({ host: 'synthetic-idle' }),
         brain: () => ({ ok: true as const }),
-        conductor: () => ({
-          ...fleet1,
-          ports: {
-            ...fleet1.ports,
-            hosts: () => ['synthetic-idle'],
-            preemptible: () => false,
-            accountPin: () => ({ account: 'synthetic-account', why: 'synthetic brain' }),
-            readBatch: () => null,
-            mail: () => { c1Signals++; return true; },
-            launch: (_host: string, key: string, goals: readonly SupplyGoal[]) => {
-              c1Launches++;
-              const row = JSON.parse(readFileSync(join(supplyHome(r1), 'reservations.jsonl'), 'utf8')) as { key: string; cells: string[] };
-              if (row.key === key) {
-                c1LaunchedCells = row.cells;
-                c1LaunchedVersions = [...new Set(goals.map(g => g.version))];
-              }
-              return { ok: true, detail: 'accepted' };
-            },
-          },
-        }),
+        conductor: conductor1,
       } as unknown as Parameters<typeof runSupplyWatermark>[1]);
+      nodeVerify(conductor1());
+      nodePlace(conductor1());
 
       // Case 2: queue >= 30, active batch = 1, empty lane available, green/30m = 5 (< 8) -> auto-pulls 0.4.10.
       const r2 = join(ctx.universeRoot, 'low-green-30m');
@@ -167,6 +174,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       let c2Signals = 0;
       let c2Cells: string[] = [];
       const fleet2 = liveDeps({ input: { vars: { stateRoot: r2 } } });
+      const conductor2 = () => ({
+        ...fleet2,
+        ports: simPorts((_host, _key, goals) => {
+          c2Launches++;
+          c2Cells = goals.map(g => g.id);
+          return { ok: true, detail: 'accepted' };
+        }, () => { c2Signals++; return true; }),
+      });
       const line2 = await runSupplyWatermark(r2, {
         now: () => now2,
         census: async () => ({ sourceErrors: [], kpi: { working: 0, byHost: {} } }),
@@ -178,23 +193,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         }),
         pick: () => ({ host: 'synthetic-idle' }),
         brain: () => ({ ok: true as const }),
-        conductor: () => ({
-          ...fleet2,
-          ports: {
-            ...fleet2.ports,
-            hosts: () => ['synthetic-idle'],
-            preemptible: () => false,
-            accountPin: () => ({ account: 'synthetic-account', why: 'synthetic brain' }),
-            readBatch: () => null,
-            mail: () => { c2Signals++; return true; },
-            launch: (_host: string, _key: string, goals: readonly SupplyGoal[]) => {
-              c2Launches++;
-              c2Cells = goals.map(g => g.cell);
-              return { ok: true, detail: 'accepted' };
-            },
-          },
-        }),
+        conductor: conductor2,
       } as unknown as Parameters<typeof runSupplyWatermark>[1]);
+      nodeVerify(conductor2());
+      nodePlace(conductor2());
 
       // Case 3: all 3 boards empty -> signals BRD once without launching.
       const r3 = join(ctx.universeRoot, 'all-exhausted');

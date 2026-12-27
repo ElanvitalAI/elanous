@@ -4,18 +4,24 @@
 # agent-trigger.ts). This file only names the agent and runs one tick through the shared door (`eln loop agent gate-desk tick` →
 # node kind gate-desk.scale: scale requests and detached dispatch for queued pregates). The reflex trigger shares the dispatcher. Do not add
 # loop.trigger here.
-graph_id: gate-desk-agent
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: gate-desk-agent
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 loop:
   from_agent: gate-desk
-entry_node: tick
-terminal_nodes: [done, failed]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:gate-desk-agent-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

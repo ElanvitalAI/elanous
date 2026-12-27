@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-F359BA94F59576794315-PROOF": {
+      "expect": "green",
+      "reason": "GRANT-ACCEPT-THROW-SHOWS-RETRY passes on main after catching bridge.accept throws in credit-redeem renderer.",
+      "greenSince": "FU-MAIN-F359BA94F59576794315"
+    }
+  }
+}

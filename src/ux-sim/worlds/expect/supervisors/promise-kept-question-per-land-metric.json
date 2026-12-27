@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-QUESTION-PER-LAND-METRIC": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Same question pattern reaching 3 occurrences auto-creates 1 upstream cell owned by that pattern's R&R A regardless of how many questions received answers.",
+      "productFiles": [
+        "graphs/policies/liaison-map.yaml"
+      ]
+    }
+  }
+}

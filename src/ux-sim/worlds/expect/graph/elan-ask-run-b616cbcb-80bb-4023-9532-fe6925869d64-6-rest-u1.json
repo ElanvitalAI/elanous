@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/ELAN-ASK-RUN-B616CBCB-80BB-4023-9532-FE6925869D64-6-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-25 ELAN-ASK-RUN-B616CBCB-80BB-4023-9532-FE6925869D64-6-REST-U1",
+      "reason": "weekly-lesson.test.ts passes when graph files are in either old form or Weave form (U1)"
+    }
+  }
+}

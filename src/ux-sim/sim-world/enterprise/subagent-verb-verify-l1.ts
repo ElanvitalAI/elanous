@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { isolationCatalog, type CapsuleWorkspace } from '../../../worker/capsule-isolation.js';
 import { capsuleWorkspaceRows } from '../../../worker/capsule-snapshot-pool.js';
 import { snapshotToolsScene } from '../fleet/subagent-snapshot-tools.js';
+import { verifyPromise } from './promise-kept-subagent-verify-proof.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -39,6 +40,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!isDeepStrictEqual(refusal, { code: 'workspace-tool-refused', level: 'L1', tool: 'Write' })
       || readFileSync(join(tree, 'src/a.ts'), 'utf8') !== 'export const a = "needle-42";\n')
       return simWorldFailure('Expected L1 write refusal', JSON.stringify({ refusal }));
-    return { ok: true };
+    return verifyPromise(ctx);
   },
 }];

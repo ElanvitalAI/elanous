@@ -280,16 +280,19 @@ describe('H-1 web debug envelope · size caps', () => {
 describe('H-1 audience is decided once, at the /v1/acp upgrade', () => {
   const GOOD = 'h1-synthetic-owner-token-0123456789';
   const BAD = 'h1-synthetic-wrong-token-9876543210';
-  function upgrade(meta: Partial<MetaApiOpts>, headers: Record<string, string>) {
+  async function upgrade(meta: Partial<MetaApiOpts>, headers: Record<string, string>) {
+    // The server asks before it takes the socket; the upgrade itself has no time to wait.
+    const asked = new Request(`http://10.9.8.7:1${WS_ACP_PATH}`, { headers: { upgrade: 'websocket', ...headers } });
+    const audience = await requestDebugAudience(asked, meta as MetaApiOpts);
     let captured: AcpTransportConnection | null = null;
     let data: unknown;
     const bridge = createWsBridge({
       hostname: 'h', port: 1,
       wsAuthVerifier: createAuthVerifier([{ token: GOOD, issuedAt: 0, label: 'default' }]),
-      acpAudienceForUpgrade: (req) => requestDebugAudience(req, meta as MetaApiOpts),
+      acpAudienceForUpgrade: () => audience,
       acpOnConnection: (conn) => { captured = conn; },
     });
-    const res = bridge.tryUpgrade(new Request(`http://10.9.8.7:1${WS_ACP_PATH}`, { headers: { upgrade: 'websocket', ...headers } }), {
+    const res = bridge.tryUpgrade(asked, {
       upgrade: (_req, o) => { data = o?.data; return true; },
     });
     if (res) return { status: res.status, audience: null as AcpAudience | null };
@@ -298,20 +301,20 @@ describe('H-1 audience is decided once, at the /v1/acp upgrade', () => {
     return { status: 101, audience: (captured as AcpTransportConnection | null)?.audience ?? null };
   }
 
-  test('owner bearer (header or subprotocol) → operator', () => {
-    expect(upgrade({ bearerToken: GOOD }, { authorization: `Bearer ${GOOD}` })).toEqual({ status: 101, audience: 'operator' });
-    expect(upgrade({ bearerToken: GOOD }, { 'sec-websocket-protocol': `bearer.${GOOD}` })).toEqual({ status: 101, audience: 'operator' });
+  test('owner bearer (header or subprotocol) → operator', async () => {
+    expect(await upgrade({ bearerToken: GOOD }, { authorization: `Bearer ${GOOD}` })).toEqual({ status: 101, audience: 'operator' });
+    expect(await upgrade({ bearerToken: GOOD }, { 'sec-websocket-protocol': `bearer.${GOOD}` })).toEqual({ status: 101, audience: 'operator' });
   });
 
-  test('verified member wins over a valid bearer → member', () => {
+  test('verified member wins over a valid bearer → member', async () => {
     const member = { bearerToken: GOOD, resolveVerifiedOwner: () => ({ id: 'm-synthetic-1' }) };
-    expect(upgrade(member, { authorization: `Bearer ${GOOD}` })).toEqual({ status: 101, audience: 'member' });
+    expect(await upgrade(member, { authorization: `Bearer ${GOOD}` })).toEqual({ status: 101, audience: 'member' });
   });
 
-  test('noAuth daemon → unknown; wrong bearer still 401 (unchanged)', () => {
-    expect(requestDebugAudience(new Request('http://x/v1/prompt/stream'), { noAuth: true } as MetaApiOpts)).toBe('unknown');
-    expect(requestDebugAudience(new Request('http://x/v1/prompt/stream'), undefined)).toBe('unknown');
-    expect(upgrade({ bearerToken: GOOD }, { authorization: `Bearer ${BAD}` }).status).toBe(401);
+  test('noAuth daemon → unknown; wrong bearer still 401 (unchanged)', async () => {
+    expect(await requestDebugAudience(new Request('http://x/v1/prompt/stream'), { noAuth: true } as MetaApiOpts)).toBe('unknown');
+    expect(await requestDebugAudience(new Request('http://x/v1/prompt/stream'), undefined)).toBe('unknown');
+    expect((await upgrade({ bearerToken: GOOD }, { authorization: `Bearer ${BAD}` })).status).toBe(401);
   });
 
   test('audience and request readers fail closed on prototype keys and inherited flags', () => {

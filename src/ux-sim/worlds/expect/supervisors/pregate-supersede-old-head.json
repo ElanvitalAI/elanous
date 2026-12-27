@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-SUPERSEDE-OLD-HEAD": {
+      "expect": "green",
+      "reason": "New head cancels queued older heads while running and other PR jobs remain intact",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

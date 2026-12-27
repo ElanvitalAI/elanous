@@ -28,18 +28,18 @@ test('next TUI acknowledges /now before the ledger answer arrives in a real PTY'
         label: 'acknowledged',
         text: '/now',
         timeoutMs: 5_000, // Source: #36701 — the observed silent wait was about ten seconds.
-        until: screen => screen.includes('현재 맥락 조회 중'),
+        until: screen => screen.includes('Loading current context'),
       }, {
         label: 'answered',
         timeoutMs: 30_000, // Source: #36701 reuses the established PTY answer deadline.
-        until: screen => screen.includes('원장') && !screen.includes('현재 맥락 조회 중'),
+        until: screen => screen.includes('원장') && !screen.includes('Loading current context'),
       }],
       quitKeys: '\x11',
       ...(evidence ? { artifactPath: join(evidence, 'next-now-latency-minim5.json') } : {}),
     });
     const ackMs = Date.parse(run.frames[1]!.at) - Date.parse(run.frames[0]!.at);
     expect(ackMs).toBeLessThan(2_000); // Source: #36701 — minim5 observed 303ms; a two-second ceiling leaves room for PTY scheduling.
-    expect(run.frames[1]!.screen).toContain('현재 맥락 조회 중');
+    expect(run.frames[1]!.screen).toContain('Loading current context');
     expect(run.frames[2]!.screen).toContain('원장');
     expect(run.exitCode).toBe(0);
   } finally {

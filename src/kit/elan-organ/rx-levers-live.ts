@@ -3,16 +3,13 @@
 // A lever is the sub's OWN existing door, pulled once for one TC row — never a second judge. Not every lever in rx-levers.yaml is wired
 // yet: an unwired lever is handed up (COS → OP) with its reason by the hook (slice 1 wires the butler's).
 //
-// judge-evidence-rerequest (JUDGE-BUTLER · judge-queue-jam · the stage door «judge-butler re-request · receipt supply»): the butler's
-// own last queue (last-tick.json `queue` · kit/judge-queue rows) names the cells waiting on EVIDENCE (lane evidence: missing ·
-// sign-refused — the owner must produce a receipt, the butler cannot sign them). The lever re-requests that supply in one mail to the
-// supply member (DSP · the hands' assigner), oldest first. A queue with no evidence-lane cell = nothing to re-request (the jam is the
-// butler's own signing or a human judge) → the lever fails and the hook hands the row up with that reason.
+// judge-evidence-rerequest: a fresh butler queue identifies missing evidence and signable cells. The existing sign-order door
+// rechecks every requested cell against current evidence and holds; human-judge and refused lanes are never auto-requested.
 import { loopDirectoryId, organId } from '../../loop-agent/organ-id.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BUTLER_SEAT } from '../../judge-butler/memory.js';
-import type { QueueRow } from '../judge-queue/index.js';
+import { loadJudgeQueuePolicy, type QueueRow } from '../judge-queue/index.js';
 import type { Lever, SubRxResult } from './rx-sub-hook.js';
 import type { SelfBreachResult } from './self-breach-act.js';
 import type { CoverTickResult } from './super-cover.js';
@@ -28,7 +25,7 @@ const LIST_MAX = 20; // not-policy: one mail lists at most this many cells (the 
 
 /** Pure: the evidence-lane cells of the butler's last queue, oldest first. */
 export function evidenceCells(queue: readonly Partial<QueueRow>[]): Array<{ cell: string; reason: string; why: string; since: string }> {
-  return queue.filter(r => r.lane === 'evidence' && typeof r.cell === 'string')
+  return queue.filter(r => r?.lane === 'evidence' && typeof r.cell === 'string' && !!r.cell.trim())
     .map(r => ({ cell: r.cell!, reason: String(r.reason ?? ''), why: String(r.why ?? ''), since: String(r.since ?? '') }))
     .sort((a, b) => (Date.parse(a.since) || 0) - (Date.parse(b.since) || 0) || a.cell.localeCompare(b.cell));
 }
@@ -44,18 +41,29 @@ export function supplyAddressOf(organ: string): string | null {
 
 /** The butler's re-request lever over its home (last-tick.json) and a mail post (once per key). `to` = the receipt supplier's
  *  address (default: the row's organ supply member · liaison). */
-export function judgeEvidenceRerequestLever(home: string, post: (key: string, to: string, body: string) => void, to?: string): Lever {
+export function judgeEvidenceRerequestLever(home: string, post: (key: string, to: string, body: string) => void, to?: string,
+  sign?: (key: string, cell: string) => void): Lever {
   return (rx, now) => {
     const supplier = to ?? supplyAddressOf(rx.organ);
-    if (!supplier) return { ok: false, why: `no supply member declared for organ ${rx.organ} — nobody to re-request receipts from` };
     let queue: Partial<QueueRow>[];
-    try { const t = JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8')) as { queue?: unknown }; queue = Array.isArray(t.queue) ? t.queue as Partial<QueueRow>[] : []; }
-    catch { return { ok: false, why: 'butler last-tick unreadable — no queue to read' }; }
+    try {
+      const t = JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8')) as { queue?: unknown; at?: unknown };
+      const policy = loadJudgeQueuePolicy();
+      const age = now.getTime() - Date.parse(typeof t.at === 'string' ? t.at : '');
+      if (policy.error || !Number.isFinite(age) || age < 0 || age >= policy.triageFreshMin * 60_000 || !Array.isArray(t.queue))
+        return { ok: false, why: 'butler queue missing, stale or unreadable' };
+      queue = t.queue as Partial<QueueRow>[];
+    } catch { return { ok: false, why: 'butler last-tick unreadable — no queue to read' }; }
     const cells = evidenceCells(queue);
-    if (!cells.length) return { ok: false, why: `no evidence-lane cell in the butler queue (${queue.length} rows) — the jam is signing or a human judge, not receipt supply` };
-    const list = cells.slice(0, LIST_MAX).map(c => `${c.cell} (${c.reason}${c.since ? ` · since ${c.since.slice(0, 16)}` : ''})`);
-    post(`rx-lever:${rx.id}`, supplier, `[${BUTLER_SEAT} · 증거 재요청 · TC 처방 ${rx.id}] 판정 대기가 증거 부족으로 막혔다 — 영수(같은 head pregate · 장면 요약 · E4) 공급이 필요한 칸 ${cells.length}개(오래된 순): ${list.join(' · ')}${cells.length > LIST_MAX ? ` · 외 ${cells.length - LIST_MAX}` : ''} · 검증 ${rx.verify} · ${now.toISOString()}`);
-    return { ok: true, why: `${cells.length} evidence cell(s) re-requested from ${supplier} (${cells.slice(0, 3).map(c => c.cell).join(', ')}${cells.length > 3 ? ' …' : ''})` };
+    const signable = [...new Set(queue.filter(r => r?.lane === 'butler' && r.reason === 'signable' && typeof r.cell === 'string' && /^[A-Z0-9][A-Z0-9-]*$/u.test(r.cell)).map(r => r.cell!))].slice(0, LIST_MAX);
+    if (!cells.length && (!signable.length || !sign)) return { ok: false, why: `no actionable evidence or signatures in the butler queue (${queue.length} rows)` };
+    if (cells.length) {
+      if (!supplier) return { ok: false, why: `no supply member declared for organ ${rx.organ} — nobody to re-request receipts from` };
+      const list = cells.slice(0, LIST_MAX).map(c => `${c.cell} (${c.reason}${c.since ? ` · since ${c.since.slice(0, 16)}` : ''})`);
+      post(`rx-lever:${rx.id}`, supplier, `Missing judge evidence for ${cells.length} cell(s): ${list.join(' · ')}. Please supply receipts. Verification: ${rx.verify}.`);
+    }
+    for (const cell of signable) sign?.(`rx-lever:${rx.id}:sign:${cell}`, cell);
+    return { ok: true, why: `${cells.length} evidence cell(s) and ${sign ? signable.length : 0} signature(s) re-requested` };
   };
 }
 
@@ -75,6 +83,7 @@ export function liveLevers(address: string, stateRoot: string, post?: (key: stri
   if (me === 'dsp') return { 'dsp-reassign': b.dspReassignLever(b.liveDspReassignPorts(stateRoot)) };
   if (me === 'fleet-lead') return { 'fleet-impl-reassign': b.fleetImplReassignLever(b.liveDspReassignPorts(stateRoot)) };
   if (me === 'gate-desk') return { 'gate-room-request': b.gateRoomRequestLever(b.liveGateRoomPorts(stateRoot)), 'closed-hosts-recheck': b.hostsRecheckLever(b.liveRelaunchPorts(stateRoot)) };
+  if (me === 'guardian') return { 'guardian-hands-supply': b.guardianHandsSupplyLever(b.liveGuardianHandsPorts(stateRoot)) };
   if (address !== organId(BUTLER_SEAT)) return {};
   const { butlerHome } = require('../../judge-butler/memory.js') as typeof import('../../judge-butler/memory.js');
   const send = post ?? ((key: string, to: string, body: string) => {
@@ -86,7 +95,16 @@ export function liveLevers(address: string, stateRoot: string, post?: (key: stri
   });
   const refire: Lever = (rx, now) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js')).liveReviewQueuedRefire(stateRoot, reviewFacts)
     .pull({ now, actor: address, flow: { kpi: rx.kpi, value: null, target: 0 } as never });
-  return { 'review-queued-refire': refire, 'reviewer-swap': b.reviewerSwapLever(b.liveReviewSwapPorts(stateRoot, reviewFacts)), 'judge-evidence-rerequest': judgeEvidenceRerequestLever(butlerHome(stateRoot), send) };
+  const requestSign = (key: string, cell: string) => {
+    const { openMsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+    const { appendOnce } = require('../../msg/append-once.js') as typeof import('../../msg/append-once.js');
+    const { defaultMsgStorePath } = require('../../msg/msg-path.js') as typeof import('../../msg/msg-path.js');
+    const store = openMsgStore(defaultMsgStorePath(stateRoot));
+    try {
+      appendOnce(store, key, () => ({ from: 'TC', to: BUTLER_SEAT, kind: 'request', intent: 'request', refs: ['act:judge-sign', `cell:${cell}`, key], body: `Please re-check and sign ${cell} if eligible.` }));
+    } finally { store.close(); }
+  };
+  return { 'review-queued-refire': refire, 'reviewer-swap': b.reviewerSwapLever(b.liveReviewSwapPorts(stateRoot, reviewFacts)), 'judge-evidence-rerequest': judgeEvidenceRerequestLever(butlerHome(stateRoot), send, undefined, requestSign) };
 }
 
 /** The shared tick door's call (fail-open): the hook for this sub's address · null = not a governed sub or the hook failed (why). */
@@ -97,9 +115,10 @@ export function liveSubRxTick(stateRoot: string, address: string | null | undefi
     const policy = loadRxLeverPolicy();
     // JUDGE-SELF-BREACH-ALIAS: a worker whose address #49137 aliased to a merged lead (PR-LEAD → RUN-DOCTOR · RAIL-CANARY →
     // RELEASE-ROCKET · JUDGE-BUTLER → REVIEW-LOOP) does not tick the lead's TC rows from its own home — the lead's tick does.
-    // The alias resolves mail, not who acts. An address with its own row keeps it.
+    // The Rx ledger canonicalizes addresses, so it cannot distinguish an alias's rows from its lead's rows.
+    // Until it can, an alias must not execute the lead's prescriptions even if it has its own policy entry.
     const raw = address.trim().toUpperCase();
-    if (!policy.levers[raw] && organId(raw) !== raw) return { result: null, why: null };
+    if (organId(raw) !== raw) return { result: null, why: null };
     address = organId(address);
     const governed = !!policy.levers[address];
     const { liveRepairGoal } = require('../director-catch/surgery-live.js') as typeof import('../director-catch/surgery-live.js');

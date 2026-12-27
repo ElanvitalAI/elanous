@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-NETWORK-PREFLIGHT-CHECK": {
+      "expect": "green",
+      "reason": "Every blocked or slow preflight target (including grant-relay, ChatGPT, and both OpenAI targets) reports applicable automatic alternatives and exact-domain Korean/English IT allow-list requests via doctor network and the embedded PowerShell script policy.",
+      "greenSince": "2026-12-26 PROMISE-KEPT-NETWORK-PREFLIGHT-CHECK"
+    }
+  }
+}

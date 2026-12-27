@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CHAOS-LYING-DIAGNOSIS-DRILLS
+    module: src/ux-sim/sim-world/ops/chaos-lying-diagnosis-drills.ts

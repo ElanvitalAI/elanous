@@ -87,6 +87,8 @@ policies:
   # past this nothing is read: a never-read PR waits a tick (read first next pass) — the pass always ends (Terra #43107 must-fix)
   collect_hard_budget_sec: 600
   collect_carry_max_min: 180
+  # JUDGE-READS-OUTSIDE-ITS-SIGNING-TIME: cells whose scene is read at the same time, beside the sign line (never in it)
+  scene_reads_at_once: 12
   # JUDGE-TICK-COMPLETE (12-07): the whole tick (process start → report) ends inside the trigger's sub-thread cap (1800 s ·
   # graphs/triggers/recipes.yaml judge-butler-tick). 12-06 07:40Z → 12-07 03:00Z: 19 ticks in a row were killed mid sign pass
   # (collect ~6 min + ~2 min per sign under HQ load 75–90) → no last-tick, no state, no beat for 15 h. Past (wall − tail) no new

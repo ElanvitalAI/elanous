@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: INSTALL-LIMIT-IS-NOT-THE-COMMIT
+    module: src/ux-sim/sim-world/supervisors/install-limit-is-not-the-commit.ts

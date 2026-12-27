@@ -10,7 +10,8 @@ test('replays both completion routes and rejects incomplete or late evidence', a
   const scenario = simWorldScenarios[0]!;
   expect(await scenario.run({
     world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed: 1,
-    universeRoot: '', random: () => 0, device: () => { throw new Error('Unexpected device access'); }, recorder,
+    universeRoot: '', random: () => 0, device: () => { throw new Error('Unexpected device access'); },
+    readProduct: () => { throw new Error('Unexpected product read'); }, recorder,
   })).toEqual({ ok: true });
   expect(events).toHaveLength(10);
   expect(events[8]).toMatchObject({ name: 'three-vms', verdict: { outcome: 'fallback-ready', missingVmIds: [] } });

@@ -97,6 +97,8 @@ export interface ReviewResult extends ReviewProof {
   referencedFilesOpened?: boolean;
   /** 절단된 diff를 보완하려 안전하게 연 저장소 파일 수. */
   referencedFilesRead?: number;
+  /** 절단된 diff를 보완하려 안전하게 연 저장소 파일 경로 목록. */
+  referencedFilesPaths?: string[];
   /**
    * ⭐ `reviewed:false` 일 때 «왜» 못 했나. ⛔ 종전엔 맨 `catch { }` 라 이 값이 «없었고**,
    * 사용자는 `reviewed=false` 만 보고 원인을 찾을 자리가 없었다(2026-08-07 실측:

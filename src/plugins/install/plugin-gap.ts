@@ -149,6 +149,10 @@ export async function runPluginGapAutoInstall(
 
   const inProcessHandlers: InProcessHandlerRegistry = {
     'plugin-gap-lock': async (): Promise<InProcessHandlerResult> => {
+      if (!options.event.capability.trim()) {
+        failureReason = 'capability is empty';
+        return { ok: true, outcome: 'failed', evidence: { error: failureReason } };
+      }
       if (!lock.acquire(options.event.capability)) {
         duplicateSkipped = true;
         return { ok: true, outcome: 'duplicate', evidence: { capability: options.event.capability } };

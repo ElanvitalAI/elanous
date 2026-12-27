@@ -1,11 +1,11 @@
 // UPDATE-ALL-GRAPH sims: the real graph YAML's edges walked node by node over the real step logic, with synthetic hosts ·
 // seats · rail door · incident ledger (kit/incident with the real policy.yaml in a temp root). Expected values are literals.
+import { readGraphFile, oldFormText } from '../graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { runRemoteUpdate } from './remote-update.js';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { loadIncidentPolicy, raise, readIncidents, resolve as resolveIncident, type IncidentIo } from '../kit/incident/index.js';
 import { loadLiaisonMap } from '../kit/liaison/index.js';
 import { resolveFacts } from '../kit/resource-facts/facts.js';
@@ -25,7 +25,7 @@ const DESIRED = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
 
 interface Graph { entry_node: string; terminal_nodes: string[]; edges: { from: string; map: Record<string, string> }[] }
-const graph = parse(readFileSync(GRAPH, 'utf8')) as Graph;
+const graph = readGraphFile(GRAPH) as Graph;
 
 interface World {
   root: string;
@@ -99,7 +99,7 @@ function deps(w: World, o: { hosts?: { name: string; reach: string }[]; panes: U
 }
 
 test('graph YAML: v2 template parses · the trigger declares RELEASE-ROCKET as its owner supervisor · that agent supervises it back', () => {
-  const parsed = parseGraphTemplateYaml(readFileSync(GRAPH, 'utf8'), GRAPH);
+  const parsed = parseGraphTemplateYaml(oldFormText(readFileSync(GRAPH, 'utf8'), GRAPH), GRAPH);
   expect(parsed.errors ?? []).toEqual([]);
   const decl = readTriggerDecl('graphs/triggers/els-update-all.yaml', ROOT);
   expect(decl.graphId).toBe('els-update-all');

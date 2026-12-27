@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-49891": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Wake, ambient conversation and addressed playback controls use the shipped transcript handler."
+    }
+  }
+}

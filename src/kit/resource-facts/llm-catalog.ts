@@ -7,12 +7,14 @@
 // Q: one validated, human-readable YAML that every path resolves through (alias | route | slot → model)?
 // A: catalog.yaml ⊕ this reader. Code names a slot (`catalogModelId('claude.flagship')`) or a route (`catalogRouteModelId('terra')`),
 //    never a model string. Policy YAML rows name a route (`{ route: or-hydrogen }`) and the llm pack expands it here.
-// 세 얼굴: 관측 = `catalogSummary()` (one line per model) · 판단 근거 = catalog.yaml · 수복과 인계 = an invalid catalog throws
-//          CatalogError naming the file and the key at first read (never a silent default) · old names stay as deprecated aliases.
+// 세 얼굴: 관측 = `catalogSummary()` (one line per model) · 판단 근거 = catalog.yaml · 수복과 인계 = the shipped file unreadable or
+//          invalid → the last good read of this process, else the copy built into the program, and one log line; any other file (env,
+//          argument) or no copy → CatalogError naming the file and the key · old names stay as deprecated aliases.
 import { readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
+import { debug } from '../../debug/log.js';
 
 export const CATALOG_STATUSES = ['active', 'reserve', 'retired'] as const;
 export const CATALOG_BRAIN_GRADES = ['apex', 'high', 'base', 'none'] as const;
@@ -57,6 +59,8 @@ export interface LlmCatalog {
   readonly path: string;
   readonly models: readonly CatalogModel[];
   readonly defaults: Readonly<Record<string, string>>;
+  /** The file could not be used, so this is an earlier reading of it: a money guard that rests on it stays on. */
+  readonly standIn?: 'last-read' | 'built-in';
 }
 /** What a name resolves to. kind route = a route name or one of its deprecated aliases (deprecated true). */
 export interface CatalogResolution {
@@ -74,8 +78,9 @@ export class CatalogError extends Error {
 }
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..'); // Node-safe (the desktop bundle loads this under Electron)
+const shippedFile = join(REPO, 'graphs', 'policies', 'llm', 'catalog.yaml');
 /** The catalog file. Env LLM_CATALOG_FILE overrides it (tests and sims point it at a scratch copy). */
-export const llmCatalogFile = (): string => process.env.LLM_CATALOG_FILE?.trim() || join(REPO, 'graphs', 'policies', 'llm', 'catalog.yaml');
+export const llmCatalogFile = (): string => process.env.LLM_CATALOG_FILE?.trim() || shippedFile;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -175,13 +180,12 @@ export function parseLlmCatalog(raw: unknown, path = 'catalog.yaml'): { catalog:
   return problems.length ? { catalog: null, problems } : { catalog: { path, models, defaults }, problems: [] };
 }
 
+let lastShipped: LlmCatalog | null = null;
+let standInSaid: string | null = null;
 let cache: { file: string; sig: string; catalog: LlmCatalog } | null = null;
 const statSig = (p: string): string => { try { const s = statSync(p); return `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { return '-'; } };
 
-/** Read ⊕ validate the catalog (cached by the file's stat signature — an edit is seen on the next read). Throws CatalogError. */
-export function loadLlmCatalog(file = llmCatalogFile()): LlmCatalog {
-  const sig = statSig(file);
-  if (cache && cache.file === file && cache.sig === sig) return cache.catalog;
+function readCatalog(file: string): LlmCatalog {
   let text: string;
   try { text = readFileSync(file, 'utf8'); } catch (e) {
     throw new CatalogError(file, [`unreadable (${(e as NodeJS.ErrnoException).code ?? String(e).slice(0, 80)})`]);
@@ -190,6 +194,30 @@ export function loadLlmCatalog(file = llmCatalogFile()): LlmCatalog {
   if (doc.errors.length) throw new CatalogError(file, doc.errors.map(x => x.message.slice(0, 200)));
   const { catalog, problems } = parseLlmCatalog(doc.toJS(), file);
   if (!catalog) throw new CatalogError(file, problems);
+  return catalog;
+}
+
+/** The catalog as it was when the program was built: a bundler puts the file's content in place of this require, so the copy cannot be
+ *  older than its build. Run from source it is the file itself, and a missing or broken file has no copy (null). */
+function builtInCatalog(): LlmCatalog | null {
+  try { return parseLlmCatalog(require('../../../graphs/policies/llm/catalog.yaml'), 'built-in catalog.yaml').catalog; } catch { return null; }
+}
+
+/** Read ⊕ validate the catalog (cached by the file's stat signature — an edit is seen on the next read). The shipped file has a
+ *  stand-in when it cannot be used (above); every other file throws CatalogError. */
+export function loadLlmCatalog(file = llmCatalogFile()): LlmCatalog {
+  const sig = statSig(file);
+  if (cache && cache.file === file && cache.sig === sig) return cache.catalog;
+  let catalog: LlmCatalog;
+  try { catalog = readCatalog(file); } catch (error) {
+    if (file !== shippedFile) throw error;
+    const last = lastShipped, copy = last ?? builtInCatalog();
+    if (!copy) throw error;
+    catalog = { ...copy, standIn: last ? 'last-read' : 'built-in' };
+    if (standInSaid !== sig) debug.log('llm.catalog', 'stand-in', { file, using: catalog.standIn, message: String((error as Error).message).slice(0, 300) }, { level: 'warn' });
+    standInSaid = sig;
+  }
+  if (file === shippedFile && !catalog.standIn) { lastShipped = catalog; standInSaid = null; }
   cache = { file, sig, catalog };
   return catalog;
 }
@@ -247,6 +275,19 @@ export function catalogDeprecatedAliases(catalog: LlmCatalog = loadLlmCatalog())
 /** The catalog's models of one family (e.g. 'claude'), in file order. */
 export function catalogFamily(family: string, catalog: LlmCatalog = loadLlmCatalog()): readonly CatalogModel[] {
   return catalog.models.filter(m => m.family === family);
+}
+
+let unreadableSaid = false;
+/** `catalogFamily` for a table that is filled while its module loads: a catalog that cannot be read or is invalid gives no rows and one log
+ *  line, so one file never keeps the program from starting. A caller that names a model still gets the CatalogError. */
+export function catalogFamilyIfReadable(family: string): readonly CatalogModel[] {
+  try { return catalogFamily(family); } catch (error) {
+    if (!unreadableSaid) {
+      unreadableSaid = true;
+      debug.log('llm.catalog', 'unreadable-at-start', { file: llmCatalogFile(), message: String((error as Error)?.message ?? error).slice(0, 300) }, { level: 'warn' });
+    }
+    return [];
+  }
 }
 
 /** One line per model — the observation face (`bun -e "console.log(require('./src/kit/resource-facts/llm-catalog.ts').catalogSummary())"`). */

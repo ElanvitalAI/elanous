@@ -9,6 +9,11 @@ setDefaultTimeout(240_000);
 const repo = join(import.meta.dir, '..');
 const cli = join(repo, 'bin/elanous.mjs');
 
+function versionPattern(packageVersion: string, revision: string): RegExp {
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^${escape(packageVersion)}(?: \\d{6}_\\d{4})? ${escape(revision)}$`);
+}
+
 function matchesVersionOutput(output: string, packageVersion: string, revision: string): boolean {
   const fields = output.split(' ');
   return fields[0] === packageVersion && fields.at(-1) === revision &&
@@ -39,7 +44,18 @@ test('version reports the package version and current checkout revision', () => 
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' });
   expect(head.status, head.stderr).toBe(0);
   // cliVersionLine keeps the revision last and may insert a KST build stamp (yymmdd_hhmm).
+  expect(output).toMatch(versionPattern(packageVersion, head.stdout.trim()));
   expect(matchesVersionOutput(output, packageVersion, head.stdout.trim())).toBe(true);
+});
+
+test('version contract rejects a wrong package version separator', () => {
+  const output = version(repo);
+  const packageVersion = (JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')) as { version: string }).version;
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' });
+  expect(head.status, head.stderr).toBe(0);
+  expect(packageVersion).toContain('.');
+  expect(output.replace(packageVersion, packageVersion.replace('.', 'x')))
+    .not.toMatch(versionPattern(packageVersion, head.stdout.trim()));
 });
 
 test('version output accepts a KST stamp and preserves the exact version and revision', () => {

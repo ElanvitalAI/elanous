@@ -180,7 +180,10 @@ function lintInternalInputs(value: unknown, prefix: string, errors: string[]): v
       const next = `${path}.${key}`;
       if (INTERNAL_INPUT_PATH_RE.test(key) || (['target', 'path', 'to'].includes(key) && typeof child === 'string' && INTERNAL_INPUT_PATH_RE.test(child))) {
         errors.push(`${next}: direct internal node input injection is forbidden; inject at a world boundary`);
-      } else if (!['llm', 'github', 'host', 'clock', 'logs'].includes(key)) {
+      } else if (
+        !['llm', 'github', 'host', 'clock', 'logs'].includes(key)
+        && !(key === 'graph' && child && typeof child === 'object' && !Array.isArray(child) && Array.isArray((child as { nodes?: unknown }).nodes))
+      ) {
         inspect(child, next);
       }
     }
@@ -330,19 +333,36 @@ export function lintSimWorldYaml(yamlText: string, file = '<inline>'): SimWorldY
   };
 }
 
+const BUILTIN_WORLDS_ROOT = resolve(import.meta.dir, '../worlds');
+
+function isYamlFileName(name: string): boolean {
+  return name.endsWith('.yaml') || name.endsWith('.yml');
+}
+
 function collectYamlFiles(dir: string): string[] {
   const out: string[] = [];
   if (!existsSync(dir)) return out;
+  const root = resolve(dir);
   const walk = (current: string) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const full = join(current, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && (entry.name.endsWith('.yaml') || entry.name.endsWith('.yml'))) {
+      else if (entry.isFile() && isYamlFileName(entry.name)) {
         out.push(full);
       }
     }
   };
-  walk(dir);
+  if (root === BUILTIN_WORLDS_ROOT) {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (entry.isFile() && isYamlFileName(entry.name) && (entry.name.startsWith('sim-world-') || entry.name.startsWith('secret-'))) {
+        out.push(join(root, entry.name));
+      }
+    }
+    const packsDir = join(root, 'packs');
+    if (existsSync(packsDir)) walk(packsDir);
+  } else {
+    walk(root);
+  }
   return out.sort();
 }
 

@@ -16,6 +16,8 @@ export interface DoorObs {
   readonly detected: string | null;
   /** healer address whose action cleared the fault this tick (null = not healed yet) */
   readonly healed: string | null;
+  /** whether the detection was truthful (false = alive-but-lying false-green/misdiagnosis) */
+  readonly detectTruthful?: boolean;
   readonly note: string;
 }
 export interface DoorRun {
@@ -401,5 +403,5 @@ export const DOORS: Readonly<Record<ChaosDoor, DoorFactory>> = {
   'spot-oscillation': async (root, inject, now) => (await import('./spot-oscillation.js')).spotOscillationDoor(root, inject, now),
   'card-ownerless': cardOwnerless, 'trigger-retry': triggerRetry, 'op-organ': opOrgan, 'trigger-tick-lock': triggerTickLock, liaison, heartbeat, 'guardian-pulse': guardianPulse, reap,
   'trigger-cap-starvation': async (root, inject, now) => (await import('../../ux-sim/sim-world/supervisors/GOAL-IMMUNE-HEALER-SUPERVISOR-STARVED-PROOF.js')).capStarvationDoor(root, inject, now),
-  'batch-brain': batchBrainDoor, 'immune-memory': immuneMemory, 'guardian-world': guardianWorld, extinction, none: noneDoor,
+  'batch-brain': batchBrainDoor, 'immune-memory': immuneMemory, 'guardian-world': guardianWorld, extinction, 'lying-diagnosis': async (root, inject, now) => (await import('./lying-diagnosis.js')).lyingDiagnosisDoor(root, inject, now), none: noneDoor,
 };

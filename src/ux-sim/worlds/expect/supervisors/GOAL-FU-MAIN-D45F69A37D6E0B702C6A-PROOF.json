@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D45F69A37D6E0B702C6A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The recorded failure 112A6DC83841B6C92674-9144 has no failing test or scene on origin/main, and its proof scene is registered and green in both engines."
+    }
+  }
+}

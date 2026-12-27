@@ -5,12 +5,16 @@ import { fleetConductorPolicyPath, loadFleetConductorPolicy } from "./graph-node
 import { dispatchPath, executionYield, preferredExecution, type ExecutionBatch } from "./execution-yield.js";
 
 const policy = loadFleetConductorPolicy().yield;
-test("unmeasured kinds start with missions; established preferences and measurements still apply", () => {
+test("exploration zero stops capsule preference; positive exploration keeps established preferences and measurements", () => {
   expect(preferredExecution(undefined, undefined, policy).path).toBe("mission");
-  expect(preferredExecution(undefined, "capsule", policy).path).toBe("capsule");
+  expect(preferredExecution(undefined, "capsule", policy).path).toBe("mission");
   const totals = (rate: number) => ({ goals: 1, outputs: rate, rate });
-  expect(preferredExecution({ mission: totals(0), capsule: totals(1) }, undefined, policy).path).toBe("capsule");
+  expect(preferredExecution({ mission: totals(0), capsule: totals(1) }, undefined, policy).path).toBe("mission");
   expect(preferredExecution({ mission: totals(1), capsule: totals(0) }, undefined, policy).path).toBe("mission");
+  const active = { ...policy, explorationShare: 0.05 };
+  expect(preferredExecution(undefined, "capsule", active).path).toBe("capsule");
+  expect(preferredExecution({ mission: totals(0), capsule: totals(1) }, undefined, active).path).toBe("capsule");
+  expect(preferredExecution({ mission: totals(1), capsule: totals(0) }, undefined, active).path).toBe("mission");
   expect(Array.from({ length: 40 }, (_, i) => dispatchPath("mission", i, policy.explorationShare)).every(p => p === "mission")).toBe(true);
 });
 
@@ -41,4 +45,12 @@ test("PR yield excludes evidence-only and malformed artifacts, and deduplicates 
   expect(executionYield([batch], at, "pr", "2026-12-13T11:59:59Z").local.implement).toBeUndefined();
   expect(executionYield([{ ...batch, finishedAt: "unknown" }], at, "pr").local.implement).toBeUndefined();
   expect(executionYield([batch], "unknown", "pr").local.implement).toBeUndefined();
+});
+
+test("officially cancelled goals are excluded from execution yield", () => {
+  const at = "2026-12-23T12:00:00Z";
+  const batch: ExecutionBatch = { at, finishedAt: at, executionPath: "mission", hostClass: "local",
+    goalKinds: { CANCELLED: "implement" },
+    outcomes: [{ goal: "CANCELLED", class: "cancelled", reason: "official cancellation", wallMin: null, peakRssMb: null, body: "child-harness" }] };
+  expect(executionYield([batch], at).local.implement).toBeUndefined();
 });

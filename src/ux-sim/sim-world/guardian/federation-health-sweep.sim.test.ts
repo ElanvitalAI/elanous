@@ -1,3 +1,4 @@
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import { describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,7 +24,7 @@ describe('FEDERATION-HEALTH-SWEEP-AUTONOMOUS', () => {
     expect(organ!.members.every(m => m.resolved)).toBe(true);
     expect(organ!.verbs.every(v => v.resolved)).toBe(true);
 
-    const parsed = parseGraphTemplateYaml(readFileSync('graphs/triggers/federation-health-sweep.yaml', 'utf8'), 'federation-health-sweep');
+    const parsed = parseGraphTemplateYaml(oldFormText(readFileSync('graphs/triggers/federation-health-sweep.yaml', 'utf8'), 'graphs/triggers/federation-health-sweep.yaml'), 'federation-health-sweep');
     expect(parsed.errors).toEqual([]);
     const kinds = new Set(parsed.template!.nodes.map(n => n.kind));
     for (const req of ['observe', 'decision', 'hitl', 'subgraph', 'judge', 'agent', 'gate']) {

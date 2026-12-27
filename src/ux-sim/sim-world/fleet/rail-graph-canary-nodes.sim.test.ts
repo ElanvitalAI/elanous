@@ -8,8 +8,10 @@ import { loadIncidentPolicy } from '../../../kit/incident/index.js';
 import { resourceFacts } from '../../../kit/resource-facts/index.js';
 import { canaryLedger } from '../../../worker/fleet-canary-ledger.js';
 import { runCanaryRail } from './rail-graph-canary-nodes.js';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 
-const source = readFileSync(new URL('../../../../graphs/ops/rail.yaml', import.meta.url), 'utf8');
+const railFile = join(import.meta.dir, '../../../../graphs/ops/rail.yaml');
+const source = oldFormText(readFileSync(railFile, 'utf8'), railFile);
 
 test('regular rail and rail.now share the install → canary edge', () => {
   const graph = parse(source);

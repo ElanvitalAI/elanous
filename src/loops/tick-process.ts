@@ -68,7 +68,7 @@ export async function spawnTick(pinned: string, stateRoot: string, args: string[
     catch (error) { console.warn(`${ownGroup}: started as a child of this tick (${own})`, error); }
   }
   const child = spawnElanous(['loop', 'trigger', ...args, '--state-root', stateRoot],
-    { bin: join(pinned, 'bin', 'elanous.mjs'), cwd: pinned, stateDir: stateRoot, ...(process.platform === 'win32' ? {} : { env: { ...process.env, PATH: withSystemDirs(process.env.PATH) } }), detached: true, stdio: 'ignore' });
+    { bin: join(pinned, 'bin', 'elanous.mjs'), cwd: pinned, stateDir: stateRoot, env: { ...process.env, ...(process.platform === 'win32' ? {} : { PATH: withSystemDirs(process.env.PATH) }), ...(ownGroup ? { ELANOUS_TICK_NO_RESIDENT: '1' } : {}) }, detached: true, stdio: 'ignore' });
   await once(child, 'spawn'); // rejects on asynchronous spawn error
   child.unref();
   const pid = child.pid;

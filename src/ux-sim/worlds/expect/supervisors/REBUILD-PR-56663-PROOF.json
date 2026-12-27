@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/REBUILD-PR-56663-PROOF":{"expect":"green","greenSince":"REBUILD-PR-56663-PROOF","reason":"Corrupt ledgers invalidate stale supply without overwriting ledger data; original supply boundaries remain measured."}}}

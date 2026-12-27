@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-81636DA5E4D8-PROOF": {
+      "expect": "green",
+      "reason": "The five desktop fixtures type-check and use a real product reader, including missing-file failure.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

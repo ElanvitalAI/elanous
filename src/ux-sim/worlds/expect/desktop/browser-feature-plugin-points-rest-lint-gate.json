@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-FEATURE-PLUGIN-POINTS-REST-LINT-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The repository lint command rejects and reports a synthetic surface-to-feature import."
+    }
+  }
+}

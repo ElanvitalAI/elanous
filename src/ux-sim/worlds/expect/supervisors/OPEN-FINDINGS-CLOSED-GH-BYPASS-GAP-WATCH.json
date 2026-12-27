@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-FINDINGS-CLOSED-GH-BYPASS-GAP-WATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-27 OPEN-FINDINGS-CLOSED-GH-BYPASS-GAP-WATCH",
+      "reason": "Both review findings are exercised through the real gh-governor and gh-proxy entry points: 30m parent-attributed gap incidents suppress duplicates, resolve and recur, and GraphQL refusal with 3824 remaining creates a global backoff without hiding the observed failure."
+    }
+  }
+}

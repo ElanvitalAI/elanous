@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56517-PROOF": {
+      "expect": "green",
+      "reason": "PR #56517 merges origin/main keeping LLM-KEY-ISSUER-CHECK-ALL-PROVIDERS green, clears the dropped old head, pins red/stale heads, and lands on a same-head green receipt.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

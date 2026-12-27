@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-51650-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-51650",
+      "reason": "The guardian scene succeeds with protected TMPDIR and fails closed if the system fallback is also protected."
+    }
+  }
+}

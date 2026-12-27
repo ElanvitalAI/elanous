@@ -1,7 +1,8 @@
 import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createReadStream, mkdtempSync, rmSync } from 'node:fs';
+import { createReadStream, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { debug } from '../debug/log.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { githubReadInstallation, type GithubAutomationTokenDeps } from '../auth/github-app-token.js';
@@ -10,6 +11,7 @@ import { gitText } from '../kit/compute-grant/spot-hq.js';
 import { collectChild } from './subagent-overflow-ssh.js';
 
 export type SpotApp = Omit<GithubAutomationTokenDeps, 'scope'>;
+export const SPOT_DAILY_BUNDLE_BYTES = 2_400_000;
 
 export function spotForge(origin: string) {
   const url = loadHqGitOffloadPolicy()?.mirror_seed.forge_url;
@@ -28,7 +30,8 @@ export function spotBase(repo: string, ref = 'refs/remotes/origin/main'): string
 // HQ sends only a one-use fetch input through SSH stdin. No credential in argv, checkout,
 // lease, capsule environment or result. Ignore worker URL rewrites and credential helpers.
 export async function readSpotBase(repo: string, origin: string, head: string, warm: string | undefined,
-  open: (script: string) => ChildProcessWithoutNullStreams, timeoutMs: number, app?: SpotApp) {
+  open: (script: string) => ChildProcessWithoutNullStreams, timeoutMs: number, app?: SpotApp,
+  onBundle?: (bytes: number) => void) {
   if (!/^[a-f0-9]{40}$/.test(head)) throw Error('Invalid spot head');
   const url = spotForge(origin);
   const grant = url && githubReadInstallation(url.split('/').at(-1)!.slice(0, -4), app);
@@ -69,6 +72,9 @@ git cat-file -e ${head}^{commit}`;
   try {
     gitText(repo, ['update-ref', ref, head]);
     gitText(repo, ['bundle', 'create', file, ref, '^' + common]);
+    const bytes = statSync(file).size;
+    const advisory = loadHqGitOffloadPolicy()?.spot_source?.bundle_advisory_bytes;
+    debug.log('spot-source', 'bundle', { bytes, advisory: advisory ?? null, oversized: advisory == null ? null : bytes > advisory });
     const child = open(`${init}
 cat > "$dir/base.bundle"
 GIT_ALLOW_PROTOCOL=file git fetch -q --no-tags --no-write-fetch-head "$dir/base.bundle" ${ref}
@@ -76,6 +82,7 @@ git cat-file -e ${head}^{commit}`);
     const [result] = await Promise.all([collectChild(child, null, { ...opts, keepStdin: true }),
       pipeline(createReadStream(file), child.stdin)]);
     if (result.code !== 0) throw Error('Spot incremental import failed');
+    onBundle?.(statSync(file).size);
     return 'increment';
   } finally {
     rmSync(dir, { recursive: true, force: true });

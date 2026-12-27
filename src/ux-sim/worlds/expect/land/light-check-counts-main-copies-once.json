@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LIGHT-CHECK-COUNTS-MAIN-COPIES-ONCE": {
+      "expect": "green",
+      "reason": "Two pull requests reuse the main scan and malformed cache entries are recomputed.",
+      "greenSince": "LIGHT-CHECK-COUNTS-MAIN-COPIES-ONCE"
+    }
+  }
+}

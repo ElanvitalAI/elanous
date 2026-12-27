@@ -3,18 +3,22 @@ import { sandboxInstall } from './resource-probes.js';
 import { debug } from '../../debug/log.js';
 import { decodeProbeOutput } from '../win-ps/ps51.js';
 import { isWindowsHost, readinessArgv, windowsProbe } from './windows.js';
+import { isOfficePc, judgeOffice, type OfficeReport } from './office.js';
 import { sweepWorkspaceGc, type WorkspaceGcPort, type GcPolicy } from '../../worker/capsule-workspace-gc.js';
 import { hostPath, hostPathShell } from '../../worker/host-layout.js';
 // kit/host-readiness/live — GUARDIAN's readiness sweep (HOST-READINESS-GATE · graphs/triggers/host-readiness.yaml).
 // Periodic graph: probe → apply eligible repairs → remeasure → registry row.
 import { authChecks, authProbeScript, restoreAuth, type AuthDoor } from './auth-restore.js';
 import { gatewayHost } from '../compute-grant/spot-hq.js';
+import { seenGenerationScript } from '../../hq/host-seen.js';
+import { hqSeenGenerationPath, ownHqGeneration } from '../../hq/hq.js';
 import { queueWork } from '../compute-grant/spot-work.js';
 import { tailnetIdentity, type ServerAddresses } from './server-address.js';
 import { brainProbe, usesRelay, repairs, type Apply } from './normalize.js';
 import { readFileSync } from 'node:fs';
 import { holderProbe, observeTabs } from './hand-tab.js';
-import { resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { relative, resolve } from 'node:path';
 import { terminateTree, TERMINATE_TREE_KILL_WAIT_MS } from '../../shell-primitive/terminate-tree.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import { spawn, spawnSync } from 'node:child_process';
@@ -49,18 +53,20 @@ export function originTipEpoch(policy: ReadinessPolicy): number | null {
 }
 
 /** RESOURCE-READINESS-CONTRACT: what the role probes compare against — the HQ's installed elanous ⊕ the contract's patch lag. */
-export interface RoleCtx { readonly hqVersion: string | null; readonly maxPatchLag: number; readonly main?: MainLine | null; readonly mostFresh?: boolean; readonly missedBuilds?: ReadonlyMap<string, string> }
+export interface RoleCtx { /** what the arbiter says this HQ is now · null = workers are only asked, nothing is written */ readonly hqGeneration?: number | null; readonly hqVersion: string | null; readonly maxPatchLag: number; readonly mirrorMaxMainAgeS?: number; readonly main?: MainLine | null; readonly mostFresh?: boolean; readonly missedBuilds?: ReadonlyMap<string, string> }
 export function liveRoleCtx(stateRoot = liveStateRoot()): RoleCtx {
-  let maxPatchLag = 0; let hqVersion: string | null = null;
-  try { maxPatchLag = (require('./contract.js') as typeof import('./contract.js')).loadReadinessContract().maxPatchLag; } catch { /* lag 0 = strictest */ }
+  let maxPatchLag = 0; let mirrorMaxMainAgeS: number | undefined; let hqVersion: string | null = null;
+  try { const contract = (require('./contract.js') as typeof import('./contract.js')).loadReadinessContract(); maxPatchLag = contract.maxPatchLag; mirrorMaxMainAgeS = contract.mirrorMaxMainAgeS; } catch { /* lag 0 = strictest */ }
   // the sweep runs from the HQ's installed package — its own package.json IS the HQ version (no child elanous spawn)
   try { const v = (JSON.parse(readFileSync(resolve(import.meta.dir, '../../../package.json'), 'utf8')) as { version?: unknown }).version; if (typeof v === 'string' && v) hqVersion = v; } catch { /* unmeasured */ }
   let main: MainLine | null = null;
   try { main = liveMainLine(loadReadinessPolicy().sweep.probeTimeoutS * 1000); } catch { /* unmeasured: the age of a copy is not judged */ }
-  return { hqVersion, maxPatchLag, main, missedBuilds: spotsLeftBehind(projectRail(readRailRows(stateRoot))) };
+  return { hqGeneration: ownHqGeneration(), hqVersion, maxPatchLag, mirrorMaxMainAgeS, main, missedBuilds: spotsLeftBehind(projectRail(readRailRows(stateRoot))) };
 }
 
 export interface SweepDeps {
+  /** OFFICE-PC-READINESS: ask an office PC over the relay · null = no answer. Absent = not connected, and the PC stays unmeasured. */
+  readonly office?: (host: string) => Promise<OfficeReport | null>;
   /** Servers the last sweep had no time for. They go first, before the ones whose verdict is about to run out. */
   readonly first?: readonly string[];
   /** A server that did not answer is asked once more in the same sweep, this long after its first try. Absent = asked in the next sweep. */
@@ -112,6 +118,7 @@ export interface HostSweepResult {
   readonly why: string;
   /** when the probe STARTED (ISO) — the measurement time the health-transition rule compares (r1d · OP 12-19) */
   readonly repoLagH?: number;
+  readonly hqGeneration?: number;
   readonly measuredAt: string;
 }
 /** TSC-SLOT-DEAD-LOCK: hosts whose type-check slot lock is older than any normal hold. */
@@ -126,7 +133,7 @@ const WORKER = new Set(['gate', 'test', 'test-shard', 'hand', 'review', 'browser
 /** Pure: the hosts a sweep measures — active, non-HQ workers the liveness pulse does not call unreachable. */
 export function sweepTargets(hosts: readonly HostFact[], policy?: ReadinessPolicy): HostFact[] {
   const target = (role: string) => WORKER.has(role) || !!policy?.roleChecks?.[role]?.length;
-  return hosts.filter(h => !h.hq && (h.state ?? 'active') === 'active' && h.health !== 'unhealthy' && (h.roles.some(target)
+  return hosts.filter(h => !h.hq && (h.state ?? 'active') === 'active' && h.health !== 'unhealthy' && (isOfficePc(h.tags, policy?.office) || h.roles.some(target)
     || h.tags?.some(t => t.startsWith('role:') && target(t.slice('role:'.length)))));
 }
 
@@ -151,9 +158,23 @@ const workspaceCleanup = (limitS: number) => `(
 )
 `;
 
+/** Only a server that takes implementation work is told; every other one is asked. */
+const tellGeneration = (d: Pick<SweepDeps, 'role'>, h: HostFact): string => seenGenerationScript(h.roles.includes('hand') || h.tags?.includes('role:hand') ? d.role?.hqGeneration ?? null : null, relative(homedir(), hqSeenGenerationPath({})));
+
+/** No answer is no verdict: the row keeps its age and runs out by itself. */
+const officeSilent = (h: HostFact, measuredAt: string, why: string): HostSweepResult =>
+  ({ host: h.host, kind: 'permanent', measuredAt, outcome: 'unreachable', failed: [], checks: [], why: `office PC: ${why}` });
+
 /** One host: probe → judge (no ledger write here · transient mirror ref and worktree are cleaned up). */
 export async function sweepHost(d: SweepDeps, h: HostFact): Promise<HostSweepResult> {
   const measuredAt = d.now().toISOString();
+  if (d.policy.office && isOfficePc(h.tags, d.policy.office)) {   // never ssh: HQ has no login on an office PC
+    const report = await d.office?.(h.host).catch(() => null);
+    if (!report) return officeSilent(h, measuredAt, d.office ? 'no answer over the relay' : 'the relay check is not connected');
+    const j = judgeOffice(report, d.policy.office);
+    return { host: h.host, kind: 'permanent', measuredAt, outcome: j.verdict, failed: j.failed, passed: j.passed, checks: j.checks,
+      why: j.checks.map(c => `${c.id} ${c.value}`).join(' · ') };
+  }
   const auth = d.apply && !usesRelay(h) ? '\n' + brainProbe(h) : '';
   if (d.workspaceGc) {
     const port = d.workspaceGc.port(h.host);
@@ -163,7 +184,7 @@ export async function sweepHost(d: SweepDeps, h: HostFact): Promise<HostSweepRes
   // Only a server that takes implementation work is changed; every other one (a customer's relay, a check lane) is only measured.
   const works = h.roles.includes('hand') || !!h.tags?.includes('role:hand');
   const cleanup = (works ? sandboxInstall : '') + (d.workspaceGc ? '' : workspaceCleanup(d.policy.sweep.cleanupTimeoutS));
-  const script = isWindowsHost(h.tags) ? windowsProbe(d.policy) : probeScript(d.policy, h.tags, usesRelay(h) ? [brainProbe(h)] : []) + '\n' + codexAccountsProbe + '\n' + authProbeScript(h, d.policy) + auth + (d.tabRoots ? '\n' + holderProbe : '') + '\n' + cleanup;
+  const script = isWindowsHost(h.tags) ? windowsProbe(d.policy) : probeScript(d.policy, h.tags, usesRelay(h) ? [brainProbe(h)] : []) + '\n' + tellGeneration(d, h) + '\n' + codexAccountsProbe + '\n' + authProbeScript(h, d.policy) + auth + (d.tabRoots ? '\n' + holderProbe : '') + '\n' + cleanup;
   let r = await d.ssh(h.host, script, d.policy.sweep.probeTimeoutS * 1000);
   if (!isWindowsHost(h.tags) && posixProbeFailed(r)) {
     const remaining = d.policy.sweep.probeTimeoutS * 1000 - (r.endMs - r.startMs);
@@ -179,7 +200,8 @@ export async function sweepHost(d: SweepDeps, h: HostFact): Promise<HostSweepRes
 // The guardian pulse is synchronous. Share the periodic sweep's probe, verdict and row rules.
 export function sweepHostSync(d: Pick<SweepDeps, 'policy' | 'done' | 'now' | 'tipEpoch' | 'role' | 'addresses'>, h: HostFact, ssh = liveSshSync): HostSweepResult {
   const measuredAt = d.now().toISOString();
-  let r = ssh(h.host, isWindowsHost(h.tags) ? windowsProbe(d.policy) : probeScript(d.policy, h.tags, usesRelay(h) ? [brainProbe(h)] : []) + '\n' + codexAccountsProbe, d.policy.sweep.probeTimeoutS * 1000);
+  if (isOfficePc(h.tags, d.policy.office)) return officeSilent(h, measuredAt, 'measured by the periodic sweep');
+  let r = ssh(h.host, isWindowsHost(h.tags) ? windowsProbe(d.policy) : probeScript(d.policy, h.tags, usesRelay(h) ? [brainProbe(h)] : []) + '\n' + tellGeneration(d, h) + '\n' + codexAccountsProbe, d.policy.sweep.probeTimeoutS * 1000);
   if (!isWindowsHost(h.tags) && posixProbeFailed(r)) {
     const remaining = d.policy.sweep.probeTimeoutS * 1000 - (r.endMs - r.startMs);
     if (remaining > 0) {
@@ -236,7 +258,8 @@ function judgeHost(d: Pick<SweepDeps, 'moment' | 'policy' | 'done' | 'tipEpoch' 
   const kb = Number(lines.mission_scratch_kb);
   const overLimit = Number.isSafeInteger(kb) && kb > d.policy.scratchMaxMiB * 1024;
   const mainOld = mainCopyDue(behindMain(lines, d.role?.main), d.policy.mainCopy);
-  return { host: h.host, kind, measuredAt, ...(mainOld && { mainOld }), ...(lines.tsc_lock && { tscLock: lines.tsc_lock }), ...(overLimit && { staleMissionScratchKiB: kb }), ...(mirrorFailure && { mirrorFailure }), ...(brainCopyWatch && { brainCopyWatch, brainLease, ...(lines.brain_copy_used && { brainCopyUsed: lines.brain_copy_used }) }), ...(brainAuth === 'ok' || brainAuth === 'missing' ? { brainAuth } : {}), diskPercent: Number(lines.disk_percent), outcome: j.verdict, repoLagH: j.repoLagH, failed: j.failed, passed: brainAuth === 'ok' ? [...j.passed, 'brain_auth'] : j.passed, checks: j.checks, why: j.verdict === 'ready' ? 'all required checks passed' : `failed: ${j.failed.join(',')}` };
+  const seenHq = /^\d+$/.test(lines.hq_generation ?? '') ? Number(lines.hq_generation) : undefined;
+  return { host: h.host, kind, measuredAt, ...(seenHq !== undefined && Number.isSafeInteger(seenHq) && { hqGeneration: seenHq }), ...(mainOld && { mainOld }), ...(lines.tsc_lock && { tscLock: lines.tsc_lock }), ...(overLimit && { staleMissionScratchKiB: kb }), ...(mirrorFailure && { mirrorFailure }), ...(brainCopyWatch && { brainCopyWatch, brainLease, ...(lines.brain_copy_used && { brainCopyUsed: lines.brain_copy_used }) }), ...(brainAuth === 'ok' || brainAuth === 'missing' ? { brainAuth } : {}), diskPercent: Number(lines.disk_percent), outcome: j.verdict, repoLagH: j.repoLagH, failed: j.failed, passed: brainAuth === 'ok' ? [...j.passed, 'brain_auth'] : j.passed, checks: j.checks, why: j.verdict === 'ready' ? 'all required checks passed' : `failed: ${j.failed.join(',')}` };
 }
 
 // Renew on the last scheduled probe at or before half-life. If the window is shorter
@@ -246,16 +269,24 @@ export function rowFor(r: HostSweepResult, fact: Partial<HostFact> | undefined,
   const at = r.measuredAt;
   if (r.outcome === 'unreachable') return null;
   const prev = fact ? readinessCurrent(fact) : undefined;
+  if (prev?.verdict === 'not-ready' && prev.failed.includes('repo_fresh')
+    && !r.checks.some(c => c.id === 'repo_fresh' && c.ok)) {
+    r = { ...r, outcome: 'not-ready', failed: [...new Set([...r.failed, 'repo_fresh'])], why: 'failed: repo_fresh (no fresh measurement)' };
+  }
+  // Reassignment widens the outcome type; transport failures never produce rows.
+  if (r.outcome === 'unreachable') return null;
   const notReadySince = r.outcome === 'not-ready'
     ? (prev?.verdict === 'not-ready' ? (prev.notReadySince ?? prev.at) : at)
     : undefined;
-  const row: ReadinessRow = { verdict: r.outcome, at, ...(notReadySince !== undefined && { notReadySince }), ...(r.repoLagH !== undefined && { repoLagH: r.repoLagH }), failed: [...r.failed], ...(r.passed ? { passed: [...r.passed] } : {}), kind: r.kind, reason: r.why.slice(0, 300) };
+  const row: ReadinessRow = { verdict: r.outcome, at, ...(notReadySince !== undefined && { notReadySince }), ...(r.repoLagH !== undefined && { repoLagH: r.repoLagH }), ...(r.hqGeneration !== undefined && { hqGeneration: r.hqGeneration }), failed: [...r.failed], ...(r.passed ? { passed: [...r.passed] } : {}), kind: r.kind, reason: r.why.slice(0, 300) };
   const kind = resourceKindOf(r.kind === 'relay', fact?.paid);
   const tierAge = policy.lifecycle?.get(kind)?.verdictMaxAgeS;
-  const maxAgeS = tierAge === undefined ? undefined : Math.min(tierAge, ...(policy.capabilityAge?.values() ?? []));
+  // OFFICE-PC-READINESS: placement drops an office row at its own max age, so its half-life counts here too.
+  const ages = [tierAge ?? 0, ...(policy.capabilityAge?.values() ?? []), ...(isOfficePc(fact?.tags, policy.office) ? [policy.office!.maxAgeS] : [])];
+  const maxAgeS = Math.min(...ages);   // no lifecycle: 0, every measurement lands
   const ageMs = prev ? Date.parse(at) - Date.parse(prev.at) : Infinity;
-  const halfMs = maxAgeS === undefined ? 0 : maxAgeS * 1000 / 2;
-  if (!force && prev && prev.repoLagH === row.repoLagH && prev.verdict === row.verdict && prev.failed.join(',') === row.failed.join(',') && (prev.passed ?? []).join(',') === (row.passed ?? []).join(',')
+  const halfMs = maxAgeS * 1000 / 2;
+  if (!force && prev && prev.repoLagH === row.repoLagH && prev.hqGeneration === row.hqGeneration && prev.verdict === row.verdict && prev.failed.join(',') === row.failed.join(',') && (prev.passed ?? []).join(',') === (row.passed ?? []).join(',')
     && ageMs < halfMs && ageMs + (policy.sweepIntervalMs ?? 0) <= halfMs) return null;
   return row;
 }
@@ -277,7 +308,8 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
   for (const h of sweepTargets(d.hosts, d.policy)) {
     const row = readinessCurrent(h);
     const life = d.policy.lifecycle?.get(hostKindOf(h, d.done));
-    const remaining = row?.verdict === 'ready' && life ? Date.parse(row.at) + life.verdictMaxAgeS * 1000 - now : NaN;
+    const maxAgeS = Math.min(life?.verdictMaxAgeS ?? Infinity, isOfficePc(h.tags, d.policy.office) ? d.policy.office!.maxAgeS : Infinity);
+    const remaining = row?.verdict === 'ready' && maxAgeS < Infinity ? Date.parse(row.at) + maxAgeS * 1000 - now : NaN;
     (remaining >= 0 && remaining <= (d.policy.sweepIntervalMs ?? 0) ? urgent : regular).push(h);
   }
   const all = [...urgent, ...regular], owedTurn = (d.first ?? []).flatMap(name => all.find(h => h.host === name) ?? []);
@@ -351,9 +383,12 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
       ? { ...verdict, probeHealthRevision: h.registryHealthRevision } : verdict;
     // a failed write is this host's only (the others still land) · not counted as written → the next sweep writes it again
     if (row) { try { const n = d.writeRows([{ host: r.host, row }]); if (n > 0) { written += n; changed.push(r.host); } else writeFailed.push(`${r.host}: refused`); } catch (e) { writeFailed.push(`${r.host}: ${(e as Error).message.slice(0, 120)}`); } }
-    if (d.inboxRoot && !r.brainCopyWatch && r.outcome !== 'unreachable') try {
+    const mirrorRenewed = !r.mirrorFailure && r.brainAuth === 'ok' && r.passed?.includes('codex_mirror');
+    if (d.inboxRoot && r.outcome !== 'unreachable' && (!r.brainCopyWatch || mirrorRenewed)) try {
       for (const open of failures(d.inboxRoot)) {
-        if (open.closed === undefined && open.kind === 'host' && open.ref === h.host && open.line === watchLine) {
+        if (open.closed !== undefined || open.kind !== 'host' || open.ref !== h.host) continue;
+        if ((!r.brainCopyWatch && open.line === watchLine)
+          || (mirrorRenewed && /^Codex CLI mirror (?:expired|revoked|invalid)\. Renew on the owner host\.$/u.test(open.line))) {
           await closeFailure(open.id, `host ready ${h.host}`, d.inboxRoot, now).catch(() => {}); // needs a host that is ready; else the row waits
         }
       }

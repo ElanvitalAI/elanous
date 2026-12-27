@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-ROW-KEEPS-SCENE-DIGEST
+    module: src/ux-sim/sim-world/supervisors/JUDGE-ROW-KEEPS-SCENE-DIGEST.ts

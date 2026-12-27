@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AUD-PRIMARY-KPI-WORLD-CROSSCHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The primary KPI overrides a green control KPI and a healthy world remains healthy."
+    }
+  }
+}

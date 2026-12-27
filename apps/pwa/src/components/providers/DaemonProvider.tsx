@@ -1,6 +1,8 @@
 'use client';
 
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { FeatureViewer } from '../../../../../src/members/feature-access-rules';
+import { FEATURE_VIEWER_FRESH_MS } from '../../../../../src/members/feature-viewer-policy';
 import {
   loadDaemonConfig,
   saveDaemonConfig,
@@ -10,6 +12,7 @@ import { DaemonHealthController } from '@/lib/daemon-health';
 import { chatProjectId, ensureSessionId, rememberSessionId } from '@/lib/daemon-session';
 import { DaemonClient } from '@/lib/daemon-client';
 import { debugLog } from '@/lib/debug';
+import { subscribeFeatureViewerChanges } from '@/lib/feature-viewer-events';
 
 /** r2 mustFix — 데몬 부재·복구를 버튼 상태에 반영하는 가용성 재탐침 주기. */
 const DAEMON_HEALTH_POLL_MS = 15000;
@@ -27,6 +30,7 @@ interface DaemonContextValue {
    *  응답은 세대 가드로 폐기). 선택형(optional)이라
    *  이 필드를 모르는 기존 소비자는 그대로 동작한다. */
   daemonAvailable?: boolean;
+  featureViewer?: FeatureViewer;
 }
 
 /** Internal context handle. Exported so opt-in consumers (e.g.
@@ -58,6 +62,8 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
   // [PWA-INTAKE-N1-N5A-N6A] self-review must3 — 데몬 가용성.
   // 미확인(false)으로 시작해 health 탐침 결과로 갱신한다(15초 간격 재탐침).
   const [daemonAvailable, setDaemonAvailable] = useState(false);
+  const [featureViewer, setFeatureViewer] = useState<FeatureViewer>({});
+  const memberUntil = useRef(0); // 출처: zero means no server-verified membership has been received.
   // r3 mustFix — 탐침 세대 가드 컨트롤러(설정 변경 동기 무효화 · 겹친 탐침의
   // 늦은 응답 폐기). 순수 로직 원문·시험: lib/daemon-health(.test).ts
   const health = useMemo(
@@ -96,6 +102,48 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(poll);
   }, [client, health, config.baseUrl, config.token]);
 
+  // One background refresh serves every menu. The first paint never waits for membership.
+  useEffect(() => {
+    if (!config.baseUrl) { memberUntil.current = 0; setFeatureViewer({}); return; } // 출처: zero means no server-verified membership.
+    let active = true;
+    let generation = 0; // 출처: start the request generation before the first refresh.
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const updateViewer = (next: FeatureViewer) => setFeatureViewer(previous =>
+      !!previous.member === !!next.member && !!previous.company === !!next.company ? previous : next);
+    const scheduleExpiry = () => {
+      if (expiryTimer) clearTimeout(expiryTimer);
+      const remaining = memberUntil.current - Date.now();
+      if (remaining <= 0) return; // 출처: zero means the membership has already expired.
+      const maxTimeout = 2_147_483_647; // 출처: browser setTimeout signed 32-bit limit.
+      expiryTimer = setTimeout(() => {
+        if (!active) return;
+        if (memberUntil.current <= Date.now()) updateViewer({ member: false, company: false });
+        else scheduleExpiry();
+      }, Math.min(remaining, maxTimeout));
+    };
+    const refresh = async () => {
+      const ticket = ++generation;
+      try {
+        const response = await client.fetchResponse('/v1/feature-viewer');
+        if (!response.ok) throw new Error('viewer unavailable');
+        const value: unknown = await response.json();
+        if (!value || typeof value !== 'object') throw new Error('invalid viewer');
+        if (!active || ticket !== generation) return;
+        const until = (value as { memberUntil?: unknown }).memberUntil;
+        memberUntil.current = typeof until === 'number' ? until : 0; // 출처: zero means no server-verified expiry.
+        const member = (value as { member?: unknown }).member === true && memberUntil.current > Date.now();
+        updateViewer({ member, company: member && (value as { company?: unknown }).company === true });
+        scheduleExpiry();
+      } catch { if (active && ticket === generation) updateViewer({ member: memberUntil.current > Date.now(), company: false }); }
+    };
+    void refresh();
+    const timer = setInterval(refresh, FEATURE_VIEWER_FRESH_MS);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('elanous:member-session-changed', refresh);
+    const stopEvents = subscribeFeatureViewerChanges(client, refresh);
+    return () => { active = false; clearInterval(timer); if (expiryTimer) clearTimeout(expiryTimer); stopEvents(); window.removeEventListener('focus', refresh); window.removeEventListener('elanous:member-session-changed', refresh); };
+  }, [client, config.baseUrl, config.token]);
+
   // Image-pipeline followup #2 (2026-05-05) — cross-tab sessionId sync.
   // localStorage is shared across same-origin tabs, but mutating it in
   // one tab does NOT update React state in another. The `storage`
@@ -115,6 +163,7 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
         client.updateConfig(cfg);
         // r3 mustFix — 다른 탭에서 설정이 바뀌어도 같은 규칙: 동기 무효화 후 재탐침.
         health.invalidateSync();
+        memberUntil.current = 0; setFeatureViewer({}); // 출처: zero clears the previous account's membership.
         setConfigState(cfg);
         debugLog('webterm.provider.daemon.config-cross-tab', { key: e.key, hasToken: !!cfg.token });
         return;
@@ -147,6 +196,7 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
       (next.token !== undefined && next.token !== config.token)
     ) {
       health.invalidateSync();
+      memberUntil.current = 0; setFeatureViewer({}); // 출처: zero clears the previous account's membership.
     }
     setConfigState((prev) => {
       const merged = { ...prev, ...next };
@@ -164,8 +214,8 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
   };
 
   const value = useMemo<DaemonContextValue>(
-    () => ({ config, setConfig, client, sessionId, setSessionId, daemonAvailable }),
-    [config, client, sessionId, daemonAvailable],
+    () => ({ config, setConfig, client, sessionId, setSessionId, daemonAvailable, featureViewer }),
+    [config, client, sessionId, daemonAvailable, featureViewer],
   );
 
   return <DaemonContext.Provider value={value}>{children}</DaemonContext.Provider>;

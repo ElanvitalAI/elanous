@@ -32,6 +32,21 @@ test('red shard retains the measured host for attribution', async () => {
   expect(result.redHosts).toEqual({ tsc: 'actual' });
 });
 
+test('an unknown worker does not create a red streak or implicate the assigned host', async () => {
+  const rows: Record<string, unknown>[] = [];
+  const check = createTrainCheck({
+    check: async () => ({ verdict: 'green', detail: '' }),
+    shards: {
+      pool: async () => [{ host: 'assigned', spot: false }],
+      run: async () => ({ verdict: 'red', detail: 'failed', signature: 'failure', measuredHost: null }),
+    },
+    now: () => 0,
+    ledger: row => rows.push(row),
+  }, { check: { shards: ['tsc'], avoidHosts: [], infraRed: [], hostRedStreak: 1 } } as unknown as LandTrainPolicy);
+  expect(await check('candidate', 'base', [], false)).toMatchObject({ verdict: 'red', redHosts: {} });
+  expect(rows[0]).toMatchObject({ event: 'train.shard', host: null });
+});
+
 // FU-RECOVERY-B1676FA4DB22B685901D-86: tsc for car 49250 went red on one spot host and green on two others («Host environment suspected»)
 const car49250 = { pr: 49250, head: '0769841387cf3aa710623f7b6bc1bbc5fe6807c8', receipt: 'pregate-49250' } as never;
 function dissentCheck(verdicts: Record<string, 'red' | 'green'>, failed: string[][], ledger: Record<string, unknown>[], history: Record<string, unknown>[] = []) {

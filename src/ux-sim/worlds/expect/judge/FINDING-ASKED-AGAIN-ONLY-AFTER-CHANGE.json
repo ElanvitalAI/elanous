@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/FINDING-ASKED-AGAIN-ONLY-AFTER-CHANGE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A later landing that changed the named place ends a finding; a second question about unchanged code is refused."
+    }
+  }
+}

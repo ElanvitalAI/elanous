@@ -4,7 +4,7 @@ import { liveGoalBrief } from '../op-phase/goal-live.js';
 import type { VoiceLlm } from '../../loop-agent/runtime.js';
 import { join } from 'node:path';
 import type { PaneRow, RegistryWorkerRow } from './discovery.js';
-import { appendJsonl, fileReceipt, missingOrgansPath, pickOutcomesPath, writeContractFile, type BuildFacts, type ElanOrganDeps } from './index.js';
+import { appendJsonl, fileReceipt, missingOrgansPath, pickOutcomesPath, writeContractFile, type ElanOrganDeps } from './index.js';
 
 /** The judge LLM of `model`: an ACP ref (`agy:…` · `claude:…`) runs on the vendor's ACP CLI (llm.ts getProvider) · anything else is
  *  a uses.yaml loop-voice grade or a route id (role-llm agentVoiceLlm — the same pacing · pay conditions · fallbacks inside the
@@ -31,35 +31,8 @@ export function liveElanBrain(agentId: string, model: string, timeoutMs: number)
   return { async complete(system, user) { return { ...await voice.complete(system, user), runtime: 'role-llm' }; } };
 }
 
-/** ELAN-INTELLIGENCE-CONTRACT (c) activation proof — the sha this process loaded, read once on this module's first load. A
- *  module loaded after the install may already read the newer sha while the process still runs older code, so that capture
- *  only counts when it happened before the deploy time (or the process itself started after the deploy) — otherwise the sha is
- *  unknown and the start time decides (a process started before the deploy runs the old build). Never invented. */
-const PROCESS_STARTED_MS = Date.now() - process.uptime() * 1000;
-const LOADED_AT_MS = Date.now();
-let loadedSha: string | null | undefined;
-function capturedSha(): string | null {
-  if (loadedSha !== undefined) return loadedSha;
-  try { loadedSha = (require('../../version/code-revision.js') as typeof import('../../version/code-revision.js')).codeRevision() ?? null; } catch { loadedSha = null; }
-  return loadedSha;
-}
-capturedSha();
-const runningSha = (deployedAtMs: number | null): string | null =>
-  deployedAtMs !== null && LOADED_AT_MS > deployedAtMs && PROCESS_STARTED_MS < deployedAtMs ? null : capturedSha();
-
-/** The running build vs the installed one (deployed sha = what the code root says now · deployed at = its package.json mtime). */
-export function liveBuildFacts(): BuildFacts | null {
-  try {
-    const cr = require('../../version/code-revision.js') as typeof import('../../version/code-revision.js');
-    const { statSync } = require('node:fs') as typeof import('node:fs');
-    const { fileURLToPath } = require('node:url') as typeof import('node:url');
-    const root = fileURLToPath(new URL('../../..', import.meta.url));
-    const deployedSha = cr.codeRevision() ?? null;
-    let deployedAtMs: number | null = null;
-    try { deployedAtMs = statSync(join(root, 'package.json')).mtimeMs; } catch { deployedAtMs = null; }
-    return { runningSha: runningSha(deployedAtMs), startedAtMs: PROCESS_STARTED_MS, deployedSha, deployedAtMs };
-  } catch { return null; }
-}
+export { liveBuildFacts } from '../../version/live-build-facts.js';
+import { liveBuildFacts } from '../../version/live-build-facts.js';
 
 /** `address` = the Elan's mail address (agent.yaml identity.address) — the owner name pipeline-check.yaml stages[] use · absent = the id. */
 export function liveElanOrganDeps(agentId: string, stateRoot: string, existence: string, address: string = agentId.toUpperCase()): ElanOrganDeps {

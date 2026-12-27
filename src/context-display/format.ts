@@ -90,6 +90,9 @@ export function formatContextSummary(opts: FormatContextOpts = {}): FormattedCon
   } else {
     lines.push('Latest: (no LLM calls captured yet this session)');
   }
+  if (ctxPct === undefined) {
+    lines.push('  ctx  모름 (brain size unavailable)');
+  }
 
   // ② Session aggregate
   if (session.callCount > 0) {

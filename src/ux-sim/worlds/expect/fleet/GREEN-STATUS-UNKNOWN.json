@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/GREEN-STATUS-UNKNOWN":{"expect":"green","greenSince":"2026-12-25","reason":"A missing, broken or old file is named, and no number is made up for it."}}}

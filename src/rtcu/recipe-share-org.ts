@@ -45,7 +45,11 @@ export async function exchangeRecipe(action: 'share' | 'import', name: string,
       headers: { authorization: `Bearer ${session.sessionToken}`, 'content-type': 'application/json' },
       redirect: 'error', signal: AbortSignal.timeout(timeout) }));
   } catch { return fail(); }
-  if (!response.ok) return fail();
+  if (!response.ok) {
+    const refusal = await response.json().catch(() => null) as { error?: unknown } | null;
+    if (refusal?.error === 'company-feature-paused') throw new Error('Sharing with your company is not ready yet.');
+    return fail();
+  }
   if (payload) {
     debug.log('browser.demo', 'recipe-shared', { org, digest });
     return { digest };

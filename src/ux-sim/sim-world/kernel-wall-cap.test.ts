@@ -39,6 +39,16 @@ describe('SIM-RUNNER-WALL-CAP', () => {
     expect(error?.message).toContain('memory/HANG');
   });
 
+  test('sandbox runner receives config as an argument, not the retired environment variable', async () => {
+    const root = scratch();
+    const runner = join(root, 'config-runner.ts');
+    writeFileSync(runner, `if (process.env.ELANOUS_CONFIG_DIR !== undefined) throw new Error('retired env leaked');\n`
+      + `if (process.argv.at(-2) !== '--config-dir' || process.argv.at(-1) !== ${JSON.stringify(join(root, 'config'))}) throw new Error('config argument missing');\n`
+      + `console.log(JSON.stringify({ rows: [], events: [] }));\n`);
+    const out = await runPackInSandbox(request, root, { ELANOUS_CONFIG_DIR: join(root, 'wrong') }, 30_000, runner, join(root, 'config'));
+    expect(out.rows).toEqual([]);
+  });
+
   test('a runner that finishes inside the cap is not touched', async () => {
     const root = scratch();
     const quick = join(root, 'quick-runner.ts');

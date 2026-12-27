@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FLEET-PR-TITLE-IS-THE-GOAL-HEADING
+    module: src/ux-sim/sim-world/supervisors/fleet-pr-title-is-the-goal-heading.ts

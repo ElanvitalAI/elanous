@@ -67,6 +67,7 @@ card:
     - crown-draft
     - reopen
     - unanswered   # PRESCRIPTION-TO-OWNER-KPI ②: an ask with a reply duty past its deadline, no answer → one «미회신» row to its writer (graphs/policies/prescription-mail.yaml)
+    - downline-deputy   # COS-DOWNLINE-SILENCE-DEPUTY: downline 4 owners breach + 3-tick silence → 1-line request to liaison deputy
   wake_events:
     - OP 앞 새 우편(초인종 {stateRoot}/msg/inbox/OP.bell)
     - 내 앞 새 우편·✋(초인종 {stateRoot}/msg/inbox/COS.bell · LOOP-TAB-PARITY — 탭이 물으면 다음 틱이 바로 읽고 답한다)
@@ -110,6 +111,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn() ·
   thread_calibrate_lag_target_min: 70 # KPI: calibration thread lag (oldest outstanding dry-run job · newest calibration past every_min 60)
   thread_backlog_ticks: 3             # a thread over its lag target this many ticks in a row → one incident to threads.incident_owner
   cos_stall_after_min: 15             # no main tick this long = COS stopped → RUN-DOCTOR incident (kit/loop-threads stalledLoopAgents) · = cos-door stale_after_min
+  downline_silence_ticks: 3           # COS-DOWNLINE-SILENCE-DEPUTY: downline 4 owners (REVIEW-LOOP·JUDGE-BUTLER·GATE-DESK·TRAIN-MANAGER) breach + acted=0 ticks → deputy handoff
   op_inbound_total_per_day_max: 100   # KPI (DECISION-TIERS §11 맹점): OP's whole box per day (stored recipient OP · COS-forwarded rows excluded) · 12-02 ≈ 440
   stage_balance_breaches_max: 0        # KPI (PIPELINE-RNR-ONE-STREAM): pipeline stages whose wait ÷ slot stayed over the contract balance for its sustain window
   cooldown_min: 2                     # one card / one close batch per recipient per this window (answers · briefs are per mail)
@@ -239,10 +241,11 @@ actions:   # v3 plan: the card rights as plan choices
   - { id: crown-draft, channel: mail, target: l0, serves: [op_inbound_decision_ratio], cost: $policies.cost_act }
   - { id: reopen, channel: self, target: self, serves: [op_queue_depth], cost: $policies.cost_act }
   - { id: unanswered, channel: mail, target: l0, serves: [op_inbound_decision_ratio], cost: $policies.cost_act }   # PRESCRIPTION-TO-OWNER-KPI ②
+  - { id: downline-deputy, channel: mail, target: receiver, serves: [stage_balance_breaches], cost: $policies.cost_act }   # COS-DOWNLINE-SILENCE-DEPUTY
 execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — it answers, folds, briefs and closes itself (inside the pack's authority.answer_rules)
-  executes: [answer, delegate, forward, brief, fold, close, crown-draft, unanswered]
-  undo: { answer: reopen, delegate: reopen, forward: observe-only, brief: reopen, fold: reopen, close: reopen, crown-draft: observe-only, unanswered: observe-only }
-  limits: [max_per_tick, cooldown_min, jev_calls_per_tick, brief_llm_per_hour, crown_drafts_per_tick, op_inbound_from_cos_per_hour_max, bundle_guarantee_min, brief_window_min, brief_overdue_min, fold_guarantee_min, tick_budget_sec, heavy_floor_sec, items_per_tick_max, info_consume_after_min, thread_classify_budget_sec, thread_delegate_budget_sec, thread_delegate_items_max, thread_backlog_ticks, cos_stall_after_min]
+  executes: [answer, delegate, forward, brief, fold, close, crown-draft, unanswered, downline-deputy]
+  undo: { answer: reopen, delegate: reopen, forward: observe-only, brief: reopen, fold: reopen, close: reopen, crown-draft: observe-only, unanswered: observe-only, downline-deputy: observe-only }
+  limits: [max_per_tick, cooldown_min, jev_calls_per_tick, brief_llm_per_hour, crown_drafts_per_tick, op_inbound_from_cos_per_hour_max, bundle_guarantee_min, brief_window_min, brief_overdue_min, fold_guarantee_min, tick_budget_sec, heavy_floor_sec, items_per_tick_max, info_consume_after_min, thread_classify_budget_sec, thread_delegate_budget_sec, thread_delegate_items_max, thread_backlog_ticks, cos_stall_after_min, downline_silence_ticks]
   respect_hold: true
 voice:   # «OP 대기열 어때?» — one LLM turn when spoken to (role router · coordinator) · facts = the queue lines
   channel: loop:steward-mail

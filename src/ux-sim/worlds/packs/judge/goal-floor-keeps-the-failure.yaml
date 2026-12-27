@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: GOAL-FLOOR-KEEPS-THE-FAILURE
+    module: src/ux-sim/sim-world/judge/goal-floor-keeps-the-failure.ts

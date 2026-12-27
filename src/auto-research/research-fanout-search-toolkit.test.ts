@@ -22,9 +22,9 @@ test('fan-out child gets the read-only search extras next to OmniSearch, and the
     }),
   });
   await worker({ id: 'a1', label: 'Angle', instruction: 'look' } as never, 'question', new AbortController().signal);
-  expect(seenOpts.hostTools!.map((t) => t.name)).toEqual(['OmniSearch', 'Glob', 'Grep', 'Read', 'ListDir', 'DirectiveSearch', 'DocsSearch', 'BrowserRead', 'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot']);
+  expect(seenOpts.hostTools!.map((t) => t.name)).toEqual(['OmniSearch', 'Glob', 'Grep', 'Read', 'ListDir', 'DirectiveSearch', 'DocsSearch', 'BrowserRead', 'desktop_browser_steps', 'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot']);
   const def = seenOpts.resolveAgentDef!();
-  expect(def.tools).toEqual(['OmniSearch', 'Glob', 'Grep', 'Read', 'ListDir', 'DirectiveSearch', 'DocsSearch', 'BrowserRead', 'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot']);
+  expect(def.tools).toEqual(['OmniSearch', 'Glob', 'Grep', 'Read', 'ListDir', 'DirectiveSearch', 'DocsSearch', 'BrowserRead', 'desktop_browser_steps', 'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot']);
   expect(def.permissionMode).toBe('read-only');
   expect(localCalls).toEqual(['DocsSearch']);
   await expect(seenOpts.dispatchTool!('Bash', {})).rejects.toThrow('research agent tool is not permitted: Bash');
@@ -36,6 +36,7 @@ test('createResearchSubagent registers successful BrowserRead and browser door U
   const doorUrl = 'https://browser-only.example.test/snapshot';
   const failedDoorUrl = 'https://browser-only.example.test/door-error';
   const navigationOnlyUrl = 'https://browser-only.example.test/not-read';
+  const listReadUrl = 'https://browser-only.example.test/read-in-a-list';
   _resetWebFetchCache();
   setBrowserRuntimeDeps({
     getClient: async () => null,
@@ -67,6 +68,11 @@ test('createResearchSubagent registers successful BrowserRead and browser door U
         }),
         remote: async (_host, verb, input) => {
           if (verb === 'open' && input?.url === failedDoorUrl) return { ok: false, url: failedDoorUrl, code: 'door-error' };
+          // The list read one page and then moved on to another one, where it stopped.
+          if (verb === 'steps') return { ok: false, code: 'steps-stopped', stoppedAt: 2, state: { url: navigationOnlyUrl }, results: [
+            { index: 0, verb: 'read', result: { ok: true, url: listReadUrl, title: 'Read in a list', values: { fact: 'one' } } },
+            { index: 1, verb: 'open', result: { ok: true, url: navigationOnlyUrl } },
+            { index: 2, verb: 'read', result: { ok: false, code: 'not-found', url: navigationOnlyUrl } }] };
           if (verb === 'open' || verb === 'state') return { ok: true, url: navigationOnlyUrl, title: 'Not read' };
           return { ok: true, url: doorUrl, title: 'Door Page', snapshot: 'Door snapshot' };
         },
@@ -78,6 +84,7 @@ test('createResearchSubagent registers successful BrowserRead and browser door U
         await opts.dispatchTool!('desktop_browser_open', { url: navigationOnlyUrl });
         await opts.dispatchTool!('desktop_browser_state', {});
         await opts.dispatchTool!('desktop_browser_snapshot', {});
+        await opts.dispatchTool!('desktop_browser_steps', { steps: [{ verb: 'read', args: { selectors: { fact: '#fact' } } }, { verb: 'open', args: { url: navigationOnlyUrl } }, { verb: 'read', args: { selectors: { fact: '#fact' } } }] });
         const output = citeFailed
           ? `Claim from [Failed](${failedFetchUrl}).`
           : `Claim 1 from [Fetched](${fetchUrl}).\nClaim 2 from [Door](${doorUrl}).`;
@@ -91,11 +98,11 @@ test('createResearchSubagent registers successful BrowserRead and browser door U
       new AbortController().signal,
     );
     expect(workerRes.verified).toBe(true);
-    expect(workerRes.sources?.map((s) => s.url)).toEqual([fetchUrl, doorUrl]);
+    expect(workerRes.sources?.map((s) => s.url)).toEqual([fetchUrl, doorUrl, listReadUrl]);
 
     const fanout = await runResearchFanout('question', createResearchSubagent(makeDeps(false)));
     expect(fanout.angles.filter((a) => a.status === 'complete')).toHaveLength(3);
-    expect(fanout.angles.reduce((n, a) => n + a.sources.length, 0)).toBe(6);
+    expect(fanout.angles.reduce((n, a) => n + a.sources.length, 0)).toBe(9);
 
     const badRes = await createResearchSubagent(makeDeps(true))(
       { id: 'primary-data', label: 'Primary', instruction: 'check' },
@@ -103,7 +110,7 @@ test('createResearchSubagent registers successful BrowserRead and browser door U
       new AbortController().signal,
     );
     expect(badRes.verified).toBe(false);
-    expect(badRes.sources?.map((s) => s.url)).toEqual([fetchUrl, doorUrl]);
+    expect(badRes.sources?.map((s) => s.url)).toEqual([fetchUrl, doorUrl, listReadUrl]);
   } finally {
     _resetWebFetchCache();
     _resetBrowserRuntimeDepsForTest();

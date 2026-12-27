@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56819-PROOF": {
+      "expect": "green",
+      "reason": "The original harness-child scene exercises real failure-driven body routing, local tabs and reviewed-head admission.",
+      "greenSince": "CHILD-HARNESS-SECOND-BODY-RED-1226"
+    }
+  }
+}

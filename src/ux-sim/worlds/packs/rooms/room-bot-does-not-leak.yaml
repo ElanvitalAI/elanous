@@ -1,0 +1,5 @@
+schema: 1
+world: rooms
+scenarios:
+  - id: ROOM-BOT-DOES-NOT-LEAK
+    module: src/ux-sim/sim-world/rooms/room-bot-does-not-leak.ts

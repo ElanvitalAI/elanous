@@ -73,7 +73,7 @@ export function discoverHarnessGcRepos(root: string, expired: () => boolean = ()
   const halt = (): boolean => { if (!stopped && expired()) stopped = true; return stopped; };
   const done = () => ({ repos: [...repos].sort(), undiscoverable, ...(stopped ? { stopped } : {}) });
   const children = (path: string): string[] => readdirSync(path, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory()).map((entry) => join(path, entry.name));
+    .filter((entry) => entry.isDirectory()).map((entry) => join(path, entry.name)).sort();
   let scopes: string[];
   if (halt()) return done();
   try { scopes = children(root); }

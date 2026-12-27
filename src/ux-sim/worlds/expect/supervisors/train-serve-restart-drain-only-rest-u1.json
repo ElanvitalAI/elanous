@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY-REST-U1": {
+      "expect": "green",
+      "reason": "Restart drains three active trains without boarding another and keeps parked queue records.",
+      "greenSince": "TRAIN-SERVE-RESTART-DRAIN-ONLY-REST-U1"
+    }
+  }
+}

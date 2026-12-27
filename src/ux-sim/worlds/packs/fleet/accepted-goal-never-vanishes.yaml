@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ACCEPTED-GOAL-NEVER-VANISHES
+    module: src/ux-sim/sim-world/fleet/accepted-goal-never-vanishes.ts

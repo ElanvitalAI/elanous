@@ -17,6 +17,7 @@ test('actual elanous secret backup status command reaches only a synthetic membe
       && request.headers.get('cookie') === '__Host-elanous_member_session=SYNTHETIC-SESSION') {
       return Response.json({ backups: [] });
     }
+    if (new URL(request.url).pathname === '/v1/members/org-code') return Response.json({ memberId: 'synthetic', memberships: [] });
     return Response.json({ error: 'unauthorized' }, { status: 401 });
   } });
   try {
@@ -27,7 +28,7 @@ test('actual elanous secret backup status command reaches only a synthetic membe
       stateRoot: dir, configRoot: dir, env: { NODE_ENV: 'test' },
     });
     expect(result.exitCode).toBe(0);
-    expect(requests).toBe(1);
+    expect(requests).toBe(2); // the list, then whose account it is
     expect(result.stdout).toContain('backup\tabsent\tremote=none\tlocal=none');
     expect(result.stdout).not.toContain('SYNTHETIC-SESSION');
     expect(result.stderr).toBe('');

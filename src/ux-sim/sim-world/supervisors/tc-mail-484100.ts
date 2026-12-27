@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-observe.js';
 import { intakeOrganMail } from '../../../kit/elan-organ/coordinator-observe.js';
 import { convenerOf, loadOrgans } from '../../../kit/elan-organ/spec.js';
 import { join } from 'node:path';
@@ -19,17 +21,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!organ) return { ok: false, diff: 'TC organ missing' };
     const mail = { id: 484100, from: 'TRAIN-MANAGER', kind: 'request', body, refs: ['loop:train-manager'] };
     const goals: Array<{ id: string; owner: string; source: number; claim: string }> = [];
-    const port = ctx.recorder.wrapSeams({ unread: () => [mail], reply: () => {}, ack: () => {},
+    let acked = false; let replies = 0;
+    const port = ctx.recorder.wrapSeams({ unread: () => acked ? [] : [mail], reply: () => { replies++; }, ack: () => { acked = true; },
       fileGoal: (id: string, _title: string, owner: string, source: number, _body: string, claim: string) => {
         goals.push({ id, owner, source, claim }); return id;
       } });
     const now = new Date('2026-12-24T03:00:00Z');
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    if (goals.length !== 1 || goals[0]?.id !== 'TC-MAIL-484100' || goals[0].owner !== 'TC' || goals[0].source !== 484100)
-      return { ok: false, diff: 'Synthetic escalation must file exactly one TC goal on replay' };
-    if (!goals[0].claim.includes('HAND-106 mail#483812') || !goals[0].claim.includes('lane:src/kit/remote-hand/hq-gate-wrapper.test.ts') || !goals[0].claim.includes('hot_file_churn_refusals 4/60m'))
-      return { ok: false, diff: 'Escalation identity, target and churn evidence must survive intake' };
+    const mailRows = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).filter(r => r.id === 'tc:mail#484100');
+    if (acked || replies || goals.length || mailRows.length !== 1 || mailRows[0]?.status !== 'open' || !mailRows[0]?.why?.includes('cause not known')) return { ok: false, diff: 'mail must remain unread with one open row' };
     // The mail has no PR order, so it is not an authorization to execute its command. The
     // train manager's own authority observes current facts and applies a reversible pin.
     const root = join(ctx.universeRoot, 'train');

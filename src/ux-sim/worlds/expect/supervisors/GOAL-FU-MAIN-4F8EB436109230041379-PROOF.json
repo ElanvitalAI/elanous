@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-4F8EB436109230041379-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real guardian renewal proof records a missing recipe as repair while sending a handoff card. Restoring the stale handoff expectation makes the proof fail."
+    }
+  }
+}

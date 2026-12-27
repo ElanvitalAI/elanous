@@ -58,12 +58,14 @@ export function formatScreenerRows(
   return [`[${label}] 상위 ${sorted.length}`, ...lines].join('\n');
 }
 
-/** omni-market screener --json 출력(배너 포함)에서 JSON 배열 추출. 실패=[] . */
+/** Extract the provider array, distinguishing an empty result from an unreadable response. */
 export function parseScreenerJson(out: string): ScreenerRow[] {
-  const m = /\[\s*\{[\s\S]*\}\s*\]/.exec(out ?? '');
-  if (!m) return [];
-  try {
-    const arr = JSON.parse(m[0]);
-    return Array.isArray(arr) ? arr as ScreenerRow[] : [];
-  } catch { return []; }
+  const m = /\[\s*(?:\{[\s\S]*\})?\s*\]/.exec(out ?? '');
+  if (!m) throw new Error('Screener provider returned an unreadable response');
+  let arr: unknown;
+  try { arr = JSON.parse(m[0]); } catch { throw new Error('Screener provider returned malformed JSON'); }
+  if (!Array.isArray(arr) || arr.some(r => !r || typeof r !== 'object' || typeof r.code !== 'string' || !r.code.trim())) {
+    throw new Error('Screener provider returned an invalid row');
+  }
+  return arr as ScreenerRow[];
 }

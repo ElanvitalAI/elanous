@@ -36,13 +36,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         listChecklist(version);
       };
       board(older, [signed('SIGNED-LATE', 11)]);
-      board(now, [signed('SIGNED-SOUND', 12), signed('SIGNED-RULED', 13), signed('SIGNED-SELF-RULED', 14), signed('NOT-SIGNED', 15, 'yellow'), signed('SIGNED-REREAD', 16), signed('SIGNED-BY-ROW', 17)]);
+      board(now, [signed('SIGNED-SOUND', 12), signed('SIGNED-RULED', 13), signed('SIGNED-SELF-RULED', 14), signed('NOT-SIGNED', 15, 'yellow'), signed('SIGNED-REREAD', 16), signed('SIGNED-BY-ROW', 17), signed('SIGNED-FIXED', 18), signed('SIGNED-FALSE', 19)]);
       setBoard({ to: now, by: 'OP', cause: 'sim' });
       const ledger = join(universeRoot, 'stage-ledger', 'review.jsonl');
       const review = (n: number, ...texts: string[]): void => appendFileSync(ledger, `${JSON.stringify({ schema: 'stage-ledger/1', stage: 'review', id: `sim-${n}`, phase: 'result', at: new Date().toISOString(), actor: 'SELF-REVIEW', subject: `${n}@${head(n)}`,
         meta: { state: 'result', pr: n, head: head(n), reviewed: true, verdict: 'warn', must: [], findings: texts.map(text => ({ class: 'edge', text })), securityFindings: [] } })}\n`);
       const weak = '증명 부족: the scene calls the check itself, so taking it out of the launch leaves the scene green';
       review(11, weak); review(12, 'One more scene would be nice'); review(13, weak); review(14, weak); review(15, weak); review(16, weak); review(16, 'Nothing doubtful now');
+      for (const [n, fixed] of [[18, true], [19, false]] as const) appendFileSync(ledger, `${JSON.stringify({ phase: 'result', meta: { pr: n, head: head(n), reviewed: true, findings: [{ text: weak, fixed }] } })}\n`);
       const rulings = join(universeRoot, 'rulings.tsv');
       const row = (n: number, kind: string, by: string): string => `12-23\tREVIEW-${n}-PROOF-${kind}\t@${head(n).slice(0, 12)} read\t${by}\t${by}\n`;
       writeFileSync(rulings, row(13, 'OK', 'DIRECTOR') + row(14, 'OK', 'TC') + row(17, 'OPEN', 'TC'));
@@ -58,19 +59,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const cell = listChecklist(older).items.find(i => i.id === 'SIGNED-LATE'), goal = listChecklist(now).items.find(i => i.id === 'REMEASURE-SIGNED-LATE');
       const seen = { blind, soon, first, last, end: goals(), said: postLandRepairStatus(universeRoot, new Date(start + 24 * 60_000)),
         cell: { status: cell?.status, lines: (cell?.evidence ?? '').split('\n').filter(l => l.includes('REMEASURE-SIGNED-LATE')).length },
-        untouched: listChecklist(now).items.filter(i => ['SIGNED-SOUND', 'SIGNED-RULED', 'NOT-SIGNED', 'SIGNED-REREAD'].includes(i.id) && (i.evidence ?? '').includes('REMEASURE-')).map(i => i.id),
+        untouched: listChecklist(now).items.filter(i => ['SIGNED-SOUND', 'SIGNED-RULED', 'NOT-SIGNED', 'SIGNED-REREAD', 'SIGNED-FIXED'].includes(i.id) && (i.evidence ?? '').includes('REMEASURE-')).map(i => i.id),
         goal: { owner: goal?.owner ?? null, priority: goal?.priority, kind: goal?.dispatchKind, finding: goal?.body?.includes(weak), head: goal?.body?.includes(`#11@${head(11).slice(0, 12)}`) } };
       recorder.event('land.late-weak-proof-remeasures-cell', seen);
-      const all = 'REMEASURE-SIGNED-BY-ROW,REMEASURE-SIGNED-LATE,REMEASURE-SIGNED-SELF-RULED';
+      const all = 'REMEASURE-SIGNED-BY-ROW,REMEASURE-SIGNED-FALSE,REMEASURE-SIGNED-LATE,REMEASURE-SIGNED-SELF-RULED';
       const wrong = [
         ...(blind.goals.length || !blind.state?.unmeasured || !blind.said.includes('서명 뒤 증명 부족 미측정') ? ['unreadable rulings read as none'] : []),
         ...(!soon ? ['a second pass inside the gap'] : []),
-        ...(first.goals.length !== 2 || first.state?.missing.length !== 1 ? ['one pass opened more than it may, or did not say what it left'] : []),
+        ...(first.goals.length !== 2 || first.state?.missing.length !== 2 ? ['one pass opened more than it may, or did not say what it left'] : []),
         ...(seen.end.join() !== all || last.state?.missing.length ? ['doubted signatures and goals differ'] : []),
         ...(seen.cell.status !== 'green' || seen.cell.lines !== 1 ? ['the signed cell lost its green, or does not say once that it is measured again'] : []),
         ...(seen.untouched.length ? ['a sound, ruled, reread or unsigned cell was marked'] : []),
         ...(seen.goal.owner || seen.goal.priority !== 'P0' || seen.goal.kind !== 'code' || !seen.goal.finding || !seen.goal.head ? ['the goal does not carry the doubt'] : []),
-        ...(!seen.said.includes('서명 뒤 증명 부족 3 · 다시 재기 칸 없음 0') ? ['the status line does not count them'] : []),
+        ...(!seen.said.includes('서명 뒤 증명 부족 4 · 다시 재기 칸 없음 0') ? ['the status line does not count them'] : []),
       ];
       return wrong.length ? { ok: false, diff: JSON.stringify({ wrong, seen }) } : { ok: true };
     } finally {

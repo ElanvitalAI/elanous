@@ -52,13 +52,24 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       return { ok: false, diff: 'A revoked spot-lease remnant did not fail loudly with reason revoked' };
     }
 
-    // 2) 수리 후 — 잔재(메타)를 소거하면 정적 임대는 `null`, 잔여 캐시 파일도 없어야 한다.
-    rmSync(join(metaDir, `${cacheName}.json`));
-    const after = resolveStaticLeaseCopy(cacheName, deps);
+    // 2) 수리 ON/OFF 선택 경로 — OFF 면 잔재가 남아 동일 시뮬이 RED 여야 한다.
+    const repair = process.env.ELANOUS_SPOT_ZERO_LONG_SECRETS_REPAIR !== '0';
+    if (repair) rmSync(join(metaDir, `${cacheName}.json`));
+    let after: ReturnType<typeof resolveStaticLeaseCopy>;
+    try {
+      after = resolveStaticLeaseCopy(cacheName, deps);
+    } catch (error) {
+      return {
+        ok: false,
+        diff: repair
+          ? `After remnant cleanup the resolver threw: ${String(error)}`
+          : `Repair disabled: revoked spot-lease remnant still present (${String(error)})`,
+      };
+    }
     if (after !== null) {
       return { ok: false, diff: 'After remnant cleanup the resolver still returned a lease instead of null' };
     }
-    recorder.event('spot.long-secrets.zero', { cacheName, leaseId, remnant: 'revoked-then-cleaned' });
+    recorder.event('spot.long-secrets.zero', { cacheName, leaseId, repair, remnant: 'revoked-then-cleaned' });
     return { ok: true };
   },
 }];

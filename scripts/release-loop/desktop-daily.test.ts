@@ -6,7 +6,7 @@ import { desktopReleasePolicy } from './desktop-build-node.js';
 import { runDailyDesktop, runDailyDesktopCli, sanitizeDailyError } from './desktop-daily.js';
 import { isSignedWindowsBuilder } from './desktop-win-sign-node.js';
 import { loadFeedPolicy } from './desktop-feed-publish.js';
-import { stageWindowsFeed, type WinReceipt } from './desktop-win-feed-stage.js';
+import { stageWindowsFeedWithKey, type WinReceipt } from './desktop-win-feed-stage.js';
 import { fixtureFeedKey } from './desktop-win-feed-key.fixture.js';
 
 const dirs: string[] = [];
@@ -38,10 +38,22 @@ function setupPrepared(root: string, version: string, commit: string) {
   const cut = join(root, 'cut.sha');
   writeFileSync(cut, commit);
   writeFileSync(join(logs, 'verify.rc'), '0');
+  writeFileSync(join(logs, 'cli-version.rc'), '0');
   return { prepared, logs, cut };
 }
 
 describe('desktop-daily', () => {
+  test('0.4.25 requires a successful CLI check, not public notes verification', async () => {
+    const root = scratch(), version = '0.4.25', commit = 'a'.repeat(40);
+    const { prepared, logs, cut } = setupPrepared(root, version, commit);
+    const receipt = join(logs, 'desktop-build.receipt.json');
+    const deps = { build: async () => { throw new Error('build reached'); }, sign: async () => { throw new Error('unused'); }, feed: async () => 0 };
+    writeFileSync(join(logs, 'cli-version.rc'), '1');
+    await expect(runDailyDesktop(['desktop-build', version, prepared, cut], receipt, deps)).rejects.toThrow('Failed prerequisite: cli-version');
+    writeFileSync(join(logs, 'cli-version.rc'), '0');
+    rmSync(join(logs, 'verify.rc'));
+    await expect(runDailyDesktop(['desktop-build', version, prepared, cut], receipt, deps)).rejects.toThrow('build reached');
+  });
   for (const scenario of ['version', 'commit', 'missing-cut', 'matching'] as const) {
     test(`retry preserves only matching current identity: ${scenario}`, async () => {
       const root = scratch(), version = '0.4.25', commit = 'a'.repeat(40);
@@ -224,7 +236,7 @@ describe('desktop-daily', () => {
       verification: { signature: 'valid', timestamped: true, publisherCn: 'Elanous', sha256: 'd'.repeat(64) },
     } as WinReceipt;
     const feedKey = fixtureFeedKey();
-    expect(() => stageWindowsFeed(badWinReceipt, policy, 'elanous', {
+    expect(() => stageWindowsFeedWithKey(badWinReceipt, policy, 'elanous', {
       ELANOUS_WINDOWS_SIGNING_PUBLISHER: 'Elanous',
       ELANOUS_DESKTOP_FEED_SIGNING_KID: feedKey.kid,
       ELANOUS_DESKTOP_FEED_SIGNING_KEY: feedKey.publicPem,

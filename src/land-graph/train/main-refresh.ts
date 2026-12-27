@@ -4,13 +4,47 @@ import { acquireLockAsync } from '../../storage/file-lock.js';
 import { opsNumber } from '../../kit/ops-values/reader.js';
 import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { mainStatus, watchMainStatus } from './main-status.js';
-import { recordGreen } from './main-red-state.js';
+import { freshenOverall, recordGreen } from './main-red-state.js';
+import { mainDoesNotParse } from './parse-before-land.js';
 import { mainRedStatePath } from '../../kit/silence-sources/index.js';
 import { checkMainWebBuild, webBuildPath, type MainBuild, type WebBuildRow } from './main-web-build.js';
 import { checkMainTypes } from './main-types.js';
+import { unmeasuredReasonLine } from './live.js';
 import type { MainVerifier } from './main-red-kpi.js';
 import { MAIN_GATE_LINE as unavailable } from './main-gate-ask.js';
 import { during } from './worker-stall.js';
+
+const UNMEASURED_ALERT_AFTER = 3;
+type UnmeasuredStreak = { streak: number; since?: string; notifiedAt?: string; lastReason?: string; lastHead?: string; lastAt?: string };
+const unmeasuredPath = (root: string) => join(root, 'land-rail', 'main-unmeasured.json');
+
+async function recordUnmeasuredRun(root: string, now: Date, head: string, reason: string) {
+  const file = unmeasuredPath(root), at = now.toISOString();
+  const prior = readJson<UnmeasuredStreak>(file);
+  const streak = prior && prior.streak > 0 ? prior.streak + 1 : 1;
+  const since = prior && prior.streak > 0 && prior.since ? prior.since : at;
+  let notifiedAt = prior && prior.streak > 0 ? prior.notifiedAt : undefined;
+  if (streak >= UNMEASURED_ALERT_AFTER && !notifiedAt) {
+    try {
+      const { openMsgStore } = await import('../../msg/msg-store.js'), { appendOnce } = await import('../../msg/append-once.js');
+      mkdirSync(join(root, 'msg'), { recursive: true });
+      const mail = openMsgStore(join(root, 'msg', 'messages.db'));
+      try {
+        appendOnce(mail, `main-unmeasured:${since}`, () => ({
+          from: 'TRAIN-MANAGER', to: 'OP', intent: 'alert', needsAck: true, refs: [`main-unmeasured:${head}`],
+          body: `Main check unmeasured ${streak} times in a row since ${since} (head ${head.slice(0, 12)}): ${reason}`,
+        }));
+        notifiedAt = at;
+      } finally { mail.close(); }
+    } catch (error) { console.error('Main unmeasured OP alert will retry', error); }
+  }
+  writeJsonAtomic(file, { streak, since, ...(notifiedAt ? { notifiedAt } : {}), lastReason: reason, lastHead: head, lastAt: at });
+}
+
+function clearUnmeasuredStreak(root: string) {
+  const file = unmeasuredPath(root);
+  if (readJson<UnmeasuredStreak>(file)?.streak) writeJsonAtomic(file, { streak: 0 });
+}
 
 const pollMs = (root: string) => opsNumber('main-red.yaml#poll_sec', root) * 1000;
 async function report(root: string, now: Date, head: string, reason: unknown, more: Record<string, unknown> = {}) {
@@ -63,11 +97,15 @@ export async function refreshMain(root: string, verifier: MainVerifier, stop?: A
     // A missing or unfinished measurement is not evidence that the gate host is down.
     // Report it once as unmeasured so the same head is not filed as a recurring host failure.
     if (!run || ![0, 1].includes(run.rc) || run.out.includes('RATCHET_INCOMPLETE')) {
+      const checkedAt = clock();
+      const reason = (run?.out ? unmeasuredReasonLine(run.out) : undefined) ?? 'No measured gate result';
       const { submitFailure } = await import('../../kit/failure-inbox/index.js');
       await submitFailure('Main verification gate result unmeasured', { kind: 'host', ref: 'main-unmeasured:' + head,
-        by: 'TRAIN-MANAGER', evidence: JSON.stringify({ head, reason: 'No measured gate result' }) }, root, +clock());
+        by: 'TRAIN-MANAGER', evidence: JSON.stringify({ head, reason }) }, root, +checkedAt);
+      await recordUnmeasuredRun(root, checkedAt, head, reason);
       return;
     }
+    clearUnmeasuredStreak(root);
     if (gate.tip() === head) await gate.measured(head, run);
     // Moved tip: the verdict belongs to the measured commit, and only when no other writer (a merged repair, a newer check) wrote during the run.
     else if (readJson<{ checkedAt?: string }>(mainRedStatePath(root))?.checkedAt !== before) return;
@@ -111,9 +149,11 @@ export function serveMainStatus(root: string, verifier: MainVerifier) {
     }
     if (verifier.web && /^[a-f0-9]{40}$/i.test(head)) void during('the web build of main', () => checkMainWebBuild(root, head, verifier.web!)).catch(console.error);
     if (verifier.desktop && /^[a-f0-9]{40}$/i.test(head)) void during('the desktop build of main', () => checkMainWebBuild(root, head, verifier.desktop!, 'desktop')).catch(console.error);
+    if (verifier.start && /^[a-f0-9]{40}$/i.test(head)) void during('the start of main', () => checkMainWebBuild(root, head, verifier.start!, 'start')).catch(console.error);
     if (verifier.types && /^[a-f0-9]{40}$/i.test(head)) void during('the types of main', () => checkMainTypes(root, head, verifier.types!)).catch(console.error);
     if (verifier.landed) void during('the check after a landing', () => verifier.landed!()).catch(console.error);
-    const { age, limit, status, row } = mainStatus(root, now, head);
+    freshenOverall(root);
+    const { age, limit, status, checkStatus, web, summary, row } = mainStatus(root, now, head);
     // MAIN-ASKS-FOR-A-GATE: no result for so long, whatever became of the checks. Told again at the pace of the check itself.
     const without = Number.isFinite(age) ? age : (+now - from) / 60_000;   // never a result: counted from the start of this service
     if (verifier.refusals && without > opsNumber('main-red.yaml#result_overdue_min', root) && +now - askedAt >= opsNumber('main-red.yaml#period_min', root) * 60_000) {
@@ -128,7 +168,7 @@ export function serveMainStatus(root: string, verifier: MainVerifier) {
     for (const [what, screen] of [['web', 'web screen'], ['desktop', 'desktop program']] as [MainBuild, string][]) {
       const web = readJson<WebBuildRow>(webBuildPath(root, what));
       const since = web?.since ?? (web?.ok === false ? web.at : undefined);   // a row of an older version has no start
-      if (web && since && +now - Date.parse(since) > opsNumber('main-red.yaml#result_overdue_min', root) * 60_000) {
+      if (web && since && !web.ok) {
         const { openMsgStore } = await import('../../msg/msg-store.js'), { appendOnce } = await import('../../msg/append-once.js');
         mkdirSync(join(root, 'msg'), { recursive: true });
         const mail = openMsgStore(join(root, 'msg', 'messages.db'));
@@ -142,7 +182,9 @@ export function serveMainStatus(root: string, verifier: MainVerifier) {
     samples.push(Number.isFinite(age) && age >= 0 ? age : null);
     const sorted = samples.filter((x): x is number => x !== null).sort((a, b) => a - b);
     const p95 = sorted[Math.ceil(samples.length * .95) - 1] ?? null;
-    writeJsonAtomic(file, { at: now.toISOString(), head, age, status, samples, p95, overLimit: Number(p95 === null || p95 > limit) });
+    // The screen of the headquarters says a file main cannot parse beside a web screen that does not build.
+    const said = [summary, ...mainDoesNotParse(root)].filter(Boolean).join(' ') || undefined;
+    writeJsonAtomic(file, { at: now.toISOString(), head, age, status, checkStatus, web, summary: said, samples, p95, overLimit: Number(p95 === null || p95 > limit) });
   };
   const poll = () => { polling ??= sample().catch(console.error).finally(() => { polling = undefined; }); };
   poll();

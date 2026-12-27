@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58542-PROOF": {
+      "expect": "green",
+      "reason": "The design language scene runs and a synthetic land tick rejects missing, stale, conflicting and red receipts before accepting a green same-head receipt once.",
+      "greenSince": "LAND-REPAIR-58542"
+    }
+  }
+}

@@ -7,6 +7,7 @@ import type { ExternalResearchResult } from '../../src/research-bridge/types.js'
 import { runGraph } from '../../src/graph-runner/runner.js';
 import { buildMakeDocOutput, buildVerifyEnvelope, buildVerifyOutput, unpackMakeDocEnvelope } from '../../scripts/graph-units/verbs-envelope.js';
 import { researchUnitOutput } from '../../scripts/graph-units/verbs/research.js';
+import { readGraphFile } from '../../src/graph-v2/graph-document.js';
 
 const graphPath = resolve(import.meta.dir, 'research-report.yaml');
 const researchFixture: ExternalResearchResult = {
@@ -73,7 +74,7 @@ test('WORK-COMPOSE-FU: mocked external research records a source envelope, passe
     expect(recipeCommands.every((command) => command.includes('$ELANOUS_GRAPH_DIR/../../../scripts/graph-units/'))).toBe(true);
     expect(documentPrior?.result).toMatchObject({ title: researchFixture.topic, sources: ['https://bun.sh/blog/bun-v1.4.3'] });
     expect(documentPrior?.evidence).toMatchObject({ source: 'omni-crawl', outcome: 'complete' });
-    const graph = parseYaml(readFileSync(graphPath, 'utf8')) as { entry_node: string; nodes: Array<{ node_id: string }> };
+    const graph = readGraphFile(graphPath) as { entry_node: string; nodes: Array<{ node_id: string }> };
     expect(graph.entry_node).toBe('research');
     expect(graph.nodes.map(({ node_id }) => node_id)).toContain('research');
   } finally {

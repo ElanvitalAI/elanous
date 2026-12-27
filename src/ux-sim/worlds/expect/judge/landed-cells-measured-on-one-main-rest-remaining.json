@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LANDED-CELLS-MEASURED-ON-ONE-MAIN-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "LANDED-CELLS-MEASURED-ON-ONE-MAIN-REST-REMAINING",
+      "reason": "The shared trip refuses an unknown scene verdict; concurrent servers remain to be implemented."
+    }
+  }
+}

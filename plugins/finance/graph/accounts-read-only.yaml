@@ -1,0 +1,17 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: finance-accounts-read-only
+  version: 1.0.0
+  layer: unit
+  purpose: Read holdings and trades from connected Korea Investment and Toss accounts (read-only)
+allow: { capabilities: [finance] }
+entry: accounts
+nodes:
+  - id: accounts
+    type: capability
+    requires: finance.accounts-read-only@1
+    with: { action: "$input.action?", brokers: "$input.brokers?", tradeDays: "$input.tradeDays?", order: "$input.order?" }
+edges:
+  - { from: accounts, on: outcome, map: { ok: done, done: done, failed: failed } }
+terminal: [done, failed]
+observe: { categories: [graph.run, graph.unit] }

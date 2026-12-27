@@ -20,12 +20,13 @@ const contract: GoalContract = { contract: 'goal-contract@1', sim: { device: 'su
   edges: [{ id: 'E1', case: 'A different head', expect: 'pinned', proof }],
   universe: [{ id: 'U1', universe: 'test', event: 'Load the review ledger', proof }] };
 type Answer = 'quote' | 'not-measured' | 'fails';
+type TrustedSplitJudgment = Extract<SplitJudgment, { trusted: true }>;
 
 /** A stand-in for the brain that answers the scene question with a line that really stands in the source it was given. */
-export const quotingReader = async (input: BoardJudgmentInput): Promise<SplitJudgment> => {
+export const quotingReader = async (input: BoardJudgmentInput): Promise<TrustedSplitJudgment> => {
   if (!input.sceneReview) throw new Error('only the scene question is asked here');
   // The shape of a measuring line that the judge takes as a quote.
-  const line = input.evidence[0]!.text.split('\n').map(l => l.trim()).find(l => l.length > 11 && /\b(?:expect|assert|throw|return|if)\b/u.test(l))!;
+  const line = input.evidence[0]!.text.split('\n').map(l => l.trim()).find(l => /^if\s*\(/u.test(l))!;
   return { trusted: true, policyVersion: 'sim', requirements: [{ id: input.requirements[0]!.id, classification: 'must', fulfilled: true, evidenceIds: ['SCENE'], reason: line }] };
 };
 
@@ -48,7 +49,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: ID, title: 
     let cell: CellIn = { id: ID, title: ID, status: 'yellow', contract, evidence: `${prs.map(p => `#${p.pr}`).join('\n')}\nE4 test 층 — runId ${ID} · 칸 ${ID} · 명령: bun test src/kit/requirement-judge/contract-review.test.ts · rc 0` };
     const file = 'src/kit/requirement-judge/contract-evidence.ts';
     // The receipt of a scene belongs to the last landing; the pull request without the scene has none.
-    const summaries = prs.slice(-1).flatMap(({ pr, head }) => [1, 2, 3, 4, 5].map(seed => ({ runId: `${pr}-${head.slice(0, 12)}-s${seed}-${SCENE}`, summary: { scenarios: ['legacy', 'graph'].map(engine => ({ world: 'supervisors', scenario: SCENE, engine, seed, expected: 'green', actual: 'pass', verdict: 'pass', diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 })) } })));
+    const summaries = prs.slice(-1).flatMap(({ pr, head }) => [1, 2, 3, 4, 5].map(seed => ({ runId: `${pr}-${head.slice(0, 12)}-s${seed}-${SCENE}`, summary: { scenarios: (['legacy', 'graph'] as const).map(engine => ({ world: 'supervisors', scenario: SCENE, engine, seed, expected: 'green' as const, actual: 'pass' as const, verdict: 'pass' as const, diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 })) } })));
     const facts = new Map<number, PrFacts>(prs.map(({ pr, head }) => [pr, { pr, merged: true, landedHead: head, files: [file], securityFindings: [],
       binding: { declared: [ID], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] }, reviewCoreClear: true, securityClear: true,
       receipt: { head, dir: root, focusedFiles: 1, focused: { pass: 1, fail: 0 }, focusedExit: 0, focusedList: [file], grade: 'L2' } } as PrFacts]));
@@ -61,7 +62,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: ID, title: 
         const said = await quotingReader(input), row = said.requirements[0]!; asked.push(row.id); sources.add(input.evidence[0]!.text);
         if (answer === 'fails') throw new Error('the reader did not answer');
         return answer === 'quote' ? said : { ...said, requirements: [{ ...row, fulfilled: false, reason: 'nothing here measures it' }] };
-      } } as unknown as ButlerPorts;
+      } } satisfies ButlerPorts;
     let why = '';
     for (let i = 0; i < rounds; i++) {
       const r = await runTick({ now: new Date(Date.UTC(2026, 11, 24 + i, 9)), version: '9.9.9', cells: [cell], prFacts: facts, holds: [], blocks: [], hands: [] }, ports);

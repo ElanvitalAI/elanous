@@ -1,10 +1,12 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { defaultGraphsDir } from '../self-implement/graph-templates.js';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { loadPluginManifestFromDir, type PluginManifest } from '../plugins/core/manifest.js';
 import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../self-implement/graph-yaml.js';
-import { lowerGraphV2 } from '../graph-v2/lower.js';
+import { graphInternalReferenceIssues, lowerGraphV2 } from '../graph-v2/lower.js';
+import { createGraphUnitResolver } from '../self-implement/graph-unit-resolver.js';
+import { inOurGraphs } from './open-parts.js';
+import { shippedGraphFile } from './shipped-graph.js';
 import type { GraphManifestForbidDeclaration } from '../graph-v2/policy-manifest.js';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -293,8 +295,9 @@ export function loadGraphPluginFromDir(pluginDir: string, options: { readonly be
     const rawGraph = parseYaml(source) as unknown;
     const v2 = rawGraph && typeof rawGraph === 'object' && !Array.isArray(rawGraph)
       && (rawGraph as Record<string, unknown>).apiVersion === 'elanous.dev/graph/v2';
-    const v2Lowered = v2 ? lowerGraphV2(source, { ...savedOrOurs(file), warnUnknownWords: !options.beforePublish }) : undefined;
+    const v2Lowered = v2 ? lowerGraphV2(source, { ...savedOrOurs(file, source), warnUnknownWords: !options.beforePublish }) : undefined;
     const executable = v2Lowered ?? parseGraphTemplateYaml(source, file);
+    if (v2 && executable.template && !savedOrOurs(file, source).trustedRecipes) assertUntrustedUnitReferences(executable.template, file);
     if (!executable.template || executable.errors.length > 0) {
       throw new Error(`invalid graph ${file}: ${executable.errors.map(issue => `${issue.path}: ${issue.message}`).join('; ')}`);
     }
@@ -408,14 +411,38 @@ export function loadGraphPluginFromDir(pluginDir: string, options: { readonly be
 
 /** This loader only reads the limits of a graph; it runs nothing. In our graphs/ recipes are known words. Elsewhere an old saved
  *  graph with an unknown word keeps its limits and goes on running. Whether a recipe may RUN is decided by the runner alone. */
-function savedOrOurs(file: string): { label: string; trustedRecipes: boolean; warnUnknownWords: boolean } {
-  let ours = false;
-  try { ours = file.startsWith(realpathSync(defaultGraphsDir()) + sep); } catch { /* no graphs/ here: not ours */ }
+function savedOrOurs(file: string, source: string): { label: string; trustedRecipes: boolean; warnUnknownWords: boolean } {
+  const ours = shippedGraphFile(file, source) !== undefined;
   return { label: file, trustedRecipes: ours, warnUnknownWords: !ours };
 }
 
+/** Check the same recursively resolved unit tree the runner will use, before any node executes. */
+export function assertUntrustedUnitReferences(template: GraphTemplateSpec, file: string): void {
+  const resolveUnit = createGraphUnitResolver();
+  const visited = new Set<string>();
+  const visit = (graph: GraphTemplateSpec, path: string): void => {
+    for (const node of graph.nodes) {
+      if (node.kind !== 'subgraph' || !node.call) continue;
+      if (node.call.startsWith('organ:') || node.call.startsWith('elan:')) continue;
+      const unit = resolveUnit(node.call, path);
+      if ('organ' in unit || 'elan' in unit) continue;
+      const identity = `${unit.path}\0${unit.hash}`;
+      if (visited.has(identity)) continue;
+      visited.add(identity);
+      if (!inOurGraphs(unit.path)) {
+        const source = unit.source ?? readFileSync(unit.path, 'utf8');
+        const issues = graphInternalReferenceIssues(parseYaml(source), unit.path);
+        if (issues.length) throw new Error(`invalid graph unit: ${issues.map(issue => `${issue.path}: ${issue.message}`).join('; ')}`);
+      }
+      visit(unit.template, unit.path);
+    }
+  };
+  visit(template, file);
+}
+
 /** Existing graphs without a graph manifest remain valid during the 0.3.8 transition. */
-export function loadGraphManifestForFile(graphPath: string, graphId: string, missingSnapshotSource?: string): GraphManifestDeclaration | undefined {
+/** `releaseGraph`: the runner found this very file and text to be the release commit's graph in the release checkout (releaseCheckoutFile). */
+export function loadGraphManifestForFile(graphPath: string, graphId: string, missingSnapshotSource?: string, releaseGraph = false): GraphManifestDeclaration | undefined {
   const file = missingSnapshotSource !== undefined && !existsSync(graphPath) ? resolve(graphPath) : realpathSync(graphPath);
   let root = dirname(file);
   while (true) {
@@ -447,10 +474,11 @@ export function loadGraphManifestForFile(graphPath: string, graphId: string, mis
   const v2 = rawGraph && typeof rawGraph === 'object' && !Array.isArray(rawGraph)
     && (rawGraph as Record<string, unknown>).apiVersion === 'elanous.dev/graph/v2';
   if (v2) {
-    const lowered = lowerGraphV2(source, savedOrOurs(file));
+    const lowered = lowerGraphV2(source, releaseGraph ? { label: file, trustedRecipes: true, warnUnknownWords: false } : savedOrOurs(file, source));
     if (lowered.errors.length > 0 || !lowered.template) {
       throw new Error(`invalid graph ${file}: ${lowered.errors.map(issue => `${issue.path}: ${issue.message}`).join('; ')}`);
     }
+    if (!savedOrOurs(file, source).trustedRecipes) assertUntrustedUnitReferences(lowered.template, file);
     if (lowered.manifest) {
       if (lowered.template.graphId !== graphId) throw new Error(`graph.manifest-denied: graph_id ${graphId}`);
       return lowered.manifest;

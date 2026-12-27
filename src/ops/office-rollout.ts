@@ -75,6 +75,26 @@ export interface OfficeRolloutRunner {
   probeStage?: (pcId: string, stage: OfficeRolloutStage) => Promise<StageProbeResult> | StageProbeResult;
 }
 
+/** Boundary for the concrete PC device transport used by the operational rollout path. */
+export interface OfficeRolloutPcAdapter {
+  runStage: (pcId: string, stage: OfficeRolloutStage) => Promise<unknown> | unknown;
+  probeStage?: (pcId: string, stage: OfficeRolloutStage) => Promise<StageProbeResult> | StageProbeResult;
+}
+
+export function createOfficeRolloutRunner(device: OfficeRolloutPcAdapter): OfficeRolloutRunner {
+  return {
+    runStage: (pcId, stage) => device.runStage(pcId, stage) as Promise<StageOutcome> | StageOutcome,
+    ...(device.probeStage ? { probeStage: device.probeStage } : {}),
+  };
+}
+
+function resolveOfficeRolloutRunner(input: { runner?: OfficeRolloutRunner; device?: OfficeRolloutPcAdapter }): OfficeRolloutRunner {
+  if (input.runner && input.device) throw new Error('office-rollout: provide runner or device, not both');
+  if (input.runner) return input.runner;
+  if (input.device) return createOfficeRolloutRunner(input.device);
+  throw new Error('office-rollout: a PC device adapter is required');
+}
+
 export interface OfficeRolloutPolicyOptions {
   readonly stateRoot?: string;
   readonly repoRoot?: string;
@@ -329,7 +349,16 @@ async function runStageSafe(
   stage: OfficeRolloutStage,
 ): Promise<StageOutcome> {
   try {
-    return await runner.runStage(pcId, stage);
+    const outcome: unknown = await runner.runStage(pcId, stage);
+    if (!isObj(outcome) || (outcome.ok !== true && outcome.ok !== false)
+      || (outcome.ok === false && (typeof outcome.reason !== 'string' || !outcome.reason.trim()))
+      || (outcome.ok === true && outcome.detail !== undefined && typeof outcome.detail !== 'string')
+      || (outcome.ok === true && outcome.skippedReason !== undefined && outcome.skippedReason !== 'already-redeemed')
+      || (outcome.ok === false && outcome.halfDone !== undefined && typeof outcome.halfDone !== 'boolean')
+      || (outcome.ok === false && outcome.alreadyRedeemed !== undefined && typeof outcome.alreadyRedeemed !== 'boolean')) {
+      return { ok: false, reason: 'Invalid device stage outcome', halfDone: true };
+    }
+    return outcome as StageOutcome;
   } catch (error) {
     const err = error as Error & { code?: string };
     const message = err?.message ? String(err.message) : String(error);
@@ -454,7 +483,8 @@ async function executePcStages(opts: {
 export interface RunOfficeRolloutInput extends OfficeRolloutPolicyOptions {
   readonly rolloutId: string;
   readonly pcIds: readonly string[];
-  readonly runner: OfficeRolloutRunner;
+  readonly runner?: OfficeRolloutRunner;
+  readonly device?: OfficeRolloutPcAdapter;
   readonly runId?: string;
   readonly now?: () => Date;
 }
@@ -464,6 +494,7 @@ export async function runOfficeRollout(input: RunOfficeRolloutInput): Promise<Of
   const rolloutId = validateId(input.rolloutId, 'rolloutId');
   const runId = input.runId ?? randomUUID();
   const now = input.now ?? (() => new Date());
+  const runner = resolveOfficeRolloutRunner(input);
   const policy = loadOfficeRolloutPolicy(input);
   const existing = readOfficeRollout(rolloutId, input.stateRoot);
   if (existing) {
@@ -505,6 +536,23 @@ export async function runOfficeRollout(input: RunOfficeRolloutInput): Promise<Of
   }
 
   try {
+    const concurrent = readOfficeRollout(rolloutId, input.stateRoot);
+    if (concurrent) {
+      return {
+        ok: false,
+        refused: 'rollout-already-exists',
+        rolloutId,
+        runId,
+        targetedPcs: [],
+        skippedSucceededPcs: [],
+        resumedFromStage: [],
+        successfulStagesRerun: 0,
+        stagesExecuted: [],
+        exhaustedCards: Object.values(concurrent.cards),
+        newlyExhaustedCards: [],
+        ledger: concurrent,
+      };
+    }
     const startedAt = now().toISOString();
     const pcs: Record<string, PcRolloutState> = {};
     for (const rawPcId of input.pcIds) {
@@ -533,7 +581,7 @@ export async function runOfficeRollout(input: RunOfficeRolloutInput): Promise<Of
         pc,
         startStage: policy.stages[0]!,
         policy,
-        runner: input.runner,
+        runner,
         runId,
         isRetry: false,
         stateRoot: input.stateRoot,
@@ -564,7 +612,8 @@ export async function runOfficeRollout(input: RunOfficeRolloutInput): Promise<Of
 
 export interface RetryOfficeRolloutInput extends OfficeRolloutPolicyOptions {
   readonly rolloutId: string;
-  readonly runner: OfficeRolloutRunner;
+  readonly runner?: OfficeRolloutRunner;
+  readonly device?: OfficeRolloutPcAdapter;
   readonly runId?: string;
   readonly now?: () => Date;
 }
@@ -574,6 +623,7 @@ export async function retryOfficeRollout(input: RetryOfficeRolloutInput): Promis
   const rolloutId = validateId(input.rolloutId, 'rolloutId');
   const runId = input.runId ?? randomUUID();
   const now = input.now ?? (() => new Date());
+  const runner = resolveOfficeRolloutRunner(input);
   const policy = loadOfficeRolloutPolicy(input);
   const lockPath = officeRolloutLockPath(rolloutId, input.stateRoot);
   const lock = tryAcquireRunLock(lockPath, runId, now().toISOString());
@@ -615,7 +665,7 @@ export async function retryOfficeRollout(input: RetryOfficeRolloutInput): Promis
         continue;
       }
 
-      const resume = await detectResumeStage(pc, policy, input.runner.probeStage);
+      const resume = await detectResumeStage(pc, policy, runner.probeStage);
       if (!resume) {
         pc.status = 'succeeded';
         pc.failedStage = null;
@@ -657,7 +707,7 @@ export async function retryOfficeRollout(input: RetryOfficeRolloutInput): Promis
         pc,
         startStage: resume.stage,
         policy,
-        runner: input.runner,
+        runner,
         runId,
         isRetry: true,
         stateRoot: input.stateRoot,

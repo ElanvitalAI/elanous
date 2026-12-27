@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-50060-PROOF": {
+      "expect": "green",
+      "reason": "The rebuilt PR proof exercises Gate Desk pass room normalization, lane work debits, overflow, and requester-room boundaries.",
+      "greenSince": "REBUILD-PR-50060-PROOF"
+    }
+  }
+}

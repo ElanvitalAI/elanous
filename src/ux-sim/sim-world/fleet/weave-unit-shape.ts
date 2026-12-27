@@ -2,9 +2,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGraphTemplateYaml } from '../../../self-implement/graph-yaml.js';
 import { runGraph, validateUnitCalls } from '../../../graph-runner/runner.js';
+import { shapeGraphUnit } from '../../../graph-runner/unit-shape.js';
+import { parse as parseYaml } from 'yaml';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-const unit = `apiVersion: elanous.dev/graph/v2
+export const unit = `apiVersion: elanous.dev/graph/v2
 graph: { id: worker, version: 1.0.0, layer: unit, purpose: Shape a worker }
 unit:
   inputs: [ask]
@@ -20,7 +22,7 @@ edges:
   - { from: review, to: done }
 terminal: [done, failed]
 `;
-const parent = (shape: string) => `graph_id: parent
+export const parent = (shape: string) => `graph_id: parent
 version: 1
 entry_node: invoke
 terminal_nodes: [done, failed]
@@ -49,6 +51,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(join(root, 'recipes.yaml'), '{}\n');
     writeFileSync(join(units, 'recipes.yaml'), '{}\n');
     writeFileSync(caller, parent("{ skip: [review], recipe: { draft: 'handler:shaped' } }"));
+    const unitParsed = parseGraphTemplateYaml(unit, join(units, 'worker.yaml'));
+    if (!unitParsed.template || unitParsed.errors.length) return simWorldFailure(`expected valid unit; observed ${JSON.stringify(unitParsed.errors)}`);
+    const shaped = shapeGraphUnit(unit, unitParsed.template, { skip: ['review'], recipe: { draft: 'handler:shaped' } }, join(units, 'worker.yaml'));
+    const nodes = (parseYaml(shaped.source) as { nodes: { node_id: string }[] }).nodes;
+    if (nodes.map(node => node.node_id).includes('review')) return simWorldFailure(`expected review removed; observed ${JSON.stringify(nodes)}`);
     const seen: string[] = [];
     const handler = (name: string) => async () => { seen.push(name); return { ok: true, outcome: 'done', result: 'ok', evidence: { simulated: true } }; };
     const state = await runGraph(caller, { input: { ask: 'hello' }, deps: { root, inProcessHandlers: {

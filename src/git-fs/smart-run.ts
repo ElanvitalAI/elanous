@@ -38,14 +38,15 @@ function remoteHead(cwd: string, args: readonly string[]): string | null {
 }
 
 export function gitAt(cwd: string, base: { timeoutMs?: number } = {}): GitRun {
-  return (args, opts = {}) => {
+  return (args, options = {}) => {
+    const opts = options as typeof options & { encoding?: 'latin1' };
     const timeoutMs = tickTimeoutMs(opts.timeoutMs ?? base.timeoutMs ?? 120_000);
     if (!timeoutMs) return { status: null, stdout: '', stderr: 'tick budget exhausted', timedOut: true };
     const head = opts.env ? null : remoteHead(cwd, args);
     if (head) return { status: 0, stdout: `${head}\n`, stderr: '' };
-    if (opts.input === undefined && !opts.env) return memoRead(cwd, args, timeoutMs);
+    if (opts.input === undefined && !opts.env && !opts.encoding) return memoRead(cwd, args, timeoutMs);
     const r = spawnSync('git', ['-C', cwd, ...args], {
-      encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs,
+      encoding: opts.encoding ?? 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs,
       ...(opts.input !== undefined ? { input: opts.input } : {}),
       ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
     });

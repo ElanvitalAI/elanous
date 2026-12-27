@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-ROUNDS-INSTALLER-STALL": {
+      "expect": "green",
+      "reason": "The dedicated first launch records installer progress, opens the functional window after completion, and visibly records retry guidance when progress stalls at 8%, 50% or 75%.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

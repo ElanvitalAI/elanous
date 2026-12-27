@@ -20,8 +20,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         // Run the actual remote shell, including its failure status, log capture and cleanup.
         const result = spawnSync('bash', ['-s'], {
           cwd: tmp, encoding: 'utf8', env: { NODE_ENV: 'test', PATH: '/usr/bin:/bin', HOME: tmp, TMPDIR: tmp, HOST_ID: host, NOISE: padding },
-          input: `git() { if [ "$3 $4" = "worktree add" ]; then mkdir "$D/src"; fi; }
+          input: `git() { if [ "$3 $4" = "worktree add" ]; then mkdir "$D/src"; printf '1.2.3\\n' > "$D/src/.bun-version"; fi; }
 bun() {
+  if [ "$1" = --version ]; then echo 1.2.3; return 0; fi
   if [ "$1" = install ]; then return 0; fi
   echo "05:05 $HOST_ID"
   echo "A158 Nexus: health failed" >&2
@@ -59,7 +60,7 @@ ${input}`,
         if (!file || !file.startsWith(out + '.failure-') || !existsSync(file) || !messages.some(line => line.includes(file))) {
           return simWorldFailure('missing HQ log path', detail);
         }
-        if (readFileSync(file, 'utf8') !== `05:05 ${host}\nA158 Nexus: health failed\n${padding}\nend of diagnostic\n`) {
+        if (readFileSync(file, 'utf8') !== `PREPARE_REMOTE_BUN=1.2.3\n05:05 ${host}\nA158 Nexus: health failed\n${padding}\nend of diagnostic\n`) {
           return simWorldFailure('incomplete log', host);
         }
         files.add(file);

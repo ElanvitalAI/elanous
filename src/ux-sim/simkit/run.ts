@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isInsideOpsRoot } from '../../instance/test-write-guard.js';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import type { InProcessHandler } from '../../graph-runner/in-process-registry.js';
 import { runGraph } from '../../graph-runner/runner.js';
 import { publishSimReceipt } from '../../kit/requirement-judge/sim-evidence.js';
@@ -101,6 +101,21 @@ export function simKitDefaultParent(temporaryRoot: string, stateDir: string): st
   return join(isInsideOpsRoot(temporaryRoot) ? join(homedir(), '.cache') : temporaryRoot, stateDir);
 }
 
+/** Find a safe host-wide lock parent when the inherited temporary root is protected. */
+function simKitLockParent(temporaryRoot: string): string | undefined {
+  if (!isInsideOpsRoot(temporaryRoot)) return undefined;
+  const env = { ...process.env };
+  delete env.TMPDIR;
+  delete env.TMP;
+  delete env.TEMP;
+  const result = spawnSync(process.execPath, ['-e', "process.stdout.write(require('node:os').tmpdir())"], { env, encoding: 'utf8' });
+  const fallback = result.stdout?.trim();
+  if (result.status !== 0 || !fallback || !isAbsolute(fallback) || isInsideOpsRoot(fallback)) {
+    throw new Error('simkit: no safe temporary directory outside the operational instance');
+  }
+  return fallback;
+}
+
 async function pool<T>(items: readonly T[], width: number, work: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
   await Promise.all(Array.from({ length: Math.max(1, Math.min(width, items.length)) }, async () => {
@@ -118,7 +133,11 @@ export async function runSimKit(options: SimKitRunOptions): Promise<SimKitRunRes
   if (options.pr !== undefined && !sourceHead) throw new Error('simkit: --pr needs a git HEAD to bind the receipt to');
   // TMPDIR can point into the operational instance (for example a mission body). A sim universe there is
   // refused by ledger write guards. Keep default runs outside that tree rather than weakening the guard.
-  const parent = options.parent ?? simKitDefaultParent(tmpdir(), policy.isolation.stateDir);
+  const temporaryRoot = tmpdir();
+  const fallbackRoot = options.parent === undefined ? simKitLockParent(temporaryRoot) : undefined;
+  const defaultParent = simKitDefaultParent(temporaryRoot, policy.isolation.stateDir);
+  const parent = options.parent ?? (isInsideOpsRoot(defaultParent) && fallbackRoot
+    ? join(fallbackRoot, policy.isolation.stateDir) : defaultParent);
   // A re-run of the same PR head gets «-r<n>»: the name still binds the head ({pr}-{head12}-…) and never collides.
   const baseTag = options.pr !== undefined ? `${options.pr}-${sourceHead!.slice(0, 12)}` : `simkit-${stamp()}-${process.pid}`;
   let runTag = baseTag;
@@ -141,7 +160,8 @@ export async function runSimKit(options: SimKitRunOptions): Promise<SimKitRunRes
           if (missing.length > 0 || options.onlyScenes.length === 0) throw new Error(`scenes not in ${options.ref}: ${missing.join(', ') || '(none given)'}`);
           pack = { ...pack, scenes: pack.scenes.filter((scene) => options.onlyScenes!.includes(scene)) };
         }
-        isolation = await allocateSimIsolation(runTag, parent, policy.isolation, options.isolationDeps);
+        isolation = await allocateSimIsolation(runTag, parent, policy.isolation,
+          fallbackRoot ? { ...options.isolationDeps, lockParent: options.isolationDeps?.lockParent ?? fallbackRoot } : options.isolationDeps);
         if (options.isolate === undefined) {
           const why = (options.sandboxAvailable ?? sandboxProblem)(isolation.root);
           if (why) { mode = 'inline'; events.push(`sandbox-unavailable: ran inline without the OS network wall (${why})`); }
@@ -164,7 +184,7 @@ export async function runSimKit(options: SimKitRunOptions): Promise<SimKitRunRes
         await pool(jobs, mode === 'inline' ? 1 : options.parallel ?? policy.run.parallel, async ({ seed, scene }) => {
           const runId = `${runTag}-s${seed}-${scene}`;
           const summary = await (options.runWorlds ?? runSimWorlds)({ worldId: p.world, seed, engine, only: scene, stateRoot: iso.root, runId, packRoot,
-            expectBaseFile: null, env: { ...iso.env(), ELANOUS_SIMKIT_PACK_FILE: packFile }, isolate: mode, packKillMs: policy.run.sceneKillMs });
+            expectBaseFile: null, configDir: iso.configDir, env: { ...iso.env(), ELANOUS_SIMKIT_PACK_FILE: packFile }, isolate: mode, packKillMs: policy.run.sceneKillMs });
           const published = options.pr !== undefined ? publish(summary.summaryPath, runId) : null;
           const row = rowFromSummary(seed, scene, summary, published, policy.judge.passVerdicts);
           rows.push(row);

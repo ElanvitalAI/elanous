@@ -9,6 +9,12 @@ anyOf:
     not: { required: [edges_none_reason] }
   # The lint door checks the target paths and the link/map scene for this exception.
   - required: [edges_none_reason]
+    not: { required: [fault_without_edge] }
+  # A recorded fault with no boundary in its record (written by `eln release checklist rows`).
+  - required: [sim, universe, fault_without_edge]
+    properties:
+      edges: { maxItems: 0 }
+    not: { required: [edges_none_reason] }
 properties:
   contract: { const: goal-contract@1 }
   red_test: { $ref: '#/$defs/text' }
@@ -59,6 +65,7 @@ properties:
         proof: { $ref: '#/$defs/proof' }
         from_catalogue: { $ref: '#/$defs/text' }
   edges_none_reason: { $ref: '#/$defs/text' }
+  fault_without_edge: { $ref: '#/$defs/text' }
   proof_budget:
     type: object
     additionalProperties: { type: integer, minimum: 1 }

@@ -604,7 +604,7 @@ export async function* runAgent(
       // The router names its choice before the call and a relay names the real one after it, so the last name before output counts.
       let brain: AnsweredBrain = { provider: provider.name, model: pick?.model ?? activeBrain.model ?? provider.defaultModel ?? null };
       const answered = () => {
-        if (!task.answeredBy?.some(b => b.provider === brain.provider && b.model === brain.model)) (task.answeredBy ??= []).push(brain);
+        if (task.answeredBy?.at(-1)?.provider !== brain.provider || task.answeredBy?.at(-1)?.model !== brain.model) (task.answeredBy ??= []).push(brain);
       };
       stepBuffer.reset(); open = 0;
       if (pick) debug.log('child.provider', 'resolve', { mode: 'difficulty', kind: 'agent', taskId: task.id, childProvider: pick.provider.name, childModel: pick.model });
@@ -661,6 +661,7 @@ export async function* runAgent(
         queue.push({ type: 'tool_result', id, name, result });
         queue.push({ type: 'status', stage: 'thinking' });
       },
+      refuseUnknownTool: opts.refuseUnknownTool,
       dispatchTool: async (name, args) => {
         if (name === CONTEXT_TOOL && !opts.exactToolCatalog) return context.dispatch(args);
         const result = await dispatchTool(name, args);

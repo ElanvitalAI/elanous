@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-48588": {
+      "expect": "green",
+      "greenSince": "COREFIX-48588",
+      "reason": "An operator-approved unknown publication carries its release features into the private showcase."
+    }
+  }
+}

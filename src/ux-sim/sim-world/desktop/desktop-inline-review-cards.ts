@@ -14,7 +14,7 @@ const decision = {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-INLINE-REVIEW-CARDS',
-  title: 'Review steps, a diff, a screenshot, and a decision in the conversation',
+  title: 'Review steps, a diff and a screenshot in chat; the pending decision in Headquarters',
   async run(ctx) {
     const { applyFeedbackEnvelope } = await import(ACCUMULATOR) as {
       applyFeedbackEnvelope: (blocks: Array<Record<string, unknown>>, event: FeedbackEnvelope) => void;
@@ -42,15 +42,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const message = { id: 'review-turn', role: 'assistant', timestamp: 1, text: 'The draft is ready.', blocks };
 
     let open = true;
-    const page = await renderPwa(HISTORY, 'ChatHistory', (path, method) => {
-      if (path === '/v1/decisions?status=open') return { decisions: open ? [decision] : [] };
+    const answer = (path: string, method: string) => {
+      if (path === '/v1/decisions?status=open') return { headquarters: true, decisions: open ? [decision] : [] };
       if (method === 'POST' && path === '/v1/decisions/publish-review/decide') {
         open = false;
         return {};
       }
+      if (path === '/v1/graph/approvals') return { items: [] };
       throw new Error(`Unexpected request: ${method} ${path}`);
-    }, { messages: [message], pending: false }, { pretendToBeVisual: true });
+    };
+    const page = await renderPwa(HISTORY, 'ChatHistory', answer, { messages: [message], pending: false }, { pretendToBeVisual: true });
 
+    let pageClosed = false;
     try {
       const steps = page.doc.querySelector<HTMLDetailsElement>('[data-elanous-steps-capsule]');
       const diff = page.doc.querySelector('[data-elanous-block-kind="tool_diff"]');
@@ -69,8 +72,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       check('diff is visible while steps stay folded', !!diff && !diff.closest('details') &&
         summary?.getAttribute('aria-expanded') === 'false' && ['draft.txt', '+3', '-1'].every((text) => summary.textContent?.includes(text)));
       check('collapsed diff previews three changed lines', JSON.stringify(preview()) === JSON.stringify(['-Old draft', '+New draft', '+Review notes']));
-      check('screenshot and decision are visible in the conversation', image?.getAttribute('src') === screenshot &&
-        !image.closest('details') && !!card && !card.closest('details') && card.querySelectorAll('button').length === 2);
+      check('screenshot is visible in the conversation and pending decision is not', image?.getAttribute('src') === screenshot &&
+        !image.closest('details') && !card);
 
       await click(steps?.querySelector('summary'));
       check('steps expand', steps?.open === true);
@@ -86,15 +89,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       check('screenshot opens inline', !!viewer);
       await click(Array.from(viewer?.querySelectorAll('button') ?? []).find((button) => button.textContent === 'Close'));
       check('screenshot viewer closes', !page.doc.querySelector('[data-elanous-image-viewer]'));
-      await click(Array.from(card?.querySelectorAll('button') ?? []).find((button) => button.textContent === 'Publish'));
-      check('decision submits the selected choice once and clears', JSON.stringify(page.requests.filter((r) => r.method === 'POST')) ===
-        JSON.stringify([{ path: '/v1/decisions/publish-review/decide', method: 'POST', body: { choice: 'publish' } }]) &&
-        !page.doc.querySelector('[data-decision-card]'));
+      await page.close();
+      pageClosed = true;
+      const hq = await renderPwa('../../../../apps/pwa/src/components/hq/HeadquartersPage.tsx', 'HeadquartersPage', answer);
+      try {
+        const hqCard = hq.doc.querySelector('[data-decision-card="publish-review"]');
+        check('headquarters shows the pending decision with both choices', !!hqCard && !hqCard.closest('details') && hqCard.querySelectorAll('button').length === 2);
+        await hq.act(() => (Array.from(hqCard!.querySelectorAll('button')).find((button) => button.textContent?.includes('Publish')) as HTMLElement).click());
+        await hq.settle();
+        check('decision submits the selected choice once and clears', JSON.stringify(hq.requests.filter((r) => r.method === 'POST')) ===
+          JSON.stringify([{ path: '/v1/decisions/publish-review/decide', method: 'POST', body: { choice: 'publish' } }]) &&
+          !hq.doc.querySelector('[data-decision-card]'));
+      } finally { await hq.close(); }
       return { ok: true };
     } catch (error) {
       return { ok: false, diff: String(error) };
     } finally {
-      await page.close();
+      if (!pageClosed) await page.close();
     }
   },
 }];

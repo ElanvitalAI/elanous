@@ -48,6 +48,8 @@ export interface BrainDoorPolicy {
     readonly success: { readonly windowDays: number; readonly minRuns: number; readonly gapPct: number; /** times the brain gave no answer since its last result, on one server or on this many servers, after which it gets one new goal at a time there or everywhere (0 = never) */ readonly oneAtATimeAfter: number; /** at most this many at once for such a brain when no other can take the work */ readonly aloneMax: number; /** causes of a goal or a host: no run of the brain */ readonly notTheBrain: readonly string[]; /** causes that say the brain gave no answer */ readonly brainFaults: readonly string[] } };
   /** used percent from which an account takes new long work only when no other subscription can */
   readonly nearFullPercent?: number;
+  /** from this used % of a five-hour window on, a brain gets at most this share (0–1) of the running long work while another can take it */
+  readonly shortWindow?: { readonly mixAtPercent: number; readonly share: number };
   readonly paidOnlyWhenSubscriptionsOut: boolean;
   readonly failoverMaxPerRun: number;
   readonly allOut: { readonly cardKey: string; readonly cardOwner: string };
@@ -128,6 +130,7 @@ export function parseBrainDoorPolicy(text: string, file = 'brain-door.yaml'): { 
       minRuns: num(sc.min_runs, 'fit.success.min_runs', 1), gapPct: num(sc.gap_pct, 'fit.success.gap_pct'), oneAtATimeAfter: num(sc.one_at_a_time_after ?? 0, 'fit.success.one_at_a_time_after'),
       aloneMax: num(sc.alone_max ?? 1, 'fit.success.alone_max', 1), notTheBrain: strs(sc.not_the_brain), brainFaults: strs(sc.brain_faults) } } } : {}),
     nearFullPercent: num(obj(doc.near_full).percent, 'near_full.percent', 1),
+    ...(doc.short_window ? { shortWindow: { mixAtPercent: num(obj(doc.short_window).mix_at_percent, 'short_window.mix_at_percent', 1), share: num(obj(doc.short_window).share, 'short_window.share') } } : {}),
     paidOnlyWhenSubscriptionsOut: obj(doc.paid).only_when_subscriptions_out !== false,
     failoverMaxPerRun: num(obj(doc.failover).max_per_run, 'failover.max_per_run', 1),
     allOut: { cardKey: String(ao.card_key ?? ''), cardOwner: String(ao.card_owner ?? '') },

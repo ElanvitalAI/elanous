@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-FINDINGS-CLOSED-FU-RECOVERY-ED73E9CB7F4D3799AC1C-14": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The shipped trigger and graph write the CEO ledger and the next sweep observes recovery."
+    }
+  }
+}

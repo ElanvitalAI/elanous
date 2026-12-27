@@ -92,7 +92,7 @@ export function scenePackagesAtCommit(git: GitRead, commit: string, ref: string)
  *  the commit before dispatch, so what is left is the install: registry · network · disk). */
 export function scenePackageInstallLine(dir: string): string {
   if (!SCENE_PACKAGE_DIR_RE.test(dir)) throw new Error(`scene package dir is not a repo-relative package path: ${dir}`);
-  return `(cd '${dir}' && ELECTRON_SKIP_BINARY_DOWNLOAD=1 bun install --ignore-scripts) >>"$W/setup.log" 2>&1 || infra bun-install-scene-package`;
+  return `(cd '${dir}' && NODE_ENV=development ELECTRON_SKIP_BINARY_DOWNLOAD=1 bun install --ignore-scripts) >>"$W/setup.log" 2>&1 || infra bun-install-scene-package`;
 }
 
 /** sim-scene (gate-desk execScene): the declaration is read on the first remote run — AFTER runNamedScene's fetchHead brought a

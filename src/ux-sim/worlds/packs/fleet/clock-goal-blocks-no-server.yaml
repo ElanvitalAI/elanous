@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CLOCK-GOAL-BLOCKS-NO-SERVER
+    module: src/ux-sim/sim-world/fleet/clock-goal-blocks-no-server.ts

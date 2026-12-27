@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-GATE-CAPACITY-LOW-2612231107": {
+      "expect": "green",
+      "greenSince": "2026-12-26 HEAL-FIX-GATE-CAPACITY-LOW-2612231107",
+      "reason": "Replays the delivered family proof (REST-C1, #56806): Gate capacity low wakes spot-workers, the rest of WATCH and gate-desk keep running, and the signal closes/resumes automatically when capacity returns — nobody has to free it."
+    }
+  }
+}

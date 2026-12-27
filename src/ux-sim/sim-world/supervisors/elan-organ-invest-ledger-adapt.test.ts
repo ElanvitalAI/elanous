@@ -51,6 +51,7 @@ test('ELAN-ORGAN-INVEST-LEDGER-ADAPT-1 records the origin/main YAML boundary thr
     random: () => 0.5,
     device: () => { throw new Error('no devices'); },
     recorder: { event: (name: string) => events.push({ name }) } as never,
+    readProduct: () => { throw new Error('Unexpected product read'); },
   });
   expect(events.map(row => row.name)).toEqual(['elan-organ-invest-ledger-adapt.baseline']);
   if (obs.contractGreen) {

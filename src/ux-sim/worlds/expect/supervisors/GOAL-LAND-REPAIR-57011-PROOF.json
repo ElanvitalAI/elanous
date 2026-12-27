@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57011-PROOF": {
+      "expect": "green",
+      "reason": "The repaired relay-takes-new-build scene passes; stale, red and conflicting receipts are rejected before a same-head green receipt lands PR 57011 once.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

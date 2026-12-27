@@ -27,7 +27,15 @@ for (const kind of ['cheap-check', 'pregate-light']) {
         { by: 'gate-desk', why: 'superseded' }, { by: 'gate-desk', why: 'superseded' },
       ]);
       expect(store.read(otherPr.key)?.status).toBe('queued');
-      expect(store.read(otherHead.key)?.status).toBe('queued');
+      if (kind === 'pregate-light') {
+        expect(store.read(otherHead.key)?.status).toBe('cancelled');
+        expect(store.read(otherHead.key)?.cancellation).toEqual({
+          by: 'gate-desk', why: 'superseded:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        });
+        expect(ask(mains[0]!, '42', 'e'.repeat(40)).job.status).toBe('cancelled');
+      } else {
+        expect(store.read(otherHead.key)?.status).toBe('queued');
+      }
       expect(ask(mains[2]!).reused).toBe(true);
       expect(ask(mains[0]!).job.status).toBe('cancelled'); // stale replay cannot revive a pin
       expect(store.read(pins[2]!.key)?.status).toBe('queued');

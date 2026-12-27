@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-FINDINGS-CLOSED-STAGE-RED-CAUSE-HANDS": {
+      "expect": "green",
+      "reason": "stage-capacity/causes.ts gathers real hands shortfall causes and exposes recoverHandsForCause, which calls the shipped hand-tab-health repair ladder; the scene starts with twelve stopped hands, records the result, and verifies the next two CEO ticks.",
+      "greenSince": "2026-12-27 OPEN-FINDINGS-CLOSED-STAGE-RED-CAUSE-HANDS"
+    }
+  }
+}

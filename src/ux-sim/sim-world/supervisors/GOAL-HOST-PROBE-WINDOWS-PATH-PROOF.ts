@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import type { ProbeDeps } from '../../../guardian-agent/hosts.js';
+import { fileMemory } from '../../../judge-butler/memory.js';
 import { failStreak, failureClassOf, hostDownAging, judgeHostHealth, leaseCommandCounts, leaseProbeObservations, leaseReclaimHosts,
   loadHostObservationPolicy, recordLeaseProbes, selfProbe } from '../../../kit/host-liveness/observations.js';
 import { probeLeaseHosts, probeTickHosts, runHostAvailabilityPulse } from '../../../kit/resource-facts/availability-pulse.js';
@@ -33,7 +34,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         calls.push(argv);
         // Only a real Windows PowerShell command can return the capacity sample.
         if (argv[2] !== '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe') return { status: null, stderr: bytes };
-        return { status, stderr, stdout: Buffer.from(status === 0 ? '8\r\n2.00\r\n4194304\r\n10485760\r\n' : '') };
+        return { status, stderr, stdout: Buffer.from(status === 0 ? '8\r\n2.00\r\n4194304\r\n104857600\r\n' : '') };
       }) as unknown as ProbeDeps['ssh'];
       const probes = (tick ? probeTickHosts : probeLeaseHosts)(facts.hosts, { ssh, tailnetPresence: () => 'online' });
       return { probes, row: leaseProbeObservations(probes, now.toISOString())[0]! };
@@ -64,6 +65,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }));
     const history = Array(1601).fill(old.row);
     const verdict = judgeHostHealth(down, [...recovery, ...history, answered.row, bad.row, ok.row], policy, now);
+    // Independent end-to-end universe: the original down row is an intentional maintenance hold,
+    // so it cannot honestly demonstrate transport recovery. Start an active Windows worker instead.
+    const chainPath = join(ctx.universeRoot, 'chain.jsonl');
+    const chainRoot = join(ctx.universeRoot, 'chain');
+    const chainHost = 'chain-' + ctx.seed;
+    const added = writeHost({ host: chainHost, op: 'add', by: 'GUARDIAN', reason: 'Lease simulation',
+      health: 'ready', addTags: ['os:linux', 'role:review'] }, { ledgerPath: chainPath, now });
+    if (added.result !== 'applied') throw new Error(added.why);
+    const chainFacts = () => resolveFacts({ actors: foldWorld(readResourceLedger(chainPath), now).actors, ledger: null, policy: null, now });
+    const chainSsh = ((_cmd: string, args: string[]) => {
+      const argv = args.slice(5);
+      if (argv[2] !== '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe') return { status: null, stderr: bytes };
+      return { status: 0, stderr: Buffer.alloc(0), stdout: Buffer.from('8\r\n2.00\r\n4194304\r\n104857600\r\n') };
+    }) as unknown as ProbeDeps['ssh'];
+    const chainOld = probeLeaseHosts(chainFacts().hosts, { ssh: chainSsh, tailnetPresence: () => 'online' });
+    const chainOldRows = leaseProbeObservations(chainOld, now.toISOString());
+    const chainOldRecorded = recordLeaseProbes(chainOld, now, chainPath);
+    const chainReclaim = leaseReclaimHosts(chainPath, now, 1, 'lease');
+    runHostAvailabilityPulse(chainOld, now, chainRoot, { checkHq: () => null, poolSize: () => 1, publish: () => {}, card: () => null }, chainPath);
+    const tagged = writeHost({ host: chainHost, op: 'tag', by: 'GUARDIAN', reason: 'Lease simulation',
+      addTags: ['platform:windows'], removeTags: ['os:linux'] }, { ledgerPath: chainPath, now });
+    if (tagged.result !== 'applied') throw new Error(tagged.why);
+    const before = chainFacts().hosts.find(f => f.host === chainHost);
+    const chainProbe = probeLeaseHosts(chainFacts().hosts, { ssh: chainSsh, tailnetPresence: () => 'online' });
+    const chainRecorded = recordLeaseProbes(chainProbe, now, chainPath);
+    const written = runHostAvailabilityPulse(chainProbe, now, chainRoot, {
+      checkHq: () => null, poolSize: () => 1, publish: () => {}, card: () => null,
+    }, chainPath);
+    const after = chainFacts();
+    const level = fileMemory(chainRoot, { agent: 'guardian' }).level().level;
     const checks = {
       C1: calls.length === 7 && calls[0]?.[0]?.includes('nproc') && tick.row.ok && legacy.row.ok && calls.slice(1).every(argv => {
         const body = Buffer.from(argv[8] ?? '', 'base64').toString('utf16le');
@@ -77,9 +108,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         && bad.probes[0]?.rawOutput?.toString('hex') === 'ff81' && failStreak([bad.row], policy) === 0,
       E2: refused.row.rc === 255 && failStreak([refused.row], policy) === 1,
       U1: ok.row.ok && facts?.health === 'healthy' && facts.ncpu === 8 && facts.load1 === 2 && facts.memAvailGb === 4
-        && facts.diskFreeMb === 10240 && verdict.transitions[0]?.to === 'ready',
+        && facts.diskFreeMb === 102400 && verdict.transitions[0]?.to === 'ready',
+      U1_live: level !== 'shadow' && level !== 'off',
+      U1_chain: chainOldRecorded && failureClassOf(chainOldRows[0]!) === 'probe-command-failed'
+        && failStreak(chainOldRows, policy) === 0 && !chainReclaim.has(chainHost) && before?.registryHealth === 'ready'
+        && chainRecorded && written > 0 && chainProbe[0]?.reachable === true
+        && after.hosts.find(f => f.host === chainHost)?.health === 'healthy'
+        && after.hosts.find(f => f.host === chainHost)?.ncpu === 8,
     };
-    ctx.recorder.event('windows-lease', { checks, counts, failures: failStreak(history, policy), health: facts?.health, transitions: verdict.transitions });
-    return Object.values(checks).every(Boolean) ? { ok: true } : { ok: false, reason: 'Windows lease mismatch', diff: JSON.stringify(checks) };
+    ctx.recorder.event('windows-lease', { checks, counts, failures: failStreak(history, policy), health: facts?.health, transitions: verdict.transitions, level, before, after: after.hosts, written });
+    return Object.values(checks).every(Boolean) ? { ok: true } : { ok: false, reason: 'Windows lease mismatch', diff: JSON.stringify({ expected: 'all checks true; active Windows host healthy without shadow mode', observed: { checks, level, before, after: after.hosts, written } }) };
   },
 }];

@@ -61,15 +61,28 @@ describe('RESOURCE-READINESS-CONTRACT', () => {
     expect(parseReadinessContract(text.replace('probeNothing', "'git config user.name'")).errors.join(' ')).toContain('no shell');
   });
 
+  test('mirror age threshold is policy controlled and missing or future timestamps fail closed', () => {
+    const judge = PROBES.probeGateMirror as Exclude<typeof PROBES[string], 'base'>;
+    const ctx = { hqVersion: null, maxPatchLag: shipped.contract!.maxPatchLag, mirrorMaxMainAgeS: 10 };
+    const p = { gate_mirror: 'ok', gate_mirror_main: 'a'.repeat(40), gate_mirror_main_epoch: '100', gate_mirror_now: '110' };
+    expect(judge(p, ctx).ok).toBe(true);
+    expect(judge({ ...p, gate_mirror_now: '111' }, ctx)).toMatchObject({ ok: false, value: expect.stringContaining('age 11s') });
+    expect(judge({ ...p, gate_mirror_now: '99' }, ctx).ok).toBe(false);
+    expect(judge(p, { ...ctx, mirrorMaxMainAgeS: undefined }).ok).toBe(false);
+    expect(judge({ ...p, gate_mirror: 'failed' }, ctx).ok).toBe(false);
+    const text = readFileSync(readinessContractPath(), 'utf8');
+    expect(parseReadinessContract(text.replace('max_main_age_s: 14400', 'max_main_age_s: 0')).contract).toBeNull();
+  });
+
   test('semver reads the installed build line', () => {
     expect(semver('0.4.22-dev.0 261221_0718 3dd07c29')).toEqual([0, 4, 22]);
     expect(semver('')).toBeNull();
   });
 
   const policy = loadReadinessPolicy();
-  const baseLines = { origin_url: 'https://example.invalid/repo.git', root_free_kb: '209715200', tailnet_name: 'ok', unheld: 'ok', gate_role: 'ok', gate_mirror: 'ok',
+  const baseLines = { origin_url: 'https://example.invalid/repo.git', root_free_kb: '209715200', tailnet_name: 'ok', unheld: 'ok', gate_role: 'ok', gate_mirror: 'ok', gate_mirror_main: 'a'.repeat(40), gate_mirror_main_epoch: '1000', gate_mirror_now: '1001',
     impl_role: 'ok', worker_identity: 'ok', pty_spawn: 'ok', gh_auth: 'ok', brain_login: 'ok', gate_runtime: 'ok', gh: 'ok', codex: 'ok', epoch: '1', tailnet: 'ok', bun: '1.3', node: 'v26.1.0', git: 'git 2', repo: '/r', head_epoch: '1', modules: '/r', native: 'ok', disk_free_kb: String(200 * 1048576), mem_total_kb: String(32 * 1048576) };
-  const role = { hqVersion: '0.4.22-dev.0', maxPatchLag: shipped.contract!.maxPatchLag };
+  const role = { hqVersion: '0.4.22-dev.0', maxPatchLag: shipped.contract!.maxPatchLag, mirrorMaxMainAgeS: shipped.contract!.mirrorMaxMainAgeS };
   const host = (lines: Record<string, string>): ReadinessHostFact => {
     const j = judgeReadiness(lines, policy, 1, 1, role);
     return { host: 'h', readiness: { verdict: j.verdict, at: new Date().toISOString(), failed: j.failed, passed: j.passed } };

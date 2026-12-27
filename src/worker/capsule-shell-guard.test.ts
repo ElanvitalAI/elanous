@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _resetBwrapPathCacheForTesting, applySandbox, SandboxUnavailableError } from '../shell-primitive/sandbox.js';
@@ -42,6 +42,23 @@ test('capsuleShellCommandReject blocks out-of-workspace writes, hook edits, and 
       expect(capsuleShellCommandReject('echo x > /tmp/../etc/file', repo, own)).toContain('workspace-requires-child-harness');
     } finally { rmSync(others, { recursive: true, force: true }); }
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('pre-existing host temporary files are refused even with capsule scratch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'capsule-temp-'));
+  const hostFile = `/tmp/capsule-host-file-${process.pid}-${Date.now()}`;
+  try {
+    writeFileSync(hostFile, 'host data');
+    const conf = { scratchDir: join(root, 'scratch') };
+    for (const command of [`echo changed > ${hostFile}`, `rm ${hostFile}`, `touch ${hostFile}`]) {
+      const rejection = capsuleShellCommandReject(command, root, conf);
+      expect(rejection).toContain('workspace-requires-child-harness');
+      expect(rejection).toContain(hostFile.replace(/^\/tmp\//, `${realpathSync('/tmp')}/`));
+    }
+  } finally {
+    rmSync(hostFile, { force: true });
     rmSync(root, { recursive: true, force: true });
   }
 });

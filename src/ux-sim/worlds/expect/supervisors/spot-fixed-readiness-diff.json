@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-FIXED-READINESS-DIFF": {
+      "expect": "green",
+      "reason": "SPOT-FIXED-READINESS-DIFF: spot vs fixed VM readiness verdict age, reclaim void, and replace vs repair.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

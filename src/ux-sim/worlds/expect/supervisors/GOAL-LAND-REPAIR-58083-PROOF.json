@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58083-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 LAND-REPAIR-58083",
+      "reason": "The repaired desktop scene passes on both engines, merged-head conflict and changed-tsc receipts stay pinned, and a green same-head receipt lands the repaired PR exactly once."
+    }
+  }
+}

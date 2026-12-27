@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-RUNS-ONE-LIGHT-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Reports the first error of a refused canary startup."
+    }
+  }
+}

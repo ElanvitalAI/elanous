@@ -1,0 +1,16 @@
+{
+  "synced": { "state": "synced", "sent": 1, "received": 1, "removed": 0, "changed": [], "ask": [], "refused": [], "restored": null },
+  "closed": { "state": "closed", "sent": 0, "received": 0, "removed": 0, "changed": [], "ask": [], "refused": [], "restored": null },
+  "off": { "state": "off", "sent": 0, "received": 0, "removed": 0, "changed": [], "ask": [], "refused": [], "restored": null },
+  "signed-out": { "state": "signed-out", "sent": 0, "received": 0, "removed": 0, "changed": [], "ask": [], "refused": [], "restored": null },
+  "offline": { "state": "offline", "sent": 0, "received": 0, "removed": 0, "changed": [], "ask": [], "refused": [], "restored": null },
+  "server-behind": { "state": "server-behind", "sent": 0, "received": 0, "removed": 0, "changed": [], "ask": [], "refused": [], "restored": null },
+  "paused": { "state": "paused", "sent": 0, "received": 0, "removed": 0, "changed": [], "ask": [], "refused": [], "restored": null },
+  "blocked": { "state": "blocked", "reason": "device-refused", "sent": 0, "received": 0, "removed": 0, "changed": [], "ask": [], "refused": [], "restored": null },
+  "update": { "state": "update", "sent": 0, "received": 0, "removed": 0, "changed": [], "ask": [], "refused": [], "restored": null },
+  "both-changed": { "name": "DEMO_KEY_A", "why": "both-changed", "choices": [] },
+  "deleted-there": { "name": "DEMO_KEY_B", "why": "deleted-there", "choices": [] },
+  "deleted-here": { "name": "DEMO_KEY_C", "why": "deleted-here", "choices": [] },
+  "gone-here": { "name": "DEMO_KEY_E", "why": "gone-here", "choices": [] },
+  "not-on-server": { "name": "DEMO_KEY_D", "why": "not-on-server", "choices": [] }
+}

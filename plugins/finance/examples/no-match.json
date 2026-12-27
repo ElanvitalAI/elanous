@@ -1,0 +1,1 @@
+{"rule":{"symbol":"EXAMPLE","side":"buy","quantity":1,"when":"at-or-below","price":100},"event":{"id":"no-match-1","symbol":"EXAMPLE","price":110}}

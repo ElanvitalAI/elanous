@@ -25,6 +25,13 @@ describe('kit/incident policy', () => {
     expect(parseIncidentPolicy(text.replace('ladder: [owner, coordinator, eln_op, crown]', 'ladder: [coordinator, owner]')).error).toContain('ladder');
     expect(parseIncidentPolicy(text.replace(/crown_per_detector_h: 1/u, '')).error).toContain('crown_per_detector_h');
   });
+  test('RUN-DOCTOR incidents climb through TC before OP', () => {
+    const w = io();
+    raise(w, { key: 'mass', owner: 'RUN-DOCTOR', severity: 'P0', detail: 'mass incident', by: 'WATCH' }, at(0));
+    tick(w, at(15));
+    tick(w, at(30));
+    expect(w.sent.map(n => n.to)).toEqual(['RUN-DOCTOR', 'TC', 'OP']);
+  });
   test('coordinator: named · family · default · never the owner itself', () => {
     const { policy } = loadIncidentPolicy();
     expect([coordinatorOf(policy!, 'TC-H-AX-3'), coordinatorOf(policy!, 'HAND-07'), coordinatorOf(policy!, 'HAND-07', 'UX'), coordinatorOf(policy!, 'OP')]).toEqual(['TC', 'OP', 'UX', 'OP']);
@@ -43,6 +50,25 @@ describe('kit/incident raise · merge · ladder', () => {
     expect([i!.state, i!.meta.detectors, i!.meta.count]).toEqual(['escalated', ['WATCHERS-CHECK', 'SILENCE-WATCH'], 2]);
     expect(resolve(w, 'k1', { by: 'TC', why: 'fixed' }, at(51))!.state).toBe('resolved');
     expect(raise(w, { key: 'k1', owner: 'TC-H-AX-3', severity: 'P0', detail: 'again', by: 'WATCHERS-CHECK' }, at(52)).outcome).toBe('opened'); // a new episode
+  });
+  test('no-action closure requires a separate nonempty reason', () => {
+    const w = io();
+    raise(w, { key: 'no-action', owner: 'TC', severity: 'P1', detail: 'd', by: 'WATCH' }, at(0));
+    for (const why of ['', '행동 없음', 'no action', '행동 없음 · 근거 = ledger:1', '행동 = 행동 없음 · 사유 = ', 'no action; reason: ']) {
+      expect(resolve(w, 'no-action', { by: 'TC', why }, at(1))).toBeNull();
+      expect(readIncidents(w)[0]!.state).not.toBe('resolved');
+    }
+    expect(resolve(w, 'no-action', { by: 'TC', why: '행동 없음 — 사유: transient flake' }, at(2))?.state).toBe('resolved');
+  });
+  test('expiry names CROWN only when the incident needs a CEO decision', () => {
+    const w = io();
+    w.crownDecides = i => i.key === 'decision';
+    raise(w, { key: 'ordinary', owner: 'TC-H-AX-3', severity: 'P0', detail: 'ordinary issue', by: 'WATCHERS-CHECK' }, at(0));
+    raise(w, { key: 'decision', owner: 'TC-H-AX-3', severity: 'P0', detail: 'decision issue', by: 'WATCHERS-CHECK' }, at(0));
+    tick(w, at(15));
+    tick(w, at(30));
+    expect(w.sent.find(n => n.key === 'ordinary' && n.to === 'OP')!.body).not.toContain('CROWN');
+    expect(w.sent.find(n => n.key === 'decision' && n.to === 'OP')!.body).toContain('만료 → CROWN');
   });
   test('no owner → the coordinator owns it · the detector is a demotion candidate at 3', () => {
     const w = io();

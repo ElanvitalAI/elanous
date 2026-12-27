@@ -1,6 +1,10 @@
 'use client';
 
+import { OfficeView } from './OfficeView';
+import type { OfficeDataSource } from '../../lib/office-data';
 import { FleetView } from './FleetView';
+import { RtcuReplayView } from './RtcuReplayView';
+import type { OutputCard } from '@/lib/output-card';
 import type { DaemonClient } from '@/lib/daemon-client';
 import type { FleetViewModel } from '../../../../../src/domains/fleet-view';
 import { chatCardLabel } from '../../../../../src/domains/chat-card';
@@ -84,6 +88,7 @@ function normalizeRun(run: unknown): GraphRunViewModel | null {
 }
 
 function tabLabelFor(open: ViewOpen): string {
+  if (open.view === 'rtcu-replay') return `View process · ${String(open.params.run)}`;
   if (open.view === 'fleet') return chatCardLabel('view.fleet.title');
   if (open.view === 'stock') return `Stock · ${String(open.params.tickers)}`;
   const runId = open.params.runId ?? open.params.run ?? '';
@@ -258,7 +263,10 @@ export function GraphRunView({ open, run, onOpenLog, onSelectNode }: GraphRunVie
 }
 
 export interface GraphRunTabPanelProps {
+  officeSource?: OfficeDataSource;
   resolveFleet?: (open: ViewOpen) => FleetViewModel | null;
+  resolveReplay?: (open: ViewOpen) => OutputCard | null;
+  onCloseReplay?: () => void;
   fleetClient?: Pick<DaemonClient, 'fetchJson'>;
   onFleetCapsuleStopped?: (id: string) => void;
   /** Raw chronological OHLCV supplied by the selected market adapter. */
@@ -282,7 +290,7 @@ function reduceRequests(requests: readonly unknown[]): { tabState: ViewTabState;
 }
 
 /** Center tab host for `view@1` graph-run tabs: deduplicates by `viewTabKey` and renders the active tab. */
-export function GraphRunTabPanel({ requests, resolveRun, resolveStock, resolveFleet, fleetClient, onFleetCapsuleStopped, onOpenLog, onSelectNode }: GraphRunTabPanelProps): ReactElement {
+export function GraphRunTabPanel({ requests, resolveRun, resolveStock, resolveFleet, resolveReplay, onCloseReplay, fleetClient, onFleetCapsuleStopped, officeSource, onOpenLog, onSelectNode }: GraphRunTabPanelProps): ReactElement {
   const { tabState, lastError } = reduceRequests(requests);
   const [selectedKey, setSelectedKey] = useState<string | null>(tabState.activeKey);
 
@@ -313,7 +321,7 @@ export function GraphRunTabPanel({ requests, resolveRun, resolveStock, resolveFl
                     : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {tabLabelFor(tab.open)}
+                {tab.open.view === 'office' ? chatCardLabel('view.office.title') : tabLabelFor(tab.open)}
               </button>
             );
           })}
@@ -322,7 +330,10 @@ export function GraphRunTabPanel({ requests, resolveRun, resolveStock, resolveFl
 
       {lastError && <ErrorLine message={lastError} />}
 
-      {activeTab && (activeTab.open.view === 'fleet' ? (() => {
+      {activeTab && (activeTab.open.view === 'office' ? (officeSource ? <OfficeView source={officeSource} /> : <ErrorLine message={chatCardLabel('view.office.loadError')} />) : activeTab.open.view === 'rtcu-replay' ? (() => {
+        const card = resolveReplay?.(activeTab.open);
+        return card ? <RtcuReplayView key={activeTab.key} card={card} open={activeTab.open} onClose={onCloseReplay ?? (() => {})} hosted /> : <ErrorLine message="Replay unavailable" />;
+      })() : activeTab.open.view === 'fleet' ? (() => {
         const model = resolveFleet?.(activeTab.open);
         return model ? <FleetView model={model} client={fleetClient} onStopped={onFleetCapsuleStopped} /> : <ErrorLine message={chatCardLabel('view.fleet.unavailable')} />;
       })() : activeTab.open.view === 'stock' ? (() => {

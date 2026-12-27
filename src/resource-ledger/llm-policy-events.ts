@@ -13,6 +13,10 @@ export type OverrideActor = typeof OVERRIDE_ACTORS[number];
 export type LandDecideAction = `land-budget:${number}` | 'land-mode:inline' | 'land-mode:fanout';
 export const isLandDecideAction = (v: unknown): v is LandDecideAction => typeof v === 'string' && (/^land-mode:(inline|fanout)$/u.test(v) || (/^land-budget:[1-9][0-9]*$/u.test(v) && Number(v.slice(12)) <= 86400));
 
+/** ACCOUNT-BAN-EXCEPTION-FOR-ONE-USE — what a login ban may still let through: one use, one model, until a set time, below a share of
+ *  the weekly window. Judged where it is read (kit/brain-door claude-logins): a wrong field leaves the ban whole, so it never
+ *  decides whether the row itself is valid. */
+export interface BanException { readonly use: 'relay'; readonly model: string; readonly until: string; readonly weeklyPercent: number }
 export interface LlmOverrideSet {
   event: 'llm-override'; at: string; by: OverrideActor; op: 'set';
   id: string;
@@ -26,6 +30,8 @@ export interface LlmOverrideSet {
   untilEvent?: string;
   /** Crown evidence for a CEO override (bus id / decision id). */
   ref?: string;
+  /** Only on a `skip` of one Claude login. */
+  exception?: BanException;
 }
 export interface LlmOverrideClear { event: 'llm-override'; at: string; by: OverrideActor; op: 'clear'; id: string; why: string; ref?: string }
 /** Override rank by actor (= kit/resource-facts LAYER_RANK order): who may clear whose. */

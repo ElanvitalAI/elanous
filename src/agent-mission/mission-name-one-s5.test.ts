@@ -31,6 +31,9 @@ import type { PtyHandle } from '../pty-shell/registry.js';
 import { decideInterventionStep } from '../self-implement/intervention-step.js';
 import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
 import type { WorkerEvent } from '../worker/contract.js';
+import { useSignedInCodexAccount } from './codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 const roots: string[] = [];
 afterEach(() => {

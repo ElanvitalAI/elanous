@@ -73,8 +73,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         rec(sceneName, 'infra-error', 'graph', 1),
       ]);
       const prs = [{ pr, head, scenes: [] }];
+      const sourceAt = (at: string, path: string, number: number): string | null =>
+        at === head && number === pr && path === 'src/ux-sim/sim-world/supervisors/judge-criterion.ts'
+          ? readFileSync(join(REPO_ROOT, path), 'utf8') : null;
 
-      const assessedInfra = assessSimEvidence({ cellId, criterion, e4Line: null, prs }, { summaries: [infraRun] });
+      const assessedInfra = assessSimEvidence({ cellId, criterion, e4Line: null, prs }, { summaries: [infraRun], sourceAt });
       if (assessedInfra.need !== 'missing') {
         ctx.recorder.event('assess.infra', { need: assessedInfra.need });
         return fail('infra-not-missing', `expected need=missing, got ${assessedInfra.need}`);
@@ -154,6 +157,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         readCell: (id) => (id === cellId ? { ...cellRetry } : null),
         freshFacts: () => new Map<number, PrFacts>(factsRetry),
         simSummaries: () => [infraRun],
+        simSourceAt: sourceAt,
         decomposeCriterion: (id, c) => decomposeDoneCriterion(id, c, { callLLM: metLlm }),
         judgeCriterion: (input) => classifyBoardRequirements(input, { callLLM: metLlm }),
         expireHolds: () => [],
@@ -212,7 +216,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ctx.recorder.step('butler-signs-after-passing-retry');
       const passingRuns = [1, 2, 3, 4, 5].map((seed) =>
         makeSummary(seed, [rec(sceneName, 'pass', 'legacy', seed), rec(sceneName, 'pass', 'graph', seed)]));
-      const assessedMet = assessSimEvidence({ cellId, criterion, e4Line: null, prs }, { summaries: [infraRun, ...passingRuns] });
+      const assessedMet = assessSimEvidence({ cellId, criterion, e4Line: null, prs }, { summaries: [infraRun, ...passingRuns], sourceAt });
       if (assessedMet.need !== 'met' || assessedMet.note !== `sim ${sceneName} 시드 5·graph+legacy·regression 0`) {
         return fail('retry-not-met', `expected met with 5-seed both-engine note, got ${JSON.stringify(assessedMet)}`);
       }
@@ -233,6 +237,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         readCell: (id) => (id === cellSign.id ? { ...cellSign } : null),
         freshFacts: () => new Map<number, PrFacts>(factsRetry),
         simSummaries: () => [infraRun, ...passingRuns],
+        simSourceAt: sourceAt,
         decomposeCriterion: (id, c) => decomposeDoneCriterion(id, c, { callLLM: metLlm }),
         judgeCriterion: (input) => classifyBoardRequirements(input, { callLLM: metLlm }),
         expireHolds: () => [],

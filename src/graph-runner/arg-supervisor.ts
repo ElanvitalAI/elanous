@@ -204,6 +204,7 @@ export interface ArgSupervisorTickRequest {
   readonly variantAb?: {
     readonly trials: readonly number[];
     readonly policyPath?: string;
+    readonly promotionPr?: import('./arg-variant-ab.js').ArgVariantPromotionPrPort;
     readonly createTrialHandlers: ArgVariantAbRequest['createTrialHandlers'];
   };
   /** Root whose `graphs/` declarations receive this supervisor's events; defaults to the loop root. */
@@ -621,6 +622,7 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
                     root: request.root, targetGraphPath: targetPath, edits: [plannedEffect],
                     baselineGraph: withArgNodeAdjustments(applyAdaptiveSkipAndRewire(target.template!, initialState), initialState.adaptiveNodeAdjustments),
                     trials: request.variantAb!.trials, policyPath: request.variantAb!.policyPath,
+                    ...(request.variantAb!.promotionPr ? { promotionPr: request.variantAb!.promotionPr } : {}),
                     supervisorId: identity as string, targetRunId: request.targetRunId,
                     gateEventId: request.gateEventId, createTrialHandlers: request.variantAb!.createTrialHandlers,
                   });

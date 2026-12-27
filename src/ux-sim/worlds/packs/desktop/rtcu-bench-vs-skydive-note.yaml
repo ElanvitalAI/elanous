@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-BENCH-VS-SKYDIVE-NOTE
+    module: src/ux-sim/sim-world/desktop/rtcu-bench-vs-skydive-note.ts

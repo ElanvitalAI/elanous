@@ -1,34 +1,40 @@
 # The HQ mover's own workflow (graph runner v2 YAML) — one approval card, then that one step, for every step in order; any rejected
 # card or failed step ends the move at «failed» (the receipt names the undo line of every step done so far). cap L1 — this Elan does not
 # grow its own graph while moving the HQ (a change is a proposal). Step texts = pack.yaml recipes.
-graph_id: elan-hq-mover
-version: 1
-entry_node: ask-freeze
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: elan-hq-mover
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: ask-freeze
+terminal: [ done, failed ]
 nodes:
-  - { node_id: ask-freeze, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R0·R0b 쓰기 동결 — 옛 본부 서비스 멈춤 확인 뒤 WRITE-FREEZE' } }
-  - { node_id: freeze, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [freeze] } }
-  - { node_id: ask-lease-transfer, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R1~R3 임대 이전 — eln hq handback --apply (주인 없는 순간 있음)' } }
-  - { node_id: lease-transfer, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [lease-transfer] } }
-  - { node_id: ask-tg-single-poller, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R4 텔레그램 폴러를 새 본부 하나로' } }
-  - { node_id: tg-single-poller, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [tg-single-poller] } }
-  - { node_id: ask-codex-owner, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R5 codex OAuth 주인 역이전(이전했을 때만)' } }
-  - { node_id: codex-owner, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [codex-owner] } }
-  - { node_id: ask-service-units, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R5b·R6 발행 호스트 설정·상태 링크 원복' } }
-  - { node_id: service-units, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [service-units] } }
-  - { node_id: ask-standby-backup, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R7 웜 스탠바이 지정 ⊕ 거울 백업' } }
-  - { node_id: standby-backup, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [standby-backup] } }
-  - { node_id: ask-receipt-sync, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R8 새 본부 확인(우편 왕복 · 칸 수 · 루프 틱 · 착지 1건 · 오류 로그)' } }
-  - { node_id: receipt-sync, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [receipt-sync] } }
-  - { node_id: ask-unfreeze, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R8b 쓰기 동결 해제 · 손 래퍼 HQ 주소' } }
-  - { node_id: unfreeze, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [unfreeze] } }
-  - { node_id: ask-vm-stop, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: 'R9·R10 VM 정지 · keep-on 떼기(비용)' } }
-  - { node_id: vm-stop, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [vm-stop] } }
-  - { node_id: ask-guardian-sign, kind: gate, recipe: 'handler:elan-approval', max_visits: 1, input: { card: '영수 묶음 수호자 서명' } }
-  - { node_id: guardian-sign, kind: agent, recipe: 'handler:elan-work', max_visits: 1, input: { units: [guardian-sign] } }
-  - { node_id: judge, kind: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { id: ask-freeze, type: gate, recipe: 'handler:elan-approval', max_visits: 1, with: { card: 'R0·R0b 쓰기 동결 — 옛 본부 서비스 멈춤 확인 뒤 WRITE-FREEZE' } }
+  - { id: freeze, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ freeze ] } }
+  - { id: ask-lease-transfer, type: gate, recipe: 'handler:elan-approval', max_visits: 1, with: { card: 'R1~R3 임대 이전 — eln hq handback --apply (주인 없는 순간 있음)' } }
+  - { id: lease-transfer, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ lease-transfer ] } }
+  - { id: ask-tg-single-poller, type: gate, recipe: 'handler:elan-approval', max_visits: 1, with: { card: 'R4 텔레그램 폴러를 새 본부 하나로' } }
+  - { id: tg-single-poller, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ tg-single-poller ] } }
+  - { id: ask-codex-owner, type: gate, recipe: 'handler:elan-approval', max_visits: 1, with: { card: 'R5 codex OAuth 주인 역이전(이전했을 때만)' } }
+  - { id: codex-owner, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ codex-owner ] } }
+  - { id: ask-service-units, type: gate, recipe: 'handler:elan-approval', max_visits: 1, with: { card: 'R5b·R6 발행 호스트 설정·상태 링크 원복' } }
+  - { id: service-units, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ service-units ] } }
+  - { id: ask-standby-backup, type: gate, recipe: 'handler:elan-approval', max_visits: 1, with: { card: 'R7 웜 스탠바이 지정 ⊕ 거울 백업' } }
+  - { id: standby-backup, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ standby-backup ] } }
+  - { id: ask-receipt-sync, type: gate, recipe: 'handler:elan-approval', max_visits: 1, with: { card: 'R8 새 본부 확인(우편 왕복 · 칸 수 · 루프 틱 · 착지 1건 · 오류 로그)' } }
+  - { id: receipt-sync, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ receipt-sync ] } }
+  - { id: ask-unfreeze, type: gate, recipe: 'handler:elan-approval', max_visits: 1, with: { card: 'R8b 쓰기 동결 해제 · 손 래퍼 HQ 주소' } }
+  - { id: unfreeze, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ unfreeze ] } }
+  - { id: ask-vm-stop, type: gate, recipe: 'handler:elan-approval', max_visits: 1, with: { card: 'R9·R10 VM 정지 · keep-on 떼기(비용)' } }
+  - { id: vm-stop, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ vm-stop ] } }
+  - { id: ask-guardian-sign, type: gate, recipe: 'handler:elan-approval', max_visits: 1, with: { card: '영수 묶음 수호자 서명' } }
+  - { id: guardian-sign, type: agent, recipe: 'handler:elan-work', max_visits: 1, with: { units: [ guardian-sign ] } }
+  - { id: judge, type: judge, recipe: 'handler:elan-done-when', max_visits: 1 }
+  - { id: done, type: gate, recipe: 'handler:elan-end', max_visits: 1 }
+  - { id: failed, type: gate, recipe: 'handler:elan-end', max_visits: 1 }
 edges:
   - { from: ask-freeze, on: outcome, map: { ok: freeze, fail: failed } }
   - { from: freeze, on: outcome, map: { ok: ask-lease-transfer, fail: failed } }

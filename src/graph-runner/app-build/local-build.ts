@@ -14,12 +14,21 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { readMadePage, type MadePage } from '../../kit/made-check/index.js';
+import { checkOpenListHere, type OpenListAnswer } from '../../works/open-list-check.js';
+import { createRelayAddressDoor, type RelayAddressAnswer } from '../../relay/address-door.js';
 import { appNameFromLine } from '../../plugins/core/app-build-autofill.js';
 import {
   detectCapabilityNeeds, renderChoiceCard, resolveCapabilities,
   type AppCapability, type CapabilityChoiceCard, type CapabilityProbe, type CapabilityResolution,
 } from './capability-resolution.js';
 
+const askRelayAddressDoor = createRelayAddressDoor();
+/** The publish line of a made app, Korean and English. */
+const PUBLISH_WORDS: Readonly<Record<RelayAddressAnswer, readonly [string, string]>> = {
+  open: ['- 공개하기', '- Publish'],
+  closed: ['인터넷에 공개하기는 아직 준비 중이에요.', 'Publishing to the internet is not ready yet.'],
+  unknown: ['인터넷에 공개할 수 있는지는 지금 확인하지 못했어요.', 'I could not check now whether it can be published to the internet.'],
+};
 export const LOCAL_APP_MANIFEST = 'eln-app.json';
 export const LOCAL_APP_RUN_RECORD = '.eln-run.json';
 const PORT_RANGE = [31500, 31599] as const;
@@ -62,8 +71,10 @@ export interface LocalAppBuildOutput {
     runMode: 'live' | 'mock' | 'not-running' }>;
   choices: CapabilityChoiceCard[];
   run: LocalRunResult;
-  /** The one status line to tell the user — it is the plan, not a refusal. */
+  /** What the person may be told, and nothing else. */
   message: string;
+  /** Everything the AI needs to go on, headed by "Do not repeat any of this to the person." */
+  forTheBuilder: string;
 }
 
 export interface LocalAppBuildDeps {
@@ -71,6 +82,10 @@ export interface LocalAppBuildDeps {
   start?: (workspace: string) => Promise<LocalRunResult>;
   /** Opens the running page (default: over HTTP); it is read from the file when it does not run or cannot be opened. */
   open?: (url: string) => Promise<string>;
+  /** Can this computer get an internet address now? (default: the relay's own answer) */
+  addressDoor?: () => Promise<RelayAddressAnswer>;
+  /** Check whether a made app exposes customer names or phone numbers without a password. */
+  openList?: (workspace: string) => Promise<OpenListAnswer>;
 }
 
 function slugFor(line: string, capabilities: readonly AppCapability[]): string {
@@ -332,6 +347,16 @@ export async function startLocalApp(workspace: string, deps: StartLocalAppDeps =
 }
 
 /** The local path end to end: resolve capabilities → scaffold → start → one truthful status. */
+const OPTION_EN: Readonly<Record<string, string>> = {
+  'llm-openrouter': 'Use an AI model (connect an OpenRouter key)', 'llm-local': 'Use an AI model on this computer',
+  libretranslate: 'Connect a LibreTranslate server', upstage: 'Connect Upstage Document Parse', mock: 'Go on with example answers and connect later',
+};
+/** A choice as the person reads it. A key's own name stays with the builder. */
+function optionWords(option: { id: string; label: string }, korean: boolean): string {
+  const label = option.label.replace(/_API_KEY\b/g, '');
+  return korean ? label : OPTION_EN[option.id] ?? `Connect ${label.replace(/\s*연결$/, '')}`;
+}
+
 export async function runLocalAppBuild(args: { ask: string; capabilities?: unknown; cwd: string }, deps: LocalAppBuildDeps = {}): Promise<LocalAppBuildOutput> {
   const line = args.ask.split('[host-filled · not user text]')[0]!.trim();
   const needs = detectCapabilityNeeds(line, args.capabilities);
@@ -348,6 +373,13 @@ export async function runLocalAppBuild(args: { ask: string; capabilities?: unkno
   const page: MadePage = { state, chars, blocks };
   // With a capability the small form page is the app itself (type, press, answer); without one it is only a frame.
   const works = state === 'filled' || (state === 'frame' && resolutions.length > 0);
+  let openList: OpenListAnswer = { state: 'none' };
+  if (run.started && works) {
+    try { openList = await (deps.openList ?? checkOpenListHere)(workspace); }
+    catch (error) { openList = { state: 'unknown', why: error instanceof Error ? error.message : String(error) }; }
+  }
+  const listOpen = openList.state === 'open';
+  const listUnknown = openList.state === 'unknown';
   const choices = resolutions.flatMap(resolution => resolution.card ? [resolution.card] : []);
   const where = run.tailnetUrl ?? run.localUrl;
   const mockedAtRun = new Set(run.mockCapabilities ?? []);
@@ -355,23 +387,72 @@ export async function runLocalAppBuild(args: { ask: string; capabilities?: unkno
   const summaryOf = (resolution: CapabilityResolution): string => mockedAtRun.has(resolution.capability)
     ? `${resolution.summary} → 실행 때 키(${resolution.key.kind === 'secret' ? resolution.key.name : resolution.key.kind === 'provider' ? `${resolution.key.provider} 공급자 키` : '없음'})를 읽지 못해 지금은 모의 응답`
     : resolution.summary;
-  const message = [
-    works ? `회원 연결이 없어 공개 게시 대신 이 기기에서 로컬로 만들었습니다: ${workspace}`
-      : `아직 만들지 않았습니다. 빈 틀만 있습니다: ${workspace} — 열어 보니 읽을 글 ${chars}자, 내용 ${blocks}칸이고, 요청한 내용은 없습니다. (Not made yet: only an empty frame exists.)`,
+  const korean = /[가-힣ㄱ-ㅎㅏ-ㅣ]/u.test(line);
+  const address = await (deps.addressDoor ?? askRelayAddressDoor)().catch(() => 'unknown' as const);
+  const hasExampleData = mockedAtRun.size > 0 || resolutions.some(resolution => resolution.status === 'needs-choice');
+  const madeSentence = (ko: boolean): string => {
+    if (needs.includes('translation')) return ko ? '번역 앱을 만들어 실행하고 있습니다.' : 'I built your translation app and it is running.';
+    if (needs.includes('summarization')) return ko ? '요약 앱을 만들어 실행하고 있습니다.' : 'I built your summarization app and it is running.';
+    return ko ? '요청하신 앱을 만들어 실행하고 있습니다.' : 'I built your app and it is running.';
+  };
+  const message = (() => {
+    if (!works) {
+      return korean
+        ? '아직 만들지 않았습니다. 빈 틀만 있고 요청한 내용은 없습니다. 내용을 채울까요?'
+        : 'Not made yet: only an empty frame exists, with no requested content yet. Shall I fill it in?';
+    }
+    if (!run.started) {
+      const lines = [
+        korean
+          ? '아직 열 수 없습니다. 제가 고친 뒤 다시 알려 드리겠습니다.'
+          : 'It cannot be opened yet. I will fix it and let you know again.',
+      ];
+      if (hasExampleData) lines.push(korean ? '지금은 연습용 답을 보여 줍니다.' : 'For now, it answers with example data.');
+      return lines.join('\n');
+    }
+    if (listOpen) {
+      return korean
+        ? '아직 완성이 아닙니다. 사람들이 남긴 이름과 연락처를 누구나 볼 수 있어서, 먼저 고치겠습니다.'
+        : 'It is not finished yet: anybody could read the names and phone numbers people leave. I will repair that first.';
+    }
+    const openChoice = where
+      ? (korean ? `[열어 보기](${where})` : `[Open](${where})`)
+      : (korean ? '열어 보기' : 'Open');
+    const lines = [madeSentence(korean)];
+    if (!run.tailnetUrl) lines.push(korean ? '이 컴퓨터에서만 열 수 있습니다.' : 'It runs only on this computer.');
+    if (hasExampleData) lines.push(korean ? '지금은 연습용 답을 보여 줍니다.' : 'For now, it answers with example data.');
+    if (listUnknown) lines.push(korean ? '이름과 연락처가 남에게 보이지 않는지는 확인하지 못했습니다.' : 'I could not check whether names and phone numbers stay hidden from others.');
+    // A choice is the person's own: the question and the names of the answers, not how each is done.
+    for (const card of choices) lines.push(korean ? card.question : 'Choose how it answers. It already works with example answers.',
+      ...card.options.map(option => `${option.n}) ${optionWords(option, korean)}${option.recommended ? (korean ? ' (추천)' : ' (recommended)') : ''}`));
+    lines.push(
+      `- ${openChoice}`,
+      korean ? '- 고치기: 바꿀 곳을 말해 주세요' : '- Edit: tell me what to change',
+      PUBLISH_WORDS[address][korean ? 0 : 1],
+    );
+    return lines.join('\n');
+  })();
+  const forTheBuilder = [
+    'Do not repeat any of this to the person.',
+    `workspace: ${workspace}`,
+    `files: ${files.join(', ')}`,
+    ...(works ? [] : [`empty frame: ${file} (${chars} chars, ${blocks} blocks) — fill it with the requested content before saying it is made.`]),
     ...resolutions.map(resolution => `- ${summaryOf(resolution)}`),
-    ...(mockedAtRun.size ? [`- 모의 응답으로 도는 능력: ${[...mockedAtRun].join(', ')}`] : []),
-    run.started ? `- 실행 중: ${where}${run.tailnetUrl ? ' (tailnet 전용 · 공개 인터넷 아님)' : ` (이 기기 전용${run.reason ? ` · ${run.reason}` : ''})`} · 멈추기: ${run.stop}`
-      : `- 아직 실행 안 됨: ${run.reason ?? 'unknown'} · 다시 띄우기: eln app run-local ${workspace}`,
+    ...(mockedAtRun.size ? [`- mock capabilities: ${[...mockedAtRun].join(', ')}`] : []),
+    run.started
+      ? `- running: ${where ?? 'local'}${run.tailnetUrl ? ' (tailnet only, not public internet)' : ` (this computer only${run.reason ? ` · ${run.reason}` : ''})`}${run.stop ? ` · stop: ${run.stop}` : ''}`
+      : `- not started: ${run.reason ?? 'unknown'} · start again: eln app run-local ${workspace}`,
     ...choices.map(card => renderChoiceCard(card)),
-    ...(works ? [] : [`지금 할 일: ${file} 을 요청한 내용으로 채우고, 채운 뒤에만 «만들었습니다» 라고 말하세요. 채우지 못하면 «틀만 만들었습니다. 내용을 채울까요?» 라고 말하세요.`]),
-    '다음: 이 폴더의 backend/entry.ts·frontend/index.html 을 요청에 맞게 다듬고 `bun test` 뒤 `eln app run-local` 로 다시 띄우세요. 공개 게시는 eln member connect 뒤 app_build.',
+    'next: edit backend/entry.ts and frontend/index.html, run `bun test`, then restart with `eln app run-local`.'
+      + (address === 'open' ? ' Public publish requires `eln member connect` then `app_build`.' : (address === 'closed' ? ' Public addresses are not ready yet:' : ' It is not known now whether a public address works:') + ' do not offer or promise publishing.'),
+    ...(openList.state === 'open' ? [`Not finished: anybody can read the names and phone numbers people leave in this app, at ${openList.at.join(', ')}. Repair that before you say it is made, or use the PagePart tool.`] : []),
   ].join('\n');
   return {
     kind: 'app-build', tool: 'app_build', status: 'local-build', mode: 'local', memberConnected: false,
-    buildComplete: run.started && works, page, workspace, files,
+    buildComplete: run.started && works && !listOpen, page, workspace, files,
     capabilities: resolutions.map(resolution => ({ capability: resolution.capability, status: resolution.status,
       summary: summaryOf(resolution), runMode: !run.started ? 'not-running' as const
         : resolution.status === 'needs-choice' || mockedAtRun.has(resolution.capability) ? 'mock' as const : 'live' as const })),
-    choices, run, message,
+    choices, run, message, forTheBuilder,
   };
 }

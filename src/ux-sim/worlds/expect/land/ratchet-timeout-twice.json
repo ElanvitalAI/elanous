@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RATCHET-TIMEOUT-TWICE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Two servers establish a new timeout; a timeout on main remains preexisting."
+    }
+  }
+}

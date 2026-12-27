@@ -12,7 +12,9 @@ export function harvestGateway(repo: string, batch: string, host: string, port: 
     throw Error('Mismatched gateway batch');
   if (!result) return expired ? { died: 'Gateway job deadline' } : null;
   const goal = job.steps[0] as BatchGoalRow;
-  const receipt = result.receipt as { id: string; head: string };
+  const receipt = result.receipt as { id: string; head: string; answer?: unknown };
+  if (job.kind === 'land-repair' && !result.artifact && receipt?.id === goal.id && receipt.head === job.head && typeof receipt.answer === 'string' && receipt.answer.length <= 16000 && receipt.answer.includes('PROOF_ONLY_ANSWER:'))
+    return JSON.stringify({ envelopes: [{ id: goal.id, state: 'done', summary: receipt.answer }] });
   if (!result.artifact || receipt?.id !== goal.id || !/^[0-9a-f]{40}$/.test(receipt.head))
     throw Error('Invalid gateway result');
   const dir = mkdtempSync(join(tmpdir(), 'spot-result-'));

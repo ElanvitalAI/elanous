@@ -45,7 +45,7 @@ export function loadSelfAuthority(organ: string, id: string, path = AUTHORITY_PA
 }
 
 export interface SelfLeverRule { readonly lever: string; readonly authority: string; readonly settleMin: number }
-export interface SelfActorRule { readonly kpi: string; readonly levers: readonly SelfLeverRule[]; readonly escalate: readonly string[] }
+export interface SelfActorRule { readonly kpi: string; readonly roundsKpi?: string | null; readonly levers: readonly SelfLeverRule[]; readonly escalate: readonly string[] }
 /** heldEveryMin (QW-3 · SELF-BREACH-HELD-ROW): a tick that cannot judge its flow KPI (suppressed behind an earlier front red · unmeasured)
  *  writes one `held` row with the reason at most this often — 12-18 06:27~08:08Z TRAIN-MANAGER was suppressed and its ledger stayed silent
  *  (no row = no observation). null = the key is absent (no held rows). */
@@ -61,9 +61,10 @@ export function parseSelfBreachPolicy(raw: unknown): { policy: SelfBreachPolicy 
   if (!doc || doc.schema !== 'self-breach-levers@1') return { policy: null, errors: ['schema must be self-breach-levers@1'] };
   if (!doc.actors || typeof doc.actors !== 'object') return { policy: null, errors: ['actors required'] };
   const actors: Record<string, SelfActorRule> = {};
-  for (const [actor, r] of Object.entries(doc.actors as Record<string, { kpi?: unknown; levers?: unknown; escalate?: unknown }>)) {
+  for (const [actor, r] of Object.entries(doc.actors as Record<string, { kpi?: unknown; rounds_kpi?: unknown; levers?: unknown; escalate?: unknown }>)) {
     if (!/^[A-Z][A-Z0-9-]*$/u.test(actor)) { errors.push(`actors.${actor}: an actor address (upper case)`); continue; }
     if (typeof r?.kpi !== 'string' || !/^[a-z][a-z0-9_]*$/u.test(r.kpi)) { errors.push(`actors.${actor}.kpi: a KPI name`); continue; }
+    if (r.rounds_kpi !== undefined && (typeof r.rounds_kpi !== 'string' || !/^[a-z][a-z0-9_]*$/u.test(r.rounds_kpi))) { errors.push(`actors.${actor}.rounds_kpi: a KPI name`); continue; }
     const levers: SelfLeverRule[] = [];
     for (const [i, l] of (Array.isArray(r.levers) ? r.levers : []).entries()) {
       const x = l as { lever?: unknown; authority?: unknown; settle_min?: unknown };
@@ -75,7 +76,7 @@ export function parseSelfBreachPolicy(raw: unknown): { policy: SelfBreachPolicy 
     if (!levers.length) errors.push(`actors.${actor}.levers: at least one lever`);
     const escalate = Array.isArray(r.escalate) ? r.escalate.filter((a): a is string => typeof a === 'string' && /^[A-Z][A-Z0-9-]*$/u.test(a)) : [];
     if (!escalate.length) errors.push(`actors.${actor}.escalate: at least one address`);
-    actors[actor] = { kpi: r.kpi, levers, escalate };
+    actors[actor] = { kpi: r.kpi, ...(typeof r.rounds_kpi === 'string' ? { roundsKpi: r.rounds_kpi } : {}), levers, escalate };
   }
   const held = doc.held_every_min;
   if (held !== undefined && (typeof held !== 'number' || !Number.isFinite(held) || !(held > 0))) errors.push('held_every_min: a number > 0 (minutes)');

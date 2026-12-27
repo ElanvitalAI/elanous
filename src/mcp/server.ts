@@ -19,6 +19,7 @@
 // single process. `startMcpStdioServer()` is the convenience entry
 // point that pipes to process.stdin / process.stdout.
 
+import type { BrowserDoorDeps } from '../cli/browser-door.js';
 import type { ToolRuntime, ToolSurface, ToolRunResult } from '../tool-runtime/types.js';
 import { isPaidStudioTool } from '../kit/studio-mcp/paid-policy.js';
 import { dispatchToolByName, listToolRuntimes, getToolRuntime } from '../tool-runtime/registry.js';
@@ -86,6 +87,8 @@ export interface McpServerContext {
   authenticatedSeat?: string;
   /** Inbound MCP graph trigger context (`graph.event` / `graph.run` · PAT gateway auth · risk class · first-firing gate). */
   mcpTrigger?: McpServerTriggerContext;
+  /** Optional world-ledger host selection and remote verb transport for MCP browser calls. */
+  browser?: BrowserDoorDeps;
 }
 
 /** Accept only an already-safe run identifier from standard MCP params._meta. */
@@ -262,7 +265,28 @@ export async function handleMcpRequest(
           const agentTools = agentConfig
             ? buildCliAgentTools(agentConfig, undefined, agentCwd)
             : undefined;
-          const out = await dispatchToolByName(name, agentArgs, {
+          let browserOut: ToolRunResult | null = null;
+          if (surface === 'mcp' && desktopBrowserNames.has(name) && ctx.browserMode !== 'desktop') {
+            if (rt.spec.name !== rt.id || rt.spec.parameters?.type !== 'object' || !rt.spec.parameters.properties) {
+              throw new Error(`Invalid browser verb schema for ${name}`);
+            }
+            const { fleetHosts, parseBrowserFleetPolicy } = await import('../nexus/worker-registry/browser-fleet.js');
+            const selector = parseBrowserFleetPolicy().hostSelector;
+            const browserDeps = ctx.browser ?? {};
+            const selectedHost = fleetHosts(selector, browserDeps.facts?.())[0];
+            if (selectedHost !== undefined) {
+              const { executeBrowserDoor } = await import('../cli/browser-door.js');
+              browserOut = await executeBrowserDoor(name.slice('desktop_browser_'.length), {
+                args: JSON.stringify(agentArgs),
+                wait: false,
+                host: selectedHost,
+                ...(runId ? { runId } : {}),
+              }, browserDeps) as ToolRunResult;
+            } else if (browserDeps.facts) {
+              browserOut = { ok: false, code: 'ineligible-host', output: 'No eligible browser host is available in the world ledger.' };
+            }
+          }
+          const out = browserOut ?? await dispatchToolByName(name, agentArgs, {
             surface,
             ...(ctx.clientName ? { mcpClient: ctx.clientName } : {}),
             ...(ctx.authenticatedSeat ? { authenticatedSeat: ctx.authenticatedSeat } : {}),

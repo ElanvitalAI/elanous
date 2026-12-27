@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeRead, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import type { FleetConductorPolicy } from '../../../kit/fleet-conductor/index.js';
 import { workNext, type BoardCell, type WorkNextDeps } from '../../../steward/space/work-next.js';
+import { loadPullPolicy } from '../../../kit/work-pull/policy.js';
 import type { SimWorldScenario } from '../types.js';
 
 const NOW = Date.parse('2026-12-16T03:50:00.000Z');
@@ -50,6 +51,24 @@ export function runEmptyReadyScene(root: string): EmptyReadyRun {
     if (!line.includes('WAITING-PRED: unmet-predecessors')) fails.push('C1 · predecessor exclusion is not named on its own cell');
     if (!line.includes('SAFETY-HOLD: blocked')) fails.push('E1 · the safety hold is not named');
     if (!line.includes('DECIDE-CELL: decision')) fails.push('E1 · the decision cell is not named');
+  }
+
+  // Exact IDs must survive each actual filter, not be parsed back from the formatted log.
+  const pullPolicy = loadPullPolicy();
+  if (!pullPolicy.stimulus) throw Error('stimulus policy missing');
+  const stimulus = pullPolicy.stimulus;
+  const exact = workNext('HAND-1', {
+    ...deps,
+    cells: () => [cell('A', { doneCriterion: 'ready' }), cell('A-1', { doneCriterion: 'ready' })],
+    blockOf: c => c.id === 'A-1' ? 'blocked' : undefined,
+    policy: () => ({ ...pullPolicy, stimulus: { ...stimulus, enabled: true, threshold: { ...stimulus.threshold, base: 1000, homeArea: 1000, generalArea: 1000 } } }),
+  }, { handPull: true });
+  if (exact.code !== 3) fails.push(`exact-id · expected empty, got ${exact.code}`);
+  else {
+    const line = exact.breakdown ?? '';
+    if (!line.includes('A: below-threshold')) fails.push(`exact-id · A must be below threshold: ${line}`);
+    if (!line.includes('A-1: blocked')) fails.push(`exact-id · A-1 must be blocked: ${line}`);
+    if (line.includes('A: blocked') || line.includes('A-1: below-threshold')) fails.push(`exact-id · exclusions crossed IDs: ${line}`);
   }
 
   const plain = workNext('HAND-1', { ...deps, cells: () => [cell('DONE-ONLY', { status: 'green', doneCriterion: 'done' })] }, { handPull: true });

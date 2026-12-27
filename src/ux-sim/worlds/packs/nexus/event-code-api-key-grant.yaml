@@ -1,5 +1,0 @@
-schema: 1
-world: nexus
-scenarios:
-  - id: EVENT-CODE-API-KEY-GRANT
-    module: src/ux-sim/sim-world/nexus/event-code-api-key-grant.ts

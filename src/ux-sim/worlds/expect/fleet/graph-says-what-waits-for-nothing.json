@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRAPH-SAYS-WHAT-WAITS-FOR-NOTHING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "graph lint and the wait-reason baseline check name edges whose successor reads nothing from its predecessor, accept declared edge reasons, and catch new unreasoned waits before landing.",
+      "productFiles": [
+        "src/graph-wizard/wait-reason-lint.ts",
+        "src/graph-runner/graph-cli.ts",
+        "graphs/_schema/graph.v2.schema.yaml",
+        "graphs/policies/wait-reason-baseline.json"
+      ]
+    }
+  }
+}

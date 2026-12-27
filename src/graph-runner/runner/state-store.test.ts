@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { forkGraphRun, manageGraphRun } from '../runner.js';
+import { graphRunEventLedgerPath, readGraphRunEvents } from '../graph-run-event-ledger.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GraphRunState } from '../runner-types.js';
@@ -48,6 +49,31 @@ test('persist, fork, stop and destroy each move the containing folder mtime', ()
     persistGraphRun(failed);
     changed(() => forkGraphRun('demo', 'original', 'fork', 'b'.repeat(40), { root, isAncestor: () => true }));
     changed(() => manageGraphRun('demo', 'fork', 'destroy', root));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('fork rolls back a failed state write and the same id can be retried', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fork-failed-write-'));
+  try {
+    const source = { ...makeState(root, 'demo', 'original', '2026-01-01T00:00:00.000Z'),
+      status: 'failed' as const, input: { commit: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } };
+    persistGraphRun(source);
+    writeFileSync(`${source.statePath}.graph`, 'graph');
+    const target = graphRunPath('demo', 'fork', root);
+    const ledger = graphRunEventLedgerPath(root, 'demo', 'fork');
+    const blocker = `${target}.${process.pid}.tmp`;
+    mkdirSync(blocker);
+    const fork = () => forkGraphRun('demo', 'original', 'fork', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', { root, isAncestor: () => true });
+    expect(fork).toThrow();
+    expect(existsSync(ledger)).toBe(false);
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(`${target}.graph`)).toBe(false);
+    rmSync(blocker, { recursive: true });
+    expect(fork().status).toBe('paused');
+    expect(readGraphRunEvents(ledger)).toMatchObject([{ sequence: 1, type: 'graph-fork' }]);
+    expect(readFileSync(`${target}.graph`, 'utf8')).toBe('graph');
+    expect(fork).toThrow('fork run already exists');
+    expect(JSON.parse(readFileSync(source.statePath, 'utf8')).status).toBe('failed');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

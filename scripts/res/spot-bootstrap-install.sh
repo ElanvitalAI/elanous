@@ -15,7 +15,7 @@ for k,v in {**p["pins"],**p["install"]}.items():
 source "$work/policy"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq ca-certificates curl unzip git nodejs npm gh
+apt-get install -y -qq ca-certificates=20261130ubuntu0.24.04.1 curl=8.5.0-2ubuntu10.17 unzip=6.0-28ubuntu4.1 git=1:2.43.0-1ubuntu7.5 nodejs=18.19.1+dfsg-6ubuntu5 npm=9.2.0~ds1-2 gh=2.45.0-1ubuntu0.3
 case "$(uname -m)" in x86_64) arch=x64;; aarch64) arch=arm64;; *) exit 2;; esac
 url=${bun_archive//\{version\}/$bun}; url=${url//\{arch\}/$arch}
 curl -fsS --proto '=https' --max-time 120 "$url" -o "$work/bun.zip"

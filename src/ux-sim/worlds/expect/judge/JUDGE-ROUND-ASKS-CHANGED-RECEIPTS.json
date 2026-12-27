@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-ROUND-ASKS-CHANGED-RECEIPTS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A judge round asks for a receipt again only when the receipt folders of that pull request changed, and its record says how long each part of collecting took"
+    }
+  }
+}

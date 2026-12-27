@@ -1,0 +1,3 @@
+keys:
+  # HQ's 1-minute load from which short runs get fewer places. Never under one per core of HQ, so an ordinary hour is not slowed.
+  tick-spawn.yaml#short_runs.busy_load1: { type: int, min: 20, max: 300, owner: GUARDIAN, reach: headquarters }

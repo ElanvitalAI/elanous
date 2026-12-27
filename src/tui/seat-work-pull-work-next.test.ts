@@ -143,11 +143,14 @@ describe('KNOCK-USES-WORK-NEXT', () => {
     expect(kHand.notices[0]).toContain('[SEAT-WORK-PULL · eln work next] READY-CELL');
     expect(kHand.notices[0]).not.toContain('wip-continue');
 
-    // 2. Coordinator owning board cells without writer → never fires wip-continue (returns no-work).
+    // 2. Coordinator owning board cells without writer → skips the pull altogether, even on repeat.
     const uCoord = universe(leaderCells());
-    const kCoord = knock('TC', uCoord.deps);
-    const coordOut = kCoord.pull();
-    expect('noWork' in (coordOut as Record<string, unknown>)).toBe(true);
+    let coordReads = 0;
+    const kCoord = knock('TC', () => { coordReads += 1; return uCoord.deps(); });
+    expect(kCoord.pull()).toBeNull();
+    expect(kCoord.pull()).toBeNull();
+    expect(coordReads).toBe(0);
+    expect(uCoord.swaps).toEqual([]);
     expect(kCoord.notices).toEqual([]);
     expect(kCoord.injects()).toBe(0);
 

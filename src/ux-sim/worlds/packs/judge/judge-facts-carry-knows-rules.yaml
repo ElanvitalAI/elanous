@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-FACTS-CARRY-KNOWS-RULES
+    module: src/ux-sim/sim-world/judge/judge-facts-carry-knows-rules.ts

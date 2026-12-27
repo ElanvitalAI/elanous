@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PULSE-CUT-BY-TRIGGER-SAYS-STEP-REST-U1": {
+      "expect": "green",
+      "reason": "The guardian trigger command timeout cuts a stalled pulse before its device finishes.",
+      "greenSince": "2026-12-26"
+    },
+    "supervisors/PULSE-CUT-BY-TRIGGER-SAYS-STEP-REST-U1-PR-58707": {
+      "expect": "green",
+      "reason": "The trigger deadline stops a synchronously blocked pulse and records its step once.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

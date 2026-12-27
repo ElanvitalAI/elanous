@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COS-STAGE-STARVATION-IS-BREACH": {
+      "expect": "green",
+      "reason": "Stage starvation with zero waiting triggers stage_balance_breaches and delivers one OP cause card identifying the most under-supplied stage",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

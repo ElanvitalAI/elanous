@@ -5,10 +5,16 @@
 #    same verified door the pregate push uses (sha256 ⊕ head ⊕ pr ⊕ host before a byte is written · forged = refused + fed fact).
 # 세 얼굴: 관측 = PREGATE_RECEIPT_KPI line «손 PASS HQ 도착률» ⊕ fed facts green/receipt-* · 판단 근거 = src/kit/work-pull/
 #   pregate-receipt-deliver.ts · 수복과 인계 = a refused lane stays on its host with a receipt-refused fact (GATE-DESK reads it).
-graph_id: pregate-receipt-collect
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: pregate-receipt-collect
+  version: 1.0.0
+  layer: flow
+  purpose: 손 PASS 영수 본부 수거 — 원격 손 호스트 PREGATE-GREEN → 본부 정본(검증 후)
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, cleanup] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, cleanup ] }
 loop:
   title: 손 PASS 영수 본부 수거 — 원격 손 호스트 PREGATE-GREEN → 본부 정본(검증 후)
   managed_by: trigger-registry
@@ -22,15 +28,15 @@ loop:
   failure:
     goal_deadline_min: 10
     max_attempts: 2
-    backoff_sec: [60]
-entry_node: tick
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:pregate-receipt-collect-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

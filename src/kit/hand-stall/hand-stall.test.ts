@@ -239,6 +239,13 @@ describe('handStallCandidates — the run doctor reads the one worker census', (
     expect(r.unobserved).toEqual([{ seat: 'HAND-40', host: 'minih' }]);
   });
 
+  test('an exited registered pane is not live and does not hide a live pane on another host', () => {
+    const ended = { ...rows[0]!, state: 'exited' };
+    const live = { address: 'other:w2/t2/p2', host: 'other', seat: 'HAND-01', state: 'running' };
+    expect(handStallCandidates(census(), [ended, live]).candidates!.find(c => c.seat === 'HAND-01')?.address).toBe('other:w2/t2/p2');
+    expect(handStallCandidates(census(), [ended]).candidates!.find(c => c.seat === 'HAND-01')).toBeUndefined();
+  });
+
   test('a census pane-source fault or an unanswered listing = unknown (null), never zero hands', () => {
     expect(handStallCandidates(census(['liveHandPool: els timeout']), rows)).toEqual({ candidates: null, unobserved: null });
     expect(handStallCandidates(census(), null)).toEqual({ candidates: null, unobserved: null });

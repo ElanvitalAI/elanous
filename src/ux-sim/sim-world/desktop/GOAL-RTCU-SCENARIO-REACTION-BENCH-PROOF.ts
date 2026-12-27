@@ -25,6 +25,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const [notice, act, misjudgments, completed] = event;
       return { stages: [{ stage: 'notice', latencyMs: notice }, { stage: 'act', latencyMs: act }], misjudgments, completed };
     });
+    const receiptKeys = rows.map(({ provider, os, speedTier, round }) => [provider, os, speedTier, round]);
+    const expectedKeys = [
+      ['alpha', 'macOS', 'fast', 1], ['alpha', 'macOS', 'fast', 2], ['alpha', 'macOS', 'fast', 3],
+      ['beta', 'Windows', 'standard', 1], ['beta', 'Windows', 'standard', 2], ['beta', 'Windows', 'standard', 3],
+    ];
+    if (!isDeepStrictEqual(receiptKeys, expectedKeys))
+      return simWorldFailure(`expected receipt keys ${JSON.stringify(expectedKeys)}; observed ${JSON.stringify(receiptKeys)}`, 'Keep one identified receipt per arm and round');
     // Exercise the public report command with the actual serialized receipts.
     const receipts = join(ctx.universeRoot, 'receipts.json');
     writeFileSync(receipts, JSON.stringify(rows));
@@ -47,6 +54,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       '| alpha | macOS | fast | notice: 20, act: 30030 | 3 | 2/3 | 0 |',
       '| beta | Windows | standard | notice: 5, act: 30 | 1 | 1/3 | 측정 불가 (1) |',
     ].join('\n');
+    if (table !== expected)
+      return simWorldFailure(`expected ${JSON.stringify(expected)}; observed ${JSON.stringify(table)}`, 'Render the comparison from the receipts');
     if (table !== expected) return simWorldFailure(table, 'Exclude missing values from means but retain the trial denominator');
 
     // Vary one grouping key at a time. A wholly unmeasured group has no numeric result.

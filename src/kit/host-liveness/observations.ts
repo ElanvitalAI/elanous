@@ -199,13 +199,15 @@ export function observationsByHost(events: readonly { event: string }[], p: Host
 /** Pure: transport failures in a row at the tail (an ok transport observation resets · a tailnet ok is neutral — tailnet up while
  *  ssh is down is still a dark host). */
 export function failStreak(obs: readonly WorldHostObservationEvent[], p: HostObservationPolicy): number {
-  let n = 0, counted = Number.POSITIVE_INFINITY;
+  let n = 0, prev = Number.POSITIVE_INFINITY;
   for (let i = obs.length - 1; i >= 0; i--) {
     const o = obs[i]!;
     if (isTransportFail(o, p)) {
-      // Probes that run side by side see the same moment. Failures closer than one probe's time limit are one failure.
+      // Probes that run side by side see the same moment. Adjacent failures closer than one probe's time limit form one failure.
       const at = Date.parse(o.at);
-      if (counted - at >= p.probeTimeoutSec * 1000) { n++; counted = at; }
+      if (!Number.isFinite(at)) continue;
+      if (prev - at >= p.probeTimeoutSec * 1000) n++;
+      prev = at;
       continue;
     }
     if (o.ok && o.signal !== 'tailnet' && p.transportSignals.includes(o.signal)) break;
@@ -293,7 +295,19 @@ export function selfProbeTargets(rows: readonly HostHealthRow[], events: readonl
   // among down rows the fair key is «longest since the guardian probed it itself» — an outside observer (the lease probe every minute)
   // refreshes every row's lastAt at once, so lastAt alone never rotates the dead rows (r2d)
   const byProbe = (a: HostHealthRow, b: HostHealthRow) => (lastSelfProbeAt.get(a.host) ?? 0) - (lastSelfProbeAt.get(b.host) ?? 0);
-  const answeringDown = ordered.filter(r => r.health === p.downHealth && lastOkAt.has(r.host)).sort(byProbe);
+  // A complete successful self-probe that has not yet met hysteresis is owed a follow-up.
+  // Derive it from the observation ledger so a restarted guardian retains the same ordering.
+  const byHost = observationsByHost(events, p, now);
+  const pending = (r: HostHealthRow): boolean => {
+    if (r.health !== p.downHealth) return false;
+    const obs = byHost.get(r.host) ?? [];
+    const self = obs.filter(o => o.source === 'guardian:self-probe');
+    const latest = self.at(-1);
+    if (!latest || recovered(obs, p)) return false;
+    return p.recoverRequires.every(signal => self.some(o => o.at === latest.at && o.signal === signal && o.ok))
+      && !obs.some(o => Date.parse(o.at) > Date.parse(latest.at) && isTransportFail(o, p));
+  };
+  const answeringDown = ordered.filter(r => r.health === p.downHealth && lastOkAt.has(r.host)).sort((a, b) => Number(pending(b)) - Number(pending(a)) || byProbe(a, b));
   const darkDown = ordered.filter(r => r.health === p.downHealth && !lastOkAt.has(r.host)).sort(byProbe);
   // budget − 1 slots for answering down rows · budget 1 (r4d · stateless, any tick interval): the one slot goes to whichever of the
   // best answering row and the best non-answering down row the guardian probed longest ago — probing refreshes that row's key, so
@@ -307,7 +321,10 @@ export function selfProbeTargets(rows: readonly HostHealthRow[], events: readonl
   const rank = (r: HostHealthRow) => r.health !== p.downHealth ? 2 : lastOkAt.has(r.host) ? 1 : 0;
   const rest = ordered.filter(r => !picked.has(r.host)).map((r, i) => ({ r, i }))
     .sort((a, b) => rank(a.r) - rank(b.r) || (rank(a.r) < 2 ? byProbe(a.r, b.r) : 0) || a.i - b.i).map(x => x.r);
-  return [...first, ...rest].sort((a, b) => Number(reflexLeaseHold(b.reason)) - Number(reflexLeaseHold(a.reason)))
+  const ranked = [...first, ...rest].sort((a, b) => Number(reflexLeaseHold(b.reason)) - Number(reflexLeaseHold(a.reason)));
+  const followups = answeringDown.filter(pending);
+  const followupHosts = new Set(followups.map(r => r.host));
+  return [...followups, ...ranked.filter(r => !followupHosts.has(r.host))]
     .slice(0, budget).map(r => r.host);
 }
 
@@ -738,6 +755,14 @@ export function liveHostHealthTick(now = new Date(), opts: {
       recordSeen(root, returned.map(host => ({ host, reachable: true })), now.toISOString());
       report = { ...report, recoverySteps: recoverWorkers(root, returned, now, opts.ledgerPath, opts.recoveryPorts) };
     } catch (e) { report = { ...report, recoverySteps: [String(e)] }; }
+  }
+  // HQ-MOVE-GOES-ON-PAST-A-SERVER-THAT-IS-OFF: a server that missed the new HQ's host key gets it on the first tick it is live again.
+  if (!opts.probe && !opts.ledgerPath) {
+    try {
+      const root = opts.stateRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
+      const steps = (require('../../hq/hostkey-return.js') as typeof import('../../hq/hostkey-return.js')).sendLeftHostKeysLive(root, now);
+      if (steps.length) report = { ...report, recoverySteps: [...(report.recoverySteps ?? []), ...steps] };
+    } catch (e) { report = { ...report, recoverySteps: [...(report.recoverySteps ?? []), `hq-hostkey: ${String(e).slice(0, 200)}`] }; }
   }
   // HOST-RECOVERED-TRIGGER: every applied down → ready → one `host.recovered` trigger event (debounced) · graphs/triggers/
   // host-liveness-recovered.yaml starts what waited for the host. Runs every tick: a pending event whose append failed is retried

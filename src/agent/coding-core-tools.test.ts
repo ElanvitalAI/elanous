@@ -2,7 +2,7 @@
 //
 // 골든룰: CLI(buildCliAgentTools)·continuation(buildContinuationAgentTools) 이 각자 복제하던 native
 // 코딩코어 조립을 buildCodingCoreNativeSpecs 단일 출처로 이행 — 이름배열 diff=0. 두 조립기의 native
-// 블록은 Read/Grep/Glob/ListDir/Edit/Write 였다(런타임 캡처). 여기서 못박아 회귀를 막는다.
+// 블록은 Glob/Grep/Read/ListDir/Edit/Write 였다. #40070 이후 검색 순서 Glob/Grep/Read 를 지킨다.
 
 import { describe, test, expect, spyOn } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -45,9 +45,9 @@ describe('coding-core-tools — Phase 2 골든룰(native 이름배열 diff=0)', 
     const names = buildCodingCoreNativeSpecs().map((s) => s.name);
     // coding/chat 조립기 통일로 의도적으로 포함된 하위 에이전트 여섯 도구(AGENT-STEER AgentSend 포함)도 이 기준선이 소유한다.
     expect(names).toEqual([
-      'Read',
-      'Grep',
       'Glob',
+      'Grep',
+      'Read',
       'ListDir',
       'Edit',
       'Write',
@@ -256,7 +256,11 @@ describe('tool profile invariants on the real CLI tool list', () => {
     try { all = buildCliAgentTools(undefined, { sessionId: 'trim-probe', emitFeedback: () => {} }, process.cwd()).specs; }
     finally { setAstGrepProbeForTesting(null); }
     const coding = applyToolProfile(all, parseToolProfile('coding'));
-    expect(coding.tools!.map((t) => t.name).sort()).toEqual(['AstGrep', 'Bash', 'DirectiveSearch', 'DocsSearch', 'Edit', 'Glob', 'Grep', 'ListDir', 'MarkStepDone', 'Plan', 'Read', 'Write', 'app_build', 'app_build_plan', 'firecrawl']);
+    // #42881 creative tools, #49346 browser and #54778 schedule are deliberately available by default.
+    /* The default catalog includes:
+      'creative_soul_id', 'creative_upload', 'creative_workflow', 'firecrawl', 'propose_schedule',
+    */
+    expect(coding.tools!.map((t) => t.name).sort()).toEqual(['AstGrep', 'Bash', 'DirectiveSearch', 'DocsSearch', 'Edit', 'Glob', 'Grep', 'ListDir', 'MarkStepDone', 'Plan', 'Read', 'Write', 'app_build', 'app_build_plan', 'browser', 'creative_account', 'creative_cost', 'creative_generate', 'creative_jobs', 'creative_soul_id', 'creative_upload', 'creative_workflow', 'firecrawl', 'propose_schedule']);
     expect([...coding.tools!.map((t) => t.name), ...coding.removed].sort()).toEqual(all.map((s) => s.name).sort());
   });
 });

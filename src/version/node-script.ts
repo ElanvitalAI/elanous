@@ -1,7 +1,7 @@
 // NODE-SCRIPTS-START-COMPILED: a graph node's own script, started as `bin/elanous.mjs node-script src/<file>.ts <args>`. The compiled CLI holds the files
 // that compiled-cli.yaml `entries` names, so such a node starts in 0.3 CPU seconds in place of 2 to 3. Without a compiled file the source runs, the same way.
 import { join, resolve } from 'node:path';
-import { NOT_STARTED } from './directory-lease.js';
+import { NOT_STARTED, scriptLeftOut } from './directory-lease.js';
 
 const STARTED = Symbol.for('elanous.node-script');
 const ANSWERED = Symbol.for('elanous.node-script.answered');
@@ -19,6 +19,7 @@ export async function runNodeScript(root = resolve(import.meta.dir, '../..')): P
   const file = process.argv[3] ?? '';
   if (!/^src\/(?:[\w-]+\/)*[\w-]+\.ts$/u.test(file)) throw new Error(`node-script: ${file || 'no file'} is not a script under src/`);
   const path = join(root, file);
+  if (scriptLeftOut(join(root, 'bin')) !== null) await import('../debug/log.js').then(l => l.debug.log('compiled-cli', 'script-from-source', { file, why: 'not in entries of graphs/policies/compiled-cli.yaml' }, { level: 'warn' })).catch(() => { /* observe only */ });
   (process as Started)[STARTED] = path;
   process.argv.splice(1, 3, path);
   await import(path);

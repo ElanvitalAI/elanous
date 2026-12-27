@@ -1,9 +1,15 @@
 # COUNCIL-ACTS-NOT-WORDS: reads what came of the hourly council's acts 20 minutes later. On 12-22 the check waited for the next meeting (62 to 88 min).
 # 세 얼굴: 관측 = <stateRoot>/cos/council/acts.jsonl · 판단 근거 = pipeline-council.yaml acts · 수복과 인계 = an act without effect is barred at the next meeting.
-graph_id: pipeline-council-check
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: pipeline-council-check
+  version: 1.0.0
+  layer: flow
+  purpose: TC 파이프라인 회의 확인 — 조치 20분 뒤 결과
+cap: L3
 supervisors:
-  - { ref: 'loop:tc-super-agent@2', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:tc-super-agent@2', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: TC 파이프라인 회의 확인 — 조치 20분 뒤 결과
   managed_by: trigger-registry
@@ -17,12 +23,12 @@ loop:
     path: '{stateRoot}/cos/council/checked.json'
   failure:
     max_attempts: 1
-    backoff_sec: [60]
-entry_node: check
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: check
+terminal: [ done, failed ]
 nodes:
-  - { node_id: check, kind: observe, recipe: 'cmd:pipeline-council-node', input: { operation: check }, max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: check, type: observe, recipe: 'cmd:pipeline-council-node', with: { operation: check }, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: check, on: outcome, map: { ok: done, fail: failed, error: failed } }

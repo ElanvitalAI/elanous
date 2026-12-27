@@ -9,6 +9,7 @@ import layoutPack from '../../../../graphs/policies/desktop-layout.yaml';
 import modesPack from '../../../../graphs/policies/desktop-modes.yaml';
 import { PANE_STATE_DOT, PANE_STATE_LABEL, type PaneState } from '../../../../src/maturity/desktop-overview';
 import type { DesktopSpace } from './desktop-space';
+import type { Words } from './screen-words';
 
 export type ChatView = 'conductor' | 'plain';
 
@@ -120,17 +121,17 @@ export function conductorContext(
 export const stateWord = (state: ConductorRow['state']): string => (state === 'unknown' ? 'Unknown' : PANE_STATE_LABEL[state]);
 
 /** `cells.summary` — one line per cell. */
-export function conductorSummary(context: ConductorContext): string[] {
-  const lines = context.rows.map((row) => `${row.body} · ${stateWord(row.state)}${row.lastLine ? ` · ${row.lastLine}` : ''}`);
-  return context.more > 0 ? [...lines, `+${context.more} more`] : lines;
+export function conductorSummary(context: ConductorContext, t: Words): string[] {
+  const lines = context.rows.map((row) => `${row.body} · ${t(stateWord(row.state))}${row.lastLine ? ` · ${row.lastLine}` : ''}`);
+  return context.more > 0 ? [...lines, t('+{count} more', { count: context.more })] : lines;
 }
 
 /** `cells.suggest` — one cell to look at next (a picker item; the person clicks it): a ⚠ cell first, then an idle one. */
-export function conductorSuggest(context: ConductorContext): { id: string; label: string } | null {
+export function conductorSuggest(context: ConductorContext, t: Words): { id: string; label: string } | null {
   const pick = context.rows.find((row) => needsYou(row.state))
     ?? context.rows.find((row) => row.state === 'idle' || row.state === 'done')
     ?? context.rows[0];
-  return pick ? { id: pick.id, label: `${pick.body} · ${stateWord(pick.state)}` } : null;
+  return pick ? { id: pick.id, label: `${pick.body} · ${t(stateWord(pick.state))}` } : null;
 }
 
 /** `cells.send` — one write per chosen open cell (duplicates and unknown ids dropped), the line ended by Enter. */

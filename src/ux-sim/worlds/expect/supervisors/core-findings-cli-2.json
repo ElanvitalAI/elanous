@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-CLI-2": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDINGS-CLI-2 partial",
+      "reason": "Daily cap notices are all retained and eventually closed. Other cell findings remain unimplemented."
+    }
+  }
+}

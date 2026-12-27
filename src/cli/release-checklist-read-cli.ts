@@ -7,6 +7,8 @@ import { debug } from '../debug/log.js';
 import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { CHECKLIST_EVIDENCE_RUN_EVENT, EVIDENCE_COMMIT_ABBREV, checklistEvidenceChain, checklistEvidenceRunLine, evidenceCommandCandidateOf, evidenceCommandOf, evidenceCommandResolution, evidenceFallbackNote, isTestRunCommand, listChecklist, ownerMatches, parseOwner, parityGap, setItemIfSnapshot, type ChecklistEvidenceStage, type ChecklistItem } from '../release-loop/checklist.js';
+import { previousCellIds, renamedTo } from '../release-loop/feature-store.js';
+
 import { collectStaleMergedChecklistProposals, type StaleMergedChecklistScan } from '../release-loop/merged-pr-checklist.js';
 import { userConfigPath } from '../user-config.js';
 import { hqLocalHostName } from '../hq/hq.js';
@@ -25,7 +27,7 @@ import { getUserConfig } from '../user-config/reader.js';
 import { boardVersion } from '../release-loop/board-version.js';
 import { installedBuildSha } from '../fed-observe/sources-live.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
-import { simE4Receipt, SIM_E4_PREFIX } from '../kit/requirement-judge/sim-evidence.js';
+import { parseSimE4Receipt, simE4Receipt, SIM_E4_PREFIX } from '../kit/requirement-judge/sim-evidence.js';
 import { liveDeskStore } from '../kit/gate-desk/live.js';
 import { deskHostSlots } from '../kit/gate-desk/host-slots.js';
 import type { Job } from '../kit/gate-desk/index.js';
@@ -219,8 +221,11 @@ export { checklistEvidencePrRefs } from '../release-loop/checklist-evidence-pr-r
 export function collectChecklistEvidenceStages(item: ReturnType<typeof listChecklist>['items'][number], run: ChecklistEvidenceCommandRunner = evidenceCommand, hosts: ChecklistEvidenceHosts = defaultEvidenceHosts,
   sim?: { version: string; job: (key: string) => Job | null;
     /** The PR's binding to cells (absent or null = unbound → the receipt is not observed). */
-    binding?: (pr: number, meta: PrMetaIn) => PrCellBinding | null }): ChecklistEvidenceStage[] {
+    binding?: (pr: number, meta: PrMetaIn) => PrCellBinding | null },
+  opts?: { previousIds?: readonly string[]; stateRoot?: string }): ChecklistEvidenceStage[] {
   const measuredAt = new Date().toISOString();
+  const previousIds = opts?.previousIds ? [...new Set(opts.previousIds)] : previousCellIds(item.id, opts?.stateRoot);
+  const acceptedCellIds = new Set([item.id, ...previousIds]);
   const evidence = item.evidence ?? '';
   const { prRefs, shaBoundPrRefs } = checklistEvidencePrRefs(evidence);
   // CHECKLIST-JUDGE-MULTI-PR-AND-E4-LINES(2026-11-20): 40자 merge sha 결속 PR 줄이 여럿이면 칸 완료에 기여한 PR 여럿으로 보고 하나하나 모두 검증한다(하나라도 틀리면 missing).
@@ -312,7 +317,8 @@ export function collectChecklistEvidenceStages(item: ReturnType<typeof listCheck
     if (!match || !e4PrRefs.includes(Number(match[2]))) continue;
     const [, key, pr, head] = match;
     const job = sim.job(key!);
-    if (!job || simE4Receipt(job, { cell: item.id, version: sim.version, pr: Number(pr), head: head! }) !== line) continue;
+    const receiptCell = parseSimE4Receipt(line)?.cell;
+    if (!job || !receiptCell || !acceptedCellIds.has(receiptCell) || simE4Receipt(job, { cell: receiptCell, version: sim.version, pr: Number(pr), head: head! }) !== line) continue;
     const prView = run('eln', ['gh', 'pr', 'view', pr!, '--json', 'state,headRefOid,title,body,headRefName']);
     const record = prView.status === 0 ? evidenceJson(prView.stdout) : null;
     if (record?.state !== 'MERGED' || record.headRefOid !== head) continue;
@@ -321,7 +327,7 @@ export function collectChecklistEvidenceStages(item: ReturnType<typeof listCheck
     const binding = sim.binding?.(Number(pr), { title: str(record.title), body: str(record.body) ?? null, headRef: str(record.headRefName) ?? null }) ?? null;
     const cellIn = { id: item.id, status: item.status, evidence, ...(item.doneCriterion ? { doneCriterion: item.doneCriterion } : {}) };
     const facts = new Map([[Number(pr), { pr: Number(pr), merged: true, landedHead: head!, ledgerHead: head!, receipt: null, files: [], securityFindings: [], binding }]]);
-    if (!linkedSimEvidence(cellIn, sim.version, facts, [job]).includes(line)) continue;
+    if (!linkedSimEvidence(cellIn, sim.version, facts, [job], previousIds).includes(line)) continue;
     e4.state = 'observed';
     e4.source = `Gate Desk ${job.key}/${job.attempt}`;
     e4.reason = `Passing simulation on merged PR #${pr} at ${head} for ${item.id}`;
@@ -363,8 +369,8 @@ export function collectChecklistEvidenceStages(item: ReturnType<typeof listCheck
           try {
             const data = JSON.parse(row.data) as { runId?: unknown; missionId?: unknown; taskId?: unknown; cellId?: unknown };
             if (data[pair.field] !== pair.id) return false;
-            // CHECKLIST-E4-RUN-RECEIPT: evidence run 영수증은 기록된 칸 id 에 결속된다 — 남의 칸 runId 인용은 관측이 아니다.
-            if (pair.event === CHECKLIST_EVIDENCE_RUN_EVENT && data.cellId !== item.id) { binding.elsewhere = String(data.cellId); return false; }
+            // CHECKLIST-E4-RUN-RECEIPT: evidence run 영수증은 기록된 칸 id 에 결속된다 — 남의 칸 runId 인용은 관측이 아니다(과거 rename 별칭 포함).
+            if (pair.event === CHECKLIST_EVIDENCE_RUN_EVENT && (typeof data.cellId !== 'string' || !acceptedCellIds.has(data.cellId))) { binding.elsewhere = String(data.cellId); return false; }
             return true;
           } catch { return false; }
         };
@@ -910,9 +916,18 @@ export function registerChecklistReadCommands(
     .action(async (id: string | undefined, _opts: unknown, cmd: Command) => {
       const { version, json } = readChecklistContext(cmd);
       if (!id) throw new CliUserError('조회할 칸 id를 지정하라');
-      if (!json) throw new CliUserError('evidence 조회는 --json 이 필요하다');
       const item = listChecklist(version).items.find((row) => row.id === id);
-      if (!item) throw new CliUserError(`없는 칸: ${id}`);
+      if (!item) {
+        const renamed = renamedTo(id);
+        if (renamed) {
+          if (json) await writeStdoutJson(`${JSON.stringify({ id, status: 'renamed', renamedTo: renamed.newId, renamedAt: renamed.renamedAt, renamedBy: renamed.renamedBy, message: `renamed → ${renamed.newId}` })}\n`);
+          else console.log(`renamed → ${renamed.newId} (${renamed.renamedAt} ${renamed.renamedBy})`);
+          return;
+        }
+        if (!json) throw new CliUserError('evidence 조회는 --json 이 필요하다');
+        throw new CliUserError(`없는 칸: ${id}`);
+      }
+      if (!json) throw new CliUserError('evidence 조회는 --json 이 필요하다');
       const result = checklistEvidenceChain({ item, version, stages: evidenceReader(item, version) });
       await writeStdoutJson(`${JSON.stringify(result)}\n`);
     });

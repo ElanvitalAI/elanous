@@ -409,6 +409,15 @@ export function pipelineNodeEntryPayload(
   };
 }
 
+const PIPELINE_NODE_ENTRY_EVENT = 'pipeline-node-entry';
+// Any escape can represent a character; line continuations can occur between
+// characters. This deliberately admits false positives, never deciding validity.
+const escapedEventCharacter = String.raw`\\(?:u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[0-7]{1,3}|[^\r\n\u2028\u2029])`;
+const eventLineContinuation = String.raw`(?:\\(?:\r\n|[\r\n\u2028\u2029]))*`;
+const possibleEscapedEvent = new RegExp(
+  [...PIPELINE_NODE_ENTRY_EVENT].map((character) => `(?:${character}|${escapedEventCharacter})`).join(eventLineContinuation),
+);
+
 function stringLiteralValue(node: TS.Expression): string | undefined {
   return tsApi.isStringLiteral(node) || tsApi.isNoSubstitutionTemplateLiteral(node) ? node.text : undefined;
 }
@@ -432,7 +441,11 @@ export function directPipelineNodeEntryConstructionViolations(
   sources: Readonly<Record<string, string>>,
 ): readonly string[] {
   return Object.entries(sources).flatMap(([path, source]) => {
-    const file = tsApi.createSourceFile(path, source, tsApi.ScriptTarget.Latest, true);
+    // A matching literal must either contain the spelling verbatim, or escape a
+    // character (including an octal/Unicode escape or a line continuation).
+    // Keep the AST as the authority for every possible escaped spelling.
+    if (!source.includes(PIPELINE_NODE_ENTRY_EVENT) && !possibleEscapedEvent.test(source)) return [];
+    const file = tsApi.createSourceFile(path, source, tsApi.ScriptTarget.Latest, false);
     const violations: string[] = [];
     const visit = (node: TS.Node): void => {
       if (tsApi.isCallExpression(node) && isPipelineNodeEntryArguments(node.arguments) && !callUsesPipelineNodeEntryPayload(node)) {

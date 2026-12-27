@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/READ-FIRST-HOLDS-ITSELF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A goal that says who reads it first gets its pull request held at the save that learns the pull request, once."
+    }
+  }
+}

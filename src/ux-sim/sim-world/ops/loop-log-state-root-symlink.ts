@@ -1,8 +1,9 @@
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { userHomeDir } from '../../../instance/resolve.js';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { join, resolve } from 'node:path';
 import { Command } from 'commander';
 import { isDeepStrictEqual } from 'node:util';
-import { parse } from 'yaml';
 import { loadOpsWorkPolicy, readOpsHeader } from '../../../kit/ops-work/index.js';
 import { runOpsStep } from '../../../kit/ops-work/step.js';
 import { ensureLoopLogsDir, LoopLogTargetError, openLoopLogFile } from '../../../loops/loop-log.js';
@@ -12,9 +13,8 @@ const ID = 'LOOP-LOG-STATE-ROOT-SYMLINK';
 
 function linkedState(root: string) {
   mkdirSync(root, { recursive: true });
-  const target = join(realpathSync(root), 'private-state');
+  const target = mkdtempSync(join(realpathSync(userHomeDir()), 'loop-log-sim-'));
   const alias = join(root, 'state-link');
-  mkdirSync(target, { mode: 0o700 });
   symlinkSync(target, alias);
   return { target, alias, logs: join(target, 'loop-logs') };
 }
@@ -32,62 +32,73 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: ID,
   title: 'An owned state root link creates loop-logs at the real path',
   async run(ctx) {
-    const { alias, logs } = linkedState(join(ctx.universeRoot, 'core'));
-    const actual = ensureLoopLogsDir(alias);
-    const created = existsSync(logs) && lstatSync(logs).isDirectory();
-    ctx.recorder.event('loop-log.root-resolved', { resolved: actual === logs, created });
-    return actual === logs && created
-      ? { ok: true }
-      : { ok: false, reason: 'loop-logs missing at real path', diff: `expected ${logs}, got ${actual}, created=${created}` };
+    const { alias, target, logs } = linkedState(join(ctx.universeRoot, 'core'));
+    try {
+      const actual = ensureLoopLogsDir(alias);
+      const created = existsSync(logs) && lstatSync(logs).isDirectory();
+      ctx.recorder.event('loop-log.root-resolved', { resolved: actual === logs, created });
+      return actual === logs && created
+        ? { ok: true }
+        : { ok: false, reason: 'loop-logs missing at real path', diff: `expected ${logs}, got ${actual}, created=${created}` };
+    } finally { rmSync(target, { recursive: true, force: true }); }
   },
 }, {
   id: `${ID}-EDGES`,
   title: 'An unsafe target or log link is refused',
   async run(ctx) {
     const { alias, target, logs } = linkedState(join(ctx.universeRoot, 'edges'));
-    chmodSync(target, 0o770);
-    const group = rejection(() => ensureLoopLogsDir(alias));
-    const groupCreatedLogs = existsSync(logs);
-    chmodSync(target, 0o700);
+    let fileTarget: string | undefined;
+    try {
+      chmodSync(target, 0o770);
+      const group = rejection(() => ensureLoopLogsDir(alias));
+      const groupCreatedLogs = existsSync(logs);
+      chmodSync(target, 0o700);
 
-    const outside = join(ctx.universeRoot, 'outside');
-    mkdirSync(outside);
-    symlinkSync(outside, logs);
-    const leaf = rejection(() => ensureLoopLogsDir(alias));
+      const outside = join(ctx.universeRoot, 'outside');
+      mkdirSync(outside);
+      symlinkSync(outside, logs);
+      const leaf = rejection(() => ensureLoopLogsDir(alias));
 
-    const fileState = linkedState(join(ctx.universeRoot, 'file-edge'));
-    ensureLoopLogsDir(fileState.alias);
-    const sentinel = join(outside, 'sentinel');
-    writeFileSync(sentinel, 'untouched');
-    const log = join(fileState.alias, 'loop-logs', 'example.log');
-    symlinkSync(sentinel, log);
-    const file = rejection(() => closeSync(openLoopLogFile(log)));
-    ctx.recorder.event('loop-log.unsafe-targets', { group, leaf, file });
+      const fileState = linkedState(join(ctx.universeRoot, 'file-edge'));
+      fileTarget = fileState.target;
+      ensureLoopLogsDir(fileState.alias);
+      const sentinel = join(outside, 'sentinel');
+      writeFileSync(sentinel, 'untouched');
+      const log = join(fileState.alias, 'loop-logs', 'example.log');
+      symlinkSync(sentinel, log);
+      const file = rejection(() => closeSync(openLoopLogFile(log)));
+      ctx.recorder.event('loop-log.unsafe-targets', { group, leaf, file });
 
-    const ok = group.includes('writable by group/others') && !groupCreatedLogs
-      && leaf.includes(`${logs} is not a real directory`)
-      && file.includes('is a symlink')
-      && readFileSync(sentinel, 'utf8') === 'untouched';
-    return ok ? { ok: true } : { ok: false, reason: 'unsafe target checks differed', diff: JSON.stringify({ group, groupCreatedLogs, leaf, file }) };
+      const ok = group.includes('writable by group/others') && !groupCreatedLogs
+        && leaf.includes(`${logs} is not a real directory`)
+        && file.includes('is a symlink')
+        && readFileSync(sentinel, 'utf8') === 'untouched';
+      return ok ? { ok: true } : { ok: false, reason: 'unsafe target checks differed', diff: JSON.stringify({ group, groupCreatedLogs, leaf, file }) };
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+      if (fileTarget) rmSync(fileTarget, { recursive: true, force: true });
+    }
   },
 }, {
   id: `${ID}-EVENT`,
   title: 'The rail trigger-register node records rc 0 with a linked state root',
   async run(ctx) {
+    let stateTarget: string | undefined;
     const priorConfig = process.env.ELANOUS_CONFIG_DIR;
     delete process.env.ELANOUS_CONFIG_DIR;
     try {
       const { registerTriggerCommands } = await import('../../../loops/trigger-cli.js');
       const { listTriggers, openTriggerRegistry } = await import('../../../loops/trigger-registry.js');
       const runtime = resolve(import.meta.dir, '../../../..');
-      const doc = parse(readFileSync(join(runtime, 'graphs/ops/rail.yaml'), 'utf8')) as Record<string, unknown> & {
+      const doc = readGraphFile(join(runtime, 'graphs/ops/rail.yaml')) as Record<string, unknown> & {
         graph_id: string;
         nodes: Array<{ node_id: string; input: Record<string, unknown> }>;
       };
       const nodeId = 'trigger-register';
       const node = doc.nodes.find(candidate => candidate.node_id === nodeId);
       if (!node) return { ok: false, reason: 'rail has no trigger-register node', diff: nodeId };
-      const { alias, logs } = linkedState(join(ctx.universeRoot, 'event'));
+      const { alias, target, logs } = linkedState(join(ctx.universeRoot, 'event'));
+      stateTarget = target;
       const root = join(ctx.universeRoot, 'new-board');
       const triggers = join(root, 'graphs', 'triggers');
       const owner = join(root, 'graphs', 'loop-agents', 'sim-owner');
@@ -159,6 +170,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         : { ok: false, reason: 'rail registration or drift logging differed', diff: JSON.stringify({ refused, logged, result, ids }) };
     } finally {
       if (priorConfig !== undefined) process.env.ELANOUS_CONFIG_DIR = priorConfig;
+      if (stateTarget) rmSync(stateTarget, { recursive: true, force: true });
     }
   },
 }];

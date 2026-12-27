@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/HAND-PUBLISH-STOPS-AT-PAID-CODE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Both publish commands stop on the named paid file; the internal pack retains it."
+    }
+  }
+}

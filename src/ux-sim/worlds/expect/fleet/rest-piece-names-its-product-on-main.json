@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REST-PIECE-NAMES-ITS-PRODUCT-ON-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The real ship path names only a verified parent product, and unread or proof-only parents remain refused."
+    }
+  }
+}

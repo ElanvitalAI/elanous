@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PREGATE-ROW-CELL-FROM-GOAL
+    module: src/ux-sim/sim-world/ops/pregate-row-cell-from-goal.ts

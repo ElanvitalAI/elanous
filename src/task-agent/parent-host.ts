@@ -613,7 +613,7 @@ function refuseSpotLogin(host: string): void {
   if (isUnderTestRunner(process.env) && !process.env.ELANOUS_SEAT_STATE) return;
   const { defaultSpotHost } = require('../secret/static-lease.js') as typeof import('../secret/static-lease.js');
   let spot = true;
-  try { spot = defaultSpotHost(host.toLowerCase().replace(/^.*@/, '')); } catch { /* an unreadable fleet cannot clear a host */ }
+  try { spot = defaultSpotHost(host); } catch { /* an unreadable fleet cannot clear a host */ }
   if (spot) throw new Error(`${host}: a spot host receives no subscription login`);
 }
 

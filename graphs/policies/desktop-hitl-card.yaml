@@ -61,3 +61,6 @@ page:
   poll_hidden_ms: 30000
   # The amber pulse of an open card: one breath every this many ms (prefers-reduced-motion = no pulse).
   pulse_ms: 1600
+  # HQ-MENU — the headquarters screen neither lists nor counts an approval that has waited longer than this (the run itself
+  # is not closed or decided; a waiting run with no start time stays listed).
+  approval_max_age_hours: 24

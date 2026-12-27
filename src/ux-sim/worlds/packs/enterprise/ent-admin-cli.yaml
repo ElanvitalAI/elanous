@@ -1,5 +1,0 @@
-schema: 1
-world: enterprise
-scenarios:
-  - id: ENT-ADMIN-CLI
-    module: src/ux-sim/sim-world/enterprise/ent-admin-cli.ts

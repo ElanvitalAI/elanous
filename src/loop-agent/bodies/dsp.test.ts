@@ -201,6 +201,33 @@ describe('voice budget = reports only (VOICE-BUDGET-NOT-ACTIONS)', () => {
     expect(b.folded).toBe(false);
     expect(b.reply).not.toContain('예산 초과');
   });
+  test('a timed-out action answer gets a second brain turn', async () => {
+    let calls = 0;
+    const h = harness(4, { llm: { async complete() {
+      if (++calls === 1) throw new Error('Antigravity did not finish the answer within 21 seconds.');
+      return { model: 'recovered', text: '{"reply":"I will handle it.","actions":[]}' };
+    } } });
+    await tickAgent(h.card, h.body, h.ports, T0);
+    const hinted = Object.values(h.hints)[0]!.seat;
+    const result = await voiceAgent({ card: h.card, body: h.body, ports: h.ports, now: T0 }, msg(482669, hinted, 'Please handle my action reply'));
+    expect(result.folded).toBe(false);
+    expect(result.reply).toContain('I will handle it.');
+    expect(calls).toBe(2);
+  });
+  test('repeated empty or failed brain answers stay folded and raise an incident', async () => {
+    for (const mode of ['empty', 'error']) {
+      let calls = 0;
+      const h = harness(4, { llm: { async complete() { calls++; if (mode === 'error') throw new Error('timeout'); return { model: 'fake', text: '  ' }; } } });
+      const io = { stateRoot: h.root, policy: loadIncidentPolicy().policy! };
+      const ports = { ...h.ports, incidents: io };
+      await tickAgent(h.card, h.body, ports, T0);
+      const hinted = Object.values(h.hints)[0]!.seat;
+      const result = await voiceAgent({ card: h.card, body: h.body, ports, now: T0 }, msg(482669, hinted, 'Please handle this'));
+      expect(result.folded).toBe(true);
+      expect(calls).toBe(2);
+      expect(readIncidents(io).find(i => i.key === 'voice-action-folded:dsp')?.owner).toBe('DSP');
+    }
+  });
   test('a hand answer that folds (no LLM) is an incident — voice-action-folded:<agent>, merged, never silent', async () => {
     const h = harness(4);
     const io = { stateRoot: h.root, policy: loadIncidentPolicy().policy! };

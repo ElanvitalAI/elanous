@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-TIMEOUT-RED-INFRA": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PREGATE-TIMEOUT-RED-INFRA",
+      "reason": "A timeout publishes an infrastructure receipt, retries on another host once, and a green retry is selected by the land graph."
+    }
+  }
+}

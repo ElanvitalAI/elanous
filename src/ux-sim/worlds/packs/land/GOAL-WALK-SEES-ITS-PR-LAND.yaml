@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: GOAL-WALK-SEES-ITS-PR-LAND, module: src/ux-sim/sim-world/land/goal-walk-sees-its-pr-land.ts }

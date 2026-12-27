@@ -101,7 +101,7 @@ const scenario = (cacheOff: boolean): SimWorldScenario => ({
             classification: 'must' as const,
             fulfilled: true,
             evidenceIds: [input.evidence[0]?.id ?? 'x'],
-            reason: 'seeded',
+            reason: input.sceneReview ? 'if (starved.length) fails.push(`C2: new-receipt cells not signed: ${JSON.stringify(starved)}`);' + "return fails.length ? { ok: false, diff: fails.join('\\n') } : { ok: true };" : 'seeded',
           })),
         };
       },

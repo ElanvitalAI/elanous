@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-LIST-COPY-OPENS-NOTHING": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The copy that the list check starts on a Mac cannot have the Mac open an address or a program, so the browser never carries a made-up booking out."
+    }
+  }
+}

@@ -18,7 +18,7 @@ import {
   leavesOf,
   parseSplitTree,
   removeLeaf,
-  splitGeometry,
+  splitGeometry as cellSplitGeometry,
   splitLeaf,
   type DividerRect,
   type SplitGeometry,
@@ -34,7 +34,9 @@ import {
 } from '../../../../../src/els/pane-menu-bridge';
 
 export type { SplitTree, SplitGeometry, DividerRect, PaneMenuAction, PaneMenuItem, PaneMenuPick };
-export { leavesOf, splitGeometry, paneMenuItems, parsePaneMenuPick };
+export { leavesOf, paneMenuItems, parsePaneMenuPick };
+/** Pixel panes meet at their boundary; the divider is an overlay, not an empty pixel. */
+export const splitGeometry = (tree: SplitTree, w: number, h: number): SplitGeometry => cellSplitGeometry(tree, w, h, 0);
 
 // ---- policy (graphs/policies/els-pane-split.yaml · desktop_pane_split + pane_split.double_click_ms) ----
 

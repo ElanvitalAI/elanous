@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/CORE-FINDINGS-WORKER-2": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Evicted work holds memory until it settles"
+    }
+  }
+}

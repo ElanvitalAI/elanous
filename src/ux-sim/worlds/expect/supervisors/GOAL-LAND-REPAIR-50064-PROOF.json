@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50064-PROOF": {
+      "expect": "green",
+      "reason": "The rollout entry preserves both behaviors and the simulated land tick holds conflict, red and stale receipts before a same-head green lands once.",
+      "greenSince": "LAND-REPAIR-50064"
+    }
+  }
+}

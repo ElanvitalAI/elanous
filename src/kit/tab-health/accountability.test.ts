@@ -2,6 +2,7 @@
 // face2(형태·스키마 fail-closed) + face3(결속 파손 주입 → throw) + face1(실제 기계와의 결속 — 이것이 done-when 의 증명).
 // 이 시험 하나가 칸의 판정식 역할: 팩이 실제 hand-tab-health.yaml·run-doctor·guardian agent.yaml 과 어긋나면 빨간색.
 import { describe, expect, test } from 'bun:test';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,7 +36,7 @@ const synthRepo = (root: string, graph: object, rd: object, guardian: object): s
 };
 
 // mirror of the REAL hand-tab-health.yaml (the binding target — kept identical to origin/main)
-const REAL_GRAPH_DOC = parse(readFileSync(REAL_GRAPH, 'utf8')) as Record<string, unknown>;
+const REAL_GRAPH_DOC = readGraphFile(REAL_GRAPH) as Record<string, unknown>;
 const FIXTURE_GRAPH = JSON.parse(JSON.stringify(REAL_GRAPH_DOC)) as Record<string, any>;
 const FIXTURE_RD = {
   supervises: [
@@ -87,7 +88,7 @@ describe('hand-tab-accountability: the pack binds the real machine', () => {
   });
 
   test('every deadline name in the pack exists in the real graph body.policies', () => {
-    const g = parse(readFileSync(REAL_GRAPH, 'utf8')) as any;
+    const g = readGraphFile(REAL_GRAPH) as any;
     const policyKeys = Object.keys(g.body.policies);
     for (const name of CLEAN_PACK.deadlinesBind) expect(policyKeys).toContain(name);
   });

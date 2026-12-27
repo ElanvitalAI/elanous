@@ -33,9 +33,12 @@ function packageTarball(root: string, mark: string): string {
 
 function install(root: string, prefix: string, tgz: string, installer: string): { status: number | null; stderr: string } {
   const home = join(root, 'home'); mkdirSync(home, { recursive: true });
+  const fakeBin = join(root, 'fake-bin'); mkdirSync(fakeBin, { recursive: true });
+  // The installer's final auth hint must not consult the host's GitHub account.
+  writeFileSync(join(fakeBin, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const r = spawnSync('bash', [installer, '--yes', '--no-modify-path', '--prefix', prefix, '--source', tgz], {
     encoding: 'utf8', timeout: 120_000,
-    env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, TMPDIR: root, NODE_ENV: 'test', ELANOUS_SHELL_STARTUP: join(home, '.bashrc'), ELANOUS_INSTALL_SOURCE: '' },
+    env: { PATH: `${fakeBin}:${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, TMPDIR: root, NODE_ENV: 'test', ELANOUS_SHELL_STARTUP: join(home, '.bashrc'), ELANOUS_INSTALL_SOURCE: '' },
   });
   return { status: r.status, stderr: `${r.stderr ?? ''}${r.error ? String(r.error) : ''}` };
 }

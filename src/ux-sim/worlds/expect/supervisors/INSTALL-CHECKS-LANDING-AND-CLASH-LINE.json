@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INSTALL-CHECKS-LANDING-AND-CLASH-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "An install checks landings and the clash line, keeps missing evidence unknown, and tells its owner once."
+    }
+  }
+}

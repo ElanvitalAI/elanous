@@ -43,12 +43,15 @@ export interface HostWrite {
   readonly health?: string;
   readonly lastHeartbeatAt?: string;
   readonly lastHeartbeatSource?: string;
+  readonly restoreEta?: string;
   readonly lastSanitizeAt?: string;
   readonly sanitizeVerdict?: string;
   readonly goldenImage?: string;
   /** Measured facts (capacity_fields) ⊕ capacity knobs (capacity_knobs · GUARDIAN-CAPACITY-KNOBS-IN-LEDGER) · a knob set to null
    *  is unset (the host goes back to the YAML default). */
   readonly capacity?: Readonly<Record<string, number | null>>;
+  /** Guardian pool loan and idle observations, stored on the registry row. */
+  readonly poolLoans?: Readonly<Record<string, unknown>>;
 }
 
 export interface HostWritePlan {
@@ -72,7 +75,7 @@ export interface HostRow {
   readonly guardian: Readonly<Record<string, unknown>>;
 }
 
-const GUARDIAN_FIELDS = ['health', 'lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'sanitizeVerdict', 'goldenImage', 'capacity'] as const;
+const GUARDIAN_FIELDS = ['health', 'lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'restoreEta', 'sanitizeVerdict', 'goldenImage', 'capacity', 'poolLoans'] as const;
 const HOST_NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/iu;
 const norm = (s: string): string => s.trim();
 const isWriter = (by: string, list: readonly string[]): boolean => list.some(w => w.toLowerCase() === by.trim().toLowerCase());
@@ -162,7 +165,8 @@ export function validateHostWrite(w: HostWrite, schema: HostTagSchema): string |
   if (!w.reason?.trim()) return 'a reason is required on every registry write';
   for (const t of [...(w.addTags ?? []), ...(w.removeTags ?? [])]) { const e = tagError(t, schema); if (e) return e; }
   if (w.health !== undefined && !schema.health.includes(w.health)) return `unknown health «${w.health}» (allowed: ${schema.health.join(' · ')})`;
-  for (const k of ['lastHeartbeatAt', 'lastSanitizeAt'] as const) if (w[k] !== undefined && !Number.isFinite(Date.parse(w[k]!))) return `${k} is not a timestamp`;
+  if (w.restoreEta !== undefined && w.health !== 'sanitizing') return 'A restore ETA requires sanitizing health';
+  for (const k of ['lastHeartbeatAt', 'lastSanitizeAt', 'restoreEta'] as const) if (w[k] !== undefined && !Number.isFinite(Date.parse(w[k]!))) return `${k} is not a timestamp`;
   if (w.capacity) for (const [k, v] of Object.entries(w.capacity)) {
     // GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: a knob is checked against its YAML range (refused outside it · never clamped silently).
     const knob = checkKnobWrite(k, v, schema, routePurposes());
@@ -201,6 +205,9 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
       ...(confirmed !== undefined ? { byConfirmed: confirmed } : {}) };
     return { result, why, events: [ev], before: current, after: null };
   };
+  // A row without an explicit registry health reads as ready everywhere else (registryHealthOf): only a stated other health refuses.
+  if (w.poolLoans !== undefined && (!current?.registered || current.state !== 'active' || (current.health ?? 'ready') !== 'ready'))
+    return { result: 'noop', why: 'Pool row disappeared or is not active and ready', before: current, after: current, events: [] };
   const invalid = validateHostWrite(w, schema);
   if (invalid) return proposal('refused', invalid);
   if (!isWriter(by, schema.writers)) {
@@ -231,6 +238,7 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
   if (w.op === 'restore' && (health === 'retired' || health === null)) health = 'onboarding';
   const guardian: Record<string, unknown> = { ...(current?.guardian ?? {}) };
   for (const k of GUARDIAN_FIELDS) if (k !== 'health' && w[k] !== undefined) guardian[k] = k === 'capacity' ? mergeCapacity(guardian.capacity, w.capacity!) : w[k];
+  if (guardian.restoreEta && w.health && !w.restoreEta && current?.health !== w.health) guardian.restoreEta = null;
   // The ledger lock orders even multiple health changes in one millisecond.
   const changedHealth = health !== null && health !== (current?.health ?? null);
   const revision = changedHealth ? (current?.registryHealthRevision ?? 0) + 1 : current?.registryHealthRevision;
@@ -598,7 +606,7 @@ export function liveRegistryFacts(now: Date): { active: HostFact[]; retired: Hos
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const rf = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
   rf.resetResourceFactsCache();
-  const f = rf.resourceFacts({ now });
+  const f = rf.resourceFacts({ now, allowFallback: false });
   return { active: [...f.hosts], retired: [...(f.retiredHosts ?? [])] };
 }
 

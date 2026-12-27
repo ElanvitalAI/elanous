@@ -57,6 +57,21 @@ describe('FLEET-PR-GOAL-FLOOR', () => {
     expect(added).toEqual([]);
   });
 
+  test('checkGoalFloorAgainstDiff ignores comments/strings and requires real option registration', () => {
+    const floor = { newFiles: ['src/a.ts'], requiredOptions: ['--verbose'] };
+    const baseDiff = { files: ['src/a.ts'], addedFiles: ['src/a.ts'] };
+
+    expect(checkGoalFloorAgainstDiff(floor, { ...baseDiff, diffText: 'diff --git a/src/a.ts b/src/a.ts\n+// --verbose\n' })).toEqual(['option:--verbose']);
+    expect(checkGoalFloorAgainstDiff(floor, { ...baseDiff, diffText: 'diff --git a/src/a.ts b/src/a.ts\n+/* program.option("--verbose") */\n' })).toEqual(['option:--verbose']);
+    expect(checkGoalFloorAgainstDiff(floor, { ...baseDiff, diffText: 'diff --git a/src/a.ts b/src/a.ts\n+const msg = "run with --verbose";\n' })).toEqual(['option:--verbose']);
+    expect(checkGoalFloorAgainstDiff(floor, { ...baseDiff, diffText: 'diff --git a/src/a.ts b/src/a.ts\n+program.option("--other", "see --verbose");\n' })).toEqual(['option:--verbose']);
+    expect(checkGoalFloorAgainstDiff(floor, { ...baseDiff, diffText: 'diff --git a/src/a.ts b/src/a.ts\n+program.option("--verbose-mode", "mode");\n' })).toEqual(['option:--verbose']);
+
+    expect(checkGoalFloorAgainstDiff(floor, { ...baseDiff, diffText: 'diff --git a/src/a.ts b/src/a.ts\n+program.requiredOption("-v, --verbose", "verbose");\n' })).toEqual([]);
+    expect(checkGoalFloorAgainstDiff(floor, { ...baseDiff, diffText: 'diff --git a/src/a.ts b/src/a.ts\n+cmd.addOption(new Option("--verbose", "verbose"));\n' })).toEqual([]);
+    expect(checkGoalFloorAgainstDiff(floor, { ...baseDiff, diffText: 'diff --git a/src/a.ts b/src/a.ts\n+cmd.option(\n+  "--verbose",\n+  "verbose"\n+);\n' })).toEqual([]);
+  });
+
   test('assessCriterionForSign enforces C1, E1, E2', async () => {
     const floor = extractGoalFloor('신설: src/cli/doctor-onboarding.ts\n필수 옵션: --onboarding');
     // C1: 1-line copy PR

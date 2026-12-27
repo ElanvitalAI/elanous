@@ -1,18 +1,22 @@
 # HOST-LIVENESS-ONE-PROBE (0.4.5 P1 · OCCAM-OPS-REVIEW §1 & §8) —
 # Replaces 13+3 legacy host-ready / convergence / readiness / heartbeat cron & launchd probes
 # with guardian world-sweep (single sweep) + kit/host-liveness + declarative `absent` predicate.
-graph_id: host-liveness-absent
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: host-liveness-absent
+  version: 1.0.0
+  layer: flow
+  purpose: host liveness sweep freshness — no world-sweep update in 30 min (absent · replaces legacy host-ready/readiness probes)
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: host liveness sweep freshness — no world-sweep update in 30 min (absent · replaces legacy host-ready/readiness probes)
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Condition `absent`: `{stateRoot}/loop-agents/guardian/world-sweep.json` has no valid host observation within 30 min.
-    Replaces scattered host-ready, host-convergence, readiness, and heartbeat crons with one world-sweep
-    read through `src/kit/host-liveness/` where stopped VMs and probe timeouts never produce false reds.
+    Condition `absent`: `{stateRoot}/loop-agents/guardian/world-sweep.json` has no valid host observation within 30 min. Replaces scattered host-ready, host-convergence, readiness, and heartbeat crons with one world-sweep read through `src/kit/host-liveness/` where stopped VMs and probe timeouts never produce false reds.
   owner: OP
   trigger:
     condition:
@@ -30,24 +34,24 @@ loop:
   failure:
     goal_deadline_min: 5
     max_attempts: 2
-    backoff_sec: [60]
+    backoff_sec: [ 60 ]
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/host-liveness-absent'
-entry_node: wake
-terminal_nodes: [done, failed]
+entry: wake
+terminal: [ done, failed ]
 nodes:
-  - node_id: wake
-    kind: agent
+  - id: wake
+    type: agent
     recipe: 'cmd:trigger-wake'
     max_visits: 1
-    input:
+    with:
       from: trigger-absent
-      to: GUARDIAN   # OP-SENDERS-REROUTE: host liveness is the guardian's (자원·호스트) · no tab reads OP
+      to: GUARDIAN # OP-SENDERS-REROUTE: host liveness is the guardian's (자원·호스트) · no tab reads OP
       kind: alert
       receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
       body: '[Host liveness stale] World sweep has no valid host observation in 30 minutes. Check world-sweep and host-liveness-absent in eln loop trigger list.'
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

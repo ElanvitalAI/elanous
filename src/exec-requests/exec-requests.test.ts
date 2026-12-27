@@ -8,6 +8,7 @@ import { ExecRequestStore } from './store.js';
 import { ExecRequestRunner } from './runner.js';
 import type { GraphRunState } from '../graph-runner/runner.js';
 import { defaultGraphsDir } from '../self-implement/graph-templates.js';
+import { oldFormText } from '../graph-v2/graph-document.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -35,8 +36,8 @@ test('installed graph catalog only exposes runnable YAML with its declared title
   roots.push(root);
   const mine = join(root, 'mine');
   mkdirSync(mine);
-  const { copyFileSync } = await import('node:fs');
-  copyFileSync(join(defaultGraphsDir(), 'plan-loop.yaml'), join(mine, 'sample-exec.yaml'));
+  const shipped = join(defaultGraphsDir(), 'plan-loop.yaml');
+  writeFileSync(join(mine, 'sample-exec.yaml'), oldFormText(readFileSync(shipped, 'utf8'), shipped));
   writeFileSync(join(mine, 'sample-exec.yaml'), readFileSync(join(mine, 'sample-exec.yaml'), 'utf8').replace('graph_id: plan-loop', 'graph_id: sample-exec'));
   writeFileSync(join(mine, 'sample-exec.yaml'), readFileSync(join(mine, 'sample-exec.yaml'), 'utf8').replace('graph_id: sample-exec', 'loop:\n  title: Exec sample\n  description: Verified graph\ngraph_id: sample-exec'));
   writeFileSync(join(mine, 'recipes.yaml'), '{}');

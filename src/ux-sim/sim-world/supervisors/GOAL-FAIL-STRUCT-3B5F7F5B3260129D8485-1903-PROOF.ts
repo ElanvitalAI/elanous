@@ -87,7 +87,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           repo,
           modules: repo,
           native: 'ok',
-          gate_mirror: 'ok',
+          gate_mirror: hasWorkDir ? 'ok' : 'failed',
           gate_runtime: 'ok',
           pty_spawn: 'ok',
           root_free_kb: '209715200',
@@ -110,9 +110,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (let i = 0; i < 5; i++) {
       const result = (await sweepReadiness(deps)).results[0]!;
       const gaps = result.capabilityGaps?.after.filter(g => g.bundle === 'B-SHARD');
-      if (gaps?.length !== 1 || gaps[0]?.tier !== 'spot' || gaps[0].missing.join() !== 'data_disk'
+      if (gaps?.length !== 1 || gaps[0]?.tier !== 'spot' || gaps[0].missing.join() !== 'gate_mirror'
         || gaps[0].recipes[0]?.id !== 'runtime') {
-        return simWorldFailure(JSON.stringify({ gaps }), 'Expected initial B-SHARD data_disk gap');
+        return simWorldFailure(JSON.stringify({ gaps }), 'Expected initial B-SHARD gate_mirror gap');
       }
     }
 

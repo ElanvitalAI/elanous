@@ -1,0 +1,37 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: green-command
+  version: 1.0.0
+  layer: flow
+  purpose: Green command — plans the next chunks of yellow cells and judges the ended ones
+cap: L3
+# GREEN-COMMAND: HQ holds the whole of green. Each round reads the board and the stamps, judges the chunks that ended on another server, moves the canary
+# and writes the plan of the next chunks; `fleet-lend` starts them. Numbers: graphs/policies/green-command.yaml (width 0 = stop, `eln green stop`).
+# Node kinds: code (agent · cmd) = round. Code: src/kit/grid/green-command-main.ts. Look: `eln green status`. Sim: fleet/GREEN-COMMAND-LIVE-ROUND.
+supervisors:
+  - { ref: 'loop:fleet-lead@1', role: primary, scope: run, authority: [ repair, hitl ] }
+loop:
+  title: Green command — plans the next chunks of yellow cells and judges the ended ones
+  root: 조율자
+  managed_by: trigger-registry
+  description: >-
+    Reads which step each yellow cell needs next, writes the plan the lending loop starts chunks from, lets another server measure what came back, and moves the size of the canary up or down. No brain is asked. One round at a time; a round that cannot read its facts starts nothing and says why.
+  owner: FLEET-LEAD
+  scope: hq
+  trigger:
+    cron: '*/5 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/grid/green-command-plan.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 1
+    backoff_sec: [ 30 ]
+entry: round
+terminal: [ done, failed ]
+nodes:
+  - { id: round, type: agent, recipe: 'cmd:green-command', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: round, on: outcome, map: { ok: done, error: failed } }

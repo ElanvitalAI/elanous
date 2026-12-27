@@ -21,6 +21,7 @@ classes:
   stale-head: "the finisher's pregate --light on the new head ended without a green receipt — read the PREGATE-RED receipt, fix, push"
   pregate-red: "pregate RED on non-mechanical steps (autofix declined) — fix the red steps the receipt names, push"
   merge-conflict: "smart-merge (rerere · structural · LLM capsule) could not merge origin/main — merge it by hand, resolve, push (never force)"
+  branch-edits-what-main-removed: "Main's removal stays. Bring a line back only if the promise of the pull request's cell needs it, and then say why in the pull request. If nothing of the promise is left, close the pull request with the main commit that has it."
   stale-base-revert: "the merge result would revert main — merge origin/main into the branch by hand, keep main's lines, push"
   ratchet-preflight: "a repo ratchet refuses the merge result — run the named ratchet (scripts/ratchets/*) on the branch, fix or lower the count, push"
   test-interference: "test-interference ratchet — fix the named pattern in the PR's test files (shared state · real timers · global mocks), push"

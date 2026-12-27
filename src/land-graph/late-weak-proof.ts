@@ -40,7 +40,7 @@ export function ledgerDoubts(text: string): Map<string, Doubt> {
     try { row = JSON.parse(line) as typeof row; } catch { continue; } // a torn row is the review's own reader's to report
     const m = row.meta;
     if (row.phase !== 'result' || m?.reviewed !== true || typeof m.head !== 'string' || !Array.isArray(m.findings)) continue;
-    const doubt = (m.findings as { text?: unknown; fixed?: true }[]).find(f => typeof f.text === 'string' && isUnfinished({ text: f.text, fixed: f.fixed }));
+    const doubt = (m.findings as { text?: unknown; fixed?: true }[]).find(f => typeof f.text === 'string' && isUnfinished({ text: f.text, fixed: f.fixed === true ? true : undefined }));
     const key = headKey(String(m.pr), m.head);
     if (doubt) out.set(key, { finding: String(doubt.text) }); else out.delete(key);
   }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-1A3B668DE79D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Runs the existing fixture and failed product read proof; full type checking remains a parent gate."
+    }
+  }
+}

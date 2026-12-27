@@ -1,0 +1,14 @@
+schema: recipe@1
+kind: test
+id: browser-open-and-back
+title: { en: Open a browser page and go back, ko: 브라우저 열고 돌아오기 }
+why: A browser page opens and returns to the starting page.
+area: browser
+machines: [mac, windows]
+inputs: { address: { default: "https://example.test" } }
+steps:
+  - { id: open, do: app.open, expect: { visible: { mark: desktop.view.more } } }
+  - { id: more, do: click, target: { mark: desktop.view.more }, expect: { visible: { role: button, name: Browser } } }
+  - { id: browser, do: click, target: { role: button, name: Browser }, expect: { visible: { role: button, name: Hide the right side } }, within_s: 20, shot: true }
+  - { id: back, do: click, target: { mark: desktop.side.right.toggle }, expect: { visible: { role: button, name: Show the right side } }, shot: true }
+always: [ { do: app.close } ]

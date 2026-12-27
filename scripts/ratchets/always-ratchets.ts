@@ -226,13 +226,25 @@ function combinedTests(root: string, base?: string, head?: string): string[] {
   const groups = Bun.YAML.parse(readFileSync(join(root, 'graphs/policies/land-train-suites.yaml'), 'utf8'));
   const list = (x: unknown): x is string[] => Array.isArray(x) && x.length > 0 && x.every(v => typeof v === 'string' && v.trim());
   if (!Array.isArray(groups) || !groups.length) throw new Error('empty train suite policy');
+  // Include deleted paths so the last deletion still selects its tests.
+  const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: Infinity })
+    .split('\0').filter(Boolean).concat(files);
   const selected = new Set<string>();
   for (const group of groups) {
     if (!list(group?.inputs) || !list(group?.tests)) throw new Error('invalid train suite group');
-    if (group.inputs.some((pattern: string) => {
+    // Validate even dormant groups and inputs after the first match.
+    const tests = resolveAlwaysRatchetTests(root, group.tests);
+    let affected = false;
+    for (const pattern of group.inputs) {
+      if (!/^[a-zA-Z0-9_./*-]+$/.test(pattern) || pattern.startsWith('-') ||
+          pattern.split('/').some((part: string) => !part || ['.', '..', '.git', 'node_modules'].includes(part) ||
+            (part.includes('**') && part !== '**')))
+        throw new Error(`invalid train input: ${pattern}`);
       const glob = new Bun.Glob(pattern);
-      return files.some(file => glob.match(file));
-    })) for (const test of group.tests) selected.add(test);
+      if (!tracked.some(file => glob.match(file))) throw new Error(`unmatched train input: ${pattern}`);
+      if (files.some(file => glob.match(file))) affected = true;
+    }
+    if (affected) for (const test of tests) selected.add(test);
   }
   // Supervisor modules also have focused tests outside the shared policy suites.
   for (const file of files) {

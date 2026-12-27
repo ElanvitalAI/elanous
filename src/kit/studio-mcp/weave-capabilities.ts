@@ -1,4 +1,7 @@
 import studio from '../../../graphs/policies/studio-mcp.yaml';
+import shelf from '../../../graphs/policies/booth-studio-shelf.yaml';
+import words from '../../../graphs/policies/booth-studio-strings/weave-run.yaml';
+import weavePolicy from '../../../graphs/policies/booth-studio-weave-run.yaml';
 import {
   emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration,
   type GraphCapabilityRegistry, type GraphContractId,
@@ -47,6 +50,27 @@ export function studioWeaveRegistry(ctxFor: StudioContextFor, runSignal?: AbortS
       },
     });
   }
+  const shelfId = 'studio.shelf-fallback@1' as GraphContractId;
+  registry = registerGraphCapabilityContract(registry, {
+    id: shelfId, input: { type: 'object', properties: { asset: { type: 'string' } }, required: ['asset'] },
+    output: { type: 'object', properties: { asset: { type: 'string' }, message: { type: 'string' } }, required: ['asset', 'message'] },
+  });
+  registry = registerGraphCapabilityProviderDeclaration(registry, {
+    id: 'studio-shelf-fallback', provides: [shelfId], tier: studio.weave.provider_tier,
+    invoke({ input, nodeId, signal }) {
+      signal?.throwIfAborted();
+      const asset = isStudioRecord(input) ? input.asset : undefined;
+      if (typeof asset !== 'string' || !shelf.items.some((item: { id: string }) => `shelf:${item.id}` === asset)) {
+        const error = words.locales[ctxFor(signal ?? new AbortController().signal).locale ?? 'en']['weave-run.shelfInvalid'];
+        observe?.(nodeId, { error });
+        return { ok: false, outcome: 'fail', error, costUsd: weavePolicy.free_cost_usd };
+      }
+      const locale = ctxFor(signal ?? new AbortController().signal).locale ?? 'en';
+      const result = { asset, message: words.locales[locale]['weave-run.shelf'] };
+      observe?.(nodeId, { result });
+      return { ok: true, outcome: 'ok', result, costUsd: weavePolicy.free_cost_usd };
+    },
+  });
   return registry;
 }
 

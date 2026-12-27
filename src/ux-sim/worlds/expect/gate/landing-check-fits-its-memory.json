@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/LANDING-CHECK-FITS-ITS-MEMORY": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Fixed checks run in bounded groups, red main baseline is measured once across 10 checks, and memory-exceeded steps are named with size and recover on the second try."
+    }
+  }
+}

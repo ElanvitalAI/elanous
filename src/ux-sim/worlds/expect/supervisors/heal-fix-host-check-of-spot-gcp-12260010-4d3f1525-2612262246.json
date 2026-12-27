@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-GCP-12260010-4D3F1525-2612262246": {
+      "expect": "green",
+      "greenSince": "2026-12-27 ready host refusal replay (partial)",
+      "reason": "The ready host refusal is preserved and another host proceeds; a hung retirement is not covered."
+    }
+  }
+}

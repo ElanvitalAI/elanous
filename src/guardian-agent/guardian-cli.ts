@@ -72,7 +72,10 @@ export function registerGuardianCommands(loop: Command): void {
   g.command('pulse').description('The thin body (LLM 0 · every trigger tick): aggregate hosts · supervisors → KPI table → spawn due sub-agents (맥박 · 임대관 · 연료관 · 대식세포 …) → final route')
     .option('--json').action(async (o: { json?: boolean }) => {
       try {
+        const { runGuardianPulseTurn, pendingPulseTimeouts } = await import('../kit/guardian-pulse/pulse-turn.js');
+        const turn = await runGuardianPulseTurn(stateRoot(), async (step) => {
         const t0 = Date.now();
+        step('prepare');
         const { livePulseDeps, runResidentPulse } = await import('./pulse.js');
         const { wakeSpotWorkers } = await import('../kit/gate-desk/spot-wake.js');
         // GUARDIAN-PULSE-BUDGET: a brain turn (≤ brain_timeout_sec each) starts only inside pulse_budget_sec — past it the turn waits
@@ -80,6 +83,7 @@ export function registerGuardianCommands(loop: Command): void {
         const pastBudget = async (): Promise<boolean> => Date.now() - t0 > (await import('./def.js')).gp('pulse_budget_sec') * 1000;
         // GUARDIAN-FULL-ELAN · WORKER-UNIFY: idle = the census — the ONE worker census (hand pool ⊕ els panes ⊕ worker registry ·
         // async) is read once before the sync pulse — VM hands and ACP harness children count · unreadable = unknown (null)
+        step('census');
         const census = await (await import('../worker/census.js')).liveWorkerCensus().catch(() => null);
         const d = { ...livePulseDeps(), census: () => census };
         // OP-PHASE-LEDGER: after the pulse, one observed ⊕ capacity row and the signature of any pending resource plan (kit/op-phase)
@@ -95,7 +99,15 @@ export function registerGuardianCommands(loop: Command): void {
               spotReclaim = await spot.nodeWatch(deps, 'lease');
             } catch (e) { spotReclaim = { error: String(e) }; }
           }
+          step('certificate-watch');
+          try {
+            const { watchCertificates, certificateTargets } = await import('../kit/cert-watch/index.js');
+            await watchCertificates(d.stateRoot, certificateTargets, d.now, d.post);
+          } catch (e) { console.error(`certificate watch: ${String(e)}`); }
+          step('resident-pulse');
           const r = runResidentPulse(d);
+          const timeouts = pendingPulseTimeouts(stateRoot());
+          Object.assign(r, { pulseTimeoutCursor: timeouts.cursor, ...(timeouts.rows.length ? { pulseTimeouts: timeouts.rows } : {}) });
           if (spotReclaim) Object.assign(r, { spotReclaim });
           phase.finish();
           try {
@@ -151,10 +163,14 @@ export function registerGuardianCommands(loop: Command): void {
           // LOOP-TAB-PARITY step 2: the pulse is the guardian's only live tick (graphs/triggers/guardian.yaml) — its own mail, ✋ and
           // bus pass ride it (the voice's view is built only when something waits). 11-30: 3 of 85 questions answered — the voice ran
           // only on `guardian tick`, which no trigger calls.
+          step('report-and-mail');
           await (await import('../kit/tick-clock/report-then-mail.js')).reportThenMail(r, { startedMs: t0, endPolicy: 'pulse_mail_end_sec', policies: (await import('./def.js')).guardianDef().policies,
             write: report => writeGuardianTick(stateRoot(), new Date().toISOString(), report), mail: () => guardianOwnInbox(undefined, () => d.probes()) });
-          console.log(o.json ? JSON.stringify(r) : `guardian pulse ${r.level} · changes ${r.changes.length} · spawned ${r.spawned.join(', ') || '-'} · reaped lines ${r.reaped.length} · route ${r.route ?? '-'}`);
+          console.log(o.json ? JSON.stringify(r) : `guardian pulse ${r.level} · changes ${r.changes.length} · spawned ${r.spawned.join(', ') || '-'} · reaped lines ${r.reaped.length} · route ${r.route ?? '-'}${timeouts.rows.length ? ` · pulse timeouts ${timeouts.rows.map(c => c.why).join('; ')}` : ''}`);
         } finally { d.close(); }
+        return { at: new Date().toISOString() };
+        });
+        if ('skipped' in turn) console.log(o.json ? JSON.stringify(turn) : `guardian pulse skipped · holder pid ${turn.holder?.pid ?? '?'} · since ${turn.holder?.startedAt ?? '?'} · step ${turn.step}`);
       } catch (e) { console.error(`guardian pulse: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
   // GUARDIAN-V4: one sub as its own process — the detached pulse launches this; the last stdout line is the result JSON
@@ -179,6 +195,8 @@ export function registerGuardianCommands(loop: Command): void {
         ? await (await import('../kit/res-organs/host-revive.js')).reviveHost(vars.target ?? '', { probe: (await import('./hosts.js')).probeHost })
         : action === 'suspect'
         ? wl.suspectDoor(root, policy, vars)
+        : door && action === 'disk-reclaim'
+        ? wl.diskReclaimDoor(root, door, vars, policy.forbidArgv, wl.liveDoorExec)
         : door ? wl.runDoor(door, vars, policy.forbidArgv, wl.liveDoorExec) : { ok: false, line: `문 없음 ${action}`, failed: [action] };
       const at = new Date().toISOString();
 
@@ -196,25 +214,15 @@ export function registerGuardianCommands(loop: Command): void {
     .action(async (o: { apply?: boolean; mergedHeads?: string; githubList?: boolean; json?: boolean }) => {
       if (o.apply && o.githubList) { console.error('--github-list is listing only'); process.exitCode = 1; return; }
       const { readFileSync } = await import('node:fs');
-      const { loadavg } = await import('node:os');
       const wl = await import('../kit/res-organs/world-rows-live.js');
-      const wt = await import('../kit/reap/worktree-reclaim.js');
-      const p = wl.loadWorldRowsPolicy().worktrees;
       let mergedHeads: ReadonlySet<string> | undefined;
       if (o.mergedHeads) {
         const raw = JSON.parse(readFileSync(o.mergedHeads, 'utf8')) as unknown;
         if (Array.isArray(raw)) mergedHeads = new Set(raw.filter((x): x is string => typeof x === 'string'));
       }
-      const { openDeletionList, deletionListPath } = await import('../kit/reap/listed-first.js');
-      const { loadHandWtAgePolicy } = await import('../kit/reap/hand-wt-age.js');
-      const root = stateRoot(), nowMs = Date.now();
-      const list = openDeletionList(deletionListPath(root), new Date(nowMs), loadHandWtAgePolicy().listedForMin);
-      const run = wt.reclaimWorktrees({ repoGit: p.repoGit, originMain: p.originMain, stateRoot: root, apply: !!o.apply, nowMs, list, githubList: o.githubList, load1: () => loadavg()[0]!,
-        ...(mergedHeads ? { mergedHeads } : {}),
-        policy: { minAgeH: p.minAgeH, maxPerRun: p.maxPerRun, keepPrefixes: p.keepPrefixes, countMax: p.countMax, ...(p.load1Max === undefined ? {} : { load1Max: p.load1Max }), ...(p.maxRunSec === undefined ? {} : { maxRunSec: p.maxRunSec }) } });
-      if (o.apply) list.save();
+      const { run, blind } = wl.runPolicyWorktreeReclaim(stateRoot(), new Date(), { apply: !!o.apply, mergedHeads, githubList: o.githubList });
       // an apply that could not judge a single tree is a failed act, not a quiet success (the outcome ledger read it as «done»)
-      if (o.apply && wt.reclaimBlind(run)) process.exitCode = 1;
+      if (blind) process.exitCode = 1;
       console.log(o.json ? JSON.stringify(run) : `worktrees ${run.total} · judged ${run.judged} · ${run.apply ? 'removed' : 'would remove'} ${run.removed.length} · kept ${Object.entries(run.kept).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}`);
     });
   // LAUNCH-ON-LIVE-SUPPLY (P0 · body half): a launch door asks for a body receipt before it starts anything on a host — receipt or refusal

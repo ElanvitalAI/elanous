@@ -117,7 +117,7 @@ kinds:
     excluded_host_tag: 'capability:no-userns'
     host_registry: true        # the evidence door dispatches only to nexus host registry hosts — the room is narrowed to them
   sim-scene:                   # one named sim scene (every seed · both engines · runIds <pr>-<head12>-s<seed>-<scene>) on a remote checkout of the build
-    dedupe: [world, scene, pr, head, "cell?", "version?"]
+    dedupe: [world, scene, pr, head, "cell?", "version?", "scene_text_hash?"]
     install_pwa: true          # DESK-SCENE-INSTALL-PWA (12-06): desktop-world scenes import apps/pwa — without its deps every one read infra-error «Cannot find package 'react'»
     lane: test-run
     slots: 1
@@ -129,18 +129,6 @@ kinds:
     infra_requeue: true        # GATE-DESK-INFRA-REQUEUE (measuring kind)
     required_host_tag: 'capability:userns'
     excluded_host_tag: 'capability:no-userns'
-  phase-dryrun:                # COS (op-phase calibration · 대표 12-01 21:4x «COS 도 v4 대상»): one plan variant through the seeded pipeline
-                               # world (op-phase.yaml calibrate.dryrun · engine sim-world/fed-org · seeds 1–5) on a remote isolated checkout.
-                               # Params and the receipt rows keep the op-phase@1 ledger shape (plan · structure · seeds · hours · build).
-    dedupe: [plan, build]      # the same plan variant on the same build = the same dry-run
-    lane: test-run
-    slots: 1
-    timeout_min: 15
-    priority: 3                # middle: after the land gates, with the judge's evidence
-    min_share: 1
-    retry_after_min: 60
-    max_attempts: 2
-    wired: false               # a declared seat — submit is refused until the COS executor lands (branch claude-op/op-phase-ledger)
   land-run:                    # TRAIN-MANAGER v4 (2c · CEO 12-02 «착지 틱 30~46분»): one land of the land graph — the golden-path land command
                                # (op-direct-land-v2.sh: ratchet · tsc · isolation on the merge result · merge --match-head-commit) for a
                                # land the tick reserved (ledger `landing` row). The tick submits and never waits; its next tick collects.
@@ -214,6 +202,12 @@ desk:
   zero_success_window_min: 30  # JOB-KIND-ZERO-SUCCESS-ALARM: completed attempt outcomes, including infra retries
   zero_success_min_runs: 3     # this many failures with zero successes of the kind opens one incident
   zero_success_owner_domain: pregate  # liaison-map R&R accountable owner of the dispatch door
+  queue_observation:
+    cancel_window_min: 60
+    cancel_min_samples: 10
+    cancel_rate: 0.5
+    refusal_window_min: 30
+    refusal_count: 3
   runner_loss_window_min: 30   # runner-loss burst lookback and host hold duration
   runner_loss_hold_count: 3   # distinct runner deaths to quarantine a pregate host
   judge_body_retries: 1       # One replacement body per interrupted judge job.
@@ -247,7 +241,6 @@ capacity:
     land-facts: 5
     e4-evidence: 15
     sim-scene: 20
-    phase-dryrun: 20
     offload-run: 5
   est_default_min:             # a kind's run minutes before it has done history (then: p50 of the last est_window runs)
     pr-repair: 1
@@ -257,7 +250,6 @@ capacity:
     land-facts: 1
     e4-evidence: 5
     sim-scene: 10
-    phase-dryrun: 10
     offload-run: 3
   est_window: 20
   running_window_min: 10       # lookback for average occupied slots, with instantaneous occupancy as a floor

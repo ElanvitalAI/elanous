@@ -93,7 +93,7 @@ describe('WORK-STIMULUS-FLOOD-CAP · merge in place', () => {
 
   const flooded = (io: IncidentIo, by: string, key: string, at: number) => { expect(raise(io, { ...input, key, by }, new Date(at)).outcome).toBe('flooded'); };
   const rollUp = (io: IncidentIo, by: string) => readIncidents(io).find(i => i.key === `flood:${by}` && i.state !== 'resolved')!.meta;
-  const fill = (io: IncidentIo, by: string) => { for (let i = 0; i < 12; i++) raise(io, { ...input, key: `rail-failed:${i}`, by }, new Date(T0 + i)); };
+  const fill = (io: IncidentIo, by: string, at = T0) => { for (let i = 0; i < 12; i++) { raise(io, { ...input, key: `rail-failed:${i}`, by }, new Date(at + i)); raise(io, { ...input, key: `rail-failed:${i}`, by }, new Date(at + i)); } };
 
   test('an open roll-up goes on counting after a quiet month in which other cases were written', () => {
     const io = mkIo(); const by = 'rail'; const later = T0 + 30 * 24 * 3_600_000;
@@ -101,6 +101,7 @@ describe('WORK-STIMULUS-FLOOD-CAP · merge in place', () => {
     for (let i = 0; i < 5; i++) flooded(io, by, `rail-failed:more-${i}`, T0 + 1_000 + i);
     raise(io, { ...input, key: 'other:x' }, new Date(later)); raise(io, { ...input, key: 'other:x' }, new Date(later + 1_000)); // a counted repeat rewrites the tally file
     expect(rollUp(io, by).folded?.kinds).toEqual({ 'rail-failed': 5 });
+    fill(io, by, later + 1_500);
     flooded(io, by, 'rail-failed:again', later + 2_000);
     expect(rollUp(io, by).folded?.kinds).toEqual({ 'rail-failed': 6 });
     expect(rollUp(io, by).count).toBe(6);

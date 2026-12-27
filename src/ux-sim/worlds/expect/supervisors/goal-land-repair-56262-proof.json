@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56262-PROOF": {
+      "expect": "green",
+      "reason": "PR #56262 includes the green-chunk storedParts product repair, clears proof-only, and lands on a same-head green receipt.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

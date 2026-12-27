@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HANDS-OFF-VALUES-TUNE-THEMSELVES": {
+      "expect": "green",
+      "greenSince": "2026-12-26 HANDS-OFF-VALUES-TUNE-THEMSELVES",
+      "reason": "Each organ raises its own ceiling while wait falls, lowers it when load or failures rise, restores unhelpful changes, and is blocked from changing money, secret, or permission values."
+    }
+  }
+}

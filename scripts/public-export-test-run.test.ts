@@ -104,9 +104,10 @@ test('overlapping path names select exactly the requested test on both sides', (
 test('an export-only import error with a summary is unmeasurable, not a clean comparison', () => {
   const root = fixture();
   try {
+    writeFileSync(join(root, 'release/public-export.yaml'), 'include: ["src/**", "src/import.test.ts"]\nexclude: []\nreplace: {}\n');
     writeFileSync(join(root, 'docs/private-module.ts'), 'export const value = 1;\n');
     writeFileSync(join(root, 'src/import.test.ts'), "import { value } from '../docs/private-module'; import { test, expect } from 'bun:test'; test('private import', () => expect(value).toBe(1));\n");
-    expect(spawnSync('git', ['add', 'docs/private-module.ts', 'src/import.test.ts'], { cwd: root }).status).toBe(0);
+    expect(spawnSync('git', ['add', 'release/public-export.yaml', 'docs/private-module.ts', 'src/import.test.ts'], { cwd: root }).status).toBe(0);
     const result = capture(root, ['src/import.test.ts', 'src/clean.test.ts']);
     expect(result.code).toBe(2);
     expect(result.data).toBeUndefined();

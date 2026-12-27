@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FOLDER-WATCH-COMES-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A watch the system service forgot is asked for again after three unanswered beats and tells what was missed once; a healthy one is never asked for again, a long absence costs few attempts, and a closed one stays closed."
+    }
+  }
+}

@@ -47,6 +47,7 @@ close_proposal:
 #            the head older than pregate_fresh_hours → one case to the writer seat (kit/incident · domain pr-triage)
 #   ready    a draft ⊕ a same-head receipt whose status is in green_statuses ⊕ base main → `gh pr ready`
 #   pregate  a draft with no same-head receipt ⊕ head updated within pregate_fresh_hours → `pregate <PR> --light` (one job per head)
+#            a PR with a land hold whose head was never checked is in this class too: the hold stops the landing, not the check (12-26)
 #            a draft no gate ever looked at stays in this class until candidate_idle_hours (12-23: after its first day it was never sent again)
 #   candidate no cell ⊕ (same head as another open PR · or head unchanged ≥ candidate_idle_hours) → close-candidate list only
 #   wait     everything else (counted)
@@ -56,9 +57,12 @@ triage:
   same_failure_max: 2 # DIRECTOR 12-24: the same failure twice on one head waits for a new head (673 repeats on 60 heads in six hours)
   same_failure_again_hours: 6 # DIRECTOR 12-24: then one more try, or as soon as another build runs: the cause may have been our own tool
   lead_batch_size: 5
+  lead_waiting_max: 6                # PR-LEAD goals that may stand in the fleet's line at once while other goals wait there; 0 = only into free room
   on_main_closes_max: 20             # closes by its lines on main, or of one commit opened twice, until somebody read them; 0 = none
   cleanup_stale_hours: 12
   room_max_age_min: 30
+  room_last_max_age_min: 60          # FINISHED-DRAFT-LANDS-BY-ITSELF: reuse a measured room within 1h when last-scale.json is unreadable
+  unmeasured_ceiling_share: 0.5      # FINISHED-DRAFT-LANDS-BY-ITSELF: fallback share of check_ceiling when no room was measured in the past hour
   green_statuses: [LIGHT_PASS_NOT_FULL_GATE, GATES_PASS_REVIEW_REQUIRED]   # SUMMARY.json status of a PREGATE-GREEN receipt
   ready_base: main
   pregate_fresh_hours: 24

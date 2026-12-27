@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-COMMAND-G3": {
+      "expect": "green",
+      "greenSince": "2026-12-24 GREEN-COMMAND-STATE",
+      "reason": "Synthetic branch facts are classified and busy or duplicate cells are not assigned twice."
+    }
+  }
+}

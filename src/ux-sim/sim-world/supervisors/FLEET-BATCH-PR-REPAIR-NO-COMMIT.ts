@@ -1,3 +1,4 @@
+import { loadElanWorkdirPolicy, resolveElanWorkdirContract } from '../../../worker/workdir-contract.js';
 import { repairPushStage } from '../../../worker/capsule-repair-target.js';
 // FLEET-BATCH-PR-REPAIR-NO-COMMIT (0.4.17 P0 · OP decision 03:1x · night shepherd 03:05: minim5 batch-49319 · 4 of 5 «no commit reached»).
 // 12-15 02:42: five PR-repair goals (pr fields) ran as capsules. run-4625c7ec (REPAIR-45910-CORE) walked implement → gate → review
@@ -33,7 +34,8 @@ import type { SimWorldScenario } from '../types.js';
 
 const REPLAY = [45814, 45857, 45910, 45934, 45959] as const;
 type FinishedChild = (checkout: string, base: string) => Promise<{ stage: string; ok: boolean }>;
-type Mode = FinishedChild | 'detached-failed' | 'push-refused' | 'repair' | 'failed' | 'moved' | 'merged' | 'commit-fails' | 'foreign-move' | 'foreign-fetched';
+type LiveChild = { start: ChildHarnessHost['start'] };
+type Mode = FinishedChild | LiveChild | 'detached-failed' | 'push-refused' | 'repair' | 'failed' | 'moved' | 'merged' | 'commit-fails' | 'foreign-move' | 'foreign-fetched';
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim@example.invalid', GIT_COMMITTER_NAME: 'sim', GIT_COMMITTER_EMAIL: 'sim@example.invalid' } }).trim();
 
@@ -85,6 +87,8 @@ export function repairWorld(root: string, prs: readonly number[], brainEnv?: Rec
   }
   writeFileSync(join(repo, 'other.test.ts'), 'throw Error("unrelated test ran")');
   writeFileSync(join(repo, 'base.txt'), 'base\n');
+  // Mirror the real checkout's runtime exclusions so the child does not commit its own logs or heartbeat.
+  writeFileSync(join(repo, '.gitignore'), '.elanous/\n.elanous-test/\nlog/\n.elanous-child-liveness.hb\n');
   // HAND-PR-CHANGED-TSC-RED (#48306): a capsule push runs the repo's changed-TypeScript gate in a pre-push hook. The fixture repo
   // carries a passing stand-in for that gate so the repair push is judged like the real repo's (a repo without it refuses TS pushes).
   mkdirSync(join(repo, 'scripts'), { recursive: true });
@@ -124,6 +128,7 @@ export function repairWorld(root: string, prs: readonly number[], brainEnv?: Rec
       gateEnv = env;
       starts++;
       argvSeen = argv;
+      if (typeof mode === 'object') return mode.start(argv, cwd, env);
       const b = argv.indexOf('--base'); const base = b >= 0 ? argv[b + 1]! : '';
       const pr = Number(env.ELANOUS_REPAIR_PR ?? 0);
       const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean; pid: number };
@@ -196,8 +201,16 @@ export function repairWorld(root: string, prs: readonly number[], brainEnv?: Rec
       }
       if (m === 'push-refused') workers.set('hand-free', worker);
       mode = m;
-      const s = await d.spawn({ goal: pr ? `LAND-REPAIR-${pr} — fix the r1 core findings` : 'SIM-PLAIN-GOAL — a goal without a pr field', owner: 'sim',
-        params: { repo: worker, recovery, brainEnv, goalId: pr ? `LAND-REPAIR-${pr}` : 'SIM-PLAIN-GOAL', ...(pr ? { repairPr: pr } : {}) } }, policy, () => {});
+      const isolatedState = join(root, '.elanous-test');
+      if (typeof m === 'object') mkdirSync(isolatedState, { recursive: true });
+      const workdir = typeof m === 'object' ? resolveElanWorkdirContract({
+        run: 'fleet-sim', universe: 'prod', prodRoot: isolatedState, stateRoot: isolatedState, configDir: isolatedState,
+        stateDirSource: 'derived', runtimeRoot: join(import.meta.dir, '../../../..'), execPath: process.execPath,
+        installed: false, installedEln: null, repo: worker, worktreeRoot: policy.workspaceDir!, salvageRoot: policy.salvageDir!,
+        parentEnv: process.env,
+      }, loadElanWorkdirPolicy()) : undefined;
+      const s = await d.spawn({ goal: pr ? `LAND-REPAIR-${pr} — ${typeof m === 'object' ? 'MARK:fleet-repair: write answer.txt from the supplied response' : 'fix the r1 core findings'}` : 'SIM-PLAIN-GOAL — a goal without a pr field', owner: 'sim',
+        params: { repo: worker, recovery, brainEnv, ...(workdir ? { workdir } : {}), goalId: pr ? `LAND-REPAIR-${pr}` : 'SIM-PLAIN-GOAL', ...(pr ? { repairPr: pr } : {}) } }, policy, () => {});
       await d.cleanup!(s.ref, policy);
       const e = d.end(s.ref)!;
       return { state: e.state, reason: e.reason, last: e.reply.split('\n').at(-1) ?? '', argv: argvSeen };

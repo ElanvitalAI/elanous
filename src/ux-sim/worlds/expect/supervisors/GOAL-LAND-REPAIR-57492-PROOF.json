@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57492-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Desktop repair scenes pass and the landing tick accepts only a matching green receipt."
+    }
+  }
+}

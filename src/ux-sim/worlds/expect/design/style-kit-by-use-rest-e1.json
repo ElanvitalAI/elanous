@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/STYLE-KIT-BY-USE-REST-E1": {
+      "expect": "green",
+      "reason": "Readable works inform the draft and unreadable works are named.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

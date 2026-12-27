@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56676-PROOF": {
+      "expect": "green",
+      "reason": "PR #56676 scopes subcoord-stalled rest isolation by organ and canonical sub alias in rx-sub-hook.ts, clears proof-only via that product change, and lands on a same-head green receipt.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

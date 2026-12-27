@@ -1,0 +1,27 @@
+schema: grid-envelope@1
+kind: authoring
+verb: make
+gives: code
+do: |
+  Write or update a goal document from its source cell.
+  Keep every acceptance criterion as a single list item and copy each verbatim into the goal contract with a SimKit scene.
+done:
+  - id: D1
+    text: Written goal passes the goal check and every acceptance criterion has a matching SimKit scene row in the contract.
+    show: [own]
+  - id: D2
+    text: Existing goal documents and tests are not weakened.
+    show: [kept]
+inputs: []
+write: [docs/goals]
+skills: []
+brain: deep
+limits:
+  minutes: 30
+  gb: 2
+  tries: 2
+result: commit
+never:
+  - Do not omit or weaken any condition from the source cell.
+  - Do not substitute a receipt for a SimKit scene.
+ask: run-doctor

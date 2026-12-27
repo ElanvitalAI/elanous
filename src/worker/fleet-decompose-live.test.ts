@@ -37,6 +37,7 @@ function makeSimContext(scenarioId: string): { ctx: SimWorldScenarioContext; eve
     universeRoot: tmpdir(),
     random: () => 0.25,
     device: () => { throw new Error('no devices'); },
+    readProduct: () => { throw new Error('unexpected product read'); },
     recorder: {
       event: (kind, data) => { events.push({ kind, data }); },
       step: () => {},

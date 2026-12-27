@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: VERB-MATRIX-ANSWERS-AT-ONCE
+    module: src/ux-sim/sim-world/fleet/verb-matrix-answers-at-once.ts

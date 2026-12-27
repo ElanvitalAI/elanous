@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
@@ -233,6 +233,44 @@ test('relay host identity stays inside the config root and rejects symlink paren
     resetElanousConfigDir();
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+// Windows opens no file «without following links» and has no descriptor paths: the identity was never made there, so a
+// connected Windows computer never answered its address (12-25, a new member's PC).
+test('relay host identity on Windows: made once for its owner only, read again, never through a link', async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'relay-identity-win-'))), root = join(home, '.elanous'), profile = process.env.USERPROFILE;
+  mkdirSync(root);
+  setElanousConfigDir(root);
+  process.env.USERPROFILE = home;
+  const guarded: string[] = [], win = { platform: 'win32' as const, protect: (path: string) => { guarded.push(readFileSync(path, 'utf8')); } };
+  const file = join(root, 'relay', 'host-key.json');
+  try {
+    const first = await loadOrCreateRelayHostIdentity(file, win);
+    expect(guarded).toEqual(['']); // closed to others before a key is in it
+    expect((await loadOrCreateRelayHostIdentity(file, win)).serverId).toBe(first.serverId);
+    expect(readdirSync(join(root, 'relay'))).toEqual(['host-key.json']);
+
+    const together = join(root, 'two', 'host-key.json');
+    const [a, b] = await Promise.all([loadOrCreateRelayHostIdentity(together, win), loadOrCreateRelayHostIdentity(together, win)]);
+    expect(a.serverId).toBe(b.serverId);
+
+    const shut = join(root, 'shut', 'host-key.json');
+    await expect(loadOrCreateRelayHostIdentity(shut, { ...win, protect: () => { throw new Error('icacls said no'); } })).rejects.toThrow('icacls said no');
+    expect(readdirSync(join(root, 'shut'))).toEqual([]);
+
+    await expect(loadOrCreateRelayHostIdentity(join(home, 'identity.json'), win)).rejects.toThrow('must stay inside');
+    mkdirSync(join(home, 'elsewhere'));
+    symlinkSync(join(home, 'elsewhere'), join(root, 'linked'));
+    await expect(loadOrCreateRelayHostIdentity(join(root, 'linked', 'identity.json'), win)).rejects.toThrow('must not use symlinks');
+    expect(existsSync(join(home, 'elsewhere', 'identity.json'))).toBe(false);
+    writeFileSync(join(root, 'relay', 'other.json'), readFileSync(file));
+    symlinkSync(join(root, 'relay', 'other.json'), join(root, 'relay', 'link.json'));
+    await expect(loadOrCreateRelayHostIdentity(join(root, 'relay', 'link.json'), win)).rejects.toThrow('metadata refused');
+  } finally {
+    if (profile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = profile;
+    resetElanousConfigDir();
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

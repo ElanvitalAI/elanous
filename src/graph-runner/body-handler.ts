@@ -65,7 +65,7 @@ export interface BodyDoorRequest {
 }
 export interface BodyDoorResult {
   readonly abortReason?: SubagentTimeoutReason;
-  /** unavailable / rate-limit → the next body by fit · error / timeout → the node fails. */
+  /** unavailable / rate-limit / timeout → the next body by fit · error → the node fails. */
   readonly ended: 'ok' | 'error' | 'timeout' | 'unavailable' | 'rate-limit';
   readonly text: string;
   /** A door that hands over by itself (the child harness writes its own handoff@1 at its end). */
@@ -369,7 +369,7 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
       }
       const ended = r.ended !== 'error' ? r.ended : probeReasonOf(c, r.text)?.class === 'rate-limit' ? 'rate-limit' : r.signedOut === true ? 'unavailable' : r.ended;
       tried.push(ended === 'ok' ? { body, ended } : { body, ended, why: tryReason(r.text, c) });
-      if (ended === 'unavailable' || ended === 'rate-limit') continue;
+      if (!ctx.signal?.aborted && (ended === 'unavailable' || ended === 'rate-limit' || (ended === 'timeout' && node.allow_fallback !== false))) continue;
       const after = snapshot(input.workdir, policy, [handoffTree, ...(r.diagnostics ?? [])]);
       const decision = verdict || focusedTest ? r.text.trim() : null;
       if (ended === 'ok' && decision !== null) {
@@ -430,7 +430,8 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
           ...(outputPath ? { output_path: outputPath } : { text: r.text }) },
         evidence: { handler: 'body', tried, ...(r.diagnostics ? { diagnostics: r.diagnostics } : {}), ...(envelopesBy.length ? { envelopes_by_handler: envelopesBy } : {}), ...(handoffLines.length ? { refusals: handoffLines } : {}), ...(input.handoffIn ? { handoff_in: input.handoffIn } : {}) } };
     }
-    return { ok: false, outcome: 'failed', error: `no body could run the node: ${tried.map((t) => `${t.body} ${t.ended}`).join(' · ')}`, evidence: { handler: 'body', tried } };
+    const lastCause = tried.at(-1)?.why;
+    return { ok: false, outcome: 'failed', error: `no body could run the node: ${tried.map((t) => `${t.body} ${t.ended}`).join(' · ')}${lastCause ? `: ${lastCause}` : ''}`, evidence: { handler: 'body', tried } };
   };
 }
 
@@ -534,7 +535,7 @@ export function graphSubagentDoor(dispatch: AgentDispatch, grok: import('../llm/
     try {
       controller.signal.throwIfAborted();
       const profile = subagentTimeoutBudget(req.verb ?? (req.focusedTest ? 'verify' : undefined), req.size);
-      const budget = { ...profile, wallMs: Math.min(profile.wallMs, req.timeoutMs) };
+      const budget = req.verb || req.size || req.focusedTest ? profile : { ...profile, wallMs: Math.min(profile.wallMs, req.timeoutMs) };
       const stopped = new Promise<never>((_, reject) => {
         const onAbort = () => reject(controller.signal.reason);
         controller.signal.addEventListener('abort', onAbort, { once: true });

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MEETING-NOTES-TO-TASKS
+    module: src/ux-sim/sim-world/supervisors/meeting-notes-to-tasks.ts

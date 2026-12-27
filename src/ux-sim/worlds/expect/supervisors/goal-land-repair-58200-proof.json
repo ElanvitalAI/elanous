@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58200-PROOF": {
+      "expect": "green",
+      "reason": "The recovered entries merge with main and landing accepts only a current green receipt.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -7,8 +7,7 @@
 // or culprit, then one lesson line ⊕ per-car / per-path refusal counts that carRisk reads.
 import { landOwned } from './system-share.js';
 import { withBodyAttribution } from './body-attribution.js';
-import { FAST_CHECKS, heavyReason } from './fast-lane.js';
-import { missionLandingWait } from './mission-window.js';
+import { FAST_CHECKS, heavyReason, refusals, type LandDoor } from './fast-lane.js';
 import type { DepartureLease } from './serve-fence.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -19,7 +18,7 @@ import type { ShardCarry } from '../no-spin/verdict-carry.js';
 import { createTrainCheck } from './check.js';
 import { adaptPolicy, ledgerSignals, signalSince, type TrainSituations } from './adapt.js';
 import { actDetail, applyTaxonomyRemedies, classify, refusalWindow, superviseRefusals, type SuperviseAct, type TaxonomyRemedyPorts } from './refusals.js';
-import { carClass, carRisk, composeTrain, infraRedOf, isolateRed, prefixLengths, prefixOutcome, staleReason, trainKpis, trainSkipsIsolation, type Car, type Deferred, type LandTrainPolicy, type Probe, type ShardKind } from './plan.js';
+import { carClass, carRisk, composeTrain, infraRedOf, isolateRed, normalizeRepoPath, prefixLengths, prefixOutcome, staleReason, trainKpis, trainSkipsIsolation, type Car, type Deferred, type LandTrainPolicy, type Probe, type ShardKind } from './plan.js';
 
 import type { FreshnessFacts, FreshnessReason, StaleDivert } from './plan.js';
 import { gateKnobs } from './knob-gate.js';
@@ -75,14 +74,14 @@ interface CheapStage {
   carriedFrom?: Record<number, string>;
   deskGreen?: Record<number, { main: string; job: string; gainedJob?: string }>;
 }
-export interface CheckResult extends CheapStage { failingTests?: string[]; measuredHost?: string; infra?: boolean; /** green without a result: what was not measured */ unmeasured?: string; verdict: CheckVerdict; detail: string; signature?: string; redHosts?: Partial<Record<ShardKind, string>>; /** repo paths the failing output names (ownership-first eject) */ failingFiles?: string[] }
+export interface CheckResult extends CheapStage { failingTests?: string[]; measuredHost?: string | null; infra?: boolean; /** green without a result: what was not measured */ unmeasured?: string; verdict: CheckVerdict; detail: string; signature?: string; redHosts?: Partial<Record<ShardKind, string>>; /** repo paths the failing output names (ownership-first eject) */ failingFiles?: string[] }
 
 /** The batch receipt of a passing combined check (op-direct-land-v2 LAND_BATCH_RECEIPT). `checks` names what passed. */
 export interface LandReceipt { lane?: 'individual'; /** what had no result when this train landed (UNMEASURED-DOES-NOT-HOLD) */ unmeasured?: string; main: string; commit: string; prs: Record<string, string>; checks: string }
 
 /** A host of the check pool. `spot` = interruptible: a preempted shard there is unmeasured, never red. */
 export interface PoolHost { host: string; spot: boolean }
-export interface ShardResult { failingTests?: string[]; infra?: boolean; /** the host was refused only because its slots were all taken */ slotsFull?: boolean; priorUnmeasured?: { host: string; rc: number }[]; verdict: CheckVerdict | 'preempted'; detail: string; signature?: string; measuredHost?: string; failingFiles?: string[] }
+export interface ShardResult { failingTests?: string[]; infra?: boolean; /** the host was refused only because its slots were all taken */ slotsFull?: boolean; priorUnmeasured?: { host: string; rc: number }[]; verdict: CheckVerdict | 'preempted'; detail: string; signature?: string; /** null = unknown after worker fallback, undefined = use placement */ measuredHost?: string | null; failingFiles?: string[] }
 
 /** REVIEW-REFUSAL-NOT-REVIEWER: the review port's first finding when the review mix has no usable reviewer (every tier blocked). */
 export const REVIEWER_SUPPLY_EMPTY = 'reviewer-supply-empty';
@@ -117,6 +116,7 @@ export interface TrainAutopsyCard {
   prescription: string;
 }
 
+export type PreparedLand = { result: Awaited<ReturnType<TrainPorts['land']>> } | { merge(): ReturnType<TrainPorts['land']> };
 export interface TrainPorts {
   /** Current main tip (after a fetch). */
   main(): Promise<string>;
@@ -137,7 +137,13 @@ export interface TrainPorts {
   };
   check(commit: string, main: string, cars: readonly Car[], opts: { isolation: boolean; signal?: AbortSignal; excluded?: ReadonlySet<string> }): Promise<CheckResult>;
   /** Land one car with the batch receipt of the passing check (main · commit · pr → head). Never merges anything else. */
-  land(car: Car, receipt: LandReceipt, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Promise<{ landed: boolean; detail: string; mergeSha?: string; /** not landed for a transport reason (merge API · timeout) — requeue, never a refusal */ held?: boolean; guardInfra?: boolean; stopTrain?: boolean; refLock?: boolean; mergeFailed?: boolean }>;
+  land(car: Car, receipt: LandReceipt, signal?: AbortSignal, beforeLand?: LandDoor, drillAdmission?: DepartureLease): Promise<{ landed: boolean; detail: string; mergeSha?: string; /** not landed for a transport reason (merge API · timeout) — requeue, never a refusal */ held?: boolean; guardInfra?: boolean; stopTrain?: boolean; refLock?: boolean; mergeFailed?: boolean }>;
+  /** TRAIN-MERGES-BACK-TO-BACK: `land` in two halves. The guards run outside the merge lock; `merge` waits for the lock and asks everything again. */
+  prepareLand?(...args: Parameters<TrainPorts['land']>): Promise<PreparedLand>;
+  /** How many cars may prepare at once, read anew each time; 0 or absent = one after another as before. */
+  mergeBundle?(): number;
+  /** Rides of the individual lane at once, while merge_bundle is on. */
+  mergeRides?(): number;
   /** LAND-VERDICT-ROW: the desk's own newest row for this PR head, read again at the merge door. */
   headVerdict?(car: Car): 'green' | 'red' | 'none';
   /** SYSTEM-MEASURES-ITS-SHARE: the ticket the desk's own young GREEN of this very head gives. */
@@ -145,6 +151,7 @@ export interface TrainPorts {
   /** GREEN-OUTLIVES-MAIN: the car's check on `from` still answers on `to` (kit/receipt-carry). Absent = any main move re-checks. */
   covers?(car: Car, from: string, to: string, /** READS-AFTER-LANDING: it was checked and lands as the only one */ alone?: boolean): boolean;
   /** LAND-SYSTEM-SHARE: percent of PR numbers this system may land now (absent = 100). */
+  proofOnly?(car: Car): ReturnType<typeof import('./proof-only.js').proofOnly>;
   systemSharePct?(car?: Car): number;
   /** SYSTEM-LANDS-NAMED-KINDS: the kinds of this PR that the system may not land yet (absent = none). */
   unnamedKinds?(car: Car): string[] | 'unread';
@@ -247,6 +254,9 @@ type Current = Probe & CheapStage & { failingTests?: string[]; unmeasured?: stri
 interface Speculation { probe: Probe; base: Current; built: Awaited<ReturnType<TrainPorts['build']>>; result: Promise<CheckResult>; mainAfter?: string }
 
 /** The handlers bound to one run's state (exported for the graph runner registry and tests). */
+/** The worker's own right to land ended (another worker holds the lease, or the drill is over). */
+export const LEASE_OVER = 'the lease of this worker ended';
+
 export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePolicy: LandTrainPolicy, out: TrainRunResult, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Record<string, InProcessHandler> {
   const originalPorts = ports;
   const ledger = withBodyAttribution(queue, originalPorts.ledger.bind(originalPorts), originalPorts.now.bind(originalPorts));
@@ -514,6 +524,28 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
   };
   const count = (r: CheckResult) => { checks++; if (r.verdict === 'green') greenChecks++; };
 
+  /** Return unaffected cars to `remaining` for rebuild/recheck; send back any car whose stack parent left this run. */
+  const requeueSurvivors = (cars: readonly Car[], orphanWhy: string): void => {
+    if (!cars.length) return;
+    const pool = [...cars];
+    const inQueue = new Set(queue.map((q) => q.pr));
+    const landed = new Set(out.landed.map((l) => l.pr));
+    const surviving = new Set([...pool, ...remaining].map((car) => car.pr));
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let i = pool.length - 1; i >= 0; i--) {
+        const car = pool[i]!;
+        if (car.stackParent !== undefined && inQueue.has(car.stackParent) && !landed.has(car.stackParent) && !surviving.has(car.stackParent)) {
+          pool.splice(i, 1);
+          surviving.delete(car.pr);
+          out.sentBack.push({ pr: car.pr, why: orphanWhy });
+          changed = true;
+        }
+      }
+    }
+    if (pool.length) remaining = [...pool, ...remaining];
+  };
   /** The speculated next train goes back to the head of the queue (rebuilt on the real main by the next compose). */
   const dropSpeculation = (why: string): void => {
     if (!spec) return;
@@ -606,7 +638,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
   /** v1 culprit heuristic (the deterministic fallback when no brain answers): failing files all outside the car → re-check once,
    *  then HOLD as a flaky suspect · otherwise the car is the culprit. */
   const heuristic = (car: Car, named: readonly string[]): 'retry' | 'hold' | 'culprit' => {
-    if (named.length && !named.some((f) => (car.files ?? []).includes(f))) return rechecked.has(car.pr) ? 'hold' : 'retry';
+    if (named.length && !named.some((f) => (car.files ?? []).some((file) => normalizeRepoPath(file) === normalizeRepoPath(f)))) return rechecked.has(car.pr) ? 'hold' : 'retry';
     // nothing named (a ratchet / test exit code alone): measure once more on the next hosts before blaming (policy check.recheck_next_hosts)
     if (!named.length && policy.check.recheckNextHosts && !rechecked.has(car.pr)) return 'retry';
     return 'culprit';
@@ -687,14 +719,14 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
             let r: ShardResult | 'timeout';
             const pretsc = freshness.pretsc(car, commit, main, signal ? AbortSignal.any([signal, ac.signal]) : ac.signal);
             try { r = await Promise.race([pretsc, wall]); }
-            catch (e) { if (landsUnmeasured([car], 'pre-tsc', String(e), commit)) return car; hold(car, `freshness unavailable · ${String(e).slice(0, 300)}`, false, true); return null; }
+            catch (e) { if (landsUnmeasured([car], 'pre-tsc', String(e), commit)) return { ...car, pretscUnmeasured: `pre-tsc: ${String(e).slice(0, 300)}` };  hold(car, `freshness unavailable · ${String(e).slice(0, 300)}`, false, true); return null; }
             finally { if (timer) clearTimeout(timer); }
             if (signal?.aborted) { await pretsc; return null; }
             if (r === 'timeout' || (r.verdict !== 'green' && r.verdict !== 'red' && /\brc=124\b/.test(r.detail))) {
               ac.abort();
               const sec = Math.round((ports.now() - startedAt) / 1000);
               ports.ledger({ event: 'train.pretsc-timeout', pr: car.pr, head: car.head, sec, capSec: policy.freshness.pretscTimeoutSec, ...(r === 'timeout' ? { by: 'train-wall' } : { by: 'runner', detail: r.detail.slice(0, 300) }) });
-              if (landsUnmeasured([car], 'pre-tsc', 'timeout', commit)) return car;
+              if (landsUnmeasured([car], 'pre-tsc', 'timeout', commit)) return { ...car, pretscUnmeasured: 'pre-tsc: timeout' };
               hold(car, `pretsc-timeout · ${r === 'timeout' ? `no answer in ${policy.freshness.pretscTimeoutSec} s` : r.detail.slice(0, 300)} · retry later`, false, true);
               return null;
             }
@@ -703,7 +735,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
               return null;
             }
             if (r.verdict !== 'green') {
-              if (landsUnmeasured([car], 'pre-tsc', r.detail, commit)) return car;
+              if (landsUnmeasured([car], 'pre-tsc', r.detail, commit)) return { ...car, pretscUnmeasured: `pre-tsc: ${r.detail.slice(0, 300)}` };
               hold(car, `freshness pre-tsc unmeasured · ${r.detail}`, false, true);
               return null;
             }
@@ -934,15 +966,6 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       if (r.verdict !== 'green') dropSpeculation(`train ${c.id} ${r.verdict}`);
       return ok({ verdict: r.verdict, cars: c.cars.length });
     },
-    'land-train-mission-window': async () => {
-      const c = current!;
-      const until = missionLandingWait(c.cars, policy, ports.now());
-      ports.ledger({ event: 'train.mission-window', cars: head(c.cars), until });
-      if (until === null) return ok({ until }, 'open');
-      for (const car of c.cars) out.sentBack.push({ pr: car.pr, why: 'Waiting for mission landing window',
-        park: { head: car.head, backoff: true, until } });
-      return ok({ until }, 'wait');
-    },
     'land-train-land': async () => {
       const c = current!;
       if (ports.verifyReceipt) {
@@ -976,8 +999,16 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
         if (removedInvalid || updated.some((car) => car.head !== before.get(car.pr))) {
           const built = await ports.build(c.main, updated);
           if (!built.commit || built.merged.length !== updated.length || built.conflicts.length) {
-            for (const car of updated) out.sentBack.push({ pr: car.pr, why: 'could not rebuild bundle after head changed' });
             dropSpeculation('bundle rebuild failed');
+            if (built.commit && built.merged.length > 0) {
+              await conflicted(built.conflicts);
+              requeueSurvivors(built.merged, 'could not rebuild bundle after head changed');
+            } else {
+              const changed = updated.filter((car) => car.head !== before.get(car.pr));
+              const unchanged = updated.filter((car) => car.head === before.get(car.pr));
+              for (const car of changed) out.sentBack.push({ pr: car.pr, why: 'could not rebuild bundle after head changed', park: { head: car.head, backoff: true } });
+              requeueSurvivors(unchanged, 'could not rebuild bundle after head changed');
+            }
             return ok({ landed: 0, cars: c.cars.length });
           }
           const same = !updated.every(eligible) && ports.sameTree ? await ports.sameTree(c.commit!, built.commit) : false;
@@ -1015,17 +1046,15 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
               out.sentBack.push({ pr: car.pr, why: `reboard-wait: ${why}` });
               ports.ledger({ event: 'train.reboard-wait', pr: car.pr, from: car.head, to: verified.reboard.to, why });
             } else if ('why' in verified && verified.reviewFail) parkReviewFail(car, why);
-            else out.sentBack.push({ pr: car.pr, why });
-            for (const later of c.cars.slice(index + 1)) out.sentBack.push({ pr: later.pr, why: 'bundle changed before landing' });
+            else hold(car, why, false, true);
             dropSpeculation('receipt changed immediately before land');
+            requeueSurvivors(c.cars.slice(index + 1), 'bundle changed before landing');
             return ok({ landed, cars: c.cars.length });
           }
         }
         if (signal?.aborted || (beforeLand && !beforeLand())) break;
         let revisiting = false;
         const attempt = async (): ReturnType<typeof landOwned> => {
-          if (missionLandingWait(c.cars.slice(index), policy, ports.now()) !== null)
-            return { landed: false, held: true, stopTrain: true, detail: 'Mission landing window closed during revalidation' };
           if (fast || rebuildRest) {
             const tip = await ports.main();
             if (fast && eligible(car) && heavyReason(car.files, policy, fast.cut())) return { landed: false, held: true, stopTrain: true, detail: 'Release cut started. Reboard for review.' };
@@ -1039,9 +1068,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
               count(checked);
               ports.ledger({ event: 'train.tip-recheck', main: tip, commit: built.commit, cars: head(rest), verdict: checked.verdict, detail: checked.detail });
               if (checked.verdict !== 'green') {
-                if (rebuildRest && checked.verdict === 'red') {
-                  for (const later of rest) out.sentBack.push({ pr: later.pr, why: `Recheck after merge failure was red: ${checked.detail}` });
-                } else revisit(tip, built, checked);
+                revisit(tip, built, checked);
                 revisiting = true;
                 return { landed: false, held: true, detail: checked.detail };
               }
@@ -1049,9 +1076,10 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
               rebuildRest = false;
             }
           }
-          const windowOpen = () => missionLandingWait(c.cars.slice(index), policy, ports.now()) === null && (!beforeLand || beforeLand());
-          if (!windowOpen()) return { landed: false, held: true, stopTrain: true, detail: 'Mission landing window closed during checks' };
-          return landOwned(ports, car, receipt, signal, windowOpen, drillAdmission);
+          const shut = refusals(beforeLand, LEASE_OVER);
+          if (shut.length) return { landed: false, held: true, stopTrain: true, detail: `${shut.join(' · ')} during checks` };
+          const unmeasured = [receipt.unmeasured, car.pretscUnmeasured].filter(Boolean).join(' · ');
+          return landOwned(ports, car, unmeasured ? { ...receipt, unmeasured } : receipt, signal, beforeLand, drillAdmission);
         };
         let r = await attempt();
         if (!r.landed && r.refLock && !signal?.aborted && (!beforeLand || beforeLand())) {
@@ -1117,10 +1145,15 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           continue;
         }
         if (r.stopTrain) {
-          for (const later of c.cars.slice(index + 1)) out.sentBack.push(r.detail.startsWith(REVIEW_FAIL_AFTER_BOARDING) || r.detail.startsWith('held: ')
-            ? { pr: later.pr, why: 'Requeue after another car was held' }
-            : { pr: later.pr, infra: true, park: { head: later.head, backoff: true }, why: 'Train stopped before this car could land' });
+          const later = c.cars.slice(index + 1);
           dropSpeculation('train stopped');
+          if (r.detail.startsWith(REVIEW_FAIL_AFTER_BOARDING) || r.detail.startsWith('held: ')) {
+            for (const nextCar of later) out.sentBack.push({ pr: nextCar.pr, why: 'Requeue after another car was held' });
+          } else if (signal?.aborted || (beforeLand && !beforeLand())) {
+            for (const nextCar of later) out.sentBack.push({ pr: nextCar.pr, why: 'Train stopped before this car could land' });
+          } else {
+            requeueSurvivors(later, 'Train stopped before this car could land');
+          }
           return ok({ landed, cars: c.cars.length });
         }
       }
@@ -1246,7 +1279,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           return ok({ pr: car.pr }, 'culprit');
         }
       }
-      const inside = named.filter((f) => (car.files ?? []).includes(f));
+      const inside = named.filter((f) => (car.files ?? []).some((file) => normalizeRepoPath(file) === normalizeRepoPath(f)));
       const evidence = { pr: car.pr, signature: (c.sig ?? '').slice(0, 600), named: named.slice(0, 20), inside: inside.length, outside: named.length - inside.length,
         carFiles: (car.files ?? []).length, hostLoad: ports.hostLoad?.() ?? null, priorFlaky: flakyHolds.get(car.pr) ?? 0, priorRefusals: car.priorRefusals,
         rechecked: rechecked.has(car.pr), hub: isHub(car) };

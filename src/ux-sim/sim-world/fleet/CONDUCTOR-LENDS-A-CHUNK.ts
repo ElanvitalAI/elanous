@@ -28,18 +28,18 @@ class Killed extends Error {}
 
 type Line = { readonly settled: string; readonly head?: string };
 /** `says` = what the captain settles, one line a minute · a piece it never names stays open. */
-function world(root: string, name: string, says: (piece: number) => Line | null, o: { readonly pieces?: number; readonly policy?: Partial<LendPolicy> } = {}) {
+export function world(root: string, name: string, says: (piece: number) => Line | null, o: { readonly pieces?: number; readonly policy?: Partial<LendPolicy>; readonly resume?: boolean } = {}) {
   const state = join(root, name), dir = join(state, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
   const pieces = o.pieces ?? 2, base = loadFleetConductorPolicy(), lend: LendPolicy = { ...base.grid.lend, ...o.policy };
   const w = { now: T0, load: 10, lend, hosts: ['desk', 'spot-a', 'spot-b', 'paid'], gone: new Set<string>(), ordinary: [] as string[], begun: [] as { at: string; turn: number }[], seeded: [] as string[], mail: [] as string[], told: '', running: true, silent: false,
     onRound: undefined as ((n: number) => void | Promise<void>) | undefined, making: undefined as (() => void) | undefined, keep: true, nth: 0, cells: 'CELL', chunk: 0, takens: [] as string[][] };
-  writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries([...Array.from({ length: pieces }, (_, i) => `CELL-${i}`), 'ORDINARY'].map(id => [id, goal(id, 'verified')])), batches: {}, pregates: {} }));
+  if (!o.resume) writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries([...Array.from({ length: pieces }, (_, i) => `CELL-${i}`), 'ORDINARY'].map(id => [id, goal(id, 'verified')])), batches: {}, pregates: {} }));
   const ports: Partial<ConductorPorts> = { clock: () => w.now, hosts: (_p, r) => (r ? r.candidates.map(c => c.host) : w.hosts.filter(h => !w.gone.has(h))), market: h => (h === 'desk' ? 'local' : h === 'paid' ? 'paid' : 'spot') as never,
     resourceRoom: (_h, _n, _b, bodies) => ({ cap: 8, left: Math.max(0, 8 - (bodies?.length ?? 0)), slots: 8 }), batchHost: h => ({ hostname: h, cpus: 16, load1: 1, totalRamMb: 131072, freeRamMb: 120000, measuredAt: new Date(w.now).toISOString() }),
     sandbox: () => true, preemptible: () => false, goingAway: h => w.gone.has(h), machineEnded: h => w.gone.has(h), busyFolders: async () => [], accountPin: () => ({ account: null, why: 'sim' }), throughput: () => ({ lands: null, target: null }), boards: () => [],
     mail: (_k, _f, _t, text) => { w.mail.push(text); return true; }, brain: async () => 'brief', readBatch: () => null, endedBatches: async () => [], seedResume: (_h, ck) => { w.seeded.push(`${ck.goal} ${ck.head}`); return { ok: true, ref: 'refs/elanous-resume/x' }; },
     launch: (_h, _b, goals) => { w.ordinary.push(...goals.map(g => g.id)); return { ok: true, detail: 'started' }; } };
-  const d = (runId = 'lend'): ConductorDeps => ({ dir, now: new Date(w.now), liveNow: () => new Date(w.now), runId, policy: { ...base, grid: { ...base.grid, lend: w.lend } }, ports: ports as ConductorPorts, checkpoint: loadSpotCheckpointPolicy(spotCheckpointPolicyPath(join(import.meta.dir, '../../../..'))) });
+  const d = (runId = 'lend'): ConductorDeps & { waitTurn: () => Promise<void> } => ({ dir, now: new Date(w.now), liveNow: () => new Date(w.now), runId, policy: { ...base, grid: { ...base.grid, lend: w.lend } }, ports: ports as ConductorPorts, checkpoint: loadSpotCheckpointPolicy(spotCheckpointPolicyPath(join(import.meta.dir, '../../../..'))), waitTurn: () => new Promise(resolve => { setImmediate(resolve); }) });
   const bookFile = (batch: string) => join(state, 'loop-agents', 'grid', `${batch}.json`);
   const lines: Record<string, unknown>[] = [];   // the captain's own book; it lives on its server
   const carryPorts = (book: CarryBook, save: CarryPorts['save']): CarryPorts => {
@@ -56,7 +56,7 @@ function world(root: string, name: string, says: (piece: number) => Line | null,
       begin: (at, _dir, lease) => { w.begun.push({ at, turn: lease.turn }); w.running = true; return true; } };
   };
   let round = 0;
-  const p: LendPorts = { load: () => w.load, wait: async ms => { w.now += ms; }, keepFor: () => w.keep, tell: rows => { w.told = takenText(rows); },
+  const p: LendPorts = { plan: () => null, load: () => w.load, wait: async ms => { w.now += ms; }, keepFor: () => w.keep, tell: rows => { w.told = takenText(rows); },
     work: async (taken, ask) => {
       w.takens.push([...taken]); w.making?.();
       const envelopes = Array.from({ length: pieces }, (_, i) => plainWork({ do: `Measure piece ${i} of ${ask.batch}.`, write: [`src/p${i}.ts`] })), free = envelopes.filter((_, i) => !taken.has(`${w.cells}-${i}`)); if (!free.length) return 'every cell has a body';
@@ -180,6 +180,8 @@ async function whatIsNotKnown(root: string): Promise<void> {
     assert.match(String(await live.work(new Set(), ask)), /nobody gave the grid cells yet/u);
     writeFileSync(join(seat, 'OP/plans/green-cells-for-grid.txt'), 'CELL-0\n'); assert.match(String(await live.work(new Set(), ask)), /measured elsewhere is not known/u);
     writeFileSync(join(seat, 'OP/plans/green-cells-being-measured.txt'), 'CELL-0\n'); assert.match(String(await live.work(new Set(), ask)), /every cell on the list is measured or has a body/u);
+    // No plan of the green command yet: the list goes on. A plan that cannot be read lends nothing.
+    assert.equal(live.plan!(), null); mkdirSync(join(root, 'live-port/loop-agents/grid'), { recursive: true }); writeFileSync(join(root, 'live-port/loop-agents/grid/green-command-plan.json'), 'half a pl'); assert.match(String(live.plan!()), /plan unavailable/u);
   } finally { if (was === undefined) delete process.env.ELANOUS_SEAT_STATE; else process.env.ELANOUS_SEAT_STATE = was; }
 }
 

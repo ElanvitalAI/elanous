@@ -9,10 +9,15 @@ import { inFederation, ORGAN_BLOCKED_KIND } from '../../kit/elan-organ/blocked-r
 import { orgFilePath } from '../../org/org-map.js';
 import { proofWanted, signApprovalProof, type SignOutcome } from '../../decisions/approval-signer.js';
 import { RELAY_DRIVE_CARD_AGENT } from '../../browser-companion/relay-drive.js';
+import { OWNER_QUESTION_CARD_AGENT } from '../../browser-shared/owner-question.js';
 import { jsonResponse } from './json-response.js';
 import { decisionSurfaces, decisionTier } from '../../work-canvas/hitl.js';
 
 export const DECISIONS_PATH = '/v1/decisions';
+/** Cards that give the browser leave to do something: only the owner sees them and only the owner answers. */
+const OWNER_ONLY_AGENTS = new Set([RELAY_DRIVE_CARD_AGENT, OWNER_QUESTION_CARD_AGENT]);
+/** HQ-MENU — how many past decisions one read carries (the newest ones). */
+export const DECIDED_LIST_LIMIT = 100; // not-policy: the length of one screen list, not an operating value
 /** The id the PWA records as the platform user — the owner credential carries no per-user id. */
 export const PWA_OWNER_USER_ID = 'pwa-owner';
 
@@ -92,14 +97,36 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
   const ledger = deps.ledger ?? new DecisionLedger();
   if (pathname === DECISIONS_PATH) {
     if (req.method !== 'GET') return jsonResponse({ error: 'method-not-allowed' }, 405);
-    if (new URL(req.url).searchParams.get('status') !== 'open') {
+    const status = new URL(req.url).searchParams.get('status');
+    if (status !== 'open' && status !== 'decided') {
       debug.log('decisions.api', 'rejected', { reason: 'invalid-status' });
       return jsonResponse({ error: 'bad_request' }, 400);
     }
     const owner = deps.ownerProof?.(req) === true;
     const federation = deps.federation ?? inFederation(orgFilePath());
-    const visible = (entry: DecisionEntry) => (owner || entry.raisedBy.agent !== RELAY_DRIVE_CARD_AGENT) && (federation || !organTroubleCard(entry));
+    // HQ-MENU — the headquarters' own screen: its owner, on a PC that belongs to a federation. A customer's PC is neither both.
+    const headquarters = owner && federation;
+    // The past decisions are the headquarters owner's page only; a card delegated to a council was never among the owner's.
+    if (status === 'decided' && !headquarters) {
+      debug.log('decisions.api', 'rejected', { reason: 'decided-not-headquarters' });
+      return jsonResponse({ error: 'forbidden' }, 403);
+    }
+    const visible = (entry: DecisionEntry) => (owner || !OWNER_ONLY_AGENTS.has(entry.raisedBy.agent)) && (federation || !organTroubleCard(entry));
     const decided = ledger.list({ status: 'decided' }).filter(visible);
+    if (status === 'decided') {
+      const past = decided.filter(entry => decisionTier(entry) !== 'delegated')
+        .sort((a, b) => (b.decidedAt ?? '').localeCompare(a.decidedAt ?? ''))
+        .slice(0, DECIDED_LIST_LIMIT)
+        .map(entry => ({
+          id: entry.id,
+          title: entry.title,
+          choice: entry.options.find(option => option.key === entry.choice)?.label ?? entry.choice ?? '',
+          ...(entry.decidedAt ? { decidedAt: entry.decidedAt } : {}),
+          ...(entry.decidedBy ? { decidedBy: entry.decidedBy.kind } : {}),
+        }));
+      debug.log('decisions.api', 'listed-decided', { count: past.length });
+      return jsonResponse({ decisions: past, headquarters });
+    }
     const decisions = ledger.list({ status: 'open' }).filter(visible).map(entry => {
       const precedent = decided
         .filter(other => other.id !== entry.id && other.category === entry.category && other.choice)
@@ -142,8 +169,8 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
         } : null,
       };
     });
-    debug.log('decisions.api', 'listed', { count: decisions.length });
-    return jsonResponse({ decisions });
+    debug.log('decisions.api', 'listed', { count: decisions.length, headquarters });
+    return jsonResponse({ decisions, headquarters });
   }
   if (req.method !== 'POST') return jsonResponse({ error: 'method-not-allowed' }, 405);
   let id: string;
@@ -164,7 +191,7 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
   const { choice, note, confirmToken } = body as { choice: string; note?: string; confirmToken?: string };
   const now = deps.now?.() ?? Date.now();
   const open = ledger.list({ status: 'open' }).find(entry => entry.id === id);
-  if (open?.raisedBy.agent === RELAY_DRIVE_CARD_AGENT && !deps.ownerProof?.(req)) {
+  if (open && OWNER_ONLY_AGENTS.has(open.raisedBy.agent) && !deps.ownerProof?.(req)) {
     return jsonResponse({ error: 'forbidden' }, 403);
   }
   let confirmed = false;

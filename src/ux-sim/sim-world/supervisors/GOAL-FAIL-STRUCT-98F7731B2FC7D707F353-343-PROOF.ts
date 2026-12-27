@@ -9,6 +9,8 @@ import { selfReviewArgsFor } from '../../../llm-route/route-cli.js';
 import { decideReviewer, reviewerModel, loadReviewMixPolicy } from '../../../kit/review-mix/index.js';
 import { dispatchReview } from '../../../agent-substrate/review-body.js';
 import { EX_TEMPFAIL } from '../../../agent-substrate/review-placement.js';
+import { recoverFleet } from '../../../kit/review-loop/fleet.js';
+import { failures } from '../../../kit/failure-inbox/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -64,8 +66,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await tick();
       check(hosts[0]!);
       await loseHost();
+      // The production body reports a fleet-pinned EX_TEMPFAIL through recoverFleet.
+      // Keep its actual placement evidence: the incident identity is the recorded line,
+      // not a different host's subsequent placement failure.
+      const recordedLine = 'REVIEW fleet unavailable for review';
+      const reportRefusal = () => recoverFleet(stateRoot, now.getTime(), 'review', 'PR ' + pr + ' placement unavailable: ' + evidence);
+      await reportRefusal();
+      const recorded = failures(stateRoot).filter(row => row.line === recordedLine);
+      if (recorded.length !== 1 || recorded[0]?.count !== 1 || !recorded[0].id.startsWith('98F7731B2FC7D707F353-') || !recorded[0].evidence?.includes(hosts[0]!))
+        throw Error(`expected one recorded ${recordedLine} for ${hosts[0]}, observed ${JSON.stringify(recorded)}`);
       await tick(); // settle lost host
       await tick();
+      // If the same host is dispatched again, run the same real body and report its
+      // refusal as the production command does. Do not count a different host instead.
+      if (starts.slice(1).includes(hosts[0]!)) {
+        await loseHost();
+        await reportRefusal();
+      }
+      const replayed = failures(stateRoot).filter(row => row.line === recordedLine);
+      if (replayed.length !== 1 || replayed[0]?.id !== recorded[0]?.id || replayed[0]?.count !== 1)
+        throw Error(`expected ${recordedLine} count 1 after same-host replay, observed ${JSON.stringify(replayed)}`);
       check(hosts[0]!);
       room = [];
       await tick();

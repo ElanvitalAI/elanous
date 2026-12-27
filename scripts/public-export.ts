@@ -26,6 +26,7 @@ import { dirname, join, posix, resolve } from 'node:path';
 import ts from 'typescript';
 import { parse } from 'yaml';
 import { spawnSyncText } from '../src/util/spawn-sync-output.js';
+import { CLOSED_FOLDER, closedCallers, closedNames } from '../src/closed-folder.js';
 
 export interface ExportTransform {
   readonly id: string;
@@ -38,6 +39,8 @@ export interface ExportTransform {
 export interface ExportConfig {
   readonly include: readonly string[];
   readonly exclude: readonly string[];
+  /** A folder that stays private except the files named. A file added to it later is left out without anyone listing it. */
+  readonly keepOnly?: Readonly<Record<string, readonly string[]>>;
   readonly replace: Readonly<Record<string, string>>;
   readonly transforms?: readonly ExportTransform[];
   /** `skills/<name>/` 를 스킬 경계 판정(scripts/skill-boundary.ts)으로 거른다 — 손으로 적은 목록 대신 «파생». */
@@ -209,6 +212,7 @@ export function loadExportConfig(root: string, file = DEFAULT_EXPORT_CONFIG): Ex
     include: raw?.include ?? [],
     exclude: raw?.exclude ?? [],
     replace: raw?.replace ?? {},
+    ...(raw?.keepOnly ? { keepOnly: raw.keepOnly } : {}),
     transforms: [...inherited, ...(raw?.transforms ?? [])],
     ...(raw?.skills === 'core' || raw?.skills === 'addon' ? { skills: raw.skills } : {}),
   };
@@ -225,52 +229,90 @@ function matches(path: string, patterns: readonly string[]): boolean {
   return patterns.some((pattern) => glob(pattern).match(path));
 }
 
+/** True for a file of a `keepOnly` folder that is not one of the named ones. */
+export function heldBack(path: string, config: ExportConfig): boolean {
+  return Object.entries(config.keepOnly ?? {}).some(([folder, kept]) =>
+    path.startsWith(`${folder}/`) && !kept.includes(path.slice(folder.length + 1)));
+}
+
+/** The repository files a file's relative imports name (static, type-only and literal dynamic). */
+function importTargets(file: string, text: string, known: (path: string) => boolean): string[] {
+  const targets: string[] = [];
+  for (const imported of ts.preProcessFile(text, true, true).importedFiles) {
+    const specifier = imported.fileName;
+    if (!specifier.startsWith('.')) continue;
+    const path = posix.normalize(posix.join(posix.dirname(file), specifier));
+    if (path.startsWith('../')) continue;
+    const ext = posix.extname(path);
+    const base = /\.[cm]?jsx?$/.test(ext) ? path.slice(0, -ext.length) : path;
+    const candidates = ext ? (base === path ? [path] : [`${base}.ts`, `${base}.tsx`, path])
+      : [path, `${path}.ts`, `${path}.tsx`, `${path}.js`, `${path}.mjs`, `${path}/index.ts`, `${path}/index.tsx`, `${path}/index.js`];
+    const target = candidates.find(known);
+    if (target) targets.push(target);
+  }
+  return targets;
+}
+
+/** Published code that imports a held-back file with no stand-in: the public copy would not open. */
+export function heldBackImports(contents: ReadonlyMap<string, string>, tracked: readonly string[], config: ExportConfig): string[] {
+  if (!config.keepOnly) return [];
+  const all = new Set(tracked);
+  const found: string[] = [];
+  for (const [file, text] of contents) {
+    if (!CODE_FILE.test(file)) continue;
+    for (const target of importTargets(file, text, (path) => all.has(path) || path in config.replace)) {
+      if (heldBack(target, config) && !(target in config.replace)) found.push(`${file} imports ${target}`);
+    }
+  }
+  return found;
+}
+
 /** 추적 파일 중 include 에 걸리고 exclude 에 안 걸리는 것. replace 의 «대상» 경로는 원본판을 빼고 공개판으로 바꾼다. */
-export function selectExportFiles(tracked: readonly string[], config: ExportConfig, root?: string): string[] {
+type PrivateImportExclusion = { readonly file: string; readonly imports: readonly string[] };
+
+function selectExportFilesWithReport(tracked: readonly string[], config: ExportConfig, root?: string): { files: string[]; excludedByPrivateImport: PrivateImportExclusion[] } {
   const replaced = new Set(Object.keys(config.replace));
-  const selected = new Set(tracked.filter((path) => matches(path, config.include) && !matches(path, config.exclude) && !replaced.has(path)));
-  if (!root) return [...selected];
+  const selected = new Set(tracked.filter((path) => matches(path, config.include) && !matches(path, config.exclude) && !heldBack(path, config) && !replaced.has(path)));
+  if (!root) return { files: [...selected], excludedByPrivateImport: [] };
   const all = new Set(tracked);
   const explicit = new Set(config.include.filter((path) => !/[?*\[\]{}]/.test(path)));
   const checking = (path: string): boolean => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path)
     || /^src\/ux-sim\/sim-world\/.*\.[cm]?[jt]sx?$/.test(path)
+    || /^apps\/pwa\/src\/test-devices\/.*\.[cm]?[jt]sx?$/.test(path)
     || /(?:^|\/)(?:fixtures|__fixtures__|__tests__)\/.*\.[cm]?[jt]sx?$/.test(path)
     || /\.fixture\.[cm]?[jt]sx?$/.test(path);
   const dependencies = new Map<string, string[]>();
   for (const file of selected) {
     if (!checking(file) || explicit.has(file)) continue;
     const text = readFileSync(join(root, file), 'utf8');
-    const targets: string[] = [];
-    for (const imported of ts.preProcessFile(text, true, true).importedFiles) {
-      const specifier = imported.fileName;
-      if (!specifier.startsWith('.')) continue;
-      const path = posix.normalize(posix.join(posix.dirname(file), specifier));
-      if (path.startsWith('../')) continue;
-      const ext = posix.extname(path);
-      const base = /\.[cm]?jsx?$/.test(ext) ? path.slice(0, -ext.length) : path;
-      const candidates = ext ? (base === path ? [path] : [`${base}.ts`, `${base}.tsx`, path])
-        : [path, `${path}.ts`, `${path}.tsx`, `${path}.js`, `${path}.mjs`, `${path}/index.ts`, `${path}/index.tsx`, `${path}/index.js`];
-      const target = candidates.find((candidate) => all.has(candidate) || replaced.has(candidate));
-      if (target) targets.push(target);
-    }
+    const targets = importTargets(file, text, (candidate) => all.has(candidate) || replaced.has(candidate));
     dependencies.set(file, targets);
   }
+  const excludedByPrivateImport: PrivateImportExclusion[] = [];
   let changed = true;
   while (changed) {
     changed = false;
     for (const [file, targets] of dependencies) {
-      if (!selected.has(file) || !targets.some((target) => !selected.has(target) && !replaced.has(target))) continue;
+      // A stand-in of a held-back file only refuses, so a check that imports that file has nothing to check in the public copy.
+      if (!selected.has(file)) continue;
+      const privateTargets = targets.filter((target) => !selected.has(target) && (!replaced.has(target) || heldBack(target, config)));
+      if (privateTargets.length === 0) continue;
       selected.delete(file);
+      excludedByPrivateImport.push({ file, imports: privateTargets });
       const scene = /\.test\.[cm]?[jt]sx?$/.test(file) ? null : /^src\/ux-sim\/sim-world\/([^/]+)\/(.+?)\.[cm]?[jt]sx?$/.exec(file);
       if (scene) {
         for (const companion of [`src/ux-sim/worlds/packs/${scene[1]}/${scene[2]}.yaml`, `src/ux-sim/worlds/expect/${scene[1]}/${scene[2]}.json`, `src/ux-sim/sim-world/${scene[1]}/${scene[2]}.sim.test.ts`]) {
-          if (!explicit.has(companion)) selected.delete(companion);
+          if (!explicit.has(companion) && selected.delete(companion)) excludedByPrivateImport.push({ file: companion, imports: privateTargets });
         }
       }
       changed = true;
     }
   }
-  return tracked.filter((path) => selected.has(path));
+  return { files: tracked.filter((path) => selected.has(path)), excludedByPrivateImport };
+}
+
+export function selectExportFiles(tracked: readonly string[], config: ExportConfig, root?: string): string[] {
+  return selectExportFilesWithReport(tracked, config, root).files;
 }
 
 function commentRanges(file: string, text: string): Array<[number, number]> {
@@ -599,7 +641,9 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
   if (!existsSync(join(root, configFile!))) { console.error(`⛔ export manifest missing: ${configFile}`); return 2; }
   const config = loadExportConfig(root, configFile);
   const tracked = trackedFiles(root);
-  let files = selectExportFiles(tracked, config, root);
+  const selection = selectExportFilesWithReport(tracked, config, root);
+  let files = selection.files;
+  const excludedByPrivateImport = selection.excludedByPrivateImport;
   if (config.skills) {
     // ⛔ 판정하지 못한 스킬이 있으면 «코어로 흘리지 않고» 멈춘다.
     const boundary = computeSkillBoundaries(root);
@@ -628,6 +672,21 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
     for (const [dest, src] of Object.entries(config.replace)) {
       if (!existsSync(join(root, src))) { console.error(`⛔ replace source missing: ${src}`); return 2; }
       if (!scopedTo || scopedTo(dest)) contents.set(dest, readFileSync(join(root, src), 'utf8'));
+    }
+    // Paid studios and our own services never leave (12-25): neither a file of that folder, nor a published file that names one.
+    const closed = [...closedNames([...files, ...Object.entries(config.replace).flat()]), ...closedCallers([...contents.keys()], (file) => contents.get(file)!)];
+    if (closed.length) {
+      for (const file of closed) console.error(`⛔ ${CLOSED_FOLDER}/ never leaves this repository: ${file}`);
+      return 2;
+    }
+    const broken = heldBackImports(contents, tracked, config);
+    if (broken.length) {
+      for (const line of broken) console.error(`⛔ left out of the public copy and has no stand-in: ${line}`);
+      return 2;
+    }
+    for (const folder of Object.keys(config.keepOnly ?? {})) {
+      const left = tracked.filter((file) => file.startsWith(`${folder}/`) && heldBack(file, config)).length;
+      console.error(`kept private: ${left} files of ${folder}/`);
     }
     const scanned = files.filter(inScope);
     const runtimeScanFiles = scopedTo ? scanned : files;
@@ -684,6 +743,10 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
         chmodSync(join(target, dest), statSync(join(root, src)).mode & 0o777);
       }
       console.error(`exported ${files.length} files (+${Object.keys(config.replace).length} replaced) → ${target}`);
+      console.error([
+        `excluded by private import: ${excludedByPrivateImport.length} files`,
+        ...excludedByPrivateImport.map((entry) => `  ${redactCanariesFromDiagnostic(entry.file, activeCanaries)} ← ${entry.imports.map((imp) => redactCanariesFromDiagnostic(imp, activeCanaries)).join(', ')}`),
+      ].join('\n'));
     }
     const rawHits = [
       ...gitIgnoredExportFiles(root, runtimeScanFiles).filter(inScope).map((file) => ({ marker: 'export-gitignored', file, line: 0, text: '공개본 .gitignore 에 걸린다 — 커밋하면 사라진다' })),

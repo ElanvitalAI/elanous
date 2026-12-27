@@ -10,7 +10,7 @@ test('ledger parity rejects missing bodies, simulated live claims and insufficie
   try {
     const scene = simWorldScenarios[0]!;
     expect(await scene.run({ universeRoot, world: 'worker', engine: 'graph', seed: 1, scenarioId: scene.id,
-      random: () => 0.5, recorder: createSimWorldRecorder({ dir: universeRoot, world: 'worker', scenario: scene.id, engine: 'graph', seed: 1 }), device() { throw new Error('Unexpected device'); } })).toEqual({ ok: true });
+      random: () => 0.5, recorder: createSimWorldRecorder({ dir: universeRoot, world: 'worker', scenario: scene.id, engine: 'graph', seed: 1 }), device() { throw new Error('Unexpected device'); }, readProduct: () => { throw new Error('Unexpected product read'); } })).toEqual({ ok: true });
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

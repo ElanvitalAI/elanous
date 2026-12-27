@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: ASIDE-DOES-WHAT-OURS-CANNOT-YET-REST-C2
+    module: src/ux-sim/sim-world/browser/aside-does-what-ours-cannot-yet-rest-c2.ts

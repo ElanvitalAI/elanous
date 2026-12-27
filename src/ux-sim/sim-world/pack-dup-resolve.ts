@@ -33,7 +33,8 @@ export function cellOfGreenSince(v: unknown): string | null {
 
 /** The cell a world's expect shard names for a scene (null = no shard · no tag). */
 export function shardCell(packRoot: string, world: string, id: string): string | null {
-  const path = join(packRoot, 'expect', world, `${id}.json`);
+  const exactPath = join(packRoot, 'expect', world, `${id}.json`);
+  const path = existsSync(exactPath) ? exactPath : join(packRoot, 'expect', world, `${id.toLowerCase()}.json`);
   if (!existsSync(path)) return null;
   try {
     const doc = JSON.parse(readFileSync(path, 'utf8')) as { entries?: Record<string, { greenSince?: unknown }> };
@@ -61,11 +62,17 @@ export function decideDup(id: string, main: DupResolution['main'], pr: DupResolu
 
 /** Every collision a changed registration takes part in, resolved. The PR side is the touched one (main's = the untouched one). */
 export function resolveDupScenes(packRoot: string, changed?: ReadonlySet<string>): DupResolution[] {
-  return simPackCollisions(packRoot, changed).map(c => {
+  const resolutions = simPackCollisions(packRoot, changed).map(c => {
     const [mainSide, prSide] = c.added.touched || !c.kept.touched ? [c.kept, c.added] : [c.added, c.kept];
     const side = (s: SimPackCollision['kept']) => ({ world: s.world, source: s.source, cell: shardCell(packRoot, s.world, c.id), module: moduleOf(s, c.id) });
     return decideDup(c.id, side(mainSide), side(prSide));
   });
+  // A shared implementation may be registered by two world packs as one alias when both expect shards prove the same cell.
+  // Keep the stricter verdict for same-world duplicates and same-module registrations that represent different cells.
+  return resolutions.filter(r => !(r.verdict === 'drop-registration'
+    && r.main.world !== r.pr.world
+    && r.main.cell !== null
+    && r.main.cell === r.pr.cell));
 }
 
 /** The ratchet line: the old message (readers grep «Duplicate sim scene») ⊕ the verdict and the one action it implies. */

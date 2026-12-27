@@ -5,16 +5,20 @@
  * Contract:
  *  - HQ operator Nexus is pinned to `admin.elanous.ai`, strictly separated from member apps (`<handle>.elanous.app`).
  *  - Every path on `admin.elanous.ai` fails closed with HTTP 401 (or 401 operator login screen for browser HTML navigation)
- *    unless the caller presents a verified operator bearer/temp credential.
+ *    unless the caller presents a web session: a short token that this door's own sign-in made (label `hq-web`).
+ *  - Never honors the long-lived owner key or any other short owner token: this address is meant for the open web, and one
+ *    leaked key would otherwise pass every check of the sign-in.
  *  - Never honors `noAuth`, `same-origin` shortcuts, member `emt_*` tokens, or setup `elsb_*` tokens on `admin.elanous.ai`.
  *  - Authenticated `GET /` on `admin.elanous.ai` redirects (`302`) to `/app`.
  */
 
+import { matchTempToken } from '../../auth/temp-tokens.js';
 import { jsonResponse } from './json-response.js';
-import { bearerCredential } from './meta-auth.js';
 import type { MetaApiOpts } from './meta-api-opts.js';
 
 export const ADMIN_NEXUS_HOST = 'admin.elanous.ai';
+/** Every token of the web sign-in carries it: `eln token revoke --label hq-web` ends them all at once. */
+export const HQ_WEB_TOKEN_LABEL = 'hq-web';
 export const ADMIN_NEXUS_APP_ENTRY = '/app';
 export const ADMIN_NEXUS_CSP = "default-src 'self'; connect-src 'self' wss://admin.elanous.ai; frame-ancestors 'none'";
 
@@ -64,7 +68,7 @@ function adminLoginGateHtml(): string {
     '<body>',
     '<main>',
     '<h1>Operator Sign-In Required</h1>',
-    '<p>admin.elanous.ai is restricted to authenticated HQ operators. Present a verified operator session or bearer credential to access /app.</p>',
+    '<p>admin.elanous.ai is restricted to authenticated HQ operators. Open it from the HQ web sign-in.</p>',
     '</main>',
     '</body>',
     '</html>',
@@ -122,10 +126,10 @@ export function guardAdminNexusHostRequest(req: Request, metaApi?: MetaApiOpts):
     return unauthorizedAdminResponse(req, pathname, 'operator-auth-not-configured');
   }
 
-  // Strictly require an operator credential (bearer-match or short-lived owner temp-token).
-  // Never honor noAuth, same-origin shortcuts, member emt_* tokens, or setup elsb_* tokens.
-  const credential = bearerCredential(req, { ...metaApi, noAuth: false });
-  if (credential !== 'bearer-match' && credential !== 'temp-token') {
+  // The owner key, `eln token issue` tokens, noAuth, same-origin, member emt_* and setup elsb_* tokens all stop here.
+  const offered = /^Bearer (\S+)$/.exec(req.headers.get('authorization') ?? '')?.[1] ?? '';
+  const session = matchTempToken(offered);
+  if (!session || (session.label !== HQ_WEB_TOKEN_LABEL && !session.label.startsWith(`${HQ_WEB_TOKEN_LABEL}.`))) {
     return unauthorizedAdminResponse(req, pathname, 'operator-login-required');
   }
 

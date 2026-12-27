@@ -2,6 +2,7 @@
 // Synthetic readings shaped like the 12-12 federation audit (TC/UX/MK organ echo · DIRECTOR prescriptions · WATCHERS-CHECK 0/0 ·
 // LAND-STEWARD zombie · RAIL-CANARY 3 days) and screen fixtures captured from the els panes that day (TC «⚠ 멈춤 의심» ·
 // a hand on «a person is needed») — each shape is one finding, a repeat folds, a shape seen twice is one cell, one COS mail.
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import { describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -444,7 +445,7 @@ describe('scenes layer · replay layer · the Weave', () => {
   });
 
   test('the Weave parses · one node per layer · every recipe exists · hourly · ordinary share (not reserve · not reflex)', () => {
-    const text = readFileSync(join(REPO, 'graphs/triggers/elan-sim-fed-sweep.yaml'), 'utf8');
+    const text = oldFormText(readFileSync(join(REPO, 'graphs/triggers/elan-sim-fed-sweep.yaml'), 'utf8'), join(REPO, 'graphs/triggers/elan-sim-fed-sweep.yaml'));
     expect(parseGraphTemplateYaml(text, 'elan-sim-fed-sweep').errors).toEqual([]);
     const g = parseYaml(text) as { loop: { trigger: { cron: string }; lane?: string }; nodes: { node_id: string; recipe: string }[] };
     expect(g.nodes.map(n => n.node_id)).toEqual(['scenes', 'live', 'tui', 'replay', 'directives', 'record', 'done', 'failed']);

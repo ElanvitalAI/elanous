@@ -202,3 +202,6 @@ docs-index.jsonl
 apps/desktop/vendor/
 # LAND-RECEIPT-RAW-RETENTION marks a swept raw with <raw>.swept (host · run dir) — never part of a receipt fixture
 src/cli/fixtures/land-graph-receipts/**/*.swept
+
+# Pull request text that a hand writes for itself; it goes into the pull request, not into the repository.
+/*.pr.md

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-460F2DBB397F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The five scenario test contexts typecheck with the required product reader."
+    }
+  }
+}

@@ -73,7 +73,7 @@ function assistant(text: string): LLMMessage[] {
   return [{ role: 'assistant', content: [{ type: 'text', text }] }];
 }
 
-test('#25 스트리밍된 답 ⊕ 검증 보충 — 답은 한 번만, 보충은 화면 0 · 로그 1 · 이력엔 남는다', async () => {
+test('#25 스트리밍된 답 ⊕ 검증 보충 — 답은 한 번만, 보충은 화면 0 · 로그 1 · 저장된 답에도 0', async () => {
   const f = setup();
   const finalText = `답 단락입니다.\n\n${SUPPLEMENT}`;
   spyOn(core, 'runCoreTurn').mockImplementation(async (ctx: CoreTurnContext) => {
@@ -87,10 +87,27 @@ test('#25 스트리밍된 답 ⊕ 검증 보충 — 답은 한 번만, 보충은
   await f.run();
   expect(f.pushes).toEqual(['답 단락', '입니다.']);
   expect(f.pushes.join('')).not.toContain('루프 마감 상태');
-  expect(extractLastAssistantText(f.persisted[0]!)).toBe(finalText);
+  expect(extractLastAssistantText(f.persisted[0]!)).toBe('답 단락입니다.');
   const withheld = f.events.filter((e) => e.event === 'final-supplement-withheld');
   expect(withheld).toHaveLength(1);
   expect(withheld[0]!.data).toMatchObject({ answerStreamed: true, supplementChars: SUPPLEMENT.length, part: 1, parts: 1, supplement: SUPPLEMENT });
+});
+
+test('saved answer keeps text before a tool call in place and removes only final check notes', async () => {
+  const f = setup();
+  const finalText = 'Finished.\n\nCheck: bun test';
+  const tool = { type: 'tool_use' as const, id: 'read-1', name: 'Read', input: {} };
+  spyOn(core, 'runCoreTurn').mockImplementation(async (ctx: CoreTurnContext) => {
+    ctx.callbacks?.onFinalAnswerSupplement?.({ answer: 'Finished.', supplement: 'Check: bun test', finalText });
+    await ctx.callbacks?.onTurnComplete?.([{ role: 'assistant', content: [
+      { type: 'text', text: 'I will check.' }, tool, { type: 'text', text: finalText },
+    ] }]);
+    return { stopReason: 'end_turn', finalText };
+  });
+  await f.run();
+  expect(f.persisted).toEqual([[{ role: 'assistant', content: [
+    { type: 'text', text: 'I will check.' }, tool, { type: 'text', text: 'Finished.' },
+  ], finalAnswerCheckText: 'Check: bun test' }]]);
 });
 
 test('#25 긴 보충도 로그에 «전체»가 남는다 — 저장된 기록(ring)을 조각 순서로 다시 이어 끝까지', async () => {
@@ -170,7 +187,7 @@ test('#25 실물 코어 턴(편집→검증→답) — ACP 로는 모델 답만 
   }
   const saved = extractLastAssistantText(f.persisted.at(-1)!) ?? '';
   expect(saved).toContain('대조 완료');
-  expect(saved).toContain('변경 파일: /tmp/a.ts');
+  expect(saved).not.toContain('변경 파일: /tmp/a.ts');
   const withheld = f.events.filter((e) => e.event === 'final-supplement-withheld');
   expect(withheld.filter((e) => e.data['part'] === 1)).toHaveLength(1);
   expect(withheld.map((e) => String(e.data['supplement'])).join('')).toContain('변경 파일: /tmp/a.ts');

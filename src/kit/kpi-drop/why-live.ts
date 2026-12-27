@@ -4,7 +4,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
-import { kpiDropOpen, liveKpiDropPolicy, liveTargets, tpRowsNow } from './live.js';
+import { kpiDropOpen, liveKpiDropPolicy, liveTargets, pipelineCheckBottleneckOwner, tpRowsNow } from './live.js';
 import { kpiDropVerdict, type KpiDropPolicy, type Targets, type TpRow } from './index.js';
 import { KPI_WHY_UPSTREAM_PREFIX, opEscalationBody, parseKpiWhyPolicy, parseWhyAnswer, upstreamDraft, whyAddressee, whyCardBody, whyCardKey, whyLoopKpiLine, whyLoopKpis, type KpiWhyPolicy, type WhyCardRow } from './why.js';
 import { REPO_ROOT, SITUATION_FILE, loadLiaisonMap, type LiaisonMap, type Situation } from '../liaison/index.js';
@@ -127,7 +127,7 @@ export function syncKpiWhy(stateRoot: string, now: Date, deps: {
       const hit = [...answers].reverse().filter((a) => a.from === card.to).map((a) => ({ a, parsed: parseWhyAnswer(a.body) })).find((x) => x.parsed);
       if (hit?.parsed) {
         const i = cards.findIndex((c) => c.key === card.key);
-        cards.splice(i, 1, { ...cards[i]!, answeredAt: hit.a.at, cause: hit.parsed.cause });
+        cards.splice(i, 1, { ...cards[i]!, answeredAt: hit.a.at, cause: hit.parsed.cause, action: hit.parsed.action });
         outcome = 'recorded'; save();
       }
     }
@@ -168,14 +168,18 @@ export function syncKpiWhy(stateRoot: string, now: Date, deps: {
       if (v.open && v.dropped.length) {
         const map = deps.map === undefined ? loadLiaisonMap() : deps.map;
         const situation = deps.situation === undefined ? liveSituation() : deps.situation;
-        const addr = map && situation ? whyAddressee(map, situation, 'OP') : { to: 'OP' as const, stage: null };
+        const pcOwner = pipelineCheckBottleneckOwner(stateRoot, map);
+        const addr = pcOwner ? { to: pcOwner, stage: null }
+          : map && situation ? whyAddressee(map, situation, 'OP')
+          : { to: 'OP' as const, stage: null };
+        const deadlineAt = new Date(now.getTime() + policy.whyReplyDeadlineMin * 60_000).toISOString();
         const id = deliver({ from: 'THROUGHPUT', key: whyCardKey(kpiOpen.since), to: addr.to,
           body: whyCardBody({ dropped: v.dropped, last: v.last, detectedAt: kpiOpen.since }, policy, addr),
-          meta: { mailKind: 'request', actionRequired: true, deadlineAt: new Date(now.getTime() + policy.whyReplyDeadlineMin * 60_000).toISOString(),
+          meta: { mailKind: 'request', actionRequired: true, deadlineAt,
             incidentKey: whyCardKey(kpiOpen.since), priority: dropPolicy.mailPriority } });
         if (id === null) return outcome;
         cards.push({ key: whyCardKey(kpiOpen.since), incident: kpiOpen.since, to: addr.to, stage: addr.stage,
-          askedAt: now.toISOString(), answeredAt: null, cause: null, escalatedAt: null, recoveredAt: null, upstreamDrafted: null, mailId: id });
+          askedAt: now.toISOString(), deadlineAt, answeredAt: null, cause: null, action: null, escalatedAt: null, recoveredAt: null, upstreamDrafted: null, mailId: id });
         outcome = 'asked'; save();
       }
     }

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-WAVE-653": {"expect":"green","greenSince":"MAIN-RED-WAVE-653","reason":"Crash after saveScaleState resumes execution or reports not-run reason; real listed tick breaches reassign cap."}
+  }
+}

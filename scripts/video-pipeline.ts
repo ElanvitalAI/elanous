@@ -13,6 +13,7 @@
 //   bun scripts/video-pipeline.ts spine          뼈대와 «레고 돌기»(inputs) 표
 
 import { existsSync, writeFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { oldFormText } from '../src/graph-v2/graph-document.js';
 import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -1372,7 +1373,7 @@ async function plan() {
 function drift(): number {
   const yamlPath = join(process.cwd(), 'graphs/video/video-production-pipeline.declaration.yaml');
   let raw: string;
-  try { raw = readFileSync(yamlPath, 'utf8'); }
+  try { raw = oldFormText(readFileSync(yamlPath, 'utf8'), yamlPath); }
   catch { console.error(`⛔ 선언을 못 읽었다: ${yamlPath}`); return 2; }
 
   // ⛔⭐⭐ 6차 리뷰 ③ — 종전엔 이 자가 «정규식»으로 node_id·inputs 를 긁었다.

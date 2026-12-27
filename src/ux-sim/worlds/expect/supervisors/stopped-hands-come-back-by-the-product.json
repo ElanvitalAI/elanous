@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STOPPED-HANDS-COME-BACK-BY-THE-PRODUCT": {
+      "expect": "green",
+      "reason": "The shipped hand-tab-health body resumes twelve stopped hands; a refused resume remains visible with its cause.",
+      "greenSince": "2026-12-26 STOPPED-HANDS-COME-BACK-BY-THE-PRODUCT"
+    }
+  }
+}

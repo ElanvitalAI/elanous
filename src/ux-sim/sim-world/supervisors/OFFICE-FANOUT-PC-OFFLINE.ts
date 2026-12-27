@@ -14,6 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const receipts: OfficeReceipt[] = [], calls: string[] = [], signals: AbortSignal[] = [];
       const late: ((r: OfficeResult) => void)[] = [];
       const host: OfficeHost = {
+          owner: 'fixture', target: pc => ({ handle: pc.id, stopInputs: async () => true, cancelJobs: async () => true, onReconnect: () => () => {} }),
         ledger: async () => facts.pcs, plan: async () => [{ layer: 'cim', task: 'Read inventory', readOnly: true }],
         stopped: () => false, screenAdmission: async () => 'allow',
         remoteAct: async () => { throw Error('Unexpected screen work'); },

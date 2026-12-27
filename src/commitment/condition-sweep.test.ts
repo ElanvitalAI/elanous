@@ -83,9 +83,36 @@ describe('stale backlog — recorded, nobody woken', () => {
     unavailable = false;
     expect((await sweep()).counts).toEqual({ 'stale-cancelled': 1, deferred: 1 });
     expect(w.ledger.get('OP', open.commitmentId)?.status).toBe('open');
-    expect((await sweep()).counts).toEqual({ 'stale-satisfied': 1 });
-    expect(w.ledger.get('OP', merged.commitmentId)?.status).toBe('done');
+    expect((await sweep()).counts).toEqual({ unmeasured: 1 });
+    expect(w.ledger.get('OP', merged.commitmentId)?.status).toBe('open');
     expect(measured).toEqual([1, 2, 1]);
+    expect(w.notices).toHaveLength(0);
+  });
+
+  test('stale PR retry hands off a late direct observation on the next sweep', async () => {
+    const measured: number[] = [];
+    let unavailable = true;
+    const w = world({ prMerged: async (pr) => {
+      measured.push(pr);
+      if (pr === 1 && unavailable) throw new Error('GitHub unavailable');
+      return pr === 1;
+    } });
+    const merged = w.arm('OP', 'pr-merged:1', 1 * MIN);
+    w.arm('OP', 'pr-merged:2', 2 * MIN);
+    w.advance(60 * MIN);
+    const sweep = () => sweepConditions({ maxProbes: 1 }, w.deps);
+    expect((await sweep()).counts).toEqual({ unmeasured: 1, deferred: 1 });
+    unavailable = false;
+    expect((await sweep()).counts).toEqual({ 'stale-cancelled': 1, deferred: 1 });
+    expect((await sweep()).counts).toEqual({ unmeasured: 1 });
+    expect((await sweep()).counts).toEqual({ 'stale-cancelled': 1 });
+    const retired = listWakers('OP', w.deps).find(item => item.id === merged.id)!;
+    expect(retired.status).toBe('cancelled');
+    expect(retired.evidence).toBe('PR #1 merged (source=gh pr view, observedAt=2026-11-28T01:00:00.000Z)');
+    expect(retired.cancelReason).toContain('outside watch window; hand off to owner');
+    expect(w.ledger.get('OP', merged.commitmentId)?.status).toBe('open');
+    expect((await sweep()).armed).toBe(0);
+    expect(measured).toEqual([1, 2, 1, 1]);
     expect(w.notices).toHaveLength(0);
   });
 

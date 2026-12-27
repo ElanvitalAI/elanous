@@ -51,13 +51,36 @@ export interface OpenDecision {
   pendingQuestion?: string;
   history?: DecisionHistoryEvent[];
   precedent?: DecisionPrecedent | null;
+  /** How loud the daemon says the card may be; `delegated` = meant for a council, not for the owner. */
+  tier?: string;
+}
+
+/** HQ-MENU — the owner's own decisions: a card delegated to a council (install risk and the like) is not one. */
+export const isOwnerDecision = (decision: Pick<OpenDecision, 'tier'>): boolean => decision.tier !== 'delegated';
+
+/**
+ * `headquarters` is true only for the owner of a headquarters PC; an older daemon does not say, so it is false there —
+ * unless the web was built by hand for the headquarters itself (NEXT_PUBLIC_ELANOUS_HQ_BUILD=1, never in a release build),
+ * which shows the menu ahead of the daemon update. The daemon still decides what each list answers.
+ * `past` says this daemon serves the decided list.
+ */
+export async function readOpenDecisions(client: Pick<DaemonClient, 'fetchResponse'>): Promise<{ decisions: OpenDecision[]; headquarters: boolean; past: boolean }> {
+  const response = await client.fetchResponse('/v1/decisions?status=open');
+  if (!response.ok) throw new Error(`decisions list failed: ${response.status}`);
+  const body = await response.json() as { decisions: OpenDecision[]; headquarters?: unknown };
+  const headquarters = body.headquarters === undefined ? process.env.NEXT_PUBLIC_ELANOUS_HQ_BUILD === '1' : body.headquarters === true;
+  return { decisions: body.decisions, headquarters, past: body.headquarters === true };
 }
 
 export async function listOpenDecisions(client: Pick<DaemonClient, 'fetchResponse'>): Promise<OpenDecision[]> {
-  const response = await client.fetchResponse('/v1/decisions?status=open');
+  return (await readOpenDecisions(client)).decisions;
+}
+
+/** The decided cards, newest first (headquarters owner only). */
+export async function listDecidedDecisions(client: Pick<DaemonClient, 'fetchResponse'>): Promise<DecisionPrecedent[]> {
+  const response = await client.fetchResponse('/v1/decisions?status=decided');
   if (!response.ok) throw new Error(`decisions list failed: ${response.status}`);
-  const body = await response.json() as { decisions: OpenDecision[] };
-  return body.decisions;
+  return (await response.json() as { decisions: DecisionPrecedent[] }).decisions;
 }
 
 /** Irreversible cards answer 428 with a one-use confirm token; the person confirms once more (same rule as Telegram). */

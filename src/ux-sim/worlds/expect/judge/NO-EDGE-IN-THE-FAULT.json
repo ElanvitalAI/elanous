@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/NO-EDGE-IN-THE-FAULT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The rows door takes the edge away from a cell made from a recorded failure, with the reason; the judge signs it on its other rows and no other cell loses its edge."
+    }
+  }
+}

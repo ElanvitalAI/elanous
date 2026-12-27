@@ -14,10 +14,11 @@
 #   --with-api-key` reading the key on stdin (learn.chatgpt.com/docs/codex/cli). agy reads GEMINI_API_KEY, not GOOGLE_API_KEY
 #   (antigravity.google/docs — CLASSROOM-TOOLS-LATEST-1210 §3).
 schema: 1
+# The AIs are asked all at once, each for at most this long (12-25: one after another took 21-40 s without a word).
+probe_timeout_ms: 5000
 providers:
   - id: codex
-    install_url: https://learn.chatgpt.com/docs/codex/cli#install-codex
-    install_tool: codex-cli
+    # ChatGPT uses Elanous OAuth and does not require the separate Codex CLI.
     label: ChatGPT · Codex
     sign_in: chatgpt            # `eln ai login codex` → the existing `eln login chatgpt`
     login_files: ['~/.codex/auth.json']

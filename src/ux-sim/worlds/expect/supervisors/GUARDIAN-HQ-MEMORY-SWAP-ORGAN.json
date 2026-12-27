@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-HQ-MEMORY-SWAP-ORGAN": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "cell": "GUARDIAN-HQ-MEMORY-SWAP-ORGAN",
+      "reason": "Guardian writes one hq-memory-observed row per host with swap percent, top RSS, version and age. Swap 94 on mshq reclaims exactly one stale holder and lists the long-lived 0.4.8 processes. Swap under the threshold records action none. A slow baseline item does not mark mshq unresponsive.",
+      "productFiles": [
+        "graphs/policies/resource-ledger-compact.yaml",
+        "src/res-policy/patrol-run.ts",
+        "src/res-policy/patrol.ts",
+        "src/resource-ledger/resource-observation.ts"
+      ]
+    }
+  }
+}

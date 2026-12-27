@@ -80,8 +80,51 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await reaperClosed;
       const afterReaper = spawnSync('/bin/bash', [script, 't2'], { env, encoding: 'utf8', timeout: 10000 });
       const reapRecovered = afterReaper.status === 0 && !existsSync(reapDir);
-      const seen = { waited, code, copied, repeated: repeated.status, raceCodes, successes, timeout: timed.status, reason: timed.stderr.includes('copy lock wait timed out'), liveLockIntact, invalidOwners, badClock: badClock.status, clockReason: badClock.stderr.includes('backup clock unavailable'), reaperLeftDir, reapRecovered };
-      const expected = { waited: true, code: 0, copied: 'fixture data\n', repeated: 0, raceCodes: [0, 0], successes: 4, timeout: 75, reason: true, liveLockIntact: true, invalidOwners: [true, true, true, true], badClock: 1, clockReason: true, reaperLeftDir: true, reapRecovered: true };
+      // Real T1 holds copy.lock with tier=t1 while T2 starts; T2 must wait and copy only after T1 releases.
+      const t1Root = join(root, 'real-t1');
+      const t1Src = join(t1Root, 'source'); const t1Work = join(t1Root, 'work');
+      const t1Graph = join(t1Root, 'graph.json'); const t1Bin = join(t1Root, 'bin');
+      mkdirSync(t1Src, { recursive: true }); mkdirSync(t1Bin, { recursive: true });
+      writeFileSync(join(t1Src, 'small'), 'small data\n');
+      writeFileSync(join(t1Src, 'data'), 'fixture data\n');
+      writeFileSync(t1Graph, JSON.stringify([
+        { host: 'fixture', path: 'small', tags: ['backup', 't1', 'path'] },
+        { host: 'fixture', path: 'data', tags: ['backup', 't2', 'path'] },
+      ]));
+      const realRsync = spawnSync('bash', ['-c', 'type -P rsync'], { encoding: 'utf8' }).stdout.trim();
+      const t1Copying = join(t1Root, 't1-copying');
+      const t1Release = join(t1Root, 't1-release');
+      const t2Copying = join(t1Root, 't2-copying');
+      const t1Rsync = join(t1Bin, 'rsync');
+      writeFileSync(t1Rsync, `#!/bin/bash\ncase "$*" in\n  *"/t1/.incoming/"*) touch '${t1Copying}'; while [ ! -f '${t1Release}' ]; do sleep .05; done ;;\n  *"/t2/.incoming/"*) touch '${t2Copying}' ;;\nesac\nexec '${realRsync}' "$@"\n`);
+      chmodSync(t1Rsync, 0o755);
+      const t1Env = { ...env, HOME: t1Root, PATH: `${t1Bin}:${process.env.PATH}`, HQ_BACKUP_SRC: t1Src, HQ_BACKUP_HQ: join(t1Root, 'hq'), HQ_BACKUP_GRAPH_FILE: t1Graph, HQ_BACKUP_WORK: t1Work, HQ_BACKUP_STANDBY_ROOT: join(t1Root, 'standby'), HQ_BACKUP_MIRROR: join(t1Root, 'mirror') };
+      const t1Proc = spawn('/bin/bash', [script, 't1'], { env: t1Env, detached: true, stdio: 'ignore' });
+      const t1Exit = new Promise<number | null>(resolve => t1Proc.on('close', resolve));
+      let t2Proc: ReturnType<typeof spawn> | undefined;
+      let t2WaitedForT1 = false;
+      let t2CopiedAfterT1 = false;
+      try {
+        const t1ReadyDeadline = Date.now() + 10000;
+        while (!existsSync(t1Copying) && Date.now() < t1ReadyDeadline && t1Proc.exitCode === null) await pause(50);
+        const t1HeldLock = existsSync(t1Copying) && existsSync(join(t1Work, 'state/copy.lock/tier')) && readFileSync(join(t1Work, 'state/copy.lock/tier'), 'utf8').trim() === 't1';
+        t2Proc = spawn('/bin/bash', [script, 't2'], { env: t1Env, detached: true, stdio: 'ignore' });
+        const t2Exit = new Promise<number | null>(resolve => t2Proc!.on('close', resolve));
+        await pause(1500);
+        t2WaitedForT1 = t1HeldLock && t2Proc.exitCode === null && !existsSync(t2Copying) && existsSync(join(t1Work, 'state/copy.lock/pid'));
+        writeFileSync(t1Release, 'go');
+        const [t1Code, t2Code] = await Promise.race([
+          Promise.all([t1Exit, t2Exit]),
+          pause(15000).then(() => [null, null]),
+        ]);
+        const t2StandbyData = join(t1Root, 'standby/t2/latest/elanous/data');
+        t2CopiedAfterT1 = t1Code === 0 && t2Code === 0 && existsSync(t2Copying) && existsSync(t2StandbyData) && readFileSync(t2StandbyData, 'utf8') === 'fixture data\n';
+      } finally {
+        if (t1Proc.exitCode === null && t1Proc.pid) { try { process.kill(-t1Proc.pid, 'SIGKILL'); } catch {} }
+        if (t2Proc?.exitCode === null && t2Proc.pid) { try { process.kill(-t2Proc.pid, 'SIGKILL'); } catch {} }
+      }
+      const seen = { waited, code, copied, repeated: repeated.status, raceCodes, successes, timeout: timed.status, reason: timed.stderr.includes('copy lock wait timed out'), liveLockIntact, invalidOwners, badClock: badClock.status, clockReason: badClock.stderr.includes('backup clock unavailable'), reaperLeftDir, reapRecovered, t2WaitedForT1, t2CopiedAfterT1 };
+      const expected = { waited: true, code: 0, copied: 'fixture data\n', repeated: 0, raceCodes: [0, 0], successes: 4, timeout: 75, reason: true, liveLockIntact: true, invalidOwners: [true, true, true, true], badClock: 1, clockReason: true, reaperLeftDir: true, reapRecovered: true, t2WaitedForT1: true, t2CopiedAfterT1: true };
       ctx.recorder.event('backup.lock.evidence', { ...seen, stderr });
       return JSON.stringify(seen) === JSON.stringify(expected) ? { ok: true } : { ok: false, reason: 'copy lock evidence', diff: JSON.stringify({ seen, expected, stderr }) };
     } finally { holder.kill(); child.kill(); }
@@ -99,9 +142,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const env = { ...process.env, HOME: root, HQ_BACKUP_SRC: src, HQ_BACKUP_HQ: join(root, 'hq'), HQ_BACKUP_GRAPH_FILE: graph, HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_WORK: work, HQ_BACKUP_STANDBY_ROOT: join(root, 'standby') };
     const bin = join(root, 'bin'); mkdirSync(bin);
     const marker = join(root, 'paused');
-    const shim = join(bin, 'mkdir');
     const results: boolean[] = [];
-    for (const target of ['copy.reap', 'copy.reap.gc']) {
+    for (const target of ['before-owner-record', 'after-owner-record']) {
       const lock = join(state, 'copy.lock'); const reap = join(state, 'copy.reap');
       rmSync(lock, { recursive: true, force: true }); rmSync(reap, { recursive: true, force: true });
       rmSync(join(state, 'copy.reap.gc'), { recursive: true, force: true }); rmSync(marker, { force: true });
@@ -109,8 +151,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const deadClosed = new Promise<void>(resolve => dead.on('close', () => resolve()));
       dead.kill('SIGKILL'); await deadClosed;
       mkdirSync(lock); writeFileSync(join(lock, 'pid'), String(dead.pid));
-      if (target.endsWith('.gc')) { mkdirSync(reap); await pause(3100); }
-      writeFileSync(shim, `#!/bin/bash\n/bin/mkdir "$@" || exit $?\ncase "$*" in *'/${target}') echo "$PPID" > '${marker}'; kill -STOP "$PPID" ;; esac\n`);
+      const shim = join(bin, target === 'before-owner-record' ? 'mkdir' : 'cat');
+      if (target === 'before-owner-record') {
+        writeFileSync(shim, `#!/bin/bash\n/bin/mkdir "$@" || exit $?\ncase "$*" in *'/copy.reap') echo "$PPID" > '${marker}'; kill -STOP "$PPID" ;; esac\n`);
+      } else {
+        writeFileSync(shim, `#!/bin/bash\ncase "$*" in *'/copy.lock/pid') if [ -f '${reap}/pid' ] && [ ! -f '${marker}' ]; then echo "$PPID" > '${marker}'; kill -STOP "$PPID"; fi ;; esac\nexec /bin/cat "$@"\n`);
+      }
       chmodSync(shim, 0o755);
       const holder = spawn('/bin/bash', [script, 't2'], { env: { ...env, PATH: `${bin}:${process.env.PATH}` }, stdio: 'ignore' });
       const holderExit = new Promise<number | null>(resolve => holder.on('close', resolve));
@@ -123,13 +169,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         contender = spawn('/bin/bash', [script, 't2'], { env, stdio: 'ignore' });
         const contenderExit = new Promise<number | null>(resolve => contender!.on('close', resolve));
         await pause(3100);
-        const protectedOwner = paused && holder.exitCode === null && contender.exitCode === null && existsSync(reap) && (target !== 'copy.reap.gc' || existsSync(join(state, target)));
+        const protectedOwner = paused && holder.exitCode === null && contender.exitCode === null && existsSync(reap) && (target !== 'after-owner-record' || existsSync(join(reap, 'pid')));
         if (paused) process.kill(Number(readFileSync(marker, 'utf8')), 'SIGCONT');
         const completed = await Promise.race([Promise.all([holderExit, contenderExit]), pause(15000).then(() => [null, null])]);
         results.push(protectedOwner && completed[0] === 0 && completed[1] === 0);
       } finally {
         if (existsSync(marker)) { try { process.kill(Number(readFileSync(marker, 'utf8')), 'SIGCONT'); } catch {} }
         holder.kill('SIGCONT'); holder.kill('SIGKILL'); contender?.kill('SIGKILL');
+        rmSync(shim, { force: true });
       }
     }
     const blockedWork = join(root, 'unreadable-work');

@@ -4,15 +4,16 @@ import { processTreeRssBytes } from '../platform/process-tree-probe.js';
 // `rev-list HEAD --not --remotes` patched 6~7 default-branch commits as the capsule's). Real git in a temp repo.
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { createWorkerFleet, loadWorkerFleetPolicy, type FleetDriverPolicy } from './fleet.js';
+import { createWorkerFleet, loadWorkerFleetPolicy, workerFleetPolicyPath, type FleetDriverPolicy } from './fleet.js';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import { loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChildHarnessFleetDriver, realChildHarnessHost } from './fleet-child-harness.js';
+import { loadSalvagePushPolicy } from './capsule-salvage-push.js';
 
 
 test('process tree RSS includes descendants, excludes siblings and preserves missing root', () => {
@@ -329,5 +330,73 @@ test('capsule child rides the brain receipt env (model ⊕ provider), not the pa
   } finally {
     if (prevModel === undefined) delete process.env.ELANOUS_LLM_MODEL; else process.env.ELANOUS_LLM_MODEL = prevModel;
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('CORE-FINDINGS-WORKER-4: salvagePush receives pre-PR pregate result and fails closed on throw or post-pregate mutation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'capsule-salvage-pregate-'));
+  const policyPath = join(root, 'worker-fleet.yaml');
+  writeFileSync(policyPath, readFileSync(workerFleetPolicyPath(), 'utf8').replace('capsule_outer_checks_only: true', 'capsule_outer_checks_only: false'));
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => k !== 'ELANOUS_UNIVERSE_HEAD_SHA' && k !== 'ELANOUS_UNIVERSE_PATCH_HASH'),
+  );
+  const setupRepo = (name: string) => {
+    const dir = join(root, name);
+    const remote = join(dir, 'remote.git');
+    const repo = join(dir, 'repo');
+    mkdirSync(dir, { recursive: true });
+    git(dir, 'init', '--bare', '-q', remote);
+    git(dir, 'clone', '-q', remote, repo);
+    writeFileSync(join(repo, 'tracked.txt'), 'base\n');
+    git(repo, 'add', 'tracked.txt');
+    git(repo, 'commit', '-q', '-m', 'base');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+    git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    return repo;
+  };
+  const policy: FleetDriverPolicy = {
+    id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
+    collectTailLines: 5, defaultRuntime: 'sh',
+    runtimes: { sh: ['sh', '-c', 'echo "change" > tracked.txt && printf \'%s\\n\' \'{"sessionId":"S1","reply":"CHILD_HARNESS_END done finished"}\''] },
+    cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
+  };
+  try {
+    // 1. Throw in pregate -> fails closed to draft with error reason
+    const openedThrow: Array<{ draft?: boolean; body: string }> = [];
+    const repoThrow = setupRepo('throw');
+    const dThrow = createChildHarnessFleetDriver({
+      ...realChildHarnessHost,
+      openDraftPr: (_cwd, pr) => { openedThrow.push({ draft: pr.draft, body: pr.body }); return 'https://example.invalid/pull/901'; },
+    }, { policyPath, salvagePushPolicy: loadSalvagePushPolicy(workerFleetPolicyPath()), shipToHqPolicy: null, env: cleanEnv, rulesGatePolicy: null, afterDone: async () => { throw new Error('pregate timeout'); } });
+    const sThrow = await dThrow.spawn({ goal: 'pregate throw fails closed', owner: 'test', params: { repo: repoThrow } }, policy, () => {});
+    await dThrow.cleanup!(sThrow.ref, policy);
+    expect(openedThrow).toHaveLength(1);
+    expect(openedThrow[0]!.draft).toBe(true);
+    expect(openedThrow[0]!.body).toContain('Draft reason: capsule pregate failed: pregate timeout');
+
+    // 2. Worktree mutated after pregate returns ready -> fails closed to draft
+    const openedDirty: Array<{ draft?: boolean; body: string }> = [];
+    const repoDirty = setupRepo('dirty');
+    const dDirty = createChildHarnessFleetDriver({
+      ...realChildHarnessHost,
+      openDraftPr: (_cwd, pr) => { openedDirty.push({ draft: pr.draft, body: pr.body }); return 'https://example.invalid/pull/902'; },
+    }, {
+      policyPath,
+      salvagePushPolicy: loadSalvagePushPolicy(workerFleetPolicyPath()),
+      shipToHqPolicy: null,
+      env: cleanEnv,
+      rulesGatePolicy: null,
+      afterDone: async (checkout) => {
+        writeFileSync(join(checkout, 'tracked.txt'), 'mutated-after-pregate\n');
+        return { state: 'ready', host: 'gcp4', status: 'LIGHT_PASS_NOT_FULL_GATE', line: 'capsule pregate on gcp4: LIGHT_PASS_NOT_FULL_GATE · ready' };
+      },
+    });
+    const sDirty = await dDirty.spawn({ goal: 'post-pregate mutation fails closed', owner: 'test', params: { repo: repoDirty } }, policy, () => {});
+    await dDirty.cleanup!(sDirty.ref, policy);
+    expect(openedDirty).toHaveLength(1);
+    expect(openedDirty[0]!.draft).toBe(true);
+    expect(openedDirty[0]!.body).toContain('Draft reason: capsule pregate invalidated: worktree changed after pregate');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

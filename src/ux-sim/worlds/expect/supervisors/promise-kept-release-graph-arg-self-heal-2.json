@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-RELEASE-GRAPH-ARG-SELF-HEAL-2": {
+      "expect": "green",
+      "reason": "Real tickRelease heals dirty-rail and version-conflict with named recipes and resumes without skipping gates.",
+      "greenSince": "2026-12-25 PROMISE-KEPT-RELEASE-GRAPH-ARG-SELF-HEAL-2"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TEST-NEVER-REACHES-THE-INSTALLED-APP
+    module: src/ux-sim/sim-world/supervisors/test-never-reaches-the-installed-app.ts

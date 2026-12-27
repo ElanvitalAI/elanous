@@ -114,7 +114,7 @@ export interface HarnessQueueDeps {
   unreadableAlert?: (text: string) => void | Promise<void>;
   receipt?: (root: string, launchId: string) => 'started' | 'finished' | 'not-started' | null;
   now?: () => Date;
-  authorShadow?: (root: string, now: Date) => void | Promise<void>;
+  authorShadow?: (root: string, now: Date) => import('../loops/orchestrator/author-depth.js').AuthorDepthResult | void | Promise<import('../loops/orchestrator/author-depth.js').AuthorDepthResult | void>;
   log?: (event: 'enqueued' | 'launched' | 'waiting' | 'skipped', data: Record<string, unknown>) => void;
   /** TASK-QUEUE seam: default priority for a cell at enqueue (default: rubric score of that cell in an unreleased schedule). */
   cellPriority?: (cellId: string, root: string, now: Date) => number | undefined;
@@ -289,7 +289,7 @@ export class HarnessQueueDuplicateError extends Error {
   }
 }
 
-export async function addHarnessQueue(input: { seat: string; say?: string; ask?: string; hold?: boolean; heavy?: boolean; idempotencyKey?: string; launchArgs?: string[]; poolHint?: string; poolHintSource?: 'grid'; launchCwd?: string; refuseDuplicate?: boolean; runPriority?: number }, deps: HarnessQueueDeps = {}): Promise<QueueItem> {
+export async function addHarnessQueue(input: { seat: string; say?: string; ask?: string; hold?: boolean; heavy?: boolean; idempotencyKey?: string; launchArgs?: string[]; poolHint?: string; poolHintSource?: 'grid'; launchCwd?: string; refuseDuplicate?: boolean; runPriority?: number; reconcileQueued?: boolean }, deps: HarnessQueueDeps = {}): Promise<QueueItem> {
   const assigned = seat(input.seat);
   if ((input.say === undefined) === (input.ask === undefined)) throw new Error('harness queue add: --say 또는 --ask 중 하나만 필요');
   const kind = input.ask === undefined ? 'say' : 'ask';
@@ -299,16 +299,26 @@ export async function addHarnessQueue(input: { seat: string; say?: string; ask?:
   if (kind === 'ask' && !existsSync(value)) throw new Error(`harness queue add: goal file not found: ${value}`);
   const root = deps.root ?? effectiveInstanceRoot();
   return locked(root, async (path) => {
-    const rows = read(path);
+    let rows = read(path);
+    let superseded: QueueItem[] = [];
     if (input.idempotencyKey !== undefined) {
       if (!input.idempotencyKey.trim()) throw new Error('harness queue add: empty idempotency key');
-      const existing = rows.find((row) => row.idempotencyKey === input.idempotencyKey
-        && (row.status === 'queued' || row.status === 'launching' || row.status === 'launched')
+      const matchingKey = rows.filter((row) => row.idempotencyKey === input.idempotencyKey
+        && (row.status === 'queued' || row.status === 'launching' || row.status === 'launched'
+          || (input.reconcileQueued && row.status === 'finished' && queueRowOutcome(row, root) === 'succeeded'))
         && queueRowOutcome(row, root) !== 'retryable');
-      if (existing) {
-        if (existing.seat !== assigned || existing.kind !== kind || existing.input !== value) throw new Error('harness queue: idempotency key collision');
-        return existing;
+      const same = matchingKey.find(row => row.seat === assigned && row.kind === kind && row.input === value);
+      if (!input.reconcileQueued && matchingKey.length && matchingKey[0] !== same) throw new Error('harness queue: idempotency key collision');
+      if (input.reconcileQueued) {
+        // Replace only unlaunched stale work under the queue lock. Running work cannot be revoked here.
+        superseded = matchingKey.filter(row => row.status === 'queued' && row !== same);
+        if (superseded.length) rows = rows.filter(row => !superseded.includes(row));
+        if (same && superseded.length) {
+          save(path, rows);
+          for (const row of superseded) recordQueueOutcome(root, row.id, 'removed', row.idempotencyKey);
+        }
       }
+      if (same) return same;
     }
     // Recorded at enqueue: a later edit or deletion of an ask document cannot reopen its cell.
     const cellId = queueRowCellId(kind, value);
@@ -334,6 +344,7 @@ export async function addHarnessQueue(input: { seat: string; say?: string; ask?:
       ...(priority === undefined ? {} : { priority }),
       ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }) };
     save(path, [...rows, item]);
+    for (const row of superseded) recordQueueOutcome(root, row.id, 'removed', row.idempotencyKey);
     observe('enqueued', { id: item.id, seat: item.seat, kind, ...(priority === undefined ? {} : { priority }) }, deps);
     return item;
   });
@@ -1113,6 +1124,7 @@ async function tickHarnessQueueOnce(deps: HarnessQueueDeps, requestedId: string 
   const root = deps.root ?? effectiveInstanceRoot();
   const caller = 'harness-queue-tick' as const;
   let advice: LaunchAdvice = { verdict: 'unknown', why: 'pool not measured before queue decision' };
+  let approved: NonNullable<import('../loops/orchestrator/author-depth.js').AuthorDepthResult['approved']> = [];
   const shadow = (pool: QueuePool | undefined): void => {
     try { advice = (deps.advice ?? adviseLaunch)({ pool, caller }); }
     catch { advice = { verdict: 'unknown', why: 'launch advice unavailable' }; }
@@ -1125,9 +1137,9 @@ async function tickHarnessQueueOnce(deps: HarnessQueueDeps, requestedId: string 
       if (!deps.authorShadow && process.env.ELANOUS_AUTHOR_SHADOW_LIVE !== '1' && (process.env.NODE_ENV === 'test' || process.env.ELANOUS_TEST_HOME)) {
         debug.log('loops.author-depth', 'shadow-skipped-test', {});
       } else {
-        const shadow = deps.authorShadow ?? (await import('../loops/orchestrator/author-depth.js')).runAuthorDepthShadow;
         const started = Date.now();
-        await shadow(root, now);
+        if (deps.authorShadow) approved = (await deps.authorShadow(root, now))?.approved ?? [];
+        else approved = (await import('../loops/orchestrator/author-depth.js')).runAuthorDepthShadow(root, now)?.approved ?? [];
         // The shadow runs inside the queue lock; its duration is what other ticks wait on.
         try { debug.log('harness.queue', 'author-shadow', { ms: Date.now() - started }); }
         catch { /* Observation cannot affect dispatch. */ }
@@ -1523,6 +1535,17 @@ async function tickHarnessQueueOnce(deps: HarnessQueueDeps, requestedId: string 
     }
     return waiting();
   });
+  // Register after releasing the tick lock: addHarnessQueue takes the same lock.
+  // One row that cannot be queued is said and left; the launch above already happened and the other rows go on.
+  for (const row of approved) {
+    try {
+      await addHarnessQueue({ seat: row.seat, idempotencyKey: `author:${row.id}`,
+        say: `${row.version} 칸 ${row.cellId}: ${row.title}\n${row.text}` }, { root });
+    } catch (error) {
+      try { debug.log('loops.author-depth', 'enqueue-failed', { id: row.id, cellId: row.cellId, seat: row.seat, reason: String(error) }, { level: 'warn' }); }
+      catch { /* Observation cannot affect dispatch. */ }
+    }
+  }
   // An empty queue tick has nothing to advise on; logging it would flood the advice-unknown sample.
   if (actual.outcome === 'skipped' && !actual.item) return actual;
   try {

@@ -43,7 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const ledgerPath = resourceLedgerPath(root);
       mkdirSync(dirname(ledgerPath), { recursive: true });
       for (const f of fakes) {
-        const w = writeHost({ op: 'add', host: f.host, by: policy.guardianWriters[0]!, reason: ctx.scenarioId, addTags: f.tags }, { now, ledgerPath, schema: policy });
+        const w = writeHost({ op: 'add', host: f.host, by: policy.guardianWriters[0]!, reason: ctx.scenarioId, addTags: f.tags, health: 'ready' }, { now, ledgerPath, schema: policy });
         if (w.result !== 'applied') throw new Error(`${f.host}: ${w.why}`);
       }
       const tagsOf = (host: string) => [...(hostRowOf(foldWorld(readResourceLedger(ledgerPath), now).actors, host)?.tags ?? [])].sort();
@@ -81,8 +81,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ledger: { 'remote-x': ['role:review'], 'remote-y': ['role:review'], 'remote-z': ['role:test'] } };
     // Each case has its own product event, exact expected result and failure line.
     const cases: { part: string; event: () => unknown; expect: unknown }[] = [
-      { part: 'C1.1 gate policy row missing or wrong', event: () => (schema.hostPools ?? []).filter(p => p.id === 'gate'), expect: [{ id: 'gate', tag: 'role:gate', loadMax: 0.9, minHosts: 1 }] },
-      { part: 'C1.2 implementation policy row missing or wrong', event: () => (schema.hostPools ?? []).filter(p => p.id === 'implementation'), expect: [{ id: 'implementation', tag: 'role:hand', loadMax: 0.9, minHosts: 1 }] },
+      { part: 'C1.1 gate policy row missing or wrong', event: () => (schema.hostPools ?? []).filter(p => p.id === 'gate'), expect: [{ id: 'gate', tag: 'role:gate', loadMax: 0.9, minHosts: 1, returnLoad: 0.5, returnAfterMin: 30 }] },
+      { part: 'C1.2 implementation policy row missing or wrong', event: () => (schema.hostPools ?? []).filter(p => p.id === 'implementation'), expect: [{ id: 'implementation', tag: 'role:hand', loadMax: 0.9, minHosts: 1, returnLoad: 0.5, returnAfterMin: 30 }] },
       { part: 'C1.3 load-based host move is wrong', event: overloaded, expect: overloadedExpected },
       { part: 'C1.4 substituted names and tags do not move by role', event: () => Promise.all([overloaded(), alternate()]), expect: [overloadedExpected, alternateExpected] },
       { part: 'E1.1 overloaded overlap was not separated', event: () => tick([

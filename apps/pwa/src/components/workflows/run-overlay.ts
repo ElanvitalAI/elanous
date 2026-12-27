@@ -28,6 +28,7 @@ export interface RunOverlayLedger {
   /** The run's own status line (running · done · failed · awaiting-approval …) — absent = read from the steps only. */
   readonly status?: string | null;
   readonly startedAt?: string | null;
+  readonly eventsUnreadable?: boolean;
   readonly steps: readonly RunStep[];
   /** Map nodes: the map evidence the node recorded (`doneCount` / `totalItems`). */
   readonly maps?: Readonly<Record<string, { readonly done: number; readonly total: number }>>;
@@ -83,6 +84,8 @@ export interface NodeBadge {
   /** Every re-entry (visits − 1), whatever sent it back — shown as «재방문», never called a retry. */
   readonly revisits: number;
   readonly outcome: string | null;
+  /** The diagnostic recorded for the current visit, not a reason inferred from a different visit. */
+  readonly reason?: string | null;
   readonly enteredAt: string | null;
   readonly map: { readonly done: number; readonly total: number } | null;
   readonly appended: AppendedNode | null;
@@ -110,7 +113,7 @@ export interface RunOverlay {
 }
 
 const NEEDS_HUMAN = new Set(['needs-human', 'needs_human', 'hitl', 'human', 'awaiting-approval', 'awaiting_approval', 'blocked-human']);
-const FAILED = new Set(['fail', 'failed', 'error', 'budget-exceeded', 'aborted', 'crashed']);
+const FAILED = new Set(['fail', 'failed', 'error', 'budget-exceeded', 'aborted', 'cancelled', 'crashed']);
 const REWORK = new Set(['rework', 'retry', 'send-back']);
 const RUN_FINISHED = new Set(['done', 'failed', 'budget-exceeded', 'cancelled', 'aborted', 'completed', 'succeeded']);
 
@@ -150,13 +153,18 @@ export function runOverlay(ledger: RunOverlayLedger, opts: { currentVersion?: st
   const steps = sorted.filter((s) => s.seq <= upto);
   const whole = upto >= lastSeq;
   const status = (ledger.status ?? '').toLowerCase();
-  const finished = whole && RUN_FINISHED.has(status);
+  // Some callers have only the projected steps. A final non-rework exit is the
+  // step-only evidence that the run completed; an open node or a rework exit
+  // must remain unfinished until a later step or an explicit status says so.
+  const lastStep = steps.at(-1);
+  const inferredFinished = !status && lastStep?.type === 'node-exit' && outcomeState(lastStep.outcome) === 'done';
+  const finished = whole && (RUN_FINISHED.has(status) || inferredFinished);
 
-  type Mut = { visits: number; retries: number; outcome: string | null; open: boolean; enteredAt: string | null; skipped: string | null; seq: number; reworked: boolean; again: boolean };
+  type Mut = { visits: number; retries: number; outcome: string | null; reason: string | null; open: boolean; enteredAt: string | null; skipped: string | null; seq: number; reworked: boolean; again: boolean };
   const acc = new Map<string, Mut>();
   const get = (node: string): Mut => {
     let m = acc.get(node);
-    if (!m) { m = { visits: 0, retries: 0, outcome: null, open: false, enteredAt: null, skipped: null, seq: 0, reworked: false, again: false }; acc.set(node, m); }
+    if (!m) { m = { visits: 0, retries: 0, outcome: null, reason: null, open: false, enteredAt: null, skipped: null, seq: 0, reworked: false, again: false }; acc.set(node, m); }
     return m;
   };
   const lastExit = new Map<string, string>();
@@ -168,12 +176,12 @@ export function runOverlay(ledger: RunOverlayLedger, opts: { currentVersion?: st
       case 'node-enter': {
         const m = get(s.node);
         if (m.again) { m.retries++; m.again = false; } // its own rework exit, then it really ran again
-        m.visits = Math.max(m.visits + 1, s.visit); m.open = true; m.outcome = null; m.enteredAt = s.ts; m.skipped = null; m.seq = s.seq;
+        m.visits = Math.max(m.visits + 1, s.visit); m.open = true; m.outcome = null; m.reason = null; m.enteredAt = s.ts; m.skipped = null; m.seq = s.seq;
         break;
       }
       case 'node-exit': {
         const m = get(s.node);
-        m.open = false; m.outcome = s.outcome; m.seq = s.seq;
+        m.open = false; m.outcome = s.outcome; m.reason = s.reason?.trim() || null; m.seq = s.seq;
         if (outcomeState(s.outcome) === 'rework') { m.reworked = true; m.again = true; }
         lastExit.set(s.node, s.outcome);
         break;
@@ -204,17 +212,16 @@ export function runOverlay(ledger: RunOverlayLedger, opts: { currentVersion?: st
   for (const node of names) {
     const m = acc.get(node);
     let state: OverlayNodeState = 'waiting';
-    if (m?.skipped) state = 'skipped';
-    else if (m?.open) state = finished ? (FAILED.has(status) ? 'failed' : 'running') : 'running';
-    else if (m?.outcome) state = outcomeState(m.outcome);
-    // A run parked on a person names the node it parked at: the last entered node of an awaiting run.
-    if (whole && NEEDS_HUMAN.has(status) && m?.open) state = 'needs-human';
+    if (m?.skipped !== null && m?.skipped !== undefined) state = 'skipped';
+    else if (m?.open) {
+      state = whole && (FAILED.has(status) || NEEDS_HUMAN.has(status) || status === 'blocked') ? outcomeState(status) : 'running';
+    } else if (m?.outcome) state = outcomeState(m.outcome);
     const map = ledger.maps?.[node] ?? null;
     const stage = whole ? ledger.organs?.[node] : ledger.organAt?.(node, upto) ?? undefined;
     nodes[node] = {
-      node, state, ...(whole && ledger.roads?.[node] ? { road: ledger.roads[node] } : {}), visits: m?.visits ?? 0, retries: m?.retries ?? 0, revisits: Math.max(0, (m?.visits ?? 0) - 1), outcome: m?.outcome ?? null,
+      node, state, ...(whole && ledger.roads?.[node] ? { road: ledger.roads[node] } : {}), visits: m?.visits ?? 0, retries: m?.retries ?? 0, revisits: Math.max(0, (m?.visits ?? 0) - 1), outcome: m?.outcome ?? (m?.open && whole && state !== 'running' ? status : null),
       enteredAt: m?.enteredAt ?? null, map: map && whole ? { done: map.done, total: map.total } : null,
-      appended: appendedBy.get(node) ?? null, organ: stage ? organBadge(stage) : null, skippedReason: m?.skipped ?? null,
+      appended: appendedBy.get(node) ?? null, organ: stage ? organBadge(stage) : null, skippedReason: m?.skipped ?? null, ...(m?.reason ? { reason: m.reason } : {}),
       seq: m?.seq ?? appendedBy.get(node)?.seq ?? 0,
     };
   }
@@ -252,9 +259,39 @@ export const OVERLAY_MARK: Record<OverlayNodeState, { mark: string; label: strin
   skipped: { mark: '⤼', label: '건너뜀' },
 };
 
+/** Explain a stop without inventing a diagnostic when the ledger did not record one. */
+export function stoppedReason(b: NodeBadge): string | null {
+  if (!['failed', 'blocked', 'needs-human', 'skipped'].includes(b.state)) return null;
+  const reason = b.state === 'skipped' ? b.skippedReason : b.reason;
+  const text = reason?.trim();
+  if (!text) return 'No reason was recorded.';
+  const known: Record<string, string> = {
+    'budget-exceeded': 'The run exceeded its budget.',
+    'awaiting-approval': 'The run is waiting for approval.',
+    'awaiting-growth-approval': 'The run is waiting for approval to add nodes.',
+    'graph-precondition-blocked': 'A graph precondition was not met.',
+    'pre-dispatch-validation-failed': 'The node did not pass validation.',
+    'cancelled': 'The run was cancelled.',
+    'execution-failed': 'The node could not complete.',
+  };
+  return known[text.toLowerCase()] ?? text;
+}
+
 /** Pure: the one-line node badge («✓ done · ↺ 2 자동 재시도 · map 12/40»). */
 export function nodeBadgeText(b: NodeBadge): string {
   const parts = [`${OVERLAY_MARK[b.state].mark} ${OVERLAY_MARK[b.state].label}`];
+  if (b.state === 'failed' || b.state === 'blocked' || b.state === 'needs-human' || b.state === 'skipped' || b.state === 'rework') {
+    const outcome = b.outcome?.trim().toLowerCase();
+    const explanation = b.state === 'skipped' ? b.skippedReason?.trim()
+      : b.reason?.trim() || (outcome === 'budget-exceeded' ? 'The run exceeded its budget'
+      : outcome === 'cancelled' ? 'The run was cancelled'
+      : outcome === 'aborted' ? 'The run was aborted'
+      : outcome === 'crashed' ? 'The run crashed'
+      : b.state === 'needs-human' ? 'Waiting for a person'
+      : b.state === 'rework' ? 'Returned for another attempt'
+      : null);
+    parts.push(explanation || 'No reason recorded');
+  }
   if (b.retries > 0) parts.push(`↺ ${b.retries} 자동 재시도`);
   if (b.revisits > 0) parts.push(`재방문 ${b.revisits}`);
   if (b.map) parts.push(`map ${b.map.done}/${b.map.total}`);

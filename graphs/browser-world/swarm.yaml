@@ -1,41 +1,46 @@
 # Observe member runs and merged evidence in the graph ledger. Verify the
 # price, source evidence, and requested vendor coverage before issuing a card,
 # or hand off the failure.
-graph_id: browser-swarm
-version: 1
-entry_node: captain
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: browser-swarm
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: captain
+terminal: [ done, failed ]
 nodes:
-  - node_id: captain
-    kind: agent
+  - id: captain
+    type: agent
     recipe: 'handler:browser-swarm-captain'
     max_visits: 1
-    input: { member_count: 3 }
-  - node_id: members
-    kind: agent
+    with: { member_count: 3 }
+  - id: members
+    type: agent
     recipe: 'handler:browser-swarm-members'
     max_visits: 1
-    input: { member_graph: swarm-member.yaml }
-  - node_id: aggregate
-    kind: subgraph
+    with: { member_graph: swarm-member.yaml }
+  - id: aggregate
+    type: subgraph
     call: aggregate@1
-    recipe: none
     max_visits: 1
     budget: { inner_steps: 2 }
-    input:
+    with:
       context:
         parts: '$members.result.parts'
         units: '$captain.result.units'
         aggregate:
-          merge: [units, evidence]
+          merge: [ units, evidence ]
           checks:
             - { check: all-parts-done, onFail: needs-human }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - { node_id: member_retry, kind: agent, recipe: 'handler:browser-swarm-member-retry', max_visits: 1 }
-  - { node_id: verify, kind: gate, recipe: 'handler:browser-swarm-verify', max_visits: 1 }
-  - { node_id: decision, kind: decision, recipe: 'handler:browser-swarm-decision', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: hitl, recipe: none, max_visits: 1 }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - { id: member_retry, type: agent, recipe: 'handler:browser-swarm-member-retry', max_visits: 1 }
+  - { id: verify, type: gate, recipe: 'handler:browser-swarm-verify', max_visits: 1 }
+  - { id: decision, type: decision, recipe: 'handler:browser-swarm-decision', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: hitl, max_visits: 1 }
 edges:
   - { from: captain, on: outcome, map: { done: members, failed: failed, fail: failed } }
   - { from: members, on: outcome, map: { done: aggregate, failed: member_retry, fail: member_retry } }

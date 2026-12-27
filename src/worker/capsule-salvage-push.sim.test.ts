@@ -205,7 +205,7 @@ for (const changed of [true, false]) test(`S6 real driver: local salvage ${chang
     const pushed: string[] = [];
     const host: ChildHarnessHost = {
       git: (_cwd, args) => {
-        if (args[0] === 'worktree' && args[1] === 'add') { mkdirSync(args[4]!, { recursive: true }); return ''; }
+        if (args[0] === 'worktree' && args[1] === 'add') { mkdirSync(args.at(-2)!, { recursive: true }); return ''; }
         if (args[0] === 'worktree' && args[1] === 'remove') { rmSync(args.at(-1)!, { recursive: true, force: true }); return ''; }
         if (args[0] === 'rev-parse') return 'a'.repeat(40) + '\n';
         if (args[0] === 'status') return dirty ? ' M src/x.ts\n' : '';

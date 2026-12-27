@@ -7,9 +7,9 @@
 //             the genesis route reads it through readPerception (same pheromone) · every fitting elan down → all-down
 //   REPO      every declared block in graphs/loop-agents validates · elans without the block are listed, never crashed
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { appendGenesisRequest, genesisRequestRow, loadActorResolvePolicy, loadElanCaps, parseCapabilities, resolveActor, type ElanCaps, type Vital } from './index.js';
 import { loadPolicy as loadSignalPolicy, readPerception } from '../signal-receptors/index.js';
 import { lintAgentYaml } from '../../loop-agent/v3/agent-yaml.js';
@@ -45,6 +45,12 @@ describe('SCHEMA', () => {
     expect(e.some(x => x.includes('[0].skills: unknown field'))).toBe(true);
     expect(e.some(x => x.includes('[1].verbs: tokens only'))).toBe(true);
     expect(parseCapabilities([]).errors.length).toBe(1);
+  });
+  test('only complete valid entries can be used for recruitment', () => {
+    const good = { verbs: ['land'], domains: ['train'], doors: ['land.park'], kpis: ['lands_per_hour'] };
+    const parsed = parseCapabilities([{ ...good, doors: [] }, { ...good, extra: ['x'] }, { ...good, verbs: ['two words'] }, good]);
+    expect(parsed.errors).toHaveLength(3);
+    expect(parsed.caps).toEqual([good]);
   });
   test('the agent.yaml lint knows the key and carries the block errors', () => {
     const dir = join(REPO, 'graphs/loop-agents/review-loop');
@@ -100,6 +106,31 @@ describe('GAP → genesis request on the signal ledger', () => {
     const sig = loadSignalPolicy(join(REPO, 'graphs/policies/signal-receptors.yaml'));
     const seen = readPerception({ stateRoot: root, policy: sig, route: 'GENESIS', now: new Date(T0.getTime() + 86_400_000 + 60_000), sinceMin: 2880 }).signals;
     expect(seen.map(s => [s.topic, s.entity, s.key.slice(-10)])).toEqual([['role-gap', 'regime-judge', '2026-12-09'], ['role-gap', 'regime-judge', '2026-12-10']]);
+  });
+  test('a torn ledger tail does not swallow the first genesis row and retry does not duplicate it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'actor-resolve-torn-'));
+    const path = join(root, P.ledger);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, '{\"t\":\"signal\"');
+    const row = genesisRequestRow(resolveActor(regime, ELANS, vitals({}), P), T0, P);
+    expect(appendGenesisRequest(root, row, P)).toBe(true);
+    expect(readFileSync(path, 'utf8').split('\n').slice(-2)[0]).toBe(JSON.stringify(row));
+    expect(appendGenesisRequest(root, row, P)).toBe(false);
+  });
+  test('two processes and a restart preserve one genesis request', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'actor-resolve-race-'));
+    const script = join(root, 'request.ts');
+    const moduleUrl = new URL('./index.ts', import.meta.url).href;
+    writeFileSync(script, `import { appendGenesisRequest, genesisRequestRow, loadActorResolvePolicy, resolveActor } from ${JSON.stringify(moduleUrl)};\n` +
+      `const p = loadActorResolvePolicy(); const r = resolveActor({ role: 'regime-judge', goal: 'semis' }, [], () => ({ health: null, load: null }), p);\n` +
+      `appendGenesisRequest(process.argv[2], genesisRequestRow(r, new Date('2026-12-09T11:00:00Z'), p), p);\n`);
+    const start = () => Bun.spawn([process.execPath, script, root], { stdout: 'pipe', stderr: 'pipe' });
+    const a = start(); const b = start();
+    expect(await Promise.all([a.exited, b.exited])).toEqual([0, 0]);
+    expect(await start().exited).toBe(0);
+    const rows = readFileSync(join(root, P.ledger), 'utf8').trim().split('\n');
+    expect(rows).toHaveLength(1);
+    expect((JSON.parse(rows[0]!) as { request: { role: string } }).request.role).toBe('regime-judge');
   });
   test('every fitting elan down → all-down gap naming the nearest', () => {
     const r = resolveActor({ role: 'review', goal: 'review 0 wait', kpis: ['review_waiting'] }, ELANS, vitals({ 'REVIEW-LOOP': { health: 'down' } }), P);

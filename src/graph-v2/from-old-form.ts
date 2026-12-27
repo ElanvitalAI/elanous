@@ -11,8 +11,10 @@ export interface NotCarried { readonly path: string; readonly word: string }
 /** `get` gives the plain value of a word. The types of the library call it a node, so a comparison with a text looked impossible to the checker. */
 const plain = (map: YAMLMap, key: string): unknown => map.get(key);
 
-/** Rewrite without hiding fields that the current Weave vocabulary does not declare. */
-export function weaveFromOldForm(text: string): { text: string; notCarried: NotCarried[] } {
+/** Rewrite without hiding fields that the current Weave vocabulary does not declare.
+ *  `trusted` is a graph of our own: the lowerer then carries reader words. Anywhere else those words are not carried,
+ *  and one sentinel says so. The word itself stays in the text either way. */
+export function weaveFromOldForm(text: string, options: { readonly trusted?: boolean } = {}): { text: string; notCarried: NotCarried[] } {
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error(doc.errors.map(error => error.message).join('; '));
   const root = doc.contents;
@@ -20,6 +22,21 @@ export function weaveFromOldForm(text: string): { text: string; notCarried: NotC
   if (plain(root, 'apiVersion') === 'elanous.dev/graph/v2') return { text, notCarried: [] };
   const schema = loadGraphV2Schema(), runner = schema.runnerFields, readers = schema.readerFields;
   const notCarried: NotCarried[] = [];
+  // The lowerer carries reader words only for a graph of our own. A rewrite has no file, so a reader word that is not
+  // also a declared Weave word is not carried. One sentinel says so; the word itself stays in the text.
+  const readerOnly = new Set([
+    ...readers.graph.filter(word => ![...schema.topLevelFields.required, ...schema.topLevelFields.optional, ...runner.graph].includes(word)),
+    ...readers.loop.filter(word => ![...schema.loopFields, ...runner.loop].includes(word)),
+    ...readers.node.filter(word => ![...schema.nodeFields.required, ...schema.nodeFields.optional, ...runner.node].includes(word)),
+    ...readers.edge.filter(word => ![...schema.edgeFields.required, ...schema.edgeFields.optional, ...runner.edge].includes(word)),
+  ]);
+  let sawReaderOnly = false;
+  const carried = (key: string, known: readonly string[]): boolean => {
+    if (known.includes(key)) return true;
+    if (!readerOnly.has(key) || options.trusted === true) return false;
+    sawReaderOnly = true;
+    return true;
+  };
   const name = (value: unknown): string => isScalar(value) ? String(value.value) : String(value);
   const rename = (map: YAMLMap, oldKey: string, newKey: string, path: string): void => {
     if (map.has(oldKey) && map.has(newKey)) throw new Error(`${path}: cannot rename ${oldKey} to existing ${newKey} without losing a word`);
@@ -59,7 +76,7 @@ export function weaveFromOldForm(text: string): { text: string; notCarried: NotC
       if (plain(node, 'recipe') === 'none') node.delete('recipe');   // «none» is what a node without a recipe gets
       for (const pair of node.items) {
         const key = name(pair.key);
-        if (![...schema.nodeFields.required, ...schema.nodeFields.optional, ...runner.node, ...readers.node].includes(key)) notCarried.push({ path: `nodes[${index}].${key}`, word: key });
+        if (!carried(key, [...schema.nodeFields.required, ...schema.nodeFields.optional, ...runner.node, ...(options.trusted ? readers.node : [])])) notCarried.push({ path: `nodes[${index}].${key}`, word: key });
       }
     });
   }
@@ -68,18 +85,18 @@ export function weaveFromOldForm(text: string): { text: string; notCarried: NotC
     if (!isMap(edge)) return;
     for (const pair of edge.items) {
       const key = name(pair.key);
-      if (![...schema.edgeFields.required, ...schema.edgeFields.optional, ...runner.edge, ...readers.edge].includes(key)) notCarried.push({ path: `edges[${index}].${key}`, word: key });
+      if (!carried(key, [...schema.edgeFields.required, ...schema.edgeFields.optional, ...runner.edge, ...(options.trusted ? readers.edge : [])])) notCarried.push({ path: `edges[${index}].${key}`, word: key });
     }
   });
   for (const pair of root.items) {
     const key = name(pair.key);
-    if (![...schema.topLevelFields.required, ...schema.topLevelFields.optional, ...runner.graph, ...readers.graph].includes(key)) notCarried.push({ path: key, word: key });
+    if (!carried(key, [...schema.topLevelFields.required, ...schema.topLevelFields.optional, ...runner.graph, ...(options.trusted ? readers.graph : [])])) notCarried.push({ path: key, word: key });
   }
   const loop = root.get('loop', true);
   if (isMap(loop)) {
     for (const pair of loop.items) {
       const key = name(pair.key);
-      if (![...schema.loopFields, ...runner.loop, ...readers.loop].includes(key)) notCarried.push({ path: `loop.${key}`, word: key });
+      if (!carried(key, [...schema.loopFields, ...runner.loop, ...(options.trusted ? readers.loop : [])])) notCarried.push({ path: `loop.${key}`, word: key });
     }
     const budget = loop.get('budget', true);
     if (isMap(budget)) for (const pair of budget.items) {
@@ -87,6 +104,7 @@ export function weaveFromOldForm(text: string): { text: string; notCarried: NotC
       if (!schema.loopBudgetFields.includes(key)) notCarried.push({ path: `loop.budget.${key}`, word: key });
     }
   }
+  if (sawReaderOnly) notCarried.push({ path: 'sentinel', word: 'sentinel' });
   return { text: doc.toString({ lineWidth: 0 }), notCarried };   // 0 = a long line stays one line, so the move can be read
 }
 
@@ -104,7 +122,7 @@ function isOurGraph(file: string): boolean {
 }
 
 /** Check a supplied list without allowing one unreadable file to hide its neighbours. */
-export function checkWeaveFiles(files: readonly string[], options: { classifyNonGraphs?: boolean } = {}): WeaveCheckRow[] {
+export function checkWeaveFiles(files: readonly string[], options: { classifyNonGraphs?: boolean; trustedRecipes?: boolean; ignoreValidationErrors?: boolean } = {}): WeaveCheckRow[] {
   return files.map(file => {
     try {
       const source = readFileSync(file, 'utf8');
@@ -115,19 +133,28 @@ export function checkWeaveFiles(files: readonly string[], options: { classifyNon
         && !['nodes', 'entry_node', 'terminal_nodes', 'edges'].some(key => root.has(key))) {
         return { file, status: 'other' as const, notCarried: [], differences: [], error: 'not a graph candidate' };
       }
-      const converted = weaveFromOldForm(source);
+      const trustedRecipes = options.trustedRecipes ?? isOurGraph(file);
+      const converted = weaveFromOldForm(source, { trusted: trustedRecipes });
       const alreadyWeave = converted.text === source && isMap(root)
         && plain(root, 'apiVersion') === 'elanous.dev/graph/v2';
       const parsed = alreadyWeave ? undefined : parseOldForm(source, file);
-      const trustedRecipes = isOurGraph(file);
       // What is not carried is named in the row; a Weave file that already stands is read as strictly as when it is written.
       const lowered = lowerGraphV2(converted.text, { label: file, warnUnknownWords: !alreadyWeave, trustedRecipes });
-      if ((parsed && (!parsed.template || parsed.errors.length)) || !lowered.template || lowered.errors.length) {
+      if (!options.ignoreValidationErrors && ((parsed && (!parsed.template || parsed.errors.length)) || !lowered.template || lowered.errors.length)) {
         const issues = [...(parsed?.errors ?? []), ...lowered.errors];
         return { file, status: 'refused' as const, notCarried: converted.notCarried, differences: [],
           error: issues.map(issue => `${issue.path}: ${issue.message}`).join('; ') || 'graph could not be parsed' };
       }
-      const differences = alreadyWeave ? [] : sameEngineInput(source, converted.text, { trustedRecipes });
+      // An already-Weave file is a no-op for this old-form migration. Re-lowering it
+      // through the old-form parser would manufacture recipe differences even though
+      // no source move occurred; changed moved values are checked by sameEngineInput
+      // for old-form sources below.
+      if (alreadyWeave) return { file, status: converted.notCarried.length ? 'different' as const : 'same' as const,
+        notCarried: converted.notCarried, differences: [] };
+      const differences = sameEngineInput(source, converted.text, {
+        trustedRecipes,
+        ignoreValidationErrors: options.ignoreValidationErrors,
+      });
       return { file, status: differences.length || converted.notCarried.length ? 'different' as const : 'same' as const,
         notCarried: converted.notCarried, differences };
     } catch (error) {

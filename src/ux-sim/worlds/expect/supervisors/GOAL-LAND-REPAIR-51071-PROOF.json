@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51071-PROOF": {
+      "expect": "green",
+      "reason": "Pod JUnit failures survive the sweep and text-only timeout recaps do not become defects; unreadable evidence remains unreadable.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: AI-KEY-ASKS-FIRST
+    module: src/ux-sim/sim-world/desktop/ai-connect-key-to-tools.ts
+    packages: [apps/desktop]

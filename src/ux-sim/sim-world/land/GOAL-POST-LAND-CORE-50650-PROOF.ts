@@ -14,7 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Restored GCP baseline scenarios are registered and their checker tracks current main',
   async run(ctx) {
     // Deleting the restored files again makes this import (and the scene) fail outright.
-    const { simWorldScenarios: restored } = await import('../ops/gcp-project-baseline.ts');
+    const { simWorldScenarios: restored } = await import('../ops/gcp-project-baseline.js');
     const ids = restored.map(s => s.id);
     const results: { id: string; ok: boolean; reason: string | null;
       sourceCheck: Record<string, unknown> | null; synthetic: Record<string, unknown> | null }[] = [];

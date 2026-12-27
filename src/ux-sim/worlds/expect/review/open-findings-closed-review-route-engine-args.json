@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "review/OPEN-FINDINGS-CLOSED-REVIEW-ROUTE-ENGINE-ARGS": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "runRoutedReview derives ACP flags from review.yaml, refuses mismatched/unreported models without persisting and advances to the next route, honors placement-approved fallback without route copy/ok, and fails closed on missing PR head or unreadable reviewer rows."
+    }
+  }
+}

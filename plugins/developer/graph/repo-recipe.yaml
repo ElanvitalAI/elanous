@@ -1,0 +1,17 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: developer-repo-recipe
+  version: 1.0.0
+  layer: unit
+  purpose: Generate, clean-folder verify, approve, and PR-gate a repository install-and-check recipe
+allow: { capabilities: [developer] }
+entry: recipe
+nodes:
+  - id: recipe
+    type: capability
+    requires: developer.repo-recipe@1
+    with: { request: "$input" }
+edges:
+  - { from: recipe, on: outcome, map: { ok: done, done: done, failed: failed } }
+terminal: [done, failed]
+observe: { categories: [graph.run, graph.unit] }

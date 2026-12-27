@@ -5,9 +5,9 @@ import { designGenProvider, type DesignGenPorts } from '../../graph-runner/genjo
 import { SubmitRefused } from '../../graph-runner/gen-job.js';
 
 type Order = { id: string; ask: string; jobId?: string; began: string; previous?: string };
-type Scope = { root: string; project: string; board: string; person: string };
+type Scope = { root: string; project: string; board: string; person: string; space?: string };
 const uuid = /^[a-f0-9-]{36}$/;
-const folder = (scope: Scope) => join(scope.root, 'design-generation', 'board-orders', createHash('sha256').update(JSON.stringify([scope.project, scope.board, scope.person])).digest('hex'));
+const folder = (scope: Scope) => join(scope.root, 'design-generation', 'board-orders', createHash('sha256').update(JSON.stringify(scope.space ? [scope.project, scope.board, scope.person, scope.space] : [scope.project, scope.board, scope.person])).digest('hex'));
 const file = (scope: Scope, id: string) => { if (!uuid.test(id)) throw new Error('Invalid order'); return join(folder(scope), `${id}.json`); };
 function read(scope: Scope, id: string): Order {
   const row = JSON.parse(readFileSync(file(scope, id), 'utf8')) as Order;

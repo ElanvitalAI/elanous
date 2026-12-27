@@ -5,6 +5,7 @@
 // runs of equal colour, text is drawn per cell so a wide character spans exactly two columns.
 
 import type { GhosttyColor, GhosttySnapshot } from './core';
+import { cellWidthOf } from './input';
 
 /** The subset of CanvasRenderingContext2D the renderer uses (a recording fake satisfies it in tests). */
 export interface GhosttyCanvas {
@@ -64,6 +65,25 @@ export function renderGhosttyFrame(ctx: GhosttyCanvas, snapshot: GhosttySnapshot
     ctx.fillStyle = cssColor(snapshot.foreground);
     ctx.fillRect(snapshot.cursorX * cw, (snapshot.cursorY + 1) * ch - 2, (wide ? 2 : 1) * cw, 2);
   }
+}
+
+/** The composing text («ㅎ → 하 → 한») over the cursor cell. It is drawn like the finished text, with the same font, baseline and columns,
+ *  so a syllable does not move when it is finished. */
+export function renderGhosttyPreedit(ctx: GhosttyCanvas, snapshot: GhosttySnapshot, metrics: GhosttyCellMetrics, text: string): void {
+  if (!text) return;
+  const { cellWidth: cw, cellHeight: ch } = metrics;
+  const letters = [...text];
+  const x = Math.max(0, Math.min(snapshot.cols - 1, snapshot.cursorX));
+  const y = Math.max(0, Math.min(snapshot.rows - 1, snapshot.cursorY));
+  const width = letters.reduce((n, letter) => n + cellWidthOf(letter), 0) * cw;
+  ctx.fillStyle = cssColor(snapshot.background);
+  ctx.fillRect(x * cw, y * ch, width, ch);
+  ctx.textBaseline = 'top';
+  ctx.font = `${metrics.fontSize}px ${metrics.fontFamily}`;
+  ctx.fillStyle = cssColor(snapshot.foreground);
+  let column = x;
+  for (const letter of letters) { ctx.fillText(letter, column * cw, y * ch); column += cellWidthOf(letter); }
+  ctx.fillRect(x * cw, (y + 1) * ch - 1, width, 1);
 }
 
 /** The height of the empty rows under the last text (or the cursor): a fresh shell has its prompt in the top rows only.

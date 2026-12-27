@@ -2,7 +2,7 @@ import { organId, organLabel } from '../loop-agent/organ-id.js';
 // Org as config — one declarative map of seats (roles), spaces (leader · advisor · steward) and DUTIES → seat.
 // Source: the `org:` section of the workspace declaration (federation.yaml), merged over DEFAULT_ORG, which
 // reproduces today's hard-wired organization exactly. Every consumer asks `orgDuty(name)` instead of a literal.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { parseDocument } from 'yaml';
@@ -182,11 +182,20 @@ export function orgFilePath(deps: OrgDeps = {}): string | undefined {
   } catch { return undefined; }
 }
 
+/** ORG-READ-ONCE (12-25: one look of the train at one PR asks who may hold a landing for each of some 100 held PRs, and each time the same file was parsed
+ *  again: 10 of its 25 s): what the file says, parsed again only when the file changed. */
+let lastOrgFile: { key: string; raw: Record<string, unknown> | null } | undefined;
+function orgFileSays(path: string): Record<string, unknown> | null {
+  const s = statSync(path), key = `${path} ${s.ino} ${s.size} ${s.mtimeMs} ${s.ctimeMs}`;
+  if (lastOrgFile?.key !== key) lastOrgFile = { key, raw: parseDocument(readFileSync(path, 'utf8')).toJS() as Record<string, unknown> | null };
+  return structuredClone(lastOrgFile.raw?.org === undefined ? null : { org: lastOrgFile.raw.org });
+}
+
 export function loadOrgMap(deps: OrgDeps = {}): { org: OrgMap; path?: string; errors: string[]; declared: boolean } {
   const path = orgFilePath(deps);
   if (!path || !existsSync(path)) return { org: DEFAULT_ORG, errors: [], declared: false };
   try {
-    const raw = parseDocument(readFileSync(path, 'utf8')).toJS() as Record<string, unknown> | null;
+    const raw = orgFileSays(path);
     const section = raw?.org;
     const merged = mergeOrg(section);
     return { ...merged, path, declared: section !== undefined && section !== null };

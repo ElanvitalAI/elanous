@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-STATUS-SEES-THE-WEB-BUILD": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A shared type import triggers the merged build, and a broken main gets one repair while landings continue."
+    }
+  }
+}

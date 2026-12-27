@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -8,6 +8,8 @@ import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { buildUserConfig } from '../../user-config.js';
 import { listLoops } from '../../loops/registry.js';
+import { oldFormText, readGraphFile } from '../../graph-v2/graph-document.js';
+import { weaveFromOldForm } from '../../graph-v2/from-old-form.js';
 import { LogStore } from './log-store.js';
 import { runHorizonWatchTick, type HorizonSample } from './horizon-watch.js';
 
@@ -280,6 +282,30 @@ test('CLI refuses success but still records the sample when standalone sink regi
   } finally { clearTimeout(timeout); }
 }, 60_000);
 
+test.each(['old', 'weave'] as const)('hourly TC graph is readable in %s form', (format) => {
+  const f = fixture();
+  try {
+    const sourcePath = resolve(import.meta.dir, '../../../graphs/log-horizon/log-horizon-watch.yaml');
+    const old = oldFormText(readFileSync(sourcePath, 'utf8'), sourcePath)
+      .replace('graph_id: log-horizon-watch', 'graph_id: horizon-watch-fixture');
+    const converted = weaveFromOldForm(old);
+    expect(converted.notCarried).toEqual([{ path: 'sentinel', word: 'sentinel' }]);
+    const graphDir = mkdtempSync(resolve(import.meta.dir, '../../../graphs/.horizon-watch-test-'));
+    dirs.push(graphDir);
+    symlinkSync(graphDir, join(f.dir, 'graphs'), 'dir');
+    const graphPath = join(graphDir, 'log-horizon-watch.yaml');
+    writeFileSync(graphPath, format === 'old' ? old : converted.text);
+    expect(readGraphFile(graphPath)).toMatchObject({ graph_id: 'horizon-watch-fixture', entry_node: 'sample', terminal_nodes: ['done', 'failed'],
+      nodes: expect.arrayContaining([expect.objectContaining({ node_id: 'sample', kind: 'agent', recipe: 'cmd:log-horizon-sample' })]),
+      edges: [{ from: 'sample', on: 'outcome', map: { ok: 'done', fail: 'failed', error: 'failed' } }] });
+    const configFile = join(f.dir, 'config.json');
+    writeFileSync(configFile, '{}');
+    const loop = listLoops({ root: f.dir, stateRoot: f.stateDir, schedules: [], config: buildUserConfig(configFile) })
+      .find(entry => entry.id === 'horizon-watch-fixture');
+    expect(loop).toMatchObject({ id: 'horizon-watch-fixture', owner: 'TC', trigger: { cron: '23 * * * *', events: ['manual'] }, enabled: false });
+  } finally { f.store.close(); }
+});
+
 test('repository loop inventory reaches the hourly TC graph without enabling it', () => {
   const f = fixture();
   try {
@@ -289,7 +315,7 @@ test('repository loop inventory reaches the hourly TC graph without enabling it'
     const loop = listLoops({ root, stateRoot: f.stateDir, schedules: [], config: buildUserConfig(configFile) })
       .find(entry => entry.id === 'log-horizon-watch');
     expect(loop).toMatchObject({ id: 'log-horizon-watch', owner: 'TC', trigger: { cron: '23 * * * *', events: ['manual'] }, enabled: false });
-    const graph = parseYaml(readFileSync(join(root, 'graphs/log-horizon/log-horizon-watch.yaml'), 'utf8'));
+    const graph = readGraphFile(join(root, 'graphs/log-horizon/log-horizon-watch.yaml'));
     const recipes = parseYaml(readFileSync(join(root, 'graphs/log-horizon/recipes.yaml'), 'utf8'));
     expect(graph).toMatchObject({ graph_id: 'log-horizon-watch', entry_node: 'sample', terminal_nodes: ['done', 'failed'],
       nodes: expect.arrayContaining([{ node_id: 'sample', kind: 'agent', recipe: 'cmd:log-horizon-sample', max_visits: 1 }]),

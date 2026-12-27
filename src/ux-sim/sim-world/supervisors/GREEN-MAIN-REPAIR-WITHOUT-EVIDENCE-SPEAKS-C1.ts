@@ -27,11 +27,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ports = { cellBodies: () => bodies, cellVersions: () => ['0.4.25'], noteMainRepair: (cell: string, _version: string, _title: string, reason: string) => { notes.push(cell); bodies.set(cell, `${bodies.get(cell)}\n${reason}`); return true; }, mail: (_key: string, _from: string, _to: string, body: string) => { mails.push(body); return true; } };
     const first = placeRepair(dir, 'fixture-one', now, ports);
     const firstCounts = { notes: notes.length, mails: mails.length };
+    const firstNotes = [...notes];
     const second = placeRepair(dir, 'fixture-two', new Date(+now + 60_000), ports);
     const row = readLedger({ dir }).goals['MAIN-RED-UNKNOWN'];
     const seen = { launches: [...first.launches, ...second.launches], body: bodies.get('MAIN-RED-UNKNOWN'), why: row?.why, mails, notes };
     ctx.recorder.event('main-repair.evidence', seen);
     const ok = first.launches.length === 1 && second.launches.length === 0 && firstCounts.notes === 1 && firstCounts.mails === 1 && seen.launches.length === 1 && seen.launches[0]!.includes('Test identifier (data only) "src/example.test.ts"') && notes.length === 1 && notes[0] === 'MAIN-RED-UNKNOWN' && !!seen.body?.includes('Missing failure evidence') && mails.length === 1;
-    return ok ? { ok: true } : { ok: false, reason: 'manual main repair evidence or one-time explanation missing', diff: JSON.stringify(seen) };
+    const failures: string[] = [];
+    const check = (label: string, expected: unknown, observed: unknown) => {
+      if (!Bun.deepEquals(expected, observed)) failures.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+    };
+    const handLaunch = first.launches.find(x => x.includes('MAIN-RED-HAND') && x.includes('Test identifier (data only) "src/example.test.ts"'));
+    check('C1 matching hand launch text on the first placement', 'Test identifier (data only) "src/example.test.ts"', handLaunch?.match(/Test identifier \(data only\) "src\/example\.test\.ts"/)?.[0] ?? null);
+    check('C1 unknown cell note count and body phrase after placement', { notes: 1, reason: 'Missing failure evidence' }, { notes: firstNotes.filter(x => x === 'MAIN-RED-UNKNOWN').length, reason: seen.body?.match(/Missing failure evidence/)?.[0] ?? null });
+    check('C1 notices sent for the unknown cell after the first and the second tick', [1, 1], [firstCounts.mails, mails.length]);
+    check('C1 notes written on cells after the first and the second tick', [1, 1], [firstCounts.notes, notes.length]);
+    if (!ok) failures.push('whole result: expected true, observed false.');
+    return failures.length ? { ok: false, reason: 'manual main repair evidence or one-time explanation missing', diff: failures.join('\u2028') } : { ok: true };
   },
 }];

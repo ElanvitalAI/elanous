@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-SCREENS-SPEAK-BOTH-LANGUAGES": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The canvas, board and apply card follow the reader language; a refused value explains itself and an unknown language defaults to English."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-PR-TITLE-IS-THE-GOAL-HEADING": {
+      "expect": "green",
+      "greenSince": "FLEET-PR-TITLE-IS-THE-GOAL-HEADING",
+      "reason": "Fleet shipment uses the goal heading and refuses a missing heading."
+    }
+  }
+}

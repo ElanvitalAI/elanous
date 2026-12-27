@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56555-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #56555 merges origin/main keeping both behaviors, clears proof-only with Changes: tests only, and lands with a same-head green receipt."
+    }
+  }
+}

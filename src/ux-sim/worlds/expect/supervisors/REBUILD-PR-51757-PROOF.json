@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-51757-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-51757",
+      "reason": "GOAL-REPLAN: graph drafts contract revision, second-look brain verifies, contract door writes, and proof gate enforces current contract."
+    }
+  }
+}

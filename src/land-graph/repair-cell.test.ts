@@ -52,6 +52,18 @@ describe('parseRepairCellPolicy', () => {
 });
 
 describe('planRepairCells', () => {
+  test('removed-line repair preserves the named evidence and uses the main-removal rule', () => {
+    const policy = parseRepairCellPolicy(YAML + `  branch-edits-what-main-removed: "Main's removal stays. Bring a line back only if the promise of the pull request's cell needs it."
+`);
+    const evidence = `src/a.ts: ${'x'.repeat(450)}\nThe lines: changed branch line`;
+    const [plan] = planRepairCells([ref(pr(501), 'branch-edits-what-main-removed')].map(r => ({ ...r, why: evidence })), [], new Set(), policy);
+    if (plan?.kind !== 'add') throw new Error('expected repair cell');
+    expect(plan.id).toBe('LAND-REPAIR-501');
+    expect(plan.input.body).toContain(evidence);
+    expect(plan.input.body).toContain("Main's removal stays.");
+    expect(plan.input.body).toContain('only if the promise of the pull request');
+    expect(planRepairCells([ref(pr(501), 'branch-edits-what-main-removed')], [], new Set([plan.id]), policy)[0]?.kind).toBe('skip');
+  });
   for (const legacy of [false, true]) {
     test(`rebuild after policy and branch drift preserves notes (${legacy ? 'legacy' : 'marked'})`, () => {
       const author = { ...ref(pr(502), 'merge-conflict'), rework: true };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-GOALS-OWN-REFUSAL-HOLDS-NO-SERVER": {
+      "expect": "green",
+      "reason": "A goal of level L3 with risk:security4 runs in a child harness on first run and continuation; workspace-requires-child-harness never holds the server, retries once in a child harness, and stops with cause named on the second refusal.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

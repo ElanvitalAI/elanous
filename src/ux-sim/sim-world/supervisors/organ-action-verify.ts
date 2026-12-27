@@ -4,6 +4,7 @@ import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { runAction, type AgentBody, type AgentPorts, type BodyCtx } from '../../../loop-agent/runtime.js';
 import type { SimWorldScenario } from '../types.js';
+import { verifyOrganActionPromise } from './promise-kept-organ-action-verify.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'ORGAN-ACTION-VERIFY',
@@ -27,7 +28,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       statuses.push(result.status);
     }
     ctx.recorder.event('readback-retry-parking', { calls, escalations, statuses });
-    return calls === 3 && escalations === 1 && statuses.join(',') === 'failed,failed,failed,parked'
-      ? { ok: true } : { ok: false, diff: `expected three calls, one escalation and a parked fourth; got ${calls}, ${escalations}, ${statuses.join(',')}` };
+    if (calls !== 3 || escalations !== 1 || statuses.join(',') !== 'failed,failed,failed,parked') {
+      return { ok: false, diff: `expected three calls, one escalation and a parked fourth; got ${calls}, ${escalations}, ${statuses.join(',')}` };
+    }
+    return verifyOrganActionPromise(ctx);
   },
 }];

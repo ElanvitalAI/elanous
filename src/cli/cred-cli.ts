@@ -132,7 +132,7 @@ export function registerCredCommands(program: Command, deps: CredCliDeps): Comma
         const report = readCredentialRenewalReport(deps.renewalVaultDir?.(), deps.now?.());
         if (options.json) output.log(JSON.stringify(report, null, 2));
         else {
-          output.log(`Credential renewal report · ${report.day} UTC · renewed today: ${report.renewedToday}`);
+          output.log(`Credential renewal report · ${report.day} UTC · as of: ${report.asOf} · renewed today: ${report.renewedToday} · needs attention: ${report.needsAttention}`);
           output.log('id\towner\texpires\texpiry\trenewal\tat');
           for (const row of report.credentials) output.log(`${row.id}\t${row.ownerHost}\t${row.expiresAt ?? 'unknown'}\t${row.expiry}\t${row.renewal}\t${row.at ?? 'none'}`);
         }

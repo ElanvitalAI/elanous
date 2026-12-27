@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-58A1CB9C1740BBCC59CC-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-58A1CB9C1740BBCC59CC",
+      "reason": "The homeostasis release scene passes, a failed capsule is placed again, and the conductor harvests a simulated open PR."
+    }
+  }
+}

@@ -46,7 +46,8 @@ export function parsePathRequiredScenesPolicy(text: string): Policy {
   for (const entry of policy.pending ?? []) {
     validateScene(entry?.scene);
     if (!scenes.has(entry.scene) || seen.has(entry.scene) || entry.on_missing !== 'skip-until-present' ||
-        typeof entry.cell !== 'string' || !entry.cell.trim()) {
+        entry.cell !== 'FLEET-E2E-INTEGRATION-SCENE' ||
+        entry.scene !== 'src/ux-sim/sim-world/fleet/capsule-e2e-chain.sim.test.ts') {
       throw new Error(`Invalid pending scene: ${entry.scene}`);
     }
     seen.add(entry.scene);

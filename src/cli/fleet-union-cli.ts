@@ -5,6 +5,9 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { unionImplPolicy } from '../kit/elan-organ/union-impl.js';
 import { appendReceiptRow } from '../kit/receipt/index.js';
 import { liveUnionImplementation, type UnionOptions } from '../kit/elan-organ/union-impl-live.js';
+import { parseUnionSpec } from '../kit/union-spec/schema.js';
+import { chooseUnionPlan, patternPlan, runUnionDocument } from '../kit/union-spec/document.js';
+import type { PatternPorts } from '../kit/union-spec/run.js';
 
 export function readUnionReceipts(root: string) {
   try { return readFileSync(join(root, 'union-receipts.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)); }
@@ -32,6 +35,16 @@ const liveCaptain: Captain = async (system, user) => {
   const { organCaptainVoice } = await import('../loop-agent/v5/elan-organ-run.js');
   return (await organCaptainVoice(unionImplPolicy().profile, 'union-compose')).complete(system, user);
 };
+
+function readUnionFileOption(args: readonly string[]): string | undefined {
+  if (args.length === 0) return undefined;
+  if (args.length === 1 && args[0]!.startsWith('--file=')) {
+    const file = args[0]!.slice('--file='.length);
+    if (file) return file;
+  }
+  if (args.length === 2 && (args[0] === '-f' || args[0] === '--file') && args[1] && !args[1]!.startsWith('-')) return args[1];
+  throw new Error(`unknown union option: ${args.join(' ')}`);
+}
 export function registerFleetUnion(fleet: Command, ports: {
   root(): string; execute: typeof liveUnionImplementation; print(value: unknown): void; captain?: Captain;
   green?: { repo: string; stateRoot?: string; evidenceOf(cell: string): string | undefined };
@@ -39,7 +52,43 @@ export function registerFleetUnion(fleet: Command, ports: {
   root: effectiveInstanceRoot, execute: liveUnionImplementation, print: value => console.log(JSON.stringify(value, null, 2)),
 }) {
   const union = fleet.command('union').description('Plan, run and inspect a capsule union');
-  for (const mode of ['plan', 'run']) union.command(mode)
+  for (const mode of ['plan', 'run'] as const) union.command(mode)
+    .option('--cell <cell>', 'Board cell (legacy live union)')
+    .option('--goal <file>', 'Goal text file')
+    .option('--slices <file>', 'Pre-decomposed member slices as JSON')
+    .option('--hosts <list>', 'Allowed hosts, comma-separated')
+    .option('--avoid <list>', 'Excluded hosts, comma-separated (never relaxed)')
+    .option('--paths <glob>', 'Allowed changed paths')
+    .option('--body <body>', 'One body for every member')
+    .option('--land', 'Also land the PR')
+    .allowUnknownOption()
+    .allowExcessArguments()
+    .description(mode === 'plan' ? 'Print a Union plan; starts nothing' : 'Print and run a Union document')
+    .action(async (opts, command) => {
+      const file = readUnionFileOption(command.args);
+      if (file) {
+        const parsed = parseUnionSpec(readFileSync(file, 'utf8'));
+        if (Array.isArray(parsed)) { ports.print({ ok: false, errors: parsed }); process.exitCode = 1; return; }
+        if (mode === 'plan') { ports.print({ ok: true, plan: patternPlan(parsed), spec: parsed, started: false }); return; }
+        const result = await runUnionDocument(parsed, { now: Date.now, record() {},
+          async launch(request, signal) {
+            const child = await import('../skills/tools/agent.js');
+            const out = await child.dispatchAgent({ description: request.task.description, prompt: request.task.prompt, run_in_background: false }, { awaitResult: true, signal });
+            return { ok: true, output: out.output };
+          },
+        });
+        ports.print({ ok: true, plan: result.plan, record: result.record }); return;
+      }
+      if (!opts.cell) throw new Error('either --file or --cell is required');
+      const list = (value?: string) => value === undefined ? undefined : value.split(',').map(s => s.trim()).filter(Boolean);
+      const options: UnionOptions = { dryRun: mode === 'plan', hosts: list(opts.hosts), avoid: list(opts.avoid), paths: opts.paths, body: opts.body, land: opts.land,
+        units: opts.slices ? JSON.parse(readFileSync(opts.slices, 'utf8')) : undefined };
+      const result = await ports.execute(ports.root(), opts.cell, opts.goal ? readFileSync(opts.goal, 'utf8') : undefined, process.cwd(), options);
+      ports.print(result); if (!result.ok) process.exitCode = 1;
+    });
+  /* The document form above is the canonical door. */
+  /* legacy aliases remain below for callers that used explicit command names. */
+  for (const mode of [] as const) union.command(`${mode}-legacy`)
     .requiredOption('--cell <cell>', 'Board cell')
     .option('--goal <file>', 'Goal text file')
     .option('--slices <file>', 'Pre-decomposed member slices as JSON')
@@ -113,9 +162,11 @@ export function registerFleetUnion(fleet: Command, ports: {
       ports.print(await carryChunk(ports.root(), { at: opts.at, dir: opts.dir, batch: c.batch, captain: c.captain, want: c.want ?? 0, until: Date.now() + minutes * 60_000,
         chunk: c }, row => console.log(JSON.stringify(row))));
     });
-  union.command('receipts').description('Show union receipts and reader counts by chunk, day and maker')
+  union.command('receipts').alias('choose').description('Show union receipts and reader counts by chunk, day and maker')
     .option('--batch <name>', 'Show the measuring chunk in the HQ book')
-    .action((opts: { batch?: string }) => {
+    .option('--job <text>', 'Job description for choosing a pattern plan')
+    .action((opts: { batch?: string; job?: string }) => {
+      if (opts.job !== undefined) { ports.print({ ok: true, plan: chooseUnionPlan(opts.job), started: false }); return; }
       if (opts.batch !== undefined) { ports.print(readGridReceipts(ports.root(), opts.batch)); return; }
       const root = ports.root(), dir = join(root, 'loop-agents', 'grid');
       let files: string[]; try { files = readdirSync(dir).filter(n => /^[\w-]+\.json$/u.test(n)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; files = []; }

@@ -2,17 +2,17 @@
  * RELEASE-TRAFFIC (Cell: SCHEDULER-TO-GRAPH-RUNNER · CEO 11-25 23:5x «release-window traffic control through the graph
  * runner, not by hand»). Command node of graphs/triggers/release-traffic.yaml (`cmd:release-traffic-tick`).
  *
- * The trigger fires on the compound condition (T−2h ∧ rehearsal scheduled/started/passed/failed · publish-confirmed ·
- * lease/host facts · timeout); this node CONVERGES the pregate-slot policy to the phase the facts say, so a re-fire,
+ * The trigger fires on the compound condition and a five-minute load poll. Release-host check slots follow measured
+ * load independently of the release clock; the node still converges the absorb host to the release phase, so a re-fire,
  * a duplicate fire or a restart mid-window is a no-op:
- *   reserve  (now ≥ min(cutAt − 2h, rehearsalAt − 15m), not published) → msb1 slots 1 · aws1 slots 5 (absorb) ·
+ *   reserve  (now ≥ min(cutAt − 2h, rehearsalAt − 15m), not published) → aws1 slots 5 (absorb) ·
  *            absorb capacity checked; a missing live lease → `eln res lease request`-equivalent (planCapacity, local
  *            first; cloud only when RES policy budget already allows it, else a CEO card — never a paid start here)
  *   hold     T−0 through publish; publish slipping past publishAt + 30m → one card, hold until publishAt + 2h
- *   restore  publish confirmed → msb1 back to its baseline (5 if the window was adopted) · update-all once (skipped when
+ *   restore  publish confirmed → absorb host back to its baseline · update-all once (skipped when
  *            the release graph's own update-all step already ran) · aws1 back only if we changed it
  *   abort    release hard-stop + 30m, or publishAt + 2h without publish → restore + card
- * Adopts the current state (msb1 = 1 / aws1 = 5 set by hand) instead of fighting it. At restore, a value changed by
+ * Keeps a hand-set release-host value and adopts the absorb host's current value. At restore, a value changed by
  * hand since our write is LEFT and carded. Every change = one audit row with its undo command. Single-flight lock.
  *
  * 세 얼굴: 관측 = audit.jsonl + one JSON line per run + the registry fire log / 판단 근거 = release.* facts
@@ -21,10 +21,14 @@
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { elanousCliArgv, installedBin } from '../instance/cli-bin.js';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hostsByTag, resourceFacts, tryHostTagSchema, type HostTagSchema, type ResourceFacts } from '../kit/resource-facts/index.js';
 import { liveFacts, type Facts } from '../loops/trigger-facts.js';
+import { probeHost } from '../kit/resource-facts/host-probe.js';
+import { gp } from '../guardian-agent/def.js';
+import { tryAdvisoryFileLock } from '../storage/advisory-file-lock.js';
 
 export const RESERVE_LEAD_MIN = 120;
 export const REHEARSAL_LEAD_MIN = 15;
@@ -67,6 +71,8 @@ export interface TrafficState {
   baseline: Record<string, number | null>; applied: Record<string, number>;
   cards: string[]; leaseRequested: boolean; updateAll: 'pending' | 'done' | 'skipped' | 'failed'; restoredAt?: string;
   fallbackHost?: string | null;
+  /** A durable write intent survives a process ending after the actuator changed the setting. */
+  pending?: { id: string; host: string; from: number | null; to: number; reason: string };
 }
 export interface TrafficDeps {
   root: string; live: boolean; now: () => Date; facts: () => Facts;
@@ -75,6 +81,8 @@ export interface TrafficDeps {
   getSlots: (host: string) => number | null;
   setSlots: (host: string, n: number) => boolean;
   hostUp: (host: string) => boolean;
+  /** Current host load as a fraction of CPU capacity; null means unmeasured. */
+  hostLoad?: (host: string) => number | null;
   /** Ask RES for absorb capacity (local first). Returns a one-line outcome. */
   requestCapacity: (reason: string) => string;
   updateAll: () => boolean;
@@ -160,9 +168,15 @@ export function readAudit(root: string): Array<Record<string, unknown>> {
 /** Single-flight: O_EXCL lock; a lock older than LOCK_STALE_MS (crashed run) is broken. */
 function lock(root: string, now: Date): (() => void) | null {
   const p = join(root, 'release-traffic', '.lock'); mkdirSync(join(root, 'release-traffic'), { recursive: true });
-  try { if (existsSync(p) && Date.now() - statSync(p).mtimeMs > LOCK_STALE_MS) unlinkSync(p); } catch { /* raced */ }
-  try { closeSync(openSync(p, 'wx')); } catch { return null; }
-  return () => { try { unlinkSync(p); } catch { /* gone */ } };
+  // The kernel-owned guard cannot expire while a live run is slow. Keep the legacy
+  // marker for older runners; only inspect or reclaim it while holding the guard.
+  const guard = tryAdvisoryFileLock(`${p}.arbiter`);
+  if (!guard) return null;
+  try {
+    try { if (existsSync(p) && Date.now() - statSync(p).mtimeMs > LOCK_STALE_MS) unlinkSync(p); } catch { /* raced */ }
+    try { closeSync(openSync(p, 'wx')); } catch { guard(); return null; }
+    return () => { try { unlinkSync(p); } catch { /* gone */ } finally { guard(); } };
+  } catch (error) { guard(); throw error; }
 }
 
 /** The phase the facts say. Pure. */
@@ -188,25 +202,74 @@ export function trafficTick(d: TrafficDeps): TickResult {
   const now = d.now(); const f = d.facts(); const v = typeof f['release.version'] === 'string' ? f['release.version'] as string : null;
   const { phase, why, slipCard } = decidePhase(f, now);
   const changes: string[] = []; const cards: string[] = [];
-  if (!v) return { outcome: 'ok', phase, version: null, changes, cards, why };
   const unlock = lock(d.root, now);
   if (!unlock) return { outcome: 'busy', phase, version: v, changes, cards, why: 'another run holds the lock (single-flight)' };
   try {
-    const st: TrafficState = loadTrafficState(d.root, v) ?? { version: v, phase: 'idle', adopted: [], baseline: {}, applied: {}, cards: [], leaseRequested: false, updateAll: 'pending' };
+    const key = v ?? '_no-release';
+    const empty = (version: string): TrafficState => ({ version, phase: 'idle', adopted: [], baseline: {}, applied: {}, cards: [], leaseRequested: false, updateAll: 'pending' });
+    const st = loadTrafficState(d.root, key) ?? empty(key);
+    const hostKey = '_host-load';
+    const loadedHostState = loadTrafficState(d.root, hostKey);
+    const hostState = loadedHostState ?? empty(hostKey);
+    const pathOf = (state: TrafficState) => statePath(d.root, state === hostState ? hostKey : key);
     const owner = d.owner();
-    const cardOnce = (id: string, body: string) => {
-      if (st.cards.includes(id)) return; st.cards.push(id); cards.push(body);
+    const cardOnce = (id: string, body: string, state = st) => {
+      if (state.cards.includes(id)) return; state.cards.push(id); cards.push(body);
       if (d.live) d.card(`[release-traffic ${v}] ${body}`, owner);
     };
+    if (existsSync(statePath(d.root, hostKey)) && (!loadedHostState || !Array.isArray(hostState.cards)
+      || !hostState.applied || typeof hostState.applied !== 'object' || Array.isArray(hostState.applied)
+      || !hostState.baseline || typeof hostState.baseline !== 'object' || Array.isArray(hostState.baseline))) {
+      const message = 'Cannot read the release host load-control state; keeping check slots unchanged.';
+      cards.push(message);
+      if (d.live) d.card(`[release-traffic ${v ?? 'host-load'}] ${message}`, owner);
+      return { outcome: 'fail', phase, version: v, changes, cards, why: message };
+    }
     const audit = (row: Record<string, unknown>) => {
       mkdirSync(join(d.root, 'release-traffic'), { recursive: true });
       appendFileSync(auditPath(d.root), `${JSON.stringify({ at: now.toISOString(), version: v, phase, live: d.live, ...row })}\n`);
     };
-    const set = (host: string, to: number, from: number | null, reason: string): boolean => {
+    const reconcile = (state: TrafficState): string | null => {
+      if (!state.pending) return null;
+      const p = state.pending;
+      let current: number | null = null;
+      try { current = d.getSlots(p.host); } catch { /* leave the durable intent for retry */ }
+      if (current === null) {
+        cardOnce(`pending-unreadable-${p.host}`, `Cannot read ${p.host} check slots after an interrupted write; keeping the write intent for retry.`, state);
+        writeJson(pathOf(state), state);
+        return `interrupted write to ${p.host} cannot be reconciled`;
+      }
+      if (current === p.to) {
+        state.applied[p.host] = p.to;
+        if (!readAudit(d.root).some(row => row.operationId === p.id && row.ok !== false)) {
+          audit({ operationId: p.id, host: p.host, from: p.from, to: p.to, reason: p.reason, recovered: true,
+            undo: p.from === null ? `eln config unset res.policy.pregateSlots.${p.host}` : `eln config set res.policy.pregateSlots.${p.host} ${p.from}` });
+        }
+      } else if (current !== p.from) {
+        cardOnce(`pending-hand-${p.host}-${current}`, `${p.host} check slots changed during an interrupted write; keeping ${current}.`, state);
+        delete state.applied[p.host];
+      }
+      delete state.pending;
+      writeJson(pathOf(state), state);
+      return null;
+    };
+    const reconcileError = reconcile(hostState) ?? reconcile(st);
+    if (reconcileError) return { outcome: 'fail', phase, version: v, changes, cards, why: reconcileError };
+    const set = (host: string, to: number, from: number | null, reason: string, state = st): boolean => {
+      if (state.pending) return false;
+      if (d.live) {
+        state.pending = { id: randomUUID(), host, from, to, reason };
+        writeJson(pathOf(state), state);
+      }
       const ok = d.live ? d.setSlots(host, to) : true;
-      audit({ host, key: `res.policy.pregateSlots.${host}`, from, to, reason, ok, shadow: !d.live,
+      audit({ ...(state.pending ? { operationId: state.pending.id } : {}), host, key: `res.policy.pregateSlots.${host}`, from, to, reason, ok, shadow: !d.live,
         undo: from === null ? `eln config unset res.policy.pregateSlots.${host}` : `eln config set res.policy.pregateSlots.${host} ${from}` });
       changes.push(`${host} ${from ?? '∅'}→${to}${d.live ? '' : ' (shadow)'}${ok ? '' : ' FAILED'}`);
+      if (ok && d.live) {
+        state.applied[host] = to;
+        delete state.pending;
+        writeJson(pathOf(state), state);
+      }
       return ok;
     };
     // HOSTS-FROM-REGISTRY-TAGS: the two hosts come from the registry tags every tick (a retire moves them · no constant).
@@ -219,11 +282,56 @@ export function trafficTick(d: TrafficDeps): TickResult {
     const offlineHosts: string[] = [];
     let localFallbackOrder: string[] = [];
     let fallbackHost: string | null = st.fallbackHost ?? null;
+    if (th.release) {
+      // Transfer a previous release-window write once, retaining its original baseline.
+      if (st.applied[RELEASE_HOST] !== undefined) {
+        if (hostState.applied[RELEASE_HOST] === undefined) {
+          hostState.applied[RELEASE_HOST] = st.applied[RELEASE_HOST]!;
+          hostState.baseline[RELEASE_HOST] = st.baseline[RELEASE_HOST] ?? null;
+          writeJson(pathOf(hostState), hostState);
+        } else if (hostState.applied[RELEASE_HOST] !== st.applied[RELEASE_HOST] || (hostState.baseline[RELEASE_HOST] ?? null) !== (st.baseline[RELEASE_HOST] ?? null)) {
+          cardOnce(`migration-conflict-${RELEASE_HOST}`, `${RELEASE_HOST} has conflicting recorded slot baselines; keeping its check slots unchanged.`, hostState);
+          writeJson(pathOf(hostState), hostState);
+          return { outcome: 'fail', phase, version: v, changes, cards, why: `conflicting slot baselines for ${RELEASE_HOST}` };
+        }
+        delete st.applied[RELEASE_HOST]; delete st.baseline[RELEASE_HOST];
+        writeJson(pathOf(st), st);
+      }
+      let load: number | null = null;
+      try { load = d.hostLoad?.(RELEASE_HOST) ?? null; } catch { /* unknown is not idle */ }
+      const limit = gp('host_load_per_cpu_max');
+      let current: number | null = null;
+      try { current = d.getSlots(RELEASE_HOST); } catch { /* unreadable is not an empty setting */ }
+      const applied = hostState.applied[RELEASE_HOST];
+      const baseline = hostState.baseline[RELEASE_HOST];
+      if (load !== null && Number.isFinite(load) && load >= 0 && Number.isFinite(limit) && limit > 0)
+        hostState.cards = hostState.cards.filter(id => id !== `load-unreadable-${RELEASE_HOST}`);
+      if (current !== null) hostState.cards = hostState.cards.filter(id => id !== `slots-unreadable-${RELEASE_HOST}`);
+      if (load === null || !Number.isFinite(load) || load < 0 || !Number.isFinite(limit) || limit <= 0) {
+        cardOnce(`load-unreadable-${RELEASE_HOST}`, `Cannot read load for ${RELEASE_HOST}; keeping its check slots unchanged.`, hostState);
+        failed = true; failures.push(`load for ${RELEASE_HOST} is unmeasured`);
+      } else if (current === null) {
+        cardOnce(`slots-unreadable-${RELEASE_HOST}`, `Cannot read check slots for ${RELEASE_HOST}; leaving them unchanged.`, hostState);
+        failed = true; failures.push(`check slots for ${RELEASE_HOST} are unmeasured`);
+      } else if (applied !== undefined && current !== applied) {
+        cardOnce(`hand-${RELEASE_HOST}-${current}`, `${RELEASE_HOST} check slots changed by hand; keeping ${current}.`, hostState);
+      } else if (load > limit && current > RESERVE[RELEASE_HOST]!) {
+        if (applied === undefined) hostState.baseline[RELEASE_HOST] = current;
+        if (!set(RELEASE_HOST, RESERVE[RELEASE_HOST]!, current, `host overloaded (${load})`, hostState)) { failed = true; failures.push(`set ${RELEASE_HOST} after overload failed`); }
+      } else if (load <= limit && applied !== undefined && baseline != null) {
+        if (current === baseline || set(RELEASE_HOST, baseline, current, `host load recovered (${load})`, hostState)) {
+          delete hostState.applied[RELEASE_HOST]; delete hostState.baseline[RELEASE_HOST];
+        } else { failed = true; failures.push(`restore ${RELEASE_HOST} after load recovery failed`); }
+      }
+      writeJson(pathOf(hostState), hostState);
+    }
+    if (!v) return { outcome: failed ? 'fail' : 'ok', phase, version: null, changes, cards, why: failed ? failures.join('; ') : why };
     if (phase === 'reserve') {
       if (st.phase === 'idle' || !st.phase) st.phase = 'reserve';
       const hostFactsSnapshot = d.hostFacts ? d.hostFacts() : null;
       const absorbLiveness = th.absorb ? assessHostLiveness(ABSORB_HOST, hostFactsSnapshot, d.hostUp) : { live: false, reason: 'no host tagged role:release-absorb in the registry' };
       const desiredReserve: Record<string, number> = { ...RESERVE };
+      if (th.release) delete desiredReserve[RELEASE_HOST];
       if (!absorbLiveness.live) {
         offlineHosts.push(ABSORB_HOST);
         if (th.absorb) desiredReserve[ABSORB_HOST] = 0;
@@ -351,6 +459,7 @@ export function liveTrafficDeps(input: { live: boolean; root: string; stateRoot:
     getSlots: (host) => { const r = eln(['config', 'get', `res.policy.pregateSlots.${host}`]); const n = Number(String(r.stdout).trim()); return r.status === 0 && String(r.stdout).trim() !== '' && Number.isFinite(n) ? n : null; },
     setSlots: (host, n) => eln(['config', 'set', `res.policy.pregateSlots.${host}`, String(n)]).status === 0,
     hostUp: (host) => spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, 'true'], { timeout: 15_000 }).status === 0,
+    hostLoad: (host) => { const p = probeHost(host); return p.reachable && p.load1 != null && p.ncpu != null && p.ncpu > 0 ? p.load1 / p.ncpu : null; },
     requestCapacity: (reason) => { const r = eln(['res', 'lease', 'request', '--ram', '64G', '--ttl', '6h', '--requester', 'REL', '--reason', reason], 120_000); return `${r.status === 0 ? 'ok' : 'fail'}: ${String(r.stdout || r.stderr).trim().split('\n')[0] ?? ''}`; },
     // ELANOUS_TRAFFIC_UPDATE_ALL overrides the command (test universe: «true»).
     updateAll: () => { const [c, ...a] = (process.env.ELANOUS_TRAFFIC_UPDATE_ALL ?? `${installedBin('els')} update-all`).trim().split(/\s+/); return spawnSync(c!, a, { encoding: 'utf8', timeout: 1_800_000 }).status === 0; },
@@ -370,10 +479,10 @@ export function runTrafficNode(ctx: Ctx, deps?: TrafficDeps): Record<string, unk
   const root = live ? join(seatState, 'RES', 'graph-state') : (input.shadowDir ?? join(stateRoot, 'loops', 'shadow', 'release-traffic'));
   const r = trafficTick(deps ?? liveTrafficDeps({ live, root, stateRoot, seatState }));
   mkdirSync(join(stateRoot, 'loops'), { recursive: true });
-  if (r.outcome !== 'fail') appendFileSync(join(stateRoot, 'loops', 'release-traffic.jsonl'), `${JSON.stringify({ goal: 'met', window: input.window ?? 'manual', live, phase: r.phase, version: r.version, changes: r.changes })}\n`);
+  if (r.outcome === 'ok') appendFileSync(join(stateRoot, 'loops', 'release-traffic.jsonl'), `${JSON.stringify({ goal: 'met', window: input.window ?? 'manual', live, phase: r.phase, version: r.version, changes: r.changes })}\n`);
   // a fail says why AND where it looked (the resolved state root · the CLI it spawned)
   const why = r.outcome === 'fail' ? `${r.why} · stateRoot ${stateRoot} · eln ${elnArgv().join(' ')}` : r.why;
-  return { ...r, why, outcome: r.outcome === 'busy' ? 'ok' : r.outcome, live, stateRoot };
+  return { ...r, why, outcome: r.outcome === 'busy' ? 'fail' : r.outcome, live, stateRoot };
 }
 
 if (import.meta.main) {

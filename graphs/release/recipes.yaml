@@ -140,6 +140,9 @@ verify:
 traffic-verify-complete:
   command: 'bun scripts/release-loop/traffic-node.ts traffic-verify-complete'
   timeout_ms: 30000
+release-outside-update-check:
+  command: 'bun scripts/release-loop/release-outside-update-check-node.ts'
+  timeout_ms: 600000
 pwa-formal-update:
   command: 'bun scripts/release-loop/pwa-formal-update-node.ts'
   timeout_ms: 1800000

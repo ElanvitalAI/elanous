@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SHORT-LIMIT-RESTS-SECONDS": {
+      "expect": "green",
+      "greenSince": "SHORT-LIMIT-SHUTS-NO-ACCOUNT",
+      "reason": "The account answers again after seconds and is not asked for more turns at once than it takes."
+    },
+    "supervisors/SHORT-LIMIT-NEW-ONE-GOES-ELSEWHERE": {
+      "expect": "green",
+      "greenSince": "SHORT-LIMIT-SHUTS-NO-ACCOUNT",
+      "reason": "A new conversation takes another account. Until 12-26 the refused one stayed and waited; now it goes there too and stays, because 52 bodies waited on one slow account with three almost idle (CROWDED-ACCOUNT-HANDS-OVER)."
+    },
+    "supervisors/SHORT-LIMIT-NUMBER-ENDS": {
+      "expect": "green",
+      "greenSince": "SHORT-LIMIT-SHUTS-NO-ACCOUNT",
+      "reason": "The lower number is over after the cooldown."
+    },
+    "supervisors/SHORT-LIMIT-USED-UP-STILL-SHUTS": {
+      "expect": "green",
+      "greenSince": "SHORT-LIMIT-SHUTS-NO-ACCOUNT",
+      "reason": "A used-up window shuts its account as before."
+    },
+    "supervisors/SHORT-LIMIT-NO-ROOM-ELSEWHERE-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CROWDED-ACCOUNT-HANDS-OVER",
+      "reason": "With no other account open the conversation waits on its own."
+    },
+    "supervisors/SHORT-LIMIT-SLOW-ACCOUNT-GETS-FEWER": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CROWDED-ACCOUNT-HANDS-OVER",
+      "reason": "Turns that still run count, so a slow account gets fewer new conversations."
+    },
+    "supervisors/SHORT-LIMIT-CROWDED-AND-FULL-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CROWDED-ACCOUNT-HANDS-OVER",
+      "reason": "A full window waits as before, crowded or not."
+    },
+    "supervisors/SHORT-LIMIT-CROWDED-AND-LOGIN-LOST-WAITS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CROWDED-ACCOUNT-HANDS-OVER",
+      "reason": "A lost login waits as before, crowded or not."
+    },
+    "supervisors/SHORT-LIMIT-LONG-TALK-GOES-ON": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CROWDED-ACCOUNT-HANDS-OVER",
+      "reason": "All words go along; reasoning sealed by the first account does not."
+    }
+  }
+}

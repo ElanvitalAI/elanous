@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: SYSTEM-LANDS-THROUGH-THE-CUT, module: src/ux-sim/sim-world/land/system-lands-through-the-cut.ts }

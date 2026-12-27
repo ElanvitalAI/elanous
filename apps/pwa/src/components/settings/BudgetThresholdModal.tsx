@@ -5,19 +5,14 @@
 //
 // Mounted by SettingsPanel via the BudgetGuardWatcher hook · displays
 // when `GET /v1/budget/status` returns `warning` or `cap-exceeded`. UX
-// follows the §4.4 spec verbatim — 3 radio options with the
-// recommended fallback pre-selected.
+// offers the supported choices with the recommended fallback pre-selected.
 //
 //   💰 You've used $40 of $50 monthly cap (80%)
 //   ◉ Switch to <fallback> tier for the rest of this month
 //   ○ Continue at current tier (may exceed cap)
-//   ○ Use local-only models (cost = $0)
 //   [Apply]  [Adjust cap]
 //
-// "Local-only" in v1 maps to the same fallback tier as "Switch" — true
-// local-only enforcement (`provider = local-only` floor) lands as a
-// follow-up once the tier-resolver gets a hard-floor flag. The radio
-// option is preserved so the spec is matched at the surface level.
+// Do not offer local-only here until the workspace-wide restriction is enforced.
 
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -28,7 +23,7 @@ import {
 } from '@/lib/model-tier-spec';
 import type { BudgetStatus } from '@/lib/budget-status';
 
-export type BudgetThresholdChoice = 'switch' | 'continue' | 'local-only';
+export type BudgetThresholdChoice = 'switch' | 'continue';
 
 export interface BudgetThresholdModalProps {
   status: Exclude<BudgetStatus, 'ok'>;
@@ -39,8 +34,7 @@ export interface BudgetThresholdModalProps {
   /** Pre-selected fallback tier ('budget' by default, see §3.4 M7). */
   recommendedFallback: ModelTier;
   notifyAtPct: number;
-  /** Called with the user's chosen radio + selected fallback (the
-   *  "Switch" / "Local-only" both use the recommended tier today). */
+  /** Called with the user's chosen radio and selected fallback. */
   onApply: (choice: BudgetThresholdChoice, tier: ModelTier) => void;
   onAdjustCap: () => void;
   onDismiss: () => void;
@@ -131,12 +125,6 @@ export function BudgetThresholdModal(props: BudgetThresholdModalProps): React.Re
             label="Continue at current tier (may exceed cap)"
             checked={choice === 'continue'}
             onSelect={() => setChoice('continue')}
-          />
-          <RadioRow
-            id="local-only"
-            label="Use local-only models (cost = $0)"
-            checked={choice === 'local-only'}
-            onSelect={() => setChoice('local-only')}
           />
         </fieldset>
 

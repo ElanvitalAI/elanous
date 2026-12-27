@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-SIDE-QUESTION": {
+      "expect": "green",
+      "reason": "The side question uses the conversation in an independent session, inserts its answer on one press, and leaves a running main turn alone.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

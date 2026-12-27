@@ -6,10 +6,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTestStateRoot } from '../../nexus/paths.js';
+import { openMsgStore } from '../../msg/msg-store.js';
 import { deciderTargets, decideSet, divergingActors, parseLedger, proposalRow, proposalStats, renderShow, showReport, type ObservedRow, type PhaseRow } from './index.js';
 import {
   adoptCalibration, appendRow, measuredOf, requestRecovery, resolveRecovery, cosTick, liveActive, liveAgentDefs, liveCaps, liveFastFromPhase, livePhasePolicy, liveTargetsInForce, liveVerdicts, phaseLedgerPath, phaseTickBegin,
-  liveDeciderTargets, readRows, resourcePlanRow, runDryrunJob, signResourcePlans, standingTargets,
+  liveDeciderTargets, phasePolicies, readRows, resourcePlanRow, runDryrunJob, signResourcePlans, standingTargets,
 } from './live.js';
 import { calibrate, capacityBottleneck, suppressedByRecentReject } from './calibrate.js';
 import { routeCalibration } from './delegate.js';
@@ -119,6 +120,59 @@ describe('NORMAL → ACCEL → budget refusal → until passes → NORMAL', () =
     liveActive(root, T0 + 122 * MIN); // 출처: 내부 문서 `OP-PHASE` §6
     expect(rows().filter(r => r.type === 'expired').length).toBe(1); // once
     expect(liveFastFromPhase(root, T0 + 122 * MIN)).toBeNull(); // 출처: 내부 문서 `OP-PHASE` §6
+  });
+  test('PHASE-ACCEL-EXPIRY-SILENT: a read past until records the expiry; repair off stays silent', () => {
+    set('ACCEL', { land: 20, green: 10, budgets: { or_usd_day: 300 }, untilMs: T0 + 120 * MIN });
+    const before = phasePolicies('GATE-DESK', null, root, T0 + 1 * MIN).scale_slots_max;
+    const judgeBefore = phasePolicies('JUDGE-BUTLER', null, root, T0 + 1 * MIN).scale_max_parallel;
+    expect([before, judgeBefore]).toEqual([27, 12]);
+    const previous = process.env.ELANOUS_PHASE_EXPIRY_SILENT;
+    process.env.ELANOUS_PHASE_EXPIRY_SILENT = '1';
+    try {
+      const quiet = phasePolicies('GATE-DESK', null, root, T0 + 121 * MIN);
+      expect(quiet.scale_slots_max).toBe(8);
+      expect(phasePolicies('JUDGE-BUTLER', null, root, T0 + 121 * MIN).scale_max_parallel).toBe(8);
+      expect(rows().some(r => r.type === 'expired' || r.type === 'expiry-warning')).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.ELANOUS_PHASE_EXPIRY_SILENT;
+      else process.env.ELANOUS_PHASE_EXPIRY_SILENT = previous;
+    }
+    const after = phasePolicies('GATE-DESK', null, root, T0 + 121 * MIN);
+    expect(after.scale_slots_max).toBe(8);
+    expect(phasePolicies('JUDGE-BUTLER', null, root, T0 + 121 * MIN).scale_max_parallel).toBe(8);
+    const written = rows();
+    expect(written.filter(r => r.type === 'expired').length).toBe(1);
+    expect(written.some(r => r.type === 'expiry-warning')).toBe(true);
+    const card = written.find((r): r is Extract<PhaseRow, { type: 'op-card' }> => r.type === 'op-card');
+    expect(card).toBeDefined();
+    expect(card?.mailId).toEqual(expect.any(Number));
+    const store = openMsgStore(join(root, 'msg', 'messages.db'));
+    try {
+      const mail = store.findByProvenanceKey(card!.key);
+      expect(mail?.id).toBe(Number(card!.mailId));
+      expect(mail?.to).toBe(livePhasePolicy().decider);
+    } finally { store.close(); }
+    phasePolicies('GATE-DESK', null, root, T0 + 122 * MIN);
+    expect(rows().filter(r => r.type === 'expired').length).toBe(1);
+    expect(rows().filter(r => r.type === 'op-card').length).toBe(1);
+  });
+  test('PHASE-ACCEL-EXPIRY-SILENT: liveActive expiry warning delivers OP mail via stub without lock re-entry and dedupes', () => {
+    set('ACCEL', { land: 20, green: 10, budgets: { or_usd_day: 300 }, untilMs: T0 + 120 * MIN });
+    const sent: Array<{ key: string; to: string; body: string; decision: boolean }> = [];
+    const mail = (m: { key: string; to: string; body: string; decision: boolean }) => {
+      sent.push(m);
+      return 77;
+    };
+    const res1 = liveActive(root, T0 + 121 * MIN, { write: false, mail });
+    expect(res1.active.phase).toBe('NORMAL');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe(livePhasePolicy().decider);
+    expect(sent[0]!.decision).toBe(false);
+    expect(sent[0]!.key).toBe(`op-phase-expiry:ACCEL:${new Date(T0 + 120 * MIN).toISOString()}`);
+    const card = rows().find((r): r is Extract<PhaseRow, { type: 'op-card' }> => r.type === 'op-card');
+    expect(card?.mailId).toBe(77);
+    liveActive(root, T0 + 122 * MIN, { write: false, mail });
+    expect(sent).toHaveLength(1);
   });
   test('until is cut at the phase max (ACCEL 1700 h)', () => { // 출처: 내부 문서 `OP-PHASE` §6
     const r = set('ACCEL', { untilMs: T0 + 1701 * 60 * MIN }); // 출처: 내부 문서 `OP-PHASE` §6

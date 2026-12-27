@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56762-PROOF": {
+      "expect": "green",
+      "reason": "PR #56762 normalizes legacy params.avoid into avoid_hosts in gate-desk, preserves ops/GATE-DESK-AVOID-NORMALIZE, and clears the proof-only gate.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+# APP-LIST-IS-LOCKED — how far the check goes that asks a made app for its lists without a login (src/works/open-list-check.ts).
+# A person waits for it at the end of a turn, so all of it together has an end; past it the answer is «could not check», never «locked».
+version: 1
+bounds:
+  addresses: 40      # addresses read at most; real apps had 5 to 12 (2026-12-25)
+  total_ms: 45000    # the whole check; it took 0.1 to 14 s on six real apps
+  start_ms: 12000    # until the private copy answers
+  answer_ms: 5000    # one address
+  reading_ms: 30000  # the brain that reads what the app accepts, asked only when the usual request is refused

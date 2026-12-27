@@ -2,34 +2,39 @@
 // 12-23: nine servers held 38,000 of them. Nothing went back for them: a test that is cut off never runs its own clean-up.
 // A folder goes only when its name is one our tests make, it is ours, nothing inside changed for `idle_hours`, no process names it (all of them read),
 // and it holds no repository tied to GitHub, no worktree of another repository, no login or key file and no other disk.
+// CHECK-FOLDER-GOES-WHEN-DONE: a landing check that is cut off leaves a whole checkout. It wrote the commits it was given beside it (`commits`):
+// a checkout that stands on one of them with no file changed or added holds nothing of its own. Any other checkout stays.
 // Whatever cannot be read is kept. 세 얼굴: 관측 = the receipt · 판단 근거 = macrophage-hygiene.yaml `test_folders` · 수복 = the pass.
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import { spawnSync } from 'node:child_process';
 import { readMacProcesses } from './test-folder-processes-mac.js';
 export { readMacProcesses } from './test-folder-processes-mac.js';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { parse } from 'yaml';
 import { DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH } from './hygiene.js';
 import { openDeletionList, type DeletionList } from './listed-first.js';
+import { checkCommitDurable } from './check-durability.js';
 
 export interface TestFolderPolicy { roots: string[]; name_prefixes: string[]; idle_hours: number; max_seconds: number; batch: number }
 export interface TestFolderReceipt { schema: 'test-folders-receipt/1'; at: string; endedAt: string; apply: boolean; seen: number; removed: number; removedBytes: number;
   freeBytesBefore: number; freeBytesAfter: number; kept: Record<string, number>; folders: string[]; /** listed now, removed by a later pass (LISTED-BEFORE-DELETED) */ waiting?: number; stopped?: string; refused?: string; cursor?: string }
 export interface TestFolderDeps { now: () => number; uid: number;
-  /** everything the live processes say: command lines, environments, open files. Throws when it cannot be read. */ inUse: () => string; freeBytes: (path: string) => number }
+  /** everything the live processes say: command lines, environments, open files. Throws when it cannot be read. */ inUse: () => string; freeBytes: (path: string) => number;
+  /** A positive external observation; false or an error means retain. */ durable?: (sha: string) => boolean }
 
 const RUN = 'simkit', RUN_NAME = /^simkit-\d{14}-\d+$/u, RUN_RECEIPT = 'simkit-receipt.json';
 const PLAIN = /^[\w.-]+$/u;
-const LOGIN = /^(?:auth\.json|\.credentials\.json|\.git-credentials|\.netrc|id_(?:rsa|ed25519|ecdsa)|.*\.(?:pem|key))$/iu;
+export const LOGIN = /^(?:auth\.json|\.credentials\.json|\.git-credentials|\.netrc|id_(?:rsa|ed25519|ecdsa)|.*\.(?:pem|key))$/iu;
 const HOUR = 3_600_000; // not-policy: an hour in ms
 
 export function loadTestFolderPolicy(path = DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH): TestFolderPolicy {
   const p = (parse(readFileSync(path, 'utf8')) as { test_folders?: TestFolderPolicy }).test_folders;
   const texts = (v: unknown, ok: RegExp) => Array.isArray(v) && v.length > 0 && v.every(x => typeof x === 'string' && ok.test(x));
-  if (!p || !texts(p.roots, /^\/[\w./-]+$/u) || !texts(p.name_prefixes, /^[\w.-]{6,}-$/u) || ![p.idle_hours, p.max_seconds, p.batch].every(n => Number.isFinite(n) && n > 0)) {
-    throw Error('macrophage-hygiene.yaml test_folders: roots, name_prefixes (6 letters or more, ending in -), idle_hours, max_seconds and batch are needed');
+  if (!p || !texts(p.roots, /^\/[\w./-]+$/u) || !texts(p.name_prefixes, /^[\w.-]{3,}-$/u) || ![p.idle_hours, p.max_seconds, p.batch].every(n => Number.isFinite(n) && n > 0)) {
+    throw Error('macrophage-hygiene.yaml test_folders: roots, name_prefixes (3 letters or more, ending in -), idle_hours, max_seconds and batch are needed');
   }
   return p;
 }
@@ -63,10 +68,56 @@ export function processText(read: ReadProcesses = readHere): string {
 export const liveTestFolderDeps: TestFolderDeps = { now: Date.now, uid: process.getuid?.() ?? -1, inUse: processText,
   freeBytes: p => { const s = statfsSync(p); return Number(s.bavail) * Number(s.bsize); } };
 
+const CHECK = 'elanous-gate-remote-', CHECKOUT = 't';
+/** The checkout of a finished landing check: null = not such a folder. `why` = it holds something of its own. `tracked` = its login-like files that are in the commit. */
+function checkCheckout(dir: string, durable: (sha: string) => boolean): { why: string | null; tracked: Set<string> } | null {
+  const tree = join(dir, CHECKOUT);
+  if (!basename(dir).startsWith(CHECK) || !existsSync(tree)) return null;
+  let objectDir: string | undefined, alternate: string | undefined;
+  const git = (...args: string[]) => {
+    const env: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV, HOME: dir, GIT_OPTIONAL_LOCKS: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: dir };
+    if (objectDir && alternate) { env.GIT_OBJECT_DIRECTORY = objectDir; env.GIT_ALTERNATE_OBJECT_DIRECTORIES = alternate; }
+    if (process.env.PATH !== undefined) env.PATH = process.env.PATH;
+    const r = spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', tree, ...args], { encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 2 ** 20, env }); // not-policy: a bound on one read
+    if (r.status !== 0) throw Error('the checkout could not be read');
+    return r.stdout;
+  };
+  const tracked = new Set<string>(), given = existsSync(join(dir, 'commits')) ? readFileSync(join(dir, 'commits'), 'utf8').split('\n').filter(Boolean) : [];
+  const head = git('rev-parse', 'HEAD').trim();
+  if (!/^[0-9a-f]{40}$/u.test(head)) return { why: 'commit could not be read', tracked };
+  // Only ignored dependency-install trees are disposable; tracked changes and all other ignored files remain protected.
+  const status = git('status', '--porcelain', '-z', '--untracked-files=all', '--ignored');
+  if (status.split('\0').some(row => row && !(row.startsWith('!! ') && /(?:^|\/)node_modules\//u.test(row.slice(3))))) return { why: 'changed or added files', tracked };
+  const safe = (sha: string) => { try { return durable(sha) === true; } catch { return false; } };
+  if (!given.includes(head) || !safe(head)) {
+    const parents = git('rev-list', '--parents', '-n', '1', head).trim().split(' ');
+    // A check-created merge must have exactly the two inputs supplied to this check.
+    if (given.includes(head) || parents.length !== 3 || parents[0] !== head || !parents.slice(1).every(p => given.includes(p) && /^[0-9a-f]{40}$/u.test(p) && safe(p))) {
+      return { why: 'commit durability not verified', tracked };
+    }
+    // Verify that the checkout's merge tree has no additional changes beyond the merge itself.
+    let merge: string, expected: string;
+    try {
+      expected = git('rev-parse', `${head}^{tree}`).trim();
+      alternate = realpathSync(join(tree, git('rev-parse', '--git-path', 'objects').trim()));
+      objectDir = mkdtempSync(join(tmpdir(), 'elanous-merge-verify-'));
+      merge = git('merge-tree', '--write-tree', parents[1]!, parents[2]!).trim();
+    } catch { return { why: 'merge cannot be verified', tracked }; }
+    finally { if (objectDir) { try { rmSync(objectDir, { recursive: true, force: true }); } catch { /* the folder remains for ordinary tmp cleanup */ } } objectDir = undefined; }
+    if (merge !== expected) return { why: 'merge contains additional changes', tracked };
+  }
+  for (const f of git('ls-files', '-z').split('\0')) if (LOGIN.test(basename(f))) tracked.add(join(tree, f));
+  return { why: null, tracked };
+}
+
 /** Why a folder stays, or null. Reads all of it; a part that cannot be read throws. */
-function look(dir: string, now: number, idleMs: number): { why: string | null; bytes: number } {
+function look(dir: string, now: number, idleMs: number, durable: (sha: string) => boolean): { why: string | null; bytes: number } {
   const top = lstatSync(dir), base = realpathSync(dir), todo = [dir];
   let bytes = 0, newest = top.mtimeMs;
+  if (now - newest < idleMs) return { why: 'used lately', bytes };
+  const check = checkCheckout(dir, durable === checkCommitDurable ? sha => checkCommitDurable(sha, { tree: join(dir, CHECKOUT) }) : durable);
+  if (basename(dir).startsWith(CHECK) && !check) return { why: 'checkout or commit missing', bytes };
+  if (check?.why) return { why: check.why, bytes };
   while (todo.length) {
     const d = todo.pop()!, installed = d.includes('/node_modules'), names = readdirSync(d);
     for (const n of names) {
@@ -76,7 +127,7 @@ function look(dir: string, now: number, idleMs: number): { why: string | null; b
       newest = Math.max(newest, s.mtimeMs);
       if (s.isDirectory()) { todo.push(p); continue; }
       if (!s.isFile()) continue;
-      if (!installed && s.size > 0 && LOGIN.test(n)) return { why: 'login or key file', bytes };
+      if (!installed && s.size > 0 && LOGIN.test(n) && !check?.tracked.has(p)) return { why: 'login or key file', bytes };
       if (!installed && n === '.git') {
         const target = readFileSync(p, 'utf8').replace(/^gitdir:/u, '').trim(), at = target.startsWith('/') ? target : join(d, target);
         if (!existsSync(at) || !realpathSync(at).startsWith(`${base}/`)) return { why: 'worktree of another repository', bytes };
@@ -160,7 +211,9 @@ export function runTestFolders(o: { apply: boolean; policy: TestFolderPolicy; li
         const s = lstatSync(dir);
         if (s.isDirectory() && s.uid === deps.uid && !(RUN_NAME.test(basename(dir)) && readdirSync(dir).every(n => n === RUN_RECEIPT))) {
           r.seen++;
-          const { why, bytes } = look(dir, deps.now(), p.idle_hours * HOUR);
+          // Landing-check checkouts have a six-hour minimum even if the general policy is shorter.
+          const idleHours = basename(dir).startsWith(CHECK) ? Math.max(6, p.idle_hours) : p.idle_hours;
+          const { why, bytes } = look(dir, deps.now(), idleHours * HOUR, deps.durable ?? checkCommitDurable);
           if (why) keep(why); else ready.push({ dir, bytes, run });
         }
       } catch { keep('could not be read'); }

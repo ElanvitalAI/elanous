@@ -56,7 +56,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       runEvidence: id => { ran.push(id); return { rc: 0, out: '' }; },
       freshFacts: c => { const pr = Number(/#(\d+)/u.exec(c.evidence!)![1]); return new Map([[pr, facts.get(pr)!]]); },
       decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
-      judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
+      judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: input.sceneReview ? 'return diff === null ? { ok: true } : { ok: false, diff };' : 'seeded' })) }),
       simSummaries: () => disk, prSimSummaries: () => [],
       simSourceAt: (_h, path) => readFileSync(join(REPO, path), 'utf8'),
       expireHolds: () => [], post: (_key, _to, body) => { if (body.includes('NO-ROWS') || body.includes('EMPTY-ROWS')) letters.push(body); return null; }, answerHand: () => null, escalateHand: () => null,

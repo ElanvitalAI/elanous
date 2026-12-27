@@ -225,6 +225,7 @@ interface RunPin {
   readonly creditReason?: CodexCreditSpendReason;
 }
 const pinnedByRun = new Map<string, RunPin>();
+export function _codexRotationPinsForTesting(): string { return JSON.stringify([...pinnedByRun]); }
 /** ⛔ 상한 — 장수 프로세스에서 runId 수만큼 «영구히» 자라면 안 된다(리뷰 should-fix).
  *  넘치면 가장 오래된 것부터 버린다(삽입 순서 = Map 의 순회 순서). 버려도 «재판정»할 뿐이라 안전하다. */
 const PIN_MAX = 256;
@@ -846,9 +847,9 @@ export function fleetNamedCodexAccounts(storePath: string = codexAccountReadStor
 
 /** The accounts a run that named none must use instead of `default` ([] = `default` is open to it here). Past its own line it is closed
  *  even when the others are past theirs: a run that goes on there reaches 100 % and is billed to paid credits. */
-function insteadOfDefault(storePath: string): string[] {
+function insteadOfDefault(storePath: string, observeOnly = false): string[] {
   const others = fleetNamedCodexAccounts(storePath);
-  if (!others.length || !ownerMayUseDefault()) return others;
+  if (!others.length || !ownerMayUseDefault(observeOnly)) return others;
   const home = buildRotationCandidates(storePath, Date.now(), {}).find(c => c.name === 'default')?.home;
   return home && !pinnedAccountExhausted(home, 'default') ? [] : others;
 }
@@ -918,12 +919,12 @@ function callerCodexLogin(env: NodeJS.ProcessEnv, storePath: string): CallerCode
 }
 
 /** Throw when a run would land on `default` though the caller did not name it (CODEX-UNNAMED-NEVER-DEFAULT). */
-function assertDefaultWasNamed(account: string, name: string | undefined, storePath: string, resetting = false): void {
+function assertDefaultWasNamed(account: string, name: string | undefined, storePath: string, resetting = false, observeOnly = false): void {
   if (account !== 'default' || name === 'default') return;
-  const others = insteadOfDefault(storePath);
+  const others = insteadOfDefault(storePath, observeOnly);
   const why = unnamedDefaultRefusalOf({ account, ...(name ? { name } : {}), fleet: others.length > 0, others, resetting });
   if (!why) return;
-  debug.log('llm-policy', 'codex-unnamed-default-refused', { account, name: name ?? null, others, resetting }, { level: 'warn' });
+  if (!observeOnly) debug.log('llm-policy', 'codex-unnamed-default-refused', { account, name: name ?? null, others, resetting }, { level: 'warn' });
   throw new CodexAccountRefusedError(account, why);
 }
 
@@ -933,17 +934,18 @@ function assertDefaultWasNamed(account: string, name: string | undefined, storeP
  */
 export function resolveCodexAccountForRun(
   env: NodeJS.ProcessEnv = process.env,
-  deps: { readonly storePath?: string; readonly counterPath?: string } = {},
+  deps: { readonly storePath?: string; readonly counterPath?: string; readonly observeOnly?: boolean } = {},
 ): CodexAccountResolution {
   const blocked = isSimUniverseAccountRotationBlocked(env);
   const storePath = deps.storePath ?? codexAccountReadStorePath(authStorePath());
   const login = blocked ? { env } : callerCodexLogin(env, storePath);
   let reason: string | undefined;
   const account = decideCodexAccountForRun(login.env, { ...deps, onDecision: (r) => { reason = r; } });
+  if (deps.observeOnly && reason === 'reset-credit-available') throw new CodexAccountRefusedError(account.name, 'reset credit required');
   if (!blocked) {
     // A run pinned to `default` started when it was the only login here; it ends on the account it began with.
-    if (reason !== 'pinned') assertDefaultWasNamed(account.name, login.name, storePath, reason === 'reset-credit-available');
-    assertCodexAccountAllowed(account.name);
+    if (reason !== 'pinned') assertDefaultWasNamed(account.name, login.name, storePath, reason === 'reset-credit-available', deps.observeOnly);
+    assertCodexAccountAllowed(account.name, undefined, deps.observeOnly);
   }
   return account;
 }
@@ -953,7 +955,7 @@ function decideCodexAccountForRun(
   /** ⛔ 「설정을 우회하는 노브」를 두지 않는다(리뷰 must-fix) — 종전 `rotationEnabled` 는
    *  아무도 안 주면서 «config 를 덮을 수 있는» 인자였다. 그런 인자는 수용 기준을 스스로 깬다.
    *  ⊕ `now` 도 아무도 안 주는 죽은 계약이라 지웠다. 남는 것은 «테스트 격리»뿐이다. */
-  deps: { readonly storePath?: string; readonly counterPath?: string; readonly onDecision?: (reason: string) => void } = {},
+  deps: { readonly storePath?: string; readonly counterPath?: string; readonly observeOnly?: boolean; readonly onDecision?: (reason: string) => void } = {},
 ): CodexAccountResolution {
   // ⛔ 「이름만 주고 홈을 안 준」 경우를 정본 기록으로 메운다 — 안 그러면 조용히 default 로 떨어지고
   //   관측은 `explicit` 이라 말한다(2026-08-11 72차 실측).
@@ -966,27 +968,25 @@ function decideCodexAccountForRun(
   // SIM-RUN-NO-ACCOUNT-ROTATION: sim / fake-LLM runs must never enter real Codex account rotation,
   // touch operational stores/mirrors, consume reset credits, or emit outbound rotation alerts.
   if (isSimUniverseAccountRotationBlocked(env)) {
-    debug.log('oauth.codex-account', 'rotation-blocked-sim-universe', {
+    if (!deps.observeOnly) debug.log('oauth.codex-account', 'rotation-blocked-sim-universe', {
       account: current.name,
       simUniverse: env.ELANOUS_SIM_UNIVERSE === '1',
       uxSimRunId: Boolean(env.ELANOUS_UX_SIM_RUN_ID?.trim()),
       llmMode: env.ELANOUS_LLM_MODE ?? null,
     });
-    observeRotation({ reason: 'disabled' }, current.name);
-    noteCodexBillingDecision(undefined);
+    if (!deps.observeOnly) { observeRotation({ reason: 'disabled' }, current.name); noteCodexBillingDecision(undefined); }
     return current;
   }
   // ⛔⭐ 사람이 «명시»했으면 고정보다 «먼저» 이긴다(결정 ③) — 고정을 읽지도 쓰지도 않는다.
   //   고정이 앞서면, 앞선 호출이 만든 회전 결과가 「명시한 계정」을 덮는다.
-  if (explicit) { observeRotation({ reason: 'explicit' }, current.name); noteCodexBillingDecision(undefined); return current; }
+  if (explicit) { if (!deps.observeOnly) { observeRotation({ reason: 'explicit' }, current.name); noteCodexBillingDecision(undefined); } return current; }
   // ⛔⭐⭐⭐ 설정 판정이 «핀보다 먼저»다(리뷰 must-fix).
   //   핀을 먼저 보면, 같은 런에서 이미 회전·핀된 뒤 설정이 false 로 바뀌어도
   //   ***계속 회전 계정을 돌려준다*** — 「config false 로만 꺼진다」가 핀 경유로 깨진다.
   const rotationConfig = readCodexAccountRotationConfig(configReader);
   const enabled = rotationConfig.enabled;
   if (!enabled) {
-    observeRotation({ reason: 'disabled', disabledProvenance: rotationConfig.state }, current.name);
-    noteCodexBillingDecision(undefined);
+    if (!deps.observeOnly) { observeRotation({ reason: 'disabled', disabledProvenance: rotationConfig.state }, current.name); noteCodexBillingDecision(undefined); }
     return current;
   }
   // ⛔⭐⭐⭐ 고정은 «런 신원이 있을 때만» 한다.
@@ -1000,9 +1000,8 @@ function decideCodexAccountForRun(
   //   관측 가능해야 한다(도움말·신규 설치 진단). 실지출 일일 1회 알림은 이 경로를 아예 안 지난다 —
   //   `credit-spend-start` 는 계정이 있는 판정에서만 나오므로 보존된다.
   if (listCodexAccountsInStore(path).length === 0 && listCodexAccountsInStore(codexOwnerMirrorAuthPath()).length === 0) {
-    debug.log('oauth.codex-account', 'no-accounts', { storePath: path, account: current.name, explicit, enabled });
-    observeRotation({ reason: 'no-accounts' }, current.name);
-    noteCodexBillingDecision(undefined);
+    if (!deps.observeOnly) debug.log('oauth.codex-account', 'no-accounts', { storePath: path, account: current.name, explicit, enabled });
+    if (!deps.observeOnly) { observeRotation({ reason: 'no-accounts' }, current.name); noteCodexBillingDecision(undefined); }
     return current;
   }
   // ⛔ 핀 키에 «스토어 경계»를 넣는다 — 같은 런에서 다른 스토어를 조회하면 다른 답이어야 한다
@@ -1035,9 +1034,9 @@ function decideCodexAccountForRun(
         && (pinnedRow ? namedEntryWithoutCredential(pinned.resolution.storeKey, pinnedRow)
           : !loadTokens(pinned.resolution.storeKey, codexOwnerMirrorAuthPath()));
       const unauthorized = isCodexUnauthorized(path, pinned.resolution.storeKey, codexHealthCredential(pinnedRow?.tokens ?? {}));
-      if (!exhausted && !mirrorExpired && !credentialGone && !unauthorized) { deps.onDecision?.('pinned'); noteCodexBillingDecision(pinned.creditReason); return pinned.resolution; }
-      pinnedByRun.delete(runKey);
-      debug.log('oauth.codex-account', 'pin-released',
+      if (!exhausted && !mirrorExpired && !credentialGone && !unauthorized) { deps.onDecision?.('pinned'); if (!deps.observeOnly) noteCodexBillingDecision(pinned.creditReason); return pinned.resolution; }
+      if (!deps.observeOnly) pinnedByRun.delete(runKey);
+      if (!deps.observeOnly) debug.log('oauth.codex-account', 'pin-released',
         { account: pinned.resolution.name, why: credentialGone ? 'credential-missing' : unauthorized ? 'unauthorized' : mirrorExpired ? 'mirror-expiring' : 'threshold-reached' }, { level: 'warn' });
     }
   }
@@ -1051,7 +1050,7 @@ function decideCodexAccountForRun(
 
   const creditPace = rotationCreditPace(candidates, now);
   const creditsGrant = rotationCreditsGrant(candidates);
-  const fleetNamed = explicit ? [] : insteadOfDefault(path);
+  const fleetNamed = explicit ? [] : insteadOfDefault(path, deps.observeOnly);
   const accountOrder = fleetNamed.length ? orderWithoutDefault(accountOrderFromConfig(), fleetNamed) : accountOrderFromConfig();
   const decision = decideCodexRotation({
     current,
@@ -1076,6 +1075,7 @@ function decideCodexAccountForRun(
     creditPace,
   });
   deps.onDecision?.(decision.reason);
+  if (deps.observeOnly) return applyRotation(current, decision);
   observeCodexCreditsStep(creditsGrant, decision, current.name);
   debug.log('codex.rotation', 'credit-pace', {
     active: creditPace.active,

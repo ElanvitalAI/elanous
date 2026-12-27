@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Send, Paperclip, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { KoreanDictation } from './KoreanDictation';
+import { ChatSnippets, expandSnippet, findSnippet } from './ChatSnippets';
 import { isMetaCommand, META_COMMANDS } from '@/lib/chat-runtime';
 import { SHARE_PREFILL_EVENT, takeSharePrefill } from '@/lib/share-prefill';
 import { useWords } from '@/lib/screen-words';
@@ -23,7 +24,7 @@ import { debugLog } from '@/lib/debug';
 import { randomId } from '@/lib/random-id';
 import { createBrowserVoiceRouter } from '@/lib/browser-voice-command';
 import { useIsDesktopApp } from './use-stage-link';
-import { parseFillRequest, parseScreenCommand, submitDictatedScreenTask, type ScreenChatGate } from '@/lib/chat-screen-gate';
+import { parseFillRequest, parseNotepadRequest, parseScreenCommand, submitDictatedScreenTask, type ScreenChatGate } from '@/lib/chat-screen-gate';
 
 const INPUT_PERSIST_DEBOUNCE_MS = 300;
 const EMPTY_ATTACHMENTS: AttachmentMeta[] = [];
@@ -137,6 +138,8 @@ function detectTrailingToken(value: string, trigger: '@' | '$'): string | null {
 interface Props {
   onSubmit: (text: string) => void;
   disabled?: boolean;
+  /** More buttons beside attach and dictation. */
+  tools?: ReactNode;
   /** WT-N-1b/2b — pending attachment queue rendered as removable chips
    *  above the textarea. Source of truth lives in ChatLayout so submit
    *  can drain the queue atomically with the user text. */
@@ -153,13 +156,15 @@ interface Props {
    *  AcpConnection.send('elanous/skills/list', ...) 으로 wire. */
   onListSkills?: (query: string) => Promise<{ entries: SkillPickerEntry[] }>;
   /** New shared text from the parent after mount. The id distinguishes repeat actions. */
-  prefill?: { text: string; id: number; replace?: boolean };
+  prefill?: { text: string; id: number; replace?: boolean; restore?: boolean };
   /**
    * DEMO-1121-WEBCHAT-LONG-TEXT — 이 composer 의 챗 턴 응답이 지금 스트리밍 중인가.
    * 주어지면 그 값이 표시를 지배한다(ChatLayout·TerminalChatDock 은 pending 을 전달).
    * 생략 시 제출 직후 자체 락(다음 편집 시작으로 해제)이 폴백으로 표시된다.
    */
   responseActive?: boolean;
+  /** The row above already says that an answer is being written; what is typed now is sent after it. */
+  writing?: boolean;
   /** RTCU-CHAT-VOICE-SCREEN — the host's gate for `:screen <App>: <task>` background runs (disclosure · consent · Esc twice). */
   screenGate?: ScreenChatGate;
 }
@@ -189,6 +194,7 @@ const COMPOSER_FOLD_CHAR_THRESHOLD = 1000;
 export function ChatInput({
   onSubmit,
   disabled,
+  tools,
   attachments = EMPTY_ATTACHMENTS,
   onAttached,
   onRemoveAttachment,
@@ -197,6 +203,7 @@ export function ChatInput({
   onListSkills,
   prefill,
   responseActive,
+  writing = false,
   screenGate,
 }: Props) {
   const t = useWords();
@@ -284,6 +291,7 @@ export function ChatInput({
   const valueRef = useRef(value);
   valueRef.current = value;
   const userEditedRef = useRef(false);
+  const snippetAttemptRef = useRef(0);
 
   // DEMO-1121-WEBCHAT-LONG-TEXT — 긴 초안 폴드 · 응답 스트리밍 표시.
   // foldExpanded: 폴드 프리뷰 펼침 여부. awaitingResponse: responseActive 를
@@ -422,7 +430,7 @@ export function ChatInput({
     if (stash) {
       setValue(stash);
       valueRef.current = stash;
-      toast.success('📥 공유 받음 — 검토 후 보내세요');
+      toast.success(`📥 ${t('Received a share. Check it, then send.')}`);
     }
   }, []);
 
@@ -436,7 +444,7 @@ export function ChatInput({
       if (!stash) return;
       setValue(stash);
       valueRef.current = stash;
-      toast.success('📥 공유 받음 — 검토 후 보내세요');
+      toast.success(`📥 ${t('Received a share. Check it, then send.')}`);
     };
     window.addEventListener(SHARE_PREFILL_EVENT, receiveSharePrefill);
     return () => window.removeEventListener(SHARE_PREFILL_EVENT, receiveSharePrefill);
@@ -446,6 +454,12 @@ export function ChatInput({
     if (!prefill) return;
     // A restored snapshot or user keystroke is already the user's draft.
     // Leave the share handoff in sessionStorage so it can be recovered later.
+    if (prefill.restore) {
+      const restored = valueRef.current ? `${prefill.text}\n${valueRef.current}` : prefill.text;
+      setValue(restored);
+      valueRef.current = restored;
+      return;
+    }
     if (!prefill.replace && (userEditedRef.current || valueRef.current.length > 0)) return;
     setValue(prefill.text);
     valueRef.current = prefill.text;
@@ -514,7 +528,7 @@ export function ChatInput({
     }
     // RTCU-CHAT-VOICE-SCREEN — `:screen <App>: <task>` (typed, or dictated into the draft) starts one background run
     // behind the first-use disclosure; the gate answers with one result card, never a chat turn.
-    const plainFill = !!screenGate && !voiceDraftRef.current && !!parseFillRequest(trimmed) && !attachments.length;
+    const plainFill = !!screenGate && !voiceDraftRef.current && !!(parseFillRequest(trimmed) ?? parseNotepadRequest(trimmed)) && !attachments.length;
     if (screenGate && (voiceDraftRef.current || plainFill || parseScreenCommand(trimmed))) {
       void screenGate.submit({ text: trimmed, via: voiceDraftRef.current ? 'voice' : 'text' })
         .then(result => {
@@ -522,7 +536,11 @@ export function ChatInput({
             setSeatError('A screen task is already running. Your draft is kept; try again when it finishes.');
             return;
           }
-          if (plainFill && result.state === 'ignored') onSubmit(trimmed);
+          if (plainFill && result.state === 'ignored') {
+            void Promise.resolve(onSubmit(trimmed)).then(() => {
+              if (result.notice) screenGate.notify?.(t(result.notice));
+            });
+          }
           if (valueRef.current !== text) return;
           voiceDraftRef.current = false;
           setValue('');
@@ -711,6 +729,34 @@ export function ChatInput({
         e.preventDefault();
         return;
       }
+      if (!e.nativeEvent?.isComposing) {
+        const input = e.currentTarget;
+        const caret = input.selectionStart;
+        const original = input.value;
+        try {
+          const found = input.selectionEnd === caret ? findSnippet(original, caret, window.localStorage) : null;
+          if (found) {
+            e.preventDefault();
+            setSeatError('');
+            const attempt = ++snippetAttemptRef.current;
+            void (async () => {
+              try {
+                const clipboard = found.template.includes('{{clipboard}}') ? await navigator.clipboard.readText() : '';
+                if (attempt !== snippetAttemptRef.current || document.activeElement !== input || valueRef.current !== original || input.selectionStart !== caret || input.selectionEnd !== caret) return;
+                const expanded = expandSnippet(found.template, new Date(), clipboard);
+                const next = original.slice(0, found.start) + expanded.text + original.slice(caret);
+                valueRef.current = next;
+                userEditedRef.current = true;
+                setValue(next);
+                requestAnimationFrame(() => {
+                  if (input.value === next && document.activeElement === input) input.setSelectionRange(found.start + expanded.cursor, found.start + expanded.cursor);
+                });
+              } catch { setSeatError('Could not read the clipboard. Your draft is unchanged.'); }
+            })();
+            return;
+          }
+        } catch { setSeatError('Could not read saved snippets.'); }
+      }
     }
     // Picker priority chain: at > skill > slash > history > send.
     if (atQuery !== null && atItems.length > 0) {
@@ -852,7 +898,7 @@ export function ChatInput({
         </div>
       )}
       {/* DEMO-1121-WEBCHAT-LONG-TEXT — 제출 직후 응답 스트리밍 라인 */}
-      {responseStreaming && (
+      {responseStreaming && !writing && (
         <div
           data-elanous-composer-streaming="1"
           role="status"
@@ -880,7 +926,7 @@ export function ChatInput({
           </div>
           {reverseSearchMatches.length === 0 ? (
             <div className="px-3 py-2 text-xs text-muted-foreground">
-              {value.length === 0 ? 'history 가 비어 있음' : `일치 없음 — '${value}'`}
+              {value.length === 0 ? t('Nothing sent yet') : t('No match: {text}', { text: value })}
             </div>
           ) : (
             <>
@@ -1012,7 +1058,7 @@ export function ChatInput({
             <span className="text-xs font-semibold">{slashFiltered.length}</span>
           </div>
           {slashFiltered.length === 0 ? (
-            <div className="px-3 py-2 text-xs text-muted-foreground">일치하는 명령 없음</div>
+            <div className="px-3 py-2 text-xs text-muted-foreground">{t('No such command')}</div>
           ) : (
             <ul className="divide-y divide-border">
               {slashFiltered.map((cmd, idx) => {
@@ -1075,7 +1121,7 @@ export function ChatInput({
                   <button
                     type="button"
                     onClick={() => onRemoveAttachment(a.id)}
-                    aria-label={`remove ${a.filename}`}
+                    aria-label={t('Remove {name}', { name: a.filename })}
                     className="rounded text-muted-foreground hover:text-rose-500"
                   >
                     <X className="h-3 w-3" />
@@ -1087,14 +1133,20 @@ export function ChatInput({
         </ul>
       )}
       {/* 폰 폭(2026-09-30 실측 390px): 도구 묶음이 한 줄을 다 먹어 입력칸이 손가락 폭으로 줄었다 →
-          좁은 화면에선 도구를 윗줄 전체 폭으로, 입력칸·보내기를 아랫줄로. */}
-      <div className="relative flex flex-wrap items-end gap-2 sm:flex-nowrap">
+          좁은 화면에선 도구를 윗줄 전체 폭으로, 입력칸·보내기를 아랫줄로.
+          The box asks for 160 px, so the column's own width decides, not the window's: beside a terminal it wraps on a wide window too. */}
+      <div className="@container relative flex flex-wrap items-end gap-2">
         {/* WEB-CHAT-MINIMAL-SURFACE (대표 11-17): one attach button (files and photos; the phone offers its camera
             from the same picker). Camera, note, voice memo and provider chips were removed
             (backup tag archive/pwa-pre-minimal-20261117). */}
-        <div className="flex shrink-0 items-center gap-0.5 pb-1" data-elanous-composer-tools>
+        {/* Three buttons wide: a fourth tool goes above them, beside the two-line box, so the box keeps its place. In a narrow column the send button stands in the tools' row and the box has its own: two rows, not three. */}
+        <div className="flex max-w-[8.75rem] shrink-0 flex-wrap-reverse items-center gap-x-0.5 pb-1 @max-[22rem]:max-w-full" data-elanous-composer-tools>
           <FileAttachButton onAttached={onAttached} chatLimits onLocalFiles={onLocalFiles} />
           <KoreanDictation key={sessionId} disabled={disabled || seatPending} onTranscript={async (text) => {
+            if (screenGate && !valueRef.current.trim() && voiceRouter.current({ kind: 'final', text }, desktop).kind === 'browser') {
+              setSeatError('');
+              return;
+            }
             try {
               if (await submitDictatedScreenTask(screenGate, text, valueRef.current)) return;
             } catch {
@@ -1104,7 +1156,9 @@ export function ChatInput({
             voiceDraftRef.current = true;
             setValue((draft) => draft.trim() ? `${draft.trimEnd()} ${text}` : text);
           }} />
+          {tools}
         </div>
+        <ChatSnippets />
         <textarea
           value={value}
           onChange={(e) => {
@@ -1113,16 +1167,16 @@ export function ChatInput({
             setValue(e.target.value);
           }}
           onKeyDown={onKey}
-          placeholder={t('Message Elanous · :help for commands')}
+          placeholder={t(writing ? 'What to send next' : 'Message Elanous · :help for commands')}
           rows={2}
           disabled={disabled || seatPending}
           className={cn(
-            'min-h-[44px] max-h-[180px] min-w-0 flex-1 resize-y rounded-xl border border-input bg-surface-elevated px-3.5 py-2.5 text-sm leading-6 placeholder:text-muted-foreground/80 transition-colors focus:border-ring/60 focus:outline-none focus:ring-2 focus:ring-ring/25',
+            'min-h-[44px] max-h-[180px] min-w-0 shrink grow basis-40 @max-[22rem]:order-1 @max-[22rem]:basis-full resize-y rounded-xl border border-input bg-surface-elevated px-3.5 py-2.5 text-sm leading-6 placeholder:text-muted-foreground/80 transition-colors focus:border-ring/60 focus:outline-none focus:ring-2 focus:ring-ring/25',
             isMeta && 'border-accent text-accent-foreground bg-accent/10',
             disabled && 'opacity-60',
           )}
         />
-        <Button onClick={submit} disabled={disabled || seatPending || (!value.trim() && attachments.length === 0)} size="icon" className="mb-1 rounded-full" aria-label={t('Send')}>
+        <Button onClick={submit} disabled={disabled || seatPending || (!value.trim() && attachments.length === 0)} size="icon" className="mb-1 rounded-full @max-[22rem]:ml-auto" aria-label={t('Send')}>
           <Send className="h-4 w-4" />
         </Button>
       </div>

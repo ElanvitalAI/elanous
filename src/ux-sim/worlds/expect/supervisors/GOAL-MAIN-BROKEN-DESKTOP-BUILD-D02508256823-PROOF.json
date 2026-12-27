@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-BROKEN-DESKTOP-BUILD-D02508256823-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-BROKEN-DESKTOP-BUILD-D02508256823",
+      "reason": "The original frozen installs reproduce the missing React JSX runtime and the repaired clean desktop build succeeds."
+    }
+  }
+}

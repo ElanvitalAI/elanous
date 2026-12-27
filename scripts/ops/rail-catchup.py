@@ -128,12 +128,12 @@ def wanted():
 
 
 sha = None
+installed = None
 try:
     sha = wanted()
     assert re.fullmatch(r'[0-9a-f]{40}', sha)
     event('BLOCKED', 'catchup pending', sha)
     end = time.monotonic() + max(0, a.ssh_wait)
-    installed = None
     while True:
         installed = version()
         if installed or time.monotonic() >= end:
@@ -196,16 +196,15 @@ try:
         raise RuntimeError('rail trigger not registered')
     # Emit returns before the graph child finishes. Only the remote version admits a worker.
     end = time.monotonic() + max(0, a.ssh_wait)
-    while version() != sha:
+    while (installed := version()) != sha:
         if time.monotonic() >= end:
             raise RuntimeError('installed SHA mismatch after rail request')
         time.sleep(min(10, max(0.05, end - time.monotonic())))
-    installed = sha
     if wanted() != sha:
         raise RuntimeError('desired changed during rail')
     event('READY', 'verified', sha, installed)
 except Exception as e:
     reason = str(e)[:200]
-    event('BLOCKED', reason, sha)
+    event('BLOCKED', reason, sha, installed)
     notify(reason)
     sys.exit(1)

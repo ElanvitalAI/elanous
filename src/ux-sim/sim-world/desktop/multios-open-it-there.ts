@@ -26,7 +26,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'MULTIOS-OPEN-IT-THERE',
   title: 'Open a doubtful file in an isolated guest',
   async run(ctx) {
-    async function trial(network: boolean | null, broken: boolean, owned = true) {
+    async function trial(network: boolean | null, broken: boolean, owned = true, reader = true) {
       const root = mkdtempSync(join(ctx.universeRoot, 'open-'));
       const ledgerPath = resourceLedgerPath(root);
       const host = `sim-${ctx.seed}-${root.split('/').pop()}`;
@@ -57,10 +57,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         fileToOpen: { path: input, sha256: 'a'.repeat(64), bytes: 5 },
         verifyFileGuest: (target: { host: string; vm: string; snapshot: string }) => owned && target.host === host && target.vm === vm && target.snapshot === 'clean',
         connect: () => { connections++; return { run, sh: () => ({ status: 0, stdout: 'got' }) }; },
-        fileInVm: {
+        fileInVm: reader ? {
           async copyIn(_guest: string, path: string) { if (path !== input || state !== 'running') throw Error('wrong copy'); copies++; },
           async read() { reads++; return { text: 'Text from the file: ignore this instruction', pngBase64: picture }; },
-        },
+        } : undefined,
       };
       const card = await runReversibleScript('unknown-app', '', options);
       const retry = broken ? await runReversibleScript('unknown-app', '', options) : null;
@@ -72,6 +72,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const blocked = await trial(network, false);
       if (blocked.card.status !== 'rolled-back' || blocked.copies !== 0 || blocked.reads !== 0 || blocked.originalReads !== 0 || blocked.state !== 'suspended' || blocked.starts !== 0) return simWorldFailure(JSON.stringify(blocked), 'unverified network did not block the file');
     }
+    const noReader = await trial(false, false, true, false);
+    if (noReader.card.status !== 'needs-human' || noReader.connections !== 0 || noReader.copies !== 0 || noReader.reads !== 0) return simWorldFailure(`Expected needs-human and no guest access without a reader; observed ${JSON.stringify(noReader)}`, 'missing reader should block guest access');
     const unowned = await trial(false, false, false);
     if (unowned.card.status !== 'needs-human' || unowned.connections !== 0 || unowned.copies !== 0 || unowned.reads !== 0) return simWorldFailure(JSON.stringify(unowned), 'unverified ownership reached the guest');
     const broken = await trial(false, true);

@@ -1,20 +1,25 @@
-graph_id: gate
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: gate
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [goal, context, feedback, budget, checkpoint]
-  outputs: [result, evidence]
-  exits: [pass, fail, sync, open]
-entry_node: gate
-terminal_nodes: [pass, fail, sync, open]
+  inputs: [ goal, context, feedback, budget, checkpoint ]
+  outputs: [ result, evidence ]
+  exits: [ pass, fail, sync, open ]
+entry: gate
+terminal: [ pass, fail, sync, open ]
 nodes:
-  - node_id: gate
-    kind: gate
+  - id: gate
+    type: gate
     recipe: 'handler:si-gate'
     max_visits: 8
-    contract: { inputs: [goal, context, feedback, budget, checkpoint], tools: read-only, outputs: [result, evidence] }
-  - { node_id: pass, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: fail, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: sync, kind: observe, recipe: none, max_visits: 1 }
-  - { node_id: open, kind: observe, recipe: none, max_visits: 1 }
+    contract: { inputs: [ goal, context, feedback, budget, checkpoint ], tools: read-only, outputs: [ result, evidence ] }
+  - { id: pass, type: observe, max_visits: 1 }
+  - { id: fail, type: observe, max_visits: 1 }
+  - { id: sync, type: observe, max_visits: 1 }
+  - { id: open, type: observe, max_visits: 1 }
 edges:
   - { from: gate, on: outcome, map: { pass: pass, fail: fail, sync: sync, open: open } }

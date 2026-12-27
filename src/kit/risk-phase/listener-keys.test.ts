@@ -111,6 +111,7 @@ const PRODUCERS: Record<string, { file: string; text: string; sample: string }> 
   'fleet-spot-idle': { file: 'src/kit/fleet-spot-kpi/index.ts', text: "key:'fleet-spot-idle'", sample: 'fleet-spot-idle:1' },
   'fleet-spot-advised-idle': { file: 'src/kit/fleet-spot-kpi/index.ts', text: "key:'fleet-spot-advised-idle'", sample: 'fleet-spot-advised-idle:1' },
   'hq-or-balance-low': { file: 'graphs/policies/llm/uses.yaml', text: 'incident_key: hq-or-balance-low', sample: 'hq-or-balance-low' },
+  'hq-or-spend-unread': { file: 'src/kit/resource-facts/key-spend.ts', text: "SPEND_UNREAD_INCIDENT = 'hq-or-spend-unread'", sample: 'hq-or-spend-unread' },
 };
 
 test('ratchet: every liaison-map incident event matches a key its producer builds (and the producer still builds it)', () => {

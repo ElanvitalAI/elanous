@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-PUBLIC-TREE-IMPORT-BEFORE-LAND-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The landing ratchet compares both --pre-cut and --changed-files findings against main via --new-since, passing when existing private imports are retained and failing when new desktop imports are introduced."
+    }
+  }
+}

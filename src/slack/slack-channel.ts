@@ -39,7 +39,22 @@ export async function dispatchSlackGraphEvent(message: SlackIncoming, root = eff
         ...(capabilityProviders ? { graphRunOptions: { deps: { capabilityProviders } } } : {}),
       });
     } catch (error) {
-      debug.log('slack.trigger', 'dispatch-failed', { file, reason: error instanceof Error ? error.message : 'unknown' }, { level: 'warn' });
+      const reason = error instanceof Error ? error.message : 'unknown';
+      debug.log('slack.trigger', 'dispatch-failed', { file, reason }, { level: 'warn' });
+      // Do not expose paths or arbitrary graph contents from an exception to the channel.
+      // In particular, the runner checks the human door before creating a run, so
+      // there will be no later run status or connector approval question to see.
+      if (device) {
+        const hint = reason.startsWith("This step needs a person's approval on every path:")
+          ? 'Add a person approval step before every outside-sending step, then try again.'
+          : 'Check the weave and its trigger configuration, then try again.';
+        try {
+          await device.bot.postMessage(message.channel, `The weave could not start. ${hint}`,
+            message.replyThreadTs ? { threadTs: message.replyThreadTs } : {});
+        } catch (reportError) {
+          debug.log('slack.trigger', 'failure-report-failed', { reason: reportError instanceof Error ? reportError.message : 'unknown' }, { level: 'warn' });
+        }
+      }
     }
   }
 }

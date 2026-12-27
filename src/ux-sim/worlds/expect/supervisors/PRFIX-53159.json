@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PRFIX-53159": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PRFIX-53159",
+      "reason": "uninstallRelayAgent removes current and draining generations, relayAgentResident finds current generation without expectStateDir, and startBrainRelay starts standby on g0->g1 with real relayAgentSpec args."
+    }
+  }
+}

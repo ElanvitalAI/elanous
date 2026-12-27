@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-EDGE-PLUGIN-INTERNAL-JOBS-LEAVE-REST-W3
+    module: src/ux-sim/sim-world/supervisors/fu-edge-plugin-internal-jobs-leave-rest-w3.ts

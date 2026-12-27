@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/NEXUS-PORT-LITERAL-LINT": {
+      "expect": "green",
+      "greenSince": "0.4.28 NEXUS-PORT-LITERAL-LINT",
+      "reason": "Rejects PRs adding retired Nexus port 31416 literals in src, scripts, or plist while exempting comments, tests, and fixtures."
+    }
+  }
+}

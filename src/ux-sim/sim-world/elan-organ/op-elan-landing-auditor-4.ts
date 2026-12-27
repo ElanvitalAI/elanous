@@ -7,7 +7,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const MIN = 60_000; const HOUR = 60 * MIN; const T0 = Date.parse('2026-12-09T00:30:00Z');
 const head = (pr: number): string => pr.toString(16).padStart(40, '0');
-const CONFLICT = ['merge-conflict', 'needs-merge'] as const, RATCHET = ['ratchet-preflight', 'ratchet=1'] as const;
+const CONFLICT = ['merge-conflict', 'needs-merge'] as const, PREGATE_RED = ['pregate-red', 'red'] as const, TSC_PREFLIGHT = ['tsc-preflight', 'tsc'] as const;
 
 /** One landing world: its refusals of the last hour, the doors' answers and its incidents. Real: the audit, its memory, the incident ledger. */
 function world(root: string, answer: ActRunner) {
@@ -32,35 +32,40 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'A door that fails two landing audits for one cause is stopped and told once, and only a real answer opens it again',
   async run(ctx) {
     const wrong = (what: string, seen: unknown) => ({ ok: false as const, diff: `${what}: ${JSON.stringify(seen)}` });
-    const repair = (argv: readonly string[]) => argv.slice(0, 3).join(' ') === 'land repair one';
+    const repairGoal = (argv: readonly string[]) => argv.slice(0, 3).join(' ') === 'autopilot goal repair';
 
     // 1. Some repairs go through and one cause stays: only the PR that met it is held back, the others are still ordered.
-    const mixed = world(join(ctx.universeRoot, 'mixed'), argv => (repair(argv) ? (argv[3] === '204' ? { rc: 5, out: 'cell-waiting: nobody runs it' } : { rc: 0, out: 'first in the repair lane' }) : { rc: 0, out: 'posted' }));
+    const mixed = world(join(ctx.universeRoot, 'mixed'), argv => (repairGoal(argv) ? (argv[3] === '204' ? { rc: 5, out: 'cell-waiting: nobody runs it' } : { rc: 0, out: 'first in the repair lane' }) : { rc: 0, out: 'posted' }));
     const seen: string[] = [];
     for (let h = 0; h < 3; h++) {
       const now = T0 + h * HOUR;
-      seen.push(mixed.said(mixed.audit(now, { [211 + h]: CONFLICT, 204: RATCHET })));
+      seen.push(mixed.said(mixed.audit(now, { [211 + h]: PREGATE_RED, 204: TSC_PREFLIGHT }), 'repair-goal'));
       appendRepairRow(join(ctx.universeRoot, 'mixed'), { at: new Date(now + MIN).toISOString(), pr: 211 + h, head: head(211 + h), result: 'repaired', why: 'merged main' });
     }
     ctx.recorder.event('op.landing-door-mixed', { seen, open: mixed.open() });
     if (JSON.stringify(seen) !== JSON.stringify(['204 5 cell-waiting, 211 0 first', '204 5 cell-waiting, 212 0 first', '204 null door-stopped, 213 0 first'])) return wrong('mixed', seen);
-    if (mixed.open() !== 'TC landing-audit-door:repair-one:cell-waiting' || mixed.told.length !== 1) return wrong('mixed incident', { open: mixed.open(), told: mixed.told });
+    if (mixed.open() !== 'TC landing-audit-door:repair-goal:cell-waiting' || mixed.told.length !== 1) return wrong('mixed incident', { open: mixed.open(), told: mixed.told });
 
-    // 2. The lane takes the request and never answers. An early audit reads nothing and asks nothing twice; the answer is still read later.
+    // 2. Decision for RED-ON-MAIN-AFTER-53795: the scene is out of date, not the
+    // product broken. PR 53795 deliberately changed the promise: doors.ts:openAsks
+    // keeps a no-answer request open (doors.ts:44-48, openAsks), and live.ts:113-120
+    // maps one later real lane row to every outstanding request for that head
+    // (repairResults). The stopped-door probe's retries therefore produce three
+    // repaired results, not the old one-result view.
     const silentRoot = join(ctx.universeRoot, 'silent');
-    const silent = world(silentRoot, argv => ({ rc: 0, out: repair(argv) ? 'first in the repair lane' : 'posted' }));
+    const silent = world(silentRoot, () => ({ rc: 0, out: 'posted' }));
     const at = (min: number) => { const a = silent.audit(T0 + min * MIN, { 201: CONFLICT }); return `${silent.said(a)} | ${(a.results ?? []).map(r => r.result).join()} | ${silent.open()}`; };
     const DOOR = 'TC landing-audit-door:repair-one:no-answer';
     const steps = [at(0), at(10), at(70), at(130), at(130 + 6 * 60)];
-    if (JSON.stringify(steps) !== JSON.stringify(['201 0 first |  | ', ' |  | ', '201 0 first | no-answer | ', `201 null door-stopped | no-answer | ${DOOR}`, `201 0 first |  | ${DOOR}`])) return wrong('silent lane', steps);
+    if (JSON.stringify(steps) !== JSON.stringify(['201 0 repair-wake.json |  | ', ' |  | ', '201 0 repair-wake.json | no-answer | ', `201 null door-stopped | no-answer | ${DOOR}`, `201 0 repair-wake.json |  | ${DOOR}`])) return wrong('silent lane', steps);
     appendRepairRow(silentRoot, { at: new Date(T0 + 500 * MIN).toISOString(), pr: 201, head: head(201), result: 'repaired', why: 'merged main' });
     const back = at(130 + 7 * 60);
     ctx.recorder.event('op.landing-door-silent', { steps, back });
-    if (back !== ' | repaired | ' || silent.told.length !== 1) return wrong('the answer', { back, told: silent.told });
+    if (back !== ' | repaired,repaired,repaired | ' || silent.told.length !== 1) return wrong('the answer', { back, told: silent.told });
 
     // 3. A full inbox answers rc 0 and delivers nothing: told again the next hour, then stopped, and open again when it takes mail.
     let full = true;
-    const inbox = world(join(ctx.universeRoot, 'full'), argv => ({ rc: 0, out: repair(argv) ? 'first in the repair lane' : full && argv.includes('RUN-DOCTOR') ? 'receiver saturated · digest only' : 'posted' }));
+    const inbox = world(join(ctx.universeRoot, 'full'), argv => ({ rc: 0, out: full && argv.includes('RUN-DOCTOR') ? 'receiver saturated · digest only' : 'posted' }));
     const notice = (h: number) => inbox.said(inbox.audit(T0 + h * HOUR, { 201: CONFLICT }), 'author-notice');
     const mails = [notice(0), notice(1), notice(2)];
     if (JSON.stringify(mails) !== JSON.stringify(['201 0 receiver', '201 0 receiver', '201 null door-stopped']) || !inbox.open().includes('author-notice:receiver-saturated-run-doctor')) return wrong('full inbox', { mails, open: inbox.open() });

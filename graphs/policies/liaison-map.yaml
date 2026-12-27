@@ -85,7 +85,7 @@ actors:
   #   MEMORY(MEMORY-STEWARD) · TRIGGER(TRIGGER-STEWARD) · HEAL(자원·인프라 능력 복구 — 호스트·디스크·VM·스팟·두뇌 로그인 고장의 «던지고 잊기» 수신 ·
   #   SW·PR 수리 = TC 의 RECOVERY(RUN-DOCTOR) 와 구분). 모두 up: GUARDIAN → els 공간은 upSpace 로 GRD 에 파생 · GUARDIAN 은 up: OP · COS 는 OP 아래 그대로.
   #   옛 주소(행위자 키)는 내부 id 로 남고 aliases 의 한 단어 이름도 같은 주체로 푼다(organ-id.ts) — 우편·원장 안 깨짐.
-  GUARDIAN:       { display: GUARDIAN, space_coordinator: true, kpis: { queued_while_room_min: at_most, local_load_spread: at_most, cap_demand_fill_ratio: at_least, warm_idle_share: at_most, unready_admissions: at_most, spot_share_paid_hours: at_least, vm_spend_month_pace: at_most, fixed_vm_count: at_most, local_first_violations: at_most }, kind: loop, area: 연방 항상성 행동 A(진단 처방 소비·실행 — 조율자 복구 · 인프라 처방) · 자원 · 호스트 · 자원 새너티 A(최대 출력을 위해 호스트·스팟·VM·Pod·LLM 구독 크레덴셜·연료를 늘 정상 상태로 — 상태가 나빠진 자원은 유휴로 빼서 정비 → 점검 → 원위치 순환 · 용량 목표(OP·TC)에 맞춰 늘리고 줄임 · 정비 중에도 총 출력이 목표를 밑돌지 않게 교대 · 지시 12-19 06:3x) · 신병 준비 A(새 스팟·VM·복귀 호스트는 준비 점검 — node·bun·repo·node_modules·ssh — 통과 전 풀 금지 · 골든 이미지 정본 · HOST-READINESS-GATE · 지시 12-19) · 단계 슬롯 크기(착지 슬롯 포함) · 손 풀 규모·배치·새 손 발견 · 머신 요구·현황(자원 문) · 보급관(GUARDIAN-QUARTERMASTER = 임대관·연료관·열쇠지기 병합 · 보급 청구서 who·what·shape·how_many → 몸⊕두뇌 쌍 영수 · supply-contracts.yaml · LAUNCH-ON-LIVE-SUPPLY 영수 발급 주인) · 파이프라인 출력 하락 의심(COS = 수요·우선순위 · GUARDIAN = 공급·집행 · capacity/joint.jsonl), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER, RUN-DOCTOR, COS], deputy: RUN-DOCTOR, primary_kpi: prescription_consume_p50_min, organs: [observe, supply, hygiene, capacity, world], handover: { patrol: RUN-DOCTOR, post: COS }, down: [FED-AUDITOR, ADMIN, MEMORY-STEWARD, TRIGGER-STEWARD, HEAL] }
+  GUARDIAN:       { display: GUARDIAN, space_coordinator: true, kpis: { vm_usd_per_land: at_most, prescription_consume_p50_min: at_most, queued_while_room_min: at_most, local_load_spread: at_most, cap_demand_fill_ratio: at_least, warm_idle_share: at_most, unready_admissions: at_most, spot_share_paid_hours: at_least, vm_spend_month_pace: at_most, fixed_vm_count: at_most, local_first_violations: at_most }, kind: loop, area: 연방 항상성 행동 A(진단 처방 소비·실행 — 조율자 복구 · 인프라 처방) · 자원 · 호스트 · 자원 새너티 A(최대 출력을 위해 호스트·스팟·VM·Pod·LLM 구독 크레덴셜·연료를 늘 정상 상태로 — 상태가 나빠진 자원은 유휴로 빼서 정비 → 점검 → 원위치 순환 · 용량 목표(OP·TC)에 맞춰 늘리고 줄임 · 정비 중에도 총 출력이 목표를 밑돌지 않게 교대 · 지시 12-19 06:3x) · 신병 준비 A(새 스팟·VM·복귀 호스트는 준비 점검 — node·bun·repo·node_modules·ssh — 통과 전 풀 금지 · 골든 이미지 정본 · HOST-READINESS-GATE · 지시 12-19) · 단계 슬롯 크기(착지 슬롯 포함) · 손 풀 규모·배치·새 손 발견 · 머신 요구·현황(자원 문) · 보급관(GUARDIAN-QUARTERMASTER = 임대관·연료관·열쇠지기 병합 · 보급 청구서 who·what·shape·how_many → 몸⊕두뇌 쌍 영수 · supply-contracts.yaml · LAUNCH-ON-LIVE-SUPPLY 영수 발급 주인) · 파이프라인 출력 하락 의심(COS = 수요·우선순위 · GUARDIAN = 공급·집행 · capacity/joint.jsonl), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER, RUN-DOCTOR, COS], deputy: RUN-DOCTOR, primary_kpi: goal_room_wait_min, organs: [observe, supply, hygiene, capacity, world], handover: { patrol: RUN-DOCTOR, post: COS }, down: [FED-AUDITOR, ADMIN, MEMORY-STEWARD, TRIGGER-STEWARD, HEAL] }
   # LAND-STEWARD 는 12-01 기차 매니저 안으로 흡수됐다(graphs/loop-agents/land-steward/RETIRED.yaml · 옛 주소 → TRAIN-MANAGER 전달).
   # RNR-REFRESH-1203: up TC → COS (파이프라인 단계 A 의 둘째 칸 = 용량 주인 COS · lint pipeline-up) · 게이트 수리 뒤 낡은 거절 재평가 = 착지-거부 A
   # Owns GREEN receipt intake (receipt directory events and the train serve catch-up sweep).
@@ -133,6 +133,8 @@ kpi_tree:
     - { stage: 공급-집을 수 있음, owner: BRD, kpi: pickable_per_idle, sign: '+', measure: pickablePerIdle, want: { at_least: $targets.pickable_per_idle } }
     - { stage: 막힘 자가 치유, kpi: block_resolve_p50_min, sign: '-', measure: blockResolveP50Min, want: { at_most: 60 } }
     - { stage: 연방 항상성 복구, kpi: prescription_consume_p50_min, sign: '-', measure: prescriptionConsumeP50Min, want: { at_most: 30 } }
+    - { stage: 자원-자리, owner: GUARDIAN, kpi: goal_room_wait_min, sign: '-', measure: null, want: { at_most: 600 } }   # 자리가 없어 골이 기다린 골·분/시간 · kit/fleet-conductor/room-limits
+    - { stage: 자원-서버돈, owner: GUARDIAN, kpi: vm_usd_per_land, sign: '-', measure: null, want: { at_most: 1 } }   # 착지한 PR 하나에 든 오늘 서버 돈($)
     - { stage: 배정,     kpi: idle_hands_with_ready_cells,  sign: '-', measure: idleHands,      want: { at_most: 0 } }
     - { stage: 배정-함대, owner: DSP, kpi: seat_and_goal_min, sign: '-', measure: null, want: { at_most: 5 } }   # 함대 빈자리와 기다리는 골이 같이 있던 분/시간 · kit/fleet-conductor/seat-wait
     - { stage: 배정-전환, owner: DSP, kpi: hand_switch_p50_min, sign: '-', measure: handSwitchP50, want: { at_most: 3 } }   # 손 전환 지연(PR ready+영수·block → 같은 손 다음 claim) p50 · 10분 넘는 손 = hand-switch-slow 사건 · kit/work-pull/hand-switch
@@ -522,6 +524,18 @@ rnr:
         commands: [eln work next, eln seat assign, eln msg post]
         ledgers: [stage-ledger/assign, release-checklist, seat-registry]
         policies: [graphs/policies/dispatch.yaml, graphs/policies/work-pull.yaml, graphs/policies/seat-assign.yaml, graphs/policies/stage-ledger/assign.yaml]
+    자원-자리:
+      kind: stage
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE
+      R: [GUARDIAN]
+      C: [DSP, FLEET-LEAD]
+      I: [OP]
+      note: 자리가 없어 골이 기다리지 않게 — 자리를 닫은 한도를 골마다 이름으로 적고, 아무도 안 고치는 한도는 수리 하나로 보낸다
+      action_rights:
+        commands: [eln world facts, eln fleet status]
+        ledgers: [resource-facts]
+        policies: [graphs/policies/fleet-conductor.yaml]
     배정-함대:
       kind: stage
       A: DSP
@@ -873,7 +887,7 @@ rnr:
       irreversible: [예산 상한]
       C: [GUARDIAN]
       I: [REVIEW-LOOP, TRAIN-MANAGER]
-      kpis: [lanes_over_target, pending_requests]
+      kpis: [body_end_to_verdict_min, lanes_over_target, pending_requests]
       note: 접수처 = kind 줄·디스패치·수요 → 증설·축소 요청 행(capacity.jsonl) · 수호자 = 서명된 자원 계획·월 예산 안에서 응답·임대 · 예산 상한 = 사람(res-budget.yaml)
       action_rights:
         commands: [eln job status, eln job capacity, eln job dispatch, eln msg post]

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: WEAVE-LAND-UNIT-TEST-READS-BOTH
+    module: src/ux-sim/sim-world/land/weave-land-unit-test-reads-both.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LLM-ACCOUNT-SELF-CHECK-LIVE-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LLM-ACCOUNT-SELF-CHECK-LIVE-REST-U1",
+      "reason": "Live guardian pulse handles synthetic exhausted accounts (including all-exhausted provider switch and unknown fail-closed) and detects no-change capsule termination spikes with the capsule unchanged."
+    }
+  }
+}

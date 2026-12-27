@@ -39,6 +39,7 @@ for (const mode of ['remote', 'relay', 'death', 'timeout', 'exhausted', 'local',
       const entry = join(root, 'fake-cli');
       const seen: string[] = [];
       const failures: string[] = [];
+      const reasons: string[] = [];
       const stalled = mode.includes('deadline');
       const unreachable = mode === 'body-deadline-then-ssh' ? 'body-b' : mode === 'body-ssh-then-deadline' ? 'body-a' : null;
       const unknown = mode === 'body-cap-unknown';
@@ -81,7 +82,7 @@ exec "${process.execPath}" "${root}/save.ts"
         brainChoices: () => host => ({ ok: true, role: 'review', host, id: host, account: host, provider: '', model: '',
           billing: 'subscription', why: 'fixture', skipped: [], failoverLeft: 0 }),
         out: stdout => writeFileSync(join(root, 'log'), stdout),
-        log(event, data) { if (event === 'body-infra') failures.push(String(data.host)); },
+        log(event, data) { if (event === 'body-infra') { failures.push(String(data.host)); reasons.push(String(data.why)); } },
         ssh(host, cmd, opts) {
           if (retained && cmd.includes('tar -cf -')) {
             if (mode === 'body-outbox-pull-failure') return { rc: 255, stdout: Buffer.from('partial') };
@@ -114,7 +115,7 @@ exec "${process.execPath}" "${root}/save.ts"
         slotRoot: join(root, 'slots'), reviewCap: () => 1, resolveRepo: () => ({ root: null, slug: null }),
         spawnReview(args, opts) {
           expect(opts.detached).toBe(true);
-          expect(opts.bin).toEndWith('/review-body.ts');
+          expect(opts.bin).toEndWith('/review-wait.ts');
           done = dispatchReview([...args], { ...opts.env, GH_TOKEN: 'fixture-secret' }, root, ports, async (_, env) => {
             seen.push(env.ELANOUS_REVIEW_HOST!);
             return spawnSync(process.execPath, [join(root, 'save.ts')], { env }).status ?? EX_TEMPFAIL;
@@ -143,7 +144,9 @@ exec "${process.execPath}" "${root}/save.ts"
       if (stalled) {
         expect(exits).toEqual(unreachable ? [124] : [124, 124]);
         const { failureReason } = JSON.parse(readFileSync(log, 'utf8'));
-        expect(failureReason).toContain('time limit');
+        expect(reasons.filter(reason => reason === 'time limit')).toHaveLength(unreachable ? 1 : 2);
+        if (!unreachable) expect(failureReason).toBe('time limit');
+        else expect(failureReason).toContain('time limit');
         expect(failureReason.includes('ssh')).toBe(unreachable !== null);
         for (const host of ['body-a', 'body-b'].filter(h => h !== unreachable)) {
           const pid = Number(readFileSync(join(root, host + '.pid'), 'utf8'));
@@ -192,8 +195,14 @@ exec "${process.execPath}" "${root}/save.ts"
 }
 
 test('the shipped limit leaves a 317 s review room on either attempt, and ends before the loop gives the run up', () => {
-  const limit = loadReviewPlacementPolicy().loopBodyLimitSec!;
-  expect(limit / 2).toBeGreaterThan(317);
+  const policy = loadReviewPlacementPolicy();
+  const limit = policy.loopBodyLimitSec!;
+  const transfer = policy.sshConnectTimeoutSec;
+  const first = Math.floor((limit - transfer) / 2);
+  const second = Math.floor(limit - first - 2 * transfer);
+  expect(first).toBeGreaterThan(317);
+  expect(second).toBeGreaterThan(317);
+  expect(limit).toBeLessThan(15 * 60);
   expect(limit).toBeLessThan(Number(loadCard('review-loop').policies!.no_result_min) * 60);
 });
 

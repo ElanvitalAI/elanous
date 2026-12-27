@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: CORE-FINDINGS-SAME-HEAD-FAIL-HELD
+    module: src/ux-sim/sim-world/land/CORE-FINDINGS-SAME-HEAD-FAIL-HELD.ts

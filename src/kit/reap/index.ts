@@ -29,6 +29,8 @@ export interface Proc {
   readonly ageMs: number;
   readonly cpu: number;
   readonly command: string;
+  readonly cwd?: string;
+  readonly tty?: string;
 }
 
 export interface Registration {

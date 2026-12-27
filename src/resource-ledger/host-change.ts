@@ -524,7 +524,7 @@ export async function reconcilePower(census: { instances: readonly CloudInstance
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const rf = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
     rf.resetResourceFactsCache();
-    const f = rf.resourceFacts({ now });
+    const f = rf.resourceFacts({ now, allowFallback: false });
     return [...f.hosts, ...(f.retiredHosts ?? [])];
   }))();
   const drift = detectPowerDrift({ subjects: powerSubjects({ rows, meter, schema }), instances: census.instances, measured: census.measured, events, meter, policy, now });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NOT-SEEN-PR-COUNTS-TWICE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 NOT-SEEN-PR-COUNTS-TWICE",
+      "reason": "Two consecutive budget-exhausted decide passes record two not-seen rows even with unchanged text; orderPinPlan classifies the twice-skipped PR as a decide-budget victim with a train lane and does not classify a once-skipped PR."
+    }
+  }
+}

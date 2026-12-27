@@ -18,7 +18,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const context = { workdir, artifacts: join(ctx.universeRoot, 'artifacts') };
       const ask = 'deliver: elan-artifact@1 envelope(s) research.notes (facts: source_count) — each artifact file';
       const verbs = resolve(import.meta.dir, '../../../../graphs/units/verbs');
-      const maker = parseGraphTemplateYaml(readFileSync(join(verbs, 'make-doc.yaml'), 'utf8'), 'make-doc.yaml').template;
+      const maker = parseGraphTemplateYaml(readFileSync(join(verbs, 'make-doc.yaml'), 'utf8'), 'make-doc.yaml', join(verbs, 'make-doc.yaml')).template;
       const agent = maker?.nodes.find(node => node.kind === 'agent');
       if (!maker || !agent) return simWorldFailure('Missing maker recipe');
       // Event 1: the maker publishes a document that lacks the required fact.

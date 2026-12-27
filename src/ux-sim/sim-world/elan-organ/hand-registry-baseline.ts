@@ -25,7 +25,7 @@ edges:
     const count = Object.keys(defaultProductionInProcessHandlers()).filter(name => name === 'hand-turn').length;
     let error = '';
     try {
-      await runGraph(graph, { input: { task: 'synthetic hand' }, deps: { root } });
+      await runGraph(graph, { madeByUs: true, input: { task: 'synthetic hand' }, deps: { root } });
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
     }

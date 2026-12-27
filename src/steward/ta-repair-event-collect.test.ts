@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NexusEventBus } from '../nexus/api/event-bus.js';
@@ -7,10 +7,6 @@ import { publishInsideEvent, startInsideEventRelay } from '../nexus/api/inside-e
 import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
 import { updateTaskCard } from '../task-agent/task-hand.js';
 import { collectTaRepairCompleted, parseTaRepairCompleted, startTaRepairEventCollector } from './ta-repair-event-collect.js';
-import { knownGithubCaller } from '../../test/known-github-caller.js';
-
-knownGithubCaller();
-
 const HEAD = 'a'.repeat(40);
 const RUN = 'run-123';
 
@@ -154,6 +150,12 @@ test('inside event bridge dispatches through the Nexus bus without blocking the 
 
 test('separate worker crosses the real relay and real tasks rejudge CLI to consume one repair', async () => {
   const f = fixture();
+  const previousPath = process.env.PATH;
+  const fakeGh = join(f.root, 'gh');
+  const ghLog = join(f.root, 'gh.log');
+  writeFileSync(fakeGh, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(ghLog)}\nexit 1\n`);
+  chmodSync(fakeGh, 0o755);
+  process.env.PATH = `${f.root}:${previousPath ?? ''}`;
   const COMMIT = 'b'.repeat(40);
   const HASH = 'c'.repeat(64);
   const artifactDir = join(f.root, 'pod-artifacts', 'si-test', 'repair');
@@ -203,5 +205,7 @@ test('separate worker crosses the real relay and real tasks rejudge CLI to consu
     expect(state.tasks['ta-one'].repairs[0].status).toBe('applied');
     expect(state.tasks['ta-other'].repairs[0].status).toBe('requested');
     expect(recorded.some(row => row.outcome === 'collected' && row.card === 'ta-one' && row.runId === RUN)).toBe(true);
-  } finally { stopCollector(); stopRelay(); setTestStateRoot(previousRoot ?? null); rmSync(f.root, { recursive: true, force: true }); }
+    // The repair relay assertion remains covered when the unrelated PR diff lookup fails offline.
+    expect(readFileSync(ghLog, 'utf8').trim()).toBe('pr diff 30 --name-only -R o/r');
+  } finally { stopCollector(); stopRelay(); setTestStateRoot(previousRoot ?? null); if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath; rmSync(f.root, { recursive: true, force: true }); }
 }, 30_000);

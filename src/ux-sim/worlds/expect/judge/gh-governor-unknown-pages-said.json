@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GH-GOVERNOR-UNKNOWN-PAGES-SAID": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "GitHub governor request-count guidance includes 모름 n건 for unknown-page calls and omits it when none exist."
+    }
+  }
+}

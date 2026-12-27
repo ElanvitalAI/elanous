@@ -32,7 +32,7 @@ import { livePost } from '../live.js';
 import { pn } from '../policy-context.js';
 // RELEASE-CUT-TRIGGER-OWNER: the cut-due rule, the wake marker and the wake trigger id live in the shared release door
 // (src/release-loop/release-graph-knob.ts) — this body only routes them (PLUGIN-FIRST: no agent-specific functions here).
-import { CUT_WAKE_TRIGGER, cutDueOf, cutWakeMarker, readGraphKnob, type CutDue } from '../../release-loop/release-graph-knob.js';
+import { CUT_WAKE_TRIGGER, cutDueOf, cutWakeMarker, readGraphKnob, rehearsalDueOf, type CutDue, type RehearsalDue } from '../../release-loop/release-graph-knob.js';
 import { hasWouldRunSteps } from '../../release-loop/release-graph-exec.js';
 import { deriveCadenceClock, deriveClockFromPublishAt, evaluateCadenceWaiver, loadReleaseCadencePolicy } from '../../kit/release-cadence/index.js';
 
@@ -61,6 +61,8 @@ export interface ReleaseView {
   readonly yellow: readonly YellowCell[] | null;
   /** RELEASE-CUT-TRIGGER-OWNER: the cut-due version (null = none · absent = not measured). */
   readonly cutDue?: CutDue | null;
+  /** REHEARSAL-STARTS-BY-ITSELF: the next scheduled release whose rehearsal is due (null = none · absent = not measured). */
+  readonly rehearsalDue?: RehearsalDue | null;
   /** false = this version's cut-wake not sent yet · true = sent · absent = not measured (never acts). */
   readonly cutWoken?: boolean;
   /** RELEASE-ROCKET-TICK-WATCHDOG: minutes since the countdown executor last wrote release-graph/last-tick.json (null = never · absent = not measured). */
@@ -87,6 +89,15 @@ export interface ReleaseRocketDeps {
 function tickStalled(v: ReleaseView): boolean {
   if (!v.run?.exists || v.run.done || v.tickAgeMin === undefined) return false;
   return v.tickAgeMin === null || v.tickAgeMin >= pn('tick_stale_min');
+}
+
+/** Another version's cut or publish is currently running (rehearsal waits). */
+function isRehearsalBlocked(v: ReleaseView, rehDue: RehearsalDue | null): string | null {
+  if (!rehDue) return null;
+  if (rehDue.blockedByRun) return rehDue.blockedByRun;
+  if (v.cutDue && v.cutDue.version !== rehDue.version) return v.cutDue.version;
+  if (v.version !== rehDue.version && v.run?.exists && !v.run.done && !v.published) return v.version;
+  return null;
 }
 
 export type MilestoneId = 'rehearsal' | 'cut' | 'publish';
@@ -145,9 +156,16 @@ export function createBody(env: BodyEnv, deps: ReleaseRocketDeps = liveDeps(env.
         facts.push(`노랑 칸 ${v.yellow.length} (크리티컬 ${v.yellow.length - nc.length} · 면제 후보 ${nc.length})`);
       } else facts.push('체크리스트를 읽지 못함 — 면제 제안 없음');
       const due = v.cutDue ?? null;
+      const rehDue = v.rehearsalDue ?? null;
+      const rehBlockedBy = isRehearsalBlocked(v, rehDue);
       if (due) {
         facts.push(`컷 시각 지남 · ${due.version} (컷 ${due.clock.cutAt}) — release.graph.version ${due.graphVersion ?? '없음'}${due.hasRun ? '' : ' · 런 없음'}${due.handCut ? ` · 손 컷 있음(cut.sha ${due.handCut} — 그래프가 이어받음)` : ''}`);
         if (due.graphMode !== 'live') facts.push(`release.graph.mode=${due.graphMode ?? '없음'} — 컷 런 자동 시작 안 함(모드는 OP 손잡이)`);
+      }
+      if (rehDue) {
+        facts.push(rehBlockedBy
+          ? `다음 판 예행 대기 · ${rehDue.version} (예행 ${rehDue.clock.rehearsalAt}) — ${rehBlockedBy} 컷/발행 진행 중`
+          : `다음 판 예행 시각 · ${rehDue.version} (예행 ${rehDue.clock.rehearsalAt} · 컷 ${rehDue.clock.cutAt})`);
       }
       if (tickStalled(v)) facts.push(`발행 그래프 틱 정지 — 마지막 틱 ${v.tickAgeMin === null ? '없음' : `${Math.round(v.tickAgeMin!)}분 전`} (기준 ${pn('tick_stale_min')}분) · 열린 런 ${v.version}`);
       if (v.run?.exists && v.run.steps.cut === 'done') facts.push(`컷 끝 · 이월 ${v.run.rolledOver === true ? '됨' : v.run.rolledOver === false ? '아직' : '모름'} · 깨움 ${v.cutWoken === true ? '보냄' : v.cutWoken === false ? '아직' : '모름'}${v.run.createdBy ? ` · 런 주인 ${v.run.createdBy}` : ''}`);
@@ -157,8 +175,11 @@ export function createBody(env: BodyEnv, deps: ReleaseRocketDeps = liveDeps(env.
       // a cut-due version the view is not on yet (stale knob) whose cut is late counts as one late milestone (the L0 escalates it)
       const dueLate = superseded && !!due && ctx.now.getTime() >= Date.parse(due.clock.cutAt) + pn('grace_min') * 60_000;
       if (dueLate) subjects.push({ id: `${due!.version}:cut`, kind: 'milestone-late', summary: `cut ${due!.clock.cutAt} · 런 없음(release.graph.version ${due!.graphVersion ?? '없음'})`, ageMin: Math.max(0, (ctx.now.getTime() - Date.parse(due!.clock.cutAt)) / 60_000) });
+      const rehDueLate = !!rehDue && !rehBlockedBy && (superseded || rehDue.version !== v.version)
+        && ctx.now.getTime() >= Date.parse(rehDue.clock.rehearsalAt) + pn('grace_min') * 60_000;
+      if (rehDueLate) subjects.push({ id: `${rehDue!.version}:rehearsal`, kind: 'milestone-late', summary: `rehearsal ${rehDue!.clock.rehearsalAt} · 예행 ${pn('grace_min')}분 넘게 안 시작`, ageMin: Math.max(0, (ctx.now.getTime() - Date.parse(rehDue!.clock.rehearsalAt)) / 60_000) });
       const patterns = late.map(m => ({ key: `late:${m.id}`, lesson: `${m.id} 이정표가 늦는 일이 반복된다(${m.why}) — 그 단계의 선행 조건을 시각 전에 미리 본다.` }));
-      return { kpi: v.clock || due ? late.length + (dueLate ? 1 : 0) : null, subjects, facts, ...(patterns.length ? { patterns } : {}) };
+      return { kpi: v.clock || due || rehDue ? late.length + (dueLate ? 1 : 0) + (rehDueLate ? 1 : 0) : null, subjects, facts, ...(patterns.length ? { patterns } : {}) };
     },
     plan(_obs, ctx): PlannedAction[] {
       if (!last) return [];
@@ -170,9 +191,13 @@ export function createBody(env: BodyEnv, deps: ReleaseRocketDeps = liveDeps(env.
         out.push({ action: 'kick-tick', target: last.version, why: `열린 런 ${last.version} · 마지막 틱 ${last.tickAgeMin === null ? '없음' : `${Math.round(last.tickAgeMin!)}분 전`} ≥ ${pn('tick_stale_min')}분 — 실행기 자기 문으로 한 틱` });
       if (!last.published && last.run?.exists && last.run.steps.cut === 'done' && last.run.rolledOver !== false && last.cutWoken === false)
         out.push({ action: 'wake-after-cut', target: last.version, why: `${last.version} 컷 끝 · 이월 ${last.run.rolledOver ? '됨' : '모름'} · 손 전원 다음 판으로 한 번 깨움` });
+      const rehDue = last.rehearsalDue ?? null;
+      const rehBlockedBy = isRehearsalBlocked(last, rehDue);
+      if (rehDue && !rehBlockedBy)
+        out.push({ action: 'start-rehearsal', target: rehDue.version, why: `예행 시각 ${rehDue.clock.rehearsalAt} 도래 · 예행 런 없음` });
       if (!last.clock || (due && due.version !== last.version)) return out; // superseded view: nothing else for the old version
       const ms = milestones(last, ctx.now);
-      if (ms.some(m => m.id === 'rehearsal' && m.state === 'late'))
+      if (ms.some(m => m.id === 'rehearsal' && m.state === 'late') && rehDue?.version !== last.version)
         out.push({ action: 'start-rehearsal', target: last.version, why: `예행 시각 ${last.clock.rehearsalAt} + ${pn('grace_min')}분 지남 · 예행 런 없음` });
       const pub = Date.parse(last.clock.publishAt); const t = ctx.now.getTime();
       const nc = (last.yellow ?? []).filter(c => !c.critical);
@@ -216,9 +241,17 @@ export function createBody(env: BodyEnv, deps: ReleaseRocketDeps = liveDeps(env.
       'start-rehearsal': {
         describe: '시각이 지났는데 안 시작된 예행을 연다(dry-run 부분 · push·publish·tag·rail 없음 · 되돌림: 예행 런 보관)',
         run(target, ctx): ActionResult {
-          if (!last || last.version !== target || !last.clock) return { ok: false, line: `${target}: 지금 판이 아니다` };
-          if (last.rehearsal?.exists) return { ok: false, line: `${target}: 예행 런이 이미 있다` };
-          const r = deps.startRehearsal(target, last.clock, ctx.now);
+          if (!last) return { ok: false, line: `${target}: 발행 상태를 읽지 못함` };
+          const forNext = last.rehearsalDue?.version === target ? last.rehearsalDue : null;
+          if (forNext) {
+            const blockedBy = isRehearsalBlocked(last, forNext);
+            if (blockedBy) return { ok: false, line: `${target}: 다른 판(${blockedBy}) 컷/발행 진행 중 — 예행 대기` };
+          } else {
+            if (last.version !== target || !last.clock) return { ok: false, line: `${target}: 지금 판이 아니다` };
+            if (last.rehearsal?.exists) return { ok: false, line: `${target}: 예행 런이 이미 있다` };
+          }
+          const clock = forNext ? forNext.clock : last.clock!;
+          const r = deps.startRehearsal(target, clock, ctx.now);
           return { ok: r.ok, line: r.line, ref: `release-graph:${target}-rehearsal`, ...(r.ok ? { undo: `archiveRehearsal ${target} (release-graph/${target}-rehearsal → 보관 · 실발행 런은 안 건드림)` } : {}) };
         },
       },
@@ -297,21 +330,34 @@ export function liveDeps(stateRoot: string, card?: AgentCard): ReleaseRocketDeps
         } catch { yellow = null; }
         // RELEASE-CUT-TRIGGER-OWNER: the cut-due version (schedule cutAt passed · not published · knob/run not on it).
         let cutDue: CutDue | null = null;
+        let rehearsalDue: RehearsalDue | null = null;
         try {
           const { releaseLedgerRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
           const { existsSync, readFileSync } = require('node:fs') as typeof import('node:fs');
           const ledgerRoot = releaseLedgerRoot();
           const rows = existsSync(join(ledgerRoot, 'release', 'features.sqlite'))
             ? (require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js')).readSchedules(ledgerRoot) : [];
-          cutDue = cutDueOf({ now, schedules: rows, graph: knob,
-            hasRun: (v) => { try { return !!x.loadRun(stateRoot, v); } catch { return false; } },
-            published: (v) => cv.isPublishedVersion(v, ledgerRoot),
+          const hasRun = (v: string) => { try { return !!x.loadRun(stateRoot, v); } catch { return false; } };
+          const published = (v: string) => cv.isPublishedVersion(v, ledgerRoot);
+          cutDue = cutDueOf({ now, schedules: rows, graph: knob, hasRun, published,
             handCut: (v) => { try { return readFileSync(join(x.releaseHome(v), 'cut.sha'), 'utf8').trim().slice(0, 12) || null; } catch { return null; } } });
-        } catch { cutDue = null; }
+          rehearsalDue = rehearsalDueOf({ now, schedules: rows, hasRun, published,
+            hasRehearsal: (v) => { try { return !!x.loadRun(stateRoot, x.rehearsalKey(v)); } catch { return false; } },
+            otherRunning: (v) => {
+              try {
+                for (const k of x.listRuns(stateRoot)) {
+                  if (k === v || k.endsWith('-rehearsal')) continue;
+                  const r = x.loadRun(stateRoot, k);
+                  if (r && !r.done && !published(r.version)) return r.version;
+                }
+              } catch { /* ignore */ }
+              return null;
+            } });
+        } catch { cutDue = null; rehearsalDue = null; }
         const woken = (() => { try { return (require('node:fs') as typeof import('node:fs')).existsSync(cutWakeMarker(stateRoot, version)); } catch { return undefined; } })();
         // RELEASE-ROCKET-TICK-WATCHDOG: the executor's own heartbeat (rewritten by every tick · the trigger's goal file).
         const tickAgeMin = (() => { try { return (now.getTime() - (require('node:fs') as typeof import('node:fs')).statSync(join(stateRoot, 'release-graph', 'last-tick.json')).mtimeMs) / 60_000; } catch { return null; } })();
-        return { version, published: cur.published, clock, clockSource, run: runView(run, mode), rehearsal: runView(reh, mode), yellow, cutDue, tickAgeMin, ...(woken !== undefined ? { cutWoken: woken } : {}) };
+        return { version, published: cur.published, clock, clockSource, run: runView(run, mode), rehearsal: runView(reh, mode), yellow, cutDue, rehearsalDue, tickAgeMin, ...(woken !== undefined ? { cutWoken: woken } : {}) };
       } catch { return null; }
     },
     startRehearsal(version, clock, now) {

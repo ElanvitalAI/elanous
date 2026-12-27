@@ -95,6 +95,8 @@ const ok = (host: string, reviewer: Reviewer): BrainChoice => ({ ok: true, role:
 function deps(o: { log: Array<{ event: string; data: Record<string, unknown> }>; retryRows?: string[] }): PlacementRunDeps {
   return {
     hosts: () => ({ localCap: null, hosts: [] }), // an unmanaged host: the review runs here
+    // The guardian gate is an outside dependency; this synthetic universe supplies its own deterministic candidate order.
+    place: ({ candidates }) => candidates.map(candidate => candidate.host),
     brainChoices: () => ok,
     ssh: () => ({ rc: 0 }), localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
     mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: (() => { let n = 0; return () => `scene-${n++}`; })(), // one id per call

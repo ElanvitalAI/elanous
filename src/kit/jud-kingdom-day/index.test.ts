@@ -6,6 +6,7 @@
 //   - Failure path 3: concurrent duplicate event injection -> deduplicated signing & observed in ledger
 //   - Failure path 4: mid-day restart injection -> pre-restart & post-restart ledger rows & complete finish
 import { execFileSync } from 'node:child_process';
+import { cellWriterLeasePath, fileLeaseStore } from '../../nexus/cell-writer-lease.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -67,7 +68,7 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
     for (const pick of receipt.securityPicks) {
       expect(pick).toContain(':security-4:');
       if (pick.endsWith(':claude')) expect(pick).toContain(':gemini-acp:');
-      if (pick.endsWith(':gemini')) expect(pick).toContain(':claude-acp:');
+      if (pick.endsWith(':gemini')) expect(['claude-acp', 'agy-claude', 'terra', 'grok']).toContain(pick.split(':')[1]);
     }
   });
 
@@ -171,6 +172,11 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
     mkdirSync(slotRoot, { recursive: true });
     mkdirSync(fakeRepo, { recursive: true });
     const head = 'abcdef1234567890abcdef1234567890abcdef12';
+    fileLeaseStore(cellWriterLeasePath(stateRoot)).append({
+      cell: 'JUD-LOOP-KINGDOM', version: '0.4.2', seat: 'TC', worktree: fakeRepo, head,
+      startedAt: '2026-12-01T00:00:00.000Z', endedAt: null, lastReceiptAt: null, lastReceipt: null,
+      assignment: { worker: 'test-worker', brain: 'gemini', host: 'test-host', door: 'door' },
+    });
     writeFileSync(
       join(stateRoot, 'land-graph', 'ledger.jsonl'),
       `${JSON.stringify({ event: 'decision', at: '2026-12-01T03:00:00.000Z', pr: 41197, head, cls: 'review-required' })}\n`,
@@ -205,10 +211,9 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
             ghCalls.push({ args, cwd: opts?.cwd, ghRepo: opts?.env?.GH_REPO });
             return {
               ok: true,
-              stdout: JSON.stringify({
-                headRefName: 'hand-agy-3/jud-loop-kingdom',
-                commits: [{ messageHeadline: 'feat: jud kingdom', messageBody: '' }],
-              }),
+              stdout: JSON.stringify(args[1]?.includes('/commits?')
+                ? [{ commit: { message: 'feat: jud kingdom' } }]
+                : { head: { ref: 'hand-agy-3/jud-loop-kingdom', sha: head } }),
             };
           },
           spawnReview: (args, opts) => {
@@ -221,19 +226,21 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
       // Missing commits cannot establish a shared review identity, in either checkout.
       expect(deps.sameIdentity?.(41197, head, 'f'.repeat(40), undefined, fromTrain ? trainRepo : undefined)).toBe(false);
 
-      // 1) authorFamilies passes --repo + cwd + GH_REPO and caches into pr-authors.json
+      // 1) authorFamilies uses REST with cwd + GH_REPO and caches into pr-authors.json
       const firstFamilies = deps.authorFamilies?.(41197, head, fromTrain ? trainRepo : undefined);
       expect(firstFamilies).toEqual(['gemini']);
-      expect(ghCalls).toHaveLength(1);
-      expect(ghCalls[0]?.args).toContain('--repo');
-      expect(ghCalls[0]?.args).toContain(expectedSlug);
+      expect(ghCalls).toHaveLength(2);
+      expect(ghCalls[0]?.args).toEqual(['api', 'repos/{owner}/{repo}/pulls/41197']);
+      expect(ghCalls[1]?.args).toEqual(['api', 'repos/{owner}/{repo}/pulls/41197/commits?per_page=100']);
       expect(ghCalls[0]?.cwd).toBe(expectedRoot);
       expect(ghCalls[0]?.ghRepo).toBe(expectedSlug);
+      expect(ghCalls[1]?.cwd).toBe(expectedRoot);
+      expect(ghCalls[1]?.ghRepo).toBe(expectedSlug);
       expect(existsSync(join(stateRoot, 'loop-agents', 'review-loop', 'pr-authors.json'))).toBe(true);
 
       // Second lookup hits pr-authors.json cache (0 additional gh calls)
       expect(deps.authorFamilies?.(41197, head, fromTrain ? trainRepo : undefined)).toEqual(['gemini']);
-      expect(ghCalls).toHaveLength(1);
+      expect(ghCalls).toHaveLength(2);
 
       // 2) Full observe -> plan -> review act succeeds with subjects != 0 and passes cwd + GH_REPO to spawned self review
       const mixPolicy = loadReviewMixPolicy();

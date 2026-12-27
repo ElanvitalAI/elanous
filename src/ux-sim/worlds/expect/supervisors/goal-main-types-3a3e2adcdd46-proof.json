@@ -4,7 +4,7 @@
     "supervisors/GOAL-MAIN-TYPES-3A3E2ADCDD46-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-24",
-      "reason": "Partial proof: literal train verdict type and real train KPI behavior; full type checking remains separate.",
+      "reason": "The four reported files have no TypeScript diagnostics or type escapes under the original compiler options; the required product-reader contract and real train KPI behavior are checked.",
       "productFiles": [
         "src/fed-state/fed-cli.ts"
       ]

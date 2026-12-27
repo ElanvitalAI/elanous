@@ -29,5 +29,5 @@ isolated_build:
 offline:
   band: { start: 31500, end: 31509 }
 # What a mismatched production boot does: warn (loud banner ⊕ nexus.port-policy event) | refuse.
-# warn until NEXUS-PORT-PLIST-FROM-POLICY lands (HQ promote/standby still start 31416), then refuse.
-on_mismatch: warn
+# The standby service now reads production.nexus from this policy.
+on_mismatch: refuse

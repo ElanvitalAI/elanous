@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MISSING-COMMIT-ANSWERS-AT-ONCE, module: src/ux-sim/sim-world/supervisors/MISSING-COMMIT-ANSWERS-AT-ONCE.ts }

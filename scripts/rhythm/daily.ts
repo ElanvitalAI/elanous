@@ -66,6 +66,17 @@ function cli(...args: string[]): unknown {
   return readJson(['bin/elanous.mjs', ...(root === prodInstanceRoot() ? [] : [`--test=${root}`]), ...args]);
 }
 
+/** Read a complete inventory or refuse it; a response at the limit may be truncated. */
+export function readOpenDraftInventory(remote: string): { number: number; title: string }[] {
+  const limit = 3000;
+  const inventory = cli('gh', 'pr', 'list', '--repo', remote, '--state', 'open', '--limit', String(limit), '--json', 'number,title,isDraft');
+  if (!Array.isArray(inventory) || inventory.length >= limit || inventory.some(pr =>
+    !pr || typeof pr !== 'object' || typeof pr.number !== 'number' || typeof pr.title !== 'string' || typeof pr.isDraft !== 'boolean')) {
+    throw new Error('Unable to read a complete open PR list.');
+  }
+  return inventory.filter(pr => pr.isDraft).map(pr => ({ number: pr.number, title: pr.title }));
+}
+
 /** 어제 갱신한 런과 어제 병합된 PR에 연결된 런의 읽기 전용 한 줄 요약. */
 export function collectRunSummaries(now: Date, root = effectiveInstanceRoot(), landedPrNumbers: readonly number[] = []): RunSummary[] {
   const yesterday = kstDay(new Date(now.getTime() - 86_400_000));
@@ -707,10 +718,8 @@ export async function runDaily(options: { dryRun?: boolean; noNews?: boolean; st
         return url !== null ? /(?:github\.com[:/])([^/\s]+\/[^/\s]+)\s*$/.exec(url)?.[1]?.replace(/\.git$/, '') : undefined;
       })());
       if (remote) {
-        const inventory = cli('gh', 'pr', 'list', '--repo', remote, '--state', 'open', '--limit', '500', '--json', 'number,title,isDraft');
-        if (Array.isArray(inventory) && inventory.length < 500) {
-          const drafts = rows(inventory).filter(pr => pr.isDraft === true && typeof pr.number === 'number' && typeof pr.title === 'string')
-            .map(pr => ({ number: pr.number as number, title: pr.title as string }));
+        const drafts = readOpenDraftInventory(remote);
+        {
           // draft 정리 판정은 열린 draft 전수에 GitHub 호출을 돌려 10-05 운영에서 600초 넘게 끝나지 않았다(크론 수집 노드가 멎는다).
           // 그래서 기본은 끈다 — loops.rhythm.daily.draftSweep=true 일 때만 돈다. 오래된 draft 정리는 DRAFT-TRIAGE 몫.
           let sweepEnabled = false;

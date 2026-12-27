@@ -4,29 +4,35 @@
 #   criterion  — empty → write · judge decomposition uncertain / no must / a section missing → strengthen (append-only) ·
 #                the new text is re-split by decomposeDoneCriterion (the function the judge butler signs with) before it counts
 #   record     — writes the criterion (snapshot-guarded · by DEV-REVIEW) and one ledger row (dev-review/ledger.jsonl)
-graph_id: cell-review
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: cell-review
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [cell, version]
-  outputs: [criterion, requirements]
-  exits: [pass, written, strengthened, untrusted]
-entry_node: criterion
-terminal_nodes: [pass, written, strengthened, untrusted]
+  inputs: [ cell, version ]
+  outputs: [ criterion, requirements ]
+  exits: [ pass, written, strengthened, untrusted ]
+entry: criterion
+terminal: [ pass, written, strengthened, untrusted ]
 nodes:
-  - node_id: criterion
-    kind: judge
+  - id: criterion
+    type: judge
     recipe: 'handler:dev-review-criterion'
     max_visits: 1
-    contract: { inputs: [cell], tools: read-only, outputs: [criterion, requirements] }
-  - node_id: record
-    kind: agent
+    contract: { inputs: [ cell ], tools: read-only, outputs: [ criterion, requirements ] }
+  - id: record
+    type: agent
     recipe: 'handler:dev-review-record-cell'
     max_visits: 1
-    contract: { inputs: [criterion], tools: checklist-write, outputs: [criterion, requirements] }
-  - { node_id: pass, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: written, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: strengthened, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: untrusted, kind: gate, recipe: none, max_visits: 1 }
+    contract: { inputs: [ criterion ], tools: checklist-write, outputs: [ criterion, requirements ] }
+  - { id: pass, type: gate, max_visits: 1 }
+  - { id: written, type: gate, max_visits: 1 }
+  - { id: strengthened, type: gate, max_visits: 1 }
+  - { id: untrusted, type: gate, max_visits: 1 }
 edges:
   - { from: criterion, on: outcome, map: { pass: record, written: record, strengthened: record, untrusted: record, fail: record, error: record } }
   - { from: record, on: outcome, map: { pass: pass, written: written, strengthened: strengthened, untrusted: untrusted, fail: untrusted, error: untrusted } }

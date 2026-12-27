@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { catchTick } from '../../../kit/director-catch/live.js';
-import { writeJsonAtomic } from '../../../kit/homeostasis/ledger.js';
+import { readJson, writeJsonAtomic } from '../../../kit/homeostasis/ledger.js';
 import { submitFailure, failures } from '../../../kit/failure-inbox/index.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger } from '../../../loops/trigger-registry.js';
 import { triageCountOnce, triageRunOnce } from '../../../cli/land-graph-cli.js';
@@ -72,7 +72,7 @@ test('strict majority pauses the wave, equality resumes with the stale cell firs
   const {tick,dir,seed,fires} = world();
   const triedHosts: string[] = [];
   const goal = (id:string,status:string,priority='P0') => ({id,status,priority,kind:'implement',world:'ops',
-    version:'test',route:'goal',at,attempts:triedHosts.length,triedHosts,title:id,done:'',why:''});
+    version:'test',route:'goal',at,attempts:triedHosts.length,triedHosts,title:id,done:'',why:'',files:['src/change.ts']});
   const goals = {a:goal('a','failed'),b:goal('b','failed'),c:goal('c','done'),fresh:goal('fresh','verified'),
     stale:{...goal('stale','verified','P1'),at:new Date(now-2*hour).toISOString()}};
   seed(goals);
@@ -93,6 +93,11 @@ test('idle boundary, changed heads and partial canary are reported independently
   writeJsonAtomic(join(root,'loop-agents/fleet-lead/last-tick.json'),{at:now,canary_pass_ratio:2/3});
   writeJsonAtomic(join(root,'land-graph/pr-triage.jsonl'),{at,pr:1,head,state:'readied'});
   const prs = [1,2].map(number=>({number,headRefOid:head,updatedAt:new Date(now-2*hour+number-1).toISOString()}));
-  expect(tick(now,2,prs).numbers).toMatchObject({idle_2h_prs:1,new_untriaged_prs:1,canary_pass_ratio:2/3});
-  expect(calls.some(a=>a[6]==='fleet-canary')).toBe(true);
+  const result = tick(now,2,prs);
+  expect(result.numbers).toMatchObject({idle_2h_prs:1,new_untriaged_prs:1,canary_pass_ratio:2/3});
+  expect(result.active).toContain('Fleet canary below target:fleet-canary');
+  expect(calls.some(a=>a[0]==='fail' && a[1]==='submit' && a[6]==='fleet-canary')).toBe(true);
+  expect(readJson(join(root,'loop-agents/fed-auditor/catch/heal.json'))).toMatchObject({
+    episodes: {'Fleet canary below target:fleet-canary': {line:'Fleet canary below target', ref:'fleet-canary', owner:'RUN-DOCTOR', status:'open'}},
+  });
 });

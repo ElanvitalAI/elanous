@@ -7,6 +7,10 @@ import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { fleetDoor, offerable, parseAssignPolicy } from '../../../worker/assign.js';
 import { createWorkerFleet, type FleetDriver } from '../../../worker/fleet.js';
 import { batchSlots, loadFleetBatchPolicy, runFleetBatch, type BatchGoal } from '../../../worker/fleet-batch.js';
+import { createBody, isReady, type Cell, type DspDeps } from '../../../loop-agent/bodies/hand-steward.js';
+import { loadCard } from '../../../loop-agent/card.js';
+import { fileAgentMemory } from '../../../loop-agent/memory.js';
+import { tickAgent } from '../../../loop-agent/runtime.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const T0 = Date.parse('2026-12-23T14:00:00.000Z');
@@ -86,14 +90,52 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         goal: `implement cell ${i + 1}`,
         cellId: `CELL-${String(i + 1).padStart(2, '0')}`,
       }));
+      // The board input is deliberately an unclaimed, PR-free yellow snapshot.  The fleet must claim
+      // these exact cells; the DSP check below reads this same snapshot while those claims are live.
+      const boardCells: Cell[] = goals.map((g) => ({
+        id: g.cellId!, title: g.goal, status: 'yellow', paths: [], predecessors: [], openPrs: [],
+      }));
+      const eligibleBoardCells = boardCells.filter((cell) =>
+        cell.status === 'yellow' && !cell.owner && (!cell.openPrs || cell.openPrs.length === 0) && isReady(cell, new Set()),
+      );
 
+      const dspRoot = join(root, 'dsp');
+      mkdirSync(dspRoot, { recursive: true });
+      const dspCard = loadCard('dsp');
+      const dspMemory = fileAgentMemory(dspRoot, dspCard.id, dspCard.supervisor);
+      const dspLevel = dspMemory.level();
+      if (dspLevel.by === 'default' && dspCard.startLevel !== 'live') dspMemory.setLevel('live', 'SIM', 'real DSP entry in test universe', new Date(T0));
+      const dspHints: Record<string, { seat: string; until: string }> = {};
+      const dspAssignmentsOnHeldCells: string[] = [];
+      const dspDeps: DspDeps = {
+        readHands: () => Array.from({ length: BATCH_SIZE }, (_, i) => ({ seat: `DSP/hand-${i + 1}`, state: 'idle' as const, since: T0 })),
+        readCells: () => ({ version: 'fleet', cells: eligibleBoardCells }),
+        readHints: () => ({ ...dspHints }),
+        hint: (cell, seat) => { dspHints[cell] = { seat, until: new Date(T0 + SILENCE_MIN * 60_000).toISOString() }; },
+        unhint: (cell) => { delete dspHints[cell]; return true; },
+        modelFor: () => ({ line: 'model: easy', tier: 'easy' }),
+        post: () => 1,
+        wake: (seat, cell) => { dspAssignmentsOnHeldCells.push(`${cell}@${seat}`); return 'woke'; },
+      };
+      const dspBody = createBody({ stateRoot: dspRoot, card: dspCard }, dspDeps);
       let checkedActiveLeases = false;
+      let activeRunnerRows: CellWriterLease[] = [];
+      let runnerRows: CellWriterLease[] = [];
       const watching: Pick<typeof fleet, 'spawn' | 'collect' | 'stop'> = {
         spawn: (req) => fleet.spawn(req),
         collect: async (id) => {
           if (!checkedActiveLeases) {
             checkedActiveLeases = true;
             const rows = leases.read();
+            activeRunnerRows = eligibleBoardCells.flatMap((cell) => {
+              const row = activeLease(rows, 'fleet', cell.id, T0, SILENCE_MIN);
+              return row ? [row] : [];
+            });
+            runnerRows = activeRunnerRows;
+            // Drive the shipped DSP body against the same board input while fleet leases are active.
+            // The lease ledger is deliberately not injected into DSP's board reader: this exposes whether
+            // the production DSP entry itself prevents duplicate assignment.
+            await tickAgent(dspCard, dspBody, { memory: dspMemory, post: () => null, beat: () => {}, speak: () => {}, llm: null }, new Date(T0));
             for (const g of goals) {
               const offer = offerable(
                 { id: g.cellId!, version: 'fleet' },
@@ -146,6 +188,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         { id: 'CELL-E1', version: 'fleet' },
         { rows: leases.read(), nowMs: T0, silenceMin: SILENCE_MIN, policy: assignPolicy, asker: 'DSP/hand-1' },
       );
+      let e1DspAssignmentsAfter: string[] = [];
+      const e1DspRoot = join(root, 'dsp-e1');
+      mkdirSync(e1DspRoot, { recursive: true });
+      const e1Card = loadCard('dsp');
+      const e1Memory = fileAgentMemory(e1DspRoot, e1Card.id, e1Card.supervisor);
+      const e1Level = e1Memory.level();
+      if (e1Level.by === 'default' && e1Card.startLevel !== 'live') e1Memory.setLevel('live', 'SIM', 'released cell ready-set check', new Date(T0));
+      const e1Deps: DspDeps = {
+        readHands: () => [{ seat: 'DSP/hand-1', state: 'idle' as const, since: T0 }],
+        readCells: () => ({ version: 'fleet', cells: [{ id: 'CELL-E1', title: 'no-pr cell', status: 'yellow', paths: [], predecessors: [], openPrs: [] }] }),
+        readHints: () => ({}), hint: () => {}, unhint: () => true,
+        modelFor: () => ({ line: 'model: easy', tier: 'easy' }), post: () => 1,
+        wake: () => 'woke',
+        readCensus: () => null,
+      };
+      const e1Tick = await tickAgent(e1Card, createBody({ stateRoot: e1DspRoot, card: e1Card }, e1Deps), { memory: e1Memory, post: () => null, beat: () => {}, speak: () => {}, llm: null }, new Date(T0));
+      if (e1Tick.acted.some((action) => action.startsWith('assign:'))) e1DspAssignmentsAfter.push('CELL-E1@DSP/hand-1');
 
       // E2: host room drops (load above guardian headroom) -> batchSlots pins to 0 (cpu limited)
       const overloaded = batchSlots(
@@ -153,6 +212,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         batchPolicy,
       );
 
+      const runnerCells = runnerRows.map((row) => row.cell).sort();
+      const runnerOwners = runnerRows.map((row) => row.seat).filter((seat) => /^OP\/fleet-/iu.test(seat.trim()));
       const observed = {
         implCeiling: stageDoc.stages?.impl?.ceiling ?? 0,
         fleetImplCeiling: stageDoc.stages?.['fleet-impl']?.ceiling ?? 0,
@@ -164,6 +225,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         e1Released: e1LeaseAfter === undefined && e1DspOfferAfter.ok,
         overloadedSlots: overloaded.slots,
         overloadedLimitedBy: overloaded.limitedBy,
+        eligibleCells: eligibleBoardCells.map((cell) => cell.id).sort(),
+        runnerRows: runnerRows.length,
+        runnerSeats: runnerRows.map((row) => row.seat),
+        runnerCells,
+        runnerOwners: runnerOwners.length,
+        dspAssignmentsOnHeldCells,
+        e1DspAssignmentsAfter,
       };
       const expected = {
         implCeiling: 40,
@@ -176,11 +244,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         e1Released: true,
         overloadedSlots: 0,
         overloadedLimitedBy: 'cpu',
+        eligibleCells: goals.map((g) => g.cellId!).sort(),
+        runnerRows: BATCH_SIZE,
+        runnerSeats: Array.from({ length: BATCH_SIZE }, () => 'OP/FLEET-BATCH@SCALE-VM#101'),
+        runnerCells: goals.map((g) => g.cellId!).sort(),
+        runnerOwners: BATCH_SIZE,
+        dspAssignmentsOnHeldCells: [],
+        e1DspAssignmentsAfter: [],
       };
 
       ctx.recorder.event('supply-scale-out', observed);
       if (!isDeepStrictEqual(observed, expected)) {
-        return simWorldFailure(JSON.stringify(observed), `Expected ${JSON.stringify(expected)}`);
+        const failures: string[] = [];
+        if (dspAssignmentsOnHeldCells.length > 0) {
+          failures.push(`C1/U1 PRODUCT: DSP assigned active fleet-held cells to hands; expected 0 assignments, observed ${dspAssignmentsOnHeldCells.length} (${dspAssignmentsOnHeldCells.join(', ')})`);
+        }
+        if (e1LeaseAfter !== undefined || !e1DspOfferAfter.ok || e1DspAssignmentsAfter.length !== 1) {
+          failures.push(`E1: released cell must return to DSP ready set; expected no lease and one DSP assignment, observed lease=${e1LeaseAfter?.seat ?? 'none'}, offer=${e1DspOfferAfter.ok}, assignments=${JSON.stringify(e1DspAssignmentsAfter)}`);
+        }
+        return simWorldFailure(JSON.stringify(observed), `${failures.join('; ')}${failures.length ? '; ' : ''}Expected ${JSON.stringify(expected)}`);
       }
       return { ok: true };
     },

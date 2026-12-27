@@ -140,10 +140,10 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     },
     pr: async () => 101,
     autopsy: async () => 'retry',
-    accept: async (pr, head) => ({ pr, head, url: 'https://github.com/joosung80/elanous-agent/pull/101', checks: 'passed', landed: false }),
+    accept: async (pr, head) => ({ pr, head, url: 'https://github.com/joosung80/elanous-agent/pull/101', checks: 'passed', landed: true, mergeSha: head }),
   }, 'fixedbase');
 
-  if (!result.ok || result.status !== 'PASS') return fail('union-run-failed', result);
+  if (!result.ok || result.status !== 'PASS' || result.acceptance?.landed !== true || result.acceptance.mergeSha !== result.acceptance.head) return fail('union-run-failed', result);
 
   for (const role of ['verify', 'review'] as const) {
     const entry = captured[role];

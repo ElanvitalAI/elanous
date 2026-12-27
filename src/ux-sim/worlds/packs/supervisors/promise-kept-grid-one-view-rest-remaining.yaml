@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-GRID-ONE-VIEW-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/promise-kept-grid-one-view-rest-remaining.ts

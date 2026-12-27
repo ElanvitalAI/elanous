@@ -7,7 +7,8 @@
 import { spawnSync } from 'node:child_process';
 import type { FleetConductorPolicy } from '../kit/fleet-conductor/index.js';
 import { gitIn, liveRepairFacts } from '../kit/fleet-conductor/light-repair.js';
-import { repairDoneRef, type RepairHand } from '../kit/smart-merge/repair-lane.js';
+import { repairCheckout, repairDoneRef, type RepairHand } from '../kit/smart-merge/repair-lane.js';
+import { exportListRefusal } from '../kit/smart-merge/export-list-refs.js';
 
 /** The main HQ sent last stays on the host under this name, so the next pull request costs only what is new. */
 const SENT_MAIN = 'refs/heads/repair-main';
@@ -19,7 +20,7 @@ export function liveRepairHand(o: {
   at?: (host: string) => string;
 }): RepairHand {
   const { ship } = o.policy, git = gitIn(o.policy, o.repo);
-  const there = o.at ?? (() => `~/${o.dir}`), url = o.at ?? ((host: string) => `${host}:${o.dir}`);
+  const to = repairCheckout.sent(o.dir), there = o.at ?? (() => to.shell), url = o.at ?? to.url;
   return {
     on: o.on,
     give(host, t) {
@@ -38,7 +39,7 @@ export function liveRepairHand(o: {
       const sent = git('push', '-q', url(host), `+${main}:${SENT_MAIN}`, `+${t.head}:${repairDoneRef(t.head)}`);
       return sent.ok ? { ok: true, main } : { ok: false, detail: `the head did not arrive: ${sent.why}` };
     },
-    take(host, t, newHead) {
+    take(host, t, newHead, main) {
       const from = repairDoneRef(t.head), no = (detail: string) => ({ ok: false as const, detail: `${detail} — nothing pushed` });
       const got = git('fetch', '-q', '--no-tags', '--no-write-fetch-head', '--refmap=', url(host), `+${from}:${from}`);
       if (!got.ok) return no(`HQ could not fetch the repair: ${got.why}`);
@@ -47,6 +48,10 @@ export function liveRepairHand(o: {
       git('push', '-q', url(host), `:${from}`);
       if (tip !== newHead.toLowerCase()) return no(`the host answered ${newHead.slice(0, 12)} and left ${tip.slice(0, 12)}`);
       if (!git('merge-base', '--is-ancestor', t.head, tip).ok) return no('the repair does not contain the head HQ sent');
+      const base = git('merge-base', t.head, main);
+      if (!base.ok) return no('export-list merge-base unreadable');
+      const card = exportListRefusal(args => { const r = git(...args); return { status: r.ok ? 0 : 1, stdout: r.out, stderr: r.why ?? '' }; }, base.out, t.head, main, tip);
+      if (card) return no(card);
       if (!o.stillOpen(t)) return no(`#${t.pr} is closed`);
       const now = git('ls-remote', ship.remote, `refs/heads/${t.branch}`);
       if (!now.ok || now.out.split(/\s/)[0] !== t.head) return no(now.ok ? 'the branch moved' : `ls-remote failed: ${now.why}`);

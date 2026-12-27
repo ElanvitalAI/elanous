@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import * as llm from '../llm.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -8,6 +9,7 @@ import { Command } from 'commander';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { weaveFromOldForm } from '../graph-v2/from-old-form.js';
 import type { CoordEvent } from './coord-events.js';
 import { runGraph, lastJsonObject } from '../graph-runner/runner.js';
 import { listLoops, setLoopEnabled } from '../loops/registry.js';
@@ -27,27 +29,31 @@ const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 test('installed nightly YAML wires each node to a real recipe and declares a human-disabled 03:30 loop', () => {
-  const document = parseYaml(readFileSync(graph, 'utf8')) as {
-    graph_id: string; loop: { trigger: { cron: string } }; entry_node: string;
-    nodes: Array<{ node_id: string; recipe?: string }>;
+  const source = JSON.stringify(readGraphFile(graph));
+  for (const text of [source, weaveFromOldForm(source).text]) {
+  const document = parseYaml(text) as {
+    graph_id?: string; graph?: { id: string }; loop: { trigger: { cron: string } }; entry_node?: string; entry?: string;
+    nodes: Array<{ node_id?: string; id?: string; recipe?: string }>;
     edges: Array<{ from: string; map: Record<string, string> }>;
   };
   const recipes = parseYaml(readFileSync(join(root, 'graphs/context/recipes.yaml'), 'utf8')) as
     Record<string, { command: string; dry_run_command: string }>;
   const stages = ['collect', 'condense', 'record', 'seat-retro', 'conflict-candidates'];
-  expect(document.graph_id).toBe('nightly-condense');
-  expect(document.entry_node).toBe(stages[0]);
+  expect(document.graph_id ?? document.graph?.id).toBe('nightly-condense');
+  expect(document.entry_node ?? document.entry).toBe('collect');
   expect(document.loop.trigger.cron).toBe('0 1 * * *');
   for (const [index, stage] of stages.entries()) {
-    expect(document.nodes[index]).toMatchObject({ node_id: stage, recipe: `cmd:${stage}` });
+    expect(document.nodes[index]?.node_id ?? document.nodes[index]?.id).toBe(stage);
+    expect(document.nodes[index]?.recipe).toBe(`cmd:${stage}`);
     // seat-retro has its own node body (SEAT-RETRO-NIGHTLY-NODE); the other stages stay in nightly-condense.ts.
     expect(recipes[stage]?.command).toContain(`${stage === 'seat-retro' ? 'seat-retro' : 'nightly-condense'}.ts\" ${stage}`);
     expect(recipes[stage]?.dry_run_command).toBe(recipes[stage]?.command);
     expect(document.edges[index]).toMatchObject({ from: stage, map: { ok: stages[index + 1] ?? 'done', fail: 'failed' } });
   }
   const { state } = fixture();
-  expect(listLoops({ root, stateRoot: state, schedules: [] }).find(loop => loop.id === document.graph_id))
-    .toMatchObject({ enabled: false, trigger: { cron: document.loop.trigger.cron }, jobs: [], nextRun: null });
+  expect(listLoops({ root, stateRoot: state, schedules: [] }).find(loop => loop.id === 'nightly-condense'))
+    .toMatchObject({ enabled: false, trigger: { cron: '0 1 * * *' }, jobs: [], nextRun: null });
+  }
 });
 
 function fixture() {

@@ -14,7 +14,8 @@ export interface SeatEntry { relay: string; grant: string; seat: string; token: 
 /** A code's benefit as the server names it: the device chooses a handler by `kind`; `name` ⊕ `until` make the result line. */
 export interface CodeBenefit { kind: string; name: string; until: string }
 export const seatsFile = (instanceRoot: string) => join(instanceRoot, 'compute-grant', 'seats.json');
-interface PendingRedeem { code: string; relay: string; key: string; at: string }
+/** `offer` — what the preview showed: after a lost answer and a restart, a full code can still show it and be asked again. */
+interface PendingRedeem { code: string; relay: string; key: string; at: string; offer?: { from: string; jobs: string[]; perSeat: string; left: string; until: string } }
 export interface SeatState { seats: SeatEntry[]; pending: PendingRedeem[] }
 
 /** The seat file. A missing file = empty · `strict` (before a write) refuses an unreadable or corrupt file instead of treating it
@@ -39,6 +40,7 @@ function readState(path: string, strict: boolean): SeatState {
   return { seats: [], pending: [] };
 }
 export const readSeats = (path: string): SeatEntry[] => readState(path, false).seats;
+export const readPending = (path: string): PendingRedeem[] => readState(path, false).pending;
 
 function writeState(path: string, state: SeatState): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -79,14 +81,21 @@ export const deviceInstallIdFile = (home: string) => join(home, '.elanous', 'dev
 /** what the relay accepts as an install id (relay.ts redeem · `bad-install` otherwise) */
 const INSTALL_ID = /^[A-Za-z0-9-]{8,64}$/;
 
+function hasLegacySeats(home: string, userDataDir: string): boolean {
+  const legacy = seatsFile(userDataDir);
+  return readSeats(legacy).length > 0 || readSeats(`${legacy}.moved-to-device`).length > 0 || readSeats(deviceSeatsFile(home)).length > 0;
+}
+
 /** The device's install id: the file's · else created once (exclusive create) taking over `adopt` — this app's own earlier id, so a
- *  code it already redeemed keeps its seat on a retry — when that is a valid id, else a random one. Two apps racing: the file wins. */
-export function deviceInstallId(home: string, adopt?: string | null): string {
+ *  code it already redeemed keeps its seat on a retry — when that is a valid id (and when `userDataDir` is given, only if prior
+ *  seats exist so two PCs with the same account/path do not share sha256(userDataDir)), else a random one. Two apps racing: the file wins. */
+export function deviceInstallId(home: string, adopt?: string | null, opts?: { userDataDir?: string }): string {
   const file = deviceInstallIdFile(home);
   const read = () => { try { const v = readFileSync(file, 'utf8').trim(); return INSTALL_ID.test(v) ? v : null; } catch { return null; } };
   const existing = read();
   if (existing) return existing;
-  const id = adopt && INSTALL_ID.test(adopt) ? adopt : randomBytes(16).toString('hex');
+  const canAdopt = adopt && INSTALL_ID.test(adopt) && (!opts?.userDataDir || hasLegacySeats(home, opts.userDataDir));
+  const id = canAdopt ? adopt : randomBytes(16).toString('hex');
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   try { writeFileSync(file, `${id}\n`, { flag: 'wx', mode: 0o600 }); } catch (e) {
     if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') throw e;

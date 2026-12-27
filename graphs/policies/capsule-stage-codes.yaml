@@ -24,6 +24,7 @@ codes:
     launch/entrance-missing: 'ELANOUS_HARNESS_ENTRANCE missing'
     launch/env-dropped: 'env dropped'
     launch/universe-not-derived: 'universe not derived'
+    launch/eln-version-refused: 'eln --version.*refused|launch/eln-version-refused'
   S4:
     brain/relay-unreachable: 'relay.*(unreachable|draining|relay-down|URL missing)|brain-relay-away'
     brain/fake-pinned: '^fake-llm$'

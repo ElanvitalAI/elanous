@@ -13,9 +13,13 @@ export interface TestReport {
 
 export const inbox = (root: string) => join(root, 'land-graph', 'test-reports');
 
+/** A name the repair can run: a test file, or a file main itself cannot parse. A sentence is not one. */
+export const testReportName = (name: string): boolean =>
+  /(?:^|\s)\S+\.(?:test|spec)\.[cm]?[jt]sx?\b/u.test(name) || /\S+ does not parse on main: /u.test(name);
+
 export function reportTests(root: string, reporter: string, at: Date, names: unknown, incident?: string, landed?: number) {
   const tests = Array.isArray(names) ? names.filter((n): n is string => typeof n === 'string')
-    .map(n => n.trim().replace(/\s+/gu, ' ').replace(/ \[[\d.]+m?s\]$/, '')).filter(Boolean) : [];
+    .map(n => n.trim().replace(/\s+/gu, ' ').replace(/ \[[\d.]+m?s\]$/, '')).filter(testReportName) : [];
   if (!tests.length && !landed) return;
   try {
     writeJsonAtomic(join(inbox(root), randomUUID() + '.json'), { reporter, tests, at: at.toISOString(), incident, landed });

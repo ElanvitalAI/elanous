@@ -13,17 +13,34 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, appendFileS
 import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { resolutionPatch, type ResolutionPatch } from '../../kit/smart-merge/api.js';
 import { security4Hits } from '../../judge-butler/done-when.js';
-import { appendRepairRow, noteRepairWake } from '../../kit/smart-merge/repair-lane.js';
+import { appendRepairRow, loadRepairPolicy, noteRepairWake, policyResolve } from '../../kit/smart-merge/repair-lane.js';
 import { findConflictHunks } from '../../autopilot/build/llm-conflict-merge.js';
 import { dirname, join, resolve } from 'node:path';
 import { defaultProductionInProcessHandlers, type InProcessHandler, type InProcessHandlerResult } from '../../graph-runner/in-process-registry.js';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../../git-fs/smart-run.js';
+import { droppedOwnHunks } from '../../kit/receipt-identity/index.js';
+import { ownLines } from './block-check.js';
 import { hasLadderConflictMarkers } from '../../kit/smart-merge/conflict-markers.js';
 import { ledgerMaps } from '../../kit/smart-merge/registry-merge.js';
-import { NO_RERERE_ARGS, RERERE_ARGS, runLadderSync, unmergedPaths, type LlmResolve } from '../../kit/smart-merge/conflict-ladder.js';
+import { expectMainLines, NO_RERERE_ARGS, RERERE_ARGS, runLadderSync, unmergedPaths, type LlmResolve } from '../../kit/smart-merge/conflict-ladder.js';
+import ts from 'typescript';
 import { revertGuard } from '../../kit/smart-merge/revert-guard.js';
-import { revertSuspect } from './revert-suspect.js';
-import { validSyntax } from '../../kit/smart-merge/syntax-check.js';
+import { exportListRefusal } from '../../kit/smart-merge/export-list-refs.js';
+import { guardedClash } from './server-brains.js';
+import { mergeUndisputed, WORDS_RULE } from './word-merge.js';
+import { twoVersions } from './clash-faults.js';
+import { isTestOrScene, MAIN_IN_TEST, takeMainInTest } from './main-in-tests.js';
+import { changedLines, fixupFault, importsOf, shownForFixup } from './fixup-edits.js';
+import { mayBeCovered, type Covered } from './covered-line.js';
+import { clashFaults } from './clash-faults.js';
+import { carriedAdditions, lostAdditions, revertSuspect } from './revert-suspect.js';
+import { droppedMainLines } from './dropped-lines.js';
+import { mayGo } from './named-lines.js';
+import type { ReadAsk } from './second-read.js';
+export { droppedMainLines };
+import { codeParseError, validSyntax } from '../../kit/smart-merge/syntax-check.js';
+import { joinImports, movedFunction } from './import-join.js';
+import { LineCounter, parseDocument } from 'yaml';
 import { detectStaleBaseRevert, parseDeclaredRemovals } from '../../land-guard/stale-base-revert.js';
 import { debug } from '../../debug/log.js';
 import {
@@ -44,8 +61,24 @@ export interface SmartMergeBoundaries {
   resolvePr(pr: number): Promise<PrTarget | PrGone>;
   /** The hunk resolver of one brain · null = this brain is unavailable (the next one is tried). */
   brain(name: string, paths: readonly string[]): LlmResolve | null;
+  /** Why `brain` gave none: «unavailable» with its reason, so that a refusal never ends on the bare word. */
+  brainAway?(name: string, paths: readonly string[]): string;
+  /** The branch's own tests at its own head, before a brain is asked: what is red there and green on main. null = nothing, or it could not be told. */
+  testsBefore?(o: { head: string; files: readonly string[]; main: string }): { red: string[]; text: string } | null;
+  /** One turn of a brain on one file, for a replay that keeps them: what it was shown, what it wrote, why that was not taken. Absent = not kept. */
+  turn?(t: { path: string; brain: string; shown: string; answer: string; refused?: string; noted?: string }): void;
   /** Changed-file typecheck ⊕ focused tests of `files` on `commit` (main = `main`) · unmeasured = no host measured it. */
   checks(o: { worktree: string; pr: number; commit: string; main: string; files: readonly string[] }): Promise<{ verdict: 'green' | 'red' | 'unmeasured'; detail: string }>;
+  /** The branch's own tests and scenes on the solved head, on this very host · absent = this host runs none, so main's line never stands in for one of the branch. */
+  /** another brain reads a solved product file: does each side's change still take effect? null = yes, else what does not. Absent = nobody reads. */
+  secondRead?(o: ReadAsk): Promise<string | null>;
+  /** a brain other than the solver's answers for each lost line: does its meaning still stand? null = all do. Absent = every lost line refuses. */
+  namedLines?(o: ReadAsk, lines: readonly string[]): Promise<string | null>;
+  /** CLASH-COVERED-LINE: another brain than the solver's says whether the merged file does everything one lost line of the branch did. */
+  coveredLine?(o: ReadAsk, line: string, dead: string): Promise<Covered>;
+  testsHere?(o: { worktree: string; files: readonly string[]; main: string }): { ok: boolean; why: string; /** nothing of the branch could be run */ unmeasured?: true; mainUnmeasured?: true; /** a named test or scene is red, and main does not fail it */ red?: true };
+  /** The types of the solved tree against main's, on this very host. `unmeasured` = it did not run, and nothing is pushed. */
+  typesHere?(o: { worktree: string; main: string }): { ok: boolean; why: string; unmeasured?: true };
   /** Run a generator (argv) in the worktree (lockfile regen). */
   exec(argv: readonly string[], cwd: string): { ok: boolean; out: string };
   /** Raise the author's decision card (kit/incident). */
@@ -55,13 +88,21 @@ export interface SmartMergeBoundaries {
   /** The owning supervisor's «main · pr · combine <how>» on files the LLM could not resolve · null = silent within waitMs. */
   askOwner?(q: { pr: number; head: string; branch: string; body: string; files: readonly string[]; detail: string; intent: string; waitMs: number }): Promise<{ from: string; text: string } | null>;
   /** One small follow-up edit (path → full new text) on the files shown, for a verify error · null = no proposal. */
-  fixup?(q: { pr: number; files: Record<string, string>; error: string; intent: string }): Promise<Record<string, string> | null>;
+  fixup?(q: { pr: number; files: Record<string, string>; error: string; intent: string; /** per file, the lines the branch's own change stands on */ near?: Record<string, number[]>; /** what main changed since the branch began, in the shown files and in the files they import */ mainChange?: string }): Promise<Record<string, string> | null>;
   /** One lesson line into the landing knowhow ledger (dedup by key). */
   lesson(l: { key: string; title: string; situation: string; prescription: string }): void;
   handoff?(row: Parameters<typeof appendRepairRow>[1]): void;
   now(): number;
 }
 
+const MAIN_CHANGE_SHOWN = 12_000; // not-policy: characters of main's change a follow-up brain is shown
+/** The branch's own tests were red before any merge: no clash to solve, the branch's repair gets the red text and this head is not asked again. */
+export const BRANCH_RED = 'branch-tests-red';
+/** CLASH-BRANCH-EDITS-WHAT-MAIN-REMOVED: the branch rewrote lines main took out. Keeping them brings back what main removed, leaving them out loses
+ *  the branch's change: no text passes both guards (12-25 #52287: six brain turns, each refused by one guard or the other). It ends as soon as one
+ *  answer was refused for having a line and another for not having it: both sides are named, the branch's repair gets that text, and this head is
+ *  not asked again. */
+export const SIDES_CLASH = 'branch-edits-what-main-removed';
 export const semanticClash = (cls?: string) => ['merge-conflict', 'conflict-markers', 'revert-guard', 'stale-base-revert', 'verify-red'].includes(cls ?? '');
 
 export interface SmartMergeEnv {
@@ -94,7 +135,7 @@ export interface SmartMergeRunResult {
   state?: MergeState;
   cls?: string;
   detail?: string;
-  resolutions: { path: string; type: string; brain?: string }[];
+  resolutions: { path: string; type: string; brain?: string; gone?: string[]; covered?: string; refused?: string[]; noted?: string }[];
   adapt?: AdaptPlan;
   autopsy?: string;
   /** who spoke into the intent context · the owner's verdict (when asked) · whether a follow-up edit was applied */
@@ -103,7 +144,7 @@ export interface SmartMergeRunResult {
   fixup?: boolean;
 }
 
-type BoardReceipt = SmartMergeReceipt & Partial<ResolutionPatch> & { headPatch?: string; resultTree?: string };
+type BoardReceipt = SmartMergeReceipt & Partial<ResolutionPatch> & { mainPatch?: string; resultTree?: string };
 
 const ledgerPath = (env: SmartMergeEnv) => join(env.landDir, 'smart-merge.jsonl');
 const receiptDir = (env: SmartMergeEnv) => join(env.landDir, 'smart-merge');
@@ -179,10 +220,11 @@ interface RunState {
   conflicted: string[];
   headMarkers: string[];
   shared: { file: string; symbol: string }[];
-  resolutions: { path: string; type: string; brain?: string; ok?: boolean }[];
+  resolutions: { path: string; type: string; brain?: string; ok?: boolean; /** lines of the branch that main's line stands for */ gone?: string[]; /** CLASH-COVERED-LINE: what another brain named as doing the work of the one line in `gone` */ covered?: string; /** why each answer before this one was not taken */ refused?: string[]; noted?: string }[];
   llmTries: number;
   mainMoves: number;
   verifyError?: string;
+  importCollisions?: string[];
   firstVerifyError?: string;
   failure?: { cls: string; detail: string };
   adapt?: AdaptPlan;
@@ -201,24 +243,145 @@ interface RunState {
   unresolved: string[];
   owner?: OwnerVerdict & { from: string };
   ownerAsked: boolean;
+  /** the branch's own tests before the merge: undefined = not asked · '' = none red by itself · else the names */
+  ownRed?: string;
   fixupTried: boolean;
+  /** the class this red ends with when the follow-up edit gives nothing */
+  redClass?: string;
 }
 
 const ok = (result: Record<string, unknown>, outcome = 'ok'): InProcessHandlerResult => ({ ok: true, outcome, result });
 
-/** Non-blank lines main (theirs) has that the resolution lacks and the PR's own change (base → ours) did not remove (line multisets). */
-export function droppedMainLines(base: string, ours: string, theirs: string, out: string): string[] {
-  const bag = (t: string) => { const m = new Map<string, number>(); for (const l of t.split('\n')) { const k = l.trim(); if (k) m.set(k, (m.get(k) ?? 0) + 1); } return m; };
-  const outBag = bag(out); const oursBag = bag(ours); const baseBag = bag(base);
-  const dropped: string[] = [];
-  for (const [line, n] of bag(theirs)) {
-    const missing = n - (outBag.get(line) ?? 0);
-    if (missing <= 0) continue;
-    // the PR's own removals of this line (in base, gone from ours) are allowed
-    const ownRemoved = Math.max(0, (baseBag.get(line) ?? 0) - (oursBag.get(line) ?? 0));
-    for (let i = 0; i < missing - ownRemoved; i++) dropped.push(line);
+const LOST_SHOWN = 900; // not-policy: characters of the lost lines a brain hears back
+const REFUSED_ANSWER = /=(?:revert-suspect|one-side|dropped|not-kept|invalid)/u, REFUSALS_TOLD = 3; // not-policy: one per brain of the list
+/** Only discard a wrapper when the entire remainder is valid for this file. */
+function unwrappedAnswer(path: string, answer: string): string {
+  if (validSyntax(path, answer)) return answer;
+  const withoutSentence = answer.replace(/^[^\n.!?]+[.!?][ \t]*\r?\n/u, '');
+  const fence = withoutSentence.match(/^```[a-zA-Z0-9_-]*[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t\r\n]*$/u)
+    // The door's historical strip removes a closing fence even when a sentence precedes the opening one.
+    ?? (withoutSentence !== answer ? withoutSentence.match(/^```[a-zA-Z0-9_-]*[ \t]*\r?\n([\s\S]*)$/u) : null);
+  const candidate = fence ? `${fence[1]}\n` : withoutSentence;
+  return candidate !== answer && candidate.trim() && (validSyntax(path, candidate) || (!!fence && /\.[cm]?[jt]sx?$/i.test(path))) ? candidate : answer;
+}
+
+/** validSyntax remains the authority; these details explain its first failed parser. */
+function syntaxDiagnostic(path: string, text: string): { kind: string; line: number; message: string } {
+  const code = codeParseError(path, text);
+  if (code) return { kind: code.startsWith('no parser in this runtime') ? 'unavailable' : 'code', line: Number(code.match(/\(line (\d+)\)/u)?.[1] ?? text.split('\n').length), message: code.replace(/ \(line \d+\)$/u, '') };
+  if (/\.json$/iu.test(path)) try { JSON.parse(text); } catch (e) {
+    const message = String(e), offset = Number(message.match(/position (\d+)/u)?.[1] ?? 0);
+    return { kind: 'json', line: Number(message.match(/line (\d+)/iu)?.[1] ?? text.slice(0, offset).split('\n').length), message: message.split('\n')[0] ?? 'parse error' };
   }
-  return dropped;
+  if (/\.(?:json|ya?ml)$/iu.test(path)) try {
+    const lineCounter = new LineCounter(), doc = parseDocument(text, { uniqueKeys: true, lineCounter });
+    if (doc.errors.length) { const e = doc.errors[0]!; return { kind: 'yaml', line: e.linePos?.[0]?.line ?? 1, message: e.message.split('\n')[0] ?? 'parse error' }; }
+    doc.toJS();
+  } catch (e) { return { kind: 'yaml', line: 1, message: String(e).split('\n')[0] ?? 'parse error' }; }
+  return { kind: 'unknown', line: 1, message: 'parse error' };
+}
+
+const NAMED_CHARS = 4000; // not-policy: characters of exact lines a second try is given, whole lines only
+/** CLASH-SECOND-TRY-NAMES-THE-LINES: the lines themselves, each whole, for the try that follows a refusal. A count and the first 900 characters named
+ *  no line past the ninth (12-25: 22 of 54 unsolved heads ended on a lost or a revived line after two tries). */
+export function namedForRetry(keep: ReadonlySet<string>, out: ReadonlySet<string>): string {
+  let room = NAMED_CHARS; const whole = (lines: ReadonlySet<string>): string[] => [...lines].filter(l => l.trim() && (room -= l.length + 1) >= 0);
+  const k = whole(keep), o = whole(out);
+  return [...(k.length ? ['Your answer must contain each of these lines, exactly as written here:', ...k] : []), ...(o.length ? ['Your answer must not contain these lines, main took them out:', ...o] : [])].join('\n');
+}
+/** What the second reader sees of a solved file (already in the worktree): each side's change, and what the answer changes against main. */
+/** Every one of these lines was added by the branch and by the branch alone: a line of main never goes on a reader's word. */
+function onlyOwn(d: Pick<ReadAsk, 'own' | 'main'>, lines: readonly string[]): boolean {
+  const added = (diff: string) => new Set(diff.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++')).map(l => l.slice(1).trim()));
+  const own = added(d.own), main = added(d.main);
+  return lines.every(l => own.has(l.trim()) && !main.has(l.trim()));
+}
+function readDiffs(git: GitRun, path: string): Pick<ReadAsk, 'own' | 'main' | 'solved'> {
+  const blob = git(['hash-object', '-w', '--', path]).stdout.trim(), diff = (a: string, b: string): string => git(['diff', '-U6', '--no-color', '--no-ext-diff', '--no-textconv', a, b]).stdout;
+  return { own: diff(`:1:${path}`, `:2:${path}`), main: diff(`:1:${path}`, `:3:${path}`), solved: diff(`:3:${path}`, blob) };
+}
+/** Main's rewritten lines that one line of the answer carries together with the branch's change: the line is not main's word for word, and nothing of it is lost. */
+const carriedInFile = (git: GitRun, path: string, out: string): Set<string> => carriedAdditions(git(['diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', `:1:${path}`, `:3:${path}`]).stdout, out);
+/** Only a standalone title property in the same uniquely identified scenario can be forgiven. */
+export function sceneMainTitleLines(path: string, branch: string, main: string, out: string, base: string | null = null): string[] {
+  if (!/^src\/ux-sim\/sim-world\/.+\.tsx?$/u.test(path)) return [];
+  type Title = { value: string; line: string | null };
+  const scenarios = (text: string): Map<string, Title | null> | null => {
+    const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, path.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    if ((file as typeof file & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics.length) return null;
+    const found = new Map<string, Title | null>();
+    const walk = (node: ts.Node) => {
+      if (ts.isObjectLiteralExpression(node)) {
+        const props = node.properties.filter(ts.isPropertyAssignment);
+        const get = (name: string) => props.filter(p => (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === name);
+        const ids = get('id'), titles = get('title');
+        if (ids.length === 1 && titles.length === 1 && ts.isStringLiteral(ids[0]!.initializer) && ts.isStringLiteral(titles[0]!.initializer)) {
+          const id = ids[0]!.initializer.text, p = titles[0]!, start = p.getStart(file), end = p.end;
+          const row = file.getLineAndCharacterOfPosition(start).line, last = file.getLineAndCharacterOfPosition(end).line;
+          const line = text.split('\n')[row]!, col = file.getLineAndCharacterOfPosition(start).character;
+          const prefix = line.slice(0, col), idProp = ids[0]!;
+          const idStart = idProp.getStart(file), idRow = file.getLineAndCharacterOfPosition(idStart);
+          const idOnly = idRow.line === row && /^\s*$/u.test(prefix.slice(0, idRow.character)) &&
+            prefix.slice(idRow.character).trim() === `${text.slice(idStart, idProp.end)},`;
+          const isolated = row === last && (/^\s*$/u.test(prefix) || idOnly) && /^\s*,?\s*$/u.test(line.slice(col + end - start));
+          found.set(id, found.has(id) ? null : { value: titles[0]!.initializer.text, line: isolated ? line.trim() : null });
+        }
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(file); return found;
+  };
+  const a = scenarios(branch), b = scenarios(main), c = scenarios(out), o = base === null ? new Map<string, Title | null>() : scenarios(base); if (!a || !b || !c || !o) return [];
+  const gone: string[] = [];
+  for (const [id, own] of a) {
+    const theirs = b.get(id), result = c.get(id);
+    // Main wins only a title main itself wrote: one that main left as it was is the branch's rewrite being lost.
+    if (o.has(id) && o.get(id)?.value === theirs?.value) continue;
+    if (own?.line && theirs && result && own.value !== theirs.value && result.value === theirs.value) gone.push(own.line);
+  }
+  return gone;
+}
+
+export function excludeMainWonLines(git: GitRun, baseRef: string, branchRef: string, mainRef: string, resultRef: string, lost: string[]): string[] {
+  const exempt = new Set<string>();
+  const candidates = new Set(lost.map(line => line.slice(0, line.indexOf(': '))).filter(Boolean));
+  for (const path of candidates) {
+    if (!/^src\/ux-sim\/(?:worlds\/expect|sim-world)\//u.test(path)) continue;
+    const at = (ref: string) => git(['show', `${ref}:${path}`]);
+    const [base, own, main, result] = [at(baseRef), at(branchRef), at(mainRef), at(resultRef)];
+    if (own!.status !== 0 || main!.status !== 0 || result!.status !== 0) continue;
+    const lines = path.startsWith('src/ux-sim/worlds/expect/')
+      ? expectMainLines(path, base!.status === 0 ? base!.stdout : null, own!.stdout, main!.stdout, result!.stdout)
+      : sceneMainTitleLines(path, own!.stdout, main!.stdout, result!.stdout, base!.status === 0 ? base!.stdout : null);
+    for (const line of lines) {
+      // An identical line elsewhere could represent another promise.
+      if (own!.stdout.split('\n').filter(l => l.trim() === line).length === 1) exempt.add(`${path}: ${line}`);
+    }
+  }
+  return lost.filter(line => !exempt.has(line));
+}
+
+/** What one resolved file (already written to the worktree) no longer carries of either side, by the two rules the whole tree is judged
+ *  with after the last file — told here, while another brain can still be asked. null = nothing is missing. */
+export function lostInFile(git: GitRun, path: string, out: string): { lines: number; sample: string; wrong?: true; /** the lines by themselves, when that is all that is missing */ named?: string[]; /** every missing line, whole */ keep?: string[]; /** every line main took out that is there again, whole */ revived?: string[] } | null {
+  const blob = git(['hash-object', '-w', '--', path]).stdout.trim();
+  const diff = (a: string, b: string): string => {
+    const r = git(['diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', a, b]);
+    if (r.status !== 0) return '';
+    return r.stdout.replace(/^diff --git .*$/mu, () => `diff --git a/${path} b/${path}`).replace(/^--- .*$/mu, () => `--- a/${path}`).replace(/^\+\+\+ .*$/mu, () => `+++ b/${path}`);
+  };
+  const own = diff(`:1:${path}`, `:2:${path}`), theirs = diff(`:1:${path}`, `:3:${path}`);
+  if (!blob || !own) return null; // an added file has no base: the whole-tree guards still read it
+  const text = (n: 1 | 2 | 3): string => git(['show', `:${n}:${path}`]).stdout;
+  const faults = clashFaults(text(1), { text: text(2), patch: own }, { text: text(3), patch: theirs }, out);
+  const said = (rule: RegExp): string[] => faults.flatMap(f => { const m = rule.exec(f); return m ? [m[1]!] : []; });
+  if (faults.length) return { lines: faults.length, sample: faults.join(' ⏎ '), wrong: true, keep: said(/^main rewrote this line and it must stay word for word: (.*)$/su),
+    revived: said(/^main took out (?:or rewrote )?this line and the answer (?:brings it back|keeps a rewritten form of it): (.*)$/su) };
+  const lost = lostAdditions(own, theirs, () => out);
+  const left: string[] = [], lines = droppedOwnHunks(own, diff(`:3:${path}`, blob), theirs, false, (_, line) => left.push(line)).reduce((n, f) => n + f.lines, 0);
+  // the hunks that are not there hold the named lines and no other
+  if (lost.length) { const named = lost.map(l => l.slice(path.length + 2)); return { lines: lost.length, sample: named.join(' ⏎ '), keep: named, ...(lines <= named.length ? { named } : {}) }; }
+  return lines ? { lines, sample: `a change of the pull request that main's copy does not have${left.length ? ` — ${ownLines(left)}` : ''}`, keep: left.filter(l => l.startsWith('+') && l.trim().length > 1).map(l => l.slice(1)) } : null;
 }
 
 /** Lines of `git diff -U0 a b` that ADD a conflict marker → the files carrying them. */
@@ -384,7 +547,10 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
         const ladder: ReturnType<typeof runLadderSync> = skipKnown ? { resolved: [], remaining: [] } : runLadderSync(git(), wt);
         const aside = ladder.remaining.find(f => ledgerMaps(f.path).length);
         if (aside) return fail('merge-conflict', `${aside.path} · ${aside.clash?.keys.join(', ') ?? 'unverified ledger merge'}`);
-        for (const r of ladder.resolved) if (!st.resolutions.some((x) => x.path === r.path)) st.resolutions.push({ path: r.path, type: `known:${r.rule}`, ok: true });
+        // the repair lane's settled choices (a retired path main deleted · the release line's version) are the same here
+        const repair = ladder.remaining.length ? loadRepairPolicy() : null;
+        if (repair) ladder.resolved.push(...policyResolve(repair)(git(), wt, ladder.remaining).resolved);
+        for (const r of ladder.resolved) if (!st.resolutions.some((x) => x.path === r.path)) st.resolutions.push({ path: r.path, type: `known:${r.rule}`, ok: true, ...(r.gone?.length ? { gone: r.gone } : {}) });
         for (const g of env.generators.filter((x) => regen.has(x.name))) {
           const r = b.exec(g.run, wt);
           if (!r.ok) return fail('generator-failed', `${g.name}: ${r.out.slice(0, 300)}`);
@@ -400,36 +566,159 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
     'smart-merge-llm': async () => {
       const wt = st.worktree!;
       st.llmTries += 1;
+      // CLASH-BRANCH-RED-IS-NOT-A-CLASH: asked once, before the first brain. A branch red by itself is repaired, not merged.
+      if (b.testsBefore && st.ownRed === undefined && st.conflicted.length) {
+        const own = git()(['diff', '--no-renames', '--name-only', '-z', '--diff-filter=d', st.mergeBase!, st.target!.head]).stdout.split('\0').filter(Boolean);
+        const red = b.testsBefore({ head: st.target!.head, files: own, main: st.main! });
+        st.ownRed = red ? red.red.join(' · ') : '';
+        if (red) return fail(BRANCH_RED, `the branch's own tests are red at its own head, before any merge: ${red.red.slice(0, 5).join(' · ')}. No merge was tried and no brain was asked; this is the branch's to repair.\n${red.text}`);
+      }
       // conflicted files (git stopped) or files whose ADDED lines carry markers (a head committed with markers)
       const targets = st.conflicted.length ? st.conflicted : st.headMarkers;
       const unresolved: string[] = [];
+      // CLASH-TWO-VERSIONS-ONE-LINE: each clashing file is read once by the device before the first brain is asked.
+      const read = new Map<string, { pairs: ReturnType<typeof twoVersions>; mainWins: string }>();
+      if (st.llmTries === 1 && st.conflicted.length && !st.verifyError) for (const path of targets) {
+        if (guardedClash([path]).length) continue;
+        const stage = [1, 2, 3].map(n => git()(['show', `:${n}:${path}`]));
+        let text: string; try { text = readFileSync(join(wt, path), 'utf8'); } catch { continue; }
+        if (stage.some(s => s.status !== 0) || !hasLadderConflictMarkers(text)) continue;
+        const dir = join(wt, '.git-smart-merge-read'); mkdirSync(dir, { recursive: true });
+        const [fb, fo, ft] = ['base', 'ours', 'theirs'].map(n => join(dir, n));
+        writeFileSync(fb!, stage[0]!.stdout); writeFileSync(fo!, stage[1]!.stdout); writeFileSync(ft!, stage[2]!.stdout);
+        const wins = (side: string): string => git()(['merge-file', '-p', side, fo!, fb!, ft!]).stdout;
+        const mainWins = wins('--theirs');
+        rmSync(dir, { recursive: true, force: true });
+        const patch = (a: number, b: number): string => git()(['diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', `:${a}:${path}`, `:${b}:${path}`]).stdout;
+        const own = { text: stage[1]!.stdout, patch: patch(1, 2) }, theirs = { text: stage[2]!.stdout, patch: patch(1, 3) };
+        read.set(path, { pairs: twoVersions(own, theirs), mainWins });
+      }
       for (const path of targets) {
         let text: string;
         try { text = readFileSync(join(wt, path), 'utf8'); } catch { unresolved.push(`${path} (unreadable · delete/modify)`); continue; }
         if (!hasLadderConflictMarkers(text)) { unresolved.push(`${path} (not a text conflict)`); continue; }
         const ours = git()(['show', `:2:${path}`]); const theirs = git()(['show', `:3:${path}`]); const baseStage = git()(['show', `:1:${path}`]);
-        let done = false; const tried: string[] = [];
-        // SMART-MERGE-HUNK-FIRST ②: the next brain hears why the previous one's resolution was refused (once per file · bounded)
+        let noted: string | undefined;
+        let done = false; const tried: string[] = [], keep = new Set<string>(), revived = new Set<string>();
+        // CLASH-TWO-VERSIONS-ONE-LINE: where every disputed line has one line that carries both, the device writes it into main's answer; no brain
+        const pairs = read.get(path)?.pairs ?? [];
+        if (pairs.length && pairs.every(p => p.joined) && (b.secondRead || (b.testsHere && b.typesHere))) {
+          const joinedText = read.get(path)!.mainWins.split('\n').map(l => { const p = pairs.find(x => x.main === l.trim()); return p ? `${l.slice(0, l.length - l.trimStart().length)}${p.joined}` : l; }).join('\n');
+          if (validSyntax(path, joinedText)) {
+            writeFileSync(join(wt, path), joinedText);
+            const unread = lostInFile(git(), path, joinedText)?.sample ?? (b.secondRead && !isTestOrScene(path) ? await b.secondRead({ path, solver: WORDS_RULE, ...readDiffs(git(), path), guarded: !!guardedClash([path]).length, onNote: note => { noted = note; } }) : null);
+            if (!unread) { git()(['add', '--', path]); st.resolutions.push({ path, type: WORDS_RULE, ok: true, ...(noted ? { noted } : {}) }); if (noted) b.turn?.({ path, brain: WORDS_RULE, shown: '', answer: '', noted }); continue; }
+            writeFileSync(join(wt, path), text); tried.push(`joined=not-kept ${unread.slice(0, LOST_SHOWN)}`);
+          }
+        }
+        // one order for a line with two versions, from the first try on: never «must contain» for each of the two
+        const oneLine = pairs.length ? `\nThese are two versions of ONE line. Write one line for each pair, in place of both:\n${pairs.map(p => p.joined ? `- write exactly: ${p.joined}` : `- the PR has: ${p.own}\n  main has: ${p.main}\n  write one line that carries both changes; neither of the two may stand as it is`).join('\n')}`.slice(0, NAMED_CHARS) : '';
+        const paired = new Set(pairs.flatMap(p => [p.own, p.main]));
+        let torn: string[] = [];
+        /** the reader's words about an answer of this file that kept every line · a lost line that nothing covers */
+        let dead = '', uncovered = '';
+        let told: { brain: string; shown: string; answer: string; at: number } | undefined;
+        const kept = (taken = false): void => { if (told && b.turn) b.turn({ path, brain: told.brain, shown: told.shown, answer: told.answer, ...(taken ? (noted ? { noted } : {}) : { refused: tried.slice(told.at).join(' · ') }) }); told = undefined; };
+        // CLASH-WORD-MERGE: what no word disputes needs no brain, on the first try; a brain gets only the blocks that are left
+        const plain = (b.secondRead || (b.testsHere && b.typesHere)) && st.llmTries === 1 && st.conflicted.length && !st.verifyError && !guardedClash([path]).length ? mergeUndisputed(text) : null;
+        if (plain?.merged) {
+          if (!plain.left && validSyntax(path, plain.text)) {
+            writeFileSync(join(wt, path), plain.text);
+            const unread = lostInFile(git(), path, plain.text)?.sample ?? (b.secondRead && !isTestOrScene(path) ? await b.secondRead({ path, solver: WORDS_RULE, ...readDiffs(git(), path), guarded: !!guardedClash([path]).length, onNote: note => { noted = note; } }) : null);
+            if (!unread) { git()(['add', '--', path]); st.resolutions.push({ path, type: WORDS_RULE, ok: true, ...(noted ? { noted } : {}) }); if (noted) b.turn?.({ path, brain: WORDS_RULE, shown: '', answer: '', noted }); continue; }
+            writeFileSync(join(wt, path), text); tried.push(`words=not-kept ${unread.slice(0, LOST_SHOWN)}`);
+          } else if (plain.left) text = plain.text;
+        }
+        // SMART-MERGE-HUNK-FIRST ②: the next brain hears why every answer before it was refused, its own too. A brain that was away or was not
+        // asked says nothing: on 12-25 «hard=unavailable» was all the second round heard, and the same answer came back.
+        const refusals = (): string[] => tried.filter(t => REFUSED_ANSWER.test(t)).map(t => t.slice(0, LOST_SHOWN));
         const withRefusal = (ctx: string): string => {
-          const last = tried.at(-1);
-          return last ? `${ctx}\nThe previous resolution of this file was refused (${last.slice(0, 200)}) — keep every line main added, keep the PR's change, do not copy one side.`.slice(0, policy.llm.contextMaxChars + 260) : ctx;
+          const said = [...new Set(refusals().map(t => t.slice(t.indexOf('=') + 1)))].slice(-REFUSALS_TOLD).map(t => `- ${t}`);
+          const single = (set: ReadonlySet<string>): Set<string> => new Set([...set].filter(l => !paired.has(l.trim())));
+          const lines = namedForRetry(single(keep), single(revived));
+          if (!said.length && oneLine) return `${ctx.slice(0, policy.llm.contextMaxChars)}${oneLine}`;
+          return said.length ? `${ctx.slice(0, policy.llm.contextMaxChars)}\nEarlier answers for this file were refused:\n${said.join('\n')}\n${lines ? `${lines}\n` : ''}${oneLine ? `${oneLine.trimStart()}\n` : ''}Write one answer that meets every point above: keep every line main added, keep the PR's change, leave out what main took out, and do not copy one side.` : ctx;
         };
         // the retry starts one brain further down the list — the brain whose resolution verify refused does not get it again
         const brains = [...policy.llm.brains.slice(Math.min(st.llmTries - 1, policy.llm.brains.length - 1)), ...policy.llm.brains.slice(0, Math.min(st.llmTries - 1, policy.llm.brains.length - 1))];
-        for (const name of brains) {
+        // an answer that lost lines or copied one side is asked once more: the refusal names the lines, and naming them is what helps
+        for (const [turn, name] of [...brains, ...brains].entries()) {
+          if (turn >= brains.length && !REFUSED_ANSWER.test(tried.at(turn - brains.length) ?? '')) { tried.push(`${name}=not asked again`); continue; }
+          kept();
           const brain = b.brain(name, [path]);
-          if (!brain) { tried.push(`${name}=unavailable`); continue; }
+          if (!brain) { tried.push(`${name}=${b.brainAway?.(name, [path]) ?? 'unavailable'}`); continue; }
           let out: string;
-          try { out = await brain(path, text, wt, withRefusal(contextFor(path, text))); } catch (e) { tried.push(`${name}=${(e as Error).message.slice(0, 60)}`); continue; }
+          const shown = withRefusal(contextFor(path, text));
+          try { out = await brain(path, text, wt, shown); told = { brain: name, shown, answer: out, at: tried.length }; } catch (e) { tried.push(`${name}=${(e as Error).message.slice(0, 60)}`); continue; }
           // never «take ours» (or theirs) wholesale: one side's copy drops the other side's change
+          out = unwrappedAnswer(path, out);
+          const moved = !guardedClash([path]).length && baseStage.status === 0 && ours.status === 0 && theirs.status === 0 ? movedFunction(path, baseStage.stdout, ours.stdout, theirs.stdout, out) : undefined;
+          if (moved) { tried.push(`${name}=${moved}`); kept(); return fail(SIDES_CLASH, `${path}: ${moved}`); }
+          const joinedOriginal = out;
+          const joined = guardedClash([path]).length ? { text: out, names: [], collisions: [] } : joinImports(path, out, theirs.stdout, !!b.typesHere);
+          out = joined.text;
           const wholesale = (ours.status === 0 && out === ours.stdout && ours.stdout !== theirs.stdout) || (theirs.status === 0 && out === theirs.stdout && ours.stdout !== theirs.stdout);
-          if (!out.trim() || hasLadderConflictMarkers(out) || !validSyntax(path, out) || wholesale) { tried.push(`${name}=${wholesale ? 'one-side' : 'invalid'}`); continue; }
+          const marker = out.split('\n').findIndex(line => hasLadderConflictMarkers(line));
+          const invalid = !validSyntax(path, out);
+          const diagnostic = invalid ? syntaxDiagnostic(path, out) : null;
+          // Only the same available parser failing on an input can defer this check to types.
+          const badSide = !!(diagnostic && diagnostic.kind !== 'unknown' && diagnostic.kind !== 'unavailable' && b.typesHere && [ours, theirs].some(side => side.status === 0 && !validSyntax(path, side.stdout) && syntaxDiagnostic(path, side.stdout).kind === diagnostic.kind));
+          if (!out.trim() || marker >= 0 || (invalid && !badSide) || wholesale) {
+            const d = diagnostic;
+            const why = wholesale ? 'one-side' : !out.trim() ? 'invalid: empty answer' : marker >= 0 ? `invalid: conflict marks left at line ${marker + 1}` : `invalid: not valid code at line ${d!.line}: ${d!.message} · ${(out.split('\n')[d!.line - 1] ?? '').slice(0, LOST_SHOWN)}`;
+            tried.push(`${name}=${why}`); continue;
+          }
           // the revert guard per file, before the commit (live #42378: two LLM outputs dropped 5 and 18 of main's lines):
           // main's lines missing from the output must be lines the PR's own change removed (base → ours)
-          const dropped = ours.status === 0 && theirs.status === 0 && baseStage.status === 0 ? droppedMainLines(baseStage.stdout, ours.stdout, theirs.stdout, out) : [];
-          if (dropped.length >= policy.verify.revertGuardMinLines) { tried.push(`${name}=dropped ${dropped.length} main line(s) e.g. ${JSON.stringify(dropped[0]!.trim().slice(0, 60))}`); continue; }
-          writeFileSync(join(wt, path), out); git()(['add', '--', path]);
-          st.resolutions.push({ path, type: 'llm', brain: name, ok: true }); done = true; break;
+          const dropped = ours.status === 0 && theirs.status === 0 && baseStage.status === 0 ? droppedMainLines(baseStage.stdout, ours.stdout, theirs.stdout, out).filter(l => !carriedInFile(git(), path, out).has(l)) : [];
+          if (dropped.length >= policy.verify.revertGuardMinLines) { for (const l of dropped) keep.add(l); tried.push(`${name}=dropped ${dropped.length} main line(s) e.g. ${dropped.map(l => JSON.stringify(l.trim())).join(' ⏎ ').slice(0, LOST_SHOWN)}`); continue; }
+          writeFileSync(join(wt, path), out);
+          // Judge line preservation against the original answer too: a join must not hide
+          // unrelated lost edits, but a mechanical rewrite alone must not cause a retry.
+          const rawLost = joined.names.length ? (() => { writeFileSync(join(wt, path), joinedOriginal); const r = lostInFile(git(), path, joinedOriginal); writeFileSync(join(wt, path), out); return r; })() : null;
+          const lost = joined.names.length && !rawLost ? null : lostInFile(git(), path, out);
+          for (const l of lost?.keep ?? []) keep.add(l); for (const l of lost?.revived ?? []) revived.add(l);
+          // CLASH-BRANCH-EDITS-WHAT-MAIN-REMOVED: one answer was refused for having a line, another for not having it. No text passes both: stop asking.
+          const kept2 = new Set([...keep].map(l => l.trim()));
+          torn = [...new Set([...revived].map(l => l.trim()))].filter(l => kept2.has(l) && !paired.has(l));
+          if (torn.length && lost) { writeFileSync(join(wt, path), text); tried.push(`${name}=revert-suspect ${lost.wrong ? 'not taken' : `lost ${lost.lines} added line(s)`}: ${lost.sample.slice(0, LOST_SHOWN)}`); break; }
+          // CLASH-NAMED-LINES: an import, a comment or a sentence may go when another brain answers for each of them; the pull request is told
+          const named = lost?.named && lost.named.length <= policy.llm.goneLinesMax && lost.named.every(mayGo) && b.namedLines ? lost.named : undefined;
+          const missed = named ? await b.namedLines!({ path, solver: name, ...readDiffs(git(), path) }, named) : null;
+          if (missed) { writeFileSync(join(wt, path), text); tried.push(`${name}=not-kept ${missed.slice(0, LOST_SHOWN)}`); continue; }
+          // CLASH-COVERED-LINE: the reader refused an answer that kept both lines, and this one is refused for one line it does not keep. No text
+          // passes both: another brain says once whether the merged file does all that line did. Yes = it may go and is named; no = it ends here.
+          const ones = !named && dead && lost && !lost.wrong && lost.named?.length && lost.named.length <= policy.llm.goneLinesMax && lost.named.every(mayBeCovered) && onlyOwn(readDiffs(git(), path), lost.named) && !isTestOrScene(path) && b.coveredLine && b.testsHere ? lost.named : undefined;
+          let covered: Covered | undefined; const by: string[] = [];
+          for (const one of ones ?? []) { // each line has its own answer: the first that is not covered ends it
+            covered = await b.coveredLine!({ path, solver: name, ...readDiffs(git(), path) }, one, dead);
+            if (b.turn) b.turn({ path, brain: 'covered-line', shown: `${one}\n${dead}`, answer: covered.ok ? `COVERS ${covered.by}` : `MISSING ${covered.why}`, ...(covered.ok ? {} : { refused: covered.why }) });
+            if (!covered.ok) { if (!covered.nobody) uncovered = `the pull request's line «${one}» cannot stand next to main's lines (${dead.slice(0, 240)}), and without it something is missing (${covered.why})`; break; } // not-policy: length of a reason
+            by.push(covered.by);
+          }
+          if (covered && !covered.ok) {
+            writeFileSync(join(wt, path), text); tried.push(`${name}=not-covered ${covered.why.slice(0, LOST_SHOWN)}`);
+            if (uncovered) break;
+            continue;
+          }
+          if (lost && !named && !covered?.ok) { writeFileSync(join(wt, path), text); tried.push(`${name}=revert-suspect ${lost.wrong ? 'not taken' : `lost ${lost.lines} added line(s)`}: ${lost.sample.slice(0, LOST_SHOWN)}`); continue; }
+          noted = undefined;
+          // CLASH-SECOND-READ: every line can be there and the change still be dead (12-25: main's old return stood in front of the branch's new condition)
+          const unread = b.secondRead && !isTestOrScene(path) ? await b.secondRead({ path, solver: name, ...readDiffs(git(), path), guarded: !!guardedClash([path]).length, onNote: note => { noted = note; } }) : null;
+          if (unread) { dead ||= unread; writeFileSync(join(wt, path), text); tried.push(`${name}=not-kept ${unread.slice(0, LOST_SHOWN)}`); continue; }
+          git()(['add', '--', path]);
+          if (joined.collisions?.length) st.importCollisions = [...(st.importCollisions ?? []), ...joined.collisions];
+          st.resolutions.push({ path, type: 'llm', brain: name, ok: true, ...(noted ? { noted } : {}), ...(named ? { gone: named } : {}), ...(covered?.ok ? { gone: ones!, covered: by.join(' · ') } : {}), ...((refusals().length || badSide || joined.names.length) ? { refused: [...refusals(), ...(badSide ? ['syntax check deferred: main or the pull request does not parse; type check decides'] : []), ...(joined.names.length ? [`joined imports: ${joined.names.join(', ')}`] : [])] } : {}) }); done = true; kept(true); break;
+        }
+        kept();
+        if (uncovered) return fail(SIDES_CLASH, `${path}: ${uncovered}. One side has to give way, so no more brains were asked. Decide which line stands and say why in a new commit.`);
+        if (torn.length) return fail(SIDES_CLASH, `${path}: the branch changes lines that main removed. One answer was refused for bringing them back and another for losing them, so one side has to give way and no more brains were asked. The lines: ${torn.join(' ⏎ ').slice(0, LOST_SHOWN)}. Keep the branch's change in the form main has now, or drop it, and push a new head. (${tried.join(' · ').slice(0, LOST_SHOWN)})`);
+        if (!done && b.testsHere && st.conflicted.length && isTestOrScene(path)) {
+          const m = takeMainInTest(git(), path);
+          if (m.ok && validSyntax(path, m.text)) {
+            writeFileSync(join(wt, path), m.text); git()(['add', '--', path]);
+            st.resolutions.push({ path, type: MAIN_IN_TEST, ok: true, gone: m.gone }); done = true;
+          } else tried.push(`main=${m.ok ? 'invalid' : m.why}`);
         }
         if (!done) { unresolved.push(`${path} (${tried.join(' · ') || 'no brain'})`); st.resolutions.push({ path, type: 'llm', ok: false }); }
       }
@@ -507,19 +796,30 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       st.fixupTried = true;
       const err = st.verifyError ?? '';
       const touched = git()(['diff', '--name-only', st.main!, 'HEAD']).stdout.split('\n').filter(Boolean);
-      const named = touched.filter((f) => err.includes(f));
       const resolved = st.resolutions.filter((r) => r.ok !== false && r.path !== '*').map((r) => r.path);
-      const shown = [...new Set([...named, ...resolved])].filter((f) => existsSync(join(wt, f))).slice(0, policy.fixup.maxFiles);
+      const shown = shownForFixup(touched, err, resolved, (f) => existsSync(join(wt, f)) ? readFileSync(join(wt, f), 'utf8') : null, policy.fixup.maxFiles);
       const files: Record<string, string> = {};
       for (const f of shown) files[f] = readFileSync(join(wt, f), 'utf8');
       let edits: Record<string, string> | null = null;
-      try { edits = await b.fixup!({ pr, files, error: err.slice(0, 3000), intent: st.intent }); } catch (e) { edits = null; debug.log('smart-merge-graph', 'fixup-failed', { pr, err: String(e) }); }
-      const a = acceptFixup(shown, edits, policy.fixup.maxChars, hasLadderConflictMarkers);
+      let said = ''; // why the brain's road gave no edit, in its own words
+      const near: Record<string, number[]> = {};
+      for (const f of shown) near[f] = [...git()(['diff', '-U0', '--no-color', st.main!, 'HEAD', '--', f]).stdout.matchAll(/^@@ -\S+ \+(\d+)/gmu)].map((m) => Number(m[1]));
+      // the brain mends «one side still uses what the other changed»: it has to see what main changed (12-26 replay: 2 of 3 brains wrote no edit, shown the merged files alone)
+      const mainChange = st.ownBase && shown.length ? git()(['diff', '-U2', '--no-color', st.ownBase, st.main!, '--', ...shown, ...shown.flatMap((f) => importsOf(f, files[f]!)).flatMap((x) => [`${x}.ts`, `${x}.tsx`])]).stdout.slice(0, MAIN_CHANGE_SHOWN) : '';
+      try { edits = await b.fixup!({ pr, files, error: err.slice(0, 3000), intent: st.intent, near, ...(mainChange ? { mainChange } : {}) }); } catch (e) { edits = null; said = String((e as Error)?.message ?? e).slice(0, 300); debug.log('smart-merge-graph', 'fixup-failed', { pr, err: String(e) }); } // not-policy: length of a reason
+      // the cap counts what the edit wrote, not the file it stands in (12-26 replay, #50636: a one-line edit of a long file was «759615 chars over the cap»)
+      const a = acceptFixup(shown, edits, policy.fixup.maxChars, hasLadderConflictMarkers, (f, text) => changedLines(files[f] ?? '', text).came.join('\n').length);
       const bad = a.ok ? a.files.filter((f) => !validSyntax(f, edits![f]!)) : [];
-      if (!a.ok || bad.length) return fail('verify-red', `${err.slice(0, 1500)}\nfollow-up edit: ${a.ok ? `invalid syntax in ${bad.join(', ')}` : a.why}`);
-      for (const f of a.files) { writeFileSync(join(wt, f), edits![f]!); git()(['add', '--', f]); st.resolutions.push({ path: f, type: 'fixup', ok: true }); }
+      // CLASH-FOLLOW-UP-ON-THE-SERVER: a few lines, and never what a test expects, its name, or whether it runs
+      const fault = a.ok && !bad.length ? a.files.map((f) => fixupFault(f, files[f]!, edits![f]!, policy.fixup.maxLines)).find(Boolean) ?? '' : '';
+      const refused = !a.ok ? said || a.why : bad.length ? `invalid syntax in ${bad.join(', ')}` : fault;
+      if (b.turn) b.turn({ path: shown.join(', '), brain: 'follow-up', shown: err.slice(0, 3000), answer: edits ? JSON.stringify(Object.fromEntries(Object.keys(edits).map((f) => [f, files[f] === undefined ? [] : changedLines(files[f]!, edits![f]!).came]))) : '', ...(refused ? { refused } : {}) });
+      // the red stays whose it was: a merge no brain worked on, red in the branch's own tests, still goes to the branch's repair
+      if (refused) return fail(st.redClass ?? 'verify-red', `${err.slice(0, 1500)}\nfollow-up edit: ${refused}`);
+      const taken = a.ok ? a.files : [];
+      for (const f of taken) { writeFileSync(join(wt, f), edits![f]!); git()(['add', '--', f]); st.resolutions.push({ path: f, type: 'fixup', ok: true }); }
       if (!commitMerge(`fix: adapt #${pr} to main after the merge (smart-merge-graph follow-up edit)`)) return fail('commit-failed', 'follow-up commit failed');
-      return ok({ files: a.files.length });
+      return ok({ files: taken.length });
     },
 
     'smart-merge-revert-scan': async () => {
@@ -547,12 +847,51 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       const t = st.target!; const wt = st.worktree!;
       const head = rev('HEAD');
       const errors: string[] = [];
+      if (st.importCollisions?.length && b.typesHere) {
+        const types = b.typesHere({ worktree: wt, main: st.main! });
+        if (types.unmeasured) return fail('checks-unmeasured', types.why);
+        if (!types.ok) return fail('verify-red', `main's import was kept for ${[...new Set(st.importCollisions)].join(', ')}; the solved head has type errors that main does not have: ${types.why}`);
+      }
       const markers = addedMarkerFiles(git(), st.main!, head);
       if (policy.verify.conflictMarkers && markers.length) errors.push(`conflict markers in ${markers.join(', ')}`);
-      const restored = st.resolutions.filter(r => r.type === 'restore').map(r => r.path);
-      const lost = revertSuspect(git(), st.ownBase!, t.head, st.main!, head);
+      // a file policy settles with main's copy has nothing of the branch left to look for; a version key is main's inside a file both keep
+      const settled = (...types: string[]) => st.resolutions.filter(r => r.ok !== false && types.includes(r.type)).map(r => r.path);
+      const mains = settled('known:lockfile', 'known:generated', 'known:repair-take-main', 'known:repair-main-deleted');
+      const restored = [...settled('restore'), ...mains];
+      const stood = st.resolutions.filter(r => r.ok && r.type === MAIN_IN_TEST);
+      const gone = new Set(st.resolutions.filter(r => r.ok && r.gone && r.type !== 'known:registry-structural').flatMap(r => (r.gone ?? []).map(l => `${r.path}: ${l}`)));
+      const mainKeys = settled('known:repair-main-wins-key').map(path => `${path}: `);
+      const rawLost = revertSuspect(git(), st.ownBase!, t.head, st.main!, head, restored);
+      // Re-check the actual answer, rather than trusting a filename or recorded resolution.
+      const lost = excludeMainWonLines(git(), st.ownBase!, t.head, st.main!, head, rawLost).filter(l => !mainKeys.some(p => l.startsWith(p)) && !gone.has(l));
       if (lost.length) errors.push(`revert-guard revert-suspect: lost added lines — ${lost.join('; ')} — nothing pushed`);
-      const g = revertGuard(git(), { mainRef: st.main!, result: head, restored, ownBase: st.ownBase!, ownHead: t.head, minLines: policy.verify.revertGuardMinLines });
+      // every clashing file, whoever solved it (a brain · a recorded answer · the structural rules)
+      for (const path of new Set(st.resolutions.filter(r => r.ok && !mains.includes(r.path) && r.type !== 'clean' && r.type !== 'restore').map(r => r.path))) {
+        const at = (ref: string): string | null => { const r = git()(['show', `${ref}:${path}`]); return r.status === 0 ? r.stdout : null; };
+        const diff = (ref: string): string => git()(['diff', '-U0', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv', st.ownBase!, ref, '--', path]).stdout;
+        const [base, own, theirs, out] = [at(st.ownBase!), at(t.head), at(st.main!), at(head)];
+        if (base === null || own === null || theirs === null || out === null) continue; // added or deleted on one side: the two guards beside this one read it
+        const faults = clashFaults(base, { text: own, patch: diff(t.head) }, { text: theirs, patch: diff(st.main!) }, out);
+        if (faults.length) errors.push(`revert-guard ${path}: ${faults.join('; ').slice(0, LOST_SHOWN)} — nothing pushed`);
+      }
+      // The hunk guard cannot align two independent whole-file additions. Permit
+      // that one case only after accounting for every branch line as a multiset.
+      const addAddAccounted = st.resolutions.filter(r => r.ok && r.type === 'known:registry-structural' && r.gone?.length).filter(r => {
+        const at = (ref: string) => git()(['show', `${ref}:${r.path}`]);
+        const [base, own, main, result] = [at(st.ownBase!), at(t.head), at(st.main!), at(head)];
+        if (base!.status === 0 || own!.status !== 0 || main!.status !== 0 || result!.status !== 0 || lost.some(l => l.startsWith(`${r.path}: `))) return false;
+        const allowed = new Set(expectMainLines(r.path, null, own!.stdout, main!.stdout, result!.stdout));
+        const counts = new Map<string, number>();
+        for (const line of result!.stdout.split('\n').map(l => l.trim()).filter(Boolean)) counts.set(line, (counts.get(line) ?? 0) + 1);
+        for (const line of own!.stdout.split('\n').map(l => l.trim()).filter(Boolean)) {
+          const count = counts.get(line) ?? 0;
+          if (count) counts.set(line, count - 1);
+          else if (!allowed.delete(line)) return false;
+        }
+        return true;
+      }).map(r => r.path);
+      const g = revertGuard(git(), { mainRef: st.main!, result: head, restored, ownBase: st.ownBase!, ownHead: t.head, minLines: policy.verify.revertGuardMinLines, ownGone: [...st.resolutions.filter(r => r.ok && r.gone && r.type !== 'known:registry-structural').map(r => r.path), ...addAddAccounted],
+        carried: file => { const main = git()(['diff', '-U0', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv', st.ownBase!, st.main!, '--', file]), text = git()(['show', `${head}:${file}`]); return main.status === 0 && text.status === 0 ? carriedAdditions(main.stdout, text.stdout) : new Set(); } }); // line by line these files were read by revertSuspect above
       // restored files are main's own lines — the guard compares against the PR's own change, which never removed them
       if (!g.ok) errors.push(g.card ?? 'revert guard refused');
       if (policy.verify.staleBase) {
@@ -566,24 +905,47 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
         const changed = diff.stdout.split('\0').filter(Boolean);
         const c = await b.checks({ worktree: wt, pr, commit: head, main: checkBase, files: changed });
         st.checks = c.verdict === 'red' ? 'skipped' : c.verdict; st.checksDetail = c.detail;
-        if (c.verdict === 'unmeasured') return fail('checks-unmeasured', c.detail);
+        // A check server has no servers of its own to check on. The solved head is pushed as «unmeasured» and earns its own GREEN in the landing line.
+        if (c.verdict === 'unmeasured' && !env.pinnedMain) return fail('checks-unmeasured', c.detail);
         if (c.verdict === 'red') errors.push(c.detail);
+      }
+      // a brain's answer can read well and still break the branch's own tests (12-25: 4 of 25 read answers did). So can a merge nobody had to think
+      // about: on 12-26 #53933 and #53318 were pushed with their own scenes red, because only a brain's answer was tested.
+      let ownRed = false;
+      if (!errors.length && b.testsHere && head !== t.head) {
+        const own = git()(['diff', '--no-renames', '--name-only', '-z', '--diff-filter=d', st.main!, head]).stdout.split('\0').filter(Boolean);
+        const run = b.testsHere({ worktree: wt, files: own, main: st.main! });
+        // words nobody read again are pushed only on tests that ran; the types below never pass unmeasured
+        if (run.unmeasured && !b.secondRead && st.resolutions.some(r => r.ok && r.type === WORDS_RULE)) return fail('checks-unmeasured', run.why);
+        // a line that went on another brain's word is pushed only on tests that ran
+        if (run.unmeasured && st.resolutions.some(r => r.ok && r.covered)) return fail('checks-unmeasured', `a line of the pull request went on a reader's word and ${run.why}`);
+        ownRed = !!run.red;
+        if (run.ok || run.unmeasured) st.checksDetail = [run.why, st.checksDetail].filter(Boolean).join(' · ');
+        if (!run.ok && (stood.length || !run.unmeasured || run.mainUnmeasured)) errors.push(`the branch's own tests or scenes are not green on the solved head${st.ownRed === '' ? ', and its tests were green before the merge' : ''}: ${run.why}`);
+      }
+      if (!errors.length && b.typesHere) {
+        const types = b.typesHere({ worktree: wt, main: st.main! });
+        if (types.unmeasured) return fail('checks-unmeasured', types.why);
+        if (!types.ok && st.importCollisions?.length) return fail('verify-red', `main's import was kept for ${[...new Set(st.importCollisions)].join(', ')}; the solved head has type errors that main does not have: ${types.why}`);
+        if (!types.ok) errors.push(`the solved head has type errors that main does not have: ${types.why}`);
       }
       if (!errors.length) { st.verifyError = undefined; return ok({ verdict: 'green', checks: st.checks }); }
       st.verifyError = errors.join('\n');
-      const llmUsed = st.resolutions.some((r) => r.type === 'llm' && r.ok);
+      const llmUsed = st.resolutions.some((r) => (r.type === 'llm' || r.type === WORDS_RULE) && r.ok);
       // a red tsc / focused test after a clean resolution (no marker · no revert) → one small follow-up edit first
       if (!st.llmTries && !st.firstVerifyError && st.state === 'conflict' && st.resolutions.some(r => r.type.startsWith('known:') && r.ok)) {
         for (const r of st.resolutions) if (r.type.startsWith('known:')) r.ok = false;
         return ok({ verdict: 'red', retry_llm: true, detail: st.verifyError }, 'red');
       }
       const fixupReady = !!b.fixup && !st.fixupTried && !markers.length && g.ok && !/stale-base/.test(st.verifyError) && st.resolutions.some((r) => r.ok !== false && r.type !== 'clean');
-      if (fixupReady) return ok({ verdict: 'red', fixup_ready: true, retry_llm: false, detail: st.verifyError.slice(0, 500) }, 'red');
+      if (fixupReady) { st.redClass = ownRed && !llmUsed ? BRANCH_RED : 'verify-red'; return ok({ verdict: 'red', fixup_ready: true, retry_llm: false, detail: st.verifyError.slice(0, 500) }, 'red'); }
       const retry = llmUsed && st.llmTries <= policy.merge.llmRetries;
-      if (!retry) st.failure = { cls: markers.length ? 'conflict-markers' : /stale-base/.test(st.verifyError) ? 'stale-base-revert' : /revert-guard/.test(st.verifyError) ? 'revert-guard' : 'verify-red',
+      if (!retry) st.failure = { cls: markers.length ? 'conflict-markers' : /stale-base/.test(st.verifyError) ? 'stale-base-revert' : /revert-guard/.test(st.verifyError) ? 'revert-guard'
+        // no brain's answer to blame: the same merge is red again each time, so it goes to the branch's repair at once
+        : ownRed && !llmUsed ? BRANCH_RED : 'verify-red',
         detail: [st.verifyError.slice(0, 2000), ...(st.firstVerifyError && st.firstVerifyError !== st.verifyError ? ['first attempt:', st.firstVerifyError.slice(0, 1500)] : [])].join('\n') };
       // the LLM's resolutions are thrown away for the retry: the merge restarts from the PR head with the error in context
-      if (retry) st.resolutions = st.resolutions.filter((r) => r.type !== 'llm');
+      if (retry) st.resolutions = st.resolutions.filter((r) => r.type !== 'llm' && r.type !== 'fixup' && r.type !== MAIN_IN_TEST && r.type !== WORDS_RULE);
       return ok({ verdict: 'red', retry_llm: retry, detail: st.verifyError.slice(0, 500) }, 'red');
     },
 
@@ -613,22 +975,27 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
         return ok({ main: now }, 'main-moved');
       }
       const head = rev('HEAD');
+      const exportMain = fresh ? now : st.main!;
+      const exportBase = git()(['merge-base', t.head, exportMain]);
+      if (exportBase.status !== 0 || !exportBase.stdout.trim()) return fail('revert-guard', 'Export-list merge-base unreadable — nothing pushed');
+      const exportCard = exportListRefusal(git(), exportBase.stdout.trim(), t.head, exportMain, head);
+      if (exportCard) return fail('revert-guard', exportCard);
       const reviewRequired = st.resolutions.some(({ type, ok }) =>
         ok !== false && (type === 'llm' || type === 'fixup' || type === 'known:rerere' || type.startsWith('owner:')));
       const patch = pushToPr ? null : resolutionPatch(git(), st.main!, t.head, head, reviewRequired);
       if (!pushToPr && !patch) return fail('receipt-failed', 'could not measure the verified resolution patch');
-      const headDelta = env.pinnedMain ? git()(['diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', t.head, head]) : null;
+      const mainDelta = env.pinnedMain ? git()(['diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', st.main!, head]) : null; // against main: a branch days old would carry all of main (45 MB on 12-25)
       const resultTree = env.pinnedMain ? git()(['rev-parse', `${head}^{tree}`]) : null;
-      if (env.pinnedMain && (headDelta?.status !== 0 || resultTree?.status !== 0)) return fail('receipt-failed', 'could not measure head patch and tree');
+      if (env.pinnedMain && (mainDelta?.status !== 0 || resultTree?.status !== 0)) return fail('receipt-failed', 'could not measure the patch over main and its tree');
       if (pushToPr && head !== t.head) {
         // plain push (no force): a branch that moved under us refuses — the author's new head wins, the train retries it
         const p = git()(['push', '-q', env.remote, `HEAD:refs/heads/${t.branch}`], { timeoutMs: 300_000 });
         if (p.status !== 0) return fail('push-rejected', `${p.stderr}`.trim().slice(0, 300));
       }
       const receipt: BoardReceipt = {
-        ...patch, ...(headDelta && resultTree ? { headPatch: headDelta.stdout, resultTree: resultTree.stdout.trim() } : {}),
+        ...patch, ...(mainDelta && resultTree ? { mainPatch: mainDelta.stdout, resultTree: resultTree.stdout.trim() } : {}),
         schema: 'smart-merge-receipt/1', pr, branch: t.branch, headBefore: t.head, headAfter: pushToPr ? head : t.head, main: st.main!,
-        status: head === t.head ? 'up-to-date' : 'merged', state: st.state!, resolutions: st.resolutions.filter((r) => r.ok !== false).map(({ path, type, brain }) => ({ path, type, ...(brain ? { brain } : {}) })),
+        status: head === t.head ? 'up-to-date' : 'merged', state: st.state!, resolutions: st.resolutions.filter((r) => r.ok !== false).map(({ path, type, brain, gone, covered, refused, noted }) => ({ path, type, ...(noted ? { noted } : {}), ...(gone?.length ? { gone } : {}), ...(covered ? { covered } : {}), ...(refused ? { refused } : {}), ...(brain ? { brain } : {}) })),
         verify: { markers: policy.verify.conflictMarkers ? 'ok' : 'skipped', revertGuard: 'ok', staleBase: policy.verify.staleBase ? 'ok' : 'skipped', moved: st.moved, checks: st.checks, detail: st.checksDetail.slice(0, 300) },
         at: new Date(b.now()).toISOString(),
       };
@@ -732,7 +1099,7 @@ export async function runSmartMergeGraph(pr: number, env: SmartMergeEnv, b: Smar
   }
   const row: LedgerRow & Record<string, unknown> = {
     at: b.now(), pr, outcome: st.outcome, conflictFiles: [...new Set([...st.resolutions.filter((r) => r.type !== 'clean' && r.type !== 'restore').map((r) => r.path), ...st.conflicted])],
-    resolutions: st.resolutions.filter((r) => r.type !== 'clean' || r.ok).map((r) => ({ type: (r.type.startsWith('known') ? 'known' : r.type.startsWith('owner') ? 'owner' : r.type) as LedgerRow['resolutions'][number]['type'], ok: r.ok !== false && !!st.receipt })),
+    resolutions: st.resolutions.filter((r) => r.type !== 'clean' || r.ok).map((r) => ({ type: (r.type.startsWith('known') ? 'known' : r.type.startsWith('owner') ? 'owner' : r.type === MAIN_IN_TEST ? 'known' : r.type) as LedgerRow['resolutions'][number]['type'], ok: r.ok !== false && !!st.receipt })),
     state: st.state, cls: st.failure?.cls, headBefore: st.target?.head, headAfter: st.receipt?.headAfter, runId: state.runId,
     resolver: policy.llm.resolver, intentFrom: st.intentFrom, ...(st.ownerAsked ? { owner: st.owner ? `${st.owner.verdict}:${st.owner.from}` : 'silent' } : {}),
   };
@@ -749,7 +1116,7 @@ export async function runSmartMergeGraph(pr: number, env: SmartMergeEnv, b: Smar
     ...(st.target ? { headBefore: st.target.head } : {}), ...(st.receipt ? { headAfter: st.receipt.headAfter } : {}),
     ...(st.receiptPath ? { receiptPath: st.receiptPath } : {}), ...(st.state ? { state: st.state } : {}),
     ...(st.failure ? { cls: st.failure.cls, detail: st.failure.detail } : {}),
-    resolutions: st.resolutions.filter((r) => r.ok !== false).map(({ path, type, brain }) => ({ path, type, ...(brain ? { brain } : {}) })),
+    resolutions: st.resolutions.filter((r) => r.ok !== false).map(({ path, type, brain, gone, covered, refused, noted }) => ({ path, type, ...(noted ? { noted } : {}), ...(gone?.length ? { gone } : {}), ...(covered ? { covered } : {}), ...(refused ? { refused } : {}), ...(brain ? { brain } : {}) })),
     ...(st.adapt ? { adapt: st.adapt } : {}), ...(st.autopsy ? { autopsy: st.autopsy } : {}),
     ...(st.intentFrom.length ? { intentFrom: st.intentFrom } : {}),
     ...(st.ownerAsked ? { owner: st.owner ? { from: st.owner.from, verdict: st.owner.verdict } : 'silent' as const } : {}),

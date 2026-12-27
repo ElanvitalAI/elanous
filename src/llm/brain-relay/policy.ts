@@ -20,6 +20,8 @@ export interface RelayBackend {
   readonly autoscale?: boolean;
   /** catalog route name (graphs/policies/llm/catalog.yaml) — the model ref is derived from it */
   readonly route: string;
+  /** Catalog billing is carried to admission so an automatic move cannot select credits. */
+  readonly billing?: 'subscription' | 'credit';
   /** mix.yaml payer whose window this backend burns (pace factor 0 = at cap → refused, the capsule moves on) */
   readonly payer: string;
   /** relayed turns at once on this backend (HQ's own seats never pass through the relay — this cap is the spot share) */
@@ -29,6 +31,9 @@ export interface RelayBackend {
 
 export interface RelayPolicy {
   readonly capacity?: { windowMin: number; step: number; minFactor: number };
+  readonly paidBatchMaxUsd?: number;
+  /** Paid batches one server may have open together · absent = 1 */
+  readonly paidBatchesPerServer?: number;
   readonly enabled: boolean;
   /** the order a spot capsule asks backends in (the first enabled one is its brain; the next one is tried when that is refused) */
   readonly order: readonly string[];
@@ -45,6 +50,8 @@ export interface RelayPolicy {
   readonly turnTimeoutSec: number;
   /** how long a turn parked on a tool call waits for the capsule's result — a preempted capsule never leaves a session on HQ longer */
   readonly toolResultWaitSec: number;
+  /** how long a brain's own process on HQ may take to start: right after the relay is replaced twenty of them start at once */
+  readonly brainStartSec: number;
   /** Delay before an inactive, process-free parked conversation can lend its seat. */
   readonly toolSeatKeepSec: number;
   /** Maximum conversations that may have lent a seat at once. */
@@ -56,12 +63,14 @@ export interface RelayPolicy {
   /** RELAY-CODEX-PER-MEMBER: a conversation keeps its codex account past the account's line up to this percent, then it waits */
   readonly codexHoldPercent: number;
   /** RELAY-CODEX-PER-MEMBER: how long a silent conversation's codex account pin is kept */
+  readonly accountBanCacheMs: number;
   readonly codexPinKeepMs: number;
   readonly listenPort: number;
   /** one relayed request body's upper bound (the whole conversation travels each turn) */
   readonly maxRequestBytes: number;
   /** The conversation a relayed body may keep: at or below the smallest window of the backends, since any of them may serve the next turn. */
   readonly contextTokens: number;
+  /** a paid answer is held at no fewer tokens than this, however short the ask */ readonly paidAnswerHoldTokens: number;
   /** the provider the capsule falls back to (the existing spot brain · its key arrives by `eln secret lease`) */
   readonly fallbackProvider: string;
   /** BRAIN-DOOR (대표 12-06 15:1x «모든 몸의 단일 두뇌 문»): per body kind, where its brain is the relay — `off` · `remote` (a body on a
@@ -73,8 +82,9 @@ export interface RelayPolicy {
   readonly spotKey?: Readonly<{ backends: readonly string[]; ttlMs: number; notice: Readonly<{ maxBytes: number; perMin: number; askMs: number; adviceMs: number }> }>;
 }
 
-/** SPOT-KEY-BACKENDS: what a spot's key may ever open (crown: agy 12-22, codex 12-23). Another subscription needs that approval first. */
-export const SPOT_KEY_BACKENDS: readonly string[] = ['agy', 'codex'];
+/** SPOT-KEY-BACKENDS: what a spot's key may ever open (crown: agy 12-22, codex 12-23). Another subscription needs that approval first.
+ *  A route paid by use is open too (CEO 12-26): it serves only a batch that names it, inside that batch's money limit. */
+export const SPOT_KEY_BACKENDS: readonly string[] = ['agy', 'codex', 'claude', 'paid'];
 
 /** What a spot's key opens now: on the key AND in the policy. HQ's door, the brain choice and the room count all ask this one. */
 export function spotKeyOpens(key: { readonly backends?: readonly string[] }, policy: Pick<RelayPolicy, 'spotKey'>): string[] {
@@ -88,8 +98,9 @@ export type RelayBodyMode = 'off' | 'remote' | 'all';
 export const RELAY_BODY_MODES: readonly RelayBodyMode[] = ['off', 'remote', 'all'];
 
 export const RELAY_OFF: RelayPolicy = Object.freeze({
-  enabled: false, order: [], backends: {}, queueWaitSec: 60, fullRetrySec: 10, bodyFullWaitSec: 0, bodyCutRetries: 3, turnTimeoutSec: 900, toolResultWaitSec: 300, toolSeatKeepSec: 60, toolSeatLentMax: 16, cooldownSec: 300,
-  perCapsuleMax: 1, codexHoldPercent: 97, codexPinKeepMs: 24 * 3_600_000, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, contextTokens: 200_000, fallbackProvider: 'openrouter', bodies: {}, bodySpill: {},
+  enabled: false, order: [], backends: {}, queueWaitSec: 60, fullRetrySec: 10, bodyFullWaitSec: 0, bodyCutRetries: 3, turnTimeoutSec: 900, toolResultWaitSec: 300, brainStartSec: 45, toolSeatKeepSec: 60, toolSeatLentMax: 16, cooldownSec: 300,
+  accountBanCacheMs: 0,
+  perCapsuleMax: 1, codexHoldPercent: 97, codexPinKeepMs: 24 * 3_600_000, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, contextTokens: 200_000, paidAnswerHoldTokens: 0, fallbackProvider: 'openrouter', bodies: {}, bodySpill: {},
 });
 
 type Obj = Record<string, unknown>;
@@ -119,14 +130,18 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml', catalog?: LlmC
     if (!payer) errors.push(`${file} hq_relay.backends.${id}.payer: a mix.yaml payer`);
     if (max === null) errors.push(`${file} hq_relay.backends.${id}.max_sessions: an integer ≥ 0`);
     if (b.autoscale !== undefined && typeof b.autoscale !== 'boolean') errors.push(`${file} hq_relay.backends.${id}.autoscale: true | false`);
+    let billing: RelayBackend['billing'];
     if (route && catalog) {
-      try { const r = catalogRoute(route, catalog); if (r.pool) payer = routePayerKey(r); }
+      try { const r = catalogRoute(route, catalog); billing = r.billing; if (r.pool) payer = routePayerKey(r); }
       catch (e) { errors.push(`${file} hq_relay.backends.${id}.pool: ${String(e)}`); continue; }
     }
-    if (route && payer && max !== null) backends[id] = { id, route, payer, maxSessions: max, enabled: b.enabled !== false && max > 0, ...(b.autoscale === false ? { autoscale: false } : {}) };
+    if (route && payer && max !== null) backends[id] = { id, route, payer, maxSessions: max, enabled: b.enabled !== false && max > 0, ...(billing ? { billing } : {}), ...(b.autoscale === false ? { autoscale: false } : {}) };
   }
   const order = Array.isArray(raw.order) ? raw.order.filter((x): x is string => typeof x === 'string') : Object.keys(backends);
-  for (const id of order) if (!backends[id]) errors.push(`${file} hq_relay.order: «${id}» is not a declared backend`);
+  for (const id of order) {
+    if (!backends[id]) errors.push(`${file} hq_relay.order: «${id}» is not a declared backend`);
+    else if (backends[id]!.billing === 'credit') errors.push(`${file} hq_relay.order: paid backend «${id}» cannot be automatic`);
+  }
   const bodies: Record<string, RelayBodyMode> = {};
   const bodySpill: { review?: 'none' } = {};
   if (raw.bodies !== undefined) {
@@ -158,18 +173,20 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml', catalog?: LlmC
     // the operating-value ledger holds a list as «agy,codex»
     const listed = isObj(k) ? k.backends : undefined, list = typeof listed === 'string' ? listed.split(',').map(x => x.trim()).filter(Boolean) : listed;
     const ok = isObj(k) && typeof k.enabled === 'boolean' && Array.isArray(list) && list.length > 0
-      && list.every(id => typeof id === 'string' && SPOT_KEY_BACKENDS.includes(id) && !!backends[id])
+      && list.every(id => typeof id === 'string' && !!backends[id] && (SPOT_KEY_BACKENDS.includes(id) || backends[id]!.billing === 'credit'))
       && typeof k.ttl_min === 'number' && Number.isInteger(k.ttl_min) && k.ttl_min >= 1
       && isObj(k.notice) && [k.notice.max_bytes, k.notice.per_min, k.notice.ask_min, k.notice.advice_min].every(v => typeof v === 'number' && Number.isInteger(v) && v >= 1);
-    if (!ok) errors.push(`${file} hq_relay.spot_key: { enabled, backends, ttl_min, notice: { max_bytes, per_min, ask_min, advice_min } } with declared backends out of ${SPOT_KEY_BACKENDS.join(', ')}`);
+    if (!ok) errors.push(`${file} hq_relay.spot_key: { enabled, backends, ttl_min, notice: { max_bytes, per_min, ask_min, advice_min } } with declared backends out of ${SPOT_KEY_BACKENDS.join(', ')} or a paid route`);
     else if (k.enabled) spotKey = { backends: [...new Set(list as string[])], ttlMs: (k.ttl_min as number) * 60_000,
       notice: (n => ({ maxBytes: n.max_bytes!, perMin: n.per_min!, askMs: n.ask_min! * 60_000, adviceMs: n.advice_min! * 60_000 }))(k.notice as Record<string, number>) };
   }
   const policy: RelayPolicy = {
     capacity,
+    ...(typeof raw.paid_batch_max_usd === 'number' && Number.isFinite(raw.paid_batch_max_usd) && raw.paid_batch_max_usd >= 0 ? { paidBatchMaxUsd: raw.paid_batch_max_usd } : {}),
+    ...(Number.isSafeInteger(raw.paid_batches_per_server) && Number(raw.paid_batches_per_server) >= 1 ? { paidBatchesPerServer: Number(raw.paid_batches_per_server) } : {}),
     ...(spotKey ? { spotKey } : {}),
     enabled: raw.enabled !== false,
-    order: order.filter(id => backends[id]),
+    order: order.filter(id => backends[id] && backends[id]!.billing !== 'credit'),
     backends,
     queueWaitSec: n('queue_wait_sec', RELAY_OFF.queueWaitSec, 0),
     fullRetrySec: n('full_retry_sec', RELAY_OFF.fullRetrySec, 1),
@@ -177,15 +194,18 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml', catalog?: LlmC
     bodyCutRetries: Math.floor(n('body_cut_retries', RELAY_OFF.bodyCutRetries, 0)),
     turnTimeoutSec: n('turn_timeout_sec', RELAY_OFF.turnTimeoutSec, 10),
     toolResultWaitSec: n('tool_result_wait_sec', RELAY_OFF.toolResultWaitSec, 10),
+    brainStartSec: n('brain_start_sec', RELAY_OFF.brainStartSec, 1),
     toolSeatKeepSec: n('tool_seat_keep_sec', RELAY_OFF.toolSeatKeepSec, 1),
     toolSeatLentMax: n('tool_seat_lent_max', RELAY_OFF.toolSeatLentMax, 0),
     cooldownSec: n('cooldown_sec', RELAY_OFF.cooldownSec, 0),
     perCapsuleMax: n('per_capsule_max', RELAY_OFF.perCapsuleMax, 1),
     codexHoldPercent: Math.min(100, n('codex_hold_percent', RELAY_OFF.codexHoldPercent, 1)),
+    accountBanCacheMs: Math.min(30, n('account_ban_cache_sec', 0, 0)) * 1000,
     codexPinKeepMs: n('codex_pin_keep_hours', RELAY_OFF.codexPinKeepMs / 3_600_000, 1) * 3_600_000,
     listenPort: n('listen_port', RELAY_OFF.listenPort, 1),
     maxRequestBytes: Math.round(n('max_request_mb', RELAY_OFF.maxRequestBytes / (1024 * 1024), 0.1) * 1024 * 1024),
     contextTokens: Math.floor(n('context_tokens', RELAY_OFF.contextTokens, 1)),
+    paidAnswerHoldTokens: Math.floor(n('paid_answer_hold_tokens', RELAY_OFF.paidAnswerHoldTokens, 0)),
     fallbackProvider,
     bodies,
     bodySpill,

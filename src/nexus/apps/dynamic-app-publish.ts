@@ -7,7 +7,7 @@ import { reopenSealedAppSource, sealAppSource } from './app-source-seal.js';
 import { startAppService, type AppServiceBinding } from './app-service-runtime.js';
 import { publicAppAddress } from './console-address.js';
 import type { DynamicAppDeployHook } from '../../agent/app-deploy-plugin.js';
-import type { MemberStore } from '../members/member-store.js';
+import type { MemberServerStore } from '../members/member-store.js';
 import type { DeploymentApprovalProvider, PendingDeploymentApproval } from './app-deployment-approval-intent.js';
 import type { AutoPublicAppRegistration } from '../../relay/public-app-auto-registration.js';
 import { openToOthers } from '../../platform/private-mode.js';
@@ -46,16 +46,16 @@ export class DeploymentGrantAuthorizationError extends Error {
   constructor() { super('DEPLOYMENT_GRANT_AUTH_REFUSED'); }
 }
 /** The owner endpoint attests memberId; the current public handle comes from the member store. */
-export function verifiedDynamicOwner(
+export async function verifiedDynamicOwner(
   receipt: unknown,
-  store: Pick<MemberStore, 'activeForAuth' | 'memberPlanForMember' | 'publicUserSlugForMember' | 'memberForPublicUserSlug'>,
-): DynamicOwner | null {
+  store: Pick<MemberServerStore, 'activeForAuth' | 'memberPlanForMember' | 'publicUserSlugForMember' | 'memberForPublicUserSlug'>,
+): Promise<DynamicOwner | null> {
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return null;
   const memberId = (receipt as { memberId?: unknown }).memberId;
-  if (typeof memberId !== 'string' || !memberId || !store.activeForAuth(memberId)
-    || !store.memberPlanForMember(memberId)) return null;
-  const userSlug = store.publicUserSlugForMember(memberId);
-  if (!userSlug || store.memberForPublicUserSlug(userSlug) !== memberId) return null;
+  if (typeof memberId !== 'string' || !memberId || !await store.activeForAuth(memberId)
+    || !await store.memberPlanForMember(memberId)) return null;
+  const userSlug = await store.publicUserSlugForMember(memberId);
+  if (!userSlug || await store.memberForPublicUserSlug(userSlug) !== memberId) return null;
   return { memberId, userSlug };
 }
 export interface DynamicPublisherOptions {

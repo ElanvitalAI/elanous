@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GEMINI-KEEPS-ITS-SUBAGENTS
+    module: src/ux-sim/sim-world/supervisors/GEMINI-KEEPS-ITS-SUBAGENTS.ts

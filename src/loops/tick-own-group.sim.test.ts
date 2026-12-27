@@ -47,10 +47,10 @@ function world(launchd: { refuse?: boolean; lateAnswer?: boolean; mute?: boolean
 }
 
 describe('TICK-OWN-CPU-GROUP', () => {
-  test('the shipped policy gives it to the urgent graphs and the guardian, to the two triggers of the desk, and to the rounds of the fleet and its doctor only', () => {
+  test('the shipped policy gives it to the urgent graphs and the guardian, to the two triggers of the desk, to the rounds of the fleet and its doctor, and to the round of clashes only', () => {
     const { stages } = tickLoadPolicy();
     const own = [...stages].filter(([, s]) => s.ownCpuGroup);
-    expect(new Set(own.map(([, s]) => s.name))).toEqual(new Set(['urgent', 'desk', 'facts', 'refill', 'ship', 'fleet', 'chair']));
+    expect(new Set(own.map(([, s]) => s.name))).toEqual(new Set(['urgent', 'desk', 'facts', 'refill', 'ship', 'fleet', 'chair', 'clashes']));
     expect(own.map(([id]) => id)).toContain('guardian-spot-watch');
     expect(stages.get('guardian-spot-watch')!.max).toBe(1);
     expect([...stages].filter(([, s]) => s.name === 'facts').map(([id, s]) => [id, s.max])).toEqual([['guardian', 1]]);

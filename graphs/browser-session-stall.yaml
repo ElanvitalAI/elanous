@@ -1,12 +1,18 @@
-graph_id: browser-session-stall
-version: 1
-entry_node: decide
-terminal_nodes: [handoff]
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: browser-session-stall
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: decide
+terminal: [ handoff ]
+runner_inputs: []
 nodes:
-  - { node_id: decide, kind: decision, recipe: 'handler:browser-stall-decision', max_visits: 1 }
-  - { node_id: stop, kind: capability, recipe: 'handler:browser-stop-inbox', max_visits: 1 }
-  - { node_id: verify, kind: gate, recipe: 'handler:browser-verify-release', max_visits: 1 }
-  - { node_id: handoff, kind: hitl, recipe: none, max_visits: 1 }
+  - { id: decide, type: decision, recipe: 'handler:browser-stall-decision', max_visits: 1 }
+  - { id: stop, type: capability, recipe: 'handler:browser-stop-inbox', max_visits: 1 }
+  - { id: verify, type: gate, recipe: 'handler:browser-verify-release', max_visits: 1 }
+  - { id: handoff, type: hitl, max_visits: 1 }
 edges:
   - { from: decide, on: outcome, map: { stalled: stop } }
   - { from: stop, to: verify }

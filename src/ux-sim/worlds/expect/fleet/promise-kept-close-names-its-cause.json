@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-CLOSE-NAMES-ITS-CAUSE": {
+      "expect": "green",
+      "reason": "Goals closed as carded or failed always receive a predefined cause word, never unclassified or arbitrary summary text.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

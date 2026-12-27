@@ -37,5 +37,20 @@ export function bindTrainManager(card: AgentCard, stateRoot: string, facts: Read
     policy: () => null,
     post: (_key, to, detail) => rec.events.push({ tick: rec.tick, kind: 'mail', to, detail }),
   });
-  return { body, worldKpi: () => null };
+  return {
+    body,
+    worldKpi: () => null,
+    primaryKpi(now: Date) {
+      if (facts.ledger === 'unreadable') return { name: 'lands_per_hour', value: null };
+      const rows = trainDevices(stateRoot).readLedger();
+      if (!rows) return { name: 'lands_per_hour', value: null };
+      const endMs = now.getTime();
+      const startMs = endMs - 60 * 60_000;
+      const count = rows.filter(r => r.event === 'landed' && !r.synthetic && (() => {
+        const t = Date.parse(r.at);
+        return Number.isFinite(t) && t >= startMs && t <= endMs;
+      })()).length;
+      return { name: 'lands_per_hour', value: count };
+    },
+  };
 }

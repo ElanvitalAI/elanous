@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56347-PROOF": {
+      "expect": "green",
+      "reason": "Merged lease scenes run and the land tick refuses missing, stale, red and conflicting receipts while admitting a synthetic same-head green receipt.",
+      "greenSince": "LAND-REPAIR-56347"
+    }
+  }
+}

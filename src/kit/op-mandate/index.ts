@@ -210,8 +210,11 @@ export interface CeoFacts {
   readonly hq: {
     readonly loadPerCpu: number | null; readonly rebooting: boolean; readonly unresponsive?: boolean; readonly causes?: readonly HqCauseSample[];
     readonly loadUnread?: string;
+    readonly unobserved?: number;
     /** The busiest processes, so an order whose cause nobody recognised still says what to look at. */
     readonly top?: readonly string[];
+    /** The guardian's fresh measure of where the load comes from, the largest first. */
+    readonly origins?: readonly string[];
     /** the causes' cells (hq_overload.causes.*.cell) that are still open — such a cause's order is held */
     readonly openCells?: readonly string[];
     /** threaded replies to earlier orders that declined with a reason (decline_match) — the cause is held for decline_hold_min */
@@ -232,16 +235,20 @@ export interface CeoFacts {
 
 interface Flap { readonly flap: true; readonly revived_at: string; readonly down_again_at: string }
 export interface Deviation extends Partial<Flap> { readonly symptom: string; readonly key: string; readonly severity: number; readonly detail: string; readonly owner?: string; readonly cause?: string | null }
+/** symptom = the key of its route (graphs/policies/order-routes.yaml): the next tick sends it the same way, not to an owner without a door. */
+export interface UnsentOrder { owner: string; cause: string; symptom?: string; argv: readonly string[]; at: string; rc?: number | null }
 export interface CeoTickRow {
   /** OP owns these undelivered orders until a matching act is available. Stored with the tick in one append. */
   reviveRows?: import('./revival.js').ReviveRow[];
-  pendingOrders?: { owner: string; body: string; reason: 'no-act-door' | 'send-failed'; rc: number; cause?: string; carded?: true }[];
+  pendingOrders?: { owner: string; body: string; reason: 'no-act-door' | 'send-failed'; rc: number; cause?: string; asked?: true; carded?: true; cardFailed?: true }[];
   /** Where each order of this tick went: the owner who can act, or the cell that builds the missing act. */
   routed?: import('../../msg/order-routes.js').Routed[];
   /** Orders this tick made but could not post before its deadline. The next tick posts them before it reads any fact. */
   unread?: string[];
-  unsent?: { owner: string; cause: string; symptom?: string; argv: readonly string[]; at: string }[];
-  resent?: { owner: string; cause: string; rc: number | null }[];
+  unsent?: UnsentOrder[];
+  /** Orders that were never delivered inside their time. Each stays here until its Director card is out: asked = its row waits in the decide inbox · cardFailed = the card's door failed. */
+  undelivered?: { owner: string; cause: string; rc: number | null; asked?: true; carded?: true; cardFailed?: true }[];
+  resent?: { owner: string; cause: string; rc: number | null; msgId?: number }[];
   /** Wrong prescriptions detected from prior ticks (e.g. worktrees with no measured CPU share). */
   readonly wrongPrescriptions?: readonly { readonly at: string; readonly key: string; readonly cause: string; readonly reason: string }[];
   readonly at: string; readonly accountable: string;
@@ -370,8 +377,8 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
   else if (f.hq.loadPerCpu !== null && f.hq.loadPerCpu >= m.hq_overload.load_per_cpu) {
     const c0 = loadUnread ? undefined : hqCauses[0];
     const owner0 = c0 ? m.hq_overload.causes[c0.cause]!.owner.replace('{subject}', c0.subject ?? '?') : m.hq_overload.no_cause.owner;
-    const causeSummary = loadUnread ? `could not read (${loadUnread})` : (hqCauses.map(c => `${c.cause}${c.subject ? `@${c.subject}` : ''}=${c.value}`).join(' · ') || 'unobserved');
-    add('hq-overload', `HQ load/cpu ${Math.round(f.hq.loadPerCpu * 100) / 100} · causes ${causeSummary}${f.hq.top?.length ? ` · busiest ${f.hq.top.join(', ')}` : ''}`, owner0, c0 ? c0.cause : 'unobserved');
+    const causeSummary = loadUnread ? `could not read (${loadUnread})` : (hqCauses.map(c => `${c.cause}${c.subject ? `@${c.subject}` : ''}=${c.value}`).join(' · ') || (f.hq.origins?.length ? 'measured' : 'unobserved'));
+    add('hq-overload', `HQ load/cpu ${Math.round(f.hq.loadPerCpu * 100) / 100} · causes ${causeSummary}${f.hq.origins?.length ? ` · largest origins ${f.hq.origins.join(' · ')}` : ''}${f.hq.top?.length ? ` · busiest ${f.hq.top.join(', ')}` : ''}${f.hq.unobserved !== undefined ? ` · unobserved: ${f.hq.unobserved}` : ''}`, owner0, c0 ? c0.cause : !loadUnread && f.hq.origins?.length ? 'measured-cpu' : 'unobserved');
   }
   if (!guardianDown) {
     if (f.guardian.brainExhausted) add('guardian-brain-exhausted', 'guardian brain windows full');
@@ -404,7 +411,7 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
     if (h?.key !== top.key) break;
     if (h.held || h.search) continue; // nothing was ordered, or a search was: the ladder does not climb
     // the repeat is the ladder order's (the first one) — held or failed, it reached nobody, so the retry stays with the same owner
-    if (h.orders && h.orders.length && (h.orders[0]!.held || h.orders[0]!.failed)) continue;
+    if (h.orders?.length ? h.orders[0]!.held || h.orders[0]!.failed : h.failed) continue;
     // OP-ELAN-DECIDES-FIRST (r1 must 2 · scene R1B): OP's own lever that made progress on that tick (decide.progress · e.g. the sweep
     // removed worktrees) is not a repeat — the cause stays with OP while it shrinks; a tick that moved nothing climbs the ladder
     if (h.orders?.[0]?.decide && (i.prev[k] as { decide?: { progress?: boolean } }).decide?.progress) continue;
@@ -420,7 +427,7 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
    *  sight is held: no act of an owner has been shown to help. null = the usual order. */
   const searchOf = (d: Deviation): Heal | null => {
     const cs = m.cause_search, stage = d.symptom === 'stage-red';
-    if (!cs || !(stage || (d.symptom === 'hq-overload' && !hqCauses.length))) return null;
+    if (!cs || !(stage || (d.symptom === 'hq-overload' && !hqCauses.length && !f.hq.origins?.length))) return null;
     const seen = !!last?.deviations.some(x => x.key === d.key);
     const open = i.prev.some(r => i.nowMs - Date.parse(r.at) < cs.again_h * 3_600_000 // not-policy: unit conversion
       && [r.heal, ...(r.also ?? [])].some(h => h?.key === d.key && h.search && (!h.held || h.held === 'resent') && !h.failed));
@@ -441,9 +448,12 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
     }
     return undefined;
   };
+  /** that tick delivered an order an earlier one could not */
+  const carried = (r: CeoTickRow, cause: string, owner: string) => !!r.resent?.some(x => x.rc === 0 && x.cause === cause && x.owner === owner);
   const healOf = (top: Deviation, repeats: number, first: boolean): Heal => {
     const search = searchOf(top);
-    if (search) return search;
+    // A cause-search without measured contributors must not invent an owner order.
+    if (search && (search.held || top.symptom !== 'hq-overload' || !f.hq.top?.length)) return search;
     const s = sym(top.symptom);
     const ladder = s.ladder.map(o => (o === 'from-stage' || o === 'from-cause' ? top.owner ?? (o === 'from-cause' ? m.hq_overload.no_cause.owner : 'COS') : o));
     const owner = successor(ladder, repeats);
@@ -470,7 +480,7 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
     const holdReason = (cause: string, owner: string, cellId: string | undefined): string | undefined => {
       if (cellId && f.hq.openCells?.includes(cellId)) return `open-cell:${cellId}`;
       if (rg && f.hq.declines?.some(d => d.cause === cause && i.nowMs - d.atMs <= rg.decline_hold_min * 60_000)) return 'declined'; // not-policy: unit conversion
-      if (rg && !selfCause(cause) && i.prev.some(r => i.nowMs - Date.parse(r.at) <= rg.cooldown_min * 60_000 && [r.heal, ...(r.also ?? [])].some(h => h?.orders?.some(o => o.cause === cause && o.owner === owner && !o.held && !o.failed)))) return 'cooldown'; // not-policy: unit conversion
+      if (rg && !selfCause(cause) && i.prev.some(r => i.nowMs - Date.parse(r.at) <= rg.cooldown_min * 60_000 && (carried(r, cause, owner) || [r.heal, ...(r.also ?? [])].some(h => h?.orders?.some(o => o.cause === cause && o.owner === owner && !o.held && !o.failed))))) return 'cooldown'; // not-policy: unit conversion
       return undefined;
     };
     // HQ overload: one order per ranked cause (the first climbs the ladder on a repeat) · none of them a promotion
@@ -478,13 +488,14 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
       ? (!loadUnread && hqCauses.length ? hqCauses : [null]).map((c, n) => {
         const pc = c ? m.hq_overload.causes[c.cause]! : null;
         const o = n === 0 ? owner : successor([pc!.owner.replace('{subject}', c!.subject ?? '?'), ...ladder.slice(1)], 0);
-        const text = pc ? pc.order.replaceAll('{subject}', c!.subject ?? '?').replaceAll('{value}', String(c!.value)).replaceAll('{count}', String(c!.count ?? 0)).replaceAll('{cell}', pc.cell ?? '') : loadUnread ? `could not read HQ load measurement (${loadUnread})` : f.hq.top?.length ? 'HQ overload: investigate the measured CPU contributors and reduce load; do not promote standby' : m.hq_overload.no_cause.order;
-        const causeId = c?.cause ?? (!loadUnread && f.hq.top?.length ? 'measured-cpu' : 'unobserved');
+        const text = pc ? pc.order.replaceAll('{subject}', c!.subject ?? '?').replaceAll('{value}', String(c!.value)).replaceAll('{count}', String(c!.count ?? 0)).replaceAll('{cell}', pc.cell ?? '') : loadUnread ? `could not read HQ load measurement (${loadUnread})` : f.hq.origins?.length ? `HQ overload: the largest origin is ${f.hq.origins[0]}. Its owner runs it elsewhere or less often; do not promote standby` : f.hq.top?.length ? 'HQ overload: investigate the measured CPU contributors and reduce load; do not promote standby' : m.hq_overload.no_cause.order;
+        const causeId = c?.cause ?? (!loadUnread && (f.hq.origins?.length || f.hq.top?.length) ? 'measured-cpu' : 'unobserved');
         const held = holdReason(causeId, o, pc?.cell);
         const decide = decides(o);
         return { cause: causeId, owner: o, value: c?.value ?? 0, order: text, ...(held ? { held } : {}), ...(decide ? { decide, ...(c?.subject ? { subject: c.subject } : {}) } : {}),
           argv: decide ? [] : fill(m.doors[door === 'decide' ? 'order' : door]!, { from: m.from, to: o, due_min: String(m.order_due_min), body: `${text} · ${top.detail}`, title: text, cell, version: i.version }) };
       }) : undefined;
+    if (search) return { ...search, orders };
     return { symptom: top.symptom, key: top.key, power: s.power, door: revive ? 'revive' : door, owner, argv: revive ? revive[0]!.argv : orders ? (orders.find(o => !o.held) ?? orders[0]!).argv : argv,
       standIn: guardianDown ? [...(s.stand_in ?? [])] : [], ...(openMsgId !== undefined ? { msgId: openMsgId } : {}), ...(revive ? { revive } : {}), ...(orders ? { orders } : {}) };
   };
@@ -493,7 +504,7 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
   // nothing about the HQ load or the missed KPI beside it (12-22 14:17: three deviations, one act). A dead Elan is the revive's own job.
   const quietMin = m.hq_overload.reissue?.cooldown_min;
   const sentLately = (key: string, owner: string) => quietMin !== undefined && i.prev.some(r => i.nowMs - Date.parse(r.at) <= quietMin * 60_000 // not-policy: unit conversion
-    && [r.heal, ...(r.also ?? [])].some(h => h?.key === key && h.owner === owner && !h.held && !h.failed));
+    && (carried(r, key, owner) || [r.heal, ...(r.also ?? [])].some(h => h?.key === key && h.owner === owner && !h.held && !h.failed)));
   const reviving = new Set(heal?.revive?.map(r => r.address));
   const also = dev.slice(1).filter(d => !(heal?.revive && d.symptom === 'elans-down') && !(d.symptom === 'guardian-diagnosis-missing' && reviving.has('GUARDIAN'))).map((d): Heal => {
     const h = healOf(d, 0, false);

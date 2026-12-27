@@ -61,17 +61,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const second = await tick(70);
       const counts = [first.due_cards, first.rejected_cards, second.due_cards, second.rejected_cards];
       ctx.recorder.event('mail.succession', { counts, added: total() - before });
-      if (counts.join() !== '1,1,0,0' || total() !== before + 2)
+      if (counts.join() !== '2,2,0,0' || total() !== before + 4)
         return simWorldFailure(JSON.stringify({ counts, before, after: total(), failed: first.failed }), 'card-count');
       const cards = store.db.query(`SELECT a.message_id, a.stage, a.target, m.recipient, m.body, m.refs_json,
         m.sender, m.kind, m.intent, m.from_kind, m.origin_seat FROM msg_sla_alerts a
-        JOIN msg_messages m ON m.id=a.alert_id ORDER BY a.stage`).all() as Array<Record<string, string | number>>;
-      for (const [name, id] of [['free-form', free], ['outside-lookback', stale], ['manual-rejection', manual]] as const)
-        if (cards.some(row => row.message_id === id))
-          return simWorldFailure(JSON.stringify({ name, id, counts }), 'unexpected-card');
-      if (cards.length !== 2)
+        JOIN msg_messages m ON m.id=a.alert_id ORDER BY a.stage, a.message_id`).all() as Array<Record<string, string | number>>;
+      if (cards.some(row => row.message_id === stale))
+        return simWorldFailure(JSON.stringify({ name: 'outside-lookback', id: stale, counts }), 'unexpected-card');
+      if (cards.length !== 4)
         return simWorldFailure(JSON.stringify({ counts, cards, before, after: total(), failed: first.failed }), 'card-count');
-      for (const [i, stage, id, target, detail] of [[0, 'due', due, 'TC', 'accepted'], [1, 'rejected', rejected, 'OP', 'lane closed']] as const) {
+      for (const [i, stage, id, target, detail] of [
+        [0, 'due', due, 'TC', 'accepted'],
+        [1, 'due', free, 'TC', 'receipt posted'],
+        [2, 'rejected', rejected, 'OP', 'lane closed'],
+        [3, 'rejected', manual, 'UX', 'manual'],
+      ] as const) {
         const row = cards[i]!;
         if (row.message_id !== id || row.stage !== stage || row.target !== target || row.recipient !== target ||
             row.sender !== 'MSG-SLA' || row.kind !== 'alert' || row.intent !== 'alert' || row.from_kind !== 'system' ||

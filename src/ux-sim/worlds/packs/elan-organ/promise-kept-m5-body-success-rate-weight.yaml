@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: PROMISE-KEPT-M5-BODY-SUCCESS-RATE-WEIGHT
+    module: src/ux-sim/sim-world/elan-organ/promise-kept-m5-body-success-rate-weight.ts

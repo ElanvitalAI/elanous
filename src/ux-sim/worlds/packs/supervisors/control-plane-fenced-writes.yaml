@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CONTROL-PLANE-FENCED-WRITES
+    module: src/ux-sim/sim-world/supervisors/control-plane-fenced-writes.ts

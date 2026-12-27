@@ -4,6 +4,7 @@ import { desktopAtCut, loadSuite } from '../../../land-graph/desktop-scenario-su
 import { runDesktopDailyRegression, type DailyDeps } from '../../../land-graph/desktop-daily-regression.js';
 import { cellDoor, draftContractAtDoor } from '../../../release-loop/checklist.js';
 import type { SimWorldScenario } from '../types.js';
+import { recordedMenu } from '../desktop/desktop-menu-recording.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-RTCU-DESKTOP-SCENARIO-SUITE-NEXT-PROOF',
@@ -20,6 +21,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         runs++;
         return desktopAtCut(cut, dir, facts, async (_host, request) => ({
           ok: !(request.os === suite.os[0] && request.flow === 'chat-turn'), frame: 'synthetic desktop frame',
+          ...(request.step.do === 'menu' ? { menuEntries: recordedMenu(request.os) } : {}),
         }));
       },
       handoff: async (_board, cell) => {

@@ -3,8 +3,9 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
 import { debug } from '../../../debug/log.js';
-import { installDevBuild, startDevCleanup } from '../../../cli/self-update.js';
+import { defaultPruneVersions, installDevBuild, startDevCleanup } from '../../../cli/self-update.js';
 import type { SimWorldScenario } from '../types.js';
+import { directoryLease } from '../../../version/directory-lease.js';
 
 const name = (c: string) => `0.4.25-dev.0-${c.repeat(12)}`;
 const waitFor = async (condition: () => boolean, attempts = 1000) => {
@@ -18,6 +19,20 @@ const ended = (child: ChildProcess) => new Promise<void>((done, fail) => {
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CLEAN-UP-YIELDS-TO-THE-INSTALL', title: 'A slow deletion yields to the next install and recovers after a kill',
   async run(ctx) {
+    const ordinary = join(ctx.universeRoot, 'ordinary');
+    mkdirSync(join(ordinary, '1.0.0-333333333333'), { recursive: true });
+    mkdirSync(join(ordinary, '.deleting-1.0.0-111111111111-x'));
+    const ordinaryPlan = { current: '1.0.0-333333333333', daemonSha: '333333333', keep: 1 };
+    const held = directoryLease(ordinary, true);
+    assert.ok(held);
+    try {
+      assert.equal(defaultPruneVersions(ordinaryPlan, ordinary).skipped, 'another clean-up is running');
+      assert.equal(existsSync(join(ordinary, '.deleting-1.0.0-111111111111-x')), true);
+    } finally { held(); }
+    defaultPruneVersions(ordinaryPlan, ordinary);
+    assert.deepEqual(readdirSync(ordinary), ['1.0.0-333333333333']);
+    defaultPruneVersions(ordinaryPlan, ordinary);
+    assert.deepEqual(readdirSync(ordinary), ['1.0.0-333333333333']);
     const root = join(ctx.universeRoot, 'house'), dir = join(root, 'versions');
     const marker = join(root, 'deleting'), script = join(root, 'worker.ts');
     for (const c of '12ab') mkdirSync(join(dir, name(c)), { recursive: true });

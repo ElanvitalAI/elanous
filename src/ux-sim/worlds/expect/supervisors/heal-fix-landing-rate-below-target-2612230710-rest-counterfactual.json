@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-LANDING-RATE-BELOW-TARGET-2612230710-REST-COUNTERFACTUAL": {
+      "expect": "green",
+      "reason": "Counterfactual comparison proves line stops without the landing-rate fix (batch unpark fails, whole train parked, bad host unquarantined) and continues with the fix.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

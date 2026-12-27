@@ -13,6 +13,7 @@ import { answerOf, answersByBlock, appendBlockAnswer, blockAnswersPath, markBloc
 import { applyBlockAnswer, blockAnswerKpi, blockFacts, decideBlockAnswer, finishBlockRelease, type Applied, type ApplyDeps, type BlockAnswerDecision, type BlockAnswerPolicy, type BlockFacts, type BlockPattern, type OpenBlock } from './block-answer.js';
 import { PACKAGE_ROOT } from './system-senders.js';
 import { blockRefIds, boardCanonLine, inferBlockAbout, runnerStatus, workWhoLines, type RunnerEvidence, type RunnerReceipt } from './runner-status.js';
+import { readLargeJson } from '../large-json.js';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const req = <T>(m: string): T => require(m) as T;
@@ -149,7 +150,7 @@ function conductorPrsFor(cell: string, version: string): number[] {
   try {
     const { conductorGoalPrsInFlight } = req<typeof import('../cell-busy/index.js')>('../cell-busy/index.js');
     const file = join(effectiveInstanceRoot(), 'loop-agents', 'fleet-conductor', 'ledger.json');
-    return existsSync(file) ? (conductorGoalPrsInFlight(JSON.parse(readFileSync(file, 'utf8')), version).get(cell) ?? []) : [];
+    return existsSync(file) ? (conductorGoalPrsInFlight(readLargeJson(file), version).get(cell) ?? []) : [];
   } catch { return []; }
 }
 

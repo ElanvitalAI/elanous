@@ -52,11 +52,11 @@ async function run(root: string) {
     const got = ledger.filter(x => x.envelope === envelopeId(work[i]!));
     assert.equal(got.at(-1)?.settled, r.expect, `${r.name}: ${JSON.stringify(got)}`);
     assert.equal(calls[r.name] ?? 0, r.calls, r.name);
-    if (r.state !== 'proven' && r.expect === 'said') assert.match(got[0].why, 'mixed' in r ? /another reason/u : /the body explains/u, r.name);
-    if ('mixed' in r) assert.deepEqual(got[0].seen.map((s: { state: string }) => s.state), ['green', 'said']);
-    if ('red' in r) assert.match(got[0].why, /D1 red/u, r.name);
-    if ('about' in r) { assert.match(got[0].why, /f{40} is not on this server/u); return; }
-    if ('data' in r) assert.equal(got[0].words, 'the fact');
+    if (r.state !== 'proven' && r.expect === 'said') assert.match(got.at(-1).why, 'mixed' in r ? /another reason/u : /the body explains/u, r.name);
+    if ('mixed' in r) assert.deepEqual(got.at(-1).seen.map((s: { state: string }) => s.state), ['green', 'said']);
+    if ('red' in r) assert.match(got.at(-1).why, /D1 red/u, r.name);
+    if ('about' in r) { assert.match(got.at(-1).why, /f{40} is not on this server/u); return; }
+    if ('data' in r) assert.equal(got.at(-1).words, 'the fact');
   });
   const text = toBody(work[rows.findIndex(r => r.name === 'kept green')]!, 'subagent').text;
   assert.match(text, /each line main changed/i); assert.match(text, /commit message/i); assert.match(text, /conflict mark/i);

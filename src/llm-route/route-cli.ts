@@ -3,7 +3,7 @@
 import { REVIEW_FULL_BY_ENV, fullByValue } from '../kit/review-loop/full-request.js';
 import { spawnSync } from 'node:child_process';
 import type { Command } from 'commander';
-import { assessReviewEngineValidity } from '../agent-substrate/review-engine-validity.js';
+import { assessReviewEngineValidity, reviewEngineFamily } from '../agent-substrate/review-engine-validity.js';
 import { judgeReviewEnd } from './review-start.js';
 import { buildLedger, decideRoute, reportResult, type RouteDef, type RouterPorts } from './router.js';
 import { liveRouterPorts, routeLlm } from './route-store.js';
@@ -96,7 +96,11 @@ export function routedReviewInvalid(def: RouteDef, result: Record<string, unknow
   if (!result) return null;   // no verdict to judge — judgeReviewEnd decides what an empty answer is
   const respondedModel = typeof result.respondedModel === 'string' ? result.respondedModel : undefined;
   const v = assessReviewEngineValidity({ requested: def.model, respondedModel,
-    ...(fallbackModels ? { requestSource: 'fallback' as const, allowedFallbackModels: fallbackModels } : {}) });
+    ...(fallbackModels ? {
+      requestSource: 'fallback' as const,
+      allowedFallbackModels: fallbackModels,
+      ...(reviewEngineFamily(respondedModel) !== undefined ? { landingGateState: 'mismatch' as const } : {}),
+    } : {}) });
   return v.invalid ? `${v.invalidReason ?? 'invalid'}: requested ${def.model} (${v.requestedEngine ?? '?'}) · responded ${respondedModel ?? 'unreported'} (${v.respondedEngine})` : null;
 }
 
@@ -170,7 +174,7 @@ export function routeCopyKeepsFail(file: string, pr: string, head: string, resul
     try {
       const { readFileSync } = require('node:fs') as typeof import('node:fs');
       const saved = JSON.parse(readFileSync(file, 'utf8')) as { verdict?: unknown };
-      if (String(saved.verdict ?? '').toLowerCase() === 'fail' && String(result.verdict ?? '').toLowerCase() !== 'fail') {
+      if (String(saved.verdict ?? '').toLowerCase() === 'fail') {
         return `same-head judgement unavailable (${e instanceof Error ? e.message.slice(0, 120) : String(e).slice(0, 120)}) — the stored FAIL is kept`;
       }
     } catch { /* no stored file — nothing to lower */ }

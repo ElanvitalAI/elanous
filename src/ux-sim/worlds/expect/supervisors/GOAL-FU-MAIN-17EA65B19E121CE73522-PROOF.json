@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-17EA65B19E121CE73522-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-17EA65B19E121CE73522",
+      "reason": "The recorded ledger compaction scenario passes in both engines."
+    }
+  }
+}

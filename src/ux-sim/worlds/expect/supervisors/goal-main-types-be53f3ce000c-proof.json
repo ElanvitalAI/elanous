@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-BE53F3CE000C-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-BE53F3CE000C: all 5 sim-world test SimWorldScenarioContext fixtures provide explicit readProduct without forbidden type escapes and pass TypeScript typechecking with zero diagnostics.",
+      "productFiles": [
+        "tsconfig.json"
+      ]
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import { healthyRailHandlers } from '../../../kit/ops-work/rail-fixture.js';
 import { afterEach, expect, test } from 'bun:test';
+import { runRailEventDrivenInstallProof } from './rail-event-driven-harness.js';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -151,7 +152,7 @@ export function scene(remotes = 0, verified = true) {
     } finally { db.close(); }
     return events().length;
   }
-  return { dir, info, cards, fires, rewind: (sha: string) => git('update-ref', 'refs/heads/main', sha), steps: () => rows(join(dir, 'ops-graphs/rail.jsonl')),
+  return { dir, host, info, cards, fires, rewind: (sha: string) => git('update-ref', 'refs/heads/main', sha), steps: () => rows(join(dir, 'ops-graphs/rail.jsonl')),
     calls, results, main: () => git('rev-parse', 'HEAD'), land, revert: () => { git('revert', '--no-edit', 'HEAD'); git('update-ref', 'refs/remotes/origin/main', 'HEAD'); if (verified) mainCheck(dir, 'green', git('rev-parse', 'HEAD')); }, tick, events, facts: () => railFacts(liveRailInputs(vars.seatState, info), now, dir), ledger, incidents: () => readIncidents(io),
     decisions: () => rows(join(dir, 'loops/rail-on-landing.jsonl')).map(r => r.decision) };
 }
@@ -237,6 +238,17 @@ for (const choice of ['a', 'b', null]) test('council ' + (choice ?? 'timeout'), 
   if (choice === 'b') { await s.tick(119, { regular: true }); expect(s.results).toEqual([4]); expect(s.calls).toEqual([]); }
   expect(s.decisions()).toEqual([choice === 'a' ? 'council-approve' : choice ? 'reject' : 'council-timeout-default']);
 }, 60000);
+
+test('live proof records one run id and red repair stays red', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rail-event-driven-install-'));
+  dirs.push(root);
+  const proof = await runRailEventDrivenInstallProof(root);
+  expect(proof.green.atMinute).toBe(25);
+  expect(proof.green.actor).toBe('graph:rail-on-landing/GUARDIAN');
+  expect(proof.green.runId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(proof.green.installedSha).toMatch(/^[0-9a-f]{40}$/);
+  expect(proof.red).toEqual({ verdict: 'red', calls: 0, railEvents: 0 });
+}, 120_000);
 
 test('a new risky landing cannot ride a previously emitted event', async () => {
   const s = scene(); s.land(0);

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-48613-LINK": {
+      "expect": "green",
+      "reason": "The normal scene source remains runnable.",
+      "greenSince": "2026-12-23"
+    },
+    "supervisors/GOAL-ONE-48613-PROOF": {
+      "expect": "green",
+      "reason": "The checkout reader refuses scene sources outside the repository.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

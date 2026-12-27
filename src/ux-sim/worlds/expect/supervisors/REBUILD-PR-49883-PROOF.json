@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-49883-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic current-base freshness boundary coverage; the source PR and its original proof remain unavailable.",
+      "greenSince": "2026-12-27 REBUILD-PR-49883"
+    }
+  }
+}

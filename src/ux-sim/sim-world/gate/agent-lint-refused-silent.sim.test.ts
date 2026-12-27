@@ -28,6 +28,7 @@ test('gate/AGENT-LINT-REFUSED-SILENT passes (pregate RED on a new refusal · run
       recorder: { ...createSimWorldRecorder({ dir: join(root, 'rec'), world: 'gate', scenario: scenario.id, seed: 1, engine: 'legacy' }), event: (name, data) => events.push({ name, data }) },
       random: () => 0.5,
       device: () => { throw new Error('no devices'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     };
     expect(await scenario.run(ctx)).toEqual({ ok: true });
     expect(events.map(e => e.name)).toEqual(['gate.agent-lint-refused.pregate', 'gate.agent-lint-refused.runtime', 'gate.agent-lint-refused.healed']);

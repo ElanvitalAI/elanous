@@ -1,0 +1,4 @@
+schema: 1
+world: judge
+scenarios:
+  - { id: NO-EDGE-IN-THE-FAULT, module: src/ux-sim/sim-world/judge/NO-EDGE-IN-THE-FAULT.ts }

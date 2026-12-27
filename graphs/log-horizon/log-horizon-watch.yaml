@@ -1,23 +1,28 @@
-graph_id: log-horizon-watch
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: log-horizon-watch
+  version: 1.0.0
+  layer: flow
+  purpose: Log retention horizon watch
+cap: L3
 loop:
   title: Log retention horizon watch
   owner: TC
   trigger:
     cron: '23 * * * *'
-    events: [manual]
-version: 1
-entry_node: sample
-terminal_nodes: [done, failed]
+    events: [ manual ]
+entry: sample
+terminal: [ done, failed ]
 nodes:
-  - node_id: sample
-    kind: agent
+  - id: sample
+    type: agent
     recipe: cmd:log-horizon-sample
     max_visits: 1
-  - node_id: done
-    kind: gate
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
+  - id: failed
+    type: gate
     max_visits: 1
 edges:
   - from: sample

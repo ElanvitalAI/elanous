@@ -8,7 +8,8 @@ import { BROWSER_RUN_COMPLETE, type StepLedger } from './receipts.js';
 export function browserRunResultCard(ledger: StepLedger, run: string, actorId: string): OutputCard {
   const receipts = ledger.list({ run }).filter(step => step.actorId === actorId).reverse();
   const steps = receipts.filter(step => step.action !== BROWSER_RUN_COMPLETE);
-  const complete = receipts.at(-1)?.action === BROWSER_RUN_COMPLETE && receipts.at(-1)?.status === 'ok';
+  const last = receipts.at(-1);
+  const complete = last?.action === BROWSER_RUN_COMPLETE && last?.status === 'ok' && last?.resultOnPage !== false;
   const done = complete && steps.length > 0 && steps.every(step => step.status === 'ok');
   const status = done ? 'done' : 'needs-human';
   return {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-OTHER-5-REST-C3": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-OTHER-5-REST-C3",
+      "reason": "Real queue hold fields and manager expiry prescription, with historical wait classification preserved."
+    }
+  }
+}

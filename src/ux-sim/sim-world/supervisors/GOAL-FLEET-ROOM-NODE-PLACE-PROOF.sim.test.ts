@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { batchHostFromFact, nodeExecution, nodePlace, readLedger, type BatchRow, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
-import { fleetResourceRoom, gatePlacement, placementPolicy } from '../../../kit/gate-desk/placement.js';
+import { fleetRoomReader, gatePlacement, placementPolicy } from '../../../kit/gate-desk/placement.js';
 import { healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
@@ -25,11 +25,13 @@ function place(o: { goals: number; running?: number; age?: number; diskGib?: num
   const readiness = { ...base.readiness!, passed: o.rootOnly ? [...had.filter(c => !c.startsWith('codex') && c !== 'data_disk'), 'root_disk', 'root_scratch', 'relay_status'] : [...had, 'data_disk', 'relay_status'] };
   const fact: HostFact = { ...base, paid: false, ncpu: 32, load1: 8, memAvailGb: 60, loadAt: ago(o.loadAge ?? 0), diskFreeMb: (o.diskGib ?? 1_000) * 1024, readiness, capability: healMeasurements(readiness, null) };
   const inputs = { facts: [fact], evidence: [fact], slots: null }, launched: string[][] = [];
+  const gate = gatePlacement(+now, { event() {} }, root, inputs);
+  const room = fleetRoomReader(+now, root, inputs, { event() {} });
   const c = rig(join(root, 'loop-agents', 'fleet-conductor'), 'GOAL-0', () => false, {
     implementationCap: (at, ledger) => liveFleetSlots({ now: at, stateRoot: root, inflight: fleetInflight(ledger), facts: [fact] }),
     batchHost: () => batchHostFromFact(fact),
-    resourceRoom: (h, n, body, bodies) => fleetResourceRoom(h, n, body, +now, root, inputs, { event() {} }, bodies),
-    hosts: (_p, q) => q ? gatePlacement(+now, { event() {} }, root, inputs)({ ...q, purpose: 'ta-launch', kind: 'fleet-batch', action: q.body === 'codex-mission' ? 'mission' : 'fleet-goal' }) : [HOST],
+    resourceRoom: (h, n, body, bodies) => room(h, n, body, bodies),
+    hosts: (_p, q) => q ? gate({ ...q, purpose: 'ta-launch', kind: 'fleet-batch', action: q.body === 'codex-mission' ? 'mission' : 'fleet-goal' }) : [HOST],
     missionAvailable: () => o.repairs ? { door: 'native', why: 'sim' } : { door: 'none', why: 'sim' },
     missionBrain: () => ({ door: 'native', agent: 'codex', route: null, payer: null, model: null, account: null, pace: null, why: 'sim' }), readMission: () => ({ status: 'running' }), openPrs: () => [],
     prView: (pr: number) => ({ state: 'OPEN', isDraft: true, title: 'fleet: repair', branch: `fleet/${pr}`, labels: [], head: 'a'.repeat(40) }),
@@ -81,18 +83,30 @@ const COST = loadReadinessContract().placement!.actions['fleet-goal']!;
 const fits = (bodies: string[]): boolean => bodies.length * COST.body_cores! <= 32 - 8
   && bodies.reduce((sum, b) => sum + COST.body_gib![b as 'subagent']!, 0) <= 60;
 
-test('C4 · a long queue on one empty host: one tick, and three more on the same measurement, stay within what was measured', () => {
-  for (const ticks of [1, 8]) for (const repairs of [0, 40]) {
-    const { bodies } = place({ goals: 100, repairs, ticks });
-    expect(bodies.length).toBeGreaterThan(0);
-    expect(fits(bodies)).toBe(true);
-    expect(bodies.includes('codex-mission')).toBe(repairs > 0);   // the small cells did not shut the host for the repair
-  }
-});
+function checkC4(ticks: number, repairs: number) {
+  const { bodies } = place({ goals: 100, repairs, ticks });
+  expect(bodies.length).toBeGreaterThan(0);
+  expect(fits(bodies)).toBe(true);
+  expect(bodies.includes('codex-mission')).toBe(repairs > 0);   // the small cells did not shut the host for the repair
+}
 
+test('C4 · a long queue on one empty host: one tick, and three more on the same measurement, stay within what was measured', () => checkC4(1, 0));
+for (const [ticks, repairs] of [[1, 40], [8, 0], [8, 40]] as const) {
+  test(`C4 · ${ticks} ticks and ${repairs} repairs stay within the measurement`, () => checkC4(ticks, repairs));
+}
+
+test('E4 · fresh measurement admits the expected host capacity', () => {
+  expect(place({ goals: 100, ticks: 8 }).bodies.length).toBe(15);
+});
 test('E4 · a measurement of 14 minutes ago does not forget the bodies placed since; past the limit it opens nothing', () => {
-  const full = place({ goals: 100, ticks: 8 }).bodies.length, old = placementPolicy().policy.maxFactAgeMin;
-  expect(place({ goals: 100, ticks: 8, loadAge: old - 1 }).bodies.length).toBe(full);
-  expect(place({ goals: 100, running: full, age: 5, loadAge: old - 1 }).ids).toEqual([]);
+  const old = placementPolicy().policy.maxFactAgeMin;
+  expect(place({ goals: 100, ticks: 8, loadAge: old - 1 }).bodies.length).toBe(15);
+});
+test('E4 · recently placed bodies are counted against an old measurement', () => {
+  const old = placementPolicy().policy.maxFactAgeMin;
+  expect(place({ goals: 100, running: 15, age: 5, loadAge: old - 1 }).ids).toEqual([]);
+});
+test('E4 · a measurement past the age limit opens nothing', () => {
+  const old = placementPolicy().policy.maxFactAgeMin;
   expect(place({ goals: 100, repairs: 40, ticks: 8, loadAge: old + 1 }).ids).toEqual([]);
 });

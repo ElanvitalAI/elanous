@@ -570,7 +570,7 @@ export function seedCanvasGraph(yaml: string, meta: { readonly by: string; reado
 
 export type CanvasRollbackResult =
   | { readonly ok: true; readonly changed: boolean; readonly hash: string; readonly yaml: string; readonly row?: CanvasApplyRow }
-  | { readonly ok: false; readonly error: 'row_unknown' | 'version_unknown' | 'store_failed'; readonly detail: string };
+  | { readonly ok: false; readonly error: 'row_unknown' | 'version_unknown' | 'checks_failed' | 'store_failed'; readonly detail: string };
 
 /**
  * Roll back to a version. `target` = a version hash, or `{ row }` = undo that history row (restore the version it
@@ -580,7 +580,7 @@ export function rollbackCanvas(
   graphId: string,
   target: string | { readonly row: number },
   meta: { readonly by: string; readonly why: string },
-  opts: ApplyHistoryOptions = {},
+  opts: ApplyHistoryOptions & { readonly checks?: readonly ApplyCheck[] } = {},
 ): CanvasRollbackResult {
   const policy = opts.policy ?? loadGraphPublishPolicy();
   let toHash: string;
@@ -597,6 +597,16 @@ export function rollbackCanvas(
     const active = getActiveGraphVersion(graphId, opts.root, policy);
     const yaml = readSnapshot(graphId, toHash, opts, policy);
     if (!active || yaml === null) return { ok: false, error: 'version_unknown', detail: `${graphId}@${toHash} is not in the snapshot store` };
+    if (opts.checks) {
+      try {
+        const doc = parseYaml(yaml);
+        const diff = diffGraphV2(doc, doc);
+        const issues = opts.checks.flatMap(check => check.run({ graphId, baseYaml: yaml, nextYaml: yaml, diff }));
+        if (issues.length) return { ok: false, error: 'checks_failed', detail: 'The saved version cannot be restored from this window.' };
+      } catch {
+        return { ok: false, error: 'checks_failed', detail: 'The saved version cannot be read.' };
+      }
+    }
     if (active.activeVersion === toHash) return { ok: true, changed: false, hash: toHash, yaml };
     try { appendFileSync(historyPath(opts, policy), '', 'utf8'); }
     catch (error) { return { ok: false, error: 'store_failed', detail: `history not writable: ${error instanceof Error ? error.message : String(error)}` }; }

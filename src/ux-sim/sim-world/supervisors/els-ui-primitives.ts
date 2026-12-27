@@ -1,5 +1,5 @@
 // SIM-WORLD supervisors · ELS-UI-PRIMITIVES (0.4.8 P1 · OP)
-// Proves all 12 primitive families (16 node types) pass `lintUiPrimitives`, render exact
+// Proves all 12 primitive families (17 node types) pass `lintUiPrimitives`, render exact
 // viewport matrices across 3 sizes, and reject unknown primitive types fail-closed across 5 seeds.
 import {
   lintUiPrimitives,
@@ -20,7 +20,7 @@ async function sceneElsUiPrimitives(
   ctx: SimWorldScenarioContext,
 ): Promise<SimWorldScenarioOutcome> {
   const seed = ctx.seed;
-  if (UI_PRIMITIVE_FAMILIES.length !== 12 || UI_PRIMITIVE_TYPES.length !== 16) {
+  if (UI_PRIMITIVE_FAMILIES.length !== 12 || UI_PRIMITIVE_TYPES.length !== 17) {
     return fail('vocabulary-size-mismatch', {
       families: UI_PRIMITIVE_FAMILIES.length,
       types: UI_PRIMITIVE_TYPES.length,
@@ -85,7 +85,7 @@ async function sceneElsUiPrimitives(
 export const simWorldScenarios: SimWorldScenario[] = [
   {
     id: 'ELS-UI-PRIMITIVES',
-    title: 'ELS-UI-PRIMITIVES: closed 12-family (16-type) primitive renderers pass 3-size snapshots and reject unknown types across 5 seeds',
+    title: 'ELS-UI-PRIMITIVES: closed 12-family (17-type) primitive renderers pass 3-size snapshots and reject unknown types across 5 seeds',
     run: sceneElsUiPrimitives,
   },
 ];

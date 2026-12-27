@@ -3,6 +3,7 @@ import { loadSimEvidencePolicy, type SimEvidencePolicy } from './sim-evidence-po
 import { scenesInOwnDiff } from './sim-evidence-scenes.js';
 
 export { assessSimEvidence } from './sim-evidence-assessment.js';
+export { checkoutSourceAtRoot } from './sim-evidence-assessment.js';
 export type { MainRedScene, SimCarry, SimEvidenceInput, SimEvidenceResult, SimPrIn } from './sim-evidence-assessment.js';
 export { DEFAULT_SIM_POLICY, loadSimEvidencePolicy, syntheticOrLiveMarker } from './sim-evidence-policy.js';
 export type { SimEvidencePolicy } from './sim-evidence-policy.js';

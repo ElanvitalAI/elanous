@@ -9,7 +9,7 @@
 //   판단 근거 = graphs/policies/review-waiver-delegation.yaml run.* (tick_every_min · stale_alarm_min · land_tick_fallback).
 //   수복과 인계 = its own trigger (graphs/triggers/review-waiver.yaml) · a stale run → ONE channel line on loop:train-manager per
 //          stale episode (graphs/triggers/review-waiver-stale-absent.yaml wakes `eln land review-waiver watch`) · no mail · the
-//          land tick reads the result and runs the waiver inline only while the own tick is stale (land_tick_fallback).
+//          land tick reads the result and, while the own tick is stale, starts that tick in a process of its own (land_tick_fallback).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { reviewWaiverLine, runReviewWaiver, tryLoadReviewWaiverPolicy, type ReviewWaiverPolicy, type ReviewWaiverPorts, type ReviewWaiverResult } from './review-waiver.js';
@@ -102,17 +102,19 @@ export function watchReviewWaiver(stateRoot: string, policy: ReviewWaiverPolicy,
   return { stale, ageMin, alarmed: false, recovered: false };
 }
 
-/** The land tick's view: the own tick's last line · inline run only while the own tick is stale and the policy allows it. */
-export async function landTickWaiverLine(stateRoot: string, now: Date, ports: () => ReviewWaiverPorts, o: { policy?: ReviewWaiverPolicy } = {}): Promise<string> {
+/** The land tick's view: the own tick's last line · a stale own tick is started beside it when the policy allows. */
+export async function landTickWaiverLine(stateRoot: string, now: Date, startOwnTick: () => void, o: { policy?: ReviewWaiverPolicy } = {}): Promise<string> {
   const loaded = o.policy ? { ok: true as const, policy: o.policy } : tryLoadReviewWaiverPolicy();
   if (!loaded.ok) return `review-waiver: fail-closed (${loaded.why})`.slice(0, 200);
   const { stale, ageMin } = reviewWaiverStale(stateRoot, loaded.policy, now);
   const row = readReviewWaiverTick(stateRoot);
   if (!stale) return row?.line ? `${row.line} · ${ageMin}m ago` : '';
-  if (!loaded.policy.run.landTickFallback) return `review-waiver: stale (${ageMin === null ? 'never ran' : `${ageMin}m`}) · own tick not deciding`;
-  const { result } = await runReviewWaiverTick(ports(), { policy: loaded.policy, by: 'land-tick' });
-  const line = reviewWaiverLine(result);
-  return `review-waiver (land-tick fallback · own tick ${ageMin === null ? 'never ran' : `stale ${ageMin}m`})${line ? `: ${line.replace(/^review-waiver: /, '')}` : ''}`;
+  const age = ageMin === null ? 'never ran' : `${ageMin}m`;
+  if (!loaded.policy.run.landTickFallback) return `review-waiver: stale (${age}) · own tick not deciding`;
+  // LAND-WHEEL-WITHOUT-THE-WAIVER (12-25: the waiver took 13 and 18 min of a land tick that is cut at 30): the land tick never waits
+  // for it. The waiver's own lock refuses a second one, so a start beside a running waiver costs nothing.
+  try { startOwnTick(); } catch (e) { return `review-waiver: stale (${age}) · own tick did not start: ${String(e).slice(0, 120)}`; }
+  return `review-waiver: stale (${age}) · own tick started in its own process`;
 }
 
 export const reviewWaiverTickExists = (stateRoot: string): boolean => existsSync(join(stateRoot, REVIEW_WAIVER_TICK_FILE));

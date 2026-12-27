@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: INSTALL-LEAVES-NO-OLD-COPIES
+    module: src/ux-sim/sim-world/guardian/install-leaves-no-old-copies.ts

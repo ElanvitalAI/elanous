@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LANDED-RECEIPT-AFTER-LATER-CHANGE": {
+      "expect": "green",
+      "greenSince": "SCENE-WRITE-LANDED-RECEIPT-AFTER-LATER-CHANGE",
+      "reason": "Two landed repair rounds of one scene file get main receipts naming the checked commit despite later edits, while a red test, an open conflicting PR, and an unlanded PR stay red with their pinned reasons."
+    }
+  }
+}

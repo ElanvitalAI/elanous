@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-MAKES-ELANS-REST-C1-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The existing live captain scene forms distinct Elans, joins their results, and compares the valid answer with the simple captain.",
+      "greenSince": "2026-12-27 CAPTAIN-MAKES-ELANS-REST-C1-REST-REMAINING"
+    }
+  }
+}

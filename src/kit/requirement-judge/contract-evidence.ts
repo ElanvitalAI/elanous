@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { sceneImportsTarget } from '../principles-lint/core-edge-proof.js';
+import { sceneImportsTarget, type SceneReadCache } from '../principles-lint/core-edge-proof.js';
 import type { GoalContract, GoalProof } from '../goal-contract/index.js';
 import { proofKey, proofRows, sceneRef, type SettlementEvidence } from '../goal-contract/settled.js';
 import { assessSimEvidence, DEVICE_SCENE, deviceWorldRegistered, simWorldScenes, type SimEvidenceResult } from './sim-evidence.js';
@@ -81,6 +81,7 @@ export function contractEvidence(
     focusedTests: readonly string[];
     eventReceipts?: readonly string[];
     paths?: readonly string[] | null;
+    sceneReadCache?: SceneReadCache;
     reviewCoreClear?: boolean;
     securityClear?: boolean;
     redTestJobs?: readonly Job[];
@@ -104,12 +105,14 @@ export function contractEvidence(
       if (typeof data?.world === 'string' && row.id === `SIM-${data.scene}`) passedScenes.add(`${data.world}/${data.scene}`);
     } catch { /* a non-structured row cannot prove a contract scene */ }
   }
+  // Each question reads every expectation file on disk; the rows of one contract mostly name the same scene.
+  const imports = new Map<string, boolean>();
+  const importsTarget = (ref: string): boolean => { if (!imports.has(ref)) imports.set(ref, sceneImportsTarget({ kind: 'sim', ref, status: 'exists' }, input.paths ?? [], undefined, input.sceneReadCache)); return imports.get(ref)!; };
   for (const row of proofRows(contract)) {
     if (row === deviceRow) continue;
     const { proof } = row;
     const ref = sceneRef(proof);
-    const simPassed = ref && registeredScene(ref) && passedScenes.has(ref) &&
-      sceneImportsTarget({ kind: 'sim', ref, status: 'exists' }, input.paths ?? []);
+    const simPassed = ref && registeredScene(ref) && passedScenes.has(ref) && importsTarget(ref);
     const testPassed = proof.kind === 'test' && input.focusedTests.includes(proof.ref);
     const eventPassed = proof.kind === 'synthetic' && !ref && (contract.red_test
       ? redTestPassed && proof.ref === `bun test ${file}` && (proof.command === undefined || proof.command === proof.ref)
@@ -161,5 +164,6 @@ export function contractSecurityClear(facts: readonly { securityClear?: boolean;
 export function assessContractScenes(
   contract: GoalContract, input: Parameters<typeof assessSimEvidence>[0], deps: Parameters<typeof assessSimEvidence>[1], worlds: SceneWorlds = simWorldScenes,
 ): SimEvidenceResult {
-  return assessSimEvidence({ ...input, criterion: '', e4Line: null, requiredScenes: requiredSceneRefs(contract).filter(ref => registeredSceneIn(ref, worlds)) }, deps);
+  const claims = contract.core.map(row => row.claim).join('\n');
+  return assessSimEvidence({ ...input, criterion: `${input.criterion}\n${claims}`, e4Line: null, requiredScenes: requiredSceneRefs(contract).filter(ref => registeredSceneIn(ref, worlds)) }, deps);
 }

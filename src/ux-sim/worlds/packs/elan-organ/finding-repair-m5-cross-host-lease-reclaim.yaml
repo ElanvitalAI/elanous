@@ -1,0 +1,6 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: FINDING-REPAIR-M5-CROSS-HOST-LEASE-RECLAIM
+    module: src/ux-sim/sim-world/elan-organ/finding-repair-m5-cross-host-lease-reclaim.ts
+    tools: [gcc]

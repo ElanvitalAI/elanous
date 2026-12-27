@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WEAVE-READ-TASK-SPEC": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "task-spec.test.ts passes when its target graph files are in old form and when they are in Weave form without weakening assertions."
+    }
+  }
+}

@@ -344,7 +344,7 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
     // Phase timings were added after the pre-door baseline (#46312). Verify their
     // contract independently; wall-clock durations, like usedSec, are nondeterministic.
     const { usedSec: _elapsed, phases, ...budget } = failed.budget!;
-    expect(Object.keys(phases ?? {}).sort()).toEqual(['actions', 'plan', 'report']);
+    expect(Object.keys(phases ?? {}).sort()).toEqual(['actions', 'plan', 'queue.plan', 'queue.wake', 'report', 'scale.queue', 'state.persist']); // JUDGE-ROUND-ENDS-ITSELF names the steps after signing
     for (const seconds of Object.values(phases ?? {})) {
       expect(Number.isFinite(seconds)).toBe(true);
       expect(seconds).toBeGreaterThanOrEqual(0);

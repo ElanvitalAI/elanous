@@ -12,7 +12,7 @@ test('records the three Windows receipts, required faults, and the 15-minute fal
   } as SimWorldScenarioContext['recorder'];
   expect(await scenario.run({
     world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed: 1,
-    universeRoot: '', random: () => 0, device: () => { throw new Error('Unexpected device access'); }, recorder,
+    universeRoot: '', readProduct: () => { throw new Error('Unexpected product read'); }, random: () => 0, device: () => { throw new Error('Unexpected device access'); }, recorder,
   })).toEqual({ ok: true });
 
   const receipt = receipts.get('windows.pilot.synthetic.receipt')!;

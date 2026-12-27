@@ -227,12 +227,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     devices: [DEVICE],
     run: (ctx) => withDevice(ctx, async (d) => {
       const sections = [0, 1, 2, 3, 4].map(k => `// section ${k}\nexport const s${k} = 0;\n// pad\n// pad\n// pad\n`).join('');
-      const w = d.world({ 'src/tui/entry.ts': `${sections}// registry\n` });
+      const w = d.world({ 'src/tui/entry.ts': `${sections}const registry = true;\n` });
       const order = shuffle([0, 1, 2, 3, 4], ctx.random);
       const heads = new Map<number, string>();
       for (const k of [0, 1, 2, 3, 4]) {
         const body = [0, 1, 2, 3, 4].map(j => `// section ${j}\nexport const s${j} = ${j === k ? 100 + k : 0};\n// pad\n// pad\n// pad\n`).join('');
-        heads.set(k, w.onBranch(`hot${k}`, { 'src/tui/entry.ts': `${body}// registry\nregister('pr${k}');\n` }, `hot ${k}`, 'main'));
+        heads.set(k, w.onBranch(`hot${k}`, { 'src/tui/entry.ts': `${body}const registry = true;\nregister('pr${k}');\n` }, `hot ${k}`, 'main'));
       }
       for (let i = 0; i < order.length; i++) {
         const k = order[i]!;
@@ -243,7 +243,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         }
         w.squashLand(`hot${k}`);
       }
-      const expected = `${[0, 1, 2, 3, 4].map(j => `// section ${j}\nexport const s${j} = ${100 + j};\n// pad\n// pad\n// pad\n`).join('')}// registry\n${order.map(k => `register('pr${k}');`).join('\n')}`;
+      const expected = `${[0, 1, 2, 3, 4].map(j => `// section ${j}\nexport const s${j} = ${100 + j};\n// pad\n// pad\n// pad\n`).join('')}const registry = true;\n${order.map(k => `register('pr${k}');`).join('\n')}`;
       const got = w.show('main', 'src/tui/entry.ts');
       return got === expected ? { ok: true } : fail('hot-file-lost-edit', got.slice(-200));
     }),
@@ -283,7 +283,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (testPasses(wrong)) return fail('test-device', 'the fake test accepts the wrong resolution');
       const right = 'export const LIMIT = 30;\n';
       const r = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, push: false, llm: async () => wrong });
-      if (r.result !== 'merged') return fail('semantic-llm', res(r));
+      // #46426 preserve_own_hunks: dropping the PR's own hunk (LIMIT = 30 -> 20) is refused at the guard before any push.
+      if (r.result !== 'guard') return fail('semantic-llm', res(r));
+      if (r.result !== 'guard' || !r.card.includes('own-hunk-lost') || w.remoteHead('pr') !== h) return fail('semantic-llm', res(r));
       const r2 = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => right });
       ctx.recorder.event('smart-merge:semantic', { dry: r.result, live: r2.result });
       if (r2.result !== 'merged') return fail('semantic-llm', res(r2));
@@ -295,15 +297,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'a conflict in a security-4 path (src/oauth/) goes through the same ladder — structural union, then the LLM step — no card (CEO 10:3x)',
     devices: [DEVICE],
     run: (ctx) => withDevice(ctx, async (d) => {
-      const w = d.world({ 'src/oauth/scopes.ts': "export const SCOPES = [\n  'read',\n];\n", 'src/oauth/ttl.ts': 'export const TTL = 60;\n' });
-      const h = w.onBranch('pr', { 'src/oauth/scopes.ts': "export const SCOPES = [\n  'read',\n  'write',\n];\n", 'src/oauth/ttl.ts': 'export const TTL = 90;\n' }, 'pr', 'main');
-      w.onMain({ 'src/oauth/scopes.ts': "export const SCOPES = [\n  'read',\n  'admin',\n];\n", 'src/oauth/ttl.ts': 'export const TTL = 120;\n' });
+      const w = d.world({ 'src/oauth/scopes.ts': "export const SCOPES = [\n  'read',\n  'profile',\n  'email',\n  'openid',\n  'audit',\n  'status',\n  'info',\n];\n", 'src/oauth/scopes.yaml': 'read: true\n', 'src/oauth/ttl.ts': 'export const TTL = 60;\n' });
+      const h = w.onBranch('pr', { 'src/oauth/scopes.ts': "export const SCOPES = [\n  'write',\n  'read',\n  'profile',\n  'email',\n  'openid',\n  'audit',\n  'status',\n  'info',\n];\n", 'src/oauth/scopes.yaml': 'write: true\nread: true\n', 'src/oauth/ttl.ts': 'export const TTL = 90;\n' }, 'pr', 'main');
+      w.onMain({ 'src/oauth/scopes.ts': "export const SCOPES = [\n  'read',\n  'profile',\n  'email',\n  'openid',\n  'audit',\n  'status',\n  'info',\n  'admin',\n];\n", 'src/oauth/scopes.yaml': 'admin: true\nread: true\n', 'src/oauth/ttl.ts': 'export const TTL = 120;\n' });
       const tick = refresh(w, 1, h, 'pr');
       if (tick.result !== 'needs-llm' || !same(tick.files, ['src/oauth/ttl.ts'])) return fail('security4-special-cased', res(tick));
-      const r = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => 'export const TTL = 120;\n' });
+      // #46426/#46943: LLM resolution must preserve the PR's own hunk (TTL = 90) while resolving the conflict.
+      const r = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => 'export const TTL = 90;\n' });
       ctx.recorder.event('smart-merge:security4', { result: r.result });
       if (r.result !== 'merged') return fail('security4-not-resolved', res(r));
-      return w.show('pr', 'src/oauth/scopes.ts') === "export const SCOPES = [\n  'read',\n  'admin',\n  'write',\n];" ? { ok: true } : fail('security4-content', w.show('pr', 'src/oauth/scopes.ts'));
+      if (!r.resolved.some(x => x.path === 'src/oauth/scopes.yaml' && x.rule !== 'llm') || !r.resolved.some(x => x.path === 'src/oauth/ttl.ts' && x.rule === 'llm')) return fail('security4-ladder', res(r));
+      if (w.show('pr', 'src/oauth/scopes.ts') !== "export const SCOPES = [\n  'write',\n  'read',\n  'profile',\n  'email',\n  'openid',\n  'audit',\n  'status',\n  'info',\n  'admin',\n];") return fail('security4-array-content', w.show('pr', 'src/oauth/scopes.ts'));
+      if (w.show('pr', 'src/oauth/ttl.ts') !== 'export const TTL = 90;') return fail('security4-ttl', w.show('pr', 'src/oauth/ttl.ts'));
+      if (w.show('pr', 'src/oauth/scopes.yaml') !== 'admin: true\nwrite: true\nread: true') return fail('security4-content', w.show('pr', 'src/oauth/scopes.yaml'));
+      // Ambiguous placement in an LLM-resolved security path must still be refused.
+      const conflict = d.world({ 'src/oauth/scopes.ts': 'setup();\nrun();\ntail();\nsetup();\nregister(x);\nend();\n' });
+      const head = conflict.onBranch('pr', { 'src/oauth/scopes.ts': 'setup();\nregister(x);\nrun();\ntail();\nsetup();\nregister(x);\nend();\n' }, 'pr', 'main');
+      conflict.onMain({ 'src/oauth/scopes.ts': 'setup();\ngo();\ntail();\nsetup();\nregister(x);\nend();\n' });
+      const guarded = await smartRefresh({ repo: conflict.land, pr: 2, head, branch: 'pr', lockDir: conflict.lockDir, llm: async () => 'setup();\nregister(x);\ngo();\ntail();\nsetup();\nregister(x);\nend();\n' });
+      if (guarded.result !== 'conflict' || !guarded.card.includes('scopes.ts') || conflict.remoteHead('pr') !== head) return fail('security4-array-guard', res(guarded));
+      return { ok: true };
     }),
   },
   {
@@ -387,7 +400,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       w.onMain({ 'src/t.ts': 'export const t = 3;\n' });
       let release!: () => void;
       const gate = new Promise<void>((r) => { release = r; });
-      const first = smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => { await gate; return 'export const t = 4;\n'; } });
+      // #46943: LLM resolution must keep the PR's own line (t = 2) rather than rewriting it.
+      const first = smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => { await gate; return 'export const t = 2;\nexport const tMain = 3;\n'; } });
       // smartRefresh takes the lock synchronously and runs up to its LLM step: the first is parked there holding it.
       const second = refresh(w, 1, h, 'pr');
       release();
@@ -395,7 +409,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ctx.recorder.event('smart-merge:race', { first: r1.result, second: second.result });
       if (second.result !== 'busy') return fail('race-no-lock', res(second));
       if (r1.result !== 'merged') return fail('race-first', res(r1));
-      return w.show('pr', 'src/t.ts') === 'export const t = 4;' ? { ok: true } : fail('race-content', w.show('pr', 'src/t.ts'));
+      return w.show('pr', 'src/t.ts') === 'export const t = 2;\nexport const tMain = 3;' ? { ok: true } : fail('race-content', w.show('pr', 'src/t.ts'));
     }),
   },
   {

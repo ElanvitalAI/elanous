@@ -1,8 +1,8 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { test, expect } from 'bun:test';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { runUpdateAllStep, type UpdateAllGraphPorts, type UpdateAllStep } from '../../../els/update-all-graph.js';
 import { fileWaveIo } from '../../../els/update-all-wave.js';
 import type { UpdateAllDeps, UpdatePane, UpdateSeatRow } from '../../../els/update-all.js';
@@ -14,7 +14,7 @@ const old = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 test('origin remote host failure outcome and migrate visits', async () => {
   const root = mkdtempSync(join(tmpdir(), 'remote-fail-'));
   try {
-    const graph = parse(readFileSync('graphs/triggers/els-update-all.yaml', 'utf8')) as { entry_node: string; terminal_nodes: string[]; edges: { from: string; map: Record<string, string> }[] };
+    const graph = readGraphFile('graphs/triggers/els-update-all.yaml') as { entry_node: string; terminal_nodes: string[]; edges: { from: string; map: Record<string, string> }[] };
     let restarted = false;
     let clock = Date.parse('2026-12-01T09:20:00Z');
     const pane: UpdatePane = { address: 'simhost:w1/t1/UX', host: 'simhost', reach: 'local', seat: 'UX', state: 'idle', cwd: '/seats/UX', pid: 20, kind: 'eln' };
@@ -62,7 +62,7 @@ test('origin remote host failure outcome and migrate visits', async () => {
 test('remote listing failure follows fail edge to migrate', async () => {
   const root = mkdtempSync(join(tmpdir(), 'remote-fail-'));
   try {
-    const graph = parse(readFileSync('graphs/triggers/els-update-all.yaml', 'utf8')) as { entry_node: string; terminal_nodes: string[]; edges: { from: string; map: Record<string, string> }[] };
+    const graph = readGraphFile('graphs/triggers/els-update-all.yaml') as { entry_node: string; terminal_nodes: string[]; edges: { from: string; map: Record<string, string> }[] };
     let restarted = false;
     let clock = Date.parse('2026-12-01T09:20:00Z');
     const pane: UpdatePane = { address: 'simhost:w1/t1/UX', host: 'simhost', reach: 'local', seat: 'UX', state: 'idle', cwd: '/seats/UX', pid: 20, kind: 'eln' };

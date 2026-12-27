@@ -2,11 +2,16 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkOldGraphForm } from '../../../../scripts/ratchets/old-graph-form.js';
+import { resolveAlwaysRatchetTests } from '../../../../scripts/ratchets/always-ratchets.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'WEAVE-OLD-FORM-RETIRED', title: 'Old graph form ratchets down',
   async run(ctx) {
+    const tests = resolveAlwaysRatchetTests(process.cwd());
+    const ratchetTest = 'scripts/ratchets/old-graph-form.test.ts';
+    ctx.recorder.event('old-form-shipped-check', { tests });
+    if (!tests.includes(ratchetTest)) return simWorldFailure(`expected always-ratchets to include ${ratchetTest}; observed missing`, JSON.stringify(tests));
     const root = join(ctx.universeRoot, 'old-graph-ratchet');
     rmSync(root, { recursive: true, force: true });
     mkdirSync(join(root, 'graphs'), { recursive: true });

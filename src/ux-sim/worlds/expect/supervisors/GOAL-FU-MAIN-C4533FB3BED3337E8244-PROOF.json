@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C4533FB3BED3337E8244-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FU-MAIN-C4533FB3BED3337E8244",
+      "reason": "The real spawn call typechecks with Next environment types, removal restores TS2769, and the focused runtime tests pass."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-53635-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The browser proof runs on the merged tree, and simulated landing refuses missing, stale, failing and conflicting cases before accepting a same-head green receipt."
+    }
+  }
+}

@@ -16,6 +16,7 @@ test('GOAL-RTCU-LAYER-BADGE-ON-CARD-PROOF: layer row at the live chat entry poin
       expect(await scenario.run({
         world: 'supervisors', scenarioId: scenario.id, engine: 'legacy', seed, universeRoot,
         random: () => 0, device: () => { throw new Error('no device'); },
+        readProduct: () => { throw new Error('Unexpected product read'); },
         recorder: { event() {} } as unknown as SimWorldScenarioContext['recorder'],
       })).toEqual({ ok: true });
     }

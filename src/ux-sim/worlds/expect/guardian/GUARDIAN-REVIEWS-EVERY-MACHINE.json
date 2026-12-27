@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-REVIEWS-EVERY-MACHINE": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Machine review decision engine verifies isolated failures, reversal and cooldown with simulated ports. The shipped review step over a real world ledger: role added to an idle local machine, taken back when checks got slower, machines that leave during the review, idle spot and fixed machine."
+    }
+  }
+}

@@ -408,6 +408,9 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
     if (!parsed) continue;
     const subject = reviewSubject(parsed.pr, parsed.head);
     const meta = (row.meta ?? {}) as Obj;
+    // A loop decision is an audit row, not a new reviewer verdict. It must not
+    // replace the findings or clear the landing guards on the reviewed head.
+    if (typeof meta.roundDecisionTick === 'string') continue;
     const state = (VALID_STATES as readonly string[]).includes(String(meta.state ?? ''))
       ? (meta.state as ReviewState) : null;
     if (!state) continue;
@@ -523,6 +526,10 @@ function appendTransition(
     readonly outcome?: StageOutcome;
     readonly meta: Obj;
     readonly rejectIfActive?: boolean;
+    /** A review-loop decision may only be recorded for a completed reviewed head. */
+    readonly requiresReviewed?: boolean;
+    /** A stable tick key makes the decision transition idempotent across retries and concurrent callers. */
+    readonly dedupe?: { readonly key: string; readonly value: string };
     /** TRAIN-REVIEW-ASK-ORDER: a land-train ask on a head still only `requested` re-registers once its last train ask is this old. */
     readonly refreshAfterMs?: number;
   },
@@ -534,6 +541,13 @@ function appendTransition(
     if (!read.ok) return { ok: false, reason: read.error ?? 'review ledger unreadable' };
     const proj = projectReviewLedger(read.rows);
     const cur = proj.entries.get(subject);
+
+    if (input.requiresReviewed && !cur?.reviewed) {
+      return { ok: false, reason: 'review round decision requires a completed reviewed head', ...(cur ? { existing: cur } : {}) };
+    }
+    if (input.dedupe && read.rows.some(row => row.meta?.pr === input.pr && row.meta[input.dedupe!.key] === input.dedupe!.value)) {
+      return cur ? { ok: true, id: cur.ledgerId, entry: cur, deduped: true } : { ok: false, reason: 'review decision dedupe row has no projection' };
+    }
 
     if (input.rejectIfActive && cur && isEntryActive(cur, now.getTime(), io.policy.slot.staleMin, io.pidAlive)) {
       return { ok: false, reason: `already-reviewing (${cur.reviewer ?? 'unknown'} · state=${cur.state})`, existing: cur };
@@ -588,7 +602,7 @@ function appendTransition(
 
     const nextProj = projectReviewLedger([...read.rows, row]);
     const entry = nextProj.entries.get(subject)!;
-    if (input.state === 'result' && io.resultsDir && entry.reviewed) {
+    if (input.state === 'result' && !input.dedupe && io.resultsDir && entry.reviewed) {
       syncLegacyProjections(entry, io.resultsDir, io.policy);
     }
     return { ok: true, id, entry };
@@ -729,6 +743,59 @@ export function recordReviewResult(
       ...(failureReason ? { failureReason } : {}),
       ...(input.refused ? { refused: input.refused } : {}),
       ...(input.runId ? { runId: input.runId } : {}),
+      slotToken: null,
+      pid: null,
+    },
+  }, now);
+}
+
+export type ReviewRoundDecision = 'prove' | 'split' | 'delegate';
+
+/** Record the review-loop's over-three-round decision on the latest reviewed PR×head without creating another round. */
+export function recordReviewRoundDecision(
+  io: ReviewIo,
+  input: {
+    pr: number;
+    head: string;
+    actor: string;
+    reviewer: string;
+    decision: ReviewRoundDecision;
+    why: string;
+    tickId: string;
+    must?: readonly string[];
+    edge?: readonly string[];
+    rejected?: readonly RejectedFinding[];
+    securityFindings?: readonly string[];
+    prescription?: { readonly actor: string; readonly door: string; readonly due: string; readonly dueMin: number; readonly verify: string };
+  },
+  now: Date = new Date(),
+): ReviewTransitionResult {
+  return appendTransition(io, {
+    pr: input.pr,
+    head: input.head,
+    state: 'result',
+    actor: input.actor,
+    via: 'review-loop',
+    reason: `review-round decision=${input.decision} tick=${input.tickId}: ${input.why}`,
+    phase: 'result',
+    outcome: 'done',
+    requiresReviewed: true,
+    dedupe: { key: 'roundDecisionTick', value: input.tickId },
+    meta: {
+      reviewer: input.reviewer,
+      reviewed: true,
+      verdict: input.decision,
+      disposition: 'author-card',
+      must: input.must ?? [],
+      edge: input.edge ?? [],
+      rejected: input.rejected ?? [],
+      securityFindings: input.securityFindings ?? [],
+      securityReviewed: input.securityFindings !== undefined,
+      failed: false,
+      roundDecision: input.decision,
+      roundDecisionTick: input.tickId,
+      roundDecisionWhy: input.why,
+      ...(input.prescription ? { roundDecisionPrescription: input.prescription } : {}),
       slotToken: null,
       pid: null,
     },
@@ -1068,6 +1135,37 @@ export function reviewQueueLine(q: ReviewQueueSummary | null | undefined): strin
   if (!q) return '';
   const capPart = q.cap !== null ? `/${q.cap}` : '';
   return `리뷰 큐 대기 ${q.waiting} · 진행 ${q.running}${capPart} · 완료 ${q.done}(통과 ${q.cleared}·필수 ${q.blocked})`;
+}
+
+export interface ReviewRoundStats {
+  readonly prs: number;
+  readonly p50: number | null;
+  readonly p90: number | null;
+  readonly max: number | null;
+  readonly over3Prs: readonly number[];
+}
+
+/** Per-PR reviewed-round distribution (p50, p90, max) and PRs exceeding 3 rounds, derived from stage-ledger/review.jsonl. */
+export function readReviewRoundStats(proj: ReviewLedgerProjection): ReviewRoundStats {
+  const countsByPr = new Map<number, number>();
+  for (const e of proj.list) {
+    if (!e.reviewed) continue;
+    countsByPr.set(e.pr, (countsByPr.get(e.pr) ?? 0) + 1);
+  }
+  const counts = [...countsByPr.values()].sort((a, b) => a - b);
+  if (counts.length === 0) return { prs: 0, p50: null, p90: null, max: null, over3Prs: [] };
+  const pct = (q: number) => counts[Math.min(counts.length - 1, Math.max(0, Math.ceil(q * counts.length) - 1))]!;
+  const over3Prs = [...countsByPr.entries()]
+    .filter(([, n]) => n > 3)
+    .map(([pr]) => pr)
+    .sort((a, b) => a - b);
+  return {
+    prs: counts.length,
+    p50: pct(0.5),
+    p90: pct(0.9),
+    max: counts[counts.length - 1]!,
+    over3Prs,
+  };
 }
 
 // ── legacy file projections (review-results/pr-<PR>-<head12>.json & triage-<PR>-<head12>.json) ───────────────────

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FU-EDGE-CHAT-BACK-TO-MESSAGE-E1-REST-U1": {
+      "expect": "green",
+      "reason": "Verifies back-to-message confirmation names no changed files, fork copies conversation history without identifying or reverting workspace file changes, and draft/source remain intact.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

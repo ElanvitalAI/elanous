@@ -6,6 +6,7 @@
 // 성공 시 `/setup/done` 으로 이동 (Phase 2). 실패 시 inline error.
 
 import { useRouter } from 'next/navigation';
+import { useWords } from '@/lib/screen-words';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { ChildLlmPreferenceCard } from '@/components/settings/ChildLlmPreferenceCard';
@@ -49,17 +50,18 @@ function buildValidation(provider: string) {
 }
 
 const CODEX_ERROR_TEXT: Record<string, string> = {
-  timeout: '5분 안에 로그인이 끝나지 않았습니다. 다시 시도해 주세요.',
-  'authorization-denied': '로그인이 거절되었습니다. 다시 시도해 주세요.',
-  'browser-unavailable': '브라우저 로그인을 시작하지 못했습니다. 기기 코드로 해 보세요.',
-  'port-unavailable': '로그인 응답을 받을 자리(포트 1455)가 이미 쓰이고 있습니다. 기기 코드로 해 보세요.',
-  'token-exchange': '로그인은 됐지만 토큰을 받지 못했습니다. 다시 시도해 주세요.',
-  'device-code-failed': '기기 코드를 받지 못했습니다. 네트워크를 확인하고 다시 시도해 주세요.',
-  'device-poll-failed': '로그인 확인 중 연결이 끊겼습니다. 다시 시도해 주세요.',
-  'config-save-failed': '로그인은 됐지만 설정을 저장하지 못했습니다. 다시 시도해 주세요.',
+  timeout: 'Sign-in did not finish within 5 minutes. Please try again.',
+  'authorization-denied': 'Sign-in was denied. Please try again.',
+  'browser-unavailable': 'Could not start browser sign-in. Try a device code.',
+  'port-unavailable': 'Port 1455 is already in use. Try a device code.',
+  'token-exchange': 'Signed in, but could not receive a token. Please try again.',
+  'device-code-failed': 'Could not get a device code. Check your network and try again.',
+  'device-poll-failed': 'Connection lost while checking sign-in. Please try again.',
+  'config-save-failed': 'Signed in, but could not save settings. Please try again.',
 };
 
 export default function SetupPage() {
+  const t = useWords();
   const router = useRouter();
   const client = useOptionalNexusClient();
 
@@ -119,11 +121,11 @@ export default function SetupPage() {
     try {
       if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
       await navigator.clipboard.writeText(code);
-      setCopyHint('코드를 복사했습니다.');
+      setCopyHint('Code copied.');
     } catch {
-      setCopyHint('복사할 수 없습니다. 위 코드를 직접 선택해 복사해주세요.');
+      setCopyHint('Could not copy. Select and copy the code above.');
     }
-  }, []);
+  }, [t]);
 
   const startCodex = useCallback(async (modeOverride?: 'browser' | 'device' | 'paste') => {
     const mode = modeOverride ?? codexMode;
@@ -140,7 +142,7 @@ export default function SetupPage() {
       setCodex(next);
       if (next.state === 'pending' && next.mode !== 'device' && next.authorizeUrl) {
         if (tab) tab.location.href = next.authorizeUrl;
-        else setCodexError('새 탭이 차단되었습니다. 아래 로그인 링크를 직접 열어 계속해주세요.');
+        else setCodexError('The new tab was blocked. Open the sign-in link below to continue.');
       } else {
         tab?.close();
       }
@@ -219,7 +221,7 @@ export default function SetupPage() {
       <div className="flex flex-col gap-6">
         <PwaRolePicker />
         <section role="status" aria-live="polite" className="flex flex-col gap-4">
-          <p className="text-sm text-muted-foreground">공급자 확인 중 · {loadingSeconds}초</p>
+          <p className="text-sm text-muted-foreground">{t('Checking providers · {seconds}s', { seconds: loadingSeconds })}</p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-hidden="true">
             {[0, 1, 2].map((index) => (
               <div key={index} className="h-24 animate-pulse rounded border border-border bg-card p-3">
@@ -239,10 +241,10 @@ export default function SetupPage() {
         <PwaRolePicker />
         <div className="flex flex-col gap-3 rounded border border-destructive/40 bg-destructive/5 p-4">
           <p className="text-sm text-destructive">
-            Provider 카탈로그 로드 실패: {load.message}
+            {t('Could not load provider catalog: {message}', { message: load.message })}
           </p>
           <Button variant="outline" size="sm" onClick={refresh}>
-            다시 시도
+            {t('Try again')}
           </Button>
         </div>
       </div>
@@ -254,7 +256,7 @@ export default function SetupPage() {
       <PwaRolePicker />
       {subscriptionProvider ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-primary/30 bg-primary/5 p-4">
-          <p className="text-sm font-medium">구독이 있으면 추가 비용 없이</p>
+          <p className="text-sm font-medium">{t('Use your subscription without extra cost')}</p>
           <Button
             type="button"
             variant="outline"
@@ -267,7 +269,7 @@ export default function SetupPage() {
               });
             }}
           >
-            {subscriptionProvider.label} 구독 로그인 보기
+            {t('See {provider} subscription sign-in', { provider: subscriptionProvider.label })}
           </Button>
         </div>
       ) : null}
@@ -282,42 +284,42 @@ export default function SetupPage() {
         selectedOption.flow === 'codex' ? (
           <section id="selected-provider" className="flex flex-col gap-4 rounded border border-border bg-card p-4">
             <h3 className="text-base font-semibold">{selectedOption.label}</h3>
-            {codex.state === 'ok' ? <p role="status">연결됨</p> : null}
+            {codex.state === 'ok' ? <p role="status">{t('Connected')}</p> : null}
             {codex.state === 'pending' ? (
               codex.mode !== 'device' ? (
                 <div role="status" className="flex flex-col gap-2">
-                  {codex.mode === 'browser' && <p>로그인을 마치면 이 화면이 다음으로 넘어갑니다.</p>}
+                  {codex.mode === 'browser' && <p>{t('This screen will advance when sign-in is complete.')}</p>}
                   {codex.authorizeUrl ? (
-                    <a href={codex.authorizeUrl} target="_blank" rel="noopener noreferrer" className="underline">ChatGPT 로그인 링크 열기</a>
+                    <a href={codex.authorizeUrl} target="_blank" rel="noopener noreferrer" className="underline">{t('Open ChatGPT sign-in link')}</a>
                   ) : null}
                   {codex.mode === 'paste' && loginClient ? (
                     <OAuthPasteBack submit={callbackUrl => loginClient.completeCodexLogin(callbackUrl)} />
-                  ) : <p className="text-sm text-muted-foreground">새 탭이 열리지 않았다면 위 링크를 직접 여세요.</p>}
-                  <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex('device'); }}>기기 코드로 바꾸기</Button>
+                  ) : <p className="text-sm text-muted-foreground">{t('If the new tab did not open, open the link above.')}</p>}
+                  <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex('device'); }}>{t('Switch to device code')}</Button>
                 </div>
               ) : (
                 <div role="status" className="flex flex-col gap-3">
-                  <p>아래 코드를 입력해 ChatGPT 에 로그인해주세요.</p>
-                  <strong className="text-3xl tracking-widest" data-testid="codex-user-code">{codex.userCode ?? '코드 준비 중…'}</strong>
-                  {!codexLocal && <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex('paste'); }}>브라우저 로그인 후 주소 붙여넣기</Button>}
-                  {codex.userCode ? <Button type="button" variant="outline" onClick={() => { void copyCode(codex.userCode!); }}>복사</Button> : null}
-                  {copyHint ? <p role="status" aria-live="polite">{copyHint}</p> : null}
+                  <p>{t('Enter the code below to sign in to ChatGPT.')}</p>
+                  <strong className="text-3xl tracking-widest" data-testid="codex-user-code">{codex.userCode ?? t('Preparing code…')}</strong>
+                  {!codexLocal && <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex('paste'); }}>{t('Paste address after browser sign-in')}</Button>}
+                  {codex.userCode ? <Button type="button" variant="outline" onClick={() => { void copyCode(codex.userCode!); }}>{t('Copy')}</Button> : null}
+                  {copyHint ? <p role="status" aria-live="polite">{t(copyHint)}</p> : null}
                   {codex.verificationUrl ? <a href={codex.verificationUrl} target="_blank" rel="noopener noreferrer" className="underline">{codex.verificationUrl}</a> : null}
                 </div>
               )
             ) : null}
-            {codexError ? <p role="alert" className="text-sm text-destructive">{CODEX_ERROR_TEXT[codexError] ?? codexError}</p> : null}
+            {codexError ? <p role="alert" className="text-sm text-destructive">{t(CODEX_ERROR_TEXT[codexError] ?? codexError)}</p> : null}
             {codex.state !== 'pending' && codex.state !== 'ok' ? (
               <div className="flex flex-wrap gap-2">
                 <Button type="button" disabled={startingCodex} onClick={() => { void startCodex(); }}>
-                  {codex.state === 'error' ? '다시 시도' : 'ChatGPT 로 로그인'}
+                  {codex.state === 'error' ? t('Try again') : t('Sign in with ChatGPT')}
                 </Button>
                 {!codexLocal && <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex(codexMode === 'paste' ? 'device' : 'paste'); }}>
-                  {codexMode === 'paste' ? '기기 코드로 로그인' : '브라우저 로그인 후 주소 붙여넣기'}
+                  {codexMode === 'paste' ? t('Sign in with device code') : t('Paste address after browser sign-in')}
                 </Button>}
                 {codexLocal && (codex.state === 'error' || codexError) ? (
                   <Button type="button" variant="outline" onClick={() => { setCodexMode(codexMode === 'browser' ? 'device' : 'browser'); setCodexError(''); }}>
-                    다른 방식으로 ({codexMode === 'browser' ? '기기 코드' : '브라우저'})
+                    {t('Another way') } ({codexMode === 'browser' ? t('Device code') : t('Browser')})
                   </Button>
                 ) : null}
               </div>
@@ -333,11 +335,11 @@ export default function SetupPage() {
         />
       ) : (
         <p className="text-sm text-muted-foreground">
-          위에서 provider 를 선택해주세요.
+          {t('Select a provider above.')}
         </p>
       )}
       <details className="rounded border border-border bg-card">
-        <summary className="cursor-pointer p-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">고급 · 자식 LLM 선호</summary>
+        <summary className="cursor-pointer p-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t('Advanced · child LLM preferences')}</summary>
         <div className="p-4 pt-0"><ChildLlmPreferenceCard /></div>
       </details>
       <AnswerDepthCard />
@@ -353,6 +355,7 @@ interface ProviderGridProps {
 }
 
 function ProviderGrid({ providers, selected, onSelect, activeProvider }: ProviderGridProps) {
+  const t = useWords();
   const recommended = providers.filter((p) => p.recommended);
   const others = providers.filter((p) => !p.recommended);
 
@@ -360,7 +363,7 @@ function ProviderGrid({ providers, selected, onSelect, activeProvider }: Provide
     <div className="flex flex-col gap-4">
       <section className="flex flex-col gap-2">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          주요 provider
+          {t('Main providers')}
         </h2>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {recommended.map((p) => (
@@ -378,7 +381,7 @@ function ProviderGrid({ providers, selected, onSelect, activeProvider }: Provide
       {others.length > 0 ? (
         <details className="rounded border border-border bg-card">
           <summary className="cursor-pointer px-3 py-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            기타 provider ({others.length})
+            {t('Other providers ({count})', { count: others.length })}
           </summary>
           <div className="grid grid-cols-1 gap-2 border-t border-border p-2 sm:grid-cols-2">
             {others.map((p) => (
@@ -405,6 +408,7 @@ interface ProviderCardProps {
 }
 
 function ProviderCard({ provider, selected, active, onSelect }: ProviderCardProps) {
+  const t = useWords();
   return (
     <button
       type="button"
@@ -422,12 +426,12 @@ function ProviderCard({ provider, selected, active, onSelect }: ProviderCardProp
         <div className="flex gap-1">
           {active ? (
             <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-              현재
+              {t('Current')}
             </span>
           ) : null}
           {provider.hasSavedKey ? (
             <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-              key 저장됨
+              {t('Key saved')}
             </span>
           ) : null}
         </div>
@@ -454,6 +458,7 @@ function SelectedProviderPanel({
   canSubmit,
   onSubmit,
 }: SelectedProviderPanelProps) {
+  const t = useWords();
   const isApiKeyFlow = provider.flow === 'apiKey';
   const isAutoFlow = provider.flow === 'auto';
   const isInteractiveFlow = provider.flow === 'local';
@@ -477,17 +482,13 @@ function SelectedProviderPanel({
 
       {isAutoFlow ? (
         <p className="rounded bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-          Auto 모드는 매 호출마다 env 에서 첫 번째 사용 가능한 provider 를
-          선택합니다. 사용자가 export 한 env 변수에 의존하니, 실패 시
-          provider 를 명시 선택해주세요.
+          {t('Auto mode selects the first available provider from your environment for each call. If it fails, select a provider explicitly.')}
         </p>
       ) : null}
 
       {isInteractiveFlow ? (
         <p className="rounded bg-yellow-500/10 px-3 py-2 text-xs text-yellow-700 dark:text-yellow-400">
-          Local runtime probe 흐름은
-          PWA 에서 직접 처리할 수 없어요. 터미널에서{' '}
-          <span className="font-mono">elanous setup llm</span> 을 실행해주세요.
+          {t('Local runtime probing is not available in the PWA. Run elanous setup llm in a terminal.')}
         </p>
       ) : null}
 
@@ -504,7 +505,7 @@ function SelectedProviderPanel({
           disabled={!canSubmit}
           data-testid="setup-submit"
         >
-          {submitState.status === 'mutating' ? '저장중…' : '저장 & chat 으로'}
+          {submitState.status === 'mutating' ? t('Saving…') : t('Save & go to chat')}
         </Button>
       </div>
     </section>

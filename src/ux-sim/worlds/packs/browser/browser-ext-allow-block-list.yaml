@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-EXT-ALLOW-BLOCK-LIST
+    module: src/ux-sim/sim-world/browser/BROWSER-EXT-ALLOW-BLOCK-LIST.ts

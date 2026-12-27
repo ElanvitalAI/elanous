@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: PROMISE-KEPT-MAIN-OUT-OF-TRAIN-MERGE-DETECT
+    module: src/ux-sim/sim-world/land/promise-kept-main-out-of-train-merge-detect.ts

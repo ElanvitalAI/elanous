@@ -38,14 +38,32 @@ export async function reapHands(root: string, views: readonly HandView[], now: n
   const silence = Math.max(1, pn('stuck_hand_progress_min')) * minute;
   const timeout = Math.max(1, pn('hand_screen_timeout_sec')) * 1000;
   const cutoff = now - Math.max(1, pn('window_h')) * 3_600_000;
-  const episodes = new Map<string, Episode>(), managed = new Set<string>();
+  const episodes = new Map<string, Episode>(), seen = new Map<string, number>(), managed = new Set<string>();
   const remember = (e: Episode) => episodes.set(JSON.stringify([e.seat, e.address, e.since]), e);
-  if (existsSync(checkpoint)) {
+  if (existsSync(log)) for (const [index, line] of readFileSync(log, 'utf8').split('\n').entries()) if (line) {
+    let row: Episode & { seen?: number };
+    try { row = JSON.parse(line); }
+    catch (error) { throw new Error(`Invalid hand-reap log at line ${index + 1}: ${String(error)}`); }
+    if (typeof row.seen === 'number') seen.set(JSON.stringify([row.seat, row.address, row.cells]), row.seen);
+    else remember(row);
+  }
+  const pendingReplacement = [...episodes.values()].filter(e => e.stopped && !e.ended && e.kind === 'session-dead');
+  if (existsSync(checkpoint) && !pendingReplacement.length) {
     const previous = JSON.parse(readFileSync(checkpoint, 'utf8'));
     if (previous.window === window) return { kpi: previous.kpi as Record<string, number | null>, breach: Boolean(previous.breach),
       detail: String(previous.detail), managed: new Set<string>(previous.managed) };
   }
-  if (existsSync(log)) for (const line of readFileSync(log, 'utf8').split('\n')) if (line) remember(JSON.parse(line));
+  for (const e of pendingReplacement.filter(e => !views.some(v => v.seat === e.seat && v.address === e.address))) {
+    managed.add(e.seat);
+    await withHandActionLease(root, e.seat, new Date(now), async () => {
+      try {
+        if (!d.spawn) throw Error('Missing spawn door');
+        await d.spawn();
+        e.healed = true; e.reaped = true; e.ended = d.clock?.() ?? now; delete e.error;
+      } catch (err) { e.error = String(err); }
+      remember(e); append(log, e);
+    });
+  }
   for (const v of views) {
     const { seat, address } = v;
     if (!/^HAND-[A-Z0-9-]+$/.test(seat) || v.status?.state === 'WAITING_APPROVAL' || v.approval) continue;
@@ -84,10 +102,20 @@ export async function reapHands(root: string, views: readonly HandView[], now: n
       : /session.dead|No user exists for uid|OSStatus.*-26276|(?:stale|old|dead).*launchd|launchd.*(?:expired|dead|stale)/i.test(evidence) ? 'session-dead'
       : deadline || /deadline.missed|missed deadline/i.test(evidence) ? 'deadline-missed'
       : v.frozen || /frozen.pane/i.test(evidence) ? 'frozen-pane' : undefined;
+    const seenKey = JSON.stringify([seat, address, cells]);
+    const priorSeen = seen.get(seenKey);
+    const knownSeen = priorSeen !== undefined && (!last || priorSeen > last) ? priorSeen : undefined;
+    // Counted from the first sight of these cells on this hand: the age of its status says nothing about cells it took a minute ago.
+    let firstSeen = knownSeen;
+    if (firstSeen === undefined && !old && !detected && !progress && v.heartbeat && cells.length) {
+      firstSeen = now;
+      seen.set(seenKey, now);
+      append(log, { seat, address, cells, seen: now });
+    }
     const observed = v.block?.sinceMs ?? v.hand?.sinceMs ?? report?.at ?? v.status?.since ?? now;
     const since = waiting ? observed : Math.min(detected && !deadline ? observed : Infinity, ...mail.map(m => m.deadline && m.deadline > last ? m.deadline : Infinity),
       request?.at ?? Infinity, v.frozen ? v.status?.since ?? now : Infinity,
-      progress ? progress + silence : Infinity, v.heartbeat ? v.heartbeat + silence : Infinity);
+      progress ? progress + silence : Infinity, v.heartbeat ? (progress ? v.heartbeat + silence : (firstSeen !== undefined ? firstSeen + silence : Infinity)) : Infinity);
     if (!old && !detected && (!cells.length && !request || since > now)) continue;
     const kind = (old?.released ? old.kind : detected ?? old?.kind) ?? 'frozen-pane';
     const row = { kind, hand: seat, action: 'wait', result: 'pending' };
@@ -113,7 +141,7 @@ export async function reapHands(root: string, views: readonly HandView[], now: n
             if (e.notified && now - e.notified < policy.backoff_min! * minute) return;
             row.action = 'release-lower-priority';
             const lower = claims.at(-1);
-            if (!lower || !claims[0]?.priority || lower.priority === claims[0].priority) {
+            if (!lower || !claims[0]?.priority || claims.filter(c => c.priority === lower.priority).length !== 1) {
               row.action = 'handoff'; route('DSP', 'Resolve conflicting claims without a unique priority order.');
             } else {
               d.release(seat, lower.cell);
@@ -149,7 +177,7 @@ export async function reapHands(root: string, views: readonly HandView[], now: n
             if (now < Math.min(e.probe + grace, e.since + limit * minute)) return result('wait');
             row.action = 'harvest-reassign'; return result('reap');
           },
-          nudge: effect(async () => { e.probe = now; save(); await d.nudge(v); row.result = 'sent'; }),
+          nudge: effect(async () => { await d.nudge(v); e.probe = now; delete e.error; save(); row.result = 'sent'; }),
           preserve: effect(() => {
             delete e.saved;
             e.attempted = true; save();

@@ -1,0 +1,11 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: weave-handler-evidence, version: 1.0.0, layer: flow, purpose: Exercise a built-in handler with node values }
+entry: map
+nodes:
+  - id: map
+    type: agent
+    recipe: handler:map-reduce-map
+    with: { split: { strategy: unknown }, run: {} }
+edges:
+  - { from: map, on: refused, to: done }
+terminal: [done]

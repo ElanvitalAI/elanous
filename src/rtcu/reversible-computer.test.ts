@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { applyToRealPc, loadReversiblePolicy, type ReversibleCard } from './reversible-computer.js';
+import { executeVerifiedScriptOnPc } from './reversible-run.js';
 
 test('policy: shipped YAML loads, out-of-range numbers are clamped, a bad kind list fails closed', () => {
   const shipped = loadReversiblePolicy();
@@ -38,4 +39,28 @@ test('applyToRealPc: only a finished card with a receipt and an explicit confirm
   expect((await applyToRealPc(failed, { confirmed: true }, fail)).applied).toBe(false);
   expect(failedCalls).toEqual(['execute']);
   expect(calls).toEqual(['x']);
+});
+
+test('executeVerifiedScriptOnPc runs PowerShell in file context and cleans up temp task.ps1', () => {
+  const body = '$here = $PSScriptRoot; $me = $PSCommandPath';
+  let capturedTaskPath = '';
+  let capturedContent = '';
+  executeVerifiedScriptOnPc(body, {
+    spawn: (_cmd, args) => {
+      const encoded = args[args.indexOf('-EncodedCommand') + 1]!;
+      const decoded = Buffer.from(encoded, 'base64').toString('utf16le');
+      const match = decoded.match(/&\s+'([^']+\.ps1)'/);
+      expect(match).toBeTruthy();
+      expect(decoded).not.toContain('& {');
+      capturedTaskPath = match![1]!.replace(/''/g, "'");
+      capturedContent = readFileSync(capturedTaskPath, 'utf8');
+      return { status: 0 };
+    },
+  });
+  expect(capturedTaskPath).toMatch(/task\.ps1$/);
+  expect(capturedContent).toBe(`\uFEFF${body}`);
+  expect(existsSync(dirname(capturedTaskPath))).toBe(false);
+  expect(() => executeVerifiedScriptOnPc(body, {
+    spawn: () => ({ status: 1 }),
+  })).toThrow('PC execution unverified');
 });

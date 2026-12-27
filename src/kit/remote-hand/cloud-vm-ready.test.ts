@@ -97,13 +97,14 @@ describe('CLOUD-VM-HAND-READY', () => {
     expect(policy.checks.required).toContain('source_tree_fresh');
     expect(yaml('graphs/policies/guardian-spot-workers.yaml').onboard.checklist).toContain('source_tree_fresh');
     const calls: string[][] = [];
+    const expectedHead = 'a'.repeat(40);
     const result = sanitizeSourceTree('spot-test', 'linux', loadSourceTreePolicy(), (_host, _script, args) => {
       calls.push([...args]);
-      return { status: calls.length === 1 ? 1 : 0, stdout: '', stderr: '' };
-    });
+      return { status: calls.length === 1 ? 1 : 0, stdout: calls.length === 2 ? 'source-tree-prepared' : calls.length === 3 ? 'source-tree-fresh' : '', stderr: '' };
+    }, expectedHead);
     expect(result).toMatchObject({ ok: true, remediated: true });
     expect(calls).toEqual(Array(3).fill([policy.source_tree.checkout, policy.source_tree.origin,
-      String(policy.source_tree.max_behind_minutes), policy.source_tree.lock_file, policy.source_tree.install_stamp]));
+      String(policy.source_tree.max_behind_minutes), policy.source_tree.lock_file, policy.source_tree.install_stamp, expectedHead]));
     const pack = yaml('src/ux-sim/worlds/packs/fleet/spot-source-tree-fresh.yaml');
     expect(pack.scenarios).toContainEqual({ id: 'SPOT-SOURCE-TREE-FRESH', module: 'src/ux-sim/sim-world/fleet/spot-source-tree-fresh.ts' });
     expect(simWorldScenarios.map(s => s.id)).toContain('SPOT-SOURCE-TREE-FRESH');
@@ -133,6 +134,7 @@ describe('CLOUD-VM-HAND-READY', () => {
       mkdirSync(bin, { recursive: true });
       const git = 'git -c user.name=t -c user.email=t@t';
       expect(sh(`git init -q -b main origin && cd origin && printf 'node_modules\n' > .gitignore && echo lock > bun.lock && ${git} add -A && ${git} commit -qm x`).status).toBe(0);
+      expect(sh(`git clone -q --bare origin mirror && git config --file config 'url.${dir}/mirror.insteadOf' '${origin}'`).status).toBe(0);
       writeFileSync(join(bin, 'uname'), '#!/bin/sh\necho Linux\n', { mode: 0o755 });
       writeFileSync(join(bin, 'bun'), `#!/bin/bash
 echo "$*" >> "$HOME/calls"
@@ -142,10 +144,11 @@ echo 'throw new Error("Failed to load native module: pty.node")' > node_modules/
 if ${builds}; then : > node_modules/node-pty/index.js; else echo "Error: ENOENT: no such file or directory, lstat nopt-lib.js"; fi
 exit 0
 `, { mode: 0o755 });
+      const head = spawnSync('git', ['-C', origin, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
       const result = sanitizeSourceTree('spot-test', 'linux', { ...loadSourceTreePolicy(), origin }, (_host, script, args) => {
-        const r = spawnSync('bash', ['-s', '--', ...args], { input: script, encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` } });
+        const r = spawnSync('bash', ['-s', '--', ...args], { input: script, encoding: 'utf8', env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, 'config'), PATH: `${bin}:${process.env.PATH}` } });
         return { status: r.status, stdout: r.stdout, stderr: r.stderr };
-      });
+      }, head);
       return { result, calls: readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').map(c => c.split(' ')[0]) };
     } finally { rmSync(dir, { recursive: true, force: true }); }
   };
@@ -325,8 +328,8 @@ test('source-tree preparation success cannot override a failed remeasurement', (
   let calls = 0;
   const result = sanitizeSourceTree('spot-test', 'linux', undefined, () => {
     calls++;
-    return { status: calls === 2 ? 0 : 1, stdout: calls === 2 ? 'prepared' : 'not fresh', stderr: '' };
-  });
+    return { status: calls === 2 ? 0 : 1, stdout: calls === 2 ? 'source-tree-prepared' : 'not fresh', stderr: '' };
+  }, 'a'.repeat(40));
   expect(calls).toBe(3);
   expect(result).toMatchObject({ ok: false, remediated: false });
 });
@@ -336,15 +339,25 @@ test('source-tree check on macOS observes without preparing', () => {
   const result = sanitizeSourceTree('local-mac', 'darwin', undefined, () => {
     calls++;
     return { status: 1, stdout: 'missing', stderr: '' };
-  });
+  }, 'a'.repeat(40));
   expect(calls).toBe(1);
   expect(result).toMatchObject({ ok: false, remediated: false });
+});
+
+test('an empty, malformed or unreadable source probe never reports ready', () => {
+  for (const stdout of ['', 'unknown', 'source-tree-fresh extra']) {
+    expect(sanitizeSourceTree('spot-test', 'darwin', undefined, () => ({ status: 0, stdout, stderr: '' }), 'a'.repeat(40)))
+      .toMatchObject({ ok: false, detail: 'source-tree-response-invalid' });
+  }
+  expect(sanitizeSourceTree('spot-test', 'darwin', undefined, () => ({ status: null, stdout: '', stderr: 'read failed' }), 'a'.repeat(40)).ok).toBe(false);
+  expect(sanitizeSourceTree('spot-test', 'linux', undefined, () => ({ status: 0, stdout: 'source-tree-fresh', stderr: '' })))
+    .toMatchObject({ ok: false, remediated: false, detail: 'source-head-missing' });
 });
 
 test('real source preparation clones, remeasures, repairs lock mismatch and refuses dirty trees', () => {
   const root = mkdtempSync(join(tmpdir(), 'source-tree-test-'));
   const home = join(root, 'home'); const source = join(root, 'origin');
-  const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '0' };
+  const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'config'), GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '0' };
   const cmd = (cwd: string, ...args: string[]) => {
     const r = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
     if (r.status !== 0) throw new Error(r.stderr);
@@ -358,63 +371,68 @@ test('real source preparation clones, remeasures, repairs lock mismatch and refu
     writeFileSync(join(source, 'bun.lock'), 'first\n');
     writeFileSync(join(source, '.gitignore'), 'node_modules/\n');
     cmd(source, 'add', '.'); cmd(source, 'commit', '-m', 'initial');
+    const mirror = join(home, 'mirror');
+    cmd(home, 'clone', '--bare', source, mirror);
+    cmd(home, 'config', '--global', `url.${mirror}.insteadOf`, source);
     const policy = { checkout: 'source/repo', origin: source, maxBehindMinutes: 60, lockFile: 'bun.lock', installStamp: 'node_modules/.stamp' };
     const run = (_host: string, script: string, args: readonly string[]) => {
       const r = spawnSync('bash', ['-s', '--', ...args], { input: script, env: { ...gitEnv, HOME: home, PATH: `${join(home, '.bun', 'bin')}:${process.env.PATH}` }, encoding: 'utf8' });
       return { status: r.status, stdout: r.stdout, stderr: r.stderr };
     };
-    const first = sanitizeSourceTree('spot-test', 'linux', policy, run);
+    const head = () => spawnSync('git', ['-C', source, 'rev-parse', 'HEAD'], { env: gitEnv, encoding: 'utf8' }).stdout.trim();
+    const first = sanitizeSourceTree('spot-test', 'linux', policy, run, head());
     expect(first).toMatchObject({ ok: true, remediated: true });
     const tree = join(home, policy.checkout);
     // A lock-matched install with tsc but missing or unloadable native dependency must not report ready.
     rmSync(join(tree, 'node_modules/node-pty'), { recursive: true });
-    expect(sanitizeSourceTree('spot-test', 'darwin', policy, run)).toMatchObject({ ok: false, detail: 'node-pty-load-failed' });
-    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
+    expect(sanitizeSourceTree('spot-test', 'darwin', policy, run, head())).toMatchObject({ ok: false, detail: 'node-pty-load-failed' });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run, head())).toMatchObject({ ok: true, remediated: true });
     writeFileSync(join(tree, 'node_modules/node-pty/index.js'), 'throw new Error("broken native addon")\n');
-    expect(sanitizeSourceTree('spot-test', 'darwin', policy, run)).toMatchObject({ ok: false, detail: 'node-pty-load-failed' });
-    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
-    // SPOT-SOURCE-PROBE-FETCH: origin moved after the prepare (a landing during bun install) — the probe fetches the commit
-    // ls-remote names and measures «behind but fresh» instead of «unknown-or-diverged-head».
+    expect(sanitizeSourceTree('spot-test', 'darwin', policy, run, head())).toMatchObject({ ok: false, detail: 'node-pty-load-failed' });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run, head())).toMatchObject({ ok: true, remediated: true });
+    // HQ advances the verified mirror; readiness must now require its exact named commit.
     writeFileSync(join(source, 'moved.txt'), 'landed\n');
     cmd(source, 'add', 'moved.txt'); cmd(source, 'commit', '-m', 'a landing during the prepare');
-    expect(sanitizeSourceTree('spot-test', 'darwin', policy, run)).toMatchObject({ ok: true, remediated: false, detail: 'source-tree-fresh' });
+    cmd(source, 'push', mirror, 'main');
+    expect(sanitizeSourceTree('spot-test', 'darwin', policy, run, head())).toMatchObject({ ok: false, detail: 'source-tree-stale' });
     rmSync(join(tree, 'node_modules'), { recursive: true });
     mkdirSync(join(tree, 'node_modules'), { recursive: true });
     writeFileSync(join(tree, policy.installStamp), `${createHash('sha256').update(readFileSync(join(tree, 'bun.lock'))).digest('hex')}\n`);
-    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run, head())).toMatchObject({ ok: true, remediated: true });
     cmd(tree, 'remote', 'set-url', 'origin', join(root, 'wrong-origin'));
-    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: false, remediated: false, detail: 'origin-mismatch' });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run, head())).toMatchObject({ ok: false, remediated: false, detail: 'origin-mismatch' });
     cmd(tree, 'remote', 'set-url', 'origin', source);
     writeFileSync(join(source, 'bun.lock'), 'second\n');
     cmd(source, 'add', 'bun.lock');
     const old = new Date(Date.now() - 21 * 86_400_000).toISOString();
     const commit = spawnSync('git', ['commit', '-m', 'old upstream'], { cwd: source, encoding: 'utf8', env: { ...gitEnv, GIT_AUTHOR_DATE: old, GIT_COMMITTER_DATE: old } });
     expect(commit.status).toBe(0);
-    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
+    cmd(source, 'push', mirror, 'main');
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run, head())).toMatchObject({ ok: true, remediated: true });
     expect(readFileSync(join(tree, 'bun.lock'), 'utf8')).toBe('second\n');
     writeFileSync(join(tree, policy.installStamp), 'mismatch\n');
-    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run, head())).toMatchObject({ ok: true, remediated: true });
     writeFileSync(join(tree, policy.installStamp), 'mismatch\n');
     writeFileSync(join(home, '.bun', 'bin', 'bun'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: false, remediated: false });
-    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: false, remediated: false });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run, head())).toMatchObject({ ok: false, remediated: false });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run, head())).toMatchObject({ ok: false, remediated: false });
     writeFileSync(join(home, '.bun', 'bin', 'bun'), '#!/bin/sh\nmkdir -p node_modules/.bin node_modules/node-pty\nprintf "module.exports = {}\\n" > node_modules/node-pty/index.js\nprintf "#!/bin/sh\\nexit 0\\n" > node_modules/.bin/tsc\nchmod +x node_modules/.bin/tsc\n', { mode: 0o755 });
-    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run, head())).toMatchObject({ ok: true, remediated: true });
     const active = join(home, 'active-worktree');
     cmd(tree, 'worktree', 'add', '--detach', active, 'HEAD');
     writeFileSync(join(tree, policy.installStamp), 'mismatch\n');
-    const activeResult = sanitizeSourceTree('spot-test', 'linux', policy, run);
+    const activeResult = sanitizeSourceTree('spot-test', 'linux', policy, run, head());
     expect(activeResult).toMatchObject({ ok: false, remediated: false, detail: 'linked-worktrees-present' });
     expect(readFileSync(join(active, 'bun.lock'), 'utf8')).toBe('second\n');
     cmd(tree, 'worktree', 'remove', active);
     writeFileSync(join(tree, 'bun.lock'), 'local work\n');
     writeFileSync(join(tree, policy.installStamp), 'mismatch\n');
-    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: false, remediated: false });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run, head())).toMatchObject({ ok: false, remediated: false });
     expect(readFileSync(join(tree, 'bun.lock'), 'utf8')).toBe('local work\n');
     const linked = join(home, 'linked');
     cmd(source, 'worktree', 'add', '--detach', linked, 'main');
     const linkedPolicy = { ...policy, checkout: 'linked' };
-    expect(sanitizeSourceTree('spot-test', 'linux', linkedPolicy, run)).toMatchObject({ ok: false, remediated: false });
+    expect(sanitizeSourceTree('spot-test', 'linux', linkedPolicy, run, head())).toMatchObject({ ok: false, remediated: false });
     expect(readFileSync(join(linked, 'bun.lock'), 'utf8')).toBe('second\n');
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30_000);
@@ -422,7 +440,7 @@ test('real source preparation clones, remeasures, repairs lock mismatch and refu
 test('SPOT-X86-IMAGE-TREE: a clean image clone without the marker is taken over; anything that may be work, or cannot be read, is refused', () => {
   const root = mkdtempSync(join(tmpdir(), 'image-tree-test-'));
   const home = join(root, 'home'); const source = join(root, 'origin'); const bin = join(home, '.bun', 'bin');
-  const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '0' };
+  const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'config'), GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '0' };
   const git = (cwd: string, ...args: string[]) => {
     const r = spawnSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', ...args], { cwd, env, encoding: 'utf8' });
     if (r.status !== 0) throw new Error(r.stderr);
@@ -435,18 +453,22 @@ test('SPOT-X86-IMAGE-TREE: a clean image clone without the marker is taken over;
     writeFileSync(join(source, 'bun.lock'), 'lock\n'); writeFileSync(join(source, '.gitignore'), 'node_modules/\n');
     git(source, 'add', '.'); git(source, 'commit', '-m', 'in the image');
     const policy = { checkout: 'tree', origin: `file://${source}`, maxBehindMinutes: 60, lockFile: 'bun.lock', installStamp: 'node_modules/.stamp' };
+    const mirror = join(home, 'mirror');
+    git(home, 'clone', '--bare', source, mirror);
+    git(home, 'config', '--global', `url.${mirror}.insteadOf`, policy.origin);
     const run = (_host: string, script: string, args: readonly string[]) => {
       const r = spawnSync('bash', ['-s', '--', ...args], { input: script, env, encoding: 'utf8' });
       return { status: r.status, stdout: r.stdout, stderr: r.stderr };
     };
     const tree = join(home, 'tree'); const marker = join(tree, '.git', 'elanous-source-tree-managed');
     const image = () => { rmSync(tree, { recursive: true, force: true }); git(home, 'clone', '-q', '--depth', '1', policy.origin, tree); };
-    const prepare = () => sanitizeSourceTree('spot-test', 'linux', policy, run);
+    const prepare = (head = spawnSync('git', [`--git-dir=${mirror}`, 'rev-parse', 'refs/heads/main'], { env, encoding: 'utf8' }).stdout.trim() || 'a'.repeat(40)) => sanitizeSourceTree('spot-test', 'linux', policy, run, head);
 
     image(); // shallow, like the real image, and main has moved on since it was baked
     const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
     writeFileSync(join(source, 'landed.txt'), 'landed\n'); git(source, 'add', '.');
     expect(spawnSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', 'commit', '-m', 'landed later'], { cwd: source, env: { ...env, GIT_AUTHOR_DATE: old, GIT_COMMITTER_DATE: old } }).status).toBe(0);
+    git(source, 'push', mirror, 'main');
     expect(prepare()).toMatchObject({ ok: true, remediated: true });
     expect(existsSync(marker)).toBe(true);
     expect(existsSync(join(tree, 'landed.txt'))).toBe(true);
@@ -471,22 +493,27 @@ test('SPOT-X86-IMAGE-TREE: a clean image clone without the marker is taken over;
     }
     // The baked tree ignores a path that main tracks by now: the local file is kept, not written over.
     writeFileSync(join(source, '.gitignore'), 'node_modules/\nlocal.env\n'); git(source, 'commit', '-qam', 'ignore local.env');
+    git(source, 'push', mirror, 'main');
     image(); writeFileSync(join(tree, 'local.env'), 'mine\n');
     writeFileSync(join(source, 'local.env'), 'from main\n'); git(source, 'add', '-f', 'local.env'); git(source, 'commit', '-qm', 'track local.env');
+    git(source, 'push', mirror, 'main');
     expect(prepare()).toMatchObject({ ok: false, remediated: false, detail: 'unmanaged-or-worktree: ignored-file' });
     expect(readFileSync(join(tree, 'local.env'), 'utf8')).toBe('mine\n');
     expect(existsSync(marker)).toBe(false);
 
     // Main starts to track it after the takeover: the later checkout keeps the local file too.
     git(source, 'rm', '-q', 'local.env'); git(source, 'commit', '-qm', 'drop local.env');
+    git(source, 'push', mirror, 'main');
     image(); writeFileSync(join(tree, 'local.env'), 'mine\n'); writeFileSync(marker, '');
     git(source, 'revert', '--no-edit', 'HEAD');
+    git(source, 'push', mirror, 'main');
     expect(prepare()).toMatchObject({ ok: false, remediated: false, detail: expect.stringMatching(/^checkout-refused: .*local\.env/) });
     expect(readFileSync(join(tree, 'local.env'), 'utf8')).toBe('mine\n');
 
-    image(); renameSync(source, `${source}-gone`); // main cannot be read
-    expect(prepare()).toMatchObject({ ok: false, remediated: false, detail: expect.stringMatching(/^unmanaged-or-worktree: fetch: .+/) });
-    expect(existsSync(marker)).toBe(false);
+    image(); renameSync(source, `${source}-gone`); // The verified mirror is sufficient without the origin.
+    expect(prepare()).toMatchObject({ ok: true, remediated: true });
+    rmSync(mirror, { recursive: true });
+    expect(prepare()).toMatchObject({ ok: false, remediated: false, detail: 'bundle-missing' });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);
 
@@ -496,7 +523,7 @@ test('machines prepared in one process do not wait for each other: the source ch
     writeFileSync(join(dir, 'ssh'), '#!/bin/bash\ncat > /dev/null\nsleep 1\n[[ $* != *spot-broken* ]] || { echo lock-mismatch; exit 7; }\necho source-tree-fresh\n', { mode: 0o755 });
     process.env.PATH = `${dir}:${path}`;
     let ticks = 0; const clock = setInterval(() => { ticks++; }, 50), began = performance.now();
-    const [one, two, broken] = await Promise.all([sanitizeSourceTreeAsync('spot-one', 'linux'), sanitizeSourceTreeAsync('spot-two', 'linux'), sanitizeSourceTreeAsync('spot-broken', 'darwin')]);
+    const [one, two, broken] = await Promise.all([sanitizeSourceTreeAsync('spot-one', 'linux', undefined, undefined, 'a'.repeat(40)), sanitizeSourceTreeAsync('spot-two', 'linux', undefined, undefined, 'a'.repeat(40)), sanitizeSourceTreeAsync('spot-broken', 'darwin', undefined, undefined, 'a'.repeat(40))]);
     clearInterval(clock);
     expect([one, two, broken]).toEqual([expect.objectContaining({ ok: true, remediated: false, detail: 'source-tree-fresh' }),
       expect.objectContaining({ ok: true }), expect.objectContaining({ ok: false, detail: 'lock-mismatch' })]);

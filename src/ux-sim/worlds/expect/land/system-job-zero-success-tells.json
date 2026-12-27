@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SYSTEM-JOB-ZERO-SUCCESS-TELLS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Each named system job (clash-repairs, goal-repairs, hand-backs) notifies its owner once per day per reason (or immediately on a new reason) when it has attempts and zero successes in an hour, stays silent when empty, and reports unreadable ledgers as unread."
+    }
+  }
+}

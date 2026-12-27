@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-BACKOFF-EMPTY-HOSTS-KPI-FU-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-BACKOFF-EMPTY-HOSTS-KPI-FU-PROOF.ts }

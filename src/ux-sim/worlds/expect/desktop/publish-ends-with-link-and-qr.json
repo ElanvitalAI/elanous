@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PUBLISH-ENDS-WITH-LINK-AND-QR": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Real member publish entry renders a live link, self-contained QR data URL and phone preview; owner take-down closes the public address."
+    }
+  }
+}

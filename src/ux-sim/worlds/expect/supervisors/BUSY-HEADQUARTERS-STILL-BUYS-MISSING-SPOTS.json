@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/BUSY-HEADQUARTERS-STILL-BUYS-MISSING-SPOTS":{"expect":"green","reason":"Granted seats and idle time decide independently of HQ load.","greenSince":"2026-12-26"}}}

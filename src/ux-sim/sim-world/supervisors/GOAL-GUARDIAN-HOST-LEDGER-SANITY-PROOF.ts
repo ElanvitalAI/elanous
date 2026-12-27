@@ -1,4 +1,5 @@
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readGraphFile, oldFormText } from '../../../graph-v2/graph-document.js';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { notToRetire, sanityTick } from '../../../guardian/host-sanity.js';
@@ -18,7 +19,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-GUARDIAN-HOST-LEDGER-SANITY-PROOF',
   title: 'Guardian compares the December host ledgers and repairs only confirmed drift',
   async run(ctx) {
-    const graph = parse(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/heal-agent.yaml'), 'utf8'));
+    const graph = readGraphFile(join(import.meta.dir, '../../../../graphs/triggers/heal-agent.yaml'));
     const real = parse(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
     const steps = ['host-room', 'guardian-host-sanity', 'host-room-list'];
     if (!graph.nodes.some((n: { recipe: string }) => n.recipe === 'cmd:heal-servers') || !steps.every(s => real['heal-servers']!.command.includes(s))) return simWorldFailure('Missing server step');
@@ -28,7 +29,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const runs: unknown[] = [];
     for (const late of ['none', 'host-room', 'host-room-list']) {
       const dir = join(ctx.universeRoot, 'graph-' + late); mkdirSync(dir, { recursive: true });
-      copyFileSync(join(import.meta.dir, '../../../../graphs/triggers/heal-agent.yaml'), join(dir, 'heal-agent.yaml'));
+      writeFileSync(join(dir, 'heal-agent.yaml'), oldFormText(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/heal-agent.yaml'), 'utf8'), join(import.meta.dir, '../../../../graphs/triggers/heal-agent.yaml')));
       const step = join(dir, 'step.sh');
       // Polling coordinates synthetic processes; recipe timeouts bound the waits.
       writeFileSync(step, `cd '${dir}' && touch "$1.on"; until [ -e ${steps.map(s => `${s}.on`).join(' ] && [ -e ')} ]; do sleep 0.1; done; [ "$1" = '${late}' ] && { trap '' TERM; (trap '' TERM; sh -c 'echo $PPID' > child.pid; while :; do sleep 1; done) & while :; do sleep 1; done; }; echo '{"outcome":"ok"}'\n`);

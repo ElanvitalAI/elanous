@@ -22,7 +22,7 @@ function renderedRows(tree: ReturnType<typeof create>): string[] {
 test('fake Nexus slot inventory shows only shared names, presence and last check', async () => {
   const load = async () => ({ credentials: [
     { id: 'cred:openai.api_key', label: 'OpenAI', present: true, lastCheckedAt: null, registerable: true,
-      registrationPath: '/credentials/register', healthLabel: '있음 · 만료 정보 없음(측정 안 됨)', value: 'fake-secret-must-not-render' },
+      registrationPath: '/credentials/register', healthLabel: 'Present · no expiry information (not measured)', value: 'fake-secret-must-not-render' },
     { id: 'cred:elevenlabs.api_key', label: 'ElevenLabs', present: false, lastCheckedAt: '2026-11-10T08:00:00.000Z' },
     { id: 'cred:openrouter.api_key', label: 'OpenRouter', present: false, lastCheckedAt: null, registerable: true,
       registrationPath: '/credentials/register' },
@@ -31,19 +31,19 @@ test('fake Nexus slot inventory shows only shared names, presence and last check
   await act(async () => { tree = create(<CredentialVaultView load={load} startOpenRouter={async () => ({ authorizationUrl: 'https://openrouter.ai/auth' })} />); await Promise.resolve(); });
   const html = JSON.stringify(tree.toJSON());
   expect(html).toContain('cred:openai.api_key');
-  expect(html).toContain('있음');
-  expect(html).toContain('없음');
-  expect(html).toContain('확인 기록 없음');
+  expect(html).toContain('Present');
+  expect(html).toContain('Missing');
+  expect(html).toContain('No check recorded');
   expect(html).toContain('/credentials/register?slot=cred%3Aopenai.api_key');
-  expect(html).toContain('OpenRouter 계정 연결');
-  expect(html).toContain('TimelyRouter 연결 미리보기');
-  expect(html).toContain('가격은 공급자 원장에서 확인한');
+  expect(html).toContain('Connect OpenRouter account');
+  expect(html).toContain('TimelyRouter connection preview');
+  expect(html).toContain('Register the per-model input and output prices');
   const openRouterRow = renderedRows(tree).find((row) => row.includes('cred:openrouter.api_key')) ?? '';
-  expect(openRouterRow).toContain('QR·키 등록');
+  expect(openRouterRow).toContain('QR · register key');
   expect(openRouterRow).toContain('/credentials/register?slot=cred%3Aopenrouter.api_key');
-  expect(html).toContain('있음 · 만료 정보 없음');
+  expect(html).toContain('Present · no expiry information');
   const absentRow = renderedRows(tree).find((row) => row.includes('cred:elevenlabs.api_key'));
-  expect(absentRow).toContain('"없음"');
+  expect(absentRow).toContain('"Missing"');
   expect(html).not.toContain('fake-secret-must-not-render');
   await act(async () => tree.unmount());
 });
@@ -62,8 +62,8 @@ test('a stale fake response cannot overwrite the newest refresh result', async (
     { id: 'cred:openai.api_key', label: 'OpenAI', present: false, lastCheckedAt: null },
   ] }); await Promise.resolve(); });
   const row = renderedRows(tree)[0] ?? '';
-  expect(row).toContain('"있음"');
-  expect(row).not.toContain('"없음"');
+  expect(row).toContain('"Present"');
+  expect(row).not.toContain('"Missing"');
   await act(async () => tree.unmount());
 });
 
@@ -79,17 +79,18 @@ test('failed single-use OpenRouter import offers a fresh candidate reload', asyn
       importOpenRouterCandidate={async () => { throw new Error('candidate consumed after verification rejection'); }} />);
   });
   await act(async () => {
-    tree.root.findAllByType('button').find(button => JSON.stringify(button.children).includes('가져오기'))!.props.onClick();
+    tree.root.findAllByType('button').find(button => JSON.stringify(button.children).includes('Import'))!.props.onClick();
     await Promise.resolve();
   });
-  expect(JSON.stringify(tree.toJSON())).toContain('후보를 새로 불러와 다시 시도해 주세요.');
+  expect(JSON.stringify(tree.toJSON())).toContain('Could not process the OpenRouter key candidate. Reload the candidates and try again.');
   await act(async () => {
-    tree.root.findAllByType('button').find(button => JSON.stringify(button.children).includes('후보 다시 불러오기'))!.props.onClick();
+    tree.root.findAllByType('button').find(button => JSON.stringify(button.children).includes('Reload candidates'))!.props.onClick();
     await new Promise(resolve => setTimeout(resolve, 0));
   });
   expect(listCalls).toBe(2);
-  expect(JSON.stringify(tree.toJSON())).toContain('끝자리 ","2"');
-  expect(JSON.stringify(tree.toJSON())).not.toContain('후보를 새로 불러와 다시 시도해 주세요.');
+  expect(JSON.stringify(tree.toJSON())).toContain('Last four');
+  expect(JSON.stringify(tree.toJSON())).toContain('"2"');
+  expect(JSON.stringify(tree.toJSON())).not.toContain('Could not process the OpenRouter key candidate. Reload the candidates and try again.');
   await act(async () => tree.unmount());
 });
 
@@ -104,11 +105,11 @@ test('successful candidate import reports a saved key without claiming OAuth acc
     await Promise.resolve();
   });
   await act(async () => {
-    tree.root.findAllByType('button').find(button => JSON.stringify(button.children).includes('가져오기'))!.props.onClick();
+    tree.root.findAllByType('button').find(button => JSON.stringify(button.children).includes('Import'))!.props.onClick();
     await Promise.resolve();
   });
   const html = JSON.stringify(tree.toJSON());
-  expect(html).toContain('감지한 OpenRouter 키를 Nexus가 검증해 저장했습니다.');
+  expect(html).toContain('Nexus verified and saved the detected OpenRouter key.');
   expect(html).not.toContain('OpenRouter 연결을 마쳤고');
   await act(async () => tree.unmount());
 });
@@ -182,14 +183,14 @@ test('remote OpenRouter connection keeps the vault open and refreshes the saved 
   });
   try {
     await act(async () => {
-      tree.root.findAllByType('button').find(button => button.props.children === '원격 연결 · 코드 붙여넣기')!.props.onClick();
+      tree.root.findAllByType('button').find(button => button.props.children === 'Remote connection · paste code')!.props.onClick();
     });
     const input = tree.root.findByType('input');
     expect(input.props.type).toBe('password');
     await act(async () => { input.props.onChange({ target: { value: 'fixture-code' } }); });
     await act(async () => { await tree.root.findByType('form').props.onSubmit({ preventDefault() {} }); });
     const rendered = JSON.stringify(tree.toJSON());
-    expect(rendered).toContain('OpenRouter 연결을 마쳤고 Nexus 슬롯에서 키가 확인됩니다.');
+    expect(rendered).toContain('OpenRouter connected; the key is present in the Nexus slot.');
     expect(rendered).not.toContain('fixture-code');
   } finally {
     await act(async () => tree.unmount());

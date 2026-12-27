@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CRED-RECIPES-GH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CRED-RECIPES-GH",
+      "reason": "Synthetic sign-in and human-approved issuance through the desktop credential recipe runtime; vault capture returns handles only. Live GitHub verification is separate and remains required."
+    }
+  },
+  "actions": ["state", "open", "fill", "handoff", "state", "takeover", "open", "handoff", "state", "takeover", "capture"],
+  "failures": {
+    "approval-lost": "handoff-pending",
+    "capture-denied": "step-refused",
+    "wrong-receipt": "step-refused",
+    "desktop-unavailable": "desktop-unavailable"
+  }
+}

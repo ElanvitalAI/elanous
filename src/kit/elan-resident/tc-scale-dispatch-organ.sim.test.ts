@@ -1,15 +1,4 @@
-// TC-SCALE-DISPATCH-ORGAN (OP 12-19 DECISIONS TC-SCALE-DISPATCH) — scale-dispatch is out of TC's elan contract.
-// S: 12-19 11:15 live — after #48137 (rx ladder) ⊕ #48144 (decision template) were installed, tc-super-agent still answered
-//    «acted-0 · picks [] · missing organ scale-dispatch (대기 칸 377 공급 경로 필요)» every brain turn: the contract listed
-//    capsule_reassignments → [scale-dispatch], an action with no pick-taking body, so the judge prompt showed it as an «idle organ».
-// C: the brain kept naming an organ nobody builds; the supply lever for the waiting cells is the prescription ladder (DSP → GUARDIAN → OP).
-// Q: does the shipped TC definition, on a count breach, keep the brain off scale-dispatch and still put one ladder row down?
-// A: contract organs = prescribe-front-red only · capabilities door scale-dispatch removed.
-// Scenes on the shipped TC agent.yaml ⊕ the shipped tc organ ⊕ a temp release ledger, through the REAL listed entry (runListedTick):
-//   CONTRACT    the compiled contract names no scale-dispatch · capsule_reassignments → prescribe-front-red
-//   BREACH      230 waiting cells (> 200) → T0 one front-red row to DSP (ladder GUARDIAN → OP) · +35 same head → acted 0 → apex turn:
-//               the prompt lists no idle organ scale-dispatch · the contract records 0 missing scale-dispatch · re-ticks add no row
-//   REPAIR-OFF  the same world with the old contract line put back → the prompt shows scale-dispatch as an idle organ (RED)
+// TC dispatch has a body. Waiting cells still use the prescription ladder.
 // Hermetic organs: repo-shipped only (installed host packs excluded — #48192 minih pregate saw 2 front rows where this tree alone gives 1).
 // No shadow mode — the walk, the organ tick and the Elan organs are the live code; only the LLM and the mail port are stubs.
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -34,15 +23,19 @@ const roots: string[] = [];
 afterEach(() => { setGitCommandRunnerForTesting(undefined); for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
 const AGENT = 'tc-super-agent';
 type Compiled = NonNullable<ReturnType<typeof lintAgentDir>['compiled']>;
+let cachedShipped: Compiled | undefined;
 const shipped = (): Compiled => {
+  if (cachedShipped) return cachedShipped;
   const c = lintAgentDir(join(import.meta.dir, '../../../graphs/loop-agents', AGENT), { triggersDir: join(import.meta.dir, '../../../graphs/triggers') }).compiled;
   if (!c) throw new Error('tc-super-agent agent.yaml does not compile');
+  cachedShipped = c;
   return c;
 };
+const cachedOrgans = loadOrgans(undefined, undefined, []).flatMap(x => (x.spec ? [x.spec] : []));
 // biome-ignore lint/suspicious/noExplicitAny: the compiled shape is read only at its elan.contract.organs path
 const organsOf = (c: Compiled): Record<string, string[]> => (c as any).elan?.contract?.organs ?? {};
-/** REPAIR-OFF: the shipped definition with the pre-repair contract line put back */
-const withOldLine = (): Compiled => { const c = structuredClone(shipped()); organsOf(c).capsule_reassignments = ['scale-dispatch']; return c; };
+/** REPAIR-OFF: recreate the historical missing dispatch body */
+const withoutDispatch = (): Compiled => { const c = structuredClone(shipped()); return { ...c, actions: c.actions.filter(a => a.id !== 'scale-dispatch') }; };
 
 /** 230 TC yellow cells on an uncut board (count breach 230 > 200) */
 function world(): string {
@@ -53,13 +46,13 @@ function world(): string {
     CREATE TABLE assignments (feature_id TEXT NOT NULL, version TEXT NOT NULL, status TEXT NOT NULL, owner TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, priority TEXT, PRIMARY KEY(feature_id, version));
     CREATE TABLE release_schedules (version TEXT PRIMARY KEY, cut_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);`);
   db.run(`INSERT INTO release_schedules VALUES ('0.4.20', '2026-12-20T19:00:00.000Z', '2026-12-10T00:00:00.000Z', 'sim')`);
-  db.transaction(() => {
-    for (let i = 0; i < 230; i++) {
-      const id = `TC-WAIT-${String(i).padStart(3, '0')}`; const since = at(-200 + i % 60).toISOString();
-      db.run('INSERT INTO features VALUES (?, ?, ?, NULL, ?)', [id, id, 'TC', since]);
-      db.run('INSERT INTO assignments VALUES (?, ?, ?, NULL, ?, ?, ?)', [id, '0.4.20', 'yellow', since, 'sim', 'P1']);
-    }
-  })();
+  db.exec('BEGIN');
+  for (let i = 0; i < 230; i++) {
+    const id = `TC-WAIT-${String(i).padStart(3, '0')}`; const since = at(-200 + i % 60).toISOString();
+    db.run('INSERT INTO features VALUES (?, ?, ?, NULL, ?)', [id, id, 'TC', since]);
+    db.run('INSERT INTO assignments VALUES (?, ?, ?, NULL, ?, ?, ?)', [id, '0.4.20', 'yellow', since, 'sim', 'P1']);
+  }
+  db.exec('COMMIT');
   db.close();
   return root;
 }
@@ -71,8 +64,9 @@ async function tick(root: string, now: Date, seen: Seen, compiled: Compiled) {
   const train = join(root, 'loop-agents', 'train-manager');
   mkdirSync(train, { recursive: true });
   writeFileSync(join(train, 'last-tick.json'), JSON.stringify({ at: now.toISOString(), kpiOk: true, acted: 1 }));
-  const organ = elanOrganObserveWith({ mail: () => undefined, organs: () => loadOrgans(undefined, undefined, []).flatMap(x => (x.spec ? [x.spec] : [])), liveness: () => false });
+  const organ = elanOrganObserveWith({ mail: () => undefined, organs: () => cachedOrgans, liveness: () => false, railProbe: () => false });
   const runners: Record<string, KindRunner> = {
+    'board.read': async () => ({ summary: {}, text: 'stub' }),
     'elan-organ.observe': organ, 'loop-scale-out.dispatch': async () => ({ summary: {}, text: 'stub' }), 'risk-report.respond': async () => ({ summary: {}, text: 'stub' }),
   };
   const deps: ElanOrganDeps = {
@@ -89,7 +83,7 @@ async function tick(root: string, now: Date, seen: Seen, compiled: Compiled) {
 
 const idleSection = (user: string): string => { const i = user.indexOf('## 지금 대상이 없는 기관'); return i < 0 ? '' : user.slice(i, user.indexOf('\n## ', i + 3) > 0 ? user.indexOf('\n## ', i + 3) : undefined); };
 const missingScale = (seen: Seen): number => seen.contracts.flatMap(c => c.records).filter(r => r.kind === 'missing-organ' && String(r.organ).includes('scale-dispatch')).length;
-const frontRows = (root: string) => readRx(prescriptionsPath(root, 'tc')).filter(r => ['seat_cells_waiting', 'oldest_cell_wait_min'].includes(r.kpi));
+const frontRows = (root: string) => readRx(prescriptionsPath(root, 'tc')).filter(r => r.kpi !== 'organ_slot_unbound');
 
 async function breachWalk(compiled: Compiled) {
   // Rail install lag is unrelated to this scene: no uninstalled landings, regardless of host Git history.
@@ -103,10 +97,10 @@ async function breachWalk(compiled: Compiled) {
 }
 
 describe('TC-SCALE-DISPATCH-ORGAN', () => {
-  test('CONTRACT: the shipped TC contract names no scale-dispatch · capsule_reassignments → prescribe-front-red', () => {
+  test('CONTRACT: TC binds reassignments to dispatch and waiting cells to the prescription ladder', () => {
     const organs = organsOf(shipped());
-    expect(Object.values(organs).flat()).not.toContain('scale-dispatch');
-    expect(organs.capsule_reassignments).toEqual(['prescribe-front-red']);
+    expect(organs.seat_cells_waiting).toEqual(['prescribe-front-red']);
+    expect(organs.capsule_reassignments).toEqual(['scale-dispatch']);
   });
 
   test('BREACH: count breach → one ladder row (DSP → GUARDIAN → OP) · the brain turn shows no idle scale-dispatch · 0 missing scale-dispatch', async () => {
@@ -123,8 +117,8 @@ describe('TC-SCALE-DISPATCH-ORGAN', () => {
     expect(seen.contracts.length).toBeGreaterThan(0);
   });
 
-  test('REPAIR-OFF: the old contract line put back → the prompt shows scale-dispatch as an idle organ (RED)', async () => {
-    const { seen } = await breachWalk(withOldLine());
+  test('REPAIR-OFF: the dispatch binding removed → the prompt shows scale-dispatch as an idle organ (RED)', async () => {
+    const { seen } = await breachWalk(withoutDispatch());
     expect(seen.users.length).toBeGreaterThanOrEqual(1);
     expect(seen.users.some(u => idleSection(u).includes('scale-dispatch'))).toBe(true);
   });

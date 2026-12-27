@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ONE-CELL-MEASURED-ON-A-SERVER": {
+      "expect": "green",
+      "greenSince": "ONE-CELL-MEASURED-ON-A-SERVER",
+      "reason": "A server answers for one cell from one ask, and everything that is not a proof says why."
+    }
+  }
+}

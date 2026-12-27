@@ -35,3 +35,23 @@ test('owner checks and group removal are atomic; invalid enrolment leaves no row
     expect(listOffice(path).find(a => a.id === 'fixture-device')?.meta).toMatchObject({ groupId: null, repair: 'needs-group' });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('unrelated foreign orphans do not block owner removal or repair', () => {
+  const root = mkdtempSync(join(tmpdir(), 'office-orphans-'));
+  const path = join(root, 'events.jsonl');
+  const write = (c: Parameters<typeof applyOffice>[0], by: string) => applyOffice(c, by, path);
+  try {
+    write({ op: 'add-group', id: 'mine' }, 'alice');
+    write({ op: 'add-device', id: 'mine-device', group: 'mine', role: 'member' }, 'alice');
+    recordWorldEvents([
+      { event: 'world-actor', at: new Date().toISOString(), by: 'bob', actor: { id: 'foreign', kind: 'office-device', mode: 'owner', owner: 'bob', registered: true, meta: { groupId: 'missing' } } },
+      { event: 'world-actor', at: new Date().toISOString(), by: 'alice', actor: { id: 'orphan', kind: 'office-device', mode: 'owner', owner: 'alice', registered: true, meta: { groupId: 'missing' } } },
+    ], path);
+    write({ op: 'remove-group', id: 'mine' }, 'alice');
+    expect(listOffice(path).find(a => a.id === 'mine-device')?.meta.groupId).toBeNull();
+    write({ op: 'repair' }, 'alice');
+    expect(listOffice(path).find(a => a.id === 'orphan')?.meta.groupId).toBeNull();
+    expect(listOffice(path).find(a => a.id === 'foreign')?.meta.groupId).toBe('missing');
+    expect(() => write({ op: 'tag', id: 'foreign', tags: ['x'] }, 'alice')).toThrow('owner mismatch');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

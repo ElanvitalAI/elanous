@@ -1,0 +1,15 @@
+# The trusted host binds union-team to the captain-led Union engine.
+apiVersion: elanous.dev/graph/v2
+graph: { id: union-teammates, version: 1.0.0, layer: flow, purpose: Run the captain-led Union team }
+entry: run
+terminal: [done, failed]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, failed]
+nodes:
+  - { id: run, type: agent, recipe: 'handler:union-team', max_visits: 1, emits: [stage.event] }
+  - { id: done, type: gate, recipe: none, max_visits: 1 }
+  - { id: failed, type: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { done: done, failed: failed } }

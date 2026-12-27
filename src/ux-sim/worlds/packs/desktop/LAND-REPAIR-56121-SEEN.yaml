@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: LAND-REPAIR-56121-SEEN
+    module: src/ux-sim/sim-world/desktop/LAND-REPAIR-56121-SEEN.ts
+    packages: [apps/pwa]

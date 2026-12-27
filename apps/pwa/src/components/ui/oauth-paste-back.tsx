@@ -2,8 +2,10 @@
 
 import { useState } from 'react';
 import { Button } from './button';
+import { useWords } from '@/lib/screen-words';
 
 export function OAuthPasteBack({ submit, codeOnly = false }: { submit: (value: string) => Promise<unknown>; codeOnly?: boolean }) {
+  const t = useWords();
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -20,15 +22,16 @@ export function OAuthPasteBack({ submit, codeOnly = false }: { submit: (value: s
       finally { setBusy(false); }
     }}>
       <label className="flex flex-col gap-1 text-sm">
-        {codeOnly ? '승인 화면에 표시된 일회용 코드를 붙여넣으세요.'
-          : '로그인 후 열린 탭의 주소 전체를 붙여넣으세요. localhost 페이지에 연결할 수 없어도 주소를 복사할 수 있습니다.'}
+        {codeOnly
+          ? t('Paste the one-time code shown on the approval screen.')
+          : t('After signing in, paste the full address from the tab that opened. You can copy the address even if the localhost page cannot connect.')}
         <input type="password" value={value} onChange={event => setValue(event.target.value)}
           className="rounded border bg-background p-2" autoComplete="off" spellCheck={false} />
       </label>
       <Button type="submit" variant="outline" disabled={busy || !value.trim()}>
-        {busy ? '확인 중…' : '로그인 완료'}
+        {busy ? t('Checking…') : t('Sign-in complete')}
       </Button>
-      {error && <p role="alert">현재 로그인 시도의 {codeOnly ? '코드를' : '주소를'} 확인해 주세요. 만료됐다면 다시 시작하세요.</p>}
+      {error && <p role="alert">{t('Check the {kind} from this sign-in attempt. If it expired, start again.', { kind: codeOnly ? t('code') : t('address') })}</p>}
     </form>
   );
 }

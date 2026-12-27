@@ -479,6 +479,8 @@ export interface SelfImplementGateResult {
   deferredToLand?: true;
   /** Repair tests did not finish; the existing PR's check must decide. */
   deferredToPrCheck?: true;
+  /** No test command was detected; continue to review without claiming a test pass. */
+  skippedNoTestCommand?: true;
   log?: string;
   /** verify-by-breaking의 문자열 노트와 독립된 구조화 판정. `ran:false`는 실행된 0건과 다르다. */
   verifyByBreaking?: {
@@ -2243,6 +2245,7 @@ export function prBody(feature: string, implSummary: string, gateLog?: string, r
       ...(review.shouldFix.length ? ['', '**should-fix (비블로킹):**', ...review.shouldFix.slice(0, 8).map((f) => `- ${f}`)] : [])] : []),
     ...(autoReviewDeclineReasons?.length ? ['', '## Auto-review label not applied', 'The requested auto-review label was declined by the autonomy gate:', ...autoReviewDeclineReasons.map((reason) => `- ${reason}`)] : []),
     ...gateNotRunSection(gateLog),
+    ...(parseGateLogTestRuns(gateLog).length ? ['', '## Checks run', ...parseGateLogTestRuns(gateLog).map((run) => `- ${run.command}: ${run.detail}`)] : []),
     ...(gateLog || revertGuard ? ['', '## Gate',
       // 경고는 잘린 gate 로그의 코드블록 밖에서도 한눈에 보인다.
       ...((gateLog ?? '').split('\n').filter((line) => line.startsWith('⚠️ 동작 검증 0:'))),
@@ -2330,7 +2333,7 @@ function collectPrEvidence(input: {
     } : {}),
     tests: {
       // 게이트 로그에서 명령을 못 뽑으면 게이트 자체를 «한 줄»로 싣는다 — 「돌았다」는 사실은 있다.
-      runs: testRuns.length ? testRuns : [{ command: 'elanous self gate (변경 파일 범위)', detail: input.gate.passed ? 'passed' : 'failed' }],
+      runs: testRuns.length ? testRuns : [{ command: 'elanous self gate (변경 파일 범위)', detail: input.gate.skippedNoTestCommand ? 'not run' : input.gate.passed ? 'passed' : 'failed' }],
       ...(input.gate.log ? { gateLog: input.gate.log } : {}),
     },
     risks: extracted.risks,
@@ -8313,7 +8316,9 @@ async function runSelfImplementInner(
     // ⛔⭐ 「안 돌렸다」를 「통과」로 찍지 않는다 — 사람이 «시험이 돌았다»고 읽는다.
     //   📏 2026-09-08 실측: 승격을 켠 첫 research 런이 게이트를 «건너뛰고» 화면엔 `gate 통과` 를 찍었다.
     //     원장은 정직했고(걸음에 gate 없음 · gate-skipped-by-graph 3건) 화면만 거짓이었다.
-    progress('gated', gate.deferredToPrCheck
+    progress('gated', gate.skippedNoTestCommand
+      ? 'No test command detected — checks not run; continue to review'
+      : gate.deferredToPrCheck
       ? 'tests not finished — PR check decides'
       : gate.deferredToLand
       ? 'run-stage full gate 미실행 — landing merge train 판정 대기'
@@ -8325,7 +8330,7 @@ async function runSelfImplementInner(
     if (opts.goalFile && (gate.deferredToLand || gate.deferredToPrCheck)) {
       observe('goal-slot-fill-unmeasured', { runId, round, gateExecuted: false, reason: 'run-stage-gate-deferred' });
     }
-    if (!gate.passed && !gate.deferredToLand && !gate.deferredToPrCheck) {
+    if (!gate.passed && !gate.deferredToLand && !gate.deferredToPrCheck && !gate.skippedNoTestCommand) {
       await onFailureVerdict('gate');
       const facts = gate.reflectGateFacts;
       const failureDisposition = decideGateFailureDisposition(facts);
@@ -9053,7 +9058,7 @@ async function runSelfImplementInner(
   //   종전 `verdict !== 'fail'` 만 보던 이 자리에서 auto 가 됐다(#25914 · #25934 · #25918 실물).
   //   ⭐ 반사가 must-fix 를 «전부» 기각하면 위에서 `review.mustFix = []` 로 비우므로 그 길은 종전 그대로다.
   const reviewMustFixCount = review?.mustFix?.length ?? 0;
-  let canAuto = !gate.deferredToLand && !gate.deferredToPrCheck && !gateTimeoutUnmeasured && autoMerge && (reviewReal || reviewDeferredToHost) && review!.verdict !== 'fail' && reviewMustFixCount === 0 && reviewDiffComplete && !requiredEvidenceMissing && !latestSignalIncomplete && !decisionSignalRed;
+  let canAuto = !gate.deferredToLand && !gate.deferredToPrCheck && !gate.skippedNoTestCommand && !gateTimeoutUnmeasured && autoMerge && (reviewReal || reviewDeferredToHost) && review!.verdict !== 'fail' && reviewMustFixCount === 0 && reviewDiffComplete && !requiredEvidenceMissing && !latestSignalIncomplete && !decisionSignalRed;
   const canQueueDeferredGate = gate.deferredToLand && deferredGateQueueEligible(opts, {
     gateTimedOut: gateTimeoutUnmeasured,
     reviewed: reviewReal,
@@ -9078,7 +9083,8 @@ async function runSelfImplementInner(
   const verifyStructuralRed = gate.verifyByBreaking?.ran === true && (gate.verifyByBreaking.missingAtBase ?? 0) > 0;
   const verifyInconclusive = gate.verifyByBreaking?.ran === true
     && (gate.verifyByBreaking.distinguishes ?? 0) === 0 && !verifyStructuralRed;
-  let mergeReason = gate.deferredToPrCheck ? 'repair-tests-not-finished-pr-check'
+  let mergeReason = gate.skippedNoTestCommand ? 'no-test-command-review-required'
+    : gate.deferredToPrCheck ? 'repair-tests-not-finished-pr-check'
     : gate.deferredToLand ? 'gate-deferred-to-land'
     : canAuto && reviewDeferredToHost ? REVIEW_DEFERRED_TO_HOST_MERGE_REASON
     : canAuto ? (verifyStructuralRed ? 'review-clean-verify-structural-red' : verifyInconclusive ? 'review-clean-verify-inconclusive' : 'review-clean-armed')
@@ -9226,11 +9232,11 @@ async function runSelfImplementInner(
       const regate = deferGateToLand
         ? deferFullGateToLand(round, 'postsync')
         : await withStepTimeout(s.gate(wt.path, { runId, mode: 'postsync', round }), T.gate, 'gate');
-      if (!regate.deferredToLand && !regate.deferredToPrCheck && !regate.passed) await onFailureVerdict('gate');
+      if (!regate.deferredToLand && !regate.deferredToPrCheck && !regate.skippedNoTestCommand && !regate.passed) await onFailureVerdict('gate');
       // `mode` name/meaning stay: `full` = existing gate including tests. Both
       // conflict-resolved and clean-merge reuse this same `s.gate` invocation.
       const timeoutOnlyPostSync = !regate.deferredToLand && !regate.passed && postSyncTimeoutOnly(regate.reflectGateFacts);
-      const postSyncPolicy = regate.deferredToLand || regate.deferredToPrCheck ? { exempted: false, exemptionWithheld: false, mustStop: false }
+      const postSyncPolicy = regate.deferredToLand || regate.deferredToPrCheck || regate.skippedNoTestCommand ? { exempted: false, exemptionWithheld: false, mustStop: false }
         : postSyncGatePolicy(regate.passed, regate.reflectGateFacts, sync.status);
       observe('gate.postsync', postSyncGateObservation(regate, wt.branch, hasModuleLoadFailure, sync.status));
       // MERGE-INTENT-RESOLVE — join the resolver's sibling-intent decisions with the regate verdict (OP metric).
@@ -9275,12 +9281,18 @@ async function runSelfImplementInner(
         const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', reason, gate: regate, salvageStatusExpected: false });
         return land('gate-failed', { ok: false, stage: 'gate-failed', node: 'regate', ...resolveRunOutcome({ termination: 'abandoned' }), ...decisionSignalResult, ...scopeExpansionResult, sessionId, worktreePath: wt.path, branch: wt.branch, gate: regate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(review ? { review } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
       }
-      if (!regate.passed && !regate.deferredToLand && !regate.deferredToPrCheck) {
+      if (!regate.passed && !regate.deferredToLand && !regate.deferredToPrCheck && !regate.skippedNoTestCommand) {
         progress('gating', timeoutOnlyPostSync
           ? 'main 정합 후 gate 타임아웃만 — 사람 확인으로 진행'
           : 'main 정합 후 gate 실패는 자식 책임 없음으로 면책 — 통합 깨짐으로 중단하지 않고 계속 진행');
       }
       gate = regate;
+      if (regate.skippedNoTestCommand) {
+        canAuto = false;
+        mergeReason = 'no-test-command-review-required';
+        mergeSkipReason = mergeReason;
+        progress('gated', 'No test command detected — checks not run; continue to review');
+      }
       if (regate.deferredToPrCheck) {
         canAuto = false;
         mergeReason = 'repair-tests-not-finished-pr-check';

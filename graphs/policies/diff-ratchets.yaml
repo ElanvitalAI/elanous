@@ -20,6 +20,9 @@ ratchets:
   - id: host-literals-new
     test: scripts/ratchets/host-literals-new.test.ts
     name: this tree adds no host literal against its merge base
+  - id: nexus-port-literals-new
+    test: scripts/ratchets/nexus-port-literals-new.test.ts
+    name: this tree adds no retired nexus port literal against its merge base
   - id: wait-lines-reason
     test: scripts/ratchets/wait-lines-reason.test.ts
     name: this tree adds no unreasoned wait line against its merge base

@@ -79,6 +79,9 @@ timeouts:
   # cloud-http polls the provider task this often.
   cloud_poll_ms: 1000
 
+aside_continuation:
+  max_frames: 20
+
 # Page text handed back in the result envelope is cut here.
 text_max_chars: 4000
 

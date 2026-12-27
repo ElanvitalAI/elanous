@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-EXPIRY-STOPS-WORK-SPEAKS": {
+      "expect": "green",
+      "greenSince": "OPS-VALUE-EXPIRY-STOPS-WORK-SPEAKS",
+      "reason": "The real hourly audit warns the owner before the lane expires off, retries a failed mail door, and ignores an expiry renewed in time."
+    }
+  }
+}

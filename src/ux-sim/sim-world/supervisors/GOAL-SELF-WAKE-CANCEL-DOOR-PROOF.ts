@@ -55,9 +55,19 @@ const scenario: SimWorldScenario = {
         const mixedRemaining = (await mixedTool({ action: 'list' })).wakeups.length;
         const evidence = { cancelled: result.cancelled?.length, saved: result.saved, remaining, otherRemaining, opened, afterRestart, listed: listed.length, mixedCancelled: mixedCancel.cancelled?.length, mixedRemaining };
         ctx.recorder.event('self-wake-cancel-door', evidence);
+        const failures: string[] = [];
+        if (remaining !== 0) {
+          failures.push(`C1 listed wakeup count after the first cancellation: expected 0, observed ${remaining}`);
+          failures.push(`U1 listed wakeup count after the first cancellation: expected 0, observed ${remaining}`);
+        }
+        if (mixedRemaining !== 0) {
+          failures.push(`C1 listed wakeup count after cancelling the mixed backlog: expected 0, observed ${mixedRemaining}`);
+          failures.push(`E1 listed wakeup count after cancelling the mixed backlog: expected 0, observed ${mixedRemaining}`);
+        }
         if (result.cancelled?.length !== 15 || result.saved !== true || remaining !== 0 || otherRemaining !== 1 || opened !== 0 || afterRestart !== 0
           || listed.length !== 10 || mixedCancel.cancelled?.length !== 10 || mixedRemaining !== 0)
-          return { ok: false, reason: 'cancel all lost atomic durable session scope or expired backlog pruning', diff: JSON.stringify(evidence) };
+          failures.push(`whole result: expected ${JSON.stringify({ cancelled: 15, saved: true, remaining: 0, otherRemaining: 1, opened: 0, afterRestart: 0, listed: 10, mixedCancelled: 10, mixedRemaining: 0 })}, observed ${JSON.stringify(evidence)}`);
+        if (failures.length) return { ok: false, diff: failures.join('\u2028') };
       } finally { mixed.dispose(); }
       return { ok: true };
     } finally { first.dispose(); other.dispose(); }

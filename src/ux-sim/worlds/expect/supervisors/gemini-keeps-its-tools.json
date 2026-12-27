@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/gemini-keeps-its-tools": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A Gemini answer starts only when the session has read our tools (attached again once, then a failure named tools_unattached); a refused shell of its own is answered with the names of our tools; each conversation's key opens only its own tools and nothing after it is closed."
+    }
+  }
+}

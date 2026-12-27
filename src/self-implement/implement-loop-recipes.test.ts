@@ -10,6 +10,7 @@
 //       2) real unit YAMLs graphs/review/{cell-review,pre-impl,post-impl}.yaml with createDevReviewHandlers
 //       3) real preLaunchGate (handler:pre-launch-gate) and admitLandingMerge (handler:landing-freeze-admission)
 import { describe, expect, test } from 'bun:test';
+import { oldFormText, readGraphFile } from '../graph-v2/graph-document.js';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -32,7 +33,7 @@ const REVIEW_UNIT_PATH = (unit: 'cell-review' | 'pre-impl' | 'post-impl') =>
 
 describe('IMPLEMENT-LOOP-RECIPES-HANDLERS (W4 4e)', () => {
   test('graphs/implement-loop.yaml has 0 doc-only recipes and validates all 4 real subgraph unit calls', () => {
-    const source = readFileSync(IMPLEMENT_LOOP_PATH, 'utf8');
+    const source = oldFormText(readFileSync(IMPLEMENT_LOOP_PATH, 'utf8'), IMPLEMENT_LOOP_PATH);
     const parsed = parseGraphTemplateYaml(source, 'implement-loop.yaml');
     expect(parsed.errors).toEqual([]);
     const template = parsed.template!;
@@ -70,7 +71,7 @@ describe('IMPLEMENT-LOOP-RECIPES-HANDLERS (W4 4e)', () => {
     expect([...units.keys()].sort()).toEqual(['cell-review', 'post-impl', 'pre-impl', 'recover']);
 
     // Core 8 pipeline nodes match graphs/units/si-pipeline/si-pipeline.yaml (`handler:si-<node>`).
-    const siDoc = parseYaml(readFileSync(SI_PIPELINE_PATH, 'utf8')) as {
+    const siDoc = readGraphFile(SI_PIPELINE_PATH) as {
       nodes: Array<{ node_id: string; recipe: string }>;
     };
     for (const nodeId of Object.keys(PIPELINE_EDGES_BY_NODE)) {
@@ -236,7 +237,7 @@ describe('IMPLEMENT-LOOP-RECIPES-HANDLERS (W4 4e)', () => {
           return { ok: d.action === 'proceed', outcome: d.action === 'proceed' ? 'pass' : 'refuse', result: d };
         },
         'landing-freeze-admission': () => {
-          const admission = admitLandingMerge(null, freezeRoot, {}, { prNumber: 41185, repoRoot: root });
+          const admission = admitLandingMerge(null, freezeRoot, {}, { prNumber: 41185, repoRoot: root }, { prodFreezeRoot: join(root, 'host-freeze-root') });
           if (admission.kind === 'merge') admission.end(false);
           return { ok: admission.kind === 'merge', outcome: admission.kind === 'merge' ? 'open' : 'frozen', result: { kind: admission.kind } };
         },

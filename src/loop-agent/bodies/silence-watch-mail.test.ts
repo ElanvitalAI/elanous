@@ -1,14 +1,14 @@
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { MsgStore } from '../../msg/msg-store.js';
 import { withPolicies } from '../policy-context.js';
 import { liveDeps } from './silence-watch.js';
 
 const policies = (): Record<string, number> =>
-  (parse(readFileSync(join(import.meta.dir, '../../../graphs/triggers/silence-watch-agent.yaml'), 'utf8')) as { body: { policies: Record<string, number> } }).body.policies; // LOOP-AGENT-DEMOTE: the graph body numbers
+  (readGraphFile(join(import.meta.dir, '../../../graphs/triggers/silence-watch-agent.yaml')) as { body: { policies: Record<string, number> } }).body.policies; // LOOP-AGENT-DEMOTE: the graph body numbers
 // created_at is the wall clock: read the ledger one hour after it (past the 30-min SLA · inside the 24 h window)
 const later = (): Date => new Date(Date.now() + 60 * 60_000);
 

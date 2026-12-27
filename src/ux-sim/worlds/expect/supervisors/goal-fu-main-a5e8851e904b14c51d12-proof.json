@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-A5E8851E904B14C51D12-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "cell": "FU-MAIN-A5E8851E904B14C51D12",
+      "reason": "The public YAML lint entry points accept graph definitions, reject internal injections, and lint built-in worlds successfully."
+    }
+  }
+}

@@ -37,6 +37,7 @@ deletion_lines:
 # `top` files by commits on origin/main in the last `window_days` days (recomputed once per process).
 registry_files:
   paths:
+    - release/public-export.yaml
     - &ops graphs/policies/ops-values.yaml
     - &liaison graphs/policies/liaison-map.yaml
     - &tick graphs/policies/tick-spawn.yaml
@@ -60,11 +61,17 @@ registry_files:
   # expect/worker.json and the train merge left markers): every keyed scenario registry merges by id — a union of both sides'
   # entries, parse-checked, no LLM. Globs (`**` any depth · `*` one segment); matched files are not hot by themselves.
   patterns:
+    - src/ux-sim/worlds/expect/**/*.json
     - src/ux-sim/worlds/sim-world-*.yaml
     - src/ux-sim/worlds/packs/**/*.yaml
   auto_candidates:
     window_days: 7
     top: 20
+
+export_lists:
+  - path: release/public-export.yaml
+    block_key: exclude
+    allow_key: include
 
 # REPAIR-LANE (landing-heal · 대표 12-01 08:5x «수리 레인 · 새너타이징» · 09:0x «그림자 없이 시뮬로 검증하고 바로 실가동») — read by
 # repair-lane.ts (loadRepairPolicy). Missing / malformed section → the lane repairs nothing (fail-closed · no options or flags).
@@ -97,7 +104,9 @@ repair_lane:
     seat: OP
     # PR-REBUILD-SAY-TARGET-PATHS (12-14): the say's first line names the PR-own files («대상 경로:» on base · «신설:» PR-only),
     # at most this many — a say without them was refused by the launch preflight («대상 경로 0» · 109 of 112 goals 12-12).
-    max_target_paths: 20
+    max_target_paths: 8
+    substrate: fleet
+    minutes: 90
     # a goal whose launch failed (queue outcome retryable) is submitted again after backoff × 2^(attempt−1) minutes, up to the cap
     retry_max_attempts: 3
     retry_backoff_minutes: 30
@@ -106,6 +115,7 @@ repair_lane:
   take_main:
     - bun.lock
     - src/version/packed-revision.json
+    - loop-logs/**.log   # a record of runs: nobody reads both halves of it
   # main deleted a path the PR still edits: the deletion wins only under these (classic TUI = delete-only · .rules classic-tui-retired)
   main_deletion_wins:
     - src/retired/**

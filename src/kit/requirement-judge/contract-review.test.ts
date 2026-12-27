@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -230,7 +230,17 @@ test('a PR fix commit must introduce the passing regression for the named findin
   writeFileSync(join(root, 'focused.raw'), rawNoPr);
   expect(contractReviewEvidence(root, pr, head, { head, base, dir: root, rawDir: root, host: 'fixture',
     focused: [file], focusedExit: 0, focusedSha: createHash('sha256').update(rawNoPr).digest('hex') }, root).reviewCoreClear).toBe(false);
+  // A failed git read must not poison the next round.
+  renameSync(join(root, '.git'), join(root, '.git-away'));
+  expect(judge('keeps work local').reviewCoreClear).toBe(false);
+  renameSync(join(root, '.git-away'), join(root, '.git'));
   expect(judge('keeps work local')).toEqual({ reviewCoreClear: true, securityClear: false });
+  expect(readdirSync(join(root, 'judge-history'))).toHaveLength(1);
+  // A second review still works without git; it re-evaluates the current finding against saved history.
+  renameSync(join(root, '.git'), join(root, '.git-away'));
+  expect(judge('keeps work local').reviewCoreClear).toBe(true);
+  expect(judge('unrelated').reviewCoreClear).toBe(false);
+  renameSync(join(root, '.git-away'), join(root, '.git'));
   expect(judge('unrelated').reviewCoreClear).toBe(false);
   expect(judge('keeps work local', head).reviewCoreClear).toBe(false);
 });

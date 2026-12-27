@@ -75,6 +75,46 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (started[i] !== 'ordinary-' + i) return { ok: false, diff: `Expected ordinary-${i} to launch, observed ${started[i] ?? 'no launch'}.\n${JSON.stringify(events)}` };
         now.setTime(now.getTime() + 91_000);
       }
+      // The promise is the judge stage share, not a lucky launch while ordinary is full. Observe the
+      // actual admission input and prove that removing that product input makes the same tick red.
+      const judgeStage = deps.tickStages?.get(judge.graphId);
+      if (!judgeStage || judgeStage.name !== 'judge' || judgeStage.max !== 1)
+        return { ok: false, diff: `Expected judge stage share max 1 before admission, observed ${JSON.stringify(judgeStage)}.` };
+      // Use a clean registry for the removal control: the production retry/forced-start state from
+      // the green pass must not hide the ordinary-cap refusal.
+      const redRoot = join(ctx.universeRoot, 'without-judge-share');
+      const redDb = openTriggerRegistry(redRoot);
+      const redStarted: string[] = [];
+      const redDeps = tickDeps({
+        now: () => now, isolate: null, postCard: async () => 'card',
+        launcher: {
+          root: repo, timeouts: loadRunTimeoutPolicy(), alive: () => true, stop: () => 'stopped',
+          async start(row) { redStarted.push(row.graphId); return { pid: 3000 + redStarted.length, pidStartedAt: now.toISOString() }; },
+        },
+      }, repo, redRoot);
+      redDeps.tickLimit = 6;
+      redDeps.tickShort = undefined;
+      const redStages = new Map(redDeps.tickStages);
+      redStages.delete(judge.graphId);
+      redDeps.tickStages = redStages;
+      redDeps.vars.seatState = redRoot;
+      async function redFire(graphId: string) {
+        const { row } = registerTrigger(redDb, graphId === judge.graphId ? judge : { ...judge, graphId, owner: graphId, group: graphId }, { now, packageRoot: repo });
+        if (row.stage !== 'live') throw Error(`Expected ${graphId} stage live, observed ${row.stage}.`);
+        requestFire(redDb, graphId, now);
+        return tickTriggers(redDb, redDeps, { only: graphId });
+      }
+      try {
+        for (let i = 0; i < 6; i++) {
+          const events = await redFire('ordinary-' + i);
+          if (redStarted[i] !== 'ordinary-' + i)
+            return { ok: false, diff: `Expected control ordinary-${i} launched, observed ${JSON.stringify(events)}.` };
+        }
+        const withoutJudgeShare = await redFire(judge.graphId);
+        const refusal = withoutJudgeShare.find(e => e.event === 'deferred');
+        if (!refusal?.detail?.includes('run_concurrency.tick_spawn: 6/6 children'))
+          return { ok: false, diff: `Expected removing judge stage share to defer at ordinary tick_spawn 6/6, observed ${JSON.stringify(withoutJudgeShare)}.` };
+      } finally { redDb.close(); }
       // A long judge run cannot accidentally take the short lane if its dedicated share is removed.
       db.query(`INSERT INTO graph_trigger_launches (run_id, graph_id, window, attempt, launch_key, graph_path, started_at, ended_at, timeout_sec, status, input_json)
         VALUES ('old-judge', 'judge-butler', ?, 1, 'old-judge', 'g', ?, ?, 1800, 'done', '{}')`)

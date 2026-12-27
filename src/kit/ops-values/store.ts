@@ -29,7 +29,7 @@ export interface OpsEventRow {
 }
 
 /** The audit fields a write carries beside by · why · until. */
-export interface OpsAuditMeta { readonly before?: OpsValue | null; readonly after?: OpsValue | null; readonly ref?: string | null }
+export interface OpsAuditMeta { readonly before?: OpsValue | null; readonly after?: OpsValue | null; readonly ref?: string | null; readonly previous?: OpsValueRow | null }
 
 const WAL_RETRIES = 40;   // not-policy: 40 × 25 ms = 1 s for a racing opener to finish its own WAL switch
 const WAL_RETRY_MS = 25;  // not-policy: see WAL_RETRIES
@@ -51,7 +51,9 @@ function migrate(db: Database): void {
     value TEXT, prev TEXT, written_by TEXT NOT NULL, why TEXT NOT NULL, until TEXT, error TEXT, at TEXT NOT NULL)`);
   // OPS-VALUE-AUDIT-WHY: before · after · ref columns (additive · nullable — an older writer's INSERT still works)
   const cols = new Set((db.query('PRAGMA table_info(ops_value_events)').all() as { name: string }[]).map(c => c.name));
-  for (const c of ['before', 'after', 'ref']) if (!cols.has(c)) db.run(`ALTER TABLE ops_value_events ADD COLUMN ${c} TEXT`);
+  for (const c of ['before', 'after', 'ref', 'signed']) if (!cols.has(c)) db.run(`ALTER TABLE ops_value_events ADD COLUMN ${c} TEXT`);
+  const valueCols = new Set((db.query('PRAGMA table_info(ops_values)').all() as { name: string }[]).map(c => c.name));
+  if (!valueCols.has('previous')) db.run('ALTER TABLE ops_values ADD COLUMN previous TEXT');
   }).immediate();
 }
 
@@ -91,8 +93,8 @@ export class OpsValueStore {
   }
 
   current(): OpsValueRow[] {
-    const rows = this.db.query('SELECT key, value, rev, written_by, why, until, set_at FROM ops_values ORDER BY key').all() as { key: string; value: string; rev: number; written_by: string; why: string; until: string | null; set_at: string }[];
-    return rows.map(r => ({ key: r.key, value: pj(r.value) as OpsValue, rev: r.rev, by: r.written_by, why: r.why, until: r.until, setAt: r.set_at }));
+    const rows = this.db.query('SELECT * FROM ops_values ORDER BY key').all() as { key: string; value: string; rev: number; written_by: string; why: string; until: string | null; set_at: string; previous?: string | null }[];
+    return rows.map(r => ({ key: r.key, value: pj(r.value) as OpsValue, rev: r.rev, by: r.written_by, why: r.why, until: r.until, setAt: r.set_at, ...(r.previous ? { previous: JSON.parse(r.previous) as OpsValueRow } : {}) }));
   }
 
   get(key: string): OpsValueRow | null { return this.current().find(r => r.key === key) ?? null; }
@@ -104,8 +106,8 @@ export class OpsValueStore {
       this.db.query('INSERT INTO ops_value_events (key, type, value, prev, written_by, why, until, at, before, after, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(key, 'set', j(value), j(prev?.value ?? null), by, why, until, at, j(meta.before !== undefined ? meta.before : prev?.value ?? null), j(meta.after ?? value), meta.ref ?? null);
       const seq = (this.db.query('SELECT last_insert_rowid() AS s').get() as { s: number }).s;
-      this.db.query('INSERT INTO ops_values (key, value, rev, written_by, why, until, set_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = excluded.rev, written_by = excluded.written_by, why = excluded.why, until = excluded.until, set_at = excluded.set_at')
-        .run(key, j(value)!, seq, by, why, until, at);
+      this.db.query('INSERT INTO ops_values (key, value, rev, written_by, why, until, set_at, previous) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = excluded.rev, written_by = excluded.written_by, why = excluded.why, until = excluded.until, set_at = excluded.set_at, previous = excluded.previous')
+        .run(key, j(value)!, seq, by, why, until, at, j(meta.previous));
       return seq;
     })();
   }

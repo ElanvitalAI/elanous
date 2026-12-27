@@ -21,7 +21,7 @@ function withContext(input: Record<string, unknown>, body: (env: NodeJS.ProcessE
   try {
     const path = join(root, 'context.json');
     writeFileSync(path, JSON.stringify({ input: { commit: CUT, version: '1.0.1', previousVersion: '1.0.0', ...input }, outputs: {} }));
-    body({ ELANOUS_GRAPH_CONTEXT: path });
+    body({ NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: path });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -35,7 +35,7 @@ test('(a) gateExecutor host ignores gatePodPool and every pod option; the sweep 
     expect(gateExecutorOf(opts)).toEqual({ executor: 'host', host: 'msb1' });
   });
   // Direct invocation: --executor host drops --pod-pool too.
-  const direct = parseOptions(['--commit', CUT, '--version', '1.0.1', '--pod-pool', 'p', '--remote', 'msb1', '--executor', 'host'], {});
+  const direct = parseOptions(['--commit', CUT, '--version', '1.0.1', '--pod-pool', 'p', '--remote', 'msb1', '--executor', 'host'], { NODE_ENV: 'test' });
   if (direct === 'help') throw new Error('unexpected help');
   expect(direct.pod).toBeUndefined();
   expect(direct.remote).toBe('msb1');
@@ -78,7 +78,7 @@ test('explicit pod without a pool is refused; a pod verdict names no SSH host ev
   withContext({ gateExecutor: 'pod', gateRemote: 'msb1' }, (env) => {
     expect(requestedGateExecutor(['--json'], env)).toEqual({ executor: 'pod', host: null });
   });
-  expect(requestedGateExecutor(['--executor', 'host', '--remote', 'msb1'], {})).toEqual({ executor: 'host', host: 'msb1' });
+  expect(requestedGateExecutor(['--executor', 'host', '--remote', 'msb1'], { NODE_ENV: 'test' })).toEqual({ executor: 'host', host: 'msb1' });
 });
 
 test('(b) default input with gatePodPool is a pod gate exactly as before (no executor key added)', () => {
@@ -105,7 +105,7 @@ test('(c) host executor without gateRemote fails clearly; an unknown executor is
   withContext({ gateExecutor: 'k8s', gatePodPool: 'x' }, (env) => {
     expect(() => parseOptions(['--json'], env)).toThrow('gateExecutor must be pod or host');
   });
-  expect(() => parseOptions(['--commit', CUT, '--version', '1.0.1', '--executor', 'host'], {})).toThrow('gateExecutor host requires gateRemote');
+  expect(() => parseOptions(['--commit', CUT, '--version', '1.0.1', '--executor', 'host'], { NODE_ENV: 'test' })).toThrow('gateExecutor host requires gateRemote');
 });
 
 test('release run input: the policy-selected Pod needs a pool and rejects host overrides', () => {
@@ -176,7 +176,7 @@ test('(d) resume --gate-executor host --gate-host msb1 re-runs gate on the host 
     // The resumed gate node, reading that exact context file, runs the non-pod sweep on msb1.
     const contextFile = join(root, 'resumed-gate-context.json');
     writeFileSync(contextFile, gateContexts[1]!);
-    const opts = parseOptions(['--json'], { ELANOUS_GRAPH_CONTEXT: contextFile });
+    const opts = parseOptions(['--json'], { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextFile });
     if (opts === 'help') throw new Error('unexpected help');
     expect(opts.pod).toBeUndefined();
     expect(gateExecutorOf(opts)).toEqual({ executor: 'host', host: 'msb1' });

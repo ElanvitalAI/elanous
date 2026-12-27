@@ -77,9 +77,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const hung = await replay(join(ctx.universeRoot, `hung-${serial}`), { load1: 109, first, hangs: fleet, serial });
       if (hung.total !== 5) return fail('one start that hangs held the other graphs', { serial, started: hung.total });
     }
-    // E4 · it arrives after the brake's six starts, and its own policy may force a start: it waits, the minute stays at six
+    // E4 · a capacity graph can use a forced start after the brake fills.
     const late = await replay(join(ctx.universeRoot, 'late'), { load1: 109, first, late: fleet });
-    if (late.order[0]!.length !== 6 || late.order[1]!.length) return fail('a listed graph started on top of the brake', late.order);
+    if (late.order[0]!.length !== 6 || late.order[1]!.join() !== fleet) return fail('the listed capacity graph did not force a start', late.order);
     // E2 · without the brake the list changes nothing
     const calm = await replay(join(ctx.universeRoot, 'calm'), { load1: 10 }), listed = await replay(join(ctx.universeRoot, 'listed'), { load1: 10, first });
     if (JSON.stringify(calm.order) !== JSON.stringify(listed.order)) return fail('the list changes a pass without the brake', { calm: calm.order, listed: listed.order });

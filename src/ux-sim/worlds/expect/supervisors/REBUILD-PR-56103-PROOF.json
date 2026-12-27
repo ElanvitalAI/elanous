@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-56103-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 REBUILD-PR-56103-PROOF",
+      "reason": "The rebuilt Finance studio page screens conditions, gathers sourced information, and remains unavailable to customers until explicitly opened."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-DESKTOP-MAIN-BUNDLE-BUN-IMPORT": {
+      "expect": "red",
+      "reason": "The shipped build must reject every restored heavy leaf import without changing its plugins.",
+      "redReason": "Rewiring each leaf cut must fail the shipped desktop build with a Bun builtin error"
+    }
+  }
+}

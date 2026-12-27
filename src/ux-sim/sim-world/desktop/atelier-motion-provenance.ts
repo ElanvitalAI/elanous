@@ -114,6 +114,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return simWorldFailure(`Sidecar fields mismatch: ${readFileSync(sidecarPath, 'utf8')}`, 'sidecar-mismatch');
       }
 
+      // Compare the persisted provenance against the render inputs, not just its shape or totals.
+      for (const [index, expected] of provenanceInput.cuts.entries()) {
+        const observed = sidecar.provenance.cuts[index];
+        for (const field of ['cutId', 'source', 'provider', 'model', 'prompt', 'seed', 'cost'] as const) {
+          if (JSON.stringify(observed?.[field]) !== JSON.stringify(expected[field])) {
+            return simWorldFailure(`Expected cut[${index}].${field}=${JSON.stringify(expected[field])}, observed ${JSON.stringify(observed?.[field])}`, 'cut-mismatch');
+          }
+        }
+      }
+      for (const [index, expected] of provenanceInput.musicManifest.entries()) {
+        const observed = sidecar.provenance.musicManifest[index];
+        for (const field of ['trackId', 'title', 'provider', 'license', 'licenseRef', 'cost'] as const) {
+          if (JSON.stringify(observed?.[field]) !== JSON.stringify(expected[field])) {
+            return simWorldFailure(`Expected musicManifest[${index}].${field}=${JSON.stringify(expected[field])}, observed ${JSON.stringify(observed?.[field])}`, 'music-mismatch');
+          }
+        }
+      }
+
       // Check repeated/idempotent run on the same artifact.
       const repeatState = await runGraph(GRAPH_PATH, {
         quiet: true,
@@ -158,6 +176,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       }
 
       // 3. E1: missing provenance -> delivered 0, refused reason line.
+      const repoVerify = readVerifyOutput(repoGraphState);
+      if (
+        repoVerify?.status !== 'rejected'
+        || repoVerify?.delivered_count !== 0
+        || !repoVerify?.refused_reasons?.some((r) => r.includes('Refused git add for generated video path'))
+      ) {
+        return simWorldFailure(
+          `Expected graph git-add attempt to deliver 0 with refusal reason, got status=${String(repoVerify?.status)} deliveredCount=${String(repoVerify?.delivered_count)} refusedReasons=${JSON.stringify(repoVerify?.refused_reasons)}`,
+          'git-add-verify-mismatch',
+        );
+      }
+
       const missingVideo = join(workRoot, 'no-provenance.mp4');
       writeFileSync(missingVideo, Buffer.from('video-without-provenance'));
       const missingState = await runGraph(GRAPH_PATH, {
@@ -201,6 +231,66 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       }
 
       // 5. Rule B: unreadable/corrupt provenance sidecar and unreadable git repo -> unmeasurable, never approved/0.
+      const customerWriteOutput = customerState.nodes
+        .map((node) => {
+          if (!node.output) return undefined;
+          const parsed = typeof node.output === 'string'
+            ? (JSON.parse(node.output) as { result?: { provenance_files?: readonly string[]; refused_reasons?: readonly string[] } } & { provenance_files?: readonly string[]; refused_reasons?: readonly string[] })
+            : (node.output as { result?: { provenance_files?: readonly string[]; refused_reasons?: readonly string[] } } & { provenance_files?: readonly string[]; refused_reasons?: readonly string[] });
+          return parsed?.result ?? parsed;
+        })
+        .find((result) => result && Array.isArray(result.refused_reasons));
+      if (
+        existsSync(provenanceSidecarPath(customerVideo))
+        || (customerWriteOutput?.provenance_files?.length ?? 0) !== 0
+        || !customerWriteOutput?.refused_reasons?.some((r) => r.includes('Disallowed customer name'))
+      ) {
+        return simWorldFailure(
+          `Expected customer name leak to write 0 provenance files and report refusal reason, got sidecarExists=${String(existsSync(provenanceSidecarPath(customerVideo)))} writeOutput=${JSON.stringify(customerWriteOutput)}`,
+          'customer-refusal-missing',
+        );
+      }
+
+      const customerSidecarVideo = join(workRoot, 'customer-leak-sidecar.mp4');
+      writeFileSync(customerSidecarVideo, Buffer.from('video-with-customer-sidecar'));
+      writeFileSync(
+        provenanceSidecarPath(customerSidecarVideo),
+        JSON.stringify({
+          schema: 'ad-provenance@1',
+          artifactPath: customerSidecarVideo,
+          provenance: 'generated',
+          disclosure: GENERATED_ASSET_DISCLOSURE,
+          cuts: [
+            { ...provenanceInput.cuts[0]!, prompt: 'Launch video for Northstar Corp' },
+            provenanceInput.cuts[1]!,
+          ],
+          musicManifest: provenanceInput.musicManifest,
+          totalCost: { usd: 0.37, credits: 25, currency: 'USD' },
+          createdAt: '2026-01-01T00:00:00.000Z',
+        }),
+        'utf8',
+      );
+      const customerVerifyState = await runGraph(GRAPH_PATH, {
+        quiet: true,
+        input: {
+          artifacts: [{ artifactPath: customerSidecarVideo }],
+          forbiddenCustomerNames: ['Northstar Corp'],
+        },
+        deps: { root: join(workRoot, 'graph-state-customer-verify') },
+      });
+      const customerVerify = readVerifyOutput(customerVerifyState);
+      if (
+        customerVerifyState.path.at(-1) !== 'failed'
+        || customerVerify?.status !== 'rejected'
+        || customerVerify?.delivered_count !== 0
+        || !customerVerify?.refused_reasons?.some((r) => r.includes('Disallowed customer name'))
+      ) {
+        return simWorldFailure(
+          `Expected customer name sidecar to deliver 0 with refusal reason, got path=${customerVerifyState.path.join('->')} status=${String(customerVerify?.status)} deliveredCount=${String(customerVerify?.delivered_count)} refusedReasons=${JSON.stringify(customerVerify?.refused_reasons)}`,
+          'customer-verify-not-rejected',
+        );
+      }
+
       const corruptVideo = join(workRoot, 'corrupt.mp4');
       writeFileSync(corruptVideo, Buffer.from('corrupt-provenance-video'));
       writeFileSync(provenanceSidecarPath(corruptVideo), '{not-valid-json', 'utf8');

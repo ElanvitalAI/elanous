@@ -9,6 +9,7 @@ import { launchKey, submit, TERMINAL, type RoomHost } from '../gate-desk/index.j
 import { liveDeskStore, loadJobKinds, liveRoom } from '../gate-desk/live.js';
 import { liveJudgeFleet } from '../gate-desk/judge-fleet.js';
 import { liveStageSlotsPolicy, stageSlotsSnapshotPath } from '../stage-slots/live.js';
+import { failures } from '../failure-inbox/index.js';
 import { resourceFacts } from '../resource-facts/index.js';
 import { loadCapacityPolicy } from '../resource-facts/capacity.js';
 import { batchSlots, loadFleetBatchPolicy } from '../../worker/fleet-batch-capacity.js';
@@ -93,6 +94,7 @@ export function reviewFleet(root: string, now: number, waits: readonly {since:st
   for (const h of reviewHosts) if (available.includes(h)) available.splice(available.indexOf(h), 1);
 
   const jobs: Goal[] = sign && Array.isArray(tick.fleetGoals) ? tick.fleetGoals : [];
+  const topics: string[] = sign && Array.isArray(tick.deviceTopics) ? tick.deviceTopics : [];
   const family = (cell: string) => cell.split('-')[0]!;
   const why = 'Review ' + (waits?.length ?? 'unknown') + ' p50 ' + review + 'm, judge ' + pending.length + ' p50 ' + judge + 'm ' + unavailable;
   return { why, reviewHosts, r1, overdue, needsAct: sign || blocked > 0 || !hosts.review.length, async act() {
@@ -100,8 +102,16 @@ export function reviewFleet(root: string, now: number, waits: readonly {since:st
     if (sign) appendFileSync(join(home(root), 'fleet-results.jsonl'), JSON.stringify({ now, pending: pending.length }) + '\n');
     if (r1 && (!hosts.review.length || blocked)) await recoverFleet(root, now, 'review',
       why + ', checked stage slots, remote room after gate reserve and independent mix candidates. Blocked picks ' + blocked);
-    // Device evidence remains in the judge tick for human follow-up; it is not
-    // a fleet capacity failure and must not enter the automatic repair inbox.
+    // Device topics are live recovery signals, not fleet goals. Process them even
+    // when the goal queue is empty, while keeping an open topic family one incident.
+    const openDevice = new Set(failures(root).filter(f => f.closed === undefined && f.line.startsWith('REVIEW fleet unavailable for device-')).map(f => f.line));
+    for (const group of new Set(topics.map(family))) {
+      const line = 'REVIEW fleet unavailable for device-' + group;
+      if (openDevice.has(line)) continue;
+      await recoverFleet(root, now, 'device-' + group,
+        'Real device required. Prepare one topic PR for ' + topics.filter(c => family(c) === group).join(', '));
+      openDevice.add(line);
+    }
     if (!jobs.length) return 0;
     const store = liveDeskStore(root), kinds = loadJobKinds();
     const ledger = store.list();

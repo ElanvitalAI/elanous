@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-SAME-ENGINE-INPUT": {
+      "expect": "green",
+      "greenSince": "2026-12-25 WEAVE-SAME-ENGINE-INPUT",
+      "reason": "Every operations graph preserves canonical engine input, and one changed value is detected as RED."
+    }
+  }
+}

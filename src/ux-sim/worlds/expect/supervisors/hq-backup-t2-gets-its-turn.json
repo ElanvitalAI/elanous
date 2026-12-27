@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-BACKUP-T2-GETS-ITS-TURN": {
+      "expect": "green",
+      "reason": "A T2 blocked by the copy lock runs after the holder finishes and writes an OK row; the next T1 skips and the one after runs; one overdue T2 opens one incident.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

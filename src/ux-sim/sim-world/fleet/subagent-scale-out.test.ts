@@ -18,6 +18,7 @@ test('fleet done-when scene records saturation, a consumer restart and all resul
       random: () => 0,
       recorder: { ...recorder, event: (name, data) => { events.set(name, data); } },
       device: () => { throw new Error('No UI device needed'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     });
     expect(result).toEqual({ ok: true });
     expect(events.get('consumer-restart')).toMatchObject({ restored: true, kpi: { concurrent: 13, outputsPerHour: 1 } });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50067-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-LAND-REPAIR-50067",
+      "reason": "LAND-REPAIR-50067 proof: repaired pregate head lands, red or conflicting head refuses, and #55560 duplicate-registration repair passes."
+    }
+  }
+}

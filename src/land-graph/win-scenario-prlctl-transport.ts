@@ -37,9 +37,8 @@ export function prlRun(host: string, spawn: typeof spawnSync = spawnSync): PrlRu
   };
 }
 
-/** The one transient prlctl answer seen right after resume (감독14 12-18 · 3 runs in a row), in both forms the SDK prints —
- *  «PrlJob_GetResult» and «PrlJob_GetRetCode» (감독15 12-18 mshq: the first exec after resume). Only this, nothing else, is retried. */
-export const PRL_TRANSIENT = /PrlJob_Get(?:Result|RetCode):\s*Invalid argument/i;
+/** Only the observed GetResult invalid-argument answer may be retried; GetRetCode fails closed. */
+export const PRL_TRANSIENT = /PrlJob_GetResult:\s*Invalid argument/i;
 const GUEST_STARTING = /Unable to open new session/i;
 export type ExecRetry = { tries: number; baseMs: number; maxMs: number };
 export const NO_RETRY: ExecRetry = { tries: 1, baseMs: 0, maxMs: 0 };
@@ -131,7 +130,8 @@ export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUI
           const answer = probe();
           if (answer.timedOut || answer.status === null) must(answer, 'guest readiness');
           if (answer.status !== 0) {
-            if ((answer.stderr || answer.stdout) && !PRL_TRANSIENT.test(answer.stderr || answer.stdout) && !GUEST_STARTING.test(answer.stderr || answer.stdout))
+            const output = `${answer.stderr ?? ''}\n${answer.stdout}`;
+            if (!PRL_TRANSIENT.test(output) && !GUEST_STARTING.test(output))
               must(answer, 'guest readiness');
             await new Promise(r => setTimeout(r, Math.min(gapMs, remaining())));
             continue;
@@ -180,7 +180,7 @@ export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUI
     /** Run a pushed .ps1 as the logged-in user. Output goes to files, never to the console. NOT retried (not idempotent). */
     script(name: string, ms = timeoutMs) {
       if (!/^[\w][\w.-]*\.ps1$/.test(name)) throw Error('guest name');
-      must(ps('exit 0'), 'guest script readiness');
+      must(ps('exit 0', ms), 'guest script readiness');
       const result = raw(`Set-Location ${dir}; & (Join-Path ${dir} '${name}')`, ms);
       if (result.status !== 0 && !result.timedOut && PRL_TRANSIENT.test((result.stderr ?? '') + '\n' + result.stdout))
         throw Error('guest script (prlctl transient, execution outcome unknown; not retried)');
@@ -252,13 +252,14 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
  *  its owner is provably dead — recorded on THIS host and `kill -0` says the pid is gone — by an atomic rename guarded by the owner token. Any
  *  other stale lock (owner alive, on another host, or unrecorded) stays fail-closed: `prl-lock-stale` (the caller waits and the runner journal hands
  *  it to OP · `rm -rf` by hand after checking no run is alive). 'vm-busy' = the caller waits and never touches the snapshots. */
-export function prlVmLock(t: { vm: string }, o: { run: PrlRun; sh: CarrierSh; dir: string; ttlSec: number }):
+export function prlVmLock(t: { vm: string }, o: { run: PrlRun; sh: CarrierSh; dir: string; ttlSec: number; onIntent?: (lock: { id: string; token: string; dir: string }) => void }):
   { unlock: () => void; key: string } | { reason: 'vm-busy' | 'prl-lock-stale' | 'prl-lock-unreadable' | 'prl-vm-unknown' | 'prl-lock' } {
   if (!/^[\w.-]+$/.test(o.dir) || !Number.isSafeInteger(o.ttlSec) || o.ttlSec < 60) return { reason: 'prl-lock' };
   const id = vmUuid(o.run, t.vm);
   if (!id) return { reason: 'prl-vm-unknown' };
   const token = randomUUID();
-  const l = `"$HOME/${o.dir}/${id}"`;
+  // Announce before the atomic mkdir: the supervisor can release even if the carrier call is interrupted.
+  o.onIntent?.({ id, token, dir: o.dir });
   const acquire = () => {
     const r = o.sh(prlVmLockScript(o.dir, id, token, o.ttlSec, prlLockOwnerRef()));
     const word = r.stdout.trim().split(/\s+/).at(-1);
@@ -270,7 +271,14 @@ export function prlVmLock(t: { vm: string }, o: { run: PrlRun; sh: CarrierSh; di
   if (word === 'busy') return { reason: 'vm-busy' };
   if (word === 'stale') return { reason: 'prl-lock-stale' };
   if (word === 'unreadable') return { reason: 'prl-lock-unreadable' };
-  return { key: id, unlock: () => { o.sh(`[ "$(cat ${l}/owner 2>/dev/null)" = ${token} ] && rm -rf ${l}; exit 0`); } };
+  return { key: id, unlock: () => { releasePrlVmLock(o.sh, { id, token, dir: o.dir }); } };
+}
+/** Release only the exact lock token issued to this run, including after its process dies. */
+export function releasePrlVmLock(sh: CarrierSh, lock: { id: string; token: string; dir: string }): boolean {
+  if (!/^[\w.-]+$/.test(lock.dir) || !/^[a-f0-9-]{36}$/.test(lock.id) || !/^[a-f0-9-]{36}$/.test(lock.token)) return false;
+  const l = `"$HOME/${lock.dir}/${lock.id}"`;
+  const result = sh(`[ "$(cat ${l}/owner 2>/dev/null)" = ${lock.token} ] && rm -rf ${l}; exit 0`);
+  return result.status === 0;
 }
 /** True when a stale lock's recorded owner (this host · pid gone) was removed. Never throws; any doubt = false (the lock stays). */
 function reclaimDeadOwner(o: { sh: CarrierSh; dir: string; ttlSec: number }, id: string): boolean {
@@ -316,18 +324,25 @@ export function baseSnapshot(run: PrlRun, vm: string, name: string): { id: strin
 
 /** Snapshot → resume → fn → snapshot again, whatever fn did. The VM ends stopped or suspended, matching the base, or the result says so. A VM stuck in a
  *  transitional state is unstuck once (exact PID) and switched again — the restore row names what was killed. */
+export function restorePrlSnapshot(t: PrlTarget, run: PrlRun = prlRun(t.host), unstick?: PrlUnstick): Restore {
+  const t0 = Date.now();
+  let unstuck: string | undefined;
+  let switched = run(['snapshot-switch', t.vm, '--id', t.snapshot], 120_000).status === 0;
+  if (!switched && unstick && STUCK.has(state(run, t.vm))) {
+    const u = unstick(t.vm); unstuck = u.why;
+    if (u.killed !== null) switched = run(['snapshot-switch', t.vm, '--id', t.snapshot], 120_000).status === 0;
+  }
+  let now = state(run, t.vm);
+  if (switched && now === 'running') { run(['suspend', t.vm], 120_000); now = state(run, t.vm); }
+  return { ok: switched && ['stopped', 'suspended'].includes(now), state: now, switched, ms: Date.now() - t0, ...(unstuck ? { unstuck } : {}) };
+}
+
 export async function withSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promise<T>, unstick?: PrlUnstick, beforeStart?: () => boolean) {
   let unstuck: string | undefined;   // any unstick of this run (before or after fn) stays on the final restore row
   const back = (): Restore => {
-    const t0 = Date.now();
-    let switched = run(['snapshot-switch', t.vm, '--id', t.snapshot], 120_000).status === 0;
-    if (!switched && unstick && STUCK.has(state(run, t.vm))) {
-      const u = unstick(t.vm); unstuck = unstuck ? `${unstuck} · ${u.why}` : u.why;
-      if (u.killed !== null) switched = run(['snapshot-switch', t.vm, '--id', t.snapshot], 120_000).status === 0;
-    }
-    let now = state(run, t.vm);
-    if (switched && now === 'running') { run(['suspend', t.vm], 120_000); now = state(run, t.vm); }
-    return { ok: switched && ['stopped', 'suspended'].includes(now), state: now, switched, ms: Date.now() - t0, ...(unstuck ? { unstuck } : {}) };
+    const r = restorePrlSnapshot(t, run, unstick);
+    if (r.unstuck) unstuck = unstuck ? `${unstuck} · ${r.unstuck}` : r.unstuck;
+    return { ...r, ...(unstuck ? { unstuck } : {}) };
   };
   const before = back();
   if (!before.switched) return { error: 'snapshot-switch', before, restore: before } as const;

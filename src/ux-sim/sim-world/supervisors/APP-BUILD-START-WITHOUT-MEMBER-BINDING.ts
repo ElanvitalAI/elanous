@@ -13,6 +13,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   const cwd = join(ctx.universeRoot, fixture.workspaceDir);
   mkdirSync(cwd, { recursive: true });
   const local = (input: { ask: string; capabilities?: unknown; cwd: string }) => runLocalAppBuild(input, {
+    addressDoor: async () => 'open',
     probe: async () => ({ llmSecrets: [], secretNames: [], local: { tools: [] } }),
     start: async () => ({ started: false, reason: 'sim: no process started' }),
   });

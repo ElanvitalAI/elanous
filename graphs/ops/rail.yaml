@@ -2,8 +2,14 @@
 # 대체: seat-state/OP/tools/rail-now-1127.sh(수시) ⊕ rail-regular-2h.sh(정규 2시간) ⊕ evidence/20261125/rail-next-template.sh(템플릿).
 # 설계 = 내부 문서 `OPS-SCRIPTS-TO-GRAPHS` §2 · 단계 = 범용 노드 cmd:ops-step(노드 input 이 단계) · 원장 = {stateRoot}/ops-graphs/rail.jsonl.
 # Register with `eln loop trigger register graphs/ops/rail.yaml --update`. The graph owns both event and clock.
-graph_id: rail
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: rail
+  version: 1.0.0
+  layer: flow
+  purpose: Rail (regular 2h ⊕ on demand)
+cap: L3
 ops:
   owner: RELEASE-ROCKET
   purpose: 정규 2시간 ⊕ 수시(main-RED repair or CEO-urgent · `eln loop trigger emit rail.now --data why=… actor=…`) 레일 — 잠금 → main fetch → 설치 → 트리거 재등록 → 레일 원장 rc → update-all → els 재기동
@@ -18,148 +24,142 @@ ops:
   arg:
     cap: L2
     nodes: { lock: L0, unlock-ok: L0, unlock-fail: L0, ledger-rc: L1 }
-    frozen: [done-mark]
+    frozen: [ done-mark ]
     # 재시도 간선은 잠금부터 다시 들어간다(실패 경로가 이미 잠금을 풀었다) · fetch 는 멱등.
     reentry: { fetch: lock, install: lock, ledger-rc: lock, update-all: lock, els-restart: lock }
     on_fail: { fetch: retry-edge, install: retry-edge, update-all: retry-edge, els-restart: retry-edge }
   inputs: { why: text, actor: actor, hosts: text, expected_sha: head40, urgent_sha: head40 }
 supervisors:
-  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [reroute, repair, hitl] }
+  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [ reroute, repair, hitl ] }
 loop:
   group: periodic-rail
   title: Rail (regular 2h ⊕ on demand)
   root: 발행국
   description: >-
-    One rail = lock → fetch main → install (the world-facts host install binding) → fleet canary → verify → bulk gate → trigger re-register →
-    rail ledger rc → update-all → els restart → done mark → unlock. Failed attempts release the lock and retry with backoff.
-    Clock = 120 min since dispatch · event = `rail.now` on the trigger event door.
+    One rail = lock → fetch main → install (the world-facts host install binding) → fleet canary → verify → bulk gate → trigger re-register → rail ledger rc → update-all → els restart → done mark → unlock. Failed attempts release the lock and retry with backoff. Clock = 120 min since dispatch · event = `rail.now` on the trigger event door.
   owner: OP
   trigger:
     condition:
       when:
-        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: rail.now }, inputs: [why, actor, hosts, expected_sha, urgent_sha, recovery_key], named_first: { inputs: [hosts, expected_sha], min: 60 } }
+        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: rail.now }, inputs: [ why, actor, hosts, expected_sha, urgent_sha, recovery_key ], named_first: { inputs: [ hosts, expected_sha ], min: 60 } }
       max_wait_min: 120
       on_max_wait: fire
       # RAIL-NO-SECOND-REST: how often HQ installs is one value, rail-on-landing.yaml#spacing_min, counted from the last install.
       # This rest counts from the end of the tidy-up behind it. At 10 it was a second wait nobody had asked for: on 12-23 an
       # approved request of 16:58 stood until 17:10 after servers that were ready at 16:48.
+      # Rail uses the live value in rail-cooldown.yaml; this remains the declaration fallback.
       cooldown_min: 1
       cooldown_exempt_input: urgent_sha
       cooldown_file: '{stateRoot}/ops-graphs/rail.done'
       coalesce_pending: true
       # Only a decision answers these, and the decision sends its own rail.now.
-      refused_as: ['missing landing decision', 'the next build needs a card']
+      refused_as: [ 'missing landing decision', 'the next build needs a card' ]
   goal:
     kind: file-mtime
     path: '{stateRoot}/ops-graphs/rail.checked'
   failure:
     goal_deadline_min: 60
     max_attempts: 3
-    backoff_sec: [900, 1800]
-entry_node: lock
-terminal_nodes: [done, failed]
+    backoff_sec: [ 900, 1800 ]
+entry: lock
+terminal: [ done, failed ]
 nodes:
-  - { node_id: lock, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: lock-acquire, name: rail } }
+  - { id: lock, type: agent, recipe: 'cmd:ops-step', max_visits: 3, with: { builtin: lock-acquire, name: rail } }
   # Many processes fetch this ref. git refuses one of two at the same moment («cannot lock ref»), and the graph's own retry is 15 min away.
-  - node_id: fetch
-    kind: agent
+  - id: fetch
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 3
-    input: { run: 'for n in 1 2 3 4 5; do git -C "$OPS_SEAT_STATE/../repo.git" fetch -q origin +refs/heads/main:refs/remotes/origin/main && break; [ $n -lt 5 ] && sleep $n || exit 1; done; git -C "$OPS_SEAT_STATE/../repo.git" rev-parse origin/main', timeout_ms: 120000 }
-  - node_id: install
-    kind: agent
+    with: { run: 'for n in 1 2 3 4 5; do git -C "$OPS_SEAT_STATE/../repo.git" fetch -q origin +refs/heads/main:refs/remotes/origin/main && break; [ $n -lt 5 ] && sleep $n || exit 1; done; git -C "$OPS_SEAT_STATE/../repo.git" rev-parse origin/main', timeout_ms: 120000 }
+  - id: install
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 3
     # RAIL-HOSTS-FROM-WORLD-FACTS-1: resolve and validate the current fleet before pinning.
     # The rail door holds the lock across installation and restores the previous pin on systemic failure.
     # Exit 4 resumes only with the original unharvested receipt. Otherwise it is a check.
     # Refusals and partial installs release the lock for registry backoff.
-    input: { run: 'RAIL_HOSTS="${OPS_IN_HOSTS:-}" RAIL_EXPECTED_SHA="${OPS_IN_EXPECTED_SHA:-}" RAIL_USE_DESIRED="${OPS_IN_EXPECTED_SHA:+1}" RAIL_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --world-hosts --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --rollback-on-fail', timeout_ms: 1800000, partial_rc: [3, 5, 75, 78], up_to_date_rc: 4, resume_on_receipt: true }
+    with: { run: 'RAIL_HOSTS="${OPS_IN_HOSTS:-}" RAIL_EXPECTED_SHA="${OPS_IN_EXPECTED_SHA:-}" RAIL_USE_DESIRED="${OPS_IN_EXPECTED_SHA:+1}" RAIL_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --world-hosts --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --rollback-on-fail', timeout_ms: 1800000, partial_rc: [ 3, 5, 75, 78 ], up_to_date_rc: 4, resume_on_receipt: true }
   # RAIL-LEFT-HOSTS: exit 5 = HQ and most hosts run the new build and a few do not. The steps that belong to HQ go on, and
   # `all-hosts` ends the run as failed so the clock comes back for the hosts left behind. A refusal installed nothing and stops here.
-  - node_id: left-hosts
-    kind: decision
-    recipe: none
+  - id: left-hosts
+    type: decision
     max_visits: 3
     decision:
       mode: rule
-      choices: [go-on, stop]
+      choices: [ go-on, stop ]
       rules:
         - { when: 'rc == 5', choice: go-on, rationale: 'HQ is installed. Some hosts are left.' }
       default_choice: stop
   # Bind the receipt of this install, never the latest pin or an unrelated request.
-  - node_id: canary
-    kind: subgraph
-    recipe: none
+  - id: canary
+    type: subgraph
     call: rail-canary@1
     max_visits: 3
     budget: { inner_steps: 2 }
-    input: { receipt: '$install.stdoutTail' }
-    contract: { inputs: [receipt], tools: none, outputs: [result, evidence] }
-  - { node_id: canary-verify, kind: gate, recipe: 'handler:rail-canary', max_visits: 3, input: { action: verify, source: canary } }
-  - node_id: bulk-gate
-    kind: decision
-    recipe: none
+    with: { receipt: '$install.stdoutTail' }
+    contract: { inputs: [ receipt ], tools: none, outputs: [ result, evidence ] }
+  - { id: canary-verify, type: gate, recipe: 'handler:rail-canary', max_visits: 3, with: { action: verify, source: canary } }
+  - id: bulk-gate
+    type: decision
     max_visits: 3
     decision:
       mode: rule
-      choices: [open, hold]
+      choices: [ open, hold ]
       rules:
         # FLEET-CANARY-ONE-PROBE (대표 12-21): open = every gate=open probe in graphs/policies/fleet-canary.yaml reached S10/ok (today: implement 1).
         - { when: 'open == 1', choice: open, rationale: 'Every gating canary probe reached S10/ok.' }
       default_choice: hold
-  - { node_id: bulk-open, kind: agent, recipe: 'handler:rail-canary', max_visits: 3, input: { action: open, source: canary } }
-  - { node_id: bulk-hold, kind: agent, recipe: 'handler:rail-canary', max_visits: 3, input: { action: hold, source: canary } }
-  - node_id: autopsy
-    kind: subgraph
-    recipe: none
+  - { id: bulk-open, type: agent, recipe: 'handler:rail-canary', max_visits: 3, with: { action: open, source: canary } }
+  - { id: bulk-hold, type: agent, recipe: 'handler:rail-canary', max_visits: 3, with: { action: hold, source: canary } }
+  - id: autopsy
+    type: subgraph
     call: autopsy@1
     max_visits: 3
     budget: { inner_steps: 2 }
-    input: { ask: '$bulk-hold.result.why', context: { death: '$bulk-hold.result.death' } }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+    with: { ask: '$bulk-hold.result.why', context: { death: '$bulk-hold.result.death' } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
   # A refused incident stays pending. Fail the rail so the clock can retry delivery without rerunning probes.
-  - node_id: hold-reported
-    kind: decision
-    recipe: none
+  - id: hold-reported
+    type: decision
     max_visits: 3
     decision:
       mode: rule
-      choices: [reported, retry]
+      choices: [ reported, retry ]
       rules:
         - { when: 'bulk_hold_reported == 1', choice: reported, rationale: 'No pending canary incident.' }
       default_choice: retry
   # RAIL-PARK-LEDGER-ADDITIVE: rail-park@1 only for adapters declared in graphs/policies/rail-park.yaml — one ledger row per
   # host/service (park=enabled · undeclared = park=unsupported). Always ok: the legacy rail below goes on unchanged (#44109 hold).
-  - { node_id: park-ledger, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: rail-park, policy: '{runtime}/graphs/policies/rail-park.yaml' } }
-  - node_id: ledger-rc
-    kind: agent
+  - { id: park-ledger, type: agent, recipe: 'cmd:ops-step', max_visits: 3, with: { builtin: rail-park, policy: '{runtime}/graphs/policies/rail-park.yaml' } }
+  - id: ledger-rc
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 3
-    input: { run: 'eln rail ledger --json | jq -e ".lastByKind.rail | .rc == 0 or .rc == 5 or (.rc == 4 and .outcome == \"up-to-date\" and (.detail | contains(\"rail-request=rail-\")))"', timeout_ms: 60000 }
-  - node_id: update-all
-    kind: agent
+    with: { run: 'eln rail ledger --json | jq -e ".lastByKind.rail | .rc == 0 or .rc == 5 or (.rc == 4 and .outcome == \"up-to-date\" and (.detail | contains(\"rail-request=rail-\")))"', timeout_ms: 60000 }
+  - id: update-all
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 3
-    input: { run: 'ELANOUS_TRACK=OP els update-all --background', cwd: '{seatState}/../seats/OP', timeout_ms: 1500000 }
-  - node_id: trigger-register
-    kind: agent
+    with: { run: 'ELANOUS_TRACK=OP els update-all --background', cwd: '{seatState}/../seats/OP', timeout_ms: 1500000 }
+  - id: trigger-register
+    type: agent
     recipe: 'cmd:ops-step'
     # RAIL-TRIGGER-REGISTER-AUTOPSY-SUB r1f: one visit per run — a second visit could find its own earlier `done` summary
     max_visits: 1
-    input: { run: 'ELANOUS_TRACK=OP eln loop trigger register --update', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
-  - node_id: els-restart
-    kind: agent
+    with: { run: 'ELANOUS_TRACK=OP eln loop trigger register --update', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+  - id: els-restart
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 2
     # ELS-REFRESH-ONLY-ON-CHANGE: restart els only when the installed SHA changed since the last successful restart.
     # Local and remote hosts (`RAIL_HOSTS`, default `local`) share the same rule: compare installed SHA (`eln --version` field 3)
     # against `{stateRoot}/ops-graphs/els-refresh-last-<host>.sha`. Same SHA → skip (`restarted=0`); changed SHA → kickstart and
     # record the new SHA only on exit 0 (`restarted=1`). Set `ELS_REFRESH_FORCE=1` to bypass the skip guard explicitly.
-    input:
+    with:
       change_guard:
         state_prefix: els-refresh-last
-        source_nodes: [install, fetch]
+        source_nodes: [ install, fetch ]
         hosts_env: RAIL_HOSTS
         force_env: ELS_REFRESH_FORCE
       run: |
@@ -232,19 +232,19 @@ nodes:
         echo "els-refresh summary · restarted=$restarted skipped=$skipped failed=$failed"
         [ "$failed" -eq 0 ]
       timeout_ms: 60000
-  - node_id: all-hosts
-    kind: agent
+  - id: all-hosts
+    type: agent
     recipe: 'cmd:ops-step'
     max_visits: 3
-    input: { run: 'eln rail ledger --json | jq -e ".lastByKind.rail.rc != 5"', timeout_ms: 60000 }
+    with: { run: 'eln rail ledger --json | jq -e ".lastByKind.rail.rc != 5"', timeout_ms: 60000 }
   # RAIL-TRIGGER-REGISTER-AUTOPSY-SUB ③: rail.done carries the register pass counts (registered · rejected · rejectedSince) — M>0 stays visible.
-  - { node_id: done-mark, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: done, attach: { trigger_register: { path: '{stateRoot}/loops/trigger-register-last.json', run_scoped: true } } } }
-  - { node_id: checked, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: checked } }
-  - { node_id: unlock-ok, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: lock-release, name: rail } }
-  - { node_id: incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: incident, key: rail-failed, owner: RELEASE-ROCKET, severity: P1, detail: 'rail graph failed' } }
-  - { node_id: unlock-fail, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: lock-release, name: rail } }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 3 }
+  - { id: done-mark, type: agent, recipe: 'cmd:ops-step', max_visits: 3, with: { builtin: done, attach: { trigger_register: { path: '{stateRoot}/loops/trigger-register-last.json', run_scoped: true } } } }
+  - { id: checked, type: agent, recipe: 'cmd:ops-step', max_visits: 3, with: { builtin: checked } }
+  - { id: unlock-ok, type: agent, recipe: 'cmd:ops-step', max_visits: 3, with: { builtin: lock-release, name: rail } }
+  - { id: incident, type: agent, recipe: 'cmd:ops-step', max_visits: 3, with: { builtin: incident, key: rail-failed, owner: RELEASE-ROCKET, severity: P1, detail: 'rail graph failed' } }
+  - { id: unlock-fail, type: agent, recipe: 'cmd:ops-step', max_visits: 3, with: { builtin: lock-release, name: rail } }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 3 }
 edges:
   # lock busy = another rail is running → not a failure of this rail, just stop (no incident · no unlock of someone else's lock).
   - { from: lock, on: outcome, map: { ok: fetch, fail: failed, error: failed } }
@@ -256,7 +256,7 @@ edges:
   - from: canary
     on: outcome
     map: { recorded: canary-verify, failed: incident }
-    fallback: [{ node: incident, requires: [] }]
+    fallback: [ { node: incident, requires: [] } ]
   - { from: canary-verify, on: outcome, map: { ok: bulk-gate, fail: bulk-gate, error: incident } }
   - { from: bulk-gate, on: outcome, map: { open: bulk-open, hold: bulk-hold, failed: bulk-hold, hitl: bulk-hold } }
   - { from: bulk-open, on: outcome, map: { ok: park-ledger, fail: incident, error: incident } }
@@ -264,7 +264,7 @@ edges:
   - from: autopsy
     on: outcome
     map: { recover: hold-reported, re-author: hold-reported, split: hold-reported, land-repair: hold-reported, needs-human: hold-reported, no-action: hold-reported }
-    fallback: [{ node: incident, requires: [] }]
+    fallback: [ { node: incident, requires: [] } ]
   - { from: hold-reported, on: outcome, map: { reported: park-ledger, retry: incident, failed: incident, hitl: incident } }
   - { from: park-ledger, on: outcome, map: { ok: trigger-register, fail: trigger-register, error: trigger-register, denied: trigger-register } }
   # the old template went on after a failed re-register (TRIGGER_RC was only logged) — kept: the rail goes on, the ledger row says it.

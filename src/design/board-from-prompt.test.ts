@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { boardFromPrompt, BrainUnavailableError, parsePlan } from './board-from-prompt.js';
 import { validateDesignBoard } from './design-model.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { confirmStyleGuide, saveStyleGuide } from './style-guide-store.js';
+import { styleTokensForUse } from './style-kit-by-use.js';
 
 const answer = JSON.stringify({ steps: [
   { title: 'Sign up', elements: [{ kind: 'input', text: 'Email' }] },
@@ -10,6 +15,28 @@ const answer = JSON.stringify({ steps: [
 ] });
 
 describe('board from prompt', () => {
+  test('checks exact guide confirmation at the common brain instruction path', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'board-guide-'));
+    try {
+      const hash = saveStyleGuide(root, 'newsletter', 'Use coral borders.');
+      const input = { prompt: 'Booking', device: 'web' as const, now: '2026-01-01T00:00:00.000Z', styleGuide: { root, use: 'newsletter', hash } };
+      const seen: string[] = [];
+      const ask = async (system: string) => { seen.push(system); return answer; };
+      await boardFromPrompt(input, ask);
+      expect(seen[0]).not.toContain('Use coral borders.');
+      confirmStyleGuide(root, 'newsletter', hash, 'member-1');
+      await boardFromPrompt(input, ask);
+      expect(seen[1]).toContain('Use coral borders.');
+      await expect(boardFromPrompt({ ...input, styleGuide: { ...input.styleGuide, use: 'other' } }, ask)).rejects.toThrow('Style guide unavailable');
+      expect(seen).toHaveLength(2);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('applies the picked use tokens to the board', async () => {
+    const result = await boardFromPrompt({ prompt: 'Booking', device: 'web', now: '2026-01-01T00:00:00.000Z', use: 'newsletter' }, async () => answer);
+    expect('board' in result).toBe(true);
+    if (!('board' in result)) throw new Error('expected board');
+    expect(result.board.themeTokens).toEqual(styleTokensForUse('newsletter'));
+  });
   test('creates linked frames and visible stacked elements', async () => {
     const result = await boardFromPrompt({ prompt: 'Booking app: sign up to payment', device: 'mobile', now: '2026-01-01T00:00:00.000Z' }, async () => answer);
     expect('board' in result).toBe(true);

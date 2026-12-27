@@ -39,7 +39,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       mkdirSync(join(checkoutDir, 'node_modules'), { recursive: true });
 
       const runGit = (args: string[]) => {
-        const res = spawnSync('git', ['-C', checkoutDir, ...args], { encoding: 'utf8' });
+        const res = spawnSync('git', ['-C', checkoutDir, ...args], {
+          encoding: 'utf8',
+          env: { ...process.env, HOME: remoteHome },
+        });
         if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
         return res.stdout.trim();
       };
@@ -73,7 +76,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             disk_free_kb: '209715200', mem_total_kb: '33554432', root_free_kb: '209715200',
             tailnet_name: 'ok', data_disk: 'ok', gate_runtime: 'ok', gate_mirror: 'ok', pty_spawn: 'ok',
             brain_auth: 'ok', remote_peer: 'ok', impl_role: 'ok', worker_identity: 'ok',
-            gh: 'ok', codex: 'ok', eln_version: '0.4.25', epoch: String(epoch),
+            gh: 'ok', codex: 'ok', eln_version: '0.4.25', hq_generation: '1', epoch: String(epoch),
           };
           const prefix = Object.entries(base).map(([k, v]) => `${k}=${v}`).join('\n');
           const lines = originReply === undefined ? probed.stdout : probed.stdout.replace(/^origin_url=.*$/m, originReply);
@@ -94,7 +97,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
       const checkPlacement = (stage: string, expected: string[]) => {
         const facts = { ...world([makeFixedFact({ readiness: ledger.row })]), retryHosts: [] };
-        const admitted = hostsFor('ta-launch', { facts, capacity: null, probe: roomy });
+        const admitted = hostsFor('ta-launch', { facts, capacity: null, probe: roomy, hqOwn: () => 1 });
         ctx.recorder.event('host.placement', { stage, admitted, passed: ledger.row?.passed, failed: ledger.row?.failed });
         deepStrictEqual(admitted, expected, stage);
       };

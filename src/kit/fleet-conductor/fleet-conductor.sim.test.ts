@@ -14,9 +14,10 @@ import { simWorldScenarios as poolGateRoomScenarios } from '../../ux-sim/sim-wor
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { conductorTestDir } from './conductor-test-dir.js';
 import { DEAD_BATCH_OUT, loadFleetConductorPolicy, nodePlace, nodeRoute, nodeWrite, readLedger, type ConductorPorts } from './graph-nodes.js';
+import { elanGoalId } from './external-goal.js';
 import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
 import {
-  capacityAskOf, featureWant, mergeCapacityAsk, mixBatch, roomWhy,
+  capacityAskOf, contractFor, featureWant, mergeCapacityAsk, mixBatch, roomWhy,
   branchOf, childResultOf, graphOpenedPrOf, classifyEnvelope, fleetCheckoutScript, evidenceDone, nextPregateHost, parseBatchOut, pickCandidates, pregateVerdict, routeCandidate, verifyGoal, writeGoal,
 } from './index.js';
 
@@ -42,6 +43,22 @@ test('pool gate room scene and shipped policy contracts', async () => {
 });
 
 describe('fleet conductor verbs', () => {
+  test('candidates: wanted priority ⊕ status · completed evidence · not skipped · not taken · P0 first · land repair before a scene', () => {
+    const items = [
+      { id: 'X-P1', priority: 'P1', status: 'yellow', doneCriterion: '' },
+      { id: 'X-P0', priority: 'P0', status: 'yellow', doneCriterion: '' },
+      { id: 'DOCS-A', priority: 'P0', status: 'yellow', doneCriterion: '' },
+      { id: 'X-EV', priority: 'P0', status: 'yellow', doneCriterion: 'see eln sim run ops/X-EV' },
+      // 0387b651c0: a planned command remains eligible; only completed PR evidence excludes a cell.
+      { id: 'X-PASSED', priority: 'P0', status: 'yellow', doneCriterion: '완료 증거 명령: eln sim run ops/X-PASSED --cell X-PASSED (sim 장면 PR #7 · 착지 뒤 유효)' },
+      { id: 'X-TAKEN', priority: 'P0', status: 'yellow', doneCriterion: '' },
+      { id: 'X-GREEN', priority: 'P0', status: 'green', doneCriterion: '' },
+      { id: 'LAND-REPAIR-42432', priority: 'P0', status: 'yellow', doneCriterion: '' },
+    ];
+    const c = pickCandidates('0.4.5', items, new Set(['X-TAKEN']), policy, 10);
+    expect(c.map(x => [x.id, x.kind, x.world])).toEqual([['LAND-REPAIR-42432', 'land-repair', 'land'], ['X-P0', 'implement', 'ops'], ['X-EV', 'implement', 'ops'], ['X-P1', 'implement', 'ops']]);
+  });
+
   test('candidates: wanted priority ⊕ status · no evidence · not skipped · not taken · P0 first · land repair before a scene', () => {
     const items = [
       { id: 'X-P1', priority: 'P1', status: 'yellow', doneCriterion: '' },
@@ -61,6 +78,24 @@ describe('fleet conductor verbs', () => {
     const cand = { id: 'OP-Y', version: '0.4.5', priority: 'P0', title: 'small fix', done: '', kind: 'sim-scene', world: 'ops', contract: { ...simCellContract('OP-Y'), goal: 'OTHER' } };
     const goal = writeGoal(cand, 'Make it so.', policy);
     expect(verifyGoal('OP-Y', goal, policy)).toContain('contract: goal OTHER does not match OP-Y');
+  });
+
+  test('a contract whose goal line is a sentence starts under the id of its cell', () => {
+    const contract = { ...simCellContract('OP-Y'), goal: 'the studio list opens with the entries the server sends' };
+    const goal = writeGoal({ id: 'OP-Y', version: '0.4.29', priority: 'P0', title: 't', done: '', kind: 'implement', world: 'ops', contract }, 'Do it.', policy);
+    expect(contractFromDocument(goal)).toEqual({ value: { ...contract, goal: 'OP-Y' } });
+    expect(verifyGoal('OP-Y', goal, policy)).toEqual([]);
+  });
+
+  test('an asked goal keeps the claims of the cell it names when it is written anew or split', () => {
+    const id = elanGoalId('ask', 'run-47d18494'), original = { ...simCellContract('SOME-CELL'), goal: 'SOME-CELL' };
+    for (const own of [id, `${id}-1`]) {
+      const goal = writeGoal({ id: own, version: '0.4.28', priority: 'P0', title: 't', done: '', kind: 'implement', world: 'ops', contract: original }, 'Do it.', policy);
+      expect(contractFromDocument(goal)).toEqual({ value: { ...original, goal: own } });
+      expect(verifyGoal(own, goal, policy)).toEqual([]);
+    }
+    // a cell of the board that names another goal is still a mistake
+    expect(contractFor('SOME-OTHER-CELL', original, policy)).toBe(original);
   });
 
   test('a PR repair goal carries the taken-over contract under its own id · claims and proofs stay', () => {
@@ -228,6 +263,9 @@ describe('fleet conductor verbs', () => {
     expect(nextPregateHost(['g1', 'g2'], [], { g1: 1 })).toBe('g2');
     expect(nextPregateHost(['g1'], ['g1'], {})).toBeNull();
     expect(evidenceDone('old', 'C', 'w', 7, policy)).toBe('old · 완료 증거 명령: eln sim run w/C --cell C (sim 장면 PR #7 · 착지 뒤 유효)');
+    // 0387b651c0: a planned command is not a completed PR proof.
+    expect(evidenceDone('x eln sim run w/C --cell C', 'C', 'w', 7, policy)).toBe('x eln sim run w/C --cell C · 완료 증거 명령: eln sim run w/C --cell C (sim 장면 PR #7 · 착지 뒤 유효)');
+    expect(evidenceDone('x · 완료 증거 명령: eln sim run w/C --cell C (sim 장면 PR #7 · 착지 뒤 유효)', 'C', 'w', 7, policy)).toBeNull();
     expect(evidenceDone('x eln sim run w/C --cell C (sim 장면 PR #6)', 'C', 'w', 7, policy)).toBeNull();
   });
 });

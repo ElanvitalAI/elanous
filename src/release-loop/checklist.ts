@@ -25,6 +25,7 @@ import type { CellOrigin, DoneProof } from '../kit/principles-lint/index.js';
 import { normalizeCellDataPointer, validateCellDataPointer, type CellDataPointer } from '../kit/cell-data-pointer/index.js';
 import { principlesDoor } from '../kit/principles-lint/live.js';
 import { checkAssignDoor, isNeverWork, isVacancy, liveAssignPolicy, liveCoordinator, recordAssign, type AssignRequest } from '../kit/stage-ledger/assign.js';
+import { fixtureMarkerMatch, type FixtureMarkers } from '../kit/work-pull/policy.js';
 export { parseTargetPathHintLine } from './checklist-target-path-hint.js';
 export type { TargetPathHintLine } from './checklist-target-path-hint.js';
 
@@ -453,6 +454,8 @@ export interface AtomicWipGuard {
   readonly versions?: readonly string[];
   /** Cell ids already known to be waiting/parked (excluded from active WIP conflict). */
   readonly excludeCells?: readonly string[];
+  /** Policy fixture markers excluded across every walked board version inside the atomic check. */
+  readonly fixtureMarkers?: FixtureMarkers;
   /** Shared seats count distinct work cells, including PR-backed cells from the pull snapshot. */
   readonly sharedCapacity?: number;
   readonly knownActiveCells?: readonly string[];
@@ -487,6 +490,7 @@ function findActiveWipConflict(
       if (other.status !== 'yellow') continue;
       if (other.dispatchKind === 'decision' || other.dispatchKind === 'umbrella') continue;
       if (excluded.has(other.id)) continue;
+      if (fixtureMarkerMatch(other, guard.fixtureMarkers)) continue;
       const holderRaw = writers.get(other.id)?.seat ?? (guard.writerOnly ? '' : other.owner ?? '');
       const holder = holderRaw.split('/')[0]!.trim().toUpperCase();
       if (holder === target) active.add(other.id);
@@ -601,6 +605,16 @@ export function checklistHistory(id: string): Array<ChecklistHistory & { version
   return store.history(id).map((entry) => decodeMustEntry(decodeClaimHistoryEntry(entry)));
 }
 
+/** Rename a cell id in one transaction across rows, history, PR evidence links, and predecessor references. */
+export function renameItem(oldId: string, newId: string, by: string): store.RenameFeatureResult {
+  return store.rename(oldId, newId, by);
+}
+
+/** Return the new id if `id` was previously renamed, or null otherwise. */
+export function renamedCell(id: string, root?: string): store.FeatureRenameRecord | null {
+  return store.renamedTo(id, root);
+}
+
 /** JUDGE-GREEN-PR-BINDING-LEGACY: evidence writes ⊕ the seats that held each cell, every release (one ledger read). */
 export function checklistTrails(ids: readonly string[], root?: string): ReturnType<typeof store.trails> {
   return store.trails(ids, root);
@@ -649,7 +663,7 @@ export function contractDiffLine(before: GoalContract, after: GoalContract): str
   };
   const parts = [part('core', before.core, after.core), part('edges', before.edges, after.edges), part('universe', before.universe, after.universe),
     isDeepStrictEqual(before.sim, after.sim) ? null : 'sim ~',
-    (before.goal ?? '') === (after.goal ?? '') && (before.edges_none_reason ?? '') === (after.edges_none_reason ?? '') && isDeepStrictEqual(before.proof_budget, after.proof_budget) ? null : 'meta ~',
+    (before.goal ?? '') === (after.goal ?? '') && (before.edges_none_reason ?? '') === (after.edges_none_reason ?? '') && (before.fault_without_edge ?? '') === (after.fault_without_edge ?? '') && isDeepStrictEqual(before.proof_budget, after.proof_budget) ? null : 'meta ~',
   ].filter((p): p is string => p !== null);
   return parts.length ? parts.join(' · ') : '변화 없음';
 }
@@ -1047,6 +1061,7 @@ export function addItem(v: string, raw: ChecklistAddInput, options: { allowDupli
       if (!options.allowDuplicateId) throw new CliUserError(`다른 판에 이미 있는 칸: ${displayedId}`, '--allow-duplicate-id 로 허용');
     }
     assertPredecessorsExist(input.predecessors, data, otherItems);
+    if (input.origin?.by === 'hand' && input.contract?.fault_without_edge) throw new CliUserError(`${input.id}: a new cell names its edge`, 'Only `release checklist rows` may take the edge away, for a cell made from a recorded failure');
     if (contractRowsState(input, []).state !== 'drafted') refuseCopiedRows(input, data.items);
     const by = process.env.ELANOUS_TRACK || 'cli';
     const at = new Date().toISOString();
@@ -1414,8 +1429,8 @@ export function completeRecoveryRepair(version: string, failureId: string, pr: n
   // The core is the repair's promise. Its edge and event rows may have been rewritten for the cell since (CONTRACT-ROWS-OF-ITS-OWN).
   if (!item || !isDeepStrictEqual(item.contract?.core, contract.core)) throw Error('Missing recovery contract for ' + id);
   const receipt = 'PR merged #' + pr;
-  if (item.status === 'done') {
-    if (!item.evidence?.split('\n').includes(receipt)) throw Error('Recovery cell ' + id + ' is done without receipt ' + receipt + '; reconcile evidence and retry');
+  if (item.status === 'done' || item.status === 'green') {
+    if (!item.evidence?.split('\n').includes(receipt)) throw Error('Recovery cell ' + id + ' is ' + item.status + ' without receipt ' + receipt + '; reconcile evidence and retry');
     return;
   }
   const evidence = item.evidence?.split('\n').includes(receipt) ? item.evidence
@@ -1423,7 +1438,21 @@ export function completeRecoveryRepair(version: string, failureId: string, pr: n
   setItemsGuarded(version, [id], { status: 'done', evidence }, 'RECOVERY', item, 'recovery-land');
 }
 
-function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature: boolean | 'recovery-land' = false, check?: BoardCheck): Checklist {
+/** Only `closeGoneFaults` calls this, after it checked the two runs: the cell is done, never green. */
+export function completeGoneFault(version: string, item: ChecklistItem, evidence: string): void {
+  setItemsGuarded(version, [item.id], { status: 'done', evidence, reason: 'The recorded failure is gone from main without a repair of its own' }, 'RECOVERY', item, 'fault-gone');
+}
+
+/** Only `foldMailCells` calls this: a cell made of one letter ends as done, never green, and only while the cell it goes into is still open. */
+export function completeFoldedMail(version: string, item: ChecklistItem, into: string | undefined, evidence: string, by: string): void {
+  if (!isOpFaceSeat((by ?? '').trim())) throw new CliUserError(`Only OP folds mail cells, not «${by || 'cli'}»`);
+  setItemsGuarded(version, [item.id], { status: 'done', evidence, reason: into ? `folded into ${into}` : 'a letter whose time has passed' }, by, item, 'mail-folded', items => {
+    const goal = into ? items.find(i => i.id === into) : undefined;
+    if (into && (!goal || goal.status === 'green' || goal.status === 'done')) throw new CliUserError(`${into} is ${goal?.status ?? 'not on this board'}: nothing is folded into it`);
+  });
+}
+
+function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature: boolean | 'recovery-land' | 'fault-gone' | 'mail-folded' = false, check?: BoardCheck): Checklist {
   // CHECKLIST-PROOF-AMEND: a proof or contract amendment names who and why on its history rows.
   const amendReason = originalPatch.reason?.trim() || undefined;
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
@@ -1469,7 +1498,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       const amendsSignedProof = patch.status === undefined && (item.status === 'green' || item.status === 'done') &&
         (patch.contract ? !!amendReason : patch.doneProof !== undefined);
       if (((patch.status === 'green' || patch.status === 'done') || (patch.status === undefined && patch.contract && (item.status === 'green' || item.status === 'done') && !amendsSignedProof)) && (item.contract || patch.contract) && !id.startsWith('LAND-REPAIR-') &&
-          signature !== 'recovery-land' &&
+          signature !== 'recovery-land' && signature !== 'fault-gone' && signature !== 'mail-folded' &&
           !(signature === true && patch.status === 'green' && patch.contract === undefined && by === 'JUDGE-BUTLER' && expected && Object.hasOwn(expected, 'contract') && Object.hasOwn(expected, 'doneProof') && Object.hasOwn(expected, 'doneCriterion')))
         throw new CliUserError('Contract cell green = judge-butler signature; use the judge door');
       if (patch.status !== undefined && !['green', 'yellow', 'red', 'done'].includes(patch.status)) throw new CliUserError(`잘못된 상태: ${patch.status}`);
@@ -1584,7 +1613,10 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       // judged the old proof, so the cell is yellow until the judge signs again. An explicit status in the same patch wins.
       const amendsProof = fields.includes('doneProof') || fields.includes('contract');
       if (amendsProof && (item.status === 'green' || item.status === 'done') && patch.status === undefined && !fields.includes('status')) fields.push('status');
-      if (fields.length === 0) continue;
+      if (fields.length === 0) {
+        if (originalPatch.reason !== undefined) throw new CliUserError(`${id}: --reason cannot be recorded because nothing would change`);
+        continue;
+      }
       if (fields.includes('owner') && patch.owner) {
         guardHandPush(data, { id, status: patch.status ?? item.status, dispatchKind: patch.dispatchKind ?? item.dispatchKind },
           patch.owner, readVersion, { version: v, cell: id, via: 'assign', field: 'owner', actor: by, reason: 'checklist set owner', from: item.owner ?? null, to: patch.owner });
@@ -1600,7 +1632,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         else (item as unknown as Record<string, unknown>)[field] = to;
         item.updatedAt = at;
         item.updatedBy = by;
-        change(data, id, field, from, to, by, at, amendsProof ? (amendReason ?? `amended by ${by}`) : undefined);
+        change(data, id, field, from, to, by, at, amendReason ?? (amendsProof ? `amended by ${by}` : undefined));
       }
       if (fields.includes('contract') && priorContract && patch.contract) {
         const rev = contractRevision(data.history, id);

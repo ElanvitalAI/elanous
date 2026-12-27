@@ -22,15 +22,29 @@ export interface ExportLeakCheck {
 /** Changed source paths that the public manifest would export; unknown skill boundaries remain in scope. */
 export function publicExportChangedFiles(changedFiles: readonly string[], root: string): string[] {
   const config = loadExportConfig(root);
-  const listing = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 });
-  if (listing.status !== 0) throw new Error('git ls-files failed');
-  const tracked = listing.stdout.split('\0').filter(Boolean);
-  const trackedSet = new Set(tracked);
-  const exported = new Set(selectExportFiles(tracked, config, root));
-  const selected = [...new Set([
-    ...changedFiles.filter((file) => exported.has(file) || (!trackedSet.has(file) && selectExportFiles([file], config).length > 0)),
-    ...changedFiles.filter((file) => Object.values(config.replace).includes(file)),
-  ])];
+  const listing = spawnSync('git', ['ls-files', '-z'], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 64 << 20,
+    env: { ...process.env, LC_ALL: 'C' },
+  });
+  let selected: string[];
+  if (listing.status === 0 && !listing.error) {
+    const tracked = listing.stdout.split('\0').filter(Boolean);
+    const trackedSet = new Set(tracked);
+    const exported = new Set(selectExportFiles(tracked, config, root));
+    selected = [...new Set([
+      ...changedFiles.filter((file) => exported.has(file) || (!trackedSet.has(file) && selectExportFiles([file], config).length > 0)),
+      ...changedFiles.filter((file) => Object.values(config.replace).includes(file)),
+    ])];
+  } else if (!existsSync(join(root, '.git')) && listing.status === 128 && /not a git repository \(or any/i.test(String(listing.stderr ?? ''))) {
+    selected = [...new Set([
+      ...selectExportFiles(changedFiles, config),
+      ...changedFiles.filter((file) => Object.values(config.replace).includes(file)),
+    ])];
+  } else {
+    throw new Error('git ls-files failed');
+  }
   if (!config.skills || !selected.some((file) => file.startsWith('skills/'))) return selected;
   try {
     const boundary = computeSkillBoundaries(root);

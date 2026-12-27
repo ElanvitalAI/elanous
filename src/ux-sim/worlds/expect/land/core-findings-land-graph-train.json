@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CORE-FINDINGS-LAND-GRAPH-TRAIN": {
+      "expect": "green",
+      "greenSince": "CORE-FINDINGS-LAND-GRAPH-TRAIN",
+      "reason": "Legacy duplicate type-failure entries are reconciled together before closing."
+    }
+  }
+}

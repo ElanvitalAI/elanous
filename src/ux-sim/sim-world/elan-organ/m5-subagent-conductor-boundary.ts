@@ -7,13 +7,18 @@ import { implementHome, liveElanImplementWorld, runElanImplementTick, type BodyD
 import { loadFleetConductorPolicy, readLedger, walkConductorGraph, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 
 /** Only host, PR, board and clock facts are synthetic; the subagent door writes the conductor's own ledger. */
-export async function subagentConductorBoundary(root: string) {
+export async function subagentConductorBoundary(root: string, conductorClosed = false) {
   const policy = loadElanImplementPolicy();
   const actor = policy.actors[0]!;
   const now = new Date();
   const home = implementHome(root, actor);
   mkdirSync(home, { recursive: true });
-  writeFileSync(join(home, 'ledger.jsonl'), JSON.stringify({ at: now.toISOString(), do: 'harvest', body: 'subagent' }) + '\n');
+  // Fix both capsule-tier history facts: the successful subagent has all the
+  // weight, rather than competing with the harness's live no-history prior.
+  writeFileSync(join(home, 'ledger.jsonl'), [
+    { at: now.toISOString(), do: 'harvest', body: 'subagent' },
+    { at: now.toISOString(), do: 'giveup', body: 'harness-child' },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
   const real = await liveElanImplementWorld(root, actor);
   const refused: BodyDoorPort = { async start() { return { refused: 'test: no capacity' }; }, async observe() { return { state: 'working' }; }, async stop() {} };
   const pr = 1307, cell = `${policy.cellPrefix}${pr}`;
@@ -23,10 +28,17 @@ export async function subagentConductorBoundary(root: string) {
     commitsSince: () => 0, weights: () => Object.fromEntries(policy.brainDoors.map(b => [b, 1])), prescriptions: () => [],
     doors: { ...real.doors, 'main-thread': refused, 'harness-child': refused },
   };
+  const dir = join(root, 'loop-agents', 'fleet-conductor');
+  if (conductorClosed) {
+    // A placed repair on a different head owns this PR; the real conductor door refuses it.
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [cell]: {
+      id: cell, status: 'running', repairHead: 'b'.repeat(40), at: now.toISOString(),
+    } } }));
+  }
   await runElanImplementTick(root, actor, world, policy);
   now.setTime(now.getTime() + 1000);
   const tick = await runElanImplementTick(root, actor, world, policy);
-  const dir = join(root, 'loop-agents', 'fleet-conductor');
   const queued = Object.values(readLedger({ dir }).goals).map(g => ({ id: g.id, status: g.status }));
   const launches: { host: string; cells: string[]; door: string; agent: string | null }[] = [];
   const ports: ConductorPorts = {
@@ -53,7 +65,7 @@ export async function subagentConductorBoundary(root: string) {
   try {
     registerTrigger(db, readTriggerDecl(join(repo, 'graphs/triggers/fleet-conductor.yaml'), repo), { packageRoot: repo, now });
     db.query('UPDATE graph_trigger_conditions SET last_fire_at = ? WHERE graph_id = ?').run(now.toISOString(), 'fleet-conductor');
-    for (let minute = 1; minute <= 30 && !launches.length; minute++) {
+    for (let minute = 1; !conductorClosed && minute <= 30 && !launches.length; minute++) {
       clock = t0 + minute * 60000;
       await tickTriggers(db, { now: () => new Date(clock), vars: { stateRoot: root, seatState: root }, probes, cutoverAfterOverride: 0, quietWindowPolicy: null,
         postCard: async () => 'card', scheduleAction: async () => {},
@@ -61,5 +73,5 @@ export async function subagentConductorBoundary(root: string) {
       }, { only: 'fleet-conductor' });
     }
   } finally { db.close(); }
-  return { tick: tick.status, door: tick.state.leases[0]?.door, queued, launches, walks, goals: readLedger({ dir }).goals };
+  return { tick: tick.status, lines: tick.lines, door: tick.state.leases[0]?.door, queued, launches, walks, goals: readLedger({ dir }).goals };
 }

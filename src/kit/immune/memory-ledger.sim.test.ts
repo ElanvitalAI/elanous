@@ -225,10 +225,10 @@ test('only recordMemory owns the immune ledger path and append operation', () =>
     const code = readFileSync(join(src, file), 'utf8');
     return /immune[^\n]*memory\.jsonl/.test(code);
   });
-  // The drill reports the ledger path; the loop scene names it in a failure
-  // message. Neither writes it. Keep these read-only references explicit.
+  // The drill reports the path, supervisor stats reads the ledger via readMemory,
+  // and the loop scene names it in a failure message. None writes it.
   expect(owners.sort()).toEqual(['kit/chaos-drill/doors.ts', 'kit/immune/memory-ledger.ts',
-    'ux-sim/sim-world/loop/trigger-memo-skip-hides-failure.ts']);
+    'rtcu/supervisor-stats.ts', 'ux-sim/sim-world/loop/trigger-memo-skip-hides-failure.ts']);
   const owner = 'kit/immune/memory-ledger.ts';
   const code = readFileSync(join(src, owner), 'utf8');
   const writer = code.match(/export function recordMemory\([^\n]*\{\n([\s\S]*?)\n\}/)?.[1];
@@ -239,8 +239,8 @@ test('only recordMemory owns the immune ledger path and append operation', () =>
     const source = readFileSync(join(src, 'kit/immune', file), 'utf8');
     return /\bimport\s*\{[^}]*\b(?:appendFile(?:Sync)?|writeFile(?:Sync)?|createWriteStream|write(?:Sync)?|open(?:Sync)?)\b[^}]*\}\s*from\s*['"]node:fs(?:\/promises)?['"]/.test(source);
   });
-  // These writers persist their own KPI and captain snapshots, not the immune ledger.
-  expect(otherWriters.sort()).toEqual(['body-captains.ts', 't-killer.ts']);
+  // These persist separate snapshots, COS assignments or HITL exclusions; queue-stuck opens its train ledger read-only.
+  expect(otherWriters.sort()).toEqual(['body-captains.ts', 'card-ownerless.ts', 'hitl-bundle.ts', 'queue-stuck.ts', 't-killer.ts']);
   const callers = [...files.scanSync({ cwd: src })].filter(file => {
     if (file === owner || /\.(?:test|spec)\./.test(file)) return false;
     return /\brecordMemory\b/.test(readFileSync(join(src, file), 'utf8'));
@@ -249,12 +249,22 @@ test('only recordMemory owns the immune ledger path and append operation', () =>
   // tick, so a watcher inside the watched could never record its own stop (12-08 common-mode failure).
   expect(callers.sort()).toEqual([
     'graph-runner/capability-providers/computer-use-supervisor.ts', 'guardian-agent/pulse.ts',
-    'kit/chaos-drill/doors.ts', 'kit/immune/retry-storm.ts',
+    'kit/chaos-drill/doors.ts', 'kit/elan-stem/body-lineage-live.ts', 'kit/gh-governor/index.ts',
+    'kit/immune/hitl-bundle.ts', 'kit/immune/retry-storm.ts',
     'loops/trigger-supervisor-immune.ts', 'loops/trigger-tick-immune.ts',
+    'ux-sim/sim-world/elan-organ/elan-immune-hitl-bundle.ts',
     'ux-sim/sim-world/loop/trigger-memo-skip-hides-failure.ts',
+    'ux-sim/sim-world/memory/core-finding-49736.ts',
+    'ux-sim/sim-world/memory/immune-memory-llm-zero-reinject.ts',
+    'ux-sim/sim-world/ops/m5-same-failure-lesson-apply.ts',
+    'ux-sim/sim-world/supervisors/COREFIX-49593-1.ts',
+    'ux-sim/sim-world/supervisors/COREFIX-49593-2.ts',
     'ux-sim/sim-world/supervisors/GOAL-M5-SAME-FAILURE-LESSON-APPLY-V2-PROOF.ts',
+    'ux-sim/sim-world/supervisors/GOAL-RTCU-SUPERVISOR-METRICS-PROOF.ts',
+    'ux-sim/sim-world/supervisors/IMMUNE-HSC-BODY-LINEAGE-LIVE.ts',
     'ux-sim/sim-world/supervisors/elan-memory-recall-first.ts',
     'ux-sim/sim-world/supervisors/immune-memory-llm-zero-reinject-v2.ts',
+    'ux-sim/sim-world/supervisors/immune-memory-withdraw-door.ts',
     'ux-sim/sim-world/supervisors/immune-treg-overtreat-guard-live.ts',
     'worker/subagent-autopsy.ts',
   ]);

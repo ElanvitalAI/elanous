@@ -124,8 +124,14 @@ export async function proveSpotSubagent(edge: 'run' | 'preempt' | 'missing-deps'
       heal: { rows: [], probe: () => 'GREEN', ack() {}, lease() {} },
       sleep: async () => {
         if (!ready) { clock = expires; return; }
-        if (preempt && !slept) { await started.promise; notice = { reason: 'synthetic-preempt' }; slept = true; }
-        else { if (!preempt) await finished.promise; clock = expires; }
+        if (preempt && !slept) {
+          const didStart = await Promise.race([started.promise.then(() => true), Bun.sleep(2000).then(() => false)]);
+          if (didStart) { notice = { reason: 'synthetic-preempt' }; slept = true; }
+          else clock = expires;
+        } else {
+          if (!preempt) await Promise.race([finished.promise, Bun.sleep(2000)]);
+          clock = expires;
+        }
       },
     });
     await Promise.all(pending);

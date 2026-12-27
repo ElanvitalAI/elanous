@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-89A270BF7923D67F8EB5-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-89A270BF7923D67F8EB5",
+      "reason": "The named subagent-code-member tests pass on the checkout, and omitting cellBodies reproduces the no-detail hold on member."
+    }
+  }
+}

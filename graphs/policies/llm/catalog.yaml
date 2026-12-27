@@ -166,6 +166,35 @@ models:
       - { name: claude-sonnet, provider: anthropic, channel: api, billing: credit }
       - { name: bedrock-sonnet, provider: bedrock, channel: api, billing: credit, model_id: global.anthropic.claude-sonnet-5-5 }
     notes: '정책 경로 밖 · high 후보(LLM-BRAIN-TIERS §3 등급 밖·보류)'
+  claude-opus-5-6:
+    family: claude
+    version: '5.6'
+    label: Claude Opus 5.6
+    aliases: []
+    status: reserve
+    brain_grade: apex
+    context: 1000000
+    price: { input: 4, output: 20, cached_input: 0.2, cache_write: 5 }
+    thinking: true
+    routes:
+      - { name: claude-opus-5-6-acp, provider: claude, channel: acp, billing: subscription, model_id: claude-opus-5-6 }
+      - { name: claude-opus-5-6-api, provider: anthropic, channel: api, billing: credit, model_id: claude-opus-5-6 }
+      - { name: bedrock-opus-5-6, provider: bedrock, channel: api, billing: credit, model_id: global.anthropic.claude-opus-5-6 }
+  claude-sonnet-5-6:
+    family: claude
+    version: '5.6'
+    label: Claude Sonnet 5.6
+    aliases: []
+    status: reserve
+    brain_grade: high
+    context: 1000000
+    price: { input: 2, output: 10, cached_input: 0.1, cache_write: 2.5 }
+    thinking: true
+    routes:
+      - { name: sonnet-acp, provider: claude, channel: acp, billing: subscription, model_id: claude-sonnet-5-6 }
+      - { name: or-sonnet, provider: openrouter, channel: api, billing: credit, model_id: anthropic/claude-sonnet-5.6 }  # CEO 12-26: the fleet's paid road only, by name
+      - { name: claude-sonnet-5-6-api, provider: anthropic, channel: api, billing: credit, model_id: claude-sonnet-5-6 }
+      - { name: bedrock-sonnet-5-6, provider: bedrock, channel: api, billing: credit, model_id: global.anthropic.claude-sonnet-5-6 }
   claude-haiku-5-5:
     family: claude
     version: '5.5'

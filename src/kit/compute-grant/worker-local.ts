@@ -1,5 +1,5 @@
 import { readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { dirname, join, win32 } from 'node:path';
+import { dirname, join, posix, win32 } from 'node:path';
 import { parse } from 'yaml';
 import { ownerOnly } from './owner-only.js';
 import { policiesDir } from '../ops-values/reader.js';
@@ -17,6 +17,10 @@ export function workerPolicy() {
 export function workerRunDir(platform: NodeJS.Platform = process.platform, env = process.env) {
   const dir = workerPolicy().run_dirs[platform];
   if (!dir) throw Error('Unsupported worker platform');
+  if (platform === 'darwin') {
+    if (!env.HOME || !posix.isAbsolute(env.HOME)) throw Error('Missing HOME');
+    return posix.join(env.HOME, dir);
+  }
   if (platform !== 'win32') return dir;
   if (!env.LOCALAPPDATA || !win32.isAbsolute(env.LOCALAPPDATA)) throw Error('Missing LOCALAPPDATA');
   return win32.join(env.LOCALAPPDATA, dir);

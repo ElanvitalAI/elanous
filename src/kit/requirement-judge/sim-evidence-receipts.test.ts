@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_SIM_POLICY } from './sim-evidence-policy.js';
-import { readSimSummaries } from './sim-evidence-receipts.js';
+import { readSimSummaries, roundSimSummaries } from './sim-evidence-receipts.js';
 
 test('reads each available run once, retries pending summaries and drops removed runs', () => {
   const root = fs.mkdtempSync(join(tmpdir(), 'sim-summaries-'));
@@ -51,4 +51,28 @@ test('reads each available run once, retries pending summaries and drops removed
     spy.mockRestore();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+
+test('round reader lists once until a run or its directory changes, including late results', () => {
+  const root = fs.mkdtempSync(join(tmpdir(), 'sim-round-'));
+  const dir = join(root, 'sim-world');
+  const first = '1-aaaaaaaaaaaa';
+  const second = '2-bbbbbbbbbbbb';
+  fs.mkdirSync(join(dir, first), { recursive: true });
+  fs.writeFileSync(join(dir, first, 'summary.json'), JSON.stringify({ scenarios: [] }));
+  const list = spyOn(fs, 'readdirSync');
+  try {
+    const read = roundSimSummaries({ ...DEFAULT_SIM_POLICY, roots: [root, join(root, 'not-there')] });
+    read(); read(); read();
+    expect(list.mock.calls.filter(([path]) => path === dir)).toHaveLength(1);
+    fs.mkdirSync(join(dir, second));
+    expect(read()).toHaveLength(1);
+    read(); // a run that has no summary yet does not make every call list again
+    expect(list.mock.calls.filter(([path]) => path === dir)).toHaveLength(2);
+    fs.writeFileSync(join(dir, second, 'summary.json'), JSON.stringify({ scenarios: [] }));
+    expect(read().map(row => row.runId)).toContain(second);
+    read();
+    expect(list.mock.calls.filter(([path]) => path === dir)).toHaveLength(3);
+  } finally { list.mockRestore(); fs.rmSync(root, { recursive: true, force: true }); }
 });

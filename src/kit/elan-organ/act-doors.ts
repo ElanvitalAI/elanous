@@ -16,6 +16,7 @@
 //   is a row with ok false and its reason (the child's own stderr line) · REFUSAL-MEMORY (12-17 13:1x · OP P0 «같은 거절 무한 재시도»):
 //   an item the door refused in the last hour is not tried again that hour, and a door that refused per_hour_max items in the last
 //   hour stops for the hour (breaker) — 12-17 02:10–04:10Z TC ran 2,798 mail-drain acts, every one refused, the same 4 cells 48 times.
+import { actDoorHourCap, actDoorRoom } from './act-door-cap.js';
 import { organId } from '../../loop-agent/organ-id.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tryAdvisoryFileLock, type AdvisoryLockOptions } from '../../storage/advisory-file-lock.js';
@@ -73,7 +74,7 @@ export function readActDoors(organ: string, path = AUTHORITY, scope = organ, dem
       if (d.mode !== 'act') continue;
       if (scope !== organ && d.owner !== organ) continue;
       const guard = (n: unknown) => typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
-      const ceiling = d.owner === 'RUN-DOCTOR' ? guard(d.per_hour_ceiling) : undefined;
+      const ceiling = d.owner === 'RUN-DOCTOR' && d.per_hour_ceiling !== undefined ? guard(d.per_hour_ceiling) : undefined;
       const per = ceiling === undefined ? judgeGuards(d)?.floor ?? d.per_hour_max : Math.min(ceiling, guard(d.per_hour_floor)); const undo = d.undo; const verify = d.verify; const door = d.door;
       if (typeof per !== 'number' || !(per >= 0) || typeof undo !== 'string' || !undo || typeof verify !== 'string' || !/^(?:probe:[a-z][a-z0-9-]*:\S|kpi:[A-Za-z_][\w.:-]*\s*(?:<=|>=|==|<|>)\s*-?\d|[A-Za-z_][\w.]*\s*(?:<=|>=|==|<|>|\smeasured))/u.test(verify) || typeof door !== 'string' || !door.trim())
         throw new Error(`coordinator-authority.yaml organs.${organ}.decisions.${id}: an act door needs door · per_hour_max · undo · a machine verify`);
@@ -127,6 +128,9 @@ function runLocked(o: Parameters<typeof runActDoor>[0], p: string): { acted: Act
   const ledger = readActs(p);
   const hour = ledger.filter(r => r.door === o.door.id && Date.parse(r.at) >= since);
   const used = hour.filter(r => r.ok).length;
+  // The hour stops at the policy ceiling (actDoorHourCap). A caller must not raise that number to
+  // the waiting-queue size (RUN-DOCTOR-ACTED-0-872-PLANS: 872 plans reopened the hour).
+  const cap = actDoorHourCap(o.door);
   // REFUSAL-MEMORY: the hour's refusals — an item refused this hour waits for the next (a row without its version names the id on
   // every board) · a door that refused per_hour_max items this hour is broken for the hour (breaker · the rows carry the reason)
   // boundary: a refusal is remembered while it is younger than one hour (at > now − 60 min) — at exactly 60 min it is tried again
@@ -145,7 +149,7 @@ function runLocked(o: Parameters<typeof runActDoor>[0], p: string): { acted: Act
   const before = stopOf(recent, o.items.length);
   if (before) return { acted: [], capped: o.items.length, undoFile: null, stopped: before };
   const refused = hour.filter(r => !r.ok);
-  if (refused.length >= o.door.perHourMax) return { acted: [], capped: o.items.length, undoFile: null, breaker: true };
+  if (refused.length >= cap) return { acted: [], capped: o.items.length, undoFile: null, breaker: true };
   const sticky = refused.filter(r => !r.transient && Date.parse(r.at) > since);
   const refusedKeys = new Set(sticky.map(r => itemKey(r.item, r.version)));
   const refusedIds = new Set(sticky.filter(r => r.version === undefined).map(r => r.item));
@@ -153,7 +157,7 @@ function runLocked(o: Parameters<typeof runActDoor>[0], p: string): { acted: Act
   const seen = new Set(o.door.ceiling === undefined ? [] : ledger.filter(r => r.ok && r.door === o.door.id).map(r => itemKey(r.item, r.version)));
   const fresh = o.items.filter(i => { const k = itemKey(i.id, i.version); if (seen.has(k) || refusedKeys.has(k) || refusedIds.has(i.id)) return false; seen.add(k); return true; });
   const remembered = o.items.length - fresh.length;
-  const room = Math.max(0, Math.min(o.door.perHourMax - used, o.door.perHourMax - refused.length));
+  const room = actDoorRoom(cap, used, refused.length);
   const take = fresh.slice(0, room);
   if (!take.length) return { acted: [], capped: fresh.length, undoFile: null, ...(remembered ? { remembered } : {}) };
   const at = o.now.toISOString();

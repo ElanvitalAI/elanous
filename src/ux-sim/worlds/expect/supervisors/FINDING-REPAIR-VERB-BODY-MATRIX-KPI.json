@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FINDING-REPAIR-VERB-BODY-MATRIX-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The shipped text matrix reports the latest start time for cells and brains."
+    }
+  }
+}

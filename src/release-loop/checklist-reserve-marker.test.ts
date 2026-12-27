@@ -30,8 +30,8 @@ async function cli(register: (program: Command) => void, args: string[]): Promis
 test('add --reserve stores the mark; set --no-reserve / --reserve flip it in both set entrances; the ledger row persists it', async () => {
   for (const register of [registerReleaseCommands, registerReleaseChecklistSetCommand]) {
     const root = ledger();
-    await cli(registerReleaseCommands, ['add', 'SPARE', 'a spare cell', '--reserve']);
-    await cli(registerReleaseCommands, ['add', 'PLAIN', 'a roster cell']);
+    await cli(registerReleaseCommands, ['add', 'SPARE', 'a spare cell', '--reserve', '--kind', 'ops', '--proof-universe', 'test', '--proof-command', 'bun test src/release-loop/checklist-reserve-marker.test.ts']);
+    await cli(registerReleaseCommands, ['add', 'PLAIN', 'a roster cell', '--kind', 'ops', '--proof-universe', 'test', '--proof-command', 'bun test src/release-loop/checklist-reserve-marker.test.ts']);
     expect(listChecklist(V).items.map(({ id, reserve }) => ({ id, reserve }))).toEqual([{ id: 'SPARE', reserve: true }, { id: 'PLAIN', reserve: undefined }]);
 
     await cli(register, ['set', 'SPARE', '--no-reserve']);

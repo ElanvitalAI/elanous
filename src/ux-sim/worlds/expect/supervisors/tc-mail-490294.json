@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-490294": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TC-MAIL-490294",
+      "reason": "The CLEAR-FU proof test runs and E4 resumes after a missing scene or head change."
+    }
+  }
+}

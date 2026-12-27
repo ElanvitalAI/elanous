@@ -2,12 +2,26 @@
 // Scenes: old closed allocations leave whole (byte-for-byte archive) · open / recent / queued ones stay · world and policy rows stay ·
 // a row appended between the read and the lock survives · the allocator's own fold reads the same day after compaction · small ledger skipped.
 import { describe, expect, test } from 'bun:test';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compactPolicyPath, compactResourceLedger, finishCompaction, parseCompactPolicy, planCompaction } from './compact.js';
-import { readResourceLedger } from './resource-ledger.js';
+import { readResourceLedger, recordWorldEvents } from './resource-ledger.js';
 import { foldAllocations } from '../allocation/fold.js';
+import { foldWorld } from './world-registry.js';
+import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
+
+test('C2 supervisor executes both compaction revival scenes through the world kernel', async () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'ledger-c2-world-'));
+  try {
+    const result = await runSimWorlds({ worldId: 'supervisors', only: 'CORE-FINDINGS-RESOURCE-LEDGER-REST-C2', stateRoot, runId: 'ledger-c2', engine: 'both', seed: 1, expectBaseFile: null, isolate: 'inline' });
+    expect(result.scenarios.map(row => [row.engine, row.verdict, row.diffFirstLine])).toEqual([
+      ['legacy', 'pass', null], ['graph', 'pass', null],
+    ]);
+  } finally {
+    rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
 
 const policy = parseCompactPolicy(readFileSync(compactPolicyPath(), 'utf8'));
 const NOW = new Date('2026-12-06T06:00:00Z');
@@ -64,7 +78,7 @@ describe('closed allocations past retention leave the live ledger whole', () => 
 
   // LEDGER-COMPACT-FINISHES (12-23): world rows arrive every few seconds, and one of them threw the whole pass away · the ledger stayed at 126 MB.
   const offProcess = (n: number) => ({ event: 'world-actor', at: hAgo(policy.retainHours['world-actor']! + 5), by: 'sweep',
-    actor: { id: `process:${n}`, kind: 'process', mode: 'owner', registered: true, declaredState: 'off', scope: 'local', meta: {} } });
+    actor: { id: `process:${n}`, kind: 'process', mode: 'owner', registered: false, declaredState: 'off', scope: 'local', meta: {} } });
   const actorIds = (path: string) => readResourceLedger(path).flatMap(e => e.event === 'world-actor' ? [e.actor.id] : []);
   const runWhile = (append: unknown[]) => {
     const dir = mkdtempSync(join(tmpdir(), 'ledger-compact-')); mkdirSync(join(dir, 'resource-ledger'));
@@ -102,6 +116,83 @@ describe('closed allocations past retention leave the live ledger whole', () => 
     const escaped = runWhile([JSON.stringify(back(1)).replace('world-actor', 'world\\u002dactor') + '\n']);
     expect(escaped.r).toMatchObject({ outcome: 'compacted', retired: 1, retireDeferred: 1 });
     expect(actorIds(escaped.path)).toContain('process:1');
+  });
+
+  const registeredOffActor = (declaredState: 'off' | 'live', at = hAgo(policy.retainHours['world-actor']! + 5)) => ({
+    event: 'world-actor' as const, at, by: 'owner-seat', actor: {
+      id: 'process:registered-temporary', kind: 'process' as const, mode: 'owner' as const,
+      registered: true, declaredState, owner: 'OWNER-7', purpose: 'temporary fixture', host: 'sim-host',
+      meta: { registryToken: 'registration-7' },
+    },
+  });
+  const setupRegisteredOff = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ledger-compact-')); mkdirSync(join(dir, 'resource-ledger'));
+    const path = join(dir, 'resource-ledger', 'events.jsonl');
+    const rows = [registeredOffActor('off'), ...triple('old', policy.retainClosedAllocHours + 2, 'release')];
+    writeFileSync(path, rows.map(x => `${JSON.stringify(x)}\n`).join(''));
+    return { path, rows };
+  };
+  const revived = (path: string) => {
+    const before = readResourceLedger(path).length;
+    recordWorldEvents([registeredOffActor('live', NOW.toISOString())], path);
+    const after = readResourceLedger(path);
+    expect(after.length).toBe(before + 1);
+    return foldWorld(after, NOW).actors.find(actor => actor.id === 'process:registered-temporary');
+  };
+
+  test('registered off temporary actor is not retired by the compaction plan', () => {
+    const { rows } = setupRegisteredOff();
+    const planned = planCompaction(rows.map(row => JSON.stringify(row)), NOW.getTime(), { ...policy, minBytes: 0 });
+    expect(planned.retired).toEqual([]);
+    expect(planned.moved[0]).toBe(false);
+  });
+
+  test('no-op registered retirement observes concurrent tails without rewriting the ledger', () => {
+    const dirs: string[] = [];
+    const make = () => {
+      const dir = mkdtempSync(join(tmpdir(), 'ledger-protected-')); dirs.push(dir); mkdirSync(join(dir, 'resource-ledger'));
+      const path = join(dir, 'resource-ledger', 'events.jsonl');
+      writeFileSync(path, `${JSON.stringify(registeredOffActor('off'))}\n`);
+      return path;
+    };
+    const unrelated = make();
+    const other = { ...registeredOffActor('live', NOW.toISOString()), actor: { ...registeredOffActor('live').actor, id: 'process:other' } };
+    const first = compactResourceLedger(unrelated, { ...policy, minBytes: 0 }, NOW, { beforeLock: () => recordWorldEvents([other], unrelated) });
+    expect(first).toMatchObject({ outcome: 'nothing', movedRows: 0 });
+    expect(first.retireDeferred).toBeUndefined();
+    expect(readResourceLedger(unrelated)).toHaveLength(2);
+    expect(compactResourceLedger(unrelated, { ...policy, minBytes: 0 }, NOW).outcome).toBe('nothing');
+    const torn = make();
+    const second = compactResourceLedger(torn, { ...policy, minBytes: 0 }, NOW, { beforeLock: () => appendFileSync(torn, '{"event":"world-actor"') });
+    expect(second).toMatchObject({ outcome: 'nothing', retireDeferred: 1 });
+    expect(readFileSync(torn, 'utf8').endsWith('{"event":"world-actor"')).toBe(true);
+    const replaced = make();
+    const third = compactResourceLedger(replaced, { ...policy, minBytes: 0 }, NOW, { beforeLock: () => {
+      writeFileSync(`${replaced}.new`, ''); renameSync(`${replaced}.new`, replaced);
+    } });
+    expect(third.outcome).toBe('error');
+    expect(third.why).toContain('replaced since the read');
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('registered off temporary actor keeps owner and registration fields when revived during compaction', () => {
+    const { path } = setupRegisteredOff();
+    const r = compactResourceLedger(path, { ...policy, minBytes: 0 }, NOW, {
+      beforeLock: () => { revived(path); },
+    });
+    expect(r.outcome).toBe('compacted');
+    const actor = foldWorld(readResourceLedger(path), NOW).actors.find(x => x.id === 'process:registered-temporary');
+    expect(actor).toMatchObject({ owner: 'OWNER-7', registered: true, purpose: 'temporary fixture', declaredState: 'live' });
+    expect(actor?.meta).toMatchObject({ registryToken: 'registration-7' });
+  });
+
+  test('registered off temporary actor keeps owner and registration fields when revived after compaction', () => {
+    const { path } = setupRegisteredOff();
+    const r = compactResourceLedger(path, { ...policy, minBytes: 0 }, NOW);
+    expect(r.outcome).toBe('compacted');
+    const actor = revived(path);
+    expect(actor).toMatchObject({ owner: 'OWNER-7', registered: true, purpose: 'temporary fixture', declaredState: 'live' });
+    expect(actor?.meta).toMatchObject({ registryToken: 'registration-7' });
   });
 
   test('below min_bytes or nothing old: the live file is not rewritten', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-C7687ABE8555-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-C7687ABE8555",
+      "reason": "The real spawn ratchet passes and rejects the historical bypass in an isolated checkout."
+    }
+  }
+}

@@ -6,19 +6,25 @@
 #   act     (agent)  = the body doors: start (main thread = seat assign · harness child = the conductor's repair goal · subagent = a CLI
 #                      child in its own worktree) · stop the old body on relet / yield / giveup · cleanup
 #   verify  (judge)  = every action has its ledger row and the new state holds exactly the live leases
-graph_id: elan-implement
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: elan-implement
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 supervisors:
-  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [hitl] }
-entry_node: observe
-terminal_nodes: [done, failed]
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [ hitl ] }
+entry: observe
+terminal: [ done, failed ]
 nodes:
-  - { node_id: observe, kind: agent, recipe: 'handler:elan-implement-observe', max_visits: 1 }
-  - { node_id: decide, kind: gate, recipe: 'handler:elan-implement-decide', max_visits: 1 }
-  - { node_id: act, kind: agent, recipe: 'handler:elan-implement-act', max_visits: 1 }
-  - { node_id: verify, kind: judge, recipe: 'handler:elan-implement-verify', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: 'handler:elan-implement-end', max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: 'handler:elan-implement-end', max_visits: 1 }
+  - { id: observe, type: agent, recipe: 'handler:elan-implement-observe', max_visits: 1 }
+  - { id: decide, type: gate, recipe: 'handler:elan-implement-decide', max_visits: 1 }
+  - { id: act, type: agent, recipe: 'handler:elan-implement-act', max_visits: 1 }
+  - { id: verify, type: judge, recipe: 'handler:elan-implement-verify', max_visits: 1 }
+  - { id: done, type: gate, recipe: 'handler:elan-implement-end', max_visits: 1 }
+  - { id: failed, type: gate, recipe: 'handler:elan-implement-end', max_visits: 1 }
 edges:
   - { from: observe, on: outcome, map: { ok: decide, fail: failed } }
   - { from: decide, on: outcome, map: { act: act, idle: done, fail: failed } }

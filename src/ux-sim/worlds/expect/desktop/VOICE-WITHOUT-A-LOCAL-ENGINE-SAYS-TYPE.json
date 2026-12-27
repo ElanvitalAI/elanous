@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/VOICE-WITHOUT-A-LOCAL-ENGINE-SAYS-TYPE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The chat microphone explains the missing local engine in English and Korean; a typed task passes disclosure and produces one card."
+    }
+  }
+}

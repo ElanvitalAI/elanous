@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-MAKES-ELANS-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-27 CAPTAIN-MAKES-ELANS-REST-E1",
+      "reason": "The real recallOutcomeLesson path treats an unreadable memory as a miss, continues the Elan, and emits the explicit memory-unavailable continuation message. An Elan reports unreadable memory, completes its work without it, and states that execution proceeded without it."
+    }
+  }
+}

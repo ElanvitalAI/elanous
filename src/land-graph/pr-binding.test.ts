@@ -21,7 +21,7 @@ const trail = (lines: ReadonlyArray<readonly [string, string]>, claimants: strin
 describe('graphs/policies/pr-binding.yaml — the one policy', () => {
   test('the shipped file parses, names the five bases and keeps the fallback in step', () => {
     const p = loadPrBindingPolicy();
-    expect(p.bases).toEqual(['cell-line', 'title', 'branch', 'pipeline', 'own-evidence']);
+    expect(p.bases).toEqual(['cell-line', 'title', 'branch', 'pipeline', 'own-evidence', 'follow-up']);
     expect(p.ownEvidence.authors).toEqual(['owner', 'writer', 'claimant', 'owner-hand', 'unattributed']);
     expect(p.ownEvidence.neverAuthors).toEqual(['JUDGE-BUTLER', 'JUD', 'JUD-*']);
     expect(p.ownEvidence.excludeCells).toEqual(['*-E4']);

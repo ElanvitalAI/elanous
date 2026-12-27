@@ -68,7 +68,7 @@ interface FakeKit {
   texts: Record<string, string | null>; procs: Record<number, string>; state: KitState; reticks: string[];
   deputies: string[]; restarts: string[]; measures: Record<string, string[]>;
 }
-function fakeKit(hosts: string[], o: { now: () => Date; knowhow?: string | null } = { now: () => new Date() }): FakeKit {
+export function fakeKit(hosts: string[], o: { now: () => Date; knowhow?: string | null } = { now: () => new Date() }): FakeKit {
   const k: FakeKit = {
     disk: {}, load: {}, relief: {}, health: Object.fromEntries(hosts.map(h => [h, 'healthy'])), doors: [], cards: [], rows: [], briefs: {}, rx: [], consumed: [], reaped: [], texts: {}, procs: {}, reticks: [], deputies: [], restarts: [], measures: {},
     state: { unreachable: {}, excluded: [] }, ports: null as unknown as KitPorts,
@@ -79,7 +79,7 @@ function fakeKit(hosts: string[], o: { now: () => Date; knowhow?: string | null 
     hosts: () => hosts.map(h => ({ host: h, hq: h === hosts[0], health: k.health[h]!, note: null })),
     reachable: () => true,
     diskSpace: h => k.disk[h] == null ? null : ({ freeGb: (100 - k.disk[h]!) * 10, totalGb: 1000 }),
-    roomPolicy: () => ({ ...loadRoomPolicy(), homeostasis_hq_apply: true }),
+    roomPolicy: () => ({ ...loadRoomPolicy(), clean: 0, clean_host: '', homeostasis_hq_apply: true }),
     runDoor(h, argv) { k.doors.push(`${h}: ${argv.join(' ')}`); if (argv.includes('--worktrees') && k.relief[h] !== undefined) k.disk[h] = k.relief[h]!; return { ok: true, line: 'ok' }; },
     setHealth(h, health) { k.health[h] = health; return true; },
     creds: () => [],
@@ -100,7 +100,7 @@ function fakeKit(hosts: string[], o: { now: () => Date; knowhow?: string | null 
   };
   return k;
 }
-const runOpts = (by: string, duty: string, degraded = true) => ({ by, degraded, forbidArgv: ['release', 'cut', 'publish', 'tag', 'push', 'merge', 'land'], owner: 'guardian', duty });
+export const runOpts = (by: string, duty: string, degraded = true) => ({ by, degraded, forbidArgv: ['release', 'cut', 'publish', 'tag', 'push', 'merge', 'land'], owner: 'guardian', duty });
 
 // ── the outer pass ports over a universe (facts and heartbeats are real files · cards/doors are recorded) ─────────────────────
 interface FakeOuter {
@@ -214,7 +214,7 @@ const S2: DailyRegressionScenario['run'] = async ctx => {
   // GUARDIAN busy: the late duties with a playbook (disk 30m · host-facts 30m) are covered — credential-expiry (180m) is still in
   // SLA and is left alone · the pulse (its own brain) is never deputised
   x.eq('deputy ran only the late duties\' playbooks', [...new Set(f.playbooks)], ['RUN-DOCTOR:guardian/disk-pressure', 'RUN-DOCTOR:guardian/host-facts']);
-  x.eq('relief doors on host-b only', kit.doors.filter(d => d.startsWith('host-b:')).slice(0, 2), ['host-b: hand workspace gc --apply', 'host-b: hand workspace gc --worktrees --apply']);
+  x.eq('relief doors on host-b only', kit.doors.filter(d => d.startsWith('host-b:')).slice(0, 1), ['host-b: hand workspace gc --worktrees']);
   x.eq('host-a untouched', kit.doors.filter(d => d.startsWith('host-a:')), []);
   x.eq('takeover brief carries the owner recipe', /K-GUARDIAN-DUTY-DISK/u.test(kit.briefs['guardian.disk-pressure'] ?? ''), true);
   x.eq('lease released at handback', leaseHolder(leaseDir(u), 'guardian.disk-pressure', new Date(f.now.ms)), null);
@@ -257,7 +257,7 @@ const S4: DailyRegressionScenario['run'] = async ctx => {
   x.eq('trail', r.trail, ['host-a:recipe=ok', 'host-a:measure=recovered', 'host-a:include=skip', 'host-a:review=skip', 'host-a:done', 'host-b:recipe=ok', 'host-b:measure=pressure', 'host-b:relieve=done', 'host-b:after=low', 'host-b:exclude=done', 'host-b:review=held', 'host-b:done', 'host-c:recipe=ok', 'host-c:measure=pressure', 'host-c:relieve=done', 'host-c:after=ok', 'host-c:review=skip', 'host-c:done']);
   x.eq('excluded', kit.state.excluded, ['host-b']);
   x.eq('health', kit.health, { 'host-a': 'healthy', 'host-b': 'unhealthy', 'host-c': 'healthy' });
-  x.eq('doors (#42812 gc · salvage inside)', kit.doors, ['host-b: hand workspace gc --apply', 'host-b: hand workspace gc --worktrees --apply', 'host-c: hand workspace gc --apply', 'host-c: hand workspace gc --worktrees --apply']);
+  x.eq('doors (#42812 gc · salvage inside)', kit.doors, ['host-b: hand workspace gc --worktrees', 'host-c: hand workspace gc --worktrees']);
   const brief = kit.briefs['guardian.disk-pressure'] ?? '';
   x.eq('brief: recipe forbids personal caches and the trash', /휴지통/u.test(brief) && /개인 앱 캐시/u.test(brief), true);
   x.eq('rows say degraded deputy', kit.rows.filter(row => row.kind === 'playbook-done').map(row => `${String(row.by)}:${String(row.degraded)}`), ['RUN-DOCTOR:true']);
@@ -662,7 +662,7 @@ const E7: DailyRegressionScenario['run'] = async ctx => {
   const pb = 'graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml';
   runPlaybook(pb, null, kit.ports, runOpts('RUN-DOCTOR', 'disk-pressure'));
   const after1 = { ...kit.health };
-  kit.disk['host-b'] = 80;                                                   // host-b recovers below include_below_pct
+  kit.disk['host-b'] = 70;                                                   // 300 GB free exceeds the 220 GB release threshold
   runPlaybook(pb, null, kit.ports, runOpts('RUN-DOCTOR', 'disk-pressure'));
   x.raw('health after run 1 / 2', `${JSON.stringify(after1)} / ${JSON.stringify(kit.health)}`);
   x.eq('run 1: only host-b excluded', after1, { 'host-a': 'healthy', 'host-b': 'unhealthy', 'host-c': 'unhealthy' });
@@ -745,7 +745,7 @@ const RX1: DailyRegressionScenario['run'] = async ctx => {
   x.eq('open rows only (verified brd:alive skipped)', kit.rx.map(r => String(r.finding)), ['infra:host-b:disk', 'dsp:responsive']);
   x.eq('consumption rows', kit.consumed.map(c => `${String(c.finding)}:${String(c.executed)}`), ['infra:host-b:disk:true', 'dsp:responsive:true']);
   x.eq('no verdict field on a consumption row', kit.consumed.some(c => 'verdict' in c || 'resolved' in c), false);
-  x.eq('executed on the target host only', kit.doors, ['host-b: hand workspace gc --apply', 'host-b: hand workspace gc --worktrees --apply']);
+  x.eq('executed on the target host only', kit.doors, ['host-b: hand workspace gc --worktrees']);
   x.eq('duty back in SLA', after.atMs, t0);
   return x.done();
 };
@@ -842,7 +842,7 @@ const GR1: DailyRegressionScenario['run'] = async ctx => {
   pass(2 * W + 2, { cred: true });
   x.raw('card', f.cards.join(' | '));
   x.eq('still silent one window after the kick → exactly one decision card', f.cards.length, 1);
-  x.eq('the card: what was tried · the result · the one decision · no command hints', [/시도: 바깥 패스 킥/u.test(f.cards[0] ?? ''), /결과:/u.test(f.cards[0] ?? ''), /결정 필요:/u.test(f.cards[0] ?? ''), noHints(f.cards)], [true, true, true, true]);
+  x.eq('the card: what was tried · the result · the one decision · no command hints', [/Attempt: started: ok\./u.test(f.cards[0] ?? ''), /recovery failed\./u.test(f.cards[0] ?? ''), /Decision needed: restore the watcher manually\?/u.test(f.cards[0] ?? ''), noHints(f.cards)], [true, true, true, true]);
   pass(2 * W + 5, { cred: true, rd: true });
   x.eq('watcher findings: open → healed', f.findings.filter(r => r.kind === 'watcher').map(r => r.event), ['open', 'healed']);
   return x.done();

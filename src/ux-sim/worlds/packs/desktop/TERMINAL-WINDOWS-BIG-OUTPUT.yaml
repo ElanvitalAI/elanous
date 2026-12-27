@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: TERMINAL-WINDOWS-BIG-OUTPUT
+    module: src/ux-sim/sim-world/desktop/TERMINAL-WINDOWS-BIG-OUTPUT.ts

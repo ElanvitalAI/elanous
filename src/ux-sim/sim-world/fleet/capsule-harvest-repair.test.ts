@@ -44,6 +44,7 @@ test('placement does not close repair, main-red, or external on old main subject
     w.ledger.goals['MAINRED-X']!.kind = 'main-red';
     w.ledger.goals['EXTERNAL-X']!.external = true;
     w.d.ports.mainSubjectsRead = () => ['old REPAIR-X (#1)', 'old MAINRED-X (#2)', 'old EXTERNAL-X (#3)', 'old FEATURE-X (#4)'];
+    w.d.ports.findEvidence = () => ({ files: ['src/example.ts'] });
     w.save(); nodePlace(w.d);
     const g = readLedger(w.d).goals;
     expect([g['REPAIR-X']!.status, g['MAINRED-X']!.status, g['EXTERNAL-X']!.status]).toEqual(['verified', 'verified', 'verified']);

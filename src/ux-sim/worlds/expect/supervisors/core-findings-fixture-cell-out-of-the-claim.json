@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-FIXTURE-CELL-OUT-OF-THE-CLAIM": {
+      "expect": "green",
+      "reason": "Atomic SQLite WIP checks exclude fixture cells across every walked board version while keeping real-cell WIP enforcement intact across direct pulls, two-board walks, shared-capacity seats, and same-ID collisions.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

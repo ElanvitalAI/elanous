@@ -5,18 +5,24 @@ import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir
 import { _resetCodexRotationPinForTesting, _setCodexAccountOutboundSenderForTesting, _setRotationConfigReaderForTesting, resolveCodexAccountForRun, rotatedCodexChild } from '../../../oauth/codex-account-store.js';
 import { withCodexAccountOverride } from '../../../oauth/codex-account-override.js';
 import { codexOwnerMirrorAuthPath } from '../../../oauth/codex-owner-mirror.js';
+import { parse, stringify } from 'yaml';
+import { llmAccountsViewYaml } from '../../../kit/resource-facts/llm-pack.js';
+import { resetLlmAccountPackCache } from '../../../kit/resource-facts/llm-accounts.js';
+import { resetLlmDecisionCache } from '../../../kit/resource-facts/llm-decide.js';
+import { CodexAccountRefusedError } from '../../../kit/resource-facts/codex-account-refusal.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const root = join(ctx.universeRoot, 'codex-fixture');
   mkdirSync(root, { recursive: true });
-  const keys = ['LLM_ACCOUNT_POLICY_PACK', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_STATE_DIR', 'ELANOUS_LLM_MODE', 'ELANOUS_CODEX_ACCOUNT', 'CODEX_HOME', 'ELANOUS_REMOTE_CODEX_ACCESS_ONLY', 'ELANOUS_REMOTE_CODEX_MIRROR_PATH', 'ELANOUS_RUN_ID'] as const;
+  const keys = ['LLM_ACCOUNT_POLICY_PACK', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE', 'ELANOUS_LLM_MODE', 'ELANOUS_CODEX_ACCOUNT', 'CODEX_HOME', 'ELANOUS_REMOTE_CODEX_ACCESS_ONLY', 'ELANOUS_REMOTE_CODEX_MIRROR_PATH', 'ELANOUS_RUN_ID'] as const;
   const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   const config = getElanousConfigDirOverride();
   try {
     for (const k of keys) delete process.env[k];
     setElanousConfigDir(root);
     process.env.ELANOUS_STATE_DIR = root;
+    process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
     process.env.ELANOUS_LLM_MODE = 'real';
     process.env.LLM_ACCOUNT_POLICY_PACK = join(root, 'absent.yaml');
     process.env.RESOURCE_FACTS_LEDGER = join(root, 'ledger.jsonl');
@@ -39,6 +45,64 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     const pinned = withCodexAccountOverride('default', () => resolveCodexAccountForRun(process.env).name);
     const own = applyCodexCliHome({}, {}, ports(false)).account;
     if (pinned !== 'default' || own !== 'default') return { ok: false, reason: 'explicit-or-own-login-lost', diff: JSON.stringify({ pinned, own }) };
+    // A separate borrower host: the policy declares the free accounts, but its only login is default.
+    // Keep the old inputs above intact; this fixture exercises the real readers and live CLI ports.
+    const liveRoot = join(ctx.universeRoot, 'default-only');
+    const extraKeys = ['HOME', 'LLM_ACCOUNT_POLICY_OVERLAY', 'ELANOUS_SUBSTRATE'] as const;
+    const extraSaved = Object.fromEntries(extraKeys.map(k => [k, process.env[k]]));
+    try {
+      mkdirSync(liveRoot, { recursive: true });
+      setElanousConfigDir(liveRoot);
+      Object.assign(process.env, { HOME: liveRoot, ELANOUS_STATE_DIR: liveRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_SUBSTRATE: 'pod', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1', LLM_ACCOUNT_POLICY_PACK: join(liveRoot, 'pack.yaml'), LLM_ACCOUNT_POLICY_OVERLAY: join(liveRoot, 'no-overlay.yaml'), RESOURCE_FACTS_LEDGER: join(liveRoot, 'ledger.jsonl') });
+      _setRotationConfigReaderForTesting(null);
+      _resetCodexRotationPinForTesting();
+      // A borrowable default, not the shipped owner-only default: preserve all credits values.
+      const pack = parse(llmAccountsViewYaml());
+      delete pack.providers['openai-codex'].accounts.default.only_on;
+      writeFileSync(process.env.LLM_ACCOUNT_POLICY_PACK!, stringify(pack));
+      resetLlmAccountPackCache(); resetLlmDecisionCache();
+      const mirrorDir = join(liveRoot, '.elanous/remote-parent-credentials/cli-mirror');
+      const defaultHome = join(mirrorDir, 'codex-default');
+      mkdirSync(defaultHome, { recursive: true });
+      const liveMirror = JSON.stringify({ version: 1, providers: { 'openai-codex': { authMode: 'chatgpt', source: 'mirror', accountUuid: 'synthetic-default', chatGPT: { accountId: 'synthetic-default' }, codexHome: defaultHome, tokens: { accessToken, refreshToken: '', refresh_token: '', expiresAt, tokenType: 'Bearer' } } } });
+      writeFileSync(join(mirrorDir, 'auth.json'), liveMirror);
+      writeFileSync(join(defaultHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: accessToken } }));
+      const storeMirror = codexOwnerMirrorAuthPath();
+      mkdirSync(dirname(storeMirror), { recursive: true });
+      writeFileSync(storeMirror, liveMirror);
+      const check = (label: string, action: () => unknown, accepts: (e: unknown) => boolean, expected: string): string | null => {
+        try { return `${label}: expected ${expected}; observed return ${JSON.stringify(action())}`; }
+        catch (e) { return accepts(e) ? null : `${label}: expected ${expected}; observed ${String(e)}`; }
+      };
+      const storeRefusal = (e: unknown) => e instanceof CodexAccountRefusedError && e.account === 'default' && e.message === 'Codex account refused: default — nobody named an account and none of team · third · fourth can run now; name one with ELANOUS_CODEX_ACCOUNT';
+      const liveFailures = [
+        check('provider', () => resolveCodexAccountForRun(process.env), storeRefusal, 'unnamed default refusal'),
+        check('child', () => rotatedCodexChild(process.env), storeRefusal, 'unnamed default refusal'),
+        check('CLI', () => applyCodexCliHome({ ...process.env }), e => e instanceof Error && e.message === 'Codex launch refused: no eligible account — policy denied or verified login unavailable', 'no eligible account refusal'),
+      ].filter(Boolean);
+      const livePinned = withCodexAccountOverride('default', () => resolveCodexAccountForRun(process.env).name);
+      if (livePinned !== 'default') liveFailures.push(`explicit: expected default; observed ${livePinned}`);
+      if (liveFailures.length) return { ok: false, reason: 'live-default-only-host', diff: liveFailures.join('\n') };
+      // Separately, a standalone customer has just their own default login and no fleet.
+      const customer = join(ctx.universeRoot, 'customer');
+      const customerHome = join(customer, 'codex');
+      mkdirSync(customerHome, { recursive: true });
+      setElanousConfigDir(customer);
+      Object.assign(process.env, { HOME: customer, ELANOUS_STATE_DIR: customer, ELANOUS_STATE_DIR_SOURCE: 'explicit', LLM_ACCOUNT_POLICY_PACK: join(customer, 'pack.yaml'), LLM_ACCOUNT_POLICY_OVERLAY: join(customer, 'no-overlay.yaml'), RESOURCE_FACTS_LEDGER: join(customer, 'ledger.jsonl') });
+      delete process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY;
+      const customerPack = parse(llmAccountsViewYaml());
+      customerPack.providers['openai-codex'].order = ['default'];
+      customerPack.providers['openai-codex'].accounts = { default: { subscription_cap_percent: 95, credits: false, homes: [customerHome] } };
+      writeFileSync(process.env.LLM_ACCOUNT_POLICY_PACK!, stringify(customerPack));
+      writeFileSync(join(customerHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: accessToken } }));
+      resetLlmAccountPackCache(); resetLlmDecisionCache(); _resetCodexRotationPinForTesting();
+      const customerChoice = applyCodexCliHome({ ...process.env });
+      if (customerChoice.account !== 'default' || customerChoice.home !== customerHome) return { ok: false, reason: 'customer-login-lost', diff: `expected customer default at ${customerHome}; observed ${JSON.stringify(customerChoice)}` };
+      ctx.recorder.event('live-default-only-refused', { roads: 3, pinned: livePinned, customer: customerChoice.account });
+    } finally {
+      for (const k of extraKeys) { if (extraSaved[k] === undefined) delete process.env[k]; else process.env[k] = extraSaved[k]; }
+      resetLlmAccountPackCache(); resetLlmDecisionCache();
+    }
     ctx.recorder.event('unnamed-default-refused', { roads: 3, pinned, own });
     return { ok: true };
   } finally {

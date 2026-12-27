@@ -77,8 +77,9 @@ export function readRxStrict(path: string): { rows: RxRow[]; why: string | null 
 }
 
 /** Live: the rows `actor` still owes (open · assigned · handoff) on every declared organ's Rx ledger.
- * The sub hook can also inspect spent rows for structural cards without reopening them for other readers. */
-export function owedRx(stateRoot: string, actor: string, organIds?: readonly string[], options: { includeEscalated?: boolean } = {}): OwedRxRead {
+ * The sub hook can also inspect spent rows for structural cards without reopening them for other readers,
+ * and inspects council rows so doorless ones are carded even while council execution is disabled. */
+export function owedRx(stateRoot: string, actor: string, organIds?: readonly string[], options: { includeEscalated?: boolean; includeCouncil?: boolean } = {}): OwedRxRead {
   // ELAN-BODYLESS-ORGAN-RUNTIME: the resident runtime's own ladder ledger (kit/elan-resident/ladder.ts LADDER_ORGAN) is read with the organs
   const ids = organIds ?? [...loadOrgans().flatMap(o => (o.spec ? [o.spec.id] : [])), 'elan-contract'];
   const p = loadElanLedgerPolicy();
@@ -89,5 +90,5 @@ export function owedRx(stateRoot: string, actor: string, organIds?: readonly str
     if (r.why) { unreadable.push({ organ, why: r.why }); continue; }
     for (const x of r.rows) if (x.actor.toUpperCase() === who && (OWED.has(x.status) || (options.includeEscalated && x.status === 'escalated'))) rows.push({ ...x, organ });
   }
-  return { rows: runnableRx(stateRoot, rows), unreadable };
+  return { rows: options.includeCouncil ? rows : runnableRx(stateRoot, rows), unreadable };
 }

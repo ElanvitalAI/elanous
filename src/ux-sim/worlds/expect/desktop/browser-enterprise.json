@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-BROWSER-ENTERPRISE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Enterprise policy, shared sign-in, extension delivery and audit checks pass on both engines."
+    }
+  }
+}

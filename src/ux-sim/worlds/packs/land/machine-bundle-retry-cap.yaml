@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: MACHINE-BUNDLE-RETRY-CAP
+    module: src/ux-sim/sim-world/land/machine-bundle-retry-cap.ts

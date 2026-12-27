@@ -165,17 +165,32 @@ mix:
 # (the spot share — HQ's own seats never pass through the relay). A payer at its cap (pace factor 0 above) is refused → the capsule
 # falls back to `fallback_provider` (the existing spot brain). Order = the capsule's brain first, then the next on refusal.
 hq_relay:
+  paid_batch_max_usd: 5
+  # Paid batches one server may have open together. A repair needs a batch of its own (12-26: twelve servers, so at most twelve). Each keeps its own
+  # money limit, and the server's own slots still decide how many bodies run.
+  paid_batches_per_server: 3
+  # What is held for one paid answer at the least, in tokens. OpenRouter gets no length limit, so an answer asked short can still be long: of 1,199
+  # Hydrogen answers (12-26) 1 in 20 was over 12,000 tokens, 1 in 100 over 24,000, the longest 40,289, and 53 batches stopped on their own hold.
+  paid_answer_hold_tokens: 48000
   # autoscale: false = only a person changes that brain's seats (each agy seat is a process on HQ).
   # Consecutive minute samples with refusals and unslowed pace, or no activity.
   capacity: { window_min: 2, step: 2, min_factor: 1 }
   # HQ-RELAY-SESSIONS-AGY-FIRST: every host and spot shares these sessions (agy, codex, claude);
   # grok is an additional subscription. Payer pace gates still protect HQ's windows.
-  order: [agy, codex, claude, grok]
+  # claude is not on the list: a full brain never hands its turn to it. Only work that names `hq:claude` gets it (12-25 comparison).
+  order: [agy, codex, grok]
   backends:
     agy:    { route: relay.agy, payer: agy, max_sessions: 6, autoscale: false }  # agy acp · Ultra · first · one number for every host and spot (the ops-value ledger says how many now)
     codex:  { route: terra, payer: openai-codex, max_sessions: 3 }         # HQ codex subscription · 3-account HQ rotation
-    claude: { route: claude-acp, payer: claude, max_sessions: 2 }          # claude-agent-acp (ACP v2) · spared (account windows)
+    claude: { route: sonnet-acp, payer: claude, max_sessions: 2, autoscale: false }  # claude-agent-acp (ACP v2) · by name only · seats: the ops-value ledger (0 on 12-25)
     grok:   { route: grok, payer: grok, max_sessions: 1 }                  # native grok subscription (subscription-only)
+    paid:   { route: or-hydrogen, payer: openrouter, max_sessions: 1, enabled: false, autoscale: false }
+    # The other models of the paid road (CEO 12-26 02:14: easy work Luna and GLM, hard work Terra, Sonnet 5.6 and Hydrogen). Each has its own
+    # seats and switch in the ops-value ledger; every batch names one of them and is charged to it.
+    paid-luna:   { route: or-luna, payer: openrouter, max_sessions: 8, enabled: false, autoscale: false }
+    paid-glm:    { route: or-glm, payer: openrouter, max_sessions: 8, enabled: false, autoscale: false }
+    paid-terra:  { route: terra-openrouter, payer: openrouter, max_sessions: 8, enabled: false, autoscale: false }
+    paid-sonnet: { route: or-sonnet, payer: openrouter, max_sessions: 8, enabled: false, autoscale: false }
   queue_wait_sec: 60               # how long a turn may wait for a seat in all
   full_retry_sec: 10               # every brain full: the capsule is told so at once and asks again after this long
   # A body in the middle of its work waits this long for a seat before it gives its work back (12-24: 263 refusals in six minutes ended bodies after 60 s).
@@ -183,6 +198,9 @@ hq_relay:
   body_cut_retries: 3              # whole answers re-asked after a cut; immediate refusals do not count
   turn_timeout_sec: 900
   tool_result_wait_sec: 300
+  # A brain's own process on HQ gets this long to start. 12-25 13:12: the relay was replaced, about twenty Gemini processes started at once, none
+  # answered within the 5 s of a personal computer, and every such miss shut that brain for a minute: 126 failed answers in two minutes.
+  brain_start_sec: 45
   # A body whose tool runs longer than this lends its seat (12-24: 32 of 32 seats taken, 13 with an answer flowing) and gets one back before any
   # new body. Only a brain that keeps no process on HQ between answers lends, and at most this many conversations at once, so new bodies do not starve.
   tool_seat_keep_sec: 60
@@ -192,6 +210,7 @@ hq_relay:
   # A relayed conversation takes the codex account with the most left and keeps it to its end. At its line (accounts.yaml) an account gets no
   # new conversation; one already there goes on up to this percent and then waits. An account that may spend credits stops at its line for all.
   codex_hold_percent: 97
+  account_ban_cache_sec: 30  # maximum age of the override list at admission
   codex_pin_keep_hours: 24
   listen_port: 7841
   max_request_mb: 8                # the whole conversation travels with each relayed turn

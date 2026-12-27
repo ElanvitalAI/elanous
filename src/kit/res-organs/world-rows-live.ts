@@ -282,7 +282,7 @@ export function appendAct(stateRoot: string, row: ActRow | (OutcomeRow & { kind:
   } catch (err) {
     jointError = (err instanceof Error ? err.message : String(err)).slice(0, 200);
   }
-  const stored = jointOk ? row : { ...row, jointOk: false, jointError };
+  const stored = jointOk ? row : { ...row, ...('kind' in row ? {} : { ok: false }), jointOk: false, jointError };
   appendFileSync(worldActionsPath(stateRoot), `${JSON.stringify(stored)}\n`);
   return jointOk ? { jointOk } : { jointOk, jointError };
 }
@@ -299,6 +299,18 @@ export function judgeActs(stateRoot: string, stillOffered: (a: string, t: string
   const due = dueOutcomes(acts, judged, stillOffered, nowMs, afterMin, defer);
   for (const o of due) appendAct(stateRoot, { ...o, kind: 'outcome' });
   return due;
+}
+/** The board shares HEAL's decision; a missing policy is a preview, including on an older host. */
+export function diskReclaimDoor(root: string, door: import('./world-rows.js').DoorAction, vars: Readonly<Record<string, string>>,
+  forbid: readonly string[], exec: DoorExec = liveDoorExec, room?: import('../../guardian/host-room.js').RoomPolicy | null) {
+  const { cleanDecision, loadRoomPolicy } = require('../../guardian/host-room.js') as typeof import('../../guardian/host-room.js');
+  if (room === undefined) { try { room = loadRoomPolicy(root); } catch { room = null; } }
+  const decision = cleanDecision(room, vars.target ?? '');
+  const steps = door.steps.map(step => ({ ...step, argv: step.argv.map(arg => decision.allowed && arg.includes(' hand workspace gc --worktrees')
+    ? arg.replace('--worktrees', `--worktrees --last --detach --allowed-by ${decision.value}`) : arg) }));
+  let answer = '';
+  const result = runDoor({ ...door, steps }, vars, forbid, (argv, opts) => { const r = exec(argv, opts); answer = r.out.trim(); return r; });
+  return { ...result, line: `${decision.value} · ${result.line}${!decision.allowed && answer ? ` · ${answer}` : ''}` };
 }
 export { runDoor };
 /** memory → reflex: healed outcomes become lessons (pattern world:<action>) · promote_after of one pattern = one learned.md item ·
@@ -327,4 +339,35 @@ export function learnedReflexes(stateRoot: string): Set<string> {
     const text = fileAgentMemory(stateRoot, 'guardian', 'OP').knowhow().text;
     return new Set([...text.matchAll(/\[world:([a-z-]+)\]/gu)].map(m => m[1]!));
   } catch { return new Set(); }
+}
+
+/** Run guardian's worktree-reclaim policy once with listed-before-deleted state. */
+export function runPolicyWorktreeReclaim(stateRoot: string, now: Date, o: { apply?: boolean; mergedHeads?: ReadonlySet<string>; githubList?: boolean } = {}) {
+  const { loadavg } = require('node:os') as typeof import('node:os');
+  const wt = require('../reap/worktree-reclaim.js') as typeof import('../reap/worktree-reclaim.js');
+  const { openDeletionList, deletionListPath } = require('../reap/listed-first.js') as typeof import('../reap/listed-first.js');
+  const { loadHandWtAgePolicy } = require('../reap/hand-wt-age.js') as typeof import('../reap/hand-wt-age.js');
+  const p = loadWorldRowsPolicy().worktrees;
+  const list = openDeletionList(deletionListPath(stateRoot), now, loadHandWtAgePolicy().listedForMin);
+  const run = wt.reclaimWorktrees({
+    repoGit: p.repoGit,
+    originMain: p.originMain,
+    stateRoot,
+    apply: !!o.apply,
+    nowMs: now.getTime(),
+    list,
+    githubList: o.githubList,
+    load1: () => loadavg()[0]!,
+    ...(o.mergedHeads ? { mergedHeads: o.mergedHeads } : {}),
+    policy: {
+      minAgeH: p.minAgeH,
+      maxPerRun: p.maxPerRun,
+      keepPrefixes: p.keepPrefixes,
+      countMax: p.countMax,
+      ...(p.load1Max === undefined ? {} : { load1Max: p.load1Max }),
+      ...(p.maxRunSec === undefined ? {} : { maxRunSec: p.maxRunSec }),
+    },
+  });
+  if (o.apply) list.save();
+  return { run, blind: !!o.apply && wt.reclaimBlind(run) };
 }

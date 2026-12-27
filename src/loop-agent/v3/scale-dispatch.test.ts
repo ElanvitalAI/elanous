@@ -6,13 +6,13 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { lintAgentDir } from './agent-yaml.js';
 import { KIND_RUNNERS, runAgentBody } from './kind-runners.js';
-import { breakerProbeFor, capsuleBreakerProbe, gateOpenPrHeads, guardianBudgetGate, judgeQueueItems, reviewWaitItems, scaleDispatchOnce, scaleLine, withReviewSlots, type ScaleDispatchDeps } from './scale-dispatch.js';
+import { breakerProbeFor, capsuleBreakerProbe, gateOpenPrHeads, guardianBudgetGate, judgeQueueItems, reviewWaitItems, scaleDispatchAndExecute, scaleDispatchOnce, scaleLine, withReviewSlots, type ScaleDispatchDeps } from './scale-dispatch.js';
 import { createLiveCapsuleDoorRunner, type CapsuleDoorRunnerContext } from '../../kit/loop-scale-out/capsule-executor.js';
 import { loadPipelineContract } from '../../kit/pipeline/live.js';
 import { runTick, type ButlerPorts } from '../../judge-butler/body.js';
 import { fileMemory } from '../../judge-butler/memory.js';
 import { WorkerRegistryStore } from '../../nexus/worker-registry/store.js';
-import type { ScaleL0Card } from '../../kit/loop-scale-out/index.js';
+import { loadScaleState, type ScaleL0Card } from '../../kit/loop-scale-out/index.js';
 import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
@@ -299,3 +299,136 @@ test('supervisors scene preserves dispatch behavior across three seeds', async (
     rmSync(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+test('scaleDispatchAndExecute resumes unexecuted saved pick after crash and reports not-run reasons when expired or failed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scale-dispatch-crash-'));
+  const registry = new WorkerRegistryStore(join(dir, 'registry.sqlite'), () => new Date(T0));
+  try {
+    const tc = agent('tc-super-agent');
+    const executed: string[] = [];
+    let doorOk = true;
+    const base = (nowMs: number, pickAt: string, itemId: string, afterLeaseSave?: () => void) => ({
+      ...deps({
+        agent: tc,
+        registry,
+        nowMs,
+        hosts: () => [{ name: 'sim-host-a', freeSlots: 2, healthy: true }],
+        incoming: () => [{ id: `${itemId}@0.4.20`, cell: itemId, kind: 'generic' as const, head: '0.4.20', enqueuedAtMs: nowMs, estDurationMs: 60_000, estCostUsd: 0 }],
+      }),
+      pickAt,
+      ...(afterLeaseSave ? { afterLeaseSave } : {}),
+      runner: {
+        run: async ({ invocation }: { invocation: { args: readonly string[] } }) => {
+          executed.push(invocation.args[invocation.args.indexOf('--prompt') + 1]!);
+          return doorOk
+            ? { ok: true, exitCode: 0, summary: 'Synthetic door completed' }
+            : { ok: false, exitCode: 1, summary: 'Synthetic door failed', reason: 'door-failed' };
+        },
+      },
+      signSink: { signerId: 'test-signer', sign: async () => ({ signed: true as const }) },
+      ledgerPath: join(dir, 'receipts.jsonl'),
+    });
+
+    // 1. Crash right after saveScaleState, then resume on retry with the same stamp.
+    const stamp1 = new Date(T0).toISOString();
+    await expect(scaleDispatchAndExecute(base(T0, stamp1, 'RESUME', () => { throw new Error('crash after save'); }))).rejects.toThrow('crash after save');
+    expect(executed).toEqual([]);
+    expect(loadScaleState(registry, tc.id)?.lastDispatchPick).toEqual({ at: stamp1, shardKey: 'RESUME@0.4.20' });
+
+    const resumed = await scaleDispatchAndExecute(base(T0 + 30_000, stamp1, 'RESUME'));
+    expect(resumed.assignedShard).toBe('RESUME@0.4.20');
+    expect(resumed.notExecutedReason).toBeUndefined();
+    expect(executed).toEqual(['RESUME@0.4.20']);
+
+    // 2. Same stamp replay after commit does not double-execute.
+    const replay = await scaleDispatchAndExecute(base(T0 + 40_000, stamp1, 'RESUME'));
+    expect(replay.assignedShard).toBe('RESUME@0.4.20');
+    expect(replay.executed).toEqual([]);
+    expect(executed).toEqual(['RESUME@0.4.20']);
+
+    // 3. Crash after saveScaleState, then retry after lease TTL expires -> reports notExecutedReason.
+    const stamp2 = new Date(T0 + 120_000).toISOString();
+    await expect(scaleDispatchAndExecute(base(T0 + 120_000, stamp2, 'EXPIRED', () => { throw new Error('crash after save'); }))).rejects.toThrow('crash after save');
+    const expired = await scaleDispatchAndExecute(base(T0 + 120_000 + (tc.scale!.leaseTtlMin + 1) * 60_000, stamp2, 'EXPIRED'));
+    expect(expired.assignedShard).toBeUndefined();
+    expect(expired.notExecutedReason).toContain('was not executed');
+
+    // 4. Crash after saveScaleState, resume while active, door fails -> reports failed to execute.
+    const t3 = T0 + 600_000;
+    const stamp3 = new Date(t3).toISOString();
+    await expect(scaleDispatchAndExecute(base(t3, stamp3, 'FAIL_DOOR', () => { throw new Error('crash after save'); }))).rejects.toThrow('crash after save');
+    doorOk = false;
+    const failed = await scaleDispatchAndExecute(base(t3 + 30_000, stamp3, 'FAIL_DOOR'));
+    expect(failed.assignedShard).toBeUndefined();
+    expect(failed.notExecutedReason).toContain('failed to execute');
+  } finally {
+    registry.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('scaleDispatchAndExecute resumes all saved active leases after multi-lease crash and reports each unexecuted reason', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scale-dispatch-multi-crash-'));
+  const registry = new WorkerRegistryStore(join(dir, 'registry.sqlite'), () => new Date(T0));
+  try {
+    const tc = agent('tc-super-agent');
+    const executed: string[] = [];
+    const multiBase = (nowMs: number, pickAt: string, itemIds: readonly string[], failItem?: string, afterLeaseSave?: () => void) => ({
+      ...deps({
+        agent: tc,
+        registry,
+        nowMs,
+        hosts: () => [
+          { name: 'sim-host-a', freeSlots: 2, healthy: true },
+          { name: 'sim-host-b', freeSlots: 2, healthy: true },
+        ],
+        incoming: () => itemIds.map(id => ({ id: `${id}@0.4.20`, cell: id, kind: 'generic' as const, head: '0.4.20', enqueuedAtMs: nowMs - (tc.scale!.queueAgeTargetMin + 5) * 60_000, estDurationMs: 60_000, estCostUsd: 0 })),
+      }),
+      pickAt,
+      ...(afterLeaseSave ? { afterLeaseSave } : {}),
+      runner: {
+        run: async ({ invocation }: { invocation: { args: readonly string[] } }) => {
+          const shard = invocation.args[invocation.args.indexOf('--prompt') + 1]!;
+          executed.push(shard);
+          if (failItem && shard.startsWith(`${failItem}@`)) {
+            return { ok: false, exitCode: 1, summary: 'Synthetic door failed', reason: 'door-failed' };
+          }
+          return { ok: true, exitCode: 0, summary: 'Synthetic door completed' };
+        },
+      },
+      signSink: { signerId: 'test-signer', sign: async () => ({ signed: true as const }) },
+      ledgerPath: join(dir, 'receipts.jsonl'),
+    });
+
+    // 1. Crash after leasing multiple capsules -> same-stamp retry resumes all active leases.
+    const t4 = T0;
+    const stamp4 = new Date(t4).toISOString();
+    await expect(scaleDispatchAndExecute(multiBase(t4, stamp4, ['MULTI_1', 'MULTI_2'], undefined, () => { throw new Error('crash multi'); }))).rejects.toThrow('crash multi');
+    expect(loadScaleState(registry, tc.id)?.active.length).toBe(2);
+    const multiResumed = await scaleDispatchAndExecute(multiBase(t4 + 30_000, stamp4, ['MULTI_1', 'MULTI_2']));
+    expect(multiResumed.assignedShard).toBe('MULTI_1@0.4.20');
+    expect(multiResumed.notExecutedReason).toBeUndefined();
+    expect(multiResumed.executed.map(r => r.shardKey).sort()).toEqual(['MULTI_1@0.4.20', 'MULTI_2@0.4.20']);
+
+    // 2. Crash after leasing multiple capsules where second fails on resume -> reports failure for second lease.
+    const t5 = T0 + 300_000;
+    const stamp5 = new Date(t5).toISOString();
+    await expect(scaleDispatchAndExecute(multiBase(t5, stamp5, ['MULTI_OK', 'MULTI_ERR'], undefined, () => { throw new Error('crash multi 2'); }))).rejects.toThrow('crash multi 2');
+    const multiPartial = await scaleDispatchAndExecute(multiBase(t5 + 30_000, stamp5, ['MULTI_OK', 'MULTI_ERR'], 'MULTI_ERR'));
+    expect(multiPartial.assignedShard).toBeUndefined();
+    expect(multiPartial.notExecutedReason).toContain('MULTI_ERR@0.4.20');
+    expect(multiPartial.notExecutedReason).toContain('failed to execute');
+
+    // 3. Crash after leasing multiple capsules where all expire -> reports not-run reason for every lease.
+    const t6 = T0 + 900_000;
+    const stamp6 = new Date(t6).toISOString();
+    await expect(scaleDispatchAndExecute(multiBase(t6, stamp6, ['EXP_1', 'EXP_2'], undefined, () => { throw new Error('crash multi 3'); }))).rejects.toThrow('crash multi 3');
+    const multiExpired = await scaleDispatchAndExecute(multiBase(t6 + (tc.scale!.leaseTtlMin + 1) * 60_000, stamp6, ['EXP_1', 'EXP_2']));
+    expect(multiExpired.assignedShard).toBeUndefined();
+    expect(multiExpired.notExecutedReason).toContain('EXP_1@0.4.20');
+    expect(multiExpired.notExecutedReason).toContain('EXP_2@0.4.20');
+  } finally {
+    registry.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

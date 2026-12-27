@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readMacProcesses, processText, runTestFolders } from './test-folders.js';
+import { readMacProcesses, processText, runTestFolders, loadTestFolderPolicy } from './test-folders.js';
 
 describe('macOS process reading', () => {
   test('combines commands, environments and open files', () => {
@@ -69,4 +69,9 @@ test('listing stops and resumes, and preview ignores a saved cursor', () => {
 
 test('the pass requires an explicit instance root', () => {
   expect(() => runTestFolders({ apply: true, policy: {} } as never)).toThrow('stateRoot is required');
+});
+
+test('macrophage-hygiene.yaml test_folders policy loads and includes elt-', () => {
+  const policy = loadTestFolderPolicy();
+  expect(policy.name_prefixes).toContain('elt-');
 });

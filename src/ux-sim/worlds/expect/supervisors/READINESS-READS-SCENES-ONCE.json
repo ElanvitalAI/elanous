@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/READINESS-READS-SCENES-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 READINESS-READS-SCENES-ONCE",
+      "reason": "Scene reads stay fixed across a guardian pulse, policy changes remain visible, and a broken scene does not hide other tools."
+    }
+  }
+}

@@ -424,8 +424,19 @@ def fix(f, stamp, tag):
             b = backup(path, stamp)
             if b: out['backup'].append([X(path), b])
         rc, o, e = run_argv(f['argv'], 120)
-        tail = ((o or '') + '\n' + (e or '')).strip().splitlines()
-        out['rc'] = rc; out['line'] = tail[-1][:200] if tail else ''
+        out_lines = [l for l in (o or '').splitlines() if l.strip()]
+        err_lines = [l for l in (e or '').splitlines() if l.strip()]
+        last_out = out_lines[-1] if out_lines else ''
+        last = last_out if last_out.startswith('{') else (err_lines[-1] if err_lines else last_out)
+        out['rc'] = rc; out['line'] = last[:200]
+        if last_out.startswith('{'):
+            try:
+                parsed = json.loads(last_out)
+                if isinstance(parsed, dict):
+                    if isinstance(parsed.get('missingRight'), str) and parsed['missingRight']: out['missing_right'] = parsed['missingRight'][:200]
+                    if parsed.get('pinned') is True: out['pinned'] = True
+            except Exception:
+                pass
         if rc != 0: out['error'] = 'rc=' + str(rc) + ' ' + out['line']
     return out
 def revert(e):
@@ -561,6 +572,11 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
     if (ports.post(`state-converge:${key}:${day}`, to, body) === null) return false;
     ports.mark(`card:${key}`, ports.at); actions.push(`card ${key} → ${to}`); return true;
   };
+  const cardOnce = (key: string, to: string, body: string): boolean => {
+    if (ports.sent[`card:${key}`]) return true;
+    if (ports.post(`state-converge:${key}:${day}`, to, body) === null) return false;
+    ports.mark(`card:${key}`, ports.at); actions.push(`card ${key} → ${to}`); return true;
+  };
   const ctxOf = (t: ConvergeTarget): Record<string, string> => ({ target: t.id, self: self.id, day });
   let quarantineLedger: LedgerEntry[] = [];
   try { if (existsSync(ledgerPath)) quarantineLedger = readFileSync(ledgerPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as LedgerEntry); } catch { quarantineLedger = []; }
@@ -587,17 +603,19 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
       } catch { actions.push(`quarantine approval unavailable ${t.id}:${it.id}`); }
     }
   };
-  const doFix = (t: ConvergeTarget, it: Item, f: Fix, kindTag: string): { ok: boolean; line: string } => {
+  const doFix = (t: ConvergeTarget, it: Item, f: Fix, kindTag: string): { ok: boolean; line: string; missingRight?: string; pinned?: boolean } => {
     const ctx = ctxOf(t);
     const fx: Fix = { ...f, ...(f.value !== undefined ? { value: fillT(f.value, ctx) } : {}), ...(f.argv ? { argv: f.argv.map(a => fillT(a, ctx)) } : {}), ...(f.revert ? { revert: f.revert.map(a => fillT(a, ctx)) } : {}) };
     const where = f.on === 'self' ? self : t;
     const r = call(where, { op: 'fix', fix: fx, stamp, tag: `${it.id} ${ports.at}` });
     const ok = !!r && !r.error;
     const line = r ? (s(r.error) || s(r.line) || 'ok') : 'target did not answer';
+    const missingRight = typeof r?.missing_right === 'string' && r.missing_right ? r.missing_right : undefined;
+    const pinned = r?.pinned === true;
     writeLedger({ at: ports.at, target: where.id, item: `${it.id}${kindTag}`, kind: fx.kind, text: fixText(fx, ctx), backup: (r?.backup as Array<[string, string]> | undefined) ?? [],
       prev: (r?.prev as string | null | undefined) ?? null, created: (r?.created as string | false | undefined) ?? false, ...(fx.var ? { var: fx.var } : {}), ...(fx.revert ? { revert: fx.revert } : {}), ok, line, applies: it.applies });
     actions.push(`${spec.action} ${t.id}:${it.id}${kindTag} ${ok ? 'ok' : 'failed'}`);
-    return { ok, line };
+    return { ok, line, ...(missingRight ? { missingRight } : {}), ...(pinned ? { pinned } : {}) };
   };
   const refCache = new Map<string, unknown>(); // an equals_on reference is read once per spawn
   const refOf = (e: NonNullable<Expect['equalsOn']>): unknown => {
@@ -629,7 +647,11 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
       if (late.has(i)) { push('not-measured', null, `no answer in ${spec.selfItemTimeoutSec} s, asked alone — no drift claimed`); continue; }
       if (it.sense.kind === 'dirs' && before.value === null) { push('deferred', null, 'directory scan not measured'); continue; }
       if (it.sense.kind === 'dirs') purgeQuarantine(t, it);
-      if (expectHolds(it.expect, before.value, other)) { push('ok', before.value, `${show(before.value)}`); continue; }
+      if (expectHolds(it.expect, before.value, other)) {
+        if (ports.sent[`card:${t.id}:${it.id}:missing-right`]) ports.mark(`card:${t.id}:${it.id}:missing-right`, '');
+        push('ok', before.value, `${show(before.value)}`);
+        continue;
+      }
       if (it.when && !gateOpen(t, it.when)) { push('ok', before.value, 'not applicable here (when)'); continue; }
       const drift = `${it.id} on ${t.id}: ${show(before.value)} (want ${JSON.stringify(it.expect).slice(0, 80)})`;
       if (!it.fix && it.sense.kind === 'dirs' && it.sense.owner_argv) {
@@ -662,8 +684,14 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
       if (!gateOpen(t, it.gate)) { push('deferred', before.value, `${drift} — gate closed (next spawn)`); continue; }
       ports.mark(mk, ports.at);
       const r = doFix(t, it, it.fix, '');
+      if (r.pinned) { push('not-measured', before.value, `${drift} — pinned (${r.line})`); continue; }
       const after = sense(t, fillSense(it.sense, ctxOf(t)));
       const okNow = r.ok && !!after && expectHolds(it.expect, after.value, other);
+      if (!okNow && r.missingRight) {
+        push('denied', after?.value ?? before.value, `${drift} — missing right: ${r.missingRight}`);
+        cardOnce(`${t.id}:${it.id}:missing-right`, spec.rights.decider.security, `[state-converge · missing right — incident opened] ${drift} · missing right: ${r.missingRight} · change «${text.slice(0, 120)}»`);
+        continue;
+      }
       if (!okNow) { push('fix-failed', after?.value ?? null, `${drift} — fix ${r.line}`); card(`${t.id}:${it.id}:failed`, spec.cardTo, `[state-converge · 수렴 실패] ${drift} · 변경 «${text.slice(0, 120)}» → ${r.line.slice(0, 160)} (백업·원장 ${ledgerPath}).`); continue; }
       let status: ItemStatus = 'converged'; let why = `${show(before.value)} → ${show(after!.value)}`;
       if (it.applies === 'next-restart') {

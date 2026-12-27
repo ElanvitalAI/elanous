@@ -85,6 +85,8 @@ describe('weaker test diff', () => {
     expect(read(patch('-expect(1).toBe(1);\n+expect(2).toBe(2);'))).toBeNull();
     expect(read(patch('-expect(1).toBe(1);'))).toBe('fewer test checks');
     expect(read(patch('-test("x", fn);\n+test.skip("x", fn);'))).toBe('added test skip');
+    expect(read(`diff --git a/test_sample.py b/test_sample.py\n--- a/test_sample.py\n+++ b/test_sample.py\n@@ -2,0 +3 @@\n+@unittest.skip("wip")\n`)).toBe('added test skip');
+    expect(read(`diff --git a/test_sample.py b/test_sample.py\n--- a/test_sample.py\n+++ b/test_sample.py\n@@ -2,0 +3 @@\n+@unittest.skipIf(True, "wip")\n`)).toBe('added test skip');
     expect(read(`diff --git a/a.test.ts b/a.test.ts\ndeleted file mode 100644\n--- a/a.test.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-test('x', fn);\n`)).toBe('deleted test file');
   });
   test('unknown, failed, empty, timeout and malformed are unreadable', () => {

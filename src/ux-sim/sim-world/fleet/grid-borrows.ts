@@ -15,9 +15,9 @@ import { plainWork } from './grid-work-envelope.js';
 const T0 = Date.parse('2026-12-24T00:00:00Z'), MIN = 60_000, CAP = 'cap-server';
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const green: CaptainPorts['see'] = async (_, e) => new Map(e.done.map(d => [d.id, { state: 'green', by: 'seen' }]));
-interface Body { readonly host: string; readonly goal: string; readonly at: number }
+export interface Body { readonly host: string; readonly goal: string; readonly at: number }
 
-export async function chunkOf(root: string, name: string, o: { /** bytes HQ takes of one piece; absent = this captain asks HQ to keep nothing */ keepMost?: number; pieces?: number; hosts?: number; want?: number; work?: (i: number) => WorkEnvelope; /** more files of the repository */ files?: Readonly<Record<string, string>>; see?: CaptainPorts['see']; retryChanges?: boolean; noTools?: string; full?: string; tries?: number; writes?: (e: WorkEnvelope, n: number) => Readonly<Record<string, string>>; beforeBody?: (goal: ReturnType<typeof goalOf>) => Promise<void>; reader?: CarryPorts['reader']; savePartLists?: CarryPorts['savePartLists']; place?: CarryPorts['place']; begin?: CarryPorts['begin']; /** this server gets the start commit only after twelve rounds */ behind?: string }) {
+export async function chunkOf(root: string, name: string, o: { /** bytes HQ takes of one piece; absent = this captain asks HQ to keep nothing */ keepMost?: number; pieces?: number; hosts?: number; want?: number; work?: (i: number) => WorkEnvelope; /** more files of the repository */ files?: Readonly<Record<string, string>>; see?: CaptainPorts['see']; retryChanges?: boolean; lesson?: (i: number) => { text: string; evidence: string } | undefined; noTools?: string; full?: string; tries?: number; writes?: (e: WorkEnvelope, n: number) => Readonly<Record<string, string>>; beforeBody?: (goal: ReturnType<typeof goalOf>) => Promise<void>; reader?: CarryPorts['reader']; savePartLists?: CarryPorts['savePartLists']; place?: CarryPorts['place']; begin?: CarryPorts['begin']; /** this server gets the start commit only after twelve rounds */ behind?: string }) {
   const at = join(root, name), dir = join(at, 'chunk'), ledger = join(at, 'loop-agents', 'fleet-conductor'), start = join(at, 'start');
   for (const d of [dir, ledger, join(start, 'src')]) mkdirSync(d, { recursive: true });
   git(start, 'init', '-q', '-b', 'main'); writeFileSync(join(start, 'src/list.ts'), 'export const n = 0;\n');
@@ -34,14 +34,14 @@ export async function chunkOf(root: string, name: string, o: { /** bytes HQ take
   const bodyOf = (host: string, goal: { id: string; goal: string; base: string }) => {
     const mine = work.filter(e => goal.goal.includes(envelopeId(e))), n = made++, branch = `body-${n}`, folder = join(at, `w-${n}`);
     git(repo(host), 'worktree', 'add', '-q', '-b', branch, folder, goal.base);
-    if (o.retryChanges) w.goals.push(goal.goal);
+    if (o.retryChanges || o.lesson) w.goals.push(goal.goal);
     for (const e of mine) {
       const files = o.writes?.(e, n) ?? { [`src/${/piece (\d+)/u.exec(e.do)![1]}.txt`]: `${host}\n${o.retryChanges ? `${n}\n` : ''}` };
       for (const [path, content] of Object.entries(files)) { mkdirSync(join(folder, path, '..'), { recursive: true }); writeFileSync(join(folder, path), content); }
     }
     git(folder, 'add', '-A'); git(folder, 'commit', '-qm', `work of ${mine.length}`);
-    const said = mine.map(e => [`GRID_RECEIPT ${envelopeId(e)}`, ...e.done.map(d => `${d.id} proven seen`), 'GRID_END'].join('\n')).join('\n');
-    return { id: goal.id, state: 'done', summary: `CODE ${branch} ${goal.base}..${git(folder, 'rev-parse', 'HEAD')}`, reply: said, answeredBy: [{ provider: 'codex', model: 'test-model' }] };
+    const said = mine.map(e => [`GRID_RECEIPT ${envelopeId(e)}`, ...e.done.map(d => `${d.id} proven seen`), ...(o.lesson?.(work.indexOf(e)) ? [`lesson ${JSON.stringify(o.lesson(work.indexOf(e)))}`] : []), 'GRID_END'].join('\n')).join('\n');
+    return { id: goal.id, state: 'done', sessionId: `maker-${goal.id}`, summary: `CODE ${branch} ${goal.base}..${git(folder, 'rev-parse', 'HEAD')}`, reply: said, answeredBy: [{ provider: 'codex', model: 'test-model' }] };
   };
   const policy = loadFleetConductorPolicy(), ports: Partial<ConductorPorts> = {
     clock: () => w.now, hosts: () => hosts.filter(h => !w.gone.has(h)), market: () => 'spot' as never, resourceRoom: (_h, _n, _b, b) => ({ cap: 8, left: Math.max(0, 8 - (b?.length ?? 0)), slots: 8 }),

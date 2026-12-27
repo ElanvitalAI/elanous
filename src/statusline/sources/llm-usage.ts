@@ -58,7 +58,7 @@ export const LLM_USAGE_STALE_MS = 600_000;
 // 출처: 대표 statusline.sh bg_refresh — a lock older than 300 s belongs to a dead refresher.
 export const LLM_USAGE_LOCK_STALE_MS = 300_000;
 // A refresh child that has not answered in this long is stopped (its lock is released with it).
-const REFRESH_CHILD_TIMEOUT_MS = 90_000;
+export const REFRESH_CHILD_TIMEOUT_MS = 90_000;
 // How often the TUI looks at the file (a stat; the read happens only when the file changed).
 const CHECK_INTERVAL_MS = 30_000;
 

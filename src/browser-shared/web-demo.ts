@@ -20,14 +20,15 @@ export const startDemo = `(() => {
     if (!event.isTrusted) return;
     const el = event.target.closest('button,a,input,textarea,[data-el]');
     if (!el) return;
-    const field = el.matches('input,textarea');
-    if (field && (!el.matches('textarea,input[type=text],input:not([type])') ||
+    const formField = el.matches('input,textarea');
+    const field = formField || el.isContentEditable;
+    if (field && ((formField && !el.matches('textarea,input[type=text],input:not([type])')) ||
         /(?:password|one-time-code|cc-)/i.test(el.getAttribute('autocomplete') || ''))) return stop();
     if (field && event.type === 'click') return;
     const target = el.getAttribute('data-el');
     if (!target || !/^[A-Za-z][\\w.-]*$/.test(target) ||
         document.querySelectorAll('[data-el="' + target + '"]').length !== 1 ||
-        (field && !el.matches('textarea,input[type=text],input:not([type])'))) return stop();
+        (formField && !el.matches('textarea,input[type=text],input:not([type])'))) return stop();
     const verb = field ? 'type' : 'click';
     if (field && steps.at(-1)?.verb === verb && steps.at(-1).target === target) return;
     if (steps.length >= ${maxSteps}) return stop();

@@ -1,15 +1,20 @@
-graph_id: land-machine-bundles
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: land-machine-bundles
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
-entry_node: publish
-terminal_nodes: [done, failed]
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ repair, hitl ] }
+entry: publish
+terminal: [ done, failed ]
 nodes:
-  - { node_id: publish, kind: agent, recipe: 'handler:bundle-publish', max_visits: 1 }
-  - { node_id: measure, kind: agent, recipe: 'handler:bundle-measure', max_visits: 1 }
-  - { node_id: settle, kind: agent, recipe: 'handler:bundle-settle', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: publish, type: agent, recipe: 'handler:bundle-publish', max_visits: 1 }
+  - { id: measure, type: agent, recipe: 'handler:bundle-measure', max_visits: 1 }
+  - { id: settle, type: agent, recipe: 'handler:bundle-settle', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: publish, on: outcome, map: { ok: measure, fail: failed } }
   - { from: measure, on: outcome, map: { ok: settle, fail: failed } }

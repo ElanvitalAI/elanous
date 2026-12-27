@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PROMISE-KEPT-DESKTOP-MAIN-BUNDLE-BUN-IMPORT
+    module: src/ux-sim/sim-world/desktop/PROMISE-KEPT-DESKTOP-MAIN-BUNDLE-BUN-IMPORT.ts
+    packages: [apps/desktop]

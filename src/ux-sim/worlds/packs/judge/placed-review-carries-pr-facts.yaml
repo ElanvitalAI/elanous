@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: PLACED-REVIEW-CARRIES-PR-FACTS
+    module: src/ux-sim/sim-world/judge/placed-review-carries-pr-facts.ts

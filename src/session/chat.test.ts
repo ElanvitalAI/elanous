@@ -16,6 +16,7 @@ import { compactSessionHistory } from './compact-session.js';
 import { appendMessage, createSession, loadSession, rewriteSessionMessages } from './index.js';
 import { resetAutoCompactStateForTest } from '../compact/auto-state.js';
 import { TurnSilentFailureError } from './turn-silent-failure.js';
+import { CHART_BLOCK_GUIDE } from '../ui/chart-spec.js';
 import type { CompactProvider } from '../compact/provider.js';
 import type { ChatAutoCompactConfig } from '../user-config/chat.js';
 
@@ -605,8 +606,10 @@ describe('session chat child context composition', () => {
       components: Record<string, { inputBytes: number; includedBytes: number; truncated: boolean }>;
     };
     expect(composition.profile).toBe('default');
-    expect(composition.components.systemPrompt.inputBytes).toBe(Buffer.byteLength('base prompt'));
-    expect(composition.components.systemPrompt.includedBytes).toBe(Buffer.byteLength('base prompt'));
+    // A terminal session's prompt also carries what the terminal draws.
+    const terminalPrompt = `base prompt\n\n${CHART_BLOCK_GUIDE}`;
+    expect(composition.components.systemPrompt.inputBytes).toBe(Buffer.byteLength(terminalPrompt));
+    expect(composition.components.systemPrompt.includedBytes).toBe(Buffer.byteLength(terminalPrompt));
     expect(composition.components.systemPrompt.truncated).toBe(false);
     expect(composition.components.toolSchemas.inputBytes).toBe(Buffer.byteLength(JSON.stringify([readTool])));
     expect(composition.components.toolSchemas.truncated).toBe(false);

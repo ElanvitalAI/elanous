@@ -1,7 +1,7 @@
 import { parse } from 'yaml';
 import type { CheckpointRow } from '../kit/fleet-conductor/spot-checkpoint-hq.js';
 import type { GoalRow } from '../kit/fleet-conductor/graph-nodes.js';
-import { existsSync, readdirSync, rmSync, watch, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, statSync, watch, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 export type SpotSignal = 'park' | 'rebalance' | 'interrupt';
 /** `until` = the drain ends by itself then (advice the machine passed on). */
@@ -91,6 +91,17 @@ export function parkedServer(root: string, host: string, now: number): void {
 export function endPark(root: string, host: string): void {
   if (lastDrain(root, host)?.signal === 'park') rmSync(path(root, host), { force: true });
 }
+/** HQ's own word that a spot leaves, when the spot stayed after all and nobody has tried again for `quietMs`. The word shut it to new work for good:
+ *  on 12-25 two of 20 spots had stood so for 28 hours, paid and empty. Every try writes the file, so its time is the last one. The cloud's word stays. */
+export function endStaleLeave(root: string, host: string, now: number, quietMs: number): boolean {
+  const row = lastDrain(root, host);
+  if (row?.signal !== 'interrupt' || !row.voluntary || row.until !== undefined) return false;
+  try {
+    if (now - Math.max(row.at, statSync(path(root, host)).mtimeMs) < quietMs) return false;
+    rmSync(path(root, host));
+    return true;
+  } catch { return false; }
+}
 export interface HealSpotDeps {
   goingAwayDir?: string;
   reserve?: (host: string, reason: string) => void;
@@ -161,10 +172,11 @@ export async function drainSpotJobs(root: string, host: string, now: number,
   const dir = conductor?.dir ?? join(root, 'loop-agents', 'fleet-conductor');
   const state = fleet.ledgerReadState({ dir });
   if (state !== 'ok') return !active && state === 'absent';
+  // A card waits for a person, not for this machine: its commits go to HQ when the machine is asked before it is deleted (12-24: one card held a spot for a day).
   const busy = () => {
     const ledger = fleet.readLedger({ dir });
     return Object.values(ledger.batches).some(b => b.host === host && b.state === 'placed')
-      || Object.values(ledger.goals).some(g => g.ship?.host === host && !g.ship.pr && (g.status === 'ship' || g.cls === 'hq-ship'))
+      || Object.values(ledger.goals).some(g => g.ship?.host === host && !g.ship.pr && (g.status === 'ship' || g.cls === 'hq-ship' && g.status !== 'carded'))
       || Object.values(ledger.pregates).some(r => r.host === host && r.state === 'running');
   };
   if (!busy()) return !active;

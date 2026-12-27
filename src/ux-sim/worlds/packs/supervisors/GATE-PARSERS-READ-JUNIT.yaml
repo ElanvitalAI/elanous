@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GATE-PARSERS-READ-JUNIT, module: src/ux-sim/sim-world/supervisors/GATE-PARSERS-READ-JUNIT.ts }

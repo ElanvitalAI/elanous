@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONDUCTOR-LEDGER-TRIM-REOPENED": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CONDUCTOR-LEDGER-TRIM (this PR)",
+      "reason": "A goal that comes back has its text and contract byte for byte; a lost file is no text, never an empty one"
+    }
+  }
+}

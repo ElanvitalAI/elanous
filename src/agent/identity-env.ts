@@ -20,6 +20,7 @@
 
 import { debug } from '../debug/log.js';
 import { getCapturedEnv, capturedEnvAvailable } from '../shell-env-bootstrap.js';
+import { withoutVaultKeys } from '../nexus/boot-vault-keys.js';
 import { resolveCurrentInstance } from '../instance/current.js';
 export { stateDirSourceForChild } from '../instance/state-dir-source.js';
 
@@ -178,7 +179,11 @@ export function buildPtyEnv(
   env: NodeJS.ProcessEnv = process.env,
   opts: { readonly unset?: readonly string[] } = {},
 ): Record<string, string> {
-  const captured = getCapturedEnv();
+  // A fallback capture is the live process environment, which can contain keys
+  // hydrated from the vault. Do not give those to an interactive shell: its
+  // own startup files and explicit exports remain authoritative.
+  const capturedEnv = getCapturedEnv();
+  const captured = capturedEnv === process.env ? withoutVaultKeys(capturedEnv) as Record<string, string> : capturedEnv;
   const identity = identityEnv(env);
   let fallbackStateDir: string | undefined;
   // ⛔⭐⭐ **딱지는 「없을 때 붙인다」가 아니라 「파생이면 붙인다」다**(자기치유 · 2026-08-19).

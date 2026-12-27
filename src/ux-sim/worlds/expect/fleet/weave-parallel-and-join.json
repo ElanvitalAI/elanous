@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-PARALLEL-AND-JOIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Weave branches overlap, join after both, preserve shipped branch shapes and route failure."
+    }
+  }
+}

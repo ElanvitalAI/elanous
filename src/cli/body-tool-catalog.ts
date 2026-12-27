@@ -2,6 +2,7 @@
 // external tools retain their existing browser door and MCP grant checks.
 import { buildCliAgentTools, withConfiguredWebSearch } from './agent-cli.js';
 import { browserGroup } from '../mcp/browser-group.js';
+import { withoutPerson } from '../mcp/call-approval.js';
 import { bootstrapMcpProxyRuntimes } from '../tool-runtime/mcp-proxy-bootstrap.js';
 import { dispatchToolByName, listToolRuntimes } from '../tool-runtime/registry.js';
 import type { UserConfig } from '../user-config.js';
@@ -37,7 +38,7 @@ export function buildBodyToolCatalog(cfg: UserConfig, cwd: string, options: Body
   return { ...built, specs, dispatch: async (name, args, context) => {
     const signal = context?.signal ?? options.signal;
     if (signal?.aborted) throw new Error('Body tool call cancelled');
-    if (external.has(name)) return dispatchToolByName(external.get(name)!, args, { surface: 'tui', signal });
+    if (external.has(name)) return withoutPerson(() => dispatchToolByName(external.get(name)!, args, { surface: 'tui', signal }));
     if (name !== browserGroup.name) return built.dispatch(name, args, { signal });
     if (options.browserDispatch) return options.browserDispatch(name, args, { signal });
     const { handleMcpRequest } = await import('../mcp/server.js');

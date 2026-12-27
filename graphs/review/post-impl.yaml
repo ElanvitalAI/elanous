@@ -8,29 +8,35 @@
 #   clean      — the judge would sign on the criterion
 #   untrusted  — the judge LLM could not judge (it would sign on the baseline) → one evidence line on the cell
 # Called by: implement-loop node `post-impl` (after the first gate) · graphs/triggers/dev-review-post-impl.yaml (first pregate).
-graph_id: post-impl
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: post-impl
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [cell, criterion, pr, head, facts]
-  outputs: [judge_prediction, pr_comment]
-  exits: [clean, rejected, fix, untrusted]
-entry_node: check
-terminal_nodes: [clean, rejected, fix, untrusted]
+  inputs: [ cell, criterion, pr, head, facts ]
+  outputs: [ judge_prediction, pr_comment ]
+  exits: [ clean, rejected, fix, untrusted ]
+entry: check
+terminal: [ clean, rejected, fix, untrusted ]
 nodes:
-  - node_id: check
-    kind: judge
+  - id: check
+    type: judge
     recipe: 'handler:dev-review-post-check'
     max_visits: 1
-    contract: { inputs: [cell, criterion, pr, head, facts], tools: read-only, outputs: [judge_prediction, pr_comment] }
-  - node_id: record
-    kind: agent
+    contract: { inputs: [ cell, criterion, pr, head, facts ], tools: read-only, outputs: [ judge_prediction, pr_comment ] }
+  - id: record
+    type: agent
     recipe: 'handler:dev-review-record-post'
     max_visits: 1
-    contract: { inputs: [judge_prediction, pr_comment], tools: checklist-write, outputs: [judge_prediction, pr_comment] }
-  - { node_id: clean, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: rejected, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: fix, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: untrusted, kind: gate, recipe: none, max_visits: 1 }
+    contract: { inputs: [ judge_prediction, pr_comment ], tools: checklist-write, outputs: [ judge_prediction, pr_comment ] }
+  - { id: clean, type: gate, max_visits: 1 }
+  - { id: rejected, type: gate, max_visits: 1 }
+  - { id: fix, type: gate, max_visits: 1 }
+  - { id: untrusted, type: gate, max_visits: 1 }
 edges:
   - { from: check, on: outcome, map: { clean: record, rejected: record, fix: record, untrusted: record, fail: record, error: record } }
   - { from: record, on: outcome, map: { clean: clean, rejected: rejected, fix: fix, untrusted: untrusted, fail: untrusted, error: untrusted } }

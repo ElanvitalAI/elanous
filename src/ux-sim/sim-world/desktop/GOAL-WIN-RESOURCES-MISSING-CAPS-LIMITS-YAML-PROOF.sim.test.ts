@@ -8,7 +8,7 @@ for (const seed of [1, 2]) {
     const recorder = { event() {} } as unknown as SimWorldScenarioContext['recorder'];
     expect(await scenario.run({
       world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed, universeRoot: '',
-      random: () => 0, device: () => { throw new Error('Unexpected device'); }, recorder,
+      random: () => 0, device: () => { throw new Error('Unexpected device'); }, readProduct: () => { throw new Error('Unexpected product read'); }, recorder,
     })).toEqual({ ok: true });
   });
 }

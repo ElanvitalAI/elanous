@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BASH-CALLER-LIMIT-KEEPS-FLOOR": {
+      "expect": "green",
+      "reason": "Caller defaultTimeoutMs and maxTimeoutMs must preserve the work-limits.yaml floor on real dispatchBash.",
+      "greenSince": "BASH-CALLER-LIMIT-KEEPS-FLOOR"
+    }
+  }
+}

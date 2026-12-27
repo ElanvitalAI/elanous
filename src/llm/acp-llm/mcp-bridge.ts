@@ -31,6 +31,13 @@ export const ACP_LLM_MCP_SERVER_NAME = 'elanous';
 /** Env var that carries the route token to the stdio relay (never on argv). */
 export const ACP_LLM_RELAY_TOKEN_ENV = 'ELANOUS_ACP_LLM_MCP_TOKEN';
 
+/** TOOL-UPDATE-PLAN-NOT-CALLABLE: expose `UpdatePlan` whenever `update_plan` is provided and no explicit `UpdatePlan` is registered. */
+export function withAcpMcpToolAliases(tools: readonly LLMToolSpec[]): readonly LLMToolSpec[] {
+  const updatePlan = tools.find((t) => t.name === 'update_plan');
+  if (!updatePlan || tools.some((t) => t.name === 'UpdatePlan')) return tools;
+  return [...tools, { ...updatePlan, name: 'UpdatePlan' }];
+}
+
 export type McpTransport = 'http' | 'stdio';
 
 /** One tool call the agent made through the bridge. Answer it exactly once. */
@@ -138,7 +145,7 @@ export class AcpLlmMcpBridge {
     const bridge = this;
     const route: RouteState = {
       token,
-      tools,
+      tools: withAcpMcpToolAliases(tools),
       onCall: null,
       openCalls: new Map(),
       get open() { return this.openCalls; },

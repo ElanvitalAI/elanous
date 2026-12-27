@@ -182,3 +182,12 @@ test('a native cell view outside the content is an overflow; a cell under the fu
     { antigen: 'layout.panel-overflow', cause: 'outside-content', evidence: [`cell.files ${JSON.stringify({ ...browser, x: 1 })}`] },
   ]);
 });
+
+test('odd grid dimensions share pixel edges without overlap or overflow', () => {
+  let s = defaultCellState(policy, mint());
+  for (let i = 0; i < 3; i++) s = openCell(s, { id: `odd-${i}`, kind: 'terminal' }, policy);
+  const l = cellLayout(policy, toggleGrid(s), 1201, 801, { sidebar: false });
+  expect(l.slots.map(({ x, y, w, h }) => [x, y, w, h])).toEqual([
+    [0, 0, 601, 401], [601, 0, 600, 401], [0, 401, 601, 400], [601, 401, 600, 400],
+  ]);
+});

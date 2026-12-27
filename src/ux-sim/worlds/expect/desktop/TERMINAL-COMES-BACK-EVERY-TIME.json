@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-COMES-BACK-EVERY-TIME": {
+      "expect": "green",
+      "greenSince": "2026-12-24 TERMINAL-COMES-BACK-EVERY-TIME",
+      "reason": "Ten restarts of the background service, five open terminals: each page asks again by itself on its own back-off and gets its prompt back on every restart; the person-closed terminal is not resurrected by any of the later restarts."
+    }
+  }
+}

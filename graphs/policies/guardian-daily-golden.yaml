@@ -6,10 +6,8 @@ duty: daily-golden-no-remnants
 owner: guardian
 schedule: { cron: "10 5 * * *", tz: Asia/Seoul }   # once a day, after the 04:40 full backup; before the 06:00 release (hq role: graphs/triggers/hq-golden-daily.yaml)
 
-# The three windows (대표 14:11)
+# Retention (대표 14:11 · disk_idle_days and remnant_snapshot_days removed until a sweeper reads them)
 retention:
-  disk_idle_days: 0   # 대표 14:28 정리된 머신 = 즉시 삭제 (사다리는 hq 예외만)          # unattached disk / disk of a stopped VM kept this long after last use (lastDetach | lastStop)
-  remnant_snapshot_days: 0   # 대표 14:28 잔재 스냅샷 남기지 않음   # the snapshot taken at day 3 lives this long, then is deleted (label delete_after)
   golden_keep_last_n: 3      # daily golden images per role family; older ones deleted (only if not referenced)
 
 clouds:

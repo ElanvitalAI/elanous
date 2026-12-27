@@ -37,8 +37,8 @@ export function createChildWorkspaceLadder(git: CapsuleGit, clone: CloneTree = c
   };
   return {
     receipts,
-    git(cwd: string, args: readonly string[], timeout?: number) {
-      const result = git(cwd, args, timeout);
+    git(cwd: string, args: readonly string[], timeout?: number, env?: Readonly<Record<string, string>>) {
+      const result = git(cwd, args, timeout, env);
       if (args[0] === 'worktree' && args[1] === 'remove') {
         const path = args.at(-1)!;
         receipts.delete(path);

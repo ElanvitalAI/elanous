@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FAILURE-INBOX-ONE-CELL-PER-CAUSE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "One open failure row and one FU-RECOVERY cell per cause (count=3 across batches/workers, latest evidence), while distinct servers, failure kinds, and messages stay separate with count=1."
+    }
+  }
+}

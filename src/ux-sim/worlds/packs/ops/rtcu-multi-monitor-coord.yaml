@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-MULTI-MONITOR-COORD
+    module: src/ux-sim/sim-world/ops/rtcu-multi-monitor-coord.ts
+    packages: [apps/desktop]

@@ -5,12 +5,13 @@
 // only · re-export · dynamic — Bun's own import scanner) must sit under a path that node archives, and every relative import must resolve
 // to a file. A guard that grows an import outside the list (or one that does not resolve) fails here (pregate), not at the merge.
 import { expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { archivedPaths, mainSrcEntries, relativeClosure, outside, type Files } from './archive-deps.js';
 
 const ROOT = resolve(import.meta.dir, '../..');
-const graph = readFileSync(join(ROOT, 'graphs/ops/direct-land.yaml'), 'utf8');
+const graph = oldFormText(readFileSync(join(ROOT, 'graphs/ops/direct-land.yaml'), 'utf8'), join(ROOT, 'graphs/ops/direct-land.yaml'));
 const disk: Files = { exists: p => existsSync(join(ROOT, p)), read: p => readFileSync(join(ROOT, p), 'utf8') };
 
 test('direct-land fetch-main archives every module its main-src guards import · every relative import resolves (LAND-GUARD-ARCHIVE-DEPS)', () => {

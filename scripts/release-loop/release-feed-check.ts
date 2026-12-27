@@ -18,7 +18,9 @@ export async function checkReleaseFeed(version?: string, given?: FeedPolicy, get
   const digest = async (path: string, algorithm: string, encoding: 'hex' | 'base64') => {
     const reader = (await read(path, true)).body?.getReader(), hash = createHash(algorithm);
     if (!reader) throw Error('Feed check RED: empty artifact');
-    for (;;) { const { value, done } = await reader.read(); if (done) break; hash.update(value); }
+    let bytes = 0;
+    for (;;) { const { value, done } = await reader.read(); if (done) break; bytes += value.byteLength; hash.update(value); }
+    if (!bytes) throw Error('Feed check RED: empty artifact');
     return hash.digest(encoding);
   };
   const pointer = verifiedFeedPointer(await (await read('pointer.json')).json(), keys);

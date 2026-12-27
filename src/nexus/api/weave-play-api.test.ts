@@ -1,3 +1,4 @@
+import { publishGraphVersion } from '../../graph-runner/graph-publish.js';
 import { loadChaosCatalog } from '../../kit/chaos-drill/catalog';
 import { drillLedgerPath, readDrillLedger } from '../../kit/chaos-drill/executor';
 import { afterAll, describe, expect, test } from 'bun:test';
@@ -116,4 +117,29 @@ describe('weave-play door', () => {
     expect((await call('POST', p, root, {})).status).toBe(404);
     expect((await call('GET', WEAVE_PLAY_ROUTES.get('weave-play-demo', 'play-none'), root)).status).toBe(404);
   });
+});
+
+test('comparison selects published versions and refuses absent or ambiguous boards', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'weave-play-board-')); roots.push(root);
+  const file = join(root, 'board.yaml');
+  const goodYaml = yaml.replace('ok: approve-post, fail: done', 'ok: done, fail: done');
+  const badYaml = goodYaml.replace('ok: done, fail: done', 'ok: failed, fail: done');
+  writeFileSync(file, badYaml);
+  expect(publishGraphVersion({ graphFile: file, version: '1.0.0', root }).ok).toBe(true);
+  writeFileSync(file, goodYaml);
+  const current = publishGraphVersion({ graphFile: file, version: '2.0.0', root });
+  expect(current.ok).toBe(true);
+  const set = { name: 'good', llm: 'stub', trigger: { url: 'https://example.test/post/1', text: 'example' } };
+  const path = WEAVE_PLAY_ROUTES.compare('weave-play-demo');
+  const ask = { a: { version: '1.0.0', set }, b: { version: 'active', set }, seeds: [7], edgeCount: 1 };
+  const first = await call('POST', path, root, ask);
+  expect(first.status).toBe(200);
+  expect(first.json.result).toMatchObject({ schema: 'simkit-ab@1', verdict: 'b-better' });
+  expect((await call('POST', path, root, { ...ask, a: { version: 'missing', set } })).status).toBe(404);
+  expect((await call('POST', path, root, { ...ask, a: { version: '../outside', set } })).status).toBe(400);
+  expect((await call('POST', path, root, { ...ask, a: { version: 'active', yaml: goodYaml, set } })).status).toBe(400);
+  expect((await call('POST', path, root, { ...ask, seeds: [] })).status).toBe(400);
+  if (!current.ok) throw new Error(current.error);
+  rmSync(current.active.snapshotPath);
+  expect((await call('POST', path, root, ask)).status).toBe(500);
 });

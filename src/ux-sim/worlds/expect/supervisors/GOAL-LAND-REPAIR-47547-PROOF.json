@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47547-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-47547-PROOF",
+      "reason": "PR #47547 landing proof: runs land/SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE — an LLM merge that drops, rewrites or moves PR lines is refused with the author card; a blank line the PR and main both add never blocks a kept resolution; the guardian pack registration is green."
+    }
+  }
+}

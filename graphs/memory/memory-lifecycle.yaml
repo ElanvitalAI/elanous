@@ -1,20 +1,25 @@
-graph_id: memory-lifecycle
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: memory-lifecycle
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 phases:
-  deny: [hard-rehearsal, gate-window, release-window]
-entry_node: phase-guard
-terminal_nodes: [done, failed]
+  deny: [ hard-rehearsal, gate-window, release-window ]
+entry: phase-guard
+terminal: [ done, failed ]
 loop:
   trigger:
     cron: '30 0 * * *'
-    events: [memory.signal.batch]
+    events: [ memory.signal.batch ]
 nodes:
-  - { node_id: phase-guard, kind: agent, recipe: 'cmd:phase-guard', max_visits: 1 }
-  - { node_id: run, kind: agent, recipe: 'cmd:run', max_visits: 1 }
-  - { node_id: verify-effect, kind: agent, recipe: 'cmd:verify-effect', max_visits: 1 }
-  - { node_id: record, kind: agent, recipe: 'cmd:record', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: phase-guard, type: agent, recipe: 'cmd:phase-guard', max_visits: 1 }
+  - { id: run, type: agent, recipe: 'cmd:run', max_visits: 1 }
+  - { id: verify-effect, type: agent, recipe: 'cmd:verify-effect', max_visits: 1 }
+  - { id: record, type: agent, recipe: 'cmd:record', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - from: phase-guard
     on: outcome

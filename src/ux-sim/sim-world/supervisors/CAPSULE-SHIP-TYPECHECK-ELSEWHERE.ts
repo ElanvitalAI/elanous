@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { checkShipHead, installCapsulePush, pushFeedback } from '../../../worker/capsule-pre-push.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
-function runHandOver(root: string, env: Readonly<Record<string, string>>, ratchet: 'green' | 'red') {
+function runHandOver(root: string, env: Readonly<Record<string, string>>, ratchet: 'green' | 'red', missingDeps = false) {
   const cwd = join(root, 'tree');
   const remote = join(root, 'origin.git');
   const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -15,6 +15,7 @@ function runHandOver(root: string, env: Readonly<Record<string, string>>, ratche
   git('remote', 'add', 'origin', remote);
   git('config', 'user.name', 'SimKit');
   git('config', 'user.email', 'simkit@example.invalid');
+  if (missingDeps) writeFileSync(join(cwd, 'bun.lock'), 'not-a-valid-lockfile\n');
   writeFileSync(join(cwd, 'scripts/ci-typecheck-changed.ts'), `console.error('no-free-slot'); process.exit(1);\n`);
   writeFileSync(join(cwd, 'scripts/ci-isolation-hardcode-gate.ts'), `process.exit(${ratchet === 'red' ? 1 : 0});\n`);
   for (const f of ['scripts/ratchets/always-ratchets.test.ts', 'test/rules-contract.test.ts']) {
@@ -56,12 +57,14 @@ function runHandOver(root: string, env: Readonly<Record<string, string>>, ratche
 
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const noRoom = runHandOver(join(ctx.universeRoot, 'no-room'), { ELANOUS_CAPSULE_TYPECHECK: 'pregate' }, 'green');
+  const noRoomMissingDeps = runHandOver(join(ctx.universeRoot, 'no-room-missing-deps'), { ELANOUS_CAPSULE_TYPECHECK: 'pregate' }, 'green', true);
   const noRoomRedRule = runHandOver(join(ctx.universeRoot, 'no-room-red-rule'), { ELANOUS_CAPSULE_TYPECHECK: 'pregate' }, 'red');
   const room = runHandOver(join(ctx.universeRoot, 'room'), {}, 'green');
 
-  const got = { noRoom, noRoomRedRule, room };
+  const got = { noRoom, noRoomMissingDeps, noRoomRedRule, room };
   const want = {
     noRoom: { handed: true, pushed: false, typecheckPassed: false, feedbackKind: null },
+    noRoomMissingDeps: { handed: true, pushed: false, typecheckPassed: false, feedbackKind: null },
     noRoomRedRule: { handed: false, pushed: false, typecheckPassed: false, feedbackKind: 'harvest-autopsy' },
     room: { handed: false, pushed: false, typecheckPassed: false, feedbackKind: 'pre-push-tsc-red' },
   };

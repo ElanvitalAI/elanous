@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CUSTOMER-PACKAGE-WITHOUT-TEST-WORLDS": {
+      "expect": "green",
+      "reason": "CUSTOMER-PACKAGE-WITHOUT-TEST-WORLDS: customer release packages exclude src/ux-sim/worlds while internal server packages preserve them for eln sim run.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

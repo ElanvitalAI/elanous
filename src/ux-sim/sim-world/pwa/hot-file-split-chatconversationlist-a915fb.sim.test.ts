@@ -14,6 +14,7 @@ test('the rendered chat list row keeps a title-less first line and «5m ago» on
   const outcome = await scene.run({
     ...world, scenarioId: scene.id, universeRoot: 'pwa-chat-list-row', recorder, random: () => 0.5,
     device: (id) => { throw new Error(`Unexpected device: ${id}`); },
+    readProduct: () => { throw new Error('Unexpected product read'); },
   });
   expect(outcome).toEqual({ ok: true });
   recorder.finalize({ ...world, scenario: scene.id, expected: 'green', actual: 'pass', verdict: 'pass', diffFirstLine: null, observedReason: null });

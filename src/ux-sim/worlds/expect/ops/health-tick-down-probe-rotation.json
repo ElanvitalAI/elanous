@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HEALTH-TICK-DOWN-PROBE-ROTATION": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Returning host gets a follow-up before the next rotation"
+    }
+  }
+}

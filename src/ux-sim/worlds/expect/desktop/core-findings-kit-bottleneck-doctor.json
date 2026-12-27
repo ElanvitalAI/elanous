@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CORE-FINDINGS-KIT-BOTTLENECK-DOCTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDINGS-KIT-BOTTLENECK-DOCTOR",
+      "reason": "Doctor phase target, disk ownership and both ledger gate consumers follow their live inputs."
+    }
+  }
+}

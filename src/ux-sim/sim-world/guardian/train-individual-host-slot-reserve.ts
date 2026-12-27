@@ -35,6 +35,7 @@ export async function replay(ctx: SimWorldScenarioContext, capacities: readonly 
   const reservationAtDispatch: number[] = [];
   let checksStarted = 0;
   let checksStartedAtFirstReturn = 0;
+  let sentAfterFirstReturn = 0;
   const now = 1_000_000;
   const lane = individualLane({
     now: () => now, ledger: () => {},
@@ -50,6 +51,7 @@ export async function replay(ctx: SimWorldScenarioContext, capacities: readonly 
           execute: async (_cmd, args) => {
             const host = args[args.indexOf('--hosts') + 1]!;
             dispatches.push(host);
+            if (checksStartedAtFirstReturn) sentAfterFirstReturn++;
             reservationAtDispatch.push(reserve.inFlight(host));
             active[host] = (active[host] ?? 0) + 1;
             peak[host] = Math.max(peak[host] ?? 0, active[host]!);
@@ -109,22 +111,24 @@ export async function replay(ctx: SimWorldScenarioContext, capacities: readonly 
     for (const release of held) release();
     throws.push({ host, thrown, dispatched, acquired: held.length, afterRelease: reserve.inFlight(host) });
   }
-  return { selected: selected.length, landed: result.landed.length, dispatches, peak, active, probeCalls, checksStarted, checksStartedAtFirstReturn, reservationAtDispatch, reservationsAfter, room, throws };
+  return { selected: selected.length, landed: result.landed.length, dispatches, peak, active, probeCalls, checksStarted, checksStartedAtFirstReturn, sentAfterFirstReturn, reservationAtDispatch, reservationsAfter, room, throws };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'TRAIN-INDIVIDUAL-HOST-SLOT-RESERVE',
   title: 'Individual train checks respect measured host slots',
   async run(ctx) {
-    const one = await replay(ctx, [4]);
-    const two = await replay(ctx, [2, 2]);
+    const one = await replay(ctx, [4], true, true);
+    const two = await replay(ctx, [2, 2], true, true);
     const noMirror = await replay(ctx, [4], false);
-    const uneven = await replay(ctx, [1, 7]);
+    const uneven = await replay(ctx, [1, 7], true, true);
     ctx.recorder.event('individual.host-slots', { one, two, noMirror, uneven });
     const checks: { label: string; expected: unknown; observed: unknown }[] = [];
     const equal = (label: string, expected: unknown, observed: unknown) => {
       if (JSON.stringify(expected) !== JSON.stringify(observed)) checks.push({ label, expected, observed });
     };
+    // Four slots and eight cars: the other four find no slot at first and can leave only after a check came back.
+    equal('E1 cars that found no slot at first and left after one came free', 4, one.sentAfterFirstReturn);
     for (const [name, run, caps] of [['one', one, [4]], ['two', two, [2, 2]]] as const) {
       // U1: the exported individualLane starts all eight real runShard checks before any return.
       equal('whole result', [8, 8], [run.checksStarted, run.checksStartedAtFirstReturn]);
@@ -140,9 +144,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       equal(`E1 slot questions sent to each server in one round (${name})`, caps.map(() => 1), caps.map((_, i) => run.probeCalls[`spot-${i}`]));
       equal(`E1 ${name} reserved at each dispatch`, 8, run.reservationAtDispatch.filter(n => n > 0).length);
       equal(`E1 ${name} active after return`, caps.map(() => 0), caps.map((_, i) => run.active[`spot-${i}`]));
+      for (const [i, cap] of caps.entries()) {
+        const host = `spot-${i}`;
+        const room = run.room[i];
+        const thrown = run.throws[i];
+        equal(`E1 ${name} ${host} full capacity reacquired and released`, [host, cap, cap, false, 0], room ? [room.host, room.acquired, room.held, room.extraAccepted, room.afterRelease] : null);
+        equal(`E1 ${name} ${host} throwing shard releases slot`, [host, host, 'simulated check failure', cap, 0], thrown ? [thrown.host, thrown.dispatched, thrown.thrown, thrown.acquired, thrown.afterRelease] : null);
+      }
     }
     // Half of the cars name the server with one slot first; the other server has room for all of them.
     equal('E1 cars being checked before any came back, on a server with 1 slot and one with 7', [1, 7], [uneven.peak['spot-0'], uneven.peak['spot-1']]);
+    for (const [i, cap] of [1, 7].entries()) {
+      const host = `spot-${i}`;
+      const room = uneven.room[i];
+      equal(`E1 uneven ${host} full capacity reacquired and released`, [host, cap, cap, false, 0], room ? [room.host, room.acquired, room.held, room.extraAccepted, room.afterRelease] : null);
+    }
     equal('whole result', [8, 0, 0, 0], [noMirror.selected, noMirror.landed, noMirror.dispatches.length, Object.keys(noMirror.probeCalls).length]);
     if (checks.length) {
       const ordered = [...checks].sort((a, b) => Number(a.label === 'whole result') - Number(b.label === 'whole result'));

@@ -24,9 +24,9 @@ test('recipes register each new RLA response node without changing release-loop 
 
 test('mutating response actions are plan-only until matching approval is in graph node input', () => {
   const action = 'rla-cloud-join';
-  const plan = planHandResponseAction(action, context(action, { host: 'aws1' }), { ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools' });
+  const plan = planHandResponseAction(action, context(action, { host: 'aws1' }), { NODE_ENV: 'test', ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools' });
   expect(plan).toMatchObject({ command: 'zsh', args: ['/hq/op-tools/cloud-join.sh', 'aws1', '--dry-run'], mutatesState: true, approved: false });
-  const applied = planHandResponseAction(action, context(action, approved(action, { host: 'aws1' })), { ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools' });
+  const applied = planHandResponseAction(action, context(action, approved(action, { host: 'aws1' })), { NODE_ENV: 'test', ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools' });
   expect(applied).toMatchObject({ command: 'zsh', args: ['/hq/op-tools/cloud-join.sh', 'aws1'], mutatesState: true, approved: true });
 });
 
@@ -52,7 +52,7 @@ test('cut-append uses the release graph input and is dry-run until explicitly ap
 test('worker restart uses the named K-OP-147 script path and bounded worker environment', () => {
   const plan = planHandResponseAction('rla-train-worker-restart', context('rla-train-worker-restart', approved('rla-train-worker-restart', {
     host: 'aws1', slot: '2', stopAt: '202611080700',
-  })), { ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools' });
+  })), { NODE_ENV: 'test', ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools' });
   expect(plan.command).toBe('perl');
   expect(plan.args).toEqual(['-e', 'setpgrp(0,0); exec @ARGV', 'zsh', '/hq/op-tools/train-auto-loop.sh']);
   expect(plan).toMatchObject({ detached: true });
@@ -62,7 +62,7 @@ test('worker restart uses the named K-OP-147 script path and bounded worker envi
 test('rehearsal retry preserves the failed stamp under a reason suffix before ticking', () => {
   const plan = planHandResponseAction('rla-rehearsal-retry', context('rla-rehearsal-retry', approved('rla-rehearsal-retry', {
     version: '0.3.7', step: 'hard-5h', reason: 'pod-member-missing',
-  })), { ELANOUS_STATE_DIR: '/tmp/test-state' });
+  })), { NODE_ENV: 'test', ELANOUS_STATE_DIR: '/tmp/test-state' });
   expect(plan.archiveStamp).toEqual({
     source: '/tmp/test-state/release/0.3.7/rehearsal/hard-5h.json',
     destination: '/tmp/test-state/release/0.3.7/rehearsal/hard-5h.json.pod-member-missing',
@@ -72,7 +72,7 @@ test('rehearsal retry preserves the failed stamp under a reason suffix before ti
 
 test('rehearsal retry restores its archived stamp when the tick fails', async () => {
   const action = 'rla-rehearsal-retry';
-  const env = { ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action, approved(action, {
+  const env = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action, approved(action, {
     version: '0.3.7', step: 'hard-5h', reason: 'pod-member-missing',
   }))), ELANOUS_STATE_DIR: '/tmp/test-state' };
   let restored: [string, string] | undefined;
@@ -229,7 +229,7 @@ test('simulation injects every command and never calls the real process runner',
   console.log = (line?: unknown) => outputs.push(String(line ?? ''));
   try {
     for (const [action, nodeInput] of actions) {
-      const env = { ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action, nodeInput)), ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools', ELANOUS_STATE_DIR: '/tmp/state' };
+      const env = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action, nodeInput)), ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools', ELANOUS_STATE_DIR: '/tmp/state' };
       const code = await runHandResponseNode(action, env, {
         platform: 'darwin', uid: 501,
         archiveStamp: (source, destination) => expect(destination).toBe(`${source}.sim`),
@@ -246,7 +246,7 @@ test('simulation injects every command and never calls the real process runner',
 test('unapproved operations remain plan-only and malformed approval does not dispatch', async () => {
   let invoked = false;
   const action = 'rla-nexus-restart';
-  const env = { ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action)) };
+  const env = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action)) };
   const priorLog = console.log;
   console.log = () => {};
   try {

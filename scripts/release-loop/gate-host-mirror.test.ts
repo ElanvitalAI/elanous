@@ -23,7 +23,7 @@ const operatingDir = (hostMirror?: unknown) => {
 
 // The HARD run book shape: isolated config dir, no env, nothing in the isolated config, mirror only in the operating one.
 const isolatedReaders = (opDir: string, extra: Partial<GateHostMirrorReaders> = {}): GateHostMirrorReaders => ({
-  env: {}, config: () => undefined, isolated: () => true, operatingConfig: () => readOperatingHostMirror(opDir), ...extra,
+  env: { NODE_ENV: 'test' as const }, config: () => undefined, isolated: () => true, operatingConfig: () => readOperatingHostMirror(opDir), ...extra,
 });
 
 test('isolated config, no env, operating config has pod.hostMirror → operating-config', () => {
@@ -33,7 +33,7 @@ test('isolated config, no env, operating config has pod.hostMirror → operating
 
 test('priority: option → env → current config → operating config', () => {
   const op = operatingDir('/op/mirror.git');
-  const env = { ELANOUS_POD_HOST_MIRROR: ' /env/mirror.git ' };
+  const env = { NODE_ENV: 'test' as const, ELANOUS_POD_HOST_MIRROR: ' /env/mirror.git ' };
   const config = () => '/cfg/mirror.git';
   expect(resolveGateHostMirror('/opt/mirror.git', isolatedReaders(op, { env, config })).source).toBe('option');
   expect(resolveGateHostMirror(undefined, isolatedReaders(op, { env, config }))).toEqual({ hostMirror: '/env/mirror.git', source: 'env', path: '/env/mirror.git' });
@@ -98,7 +98,7 @@ test('Pod sweep hands the resolved mirror to every shard podCommand and logs the
 
     // env wins over the operating config; nothing anywhere passes no hostMirror key at all (runPodCommand keeps its own fallback).
     invoked.length = 0; observed.length = 0;
-    await runnerWith().sweep(repo, undefined, { ...pod, hostMirrorReaders: isolatedReaders(op, { env: { ELANOUS_POD_HOST_MIRROR: '/env/mirror.git' } }) });
+    await runnerWith().sweep(repo, undefined, { ...pod, hostMirrorReaders: isolatedReaders(op, { env: { NODE_ENV: 'test' as const, ELANOUS_POD_HOST_MIRROR: '/env/mirror.git' } }) });
     expect(invoked.map((o) => o.hostMirror)).toEqual(['/env/mirror.git']);
     invoked.length = 0;
     await runnerWith().sweep(repo, undefined, { ...pod, hostMirrorReaders: isolatedReaders(operatingDir()) });

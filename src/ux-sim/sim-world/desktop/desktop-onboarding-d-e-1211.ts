@@ -108,7 +108,7 @@ async function joinDuringAI(root: string, accept: boolean) {
   assert.equal(setup.joinAccount(), false);
   assert.deepEqual(calls, [
     'secret list', 'onboarding sign-in --events',
-    ...(accept ? ['secret backup session save --json', 'secret backup status --json'] : []),
+    ...(accept ? ['secret backup session save --json', 'secret backup status --json', 'secret list'] : []),
     'open https://daemon.test',
   ]);
   return { accept, calls, stoppedEarly };

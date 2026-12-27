@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WORK-PART-BOOKING
+    module: src/ux-sim/sim-world/desktop/work-part-booking.ts

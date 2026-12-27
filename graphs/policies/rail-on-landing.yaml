@@ -21,6 +21,25 @@ risky:
     - 'src/agent-mission/codex-cli-home.ts'
     - '{src,graphs,seat-state}/**/*{waiver,security-review,security-hold,security4,-authority}*'
     - 'graphs/policies/{body-login,mission-cli-auth,rail-on-landing,crown-directives}.yaml'
+    # INSTALL-GATE-DESKTOP-SECURITY-FILES: on 12-23 a build with #51488 (a vault page) and #51489 (who may type on the screen) counted no
+    # security file and went out without a question. Wiring that every change passes (apps/desktop/src/main.ts) is left out on purpose.
+    # Passwords, the vault, signed-in pages and one-time codes:
+    - 'apps/desktop/src/{browser-pane,browser-pane-session,browser-pane-handoff,browser-pane-policy,browser-vault-handles,vault-panel-model,browser-session-import}.ts'
+    - 'apps/desktop/src/{browser-otp,browser-otp-mail,browser-otp-relay,browser-pane-otp-device,browser-totp,browser-device-auth,browser-http-auth,browser-cert-interstitial}.ts'
+    - 'apps/desktop/src/{browser-toolbar/handoff.js,atelier-app/key-store-safe-storage.ts}'
+    - 'src/browser-companion/{op-site-vault,bitwarden-vault,password-rotation}.ts'
+    - 'src/browser-shared/{secret-capture,autofill-canary-sweep,oauth-consent-policy}.ts'
+    - 'src/els/vault-save.ts'
+    # Input on the person's screen and the approval of it:
+    - 'apps/desktop/src/{supervised-hand,computer-use-engine,computer-use-kill-switch,windows-hand-input,windows-text-input,file-dialog-hand,windows-office-job}.ts'
+    - 'apps/desktop/src/{browser-permissions,browser-enterprise-gate,browser-download-grant,browser-pane-agent-drive}.ts'
+    - 'apps/desktop/src/{native-hand-win.ps1,features/hand-stop/**}'
+    - 'src/rtcu/{approved-window,screen-entry,hand-stop,remote-win-act,office-relay-browser-approval,office-windows-step-runner,skydive-lane,element-anchor}.ts'
+    - 'src/graph-runner/{capability-providers/computer-use*,runner/approval,approval-outcome}.ts'
+    - 'src/{decisions/approval-signer,hitl/approval-card-handler}.ts'
+    - 'src/nexus/api/{graph-approvals,merge-approvals,merge-approvals-gate,workflow-approvals}.ts'
+    # What proves that an update is ours:
+    - 'apps/desktop/src/{auto-update,setup-update,win-sign-update}.ts'
   irreversible: ['**/irreversible/**', '**/*rollback*', '**/*destructive*']
   data-migration: ['**/migrations/**', '**/*migrat*', '**/*.sql']
 council:
@@ -35,6 +54,11 @@ council:
 # The regular install is hourly; a high-leverage repair has its own spacing. A named commit or urgent patch can go at once.
 spacing_min: 60
 leverage_spacing_min: 30
+# No install starts inside this window, not even a named, urgent or repeated one; one that runs goes on, and what was asked meanwhile starts after it.
+# It ends by itself. Set it ahead of a demonstration, and clear it with `none`:
+#   eln ops-value set rail-on-landing.yaml#no_start '2026-12-26T06:30+09:00/2026-12-26T10:00+09:00' --by OP --why '...'
+no_start: none
+no_start_max_min: 360       # A longer window is a typing mistake and holds nothing.
 # The trigger whose installation requests wait for HQ load to fall.
 load_wait_graph: rail
 load5_max: 80

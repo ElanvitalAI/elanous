@@ -107,7 +107,7 @@ export const tickHolderPath = (stateRoot: string): string => join(stateRoot, 'lo
 function readHolder(path: string): TickLockHolder | null {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<TickLockHolder>;
-    if (typeof raw.pid !== 'number' || !Number.isSafeInteger(raw.pid) || raw.pid <= 0 || typeof raw.at !== 'string') return null;
+    if (typeof raw.pid !== 'number' || !Number.isSafeInteger(raw.pid) || raw.pid <= 0 || typeof raw.at !== 'string' || !Number.isFinite(Date.parse(raw.at))) return null;
     return { pid: raw.pid, pidStartedAt: typeof raw.pidStartedAt === 'string' ? raw.pidStartedAt : null, at: raw.at };
   } catch { return null; }
 }

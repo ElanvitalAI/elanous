@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPLACED-MACHINE-DELETE-ASKS": {
+      "expect": "green",
+      "greenSince": "2026-12-27 REPLACED-MACHINE-DELETE-ASKS",
+      "reason": "A ready replacement must complete real work before the old machine is drained, retired, and deleted; a failed proof leaves the old machine in place."
+    }
+  }
+}

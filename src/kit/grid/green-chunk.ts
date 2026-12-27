@@ -48,14 +48,14 @@ export function storedParts(repo: string, stateRoot: string, base: string, cells
   const records = sealedOnly(stateRoot, readUndoStore(stateRoot).records).records;
   const same = (a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>) => {
     const keys = Object.keys(a);
-    return keys.length > 0 && keys.length === Object.keys(b).length && keys.every(k => a[k] === b[k]);
+    return keys.length > 0 && keys.length === Object.keys(b).length && keys.every(k => !!a[k] && a[k] === b[k]);
   };
   return cells.flatMap(cell => cell.parts.filter(part => part.kind === 'promise').flatMap(part => {
     const text = cell.rows.find(row => row[0] === part.row)?.[1];
     if (text === undefined) return [];
     const found = [...records].reverse().find(record => {
       if (record.cell !== cell.cell || record.row !== part.row || record.part !== part.part || record.rowHash !== rowTextHash(text)) return false;
-      if (!record.patch || !record.scene || !record.commit || !record.server || !record.time || !record.firstRedLine || ![1, 2, 3, 4, 5].every(seed => record.greenSeeds.includes(seed))) return false;
+      if (!record.patch || !record.scene || !record.commit || !record.server || !record.time || !record.firstRedLine.trim() || record.greenSeeds.length !== 5 || ![1, 2, 3, 4, 5].every(seed => record.greenSeeds.includes(seed))) return false;
       try {
         const hashes = currentHashes(repo, base, record.scene, Object.keys(record.productFiles));
         return same(record.sceneFiles, hashes.sceneFiles) && same(record.productFiles, hashes.productFiles);
@@ -67,17 +67,18 @@ export function storedParts(repo: string, stateRoot: string, base: string, cells
 
 
 /** Construct the chunk only; this does not start a captain or a body. */
-export function makeGreenChunk(input: { repo: string; stateRoot: string; base: string; batch: string; captain: string; places: number; names: readonly string[]; busy: readonly string[]; locked: readonly LockedCell[]; evidenceOf: (cell: string) => string | undefined }): { chunk: Chunk; omitted: { cell: string; reason: string }[] } {
+export function makeGreenChunk(input: { repo: string; stateRoot: string; base: string; batch: string; captain: string; places: number; names: readonly string[]; busy: readonly string[]; locked: readonly LockedCell[]; evidenceOf: (cell: string) => string | undefined; /** the contract rows as they stand: a list of an older text does not count */ now?: Readonly<Record<string, readonly (readonly string[])[]>> }): { chunk: Chunk; omitted: { cell: string; reason: string }[] } {
   if (!/^[\w-]+$/u.test(input.batch) || !input.captain.trim() || !Number.isInteger(input.places) || input.places < 1) throw new Error('invalid batch, captain or places');
   const files: Record<string, string[]> = {}, landed: Record<string, string[]> = {}, omitted: { cell: string; reason: string }[] = [], names: string[] = [];
   const onMain = landings(input.repo, input.base); if (!onMain) throw new Error('the history of the start commit could not be read');
+  const foundByEvidence = new Map<string, NonNullable<ReturnType<typeof landedFiles>>>(), patchByCommit = new Map<string, string>();
   for (const name of new Set(input.names)) {
     if (input.busy.includes(name)) { omitted.push({ cell: name, reason: 'being measured' }); continue; }
-    const found = landedFiles(input.repo, input.base, input.evidenceOf(name) ?? '', onMain);
+    const evidence = input.evidenceOf(name) ?? '', found = foundByEvidence.get(evidence) ?? landedFiles(input.repo, input.base, evidence, onMain); if (found) foundByEvidence.set(evidence, found);
     if (found?.files.length) { files[name] = found.files; landed[name] = found.commits; }
     names.push(name);
   }
-  const first = makePieces(names, input.locked, files); omitted.push(...first.omitted);
+  const first = makePieces(names, input.locked, files, undefined, undefined, input.now); omitted.push(...first.omitted);
   const eligible = first.pieces.flat(), stored = storedParts(input.repo, input.stateRoot, input.base, eligible);
   const remaining = eligible.filter(c => {
     const promises = c.parts.filter(p => p.kind === 'promise');
@@ -93,7 +94,7 @@ export function makeGreenChunk(input: { repo: string; stateRoot: string; base: s
   const errors = (e: WorkEnvelope): string | null => { const r = parseEnvelope(e); return r.ok ? null : redactSecretText(r.errors.join('; ')).slice(0, 300); };
   // Each cell is looked at alone first, so one that no envelope may carry does not hold the others.
   const fit = remaining.filter(c => {
-    patches[c.cell] = (landed[c.cell] ?? []).map(commit => landedReversePatch(input.repo, input.base, commit)).filter((p): p is string => p !== null);
+    patches[c.cell] = (landed[c.cell] ?? []).map(commit => { const patch = patchByCommit.get(commit) ?? landedReversePatch(input.repo, input.base, commit); if (patch) patchByCommit.set(commit, patch); return patch; }).filter((p): p is string => p !== null);
     if (!errors(ask([c], 1))) return true;
     // A patch is a help only: without it the body looks for the lines itself.
     patches[c.cell] = [];

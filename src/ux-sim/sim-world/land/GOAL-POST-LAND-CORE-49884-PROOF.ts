@@ -9,7 +9,7 @@
 import { strict as assert } from 'node:assert';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { failures, recordFailure } from '../../../kit/failure-inbox/index.js';
+import { failures, recordFailure, type Failure } from '../../../kit/failure-inbox/index.js';
 import { simWorldScenarios as opsScenarios } from '../ops/fu-main-624814bf296047e50629.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -17,6 +17,10 @@ const UNRELATED = 'src/fixture/unrelated.test.ts > unrelated > fails';
 const UNRELATED_AT = 1_800_000_000_100;
 
 type SimCtx = { universeRoot: string; recorder: { event: (type: string, payload?: unknown) => void } };
+
+export function assertUnrelatedUnresolved(rows: readonly Failure[]): void {
+  assert.equal(rows.some(r => r.status === 'closed'), false, 'no resolution claim for inputs outside the reported failure');
+}
 
 // C1: the real entrance keeps unverified recovery failures unresolved (fail-closed) instead of
 // claiming green from a candidate/source scan (review findings of #49884).
@@ -57,7 +61,10 @@ async function verifyUnrelatedInputsKeepResults(root: string) {
   assert.equal(outcome.ok, false, 'entrance stays fail-closed about its own fixture only');
   const after = failures(unrelatedRoot);
   assert.deepEqual(after, before, 'unrelated failure rows keep their current results byte-identical');
-  assert.equal(after.some(r => r.status === 'resolved' || r.status === 'recovered'), false, 'no resolution claim for inputs outside the reported failure');
+  assert.equal(after[0]?.status, 'new', 'no closure claim for inputs outside the reported failure');
+  assert.equal(after.some(r => r.status === 'closed'), false, 'no resolution claim for inputs outside the reported failure');
+  assertUnrelatedUnresolved(after);
+  assert.equal(after[0]?.status, 'new', 'the unrelated failure remains open');
   return { unrelatedRows: after.length };
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROOF-ONLY-ANSWER-PRODUCT-REFUSAL": {
+      "expect": "green",
+      "greenSince": "2026-12-26 ELAN-ASK-RUN-4CF45BB7-E910-4A2E-ABCE-8A49F89CFA23-2",
+      "reason": "A tests-only answer to a product repair is refused, including unread cell text and an absent quote."
+    }
+  }
+}

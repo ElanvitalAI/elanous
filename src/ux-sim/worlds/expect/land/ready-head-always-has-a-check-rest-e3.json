@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/READY-HEAD-ALWAYS-HAS-A-CHECK-REST-E3": {
+      "expect": "green",
+      "reason": "The cap defers the remaining ready heads in order, and later ticks request them without duplicates or a draft.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -95,6 +95,42 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check(mine.runId === runId && starts === 2, 'the owner of the computer could not start a run');
     const wrongKey = await raw(own('someone-else') as typeof owner, 'one-line-state');
     check(wrongKey.status === 404, 'a wrong key read the run');
+    // Exercise the shipped run engine as well as the route's isolated failure cases above.
+    // A real start returns `running`; its state is subsequently read from the graph runner.
+    currentRoot = join(root, 'real-engine');
+    const { designRun: _fakeEngine, ...realDeps } = deps;
+    const realOpts = { ...opts, designBoardsDeps: realDeps } as unknown as NexusHttpServerOpts;
+    const realOwner = { async fetchResponse(path: string, init?: RequestInit) {
+      const headers = new Headers(init?.headers);
+      headers.set('authorization', 'Bearer fixture-owner'); headers.set('cookie', 'session=a');
+      return await routeRequest(new Request(`http://sim${path}`, { ...init, headers }), realOpts, {} as never, null, proxy)
+        ?? new Response(null, { status: 404 });
+    } };
+    const realStart = await designRunCall(realOwner, 'board', { action: 'one-line-start', ask: 'A simple page' }).catch((error: unknown) => {
+      failures.push(`real engine start failed: ${String(error)}`);
+      return null;
+    });
+    check(realStart?.status === 'running', `real engine start: expected running, observed ${realStart?.status}`);
+    const realRead = realStart?.runId ? await designRunCall(realOwner, 'board', { action: 'one-line-state', runId: realStart.runId }).catch((error: unknown) => {
+      failures.push(`real engine read failed: ${String(error)}`);
+      return null;
+    }) : null;
+    check(realRead?.runId === realStart?.runId && !!realRead?.runId, `real engine read: expected ${realStart?.runId}, observed ${JSON.stringify(realRead)}`);
+    check(realRead?.status === 'running', `real engine state: expected running, observed ${realRead?.status}`);
+    const realRequest = (cookie: string | null, action: string) => {
+      const headers = new Headers({ authorization: 'Bearer fixture-owner' });
+      if (cookie) headers.set('cookie', cookie);
+      return routeRequest(new Request('http://sim/v1/design/boards/board', { method: 'POST', headers,
+        body: JSON.stringify({ action, runId: realStart?.runId, choice: 'B' }) }), realOpts, {} as never, null, proxy);
+    };
+    for (const action of ['one-line-state', 'one-line-pick']) {
+      const otherResponse = await realRequest('session=b', action);
+      const anonymousResponse = await realRequest(null, action);
+      const otherBody = await otherResponse?.text();
+      const anonymousBody = await anonymousResponse?.text();
+      check(otherResponse?.status === 404 && anonymousResponse?.status === 404 && otherBody === '{"ok":false,"reason":"not-found"}' && anonymousBody === otherBody,
+        `real engine ${action}: expected identical 404 not-found, observed ${otherResponse?.status} ${otherBody} / ${anonymousResponse?.status} ${anonymousBody}`);
+    }
     ctx.recorder.event('design-run-owner', { starts, reads, picks, failures });
     return failures.length ? simWorldFailure(failures.join('; '), 'ownership') : { ok: true };
   },

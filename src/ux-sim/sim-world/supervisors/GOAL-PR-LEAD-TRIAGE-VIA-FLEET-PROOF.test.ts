@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { triageCountOnce, triageRunOnce } from '../../../cli/land-graph-cli.js';
 import { livePrTriagePolicy, prAgingPolicyPath } from '../../../kit/pr-aging/index.js';
 import { parseFleetTriagePolicy, type FleetFacts } from '../../../kit/pr-aging/fleet-triage.js';
+import { leadAssignments } from '../../../kit/pr-aging/lead-fleet.js';
 import { verdicts, type Park } from '../../../kit/pr-aging/lead-verdict.js';
 import { loadFleetConductorPolicy, nodeExecution, nodePlace, nodeHarvest, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import type { PrInfo } from '../../../land-graph/land-graph.js';
@@ -111,5 +112,26 @@ test('20 parked heads → capacity-bounded goals → native harvest → protecte
     const batch = goals()[0]!.triage!;
     expect(verdicts('[]', batch)).toBeNull();
     expect(verdicts(JSON.stringify(batch.map(() => goals()[0]!.verdicts![0])), batch)).toBeNull();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('while other goals wait, a few PR goals stand in their line; the line never fills with them', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pr-lead-line-'));
+  try {
+    const now = new Date(), dir = join(root, 'loop-agents', 'fleet-conductor');
+    mkdirSync(dir, { recursive: true });
+    const reading = (queued: number) => writeFileSync(join(dir, 'candidates.json'), JSON.stringify({ at: now.toISOString(), capacity: { room: 0, queued } }));
+    const parked: Park[] = Array.from({ length: 60 }, (_, i) => ({ pr: i + 1, head: (i + 1).toString(16).padStart(40, 'a'), cause: 'review fail' }));
+    const sent = () => Object.values(readLedger({ dir }).goals).filter(g => g.triage).length;
+    reading(0);
+    expect(leadAssignments(root, parked, now).get(1)?.wait).toBe('No fleet room');
+    expect(sent()).toBe(0);
+    reading(2_103);
+    expect(leadAssignments(root, parked, now).get(1)?.goal).toContain('TRIAGE-');
+    const first = sent();
+    expect(first).toBeGreaterThan(0); // 출처: #59940 at least one stands in the line
+    expect(first).toBeLessThan(12); // 출처: #59940 six goals at the policy default, far from the twelve that all 60 PRs would make
+    expect(leadAssignments(root, parked, now).get(60)?.wait).toBe('No fleet room');
+    expect(sent()).toBe(first);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

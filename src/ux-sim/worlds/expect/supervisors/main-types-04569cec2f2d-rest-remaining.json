@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-04569CEC2F2D-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The three reported main type-error entry points have zero compiler diagnostics.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

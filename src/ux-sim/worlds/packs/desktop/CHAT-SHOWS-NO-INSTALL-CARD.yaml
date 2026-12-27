@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-SHOWS-NO-INSTALL-CARD
+    module: src/ux-sim/sim-world/desktop/CHAT-SHOWS-NO-INSTALL-CARD.ts
+    packages: [apps/pwa]

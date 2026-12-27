@@ -78,7 +78,7 @@ describe.skipIf(process.platform === 'win32')('RAIL-INSTALL-BOX', () => {
     mkdirSync(dir); git(dir, 'init', '-q'); git(dir, 'remote', 'add', 'origin', URL);
     writeFileSync(ssh, `#!/bin/sh\ncase "$*" in *porcelain*) echo 'RAIL_BOX over time 27 s' >&2; exit 125;; *) echo .git;; esac\n`, { mode: 0o755 });
     const r = await createRailInstallDevice('hq', dir, undefined, { sshCommand: ssh })({ host: 'spot-1', sha: 'a'.repeat(40), env: {} });
-    expect(r).toMatchObject({ ok: false, detail: 'git failed (125) · over the install limit: time 27 s' });
+    expect(r).toMatchObject({ ok: false, detail: 'git failed (125) · over the install limit: time 27 s', limit: 'time 27 s' });
   });
 
   test('a step over its time or its memory is ended too, and the reason reaches HQ', () => {

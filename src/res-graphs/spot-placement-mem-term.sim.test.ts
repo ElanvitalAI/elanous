@@ -28,11 +28,33 @@ test('the registered spot placement proof covers gate priority and stock fallbac
   const root = mkdtempSync(join(tmpdir(), 'spot-memory-'));
   try {
     expect(await replayPlacement(join(root, 'pregate'), 'pregate', true)).toEqual([
-      { id: 'aws-spot-m8g-2xl-a', memGb: 32 },
       { id: 'aws-spot-r8g-2xl-a', memGb: 64 },
-      { id: 'aws-spot-c8g-2xl-a', memGb: 16 },
+      { id: 'aws-spot-m8g-2xl-a', memGb: 32 },
     ]);
     expect(await replayPlacement(join(root, 'test'), 'test')).toEqual([
+      { id: 'aws-spot-r8g-2xl-a', memGb: 64 },
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('named test-stage demand skips zero-slot c8g when desk-capable offers are out of stock', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'spot-test-stock-'));
+  try {
+    expect(await replayPlacement(join(root, 'test'), 'test', true)).toEqual([
+      { id: 'aws-spot-r8g-2xl-a', memGb: 64 },
+      { id: 'aws-spot-m8g-2xl-a', memGb: 32 },
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the real guardian path keeps test-only pressure on the cheapest c8g offer', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'spot-test-only-'));
+  try {
+    expect(await replayPlacement(join(root, 'test-only-pressure'), 'test', false, true)).toEqual([
       { id: 'aws-spot-c8g-2xl-a', memGb: 16 },
     ]);
   } finally {

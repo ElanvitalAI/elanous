@@ -27,6 +27,8 @@ export interface AiConnectProvider {
 export interface NoLlmOption { id: string; title: string; how: string; facts?: string; url?: string }
 export interface SpecialCodePolicy { label: string; sub: string; gives: Record<string, string[]> }
 export interface AiConnectPolicy {
+  /** How long one program may take to say whether it is signed in. */
+  probeTimeoutMs: number;
   providers: AiConnectProvider[];
   specialCode: SpecialCodePolicy;
   noLlm: { worksWithoutAi: string[]; localMinMemoryGb: number; options: NoLlmOption[]; local?: NoLlmOption };
@@ -42,7 +44,7 @@ export interface ProviderConnection {
   /** Tools of this provider installed here (doctor --onboarding · AI-CONNECT-TOOLS-HERE) — absent when none. */
   tools?: ToolHere[];
   /** The buttons a row that is not ✓ shows (a ✓ row shows none — «+ add another account» lives in Settings). */
-  actions: RowAction[]; keyUrl: string; installUrl?: string;
+  actions: RowAction[]; keyUrl: string; installUrl?: string; toolKey?: string; vaultKey?: boolean; vaultKeyNames?: string[]; legacyTool?: boolean;
 }
 export interface ConnectPlan {
   /** How many rows are ✓. */
@@ -66,12 +68,19 @@ export interface ConnectReport {
 export interface CodeSeat { from: string; until: string; via: 'relay' | 'key' }
 
 export interface AiConnectDeps {
+  /** A program asked for its sign-in did not answer in time (id of the provider) — the row says so instead of «not found». */
+  unanswered?: ReadonlySet<string>;
   platform: NodeJS.Platform;
   env: Readonly<Record<string, string | undefined>>;
   home: string;
   exists: (path: string) => boolean;
   /** The provider's own sign-in status (status command) — `not-installed` when its CLI is absent. */
   loginState: (provider: AiConnectProvider) => Promise<LoginState>;
+  /** Elanous ChatGPT account status, independent of the Codex CLI. */
+  chatgptLoginState?: () => Promise<LoginState>;
+  /** The ChatGPT account ids behind the two sign-ins, never a token. `cli` = null when Elanous cannot use the Codex CLI's login (no
+   *  readable file) · '' when it can but the account is not named. */
+  chatgptAccounts?: () => Promise<{ elanous: string[]; cli: string | null }>;
   /** macOS: a keychain item with this service name exists (no value read). */
   keychainHas?: (service: string) => boolean;
   /** Vault ids (names only). */
@@ -83,6 +92,9 @@ export interface AiConnectDeps {
   codeSeats?: () => CodeSeat[];
   /** The doctor --onboarding tool rows on this side (installed · signed in — presence only) — none when absent. */
   toolsHere?: () => Promise<{ tool: string; label: string; installed: boolean; signedIn: boolean | null }[]>;
+  /** `shell` = the names set in the person's login shell. */
+  toolKey?: (provider: AiConnectProvider, login: LoginState, shell: readonly string[]) => string;
+  legacyTools?: () => string[];
   now?: () => Date;
 }
 
@@ -115,6 +127,7 @@ export function loadAiConnectPolicy(text = readFileSync(POLICY_PATH, 'utf8')): A
   const gives: Record<string, string[]> = {};
   if (sc.gives && typeof sc.gives === 'object') for (const [k, v] of Object.entries(sc.gives as Record<string, unknown>)) gives[k] = strs(v);
   return {
+    probeTimeoutMs: typeof (doc as { probe_timeout_ms?: unknown }).probe_timeout_ms === 'number' ? (doc as { probe_timeout_ms: number }).probe_timeout_ms : 5_000,
     providers,
     specialCode: { label: s(sc.label, 'Special code'), sub: s(sc.sub), gives },
     noLlm: {
@@ -158,6 +171,7 @@ async function detectOne(p: AiConnectProvider, deps: AiConnectDeps, vault: strin
   for (const k of vault.filter((id) => keyIdMatches(id, p.keyEnv) && !envKeys.includes(id))) sources.push({ kind: 'key', where: `${k} (vault)` });
   for (const k of shell.filter((id) => keyIdMatches(id, p.keyEnv) && !envKeys.includes(id) && !vault.includes(id))) sources.push({ kind: 'key', where: `${k} (shell profile)` });
   for (const f of p.keyFiles.map((x) => expandHome(x, deps.home))) if (deps.exists(f)) sources.push({ kind: 'key', where: `key saved (${f.replace(deps.home, '~')})` });
+  if (!sources.length && deps.unanswered?.has(p.id)) notes.push(`${p.label} did not answer in time — check again`);
   for (const k of p.ignoredEnv) if (deps.env[k] || shell.includes(k)) notes.push(`${k} is set, but ${p.label} does not read it — use ${p.keyEnv}`);
   if (sources.length > 0) installUrl = undefined;
   const actions: RowAction[] = installUrl ? ['install'] : [...(p.signIn ? ['sign-in' as const] : []), 'key'];
@@ -184,12 +198,71 @@ export function planConnect(providers: readonly ProviderConnection[], policy: Ai
 }
 
 export async function detectConnections(deps: AiConnectDeps, policy: AiConnectPolicy = loadAiConnectPolicy()): Promise<ConnectReport> {
+  // Every program is asked at once, with a limit even if its dependency never settles.
+  const timedOut = new Set<string>(deps.unanswered);
+  const bounded = (id: string, ask: () => Promise<LoginState>): Promise<LoginState> => new Promise((resolve) => {
+    // A sign-in program that never answers must not hold the whole list: after the policy's probe time its row says so.
+    const timer = setTimeout(() => { timedOut.add(id); resolve('unknown'); }, policy.probeTimeoutMs);
+    try {
+      ask().then((state) => { clearTimeout(timer); resolve(state); }, () => { clearTimeout(timer); resolve('unknown'); });
+    } catch { clearTimeout(timer); resolve('unknown'); }
+  });
+  const states = new Map(policy.providers.filter((p) => !p.keyOnly).map((p) => [p.id, bounded(p.id, () => deps.loginState(p))]));
+  const chatgptState = deps.chatgptLoginState ? bounded('chatgpt-elanous', deps.chatgptLoginState) : Promise.resolve<LoginState>('unknown');
   const vault = await deps.vaultIds().catch(() => [] as string[]);
   const shell = deps.platform === 'win32' ? [] : await (deps.shellEnvNames?.() ?? Promise.resolve([] as string[])).catch(() => [] as string[]);
   const here: ToolHere[] = (await (deps.toolsHere?.() ?? Promise.resolve([])).catch(() => []))
     .filter((t) => t.installed).map((t) => ({ tool: t.tool, label: t.label, signedIn: t.signedIn }));
-  const providers: ProviderConnection[] = [];
-  for (const p of policy.providers) providers.push(await detectOne(p, deps, vault, shell, here));
+  const asked: AiConnectDeps = { ...deps, unanswered: timedOut, loginState: async (p) => {
+    const state = await (states.get(p.id) ?? Promise.resolve('unknown'));
+    if (deps.unanswered?.has(p.id)) timedOut.add(p.id);
+    return state;
+  } };
+  const providers: ProviderConnection[] = await Promise.all(policy.providers.map((p) => detectOne(p, asked, vault, shell, here)));
+  const codex = providers.find((p) => p.id === 'codex');
+  const codexPolicy = policy.providers.find((p) => p.id === 'codex');
+  let cliCounts = false;
+  if (codex && codexPolicy) {
+    const cliState = await (states.get('codex') ?? Promise.resolve('unknown'));
+    const elanousState = await chatgptState;
+    const statusRow = (id: string, label: string, state: LoginState): ProviderConnection => ({
+      id, label, connected: state === 'signed-in' || state === 'api-key',
+      sources: state === 'signed-in' ? [{ kind: 'subscription', where: 'signed in' }] : state === 'api-key' ? [{ kind: 'key', where: 'signed in with an API key' }] : [],
+      ...(state === 'unknown' ? { notes: [timedOut.has(id === 'codex-cli' ? 'codex' : id) || deps.unanswered?.has(id === 'codex-cli' ? 'codex' : id) ? `${label} did not answer in time — check again` : 'Sign-in status could not be read.'] } : {}), actions: [], keyUrl: '',
+    });
+    // The provider row retains its key and code actions; sign-in status belongs to the two independent rows.
+    codex.label = 'OpenAI API key';
+    codex.sources = codex.sources.filter((source) => source.kind !== 'subscription' && source.where !== 'signed in with an API key');
+    codex.connected = codex.sources.length > 0;
+    const index = providers.indexOf(codex);
+    const cliRow: ProviderConnection = { ...statusRow('codex-cli', 'Codex CLI sign-in', cliState), ...(codex.tools ? { tools: codex.tools } : {}), actions: ['sign-in'] };
+    delete codex.tools;
+    // CODEX-CLI-ALONE-IS-AI: Elanous answers through the Codex CLI's ChatGPT login, so that login alone is an AI found. The same
+    // account signed in twice is one; two sign-ins whose accounts cannot be told apart are read as the same one.
+    if (cliState === 'signed-in') {
+      const accounts = await (deps.chatgptAccounts?.() ?? Promise.resolve(undefined)).catch(() => undefined);
+      const same = elanousState === 'signed-in' && (!accounts?.cli || !accounts.elanous.length || accounts.elanous.includes(accounts.cli));
+      cliCounts = accounts?.cli !== null && !same;
+      if (accounts?.cli === null && elanousState !== 'signed-in') cliRow.notes = ['Elanous cannot read this sign-in — sign in to ChatGPT for Elanous too.'];
+    }
+    if (codex.notes) codex.notes = codex.notes.filter((note) => !note.includes('did not answer in time'));
+    providers.splice(index, 0, { ...statusRow('chatgpt-elanous', 'ChatGPT sign-in (Elanous)', elanousState), actions: ['sign-in'] }, cliRow);
+  }
+  for (const id of ['claude', 'codex']) {
+    const provider = policy.providers.find((p) => p.id === id);
+    const row = providers.find((p) => p.id === id);
+    if (provider && row && deps.toolKey) {
+      const state = deps.toolKey(provider, await (states.get(id) ?? Promise.resolve('unknown')), shell);
+      if (state !== 'off' || vault.some((v) => keyIdMatches(v, provider.keyEnv))) row.toolKey = state;
+    }
+  }
+  let legacy: string[] = [];
+  try { legacy = deps.legacyTools?.() ?? []; } catch { for (const row of providers.filter((p) => ['claude', 'agy', 'grok'].includes(p.id))) (row.notes ??= []).push('Old tool connection state could not be read.'); }
+  for (const row of providers) {
+    const provider = policy.providers.find((p) => p.id === row.id);
+    if (provider) { row.vaultKeyNames = vault.filter((id) => keyIdMatches(id, provider.keyEnv)); row.vaultKey = row.vaultKeyNames.length > 0; }
+    if (legacy.includes(row.id)) { row.legacyTool = true; (row.notes ??= []).push(`An older ${row.label} connection can be undone with eln ai tool ${row.id} off.`); }
+  }
   // a special code gives some rows: those rows are ✓ «via code» (the others stay as they are)
   const now = (deps.now ?? (() => new Date()))();
   const seats = (deps.codeSeats?.() ?? []).filter((c) => !c.until || new Date(c.until) > now);
@@ -208,7 +281,7 @@ export async function detectConnections(deps: AiConnectDeps, policy: AiConnectPo
     sources: seats.map((c) => ({ kind: 'code' as const, where: c.via === 'relay' ? `${c.from} · for your AI tools only (not Elanous AI yet)` : `${c.from} · until ${untilLocal(c.until)}` })), actions: ['code'], keyUrl: '',
   };
   return { providers, connected: providers.filter((p) => p.connected).map((p) => p.id), device: deps.platform === 'darwin' ? 'Mac' : 'PC', code,
-    plan: planConnect(providers, policy, deps.totalMemoryGb()) };
+    plan: planConnect(providers.filter((p) => p.id !== 'codex-cli' || cliCounts), policy, deps.totalMemoryGb()) };
 }
 
 /** Human lines = the list screen: every row in order — ✓ with where it was found, or the commands its buttons run. Never a ✗:
@@ -220,7 +293,7 @@ export function formatConnectReport(r: ConnectReport): string[] {
     else {
       // a tool of this provider is already here: say so — only the sign-in is left (AI-CONNECT-TOOLS-HERE)
       const here = p.tools?.length ? `${p.tools.map((t) => t.label).join(' · ')} here — sign in only:  ` : '';
-      lines.push(`    ${p.label.padEnd(22)} ${here}${p.actions.map((a) => (a === 'install' ? p.installUrl : a === 'sign-in' ? `eln ai login ${p.id}` : `eln ai key --provider ${p.id}`)).join('  ·  ')}`);
+      lines.push(`    ${p.label.padEnd(22)} ${here}${p.actions.map((a) => (a === 'install' ? p.installUrl : a === 'sign-in' ? `eln ai login ${p.id === 'chatgpt-elanous' || p.id === 'codex-cli' ? 'codex' : p.id}` : `eln ai key --provider ${p.id}`)).join('  ·  ')}`);
     }
     for (const n of p.notes ?? []) lines.push(`      note: ${n}`);
   }
@@ -235,18 +308,23 @@ export interface KeyConnectDeps {
   chooseProvider?: (choices: readonly AiConnectProvider[]) => Promise<string | undefined>;
   /** One tiny real call with this key (value never shown). */
   validate: (provider: AiConnectProvider, key: string) => Promise<boolean>;
-  /** Vault id ⊕ the provider (a provider with `key_store` also keeps it where its own path reads it, e.g. the GLM key cache). */
-  storeKey: (id: string, key: string, provider: AiConnectProvider) => Promise<void>;
+  /** The line it returns is said after the result. Vault id ⊕ the provider (a provider with `key_store` also keeps it where its own path reads it, e.g. the GLM key cache). */
+  storeKey: (id: string, key: string, provider: AiConnectProvider, choice?: 'replace' | 'beside') => Promise<string | void>;
   vaultIds: () => Promise<string[]>;
   /** Connect the provider's CLI with the key (e.g. Codex `--with-api-key`) — a line saying what happened, or null when nothing to do. */
-  wireTool?: (provider: AiConnectProvider, key: string) => Promise<string | null>;
+  wireTool?: (provider: AiConnectProvider, key: string, vaultId: string) => Promise<string | null>;
+  beforeStore?: (provider: AiConnectProvider) => void;
+  chooseSecond?: (provider: AiConnectProvider, inUse: string | null, names: readonly string[]) => Promise<string | undefined>;
+  activeVaultId?: (provider: AiConnectProvider) => string | null;
   print: (line: string) => void;
 }
 
-/** `eln ai key`: one paste → provider from the prefix → check → vault (a free id when that provider already has a key —
- *  a second account is kept, never overwritten) → its CLI. Returns how many questions were asked. */
-export async function connectKey(deps: KeyConnectDeps, policy: AiConnectPolicy = loadAiConnectPolicy(), forced?: string):
-  Promise<{ ok: boolean; provider?: string; storedAs?: string; questions: number; reason?: string }> {
+/** The GLM key cache could not be brought to the new key; the vault was not touched. */
+export class GlmCacheError extends Error {}
+
+// A second key requires an explicit choice before the vault is changed.
+export async function connectKey(deps: KeyConnectDeps, policy: AiConnectPolicy = loadAiConnectPolicy(), forced?: string, second?: string):
+  Promise<{ ok: boolean; provider?: string; storedAs?: string; questions: number; reason?: string; choiceNeeded?: boolean }> {
   let questions = 1;
   const key = (await deps.promptSecret('Paste your API key (hidden): '))?.trim();
   if (!key) return { ok: false, questions, reason: 'no key pasted' };
@@ -258,24 +336,39 @@ export async function connectKey(deps: KeyConnectDeps, policy: AiConnectPolicy =
     p = policy.providers.find((x) => x.id === id) ?? null;
     if (!p) return { ok: false, questions, reason: 'no provider chosen' };
   }
+  try { deps.beforeStore?.(p); } catch (e) { return { ok: false, provider: p.id, questions, reason: (e as Error).message }; }
+  // An unreadable vault is not an empty vault: assuming otherwise can overwrite a person's existing key.
+  let ids: string[];
+  try { ids = await deps.vaultIds(); } catch {
+    return { ok: false, provider: p.id, questions, reason: 'could not read the vault; key was not saved' };
+  }
+  const matching = ids.filter((id) => keyIdMatches(id, p!.keyEnv));
+  if (!matching.length && second) return { ok: false, provider: p.id, questions, choiceNeeded: true, reason: 'The saved key list changed; no key was replaced. Check the list and try again.' };
+  const candidate = deps.activeVaultId?.(p);
+  const active = candidate && matching.includes(candidate) ? candidate : null;
+  let choice = second;
+  if (matching.length && !choice && deps.chooseSecond) { questions++; choice = await deps.chooseSecond(p, active, matching); }
+  const replacement = choice === 'replace' ? active : matching.includes(choice ?? '') ? choice : null;
+  if (matching.length && choice !== 'beside' && !replacement) return { ok: false, provider: p.id, questions, choiceNeeded: true, reason: `${active ? `The key in use is ${active}.` : 'The key in use is unknown.'} Choose a key to replace (${matching.join(', ')}) or keep this key beside the existing keys.` };
+  let id = replacement ?? p.keyEnv;
+  if (!replacement) for (let n = 2; ids.includes(id); n++) id = `${p.keyEnv}_${n}`;
   if (p.keyCheck) {
     deps.print(`${p.label} key — checking it with one tiny call…`);
     if (!(await deps.validate(p, key).catch(() => false))) {
       return { ok: false, provider: p.id, questions, reason: `the key did not answer — check it at ${p.keyUrl}` };
     }
   } else deps.print(`${p.label} key — it will be checked on first use`);
-  // An unreadable vault is not an empty vault: assuming otherwise can overwrite a person's existing key.
-  let ids: string[];
-  try { ids = await deps.vaultIds(); } catch {
-    return { ok: false, provider: p.id, questions, reason: 'could not read the vault; key was not saved' };
-  }
-  let id = p.keyEnv;
-  for (let n = 2; ids.includes(id); n++) id = `${p.keyEnv}_${n}`;
-  try { await deps.storeKey(id, key, p); } catch {
+  let note: string | void;
+  try { note = await deps.storeKey(id, key, p, matching.length ? (replacement ? 'replace' : 'beside') : undefined); } catch (e) {
+    if (e instanceof GlmCacheError) return { ok: false, provider: p.id, questions, reason: 'Could not update the GLM key cache; the vault key was not replaced.' };
     throw new Error('could not save the key in the vault');
   }
   deps.print(`✓ ${p.label} connected — saved in the vault as ${id} · ${p.keyBilling}`);
-  const wired = await deps.wireTool?.(p, key).catch((e) => `could not connect the CLI: ${String((e as Error)?.message ?? e).replaceAll(key, '[key]')}`);
-  if (wired) deps.print(wired);
+  if (matching.length) {
+    deps.print(replacement ? `${id} was replaced; ${active ? `the key in use is ${active}` : 'the key in use is unknown'}.${note ? ` ${note}` : ''}` : active ? `${id} is kept beside ${active}; ${active} remains in use.` : `${id} is kept beside the existing keys; the key in use is unknown.`);
+  } else {
+    const wired = await deps.wireTool?.(p, key, id).catch((e) => `could not connect the CLI: ${String((e as Error)?.message ?? e).replaceAll(key, '[key]')}`);
+    if (wired) deps.print(wired);
+  }
   return { ok: true, provider: p.id, storedAs: id, questions };
 }

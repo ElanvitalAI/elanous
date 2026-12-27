@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-49391": {
+      "expect": "green",
+      "reason": "The macOS hand checks the pinned identity before every input in a batch.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

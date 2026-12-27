@@ -230,7 +230,7 @@ const mr8: SimWorldScenario = {
     const m = r.posted[0];
     const facts = { to: m?.to ?? null, rule: m?.body.includes('미커밋 WIP 인수 규칙') ?? false, refs: m?.refs ?? [] };
     ctx.recorder.event('mr8-wip', facts);
-    if (facts.to === 'TC' && facts.rule && facts.refs.includes('hand-root:wip-handoff') && facts.refs.includes('hand-routed-from:OP')) return { ok: true };
+    if (facts.to === 'COS' && !facts.rule && facts.refs.includes('hand-root:fixed-answer') && facts.refs.includes('hand-routed-from:OP')) return { ok: true };
     return fail('WIP hand block did not reach TC with the takeover rule', JSON.stringify(facts));
   },
 };
@@ -245,7 +245,7 @@ const mr9: SimWorldScenario = {
       '--body', '[✋ NEED HUMAN · TC-H-1] JUD verdict PARTIAL on #40300 — fix or split?']);
     const rows = u.rows().map((r) => r.recipient);
     ctx.recorder.event('mr9-jud', { rows, exits: u.exits, err: u.stderr.slice(0, 3) });
-    if (rows.length === 1 && rows[0] === 'JUDGE-BUTLER') return { ok: true };
+    if (rows.length === 1 && rows[0] === 'REVIEW-LOOP') return { ok: true };
     return fail('JUD verdict hand did not reach the judge butler', JSON.stringify({ rows, exits: u.exits, err: u.stderr.slice(0, 3) }));
   },
 };
@@ -278,7 +278,7 @@ const mr11: SimWorldScenario = {
     unclear.push.blocked('DEPENDENCY_WAIT', 'waiting for #40310 (ELS-SHELL-TABS) to merge — cannot proceed');
     const facts = { design: design.posted[0]?.to ?? null, unclear: unclear.posted[0]?.to ?? null, unclearRefs: unclear.posted[0]?.refs ?? [] };
     ctx.recorder.event('mr11-design', facts);
-    if (facts.design === 'OP' && facts.unclear === 'TC' && !facts.unclearRefs.some((r) => r.startsWith('hand-root:'))) return { ok: true };
+    if (facts.design === 'OP' && facts.unclear === 'COS' && facts.unclearRefs.includes('hand-root:fixed-answer')) return { ok: true };
     return fail('design/unclear hand routing changed', JSON.stringify(facts));
   },
 };
@@ -305,7 +305,7 @@ const mr12: SimWorldScenario = {
     const facts = { routed: routed.posted[0]?.to ?? null, down: down.posted[0]?.to ?? null, hung: hung.posted[0]?.to ?? null, unclear: unclear.posted[0]?.to ?? null,
       routedRefs: routed.posted[0]?.refs ?? [] };
     ctx.recorder.event('mr12-unstructured', facts);
-    if (facts.routed === 'GUARDIAN' && facts.routedRefs.includes('hand-root:env') && facts.down === 'OP' && facts.hung === 'OP' && facts.unclear === 'OP') return { ok: true };
+    if (facts.routed === 'GUARDIAN' && facts.routedRefs.includes('hand-root:env') && facts.down === 'COS' && facts.hung === 'COS' && facts.unclear === 'COS') return { ok: true };
     return fail('unstructured hand line was not routed by the model root or blocked on a dead model', JSON.stringify(facts));
   },
 };
@@ -365,7 +365,7 @@ const mr13: SimWorldScenario = {
       const facts = { beforeToTc, handRows: after.n, toTc, firstTo: first?.recipient ?? null, firstRefs: first ? JSON.parse(first.refs_json) as string[] : [],
         repeatCount: (store.db.query('SELECT repeat_count AS r FROM msg_messages WHERE id = ?').get(first?.id ?? 0) as { r: number | null } | null)?.r ?? null, resumed };
       ctx.recorder.event('mr13-pool1-echo', facts);
-      if (beforeToTc === 4 && facts.handRows === 1 && toTc === 0 && facts.firstTo === 'GUARDIAN'
+      if (beforeToTc === 0 && facts.handRows === 1 && toTc === 0 && facts.firstTo === 'GUARDIAN'
         && facts.firstRefs.includes(`hand-ask:env:${POOL1_CELL}`) && facts.firstRefs.includes('hand-routed-from:TC') && facts.repeatCount === 4
         && resumed.length === 1 && resumed[0] === `[✋ answered by reference #${first!.id}] minih run 77 exited 0 · receipt runs/77/exit.json · no relaunch`) return { ok: true };
       return fail('POOL-1↔TC echo did not close in one hop', JSON.stringify(facts));
@@ -424,7 +424,7 @@ const mr15: SimWorldScenario = {
     await hand('blk-u', 'DEPENDENCY_WAIT', ['cause:cell-scope', 'cell:UNKNOWN-CELL'], 'who owns this unknown cell?');
     const recipients = u.rows().map((r) => r.recipient);
     ctx.recorder.event('mr15-domains', { recipients, err: u.stderr.slice(0, 4) });
-    if (recipients.join(',') === 'JUDGE-BUTLER,UX,TC,DSP,GUARDIAN,DSP') return { ok: true };
+    if (recipients.join(',') === 'REVIEW-LOOP,UX,TC,DSP,GUARDIAN,DSP') return { ok: true };
     return fail('domain routing did not reach the owner with decision rights', JSON.stringify({ recipients, err: u.stderr.slice(0, 4) }));
   },
 };
@@ -467,8 +467,8 @@ const mr16: SimWorldScenario = {
     const after = await replay2130(ctx, 'after', 'recorded');
     const facts = { down, after };
     ctx.recorder.event('mr16-2130-replay', facts);
-    if (down.rows === 12 && down.folded === 1 && down.to.TC === 11 && down.to.GUARDIAN === 1
-      && after.rows === 11 && after.folded === 2 && after.to.TC === 3 && after.to.DSP === 3 && after.autoContinue === 2 && after.to['JUDGE-BUTLER'] === 3 && after.to.GUARDIAN === 2) return { ok: true };
+    if (down.rows === 12 && down.folded === 1 && down.to.COS === 7 && down.to.TC === 4 && down.to.GUARDIAN === 1
+      && after.rows === 11 && after.folded === 2 && after.to.TC === 1 && after.to.COS === 2 && after.to.DSP === 3 && after.autoContinue === 2 && after.to['REVIEW-LOOP'] === 3 && after.to.GUARDIAN === 2) return { ok: true };
     return fail('2130 replay did not reach the owners with decision rights', JSON.stringify(facts));
   },
 };

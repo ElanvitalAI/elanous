@@ -10,6 +10,9 @@ import { join } from 'node:path';
 import { claudeBackend, codexBackend, decideRuntimeFallback, grokBackend, initialRuntimeFallback, resolveBackend, resolveDefaultBackend, resolveBackendSpawn } from './driver.js';
 import { decideFallback, type FallbackStep } from '../oauth/fallback-chain.js';
 import { judgeClaudePtyMaturity } from '../oauth/claude-pty-maturity.js';
+import { useSignedInCodexAccount } from './codex-account.fixture.js';
+
+useSignedInCodexAccount();
 
 describe('⑴ resolveDefaultBackend — 체인이 실행 경로에 «있다»', () => {
   it('체인이 grok 으로 넘기면 grok 백엔드를 낸다', () => {

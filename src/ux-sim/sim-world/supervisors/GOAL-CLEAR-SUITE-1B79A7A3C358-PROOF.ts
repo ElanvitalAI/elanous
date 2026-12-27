@@ -9,7 +9,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id,
     title: 'C1 E1 U1 · clear-sweep suite check and fleet-conductor capsule retry/PR harvest for CLEAR-SUITE-1B79A7A3C358',
     async run(ctx) {
-      const events: Array<{ kind: string; data: Readonly<Record<string, unknown>> | undefined }> = [];
+      const events: Array<{ kind: string; data?: Readonly<Record<string, unknown>> | undefined }> = [];
       const wrappedCtx = {
         ...ctx,
         recorder: {

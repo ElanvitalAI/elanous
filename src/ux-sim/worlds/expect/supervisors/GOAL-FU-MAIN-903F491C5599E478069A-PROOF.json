@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-903F491C5599E478069A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 FU-MAIN-903F491C5599E478069A",
+      "reason": "The named no-git test was already green on origin/main; no repair or removal was made."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "schema": 1,
+  "entries": { "supervisors/INSTALL-PACKS-WITHOUT-UNPACKING": { "expect": "green", "reason": "Streaming pack and a small checkout install succeed.", "greenSince": "2026-12-25" } }
+}

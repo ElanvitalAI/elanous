@@ -143,18 +143,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return simWorldFailure(`renewed key did not pick codex: ${JSON.stringify(s3AfterRenew)}`);
       }
 
+      // 3b. E1: A brain present in policy (grok) but not opened by the spot key is never selected.
+      const policyBrains = liveRelayBackends(door).map(b => b.id);
+      const s3Authorized = spotKeyBackends('rented', liveRelayBackends(door)).map(b => b.id).sort();
+      const s3ShutGrok = relayShut('grok', { ...liveRelayReach('rented', 'grok', true), facts: { url: 'x', backend: 'grok', why: '' } });
+      const s3BothFull = snapshot(['agy', 'codex']);
+      ctx.recorder.event('spot-key.policy-brain-outside-key', { policyBrains, s3Authorized, s3ShutGrok, s3BothFull });
+      if (!policyBrains.includes('grok')
+        || JSON.stringify(s3Authorized) !== JSON.stringify(['agy', 'codex'])
+        || s3ShutGrok === null
+        || s3BothFull.capsule !== null) {
+        return simWorldFailure(`policy brain outside spot key was not excluded: ${JSON.stringify({ policyBrains, s3Authorized, s3ShutGrok, s3BothFull })}`);
+      }
+
       // 4. Remove codex in ops-values: even with the same key, spot immediately drops codex and falls back to agy only.
       await setSpotKey('backends', 'agy');
       currentPolicy = policyFor(true, ['agy']);
       const s4Removed = snapshot(['agy']);
       const s4Open = snapshot([]);
-      ctx.recorder.event('spot-key.codex-removed', { s4Removed, s4Open });
+      const s4Authorized = spotKeyBackends('rented', liveRelayBackends(door)).map(b => b.id);
+      const s4ShutGrok = relayShut('grok', { ...liveRelayReach('rented', 'grok', true), facts: { url: 'x', backend: 'grok', why: '' } });
+      ctx.recorder.event('spot-key.codex-removed', { s4Removed, s4Open, s4Authorized, s4ShutGrok });
       if (JSON.stringify(s4Removed.backends) !== JSON.stringify(['agy'])
         || s4Removed.pin !== 'agy'
         || s4Removed.capsule !== null
+        || s4Removed.shutCodex === null
         || s4Open.capsule !== 'hq:agy'
-        || JSON.stringify(s4Removed.keyOpens) !== JSON.stringify(['agy'])) {
-        return simWorldFailure(`removing codex in ops-values did not restrict spot brain/key: ${JSON.stringify({ s4Removed, s4Open })}`);
+        || JSON.stringify(s4Removed.keyOpens) !== JSON.stringify(['agy'])
+        || JSON.stringify(s4Authorized) !== JSON.stringify(['agy'])
+        || s4ShutGrok === null) {
+        return simWorldFailure(`removing codex in ops-values did not restrict spot brain/key: ${JSON.stringify({ s4Removed, s4Open, s4Authorized, s4ShutGrok })}`);
       }
 
       return { ok: true };

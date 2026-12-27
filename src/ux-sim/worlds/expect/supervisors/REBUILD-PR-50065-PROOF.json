@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-50065-PROOF": {
+      "expect": "green",
+      "reason": "Measured fleet admission changes with fresh observations; missing and stale observations and low available RAM preserve fallback behavior.",
+      "greenSince": "REBUILD-PR-50065"
+    }
+  }
+}

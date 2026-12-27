@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FINDING-REPAIR-TRIO-LAYER-PICKER": {
+      "expect": "green",
+      "reason": "The ordinary card entry returns measured recipe decisions and screen warning.",
+      "greenSince": "FINDING-REPAIR-TRIO-LAYER-PICKER"
+    }
+  }
+}

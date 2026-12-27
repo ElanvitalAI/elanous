@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FU-EDGE-FINANCE-RULES-ON-PAPER-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Shipped paper-rule weave enforces daily and loss limits, durably stops execution until explicitly reopened, and preserves duplicate-event protection."
+    }
+  }
+}

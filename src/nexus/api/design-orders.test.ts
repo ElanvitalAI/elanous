@@ -23,9 +23,16 @@ test('stopped order only retries once after a person asks and paid keys cannot o
   await expect(retryDesignOrder(scope, paid, old.id)).rejects.toThrow('DESIGN_NEEDS_SUBSCRIPTION');
   expect(paidCalls).toBe(0);
   expect(await listDesignOrders({ ...scope, person: 'other' }, pending)).toEqual([]);
+  const spaceA = { ...scope, space: 'space-a' };
+  const spaceB = { ...scope, space: 'space-b' };
+  expect(await listDesignOrders(spaceA, pending)).toEqual([]);
   const [one, two] = await Promise.all([retryDesignOrder(scope, pending, old.id), retryDesignOrder(scope, pending, old.id)]);
   expect(one.id).toBe(two.id);
   expect(calls).toBe(2);
   expect(await listDesignOrders(scope, pending)).toHaveLength(2);
   expect(JSON.parse(readFileSync(file, 'utf8')).cost).toEqual({ usd: 0, credits: null, payer: 'subscription' });
+  const spaceOrder = await startDesignOrder(spaceA, pending, 'Another screen');
+  expect((await listDesignOrders(spaceA, pending)).map(order => order.id)).toEqual([spaceOrder.id]);
+  expect(await listDesignOrders(spaceB, pending)).toEqual([]);
+  expect(await listDesignOrders(scope, pending)).toHaveLength(2);
 });

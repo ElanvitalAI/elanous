@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: GOAL-WALK-NAMES-WHO-LANDED, module: src/ux-sim/sim-world/land/goal-walk-names-who-landed.ts }

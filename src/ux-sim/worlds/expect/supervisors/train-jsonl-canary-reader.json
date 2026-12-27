@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-JSONL-CANARY-READER": {
+      "expect": "green",
+      "reason": "Partial: the real canary reader measures the last JSONL row and refuses a broken last row; this does not yet prove the cell contract.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

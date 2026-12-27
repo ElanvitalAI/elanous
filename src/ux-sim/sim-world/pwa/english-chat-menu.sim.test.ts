@@ -14,6 +14,7 @@ test('PWA chat menu meets the English accessible names done-when', async () => {
   const outcome = await scene.run({
     ...world, scenarioId: scene.id, universeRoot: 'pwa-chat-menu', recorder, random: () => 0.5,
     device: (id) => { throw new Error(`Unexpected device: ${id}`); },
+    readProduct: () => { throw new Error('Unexpected product read'); },
   });
   expect(outcome).toEqual({ ok: true });
   expect(recorder.finalize({ ...world, scenario: scene.id, expected: 'green', actual: 'pass', verdict: 'pass',

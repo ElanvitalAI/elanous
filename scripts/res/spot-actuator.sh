@@ -46,6 +46,10 @@ KEY=${KEY/#\~/$HOME}; [[ -n $KEY ]] || KEY=$HOME/.ssh/id_ed25519   # the HQ key 
 # the one-time tailnet join key object(s) of a host (spot-join/<host>/) — deleted at join, on a failed launch and at terminate
 join_key_drop() { local b; b=$(j .joinBucket); [[ -n $b ]] || return 0; timeout 60 aws s3 rm "s3://$b/spot-join/$1/" --recursive --only-show-errors --region "$JOIN_REGION" >/dev/null 2>&1 || true; }
 die() { local rc=$1; shift; printf '%s\n' "$*" >&2; jq -nc --arg e "$*" '{error:$e}'; exit "$rc"; }
+# Reject, rather than silently drop, malformed or unpinned package requests.
+apt_specs() {
+  jq -er '(.aptPackages // []) | if type != "array" or any(.[]; type != "string" or (test("^[a-z0-9][a-z0-9.+-]*=[0-9][a-zA-Z0-9.+:~-]*$") | not)) then error("invalid or unpinned apt package") else join(" ") end' <<<"$offer"
+}
 # GCP-KEYLESS-AUTOMATION-AUTH: the actor SA by Workload Identity Federation (no human session · src/fleet/gcp-keyless-auth.ts) when this
 # host has the WIF config — the impersonation flag is then dropped (the config already IS the SA) · no config = the old path ·
 # configured but a credential missing = «측정 불가» (exit 1), never a quiet empty answer. ELANOUS_GCP_KEYLESS_ENV = a fake in sims.
@@ -95,12 +99,27 @@ launch_error() {
 # detached (it cuts its own ssh) — terminating the VM right after raced it and left an offline record (701 of 717 peers). So: ask the node to
 # log out, then wait (≤ 30 s) until HQ no longer sees it online; a node HQ cannot reach, or a status HQ cannot read, is not waited for.
 tailnet_drop() {
+  local _ st rc now remaining deadline
+  # Bash before 5 has no EPOCHREALTIME; use whole seconds rather than a frozen zero clock.
+  tailnet_now() { now=${EPOCHREALTIME/./}; if [[ -z $now ]]; then now=$(date +%s) || return 1; now+=000000; fi; }
+  tailnet_now || return 0; deadline=$((10#$now + 30000000))
   timeout 15 ssh -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "$host" 'sudo nohup tailscale logout >/dev/null 2>&1 &' >/dev/null 2>&1 || return 0
-  local _ st
-  for _ in $(seq 1 15); do
-    st=$(tailscale status --json 2>/dev/null) || return 0
-    jq -e --arg h "$host" '[.Peer[]? | select(.HostName==$h and .Online==true)] | length == 0' <<<"$st" >/dev/null 2>&1 && return 0
-    sleep 2
+  for _ in {1..15}; do
+    tailnet_now || return 0; remaining=$((deadline - 10#$now))
+    (( remaining > 0 )) || return 0
+    printf -v remaining '%d.%06d' "$((remaining / 1000000))" "$((remaining % 1000000))"
+    st=$(timeout "$remaining" tailscale status --json 2>/dev/null) || return 0
+    tailnet_now || return 0; remaining=$((deadline - 10#$now))
+    (( remaining > 0 )) || return 0
+    printf -v remaining '%d.%06d' "$((remaining / 1000000))" "$((remaining % 1000000))"
+    timeout "$remaining" jq -es --arg h "$host" 'if length != 1 then error("unreadable status") else .[0] | [.Peer[]? | select(.HostName==$h and .Online==true)] | length == 0 end' <<<"$st" >/dev/null 2>&1
+    rc=$?
+    (( rc == 1 )) || return 0
+    tailnet_now || return 0; remaining=$((deadline - 10#$now))
+    (( remaining > 0 )) || return 0
+    printf -v remaining '%d.%06d' "$((remaining / 1000000))" "$((remaining % 1000000))"
+    # Allow tailnet logout to propagate before checking again, within the remaining deadline.
+    timeout "$remaining" sleep 2 || return 0
   done
 }
 
@@ -301,7 +320,7 @@ case $step in
       fi
       [[ -z $pack ]] || bash "$HERE/spot-pack.sh" boot fetch "$want" "$src" <<<"$pack" || die 1 "pack boot lines"
       # SPOT-APT-PACKAGES: tools the gates call that the golden image may lack (policy providers.apt_packages · package names only)
-      pk=$(j '.aptPackages // [] | map(select(test("^[a-z0-9][a-z0-9.+-]*$"))) | join(" ")')
+      pk=$(apt_specs) || die 2 "invalid or unpinned apt package"
       # SPOT-BOOT-NO-APT-WAIT: this is the only chance to install. The spot firewall below closes port 80, where Ubuntu's packages are.
       if [[ $market == spot ]]; then
         cat <<'UPGRADE_BOOT'
@@ -324,8 +343,13 @@ UPGRADE_BOOT
         cat <<'PACKAGE_BOOT'
 if command -v apt-get >/dev/null; then
   apt-get update -qq || true
-  why=$(DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install -y -qq $PK 2>&1 >/dev/null) || true
-  gone=; for p in $PK; do dpkg -s "$p" >/dev/null 2>&1 || gone="$gone $p"; done
+  # An image may hold a newer build than the pinned one (12-26: a spot was lost because apt does not go back). The pin is the least that will do.
+  has() { have=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "${1%%=*}" 2>/dev/null); [ "${have%% *}" = installed ] && dpkg --compare-versions "${have#* }" ge "${1#*=}"; }
+  want=; for p in $PK; do has "$p" || want="$want $p"; done; PK_ALL=$PK PK=$want why=
+  if [ -n "$PK" ]; then
+  why=$(DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install -y --allow-downgrades -qq $PK 2>&1 >/dev/null) || true
+  fi
+  gone=; for p in $PK_ALL; do has "$p" || gone="$gone $p"; done
   [ -z "$gone" ] || { echo "spot-packages missing:$gone · $(printf %s "$why" | grep -m1 '^E: ')" | tee "$HD/.elanous/spot/packages-missing"; }
 fi
 PACKAGE_BOOT
@@ -380,16 +404,14 @@ NODE_BOOT
       # Linux worker reads infra-error (no measurement · the judge cannot sign). A throwaway test worker allows them.
       printf 'sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null; [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && echo kernel.apparmor_restrict_unprivileged_userns=0 > /etc/sysctl.d/60-elanous-sim-userns.conf\n'
       if [[ $prov == azure ]]; then
-        tsInstall=$(j .azure.tailscaleInstallUrl)
-        [[ $tsInstall == https://* ]] || die 2 'Azure tailnet bootstrap policy missing'
-        printf 'if ! command -v tailscale >/dev/null; then t=$(mktemp) || exit 1; curl -fsSL %q -o "$t" && sh "$t"; rc=$?; rm -f "$t"; [ "$rc" = 0 ] || exit 1; fi\n' "$tsInstall"
+        cat "$HERE/spot-tailscale-boot.sh" || die 2 'Azure pinned Tailscale bootstrap missing'
       fi
       printf 'systemctl stop tailscaled; rm -f /var/lib/tailscale/tailscaled.state; systemctl start tailscaled\n'
       printf 'umask 077; for i in $(seq 1 20); do curl -fsS --max-time 20 %q -o /root/.ts.key && break; sleep 6; done\n' "$url"
       [[ -z $source ]] || printf 'wait "$SOURCE_JOB"\n'
       [[ -z $pack ]] || printf 'wait "$PACK_JOB"\n'
       if [[ $market == spot ]]; then
-        printf 'command -v nft >/dev/null || apt-get -o DPkg::Lock::Timeout=120 install -y -qq nftables || { echo "spot-egress: nft missing"; exit 1; }\n'
+        printf '%s\n' '[ "$(dpkg-query -W -f=\${db:Status-Status}\ \${Version} nftables 2>/dev/null)" = "installed 1.0.9-1ubuntu0.2" ] || apt-get -o DPkg::Lock::Timeout=120 install -y -qq nftables=1.0.9-1ubuntu0.2 || { echo "spot-egress: nft missing"; exit 1; }'
         spot_egress
         printf 'mkdir -p /etc/systemd/system/tailscaled.service.d\nprintf "[Unit]\\nRequires=spot-egress.service\\nAfter=spot-egress.service\\n" >/etc/systemd/system/tailscaled.service.d/egress.conf\n'
       fi
@@ -473,6 +495,15 @@ NODE_BOOT
     exec bash "$HERE/spot-source.sh" "$host" "$(j .gateMirror)" "$(j .repoDir)" "$(j .hqRepo)" "$(j .origin)" ;;
 
   version)
+    # Use the same exact node-gyp for both catch-up and native installs, independent of the image's PATH.
+    gyp_setup=$(cat <<'GYP_SETUP'
+gypdir=$(mktemp -d) || exit 1
+trap 'rm -r -f "$gypdir"' EXIT
+printf '%s\n' '#!/bin/sh' 'exec bun x node-gyp@11.4.2 "$@"' > "$gypdir/node-gyp" || exit 1
+chmod 755 "$gypdir/node-gyp" || exit 1
+PATH="$gypdir:$PATH"; export PATH
+GYP_SETUP
+)
     # SPOT-BOOT-NO-APT-WAIT: what the boot could not install stays missing behind the spot firewall. Say so before anything else runs.
     # SPOT-CATCHUP-FROM-BUNDLE: the worker takes the ready made version at boot. Wait for it to finish; if it did not, build as before and say why.
     lost=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'm=$(cat ~/.elanous/spot/packages-missing 2>/dev/null); if [ -n "$m" ]; then echo "$m"; exit 0; fi
@@ -534,7 +565,9 @@ NODE_BOOT
       # guardian-spot (this graph) · an unshaped value falls through. The refusal tail now reaches the onboarding reason (was hidden).
       actor=guardian-spot
       for a in "${ELANOUS_ACTOR:-}" "${ELANOUS_TRACK:-}"; do [[ $a =~ ^[A-Za-z0-9._:@-]{1,64}$ ]] && { actor=$a; break; }; done
-      cu=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "rm -r -f ~/.elanous/spot/pack-modules; cd ~/$src && git fetch -q origin main && git checkout -q --detach $want && bun install --frozen-lockfile && { ELANOUS_INSTALL_INTERACTIVE=1 ELANOUS_INSTALL_ANSWER=y ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true ELANOUS_ACTOR=$actor $by self-update --from ~/$src --dev >/tmp/elanous-spot-catchup.log 2>&1 || { tail -n 3 /tmp/elanous-spot-catchup.log; exit 1; }; }" 2>&1) \
+      # SPOT-CATCHUP-NO-WEB-BUILD: a spot serves no web app. Building it took 165 s of a 504 s catch-up (12-23); the screen the image has is carried over.
+      cu=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$gyp_setup
+      rm -r -f ~/.elanous/spot/pack-modules; cd ~/$src && git fetch -q origin main && git checkout -q --detach $want && bun install --frozen-lockfile && { ELANOUS_INSTALL_INTERACTIVE=1 ELANOUS_INSTALL_ANSWER=y ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true ELANOUS_ACTOR=$actor $by self-update --from ~/$src --dev --skip-pwa-build >/tmp/elanous-spot-catchup.log 2>&1 || { tail -n 3 /tmp/elanous-spot-catchup.log; exit 1; }; }" 2>&1) \
         || die 1 "catch-up to ${want:0:12} failed on $host: $(tail -n 3 <<<"$cu" | tr '\n' ' ' | cut -c1-300)"
       v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1)
       [[ $v == *"$want"* ]] || die 1 "catch-up left eln at ${v:0:80} (want ${want:0:12})"
@@ -555,17 +588,19 @@ NODE_BOOT
     # SPOT-APT-PACKAGES: a worker without the gate tools is not caught up (rg missing = every .rules disproof fails · zsh missing = every
     # zsh-script test reads FileNotFoundError). SPOT-GATE-TOOLS-ZSH: a fresh Ubuntu boot runs unattended-upgrades holding the dpkg lock
     # (12-14: one of 7 spots refused «packages missing» for it) — apt waits for the lock instead of failing the onboarding.
-    pk=$(j '.aptPackages // [] | map(select(test("^[a-z0-9][a-z0-9.+-]*$"))) | join(" ")')
+    pk=$(apt_specs) || die 2 "invalid or unpinned apt package"
     if [[ -n $pk ]]; then
-      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "dpkg -s $pk >/dev/null 2>&1 || { sudo -n apt-get update -qq >/dev/null 2>&1; sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq $pk >/dev/null 2>&1; dpkg -s $pk >/dev/null 2>&1; }" \
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "
+        check_packages() { for p in $pk; do have=\$(dpkg-query -W -f='\${db:Status-Status} \${Version}' \"\${p%%=*}\" 2>/dev/null); [ \"\${have%% *}\" = installed ] && dpkg --compare-versions \"\${have#* }\" ge \"\${p#*=}\" || return 1; done; }
+        check_packages || { sudo -n apt-get update -qq >/dev/null 2>&1; sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y --allow-downgrades -qq $pk >/dev/null 2>&1 && check_packages; }" \
         || die 1 "packages missing on $host: $pk"
     fi
     # Even a current image needs the optional modules in each checkout the readiness probe can select.
-    native=$(j '(.nativePackages // []) | @sh') || die 2 "invalid native packages"
+    native=$(j '(.nativePackages // []) | if type != "array" or any(.[]; type != "string" or (test("^[a-z0-9][a-z0-9._-]*@[0-9]+\\.[0-9]+\\.[0-9]+$") | not)) then error("invalid or unpinned native package") else @sh end') || die 2 "invalid or unpinned native package"
     if [[ -n $native ]]; then
       dirs=$(j '(.repoPaths // []) | @sh') || die 2 "invalid readiness paths"
       [[ -n $dirs && $dirs != *..* ]] || die 2 "invalid readiness paths for $native"
-      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$gyp_setup
         found=false
         for path in $dirs; do
           dir=\"\$HOME/\$path\"

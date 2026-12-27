@@ -19,3 +19,6 @@ test:
   scene_watchdog_ms: 45000
   expected_tests: 8
   integration_test_path: src/ux-sim/sim-world/gate-host/gate-remote-supervise-bounded.test.ts
+  orphan_test_path: src/self-implement/gate-remote.test.ts
+  orphan_test_pattern: 'remote supervisor orphan contract:'
+  orphan_expected_tests: 6

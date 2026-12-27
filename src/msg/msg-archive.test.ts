@@ -15,6 +15,24 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 
 /** MSG-LEDGER-RETENTION-INDEX ① — 7일 지난 배달·ack 끝난 직통 행만 보관 원장으로 옮겨 간다(원장 보존·검색 가능). */
 describe('archiveDeliveredRows (MSG-LEDGER-RETENTION-INDEX ①③)', () => {
+  test('an unacknowledged durable retry remains live despite a later recipient cursor', () => {
+    const { source, archive } = paths();
+    const store = new MsgStore(source);
+    new MsgStore(archive).close();
+    try {
+      const mail = store.post({ from: 'OP', to: 'DSP', kind: 'request', body: 'Repair #49104' });
+      store.db.query('UPDATE msg_messages SET created_at = ? WHERE id = ?').run('2026-01-01T00:00:00.000Z', mail.id);
+      store.db.query('INSERT INTO msg_inbox_durable_retries(message_id, recipient) VALUES (?, ?)').run(mail.id, 'DSP');
+      store.ack('DSP', mail.id);
+      expect(archiveDeliveredRows(store, archive, { now: new Date('2026-12-01T00:00:00.000Z') }).archived).toBe(0);
+      expect(store.getMessage(mail.id)?.id).toBe(mail.id);
+      store.ackMessage('DSP', mail.id);
+      expect(archiveDeliveredRows(store, archive, { now: new Date('2026-12-01T00:00:00.000Z') }).archived).toBe(1);
+      const archived = new MsgStore(archive, { readOnly: true });
+      try { expect(archived.db.query('SELECT message_id FROM msg_inbox_durable_retries').all()).toEqual([{ message_id: mail.id }]); }
+      finally { archived.close(); }
+    } finally { store.close(); }
+  });
   test('moves only 7-day-old delivered-or-acked direct rows; unread, expired, ALL and group rows stay', () => {
     const { source, archive } = paths();
     const store = new MsgStore(source);
@@ -430,6 +448,23 @@ describe('archiveDeliveredRows (MSG-LEDGER-RETENTION-INDEX ①③)', () => {
       for (const seat of SEATS) expect(badges.get(seat)?.count).toBe(1); // UnreadMailBadge.count (msg-store.ts:1300 · main #39557 시험과 동일 계약)
       console.log(`BADGE-LATENCY-17 one call = ${elapsedMs.toFixed(3)}ms (must be < 5ms)`); // 원문 측정 출력
       expect(elapsedMs).toBeLessThan(5); // 완료선 — 정확 head 원문 측정
+    } finally { store.close(); }
+  });
+
+  test('batched badge read preserves canonical aliases, broadcasts, and consumed information', () => {
+    const { source } = paths();
+    const store = new MsgStore(source);
+    try {
+      store.post({ from: 'OP', to: 'TC', kind: 'request', body: 'direct request' });
+      store.post({ from: 'MK', to: 'ALL', kind: 'request', body: 'broadcast request' });
+      store.post({ from: 'OP', to: 'TC', kind: 'info', body: 'consumed bulletin' });
+      const result = readUnreadMailBadgesOn(store.db, ['TC', 'seat:tc', 'UX']);
+      expect(result.error).toBeNull();
+      expect(result.badges.size).toBe(3);
+      expect(result.badges.get('TC')?.count).toBe(2);
+      expect(result.badges.get('seat:tc')?.count).toBe(2);
+      expect(result.badges.get('UX')?.count).toBe(1);
+      expect(result.badges.get('TC')?.oldestCreatedAt).not.toBeNull();
     } finally { store.close(); }
   });
 

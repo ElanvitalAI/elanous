@@ -18,6 +18,7 @@ import { buildTerminalCapableTurn } from '../agent/terminal-surface.js';
 import { debug } from '../debug/log.js';
 import { getSessionCwd } from '../session/working-dir.js';
 import type { ContinuationTurnResult } from './continuation-bridge.js';
+import { workTogetherSpec, dispatchWorkTogether } from '../skills/tools/work-together.js';
 
 /** Agent tool surface — mirrors `elanous agent` so continuation turns can
  *  make real file/shell progress toward the goal's termination.
@@ -31,7 +32,7 @@ export function buildContinuationAgentTools(opts?: {
   specs: LLMToolSpec[];
   dispatch: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
 } {
-  const specs: LLMToolSpec[] = [];
+  const specs: LLMToolSpec[] = [workTogetherSpec];
   // Handlers accept the per-turn abort signal so a `/cancel` can kill an
   // in-flight tool (e.g. a long Bash) — dispatchBash SIGTERMs its child when
   // the signal aborts. Most tools ignore the signal (fast/request-response).
@@ -91,6 +92,7 @@ export function buildContinuationAgentTools(opts?: {
   const plannerState = sr.createSearchPlannerState({ maxAutoNarrowCandidates: 2 });
   const registry = require('../tool-runtime/registry.js') as typeof import('../tool-runtime/registry.js');
   const dispatch = async (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> => {
+    if (name === 'work_together') return dispatchWorkTogether(args, { surface: 'chat', signal, agentHostTools: specs, agentDispatchTool: (n, a) => dispatch(n, a, signal) });
     try {
       // ONE-TOOL-DISPATCH (WORKER-UNIFY §2-4) — the continuation agent's calls enter the same registry door as the REPL
       // and the skills runner (one audit line per call · one unknown-tool answer); a registered ToolRuntime runs through

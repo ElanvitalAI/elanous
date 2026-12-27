@@ -50,7 +50,9 @@ describe('per-conversation PWA persona commands', () => {
       values.set('elanous:chat:persona:one', 'mira');
       await runChatTurnAcp(acp, '안녕', ctx('one'));
       await runChatTurnAcp(acp, '안녕', ctx('two'));
-      expect(sent.map(({ params }) => params._meta)).toEqual([{ elanous: { chatWidgets: true, pwaPersonaId: 'mira' } }, { elanous: { chatWidgets: true } }]);
+      expect(sent.map(({ params }) => params._meta)).toEqual([{ elanous: { chatWidgets: true, messageId: expect.any(String), pwaPersonaId: 'mira' } }, { elanous: { chatWidgets: true, messageId: expect.any(String) } }]);
+      const identities = sent.map(({ params }) => (params._meta as { elanous: { messageId: string } }).elanous.messageId);
+      expect(identities[0]).not.toBe(identities[1]);
       await runChatTurnStreaming('안녕', ctx('one'));
       await runChatTurnStreaming('안녕', ctx('two'));
       expect(streamed).toEqual([
@@ -60,6 +62,59 @@ describe('per-conversation PWA persona commands', () => {
     } finally {
       if (original) Object.defineProperty(globalThis, 'localStorage', original);
       else delete (globalThis as { localStorage?: Storage }).localStorage;
+    }
+  });
+
+  it('starts and cancels an ACP turn while the selected persona lookup is pending', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+      getItem: (key: string) => key === 'elanous:chat:persona:identity' ? 'mira' : null,
+    } });
+    let resolvePersona!: (value: unknown) => void;
+    const lookup = new Promise<unknown>((resolve) => { resolvePersona = resolve; });
+    const sent: Array<{ method: string; params: unknown }> = [];
+    const acp = { on: () => () => {}, send: async (method: string, params: unknown) => {
+      sent.push({ method, params }); return { stopReason: 'cancelled' };
+    } } as unknown as AcpConnection;
+    const client = { fetchJson: () => lookup } as unknown as DaemonClient;
+    const controller = new AbortController();
+    try {
+      const turn = runChatTurnAcp(acp, 'hello', { client, sessionId: 'identity', provider: 'anthropic', setSessionId: () => {} }, { signal: controller.signal });
+      controller.abort();
+      resolvePersona({ persona: { personaId: 'mira', displayName: 'Mira' } });
+      const result = await turn;
+      expect(sent.map(({ method }) => method)).toEqual(['session/prompt', 'session/cancel']);
+      expect(sent[1]!.params).toEqual({ sessionId: 'identity' });
+      expect(result.message.persona).toEqual({ personaId: 'mira', displayName: 'Mira' });
+      expect(result.message.meta?.stopReason).toBe('cancelled');
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'localStorage', original);
+      else Reflect.deleteProperty(globalThis, 'localStorage');
+    }
+  });
+
+  it('attaches the selected bot character, face, and name to the assistant message', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const values = new Map<string, string>([['elanous:chat:persona:identity', 'mira']]);
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); },
+    } });
+    const client = {
+      fetchJson: async () => ({ persona: {
+        personaId: 'mira', displayName: 'Mira', avatarUrl: 'https://example.test/mira.png', brandColor: '#2457d6',
+      } }),
+      promptStream: async () => ({ sessionId: 'identity', text: 'Mira answers.', stopReason: 'end_turn' }),
+    } as unknown as DaemonClient;
+    try {
+      const result = await runChatTurnStreaming('hello', { client, sessionId: 'identity', provider: 'anthropic', setSessionId: () => {} });
+      expect(result.message.persona).toEqual({
+        personaId: 'mira', displayName: 'Mira', avatarUrl: 'https://example.test/mira.png', brandColor: '#2457d6',
+      });
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'localStorage', original);
+      else Reflect.deleteProperty(globalThis, 'localStorage');
     }
   });
 });

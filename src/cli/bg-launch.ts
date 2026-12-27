@@ -5,6 +5,7 @@ import { join as joinPath } from 'node:path';
 import { nexusLogsDir, getTestStateRoot } from '../nexus/paths.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { isPidAlive } from '../process/pid-liveness.js';
+import { serviceRunsAlready } from '../version/service-file.js';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../nexus/default-port.js';
 import {
   checkSetupStatus,
@@ -99,6 +100,7 @@ function httpSummary(opts: BgLaunchOpts): string {
 }
 
 function printExistingLock(out: { log: (s: string) => void; error: (s: string) => void }, lock: NexusLockMeta): void {
+  serviceRunsAlready();
   out.error('elanous nexus already running:');
   out.error(`  pid       ${lock.pid}`);
   out.error(`  host      ${lock.host}`);

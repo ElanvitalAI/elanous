@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-BROWSER-COMPLETION-NO-HINT-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-BROWSER-COMPLETION-NO-HINT-KPI",
+      "reason": "Daily trigger + atomic daily KPI sealing (1 row/day across repeated, concurrent, and mid-cut runs) and synthetic benchmark execution event + per-task table (no shadow mode, explicit skipReason on unavailable site, same-task retry with next model on model-limit)."
+    }
+  }
+}

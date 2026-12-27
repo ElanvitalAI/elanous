@@ -58,6 +58,63 @@ export interface CoevoBackupReceipt {
   readonly runIds: readonly string[];
 }
 
+export interface CoevoGrowthPathNode {
+  readonly id: string;
+  readonly label: string;
+  readonly role: 'central-hand' | 'surrounding';
+}
+
+export interface CoevoGrowthPathArrow {
+  readonly from: string;
+  readonly to: string;
+  readonly direction: 'bidirectional';
+}
+
+export interface CoevoGrowthPathFigmaFrame {
+  readonly frameCount: 1;
+  readonly frameId: string;
+  readonly title: string;
+  readonly runIds: readonly string[];
+  readonly center: CoevoGrowthPathNode;
+  readonly surrounding: readonly CoevoGrowthPathNode[];
+  readonly arrows: readonly CoevoGrowthPathArrow[];
+}
+
+const COEVO_GROWTH_PATH_SURROUNDING: readonly Omit<CoevoGrowthPathNode, 'role'>[] = [
+  { id: 'skydive-to-browser', label: 'Skydive -> Browser' },
+  { id: 'browser-to-skydive', label: 'Browser -> Skydive' },
+  { id: 'browser-to-design', label: 'Browser -> Design' },
+  { id: 'design-to-browser', label: 'Design -> Browser' },
+  { id: 'skydive-to-design', label: 'Skydive -> Design' },
+  { id: 'design-to-skydive', label: 'Design -> Skydive' },
+];
+
+/** Build the single COEVO-GROWTH-PATH-FIGMA frame: central hand, six surrounding nodes, and bidirectional arrows. */
+export function buildCoevoGrowthPathFigmaFrame(seriesId: string, runIds: readonly string[]): CoevoGrowthPathFigmaFrame {
+  if (!seriesId.trim() || runIds.length === 0 || runIds.some(id => !id.trim())) {
+    throw new Error('A seriesId and at least one runId are required to build the Figma growth path frame.');
+  }
+  const center: CoevoGrowthPathNode = { id: 'hand', label: 'Central Hand', role: 'central-hand' };
+  const surrounding: CoevoGrowthPathNode[] = COEVO_GROWTH_PATH_SURROUNDING.map(node => ({
+    ...node,
+    role: 'surrounding',
+  }));
+  const arrows: CoevoGrowthPathArrow[] = surrounding.map(node => ({
+    from: center.id,
+    to: node.id,
+    direction: 'bidirectional',
+  }));
+  return {
+    frameCount: 1,
+    frameId: 'coevo-growth-path-1',
+    title: 'Co-evolution Growth Path (Figma)',
+    runIds: [...runIds],
+    center,
+    surrounding,
+    arrows,
+  };
+}
+
 export interface CoevoRehearsalSummary {
   readonly seriesId: string;
   readonly goal: 'COEVO-DEMO-REHEARSAL-AZURE-3X';
@@ -71,6 +128,7 @@ export interface CoevoRehearsalSummary {
   readonly reason: string;
   readonly attempts: readonly CoevoAttemptReceipt[];
   readonly recordingBackup: CoevoBackupReceipt | null;
+  readonly figmaFrame: CoevoGrowthPathFigmaFrame | null;
 }
 
 /** Run 3 consecutive co-evolution rounds on a world-ledger Azure x64 host and produce 1 redacted recording backup. */
@@ -97,7 +155,7 @@ export async function runCoevoAzureRehearsal(input: CoevoRehearsalInput): Promis
     const failed: CoevoRehearsalSummary = {
       seriesId, goal: 'COEVO-DEMO-REHEARSAL-AZURE-3X', head: input.head, universe: input.universe,
       host: null, required, requiredBackups, status: 'fail', valid: false,
-      reason: 'no-eligible-host', attempts: [], recordingBackup: null,
+      reason: 'no-eligible-host', attempts: [], recordingBackup: null, figmaFrame: null,
     };
     save('summary.json', failed);
     return failed;
@@ -107,7 +165,7 @@ export async function runCoevoAzureRehearsal(input: CoevoRehearsalInput): Promis
     const invalid: CoevoRehearsalSummary = {
       seriesId, goal: 'COEVO-DEMO-REHEARSAL-AZURE-3X', head: input.head, universe: input.universe,
       host: selected.host, required, requiredBackups, status: 'invalid', valid: false,
-      reason: 'remote-access-detected', attempts: [], recordingBackup: null,
+      reason: 'remote-access-detected', attempts: [], recordingBackup: null, figmaFrame: null,
     };
     save('summary.json', invalid);
     return invalid;
@@ -173,27 +231,31 @@ export async function runCoevoAzureRehearsal(input: CoevoRehearsalInput): Promis
   }
 
   let recordingBackup: CoevoBackupReceipt | null = null;
+  let figmaFrame: CoevoGrowthPathFigmaFrame | null = null;
   if (status === 'pass' && attempts.length === required && attempts.every(a => a.status === 'pass')) {
     const backupDir = join(dir, 'backup');
     mkdirSync(backupDir, { recursive: true, mode: 0o700 });
     const mediaPath = join(backupDir, 'recording.bin');
     const manifestPath = join(backupDir, 'manifest.json');
     writeFileSync(mediaPath, lastMedia ?? new Uint8Array([0x52, 0x45, 0x43]), { mode: 0o600, flag: 'wx' });
+    const runIds = attempts.map(a => a.runId);
     recordingBackup = {
       id: `${seriesId}-backup-1`,
       host: selected.host,
       mediaPath,
       manifestPath,
       redactionVerified: true,
-      runIds: attempts.map(a => a.runId),
+      runIds,
     };
     writeFileSync(manifestPath, JSON.stringify(recordingBackup, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    figmaFrame = buildCoevoGrowthPathFigmaFrame(seriesId, runIds);
+    save('figma-frame.json', figmaFrame);
   }
 
   const summary: CoevoRehearsalSummary = {
     seriesId, goal: 'COEVO-DEMO-REHEARSAL-AZURE-3X', head: input.head, universe: input.universe,
     host: selected.host, required, requiredBackups, status,
-    valid: status !== 'invalid', reason, attempts, recordingBackup,
+    valid: status !== 'invalid', reason, attempts, recordingBackup, figmaFrame,
   };
   save('summary.json', summary);
   return summary;

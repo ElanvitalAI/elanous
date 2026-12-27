@@ -8,6 +8,7 @@ import { simulationProofFromGoal, hasCodeTarget, goalTargetPaths, unresolvedGoal
 import { formatSimImpactGaps, runSimImpactAudit, simImpactGaps } from './sim-impact-audit.js';
 import { collectWork, type WorkItem } from './overlap.js';
 import { runOrchestratorNode, runSimImpactAuditWorker, simImpactAuditLogPath } from './tick.js';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 
 const pr: WorkItem = {
   kind: 'pr', ref: '#35482', seat: 'TC', files: ['scripts/release-loop/gate-node.ts'], cells: ['SIM-IMPACT'],
@@ -113,10 +114,10 @@ test('the detached audit worker persists output and its exit code in file and de
 });
 
 test('the scheduled graph wires report into the existing 08/12/18 resident loop', () => {
-  const graph = readFileSync('graphs/orchestrator/orchestrator.yaml', 'utf8');
+  const graph = readGraphFile('graphs/orchestrator/orchestrator.yaml') as { loop: { trigger: { cron: string } }; nodes: { node_id: string; recipe?: string }[] };
   const recipes = readFileSync('graphs/orchestrator/recipes.yaml', 'utf8');
-  expect(graph).toContain("cron: '0 8,12,18 * * *'");
-  expect(graph).toMatch(/node_id: report[\s\S]*?recipe: cmd:orchestrator-report/);
+  expect(graph.loop.trigger.cron).toBe('0 8,12,18 * * *');
+  expect(graph.nodes.find(n => n.node_id === 'report')?.recipe).toBe('cmd:orchestrator-report');
   expect(recipes).toContain('orchestrator-report:');
   expect(recipes).toContain('tick.ts" report');
 });

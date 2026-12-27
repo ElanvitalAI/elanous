@@ -1,0 +1,18 @@
+# Thirty public facts gathered by many bodies; each value with its source and date, empty says not found, 5% rechecked by another body, shared per-minute source limit.
+apiVersion: elanous/v1
+kind: Union
+metadata: { name: facts, version: 1, open: [/spec/bodies, /spec/topology, /spec/placement], fixed: [/spec/output, /spec/budgets, /spec/topology/map/maxShards] }
+spec:
+  goal: Gather thirty public facts using multiple bodies; record source and date for every value, not found when empty, recheck five percent by another body, and keep all bodies within each source per-minute limit.
+  scope: { paths: [.], risk: low }
+  bodies:
+    gatherer: { needs: { verbs: [research], level: L1, brain: fast }, only: [subagent, child-harness] }
+    rechecker: { needs: { verbs: [verify], level: L2a, brain: fast }, only: [subagent, child-harness] }
+  topology:
+    pattern: map-reduce
+    map: { body: gatherer, over: { items: [facts] }, shardSize: 1, maxShards: 30, prompt: "Gather each public fact with its source and date, or record not found when empty, respecting the grid-wide per-minute source limit." }
+    reduce: { body: rechecker, strategy: aggregate, checks: [source-and-date, not-found-on-empty, five-percent-recheck, source-rate-limit] }
+  placement: { spread: { minHosts: 2 } }
+  budgets: { wall: 30m, gbHours: 4, members: 10, pace: { maxShare: 0.8 } }
+  failure: { retry: 1, ladderUp: 1 }
+  output: { kind: report }

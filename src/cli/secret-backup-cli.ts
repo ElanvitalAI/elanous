@@ -7,8 +7,9 @@ import type { Command } from 'commander';
 import { selectBackendFromConfig } from '../nexus/config/secrets/index.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { requestSecretCloudScope } from '../secret/sync/generation.js';
-import { privateText, writeBackupPrivate, recoveryText, drillSecretBackup, readBackupDrillDigest, pushSecretBackup, restoreSecretBackup, statusSecretBackup,
+import { privateText, writeBackupPrivate, recoveryText, drillSecretBackup, readBackupDrillDigest, pushSecretBackup, restoreSecretBackup, statusSecretBackup, askVaultAccount, listBackupDevices, decideBackupDevice,
   type SecretBackupDeps, type SecretBackupOptions } from './secret-backup-service.js';
+import type { VaultAccount, VaultClaim } from './vault-owner.js';
 
 export interface SecretBackupCliDeps extends SecretBackupDeps {
   initializeBackend?: () => void;
@@ -17,7 +18,20 @@ export interface SecretBackupCliDeps extends SecretBackupDeps {
   setExitCode?: (code: number) => void;
 }
 
-type CliOptions = { url?: string; sessionFile?: string; identityFile?: string; json?: boolean; recoveryKeyStdin?: boolean; overwrite?: boolean };
+type CliOptions = { url?: string; sessionFile?: string; sessionStdin?: boolean; identityFile?: string; json?: boolean; recoveryKeyStdin?: boolean; overwrite?: boolean; owner?: string; org?: string };
+
+/** What the member server refused, as one word for the app. A refusal that is not named here is never called a plan. */
+const REFUSED: readonly (readonly [string, string])[] = [
+  [':device-waiting', 'DEVICE_WAITING'], [':device-refused', 'DEVICE_REFUSED'], [':device-limit', 'DEVICE_LIMIT'], [':device-self', 'DEVICE_SELF'],
+  [':device-not-allowed', 'DEVICE_NOT_ALLOWED'], [':device-gone', 'DEVICE_GONE'],
+  // Asked again right after this computer signed: the server did not take the time it signed with.
+  [':device-required', 'DEVICE_CLOCK'],
+  ['backup-company-unknown', 'BACKUP_COMPANY_UNKNOWN'],
+  ['policy-consent-required', 'POLICY_CONSENT_REQUIRED'],
+  ['backup-app-update-required', 'BACKUP_APP_UPDATE_REQUIRED'], ['backup-company-account-required', 'BACKUP_COMPANY_ACCOUNT_REQUIRED'],
+  ['google-signin-required-for-company', 'BACKUP_COMPANY_ACCOUNT_REQUIRED'], [':item-bytes', 'BACKUP_TOO_LARGE'],
+  ['backup-quota-exceeded:bytes', 'BACKUP_FULL'], ['backup-quota-exceeded:generations', 'BACKUP_FULL'],
+  ['backup-quota-exceeded:kind', 'BACKUP_PLAN_REQUIRED'], ['backup-plan-required', 'BACKUP_PLAN_REQUIRED']];
 
 function safeBackupFailure(error: unknown): { code: string; retry: string } {
   const message = error instanceof Error ? error.message : '';
@@ -26,13 +40,42 @@ function safeBackupFailure(error: unknown): { code: string; retry: string } {
     : 'unexpected-error';
   let retry = 'keep-identity-and-retry';
   if (code.includes(':401:') || code === 'BACKUP_SESSION_INVALID') retry = 'relogin-and-retry';
+  else if (code.includes(':device-waiting')) retry = 'ask-an-approved-computer-or-a-company-admin-then-retry';
+  else if (code.includes('backup-company-unknown')) retry = 'back-up-once-from-the-computer-that-made-this-backup-then-retry';
+  else if (code.includes(':device-limit')) retry = 'take-a-computer-off-your-account-then-retry';
+  else if (code.includes(':device-required')) retry = 'set-this-computers-clock-then-retry';
+  else if (code.includes('policy-consent-required')) retry = 'read-https://elanous.ai/privacy-then-elanous-member-consent-accept';
+  else if (code.includes('backup-app-update-required')) retry = 'update-elanous-then-retry';
+  else if (code.includes(':item-bytes')) retry = 'remove-keys-you-no-longer-use-then-retry';
+  else if (/backup-quota-exceeded:(?:bytes|generations)/.test(code)) retry = 'remove-a-backup-you-no-longer-need-then-retry';
   else if (code.includes('backup-plan-required') || code.includes('backup-quota-exceeded')) retry = 'upgrade-or-provision-plan-then-retry';
   else if (code === 'BACKUP_EMPTY') retry = 'store-secret-then-retry';
   else if (code === 'BACKUP_NEWER_REMOTE' || code === 'BACKUP_UPLOAD_FAILED:409:generation-conflict')
     retry = 'restore-latest-before-pushing';
   else if (code === 'BACKUP_IMPORT_CONFLICT') retry = 'rerun-with-overwrite-or-review-conflicts';
+  else if (code === 'BACKUP_OWNER_UNKNOWN') retry = 'say-whose-keys-with---owner-personal-or-company';
+  else if (code === 'BACKUP_OWNER_MISMATCH') retry = 'sign-in-with-the-account-this-vault-belongs-to';
+  else if (code === 'BACKUP_COMPANY_VAULT' || code === 'BACKUP_COMPANY_ACCOUNT_REQUIRED' || code.includes('company-account-required')) retry = 'sign-in-with-the-company-account';
+  else if (code === 'BACKUP_COMPANY_CHOICE_REQUIRED') retry = 'name-the-company-with---org';
   else if (code === 'BACKUP_RECOVERY_DENIED') retry = 'verify-member-session-and-recovery-identity';
   return { code, retry };
+}
+
+/** The saved sign-in goes to our own server only; another address needs a session file that was named for it. */
+export function memberBaseUrl(value: { readonly url?: string; readonly sessionFile?: string }, environment: Readonly<Record<string, string | undefined>>): string {
+  const origin = new URL(policy.desktop_first_run.member.session_cookie_url).origin;
+  const baseUrl = value.url ?? (environment.ELANOUS_NEXUS_URL || origin);
+  if (!value.sessionFile && !baseUrl.startsWith('gs:') && new URL(baseUrl).origin !== origin)
+    throw new Error('BACKUP_SESSION_SCOPE_MISMATCH');
+  return baseUrl;
+}
+
+/** Who is signed in to Elanous on this computer. null = nobody. An account that cannot be asked right now is a reason, never «nobody». */
+export async function signedInVaultAccount(given?: string, deps: SecretBackupCliDeps = {}): Promise<VaultAccount | null> {
+  const file = join(deps.stateDir ?? elanousStateRoot(), 'secret-backup', 'member.session');
+  const session = given ?? (existsSync(file) ? privateText(file).trim() : undefined);
+  if (!session) return null;
+  return askVaultAccount({ baseUrl: memberBaseUrl({}, deps.environment ?? process.env), session }, deps);
 }
 
 /** Registered under the existing `secret` command in secret-cli.ts. */
@@ -61,7 +104,7 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
   const fail = (error: unknown) => {
     const { code } = safeBackupFailure(error);
     io.log(JSON.stringify({ ok: false, code: code.includes(':401') ? 'BACKUP_SESSION_EXPIRED'
-      : code.includes(':403:backup-') ? 'BACKUP_PLAN_REQUIRED' : code.split(':')[0] }));
+      : REFUSED.find(([sign]) => code.includes(sign))?.[1] ?? code.split(':')[0] }));
     exit(1);
   };
   const sessionPath = () => join(root(), 'member.session');
@@ -90,17 +133,23 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
       exit(0);
     } catch (error) { fail(error); }
   });
-  const context = (value: CliOptions): SecretBackupOptions => {
-    const origin = new URL(policy.desktop_first_run.member.session_cookie_url).origin;
-    const baseUrl = value.url ?? (environment.ELANOUS_NEXUS_URL || origin);
-    if (!value.sessionFile && !baseUrl.startsWith('gs:') && new URL(baseUrl).origin !== origin)
-      throw new Error('BACKUP_SESSION_SCOPE_MISMATCH');
-    const sessionFile = value.sessionFile ?? sessionPath();
-    if (!baseUrl.startsWith('gs:') && !existsSync(sessionFile)) throw new Error('BACKUP_SESSION_MISSING');
-    return { baseUrl, sessionFile, identityFile: value.identityFile ?? identityPath(),
-      machineIdentity: !value.identityFile, ...(value.recoveryKeyStdin ? { recoveryKey: input() } : {}) };
+  const claimOf = (value: CliOptions): VaultClaim => {
+    if (value.owner !== 'personal' && value.owner !== 'company') throw new Error('BACKUP_OWNER_INVALID');
+    return { kind: value.owner, ...(value.org ? { org: value.org } : {}) };
   };
-  options(backup.command('push').description('Encrypt local static secrets before uploading ciphertext.'))
+  const owned = (command: Command) => command
+    .option('--owner <kind>', 'whose keys these are, asked once: personal | company')
+    .option('--org <slug>', 'which company, when the account belongs to several')
+    .option('--session-stdin', 'Read the member session from standard input without saving it');
+  const context = (value: CliOptions): SecretBackupOptions => {
+    const baseUrl = memberBaseUrl(value, environment);
+    if (value.sessionStdin && (value.sessionFile || value.recoveryKeyStdin)) throw new Error('BACKUP_SESSION_INVALID'); // one pipe carries one secret
+    const sessionFile = value.sessionStdin ? undefined : value.sessionFile ?? sessionPath();
+    if (!baseUrl.startsWith('gs:') && !value.sessionStdin && (!sessionFile || !existsSync(sessionFile))) throw new Error('BACKUP_SESSION_MISSING');
+    return { baseUrl, sessionFile, ...(value.sessionStdin ? { session: input() } : {}), identityFile: value.identityFile ?? identityPath(),
+      machineIdentity: !value.identityFile, ...(value.owner ? { claim: claimOf(value) } : {}), ...(value.recoveryKeyStdin ? { recoveryKey: input() } : {}) };
+  };
+  owned(options(backup.command('push').description('Encrypt local static secrets before uploading ciphertext.')))
     .action(async (value: CliOptions) => {
       try {
         initializeBackend();
@@ -114,14 +163,14 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
         exit(1);
       }
     });
-  options(backup.command('restore').description('Restore after member authentication and local recovery-key verification.'))
+  owned(options(backup.command('restore').description('Restore after member authentication and local recovery-key verification.')))
     .option('--recovery-key-stdin', 'Recover a missing machine identity from piped input')
     .option('--overwrite', 'explicitly allow replacement of existing supported static secrets')
     .action(async (value: CliOptions) => {
       try {
         initializeBackend();
         const result = await restoreSecretBackup({ ...context(value), overwrite: value.overwrite === true }, deps);
-        if (value.json) success(result); else io.log(`restored\t${result.count}\tgeneration=${result.generation}`);
+        if (value.json) success(result); else io.log(`restored\t${result.count}\tgeneration=${result.generation}\tsame=${result.same}${result.kept.length ? `\tkept-here=${result.kept.join(',')}` : ''}`);
         exit(0);
       } catch (error) {
         if (value.json) return fail(error);
@@ -161,7 +210,27 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
         exit(1);
       }
     });
+  const org = ['--org <slug>', 'which company, when the account belongs to several'] as const;
+  const stdin = ['--session-stdin', 'Read the member session from standard input without saving it'] as const;
+  const deviceRun = async (value: CliOptions, work: (context: SecretBackupOptions) => Promise<object>) => {
+    try {
+      const result = await work(context(value));
+      if (value.json) success(result); else io.log(JSON.stringify(result, null, 2));
+      exit(0);
+    } catch (error) {
+      if (value.json) return fail(error);
+      const { code, retry } = safeBackupFailure(error);
+      io.error(`secret backup device failed · reason=${code} · retry=${retry}`);
+      exit(1);
+    }
+  };
+  options(backup.command('devices').description('Computers that asked to open the company vault.')).option(...org).option(...stdin)
+    .action((value: CliOptions) => deviceRun(value, input => listBackupDevices({ ...input, ...(value.org ? { org: value.org } : {}) }, deps)));
+  const device = backup.command('device').description('Answer a computer that asks to open the company vault.');
+  for (const decision of ['approve', 'refuse'] as const) options(device.command(`${decision} <id>`)).option(...org).option(...stdin)
+    .action((id: string, value: CliOptions) => deviceRun(value, input => decideBackupDevice({ ...input, deviceId: id, decision, ...(value.org ? { org: value.org } : {}) }, deps)));
   options(backup.command('status').description('Show member-scoped backup presence without secret values.'))
+    .option('--session-stdin', 'Read the member session from standard input without saving it')
     .action(async (value: CliOptions) => {
       try {
         const result = await statusSecretBackup(context(value), deps);

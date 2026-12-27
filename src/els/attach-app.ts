@@ -2496,6 +2496,12 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (selectedEmpty && ['next', 'previous'].includes(action)) { select(everyRow()[0]?.pane); return; }
     if (selectedEmpty && !['detach', 'toggle-sidebar', 'new', 'new-chat', 'new-workspace', 'close-workspace', 'toggle-agents-order', 'expand-all', 'collapse-all', 'toggle-active', 'tile'].includes(action)) { note = '빈 작업공간에는 pane이 없습니다'; render(); return; }
     switch (action) {
+      case 'split-right': case 'split-down': {
+        const target = splitFocus ?? selected;
+        if (target) void splitPane(target, action === 'split-right' ? 'right' : 'down');
+        else { note = 'Select a tab to split'; render(); }
+        return;
+      }
       case 'detach': finish(0, ''); return;
       case 'tile': enterTile(); return;
       case 'next': move(1); return;

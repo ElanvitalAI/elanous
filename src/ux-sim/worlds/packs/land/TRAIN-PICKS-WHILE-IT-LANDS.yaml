@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: TRAIN-PICKS-WHILE-IT-LANDS, module: src/ux-sim/sim-world/land/train-picks-while-it-lands.ts }

@@ -19,9 +19,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'browser-bridge.json'), JSON.stringify({ port: 45123, token: 'synthetic', pid: process.pid }));
     const requests: unknown[] = [];
+    const words: unknown[] = [];
     setDesktopBrowserDeps({ home: () => ctx.universeRoot, paneId: () => undefined, fetchImpl: async (url, init) => {
       const action = url.split('/').pop();
-      requests.push([action, JSON.parse(String(init.body)), (init.headers as Record<string, string>).authorization]);
+      const { __personText, ...payload } = JSON.parse(String(init.body));
+      words.push(__personText?.from ?? null);
+      requests.push([action, payload, (init.headers as Record<string, string>).authorization]);
       if (action === 'snapshot') return Response.json({ ok: true, snapshot: 'button Buy' });
       return Response.json({ ok: true, url: 'https://shop.example/', title: 'Shop', filled: true });
     } });
@@ -53,6 +56,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ['click', { selector: '#buy' }, 'Bearer synthetic'],
         ['fill', { submit: true }, 'Bearer synthetic'],
       ]);
+      check('only typed arguments go along as the words of the command', words, ['command', null, 'command', 'command']);
       check('handoff resumes', (await run('handoff', '--host', 'desk-a')).handoff.mode, 'agent');
       check('remote host and instance survive handoff', remoteCalls, [
         ['desk-a', 'handoff', {}], ['desk-a', 'state', { instance: 'remote-instance' }], ['desk-a', 'takeover', { instance: 'remote-instance' }],

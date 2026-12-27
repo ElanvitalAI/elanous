@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRID-ONE-VIEW-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Malformed receipts are named without hiding the captain's work."
+    }
+  }
+}

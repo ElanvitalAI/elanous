@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-54889-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The prior recovery proof remains valid and synthetic landing requires a passing same-head receipt.",
+      "greenSince": "LAND-REPAIR-54889-REST-REMAINING-REST-REMAINING"
+    }
+  }
+}

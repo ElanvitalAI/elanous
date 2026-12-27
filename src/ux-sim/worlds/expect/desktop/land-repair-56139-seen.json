@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LAND-REPAIR-56139-SEEN": {
+      "expect": "green",
+      "reason": "When screen control is off, plain Notepad requests go to ordinary AI chat like main and show how to turn screen control on in the screen language.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

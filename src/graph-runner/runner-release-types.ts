@@ -30,6 +30,12 @@ export interface GraphRunReleaseOptions {
   releaseGateShardReroute?: { shard: string; host?: string; os?: 'darwin' | 'linux' };
   /** Release-only: explicit, reasoned restart after the graph's execution budget stopped the run. */
   releaseBudgetExceededResume?: { reason: string };
+  /**
+   * Set by the release program only: the checkout it resumes from and the release commit it was started for. A graph file inside
+   * graphs/ of that checkout whose text is what that commit holds may use our recipes like a shipped graph (releaseCheckoutFile).
+   * It is not `madeByUs`: it says nothing for a text of a member, a customer, an owner or the wizard, and nothing for another folder.
+   */
+  releaseCheckout?: { root: string; commit: string };
   /** Release resume: command checkout and cut tip, checked before every Bash dispatch. */
   releaseCommandSource?: { root: string; cutTip: string; git?: (args: string[]) => string };
   /** Internal fan-out child: the parent release ledger's verified cut tip. */

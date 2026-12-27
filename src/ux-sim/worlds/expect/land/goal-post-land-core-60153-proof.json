@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-60153-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 POST-LAND-CORE-60153",
+      "reason": "Company PostgreSQL test fails as unmeasured when MEMBER_DB_TEST_URL is missing and enters DB initialization when configured."
+    }
+  }
+}

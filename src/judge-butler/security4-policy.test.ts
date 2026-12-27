@@ -25,6 +25,15 @@ describe('SEC4-PATHS-RELAX — security-4 policy YAML', () => {
     }
   });
 
+  test('SEC4-KEY-CODE-BY-PLACE: code that takes or hands on a key is «secret» by its place · its neighbours are not', () => {
+    const files = ['src/onboarding/provider-tool-wiring.ts', 'src/cli/ai-connect-cli.ts', 'src/onboarding/ai-connect.ts', 'src/onboarding/key-setup.ts',
+      'src/onboarding/subscription-sign-in.ts', 'src/cli/vault-owner.ts', 'src/nexus/api/vault-api.ts', 'src/setup/service-key-catalog.ts', 'apps/desktop/src/vault-cli.ts'];
+    for (const t of [loadSecurity4Paths(security4PolicyPath()), SECURITY4_FALLBACK]) {
+      expect(security4Hits(files, t)).toEqual(files.map((f) => `secret:${f}`));
+      expect(security4Hits(['src/onboarding/progress.ts', 'src/onboarding/help/index.ts', 'src/chat/input-text-key.ts', 'src/onboarding/ai-connect.test.ts'], t)).toEqual([]);
+    }
+  });
+
   test('editing the policy YAML changes the classification', () => {
     const relaxed = parseSecurity4Policy("version: 1\npaths:\n  - cls: secret\n    re: '^src/secret/'\n");
     expect(security4Hits(['src/oauth/x.ts', 'src/secret/k.ts'], relaxed)).toEqual(['secret:src/secret/k.ts']);

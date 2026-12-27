@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: COMMIT-ONLY-BRANCH-IS-FETCHED
+    module: src/ux-sim/sim-world/fleet/COMMIT-ONLY-BRANCH-IS-FETCHED.ts

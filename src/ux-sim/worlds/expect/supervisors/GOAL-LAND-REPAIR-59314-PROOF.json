@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59314-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-59314-CLASH-1227",
+      "reason": "The merged Node launcher tests pass and synthetic landing accepts only the green same-head receipt.",
+      "productFiles": ["bin/elanous.cjs"]
+    }
+  }
+}

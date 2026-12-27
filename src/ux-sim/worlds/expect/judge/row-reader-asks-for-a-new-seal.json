@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ROW-READER-ASKS-FOR-A-NEW-SEAL": {
+      "expect": "green",
+      "greenSince": "ROW-READER-ASKS-FOR-A-NEW-SEAL",
+      "reason": "A new sealed record of a row makes the row reader ask once more, also when its lines, red line and commit look like the ones of the record before."
+    }
+  }
+}

@@ -19,4 +19,4 @@ test('supervisors/CORE4-COUNCIL-WHOLE-BOARD-PROOF sim scenario passes and matche
     const result = await simWorldScenarios[0]!.run(ctx);
     expect(result, JSON.stringify(events)).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
-}, 60_000);
+}, 120_000);

@@ -9,31 +9,36 @@
 #
 # Runs where the HQ is not: no HQ ledger, no HQ mail, no HQ nexus. Handlers = src/hq/dr-ladder.ts (drLadderHandlers).
 # No shadow mode: the ladder decides for real; only the promotion execution reads promotion.dry_run.
-graph_id: hq-dr-detect-decide
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hq-dr-detect-decide
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
-entry_node: probe
-terminal_nodes: [done, failed]
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
+entry: probe
+terminal: [ done, failed ]
 nodes:
-  - { node_id: probe, kind: observe, recipe: 'handler:dr-probe', max_visits: 1 }
-  - { node_id: judge, kind: judge, recipe: 'handler:dr-judge', max_visits: 1 }
-  - node_id: route
-    kind: decision
-    recipe: none
+  - { id: probe, type: observe, recipe: 'handler:dr-probe', max_visits: 1 }
+  - { id: judge, type: judge, recipe: 'handler:dr-judge', max_visits: 1 }
+  - id: route
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [decide, notify, record]
+      choices: [ decide, notify, record ]
       rules:
         - { when: 'decide == true', choice: decide, rationale: 'the ladder reached a decision (scenario · target · approval) — hand it to the promotion graph' }
         - { when: 'notify == true', choice: notify, rationale: 'a card is due (suspect · recovered · fenced) without a new decision' }
       default_choice: record
-  - { node_id: decide, kind: agent, recipe: 'handler:dr-decide', max_visits: 1 }
-  - { node_id: notify, kind: agent, recipe: 'handler:dr-notify', max_visits: 1 }
-  - { node_id: record, kind: agent, recipe: 'handler:dr-record', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: decide, type: agent, recipe: 'handler:dr-decide', max_visits: 1 }
+  - { id: notify, type: agent, recipe: 'handler:dr-notify', max_visits: 1 }
+  - { id: record, type: agent, recipe: 'handler:dr-record', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: probe, on: outcome, map: { ok: judge, fail: failed } }
   - { from: judge, on: outcome, map: { ok: route, fail: failed } }

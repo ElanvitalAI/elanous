@@ -45,6 +45,7 @@ test('WIN-AUTOMATIONS-LOGON scenes exercise real Windows logon install and platf
         universeRoot: join(universeRoot, scenario.id),
         random: () => 0,
         device: () => { throw new Error('no device'); },
+        readProduct: () => { throw new Error('Unexpected product read'); },
         recorder,
       });
       expect(result).toEqual({ ok: true });

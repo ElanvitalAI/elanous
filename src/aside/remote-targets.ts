@@ -54,6 +54,51 @@ export function validateAsideTargets(value: unknown): AsideRemoteTarget[] {
   });
 }
 
+export interface AsideAbilityRow {
+  name: string;
+  command: string;
+}
+
+export interface AsideAbilityValidationOptions {
+  availableCommands?: ReadonlySet<string> | readonly string[] | ((command: string) => boolean);
+}
+
+function isCommandAvailable(command: string, availableCommands?: AsideAbilityValidationOptions['availableCommands']): boolean {
+  if (typeof availableCommands === 'function') return availableCommands(command);
+  if (availableCommands instanceof Set) return availableCommands.has(command);
+  if (Array.isArray(availableCommands)) return availableCommands.includes(command);
+  return Boolean(Bun.which(command, { PATH: process.env.PATH ?? '' }));
+}
+
+/** Accept aside ability rows only when their named command is available in this project. */
+export function validateAsideAbilityRows(value: unknown, options: AsideAbilityValidationOptions = {}): AsideAbilityRow[] {
+  if (!Array.isArray(value)) throw new Error('aside.abilities must be an array');
+  const names = new Set<string>();
+  return value.map((entry, index) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`aside.abilities[${index}] must be an object`);
+    }
+    const row = entry as Record<string, unknown>;
+    if (typeof row.name !== 'string' || !row.name.trim()) {
+      throw new Error(`aside.abilities[${index}].name must be a non-empty string`);
+    }
+    const name = row.name.trim();
+    if (names.has(name)) {
+      throw new Error(`aside.abilities[${index}] duplicate row "${name}"`);
+    }
+    const rawCommand = Array.isArray(row.command) ? row.command[0] : row.command;
+    if (typeof rawCommand !== 'string' || !rawCommand.trim() || /[\r\n\0]/.test(rawCommand)) {
+      throw new Error(`Aside ability row "${name}" must name a non-empty command`);
+    }
+    const command = rawCommand.trim();
+    if (!isCommandAvailable(command, options.availableCommands)) {
+      throw new Error(`Aside ability row "${name}" names unavailable command "${command}"`);
+    }
+    names.add(name);
+    return { name, command };
+  });
+}
+
 /** OpenSSH passes a single remote command string; quote every argv item for POSIX sh. */
 export function asideTargetSshCommand(target: AsideRemoteTarget): string[] {
   const quote = (part: string) => `'${part.replaceAll("'", "'\\''")}'`;

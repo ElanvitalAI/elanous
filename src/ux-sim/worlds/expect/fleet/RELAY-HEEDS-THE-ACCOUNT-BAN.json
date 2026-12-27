@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RELAY-HEEDS-THE-ACCOUNT-BAN": {
+      "expect": "green",
+      "greenSince": "2026-12-25 RELAY-HEEDS-THE-ACCOUNT-BAN",
+      "reason": "The relay checks the paying login before admission and keeps refused turns off paid fallback."
+    }
+  }
+}

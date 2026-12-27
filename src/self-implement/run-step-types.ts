@@ -1,6 +1,6 @@
 export type RunStep =
   | { seq: number; ts: string; type: 'node-enter'; node: string; visit: number }
-  | { seq: number; ts: string; type: 'node-exit'; node: string; outcome: string }
+  | { seq: number; ts: string; type: 'node-exit'; node: string; outcome: string; reason?: string }
   | { seq: number; ts: string; type: 'edge-taken'; from: string; to: string; via: string; condition?: string }
   | { seq: number; ts: string; type: 'node-skipped'; node: string; reason: string; condition?: string }
   | { seq: number; ts: string; type: 'node-added'; node: string; kind: string; decider: string; reason: string; trigger?: unknown; undo?: unknown; source?: string; injected?: boolean; scene?: string; demo1104Scene?: string; mockOutcome?: string }

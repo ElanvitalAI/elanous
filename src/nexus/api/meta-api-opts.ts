@@ -1,5 +1,6 @@
 // CHAIN-CUT-META-API — the NEXUS meta-api option bag, split out of meta-api.ts so handlers and the auth gate
 // can name it without importing the router. Type-only imports: nothing here runs.
+import type { Later } from '../../members/later.js';
 import type { VerifiedAppOwner } from '../apps/app-host.js';
 import type { AgentStatusStore } from '../../agent-status/store.js';
 import type { HudStore } from '../state/hud-store.js';
@@ -12,6 +13,9 @@ import type { HitlPendingCallbacks } from './hitl-runtime.js';
 import type { NexusEventBus } from './event-bus.js';
 
 export interface MetaApiOpts {
+  /** Account facts supplied by the authenticated server; never taken from request parameters. */
+  featureViewer?: (req: Request) => { member?: boolean; company?: boolean };
+  featureViewerRefresh?: () => Promise<{ member: boolean; company: boolean; memberUntil?: number }>;
   /** When supplied, voice transcribe/cost routes dispatch to it.
    *  Built via `createVoiceRestHandler({ getSttProvider })` — the
    *  same handler shape daemon-public-server uses. */
@@ -23,10 +27,10 @@ export interface MetaApiOpts {
   /** Server-side human identity verification, independent of the shared bearer credential.
    *  Never derive this result from request body, claimed source, or bearer possession alone.
    *  Without a verifier, prompt tool mutations remain unavailable. */
-  resolveVerifiedOwner?: (req: Request, appSlug?: string) => ({ id: string } & Partial<VerifiedAppOwner> & { appSlug?: string }) | undefined;
+  resolveVerifiedOwner?: (req: Request, appSlug?: string) => Later<({ id: string } & Partial<VerifiedAppOwner> & { appSlug?: string }) | undefined>;
   /** WEBCHAT-OWNER-APPSLUG-WIRING: the verified member's own app slot, read from the server member store by the member
    *  id a verifier already produced — never from the request, a cookie string or a model argument. */
-  memberAppSlot?: (memberId: string) => string | undefined;
+  memberAppSlot?: (memberId: string) => Later<string | undefined>;
   /** Bound Nexus publisher; only dispatched after resolveVerifiedOwner succeeds. */
   appDeployPublishHook?: import('../../agent/app-deploy-plugin.js').AppDeployPublishHook;
   /** Request-bound generated app publisher; absent outside the approved test universe. */
@@ -93,6 +97,8 @@ export interface MetaApiOpts {
    *  in-flight LLM/tool turn keeps running until natural end_turn
    *  (zombie LM Studio queue · HANDOFF §2.4 격차). */
   abortSession?: (sessionId: string) => boolean;
+  /** The end of the answer that runs in this conversation now, or undefined when none runs. */
+  answerEnds?: (sessionId: string) => Promise<void> | undefined;
   /** HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — bare 오리진 회원 채팅
    *  갈래의 emt_ 검증기. 릴레이 신뢰채널로 표시된 채팅 쌍 요청에서 살아있는
    *  회원 접근 토큰을 대조해 그 memberId 를 돌려준다(없거나 무효면 null).

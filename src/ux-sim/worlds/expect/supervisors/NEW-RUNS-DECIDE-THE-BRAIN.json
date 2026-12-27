@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NEW-RUNS-DECIDE-THE-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The success rate that ranks brains counts only runs since the newest install. A goal that names a security class stays with codex, as a mission and as a child harness, and waits when codex is full."
+    }
+  }
+}

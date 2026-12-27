@@ -7,6 +7,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTestStateRoot } from '../../../nexus/paths.js';
 import { calibrate } from '../../../kit/op-phase/calibrate.js';
+import { liveThroughputTargets } from '../../../kit/stage-slots/live.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { adoptCalibration, appendRow, cosTick, jobFile, liveActive, liveAgentDefs, liveTargetsInForce, phaseLedgerPath, readRows, runDryrunJob, standingTargets, verdictPath } from '../../../kit/op-phase/live.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -72,9 +74,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const tableFailures: string[] = [];
       for (const { part, event, expect } of table) {
         const observed = await event();
+        if (part === 'C1.2' || part === 'U1.2') {
+          const cards = (observed as { cards: number }).cards;
+          const label = part === 'C1.2' ? 'C1.2 card count after a calibration with an unnamed stage' : 'U1.2 card count after calibration with three legacy rows';
+          if (cards !== 0) tableFailures.push(`${label}: expected 0, observed ${JSON.stringify(cards)}.`);
+        }
         if (!Bun.deepEquals(expect, observed)) {
           const [path, expectedValue, observedValue] = difference(expect, observed);
-          tableFailures.push(`${part} ${path} is wrong: expected ${JSON.stringify(expectedValue)}, observed ${JSON.stringify(observedValue)}.`);
+          tableFailures.push(`${part}, the value at the named field: expected ${JSON.stringify({ [path]: expectedValue })}, observed ${JSON.stringify({ [path]: observedValue })}.`);
         }
       }
       const set = (hours: number, by: string, landsPerHour: number, greensPerHour: number) => appendRow(root, { v: 1, id: `desired-${by}-${-hours}`, type: 'desired', at: at(hours), by, why: 'replay', phase: 'ACCEL',
@@ -83,7 +90,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const history = () => readRows(root).filter(r => r.type === 'desired').map(r => ({ id: r.id, targets: { ...r.targets } }));
       const checks: string[] = [];
       const check = (label: string, expected: unknown, observed: unknown) => {
-        if (!Bun.deepEquals(expected, observed)) checks.push(`${label} is wrong: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
+        if (!Bun.deepEquals(expected, observed)) checks.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}.`);
       };
       set(-52, 'OP', 13, 9);
       check('U1 first legacy row target', { landsPerHour: 13, greensPerHour: 9 }, inForce());
@@ -96,9 +103,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const firstTwo = history();
       set(-25, 'COS', 50, 20);
       check('E1 historical rows after third append', firstTwo, history().slice(0, firstTwo.length));
-      check('U1 third legacy row carries the decider target', { landsPerHour: 50, greensPerHour: 20 }, inForce());
+      check('U1 target read after the third legacy row', { landsPerHour: 50, greensPerHour: 20 }, inForce());
       check('U1 third active row', 'desired-COS-25', liveActive(root, NOW).active.desiredId);
       check('U1 third stored target', { id: 'desired-COS-25', targets: { landsPerHour: 50, greensPerHour: 20 } }, history()[2]);
+      // The consumer's live entry uses the wall clock and instance state root itself.
+      const throughputRoot = join(root, 'throughput-target');
+      const farFuture = '2099-01-01T00:00:00.000Z';
+      appendRow(throughputRoot, { v: 1, id: 'actual-target', type: 'desired', at: at(-1), by: 'OP', why: 'last set', phase: 'ACCEL',
+        targets: { landsPerHour: 31, greensPerHour: 17 }, budgets: {}, until: farFuture, expiresAt: farFuture, decision: 'approved' });
+      const oldDir = process.env.ELANOUS_STATE_DIR, oldSource = process.env.ELANOUS_STATE_DIR_SOURCE, oldOff = process.env.ELANOUS_PHASE_OFF;
+      const oldConfig = getElanousConfigDirOverride(), oldConfigSource = getElanousConfigDirOverrideSource();
+      try {
+        process.env.ELANOUS_STATE_DIR = throughputRoot; process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit'; delete process.env.ELANOUS_PHASE_OFF;
+        setElanousConfigDir(throughputRoot);
+        check('C1 actual throughput target in force', { landsPerHour: 31, greensPerHour: 17 }, liveThroughputTargets());
+      } finally {
+        if (oldConfig) setElanousConfigDir(oldConfig, oldConfigSource); else resetElanousConfigDir();
+        for (const [key, value] of [['ELANOUS_STATE_DIR', oldDir], ['ELANOUS_STATE_DIR_SOURCE', oldSource], ['ELANOUS_PHASE_OFF', oldOff]] as const)
+          if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
       const originalHistory = history();
       const beforeTargetRead = JSON.parse(JSON.stringify(readRows(root)));
       const beforeTargetBytes = readFileSync(phaseLedgerPath(root), 'utf8');
@@ -166,7 +189,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       if (Bun.deepEquals(got, want)) return { ok: true };
       const key = (Object.keys(want) as (keyof typeof want)[]).find(k => !Bun.deepEquals(got[k], want[k]))!;
-      const failure = `C1 ${key} is wrong: expected ${JSON.stringify(want[key])}, observed ${JSON.stringify(got[key])}.`;
+      const failure = `whole result: expected ${JSON.stringify({ [key]: want[key] })}, observed ${JSON.stringify({ [key]: got[key] })}.`;
       return { ok: false, reason: failure, diff: failure };
     } finally { setTestStateRoot(null); }
   },

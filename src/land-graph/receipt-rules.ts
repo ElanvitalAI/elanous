@@ -20,6 +20,10 @@ export const preexistingOnly = (fb: { readonly mine: number; readonly onMain?: n
   !!fb && Number.isSafeInteger(fb.mine) && fb.mine > 0 && fb.newFailures.length === 0
   && (fb.onMain === undefined || (Number.isSafeInteger(fb.onMain) && fb.onMain >= fb.mine));
 
+/** Land intake requires the A244 same-host comparison, not only an empty head-only list. */
+export const measuredPreexistingOnly = (fb: Parameters<typeof preexistingOnly>[0]): boolean =>
+  preexistingOnly(fb) && Number.isSafeInteger(fb?.onMain);
+
 
 /** Main measurement evidence is collected from immutable git objects, then judged without I/O.
  * Observation: original line provenance and later landed replacements; reasoning: every part survives;

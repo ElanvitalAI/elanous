@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51928-PROOF": {
+      "expect": "green",
+      "reason": "Parallel proof scenes leave tracked checkout sources untouched.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

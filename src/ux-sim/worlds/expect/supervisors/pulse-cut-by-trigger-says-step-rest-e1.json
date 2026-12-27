@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PULSE-CUT-BY-TRIGGER-SAYS-STEP-REST-E1": {
+      "expect": "green",
+      "reason": "A naturally completed pulse writes no timeout row; a cut pulse still records its step.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

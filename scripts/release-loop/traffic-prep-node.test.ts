@@ -49,7 +49,7 @@ async function runNode(version: string, deps: TrafficPrepNodeDeps, runId = RUN_I
   const lines: string[] = [];
   const log = spyOn(console, 'log').mockImplementation((line: unknown) => { lines.push(String(line)); });
   try {
-    const code = await runTrafficPrepNode({ ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(version, 'traffic-prep', runId)) }, deps);
+    const code = await runTrafficPrepNode({ NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(version, 'traffic-prep', runId)) }, deps);
     const output = lines.map((line) => { try { return JSON.parse(line) as Record<string, unknown>; } catch { return null; } })
       .filter((line): line is Record<string, unknown> => line !== null && 'outcome' in line).at(-1)!;
     return { code, output };
@@ -130,7 +130,7 @@ test('an operator T-1h prep is reused and taken over by the run, so the run owns
     expect(output).toMatchObject({ outcome: 'ok', reused: true, late: false, appliedAt: new Date(INSIDE).toISOString(),
       prepRunId: RUN_ID, takenOverFrom: manualRunId });
     expect(f.traffic().releaseLifecycle).toMatchObject({ runId: RUN_ID, stage: 0, beforeCut: { global: 'yellow' } });
-    expect(await runTrafficNode('traffic-failed-restore', { ELANOUS_GRAPH_CONTEXT: JSON.stringify(context('0.3.31', 'traffic-failed-restore')) },
+    expect(await runTrafficNode('traffic-failed-restore', { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context('0.3.31', 'traffic-failed-restore')) },
       { options: { trafficFile: f.trafficFile }, report: () => {} })).toBe(0);
     expect(f.traffic()).toMatchObject({ global: 'yellow', seats: Object.fromEntries(SEATS.map((seat) => [seat, { perCycle: `baseline-${seat}` }])) });
   } finally { f.cleanup(); }
@@ -167,7 +167,7 @@ test('graph: traffic-prep → cut-branch, and a run failure restores the pre-pre
   const seen: string[] = [];
   try {
     const state = await runGraph(GRAPH, { input: { version: '9.9.9', previousVersion: '0.2.3' }, deps: { root: f.root, runBash: async (_body, options) => {
-      const env = { ELANOUS_GRAPH_CONTEXT: options.env!.ELANOUS_GRAPH_CONTEXT! };
+      const env = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: options.env!.ELANOUS_GRAPH_CONTEXT! };
       const nodeId = JSON.parse(readFileSync(env.ELANOUS_GRAPH_CONTEXT, 'utf8')).nodeId as string;
       seen.push(nodeId);
       const lines: string[] = [];

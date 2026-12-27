@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-APP-BUILD-SELF-ACCEPTANCE-CHECKLIST": {
+      "expect": "green",
+      "reason": "Step exhaustion retains the scenario failure reason.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

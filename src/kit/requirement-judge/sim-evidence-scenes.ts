@@ -1,5 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { injectedResultHits, injectedResultWhy, loadInjectedResultPolicy, type InjectedResultPolicy } from './injected-result.js';
+import { loadSimWorldPack } from '../../ux-sim/sim-world/pack-loader.js';
+import { DEFAULT_SIM_WORLD_PACK_ROOT } from '../../ux-sim/sim-world/world-registry.js';
+import { SIM_WORLD_IDS } from '../../ux-sim/sim-world/types.js';
 import type { SimEvidencePolicy } from './sim-evidence-policy.js';
 
 let sceneIndexMemo: {
@@ -7,6 +10,9 @@ let sceneIndexMemo: {
   byWorld: ReadonlyMap<string, ReadonlySet<string>>;
   /** «world/scene» → the pack row's repo-relative `module` (JUDGE-RULE-NO-INJECTED-RESULT reads the scene source). */
   moduleOf: ReadonlyMap<string, string>;
+  /** «world/scene» → the pack row's executables, sorted (SCENE-TOOL-ROUTED-BEFORE-RUN: the desk routes on these before the run). */
+  toolsOf: ReadonlyMap<string, readonly string[]>;
+  failures: ReadonlyMap<string, unknown>;
 } | undefined;
 
 function registeredScenes() {
@@ -14,22 +20,23 @@ function registeredScenes() {
   const byId = new Map<string, string>();
   const byWorld = new Map<string, ReadonlySet<string>>();
   const moduleOf = new Map<string, string>();
-  try {
-    // Deferred: only the kernel's pack loader can establish registration.
-    const loader = require('../../ux-sim/sim-world/pack-loader.js') as typeof import('../../ux-sim/sim-world/pack-loader.js');
-    const { DEFAULT_SIM_WORLD_PACK_ROOT } = require('../../ux-sim/sim-world/world-registry.js') as typeof import('../../ux-sim/sim-world/world-registry.js');
-    const { SIM_WORLD_IDS } = require('../../ux-sim/sim-world/types.js') as typeof import('../../ux-sim/sim-world/types.js');
-    for (const world of SIM_WORLD_IDS) {
-      try {
-        const rows = loader.loadSimWorldPack(world, DEFAULT_SIM_WORLD_PACK_ROOT).scenarios;
-        const ids = rows.map(row => row.id);
-        for (const row of rows) if (typeof row.module === 'string') moduleOf.set(`${world}/${row.id}`, row.module);
-        byWorld.set(world, new Set(ids));
-        for (const id of ids) byId.set(id, world);
-      } catch { /* absent or unreadable pack */ }
-    }
-  } catch { /* no kernel → no registered scenes */ }
-  return sceneIndexMemo = { byId, byWorld, moduleOf };
+  const toolsOf = new Map<string, readonly string[]>();
+  const failures = new Map<string, unknown>();
+  for (const world of SIM_WORLD_IDS) {
+    try {
+      const rows = loadSimWorldPack(world, DEFAULT_SIM_WORLD_PACK_ROOT).scenarios;
+      for (const row of rows) {
+        if (typeof row.module === 'string') moduleOf.set(`${world}/${row.id}`, row.module);
+        if (row.tools?.length) toolsOf.set(`${world}/${row.id}`, [...row.tools].sort());
+      }
+      byWorld.set(world, new Set(rows.map(row => row.id)));
+      for (const row of rows) byId.set(row.id, world);
+    } catch (error) { failures.set(world, error); }
+  }
+  const index = { byId, byWorld, moduleOf, toolsOf, failures };
+  // A transient read failure must not poison later attempts for the lifetime of the process.
+  if (!failures.size) sceneIndexMemo = index;
+  return index;
 }
 
 /** JUDGE-RULE-NO-INJECTED-RESULT r1: repo-relative `path` as committed at `head` (the PR head a receipt is bound to) · null =
@@ -107,6 +114,16 @@ export function sceneModule(world: string | undefined, scene: string): string | 
   return world ? registeredScenes().moduleOf.get(`${world}/${scene}`) ?? null : null;
 }
 
+/** SCENE-TOOL-ROUTED-BEFORE-RUN: the pack row's executables for «world/scene», sorted.
+ *  null = the world pack could not be read, or the world is not a registered pack (nothing was measured —
+ *  never «this scene needs no tool»). [] = the row was read and declares none. */
+export function sceneTools(world: string | undefined, scene: string): readonly string[] | null {
+  if (!world) return [];
+  const index = registeredScenes();
+  if (index.failures.has(world) || !index.byWorld.has(world)) return null;
+  return index.toolsOf.get(`${world}/${scene}`) ?? [];
+}
+
 /** Bare scene names used by legacy free-text evidence discovery. */
 export function simSceneIndex(): ReadonlyMap<string, string> {
   return registeredScenes().byId;
@@ -114,7 +131,9 @@ export function simSceneIndex(): ReadonlyMap<string, string> {
 
 /** Registered scenes in a loadable world. An absent world has no set. */
 export function simWorldScenes(world: string): ReadonlySet<string> | undefined {
-  return registeredScenes().byWorld.get(world);
+  const index = registeredScenes();
+  if (index.failures.has(world)) throw index.failures.get(world);
+  return index.byWorld.get(world);
 }
 
 /** Every world with a loadable pack. */

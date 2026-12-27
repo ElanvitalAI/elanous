@@ -1,7 +1,7 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { deepStrictEqual, equal } from 'node:assert/strict';
 import { join } from 'node:path';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { parse } from 'yaml';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { liveDeps, runSpotNode } from '../../../res-graphs/spot-workers.js';
 import { readResourceLedger, recordWorldEvents, resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import type { SimWorldScenario } from '../types.js';
@@ -30,7 +30,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         : { id: `vm:${host}`, host, kind: 'vm', mode: 'owner', registered: true, wake: 'always', meta },
     })), path);
 
-    const graph = parse(readFileSync('graphs/triggers/guardian-spot-workers.yaml', 'utf8'));
+    const graph = readGraphFile('graphs/triggers/guardian-spot-workers.yaml');
     const recipe: string = graph.nodes.find((node: { node_id: string }) => node.node_id === graph.entry_node).recipe;
     const deps = liveDeps({ input: { vars: { stateRoot, seatState: join(stateRoot, 'seats') } } });
     const unexpected = (): never => { throw new Error('A daily review called an actuator'); };

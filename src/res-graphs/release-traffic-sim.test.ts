@@ -21,7 +21,7 @@ const SEEDS = [1, 2, 3];
 const V = '0.3.40';
 
 let dir: string; let db: Database; let clock: Date;
-let config: Record<string, number>; let up: boolean; let capacityAsks: string[]; let updates: number; let cards: string[]; let runs: string[];
+let config: Record<string, number>; let up: boolean; let measuredLoad: number; let capacityAsks: string[]; let updates: number; let cards: string[]; let runs: string[];
 let releaseState: Record<string, unknown>; let rehearsal: Record<string, unknown> | null; let leases: unknown[];
 
 const stateRoot = () => join(dir, 'state'); const seatState = () => join(dir, 'seat'); const resRoot = () => join(seatState(), 'RES', 'graph-state');
@@ -37,7 +37,7 @@ function sched(seed: number) {
   return { rehearsalAt: s('2026-11-25T15:00:00Z'), cutAt: s('2026-11-25T19:00:00Z'), publishAt: s('2026-11-25T21:00:00Z'), shift: (iso: string) => new Date(s(iso)) };
 }
 const fake = (): Omit<TrafficDeps, 'root' | 'live' | 'facts' | 'now'> => ({
-  getSlots: h => config[h] ?? null, setSlots: (h, n) => { config[h] = n; return true; }, hostUp: () => up,
+  getSlots: h => config[h] ?? null, setSlots: (h, n) => { config[h] = n; return true; }, hostUp: () => up, hostLoad: () => measuredLoad,
   requestCapacity: r => { capacityAsks.push(r); return 'ok: picked minim5 (local · $0)'; }, updateAll: () => { updates++; return true; },
   card: b => { cards.push(b); }, owner: () => 'REL',
   hosts: () => trafficHostsOf('msb1', 'aws1'), // HOSTS-FROM-REGISTRY-TAGS: the registry's release / absorb pair in this sim
@@ -75,62 +75,62 @@ const publish = (iso: string) => { (releaseState.steps as Record<string, unknown
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'release-traffic-sim-')); mkdirSync(seatState(), { recursive: true });
   db = openTriggerRegistry(stateRoot());
-  config = { 'msb1': 5, 'aws1': 2 }; up = true; capacityAsks = []; updates = 0; cards = []; runs = [];
+  config = { 'msb1': 5, 'aws1': 2 }; up = true; measuredLoad = 4; capacityAsks = []; updates = 0; cards = []; runs = [];
   // HOSTS-FROM-REGISTRY-TAGS: a synthetic registry — msb1 tagged role:release-host, aws1 role:release-absorb (no live ledger read).
-  writeFileSync(join(dir, 'policy.json'), JSON.stringify({ hosts: { msb1: { tags: ['role:release-host'] }, aws1: { tags: ['role:release-absorb'], paidApproved: true } } }));
+  writeFileSync(join(dir, 'policy.json'), JSON.stringify({ hosts: { 'msb1': { tags: ['role:release-host'] }, 'aws1': { tags: ['role:release-absorb'], paidApproved: true } } }));
   process.env.RESOURCE_FACTS_POLICY = join(dir, 'policy.json'); process.env.RESOURCE_FACTS_LEDGER = join(dir, 'no-ledger.jsonl'); resetResourceFactsCache();
 });
 afterEach(() => { delete process.env.RESOURCE_FACTS_POLICY; delete process.env.RESOURCE_FACTS_LEDGER; resetResourceFactsCache(); });
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
 describe.each(SEEDS)('SIM release-traffic seed %i', (seed) => {
-  test('normal night: reserve at rehearsal−15m → hold → publish → restore 5 + update-all once', async () => {
+  test('normal night: overloaded host stays clamped across the window; absorb restores and update-all runs once', async () => {
     const s = setup(seed);
     await walk(every(s.shift('2026-11-25T14:00:00Z'), s.shift('2026-11-25T14:40:00Z'), 10));
-    expect(config).toEqual({ 'msb1': 5, 'aws1': 2 });
+    expect(config).toEqual({ 'msb1': 1, 'aws1': 2 }); // overload applies before the release window too
     await walk(every(s.shift('2026-11-25T14:45:00Z'), s.shift('2026-11-25T20:55:00Z'), 10));
     expect(config).toEqual({ 'msb1': 1, 'aws1': 5 });
     publish(s.shift('2026-11-25T21:02:00Z').toISOString());
     await walk(every(s.shift('2026-11-25T21:05:00Z'), s.shift('2026-11-25T23:00:00Z'), 10));
-    expect(config).toEqual({ 'msb1': 5, 'aws1': 2 });
+    expect(config).toEqual({ 'msb1': 1, 'aws1': 2 }); // publish does not override an overloaded host
     expect(updates).toBe(1);
     const fires = listFires(db, 'release-traffic', 100);
-    // ≤ 4 traffic edges + 2 reservation-class edges (res-reservation absorbed 11-26: first idle key · reserved@v → idle at publish + 45m)
-    expect(fires.length).toBeLessThanOrEqual(6);
+    // Load polls add periodic edges to the release and reservation transitions.
+    expect(fires.length).toBeGreaterThan(6); // periodic load measurements also fire
     expect(runs.some(r => r.includes('release.published=true'))).toBe(true);
     expect(readAudit(resRoot()).filter(r => r.to !== undefined).every(r => typeof r.undo === 'string')).toBe(true);
   });
 
-  test('adopts the hand state (msb1=1 · aws1=5) instead of fighting it; restore msb1 → 5, aws1 left', async () => {
+  test('keeps hand-set release slots and adopts an already-set absorb host', async () => {
     const s = setup(seed); config = { 'msb1': 1, 'aws1': 5 };
     await walk(every(s.shift('2026-11-25T15:00:00Z'), s.shift('2026-11-25T16:00:00Z'), 20));
     expect(readAudit(resRoot()).filter(r => r.to !== undefined)).toHaveLength(0);
-    expect(readAudit(resRoot()).filter(r => r.adopt !== undefined)).toHaveLength(2);
+    expect(readAudit(resRoot()).filter(r => r.adopt !== undefined)).toHaveLength(1);
     publish(s.shift('2026-11-25T21:00:00Z').toISOString());
     await walk([s.shift('2026-11-25T21:10:00Z'), s.shift('2026-11-25T21:20:00Z')]);
-    expect(config).toEqual({ 'msb1': 5, 'aws1': 5 });
+    expect(config).toEqual({ 'msb1': 1, 'aws1': 5 });
   });
 
-  test('publish slips past 06:00: hold + one slip card; publish at +50m → restore', async () => {
+  test('publish slips: one card; overload remains after publish', async () => {
     const s = setup(seed);
     await walk(every(s.shift('2026-11-25T17:00:00Z'), s.shift('2026-11-25T21:45:00Z'), 5));
     expect(config['msb1']).toBe(1);
     expect(cards.filter(c => c.includes('slipped'))).toHaveLength(1);
     publish(s.shift('2026-11-25T21:50:00Z').toISOString());
     await walk([s.shift('2026-11-25T21:52:00Z')]);
-    expect(config['msb1']).toBe(5);
+    expect(config['msb1']).toBe(1);
   });
 
-  test('never published → timeout path (publishAt+2h) restores once with a card', async () => {
+  test('never published → timeout restores absorb while overload remains', async () => {
     const s = setup(seed);
     await walk(every(s.shift('2026-11-25T17:00:00Z'), s.shift('2026-11-25T23:30:00Z'), 10));
-    expect(config).toEqual({ 'msb1': 5, 'aws1': 2 });
+    expect(config).toEqual({ 'msb1': 1, 'aws1': 2 });
     expect(cards.filter(c => c.includes('window closed without publish'))).toHaveLength(1);
     expect(runs.some(r => r.includes('passed → abort-restore'))).toBe(true);
     expect(updates).toBe(0);
   });
 
-  test('rehearsal fails: reservation stays (cut still needs msb1); release hard-stop → restore after 30m + card', async () => {
+  test('rehearsal fails, then hard-stop restores absorb without clearing overload', async () => {
     const s = setup(seed); rehearsal = { kind: 'rehearsal', hardStop: { at: s.shift('2026-11-25T15:40:00Z').toISOString() }, steps: {} };
     await walk(every(s.shift('2026-11-25T15:00:00Z'), s.shift('2026-11-25T18:00:00Z'), 15));
     expect(config['msb1']).toBe(1);
@@ -138,7 +138,7 @@ describe.each(SEEDS)('SIM release-traffic seed %i', (seed) => {
     await walk([s.shift('2026-11-25T19:15:00Z')]);
     expect(config['msb1']).toBe(1);
     await walk([s.shift('2026-11-25T19:30:00Z'), s.shift('2026-11-25T19:41:00Z'), s.shift('2026-11-25T19:50:00Z')]);
-    expect(config['msb1']).toBe(5);
+    expect(config['msb1']).toBe(1);
     expect(cards.filter(c => c.includes('without publish'))).toHaveLength(1);
   });
 
@@ -181,13 +181,13 @@ describe.each(SEEDS)('SIM release-traffic seed %i', (seed) => {
     expect(readAudit(resRoot()).filter(r => r.to !== undefined)).toHaveLength(2);
   });
 
-  test('process restart mid-window (fresh registry handle + node state on disk) → no double fire, no rewrite', async () => {
+  test('process restart keeps periodic load polls without rewriting converged slots', async () => {
     const s = setup(seed);
     await walk(every(s.shift('2026-11-25T17:00:00Z'), s.shift('2026-11-25T18:00:00Z'), 10));
     const firesBefore = listFires(db, 'release-traffic', 100).length; const auditBefore = readAudit(resRoot()).length;
     db.close(); db = openTriggerRegistry(stateRoot());
     await walk(every(s.shift('2026-11-25T18:10:00Z'), s.shift('2026-11-25T20:00:00Z'), 10));
-    expect(listFires(db, 'release-traffic', 100).length).toBe(firesBefore);
+    expect(listFires(db, 'release-traffic', 100).length).toBeGreaterThan(firesBefore);
     expect(readAudit(resRoot()).length).toBe(auditBefore);
   });
 });
@@ -237,6 +237,22 @@ describe('SIM registry: two edges inside one minute window', () => {
     await walk([s.shift('2026-11-25T17:00:40Z')]);
     expect(config['msb1']).toBe(1);
     await walk([s.shift('2026-11-25T17:01:05Z')]);
-    expect(config['msb1']).toBe(5);
+    expect(config['msb1']).toBe(1);
   });
+});
+
+test('load polling fires without a release and reacts again when load recovers', async () => {
+  setup(1);
+  releaseState = { version: V }; // no scheduled release facts
+  measuredLoad = 0;
+  await walk([new Date('2026-11-25T17:00:00Z')]);
+  expect(config['msb1']).toBe(5);
+  measuredLoad = 4;
+  await walk([new Date('2026-11-25T17:01:00Z')]);
+  expect(config['msb1']).toBe(5);
+  await walk([new Date('2026-11-25T17:05:00Z')]);
+  expect(config['msb1']).toBe(1);
+  measuredLoad = 0;
+  await walk([new Date('2026-11-25T17:10:00Z')]);
+  expect(config['msb1']).toBe(5);
 });

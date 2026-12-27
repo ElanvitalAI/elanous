@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useKorean, useWords } from '@/lib/screen-words';
 import type { DaemonClient } from '@/lib/daemon-client';
 import { DESIGN_BOARDS_API, applyDesignSystem, getDesignBoard, saveDesignBoard, type DesignBoard } from '@/lib/design/design-boards-client';
 import { withProject } from '@/lib/design/design-project';
@@ -29,15 +30,11 @@ export interface DesignBoardScreenProps {
 }
 
 export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoardScreenProps) {
+  const t = useWords();
   const [state, setState] = useState<LoadState>(id ? { kind: 'loading' } : { kind: 'not-found' });
-  const [system, setSystem] = useState('minimal');
   const [frameId, setFrameId] = useState('');
   const [checkOpen, setCheckOpen] = useState(false);
-  const [checkLang, setCheckLang] = useState<'ko' | 'en'>('ko');
-  useEffect(() => {
-    const lang = document.documentElement.lang.toLowerCase();
-    setCheckLang(lang === 'ko' || lang.startsWith('ko-') ? 'ko' : 'en');
-  }, []);
+  const checkLang = useKorean() ? 'ko' : 'en';
   const [evidence, setEvidence] = useState<{ board: DesignBoard; badge: string | null }>();
   const [applying, setApplying] = useState(false);
   const [boardBusy, setBoardBusy] = useState(false);
@@ -66,20 +63,20 @@ export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoar
   }, [client, runId]);
 
   if (state.kind === 'loading') {
-    return <p data-el="design.board.loading" className="p-6 text-sm text-muted-foreground">보드를 불러오는 중…</p>;
+    return <p data-el="design.board.loading" className="p-6 text-sm text-muted-foreground">{t('Loading board…')}</p>;
   }
   if (state.kind === 'not-found' || state.kind === 'failed') {
     return (
       <div data-el="design.board.not-found" className="mx-auto max-w-xl space-y-3 p-6 text-sm">
-        <p className="font-medium">{state.kind === 'not-found' ? '보드를 찾을 수 없음' : '보드를 불러오지 못했습니다'}</p>
+        <p className="font-medium">{state.kind === 'not-found' ? t('Board not found') : t('Could not load the board')}</p>
         <p className="text-muted-foreground">
-          {state.kind === 'not-found' ? (id ? `id «${id}» 인 보드가 이 프로젝트에 없습니다.` : '열 보드 id 가 없습니다.') : state.reason}
+          {state.kind === 'not-found' ? (id ? t('There is no board with id «{id}» in this project.', { id }) : t('No board id was provided.')) : state.reason}
         </p>
         <div className="flex gap-3">
-          <Link href="/design" data-el="design.board.back-home" className="underline-offset-4 hover:underline">← Design</Link>
+          <Link href="/design" data-el="design.board.back-home" className="underline-offset-4 hover:underline">{t('← Design')}</Link>
           {state.kind === 'failed' && (
             <button type="button" data-el="design.board.reload" onClick={() => void load()} className="underline-offset-4 hover:underline">
-              다시 시도
+              {t('Try again')}
             </button>
           )}
         </div>
@@ -91,26 +88,12 @@ export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoar
     <div className="space-y-4 p-6">
       <div className="flex items-baseline gap-3">
         <Link href="/design" data-el="design.board.back-home" className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
-          ← Design
+          {t('← Design')}
         </Link>
         <h1 className="text-lg font-semibold">{board.title}</h1>
-        <span className="text-xs text-muted-foreground">Board</span>
+        <span className="text-xs text-muted-foreground">{t('Board')}</span>
       </div>
-      <form onSubmit={async (event) => {
-        event.preventDefault();
-        if (applying || boardBusy || comparisonWrite.current) return;
-        setApplying(true); setApplyError('');
-        const result = await applyDesignSystem(client, board.id, system);
-        if (result.ok) setState({ kind: 'ready', board: result.board });
-        else setApplyError([result.reason, ...(result.errors ?? [])].join(' · '));
-        setApplying(false);
-      }} className="flex flex-wrap items-end gap-2">
-        <label className="text-sm">디자인 시스템
-          <select value={system} onChange={(event) => setSystem(event.target.value)} disabled={applying} className="ml-2 rounded border bg-background p-1">
-            <option value="minimal">Minimal</option><option value="brutalism">Brutalism</option>
-          </select>
-        </label>
-        <button type="submit" disabled={applying || boardBusy} className="rounded border px-3 py-1 text-sm disabled:opacity-50">{applying ? '적용 중…' : '보드에 적용'}</button>
+      <div className="flex flex-wrap items-end gap-2">
         <button type="button" data-el="design.board.simulate-personas" disabled={applying || boardBusy}
           className="rounded border px-3 py-1 text-sm disabled:opacity-50"
           onClick={async () => {
@@ -128,14 +111,14 @@ export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoar
               }
               setState({ kind: 'ready', board: result.board });
               const blocked = result.outcomes.filter((outcome) => outcome.blocked).length;
-              setSimulationStatus(`${result.outcomes.length - blocked}/${result.outcomes.length} personas completed · ${blocked} blocked`);
+              setSimulationStatus(t('{completed}/{total} personas completed · {blocked} blocked', { completed: result.outcomes.length - blocked, total: result.outcomes.length, blocked }));
             } catch {
-              setApplyError('Could not load persona simulation results.');
+              setApplyError(t('Could not load persona simulation results.'));
             } finally {
               setApplying(false);
             }
           }}>
-          Run personas
+          {t('Run personas')}
         </button>
         <button type="button" data-el="design.board.playtest" disabled={applying || boardBusy} onClick={async () => {
           setApplying(true); setApplyError(''); setSimulationStatus('');
@@ -144,19 +127,19 @@ export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoar
               method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'playtest' }),
             });
             const result = await response.json() as { ok: boolean; board?: DesignBoard; pins?: unknown[]; reason?: string; errors?: string[] };
-            if (!response.ok || !result.ok || !result.board || !result.pins) throw new Error(result.errors?.join(' · ') || result.reason || 'Browser playtest failed.');
+            if (!response.ok || !result.ok || !result.board || !result.pins) throw new Error(result.errors?.join(' · ') || result.reason || t('Browser playtest failed.'));
             setState({ kind: 'ready', board: result.board });
-            setSimulationStatus(`${result.pins.length} problems found.`);
-          } catch (error) { setApplyError(error instanceof Error ? error.message : 'Browser playtest failed.'); }
+            setSimulationStatus(t('{count} problems found.', { count: result.pins.length }));
+          } catch (error) { setApplyError(error instanceof Error ? error.message : t('Browser playtest failed.')); }
           finally { setApplying(false); }
-        }}>Run browser playtest</button>
+        }}>{t('Run browser playtest')}</button>
         {simulationStatus && <span role="status" className="text-sm">{simulationStatus}</span>}
         {applyError && <span role="alert" className="text-sm text-destructive">{applyError}</span>}
-      </form>
+      </div>
       <div>
         <button type="button" data-el="design.board.measure-windows" disabled={windowsMeasuring} onClick={async () => {
           setWindowsMeasuring(true);
-          setWindowsStatus('Measuring Windows screen…');
+          setWindowsStatus(t('Measuring Windows screen…'));
           try {
             const response = await client.fetchResponse(withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(board.id)}`), {
               method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'measure-windows-screen' }),
@@ -164,17 +147,25 @@ export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoar
             const body = await response.json();
             const result = body?.windowsScreen;
             if (response.ok && body?.ok === true && result?.measured === true && Number.isSafeInteger(result.width) && result.width > 0 && Number.isSafeInteger(result.height) && result.height > 0) {
-              setWindowsStatus(`Windows screen: ${result.width} × ${result.height}`);
+              setWindowsStatus(t('Windows screen: {width} × {height}', { width: result.width, height: result.height }));
             } else {
-              setWindowsStatus(result?.measured === false && typeof result.reason === 'string' && result.reason ? result.reason : 'Could not measure the Windows screen.');
+              setWindowsStatus(result?.measured === false && typeof result.reason === 'string' && result.reason ? result.reason : t('Could not measure the Windows screen.'));
             }
-          } catch { setWindowsStatus('Could not measure the Windows screen.'); }
+          } catch { setWindowsStatus(t('Could not measure the Windows screen.')); }
           finally { setWindowsMeasuring(false); }
-        }}>Measure Windows screen</button>
+        }}>{t('Measure Windows screen')}</button>
         {windowsStatus && <span role="status" data-el="design.board.windows-status">{windowsStatus}</span>}
       </div>
-      <div id="palette"><DesignPalette disabled={applying || boardBusy} onApply={async (roles) => {
-        if (applying || boardBusy || comparisonWrite.current) throw new Error('A board save is already in progress.');
+      <div id="palette"><DesignPalette client={client} disabled={applying || boardBusy} onTheme={async (system) => {
+        if (applying || boardBusy || comparisonWrite.current) throw new Error(t('A board save is already in progress.'));
+        setApplying(true); setApplyError('');
+        try {
+          const result = await applyDesignSystem(client, board.id, system);
+          if (!result.ok) throw new Error([result.reason, ...(result.errors ?? [])].join(' · '));
+          setState({ kind: 'ready', board: result.board });
+        } finally { setApplying(false); }
+      }} onApply={async (roles) => {
+        if (applying || boardBusy || comparisonWrite.current) throw new Error(t('A board save is already in progress.'));
         comparisonWrite.current = true;
         setApplying(true);
         try {
@@ -189,7 +180,7 @@ export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoar
         onEvidence={(source, badge) => setEvidence({ board: source, badge })}
         busy={applying || boardBusy}
         onChoose={async (draft) => {
-          if (applying || boardBusy || comparisonWrite.current) throw new Error('보드 저장이 진행 중입니다.');
+          if (applying || boardBusy || comparisonWrite.current) throw new Error(t('The board is being saved.'));
           comparisonWrite.current = true;
           setApplying(true);
           setApplyError('');
@@ -203,12 +194,12 @@ export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoar
         }}
       />
       <div className="space-y-2 rounded-lg border p-4">
-        <label>{checkLang === 'ko' ? '프레임 ' : 'Frame '}<select data-el="design.check.select" value={frameId} onChange={event => setFrameId(event.target.value)}><option value="">{checkLang === 'ko' ? '프레임 선택' : 'Select a frame'}</option>{board.frames.map(frame => <option key={frame.id} value={frame.id}>{frame.title}</option>)}</select></label>
-        <button type="button" data-el="design.check.tab" aria-pressed={checkOpen} onClick={() => setCheckOpen(!checkOpen)}>{checkLang === 'ko' ? '점검' : 'Check'}</button>
-        {checkOpen && (board.frames.some(frame => frame.id === frameId) ? <DesignCheckPanel lang={checkLang} board={board} frameId={frameId} badge={evidence?.board === board ? evidence.badge ?? undefined : undefined} /> : <p>{checkLang === 'ko' ? '점검할 프레임을 선택하세요.' : 'Select a frame to check.'}</p>)}
+        <label>{t('Frame')} <select data-el="design.check.select" value={frameId} onChange={event => setFrameId(event.target.value)}><option value="">{t('Select a frame')}</option>{board.frames.map(frame => <option key={frame.id} value={frame.id}>{frame.title}</option>)}</select></label>
+        <button type="button" data-el="design.check.tab" aria-pressed={checkOpen} onClick={() => setCheckOpen(!checkOpen)}>{t('Check')}</button>
+        {checkOpen && (board.frames.some(frame => frame.id === frameId) ? <DesignCheckPanel lang={checkLang} board={board} frameId={frameId} badge={evidence?.board === board ? evidence.badge ?? undefined : undefined} /> : <p>{t('Select a frame to check.')}</p>)}
       </div>
       <DesignOrders client={client} boardId={board.id} />
-      <DesignBoardView board={board} locked={applying} onBusyChange={setBoardBusy} onSave={onSave} onOpenFrame={(frameId) => onOpenFrame(board.id, frameId)} />
+      <DesignBoardView locale={checkLang} board={board} locked={applying} onBusyChange={setBoardBusy} onSave={onSave} onOpenFrame={(frameId) => onOpenFrame(board.id, frameId)} />
     </div>
   );
 }

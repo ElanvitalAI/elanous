@@ -45,6 +45,26 @@ describe('createTerminalInputSender', () => {
     sender.dispose();
   });
 
+  test('keys typed while the line is away go to the next connection; without a holder they are reported', async () => {
+    const make = (ready: Promise<string>, hold?: (data: string) => boolean) => {
+      const sent: string[] = [], lost: number[] = [];
+      return { sent, lost, sender: createTerminalInputSender({ send: async (_method, params) => { sent.push(params.data); }, ready, getSessionId: () => 'session', terminalId: 'term-1',
+        getPeerId: () => 'peer-1', log: (_event, { dropped }) => { lost.push(dropped); }, hold }) };
+    };
+    let held = '';
+    const away = make(Promise.resolve(''), (data) => { held += data; return true; });
+    away.sender.push('l'); await flush(); away.sender.push('s'); away.sender.push('\r');
+    expect(held).toBe('ls\r'); expect(away.lost).toEqual([]);
+    const back = make(Promise.resolve('session')); back.sender.push(held); await flush();
+    expect(back.sent).toEqual(['ls\r']);
+    // The connection ends before it was ever ready: what waited goes along too.
+    const ending = make(new Promise(() => {}), (data) => { held = data; return true; });
+    ending.sender.push('pw'); ending.sender.push('d'); ending.sender.handOver('connection-closed'); ending.sender.dispose();
+    expect(held).toBe('pwd'); expect(ending.lost).toEqual([]);
+    const alone = make(Promise.resolve('')); await flush(); alone.sender.push('ls');
+    expect(alone.lost).toEqual([2]);
+  });
+
   test('sends a push immediately after ready', async () => {
     const sent: string[] = [];
     const sender = createTerminalInputSender({

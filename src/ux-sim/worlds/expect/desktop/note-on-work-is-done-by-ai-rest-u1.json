@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/NOTE-ON-WORK-IS-DONE-BY-AI-REST-U1": {
+      "expect": "green",
+      "reason": "The existing board API scene exercises both price-table and second-twelve notes and preserves undo and failure handling",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

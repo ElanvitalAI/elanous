@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { withChecklistProof } from '../../test/helpers/checklist-proof.js';
 import { Command } from 'commander';
+import { Database } from 'bun:sqlite';
+import { bindingOf, liveBindingContext } from '../land-graph/pr-binding.js';
+import { collectChecklistEvidenceStages } from './release-checklist-read-cli.js';
+import { simE4Receipt } from '../kit/requirement-judge/sim-evidence.js';
+import type { Job } from '../kit/gate-desk/index.js';
+import { CHECKLIST_EVIDENCE_RUN_EVENT } from '../release-loop/checklist.js';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -25,6 +31,7 @@ import { formatResumeGatePlan, GATE_SHARD_JSON_PAGE_MAX_BYTES, type Runner } fro
 import { readActiveForceReleaseRun } from './release-single-flight.js';
 import { appendGateShardLedger, gateShardLedgerPath, readGateShardLedger, type GateShardLedgerRow } from '../release-loop/gate-shard-ledger.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
+import { contractRoundTrip } from '../ux-sim/sim-world/supervisors/release-cli-contract-cell-roundtrip-test.js';
 import { runGateNode } from '../../scripts/release-loop/gate-node.js';
 import { registerReleaseCommands } from './release-cli-test-helpers.js';
 import { knownGithubCaller } from '../../test/known-github-caller.js';
@@ -237,7 +244,7 @@ async function seedFailedReleaseRun(root: string, runId = 'recovery-fixture') {
   git(root, 'clone', '--bare', '-q', checkout, bare);
   git(checkout, 'remote', 'add', 'origin', bare);
   const graphPath = join(checkout, 'graphs', 'release', 'release-loop.yaml');
-  const state = await runGraph(graphPath, { runId, input: { version, branchCut: true }, deps: { root,
+  const state = await runGraph(graphPath, { madeByUs: true, runId, input: { version, branchCut: true }, deps: { root,
     runBash: async (command) => {
       const gateFailed = command.includes('/gate-node.ts');
       return { stdout: JSON.stringify(command.includes('version-node.ts release')
@@ -572,6 +579,20 @@ test('gate-history CLI --json --apply-watchlist reports the files actually writt
     expect(existsSync(join(repo, 'release', 'light-rc-always.txt'))).toBe(false);
   } finally { output.mockRestore(); resetElanousConfigDir(); process.exitCode = exitCode ?? 0; process.chdir(cwd); rmSync(root, { recursive: true, force: true }); }
 });
+
+test('RELEASE-CLI-CONTRACT-CELL-ROUNDTRIP-TEST: signed green contract survives retitle, evidence add, move, history and export', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-contract-cli-'));
+  try {
+    const { original, contract, history, moved, exported, leftBehind } = await contractRoundTrip(dir);
+    expect<unknown>(contract).toEqual(original);
+    expect(history).toContainEqual(expect.objectContaining({ field: 'status', by: 'JUDGE-BUTLER', to: 'green' }));
+    expect(history.map(row => row.field)).toEqual(['add', 'evidence', 'status', 'title', 'evidence.add', 'move', 'writer']);
+    expect(leftBehind).toBeFalse();
+    expect(moved).toMatchObject({ title: 'Revised', status: 'green', evidence: 'signed\n#123' });
+    expect<unknown>(moved?.contract).toEqual(original);
+    expect<unknown>(exported?.contract).toEqual(original);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 15_000);
 
 test('isolated schedule and evidence writes bypass the lease; a schedule targeting another ledger remains fenced', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'release-hq-other-'));
@@ -1753,4 +1774,169 @@ describe('LBY-VERSION-OPEN-MISMATCH — --version 의 since 는 --open 과 같�
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('CHECKLIST-CELL-ID-RENAME', () => {
+  test('release checklist rename moves row, history, PR links, and predecessors atomically; old id answers renamed; existing id is refused (CHECKLIST-CELL-ID-RENAME)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'release-checklist-rename-'));
+    try {
+      setElanousConfigDir(dir);
+      const run = async (...args: string[]) => {
+        const cmd = new Command();
+        registerReleaseCommands(cmd);
+        const logs: string[] = [];
+        const logSpy = spyOn(console, 'log').mockImplementation((...parts: unknown[]) => logs.push(parts.map(String).join(' ')));
+        const writeSpy = spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void) => {
+          logs.push(String(chunk).trimEnd());
+          const done = typeof encodingOrCallback === 'function' ? encodingOrCallback : callback;
+          if (typeof done === 'function') done();
+          return true;
+        }) as typeof process.stdout.write);
+        try {
+          await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' });
+        } finally {
+          logSpy.mockRestore();
+          writeSpy.mockRestore();
+        }
+        return logs.join('\n');
+      };
+
+      await run('--version', '0.4.10', 'add', 'CUST-OLD', '대상 경로: src/cli/release-cli.ts', '--kind', 'ops');
+      await run('--version', '0.4.10', 'evidence', 'add', 'CUST-OLD', '#40101');
+      await run('--version', '0.4.10', 'evidence', 'add', 'CUST-OLD', '#40102');
+      await run('--version', '0.4.16', 'add', 'DOWNSTREAM', '대상 경로: src/cli/release-cli.ts', '--kind', 'ops', '--predecessor', 'CUST-OLD');
+      await run('--version', '0.4.16', 'add', 'EXISTING-CELL', '대상 경로: src/cli/release-cli.ts', '--kind', 'ops');
+
+      // Collision on another board must be refused without changing anything.
+      await expect(run('--version', '0.4.10', 'rename', 'CUST-OLD', 'EXISTING-CELL')).rejects.toThrow(/already exists/i);
+      expect(listChecklist('0.4.10').items.map((item) => item.id)).toContain('CUST-OLD');
+      expect(listChecklist('0.4.16').items.find((item) => item.id === 'DOWNSTREAM')?.predecessors).toEqual(['CUST-OLD']);
+
+      // Atomic rename moves row, history, PR links, and predecessors.
+      const out = await run('--version', '0.4.10', 'rename', 'CUST-OLD', 'ANON-NEW', '--json');
+      const renameJson = JSON.parse(out) as { ok: boolean; from: string; to: string; updatedPredecessors: number };
+      expect(renameJson.ok).toBe(true);
+      expect(renameJson.from).toBe('CUST-OLD');
+      expect(renameJson.to).toBe('ANON-NEW');
+      expect(renameJson.updatedPredecessors).toBe(1);
+
+      expect(listChecklist('0.4.10').items.map((item) => item.id)).toEqual(['ANON-NEW']);
+      expect(listChecklist('0.4.16').items.find((item) => item.id === 'DOWNSTREAM')?.predecessors).toEqual(['ANON-NEW']);
+
+      const newHistory = JSON.parse(await run('--version', '0.4.10', 'history', 'ANON-NEW', '--json')) as Array<{ field: string }>;
+      expect(newHistory.map((h) => h.field)).toContain('add');
+      expect(newHistory.map((h) => h.field)).toContain('evidence.add');
+      expect(newHistory.map((h) => h.field)).toContain('rename');
+
+      const newEvidence = JSON.parse(await run('--version', '0.4.10', 'evidence', 'ANON-NEW', '--json')) as { id: string; status: string };
+      expect(newEvidence.id).toBe('ANON-NEW');
+
+      // Lookups of old ID answer renamed -> ANON-NEW.
+      const oldHistoryOut = await run('--version', '0.4.10', 'history', 'CUST-OLD');
+      expect(oldHistoryOut).toContain('renamed → ANON-NEW');
+      const oldEvidenceOut = JSON.parse(await run('--version', '0.4.10', 'evidence', 'CUST-OLD', '--json')) as { status: string; renamedTo: string; message: string };
+      expect(oldEvidenceOut.status).toBe('renamed');
+      expect(oldEvidenceOut.renamedTo).toBe('ANON-NEW');
+      expect(oldEvidenceOut.message).toContain('renamed → ANON-NEW');
+
+      // Repeating rename of old ID is refused cleanly.
+      await expect(run('--version', '0.4.10', 'rename', 'CUST-OLD', 'ANON-NEW-2')).rejects.toThrow(/already renamed/i);
+    } finally {
+      resetElanousConfigDir();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('RENAME-E4-BINDING', () => {
+  test('checklist rename preserves E4 real-event and sim-receipt binding via verifiable alias', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'release-checklist-rename-e4-'));
+    setElanousConfigDir(dir);
+    const lines: string[] = [];
+    const output = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
+    const run = async (...args: string[]) => {
+      const cmd = new Command();
+      registerReleaseCommands(cmd);
+      await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' });
+      return lines.at(-1)!;
+    };
+    try {
+      const version = '9.9.7';
+      const head = 'a'.repeat(40);
+      const pr = 47108;
+      const runId = 'run-12345678-1234-1234-1234-1234567890ab';
+      const at = '2026-12-01T00:05:00.000Z';
+      const jobKey = 'sim-scene-0123456789abcdef';
+      const job: Job = {
+        key: jobKey, attempt: 1, kind: 'sim-scene', by: 'JUDGE-BUTLER', status: 'done',
+        params: { cell: 'CELL-OLD', version, pr: String(pr), head, world: 'supervisors', scene: 'GOAL-CHECKLIST-CELL-ID-RENAME-PROOF' },
+        createdAt: at, updatedAt: at,
+        result: { rc: 0, simHead: head },
+      } as unknown as Job;
+      const simLine = simE4Receipt(job, { cell: 'CELL-OLD', version, pr, head })!;
+      expect(simLine).toBeTruthy();
+
+      const realEvidence = `PR #${pr} · merge ${head}\nrunId=${runId} · event=${CHECKLIST_EVIDENCE_RUN_EVENT} · ${at}`;
+      const simEvidence = `PR #${pr} · merge ${head}\n${simLine}`;
+
+      await run('add', 'CELL-OLD', 'CELL-OLD title · 완료 경계 증거 명령: bun test src/example.test.ts', '--version', version);
+      await run('add', 'CELL-OTHER', 'unrelated · 완료 경계 증거 명령: bun test src/example.test.ts', '--version', version);
+      await run('set', 'CELL-OLD', '--version', version, '--evidence', realEvidence);
+      // Set doneCriterion directly in the board snapshot for sim E4 verification.
+      const db = new Database(join(dir, 'release', 'features.sqlite'), { readwrite: true });
+      try {
+        db.run('UPDATE assignments SET done_criterion = ? WHERE feature_id = ? AND version = ?',
+          ['sim: supervisors/GOAL-CHECKLIST-CELL-ID-RENAME-PROOF', 'CELL-OLD', version]);
+      } finally { db.close(); }
+
+      const logRunner = (_cmd: string, args: string[]) => {
+        if (args[0] === 'logs') {
+          return {
+            status: 0,
+            stdout: JSON.stringify({ event: CHECKLIST_EVIDENCE_RUN_EVENT, data: JSON.stringify({ runId, cellId: 'CELL-OLD' }) }) + '\n',
+            stderr: '',
+          };
+        }
+        return { status: 1, stdout: '', stderr: '' };
+      };
+      const hosts = { localHost: () => 'mshq', isRegisteredHost: () => true };
+
+      const prRunner = (_cmd: string, args: string[]) => {
+        if (args.includes('state,headRefOid,title,body,headRefName')) {
+          return {
+            status: 0,
+            stdout: JSON.stringify({ state: 'MERGED', headRefOid: head, title: 'CELL-OLD fix', body: '칸: CELL-OLD', headRefName: 'fix/cell-old' }),
+            stderr: '',
+          };
+        }
+        return { status: 1, stdout: '', stderr: '' };
+      };
+      const simOpts = () => {
+        const ctx = liveBindingContext(dir, listChecklist(version).items);
+        return {
+          version,
+          job: (k: string) => k === jobKey ? job : null,
+          binding: (p: number, meta: { title?: string; body?: string | null; headRef?: string | null }) => bindingOf(p, meta, ctx),
+        };
+      };
+
+      const beforeReal = listChecklist(version).items.find(i => i.id === 'CELL-OLD')!;
+      expect(collectChecklistEvidenceStages(beforeReal, logRunner, hosts).find(s => s.id === 'E4')?.state).toBe('observed');
+      const beforeSim = { ...beforeReal, evidence: simEvidence };
+      expect(collectChecklistEvidenceStages(beforeSim, prRunner, hosts, simOpts()).find(s => s.id === 'E4')?.state).toBe('observed');
+
+      await run('rename', 'CELL-OLD', 'CELL-NEW');
+
+      const afterReal = listChecklist(version).items.find(i => i.id === 'CELL-NEW')!;
+      expect(collectChecklistEvidenceStages(afterReal, logRunner, hosts).find(s => s.id === 'E4')?.state).toBe('observed');
+      const afterSim = { ...afterReal, evidence: simEvidence };
+      expect(collectChecklistEvidenceStages(afterSim, prRunner, hosts, simOpts()).find(s => s.id === 'E4')?.state).toBe('observed');
+
+      // An unrelated cell must NOT inherit CELL-OLD's E4 receipts.
+      const otherItem = listChecklist(version).items.find(i => i.id === 'CELL-OTHER')!;
+      expect(collectChecklistEvidenceStages({ ...otherItem, evidence: realEvidence }, logRunner, hosts).find(s => s.id === 'E4')?.state).toBe('missing');
+      expect(collectChecklistEvidenceStages({ ...otherItem, doneCriterion: afterReal.doneCriterion, evidence: simEvidence }, prRunner, hosts, simOpts()).find(s => s.id === 'E4')?.state).toBe('missing');
+    } finally { output.mockRestore(); resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30_000);
+
 });

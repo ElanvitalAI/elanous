@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPOT-X86-IMAGE-TREE
+    module: src/ux-sim/sim-world/supervisors/spot-x86-image-tree.ts

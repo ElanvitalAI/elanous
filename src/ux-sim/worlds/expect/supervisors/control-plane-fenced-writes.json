@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONTROL-PLANE-FENCED-WRITES": {
+      "expect": "green",
+      "reason": "CONTROL-PLANE-FENCED-WRITES: ledger-row, merge, and queue-file writes carry HQ lease generation and reject lower generations.",
+      "greenSince": "2026-12-25 CONTROL-PLANE-FENCED-WRITES"
+    }
+  }
+}

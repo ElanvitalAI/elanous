@@ -1,6 +1,7 @@
 // RES-POLICY-GUARDIAN — expectations are independent literals (rule 11): host names, thresholds, rule ids and
 // percentages are written out here, never derived from DEFAULT_RES_POLICY or the product's formatters.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -391,7 +392,7 @@ describe('patrol run (fake world · no signals · no network)', () => {
 describe('wiring', () => {
   const repo = new URL('../../', import.meta.url).pathname;
   test('graphs/ops/res-patrol.yaml runs `res patrol --json` every 5 minutes as a guardian-owned live loop (cards to OP · RES has no reader)', () => {
-    const yaml = readFileSync(join(repo, 'graphs/ops/res-patrol.yaml'), 'utf8');
+    const yaml = oldFormText(readFileSync(join(repo, 'graphs/ops/res-patrol.yaml'), 'utf8'), join(repo, 'graphs/ops/res-patrol.yaml'));
     expect(parseGraphTemplateYaml(yaml, 'graphs/ops/res-patrol.yaml').errors).toEqual([]);
     const graph = parseYaml(yaml);
     expect(graph.loop.trigger.cron).toBe('*/5 * * * *');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-SAYS-WHY": {
+      "expect": "green",
+      "reason": "The HQ relay wires logs.db via registerStandaloneLogSink, records worker/reason/waitMs on llm.acp events (including denied tools, re-asks, and cooldown refusals) with account/key redaction, and raises one alarm per burst of 10+ same-reason failures within 60s.",
+      "greenSince": "RELAY-SAYS-WHY"
+    }
+  }
+}

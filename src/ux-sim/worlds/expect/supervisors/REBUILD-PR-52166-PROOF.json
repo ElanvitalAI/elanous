@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-52166-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-52166",
+      "reason": "Unanswered assignments remain visible through folding and until settled; replies, unknown cells, mailbox pages, routing and reassignment are exercised."
+    }
+  }
+}

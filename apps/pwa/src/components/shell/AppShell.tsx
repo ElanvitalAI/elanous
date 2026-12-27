@@ -45,6 +45,10 @@ import { SkillProblemsBanner } from './SkillProblemsBanner';
 import { StudioSwitcher } from './StudioSwitcher';
 import { useNavVisitLog } from './use-nav-visit-log';
 import { isPwaRoute } from '@/lib/route-path';
+import { usePwaRole } from '@/lib/pwa-role';
+import { useScreenKeyboard } from '@/lib/use-screen-keyboard';
+import { useDesktopShell } from '@/lib/desktop-menu-tree';
+import { useDesktopView, useDesktopViewParts } from '@/lib/use-desktop-view';
 
 const SIDEBAR_KEY = 'elanous.pwa.sidebarOpen';
 
@@ -56,8 +60,12 @@ function AppShellContent({
   activity?: ShellActivitySnapshot;
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const desktop = useDesktopShell();
+  const [desktopView] = useDesktopView();
+  const [viewParts] = useDesktopViewParts();
   const { compact, setWide } = useCompactMode();
   const pathname = usePathname();
+  const simpleDesktop = desktop.desktop && desktopView === 'simple' && isPwaRoute(pathname, '/chat');
   const mobileChat = compact && isPwaRoute(pathname, '/chat');
   const bareWebChat = useIsBareWebChat();
   // DESKTOP-WORK-RIGHT-TAB — inside the desktop's right panel (?embed=desktop) the page is the whole view: no top bar,
@@ -68,8 +76,11 @@ function AppShellContent({
   const inScreenCell = useInScreenCell();
   const desktopEmbed = inDesktopPane || inStagePane || inScreenCell;
   const wakeControl = useTopBarWakeLock();
+  const keyboard = useScreenKeyboard();
   const polled = useShellActivity();
-  const activity = activityOverride ?? polled;
+  // Raw run ids and their last log line are for the people who run the system: a «general» device does not show them.
+  const role = usePwaRole();
+  const activity: ShellActivitySnapshot = activityOverride ?? (role === 'general' ? { kind: 'quiet' } : polled);
   // 탭 방문 계측 — `elanous logs --category pwa.nav.visit`(트리아지 P1 · 탭의 «의미»를 수로).
   useNavVisitLog();
 
@@ -98,40 +109,44 @@ function AppShellContent({
 
   if (desktopEmbed) {
     return (
-      <div className="flex h-screen w-full flex-col bg-background text-foreground">
+      <div className="flex h-dvh w-full flex-col bg-background text-foreground">
         <main className="flex-1 overflow-auto min-w-0">{children}</main>
       </div>
     );
   }
 
   return (
-      <div className="flex h-screen w-full flex-col bg-background text-foreground">
+      <div className="group/shell flex h-dvh w-full flex-col bg-background text-foreground"
+        data-keyboard={keyboard === null ? undefined : 'up'} style={keyboard === null ? undefined : { height: keyboard }}>
         <DesktopCommandPalette compact={compact} />
         <HitlNotifier />
         {/* On the chat the connect card says the same (WEB-CHAT-ACTIVITY-ERROR); other screens keep the banner. */}
         {!isPwaRoute(pathname, '/chat') && <AuthRequiredBanner />}
         {!mobileChat && <SkillProblemsBanner />}
-        <StudioSwitcher />
-        {!mobileChat && (compact
+        {/* An on-screen keyboard leaves about 270 px on an iPad held sideways: these rows give their place to the work. */}
+        <div className="contents group-data-[keyboard=up]/shell:hidden">
+        {(!simpleDesktop || viewParts.studios) && <StudioSwitcher />}
+        {!simpleDesktop && !mobileChat && (compact
           ? <CompactTopBar onToggleSidebar={toggleSidebar} sidebarOpen={sidebarOpen} activity={activity} setWide={setWide} wakeControl={wakeControl} />
           : <TopBar onToggleSidebar={toggleSidebar} sidebarOpen={sidebarOpen} activity={activity} onCompactView={() => setWide(false)} wakeControl={wakeControl} />)}
+        </div>
         <div className="flex flex-1 min-h-0">
           {/* md+ inline sidebar — expanded: w-56 with labels, collapsed:
               w-10 icon-only rail (U-6b) so navigation stays one tap away
               without re-opening the drawer. */}
-          {bareWebChat ? null : sidebarOpen ? (
+          {bareWebChat || (simpleDesktop && !viewParts.rail) ? null : sidebarOpen ? (
             <aside className="hidden md:flex md:w-56 md:flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
               <SidebarNav onNavigate={closeSidebar} onClose={closeSidebar} />
             </aside>
           ) : (
-            <aside className="hidden md:flex md:w-10 md:flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
+            <aside className="hidden md:flex md:w-10 has-[[data-elanous-hq-entry]]:md:w-14 md:flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
               <SidebarNav onNavigate={closeSidebar} compact />
             </aside>
           )}
 
           {/* mobile drawer overlay — collapsed = nothing (max content
               area on phone); expanded = full-width drawer with backdrop. */}
-          {sidebarOpen && !mobileChat && !bareWebChat && (
+          {sidebarOpen && !mobileChat && !bareWebChat && (!simpleDesktop || viewParts.rail) && (
             <>
               <button
                 type="button"
@@ -140,8 +155,8 @@ function AppShellContent({
                 onClick={closeSidebar}
               />
               <aside className={compact
-                ? 'fixed left-0 top-10 z-40 h-[calc(100vh-2.5rem)] w-56 border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:hidden'
-                : 'fixed left-0 top-9 z-40 h-[calc(100vh-2.25rem)] w-56 border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:hidden'}>
+                ? 'fixed left-0 top-10 z-40 h-[calc(100dvh-2.5rem)] w-56 border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:hidden'
+                : 'fixed left-0 top-9 z-40 h-[calc(100dvh-2.25rem)] w-56 border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:hidden'}>
                 <SidebarNav onNavigate={closeSidebar} onClose={closeSidebar} />
               </aside>
             </>

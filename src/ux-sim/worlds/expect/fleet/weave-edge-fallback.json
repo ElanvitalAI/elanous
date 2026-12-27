@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-EDGE-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Partial: the real migration and lowering preserve fallback declarations; runtime eligibility remains to be implemented."
+    }
+  }
+}

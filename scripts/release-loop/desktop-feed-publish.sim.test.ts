@@ -201,7 +201,7 @@ test('bound graph commands require approval, then upload and verify using fake p
     });
   const simulate = async (nodeId: string) => {
     writeFileSync(contextPath, JSON.stringify({ graphId: 'desktop-feed-publish', nodeId, input: { stagedDir: root }, outputs }));
-    return step({ ELANOUS_GRAPH_CONTEXT: contextPath }, (_node, _version, result) => {
+    return step({ NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath }, (_node, _version, result) => {
       outputs[nodeId] = result;
       return result.outcome === 'ok' ? 0 : 1;
     });
@@ -219,7 +219,7 @@ test('bound graph commands require approval, then upload and verify using fake p
     deps: { root, runBash: async (body, opts) => {
       expect(body).toContain('desktop-feed-publish.ts');
       let stdout = '';
-      const exitCode = await step(opts.env ?? {}, (_node, _version, result) => {
+      const exitCode = await step(opts.env ?? { NODE_ENV: 'test' }, (_node, _version, result) => {
         stdout = JSON.stringify(result);
         return result.outcome === 'ok' ? 0 : 1;
       });
@@ -311,11 +311,11 @@ test('scene: graph plan receipt carries the principal and the upload runs as the
   const commands: string[][] = [];
   const contextPath = join(root, 'graph-context.json');
   const outputs: Record<string, Record<string, unknown>> = {};
-  const env = { [names.service_account_env]: SA, [names.account_env]: CALLER };
+  const env = { NODE_ENV: 'test' as const, [names.service_account_env]: SA, [names.account_env]: CALLER };
   const simulate = async (nodeId: string) => {
     writeFileSync(contextPath, JSON.stringify({ graphId: 'desktop-feed-publish', nodeId, input: { stagedDir: root }, outputs }));
     return runDesktopFeedGraphNode({
-      env: { ...env, ELANOUS_GRAPH_CONTEXT: contextPath },
+      env: { ...env, NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath },
       finish: (_node, _version, result) => { outputs[nodeId] = result; return result.outcome === 'ok' ? 0 : 1; },
       run: (command, args) => {
         expect(command).toBe('gcloud');
@@ -447,7 +447,7 @@ test('graph backfills both checkout notes on an empty index and survives an inde
   async function visit(nodeId: string) {
     writeFileSync(contextPath, JSON.stringify({ graphId: 'desktop-feed-publish', nodeId, input: { stagedDir: root }, outputs }));
     return runDesktopFeedGraphNode({
-      env: { ELANOUS_GRAPH_CONTEXT: contextPath, [names.service_account_env]: SA },
+      env: { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: contextPath, [names.service_account_env]: SA },
       fetchFeed: async url => new Response(null, { status: url.pathname.endsWith('index.json') ? status : 404 }),
       finish: (_, __, result) => { outputs[nodeId] = result; return result.outcome === 'ok' ? 0 : 1; },
       run: (_, args) => { objects.push(args.at(-1)!); return { status: 0, stdout: '', stderr: '' }; },

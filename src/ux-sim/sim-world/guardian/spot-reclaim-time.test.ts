@@ -165,9 +165,27 @@ describe('SPOT-WATCH-RECLAIM-TIME-3 guardian scene drivers', () => {
     // SPOT-PREEMPT-HOLD-PER-PROVIDER (#47257) + CLOUD-SPOT-PRICE-STABILITY-SCORE-V2 (#49730):
     // AWS ap-northeast-2 is held until 17:30, so launch falls over to an open GCP spot offer.
     expect(at1648.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([['gcp-spot-n2d-16-b', 'spot']]);
-    const held = result.universe.policy.offers.filter(o => o.provider === 'aws' && o.market === 'spot');
-    expect(at1648.skippedSpotReasons).toEqual(held.map(o =>
-      `${o.id}:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · ${o.provider}/${o.region}`));
+    // SPOT-RANK-BY-DESK-SLOT (#50938) skips zero-slot offers before checking the hold.
+    // Keep this contract independent of the policy list: c8g and c7i offers do not emit hold events.
+    expect(at1648.skippedSpotReasons).toEqual([
+      'aws-spot-m7g-2xl-a:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-m7g-2xl-b:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-m7g-2xl-c:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-m7g-2xl-d:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-r7g-2xl-a:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-r7g-2xl-b:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-r7g-2xl-c:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-r7g-2xl-d:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-m8g-2xl-a:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-m8g-2xl-b:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-m8g-2xl-c:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-m8g-2xl-d:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-r8g-2xl-c:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-r8g-2xl-a:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-r8g-2xl-b:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-r7i-2xl-b:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+      'aws-spot-m7i-2xl-b:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · aws/ap-northeast-2',
+    ]);
   });
 
   test('synthetic-event processing: guardian/SPOT-RECLAIM-TIME-EVENT SimKit scene passes both engines', async () => {

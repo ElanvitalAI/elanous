@@ -10,7 +10,7 @@ import { panesCachePath } from '../../../kit/work-pull/panes-cache.js';
 import { createReadModel } from '../../../kit/hq-query-gate/read-model.js';
 import { FALLBACK_HQ_GATE_POLICY } from '../../../kit/hq-query-gate/index.js';
 import { createSeatWorkPull } from '../../../tui/seat-work-pull.js';
-import { addItem, setItem } from '../../../release-loop/checklist.js';
+import { addItem, listChecklist, setItem } from '../../../release-loop/checklist.js';
 import { runWorkNextCli } from '../../../steward/space/work-next-cli.js';
 import { pullLedgerPath } from '../../../steward/space/sources.js';
 import type { SimWorldScenario } from '../types.js';
@@ -34,7 +34,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const failures: string[] = [];
     const version = `9.${ctx.seed ?? 0}.${ctx.engine === 'graph' ? 92 : 91}`;
     try {
-      async function scenario(name: string, pane: unknown[], named: string | null, ownPr = false, idle = false, planned = false, stale = false) {
+      async function scenario(name: string, pane: unknown[], named: string | null, ownPr = false, idle = false, planned = false, stale = false, held = false) {
         const root = join(scene, name);
         const pack = join(root, 'pack');
         cpSync(join(REPO, 'graphs/policies/llm'), pack, { recursive: true });
@@ -60,7 +60,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
         const id = `SIM-${name.toUpperCase()}`;
         addItem(version, { id, title: 'A ready cell', priority: 'P0', doneCriterion: 'The work is complete' });
-        setItem(version, id, { status: 'yellow' }, 'sim');
+        setItem(version, id, { status: 'yellow', ...(held ? { owner: SEAT } : {}) }, 'sim');
+        if (held) {
+          addItem(version, { id: `${id}-SECOND`, title: 'Another ready cell', priority: 'P0', doneCriterion: 'The other work is complete' });
+          setItem(version, `${id}-SECOND`, { status: 'yellow' }, 'sim');
+        }
         const makeCtx = () => {
           const now = Date.now();
           const prs = ownPr ? [{ number: 701, title: `fix ${id}`, headRefName: 'fix/sim', headRefOid: 'a'.repeat(40), body: `칸: ${id}\n작성: ${SEAT}\n`, isDraft: true, updatedAt: new Date(now).toISOString() }] : [];
@@ -84,13 +88,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (named) { process.env.ELANOUS_REMOTE_HOST = 'fixture'; process.env.ELANOUS_HAND_MODEL = named; }
         const lines: string[] = [];
         const code = await runWorkNextCli({ seat: SEAT, version, ctx: makeCtx(), json: true, write: line => lines.push(line) });
-        return { code, answer: lines.join('\n'), rows: rows() };
+        return { code, answer: lines.join('\n'), rows: rows(), cells: listChecklist(version).items };
       }
       const row = (model: string) => ({ seat: SEAT, model });
       const a = await scenario('idle-blocked', [row(BLOCKED)], null, false, true);
       if (!('result' in a) || !('noWork' in (a.result ?? {})) || !JSON.stringify(a.result).includes('active_pool') || !a.rows.some(r => r.handModelSource === 'pane' && r.handModel === BLOCKED)) failures.push(`idle blocked: ${JSON.stringify(a)}`);
       const repair = await scenario('idle-repair', [row(BLOCKED)], null, true, true);
       if (!('result' in repair) || !('claimed' in (repair.result ?? {})) || !(repair.result as { wip?: boolean }).wip) failures.push(`idle repair: ${JSON.stringify(repair)}`);
+      for (const [name, model, blocked] of [['held-full', BLOCKED, true], ['held-room', ROOM, false]] as const) {
+        const observed = await scenario(name, [row(model)], null, false, false, false, false, true);
+        const id = `SIM-${name.toUpperCase()}`;
+        const cells = observed.cells ?? [];
+        const own = cells.find(c => c.id === id);
+        const second = cells.find(c => c.id === `${id}-SECOND`);
+        const answer = JSON.parse(observed.answer ?? '{}') as { line?: string; cell?: { id?: string } };
+        if (observed.code !== 4 || answer.cell?.id !== id || !answer.line?.includes(id) || !answer.line?.includes('continue')) failures.push(`${name} continuation: expected code 4 and line saying continue ${id}; observed ${JSON.stringify({ code: observed.code, answer })}`);
+        if (own?.owner !== SEAT || own?.status !== 'yellow' || second?.owner || second?.claimedBy) failures.push(`${name} ownership: expected ${id} yellow owned by ${SEAT} and second unowned and unclaimed; observed ${JSON.stringify({ own, second })}`);
+        if (blocked && (!answer.line?.includes('active_pool') || !answer.line?.includes(model))) failures.push(`${name} capacity: expected line naming model ${model} and active_pool refusal; observed ${JSON.stringify(answer.line)}`);
+      }
       const unknown = await scenario('unknown', [], null);
       if (unknown.code !== 0 || unknown.rows.filter(r => r.event === 'model-unknown').length !== 1) failures.push(`unknown: ${JSON.stringify(unknown)}`);
       const planned = await scenario('planned', [row(ROOM)], null, false, false, true);

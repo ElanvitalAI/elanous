@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-49913-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-49913",
+      "reason": "The synthetic verb matrix and existing isolation boundaries pass; missing production promotion receipts remain blocked."
+    }
+  }
+}

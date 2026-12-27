@@ -55,6 +55,7 @@ export function runScaleOutDispatchTick(
   executor: ScaleOutExecutor,
   input: {
     /** the body's snapshot · null = unreadable this wake (nothing reconciled) · undefined = no source (sim / legacy callers) */
+    readonly requestLease?: boolean;
     readonly incoming?: readonly ScaleWorkItem[] | null;
     readonly hosts: readonly ScaleHostCapacity[];
     readonly budgetGate: GuardianBudgetGate;
@@ -74,6 +75,7 @@ export function runScaleOutDispatchTick(
   if (input.incoming?.length) executor.enqueue(input.incoming, input.nowMs);
   if (input.keep) executor.pruneQueue(input.keep, input.nowMs); // after enqueue: new arrivals and the persisted queue alike
   return executor.dispatchTick({
+    requestLease: input.requestLease ?? false,
     hosts: input.hosts,
     budgetGate: input.budgetGate,
     ...(input.nowMs !== undefined ? { nowMs: input.nowMs } : {}),

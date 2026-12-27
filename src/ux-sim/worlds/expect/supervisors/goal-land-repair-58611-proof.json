@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58611-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The capacity replay passes and landing requires a same-head green receipt."
+    }
+  }
+}

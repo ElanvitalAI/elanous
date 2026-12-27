@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-FAILURE-INBOX-ONE-CELL-PER-CAUSE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Repeated reports fold by cause while distinct lines, servers and kinds retain separate recovery cells."
+    }
+  }
+}

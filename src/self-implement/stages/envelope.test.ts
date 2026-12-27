@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import type { Stage, StageExit, StageNode, StageOutput } from './envelope.js';
 import type { RunState, StageContext } from './context.js';
 
@@ -40,13 +41,12 @@ describe('stage envelope ↔ unit contract', () => {
   });
 
   test('verb-make unit declares inputs [ask, context, prior], outputs [result, evidence] and the four exits', () => {
-    const yaml = readFileSync(repoFile('graphs/units/verbs/make.yaml'), 'utf8');
-    expect(yaml).toContain('  inputs: [ask, context, prior]\n');
-    expect(yaml).toContain('  outputs: [result, evidence]\n');
-    expect(yaml).toContain('  exits: [done, rework, needs-human, failed]\n');
+    const g = readGraphFile(repoFile('graphs/units/verbs/make.yaml')) as {
+      unit: Record<'inputs' | 'outputs' | 'exits', string[]>; nodes: { node_id: string; contract: { outputs: string[] } }[]; edges: { from: string; on: string }[] };
+    expect([g.unit.inputs, g.unit.outputs, g.unit.exits]).toEqual([['ask', 'context', 'prior'], ['result', 'evidence'], ['done', 'rework', 'needs-human', 'failed']]);
     // 노드 contract 의 outcome 이 edge map 레이블로 간다 → StageOutput.outcome
-    expect(yaml).toContain('outputs: [outcome, result, evidence]');
-    expect(yaml).toContain('on: outcome');
+    expect(g.nodes.find(n => n.node_id === 'make')?.contract.outputs).toEqual(['outcome', 'result', 'evidence']);
+    expect(g.edges.map(e => [e.from, e.on])).toEqual([['make', 'outcome']]);
   });
 
   test('pipeline-shape declares exactly the 8 executing nodes (StageNode)', () => {

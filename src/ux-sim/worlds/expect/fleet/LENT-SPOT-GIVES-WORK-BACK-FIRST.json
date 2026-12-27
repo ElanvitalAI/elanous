@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/LENT-SPOT-GIVES-WORK-BACK-FIRST": {
+      "expect": "green",
+      "greenSince": "LENT-SPOT-GIVES-WORK-BACK-FIRST",
+      "reason": "The live save port keeps work before the pool cleans and lends."
+    }
+  }
+}

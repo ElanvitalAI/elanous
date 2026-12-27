@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-LINE-TAKES-ALL": {
+      "expect": "green",
+      "reason": "An answer that lost lines is asked again with those lines, the release version needs no brain, a PR a fleet repair holds is left alone, three refusals end a head's turn, and a check without packages is not a red",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

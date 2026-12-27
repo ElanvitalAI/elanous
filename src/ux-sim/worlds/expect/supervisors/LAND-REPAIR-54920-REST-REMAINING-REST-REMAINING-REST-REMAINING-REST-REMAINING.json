@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-54920-REST-REMAINING-REST-REMAINING-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-54920-REST-REMAINING-REST-REMAINING-REST-REMAINING-REST-REMAINING",
+      "reason": "The existing simulated landing proof retains receipt refusals and admits a same-head green receipt once; actual GitHub landing remains separate evidence."
+    }
+  }
+}

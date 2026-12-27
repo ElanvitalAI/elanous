@@ -2,22 +2,28 @@
 # max_wait 5 min) · failure · owner (L0 by duty) · goal — is defined ONLY in graphs/loop-agents/rail-canary/agent.yaml `wake:`;
 # the trigger registry builds it from there (src/loop-agent/v3/agent-trigger.ts). This file only names the agent and runs one
 # tick. Do not add loop.trigger here.
-graph_id: rail-canary-agent
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: rail-canary-agent
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 # KPI-OWNERS (대표 11-29 · D18): the canary is an agent supervised by release-rocket — its KPIs (canary_fail_to_rollback_minutes ·
 # false_rollbacks) are kept on release-rocket's supervises: row (one owner for «a bad rail is rolled back»).
 supervisors:
-  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   from_agent: rail-canary
-entry_node: tick
-terminal_nodes: [done, failed]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:rail-canary-agent-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

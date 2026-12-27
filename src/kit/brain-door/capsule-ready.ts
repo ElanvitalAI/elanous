@@ -9,7 +9,7 @@ export function capsuleRouteProbe(env: Readonly<Record<string, string>>, login: 
     return `export ${key}='${value.replaceAll("'", "'\\''")}'`;
   });
   let lines: string[];
-  try { lines = run([path, ...exports, ...(login ? [brainLoginProbe] : []), 'eln brain probe --capsule --json --no-ping'].join('\n'))?.split(/\r?\n/) ?? []; } catch { return null; }
+  try { lines = run([path, ...exports, ...(login ? [brainLoginProbe] : []), 'eln brain probe --capsule --json'].join('\n'))?.split(/\r?\n/) ?? []; } catch { return null; }
   const answers = lines.flatMap(line => { try { const r = (JSON.parse(line) as { ready?: unknown }).ready; return typeof r === 'boolean' ? [r] : []; } catch { return []; } });
   return answers.length ? answers.includes(true) && (!login || lines.includes('brain_login=ok')) : null;
 }

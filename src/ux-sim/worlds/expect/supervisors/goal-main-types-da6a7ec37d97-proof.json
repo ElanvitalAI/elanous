@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-DA6A7EC37D97-PROOF": {
+      "expect": "green",
+      "reason": "Five desktop scenario contexts type-check with the required real product reader; missing product reads fail.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

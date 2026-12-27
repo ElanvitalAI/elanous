@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49536-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "SECURITY-FU-49536: #49536 Grok mirror auth & readiness keeps secrets off argv/stdout/disk-world and refuses expired/refreshable mirrors"
+    }
+  }
+}

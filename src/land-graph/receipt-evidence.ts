@@ -9,6 +9,11 @@ import type { HostFact } from '../kit/resource-facts/types.js';
 import type { FetchReceiptSource } from './review-hold.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { fileSshDownMemory, sshDownRememberMin, type SshDownMemory } from './ssh-down-memory.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const receiptRound = new AsyncLocalStorage<Set<string>>();
+/** Scope connection failures to a collection walk, not to a later signing read. */
+export function withReceiptRound<T>(run: () => T): T { return receiptRound.run(new Set(), run); }
 
 /** Local copies of focused.raw a receipt dir may carry (seat mirrors: <dir>/focused.raw · raws/ · raw/ · the verified mirror), then the
  *  host temp rawDir. Every copy is SHA-checked against the receipt — any one that verifies is the same bytes. */
@@ -37,8 +42,11 @@ export function localFocusedRaw(r: Receipt): string | null {
   return localFocusedResult(r).raw;
 }
 
-/** The guardian ledger's verdict on a host now (resource facts · cached FACTS_TTL_MS). */
-export function liveHostUnavailable(host: string): string | null { return hostUnavailable(host, resourceFacts().hosts); }
+/** The guardian ledger's verdict on a receipt host now (active plus retired rows · cached FACTS_TTL_MS). */
+export function liveHostUnavailable(host: string): string | null {
+  const facts = resourceFacts();
+  return hostUnavailable(host, [...facts.hosts, ...(facts.retiredHosts ?? [])]);
+}
 
 /** Result of reading focused-test evidence from the pregate receipt host. */
 export type RemoteGrep = ((host: string, rawDir: string) => {
@@ -79,7 +87,7 @@ export function createLedgerSshGrep(run: SshRun, unavailable: (host: string) => 
   const grep: RemoteGrep = (host, rawDir) => {
     const off = (() => { try { return unavailable(host); } catch { return null; } })();
     if (off) return { ok: false, stdout: '', missing: false, skipped: off };
-    if (down.has(host.toLowerCase())) return { ok: false, stdout: '', missing: false };
+    if (down.has(host.toLowerCase()) || receiptRound.getStore()?.has(host.toLowerCase())) return { ok: false, stdout: '', missing: false };
     // LAND-DECIDE-SLOW-PR: a host an earlier tick could not connect to answers at once until the window passes
     const until = remembered(host);
     // r1: not copied into the per-process set (no expiry there) — past `until` this same reader asks again
@@ -87,6 +95,7 @@ export function createLedgerSshGrep(run: SshRun, unavailable: (host: string) => 
     const path = `'${`${rawDir}/focused.raw`.replace(/'/g, `'\\''`)}'`;
     const out = run(host, `f=${path}; [ -f "$f" ] || { echo RAW-MISSING; exit 3; }; cat -- "$f"`);
     if (out.status === 255 || out.status === null) {
+      receiptRound.getStore()?.add(host.toLowerCase());
       try { memory?.markDown(host); } catch { /* per-process memory holds it */ }
       // r1: a failure the shared memory now holds expires with it (this reader asks again past `until`) — the per-process set
       // (no expiry) only stands in when there is no memory or its write failed
@@ -106,9 +115,13 @@ const sshGrep: RemoteGrep = createSshGrep();
 /** Unavailability from a guardian ledger snapshot or an SSH probe failure recorded by the process's remote grep. */
 export function liveReceiptHostUnavailable(
   host: string,
-  hosts: ReadonlyArray<Pick<HostFact, 'host' | 'health' | 'note'> & { readonly state?: string }> = resourceFacts().hosts,
+  hosts?: ReadonlyArray<Pick<HostFact, 'host' | 'health' | 'note'> & { readonly state?: string }>,
 ): string | null {
-  return hostUnavailable(host, hosts) ?? sshGrep.unavailable?.(host) ?? null;
+  // Active hosts are the default route. Retired/removed rows remain an explicit
+  // answer for receipt reads; an unlisted seat host still falls through to SSH.
+  const facts = hosts ? undefined : resourceFacts();
+  const registry = hosts ?? [...facts!.hosts, ...(facts!.retiredHosts ?? [])];
+  return hostUnavailable(host, registry) ?? sshGrep.unavailable?.(host) ?? null;
 }
 
 /**

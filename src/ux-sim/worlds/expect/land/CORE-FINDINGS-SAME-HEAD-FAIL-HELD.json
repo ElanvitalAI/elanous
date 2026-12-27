@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CORE-FINDINGS-SAME-HEAD-FAIL-HELD": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDINGS-SAME-HEAD-FAIL-HELD",
+      "reason": "The shipped save preserves unknown-count FAILs from same-head clears, and the shipped route copy keeps a route-only FAIL when the same-head judgement throws even if the new verdict is FAIL."
+    }
+  }
+}

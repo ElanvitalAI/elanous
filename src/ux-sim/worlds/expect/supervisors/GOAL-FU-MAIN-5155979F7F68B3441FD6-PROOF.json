@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5155979F7F68B3441FD6-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-5155979F7F68B3441FD6",
+      "reason": "The recorded judge scene passes; removing its completion-row fixture reproduces the no-rows refusal."
+    }
+  }
+}

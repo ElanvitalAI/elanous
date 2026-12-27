@@ -268,6 +268,7 @@ describe('WORK-STIMULUS-FLOOD-CAP — the supply-hole flood roll-up counts repea
     const hole = (i: number) => ({ key: `supply-hole:CELL-${i}`, cellId: `CELL-${i}`, area: 'GENERAL', owner: stim.supplyHole.ownerFallback, stimulus: 9, ageMin: 90, detail: `hole ${i}` });
     const filled = syncSupplyHoleIncidents(io, Array.from({ length: cap }, (_, i) => hole(i)), new Date(NOW), stim);
     expect(filled.opened.length).toBe(cap);
+    syncSupplyHoleIncidentsWithResolveGuard(io, Array.from({ length: cap }, (_, i) => hole(i)), new Date(NOW), stim, false); // policy: only reobserved cases count
     const last = hole(cap);
     for (let i = 0; i < 2_000; i++) syncSupplyHoleIncidentsWithResolveGuard(io, [last], new Date(NOW + (i + 1) * 1_000), stim, false);
     const flood = readIncidents(io).filter((c) => c.key === `flood:${stim.supplyHole.detector}` && c.state !== 'resolved');

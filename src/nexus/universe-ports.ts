@@ -4,8 +4,9 @@
 // generator / literal lint / guardian door probe are follow-up cells named in the policy.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { sameInstanceRoot } from '../instance/resolve.js';
 
 export interface NexusPortPolicy {
   production: { nexus: number; tailnet_gate: number; state_roots: string[]; retired: number[] };
@@ -69,7 +70,9 @@ export function checkNexusPort(
 ): NexusPortVerdict {
   if (input.isTest) return { kind: 'not-production' };
   const dir = resolve(input.stateDir);
-  const production = policy.production.state_roots.some(root => resolve(expandHome(root, home)) === dir);
+  // A test-state suffix is never a production universe, even if a caller loses the explicit test flag.
+  if (input.isTest || basename(dir) === '.elanous-test') return { kind: 'not-production' };
+  const production = policy.production.state_roots.some(root => sameInstanceRoot(resolve(expandHome(root, home)), dir));
   if (!production) return { kind: 'not-production' };
   if (input.port === policy.production.nexus) return { kind: 'ok', port: input.port };
   return {

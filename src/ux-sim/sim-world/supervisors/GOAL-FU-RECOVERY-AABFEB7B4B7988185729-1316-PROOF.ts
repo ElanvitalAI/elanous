@@ -109,7 +109,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       return { ok: false, reason: message, diff: message };
     }
 
-    const w = world(root, 'retry', { goals: [{ ...goal(id, 'placed', 'first'), kind: kindOf(id, deps.policy), files: undefined }], batches: [batchRow('first', [id])], hosts: ['h1', 'h2'] });
+    const w = world(root, 'retry', { goals: [{ ...goal(id, 'placed', 'first'), kind: kindOf(id, deps.policy), files: ['src/worker/capsule-pre-push.ts'] }], batches: [batchRow('first', [id])], hosts: ['h1', 'h2'] });
     w.seen.ended.push('first');
     const retryPorts = { ...w.d('ports').ports,
       readBatch: (_host: string, batch: string) => batch === 'first' ? JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id, state: 'failed', summary: 'first stopped\nfirst last line' }] }) : null,

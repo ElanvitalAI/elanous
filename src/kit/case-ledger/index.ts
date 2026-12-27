@@ -71,7 +71,7 @@ export function foldCases(rows: readonly CaseRow[]): Case[] {
     if (!r || typeof r.id !== 'string' || !r.state) continue;
     const prev = by.get(r.id);
     if (r.note) {
-      if (prev) { prev.updatedAt = r.at; mergeMeta(prev.meta, r.meta); prev.history.push({ state: prev.state, at: r.at, by: r.by, why: r.why, note: true }); }
+      if (prev) { prev.updatedAt = r.at; if (r.owner !== undefined) prev.owner = r.owner; mergeMeta(prev.meta, r.meta); prev.history.push({ state: prev.state, at: r.at, by: r.by, why: r.why, note: true }); }
       continue;
     }
     if (r.state === 'detected') {

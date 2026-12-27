@@ -15,7 +15,7 @@ const capacity = foldStageTable({
   claimable: 200, handsWorking: 1, handsLive: 22, idleWithWork: 0, submitsPerHour: 4,
   pregateGreensPerHour: 4, pregateRedsPerHour: 0, pregateWaiting: 0, pregateRoom: 3,
   reviewRequestsPerHour: 4, reviewResultsPerHour: 4, trainTakenPerHour: 7, landsPerHour: 7,
-  window: { taken: 200, landed: 160, reviewResults: 240, reviewPassed: 120, pregateDone: 300, pregateGreen: 180, submits: 360, handsWorkingMean: 18 },
+  window: { taken: 200, landed: 160, reviewResults: 240, reviewPassed: 120, pregateDone: 300, pregateGreen: 180, prsEnded: 100, prsLanded: 85, submits: 360, handsWorkingMean: 18 },
   reviewers: [],
 }, config.targets.landsPerHour, loadStageCapacity(), now);
 

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { winPolicy } from './win-real-machine-policy.js';
 export { winPolicy } from './win-real-machine-policy.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
-import { carryReceipt, recordWinReplay, runnerBaseline, winCheck } from '../kit/receipt-carry/index.js';
+import { carryReceipt, deniesBaseline, recordWinReplay, runnerBaseline, winCheck } from '../kit/receipt-carry/index.js';
 import { gitAt } from '../git-fs/smart-run.js';
 import { ownBase, loadReceiptIdentityPolicy } from '../kit/receipt-identity/index.js';
 import { SHA40 } from '../kit/smart-merge/delta.js';
@@ -32,7 +32,12 @@ function safeReason(reason: unknown): reason is string {
     !/[\\/@:=\r\n]|token|secret|password|api.key|user(name)?|gh[pousr]_|sk-/i.test(reason);
 }
 
-export function winStore(root: string, patch: (head: string) => string | null, policy = winPolicy(), repo?: string) {
+// The review gate forwards this reader unchanged. Keep its Git evidence tied to the same repository.
+type PatchReader = ((head: string) => string | null) & { repo?: string };
+export function winPatchReader(repo: string, patch: PatchReader): PatchReader {
+  return Object.assign((head: string) => patch(head), { repo });
+}
+export function winStore(root: string, patch: PatchReader, policy = winPolicy(), repo = patch.repo) {
   const dir = join(root, policy.receipt_dir);
   const include = policy.windows_paths.map(s => new Glob(s));
   const exclude = policy.exclude.map(s => new Glob(s));
@@ -75,6 +80,7 @@ export function winStore(root: string, patch: (head: string) => string | null, p
       if (input.by !== policy.actor || !safeReason(input.reason) || !safeReason(reason)) {
         throw new Error('--by / --reason');
       }
+      if (input.baseline === true && (deniesBaseline(input.reason) || reason !== input.reason.trim())) throw new Error('--reason');
       row = { ...base, result, reason, ...(input.baseline === true ? { baseline: true } : {}) };
     } else {
       if (!input.host.trim() || !validRows(input.summary, result)) throw new Error('--host / --result / --summary');
@@ -102,11 +108,20 @@ export function winStore(root: string, patch: (head: string) => string | null, p
       const result = (row: Receipt): WinDecision => row.result === 'waived' ? (row.reason ? 'waived' : 'missing')
         : row.result === 'pass' ? 'receipt-pass' : 'receipt-fail';
       const exact = rows.find(row => row.head === pr.head);
+      const latest = rows[0];
+      const check = pr.check ?? winCheck;
+      // A newer measured failure of the same patch still supersedes an older PASS.
+      if (exact?.result === 'pass' && latest?.result === 'fail' &&
+          repo && policy.carry === 'receipt-carry' &&
+          (carryReceipt({ repo, stateRoot: root, pr: pr.number, oldHead: latest.head, newHead: pr.head,
+            kind: 'win', check, recordedPatchId: latest.patchId }).verdict === 'carry' ||
+           carryReceipt({ repo, stateRoot: root, pr: pr.number, oldHead: pr.head, newHead: latest.head,
+            kind: 'win', check, recordedPatchId: exact.patchId }).verdict === 'carry')) return 'receipt-fail';
       if (exact?.result === 'waived' && exact.baseline === true) {
-        const base = repo && ownBase(gitAt(repo), exact.head, loadReceiptIdentityPolicy());
+        if (!repo || policy.carry !== 'receipt-carry' || deniesBaseline(exact.reason)) return 'missing';
+        const base = ownBase(gitAt(repo), exact.head, loadReceiptIdentityPolicy());
         if (!base || !base.ok || !runnerBaseline(root, pr.number, exact.head, base.mergeBase)) return 'missing';
       }
-      const check = pr.check ?? winCheck;
       if (exact) {
         const verdict = result(exact);
         if (verdict !== 'missing' && rows.some(row => row.head !== pr.head)) {
@@ -123,7 +138,17 @@ export function winStore(root: string, patch: (head: string) => string | null, p
       const decision = carryReceipt({ repo, stateRoot: root, pr: pr.number, oldHead: row.head, newHead: pr.head,
         kind: 'win', check, inspectOnly: mode === 'inspect', reserve: mode === 'reserve', ...(row.result === 'waived' ? { waiverReason: row.reason, baseline: row.baseline } : { recordedPatchId: row.patchId }) });
       if (decision.verdict === 'suppressed') return 'suppressed';
-      return decision.verdict === 'carry' ? result(row) : 'missing';
+      if (decision.verdict === 'carry') return result(row);
+      // An intermediate receipt for another patch preserves a valid baseline waiver across main merge.
+      if (row.result !== 'waived') {
+        for (const earlier of rows.slice(1)) {
+          if (earlier.result !== 'waived' || !earlier.baseline || !earlier.reason) continue;
+          const d = carryReceipt({ repo, stateRoot: root, pr: pr.number, oldHead: earlier.head, newHead: pr.head,
+            kind: 'win', check, waiverReason: earlier.reason, baseline: earlier.baseline });
+          if (d.verdict === 'carry') return 'waived';
+        }
+      }
+      return 'missing';
     } catch { return 'missing'; }
   }
   return {

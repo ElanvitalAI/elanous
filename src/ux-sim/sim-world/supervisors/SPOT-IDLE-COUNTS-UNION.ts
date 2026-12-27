@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { captainCodeStart } from '../../../kit/elan-organ/captain-code.js';
 import { recordWorking, workingHosts } from '../../../kit/elan-organ/captain-working.js';
@@ -106,6 +107,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(placedWhileBusy, { [hostA]: 1 });
 
       const cloudState = (host: string): string | undefined => w.cloud[host]?.state;
+      // Verify nodeFacts + nodeGuard exclude hostA (union body) from idle-retirement candidates while including hostB.
+      await nodeFacts(deps());
+      const guard = nodeGuard(deps());
+      if (!Array.isArray(guard.allowed) || !guard.allowed.every(a => typeof a === 'string')) {
+        return simWorldFailure(`spot guard returned invalid allowed candidates: ${JSON.stringify(guard)}`);
+      }
+      const retireCandidates = guard.allowed.filter((a: string) => a.startsWith('retire:'));
+      ctx.recorder.event('spot.idle.guard-candidates', { retireCandidates });
+      if (retireCandidates.includes(`retire:${hostA}`)) {
+        return simWorldFailure(`spot ${hostA} running a union body appeared in idle-retirement candidates: ${JSON.stringify(retireCandidates)}`);
+      }
+      if (!retireCandidates.includes(`retire:${hostB}`)) {
+        return simWorldFailure(`idle spot ${hostB} without union work was excluded from idle-retirement candidates: ${JSON.stringify(retireCandidates)}`);
+      }
+
       // Walk the guardian: hostB (no union body) is idle and retired; hostA (union body) stays running.
       await w.walk('guardian-spot-workers', deps());
       ctx.recorder.event('spot.idle.after-guard-while-busy', {
@@ -120,6 +136,41 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
 
       // Finish the union body: hostA is no longer working and becomes an idle candidate after idleMin.
+      const busyCandidateRows = (JSON.parse(readFileSync(join(w.root, 'spot-workers/candidates.json'), 'utf8')) as {
+        candidates?: Array<{ action?: string; host?: string | null; allowed?: boolean; idle?: boolean }>;
+      }).candidates ?? [];
+      const allowedRetireHosts = busyCandidateRows
+        .filter(candidate => candidate.action === 'retire' && candidate.allowed === true)
+        .map(candidate => candidate.host)
+        .filter((host): host is string => typeof host === 'string');
+      const expectedC1 = ['spot-aws-idle-b'];
+      if (JSON.stringify(allowedRetireHosts) !== JSON.stringify(expectedC1)) {
+        return simWorldFailure(`C1 expected idle-retirement candidates ${JSON.stringify(expectedC1)}, observed ${JSON.stringify(allowedRetireHosts)}`);
+      }
+
+      const observedE1 = busyCandidateRows
+        .filter(candidate => candidate.host === 'spot-aws-idle-b')
+        .map(candidate => [candidate.host, candidate.action, candidate.allowed, candidate.idle]);
+      const expectedE1 = [['spot-aws-idle-b', 'retire', true, true]];
+      if (JSON.stringify(observedE1) !== JSON.stringify(expectedE1)) {
+        return simWorldFailure(`E1 expected idle spot candidate rows ${JSON.stringify(expectedE1)}, observed ${JSON.stringify(observedE1)}`);
+      }
+
+      const observedU1 = {
+        host: hostA,
+        workingBodies: working.hosts[hostA] ?? 0,
+        cloud: cloudState(hostA),
+        idleRetirementCandidate: allowedRetireHosts.includes(hostA),
+      };
+      const expectedU1 = {
+        host: 'spot-aws-union-a',
+        workingBodies: 1,
+        cloud: 'running',
+        idleRetirementCandidate: false,
+      };
+      if (JSON.stringify(observedU1) !== JSON.stringify(expectedU1)) {
+        return simWorldFailure(`U1 expected synthetic union event to keep ${JSON.stringify(expectedU1)}, observed ${JSON.stringify(observedU1)}`);
+      }
       releaseBody();
       await member.done;
       const placedAfterDone = placedOn(root);

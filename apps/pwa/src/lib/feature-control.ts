@@ -77,11 +77,24 @@ export function pageFeatureStep(state: CellState, request: FeatureRequest, ctx: 
   const answer = (next: CellState, facts: Record<string, unknown> = {}, space: DesktopSpace = ctx.space): FeatureResult =>
     ({ ok: true, feature, label: label!, ...facts, open: openPageFeatures(next, { ...ctx, space }) });
 
-  if (request.verb === 'state') return { result: { ok: true, ...(feature ? { feature } : {}), open: openPageFeatures(state, ctx).filter((row) => !feature || row.feature === feature) } };
+  if (request.verb === 'state') {
+    if (feature === 'chat') {
+      const open: OpenFeature[] = ctx.space === 'chat' ? [{ feature: 'chat', label: 'Chat', focused: true }] : [];
+      return { result: { ok: true, feature, open } };
+    }
+    return { result: { ok: true, ...(feature ? { feature } : {}), open: openPageFeatures(state, ctx).filter((row) => !feature || row.feature === feature) } };
+  }
   if (!label) return refuse('unknown-feature', `There is no «${feature}» in this app.`);
   if (feature === 'chat') {
-    if (request.verb === 'close') return refuse('unknown-verb', 'The chat stays open.');
-    return { result: answer(state, {}, 'chat'), space: 'chat' };
+    if (request.verb === 'close') {
+      if (ctx.space !== 'chat') return refuse('not-open', 'Chat is not open.', { open: openPageFeatures(state, ctx) });
+      return { space: 'terminal', result: answer(state, { closed: 1 }, 'terminal') };
+    }
+    if (request.verb === 'open' || request.verb === 'focus') {
+      const open: OpenFeature[] = [{ feature: 'chat', label: 'Chat', focused: true }, ...openPageFeatures(state, { ...ctx, space: 'chat' })];
+      return { space: 'chat', result: { ...answer(state, {}, 'chat'), open } };
+    }
+    return refuse('unknown-verb', `«${label}» can be opened, closed, brought forward and asked for its state.`);
   }
 
   if (everything) {

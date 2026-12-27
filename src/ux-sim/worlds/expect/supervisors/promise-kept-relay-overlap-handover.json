@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-RELAY-OVERLAP-HANDOVER": {
+      "expect": "green",
+      "greenSince": "2026-12-26 PROMISE-KEPT-RELAY-OVERLAP-HANDOVER partial",
+      "reason": "Runs the existing shipped-entry overlap proof and checks that a refused yield aborts the swap; zero-gap availability remains unproven."
+    }
+  }
+}

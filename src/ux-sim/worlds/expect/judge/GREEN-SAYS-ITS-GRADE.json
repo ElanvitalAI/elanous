@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"judge/GREEN-SAYS-ITS-GRADE":{"expect":"green","greenSince":"GREEN-SAYS-ITS-GRADE","reason":"The judge signs with an evidence grade, records missing live proof once, preserves safety waits, and reports and raises grades."}}}

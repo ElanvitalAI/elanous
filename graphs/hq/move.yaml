@@ -1,48 +1,51 @@
-graph_id: hq-move
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hq-move
+  version: 1.0.0
+  layer: flow
+  purpose: HQ Move Graph
+cap: L3
 loop:
   title: HQ Move Graph
   description: Planned HQ promotion (A0-A3) and handback (R) executed as graph runner nodes with per-node receipts, resume support, and automatic rollback on failure (HQ-MOVE-AS-GRAPH · HQ-STANDBY-SWITCH §3)
   trigger:
-    events: [manual]
-version: 1
-entry_node: a0-preflight
-terminal_nodes: [done, failed]
+    events: [ manual ]
+entry: a0-preflight
+terminal: [ done, failed ]
 nodes:
-  - node_id: a0-preflight
-    kind: gate
+  - id: a0-preflight
+    type: gate
     recipe: handler:hq-move-a0-preflight
     max_visits: 1
-  - node_id: a1-final-sync
-    kind: gate
+  - id: a1-final-sync
+    type: gate
     recipe: handler:hq-move-a1-final-sync
     max_visits: 1
-  - node_id: a3-lease-switch
-    kind: gate
+  - id: a3-lease-switch
+    type: gate
     recipe: handler:hq-move-a3-lease-switch
     max_visits: 1
-  - node_id: a3-promote-services
-    kind: gate
+  - id: a3-promote-services
+    type: gate
     recipe: handler:hq-move-a3-promote-services
     max_visits: 1
-  - node_id: a3-verify
-    kind: gate
+  - id: a3-verify
+    type: gate
     recipe: handler:hq-move-a3-verify
     max_visits: 1
-  - node_id: devices-reconcile
-    kind: gate
+  - id: devices-reconcile
+    type: gate
     recipe: handler:hq-move-devices-reconcile
     max_visits: 1
-  - node_id: rollback
-    kind: gate
+  - id: rollback
+    type: gate
     recipe: handler:hq-move-rollback
     max_visits: 1
-  - node_id: done
-    kind: gate
-    recipe: none
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
-    recipe: none
+  - id: failed
+    type: gate
     max_visits: 1
 edges:
   - from: a0-preflight

@@ -17,12 +17,14 @@ saturation_window_min: 15
 saturation_card_to: GUARDIAN
 stage_shares:
   # Dedicated runners. Neither a long lease nor emergency work can occupy the facts runner.
-  survival: { graphs: [guardian-vm-lease, guardian-survival], max_children: 2, dedicated: true }
+  # Scheduled loops without their own job share the scheduler’s CPU share and run late.
+  # Remove own_cpu_group to return these lanes to the shared job.
+  survival: { graphs: [guardian-vm-lease, guardian-survival], max_children: 2, dedicated: true, own_cpu_group: true }
   # FACTS-OWN-CPU-SHARE: own_cpu_group as for `urgent` below. The guardian writes the load and disk of every host once a round, and a round took
   # 8.5 to 10 min all afternoon of 12-23: in its first 5 min 40 s one got 35 s of CPU. Values 11 min old refused work on idle hosts.
   facts: { graphs: [guardian], max_children: 1, dedicated: true, own_cpu_group: true }
-  registry: { graphs: [host-registry-reconcile], max_children: 1, dedicated: true }
-  readiness: { graphs: [host-readiness], max_children: 1, dedicated: true }
+  registry: { graphs: [host-registry-reconcile], max_children: 1, dedicated: true, own_cpu_group: true }
+  readiness: { graphs: [host-readiness], max_children: 1, dedicated: true, own_cpu_group: true }
   # 12-21 12:1x KST: the desk's scale tick (LLM 0 · ~3 s) ran once per 10–20 min — its 2-min windows «cap-deferred» behind
   # run_concurrency.tick_spawn 12/12 — so its cap-bound demand row aged out of the test-stage signal window and pregate sat at room 0.
   # DESK-OWN-CPU-SHARE: own_cpu_group as for `urgent` below. 12-23 18:01 with HQ load 55 and a third of its CPU idle, a desk pass computed for
@@ -76,7 +78,7 @@ stage_shares:
   # FLOW-COUNCIL-KEEPS-ITS-HALF-HOUR: this council reads after 20 minutes whether a value it moved helped, and sets it back when it did not.
   # From 02:10 to 07:56 on 12-23 it finished no run: all its windows were folded behind «tick_spawn 4/4», and a value that made the check
   # line worse at 07:05 stayed until its lease ended.
-  meter: { graphs: [stage-meter, four-hour-clear-sweep, fed-observe, flow-council], max_children: 1, dedicated: true }
+  meter: { graphs: [stage-meter, four-hour-clear-sweep, fed-observe, flow-council], max_children: 1, dedicated: true, own_cpu_group: true }
   # AUDIT-OWN-SLOT: the audit's 2 min became 10 to 13 (some 20 acts, one command each). On 12-23 it held the meter slot from 14:28 on, and the
   # stage table, the federation snapshot and the flow council waited behind it: everyone chose the next step from numbers a quarter of an hour old.
   landing_audit: { graphs: [op-landing-auditor], max_children: 1, dedicated: true }
@@ -85,11 +87,14 @@ stage_shares:
   # on a model, so two of them at a time run beside the queue. The triage of open PRs goes before the housekeeping.
   long: { graphs: [pr-triage, els-update-all, memory-steward-agent, elan-sim-fed-sweep, cron-wt-hygiene-run-26f5], first: pr-triage, max_children: 2, dedicated: true }
   # HEAL-OWN-SLOT: the healing organ did not start from 11:13 to 11:29 on 12-23 behind «meter_share 1/1»: a long measurement kept the repair waiting.
-  heal: { graphs: [heal-agent], max_children: 1, dedicated: true }
+  heal: { graphs: [heal-agent], max_children: 1, dedicated: true, own_cpu_group: true }
   # Capacity-critical ticks share reserved spawn capacity, independent of ordinary thinking ticks.
-  capacity_critical: { graphs: [guardian-spot-workers], max_children: 1 }
+  capacity_critical: { graphs: [guardian-spot-workers], max_children: 1, own_cpu_group: true }
   # SPOT-LAUNCH-APART: preparing new spots mostly waits on the spots themselves. In a slot of its own it never keeps the next launch round waiting.
   spot_prepare: { graphs: [guardian-spot-prepare], max_children: 1, dedicated: true }
+  # SPOT-END-ORDER-OWN-SLOT: a seat that ends a machine waits for it, and the machine is billed until then. In its first minutes (12-27 14:34)
+  # this one-minute graph did not start once behind «short_share 4/4»: its windows were folded away.
+  spot_end: { graphs: [guardian-spot-end-orders], max_children: 1, dedicated: true, own_cpu_group: true }
   # WARM-POOL-OWN-SLOT: this one makes a lent spot clean and lendable again. From 13:54 to 15:14 on 12-23 all its windows were folded behind
   # «tick_spawn 4/4», so a spot would stay billed and never be lent twice. It mostly waits on the spots.
   spot_pool: { graphs: [warm-pool-keeper], max_children: 1, dedicated: true }
@@ -105,10 +110,17 @@ stage_shares:
   refill: { graphs: [fleet-refill], max_children: 1, dedicated: true, own_cpu_group: true }
   # ONE-FLEET-SPLIT-SHIP: finished work ships on its own round, without waiting behind ordinary ticks.
   ship: { graphs: [fleet-ship], max_children: 1, dedicated: true, own_cpu_group: true }
+  # CLASH-ROUND-OWN-CPU-SHARE: own_cpu_group as for `urgent` above. On 12-26 12:41 at HQ load 70 a round of the line of clashing pull requests got
+  # 16 s of CPU in 4 min 41 s; the same steps in a job of its own took 12 s in all. Rounds of 170 to 295 s left freed check servers empty.
+  clashes: { graphs: [head-moves], max_children: 1, dedicated: true, own_cpu_group: true }
   # SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW: a server that is taken back leaves 30 s to 2 min; the loop that hears of it waits in no line.
   move: { graphs: [fleet-spot-move], max_children: 1, dedicated: true }
   # CONDUCTOR-LENDS-A-CHUNK: one round a minute for the chunk that runs; a captain without a lease stops, so it waits in no line.
   lend: { graphs: [fleet-lend], max_children: 1, dedicated: true }
+  # GREEN-COMMAND-OWN-SLOT: its round plans every chunk of yellow cells and the loop above starts them. Installed 12-25 12:34 it did not start in its
+  # first windows («short_share 2/2»): 120 short loops ask 643 times an hour for 32 s each, which is 5.7 places. HQ has 4, and 2 above load 80, so a
+  # third of the windows is folded away. Without a round no cell is proven.
+  green: { graphs: [green-command], max_children: 1, dedicated: true }
 idle_cpu_percent: 15
 idle_window_sec: 300
 sample_sec: 30

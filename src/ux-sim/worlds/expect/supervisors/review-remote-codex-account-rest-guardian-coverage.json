@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-REMOTE-CODEX-ACCOUNT-REST-GUARDIAN-COVERAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 partial: all-refused pushes retain account reasons",
+      "reason": "All-refused account pushes retain both account reasons for each host; full Guardian coverage remains to be proved."
+    }
+  }
+}

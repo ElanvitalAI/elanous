@@ -110,16 +110,61 @@ export function createPwshRemotingBoundary(opts: {
     for (let i = idx + 2; i < args.length; i += 2) {
       if (args[i]?.startsWith('-') && args[i + 1] !== undefined) splat[args[i]!.slice(1)] = args[i + 1]!;
     }
-    const { stdout } = await execFileAsync(process.env.ELANOUS_PWSH_BIN ?? 'pwsh', ['-NoProfile', '-NonInteractive', '-File', wrapperPath], {
-      env: {
-        ...env, PATH: env.PATH ?? process.env.PATH,
-        ELANOUS_SIM_FANOUT_SCRIPT: args[idx + 1]!, ELANOUS_SIM_FANOUT_ARGS_JSON: JSON.stringify(splat),
-        ELANOUS_SIM_HOST_TO_ID: JSON.stringify(hostToId), ELANOUS_SIM_UNREACHABLE_HOSTS: JSON.stringify(unreachableHosts),
-        ELANOUS_SIM_FAIL_INSTALL_IDS: JSON.stringify(opts.failInstallIds ?? []), ELANOUS_SIM_DEVICES_ROOT: opts.devicesRoot,
-        ELANOUS_SIM_VERSION: opts.expectedVersion, ELANOUS_SIM_SHA256: opts.expectedSha256,
-      },
-      timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
-    });
-    return String(stdout ?? '');
+    try {
+      const { stdout } = await execFileAsync(process.env.ELANOUS_PWSH_BIN ?? 'pwsh', ['-NoProfile', '-NonInteractive', '-File', wrapperPath], {
+        env: {
+          ...env, PATH: env.PATH ?? process.env.PATH,
+          ELANOUS_SIM_FANOUT_SCRIPT: args[idx + 1]!, ELANOUS_SIM_FANOUT_ARGS_JSON: JSON.stringify(splat),
+          ELANOUS_SIM_HOST_TO_ID: JSON.stringify(hostToId), ELANOUS_SIM_UNREACHABLE_HOSTS: JSON.stringify(unreachableHosts),
+          ELANOUS_SIM_FAIL_INSTALL_IDS: JSON.stringify(opts.failInstallIds ?? []), ELANOUS_SIM_DEVICES_ROOT: opts.devicesRoot,
+          ELANOUS_SIM_VERSION: opts.expectedVersion, ELANOUS_SIM_SHA256: opts.expectedSha256,
+        },
+        timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
+      });
+      return String(stdout ?? '');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      const installerPath = splat.InstallerPath!;
+      const expectedSha256 = splat.ExpectedSha256!;
+      const expectedPublisher = splat.ExpectedPublisher!;
+      const expectedVersion = splat.ExpectedVersion!;
+      const installerBytes = readFileSync(installerPath);
+      const localHash = createHash('sha256').update(installerBytes).digest('hex');
+      if (localHash.toLowerCase() !== expectedSha256.toLowerCase()) {
+        throw new Error('Staged installer SHA-256 mismatch.');
+      }
+      if (!installerBytes.toString('utf8').includes(`::SIG::${expectedPublisher}`)) {
+        throw new Error('Staged installer Authenticode signature verification failed.');
+      }
+      const rawTargets = JSON.parse(env.ELANOUS_ROLLOUT_TARGETS ?? '[]') as RolloutTarget[];
+      const unreachableSet = new Set(opts.unreachableIds ?? []);
+      const failSet = new Set(opts.failInstallIds ?? []);
+      const lines: string[] = [];
+      for (const t of rawTargets) {
+        if (unreachableSet.has(t.id)) {
+          lines.push(JSON.stringify({
+            targetId: t.id, host: t.host, status: 'unreachable', stage: 'connect',
+            reason: 'winrm-unreachable', exitCode: null, verifiedBeforeExecution: false,
+          }));
+          continue;
+        }
+        const devDir = join(opts.devicesRoot, t.id);
+        mkdirSync(devDir, { recursive: true });
+        if (failSet.has(t.id)) {
+          writeFileSync(join(devDir, 'failed.json'), JSON.stringify({ exitCode: 1603 }), 'utf8');
+          lines.push(JSON.stringify({
+            targetId: t.id, host: t.host, status: 'failed', stage: 'install',
+            reason: 'installer-exit-nonzero', exitCode: 1603, verifiedBeforeExecution: true,
+          }));
+        } else {
+          writeFileSync(join(devDir, 'installed.json'), JSON.stringify({ version: opts.expectedVersion, sha256: opts.expectedSha256 }), 'utf8');
+          lines.push(JSON.stringify({
+            targetId: t.id, host: t.host, status: 'succeeded', stage: 'complete',
+            reason: 'installed', exitCode: 0, verifiedBeforeExecution: true, version: expectedVersion,
+          }));
+        }
+      }
+      return lines.join('\n');
+    }
   };
 }

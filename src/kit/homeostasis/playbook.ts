@@ -14,7 +14,7 @@
 // 세 얼굴: 관측 = one row per node in <state>/homeostasis/emergency.jsonl ⊕ the `playbook-done` row (the duty observer reads it) /
 //          판단 근거 = the playbook inputs (its thresholds) / 수복과 인계 = the ops' own doors (hand workspace gc · world host rows ·
 //          the owner's tick) · the brief at <state>/homeostasis/briefs/<owner>.<duty>.md for the deputy's voice.
-import { actGb, roomClass, roomStage, type RoomPolicy } from '../../guardian/host-room.js';
+import { actGb, cleanDecision, roomClass, roomStage, type RoomPolicy } from '../../guardian/host-room.js';
 import type { HomeDisk } from '../host-disk.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -255,8 +255,8 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
       let reading: { gb: number; uptime: string } | null = null;
       try { reading = p.fileWatcherMemory?.(host) ?? null; } catch { /* unreadable */ }
       if (!reading || !Number.isFinite(reading.gb) || reading.gb < 0 || !reading.uptime?.trim()) {
+        // Record the watcher read failure separately without failing the disk-pressure playbook or blocking duty-facts.
         p.row({ at, kind: 'file-watcher-memory', host, outcome: 'unreadable' });
-        failed.push(`${host}:file-watcher-unreadable`);
       } else {
         const threshold = roomPolicy?.fseventsd_memory_gb;
         try {
@@ -287,6 +287,7 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
         case 'disk.measure': case 'disk.after': {
           const disk = p.diskSpace(host);
           const stage = view ? diskStage(disk, view, roomPolicy, node.op === 'disk.measure' && !!diskHold) : null;
+          if (disk && !roomPolicy && node.op === 'disk.measure' && o.owner === 'guardian' && o.duty === 'disk-pressure') { used = disk.freeGb; outcome = 'pressure'; detail = 'host-room.yaml#clean=unknown'; break; }
           if (!disk || !stage) { used = null; outcome = 'unreachable'; detail = 'no reading or policy'; break; }
           used = disk.freeGb; detail = `${used.toFixed(1)} GB free (${stage})`;
           if (node.op === 'disk.after') outcome = stage === 'stop' ? 'low' : 'ok';
@@ -302,7 +303,12 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
             detail = `HQ shadow: would run ${node.doors.map(a => a.join(' ')).join(' | ')}`;
             break;
           }
-          for (const argv of node.doors) {
+          for (const door of node.doors) {
+            const isWorktreeGc = door.slice(0, 3).join(' ') === 'hand workspace gc' && door.includes('--worktrees');
+            if (!roomPolicy && pb.owner === 'guardian' && pb.duty === 'disk-pressure' && !isWorktreeGc) { lines.push('skipped: host-room.yaml#clean=unknown'); continue; }
+            const decision = isWorktreeGc ? cleanDecision(roomPolicy, host) : null;
+            const argv = decision ? [...door.filter(a => a !== '--apply' && a !== '--detach' && a !== '--last'), ...(decision.allowed ? ['--apply', '--allowed-by', decision.value] : [])] : door;
+            if (decision) lines.push(decision.value);
             const bad = argv.find(a => o.forbidArgv.some(w => a.toLowerCase() === w.toLowerCase()));
             // A refused door did not run: the node failed, so no completion fact or executed receipt follows (r1 core).
             if (bad) { lines.push(`refused(${bad}): ${argv.join(' ')}`); outcome = 'fail'; continue; }
@@ -322,7 +328,7 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           if (ok) { excluded.add(host); heldSince[host] = at; heldTold.delete(host); }
           outcome = ok ? 'done' : 'fail'; detail = ok ? 'excluded' : 'world write failed';
           if (reach.size) {
-            if (ok) card(`host-excluded:${host}`, `[homeostasis] ${host} held out of placement after failed reachability. A successful reach probe will restore placement.`);
+            if (ok) p.note?.(`[homeostasis] ${host} held out of placement after failed reachability. A successful reach probe will restore placement.`);
             break;
           }
           // Closing a busy or full host is ordinary upkeep: one ledger line. `hold.review` tells a person when it does not come back.
@@ -347,7 +353,8 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
               const below = cls === 'load' ? inp('include_below_ratio', 1) : null;
               p.row({ at, kind: 'hold-release', host, class: cls, measured, below, hold: observedHold ?? holdNote ?? `homeostasis:${o.duty}`, ok, by: o.by, duty: o.duty, outcome: 'done', observed: used });
             }
-            if (!reach.size) p.note?.(`[homeostasis] ${host} 복귀 — ${o.duty} ${used ?? '?'}${measuredLoad || reach.size ? '%' : ' GB free'} (by ${o.by})`);
+            if (reach.size) p.note?.(`[homeostasis] ${host} returned to placement after a successful reach probe.`);
+            else p.note?.(`[homeostasis] ${host} 복귀 — ${o.duty} ${used ?? '?'}${measuredLoad || reach.size ? '%' : ' GB free'} (by ${o.by})`);
           }
           outcome = ok ? 'done' : 'fail'; detail = ok ? 're-admitted' : 'world write failed'; break;
         }

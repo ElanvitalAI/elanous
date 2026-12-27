@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-558EF15F568EEB4E6579-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FU-MAIN-558EF15F568EEB4E6579",
+      "reason": "The light cleanup receipt is checked against disk through the real fleet path. Main was already green; repair-removal evidence is not measured because no repair was made."
+    }
+  }
+}

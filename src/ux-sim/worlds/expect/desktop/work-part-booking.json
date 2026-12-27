@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WORK-PART-BOOKING": {
+      "expect": "green",
+      "reason": "The real folder, rules, store and door run in the scene's universe; the page's own screen, the app and the published page are not driven.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

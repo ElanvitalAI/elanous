@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: FU-EDGE-RTCU-AUTO-CAPTURE-WINDOWS-LIVE-NEXT
+    module: src/ux-sim/sim-world/ops/fu-edge-rtcu-auto-capture-windows-live-next.ts

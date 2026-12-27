@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-OFFER-PRICE-CACHE": {
+      "expect": "green",
+      "reason": "spot-workers shares collectOfferValues results with fetch timestamps across nodes per run and refetches when stale.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

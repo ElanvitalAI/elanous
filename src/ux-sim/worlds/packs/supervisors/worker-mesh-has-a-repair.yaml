@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WORKER-MESH-HAS-A-REPAIR
+    module: src/ux-sim/sim-world/supervisors/worker-mesh-has-a-repair.ts

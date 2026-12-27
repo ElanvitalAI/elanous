@@ -92,7 +92,7 @@ export function loadResidenceHands(path = workerFleetPolicyPath()): number {
 /** The capsule half of the subagent driver on at most `size` threads. A thread starts when every open one is busy. */
 export function createResidenceHands(size: number, entry: string | URL = new URL('./residence-hands-thread.ts', import.meta.url)) {
   const hands: Hand[] = [], owner = new Map<string, Hand>(), ended = new Map<string, HandsCleaned['last']>();
-  const cleaning = new Map<string, Promise<void>>();
+  const cleaning = new Map<string, Promise<HandsCleaned>>();
   return (runBody: RunCapsuleBody, env?: Env): FleetDriver => {
     const on = (ref: string): Hand => { const hand = owner.get(ref); if (!hand) throw new Error(`residence hands: unknown capsule ${ref}`); return hand; };
     return {
@@ -106,6 +106,8 @@ export function createResidenceHands(size: number, entry: string | URL = new URL
         return spawned;
       },
       async collect(ref, policy, state) {
+        const pending = cleaning.get(ref);
+        if (pending) return (await pending).last;
         try {
           return ended.get(ref) ?? await on(ref).call(ref, 'collect', [policy, state]) as Awaited<ReturnType<FleetDriver['collect']>>;
         } catch (error) {
@@ -118,13 +120,16 @@ export function createResidenceHands(size: number, entry: string | URL = new URL
       },
       async cleanup(ref, policy) {
         const hand = on(ref);
-        let release!: () => void;
-        cleaning.set(ref, new Promise<void>(resolve => { release = resolve; }));
-        try {
-          const { report, last } = await hand.call(ref, 'cleanup', [policy]) as HandsCleaned;
-          ended.set(ref, last); hand.forget(ref); owner.delete(ref);
-          return report;
-        } finally { release(); cleaning.delete(ref); }
+        let pending = cleaning.get(ref);
+        if (!pending) {
+          pending = (async () => {
+            const result = await hand.call(ref, 'cleanup', [policy]) as HandsCleaned;
+            ended.set(ref, result.last); hand.forget(ref); owner.delete(ref);
+            return result;
+          })();
+          cleaning.set(ref, pending);
+        }
+        try { return (await pending).report; } finally { if (cleaning.get(ref) === pending) cleaning.delete(ref); }
       },
       stop: async (ref, why) => await on(ref).call(ref, 'stop', [why]) as string,
       steer: async (ref, text) => await on(ref).call(ref, 'steer', [text]) as string,

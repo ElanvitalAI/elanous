@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/PROMISE-KEPT-SUBAGENT-KPI-OUTPUT-PER-GBH": {
+      "expect": "green",
+      "reason": "fed kpi attributes accepted usable outputs to matching capsule rows by level and body, excludes unmatched outputs, and distinguishes missing capsule evidence from no output.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

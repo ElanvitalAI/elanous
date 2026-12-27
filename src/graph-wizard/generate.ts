@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { oldFormText } from '../graph-v2/graph-document.js';
+import { isWeave, oldFormText } from '../graph-v2/graph-document.js';
 import { debug } from '../debug/log.js';
 import { listNodeKinds, type GraphKind } from '../graph-kinds/registry.js';
 import { nodeKindBrief } from '../graph-kinds/catalog.js';
@@ -91,7 +91,7 @@ export interface KnownGraphUnit {
 
 /** Use the same validated template inventory as the wizard; only templates declaring a unit are candidates. */
 export function listKnownGraphUnits(dir = defaultGraphsDir()): KnownGraphUnit[] {
-  return listWizardTemplates(dir).flatMap((template) => {
+  return collectWizardTemplates(dir).flatMap((template) => {
     let raw: { version?: unknown; unit?: { inputs?: unknown; outputs?: unknown; exits?: unknown } };
     try { raw = parseYaml(template.text) as typeof raw; } catch { return []; }
     if (!raw?.unit || !Number.isSafeInteger(raw.version)) return [];
@@ -212,7 +212,7 @@ interface TemplateEntry { id: string; description: string; text: string; runnabl
 function walkYaml(dir: string, depth = 0): string[] {
   if (depth > 3 || !existsSync(dir)) return [];
   let names: string[];
-  try { names = readdirSync(dir); } catch { return []; }
+  try { names = readdirSync(dir).sort(); } catch { return []; }
   return names.flatMap((name) => {
     if (name.startsWith('.') || name === 'overlays' || name === 'catalog') return [];
     const path = join(dir, name);
@@ -236,22 +236,112 @@ function graphIdOf(text: string): string | undefined {
 
 /** 검증을 통과하는 하니스 템플릿만 «기반» 후보가 된다 — 깨진 표본을 보여주면 깨진 것을 배운다. */
 export function listWizardTemplates(dir = defaultGraphsDir()): TemplateEntry[] {
-  // 원형이 맨 앞 — 사람이 말로 시키는 일의 뼈대(운영 템플릿은 개발·출시 루프라 말과 낱말이 안 겹친다).
+  return collectMainWizardTemplates(dir, false);
+}
+
+// Cache only successful parsing/validation for exact file contents. Files are still read on every
+// inventory request, so edits and removals are immediately visible and read failures are not cached.
+const wizardTemplateCache = new Map<string, { source: string; text: string; raw: Record<string, unknown> & { graph_id: string }; valid?: boolean }>();
+
+function collectMainWizardTemplates(dir: string, unitsOnly: boolean): TemplateEntry[] {
+  // Keep the same first-valid-ID precedence even when an earlier graph is not a unit.
   const out: TemplateEntry[] = WIZARD_ARCHETYPES.map((a) => ({ id: a.id, description: a.description, text: a.text, runnable: true, keywords: a.keywords }));
   const seen = new Set<string>(out.map((t) => t.id));
+  const candidates: Array<{ file: string; entry: NonNullable<ReturnType<typeof wizardTemplateCache.get>> }> = [];
   for (const file of walkYaml(dir)) {
-    let text: string;
-    try { text = oldFormText(readFileSync(file, 'utf8'), file); } catch { continue; }
-    let raw: Record<string, unknown> | null;
-    try { raw = parseYaml(text) as Record<string, unknown> | null; } catch { continue; }
-    if (!raw || typeof raw.graph_id !== 'string' || seen.has(raw.graph_id)) continue;
-    if (!validateGraphYaml('harness', text).ok) continue;
+    let source: string;
+    try { source = readFileSync(file, 'utf8'); } catch { wizardTemplateCache.delete(file); continue; }
+    let entry = wizardTemplateCache.get(file);
+    if (!entry || entry.source !== source) {
+      wizardTemplateCache.delete(file);
+      let text: string;
+      let raw: Record<string, unknown> | null;
+      try { text = oldFormText(source, file); raw = parseYaml(text) as Record<string, unknown> | null; } catch { continue; }
+      if (!raw || typeof raw.graph_id !== 'string') continue;
+      entry = { source, text, raw: raw as Record<string, unknown> & { graph_id: string } };
+      if (wizardTemplateCache.size >= 2048) wizardTemplateCache.clear();
+      wizardTemplateCache.set(file, entry);
+    }
+    candidates.push({ file, entry });
+  }
+  const unitIds = unitsOnly ? new Set(candidates.filter(({ entry }) => entry.raw.unit).map(({ entry }) => entry.raw.graph_id)) : undefined;
+  for (const { file, entry } of candidates) {
+    const { text, raw } = entry;
+    if (seen.has(raw.graph_id) || (unitIds && !unitIds.has(raw.graph_id))) continue;
+    entry.valid ??= validateGraphYaml('harness', text).ok;
+    if (!entry.valid) continue;
     const loop = (raw.loop ?? {}) as { title?: unknown; description?: unknown };
     const description = [loop.title, loop.description].filter((v): v is string => typeof v === 'string').join(' — ') || raw.graph_id;
     const terminals = Array.isArray(raw.terminal_nodes) ? raw.terminal_nodes : [];
     seen.add(raw.graph_id);
     const recipes = recipesSiblingOf(file);
     out.push({ id: raw.graph_id, description: description.slice(0, 160), text, runnable: terminals.every((t) => t === 'done' || t === 'failed'), ...(recipes ? { recipes } : {}) });
+  }
+  return out;
+}
+
+// Only parsing is cached: each scan rereads the file, and lowering is always redone
+// with its current path. Bound retained input to avoid unbounded process growth.
+const parsedWizardFiles = new Map<string, { source: string; raw: Record<string, unknown>; weight: number }>();
+const parsedWizardBudget = (() => {
+  try {
+    const policy = parseYaml(readFileSync(join(defaultGraphsDir(), 'policies', 'graph-wizard-cache.yaml'), 'utf8'));
+    const bytes: unknown = policy?.parsed_cache_max_bytes;
+    return typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 0;
+  } catch { return 0; }
+})();
+let parsedWizardBytes = 0;
+
+function collectWizardTemplates(dir: string): TemplateEntry[] {
+  // 원형이 맨 앞 — 사람이 말로 시키는 일의 뼈대(운영 템플릿은 개발·출시 루프라 말과 낱말이 안 겹친다).
+  const out: TemplateEntry[] = WIZARD_ARCHETYPES.map((a) => ({ id: a.id, description: a.description, text: a.text, runnable: true, keywords: a.keywords }));
+  const seen = new Set<string>(out.map((t) => t.id));
+  const entries: Array<{ file: string; source: string; raw: Record<string, unknown>; id: string }> = [];
+  for (const file of walkYaml(dir)) {
+    let source: string;
+    const cached = parsedWizardFiles.get(file);
+    try { source = readFileSync(file, 'utf8'); } catch {
+      if (cached) { parsedWizardFiles.delete(file); parsedWizardBytes -= cached.weight; }
+      continue;
+    }
+    let raw: unknown;
+    if (cached?.source === source) raw = cached.raw;
+    else {
+      if (cached) { parsedWizardFiles.delete(file); parsedWizardBytes -= cached.weight; }
+      try { raw = parseYaml(source); } catch { continue; }
+      if (!isRecord(raw)) continue;
+      const weight = source.length * 4 + file.length * 2 + 256;
+      if (weight <= parsedWizardBudget) {
+        while (parsedWizardBytes + weight > parsedWizardBudget) {
+          const oldest = parsedWizardFiles.keys().next().value!;
+          parsedWizardBytes -= parsedWizardFiles.get(oldest)!.weight;
+          parsedWizardFiles.delete(oldest);
+        }
+        parsedWizardFiles.set(file, { source, raw, weight });
+        parsedWizardBytes += weight;
+      }
+    }
+    if (!isRecord(raw)) continue;
+    const id = isWeave(raw) && isRecord(raw.graph) ? raw.graph.id : raw.graph_id;
+    if (typeof id === 'string') entries.push({ file, source, raw, id });
+  }
+  // A non-unit with the same ID can still win the original inventory ordering.
+  const unitIds = new Set(entries.filter(({ raw }) => raw.unit).map(({ id }) => id));
+  for (const entry of entries) {
+    const { file, source, id } = entry;
+    if (seen.has(id) || !unitIds.has(id)) continue;
+    let text = source;
+    let raw = entry.raw;
+    if (isWeave(raw)) {
+      try { text = oldFormText(source, file); raw = parseYaml(text) as Record<string, unknown>; } catch { continue; }
+    }
+    if (!raw || typeof raw.graph_id !== 'string' || !validateGraphYaml('harness', text).ok) continue;
+    const loop = (raw.loop ?? {}) as { title?: unknown; description?: unknown };
+    const description = [loop.title, loop.description].filter((v): v is string => typeof v === 'string').join(' — ') || id;
+    const terminals = Array.isArray(raw.terminal_nodes) ? raw.terminal_nodes : [];
+    seen.add(id);
+    const recipes = recipesSiblingOf(file);
+    out.push({ id, description: description.slice(0, 160), text, runnable: terminals.every((t) => t === 'done' || t === 'failed'), ...(recipes ? { recipes } : {}) });
   }
   return out;
 }
@@ -559,7 +649,8 @@ export async function dryRunWizardGraph(yaml: string, recipes: string): Promise<
   try {
     writeFileSync(join(dir, 'graph.yaml'), yaml);
     writeFileSync(join(dir, 'recipes.yaml'), recipes);
-    const state = await runGraph(join(dir, 'graph.yaml'), { dryRun: true, deps: { root: join(dir, 'state'), log: () => {} } });
+    // Only the shape is walked here and no step is started. Whether this draft may call what it calls is said when it is saved and when it runs.
+    const state = await runGraph(join(dir, 'graph.yaml'), { dryRun: true, madeByUs: true, deps: { root: join(dir, 'state'), log: () => {} } });
     return { status: state.status, path: state.path };
   } catch (error) {
     return { status: 'error', path: [], error: error instanceof Error ? error.message : String(error) };

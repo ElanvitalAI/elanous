@@ -15,9 +15,13 @@ import { gateRemoteHostCap, placementRemoteHosts, prepareRemoteRun, realGateRemo
 import { launchRemote, markCollected, pollRemote } from '../../kit/gate-desk/detached.js';
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { getUserConfig } from '../../user-config/reader.js';
+import { workerMarket } from '../../kit/resource-facts/spot-fact.js';
 import { readLedgerIndex } from '../land-graph.js';
-import { compareFailures, type TestRun } from '../../kit/gate-desk/failure-compare.js';
+import { SUITE_PROCESS_KILLED, compareFailures, type TestRun } from '../../kit/gate-desk/failure-compare.js';
 import { ratchetIncident } from './main-red-state.js';
+import { closeWideChecks, wideCheckDue } from '../../kit/gate-desk/cheap-check.js';
+import { fileDeskStore } from '../../kit/gate-desk/index.js';
+import { deskRoot } from '../../kit/gate-desk/paths.js';
 
 // CLEAR-SWEEP-FREES-SLOT. Until 12-22 this graph held one of HQ's six tick slots for two hours of every four, waiting on ssh, and never
 // once finished a verdict: the whole suite and the whole world list each hit their 60 minutes, and a cut run was written down as RED.
@@ -52,17 +56,25 @@ export function readPiece(o: RemoteRunOutcome): Pick<Piece, 'state' | 'why' | 'f
   const out = o.stdout.toString();
   const line = out.split('\n').reverse().find(l => l.startsWith(REPORT));
   if (!line) return { state: 'unknown', why: `rc ${o.rc} without a report: ${(out + o.stderr.toString()).trim().slice(-300)}` };
-  const rep = JSON.parse(line.slice(REPORT.length)) as PieceReport;
-  if (rep.cut) return { state: 'unknown', why: rep.cut, failing: rep.failing };
-  return rep.failing.length ? { state: 'fail', failing: rep.failing } : { state: 'ok' };
+  try {
+    const rep = JSON.parse(line.slice(REPORT.length)) as PieceReport;
+    if (o.rc !== 0 || !Number.isSafeInteger(rep.ran) || rep.ran < 0 || !Array.isArray(rep.failing)
+      || rep.failing.some(f => typeof f !== 'string' || !f)) return { state: 'unknown', why: 'invalid piece report' };
+    if (rep.cut) return { state: 'unknown', why: rep.cut, failing: rep.failing };
+    if (!rep.ran) return { state: 'unknown', why: 'empty piece report' };
+    return rep.failing.length ? { state: 'fail', failing: rep.failing } : { state: 'ok' };
+  } catch { return { state: 'unknown', why: 'invalid piece report' }; }
 }
 
-/** Full-suite shards need a measured large machine; an unknown capacity is not permission to use a small host. */
+/** Full-suite shards need a measured large fixed server or spot host (never a Mac or unverified host). */
 export function suiteHosts(hosts: string[], facts: readonly import('../../kit/resource-facts/types.js').HostFact[]): string[] {
   return hosts.filter(host => {
     const fact = facts.find(f => f.host.toLowerCase() === host.split('@').at(-1)!.toLowerCase());
-    const capacity = fact?.guardian?.capacity as { memGb?: unknown } | undefined;
-    const ram = fact?.spotProfile?.ramGiB ?? capacity?.memGb;
+    if (!fact || fact.hq || fact.tags?.includes('os:macos') || fact.tags?.includes('os:windows')) return false;
+    const market = workerMarket(fact);
+    if (market !== 'fixed' && market !== 'spot') return false;
+    const capacity = fact.guardian?.capacity as { memGb?: unknown } | undefined;
+    const ram = fact.spotProfile?.ramGiB ?? capacity?.memGb;
     return typeof ram === 'number' && Number.isFinite(ram) && ram >= 64;
   });
 }
@@ -145,14 +157,27 @@ export function advance(run: Run, root: string, ports: Pick<typeof live, 'hosts'
   }
 }
 
+/** Squash landing commits carry the PR number in their subject. Ambiguous or unreadable history closes nothing. */
+function landingCommits(repo: string, main: string, heads: readonly Head[]): { pr: number; head: string; commit: string }[] {
+  const r = spawnSync('git', ['log', '--first-parent', '--format=%H%x00%s', main], { cwd: repo, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw Error(`Cannot read main history: ${r.stderr}`);
+  const commits = new Map<number, string[]>();
+  for (const line of r.stdout.split('\n')) {
+    const [sha, subject] = line.split('\0'), match = /\(#(\d+)\)\s*$/u.exec(subject ?? '');
+    if (match && /^[a-f0-9]{40}$/u.test(sha ?? '')) { const pr = Number(match[1]); commits.set(pr, [...(commits.get(pr) ?? []), sha!]); }
+  }
+  return heads.flatMap(h => { const found = commits.get(h.pr); return found?.length === 1 ? [{ ...h, commit: found[0]! }] : []; });
+}
+
 const runPath = (root: string): string => join(root, 'land-graph', 'clear-run.json');
 const writeRun = (root: string, run: Run): void => writeJsonAtomic(runPath(root), run);
 
 /** ok / fail / unknown per check. `fresh` = failing now and not in the last finished sweep. */
+/** A cut piece proves nothing: what it saw failing was never seen twice, so only a finished piece makes a check fail. */
 export function checkResults(run: Run, before: Record<string, Result> | undefined): Record<string, Result> {
   return Object.fromEntries(CHECKS.map(check => {
     const mine = run.pieces.filter(p => p.check === check);
-    const failing = [...new Set(mine.flatMap(p => p.failing ?? []))].sort();
+    const failing = [...new Set(mine.filter(p => p.state === 'fail').flatMap(p => p.failing ?? []))].sort();
     const unknown = mine.filter(p => p.state !== 'ok' && p.state !== 'fail').map(p => `${p.index + 1}/${p.of}: ${p.why ?? p.state}`);
     const known = before?.[check]?.failing;
     return [check, { main: run.main, outcome: failing.length ? 'fail' : unknown.length ? 'unknown' : 'ok', failing, unknown,
@@ -218,7 +243,23 @@ export async function clearNode(operation: string, { input, outputs }: Context, 
       const run = readJson<Run>(runPath(root));
       if (!run || run.done) throw Error('No open run');
       advance(run, root, ports, now);
+      // Keep the collected suite results before touching the due ledger so a restart can retry closure.
+      writeRun(root, run);
       const left = run.pieces.filter(p => p.state === 'queued' || p.state === 'running').length;
+      // Only a complete suite may answer the deferred rows, even if other checks are still running or unmeasured.
+      const suite = run.pieces.filter(p => p.check === 'suite');
+      if (suite.length && suite.every(p => p.of === suite.length && Number.isSafeInteger(p.index) && p.index >= 0 && p.index < suite.length)
+          && new Set(suite.map(p => p.index)).size === suite.length && suite.every(p => p.state === 'ok' || p.state === 'fail')
+          && suite.every(p => p.state !== 'fail' || (p.failing?.length && p.failing.every(f => typeof f === 'string' && f.includes(' > '))))) {
+          const rows = wideCheckDue(root);
+          if (rows.length) {
+            const repo = liveTrainRepo(), ledger = readLedgerIndex(root).rows(false);
+            const landed = rows.filter(row => ledger.some(l => l.event === 'landed' && l.mode === 'live' && l.pr === row.pr && l.head === row.head
+              && Number.isFinite(Date.parse(l.doneAt ?? l.at)) && Date.parse(l.doneAt ?? l.at) <= Date.parse(run.at)));
+            if (landed.length) closeWideChecks(fileDeskStore(deskRoot(root)), root, repo, { main: run.main, at, startedAt: run.at,
+              failingFiles: suite.flatMap(p => (p.failing ?? []).map(f => f.split(' > ')[0]!)) }, landingCommits(repo, run.main, landed));
+          }
+      }
       if (!left) run.done = true;
       writeRun(root, run);
       return left ? { outcome: 'pending', why: `${left} of ${run.pieces.length} pieces left` } : { outcome: 'ok', main: run.main };
@@ -304,8 +345,15 @@ export function lastSuiteFile(stderr: string): string | undefined {
 export function readSuiteRun(run: TestRun): PieceReport {
   const log = run.log;
   const ran = [...log.matchAll(/^Ran (\d+) tests? across/gmu)].reduce((n, m) => n + Number(m[1]), 0);
-  return { ran, failing: run.junit ? compareFailures(run).all : [], ...(ran && run.junit ? {} : { cut: `the suite ended before it wrote its result: ${log.trim().slice(-200)}` }) };
+  // One killed process among several: the others still wrote a summary, but this run did not measure all its files.
+  const killed = log.split('\n').find(line => line.startsWith(SUITE_PROCESS_KILLED));
+  return { ran, failing: run.junit ? compareFailures(run).all : [], ...(killed ? { cut: killed } : ran && run.junit ? {} : { cut: `the suite ended before it wrote its result: ${log.trim().slice(-200)}` }) };
 }
+
+/** The first run's failures that the second run saw again. */
+export const confirmFailures = (first: PieceReport, second: PieceReport): PieceReport => second.cut
+  ? { ...first, cut: `the second run did not finish: ${second.cut}` }
+  : { ran: first.ran, failing: first.failing.filter(f => second.failing.includes(f)) };
 
 export async function runPiece(check: Check, index: number, of: number): Promise<PieceReport> {
   const sh = (cmd: string[]) => spawnSync(cmd[0]!, cmd.slice(1), { encoding: 'utf8', maxBuffer: Infinity });
@@ -327,9 +375,9 @@ export async function runPiece(check: Check, index: number, of: number): Promise
     const first = await run(share(files, index, of));
     const again = [...new Set(first.failing.map(f => f.split(' > ')[0]!))].filter(f => files.includes(f));
     if (first.cut || !again.length) return first;
-    // A test counts as failing only when it fails twice; a second run that is cut leaves the first list as it is.
+    // A test counts as failing only when it fails twice; a second run that is cut confirms nothing, so the piece is cut.
     const second = await run(again);
-    return second.cut ? first : { ran: first.ran, failing: first.failing.filter(f => second.failing.includes(f)) };
+    return confirmFailures(first, second);
   }
   const { discoverSimWorldIds } = await import('../../ux-sim/sim-world/world-registry.js');
   const { runSimKit } = await import('../../ux-sim/simkit/run.js');

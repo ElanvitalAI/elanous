@@ -1,7 +1,8 @@
 // A clock and hosts in a test universe; the conductor graph and doctor's supervisor tick are shipped entry points.
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { kindOf } from '../../../kit/fleet-conductor/index.js';
+import { getTestStateRoot, setTestStateRoot } from '../../../nexus/paths.js';
 import { queueGoalWrite } from '../../../kit/fleet-conductor/goal-queue.js';
 import { walkConductorGraph, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadCard } from '../../../loop-agent/card.js';
@@ -15,10 +16,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'UNNAMED-CAUSE-NEEDS-NO-ANSWER', title: 'No wait for an answer that cannot come',
   async run(ctx) {
     const fail = (s: string, expected: unknown, observed: unknown) => simWorldFailure(`${s}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+    // The server ledger, not a shared hostname prefix, establishes the two names.
+    const previousRoot = getTestStateRoot();
+    setTestStateRoot(ctx.universeRoot);
+    try {
+    mkdirSync(join(ctx.universeRoot, 'nexus'), { recursive: true });
+    writeFileSync(join(ctx.universeRoot, 'nexus', 'host-registry.json'), JSON.stringify({ version: 1, hosts: {
+      h1: { host: 'h1', aliases: ['h1.example'], channel: 'unknown', installedSha: '', lastHeartbeatMs: 0, state: 'unknown' },
+    } }));
     for (const mode of ['landing', 'main', 'full', 'unread', 'unknown', 'named', 'duplicate', 'exhausted', 'unknown-one', 'mail', 'alias'] as const) {
       const id = ['landing', 'full', 'unread'].includes(mode) ? 'LAND-REPAIR-12345' : mode === 'main' ? 'MAIN-TYPES-EXAMPLE' : 'G';
       const first = { ...goal(id, 'placed', 'first'), files: undefined };
-      const w = world(ctx.universeRoot, mode, { goals: [first], batches: [batchRow('first', [id])], hosts: mode === 'alias' ? ['h1', 'h1.example'] : mode === 'unknown-one' ? ['h1'] : ['h1', 'h2'] });
+      // One isolated failure is not a mass incident: keep two earlier completed batches
+      // in the same observation window, so the mass-case hold does not mask this path.
+      const earlier = ['earlier-a', 'earlier-b'].map(name => ({ ...batchRow(name, [name]), state: 'harvested' }));
+      const w = world(ctx.universeRoot, mode, { goals: [first], batches: [batchRow('first', [id]), ...earlier], hosts: mode === 'alias' ? ['h1', 'h1.example'] : mode === 'unknown-one' ? ['h1'] : ['h1', 'h2'] });
       const ledger = JSON.parse(readFileSync(join(w.dir, 'ledger.json'), 'utf8'));
       ledger.goals[id].kind = kindOf(id, w.d('kind').policy);
       writeFileSync(join(w.dir, 'ledger.json'), JSON.stringify(ledger));
@@ -54,7 +66,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (mode === 'alias') {
         await walkConductorGraph({ ...w.d('alias-due', 500), ports });
         const row = w.goals()[id];
-        if (row?.status !== 'carded' || row.cls !== 'no other server: first last line' || w.seen.launched.length) return fail('host aliases were treated as different servers', ['carded', 'no other server: first last line', 0], [row?.status, row?.cls, w.seen.launched]);
+        if (row?.status !== 'carded' || row.cls !== 'no-other-server' || row.why !== 'no other server: first last line' || w.seen.launched.length) return fail('host aliases were treated as different servers', ['carded', 'no-other-server', 'no other server: first last line', 0], [row?.status, row?.cls, row?.why, w.seen.launched]);
         continue;
       }
       const state = join(ctx.universeRoot, mode), card = loadCard('run-doctor'), live = liveDeps(state);
@@ -83,7 +95,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         continue;
       }
       if (mode === 'unknown-one') {
-        if (row?.status !== 'carded' || row.cls !== 'no other server: first last line' || w.seen.launched.length) return fail('unknown on the only server did not make the no-other-server card', ['carded', 'no other server: first last line', 0], [row?.status, row?.cls, w.seen.launched]);
+        if (row?.status !== 'carded' || row.cls !== 'no-other-server' || row.why !== 'no other server: first last line' || w.seen.launched.length) return fail('unknown on the only server did not make the no-other-server card', ['carded', 'no-other-server', 'no other server: first last line', 0], [row?.status, row?.cls, row?.why, w.seen.launched]);
         queueGoalWrite(w.dir, { op: 'triage', id, at: w.d('late', 3).now.toISOString(), batch: 'first', way: 'done', cause: 'disk-full', note: 'late', by: 'RUN-DOCTOR' });
         await round(3);
         if (w.goals()[id]?.status !== 'carded' || w.seen.launched.length) return fail('a second answer reopened the card for the same batch', ['carded', 0], [w.goals()[id]?.status, w.seen.launched]);
@@ -99,12 +111,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (mode === 'exhausted') {
         w.seen.ended.push(row!.batch!); await round(3); await round(4);
         const end = w.goals()[id];
-        if (end?.status !== 'carded' || end.cls !== 'second last line') return fail('both servers did not end in a card with the last line', ['carded', 'second last line'], [end?.status, end?.cls]);
+        if (end?.status !== 'carded' || end.cls !== 'cause-unnamed' || end.why !== 'second last line') return fail('both servers did not end in a card with the last line', ['carded', 'cause-unnamed', 'second last line'], [end?.status, end?.cls, end?.why]);
         queueGoalWrite(w.dir, { op: 'triage', id, at: w.d('late', 5).now.toISOString(), batch: 'first', way: 'again', cause: 'disk-full', note: 'late', by: 'RUN-DOCTOR' });
         await round(5);
         if (w.seen.launched.join() !== 'h2:G' || w.goals()[id]?.status !== 'carded') return fail('a late answer reopened the completed card', ['h2:G', 'carded'], [w.seen.launched, w.goals()[id]?.status]);
       }
     }
     return { ok: true };
+    } finally { setTestStateRoot(previousRoot ?? null); }
   },
 }];

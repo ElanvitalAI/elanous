@@ -1,0 +1,59 @@
+locales:
+  en:
+    weave-run.proposalUnavailable: There is no proposal PDF yet.
+    weave-run.filmUnavailable: Three pictures are saved instead of a tour film.
+    weave-run.shelf: Shelf furniture used.
+    weave-run.shelfInvalid: Choose an item from the furniture shelf.
+    weave-run.open: Make the booth set
+    weave-run.title: Make the booth set
+    weave-run.brief: Brief
+    weave-run.photo: Photo (optional)
+    weave-run.event: Event
+    weave-run.dates: Dates
+    weave-run.place: Place
+    weave-run.booth: Booth number
+    weave-run.line: Invitation line
+    weave-run.concept: Sample concept
+    weave-run.run: Make the set
+    weave-run.update: Update pictures and kit
+    weave-run.stop: Stop
+    weave-run.resume: Continue
+    weave-run.close: Close
+    weave-run.working: Making the booth set…
+    weave-run.concepts: Making three concepts…
+    weave-run.applying: Applying the chosen concept…
+    weave-run.rendering: Saving the three views…
+    weave-run.promo: Making the promotion pieces…
+    weave-run.done: The three pictures and promotion pieces are saved.
+    weave-run.failed: The set could not be completed. Finished files are kept.
+    weave-run.required: Fill in every field before starting.
+    weave-run.command: Make a complete Pavilion booth set using free local steps.
+  ko:
+    weave-run.proposalUnavailable: 제안서 PDF 는 아직 없습니다.
+    weave-run.filmUnavailable: 투어 영상 대신 사진 세 장을 저장합니다.
+    weave-run.shelf: 가구 선반의 소품을 사용했습니다.
+    weave-run.shelfInvalid: 가구 선반에서 소품을 선택해 주세요.
+    weave-run.open: 부스 세트 만들기
+    weave-run.title: 부스 세트 만들기
+    weave-run.brief: 요청 내용
+    weave-run.photo: 사진 (선택)
+    weave-run.event: 행사명
+    weave-run.dates: 날짜
+    weave-run.place: 장소
+    weave-run.booth: 부스 번호
+    weave-run.line: 초대 문구
+    weave-run.concept: 견본 컨셉
+    weave-run.run: 세트 만들기
+    weave-run.update: 사진과 홍보물 다시 만들기
+    weave-run.stop: 중지
+    weave-run.resume: 이어서 만들기
+    weave-run.close: 닫기
+    weave-run.working: 부스 세트를 만들고 있습니다…
+    weave-run.concepts: 콘셉트 세 가지를 만들고 있습니다…
+    weave-run.applying: 선택한 콘셉트를 적용하고 있습니다…
+    weave-run.rendering: 세 방향의 사진을 저장하고 있습니다…
+    weave-run.promo: 홍보물을 만들고 있습니다…
+    weave-run.done: 사진 세 장과 홍보물을 저장했습니다.
+    weave-run.failed: 세트를 완성하지 못했습니다. 완료된 파일은 보관됩니다.
+    weave-run.required: 시작하기 전에 모든 항목을 입력해 주세요.
+    weave-run.command: 무료 로컬 단계로 파빌리온 부스 세트를 만듭니다.

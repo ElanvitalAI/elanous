@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { manageGraphRun, readGraphRun, runGraph } from '../../../graph-runner/runner.js';
@@ -13,14 +14,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = ctx.universeRoot;
     const graph = fileURLToPath(new URL('../../../../graphs/units/verbs/execute.yaml', import.meta.url));
     // Give the production verb a predecessor so a rewind can cross the interrupted visit.
-    const graphSource = readFileSync(graph, 'utf8')
+    const graphSource = oldFormText(readFileSync(graph, 'utf8'), graph)
       .replace('entry_node: execute', 'entry_node: prepare')
       .replace('\nnodes:', '\nnodes:\n  - { node_id: prepare, kind: gate, recipe: none, max_visits: 1 }')
       .replace('\nedges:', '\nedges:\n  - { from: prepare, to: execute }');
     const db = openTriggerRegistry(root);
     const graphId = 'rewind-probe';
     const runId = crypto.randomUUID();
-    const common = { quiet: true, routeGraphEvents: false };
+    const common = { quiet: true, madeByUs: true as const, routeGraphEvents: false };
     try {
       db.run(`INSERT INTO graph_trigger_registry (graph_id, decl_json, decl_sha, stage, registered_at, updated_at)
         VALUES (?, ?, 'synthetic', 'retired', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,

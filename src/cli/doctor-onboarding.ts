@@ -462,8 +462,17 @@ function doctorShell(deps: Pick<OnboardingDeps, 'env' | 'run'>, discovered?: str
   } });
 }
 
-function runPowerShellProbe(deps: Pick<OnboardingDeps, 'env' | 'run'>, args: string[], file = doctorShell(deps).file) {
-  return spawnWindowsPowerShell(deps.run, args, deps.env, file);
+function runPowerShellProbe(deps: Pick<OnboardingDeps, 'env' | 'run'>, args: string[], file?: string) {
+  const selected = spawnWindowsPowerShell(deps.run, args, deps.env, file ?? doctorShell(deps).file);
+  // Callers that explicitly require PowerShell 7 must never fall back to Windows PowerShell.
+  if (file || selected?.code === 0) return selected;
+  // Preserve the PATH recovery promised by the onboarding probe when the selected shell cannot run.
+  // Use the shared environment isolation for legacy PowerShell without resolving its bare name again.
+  for (const fallback of ['powershell', 'pwsh']) {
+    const result = deps.run(fallback, args, windowsPowerShellEnv(fallback, deps.env));
+    if (result?.code === 0) return result;
+  }
+  return null;
 }
 
 function savedUserPathContains(deps: Pick<OnboardingDeps, 'env' | 'run'>, dir: string, file?: string): boolean {
@@ -801,7 +810,9 @@ export function buildOnboardingReport(deps: OnboardingDeps, policy: OnboardingPo
     let session: ClassSessionInspection;
     try { session = side === 'wsl' && deps.platform === 'win32' ? 'unknown' : deps.classSession(); } catch { session = 'unknown'; }
     env.push({ id: 'class-session', status: session === 'clear' ? 'ok' : 'human', value: session === 'clear'
-      ? 'No tracked class seats or managed class keys on this side; other session data was not checked.'
+      ? (deps.platform === 'darwin'
+        ? 'Clean — no session grant links, keys or caches remain on this side.'
+        : 'No tracked class seats or managed class keys on this side; other session data was not checked.')
       : session === 'tracked' ? 'Tracked class seat or managed class key remains on this side.'
       : 'Class session state could not be read on this side.' });
   }
@@ -1014,14 +1025,19 @@ export function settleOnboardingFixes(deps: OnboardingDeps, run: Parameters<type
     exitCode: ran.some((x) => x.code !== 0) ? 1 : 0 };
 }
 
-function liveProbe(env: OnboardingDeps['env']): OnboardingDeps['run'] {
+/** Only these tools' rows — the AI list needs a few answers, not the whole doctor. */
+export function onboardingToolRows(ids: readonly string[], deps: OnboardingDeps, policy: OnboardingPolicy = loadOnboardingPolicy()): OnboardingToolRow[] {
+  return policy.tools.filter((t) => ids.includes(t.id) && t.platforms.includes(deps.platform)).map((t) => toolRow(t, deps, sideOf(deps)));
+}
+
+function liveProbe(env: OnboardingDeps['env'], timeoutMs: number = 15_000): OnboardingDeps['run'] {
   return (cmd, args, override) => {
-    const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 15_000, windowsHide: true, env: (override ?? env) as NodeJS.ProcessEnv });
+    const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env: (override ?? env) as NodeJS.ProcessEnv });
     return r.error ? null : { code: r.status ?? 1, stdout: `${r.stdout ?? ''}`, stderr: r.stderr ?? '' };
   };
 }
 
-export function liveOnboardingDeps(): OnboardingDeps {
+export function liveOnboardingDeps(probeTimeoutMs?: number): OnboardingDeps {
   const platform = (process.platform === 'win32' || process.platform === 'darwin' ? process.platform : 'linux') as PlatformKey;
   // The person's PATH, not the one ensure-bin-path widened for elanous' own subprocesses (12-10 minih clean user: `claude` in ~/.local/bin
   // read «on PATH» while a new terminal said «command not found»). Windows keeps process.env — ensure-bin-path adds no Windows dirs.
@@ -1029,9 +1045,9 @@ export function liveOnboardingDeps(): OnboardingDeps {
   const env = shellPath === undefined ? process.env : { ...process.env, PATH: shellPath };
   return {
     platform, env, home: homedir(), exists: (p) => existsSync(p),
-    classSession: () => inspectClassSession({ home: homedir(), env }, seatsFile(effectiveInstanceRoot()), [deviceSeatsFile(homedir())]),
+    classSession: () => inspectClassSession({ home: homedir(), env, platform }, seatsFile(effectiveInstanceRoot()), [deviceSeatsFile(homedir())]),
     isDirectory: p => { try { return statSync(p).isDirectory(); } catch { return false; } },
-    run: liveProbe(env),
+    run: liveProbe(env, probeTimeoutMs),
     ...(platform === 'win32' ? { pwshRuntime: () => livePwshRuntimeDoctor(env) } : {}),
     procVersion: () => { try { return readFileSync('/proc/version', 'utf8'); } catch { return null; } },
   };

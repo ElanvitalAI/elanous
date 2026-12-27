@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DR-FED-UP-PARTIAL-SCOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "DR-FED-UP-PARTIAL-SCOPE: partial DR promotion scopes federation up to 0 opens without OP approval and refuses slots alive on former primary els."
+    }
+  }
+}

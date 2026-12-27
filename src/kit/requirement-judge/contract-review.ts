@@ -1,9 +1,13 @@
 import { cellReviewScope, cellPromiseHash, cellReviewPersonRead } from './cell-review-scope.js';
+import type { CollectorDeps } from '../../judge-butler/collector.js';
+import type { PrFacts } from '../../judge-butler/done-when.js';
+import type { ChecklistItem } from '../../release-loop/checklist.js';
 import { readSimSummaries, scenesNamed, type SceneSourceAt, type SimSummaryIn } from './sim-evidence.js';
 import { findingProven, findingRepaired } from './finding-proof.js';
 import { edgeRuling, type EdgeRuling } from './edge-ruling.js';
 import { reviewFacts } from './review-index.js';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { namedSceneGreen } from '../cell-proof/named-scene.js';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { measureCellCode } from '../../agent-substrate/cell-review-code.js';
 import { checkCellReview, type CellReviewRecord } from '../../agent-substrate/cell-review-record.js';
@@ -16,7 +20,7 @@ import { createReceiptIdentity, loadReceiptIdentityPolicy, sharedIdentityStore, 
 import { localFocusedRaw, parseFocused } from '../../land-graph/receipt-evidence.js';
 import { acceptReviewRecord } from '../resource-facts/index.js';
 import { loadJudgeStandards } from '../judge-standards/index.js';
-import { SECURITY4, readReviewProof, coveredCore, type CoverEvidence, type SceneCover, cellHoldMark, isUnfinished, openCore, reviewScenePass, type ReviewFinding, type ScenePass } from '../review-loop/proof.js';
+import { SECURITY4, readReviewProof, coveredCore, type CoverEvidence, type SceneCover, cellHoldMark, WEAK_PROOF_MARK, isUnfinished, openCore, reviewScenePass, type ReviewFinding, type ScenePass } from '../review-loop/proof.js';
 import { stageLedgerPath, type StageRow } from '../stage-ledger/index.js';
 import {
   projectReviewLedger, readJudgeReview, readLandReview, REVIEW_STAGE, reviewSubject,
@@ -62,7 +66,7 @@ export function judgeCellReview(input: { stateRoot: string; repo: string; main: 
 
 /** A fixed core finding is proven by a named regression at the head, or by a recorded finding proof (JUDGE-FINDING-PROOF-LINK). */
 function findingPin(stateRoot: string, pr: number, head: string, receipt?: PregateReceipt | null, repo?: string) {
-  const pinned = focusedPin(pr, head, receipt, repo), proven = findingProven(stateRoot, pr, head);
+  const pinned = focusedPin(stateRoot, pr, head, receipt, repo), proven = findingProven(stateRoot, pr, head);
   return (finding: ReviewFinding): boolean => pinned(finding) || proven(finding);
 }
 
@@ -88,25 +92,92 @@ function afterRuling(entry: ReviewStageEntry, ruling: EdgeRuling | null): { entr
 
 const securityKind = (f: ReviewFinding) => SECURITY4.includes(String((f as { category?: unknown }).category ?? (f as { securityClass?: unknown }).securityClass ?? '').toLowerCase());
 
+export interface ReviewCellScope {
+  readonly asked: string;
+  readonly cells: readonly { readonly id: string; readonly evidence?: string; readonly scenes: readonly string[] }[];
+}
+
+/** A weak proof belongs elsewhere only when the board identifies exactly one owner of its scene for this PR. */
+function scopeReview(entry: ReviewStageEntry, pr: number, scope?: ReviewCellScope): { entry: ReviewStageEntry; left: string[] } {
+  if (!scope || entry.scope === 'security-4' || entry.securityFindings.length || entry.invalidFindings || entry.findings?.some(securityKind)) return { entry, left: [] };
+  const asked = scope.cells.find(c => c.id === scope.asked);
+  if (!asked) return { entry, left: [] };
+  const names = [asked.id, ...asked.scenes];
+  const left: string[] = [];
+  const removed = (entry.findings ?? []).filter(f => {
+    if (!isUnfinished(f) || !f.text.trimStart().startsWith('증명 부족:') || !f.scene || names.some(n => n && f.text.includes(n))) return false;
+    const owners = scope.cells.filter(c => (c.id === f.scene || c.scenes.includes(f.scene!)) && new RegExp(`(?:^|[^0-9])#${pr}(?![0-9])`, 'u').test(c.evidence ?? ''));
+    if (owners.length !== 1 || owners[0]!.id === scope.asked) return false;
+    left.push(`${f.text} — left to ${owners[0]!.id}`);
+    return true;
+  });
+  if (!removed.length) return { entry, left };
+  const texts = new Set(removed.map(f => f.text));
+  const findings = (entry.findings ?? []).filter(f => !removed.includes(f));
+  const must = entry.must.filter(t => !texts.has(t));
+  return { entry: { ...entry, findings, must }, left };
+}
+
+/** Re-evaluate the cached PR-wide review for a particular board cell, never clearing on an unreadable review. */
+export function scopeFactsForCell(facts: Map<number, PrFacts>, asked: string, rows: readonly ChecklistItem[], review?: CollectorDeps['contractReview']): Map<number, PrFacts> {
+  const board = rows.map(row => ({ id: row.id, evidence: row.evidence,
+    scenes: row.contract ? [...row.contract.core, ...row.contract.edges, ...(row.contract.universe ?? [])]
+      .filter(r => r.proof.kind === 'sim').map(r => r.proof.ref) : [] }));
+  for (const [pr, fact] of facts) {
+    if (fact.reviewCoreClear || !fact.landedHead || fact.carried || !review) continue;
+    try {
+      const scoped = review(pr, fact.landedHead, undefined, { asked, cells: board });
+      if (scoped.reviewCoreClear && scoped.reviewLeft?.length) facts.set(pr, { ...fact, reviewCoreClear: true, reviewLeft: scoped.reviewLeft });
+    } catch { /* A failed scoped read never clears the PR-wide review. */ }
+  }
+  return facts;
+}
+
 /** What closed the findings of a landed head: `count` edge cases (EDGE row) · `fixed` findings the reviewer of that head answered «fixed»
- *  whose proof DIRECTOR read himself (PROOF-OK row). */
-export interface ReviewRuled { readonly count: number; readonly at: string; readonly fixed?: { readonly count: number; readonly at: string } }
+ *  whose proof DIRECTOR read himself (PROOF-OK row) · `weak` findings about a weak proof that a scene named in that row answers. */
+export interface ReviewRuled { readonly count: number; readonly at: string; readonly fixed?: { readonly count: number; readonly at: string }; readonly weak?: { readonly count: number; readonly at: string; readonly scenes: readonly string[] } }
+
+/** WEAK-PROOF-CLOSED-BY-NAMED-SCENE: «the proof is weak» is answered by a better proof, not by a word. DIRECTOR's PROOF-OK row closes it when the
+ *  row names a scene and each scene named there is measured green on a main with this landing. «The new work is unfinished» stays. */
+function afterNamedScene(entry: ReviewStageEntry, ruling: EdgeRuling | null, green: (scene: string) => boolean): { entry: ReviewStageEntry; weak?: ReviewRuled['weak'] } {
+  const all = entry.findings ?? [], weak = all.filter(f => f.fixed !== true && cellHoldMark(f.text) === WEAK_PROOF_MARK);
+  if (!ruling?.scenes?.length || !weak.length || entry.scope === 'security-4' || entry.securityFindings.length || entry.invalidFindings || all.some(securityKind)
+    || !(Date.parse(entry.finishedAt ?? '') <= Date.parse(ruling.provenAt)) || !ruling.scenes.every(green)) return { entry };
+  const closed = new Set(weak.map(f => f.text)), must = entry.must.filter(text => !closed.has(text)), findings = all.filter(f => !weak.includes(f));
+  const done = !must.length && !findings.some(f => f.class === 'core' && f.fixed !== true);
+  return { entry: { ...entry, must, findings, ...(done ? { coreClear: true as const } : {}) }, weak: { count: weak.length, at: ruling.provenAt, scenes: ruling.scenes } };
+}
 
 /** The core answer with DIRECTOR's rows. A finding that is still open closes by EDGE and PROOF-OK, so one that the reviewer already answered
  *  «fixed» must not need more: when only its scene name is missing, PROOF-OK closes it (12-23: 44 cells had nothing else left). Not when any
  *  finding is still open, touches security, or says the new work is unfinished or its proof weak. */
-function ruledClear(written: ReviewStageEntry, ruling: EdgeRuling | null, clearOf: (entry: ReviewStageEntry) => boolean): { clear: boolean; ruled?: ReviewRuled } {
+function ruledClear(reviewed: ReviewStageEntry, ruling: EdgeRuling | null, clearOf: (entry: ReviewStageEntry) => boolean, green: (scene: string) => boolean): { clear: boolean; ruled?: ReviewRuled; open?: readonly string[] } {
+  const named = afterNamedScene(reviewed, ruling, green), said = edgesClear(named.entry, ruling, clearOf);
+  return named.weak && said.clear ? { ...said, ruled: { count: 0, at: named.weak.at, ...said.ruled, weak: named.weak } } : said;
+}
+
+function edgesClear(written: ReviewStageEntry, ruling: EdgeRuling | null, clearOf: (entry: ReviewStageEntry) => boolean): { clear: boolean; ruled?: ReviewRuled; open?: readonly string[] } {
   const { entry, ruled } = afterRuling(written, ruling);
   if (clearOf(entry)) return { clear: true, ...(ruled ? { ruled } : {}) };
   const all = entry.findings ?? [], fixed = all.filter(f => f.class === 'core' && f.fixed === true);
   if (!ruling || !fixed.length || entry.must.length || openCore(entry).length || !(Date.parse(entry.finishedAt ?? '') <= Date.parse(ruling.provenAt))
-    || entry.securityFindings.length || all.some(f => securityKind(f) || cellHoldMark(f.text))) return { clear: false };
-  if (!clearOf({ ...entry, findings: all.filter(f => !fixed.includes(f)) })) return { clear: false };
+    || entry.securityFindings.length || all.some(f => securityKind(f) || cellHoldMark(f.text))) return { clear: false, ...openAlone(entry, clearOf) };
+  if (!clearOf({ ...entry, findings: all.filter(f => !fixed.includes(f)) })) return { clear: false, ...openAlone(entry, clearOf) };
   return { clear: true, ruled: { count: ruled?.count ?? 0, at: ruled?.at ?? ruling.provenAt, fixed: { count: fixed.length, at: ruling.provenAt } } };
 }
 
+/** EARLIER-FINDING-GONE-FROM-MAIN: the findings that alone keep this review from being clear, in its own words. Nothing is named when anything
+ *  else holds it: a security finding, a review that cannot be read, or a verdict that no finding explains. */
+function openAlone(entry: ReviewStageEntry, clearOf: (entry: ReviewStageEntry) => boolean): { open?: readonly string[] } {
+  if (entry.scope === 'security-4' || entry.securityFindings.length || entry.invalidFindings) return {};
+  const without = (findings: readonly ReviewFinding[]): ReviewStageEntry => ({ ...entry, must: [], findings: [...findings], coreClear: true });
+  const all = entry.findings ?? [], held = all.filter(f => (f.class === 'core' || isUnfinished(f)) && !(f.fixed === true && clearOf(without([f]))));
+  const open = [...new Set([...entry.must, ...held.map(f => f.text)])];
+  return open.length && !held.some(securityKind) && clearOf(without(all.filter(f => !held.includes(f)))) ? { open } : {};
+}
+
 /** Only a Bun pass row in a listed file counts. The receipt's exit alone also covers skipped tests. */
-function focusedPin(pr: number, head: string, receipt?: PregateReceipt | null, repo?: string) {
+function focusedPin(stateRoot: string, pr: number, head: string, receipt?: PregateReceipt | null, repo?: string) {
   let passed: Map<string, string[]> | undefined;
   let commits: string[] | undefined;
   const read = () => {
@@ -147,9 +218,26 @@ function focusedPin(pr: number, head: string, receipt?: PregateReceipt | null, r
     // An unnamed regression must have been added by the PR commit naming this finding.
     if (!repo || !receipt?.base || ![head, receipt.base].every(sha => /^[a-f0-9]{40}$/.test(sha))) return false;
     if (!commits) {
-      const log = gitAt(repo)(['--literal-pathspecs', 'log', '--no-merges', '--no-renames', '--format=%x00%B%x00',
-        '-p', '-U0', `${receipt.base}..${head}`, '--', ...passed.keys()]);
-      commits = log.status === 0 ? log.stdout.split('\0') : [];
+      const paths = [...passed.keys()];
+      const key = JSON.stringify([repo, receipt.base, head, paths]);
+      const dir = join(stateRoot, 'judge-history');
+      const file = join(dir, `${createHash('sha256').update(key).digest('hex')}.json`);
+      let text: string | undefined;
+      try {
+        const saved = JSON.parse(readFileSync(file, 'utf8')) as { key?: string; text?: unknown };
+        if (saved.key === key && typeof saved.text === 'string') text = saved.text;
+      } catch { /* missing or unreadable cache: ask git */ }
+      if (text === undefined) {
+        const log = gitAt(repo)(['--literal-pathspecs', 'log', '--no-merges', '--no-renames', '--format=%x00%B%x00',
+          '-p', '-U0', `${receipt.base}..${head}`, '--', ...paths]);
+        if (log.status === 0) {
+          text = log.stdout;
+          const tmp = `${file}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+          try { mkdirSync(dir, { recursive: true }); writeFileSync(tmp, JSON.stringify({ key, text })); renameSync(tmp, file); }
+          catch { try { rmSync(tmp, { force: true }); } catch { /* cache only */ } }
+        }
+      }
+      commits = text?.split('\0') ?? [];
     }
     for (let i = 1; i < commits.length; i += 2) {
       if (!namesFinding(commits[i]!)) continue;
@@ -222,19 +310,21 @@ export function contractReviewEvidence(stateRoot: string, pr: number, head: stri
   return evidenceFrom(stateRoot, read.projection, pr, head, receipt, repo, covers);
 }
 
-function evidenceFrom(stateRoot: string, live: ReviewLedgerProjection, pr: number, head: string, receipt?: PregateReceipt | null, repo?: string, covers?: CoverEvidence, ruling: EdgeRuling | null = null) {
+function evidenceFrom(stateRoot: string, live: ReviewLedgerProjection, pr: number, head: string, receipt?: PregateReceipt | null, repo?: string, covers?: CoverEvidence, ruling: EdgeRuling | null = null, scope?: ReviewCellScope, green: (scene: string) => boolean = () => false) {
   const projection = projectionFor(stateRoot, live, reviewSubject(pr, head));
   const review = readJudgeReview(projection, pr, head);
-  const written = projection.entries.get(reviewSubject(pr, head)), entry = written && afterRepairs(stateRoot, pr, head, written);
+  const written = projection.entries.get(reviewSubject(pr, head));
+  const scoped = written && scopeReview(afterRepairs(stateRoot, pr, head, written), pr, scope);
+  const entry = scoped?.entry;
   const accepted = readLandReview(projection, pr, head);
   const finished = !!entry?.reviewed && !entry.failed && !entry.overload &&
     (entry.state === 'result' || entry.state === 'consumed');
-  const { clear, ruled } = entry && review && finished && entry.scope !== 'security-4' && accepted
+  const { clear, ruled, open } = entry && review && finished && entry.scope !== 'security-4' && accepted
     ? ruledClear(entry, ruling, e => !e.must.length && !e.findings?.some(isUnfinished)
-      && (review.disposition === 'clear' || generalReviewCoreClear(e, reviewScenePass(pr, head), findingPin(stateRoot, pr, head, receipt, repo), covers)))
-    : { clear: false, ruled: undefined };
+      && (review.disposition === 'clear' || generalReviewCoreClear(e, reviewScenePass(pr, head), findingPin(stateRoot, pr, head, receipt, repo), covers)), green)
+    : { clear: false, ruled: undefined, open: undefined };
   return {
-    reviewCoreClear: clear, ...(ruled ? { reviewEdgeRuled: ruled } : {}),
+    reviewCoreClear: clear, ...(open ? { reviewOpenCore: open } : {}), ...(ruled ? { reviewEdgeRuled: ruled } : {}), ...(scoped?.left.length ? { reviewLeft: scoped.left } : {}),
     securityClear: !!accepted && finished && entry.securityReviewed === true && !entry.securityFindings.length &&
       !!entry.verdict && loadJudgeStandards().security4.clearVerdicts.includes(entry.verdict.toLowerCase()),
   };
@@ -258,6 +348,7 @@ function evidenceFrom(stateRoot: string, live: ReviewLedgerProjection, pr: numbe
  *          수복과 인계 = carried → the cell signs on the next tick · absent scene → «장면 부재» on the refusal (supply request).
  */
 export interface LandedReviewDeps {
+  readonly cellScope?: ReviewCellScope;
   readonly supplies?: readonly SceneCover[];
   /** The same-head pregate receipt of a head (focused pin) · absent = no pin. */
   readonly receipt?: (head: string) => PregateReceipt | null | undefined;
@@ -268,6 +359,8 @@ export interface LandedReviewDeps {
   readonly sceneRegistered?: (scene: string) => boolean;
   /** DIRECTOR's ruling for the landed head · absent = the decision rows of the OP seat. */
   readonly ruling?: (pr: number, head: string) => EdgeRuling | null;
+  /** Is this scene measured green on a main with the landing of this PR? · absent = the sealed scene proofs of headquarters. */
+  readonly sceneGreen?: (pr: number, scene: string) => boolean;
 }
 
 export interface LandedReviewEvidence {
@@ -281,6 +374,9 @@ export interface LandedReviewEvidence {
   readonly reviewCarryWhy?: string;
   /** Fixed core findings whose named scene is registered nowhere («(none)» = the finding named no scene). */
   readonly reviewSceneAbsent?: readonly string[];
+  /** The findings that alone keep the review from being clear (EARLIER-FINDING-GONE-FROM-MAIN). */
+  readonly reviewOpenCore?: readonly string[];
+  readonly reviewLeft?: readonly string[];
   /** Findings that DIRECTOR's rows closed (JUDGE-READS-EDGE-RULING). */
   readonly reviewEdgeRuled?: ReviewRuled;
   /** The landed head's review was read from its saved review file (no stage-ledger row). */
@@ -376,7 +472,8 @@ export function contractReviewAtLanded(stateRoot: string, pr: number, landedHead
   const read = reviewFacts(stateRoot, pr);
   if ('error' in read) return { reviewCoreClear: false, securityClear: false, error: read.error };
   const live = read.projection, ruling = (deps.ruling ?? edgeRuling)(pr, head);
-  const direct = evidenceFrom(stateRoot, live, pr, head, deps.receipt?.(head), deps.repo, covers, ruling);
+  const green = (scene: string): boolean => deps.sceneGreen ? deps.sceneGreen(pr, scene) : !!deps.repo && namedSceneGreen(deps.repo, pr, scene);
+  const direct = evidenceFrom(stateRoot, live, pr, head, deps.receipt?.(head), deps.repo, covers, ruling, deps.cellScope, green);
   const atLanded = projectionFor(stateRoot, live, reviewSubject(pr, head)).entries.get(reviewSubject(pr, head));
   const absent = (e: ReviewStageEntry | undefined, clear: boolean) => {
     const a = clear ? [] : sceneAbsent(e, deps.sceneRegistered);
@@ -389,9 +486,10 @@ export function contractReviewAtLanded(stateRoot: string, pr: number, landedHead
   //    reviews of the landed head, WARN · must 0 · core 0, ledger rows 0). The same core rule reads it; a waiver file never counts.
   const saved = savedReviewAt(stateRoot, pr, head);
   if (saved) {
-    const { clear, ruled } = ruledClear(afterRepairs(stateRoot, pr, head, saved), ruling,
-      e => generalReviewCoreClear(e, reviewScenePass(pr, head), findingPin(stateRoot, pr, head, deps.receipt?.(head), deps.repo), covers));
-    return { reviewCoreClear: clear, securityClear: direct.securityClear, reviewFromSavedFile: true, ...(ruled ? { reviewEdgeRuled: ruled } : {}), ...absent(saved, clear) };
+    const scoped = scopeReview(afterRepairs(stateRoot, pr, head, saved), pr, deps.cellScope);
+    const { clear, ruled, open } = ruledClear(scoped.entry, ruling,
+      e => generalReviewCoreClear(e, reviewScenePass(pr, head), findingPin(stateRoot, pr, head, deps.receipt?.(head), deps.repo), covers), green);
+    return { reviewCoreClear: clear, securityClear: direct.securityClear, reviewFromSavedFile: true, ...(scoped.left.length ? { reviewLeft: scoped.left } : {}), ...(open ? { reviewOpenCore: open } : {}), ...(ruled ? { reviewEdgeRuled: ruled } : {}), ...absent(saved, clear) };
   }
   const older = finishedEntriesOf(stateRoot, live, pr).filter(e => e.head !== head);
   if (!older.length) return { ...direct, reviewCarryWhy: 'no finished review of this PR' };
@@ -401,9 +499,9 @@ export function contractReviewAtLanded(stateRoot: string, pr: number, landedHead
     let m: IdentityMatch;
     try { m = deps.carries(e.head, head); } catch (err) { m = { same: false, unmeasured: true, reason: `identity error: ${String(err).slice(0, 80)}` }; }
     if (!m.same) { why.push(`${e.head.slice(0, 12)}: ${m.unmeasured ? 'unmeasured — ' : ''}${m.reason}`); continue; }
-    const carried = evidenceFrom(stateRoot, live, pr, e.head, deps.receipt?.(e.head), deps.repo, covers, ruling);
+    const carried = evidenceFrom(stateRoot, live, pr, e.head, deps.receipt?.(e.head), deps.repo, covers, ruling, deps.cellScope, green);
     // The review-clear door covers review_core. Security evidence stays bound to the landed head.
-    return { ...direct, reviewCoreClear: carried.reviewCoreClear, reviewCarriedFrom: e.head, reviewCarryVia: m.via, ...(carried.reviewEdgeRuled ? { reviewEdgeRuled: carried.reviewEdgeRuled } : {}), ...absent(e, carried.reviewCoreClear) };
+    return { ...direct, reviewCoreClear: carried.reviewCoreClear, ...(carried.reviewOpenCore ? { reviewOpenCore: carried.reviewOpenCore } : {}), ...(carried.reviewLeft?.length ? { reviewLeft: carried.reviewLeft } : {}), reviewCarriedFrom: e.head, reviewCarryVia: m.via, ...(carried.reviewEdgeRuled ? { reviewEdgeRuled: carried.reviewEdgeRuled } : {}), ...absent(e, carried.reviewCoreClear) };
   }
   return { ...direct, reviewCarryWhy: `no review at the landed head · not carried: ${why.slice(0, 3).join(' · ')}` };
 }

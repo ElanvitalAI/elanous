@@ -2,7 +2,7 @@ import { parseCapabilityDiscovery, parseCapabilityRequirements, type CapabilityD
 import { parse as parseYaml } from 'yaml';
 import { parseAtelierProduct } from '../../atelier-product.js';
 import { isDeepStrictEqual } from 'node:util';
-import { parseStudio, type StudioDeclaration } from './studio.js';
+import { parseStudio, unknownStudioPacks, type StudioDeclaration } from './studio.js';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import type { Keybinding, PluginDependency, SlashCommand } from './types.js';
@@ -41,6 +41,8 @@ export type PluginCapability =
   | { kind: string; [key: string]: unknown };
 
 export interface PluginManifestContributes {
+  /** Persona YAML templates shipped by this pack. */
+  bots?: string[];
   commands?: Array<Pick<SlashCommand, 'name' | 'description' | 'aliases' | 'hidden'>>;
   keybindings?: Keybinding[];
   widgets?: PluginWidgetContribution[];
@@ -297,10 +299,8 @@ export function loadPluginManifestFromDir(
   const validate = (manifest: PluginManifest): PluginManifest => {
     // Only a caller that supplies its packs can judge them. Install, market and removal read the declaration as it is.
     if (manifest.studio && fallback.knownPacks) {
-      const known = new Set(fallback.knownPacks);
-      for (const [i, pack] of manifest.studio.packs.entries()) {
-        if (!known.has(pack)) throw new Error(`studio.packs[${i}]: unknown ${JSON.stringify(pack)}`);
-      }
+      const problems = unknownStudioPacks(manifest.studio, fallback.knownPacks);
+      if (problems.length) throw new Error(problems[0]);
     }
     return manifest;
   };
@@ -490,6 +490,7 @@ function parseContributes(value: unknown): PluginManifestContributes {
   }
   const raw = value as Record<string, unknown>;
   return {
+    ...(raw.bots !== undefined ? { bots: parseAssetPaths(raw.bots, 'contributes.bots') } : {}),
     ...(raw.commands !== undefined ? { commands: parseCommands(raw.commands) } : {}),
     ...(raw.keybindings !== undefined ? { keybindings: parseKeybindings(raw.keybindings) } : {}),
     ...(raw.widgets !== undefined ? { widgets: parseWidgets(raw.widgets) } : {}),
@@ -1276,6 +1277,16 @@ function parseTasks(value: unknown): PluginTaskContribution[] {
   return value.map((item, idx) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`contributes.tasks[${idx}] must be an object`);
     const raw = item as Record<string, unknown>;
+    if (raw.local !== undefined && typeof raw.local !== 'boolean') throw new Error(`contributes.tasks[${idx}].local must be a boolean`);
+    let localModel: PluginTaskContribution['localModel'];
+    if (raw.localModel !== undefined) {
+      if (!raw.localModel || typeof raw.localModel !== 'object' || Array.isArray(raw.localModel)) throw new Error(`contributes.tasks[${idx}].localModel must be an object`);
+      const model = raw.localModel as Record<string, unknown>;
+      if (raw.local !== true || typeof model.prompt !== 'string' || !model.prompt.trim() || !Number.isSafeInteger(model.minContextTokens) || (model.minContextTokens as number) < 1 ||
+          (model.capabilities !== undefined && (!Array.isArray(model.capabilities) || model.capabilities.some(x => typeof x !== 'string' || !x.trim()))))
+        throw new Error(`contributes.tasks[${idx}].localModel requires a prompt, positive minContextTokens and valid capabilities on a local task`);
+      localModel = { prompt: model.prompt, minContextTokens: model.minContextTokens as number, ...(model.capabilities === undefined ? {} : { capabilities: model.capabilities as string[] }) };
+    }
     const kind = oneOf(raw.kind, ['pty', 'batch', 'background'] as const, undefined);
     const reveal = oneOf(raw.reveal, ['always', 'silent', 'never'] as const, undefined);
     const hide = oneOf(raw.hide, ['always', 'never', 'onSuccess'] as const, undefined);
@@ -1294,6 +1305,8 @@ function parseTasks(value: unknown): PluginTaskContribution[] {
       ...(typeof raw.allowConcurrentRuns === 'boolean' ? { allowConcurrentRuns: raw.allowConcurrentRuns } : {}),
       ...(typeof raw.reevaluateContext === 'boolean' ? { reevaluateContext: raw.reevaluateContext } : {}),
       ...(typeof raw.requiresTrust === 'boolean' ? { requiresTrust: raw.requiresTrust } : {}),
+      ...(typeof raw.local === 'boolean' ? { local: raw.local } : {}),
+      ...(localModel ? { localModel } : {}),
     };
   });
 }

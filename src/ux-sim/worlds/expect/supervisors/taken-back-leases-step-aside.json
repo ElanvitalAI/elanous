@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TAKEN-BACK-LEASES-STEP-ASIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real static lease lock moves old, fully revoked host records to static-revoked without deleting them, and the renewal door refuses the moved record."
+    }
+  }
+}

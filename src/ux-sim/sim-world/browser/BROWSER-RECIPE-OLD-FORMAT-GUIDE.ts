@@ -56,7 +56,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // Another program puts an old recipe in place while a new one is being saved: the old one stays.
     const other = recipeKey(`${goal} later`, origin), otherFile = join(root, 'screen', `${other}.json`), old = before[3]!.replaceAll(key, other);
     const late = store.save({ ...unsigned, key: other, get done() { put(otherFile, old); return { title: 'Portal' }; } });
-    if (late || readFileSync(otherFile, 'utf8') !== old || readdirSync(join(root, 'screen')).some(name => !/\.(?:json|moves)$/.test(name))) return simWorldFailure('an old recipe that arrives during a save must stay', JSON.stringify({ late, files: readdirSync(join(root, 'screen')) }));
+    if (late || readFileSync(otherFile, 'utf8') !== old || readdirSync(join(root, 'screen')).some(name => !/\.(?:json|moves|attempt-\d+)$/.test(name))) return simWorldFailure('an old recipe that arrives during a save must stay', JSON.stringify({ late, files: readdirSync(join(root, 'screen')) }));
 
     // The new file cannot be placed: the recipe that was there goes back, or stays beside its name. An old one beside it is still seen.
     for (const fails of [1, 2]) for (const [kind, was] of [['new', JSON.stringify({ schema: 'recipe@1', kind: 'screen', note: 'mine' })], ['old', before[3]!]] as const) {

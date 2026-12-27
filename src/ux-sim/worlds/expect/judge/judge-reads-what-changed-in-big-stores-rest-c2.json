@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-READS-WHAT-CHANGED-IN-BIG-STORES-REST-C2": {
+      "expect": "green",
+      "reason": "C1, E1, U1: fresh process deciding one cell reads only that cell's PR rows from per-PR pr-meta and sign-cache stores",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

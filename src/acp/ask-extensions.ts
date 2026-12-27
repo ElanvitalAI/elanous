@@ -38,6 +38,10 @@ export const ELANOUS_ASK_REQUEST_METHOD = 'elanous/ask/request' as const;
  *  Promise 는 별 path 로 reject (SDK 는 timeout/cancel 없으므로). */
 export const ELANOUS_ASK_CANCEL_METHOD = 'elanous/ask/cancel' as const;
 
+/** Server → client notification: this approval question has ended (answered elsewhere, stopped, or out of time) — an open card for it closes.
+ *  Payload = { sessionId, toolCallId }. */
+export const ELANOUS_APPROVAL_ENDED_METHOD = 'elanous/approval/ended' as const;
+
 export type ElanousAskMethod = typeof ELANOUS_ASK_REQUEST_METHOD | typeof ELANOUS_ASK_CANCEL_METHOD;
 
 // ── payload types ─────────────────────────────────────────────────

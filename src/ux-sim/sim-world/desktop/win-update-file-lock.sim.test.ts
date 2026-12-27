@@ -12,7 +12,7 @@ test('WIN-UPDATE-FILE-LOCK scenes exercise Windows file-lock update, rollback, a
       engine: 'legacy',
       seed: 1,
       universeRoot: '',
-      random: () => 0,
+      readProduct: () => { throw new Error('Unexpected product read'); }, random: () => 0,
       device: () => { throw new Error('no device'); },
       recorder,
     });

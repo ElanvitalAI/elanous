@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/capsule-events/s3-parent-turn.ts",
+  "reason": "Capsule event scene helper is covered by the capsule-events registration pack and is not an independent device ledger entry."
+}

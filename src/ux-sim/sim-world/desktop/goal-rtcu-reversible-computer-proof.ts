@@ -161,6 +161,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
         if (verb === 'exec') {
           if (prl.guest.state !== 'running') trace.push('not-running');
+          if (body.includes("Test-Path -LiteralPath 'result-diffs.json'")) {
+            trace.push('export');
+            return { status: 0, stdout: '' };
+          }
           if (body.includes('Test-Path')) {
             trace.push('probe');
             return { status: 0, stdout: mode === 'shared' ? 'shared' : 'isolated' };
@@ -207,7 +211,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           'confirmation did not bind exactly one PC attempt to the verified script');
       }
       const expected = [carrier, 'lock'];
-      if (mode !== 'busy') expected.push('switch:{base}', 'probe', ...(mode === 'shared' ? [] : ['put', 'task']), 'switch:{base}', 'unlock');
+      if (mode !== 'busy') expected.push('switch:{base}', 'probe', ...(mode === 'shared' ? [] : ['put', 'task']),
+        ...(['ok', 'restore'].includes(mode) ? ['export'] : []), 'switch:{base}', 'unlock');
       const status = mode === 'ok' ? 'done' : mode === 'failed' ? 'rolled-back' : 'needs-human';
       if (trace.join() !== expected.join() || c.status !== status || leak(c) || !!c.receipt !== (mode === 'ok')
         || c.realPc.touched || (mode !== 'ok' && c.realPc.apply !== 'not-offered')

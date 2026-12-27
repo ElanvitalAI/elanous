@@ -28,6 +28,8 @@ import { drainPendingInterjections } from '../session/pending-input.js';
 import { drainMidTurnEvents } from '../session/mid-turn-events.js';
 import { queueNoticeHead } from '../chat/interjection.js';
 import { coordinatorSeatSet, orchestrationSkipReason, personAskedBrowserTool } from './orchestration-route.js';
+import { BROWSER_PERSON_MESSAGE_SEPARATOR, browserPersonTextRoute } from '../browser-shared/browser-chat-approval.js';
+import { emptyBrowserCompletionState, reduceBrowserCompletion, settleBrowserCompletionText, type BrowserCompletionState } from '../browser-shared/browser-completion.js';
 import { isBrowserOpenRequest, isOnSite, requestedSiteHost } from './browser-open-intent.js';
 import type { LLMMessage, StreamWithToolsHandlers } from '../llm.js';
 import {
@@ -198,19 +200,44 @@ function declaredHqCoordinatorSeat(): string | undefined {
   return loadFederationLadder().hq;
 }
 
-/** DESKTOP-OPEN-SITE-SIDE-BROWSER — desktop_browser_open on a line where the person asked to open/show a site gets
+/** DESKTOP-OPEN-SITE-SIDE-BROWSER — desktop_browser_open (including an open inside desktop_browser_steps) on a line where the person asked to open/show a site gets
  *  `show: true` (the side browser opens beside the chat) unless the call already chose. When the line names a site
  *  («apple.com 열어줘») only an open on that site is shown. A line without one («애플 홈페이지 보여줘») is not injected: the
  *  model sets `show` on the page it found (the tool schema says so), and its search steps stay unseen.
  *  The core turn shows at most ONE page per turn (the asked one); other opens (the agent's own lookups) stay unseen. */
 export function withPersonAskedBrowserShow<T>(name: string, args: T, userText: string | undefined): T {
-  if (name !== 'desktop_browser_open' || !args || typeof args !== 'object' || Array.isArray(args)) return args;
-  const record = args as Record<string, unknown>;
-  if (record.show !== undefined || !isBrowserOpenRequest(userText)) return args;
+  if (!args || typeof args !== 'object' || Array.isArray(args) || !isBrowserOpenRequest(userText)) return args;
   const host = requestedSiteHost(userText);
   // Without a named site the core cannot tell the asked page from the agent's own steps: the model decides (`show`).
-  if (host === undefined || !isOnSite(record.url, host)) return args;
-  return { ...record, show: true } as T;
+  if (host === undefined) return args;
+  if (name === 'desktop_browser_open') {
+    const record = args as Record<string, unknown>;
+    if (record.show !== undefined || !isOnSite(record.url, host)) return args;
+    return { ...record, show: true } as T;
+  }
+  if (name !== 'desktop_browser_steps') return args;
+  const record = args as Record<string, unknown>;
+  if (!Array.isArray(record.steps)) return args;
+  let shown = false;
+  const steps = record.steps.map((item: unknown) => {
+    if (shown || !item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const step = item as Record<string, unknown>;
+    if (step.verb !== 'open' || !step.args || typeof step.args !== 'object' || Array.isArray(step.args)) return item;
+    const openArgs = step.args as Record<string, unknown>;
+    if (openArgs.show !== undefined || !isOnSite(openArgs.url, host)) return item;
+    shown = true;
+    return { ...step, args: { ...openArgs, show: true } };
+  });
+  return shown ? { ...record, steps } as T : args;
+}
+
+function showsPersonAskedBrowserPage(name: string, args: unknown): boolean {
+  if (name === 'desktop_browser_open') return !!args && typeof args === 'object' && !Array.isArray(args) && (args as Record<string, unknown>).show === true;
+  if (name !== 'desktop_browser_steps' || !args || typeof args !== 'object' || Array.isArray(args)) return false;
+  const steps = (args as Record<string, unknown>).steps;
+  return Array.isArray(steps) && steps.some(item => item && typeof item === 'object' && !Array.isArray(item) &&
+    (item as Record<string, unknown>).verb === 'open' && (item as Record<string, unknown>).args && typeof (item as Record<string, unknown>).args === 'object' &&
+    (item as Record<string, unknown>).args !== null && ((item as Record<string, unknown>).args as Record<string, unknown>).show === true);
 }
 
 function selectSurfaceUserText(ctx: CoreTurnContext): string | undefined {
@@ -314,7 +341,7 @@ export interface RunCoreTurnOptions {
     admitToolCall?: (name: string) => boolean,
     providerRouting?: Pick<CoreTurnContext, 'initialProvider' | 'skipProviders' | 'runId'>,
     hooks?: ResearchRunHooks,
-  ) => Promise<{ ok: boolean; output: string; sourceUrls?: string[]; sourceUsage?: import('./types.js').ResearchSourceUsage; sourceAttribution?: import('./types.js').ResearchSourceAttribution; redditSnippets?: ResearchSocialNote[]; error?: string; axisCount?: number; synthesisOutput?: string; synthesisBudget?: import('../auto-research/research-turn.js').ResearchSynthesisBudgetReport; verifiedSourceCount?: number; }>;
+  ) => Promise<{ ok: boolean; output: string; sourceUrls?: string[]; sourceUsage?: import('./types.js').ResearchSourceUsage; sourceAttribution?: import('./types.js').ResearchSourceAttribution; redditSnippets?: ResearchSocialNote[]; error?: string; stopped?: boolean; axisCount?: number; synthesisOutput?: string; synthesisBudget?: import('../auto-research/research-turn.js').ResearchSynthesisBudgetReport; verifiedSourceCount?: number; }>;
   /** Internal: the structured route already took this turn out of research; re-run it as an ordinary turn. */
   researchRouteOverride?: ResearchRouteDecision;
   /** ELN-TURN-STALL-WATCHDOG seams: the mail sender (default: msg ledger + wake) and the seat it sends from
@@ -330,6 +357,7 @@ export interface RunCoreTurnOptions {
 /** Evidence gathered so far while research is still running; never a completed result. */
 export type ResearchPartialEvidence = {
   ok: boolean; output: string; sourceUrls?: string[]; error?: string;
+  stopped?: boolean;
   sourceUsage?: import('./types.js').ResearchSourceUsage;
   sourceAttribution?: import('./types.js').ResearchSourceAttribution;
   redditSnippets?: ResearchSocialNote[];
@@ -463,6 +491,7 @@ export async function runCoreTurn(
 
     let accumulatedText = '';
     let dispatchCount = 0;
+    let browserCompletion: BrowserCompletionState = emptyBrowserCompletionState();
     const delegationRecovery = new DelegationRecoveryTracker();
     // ELN-GLM-TOOL-EFFICIENCY — 도구 수·실제 겹쳐 돈 수·같은 경로 재읽기를 구조 카운트로 모아 dispatch-summary 에 싣는다.
     const toolBatch = createToolBatchObserver();
@@ -713,12 +742,23 @@ export async function runCoreTurn(
       // DESKTOP-OPEN-SITE-SIDE-BROWSER — the person asked to open/show a site: their open reveals the side browser
       // (show: true). Any other desktop_browser_open (the agent's own lookup) stays unseen (DESKTOP-SIMPLE-MODE).
       const constrainedArgs = constrainResearchToolArgs(name, args);
-      const dispatchArgs = name === 'desktop_browser_open' && !personAskedBrowserShowSpent
+      const dispatchArgs = (name === 'desktop_browser_open' || name === 'desktop_browser_steps') && !personAskedBrowserShowSpent
         ? withPersonAskedBrowserShow(name, constrainedArgs, selectSurfaceUserText(ctx))
         : constrainedArgs;
-      if (name === 'desktop_browser_open' && (dispatchArgs as Record<string, unknown> | undefined)?.show === true) {
+      const chatWords = ctx.messages.filter((message) => message.role === 'user').map((message) => extractRecentUserText([message])).filter((text): text is string => Boolean(text)).slice(-20).join(BROWSER_PERSON_MESSAGE_SEPARATOR);
+      const dispatchBrowser = (argsForTool: Record<string, unknown>, callCtx?: Parameters<typeof ctx.dispatchTool>[2]) =>
+        browserPersonTextRoute.run((name === 'desktop_browser_open' || name === 'desktop_browser_steps') && ctx.turnOrigin !== 'machine' && chatWords ? { text: chatWords, from: 'chat' } : undefined, () => ctx.dispatchTool(name, argsForTool, callCtx));
+      if (showsPersonAskedBrowserPage(name, dispatchArgs) || (name === 'desktop_browser_open' && (dispatchArgs as Record<string, unknown> | undefined)?.show === true)) {
         personAskedBrowserShowSpent = true;
-        try { ctx.callbacks?.onStatus?.('Using browser · Opening page'); } catch { /* optional UI */ }
+        let host: string | undefined;
+        try {
+          const rawUrl = (dispatchArgs as Record<string, unknown>).url;
+          if (typeof rawUrl === 'string') {
+            const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
+            host = parsed.hostname || undefined;
+          }
+        } catch { /* Invalid addresses get the generic line. */ }
+        try { ctx.callbacks?.onStatus?.(host ? `Using browser · Opening ${host}` : 'Using browser · Opening page'); } catch { /* optional UI */ }
       }
       try {
         const kind = capsulePolicyKindForTool(name);
@@ -765,8 +805,7 @@ export async function runCoreTurn(
           // TURN-GIVES-UP-NO-WORK ③: a delegation that throws or answers success:false (spawn guard, missing runtime,
           // unregistered folder) returns one structured failed result whose fallback is inline work in this same turn.
           try {
-            result = await ctx.dispatchTool(
-              name,
+            result = await dispatchBrowser(
               dispatchArgs,
               c
                 ? { ...c, sessionId: ctx.sessionId, signal: ctx.signal, ...(ctx.userText ? { userText: ctx.userText } : {}) }
@@ -786,8 +825,7 @@ export async function runCoreTurn(
             result = delegationFailedResult('spawn-threw', redactSecretText(error instanceof Error ? error.message : String(error)));
           }
         } else {
-          result = await ctx.dispatchTool(
-            name,
+          result = await dispatchBrowser(
             dispatchArgs,
           // Image-pipeline followup #1 (2026-05-05) — forward sessionId so
           // the dispatcher can auto-inject into session-keyed tool calls
@@ -865,11 +903,15 @@ export async function runCoreTurn(
     onToolCall: Boolean(ctx.callbacks?.onToolCall),
     onTurnComplete: Boolean(ctx.callbacks?.onTurnComplete),
   });
-  if (ctx.callbacks?.onToolResult) {
-    handlers.onToolResult = (call) => ctx.callbacks!.onToolResult!(call);
-  }
+  handlers.onToolResult = (call) => {
+    browserCompletion = reduceBrowserCompletion(browserCompletion, call);
+    ctx.callbacks?.onToolResult?.(call);
+  };
   if (ctx.callbacks?.onUsage) {
     handlers.onUsage = (usage) => ctx.callbacks!.onUsage!(usage);
+  }
+  if (ctx.callbacks?.onContextWindow) {
+    handlers.onContextWindow = (window) => ctx.callbacks!.onContextWindow!(window);
   }
   if (ctx.callbacks?.onTurnComplete) {
     handlers.onTurnComplete = (msgs) => {
@@ -1145,7 +1187,7 @@ export async function runCoreTurn(
       sessionId: ctx.sessionId, reason: deepBloomDecision.reason,
     });
   }
-    let researchResultPromise: Promise<{ ok: boolean; output: string; sourceUrls?: string[]; sourceUsage?: import('./types.js').ResearchSourceUsage; sourceAttribution?: import('./types.js').ResearchSourceAttribution; error?: string; synthesisOutput?: string; synthesisBudget?: import('../auto-research/research-turn.js').ResearchSynthesisBudgetReport; verifiedSourceCount?: number; } | null> | undefined;
+    let researchResultPromise: Promise<{ ok: boolean; output: string; sourceUrls?: string[]; sourceUsage?: import('./types.js').ResearchSourceUsage; sourceAttribution?: import('./types.js').ResearchSourceAttribution; error?: string; stopped?: boolean; synthesisOutput?: string; synthesisBudget?: import('../auto-research/research-turn.js').ResearchSynthesisBudgetReport; verifiedSourceCount?: number; } | null> | undefined;
     let researchDeadlineSignal: AbortSignal | undefined;
     // OP #114412 latency-budget event inputs: filled when the research phase starts / reports its phases.
     let latencyBudget: { budgetMs: number; researchDeadlineMs: number } | undefined;
@@ -1413,6 +1455,7 @@ export async function runCoreTurn(
       // OP #124624 — every core-turn stream call carries a turn-kind usageRole so `llm.usage` rows keep `role`:
       // research turns keep 'research'; general turns stamp 'main' (UsageRole = ModelRole | 'main').
       usageRole: researchTurn ? ('research' as const) : ('main' as const),
+      ...(ctx.personReads && !machineTurn ? { personReads: true } : {}),
       ...(firstTurnTools ? { firstTurnTools } : {}),
       researchTurn,
       ...(firstTurnTools?.[0] ? { toolChoice: { name: firstTurnTools[0].name } } : {}),
@@ -1838,6 +1881,11 @@ export async function runCoreTurn(
         if (structuredRoute?.decision === 'skipped' && (groundingFirst || structuredRoute.by === 'structured') && !ctx.signal.aborted) {
           return reenterAsOrdinaryTurn(structuredRoute);
         }
+        if (!racedResearch.aborted && ctx.signal.aborted && racedResearch.value?.stopped) {
+          finalText = 'Stopped here';
+          commitProvisionalTurn(provisionalTurnMessages, handlers, value => { finalPhaseAnswer = value; });
+          return { stopReason: 'aborted', finalText };
+        }
         if (racedResearch.aborted && ctx.signal.aborted) {
           commitProvisionalTurn(provisionalTurnMessages, handlers, value => { finalPhaseAnswer = value; });
           return { stopReason: 'aborted', finalText };
@@ -2174,7 +2222,11 @@ export async function runCoreTurn(
       }
       return {
         stopReason: coreStopReasonFromProvider(ctx.signal.aborted, providerFinishReason),
-        finalText,
+        finalText: (() => {
+          const settled = settleBrowserCompletionText(browserCompletion, finalText, /[가-힣]/u.test(ctx.userText ?? '') ? 'ko' : 'en');
+          if (settled !== finalText) ctx.callbacks?.onReplaceText?.(settled);
+          return settled;
+        })(),
         ...(providerFinishReason ? { providerFinishReason } : {}),
         ...(ctx.callbacks?.onTurnComplete ? { finalPhaseAnswer } : {}),
         ...(toolBudgetExhausted ? { toolBudgetExhausted } : {}),

@@ -15,12 +15,12 @@ import { findSameHeadPregateReceipt, pregateLaneDir } from '../../../kit/receipt
 import { triageBoard, triageCountOnce, triageRunOnce } from '../../../cli/land-graph-cli.js';
 import { tickLand, type PrInfo } from '../../../land-graph/land-graph.js';
 
-for (const enabled of [false, true]) test(
-  `GOAL-LAND-REPAIR-48595-PROOF: conductor repair ${enabled ? 'enabled → GREEN → land' : 'disabled → unchanged RED'}`, async () => {
+for (const { enabled, offset } of [{ enabled: false, offset: 1 }, { enabled: false, offset: 2 }, { enabled: true, offset: 2 }]) test(
+  `GOAL-LAND-REPAIR-48595-PROOF: conductor repair ${enabled ? 'enabled → GREEN → land' : `disabled → unchanged head, main-merged ${offset === 1 ? 'GREEN' : 'RED'}`}`, async () => {
   const root = mkdtempSync(join(tmpdir(), 'lead-desk-'));
   const world = new GitWorld({
     'src/base.ts': 'export const base = 0;\n',
-    'scripts/ci-typecheck-changed.ts': `process.exit(Bun.spawnSync([${JSON.stringify(join(process.cwd(), 'node_modules/.bin/tsgo'))}, '--noEmit', '--skipLibCheck', 'src/example-48595.ts']).exitCode);`,
+    'scripts/ci-typecheck-changed.ts': `process.exit(Bun.spawnSync([${JSON.stringify(join(process.cwd(), 'node_modules/.bin/tsgo'))}, '--ignoreConfig', '--noEmit', '--skipLibCheck', 'src/example-48595.ts']).exitCode);`,
   });
   try {
     const now = Date.now();
@@ -35,12 +35,11 @@ for (const enabled of [false, true]) test(
     const branch = target.headRef!;
     world.checkout(branch, 'main');
     world.write({
-      'src/example-48595.ts': "import { base } from './base'; export const answer = base + 1;\n",
+      'src/example-48595.ts': `import { base } from './base'; export const answer = base + ${offset};\n`,
       'src/example-48595.test.ts': "import { test, expect } from 'bun:test'; import { answer } from './example-48595'; test('uses main and PR changes', () => expect(answer).toBe(42));\n",
     });
     const original = world.commit('PR adds one');
     world.a(['push', 'origin', branch]);
-    const main = world.onMain({ 'src/base.ts': 'export const base = 41;\n' });
     prs[0] = { ...target, head: original };
     const pregate = (head: string) => {
       world.l(['fetch', 'origin']);
@@ -59,6 +58,8 @@ for (const enabled of [false, true]) test(
     expect(red).toMatchObject({ rc: 1 });
     if (!('receiptPath' in red) || !red.receiptPath) throw Error('missing RED');
     expect(red.outTail).toContain('focused=1');
+    expect(red.outTail).toContain('changed-tsc=0');
+    const main = world.onMain({ 'src/base.ts': 'export const base = 41;\n' });
     utimesSync(red.receiptPath, old, old);
     expect(findSameHeadPregateReceipt(root, target.number, original)).toBeNull();
     for (const p of prs.slice(1)) {
@@ -140,7 +141,13 @@ for (const enabled of [false, true]) test(
         if (!pr || !prompt.includes(`Repair PR #${pr}.`) || !prompt.includes(`CHILD_RESULT ${owner} `)) return unexpected();
         const view = ports.prView(pr)!;
         // Stand in for the mission worker only. The conductor selects the PR and verifies its pushed head.
-        const head = enabled ? world.mergeMainInto(view.branch!) : view.head;
+        let head = view.head;
+        if (enabled) {
+          world.mergeMainInto(view.branch!);
+          world.write({ 'src/example-48595.ts': "import { base } from './base'; export const answer = base + 1;\n" });
+          head = world.commit('repair answer');
+          world.a(['push', 'origin', view.branch!]);
+        }
         summary = `CHILD_RESULT ${owner} pr=${pr} head=${head}`;
         return { ok: true, id: batch };
       },
@@ -161,8 +168,13 @@ for (const enabled of [false, true]) test(
       expect(harvested.queued).toEqual([]);
       expect(world.remoteHead(branch)).toBe(original);
       const unchanged = pregate(world.remoteHead(branch));
-      expect(unchanged).toMatchObject({ rc: 1 });
-      expect('outTail' in unchanged && unchanged.outTail).toContain('focused=1');
+      if (offset === 1) {
+        expect(unchanged).toMatchObject({ rc: 0 });
+        expect('outTail' in unchanged && unchanged.outTail).toContain('focused=0');
+      } else {
+        expect(unchanged).toMatchObject({ rc: 1 });
+        expect('outTail' in unchanged && unchanged.outTail).toContain('focused=1');
+      }
       console.log(runId, 'repair disabled', 'outTail' in unchanged && unchanged.outTail);
       return;
     }
@@ -178,11 +190,14 @@ for (const enabled of [false, true]) test(
     expect(findSameHeadPregateReceipt(root, target.number, repaired.head)).toMatchObject({ head: repaired.head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
     const org = join(root, 'org.yaml');
     writeFileSync(org, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
+    const reviewedHeads: string[] = [];
     const tick = await tickLand({ stateRoot: root, now: () => new Date(now), mode: 'live', slots: 1, org: { path: org },
       deskSubmitRetire: true, listPrs: async () => [repaired], prNow: async () => repaired,
       receipt: (pr, head) => findSameHeadPregateReceipt(root, pr, head), olderReceiptHead: () => null,
+      reviewHold: pr => { reviewedHeads.push(pr.head); return { admit: true, via: 'clear', why: 'review passed on repaired head' }; },
       focused: r => parseFocused(localFocusedRaw(r) ?? ''), security: () => [], post: () => {}, record: () => {},
       land: async () => { throw new Error('only the train can land'); } });
     expect(tick.decisions[0]).toMatchObject({ pr: 48595, action: 'land' });
+    expect(reviewedHeads).toContain(repaired.head);
   } finally { world.dispose(); rmSync(root, { recursive: true, force: true }); }
 });

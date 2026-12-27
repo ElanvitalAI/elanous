@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B7179EAD42ECE02FDA5D-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.25",
+      "reason": "The named browser parity test passes on the current checkout and removing its upload fixture in an isolated copy reproduces the missing-fixture failure. Main merge and Windows hardware are not asserted."
+    }
+  }
+}

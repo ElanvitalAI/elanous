@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WEAVE-TESTS-TEST-DIET-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "nightly-audit.yaml and test-diet.yaml parse and lower identically in old and Weave forms and runGraph completes both to done."
+    }
+  }
+}

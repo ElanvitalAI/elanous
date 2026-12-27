@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-F0C2572E2DEF-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The five desktop context fixtures retain the required product reader without type escapes or fixture compiler diagnostics."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48965-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 LAND-REPAIR-48965",
+      "reason": "Fleet repair delivers the ACP edit and the train rejects stale receipts and merge conflicts."
+    }
+  }
+}

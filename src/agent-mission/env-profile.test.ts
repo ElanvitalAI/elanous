@@ -1,7 +1,29 @@
 import { describe, expect, test } from 'bun:test';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { collectEnvProfile } from './env-profile.js';
 
 describe('collectEnvProfile', () => {
+  test('uses the Windows command lookup for tool discovery', () => {
+    if (process.platform === 'win32') return;
+    const dir = mkdtempSync(join(tmpdir(), 'env-profile-lookup-'));
+    const lookup = join(dir, 'where.exe');
+    writeFileSync(lookup, '#!/bin/sh\n[ "$1" = git ]\n');
+    chmodSync(lookup, 0o755);
+    const previous = process.env.PATH;
+    try {
+      process.env.PATH = dir;
+      const profile = collectEnvProfile({ platform: 'win32', env: {}, exec: () => ({ status: 1, stdout: '' }) });
+      expect(profile.os).toBe('win32');
+      expect(profile.tools).toEqual(['git']);
+      expect(profile.packageManagers).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env.PATH;
+      else process.env.PATH = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   test('reports exactly the available package managers and CLI tools in the requested order', () => {
     const lookedUp: string[] = [];
     const profile = collectEnvProfile({

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REPAIR-PR-COUNTS-FOR-THE-CELL-IT-REPAIRS": {
+      "expect": "green",
+      "greenSince": "REPAIR-PR-COUNTS-FOR-THE-CELL-IT-REPAIRS",
+      "reason": "Only a board row naming the target allows a repair landing to count; a stranger and PR text alone remain mislabelled."
+    }
+  }
+}

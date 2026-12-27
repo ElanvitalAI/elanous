@@ -154,3 +154,10 @@ test('shows graceful offline guidance when bucket API is unreachable', async () 
   await mountBucket(async () => { throw new Error('offline'); });
   expect(host.textContent).toContain('버킷 서버에 연결되지 않았습니다');
 });
+
+test('says the company file space is not ready yet, and not that the server is broken', async () => {
+  const { NexusApiError } = await import('@/nexus/client');
+  await mountBucket(async () => { throw new NexusApiError(503, '/v1/orgs/one/bucket/files', { error: 'company-feature-paused' }); });
+  expect(host.textContent).toContain('지금은 준비 중이에요.');
+  expect(host.textContent).not.toContain('연결되지 않았습니다');
+});

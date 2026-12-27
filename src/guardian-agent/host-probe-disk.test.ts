@@ -37,6 +37,10 @@ const scripted = (...answers: R[]) => {
   const ssh = ((_c: string, args: string[]) => { calls.push(args); return answers[Math.min(calls.length - 1, answers.length - 1)]; }) as unknown as typeof spawnSync;
   return { calls, probe: () => probeHost('test-remote-not-local', { ssh, tailnetPresence: () => 'unknown' }) };
 };
+test('an empty remote load is unmeasured while a real zero is measured', () => {
+  expect(scripted({ status: 0, stdout: '8\n\n1048576\n2048\n', stderr: '' }).probe()).toMatchObject({ reachable: false, load1: null });
+  expect(scripted({ status: 0, stdout: '8\n0\n1048576\n2048\n', stderr: '' }).probe()).toMatchObject({ reachable: true, load1: 0, ncpu: 8 });
+});
 test('transport failure keeps rc 255 and makes one ssh call', () => {
   for (const stderr of ['ssh: connect to host x port 22: Operation timed out', '', 'client_loop: send disconnect: Broken pipe', 'Received disconnect from 1.2.3.4',
     'ssh_exchange_identification: read: Connection reset by peer', 'kex_exchange_identification: Connection closed by remote host',

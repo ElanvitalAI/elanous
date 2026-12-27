@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/STYLE-KIT-BY-USE-REST-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The design API excludes drafts from instructions and includes the exact version confirmed."
+    }
+  }
+}

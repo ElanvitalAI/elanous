@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-CAPSULE-SHIP-TYPECHECK-ELSEWHERE": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-CAPSULE-SHIP-TYPECHECK-ELSEWHERE",
+      "reason": "Capsule handover skips local typecheck and its dependency installation under ELANOUS_CAPSULE_TYPECHECK=pregate, keeps security and rule gates mandatory, and leaves type checking to pregate."
+    }
+  }
+}

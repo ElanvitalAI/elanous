@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-OWNER-CHANGE-VERB-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-OWNER-CHANGE-VERB",
+      "reason": "A command transfers the owner and deadline, retains the reason, refuses invalid handoffs and the ladder reads the new owner."
+    }
+  }
+}

@@ -18,7 +18,7 @@ nodes:
     post: [ "result.text != ''" ]          # 불변식: 비면 실패(출력 계약)
   - id: card
     type: make
-    call: verb-make@^1
+    call: absorb-make@^1
     skill: absorb/card
     uses: [llm-judge, store]
     contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
@@ -26,7 +26,7 @@ nodes:
     budget: { inner_steps: 29 }
   - id: brief
     type: decide
-    call: verb-decide@^1
+    call: absorb-decide@^1
     skill: absorb/brief
     uses: [llm-judge, store]
     packs: [member-apps@1]
@@ -35,7 +35,7 @@ nodes:
     budget: { inner_steps: 29 }
   - id: requirements
     type: decide
-    call: verb-decide@^1
+    call: absorb-decide@^1
     skill: absorb/requirements
     with: { prior: "$brief.result", optional: { sources: "$brief.result.scrapIds", slots: "$load-app-slots.result.items" } }
     uses: [llm-judge]
@@ -45,7 +45,7 @@ nodes:
     post: [ "result.lines.length == 3" ]
   - id: design
     type: make
-    call: verb-make@^1
+    call: absorb-make@^1
     skill: absorb/design
     with: { context: { appSlots: "$load-app-slots.result.items" } }
     uses: [llm-judge, store]
@@ -61,7 +61,7 @@ nodes:
   - { id: load-design, type: store, requires: store.read@1, with: { op: get, collection: design-packs, owner: "$context.memberId", key: "$brief.evidence.briefing.id", ownerScoped: true } }
   - id: suggest
     type: decide
-    call: verb-decide@^1
+    call: absorb-decide@^1
     skill: absorb/suggest
     with: { prior: "$load-design.result", context: { appSlots: "$load-app-slots.result.items" } }
     uses: [llm-judge, store]

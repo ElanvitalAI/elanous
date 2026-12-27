@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-C71418BABE9D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The configured TypeScript compiler reports zero diagnostics in all six RECOVERY inbox files."
+    }
+  }
+}

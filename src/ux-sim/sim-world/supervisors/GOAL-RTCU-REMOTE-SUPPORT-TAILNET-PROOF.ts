@@ -40,6 +40,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             return fetch(new URL(target.pathname + target.search, server.url), init);
           }, { preconnect: fetch.preconnect }) as typeof fetch,
           record: code => audit.push(code),
+          consent: () => true,
         },
       });
       await program.parseAsync(['browser', 'remote-support', '--host', facts.alias, ...args], { from: 'user' });

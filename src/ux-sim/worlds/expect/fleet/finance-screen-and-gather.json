@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FINANCE-SCREEN-AND-GATHER": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FINANCE-SCREEN-AND-GATHER",
+      "reason": "The discovered studio filters stocks and shows news, filings and insider flows. Screen values, numeric names and titles, and flow values carry the actual provider and retrieval or event time; unselected provider fields are not displayed."
+    }
+  }
+}

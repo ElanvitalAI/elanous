@@ -9,13 +9,14 @@ let sequence = 0;
 export function loadOneBoxSources(): Promise<BrowserSources> {
   if (!navigator.userAgent.includes('Electron/')) return Promise.resolve(EMPTY_BROWSER_SOURCES);
   const id = ++sequence;
-  return new Promise(resolve => {
-    const finish = (snapshot: BrowserSources) => { clearTimeout(timer); window.removeEventListener('elanous:one-box', receive); resolve(snapshot); };
+  return new Promise((resolve, reject) => {
+    const cleanup = () => { clearTimeout(timer); window.removeEventListener('elanous:one-box', receive); };
+    const finish = (snapshot: BrowserSources) => { cleanup(); resolve(snapshot); };
     const receive = (event: Event) => {
       const reply = (event as CustomEvent).detail;
       if (reply?.id === id) finish(reply.sources);
     };
-    const timer = setTimeout(() => finish(EMPTY_BROWSER_SOURCES), ONE_BOX_POLICY.bridge_timeout_ms); // A destroyed native window cannot reply; retain the other palette sources.
+    const timer = setTimeout(() => { cleanup(); reject(new Error('browser source timeout')); }, ONE_BOX_POLICY.bridge_timeout_ms); // A destroyed native window cannot reply; retain the other palette sources and name the missing one.
     window.addEventListener('elanous:one-box', receive);
     window.open(`elanous://one-box/sources?id=${id}`, '_blank');
   });

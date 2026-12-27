@@ -92,6 +92,7 @@ export function parseReceiptIdentityPolicy(text: string): ReceiptIdentityPolicy 
 }
 
 let cache: { path: string; mtimeMs: number; policy: ReceiptIdentityPolicy } | null = null;
+export function resetReceiptIdentityPolicyCache(): void { cache = null; }
 /** The live identity policy (re-read when the file changes). Throws when unreadable — callers treat that as «changed». */
 export function loadReceiptIdentityPolicy(path = process.env.ELANOUS_LAND_REVIEW_HOLD_POLICY ?? RECEIPT_IDENTITY_POLICY_FILE): ReceiptIdentityPolicy {
   const m = statSync(path).mtimeMs;
@@ -286,6 +287,7 @@ function onMain(range: DiffRange, edits: readonly DiffHunk[]): DiffRange {
 /** Report own files absent from the result diff and own hunk locations left verbatim on main. */
 export function droppedOwnHunks(
   own: string, result: string, main: string, ownCommitPatches: boolean,
+  /** told each line that counts, with its sign */ named?: (file: string, line: string) => void,
 ): { file: string; lines: number }[] {
   const resultFiles = zeroContextFiles(result);
   const mainFiles = zeroContextFiles(main);
@@ -325,7 +327,7 @@ export function droppedOwnHunks(
       for (const line of hunk.lines) {
         const absorbed = localMain.get(line) ?? 0;
         if (absorbed) localMain.set(line, absorbed - 1);
-        else lines++;
+        else { lines++; named?.(file, line); }
       }
     }
     if (lines) dropped.push({ file, lines });
@@ -618,7 +620,7 @@ export function createReceiptIdentity(o: {
   };
   const contentMemo = new Map<string, OwnContentVerdict>();
   // what main changed since a review, by (head · main · the reviewed merge-base): three fixed commits, one answer. Unmeasured is not kept.
-  const impactMemo = new Map<string, NonNullable<ReturnType<typeof import('../land-overlap/index.js').mainOverlap>>>();
+  const impactMemo = new Map<string, import('../receipt-carry/across-main.js').AcrossMain>();
   const same = (oldHead: string, newHead: string): IdentityMatch => {
     if (oldHead.toLowerCase() === newHead.toLowerCase()) return { same: true, via: 'same-head', patchId: '' };
     let policy: ReceiptIdentityPolicy;
@@ -649,13 +651,13 @@ export function createReceiptIdentity(o: {
       if (!policy.carry[kind]) return { same: false, unmeasured: false, reason: `identity.carry.${kind} off` };
       const m = same(oldHead, newHead);
       if (kind === 'review-clear' && m.same) {
-        const { mainOverlap } = require('../land-overlap/index.js') as typeof import('../land-overlap/index.js');
+        const { standsAcrossMain } = require('../receipt-carry/across-main.js') as typeof import('../receipt-carry/across-main.js');
         const previous = of(oldHead);
         const main = mainShaNow(policy.mainRef, true);   // a clear verdict rests on this: main as it is now, not as it was up to 15 s ago
         const ik = previous.ok && main ? `${newHead.toLowerCase()}\0${main}\0${previous.mergeBase}` : null;
-        const impact = (ik ? impactMemo.get(ik) : undefined) ?? (previous.ok && mainOverlap(o.git, newHead, main ?? policy.mainRef, previous.mergeBase));
-        if (ik && impact) impactMemo.set(ik, impact);
-        if (!impact || impact.verdict !== 'disjoint') return { same: false, unmeasured: !impact, reason: 'Main impact requires review' };
+        const impact = (ik ? impactMemo.get(ik) : undefined) ?? (previous.ok ? standsAcrossMain(o.git, 'review-clear', newHead, main ?? policy.mainRef, previous.mergeBase) : undefined);
+        if (ik && impact && impact.answer !== 'unread') impactMemo.set(ik, impact);
+        if (!impact?.stands) return { same: false, unmeasured: !impact || impact.answer === 'unread', reason: 'Main impact requires review' };
       }
       // The old head cannot be measured here, but the receipt recorded its PR-own patch-id when it was written: judge on that.
       const rec = recorded?.patchId.toLowerCase();

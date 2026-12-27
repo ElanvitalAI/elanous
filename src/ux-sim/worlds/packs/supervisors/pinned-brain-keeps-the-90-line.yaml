@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PINNED-BRAIN-KEEPS-THE-90-LINE
+    module: src/ux-sim/sim-world/supervisors/pinned-brain-keeps-the-90-line.ts

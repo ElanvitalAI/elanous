@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-HEARTBEAT-TO-NEXUS": {
+      "expect": "green",
+      "greenSince": "SPOT-HEARTBEAT-TO-NEXUS",
+      "reason": "A notice can only name the live spot identified by its transport peer."
+    }
+  }
+}

@@ -172,6 +172,9 @@ export class DebugForwarder {
       this.droppedByCap += overflow;
       this.queue.splice(0, overflow);
     }
+    // While uploads fail, only the back-off timer sends: a full queue that flushed at once used to loop on itself (the
+    // fallback's own send is a record too — 497,000 lines and a frozen iPad tab in minutes, 2026-12-25).
+    if (this.consecutiveFailures > 0) { if (!this.inFlight) this.scheduleRetry(); return; }
     if (this.queue.length >= MAX_BATCH && !this.inFlight) {
       if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
       void this.flush();

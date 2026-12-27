@@ -92,6 +92,12 @@ describe('federation up planner', () => {
     expect(lines).toContain('! OP has more than one live tab — close one by hand');
   });
 
+  test('tick-driver step names the crontab line when tickDriverLine is provided', () => {
+    const hqLine = '*/2 * * * * /bin/hq-fence cron "eln loop trigger tick --state-root /hq" # HQ-RETURN-1205';
+    const steps = planFederationUp(config(), { ...world([]), tickDriver: true, tickDriverLine: hqLine, loops: { guardian: { registered: true, state: 'alive', ageMin: 1, names: [] } } });
+    expect(steps.map(stepLine)).toContain(`= loop tick driver (${hqLine}) present`);
+  });
+
   test('federationUp applies changes, writes nothing on --dry-run, and a second run is all no-op', async () => {
     const calls: string[] = [];
     let panes: Observed['panes'] = [pane('OP', 'OP', 'exited'), pane('TC', 'HQ', 'working')];

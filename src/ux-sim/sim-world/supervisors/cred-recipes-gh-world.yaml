@@ -1,0 +1,10 @@
+# Synthetic GitHub-shaped service; never install this fixture as a live recipe.
+loginUrl: https://git-service.invalid/login
+issueUrl: https://git-service.invalid/settings/tokens/new
+passwordRef: site:git-service.invalid:password
+tokenRef: site:git-service.invalid:ACCESS_TOKEN
+passwordSelector: '#password'
+tokenSelector: '#new-oauth-token'
+bridge:
+  port: 4321
+  token: synthetic-bridge

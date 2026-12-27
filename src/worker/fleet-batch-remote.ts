@@ -20,7 +20,7 @@ import { collectChild, createLiveSubagentOverflow, type LiveOverflowOptions } fr
 import { createResultSpill, defaultArtifactRoot, spilledEnvelope } from './fleet-batch-remote-result.js';
 import { batchDispatchEnv } from './fleet-batch-run-record.js';
 import { hostPath } from './host-layout.js';
-import { readSpotBase, spotBase, spotForge, type SpotApp } from './spot-source.js';
+import { readSpotBase, spotBase, spotForge, SPOT_DAILY_BUNDLE_BYTES, type SpotApp } from './spot-source.js';
 import { codeSliceBody, loadHeteroBodyContract } from '../kit/hetero-body/contract.js';
 import { isSpotHost } from '../kit/resource-facts/spot-host.js';
 import { isSpotFact } from '../kit/resource-facts/spot-fact.js';
@@ -404,12 +404,14 @@ git checkout -q --detach HEAD`;
           // A union asks the shared view for readiness, not this transport: then the commit the spot stands on is not read yet.
           if (preemptible && !workerHeads.has(host) && !await checkOnce(host, signal)) throw Error(notReady.get(host) ?? 'host/unreachable');
           if (preemptible && workerHeads.get(host) !== tip) {
+            let bundleBytes: number | undefined;
             const source = await readSpotBase(dispatch.repo!, origin, tip, workerHeads.get(host),
               script => ssh(host, `${enterRepo} || exit 43\n${script}`, signal),
-              policy!.placement.launchTimeoutSec * 1000, seams.spotApp);
-            debug.log('fleet-batch', 'spot-source', { host, base: tip, source });
+              policy!.placement.launchTimeoutSec * 1000, seams.spotApp, bytes => { bundleBytes = bytes; });
+            debug.log('fleet-batch', 'spot-source', { host, base: tip, source,
+              ...(bundleBytes === undefined ? {} : { bundleBytes, bundlePolicyBytes: SPOT_DAILY_BUNDLE_BYTES, bundleOverPolicy: bundleBytes > SPOT_DAILY_BUNDLE_BYTES }) });
           } else if (workerHeads.get(host) !== tip) {
-            const script = `${enterRepo} || exit 43\nfor attempt in 1 2 3; do\n  git fetch -q --no-tags --no-write-fetch-head origin ${tip} && exit 0\n  [ "$attempt" = 3 ] || sleep 1\ndone\nexit 84`;
+            const script = `${enterRepo} || exit 43\ngit cat-file -e ${tip}^{commit} 2>/dev/null && exit 0\nfor attempt in 1 2 3; do\n  git fetch -q --no-tags --no-write-fetch-head origin ${tip} && exit 0\n  [ "$attempt" = 3 ] || sleep 1\ndone\nexit 84`;
             const fetch = await collectChild(ssh(host, script, signal), null, {
               timeoutMs: (policy ?? loadFleetConductorPolicy()).placement.launchTimeoutSec * 1000, capBytes: 64 * 1024,
             });

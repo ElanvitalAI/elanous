@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { parse, stringify } from 'yaml';
@@ -14,7 +14,7 @@ import { capsule, type CapsuleDevice } from '../fleet/capsule-e2e-chain.js';
 import { git } from '../fleet/spot-edge-conductor.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
-function fakeRemoteProcess(opts: { waitMs?: number; workMs?: number; hang?: boolean; head?: string; branch?: string; goal?: string }) {
+function fakeRemoteProcess(opts: { waitMs?: number; workMs?: number; hang?: boolean; head?: string; branch?: string; goal?: string; original?: string }) {
   const child = new EventEmitter() as EventEmitter & {
     stdin: PassThrough; stdout: PassThrough; stderr: PassThrough;
     pid: number; killed: boolean; kill: () => boolean;
@@ -35,7 +35,7 @@ function fakeRemoteProcess(opts: { waitMs?: number; workMs?: number; hang?: bool
     if (opts.hang) return;
     after(opts.workMs ?? 200, () => {
       if (child.killed) return;
-      const summary = `CAPSULE_SHIP ${opts.goal} branch=${opts.branch} head=${opts.head}`;
+      const summary = `CAPSULE_SHIP ${opts.goal} branch=${opts.branch} head=${opts.head}${opts.original ? ` original=${opts.original}` : ''}`;
       child.stdout.write(JSON.stringify({ envelopes: [{ id: opts.goal, goal: 'probe', lane: 'lane:1', workerId: 'w-1', state: 'done', left: [], summary }] }) + '\n');
       child.stdout.end();
       child.stderr.end();
@@ -151,6 +151,38 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     return d.seams.exec!(argv, signal);
   }), Promise.resolve());
   if (waitPass.reason === 'observe/late') return fail('clock-ticked-during-slot-wait', waitPass);
+
+  // Preparation takes longer than the observation window before the remote slot is acquired.
+  let prepFinished = false, workStarted = false, aborted = false;
+  const prepResult = await observeCanary(root, sha, d.host, 2, makePorts((argv, signal) => {
+    if (argv.join(' ').includes('eln --version')) {
+      const child = new EventEmitter() as EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; kill: () => boolean };
+      child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+      const timer = setTimeout(() => { prepFinished = true; child.stdout.end('1.0\n'); child.stderr.end(); child.emit('close', 0); }, 3500);
+      child.kill = () => { clearTimeout(timer); child.emit('close', null); return true; };
+      signal?.addEventListener('abort', () => { aborted = true; child.kill(); }, { once: true });
+      return child as unknown as ReturnType<NonNullable<NonNullable<CapsuleDevice['seams']>['exec']>>;
+    }
+    if (argv.join(' ').includes('eln fleet batch')) {
+      workStarted = true;
+      // The fake worker commits exactly the requested repair on the real draft base.
+      const worker = d.seams.policy!.placement.remoteRepo;
+      const remoteBranch = 'sim/observe-result';
+      git(worker, ['fetch', d.origin, 'refs/heads/' + branch]);
+      git(worker, ['checkout', '-B', remoteBranch, 'FETCH_HEAD']);
+      const original = git(worker, ['rev-parse', 'HEAD']).trim();
+      git(worker, ['config', 'user.name', 'SimKit']); git(worker, ['config', 'user.email', 'sim@example.invalid']);
+      writeFileSync(join(worker, '.fleet-canary/probe.txt'), sha.slice(0, 12) + '-2\n');
+      git(worker, ['add', '.fleet-canary/probe.txt']); git(worker, ['commit', '-m', 'Complete simulated repair']);
+      const head = git(worker, ['rev-parse', 'HEAD']).trim();
+      const child = fakeRemoteProcess({ workMs: 50, head, original, branch: remoteBranch, goal: 'repair-' + sha.slice(0, 12) + '-2' });
+      signal?.addEventListener('abort', () => { aborted = true; child.kill(); }, { once: true });
+      return child as unknown as ReturnType<NonNullable<NonNullable<CapsuleDevice['seams']>['exec']>>;
+    }
+    return d.seams.exec!(argv, signal);
+  }), Promise.resolve());
+  if (!prepFinished || !workStarted || aborted || prepResult.stage !== 'S10' || prepResult.reason !== 'ok')
+    return fail('preparation-consumed-observe-window', { prepFinished, workStarted, aborted, prepResult });
 
   // 3. When observe/late is recorded, immediately notify the owner (OP).
   cards.length = 0;

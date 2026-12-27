@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SAVED-ANSWER-AND-ITS-CHECK-TEXT-AGREE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The answer is clean and the complete checks are available on reopening."
+    }
+  }
+}

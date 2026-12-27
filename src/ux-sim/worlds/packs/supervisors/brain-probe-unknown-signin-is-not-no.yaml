@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BRAIN-PROBE-UNKNOWN-SIGNIN-IS-NOT-NO
+    module: src/ux-sim/sim-world/supervisors/brain-probe-unknown-signin-is-not-no.ts

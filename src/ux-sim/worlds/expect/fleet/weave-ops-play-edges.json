@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-OPS-PLAY-EDGES": {
+      "expect": "green",
+      "greenSince": "WEAVE-OPS-PLAY-EDGES",
+      "reason": "Play runs an operations weave with every outside effect replaced and tries five edges; an outside effect without a stand-in stops Play; nothing outside the sim folder changes."
+    }
+  }
+}

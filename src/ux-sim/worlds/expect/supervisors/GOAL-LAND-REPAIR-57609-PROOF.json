@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57609-PROOF": {
+      "expect": "green",
+      "reason": "The merged work-pull and disk behavior hold; stale, red and conflicting receipts are refused before a same-head green receipt lands PR 57609 once.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

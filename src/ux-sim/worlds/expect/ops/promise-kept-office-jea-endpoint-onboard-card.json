@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PROMISE-KEPT-OFFICE-JEA-ENDPOINT-ONBOARD-CARD": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-OFFICE-JEA-ENDPOINT-ONBOARD-CARD",
+      "reason": "JEA endpoint onboard card verifies actual trusted cryptographic signature, checks complete command inventories including cmdlets and aliases, and fails closed when inventories are unavailable."
+    }
+  }
+}

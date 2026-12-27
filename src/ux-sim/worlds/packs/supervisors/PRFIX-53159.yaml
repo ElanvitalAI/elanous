@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PRFIX-53159, module: src/ux-sim/sim-world/supervisors/PRFIX-53159.ts }

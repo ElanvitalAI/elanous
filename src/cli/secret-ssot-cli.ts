@@ -42,6 +42,8 @@ export interface SsotCliDeps {
   readonly getLocal: (id: string) => Promise<string | undefined>;
   readonly setLocal: (id: string, value: string) => Promise<void>;
   readonly initializeBackend: () => void;
+  /** Headquarters keys are about to enter this vault: record it as a company vault, or refuse when it is a person's. */
+  readonly markCompanyVault?: () => void;
   readonly targets?: (topic: string) => ShellTarget[];
   /** Write one cache file on a host (value via stdin for remote hosts). Throws on failure. */
   readonly writeHostFile?: (t: ShellTarget, cacheDir: string, file: string, value: string) => Promise<void>;
@@ -301,6 +303,8 @@ export function registerSecretSsotCommands(secret: Command, deps: SsotCliDeps): 
           const stale = [k.name, ...k.aliases];
           let same = true;
           for (const id of stale) { at.id = id; if (normalizeValue(await deps.getLocal(id)) !== remote) same = false; }
+          // This name is, or is about to be, a headquarters key in this vault.
+          if (!o.dryRun) deps.markCompanyVault?.();
           if (same) continue;
           changed.push(k.name);
           if (!o.dryRun) await setMirror(deps, k, remote, at);

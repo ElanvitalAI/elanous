@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DESK-NAMES-THE-FULL-SERVER-REST-E1": {
+      "expect": "green",
+      "reason": "The real desk names missing or invalid seat readings unread, preserves confirmed full hosts, and places on confirmed free hosts.",
+      "greenSince": "2026-12-26 DESK-NAMES-THE-FULL-SERVER-REST-E1"
+    }
+  }
+}

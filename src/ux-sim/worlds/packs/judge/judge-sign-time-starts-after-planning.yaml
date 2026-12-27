@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-SIGN-TIME-STARTS-AFTER-PLANNING
+    module: src/ux-sim/sim-world/judge/judge-sign-time-starts-after-planning.ts

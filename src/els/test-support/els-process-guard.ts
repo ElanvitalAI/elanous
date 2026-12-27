@@ -4,7 +4,9 @@
 // reapElsProcesses = the cleanup a test runs in afterEach/afterAll · guardElsProcesses = the file-level check that FAILS
 // the run (and still reaps) when anything is alive at the end.
 
-import { liveHoldersSpawnedHere } from '../holder.js';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { holdersDir, liveHoldersSpawnedHere, loadHolderMeta } from '../holder.js';
 
 interface Killable { readonly pid: number; kill(signal?: NodeJS.Signals): void }
 interface ChildLike extends Killable { readonly exitCode: number | null; readonly signalCode?: string | null }
@@ -45,6 +47,41 @@ export async function reapElsProcesses(waitMs = REAP_WAIT_MS): Promise<LiveElsPr
 export function assertNoElsLeaks(live: readonly LiveElsProcess[] = liveElsProcesses()): void {
   if (live.length === 0) return;
   throw new Error(`els test leak: ${live.length} process(es) still alive — ${live.map((row) => `${row.kind} pid ${row.pid}`).join(', ')}`);
+}
+
+function isPidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+}
+
+function stateRootHolderPids(stateRoot: string): number[] {
+  const dir = holdersDir(stateRoot);
+  let entries: string[];
+  try { entries = readdirSync(dir); } catch { return []; }
+  const pids = new Set<number>();
+  for (const entry of entries) {
+    if (!entry.endsWith('.json') || entry.endsWith('.snap.json')) continue;
+    const meta = loadHolderMeta(join(dir, entry));
+    if (meta?.holderPid && Number.isInteger(meta.holderPid) && meta.holderPid > 0) pids.add(meta.holderPid);
+  }
+  return [...pids];
+}
+
+/** Live detached holder PIDs recorded under `stateRoot/els/holders` (e.g. spawned by a child `side serve` process). */
+export function liveStateRootHolders(stateRoot: string): number[] {
+  return stateRootHolderPids(stateRoot).filter(isPidAlive);
+}
+
+/** SIGTERM (and SIGKILL after waitMs) every live holder recorded under `stateRoot/els/holders` before removing `stateRoot`. */
+export async function reapStateRootHolders(stateRoot: string, waitMs = REAP_WAIT_MS): Promise<number[]> {
+  const doomed = liveStateRootHolders(stateRoot);
+  if (doomed.length === 0) return [];
+  for (const pid of doomed) { try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ } }
+  const stop = Date.now() + waitMs;
+  while (doomed.some(isPidAlive) && Date.now() < stop) await new Promise((resolve) => setTimeout(resolve, REAP_POLL_MS)); // poll until SIGTERM holders flush snapshots and exit
+  for (const pid of doomed) { if (isPidAlive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } } }
+  const killStop = Date.now() + 1_000;
+  while (doomed.some(isPidAlive) && Date.now() < killStop) await new Promise((resolve) => setTimeout(resolve, REAP_POLL_MS)); // poll briefly for kernel to reap SIGKILL holders before rmSync
+  return doomed;
 }
 
 let exitHooked = false;

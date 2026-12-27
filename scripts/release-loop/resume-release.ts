@@ -1013,6 +1013,9 @@ async function resumeReleaseRunLocked(opts: ResumeReleaseOptions, deps: ResumeRe
   const sourceGit = resumeCommandRootGit(commandRoot, deps.git, deps.commandRootGit, opts.commandRoot !== undefined);
   let state: GraphRunState;
   try { state = await (deps.graph ?? runGraph)(graphPath, { resumeRunId: opts.runId, fromNodeId: opts.from, pinChildUniverse: true, eventBus: macrophage.eventBus,
+    madeByUs: true, // the release graph of the tree it was started from, which can be another tree than this code's
+    // A release graph that is a Weave may use our recipes only as the file the release commit holds in the checked command root.
+    releaseCheckout: { root: commandRoot, commit: tip.to },
     waiverLedgerRoot: deps.ledgerRoot ?? releaseLedgerRoot(),
     ...(opts.resumeBudgetExceeded ? { releaseBudgetExceededResume: { reason: opts.reason!.trim() } } : {}),
     releaseCommandSource: { root: commandRoot, cutTip: tip.to, ...(sourceGit ? { git: sourceGit } : {}) },

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: USAGE-ANSWER-SHARED
+    module: src/ux-sim/sim-world/supervisors/usage-answer-shared.ts

@@ -53,10 +53,13 @@ export interface LandDecidePolicy {
 }
 
 export interface LandTrainPolicy {
-  missionLandingMinutes?: number[];
+  mergeBundle?: number;
+  mergeRides?: number;
+  mergeSpacingSec?: number;
   urgentFirst?: { on: boolean; boardWithinMin: number; compareMin: number };
   /** Percent of PR numbers the system lands (system-share.ts). */
   systemSharePct: number;
+  proofOnly?: { on: boolean; extra: RegExp; exemptKinds: string[]; exemptIds: RegExp };
   /** The kinds of change the system may land inside its share (absent = the policy has no list and nothing is landed). */
   systemLands?: SystemLands;
   /** LAND-HAND-SYSTEM-COMPARE: percent of hand GREEN verdicts the system re-checks (hand-compare.ts) · absent = only hand REDs. */
@@ -65,6 +68,7 @@ export interface LandTrainPolicy {
   destructiveMigration?: RegExp;
   /** During a pinned release cut, only these paths gain a pre-land review requirement. */
   releaseCriticalPaths?: RegExp[];
+  /** The longest a cut that is not there yet makes them wait. */ cutHoldMaxMs?: number;
   freshness: FreshnessPolicy;
   /** TRAIN-BATCH-COMPOSE (12-08 18:55 실측: 12h compose 137 중 1칸 96 · 70%): `minCars` = when at least `minCarsBacklog` free cars wait,
    *  a train takes up to this many cars even past Π p < targetGreen (prefix isolation lands the longest GREEN prefix of a red train) ·
@@ -238,11 +242,17 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
   const bounded = (value: unknown, key: string, min = 0, max = Number.MAX_SAFE_INTEGER): number =>
     Math.min(max, Math.max(min, need(value, 'freshness.' + key, -Infinity)));
   const maxBehind = Math.floor(bounded(f.max_behind, 'max_behind'));
-  const minutes = d.mission_landing_minutes;
-  if (minutes !== undefined && (!Array.isArray(minutes) || !minutes.length || minutes.some((v: unknown) => typeof v !== 'number' || !Number.isFinite(v))))
-    throw new Error('land-train policy: mission_landing_minutes must be a nonempty numeric list');
   const p: LandTrainPolicy = {
     systemSharePct: clampOpsNumber(SHARE_KEY, need(d.system_share_pct ?? 0, 'system_share_pct', 0)),
+    ...(d.proof_only && { proofOnly: {
+      on: clampOpsNumber('land-train.yaml#proof_only.on', need(d.proof_only.on, 'proof_only.on', 0)) > 0,
+      extra: regexCi(d.proof_only.extra_tests, 'proof_only.extra_tests'),
+      exemptKinds: list(d.proof_only.exempt_kinds, 'proof_only.exempt_kinds'),
+      exemptIds: regexCi(d.proof_only.exempt_ids, 'proof_only.exempt_ids'),
+    } }),
+    mergeBundle: clampOpsNumber('land-train.yaml#merge_bundle', d.merge_bundle ?? 0),
+    mergeRides: clampOpsNumber('land-train.yaml#merge_rides', d.merge_rides ?? 1),
+    mergeSpacingSec: clampOpsNumber('land-train.yaml#merge_spacing_sec', d.merge_spacing_sec ?? 15),
     ...(d.urgent_first === undefined ? {} : { urgentFirst: {
       on: clampOpsNumber('land-train.yaml#urgent_first.on', need(d.urgent_first.on, 'urgent_first.on')) > 0,
       boardWithinMin: clampOpsNumber('land-train.yaml#urgent_first.board_within_min', need(d.urgent_first.board_within_min, 'urgent_first.board_within_min', 1)),
@@ -264,7 +274,6 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       } }),
     } }),
     ...(d.hand_compare_sample_pct !== undefined && { handCompareSamplePct: clampOpsNumber('land-train.yaml#hand_compare_sample_pct', need(d.hand_compare_sample_pct, 'hand_compare_sample_pct', 0)) }),
-    ...(minutes && { missionLandingMinutes: [...new Set<number>(minutes.map((v: number) => Math.min(59, Math.max(0, Math.floor(v)))))].sort((a, b) => a - b) }),
     ...(d.individual && { individual: {
       stallMs: clampOpsNumber('land-train.yaml#individual.stall_min', d.individual.stall_min) * 60_000,
       recoveryMs: clampOpsNumber('land-train.yaml#individual.recovery_min', d.individual.recovery_min) * 60_000,
@@ -276,6 +285,7 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
     ...(d.land?.destructive_migration === undefined ? {} : { destructiveMigration: regexCi(d.land.destructive_migration, 'land.destructive_migration') }),
     ...(d.land?.release_critical_paths === undefined ? {} : { releaseCriticalPaths:
       list(d.land.release_critical_paths, 'land.release_critical_paths').map(path => regexCi(path, 'land.release_critical_paths')) }),
+    ...(d.land?.cut_hold_max_min === undefined ? {} : { cutHoldMaxMs: need(d.land.cut_hold_max_min, 'land.cut_hold_max_min', 0) * 60_000 }),
     freshness: {
       maxGreenAgeMs: clampOpsNumber('land-train.yaml#freshness.max_green_age_min', need(f.max_green_age_min ?? 360, 'freshness.max_green_age_min')) * 60_000,
       ...(f.new_ratchet_green_min === undefined ? {} : { newRatchetGreenMs: clampOpsNumber('land-train.yaml#freshness.new_ratchet_green_min', need(f.new_ratchet_green_min, 'freshness.new_ratchet_green_min', 0)) * 60_000 }),
@@ -374,6 +384,8 @@ export type TrainBoardingEnvelope = { readonly fingerprint: string } & (
 );
 
 export interface Car {
+  /** Freshness checks that could not be measured before this car boarded. */
+  pretscUnmeasured?: string;
   /** Measured producer attribution; never inferred from the PR author or title. */
   workerBody?: string;
   missionCell?: string;
@@ -511,12 +523,19 @@ export interface Probe {
  * car (lowest p · later in the queue on a tie) and check the rest first, then the ejected car alone. No risk signal (all cars
  * equally likely) or max_ejects spent → halves (queue order kept).
  */
+export const normalizeRepoPath = (value: string): string => {
+  let path = value.trim().replace(/\\/g, '/');
+  path = path.replace(/^file:\/\//i, '').replace(/^\.\//, '');
+  path = path.replace(/^\/+?(?:[^/]+\/)*?(?=(?:src|scripts|test|apps|graphs|docs|catalog)\/)/, '');
+  return path.replace(/:\d+(?::\d+)?$/, '');
+};
+
 export function isolateRed(probe: Probe, policy: LandTrainPolicy, failingFiles: readonly string[] = []): { culprit: Car | null; next: Probe[]; how: 'culprit' | 'owner' | 'eject' | 'halve' } {
   if (probe.cars.length <= 1) return { culprit: probe.cars[0] ?? null, next: [], how: 'culprit' };
   // Ownership first (12-04 live lesson): the check named failing files → the cars that changed them leave together; the rest
-  // re-checks. Only when ownership splits the train (some own · some do not).
-  const failing = new Set(failingFiles);
-  const owners = probe.cars.filter((c) => (c.files ?? []).some((f) => failing.has(f)));
+  // re-checks. Normalize harmless runner presentation before matching.
+  const failing = new Set(failingFiles.map(normalizeRepoPath));
+  const owners = probe.cars.filter((c) => (c.files ?? []).some((f) => failing.has(normalizeRepoPath(f))));
   if (owners.length && owners.length < probe.cars.length) {
     const rest = probe.cars.filter((c) => !owners.includes(c));
     return { culprit: null, next: [{ cars: rest, ejects: probe.ejects, from: 'rest' }, { cars: owners, ejects: probe.ejects, from: 'ejected' }], how: 'owner' };

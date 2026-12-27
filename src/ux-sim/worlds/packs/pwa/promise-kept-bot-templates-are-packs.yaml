@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: PROMISE-KEPT-BOT-TEMPLATES-ARE-PACKS
+    module: src/ux-sim/sim-world/pwa/promise-kept-bot-templates-are-packs.ts

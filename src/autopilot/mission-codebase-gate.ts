@@ -344,11 +344,10 @@ async function searchRepository(terms: string[], limit: number, cwd: string | un
   const perTerm = await mapWithConcurrency(uniqueTerms, termGrepConcurrency, async (t) => {
     try {
       // -c: file:count. -i 무시·-I 바이너리제외. term 하나씩(어느 term 이 걸렸는지 추적).
-      const { stdout } = await runGitGrep(() => execFileImpl('git', ['grep', '-c', '-i', '-I', '-e', t, '--', ...paths], { ...(cwd ? { cwd } : {}), encoding: 'utf-8', maxBuffer: 8_000_000 }));
-      const rows = stdout.split('\n').filter(Boolean);
-      const commonRows = commonPaths === paths ? rows : await runGitGrep(() => execFileImpl('git', ['grep', '-c', '-i', '-I', '-e', t, '--', ...commonPaths], { ...(cwd ? { cwd } : {}), encoding: 'utf-8', maxBuffer: 8_000_000 }))
-        .then(({ stdout }) => stdout.split('\n').filter(Boolean))
-        .catch(() => [] as string[]);
+      // TERM-IS-LOOKED-FOR-ONCE: the wider places hold the narrower ones; both were searched, 5 s of CPU each time (12-26: 178 s for one goal on HQ).
+      const { stdout } = await runGitGrep(() => execFileImpl('git', ['grep', '-c', '-i', '-I', '-e', t, '--', ...commonPaths], { ...(cwd ? { cwd } : {}), encoding: 'utf-8', maxBuffer: 8_000_000 }));
+      const commonRows = stdout.split('\n').filter(Boolean);
+      const rows = commonPaths === paths ? commonRows : commonRows.filter(row => paths.some(place => row.startsWith(`${place}/`)));
       return { t, rows, commonCount: commonRows.length };
     } catch { return { t, rows: [] as string[], commonCount: 0 }; } // git grep no-match = exit 1(throw) → 빈 결과
   });

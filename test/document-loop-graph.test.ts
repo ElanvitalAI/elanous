@@ -6,8 +6,8 @@ import { defaultGraphsDir, loadGraphTemplatesFrom } from '../src/self-implement/
 import { parseGraphTemplateYaml } from '../src/self-implement/graph-yaml.js';
 
 const file = 'document-loop.yaml';
-const source = readFileSync(join(defaultGraphsDir(), file), 'utf8');
-const parsed = parseGraphTemplateYaml(source, file);
+const path = join(defaultGraphsDir(), file);
+const parsed = parseGraphTemplateYaml(readFileSync(path, 'utf8'), file, path);
 
 describe('document-loop YAML graph', () => {
   test('loads as the document graph through intake, document work, and landing recovery', () => {

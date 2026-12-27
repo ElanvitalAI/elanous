@@ -1,0 +1,16 @@
+# Bounds relay waiting data and concurrent slots while keeping control headroom.
+version: 1
+publicStreams: 128
+publicStreamsPerMember: 8
+publicFrameBytes: 65536
+pausedIngressBytes: 50331648
+pausedIngressPerMember: 4194304
+legacyOutboundBytes: 50331648
+legacyOutboundPerMember: 4194304
+socketBufferBytes: 1048640
+sockets: 128
+socketsPerMember: 8
+hostBufferBytes: 2097152
+hostSlots: 128
+hostsPerMember: 8
+hostControlHeadroomBytes: 65536

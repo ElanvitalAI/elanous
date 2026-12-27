@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/OUR-WEAVES-ASK-BEFORE-THEY-PUBLISH": {
+      "expect": "green",
+      "reason": "The weaves we ship start, ask and publish only after the answer; a changed copy is refused with the name of the step.",
+      "greenSince": "2026-12-26",
+      "productFiles": [
+        "plugins/app-publish-preview/graph/app-publish-preview.yaml"
+      ]
+    }
+  }
+}

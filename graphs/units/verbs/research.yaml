@@ -1,23 +1,29 @@
 # VERB-RESEARCH-GROUNDED (0.4.12 P1 · T2②):
 # Grounded research verb — requires verifiable HTTP(S) citations to exit `done`,
 # and fails honestly (`failed`) when search is unavailable or output lacks citations.
-graph_id: verb-research
-version: 1
-entry_node: research
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: verb-research
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+entry: research
+terminal: [ done, failed ]
 unit:
-  shape_points: { recipe: [research] }
-  inputs: [ask]
-  outputs: [result, evidence]
-  exits: [done, failed]
+  shape_points: { recipe: [ research ] }
+  inputs: [ ask ]
+  outputs: [ result, evidence ]
+  exits: [ done, failed ]
 nodes:
-  - node_id: research
-    kind: agent
+  - id: research
+    type: agent
     recipe: 'cmd:research'
     max_visits: 1
-    contract: { inputs: [ask], tools: omni-crawl-research-write-edit-denied, outputs: [outcome, result, evidence] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+    contract: { inputs: [ ask ], tools: omni-crawl-research-write-edit-denied, outputs: [ outcome, result, evidence ] }
+  - { id: done, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: failed, type: observe, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
 edges:
   - from: research
     on: outcome

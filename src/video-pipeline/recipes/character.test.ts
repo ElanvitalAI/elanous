@@ -3,6 +3,7 @@
 // ⛔ 무는 것: 관문이 «진짜로» 가르나 ⊕ 눈이 봐야 하는 판정은 말해 주지 않으면 «통과하지 않는다» ⊕ 되돌이가 수렴하나.
 //   🩸 2026-09-23 실물(NOVA): fullbleed → shots → «같은» 샷 → fullbleed … 예산이 다할 때까지 돌았다.
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { oldFormText } from '../../graph-v2/graph-document.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -177,7 +178,7 @@ describe('⭐ 편집이 «다시 그린» 9:16 을 실제로 쓴다 (🩸 2026-0
 });
 
 it('레시피 표 — character 선언의 열 이름이 «전부» 있다', () => {
-  const decl = readFileSync(join(import.meta.dir, '../../../graphs/video/character-video-standard.yaml'), 'utf8');
+  const decl = oldFormText(readFileSync(join(import.meta.dir, '../../../graphs/video/character-video-standard.yaml'), 'utf8'), join(import.meta.dir, '../../../graphs/video/character-video-standard.yaml'));
   const names = [...new Set([...decl.matchAll(/recipe:\s*([\w-]+)/g)].map((m) => m[1]!))].filter((n) => !n.startsWith('terminal-'));
   expect(names.length).toBe(10);
   expect(names.filter((n) => !(n in CHARACTER))).toEqual([]);

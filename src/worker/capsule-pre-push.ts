@@ -91,6 +91,10 @@ export function guardSubagentResult(dir: string, base: string, policyPath?: stri
   writeFileSync(join(dir, 'security-result'), JSON.stringify({ module: join(import.meta.dir, 'capsule-security-result.ts'), base, policyPath, mainUrl }));
 }
 
+/** REPAIR-KEEPS-WHAT-A-TEST-ASKS: HQ refuses a light body's repair that took something a test of the pull request asks. The push check asks the same
+ *  question first, while the body can still put the line back. The code is this process's; a body that may change tests has no such file. */
+export function keepPrTests(dir: string): void { writeFileSync(join(dir, 'pr-tests'), join(import.meta.dir, '../kit/fleet-conductor/lost-test.ts')); }
+
 /** BODY-TYPES-ELSEWHERE: a subagent's checkout, and one whose unfinished work is being saved, says so here, and the push check and `ci-typecheck-changed` both read it. One compiler took 13 GB
  *  and 2.7 cores where the subagent itself took 0.5 GB and 0.03 (two hosts, 12-23), so the types of its commit are read once, on a check host. */
 export function typesElsewhere(dir: string): void { writeFileSync(join(dir, 'types-elsewhere'), ''); }

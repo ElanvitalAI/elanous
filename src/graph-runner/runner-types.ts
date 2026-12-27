@@ -126,6 +126,8 @@ export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseSta
   parentRunId?: string;
   /** Called from a graph that is not ours: the actions behind handler:ta-execute stay closed, also when this run is resumed alone. */
   foreignCaller?: true;
+  /** `any`: this run may call every part of ours; `listed`: only the names in weave-owner-save.yaml, also when it is resumed alone. */
+  callsParts?: 'any' | 'owner' | 'listed';
   /** The entry chosen by a parent call; absent for existing single-entry runs. */
   entryNodeId?: string;
   /** Monotonic graph event sequence; carried across resume for subscriber dedupe. */
@@ -200,6 +202,10 @@ export interface GraphRunOptions extends GraphRunReleaseOptions {
   signal?: AbortSignal;
   /** Bytes already checked by the tick gate, used for a current-graph start or legacy resume. */
   graphSource?: string;
+  /** The calling code of ours wrote this graph itself, so it may call every part of ours. Nothing in a graph's text can say this. */
+  madeByUs?: true;
+  /** Given by calling code only: this is a copy of a graph the owner of this PC saved in our window, or his draft in Play, where commands are stand-ins. */
+  madeByOwner?: true;
   dryRun?: boolean;
   /** Run-level USD budget: stop before the next non-terminal node once measured cost reaches it (resumable as paused). */
   budgetUsd?: number;

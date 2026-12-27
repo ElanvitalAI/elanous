@@ -37,6 +37,7 @@ test('dispatch refreshes scoped cell ranks and ignores stale versions, closed ce
     expect(launched).toEqual(['6']);
     ask('7', { version, cell: 'RANKED-P1', p0: '1' });
     ask('8', { version, cell: 'BOARD-P0' });
+    ask('9', { p0: '1' }); // the same tier as the board's P0, and asked for by name: first
     writeSchedule(version, { cutAt: new Date(now + 60_000).toISOString() }, 'OP', root);
     for (const id of ['CLOSED-CELL', 'OPEN-CELL']) addItem(version, { id, title: id, doneCriterion: 'pregate green' });
     setItem(version, 'CLOSED-CELL', { status: 'done', evidence: 'PR #4' }, 'OP');
@@ -45,8 +46,8 @@ test('dispatch refreshes scoped cell ranks and ignores stale versions, closed ce
     addItem(version, { id: 'BOARD-P0', title: 'Later rank', priority: 'P0', doneCriterion: 'pregate green' });
     writeRoster(root, { version, cells: ['CLOSED-CELL', 'OPEN-CELL', 'RANKED-P1', 'BOARD-P0'], by: 'OP', nowMs: now });
     // one tick starts a bounded number (job-kinds admission.new_per_tick): the order holds across ticks
-    for (let tick = 0; tick < 8 && launched.length < 8; tick++) pass(8);
-    expect(launched).toEqual(['6', '8', '5', '7', '1', '2', '3', '4']);
+    for (let tick = 0; tick < 9 && launched.length < 9; tick++) pass(9);
+    expect(launched).toEqual(['6', '9', '8', '7', '5', '1', '2', '3', '4']);
   } finally {
     resetElanousConfigDir();
     if (previous) setElanousConfigDir(previous, source);

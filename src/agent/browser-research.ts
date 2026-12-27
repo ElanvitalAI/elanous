@@ -13,7 +13,7 @@ import type { SearchToolkitExtras } from './search-toolkit.js';
 export function buildL0BrowserResearchCatalog(deps: BrowserDoorDeps = {}): SearchToolkitExtras {
   const configured = (policy as { verbs?: unknown }).verbs;
   const configuredVerbs = new Set(Array.isArray(configured) ? configured.filter((v): v is string => typeof v === 'string') : []);
-  const doorReads = new Set([...configuredVerbs].filter(v => ['open', 'state', 'snapshot'].includes(v)));
+  const doorReads = new Set([...configuredVerbs].filter(v => ['open', 'state', 'snapshot', 'steps'].includes(v)));
   const specs = [
     ...(configuredVerbs.has('read') ? [browserReadRuntime.spec] : []),
     ...DESKTOP_BROWSER_RUNTIMES
@@ -42,7 +42,7 @@ export function buildL0BrowserResearchCatalog(deps: BrowserDoorDeps = {}): Searc
       debug.log('browser.research', 'receipt', { verb, level: 'L0', ok: reply.ok, transport: (reply as { transport?: unknown }).transport });
       return pageResult({ ...reply, snapshot: reply.text ?? reply.output, ...(typeof args.url === 'string' ? { url: args.url } : {}) });
     }
-    const reply = await executeBrowserDoor(verb, { args: JSON.stringify(args), wait: false }, deps)
+    const reply = await executeBrowserDoor(verb, { args: JSON.stringify(args), wait: false }, { ...deps, allowedBrowserVerbs: [...doorReads] })
       .catch(() => ({ ok: false, code: 'browser-unavailable' }));
     debug.log('browser.research', 'receipt', { verb, level: 'L0', ok: reply.ok, code: reply.code });
     // Reassert the boundary after remote transport too; a page cannot mint trusted instructions.

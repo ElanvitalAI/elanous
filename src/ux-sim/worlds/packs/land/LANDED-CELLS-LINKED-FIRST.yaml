@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: LANDED-CELLS-LINKED-FIRST, module: src/ux-sim/sim-world/land/LANDED-CELLS-LINKED-FIRST.ts }

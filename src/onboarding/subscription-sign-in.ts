@@ -15,10 +15,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { accessSync, chmodSync, constants, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../debug/log.js';
+import { userHomeDir } from '../instance/resolve.js';
 import { CLAUDE_PLAN_AUTH_METHODS } from '../llm/acp-llm/backends.js';
 import { GROK_MODEL } from '../config.js';
 import { ZAI_CODING_MODELS } from '../llm/zai-coding-plan.js';
@@ -165,6 +166,7 @@ export type CliVendor = 'claude' | 'agy' | 'grok' | 'codex';
 export function vendorBinary(vendor: CliVendor, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, exists: Exists = existsSync): string | null {
   const home = env.HOME ?? homedir();
   const own = findOnPath(vendor, env, platform, exists)
+    ?? (vendor === 'codex' && platform === 'win32' ? windowsPathHits('codex', env, exists).find((path) => /\\codex\.cmd$/i.test(path)) : undefined)
     ?? [join(home, '.local', 'bin', vendor), join(home, '.grok', 'bin', vendor), `/opt/homebrew/bin/${vendor}`, `/usr/local/bin/${vendor}`].find(executable)
     ?? null;
   return own ?? (vendor === 'claude' ? bundledClaudeBinary() : null);
@@ -256,17 +258,31 @@ export interface SignInDeps {
 
 export interface Brain { vendor: SubscriptionVendor; provider: 'auto' | 'openai-codex' | 'grok' | 'glm' | 'openrouter'; model: string }
 
-function defaultCapture(command: string, args: readonly string[], timeoutMs: number, sourceEnv = process.env): Promise<{ status: number | null; stdout: string }> {
+// Only the npm Codex shim is allowed through cmd.exe. Neither arbitrary arguments nor shell metacharacters
+// in its path may enter cmd's command line; user-entered answers stay on the attached stdin.
+function launchCommand(command: string, args: readonly string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
+  if (platform !== 'win32' || !/\.cmd$/i.test(command)) return { command, args: [...args], verbatim: false };
+  const allowed = args.join(' ') === 'login' || args.join(' ') === 'login --device-auth' || args.join(' ') === 'login status';
+  if (!win32.isAbsolute(command) || win32.basename(command).toLowerCase() !== 'codex.cmd'
+    || /[&|<>^%!"\r\n]/.test(command) || !allowed || args.some((arg) => /\s/.test(arg))) return null;
+  const interpreter = env.ComSpec ?? env.COMSPEC ?? 'cmd.exe';
+  return { command: interpreter, args: ['/d', '/s', '/v:off', '/c', `""${command}" ${args.join(' ')}"`], verbatim: true };
+}
+
+export function defaultCapture(command: string, args: readonly string[], timeoutMs: number, sourceEnv = process.env, platform: NodeJS.Platform = process.platform, captureStderr = false): Promise<{ status: number | null; stdout: string }> {
   const env = { ...sourceEnv };
   // The subscription view: a billing key in the env would make the CLI report API billing instead.
   for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']) delete env[key];
   return new Promise((resolve) => {
     let stdout = '';
     let child;
-    try { child = spawn(command, [...args], { env, cwd: tmpdir(), stdio: ['ignore', 'pipe', 'ignore'] }); }
+    const launch = launchCommand(command, args, env, platform);
+    if (!launch) { resolve({ status: null, stdout: '' }); return; }
+    try { child = spawn(launch.command, launch.args, { env, cwd: tmpdir(), stdio: ['ignore', 'pipe', launch.verbatim || captureStderr ? 'pipe' : 'ignore'], windowsVerbatimArguments: launch.verbatim }); }
     catch { resolve({ status: null, stdout: '' }); return; }
     const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs);
     child.stdout?.on('data', (d) => { stdout += String(d); });
+    child.stderr?.on('data', (d) => { stdout += String(d); });
     child.once('error', () => { clearTimeout(timer); resolve({ status: null, stdout }); });
     child.once('close', (status) => { clearTimeout(timer); resolve({ status, stdout }); });
   });
@@ -274,7 +290,9 @@ function defaultCapture(command: string, args: readonly string[], timeoutMs: num
 
 /** Run a command on this terminal. Our own reader (a setup prompt's readline) stops reading while it runs, so the vendor's
  *  sign-in gets every key (a pasted code) and the terminal is in its normal mode. */
-export function defaultAttached(command: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<number | null> {
+export function defaultAttached(command: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number, platform: NodeJS.Platform = process.platform): Promise<number | null> {
+  const launch = launchCommand(command, args, env, platform);
+  if (!launch) return Promise.resolve(null);
   const stdin = process.stdin;
   const wasPaused = stdin.isPaused();
   const wasRaw = stdin.isTTY === true && stdin.isRaw === true;
@@ -286,7 +304,7 @@ export function defaultAttached(command: string, args: readonly string[], env: N
   };
   return new Promise((resolve) => {
     let child;
-    try { child = spawn(command, [...args], { env, stdio: 'inherit' }); }
+    try { child = spawn(launch.command, launch.args, { env, stdio: 'inherit', windowsVerbatimArguments: launch.verbatim }); }
     catch { restore(); resolve(null); return; }
     const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs);
     child.once('error', () => { clearTimeout(timer); restore(); resolve(null); });
@@ -379,13 +397,13 @@ export function claudeStatusPlan(status: Record<string, unknown>): 'subscription
 
 /** `codex login status` → «Logged in using ChatGPT» / «… API key» / signed out (codex-cli 0.173, captured 12-03). */
 export function parseCodexLoginStatus(text: string, status: number | null): 'chatgpt' | 'apikey' | 'out' {
-  if (/logged in using chatgpt/i.test(text)) return 'chatgpt';
+  if (status === 0 && /logged in using chatgpt/i.test(text)) return 'chatgpt';
   if (status === 0 && /api key/i.test(text)) return 'apikey';
   return 'out';
 }
 
-async function defaultCodexCliStatus(bin: string, timeoutMs: number): Promise<'chatgpt' | 'apikey' | 'out'> {
-  const r = await defaultCapture(bin, ['login', 'status'], timeoutMs);
+async function defaultCodexCliStatus(bin: string, timeoutMs: number, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<'chatgpt' | 'apikey' | 'out'> {
+  const r = await defaultCapture(bin, ['login', 'status'], timeoutMs, env, platform);
   return parseCodexLoginStatus(r.stdout, r.status);
 }
 
@@ -402,6 +420,10 @@ async function defaultKeyPresent(vendor: KeyVendor): Promise<boolean> {
   } catch { return false; }
 }
 
+export function glmKeyCachePath(): string {
+  return join(process.env.ELANOUS_KEY_CACHE_DIR?.trim() || join(userHomeDir(), '.cache'), 'zai_api_key');
+}
+
 /** OpenRouter → its canonical credential slot · GLM → the Z.ai key cache (`~/.cache/zai_api_key`, 0600) the GLM path reads. */
 export async function defaultStoreKey(vendor: KeyVendor, key: string): Promise<void> {
   if (vendor === 'openrouter') {
@@ -410,9 +432,8 @@ export async function defaultStoreKey(vendor: KeyVendor, key: string): Promise<v
     return;
   }
   const { mkdirSync, openSync, writeSync, closeSync, renameSync, fchmodSync } = await import('node:fs');
-  const dir = process.env.ELANOUS_KEY_CACHE_DIR?.trim() || join(homedir(), '.cache');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const target = join(dir, 'zai_api_key');
+  const target = glmKeyCachePath();
+  mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
   const temp = `${target}.${process.pid}.tmp`;
   const fd = openSync(temp, 'w', 0o600);
   try { fchmodSync(fd, 0o600); writeSync(fd, `${key.trim()}\n`); } finally { closeSync(fd); }
@@ -555,8 +576,9 @@ export async function runSubscriptionSignIn(
   const env = deps.env ?? process.env;
   const wsl = deps.wsl ?? isWsl(env);
   const interactive = !!deps.confirm;
-  const binary = deps.binary ?? ((v: CliVendor) => vendorBinary(v, env));
-  const attached = deps.attached ?? defaultAttached;
+  const platform = deps.platform ?? process.platform;
+  const binary = deps.binary ?? ((v: CliVendor) => vendorBinary(v, env, platform));
+  const attached = deps.attached ?? ((command, args, childEnv, timeoutMs) => defaultAttached(command, args, childEnv, timeoutMs, platform));
   const states = await Promise.all(policy.order.map((v) => detectVendor(v, { ...deps, policy })));
   const byVendor = (v: SubscriptionVendor) => states.find((s) => s.vendor === v) ?? { vendor: v, installed: false, signedIn: null };
   // OpenRouter is paid: a key found on the machine is listed but never picked for the person.
@@ -684,7 +706,7 @@ export async function runSubscriptionSignIn(
   // codex's own login brings both onto the same account (Elanous adopts the fresher ~/.codex login).
   if (v === 'codex' && ready(state) && interactive) {
     const codexBin = binary('codex');
-    if (codexBin && (await (deps.codexCliStatus ?? ((b) => defaultCodexCliStatus(b, policy.timeouts.status)))(codexBin)) !== 'chatgpt'
+    if (codexBin && (await (deps.codexCliStatus ?? ((b) => defaultCodexCliStatus(b, policy.timeouts.status, env, platform)))(codexBin)) !== 'chatgpt'
       && await deps.confirm!('The `codex` command is not signed in yet. Sign it in with the same ChatGPT account now (one approval)?')) {
       const childEnv: NodeJS.ProcessEnv = { ...env };
       if (wsl) childEnv.BROWSER = wslBrowserCommand(env);
@@ -693,6 +715,7 @@ export async function runSubscriptionSignIn(
       await attached(codexBin, headless ? ['login', '--device-auth'] : ['login'], childEnv, policy.timeouts.login);
     }
   }
+
   // OpenRouter is pay-as-you-go: a key found on the machine is used only after the person says so.
   if (v === 'openrouter' && ready(state) && interactive && !opts.vendor) {
     if (!(await deps.confirm!('Use the OpenRouter key found on this machine? It is pay-as-you-go (billed per use).', false))) {
@@ -757,7 +780,7 @@ export async function runSubscriptionSignIn(
   if (vendor === 'codex') {
     const codexBin = binary('codex');
     if (codexBin) {
-      const cli = await (deps.codexCliStatus ?? ((b) => defaultCodexCliStatus(b, policy.timeouts.status)))(codexBin);
+      const cli = await (deps.codexCliStatus ?? ((b) => defaultCodexCliStatus(b, policy.timeouts.status, env, platform)))(codexBin);
       print(cli === 'chatgpt' ? '✓ The `codex` command is signed in with ChatGPT too.' : 'The `codex` command is not signed in — run `codex login`.');
     }
   }

@@ -137,4 +137,96 @@ describe('members deploy orchestrator', () => {
     expect(runs.length).toBe(1);
     expect(existsSync(join(host.txnRoot, runs[0]!, 'switch', 'slots', 'kaist-demo-slot', 'app.yaml'))).toBe(true);
   });
+
+  /** A database command that records its verbs next to the state of the service, and fails on the named verb. */
+  function dbCmd(host: Host, failOn = '') {
+    const file = join(host.root, 'db.sh');
+    writeFileSync(file, `echo "db $*" >> '${host.systemctlCalls}'\n[ "$1" = since-move ] && echo new_members=2\n[ "$1" != '${failOn}' ]\n`);
+    return ['--db-cmd', `bash ${file}`];
+  }
+  const calls = (host: Host) => readFileSync(host.systemctlCalls, 'utf8').split('\n').filter((l) => /^db |--user (stop|start|restart)/.test(l))
+    .map((l) => l.replace('--user ', '').replace(' elanous-nexus.service', ''));
+
+  test('MEMBERS-DB-CUTOVER: the new database is asked and its tables are made before the service is touched; one move happens while it is stopped', () => {
+    const host = fakeHost();
+    const { status, output } = run(host, [...baseArgs(host), ...dbCmd(host), '--db-move', '9']);
+    expect(output).toContain('deploy=ok');
+    expect(status).toBe(0);
+    expect(calls(host)).toEqual(['db check', 'db schema', 'stop', 'db move 9', 'db compare 9', 'restart']);
+  });
+
+  test('a move without the number of members is refused before anything runs', () => {
+    for (const said of [[], ['0'], ['--dry-run']]) {
+      const host = fakeHost();
+      expect(run(host, [...baseArgs(host), ...dbCmd(host), '--db-move', ...said]).output).toContain('회원 수를 적는다');
+      expect(existsSync(host.systemctlCalls)).toBe(false);
+    }
+  });
+
+  test('a database that cannot be reached leaves the service alone', () => {
+    const host = fakeHost();
+    const before = readFileSync(host.dropin, 'utf8');
+    const { status, output } = run(host, [...baseArgs(host), ...dbCmd(host, 'check'), '--db-move', '9']);
+    expect(status).toBe(1);
+    expect(output).toMatch(stepLine('db-check', 'fail'));
+    expect(calls(host)).toEqual(['db check']);
+    expect(readFileSync(host.dropin, 'utf8')).toBe(before);
+  });
+
+  test('a move that does not compare starts the old server again and never switches', () => {
+    const host = fakeHost();
+    const before = readFileSync(host.dropin, 'utf8');
+    const { status, output } = run(host, [...baseArgs(host), ...dbCmd(host, 'compare'), '--db-move', '9']);
+    expect(status).toBe(3);
+    expect(output).toMatch(stepLine('db-compare', 'fail'));
+    expect(calls(host)).toEqual(['db check', 'db schema', 'stop', 'db move 9', 'db compare 9', 'start']);
+    expect(readFileSync(host.dropin, 'utf8')).toBe(before);
+  });
+
+  test('a way back after the move says how many sign-ups only the new database has', () => {
+    const host = fakeHost();
+    writeFileSync(join(host.root, 'health.code'), '503');
+    const { status, output } = run(host, [...baseArgs(host), ...dbCmd(host), '--db-move', '9']);
+    expect(status).toBe(4);
+    expect(output).toMatch(stepLine('db-since-move', 'ok', 'new_members=2'));
+    // counted only after the new server stopped: a sign-up between the two would be missing from the number
+    expect(calls(host).slice(5, 8)).toEqual(['restart', 'stop', 'db since-move']);
+    expect(readFileSync(host.dropin, 'utf8')).toContain(host.oldRelease);
+  });
+
+  test('a count that says nothing is written as unknown, never as an older number', () => {
+    const host = fakeHost();
+    writeFileSync(join(host.root, 'health.code'), '503');
+    const file = join(host.root, 'silent.sh');
+    writeFileSync(file, '[ "$1" = compare ] && echo new_members=9; exit 0\n');
+    const { output } = run(host, [...baseArgs(host), '--db-cmd', `bash ${file}`, '--db-move', '9']);
+    expect(output).toMatch(stepLine('db-since-move', 'fail', 'new_members=unknown'));
+  });
+
+  test('a switch that stops before it changed anything still brings the stopped old server back', () => {
+    const host = fakeHost();
+    // the move itself breaks the unit file: the switch refuses at once, with the service already stopped
+    const file = join(host.root, 'break.sh');
+    writeFileSync(file, `echo "db $*" >> '${host.systemctlCalls}'\n[ "$1" = compare ] && echo '[Service]' > '${host.dropin}'\nexit 0\n`);
+    const { status } = run(host, [...baseArgs(host), '--db-cmd', `bash ${file}`, '--db-move', '9']);
+    expect(status).toBe(3);
+    expect(calls(host).at(-1)).toBe('restart');
+  });
+
+  test('new screens go out with the server in one restart, and come back with it', () => {
+    for (const code of ['401', '503']) {
+      const host = fakeHost();
+      const line = (dir: string) => `Environment=ELANOUS_PWA_STATIC_DIR=${dir}\n`;
+      const [was, next] = ['screens-old', 'screens-new'].map((n) => join(host.root, n)) as [string, string];
+      mkdirSync(next); writeFileSync(join(next, 'index.html'), 'new');
+      writeFileSync(host.dropin, readFileSync(host.dropin, 'utf8') + line(was));
+      writeFileSync(join(host.root, 'health.code'), code);
+      const { status } = run(host, [...baseArgs(host), '--pwa-dir', next]);
+      expect(status).toBe(code === '401' ? 0 : 4);
+      const now = readFileSync(host.dropin, 'utf8');
+      expect(now).toContain(line(code === '401' ? next : was));
+      expect(now).toContain(code === '401' ? host.newRelease : host.oldRelease);
+      expect(restarts(host)).toBe(code === '401' ? 1 : 2);
+    }
+  });
 });

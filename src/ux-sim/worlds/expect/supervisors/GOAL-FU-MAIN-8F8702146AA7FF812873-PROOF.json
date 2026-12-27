@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8F8702146AA7FF812873-PROOF": {
+      "expect": "green",
+      "reason": "The focused waiver test passes, the conductor replaces a failed capsule and harvests a simulated open PR.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

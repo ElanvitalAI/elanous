@@ -39,7 +39,8 @@ export function resolvePwaStaticDir(opts: ResolvePwaStaticDirOpts = {}): string 
   if (!opts.candidates && explicit && exists(explicit)) return explicit;
   const candidates = opts.candidates ?? defaultCandidates(opts.argvBin ?? process.argv[1] ?? '');
   for (const path of candidates) {
-    if (exists(path)) return safeRealpath(path);
+    // Preserve the out symlink: the publisher atomically retargets it on rebuild.
+    if (exists(path)) return path;
   }
   return undefined;
 }

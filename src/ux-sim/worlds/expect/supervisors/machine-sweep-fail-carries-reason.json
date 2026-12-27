@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MACHINE-SWEEP-FAIL-CARRIES-REASON": {
+      "expect": "green",
+      "greenSince": "2026-12-25 MACHINE-SWEEP-FAIL-CARRIES-REASON",
+      "reason": "Rejected host in machine-sweep carries host name and reason to execution record error."
+    }
+  }
+}

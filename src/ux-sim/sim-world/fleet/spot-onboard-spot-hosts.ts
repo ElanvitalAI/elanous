@@ -83,7 +83,7 @@ esac
             ? [event.actor.meta?.registryHealth ?? { readiness: readinessRowOf(event.actor.meta?.readiness)?.verdict }] : []),
       };
       const expected = variant === 'permanent'
-        ? { exit: 0, calls: ['res:detect', 'res:sanitize', 'res:catchup', 'res:auth', 'res:smoke'], ready: 'ready', fleet: undefined, published: false, health: ['ready'] }
+        ? { exit: 0, calls: ['res:detect', 'res:sanitize', 'res:catchup', 'res:auth', 'res:smoke', 'store'], ready: 'ready', fleet: undefined, published: false, health: ['ready'] }
         : { exit: 1, calls: ['res:detect', 'res:sanitize', 'spot:source', 'source-tree', 'spot:version', 'spot:auth', 'spot:smoke', ...(variant === 'pass' ? ['store', 'readiness', 'spot:cloud', 'readiness', 'spot:cloud'] : ['spot:cloud', 'spot:smoke', 'spot:cloud']), 'spot:cloud'], // after a failure: is the machine still there?
             ready: 'failed', fleet: 'failed', published: variant === 'pass',
             health: variant === 'pass' ? ['onboarding', 'ready', { readiness: 'not-ready' }] : ['onboarding'] };

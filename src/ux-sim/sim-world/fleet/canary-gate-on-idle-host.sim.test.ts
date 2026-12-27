@@ -16,6 +16,23 @@ import { capsule, type CapsuleDevice } from './capsule-e2e-chain.js';
 import { git } from './spot-edge-conductor.js';
 
 const SHA = 'c'.repeat(40);
+
+test('a failed host calculation releases the harvest lease for the same install', async () => {
+  await scene([host('a', 1, 0)], async (root, id, ports) => {
+    const facts = ports.facts!;
+    const broken = { ...facts, get hosts(): typeof facts.hosts { throw Error('synthetic host calculation failure'); } };
+    await expect(harvestCanary(root, id, { ...ports, facts: broken })).rejects.toThrow('synthetic host calculation failure');
+    const db = canaryLedger(root);
+    try {
+      expect(db.query('SELECT started FROM installs WHERE installSha=?').get(SHA)).toEqual({ started: 0 });
+      expect(db.query('SELECT row FROM results WHERE installSha=?').all(SHA)).toEqual([]);
+    } finally { db.close(); }
+    expect(await harvestCanary(root, id, ports)).toBe(SHA);
+    const after = canaryLedger(root);
+    try { expect(after.query('SELECT row FROM results WHERE installSha=?').get(SHA)).toBeDefined(); }
+    finally { after.close(); }
+  });
+});
 const host = (name: string, load1: number | null, priority: number, preemptible = false) => ({ host: name, preemptible, source: 'ledger' as const, roles: ['hand' as const],
   readiness: { verdict: 'ready' as const, failed: [], passed: ['base', 'work_tree', 'git_identity', 'eln_version', 'gh', 'codex'], at: new Date().toISOString() },
   hq: false, paid: false, paidApproved: false, health: 'healthy' as const, priority, ncpu: 24, load1, loadAt: new Date().toISOString(), note: null });

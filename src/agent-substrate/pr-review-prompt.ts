@@ -99,6 +99,8 @@ export interface ReviewInput {
    *  그 판정이 통째로 틀린다(#5914 실사례: 표시 49 files vs 저작 6 files).
    *  ⛔ `phaseIntent` 에 섞지 마라 — 의도 채널과 증거 채널은 다른 것이다. */
   evidenceNote?: string;
+  /** REVIEW-SEES-CHECK-RECEIPT: what the landing gate already ran on this head. */
+  checkReceipt?: string;
   /** REVIEW-ASKS-AGAIN-WITH-WHOLE-FILES: context files outside the diff that no budget may cut. */
   wholeFiles?: readonly string[];
   /** REVIEW-GETS-NEW-TESTS: context files that are tests or scenes this PR brings. */
@@ -514,16 +516,18 @@ const REFERENCED_CONTEXT_MAX_CHARS_PER_FILE = promptLimit('referenced_context_ma
 const REFERENCED_CONTEXT_MAX_CHARS = promptLimit('referenced_context_max_chars');
 
 /** Read only a bounded, deterministic supplement when diff budgeting omitted context. */
-export function readTruncatedDiffContext(input: ReviewInput, budget: DiffBudgetResult): { text: string; count: number } {
-  if (!budget.truncated || !input.readReferencedFile) return { text: '', count: 0 };
+export function readTruncatedDiffContext(input: ReviewInput, budget: DiffBudgetResult): { text: string; count: number; paths: string[] } {
+  if (!budget.truncated || !input.readReferencedFile) return { text: '', count: 0, paths: [] };
   const paths = referencedRepositoryPaths(input.prDiff);
   const parts: string[] = [];
+  const readPaths: string[] = [];
   let count = 0;
   let chars = 0;
   for (const path of paths.slice(0, REFERENCED_CONTEXT_MAX_FILES)) {
     const result = input.readReferencedFile(path);
     if (result.kind !== 'ok') continue;
     count += 1; // Successful reads include a file that could not fit in the prompt.
+    readPaths.push(path);
     const remaining = REFERENCED_CONTEXT_MAX_CHARS - chars - (parts.length ? 2 : 0);
     const header = `### ${path}\n`;
     const limit = Math.min(REFERENCED_CONTEXT_MAX_CHARS_PER_FILE, remaining - header.length);
@@ -550,7 +554,7 @@ export function readTruncatedDiffContext(input: ReviewInput, budget: DiffBudgetR
   if (omitted > 0 && chars < REFERENCED_CONTEXT_MAX_CHARS) {
     parts.push(`... [${omitted} referenced file(s) not included within context budget] ...`);
   }
-  return { text: parts.join('\n\n').slice(0, REFERENCED_CONTEXT_MAX_CHARS), count };
+  return { text: parts.join('\n\n').slice(0, REFERENCED_CONTEXT_MAX_CHARS), count, paths: readPaths };
 }
 
 /** SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x «평소에는 체크만 · 일반 리뷰만»): the security-only judgment (review loop scope
@@ -681,6 +685,7 @@ export function buildReviewPrompt(
     // ⭐ 증거가 무엇인지 먼저 말한다 — 규칙 (7) 이 "의도를 넘어선 변경" 을 판정하려면
     //   diff 에 담긴 것이 **이 PR 이 저작한 것인지**를 알아야 한다.
     ...(input.evidenceNote ? ['## Evidence', input.evidenceNote.slice(0, 1200)] : []),
+    ...(input.checkReceipt ? ['## Checks already run on this head', input.checkReceipt] : []),
     ...reviewerContextSection(input.reviewerContext, reviewerContextBudget),
     ...diffSection(input.prDiff, reviewDiffCharLimit(), budget),
     ...(referencedContext ? ['', '## Repository file context (read within repository boundary)', referencedContext] : []),

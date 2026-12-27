@@ -14,6 +14,8 @@ export interface SettlementEvidence {
   readonly reviewCoreClear?: boolean;
   readonly securityClear?: boolean;
   readonly docsOnly?: boolean;
+  /** Edges and events copied from other cells (`copiedRowIds`): left to a follow-up, never asked for here. A core row is never among them. */
+  readonly followUpRows?: ReadonlySet<string>;
 }
 
 export const proofKey = (proof: GoalProof): string => `${proof.kind}:${proof.ref}`;
@@ -31,11 +33,11 @@ const checks = {
     return contract.core.some(row => evidence.passedCoreRows?.has(row.id) && onDevice(contract, evidence, row.proof)) ||
       proofRows(contract).some(row => onDevice(contract, evidence, row.proof) && evidence.passedProofs.has(proofKey(row.proof)));
   },
-  edges: (contract: GoalContract, evidence: SettlementEvidence) => !contract.edges_none_reason && allPassed(contract.edges, evidence),
-  universe: (contract: GoalContract, evidence: SettlementEvidence) => !!contract.universe?.length && contract.universe.every(row =>
-    row.proof.kind === 'synthetic' && !sceneRef(row.proof)
+  edges: (contract: GoalContract, evidence: SettlementEvidence) => !!contract.fault_without_edge || !contract.edges_none_reason && contract.edges.length > 0 && contract.edges.every(row => evidence.followUpRows?.has(row.id) || rowPassed(row, evidence)),
+  universe: (contract: GoalContract, evidence: SettlementEvidence) => !!contract.universe?.length && contract.universe.every(row => evidence.followUpRows?.has(row.id) ||
+    (row.proof.kind === 'synthetic' && !sceneRef(row.proof)
       ? evidence.passedUniverseRows?.has(row.id) === true
-      : rowPassed(row, evidence)),
+      : rowPassed(row, evidence))),
   review_core: (_: GoalContract, evidence: SettlementEvidence) => evidence.reviewCoreClear === true,
   security: (_: GoalContract, evidence: SettlementEvidence) => evidence.securityClear === true,
 };
@@ -56,10 +58,6 @@ const order = (() => {
 function onDevice(contract: GoalContract, evidence: SettlementEvidence, proof: GoalProof): boolean {
   const prefix = `${contract.sim?.device}/`;
   return !!sceneRef(proof)?.startsWith(prefix) || (evidence.deviceRegistered === true && !!proof.planned?.startsWith(prefix));
-}
-
-function allPassed(rows: readonly { id: string; proof: GoalProof }[], evidence: SettlementEvidence): boolean {
-  return rows.length > 0 && rows.every(row => rowPassed(row, evidence));
 }
 
 export function proofRows(contract: GoalContract) {
@@ -90,11 +88,11 @@ export function settlementGaps(contract: GoalContract, evidence: SettlementEvide
     }
     case 'edges':
       if (contract.edges_none_reason) return ['edges_none_reason set — no edge proof'];
-      return contract.edges.length ? contract.edges.filter(row => !passed(row)).map(item) : ['no edge row'];
+      return contract.edges.length ? contract.edges.filter(row => !evidence.followUpRows?.has(row.id) && !passed(row)).map(item) : ['no edge row'];
     case 'universe':
       if (!contract.universe?.length) return ['no universe row'];
-      return contract.universe.filter(row => row.proof.kind === 'synthetic' && !sceneRef(row.proof)
-        ? evidence.passedUniverseRows?.has(row.id) !== true : !passed(row))
+      return contract.universe.filter(row => !evidence.followUpRows?.has(row.id) && (row.proof.kind === 'synthetic' && !sceneRef(row.proof)
+        ? evidence.passedUniverseRows?.has(row.id) !== true : !passed(row)))
         .map(row => `${item(row)} ${row.universe} receipt`);
     case 'review_core': return ['r1 core review clear'];
     case 'security': return ['security review clear'];

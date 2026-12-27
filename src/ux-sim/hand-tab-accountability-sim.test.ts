@@ -8,6 +8,7 @@
 // These run the REAL verifyAccountabilityBinding against the REAL graph + agent.yaml files — the sim and the binding
 // test in kit/tab-health both fail red if anyone drifts the two apart.
 import { describe, expect, test } from 'bun:test';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -184,7 +185,7 @@ describe('HAND-TAB-ACCOUNTABILITY synthetic failure injection (detect → act �
 
   test('every deadline the pack binds exists in the graph body policies (the machine honors the pack clocks)', () => {
     const pack = readAccountabilityPack(repo('graphs/policies/hand-tab-accountability.yaml'));
-    const graphRaw = readFileSync(repo('graphs/triggers/hand-tab-health.yaml'), 'utf8');
+    const graphRaw = oldFormText(readFileSync(repo('graphs/triggers/hand-tab-health.yaml'), 'utf8'), repo('graphs/triggers/hand-tab-health.yaml'));
     // The pack binds policies by NAME only (no duplicated numbers) — the same list the binding test checks.
     expect(pack.deadlinesBind.length).toBeGreaterThanOrEqual(11);
     for (const name of pack.deadlinesBind) {

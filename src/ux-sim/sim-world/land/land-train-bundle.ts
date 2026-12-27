@@ -16,7 +16,12 @@ import { runLandTrain, type TrainPorts } from '../../../land-graph/train/body.js
 import { parseLandTrainPolicy, type Car } from '../../../land-graph/train/plan.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
-const policy = () => parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../../graphs/policies/land-train.yaml'), 'utf8'));
+const policy = () => {
+  const parsed = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../../graphs/policies/land-train.yaml'), 'utf8'));
+  // This focused scene isolates ownership attribution rather than the policy's independent risk heuristic.
+  parsed.isolate.maxEjects = 0;
+  return parsed;
+};
 const sha = (n: number) => n.toString(16).padStart(40, '0');
 
 function car(pr: number, files: string[], extra: Partial<Car> = {}): Car {
@@ -48,7 +53,7 @@ function fakePorts(bad: ReadonlySet<number>, opts: {
       if (opts.mainRed) return { verdict: 'red', detail: 'ratchet failed on main', signature: 'ratchet:registry-collision' };
       const culprit = cars.find((c) => bad.has(c.pr));
       return culprit
-        ? { verdict: 'red', detail: `TSC_ERR in #${culprit.pr}`, signature: `tsc:${culprit.pr}`, ...(opts.nameFiles ? { failingFiles: [...(culprit.files ?? [])] } : {}) }
+        ? { verdict: 'red', detail: `TSC_ERR in #${culprit.pr}`, signature: `tsc:${culprit.pr}`, ...(opts.nameFiles ? { failingFiles: (culprit.files ?? []).map((file) => `/workspace/${file}:8:2`) } : {}) }
         : { verdict: 'green', detail: 'sim green', signature: '' };
     },
     async land(c) {

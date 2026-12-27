@@ -109,6 +109,14 @@ require_review:
     - '^src/judge-butler/done-when\.ts$'
     - '^graphs/land/'
     - '^graphs/policies/(land-[^/]*|review-[^/]*|security4-paths|security-review)\.yaml$'
+  # KEY-CODE-READ-BEFORE-LANDING (DIRECTOR 12-26 · #57676): code that writes another program's settings, or hands out a value of the vault,
+  # lands only after DIRECTOR read exactly that head (his row REVIEW-<pr>-EDGE). A clear, a waiver or an older head's reading is not enough.
+  # Keep it narrow: every other key or security file stays with the review after landing. Tests and scenes never count.
+  director_first:
+    - '^src/onboarding/provider-tool-wiring\.ts$|^src/cli/ai-connect-cli\.ts$'      # Claude Code · Gemini · Grok · the key helper
+    - '^src/kit/compute-grant/(tool-connect|codex-setup)\.ts$|^src/codex-config/'    # Codex and the class tools
+    - '^src/kit/studio-mcp/(claude-desktop|connect)\.ts$'                            # Claude Desktop · Codex
+    - '^src/cli/secret-cli\.ts$'                                                    # prints vault values (`secret env`)
   # LAND-REVIEW-FIRST-PATHS (12-22): the product paths the hand landing line sends to review before landing, moved here so that the train
   # keeps the same gate when it lands. A PR touching one needs a clearing review even inside the absence window. `skip` = files that never
   # count: a test-only PR waits for no review. Missing = the live load fails closed.

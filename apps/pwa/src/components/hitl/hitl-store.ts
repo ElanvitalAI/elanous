@@ -6,12 +6,17 @@
 import { useContext, useEffect, useSyncExternalStore } from 'react';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
-import { listOpenDecisions } from '@/lib/decisions-api';
+import { isOwnerDecision, readOpenDecisions } from '@/lib/decisions-api';
+import { createGraphApprovalsApi, type GraphApproval } from '@/lib/graph-approvals-api';
 import { hitlBadgeCount, hitlPagePolicy, workBadgeLine, type HitlDecision } from '@/lib/hitl-card';
 import type { DaemonClient } from '@/lib/daemon-client';
 
-type Snapshot = { readonly decisions: readonly HitlDecision[]; readonly loaded: boolean };
-let snapshot: Snapshot = { decisions: [], loaded: false };
+type Snapshot = { readonly decisions: readonly HitlDecision[]; readonly loaded: boolean; readonly headquarters: boolean; readonly past: boolean; readonly approvals: readonly GraphApproval[] };
+const EMPTY: Snapshot = { decisions: [], loaded: false, headquarters: false, past: false, approvals: [] };
+let snapshot: Snapshot = EMPTY;
+/** Answered on this page: a list read that started before the answer must not bring the card back. */
+const closed = new Set<string>();
+let answersFor: Pick<DaemonClient, 'fetchResponse'> | null = null;
 const listeners = new Set<() => void>();
 let client: Pick<DaemonClient, 'fetchResponse'> | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -27,16 +32,27 @@ function emit(next: Snapshot): void {
   lastBadge = count;
 }
 
+/** A run left waiting past the policy's age is not listed or counted; one that says no start time stays. */
+const stillWaiting = (items: readonly GraphApproval[]): readonly GraphApproval[] =>
+  items.filter((item) => !(Date.now() - Date.parse(item.since) > hitlPagePolicy().approvalMaxAgeMs));
+
 async function poll(): Promise<void> {
   if (timer) { clearTimeout(timer); timer = null; }
   if (!client) return;
+  const asked = client;
   try {
-    const decisions = await listOpenDecisions(client) as HitlDecision[];
+    const read = await readOpenDecisions(asked);
+    // The approvals are asked only where the headquarters page shows them; a failed read keeps the last ones.
+    const approvals = read.headquarters
+      ? await createGraphApprovalsApi({ client: asked }).list().then((r) => r.items, () => snapshot.approvals).then(stillWaiting)
+      : [];
+    if (asked !== client) return;
+    const decisions = (read.decisions as HitlDecision[]).filter((d) => !closed.has(d.id));
     const before = new Set(snapshot.decisions.map((d) => d.id));
     if (!snapshot.loaded || decisions.length !== snapshot.decisions.length || decisions.some((d) => !before.has(d.id))) {
       debugLog('hitl.decisions', { open: decisions.length, badge: hitlBadgeCount(decisions) });
     }
-    emit({ decisions, loaded: true });
+    emit({ decisions, loaded: true, headquarters: read.headquarters, past: read.past, approvals });
   } catch { /* the daemon may be away — keep the last answer and try again */ }
   if (users > 0) {
     const p = hitlPagePolicy();
@@ -49,6 +65,7 @@ export function refreshHitl(): void { void poll(); }
 
 /** Drop a decision on this page the moment it is answered here (the next poll confirms). */
 export function closeHitlLocally(id: string): void {
+  closed.add(id);
   emit({ ...snapshot, decisions: snapshot.decisions.filter((d) => d.id !== id) });
 }
 
@@ -57,18 +74,23 @@ export function useHitlDecisions(): Snapshot {
   const c = useContext(DaemonContext)?.client ?? null;
   useEffect(() => {
     if (!c) return;
+    // Another daemon (or signed out): nothing of the last one stays on the screen.
+    const another = answersFor !== c;
+    if (another) { answersFor = c; closed.clear(); if (snapshot !== EMPTY) emit(EMPTY); }
     client = c;
     users += 1;
-    if (users === 1) void poll();
+    // Another connection is read at once, even while a screen of the last one is still up.
+    if (another || users === 1) void poll();
     const onVisible = () => { if (!document.hidden) void poll(); };
-    document.addEventListener('visibilitychange', onVisible);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
     return () => {
       users -= 1;
-      document.removeEventListener('visibilitychange', onVisible);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       if (users === 0 && timer) { clearTimeout(timer); timer = null; }
     };
   }, [c]);
-  return useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l); }; }, () => snapshot, () => snapshot);
+  // Not even for one frame: what another connection read is never drawn under this one (the effect above resets it too late).
+  return useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l); }; }, () => (c !== null && answersFor === c ? snapshot : EMPTY), () => EMPTY);
 }
 
 /** The open decision an Elan's unit waits on — the inline tile card finds its decision by organ ⊕ node. */
@@ -76,4 +98,11 @@ export function useHitlDecisionFor(organ: string | null | undefined, node: strin
   const { decisions } = useHitlDecisions();
   if (!organ || !node) return null;
   return decisions.find((d) => d.ask?.organ === organ && d.ask?.node === node) ?? null;
+}
+
+/** HQ-MENU — what the «Headquarters» entry and its page show: the owner's open decisions and the waiting approvals. */
+export function useHeadquarters(): Snapshot & { readonly ownerDecisions: readonly HitlDecision[]; readonly count: number } {
+  const state = useHitlDecisions();
+  const ownerDecisions = state.decisions.filter(isOwnerDecision);
+  return { ...state, ownerDecisions, count: ownerDecisions.length + state.approvals.length };
 }

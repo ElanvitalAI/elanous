@@ -72,6 +72,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ok = JSON.stringify(trace) === JSON.stringify(expected)
       && rows.length === maxAttempts && new Set(rows.map(r => r.id)).size === maxAttempts
       && rows.every(r => r.idempotencyKey === 'pr-rebuild:fixture/rebuild#4')
+      && rows.every(r => r.launchArgs?.[1] === 'ask' && r.launchArgs.includes('--substrate')
+        && r.launchArgs[r.launchArgs.indexOf('--substrate') + 1] === 'fleet'
+        && readFileSync(r.launchArgs[2]!, 'utf8').includes(r.input))
       && firstLine === '대상 경로: src/autopilot/runner.ts · src/land-graph/repair-run.ts'
       && says.every(s => s.includes('신설: src/ux-sim/new-only.ts')) && parsed.every(n => n >= 1);
     const evidence = { trace, rows: rows.length, firstLine, parsed };

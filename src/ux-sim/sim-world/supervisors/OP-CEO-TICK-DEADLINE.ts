@@ -7,6 +7,7 @@
 //   E1  remove the worktree remove door starts at ≥ 20 s left (130 000 ms elapsed) and is deferred «act-budget» one ms later — no half-cut checkout
 //   E2  spent  under 2 s left no call starts (rows are still written) · probe: exactly 2 s left still starts the one read
 //   U1  mutation  the deadline disabled (a clock that never advances) makes the same checker report violations — the scene is not vacuous
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -16,7 +17,7 @@ import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext, t
 
 const nowMs = Date.parse('2026-12-18T06:00:00Z');
 const old = Date.parse('2026-12-15T06:00:00Z');
-const graph = parse(readFileSync(new URL('../../../../graphs/triggers/op-ceo-tick.yaml', import.meta.url), 'utf8'));
+const graph = readGraphFile(new URL('../../../../graphs/triggers/op-ceo-tick.yaml', import.meta.url).pathname);
 
 type Mode = 'hang' | 'spent' | 'remove' | 'defer' | 'probe';
 interface Observed { readonly mode: Mode; readonly violations: string[]; readonly calls: string[]; readonly elapsed: number; readonly rows: number; readonly decisions: number; readonly status: unknown }

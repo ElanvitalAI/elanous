@@ -1,3 +1,4 @@
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -198,7 +199,7 @@ test('missing scheduled release produces absent facts; a matching release run su
 test('scheduled missing run meets the real trigger at cut plus ten minutes, but an existing run does not', async () => {
   setup();
   setSchedule('0.4.7', { cutAt: '2026-12-06T19:00:00Z' }, 'OP');
-  const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/triggers/outcome-cut-run-absent.yaml'), 'utf8'));
+  const graph = readGraphFile(join(import.meta.dir, '../../graphs/triggers/outcome-cut-run-absent.yaml'));
   const predicate = parsePredicate(graph.loop.trigger.condition.predicate);
   const evaluate = (iso: string) => {
     const now = new Date(iso);

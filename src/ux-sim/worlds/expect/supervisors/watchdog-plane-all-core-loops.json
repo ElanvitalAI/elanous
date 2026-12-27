@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WATCHDOG-PLANE-ALL-CORE-LOOPS": {
+      "expect": "green",
+      "greenSince": "2026-12-09 WATCHDOG-PLANE-ALL-CORE-LOOPS-1",
+      "reason": "Independent DB-free watchdog plane monitors all 6 core loops with dead-man recovery and preserves out-of-condition behavior (C1, E1, U1)"
+    }
+  }
+}

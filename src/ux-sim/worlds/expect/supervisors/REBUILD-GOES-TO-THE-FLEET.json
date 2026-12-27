@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-GOES-TO-THE-FLEET": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The fleet rebuild admission, retry and refusal paths are exercised in a synthetic universe."
+    }
+  }
+}

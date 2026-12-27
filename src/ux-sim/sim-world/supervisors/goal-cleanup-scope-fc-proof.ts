@@ -28,7 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const pb = loadPlaybook('graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml', () =>
       readFileSync(join(import.meta.dir, '../../../../graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml'), 'utf8'));
-    if (!pb.pb.nodes.some(n => n.op === 'doors.run' && n.doors.some(d => d.join(' ') === 'hand workspace gc --worktrees --apply'))) {
+    if (!pb.pb.nodes.some(n => n.op === 'doors.run' && n.doors.some(d => d.join(' ') === 'hand workspace gc --worktrees'))) {
       return fail('C2 disk-pressure door has no fleet-capable cleanup pass', pb.pb.nodes);
     }
     const home = mkdtempSync(join(ctx.universeRoot ?? tmpdir(), 'cleanup-fc-'));

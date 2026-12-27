@@ -154,6 +154,12 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   if (typeof policyMinInterval !== 'number' || !skippedRows.every(r => r.minIntervalMin === policyMinInterval)) {
     return fail('C2-policy-value-in-ledger', { policyMinInterval, skippedRows });
   }
+  // Repeated interval-blocked observation with the same hand, desiredSha, and lastMigrateAt must also write its own migrate-skipped row.
+  await supervisorTick(card, body2, ports2, new Date(atMin(45))); // 10:45 (same desiredSha='sha-1036', 41m < 60m policy)
+  const skippedRowsAfterRepeat = w.ledger.filter(r => r.action === 'migrate-skipped');
+  if (w.restarts.length !== 4 || skippedRowsAfterRepeat.length !== 8) {
+    return fail('C2-U1-repeated-migrate-skipped', { totalRestarts: w.restarts.length, skippedRowsAfterRepeat });
+  }
 
   // E2: turn-held source=queue keeps boundary away past policy deadline -> one deadline card to RUN-DOCTOR, never a force abort
   const driver = createSeatStopDriver({

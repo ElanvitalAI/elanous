@@ -15,10 +15,22 @@ const withRoot = async (fn: (root: string) => Promise<void>) => {
 test('LOCAL-GIT-SKIP-MISSING-PR-REF scene · 1 missing ref + 3 served → 3 refreshed · intake reads them · one warning', async () => {
   const log = spyOn(debug, 'log').mockImplementation(() => {});
   try {
+    let observation: Record<string, unknown> | undefined;
     await withRoot(async (root) => {
-      const ctx = { universeRoot: root, recorder: { event() {} } } as unknown as SimWorldScenarioContext;
+      const ctx = {
+        universeRoot: root,
+        recorder: { event(_name: string, data: unknown) { observation = data as Record<string, unknown>; } },
+      } as unknown as SimWorldScenarioContext;
       expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
     });
+    expect(observation?.fetches).toEqual([[101, 102, 103, 104], [101, 102, 104]]);
+    expect(observation?.heads).toEqual([
+      '3333333333333333333333333333333333333333',
+      '3333333333333333333333333333333333333333',
+      '3333333333333333333333333333333333333333',
+      '3333333333333333333333333333333333333333',
+    ]);
+    expect(observation?.skipped).toEqual([103]);
     const warnings = log.mock.calls.filter(([category, event, , opts]) =>
       category === 'gh.governor' && event === 'latest-refresh-missing-pr-ref' && opts?.level === 'warn');
     expect(warnings).toHaveLength(1);

@@ -1,0 +1,35 @@
+# CHAT-PICTURE-CHOICES — a person asks for drafts of a page to choose from («미용실 홈페이지 시안 세 개 보여 줘»). Read by src/design/page-drafts.ts.
+# Each draft is a first screen of the page kit (page-design.yaml): the rules pick its theme, layout and picture, the model writes a few words.
+version: 1
+
+# Together with a noun of page-design.yaml `ask`. Only words that mean drafts: «메뉴 세 개 넣어 줘» is about one page.
+words: [시안, 후보 화면, draft, mockup, mock-up, design option, layout option, variation]
+# «홈페이지 세 개 만들어 줘»: the number stands right after the page.
+counts: {두: 2, 둘: 2, 세: 3, 셋: 3, 네: 4, 넷: 4, two: 2, three: 3, four: 4, '2': 2, '3': 3, '4': 4}
+usual: 3
+
+# What a draft shows, in the words the person reads; the picked ones come back in the next line and the page is made with them.
+# Only first screens that are whole with a headline, a sentence and a button.
+first: {nook: [나란히, Side by side], stage: [무대, Stage], cover: [큰 그림, Big picture], tall: [세로 그림, Tall picture], frame: [액자, Framed]}
+pictures:
+  front: [가게 앞, Shop front]
+  street: [거리, Street]
+  salon: [미용실, Salon]
+  strands: [머릿결, Hair]
+  arches: [아치, Arches]
+  cafe: [카페, Cafe]
+  cups: [찻잔, Cups]
+  tiles: [타일, Tiles]
+  basin: [진료실, Treatment room]
+  waiting: [대기실, Waiting room]
+  calm: [물결, Calm]
+  contour: [등고선, Contour]
+  desk: [책상, Desk]
+  sun: [해, Sun]
+  reading: [책 읽는 자리, Reading corner]
+  books: [책, Books]
+  flower: [꽃집, Flower shop]
+  workshop: [공방, Workshop]
+  classroom: [교실, Classroom]
+  bedroom: [객실, Guest room]
+  cabin: [숲속 집, Cabin]

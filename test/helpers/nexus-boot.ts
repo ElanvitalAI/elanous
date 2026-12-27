@@ -11,10 +11,10 @@ export async function bootNexus(options: RunNexusOptions = {}): Promise<RunNexus
 }
 
 /** Release every instance started through bootNexus, newest first. Safe to call repeatedly. */
-export function drainNexusBoots(): void {
+export async function drainNexusBoots(): Promise<void> {
   const errors: unknown[] = [];
   for (const handle of activeBoots.splice(0).reverse()) {
-    try { handle.release(); } catch (error) { errors.push(error); }
+    try { await handle.release(); } catch (error) { errors.push(error); }
   }
   // runNexus starts the process-wide event-loop watchdog and release does not stop it; stop it here so the
   // interval and worker do not outlive this file in a shared shard process.

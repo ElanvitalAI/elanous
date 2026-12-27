@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-READS-WHAT-CHANGED-IN-BIG-STORES-REST-C1-REST-REMAINING": {
+      "expect": "red",
+      "reason": "Strict changed-byte exclusivity is not yet implemented; the existing reader probes old bytes.",
+      "redReason": "unexpected old-byte read"
+    }
+  }
+}

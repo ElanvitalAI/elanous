@@ -1,4 +1,4 @@
-import { mainOverlap } from '../../src/kit/land-overlap/index.js';
+import { standsAcrossMain } from '../../src/kit/receipt-carry/across-main.js';
 /** Safe test carry from passed host-regate receipts into a release cut. */
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -168,7 +168,7 @@ export function classifyTrainPregateCarry(input: {
   const current = patches(base, head);
   if (!old || !current) return unmeasured;
   const changed = [...new Set([...old.keys(), ...current.keys()])].filter(file => old.get(file) !== current.get(file));
-  if (mainOverlap(run, receiptHead, tip)?.verdict !== 'disjoint')
+  if (!standsAcrossMain(run, 'pregate-green', receiptHead, tip).stands)
     return { kind: 'regate', why: 'Main impact requires a fresh pregate' };
   if (!changed.length) return { kind: 'same', why: 'same PR-owned diff across main merge bases' };
   // Include changes inherited from main when measuring the focused scope. Configuration, binaries

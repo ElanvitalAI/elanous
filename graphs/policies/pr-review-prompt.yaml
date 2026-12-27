@@ -17,3 +17,5 @@ new_tests_max_bytes: 120000
 referenced_context_max_files: 4
 referenced_context_max_chars_per_file: 4000
 referenced_context_max_chars: 12000
+# REVIEW-SHOWS-NEIGHBOR-FILES (#50750): minimum files opened outside the changed-file set before a passing review is not marked shallow.
+min_neighbor_files: 6

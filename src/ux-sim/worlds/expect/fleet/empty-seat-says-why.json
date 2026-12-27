@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/EMPTY-SEAT-SAYS-WHY": {
+      "expect": "green",
+      "reason": "Real placement and run-table reads name brain, room, disk and cleanup reasons; a returning brain clears its reason and unread reasons are explicit.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

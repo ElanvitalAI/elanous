@@ -542,6 +542,10 @@ export async function releasePreflight(version: string, deps: PreflightDeps = {}
   const findings: PreflightFinding[] = [];
   let exportCheck: PreflightResult['exportCheck'] = null;
   const moveHint = (id: string) => `elanous release checklist move ${id} --from ${version} --to ${next} --reason "발행 뒤 칸 — 다음 판에서 확인"`;
+  // Refuse an unsafe production source before the read-only export scan or dry-run can spend minutes there.
+  // The launch guard is a product boundary, not a late finding after expensive preflight work.
+  const launchRefusal = releaseRunLaunchRefusal({ ...deps.launchContext, sourcePath: deps.sourcePath });
+  if (launchRefusal) findings.push({ level: 'block', check: 'run-input', message: launchRefusal });
 
   // 1·2. Checklist gate simulation «at the cut» (the node and the run entry both judge after land-by) ⊕ post-publish cells.
   const schedule = (deps.schedule ?? ((v: string) => getSchedule(v, deps.releaseRunDeps?.ledgerRoot)))(version);
@@ -608,10 +612,7 @@ export async function releasePreflight(version: string, deps: PreflightDeps = {}
   // 3. The same input check `release run --dry-run` makes.
   let runPrevious: string | undefined;
   let gatePodPool: string | undefined;
-  const launchRefusal = releaseRunLaunchRefusal({ ...deps.launchContext, sourcePath: deps.sourcePath });
-  if (launchRefusal) {
-    findings.push({ level: 'block', check: 'run-input', message: launchRefusal });
-  } else {
+  if (!launchRefusal) {
     try {
       const result = await (deps.runInput ?? ((v: string) => runUnattendedRelease({ version: v, dryRun: true }, deps.releaseRunDeps ?? {})))(version);
       const input = result.input as { previousVersion?: string; gatePodPool?: string };

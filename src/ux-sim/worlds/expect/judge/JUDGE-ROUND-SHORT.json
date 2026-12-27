@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-ROUND-SHORT": {
+      "expect": "green",
+      "greenSince": "JUDGE-ROUND-SHORT",
+      "reason": "Two seeded real-body rounds prove indexed board reads, changed-row safety, signable-first continuation, and the no-yellow edge."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/EVERY-ASIDE-ABILITY-HAS-OURS-REST-U1": {
+      "expect": "green",
+      "reason": "Every Aside ability (browser/repl/selection) has a ledger row; shownAsYes is backed only by the row's own green scene — the browser row by ASIDE-DOES-WHAT-OURS-CANNOT-YET, repl and selection stay not-yes until they have one.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -31,6 +31,7 @@ async function judge(id: string, seed: number) {
   const ctx: SimWorldScenarioContext = {
     ...base, recorder: createSimWorldRecorder({ dir: join(universeRoot, 'record'), world: base.world, scenario: id, engine: base.engine, seed }),
     random: random(`${seed}:${id}`), device: (d) => { throw new Error(`no device ${d}`); },
+    readProduct: () => { throw new Error('Unexpected product read'); },
   };
   const outcome = classifySimWorldOutcome(await scenario.run(ctx));
   const row = table.entries[`machine-infra/${id}`] ?? null;

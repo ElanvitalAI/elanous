@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRID-RECIPES-REST": {
+      "expect": "green",
+      "reason": "Six single-page grid recipes (review, green, triage, authoring, implementation, research) run through the same door with pass criteria and documented PR triage order.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

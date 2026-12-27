@@ -6,9 +6,9 @@
 //    drain-proposal.
 // E1 refusals write nothing: missing measured spot-unfit reason · review date today · --until in the past · another live lease.
 // E2 a second keep extends the same lease (one lease row, new end).
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
 import { burstHostsPath, loadLeases, saveLeases } from '../../../res-graphs/burst.js';
 import { keepLease } from '../../../res-graphs/keep-lease.js';
 import { liveDeps, runSpotNode } from '../../../res-graphs/spot-workers.js';
@@ -48,7 +48,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       requestedAt: now.toISOString(), startedAt: now.toISOString(), endsAt: '2026-12-19T07:00:00Z', adopted: true }]);
     refuse({ host: 'aws3' });
     // the daily review (the guardian spot tick)
-    const graph = parse(readFileSync('graphs/triggers/guardian-spot-workers.yaml', 'utf8'));
+    const graph = readGraphFile('graphs/triggers/guardian-spot-workers.yaml');
     const recipe: string = graph.nodes.find((n: { node_id: string }) => n.node_id === graph.entry_node).recipe;
     const deps = liveDeps({ input: { vars: { stateRoot, seatState: join(stateRoot, 'seats') } } });
     const unexpected = (): never => { throw new Error('a daily review called an actuator'); };

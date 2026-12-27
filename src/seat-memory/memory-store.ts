@@ -23,6 +23,7 @@ const SEAT_ID = /^[A-Z][A-Z0-9_-]{0,63}$/;
 const SEAT_IN_PATH = /(?:^|\/)seats\/([A-Za-z][A-Za-z0-9_-]{0,63})(?:\/|$)/;
 
 export type MemoryStore =
+  | { kind: 'bot'; bot: string; label: string; dir: string; why: string }
   /** commonDir = 본부 자리 공통 층(`<기억 뿌리>/seats/_common`) — 읽기만(세션 시작 색인 앞 · memory_search 뒤). 쓰기는 자리 저장소. */
   | { kind: 'seat'; seat: string; label: string; dir: string; why: string; commonDir: string }
   | { kind: 'project'; label: string; dir: string; why: string; repo: GitRepoIdentity }
@@ -42,7 +43,8 @@ export interface GitRepoIdentity {
 export interface MemoryStoreDeps {
   env?: NodeJS.ProcessEnv;
   /** Select the private seat × repository store instead of the default seat-wide store. */
-  scope?: 'seat' | 'project-personal';
+  scope?: 'seat' | 'project-personal' | 'bot';
+  botId?: string;
   /** 기억 뿌리(시험) — 기본 `memoryStoreBaseRoot()`. */
   baseRoot?: string;
   /** 전역 사용자 저장소(시험) — 기본 `memoryRoot()`. */
@@ -124,7 +126,15 @@ export function commonMemoryDir(base: string = memoryStoreBaseRoot()): string {
   return join(base, 'seats', COMMON_MEMORY_STORE);
 }
 
+/** A bot's own notes: one folder per bot under the one memory root. Never a session's own store, so `resolveMemoryStore` does not return it. */
+export function botMemoryDir(bot: string, base: string = memoryStoreBaseRoot()): string {
+  if (typeof bot !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(bot)) throw new Error('Invalid bot id');
+  return join(base, 'bots', bot);
+}
+
 /** 기억 저장소 해석기 — 세션 시작 색인·턴 회상·memory_save 도구·CLI 가 모두 이것 하나를 쓴다. */
+export function resolveMemoryStore(cwd: string): Exclude<MemoryStore, { kind: 'bot' }>;
+export function resolveMemoryStore(cwd: string, deps: MemoryStoreDeps): MemoryStore;
 export function resolveMemoryStore(cwd: string, deps: MemoryStoreDeps = {}): MemoryStore {
   const env = deps.env ?? process.env;
   const base = () => deps.baseRoot ?? memoryStoreBaseRoot();
@@ -133,6 +143,11 @@ export function resolveMemoryStore(cwd: string, deps: MemoryStoreDeps = {}): Mem
   const seat = isolated ? null : track ?? seatFromCwd(cwd);
   // Explicit opt-in: never silently write to a broader scope when context is missing.
   const scope = deps.scope ?? env.ELANOUS_MEMORY_STORE_SCOPE ?? 'seat';
+  if (scope === 'bot') {
+    const bot = deps.botId;
+    if (!bot || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(bot)) throw new Error('Invalid bot id');
+    return { kind: 'bot', bot, label: bot, dir: join(base(), 'bots', bot), why: 'bot scope' };
+  }
   if (scope !== 'seat' && scope !== 'project-personal') throw new Error(`Unknown memory store scope: ${scope}`);
   if (scope === 'project-personal') {
     if (!seat) throw new Error('project-personal memory requires a seat');

@@ -17,6 +17,8 @@ import { DESKTOP_PANE_ID } from '../maturity/desktop-overview.js';
 import { DESKTOP_PANE_FRAME_CHARS, type DesktopPaneHandoff } from '../maturity/desktop-pane-handoff.js';
 import { MsgStore } from '../msg/msg-store.js';
 import { defaultMsgStorePath } from '../msg/msg-path.js';
+import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
+import { isWorkerState, type WorkerState } from '../worker/contract.js';
 import type { OverviewChild, PaneEventFacts } from '../maturity/desktop-overview.js';
 
 /** The workspace name a desktop pane's emitter reports (frames from any other ws are not desktop panes). */
@@ -30,11 +32,28 @@ export interface PaneEventRecord {
   children: Map<string, OverviewChild>;
 }
 
+export function paneEventToWorkerState(event: Pick<PaneEventFacts, 'state' | 'code' | 'reason'>): WorkerState | undefined {
+  switch (event.code) {
+    case 'STALLED': return 'stalled';
+    case 'WAITING_APPROVAL': case 'WAITING_REPLY': return 'needs-approval';
+    case 'BLOCKED': return event.reason === 'PROVIDER_ERROR' ? 'failed' : 'needs-approval';
+    case 'EXITED': return 'done';
+  }
+  if (event.state === 'waiting-input' || event.state === 'blocked') return 'needs-approval';
+  if (event.state === 'exited') return 'done';
+  if (isWorkerState(event.state)) return event.state;
+  return undefined;
+}
+
 export class DesktopPaneEventStore {
   private readonly panes = new Map<string, PaneEventRecord>();
   private readonly lastSeq = new Map<string, number>();
   /** childrenKept = graphs/policies/desktop-overview.yaml panes.children_kept. */
-  constructor(private readonly childrenKept: number, private readonly messagePath = defaultMsgStorePath()) {}
+  constructor(
+    private readonly childrenKept: number,
+    private readonly messagePath = defaultMsgStorePath(),
+    private readonly watchStore?: Pick<WorkerRegistryStore, 'appendEvent'>,
+  ) {}
 
   /** Apply one decoded frame. Returns false for a frame that is not for a desktop pane, or out of order. */
   apply(raw: unknown): boolean {
@@ -53,8 +72,23 @@ export class DesktopPaneEventStore {
       void import('./pane-world-actor.js').then(m => m.heartbeatDesktopPaneQuietly(frame.pane!, e)).catch(() => { /* best-effort */ });
       record.released = false;
       record.event = { state: e.state, ...(e.code ? { code: e.code } : {}), ...(e.reason ? { reason: e.reason } : {}), ...((e.message ?? e.detail) ? { message: e.message ?? e.detail } : {}), at: frame.at };
+      this.watchStore?.appendEvent({
+        workerId: `pane:desktop/${frame.pane}`,
+        type: 'state',
+        toState: paneEventToWorkerState(e) ?? null,
+        paneId: frame.pane,
+        eventId: `${frame.sid}:${frame.seq}`,
+        detail: e.code ?? e.reason ?? e.message ?? e.detail ?? e.state,
+      });
     } else if (e.kind === 'release') {
       record.released = true;
+      this.watchStore?.appendEvent({
+        workerId: `pane:desktop/${frame.pane}`,
+        type: 'stopped',
+        toState: 'done',
+        paneId: frame.pane,
+        eventId: `${frame.sid}:${frame.seq}`,
+      });
     } else if (e.kind === 'child') {
       if (e.action === 'end') {
         const known = record.children.get(e.id);
@@ -71,6 +105,21 @@ export class DesktopPaneEventStore {
         record.children.set(e.id, next);
         while (record.children.size > this.childrenKept) record.children.delete(record.children.keys().next().value!);
       }
+      this.watchStore?.appendEvent({
+        workerId: `pane:desktop/${frame.pane}`,
+        type: 'output',
+        paneId: frame.pane,
+        eventId: `${frame.sid}:${frame.seq}`,
+        detail: JSON.stringify({ kind: 'child', id: e.id, action: e.action ?? 'update', state: e.state ?? null }),
+      });
+    } else {
+      this.watchStore?.appendEvent({
+        workerId: `pane:desktop/${frame.pane}`,
+        type: 'output',
+        paneId: frame.pane,
+        eventId: `${frame.sid}:${frame.seq}`,
+        detail: e.kind,
+      });
     }
     return true;
   }
@@ -142,6 +191,7 @@ export function ensureDesktopPaneEventHost(
   childrenKept: number,
   activePanes: () => readonly string[] = () => [],
   socketPath = desktopPaneEventSocketPath(instanceRoot),
+  watchStore?: Pick<WorkerRegistryStore, 'appendEvent'>,
 ): string | null {
   if (host) return host.socketPath;
   try {
@@ -151,7 +201,7 @@ export function ensureDesktopPaneEventHost(
     debug.log('desktop.overview', 'events-host-path-error', { socketPath, error: String(error) });
     return null;
   }
-  const store = new DesktopPaneEventStore(childrenKept, join(instanceRoot, 'msg', 'messages.db'));
+  const store = new DesktopPaneEventStore(childrenKept, join(instanceRoot, 'msg', 'messages.db'), watchStore);
   const server = createServer((socket) => {
     socket.setEncoding('utf8');
     let buffered = '';

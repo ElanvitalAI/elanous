@@ -5,7 +5,7 @@
 //    shared a config dir or fought over one port, and a red was the neighbour's fault.
 // A: allocateSimIsolation hands every run
 //      stateRoot   <parent>/<runId>/state   — ELANOUS_STATE_DIR · the kernel's test root
-//      configDir   <parent>/<runId>/config  — ELANOUS_CONFIG_DIR (never the operator's config)
+//      configDir   <parent>/<runId>/config  — passed explicitly to the runner (never the operator's config)
 //      tmpDir      <parent>/<runId>/tmp     — TMPDIR (a read-only sandbox view still lets a scene mkdtemp)
 //      ports       a block of `port_block` ports claimed by an O_EXCL lock file per slot (host-wide), each port test-bound
 //    and `env()` — the variables a scene, child process or sandbox runner reads (simkitPorts() below). release() drops the lock.
@@ -19,7 +19,6 @@ import type { SimKitIsolationPolicy } from './policy.js';
 
 export const SIMKIT_ENV = {
   stateDir: 'ELANOUS_STATE_DIR',
-  configDir: 'ELANOUS_CONFIG_DIR',
   portBase: 'ELANOUS_SIMKIT_PORT_BASE',
   portCount: 'ELANOUS_SIMKIT_PORT_COUNT',
   runId: 'ELANOUS_SIMKIT_RUN_ID',
@@ -114,7 +113,7 @@ export async function allocateSimIsolation(runId: string, parent: string, policy
     let released = false;
     return {
       runId, root, stateRoot, configDir, tmpDir, slot, ports,
-      env: () => ({ [SIMKIT_ENV.stateDir]: stateRoot, [SIMKIT_ENV.configDir]: configDir, [SIMKIT_ENV.portBase]: String(ports[0]),
+      env: () => ({ [SIMKIT_ENV.stateDir]: stateRoot, [SIMKIT_ENV.portBase]: String(ports[0]),
         [SIMKIT_ENV.portCount]: String(ports.length), [SIMKIT_ENV.runId]: runId, [SIMKIT_ENV.tmpDir]: tmpDir }),
       release: () => { if (!released) { released = true; rmSync(lockFile, { force: true }); } },
     };

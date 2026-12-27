@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49300-PROOF": {
+      "expect": "green",
+      "reason": "The full-tree isolation gate passes and the landing tick admits only a simulated same-head green receipt.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/FU-EDGE-CELL-MEASURED-ON-ANY-SERVER-E1": {
+      "expect": "green",
+      "greenSince": "FU-EDGE-CELL-MEASURED-ON-ANY-SERVER-E1",
+      "reason": "Repeated edits to a landing line or scene each rerun the full cell-proof measurement via the shipped CLI entry point, unrelated main changes rerun only main, and unmeasurable cases explain why."
+    }
+  }
+}

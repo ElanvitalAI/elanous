@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57099-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "PR #57099 repairs scripts/ci-public-export-import-gate.ts to fall back to git archive when git worktree add cannot write .git/worktrees, keeps FU-EDGE-PUBLIC-TREE-IMPORT-BEFORE-LAND-C1 green, and clears train proofOnly."
+    }
+  }
+}

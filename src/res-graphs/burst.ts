@@ -19,8 +19,10 @@ import { loadDrainStopPolicy } from './vm-actuator-one.js';
  *  no longer holds, from an office literal list; each run started a paid VM, waited for an ssh that never came and stopped it):
  *  the burst pool = the GUARDIAN host registry's active hosts with role burst (kit/resource-facts · graphs/policies/host-registry.yaml).
  *  Unreadable registry → [] (no burst run is ever started on a guess). */
-export function burstPoolHosts(read: () => ReadonlyArray<{ host: string; roles: readonly string[]; state?: string }> = () =>
-  (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).resourceFacts().hosts): string[] {
+export function burstPoolHosts(read: () => ReadonlyArray<{ host: string; roles: readonly string[]; state?: string }> = () => {
+  const f = (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).resourceFacts({ allowFallback: false });
+  return f.registryRead === false ? [] : f.hosts;
+}): string[] {
   try { return read().filter(f => f.roles.includes('burst') && (f.state ?? 'active') === 'active').map(f => f.host); } catch { return []; }
 }
 export const READY_MAX_AGE_DAYS = 7;
@@ -305,8 +307,11 @@ export function dueLeases(root: string, now: Date, drainStop: { maxAttempts: num
     || (a.d.action === 'activate' && b.d.action === 'activate' ? Date.parse(b.d.lease.requestedAt) - Date.parse(a.d.lease.requestedAt) : a.i - b.i)).map(x => x.d);
 }
 
+/** The RES remeasurement bucket shared by retrying drains and host-load polls. */
+export function resTickBucket(now: Date): number { return Math.floor(now.getTime() / 300_000); }
+
 export function dueKey(due: DueAction[], now: Date): string {
-  const bucket = Math.floor(now.getTime() / 300_000);
+  const bucket = resTickBucket(now);
   return due.map(d => `${d.action}:${d.lease.id}${d.action === 'drain' && d.why === 'draining' ? `@${bucket}` : ''}`).join(',');
 }
 

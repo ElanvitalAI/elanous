@@ -6,6 +6,7 @@ import { runDesktopDailyRegression, type DailyDeps } from '../../../land-graph/d
 import { readTriggerDecl } from '../../../loops/trigger-declaration.js';
 import { cellDoor, draftContractAtDoor } from '../../../release-loop/checklist.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import { recordedMenu } from './desktop-menu-recording.js';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../../..');
 
@@ -49,7 +50,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             const fail =
               (request.os === 'win32' && request.flow === 'chat-turn') ||
               (request.os === 'darwin' && request.flow === 'auto-update');
-            return { ok: !fail, frame: fail ? 'unexpected-frame' : `ok:${request.os}:${request.flow}` };
+            return { ok: !fail, frame: fail ? 'unexpected-frame' : `ok:${request.os}:${request.flow}`,
+              ...(request.step.do === 'menu' ? { menuEntries: recordedMenu(request.os) } : {}) };
           });
         },
         handoff: async (_board, cell) => {

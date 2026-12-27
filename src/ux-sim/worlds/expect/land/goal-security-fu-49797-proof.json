@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49797-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The path-scored review is documented; the guardian renewal path respects denied approval and handles a synthetic secret without exposing it to cards or renewal rows."
+    }
+  }
+}

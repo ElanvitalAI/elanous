@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CHANGED-PR-KEEPS-THE-OPEN-LIST
+    module: src/ux-sim/sim-world/supervisors/changed-pr-keeps-the-open-list.ts

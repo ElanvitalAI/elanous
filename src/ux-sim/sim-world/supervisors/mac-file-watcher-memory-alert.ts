@@ -40,8 +40,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let result = cycle();
     assert.equal(mails().length, 1);
     assert.equal(mails()[0]?.body, '[File watcher memory] mac: fseventsd top MEM 9.00 GB exceeds 8 GB. Uptime: up 4 days');
-    assert.equal(result.failed.includes('unreadable-mac:file-watcher-unreadable'), true);
+    assert.equal(result.failed.includes('unreadable-mac:file-watcher-unreadable'), false);
     assert.equal(rows.some(row => row.kind === 'file-watcher-memory' && row.host === 'unreadable-mac' && row.outcome === 'unreadable'), true);
+    assert.equal(rows.some(row => row.kind === 'playbook-done' && row.ok === true), true);
     cycle(); assert.equal(mails().length, 1);
     gb = null; cycle(); assert.equal(mails().length, 1);
     gb = 9; cycle(); assert.equal(mails().length, 1);
@@ -50,7 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.deepEqual(probes, Array(6).fill(['mac', 'unreadable-mac']).flat());
     assert.deepEqual(doors, []);
     assert.deepEqual(health, []);
-    assert.equal(result.failed.includes('unreadable-mac:file-watcher-unreadable'), true);
+    assert.equal(result.failed.includes('unreadable-mac:file-watcher-unreadable'), false);
     ctx.recorder.event('file-watcher-alert', { alerts: mails().length, probes, failed: result.failed });
     return { ok: true };
   },

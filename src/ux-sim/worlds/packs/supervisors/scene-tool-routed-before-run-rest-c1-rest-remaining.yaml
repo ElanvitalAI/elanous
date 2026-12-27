@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCENE-TOOL-ROUTED-BEFORE-RUN-REST-C1-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/scene-tool-routed-before-run-rest-c1-rest-remaining.ts

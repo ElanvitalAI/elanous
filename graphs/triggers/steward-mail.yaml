@@ -6,18 +6,24 @@
 # agent's tick runs that same sorting tick (block table A–D ⊕ verdict rows ⊕ KPI file) on its own cadence and then judges the
 # queue — same trigger id, no second resident. KPI-OWNERS (D18): a from_agent shim is owned by its agent (steward-mail keeps its
 # KPIs · was the guardian's supervises: row).
-graph_id: steward-mail
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: steward-mail
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 loop:
   from_agent: steward-mail
-entry_node: tick
-terminal_nodes: [done, failed]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:steward-mail-agent-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

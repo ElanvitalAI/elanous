@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-5788C7ECD394302009A2-1329": {
+      "expect": "green",
+      "greenSince": "2026-12-27 FU-RECOVERY-5788C7ECD394302009A2-1329",
+      "reason": "A replacement after a failed first capsule retains the pane's explicit stalled decision."
+    }
+  }
+}

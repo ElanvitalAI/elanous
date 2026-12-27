@@ -65,7 +65,8 @@ export function mermaidCardClassName(dark: boolean, theme: MermaidTheme): string
   return `${frame} ${dark && theme !== 'dark' ? 'border-gray-200 bg-white text-gray-900 [color-scheme:light]' : 'border-border bg-muted/20'}`;
 }
 
-export async function renderMermaidSvg(id: string, source: string, theme: MermaidTheme): Promise<string> {
+/** `more`: a caller that shows the drawing as an image has no page fonts and no HTML in it. */
+export async function renderMermaidSvg(id: string, source: string, theme: MermaidTheme, more: { fontFamily?: string; htmlLabels?: boolean; gantt?: { useWidth: number } } = {}): Promise<string> {
   const job = renderQueue.then(async () => {
     const mermaid = await loadMermaid();
     mermaid.initialize({
@@ -73,6 +74,7 @@ export async function renderMermaidSvg(id: string, source: string, theme: Mermai
       securityLevel: 'strict',
       theme,
       fontFamily: 'inherit',
+      ...more,
     });
     try {
       const { svg } = await mermaid.render(id, source);

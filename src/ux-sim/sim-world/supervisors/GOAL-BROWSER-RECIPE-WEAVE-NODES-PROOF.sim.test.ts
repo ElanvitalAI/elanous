@@ -11,7 +11,7 @@ afterEach(() => { for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive:
 test.each(['GOAL-BROWSER-RECIPE-WEAVE-NODES-PROOF'])('%s is green', async id => {
   const parent = mkdtempSync(join(isInsideOpsRoot(tmpdir()) ? process.cwd() : tmpdir(), 'browser-recipe-weave-'));
   tempDirs.push(parent);
-  const result = await runSimKit({ ref: `supervisors/${id}`, onlyScenes: [id], seeds: [1, 2], engine: 'graph', isolate: 'inline', parent,
+  const result = await runSimKit({ ref: `supervisors/${id}`, onlyScenes: [id], seeds: [1, 2, 3, 4, 5], engine: 'graph', isolate: 'inline', parent,
     publish: () => null, sourceHead: null, isolationDeps: { lockParent: parent, portFree: async () => true } });
   expect(result.receipt.why).toEqual([]);
   expect(result.receipt.verdict).toBe('green');

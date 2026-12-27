@@ -22,12 +22,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const pr = 47000 + i;
       const id = `QUEUE-${pr}`;
       const head = pr.toString(16).padStart(40, 'a');
-      board.items.push({ id, title: id, owner: 'SIM-H-01', status: 'yellow', evidence: `#${pr} merged`,
+      const testProof = { kind: 'test', ref: 'src/f.test.ts', status: 'exists' } as const;
+      const eventProof = { kind: 'synthetic', ref: 'bun test src/f.test.ts', status: 'exists' } as const;
+      board.items.push({ id, title: id, owner: 'SIM-H-01', status: 'yellow', evidence: `#${pr} merged\nE4 test 층 — runId ${id} · 칸 ${id} · 명령: bun test src/f.test.ts · rc 0`,
+        contract: { contract: 'goal-contract@1',
+          core: [{ id: 'C1', claim: `The focused test for ${pr} passes`, security4: 'none', proof: testProof }],
+          edges: [{ id: 'E1', case: `The focused test for ${pr} fails`, expect: 'pinned', proof: testProof }],
+          universe: [{ id: 'U1', universe: 'test', event: `The focused test for ${pr} runs`, proof: eventProof }] },
         doneCriterion: i === 0 ? 'eln sim run judge/JUDGE-READ-CELL-ONCE-PER-TICK' : 'focused tests pass on the landed head',
         updatedBy: 'SIM-H-01', updatedAt: '2026-12-16T00:00:00Z' });
       facts.set(pr, { pr, merged: true, landedHead: head, files: ['src/f.ts', 'src/f.test.ts'], securityFindings: [],
-        binding: { declared: [id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] },
-        receipt: { head, dir: `PREGATE-GREEN/${pr}-aaaaaaaaaaaa-host`, focusedFiles: 1, focused: { pass: 9, fail: 0 }, grade: 'L2', focusedExit: 0 } });
+        binding: { declared: [id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] }, reviewCoreClear: true, securityClear: true,
+        receipt: { head, dir: `PREGATE-GREEN/${pr}-aaaaaaaaaaaa-host`, focusedFiles: 1, focused: { pass: 9, fail: 0 }, grade: 'L2', focusedExit: 0, focusedList: i === 0 ? ['src/f.ts'] : ['src/f.test.ts'] } });
     }
     writeFileSync(path, JSON.stringify(board));
     let parses = 0;

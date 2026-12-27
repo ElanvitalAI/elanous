@@ -67,6 +67,13 @@ function fixture(text = question, overrides: { max?: number; configMax?: number;
 
 afterEach(() => mock.restore());
 
+test('brain context window is forwarded on the ACP session update', async () => {
+  const f = fixture();
+  await f.runTurn();
+  f.calls[0]!.callbacks!.onContextWindow!({ used: 4200, size: 10000 }); // 출처: 내부 문서 `SIMKIT` §4 — synthetic ACP occupancy
+  expect(f.updates.map(entry => entry.update)).toContainEqual({ sessionUpdate: 'usage_update', used: 4200, size: 10000 }); // 출처: 내부 문서 `SIMKIT` §4 — independent expected update
+});
+
 test('provisional research text is replaced by an explicitly marked final answer', async () => {
   const f = fixture('최근 채권 금리 분석');
   await f.runTurn();
@@ -100,7 +107,7 @@ test('supplemented synthesis replaces provisional text without exposing the supp
   await callbacks.onTurnComplete?.([{ role: 'assistant', content: 'Open the Apple site. Unverified.\n\nInternal verification.' }]);
   expect(f.pushes).toEqual(['Open the Apple site. ']);
   expect(f.metaPushes).toEqual([{ text: 'Open the Apple site. Unverified.', meta: { elanous: { textOperation: 'replace' } } }]);
-  expect(f.persisted).toEqual(['Open the Apple site. Unverified.\n\nInternal verification.']);
+  expect(f.persisted).toEqual(['Open the Apple site. Unverified.']);
 });
 
 test('user config parses a positive fact budget and falls back to six for malformed values', () => {
@@ -256,6 +263,21 @@ test('real core turn caps repeated search requests and synthesizes from returned
     testFakeLlmProvider.defaultModel = fakeModel;
   }
 }, 30_000);
+
+test('a follow-up question goes behind the answer once, and the check notes are not saved between them', async () => {
+  for (const answer of ['근거입니다.', '근거입니다.\n더 찾아볼까요?']) {
+    const f = fixture();
+    await f.runTurn();
+    const ctx = f.calls[0]!, finalText = `${answer}\n\n검증 명령: x`;
+    for (let i = 0; i < 6; i++) await ctx.dispatchTool('WebSearch', {});
+    ctx.callbacks?.onFinalAnswerSupplement?.({ answer, supplement: '검증 명령: x', finalText });
+    await ctx.callbacks?.onTurnComplete?.([{ role: 'assistant', content: finalText }]);
+    expect(f.persisted).toEqual(['근거입니다.\n더 찾아볼까요?']);
+    const shown = JSON.stringify([f.pushes, f.metaPushes]);
+    expect(shown).not.toContain('검증 명령');
+    expect(shown.split('더 찾아볼까요?')).toHaveLength(2);
+  }
+});
 
 test('budget followup targets last assistant rather than trailing tool result', async () => {
   const f = fixture();

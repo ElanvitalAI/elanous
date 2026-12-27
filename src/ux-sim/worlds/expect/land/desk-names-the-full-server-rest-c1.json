@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DESK-NAMES-THE-FULL-SERVER-REST-C1": {
+      "expect": "green",
+      "reason": "The shipped desk command names each fitting full server with used and total seats.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

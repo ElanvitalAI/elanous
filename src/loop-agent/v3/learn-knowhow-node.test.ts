@@ -93,7 +93,7 @@ describe('KNOWHOW-SWEEP-INTO-LEARN-NODE', () => {
       '  - { from: learn, on: outcome, map: { ok: done } }',
     ].join('\n'), 'utf8');
 
-    const run = await runGraph(graphPath, {
+    const run = await runGraph(graphPath, { madeByUs: true,
       input: { stateDir: dir },
       deps: {
         root: join(dir, 'runs'),

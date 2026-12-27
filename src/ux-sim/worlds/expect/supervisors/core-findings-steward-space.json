@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-STEWARD-SPACE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 CORE-FINDINGS-STEWARD-SPACE",
+      "reason": "Board walk, rebuild reconciliation, and voice controls use their real entry paths."
+    }
+  }
+}

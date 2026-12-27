@@ -20,12 +20,12 @@ const mailRepair: SimWorldScenario = {
     // MACHINE-MAIL-NOT-CELL: the LAND-GRAPH incident itself is a lane event (no cell) — the 200-char title ⊕ full-claim boundary is kept
     // on the path that still files a goal: a person (OP) relaying the same repair request
     const mail = { id: 371955, from: 'OP', kind: 'request', body };
-    let acked = false;
+    let acked = false; let replies = 0;
     const filed: { cell: string; title: string; body: string; claim?: string }[] = [];
 
     const port = ctx.recorder.wrapSeams({
       unread: () => acked ? [] : [mail],
-      reply: () => {},
+      reply: () => { replies++; },
       ack: () => { acked = true; },
       fileGoal: (cell: string, title: string, _owner: string, _mail: number, original: string, claim?: string) => {
         filed.push({ cell, title, body: original, claim });
@@ -36,14 +36,9 @@ const mailRepair: SimWorldScenario = {
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
 
-    const [goal] = filed;
-    const rows = readRx(prescriptionsPath(ctx.universeRoot, organ.id));
-    if (!acked || filed.length !== 1 || goal?.cell !== 'TC-MAIL-371955' ||
-        !rows.some(row => row.actor === 'DSP' && row.status === 'verified')) {
-      return { ok: false, diff: 'Expected one acknowledged DSP delegation' };
-    }
-    if (goal.body !== body || goal.title.length !== 200 || goal.claim !== `[OP mail#371955] ${body}`) {
-      return { ok: false, reason: 'truncated-repair-instruction', diff: `Fleet goal claim: ${goal.claim ?? goal.title}` };
+    const rows = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).filter(row => row.id === 'tc:mail#371955');
+    if (acked || replies || filed.length || rows.length !== 1 || rows[0]?.actor !== 'DSP' || rows[0]?.status !== 'open' || !rows[0]?.why?.includes('cause not known')) {
+      return { ok: false, diff: 'Expected unread mail and one open DSP row without a cell or reply' };
     }
     return { ok: true };
   },

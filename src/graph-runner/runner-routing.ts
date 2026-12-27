@@ -207,19 +207,21 @@ export function fanOutGraphSource(source: string, graph: GraphTemplateSpec, bran
     const loweredInput = loweredBranch?.input && typeof loweredBranch.input === 'object' && !Array.isArray(loweredBranch.input)
       ? loweredBranch.input as Record<string, unknown> : undefined;
     const mapItem = loweredInput?.__graphV2MapItem;
-    if (!sourceMapNode || !mapItem) throw new Error(`cannot reconstruct lowered static map branch: ${branchNode}`);
-    const { map: _map, ...branchSource } = sourceMapNode;
-    const priorWith = branchSource.with && typeof branchSource.with === 'object' && !Array.isArray(branchSource.with)
-      ? branchSource.with as Record<string, unknown> : {};
-    // The selected branch binds its item from branchParentOutputs; unrelated parent nodes would be
-    // revalidated without their edges in this child graph (and unit exit maps would falsely fail).
-    document.nodes = [{ ...branchSource, id: branchNode, with: { ...priorWith, __graphV2MapItem: mapItem } }];
+    const directNode = sourceNodes.find((entry) => entry.id === branchNode);
+    if (directNode) {
+      const { needs: _needs, ...branchSource } = directNode;
+      document.nodes = [branchSource];
+    } else {
+      if (!sourceMapNode || !mapItem) throw new Error(`cannot reconstruct lowered static map branch: ${branchNode}`);
+      const { map: _map, ...branchSource } = sourceMapNode;
+      const priorWith = branchSource.with && typeof branchSource.with === 'object' && !Array.isArray(branchSource.with)
+        ? branchSource.with as Record<string, unknown> : {};
+      // A lowered map branch binds its item from the parent outputs.
+      document.nodes = [{ ...branchSource, id: branchNode, with: { ...priorWith, __graphV2MapItem: mapItem } }];
+    }
     document.entry = branchNode;
   } else {
     document.entry_node = branchNode;
-    if (document.unit && typeof document.unit === 'object' && !Array.isArray(document.unit)) {
-      document.unit = { ...document.unit, entries: [branchNode] };
-    }
     if (Array.isArray(document.nodes)) {
       document.nodes = document.nodes.map((entry) => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
@@ -227,6 +229,10 @@ export function fanOutGraphSource(source: string, graph: GraphTemplateSpec, bran
         return node;
       });
     }
+  }
+  // The branch is the only way into its own run, in both forms of the text.
+  if (document.unit && typeof document.unit === 'object' && !Array.isArray(document.unit)) {
+    document.unit = { ...document.unit, entries: [branchNode] };
   }
   const childNodeIds = new Set((Array.isArray(document.nodes) ? document.nodes : []).flatMap((entry) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];

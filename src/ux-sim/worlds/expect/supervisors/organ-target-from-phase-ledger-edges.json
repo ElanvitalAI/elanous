@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORGAN-TARGET-FROM-PHASE-LEDGER-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-25 ORGAN-TARGET-FROM-PHASE-LEDGER-EDGES",
+      "reason": "Real BRD ticks via runCoordinatorTickCli fall back to YAML target on missing/expired/corrupted phase ledgers, dedup consumer mail, and never write outside stateRoot."
+    }
+  }
+}

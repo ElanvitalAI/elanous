@@ -5,13 +5,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isInsideOpsRoot } from '../../instance/test-write-guard.js';
 import { join } from 'node:path';
-import { readLedger, loadFleetConductorPolicy, nodeHarvest, nodeReport, type ConductorPorts } from './graph-nodes.js';
+import { readLedger, loadFleetConductorPolicy, nodePrBook, nodeReport, type ConductorPorts } from './graph-nodes.js';
 import { sweepProposals } from './foreign-pr.js';
 import { proposalProof } from '../../ux-sim/sim-world/fleet/fleet-proposal-adopt.js';
 
 const testRoot = () => mkdtempSync(join(isInsideOpsRoot(tmpdir()) ? process.cwd() : tmpdir(), 'proposal-'));
 
-test('harvest closes an abandoned proposal and reports it', () => {
+test('harvest closes an abandoned proposal and reports it', async () => {
   const root = testRoot();
   try {
     const closed: number[] = [];
@@ -22,15 +22,15 @@ test('harvest closes an abandoned proposal and reports it', () => {
       closeProposal: (pr: number) => { closed.push(pr); return true; },
     } as unknown as ConductorPorts;
     const d = { dir: join(root, 'agents', 'fleet'), now: new Date('2026-12-16T00:00:00Z'), runId: 'test', policy: loadFleetConductorPolicy(), ports };
-    nodeHarvest(d);
+    await nodePrBook(d);
     expect(closed).toEqual([11]);
     expect(nodeReport(d).proposals).toMatchObject({ 'closed-stale': 1, open: 0 });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('proposal guards, handoff, stale cleanup and landing across ticks', () => {
+test('proposal guards, handoff, stale cleanup and landing across ticks', async () => {
   const root = testRoot();
-  try { expect(proposalProof(root).filter(c => !c.ok)).toEqual([]); }
+  try { expect((await proposalProof(root)).filter(c => !c.ok)).toEqual([]); }
   finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -57,16 +57,16 @@ test('refused adoption refreshes owner head on every review retry', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('existing foreign pregate stays verify-only after adoption', () => {
+test('existing foreign pregate stays verify-only after adoption', async () => {
   const root = testRoot();
   try {
-    proposalProof(root);
+    await proposalProof(root);
     const ledger = readLedger({ dir: join(root, 'loop-agents', 'fleet-conductor') });
     expect(ledger.pregates[1]).toMatchObject({ state: 'queued', verifyOnly: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('real Git keeps both sides of a moved stack and refuses an intermediate parent push', () => {
+test('real Git keeps both sides of a moved stack and refuses an intermediate parent push', async () => {
   const root = mkdtempSync(join(tmpdir(), 'stack-git-'));
   try {
     const git = (args: string[], env = process.env) => spawnSync('git', args, { cwd: root, encoding: 'utf8',
@@ -105,10 +105,10 @@ test('real Git keeps both sides of a moved stack and refuses an intermediate par
       closeProposal: () => true, deltaReview: () => true,
     } as unknown as ConductorPorts;
     const dir = join(root, 'conductor');
-    nodeHarvest({ dir, policy, ports, now: new Date('2026-12-16'), runId: 'git' });
+    await nodePrBook({ dir, policy, ports, now: new Date('2026-12-16'), runId: 'git' });
     expect(run('show', '-s', '--format=%P', 'work')).toBe(parent + ' ' + draft);
     expect(readLedger({ dir }).proposalSweep?.rows[2]?.why).toBe('pushing');
-    nodeHarvest({ dir, policy, ports, now: new Date('2026-12-17'), runId: 'restart' });
+    await nodePrBook({ dir, policy, ports, now: new Date('2026-12-17'), runId: 'restart' });
     expect(pushes).toBe(1);
     expect(readLedger({ dir }).proposalSweep?.rows[2]?.adopted).toBe(true);
     const next = run('commit-tree', tree, '-p', 'work', '-m', 'next');

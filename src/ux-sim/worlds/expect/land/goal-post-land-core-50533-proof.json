@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-50533-PROOF": {
+      "expect": "green",
+      "reason": "A deadline inside merge hint retrieval propagates and releases the snapshot lock for a retry.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

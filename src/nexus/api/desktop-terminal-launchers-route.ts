@@ -16,6 +16,7 @@ import {
   type DesktopTerminalLauncherStatus,
   type DesktopTerminalLaunchers,
 } from '../../maturity/desktop-terminal-launchers.js';
+import type { SshHost } from '../../maturity/ssh-launchers.js';
 
 export { DESKTOP_TERMINAL_LAUNCHERS_PATH, DESKTOP_TERMINAL_STATUS_PATH } from '../../maturity/desktop-terminal-launchers.js';
 
@@ -56,10 +57,13 @@ export interface DesktopTerminalLaunchersDeps {
   readonly agyOptions?: ResolveAcpBinPathOpts;
   /** DESKTOP-SPLIT-AGENT-PICK — launcher id → signed in (launcherSignIn). Absent or failing = not known (null). */
   readonly signIn?: () => Promise<Readonly<Record<string, boolean | null>>>;
+  /** SSH-TERMINAL-ONE-PRESS — the computers a terminal can open on (names only). Absent or failing = none. */
+  readonly sshHosts?: () => Promise<readonly SshHost[]>;
 }
 
 export interface DesktopTerminalLaunchersBody {
   readonly launchers: DesktopTerminalLauncherStatus[];
+  readonly sshHosts: readonly SshHost[];
 }
 
 export async function handleDesktopTerminalLaunchers(req: Request, deps: DesktopTerminalLaunchersDeps): Promise<Response> {
@@ -69,6 +73,10 @@ export async function handleDesktopTerminalLaunchers(req: Request, deps: Desktop
   try { policy = deps.policy(); } catch (error) {
     return Response.json({ error: 'policy-unreadable', reason: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }
+  const asked = Promise.resolve().then(() => deps.sshHosts?.() ?? []).catch((error: unknown) => {
+    debug.log('desktop.ssh-hosts', 'unread', { reason: String(error).slice(0, 200) });
+    return [] as readonly SshHost[];
+  });
   let signIn: Readonly<Record<string, boolean | null>> = {};
   try { signIn = (await deps.signIn?.()) ?? {}; } catch { signIn = {}; }
   let agy: Awaited<ReturnType<typeof resolveDesktopAgy>> | undefined;
@@ -83,7 +91,7 @@ export async function handleDesktopTerminalLaunchers(req: Request, deps: Desktop
       resolvedPath: agy?.resolvedPath ?? null,
       ...(agy?.gatekeeperHeld && launcher.gatekeeperMessage ? { blockedReason: launcher.gatekeeperMessage } : {}),
     } : launcher);
-  const body: DesktopTerminalLaunchersBody = { launchers };
+  const body: DesktopTerminalLaunchersBody = { launchers, sshHosts: await asked };
   return Response.json(body, { headers: { 'cache-control': 'no-store' } });
 }
 

@@ -23,7 +23,7 @@ async function runHqStateHubV1(ctx: SimWorldScenarioContext) {
   }
   const feed = join(root, 'cos/intake.jsonl');
   writeFileSync(feed, '{"at":1}\n');
-  const env: NodeJS.ProcessEnv = { HOME: home, PATH: process.env.PATH, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_HQ_GATE_URL: '' };
+  const env: NodeJS.ProcessEnv = { HOME: home, PATH: process.env.PATH, NODE_ENV: 'test', ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_HQ_GATE_URL: '' };
 
   const host = Bun.spawn([process.execPath, '-e', `
     import { handleHqQuery } from './src/kit/hq-query-gate/serve.ts';

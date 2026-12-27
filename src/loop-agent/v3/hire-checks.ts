@@ -5,7 +5,7 @@
 // 세 얼굴: 관측 = HireCheckReport (check id · path · message per issue) — the wizard shows it under the preview ·
 //          판단 근거 = lintAgentYaml ⊕ the template's own cap ⊕ the bundle's file set ⊕ lowerGraphV2 ·
 //          수복과 인계 = a failed check keeps [고용] disabled with the reason; nothing is written outside the scratch dir.
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';

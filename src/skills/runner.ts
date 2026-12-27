@@ -4,7 +4,6 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // substitute template variables, and run them through the selected LLM provider.
 
 import { debug } from '../debug/log.js';
-import { atLeast } from '../worker/work-limits.js';
 import type { SkillTier } from './skill-tier.js';
 import { randomUUID } from 'node:crypto';
 import { recordSkillRunSafe, type SkillRun } from './skill-feedback.js';
@@ -1575,7 +1574,7 @@ async function executeSkillUnrecorded(
     const r = await dispatchBash(toolArgs, {
       cwd: manifest.skillDir,
       shell: manifest.shell,
-      defaultTimeoutMs: manifest.bashTimeoutMs && atLeast(manifest.bashTimeoutMs / 1000, 'command_default_sec') * 1000,
+      defaultTimeoutMs: manifest.bashTimeoutMs,
       signal: opts.signal,
     });
     const persisted = await persistToolOutputPreview(r.output, {

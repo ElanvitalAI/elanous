@@ -17,22 +17,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const port = ctx.recorder.wrapSeams({
       unread: () => [mail, other],
       reply: (_to: string, _from: string, _body: string, id: number) => { replies.push(id); },
-      ack: (_address: string, id: number, options?: { seenRequired?: boolean }) => { if (options?.seenRequired) seen.push(id); },
+      ack: (_address: string, id: number, options?: { seenRequired?: boolean }) => { seen.push(id); },
       fileGoal: (id: string, _title: string, owner: string, source: number, goalBody: string, claim: string) => { goals.push({ id, owner, source, body: goalBody, claim }); return id; },
     });
     const now = new Date('2026-12-16T12:00:00Z');
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    const goal = goals.find(g => g.source === mail.id);
-    const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === 'tc:mail#403762');
-    if (goals.length !== 2 || replies.filter(id => id === mail.id).length !== 1 || !seen.includes(mail.id) ||
-        goal?.id !== 'TC-MAIL-403762' || goal.owner !== 'TC' || goal.claim !== `[HAND-02 mail#403762] ${body}` ||
-        row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'verified')
-      return { ok: false, diff: 'mail delegation or idempotency failed' };
-    const guidance = goal.body.slice(body.length);
-    if (!goal.body.startsWith(body + '\n\n') || !['OP', 'HAND-02', '재개', '중단', '다른 방법', '봉인', 'RED', '권한', '30분', '24시간', 'wip-keep/', 'SHA', '읽기', '복사', '미결'].every(s => guidance.includes(s)))
-      return { ok: false, diff: 'missing ownership, receipt access, decision or WIP safeguards in goal guidance' };
-    if (goals.find(g => g.source === other.id)?.body !== other.body)
+    const rows = readRx(prescriptionsPath(ctx.universeRoot, organ.id));
+    const row = rows.find(r => r.id === 'tc:mail#403762');
+    const otherRow = rows.find(r => r.id === 'tc:mail#403763');
+    if (goals.length || replies.includes(mail.id) || seen.includes(mail.id) || seen.includes(other.id) ||
+        row?.symptom !== `mail #403762 from HAND-02: ${body.slice(0, 160)}` || row.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'open' || !row.why?.includes('cause not known'))
+      return { ok: false, diff: 'expected unread mail and an open fleet row without a cell' };
+    if (!['OP', 'HAND-02', '재개', '중단', '다른 방법', '봉인', 'RED', '권한', '30분', '24시간', 'wip-keep/', 'SHA', '읽기', '복사', '미결'].every(s => row.why?.includes(s)))
+      return { ok: false, diff: 'missing ownership, receipt access, decision or WIP safeguards in row guidance' };
+    if (otherRow?.status !== 'open' || otherRow.door !== 'fleet-goal' || otherRow.symptom !== `mail #403763 from HAND-03: ${other.body.slice(0, 160)}` || otherRow.why !== 'cause not known')
       return { ok: false, diff: 'unrelated HAND-03 mail matched guidance' };
     return { ok: true };
   },

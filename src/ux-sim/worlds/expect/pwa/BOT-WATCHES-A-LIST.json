@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/BOT-WATCHES-A-LIST": {
+      "expect": "green",
+      "greenSince": "BOT-WATCHES-A-LIST",
+      "reason": "Watches report changes and unreadable places once per wake and stop on request."
+    }
+  }
+}

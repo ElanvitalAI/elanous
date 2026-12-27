@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-OUTBOUND-ONLY-WORKER
+    module: src/ux-sim/sim-world/ops/spot-outbound-only-worker.ts

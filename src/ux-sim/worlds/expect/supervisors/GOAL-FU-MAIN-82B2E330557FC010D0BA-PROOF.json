@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-82B2E330557FC010D0BA-PROOF": {
+      "expect": "green",
+      "reason": "The repaired seed type-checks, the original seed reproduces TS2322, and the source on main type-checks.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

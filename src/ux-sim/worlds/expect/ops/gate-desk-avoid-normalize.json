@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-DESK-AVOID-NORMALIZE": {
+      "expect": "green",
+      "reason": "Job creation and desk dispatch read and write avoid_hosts exclusively with no params.avoid mismatch and preserve avoid-hosts behavior.",
+      "greenSince": "GATE-DESK-PLATFORM-AWARE-DISPATCH-1"
+    }
+  }
+}

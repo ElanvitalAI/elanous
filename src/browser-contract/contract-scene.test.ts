@@ -18,6 +18,7 @@ let home = '';
 let calls: Call[] = [];
 let desktopUp = true;
 let desktopFails = false;
+let desktopNoPage = false;
 let shared: Array<{ id: number; url: string; title: string; active: boolean }> = [];
 let companionUrl = 'https://bank.example.kr/account';
 let servers: Array<{ stop(force?: boolean): void }> = [];
@@ -53,6 +54,7 @@ beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), 'eln-contract-'));
   desktopPort = serve('desktop', (action, body) => {
     if (desktopFails) return { ok: false, code: 'failed', error: 'renderer crashed' };
+    if (desktopNoPage && action === 'snapshot') return { ok: false, code: 'no-page', output: 'No page is open in this tab yet.' };
     if (action === 'import') return { ok: true, host: 'bank.example.kr', label: 'Google Chrome', profile: 'elanoustest', imported: 3, domains: ['bank.example.kr'] };
     if (action === 'open') return { ok: true, url: body.url, title: 'Opened in Elanous' };
     if (action === 'type' && body.selector === '#pw') return { ok: false, code: 'refused', output: 'password fields are typed by the person — use desktop_browser_handoff' };
@@ -83,6 +85,7 @@ afterEach(() => {
   calls = [];
   desktopUp = true;
   desktopFails = false;
+  desktopNoPage = false;
   shared = [{ id: 7, url: 'https://bank.example.kr/account', title: 'My bank', active: true }];
 });
 
@@ -183,6 +186,14 @@ describe('scene: one contract, the router picks the body', () => {
     expect(calls.filter((c) => c.door === 'companion' && c.action === 'type')).toEqual([]);
   });
 
+  test('an empty desktop tab is a no-page answer, never a reason to try another browser', async () => {
+    desktopNoPage = true;
+    contract();
+    const out = await tool('browser_act').run({ action: 'snapshot', body: 'desktop' }, { surface: 'mcp' } as never) as Record<string, any>;
+    expect(out).toMatchObject({ ok: false, code: 'no-page', body: 'desktop' });
+    expect(calls.filter((call) => call.door === 'companion')).toEqual([]);
+  });
+
   test('a body that keeps failing is demoted to the end of the order until the window passes', async () => {
     let t = 1_000_000;
     const { configDir } = contract({ now: () => t });
@@ -232,5 +243,22 @@ describe('scene: one contract, the router picks the body', () => {
     expect(await tool('browser_act').run({ action: 'fly' }, { surface: 'mcp' } as never)).toMatchObject({ ok: false, code: 'bad-request' });
     expect(await tool('browser_act').run({ action: 'open', need: 'fast' }, { surface: 'mcp' } as never)).toMatchObject({ ok: false, code: 'bad-request', output: 'unknown need fast — use one of signed-in, apart, any' });
     expect(await tool('browser_move').run({ to: 'mars' }, { surface: 'mcp' } as never)).toMatchObject({ ok: false, code: 'bad-request' });
+  });
+
+  test('two jobs moved for the same reason are displayed as one line with count two; unmoved and malformed rows are ignored', async () => {
+    shared = [];
+    const { configDir } = contract();
+    await tool('browser_act').run({ action: 'open', need: 'signed-in', url: 'https://bank-1.example.kr' }, { surface: 'mcp' } as never);
+    await tool('browser_act').run({ action: 'open', need: 'signed-in', url: 'https://bank-2.example.kr' }, { surface: 'mcp' } as never);
+    // An unmoved failure (no-body) must not appear in moved lines.
+    desktopFails = true;
+    await tool('browser_act').run({ action: 'open', need: 'signed-in', url: 'https://bank-3.example.kr' }, { surface: 'mcp' } as never);
+    // A truncated line in friction.jsonl must not crash or inflate counts.
+    const { appendFileSync } = await import('node:fs');
+    appendFileSync(join(configDir, 'browser-contract', 'friction.jsonl'), '{"body":"companion","movedTo":\n');
+    const out = await tool('browser_bodies').run({}, { surface: 'mcp' } as never) as Record<string, any>;
+    const movedLines = String(out.output).split('\n').filter((line) => line.startsWith('moved:'));
+    expect(movedLines).toEqual(["moved: no tab is shared from the person's browser (2)"]);
+    expect(out.movements).toEqual([{ reason: "no tab is shared from the person's browser", count: 2 }]);
   });
 });

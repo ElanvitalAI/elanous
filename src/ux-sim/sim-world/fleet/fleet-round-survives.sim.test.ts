@@ -6,6 +6,8 @@ import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parse, stringify } from 'yaml';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import { fleetConductorGraphPath, nodePlace, nodeVerify, nodeWrite, walkConductorGraph, type ConductorPorts, type GoalStatus } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { goal, world } from './fleet-place-in-two-minutes.js';
 
@@ -18,8 +20,12 @@ const over = (w: ReturnType<typeof world>, ports: Record<string, unknown>) => { 
 test('C1 · a node that fails before the placement does not skip it: the ready goal is placed', async () => {
   for (const node of ['route', 'write', 'verify', 'execution']) {
     const w = world(root, `c1-${node}`, { goals: [goal('G-1', 'verified'), goal('G-2', 'routed'), goal('G-3', 'written')], batches: [] });
-    const graph = join(root, `${node}.yaml`), text = readFileSync(fleetConductorGraphPath(), 'utf8');
-    writeFileSync(graph, text.replace(`cmd:fleet-conductor-${node}'`, "cmd:fleet-conductor-broken'"));
+    const graph = join(root, `${node}.yaml`), shipped = fleetConductorGraphPath();
+    const document = parse(oldFormText(readFileSync(shipped, 'utf8'), shipped)) as { nodes: Array<{ node_id: string; recipe: string }> };
+    const target = document.nodes.find(n => n.node_id === node);
+    expect(target?.recipe).toBe(`cmd:fleet-conductor-${node}`);
+    target!.recipe = 'cmd:fleet-conductor-broken';
+    writeFileSync(graph, stringify(document));
     const d = over(w, { boardList: () => [{ id: 'NEW', version: '0.4.24', priority: 'P0', title: 'NEW', done: 'd', kind: 'implement', world: 'ops' }], boards: () => ['0.4.24'] });
     const run = await walkConductorGraph(d, graph);
     expect(run.outcomes[run.path.indexOf(node)]).toBe('error');

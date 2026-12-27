@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REBUILD-PR-55134-PROOF
+    module: src/ux-sim/sim-world/desktop/skydive-card-in-plain-korean.ts

@@ -8,6 +8,7 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
   expect(await scene.run({ world: 'supervisors', scenarioId: scene.id, engine: 'legacy', seed: 1,
     universeRoot: process.env.TMPDIR!, random: () => 0,
     device: () => { throw new Error('No device required'); },
+    readProduct: () => { throw new Error('Unexpected product read'); },
     recorder: { event() {} } as unknown as SimWorldScenarioContext['recorder'],
   })).toEqual({ ok: true });
 });

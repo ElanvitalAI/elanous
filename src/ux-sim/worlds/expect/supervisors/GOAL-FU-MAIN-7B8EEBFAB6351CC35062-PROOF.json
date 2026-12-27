@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7B8EEBFAB6351CC35062-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-7B8EEBFAB6351CC35062",
+      "reason": "The sealed pregate's reported L8 non-landing conflict test runs and passes on the repaired head."
+    }
+  }
+}

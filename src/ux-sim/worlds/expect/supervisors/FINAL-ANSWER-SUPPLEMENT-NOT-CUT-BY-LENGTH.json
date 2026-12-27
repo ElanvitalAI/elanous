@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FINAL-ANSWER-SUPPLEMENT-NOT-CUT-BY-LENGTH": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A changed-file ACP turn displays its answer once and keeps verification in history and the log, never the screen."
+    }
+  }
+}

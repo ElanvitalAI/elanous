@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-49896": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Sequential output cards replace the shared replay tab and run changes do not reopen an earlier replay."
+    }
+  }
+}

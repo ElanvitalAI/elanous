@@ -11,6 +11,7 @@ function fixture() {
   const calls: string[] = [], cards: string[] = [], receipts: OfficeReceipt[] = [];
   let active = 0, peak = 0, stop = false;
   const host: OfficeHost = {
+          owner: 'fixture', target: pc => ({ handle: pc.id, stopInputs: async () => true, cancelJobs: async () => true, onReconnect: () => () => {} }),
     ledger: async () => facts.pcs,
     plan: async () => facts.plan,
     stopped: () => stop,

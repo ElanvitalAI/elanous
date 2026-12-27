@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REBUILD-PR-46358-PROOF
+    module: src/ux-sim/sim-world/supervisors/hot-file-split-harness-body-ca9045.ts

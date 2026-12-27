@@ -54,7 +54,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   if (activeHandle) {
-    try { activeHandle.release(); } catch { /* swallow */ }
+    try { await activeHandle.release(); } catch { /* swallow */ }
     activeHandle = undefined;
   }
   if (prevNexusDir === undefined) delete process.env.ELANOUS_NEXUS_DIR;
@@ -104,7 +104,7 @@ describe('NEXUS Pushcut HITL producer wire-up', () => {
   test('release() clears every registered channel', async () => {
     const h = await bootNexus();
     expect(getDefaultConfirmChannels().length).toBeGreaterThan(0);
-    h.release();
+    await h.release();
     activeHandle = undefined;
     expect(getDefaultConfirmChannels()).toHaveLength(0);
   });
@@ -121,7 +121,7 @@ describe('NEXUS Pushcut HITL producer wire-up', () => {
     const h1 = await bootNexus();
     const initialCount = getDefaultConfirmChannels().length;
     expect(initialCount).toBeGreaterThan(0);
-    h1.release();
+    await h1.release();
     activeHandle = undefined;
     expect(getDefaultConfirmChannels()).toHaveLength(0);
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-7703B372C0F8-PROOF": {
+      "expect": "green",
+      "reason": "The actual document test typechecks and the work together refusal returns a typed false result.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-51253-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LAND-REPAIR-51253-REST-REMAINING",
+      "reason": "The real landing tick rejects missing, stale, failing, and conflicting sealed receipts and lands only the same-head green receipt for PR 51253."
+    }
+  }
+}

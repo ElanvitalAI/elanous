@@ -47,9 +47,14 @@ export async function loggedInIphone(peer?: string, lookup: PeerWhois = whois): 
   }
 }
 
-export async function spotAccess(req: Request, peer?: string, lookup = whois):
-Promise<'ordinary' | 'deny' | 'query' | 'remember'> {
+export function spotAccess(req: Request, peer?: string, lookup = whois):
+'ordinary' | Promise<'ordinary' | 'deny' | 'query' | 'remember'> {
   if (!peer || !peers.check(peer, peer.includes(':') ? 'ipv6' : 'ipv4')) return 'ordinary';
+  return spotTailnetAccess(req, peer, lookup);
+}
+
+async function spotTailnetAccess(req: Request, peer: string, lookup: PeerWhois):
+Promise<'ordinary' | 'deny' | 'query' | 'remember'> {
   const url = new URL(req.url);
   const route = req.method + ' ' + url.pathname;
   try {

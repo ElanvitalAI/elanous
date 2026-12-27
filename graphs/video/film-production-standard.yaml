@@ -10,114 +10,120 @@
 #   ⑵ 음악 갈림  — 음악은 조립을 «거치지 않는다». 마감 믹스에서만 들어간다(함정 ㉗ · 20dB)
 #   ⑶ 리프레임   — 최대 안전줌 ≈ 1 이면 잘라선 못 키운다 ⇒ 전용 합성(함정 ㉛·㉜)
 #   ⑷ 이음매    — 「마스터가 났다」 ≠ 「소셜까지 났다」(master-only)
-graph_id: film-production-standard
-version: 1
-entry_node: preflight
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: film-production-standard
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: preflight
 # ⛔⭐ 종단이 «다섯»이다. 특히 host-blocked 를 blocked 로 접지 마라 —
 #   AE 모달창(함정 ⓟ)은 「스크립트 실패」처럼 보이지만 원인도 처방도 다르다.
-terminal_nodes: [delivered, master-only, host-blocked, blocked, unobserved]
+terminal: [ delivered, master-only, host-blocked, blocked, unobserved ]
 nodes:
   # ── 관문: 이 트리와 호스트가 «명령을 낼 수 있나» (매뉴얼 §0 ⓐ~ⓔ) ──
-  - node_id: preflight
-    kind: gate
+  - id: preflight
+    type: gate
     recipe: host-and-ruler-preflight
     max_visits: 3
-    contract: { inputs: [], tools: read-only, outputs: [resolve_attached, ae_can_write, loudness_ruler_ok, asset_plates_baked] }
+    contract: { inputs: [], tools: read-only, outputs: [ resolve_attached, ae_can_write, loudness_ruler_ok, asset_plates_baked ] }
   # ── 소재: ⛔ 구워진 판은 렌더러로 «못 고친다» (매뉴얼 §1a · 함정 ㉘㉙㉚) ──
-  - node_id: assets
-    kind: agent
+  - id: assets
+    type: agent
     recipe: prepare-source-plates
     max_visits: 2
-    contract: { inputs: [logo_dir], tools: workspace-write, outputs: [plate_kinds, card_paths] }
+    contract: { inputs: [ logo_dir ], tools: workspace-write, outputs: [ plate_kinds, card_paths ] }
   # ── 음악이 «먼저»다: 길이를 알고 검색하고, BPM 으로 마디를 얻는다 (§5a-④ · 함정 ㉔㉕㉖) ──
-  - node_id: music
-    kind: agent
+  - id: music
+    type: agent
     recipe: epidemic-mcp-fetch
     max_visits: 3
-    contract: { inputs: [target_seconds, mood], tools: network-read, outputs: [track_path, bpm, bar_seconds] }
-  - node_id: barsnap
-    kind: gate
+    contract: { inputs: [ target_seconds, mood ], tools: network-read, outputs: [ track_path, bpm, bar_seconds ] }
+  - id: barsnap
+    type: gate
     recipe: bar-grid-gate
     max_visits: 2
-    contract: { inputs: [bpm, cut_durations], tools: read-only, outputs: [bars_total, off_grid_cuts] }
+    contract: { inputs: [ bpm, cut_durations ], tools: read-only, outputs: [ bars_total, off_grid_cuts ] }
   # ── 생성 층 넷 (§2 층별 계약) ──
-  - node_id: generate
-    kind: agent
+  - id: generate
+    type: agent
     recipe: produce-shots
     max_visits: 4
-    contract: { inputs: [plan, plates], tools: workspace-write, outputs: [shot_paths, typo_count, cut_count] }
+    contract: { inputs: [ plan, plates ], tools: workspace-write, outputs: [ shot_paths, typo_count, cut_count ] }
   # ⛔ 타이포 수 < 컷 수 면 «무자막 구간»이 생긴다. 합본에서만 드러난다 (함정 ⓤ)
-  - node_id: typo-parity
-    kind: gate
+  - id: typo-parity
+    type: gate
     recipe: typo-cut-parity-gate
     max_visits: 2
-    contract: { inputs: [typo_count, cut_count], tools: read-only, outputs: [parity, missing_cuts] }
-  - node_id: assemble
-    kind: agent
+    contract: { inputs: [ typo_count, cut_count ], tools: read-only, outputs: [ parity, missing_cuts ] }
+  - id: assemble
+    type: agent
     recipe: assemble-master
     max_visits: 3
-    contract: { inputs: [shot_paths, plan], tools: workspace-write, outputs: [master_path, engine] }
+    contract: { inputs: [ shot_paths, plan ], tools: workspace-write, outputs: [ master_path, engine ] }
   # ⛔⭐ 「AppendToTimeline 이 성공을 반환했다」를 통과로 읽지 마라 —
   #   원점 86400 인데 recordFrame:0 이면 «렌더 범위가 빈다»(함정 ⓢ). 길이를 «재서» 판정한다.
-  - node_id: assemble-gate
-    kind: gate
+  - id: assemble-gate
+    type: gate
     recipe: master-span-gate
     max_visits: 2
-    contract: { inputs: [master_path, expected_seconds], tools: read-only, outputs: [measured_seconds, span_ok] }
+    contract: { inputs: [ master_path, expected_seconds ], tools: read-only, outputs: [ measured_seconds, span_ok ] }
   # ⛔ 음악은 «여기서만» 들어간다 — 조립(DaVinci A트랙)에 태우면 20dB 가 사라진다(함정 ㉗)
-  - node_id: mix
-    kind: agent
+  - id: mix
+    type: agent
     recipe: two-pass-normalize-and-duck
     max_visits: 3
-    contract: { inputs: [master_path, track_path, narration_paths], tools: workspace-write, outputs: [mixed_path] }
-  - node_id: loudness
-    kind: gate
+    contract: { inputs: [ master_path, track_path, narration_paths ], tools: workspace-write, outputs: [ mixed_path ] }
+  - id: loudness
+    type: gate
     recipe: loudness-three-window-gate
     max_visits: 2
-    contract: { inputs: [mixed_path, narration_window, music_window], tools: read-only, outputs: [lufs_all, lufs_vo, lufs_music] }
+    contract: { inputs: [ mixed_path, narration_window, music_window ], tools: read-only, outputs: [ lufs_all, lufs_vo, lufs_music ] }
   # ── 비율 다중화: 「잘라 쓸까 다시 그릴까」를 «수»로 가른다 (§4-d · 함정 ㉛㉜) ──
-  - node_id: reframe-decide
-    kind: gate
+  - id: reframe-decide
+    type: gate
     recipe: ink-ruler
     max_visits: 2
-    contract: { inputs: [mixed_path, plan, targets], tools: read-only, outputs: [max_zoom_per_cut, native_needed] }
+    contract: { inputs: [ mixed_path, plan, targets ], tools: read-only, outputs: [ max_zoom_per_cut, native_needed ] }
   # ⚠️ 이 축에서는 «다시 그리는 값이 비싸다» — HyperFrames 를 새로 짜거나 AE 레이아웃을 세로로 다시 만든다.
   #   (영상 생성 축과 다른 점이 여기다 — 거기선 플래그 한 줄이다)
   #   🆕 2026-09-24: state.hyperframes_projects 가 있는 컷은 이 노드가 캔버스만 바꿔 «지어서» 채운다(#20054 · 라인 --hf-projects #20073).
-  - node_id: native-recut
-    kind: agent
+  - id: native-recut
+    type: agent
     recipe: per-ratio-composition
     max_visits: 3
-    contract: { inputs: [native_needed, targets], tools: workspace-write, outputs: [native_paths] }
-  - node_id: social
-    kind: agent
+    contract: { inputs: [ native_needed, targets ], tools: workspace-write, outputs: [ native_paths ] }
+  - id: social
+    type: agent
     recipe: reframe-social
     max_visits: 3
-    contract: { inputs: [mixed_path, ink, native_paths, targets], tools: workspace-write, outputs: [social_paths] }
+    contract: { inputs: [ mixed_path, ink, native_paths, targets ], tools: workspace-write, outputs: [ social_paths ] }
   # ⛔ 컴프 단위로 보면 «둘 다» 못 잡는다 — 합본으로, 그리고 «비율마다» 본다 (§6)
-  - node_id: review
-    kind: gate
+  - id: review
+    type: gate
     recipe: contact-sheet-review
     max_visits: 3
-    contract: { inputs: [mixed_path, social_paths], tools: read-only, outputs: [sheets, viewed_ratios] }
-  - node_id: delivered
-    kind: judge
+    contract: { inputs: [ mixed_path, social_paths ], tools: read-only, outputs: [ sheets, viewed_ratios ] }
+  - id: delivered
+    type: judge
     max_visits: 1
     recipe: terminal-delivered
-  - node_id: master-only
-    kind: judge
+  - id: master-only
+    type: judge
     max_visits: 1
     recipe: terminal-master-only
-  - node_id: host-blocked
-    kind: judge
+  - id: host-blocked
+    type: judge
     max_visits: 1
     recipe: terminal-host-blocked
-  - node_id: blocked
-    kind: judge
+  - id: blocked
+    type: judge
     max_visits: 1
     recipe: terminal-blocked
-  - node_id: unobserved
-    kind: judge
+  - id: unobserved
+    type: judge
     max_visits: 1
     recipe: terminal-unobserved
 edges:

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-BENCH-VS-SKYDIVE-NOTE": {
+      "expect": "green",
+      "greenSince": "0.4.27",
+      "reason": "The note distinguishes bidirectional coevolution and preserves the preliminary bundle and ownership context."
+    }
+  }
+}

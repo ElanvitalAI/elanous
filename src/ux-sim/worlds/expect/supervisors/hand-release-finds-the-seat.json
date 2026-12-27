@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-RELEASE-FINDS-THE-SEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Isolated live release checks missing-seat refusal, preserved board and files, and a plain seat folder. Full release atomicity and registry path semantics remain unproven."
+    }
+  }
+}

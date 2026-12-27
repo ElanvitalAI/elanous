@@ -147,20 +147,20 @@ export const simWorldScenarios: SimWorldScenario[] = [
         if (!text.includes('질문 60 ·')) return fail('page-60', `seed ${seed}: ${text.slice(0, 300)}`);
         if (!text.includes('**고정 답 규칙 승격 제안 3**')) return fail('promote-3', `seed ${seed}: ${text.split('### 행동')[1]?.slice(0, 600)}`);
         for (const c of ['`hand:DEPENDENCY_WAIT`', '`hand:OWNER_UNKNOWN`', '`block:question:assign`']) if (!(text.split('**상류 칸 제안')[0] ?? '').split('**고정 답 규칙 승격 제안 3**')[1]?.includes(c)) return fail('promote-shapes', `seed ${seed}: ${c}`);
-        if (!text.includes('**상류 칸 제안 1 → BRD**')) return fail('upstream-1', `seed ${seed}`);
-        if (brd.length !== 1 || !brd[0]!.key.startsWith('qa-retro:upstream:QA-UP-JUDGE-NOT-SIGNED-')) return fail('brd-mail', `seed ${seed}: ${JSON.stringify(brd.map(p => p.key))}`);
-        if (w.lint.length !== 1 || !w.lint[0]!.endsWith(':JUD:ops-synthetic')) return fail('cell-door', `seed ${seed}: ${JSON.stringify(w.lint)}`);
+        if (!text.includes('**상류 칸 제안 2 → BRD**')) return fail('upstream-2', `seed ${seed}`);
+        if (brd.length !== 2 || !brd.every(m => m.key.startsWith('qa-retro:upstream:QA-UP-'))) return fail('brd-mail', `seed ${seed}: ${JSON.stringify(brd.map(p => p.key))}`);
+        if (w.lint.length !== 2 || !w.lint.every(l => l.endsWith(':ops-synthetic'))) return fail('cell-door', `seed ${seed}: ${JSON.stringify(w.lint)}`);
         if (card.length !== 1 || card[0]!.key !== 'qa-retro:card:20261130-09') return fail('op-card', `seed ${seed}: ${JSON.stringify(card.map(p => p.key))}`);
         const lines = card[0]!.body.split('\n');
-        if (!lines[0]!.startsWith('[COS · 질문 회고 20261130-09] 질문 60 · 상위 꼴 3: ') || !lines[0]!.includes('제안 4(승격 3 · 상류 칸 1)')) return fail('card-head', `seed ${seed}: ${lines[0]}`);
+        if (!lines[0]!.startsWith('[COS · 질문 회고 20261130-09] 질문 60 · 상위 꼴 3: ') || !lines[0]!.includes('제안 5(승격 3 · 상류 칸 2)')) return fail('card-head', `seed ${seed}: ${lines[0]}`);
         if (JSON.stringify(lines.slice(1).map(l => l.slice(0, 2))) !== JSON.stringify(['① ', '② ', '③ ', '④ ', '⑤ '])) return fail('card-five', `seed ${seed}: ${JSON.stringify(lines.slice(1))}`);
         const expectedKpi = [7, 7.3, 7, 7.5, 7.8, 6.8, 6.3, 6.8, 7][seed - 1];
         if (expectedKpi !== undefined && r1.kpi !== expectedKpi) return fail('kpi', `seed ${seed}: ${r1.kpi}`);
-        if (agenda.length !== 5 || agenda.filter(a => a.kind === 'org').length !== 4) return fail('agenda', `seed ${seed}: ${JSON.stringify(agenda)}`);
-        if (r2.acted.length !== 0 || w.posts.length !== 2) return fail('idempotent', `seed ${seed}: ${JSON.stringify(r2.acted)} ${w.posts.length}`);
-        // QA-RETRO-APPLY: ✋ «same answer» = a seat resolved (free answer) → never a table rule; the upstream cell is registered
+        if (agenda.length !== 6 || agenda.filter(a => a.kind === 'org').length !== 5) return fail('agenda', `seed ${seed}: ${JSON.stringify(agenda)}`);
+        if (r2.acted.length !== 0 || w.posts.length !== 3) return fail('idempotent', `seed ${seed}: ${JSON.stringify(r2.acted)} ${w.posts.length}`);
+        // QA-RETRO-APPLY: ✋ «same answer» = a seat resolved (free answer) → never a table rule; upstream cells are registered
         if (!text.includes('**자동 승격 0**') || !text.includes('- 자동 승격 안 함 `hand:DEPENDENCY_WAIT` — 답이 표 규칙이 아니다')) return fail('apply-skip-hand', `seed ${seed}: ${text.split('### 적용')[1]?.slice(0, 500)}`);
-        if ((w.cells ?? []).length !== 1 || !brd[0]!.body.startsWith('[COS · 상류 칸 등록 · 판 0.4.2 · qa-retro 20261130-09]')) return fail('cell-added', `seed ${seed}: ${JSON.stringify(w.cells)} ${brd[0]?.body.split('\n')[0]}`);
+        if ((w.cells ?? []).length !== 2 || !brd.every(m => m.body.startsWith('[COS · 상류 칸 등록 · 판 0.4.2 · qa-retro 20261130-09]'))) return fail('cell-added', `seed ${seed}: ${JSON.stringify(w.cells)} ${brd[0]?.body.split('\n')[0]}`);
       }
       return { ok: true };
     },
@@ -179,7 +179,7 @@ export const simWorldScenarios: SimWorldScenario[] = [
         const p9 = readFileSync(join(retroDir(seatState), '20261130-09.md'), 'utf8');
         const ledger = readFileSync(join(retroDir(seatState), 'applied.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as { op: string; cause: string; rule?: TableRule });
         if (!p9.includes('**자동 승격 1**') || !p9.includes('- `block:decision:-` → 표 규칙 A-release when {"kind":"decision"} · 같은 규칙 100% · 4회')) return fail('promoted', `seed ${seed}: ${p9.split('### 적용')[1]?.slice(0, 500)}`);
-        if (JSON.stringify(ledger.map(r => [r.op, r.cause])) !== JSON.stringify([['promote', 'block:decision:-']])) return fail('ledger', `seed ${seed}: ${JSON.stringify(ledger)}`);
+        if (JSON.stringify(ledger.map(r => [r.op, r.cause])) !== JSON.stringify([['promote', 'block:decision:-'], ['cell', 'block:decision:-']])) return fail('ledger', `seed ${seed}: ${JSON.stringify(ledger)}`);
         if (!p9.includes('승격된 규칙 1')) return fail('kpi-promoted', `seed ${seed}`);
         // the steward reads the override through its own reader → the next window's blocks get the table answer
         const facts = { kind: 'decision', about: '', otherWip: false, ownPr: false, otherWriter: 'none' as const, cellPr: false };

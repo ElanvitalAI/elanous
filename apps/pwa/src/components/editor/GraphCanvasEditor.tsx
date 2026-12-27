@@ -13,8 +13,8 @@ import type { GraphKindEntry, GraphWizardSteps, NexusClient } from '@/nexus/clie
 import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
 import { nodeStatusClass } from '@/components/workflows/node-status-class';
 import {
-  CANVAS_NODE_SIZE, OUTCOME_SUGGESTIONS, addNode, addDesignGenNode, designGenCard, autoLayoutToFit, canvasOutcomeLabel, canvasUnitNames, canvasUnitOf, collapseCanvasUnits, projectCanvasGroups, connect, defaultOutcome, emptyGraph, failTarget, fromYaml, layoutToYaml, mapServerIssues, moveNode, removeEdge, removeNode, setEntry, setFailTarget,
-  setCanvasNodeBodyBrain, setGraphId, setTerminal, terminalNodes, toYaml, updateEdge, updateNode, validateGraph,
+  CANVAS_NODE_SIZE, OUTCOME_SUGGESTIONS, addNode, addDesignGenNode, designGenCard, addVideoGenNode, videoGenCard, autoLayoutToFit, canvasOutcomeLabel, canvasUnitNames, canvasUnitOf, collapseCanvasUnits, projectCanvasGroups, connect, defaultOutcome, emptyGraph, failTarget, fromYaml, layoutToYaml, mapServerIssues, moveNode, removeEdge, removeNode, setEntry, setFailTarget,
+  setCanvasNodeBodyBrain, setGraphId, setTerminal, terminalNodes, toYaml, updateEdge, updateNode, validateGraph, canvasOperationsSummary,
   type CanvasFlow, type CanvasGraph, type CanvasIssue,
 } from './graph-canvas-model';
 import { saveCanvasGraph } from './graph-canvas-save';
@@ -41,6 +41,7 @@ export interface GraphCanvasContext {
 
 export const CHAOS_CARD_MIME = 'application/x-elanous-chaos-card';
 const KIND_MIME = 'application/x-elanous-graph-kind';
+const VIDEO_MIME = 'application/x-elanous-video-generation';
 const DESIGN_MIME = 'application/x-elanous-design-generation';
 const KIND_COLORS: Record<string, string> = {
   agent: '#3b82f6', gate: '#f59e0b', git: '#10b981', judge: '#a855f7',
@@ -62,6 +63,7 @@ interface CanvasNodeData extends Record<string, unknown> {
   /** CGE-UNITS — on a folded unit node (`group:<name>`): the card is that unit's headline (▣ 이름 · 눌러서 펼치기). */
   unit?: { name: string; state: GroupState };
   openUnit?: (name: string) => void;
+  onSelect?: (id: string, multi: boolean) => void;
   onChaosDrop?: (node: string, monkey: string) => void;
 }
 
@@ -93,13 +95,25 @@ export function CanvasNodeCard({ data, selected }: NodeProps) {
   const vertical = node.flow === 'vertical';
   const run = node.runStatus ? RUN_STATUS_LOOK[node.runStatus] : undefined;
   const unit = node.unit ? UNIT_STATE_LOOK[node.unit.state] : undefined;
+  const interactive = Boolean(node.unit || node.onSelect);
   return (
     <div data-testid={`canvas-node-${node.id}`} data-run-status={node.runStatus}
       onDragOver={(event) => { if (node.onChaosDrop && Array.from(event.dataTransfer.types).includes(CHAOS_CARD_MIME)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } }}
       onDrop={(event) => { const monkey = event.dataTransfer.getData(CHAOS_CARD_MIME); if (node.onChaosDrop && monkey) { event.preventDefault(); event.stopPropagation(); node.onChaosDrop(node.id, monkey); } }}
-      role={node.unit ? 'button' : undefined} tabIndex={node.unit ? 0 : undefined}
+      role={interactive ? 'button' : undefined} tabIndex={interactive ? 0 : undefined}
+      aria-label={node.unit ? `묶음 ${node.unit.name}` : node.onSelect ? `${node.label ?? node.id} (${node.kind})` : undefined}
+      aria-pressed={!node.unit && node.onSelect ? selected : undefined}
       onClick={(event) => { if (node.unit) { event.stopPropagation(); node.openUnit?.(node.unit.name); } }}
-      onKeyDown={(event) => { if (node.unit && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); node.openUnit?.(node.unit.name); } }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        if (node.unit) {
+          event.preventDefault();
+          node.openUnit?.(node.unit.name);
+        } else if (node.onSelect) {
+          event.preventDefault();
+          node.onSelect(node.id, event.shiftKey || event.metaKey || event.ctrlKey);
+        }
+      }}
       className={`rounded-lg border bg-background px-3 py-2 shadow-sm ${node.issueCount ? 'border-red-500' : selected ? 'border-primary' : 'border-border'} ${node.unit ? 'cursor-pointer nodrag nopan' : ''}`}
       style={{ width: CANVAS_NODE_SIZE.width, borderLeft: `4px solid ${unit ? unit.tint : KIND_COLORS[node.kind] ?? '#64748b'}`, ...(run ? { boxShadow: `0 0 0 2px ${run.ring}` } : {}) }}>
       <Handle id="in" type="target" position={vertical ? Position.Top : Position.Left} className="!h-3 !w-3" />
@@ -366,6 +380,7 @@ export function GraphCanvasEditor({
   const known = knownKinds ?? palette;
   const kinds = useMemo(() => known.map((entry) => entry.kind), [known]);
   const yaml = useMemo(() => toYaml(graph), [graph]);
+  const operations = useMemo(() => canvasOperationsSummary(graph), [graph]);
   // CANVAS-LAYOUT-FILE — coordinates persist as `<id>.layout.yaml` once they are someone's (a drag or a loaded sidecar);
   // until then the canvas auto-places and nothing is stored.
   const layoutYaml = useMemo(() => { try { return layoutToYaml(graph); } catch { return undefined; } }, [graph]);
@@ -419,6 +434,12 @@ export function GraphCanvasEditor({
 
   const fitSoon = useCallback(() => fitCanvas(200), [fitCanvas]);
 
+  const selectNode = useCallback((id: string, multi = false) => {
+    if (navigation) return;
+    setSelection({ type: 'node', id });
+    setScopeNodes((previous) => multi ? (previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]) : [id]);
+  }, [navigation]);
+
   // RTCU-WEAVE-PLAY-NODE — «화면 행동» = the existing capability kind requiring computer-use.run@1 (no new kind).
   const screenCard = screenActionCard(palette);
   function addScreenAction() {
@@ -429,14 +450,29 @@ export function GraphCanvasEditor({
       added = result.id;
       return result.graph;
     });
-    if (added) setSelection({ type: 'node', id: added });
+    if (added) selectNode(added);
     fitSoon();
   }
 
   const designCard = designGenCard();
   function addDesign(at?: { x: number; y: number }) {
     if (navigation) return;
-    edit((current) => addDesignGenNode(current, { flow, ...at }).graph);
+    let added: string | null = null;
+    edit((current) => {
+      const result = addDesignGenNode(current, { flow, ...at });
+      added = result.id;
+      return result.graph;
+    });
+    if (added) selectNode(added);
+    if (!at) fitSoon();
+  }
+
+  const videoCard = videoGenCard();
+  function addVideo(at?: { x: number; y: number }) {
+    if (navigation) return;
+    let added: string | null = null;
+    edit(current => { const result = addVideoGenNode(current, { flow, ...at }); added = result.id; return result.graph; });
+    if (added) selectNode(added);
     if (!at) fitSoon();
   }
 
@@ -448,7 +484,7 @@ export function GraphCanvasEditor({
       added = result.id;
       return result.graph;
     });
-    if (added) setSelection({ type: 'node', id: added });
+    if (added) selectNode(added);
     if (!at) fitSoon();
   }
 
@@ -478,7 +514,7 @@ export function GraphCanvasEditor({
     className: [nodeStatus ? nodeStatusClass(nodeStatus[node.id]) : '', newNodes.has(node.id) ? 'graph-wizard-new' : ''].filter(Boolean).join(' ') || undefined,
     ...(focus && !focus.nodes.has(node.id) ? { style: { opacity: WIRING_STYLE.dimNode } } : {}),
     data: { id: node.id, kind: node.kind, recipe: node.recipe,
-      ...(!navigation && graph.nodes.some(candidate => candidate.id === node.id) ? { onChaosDrop: (id: string, monkey: string) => chaosDropRef.current?.(id, monkey) } : {}), ...(nodeLabels?.[node.id] ? { label: nodeLabels[node.id] } : {}), entry: viewGraph.entry === node.id, terminal: ends.has(node.id), issueCount: nodeIssueCount.get(node.id) ?? 0, flow,
+      ...(!navigation && graph.nodes.some(candidate => candidate.id === node.id) ? { onSelect: selectNode, onChaosDrop: (id: string, monkey: string) => chaosDropRef.current?.(id, monkey) } : {}), ...(nodeLabels?.[node.id] ? { label: nodeLabels[node.id] } : {}), entry: viewGraph.entry === node.id, terminal: ends.has(node.id), issueCount: nodeIssueCount.get(node.id) ?? 0, flow,
       ...(isGroupNodeId(node.id) ? { unit: { name: node.id.slice(GROUP_NODE_PREFIX.length), state: unitState(unitMembers.get(node.id.slice(GROUP_NODE_PREFIX.length)) ?? []) }, openUnit } : {}),
       ...(nodeStatus?.[node.id] ? { runStatus: nodeStatus[node.id] } : {}) } satisfies CanvasNodeData,
   }));
@@ -717,6 +753,13 @@ export function GraphCanvasEditor({
                 <span>＋ {designCard.label}</span><small>{designCard.cost}</small><small>{designCard.connect}</small>
               </button>
             </li>
+            <li className="shrink-0">
+              <button type="button" draggable={!navigation} disabled={navigation} data-el="weave.palette.video" aria-label="Add Video node"
+                onDragStart={(event) => { event.dataTransfer.setData(VIDEO_MIME, 'video'); event.dataTransfer.effectAllowed = 'copy'; }}
+                onClick={() => addVideo()} className="flex w-full flex-col items-start rounded border border-border bg-background px-2 py-1.5 text-left text-xs hover:bg-muted">
+                <span>＋ {videoCard.label}</span><small>{videoCard.cost}</small><small>{videoCard.connect}</small>
+              </button>
+            </li>
             {screenCard && <li className="shrink-0">
               <button type="button" disabled={navigation} title={screenCard.description} data-el="weave.palette.screen-action"
                 aria-label={`${screenCard.label} 노드 추가`} onClick={addScreenAction}
@@ -730,9 +773,15 @@ export function GraphCanvasEditor({
         <div className={wizardMode ? 'flex min-h-0 flex-1 flex-col min-[900px]:flex-row' : 'contents'}>
         <section ref={canvasRef} aria-label="그래프 캔버스" className={`relative h-[56vh] min-h-[300px] shrink-0 bg-background min-[900px]:h-auto min-[900px]:min-w-0 min-[900px]:flex-1`}
           onDragOver={(event) => {
-            if (Array.from(event.dataTransfer.types).some(type => type === KIND_MIME || type === DESIGN_MIME)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
+            if (Array.from(event.dataTransfer.types).some(type => type === KIND_MIME || type === DESIGN_MIME || type === VIDEO_MIME)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
           }}
           onDrop={(event) => {
+            if (!navigation && event.dataTransfer.getData(VIDEO_MIME)) {
+              event.preventDefault();
+              const at = flowRef.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }) ?? { x: 40, y: 40 };
+              addVideo({ x: at.x - 85, y: at.y - 30 });
+              return;
+            }
             if (!navigation && event.dataTransfer.getData(DESIGN_MIME)) {
               event.preventDefault();
               const at = flowRef.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }) ?? { x: 40, y: 40 };
@@ -768,10 +817,7 @@ export function GraphCanvasEditor({
             onNodeClick={(event, node) => {
               if (node.type === 'groupBox') return;
               if (isGroupNodeId(node.id) && !graph.nodes.some((entry) => entry.id === node.id)) { openUnit(node.id.slice(GROUP_NODE_PREFIX.length)); return; }
-              if (!navigation) {
-                setSelection({ type: 'node', id: node.id });
-                setScopeNodes(previous => event.shiftKey || event.metaKey || event.ctrlKey ? (previous.includes(node.id) ? previous.filter(id => id !== node.id) : [...previous, node.id]) : [node.id]);
-              }
+              selectNode(node.id, event.shiftKey || event.metaKey || event.ctrlKey);
             }}
             onEdgeClick={(_event, edge) => {
               if (navigation) return;
@@ -789,6 +835,15 @@ export function GraphCanvasEditor({
         </section>
         {!navigation && (!wizardMode || selection) && (
         <aside aria-label="속성" className="shrink-0 overflow-y-auto border-t border-border p-3 text-xs min-[900px]:w-72 min-[900px]:border-l min-[900px]:border-t-0">
+          {(operations.owner || operations.trigger || operations.handlers.length || operations.commands.length) && (
+            <section aria-label="Operations weave" data-testid="operations-weave-summary" className="mb-3 border-b border-border pb-3">
+              <h2 className="text-sm font-semibold">Operations weave</h2>
+              {operations.owner && <p data-testid="operations-owner"><strong>Owner:</strong> {operations.owner}</p>}
+              {operations.trigger && <p data-testid="operations-trigger" className="break-words"><strong>Trigger:</strong> {operations.trigger}</p>}
+              {operations.handlers.length > 0 && <p data-testid="operations-handlers" className="break-words"><strong>Handlers:</strong> {operations.handlers.join(', ')}</p>}
+              {operations.commands.length > 0 && <p data-testid="operations-commands" className="break-words"><strong>Commands:</strong> {operations.commands.join(', ')}</p>}
+            </section>
+          )}
           {selectedNode ? (
             <NodePanel key={selectedNode.id} graph={graph} nodeId={selectedNode.id} palette={palette} known={known}
               issues={issues.filter((issue) => issue.nodeId === selectedNode.id)}

@@ -4,6 +4,16 @@ import { join } from 'node:path';
 import { elanousConfigDir } from '../nexus/config/paths.js';
 import { readVaultMeta } from '../nexus/config/secrets/vault/meta.js';
 
+// Date.parse normalizes impossible calendar dates, so validate the written date first.
+function validReceiptTime(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]! && Number.isFinite(Date.parse(value));
+}
+
 /** Read only metadata and the receipt for the current expiry generation. Never open secret envelopes. */
 export function readCredentialRenewalReport(dir = join(elanousConfigDir(), 'vault'), now = new Date()) {
   const day = now.toISOString().slice(0, 10);
@@ -19,7 +29,7 @@ export function readCredentialRenewalReport(dir = join(elanousConfigDir(), 'vaul
         const receipt = JSON.parse(raw);
         if (!receipt || receipt.id !== item.id || receipt.expiresAt !== item.expiresAt ||
             !['pending', 'stored', 'handoff', 'skipped'].includes(receipt.outcome) ||
-            typeof receipt.at !== 'string' || !Number.isFinite(Date.parse(receipt.at)) || Date.parse(receipt.at) > now.getTime()) {
+            typeof receipt.at !== 'string' || !validReceiptTime(receipt.at) || Date.parse(receipt.at) > now.getTime()) {
           throw new Error('Invalid renewal receipt');
         }
         renewal = receipt.outcome;

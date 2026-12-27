@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 import { releaseLedgerRoot } from '../../src/instance/resolve.js';
 import { cutChecklistGate, type ChecklistGate } from '../../src/release-loop/checklist.js';
+import { sixLinesDirFor, sixLinesReadiness, versionAtLeast, SIX_LINES_FIRST_VERSION, type SixLinesTable } from '../../src/release-loop/rehearsal-six-lines.js';
 
 /** Only the verdict fields are read — so a `release run` deps checklist (`Pick<…>`) fits as well. */
 export type ReadinessChecklist = Pick<ChecklistGate, 'ok' | 'red' | 'undecided' | 'blocked'>;
@@ -17,6 +18,7 @@ export type ReleaseReadiness =
   | { ready: false; reason: 'already-running'; details: string }
   | { ready: false; reason: 'before-cut'; details: string }
   | { ready: false; reason: 'checklist-blocked'; details: ReadinessChecklist }
+  | { ready: false; reason: 'six-lines-blocked'; details: { missing: string[]; table: SixLinesTable } }
   | { ready: true; reason: 'ready'; details: ReadinessChecklist };
 
 export interface ReleaseReadinessDeps {
@@ -290,6 +292,17 @@ export function releaseReadiness(version: string, deps: ReleaseReadinessDeps = {
     debug.log('release.schedule', 'countdown-held', { version, cutAt: schedule?.cutAt ?? null, observedAt: now.toISOString(), eta: null,
       holdReason: 'checklist-blocked', red: gate.red, undecided: gate.undecided, blocked: gate.blocked });
     return { ready: false, reason: 'checklist-blocked', details: gate };
+  }
+  // DESKTOP-SIX-LINES-REAL-APP: from 0.4.26 the rehearsal table must hold six measured
+  // lines per system before the release can be called ready. A machine-less system is
+  // «못 잼» — shown, never zero — and blocks the same way a missing measured line does.
+  if (versionAtLeast(version, SIX_LINES_FIRST_VERSION)) {
+    const six = sixLinesReadiness(sixLinesDirFor(dir), version);
+    if (!six.ready) {
+      debug.log('release.schedule', 'countdown-held', { version, cutAt: schedule?.cutAt ?? null, observedAt: now.toISOString(), eta: null,
+        holdReason: 'six-lines-blocked', missing: six.missing });
+      return { ready: false, reason: 'six-lines-blocked', details: { missing: six.missing, table: six.table } };
+    }
   }
   debug.log('release.schedule', 'countdown-planned', { version, cutAt: schedule?.cutAt ?? null, observedAt: now.toISOString(),
     expectedEta: schedule && now.getTime() < Date.parse(schedule.cutAt) ? schedule.cutAt : now.toISOString(),

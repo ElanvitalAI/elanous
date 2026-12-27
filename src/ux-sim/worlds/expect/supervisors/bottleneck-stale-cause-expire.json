@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BOTTLENECK-STALE-CAUSE-EXPIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A completed observation calculates a fresh cause without a failure event."
+    }
+  }
+}

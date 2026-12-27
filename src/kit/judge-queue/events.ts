@@ -4,7 +4,7 @@ import { deskRoot } from '../gate-desk/paths.js';
 import type { Wake } from './flow.js';
 
 type Sources = {
-  root: string; snapshot: string; green: string; interval: number;
+  root: string; snapshot: string; green: string; interval: number; proofs?: string;
   heads(): ReadonlyMap<number, string | null> | null;
   job(key: string): { kind: string; params: Readonly<Record<string, string>> } | null;
 };
@@ -59,6 +59,8 @@ export function subscribe(s: Sources, push: (event: Wake) => void, error: (e: un
     const { pr, cell } = job.params;
     push({ kind: job.kind === 'pr-facts' ? 'facts' : 'evidence', pr: Number(pr) || undefined, cell });
   });
+  // GREEN-ONE-CELL-ON-RECORD: a reading of a cell's scene is the last thing its signature waits for.
+  if (s.proofs) tail(s.proofs, r => { if (r.kind === 'reading' && typeof r.cell === 'string') push({ kind: 'evidence', cell: r.cell }); });
   // Pregate can also publish outside the desk.
   try {
     const watcher = watch(s.green, (_, name) => {

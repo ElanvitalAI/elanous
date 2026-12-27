@@ -2,7 +2,7 @@
 //   eln land train plan <pr…>   the trains the queue would form (cars · p · deferred) — reads only
 //   eln land train run <pr…>    build ⊕ ONE combined check ⊕ back-to-back lands (single writer) · red → riskiest-first isolation
 // Queue order = the order given (landing order). Ledger = <stateRoot>/land-graph/train.jsonl.
-import { watch, appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { graphLandingClaims, readLedger, withClaimLock } from '../land-graph/land-graph.js';
 import type { LandTrainPolicy } from '../land-graph/train/plan.js';
 import type { ServeDeps, fileQueueStore } from '../land-graph/train/queue.js';
@@ -11,8 +11,10 @@ import { readTrainRecheck } from '../land-graph/train/recheck.js';
 import { basename, dirname, join, resolve } from 'node:path';
 import { HOUR_MS } from '../kit/kpi/index.js';
 import type { Command } from 'commander';
+import { liveWatch, type LiveWatcher } from '../util/live-watch.js';
 import { prsOf, registerLandTrainPlanCommand } from './land-train-cli-commands.js';
 import { registerLandTrainHandCommands } from './land-train-hand-cli.js';
+import { tellSystemJobZeroSuccess } from '../land-graph/train/system-job-zero-success.js';
 
 /** The last `bytes` of the train ledger (a serve restart only needs the holds of the last hours) · absent = ''. */
 export function readLedgerTail(file: string, bytes = 4 * 1024 * 1024): string { // not-policy: read size
@@ -54,8 +56,10 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
 ) {
   const slots = await import('../kit/stage-slots/live.js');
   const { createGreenIntake, watchGreenReceipts } = await import('../land-graph/train/green-intake.js');
-  const { liveEndedPrs, liveGreenSource, trainPolicyReader, sharedOpenList } = await import('../land-graph/train/live.js');
-  const { serveQueue, lastIntakeHolds, lastTimedParks, recordedDrillTakeovers, landTrainQueuePath } = await import('../land-graph/train/queue.js');
+  const { liveEndedPrs, liveGreenSource, trainPolicyReader, systemDoor, sharedOpenList } = await import('../land-graph/train/live.js');
+  const { runGhCliWithResultAsync } = await import('../git-fs/gh-cli.js');
+  const { urgentOutcomePass } = await import('../land-graph/train/urgent-outcome.js');
+  const { serveQueue, lastIntakeHolds, lastTimedParks, lastCheapParks, reconcileRestartQueue, RestartQueueUnavailableError, recordedDrillTakeovers, landTrainQueuePath } = await import('../land-graph/train/queue.js');
   const { readMustLandList, readableRelease } = await import('../land-graph/train/must-land.js');
   const { readUrgent, readyUrgent, changeUrgent } = await import('../land-graph/train/urgent.js');
   const { judgeUrgentSwitch, readUrgentTrial, URGENT_ON } = await import('../land-graph/train/urgent-switch.js');
@@ -68,12 +72,36 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   const { queueDropFile, queueDropReader } = await import('../land-graph/train/queue-drop.js');
   const { boardingVerdicts } = await import('../land-graph/train/boarding-verdict.js');
   const queueFile = landTrainQueuePath(paths.stateRoot, env);
-  const dropped = queueDropReader(queueDropFile(queueFile));
+  const dropped = queueDropReader(queueDropFile(queueFile), { stateRoot: paths.stateRoot, repo: paths.repo });
   const now = deps.now ?? Date.now;
+  // Every serve boot is a restart boundary: reconcile cars taken or parked in the previous four hours before any pick.
+  let restartRecovery: ReturnType<typeof reconcileRestartQueue>;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      restartRecovery = reconcileRestartQueue(
+        deps.queue,
+        existsSync(paths.ledgerFile) ? readFileSync(paths.ledgerFile, 'utf8') : '',
+        now(),
+      );
+      break;
+    } catch (error) {
+      if (!(error instanceof RestartQueueUnavailableError) || attempt >= 49) throw error;
+      // Retry after the queue lock's bounded backoff so another serve process can release it.
+      await (clock ? clock.wait(100) : new Promise<void>(resolve => setTimeout(resolve, 100)));
+    }
+  }
+  deps.ledger({ event: 'train.serve-restart-reconcile', ...restartRecovery });
   const { regateRepairs } = await import('../land-graph/train/regate-repair.js');
-  const repairs = regateRepairs(paths.stateRoot, queueFile, deps.queue, deps.ledger, now);
+  const repairs = regateRepairs(paths.stateRoot, queueFile, deps.queue, deps.ledger, now, {
+    owner: r => systemDoor(paths, { pr: r.pr, head: r.head }, trainPolicyReader(paths.stateRoot)()).proof?.owner?.split('/')[0]?.trim() || 'DSP',
+    async send(owner, rows) {
+      const { defaultLandDeps } = await import('./land-graph-cli.js');
+      defaultLandDeps().post(owner, `[land-train · back to you]\n${rows.map(r => `#${r.pr} @${r.head.slice(0, 12)} — ${r.cls}`).join('\n')}`, { kind: 'request', correlationId: `proof-only:${owner}:${now()}` });
+    },
+  });
   const inline = liveGreenSource(paths, github, env, policy.check.timeoutSec * 1000);
   const source = facts ? { ...inline, facts } : inline;
+  const outcomeView = github ? (pr: number) => Promise.resolve(github.view(pr)) : (pr: number) => runGhCliWithResultAsync(['api', `repos/{owner}/{repo}/pulls/${pr}`], { cwd: paths.repo, timeoutMs: policy.check.timeoutSec * 1000 });
   // TRAIN-STALE-PR-EVICT (graphs/policies/land-train.yaml intake.stale_evict): old PRs refused for one cause N× leave the queue → BRD.
   const se = policy.intake.staleEvict;
   const evictMod = se ? await import('../land-graph/train/stale-evict.js') : undefined;
@@ -113,13 +141,13 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   try { (await import('../kit/gate-desk/index.js')).collect(desk, 'land-train'); }
   catch (error) { deps.ledger({ event: 'train.desk-collect-error', error: String(error) }); }
   // The bell only wakes serve. The exact job file decides whether to release each car.
-  let bell: ReturnType<typeof watch> | undefined, rang = false;
+  let bell: LiveWatcher | undefined, rang = false;
   if (!clock) {
     const path = doneBellPath(paths.stateRoot, 'land-train');
     try {
       mkdirSync(dirname(path), { recursive: true });
-      bell = watch(dirname(path), { persistent: false }, (_, file) => {
-        if (file === basename(path)) { rang = true; wake?.(); }
+      bell = liveWatch(dirname(path), { persistent: false }, (_, file) => {
+        if (file === null || file === basename(path)) { rang = true; wake?.(); }
       });
       bell.on('error', () => bell?.close());
     } catch { /* the normal idle tick still checks every parked key */ }
@@ -148,6 +176,7 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
     )),
     recentHolds: deps.recentHolds ?? (() => lastIntakeHolds(readLedgerTail(paths.ledgerFile))),
     recentTimedParks: deps.recentTimedParks ?? (() => lastTimedParks(readLedgerTail(paths.ledgerFile))),
+    recentCheapParks: deps.recentCheapParks ?? (() => lastCheapParks(readLedgerTail(paths.ledgerFile))),
     greenDeparture: intake.departure,
     endedPrs: endedUrgent,
     ...(se && evictMod ? { staleEvict: evictMod.createStaleEvictPort({
@@ -179,7 +208,7 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
           deps.ledger({ event: 'train.green-intake-watch-error', error: String(e) });
         };
         try {
-          watcher = watchGreenReceipts(source.dir, () => { dirty = true; wake?.(); }, watchError);
+          watcher = watchGreenReceipts(source.dir, () => { dirty = rang = true; wake?.(); }, watchError);   // one that comes while it picks ends the next wait too (12-26: seen after 160 s)
         } catch (e) { watchError(e); }
       }
       const at = now();
@@ -191,7 +220,10 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
       lastMust = must;
       dirty = false;
       lastSweep = at;
+      try { tellSystemJobZeroSuccess(paths.stateRoot, at, { ledgerFile: paths.ledgerFile, ...(paths.tell ? { mail: paths.tell } : {}) }); } catch { /* observation only */ }
       await repairs.flush();
+      try { await urgentOutcomePass(paths.ledgerFile, at, outcomeView); }
+      catch (error) { deps.ledger({ event: 'train.urgent-outcome-error', error: String(error).slice(0, 200) }); }
       return during('the intake of green PRs', () => intake.sweep(busy, parked));
     },
     wait: (ms) => clock ? clock.wait(ms) : new Promise<void>((resolve) => {
@@ -273,26 +305,38 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const tail = readLedgerTail(paths.ledgerFile);
         const leverage = latestTrainLeverage(tail);
         const opCoreRefusals = latestOpCoreRefusals(tail);
+        const { mainDoesNotParse } = await import('../land-graph/train/parse-before-land.js'), broken = mainDoesNotParse(paths.stateRoot);   // a wrong file of main turns every check red
         const summary = leverage.map(r => `#${r.pr} leverage ${r.score} (${r.reasons.join(', ') || 'no signals'})`);
         for (const r of opCoreRefusals) summary.push(`#${r.pr}@${r.head} ${r.why} · op core waiver refused: ${r.opCoreRefused}`);
-        (statusIo.print ?? console.log)(o.json ? JSON.stringify({ greenOutsideQueue: count, leverage, opCoreRefusals })
-          : [`GREEN PRs outside the queue: ${count}`, ...summary].join('\n'));
+        // OPS-VALUE-LAST-CALL: an operating value that ended in the last day and stands on its default again explains a line that stopped moving.
+        const { wentBack } = await import('../kit/ops-values/expiry-notice.js'), { showRows } = await import('../kit/ops-values/door.js');
+        const ended = wentBack(showRows({ stateRoot: paths.stateRoot, ...(statusIo.now ? { now: new Date(statusIo.now()) } : {}) }).rows, (statusIo.now?.() ?? Date.now()) - 86_400_000); // not-policy: one day of the table
+        for (const v of ended) summary.push(`${v.key} went back to its default ${JSON.stringify(v.after)} at ${v.until} (was ${JSON.stringify(v.value)})`);
+        const { readJson } = await import('../kit/homeostasis/ledger.js');
+        const sample = readJson<{ head?: string }>(join(paths.stateRoot, 'land-rail', 'main-age.json'));
+        const { mainStatus } = await import('../land-graph/train/main-status.js');
+        const main = sample?.head ? mainStatus(paths.stateRoot, new Date(statusIo.now?.() ?? Date.now()), sample.head) : undefined;
+        if (main?.summary) summary.push(main.summary);
+        (statusIo.print ?? console.log)(o.json ? JSON.stringify({ greenOutsideQueue: count, leverage, opCoreRefusals, ...(main ? { main } : {}), ...(broken.length ? { mainDoesNotParse: broken } : {}), ...(ended.length ? { wentBack: ended } : {}) })
+          : [...broken, `GREEN PRs outside the queue: ${count}`, ...summary].join('\n'));
       } catch (e) { console.error(`land train status: ${String(e)}`); process.exitCode = 1; }
     });
   // LAND-SYSTEM-SHARE: the hand line asks here before each round — PR % 100 below this number belongs to the system.
-  train.command('share').argument('[pr@head...]', 'ask per PR: prints `<pr> system` or `<pr> hand <why>` — every PR the system may not land now is the hand line\'s')
+  train.command('share').alias('takes').argument('[pr@head...]', 'ask per PR: prints `<pr> system` or `<pr> hand <why>` — every PR the system may not land now is the hand line\'s')
     .description('Percent of PR numbers the system lands (PR % 100 < share) — the hand line lands the rest. Asking about a PR also orders its check when it is the system\'s: ask about a few at a time')
     .action(async (asked: string[]) => {
       try {
-        const { holdsReceipt, livePaths, systemTakes, trainPolicyReader } = await import('../land-graph/train/live.js');
+        const { carriedHere, holdsReceipt, livePaths, systemTakes, trainPolicyReader } = await import('../land-graph/train/live.js');
         const paths = statusIo.paths?.() ?? livePaths(), print = statusIo.print ?? console.log;
         if (!asked.length) return print(String(trainPolicyReader(paths.stateRoot)().systemSharePct));
         let deps: import('../land-graph/land-graph.js').LandDeps | undefined; const { defaultLandDeps } = await import('./land-graph-cli.js');
         for (const one of asked) {
           const [, pr, head] = /^#?(\d+)@([0-9a-f]{12,40})$/i.exec(one) ?? [];
           if (!pr) throw new Error(`not <pr>@<head>: ${one}`);
+          const carried = carriedHere(paths, Number(pr), head!);
+          if (carried) { print(`${pr} hold ${carried}`); continue; }
           const why = systemTakes(paths, Number(pr), head!, { ledgerFile: paths.ledgerFile, holds: (n, h) => holdsReceipt(deps ??= defaultLandDeps(), paths, n, h) });
-          print(why ? `${pr} hand ${why}` : `${pr} system`);
+          print(why.startsWith('proof only:') ? `${pr} hold ${why}` : why ? `${pr} hand ${why}` : `${pr} system`);
         }
       } catch (e) { console.error(`land train share: ${String(e)}`); process.exitCode = 1; }
     });
@@ -376,6 +420,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const { setOpsValue } = await import('../kit/ops-values/door.js');
         const paths = statusIo.paths?.() ?? live.livePaths();
         const prs = prsOf(args);
+        if (!o.why?.trim()) throw new Error('an explicit reason is required');
         const untilMs = o.until ? Date.parse(o.until) : null;
         if (o.until && !Number.isFinite(untilMs)) throw new Error(`invalid --until timestamp: ${o.until}`);
         const value = formatMustLandValue(o.release, prs);
@@ -490,6 +535,8 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         ports.ledger = individual.trainLedger;
         const { serveMainStatus } = await import('../land-graph/train/main-refresh.js');
         const stopMain = serveMainStatus(paths.stateRoot, live.mainVerifier(paths.stateRoot, [], paths.repo));
+        const reader = policy.intake.resolve?.mode === 'child'
+          ? live.childResolve({ timeoutMs: policy.intake.resolve.timeoutSec * 1000, parts: () => opsNumber('land-train.yaml#intake.resolve.parts', paths.stateRoot), clashes: found => live.askLookClashes(paths, found, ledger), observe: e => ledger({ event: `train.reader-${e.event}`, pid: e.pid, ms: e.ms, questions: e.questions }) }) : undefined;
         const res = await serveLandTrain(policy, paths, {
           individual,
           notOurs: (car, urgent) => live.systemTakes(paths, car.pr, car.head, undefined, urgent),
@@ -512,9 +559,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
           },
           // TRAIN-SERVE-LOOP-STARVE: policy intake.resolve = child → the pick's / unpark's resolve runs in `land train resolve` (an
           // await: the serve keeps reaping shard and land children) · inline = the old in-process resolve (rollback switch)
-          resolve: policy.intake.resolve?.mode === 'child'
-            ? live.childResolve({ timeoutMs: policy.intake.resolve.timeoutSec * 1000, parts: () => opsNumber('land-train.yaml#intake.resolve.parts', paths.stateRoot), clashes: found => live.askLookClashes(paths, found, ledger) })
-            : (prs) => live.resolveCars(prs, paths, landDeps, undefined, undefined, { ledger, rehome: landDeps.rehome }),
+          resolve: reader ?? ((prs) => live.resolveCars(prs, paths, landDeps, undefined, undefined, { ledger, rehome: landDeps.rehome })),
           landed: (pr) => edges.baseLanded(pr),
           reviewAskAhead: live.liveReviewAskAhead(policy, paths),
           ...trainIdentityPorts(live, paths),
@@ -552,7 +597,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
           compositionHold: () => compositionHoldFile(compositionHoldPathOf(file)),
           upgrade: handoff ? { pending: () => handoff.pending(upgrade.pending()), restart: handoff.retired } : upgrade,
         }, undefined, undefined, process.env, policy.intake.resolve?.mode === 'child' // inline = the old in-process read (same rollback switch)
-          ? live.childGreenFacts({ timeoutMs: policy.intake.resolve.timeoutSec * 1000 }) : undefined).finally(() => drain ?? stopMain());
+          ? live.childGreenFacts({ timeoutMs: policy.intake.resolve.timeoutSec * 1000 }) : undefined).finally(() => { reader?.close(); return drain ?? stopMain(); });
         // A managed worker exits after its own work and parked-car requeues settle.
         if (res.upgrade) process.exit(handoff ? 0 : upgrade.exitCode);
       } catch (e) { console.error(`land train serve: ${e instanceof Error ? e.message : String(e)}`); if (process.send && process.connected) process.disconnect?.(); process.exitCode = 1; }

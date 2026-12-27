@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/POLICY-UNREAD-NUMBERS": {
+      "expect": "green",
+      "reason": "The three unread policy numbers are either consumed (max_blip_consecutive) or removed (disk_idle_days, remnant_snapshot_days), and the policy-unread-numbers ratchet is green.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

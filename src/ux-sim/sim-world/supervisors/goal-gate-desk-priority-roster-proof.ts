@@ -25,10 +25,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const now = Date.UTC(2026, 11, 19, 0, ctx.seed);
       const host = `desk-sim-${ctx.seed}`;
       const stamp = new Date(now).toISOString();
+      const readiness = { verdict: 'ready', at: stamp, failed: [], passed: ['base', 'gate_runtime', 'gate_role', 'gate_mirror', 'pty_spawn'] };
       recordWorldEvents([{ event: 'world-actor', at: stamp, by: 'loop:guardian',
         actor: { id: `host:${host}`, host, kind: 'host', mode: 'owner', registered: true, owner: 'RES',
           meta: { roles: ['gate'], health: 'healthy', registryHealth: 'ready', ncpu: 32, load1: 0,
-            memAvailGb: 128, factsAt: stamp } } }], ledgerPath);
+            memAvailGb: 128, factsAt: stamp, readiness } } }], ledgerPath);
       resetResourceFactsCache();
       const store = liveDeskStore(root);
       const kinds = loadJobKinds();
@@ -55,10 +56,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       board('0.4.2', 10, [62, 65, 64, 66]);
       board('0.4.3', 90, [63]);
       const observed: number[] = [];
-      const report = liveDispatch(root, now, {
-        room: lane => lane === 'pregate' ? [{ host, free: 6 }] : [],
-        launch: job => { observed.push(Number(job.params.pr) - base); return process.pid; },
-      });
+      let report!: ReturnType<typeof liveDispatch>;
+      // desk.admission.new_per_tick (#49845) caps launches per host per pass; drain the 6-slot room across passes.
+      for (let tick = 0; tick < 6 && observed.length < 6; tick++) {
+        report = liveDispatch(root, now + tick, {
+          room: lane => lane === 'pregate' ? [{ host, free: 6 }] : [],
+          launch: job => { observed.push(Number(job.params.pr) - base); return process.pid; },
+        });
+      }
       const expected = [66, 65, 64, 63, 62, 1];
       ctx.recorder.event('desk.launch-order', { observed, expected, queued: report.queued });
       if (observed.join() !== expected.join() || report.queued['pregate-light']?.count !== 60)

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-KEEPS-WHAT-A-TEST-ASKS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A light body that changed a test line of the pull request hears it in its own folder and puts it back."
+    }
+  }
+}

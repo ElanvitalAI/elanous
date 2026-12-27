@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-57982-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 REBUILD-PR-57982-PROOF",
+      "reason": "The persisted daily row follows the actual mission, including failure and hint boundaries."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-DSP-KPI-PICKABLE-HONEST": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-DSP-KPI-PICKABLE-HONEST",
+      "reason": "Only live in-progress conductor goals count as taken; done, failed, card, and carded goals release their cells even with open PRs, supply.why taken:* equals the in-progress goal count, and all existing DSP-KPI-PICKABLE-HONEST checks and guards hold."
+    }
+  }
+}

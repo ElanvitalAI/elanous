@@ -31,7 +31,7 @@ linuxOnly('cloud user-data executes only the signed installer; tamper powers off
     executable('runuser', 'while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n');
     executable('eln', 'test -f "$SIM_ROOT/installed"\nprintf "%s" "$*" > "$SIM_ROOT/entry"\n');
     executable('python3', 'if [ "$1" = -c ]; then tee "$SIM_ROOT/pins" | /usr/bin/python3 "$@"; else cat >/dev/null; echo report >> "$SIM_ROOT/notices"; fi\n');
-    executable('apt-get', 'echo apt >> "$SIM_ROOT/packages"\n');
+    executable('apt-get', 'printf "apt %s\\n" "$*" >> "$SIM_ROOT/packages"\n');
     executable('id', 'exit 0\n');
     executable('getent', 'printf "spot:x:1:1::%s:/bin/bash\\n" "$SIM_ROOT"\n');
     executable('unzip', 'exit 0\n');
@@ -44,6 +44,7 @@ linuxOnly('cloud user-data executes only the signed installer; tamper powers off
     const launch = () => spawnSync('bash', [], { input: boot, encoding: 'utf8',
       env: { ...process.env, HOME: root, SIM_ROOT: root, PATH: root + ':' + process.env.PATH, TMPDIR: root } });
     expect(launch().status).toBe(0);
+    expect(readFileSync(join(root, 'packages'), 'utf8')).toContain('apt install -y -qq ca-certificates=20261130ubuntu0.24.04.1 curl=8.5.0-2ubuntu10.17 unzip=6.0-28ubuntu4.1 git=1:2.43.0-1ubuntu7.5 nodejs=18.19.1+dfsg-6ubuntu5 npm=9.2.0~ds1-2 gh=2.45.0-1ubuntu0.3');
     expect(JSON.parse(readFileSync(join(root, 'pins'), 'utf8')).pins).toEqual(p.pins);
     expect(readFileSync(join(root, 'runtime-pins'), 'utf8')).toContain(p.install.codex_package + '@' + p.pins.codex);
     expect(readFileSync(join(root, 'runtime-pins'), 'utf8')).toContain(p.install.eln_package + '@' + p.pins.eln);

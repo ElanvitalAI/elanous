@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-34E14A445C3D-PROOF": {
+      "expect": "green",
+      "reason": "Verify src/loops/rail-landing.ts has no TS2550/TS7006 errors under repo tsconfig and askedNow handles replace/expected_sha in a synthetic supervisor universe.",
+      "greenSince": "MAIN-TYPES-34E14A445C3D"
+    }
+  }
+}

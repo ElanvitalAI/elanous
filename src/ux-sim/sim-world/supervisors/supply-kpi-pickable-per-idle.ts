@@ -173,14 +173,14 @@ export async function runPickableScene(ctx: SimWorldScenarioContext): Promise<Pi
     e2Lost: `${lost.pickablePerIdle ?? 'UNMEASURED'} · ${lost.why ?? '-'}`,
     e2NoGoals: `${noGoals.pickablePerIdle ?? 'UNMEASURED'} · ${noGoals.why ?? '-'}`,
     e2First: `${firstTick.pickablePerIdle ?? 'UNMEASURED'} · ${firstTick.why ?? '-'} → ${nextTick.pickablePerIdle ?? 'UNMEASURED'} · placement same ${placementSame}`,
-    u1: JSON.parse(readFileSync(join(r1, 'loop-agents', 'fleet-conductor', 'candidates.json'), 'utf8')).supply?.pickable === 1 && line.startsWith('supply pickable/idle: 0.20 (집을 수 있는 골 1 ÷ 노는 손 5 = 손 5 ⊕ 함대 자리 0) · 하한 1 · BRD 빨강 · 못 집는 이유 taken:done 600 · taken:carded 400 · evidence 40 · contract 4'),
+    u1: JSON.parse(readFileSync(join(r1, 'loop-agents', 'fleet-conductor', 'candidates.json'), 'utf8')).supply?.pickable === 1 && line.startsWith('supply pickable/idle: 0.20 (집을 수 있는 골 1 ÷ 노는 손 5 = 손 5 ⊕ 함대 자리 0) · 하한 1 · BRD 빨강 · 못 집는 이유 ended-no-pr:done 600 · ended-no-pr:carded 400 · evidence 40 · contract 4'),
     u1Stale: staleLine.startsWith('supply pickable/idle: UNMEASURED') && staleLine.includes('situation stale'),
   };
 }
 
 const EXPECTED: PickableResult = {
   e1: '1 ÷ 5 = 0.2 · floor 1 · red',
-  why: 'contract 4 · evidence 40 · ineligible:claimed 1 · taken:carded 400 · taken:done 600',
+  why: 'contract 4 · ended-no-pr:carded 400 · ended-no-pr:done 600 · evidence 40 · ineligible:claimed 1',
   proofEdge: 'planned 40 → pickable 40 · passed 40 → pickable 0 · evidence 40',
   c1: 'pickable_per_idle ≥ 1 · kpiOk false · acted rights-turn:supply:breach',
   c2: 'cards 1 · escalated false,true,false · card names the parts true',

@@ -3,18 +3,35 @@
   "name": "Finance paper rules",
   "version": "1.0.0",
   "description": "Run a person's price rule as a local hypothetical paper order.",
+  "studio": {
+    "id": "finance",
+    "name": { "en": "Finance" },
+    "packs": [],
+    "look": { "theme": "basic", "icon": "finance" },
+    "home": "finance",
+    "menu": [{ "id": "finance", "label": { "en": "Screen and gather" }, "open": "finance" }],
+    "elans": [],
+    "weaves": [],
+    "access": { "mode": "hidden" }
+  },
   "extensions": {
     "ai.elanous": {
       "capabilities": [
         "finance"
       ],
       "graphs": [
-        "./graph/paper-rule.yaml"
+        "./graph/paper-rule.yaml",
+        "./graph/accounts-read-only.yaml"
       ],
       "graphProviders": {
         "graph/paper-rule.yaml": {
           "module": "src/graph-runner/capability-providers/finance-paper.ts",
           "factory": "createFinancePaperRegistry",
+          "withGraphRoot": true
+        },
+        "graph/accounts-read-only.yaml": {
+          "module": "src/graph-runner/capability-providers/finance-accounts.ts",
+          "factory": "createFinanceAccountsRegistry",
           "withGraphRoot": true
         }
       }

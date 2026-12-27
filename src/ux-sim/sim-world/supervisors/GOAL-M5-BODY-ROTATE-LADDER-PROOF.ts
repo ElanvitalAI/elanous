@@ -31,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       // Each rung succeeds in turn; later doors must never be called. Then exhaust all rungs.
       for (const winner of [...stages, 'none'] as const) {
-        for (const failure of ['unavailable', 'rate-limit'] as const) {
+        for (const failure of ['unavailable', 'rate-limit', 'timeout'] as const) {
           const workdir = join(ctx.universeRoot, `${winner}-${failure}`);
           mkdirSync(workdir, { recursive: true });
           const calls: string[] = [];

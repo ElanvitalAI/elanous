@@ -129,6 +129,7 @@ export interface ReactionRow {
   readonly repair?: ReplayRepair;
   readonly stages?: { plan: number; observe: number; perform: number };
   readonly mismatches?: number;
+  readonly wrongTargets?: number;
   readonly screenFallback?: string;
   readonly runId?: string;
   /** The recipe this run replayed or stored; its id changes with its steps. */
@@ -153,6 +154,7 @@ export interface RecipeStore {
   save(recipe: Omit<Recipe, 'sig'>): boolean;
   appendReaction(row: ReactionRow): string | void;
   reactions(): ReactionRow[];
+  /** Reserve an attempt before asynchronous work, including across store instances. */
   reserveAttempt?(key: string): number;
   readScreenCount?(key: string): number | null;
   keepScreenCount?(key: string, count: number): void;
@@ -587,6 +589,18 @@ export interface RecipeRunDeps {
   readonly confirm?: (step: RecipeStep) => Promise<boolean>;
 }
 
+// Custom in-memory stores have no disk reservation; share their reaction reader's identity.
+const memoryAttempts = new WeakMap<RecipeStore['reactions'], Map<string, number>>();
+function reserveAttempt(store: RecipeStore, key: string): number {
+  if (store.reserveAttempt) return store.reserveAttempt(key);
+  let attempts = memoryAttempts.get(store.reactions);
+  if (!attempts) memoryAttempts.set(store.reactions, attempts = new Map());
+  const recorded = store.reactions().filter(row => row.key === key).reduce((max, row) => Math.max(max, row.attempt), 0);
+  const next = Math.max(attempts.get(key) ?? 0, recorded) + 1;
+  attempts.set(key, next);
+  return next;
+}
+
 export async function runWithRecipe(request: { goal: string; target_app: string; irreversible?: readonly string[] },
   deps: RecipeRunDeps): Promise<RecipeRunResult> {
   const irreversible = (request.irreversible ?? []).map(word => word.toLowerCase()).filter(Boolean);
@@ -622,11 +636,27 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
     const start = deps.now();
     try { return await work(); } finally { stages[stage] += Math.max(0, deps.now() - start); }
   };
+  let lastView: ScreenView | undefined;
+  let wrongTargets = 0;
   const performed: { layer: ScreenLayer }[] = [];
   const driver: RecipeDriver = {
     mode: deps.driver.mode,
-    observe: () => timed('observe', () => deps.driver.observe()),
+    observe: async () => {
+      const view = await timed('observe', () => deps.driver.observe());
+      lastView = view;
+      return view;
+    },
     perform: async (line, step) => {
+      const click = /^click (-?\d+) (-?\d+)$/.exec(line);
+      if (click && lastView) {
+        const hit = hitTest(lastView, Number(click[1]), Number(click[2]));
+        if (!hit || hit.layer !== step.target.layer || hit.role !== step.target.role || hit.name !== step.target.name) {
+          wrongTargets++;
+        }
+      } else if (step.verb === 'type' && lastView) {
+        const hasTarget = lastView.elements.some(e => e.layer === step.target.layer && e.role === step.target.role && e.name === step.target.name);
+        if (!hasTarget) wrongTargets++;
+      }
       await timed('perform', () => deps.driver.perform(line, step));
       performed.push({ layer: step.target.layer });
     },
@@ -641,8 +671,9 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
   const readFailure = 'Recipe read failed';
   let proposal: { card?: RecipeApiCard; reason?: string } | undefined;
   let card: RecipeApiCard | undefined;
-  const attempt = deps.store.reserveAttempt?.(key) ?? deps.store.reactions().filter(row => row.key === key).length + 1;
+  let attempt = 0;
   const finish = (r: Omit<RecipeRunResult, 'lines' | 'modelCalls'>): RecipeRunResult => {
+    attempt ||= reserveAttempt(deps.store, key);
     const promotion = api && r.recipe && !drive && r.outcome === 'done'
       ? promotionFor(r.recipe).card : undefined;
     const repair: ReplayRepair | undefined = saved && (mismatch || (drive && r.outcome !== 'done')) ? {
@@ -664,7 +695,7 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
       // The attempted API call is recorded on every drive run that selected a card — refused, ambiguous and cancelled too.
       ...(api && { runId: api.runId }), ...(drive && card && { method: card.method }),
       ...((r.recipe?.id ?? (drive ? saved?.id : undefined)) && { recipeId: r.recipe?.id ?? saved?.id }),
-      ...(!drive && { stages, mismatches: mismatch ? 1 : 0 }),
+      ...(!drive && { stages, mismatches: mismatch ? 1 : 0, wrongTargets }),
       ...(r.reason === readFailure && { reason: readFailure }),
       ...(api && !drive && r.outcome === 'done' && r.recipe && !promotion && { screenFallback: promotionFor(r.recipe).reason ?? 'No supported API promotion; screen steps retained.' }),
       path: r.path ?? 'model', modelCalls, ms: deps.now() - started, revision: r.recipe?.revision ?? saved?.revision ?? 0, outcome: r.outcome });
@@ -674,6 +705,7 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
   try { saved = deps.store.load(key, () => { old = true; }); }
   catch { return finish({ outcome: 'failed', path: 'recipe', reason: readFailure, recipeSaved: false }); }
   if (old) return { ...base, outcome: 'needs-human', reason: OLD_RECIPE_GUIDE };
+  attempt = reserveAttempt(deps.store, key);
   proposal = api && saved && saved.key === key ? promotionFor(saved) : undefined;
   card = proposal?.card;
   if (drive) {

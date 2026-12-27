@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HQ-MOVE-GOES-ON-PAST-A-SERVER-THAT-IS-OFF
+    module: src/ux-sim/sim-world/supervisors/HQ-MOVE-GOES-ON-PAST-A-SERVER-THAT-IS-OFF.ts

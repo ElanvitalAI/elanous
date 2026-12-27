@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5F165F691E3F737705EF-PROOF": {
+      "expect": "green",
+      "reason": "Runs the real focused host-exec test, then exercises conductor retry pinning and open PR harvest with simulated external ports.",
+      "greenSince": "FU-MAIN-5F165F691E3F737705EF"
+    }
+  }
+}

@@ -5,12 +5,15 @@
 import { useIsBareWebChat } from '@/lib/use-bare-webchat';
 import { useEffect, useRef, useState } from 'react';
 import { ChatLayout } from './ChatLayout';
+import { ReplayTabHost } from '@/components/views/ReplayTabHost';
 import { ChatConversationList } from './ChatConversationList';
-import { Menu, X } from 'lucide-react';
+import { Menu, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { useCompactMode } from '@/lib/compact-mode';
 import { useShellActivity } from '@/components/shell/use-shell-activity';
 import { userIntentLogger } from '@/lib/user-intent-logger';
+import { loadDesktopSides, saveDesktopSides } from '@/lib/desktop-sides';
+import { useWords } from '@/lib/screen-words';
 
 export interface ChatPanelProps {
   /** Only the standalone /chat page shows its conversation navigation. */
@@ -37,6 +40,15 @@ export function ChatPanel(props: ChatPanelProps = {}) {
   const sessionId = useDaemon().sessionId;
   const [conversationKey, setConversationKey] = useState(sessionId || 'default');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const t = useWords();
+  // The same memory as the Chat · Terminal page: a list hidden there stays hidden here. null = not read yet, and then the
+  // list is not drawn — a screen shown to guests must not flash the titles of past conversations.
+  const [listShown, setListShown] = useState<boolean | null>(null);
+  useEffect(() => { setListShown(loadDesktopSides(window.localStorage, 'chat').left); }, []);
+  const showList = (left: boolean): void => {
+    saveDesktopSides(window.localStorage, 'chat', { ...loadDesktopSides(window.localStorage, 'chat'), left });
+    setListShown(left);
+  };
   useEffect(() => {
     if (!drawerOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -61,21 +73,31 @@ export function ChatPanel(props: ChatPanelProps = {}) {
     </button>
   );
   const chat = (
+    <ReplayTabHost key={conversationKey}>
     <ChatLayout
       // Only a selected session remounts; daemon adoption keeps the live turn.
-      key={conversationKey}
       onSessionAdopt={(issued) => { adoptedSessionRef.current = issued; }}
       {...(showConversationList && compact && !mobileSimple ? { leading: conversationButton } : {})}
       {...(mobileSimple ? { mobileSimple, mobileActivity, ...(bareWebChat ? {} : { conversationButton }) } : {})}
     />
+    </ReplayTabHost>
   );
   if (!showConversationList) return chat;
 
   return (
     <div className="flex h-full min-h-0 min-w-0">
-      <aside className={compact ? 'hidden' : 'hidden h-full w-[260px] shrink-0 border-r border-border md:block'}>
-        <ChatConversationList />
-      </aside>
+      {listShown ? (
+        <aside className={compact ? 'hidden' : 'hidden h-full w-[260px] shrink-0 flex-col border-r border-border md:flex'}>
+          <div className="min-h-0 flex-1"><ChatConversationList /></div>
+          <button type="button" onClick={() => showList(false)} aria-label={t('Hide the left side')} title={t('Hide the left side')}
+            className="m-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"><PanelLeftClose className="h-4 w-4" aria-hidden="true" /></button>
+        </aside>
+      ) : listShown === false && !compact && (
+        <div className="hidden shrink-0 flex-col justify-end md:flex">
+          <button type="button" onClick={() => showList(true)} aria-label={t('Show the left side')} title={t('Show the left side')}
+            className="m-1 inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"><PanelLeftOpen className="h-4 w-4" aria-hidden="true" /></button>
+        </div>
+      )}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {!compact && (
           <div className="shrink-0 border-b border-border bg-background px-3 py-2 md:hidden">

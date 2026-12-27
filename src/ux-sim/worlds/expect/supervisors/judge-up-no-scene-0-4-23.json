@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-UP-NO-SCENE-0-4-23": {
+      "expect": "green",
+      "greenSince": "2026-12-25 JUDGE-UP-NO-SCENE-0-4-23",
+      "reason": "Reproduces code:no-scene on JUDGE-SIGN-ORDER-REASON-CODE in judge-butler/body.ts when producer receipts are absent, verifies the real mail/JUDGE-SIGN-ORDER-REASON-CODE producer prevents recurrence, and confirms the sign check still blocks when source is unreadable."
+    }
+  }
+}

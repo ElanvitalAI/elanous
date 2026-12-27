@@ -9,30 +9,37 @@
 # 그대로 두는 것(위험 표 · PR 본문): graph_id · body.id(상태 집 loop-agents/supervisor-auditor · KPI 파일 · 목표 파일) · 레시피 id ·
 # 결과 계약 door_checker `auditor` · 주인 loop:judge-butler. 옛 주소 SUPERVISOR-AUDITOR = body.aliases(선언된 시스템 발신자로 남음) ⊕
 # mail-door addresses.yaml 별칭.
-graph_id: supervisor-auditor-agent
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: supervisor-auditor-agent
+  version: 1.0.0
+  layer: flow
+  purpose: AUD (SUP 대표 · 감독 감사관) — 강등 그래프 · 주인 judge-butler
+cap: L3
 supervisors:
-  - { ref: 'loop:judge-butler@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:judge-butler@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: "AUD (SUP 대표 · 감독 감사관) — 강등 그래프 · 주인 judge-butler"
   managed_by: trigger-registry
   description: "루프 에이전트 전부를 15분마다 감사 — 보기만 하는 에이전트 0 · 감사 나이 ≤ 70분 (6축 원장 ⊕ 매시 OP 요약) ⊕ 4시간 슬롯마다 SUP 한 장 ⊕ OP 카드 1"
-  owner: OP   # exception cards (no tick · goal missed) and KPI breach cards
-  trigger: {"cron":"7,22,37,52 * * * *"}
+  owner: OP # exception cards (no tick · goal missed) and KPI breach cards
+  trigger: { "cron": "7,22,37,52 * * * *" }
   goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/supervisor-auditor/last-tick.json' }
-  failure: {"goal_deadline_min":10,"max_attempts":2,"backoff_sec":[60]}
-body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
-  id: supervisor-auditor   # state home <stateRoot>/loop-agents/supervisor-auditor/ (kept: goal file · cases · the owner's kpi_rollup)
+  failure: { "goal_deadline_min": 10, "max_attempts": 2, "backoff_sec": [ 60 ] }
+body:
+  # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: supervisor-auditor # state home <stateRoot>/loop-agents/supervisor-auditor/ (kept: goal file · cases · the owner's kpi_rollup)
   kind: fleet-audit.observe
-  address: AUD   # mail «from» of the body's posts (seats.ts) · a declared system sender (kit/mail-route/system-senders reads body.address)
-  aliases: [SUPERVISOR-AUDITOR]   # the old voice: its rows stay a declared system sender · mail to it → addresses.yaml
+  address: AUD # mail «from» of the body's posts (seats.ts) · a declared system sender (kit/mail-route/system-senders reads body.address)
+  aliases: [ SUPERVISOR-AUDITOR ] # the old voice: its rows stay a declared system sender · mail to it → addresses.yaml
   subject: "루프 에이전트 전부 — 정의(graphs/loop-agents) ⊕ 집(state.json · last-tick.json · 교정 일지 · 교훈) ⊕ 트리거 레지스트리 행 (자기 자신 제외 · watchers-check 가 이 감사관의 heartbeat 를 본다)"
   goal: "보기만 하는 루프 에이전트 0 · 감사 나이 ≤ 70분 — 매 틱 원장 표 ⊕ HQ 상태 줄 · 매시 OP 요약 한 통"
-  kpi: {"name":"watch_only_agents","at_most":0,"unit":"agents"}   # kept by loop:judge-butler (its agent.yaml supervises:)
-  done_when: ["watch_only_agents == 0 한 틱","매시 OP 요약 한 통 ⊕ 원장 표(loop-agents/supervisor-auditor/audit/latest.md)","슬롯마다 SUP 한 장(seat-state/OPS/sup-report/<YYYYMMDD-HH>.md) ⊕ OP 카드 1"]
+  kpi: { "name": "watch_only_agents", "at_most": 0, "unit": "agents" } # kept by loop:judge-butler (its agent.yaml supervises:)
+  done_when: [ "watch_only_agents == 0 한 틱", "매시 OP 요약 한 통 ⊕ 원장 표(loop-agents/supervisor-auditor/audit/latest.md)", "슬롯마다 SUP 한 장(seat-state/OPS/sup-report/<YYYYMMDD-HH>.md) ⊕ OP 카드 1" ]
   rights:
-    actions: ["refire","owner-card","l0-hand","report","notify-red"]
-    never_auto: ["다른 루프 에이전트의 정의·정책·수준(level) 바꾸기 (주인 몫)","SUP 조정 제안을 스스로 집행하기 (결정권은 OP · AUD 는 보고 ⊕ 제안까지)","프로세스 kill · launchd 재적재 · eln CLI 띄우기 (재기동은 레지스트리 요청만)","같은 에이전트 같은 사건에 사다리 한 칸을 두 번","사람 탭에 키 입력·주입"]
+    actions: [ "refire", "owner-card", "l0-hand", "report", "notify-red" ]
+    never_auto: [ "다른 루프 에이전트의 정의·정책·수준(level) 바꾸기 (주인 몫)", "SUP 조정 제안을 스스로 집행하기 (결정권은 OP · AUD 는 보고 ⊕ 제안까지)", "프로세스 kill · launchd 재적재 · eln CLI 띄우기 (재기동은 레지스트리 요청만)", "같은 에이전트 같은 사건에 사다리 한 칸을 두 번", "사람 탭에 키 입력·주입" ]
     max_per_tick: 5
     cooldown_min: 60
   heartbeat_every_min: 15
@@ -62,15 +69,15 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
     w_judgment: 10
     w_sustain: 10
     score_partial_pct: 50
-    owners_window_h: 24   # KPI-OWNERS: the detect→act ratio window of the auditor's accountability fact line (kit/supervisor-index/owners)
-entry_node: tick
-terminal_nodes: [done, failed]
+    owners_window_h: 24 # KPI-OWNERS: the detect→act ratio window of the auditor's accountability fact line (kit/supervisor-index/owners)
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:supervisor-auditor-graph-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

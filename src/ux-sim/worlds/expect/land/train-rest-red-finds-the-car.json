@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-REST-RED-FINDS-THE-CAR": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "After a merge failure, a red recheck on the remaining cars isolates and sends back only the red car while the others land."
+    }
+  }
+}

@@ -69,7 +69,10 @@ type CodeIdentifierWarning = { file: string; rule: 'missing-code-identifier'; me
 type DocLintWarning = LintWarning | LinkWarning | GitHubIssueCommentWarning | CodeIdentifierWarning | StaleSourceCitationWarning | BareL2NamingWarning;
 const warnings: DocLintWarning[] = [];
 const issuecommentWarnings: GitHubIssueCommentWarning[] = [];
-const sourceIdentifiers = checkCodeIdentifiers ? sourceIdentifierInventory(repoRoot) : new Set<string>();
+const identifierTargets = checkCodeIdentifiers
+  ? new Set(files.flatMap(file => [...inlineCodeIdentifiers(readFileSync(file, 'utf-8'))]))
+  : undefined;
+const sourceIdentifiers = checkCodeIdentifiers ? sourceIdentifierInventory(repoRoot, new Set(), identifierTargets) : new Set<string>();
 const githubToken = process.env.GITHUB_TOKEN;
 const githubHeaders: Record<string, string> = { Accept: 'application/vnd.github+json' };
 if (githubToken) githubHeaders.Authorization = `Bearer ${githubToken}`;

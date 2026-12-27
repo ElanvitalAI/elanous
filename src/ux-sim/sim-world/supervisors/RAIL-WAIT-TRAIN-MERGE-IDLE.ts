@@ -209,7 +209,10 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     },
     a4: { trafficUntouched: true },
   };
-  return JSON.stringify(got) === JSON.stringify(want) ? { ok: true } : simWorldFailure(`want ${JSON.stringify(want)}\n got ${JSON.stringify(got)}`);
+  const mismatch = (Object.keys(want) as Array<keyof typeof want>).find((key) => JSON.stringify(got[key]) !== JSON.stringify(want[key]));
+  return mismatch === undefined ? { ok: true } : simWorldFailure(
+    `${mismatch} outcome is wrong: expected ${JSON.stringify(want[mismatch])}, observed ${JSON.stringify(got[mismatch])}.\nwant ${JSON.stringify(want)}\n got ${JSON.stringify(got)}`,
+  );
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

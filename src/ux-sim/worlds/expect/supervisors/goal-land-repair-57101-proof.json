@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57101-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "PR #57101 repairs src/kit/grid/captain-live.ts so captainHere only writes captain.json when lease.json is active for the chunk and captain, keeps GRID-CAPTAIN-LEASES-CHUNKS green, and clears train proofOnly."
+    }
+  }
+}

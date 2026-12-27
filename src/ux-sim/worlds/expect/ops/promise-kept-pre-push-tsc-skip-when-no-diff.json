@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PROMISE-KEPT-PRE-PUSH-TSC-SKIP-WHEN-NO-DIFF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Equal and behind pushes bypass the checker even with an older CODE slice; a divergent TypeScript change reaches it and is refused."
+    }
+  }
+}

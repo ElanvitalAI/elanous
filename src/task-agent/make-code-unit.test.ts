@@ -16,6 +16,8 @@ import { simCli } from '../ux-sim/in-process-cli.js';
 import { createTempDirectoryScope } from '../test-utils/temp-dir-cleanup.js';
 import { appendRunLedgerEntry, loadRunLedger } from '../self-implement/run-ledger.js';
 import { handTask, readTaskCard, type TaskLaunchContext, type TaskLauncher } from './task-hand.js';
+import { oldFormText, readGraphFile } from '../graph-v2/graph-document.js';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
 const scope = createTempDirectoryScope();
 afterAll(() => scope.cleanup());
@@ -59,12 +61,14 @@ function rootedRunner(root: string): (path: string, options: GraphRunOptions) =>
   return (path, options) => runGraph(path, { ...options, deps: { ...options.deps, root } });
 }
 
+const shippedText = (file: string): string => oldFormText(readFileSync(join(REPO, file), 'utf8'), join(REPO, file));
+
 /** A composition root whose code-pr calls `call`; the repo's own make-code@1 stays on the resolver path. */
 function compositionRoot(call: string, unitSource?: string): string {
   const root = temp('make-code-composition-');
   const work = join(root, 'graphs', 'work');
   mkdirSync(join(work, 'units'), { recursive: true });
-  writeFileSync(join(work, 'code-pr.yaml'), readFileSync(join(REPO, 'graphs/work/code-pr.yaml'), 'utf8').replace('call: make-code@1', `call: ${call}`));
+  writeFileSync(join(work, 'code-pr.yaml'), shippedText('graphs/work/code-pr.yaml').replace('call: make-code@1', `call: ${call}`));
   writeFileSync(join(work, 'recipes.yaml'), '{}\n');
   if (unitSource !== undefined) {
     writeFileSync(join(work, 'units', 'make-code.yaml'), unitSource);
@@ -341,8 +345,10 @@ test('cell duplicate-two-nodes · two nodes call the handler → one launch, the
 test('cell revisit · code-pr revisits make-code on the same card → no relaunch (MF1)', async () => {
   const root = compositionRoot('make-code@1');
   const file = join(root, 'graphs/work/code-pr.yaml');
-  writeFileSync(file, readFileSync(file, 'utf8').replace('max_visits: 1\n    call: make-code@1', 'max_visits: 2\n    call: make-code@1')
-    .replace('map: { launched: done,', 'map: { launched: make-code,'));
+  const graph = readGraphFile(file) as { nodes: { call?: string; max_visits: number }[]; edges: { map?: Record<string, string> }[] };
+  graph.nodes.find((node) => node.call === 'make-code@1')!.max_visits = 2;
+  graph.edges.find((edge) => edge.map?.launched === 'done')!.map!.launched = 'make-code';
+  writeFileSync(file, stringifyYaml(graph));
   const path = statePath();
   const { launcher, spawns } = boundaryLauncher('succeeds');
   const obs = capture('task-agent.make-code');
@@ -361,13 +367,15 @@ test('unit file · graphs/units/verbs/make-code.yaml is copied verbatim into an 
   const dir = temp('make-code-unit-copy-');
   copyFileSync(join(REPO, 'graphs/units/verbs/make-code.yaml'), join(dir, 'make-code.yaml'));
   const source = readFileSync(join(dir, 'make-code.yaml'), 'utf8');
-  expect(source).toContain("recipe: 'handler:make-code-harness-say'");
-  expect(source).toContain('exits: [launched, needs-human, failed]');
+  expect(source).toBe(readFileSync(join(REPO, 'graphs/units/verbs/make-code.yaml'), 'utf8'));
+  const unit = readGraphFile(join(REPO, 'graphs/units/verbs/make-code.yaml')) as { unit: { exits: string[] }; nodes: { recipe: string }[] };
+  expect(unit.nodes.map(node => node.recipe)).toContain('handler:make-code-harness-say');
+  expect(unit.unit.exits).toEqual(['launched', 'needs-human', 'failed']);
 });
 
 test('completion semantics · make-code@1 never exits done: a fan-out join over make-code children joins on launches, by name', () => {
-  const source = readFileSync(join(REPO, 'graphs/units/verbs/make-code.yaml'), 'utf8');
-  expect(source).toContain('terminal_nodes: [launched, needs-human, failed]');
-  expect(source).not.toMatch(/node_id: done\b/);
-  expect(source).not.toMatch(/exits: \[[^\]]*\bdone\b/);
+  const unit = readGraphFile(join(REPO, 'graphs/units/verbs/make-code.yaml')) as { terminal_nodes: string[]; unit: { exits: string[] }; nodes: { node_id: string }[] };
+  expect(unit.terminal_nodes).toEqual(['launched', 'needs-human', 'failed']);
+  expect(unit.nodes.map(node => node.node_id)).not.toContain('done');
+  expect(unit.unit.exits).not.toContain('done');
 });

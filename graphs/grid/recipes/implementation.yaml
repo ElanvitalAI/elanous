@@ -1,0 +1,30 @@
+schema: grid-envelope@1
+kind: implementation
+verb: make
+gives: code
+do: |
+  Implement the assigned change in the scoped files and prove it with focused tests or a SimKit scene.
+  Keep the change minimal, preserve existing behavior outside scope, and verify with the change removed once.
+done:
+  - id: D1
+    text: Assigned behavior is implemented and its own test or scene passes.
+    show: [own]
+  - id: D2
+    text: Existing tests and scenes are not weakened.
+    show: [kept]
+  - id: D3
+    text: Neighbouring tests stay green.
+    show: [neighbours]
+inputs: []
+write: [src]
+skills: []
+brain: code
+limits:
+  minutes: 60
+  gb: 4
+  tries: 2
+result: commit
+never:
+  - Do not write outside the assigned paths.
+  - Do not weaken existing tests or scenes.
+ask: run-doctor

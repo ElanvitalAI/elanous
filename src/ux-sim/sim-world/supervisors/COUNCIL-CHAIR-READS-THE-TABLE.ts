@@ -1,8 +1,8 @@
 // COUNCIL-CHAIR-READS-THE-TABLE: what the model that chooses the cause is handed. The prompt spoke of gather.table and gather.verdicts, but a
 // decision node passes on words and numbers only, so the model chose between two signals it had never been shown (12-23, meetings 1-10).
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { executeDecisionNodeStep, type GraphDecisionNodeSpec } from '../../../graph-runner/decision-node.js';
 import { loadCouncil, runCouncilNode } from '../../../kit/pipeline-council/node.js';
 import type { SimWorldScenario } from '../types.js';
@@ -21,7 +21,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const gather = await runCouncilNode({ nodeInput: { operation: 'gather' }, input: { vars: { stateRoot: root } }, outputs: {} },
       { now: () => now, landTarget: () => 50, doctorBase: () => ({ idleWithWork: null, landsPerHour: 50, pregateWaiting: 0, pregateRoom: null }),
         readSources: async () => ({}), capacity: () => [], post: () => {} } as never) as Record<string, unknown>;
-    const graph = parse(readFileSync(join(REPO, 'graphs/triggers/pipeline-council.yaml'), 'utf8')) as { nodes: { node_id: string; decision?: GraphDecisionNodeSpec }[] };
+    const graph = readGraphFile(join(REPO, 'graphs/triggers/pipeline-council.yaml')) as { nodes: { node_id: string; decision?: GraphDecisionNodeSpec }[] };
     const raw = graph.nodes.find(n => n.decision?.mode === 'llm')!.decision as GraphDecisionNodeSpec;
     let prompt = '';
     await executeDecisionNodeStep({ spec: { mode: 'llm', choices: raw.choices, prompt: raw.prompt }, graphInput: {}, visits: {}, previousNodeId: 'route',

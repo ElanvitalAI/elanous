@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-SAYS-IT-WAITS-FOR-A-PERSON": {
+      "expect": "green",
+      "greenSince": "JUDGE-SAYS-IT-WAITS-FOR-A-PERSON",
+      "reason": "The words money, deletion and customer count in the title, the done criterion and the promise rows, not in the standing rules, and a cell that waits for a person says so."
+    }
+  }
+}

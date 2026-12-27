@@ -1,5 +1,6 @@
 import { recordWorldEvents, resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import { freeName, consumeScale } from '../../../res-graphs/machine-scale.js';
+import { healing } from '../../../res-graphs/supply-value.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setOpsValue } from '../../../kit/ops-values/door.js';
@@ -34,8 +35,11 @@ export async function scene(root: string) {
         const r = await setOpsValue({ key: 'machine-lifecycle.yaml#' + key, value, by: 'GUARDIAN', why: 'SimKit capacity' }, { stateRoot });
         if (!r.ok) throw Error(r.error);
       }
+      healing(stateRoot, 'recovering', 'capability-restore', new Date(+w.now + 7200000));
       const deps = (): SpotDeps => ({ ...w.deps(), machineScale: {
-        stateRoot, world: () => ({ hosts: [...Array.from({ length: id === 'five' ? 4 : id === 'four' ? 3 : 0 }, (_, i) => ({ host: 'other' + i, roles: ['hand' as const], paid: true, paidApproved: true, hq: false,
+        stateRoot, world: () => ({ hosts: [{ host: 'recovering', roles: ['gate', 'test-shard'], paid: false, paidApproved: false,
+          hq: false, health: 'unhealthy', priority: 1, ncpu: null, note: null, source: 'ledger',
+          readiness: { verdict: 'not-ready', failed: ['base'], at: w.now.toISOString() } }, ...Array.from({ length: id === 'five' ? 4 : id === 'four' ? 3 : 0 }, (_, i) => ({ host: 'other' + i, roles: ['hand' as const], paid: true, paidApproved: true, hq: false,
           health: 'healthy' as const, priority: 1, ncpu: null, note: null, source: 'ledger' as const })), { host: 'sim', roles: ['gate', 'test-shard'], paid: true, paidApproved: true, hq: false,
           health: 'healthy', priority: 1, ncpu: null, note: null, source: 'ledger', readiness: { verdict: 'ready', failed: [], at: w.now.toISOString() } }] }),
         doors: (name, roles) => ({
@@ -68,6 +72,7 @@ export async function scene(root: string) {
       const expected = id === 'off' ? ['buying a fixed machine is off'] : id === 'missing' ? ['missing scale-out bounds']
         : ['threshold', 'room', 'local-missing', 'local-spare', 'recheck-queue'].includes(id) ? []
         : ['budget', 'recheck-budget'].includes(id) ? ['monthly budget'] : ['cap', 'five'].includes(id) ? ['fixed VM cap']
+        : id === 'four' ? ['Fixed VM limit']
         : ['provision ' + (id === 'shard' ? 'test-shard' : 'gate'), 'join', 'verify', 'live'];
       if (JSON.stringify(calls) !== JSON.stringify(expected) || rows[0].outcome !== (expected.includes('live') ? 'scale-out' : 'keep'))
         failures.push(id + ' unexpected lifecycle: ' + JSON.stringify({ calls, rows }));

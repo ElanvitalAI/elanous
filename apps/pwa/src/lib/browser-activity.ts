@@ -20,6 +20,7 @@ type ToolBlock = Extract<ChatBlock, { kind: 'tool_use' }>;
 
 /** Facts one desktop_browser_* result carries about the page (attached to its tool_use block by chat-runtime). */
 export interface BrowserFacts {
+  box?: string;
   recipeBadge?: string;
   shownByRequest?: true;
   url?: string;
@@ -37,6 +38,7 @@ export interface BrowserFacts {
 export interface BrowserWidgetStep { id: string; text: string; status: ToolBlock['status']; url?: string; session?: string; waiting?: true }
 
 export interface BrowserWidgetData {
+  box?: string | null;
   shownByRequest?: true;
   title: string | null;
   url: string | null;
@@ -89,6 +91,7 @@ export function browserStepWords(name: string, args: Record<string, unknown> | u
   const url = text(a.url);
   const target = why ?? sel;
   switch (verb) {
+    case 'steps': return t('Run browser steps');
     case 'open': return url ? t('Open {page}', { page: hostOf(url) }) : t('Open a page');
     case 'snapshot': return t('Read the page');
     case 'screenshot': return t('Capture the page');
@@ -126,8 +129,10 @@ export function browserFactsFromOutput(rawOutput: unknown, maxCaptureChars: numb
   if (body.shownByRequest === true) facts.shownByRequest = true;
   const url = text(body.url);
   const title = text(body.title);
+  const box = text(body.box);
   if (url) facts.url = url;
   if (title) facts.title = title;
+  if (box) facts.box = box;
   const session = text(body.actorSession);
   if (session && /^browser-[\w-]{1,80}$/.test(session)) facts.session = session;
   const b64 = text(body.dataB64);
@@ -153,6 +158,7 @@ export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, 
   let capture: string | null = null;
   let handoff: string | null = null;
   let session: string | null = null;
+  let box: string | null = null;
   const sources: string[] = [];
   let recipeBadge: string | undefined;
   let shownByRequest = false;
@@ -162,12 +168,13 @@ export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, 
     recipeBadge = t.status === 'done' ? f?.recipeBadge : undefined;
     const stepUrl = text(f?.url) ?? (browserVerb(t.name) === 'open' ? text(t.args?.url) : null);
     // A new page: the old page's title and capture go with it (never one card mixing two pages).
-    if (stepUrl && stepUrl !== url) { title = null; capture = null; shownByRequest = false; }
+    if (stepUrl && stepUrl !== url) { title = null; capture = null; box = null; shownByRequest = false; }
     if (stepUrl) url = stepUrl;
     if (f?.shownByRequest) shownByRequest = true;
     // Sources = pages a step actually reached (a running or failed open is an attempt, not a page read).
     if (stepUrl && t.status === 'done' && !sources.includes(stepUrl)) sources.push(stepUrl);
     if (f?.title) title = f.title;
+    if (f?.box) box = f.box;
     if (f?.capture) capture = f.capture;
     if (f?.session) session = f.session;
     // The person's turn lasts until a result says it is over (a step that says nothing about it keeps it).
@@ -181,7 +188,7 @@ export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, 
   const elapsedMs = starts.length && ends.length ? Math.max(0, Math.max(...ends) - Math.min(...starts)) : null;
   return {
     ...(shownByRequest ? { shownByRequest: true as const } : {}),
-    title, url, capture, crop: null, chips: recipeBadge ? [recipeBadge] : [], sources, steps,
+    box, title, url, capture, crop: null, chips: recipeBadge ? [recipeBadge] : [], sources, steps,
     live: !!running,
     step: running ? browserStepWords(running.name, running.args, words) : steps.at(-1)?.text ?? null,
     handoff, elapsedMs, startedAt: starts.length ? Math.min(...starts) : null, session,

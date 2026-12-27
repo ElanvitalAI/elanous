@@ -30,7 +30,7 @@ function world(root: string) {
   };
   let looked = '';
   const deps = { readHands: () => { looked = (seats() as unknown as { at: string }).at; return []; }, readCells: () => ({ version: '0.4.26', cells: [] }), readHints: () => ({}), post: () => null,
-    lookAtSeats: live.lookAtSeats, writeSeats: live.writeSeats, stepForSeats: live.stepForSeats } as unknown as DspDeps;
+    lookAtSeats: live.lookAtSeats, writeSeats: live.writeSeats, stepForSeats: live.stepForSeats, writeFleetLine: live.writeFleetLine } as unknown as DspDeps;
   const tick = async (free: number | null, min: number) => {
     save(free, min);
     const r = await tickAgent(card, createBody({ card, stateRoot: root }, deps), { memory, post: () => null, beat() {}, speak() {}, llm: null }, at(min));
@@ -61,7 +61,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(await w.tick(0, 10), []);
       // A seat is free: every hold gets its own step in the same tick. The longest waiting go first; the conductor still launches them.
       assert.deepEqual((await w.tick(2, 20)).sort(), ['seat-goals:wait:file-lane', 'seat-goals:wait:place-time']);
-      assert.deepEqual(Object.values(w.goals).filter(g => g.wait?.first).map(g => g.id).sort(), ['LATE-0', 'LATE-1', 'LATE-2', 'LATE-3']);
+      // They are named in DSP's line for the fleet (FLEET-PLACES-BY-THE-DSP-LINE), the one way to the front.
+      assert.deepEqual((JSON.parse(readFileSync(join(agentHome(universeRoot, 'dsp'), 'fleet-line.json'), 'utf8')) as { front: { id: string; rule: string }[] }).front.map(f => `${f.id} ${f.rule}`).sort(), ['LATE-0', 'LATE-1', 'LATE-2', 'LATE-3'].map(id => `${id} longest-wait`));
       assert.ok(Object.values(w.goals).every(g => g.status === 'verified'));
       assert.equal(w.seats().kpi.seat_and_goal_min, 0);
       assert.deepEqual(failures(universeRoot).map(f => f.ref), ['fleet-wait:file-lane']);

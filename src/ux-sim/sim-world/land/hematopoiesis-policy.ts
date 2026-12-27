@@ -1,5 +1,7 @@
 // ELAN-HSC-POOL-1 — invalid policy fails closed.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { loadHematopoiesisPolicy } from '../../../kit/smart-merge/index.js';
@@ -9,7 +11,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'HEMATOPOIESIS-POLICY',
   title: 'Invalid policy fails closed',
   async run(ctx) {
-    const policy = parse(readFileSync(new URL('../../../../graphs/elans/hematopoiesis.yaml', import.meta.url), 'utf8'));
+    const policy = readGraphFile(fileURLToPath(new URL('../../../../graphs/elans/hematopoiesis.yaml', import.meta.url)));
     const path = join(ctx.universeRoot, 'hematopoiesis.yaml');
     delete policy.owner;
     writeFileSync(path, stringify(policy));

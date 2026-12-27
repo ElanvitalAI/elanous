@@ -10,6 +10,7 @@
 //               cell proposals (a shape mostly ending without an answer · cell-door lint passes · synthetic doneProof) ⊕ the COS card
 //               (five «체계 회의» lines) ⊕ agenda rows for the daily (조직·KPI)
 import type { QaLedger, QaRow } from './ledger.js';
+import { loadLiaisonMap } from '../liaison/index.js';
 import type { QaRetroPolicy } from './policy.js';
 
 export interface QaPattern {
@@ -141,14 +142,24 @@ const cellIdOf = (cause: string): string => {
   return `QA-UP-${stem}-${h.toString(16).slice(0, 6).toUpperCase()}`;
 };
 
-/** Upstream: a shape ≥ upstream_min that mostly ends without an answer (nobody owns it) — one cell proposal each (top N). */
+// A question addressed to an R&R actor identifies its domain only when all matching domains agree on A.
+// Ambiguous or unmapped mail retains the existing source fallback rather than inventing a domain.
+function mailAccountable(pattern: QaPattern): string | null {
+  const map = loadLiaisonMap();
+  if (!map || pattern.recipients.length !== 1) return null;
+  const recipient = pattern.recipients[0]![0];
+  const owners = new Set([...map.rnr.domains.values()].filter(d => d.A.length === 1 && d.A[0] === recipient).map(d => d.A[0]!));
+  return owners.size === 1 ? [...owners][0]! : null;
+}
+
+/** Upstream: a shape ≥ upstream_min — one cell proposal each (top N, owned by that shape's R&R A). */
 export function upstreamOf(pats: readonly QaPattern[], r: QaRetroPolicy['retro']): UpstreamCell[] {
-  return pats.filter(x => x.count >= r.upstreamMin && (x.unanswered + x.closedWithout) / x.count >= r.upstreamUnansweredShareMin)
+  return pats.filter(x => x.count >= r.upstreamMin)
     .slice(0, r.upstreamMax).map(x => {
       const id = cellIdOf(x.cause);
       const noAns = x.unanswered + x.closedWithout;
       return {
-        id, cause: x.cause, count: x.count, owner: r.upstreamOwner[x.source] ?? r.upstreamOwner.default ?? 'OP',
+        id, cause: x.cause, count: x.count, owner: (x.source === 'mail' ? mailAccountable(x) : null) ?? r.upstreamOwner[x.source] ?? r.upstreamOwner.default ?? 'OP',
         title: `[질문 상류] ${x.cause} ${x.count}회 · 답 없이 끝남 ${noAns} — 이 질문이 안 생기는 문·정책·주인`,
         body: `qa-retro: ${r.windowH}h 창 같은 꼴 ${x.cause} ${x.count}회 · 답 없이 끝남 ${noAns}(${pct(noAns, x.count)}) · 묻는 쪽 ${top(x.askers)} · 받는 쪽 ${top(x.recipients)} · 근거 ${x.ids.join(' ')}. 답을 더 빨리 쓰는 것이 아니라 이 질문이 생기지 않게(구조 필드·답 표·주인) 고친다.`,
         doneProof: { universe: 'ops-synthetic', command: `eln qa ledger --since ${r.windowH}h --cause '${x.cause}' --count` },

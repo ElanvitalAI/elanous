@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-AA1C2B9F8080-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Six existing fixture contexts satisfy the real interface and synthetic product reads preserve bytes and reject missing files; full compilation remains with parent pregate."
+    }
+  }
+}

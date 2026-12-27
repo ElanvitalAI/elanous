@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Command } from 'commander';
@@ -9,10 +9,6 @@ import type { RunLedgerEntry } from '../self-implement/run-ledger.js';
 import { refreshCardRunBinding, type CardRunEvidenceDeps } from './card-evidence.js';
 import { remoteLedgerMirrorDir } from './parent-host.js';
 import { handTask, readTaskCard, updateTaskCard } from './task-hand.js';
-import { knownGithubCaller } from '../../test/known-github-caller.js';
-
-knownGithubCaller();
-
 const child = 'run-0199ffff-bbbb-7ccc-8ddd-eeeeeeeeeeee';
 const at = '2026-10-13T06:00:00.000Z';
 const reason = '2라운드 연속 제자리 — 원인 원문';
@@ -24,7 +20,7 @@ function row(runId: string, event: string, data: Record<string, unknown> = {}): 
 
 async function fixture() {
   const path = join(mkdtempSync(join(tmpdir(), 'ta-failure-notify-')), 'cards.json');
-  const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path,
+  const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path, draftMetrics: async () => ({ needsOwnerBySeat: {} }),
     launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'msb1', pid: 718, log } }) });
   return { path, card: readTaskCard(card.id, path)! };
 }
@@ -216,7 +212,7 @@ test('tasks show refreshes a stale remote mirror and writes one incident to the 
   process.env.ELANOUS_STATE_DIR = root;
   try {
     const path = join(root, 'task-agent-actions.json');
-    const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path,
+    const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path, draftMetrics: async () => ({ needsOwnerBySeat: {} }),
       launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'msb1', pid: 718, log } }) });
     const runId = card.runId!;
     const parent = [row(runId, 'pod-child-run', { childRunId: child }), row(runId, 'stop', { tail: [`[supervisor] 정지(no-progress) — ${reason}`] })];
@@ -244,12 +240,22 @@ test('tasks show refreshes a stale remote mirror and writes one incident to the 
 });
 
 test('tasks show reads a late remote child PR before judging a stale local child mirror', async () => {
+  const fakeDir = mkdtempSync(join(tmpdir(), 'notify-offline-gh-'));
+  const previousPath = process.env.PATH;
+  const previousRepo = process.env.GH_REPO;
+  process.env.GH_REPO = 'joosung80/elanous-agent';
+  const ghLog = join(fakeDir, 'calls');
+  const gh = join(fakeDir, 'gh');
+  writeFileSync(gh, `#!/bin/sh\ncase "$*" in\n  'pr list --state open --limit 3000 --json number,changedFiles,headRefOid,headRefName,baseRefName,isDraft,state,title,author,isCrossRepository,createdAt,updatedAt,body,labels --repo joosung80/elanous-agent') printf '%s\\n' "$*" >> ${JSON.stringify(ghLog)} ;;\nesac\nexit 1\n`);
+  chmodSync(gh, 0o755);
+  process.env.PATH = `${fakeDir}:${previousPath ?? ''}`;
+  try {
   const root = mkdtempSync(join(tmpdir(), 'ta-failure-late-pr-'));
   const previousRoot = process.env.ELANOUS_STATE_DIR;
   process.env.ELANOUS_STATE_DIR = root;
   try {
     const path = join(root, 'task-agent-actions.json');
-    const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path,
+    const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path, draftMetrics: async () => ({ needsOwnerBySeat: {} }),
       launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'msb1', pid: 718, log } }) });
     const runId = card.runId!;
     const parent = [row(runId, 'pod-child-run', { childRunId: child }), row(runId, 'stop', { tail: [`[supervisor] 정지(no-progress) — ${reason}`] })];
@@ -274,9 +280,16 @@ test('tasks show reads a late remote child PR before judging a stale local child
     const store = openMsgStore(defaultMsgStorePath());
     try { expect(store.list('MK')).toHaveLength(0); }
     finally { store.close(); }
+    // Late PR notification behavior remains covered with the unrelated PR inventory offline.
+    expect(readFileSync(ghLog, 'utf8').trim()).toBe('pr list --state open --limit 3000 --json number,changedFiles,headRefOid,headRefName,baseRefName,isDraft,state,title,author,isCrossRepository,createdAt,updatedAt,body,labels --repo joosung80/elanous-agent');
   } finally {
     if (previousRoot === undefined) delete process.env.ELANOUS_STATE_DIR;
     else process.env.ELANOUS_STATE_DIR = previousRoot;
+  }
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
+    if (previousRepo === undefined) delete process.env.GH_REPO; else process.env.GH_REPO = previousRepo;
+    rmSync(fakeDir, { recursive: true, force: true });
   }
 });
 
@@ -286,7 +299,7 @@ test('an SSH refresh failure cannot judge a stale terminal HQ mirror', async () 
   process.env.ELANOUS_STATE_DIR = root;
   try {
     const path = join(root, 'task-agent-actions.json');
-    const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path,
+    const { card } = await handTask({ text: 'ship it', seat: 'MK', live: true, statePath: path, draftMetrics: async () => ({ needsOwnerBySeat: {} }),
       launcher: (_args, _cwd, context) => ({ runId: context!.runId, parentHost: { host: 'msb1', pid: 718, log } }) });
     const mirror = remoteLedgerMirrorDir(root, 'msb1');
     mkdirSync(mirror, { recursive: true });

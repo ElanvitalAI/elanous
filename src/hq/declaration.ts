@@ -37,15 +37,19 @@ export function parseHqDeclaration(federationYaml: string | null, leaseCacheJson
 /** Pure: the HQ host — the lease holder (fact) before the declaration (intent). null = nobody declared or held one. */
 export const hqHostOf = (d: HqDeclaration): string | null => d.leaseHolder ?? d.authority;
 
-/** Pure: the standby — the first declared slot in `order` (hq-standby.yaml standby_order) that is not the HQ itself. */
-export function standbyOf(d: HqDeclaration, order: readonly string[]): string | null {
+/** Pure: all declared standby slots in `order` (hq-standby.yaml standby_order) that are not the HQ itself, deduplicated. */
+export function standbysOf(d: HqDeclaration, order: readonly string[]): readonly string[] {
   const hq = hqHostOf(d);
+  const out: string[] = [];
   for (const slot of order) {
     const host = slot === 'warm' ? d.standby.warm : slot === 'cloud' ? d.standby.cloud : null;
-    if (host && host !== hq) return host;
+    if (host && host !== hq && !out.includes(host)) out.push(host);
   }
-  return null;
+  return out;
 }
+
+/** Pure: the standby — the first declared slot in `order` (hq-standby.yaml standby_order) that is not the HQ itself. */
+export const standbyOf = (d: HqDeclaration, order: readonly string[]): string | null => standbysOf(d, order)[0] ?? null;
 
 const readText = (path: string): string | null => { try { return existsSync(path) ? readFileSync(path, 'utf8') : null; } catch { return null; } };
 
@@ -62,7 +66,9 @@ export function liveStandbyOrder(): readonly string[] {
   } catch { return []; }
 }
 
+/** Live: all declared standby hosts in standby_order, or []. */
+export const declaredStandbys = (configDir?: string): readonly string[] => standbysOf(readHqDeclaration(configDir), liveStandbyOrder());
 /** Live: the declared standby host, or null. */
-export const declaredStandby = (configDir?: string): string | null => standbyOf(readHqDeclaration(configDir), liveStandbyOrder());
+export const declaredStandby = (configDir?: string): string | null => declaredStandbys(configDir)[0] ?? null;
 /** Live: the HQ host (lease holder ⊕ declaration), or null. */
 export const declaredHqHost = (configDir?: string): string | null => hqHostOf(readHqDeclaration(configDir));

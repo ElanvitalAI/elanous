@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-7B40360DDD57-PROOF": {
+      "expect": "green",
+      "reason": "The real target source has no TypeScript diagnostics.",
+      "greenSince": "2026-12-26",
+      "productFiles": [
+        "apps/pwa/src/test-devices/en-screens-setup-rest-remaining.ts"
+      ]
+    }
+  }
+}

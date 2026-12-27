@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-EDGE23-07-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Repairs open review findings of #50437 and #50594: remote git-upload-pack counts as host try, liveShipToHq requires fresh main ancestry check before repairKey and push, and defaultSpotHost refuses missing/inaccessible/malformed ledgers."
+    }
+  }
+}

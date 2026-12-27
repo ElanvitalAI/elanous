@@ -4,18 +4,18 @@ import { liveWriteRows } from '../../../kit/host-readiness/live.js';
 import { recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
 import { resourceFacts } from '../../../kit/resource-facts/facts.js';
 import { livePaths, livePorts, loadLandTrainPolicyFile, runShard } from '../../../land-graph/train/live.js';
-import { loadLandChecksPolicy } from '../../../land-graph/land-checks-remote.js';
+import { createTscSlotReserve, loadLandChecksPolicy } from '../../../land-graph/land-checks-remote.js';
 import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
 import { editFactsPolicy, emptyFleet, loadSpotPolicy, nodeHand, nodeOnboard, retagFactsRow, saveFleet, syncSpotRowTags, type SpotWorker } from '../../../res-graphs/spot-workers.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 import type { SimWorldScenario } from '../types.js';
 
 export async function replaySpotGateRam(universe: string) {
-  // 12-13 fleet shapes, plus a measured host on each side of the 29 GiB admission boundary.
+  // 12-13 fleet shapes, plus a measured host on each side of the 41 GiB admission boundary.
   const hosts = [
     { host: 'spot-c8g-16', type: 'c8g.2xlarge', ramGiB: 16 },
-    { host: 'spot-short-28', type: 'r7g.2xlarge', ramGiB: 28 },
-    { host: 'spot-floor-29', type: 'r7g.2xlarge', ramGiB: 29 },
+    { host: 'spot-short-40', type: 'r7g.2xlarge', ramGiB: 40 },
+    { host: 'spot-floor-41', type: 'r7g.2xlarge', ramGiB: 41 },
     { host: 'spot-r7g-64', type: 'r7g.2xlarge', ramGiB: 64 },
   ];
   const world = spotWorld(universe, {
@@ -106,10 +106,19 @@ export async function replaySpotGateRam(universe: string) {
     // Both distinct host attempts below remain required, including the RAM floor.
     const facts = resourceFacts({ fresh: true }).hosts;
     const slots = loadLandChecksPolicy().slots ?? null;
+    const slotReserve = createTscSlotReserve({
+      slots: slots!,
+      hostKind: () => 'gate-spot',
+      probe: async host => {
+        const ram = hosts.find(row => row.host === host)?.ramGiB;
+        return ram === undefined ? { status: 1, stdout: '' }
+          : { status: 0, stdout: `${ram * 1048576}\n${ram * 1048576}\n0\n0\n` };
+      },
+    });
     const results = await Promise.all(pool.map(async row => (await runShard(paths, trainPolicy, 'tsc', row,
       'test-merge', 'test-main', [], undefined, undefined, {
         excluded: new Set(pool.filter(other => other.host !== row.host).map(other => other.host)),
-        resources: { facts: facts.filter(fact => fact.host === row.host), ranked: [row.host], slots },
+        resources: { facts: facts.filter(fact => fact.host === row.host), ranked: [row.host], slots }, slotReserve,
       })).verdict));
     const attempts = readFileSync(ledgerFile, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { event: string; shard: string; host: string })
       .filter(row => row.event === 'train.shard-attempt' && row.shard === 'tsc').map(row => row.host).sort();
@@ -129,7 +138,7 @@ export const expectedSpotGateRam: Awaited<ReturnType<typeof replaySpotGateRam>> 
   handProof: 'ok',
   c8gHandRoles: ['hand', 'test'],
   results: ['green', 'green'],
-  attempts: ['spot-floor-29', 'spot-r7g-64'],
+  attempts: ['spot-floor-41', 'spot-r7g-64'],
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

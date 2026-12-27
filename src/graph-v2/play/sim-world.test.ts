@@ -23,6 +23,41 @@ describe('sim world', () => {
     expect(w.calls.map(c => [c.nodeId, c.answer])).toEqual([['build', 'stub'], ['flaky', 'fail-first'], ['flaky', 'echo'], ['slow', 'timeout']]);
   });
 
+  test('configured Elan and organ handler stubs preserve their results', async () => {
+    for (const name of ['elan-unit', 'organ-unit']) {
+      const w = world({ name: 's', stubs: { n: { result: { value: 'node-result' } }, [`handler:${name}`]: { result: { value: 'handler-result' } } } });
+      const handler = w.deps.inProcessHandlers![name]!;
+      const context = { graphId: 'g', runId: 'r', nodeId: 'n', input: {}, outputs: {} };
+      expect(await handler(context)).toMatchObject({ ok: true, outcome: 'done', result: { value: 'node-result' } });
+      expect(await handler({ ...context, nodeId: 'other' })).toMatchObject({ ok: true, outcome: 'done', result: { value: 'handler-result' } });
+    }
+  });
+
+  test('configured Elan and organ stubs retain failures and timeout behavior', async () => {
+    for (const name of ['elan-unit', 'organ-unit']) {
+      const context = { graphId: 'g', runId: 'r', nodeId: 'n', input: {}, outputs: {} };
+      const flaky = world({ name: 's', stubs: { n: { result: 0 } }, failFirst: { n: 1 } });
+      const handler = flaky.deps.inProcessHandlers![name]!;
+      expect(await handler(context)).toMatchObject({ ok: false, outcome: 'fail' });
+      expect(await handler(context)).toMatchObject({ ok: true, outcome: 'done', result: 0 });
+      const slow = world({ name: 's', stubs: { n: { delayMs: policy.sim.nodeTimeoutMs + 1 } } });
+      expect(await slow.deps.inProcessHandlers![name]!(context)).toMatchObject({ ok: false, outcome: 'fail' });
+      expect(slow.calls[0]?.answer).toBe('timeout');
+      const failed = world({ name: 's', stubs: { n: { ok: false, result: '' } } });
+      expect(await failed.deps.inProcessHandlers![name]!(context)).toMatchObject({ ok: false, outcome: 'fail', result: '' });
+    }
+  });
+
+  test('unconnected Elan and organ previews fail rather than report success', async () => {
+    for (const name of ['elan-unit', 'organ-unit']) {
+      const w = world({ name: 's' });
+      const result = await w.deps.inProcessHandlers![name]!({ graphId: 'g', runId: 'r', nodeId: 'n', input: {}, outputs: {} });
+      expect(result.ok).toBe(false);
+      expect(result.outcome).toBe('failed');
+      expect(w.calls[0]?.ok).toBe(false);
+    }
+  });
+
   test('outputs are shaped by what was sent', () => {
     const max = policy.sim.outputBodyMax;
     expect(classifyPlayOutput('n', 'c@1', { html: '<div>x</div>' }, max).kind).toBe('web');

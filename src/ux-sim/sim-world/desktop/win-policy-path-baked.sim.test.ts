@@ -10,7 +10,7 @@ test.skipIf(!node)('WIN-POLICY-PATH-BAKED scene: relocated bundle policy · fail
   const recorder = { event(name: string, data: unknown) { events.push({ name, data }); } } as SimWorldScenarioContext['recorder'];
   expect(await simWorldScenarios[0]!.run({
     world: 'desktop', scenarioId: 'WIN-POLICY-PATH-BAKED', engine: 'legacy', seed: 1,
-    universeRoot: '', random: () => 0, device: () => { throw new Error('Unexpected device access'); }, recorder,
+    universeRoot: '', random: () => 0, device: () => { throw new Error('Unexpected device access'); }, readProduct: () => { throw new Error('Unexpected product read'); }, recorder,
   })).toEqual({ ok: true });
   expect(events).toEqual([{ name: 'desktop.win-policy-path', data: { bundle: ['deleted', 'planted', 'garbage'], plainNodeReadsFile: true, bakedFolder: true, failedChecks: 2, detects: 3 } }]);
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-1DC34DBE1EA0DC959EB2-PROOF": {
+      "expect": "green",
+      "reason": "The renamed current GLM review test runs and passes; restoring its pre-#56092 test expectation in an isolated temporary tree reproduces the original assertion failure against the current product.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

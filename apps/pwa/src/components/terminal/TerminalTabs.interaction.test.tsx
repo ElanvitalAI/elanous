@@ -719,3 +719,31 @@ describe('TerminalTabs initial issuance — 실패 갈래를 «주입해서» �
     spawnMode = 'ok';
   });
 });
+
+test('a locally closed tab stays hidden when a restarted daemon lists it late', async () => {
+  const pollCallbacks = new Set<() => void>();
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  globalThis.setInterval = ((callback: () => void) => { pollCallbacks.add(callback); return callback; }) as unknown as typeof setInterval;
+  globalThis.clearInterval = ((callback: () => void) => { pollCallbacks.delete(callback); }) as unknown as typeof clearInterval;
+  try {
+  await renderTabs([], [], 'daemon-1', ['daemon-1', 'daemon-2'], [
+    { terminalId: 'daemon-1', isAlive: true },
+    { terminalId: 'daemon-2', isAlive: true },
+  ]);
+  connection.state = 'OPEN';
+  harness.act(() => stateListener?.('OPEN'));
+  await harness.settle();
+  clickWithPropagationGuard(closeButton('daemon-2'));
+  await harness.settle();
+  listEntries = [{ terminalId: 'daemon-1', isAlive: true }];
+  const interval = [...pollCallbacks][0]!;
+  interval();
+  await harness.settle();
+  listEntries = [{ terminalId: 'daemon-1', isAlive: true }, { terminalId: 'daemon-2', isAlive: true }];
+  interval();
+  await harness.settle();
+  expect(harness.findAll((element) => element.props['aria-label'] === 'switch to daemon-2')).toHaveLength(0);
+  expect(storage.get('elanous.webterm.tabs')).toBe('["daemon-1"]');
+  } finally { harness.unmount(); globalThis.setInterval = originalSetInterval; globalThis.clearInterval = originalClearInterval; }
+});

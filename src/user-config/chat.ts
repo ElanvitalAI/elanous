@@ -119,6 +119,8 @@ export interface ChatConfig {
   requestSize: ChatRequestSizeConfig;
   /** Short questions may receive a tool-free first reply. Default true. */
   fastPath: boolean;
+  /** Person stopped all bot turns; persisted in the shared config. */
+  botsStopped: boolean;
   conciseness: ChatConcisenessConfig;
   toolOutput: ChatToolOutputConfig;
   autoCompact: ChatAutoCompactConfig;
@@ -150,6 +152,7 @@ export const CHAT_DEFAULTS: ChatConfig = {
     summaryInputMaxChars: 200_000,
   },
   fastPath: true,
+  botsStopped: false,
   conciseness: { ...CHAT_CONCISENESS_DEFAULTS },
   toolOutput: {
     persistOnOverflow: true,
@@ -226,6 +229,7 @@ export function parseChatConfig(raw: unknown): ChatConfig {
         summaryInputMaxChars: clampNum(chatRequestSize.summaryInputMaxChars, CHAT_DEFAULTS.requestSize.summaryInputMaxChars, 10_000, 10_000_000),
       },
       fastPath: chat.fastPath === false || chat.fastPath === 'false' ? false : CHAT_DEFAULTS.fastPath,
+      botsStopped: chat.botsStopped === true,
       conciseness: {
         enabled: chatConciseness.enabled === false ? false : CHAT_CONCISENESS_DEFAULTS.enabled,
         finalMessageMaxLines: clampNum(

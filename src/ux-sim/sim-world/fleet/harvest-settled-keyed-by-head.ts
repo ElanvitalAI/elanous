@@ -18,6 +18,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const summary = (head: string) => `mission PR/head could not be verified: CHILD_RESULT ${id} pr=${PR} head=${head}`;
     let mode: 'b' | 'unread' = 'b';
     let reads = 0;
+    const readCount = (): number => reads;
     const openB = { state: 'OPEN', isDraft: false, head: B, labels: [] as string[] };
     const g = { ...goal(id, 'failed'), summary: summary(A) };
     const w = world(ctx.universeRoot, 'c1', { goals: [g], batches: [] });
@@ -40,14 +41,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mode = 'unread';
     await runConductorNode('harvest', w.d('b1'));
     const mid = readLedger({ dir: w.dir }).goals[id]!;
-    if (reads !== 2 || mid.unreadPrSettled !== `${PR}@${A}` || mid.pr !== undefined) return fail('a failed HQ view settled or hid the new head', { reads, settled: mid.unreadPrSettled, pr: mid.pr });
+    if (readCount() !== 2 || mid.unreadPrSettled !== `${PR}@${A}` || mid.pr !== undefined) return fail('a failed HQ view settled or hid the new head', { reads, settled: mid.unreadPrSettled, pr: mid.pr });
 
     // D · the view recovers and B stands: the next check reclaims B for its pregate
     mode = 'b';
     await runConductorNode('harvest', w.d('b2'));
     const end = readLedger({ dir: w.dir }).goals[id]!;
     const ev = w.events('unread-pr-reclaimed');
-    if (reads !== 3 || end.pr !== PR) return fail('the next check did not reclaim the new head', { reads, pr: end.pr });
+    if (readCount() !== 3 || end.pr !== PR) return fail('the next check did not reclaim the new head', { reads, pr: end.pr });
     if (ev.length !== 1 || ev[0]!.pr !== PR || ev[0]!.head !== B || ev[0]!.cell !== id) return fail('the reclaim was not told', ev);
     ctx.recorder.event('unread-pr-reclaimed', { settled: `${PR}@${A}`, reclaimed: `${PR}@${B}`, reads });
     return { ok: true };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/READY-HEAD-ALWAYS-HAS-A-CHECK-REST-E2": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A stale or unreadable open pull request inventory never requests a check and explains why; fresh ready heads still get one."
+    }
+  }
+}

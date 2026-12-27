@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CONNECT-AI-MENU-STAYS-OPEN
+    module: src/ux-sim/sim-world/ops/connect-ai-menu-stays-open.ts
+    packages: [apps/desktop]

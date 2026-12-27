@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/supervisors/session-lock-turn-proof.ts",
+  "reason": "Supervisor proof helper is called by the session-lock test path and is not an independently runnable device."
+}

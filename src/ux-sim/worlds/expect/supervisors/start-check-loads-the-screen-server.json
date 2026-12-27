@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/START-CHECK-LOADS-THE-SCREEN-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Checks els startup, failure and cleanup."
+    }
+  }
+}

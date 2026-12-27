@@ -5,6 +5,7 @@
 // 기존 `/settings` page.tsx 의 본문 전체를 컴포넌트로 추출.
 
 import Link from 'next/link';
+import { useWords } from '@/lib/screen-words';
 import { useCallback, useEffect, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { useTheme, PWA_THEMES, THEME_LABELS } from '@/components/providers/ThemeProvider';
@@ -64,6 +65,7 @@ import { BuildInfoCard } from './BuildInfoCard';
 const PROVIDER_OPTIONS = ['', 'claude', 'gemini', 'grok', 'codex'];
 
 export function MermaidThemeSelector() {
+  const t = useWords();
   const [mermaidTheme, setMermaidTheme] = useState<MermaidThemePreference>(readMermaidThemePreference);
   const chooseMermaidTheme = (value: MermaidThemePreference) => {
     setMermaidTheme(value);
@@ -72,7 +74,7 @@ export function MermaidThemeSelector() {
   return (
     <section className="space-y-3">
       <h2 className="text-sm font-medium">Mermaid theme</h2>
-      <p className="text-xs text-muted-foreground">자동은 밝은 default 도식입니다. 노트의 init 테마 지시가 이 설정보다 우선합니다.</p>
+      <p className="text-xs text-muted-foreground">{t('Auto uses the light default diagram theme. A note’s init theme directive takes precedence.')}</p>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Mermaid theme">
         {MERMAID_THEME_PREFERENCES.map((choice) => (
           <Button
@@ -83,7 +85,7 @@ export function MermaidThemeSelector() {
             aria-pressed={mermaidTheme === choice}
             onClick={() => chooseMermaidTheme(choice)}
           >
-            {choice === 'auto' ? '자동' : choice}
+            {choice === 'auto' ? t('Auto') : choice}
           </Button>
         ))}
       </div>
@@ -155,6 +157,7 @@ interface PushcutState {
 }
 
 export function SettingsPanel() {
+  const t = useWords();
   const { config, setConfig, client, sessionId } = useDaemon();
   // `#bearer-token` 으로 들어오면(웹 터미널 «토큰 없음» 안내의 링크) 그 칸으로 바로 가서 포커스한다.
   useEffect(() => {
@@ -606,10 +609,10 @@ export function SettingsPanel() {
           the legacy ProviderCapabilityCard's capability matrix table —
           toggle "View: matrix" inside the card to see the 5×14 grid. */}
       <LlmCatalogCard />
-      <section className="rounded border border-border bg-card p-4" aria-label="TimelyRouter 공급자 연결">
-        <h3 className="text-sm font-semibold">TimelyRouter 공급자 연결</h3>
-        <p className="mt-1 text-xs text-muted-foreground">계정별 HTTPS 주소와 모델 ID를 확인한 뒤 키를 검증합니다. 가격 확인 전에는 비용을 알 수 없는 상태로 표시합니다.</p>
-        <Link className="mt-2 inline-block text-xs underline" href="/credentials">연결 안내 보기</Link>
+      <section className="rounded border border-border bg-card p-4" aria-label={t('Connect a TimelyRouter provider')}>
+        <h3 className="text-sm font-semibold">{t('Connect a TimelyRouter provider')}</h3>
+        <p className="mt-1 text-xs text-muted-foreground">{t('Verify the key after checking the account’s HTTPS address and model ID. The cost is unknown until pricing is checked.')}</p>
+        <Link className="mt-2 inline-block text-xs underline" href="/credentials">{t('View connection instructions')}</Link>
       </section>
 
       {/* §3.6 (post-DM-Stage-4 dogfood · 2026-05-10) — multi-host
@@ -682,7 +685,7 @@ export function SettingsPanel() {
       <TtsVoiceIdPickerCard />
 
       <section className="space-y-3">
-        <h2 className="text-sm font-medium">데몬 연결</h2>
+        <h2 className="text-sm font-medium">{t('Daemon connection')}</h2>
         <label className="block space-y-1">
           <span className="text-xs text-muted-foreground">Base URL</span>
           <Input
@@ -692,12 +695,12 @@ export function SettingsPanel() {
           />
         </label>
         <label className="block space-y-1">
-          <span className="text-xs text-muted-foreground">연결 토큰</span>
+          <span className="text-xs text-muted-foreground">{t('Connect token')}</span>
           <Input
             id="bearer-token"
             type="password"
             value={config.token}
-            placeholder="다른 기기에서 만든 연결 토큰을 붙여 넣으세요"
+            placeholder={t('Paste a connect token created on another device')}
             onChange={(e) => setConfig({ token: e.target.value })}
           />
         </label>
@@ -775,7 +778,7 @@ export function SettingsPanel() {
           <div className="rounded-md border border-border bg-card p-3 text-xs">
             {tools.status === 'ok' && tools.kind === 'none' && (
               <p className="text-muted-foreground">
-                Tools 미설정 — `elanous serve --tools readonly` 또는 `webterm` 으로 활성화.
+                {t('Tools are not configured — enable them with `elanous serve --tools readonly` or `webterm`.')}
               </p>
             )}
             {tools.status === 'ok' && tools.kind && tools.kind !== 'none' && (
@@ -805,7 +808,7 @@ export function SettingsPanel() {
             )}
             {tools.status === 'error' && (
               <p className="text-muted-foreground">
-                <span className="text-rose-500">tool surface 조회 실패</span> · {tools.error}
+                <span className="text-rose-500">{t('Failed to fetch tool surface')}</span> · {tools.error}
               </p>
             )}
           </div>
@@ -830,12 +833,12 @@ export function SettingsPanel() {
           <div className="rounded-md border border-border bg-card p-3 text-xs">
             {authTrace.status === 'error' && (
               <p className="text-muted-foreground">
-                <span className="text-rose-500">auth-trace 조회 실패</span> · {authTrace.error}
+                <span className="text-rose-500">{t('Failed to fetch auth trace')}</span> · {authTrace.error}
               </p>
             )}
             {authTrace.status === 'ok' && (authTrace.entries?.length ?? 0) === 0 && (
               <p className="text-muted-foreground">
-                아직 auth 결정 없음. /v1/* 호출이 한 번도 없었다는 뜻.
+                {t('No auth decisions yet. No /v1/* calls have been made.')}
               </p>
             )}
             {authTrace.status === 'ok' && authTrace.entries && authTrace.entries.length > 0 && (
@@ -891,7 +894,7 @@ export function SettingsPanel() {
             )}
             {screenshot.status === 'none' && (
               <p className="text-muted-foreground">
-                아직 agent 가 screenshot 을 호출한 적 없음. <code className="rounded bg-muted px-1.5 py-0.5">WebTerminalScreenshot</code> tool 실행 후 Refresh.
+                {t('The agent has not taken a screenshot yet. Run')} <code className="rounded bg-muted px-1.5 py-0.5">WebTerminalScreenshot</code> {t('and refresh.')}
               </p>
             )}
             {screenshot.status === 'ok' && screenshot.objectUrl && (
@@ -909,7 +912,7 @@ export function SettingsPanel() {
             )}
             {screenshot.status === 'error' && (
               <p className="text-muted-foreground">
-                <span className="text-rose-500">screenshot 조회 실패</span> · {screenshot.error}
+                <span className="text-rose-500">{t('Failed to fetch screenshot')}</span> · {screenshot.error}
               </p>
             )}
           </div>
@@ -939,15 +942,15 @@ export function SettingsPanel() {
             )}
             {pushcut.status === 'nexus-missing' && (
               <p className="text-muted-foreground">
-                NEXUS endpoints not reachable. <code className="rounded bg-muted px-1.5 py-0.5">elanous nexus</code> 로 띄우면 secret + binding 관리가 활성됩니다.
+                {t('NEXUS endpoints are unreachable. Start')} <code className="rounded bg-muted px-1.5 py-0.5">elanous nexus</code> {t('to enable secret and binding management.')}
                 <span className="block mt-1 text-[10px]">
-                  (현재 daemon 만 단독 실행 중인 경우 — 본 섹션은 NEXUS HTTP 의 <code className="rounded bg-muted px-1">/v1/registry/bindings</code> + <code className="rounded bg-muted px-1">/v1/config/secrets</code> 의존)
+                  {t('When only the daemon is running, this section requires the NEXUS HTTP endpoints')} <code className="rounded bg-muted px-1">/v1/registry/bindings</code> + <code className="rounded bg-muted px-1">/v1/config/secrets</code>.
                 </span>
               </p>
             )}
             {pushcut.status === 'error' && (
               <p className="text-muted-foreground">
-                <span className="text-rose-500">조회 실패</span> · {pushcut.error}
+                <span className="text-rose-500">{t('Fetch failed')}</span> · {pushcut.error}
               </p>
             )}
             {(pushcut.status === 'ok' || pushcut.secretRef) && (
@@ -993,7 +996,7 @@ export function SettingsPanel() {
                 {/* Bindings list — token → sessionId mapping. */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="font-medium">연결 (토큰 → 대화)</span>
+                    <span className="font-medium">{t('Bindings (token → conversation)')}</span>
                     <span className="text-[10px] text-muted-foreground">
                       {(pushcut.bindings?.length ?? 0)} active
                     </span>
@@ -1149,7 +1152,7 @@ export function SettingsPanel() {
               )}
             </div>
             <p className="text-[10px] text-muted-foreground">
-              Push 알림은 PWA 가 닫혀 있어도 도착합니다 — agent turn 완료 · 녹화 종료 등. iOS 16.4+ home-screen installed PWA 만 작동 (Pushcut 가 fallback).
+              {t('Push notifications arrive even when the PWA is closed, for example when an agent turn or recording ends. On iOS 16.4+, they require a home-screen-installed PWA (Pushcut is the fallback).')}
             </p>
           </div>
         </section>

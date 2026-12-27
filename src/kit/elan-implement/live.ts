@@ -218,13 +218,24 @@ async function lockedTick(stateRoot: string, actor: string, w: ElanImplementWorl
     },
     'elan-implement-act': async () => {
       const started = new Map<string, DoorStart>();
+      const applied: ElanImplementAction[] = [];
       for (const a of actions) {
         lines.push(formatAction(a));
-        if (a.do === 'keep') continue;
+        if (a.do === 'keep') { applied.push(a); continue; }
         if (a.do !== 'lease') {
           const from = a.from;
-          if (from && !from.pending && a.do !== 'harvest') { try { await w.doors[from.door].stop(from, `${a.do}: ${'why' in a ? a.why : ''}`); } catch { /* the stop is best effort — the ledger row names the run */ } }
-          if (from && a.do === 'harvest' && from.door !== 'main-thread') { try { await w.doors[from.door].stop(from, 'harvested'); } catch { /* cleanup only */ } }
+          if (from && !from.pending && (a.do !== 'harvest' || from.door !== 'main-thread')) {
+            try {
+              await w.doors[from.door].stop(from, `${a.do}: ${'why' in a ? a.why : ''}`);
+              const after = await w.doors[from.door].observe(from);
+              if (after.state !== 'ended' && after.state !== 'gone') throw new Error(`still ${after.state}`);
+            } catch (e) {
+              lines.push(`  stop not confirmed for ${from.run}: ${String(e).slice(0, 200)}`);
+              applied.push({ do: 'keep', cell: a.cell, pr: a.pr, from, why: 'stop not confirmed' });
+              continue;
+            }
+          }
+          applied.push(a);
           if (a.do === 'relet' && !a.from.pending) row({ do: 'relet-from', cell: a.cell, pr: a.pr, kind: a.from.kind, ...(a.from.rx ? { rx: a.from.rx.id } : {}), body: a.from.body, brain: a.from.brain ?? null, run: a.from.run, why: a.why });
           if (a.do === 'harvest') {
             const from = a.from;
@@ -240,6 +251,7 @@ async function lockedTick(stateRoot: string, actor: string, w: ElanImplementWorl
           }
           if (a.do !== 'relet') continue;
         }
+        if (a.do === 'lease') applied.push(a);
         let branch = ''; let head = ''; let brief = '';
         if (a.pr !== null) {
           const pr = prs.get(a.pr);
@@ -255,9 +267,11 @@ async function lockedTick(stateRoot: string, actor: string, w: ElanImplementWorl
         catch (e) { r = { refused: String(e).slice(0, 200) }; }
         started.set(a.cell, r);
         row({ do: a.do === 'lease' ? 'lease' : 'relet', cell: a.cell, pr: a.pr, kind: a.kind, ...(a.rx ? { rx: a.rx.id } : {}), body: a.pick.body, lineage: policy.bodies.find(b => b.id === a.pick.body)?.lineage ?? null, brain: a.pick.brain ?? null, n: a.n,
+          successRate: a.pick.successRate, historyStatus: a.pick.historyStatus, weight: a.pick.weight,
           ...('run' in r ? { run: r.run, holder: r.holder ?? null } : { refused: r.refused }) });
         if ('refused' in r) lines.push(`  ${a.pick.key} refused: ${r.refused}`);
       }
+      actions = applied;
       state = applyActions(state, actions, started, observed, prs, now);
       return { ok: true, outcome: 'ok' };
     },
@@ -361,7 +375,7 @@ export async function liveElanImplementWorld(stateRoot: string, actor: string): 
         }
         if (!overflow) return { state: 'working', note: 'conductor unreadable' };
         const c = await overflow.collect(held.id);
-        if ('refused' in c) return { state: 'gone', note: c.refused };
+        if ('refused' in c) return { state: 'working', note: `conductor observation refused: ${c.refused}` };
         return c.final ? { state: 'ended', note: c.result?.summary?.slice(0, 160) ?? c.state } : { state: 'working', note: c.tail ?? undefined };
       },
       async stop(l, why) {

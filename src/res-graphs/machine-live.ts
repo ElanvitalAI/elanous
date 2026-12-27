@@ -26,7 +26,7 @@ const livePorts = {
     if (!key) throw Error('Missing device credential');
     return tailnet(key);
   },
-  hosts: (d: SpotDeps) => resourceFacts({ ledgerPath: d.worldLedgerPath, policyFile: d.readiness?.policyFile, fresh: true }).hosts,
+  hosts: (d: SpotDeps) => resourceFacts({ ledgerPath: d.worldLedgerPath, policyFile: d.readiness?.policyFile, fresh: true, allowFallback: false }).hosts,
 };
 // Refuse stacked or ambiguous root layouts; never guess which disk to mutate.
 export function rootGrowScript(volumeId: string, rootName: string) {
@@ -302,6 +302,16 @@ export async function observeMachine(root: string, h: HostFact, event: MachineEv
     serving(fresh) {
       const f = ports.hosts(d).find(x => x.host === fresh);
       return f?.registryHealth === 'ready' && readinessCurrent(f)?.verdict === 'ready';
+    },
+    async work(fresh) {
+      if (!d.tryWork) return false;
+      // Readiness only says that the host is green. These three doors are the
+      // same real-work checks used during onboarding, and must pass before the
+      // old host is allowed to leave.
+      for (const step of ['think', 'commit', 'store'] as const) {
+        if (await d.tryWork[step](fresh)) return false;
+      }
+      return true;
     },
     hold: () => write(old, 'set', 'degraded'),
     ...(ssh ? { async reclaim() {

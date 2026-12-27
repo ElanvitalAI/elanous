@@ -3,9 +3,9 @@
 // bodies (src/res-graphs/spot-workers.ts) and the REAL onboarding door (onboardHost) over a fake cloud (the spot actuator seam) and a
 // fake machine (the res actuator seam). Live by default — no shadow stage (대표 12-04 01:30): the edges are hardened here instead.
 // Expected values are literals from the scene and the policy file's numbers (OPS-RULES 11) · no ssh · no cloud CLI · no LLM.
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { loadSpotPolicy, runSpotNode, type SpotDeps, type SpotFleet } from '../../../res-graphs/spot-workers.js';
 
 /** the scenes' month (3,000,000원 ≈ $2,143) — their pace arithmetic and the BUDGET-CAP fixture are written against it; the shipped
@@ -17,7 +17,7 @@ import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');
 type Graph = { entry_node: string; terminal_nodes: string[]; nodes: { node_id: string; recipe?: string; max_visits: number }[]; edges: { from: string; map: Record<string, string> }[] };
-const graphOf = (name: string): Graph => parse(readFileSync(join(REPO, 'graphs/triggers', `${name}.yaml`), 'utf8')) as Graph;
+const graphOf = (name: string): Graph => readGraphFile(join(REPO, 'graphs/triggers', `${name}.yaml`)) as Graph;
 const T0 = Date.parse('2026-12-15T01:00:00Z');
 const write = (p: string, v: unknown) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, typeof v === 'string' ? v : JSON.stringify(v)); };
 const jevFollowsRule: JevAsk = async (state) => ({ ok: true, probabilities: { [(state as { rule: { choice: string } }).rule.choice]: 0.9, keep: 0.1 }, threshold: 0.7, model: 'sim' });
@@ -85,6 +85,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
     pressure: { on, sustained: on, why: on ? 'land wait/slot 5 · host-room' : 'no signal' } });
   if (o.monthSpendUsd) write(join(root, 'vm-roster/samples.jsonl'), `${JSON.stringify({ ts: now.toISOString(), hourlyUsd: o.monthSpendUsd * 6 })}\n`);
   const deps = (): SpotDeps => ({
+    hqRepo: () => join(universe, 'source'), gateMirror: () => '~/mirror',
     async spotAsync(step, host, offer) {
       if (step === 'launch') await o.launchBarrier?.();
       return this.spot(step, host, offer);
@@ -116,8 +117,8 @@ export function spotWorld(universe: string, o: Opts = {}) {
         return sanitizeSourceTree(host, 'linux', undefined, () => {
           count++; calls.push(`source-tree-${count}:${host}`);
           const ok = count === 3 || (count === 2 && !o.sourceFails);
-          return { status: ok ? 0 : 1, stdout: count === 1 ? 'tree missing' : ok ? 'ok' : 'install failed', stderr: '' };
-        });
+          return { status: ok ? 0 : 1, stdout: count === 1 ? 'tree missing' : ok ? (count === 2 ? 'source-tree-prepared' : 'source-tree-fresh') : 'install failed', stderr: '' };
+        }, 'a'.repeat(40));
       },
     },
     newHost: (offer) => `spot-${offer.provider}-sim-${++n}`,
@@ -126,6 +127,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
       calls.push(`${step}:${host}${step === 'launch' || step === 'price' ? `:${id}` : ''}`);
       const ok = (v: unknown) => ({ status: 0, stdout: `${JSON.stringify(v)}\n`, stderr: '' });
       switch (step) {
+        case 'source': return ok({ main: 'a'.repeat(40) });
         case 'quota': return (offer && o.quotaStep?.(offer)) || ok(o.quotaOf && offer ? o.quotaOf(offer) : { pool: 'sim', available: o.quotaAvailable?.() ?? 1000, units: 8 });
         case 'score': return ok({ score: o.scores?.[id] ?? null });
         case 'price': return ok({ usd: o.prices?.[id] ?? (offer?.provider === 'aws' ? 0.2 : null) });

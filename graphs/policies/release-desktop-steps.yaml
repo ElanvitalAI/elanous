@@ -1,5 +1,6 @@
 # Daily executor adapter. Initial planning estimates in minutes, independent of recipe timeouts.
 command: bun scripts/release-loop/desktop-build-node.ts --daily
+fast_from: 0.4.25
 # DESKTOP-SIGNED-BEFORE-PUBLISH (0.4.27 · 12-24): the apps are built and signed from the prepared package (about 04:12), side by side, so
 # they go out right after `publish` and not 2 h 20 min later (0.4.24). `public: true` = writes a public address: never before `publish`
 # is done. The two public ends write one pointer file, so they run one after the other, whichever is ready first.

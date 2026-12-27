@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HEALTH-TICK-DOWN-PROBE-ROTATION
+    module: src/ux-sim/sim-world/ops/health-tick-down-probe-rotation.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-COST-CAP-NOTICE-CLOSES-AFTER-MIDNIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-COST-CAP-NOTICE-CLOSES-AFTER-MIDNIGHT",
+      "reason": "A cap notice opened before midnight while resolve is unavailable survives midnight and next-day warning ticks when raise is available, and closes on the first tick after resolve returns."
+    }
+  }
+}

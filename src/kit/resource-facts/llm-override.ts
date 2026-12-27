@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { isLevelAction, loadLlmAccountPack, type LevelAction } from './llm-accounts.js';
 import { resetLlmDecisionCache } from './llm-decide.js';
-import { isOverrideActor, isOverrideScope, isUntilEvent, isLandDecideAction, OVERRIDE_ACTORS, type LlmOverrideClear, type LlmOverrideSet, type OverrideActor } from '../../resource-ledger/llm-policy-events.js';
+import { isOverrideActor, isOverrideScope, isUntilEvent, isLandDecideAction, OVERRIDE_ACTORS, type BanException, type LlmOverrideClear, type LlmOverrideSet, type OverrideActor } from '../../resource-ledger/llm-policy-events.js';
 
 export interface SetOverrideInput {
   readonly by: string;
@@ -17,6 +17,8 @@ export interface SetOverrideInput {
   readonly until?: string;
   readonly untilEvent?: string;
   readonly ref?: string;
+  /** ACCOUNT-BAN-EXCEPTION-FOR-ONE-USE: all four fields, on a `skip` of one Claude login; `until` as ISO or a duration. */
+  readonly exception?: { readonly use?: string; readonly model?: string; readonly until?: string; readonly weeklyPercent?: number };
   readonly now?: Date;
   /** Did the CEO decision `ref` approve `action`? Default = the live decisions ledger (tests/sims inject). */
   readonly crownApproves?: (ref: string, action: string, scope: string) => boolean;
@@ -82,11 +84,22 @@ export function buildOverrideSet(input: SetOverrideInput, defaultHours: number, 
   if (input.untilEvent !== undefined && !isUntilEvent(input.untilEvent)) return { error: `until-event ${input.untilEvent} must be reset:<provider>:<account>[,…]` };
   const u = resolveUntil(input.until, now, defaultHours);
   if ('error' in u) return u;
+  let exception: BanException | undefined;
+  if (input.exception) {
+    const x = input.exception;
+    const end = x.until ? resolveUntil(x.until, now, defaultHours) : { error: 'missing' };
+    const built = 'error' in end ? null : { use: x.use, model: x.model, until: end.until, weeklyPercent: x.weeklyPercent };
+    const { validBanException } = require('../brain-door/claude-logins.js') as typeof import('../brain-door/claude-logins.js');
+    if (action !== 'skip' || !/^claude:[0-9a-f]{8}$/u.test(input.scope) || !validBanException(built, now.getTime()))
+      return { error: 'an exception needs --action skip on --scope claude:<login>, use relay, a claude model id, an end at most 7d ahead and a weekly percent in (0, 100]' };
+    exception = built;
+  }
   return { event: {
     event: 'llm-override', at: now.toISOString(), by: by as OverrideActor, op: 'set',
     id: `ovr-${now.toISOString().slice(0, 10).replace(/-/gu, '')}-${randomBytes(3).toString('hex')}`,
     scope: input.scope, action: action as LlmOverrideSet['action'], why: input.why.trim().slice(0, 500), until: u.until,
     ...(input.untilEvent ? { untilEvent: input.untilEvent } : {}), ...(input.ref?.trim() ? { ref: input.ref.trim().slice(0, 200) } : {}),
+    ...(exception ? { exception } : {}),
   } };
 }
 

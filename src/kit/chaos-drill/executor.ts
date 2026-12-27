@@ -11,14 +11,14 @@ import { healerClassOf, type ChaosCatalog, type ChaosMonkey, type ChaosUniverse,
 import { DOORS } from './doors.js';
 
 export type DrillVerdict = 'PASS' | 'FAIL';
-export type RedReason = 'no-healer-door' | 'no-detect' | 'detected-not-healed' | 'healed-by-unexpected' | 'over-budget';
+export type RedReason = 'no-healer-door' | 'no-detect' | 'false-detect' | 'detected-not-healed' | 'healed-by-unexpected' | 'over-budget';
 export interface DrillPass {
   readonly detectTick: number | null; readonly healTick: number | null; readonly detectedBy: string | null; readonly healedBy: string | null;
-  readonly mttrMin: number | null; readonly memoryUpdated: boolean; readonly notes: readonly string[]; readonly detectNote: string | null;
+  readonly detectTruthful: boolean; readonly falseDetect: boolean; readonly mttrMin: number | null; readonly memoryUpdated: boolean; readonly notes: readonly string[]; readonly detectNote: string | null;
 }
 export interface DrillResult {
   readonly drill: string; readonly monkey: string; readonly antigen: string | null; readonly incident: string | null; readonly universe: ChaosUniverse; readonly family: string;
-  readonly verdict: DrillVerdict; readonly reason: RedReason | null; readonly detectedBy: string | null; readonly healedBy: string | null;
+  readonly verdict: DrillVerdict; readonly reason: RedReason | null; readonly detectTruthful: boolean; readonly detectedBy: string | null; readonly healedBy: string | null;
   readonly healClass: HealerClass | null; readonly mttrMin: number | null; readonly memoryUpdated: boolean;
   /** second injection in the same universe: its MTTR and the change (negative = faster) · null = no reinjection */
   readonly reinject: { readonly mttrMin: number | null; readonly deltaMin: number | null; readonly memoryUpdated: boolean } | null;
@@ -74,27 +74,34 @@ async function onePass(catalog: ChaosCatalog, monkey: ChaosMonkey, inject: Reado
   row('inject', t0, { door: monkey.door, inject });
   const door = await DOORS[monkey.door](root, inject, t0);
   const memBefore = memoryFingerprint(door.memoryFiles);
-  let detectNote: string | null = null; let detectTick: number | null = null; let healTick: number | null = null; let detectedBy: string | null = null; let healedBy: string | null = null;
+  let detectNote: string | null = null; let detectTick: number | null = null; let healTick: number | null = null; let detectedBy: string | null = null; let healedBy: string | null = null; let detectTruthful = false; let falseDetect = false;
   const notes: string[] = [];
   try {
     for (let t = 1; t <= maxTicks; t++) {
       const now = new Date(t0.getTime() + t * tickMin * 60_000);
       const o = await door.tick(t, now);
       notes.push(`t${t} ${o.note}`);
-      if (o.detected && detectTick === null) { detectTick = t; detectedBy = o.detected; detectNote = o.note; row('detect', now, { by: o.detected, note: o.note }); }
-      if (o.healed) { healTick = t; healedBy = o.healed; if (detectTick === null) { detectTick = t; detectedBy = o.detected ?? o.healed; } row('heal', now, { by: o.healed, class: healerClassOf(catalog.policy, o.healed), note: o.note }); break; }
+      if (o.detectTruthful === false) {
+        falseDetect = true;
+        if (detectTick === null) { detectTick = t; detectedBy = o.detected; detectNote = o.note; row('detect', now, { by: o.detected, truthful: false, note: o.note }); }
+        break;
+      }
+      if (o.detected && detectTick === null) { detectTick = t; detectedBy = o.detected; detectNote = o.note; detectTruthful = true; row('detect', now, { by: o.detected, truthful: true, note: o.note }); }
+      if (o.healed) { healTick = t; healedBy = o.healed; if (detectTick === null) { detectTick = t; detectedBy = o.detected ?? o.healed; detectTruthful = true; } row('heal', now, { by: o.healed, class: healerClassOf(catalog.policy, o.healed), note: o.note }); break; }
       if (monkey.door === 'none') break;
     }
   } finally {
     door.rollback();
     row('rollback', new Date(t0.getTime() + (healTick ?? maxTicks) * tickMin * 60_000), { undo: monkey.live.undo ?? 'door rollback' });
   }
-  return { detectTick, healTick, detectedBy, healedBy, mttrMin: healTick === null ? null : healTick * tickMin, memoryUpdated: memoryFingerprint(door.memoryFiles) !== memBefore, notes, detectNote };
+  return { detectTick, healTick, detectedBy, healedBy, detectTruthful, falseDetect, mttrMin: healTick === null ? null : healTick * tickMin, memoryUpdated: memoryFingerprint(door.memoryFiles) !== memBefore, notes, detectNote };
 }
 
 function judge(monkey: ChaosMonkey, p: DrillPass): RedReason | null {
   if (monkey.door === 'none') return 'no-healer-door';
+  if (p.falseDetect) return 'false-detect';
   if (p.detectTick === null) return 'no-detect';
+  if (!p.detectTruthful || !monkey.expect.detectBy.includes(p.detectedBy ?? '')) return 'false-detect';
   if (p.healTick === null) return 'detected-not-healed';
   if (!monkey.expect.healBy.includes(p.healedBy ?? '')) return 'healed-by-unexpected';
   if ((p.mttrMin ?? Infinity) > monkey.mttrBudgetMin) return 'over-budget';
@@ -122,12 +129,13 @@ export async function runDrill(catalog: ChaosCatalog, monkeyId: string, o: Drill
     const second = await onePass(catalog, monkey, inject, o.root, t1, row);
     reinject = { mttrMin: second.mttrMin, deltaMin: second.mttrMin !== null && first.mttrMin !== null ? second.mttrMin - first.mttrMin : null, memoryUpdated: second.memoryUpdated };
   }
+  const detectTruthful = !first.falseDetect && first.detectTick !== null && first.detectTruthful && monkey.expect.detectBy.includes(first.detectedBy ?? '');
   const result: DrillResult = {
-    drill, monkey: monkey.id, antigen: monkey.antigen, incident: o.incident ?? null, universe: o.universe, family: monkey.family, verdict: reason ? 'FAIL' : 'PASS', reason,
+    drill, monkey: monkey.id, antigen: monkey.antigen, incident: o.incident ?? null, universe: o.universe, family: monkey.family, verdict: reason ? 'FAIL' : 'PASS', reason, detectTruthful,
     detectedBy: first.detectedBy, healedBy: first.healedBy, healClass: healerClassOf(catalog.policy, first.healedBy), mttrMin: first.mttrMin,
     memoryUpdated: first.memoryUpdated, reinject, gap: reason ? monkey.gap ?? `${monkey.id}: ${reason}` : null, detectNote: first.detectNote, lastNote: first.notes[first.notes.length - 1] ?? '',
   };
-  row('verdict', o.now, { verdict: result.verdict, reason, detectedBy: result.detectedBy, healedBy: result.healedBy, healClass: result.healClass,
+  row('verdict', o.now, { verdict: result.verdict, reason, detectTruthful, detectedBy: result.detectedBy, healedBy: result.healedBy, healClass: result.healClass,
     mttrMin: result.mttrMin, memoryUpdated: result.memoryUpdated, reinject, gap: result.gap });
   return result;
 }
@@ -139,21 +147,24 @@ export async function runIncident(catalog: ChaosCatalog, incidentId: string, o: 
   return runDrill(catalog, inc.replay, { ...o, incident: inc.id, overrides: inc.overrides });
 }
 
-// ── daily report: self-heal % ⊕ MTTR per monkey from the drill ledger ───────────────────────────────────────────────────────
-export interface ChaosReportRow { readonly monkey: string; readonly drills: number; readonly pass: number; readonly selfHealPct: number; readonly mttrP50Min: number | null; readonly lastReason: string | null; readonly healers: string }
-export function chaosReport(rows: ReadonlyArray<Record<string, unknown>>, sinceMs: number): { readonly rows: ChaosReportRow[]; readonly selfHealPct: number; readonly drills: number } {
+// ── daily report: self-heal % ⊕ detect-truthful % ⊕ MTTR per monkey from the drill ledger ──────────────────────────────────
+export interface ChaosReportRow { readonly monkey: string; readonly drills: number; readonly pass: number; readonly detectTruthful: number; readonly detectTruthfulPct: number; readonly selfHealPct: number; readonly mttrP50Min: number | null; readonly lastReason: string | null; readonly healers: string }
+const isTruthfulRow = (v: Record<string, unknown>): boolean => v.detectTruthful === true || (v.detectTruthful === undefined && v.verdict === 'PASS');
+export function chaosReport(rows: ReadonlyArray<Record<string, unknown>>, sinceMs: number): { readonly rows: ChaosReportRow[]; readonly selfHealPct: number; readonly detectTruthfulPct: number; readonly drills: number } {
   const verdicts = rows.filter(r => r.phase === 'verdict' && Date.parse(String(r.at)) >= sinceMs);
   const by = new Map<string, Array<Record<string, unknown>>>();
   for (const v of verdicts) { const k = String(v.monkey); by.set(k, [...(by.get(k) ?? []), v]); }
   const out: ChaosReportRow[] = [...by.entries()].map(([monkey, vs]) => {
     const pass = vs.filter(v => v.verdict === 'PASS').length;
+    const truthful = vs.filter(isTruthfulRow).length;
     const self = vs.filter(v => v.verdict === 'PASS' && v.healClass === 'elan').length;
     const m = vs.map(v => v.mttrMin).filter((x): x is number => typeof x === 'number').sort((a, b) => a - b);
-    return { monkey, drills: vs.length, pass, selfHealPct: Math.round((self / vs.length) * 100), mttrP50Min: m.length ? m[Math.floor((m.length - 1) / 2)]! : null,
+    return { monkey, drills: vs.length, pass, detectTruthful: truthful, detectTruthfulPct: Math.round((truthful / vs.length) * 100), selfHealPct: Math.round((self / vs.length) * 100), mttrP50Min: m.length ? m[Math.floor((m.length - 1) / 2)]! : null,
       lastReason: (vs[vs.length - 1]!.reason as string | null) ?? null, healers: [...new Set(vs.map(v => String(v.healedBy ?? '-')))].join(',') };
   }).sort((a, b) => a.monkey.localeCompare(b.monkey));
   const self = verdicts.filter(v => v.verdict === 'PASS' && v.healClass === 'elan').length;
-  return { rows: out, selfHealPct: verdicts.length ? Math.round((self / verdicts.length) * 100) : 0, drills: verdicts.length };
+  const truthful = verdicts.filter(isTruthfulRow).length;
+  return { rows: out, selfHealPct: verdicts.length ? Math.round((self / verdicts.length) * 100) : 0, detectTruthfulPct: verdicts.length ? Math.round((truthful / verdicts.length) * 100) : 0, drills: verdicts.length };
 }
 
 export function readDrillLedger(path: string): Array<Record<string, unknown>> {

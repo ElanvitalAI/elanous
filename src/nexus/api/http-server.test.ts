@@ -1,4 +1,5 @@
-import { setDefaultTimeout, describe, expect, test } from 'bun:test';
+import { setDefaultTimeout, describe, expect, test, beforeEach, afterEach } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { debug } from '../../debug/log.js';
 import type { FeedbackEnvelope } from '../../feedback/envelope.js';
 import { createNexusState } from '../state/state.js';
@@ -27,6 +28,7 @@ import { loadNexusAppHost } from '../apps/app-host.js';
 import { createAppLifecycleEvent, projectAppLifecycleSnapshot, type AppLifecycleSnapshot } from '../apps/app-lifecycle-ledger.js';
 import { createDevProxyRuntimeRef } from './admin-dev-proxy.js';
 import { createFakeCred } from '../../ux-sim/fake-cred.js';
+import { getTestStateRoot, setTestStateRoot } from '../paths.js';
 import { writeCredentialSlotBatchValue } from '../config/secrets/registry.js';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
@@ -661,7 +663,73 @@ describe('probeNexusHttpPort', () => {
   });
 });
 
+test.skipIf(process.env.ELANOUS_NEXUS_PROBE_TEST_CHILD === '1')('port probe name filter runs the isolated suite', () => {
+  const home = mkdtempSync(join(tmpdir(), 'nexus-filter-home-'));
+  try {
+    const child = spawnSync(process.execPath, ['test', import.meta.path, '--test-name-pattern', 'skips a candidate that already answers and binds the next port'], {
+      env: { ...process.env, HOME: home, ELANOUS_NEXUS_PROBE_TEST_CHILD: '1' },
+      encoding: 'utf8', timeout: 30_000, // not-policy: bound a nested test process
+    });
+    expect({ status: child.status, output: child.stderr }).toEqual({ status: 0, output: expect.any(String) });
+    expect(child.stderr).toContain('1 pass');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// Bun resolves homedir at process start. Exercise production identity in a child
+// with its own HOME, never by pointing the test process at the real user house.
+const probeChild = process.env.ELANOUS_NEXUS_PROBE_TEST_CHILD === '1';
+test.skipIf(probeChild)('startNexusHttpServer port occupancy probe contracts in an isolated home', () => {
+  const home = mkdtempSync(join(tmpdir(), 'nexus-probe-home-'));
+  try {
+    const child = spawnSync(process.execPath, ['test', import.meta.path, '--test-name-pattern', 'startNexusHttpServer port occupancy probe'], {
+      env: { ...process.env, HOME: home, ELANOUS_NEXUS_PROBE_TEST_CHILD: '1' },
+      encoding: 'utf8', timeout: 30_000,
+    });
+    expect({ status: child.status, output: child.stderr }).toEqual({ status: 0, output: expect.any(String) });
+    expect(child.stderr).toContain('9 pass');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 35_000);
+
+test('test universe starts without probing its port', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-test-universe-'));
+  const previousRoot = getTestStateRoot();
+  const probed: number[] = [];
+  setTestStateRoot(root);
+  try {
+    const server = startNexusHttpServer({
+      ...serverFixture(),
+      startPort: 0,
+      portRange: 1,
+      portProbe: (port) => {
+        probed.push(port);
+        return 'available';
+      },
+    });
+    try {
+      expect(probed).toEqual([]);
+    } finally {
+      server.stop();
+    }
+  } finally {
+    setTestStateRoot(previousRoot ?? null);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 describe('startNexusHttpServer port occupancy probe', () => {
+  let previousRoot: string | undefined;
+  beforeEach(() => {
+    previousRoot = getTestStateRoot();
+    setTestStateRoot(join(process.env.HOME!, '.elanous'));
+  });
+  afterEach(() => {
+    setTestStateRoot(previousRoot ?? null);
+  });
+
   test('preserves default startPort, portRange, hostname, and return shape', () => {
     expect(DEFAULT_NEXUS_HTTP_PORT).toBe(31415);
     expect(NEXUS_HTTP_PORT_RANGE).toBe(16);

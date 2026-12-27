@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-76A56810D4483EF52EC0-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-76A56810D4483EF52EC0",
+      "reason": "The named spawnElanous bypass ratchet passes on this checkout. Lowering one snapshot count brings that failure back, and restoring the count makes it pass again. No product repair is claimed."
+    }
+  }
+}

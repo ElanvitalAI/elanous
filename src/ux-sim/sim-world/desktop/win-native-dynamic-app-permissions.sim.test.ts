@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { productReader } from '../product-files.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './win-native-dynamic-app-permissions.js';
 
@@ -20,7 +21,9 @@ test('issuer, posix and outside fixtures stay below 200 characters with a long u
     } as unknown as SimWorldScenarioContext['recorder'];
     for (const scenario of simWorldScenarios) {
       await scenario.run({ world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed: 1, universeRoot,
-        random: () => 0, device: () => { throw new Error('no device'); }, recorder });
+        random: () => 0, device: () => { throw new Error('no device'); },
+        readProduct: productReader(join(import.meta.dir, '../../../..'), recorder, new Set()),
+        recorder });
     }
     expect(lengths).toHaveLength(4);
     expect(Math.max(...lengths)).toBeLessThan(fixtureLimit);

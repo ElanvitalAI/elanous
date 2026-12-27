@@ -289,9 +289,10 @@ describe('fleet decomposition module boundaries', () => {
         const recorder = createSimWorldRecorder({ dir: universeRoot, world: 'fleet', scenario: scene!.id, engine: 'legacy', seed });
         expect(await scene!.run({
           world: 'fleet', scenarioId: scene!.id, seed, engine: 'legacy', universeRoot,
-          readProduct: productReader(process.cwd(), recorder, new Set()), random: () => seed / 4,
+          random: () => seed / 4,
           recorder,
           device: () => { throw new Error('No devices used by this scene'); },
+          readProduct: productReader(join(import.meta.dir, '../..'), recorder, new Set()),
         })).toEqual({ ok: true });
       } finally {
         rmSync(universeRoot, { recursive: true, force: true });

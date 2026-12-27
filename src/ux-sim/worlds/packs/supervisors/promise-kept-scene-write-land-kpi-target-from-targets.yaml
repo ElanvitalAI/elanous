@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-SCENE-WRITE-LAND-KPI-TARGET-FROM-TARGETS
+    module: src/ux-sim/sim-world/supervisors/promise-kept-scene-write-land-kpi-target-from-targets.ts

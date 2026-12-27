@@ -10,8 +10,9 @@ if (import.meta.main) {
   if (!['win32', 'darwin'].includes(process.platform) || !harness || !root || !head)
     throw Error('Run on Windows or macOS with a trusted native harness, receipt directory, and commit');
   const setup = await import(pathToFileURL(resolve(harness)).href) as
-    Pick<RecipeRehearsalInput, 'request' | 'deps' | 'prepare'>;
-  const result = await rehearseRecipe({ request: setup.request, deps: setup.deps, prepare: setup.prepare,
+    Pick<RecipeRehearsalInput, 'request' | 'deps' | 'mac' | 'prepare'>;
+  const result = await rehearseRecipe({ request: setup.request, deps: setup.deps,
+    ...(setup.mac && { mac: setup.mac }), prepare: setup.prepare,
     root: resolve(root), head, universe: 'real' });
   console.log(JSON.stringify(result));
   if (result.status !== 'pass') process.exitCode = 1;

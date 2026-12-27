@@ -6,9 +6,9 @@
 //   VM-ACTUATOR-ONE-CONCURRENT   simultaneous lease activation requests -> exactly 1 VM start, contenders safely skipped
 //   VM-ACTUATOR-ONE-RESTART      crash/restart injected mid-execution -> resumes running VM + real-work PASS with 0 duplicate starts
 //   VM-ACTUATOR-ONE-WRITE-FAIL   result receipt write failure injected -> fails closed (FAIL, never misreported as PASS)
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { loadLeases, requestLease, resRoot } from '../../../res-graphs/burst.js';
 import { runNode } from '../../../res-graphs/res-nodes.js';
 import {
@@ -99,7 +99,7 @@ export const vmActuatorOneScenarios: readonly SimWorldScenario[] = [
       const lease = requestLease(root, { host, ttlMin: 120, budgetUsd: 10, reason: '11-29 night T-1h burst', requester: 'OP' }, BASE_NOW);
 
       // 2. res-burst-lease delegates activation under unified_actuator mode -> 0 direct activations.
-      const leaseGraphDoc = parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', 'res-burst-lease.yaml'), 'utf8')) as { graph_id: string };
+      const leaseGraphDoc = readGraphFile(join(REPO, 'graphs', 'triggers', 'res-burst-lease.yaml')) as { graph_id: string };
       const delegated = runNode('lease-route', {
         graphId: leaseGraphDoc.graph_id,
         runId: `rbl-${ctx.seed}`,

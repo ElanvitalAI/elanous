@@ -1,4 +1,5 @@
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, renameSync, writeFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { firstRunPolicy } from '../../../../apps/desktop/src/first-run-setup.js';
 import { createWindowsHost } from '../../../../apps/desktop/src/first-run-win.js';
@@ -42,12 +43,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         policy, localAppData,
         resumeRunning: async () => running,
         sleep: async () => {
-          appendFileSync(log, 'elanous-ready\n');
+          appendFileSync(log, 'elanous-ready\ncheck Elanous OK Nexus 0.4.18 answers at http://localhost:3000\n');
+          const check = join(localAppData, 'Elanous', 'setup-kit', 'check.json');
+          writeFileSync(`${check}.tmp`, JSON.stringify({ checkedAt: '2026-12-26T00:00:00Z', rows: {
+            WSL: ['OK', 'ready'], Ubuntu: ['OK', 'ready'], PowerShell: ['OK', 'ready'],
+            Elanous: ['OK', 'Nexus 0.4.18 answers at http://localhost:3000'],
+            Tools: ['OK', 'ready'], SignIn: ['OK', 'signed in'],
+          }, base: [], it: [], blocked: [], complete: true }));
+          renameSync(`${check}.tmp`, check);
           running = false;
         },
       });
       const result = await resumed.runKit({ ...run, mode: 'attach' });
       ctx.recorder.event('desktop.setup-complete', { result });
+      assert.deepEqual(result.envCheck?.rows.find(row => row.id === 'Elanous'), {
+        id: 'Elanous', status: 'OK', text: 'Nexus 0.4.18 answers at http://localhost:3000',
+      });
       if (!result.ok || result.restartPending || running) {
         return { ok: false, diff: `Desktop setup did not finish after sign-in: ${JSON.stringify(result)}` };
       }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51332-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-51332-PROOF",
+      "reason": "The merged finding repair remains effective and a land tick admits only a green receipt for its current head."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-LEAVES-WITHOUT-DOWNLOADS": {
+      "expect": "green",
+      "reason": "Only empty test folders and recorded downloads may be skipped. HQ keeps unique work.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

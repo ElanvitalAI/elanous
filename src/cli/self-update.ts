@@ -26,6 +26,7 @@ import { opsNumber } from '../kit/ops-values/reader.js';
 import { liveRailIo, type RailSeams } from '../kit/stage-ledger/rail-live.js';
 import { probeRailBoot, type RailProbePorts } from '../kit/stage-ledger/rail-health.js';
 import { loadRunLedger } from '../self-implement/run-ledger.js';
+import { detectLocale } from '../expression/locale.js';
 
 function selfUpdateOutputTail(output: string): string {
   const lines = output.split(/\r?\n/).filter((line) => line.trim()).slice(-40);
@@ -1261,14 +1262,16 @@ function pruneUnusedVersions(dir: string, outcome: VersionPruneOutcome, listProc
 }
 
 export function defaultPruneVersions(plan: { current: string; daemonSha: string; keep: number }, dir: string = VERSIONS_DIR(), listProcesses?: ProcessListing, scanProcess?: ProcessScan, processState?: ProcessState): VersionPruneOutcome {
-  // A deletion that was cut off left its folder under this name; every check was made before the rename.
-  for (const d of readdirSync(dir, { withFileTypes: true })) if (d.isDirectory() && d.name.startsWith(DELETING)) {
-    try { rmSync(join(dir, d.name), { recursive: true, force: true }); } catch { /* the next clean-up tries again */ }
-  }
-  const entries = readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && !d.name.startsWith(DELETING))
-    .map((d) => ({ name: d.name, mtimeMs: statSync(join(dir, d.name)).mtimeMs }));
-  return pruneUnusedVersions(dir, planVersionPrune(entries, plan.current, plan.daemonSha, plan.keep), listProcesses, scanProcess, processState);
+  const unlock = directoryLease(dir, true);
+  if (!unlock) return { removed: [], kept: [], skipped: 'another clean-up is running' };
+  try {
+    const folders = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory());
+    const entries = folders.filter((d) => !d.name.startsWith(DELETING))
+      .map((d) => ({ name: d.name, mtimeMs: statSync(join(dir, d.name)).mtimeMs }));
+    const outcome = planVersionPrune(entries, plan.current, plan.daemonSha, plan.keep);
+    if (!outcome.skipped) outcome.removed.push(...folders.filter(d => d.name.startsWith(DELETING)).map(d => d.name));
+    return pruneUnusedVersions(dir, outcome, listProcesses, scanProcess, processState);
+  } finally { unlock(); }
 }
 
 const freeGbAt = (dir: string): number | null => { try { const s = statfsSync(dir); return s.bavail * s.bsize / 1024 ** 3; } catch { return null; } };
@@ -1767,6 +1770,10 @@ export interface ReleaseUpdateDeps {
   isReleaseRunActive?: () => boolean;
   /** 릴리스 기준 URL 주입 — 환경변수와 설치 출처보다 우선한다. */
   releaseBase?: string;
+  /** Locale detection override for user-facing refusal messages. */
+  env?: NodeJS.ProcessEnv;
+  /** Optional seam to resolve the latest offered release version before downloading/running the installer. */
+  fetchLatestVersion?: (base: string) => Promise<string | null>;
 }
 
 function pruneReleaseVersions(plan: { current: string; previous: string; keep: number; prefix: string }, listProcesses?: ProcessListing, scanProcess?: ProcessScan): VersionPruneOutcome {
@@ -1816,6 +1823,27 @@ export async function runReleaseUpdate(options: ReleaseUpdateOptions = {}, deps:
   return result;
 }
 
+const RELEASE_SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+function normalizeReleaseSemver(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim().replace(/^v(?=[0-9])/, '');
+  return trimmed && RELEASE_SEMVER_RE.test(trimmed) ? trimmed : null;
+}
+
+async function resolveLatestReleaseVersion(base: string, windows: boolean, deps: ReleaseUpdateDeps): Promise<string | null> {
+  if (deps.fetchLatestVersion) {
+    try { return normalizeReleaseSemver(await deps.fetchLatestVersion(base)); } catch { return null; }
+  }
+  if (deps.fetchInstaller || !/^https?:\/\//i.test(base)) return null;
+  try {
+    const probeUrl = `${base}/latest/download/${windows ? 'install.ps1' : 'install.sh'}`;
+    const response = await fetch(probeUrl, { method: 'HEAD', redirect: 'follow' });
+    const match = response.url.match(/\/download\/(v?[^/?#]+)\//);
+    return normalizeReleaseSemver(match?.[1]);
+  } catch {
+    return null;
+  }
+}
+
 async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: ReleaseUpdateDeps, kicks: Promise<void>[]): Promise<SelfUpdateResult> {
   const out = deps.out ?? console;
   let selection: Pick<SelfUpdateResult, 'releaseBase' | 'releaseBaseSource'> = {};
@@ -1855,6 +1883,22 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
   };
   if (isTailnet(source) && !isTailnet(base)) return fail(2, '내부 설치본을 공개 기준으로 바꾸지 않는다');
   const windows = (deps.os ?? platform()) === 'win32';
+  if (!version) {
+    let installed: string | null = null;
+    try {
+      const raw: unknown = JSON.parse(readFileSync(join(prefix, 'install.json'), 'utf8'));
+      if (typeof raw === 'object' && raw !== null && 'version' in raw && typeof raw.version === 'string') {
+        installed = normalizeReleaseSemver(raw.version);
+      }
+    } catch { /* missing or unreadable install.json */ }
+    const offered = installed ? await resolveLatestReleaseVersion(base, windows, deps) : null;
+    if (installed && offered && Bun.semver.order(offered, installed) < 0) {
+      const locale = detectLocale(deps.env ?? process.env);
+      return fail(2, locale === 'ko'
+        ? `더 낮은 판으로 바꾸지 않습니다: 현재 ${installed}, 받으려는 판 ${offered}. 일부러 내리려면 --version ${offered} 으로 지정하세요.`
+        : `Refusing to downgrade from ${installed} to ${offered}. Pass --version ${offered} to downgrade explicitly.`);
+    }
+  }
   const url = `${base}/${version ? `download/v${version}` : 'latest/download'}/${windows ? 'install.ps1' : 'install.sh'}`;
   let installer = '';
   try {
@@ -1978,11 +2022,16 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
       }
       winFileLockSteps = [...winFileLockSteps, ...parseWindowsFileLockSteps(install.stdout)];
     } else {
-      install = run('bash', ['-s', '--', '--yes', '--no-modify-path', '--prefix', prefix], prefix, installer, env);
+      install = run('bash', ['-s', '--', '--yes', '--no-modify-path', ...(version ? ['--allow-downgrade'] : []), '--prefix', prefix], prefix, installer, env);
     }
     const partialRollbacks = windows && winFileLockSteps
       ? winFileLockSteps.filter((row) => row.step === 'rollback' && row.status === 'partial')
       : [];
+    if (install.status === 3 && !version) {
+      const detail = install.stderr.trim();
+      const locale = detectLocale(deps.env ?? process.env);
+      return fail(2, detail || (locale === 'ko' ? '더 낮은 판으로 바꾸지 않습니다' : 'Refusing to downgrade to an older version'));
+    }
     if (install.status !== 0 || partialRollbacks.length > 0) {
       if (windows && winFileLockSteps) {
         winFileLockSteps = [...winFileLockSteps, { step: 'failed', status: 'failed', detail: install.stderr.trim() || String(install.status) }];
@@ -2035,6 +2084,13 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
   } catch (error) {
     return fail(1, `설치 또는 재시작 실패: ${String(error)}`);
   }
+}
+
+/** True when install.json `source` is a local package tarball installed by the desktop app (not a release URL or checkout). */
+export function isDesktopAppInstallSource(source: string | null): boolean {
+  if (!source) return false;
+  if (/^(?:https?:|file:)\/\//.test(source)) return false;
+  return /\.(?:tgz|tar\.gz)$/i.test(source);
 }
 
 /** 설치본의 `install.json` 에서 `source` 를 읽는다 — prefix 는 판 폴더·`current`·prefix 셋 중 install.json 이 있는 곳. */
@@ -2325,7 +2381,7 @@ export async function runEdgeRailUpdate(options: SelfUpdateOptions, deps: SelfUp
 /** Route an installed CLI by where it was installed from: a release URL → release installer, a local checkout → git update. */
 export async function runUpdateForInstallation(
   options: SelfUpdateOptions = {},
-  deps: { cliRoot?: string; exists?: (path: string) => boolean; readText?: (path: string) => string; release?: ReleaseUpdateDeps; checkout?: SelfUpdateDeps } = {},
+  deps: { cliRoot?: string; exists?: (path: string) => boolean; readText?: (path: string) => string; env?: NodeJS.ProcessEnv; release?: ReleaseUpdateDeps; checkout?: SelfUpdateDeps } = {},
 ): Promise<SelfUpdateResult> {
   const cliRoot = resolve(deps.cliRoot ?? resolve(import.meta.dir, '../..'));
   // catch-up is decided before --auto: a bare --auto must never bypass the dev-channel check, rail gate or OP protection.
@@ -2342,6 +2398,26 @@ export async function runUpdateForInstallation(
     //   (2026-09-25 실측: `~/.local/share/elanous/install.json` source = pilot 체크아웃). 그것을 릴리스로 보내면 없는 공개판을 받으러 간다.
     //   ⇒ source 가 http(s) 면 릴리스 · 로컬 경로면 그 체크아웃으로 git 갱신 · 못 읽으면 멈춘다(추측하지 않는다).
     const source = readInstallSource(cliRoot, exists, deps.readText);
+    // New desktop installs explicitly record ownership; older bundled installs recorded only the package path.
+    const prefix = installPrefixForCliRoot(cliRoot, exists);
+    let appOwned = false;
+    try { appOwned = !!prefix && JSON.parse((deps.readText ?? ((p: string) => readFileSync(p, 'utf8')))(join(prefix, 'install.json'))).owner === 'desktop-app'; } catch { /* unknown ownership is not proof */ }
+    if (appOwned) {
+      const result: SelfUpdateResult = { exitCode: 0, installedVersion: null, decision: null, restarted: false,
+        reason: 'Update from the app: Elanous → Check for Updates… / 앱에서 업데이트: Elanous → 업데이트 확인…' };
+      const out = deps.checkout?.out ?? console;
+      out.log(options.json ? JSON.stringify(result) : result.reason);
+      return result;
+    }
+    if (isDesktopAppInstallSource(source)) {
+      const reason = detectLocale(deps.env ?? process.env) === 'ko'
+        ? '앱에서 업데이트하세요. 이 PC의 Elanous는 데스크톱 앱에서 설치되었으므로 앱의 Elanous › 업데이트 확인… 메뉴를 여세요.'
+        : 'Update from the app. This CLI was installed by the Elanous desktop app, so open Elanous › Check for Updates… in the app.';
+      const result: SelfUpdateResult = { exitCode: 2, installedVersion: null, decision: null, restarted: false, reason };
+      const out = deps.checkout?.out ?? deps.release?.out ?? console;
+      out.log(options.json ? JSON.stringify(result) : `self-update: ${result.reason}`);
+      return result;
+    }
     if (options.dryRun) {
       // A dry run must stop before either installer path: release scripts and checkout install.sh both write `current`/install.json.
       const routesToRelease = Boolean(source && /^https?:\/\/|^file:\/\//.test(source));
@@ -2359,7 +2435,7 @@ export async function runUpdateForInstallation(
       }
     }
     if (source && /^https?:\/\/|^file:\/\//.test(source)) {
-      return runReleaseUpdate({ version: options.version, restart: options.restart, json: options.json, alert: options.alert, keep: options.keep }, { packageRoot: cliRoot, ...deps.release });
+      return runReleaseUpdate({ version: options.version, restart: options.restart, json: options.json, alert: options.alert, keep: options.keep }, { packageRoot: cliRoot, ...(deps.env ? { env: deps.env } : {}), ...deps.release });
     }
     if (source && options.version === undefined && exists(join(source, 'scripts/install.sh'))) {
       return runSelfUpdate({ ...options, from: source }, { cliRoot, ...deps.checkout });
@@ -2799,6 +2875,14 @@ export async function runUpdateThroughRailLedger(
   deps: Parameters<typeof runUpdateForInstallation>[1] & { ledger?: import('../kit/stage-ledger/rail-live.js').RailSeams & { env?: import('../kit/stage-ledger/rail-live.js').RailEnv } } = {},
 ): Promise<SelfUpdateResult> {
   if (options.dryRun) return runUpdateForInstallation(options, deps);
+  // A desktop-app install is updated by the app, not by this CLI. Route it before
+  // consulting the HQ actor ledger so the human gets the same actionable answer
+  // in a terminal and in a non-interactive launch.
+  if (!options.from && !options.catchUp && !options.auto) {
+    const cliRoot = resolve(deps.cliRoot ?? resolve(import.meta.dir, '../..'));
+    const source = readInstallSource(cliRoot, deps.exists ?? existsSync, deps.readText);
+    if (isDesktopAppInstallSource(source)) return runUpdateForInstallation(options, deps);
+  }
   const { liveRailDoor } = await import('../kit/stage-ledger/rail-live.js');
   const kind = selfUpdateLedgerKind(options);
   const r = await liveRailDoor({ kind, door: `self-update${options.rollback ? ' --rollback' : options.catchUp ? ' --catch-up' : options.auto ? ' --auto' : options.dev ? ' --dev' : ''}`, target: options.expectedDesired ?? null,

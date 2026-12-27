@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-GOAL-FULL-FINDINGS": {
+      "expect": "green",
+      "greenSince": "REPAIR-GOAL-FULL-FINDINGS",
+      "reason": "The repair handoff preserves complete blocking findings and explicitly requires the planned proof scene."
+    }
+  }
+}

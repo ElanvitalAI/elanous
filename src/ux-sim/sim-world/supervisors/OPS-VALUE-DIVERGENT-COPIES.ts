@@ -38,6 +38,11 @@ const program = `
   const expected = {accountBudget:37, defaultBudget:37, defaultPaid:37, budget:37, paid:37,
     accountCap:61, subscriptionCap:61, reviewRawCap:61, defaultCap:61, allocCap:61, reviewCap:61};
   if (JSON.stringify(values) !== JSON.stringify(expected)) throw Error(JSON.stringify({expected, values}));
+  const changed = await write(cap, 90, 'GUARDIAN', 'Synthetic higher account cap');
+  if (!changed.ok) throw Error('write refused: ' + JSON.stringify(changed));
+  const reread = readLlmPackRaw().raw;
+  const observed = reread.uses.uses.review.blocked.grok.weekly_cap_percent;
+  if (observed !== 70) throw Error('expected review cap 70 after account raised to 90; observed ' + observed);
   console.log(JSON.stringify(values));
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 `;

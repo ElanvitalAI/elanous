@@ -1,0 +1,4 @@
+# Home interaction limits; handle cooldown remains in member-handle-policy.yaml.
+debounceMs: 300
+suggestionCount: 3
+bodyBytes: 4096

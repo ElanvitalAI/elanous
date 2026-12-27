@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PULSE-CUT-BY-TRIGGER-SAYS-STEP-REST-E1-REST-U1": {
+      "expect": "green",
+      "reason": "A synthetic pulse ends before its watchdog cut without a timeout row.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

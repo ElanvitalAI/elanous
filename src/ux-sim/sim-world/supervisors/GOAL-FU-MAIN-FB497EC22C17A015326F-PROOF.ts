@@ -1,9 +1,12 @@
 import { strict as assert } from 'node:assert';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { debug } from '../../../debug/log.js';
 import { codexBackend, runAgentMission } from '../../../agent-mission/driver.js';
 import type { LiveCodexHomePorts } from '../../../agent-mission/codex-cli-home.js';
 import type { PtyHandle } from '../../../pty-shell/registry.js';
+import { decideInterventionStep } from '../../../self-implement/intervention-step.js';
 import {
   loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, nodeVerify, nodeWrite, readLedger,
   type BatchGoalRow, type ConductorPorts, type GoalRow,
@@ -90,6 +93,124 @@ async function verifyCodexHomePortsForwarded(root: string): Promise<{ spawnedCod
   }
 }
 
+// C1: enter through runAgentMission with a synthetic HTTPS GitHub origin. The branch is
+// pushed only to a local bare repository; the injected PR runner is the sole synthetic failure.
+async function verifyGitHubHttpsPrFailure(attemptRoot: string, expectedFailure: string) {
+  const repo = join(attemptRoot, 'repo');
+  const bare = join(attemptRoot, 'remote.git');
+  const events: string[] = [];
+  let prCalls = 0;
+  let pushedHead: string | undefined;
+  const previousDebugLog = debug.log;
+  debug.log = (() => {}) as typeof debug.log;
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+  try {
+    mkdirSync(attemptRoot, { recursive: true });
+    git(attemptRoot, 'init', '-q', '--bare', bare);
+    git(attemptRoot, 'init', '-q', '-b', 'main', repo);
+    git(repo, 'config', 'user.email', 'sim@example.test');
+    git(repo, 'config', 'user.name', 'SimKit');
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'docs', 'fixture.md'), 'synthetic evidence');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'seed');
+    git(repo, 'checkout', '-qb', 'fixture');
+    git(repo, 'remote', 'add', 'origin', 'https://github.com/x/y.git');
+    assert.equal(git(repo, 'remote', 'get-url', '--push', 'origin'), 'https://github.com/x/y.git');
+
+    const observation = {
+      screen: 'synthetic agent screen',
+      state: 'idle' as const,
+      step: 0,
+      intervention: decideInterventionStep({
+        screen: 'synthetic agent screen', previous: null, stopAfterSameScreens: 2,
+        descriptor: { level: 'L3', controlStance: 'owned', draft: 'continue' },
+      }),
+      changed: false,
+    };
+    const run = runAgentMission({
+      mission: 'Synthetic GitHub HTTPS PR failure proof', repo, branch: 'fixture', base: 'main',
+      agent: codexBackend, evidence: { kind: 'doc', dirRel: 'docs', glob: /fixture/ },
+      memory: false, resources: 'off', commit: true, screensDir: join(repo, 'screens'),
+    }, {
+      codexHomePorts: {
+        accounts: () => [], pace: () => ({}), hasLogin: () => false, home: () => attemptRoot,
+      } satisfies LiveCodexHomePorts,
+      createWorktree: (() => ({ path: repo, branch: 'fixture', base: 'main' })) as never,
+      recordWorktreeProvenance: () => {},
+      emitContextEvent: () => {},
+      startPty: (opts) => ({
+        id: opts.id!, kind: opts.kind!, nickname: 'simulated mission', accessMode: 'auto',
+        isAlive: () => true, canWrite: () => true, drainDelta: () => '',
+        renderScreen: async () => 'done', renderScreenPng: async () => null,
+        write: () => {}, kill: () => {},
+      } as unknown as PtyHandle),
+      checkEvidence: () => { events.push('evidence'); return { ok: true, path: repo }; },
+      commitWorktree: (cwd, message) => {
+        assert.equal(existsSync(join(cwd, '.mission-prompt.md')), false);
+        git(cwd, 'add', '-A');
+        git(cwd, 'commit', '-qm', message);
+        events.push('commit');
+        return { ok: true, out: 'synthetic local commit' };
+      },
+      pushWorktree: (cwd, branch) => {
+        git(bare, 'fetch', cwd, `HEAD:refs/heads/${branch}`);
+        pushedHead = git(bare, 'rev-parse', `refs/heads/${branch}`);
+        events.push('push');
+      },
+      dispatchOpenPullRequest: () => {
+        prCalls += 1;
+        assert.equal(events.includes('push'), true, 'PR runner must be reached after the synthetic push');
+        assert.equal(pushedHead, git(repo, 'rev-parse', 'HEAD'), 'the synthetic destination must have the pushed branch');
+        events.push('pr');
+        throw new Error('synthetic GitHub HTTPS PR failure');
+      },
+      runControlLoop: async (_brain, controlDeps) => {
+        writeFileSync(join(repo, 'output.txt'), 'synthetic mission output');
+        try {
+          await controlDeps.handoff!({ action: 'handoff', to: 'elanous', mission: 'Run synthetic PR gate' }, observation);
+        } catch (error) {
+          return { termination: { kind: 'error', message: String(error) }, steps: 1 } as never;
+        }
+        return { termination: { kind: 'success' }, steps: 1 } as never;
+      },
+    });
+
+    await assert.rejects(run, (error: unknown) => {
+      assert(error instanceof Error);
+      assert.equal(error.message, expectedFailure);
+      return true;
+    });
+    assert.equal(prCalls, 1, 'the shipped GitHub HTTPS path must invoke the PR runner exactly once');
+    assert.equal(pushedHead, git(repo, 'rev-parse', 'HEAD'), 'the PR failure must occur after the branch was pushed');
+    assert.deepEqual(events, ['evidence', 'commit', 'push', 'pr']);
+    return { prCalls, pushedHead, error: expectedFailure, events };
+  } finally {
+    debug.log = previousDebugLog;
+    rmSync(attemptRoot, { recursive: true, force: true });
+  }
+}
+
+// E1: deliberately fail the added literal outcome assertion, prove the attempt is cleaned,
+// then run the same real path again in this process and require it to pass.
+async function verifyPrFailureCleanupAndRetry(root: string) {
+  const failedAttempt = join(root, 'github-https-pr-check-throws');
+  let checkThrew = false;
+  try {
+    await verifyGitHubHttpsPrFailure(failedAttempt, 'deliberately incorrect expected failure');
+  } catch (error) {
+    checkThrew = error instanceof Error && error.name === 'AssertionError';
+  }
+  assert.equal(checkThrew, true, 'the mismatched added outcome check must throw an assertion');
+  assert.equal(existsSync(failedAttempt), false, 'finally must remove the failed attempt and its local remote');
+
+  const retry = await verifyGitHubHttpsPrFailure(join(root, 'github-https-pr-check-retry'), 'synthetic GitHub HTTPS PR failure');
+  assert.equal(retry.error, 'synthetic GitHub HTTPS PR failure');
+  assert.deepEqual(retry.events, ['evidence', 'commit', 'push', 'pr']);
+  return { checkThrew, resourcesRestored: !existsSync(failedAttempt), retryGreen: retry.prCalls === 1 };
+}
+
 // E1 + U1: FU-MAIN-FB497EC22C17A015326F is placed again after its first capsule failed,
 // and the fleet conductor harvests FU-MAIN-FB497EC22C17A015326F with PR #52626 open.
 async function verifyConductorRecovery(root: string) {
@@ -127,7 +248,7 @@ async function verifyConductorRecovery(root: string) {
     status: 'placed',
     host: 'first',
     batch: 'first',
-    goal: 'Reproduce first. Failure inbox row: ' + brief,
+    goal: 'Task: Reproduce the driver test failure and repair it.\nFailure inbox row: ' + brief,
     contract: simCellContract(id),
     attempts: 0,
     at: now.toISOString(),
@@ -143,6 +264,7 @@ async function verifyConductorRecovery(root: string) {
     boards: unexpected, boardList: () => [], boardSet: unexpected, throughput: unexpected, mail: unexpected,
     pregateStart: unexpected, pregatePoll: unexpected, prReady: unexpected,
     brain: async () => 'Reproduce first.',
+    failureFacts: () => new Map([[id, report]]),
     hosts: () => ['second'],
     preemptible: () => false,
     accountPin: () => ({ account: null, why: 'sim' }),
@@ -175,10 +297,15 @@ async function verifyConductorRecovery(root: string) {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-FU-MAIN-FB497EC22C17A015326F-PROOF',
-  title: 'runAgentMission forwards codexHomePorts and FU-MAIN-FB497EC22C17A015326F re-places and harvests with PR #52626 open',
+  title: 'runAgentMission preserves the GitHub HTTPS PR failure after push and restores a failed scene check',
   async run(ctx) {
     const c1 = await verifyCodexHomePortsForwarded(ctx.universeRoot);
+    const prFailure = await verifyPrFailureCleanupAndRetry(ctx.universeRoot);
+    assert.equal(prFailure.retryGreen, true, 'C1: the shipped path must remain a failure after its synthetic push');
+    assert.equal(prFailure.resourcesRestored, true, 'E1: failed assertion state and local resources must be restored');
+    assert.equal(prFailure.checkThrew, true, 'E1: the first added literal outcome check must throw');
     const conductor = await verifyConductorRecovery(ctx.universeRoot);
+    ctx.recorder.event('github-https-pr-failure-after-push', { ...prFailure });
     ctx.recorder.event('recovery.test-failure', { ...c1, ...conductor });
     return { ok: true };
   },

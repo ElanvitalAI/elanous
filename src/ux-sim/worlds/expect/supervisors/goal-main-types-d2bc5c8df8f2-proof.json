@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-D2BC5C8DF8F2-PROOF": {
+      "expect": "green",
+      "reason": "The repository compiler checks the real fleet test and a contextual-typing regression reproduces both recorded TS7006 diagnostics.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

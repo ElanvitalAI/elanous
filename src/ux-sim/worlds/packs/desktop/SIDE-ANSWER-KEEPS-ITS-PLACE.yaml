@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: SIDE-ANSWER-KEEPS-ITS-PLACE
+    module: src/ux-sim/sim-world/desktop/SIDE-ANSWER-KEEPS-ITS-PLACE.ts

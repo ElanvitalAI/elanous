@@ -1,0 +1,33 @@
+schema: grid-envelope@1
+kind: triage
+verb: decide
+gives: data
+do: |
+  Sort one pull request in the documented order (from 46 pull requests sorted by hand on 12-23), prioritizing PRs with more waiting goals behind them first.
+  Follow these steps strictly in order and stop at the first matching route:
+  1. leave out: Parked or held PRs, security, money, or customer PRs, or PRs the fleet is already repairing — leave out of the chunk.
+  2. measure: Check conflicts; run PR-changed tests on main alone and merged with main; attach review must-fix count and same-head gate result.
+  3. land: No conflicts, green merged with main, red or missing test on main alone, 0 must-fix findings.
+  4. close: Already green on main alone and a newer main commit fixed that test (cite that commit; keep the branch; do not close if the test did not change or only the cell or scene name matches).
+  5. repair: Conflicts, red merged with main, or must-fix findings remain (push only to its own branch).
+  6. left: No tests or suspected environment issue (re-measure at gate or human review).
+  Commit nothing. Write answer as "<route>: <what was seen>" where <route> is one of leave out, measure, land, close, repair, left.
+done:
+  - id: D1
+    text: The pull request is assigned one route in the order leave out, measure, land, close, repair, left with observed evidence.
+  - id: D2
+    text: Earlier routes in the order are ruled out by the quoted observations (parked, security, money, customer, or fleet-repaired PRs are never landed, closed, or repaired; close cites the newer main commit that fixed the test).
+inputs: []
+write: []
+skills: []
+brain: code
+limits:
+  minutes: 20
+  gb: 2
+  tries: 2
+result: answer
+never:
+  - Do not close or repair a parked, security, money, customer, or fleet-repaired PR.
+  - Do not close a PR on cell or scene name alone without a newer main commit fixing its test.
+  - Do not push to main or modify files.
+ask: run-doctor

@@ -1,7 +1,12 @@
-graph_id: flow-council-watch
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: flow-council-watch
+  version: 1.0.0
+  layer: flow
+  purpose: Flow council detector
+cap: L3
 supervisors:
-  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair] }
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [ repair ] }
 loop:
   title: Flow council detector
   description: Request an extraordinary TC meeting on a new conflict or auditor alarm.
@@ -15,13 +20,18 @@ loop:
           - { file: '{stateRoot}/loop-agents/fed-auditor/catch/ticks.jsonl' }
           - { file: '{stateRoot}/land-graph/ledger.jsonl' }
           - { file: '{stateRoot}/land-graph/smart-merge.jsonl' }
+          - { file: '{stateRoot}/flow-council/conflict-retry.bell' }
       cooldown_min: 2
+      max_wait_min: 10
+      on_max_wait: fire
   goal: { kind: file-mtime, path: '{stateRoot}/flow-council/watch.json' }
-entry_node: watch
-terminal_nodes: [done, failed]
+entry: conflicts
+terminal: [ done, failed ]
 nodes:
-  - { node_id: watch, kind: agent, recipe: 'cmd:flow-council-node', input: { operation: watch }, max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: conflicts, type: agent, recipe: 'cmd:flow-council-node', with: { operation: conflicts }, max_visits: 1 }
+  - { id: watch, type: agent, recipe: 'cmd:flow-council-node', with: { operation: watch }, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
+  - { from: conflicts, on: outcome, map: { ok: watch, partial: watch, fail: watch, error: watch } }
   - { from: watch, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -10,6 +10,7 @@ for (const scene of simWorldScenarios) test(scene.title, async () => {
   try {
     expect(await scene.run({ universeRoot: root, world: 'supervisors', scenarioId: scene.id, engine: 'graph', seed: 1,
       random: () => 0.5, device() { throw new Error('No device'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder: createSimWorldRecorder({ dir: root, world: 'supervisors', scenario: scene.id, engine: 'graph', seed: 1 }),
     })).toEqual({ ok: true });
   } finally { rmSync(root, { recursive: true, force: true }); }

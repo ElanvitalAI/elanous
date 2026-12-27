@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-482755": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-482755 partial: transient action reply timeout retry",
+      "reason": "DSP retries a timed-out action reply before folding. Escalation and resolution are not covered."
+    }
+  }
+}

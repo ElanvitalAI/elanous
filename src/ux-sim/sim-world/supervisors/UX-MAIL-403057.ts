@@ -16,16 +16,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const port = ctx.recorder.wrapSeams({
       unread: () => [mail],
       reply: (_to: string, _from: string, _body: string, id: number) => { replies.push(id); },
-      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'UX' && id === mail.id && options?.seenRequired === true; },
+      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'UX' && id === mail.id; },
       fileGoal: (id: string, _title: string, owner: string, source: number, goalBody: string, claim: string) => { goals.push({ id, owner, source, body: goalBody, claim }); return id; },
     });
     const now = new Date('2026-12-15T19:01:00Z');
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    const goal = goals[0]; const claim = `[OP mail#403057] ${body}`;
     const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === 'ux:mail#403057');
-    if (!seen || replies.length !== 1 || replies[0] !== mail.id || goals.length !== 1 || goal?.id !== 'UX-MAIL-403057' || goal.owner !== 'UX' || goal.source !== mail.id || goal.claim !== claim || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'verified') return { ok: false, diff: 'mail not delegated exactly once' };
-    if (!goal.body.startsWith(body + '\n\n') || !['컷', '공개+30분', '새 일', '발행 결함', '기존 작업', '한 줄', 'OP', '미확인'].every(s => goal.body.slice(body.length).includes(s))) return { ok: false, diff: 'release-window status-only guidance missing' };
+    if (seen || replies.length || goals.length || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'open' || row.symptom !== `mail #403057 from OP: ${body.slice(0, 160)}` || !row.why?.includes('cause not known')) return { ok: false, diff: 'expected unread mail and an open fleet row without a cell or receipt' };
+    if (!['컷', '공개+30분', '새 일', '발행 결함', '기존 작업', '한 줄', 'OP', '미확인'].every(s => row.why?.includes(s))) return { ok: false, diff: 'release-window status-only guidance missing' };
     return { ok: true };
   },
 }];

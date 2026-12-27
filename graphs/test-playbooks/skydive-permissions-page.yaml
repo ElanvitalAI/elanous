@@ -1,0 +1,13 @@
+schema: recipe@1
+kind: test
+id: skydive-permissions-page
+title: { en: Open the Skydive permissions, ko: 스카이다이브 권한 화면 열기 }
+why: A person finds every permission Skydive needs on one page. Nothing is allowed or changed by this recipe.
+area: desktop
+machines: [mac, windows]
+needs: { app: same-commit, sign_in: none }
+steps:
+  - { id: open, do: app.open, expect: { visible: { mark: desktop.view.more } } }
+  - { id: more, do: click, target: { mark: desktop.view.more }, expect: { visible: { role: link, name: "Skydive Permissions" } } }
+  - { id: page, do: click, target: { role: link, name: "Skydive Permissions" }, expect: { contains: "This page never clicks a system permission for you." }, within_s: 20, shot: true }
+always: [ { do: app.close } ]

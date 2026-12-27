@@ -32,7 +32,7 @@ async function rail(screens: Record<string, string>) {
     id: `host:${host}`, kind: 'host', host, declaredState: 'on', state: 'on', reason: null,
     meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy' } })) });
   const rc = await railLedgerRun([], {
-    stateRoot, host: 'hq', env: { ELANOUS_ACTOR: 'graph:rail', ELANOUS_WHY: 'rail:screen' },
+    stateRoot, host: 'hq', env: { OPS_GRAPH: 'rail', ELANOUS_ACTOR: 'graph:rail', ELANOUS_WHY: 'rail:screen' },
     out: line => out.push(line), err: line => errs.push(line), railAllowed: () => true, readWorldFacts: () => facts,
     installHost: install, observeHostFailure: () => {}, raiseIncident: i => { alarms.push(i); return 'raised'; },
     spawn() { throw new Error('world-host rail invoked a shell wrapper'); },
@@ -44,7 +44,7 @@ const built = (commit: string) => JSON.stringify({ commit, builtAt: '2026-12-22T
 
 test('a host that installed the build over an old web screen is named in the result and raises one alarm', async () => {
   const r = await rail({ hq: built(NEW), 'worker-a': built(OLD) }); // worker-b has no readable marker
-  expect(r.rc).toBe(0);
+  expect(r.rc).toBe(0); // HQ shows the new screen, and nobody opens the screen of a worker: named, not held
   expect(r.desired).toBe(NEW);
   expect(r.entry.oldScreens).toEqual([{ host: 'worker-a', screenSha: OLD }, { host: 'worker-b', screenSha: null }]);
   expect(entryLine(r.entry)).toContain('화면은 옛 판 worker-a(111111111111), worker-b(모름)');

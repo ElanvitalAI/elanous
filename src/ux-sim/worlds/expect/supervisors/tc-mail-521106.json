@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-521106": {
+      "expect": "green",
+      "reason": "Partial synthetic intake evidence only: the request remains open. This is not an incident judge verdict or functional completion evidence.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

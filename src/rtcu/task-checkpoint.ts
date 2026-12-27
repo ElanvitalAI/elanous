@@ -43,6 +43,8 @@ export function openTaskCheckpoint(root: string | undefined, identity: readonly 
     const count = state.completed.length;
     return {
       count, prefix: [...state.prefix], done: state.done,
+      completedPrefix: () => [...state.prefix],
+      cancelPending() { state.pending = false; save(); },
       matches: (index: number, line: string) => state.completed[index] === digest(line) || state.prefix[index] === line,
       begin() { state.pending = true; save(); },
       acknowledge(line: string) {

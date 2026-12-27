@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: RATCHET-TIMEOUT-TWICE, module: src/ux-sim/sim-world/land/ratchet-timeout-twice.ts }

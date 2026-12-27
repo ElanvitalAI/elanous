@@ -50,6 +50,15 @@ replication:
   # pathlib matches this relative suffix at any depth. Only symlinks are skipped.
   transient_mirror_symlinks:
     - debug/latest
+  # DR-HQ-HOSTKEY-TRUST: signed standby host-key bundle validity window (seconds).
+  hostkey_bundle_ttl_sec: 3600
+  # HQ-MOVE-GOES-ON-PAST-A-SERVER-THAT-IS-OFF: how the new HQ's host key is sent. A server that is off or late is named and the
+  # move goes on; the health tick of the new HQ sends to it when it is back. Reader: src/hq/hostkey-reach.ts.
+  hostkey_send:
+    parallel: 8       # servers written to at the same time
+    server_sec: 20    # one server's limit
+    total_sec: 90     # the limit for all of them; servers not asked by then are named
+    retry_min: 10     # wait before a server that failed is asked again
 
 # Tiered failover targets: tier-1 warm standby first, tier-2 emergency cloud VM via golden image.
 tiers:

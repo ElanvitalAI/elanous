@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58069-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The repaired review scene and the three named ratchets pass; landing requires a green receipt for the current head."
+    }
+  }
+}

@@ -948,3 +948,30 @@ test('R7-3 · the first host never frees: the check gives up its wait there earl
   expect(result.verdict).toBe('green');
   expect(ranked.map(h => reserve.inFlight(h))).toEqual([0, 0]);
 });
+
+test('E2 · a rejected slot probe falls through to the next host and is not cached across recovery', async () => {
+  let spot0Ok = false;
+  let spot0Calls = 0;
+  const probe = cachedSlotProbe(async (host) => {
+    if (host === 'spot-0') {
+      spot0Calls++;
+      if (!spot0Ok) throw new Error('ssh transport error');
+    }
+    return { status: 0, stdout: probeStdout(32, 28, 0, 0) };
+  }, slots.probeCacheSec!);
+  const reserve = createTscSlotReserve({ probe, slots, hostKind: () => 'gate-spot' });
+
+  const fallback = await reserve.acquire(['spot-0', 'spot-1'], { timeoutMs: 100 });
+  expect(fallback).toMatchObject({ ok: true, host: 'spot-1' });
+  if (fallback.ok) fallback.release();
+
+  const allDown = await reserve.acquire(['spot-0'], { timeoutMs: 100 });
+  expect(allDown).toEqual({ ok: false, reason: 'unmeasured' });
+
+  spot0Ok = true;
+  const recovered = await reserve.acquire(['spot-0'], { timeoutMs: 100 });
+  expect(recovered).toMatchObject({ ok: true, host: 'spot-0' });
+  expect(spot0Calls).toBe(3);
+  if (recovered.ok) recovered.release();
+  expect(reserve.inFlight('spot-0')).toBe(0);
+});

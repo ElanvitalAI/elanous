@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: FINDING-REPAIR-WIN-INSTALLER-INSTALLLOCATION-EMPTY
+    module: src/ux-sim/sim-world/desktop/finding-repair-win-installer-installlocation.ts

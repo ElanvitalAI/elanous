@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: FINDING-REPAIR-MULTIOS-OPEN-IT-THERE
+    module: src/ux-sim/sim-world/desktop/finding-repair-multios-open-it-there.ts

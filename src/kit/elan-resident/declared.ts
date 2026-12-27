@@ -22,6 +22,7 @@ import { kpiBreached } from '../kpi/index.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AgentBody, BodyCtx, Observation, PlannedAction } from '../../loop-agent/runtime.js';
+import { kpiOk } from '../kpi/index.js';
 import type { AgentKpi } from '../../loop-agent/v3/agent-yaml.js';
 import type { ContractKpi, ElanContractSpec, GraphOrganChoice, GraphOrganFile } from './contract.js';
 import { readGraphOrgans, unobservable } from './contract.js';
@@ -245,6 +246,15 @@ export async function runListedElan(o: {
   const p = contractKpiReadings([primary], o.home, nowMs, o.maxAgeMin)[0]!;
   const value = p.reading?.kind === 'value' ? p.reading.value : null;
   const d = declaredFacet({ contract: c, kpis: o.kpis, home: o.home, nowMs, maxAgeMin: o.maxAgeMin, skip: new Set([primary.name]) });
+  // The incident sweep must judge every monitored row, not the primary KPI alone.
+  // A failed or partial write is unknown to the reader, never a recovery.
+  const readingsPath = join(o.home, 'elan-incident-readings.json');
+  try {
+    mkdirSync(o.home, { recursive: true });
+    const tmp = `${readingsPath}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ at, maxAgeMin: o.maxAgeMin, rows: [p, ...d.kpis] }));
+    renameSync(tmp, readingsPath);
+  } catch { try { writeFileSync(readingsPath, 'null'); } catch { /* unreadable is unknown */ } }
   // The first dashboard KPI can be healthy while another declared organ needs a decision.
   // Keep the card reading intact and use the breached contract reading for self-check only.
   const breach = kpiBreached(primary, value) ? undefined
@@ -284,6 +294,11 @@ export async function runListedElan(o: {
     }
   }
   const { runPulseElan } = await import('./pulse.js');
+  // A reassignment spike can be gone by the next walk. Feed the bound dispatch KPI
+  // to the budgeted breach turn even when the primary organ KPI is healthy.
+  const dispatch = d.kpis.find(k => c.organs[k.name]?.includes('scale-dispatch') && o.actions.includes('scale-dispatch'));
+  const contradiction = dispatch?.reading?.kind === 'value' && kpiOk(dispatch, dispatch.reading.value) === false
+    ? `scale-dispatch: ${dispatch.name} ${dispatch.reading.value} violates ${dispatch.dir} ${dispatch.target}` : undefined;
   const combinedFacts = [...new Set([...(d.organFacts ?? []), ...facts])];
   const mergedChoices = refresh ? [refresh, ...organChoices] : organChoices;
   const res = await runPulseElan(o.spec, o.deps, {
@@ -292,7 +307,8 @@ export async function runListedElan(o: {
     value, ...(p.reading?.kind === 'unobservable' ? { unobservable: p.reading.reason } : {}),
     facts: combinedFacts,
     facet: {
-      listed: true, ...(focus ? { kpi: focus } : {}),
+      ...(contradiction ? { contradiction } : {}),
+      listed: true, ...(p.observedAt ? { primaryObservedAt: p.observedAt } : {}), ...(focus ? { kpi: focus } : {}),
       demand: focus?.value ?? value ?? 0, demandLine: `${focus?.name ?? primary.name} ${focus?.value ?? value ?? '?'}`, choices: mergedChoices, organChoices, kpis: d.kpis, declined,
       ...(Object.keys(dPickResults).length ? { pickResults: dPickResults } : {}),
     },

@@ -10,6 +10,7 @@
 //
 // The single exit to OS input is NativeInputBackend.apply. The Windows (SendInput ⊕ UIA) and macOS
 // (CGEvent ⊕ AX) backends receive one reviewed snapshot. Only synthetic receivers handle dry-run commands.
+import { createHash } from 'node:crypto';
 import { verifyScreenStep, unavailableScreenStep, type ScreenStepVerification } from '../../rtcu/screen-step-verification.js';
 import { windowsJobReadiness, type SubCaptainPowerPort } from '../../rtcu/windows-job-readiness.js';
 import { debug } from '../../debug/log.js';
@@ -32,6 +33,12 @@ import { planModalAction, selectActiveModal, type WindowObservation } from '../.
 
 type Fields = Record<string, unknown>;
 type HostSession = Awaited<ReturnType<ComputerUseHost['bind']>>;
+const frameHashes = new WeakMap<object, string>();
+export const observedFrameHash = (reply: object) => frameHashes.get(reply);
+const withFrameHash = <T extends object>(result: T, frame?: ScreenFrame): T => {
+  if (frame) frameHashes.set(result, createHash('sha256').update(frame.pixels).digest('hex'));
+  return result;
+};
 /** The brain side of a bound session (freefall-protocol.v1). Its own execute, if any, is never used. */
 export type NativeBrainSession = Omit<HostSession, 'execute'> & { execute?: unknown };
 
@@ -102,7 +109,7 @@ export interface NativeHostOptions {
   /** Trusted sub-captain adapter; W83 owns the target-bound WoL/session transport. */
   power?: SubCaptainPowerPort;
   /** Raw Windows input always goes through the desktop permission and execution gates. */
-  windows?: Pick<NativeHandDeps, 'spawnWin' | 'winPermissions' | 'winBroker' | 'executionParts' | 'record' | 'securityHandoff'>;
+  windows?: Pick<NativeHandDeps, 'spawnWin' | 'winProbe' | 'winPermissions' | 'winBroker' | 'executionParts' | 'record' | 'securityHandoff'>;
   ledger?: ScreenLedgerWriter;
   /** Trusted desktop capture and stop control. The planner cannot supply either. */
   screen?: { ledger: DesktopLedger; capture(signal: AbortSignal): Promise<ScreenFrame> };
@@ -235,6 +242,7 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
       // An outcome the ledger did not record stops the session: every later command is refused without input.
       let stopped = false;
       let vaultAttempted = false;
+      const dismissedDialogs = new Set<string>();
       // A click on a chosen tab changes nothing and is fine; the same step again with no change means the screen is not listening.
       let unchangedInARow = 0;
       let lastUnchanged: string | null = null;
@@ -416,10 +424,10 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
         if (execution && frame && screen) {
           const dialog = errorDialogDismissal(frame, options.supervisor?.policyFile);
           if (dialog.kind !== 'none') {
-            // Never continue a command planned against the screen behind a modal, or retry recovery.
-            stopped = true;
-            if (dialog.kind === 'blocked' || !inputVerbs.has('click'))
-              return refuse('Unrecognized dialog: human attention required.');
+            if (dialog.kind === 'blocked' || !inputVerbs.has('click') || dismissedDialogs.has(dialog.title)) {
+              stopped = true;
+              return refuse('needs-human:dialog');
+            }
             const windowReason = await windowRefusal({ cmdId, line: `click ${dialog.x} ${dialog.y}`, verb: 'click',
               mode, targetApp: brain.targetApp, target: { x: dialog.x, y: dialog.y } });
             if (windowReason) return refuse(windowReason);
@@ -430,14 +438,20 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
             if (sessionStopped()) throw new Error('session stopped');
             let result: NativeInputResult | undefined;
             try {
-              result = await backend.apply({ cmdId, line: `click ${dialog.x} ${dialog.y}`, verb: 'click',
-                mode, targetApp: brain.targetApp, target: { x: dialog.x, y: dialog.y } }, run);
+              const recoveryInput: NativeInputCommand = { cmdId, line: `click ${dialog.x} ${dialog.y}`, verb: 'click',
+                mode, targetApp: brain.targetApp, target: { x: dialog.x, y: dialog.y } };
+              if (live && backend.platform === 'win32') reviewedInputs.add(recoveryInput);
+              result = await backend.apply(recoveryInput, run);
             } catch { /* Delivery may have started; record uncertainty and never retry. */ }
             const outcome = await afterAttempt({ started: result?.started !== false,
               ok: result?.applied === true ? true : result ? false : 'unknown' },
             () => write(result?.applied ? 'applied' : 'unknown', cmdId, recovery,
               result?.applied ? 'Expected dialog dismissed. Re-observe before continuing.' : 'Dialog recovery requires attention.'));
-            // The recovery was applied, but the requested command was not. Do not report task completion.
+            if (outcome.status === 'applied' && outcome.recorded) {
+              dismissedDialogs.add(dialog.title);
+              return { ...reply(cmdId, { ...outcome, retry: false }, false), reobserve: true };
+            }
+            stopped = true;
             return reply(cmdId, { ...outcome, retry: false }, false);
           }
         }
@@ -505,10 +519,10 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
               () => write(verified ? 'applied' : 'unknown', cmdId, line, reason, verification), reason);
             debug.log('rtcu.screen-step', 'verification', { cmdId, ...verification });
             if (!verified) { stopped = true; screen.ledger.stop(reason); }
-            return { ...reply(cmdId, outcome, verified && outcome.recorded && !(verb === 'drag' && run.aborted)), verification };
+            return withFrameHash({ ...reply(cmdId, outcome, verified && outcome.recorded && !(verb === 'drag' && run.aborted)), verification }, frame);
           }
           const outcome = await afterAttempt({ started, ok: true }, () => write('applied', cmdId, line));
-          return reply(cmdId, outcome, outcome.status === 'applied' && !(verb === 'drag' && run.aborted));
+          return withFrameHash(reply(cmdId, outcome, outcome.status === 'applied' && !(verb === 'drag' && run.aborted)), frame);
         }
         if (run.aborted) {
           // Nothing delivered → cancelled. Delivery started → part of it may be on the screen: applied-unknown.

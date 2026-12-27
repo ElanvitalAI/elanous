@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52176-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-52176",
+      "reason": "Stack children wait when their parent is removed, independent survivors are rechecked, and only a same-head green receipt lands."
+    }
+  }
+}

@@ -1,11 +1,12 @@
 // BLOCK-AUTO-ANSWER sim scene under bun test (seeds 1–5 inside one run) — the pack row in sim-world-supervisors.yaml runs the
 // same module through `eln sim world run supervisors`.
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
-import { simWorldScenarios } from './block-auto-answer.js';
+import { simWorldScenarios, floodScene } from './block-auto-answer.js';
+import { readStewardMailPolicy } from '../../../kit/mail-route/steward-mail.js';
 import { decideBlockAnswer, parseBlockAnswerPolicy, blockAnswerKpi } from '../../../kit/mail-route/block-answer.js';
 import { cardAddresses, doorSenders } from '../../../kit/mail-route/system-senders.js';
 
@@ -15,6 +16,8 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 test('SUP-BLOCK-AUTO-ANSWER · seeds 1–5 green', async () => {
   const events: Array<{ kind: string; data: unknown }> = [];
   const universeRoot = mkdtempSync(join(tmpdir(), 'sim-block-auto-answer-')); dirs.push(universeRoot);
+  // This scene's 209-mail baseline is 12 total turns; keep that explicit without changing the shipped KPI-6 policy.
+  writeFileSync(join(universeRoot, 'no-override.yaml'), 'kpi:\n  wakesPerHourMax: 12\n');
   const ctx = {
     world: 'supervisors', scenarioId: 'SUP-BLOCK-AUTO-ANSWER', seed: 1, engine: 'legacy', universeRoot,
     recorder: { event: (kind: string, data: unknown) => { events.push({ kind, data }); } },
@@ -59,4 +62,62 @@ test('block answer KPI: auto share over the window', () => {
   expect(k.auto).toBe(2);
   expect(k.autoShare).toBe(66.7);
   expect(k.line).toBe('block answers 24h 3 · auto 2 (66.7%) · A 1 · B 1 · manual 1');
+});
+
+test('floodScene rejects total OP turns exceeding policy.kpi.wakesPerHourMax (KPI 6 rejects 6 wakeNow + 12 turns)', () => {
+  const base = readStewardMailPolicy({ override: join(tmpdir(), 'no-override-flood-test.yaml') });
+  const atKpi6 = floodScene(1, { ...base, kpi: { wakesPerHourMax: 6 } });
+  expect(atKpi6).toMatchObject({ ok: false, reason: 'flood-wakes' });
+  const belowTotalTurns = floodScene(1, { ...base, kpi: { wakesPerHourMax: 11 } });
+  expect(belowTotalTurns).toMatchObject({ ok: false, reason: 'flood-wakes' });
+  const atTotalTurns = floodScene(1, { ...base, kpi: { wakesPerHourMax: 12 } });
+  expect(atTotalTurns).toMatchObject({ seed: 1, wakeNow: 6, turns: 12, digestWindows: 6 });
+  const aboveTwenty = floodScene(1, { ...base, kpi: { wakesPerHourMax: 25 } });
+  expect(aboveTwenty).toMatchObject({ seed: 1, wakeNow: 6, turns: 12, digestWindows: 6 });
+});
+
+test('floodScene rejects non-finite KPI values instead of passing an unknown limit', () => {
+  const base = readStewardMailPolicy({ override: join(tmpdir(), 'no-override-flood-test.yaml') });
+  for (const max of [NaN, Infinity, -Infinity]) {
+    expect(floodScene(1, { ...base, kpi: { wakesPerHourMax: max } })).toMatchObject({ ok: false, reason: 'flood-invalid-kpi' });
+  }
+});
+
+test('SUP-BLOCK-AUTO-ANSWER default policy exposes the 12-turn KPI violation', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'sim-block-auto-answer-default-')); dirs.push(universeRoot);
+  const policy = readStewardMailPolicy({ override: join(universeRoot, 'no-override.yaml') });
+  expect(policy.kpi.wakesPerHourMax).toBe(6);
+  const ctx = {
+    world: 'supervisors', scenarioId: 'SUP-BLOCK-AUTO-ANSWER', seed: 1, engine: 'legacy', universeRoot,
+    recorder: { event: () => {} }, random: () => 0.5, device: () => { throw new Error('no device'); },
+  } as unknown as SimWorldScenarioContext;
+  expect(await simWorldScenarios[0]!.run(ctx)).toMatchObject({ ok: false, reason: 'flood-wakes', diff: 'seed 1: 12 OP turns/h (wake 6 ⊕ digest 6, max wakes 6)' });
+});
+
+test('SUP-BLOCK-AUTO-ANSWER reloads policy between runs', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'sim-block-auto-answer-reload-')); dirs.push(universeRoot);
+  const override = join(universeRoot, 'no-override.yaml');
+  const ctx = {
+    world: 'supervisors', scenarioId: 'SUP-BLOCK-AUTO-ANSWER', seed: 1, engine: 'legacy', universeRoot,
+    recorder: { event: () => {} }, random: () => 0.5, device: () => { throw new Error('no device'); },
+  } as unknown as SimWorldScenarioContext;
+  writeFileSync(override, 'kpi:\n  wakesPerHourMax: 6\n');
+  expect(await simWorldScenarios[0]!.run(ctx)).toMatchObject({ ok: false, reason: 'flood-wakes' });
+  writeFileSync(override, 'kpi:\n  wakesPerHourMax: 12\n');
+  expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+}, 30000);
+
+test('SUP-BLOCK-AUTO-ANSWER entry point reports flood-wakes when isolated policy file sets KPI 6 for 12 total turns', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'sim-block-auto-answer-kpi6-')); dirs.push(universeRoot);
+  writeFileSync(join(universeRoot, 'no-override.yaml'), 'kpi:\n  wakesPerHourMax: 6\n');
+  const loaded = readStewardMailPolicy({ override: join(universeRoot, 'no-override.yaml') });
+  expect(loaded.source).toContain(join(universeRoot, 'no-override.yaml'));
+  expect(loaded.kpi.wakesPerHourMax).toBe(6);
+  const ctx = {
+    world: 'supervisors', scenarioId: 'SUP-BLOCK-AUTO-ANSWER', seed: 1, engine: 'legacy', universeRoot,
+    recorder: { event: () => {} },
+    random: () => 0.5, device: () => { throw new Error('no device'); },
+  } as unknown as SimWorldScenarioContext;
+  const outcome = await simWorldScenarios[0]!.run(ctx);
+  expect(outcome).toMatchObject({ ok: false, reason: 'flood-wakes' });
 });

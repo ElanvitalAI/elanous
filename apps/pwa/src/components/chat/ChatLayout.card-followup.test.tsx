@@ -67,13 +67,18 @@ async function mount(sessionId = 'session-1') {
   };
   const input = () => tree!.root.findByType(ChatInput);
   const messages = () => tree!.root.findByType(ChatHistory).props.messages as Array<{ role: string; text: string }>;
+  let lastSubmit: Promise<unknown> | undefined;
   const send = async (text: string, attachments: AttachmentMeta[]) => {
     if (attachments.length) await act(async () => { input().props.onAttached(attachments); });
     // Keep the submit pending while the injected POST / GET waits for a test response.
-    await act(async () => { void input().props.onSubmit(text); });
+    await act(async () => { lastSubmit = input().props.onSubmit(text); await Promise.resolve(); });
+  };
+  const waitForSubmit = async () => {
+    if (!lastSubmit) throw new Error('submit was not started');
+    await act(async () => { await lastSubmit; });
   };
   const reply = async (body: object, status = 200) => { await act(async () => { responses.shift()!(Response.json(body, { status })); }); };
-  return { calls, streams, messages, send, reply, input, reload, storage: sessionStorage };
+  return { calls, streams, messages, send, waitForSubmit, reply, input, reload, storage: sessionStorage };
 }
 
 test('TUI reconnect recovers CTO seat answers and overdue notices', assertTuiSeatAskRestartContract);
@@ -122,7 +127,7 @@ test('image-only card shows progress, POSTs id, and replaces progress with three
   await ui.send('', [image]);
   expect(ui.calls[0]?.path).toBe('/v1/card-followup');
   expect(JSON.parse(String(ui.calls[0]?.init?.body))).toEqual({ attachmentId: 'image-1' });
-  expect(ui.messages().map((m) => m.text)).toContain('명함 읽는 중… 조사 중…');
+  expect(ui.messages().map((m) => m.text)).toContain('Reading the business card…');
   await ui.reply({ id: 'job-1' }, 202);
   expect(ui.calls[1]?.path).toBe('/v1/card-followup/job-1');
   await ui.reply({ status: 'done', replies: ['① 요약', '② 전략', '③ 팔로업 초안'] });
@@ -142,7 +147,7 @@ test('a new conversation adopts an id before submitting, reloads its pending job
   expect(JSON.parse(saved)).toEqual([{ sessionId: owner, id: 'job-no-session', startedAt: expect.any(Number) }]);
   expect(saved).not.toContain('CRM 명함');
   await ui.reload();
-  expect(ui.messages().map((m) => m.text)).toContain('명함 읽는 중… 조사 중…');
+  expect(ui.messages().map((m) => m.text)).toContain('Reading the business card…');
   expect(ui.calls[2]?.path).toBe('/v1/card-followup/job-no-session');
   await ui.reply({ status: 'running' }); // the old, aborted GET resolves without touching the reloaded UI
   await ui.reply({ status: 'done', replies: ['first', 'second', 'third'] });
@@ -174,7 +179,7 @@ test('keyword context POSTs exactly user text and not-card follows original visi
   await ui.reply({ id: 'job-2' }, 202);
   await ui.reply({ status: 'not-card' });
   expect(ui.messages().filter((m) => m.role === 'user').map((m) => m.text)).toEqual(['명함 전략']);
-  expect(ui.messages().some((m) => m.text.includes('명함 읽는 중'))).toBe(false);
+  expect(ui.messages().some((m) => m.text.includes('Reading the business card'))).toBe(false);
   expect(ui.streams).toHaveLength(1);
   expect(ui.streams[0]?.userText).toBe('명함 전략');
   expect(ui.streams[0]?.userContent).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'image' })]));
@@ -189,7 +194,7 @@ test('failed response and network error replace progress with retry text', async
       await ui.reply({ status: 'failed' });
       expect(ui.storage.getItem(CARD_FOLLOWUP_STORAGE_KEY)).toBeNull();
     } else await ui.reply({ error: 'unavailable' }, 503);
-    expect(ui.messages().filter((m) => m.role === 'assistant').map((m) => m.text)).toEqual(['명함 정리에 실패했습니다 — 다시 보내 주세요']);
+    expect(ui.messages().filter((m) => m.role === 'assistant').map((m) => m.text)).toEqual(['The business card could not be read. Send it again.']);
     expect(ui.streams).toHaveLength(0);
     await act(async () => { tree!.unmount(); });
     tree = undefined;
@@ -228,7 +233,7 @@ test('reload resumes only this conversation and attaches exactly three answers w
   page.visibilityState = 'hidden';
   await render('session-1');
   expect(calls).toEqual([]);
-  expect(tree!.root.findByType(ChatHistory).props.messages.map((m: { text: string }) => m.text)).toEqual(['earlier', '명함 읽는 중… 조사 중…']);
+  expect(tree!.root.findByType(ChatHistory).props.messages.map((m: { text: string }) => m.text)).toEqual(['earlier', 'Reading the business card…']);
   await act(async () => { page.visibilityState = 'visible'; page.dispatchEvent(new Event('visibilitychange')); });
   expect(calls).toEqual(['/v1/card-followup/resume-1']);
   await act(async () => { finish(Response.json({ status: 'done', replies: ['one', 'two', 'three'] })); });
@@ -317,7 +322,9 @@ test('normal text, two images, and PDF do not POST and preserve normal turn', as
     await ui.send(text, [...attachments]);
     expect(ui.calls).toHaveLength(0);
     expect(ui.streams).toHaveLength(1);
-    expect(ui.messages().some((m) => m.text === '명함 읽는 중… 조사 중…')).toBe(false);
+    expect(ui.messages().some((m) => m.text === 'Reading the business card…')).toBe(false);
+    await ui.waitForSubmit();
+    expect(ui.messages().some((m) => m.text === 'normal reply')).toBe(true);
     await act(async () => { tree!.unmount(); });
     tree = undefined;
   }

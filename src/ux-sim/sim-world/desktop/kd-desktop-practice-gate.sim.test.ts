@@ -9,7 +9,8 @@ test('records three synthetic PC deliveries and four injected failure outcomes',
   } as SimWorldScenarioContext['recorder'];
   expect(await simWorldScenarios[0]!.run({
     world: 'desktop', scenarioId: 'KD-DESKTOP-PRACTICE-GATE', engine: 'legacy', seed: 1,
-    universeRoot: '', random: () => 0, device: () => { throw new Error('Unexpected device access'); }, recorder,
+    universeRoot: '', random: () => 0, device: () => { throw new Error('Unexpected device access'); },
+    readProduct: () => { throw new Error('Unexpected product read'); }, recorder,
   })).toEqual({ ok: true });
   expect(events[0]).toMatchObject({
     name: 'kd.practice.synthetic-evidence',

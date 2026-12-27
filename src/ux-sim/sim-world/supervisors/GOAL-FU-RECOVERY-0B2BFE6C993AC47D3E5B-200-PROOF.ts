@@ -66,12 +66,13 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       const res = spawnSync('sh', ['-c', script], { encoding: 'utf8' });
       ctx.recorder.event('proposal.push', { mode, status: res.status });
       const accepted = mode === 'moved';
-      if (res.status !== (accepted ? 0 : 4)) return fail(`mode-${mode}-status`, { status: res.status, stderr: res.stderr });
+      if (res.status !== (accepted ? 0 : 4)) return fail(`mode-${mode}-status`, { expected: accepted ? 0 : 4, observed: res.status, stderr: res.stderr });
       if (existsSync(join(work, 'opened')) !== accepted) return fail(`mode-${mode}-opened`);
     }
 
     const staleRefusal = readFileSync(join(root, 'stale/diff-refused'), 'utf8');
-    if (!staleRefusal.includes('git merge-base --is-ancestor')) return fail('stale-refusal-text', staleRefusal);
+    const expectedStale = 'pinned repair base is not an ancestor of the proposed head';
+    if (!staleRefusal.includes(expectedStale)) return fail('stale-refusal-text', { expected: expectedStale, observed: staleRefusal });
     const outsideRefusal = readFileSync(join(root, 'outside/diff-refused'), 'utf8');
     if (!outsideRefusal.includes('outside target 4/3')) return fail('outside-refusal-text', outsideRefusal);
 

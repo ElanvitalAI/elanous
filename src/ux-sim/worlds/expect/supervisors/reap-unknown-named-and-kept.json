@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REAP-UNKNOWN-NAMED-AND-KEPT": {
+      "expect": "green",
+      "reason": "REAP-UNKNOWN-NAMED-AND-KEPT: two runs preserve receipt lines with folder names and commits, and exceeding unanswered threshold notifies guardian with all affected names.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

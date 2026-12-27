@@ -4,25 +4,30 @@
 #   resolve (the captain re-runs the conflicting parts one after another) --ok--> aggregate again (≤ aggregate.resolve.max_rounds).
 # The compiler fills: the aggregate node's `call` and max_visits (rounds + 1) · the resolve node's max_visits (rounds) · the
 # conflict route (resolve.conflict: serialize → resolve · needs-human → needs-human) · the supervisor ref (loop:<organ>-captain@1).
-graph_id: organ-captain
-version: 1
-entry_node: aggregate
-terminal_nodes: [done, needs-human, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: organ-captain
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: aggregate
+terminal: [ done, needs-human, failed ]
 terminal_status: { done: done, needs-human: failed, failed: failed }
 supervisors:
-  - { ref: 'loop:organ-captain@1', role: primary, scope: run, authority: [repair], requires: [elanous.dev/arg] }
+  - { ref: 'loop:organ-captain@1', role: primary, scope: run, authority: [ repair ], requires: [ elanous.dev/arg ] }
 nodes:
-  - node_id: aggregate
-    kind: subgraph
-    recipe: none
+  - id: aggregate
+    type: subgraph
     call: aggregate@1
     max_visits: 2
     budget: { inner_steps: 2 }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - { node_id: resolve, kind: agent, recipe: 'handler:organ-resolve', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - { id: resolve, type: agent, recipe: 'handler:organ-resolve', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: needs-human, type: hitl, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: aggregate, on: outcome, map: { done: done, conflict: resolve, needs-human: needs-human } }
   - { from: resolve, on: outcome, map: { ok: aggregate, fail: needs-human } }

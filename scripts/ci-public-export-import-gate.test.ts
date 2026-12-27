@@ -48,24 +48,31 @@ test('private checking dependencies remove scenes and companions transitively, b
       'src/ux-sim/worlds/expect/desktop/private.json': '{}',
       'src/ux-sim/worlds/packs/desktop/chain.yaml': 'name: chain',
       'src/ux-sim/worlds/expect/desktop/chain.json': '{}',
+      'apps/pwa/src/test-devices/private-device.ts': "import '../../../../src/ux-sim/sim-world/desktop/private';",
+      'apps/pwa/src/test-devices/public-device.ts': 'export const ok = 1;',
+      'src/ux-sim/sim-world/desktop/uses-device.ts': "import '../../../../apps/pwa/src/test-devices/private-device';",
       'src/decisions/product.ts': "import '../../apps/desktop/private';",
     };
     for (const [file, content] of Object.entries(files)) {
       mkdirSync(join(root, file, '..'), { recursive: true });
       writeFileSync(join(root, file), content);
     }
-    writeFileSync(join(root, 'release/public-export.yaml'), 'include: [src/**, src/ux-sim/sim-world/desktop/explicit.test.ts]\nexclude: []\n');
+    writeFileSync(join(root, 'release/public-export.yaml'), 'include: [src/**, apps/pwa/**, src/ux-sim/sim-world/desktop/explicit.test.ts]\nexclude: []\n');
     expect(spawnSync('git', ['add', '-A'], { cwd: root }).status).toBe(0);
     const tracked = String(spawnSync('git', ['ls-files', '-z'], { cwd: root }).stdout).split('\0').filter(Boolean);
     const selected = selectExportFiles(tracked, loadExportConfig(root), root);
-    for (const file of Object.keys(files).filter((f) => /\/(private|chain)\.(?:ts|yaml|json)$/.test(f))) expect(selected).not.toContain(file);
+    for (const file of Object.keys(files).filter((f) => /\/(private|chain|private-device|uses-device)\.(?:ts|yaml|json)$/.test(f))) expect(selected).not.toContain(file);
     expect(selected).toContain('src/ux-sim/sim-world/desktop/public.ts');
     expect(selected).toContain('src/ux-sim/worlds/packs/desktop/public.yaml');
+    expect(selected).toContain('apps/pwa/src/test-devices/public-device.ts');
     expect(selected).not.toContain('src/ux-sim/sim-world/desktop/public.sim.test.ts');
     expect(selected).toContain('src/ux-sim/sim-world/desktop/explicit.test.ts');
     const gate = (file: string) => runPublicExportImportGate({ args: ['--changed-files', file], cwd: root, log: () => {}, error: () => {} });
     expect(await gate('src/ux-sim/sim-world/desktop/private.ts')).toBe(0);
     expect(await gate('src/ux-sim/sim-world/desktop/chain.ts')).toBe(0);
+    expect(await gate('apps/pwa/src/test-devices/private-device.ts')).toBe(0);
+    expect(await gate('src/ux-sim/sim-world/desktop/uses-device.ts')).toBe(0);
+    expect(await runPublicExportImportGate({ args: ['--pre-cut'], cwd: root, log: () => {}, error: () => {} })).toBe(0);
     expect(await gate('src/decisions/product.ts')).toBe(1);
     expect(await gate('src/ux-sim/sim-world/desktop/explicit.test.ts')).toBe(1);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -263,4 +270,22 @@ test('new since the base: a file with an old private import that joins the publi
   });
   expect(got.code).toBe(1);
   expect(got.errors).toContain('src/hidden/old.ts → src/directives/directive-index.ts');
+});
+
+test('new since the base: falls back to git archive when git worktree add cannot write .git/worktrees', async () => {
+  const runCase = async (mutate: (root: string) => void) => since((root) => {
+    // Block git worktree creation so newExportImports exercises the archive fallback.
+    writeFileSync(join(root, '.git/worktrees'), 'blocked');
+    mutate(root);
+  });
+  const touched = await runCase((root) => {
+    writeFileSync(join(root, 'src/decisions/proact-meter.ts'), "import { index } from '../directives/directive-index.js';\nexport const meter = index + 2;\n");
+  });
+  expect(touched).toEqual({ code: 0, errors: '' });
+
+  const added = await runCase((root) => {
+    writeFileSync(join(root, 'src/decisions/other.ts'), "import { index } from '../directives/directive-index.js';\nexport const other = index;\n");
+  });
+  expect(added.code).toBe(1);
+  expect(added.errors).toContain('src/decisions/other.ts → src/directives/directive-index.ts');
 });

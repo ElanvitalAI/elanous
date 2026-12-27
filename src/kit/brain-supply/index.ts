@@ -146,7 +146,7 @@ export async function issueBrainReceipt(req: Requisition, contract: SupplyContra
       attempts.push({ brain: brain.name, model: brain.model, ok: false, toolCalls: 0, reason: `billing ${brain.billing} — only a subscription brain is supplied (the paid path is never a fallback)` });
       continue;
     }
-    if (brain.poolKey && (port.poolFactor?.(brain.poolKey) ?? 0) <= 0) {
+    if (brain.poolKey && (port.poolFactor?.(brain.poolKey) ?? 1) <= 0) {
       attempts.push({ brain: brain.name, model: brain.model, ok: false, toolCalls: 0, reason: 'pool at cap' });
       continue;
     }

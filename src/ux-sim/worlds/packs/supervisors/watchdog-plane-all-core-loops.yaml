@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WATCHDOG-PLANE-ALL-CORE-LOOPS
+    module: src/ux-sim/sim-world/supervisors/watchdog-plane-all-core-loops.ts

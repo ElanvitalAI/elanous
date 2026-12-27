@@ -75,9 +75,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(r.asked, 1, `${id}: a brain has to look`);
       assert.notEqual(r.row.status, 'done', id);
     }
-    // E4: the test is red and the brain writes the line of a green one. HQ believes the run, not the line: the goal stays open under its own name.
+    // E4: the test is red and the brain writes the line of a green one. The worker's row judge refuses to end on a red test (asked 3, failed);
+    // and if a completed body still emits test-green without a worker run, HQ believes the run, not the line.
     const said = await go('SAID-A', 'src/red.test.ts', 'codex', `All is well.\nCHILD_RESULT SAID-A pr=none test-green ${head} 1 pass 0 fail`);
-    assert.deepEqual([said.asked, said.status, said.row.status === 'done', said.row.greenReceipt, said.outcome?.failureClass], [1, 'completed', false, undefined, 'green-said-not-run'], JSON.stringify(said));
+    assert.deepEqual([said.asked, said.status, said.row.status === 'done', said.row.greenReceipt, /gave up with work left: TEST: src\/red\.test\.ts passes — red/.test(said.row.summary ?? '')], [3, 'failed', false, undefined, true], JSON.stringify(said));
+    const saidPlain = await go('SAID-B', null, 'codex', `All is well.\nCHILD_RESULT SAID-B pr=none test-green ${head} 1 pass 0 fail`);
+    assert.deepEqual([saidPlain.asked, saidPlain.status, saidPlain.row.status === 'done', saidPlain.row.greenReceipt, saidPlain.outcome?.failureClass], [1, 'completed', false, undefined, 'green-said-not-run'], JSON.stringify(saidPlain));
     // E3: the check leaves no folder behind.
     assert.equal(git(repo, 'worktree', 'list', '--porcelain').match(/^worktree /gmu)?.length, 1);
     return { ok: true };

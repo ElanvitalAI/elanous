@@ -3,7 +3,8 @@
 // answer door as the desktop and the TUI (FileApprovalCardStore.answer · surface «telegram»). The human attestation is the
 // owner chat: a tap from any other chat is refused. When the card is answered or closed anywhere, the message loses its
 // buttons and says where — one card, closed everywhere. Event driven (fs.watch on the card directory), no poller.
-import { readdirSync, watch, type FSWatcher } from 'node:fs';
+import { readdirSync } from 'node:fs';
+import { liveWatch, type LiveWatcher } from '../util/live-watch.js';
 import type { TelegramBot, TgCallbackQuery } from '../telegram.js';
 import { isApprovalId, type ApprovalCard, type CardAnswerOutcome, type CardAnswerRecord, type FileApprovalCardStore } from './store.js';
 
@@ -96,7 +97,7 @@ export function createTelegramCardRelay(opts: TelegramCardRelayOpts): TelegramCa
     await cardSettled(card.approvalId);
   };
 
-  let watcher: FSWatcher | undefined;
+  let watcher: LiveWatcher | undefined;
   if (opts.dir) {
     const dir = opts.dir;
     // Every event rescans the directory: some platforms report no file name (or only the temp name of a rename), so the
@@ -112,7 +113,7 @@ export function createTelegramCardRelay(opts: TelegramCardRelayOpts): TelegramCa
         else if (posted.has(id) && !settled.has(id)) void cardSettled(id);
       }
     };
-    try { watcher = watch(dir, () => rescan()); }
+    try { watcher = liveWatch(dir, {}, () => rescan()); }
     catch (error) { log(`card watch unavailable: ${error instanceof Error ? error.message : String(error)}`); }
   }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-3E3C92793C4EC1EEA552-1342-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Repeated observations of the same host outage produce one routed incident and one heal message."
+    }
+  }
+}

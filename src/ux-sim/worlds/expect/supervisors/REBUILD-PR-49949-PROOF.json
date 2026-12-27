@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-49949-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Migration and relay pool boundaries remain intact while ad-hoc ACP models reach the supply receipt."
+    }
+  }
+}

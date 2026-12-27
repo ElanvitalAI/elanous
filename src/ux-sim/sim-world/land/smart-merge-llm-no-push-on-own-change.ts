@@ -3,6 +3,9 @@
 //     → conflict card · branch unchanged;  ② a rewritten PR value → card · unchanged;  ③ #40165 shape: both sides add the same
 //     test, the LLM keeps both assertions → pushed;  ④ the LLM keeps the PR line and adds main's beside it → pushed;
 //  ⑤ dry run (push:false) with the rewritten value → merged, nothing pushed (the check is a push guard).
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { simWorldScenarios as guardianScenarios } from '../guardian/smart-merge-llm-no-push-on-own-change.js';
 import { GitWorld } from '../../../kit/smart-merge/fixture.js';
 import { gitAt } from '../../../git-fs/smart-run.js';
 import { llmOwnChangeMoved, smartRefresh } from '../../../kit/smart-merge/smart-refresh.js';
@@ -21,6 +24,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE',
   title: 'an LLM merge that moves (re-indents) or rewrites the PR-own lines is not pushed; one that keeps them in place is pushed',
   async run(ctx) {
+    const guardianRoot = join(ctx.universeRoot, 'guardian'); mkdirSync(guardianRoot);
+    const guardian = await guardianScenarios[0]!.run({ ...ctx, universeRoot: guardianRoot });
+    if (!guardian.ok) return guardian;
     const anchor = await anchorScenarios[0]!.run(ctx);
     if (!anchor.ok) return anchor;
     const worlds: GitWorld[] = [];
@@ -45,6 +51,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const b = yamlWorld();
       const rewrite = await smartRefresh({ ...b.input, llm: async () => KEPT.replace('uv-win-x64.zip', 'undefined') });
       const afterRewrite = b.w.show('pr', 'graphs/policies/desktop-win.yaml');
+      const dropped = yamlWorld();
+      const deletion = await smartRefresh({ ...dropped.input, llm: async () => MAIN_YAML });
+      const afterDeletion = dropped.w.show('pr', 'graphs/policies/desktop-win.yaml');
       const c = new GitWorld({ 'src/bench.test.ts': HEAD_TS }); worlds.push(c);
       const hc = c.onBranch('b', { 'src/bench.test.ts': HEAD_TS + parity('expect(parsed.hits).toBe(7);') }, 'pr', 'main');
       c.onMain({ 'src/bench.test.ts': HEAD_TS + parity('expect(parsed.hits).not.toBe(0);') });
@@ -68,13 +77,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         },
       });
       const afterShowFail = f.w.show('pr', 'graphs/policies/desktop-win.yaml');
+      const absorbed = new GitWorld({ 'src/conflict.ts': 'base();\n' }); worlds.push(absorbed);
+      const absorbedHead = absorbed.onBranch('pr', { 'src/shared.ts': 'shared();\n', 'src/conflict.ts': 'pr();\n' }, 'pr', 'main');
+      absorbed.onMain({ 'src/shared.ts': 'shared();\n', 'src/conflict.ts': 'main();\n' });
+      const absorbedResult = await smartRefresh({ repo: absorbed.land, pr: 47547, head: absorbedHead, branch: 'pr', lockDir: absorbed.lockDir, llm: async () => 'pr();\nmain();\n' });
       const pr = PR_YAML.trimEnd();
       const checks = [
+        { reason: 'main absorbed an identical PR file but the LLM merge was pushed', got: [absorbedResult.result, 'card' in absorbedResult && absorbedResult.card.includes('the author merges main'), absorbed.remoteHead('pr')], want: ['conflict', true, absorbedHead] },
         // the move is refused before any push — by the revert guard or by the own-change check (both end in a card)
         { reason: '#46890 shape: the PR block moved under another parent was pushed', got: [['conflict', 'guard'].includes(moved.result), 'card' in moved && !!moved.card, afterMoved], want: [true, true, pr] },
         { reason: 'own-change check alone did not refuse the moved block', got: !!ownOnly && ownOnly.includes('desktop-win.yaml:4'), want: true },
-        { reason: 'a rewritten PR value was pushed', got: [rewrite.result, afterRewrite], want: ['conflict', pr] },
-        { reason: '#40165 shape (both sides add the same test) was not pushed', got: both.result, want: 'merged' },
+        { reason: 'a rewritten PR value was pushed or the author request card is missing', got: [rewrite.result, 'card' in rewrite && rewrite.card.includes('desktop-win.yaml:4') && rewrite.card.includes('the author merges main'), b.w.remoteHead('pr'), afterRewrite], want: ['conflict', true, b.input.head, pr] },
+        { reason: 'a deleted PR block was pushed or the author request card is missing', got: [deletion.result, 'card' in deletion && deletion.card.includes('desktop-win.yaml:4') && deletion.card.includes('the author merges main'), dropped.w.remoteHead('pr'), afterDeletion], want: ['conflict', true, dropped.input.head, pr] },
+        { reason: '#40165 lost an assertion or failed to push', got: [both.result, c.show('b', 'src/bench.test.ts')],
+          want: ['merged', "import { expect, test } from 'bun:test';\n\ntest('parity counts hits', () => {\n  const parsed = { hits: 7 };\n  expect(parsed.hits).not.toBe(0);\n  expect(parsed.hits).toBe(7);\n  expect(typeof parsed.hits).toBe('number');\n});"] },
         { reason: 'an LLM merge that keeps the PR block in place was not pushed', got: [keep.result, afterKeep], want: ['merged', KEPT.trimEnd()] },
         { reason: 'dry run changed behaviour or pushed', got: [dry.result, afterDry], want: ['merged', pr] },
         { reason: 'git show failure on head file pushed instead of failing closed', got: [showFail.result, 'card' in showFail && !!showFail.card, afterShowFail], want: ['conflict', true, pr] },

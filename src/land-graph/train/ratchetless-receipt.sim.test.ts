@@ -25,7 +25,7 @@ for (const seed of [101, 202]) test(`legacy light GREEN is re-gated once at the 
     writeFileSync(join(dir, 'receipt.json'), JSON.stringify({ pr: seed, head, host: 'sim', mode: 'light', status: 'LIGHT_PASS_NOT_FULL_GATE', steps: [{ name: 'diff-check', exit: 0 }, { name: 'focused', exit: 0 }] }));
     const paths: LivePaths = { stateRoot: root, seatState: root, repo, tools: repo, ledgerFile: join(root, 'train.jsonl'), landLock: join(root, 'land.lock'), predictorFile: join(root, 'predictor.json'), knowhowFile: join(root, 'knowhow.md') };
     const pr: PrInfo = { number: seed, head, base: 'main', state: 'OPEN', draft: false, title: 'Synthetic', author: 'sim', files: ['synthetic.txt'] };
-    const d = { ...defaultLandDeps(), stateRoot: root, now: () => new Date(now), prNow: async () => pr, receipt: () => ({ dir, head, host: 'sim', focused: [], rawDir: root }), reviewHold: () => ({ admit: true as const, via: 'clear' as const, why: 'no review is open' }) };
+    const d = { ...defaultLandDeps(), stateRoot: root, now: () => new Date(now), prNow: async () => pr, listPrs: async () => [pr], receipt: () => ({ dir, head, host: 'sim', focused: [], rawDir: root }), reviewHold: () => ({ admit: true as const, via: 'clear' as const, why: 'no review is open' }) };
     const kinds = parseJobKinds(readFileSync(join(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
     const store = fileDeskStore(join(root, 'desk'), () => now);
     const rehome = rehomeDesk(store, kinds, 4, () => ({ stranded: false, why: 'available' }), () => now);

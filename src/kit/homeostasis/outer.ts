@@ -125,23 +125,28 @@ export function outerPass(as: string, watched: readonly string[], policy: KitPol
       finding(`sidecar-stale-install:${id}@${fromBuild}->${toBuild}`, 'sidecar-stale-install', spec.address, 'open', detail);
       p.reportIncident?.({ key: `loops.sidecar-stale-install:${id}`, owner: spec.address, detail, antigen: 'loops.sidecar-stale-install' });
     };
-    if (innerDead) {
+    // Hold the restart lease until the new sidecar has time to write its heartbeat.
+    const restart = (innerDead || innerDrifted) ? p.acquire(`${id}.inner-restart`, as.toUpperCase(), spec.ladder.leaseMin) : null;
+    if (restart && !restart.ok) {
+      innerLines.push(`${id}: restart held by ${restart.holder}`);
+    } else if (innerDead) {
       const pid = p.innerPid(id);
       let line = hb ? `heartbeat ${Math.round(hbAgeSec)}s old` : 'no heartbeat';
       if (hbBuild !== null && wantBuild !== null && hbBuild !== wantBuild) line += ` · stale build ${hbBuild} != current ${wantBuild}`;
-      if (pid !== null && p.isInner(id, pid)) line += ` · hung pid ${pid} ${p.kill(pid) ? 'killed' : 'kill failed'}`;
-      const s = p.spawnInner(id); line += ` · respawn ${s.ok ? 'ok' : 'fail'} ${s.line}`;
+      const stopped = pid === null || !p.isInner(id, pid) || (p.drainInner ? p.drainInner(id, pid) : p.kill(pid));
+      if (pid !== null) line += ` · old pid ${pid} ${stopped ? 'stopped' : 'stop failed'}`;
+      const s = stopped ? p.spawnInner(id) : { ok: false, line: 'old inner still running' }; line += ` · respawn ${s.ok ? 'ok' : 'fail'} ${s.line}`;
+      if (!s.ok && restart?.ok) p.release(`${id}.inner-restart`, as.toUpperCase(), restart.gen);
       innerLines.push(`${id}: ${line}`);
       p.record(id, 'homeostasis', `inner:${id}`, `inner watchdog stale → respawn (by ${as})`, { rung: 'inner-restart', line });
       if (hbBuild !== null && wantBuild !== null && hbBuild !== wantBuild) recordDriftIncident(hbBuild, wantBuild, s.ok);
     } else if (innerDrifted) {
       const pid = p.innerPid(id);
       let line = `stale build ${hbBuild} != current ${wantBuild}`;
-      if (pid !== null && p.isInner(id, pid)) {
-        const drained = p.drainInner ? p.drainInner(id, pid) : p.kill(pid);
-        line += ` · drained pid ${pid} ${drained ? 'ok' : 'fail'}`;
-      }
-      const s = p.spawnInner(id); line += ` · respawn ${s.ok ? 'ok' : 'fail'} ${s.line}`;
+      const stopped = pid === null || !p.isInner(id, pid) || (p.drainInner ? p.drainInner(id, pid) : p.kill(pid));
+      if (pid !== null) line += ` · drained pid ${pid} ${stopped ? 'ok' : 'fail'}`;
+      const s = stopped ? p.spawnInner(id) : { ok: false, line: 'old inner still running' }; line += ` · respawn ${s.ok ? 'ok' : 'fail'} ${s.line}`;
+      if (!s.ok && restart?.ok) p.release(`${id}.inner-restart`, as.toUpperCase(), restart.gen);
       innerLines.push(`${id}: ${line}`);
       p.record(id, 'homeostasis', `sidecar-stale-install:${id}`, `sidecar version drift ${hbBuild} -> ${wantBuild} → drained & respawned (by ${as})`, {
         rung: 'inner-restart', antigen: 'loops.sidecar-stale-install', fromBuild: hbBuild!, toBuild: wantBuild!, line,

@@ -17,27 +17,33 @@
 # The old body is over and the new turn is ours before anything starts, so one piece of work never has two bodies. `close` gives an unused place back
 # and leaves one row, whatever the end was. The inside is the same for every caller: what differs is behind the ports (src/kit/handover/index.ts).
 # Sim: eln sim run fleet/HANDOVER-ONE-SUBGRAPH.
-graph_id: handover
-version: 1
-entry_node: notice
-terminal_nodes: [moved, waits, fresh, person]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: handover
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+entry: notice
+terminal: [ moved, waits, fresh, person ]
 unit:
-  inputs: [work, saved, leaving, turn]
-  outputs: [result, evidence]
-  exits: [moved, waits, fresh, person]
+  inputs: [ work, saved, leaving, turn ]
+  outputs: [ result, evidence ]
+  exits: [ moved, waits, fresh, person ]
 nodes:
-  - { node_id: notice, kind: agent, recipe: 'handler:handover-notice', max_visits: 1, input: { moves_max: 3, wait_hours_max: 6 }, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
-  - { node_id: save, kind: agent, recipe: 'handler:handover-save', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
-  - { node_id: receive, kind: agent, recipe: 'handler:handover-receive', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
-  - { node_id: ended, kind: agent, recipe: 'handler:handover-ended', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
-  - { node_id: place, kind: agent, recipe: 'handler:handover-place', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
-  - { node_id: own, kind: agent, recipe: 'handler:handover-own', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
-  - { node_id: start, kind: agent, recipe: 'handler:handover-start', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
-  - { node_id: close, kind: agent, recipe: 'handler:handover-close', max_visits: 1, contract: { inputs: [work, saved, leaving, turn], tools: none, outputs: [outcome, result, evidence] } }
-  - { node_id: moved, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: waits, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: fresh, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: person, kind: gate, recipe: none, max_visits: 1 }
+  - { id: notice, type: agent, recipe: 'handler:handover-notice', max_visits: 1, with: { moves_max: 3, wait_hours_max: 6 }, contract: { inputs: [ work, saved, leaving, turn ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: save, type: agent, recipe: 'handler:handover-save', max_visits: 1, contract: { inputs: [ work, saved, leaving, turn ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: receive, type: agent, recipe: 'handler:handover-receive', max_visits: 1, contract: { inputs: [ work, saved, leaving, turn ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: ended, type: agent, recipe: 'handler:handover-ended', max_visits: 1, contract: { inputs: [ work, saved, leaving, turn ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: place, type: agent, recipe: 'handler:handover-place', max_visits: 1, contract: { inputs: [ work, saved, leaving, turn ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: own, type: agent, recipe: 'handler:handover-own', max_visits: 1, contract: { inputs: [ work, saved, leaving, turn ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: start, type: agent, recipe: 'handler:handover-start', max_visits: 1, contract: { inputs: [ work, saved, leaving, turn ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: close, type: agent, recipe: 'handler:handover-close', max_visits: 1, contract: { inputs: [ work, saved, leaving, turn ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: moved, type: gate, max_visits: 1 }
+  - { id: waits, type: gate, max_visits: 1 }
+  - { id: fresh, type: gate, max_visits: 1 }
+  - { id: person, type: gate, max_visits: 1 }
 edges:
   - { from: notice, on: outcome, map: { ok: save, end: close } }
   - { from: save, on: outcome, map: { ok: receive, none: ended, end: close } }

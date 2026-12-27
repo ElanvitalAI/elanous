@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/CORE-FINDINGS-KIT-ELAN-ORGAN": {
+      "expect": "green",
+      "greenSince": "0.4.28 CORE-FINDINGS-KIT-ELAN-ORGAN",
+      "reason": "Core findings for kit-elan-organ: dispatch reservations balance hosts with parentUniverse, aggregate validates expected_members, union-members excludes failed body kind per unit, and recoverSlots observes subagent/child-harness/hand-tab termination."
+    }
+  }
+}

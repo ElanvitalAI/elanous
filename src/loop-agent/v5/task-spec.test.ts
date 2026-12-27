@@ -1,10 +1,11 @@
 // LOOP-AGENT-V5-TASK-MODE — agent.yaml `mode: task` lint/compile · resident agents unchanged · unknown top-level keys warn (ELAN-V5 S8.e).
 // Expected values are independent literals (rule 11).
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { lintAgentDir, lintAgentYaml } from '../v3/agent-yaml.js';
+import { weaveFromOldForm } from '../../graph-v2/from-old-form.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 const TRIGGERS = join(REPO, 'graphs', 'triggers');
@@ -70,4 +71,62 @@ test('task template refusals: an Elan organ on the ladder · a receiver named in
   expect(r.errors).toContain("task.organs.ladder: an Elan does not grow another Elan as an organ (an Elan's parent spawns Elans)");
   expect(r.errors).toContain('task.owner: a task template never names a receiver — the receiver of a signal is resolved from the world at wake (RFC §0b)');
   expect(r.errors.some(e => e.startsWith('task.secret_scope: «ghp_01234567…» is not a lease name'))).toBe(true);
+});
+
+test('task-spec and resident wake lint pass for both old and Weave graph files', () => {
+  const root = mkdtempSync(join(tmpdir(), 'la5-weave-'));
+  try {
+    const triggers = join(root, 'triggers');
+    cpSync(TRIGGERS, triggers, { recursive: true });
+    const oldTrig = [
+      'graph_id: e1-wake',
+      'version: 1',
+      'entry_node: s',
+      'terminal_nodes: [done]',
+      'loop: { title: e1 wake, description: cron wake, owner: TC, managed_by: trigger-registry, trigger: { cron: "*/5 * * * *" }, goal: { kind: file-mtime, path: "{stateRoot}/e1" }, failure: { goal_deadline_min: 10, max_attempts: 1, backoff_sec: [60] } }',
+      'nodes: [{ node_id: s, kind: gate }, { node_id: done, kind: gate }]',
+      'edges: [{ from: s, on: outcome, map: { ok: done } }]',
+    ].join('\n');
+    const agentDir = join(root, 'e1');
+    cpSync(soulDir(), agentDir, { recursive: true });
+    const agentText = resident('').replace(/wake:\s*\{[^\n]*\}/u, 'wake: { registered_as: e1-wake, trigger: { cron: "*/5 * * * *" } }');
+
+    writeFileSync(join(triggers, 'e1-wake.yaml'), oldTrig);
+    const rOld = lintAgentYaml(agentText, agentDir, { triggersDir: triggers, fleetDrivers: FLEET });
+    expect([rOld.ok, rOld.errors, rOld.warnings]).toEqual([true, [], []]);
+
+    const weaveTrig = weaveFromOldForm(oldTrig).text;
+    expect(weaveTrig).toContain('apiVersion: elanous.dev/graph/v2');
+    writeFileSync(join(triggers, 'e1-wake.yaml'), weaveTrig);
+    const rWeave = lintAgentYaml(agentText, agentDir, { triggersDir: triggers, fleetDrivers: FLEET });
+    expect([rWeave.ok, rWeave.errors, rWeave.warnings]).toEqual([true, [], []]);
+
+    const driftWeave = weaveTrig.replace('*/5 * * * *', '*/10 * * * *');
+    writeFileSync(join(triggers, 'e1-wake.yaml'), driftWeave);
+    const rDrift = lintAgentYaml(agentText, agentDir, { triggersDir: triggers, fleetDrivers: FLEET });
+    expect(rDrift.ok).toBe(false);
+    expect(rDrift.errors).toContain('wake drift: agent.yaml wake cron ≠ e1-wake.yaml trigger cron');
+
+    const tplDir = join(root, 'tpl');
+    cpSync(TEMPLATE, tplDir, { recursive: true });
+    const weaveWf = [
+      'apiVersion: elanous.dev/graph/v2',
+      'graph: { id: elan-weave-test, version: 1.0.0, layer: flow, purpose: task-spec weave test }',
+      'cap: L2',
+      'entry: work',
+      'terminal: [done, failed]',
+      'nodes:',
+      '  - { id: work, type: gate, max_visits: 1 }',
+      '  - { id: done, type: gate, max_visits: 1 }',
+      '  - { id: failed, type: gate, max_visits: 1 }',
+      'edges:',
+      '  - { from: work, on: outcome, map: { ok: done, fail: failed } }',
+    ].join('\n');
+    writeFileSync(join(tplDir, 'workflow.yaml'), weaveWf);
+    const rTpl = lintAgentDir(tplDir, { triggersDir: triggers, fleetDrivers: FLEET });
+    expect([rTpl.present, rTpl.ok, rTpl.errors, rTpl.warnings]).toEqual([true, true, [], []]);
+    expect(rTpl.compiled?.workflowText).toContain('graph_id: elan-weave-test');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

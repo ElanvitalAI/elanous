@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-HEARTBEAT-TO-NEXUS, module: src/ux-sim/sim-world/supervisors/SPOT-HEARTBEAT-TO-NEXUS.ts }

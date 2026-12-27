@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import { debug } from '../debug/log.js';
 import { buildUserConfig, resolveSkillSources } from '../user-config.js';
 import type { UserConfig as MainUserConfig } from '../user-config/types.js';
-import { codexOAuthAvailable, decideProviderForConfig } from '../llm.js';
+import { codexOAuthAvailable, decideProviderForConfig, PROVIDER_DECISION_ORDER } from '../llm.js';
+import { resolveProviderCredentialAsync } from '../llm/provider-credentials.js';
 import { resolveGrokCredential } from '../grok/credential.js';
 import { authStorePath, loadTokens } from '../oauth/store.js';
 import {
@@ -136,6 +137,47 @@ export function setupModeBootPlan(setupMode: boolean): SetupModeBootPlan {
   return {
     skipTabKinds: ['daemon', 'channel-bot'],
     skipCrons: ['discovery', 'devices'],
+  };
+}
+
+/** Resume each skipped synchronous start once, retrying failed checks and starts on later polls. */
+export function createSetupRecovery(opts: {
+  check: () => SetupCheckResult | Promise<SetupCheckResult>;
+  starts: Record<string, () => void>;
+  onReady?: () => void;
+  onError?: (stage: string, error: unknown) => void;
+}): { poll(): void | Promise<void>; stop(): void } {
+  const pending = new Map(Object.entries(opts.starts));
+  let stopped = false;
+  let activated = false;
+  let checking = false;
+  const resume = (result?: SetupCheckResult) => {
+    if (stopped) return;
+    if (!activated) {
+      if (!result?.ok || !result.required.some(item => item.id === 'llm' && item.passed) ||
+          !result.required.some(item => item.id === 'pwa-build' && item.passed)) return;
+      opts.onReady?.();
+      activated = true;
+    }
+    for (const [name, start] of pending) {
+      try { start(); pending.delete(name); }
+      catch (error) { opts.onError?.(name, error); }
+    }
+  };
+  return {
+    poll() {
+      if (stopped || checking || (activated && pending.size === 0)) return;
+      if (activated) return resume();
+      try {
+        const result = opts.check();
+        if (result instanceof Promise) {
+          checking = true;
+          return result.then(resume).catch(error => { opts.onError?.('check', error); }).finally(() => { checking = false; });
+        }
+        resume(result);
+      } catch (error) { opts.onError?.('check', error); }
+    },
+    stop() { stopped = true; },
   };
 }
 
@@ -344,6 +386,30 @@ export function checkSetupStatus(opts: SetupCheckOpts = {}): SetupCheckResult {
     recommended,
     ok: required.every((item) => item.passed),
   };
+}
+
+/** Recheck credentials saved after boot using the same secret-store resolver as the LLM runtime. */
+export async function checkSetupStatusAsync(opts: SetupCheckOpts & {
+  getSecret?: (id: string) => Promise<string | undefined>;
+} = {}): Promise<SetupCheckResult> {
+  const cfg = opts.cfg ?? buildUserConfig();
+  const result = checkSetupStatus({ ...opts, cfg });
+  const llm = result.required.find(item => item.id === 'llm');
+  if (llm && !llm.passed && cfg.llm.provider) {
+    const candidates = cfg.llm.provider === 'auto' ? PROVIDER_DECISION_ORDER : [cfg.llm.provider];
+    for (const provider of candidates) {
+      if (provider === 'local') continue;
+      const credential = await resolveProviderCredentialAsync({
+        provider, rotation: cfg.llm.rotation,
+        baseApiKey: cfg.llm.apiKey, baseProvider: cfg.llm.provider,
+      }, opts.getSecret);
+      if (credential.source === 'secret-store' && credential.apiKey?.trim()) {
+        llm.passed = true;
+        break;
+      }
+    }
+  }
+  return { ...result, ok: result.required.every(item => item.passed) };
 }
 
 function formatItem(item: SetupItem, recommended: boolean): string {

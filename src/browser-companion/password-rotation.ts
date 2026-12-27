@@ -20,21 +20,21 @@ const FILL = `function (previous, next) { ${fields}
 }`;
 
 /** The person decides: a page can look successful after a refusal, so no page state counts as acceptance. */
-export async function settlePasswordRotation(host: string, vault: SiteVault, ask: () => Promise<'accepted' | 'rejected' | 'unknown'>) {
+export async function settlePasswordRotation(host: string, vault: SiteVault, ask: () => Promise<'accepted' | 'rejected' | 'unknown'>, account?: string) {
   if (!vault.settleRotation) throw new BrowserActionError('no-credential', 'This vault cannot rotate passwords.');
   const answer = await ask();
   if (answer === 'unknown') {
     return { filled: [], host, submitted: false, rotation: 'pending' as const,
       notice: `The password change for ${host} is not confirmed. The saved sign-in still has the old password, and the vault keeps both. Call this tool again with rotate when the person knows.` };
   }
-  const { revision, outcome } = await vault.settleRotation(host, answer === 'accepted');
+  const { revision, outcome } = await vault.settleRotation(host, answer === 'accepted', account);
   const saved = { accepted: 'The saved sign-in now has the new password.', rejected: 'The saved sign-in keeps the old password.',
     'kept-other': 'The saved password was changed elsewhere meanwhile and was left as it is.' }[outcome];
   return { filled: [], host, submitted: false, rotation: outcome, revision,
     notice: `${saved} Vault slot ${revision} keeps both passwords of this change.` };
 }
 
-export async function rotatePassword(cdp: Cdp, host: string, vault: SiteVault, ask: () => Promise<boolean>, submit: boolean) {
+export async function rotatePassword(cdp: Cdp, host: string, vault: SiteVault, ask: () => Promise<boolean>, submit: boolean, account?: string) {
   if (!vault.rotate) throw new BrowserActionError('no-credential', 'This vault cannot rotate passwords.');
   const contextId = await isolatedWorld(cdp, 'elanous-password-rotation');
   const found = await cdp('Runtime.evaluate', { contextId, returnByValue: false,
@@ -58,7 +58,7 @@ export async function rotatePassword(cdp: Cdp, host: string, vault: SiteVault, a
         if (await call(SUBMIT_FORM_FUNCTION) !== true) throw new Error('submit failed');
         submitted = true;
       }
-    });
+    }, account);
     return { filled: ['new-password'], host, revision, submitted,
       notice: `${submitted ? 'The new password was submitted' : 'The new password was filled but not submitted'}. The saved sign-in still has the old password, and the vault keeps both. ` +
         `When the site shows a result, call this tool again with rotate on a ${host} page: Elanous asks the person whether the site accepted it.` };

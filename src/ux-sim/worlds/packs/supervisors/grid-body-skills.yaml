@@ -9,3 +9,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/grid-body-skills.ts
   - id: GRID-FINISHED-PIECE-HOLDS-ITS-GROUP
     module: src/ux-sim/sim-world/supervisors/grid-body-skills.ts
+  - id: GRID-BODY-SKILLS-ORIGINAL
+    module: src/ux-sim/sim-world/supervisors/grid-body-skills.ts

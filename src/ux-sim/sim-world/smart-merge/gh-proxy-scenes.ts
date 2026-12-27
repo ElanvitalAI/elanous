@@ -114,7 +114,7 @@ function makeShimWorld(root: string): ShimWorld {
 function writeCooldown(state: string, untilMs: number, atMs: number): void {
   mkdirSync(join(state, 'gh-governor'), { recursive: true });
   writeFileSync(join(state, 'gh-governor', 'cooldown.json'), JSON.stringify({
-    until: untilMs, at: atMs, durationSec: Math.round((untilMs - atMs) / 1000), reason: 'GraphQL: API rate limit already exceeded for user ID 1.', seat: 'LAND-STEWARD', label: 'pr list', hits: 1,
+    until: untilMs, at: atMs, durationSec: Math.round((untilMs - atMs) / 1000), reason: 'You have exceeded a secondary rate limit.', seat: 'LAND-STEWARD', label: 'pr list', hits: 1,
   }));
 }
 

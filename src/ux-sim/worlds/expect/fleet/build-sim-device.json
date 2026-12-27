@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "LENT-SPOT-GIVES-WORK-BACK-FIRST",
+      "reason": "The pool waits for its save port before cleaning and lending again; work-left answers name missing proof and partial completion."
+    }
+  }
+}

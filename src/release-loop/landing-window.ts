@@ -24,7 +24,7 @@ export function recordLandingWindow(root: string, repo: string, state: RunState,
   } catch { /* unavailable is not an empty queue */ }
   const dir = join(root, 'release-graph', state.version, 'landing-window');
   mkdirSync(dir, { recursive: true });
-  const row = { version: state.version, cutAt: new Date(start).toISOString(), endAt: new Date(end).toISOString(), published: published !== null,
+  const row = { version: state.version, cutAt: new Date(start).toISOString(), endAt: new Date(end).toISOString(), published: published !== null && !pub?.held,
     landings: commits?.length ?? null, perHour: commits === null ? null : commits.length * 3_600_000 / (end - start), pending };
   const temp = join(dir, `${randomUUID()}.tmp`);
   try {

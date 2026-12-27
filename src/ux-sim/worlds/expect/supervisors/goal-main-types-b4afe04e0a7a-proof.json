@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-B4AFE04E0A7A-PROOF": {
+      "expect": "green",
+      "reason": "The five desktop fixture contexts have no focused TypeScript diagnostics and a failed product read is reported.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

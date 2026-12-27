@@ -49,3 +49,13 @@ test('the menu named in the sentence is the one the app shows (graphs/policies/d
     if (said === '안녕') expect(t.said[0]).toContain(`${ko[file.label!]} › ${ko[item.label!]}`);
   }
 });
+
+test('an explicitly selected disconnected AI is named without leaking untrusted provider names', async () => {
+  const named = turn('hello');
+  await withNoAiNotice(boom, { route: () => ({ usable: false, provider: 'acp:claude', via: 'none', why: 'unavailable' }), machineLocale: () => 'en-US' })(named);
+  expect(named.said[0]).toContain('Claude needs to be connected or signed in.');
+  expect(named.said[0]).toContain('Connect AI Subscription');
+  const unknown = turn('hello');
+  await withNoAiNotice(boom, { route: () => ({ usable: false, provider: 'untrusted-secret', via: 'none', why: 'unavailable' }), machineLocale: () => 'en-US' })(unknown);
+  expect(unknown.said[0]).not.toContain('untrusted-secret');
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAVILION-COMMAND-SCENE-RUNS-ON-EVERY-CHECK-SERVER": {
+      "expect": "green",
+      "reason": "The root installation supplies the pinned Three.js for the full pavilion command scene with an empty Bun cache.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

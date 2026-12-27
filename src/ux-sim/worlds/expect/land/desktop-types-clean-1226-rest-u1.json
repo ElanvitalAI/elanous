@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DESKTOP-TYPES-CLEAN-1226-REST-U1": {
+      "expect": "green",
+      "reason": "Matching synthetic script bindings collide; module isolation prevents redeclaration while real preload bridges remain intact.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,9 +1,9 @@
 // ROSTER-KNOWS-GUARDIAN-VMS — 12-22 19:51: eight «running VM outside the table» incidents, one for each server the guardian had started and was
 // using. The host table lists no machine the guardian makes. Real: the collect, judge and stop nodes. Stand-ins: the cloud and the incident door.
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { deepStrictEqual } from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { resRoot } from '../../../res-graphs/burst.js';
 import { runNode } from '../../../res-graphs/res-nodes.js';
 import type { SimWorldScenario } from '../types.js';
@@ -14,7 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: "The guardian's own servers are not reported as strangers, and a real stranger still is",
   async run(ctx) {
     const seatState = join(ctx.universeRoot, 'seat-state'), root = resRoot(seatState);
-    const graphId = (parseYaml(readFileSync(resolve(import.meta.dir, '../../../../graphs/triggers/vm-roster.yaml'), 'utf8')) as { graph_id: string }).graph_id;
+    const graphId = (readGraphFile(resolve(import.meta.dir, '../../../../graphs/triggers/vm-roster.yaml')) as { graph_id: string }).graph_id;
     mkdirSync(join(root, 'spot-workers'), { recursive: true });
     writeFileSync(join(root, 'spot-workers', 'fleet.json'), JSON.stringify({ workers: [
       { host: 'worker-a', provider: 'aws', instanceId: 'i-a', hourlyUsd: 0.5 },   // not-policy: fixture

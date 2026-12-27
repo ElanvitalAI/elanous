@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/CUSTOMER-RUNS-HIS-OWN-GRAPH-SAFELY": {
+      "expect": "green",
+      "reason": "Partial evidence: denied graph run URLs are not logged; customer execution is not enabled or proven.",
+      "greenSince": "CUSTOMER-RUNS-HIS-OWN-GRAPH-SAFELY"
+    }
+  }
+}

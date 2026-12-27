@@ -188,7 +188,20 @@ async function onMenuButton(d: PollerDeps, a: Audience, q: NonNullable<TgUpdate[
     return 'request-failed';
   }
   if (rc === 4) { row(c, { event: 'request-busy', nonce: menu.nonce }); await say(d, a, '⏳ the door is busy (another action) — press [실제 이전] again in a minute'); return 'busy'; }
+  if (rc === 5) {
+    saveMenu(c, { ...menu, used: 'real' });
+    row(c, { event: 'request-uncertain', nonce: menu.nonce, rc });
+    await closeButtons(d, q.message?.chat?.id, q.message?.message_id, `⚠ 요청됨 ${hm} — 원장 확인`);
+    await say(d, a, '⚠️ The request was saved and the YES/NO card was sent, but the door ledger write failed. Check the request and ledgers before taking further action.');
+    return 'request-uncertain';
+  }
   saveMenu(c, { ...menu, used: 'real' });
+  if (rc === 5) {
+    row(c, { event: 'request-partial', nonce: menu.nonce, rc });
+    await closeButtons(d, q.message?.chat?.id, q.message?.message_id, `⚠ 요청 확인 ${hm}`);
+    await say(d, a, '⚠ Request saved and FOV card sent, but the ledger write failed. Check the existing request and card before retrying; its YES can still trigger the move.');
+    return 'request-partial';
+  }
   row(c, { event: rc === 0 ? 'request-sent' : 'request-refused', nonce: menu.nonce, rc, planned: healthyOnly, reason });
   await closeButtons(d, q.message?.chat?.id, q.message?.message_id, rc === 0 ? `✔ 이전 요청 ${hm} — 새 카드의 YES 가 두 번째 확인` : `⛔ 거절 ${hm}`);
   const last = cap.lines.filter((l) => /^(request|card)/.test(l)).at(-1) ?? cap.lines.at(-1) ?? '';

@@ -117,7 +117,7 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
   const notifications: PoolNotification[] = [];
   const events: PoolEvent[] = [];
   const held = new Set<string>();
-  const resets: ResetOutcome[] = [];
+  const resetOwner = Symbol('stem reset owner');
 
   const cellById = () => new Map(opts.getCells().map((c) => [c.id, c]));
 
@@ -159,7 +159,7 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
           const outcome = await resetCell(cell, policy, opts.resetStep ?? (() => {
             throw new Error('Body reset handler is unavailable');
           }), opts.onLedger);
-          resets.push(outcome);
+          (env as PoolEnvelope & { [resetOwner]?: ResetOutcome[] })[resetOwner]?.push(outcome);
           if (outcome.outcome === 'reused') held.delete(cell.id);
         }
       },
@@ -192,7 +192,7 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
   async function leaseCells(req: StemLeaseRequest): Promise<StemLeaseResult> {
     const nowMs = now();
     const cells = opts.getCells().filter((c) => !held.has(c.id));
-    const resetStart = resets.length;
+    const resets: ResetOutcome[] = [];
     const signals = req.signals ?? { needs_merge: req.jobs.length };
     const plan = planHematopoiesis({
       policy,
@@ -223,7 +223,8 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
     for (const diff of plan.differentiate) {
       const cell = cellMap.get(diff.cellId);
       if (!cell || !isEligibleStemHost(cell, policy)) continue;
-      const ans = pool.launch({
+      const env: PoolEnvelope & { [resetOwner]: ResetOutcome[] } = {
+        [resetOwner]: resets,
         taskId: `${diff.recipe}:${diff.input}:${diff.cellId}`,
         description: `${diff.recipe} on ${diff.cellId}`,
         prompt: diff.input,
@@ -232,7 +233,8 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
         shape: bodyKindForCell(cell) === 'pod' ? 'heavy' : 'artifact',
         argv: [diff.recipe, diff.input],
         avoidHosts: cells.filter((c) => c.id !== cell.id).map((c) => c.host),
-      });
+      };
+      const ans = pool.launch(env);
       launched.push(ans);
       opts.onLedger?.({
         event: 'elan.stem.fleet-lease',
@@ -253,7 +255,7 @@ export function createLiveStemPool(opts: LiveStemPoolOptions) {
       refusedHq,
       launched,
       notifications: notifications.slice(noteStart),
-      resets: resets.slice(resetStart),
+      resets,
       events: events.slice(eventStart),
       snapshot: pool.snapshot(),
     };

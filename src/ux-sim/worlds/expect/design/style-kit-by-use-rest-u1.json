@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/STYLE-KIT-BY-USE-REST-U1": {
+      "expect": "green",
+      "reason": "Design newsletter and Atelier thumbnail selections apply the shared kit before content entry.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

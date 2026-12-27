@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-OPS-VALUES-MONEY-KEYS-REST-REMAINING-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial: the write door rejects unsigned and embedded money approval lines with audit, and the YAML ratchet refuses adding a registered money default. Ledger signed-row interpretation and remote snapshot fail-closed remain outstanding."
+    }
+  }
+}

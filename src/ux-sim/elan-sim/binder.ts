@@ -24,8 +24,12 @@ export interface Binder {
   readonly body: AgentBody;
   readonly workerWatch?: WorkerWatchDeps;
   behaviorFacts?(): Readonly<Record<string, number | null>>;
+  /** Snapshot before a tick for fact-based behavior expectations. */
+  expectationFacts?(): Readonly<Record<string, number | null>>;
   /** the world's KPI value for the card's KPI (a tick the agent did not wake) */
   worldKpi(): number | null;
+  /** Optional primary KPI reading from the bound world when a v3 agent declares tier: primary KPIs. */
+  primaryKpi?(now: Date): { readonly name: string; readonly value: number | null } | null;
   readonly nodeRunners?: Readonly<Record<string, TickNodeRunner>>;
 }
 

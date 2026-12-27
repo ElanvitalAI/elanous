@@ -35,6 +35,7 @@ const READERS: Record<string, string> = {
   'scripts/measure-els-typing.ts': 'hash of itself',
   'scripts/op-behavior-live.ts': 'hashes for its receipt',
   'scripts/op-ownership-three-live.ts': 'hashes for its receipt',
+  'scripts/put-screen-words.ts': 'reads and edits words in the text',
   'src/task-orchestrator/generator-prompt.ts': 'text for a prompt',
 };
 

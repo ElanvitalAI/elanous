@@ -3,12 +3,14 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { handleScraps, type ScrapsRouteOptions } from './nexus/api/scraps.js';
+import { memberDatabaseIsSet } from './nexus/members/open-member-store.js';
 import { canonicalUrl } from './intake-plane/core.js';
 
 export interface TelegramMemberIdentity { botId: string; userId: number; chatId: number }
 
 /** Fail closed against the operational MemberStore after deletion or session revocation. */
 export function activeTelegramMember(root: string, memberId: string, now = new Date()): boolean {
+  if (memberDatabaseIsSet()) return false; // the file here is from before the move: someone who left since would still look like a member
   const path = join(root, 'members', 'members.sqlite');
   if (!existsSync(path)) return false;
   let db: Database;

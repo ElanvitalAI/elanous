@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FU-EDGE-MACHINE-BUNDLE-RETRY-CAP-REST-U1-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Every retry-cap finding is exercised through machineDoors with a valid answer and no not-measured result.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

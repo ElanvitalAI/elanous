@@ -4,9 +4,10 @@ import type { RefusalState } from '../kit/judge-standards/sign-orders.js';
 //   lessons.jsonl — a JUD correction of one of its decisions becomes a lesson (and the cell is never auto-signed again this version)
 //   state.json    — cursor: signed cells · proposals · freed-hand marks · voice budget · last digest
 //   level.json    — live | L1 (rules only, no voice) | shadow (plan, write nothing) | off (kill)
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendAudit, appendAuditLine } from '../kit/audit-ledger/index.js';
+import { readJsonlTailCached, type TailCursor } from '../kit/incremental-tail/index.js';
 import { journalCase } from '../loop-agent/journal.js';
 import type { JudgeQueueLedger } from '../kit/judge-queue/index.js';
 import type { DoorBlock } from '../kit/judge-door/index.js';
@@ -64,6 +65,10 @@ export interface ButlerState extends RefusalState {
   /** BUTLER-RESPECT-VETO: evidence fingerprint at sign time · at veto time (re-sign only when it changes). */
   signedFp?: Record<string, string>;
   vetoFp?: Record<string, string>;
+  /** First observed undo fingerprint for a veto saved before undo fingerprints were included. */
+  vetoUndoFirst?: Record<string, string>;
+  /** Sealed scene and row content observed at the veto, or on the first readable round. */
+  vetoContentFp?: Record<string, string>;
   /** JUDGE-STANDARD-ONE-YAML: cell → evidence fp of the last dispute (JUD again on the same fp = a veto, not a second dispute). */
   disputed?: Record<string, string>;
   /** JUD-LOOP-SIGN: queue wait ages ⊕ human judge wakes (src/kit/judge-queue). */
@@ -78,6 +83,8 @@ export interface ButlerState extends RefusalState {
   reportCarry?: string[];
   queueReadCarry?: string[];
   wakeCarry?: string[];
+  /** JUDGE-ROUND-ENDS-ITSELF: post-sign stages that did not fit before the report reserve. */
+  afterSignCarry?: string[];
   simLinkCursor?: string;
   greenEvidenceCursor?: string;
 }
@@ -95,10 +102,15 @@ export interface ButlerMemory {
   setLevel(level: ButlerLevel, by: string, reason: string, now?: Date): void;
 }
 
+const memoryTailCache = new Map<string, TailCursor<unknown>>();
+const decodeMemoryLine = (line: string): unknown | null => {
+  if (!line.trim()) return null;
+  try { return JSON.parse(line); } catch { return null; }
+};
+
 const readJsonl = <T>(p: string, limit: number): T[] => {
-  if (!existsSync(p)) return [];
-  const rows = readFileSync(p, 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l) as T]; } catch { return []; } });
-  return rows.slice(-limit);
+  const rows = readJsonlTailCached(memoryTailCache, p, { decode: decodeMemoryLine, decodeTrailing: decodeMemoryLine }).rows;
+  return rows.slice(-limit) as T[];
 };
 
 /** One loop agent's memory · level (judge-butler by default; the guardian passes { agent: 'guardian', supervisor: 'RES', demoters }). */

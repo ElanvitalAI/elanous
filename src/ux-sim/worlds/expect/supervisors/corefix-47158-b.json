@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-47158-B": {
+      "expect": "green",
+      "greenSince": "2026-12-17 COREFIX-47158-B",
+      "reason": "The conductor rechecks stale CLOSED PRs and retains merged or unknown PRs."
+    }
+  }
+}

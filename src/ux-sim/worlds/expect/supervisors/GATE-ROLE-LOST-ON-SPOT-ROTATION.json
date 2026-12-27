@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GATE-ROLE-LOST-ON-SPOT-ROTATION-FAIL-CLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "After four role:gate spots rotate out, the guardian onboard of a host whose role:gate lives only in the tag YAML records its tags and health ready in the OP ledger (GREEN; fix off = RED); malformed policy or partial registration write failures fail closed without publishing a ready OP row."
+    }
+  }
+}

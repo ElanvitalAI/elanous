@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7646848A349AD27376F7-PROOF": {
+      "expect": "green",
+      "reason": "The named unread-homepage recovery test passes and fails when the missing app_build path repair is removed.",
+      "greenSince": "FU-MAIN-7646848A349AD27376F7"
+    }
+  }
+}

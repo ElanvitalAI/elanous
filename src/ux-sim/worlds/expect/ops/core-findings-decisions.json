@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CORE-FINDINGS-DECISIONS": {
+      "expect": "green",
+      "reason": "Expired confirmation closure is retried",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

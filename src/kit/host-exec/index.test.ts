@@ -27,12 +27,16 @@ function makeFacts(dir: string, hosts?: readonly HostFact[]): ResourceFacts {
   const base = resourceFacts({ policyFile: join(dir, 'none.json'), ledgerPath: join(dir, 'none.jsonl') });
   return {
     ...base,
-    hosts: hosts ?? [
+    registryRead: true,
+    retiredHosts: [],
+    activeReservations: [],
+    hosts: (hosts ?? [
       { host: 'worker-a', roles: ['test', 'gate'], paid: false, paidApproved: true, hq: false, health: 'healthy', priority: 1, ncpu: 8, note: null, source: 'ledger' }, // 출처: 내부 문서 `RFC-ONE-RUNTIME`
       { host: 'worker-b', roles: ['test', 'gate'], paid: false, paidApproved: true, hq: false, health: 'healthy', priority: 2, ncpu: 8, note: null, source: 'ledger' }, // 출처: 내부 문서 `RFC-ONE-RUNTIME`
       { host: 'worker-down', roles: ['test', 'gate'], paid: false, paidApproved: true, hq: false, health: 'unhealthy', priority: 3, ncpu: 4, note: 'down', source: 'ledger' }, // 출처: 내부 문서 `RFC-ONE-RUNTIME`
       { host: 'hq-sim', roles: ['test', 'gate'], paid: false, paidApproved: true, hq: true, health: 'healthy', priority: 0, ncpu: 8, note: null, source: 'ledger' }, // 출처: 내부 문서 `RFC-ONE-RUNTIME`
-    ],
+    ] as HostFact[]).map(host => ({ ...host, diskFreeMb: 1_000_000, factsAt: new Date().toISOString() })), // not-policy: simulated available disk
+
   };
 }
 
@@ -88,6 +92,15 @@ describe('kit/host-exec (KIT-HOST-EXEC)', () => {
     expect(rows.map(r => r.status)).toEqual(['ok', 'timeout', 'connect-failed', 'command-failed']);
   });
 
+  test('delivers a bundle through transport stdin instead of remote command text', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'host-exec-stdin-')); temps.push(dir);
+    let received: string | Uint8Array | undefined;
+    const transport: HostExecTransport = request => { received = request.stdin; return { exitCode: 0, signal: null, stdout: 'ok', stderr: '' }; };
+    const result = execOnHost({ host: 'worker-a', purpose: 'pregate', command: 'cat > bundle', stdin: 'bundle-bytes' }, { transport, facts: makeFacts(dir) });
+    expect(result.status).toBe('ok');
+    expect(received).toBe('bundle-bytes');
+  });
+
   test('fail-closed host validation rejects HQ/unhealthy/unknown/invalid host before spawning ssh', () => {
     const dir = mkdtempSync(join(tmpdir(), 'host-exec-refuse-'));
     temps.push(dir);
@@ -119,10 +132,16 @@ describe('kit/host-exec (KIT-HOST-EXEC)', () => {
       return { exitCode: 0, signal: null, stdout: `pong:${host}`, stderr: '' };
     };
     const facts = makeFacts(dir);
-    const fakeProbe = (host: string) => ({ host, reachable: true, load1: 1, ncpu: 8 }); // 출처: 내부 문서 `RFC-ONE-RUNTIME`
+    const fakeProbe = (host: string) => ({ host, reachable: true, load1: 1, ncpu: 8, diskFreeMb: 1_000_000 }); // not-policy: simulated available disk
+    const unknownDisk = execOnRoutedHost(
+      { purpose: 'pregate', command: 'echo hi', pick: { probe: host => ({ host, reachable: true, load1: 1, ncpu: 8 }), leaseFull: new Set(), stateRoot: dir, inflight: {}, capacities: {}, recordDispatch: false } },
+      { transport, facts: { ...facts, hosts: facts.hosts.map(host => ({ ...host, diskFreeMb: null })) } },
+    );
+    expect(unknownDisk.status).toBe('host-refused');
+    expect(seen).toEqual([]);
 
     const routed = execOnRoutedHost(
-      { purpose: 'pregate', command: 'echo hi', pick: { probe: fakeProbe, leaseFull: new Set() } },
+      { purpose: 'pregate', command: 'echo hi', pick: { probe: fakeProbe, leaseFull: new Set(), stateRoot: dir, inflight: {}, capacities: {}, recordDispatch: false } },
       { transport, facts },
     );
     expect(routed.status).toBe('ok');
@@ -138,7 +157,7 @@ describe('kit/host-exec (KIT-HOST-EXEC)', () => {
       { host: 'worker-down', roles: ['test', 'gate'], paid: false, paidApproved: true, hq: false, health: 'unhealthy', priority: 1, ncpu: 4, note: 'down', source: 'ledger' }, // 출처: 내부 문서 `RFC-ONE-RUNTIME`
     ]);
     const none = execOnRoutedHost(
-      { purpose: 'pregate', command: 'echo hi', pick: { probe: fakeProbe, leaseFull: new Set() } },
+      { purpose: 'pregate', command: 'echo hi', pick: { probe: fakeProbe, leaseFull: new Set(), stateRoot: dir, inflight: {}, capacities: {}, recordDispatch: false } },
       { transport, facts: emptyFacts },
     );
     expect(none.status).toBe('host-refused');

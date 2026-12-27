@@ -45,6 +45,9 @@ test('supervisors/GOAL-CLOUD-SUPPLY-UNIFIED-3PROVIDER-V2-PROOF', async () => {
     // A type that was out of stock waits before the next try.
     const afterWait = () => { d.now = new Date(+d.now + d.policy.scaleUp.failureBackoffMin * 60_000); };
     allSpotOut = true; calls.length = 0; afterWait();
+    d.machineScale = { stateRoot: root, world: () => ({ hosts: [{ host: 'recovering', roles: ['gate'], paid: false,
+      paidApproved: false, hq: false, health: 'unhealthy', registryHealth: 'sanitizing', priority: 1, ncpu: 8,
+      note: null, source: 'ledger', guardian: { restoreEta: new Date(+d.now + 7200000).toISOString() } }] }) };
     await nodeFacts(d);
     const second = await nodeLaunch(d, undefined, req);
     expect(second.outcome).toBe('ok');

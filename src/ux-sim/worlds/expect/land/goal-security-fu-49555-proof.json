@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49555-PROOF": {
+      "expect": "green",
+      "greenSince": "SECURITY-FU-49555",
+      "reason": "githubReadInstallation rejects repository_selection: 'all' and non-array repositories, while scoped 1h read grants and write credentials keep working without token leakage."
+    }
+  }
+}

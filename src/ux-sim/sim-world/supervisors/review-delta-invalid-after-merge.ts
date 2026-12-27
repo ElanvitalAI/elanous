@@ -1,3 +1,4 @@
+import { fixtureConfigRoot } from './fixture-config-root.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assessDeltaReview, runSelfReviewCliCommand } from '../../../agent-substrate/self-review-cli.js';
@@ -24,6 +25,7 @@ export async function runDeltaMergeFixture(root: string, options: {
 }) {
   const previousRoot = process.env.ELANOUS_STATE_DIR;
   process.env.ELANOUS_STATE_DIR = root;
+  const restoreConfig = fixtureConfigRoot(root);
   try {
     const results = join(root, 'review-results');
     mkdirSync(results, { recursive: true });
@@ -105,6 +107,7 @@ export async function runDeltaMergeFixture(root: string, options: {
       retryEvents: h.emitted.filter(row => row.event === 'review.delta-heal' && row.data.result === 'retrying').length,
     };
   } finally {
+    restoreConfig();
     if (previousRoot === undefined) delete process.env.ELANOUS_STATE_DIR;
     else process.env.ELANOUS_STATE_DIR = previousRoot;
   }

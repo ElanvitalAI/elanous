@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ghGovernorPolicyPath, governorHome, parseGhGovernorPolicy } from '../../../kit/gh-governor/index.js';
+import { ghGovernorPolicyPath, governGhRun, governorHome, ledgerPath, parseGhGovernorPolicy } from '../../../kit/gh-governor/index.js';
 import { localGitLatestPath, readOpenPrSnapshot, sleepSync } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -33,7 +33,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(first.prs[0]?.files, [{ path: 'one' }, { path: 'two' }]);
       assert.deepEqual(second.prs[0]?.files, [{ path: 'one' }, { path: 'two' }]);
       assert.equal(calls.length, 1); assert.ok(calls[0]?.startsWith('pr list'));
-      ctx.recorder.event('local-files', { listCalls: calls.length, apiCalls: 0 });
+      // gh's output can be transformed or truncated, so its page count is not inferable from stdout.
+      // The ledger must expose this uncertainty rather than silently claim a single request.
+      const governed = { stateRoot: root, now: () => now, seat: 'OP', caller: 'sim-files', policy: deps.policy };
+      governGhRun(governed, ['api', '--paginate', 'repos/acme/widget/pulls/49272/files'], () => ({ status: 0, stdout: Buffer.from('[]'), stderr: Buffer.alloc(0) }));
+      const rows = readFileSync(ledgerPath(root, now), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert.deepEqual([rows[0]?.rt, rows[0]?.b, rows[0]?.caller, rows[0]?.nu], ['pulls/:n/files', 'core2', 'sim-files', 1]);
+      ctx.recorder.event('local-files', { listCalls: calls.length, apiCalls: 0, unknownPaginatedRequests: rows[0]?.nu });
       return { ok: true };
     } catch (error) { return { ok: false, reason: 'local files', diff: String(error).replaceAll('\n', ' ') }; }
   },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MACHINE-BUNDLE-RETRY-CAP": {
+      "expect": "green",
+      "reason": "Windows no-test measurements stop at the runner cap",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

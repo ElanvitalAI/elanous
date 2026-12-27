@@ -2,6 +2,10 @@
 # Reader: scripts/hq-survival-backup-graph.ts. Concrete standby host names live in federation.yaml (hq.standby),
 # resolved via src/hq/declaration.ts + graphs/policies/hq-standby.yaml — never hardcoded in shell or TS.
 version: 1
+# A t2 with no OK row for longer than this many seconds opens exactly one incident
+# (state/incidents/t2-no-success). A t2 blocked by the copy lock records state/t2.waiting
+# and every t1 skips until that t2 takes the lock. A running copy is never stopped and a live lock is never removed.
+t2_success_limit_sec: 21600
 prune_segments:
   - critpath-prepared
   - land-graph/smart-merge/wt  # detached checkouts of PRs being merged · rebuilt by git worktree add

@@ -431,6 +431,37 @@ describe('RAIL-INSTALL-FAIL-NO-REASON · one dying remote host is isolated · th
     } finally { remote.resolve(); rmSync(stateRoot, { recursive: true, force: true }); }
   });
 
+  // INSTALL-LIMIT-IS-NOT-THE-COMMIT (12-25 13:44): HQ was over its time, the other servers had the commit, and the same commit was refused after that.
+  const again = async (limit: string | undefined, others: boolean) => {
+    const stateRoot = makeTempDir('rail-limit-'), railDir = join(stateRoot, 'rail'), errs: string[] = [];
+    const tries: string[] = [];
+    try {
+      expect(pinDesiredSha({ railDir, sha: SHA_1, by: 'OP' }).ok).toBe(true);
+      const install = () => railLedgerRun([], {
+        stateRoot, host: 'hq', env: { ELANOUS_ACTOR: 'graph:rail', ELANOUS_WHY: 'rail:limit' }, out: () => {}, err: line => errs.push(line),
+        railAllowed: () => true, readWorldFacts: () => facts,
+        installHost: async call => {
+          if (call.host === 'hq') tries.push(call.sha);
+          return call.host === 'hq' || !others ? { ok: false, installedSha: null, detail: 'self-update failed (125)', ...(limit ? { limit } : {}) } : { ok: true, installedSha: call.sha };
+        },
+        observeHostFailure: () => {}, raiseIncident: () => 'raised', spawn() { throw new Error('unexpected shell wrapper'); },
+      }, { worldHosts: true, railDir, pin: SHA_2, rollbackOnFail: true });
+      expect(await install()).not.toBe(0);
+      expect(readDesiredRecord(join(railDir, DESIRED_FILENAME))?.sha).toBe(SHA_1);
+      for (let i = 0; i < 2; i++) await install();
+      return { tries: tries.length, refused: errs.filter(line => line.includes('rolled-back-sha')).length };
+    } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+  };
+
+  test('a commit HQ had no time for, and other servers have, may be tried once more and then waits for a newer one', async () => {
+    expect(await again('time 797 s', true)).toEqual({ tries: 2, refused: 1 });
+  });
+
+  test('a failure of the commit, or a limit that nobody got past, refuses the same commit at once', async () => {
+    expect(await again(undefined, true)).toEqual({ tries: 1, refused: 2 });
+    expect(await again('time 797 s', false)).toEqual({ tries: 1, refused: 2 });
+  });
+
   type Fail = string | { detail: string; transportRc?: number } | { reject: Error };
   const runWith = async (failing: Record<string, Fail>) => {
     const stateRoot = makeTempDir('rail-isolate-');
@@ -620,6 +651,36 @@ describe('r1b m2: ssh exit 255 is a transport failure only when ssh itself said 
       const viaSsh = await createRailInstallDevice('hq', pin, undefined, { sshCommand: sshDown })({ host: 'spot-1', sha: SHA_1, env: {} });
       expect(viaSsh.detail).toBe('git failed (255)');
       expect(viaSsh.transportRc).toBe(255);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('RAIL-ASKS-AFTER-LOST-CONNECTION: ssh drops during the update → the server is asked which build it runs', async () => {
+    const dir = makeTempDir('rail-lost-');
+    try {
+      const pin = withOrigin(dir);
+      const install = (name: string, builds: string) => {
+        const ssh = join(dir, name), asked = join(dir, name + '-asked');
+        writeFileSync(ssh, `#!/bin/sh
+for a; do last="$a"; done
+case "$last" in
+  *"'self-update'"*) exit 255;;
+  *"'eln' '--version'"*) echo x >> '${asked}'; set -- ${builds}; n=$(wc -l < '${asked}'); while [ "$n" -gt 1 ] && [ $# -gt 1 ]; do shift; n=$((n-1)); done
+    [ "$1" = down ] && exit 255; echo "0.4 build $1";;
+  *"'rev-parse' 'HEAD'"*) echo ${SHA_1};;
+esac
+`, { mode: 0o755 });
+        return createRailInstallDevice('hq', pin, undefined, { sshCommand: ssh, restMs: 0 })({ host: 'spot-1', sha: SHA_1, env: {} })
+          .then(r => ({ r, asked: readFileSync(asked, 'utf8').trim().split('\n').length }));
+      };
+      const late = await install('late', `down ${SHA_2} ${SHA_1}`); // still away, still the old build, then the new one
+      expect(late.r).toMatchObject({ ok: true, installedSha: SHA_1 });
+      expect(late.asked).toBe(3);
+      const last = await install('last', `${'down '.repeat(8)}${SHA_1} down`); // the ninth answer is the last one: nobody asks a tenth time
+      expect(last.r).toMatchObject({ ok: true, installedSha: SHA_1 });
+      expect(last.asked).toBe(9);
+      const old = await install('old', SHA_2); // it answers, but never with the new build
+      expect(old.r).toMatchObject({ ok: false, detail: 'self-update failed (255)', transportRc: 255 });
+      expect(old.asked).toBe(9);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

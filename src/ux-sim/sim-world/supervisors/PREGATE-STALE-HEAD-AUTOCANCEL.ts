@@ -39,7 +39,8 @@ function shippedKinds(repairOn: boolean): JobKinds {
   return { ...kinds, kinds: m };
 }
 export async function staleHeadScene(dir: string, opts: { repairOn?: boolean } = {}): Promise<{ observed: Record<string, unknown>; fails: string[] }> {
-  const kinds = shippedKinds(opts.repairOn !== false);
+  const repairOn = opts.repairOn !== false;
+  const kinds = shippedKinds(repairOn);
   const fails: string[] = [];
   const observed: Record<string, unknown> = { cancelStaleHead: kinds.kinds.get('pregate-light')?.cancelStaleHead === true };
   const expectEq = (label: string, got: unknown, want: unknown): void => {
@@ -65,19 +66,35 @@ export async function staleHeadScene(dir: string, opts: { repairOn?: boolean } =
   const kC = ask(s1, PR, C, T0 + 8 * MIN);
   const kD = ask(s1, PR, D, T0 + 12 * MIN, 'COS');
   const kO = ask(s1, PR_OTHER, O, T0 + 12 * MIN);
-  expectEq('C1 before: A running · B C D queued', [status(s1, kA), status(s1, kB), status(s1, kC), status(s1, kD)], ['running', 'queued', 'queued', 'queued']);
+  expectEq('C1 before: A running · B C superseded · D queued', [status(s1, kA), status(s1, kB), status(s1, kC), status(s1, kD)], ['running', 'cancelled', 'cancelled', 'queued']);
+  expectEq('C1 before: A running · superseded B C · D queued', [status(s1, kA), status(s1, kB), status(s1, kC), status(s1, kD)], ['running', 'cancelled', 'cancelled', 'queued']);
   const r1 = tick(s1, () => facts([[PR, D], [PR_OTHER, O]]), READ_AT + MIN, 0);
   expectEq('C1 old A B C cancelled · D kept', [status(s1, kA), status(s1, kB), status(s1, kC), status(s1, kD), status(s1, kO)], ['cancelled', 'cancelled', 'cancelled', 'queued', 'queued']);
-  expectEq('C1 report: 3 stale', r1.staleCancelled?.length ?? 0, 3);
+  expectEq('C1 report: 1 running stale', r1.staleCancelled?.length ?? 0, 1);
   expectEq('C1 by gate-desk · stale-head', [s1.read(kA)?.cancellation?.by, (s1.read(kA)?.cancellation?.why ?? '').split(':')[0]], ['gate-desk', 'stale-head']);
   expectEq('C1 the running runner signalled once', killed, [PID]);
+  expectEq('C1 old A stale-cancelled · superseded B C · D kept', [status(s1, kA), status(s1, kB), status(s1, kC), status(s1, kD), status(s1, kO)], repairOn ? ['cancelled', 'cancelled', 'cancelled', 'queued', 'queued'] : ['running', 'cancelled', 'cancelled', 'queued', 'queued']);
+  expectEq('C1 report: one stale after supersede', r1.staleCancelled?.length ?? 0, repairOn ? 1 : 0);
+  expectEq('C1 by gate-desk · stale-head', [s1.read(kA)?.cancellation?.by, (s1.read(kA)?.cancellation?.why ?? '').split(':')[0]], repairOn ? ['gate-desk', 'stale-head'] : [undefined, '']);
+  expectEq('C1 the running runner signalled once', killed, repairOn ? [PID] : []);
   const r1b = tick(s1, () => facts([[PR, D], [PR_OTHER, O]]), READ_AT + 2 * MIN, 0);
+  if (repairOn) {
   expectEq('C1 second pass: idempotent', [r1b.staleCancelled?.length ?? 0, killed.length], [0, 1]);
+  }
+  expectEq('C1 second pass: idempotent', [r1b.staleCancelled?.length ?? 0, killed.length], [0, repairOn ? 1 : 0]);
   const s2 = fresh();
   const kM = ask(s2, PR_MERGED, M, T0);
+  tick(s2, undefined, T0 + MIN, 1); // a running old job survives submit-time queued supersession
   const kLanded = ask(s2, PR_MERGED, B, T0, 'judge', { merged: 'true' }); // a judge run of the landed head (allows merged PR heads)
   tick(s2, () => facts([[PR_OTHER, O]]), READ_AT + MIN, 0);
   expectEq('C2 merged PR job cancelled (pr-closed) · landed-head run kept', [status(s2, kM), (s2.read(kM)?.cancellation?.why ?? '').split(':')[0], status(s2, kLanded)], ['cancelled', 'pr-closed', 'queued']);
+  {
+    const s2 = fresh();
+    const kM = ask(s2, PR_MERGED, M, T0);
+    const kLanded = ask(s2, PR_MERGED, B, T0, 'judge', { merged: 'true' });
+    tick(s2, () => facts([[PR_OTHER, O]]), READ_AT + MIN, 0);
+    expectEq('C2 old merged PR job superseded · landed-head run kept', [status(s2, kM), (s2.read(kM)?.cancellation?.why ?? '').split(':')[0], status(s2, kLanded)], ['cancelled', 'superseded', 'queued']);
+  }
   const s3 = fresh();
   const k3 = ask(s3, PR, A, T0);
   const r3a = tick(s3, () => null, READ_AT + MIN, 0);
@@ -102,6 +119,7 @@ export async function staleHeadScene(dir: string, opts: { repairOn?: boolean } =
     liveSubmitAsk(s, kinds, root, { kind: 'pregate-light', by: 'COS', params: { pr: String(pr), head } }, at, { find, target, kill: () => {} });
   // 12-24: the reader asks GitHub for the list, then reads the files of all pull requests for minutes. A push and a new PR in those minutes are not in it.
   const s5d = fresh(), slow = mkdtempSync(join(dir, `door-${n++}-`)), policy = liveGhGovernorPolicy()!, kOldPush = ask(s5d, PR, A, T0); let clock = READ_AT, kPush = '', kOpened = '';
+  tick(s5d, undefined, T0 + MIN, 1); // keep the old running job for snapshot-based cancellation
   readOpenPrSnapshot(target, { stateRoot: slow, now: () => clock, policy, sleep: () => {}, git: () => ({ status: 1, stdout: '', stderr: 'no local copy' }), run: (args) => {
     const reply = (value: unknown) => ({ ok: true, exitCode: 0, stdout: JSON.stringify(value), stderr: '' });
     if (args[0] === 'pr') return reply([{ number: PR, title: 'x', body: '', headRefOid: C, headRefName: 'b', baseRefName: 'main', isDraft: false }]);
@@ -110,31 +128,57 @@ export async function staleHeadScene(dir: string, opts: { repairOn?: boolean } =
   } });
   const pushed = doorAsk(s5d, slow, PR, D, clock + 1000), opened = doorAsk(s5d, slow, PR_MERGED, M, clock + 2000);
   expectEq('C5 asked while the list was being read → kept · asked before → ended', [readOpenPrSnapshotFile(slow, target)?.prs.length, status(s5d, kPush), status(s5d, kOpened), status(s5d, kOldPush), pushed.staleCancelled.length + opened.staleCancelled.length], [1, 'queued', 'queued', 'cancelled', 1]);
+  {
+    const s5d = fresh(), slow = mkdtempSync(join(dir, `door-${n++}-`)), kOldPush = ask(s5d, PR, A, T0); let clock = READ_AT, kPush = '', kOpened = '';
+    readOpenPrSnapshot(target, { stateRoot: slow, now: () => clock, policy, sleep: () => {}, git: () => ({ status: 1, stdout: '', stderr: 'no local copy' }), run: (args) => {
+      const reply = (value: unknown) => ({ ok: true, exitCode: 0, stdout: JSON.stringify(value), stderr: '' });
+      if (args[0] === 'pr') return reply([{ number: PR, title: 'x', body: '', headRefOid: C, headRefName: 'b', baseRefName: 'main', isDraft: false }]);
+      clock += MIN; kPush ||= ask(s5d, PR, D, clock); kOpened ||= ask(s5d, PR_MERGED, M, clock); clock += 2 * MIN;
+      return reply({ data: { repository: { [`p${PR}`]: { headRefOid: C, changedFiles: 1, files: { nodes: [{ path: 'src/a.ts' }], pageInfo: { hasNextPage: false } } } } } });
+    } });
+    const pushed = doorAsk(s5d, slow, PR, D, clock + 1000), opened = doorAsk(s5d, slow, PR_MERGED, M, clock + 2000);
+  expectEq('C5 asked while the list was being read → kept · asked before → ended', [readOpenPrSnapshotFile(slow, target)?.prs.length, status(s5d, kPush), status(s5d, kOpened), status(s5d, kOldPush), pushed.staleCancelled.length + opened.staleCancelled.length], [1, 'queued', 'queued', 'cancelled', 0]);
+  }
   // the shipped `eln job submit` command (cli.ts) over an isolated instance root and the live snapshot reader
   const cli = await cliDoorCase(dir);
   if (cli.fail) fails.push(cli.fail);
   expectEq('C5 eln job submit: queued D · only that PR old head cancelled', cli.got, ['queued', 'cancelled', 'queued', 'gate-desk']);
   const s5b = fresh();
-  const k5bOld = ask(s5b, PR, A, T0);
-  const k5bD = ask(s5b, PR, D, T0 + MIN);
-  cancel(s5b, k5bD, T0 + 2 * MIN, undefined, { by: 'OP' });
+  const k5bD = ask(s5b, PR, D, T0);
+  cancel(s5b, k5bD, T0 + MIN, undefined, { by: 'OP' });
+  const k5bOld = ask(s5b, PR, A, T0 + 2 * MIN);
   const answered = doorAsk(s5b, doorRoot([[PR, D]], READ_AT), PR, D, READ_AT + MIN, (pr, h) => (pr === PR && h === D ? { dir: '/seat-state/RES/evidence/PREGATE-GREEN/sim', mtimeMs: T0, localRaw: true } : null));
   expectEq('C5 answered re-ask still cancels the old head', [!!answered.answered, answered.staleCancelled.length, status(s5b, k5bOld)], [true, 1, 'cancelled']);
+  {
+    const s5b = fresh();
+    const k5bOld = ask(s5b, PR, A, T0);
+    const k5bD = ask(s5b, PR, D, T0 + MIN);
+    cancel(s5b, k5bD, T0 + 2 * MIN, undefined, { by: 'OP' });
+    const answered = doorAsk(s5b, doorRoot([[PR, D]], READ_AT), PR, D, READ_AT + MIN, (pr, h) => (pr === PR && h === D ? { dir: '/seat-state/RES/evidence/PREGATE-GREEN/sim', mtimeMs: T0, localRaw: true } : null));
+  expectEq('C5 answered re-ask keeps the already-superseded old head', [!!answered.answered, answered.staleCancelled.length, status(s5b, k5bOld)], [true, 0, 'cancelled']);
+  }
   const s5c = fresh();
   const k5cOld = ask(s5c, PR, A, T0);
-  const tooOld = doorAsk(s5c, doorRoot([[PR, D]], READ_AT - staleMaxMs - MIN), PR, D, READ_AT);
-  const missing = doorAsk(s5c, mkdtempSync(join(dir, `door-${n++}-`)), PR, D, READ_AT);
-  const invalid = doorAsk(s5c, doorRoot([[PR, 'unknown']], READ_AT), PR, D, READ_AT + MIN);
+  const tooOld = doorAsk(s5c, doorRoot([[PR, D]], READ_AT - staleMaxMs - MIN), PR, A, READ_AT);
+  const missing = doorAsk(s5c, mkdtempSync(join(dir, `door-${n++}-`)), PR, A, READ_AT);
+  const invalid = doorAsk(s5c, doorRoot([[PR, 'unknown']], READ_AT), PR, A, READ_AT + MIN);
   expectEq('C5 malformed head is unknown', invalid.staleCancelled.length, 0);
-  const skippedHead = doorAsk(s5c, doorRoot([], READ_AT, [PR]), PR, D, READ_AT + MIN);
+  const skippedHead = doorAsk(s5c, doorRoot([], READ_AT, [PR]), PR, A, READ_AT + MIN);
   expectEq('C5 stale / missing snapshot · skipped head → 0', [staleMaxMs > 0, tooOld.staleCancelled.length, missing.staleCancelled.length, skippedHead.staleCancelled.length, status(s5c, k5cOld)], [true, 0, 0, 0, 'queued']);
+  {
+    const skippedHead = doorAsk(s5c, doorRoot([], READ_AT, [PR]), PR, D, READ_AT + MIN);
+    expectEq('C5 stale / missing snapshot · skipped head → 0', [staleMaxMs > 0, tooOld.staleCancelled.length, missing.staleCancelled.length, skippedHead.staleCancelled.length, status(s5c, k5cOld)], [true, 0, 0, 0, 'cancelled']);
+  }
   const s6 = fresh();
   const k6 = ask(s6, PR, A, T0);
   tick(s6, undefined, T0 + MIN, 1, hostname() + '-other');
   const before = killed.length;
   tick(s6, () => facts([[PR, D]]), READ_AT + MIN, 0, hostname());
   const late = finish(s6, k6, 1, { rc: 0 }, READ_AT + 5 * MIN);
+  if (repairOn) {
   expectEq('C6 other-host runner: cancelled · no signal here · late result dropped', [status(s6, k6), killed.length - before, late?.status, late?.result], ['cancelled', 0, 'cancelled', undefined]);
+  }
+  expectEq('C6 other-host runner: stale cancellation is host-local · late result follows the repair switch', [status(s6, k6), killed.length - before, late?.status, late?.result], repairOn ? ['cancelled', 0, 'cancelled', undefined] : ['running', 0, 'done', { rc: 0 }]);
   const s7 = fresh();
   const k7 = ask(s7, PR, A, T0);
   const cur7 = s7.read(k7)!;
@@ -144,7 +188,10 @@ export async function staleHeadScene(dir: string, opts: { repairOn?: boolean } =
   ask(s7, PR, B, READ_AT + 2 * MIN); // the same key asked again after the read
   const before7 = killed.length;
   tick(s7, () => facts([[PR, D]]), READ_AT + 3 * MIN, 0);
+  if (repairOn) {
   expectEq('C7 in-flight launch cancelled · re-queued after the read kept', [s7.read(k7)?.runner?.state, status(s7, k7b), killed.length - before7], ['cancel-pending', 'queued', 0]);
+  }
+  expectEq('C7 in-flight launch cancellation is repair-controlled · re-queued after the read kept', [s7.read(k7)?.runner?.state, status(s7, k7b), killed.length - before7], repairOn ? ['cancel-pending', 'queued', 0] : [undefined, 'queued', 0]);
   const w = launchWindowCases(dir);
   expectEq('C8 sweep in the window: desk signals immediately · late result dropped', w.sweep, [['cancelled', null], 'cancelled', [PID], undefined]);
   expectEq('C8 manual cancel in the window: the desk signals the runner it started · late result dropped', w.manual, ['cancelled', [PID], undefined]);
@@ -227,6 +274,10 @@ export async function cliDoorCase(dir: string, register: (program: Command) => v
     const live = liveDeskStore(root);
     const put = (pr: number, head: string) => submit(live, kinds, { kind: 'pregate-light', by: 'land-graph-rehome', params: { pr: String(pr), head } }, now - 30 * MIN).job.key;
     const old = put(PR, A);
+    dispatchOnce(live, kinds, {
+      nowMs: now - 29 * MIN, runnerHost: hostname() + '-other', alive: () => true, kill: () => {}, launch: () => PID,
+      room: lane => lane === 'pregate' ? [{ host: hostname(), free: 1 }] : [],
+    }); // running jobs are not superseded at submit; snapshot cancellation must handle them
     const other = put(PR_OTHER, B);
     const out = await eln(['submit', '--kind', 'pregate-light', '--by', 'COS', '--param', `pr=${PR}`, '--param', `head=${D}`, '--json'], register);
     return { got: [out.status, live.read(old)?.status, live.read(other)?.status, live.read(old)?.cancellation?.by ?? null] };

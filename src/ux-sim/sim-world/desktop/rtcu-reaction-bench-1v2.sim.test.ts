@@ -22,6 +22,7 @@ for (const seed of [1, 2]) test(`reaction bench through real recipe entry, seed 
         ...createSimWorldRecorder({ dir: root, world: 'desktop', scenario: scene.id, engine: 'graph', seed }),
         event: (name, data) => { events.set(name, data); },
       },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     };
     const result = await scene.run(context);
     expect(result).toEqual({ ok: true });

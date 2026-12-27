@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-58202-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-58202-PROOF",
+      "reason": "The original synthetic light checks reuse the main scan and recover from corrupt caches and interrupted workers."
+    }
+  }
+}

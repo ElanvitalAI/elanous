@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57322-PROOF": {
+      "expect": "green",
+      "reason": "Ordinary cleanup recovers interrupted deletion alongside the existing install and worker scene.",
+      "greenSince": "CLEAN-UP-REMOVES-LEFT-DELETION-RED-1226"
+    }
+  }
+}

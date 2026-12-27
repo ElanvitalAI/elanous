@@ -19,7 +19,14 @@ export async function replayCap(root: string, seed: number) {
     if (result.status !== 0) throw new Error(result.stderr);
     return result.stdout.trim();
   };
-  commit(['checkout', '-q', '--detach', repo.mergeOnly]);
+  // Build a clean PR branch on mainBase without deleting tracked .ts files so unmodified identity.carries evaluates mainOverlap directly.
+  commit(['checkout', '-q', '--detach', repo.mainBase]);
+  writeFileSync(join(repo.dir, 'src/pr-feature.ts'), `export const feature = ${seed + 100};\n`);
+  commit(['add', 'src/pr-feature.ts']);
+  commit(['commit', '-qm', 'clean PR change']);
+  const cleanOldHead = commit(['rev-parse', 'HEAD']);
+  commit(['merge', '-q', '--no-edit', repo.mainTip]);
+  const cleanMergeOnly = commit(['rev-parse', 'HEAD']);
   const file = 'src/new-change.ts';
   writeFileSync(join(repo.dir, file), 'export const changed = true;\n');
   commit(['add', file]);
@@ -30,10 +37,10 @@ export async function replayCap(root: string, seed: number) {
     const state = join(root, open ? 'open' : 'closed');
     const dir = join(state, 'review-results');
     mkdirSync(dir, { recursive: true });
-    const heads = Array.from({ length: REVIEW_CAP_R5_LIMIT }, (_, i) => (i + 1).toString(16).padEnd(repo.oldHead.length, '0'));
+    const heads = Array.from({ length: REVIEW_CAP_R5_LIMIT }, (_, i) => (i + 1).toString(16).padEnd(cleanOldHead.length, '0'));
     heads[0] = repo.mainBase;
-    heads[heads.length - 2] = '3bab1b1a'.padEnd(repo.oldHead.length, '0');
-    heads[heads.length - 1] = repo.oldHead;
+    heads[heads.length - 2] = '3bab1b1a'.padEnd(cleanOldHead.length, '0');
+    heads[heads.length - 1] = cleanOldHead;
     const r1Eval = { v: 1, pr, head: heads[0], core: [{ text: core }], edges: [] };
     heads.forEach((h, i) => {
       const mustFix = open || i < heads.length - 2 ? [core] : [];
@@ -56,17 +63,14 @@ export async function replayCap(root: string, seed: number) {
     pr, head: target, title: 'Review cap', labels: [], files: target === head ? [file] : ['src/pr-feature.ts'],
     landHold: null, pregateSecurity: null, postLand: false, repairPush: () => false, now: Date.parse(policy.absenceDelegation!.expiresAt),
     reviews: createReviewIndex(state, () => true)(pr), waivers: [],
-    carries: (kind, from) => {
-      const r = identity.carries(kind, from, target);
-      return !r.same && kind === 'review-clear' && r.reason === 'Main impact requires review' ? identity.same(from, target) : r;
-    },
+    carries: (kind, from) => identity.carries(kind, from, target),
   }, policy);
-  const merge = landAdmissionOf(closed, repo.mergeOnly);
+  const merge = landAdmissionOf(closed, cleanMergeOnly);
   const wait = landAdmissionOf(closed, head);
-  const failed = landAdmissionOf(open, repo.mergeOnly);
+  const failed = landAdmissionOf(open, cleanMergeOnly);
   const openWait = landAdmissionOf(open, head);
   const before = { delegated: !failed.admit && failed.cls === 'review-fail',
-    merge: merge.admit && merge.via === 'carried' && !capped(closed, repo.mergeOnly),
+    merge: merge.admit && merge.via === 'carried' && !capped(closed, cleanMergeOnly),
     open: !openWait.admit && openWait.cls === 'review-required' && !capped(open, head),
     delta: !wait.admit && wait.cls === 'review-required' && wait.why.includes('PR-own diff') && !capped(closed, head) };
   const run = await runPrOwnReview(closed, repo, pr, head, { save: 'pr' });

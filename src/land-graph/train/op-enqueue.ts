@@ -15,6 +15,7 @@
 //   (live.resolveCars · green-intake intakeBlockers) · 수복과 인계 = refused → the row names the next door (pregate · review · new head) ·
 //   repeat-cap → the graph's hitl node (the intake sends the same case to a human) · lock busy → fail, retry the run (no false OK).
 import { readFileSync } from 'node:fs';
+import { holdKeyNumber, warnInvalidHoldKey } from '../hold-keys.js';
 import type { QueueDrop } from './queue-drop.js';
 import { droppedHeadOf, queueDropReader } from './queue-drop.js';
 import type { ResolveSkip } from './live.js';
@@ -102,8 +103,19 @@ export function readHoldFailClosed(file: string, pr: number, read: (f: string) =
   let text: string;
   try { text = read(file); } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'holds file unreadable (fail closed)'; }
   try {
-    const h = (JSON.parse(text) as Record<string, { reason?: string; by?: string }>)[String(pr)];
-    return h ? `${h.reason ?? 'hold'} (by ${h.by ?? '?'})` : null;
+    const raw: unknown = JSON.parse(text);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'holds file unparseable (fail closed)';
+    let held: { reason?: string; by?: string } | null = null;
+    for (const [key, value] of Object.entries(raw)) {
+      const number = holdKeyNumber(key);
+      if (number === null) { warnInvalidHoldKey(file, key); continue; }
+      if (number === pr) {
+        if (!value || typeof value !== 'object') return 'holds file unparseable (fail closed)';
+        const h = value as { reason?: string; by?: string };
+        if (!held || h.by?.trim().toUpperCase() === 'DIRECTOR') held = h;
+      }
+    }
+    return held ? `${held.reason ?? 'hold'} (by ${held.by ?? '?'})` : null;
   } catch { return 'holds file unparseable (fail closed)'; }
 }
 

@@ -1,31 +1,36 @@
 # A member reads through its assigned space inbox. Capture the failure in an
 # autopsy before spending the single retry on that same space.
-graph_id: browser-swarm-member
-version: 1
-entry_node: read
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: browser-swarm-member
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: read
+terminal: [ done, failed ]
 nodes:
-  - node_id: read
-    kind: agent
+  - id: read
+    type: agent
     recipe: 'handler:browser-swarm-read'
     max_visits: 1
-    input: { attempt: 1 }
-  - node_id: autopsy
-    kind: subgraph
+    with: { attempt: 1 }
+  - id: autopsy
+    type: subgraph
     call: autopsy@1
-    recipe: none
     max_visits: 1
     budget: { inner_steps: 2 }
-    input:
+    with:
       context: { death: '$read.result.death' }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - node_id: retry
-    kind: agent
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - id: retry
+    type: agent
     recipe: 'handler:browser-swarm-read'
     max_visits: 1
-    input: { attempt: 2 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+    with: { attempt: 2 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: read, on: outcome, map: { done: done, failed: autopsy, fail: autopsy } }
   - from: autopsy

@@ -37,7 +37,7 @@ test('LOOPS: isolated parent fixture executes the checked-in recover@1 unit for 
   writeFileSync(join(root, 'recipes.yaml'), `refuse:\n  command: >-\n    printf '%s' '{"outcome":"land-refused","result":"landing refused"}'\n`);
   writeFileSync(graph, `graph_id: recovery-parent-test\nversion: 1\nentry_node: merge\nterminal_nodes: [failed]\nnodes:\n  - { node_id: merge, kind: agent, recipe: 'cmd:refuse', max_visits: 1 }\n  - node_id: recover\n    kind: subgraph\n    recipe: none\n    max_visits: 1\n    call: recover@1\n    budget: { inner_steps: 4 }\n    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }\n  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: merge, on: outcome, map: { land-refused: recover, fail: failed } }\n  - { from: recover, on: outcome, map: { done: failed, rework: failed, needs-human: failed, failed: failed } }\n`);
   try {
-    const parent = await runGraph(graph, {
+    const parent = await runGraph(graph, { madeByUs: true,
       input: { ask: 'Classify this PR landing refusal', context: {
         refusal: '✗ heavy-remote: 원격 게이트 gate-host-busy', pr: 29103, head: 'a'.repeat(40),
       } },

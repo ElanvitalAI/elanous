@@ -5,7 +5,7 @@ import { cancel, fileDeskStore, submit } from '../../../kit/gate-desk/index.js';
 import { deskRoot, loadJobKinds } from '../../../kit/gate-desk/live.js';
 import { rehomeDesk } from '../../../land-graph/land-desk.js';
 import { readLedger, tickLand, type LandDeps } from '../../../land-graph/land-graph.js';
-import { hostUnavailable, REHOME_BY, REHOME_KIND, rehomeOne, strandedReceipts } from '../../../land-graph/receipt-rehome.js';
+import { hostUnavailable, REHOME_BY, REHOME_KIND, rehomeCurrent, rehomeOne, strandedReceipts } from '../../../land-graph/receipt-rehome.js';
 import type { SimWorldScenario } from '../types.js';
 
 const pr = 41001;
@@ -42,9 +42,9 @@ function world(root: string, seed: number) {
     };
     return tickLand(deps);
   }
-  function cancelled(by: string, actor: string) {
+  function cancelled(by: string, actor: string, why = 'simulated cancellation') {
     const { job } = submit(store, kinds, { kind: REHOME_KIND, by, params: { pr: String(pr), head } }, now.getTime());
-    cancel(store, job.key, now.getTime(), undefined, { by: actor, why: 'simulated cancellation' });
+    cancel(store, job.key, now.getTime(), undefined, { by: actor, why });
     return job.key;
   }
   return { store, rehome, head, current, tick, cancelled };
@@ -90,6 +90,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         && external.store.read(externalKey)?.status === 'cancelled';
       ctx.recorder.event('done-when', { id: 'stranded-and-self-cancelled', pass: !!pass, first, second, retry, jobs: jobs.length, attempt: job?.attempt, skipWhy });
       return pass ? { ok: true } : { ok: false, reason: 'expected one stranded request, self-cancel retry and external skip', diff: JSON.stringify({ first, second, jobs, retry, job, skipWhy }) };
+    },
+  },
+  {
+    id: 'DESK-CANCEL-WAS-MISTAKEN',
+    title: 'A check the desk ended because it took an open PR for closed is asked again, once per tick, and only at the head of now',
+    async run(ctx) {
+      const wrong: string[] = [];
+      for (const [name, by, why, again] of [
+        ['closed', 'gate-desk', `pr-closed: #${pr} is not open (merged or closed)`, true],
+        ['moved', 'gate-desk', `stale-head: #${pr} head is now bbbbbbbbbbbb (job aaaaaaaaaaaa)`, true],
+        ['superseded', 'gate-desk', 'superseded', false],
+        ['person', 'OP', `pr-closed: #${pr} is not open (merged or closed)`, false],
+      ] as const) {
+        const w = world(join(ctx.universeRoot, name), ctx.seed), key = w.cancelled('judge-butler', by, why);
+        const old = await rehomeCurrent(w.rehome, pr, w.head, 0, async () => w.current);
+        const unread = await rehomeCurrent(w.rehome, pr, w.head, 0, async () => null);
+        if (old.action !== 'skipped' || unread.action !== 'skipped' || w.store.read(key)?.status !== 'cancelled') wrong.push(`${name}: asked again though the head moved or was unread`);
+        const now = await rehomeCurrent(w.rehome, pr, w.head, 0, async () => w.head), job = w.store.read(key);
+        if (again ? now.action !== 'requested' || job?.status !== 'queued' : now.action !== 'skipped' || job?.status !== 'cancelled') wrong.push(`${name}: ${JSON.stringify({ now, status: job?.status })}`);
+        const next = await rehomeCurrent(w.rehome, pr, w.head, 0, async () => w.head);
+        if (again && next.action !== 'in-flight') wrong.push(`${name}: a second look asked twice: ${JSON.stringify(next)}`);
+      }
+      ctx.recorder.event('done-when', { id: 'mistaken-cancel', pass: wrong.length === 0, wrong });
+      return wrong.length ? { ok: false, reason: 'the desk\'s mistaken cancellation', diff: wrong.join('\n') } : { ok: true };
     },
   },
   {

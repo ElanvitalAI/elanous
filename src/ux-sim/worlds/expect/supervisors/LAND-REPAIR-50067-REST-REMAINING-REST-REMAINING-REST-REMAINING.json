@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50067-REST-REMAINING-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LAND-REPAIR-50067-REST-REMAINING-REST-REMAINING-REST-REMAINING",
+      "reason": "The previous scene passes and a synthetic duplicate is detected and cleared by renaming; the PR pregate receipt is not measured."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: UNDO-RECORD-SCENE-BY-MODULE
+    module: src/ux-sim/sim-world/supervisors/undo-record-scene-by-module.ts

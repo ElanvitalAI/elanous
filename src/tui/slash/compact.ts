@@ -66,7 +66,8 @@ export async function compactNextTuiSession(
     if (auto && !config.enabled) return { fired: false, reason: 'disabled', before: 0, after: 0, ms: 0, status: null };
     const modelId = input.modelId ?? deps.modelId ?? await defaultModelId();
     const result = await compactSessionHistory(sessionId, {
-      config,
+      // A person explicitly shortening the conversation must retain at least the last ten messages.
+      config: input.force && !input.stallRepair ? { ...config, preserveLastN: Math.max(10, config.preserveLastN) } : config,
       force: input.force,
       stallRepair: input.stallRepair,
       ...(modelId ? { modelId } : {}),

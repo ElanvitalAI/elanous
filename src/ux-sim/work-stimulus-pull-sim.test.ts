@@ -300,14 +300,14 @@ describe('SIM WORK-STIMULUS-PULL — 20 hands · 300 cells · 0 OP replies', () 
     expect(beforePull.code).toBe(3);
     expect(beforePull.code === 3 && beforePull.breakdown?.includes('below-threshold 1')).toBe(true);
 
-    // Supply-hole detector opens ONE INCIDENT-ONE-OWNER-CLOCK case owned by OP with 30m clock.
+    // Supply-hole detector opens ONE INCIDENT-ONE-OWNER-CLOCK case owned by the detector with 30m clock.
     const holes = detectSupplyHoles([agedCell], { nowMs: T0, policy: stim, isCoordinator: (s) => s === 'OP' || s === 'TC' });
     expect(holes.length).toBe(1);
     const synced = syncSupplyHoleIncidents(io, holes, new Date(T0), stim);
     expect(synced.opened.length).toBe(1);
     const inc = readIncidents(io)[0]!;
     expect(inc.key).toBe('supply-hole:SPECIAL-1');
-    expect(inc.owner).toBe('OP');
+    expect(inc.owner).toBe('WORK-STIMULUS-PULL');
     expect(Date.parse(inc.meta.deadlineAt) - T0).toBe(30 * ONE_MINUTE);
 
     // Skill reinforcement: TC-1 completes 2 SPECIAL cells → threshold drops 4.6 → 4.4 < 4.5 → TC-1 pulls SPECIAL-1!

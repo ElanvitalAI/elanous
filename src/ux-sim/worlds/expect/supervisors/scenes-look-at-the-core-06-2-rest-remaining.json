@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENES-LOOK-AT-THE-CORE-06-2-REST-REMAINING": {
+      "expect": "green",
+      "prEvidence": {
+        "reason": "Independent checks drive the real DR poller, global GitHub governor cooldown, and DIRECTOR restart/resume paths; C3 remains explicitly not-done because review evidence is external.",
+        "greenSince": "2026-12-25"
+      },
+      "greenSince": "2026-12-26",
+      "reason": "Drives and verifies DR-PHONE-TRIGGER, LAND-REPAIR-54400, GH-SECONDARY-RATE-LIMIT-1218, and ELN-OP-TUI-RESTART-NEW-BUILD through their real paths."
+    }
+  }
+}

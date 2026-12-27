@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CHAT-CHOICES-FINISHED-WRONG-LIST-FU
+    module: src/ux-sim/sim-world/supervisors/chat-choices-finished-wrong-list-fu.ts

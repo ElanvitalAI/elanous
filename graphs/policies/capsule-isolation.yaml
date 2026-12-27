@@ -26,8 +26,8 @@ tags:
   verb:verify: { key: capsule.isolation.floor.verb.verify, min: 1, max: 4 }
   verb:make: { key: capsule.isolation.floor.verb.make, min: 2, max: 4 }
   verb:execute: { key: capsule.isolation.floor.verb.execute, min: 4, max: 4 }
-  repo:read: { key: capsule.isolation.floor.path.repo, min: 1, max: 4 }
-  path:src: { key: capsule.isolation.floor.path.src, min: 3, max: 4, glob: 'src/**' }
+  repo:read: { key: capsule.isolation.floor.path.repo, min: 1, max: 4, glob: "**", forVerb: research }
+  path:src: { key: capsule.isolation.floor.path.src, min: 3, max: 4, glob: 'src/**', exceptVerbs: [research] }
   path:host: { key: capsule.isolation.floor.path.host, min: 4, max: 4, glob: '/**' }
   path:env: { key: capsule.isolation.floor.path.env, min: 4, max: 4, glob: '**/.env*' }
   risk:security4: { key: capsule.isolation.floor.risk.security4, min: 4, max: 4 }

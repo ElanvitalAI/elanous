@@ -4,7 +4,7 @@
 // files that changed), «own» (the tests and scenes the change brings itself, for work whose test nobody could name before). It is green when that runs green on the commit. A test the body changed must also be green as it was before, and a test the
 // body wrote must be red without its product change. A test or scene that was out of date has no product change to take out: there the body names a line
 // of the product, and the captain cuts it. It is seen only when a check that stood there before the body came goes red by it, and the body added lines only. A line it changed may now ask for the
-// wrong answer of a broken product, and that goes red by a cut too: then a reader of another company sees the line before and after, and both have to say yes. Where that does not hold, or nothing is named, the condition stands on the body's words only.
+// wrong answer of a broken product, and that goes red by a cut too: then a reader in a new conversation sees the line before and after, and both have to say yes. Where that does not hold, or nothing is named, the condition stands on the body's words only.
 // Observe = the line per condition · judge = these runs · recover = red goes back to a body with the output, words only goes to a reader.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { asWords, BROKEN, crashes, isProduct, productFiles, type CheckRun, type Edit } from '../../worker/self-check.js';
 import { sceneOnce } from '../../worker/wrap-author.js';
 
-export type Shown = { readonly state: 'green' | 'red' | 'said'; readonly by: string; /** half of a proof: red without the named line, but a line that stood there was changed. The yes of a reader of another company is the other half */ readonly half?: true };
+export type Shown = { readonly state: 'green' | 'red' | 'said'; readonly by: string; /** half of a proof: red without the named line, but a line that stood there was changed. The yes of a reader in a new conversation is the other half */ readonly half?: true };
 export interface MeasureInput {
   readonly repo: string; readonly folder: string; readonly run: CheckRun; readonly runMs: number;
   /** Where the work started: the base of the chunk; for an open pull request its head and the main commit it took. */
@@ -43,11 +43,12 @@ export async function measure(input: MeasureInput): Promise<Map<string, Shown>> 
   const stoodAt = (ref: string, what: string): boolean => TEST.test(what) ? has(ref, what) : sceneAt(ref, what);
   rmSync(folder, { recursive: true, force: true }); mkdirSync(folder, { recursive: true });
   /** Green = it ended well and ran something. A case may take a minute: how busy this server is, is no condition of the work. */
-  const ask = async (what: string): Promise<{ green: boolean; by: string; out: string }> => {
+  const ask = async (what: string): Promise<{ green: boolean; by: string; out: string; /** the server ended it for its memory: neither green nor red */ killed?: true }> => {
     const test = TEST.test(what); if (test && !existsSync(join(tree, what))) return { green: false, by: `${what} is not there`, out: '' };
     const r = await input.run(tree, test ? ['bun', 'test', '--timeout', '60000', `./${what}`] : sceneOnce(what), runMs, signal);
     const n = Number((test ? /^\s*(\d+) pass\s*$/mu : /^GREEN .* pass (\d+)\/\1\b/mu).exec(r.out)?.[1] ?? 0);
     if (r.code === 0 && n > 0) return { green: true, by: `${what}: ${n} pass`, out: r.out };
+    if (r.code === 137 || /oom.?kill|heap out of memory/iu.test(r.out)) return { green: false, killed: true, by: `${what}: ended for its memory, so it is not measured`, out: '' }; // not-policy: 137 = SIGKILL
     const end = r.code === 0 ? 'nothing ran green' : r.code === null ? `no end within ${runMs / 60_000} minutes` : `exit ${r.code}`;
     return { green: false, by: `${what}: ${end} · ${r.out.trim().split('\n').filter(l => /fail|RED|rror|expected|received|diff/iu.test(l)).slice(0, 6).join(' | ').slice(0, 500)}`, out: r.code === null ? '' : r.out };
   };
@@ -62,18 +63,20 @@ export async function measure(input: MeasureInput): Promise<Map<string, Shown>> 
   };
   const show = async (what: string): Promise<Shown> => {
     stand(); const now = await ask(what);
-    if (!now.green) return { state: 'red', by: now.by };
+    if (!now.green) return { state: now.killed ? 'said' : 'red', by: now.by };
     const stood = refs.filter(r => stoodAt(r, what));
     if (!stood.length) {
       if (!product.length) return { state: 'said', by: `${what} is new and no product file changed: it proves nothing by itself` };
       stand(head, refs[0], product);
-      return (await ask(what)).green ? { state: 'said', by: `${what} is new and stays green without the change of the product` } : { state: 'green', by: `${now.by}, and red without the change` };
+      const bare = await ask(what); if (bare.killed) return { state: 'said', by: bare.by };   // a run that was ended is no proof that the change was needed
+      return bare.green ? { state: 'said', by: `${what} is new and stays green without the change of the product` } : { state: 'green', by: `${now.by}, and red without the change` };
     }
     let shownWithout = '', half: true | undefined;
     for (const r of stood) {
       const mine = old.filter(f => has(r, f)); if (!mine.length) continue;
       stand(head, r, mine);
-      if ((await ask(what)).green) continue;
+      const before = await ask(what); if (before.green) continue;
+      if (before.killed) return { state: 'said', by: before.by };
       const no = await withoutCut(what, r, mine, now.out);
       if (no) return { state: 'said', by: `${what} is green only with the tests or scenes the body changed (${mine.slice(0, 4).join(', ')}): ${no}` };
       for (const f of mine) shownBy.set(f, new Set([...(shownBy.get(f) ?? []), what]));

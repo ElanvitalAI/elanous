@@ -274,18 +274,20 @@ function resolveDeviceScope(root: string, target: DeviceTarget, metric: string, 
   return { selector: rule.selector, group, hosts: new Set<string>(rule.hosts.map(h => h.toLowerCase())) };
 }
 
-/** Compile a sentence to a read-only API operation. Never forward raw text to a shell or screen. */
+/** Distribute a sentence across world-ledger device hands (count queries via /els/ls or composite instructions via /els/do). */
 export async function runDeviceFanout(stateRoot: string, target: DeviceTarget, sentence: string, reader?: DeviceReader) {
   const { parse } = await import('yaml');
   const policy = parse(readFileSync(join(import.meta.dir, '../../graphs/policies/rtcu-fanout.yaml'), 'utf8')) as {
     list_path: string; tabs: string[]; panes: string[];
   };
-  const text = sentence.trim().toLowerCase().replace(/[?.!]$/u, '');
+  const trimmed = sentence.trim();
+  if (!trimmed) throw new DeviceFanoutError('Expected an instruction sentence');
+  const text = trimmed.toLowerCase().replace(/[?.!]$/u, '');
   const metric = (['tabs', 'panes'] as const).find(key => policy[key].includes(text));
-  if (!metric) throw new DeviceFanoutError('Only ELS counts are supported before RTCU-NATIVE-SCREEN-LEDGER');
+  const cardMetric = metric ?? 'instruction';
   const { loadHostTagSchema, parseSelector, tagError, matchesSelector } = await import('../kit/resource-facts/host-tags.js');
   const schema = loadHostTagSchema();
-  const scope = resolveDeviceScope(stateRoot, target, metric, parse);
+  const scope = resolveDeviceScope(stateRoot, target, cardMetric, parse);
   const terms = parseSelector(scope.selector);
   // Health is a guardian-owned row field, separate from writable tag axes.
   const invalid = terms.flat().some(tag => tag.startsWith('health:')
@@ -326,21 +328,50 @@ export async function runDeviceFanout(stateRoot: string, target: DeviceTarget, s
   const { timeoutMs } = loadRemoteLsPolicyForState(stateRoot);
   const { requestEls } = await import('./client.js');
   const read = reader?.read ?? (async (hand: DeviceHand) => {
+    const sender = localNames[0] ?? 'els-fanout';
     if (hand.route === 'local') {
       const result = await requestEls(elsSocketPath(stateRoot), { op: 'ls' }, timeoutMs);
       if (result.exitCode) throw Error('local unavailable');
-      return JSON.parse(result.message);
+      const listed = JSON.parse(result.message) as { panes?: Array<{ pane?: unknown; state?: unknown }> };
+      if (metric) return listed;
+      const targetPane = Array.isArray(listed?.panes)
+        ? listed.panes.find(p => typeof p?.pane === 'string' && p.state !== 'exited')
+        : undefined;
+      if (!targetPane || typeof targetPane.pane !== 'string') throw Error('local hand unavailable');
+      const sent = await requestEls(elsSocketPath(stateRoot), {
+        op: 'do', pane: targetPane.pane, text: trimmed, from: sender,
+      }, timeoutMs);
+      if (sent.exitCode) throw Error('local hand failed');
+      return { ok: true, pane: targetPane.pane };
     }
     const peer = peers.get(hand.host.toLowerCase());
     if (!peer) throw Error('no route');
     const result = await fetchHostJson(peer, policy.list_path, timeoutMs);
     if (result.status !== 200) throw Error('remote unavailable');
-    return result.body;
+    if (metric) return result.body;
+    const listed = result.body as { panes?: Array<{ address?: unknown; ws?: unknown; tab?: unknown; pane?: unknown; state?: unknown }> } | null;
+    const targetPane = Array.isArray(listed?.panes)
+      ? listed.panes.find(p => p?.state !== 'exited' && (typeof p?.address === 'string'
+        || (typeof p?.ws === 'string' && typeof p?.tab === 'string' && typeof p?.pane === 'string')))
+      : undefined;
+    const address = typeof targetPane?.address === 'string'
+      ? targetPane.address
+      : targetPane ? `${targetPane.ws}/${targetPane.tab}/${targetPane.pane}` : undefined;
+    if (!address) throw Error('remote hand unavailable');
+    const sent = await fetchHostJson(peer, '/els/do', timeoutMs, { address, text: trimmed, from: sender });
+    if (sent.status !== 200) throw Error('remote hand failed');
+    return { ok: true, address };
   });
   const { collectDeviceCard } = await import('./orch-group-fanout.js');
   const runId = newRunId();
-  debug.log('els.fanout', 'started', { runId, metric, devices: hands.length });
-  const gathered = await collectDeviceCard(hands, metric, timeoutMs, async hand => {
+  debug.log('els.fanout', 'started', { runId, metric: cardMetric, devices: hands.length });
+  const gathered = await collectDeviceCard(hands, cardMetric, timeoutMs, async hand => {
+    if (!metric) {
+      const body = await read(hand, sentence) as { ok?: unknown; status?: unknown; error?: unknown; message?: unknown } | null;
+      if (!body || typeof body !== 'object') return undefined;
+      if (body.ok === false || body.error !== undefined || body.status === 'failed') return false;
+      return body.ok === true || body.status === 'done' || body.status === 'ok' || typeof body.message === 'string';
+    }
     const body = await read(hand, sentence) as { panes?: unknown } | null;
     if (!Array.isArray(body?.panes)) return undefined;
     const tabs = new Set<string>();
@@ -352,7 +383,7 @@ export async function runDeviceFanout(stateRoot: string, target: DeviceTarget, s
     return metric === 'tabs' ? tabs.size : body.panes.length;
   });
   const receipts = gathered.receipts.map(row => ({ ...row, runId }));
-  const results = receipts.filter(row => row.count !== undefined && !row.reason);
+  const results = receipts.filter(row => (row.count !== undefined || row.ok === true) && !row.reason);
   const status = results.length === receipts.length ? 'complete' : results.length ? 'partial' : 'failed';
   const card = { ...gathered, ...(scope.group ? { group: scope.group } : {}), runId, status, receipts, results };
   // Persist only reduced metadata, never the sentence, raw replies or transport errors.

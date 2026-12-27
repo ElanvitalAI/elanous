@@ -16,7 +16,7 @@ export async function driveComparisonScreen(
   const saved = new Map(keys.map((key) => [key, Object.getOwnPropertyDescriptor(global, key)]));
   const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
   const set = (key: string, value: unknown) => Object.defineProperty(global, key, { value, configurable: true, writable: true });
-  set('window', window); set('document', window.document); set('navigator', window.navigator);
+  set('window', window); set('document', window.document); set('navigator', { language: 'en-US', platform: 'Linux', userAgent: 'SimKit' });
   set('HTMLElement', window.HTMLElement); set('Node', window.Node); set('Event', window.Event); set('IS_REACT_ACT_ENVIRONMENT', true);
   let root: import('react-dom/client').Root | undefined;
   const writes: { path: string; body: string }[] = [];
@@ -47,7 +47,7 @@ export async function driveComparisonScreen(
     await act(async () => { button.dispatchEvent(new window.Event('click', { bubbles: true })); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     const saved = writes.length === 1 && host.querySelector('h1')?.textContent === drafts.find((d) => d.label === label)?.design.title
-      && (host.textContent ?? '').includes(`${label} 시안을 저장했습니다.`);
+      && (host.textContent ?? '').includes(`Saved design ${label}.`);
     return { labels, badge, writesBeforePick, saved, writes };
   } finally {
     if (root) await act(async () => { root!.unmount(); });

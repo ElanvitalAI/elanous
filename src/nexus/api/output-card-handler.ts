@@ -8,7 +8,7 @@ import { openRecipeStore, recipeKey, type Recipe, type RecipeDriver, type Screen
 import { parseScreenRecordings, type ScreenRecording } from '../../graph-v2/play/screen-recording.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { OUTPUT_CARD_KIND, handleOutputCard, outputCardButtons, recaptureOutputCard, replayOutputCard, type OutputCard, type RecaptureInput, type ReplayInput } from '../../rtcu/output-first-card.js';
-import { noteRun } from '../../rtcu/run-surfaces.js';
+import { noteRun, surfaceRows } from '../../rtcu/run-surfaces.js';
 import { jsonResponse } from './json-response.js';
 import { runUndoRows, undoRun } from '../../rtcu/run-undo.js';
 import { runUndoPorts } from './run-undo-ports.js';
@@ -219,17 +219,23 @@ export async function handleOutputCardActionPost(
         yaml = safe.yaml;
       } else {
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(card.ref.run)) return jsonResponse({ error: 'refused', reason: 'Invalid screen run.' }, 409);
-        const handDir = join(dirname(root), 'computer-use', 'hand-runs', card.ref.run);
+        const directHand = join(dirname(root), 'computer-use', 'hand-runs', card.ref.run);
+        const partRun = existsSync(join(directHand, 'ledger.jsonl'))
+          ? card.ref.run
+          : surfaceRows(dirname(root), card.ref.run).find(row => row.surface === 'screen' && row.part)?.part;
+        const ledgerRun = partRun ?? card.ref.run;
+        const handDir = join(dirname(root), 'computer-use', 'hand-runs', ledgerRun);
         const ledgerDir = existsSync(join(handDir, 'ledger.jsonl')) ? handDir : storeDir;
         if (existsSync(join(ledgerDir, 'ledger.jsonl'))) {
-          yaml = readLedgerWeave(ledgerDir, card.ref.run);
+          yaml = readLedgerWeave(ledgerDir, ledgerRun);
           // The draft opens without the picture when it cannot be made.
-          if (yaml) await keepWeavePreview(root, ledgerDir, card.ref.run).catch(() => debug.log('nexus.output-card', 'preview-unavailable', { run: card.ref.run }));
+          if (yaml) await keepWeavePreview(root, ledgerDir, ledgerRun, card.ref.run).catch(() => debug.log('nexus.output-card', 'preview-unavailable', { run: card.ref.run }));
         }
       }
-      if (!yaml) return jsonResponse({ error: 'refused', reason: 'No recorded screen steps are available for this run.' }, 409);
-      const draftId = keepWeaveDraft(`Recorded screen task ${card.ref.run}`, yaml, dirname(root), { run: card.ref.run, graph: card.ref.graph });
-      return jsonResponse({ runId: card.ref.run, kind: 'weave', payload: { ...(parseYaml(yaml) as object), draftId } });
+      if (yaml) {
+        const draftId = keepWeaveDraft(`Recorded screen task ${card.ref.run}`, yaml, dirname(root), { run: card.ref.run, graph: card.ref.graph });
+        return jsonResponse({ runId: card.ref.run, kind: 'weave', payload: { ...(parseYaml(yaml) as object), draftId } });
+      }
     } catch {
       return jsonResponse({ error: 'refused', reason: 'The screen draft could not be opened.' }, 409);
     }

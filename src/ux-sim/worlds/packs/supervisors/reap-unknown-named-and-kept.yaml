@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REAP-UNKNOWN-NAMED-AND-KEPT
+    module: src/ux-sim/sim-world/supervisors/reap-unknown-named-and-kept.ts

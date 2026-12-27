@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-KEEPS-ITS-LAST-STEPS": {
+      "expect": "green",
+      "greenSince": "2026-12-26 BODY-KEEPS-ITS-LAST-STEPS",
+      "reason": "When the conversation of a small body is full, its last steps stay word for word, each call with its answer, and the older ones go to the archive. A body that saved no notes no longer begins again. A step larger than its share goes to the archive too."
+    }
+  }
+}

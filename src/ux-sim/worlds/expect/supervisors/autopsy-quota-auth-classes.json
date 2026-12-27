@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AUTOPSY-QUOTA-AUTH-CLASSES": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Autopsy classifies quota/auth/turn failures as retry off host & brain, already-on-main as next, and nothing-to-ship as retry."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLEAR-SUITE-170504C16B13": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "remoteScript cleanup() silences and retries scratch removal, and stop_child() waits for process-group exit so run-timeout keeps its stage."
+    }
+  }
+}

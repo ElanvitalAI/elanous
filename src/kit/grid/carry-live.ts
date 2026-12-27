@@ -13,6 +13,7 @@ import { lendSeats, renewSeats, residenceOf, returnSeats, seatHost, type SeatWan
 import { seatStateRoot } from '../../seat/seat-identity.js';
 import type { Chunk } from './captain-live.js';
 import { envelopeId } from './envelope.js';
+import { recallLessons } from './lessons.js';
 import { carryingIsOver, carryOnce, checksEnd, goalOfJob, keepCommit, lookScript, lookedAt, MOST, type CarryBook, type CarryPorts } from './carry.js';
 import { NOTE_SUFFIX, readHandoverNote } from '../../worker/handover-note.js';
 import { loadSpotCheckpointPolicy, parseCheckpointMessage, spotCheckpointPolicyPath } from '../../worker/spot-checkpoint.js';
@@ -28,7 +29,7 @@ import { lockPartLists, readPartLists, partListErrors } from './part-lists.js';
 
 const HOST = /^[A-Za-z0-9._-]+$/u, DIR = /^~\/[\w./-]+$/u, BRANCH = /^[\w./-]+$/u;
 const home = (path: string): string => `"$HOME/${path.replace(/^~\//u, '')}"`;
-export interface CarryAsk { readonly at: string; readonly dir: string; readonly batch: string; readonly captain: string; readonly want: number; readonly until: number; readonly chunk: Chunk }
+export interface CarryAsk { readonly at: string; readonly dir: string; readonly batch: string; readonly captain: string; readonly want: number; readonly until: number; readonly chunk: Chunk; readonly shares?: { readonly captainShare: number; readonly allShare: number } }
 /** Bodies of a captain may work longer than one command of a batch; the same words as 내부 문서 `UNION-SPEC` §6a. */
 const CAPTAIN_ENV = { ELANOUS_WORK_LIMITS: '{"body_wall_min":240,"command_default_sec":600,"command_max_sec":7200,"command_silent_sec":7200}' };
 export const nextCaptainWant = (book: Pick<CarryBook, 'batch' | 'until'> & { readonly chunk: Pick<Chunk, 'places'> }, past: readonly string[]): SeatWant => ({ batch: `${book.batch}-captain`, want: book.chunk.places, until: book.until, without: past, nextCaptain: true });
@@ -74,7 +75,7 @@ export function livePorts(root: string, book: CarryBook, save: CarryPorts['save'
     return null;
   };
   return {
-    root, now: Date.now, save, working, reader: hqReader(root, readerOutside, book, save),
+    root, now: Date.now, save, working, lessonHosts: () => fresh().ports.hosts(policy.placement.purpose), reader: hqReader(root, readerOutside, book, save),
     measured: (host, dir, head) => {
       if (!HOST.test(host) || !DIR.test(dir) || dir.includes('..') || !/^[a-f0-9]{40}$/u.test(head)) return null;
       const max = opsNumber('grid-green-measure.yaml#check_bytes'), r = ssh(host, `head -c ${max + 1} ${home(dir)}/measured/${head}.json`, '', max + 1024);
@@ -112,6 +113,8 @@ export function livePorts(root: string, book: CarryBook, save: CarryPorts['save'
         lockPartLists(file, rows, { writtenBy, secondReader, now: new Date() }); return true;
       } catch { return false; }
     },
+    keepGathered: (branch, head) => keepCommit({ git, bytes: h => size(book.at, h, [book.chunk.base]) },
+      { from: repo(book.at), batch: book.batch, base: book.chunk.base, piece: 'gathered', head, most: sh.repairSeedMaxBytes, ref: `refs/heads/${branch}` }),
     keep: (piece, head) => {
       const not = [book.chunk.base, ...book.chunk.envelopes.flatMap(e => e.from && envelopeId(e) === piece ? [e.from.head] : [])];
       return keepCommit({ git, bytes: h => size(book.at, h, not) },
@@ -154,7 +157,9 @@ export function livePorts(root: string, book: CarryBook, save: CarryPorts['save'
       const ref = kept(job.name);
       try {
         const got = git('fetch', '-q', '--no-tags', '--no-write-fetch-head', repo(from), `+${OUT_REF}${job.name}:${ref}`) ?? git('merge-base', '--is-ancestor', ref, job.goal.base) ?? git('merge-base', '--is-ancestor', job.goal.base, ref); if (got !== null) return { no: `its start did not come: ${got}` };
-        const goal = goalOfJob(cwd, book.chunk, job); if ('no' in goal) return goal;
+        let lessons: ReturnType<typeof recallLessons> = [];
+        try { lessons = recallLessons(root, fresh().ports.hosts(policy.placement.purpose)); } catch { /* unavailable memory supplies no lessons */ }
+        const goal = goalOfJob(cwd, book.chunk, job, lessons); if ('no' in goal) return goal;
         const r = liveSeedRepair(to, { pr: 0, branch: 'grid', head: job.goal.base } as Parameters<typeof liveSeedRepair>[1], policy, cwd); return r.ok ? goal : { no: `its start did not get there: ${r.detail}` };
       } finally { git('update-ref', '-d', ref); }
     },
@@ -174,17 +179,17 @@ export function livePorts(root: string, book: CarryBook, save: CarryPorts['save'
 }
 /** Carries one chunk until its captain has ended, a round a minute. The book is on disk: a second start goes on where the first stopped. */
 // the wait: HQ makes one round a minute, so a captain and its residences are not asked more often
-export async function carryChunk(root: string, ask: CarryAsk, say: (row: unknown) => void, wait: (ms: number) => Promise<void> = ms => new Promise(ok => { setTimeout(ok, ms); })): Promise<CarryBook> {
+export async function carryChunk(root: string, ask: CarryAsk, say: (row: unknown) => void, wait: (ms: number) => Promise<void> = ms => new Promise(ok => { setTimeout(ok, ms); }), fresh?: () => ReturnType<typeof liveDeps>, makePorts?: (root: string, book: CarryBook, save: CarryPorts['save'], working: CarryPorts['working']) => CarryPorts): Promise<CarryBook> {
   const dir = join(root, 'loop-agents', 'grid'), file = join(dir, `${ask.batch}.json`); if (!/^[\w-]+$/u.test(ask.batch)) throw new Error('a batch needs a plain name');
   mkdirSync(dir, { recursive: true });
   const book: CarryBook = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as CarryBook : { ...ask, seats: [], running: {}, done: [] };
   const save = (b: CarryBook) => { writeFileSync(`${file}.tmp`, JSON.stringify(b)); renameSync(`${file}.tmp`, file); }; save(book);
   const record = recordWorking(root, `grid-${ask.batch}`), working = (hosts: readonly string[]) => { record(new Map(hosts.map(h => [h, 1]))); }; working([book.at, ...Object.values(book.running).map(r => r.host), ...Object.values(book.checks ?? {}).flatMap(c => c.host ? [c.host] : [])]);
-  const ports = livePorts(root, book, save, working), minute = 60_000;
+  const ports = makePorts ? makePorts(root, book, save, working) : livePorts(root, book, save, working, fresh), minute = 60_000;
   for (;;) {
     const row = await carryOnce(book, ports).catch((e: unknown) => ({ note: String(e).slice(0, 300) }));
     say({ at: new Date().toISOString(), batch: book.batch, seats: book.seats.length, running: Object.keys(book.running).length, ...row });
-    if (carryingIsOver(book, ports)) { working([]); return book; }
+    if (carryingIsOver(book, ports)) { await ports.back([...book.seats, ...(book.own ? [book.own] : [])]); working([]); return book; }
     // until the next round
     await wait(minute);
   }

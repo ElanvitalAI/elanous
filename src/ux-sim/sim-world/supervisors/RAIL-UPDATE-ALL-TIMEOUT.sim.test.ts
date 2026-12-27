@@ -13,7 +13,7 @@ for (const scenarioId of ['RAIL-UPDATE-ALL-TIMEOUT', 'RAIL-UPDATE-ALL-TIMEOUT-ED
       const scene = simWorldScenarios.find(s => s.id === scenarioId)!;
       const context = { world: 'supervisors', scenarioId, engine: 'graph', seed: 1, universeRoot } as const;
       const recorder = createSimWorldRecorder({ ...context, scenario: scenarioId, dir: universeRoot });
-      expect(await scene.run({ ...context, recorder, random: () => 0.5, device: () => { throw new Error('Unexpected device'); } })).toEqual({ ok: true });
+      expect(await scene.run({ ...context, recorder, random: () => 0.5, device: () => { throw new Error('Unexpected device'); }, readProduct: () => { throw new Error('Unexpected product read'); } })).toEqual({ ok: true });
     } finally {
       rmSync(universeRoot, { recursive: true, force: true });
     }

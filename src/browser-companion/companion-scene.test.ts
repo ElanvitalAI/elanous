@@ -1,3 +1,4 @@
+import { captureWarning } from '../security/vault-sidechannel.js';
 import desktopPolicy from '../../graphs/policies/desktop-browser.yaml';
 // ELANOUS-BROWSER-EXT-COMPANION — scene: the real hub (Bun.serve on a free loopback port) ⇄ the real extension logic
 // (apps/browser-extension/core.js) over a real WebSocket, with a fake chrome.* (tabs · tab groups · debugger), and the agent's
@@ -127,6 +128,24 @@ describe('scene: hub ⇄ extension ⇄ tools', () => {
 });
 
 describe('scene: «sign in here» from the vault (ELANOUS-BROWSER-EXT-ACCOUNT)', () => {
+  test('hub no-saved refusal never gives the model an eln secret set site command', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'eln-companion-no-save-'));
+    hub = new CompanionHub({ home, port: 0, vault: {
+      has: async () => ({ username: false, password: false }),
+      read: async () => ({}),
+    } });
+    const { port, code } = hub.start();
+    const tabs: Tab[] = [{ id: 12, url: 'https://news.example.org/login', title: 'News', groupId: -1, windowId: 1, active: true }];
+    const ext = createCompanion({ chrome: fakeChrome(tabs).chrome, WebSocketImpl: ExtSocket, policy: { ...POLICY, port }, browserName: 'Chrome', version: '0.4.6' });
+    setCompanionToolDeps({ home: () => home });
+    await ext.connect(code);
+    await waitFor(() => ext.status().paired);
+    await ext.share(12);
+    const out = await COMPANION_BROWSER_RUNTIMES.find((r) => r.id === 'companion_browser_fill_credential')!.run({ tabId: 12 }, { surface: 'mcp' }) as Record<string, unknown>;
+    expect(out.code).toBe('no-credential');
+    expect(String(out.error)).not.toContain('eln secret set site:');
+  });
+
   test('ask once → Always remembered → no second question; Don\'t allow fills nothing; refusals say who acts; values never leak', async () => {
     const home = mkdtempSync(join(tmpdir(), 'eln-companion-fill-'));
     const logs: string[] = [];
@@ -179,6 +198,7 @@ describe('scene: «sign in here» from the vault (ELANOUS-BROWSER-EXT-ACCOUNT)',
       if (st.consent && st.consent !== lastAsked) {
         lastAsked = st.consent;
         const q = st.consent;
+        if (q.message === captureWarning) { setTimeout(() => ext.answerConsent(q.requestId, 'once'), 5); return; }
         questions.push({ host: q.host, message: q.message, detail: q.detail, buttons: q.buttons });
         const answer = answers.shift();
         if (answer) setTimeout(() => ext.answerConsent(q.requestId, answer), 5);
@@ -252,7 +272,8 @@ describe('scene: «sign in here» from the vault (ELANOUS-BROWSER-EXT-ACCOUNT)',
     expect(http.error).toBe('saved sign-ins are only filled over https (this page is http) — hand this step to the person: ask them to sign in in the shared tab themselves');
     const none = await call({ tabId: 12 });
     expect(none.code).toBe('no-credential');
-    expect(none.error).toBe('no saved sign-in for news.example.org — hand this step to the person: ask them to sign in in the shared tab themselves (they can save one for next time with «eln secret set site:news.example.org:password»)');
+    expect(none.error).toBe('No saved sign-in is available. Hand this step to the person; after a successful sign-in Elanous will offer to save it.');
+    expect(String(none.error)).not.toContain('eln secret set site:');
     expect(forms[8]!.password + forms[11]!.password + forms[12]!.password).toBe('');
     expect(questions).toHaveLength(2);
 

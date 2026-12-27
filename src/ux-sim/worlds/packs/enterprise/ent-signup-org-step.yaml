@@ -1,5 +1,0 @@
-schema: 1
-world: enterprise
-scenarios:
-  - id: ENT-SIGNUP-ORG-STEP
-    module: src/ux-sim/sim-world/enterprise/ent-signup-org-step.ts

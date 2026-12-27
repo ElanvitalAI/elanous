@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-A4446B8DF1A0-PROOF": {
+      "expect": "green",
+      "reason": "The six reported entry points typecheck and missing inputs fail closed.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-51342-PROOF": {
+      "expect": "green",
+      "reason": "The fleet checks and delivers an unreceipted commit, while red scenes, blocked claims, stopping and existing packs retain their boundaries.",
+      "greenSince": "REBUILD-PR-51342"
+    }
+  }
+}

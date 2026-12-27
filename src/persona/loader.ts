@@ -173,8 +173,55 @@ export function validatePersonaShape(
     mentionPatterns = obj['mentionPatterns'] as string[];
   }
 
+  let bot: PersonaProfile['bot'];
+  if (Object.hasOwn(obj, 'bot')) {
+    if (Object.hasOwn(obj, 'model')) return err(path, 'model is not allowed in a bot file; models are selected outside the bot file');
+    const value = obj.bot;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return err(path, 'bot must be a mapping');
+    const b = value as Record<string, unknown>;
+    if (typeof b.budget === 'number' || (typeof b.budget === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(b.budget.trim()))) return err(path, 'bot.budget must name an operating value, not a number');
+    if (Object.hasOwn(b, 'model')) return err(path, 'bot.model is not allowed; models are selected outside the bot file');
+    const extra = ['workplace', 'watch', 'may_alone', 'goal', 'budget', 'team', 'hands_to', 'from'];
+    for (const key of Object.keys(b)) if (!['memory', 'connections', 'automations', 'callableBy', 'respond_to', ...extra].includes(key)) return err(path, `bot.${key} is not supported`);
+    const memory = b.memory === 'on' ? true : b.memory === 'off' ? false : b.memory;
+    if (typeof memory !== 'boolean') return err(path, 'bot.memory must be a boolean');
+    for (const key of ['connections', 'automations'] as const) {
+      if (!Array.isArray(b[key]) || !b[key].every((item: unknown) => typeof item === 'string')) return err(path, `bot.${key} must be an array of strings`);
+    }
+    if (b.respond_to !== undefined && b.callableBy !== undefined) return err(path, 'bot.respond_to and bot.callableBy cannot both be set');
+    if (b.respond_to !== undefined && b.respond_to !== 'owner' && b.respond_to !== 'room') return err(path, 'bot.respond_to must be owner or room');
+    const callableBy = b.respond_to === 'owner' ? 'me' : b.respond_to ?? b.callableBy;
+    if (callableBy !== 'me' && callableBy !== 'room') return err(path, 'bot.callableBy must be me or room');
+    const fields: Record<string, Record<string, 'string' | 'array'>> = {
+      workplace: { kind: 'string', tools: 'array', checks: 'array' },
+      watch: { what: 'string', wakes: 'array', healthy: 'string' },
+      goal: { text: 'string', measure: 'string', report: 'string' },
+      from: { pack: 'string', version: 'string' },
+    };
+    const nonempty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+    const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(nonempty);
+    for (const [key, schema] of Object.entries(fields)) {
+      if (b[key] === undefined) continue;
+      const value = b[key];
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return err(path, `bot.${key} must be a mapping`);
+      const nested = value as Record<string, unknown>;
+      for (const name of Object.keys(nested)) if (!Object.hasOwn(schema, name)) return err(path, `bot.${key}.${name} is not supported`);
+      for (const [name, kind] of Object.entries(schema)) {
+        if (!(kind === 'string' ? nonempty(nested[name]) : strings(nested[name]))) return err(path, `bot.${key}.${name} must be ${kind === 'string' ? 'a non-empty string' : 'an array of non-empty strings'}`);
+      }
+    }
+    for (const key of ['may_alone', 'team']) if (b[key] !== undefined && !strings(b[key])) return err(path, `bot.${key} must be an array of non-empty strings`);
+    for (const key of ['budget', 'hands_to']) if (b[key] !== undefined && !nonempty(b[key])) return err(path, `bot.${key} must be a non-empty string`);
+    if (typeof b.hands_to === 'string' && !/^(captain|weave:.+|elan:.+)$/.test(b.hands_to)) return err(path, 'bot.hands_to must be captain, weave:<id>, or elan:<template>');
+    if (Array.isArray(b.team) && !b.team.every((item: string) => /^(bot|elan):.+/.test(item))) return err(path, 'bot.team entries must be bot:<id> or elan:<template>');
+    const declared = Object.fromEntries(extra.filter(key => b[key] !== undefined).map(key => [key, b[key]]));
+    bot = { memory, connections: b.connections as string[], automations: b.automations as string[], callableBy, ...declared };
+  }
+  const pendingFields = bot ? ['workplace', 'watch', 'may_alone', 'goal', 'budget', 'team', 'hands_to', 'from'].filter(key => Object.hasOwn(bot, key)) : [];
   const profile: PersonaProfile = {
     personaId, displayName,
+    ...(bot !== undefined ? { bot } : {}),
+    ...(pendingFields.length ? { botPreparation: { status: 'in preparation' as const, fields: pendingFields } } : {}),
     ...(seat !== undefined ? { seat } : {}),
     ...(todo !== undefined ? { todo } : {}),
     ...(description.value !== undefined ? { description: description.value } : {}),

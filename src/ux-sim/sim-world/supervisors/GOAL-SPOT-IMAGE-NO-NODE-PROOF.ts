@@ -8,6 +8,13 @@ import { parseReadinessContract, readinessContractPath } from '../../../kit/host
 import { eligibility } from '../../../kit/resource-facts/route.js';
 import type { SimWorldScenario } from '../types.js';
 
+export function hasPinnedPackages(packages: readonly string[], installed: readonly string[]): boolean {
+  return packages.every(pkg => installed.some(spec => {
+    const eq = spec.indexOf('=');
+    return eq > 0 && spec.slice(0, eq) === pkg && /^[0-9][a-zA-Z0-9.+:~-]*$/.test(spec.slice(eq + 1));
+  }));
+}
+
 // Run the shipped launch door with a local cloud boundary. Only replay the Node step, never guest administration.
 export function spotNodeProof(root: string) {
   const home = mkdtempSync(join(root, 'spot-node-'));
@@ -33,7 +40,8 @@ export function spotNodeProof(root: string) {
     const pin = { ...p.providers.aws.node, ...p.providers.aws.node.architectures.arm64 };
     stub('uname', 'echo aarch64');
     const apt = boot.split('# BEGIN spot-node')[0]!.match(/^PK=(.*)$[^]*install -y -qq \$PK /m)?.[1]?.replaceAll('\\ ', ' ').split(' ') ?? [];
-    if (!pin.apt.every(pkg => apt.includes(pkg))) throw Error('missing Node dependencies before install');
+    // SPOT-PREP-TOOLS-PINNED (#56186) pins PK entries as name=version.
+    if (!hasPinnedPackages(pin.apt, apt)) throw Error('missing Node dependencies before install');
     if (!step.includes(pin.target) || !step.includes(pin.url) || !step.includes(pin.sha256)) throw Error('missing policy pin');
     const member = `node-${pin.version}-linux-arm64/bin`;
     const bin = join(home, member);

@@ -1,18 +1,23 @@
-graph_id: inside-seed
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: inside-seed
+  version: 1.0.0
+  layer: flow
+  purpose: Inside-seed demo
+cap: L3
 loop:
   title: Inside-seed demo
   description: Plan, build, review once for rework, then publish on the second review.
   trigger:
-    events: [manual]
-entry_node: plan
-terminal_nodes: [done]
+    events: [ manual ]
+entry: plan
+terminal: [ done ]
 nodes:
-  - { node_id: plan, kind: agent, recipe: 'cmd:plan', max_visits: 1 }
-  - { node_id: build, kind: agent, recipe: 'cmd:build', max_visits: 2 }
-  - { node_id: review, kind: judge, recipe: 'cmd:review', max_visits: 2 }
-  - { node_id: publish, kind: agent, recipe: 'cmd:publish', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
+  - { id: plan, type: agent, recipe: 'cmd:plan', max_visits: 1 }
+  - { id: build, type: agent, recipe: 'cmd:build', max_visits: 2 }
+  - { id: review, type: judge, recipe: 'cmd:review', max_visits: 2 }
+  - { id: publish, type: agent, recipe: 'cmd:publish', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
 edges:
   - { from: plan, on: outcome, map: { ok: build } }
   - { from: build, on: outcome, map: { ok: review } }

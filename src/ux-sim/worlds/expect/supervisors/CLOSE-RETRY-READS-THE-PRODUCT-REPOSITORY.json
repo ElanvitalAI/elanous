@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLOSE-RETRY-READS-THE-PRODUCT-REPOSITORY": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Waiting closes read conductor main, retry unknown git results, and refuse only disproven ancestry."
+    }
+  }
+}

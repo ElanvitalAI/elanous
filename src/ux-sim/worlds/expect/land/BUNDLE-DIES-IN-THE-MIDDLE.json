@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/BUNDLE-DIES-IN-THE-MIDDLE": { "expect": "green", "greenSince": "2026-12-25", "reason": "Prepared coordinator only; live integration remains unproved." }
+  }
+}

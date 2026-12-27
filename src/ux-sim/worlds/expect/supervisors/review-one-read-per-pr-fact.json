@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-ONE-READ-PER-PR-FACT": {
+      "expect": "green",
+      "reason": "A review reuses non-head PR facts while checking the live head.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,71 @@
+# green-command@1 (src/kit/grid/green-command.ts): HQ holds the whole of green. The values in use stand in the ops-value ledger; here are the starts and the
+# rules (docs: GREEN-COMMAND, decided by the CEO 12-24). Width bounds the chunk count of the command's own step.
+width: 1                    # 0 = the stop switch: no new chunk, running ones end
+steps:                      # sample = cells the door must have judged before the next step opens
+  '1': { chunks: 1, cells: 5, sample: 5, captain_share: 0.25, all_share: 0.5 }
+  '2': { chunks: 1, cells: 20, sample: 20, captain_share: 0.25, all_share: 0.5 }
+  '3': { chunks: 3, cells: 20, sample: 40, captain_share: 0.25, all_share: 0.6 }
+  '4': { chunks: 8, cells: 20, sample: 100, captain_share: 0.12, all_share: 0.75 }
+  '5': { chunks: 16, cells: 20, sample: 100, captain_share: 0.06, all_share: 0.9 }
+share: 0.9                  # stamped of (stamped + false + given up by the door for a reason of the cell)
+hq_load: 70                 # above it no new chunk
+hour_usd: 25
+day_usd: 300
+door_concurrency: 2         # doors of one chunk, each on its own server. Source: a5933 12-24, more than two on a server hold each other up
+door_attempts: 3
+door_min: 60                # a door measured 20 cells in 50 minutes at most
+door_cells: 10
+captains: []                # branches whose cells are lent to captains. Empty since 12-25: a cell is proven whole by its scene (prove, read), not line by line
+prove_cells: 20             # cells of one proving door on one server, no brain · never more than the cells of the step
+prove_hq_load: 120          # above it no new proving door. A door costs HQ one connection and one short command for each cell; the runs are on the server. Source: 12-25, HQ stood at 93 to 98 all day and no door ever opened
+prove_cell_min: 15          # one cell ends within it (eln sim prove-cell); a door gets so much for each of its cells …
+prove_door_min: 120         # … but never more than this
+prove_host_rest_min: 10     # a checkout that could not receive main gives its seat back for minutes, not a whole door
+readers: 0                  # readings at the same time at HQ, by the Codex subscription · 0 = another program of ours reads until `eln sim verify-cell` is here
+read_min: 30
+verify_attempts: 3          # another server each time, then the cell waits for a person with its cause
+aside_hours: 24             # a cell set aside is looked at again after so long, or when its promise changes
+# Holds that wait for a measurement, by the words of their reason: the cell is counted where it stands and not as «a person decides». The signature stays held:
+# the judge reads the hold itself. A reason that also names money, customers, a real device, secrets or deletion stays with a person.
+holds_measure:
+  - No green signature without an undo record
+  - undo records of the hourly re-seal batch may not sign before they are read again
+  - The judge reads the undo records for the first time
+  - put back at the first wrong signature
+  - until its scene goes red without the fix for each new row
+  - 세 칸 이상에 복사된 칸이다
+  - 장면이 두 줄을 실제로 밟고 되돌리면 빨강이 될 때까지 서명하지 않는다
+stock_low: 100              # fewer cells than this wait to be measured: most places prepare · source: the CEO's plan 12-25, 86 cells an hour go into 50 green ones
+stock_high: 400             # more than this: most places measure
+prepare_places: 2           # preparing bundles at the same time, at most. As many as HQ asks readers at once (fleet-conductor.yaml#grid.reader_questions_at_once): more would only wait
+prepare_cells: 10           # cells of one bundle, all of one organ
+prepare_turns: 3            # turns that brought nothing, then the cell waits for a person with its cause
+prepare_min: 120            # a bundle ends within it
+prepare_result_min: 720     # after a verdict something about the cell changes within it
+break_proposals_hour: 40    # at most this many ordinary reader proposals in an hour; source: DIRECTOR 12-27
+prepare_others: [ close, implement, measure, sign-wait ]   # next steps that somebody outside of green-prepare does: the repair cells of main close by themselves, the roster, the proving doors, the judge
+# A row with one of these words asks for a real device or for a figure after an install; without a scene on main its rows are split first.
+prepare_live: [ real device, 실기기, '실제 (앱|기기|화면|PC|Windows|Mac)', 'on (a|the) (real|actual) ', '\bWindows\b', macOS, iPhone, Android, 'after (the )?(install|release)', 설치 뒤, 발행 뒤, '\blive run' ]
+# green-triage@1 (src/kit/grid/green-triage.ts · the CEO's plan 12-25, GREEN-TRIAGE-DEPTHS): what one yellow cell needs. Who goes on after each verdict:
+triage_bodies: { again: green-verify, method: green-hands, words: green-hands, scene: green-hands, rebuild: green-hands, split: green-hands, merge: DIRECTOR, close: DIRECTOR, person: DIRECTOR }
+triage_dodge: 0.3           # a brain with a larger share of refused answers is not asked …
+triage_dodge_looks: 10      # … after so many looks
+triage_second_every: 20     # one card of so many is judged again by another company
+triage_differ: 0.15         # a larger share of other verdicts stops new bundles …
+triage_differ_reads: 7      # … after so many second readings
+triage_wait_min: 15         # a look waits so long for a free brain, then the cell comes later
+# Money, secrets, rights, deletion, customers and the words of the CEO: closing or merging such a cell goes to DIRECTOR.
+triage_sensitive: [ 돈, 회원, member, retention, cleanup, 결제, 크레딧, 요금, 비용, 예산, 고객, 비밀, 열쇠, '키 값', 토큰, 삭제, 지우, 지운, 보안, 권한, 금고, 로그인, 대표, '\bCEO\b', credit, paid, pay, billing, spend, price, budget, secret, token, vault, credential, delet, remov, customer, 'client pc', security, permission, money, login, oauth, encrypt ]
+triage_steps: [ '^\s*build (the |a |its )?sim device' ]   # a core line that is a step of the work and not a promise
+# green-hands@1 (src/kit/grid/green-hands.ts · DIRECTOR 12-25): the cards with the body green-hands become goals of the fleet.
+hands_goals: 24             # goals at the same time · 0 = no new one. The fleet runs about 40 bodies; goals that measure cells get at most half of its new work (fleet-conductor.yaml#board.measure_share)
+hands_round: 4              # new goals in one round of five minutes
+hands_cells: 10             # cells of one goal that only writes words
+hands_shared: 5             # more cells than this point at one file: one goal repairs the shared part
+hands_goal_min: 120         # a body has so long
+hands_door_min: 45          # asking a goal, or bringing texts onto the board, ends within it
+hands_land_hours: 48        # a pull request lands within it, or its cells go back with the cause
+hands_read_first: 20        # the first new texts are read by DIRECTOR (folder loop-agents/grid/green-hands/texts, before and after) …
+hands_read: 0               # … and so many he has read. From hands_read_first on, texts go on when another company says that they promise no less
+plan_min: 15                # an older plan starts nothing
+prs_min: 60                 # an older list of open pull requests is not known

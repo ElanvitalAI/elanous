@@ -27,6 +27,8 @@ test('tree job CLI submits, runs and collects PR facts in an isolated universe',
     };
     const git = (...argv: string[]) => run(['git', ...argv], repo);
     git('init', '-q');
+    // PR facts requires a GitHub repository identity even when transport is stubbed.
+    git('remote', 'add', 'upstream', 'https://github.com/fixture-owner/fixture-repo.git');
     git('config', 'user.name', 'PR facts fixture');
     git('config', 'user.email', 'fixture@example.invalid');
     git('commit', '-qm', 'Base', '--allow-empty');

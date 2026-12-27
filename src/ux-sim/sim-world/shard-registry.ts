@@ -10,7 +10,7 @@
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { discoverSimWorldIds } from './world-registry.js';
+import { diskPackFiles, discoverSimWorldIds, type PackFiles } from './world-registry.js';
 import { parseSimWorldExpectTable } from './expect.js';
 import type { SimWorldExpectEntry, SimWorldExpectTable, SimWorldPack, SimWorldPackId } from './types.js';
 
@@ -63,29 +63,45 @@ export function discoverShardPackScenarios(
     readonly repoRoot?: string;
     readonly existingIds?: ReadonlySet<string>;
     readonly onScene?: (id: string, source: string, module: string) => void;
+    readonly files?: PackFiles;
+    /** With it, a broken expect file or a scene that two files name is reported and only that scene is left out. */
+    readonly onProblem?: (problem: { id: string; files: readonly string[]; message: string }) => void;
   } = {},
 ): SimWorldPackScenarioEntry[] {
   const expectShardDir = join(packRoot, 'expect', world);
-  if (!existsSync(expectShardDir)) return [];
+  const files = opts.files ?? diskPackFiles;
+  if (!files.exists(expectShardDir)) return [];
   const repoRoot = opts.repoRoot ?? resolve(packRoot, '../../..');
   const seen = new Set(opts.existingIds ?? []);
   const discovered: SimWorldPackScenarioEntry[] = [];
 
-  const shardFiles = readdirSync(expectShardDir)
+  const shardFiles = files.list(expectShardDir)
     .filter(name => name.endsWith('.json'))
     .sort();
 
-  // The registered worlds are stable during this synchronous scan.
-  const knownWorlds = discoverSimWorldIds();
+  // Worlds of this tree, not of the checkout the process was started in: a fixture names its own.
+  const knownWorlds = discoverSimWorldIds(packRoot, files);
+  const claimed = new Map<string, string>();
   for (const fileName of shardFiles) {
     const slug = fileName.slice(0, -'.json'.length);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slug)) continue;
     const relModule = `src/ux-sim/sim-world/${world}/${slug}.ts`;
     const absModule = join(repoRoot, relModule);
-    if (!existsSync(absModule)) continue;
+    if (!files.exists(absModule)) continue;
 
     const shardPath = join(expectShardDir, fileName);
-    const table = parseSimWorldExpectTable(readFileSync(shardPath, 'utf8'), { knownWorlds });
+    // A scene file that is there but cannot be read is named. Leaving it out would register the scene as absent.
+    let table: ReturnType<typeof parseSimWorldExpectTable>;
+    try {
+      let text: string;
+      try { text = files.read(shardPath); }
+      catch (error) { throw new Error(`scene file cannot be read: ${shardPath}: ${error instanceof Error ? error.message : String(error)}`); }
+      table = parseSimWorldExpectTable(text, { knownWorlds });
+    } catch (error) {
+      if (!opts.onProblem) throw error;
+      opts.onProblem({ id: slug.toUpperCase(), files: [shardPath], message: `scene file is broken: ${shardPath}: ${error instanceof Error ? error.message : String(error)}` });
+      continue;
+    }
     const scenarioIds = new Set<string>();
     for (const key of Object.keys(table.entries)) {
       if (!key.startsWith(`${world}/`)) continue;
@@ -93,6 +109,15 @@ export function discoverShardPackScenarios(
       if (/^[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(rawId)) scenarioIds.add(rawId);
     }
     for (const id of [...scenarioIds].sort()) {
+      const prior = claimed.get(id);
+      // Two files that name one scene: both paths, in file order, never a silent keep of the first.
+      if (prior && prior.toLowerCase() !== shardPath.toLowerCase()) {
+        const both = [prior, shardPath].sort(), message = `scene ${id} is named by ${both.join(' and ')}`;
+        if (!opts.onProblem) throw new Error(message);
+        opts.onProblem({ id, files: both, message });
+        continue;
+      }
+      claimed.set(id, shardPath);
       if (seen.has(id)) continue;
       seen.add(id);
       discovered.push({ id, module: relModule });

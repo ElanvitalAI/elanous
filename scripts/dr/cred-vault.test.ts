@@ -1,3 +1,4 @@
+import { readGraphFile } from '../../src/graph-v2/graph-document.js';
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -580,7 +581,7 @@ describe.skipIf(!tools)('POST-LAND-CORE-45959 30-minute sync is wired to the tri
   });
 
   function fire(extra: Record<string, string> = {}, args = '') {
-    const g = parseYaml(readFileSync(join(ROOT, 'graphs/triggers/cred-vault-sync.yaml'), 'utf8')) as { entry_node: string; nodes: { node_id: string; recipe?: string }[] };
+    const g = readGraphFile(join(ROOT, 'graphs/triggers/cred-vault-sync.yaml')) as { entry_node: string; nodes: { node_id: string; recipe?: string }[] };
     const recipe = g.nodes.find((n) => n.node_id === g.entry_node)!.recipe!.replace(/^cmd:/, '');
     const recipes = parseYaml(readFileSync(join(ROOT, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
     const r = spawnSync('bash', ['-c', `${recipes[recipe]!.command} ${args}`], {

@@ -1,4 +1,5 @@
 import { rememberConversationAttachments } from '../browser-shared/browser-file-authority.js';
+import { preserveFinalSupplement } from '../core-turn/final-supplement.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 // UI-Core arc Phase U3b Step 2 — ACP server ↔ runCoreTurn bridge.
 //
@@ -57,7 +58,8 @@ import { resolveModelContextWindow } from '../models/context-window.js';
 import type { AcpServerOptions, AcpTurnContext } from './server.js';
 import { acpToolDenialResult, type AcpToolApprovalResult } from './tool-approval.js';
 import { isPaidStudioTool } from '../kit/studio-mcp/paid-policy.js';
-import { withMcpCallApproval } from '../mcp/call-approval.js';
+import { mcpToolAsk } from '../mcp/tool-asks.js';
+import { withMcpCallApproval, withoutPerson } from '../mcp/call-approval.js';
 import { readOriginSessionMeta } from './origin-session-meta.js';
 import { isFactQuestion } from './fact-question.js';
 import { resolveSessionSurfaceProfile } from '../session-runtime/index.js';
@@ -206,21 +208,23 @@ export function acpApprovalGatedDispatch(
   if (interactive) rememberConversationAttachments(turnCtx.sessionId, turnCtx.promptBlocks ?? []);
   return async (name, args, dispatchCtx) => {
     const paid = isPaidStudioTool(name);
-    const approveTool = turnCtx.approveTool ?? (paid ? turnCtx.approvePaidTool : undefined);
+    // A tool nobody allowed yet is asked about here instead of being refused without a word. Work nobody sits in front of keeps the refusal.
+    const mcpAsk = interactive && !paid ? mcpToolAsk(name) : undefined;
+    const approveTool = turnCtx.approveTool ?? (paid || mcpAsk ? turnCtx.approvePaidTool : undefined);
     if (signal.aborted || turnCtx.isAborted()) return acpToolDenialResult(name, 'cancelled');
     const callId = dispatchCtx?.callId ?? crypto.randomUUID();
     const approval: AcpToolApprovalResult = approveTool
-      ? await approveTool({ toolCallId: callId, toolName: name, toolArgs: args })
+      ? await approveTool({ toolCallId: callId, toolName: name, toolArgs: args, ...(mcpAsk ? { mcpAsk } : {}) })
       : { allowed: true };
     if (!approval.allowed) return acpToolDenialResult(name, approval.reason);
     if (signal.aborted || turnCtx.isAborted()) return acpToolDenialResult(name, 'cancelled');
-    const dispatch = () => paid && approveTool
+    const dispatch = () => (paid || mcpAsk) && approveTool
       ? withMcpCallApproval(name, callId, () => dispatchTool(name, args, dispatchCtx))
-      : dispatchTool(name, args, dispatchCtx);
+      : interactive ? dispatchTool(name, args, dispatchCtx) : withoutPerson(() => dispatchTool(name, args, dispatchCtx));
     if (typeof turnCtx.requestApproval !== 'function') return dispatch();
     const { browserChatApproval } = await import('../browser-shared/browser-chat-approval.js');
     return browserChatApproval.run({ request: turnCtx.requestApproval, signal, stopped: () => turnCtx.isAborted(),
-      session: turnCtx.sessionId, interactive }, dispatch);
+      session: turnCtx.sessionId, interactive, userText: turnCtx.userText }, dispatch);
   };
 }
 
@@ -661,6 +665,7 @@ export function bridgeCoreTurnToAcp(
         ...(originSessionId ? { originSessionId } : {}),
         ...(turnCtx.userText ? { userText: turnCtx.userText } : {}),
         ...((origin) => origin ? { turnOrigin: origin } : {})(coreTurnOriginOfInputSource(readInputSourceMeta(turnCtx.promptMeta as Record<string, unknown> | undefined)?.kind)),
+        ...(harness ? {} : { personReads: true }), // a turn that says it was scheduled is left out by its origin
         surfaceProfile,
         messages: turnMessages,
         tools,
@@ -738,6 +743,9 @@ export function bridgeCoreTurnToAcp(
           onResolvedProvider: (provider, model) => { resolvedRoute = { provider, model }; lastResolvedProvider = provider; },
           // 턴 모델(라우팅 결과)을 실어 보낸다 — 대시보드 턴 지표가 설정 모델로 ctx·단가를 잡지 않게.
           //   ⭐ 폴백이면 «넘어간» 모델·공급자를 싣는다(TUI-MODEL-BADGE-ACTUAL · 완료 배지가 읽는다 · 상태줄·/model 은 후속 TUI-MODEL-BADGE-SOURCE).
+          onContextWindow: ({ used, size, breakdown }) => {
+            void turnCtx.pushSessionUpdate({ sessionUpdate: 'usage_update', used, size, ...(breakdown ? { breakdown } : {}) });
+          },
           onUsage: (usage) => {
             void turnCtx.pushUsage({
               ...usage,
@@ -782,19 +790,22 @@ export function bridgeCoreTurnToAcp(
             // re-emit would cause the "displayed then deleted then
             // re-displayed" flicker the user reported.
             const finalAssistantText = extractLastAssistantText(newMessages);
+            // The notes go first: a follow-up question put behind them would keep them in the saved answer.
+            const answerMessages = preserveFinalSupplement(newMessages, finalSupplement);
+            const answerText = extractLastAssistantText(answerMessages);
             const budgetReached = factQuestion && maxToolTurns !== undefined
               && maxToolTurns > 0 && toolCallCount >= maxToolTurns;
             const followup = '더 찾아볼까요?';
-            const needsFollowup = budgetReached && finalAssistantText !== null
-              && finalAssistantText.trim().length > 0
-              && !finalAssistantText.trimEnd().endsWith(followup);
+            const needsFollowup = budgetReached && answerText !== null
+              && answerText.trim().length > 0
+              && !answerText.trimEnd().endsWith(followup);
             let lastAssistantIndex = -1;
             for (let i = newMessages.length - 1; i >= 0; i--) {
               if (newMessages[i]?.role === 'assistant') { lastAssistantIndex = i; break; }
             }
             const followupSuffix = `\n${followup}`;
             const completedMessages: LLMMessage[] = needsFollowup
-              ? newMessages.map((message, index) => {
+              ? answerMessages.map((message, index) => {
                 if (index !== lastAssistantIndex) return message;
                 if (typeof message.content === 'string') {
                   return { ...message, content: message.content + followupSuffix };
@@ -813,7 +824,7 @@ export function bridgeCoreTurnToAcp(
                 }
                 return message;
               })
-              : newMessages;
+              : answerMessages;
             const visibleFinalText = needsFollowup ? extractLastAssistantText(completedMessages) : finalAssistantText;
             const originalFinalStreamed = needsFollowup && finalAssistantText !== null
               && streamedTextSum.endsWith(finalAssistantText);
@@ -831,7 +842,7 @@ export function bridgeCoreTurnToAcp(
                 || (goalRepeatStrippedFinalText !== null && goalRepeatStrippedFinalText.length > 0
                   && streamedTextSum.endsWith(goalRepeatStrippedFinalText)));
             // ⭐ 최종 답 = 모델 답 ⊕ 런타임 검증 보충이면 사용자에겐 «모델 답»만 보인다 — 보충은 로그로(#25).
-            //   대화 이력(completedMessages)엔 그대로 남아 다음 턴 맥락은 바뀌지 않는다.
+            //   저장되는 답도 «모델 답»만이다 — 대화를 다시 열면 이력이 그대로 그려진다. 도구 호출·결과는 이력에 남는다.
             const supplement = finalSupplement !== null && finalAssistantText === finalSupplement.finalText
               ? finalSupplement
               : null;

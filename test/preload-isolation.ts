@@ -22,14 +22,13 @@
 // (scripts/ci-isolation-hardcode-gate.ts) 위반이자 격리의 정반대이므로 금지.
 import './birth-env.js';
 import { homedir, tmpdir } from 'node:os';
-import { join, sep } from 'node:path';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { delimiter, join, sep } from 'node:path';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { GIT_LOCATION_ENV_KEYS } from '../scripts/lib/deterministic-env.js';
 import { watchTestMemory } from '../scripts/lib/test-memory.js';
 import { removeAtEnd } from './remove-at-end.js';
 import { logPreloadEvent } from './preload-debug.js';
 import { normRoot, prodInstanceRoot, TEST_USER_HOME_ENV, TEST_USER_HOME_PID_ENV } from '../src/instance/resolve.js';
-import { evaluateHqTestDoor } from '../scripts/lib/hq-test-door.js';
 
 // ⛔ ENV-PREFIX-SCRUB (R4 · 10-16) — the runner's Pod identity, the cluster's service env and the harness markers are
 // ambient «who/where am I» signals, not test inputs. A name list leaked whenever a new name appeared (gate Pod:
@@ -40,29 +39,80 @@ import { evaluateHqTestDoor } from '../scripts/lib/hq-test-door.js';
 //   preload event is queued here and flushed at the end, after isolation.
 // Mission workers can inherit a temp directory inside the operating ledger tree.
 // Keep the production write guard closed and put test fixtures in the checkout.
-const temp = normRoot(tmpdir());
-if (temp === prodInstanceRoot() || temp.startsWith(prodInstanceRoot() + sep)) {
-  const base = join(import.meta.dir, '..', '.elanous-test');
-  mkdirSync(base, { recursive: true });
-  const scratch = mkdtempSync(join(base, 'tmp-'));
-  removeAtEnd(scratch);
+// TESTS-TAKE-THEIR-FOLDERS-WITH-THEM: isolate every bun test process in one `elt-<pid>-<random>` folder under the
+// start temp folder (or `/tmp` when the start path is too long for Unix sockets) and remove that exact folder on exit.
+const ELT_PREFIX = 'elt-';
+const ELT_PATTERN = /^elt-(\d+)-/u;
+const ELT_STALE_MS = 3_600_000;
+const ELT_STARTUP_SWEEP_CAP = 20;
+const ELT_SOCKET_SAFE_MAX_DIR_LEN = 40;
+
+const isProcessGone = (pid: number): boolean => {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+};
+
+const sweepStaleEltFolders = (parentDir: string): void => {
+  let entries: string[];
+  try { entries = readdirSync(parentDir); } catch { return; }
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const now = Date.now();
+  let removed = 0;
+  for (const name of entries) {
+    if (removed >= ELT_STARTUP_SWEEP_CAP) break;
+    const match = ELT_PATTERN.exec(name);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!isProcessGone(pid)) continue;
+    const fullPath = join(parentDir, name);
+    try {
+      const st = lstatSync(fullPath);
+      if (!st.isDirectory()) continue;
+      if (myUid !== null && st.uid !== myUid) continue;
+      if (now - st.mtimeMs <= ELT_STALE_MS) continue;
+      // If the folder itself cannot be read (e.g. chmod 000), leave it alone.
+      readdirSync(fullPath);
+      rmSync(fullPath, { recursive: true, force: true });
+      removed++;
+    } catch {
+      // Unreadable or unremovable folder stays.
+    }
+  }
+};
+
+const startTemp = normRoot(tmpdir());
+const insideProdRoot = startTemp === prodInstanceRoot() || startTemp.startsWith(prodInstanceRoot() + sep);
+const eltParent = insideProdRoot
+  ? (() => {
+      const base = join(import.meta.dir, '..', '.elanous-test');
+      mkdirSync(base, { recursive: true });
+      return base;
+    })()
+  : (process.platform !== 'win32' && startTemp.length > ELT_SOCKET_SAFE_MAX_DIR_LEN ? '/tmp' : startTemp);
+
+sweepStaleEltFolders(eltParent);
+
+const testProcessTmp = mkdtempSync(join(eltParent, `${ELT_PREFIX}${process.pid}-`));
+if (insideProdRoot) {
   // The checkout root package.json sets "type": "module"; shadow it here so extensionless
   // #!/usr/bin/env node test shims using require() behave the same as under /tmp.
-  writeFileSync(join(scratch, 'package.json'), '{}\n');
-  process.env.TMPDIR = scratch;
+  writeFileSync(join(testProcessTmp, 'package.json'), '{}\n');
+  const base = eltParent;
+  // Keep git discovery inside temp fixtures from walking up into the checkout repository.
+  process.env.GIT_CEILING_DIRECTORIES = [process.env.GIT_CEILING_DIRECTORIES, base].filter(Boolean).join(delimiter);
+}
+process.env.TMPDIR = testProcessTmp;
+if (process.env.KEEP_TEST_TMP !== '1') {
+  removeAtEnd(testProcessTmp);
 }
 
 const pendingEvents: Array<[string, unknown]> = [];
-
-const hqDoor = evaluateHqTestDoor({ kind: 'bun-test', argv: process.argv.slice(1), cwd: process.cwd(), env: process.env });
-if (!hqDoor.allow) {
-  process.stderr.write(`${hqDoor.message}\n`);
-  process.exit(hqDoor.exitCode);
-}
-if (hqDoor.reason !== null) {
-  process.stderr.write(`[hq-test-door] remote test execution unavailable (${hqDoor.reason}); running locally on headquarters host ${hqDoor.host}\n`);
-  pendingEvents.push(['hq-test-door-remote-unavailable', { host: hqDoor.host, reason: hqDoor.reason, candidates: hqDoor.candidates }]);
-}
+const hqDoorEnv = { ...process.env };
 
 // A test that grows without end takes its host down; the watcher lives outside this process (scripts/lib/test-memory.ts).
 // A watcher that cannot measure is said once and the run goes on: one broken tool must not turn every test of a host red.
@@ -167,6 +217,18 @@ if (inheritedHarnessRun || inheritedOperatingRoot || !inheritedStateDir) {
   // 영향 넓음). fail-soft: 정리 실패가 테스트를 깨지 않게 try/catch. 하니스 정체성을
   // 물려받은 시험은 부모 상태를 덮어쓰지 않고 새 디렉터리를 정리한다.
   removeAtEnd(isolated);
+}
+
+// The door may log or resolve identity, so it must run after the state root is isolated.
+const { evaluateHqTestDoor } = await import('../scripts/lib/hq-test-door.js');
+const hqDoor = evaluateHqTestDoor({ kind: 'bun-test', argv: process.argv.slice(1), cwd: process.cwd(), env: hqDoorEnv });
+if (!hqDoor.allow) {
+  process.stderr.write(`${hqDoor.message}\n`);
+  process.exit(hqDoor.exitCode);
+}
+if (hqDoor.reason !== null) {
+  process.stderr.write(`[hq-test-door] remote test execution unavailable (${hqDoor.reason}); running locally on headquarters host ${hqDoor.host}\n`);
+  pendingEvents.push(['hq-test-door-remote-unavailable', { host: hqDoor.host, reason: hqDoor.reason, candidates: hqDoor.candidates }]);
 }
 
 // 실행 루프 관문(dispatchTask · #21964) — `runDevPipeline` 의 기본 관문은 예산·기억 조회를 실제로 돌려

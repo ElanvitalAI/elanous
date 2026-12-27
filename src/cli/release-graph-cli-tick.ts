@@ -12,7 +12,7 @@ import { claimScheduledGraphAction } from '../release-loop/scheduled-graph-claim
 import { utcIso } from '../release-loop/release-schedule.js';
 import { dispatchScheduledGraph } from '../release-loop/scheduled-graph-dispatch.js';
 import {
-  createRun, hasWouldRunSteps, listRuns, loadRun, partitionReleaseRuns, readLedger,
+  createRun, hasPendingRehearsalNotices, hasWouldRunSteps, listRuns, loadRun, partitionReleaseRuns, readLedger,
   releaseRunnableSince, tickRelease, type ExecDeps, type RunState,
 } from '../release-loop/release-graph-exec.js';
 import { releaseSignalOf, stageSignals } from '../kit/stage-slots/index.js';
@@ -144,9 +144,9 @@ export async function scheduleGraphTick(input: {
     if (left > 0 && left <= opsNumber('release-cadence.yaml#primary.cut_look_ahead_minutes', stateRoot) * 60_000) {
       try {
         await claimScheduledGraphAction({ path: claimPath, version, cutAt, phase: 'cut-look', run: async () => {
-          const from = d.cutCommit!(now);
+          const from = d.cutCommit!(now, version);
           d.post('OP', 'wait' in from ? 'alert' : 'info', 'wait' in from ? `🔴 release graph ${version}: with main as it is, the cut at ${cutAt} would wait: ${from.wait}`
-            : `release graph ${version}: the cut at ${cutAt} would take ${from.sha.slice(0, 12)}, ${from.behind} commits behind main. Its web screen and desktop program build.`);
+            : `release graph ${version}: the cut at ${cutAt} would take ${from.sha.slice(0, 12)}, ${from.behind} commits behind main. Its web screen and desktop program build.${from.named ? ` ${from.named.by} named it.` : ''}${from.passedOver ? ` Not the one that was named: ${from.passedOver}.` : ''}`);
         } });
       } catch (error) { d.post('OP', 'alert', `🔴 release graph ${version}: the look before the cut failed: ${String(error).slice(0, 200)}`); }
     }
@@ -202,7 +202,7 @@ export function registerGraphTick(
           // A finished run keeps ticking until publish + 4h so REL's later hand steps still land in the comparison table.
           if (!s) continue;
           const promotesShadow = vd.mode(s.version, s) === 'live' && hasWouldRunSteps(s);
-          if (s.done && !promotesShadow && vd.now().getTime() > Date.parse(s.clock.publishAt) + 4 * 3600_000) continue;
+          if (s.done && !promotesShadow && !hasPendingRehearsalNotices(stateRoot, v) && vd.now().getTime() > Date.parse(s.clock.publishAt) + 4 * 3600_000) continue;
           activeEntries.push({ version: v, state: s });
         }
         const liveMode = !o.at && config?.mode === 'live';

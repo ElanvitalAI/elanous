@@ -60,9 +60,9 @@ export async function prepareUploadAction(cdp: Cdp, args: { selector?: unknown; 
   if (bytes > browserFilesPolicy.maxBytes) throw new BrowserActionError('refused', 'Upload size limit exceeded.');
   if (args.mode === 'drop') return guarded(await prepareDrop(cdp, target.selector, checked.path, bytes, identity));
   if (args.mode !== undefined && args.mode !== 'auto') throw new BrowserActionError('bad-request', 'Unknown upload mode.');
-  await cdp('DOM.getDocument', {});
-  let nodeId: number;
-  try { nodeId = await relatedFileInput(cdp, target.selector); }
+  // A node id dies with the next DOM.getDocument (a snapshot while the card is open); the backend id lives as long as the input.
+  let backendNodeId: number;
+  try { backendNodeId = await relatedFileInput(cdp, target.selector); }
   catch (error) {
     if (!hooks || !(error instanceof BrowserActionError) || !error.message.startsWith('Selector is not a file input.')) throw error;
     return guarded(await prepareChooser(cdp, target.selector, checked.path, bytes, hooks, identity));
@@ -70,7 +70,9 @@ export async function prepareUploadAction(cdp: Cdp, args: { selector?: unknown; 
   return { path: checked.path, bytes, async run() {
     if (!sameFile(identity)) throw new BrowserActionError('refused', 'The attached file changed. Ask again.');
     await fresh();
-    await cdp('DOM.setFileInputFiles', { nodeId, files: [checked.path] });
+    // A backend id also names an input that left the page. Look again: only the input the card was raised for gets the file.
+    if (await relatedFileInput(cdp, target.selector).catch(() => 0) !== backendNodeId) throw new BrowserActionError('refused', 'The page changed while the question was open. No file was given.');
+    await cdp('DOM.setFileInputFiles', { backendNodeId, files: [checked.path] });
     return { uploaded: checked.path, bytes };
   } };
 }
@@ -88,17 +90,15 @@ export async function relatedFileInput(cdp: Cdp, selector: string): Promise<numb
       throw new BrowserActionError('refused', String((detail.result as { value?: unknown })?.value ?? 'Selector is not a file input.'));
     }
     const described = await cdp('DOM.describeNode', { objectId: value.objectId });
-    const node = described.node as { nodeName?: string; attributes?: string[] } | undefined;
+    const node = described.node as { backendNodeId?: number; nodeName?: string; attributes?: string[] } | undefined;
     const attrs = node?.attributes ?? [];
     if (node?.nodeName?.toLowerCase() !== 'input' || !attrs.some((v, i) => v.toLowerCase() === 'type' && attrs[i + 1]?.toLowerCase() === 'file')) {
       // Plain diagnostic objects are returned by value in a second read, never treated as a DOM input.
       const detail = await cdp('Runtime.callFunctionOn', { objectId: value.objectId, functionDeclaration: 'function(){return this.error || "Selector is not a file input."}', returnByValue: true });
       throw new BrowserActionError('refused', String((detail.result as { value?: unknown })?.value ?? 'Selector is not a file input.'));
     }
-    const requested = await cdp('DOM.requestNode', { objectId: value.objectId });
-    const id = requested.nodeId as number;
-    if (!id) throw new BrowserActionError('not-found', 'File input was not found.');
-    return id;
+    if (!node.backendNodeId) throw new BrowserActionError('not-found', 'File input was not found.');
+    return node.backendNodeId;
   } finally { await cdp('Runtime.releaseObject', { objectId: value.objectId }).catch(() => {}); }
 }
 export function uploadTargetExpression(selector: string, raw = false): string {
@@ -210,8 +210,7 @@ async function prepareDrop(cdp: Cdp, selector: string, path: string, bytes: numb
         arguments: [{ value: id }], returnByValue: false });
       inputId = (created.result as { objectId?: string } | undefined)?.objectId;
       if (!inputId) throw new BrowserActionError('refused', 'Drop staging failed.');
-      const node = await cdp('DOM.requestNode', { objectId: inputId });
-      await cdp('DOM.setFileInputFiles', { nodeId: node.nodeId, files: [path] });
+      await cdp('DOM.setFileInputFiles', { objectId: inputId, files: [path] });
       const result = await cdp('Runtime.callFunctionOn', { objectId, functionDeclaration: `function(input){const win=this.ownerDocument.defaultView; const data=new win.DataTransfer(); if(input.files.length!==1)throw Error('Expected one approved file'); data.items.add(input.files[0]); for(const name of ['dragenter','dragover','drop'])this.dispatchEvent(new win.DragEvent(name,{bubbles:true,cancelable:true,dataTransfer:data}));}`,
         arguments: [{ objectId: inputId }], returnByValue: true });
       if (result.exceptionDetails) throw new BrowserActionError('refused', 'The page did not accept the dropped file.');

@@ -17,98 +17,92 @@
 # unmeasured · next · heuristic) · judge (review · isolate) · decision rule (route · verdict · human-gate) · decision llm
 # (classify-red) · git (build · land) · gate (check · verify) · subgraph (autopsy@1) · hitl (ask). Every handler =
 # src/land-graph/train/body.ts · numbers = graphs/policies/land-train.yaml ⊕ graphs/land/train-situations.yaml.
-graph_id: land-train
-version: 2
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: land-train
+  version: 2.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 supervisors:
   - ref: 'loop:train-manager@1'
     role: primary
     scope: run
-    authority: [reroute, repair, hitl]
+    authority: [ reroute, repair, hitl ]
     # Prefer a repair without fencing ordinary cars.
     # Resolve the repair by the exact cell ID or the PR linked from main status / conductor.
     params:
       main_ratchet_repair: { kind: main-red, world: ops }
-entry_node: intake
-terminal_nodes: [done, failed]
+entry: intake
+terminal: [ done, failed ]
 nodes:
-  - { node_id: intake, kind: observe, recipe: 'handler:land-train-intake', max_visits: 1 }
-  - { node_id: verify-receipts, kind: gate, recipe: 'handler:land-train-verify-receipts', max_visits: 1 }
-  - { node_id: freshness, kind: gate, recipe: 'handler:land-train-freshness', max_visits: 1 }
-  - { node_id: adapt, kind: agent, recipe: 'handler:land-train-adapt', max_visits: 1 }
-  - { node_id: review, kind: judge, recipe: 'handler:land-train-review', max_visits: 1 }
-  - node_id: route
-    kind: decision
-    recipe: none
+  - { id: intake, type: observe, recipe: 'handler:land-train-intake', max_visits: 1 }
+  - { id: verify-receipts, type: gate, recipe: 'handler:land-train-verify-receipts', max_visits: 1 }
+  - { id: freshness, type: gate, recipe: 'handler:land-train-freshness', max_visits: 1 }
+  - { id: adapt, type: agent, recipe: 'handler:land-train-adapt', max_visits: 1 }
+  - { id: review, type: judge, recipe: 'handler:land-train-review', max_visits: 1 }
+  - id: route
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [compose, idle]
+      choices: [ compose, idle ]
       rules:
         - { when: 'boarding == 0', choice: idle, rationale: 'no GREEN car left to board' }
       default_choice: compose
-  - { node_id: compose, kind: agent, recipe: 'handler:land-train-compose', max_visits: 1 }
-  - { node_id: build, kind: git, recipe: 'handler:land-train-build', max_visits: 128 }
-  - { node_id: check, kind: gate, recipe: 'handler:land-train-check', max_visits: 128 }
-  - node_id: verdict
-    kind: decision
-    recipe: none
+  - { id: compose, type: agent, recipe: 'handler:land-train-compose', max_visits: 1 }
+  - { id: build, type: git, recipe: 'handler:land-train-build', max_visits: 128 }
+  - { id: check, type: gate, recipe: 'handler:land-train-check', max_visits: 128 }
+  - id: verdict
+    type: decision
     max_visits: 128
     decision:
       mode: rule
-      choices: [land, red-evidence, isolate, unmeasured]
+      choices: [ land, red-evidence, isolate, unmeasured ]
       rules:
         - { when: 'verdict == green', choice: land, rationale: 'combined check green — land every car in queue order' }
         - { when: 'verdict == unmeasured', choice: unmeasured, rationale: 'the check never measured the train — not a verdict on any car' }
         - { when: 'cars == 1', choice: red-evidence, rationale: 'red with one car — classify the failure before blaming it' }
       default_choice: isolate
-  - { node_id: mission-window, kind: gate, recipe: 'handler:land-train-mission-window', max_visits: 128 }
-  - { node_id: land, kind: git, recipe: 'handler:land-train-land', max_visits: 128 }
-  - { node_id: isolate, kind: judge, recipe: 'handler:land-train-isolate', max_visits: 128 }
-  - { node_id: red-evidence, kind: observe, recipe: 'handler:land-train-red-evidence', max_visits: 128 }
-  - node_id: classify-red
-    kind: decision
-    recipe: none
+  - { id: land, type: git, recipe: 'handler:land-train-land', max_visits: 128 }
+  - { id: isolate, type: judge, recipe: 'handler:land-train-isolate', max_visits: 128 }
+  - { id: red-evidence, type: observe, recipe: 'handler:land-train-red-evidence', max_visits: 128 }
+  - id: classify-red
+    type: decision
     max_visits: 128
     decision:
       mode: llm
-      choices: [retry, hold, culprit]
+      choices: [ retry, hold, culprit ]
       prompt: >-
-        A land train's combined check (ratchet, tsc, isolation) is red with ONE pull request aboard. Decide whether the red is
-        the car's own failure or a flake. Read red-evidence: signature (failing check lines), named (files the failure names),
-        inside (named files the car changes), outside (named files it does not change), carFiles, hostLoad (1-minute load per
-        core of the check hosts, null = unknown), priorFlaky (earlier flaky holds of this car), priorRefusals, rechecked (it was
-        already re-checked once), hub (the car changes a hub). Choose retry when the failure looks like a timeout, host load or
-        a file outside the car's radius and it was not re-checked yet; culprit when the failure names the car's own files or a
-        type error it introduced; hold when you cannot tell (a hold goes back to the queue, a hub car goes to a person).
-  - { node_id: heuristic, kind: agent, recipe: 'handler:land-train-heuristic', max_visits: 128 }
-  - { node_id: recheck, kind: agent, recipe: 'handler:land-train-recheck', max_visits: 128 }
-  - { node_id: hold, kind: agent, recipe: 'handler:land-train-hold', max_visits: 128 }
-  - { node_id: culprit, kind: agent, recipe: 'handler:land-train-culprit', max_visits: 128 }
-  - node_id: autopsy
-    kind: subgraph
-    recipe: none
+        A land train's combined check (ratchet, tsc, isolation) is red with ONE pull request aboard. Decide whether the red is the car's own failure or a flake. Read red-evidence: signature (failing check lines), named (files the failure names), inside (named files the car changes), outside (named files it does not change), carFiles, hostLoad (1-minute load per core of the check hosts, null = unknown), priorFlaky (earlier flaky holds of this car), priorRefusals, rechecked (it was already re-checked once), hub (the car changes a hub). Choose retry when the failure looks like a timeout, host load or a file outside the car's radius and it was not re-checked yet; culprit when the failure names the car's own files or a type error it introduced; hold when you cannot tell (a hold goes back to the queue, a hub car goes to a person).
+  - { id: heuristic, type: agent, recipe: 'handler:land-train-heuristic', max_visits: 128 }
+  - { id: recheck, type: agent, recipe: 'handler:land-train-recheck', max_visits: 128 }
+  - { id: hold, type: agent, recipe: 'handler:land-train-hold', max_visits: 128 }
+  - { id: culprit, type: agent, recipe: 'handler:land-train-culprit', max_visits: 128 }
+  - id: autopsy
+    type: subgraph
     call: autopsy@1
     max_visits: 128
     budget: { inner_steps: 2 }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - { node_id: lesson, kind: agent, recipe: 'handler:land-train-lesson', max_visits: 128 }
-  - { node_id: unmeasured, kind: agent, recipe: 'handler:land-train-unmeasured', max_visits: 128 }
-  - { node_id: next, kind: agent, recipe: 'handler:land-train-next', max_visits: 512 }
-  - { node_id: verify, kind: gate, recipe: 'handler:land-train-verify', max_visits: 1 }
-  - node_id: human-gate
-    kind: decision
-    recipe: none
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - { id: lesson, type: agent, recipe: 'handler:land-train-lesson', max_visits: 128 }
+  - { id: unmeasured, type: agent, recipe: 'handler:land-train-unmeasured', max_visits: 128 }
+  - { id: next, type: agent, recipe: 'handler:land-train-next', max_visits: 512 }
+  - { id: verify, type: gate, recipe: 'handler:land-train-verify', max_visits: 1 }
+  - id: human-gate
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [done, ask]
+      choices: [ done, ask ]
       rules:
         - { when: 'human == 0', choice: done, rationale: 'no hub car (nor, under security-review mode blocking, a security car) is left unresolved' }
       default_choice: ask
-  - { node_id: ask, kind: hitl, recipe: 'approval:land-train-human', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: idle, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: ask, type: hitl, recipe: 'approval:land-train-human', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: idle, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: intake, on: outcome, map: { ok: freshness, fail: failed } }
   - { from: verify-receipts, on: outcome, map: { ok: adapt, fail: failed } }
@@ -119,8 +113,7 @@ edges:
   - { from: compose, on: outcome, map: { ok: build, fail: failed } }
   - { from: build, on: outcome, map: { ok: check, empty: next, fail: failed } }
   - { from: check, on: outcome, map: { ok: verdict, fail: failed } }
-  - { from: verdict, on: outcome, map: { land: mission-window, red-evidence: red-evidence, isolate: isolate, unmeasured: unmeasured, failed: failed, hitl: failed } }
-  - { from: mission-window, on: outcome, map: { open: land, wait: next, fail: failed } }
+  - { from: verdict, on: outcome, map: { land: land, red-evidence: red-evidence, isolate: isolate, unmeasured: unmeasured, failed: failed, hitl: failed } }
   - { from: land, on: outcome, map: { ok: next, refused: autopsy, fail: failed } }
   - { from: isolate, on: outcome, map: { ok: next, fail: failed } }
   - { from: red-evidence, on: outcome, map: { ok: classify-red, culprit: culprit, stale: next, main-red: next, fail: failed } }

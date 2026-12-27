@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-1425524F440568DE3AC2-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-1425524F440568DE3AC2",
+      "reason": "The recorded note names no test file, so the intake opens no repair. A real test and an unparsed file still do, and removing the name check brings the recorded failure back."
+    }
+  }
+}

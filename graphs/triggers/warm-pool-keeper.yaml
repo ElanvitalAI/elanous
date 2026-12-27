@@ -1,7 +1,12 @@
-graph_id: warm-pool-keeper
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: warm-pool-keeper
+  version: 1.0.0
+  layer: flow
+  purpose: HEAL warm spot pool
+cap: L3
 supervisors:
-  - { ref: 'loop:heal@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:heal@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: HEAL warm spot pool
   root: 수호자
@@ -10,14 +15,14 @@ loop:
   owner: HEAL
   trigger: { cron: '*/3 * * * *' }
   goal: { kind: file-mtime, path: '{seatState}/RES/graph-state/spot-workers/warm.json' }
-  failure: { goal_deadline_min: 20, max_attempts: 1, backoff_sec: [60] }
+  failure: { goal_deadline_min: 20, max_attempts: 1, backoff_sec: [ 60 ] }
   legacy: { kind: marker, path: '{seatState}/OP/tools/.graph-cutover/warm-pool-keeper' }
   cutover_after: 0
-entry_node: reconcile
-terminal_nodes: [done, failed]
+entry: reconcile
+terminal: [ done, failed ]
 nodes:
-  - { node_id: reconcile, kind: agent, recipe: 'cmd:res-spot-warm-keeper', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: reconcile, type: agent, recipe: 'cmd:res-spot-warm-keeper', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: reconcile, on: outcome, map: { ok: done, error: failed } }

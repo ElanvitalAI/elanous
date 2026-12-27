@@ -6,6 +6,7 @@ import { WEBTERM_EXT_METHOD_ALLOWLIST,  runAcpServer, getActiveAcpBroadcaster, g
 import type { FeedbackEnvelope } from '../feedback/envelope.js';
 import type { AcpConnectionHandler, AcpTransportServer } from './transport/index.js';
 import { debug } from '../debug/log.js';
+import { acpApprovalGatedDispatch } from './core-turn-bridge.js';
 
 const feedback = (sessionId: string): FeedbackEnvelope => ({
   envelopeVersion: 1, sessionId, blockId: 'turn-1', kind: 'hud.segment',
@@ -323,4 +324,130 @@ test('plain initialize sees model text and real thought, never feedback; aware p
     debug.setLevel(previousLevel);
     log.mockRestore();
   }
+});
+
+test('one approval permits one tool execution', async () => {
+  const bridge = createInProcessAcpBridge();
+  const abort = new AbortController();
+  let executed = 0;
+  let cards = 0;
+  const server = runAcpServer({
+    shutdownSignal: abort.signal,
+    transportFactory: async (onConnection) => {
+      void onConnection({ readable: bridge.a.readable, writable: bridge.a.writable, peerId: 'one-approval', close: async () => {} });
+      return { kind: 'in-process', address: 'test://one-approval', close: async () => {} };
+    },
+    runTurn: async (turn) => {
+      const dispatch = acpApprovalGatedDispatch(turn, async () => { executed++; return 'ran'; }, new AbortController().signal);
+      await dispatch('Bash', { command: 'example' }, { callId: 'call-1' } as never);
+    },
+  });
+  const client = acp.client({ name: 'test' })
+    .onNotification(acp.methods.client.session.update, () => {})
+    .onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
+      cards++;
+      expect(executed).toBe(0);
+      return { outcome: { outcome: 'selected' as const, optionId: params.options.find((option) => option.kind === 'allow_once')!.optionId } };
+    }).connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
+  try {
+    await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
+    await client.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'run' }] });
+    expect(cards).toBe(1);
+    expect(executed).toBe(1);
+  } finally {
+    client.close();
+    abort.abort();
+    await server;
+  }
+});
+
+async function approvalPeers(timeoutMs = 700) {
+  const abort = new AbortController();
+  const bridges = [createInProcessAcpBridge(), createInProcessAcpBridge(), createInProcessAcpBridge()];
+  const requests: Array<Array<{ params: any; reply: (value: any) => void }>> = [[], [], []];
+  const results: unknown[] = [];
+  const server = runAcpServer({ shutdownSignal: abort.signal, hasSession: () => true,
+    transportFactory: async onConnection => {
+      for (const [i, bridge] of bridges.entries()) void onConnection({ readable: bridge.a.readable, writable: bridge.a.writable,
+        peerId: `approval-peer-${i}`, close: async () => {} });
+      return { kind: 'in-process', address: 'test://approval-peers', close: async () => {} };
+    },
+    runTurn: async turn => { results.push(await turn.approveTool!({ toolCallId: 'waiting', toolName: 'Bash', timeoutMs })); },
+  });
+  const clients = bridges.map((bridge, i) => acp.client({ name: 'test' })
+    .onNotification(acp.methods.client.session.update, () => {})
+    .onRequest(acp.methods.client.session.requestPermission, ({ params }) => new Promise(resolve => { requests[i]!.push({ params, reply: resolve }); }))
+    .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable)));
+  for (const client of clients) await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+  const { sessionId } = await clients[0]!.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
+  const waitFor = async (condition: () => boolean) => {
+    const until = Date.now() + 2000;
+    while (!condition()) { if (Date.now() > until) throw new Error('timed out waiting for approval'); await Bun.sleep(5); }
+  };
+  const load = (index: number) => clients[index]!.agent.request(acp.methods.agent.session.load, { sessionId, cwd: '/tmp', mcpServers: [] });
+  const prompt = () => clients[0]!.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'run' }] }).catch(() => undefined);
+  const answer = (i: number, kind: string) => {
+    const card = requests[i]![0]!;
+    card.reply({ outcome: { outcome: 'selected', optionId: card.params.options.find((o: any) => o.kind === kind).optionId } });
+  };
+  return { abort, bridges, clients, requests, results, waitFor, load, prompt, answer, async close() {
+    abort.abort(); for (const client of clients) client.close(); await server;
+  } };
+}
+
+test('pending approval returns after connection loss with its remaining deadline', async () => {
+  const f = await approvalPeers(700);
+  try {
+    const turn = f.prompt();
+    await f.waitFor(() => f.requests[0]!.length === 1);
+    await Bun.sleep(160);
+    f.clients[0]!.close();
+    await Bun.sleep(30);
+    await f.load(1);
+    await f.waitFor(() => f.requests[1]!.length === 1);
+    expect(f.requests[1]![0]!.params.toolCall.toolCallId).toBe('waiting');
+    expect(f.requests[1]![0]!.params._meta.elanousApprovalTimeoutMs).toBeLessThan(600);
+    expect(f.requests[1]![0]!.params._meta.elanousApprovalTimeoutMs).toBeGreaterThan(0);
+    f.answer(1, 'allow_once');
+    await f.waitFor(() => f.results.length === 1);
+    expect(f.results).toEqual([{ allowed: true }]);
+    await turn;
+  } finally { await f.close(); }
+});
+
+test('unanswered reconnected approval expires as timeout', async () => {
+  const f = await approvalPeers(250);
+  try {
+    void f.prompt(); await f.waitFor(() => f.requests[0]!.length === 1);
+    f.clients[0]!.close(); await Bun.sleep(20); await f.load(1);
+    await f.waitFor(() => f.requests[1]!.length === 1);
+    await f.waitFor(() => f.results.length === 1);
+    expect(f.results).toEqual([{ allowed: false, reason: 'timeout' }]);
+    f.answer(1, 'allow_once'); await Bun.sleep(20);
+    expect(f.results).toEqual([{ allowed: false, reason: 'timeout' }]);
+  } finally { await f.close(); }
+});
+
+test('two screens answering the same approval accept only the first decision', async () => {
+  const f = await approvalPeers();
+  try {
+    await f.load(1); void f.prompt();
+    await f.waitFor(() => f.requests[0]!.length === 1 && f.requests[1]!.length === 1);
+    f.answer(0, 'reject_once'); f.answer(1, 'allow_once');
+    await f.waitFor(() => f.results.length === 1);
+    expect(f.results).toEqual([{ allowed: false, reason: 'rejected' }]);
+    await Bun.sleep(30);
+    expect(f.results).toEqual([{ allowed: false, reason: 'rejected' }]);
+  } finally { await f.close(); }
+});
+
+test('server shutdown refuses an unanswered approval', async () => {
+  const f = await approvalPeers();
+  try {
+    void f.prompt(); await f.waitFor(() => f.requests[0]!.length === 1);
+    f.abort.abort();
+    await f.waitFor(() => f.results.length === 1);
+    expect(f.results).toEqual([{ allowed: false, reason: 'cancelled' }]);
+  } finally { await f.close(); }
 });

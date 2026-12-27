@@ -1,10 +1,11 @@
 // Real inbox close and sweep doors against temporary conductor ledgers.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { conductorDir } from '../../../kit/failure-inbox/close-evidence.js';
-import { closeFailure, failures, recordFailure, sweepFailures } from '../../../kit/failure-inbox/index.js';
+import { bulkCloseFailures, closeFailure, failures, recordFailure, sweepFailures } from '../../../kit/failure-inbox/index.js';
 const now = Date.parse('2026-12-22T05:00:00Z');
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'post-land-49958-')); mkdirSync(conductorDir(root), { recursive: true }); });
@@ -21,10 +22,29 @@ test('close merge retires the goal while holding the conductor lock without re-l
  expect(failures(root).find(x => x.id === other)).toMatchObject({ status: 'closed', proof: `merged-into ${kept}` });
  expect(read().goals[goal('B')].status).toBe('done');
 });
+test('single verified test green closes a failure without retiring its placed recovery goal', async () => {
+ const id = fail('A');
+ write({ batches: {}, pregates: {}, goals: { [goal('A')]: { id: goal('A'), status: 'placed', host: 'host-1', why: `failure-inbox ${id}` } } });
+ const receipt = join(root, 'placed-receipt.json');
+ const main = execFileSync('git', ['rev-parse', 'origin/main'], { encoding: 'utf8' }).trim();
+ writeFileSync(receipt, JSON.stringify({ file: 'test/a.test.ts', main, host: 'sim-host', cases: { 'test/a.test.ts > A': 'pass' } }));
+ await expect(closeFailure(id, 'test green ' + join(root, 'missing.json'), root, now)).rejects.toThrow('Unreadable test receipt');
+ expect(failures(root).find(x => x.id === id)?.closed).toBeUndefined();
+ const bulk = await bulkCloseFailures([id], 'test green ' + receipt, false, root, now);
+ expect(bulk[0]).toMatchObject({ status: 'refused', error: 'Error: Recovery goal still active or owned elsewhere' });
+ const result = await closeFailure(id, 'test green ' + receipt, root, now);
+ expect(result).toMatchObject({ status: 'closed', proof: 'test green ' + receipt });
+ expect(read().goals[goal('A')]).toMatchObject({ status: 'placed', host: 'host-1' });
+ await expect(closeFailure(id, 'test green ' + receipt, root, now)).rejects.toThrow('Recovery goal still active or owned elsewhere');
+ expect(read().goals[goal('A')]).toMatchObject({ status: 'placed', host: 'host-1' });
+});
 test('sweep reaps only idle closed goals, never placed, PR or host work', async () => {
  const ids = ['A','B','C','D'].map(fail);
  write({ batches: {}, pregates: {}, goals: Object.fromEntries(ids.map((id,i) => [goal('ABCD'[i]!), { id: goal('ABCD'[i]!), status: 'verified', why: `failure-inbox ${id}` }])) });
- for (const id of ids) await closeFailure(id, 'test green pregate receipt', root, now);
+ const receipt = join(root, 'test-receipt.json');
+ const main = execFileSync('git', ['rev-parse', 'origin/main'], { encoding: 'utf8' }).trim();
+ writeFileSync(receipt, JSON.stringify({ file: 'test/a.test.ts', main, host: 'sim-host', cases: Object.fromEntries(['A','B','C','D'].map(s => [`test/a.test.ts > ${s}`, 'pass'])) }));
+ for (const id of ids) await closeFailure(id, 'test green ' + receipt, root, now);
  const l = read();
  Object.assign(l.goals[goal('A')], { status: 'verified' });
  Object.assign(l.goals[goal('B')], { status: 'placed' });

@@ -45,7 +45,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(a.state, 'complete');
       assert.equal(b.state, 'complete');
       assert.equal(f.saved[0]?.retries, 1);
-      assert.deepEqual(await retryOfficeRollout('fixture-rollout', f.port), { refused: false, retried: 0, cards: [] });
+      assert.deepEqual(await retryOfficeRollout('fixture-rollout', f.port), { refused: false, retried: 0,
+        cards: [{ kind: 'needs-human', pcHandle: exhausted.handle, reason: 'disconnected' }] });
       return { ok: true };
     },
   },

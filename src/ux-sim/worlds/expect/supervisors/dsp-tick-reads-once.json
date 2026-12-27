@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DSP-TICK-READS-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 DSP-TICK-READS-ONCE",
+      "reason": "DSP tick reads land-graph/ledger.jsonl via incremental index, fed-state/facts.jsonl via windowed/filtered reads, and resource-ledger via memoized room-view, while recheck (fresh=true) sees newly claimed cells and newly landed PRs."
+    }
+  }
+}

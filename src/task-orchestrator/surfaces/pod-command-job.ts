@@ -1275,10 +1275,6 @@ export async function runPodCommand(options: RunPodCommandOptions): Promise<PodC
     ensureLive();
     const ghToken = options.clone ? (options.ghToken ?? defaultGhToken)() : undefined;
     const secret = commandJobSecret({ name, namespace, launch, skills, skillEnvText, ...(grokAuth !== undefined ? { grokAuth } : {}), ...(ghToken !== undefined ? { ghToken } : {}) });
-    if (secret) {
-      const applied = kubectl(['apply', '-f', '-'], JSON.stringify(secret));
-      if (applied.status !== 0) throw new Error(applied.stderr.trim() || 'pod command: Secret 적용 실패');
-    }
     const effectiveCpu = options.cpu ?? rightsizeCpu;
     const manifest = podCommandJobManifest({
       name, namespace, launch, image: imageRef ?? image,
@@ -1297,8 +1293,19 @@ export async function runPodCommand(options: RunPodCommandOptions): Promise<PodC
     jobApplyAttempted = true;
     const applied = kubectl(['apply', '-f', '-'], JSON.stringify(manifest));
     if (applied.status !== 0) {
-      cleanupSecret();
       throw new Error(applied.stderr.trim() || 'pod command: Job 적용 실패');
+    }
+    if (secret) {
+      // The Job comes first and owns the Secret from its first moment (the Pod waits for the mount), so the cluster removes both when
+      // the launcher dies at any point. `create`, not `apply`: a Secret an earlier launch left under this name is refused, never overwritten.
+      // A Secret that cannot be made leaves jobApplied false: the catch below deletes the Job.
+      const read = kubectl(['-n', namespace, 'get', 'job', name, '-o', 'jsonpath={.metadata.uid}']);
+      const uid = read.status === 0 ? read.stdout.trim() : '';
+      const owned = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(uid);
+      if (!owned) log('pod.command-job', 'secret-owner-job-uid-unavailable', { job: name });
+      const sent = kubectl(['create', '-f', '-'], JSON.stringify(owned
+        ? { ...secret, metadata: { ...(secret.metadata as object), ownerReferences: [{ apiVersion: 'batch/v1', kind: 'Job', name, uid }] } } : secret));
+      if (sent.status !== 0) throw new Error(sent.stderr.trim() || 'pod command: Secret 만들기 실패');
     }
     jobApplied = true;
     let state: 'complete' | 'failed' = 'failed';

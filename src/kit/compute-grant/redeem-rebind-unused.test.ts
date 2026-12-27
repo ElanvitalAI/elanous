@@ -103,11 +103,13 @@ test('a key used once is never rebound — through the relay, or straight at the
   expect(await unknown.redeem(2)).toMatchObject(refused);
 });
 
-test('a stopped or returned seat stays closed', async () => {
+test('a seat the sharer stopped stays closed · a seat its PC gave back is that PC\'s again', async () => {
   const stopped = world(); const s = await stopped.redeem(1); stopped.store.revokeSeat(stopped.grant.id, s.seat!);
   expect(await stopped.redeem(2)).toMatchObject(refused);
+  stopped.store.releaseSeat(s.seat!); // the app gives it back afterwards: still withdrawn
+  expect(await stopped.redeem(3)).toMatchObject(refused);
   const returned = world(); const r = await returned.redeem(1); returned.store.releaseSeat(r.seat!);
-  expect(await returned.redeem(2)).toMatchObject(refused);
+  expect(await returned.redeem(2)).toMatchObject({ status: 200, seat: r.seat });
 });
 
 test('a code many people share is never rebound (PCs with the same account name have the same device id)', async () => {
@@ -248,4 +250,17 @@ test('spend the provider reports only after the switch-off comes off the new key
   expect((await w.redeem(2)).status).toBe(200);
   expect(w.live()).toBe(1);
   expect(w.keys[1]!.limitUsd).toBe(1.5);
+});
+
+test('a seat stopped before withdrawals were kept apart counts as withdrawn; one already given back does not', () => {
+  const root = mkdtempSync(join(tmpdir(), 'grant-withdrawn-')); cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'grants.db'), old = new GrantStore(path);
+  const grant = () => old.createGrant({ label: 'P', provider: 'sim-credit', secretRef: 's', budgetMicros: 2e6, perSeatMicros: 2e6, expiresAt: until, allow: [], runsPerHour: 0, concurrent: 0 });
+  const [a, b] = [grant(), grant()].map((g) => { const code = old.share(g.id, 1, null).code, r = old.redeem(code, OWNER, 'PC', key(1)); return { g, code, seat: r.ok ? r.seat.id : '' }; });
+  old.stopSeat(a!.g.id, a!.seat); old.releaseSeat(b!.seat); old.close();
+  const raw = new Database(path); raw.exec('ALTER TABLE compute_grant_seats DROP COLUMN withdrawn_at'); raw.close();
+  const now = new GrantStore(path); cleanup.push(() => now.close());
+  now.releaseSeat(a!.seat);
+  expect(now.redeem(a!.code, OWNER, 'PC', key(2))).toMatchObject({ ok: false, refusal: 'already-redeemed' });
+  expect(now.redeem(b!.code, OWNER, 'PC', key(2))).toMatchObject({ ok: true, seat: { id: b!.seat } });
 });

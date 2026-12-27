@@ -5,7 +5,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
 // #52967: bin/elanous.mjs itself loads own-bun.ts before any command, to move to the copy's own Bun. That one file belongs to the start; the rest of nexus does not.
-const forbidden = /^src\/(?:index\.ts|cli\/(?:doctor-cli|doctor-fix|control-cli|doctor-bundle|doctor-llm-assist)\.ts|(?:dashboard|ui|browser-cdp|fleet|self-implement|graph-runner|core-turn|vault|nexus(?!\/install\/own-bun\.ts$)|llm)\/)/;
+const forbidden = /^src\/(?:index\.ts|cli\/(?:[^/]+-cli|doctor-fix|doctor-bundle|doctor-llm-assist)\.ts|(?:dashboard|ui|browser-cdp|fleet|self-implement|graph-runner|core-turn|vault|nexus(?!\/install\/own-bun\.ts$)|llm|loop-agent|judge-butler|release-loop|task-orchestrator|auto-research|cft|conductor|daemon|discord|telegram|agent)\/)/;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DOCTOR-LIGHT-ENTRY',
@@ -41,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const hits = modules.filter(path => forbidden.test(path) || (path.endsWith('/doctor-remedy.ts') && path !== required));
       ctx.recorder.event('doctor.imports', { args, elapsedMs: Math.round(performance.now() - start), loaded: modules.length, forbidden: hits, status: result.exitCode });
       if (hits.length || !modules.includes(required) || result.exitCode !== status || !output.test(result.stdout + result.stderr)) {
-        return { ok: false, diff: `${args.join(' ')} rc=${result.exitCode} required=${modules.includes(required)} forbidden=${hits.slice(0, 8)} output=${(result.stdout + result.stderr).slice(0, 160)}` };
+        return { ok: false, diff: `${args.join(' ')} expected rc=${status}, required=${required}, forbidden=[]; observed rc=${result.exitCode}, requiredLoaded=${modules.includes(required)}, forbidden=[${hits.slice(0, 8).join(', ')}], output=${(result.stdout + result.stderr).slice(0, 160)}` };
       }
     }
     return { ok: true };

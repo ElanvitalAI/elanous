@@ -1,4 +1,5 @@
 // TC-MAIL-465545: a controlled reproduction, not a recording of the historical host or its missing path.
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { cpSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -31,7 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('missing-policy-reproduction', { code: error?.code, path: error?.path });
       if (error?.code !== 'ENOENT' || error.path !== expected)
         return simWorldFailure(JSON.stringify({ code: error?.code, path: error?.path }), 'detect must propagate the missing policy read and its full installation path');
-      const trigger = parse(readFileSync(join(process.cwd(), 'graphs/triggers/director-catch-watch.yaml'), 'utf8'));
+      const trigger = readGraphFile(join(process.cwd(), 'graphs/triggers/director-catch-watch.yaml'));
       if (trigger.loop.owner !== 'FED-AUDITOR' || trigger.nodes[0].recipe !== 'cmd:director-catch' || trigger.loop.failure.max_attempts !== 1)
         return simWorldFailure(JSON.stringify(trigger), 'watch must be owned by FED-AUDITOR and invoke detect once');
       const health = parse(readFileSync(join(process.cwd(), 'src/loops/trigger-health-owner.policy.yaml'), 'utf8'));

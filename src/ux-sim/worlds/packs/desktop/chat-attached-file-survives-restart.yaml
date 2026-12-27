@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-ATTACHED-FILE-SURVIVES-RESTART
+    module: src/ux-sim/sim-world/desktop/chat-attached-file-survives-restart.ts

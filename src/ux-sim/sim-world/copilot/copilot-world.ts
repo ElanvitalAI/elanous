@@ -47,7 +47,7 @@ export const SIM_GOALS: readonly SimGoal[] = [
       doneWhen: [{ id: 'c1', kind: 'file', path: 'index.html', contains: '<ul' }, { id: 'c2', kind: 'command', argv: ['grep', '-q', 'Lin', 'index.html'], expectExit: 0 }] },
     plan: { parts: [{ id: 'p1', title: 'Team page', kind: 'design', brief: 'Write index.html with a <ul> of every name in team.json.', dependsOn: [], checks: ['c1', 'c2'] }] },
     judge: {},
-    correct: { p1: { 'index.html': '<!doctype html><title>Team</title><ul><li>Ada — lead</li><li>Lin — design</li></ul>\n' } },
+    correct: { p1: { 'index.html': '<!doctype html><html><head><title>Team</title></head><body><h1>Launch team</h1><p>Meet the team behind the launch.</p><ul><li>Ada — lead</li><li>Lin — design</li></ul><p>Contact the team for launch updates.</p></body></html>\n' } },
     flawed: { p1: { 'index.html': '<!doctype html><title>Team</title><ul><li>Ada — lead</li></ul>\n' } },
   },
   {

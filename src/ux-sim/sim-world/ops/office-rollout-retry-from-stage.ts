@@ -41,6 +41,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       let clockMs = Date.parse('2026-12-22T02:00:00Z');
       const now = () => new Date((clockMs += 1000));
 
+      // A device that gives an unknown result must not create a successful receipt.
+      const unknown = await runOfficeRollout({ rolloutId: 'unknown-device', pcIds: ['pc-unknown'],
+        stateRoot: join(simRoot, 'unknown-state'), now,
+        runner: { runStage: () => ({ ok: 'unknown' } as unknown as StageOutcome) } });
+      if (unknown.ledger?.pcs['pc-unknown']?.status !== 'failed'
+        || unknown.ledger.pcs['pc-unknown']?.lastReason !== 'Invalid device stage outcome'
+        || unknown.ledger.pcs['pc-unknown']?.receipts.install !== undefined) {
+        return fail('unknown device outcome must not become a completed stage');
+      }
+
       // ── 1. Done-when + C1 + C2: synthetic partial-failure rollout injected at retry entry ─────────────────────────────────
       {
         const stateRoot = join(simRoot, 'main-state');

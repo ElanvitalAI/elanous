@@ -133,10 +133,10 @@ const da4: SimWorldScenario = {
     const ok = JSON.stringify(anomalies) === JSON.stringify(['SIM-HAND-2 waits on SIM-DEAD-BOX (✋ #7001 · request #7000) — nobody answers SIM-DEAD-BOX (address book) — SIM-DEAD-BOX 자리는 없다 — 영수는 도구가 만든다 · 자원 결정은 SIM-KEEPER 루프'])
       && JSON.stringify(first.opened) === JSON.stringify(['wait:SIM-HAND-2>SIM-DEAD-BOX']) && again.opened.length === 0 && again.escalated.length === 0
       && JSON.stringify(late.escalated) === JSON.stringify(['wait:SIM-HAND-2>SIM-DEAD-BOX'])
-      && JSON.stringify(cases) === JSON.stringify([['wait:SIM-HAND-2>SIM-DEAD-BOX', 'SIM-LEAD', 'escalated']])
+      && JSON.stringify(cases) === JSON.stringify([['wait:SIM-HAND-2>SIM-DEAD-BOX', 'SIM-KEEPER', 'escalated']])
       && JSON.stringify(posts) === JSON.stringify([
-        // WAIT-TARGET-ANSWERS (#40999): the waiter hears whom to ask instead at open, and that its wait returns at the SLA.
-        ['SIM-HAND-2', 'waiting-on-missing-party:wait'], ['SIM-LEAD', 'waiting-on-missing-party:wait'],
+        // WAIT-TARGET-ANSWERS (#40999) · WAITING-MISSING-FORWARD-NOPANE (#42331): the waiter hears whom to ask instead at open, and the address book automation owner owns the case.
+        ['SIM-HAND-2', 'waiting-on-missing-party:wait'], ['SIM-KEEPER', 'waiting-on-missing-party:wait'],
         ['SIM-HAND-2', 'waiting-on-missing-party:wait'], ['SIM-HQ', 'waiting-on-missing-party:wait']]);
     if (ok) return { ok: true };
     return fail('missing party not surfaced', JSON.stringify({ anomalies, first, again, late, cases, posts }));

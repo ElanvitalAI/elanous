@@ -1,7 +1,7 @@
 // HQ-STANDBY-READINESS-GRAPH — the pure readiness judgement · lag alert · drill parse (literal expectations · no ssh).
 import { describe, expect, test } from 'bun:test';
-import { judgeReadiness, runReadinessTick, lagAlertDecision, lastMirrorFragment, lastOkDrillMs, ledgerStamp, parseDrillOutput, parseLedgerStamp } from './standby-readiness.js';
-import { liveReadinessIo, liveStandbyPeer, pickStandbyPeer, readHqReady } from './standby-readiness-live.js';
+import { judgeReadiness, runReadinessTick, lagAlertDecision, lastMirrorFragment, lastOkDrillMs, ledgerStamp, parseDrillOutput, parseLedgerStamp, runDrill, selectStandby, type HqReadinessIo } from './standby-readiness.js';
+import { liveDrillIo, liveReadinessIo, liveStandbyPeer, liveStandbyPeers, pickStandbyPeer, readHqReady, type StandbyPeerSources } from './standby-readiness-live.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -121,6 +121,14 @@ describe('HQ-STANDBY-MIRROR-STALE · live entry (isolated config · ssh mocked)'
       expect(liveStandbyPeer({ env: {}, configDir: join(dir, 'none'), userConfigStandby: () => undefined })).toBeNull();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  test('an empty environment source satisfies the live peer contract', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-peer-contract-'));
+    try {
+      writeFileSync(join(dir, 'federation.yaml'), fed);
+      const sources: StandbyPeerSources = { env: {}, configDir: dir, userConfigStandby: () => undefined };
+      expect(liveStandbyPeer(sources)).toBe('warm-host');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   test('the readiness tick probes the declared peer and writes a numeric stale lag, red, into ready.json', () => {
     const dir = mkdtempSync(join(tmpdir(), 'hq-ready-'));
     try {
@@ -143,6 +151,200 @@ describe('HQ-STANDBY-MIRROR-STALE · live entry (isolated config · ssh mocked)'
       expect(rec?.lagMin).toBe(11807);
       expect(rec?.red).toContain('지연');
       expect(rec?.verdict).toBe('not-ready');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('STANDBY-DRILL-ASKS-THE-ONE-WITH-THE-MIRROR', () => {
+  const twoStandbyFed = 'hq:\n  authorityLocation: hq-host\n  standby:\n    cloud: cloud-sb\n    warm: warm-sb\n';
+
+  test('selectStandby skips no-answer and no-mirror and picks the first with an applied mirror', () => {
+    const probed: string[] = [];
+    const sel = selectStandby(['cloud-sb', 'mid-sb', 'warm-sb'], (p) => {
+      probed.push(p);
+      if (p === 'cloud-sb') return { status: 'no-answer' };
+      if (p === 'mid-sb') return { status: 'no-mirror' };
+      return { status: 'ok', appliedSec: 1_765_500_000 };
+    });
+    expect(probed).toEqual(['cloud-sb', 'mid-sb', 'warm-sb']);
+    expect(sel).toEqual({
+      selected: 'warm-sb',
+      appliedSec: 1_765_500_000,
+      rejected: [
+        { peer: 'cloud-sb', reason: 'no-answer' },
+        { peer: 'mid-sb', reason: 'no-mirror' },
+      ],
+    });
+  });
+
+  test('runReadinessTick rejects first peer ledgers when first is unreachable and second is selected', () => {
+    const io: HqReadinessIo = {
+      peer: 'warm-sb',
+      probeMirrorAppliedSec: () => Math.floor(new Date(2026, 11, 13, 5, 30).getTime() / 1000) - 3 * 60,
+      probeRemote: () => GREEN.remoteProbe,
+      readLedger: () => '20261213-052700\\tt1\\tt1\\tOK\\t1\\t1\\t1\\t1/1\\tpeer=cloud-sb mirror=applied dbs=13/13 lint=0',
+      readDrillLedger: () => '20261213-052700\\tOK\\t1\\t1\\tstandby=cloud-sb mirror_age=3m',
+      readState: () => ({ lagAlertedAtMs: 0 }), writeState: () => {}, writeReady: () => {}, appendLedger: () => {}, mail: () => {},
+      raiseIncident: () => 'opened', resolveIncident: () => 'none',
+    };
+    const tick = runReadinessTick(io, { ...POLICY, incidentOwner: 'OP', incidentSeverity: 'P1' }, new Date(2026, 11, 13, 5, 30));
+    expect(tick.readiness.verdict).toBe('not-ready');
+    expect(tick.readiness.red).toEqual(['무결성', 'lint', '연습']);
+  });
+
+  test('when first standby does not answer and second has mirror, readiness and drill both use and name the second (and drill names both)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-standby-mirror-'));
+    try {
+      writeFileSync(join(dir, 'federation.yaml'), twoStandbyFed);
+      const simScript = join(dir, 'switch-sim.sh');
+      writeFileSync(simScript, '#!/bin/bash\necho sim\n');
+      const now = new Date(2026, 11, 13, 5, 30, 0);
+      const appliedSec = Math.floor(now.getTime() / 1000) - 3 * 60;
+      const drillPromotes: string[] = [];
+      const drillBacks: string[] = [];
+      const drillRows: string[] = [];
+
+      const ssh = (peer: string, script: string, _o: { input?: string; timeoutMs: number }): { status: number | null; stdout: string } => {
+        if (peer === 'cloud-sb') return { status: 255, stdout: '' };
+        if (script.includes('.mirror-applied')) return { status: 0, stdout: `${appliedSec} 20261213-052700\n` };
+        if (script.includes('KEEP=1 bash -s')) {
+          drillPromotes.push(peer);
+          return {
+            status: 0,
+            stdout: `universe=/tmp/hqsim-Ab12\nlease holder ${peer}\n3 msg post+readback rc=0 found=1\n4 checklist status 0.4.30 items=2 green=2\nmirror_age=3m\n`,
+          };
+        }
+        if (script.includes('.backup')) {
+          drillBacks.push(peer);
+          return { status: 0, stdout: '' };
+        }
+        return { status: 0, stdout: 'agy✓ claude✓ codex✓|✓|promote --partial\n' };
+      };
+
+      expect(liveStandbyPeers({ env: {}, configDir: dir, userConfigStandby: () => undefined })).toEqual(['cloud-sb', 'warm-sb']);
+      const policy = loadHqReadinessPolicy();
+      const readyIo = liveReadinessIo({ stateRoot: dir, ledgerDir: dir }, policy, now,
+        { dryRun: true, peerSources: { env: {}, configDir: dir, userConfigStandby: () => undefined }, ssh });
+      const tick = runReadinessTick(readyIo, policy, now);
+      expect(tick.readiness.line.startsWith('대기 본부 warm-sb: ')).toBe(true);
+      expect(readHqReady(dir)?.peer).toBe('warm-sb');
+
+      const baseDrillIo = liveDrillIo({ stateRoot: dir, ledgerDir: dir, simScript }, policy,
+        {
+          peerSources: { env: {}, configDir: dir, userConfigStandby: () => undefined },
+          ssh,
+          fetchReturnDb: (_p, _u, localDb) => {
+            const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
+            const db = new Database(localDb);
+            db.exec("CREATE TABLE msg_messages (body TEXT); INSERT INTO msg_messages (body) VALUES ('[HQ-SIM] ok');");
+            db.close();
+            return true;
+          },
+        });
+      const drill = runDrill({
+        ...baseDrillIo,
+        appendDrill: (row) => { drillRows.push(row); baseDrillIo.appendDrill(row); },
+      }, now);
+
+      expect(drill.result).toBe('OK');
+      expect(drillPromotes).toEqual(['warm-sb']);
+      expect(drillBacks).toEqual(['warm-sb']);
+      expect(drillRows).toHaveLength(1);
+      expect(drillRows[0]).toContain('standby=warm-sb');
+      expect(drillRows[0]).toContain('skipped=cloud-sb:no-answer');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('when no standby is usable, drill row is FAIL and says why for each candidate', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-standby-none-'));
+    try {
+      writeFileSync(join(dir, 'federation.yaml'), twoStandbyFed);
+      const simScript = join(dir, 'switch-sim.sh');
+      writeFileSync(simScript, '#!/bin/bash\necho sim\n');
+      const now = new Date(2026, 11, 13, 5, 30, 0);
+      let promotes = 0;
+      const mails: string[] = [];
+      const ssh = (peer: string, script: string, _o: { input?: string; timeoutMs: number }): { status: number | null; stdout: string } => {
+        if (script.includes('KEEP=1 bash -s')) promotes++;
+        if (peer === 'cloud-sb') return { status: 255, stdout: '' };
+        return { status: 0, stdout: '__NO_MIRROR__\n' };
+      };
+      const policy = loadHqReadinessPolicy();
+      const baseDrillIo = liveDrillIo({ stateRoot: dir, ledgerDir: dir, simScript }, policy,
+        { peerSources: { env: {}, configDir: dir, userConfigStandby: () => undefined }, ssh });
+      const drill = runDrill({
+        ...baseDrillIo,
+        mail: (_k, b) => { mails.push(b); },
+      }, now);
+      expect(promotes).toBe(0);
+      expect(drill.result).toBe('FAIL');
+      expect(drill.row).toContain('\tFAIL\t0\t0\tno_usable_standby candidates=cloud-sb:no-answer,warm-sb:no-mirror');
+      expect(mails).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('liveReadinessIo falls back from HQ_BACKUP_PEER to userConfigStandby and runDrill fails closed on null peer', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-standby-cfg-'));
+    try {
+      writeFileSync(join(dir, 'federation.yaml'), twoStandbyFed);
+      const now = new Date(2026, 11, 13, 5, 30, 0);
+      const appliedSec = Math.floor(now.getTime() / 1000) - 3 * 60;
+      const ssh = (peer: string, script: string): { status: number | null; stdout: string } => {
+        if (peer === 'env-sb') return { status: 255, stdout: '' };
+        if (script.includes('.mirror-applied')) {
+          return peer === 'cfg-sb' ? { status: 0, stdout: `${appliedSec} 20261213-052700\n` } : { status: 0, stdout: '__NO_MIRROR__\n' };
+        }
+        return { status: 0, stdout: 'agy✓ claude✓ codex✓|✓|promote --partial\n' };
+      };
+      const io = liveReadinessIo({ stateRoot: dir, ledgerDir: dir }, loadHqReadinessPolicy(), now, {
+        dryRun: true,
+        peerSources: { env: { HQ_BACKUP_PEER: 'env-sb' }, configDir: dir, userConfigStandby: () => 'cfg-sb' },
+        ssh,
+      });
+      expect(io.peer).toBe('cfg-sb');
+
+      let promotes = 0;
+      const nullDrill = runDrill({
+        peer: null,
+        promote: () => { promotes++; return ''; },
+        back: () => 0,
+        clockMs: () => now.getTime(),
+        appendDrill: () => {},
+        appendLedger: () => {},
+        mail: () => {},
+      }, now);
+      expect(nullDrill.result).toBe('FAIL');
+      expect(promotes).toBe(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('non-255 ssh failure on mirror probe is classified as no-answer rather than no-mirror', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-standby-non255-'));
+    try {
+      const simScript = join(dir, 'switch-sim.sh');
+      writeFileSync(simScript, '#!/bin/bash\necho sim\n');
+      const now = new Date(2026, 11, 13, 5, 30, 0);
+      const appliedSec = Math.floor(now.getTime() / 1000) - 3 * 60;
+      const ssh = (peer: string, script: string): { status: number | null; stdout: string } => {
+        if (script.includes('.mirror-applied')) {
+          if (peer === 'cloud-sb') return { status: 1, stdout: '' };
+          if (peer === 'mid-sb') return { status: 0, stdout: '__NO_MIRROR__\n' };
+          return { status: 0, stdout: `${appliedSec} 20261213-052700\n` };
+        }
+        return { status: 0, stdout: '' };
+      };
+      const io = liveDrillIo({ stateRoot: dir, ledgerDir: dir, simScript }, loadHqReadinessPolicy(), {
+        peers: ['cloud-sb', 'mid-sb', 'warm-sb'],
+        ssh,
+        now,
+      });
+      const sel = io.selectStandby?.();
+      expect(sel?.selected).toBe('warm-sb');
+      expect(sel?.rejected).toEqual([
+        { peer: 'cloud-sb', reason: 'no-answer' },
+        { peer: 'mid-sb', reason: 'no-mirror' },
+      ]);
+      expect(io.selectionDetail).toBe('cloud-sb=unreachable,mid-sb=no-applied-mirror,warm-sb=mirror-applied');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

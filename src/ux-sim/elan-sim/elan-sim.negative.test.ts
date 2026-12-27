@@ -77,7 +77,8 @@ describe('ELAN-SIM-M0 · negative and honest cases', () => {
     expect(s.brain).toBe('stub');
     expect(s.warnings).toEqual(['assumptions: budgetUsd · grid · stubs — M0 는 seed·clock·llm 만 읽는다(나머지 무시)']);
     const r = parseElanSimScene('schema: elan-sim-scene@1\nid: A-REF\nagent: brd\nstart: "2026-12-12T00:00:00Z"\nassumptions: "feed.play.yaml#기본"\nexpect: [{ kind: acted }]\n');
-    expect(r.scene!.warnings[0]).toContain('위브 Play 파서가 들어온 뒤 읽는다');
+    expect(r.scene).toBeNull();
+    expect(r.errors).toContain('scene: assumptions reference requires the file runner');
   });
 
   test('scene parse refuses unknown keys · inbound mail (M0) · a scene with no expectations · live brain via assumptions', () => {
@@ -94,6 +95,7 @@ describe('ELAN-SIM-M0 · negative and honest cases', () => {
     expect(passReceipt.verdict).toBe('pass');
     const cardEvent = passReceipt.ticks.flatMap(t => t.events).find(e => e.kind === 'card');
     expect(cardEvent?.from).toBe('GUARDIAN');
+    // decision-routing.yaml budget-over assigns OP; GUARDIAN enforces the cap and sends the card.
     expect(cardEvent?.to).toBe('OP');
     expect(passReceipt.ticks.every(t => t.actions.length === 0)).toBe(true);
 

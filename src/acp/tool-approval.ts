@@ -68,6 +68,7 @@ export function createAcpSessionApprovalPolicy(): {
     rejectedThisTurn?: Set<string>,
   ) => Promise<AcpToolApprovalResult>;
   clearSession: (sessionId: string) => void;
+  clearGrants: (sessionId: string) => void;
 } {
   const alwaysAllowed = new Map<string, Set<string>>();
   const sessionGenerations = new Map<string, number>();
@@ -88,7 +89,8 @@ export function createAcpSessionApprovalPolicy(): {
         debug.log('acp.approval', 'repeat-denied', { sessionId, tool: request.toolName });
         return { allowed: false, reason: 'rejected' };
       }
-      if (!isPaidStudioTool(request.toolName) && alwaysAllowed.get(sessionId)?.has(request.toolName)) {
+      const everyTime = isPaidStudioTool(request.toolName) || request.mcpAsk?.every === true;
+      if (!everyTime && alwaysAllowed.get(sessionId)?.has(request.toolName)) {
         observe('remembered', sessionId, request.toolName, 'allow-always');
         return { allowed: true };
       }
@@ -104,15 +106,16 @@ export function createAcpSessionApprovalPolicy(): {
       recordAcpToolApproval(sessionId, request.toolName, decision);
       observe(decision === 'timeout' ? 'timeout' : 'decided', sessionId, request.toolName, decision);
       if (generation !== (sessionGenerations.get(sessionId) ?? 0)) return { allowed: false, reason: 'cancelled' };
-      if (decision === 'allow-always' && !isPaidStudioTool(request.toolName)) {
+      if (decision === 'allow-always' && !everyTime) {
         let tools = alwaysAllowed.get(sessionId);
         if (!tools) {
           tools = new Set();
           alwaysAllowed.set(sessionId, tools);
         }
         tools.add(request.toolName);
+        request.mcpAsk?.remember();
       }
-      if (decision === 'allow-once' || decision === 'allow-always') return { allowed: true };
+      if (decision === 'allow-once' || decision === 'allow-always' || decision.startsWith('choice:')) return { allowed: true };
       if (decision === 'deny-once' || decision === 'deny-always') rejectedThisTurn?.add(request.toolName);
       return {
         allowed: false,
@@ -121,7 +124,7 @@ export function createAcpSessionApprovalPolicy(): {
   };
   return {
     async resolve(sessionId, request, requestApproval, rejectedThisTurn) {
-      if (!requiresAcpToolApproval(request.toolName)) return { allowed: true };
+      if (!request.mcpAsk && !requiresAcpToolApproval(request.toolName)) return { allowed: true };
       if (!rejectedThisTurn) return decide(sessionId, request, requestApproval);
       let inflight = turnInflight.get(rejectedThisTurn);
       if (!inflight) {
@@ -141,6 +144,7 @@ export function createAcpSessionApprovalPolicy(): {
         if (inflight.get(request.toolName) === chained) inflight.delete(request.toolName);
       }
     },
+    clearGrants(sessionId) { alwaysAllowed.delete(sessionId); },
     clearSession(sessionId) {
       alwaysAllowed.delete(sessionId);
       sessionGenerations.set(sessionId, (sessionGenerations.get(sessionId) ?? 0) + 1);

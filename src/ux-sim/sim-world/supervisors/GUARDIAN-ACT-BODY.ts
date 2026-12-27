@@ -30,7 +30,10 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 const MIN_MS = 60_000; // not-policy: unit conversion
 const T0 = new Date('2026-12-17T11:45:00.000Z'); // 20:45 KST
 const at = (min: number) => new Date(T0.getTime() + min * MIN_MS);
-const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: `${reason} — ${typeof diff === 'string' ? diff : JSON.stringify(diff)}` });
+const fail = (name: string, expected: unknown, observed: unknown): SimWorldScenarioOutcome => {
+  const line = `${name}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`;
+  return { ok: false, reason: line, diff: line };
+};
 
 export interface GuardianActBodyOpts {
   /** E1 mutation: switch the act doors off at the real entry (the shipped `acts:false`) — the scene must then fail. */
@@ -62,14 +65,14 @@ async function mailToGuardian(universeRoot: string, name: string, refs: string[]
 
 function replay(): SimWorldScenarioOutcome | null {
   const doors = agentDoors('guardian');
-  if (doors.map(d => d.id).join(',') !== 'resource,guardian-levers') return fail('REPLAY: the shipped guardian declares the lever door after resource', doors.map(d => d.id));
+  if (doors.map(d => d.id).join(',') !== 'resource,guardian-levers') return fail('C1 configured door IDs in order', ['resource', 'guardian-levers'], doors.map(d => d.id));
   const authority = loadActDoors('guardian').map(d => d.id);
-  for (const l of GUARDIAN_LEVERS) if (!authority.includes(l)) return fail(`REPLAY: organs.guardian holds the act door ${l}`, authority);
-  if (matchDoor(doors, { refs: [] }) !== null || unmappedRef(doors, { refs: [] }) !== null) return fail('REPLAY: a mail with no ref has no door (the voice owns it)', null);
+  for (const l of GUARDIAN_LEVERS) if (!authority.includes(l)) return fail(`C1 configured authority IDs for ${l}`, `contains ${l}`, authority);
+  if (matchDoor(doors, { refs: [] }) !== null || unmappedRef(doors, { refs: [] }) !== null) return fail('C1 door matches for mail without refs', [null, null], [matchDoor(doors, { refs: [] }), unmappedRef(doors, { refs: [] })]);
   const rail = matchDoor(doors, { refs: ['lever:rail-downgrade-guard'] });
-  if (rail?.intent.id !== 'rail-downgrade-guard' || rail.intent.run[0]?.argv.slice(0, 4).join(' ') !== 'eln guardian lever rail-downgrade-guard') return fail('REPLAY: lever:rail-downgrade-guard maps to its lever intent', rail?.intent);
+  if (rail?.intent.id !== 'rail-downgrade-guard' || rail.intent.run[0]?.argv.slice(0, 4).join(' ') !== 'eln guardian lever rail-downgrade-guard') return fail('C1 intent ID and command prefix for the rail ref', ['rail-downgrade-guard', 'eln guardian lever rail-downgrade-guard'], [rail?.intent.id, rail?.intent.run[0]?.argv.slice(0, 4).join(' ')]);
   const rev = matchDoor(doors, { refs: ['msg:419782', 'lever:review-bin-supply:reviewer-test'] });
-  if (rev?.intent.id !== 'review-bin-supply' || rev.arg !== 'reviewer-test') return fail('REPLAY: lever:review-bin-supply:<reviewer> carries its argument', rev);
+  if (rev?.intent.id !== 'review-bin-supply' || rev.arg !== 'reviewer-test') return fail('C1 intent ID and argument for the reviewer ref', ['review-bin-supply', 'reviewer-test'], [rev?.intent.id, rev?.arg]);
   return null;
 }
 
@@ -81,20 +84,20 @@ async function unknownRef(ctx: SimWorldScenarioContext, opts: GuardianActBodyOpt
     card: () => null,
   });
   if (order.replies.length === 1 && !order.replies[0]?.body.includes('No action door'))
-    return fail('UNKNOWN: the answer to an unknown lever does not say «No action door»', order);
+    return fail('C1 E1 reply text for an unknown lever in an order', 'contains No action door', order.replies[0]?.body);
   if (attempted || order.voiced.length !== 0 || order.replies.length !== 1 ||
       !order.replies[0]?.body.includes('No action door') || !order.replies[0].body.includes('lever:k3s-crashloop-heal') ||
       !order.replies[0].refs.includes('door:guardian-levers:unmapped') ||
       existsSync(actsPath(join(ctx.universeRoot, 'unknown-order'), 'guardian')) || !order.receipts.some(x => x.state === 'rejected' && x.reason === 'no-act-door:k3s-crashloop-heal'))
-    return fail('UNKNOWN: No action door reply and rejection for an unknown lever — voice 0 · act 0', order);
+    return fail('C1 E1 command attempts, voice calls, replies, act file and receipt for an unknown lever in an order', { attempted: false, voiced: 0, replies: 1, body: 'contains No action door and lever:k3s-crashloop-heal', refs: 'contains door:guardian-levers:unmapped', actFile: false, receipt: 'rejected/no-act-door:k3s-crashloop-heal' }, { attempted, voiced: order.voiced.length, replies: order.replies.length, body: order.replies[0]?.body, refs: order.replies[0]?.refs, actFile: existsSync(actsPath(join(ctx.universeRoot, 'unknown-order'), 'guardian')), receipts: order.receipts });
   // the same ref on a plain mail reaches the guardian's act door: «No action door» with the levers there are
   const r = await mailToGuardian(ctx.universeRoot, 'unknown', ['lever:k3s-crashloop-heal'], opts, false);
   const body = r.replies[0]?.body ?? '';
   if (r.voiced.length !== 0 || r.replies.length !== 1 || !body.includes('No action door') || !body.includes('lever:k3s-crashloop-heal') || !body.includes('lever:harness-pod-pool-resize'))
-    return fail('UNKNOWN: an unknown lever ref must be answered «No action door» with the levers there are — voice 0', { voiced: r.voiced, replies: r.replies });
-  if (!r.replies[0]!.refs.includes('door:guardian-levers:unmapped')) return fail('UNKNOWN: the reply refs carry door:guardian-levers:unmapped', r.replies[0]);
+    return fail('C1 E1 voice calls, reply count and reply text for an unknown lever in plain mail', [0, 1, 'contains No action door, lever:k3s-crashloop-heal and lever:harness-pod-pool-resize'], [r.voiced.length, r.replies.length, body]);
+  if (!r.replies[0]!.refs.includes('door:guardian-levers:unmapped')) return fail('C1 E1 reply refs for an unknown lever in plain mail', 'contains door:guardian-levers:unmapped', r.replies[0]?.refs);
   const noRef = await mailToGuardian(ctx.universeRoot, 'noref', [], opts);
-  if (noRef.voiced.length !== 1 || noRef.replies.some(x => x.body.includes('No action door'))) return fail('REPLAY: a mail with no ref is the voice\'s (act 0 · never a «No action door»)', noRef);
+  if (noRef.voiced.length !== 1 || noRef.replies.some(x => x.body.includes('No action door'))) return fail('C1 voice count and reply text for mail without refs', [1, 'no reply contains No action door'], [noRef.voiced.length, noRef.replies.map(x => x.body)]);
   return null;
 }
 
@@ -173,30 +176,30 @@ async function mappedRef(ctx: SimWorldScenarioContext, opts: GuardianActBodyOpts
   const path = actsPath(root, 'guardian');
   const rows = existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line) as ActRow) : [];
   if (calls.length === 1 && (!existsSync(undoDir) || !readdirSync(undoDir).some(f => f.endsWith('-snapshot.json'))))
-    return fail('MAPPED: no undo snapshot was written before the act', { calls, mail });
+    return fail(`C1 U1 snapshot file names after one ${door} command`, 'at least one -snapshot.json', existsSync(undoDir) ? readdirSync(undoDir) : []);
   if (door === 'rail-downgrade-guard' && emitted.length !== 1)
-    return fail(`MAPPED: the rail was not asked again (expected one rail.now call, observed ${emitted.length})`, { emitted, snapshot });
+    return fail('C1 U1 rail callback count for the rail ref', 1, emitted.length);
   if (door === 'harness-pod-pool-gate' && pool !== 'pool-a:2,pool-b@synthetic:0')
-    return fail('MAPPED: the pool that is out is still used', { pool, snapshot });
+    return fail('C1 U1 pool configuration after the pool ref', 'pool-a:2,pool-b@synthetic:0', pool);
   if (door === 'review-bin-supply' && (mix.overload[reviewer]?.lastAt !== T0.toISOString() || Object.keys(mix.overload).length !== 1))
-    return fail('MAPPED: the reviewer that is out is still in the mix', { mix, snapshot });
-  if (!rows.length) return fail('MAPPED: no row in acts.jsonl for this mail', rows);
+    return fail('C1 U1 reviewer timestamp and overload count after the reviewer ref', [T0.toISOString(), 1], [mix.overload[reviewer]?.lastAt, Object.keys(mix.overload).length]);
+  if (!rows.length) return fail(`C1 U1 act row count for ${door}`, 'at least 1', rows.length);
   if (!mail.receipts.some(x => x.state === 'accepted' && x.reason === `act:${door}`) || calls.length !== 1 || mail.voiced.length || mail.replies.length !== 1 ||
       !receipt?.refs.includes(`door:guardian-levers:${door}`) ||
       !snapshot || !receipt.body.includes(door) || !receipt.body.includes(`undo ${snapshotPath}`))
-    return fail('MAPPED: no receipt in the same tick, or invocation, voice, refs, or undo do not match', { calls, mail });
+    return fail(`C1 U1 receipt, command count, voice count, reply count, refs, snapshot and reply text for ${door}`, { receipt: `accepted/act:${door}`, calls: 1, voiced: 0, replies: 1, refs: `contains door:guardian-levers:${door}`, snapshot: 'nonempty', body: `contains ${door} and undo ${snapshotPath}` }, { receipts: mail.receipts, calls: calls.length, voiced: mail.voiced.length, replies: mail.replies.length, refs: receipt?.refs, snapshot, body: receipt?.body });
   const prior = JSON.parse(snapshot).snapshot;
   if (door === 'rail-downgrade-guard' && (emitted.length !== 1 || !emitted[0]!.includes(origin) ||
       prior?.lastRail?.detail !== refused.detail || !receipt.body.includes('accepted synthetic trigger')))
-    return fail('MAPPED: snapshot of the refusal before one rail.now event for this mail', { emitted, snapshot });
+    return fail('C1 U1 callback count and text, saved rail detail and reply text for the rail ref', [1, `contains ${origin}`, refused.detail, 'contains accepted synthetic trigger'], [emitted.length, emitted[0], prior?.lastRail?.detail, receipt.body]);
   if (door === 'harness-pod-pool-gate' && (prior?.['harness.podPool'] !== before || pool !== 'pool-a:2,pool-b@synthetic:0'))
-    return fail('MAPPED: only the unhealthy member loses capacity', { pool, snapshot });
+    return fail('C1 U1 saved and current pool configurations after the pool ref', [before, 'pool-a:2,pool-b@synthetic:0'], [prior?.['harness.podPool'], pool]);
   if (door === 'review-bin-supply' && (prior?.reviewer !== reviewer || prior.overload !== null ||
       mix.overload[reviewer]?.lastAt !== T0.toISOString() || Object.keys(mix.overload).length !== 1))
-    return fail('MAPPED: only the requested reviewer is excluded', { mix, snapshot });
+    return fail('C1 U1 saved reviewer and overload, timestamp and overload count after the reviewer ref', [reviewer, null, T0.toISOString(), 1], [prior?.reviewer, prior?.overload, mix.overload[reviewer]?.lastAt, Object.keys(mix.overload).length]);
   const row = rows[0];
   if (rows.length !== 1 || !row?.ok || row.organ !== 'guardian' || row.door !== door || !row.why.startsWith(origin))
-    return fail('MAPPED: exactly one successful act linked to the incoming mail', rows);
+    return fail(`C1 U1 act row count, result, organ, door and origin for ${door}`, [1, true, 'guardian', door, `starts with ${origin}`], [rows.length, row?.ok, row?.organ, row?.door, row?.why]);
   return null;
 }
 
@@ -208,18 +211,19 @@ function lever(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   const refused = () => ({ rc: 3, detail: 'old target refused: main a775 behind installed 2706', endedAt: at(-1).toISOString(), requestedAt: null });
   const mk = () => railDowngradeLever({ lastRail: refused, railNow: () => { seen.push(existsSync(undoDir) && readdirSync(undoDir).some(f => f.startsWith('rail-downgrade-guard-'))); return { ok: true, line: 'ok' }; } }, pol.rail, T0, 'x');
   const p1 = pullGuardianLever({ stateRoot: root, id: 'rail-downgrade-guard', lever: mk(), now: T0, why: 'msg:420088' });
-  if (!p1.ok || seen.join() !== 'true') return fail('LEVER: the pull runs and the undo snapshot exists BEFORE the act', { p1, seen });
+  if (!p1.ok || seen.join() !== 'true') return fail('C1 pull result and callback snapshot observations on the first rail request', [true, 'true'], [p1.ok, seen.join()]);
   const acts = readFileSync(actsPath(root, 'guardian'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { organ?: string; door?: string; ok?: boolean; version?: string });
-  if (acts.length !== 1 || acts[0]!.organ !== 'guardian' || acts[0]!.door !== 'rail-downgrade-guard' || acts[0]!.ok !== true || acts[0]!.version !== 'rail.now') return fail('LEVER: one act row per pull', acts);
-  if (!pullGuardianLever({ stateRoot: root, id: 'rail-downgrade-guard', lever: mk(), now: at(5), why: 'x' }).ok) return fail('LEVER: the 2nd pull in the hour is allowed (2/h)', null);
+  if (acts.length !== 1 || acts[0]!.organ !== 'guardian' || acts[0]!.door !== 'rail-downgrade-guard' || acts[0]!.ok !== true || acts[0]!.version !== 'rail.now') return fail('C1 act row count and fields after the first rail request', [1, 'guardian', 'rail-downgrade-guard', true, 'rail.now'], [acts.length, acts[0]?.organ, acts[0]?.door, acts[0]?.ok, acts[0]?.version]);
+  const second = pullGuardianLever({ stateRoot: root, id: 'rail-downgrade-guard', lever: mk(), now: at(5), why: 'x' });
+  if (!second.ok) return fail('C1 second rail pull result after five minutes', true, second);
   const third = pullGuardianLever({ stateRoot: root, id: 'rail-downgrade-guard', lever: mk(), now: at(10), why: 'x' });
-  if (third.ok || third.why !== 'cap 2/h reached — act 0' || seen.length !== 2) return fail('LEVER: the 3rd pull in the hour is capped (2/h)', { third, seen });
+  if (third.ok || third.why !== 'cap 2/h reached — act 0' || seen.length !== 2) return fail('C1 third rail pull result, reason and callback count', [false, 'cap 2/h reached — act 0', 2], [third.ok, third.why, seen.length]);
   const root2 = join(ctx.universeRoot, 'lever-refused');
   const noop = () => railDowngradeLever({ lastRail: () => ({ rc: 0, detail: 'world-host install 4/4', endedAt: at(-1).toISOString(), requestedAt: null }), railNow: () => { throw new Error('must not emit'); } }, pol.rail, T0, 'x');
   const r1 = pullGuardianLever({ stateRoot: root2, id: 'rail-downgrade-guard', lever: noop(), now: T0, why: 'x' });
-  if (r1.ok || !r1.why.includes('not an old-target refusal')) return fail('LEVER: a rail that was not an old-target refusal → act 0 with the reason', r1);
+  if (r1.ok || !r1.why.includes('not an old-target refusal')) return fail('C1 first rail pull result and reason after a successful prior rail', [false, 'contains not an old-target refusal'], [r1.ok, r1.why]);
   const r2 = pullGuardianLever({ stateRoot: root2, id: 'rail-downgrade-guard', lever: noop(), now: at(1), why: 'x' });
-  if (!r2.why.includes('was refused this hour')) return fail('LEVER: a refused pull is not retried the same hour', r2);
+  if (!r2.why.includes('was refused this hour')) return fail('C1 second rail pull reason after a refusal', 'contains was refused this hour', r2.why);
   return null;
 }
 
@@ -258,17 +262,17 @@ function repairProofs(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | n
       update: fn => { const r = fn(mix3); if (r.next) { stateMutated = true; mix3 = r.next; } return { out: r.out }; },
     };
     const r3 = pullGuardianLever({ stateRoot: root3, id: 'review-bin-supply', lever: reviewBinLever(ports3, 'grok', T0), now: T0, why: 'msg:3' });
-    if (!r3.ok || !r3.undo) return fail('REPAIR #3/#4: pullGuardianLever must succeed', r3);
+    if (!r3.ok || !r3.undo) return fail('C1 pull result and undo path for the durability probe', [true, 'nonempty undo path'], [r3.ok, r3.undo]);
     undoFile3 = r3.undo;
   } finally {
     (fsMod as { openSync: typeof origOpen }).openSync = origOpen;
     (fsMod as { fsyncSync: typeof origFsync }).fsyncSync = origFsync;
   }
-  if (!fsyncedBeforePull.includes(undoFile3)) return fail('REPAIR #4: snapshot file must be fsynced before state mutation', { undoFile3, fsyncedBeforePull });
+  if (!fsyncedBeforePull.includes(undoFile3)) return fail('C1 fsynced paths before reviewer state changed', `contains ${undoFile3}`, fsyncedBeforePull);
   const undoDir3 = join(root3, 'elan', 'organs', 'guardian', 'undo');
   const expectedAncestors = [undoDir3, join(root3, 'elan', 'organs', 'guardian'), join(root3, 'elan', 'organs'), join(root3, 'elan'), root3];
   for (const anc of expectedAncestors) {
-    if (!fsyncedPaths.includes(anc)) return fail(`REPAIR #3: missing parent directory fsync for ${anc}`, fsyncedPaths);
+    if (!fsyncedPaths.includes(anc)) return fail('C1 fsynced paths after the reviewer pull', `contains ${anc}`, fsyncedPaths);
   }
 
   // #47535 #5: applied record write failure must abort pull (act 0, state unchanged)
@@ -279,15 +283,15 @@ function repairProofs(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | n
     update: fn => { const r = fn(mix5); if (r.next) mix5 = r.next; return { out: r.out }; },
   };
   const r5 = pullGuardianLever({ stateRoot: join(ctx.universeRoot, 'record-fail'), id: 'review-bin-supply', lever: reviewBinLever(ports5, 'grok', T0), now: T0, why: 'msg:5', record: () => false });
-  if (r5.ok || Object.keys(mix5.overload).length !== 0) return fail('REPAIR #5: applied record failure must leave state unchanged (act 0)', { r5, mix5 });
+  if (r5.ok || Object.keys(mix5.overload).length !== 0) return fail('C1 pull result and overload count after record write failure', [false, 0], [r5.ok, Object.keys(mix5.overload).length]);
 
   // #47535 #6: coordinator-authority.yaml undo is executable `eln guardian lever-undo` and restores via applied record (even if snapshot is gone)
   const revDoor = loadActDoors('guardian').find(d => d.id === 'review-bin-supply');
-  if (!revDoor || !revDoor.undo.startsWith('eln guardian lever-undo ')) return fail('REPAIR #6: review-bin-supply undo must be executable eln guardian lever-undo', revDoor);
+  if (!revDoor || !revDoor.undo.startsWith('eln guardian lever-undo ')) return fail('C1 undo command for the reviewer authority entry', 'starts with eln guardian lever-undo ', revDoor?.undo);
   const cliProg = new Command().exitOverride();
   registerGuardianCommands(cliProg);
   const guardianCmd = cliProg.commands.find(c => c.name() === 'guardian');
-  if (!guardianCmd?.commands.some(c => c.name() === 'lever-undo')) return fail('REPAIR #6: eln guardian lever-undo command must be registered', null);
+  if (!guardianCmd?.commands.some(c => c.name() === 'lever-undo')) return fail('C1 registered guardian subcommand names', 'contains lever-undo', guardianCmd?.commands.map(c => c.name()));
 
   // #47535 #7: in-lock before/wrote recorded; later writer's overload entry is not overwritten by undo; matching wrote restores in-lock before
   const mid = { streak: 1, lastAt: at(-3).toISOString() };
@@ -303,17 +307,17 @@ function repairProofs(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | n
     },
   };
   const r7 = pullGuardianLever({ stateRoot: join(ctx.universeRoot, 'inlock-undo'), id: 'review-bin-supply', lever: reviewBinLever(ports7, 'grok', T0), now: T0, why: 'msg:7' });
-  if (!r7.ok || !r7.undo) return fail('REPAIR #7: pull must succeed', r7);
+  if (!r7.ok || !r7.undo) return fail('C1 pull result and undo path for the reviewer state probe', [true, 'nonempty undo path'], [r7.ok, r7.undo]);
   const rec7 = readAppliedRecord(r7.undo);
-  if (!rec7.ok || (rec7.applied as ReviewBinApplied).before?.streak !== 1) return fail('REPAIR #7: applied record must capture in-lock before', rec7);
+  if (!rec7.ok || (rec7.applied as ReviewBinApplied).before?.streak !== 1) return fail('C1 applied record result and previous reviewer streak', [true, 1], [rec7.ok, rec7.ok ? (rec7.applied as ReviewBinApplied).before?.streak : undefined]);
   const later = { streak: 3, lastAt: at(2).toISOString() };
   mix7 = { ...mix7, overload: { ...mix7.overload, grok: later } };
   const u7a = undoGuardianPull(r7.undo, { mix: () => ports7 });
-  if (u7a.ok || mix7.overload.grok?.streak !== 3) return fail('REPAIR #7: undo must not overwrite a later writer entry', { u7a, mix7 });
+  if (u7a.ok || mix7.overload.grok?.streak !== 3) return fail('C1 undo result and reviewer streak after a later write', [false, 3], [u7a.ok, mix7.overload.grok?.streak]);
   mix7 = { ...mix7, overload: { ...mix7.overload, grok: (rec7.applied as ReviewBinApplied).wrote } };
   rmSync(r7.undo);
   const u7b = undoGuardianPull(r7.undo, { mix: () => ports7 });
-  if (!u7b.ok || mix7.overload.grok?.streak !== 1 || mix7.overload.grok?.lastAt !== mid.lastAt) return fail('REPAIR #7: undo must restore in-lock before even without snapshot', { u7b, mix7 });
+  if (!u7b.ok || mix7.overload.grok?.streak !== 1 || mix7.overload.grok?.lastAt !== mid.lastAt) return fail('C1 undo result, reviewer streak and timestamp after snapshot removal', [true, 1, mid.lastAt], [u7b.ok, mix7.overload.grok?.streak, mix7.overload.grok?.lastAt]);
 
   // #47535 #8: reviewBinLever reads, checks last-reviewer, and writes under the shared review-loop state lock
   const cool = at(-1).toISOString();
@@ -330,20 +334,22 @@ function repairProofs(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | n
   };
   const r8 = pullGuardianLever({ stateRoot: join(ctx.universeRoot, 'last-rev-race'), id: 'review-bin-supply', lever: reviewBinLever(ports8, 'grok', T0), now: T0, why: 'msg:8' });
   if (r8.ok || !r8.why.includes('last reviewer standing') || mix8.overload.grok !== undefined || mix8.overload.terra?.streak !== 2)
-    return fail('REPAIR #8: concurrent exclusion of other reviewers must be caught in-lock and protect last reviewer', { r8, mix8 });
+    return fail('C1 pull result, reason and reviewer state during concurrent exclusions', [false, 'contains last reviewer standing', null, 2], [r8.ok, r8.why, mix8.overload.grok ?? null, mix8.overload.terra?.streak]);
   const root8 = join(ctx.universeRoot, 'live-mix-lock');
   const home8 = join(root8, 'loop-agents', 'review-loop');
   writeReviewLoopState(home8, emptyReviewLoopState());
   let heldSharedLock = false;
   liveReviewMixPorts(root8).update(() => { heldSharedLock = existsSync(`${reviewLoopStatePath(home8)}.lock.d`); return { next: null, out: true }; });
-  if (!heldSharedLock) return fail('REPAIR #8: liveReviewMixPorts must hold withReviewLoopStateLock', null);
+  if (!heldSharedLock) return fail('C1 lock directory during the live reviewer update', 'present', heldSharedLock ? 'present' : 'absent');
 
   // #47535 #9: parseBackpressure rejects missing/invalid reasons and podPoolPlan rejects partial measurement with act 0
-  if (parseBackpressure(JSON.stringify({ launchBudget: 1, signals: { queueDepth: 5 } })) !== null) return fail('REPAIR #9: missing reasons must return null', null);
-  if (parseBackpressure(JSON.stringify({ launchBudget: 1, reasons: [123], signals: { queueDepth: 5 } })) !== null) return fail('REPAIR #9: non-string reasons must return null', null);
+  const noReasons = parseBackpressure(JSON.stringify({ launchBudget: 1, signals: { queueDepth: 5 } }));
+  if (noReasons !== null) return fail('C1 backpressure parse result without reasons', null, noReasons);
+  const invalidReasons = parseBackpressure(JSON.stringify({ launchBudget: 1, reasons: [123], signals: { queueDepth: 5 } }));
+  if (invalidReasons !== null) return fail('C1 backpressure parse result with a numeric reason', null, invalidReasons);
   const partialBp = parseBackpressure(JSON.stringify({ launchBudget: 1, reasons: ['pod-pool:msb1-unreachable'], signals: { queueDepth: 5 } }));
   if (!partialBp || podPoolPlan('pool-a:2', partialBp, pol.podPool).ok || podPoolPlan('pool-a:2', null, pol.podPool).ok)
-    return fail('REPAIR #9: incomplete pool measurement must refuse (act 0)', partialBp);
+    return fail('C1 parsed backpressure and plan results with incomplete pool measurements', ['parsed', false, false], [partialBp, partialBp ? podPoolPlan('pool-a:2', partialBp, pol.podPool).ok : null, podPoolPlan('pool-a:2', null, pol.podPool).ok]);
 
   return null;
 }

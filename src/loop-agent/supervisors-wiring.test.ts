@@ -1,4 +1,5 @@
 // SUPERVISOR-REVIVE-1127 wiring: every supervisor = card ⊕ body ⊕ mail seat ⊕ event-wake trigger ⊕ recipe — none is wake=none.
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,7 +26,7 @@ describe('demoted graph bodies (LOOP-AGENT-DEMOTE · D18)', () => {
     test(id, () => {
       expect(existsSync(join(REPO, 'graphs/loop-agents', id))).toBe(false); // no identity package
       expect(hasBody(id)).toBe(true); // the deterministic body stays
-      const g = parse(readFileSync(join(REPO, 'graphs/triggers', `${id}-agent.yaml`), 'utf8')) as { graph_id: string; loop: { from_agent?: string; trigger?: unknown }; supervisors: Array<{ ref: string; role: string }>; body: { id: string; kind: string }; nodes: Array<{ recipe?: string }> };
+      const g = readGraphFile(join(REPO, 'graphs/triggers', `${id}-agent.yaml`)) as { graph_id: string; loop: { from_agent?: string; trigger?: unknown }; supervisors: Array<{ ref: string; role: string }>; body: { id: string; kind: string }; nodes: Array<{ recipe?: string }> };
       expect(g.loop.from_agent).toBeUndefined();
       expect(g.supervisors).toEqual([expect.objectContaining({ ref: `loop:${OWNER[id]}@1`, role: 'primary' })]);
       expect(g.body).toMatchObject({ id, kind: `${id}.observe` });
@@ -34,7 +35,7 @@ describe('demoted graph bodies (LOOP-AGENT-DEMOTE · D18)', () => {
       expect(decl.goal.path).toBe(`{stateRoot}/loop-agents/${id}/last-tick.json`);
       const owner = parse(readFileSync(join(REPO, 'graphs/loop-agents', OWNER[id]!, 'agent.yaml'), 'utf8')) as { supervises: Array<{ graph: string }> };
       expect(owner.supervises.map(r => r.graph)).toContain(`${id}-agent`);
-      const commands = g.nodes.flatMap(n => (n.recipe ? [recipes[n.recipe.replace(/^cmd:/u, '')]!.command] : []));
+      const commands = g.nodes.flatMap(n => (n.recipe && n.recipe !== 'none' ? [recipes[n.recipe.replace(/^cmd:/u, '')]!.command] : []));
       expect(commands.some(cmd => cmd.includes(`loop body ${id}-agent tick`))).toBe(true);
     });
   }
@@ -51,7 +52,7 @@ describe('supervisors on the v2 shell', () => {
       expect(canonicalMessageAddress(`loop:${id}`)).toBe(card.address);
       expect(messageRouteFor(card.address)).toMatchObject({ replyBody: 'agent' });
       // YAML-SUPERVISORS-RUNTIME: graphs/triggers/<id>-agent.yaml is only the tick shim — the trigger comes from agent.yaml
-      const g = parse(readFileSync(join(REPO, 'graphs/triggers', `${id}-agent.yaml`), 'utf8')) as { graph_id: string; loop: { from_agent?: string; trigger?: unknown }; nodes: Array<{ recipe?: string }> };
+      const g = readGraphFile(join(REPO, 'graphs/triggers', `${id}-agent.yaml`)) as { graph_id: string; loop: { from_agent?: string; trigger?: unknown }; nodes: Array<{ recipe?: string }> };
       expect(g.graph_id).toBe(`${id}-agent`);
       expect(g.loop.from_agent).toBe(id);
       expect(g.loop.trigger).toBeUndefined(); // no second definition

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINALS-SPLIT-SIMPLY-REST-U1-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-27 TERMINALS-SPLIT-SIMPLY-REST-U1-REST-U1",
+      "reason": "Synthetic input through CellShell verifies split right and down by button and by keyboard shortcut (Mac and Linux) fill the available area with two ready working shells. The real split controls and shipped terminal views also run against an ACP server and shells."
+    }
+  }
+}

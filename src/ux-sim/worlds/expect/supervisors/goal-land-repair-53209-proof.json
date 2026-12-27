@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-53209-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Exercises tickLand and LandWorld for PR #53209 alongside #55581's LAND-REPAIR-53209-REST-REMAINING scene: pins merge-conflict, pregate-red, and stale-head, and lands once on a green same-head receipt; cleans up in finally."
+    }
+  }
+}

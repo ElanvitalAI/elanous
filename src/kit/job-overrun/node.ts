@@ -50,7 +50,8 @@ interface Pass { readonly id: string; readonly at: string; readonly leaseUntil: 
 
 const row = (by: string, at: string, f: Finding, extra: Partial<LedgerRow> = {}): LedgerRow => ({
   at, host: f.host, verdict: f.verdict, by,
-  ...('job' in f ? { job: f.job, kind: f.kind, ...(f.cell ? { cell: f.cell } : {}), pid: f.pid, pgid: f.pgid } : {}),
+  ...('job' in f ? { job: f.job, kind: f.kind, ...(f.cell ? { cell: f.cell } : {}) } : {}),
+  ...('pid' in f ? { pid: f.pid, pgid: f.pgid } : {}),
   ...('ageMin' in f ? { ageMin: f.ageMin } : {}),
   ...('capMin' in f ? { capMin: f.capMin, limitMin: f.limitMin } : {}),
   ...('why' in f ? { why: f.why } : {}),
@@ -176,7 +177,7 @@ export function runOverrunNode(context: NodeContext, io?: OverrunIo): Record<str
             key: `job-overrun:search-reaped:${k.finding.host}:${k.finding.pid}`,
             owner,
             coordinator: policy.owners.verdict,
-            detail: `Terminated orphaned HQ-wide search pid ${k.finding.pid} on ${k.finding.host} (${k.finding.ageSec}s): ${k.finding.cmd}. ${hint}`,
+            detail: `Terminated orphaned HQ-wide search pid ${k.finding.pid} on ${k.finding.host} (${k.finding.ageSec}s · ${k.finding.why ?? 'overrun'}): ${k.finding.cmd}. ${hint}`,
             refs: [live.ledgerPath(root)],
           }));
         }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/PARTS-ONLY-BY-NAME": {
+      "expect": "green",
+      "greenSince": "2026-12-24 PARTS-ONLY-BY-NAME",
+      "reason": "A graph that is not ours calls parts of ours by the list only."
+    }
+  }
+}

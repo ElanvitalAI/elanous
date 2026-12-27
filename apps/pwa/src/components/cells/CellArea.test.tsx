@@ -4,7 +4,8 @@ import { afterEach, expect, test } from 'bun:test';
 import { useEffect, useState } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { CellArea } from './CellShell';
-import { cellLayout, cellLayoutPolicy, CHAT_CELL_ID, focusCell, toggleGrid, type CellSpec, type CellState } from '@/lib/cell-layout';
+import { paneStateFromEvent } from '../../../../../src/maturity/desktop-overview';
+import { cellLayout, cellLayoutPolicy, cellStatusView, CHAT_CELL_ID, focusCell, toggleGrid, type CellSpec, type CellState } from '@/lib/cell-layout';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let tree: ReactTestRenderer | undefined;
@@ -103,4 +104,43 @@ test('a short centre (100 px) with 8 folded cells: every one is inside the strip
     expect([section(id).props['data-cell-role'], section(id).props['data-cell-focused']]).toEqual(['focus', 'true']);
     for (const s of strip()) expect(s.props.style.height > 0 && s.props.style.top + s.props.style.height <= 100.001).toBe(true);
   }
+});
+
+test('a state and the reason we wrote read Korean in a Korean app; a line read from the pane stays as it is', async () => {
+  const before = globalThis.navigator;
+  Object.assign(globalThis, { navigator: { userAgent: 'Mozilla/5.0 Electron/45.6.1', language: 'ko-KR' } });
+  try {
+    const reasons: Record<string, string> = { t1: paneStateFromEvent({ state: 'waiting-input', code: 'WAITING_APPROVAL', at: 0 })!.reason, t2: 'Do you want to proceed?' };
+    const layout = cellLayout(policy, base, 1180, 900, { sidebar: false, windowWidth: 1440 });
+    await act(async () => { tree = create(<CellArea cells={cells} focusId={base.focus} layout={layout} policy={policy} box={{ w: 1180, h: 900 }} label={(c) => c.id}
+      renderBody={() => null} onFocus={() => {}} onClose={() => {}} status={(c) => (reasons[c.id] ? cellStatusView({ state: 'needs-approval', reason: reasons[c.id]! }) : null)} />); });
+    expect(tree!.root.findAll((n) => n.props['data-cell-status'] === 'need').map((n) => n.props.title)).toEqual(['승인 기다림 · 승인을 기다리는 중', '승인 기다림 · Do you want to proceed?']);
+  } finally { Object.assign(globalThis, { navigator: before }); }
+});
+
+test('every cell shows its close button, small previews too, and a right-click on the header offers split and close', async () => {
+  const closed: string[] = []; const splits: string[] = [];
+  const layout = cellLayout(policy, base, 1180, 900, { sidebar: false, windowWidth: 1440 });
+  const listeners = globalThis as { window?: unknown };
+  const before = listeners.window;
+  listeners.window = { innerWidth: 1440, addEventListener() {}, removeEventListener() {} };
+  try {
+    await act(async () => {
+      tree = create(<CellArea cells={base.cells} focusId={base.focus} layout={layout} policy={policy} box={{ w: 1180, h: 900 }} label={(c) => c.id}
+        renderBody={(c) => <FakeBody id={c.id} />} onFocus={() => {}} onClose={(id) => { closed.push(id); }} onSplit={(direction, id) => { splits.push(`${id}:${direction}`); }} />);
+    });
+    const buttons = tree!.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === 'Close cell');
+    expect(buttons).toHaveLength(base.cells.length);
+    expect(buttons.some((n) => String(n.props.className).includes('opacity-0'))).toBe(false);
+    const header = tree!.root.findAll((n) => n.type === 'section' && n.props['data-cell'] === 't2')[0]!.find((n) => n.type === 'div' && !!n.props.onContextMenu);
+    const open = async () => { await act(async () => header.props.onContextMenu({ preventDefault() {}, clientX: 900, clientY: 40 })); };
+    const item = (at: number) => tree!.root.findAll((n) => n.type === 'button' && n.props.role === 'menuitem')[at]!;
+    await open();
+    expect(tree!.root.findAll((n) => n.type === 'button' && n.props.role === 'menuitem')).toHaveLength(3);
+    await act(async () => item(1).props.onClick());
+    await open();
+    await act(async () => item(2).props.onClick());
+    expect([splits, closed]).toEqual([['t2:down'], ['t2']]);
+    expect(tree!.root.findAll((n) => n.props.role === 'menu')).toHaveLength(0);
+  } finally { if (tree) await act(async () => tree!.unmount()); tree = undefined; listeners.window = before; }
 });

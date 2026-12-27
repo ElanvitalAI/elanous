@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: FU-MAIN-2037C73D2BF175A00C13
+    module: src/ux-sim/sim-world/ops/fu-main-2037c73d2bf175a00c13.ts

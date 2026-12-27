@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-E07882074DB9-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The case-only alias of the shipped review-pick scene is no longer tracked, and the delivered scene still passes."
+    }
+  }
+}

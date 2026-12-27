@@ -87,7 +87,7 @@ export function consumeAppBuildSupervisorFailure(input: Pick<InProcessHandlerCon
   if (!output || output.outcome !== 'failed') return failed('FAILURE_OUTPUT_MISMATCH');
   const reasonCode = failureReason(latest.nodeId, output);
   if (!reasonCode) return failed('UNSUPPORTED_FAILURE');
-  if (budget.remainingSteps <= 0) return failed('VISIT_BUDGET_EXHAUSTED');
+  if (budget.remainingSteps <= 0) return { ...failed('VISIT_BUDGET_EXHAUSTED'), failureReasonCode: reasonCode };
   const failure = { graphId: input.graphId, runId: input.runId, nodeId: latest.nodeId,
     eventId: latest.eventId, sequence: latest.sequence, reasonCode,
     inputSha256: budget.inputSha256, outputSha256: sha256(output) };

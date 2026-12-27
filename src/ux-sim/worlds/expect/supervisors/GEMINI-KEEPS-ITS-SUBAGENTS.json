@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GEMINI-KEEPS-ITS-SUBAGENTS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A code subagent leaves the brain the door puts first only when that subscription burns at or over its pace, or has its full share of subagents."
+    }
+  }
+}

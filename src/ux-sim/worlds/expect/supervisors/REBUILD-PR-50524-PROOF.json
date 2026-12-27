@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-50524-PROOF": {
+      "expect": "green",
+      "reason": "The relay records the provider-resolved account, preserves unknown and failed-turn boundaries, and does not expose account identity to the caller.",
+      "greenSince": "REBUILD-PR-50524-PROOF"
+    }
+  }
+}

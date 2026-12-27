@@ -66,6 +66,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const choices = [...(observe.elan?.choices ?? []), ...(observe.elan?.organChoices ?? [])];
     deepStrictEqual(choices.filter(c => c.action === 'review' && c.target === cappedKey).length, 0, 'capped key must not be offered');
     ok(choices.some(c => c.action === 'review' && c.target === eligibleKey), 'eligible recovery must be offered');
+    // Exercise the action guard separately: retain a previously offered candidate in a
+    // fresh body, then invoke it with the brain's invented key already capped on disk.
+    // An observation taken after the cap cannot populate the action's candidate table.
+    const actionRoot = join(ctx.universeRoot, 'review-organ-direct');
+    const actionHome = agentHome(actionRoot, card.id);
+    const actionState = emptyReviewLoopState();
+    ok(writeReviewLoopState(actionHome, actionState));
+    let actionFree = 0;
+    const actionStarts: number[] = [];
+    const actionBody = createReviewLoopBody({ stateRoot: actionRoot, card }, {
+      ...deps, landRows: () => [{ ...capped, at: '2026-12-09T05:00:00Z', event: 'decision', cls: 'review-required' }],
+      freeSlots: () => actionFree,
+      start: pr => { actionStarts.push(pr); return { ok: true, token: 'synthetic', pid: 1234 }; },
+    });
+    const actionCtx = { now: new Date(t0), stateRoot: actionRoot, card } as unknown as BodyCtx;
+    const actionObs = await withPolicies(def.policies ?? {}, async () => actionBody.observe(actionCtx)) as ElanObservation;
+    ok(actionObs.elan?.organChoices?.some(c => c.action === 'review' && c.target === cappedKey), 'direct guard setup must offer the same key before it is capped');
+    actionState.headRuns = { [cappedKey]: { n: 3, at: '2026-12-09T06:00:00Z' } };
+    ok(writeReviewLoopState(actionHome, actionState));
+    actionFree = 1;
+    const directResult = await withPolicies(def.policies ?? {}, async () => actionBody.actions.review!.run(cappedKey, { ...actionCtx, obs: actionObs, by: card.id }));
+    ok(directResult.line.includes('시작 안 함') && directResult.line.includes('상한'), `already-capped brain-named key: expected start cap refusal, observed ${JSON.stringify(directResult)}`);
+    deepStrictEqual(actionStarts, [], 'already-capped brain-named key: expected zero starts');
     const tick = (at: number) => withPolicies(def.policies ?? {}, async () => tickAgent(card, body, ports, new Date(at), {
       ...(ctx.engine === 'graph' && def.graph ? { graph: def.graph } : {}),
       ...(def.policies ? { policies: def.policies } : {}), ...(def.smart ? { smart: def.smart } : {}),

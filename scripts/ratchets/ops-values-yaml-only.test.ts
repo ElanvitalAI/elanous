@@ -49,6 +49,26 @@ test('gate: a YAML-only value move fails with the door to use · ops-default-cha
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('money and paid defaults cannot be added or removed, even when the registration is downgraded', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ovl-money-structure-'));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' });
+  try {
+    git('init', '-q'); const policies = join(dir, 'graphs/policies'); mkdirSync(policies, { recursive: true });
+    const registry = join(policies, 'ops-values.yaml');
+    const money = 'version: 1\nwriters: [OP]\nkeys:\n  pool.yaml#budget: { type: money, currency: USD, min: 0, max: 100 }\n  pool.yaml#paid: { type: paid-int, min: 0, max: 10 }\n  pool.yaml#ordinary: { type: int, min: 0, max: 10 }\n';
+    writeFileSync(registry, money); const policy = join(policies, 'pool.yaml'); writeFileSync(policy, 'ordinary: 1\n');
+    git('add', 'graphs'); git('commit', '-qm', 'base');
+    const gate = () => runOpsValuesGate({ cwd: dir, base: 'HEAD', prBody: 'ops-default-change: new baseline for all', log: () => {} });
+    writeFileSync(policy, 'ordinary: 1\nbudget: 0\n'); expect(gate()).toBe(1);
+    writeFileSync(policy, 'ordinary: 1\npaid: 10\n'); expect(gate()).toBe(1);
+    writeFileSync(policy, 'ordinary: 1\nbudget: 5\npaid: 3\n'); git('add', 'graphs'); git('commit', '-qm', 'money present');
+    writeFileSync(policy, 'ordinary: 1\npaid: 3\n'); expect(gate()).toBe(1);
+    writeFileSync(registry, money.replace('type: money, currency: USD', 'type: number'));
+    expect(gate()).toBe(1);
+    writeFileSync(policy, 'budget: 5\npaid: 3\n'); expect(gate()).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('this tree moves no registered operating value against its merge base', () => {
   const log: string[] = [];
   expect(runOpsValuesGate({ log: m => log.push(m), prBody: '' })).toBe(0);

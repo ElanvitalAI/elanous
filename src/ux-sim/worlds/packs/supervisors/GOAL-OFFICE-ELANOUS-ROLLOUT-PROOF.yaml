@@ -7,7 +7,11 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts
   - id: OFFICE-ROLLOUT-CONCURRENT
     module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts
-  - id: OFFICE-ROLLOUT-RECEIPT-EMPTY
+  - id: OFFICE-ROLLOUT-EMPTY-TARGETS
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts
+  - id: OFFICE-ROLLOUT-RERUN-PRESERVES-RECEIPT
+    module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts
+  - id: OFFICE-ROLLOUT-SAVE-FAILURE-DRAINS-WORKERS
     module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts
   - id: OFFICE-ROLLOUT-SHIPPED-PORTS
     module: src/ux-sim/sim-world/supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.ts

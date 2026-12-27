@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-ONE-RULE-BOOK": {
+      "expect": "green",
+      "reason": "Project panel instructions reach both chat and organ readers.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

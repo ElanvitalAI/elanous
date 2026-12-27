@@ -26,12 +26,13 @@ test('GOAL-JUDGE-FACTS-AS-FLEET-JOB-V2-PROOF: 100 cached PRs, 10 changes, 3 bodi
     let collects = 0;
     const sources: CollectorDeps = { cacheDir: root, merged: heads, landedHead: pr => heads.get(pr) ?? null,
       prMeta: () => { throw new Error('Judge must not fetch metadata'); },
-      receipt: (_pr, head) => { collects++; return { head, dir: 'receipt', focusedFiles: 1, focused: { pass: 1, fail: 0 } }; },
+      receipt: (_pr, head) => { collects++; return { head, dir: 'receipt', focusedFiles: 1, focused: { pass: 1, fail: 0 }, focusedExit: 0 }; },
       security: () => [], contractReview: () => ({ reviewCoreClear: true, securityClear: true }),
     };
     const seed = cache();
     for (const pr of prs) seed.begin(pr)({ pr, merged: true, ledgerHead: heads.get(pr), landedHead: heads.get(pr)!,
-      receipt: null, files: ['src/example.ts'], securityFindings: [], binding: null }, true);
+      receipt: { head: heads.get(pr)!, dir: 'receipt', focusedFiles: 1, focused: { pass: 1, fail: 0 }, focusedExit: 0 },
+      files: ['src/example.ts'], securityFindings: [], binding: null }, true);
     seed.flush(true);
     // Five moved heads plus five ledger-only events. No main/build churn enters this generation.
     for (const pr of prs.slice(0, 10)) generations.set(pr, 1);

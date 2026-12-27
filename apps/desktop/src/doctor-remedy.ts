@@ -239,7 +239,9 @@ export function selectPart(manifest: RepairManifest, q: PartQuery, policy = repa
     const first = remediesFor(q.symptom, q.appVersion, manifest, policy)?.remedies.find(r => r !== 'mirror-order');
     if (first !== 'part') return null;
   }
-  return manifest.parts.find((p) => p.symptom === q.symptom && p.kind === kind
+  const kinds = q.symptom === 'FIRSTRUN_DEPS_MISSING' ? [policy.symptoms.FIRSTRUN_DEPS_TREE, kind].filter(Boolean) : [kind];
+  return kinds.flatMap((candidate) => manifest.parts.filter((p) => p.kind === candidate)).find((p) => p.symptom === q.symptom
+    && (!q.packageSha256 || p.match?.package_sha256 === q.packageSha256)
     && (!q.match?.input_sha256 || (p.match?.input_sha256 === q.match.input_sha256 && SHA.test(p.result_sha256 ?? '')))
     && Object.entries(p.match ?? {}).every(([k, v]) => (k === 'package_sha256' ? q.packageSha256 : q.match?.[k]) === v)
     && versionAtLeast(q.appVersion, p.min_app_version)) ?? null;

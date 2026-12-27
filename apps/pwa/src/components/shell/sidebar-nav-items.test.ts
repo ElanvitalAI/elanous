@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { featureTable } from '../../../../../src/members/feature-access-rules';
+import { addNavRoute } from '../../../../../src/land-graph/autofix';
 import {
   NAV_GROUPS,
   NON_MENU_SIDEBAR_ROUTES,
@@ -12,7 +14,7 @@ import {
 } from './sidebar-nav-items';
 
 const app = resolve(dirname(import.meta.path), '../../app');
-const retainedRoutes = ['/', '/404', '/agents', '/apps', '/automations', '/apps/report', '/board', '/chat', '/copilot', '/credentials', '/credentials/register', '/credentials/register/claim', '/design', '/design-check', '/design/board', '/design/canvas', '/editor', '/home', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/note-view', '/ops/release', '/overview', '/project', '/rooms', '/scraps', '/settings', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/space/market/publish', '/space/market', '/space/admin', '/space/bucket', '/term', '/utility', '/vault', '/voice-notes', '/work'];
+const retainedRoutes = ['/', '/404', '/agents', '/apps', '/automations', '/apps/report', '/board', '/bots', '/bots/detail', '/chat', '/copilot', '/credentials', '/credentials/register', '/credentials/register/claim', '/design', '/design-check', '/design/board', '/design/canvas', '/editor', '/finance', '/headquarters', '/home', '/hq', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/note-view', '/ops/release', '/overview', '/project', '/rooms', '/scraps', '/settings', '/skydive-permissions', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/space/market/publish', '/space/market', '/space/admin', '/space/bucket', '/studios/[id]', '/term', '/utility', '/vault', '/voice-notes', '/work'];
 
 function builtRoutes(directory = app): string[] {
   const pages: string[] = [];
@@ -29,6 +31,16 @@ function builtRoutes(directory = app): string[] {
   visit(directory);
   return [...pages, '/404'];
 }
+
+test('policy uses the route without a view query', () => {
+  const chat = featureTable.find((item) => item.id === 'chat')!;
+  const item = SIDEBAR_NAV_ITEMS.find((entry) => entry.href === '/chat')!;
+  const previous = chat.state;
+  chat.state = 'hidden';
+  try {
+    expect(visibleNavGroups([{ ...item, href: '/chat?view=recent' }], { showLabs: true, showHidden: true }).main).toEqual([]);
+  } finally { chat.state = previous; }
+});
 
 describe('PWA screens-out navigation', () => {
   test('landing autofix targets a standalone non-menu route registry', () => {
@@ -62,6 +74,27 @@ describe('PWA screens-out navigation', () => {
       .toEqual(['/scraps']);
   });
 
+  test('bots page is accounted for once as a direct link', () => {
+    expect(builtRoutes().filter((route) => route === '/bots')).toEqual(['/bots']);
+    expect(SIDEBAR_NAV_ITEMS.filter((item) => item.href === '/bots')).toEqual([]);
+    expect(NON_MENU_SIDEBAR_ROUTES.filter((route) => route.href === '/bots')).toEqual([
+      { href: '/bots', category: 'beta-direct-link', reason: 'One home for creating, inspecting, and stopping bots (BOTS-HOME-MAKE-ONE).' },
+    ]);
+  });
+
+  test('landing autofix leaves the existing bots route unchanged on repeated registration', () => {
+    const registry = readFileSync(new URL('./sidebar-non-menu-routes.ts', import.meta.url), 'utf8');
+    const once = addNavRoute(registry, '/bots', 'beta-direct-link', 'Already registered');
+    expect(once).toBe(registry);
+    expect(addNavRoute(once!, '/bots', 'beta-direct-link', 'Already registered')).toBe(registry);
+  });
+
+  test('non-menu route registrations are unique and reasoned', () => {
+    const routes = NON_MENU_SIDEBAR_ROUTES.map((route) => route.href);
+    expect(new Set(routes).size).toBe(routes.length);
+    expect(NON_MENU_SIDEBAR_ROUTES.every((route) => route.reason.trim().length > 0)).toBe(true);
+  });
+
   test('role and beta filtering only affects the retained menu', () => {
     const prefs = { showLabs: true, showHidden: true };
     const hrefs = (role: 'owner' | 'contributor' | 'general', showBeta = false) => {
@@ -85,5 +118,10 @@ describe('PWA screens-out navigation', () => {
     expect(navItemActive({ href: '/chat' }, '/chat', '', SIDEBAR_NAV_ITEMS)).toBe(true);
     expect(navItemActive({ href: '/chat' }, '/chat/child', '', SIDEBAR_NAV_ITEMS)).toBe(true);
     expect(navItemActive({ href: '/term' }, '/chat', '', SIDEBAR_NAV_ITEMS)).toBe(false);
+  });
+
+  test('every non-menu route points at a built page', () => {
+    const built = new Set(builtRoutes());
+    expect(NON_MENU_SIDEBAR_ROUTES.every((route) => built.has(route.href))).toBe(true);
   });
 });

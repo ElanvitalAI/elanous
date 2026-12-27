@@ -50,7 +50,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     save({ plan: 'step one', tests: 'part.test is red' }); const two = pull(state, repo);
     if (one.row?.note?.plan !== 'step one' || two.row?.head !== one.row.head || two.row.note?.tests !== 'part.test is red') return fail('what the body learned after its last edit did not reach HQ', { one: one.row, two: two.row });
     writeFileSync(join(repo, 'part'), 'more'); const thrown = save(() => { throw new Error('disk full'); }), three = pull(state, repo);
-    if (!thrown.head || three.row?.head !== thrown.head || three.row.note?.plan !== 'step one') return fail('a note that cannot be made cost the saved work, or the earlier plan', { thrown, row: three.row });
+    if (!thrown.head || three.row?.head !== thrown.head || three.row.note) return fail('a note that cannot be made cost the saved work, or retained a note for another commit', { thrown, row: three.row });
     // the key is made here, so no file holds one
     const key = `AK${'IA'}${'Q'.repeat(16)}`; writeFileSync(join(repo, 'part'), 'keyed'); save({ plan: `use ${key}` });
     if (git(repo, ['log', '--format=%B', `${ref}.note`, '-1']).includes(key)) return fail('a key left the server in a note', {});

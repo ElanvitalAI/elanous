@@ -11,8 +11,19 @@ import { join, resolve } from 'node:path';
 import { childResolve, sh } from './live.js';
 import { parseLandTrainPolicy } from './plan.js';
 
+import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
+
 const ROOT = resolve(import.meta.dir, '../../..');
 const policy = parseLandTrainPolicy(readFileSync(join(ROOT, 'graphs/policies/land-train.yaml'), 'utf8'));
+test('the merged train reader scene checks both implementations through the registered world', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'train-reader-scene-'));
+  try {
+    const result = await runSimWorlds({ worldId: 'land', seed: 1, engine: 'legacy', only: 'TRAIN-KEEPS-ONE-READER-OPEN', stateRoot: root, runId: 'reader-merge', expectBaseFile: null, isolate: 'inline' });
+    expect(result.scenarios.map(row => [row.engine, row.verdict, row.observedReason])).toEqual([['legacy', 'pass', null]]);
+    expect(result.ok).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 240_000);
+
 const RESOLVE_MS = 1500;
 const SHARD_MS = 200;
 
@@ -92,6 +103,15 @@ test('a failing or overrunning resolve child = every PR a transient skip (the li
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('an incomplete or unsolicited child answer leaves every requested PR queued', async () => {
+  for (const out of ['{"cars":[],"skipped":[]}', '{"cars":[{"pr":99}],"skipped":[{"pr":7}]}', 'unknown', '{broken']) {
+    const resolve = childResolve({ timeoutMs: 1000, run: async () => ({ rc: 0, out }) });
+    const result = await resolve([7, 8]);
+    expect(result.cars).toEqual([]);
+    expect(result.skipped.map(s => [s.pr, s.transient])).toEqual([[7, true], [8, true]]);
+  }
+});
+
 test('the REAL `eln land train resolve` child (isolated HOME · stub gh = the GitHub boundary) answers the serve\'s JSON while a shard child exits on time', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'serve-starve-real-'));
   try {
@@ -101,8 +121,12 @@ test('the REAL `eln land train resolve` child (isolated HOME · stub gh = the Gi
     writeFileSync(join(dir, 'bin', 'gh'), '#!/bin/sh\necho \'{"state":"closed","merged_at":"2026-12-11T00:00:00Z"}\'\n');
     chmodSync(join(dir, 'bin', 'gh'), 0o755);
     const env = { HOME: dir, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, LAND_TRAIN_REPO: join(dir, 'repo'), ELANOUS_ACTOR: 'sim' };
-    const r = await scene(childResolve({ timeoutMs: 120_000, env }) /* the production default bin — the serve's own `elanous` */, [999999]);
-    expect(r.out).toEqual({ cars: [], skipped: [{ pr: 999999, why: 'state MERGED' }] });
-    expect(r.shardSeenMs).toBeLessThan(r.resolvedMs); // the shard exit was served while the real child resolved
+    const reader = childResolve({ timeoutMs: 120_000, env });
+    try {
+      const r = await scene(reader, [999999]);
+      expect(r.out).toEqual({ cars: [], skipped: [{ pr: 999999, why: 'state MERGED' }] });
+      expect(await reader([999999])).toEqual({ cars: [], skipped: [{ pr: 999999, why: 'state MERGED' }] });
+      expect(r.shardSeenMs).toBeLessThan(r.resolvedMs);
+    } finally { reader.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 150_000);

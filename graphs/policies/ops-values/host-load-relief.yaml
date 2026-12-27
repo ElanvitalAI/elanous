@@ -1,0 +1,8 @@
+keys:
+  host-load-relief.yaml#hq.over_load5_per_cpu: { type: number, min: 1.7, max: 20, owner: GUARDIAN, reach: headquarters }
+  host-load-relief.yaml#hq.recover_load5_per_cpu: { type: number, min: 0.5, max: 10, owner: GUARDIAN, reach: headquarters }
+  host-load-relief.yaml#hq.sustain_min: { type: int, min: 1, max: 240, owner: GUARDIAN, reach: headquarters }
+  host-load-relief.yaml#hq.judge_after_min: { type: int, min: 5, max: 120, owner: GUARDIAN, reach: headquarters }
+  host-load-relief.yaml#hq.helped_drop: { type: number, min: 0.01, max: 0.5, owner: GUARDIAN, reach: headquarters }
+  host-load-relief.yaml#hq.rest_gap_min: { type: int, min: 30, max: 720, owner: GUARDIAN, reach: headquarters }
+  host-load-relief.yaml#hq.space_gap_min: { type: int, min: 5, max: 120, owner: GUARDIAN, reach: headquarters }

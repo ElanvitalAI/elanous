@@ -106,9 +106,17 @@ export type FixedVmCost = {
   since: string; decision: 'adopt' | 'unknown-cost-breach' | 'end'; hourlyUsd: number | null;
 };
 
-export type WorldLedgerEvent = FixedVmCost | BodyCostEvent | WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent | WorldOnDemandReviewEvent;
+export type WorldSpotWorkReviewEvent = {
+  event: 'world-spot-work-review'; at: string; by: string; day: string;
+  workKind: 'impl' | 'pregate' | 'shard' | 'review' | 'relay' | 'maint';
+  windowStart: string; counts: { spot: number; fixed: number; local: number; unknown: number } | null;
+  spotCapablePercent: number | null;
+  fixedOnly: Array<{ workKind: string; reason: string; reviewDate: string }>;
+};
 
-export const WORLD_LEDGER_EVENT_TYPES = ['body-cost', 'world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation', 'world-host-experiment', 'world-on-demand-review', 'guardian-fixed-vm'] as const;
+export type WorldLedgerEvent = FixedVmCost | BodyCostEvent | WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent | WorldOnDemandReviewEvent | WorldSpotWorkReviewEvent;
+
+export const WORLD_LEDGER_EVENT_TYPES = ['body-cost', 'world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation', 'world-host-experiment', 'world-on-demand-review', 'world-spot-work-review', 'guardian-fixed-vm'] as const;
 
 const text = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const optText = (v: unknown, max = 1000) => v === undefined || v === null || (typeof v === 'string' && v.length <= max);
@@ -140,6 +148,14 @@ export function validWorldLedgerEvent(row: Record<string, unknown>): boolean {
       && (row.decision === 'keep' || row.decision === 'drain-proposal')
       && (evidence === null ? row.decision === 'drain-proposal' : isRec(evidence)
         && text(evidence.workKind, Infinity) && text(evidence.spotUnfitReason, Infinity) && text(evidence.reviewDate, 10));
+  }
+  if (row.event === 'world-spot-work-review') {
+    const counts = row.counts;
+    return text(row.day, 10) && ts(row.windowStart)
+      && ['impl', 'pregate', 'shard', 'review', 'relay', 'maint'].includes(String(row.workKind))
+      && (counts === null || (isRec(counts) && ['spot', 'fixed', 'local', 'unknown'].every(k => Number.isSafeInteger(counts[k]) && Number(counts[k]) >= 0)))
+      && (row.spotCapablePercent === null || (typeof row.spotCapablePercent === 'number' && Number.isFinite(row.spotCapablePercent) && row.spotCapablePercent >= 0 && row.spotCapablePercent <= 100))
+      && Array.isArray(row.fixedOnly) && row.fixedOnly.every(x => isRec(x) && text(x.workKind, 1000) && text(x.reason, 1000) && text(x.reviewDate, 10));
   }
   if (row.event === 'world-actor') return validWorldActorFields(row.actor) && (row.checkpointCreatedAt === undefined || ts(row.checkpointCreatedAt));
   if (row.event === 'world-sweep') {

@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/daily-regression/seat-tui.ts",
+  "reason": "Daily regression TUI helper is consumed by the DR14 world and is not a separately runnable device."
+}

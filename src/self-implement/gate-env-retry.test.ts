@@ -27,4 +27,12 @@ describe('classifyGateEnvDeficit', () => {
     expect(classifyGateEnvDeficit({ passed: false, log: '[test] 1 fail: expected 2 got 3' })).toEqual({ envDeficit: false, reason: 'no-env-signal' });
     expect(classifyGateEnvDeficit({ passed: true, log: 'index.lock' })).toEqual({ envDeficit: false, reason: 'passed' });
   });
+  test('hostParity: spot RED with fixed peer GREEN is infrastructure-failure; both RED or unknown peer stays failed', () => {
+    expect(classifyGateEnvDeficit({ passed: false, log: 'spot failure', hostParity: { hostKind: 'spot', peerPassed: true } })).toEqual({ envDeficit: true, kind: 'infrastructure-failure' });
+    expect(classifyGateEnvDeficit({ passed: false, log: 'real failure', hostParity: { hostKind: 'spot', peerPassed: false } })).toEqual({ envDeficit: false, reason: 'no-env-signal' });
+    expect(classifyGateEnvDeficit({ passed: false, log: 'spot failure', hostParity: { hostKind: 'spot' } })).toEqual({ envDeficit: false, reason: 'no-env-signal' });
+    expect(classifyGateEnvDeficit({ passed: false, log: 'fixed failure', hostParity: { hostKind: 'fixed', peerPassed: true } })).toEqual({ envDeficit: false, reason: 'no-env-signal' });
+    expect(classifyGateEnvDeficit({ passed: false, log: 'spot failure', reflectGateFacts: { introduced: 1 }, hostParity: { hostKind: 'spot', peerPassed: true } })).toEqual({ envDeficit: false, reason: 'introduced' });
+    expect(classifyGateEnvDeficit({ passed: true, hostParity: { hostKind: 'spot', peerPassed: true } })).toEqual({ envDeficit: false, reason: 'passed' });
+  });
 });

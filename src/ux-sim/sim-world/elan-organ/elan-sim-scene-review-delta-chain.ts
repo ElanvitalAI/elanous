@@ -23,7 +23,7 @@ async function replay(ctx: SimWorldScenarioContext, name: string, prs: number[],
   const stateRoot = join(ctx.universeRoot, name);
   const io = liveReviewIo(stateRoot)!;
   const policy = loadReviewMixPolicy();
-  const reviewer = reviewersOf(loadReviewMixPolicy())[0]!;
+  const reviewer = reviewersOf(policy)[0]! ?? reviewersOf(loadReviewMixPolicy())[0]!; // #51583: reviewer order comes from the policy.
   const land: Record<string, unknown>[] = [];
   let now = Date.parse('2026-12-11T20:46:55Z');
   for (const number of prs) {
@@ -53,7 +53,8 @@ async function replay(ctx: SimWorldScenarioContext, name: string, prs: number[],
   let reads = 0;
   const { authorFamilies } = liveReviewLoopDeps(env, {
     resolveRepo: () => ({ root: stateRoot, slug: null }),
-    runGh: () => ++reads === 1 && failFirst ? { ok: false, stdout: '' }
+    // #50462 retries a failed GraphQL read through REST; fail both doors on the first lookup.
+    runGh: () => ++reads <= 2 && failFirst ? { ok: false, stdout: '' }
       : { ok: true, stdout: JSON.stringify({ headRefName: 'feature', commits: [] }) },
   });
   const body = createReviewLoopBody(env, {
@@ -79,7 +80,7 @@ async function replay(ctx: SimWorldScenarioContext, name: string, prs: number[],
   });
   if (failFirst) {
     await tick();
-    assert.equal(reads, 1);
+    assert.equal(reads, 2);
     assert.equal(trace.length, 0);
     await tick(); // A failed author lookup yields the next tick, then expires after ten minutes.
     now += 10 * minute;
@@ -98,7 +99,7 @@ async function replay(ctx: SimWorldScenarioContext, name: string, prs: number[],
   assert.equal(incomplete, 3);
   assert.equal(Object.keys(blocks).length, 0);
   assert.equal(runaway.length, 0);
-  if (failFirst) assert.equal(reads, 2);
+  if (failFirst) assert.equal(reads, 3);
   return trace.map(r => r.subject).sort();
 }
 

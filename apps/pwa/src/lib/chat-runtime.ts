@@ -22,8 +22,9 @@ import type { ChatRuntimeContext } from './chat-meta-commands';
 import type { ChatBlock, ChatMessage, McpAppPayload } from './chat-message-types';
 import { parseElanousFeedbackEnvelope } from './elanous-feedback-envelope';
 import { chatProjectId } from './daemon-session';
+import { randomId } from './random-id';
 import { debugLog } from './debug';
-import { selectedChatPersona } from './chat-persona';
+import { selectedChatPersona, type ChatPersona } from './chat-persona';
 import { addSourceUsage, hasSourceUsage, mergeSourceUsage, readSourceUsage, type SourceUsage } from './source-usage';
 
 import { isMcpAppHtmlMime } from '../../../../src/tool-runtime/mcp-app-mime';
@@ -50,6 +51,7 @@ export {
   dispatchMeta,
   formatBudgetLine,
   formatHistoryLines,
+  isInAppMetaCommand,
   isMetaCommand,
   META_COMMANDS,
   META_HANDLERS,
@@ -59,6 +61,20 @@ export type { ChatBlock, ChatMessage, ChatRole, McpAppPayload } from './chat-mes
 
 function chatPersonaId(sessionId: string): string | undefined {
   return typeof localStorage === 'undefined' ? undefined : selectedChatPersona(sessionId, localStorage);
+}
+
+async function chatPersonaIdentity(
+  sessionId: string,
+  client: Pick<DaemonClient, 'fetchJson'>,
+): Promise<ChatPersona | undefined> {
+  const personaId = chatPersonaId(sessionId);
+  if (!personaId) return undefined;
+  try {
+    const response = await client.fetchJson<{ persona?: ChatPersona }>(`/v1/personas/${encodeURIComponent(personaId)}`);
+    return response.persona?.personaId === personaId ? response.persona : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** DESKTOP-SIMPLE-MODE — the largest browser capture (base64 chars ≈ 450 KB PNG) the transcript keeps for the widget;
@@ -375,6 +391,7 @@ export async function runChatTurnStreaming(
     });
   };
   const personaId = chatPersonaId(ctx.sessionId);
+  const persona = await chatPersonaIdentity(ctx.sessionId, ctx.client);
   const projectId = chatProjectId();
   const res = await ctx.client.promptStream(
     {
@@ -388,6 +405,7 @@ export async function runChatTurnStreaming(
       ...(projectId ? { projectId } : {}),
       // CHAT-DRAWS-ON-THE-SECOND-ROAD — the same page draws here as on the first road (`_meta.elanous.chatWidgets`).
       chatWidgets: true,
+      ...(ctx.ephemeral === true ? { ephemeral: true } : {}),
     },
     {
       onError: handlers.onError,
@@ -539,6 +557,7 @@ export async function runChatTurnStreaming(
     timestamp: Date.now(),
     turnStartedAt,
     meta: { provider: ctx.provider, stopReason: res.stopReason },
+    ...(persona ? { persona } : {}),
     ...(hasSourceUsage(sourceUsage) && !isIncompleteChatStopReason(res.stopReason) ? { sourceUsage } : {}),
     ...(hasNonTextBlock ? { blocks: snapshot() } : {}),
   };
@@ -863,6 +882,8 @@ export function runChatTurnObserver(
  *  Stop button / Esc shortcut both wire here. */
 export interface RunChatTurnAcpHandlers {
   signal?: AbortSignal;
+  /** Open a replacement transport for the same session after a lost socket. */
+  reconnect?: () => Promise<AcpConnection>;
   /** Cumulative assistant text per delta (chat REST `onPartial` mirror). `segmentStart`: where the text after the
    *  last tool call begins — the part a reader is watching being written (WEB-CHAT-ONE-SESSION-STABLE stream). */
   onPartial?: (full: string, segmentStart?: number) => void;
@@ -889,7 +910,9 @@ export async function runChatTurnAcp(
   if (!sessionId) {
     throw new Error('runChatTurnAcp: sessionId required (daemon handshake first)');
   }
+  const personaPromise = chatPersonaIdentity(sessionId, ctx.client);
   const turnStartedAt = Date.now();
+  const messageId = randomId();
   const blocks: ChatBlock[] = [];
   let waiting = false;
   let textIdx = -1;
@@ -936,7 +959,7 @@ export async function runChatTurnAcp(
   };
   const snapshot = (): ChatBlock[] => blocks.map((b) => ({ ...b }));
 
-  const off = acp.on('sessionUpdate', (frame: AcpFrame) => {
+  const receive = (frame: AcpFrame) => {
     const params = frame.params as AcpSessionUpdateParams | undefined;
     if (!params || params.sessionId !== sessionId) return;
     const update = params.update;
@@ -944,6 +967,10 @@ export async function runChatTurnAcp(
 
     // CHAT-ONE-ANSWER-AT-A-TIME — what arrives before «started» belongs to the answer another window asked for.
     const order = update._meta?.elanousTurn?.phase;
+    if (order === 'end' && update._meta?.elanousTurn?.messageId === messageId && typeof update._meta.elanousTurn.text === 'string') {
+      cumulativeText = update._meta.elanousTurn.text;
+      handlers.onPartial?.(cumulativeText, 0);
+    }
     if (order === 'waiting') {
       waiting = true;
       blocks.length = 0;
@@ -1017,6 +1044,7 @@ export async function runChatTurnAcp(
         //   ⇒ 그래서 이 배선을 켠 «첫 라이브»에서 화면에 ***`<<elanous-feedback-end …>>` 원시 마커가
         //     그대로 샜다*** — 내가 낸 회귀다(켜기 전엔 이 채널을 통째로 무시했으니 안 보였다).
         //   🔑 ⇒ 봉투는 «생각이 아니다». 여기서 그리지 않는다.
+        if (content.text.startsWith('[elanous/ui/usage] ')) return;
         const feedbackEnvelope = parseElanousFeedbackEnvelope(content.text);
         if (feedbackEnvelope) {
           if (!maybeDispatchHudEnvelope(feedbackEnvelope.payload)) {
@@ -1185,10 +1213,13 @@ export async function runChatTurnAcp(
       }
       handlers.onPartialBlocks?.(snapshot());
     }
-  });
+  };
+  let current = acp;
+  let off = current.on('sessionUpdate', receive);
+  let replacement: AcpConnection | undefined;
 
   const onAbort = (): void => {
-    void acp.send('session/cancel', { sessionId }).catch(() => {});
+    void current.send('session/cancel', { sessionId }).catch(() => {});
   };
   const signal = handlers.signal;
   if (signal) {
@@ -1238,14 +1269,34 @@ export async function runChatTurnAcp(
     const conductor = handlers.conductor
       ? { cells: handlers.conductor.cells.map((cell) => ({ ...cell })), more: handlers.conductor.more }
       : null;
-    const res = (await acp.send('session/prompt', {
+    const params = {
       sessionId,
       prompt: promptBlocks,
       // H-1 — the ACP debug envelope is opt-in like SSE `?debug-tap=on` (daemon still requires an operator).
       // DESKTOP-PROJECT-CHAT-BIND — `projectId` names the project of a `/chat?project=<id>` conversation.
       // CHAT-DRAWS-TABLES-AND-PAGES — `chatWidgets`: this page draws a table and a page of an answer (src/acp/chat-shows.ts).
-      _meta: { elanous: { chatWidgets: true, ...(personaId ? { pwaPersonaId: personaId } : {}), ...(projectId ? { projectId } : {}), ...(conductor ? { conductor } : {}), ...(handlers.debugTap === true ? { debugTap: true } : {}) } },
-    })) as { stopReason?: string } | undefined;
+      _meta: { elanous: { chatWidgets: true, messageId, ...(personaId ? { pwaPersonaId: personaId } : {}), ...(projectId ? { projectId } : {}), ...(conductor ? { conductor } : {}), ...(handlers.debugTap === true ? { debugTap: true } : {}) } },
+    };
+    let res: { stopReason?: string; _meta?: { elanousAnswer?: string } } | undefined;
+    try {
+      res = await current.send('session/prompt', params) as typeof res;
+    } catch (error) {
+      if (!handlers.reconnect || signal?.aborted || (current.state !== 'CLOSED' && current.state !== 'FAILED')) throw error;
+      off();
+      replacement = await handlers.reconnect();
+      current = replacement;
+      if (signal?.aborted) {
+        void current.send('session/cancel', { sessionId }).catch(() => {});
+        throw new Error('aborted');
+      }
+      off = current.on('sessionUpdate', receive);
+      res = await current.send('session/prompt', params) as typeof res;
+      if (typeof res?._meta?.elanousAnswer === 'string') {
+        cumulativeText = res._meta.elanousAnswer;
+        handlers.onPartial?.(cumulativeText, 0);
+      }
+    }
+    const persona = await personaPromise;
     const stopReason = res?.stopReason ?? 'end_turn';
     // ⛔⭐ 턴이 끝났는데 생각이 «열린 채»면 닫는다 — 본문 없이 끝나는 턴(툴만 돈 경우)이 있다.
     //   그대로 두면 렌더러가 영영 맥박치는 알약을 그린다.
@@ -1261,6 +1312,7 @@ export async function runChatTurnAcp(
       timestamp: Date.now(),
       turnStartedAt,
       meta: { provider: ctx.provider, stopReason },
+      ...(persona ? { persona } : {}),
       ...(hasSourceUsage(sourceUsage) && !isIncompleteChatStopReason(stopReason) ? { sourceUsage } : {}),
       ...(hasNonTextBlock ? { blocks: snapshot() } : {}),
     };
@@ -1288,6 +1340,7 @@ export async function runChatTurnAcp(
     if (closeActiveThought()) handlers.onPartialBlocks?.(snapshot());
     if (signal) signal.removeEventListener('abort', onAbort);
     off();
+    replacement?.close();
   }
 }
 
@@ -1350,7 +1403,7 @@ interface AcpSessionUpdate {
   _meta?: {
     elanous?: { textOperation?: 'replace' };
     elanousAutomation?: boolean;
-    elanousTurn?: { phase?: string; text?: string; stopReason?: string };
+    elanousTurn?: { phase?: string; text?: string; stopReason?: string; messageId?: string };
     elanousSourceUsage?: unknown;
   };
   content?: AcpSessionUpdateContent;

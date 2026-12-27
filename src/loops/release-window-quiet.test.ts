@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import {
   alignScheduleTable,
   isCronInQuietWindow,
@@ -60,7 +60,7 @@ describe('RELEASE-WINDOW-QUIET policy & shipped nightly graphs', () => {
     expect(policy.quietWindow.end).toBe('06:30');
     expect(policy.quietWindow.timezone).toBe('Asia/Seoul');
 
-    const mem = parseYaml(readFileSync(join(REPO, 'graphs/memory/memory-lifecycle.yaml'), 'utf8')) as {
+    const mem = readGraphFile(join(REPO, 'graphs/memory/memory-lifecycle.yaml')) as {
       phases: { deny: string[] };
       loop: { trigger: { cron: string } };
     };
@@ -68,13 +68,13 @@ describe('RELEASE-WINDOW-QUIET policy & shipped nightly graphs', () => {
     expect(mem.phases.deny).toContain('release-window');
     expect(isCronInQuietWindow(mem.loop.trigger.cron, policy)).toBe(false);
 
-    const condense = parseYaml(readFileSync(join(REPO, 'graphs/context/nightly-condense.yaml'), 'utf8')) as {
+    const condense = readGraphFile(join(REPO, 'graphs/context/nightly-condense.yaml')) as {
       loop: { trigger: { cron: string } };
     };
     expect(condense.loop.trigger.cron).toBe('0 1 * * *');
     expect(isCronInQuietWindow(condense.loop.trigger.cron, policy)).toBe(false);
 
-    const docGen = parseYaml(readFileSync(join(REPO, 'graphs/doc-gen/doc-gen.yaml'), 'utf8')) as {
+    const docGen = readGraphFile(join(REPO, 'graphs/doc-gen/doc-gen.yaml')) as {
       loop: { trigger: { cron: string } };
     };
     expect(docGen.loop.trigger.cron).toBe('40 1 * * *');

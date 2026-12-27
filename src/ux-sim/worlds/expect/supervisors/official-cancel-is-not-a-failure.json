@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OFFICIAL-CANCEL-IS-NOT-A-FAILURE": {
+      "expect": "green",
+      "reason": "Official cancellations do not count as failures.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

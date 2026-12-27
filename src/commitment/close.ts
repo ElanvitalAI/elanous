@@ -67,18 +67,21 @@ export function closeCommitment(input: CloseCommitmentInput, deps: CloseCommitme
   const id = typeof input.id === 'string' ? input.id.trim() : '';
   if (!id) throw new Error('id is required (the commitment id from the waker notice, e.g. c-1a2b3c4d)');
   const status = normalizeCloseStatus(input.status);
-  const evidence = normalizeEvidence(input.evidence);
+  let evidence = normalizeEvidence(input.evidence);
   const ledger = deps.ledger ?? new CommitmentLedger();
   const seat = input.seat?.trim() ? canonicalSeatId(input.seat) : ledger.findSeat(id);
   if (!seat) throw new CommitmentLifecycleConflict(`commitment not found: ${id} (list open ones: eln commitment list)`);
   if (status === 'done') {
     const current = ledger.get(seat, id);
     if (current?.doneWhen) {
-      const satisfiedWatch = listWakers(seat, { ...deps.timer, ledger }).some(w => w.commitmentId === id && w.status === 'fired' && w.condition === current.doneWhen && !!w.evidence);
+      // Old waker records may contain an uncited claim. PR/file outcomes must be re-read by the checked door.
+      const directReadRequired = /^(?:pr-merged|file|file-exists):/.test(current.doneWhen);
+      const satisfiedWatch = !directReadRequired && listWakers(seat, { ...deps.timer, ledger }).some(w => w.commitmentId === id && w.status === 'fired' && w.condition === current.doneWhen && !!w.evidence);
       if (!satisfiedWatch && deps.predicate?.kind !== 'met') {
         const line = deps.predicate ? formatPredicateLine(current.doneWhen, deps.predicate) : `done-when ${current.doneWhen} = NOT MEASURED`;
         throw new CommitmentPredicateUnmet(`done refused: ${line}. A sent request or a reply is not the outcome — close as reassigned or blocked with a reason, or wait for the predicate`);
       }
+      if (directReadRequired && deps.predicate?.kind === 'met') evidence += ` · ${deps.predicate.evidence}`;
     }
   }
   const entry = status === 'done' ? ledger.markDone(seat, id, evidence)

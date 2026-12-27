@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: EXPORT-LIST-CLASH-KEEPS-EXCLUDES
+    module: src/ux-sim/sim-world/supervisors/export-list-clash-keeps-excludes.ts

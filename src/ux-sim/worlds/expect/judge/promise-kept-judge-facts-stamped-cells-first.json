@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/PROMISE-KEPT-JUDGE-FACTS-STAMPED-CELLS-FIRST": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-JUDGE-FACTS-STAMPED-CELLS-FIRST",
+      "reason": "Stamped cells' PR facts are read before all other cells including eligible landed-text refreshes across live and local-batch reads."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/HOLD-STAMP-ONE-ANSWER": {
+      "expect": "green",
+      "reason": "HOLD-STAMP-ONE-ANSWER: Ending a hold by stamps and signing a cell ask one function whether every row is proven",
+      "greenSince": "HOLD-STAMP-ONE-ANSWER"
+    }
+  }
+}

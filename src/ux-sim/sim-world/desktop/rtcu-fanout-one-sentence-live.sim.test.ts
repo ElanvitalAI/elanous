@@ -13,7 +13,7 @@ for (const seed of [1, 2]) test(`RTCU-FANOUT-ONE-SENTENCE-LIVE seed ${seed}`, as
   try {
     const scene = simWorldScenarios[0]!;
     expect(await scene.run({ world: 'desktop', scenarioId: scene.id, engine: 'legacy', seed,
-      universeRoot, random: () => 0, device: () => { throw Error('No native device needed'); }, recorder,
+      universeRoot, random: () => 0, device: () => { throw Error('No native device needed'); }, readProduct: () => { throw new Error('Unexpected product read'); }, recorder,
     })).toEqual({ ok: true });
     expect(events).toEqual(['desktop.fanout-live-card']);
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }

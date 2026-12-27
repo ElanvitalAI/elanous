@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NEXUS-PORT-31415-PROBE-REST-C2": {
+      "expect": "green",
+      "greenSince": "0.4.28 NEXUS-PORT-31415-PROBE-REST-C2 partial",
+      "reason": "The real wrapper distinguishes direct gate access from SSH loopback in its audit; fleet-wide KPI remains unmeasured."
+    }
+  }
+}

@@ -22,6 +22,8 @@ import { parse } from 'yaml';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { appendTriggerEvent } from '../loops/trigger-events.js';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../nexus/default-port.js';
+import { acquireLockAsync } from '../storage/file-lock.js';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 
 export const DR_LADDER_GRAPH = resolve(import.meta.dir, '../../graphs/hq/dr-detect-decide.yaml');
 export const DR_LADDER_POLICY = resolve(import.meta.dir, '../../graphs/policies/hq-dr-ladder.yaml');
@@ -68,7 +70,7 @@ export function loadDrLadderPolicy(path = DR_LADDER_POLICY): DrLadderPolicy {
     approval: { A_MSB1: rung('A_MSB1'), B_CLOUD: rung('B_CLOUD'), R_RETURN: rung('R_RETURN') },
     promotion: { dryRun: pr.dry_run !== false, cloudTarget: typeof pr.cloud_target === 'string' ? pr.cloud_target : 'hq-cloud' },
     telegram: { channel: str(tg.channel, 'telegram.channel'), testChannel: str(tg.test_channel, 'telegram.test_channel'), simMark: str(tg.sim_mark, 'telegram.sim_mark'), unsentMax: num(tg.unsent_max, 'telegram.unsent_max') },
-    paths: { livenessLedger: str(p.liveness_ledger, 'paths.liveness_ledger'), stateDir: str(p.state_dir, 'paths.state_dir'), decisionsDir: str(p.decisions_dir, 'paths.decisions_dir'), hold: str(p.hold, 'paths.hold'), lease: str(p.lease, 'paths.lease') },
+    paths: { livenessLedger: str(p.liveness_ledger === undefined ? 'liveness.jsonl' : p.liveness_ledger, 'paths.liveness_ledger'), stateDir: str(p.state_dir, 'paths.state_dir'), decisionsDir: str(p.decisions_dir, 'paths.decisions_dir'), hold: str(p.hold, 'paths.hold'), lease: str(p.lease, 'paths.lease') },
   };
   // 대표 «1시간 이내»: every automatic approval must land before the deadline, and the decision card before both.
   for (const k of ['A_MSB1', 'B_CLOUD'] as const) {
@@ -100,8 +102,8 @@ export function classifyHq(o: DrObservation, p: DrLadderPolicy): HqState {
   // A holder that still renews its lease on the control host is alive and writing — never «down», whatever our ping says.
   // The lease moved off this host (a promotion): the renew clock is the new holder's, never this host's — judge by ping alone.
   if (o.lease && o.lease.holder !== o.hq.host) return o.hq.ping === false ? 'down' : o.hq.ping === true ? 'degraded' : 'unknown';
-  // An unreadable lease or a missing renew time is no evidence the HQ stopped writing — hold, never «down».
-  if (!o.lease || o.lease.renewAgeSec === null || o.lease.renewAgeSec === undefined) return 'unknown';
+  // An unreadable lease or a missing/future renew time is no evidence the HQ stopped writing — hold, never «down».
+  if (!o.lease || o.lease.renewAgeSec === null || o.lease.renewAgeSec === undefined || o.lease.renewAgeSec < 0) return 'unknown';
   return o.lease.renewAgeSec > p.hq.renewStaleSec ? 'down' : 'degraded';
 }
 
@@ -170,6 +172,22 @@ export function drLadderStep(state: DrState, o: DrObservation, p: DrLadderPolicy
   const inc0 = state.incident;
   const out = (incident: DrIncident | null, action: string, reason: string): DrStep =>
     ({ next: { version: 1, incident, lastTickAt: now }, hq, standby, action, reason, cards, decisions });
+  // Fast handback bypasses this ladder when no promotion has started. Keep a started promotion under watch for fencing and R_RETURN.
+  const lease = o.lease;
+  const externalHandback = Boolean(
+    inc0 && lease && lease.holder && lease.holder !== inc0.holder && lease.holder !== inc0.decision?.target
+    && o.self.tailnet && o.holder?.host === lease.holder && o.holder.health === true
+    && lease.renewAgeSec !== null && lease.renewAgeSec >= 0 && lease.renewAgeSec <= p.hq.renewStaleSec,
+  );
+  if (externalHandback && (!inc0!.decision || inc0!.decision.approval === 'pending')) {
+    const d = inc0!.decision;
+    if (d) {
+      decisions.push(write(inc0!, { ...d, scenario: 'NONE', target: lease!.holder, approval: 'no' },
+        `Healthy lease holder ${lease!.holder} replaced ${inc0!.holder} · ${d.scenario} cancelled before execution`));
+      cards.push({ kind: 'cancelled', text: `${mk}✅ Healthy lease holder ${lease!.holder} replaced ${inc0!.holder} · ${d.scenario} (${d.id}) cancelled` });
+    }
+    return { ...out(null, 'handback', `Healthy lease holder ${lease!.holder} replaced ${inc0!.holder} — incident closed`), hq: 'up' };
+  }
   if (hq === 'unknown') return out(inc0, 'hold-unknown', o.self.tailnet ? 'HQ probe gave no answer either way — no count' : 'control host tailnet down — our outage, never the HQ\'s');
   const bad = hq !== 'up';
   if (!inc0) {
@@ -219,7 +237,7 @@ export function drLadderStep(state: DrState, o: DrObservation, p: DrLadderPolicy
     // Only a standby that is really DOWN (ping ✗) escalates. 'unknown' right after the A promotion is the lease acquire emptying the
     // standby's views (it is the HQ now) — and once the lease sits on the A target, the cloud rung would be a second promotion.
     const leaseOnStandby = !!o.lease && o.lease.holder === d.target;
-    if (d.scenario === 'A_MSB1' && standby === 'down' && !leaseOnStandby) {
+    if (d.scenario === 'A_MSB1' && standby === 'down' && !leaseOnStandby && !externalHandback) {
       return decide(inc, 'B_CLOUD', p.promotion.cloudTarget, `Standby ${d.target} also ${SB_WORD[standby]} · Cloud HQ supersedes A_MSB1 (${d.id})`);
     }
     if (d.approval === 'pending') {
@@ -355,11 +373,14 @@ export function liveObserver(p: DrLadderPolicy, o: { standby: string; leasePath?
       return (r.stdout ?? '').trim() === '200';
     })();
     const view = o.standby ? lease.views?.[o.standby] : undefined;
+    // Reject future timestamps (clock skew / corrupt lease) rather than clamping to 0s fresh.
+    const ageSec = (ts: unknown): number | null =>
+      typeof ts === 'number' && Number.isFinite(ts) && ts <= at ? at - ts : null;
     return {
       at, self: { tailnet },
-      lease: lease.holder ? { holder: lease.holder, generation: lease.generation ?? 0, renewAgeSec: typeof lease.renewedAt === 'number' ? Math.max(0, at - lease.renewedAt) : null } : null,
+      lease: lease.holder ? { holder: lease.holder, generation: lease.generation ?? 0, renewAgeSec: ageSec(lease.renewedAt) } : null,
       hq: { host, health, ping: hqPing },
-      standby: { host: o.standby, ping: o.standby ? ping(o.standby) : null, viewAgeSec: typeof view?.at === 'number' ? Math.max(0, at - view.at) : null,
+      standby: { host: o.standby, ping: o.standby ? ping(o.standby) : null, viewAgeSec: ageSec(view?.at),
         viewsHqReachable: view && view.target === host && typeof view.reachable === 'boolean' ? view.reachable : null },
       holder: moved ? { host: lease.holder!, health: holderHealth, ping: ping(lease.holder!) } : null,
     };
@@ -427,7 +448,8 @@ export function drLadderHandlers(ports: DrTickPorts, policy: DrLadderPolicy, out
       if (!obs) return { ok: false, outcome: 'fail', error: 'no observation' };
       step = drLadderStep(state, obs, policy, ports.holdExists(), ports.synthetic);
       Object.assign(out, { action: step.action, reason: step.reason, hq: step.hq, standby: step.standby, incident: step.next.incident?.id ?? state.incident?.id ?? null });
-      pending = [...(state.unsent ?? []), ...step.cards];
+      // Do not replay obsolete outage cards after an external handback; still send any cancellation card from this step.
+      pending = step.action === 'handback' ? [...step.cards] : [...(state.unsent ?? []), ...step.cards];
       return { ok: true, outcome: 'ok', result: { decide: step.decisions.length > 0, notify: pending.length > 0, action: step.action } };
     },
     'dr-decide': async () => {
@@ -475,7 +497,8 @@ interface GraphYaml { entry_node: string; terminal_nodes: string[]; nodes: { nod
 
 /** The same YAML, walked without the full runner (the control host keeps a lean checkout). Supports `<field> == true|false|<word>` rules only. */
 async function walkGraph(path: string, handlers: Record<string, Handler>): Promise<string> {
-  const g = parse(readFileSync(path, 'utf8')) as GraphYaml;
+  const { readGraphFile } = await import('../graph-v2/graph-document.js');
+  const g = readGraphFile(path) as GraphYaml;
   let node = g.entry_node; let last: Record<string, unknown> = {};
   for (let guard = 0; guard < 32; guard += 1) {
     if (g.terminal_nodes.includes(node)) return node === 'done' ? 'done' : 'failed';
@@ -500,6 +523,9 @@ async function walkGraph(path: string, handlers: Record<string, Handler>): Promi
 
 /** One ladder tick through graphs/hq/dr-detect-decide.yaml. The full graph runner when it loads; the lean walker otherwise (observable). */
 export async function runDrLadderTick(ports: DrTickPorts, policy: DrLadderPolicy, opts: { graphPath?: string; runsRoot?: string; walkerOnly?: boolean } = {}): Promise<DrTickResult> {
+  mkdirSync(ports.stateDir, { recursive: true });
+  const lock = await acquireLockAsync(join(ports.stateDir, 'tick.lock'), { breakDeadHolder: true });
+  try {
   const out: DrTickResult = { status: 'unknown', runner: 'graph', action: '', reason: '', hq: 'unknown', standby: 'unknown', cards: [], decisions: [], incident: null };
   const handlers = drLadderHandlers(ports, policy, out);
   const graph = opts.graphPath ?? DR_LADDER_GRAPH;
@@ -516,6 +542,7 @@ export async function runDrLadderTick(ports: DrTickPorts, policy: DrLadderPolicy
     out.status = await walkGraph(graph, handlers);
   }
   return out;
+  } finally { lock.release(); }
 }
 
 function pruneRuns(root: string, keep: number): void {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-ROUND-KEEPS-MOVING": {
+      "expect": "green",
+      "greenSince": "0.4.30",
+      "reason": "Slow sign-road reads, arrived answers, deadline carry, and retired or unknown receipt hosts are measured through the judge product path."
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/FINDING-REPAIR-FACTS-READ-ONCE":{"expect":"green","greenSince":"FINDING-REPAIR-FACTS-READ-ONCE","reason":"Hand KPI matches a full ledger reading while subsequent processes read only the tail."}}}

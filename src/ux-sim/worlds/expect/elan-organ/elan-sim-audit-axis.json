@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-AUDIT-AXIS": {
+      "expect": "green",
+      "reason": "Six-axis supervisory audit reads per-ELAN behavioral expectation pass rates into judgment and robustness axes and labels missing receipts as unmeasured.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

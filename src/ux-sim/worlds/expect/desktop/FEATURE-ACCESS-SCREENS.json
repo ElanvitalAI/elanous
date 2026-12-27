@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FEATURE-ACCESS-SCREENS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The feature table governs the actual menu, marketplace and isolated command entry, including malformed and missing policies."
+    }
+  }
+}

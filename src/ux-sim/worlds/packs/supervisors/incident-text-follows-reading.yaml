@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: INCIDENT-TEXT-FOLLOWS-READING
+    module: src/ux-sim/sim-world/supervisors/incident-text-follows-reading.ts

@@ -1,0 +1,15 @@
+schema: 1
+connectionMaxDays: 30
+noteTextMaxChars: 16000
+watch:
+  maxItems: 20
+  maxItemChars: 2000
+  maxReadingChars: 12000
+  fetchTimeoutMs: 10000
+secretaryFirstRun:
+  defaultMorningTime: "08:00"
+  defaultWorkingHours: "09:00-18:00"
+  morningRetryCount: 1
+  firstCardBudgetMs: 30000
+  maxCalendarAddressChars: 2048
+  maxCalendarChars: 8000000   # a work calendar of ten years is some megabytes

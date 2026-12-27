@@ -51,10 +51,10 @@ describe('ingestLocalNotes', () => {
     const r = await ingestLocalNotes([big, file('n.pdf', 'x'), file('n.doc', 'x'), file('n.png', 'x'), file('bin.txt', new Uint8Array([65, 0, 66]))]);
     expect(r.accepted).toEqual([]);
     expect(r.refused.map((x) => x.filename)).toEqual(['big.txt', 'n.pdf', 'n.doc', 'n.png', 'bin.txt']);
-    expect(r.refused[0]!.reason).toContain('100KB');
-    expect(r.refused[1]!.reason).toContain('pdf');
+    expect(r.refused[0]!.reason).toContain('100 KB');
+    expect(r.refused[1]!.reason).toContain('PDF');
     const total = await ingestLocalNotes([file('c.txt', 'x'.repeat(2000))], 299 * 1024);
-    expect(total.refused[0]!.reason).toContain('300KB');
+    expect(total.refused[0]!.reason).toContain('300 KB');
   });
 });
 
@@ -79,8 +79,8 @@ describe('docx ingest', () => {
     expect(r.accepted).toEqual([]);
     expect(r.refused.map((x) => x.filename)).toEqual(['trunc.docx', 'junk.docx', 'other.docx', 'big.docx', 'x.pdf']);
     expect(r.refused[0]!.reason).toContain('docx');
-    expect(r.refused[3]!.reason).toContain('100KB');
-    expect(r.refused[4]!.reason).toContain('pdf는 지원하지 않습니다');
+    expect(r.refused[3]!.reason).toContain('100 KB');
+    expect(r.refused[4]!.reason).toContain('PDF files cannot be attached here');
   });
 });
 

@@ -28,8 +28,11 @@ function windows(f: Facts): OnboardingDeps {
         return { code: 0, stdout: `\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\r\n    CurrentBuild    REG_SZ    ${f.build}\r\n    UBR    REG_DWORD    0x1a\r\n    EditionID    REG_SZ    Professional\r\n    DisplayVersion    REG_SZ    ${f.build >= 22000 ? '24H2' : '1909'}\r\n` };
       if (cmd === 'reg' && args[1]?.includes('Policies\\WSL')) return f.allowWsl === undefined ? { code: 1, stdout: '' } : { code: 0, stdout: `    AllowWSL    REG_DWORD    0x${f.allowWsl}\r\n` };
       if (cmd === 'reg' && /RebootPending|RebootRequired/.test(args[1] ?? '')) return { code: f.rebootPending ? 0 : 1, stdout: '' };
-      if (cmd === 'powershell' && /Win32_Processor/.test(args.join(' '))) return { code: 0, stdout: `${f.firmware ?? true ? 'True' : 'False'}|${f.hypervisor ? 'True' : 'False'}|${f.model ?? 'Surface Laptop 5'}` };
-      if (cmd === 'powershell' && /Get-PSDrive/.test(args.join(' '))) return { code: 0, stdout: String(Math.round((f.freeGb ?? 120) * 1024 ** 3)) };
+      const isPowerShell = /(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(cmd);
+      if (/(?:^|[\\/])powershell(?:\.exe)?$/i.test(cmd) && /Win32_Processor/.test(args.join(' '))) return { code: 0, stdout: `${f.firmware ?? true ? 'True' : 'False'}|${f.hypervisor ? 'True' : 'False'}|${f.model ?? 'Surface Laptop 5'}` };
+      if (isPowerShell && !/(?:^|[\\/])powershell(?:\.exe)?$/i.test(cmd) && /Win32_Processor/.test(args.join(' '))) return { code: 0, stdout: `${f.firmware ?? true ? 'True' : 'False'}|${f.hypervisor ? 'True' : 'False'}|${f.model ?? 'Surface Laptop 5'}` };
+      if (/(?:^|[\\/])powershell(?:\.exe)?$/i.test(cmd) && /Get-PSDrive/.test(args.join(' '))) return { code: 0, stdout: String(Math.round((f.freeGb ?? 120) * 1024 ** 3)) };
+      if (isPowerShell && !/(?:^|[\\/])powershell(?:\.exe)?$/i.test(cmd) && /Get-PSDrive/.test(args.join(' '))) return { code: 0, stdout: String(Math.round((f.freeGb ?? 120) * 1024 ** 3)) };
       if (cmd === 'where') return { code: 1, stdout: '' };
       return null;
     },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROOF-ONLY-ANSWER-SCENE-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-26 ELAN-ASK-RUN-4CF45BB7-E910-4A2E-ABCE-8A49F89CFA23-1",
+      "reason": "The proof-only refusal is cleared when headquarters writes Changes: tests only, and the positive scene lands once through the real landing door."
+    }
+  }
+}

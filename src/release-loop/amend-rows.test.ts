@@ -37,3 +37,9 @@ test('a hand cell with a claim of two other cells is refused, a generator cell i
   addItem(V, cell('D', 'Edge d', 'It works', 'generator'));
   expect(listChecklist(V).items.map(i => i.id)).toEqual(['MINE', 'A', 'B', 'D']);
 });
+
+test('condition vocabulary does not mistake generic copied filler for a boundary', async () => {
+  const { namesCondition } = await import('./amend-rows.js');
+  for (const text of ['a → b', 'if it fails', 'when it expires', 'unless refused', 'after failure', 'more than five', '거부', '차단', '실패', '넘으면', '때', '하면', '3회', 'at least 2']) expect(namesCondition(text)).toBe(true);
+  for (const text of ['Inputs outside the reported failures keep their current results', 'one boundary input (empty, double, expired)']) expect(namesCondition(text)).toBe(false);
+});

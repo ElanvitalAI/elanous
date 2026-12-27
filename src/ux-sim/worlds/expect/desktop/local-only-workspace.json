@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LOCAL-ONLY-WORKSPACE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Partial only: the real budget dialog no longer promises an unenforced local-only choice. Workspace policy, enforcement, audit and cross-surface propagation are not proven by this scene."
+    }
+  }
+}

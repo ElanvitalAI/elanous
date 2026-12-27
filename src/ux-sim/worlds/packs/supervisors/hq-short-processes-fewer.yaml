@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HQ-SHORT-PROCESSES-FEWER
+    module: src/ux-sim/sim-world/supervisors/hq-short-processes-fewer.ts

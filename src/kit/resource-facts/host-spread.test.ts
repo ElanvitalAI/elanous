@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HostProbe } from '../../guardian-agent/hosts.js';
+import { hostSeenGeneration } from '../../hq/host-seen.js';
 import { recordSlotCapacityPolicy } from '../../resource-ledger/resource-ledger.js';
 import {
   hostSpreadPolicyPath,
@@ -62,6 +63,34 @@ function hostFact(host: string, partial: Partial<HostFact> = {}): HostFact {
     ...partial,
   };
 }
+
+describe('FLEET-HOST-HQ-SEEN-GATE', () => {
+  test('host observation rejects failed, malformed, empty and unknown responses', () => {
+    const ask = (status: number | null, stdout: string) => hostSeenGeneration('synthetic-remote', () => ({ status, stdout, stderr: '' }));
+    expect(ask(0, '{"seen":true,"generation":7}')).toBe(7);
+    expect(ask(3, '{"seen":false,"generation":null}')).toBeNull();
+    expect(ask(null, '{"seen":true,"generation":7}')).toBeNull();
+    expect(ask(0, '')).toBeNull();
+    expect(ask(0, 'broken')).toBeNull();
+    expect(ask(0, '{"seen":true,"generation":"unknown"}')).toBeNull();
+    expect(ask(0, '{"seen":true,"generation":0}')).toBeNull();
+    expect(ask(0, '{"seen":false,"generation":7}')).toBeNull();
+    expect(ask(0, '{"seen":true,"generation":1.5}')).toBeNull();
+    expect(hostSeenGeneration('synthetic-remote', () => { throw new Error('unreachable'); })).toBeNull();
+  });
+  test('ta-launch rejects never and unknown generations while keeping a seen host', () => {
+    const facts = makeFacts([hostFact('never'), hostFact('unknown'), hostFact('ready')]);
+    const hqSeen = (host: string): number | null => host === 'ready' ? 7 : host === 'unknown' ? 0 : null;
+    const rejected: string[] = [];
+    expect(hostsFor('ta-launch', { facts, capacity: null, hqSeen, onIneligible: row => rejected.push(`${row.host}:${row.why}`) })).toEqual(['ready']);
+    expect(rejected).toEqual(['never:HQ generation unknown or never seen', 'unknown:HQ generation unknown or never seen']);
+    const picked = pickHost('ta-launch', { facts, hqSeen, leaseFull: new Set(), recordDispatch: false,
+      probe: host => ({ host, reachable: true, load1: 1, ncpu: 16 }) });
+    expect(picked.host).toBe('ready');
+    expect(picked.candidates).toEqual(['ready']);
+    expect(picked.skipped.map(row => row.host)).toEqual(['never', 'unknown']);
+  });
+});
 
 describe('PREGATE-HOST-SPREAD', () => {
   test('pregate skips a host reserved by the disk-pressure hold', () => {

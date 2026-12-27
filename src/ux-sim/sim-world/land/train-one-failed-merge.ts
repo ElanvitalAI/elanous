@@ -16,7 +16,7 @@ async function scene(root: string, failures: number[], red = false, hold = false
   const ports: TrainPorts = {
     main: async () => sha(main),
     build: async (_tip, cs) => { builds.push(cs.map(c => c.pr)); return { commit: sha(1000 + builds.length), merged: [...cs], conflicts: [] }; },
-    check: async (commit, _tip, cs) => { checks++; checked.push(cs.map(c => c.pr)); if (red && checks === 2) return { verdict: 'red', detail: 'rest is red', signature: 'rest-red' }; green.set(commit, cs.map(c => c.pr)); return { verdict: 'green', detail: 'green' }; },
+    check: async (commit, _tip, cs) => { checks++; checked.push(cs.map(c => c.pr)); if (red && checks >= 2) return { verdict: 'red', detail: 'rest is red', signature: 'rest-red' }; green.set(commit, cs.map(c => c.pr)); return { verdict: 'green', detail: 'green' }; },
     land: async (c, receipt) => {
       receipts.push(Object.keys(receipt.prs).map(Number));
       if (JSON.stringify(green.get(receipt.commit)) !== JSON.stringify(Object.keys(receipt.prs).map(Number))) throw Error('land received an unchecked bundle');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-SRC": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Matching train landings are required for a supply verdict"
+    }
+  }
+}

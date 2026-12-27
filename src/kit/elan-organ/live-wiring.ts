@@ -21,7 +21,8 @@ import { appendOrganEvent, organDir, readOrganEvents, readOrganState, runOrganTi
 import { parseArtifactEnvelope, readArtifactEnvelopes } from './artifact.js';
 import type { OrganAskPort } from './ask-desk.js';
 import type { RaisedOrganDecision } from './events.js';
-import { hitlPolicy } from '../../work-canvas/hitl.js';
+import { hitlPolicy, tierRef } from '../../work-canvas/hitl.js';
+import { fitsScqa } from '../../decisions/decision-ledger.js';
 
 function raisedDecision(entry: Pick<import('../../decisions/decision-ledger.js').DecisionEntry, 'id' | 'options'>): RaisedOrganDecision {
   return { id: entry.id, options: entry.options.map(({ key, label }) => ({ key, label })) };
@@ -102,14 +103,22 @@ export function elanGoalWithContext(goal: string, context: string | undefined): 
   return context ? `${goal}\n\n${context}` : goal;
 }
 
+const cardLine = (text: string): string => {
+  if (fitsScqa(text)) return text;
+  const flat = Array.from(text.replace(/[.!?。！？]+(?=\s|$)/gu, ' ·').replace(/\s+/gu, ' ').trim());
+  return flat.length > 240 ? `${flat.slice(0, 239).join('')}…` : flat.join(''); // not-policy: the length one line of a card holds
+};
+
 /** Raise one durable owner card per blocked unit and generation. */
 export function raiseOrganHumanDecision(decisions: Pick<import('../../decisions/decision-ledger.js').DecisionLedger, 'raiseOnce'>,
   q: import('./live.js').OrganHumanAsk, runStamp: string) {
   const options = q.choices.map((c, i) => ({ key: String.fromCharCode(97 + i), label: c.label, consequence: c.consequence }));
   const ref = `organ-human:${q.organ}:${q.node.startsWith('unit-blocked:') ? 'retry' : runStamp}:g${q.gen}:${q.node}:${q.round}`;
-  const entry = decisions.raiseOnce({ title: q.title, category: 'scope', scqa: { s: q.situation, c: q.problem }, options,
+  // A long reason is cut to what a card holds: a refused card would be asked for again at every tick.
+  const entry = decisions.raiseOnce({ title: q.title, category: 'scope', scqa: { s: cardLine(q.situation), c: cardLine(q.problem) }, options,
     recommendation: { skipped: true, reason: 'the owner judges the package' }, raisedBy: { agent: `organ:${q.organ}` },
-    refs: [ref, ...(q.parts ?? [])] }, ref);
+    // Its own trouble stays on the Work board; only the question about the result rings a phone.
+    refs: [ref, ...(isOrganTrouble(q.node) ? [tierRef('delegated')] : []), ...(q.parts ?? [])] }, ref);
   return { entry, options };
 }
 
@@ -157,12 +166,12 @@ export async function memberAutopsy(root: string, reason: string): Promise<strin
 export function captainFleetExpired(parts: import('../../worker/assign.js').DoorParts, owner: string, key: (lease: string) => string): NonNullable<LiveOrganDeps['door']['expired']> {
   return (lease, body, now) => {
     const { goalCell } = require('../../worker/assign.js') as typeof import('../../worker/assign.js');
-    const { activeLease } = require('../../nexus/cell-writer-lease.js') as typeof import('../../nexus/cell-writer-lease.js');
+    const { activeLease, workerOwnershipKey } = require('../../nexus/cell-writer-lease.js') as typeof import('../../nexus/cell-writer-lease.js');
     const cell = goalCell(key(lease));
     if (!parts.store.readStrict) return false;
     const rows = parts.store.readStrict();
     const held = activeLease(rows, cell.version, cell.id, now.getTime(), Infinity);
-    return !!held && held.seat === owner && held.assignment?.worker === body
+    return !!held && workerOwnershipKey(held.seat) === workerOwnershipKey(owner) && held.assignment?.worker === body
       && !activeLease(rows, cell.version, cell.id, now.getTime(), parts.silenceMin);
   };
 }
@@ -370,9 +379,11 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
       const rows = elanLedger.list();
       const events = readOrganEvents(stateRoot, spec.id, state.generation);
       return state.slots.filter(slot => slot.status === 'running').map(slot => {
-        const row = rows.find(r => r.parent === `organ:${spec.id}:${slot.id}` && `elan:${r.id}` === slot.body);
-        if (!recoveredSlotTerminated(row, hostname(), pidAlive)) return { slot: slot.id, units: slot.units, status: 'running' as const, reason: 'unobservable: prior member termination' };
+        const bodyId = slot.body?.replace(/^(?:elan|subagent|child-harness|hand-tab):/u, '');
+        const row = bodyId ? rows.find(r => r.parent === `organ:${spec.id}:${slot.id}` && r.id === bodyId) : undefined;
         const end = [...events].reverse().find(e => e.slot === slot.id && (e.type === 'node.done' || e.type === 'node.failed'));
+        const unionBody = /^(?:subagent|child-harness|hand-tab):/u.test(slot.body ?? '');
+        if (!recoveredSlotTerminated(row, hostname(), pidAlive) && !(unionBody && end)) return { slot: slot.id, units: slot.units, status: 'running' as const, reason: 'unobservable: prior member termination' };
         const status = (end?.type === 'node.done' || (!end && row?.verdict === 'done')) ? 'done' as const : 'failed' as const;
         const reason = typeof end?.note === 'string' ? end.note : row?.reason ?? 'unobservable: prior member outcome';
         return { slot: slot.id, units: slot.units, status, reason };

@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { debug } from '../debug/log.js';
@@ -13,6 +13,9 @@ export interface LocalResultTarget {
   readonly kind: VmResultDiff['kind'];
   readonly path: string;
 }
+
+// Compare bytes, not lossy UTF-8 decoding: invalid sequences cannot equal valid encoded text.
+const matchesText = (path: string, text: string) => readFileSync(path).equals(Buffer.from(text, 'utf8'));
 
 /** Import one reviewed diff from a restored VM run. Existing regular text files only; conflicts need a new review. */
 export async function importVmResult(
@@ -35,15 +38,16 @@ export async function importVmResult(
       // Resolve the trusted parent once; refuse a symlink or hard-linked destination.
       const path = join(realpathSync(dirname(target.path)), basename(target.path));
       const stat = lstatSync(path);
-      if (!stat.isFile() || stat.nlink !== 1 || readFileSync(path, 'utf8') !== diff.before) {
+      if (!stat.isFile() || stat.nlink !== 1 || !matchesText(path, diff.before)) {
         throw new Error('Target changed');
       }
       const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.import`);
       try {
         writeFileSync(temp, diff.after, { flag: 'wx', mode: stat.mode & 0o777 });
+        chmodSync(temp, stat.mode & 0o7777);
         const current = lstatSync(path);
         if (!current.isFile() || current.ino !== stat.ino || current.dev !== stat.dev
-          || current.nlink !== 1 || readFileSync(path, 'utf8') !== diff.before) throw new Error('Target changed');
+          || current.nlink !== 1 || !matchesText(path, diff.before)) throw new Error('Target changed');
         renameSync(temp, path);
       } finally {
         try { unlinkSync(temp); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }

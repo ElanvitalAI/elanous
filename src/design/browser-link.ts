@@ -16,6 +16,11 @@
 export const DESIGN_BROWSER_LINE = 'elanous-design-browser ';
 export const DESIGN_BROWSER_EVENT = 'elanous:design-browser';
 
+/** Computed properties the canvas can write and subsequently inspect. */
+export function isDesignComputedProperty(value: unknown): value is string {
+  return typeof value === 'string' && ['background', 'color', 'border-radius', 'padding', 'font-family', 'font-weight', 'font-size'].includes(value);
+}
+
 const MAX_SELECTOR = 1000; // not-policy: same ceiling as the stored pick origin (design-model isPickOrigin)
 const MAX_DATA_EL = 200; // not-policy: a data-el id is a short name
 const MAX_URL = 2048; // not-policy: URL length ceiling
@@ -50,7 +55,7 @@ export function parseDesignPageLine(line: string): DesignPageToMain | null {
   try { v = JSON.parse(line.slice(DESIGN_BROWSER_LINE.length)); } catch { return null; }
   if (!v || typeof v !== 'object') return null;
   const r = v as Record<string, unknown>;
-  if (r.kind === 'refresh' && Number.isSafeInteger(r.id) && isSafeSelector(r.selector) && r.property === 'border-radius' && isWebUrl(r.url)) return { kind: 'refresh', id: r.id as number, selector: r.selector, property: r.property, url: r.url };
+  if (r.kind === 'refresh' && Number.isSafeInteger(r.id) && isSafeSelector(r.selector) && isDesignComputedProperty(r.property) && isWebUrl(r.url)) return { kind: 'refresh', id: r.id as number, selector: r.selector, property: r.property, url: r.url };
   if (r.kind === 'preview' && Number.isSafeInteger(r.id)
     && r.properties && typeof r.properties === 'object'
     && !Array.isArray(r.properties) && Object.values(r.properties).every(v => typeof v === 'string')) {

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: NO-DOOR-RUN-DOCTOR-MEASURED-CPU
+    module: src/ux-sim/sim-world/supervisors/no-door-run-doctor-measured-cpu.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-ACCOUNT-STEP-GOES-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Account cancellation, browser failures, member recovery and the recovery-key check are exercised against a stand-in CLI."
+    }
+  }
+}

@@ -12,43 +12,44 @@
 # A layer that fails or skips does not stop the others (record reports it as «건너뜀», never as all clear).
 # Ordinary share on purpose (not the supervisor reserve, not the reflex lane): a patrol that waits a window is fine.
 # No shadow mode: live from registration — the sweep's own scenes (sweep.sim.test.ts) are the evidence before landing.
-graph_id: elan-sim-fed-sweep
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: elan-sim-fed-sweep
+  version: 1.0.0
+  layer: flow
+  purpose: 엘란 시뮬 연방 순찰 — 장면 팩 · 라이브 대조 · TUI · 리플레이 → 원장 · 칸 · COS 접은 우편
+cap: L3
 supervisors:
-  - { ref: 'loop:fed-auditor@1', role: primary, scope: run, authority: [repair] }
+  - { ref: 'loop:fed-auditor@1', role: primary, scope: run, authority: [ repair ] }
 loop:
   title: 엘란 시뮬 연방 순찰 — 장면 팩 · 라이브 대조 · TUI · 리플레이 → 원장 · 칸 · COS 접은 우편
-  root: 조율자   # the coordinators' patrol (OP organ) · LOOP_ROOTS
+  root: 조율자 # the coordinators' patrol (OP organ) · LOOP_ROOTS
   managed_by: trigger-registry
   description: >-
-    Hourly, LLM 0: run every registered elan sim scene on the installed code, compare every Elan's last 24 h of real ticks
-    with the audit yardsticks (ticks with no action · breach with no action · prescriptions to bodiless addresses · two-cycle
-    echo · self loop · zombie · stopped N days · ledger bloat · unreadable ledgers reported as unknown), read every els pane (stall suspect · error · approval prompt ·
-    unsent input · same screen N min · screen says ok while the ledger says 0), replay recent judgements, then write one
-    finding row per (elan · shape), fold repeats, turn a new shape into one board cell and send one folded mail to COS.
-    Numbers: graphs/policies/elan-sim-sweep.yaml.
+    Hourly, LLM 0: run every registered elan sim scene on the installed code, compare every Elan's last 24 h of real ticks with the audit yardsticks (ticks with no action · breach with no action · prescriptions to bodiless addresses · two-cycle echo · self loop · zombie · stopped N days · ledger bloat · unreadable ledgers reported as unknown), read every els pane (stall suspect · error · approval prompt · unsent input · same screen N min · screen says ok while the ledger says 0), replay recent judgements, then write one finding row per (elan · shape), fold repeats, turn a new shape into one board cell and send one folded mail to COS. Numbers: graphs/policies/elan-sim-sweep.yaml.
   owner: OP
   trigger:
     cron: '23 * * * *'
-    events: [manual]
+    events: [ manual ]
   goal:
     kind: file-mtime
     path: '{stateRoot}/elan-sim/sweep/state.json'
   failure:
     goal_deadline_min: 30
     max_attempts: 1
-    backoff_sec: [120]
-entry_node: scenes
-terminal_nodes: [done, failed]
+    backoff_sec: [ 120 ]
+entry: scenes
+terminal: [ done, failed ]
 nodes:
-  - { node_id: scenes, kind: agent, recipe: 'cmd:elan-sim-sweep-scenes', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, layer, findings, seen] } }
-  - { node_id: live, kind: observe, recipe: 'cmd:elan-sim-sweep-live', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, layer, status, why, findings, seen] } }
-  - { node_id: tui, kind: observe, recipe: 'cmd:elan-sim-sweep-tui', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, layer, findings, seen] } }
-  - { node_id: replay, kind: agent, recipe: 'cmd:elan-sim-sweep-replay', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, layer, findings, seen] } }
-  - { node_id: directives, kind: observe, recipe: 'cmd:elan-sim-sweep-directives', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, layer, findings, seen] } }
-  - { node_id: record, kind: agent, recipe: 'cmd:elan-sim-sweep-record', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, rows, fresh, cells, mailed] } }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: scenes, type: agent, recipe: 'cmd:elan-sim-sweep-scenes', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [ outcome, layer, findings, seen ] } }
+  - { id: live, type: observe, recipe: 'cmd:elan-sim-sweep-live', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [ outcome, layer, status, why, findings, seen ] } }
+  - { id: tui, type: observe, recipe: 'cmd:elan-sim-sweep-tui', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [ outcome, layer, findings, seen ] } }
+  - { id: replay, type: agent, recipe: 'cmd:elan-sim-sweep-replay', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [ outcome, layer, findings, seen ] } }
+  - { id: directives, type: observe, recipe: 'cmd:elan-sim-sweep-directives', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [ outcome, layer, findings, seen ] } }
+  - { id: record, type: agent, recipe: 'cmd:elan-sim-sweep-record', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [ outcome, rows, fresh, cells, mailed ] } }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: scenes, on: outcome, map: { ok: live, skipped: live, fail: live, error: live } }
   - { from: live, on: outcome, map: { ok: tui, skipped: tui, fail: tui, error: tui } }

@@ -80,6 +80,7 @@ const EVENT_TEXT: Record<string, (r: LedgerRow) => string> = {
   'stop-cleared': r => `stop cleared ${r.step}`,
   'step-warn': r => `${r.step} exit ${String(r.exit)} waived`,
   nogo: r => `NO-GO by ${String(r.by)}`,
+  'public-held': r => `${r.step} held: not public`,
   finished: () => 'graph finished',
   created: r => `run created (${String(r.profile ?? 'quick-surgery')})`,
 };

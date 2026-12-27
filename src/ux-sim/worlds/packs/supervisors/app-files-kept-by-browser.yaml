@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APP-FILES-KEPT-BY-BROWSER
+    module: src/ux-sim/sim-world/supervisors/app-files-kept-by-browser.ts

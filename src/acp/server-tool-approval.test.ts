@@ -1,6 +1,6 @@
 import { browserChatApproval } from '../browser-shared/browser-chat-approval.js';
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getUserConfig, resetUserConfig } from '../user-config.js';
@@ -27,6 +27,8 @@ async function withAcpClient(
   runTurn: NonNullable<NonNullable<Parameters<typeof runAcpServer>[0]>['runTurn']>,
   requestPermission: (req: { toolCall: { title?: string }; options: readonly { optionId: string }[] }) => Promise<unknown>,
   prompts = 1,
+  promptMeta?: Record<string, unknown>,
+  behind?: Record<string, unknown>,
 ): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'acp-approval-'));
   const prior = process.env.XDG_CONFIG_HOME;
@@ -56,9 +58,12 @@ async function withAcpClient(
     try {
       await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
       const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
+      const second = behind && new Promise(resolve => setTimeout(resolve, 20)).then(() => // the first turn is asking by then
+        client.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'behind' }], _meta: behind }));
       for (let i = 0; i < prompts; i++) {
-        await client.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: `turn ${i}` }] });
+        await client.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: `turn ${i}` }], ...(promptMeta ? { _meta: promptMeta } : {}) });
       }
+      await second;
     } finally {
       abort.abort();
       try { await bridge.b.writable.close(); } catch {}
@@ -73,6 +78,93 @@ async function withAcpClient(
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+test('attended chat writes the page after approval five minutes later', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'acp-late-page-'));
+  const page = join(root, 'index.html');
+  const originalSetTimeout = globalThis.setTimeout;
+  const elapsedTimers: Array<() => void> = [];
+  globalThis.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+    if (typeof callback === 'function' && typeof delay === 'number' && delay <= 300_000 && delay >= 60_000) {
+      elapsedTimers.push(() => callback(...args));
+      return { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+    }
+    return originalSetTimeout(callback, delay, ...args);
+  }) as typeof setTimeout;
+  try {
+    await withAcpClient({}, async (ctx) => {
+      const dispatch = acpApprovalGatedDispatch(ctx, async () => {
+        writeFileSync(page, '<h1>Cafe</h1>');
+        return 'written';
+      }, new AbortController().signal);
+      expect(await dispatch('Write', { path: page }, { callId: 'page' })).toBe('written');
+      await ctx.push('Page complete');
+    }, async (permission) => {
+      expect(existsSync(page)).toBe(false);
+      for (const expire of elapsedTimers) expire();
+      await Promise.resolve(); await Promise.resolve();
+      return { outcome: { outcome: 'selected', optionId: permission.options[0]!.optionId } };
+    }, 1, { elanous: { chatWidgets: true } });
+    expect(readFileSync(page, 'utf8')).toBe('<h1>Cafe</h1>');
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a scheduled turn behind an unanswered question starts after the ordinary deadline; a person behind it waits', async () => {
+  const chat = { elanous: { chatWidgets: true } }, realSetTimeout = globalThis.setTimeout;
+  for (const [behind, deadlines] of [[{ ...chat, input_source: { kind: 'scheduled' } }, 1], [chat, 0]] as const) {
+    let asked = 0;
+    const ran: string[] = [];
+    globalThis.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+      if (delay !== 60_000 || typeof callback !== 'function') return realSetTimeout(callback, delay, ...args);
+      asked++;
+      return realSetTimeout(callback, 1);
+    }) as typeof setTimeout;
+    try {
+      await withAcpClient({}, async (ctx) => {
+        const text = ctx.userText;
+        if (text.includes('behind')) { ran.push('behind'); return; }
+        const answer = await ctx.approveTool!(request('Write'));
+        ran.push(answer.allowed ? 'allowed' : 'timeout');
+      }, async (permission) => {
+        if (deadlines) return new Promise(() => {});
+        await new Promise(resolve => realSetTimeout(resolve, 80)); // the person answers after the other message has come
+        return { outcome: { outcome: 'selected', optionId: permission.options[0]!.optionId } };
+      }, 1, chat, behind);
+    } finally { globalThis.setTimeout = realSetTimeout; }
+    expect([ran, asked]).toEqual([deadlines ? ['timeout', 'behind'] : ['allowed', 'behind'], deadlines]);
+  }
+});
+
+test('tool-started work keeps its short timeout even with chat metadata', async () => {
+  let allowed = true;
+  await withAcpClient({ acp: { toolApproval: { timeoutMs: 1500 } } }, async (ctx) => {
+    const result = await ctx.approveTool!(request('Write'));
+    allowed = result.allowed;
+    expect(result).toEqual({ allowed: false, reason: 'timeout' });
+  }, async () => new Promise(() => {}), 1, { elanous: { chatWidgets: true }, input_source: { kind: 'llm-tool' } });
+  expect(allowed).toBe(false);
+});
+
+test('attended chat honors a person-configured approval deadline and denies without running when it expires', async () => {
+  let ran = false;
+  let seenTimeoutMeta: unknown;
+  await withAcpClient({ acp: { toolApproval: { timeoutMs: 150 } } }, async (ctx) => {
+    const dispatch = acpApprovalGatedDispatch(ctx, async () => {
+      ran = true;
+      return 'ran';
+    }, new AbortController().signal);
+    const result = await dispatch('Write', { path: 'x.txt' }, { callId: 'bounded' });
+    expect(JSON.stringify(result)).toContain('approval-timeout');
+  }, async (permission) => {
+    seenTimeoutMeta = ((permission as unknown as { _meta?: { elanousApprovalTimeoutMs?: unknown } })._meta)?.elanousApprovalTimeoutMs;
+    return new Promise(() => {});
+  }, 1, { elanous: { chatWidgets: true } });
+  expect(seenTimeoutMeta).toBe(150);
+  expect(ran).toBe(false);
+});
 
 describe('ACP session tool approval policy', () => {
   test('read tools are not asked; write, edit, patch and shell tools are', async () => {
@@ -338,11 +430,12 @@ describe('ACP session tool approval policy', () => {
   });
 
   test('configured ACP approval timeout applies to an unresponsive client; absent/invalid values keep 60000', async () => {
+    expect(DEFAULT_APPROVAL_TIMEOUT_MS).toBe(60_000);
     const configs = [
       [{ acp: { toolApproval: { timeoutMs: 1500 } } }, 1500],
-      [{}, DEFAULT_APPROVAL_TIMEOUT_MS],
-      [{ acp: { toolApproval: { timeoutMs: 1.5 } } }, DEFAULT_APPROVAL_TIMEOUT_MS],
-      [{ acp: { toolApproval: { timeoutMs: 0 } } }, DEFAULT_APPROVAL_TIMEOUT_MS],
+      [{}, 60_000],
+      [{ acp: { toolApproval: { timeoutMs: 1.5 } } }, 60_000],
+      [{ acp: { toolApproval: { timeoutMs: 0 } } }, 60_000],
     ] as const;
     for (const [config, expected] of configs) {
       const root = mkdtempSync(join(tmpdir(), 'acp-config-'));

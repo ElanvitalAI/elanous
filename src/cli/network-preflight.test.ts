@@ -31,7 +31,12 @@ describe('network preflight policy', () => {
     expect(p.slowMs).toBeLessThan(p.timeoutMs);
     const hosts = p.targets.map((t) => t.host);
     for (const h of ['updates.elanous.ai', 'github.com', 'registry.npmjs.org', 'grant.elanous.ai', 'chatgpt.com', 'auth.openai.com', 'api.openai.com']) expect(hosts).toContain(h);
+    expect(p.targets.every((t) => t.alternatives.length > 0)).toBe(true);
     expect(p.targets.find((t) => t.id === 'updates-cdn')!.alternatives).toEqual(['github-mirror', 'kit']);
+    expect(p.targets.find((t) => t.id === 'grant-relay')!.alternatives).toEqual(['chatgpt', 'openai-api', 'kit']);
+    expect(p.targets.find((t) => t.id === 'chatgpt')!.alternatives).toEqual(['openai-api', 'grant-relay']);
+    expect(p.targets.find((t) => t.id === 'openai-auth')!.alternatives).toEqual(['openai-api', 'grant-relay']);
+    expect(p.targets.find((t) => t.id === 'openai-api')!.alternatives).toEqual(['chatgpt', 'grant-relay']);
   });
   test('refuses an unknown alternative, a url/host mismatch, slow ≥ timeout', () => {
     const base = { network_preflight: { version: 1, timeout_ms: 8000, slow_ms: 2500, kit_alternative: { ko: 'k', en: 'k' }, // 출처: #47916 graphs/policies/network-preflight.yaml timeout_ms 8000 · slow_ms 2500 (fixture mirrors the shipped values)

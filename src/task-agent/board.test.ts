@@ -132,7 +132,7 @@ describe('보드 일반형 — 프로젝트 › 목표 › 이정표 › 과제 
     const root = tempDir('task-board-merge-ledger-');
     setElanousConfigDir(root);
     addItem('9.9.9', { id: 'K1', title: 'cell' });
-    setItem('9.9.9', 'K1', { status: 'green' }, 'TC');
+    setItem('9.9.9', 'K1', { status: 'green' }, 'JUD-1');
     const path = join(root, 'task-agent-actions.json');
     writeFileSync(path, JSON.stringify({ tasks: { 'ta-m': card('ta-m', { project: { id: 'elanous', target: '/tmp' }, milestone: '9.9.9' }) } }));
     const { lines } = await cli(['task', 'board', '--project', 'elanous', '--json'], { taskStatePath: path, releaseBoard: () => releasePackBoard('9.9.9', root) });
@@ -186,7 +186,7 @@ describe('보드 일반형 — 프로젝트 › 목표 › 이정표 › 과제 
     setElanousConfigDir(root);
     for (const [id, status] of [['GREEN', 'green'], ['YELLOW', 'yellow'], ['RED', 'red']] as const) {
       addItem('9.9.9', { id, title: id });
-      setItem('9.9.9', id, { status }, 'TC');
+      setItem('9.9.9', id, { status }, 'JUD-1');
     }
     const before = ledgerHash(root);
     const board = releasePackBoard('9.9.9', root);

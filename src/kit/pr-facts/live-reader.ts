@@ -9,6 +9,7 @@ import { liveFactsSources } from './live-sources.js';
 import { collectLocalFacts, type LocalFactsDeps } from './local-batch.js';
 import { loadPrFactsCachePolicy } from './sign-cache.js';
 import { liveInstallProbe } from '../serve-upgrade-watch/index.js';
+import { undoStoreRoot } from '../undo-records/store.js';
 
 type Sources = Parameters<typeof liveFactsSources>;
 
@@ -18,7 +19,7 @@ export function liveFactsBatch(stateRoot: string, version: string, items: NonNul
   let binding: ReturnType<typeof liveBindingContext> | undefined;
   return { store: (require('../gate-desk/live.js') as typeof import('../gate-desk/live.js')).liveDeskStore(stateRoot), repo: HQ_REPO_DIR,
     metaFile: join(butlerHome(stateRoot), 'pr-meta.json'), open: () => liveFactsSources(stateRoot, version, items, merged, binding ??= liveBindingContext(stateRoot, items)),
-    budgetMs: localBatchSec * 1000, restMax: localRestMax }; // not-policy: unit conversion
+    budgetMs: localBatchSec * 1000, restMax: localRestMax, undoRoot: undoStoreRoot }; // not-policy: unit conversion
 }
 
 /** The read that the last tick asked for, in a process of its own. */

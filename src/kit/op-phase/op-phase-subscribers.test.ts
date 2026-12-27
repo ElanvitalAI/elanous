@@ -124,18 +124,18 @@ describe('ACCEL → the five tick with ACCEL knobs · observed ⊕ capacity rows
     // PIPELINE-RNR-ONE-STREAM: the judge stage's capacity knob is a phase knob now (graphs/contracts/pipeline.yaml judge) — MAINT 4
     expect(phaseScale('JUDGE-BUTLER', scale, { scale_max_parallel: 8 }, root, T0 + 3 * MIN)).toEqual({ ...scale, maxParallel: 4 }); // 출처: 내부 문서 `PIPELINE-RNR` §3
   });
-  test('GATE-DESK kind order: ACCEL puts e4-evidence ahead · MAINT puts phase-dryrun first', () => {
+  test('GATE-DESK kind order: ACCEL puts e4-evidence ahead of pregate-light', () => {
     const kinds = loadJobKinds();
-    const phaseKinds = new Set(['pregate-light', 'e4-evidence', 'phase-dryrun', 'sim-scene']);
+    const phaseKinds = new Set(['pregate-light', 'e4-evidence', 'sim-scene']);
     const order = (pol: Record<string, number>) => [...deskKindsShifted(kinds, pol).kinds.entries()]
       .filter(([id]) => phaseKinds.has(id))
       .sort((a, b) => a[1].priority - b[1].priority || a[0].localeCompare(b[0]))
       .map(([id, k]) => `${id}:${k.priority}`);
-    expect(order({})).toEqual(['pregate-light:2', 'e4-evidence:3', 'phase-dryrun:3', 'sim-scene:4']);
+    expect(order({})).toEqual(['pregate-light:2', 'e4-evidence:3', 'sim-scene:4']);
     setPhase('ACCEL');
-    expect(order(phasePolicies('GATE-DESK', BASE['GATE-DESK']!, root, T0 + MIN))).toEqual(['e4-evidence:2', 'pregate-light:2', 'phase-dryrun:3', 'sim-scene:4']);
+    expect(order(phasePolicies('GATE-DESK', BASE['GATE-DESK']!, root, T0 + MIN))).toEqual(['e4-evidence:2', 'pregate-light:2', 'sim-scene:4']);
     setPhase('MAINT', T0 + 2 * MIN);
-    expect(order(phasePolicies('GATE-DESK', BASE['GATE-DESK']!, root, T0 + 3 * MIN))).toEqual(['phase-dryrun:1', 'pregate-light:2', 'e4-evidence:3', 'sim-scene:4']);
+    expect(order(phasePolicies('GATE-DESK', BASE['GATE-DESK']!, root, T0 + 3 * MIN))).toEqual(['pregate-light:2', 'e4-evidence:3', 'sim-scene:4']);
   });
 });
 

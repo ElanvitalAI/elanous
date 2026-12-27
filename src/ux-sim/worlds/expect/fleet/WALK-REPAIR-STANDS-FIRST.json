@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WALK-REPAIR-STANDS-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-26 WALK-REPAIR-STANDS-FIRST",
+      "reason": "The repair that a living goal walk waits for is read and started before newer reds; a walk that ended gives its repair no place."
+    }
+  }
+}

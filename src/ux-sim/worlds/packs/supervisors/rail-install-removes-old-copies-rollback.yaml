@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-INSTALL-REMOVES-OLD-COPIES-ROLLBACK
+    module: src/ux-sim/sim-world/supervisors/RAIL-INSTALL-REMOVES-OLD-COPIES-ROLLBACK.ts

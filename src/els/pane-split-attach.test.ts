@@ -55,6 +55,19 @@ function harness(memory: Record<string, unknown> = {}, split: readonly string[] 
   return { app, requests, sizes, typed, handlers, saved: () => saved, screen: () => plain(writes.at(-1) ?? '') };
 }
 
+test('keyboard shortcuts split right and down and attach each shell', async () => {
+  const h = harness();
+  await h.app.start('p1');
+  h.app.key('\u0002%');
+  await settle(20);
+  expect(h.requests.filter((one) => one.op === 'new')).toHaveLength(1);
+  expect(h.sizes.slice(-2)).toEqual(['ps1 65×22', 'p1 65×22']);
+  h.app.key('\u0002"');
+  await settle(20);
+  expect(h.requests.filter((one) => one.op === 'new')).toHaveLength(2);
+  expect(h.sizes).toContain('ps2 65×10');
+});
+
 test('right-click on the pane opens the split menu; Esc closes it without touching the pane', async () => {
   const h = harness();
   await h.app.start('p1');

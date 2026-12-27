@@ -15,7 +15,7 @@ for (const seed of [1, 2]) test(`scene 4 consecutive receipt proof, seed ${seed}
       scenario: scenario.id, engine: 'legacy', seed });
     expect(await scenario.run({ world: 'supervisors', scenarioId: scenario.id, engine: 'legacy',
       seed, universeRoot, random: () => 0, recorder,
-      device: () => { throw Error('No device expected'); } })).toEqual({ ok: true });
+      device: () => { throw Error('No device expected'); }, readProduct: () => { throw new Error('Unexpected product read'); } })).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 });
 

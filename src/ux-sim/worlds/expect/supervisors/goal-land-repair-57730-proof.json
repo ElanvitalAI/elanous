@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57730-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The PWA environment checks the repaired fixture and rejects its mutation; the landing tick admits only a synthetic same-head green receipt."
+    }
+  }
+}

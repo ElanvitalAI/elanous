@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/ASIDE-DOES-WHAT-OURS-CANNOT-YET-REST-C4": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Two jobs moved for the same reason are grouped into one displayed line with count two in browser_bodies."
+    }
+  }
+}

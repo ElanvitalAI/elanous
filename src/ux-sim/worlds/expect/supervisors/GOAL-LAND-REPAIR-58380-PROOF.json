@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58380-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "cell": "LAND-REPAIR-58380",
+      "reason": "The Guardian scene and existing resource status both run on the merged product; a simulated land tick accepts a same-head receipt while stale and draft intake are refused.",
+      "productFiles": [
+        "src/res-policy/patrol-run.ts",
+        "src/res-policy/patrol.ts",
+        "src/resource-ledger/resource-observation.ts",
+        "graphs/policies/resource-ledger-compact.yaml"
+      ]
+    }
+  }
+}

@@ -14,7 +14,15 @@
 #     [--releases-root <dir>] [--release-name <name>] [--txn-root <dir>] [--service <unit>] \
 #     [--health-expect <code>] [--health-attempts <n>] [--health-interval <sec>] \
 #     [--smoke-slot <slug> --smoke-url <url with {slot}> --smoke-expect <code[,code]>] \
-#     [--pre-hook <cmd>] [--post-hook <cmd>] [--min-free-mb <n>] [--no-install] [--bun <path>] [--dry-run]
+#     [--pre-hook <cmd>] [--post-hook <cmd>] [--min-free-mb <n>] [--no-install] [--bun <path>] [--dry-run] \
+#     [--pwa-dir <screens dir>] [--db-cmd <cmd> [--db-move <members>]]
+#
+# --pwa-dir: 새 화면 폴더. 서버 코드와 한 번의 재기동으로 함께 바꾸고, 되돌리면 화면도 함께 돌아간다.
+# --db-cmd (MEMBERS-DB-CUTOVER): 뒤에 낱말 하나를 붙여 부르는 명령. 성공 = 0, 값·회원 내용은 찍지 않는다.
+#   check   새 DB 에 닿고 쓸 수 있나 — 못 닿으면 서비스에 손대지 않고 끝난다(1)
+#   schema  표 파일을 적용한다(두 번 해도 같다). 옛 서버가 아직 도는 동안 하므로 «더하기» 만 한다
+#   --db-move <옛 DB 의 회원 수> 를 주면(한 번뿐인 옮기기): 서비스 정지 → move(옛 파일은 읽기만) → compare(행 수와 내용 대조) → 전환.
+#   move·compare 가 실패하면 옛 서버를 그대로 다시 켠다(3). 전환 뒤 되돌리면 since-move 가 새 DB 에만 있는 가입 수를 말한다.
 #
 # 종료 코드: 0 성공 · 1 사전 점검/들이기 실패(서비스 손대기 전) · 2 인자 · 3 switch 가드가 막고 되돌림
 #            4 health 실패 → 되돌림 · 5 되돌림까지 실패(사람 확인) · 6 스모크/사후 훅 실패 → 되돌림
@@ -34,6 +42,7 @@ HEALTH_INTERVAL="3"          # 출처: #38015 · 위와 같은 90초 마감
 CURL_MAX_TIME="5"            # 출처: #38015 · 한 번의 probe 가 90초 마감을 혼자 먹지 않게
 MIN_FREE_MB="2048"           # 출처: #38015 · MEMBER-37877 런북 — 아카이브 185MB ⊕ node_modules ~1GB 의 약 두 배
 SMOKE_SLOT=""; SMOKE_URL=""; SMOKE_EXPECT=""; PRE_HOOK=""; POST_HOOK=""; INSTALL=1; BUN="bun"; DRY_RUN=0
+PWA_DIR=""; PWA_OLD=""; DB_CMD=""; DB_MOVE=0; DB_MEMBERS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -60,6 +69,9 @@ while [ $# -gt 0 ]; do
     --no-install) INSTALL=0; shift ;;
     --bun) BUN="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --pwa-dir) PWA_DIR="${2:-}"; shift 2 ;;
+    --db-cmd) DB_CMD="${2:-}"; shift 2 ;;
+    --db-move) DB_MOVE=1; DB_MEMBERS="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
     *) echo "⛔ 알 수 없는 인자: $1" >&2; exit 2 ;;
   esac
 done
@@ -96,6 +108,8 @@ if [ -n "$SMOKE_SLOT" ]; then
   [ -n "$SMOKE_URL" ] && [ -n "$SMOKE_EXPECT" ] || usage_die "--smoke-slot 에는 --smoke-url 과 --smoke-expect 가 함께 필요하다"
   case "$SMOKE_SLOT" in *[!A-Za-z0-9._-]*|.*) usage_die "--smoke-slot 이름이 이상하다: $SMOKE_SLOT" ;; esac
 fi
+if [ "$DB_MOVE" -eq 1 ] && ! [[ "$DB_MEMBERS" =~ ^[1-9][0-9]*$ ]]; then usage_die "--db-move 뒤에 옛 DB 의 회원 수를 적는다"; fi
+if [ "$DB_MOVE" -eq 1 ] && [ -z "$DB_CMD" ]; then usage_die "--db-move 에는 --db-cmd 가 필요하다"; fi
 [ -d "$STATE_ROOT" ] || die 1 "상태 루트가 없다: $STATE_ROOT"
 STATE_ROOT="$(cd "$STATE_ROOT" && pwd -P)"
 [ -d "$STATE_ROOT/apps" ] && [ ! -L "$STATE_ROOT/apps" ] || die 1 "apps 폴더가 없다(또는 심볼릭 링크): $STATE_ROOT/apps"
@@ -148,6 +162,17 @@ fi
 [ "$(physical "$NEW_RELEASE")" != "$OLD_PHYS" ] || die 1 "새 릴리스가 옛 릴리스와 같다: $NEW_RELEASE"
 grep -qF "$OLD_RELEASE" "$DROPIN" || die 1 "drop-in 에 옛 릴리스 경로가 없다 — 이미 바뀌었나 확인한다: $OLD_RELEASE"
 
+PWA_KEY="Environment=ELANOUS_PWA_STATIC_DIR="
+if [ -n "$PWA_DIR" ]; then
+  [ -f "$PWA_DIR/index.html" ] || die 1 "화면 폴더에 index.html 이 없다: $PWA_DIR"
+  [ "$(grep -c "^$PWA_KEY" "$DROPIN")" = 1 ] || die 1 "drop-in 에 화면 폴더 줄이 정확히 하나가 아니다: $PWA_KEY"
+  PWA_OLD="$(grep "^$PWA_KEY" "$DROPIN" | cut -d= -f3-)"
+fi
+set_pwa() {
+  local tmp="$DROPIN.pwa-$$"
+  cp -p "$DROPIN" "$tmp" && awk -v key="$PWA_KEY" -v dir="$1" 'index($0, key) == 1 { print key dir; next } { print }' "$DROPIN" > "$tmp" && mv "$tmp" "$DROPIN"
+}
+
 [ -n "$TXN_ROOT" ] || TXN_ROOT="$(dirname "$NEW_RELEASE")/.members-deploy-txn"
 refuse_overlap "거래 루트" "$TXN_ROOT"
 
@@ -162,6 +187,8 @@ if [ "$DRY_RUN" -eq 1 ]; then
   fi
   echo "  2. 사전 점검: 디스크 여유 ≥ ${MIN_FREE_MB}MB · 릴리스/거래 폴더가 상태 루트 밖 · $SERVICE NeedDaemonReload=no"
   echo "  3. 사전 훅: ${PRE_HOOK:-(없음)}"
+  [ -z "$DB_CMD" ] || echo "     DB: check → schema$([ "$DB_MOVE" -eq 0 ] || echo ' → 서비스 정지 → move → compare')"
+  [ -z "$PWA_DIR" ] || echo "     화면: $PWA_OLD → $PWA_DIR (전환과 한 번의 재기동)"
   echo "  4. 전환: members-release-switch.sh switch --old-release $OLD_RELEASE --new-release $NEW_RELEASE --dropin $DROPIN"
   echo "  5. health: $HEALTH_URL = $HEALTH_EXPECT · 최대 ${HEALTH_ATTEMPTS}회 · ${HEALTH_INTERVAL}초 간격 · 실패 시 되돌림"
   if [ -n "$SMOKE_SLOT" ]; then echo "  6. 스모크: slot $SMOKE_SLOT · ${SMOKE_URL//\{slot\}/$SMOKE_SLOT} ∈ {$SMOKE_EXPECT}"; else echo "  6. 스모크: (없음)"; fi
@@ -236,6 +263,15 @@ if [ -n "$PRE_HOOK" ]; then
   obs pre-hook ok
 fi
 
+# ── DB: 닿는지 → 표 (옛 서버는 아직 돈다) ─────────────────────────────────────
+db() { bash -c "$DB_CMD $1" >> "$RUN_TXN/db.log" 2>&1; }
+if [ -n "$DB_CMD" ]; then
+  for verb in check schema; do
+    db "$verb" || { obs "db-$verb" fail; die 1 "새 DB $verb 실패 — 서비스는 손대지 않았다 · $RUN_TXN/db.log"; }
+    obs "db-$verb" ok
+  done
+fi
+
 # switch 스크립트의 «deploy=…» 줄은 이 지휘자의 최종 판정과 헷갈리지 않게 «switch=…» 로 바꿔 싣는다.
 run_switch() { bash "$SWITCH" "$@" 2>&1 | sed 's/^deploy=/switch=/'; }
 
@@ -243,6 +279,13 @@ rollback() {
   local why="$1" code="$2"
   # ⛔ 순서가 본체다: 역방향 switch 는 «지금» 상태를 스냅숏하므로, slot 이 이미 빠졌다면 줄어든 목록과 비교해 통과한다.
   #    그래서 정방향 전환 «전» 스냅숏($RUN_TXN/switch)으로 먼저 정지→복원→확인하고, 그 다음에 옛 릴리스로 되돌린다.
+  if [ "$DB_MOVE" -eq 1 ]; then
+    # 옛 파일에는 전환 뒤의 가입이 없다: 새 서버를 멈춘 뒤에 세어 적는다(멈추기 전의 수는 마지막 가입을 빠뜨린다).
+    systemctl --user stop "$SERVICE" || echo "⚠️  새 서버 정지 실패 — 세는 동안 가입이 더 들어올 수 있다" >&2
+    local since; since="$(bash -c "$DB_CMD since-move" 2>> "$RUN_TXN/db.log" | tail -1 | grep -xE 'new_members=[0-9]+' || true)"
+    obs db-since-move "$([ -n "$since" ] && echo ok || echo fail)" "${since:-new_members=unknown}"
+  fi
+  [ -z "$PWA_DIR" ] || set_pwa "$PWA_OLD"
   echo "↩️  되돌림($why): 정지 → 전환 전 slot 복원 → 확인 → switch 거꾸로(새 → 옛) → 원본 대조" >&2
   if ! run_switch restore --state-root "$STATE_ROOT" --txn "$RUN_TXN/switch" --service "$SERVICE"; then
     obs rollback fail "why=$why stage=restore"
@@ -263,12 +306,34 @@ rollback() {
 }
 
 # ── 전환 ─────────────────────────────────────────────────────────────────────
+if [ "$DB_MOVE" -eq 1 ]; then
+  # 옛 서버를 먼저 멈춘다: 옮기는 동안 들어온 가입은 어느 쪽에도 남지 않는다.
+  systemctl --user stop "$SERVICE" || die 5 "옛 서버를 멈추지 못했다 — 옮기지 않았다 · 즉시 사람 확인"
+  obs stop-for-move ok
+  for verb in move compare; do
+    if ! db "$verb $DB_MEMBERS"; then
+      obs "db-$verb" fail
+      systemctl --user start "$SERVICE" || die 5 "$verb 실패 · 옛 서버도 다시 켜지지 않았다 — 즉시 사람 확인"
+      die 3 "DB $verb 실패 — 전환하지 않고 옛 서버를 다시 켰다 · $RUN_TXN/db.log"
+    fi
+    obs "db-$verb" ok
+  done
+fi
+[ -z "$PWA_DIR" ] || set_pwa "$PWA_DIR"
 if ! run_switch switch --state-root "$STATE_ROOT" --txn "$RUN_TXN/switch" \
     --old-release "$OLD_RELEASE" --new-release "$NEW_RELEASE" --dropin "$DROPIN" --service "$SERVICE"; then
   obs switch fail
+  if [ -n "$PWA_DIR" ] || [ "$DB_MOVE" -eq 1 ]; then
+    # switch 가 아무것도 바꾸기 전에 끝났으면 옮기려고 멈춘 옛 서버는 아직 꺼져 있다. slot 이 덜 돌아왔으면 다시 켜지 않는다.
+    if [ -s "$RUN_TXN/switch/apps-inventory.tsv" ]; then
+      bash "$SWITCH" verify --state-root "$STATE_ROOT" --txn "$RUN_TXN/switch" >/dev/null || die 5 "전환 실패 · slot 이 전환 전과 다르다 — 다시 켜지 않는다 · 즉시 사람 확인"
+    fi
+    if [ -n "$PWA_DIR" ]; then set_pwa "$PWA_OLD" || die 5 "화면을 옛 폴더로 되돌리지 못했다 — 즉시 사람 확인"; fi
+    systemctl --user daemon-reload && systemctl --user restart "$SERVICE" || die 5 "전환 실패 · 옛 서버를 다시 켜지 못했다 — 즉시 사람 확인"
+  fi
   die 3 "전환 실패 — switch 스크립트가 막고 스스로 되돌렸다"
 fi
-obs switch ok
+obs switch ok "${PWA_DIR:+pwa=$PWA_DIR}"
 
 # ── health 폴링 ──────────────────────────────────────────────────────────────
 probe() { curl -s -o /dev/null -w '%{http_code}' --max-time "$CURL_MAX_TIME" "$1" 2>/dev/null || true; }

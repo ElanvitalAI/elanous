@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REST-PIECE-NAMES-ITS-PRODUCT-ON-MAIN
+    module: src/ux-sim/sim-world/fleet/rest-piece-names-its-product-on-main.ts

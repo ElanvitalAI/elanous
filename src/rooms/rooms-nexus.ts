@@ -5,6 +5,7 @@
 //   · a signed-in member (members server: the member session cookie) → `human:<memberId>` · `personal:<memberId>` ⊕ one
 //     `org:<orgId>` per active enterprise membership (org ledger · left/suspended memberships are not spaces).
 // Built lazily on the first `/v1/rooms` request — a daemon that never opens a room pays nothing.
+import type { Later } from '../members/later.js';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { triggerEventLedgerPath } from '../loops/trigger-events.js';
@@ -16,6 +17,7 @@ import { openMsgStore } from '../msg/msg-store.js';
 import { nexusRootDir } from '../nexus/paths.js';
 import { createRoomLedger, type RoomSpace } from './room-ledger.js';
 import { cliRoomResponder, createRoomRouter, mailRoomResponder } from './room-mention-route.js';
+import { livePersonaRoomResponder } from './room-persona-responder.js';
 import { roomsDecisions } from './room-decisions.js';
 import { readRoomTelegramBindings, startRoomTelegramBridge } from './room-telegram-runtime.js';
 import { readRoomsPolicy } from './room-policy.js';
@@ -27,9 +29,9 @@ export interface NexusRoomsDeps {
   /** The daemon's own credential check (owner bearer · temp token · op-proxy). */
   readonly isOwner: (request: Request) => boolean;
   /** Members server only: the member behind a session cookie (absent off the members server). */
-  readonly memberForSession?: (token: string) => { readonly id: string; readonly name: string } | null;
-  readonly memberActive?: (memberId: string) => boolean;
-  readonly orgsForMember?: (memberId: string) => readonly { readonly id: string; readonly displayName: string; readonly status: string }[];
+  readonly memberForSession?: (token: string) => Later<{ readonly id: string; readonly name: string } | null>;
+  readonly memberActive?: (memberId: string) => Later<boolean>;
+  readonly orgsForMember?: (memberId: string) => Later<readonly { readonly id: string; readonly displayName: string; readonly status: string }[]>;
   /** Pointer mail for the mail runtime (seat · hand · elan). */
   readonly postMail?: (envelope: { readonly from: string; readonly to: string; readonly body: string; readonly kind: string; readonly refs: readonly string[] }) => void;
   readonly dir?: string;
@@ -47,7 +49,7 @@ function sessionCookie(request: Request): string | null {
 }
 
 export interface NexusRoomsApi extends RoomsApi {
-  readonly startTelegram: (token: string) => () => void;
+  readonly startTelegram: (token: string) => Later<() => void>;
 }
 
 export function createNexusRoomsApi(deps: NexusRoomsDeps): NexusRoomsApi {
@@ -62,14 +64,15 @@ export function createNexusRoomsApi(deps: NexusRoomsDeps): NexusRoomsApi {
   const router = createRoomRouter({
     ledger, policy,
     cliResponder: (spec) => cliRoomResponder(spec),
+    personaResponder: livePersonaRoomResponder,
     mailResponder: mailRoomResponder((e) => mail({ from: 'ROOMS', to: e.to, body: e.body, kind: 'coord', refs: e.refs })),
   });
-  const authenticate = (request: Request): RoomsCaller | null => {
+  const authenticate = async (request: Request): Promise<RoomsCaller | null> => {
     const token = sessionCookie(request);
     if (token && deps.memberForSession) {
-      const member = deps.memberForSession(token);
+      const member = await deps.memberForSession(token);
       if (member) {
-        const orgs = (deps.orgsForMember?.(member.id) ?? []).filter((o) => o.status !== 'suspended');
+        const orgs = (await deps.orgsForMember?.(member.id) ?? []).filter((o) => o.status !== 'suspended');
         const spaces: RoomSpace[] = [`personal:${member.id}`, ...orgs.map((o) => `org:${o.id}` as RoomSpace)];
         const spaceNames: Record<string, string> = { [`personal:${member.id}`]: 'Personal' };
         for (const o of orgs) spaceNames[`org:${o.id}`] = o.displayName;
@@ -82,12 +85,12 @@ export function createNexusRoomsApi(deps: NexusRoomsDeps): NexusRoomsApi {
     debug.log('rooms.auth', 'denied', { path: new URL(request.url).pathname });
     return null;
   };
-  const principalFor = (address: string): RoomsCaller['principal'] | null => {
+  const principalFor = async (address: string): Promise<RoomsCaller['principal'] | null> => {
     if (address === 'human:owner') return { kind: 'human', address, spaces: ['personal:owner'] };
     if (!address.startsWith('human:')) return null;
     const id = address.slice('human:'.length);
-    if (!deps.memberActive?.(id)) return null;
-    const spaces: RoomSpace[] = [`personal:${id}`, ...(deps.orgsForMember?.(id) ?? []).filter((o) => o.status !== 'suspended').map((o) => `org:${o.id}` as RoomSpace)];
+    if (!await deps.memberActive?.(id)) return null;
+    const spaces: RoomSpace[] = [`personal:${id}`, ...(await deps.orgsForMember?.(id) ?? []).filter((o) => o.status !== 'suspended').map((o) => `org:${o.id}` as RoomSpace)];
     return { kind: 'human', address: `human:${id}`, spaces };
   };
   const push = createRoomPush({ dir, ledger, principalForOwner: principalFor });
@@ -96,7 +99,7 @@ export function createNexusRoomsApi(deps: NexusRoomsDeps): NexusRoomsApi {
   const api = createRoomsApi({ ledger, router, policy, authenticate, push, decisions });
   return {
     ...api,
-    startTelegram: (token) =>
-      startRoomTelegramBridge(token, { bindings: readRoomTelegramBindings(join(dir, 'telegram.yaml')), ledger, principalFor, decisions: roomsDecisions(decisionLedger, 'telegram') }),
+    startTelegram: async (token) =>
+      await startRoomTelegramBridge(token, { bindings: readRoomTelegramBindings(join(dir, 'telegram.yaml')), ledger, principalFor, decisions: roomsDecisions(decisionLedger, 'telegram') }),
   };
 }

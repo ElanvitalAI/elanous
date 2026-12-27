@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-FOLLOW-UP-ON-THE-SERVER": {
+      "expect": "green",
+      "reason": "A merge solved on a check server whose own tests are red gets one small follow-up edit through the relay; the tests run again and only green goes up; an edit that changes what a test expects, its name, or whether it runs is refused",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -338,7 +338,11 @@ describe('the delivery path and the capacity rate', () => {
     (store as { close(): void }).close();
   });
   test('the folded per-calibration incidents (flood:COS) are resolved by the next tick', () => {
-    for (let i = 0; i < 13; i++) raiseCard(root, `op-phase-calibration:c${i}`, 'OP', 'COS', `합성 ${i}`, at(-60 + i));
+    for (let i = 0; i < 12; i++) {
+      raiseCard(root, `op-phase-calibration:c${i}`, 'OP', 'COS', `합성 ${i}`, at(-60 + i));
+      raiseCard(root, `op-phase-calibration:c${i}`, 'OP', 'COS', `합성 ${i}`, at(-60 + i)); // policy: only reobserved cases count
+    }
+    raiseCard(root, 'op-phase-calibration:c12', 'OP', 'COS', '합성 12', at(-48));
     const k = require('../incident/index.js') as typeof import('../incident/index.js');
     const live = require('../incident/live.js') as typeof import('../incident/live.js');
     const io = live.liveIncidentIo(root, () => null)!;

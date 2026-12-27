@@ -1,0 +1,19 @@
+schema: 1
+# The address a handle becomes: <handle>.<member_address_domain>
+member_address_domain: elanous.app
+handle_check_wait_ms: 300
+# Settings and the first setup ask the app page whether it is dark; no answer by then: light
+theme_wait_ms: 300
+http:
+  ok: 200
+  unauthorized: 401
+  forbidden: 403
+  conflict: 409
+  too_many: 429
+simulation:
+  loopback_port: 0
+  poll_ms: 10
+  timeout_ms: 5000
+  unavailable_status: 503
+  success_exit: 0
+  session_valid_ms: 86400000

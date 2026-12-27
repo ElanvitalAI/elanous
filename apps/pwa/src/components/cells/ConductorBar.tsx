@@ -6,6 +6,7 @@
 // conversation (CONDUCTOR_NOTE_EVENT). With no terminal cell the tools are off and one line says why.
 import { useState } from 'react';
 import { debugLog } from '@/lib/debug';
+import { useWords } from '@/lib/screen-words';
 import {
   conductorSuggest, conductorSummary, conductorToolsOn, planCellsSend, stateWord,
   type ChatView, type ConductorContext,
@@ -24,6 +25,7 @@ export interface ConductorBarProps {
 }
 
 export function ConductorBar({ view, context, emptyNote, write, onFocus, onNote }: ConductorBarProps) {
+  const t = useWords();
   const [unchecked, setUnchecked] = useState<ReadonlySet<string>>(new Set());
   const [line, setLine] = useState('');
   const [busy, setBusy] = useState(false);
@@ -44,45 +46,45 @@ export function ConductorBar({ view, context, emptyNote, write, onFocus, onNote 
     } finally { setBusy(false); }
     log('cells.send', sent);
     const failed = plan.length - sent;
-    onNote(`Sent «${line.trim()}» to ${sent} of ${plan.length} ${plan.length === 1 ? 'cell' : 'cells'}.${failed > 0 ? ` ${failed} could not be reached.` : ''}`);
+    onNote(`${t(plan.length === 1 ? 'Sent «{line}» to {sent} of {all} cell.' : 'Sent «{line}» to {sent} of {all} cells.', { line: line.trim(), sent, all: plan.length })}${failed > 0 ? ` ${t('{count} could not be reached.', { count: failed })}` : ''}`);
     setLine('');
   };
   return (
     <div data-el="conductor-view" data-conductor-tools={on ? 'on' : 'off'} className="flex shrink-0 flex-col gap-1 border-b border-border px-2 py-1 text-xs">
       <div className="flex items-center gap-2">
-        <strong data-el="conductor-label">Conductor</strong>
-        {on && <span className="text-muted-foreground">{context.rows.length + context.more} cells</span>}
+        <strong data-el="conductor-label">{t('Conductor')}</strong>
+        {on && <span className="text-muted-foreground">{t('{count} cells', { count: context.rows.length + context.more })}</span>}
       </div>
-      {!on ? <p role="status" data-el="conductor-empty" className="text-muted-foreground">{emptyNote}</p> : <>
-        <ul aria-label="Conducted cells" className="flex flex-wrap gap-1">
+      {!on ? <p role="status" data-el="conductor-empty" className="text-muted-foreground">{t(emptyNote)}</p> : <>
+        <ul aria-label={t('Conducted cells')} className="flex flex-wrap gap-1">
           {context.rows.map((row) => <li key={row.id}>
             <label data-el="conductor-cell" data-cell={row.id} data-state={row.state} className="inline-flex items-center gap-1 rounded bg-muted px-1.5">
               <input type="checkbox" checked={!unchecked.has(row.id)} onChange={(event) => {
                 const checked = event.currentTarget.checked;
                 setUnchecked((prev) => { const next = new Set(prev); if (checked) next.delete(row.id); else next.add(row.id); return next; });
               }} />
-              {row.body} · {stateWord(row.state)}
+              {row.body} · {t(stateWord(row.state))}
             </label>
           </li>)}
-          {context.more > 0 && <li data-el="conductor-more" className="px-1 text-muted-foreground">+{context.more} more</li>}
+          {context.more > 0 && <li data-el="conductor-more" className="px-1 text-muted-foreground">{t('+{count} more', { count: context.more })}</li>}
         </ul>
-        <form className="flex gap-1" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-          <input data-el="conductor-line" aria-label="Line for the chosen cells" value={line} onChange={(event) => setLine(event.currentTarget.value)}
-            placeholder="A line for the chosen cells" className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-0.5" />
-          <button type="submit" data-el="conductor-send" className={button} disabled={busy || !line.trim() || chosen.length === 0}>Send</button>
+        <form className="flex flex-wrap gap-1" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+          <input data-el="conductor-line" aria-label={t('Line for the chosen cells')} value={line} onChange={(event) => setLine(event.currentTarget.value)}
+            placeholder={t('A line for the chosen cells')} className="min-w-0 grow basis-40 rounded border border-border bg-background px-2 py-0.5" />
+          <button type="submit" data-el="conductor-send" className={button} disabled={busy || !line.trim() || chosen.length === 0}>{t('Send')}</button>
           <button type="button" data-el="conductor-summary" className={button} onClick={() => {
-            const lines = conductorSummary(context);
+            const lines = conductorSummary(context, t);
             log('cells.summary', context.rows.length);
             onNote(lines.join('\n'));
-          }}>Summary</button>
+          }}>{t('Summary')}</button>
           <button type="button" data-el="conductor-suggest" className={button} onClick={() => {
-            const next = conductorSuggest(context);
+            const next = conductorSuggest(context, t);
             log('cells.suggest', next ? 1 : 0);
             setSuggestion(next);
-          }}>Suggest</button>
+          }}>{t('Suggest')}</button>
         </form>
         {suggestion && <button type="button" data-el="conductor-suggestion" data-cell={suggestion.id} className={`${button} self-start`}
-          onClick={() => { onFocus(suggestion.id); setSuggestion(null); }}>Look at {suggestion.label} →</button>}
+          onClick={() => { onFocus(suggestion.id); setSuggestion(null); }}>{t('Look at {name}', { name: suggestion.label })} →</button>}
       </>}
     </div>
   );

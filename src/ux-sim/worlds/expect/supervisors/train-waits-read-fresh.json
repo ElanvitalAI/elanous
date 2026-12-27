@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-WAITS-READ-FRESH": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The train refreshes its list; stale and unreadable lists cannot establish waits or healing."
+    }
+  }
+}

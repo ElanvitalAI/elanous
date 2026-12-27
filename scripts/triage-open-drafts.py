@@ -17,7 +17,9 @@ MAIN_ACCEPTANCE_STALE_REF = '로컬 ref 낡음'
 
 
 def gh(args, timeout=30):
-    try: return subprocess.run(['gh', *args], capture_output=True, text=True, timeout=timeout).stdout
+    try:
+        result = subprocess.run(['gh', *args], capture_output=True, text=True, timeout=timeout)
+        return result.stdout if result.returncode == 0 else ''
     except Exception: return ''
 
 
@@ -319,10 +321,15 @@ def measure_main_acceptance(branch, pr_number=None, run=git, head_sha=_UNPINNED)
 
 
 def main(run=git):
-    raw = gh(['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title,isDraft,headRefName,headRefOid,updatedAt'])
-    if not raw.strip():
-        print('⛔ PR 목록을 못 얻었다 — 「0건」이 아니라 «못 셌음»이다', file=sys.stderr); return 2
-    prs = [p for p in json.loads(raw) if p['isDraft'] and p['headRefName'].startswith('self-impl/')]
+    limit = 3000
+    raw = gh(['pr', 'list', '--state', 'open', '--limit', str(limit), '--json', 'number,title,isDraft,headRefName,headRefOid,updatedAt'])
+    try:
+        inventory = json.loads(raw)
+        if not isinstance(inventory, list) or len(inventory) >= limit:
+            raise ValueError('invalid or potentially truncated inventory')
+        prs = [p for p in inventory if p['isDraft'] and p['headRefName'].startswith('self-impl/')]
+    except (ValueError, TypeError, KeyError):
+        print('Unable to read a complete open PR list.', file=sys.stderr); return 2
     print(f"self-impl draft {len(prs)}건\n")
     print(f"  {'PR':<9}{'verdict':<17}{'gate':<7}{'must-fix':<10}{'나이':<7} 제목")
     buckets, acceptance_buckets, acceptance_reasons = {}, {}, {}

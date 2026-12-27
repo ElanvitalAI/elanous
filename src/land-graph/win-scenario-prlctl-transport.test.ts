@@ -3,16 +3,34 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fakePrl } from '../ux-sim/sim-world/desktop/win-scenario-prlctl-transport.js';
+import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
 import { guest, prlctlTransport, prlRun, prlTarget, prlUnstick, vmProbe, withSnapshot, type PrlRun } from './win-scenario-prlctl-transport.js';
 
 const t = { host: 'local', vm: 'test-vm', snapshot: '{snap-1}' };
 const tmp = () => mkdtempSync(join(tmpdir(), 'prl-'));
+
+test('registered guest script flake scene runs on both engines', async () => {
+  const root = tmp();
+  try {
+    const result = await runSimWorlds({ worldId: 'supervisors', seed: 1, engine: 'both', only: 'GOAL-PRL-GUEST-SCRIPT-FLAKE-PROOF', stateRoot: root, runId: 'guest-script-flake', expectBaseFile: null, isolate: 'inline' });
+    expect(result.scenarios.map(row => [row.engine, row.verdict, row.observedReason])).toEqual([['legacy', 'pass', null], ['graph', 'pass', null]]);
+    expect(result.ok).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 180000);
 
 test('target is explicit and validated — no ledger fallback', () => {
   expect(() => prlTarget({ prlHost: 'h', prlVm: 'v' })).toThrow();
   expect(() => prlTarget({ prlHost: 'h;rm', prlVm: 'v', prlSnapshot: 's' })).toThrow();
   expect(() => prlTarget({ prlHost: 'h', prlVm: "v'x", prlSnapshot: 's' })).toThrow();
   expect(prlTarget({ prlHost: 'h', prlVm: 'Windows 11', prlSnapshot: '{ab-12}' })).toEqual({ host: 'h', vm: 'Windows 11', snapshot: '{ab-12}' });
+});
+
+test('script readiness honors the per-call timeout before running guest code', () => {
+  const calls: Array<{ body: string; timeout: number }> = [];
+  const run: PrlRun = (args, timeout) => { calls.push({ body: args.at(-1) ?? '', timeout }); return { status: 0, stdout: '' }; };
+  guest(run, 'test-vm', 5000).script('probe.ps1', 250);
+  expect(calls.map(call => call.timeout)).toEqual([250, 250]);
+  expect(calls[0].body).toBe('exit 0');
 });
 
 test('guest put/get round-trips bytes in small ASCII chunks', () => {
@@ -85,11 +103,13 @@ test('guest that answers late is polled until ready, then gives up honestly', as
   const f = fakePrl();
   f.run(['resume', 'x'], 1);
   let n = 0;
-  const late: typeof f.run = (a, ms) => a[0] === 'exec' && a.at(-1) === 'exit 0' && n++ < 2 ? { status: 1, stdout: '' } : f.run(a, ms);
+  const late: typeof f.run = (a, ms) => a[0] === 'exec' && a.at(-1) === 'exit 0' && n++ < 2 ? { status: 1, stdout: '', stderr: 'Unable to open new session' } : f.run(a, ms);
   await guest(late, 'x', 1000).ready(1000, 1);
   expect(n).toBe(3);
-  const never: typeof f.run = (a, ms) => a[0] === 'exec' ? { status: 1, stdout: '' } : f.run(a, ms);
+  const never: typeof f.run = (a, ms) => a[0] === 'exec' ? { status: 1, stdout: '', stderr: 'Unable to open new session' } : f.run(a, ms);
   await expect(guest(never, 'x', 1000).ready(5, 1)).rejects.toThrow('guest not ready');
+  const emptyFail: typeof f.run = (a, ms) => a[0] === 'exec' && a.at(-1) === 'exit 0' ? { status: 1, stdout: '' } : f.run(a, ms);
+  await expect(guest(emptyFail, 'x', 1000).ready(1000, 1)).rejects.toThrow('guest readiness');
 });
 
 test('both prlctl branches read large stdout (base64 frames over 1 MiB) and quote VM names with spaces', () => {

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-GATE-DESK-STAGE-PREGATE-2612230750": {
+      "expect": "green",
+      "cell": "HEAL-FIX-GATE-DESK-STAGE-PREGATE-2612230750",
+      "reason": "GATE-DESK stage-pregate holds only itself and expires automatically after the limit while the rest of the release line continues.",
+      "greenSince": "2026-12-25 HEAL-FIX-GATE-DESK-STAGE-PREGATE-2612230750"
+    }
+  }
+}

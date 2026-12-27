@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-05474086EAF12B65E4EA-658-PROOF": {
+      "expect": "green",
+      "greenSince": "FAIL-STRUCT-05474086EAF12B65E4EA-658",
+      "reason": "Land-phase bundle interruptions park remaining cars with backoff instead of triggering Batch requeue loops."
+    }
+  }
+}

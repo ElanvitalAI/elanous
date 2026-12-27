@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/FINDING-REPAIR-SUBAGENT-VERB-VERIFY-L1": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The L1 subagent refuses a non-string operation without reading and returns a failed receipt."
+    }
+  }
+}

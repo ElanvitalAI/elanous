@@ -2,8 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { join, resolve } from 'node:path';
-import { defaultDesignSystemsDir, listDesignSystems } from './design-systems.js';
-import { readCssRootTokens } from './css-root-tokens.js';
+import { defaultDesignSystemsDir, listDesignSystems, readDesignSystemTokens } from './design-systems.js';
+import { boardForTheme } from './theme-refs.js';
 import { lintDataElBoard } from './data-el-lint.js';
 import {
   addLinkedStepAndFrame,
@@ -423,21 +423,19 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
           if (!listDesignSystems(systemsDir).some((system) => system.id === mutation.systemId)) {
             throw new Error(`unknown design system: ${mutation.systemId}`);
           }
-          const css = readFileSync(join(systemsDir, mutation.systemId, 'tokens.css'), 'utf8');
-          const groups = readCssRootTokens(css);
-          const tokens = Object.fromEntries([...groups.palette, ...groups.typography, ...groups.motion, ...groups.other]
-            .map(({ name, value }) => [name, value]));
-          const refs = Object.values(current.components).flatMap((component) => component.tokenRefs);
+          const tokens = readDesignSystemTokens(systemsDir, mutation.systemId);
+          const next = boardForTheme(current, tokens);
+          const refs = Object.values(next.components).flatMap((component) => component.tokenRefs);
           const collectLayerRefs = (layers: readonly import('./design-model.js').DesignLayer[]) => {
             for (const layer of layers) {
               refs.push(...Object.values(layer.tokenRefs));
               if (layer.children) collectLayerRefs(layer.children);
             }
           };
-          for (const frame of current.frames) collectLayerRefs(frame.layers);
-          const missing = [...new Set(refs.filter((ref) => !(ref in tokens)))];
+          for (const frame of next.frames) collectLayerRefs(frame.layers);
+          const missing = [...new Set(refs.filter((ref) => !(ref in next.themeTokens)))];
           if (missing.length) throw new Error(`design system missing referenced tokens: ${missing.join(', ')}`);
-          nextBoard = { ...current, themeTokens: tokens, updatedAt: mutation.updatedAt ?? timestamp };
+          nextBoard = { ...next, updatedAt: mutation.updatedAt ?? timestamp };
           break;
         }
         case 'switch-device': {

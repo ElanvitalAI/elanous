@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-TRIAL-AND-LIMITS": {
+      "expect": "green",
+      "reason": "Partial evidence: a closed studio displays its access reason and saved design work can be opened and exported; trial expiry and usage remain unproven.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

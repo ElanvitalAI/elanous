@@ -20,3 +20,8 @@ types_free_gb: 22 # free memory a server needs for it (the checker peaked at abo
 types_bundle_files: 12 # max files in one main-types repair bundle
 types_bundles_max: 4 # max live main-types repair bundles at a time
 reserved_gates: 1
+
+start_step_sec: 25 # bound each command and the health wait
+start_install_sec: 90 # bound the clean root install
+start_servers_max: 4 # one start check asks at most this many servers; the next check begins after them
+start_silent_min: 120 # past this age the last start check no longer limits which commit is installed

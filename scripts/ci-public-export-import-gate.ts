@@ -12,7 +12,8 @@
  * concatenated string, and the like) are counted as unseen — this check cannot see them.
  * The public PWA build itself stays on the release export-check run; it is not run here.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { runGitCommand } from '../src/git-fs/runner.js';
@@ -84,8 +85,8 @@ function candidatePaths(resolved: string): string[] {
  * Changed files that the public manifest includes, scanned for a literal import of a tracked
  * module that the same manifest leaves out. `unseen` counts non-literal import/require calls.
  */
-export async function exportImportCheck(changedFiles: readonly string[] | 'pwa-cut', root: string): Promise<ExportImportCheck> {
-  const tracked = trackedFiles(root);
+export async function exportImportCheck(changedFiles: readonly string[] | 'pwa-cut', root: string, trackedOverride?: readonly string[]): Promise<ExportImportCheck> {
+  const tracked = trackedOverride ? [...trackedOverride] : trackedFiles(root);
   if (!tracked) return { measured: false, hits: [], unseen: 0, detail: 'git ls-files failed' };
   let included: Set<string>;
   let present: Set<string>;
@@ -183,8 +184,8 @@ export interface RuntimeImport { readonly file: string; readonly target: string;
 
 /** Every runtime import of a shipped file that points outside the published list. A change can cause one without touching the importer:
  *  the imported file leaves the list. Imports used only for types are not there at run time and are not counted. */
-export async function publishedRuntimeImports(root: string, brokenBefore: (file: string) => boolean = () => false): Promise<RuntimeImport[]> {
-  const tracked = trackedFiles(root), { loadExportConfig, selectExportFiles } = await exportSelectors();
+export async function publishedRuntimeImports(root: string, trackedOverride?: readonly string[], brokenBefore: (file: string) => boolean = () => false): Promise<RuntimeImport[]> {
+  const tracked = trackedOverride ? [...trackedOverride] : trackedFiles(root), { loadExportConfig, selectExportFiles } = await exportSelectors();
   if (!tracked) throw new Error('git ls-files failed');
   const config = loadExportConfig(root), replace = config.replace ?? {}, published = new Set([...selectExportFiles(tracked, config, root), ...Object.keys(replace)]), all = new Set(tracked);
   if (!published.size) throw new Error('the published list is empty');
@@ -195,8 +196,10 @@ export async function publishedRuntimeImports(root: string, brokenBefore: (file:
     if (!loader || NOT_SHIPPED_CODE.test(file)) continue;
     const source = replace[file] ?? file;   // what ships at this path; its imports resolve from the public path
     let imports: { readonly path: string; readonly kind: string }[];
+    let text: string;
+    try { text = readFileSync(join(root, source), 'utf8').replace(/^#!.*/, ''); }
+    catch (error) { throw new Error(`cannot read the imports of ${source}: ${String((error as Error).message ?? error).slice(0, 200)}`); }
     try {
-      const text = readFileSync(join(root, source), 'utf8').replace(/^#!.*/, '');
       imports = readers[loader]!.scanImports(text);
       // a replacement is no changed file of the other checks, so its type imports are read here too
       if (source !== file) imports.push(...[...text.matchAll(FROM_CLAUSE)].map((m) => ({ path: m[2] ?? '', kind: 'import-statement' })));
@@ -221,33 +224,51 @@ export async function newExportImports(root: string, base: string): Promise<stri
     return String(run.stdout);
   };
   const changed = git('diff', '-z', '--no-renames', '--name-only', base, 'HEAD').split('\0').filter(Boolean);
+  // the tree under check is staged and not committed, so what it brings is read against the working files
+  const touched = new Set([...git('diff', '-z', '--no-renames', '--name-only', base).split('\0'), ...git('ls-files', '-z', '--others', '--exclude-standard').split('\0')]);
   const { loadExportConfig, selectExportFiles } = await exportSelectors();
   try { selectExportFiles(['src/any.ts'], loadExportConfig(root)); }   // HEAD's own list must be readable: that is this change's fault, not the host's
   catch (error) { return [`unreadable release/public-export.yaml: ${String((error as Error).message ?? error).slice(0, 200)}`]; }
   // the list itself changed: a file nobody touched may now import one that left it, for its types only
   const listed = changed.includes('release/public-export.yaml');
-  const measure = async (tree: string): Promise<Map<string, 'static' | 'dynamic'>> => {
+  const measure = async (tree: string, trackedList?: readonly string[]): Promise<Map<string, 'static' | 'dynamic'>> => {
     const seen = new Map<string, 'static' | 'dynamic'>();
-    const read = listed ? trackedFiles(tree) : changed;
+    const read = listed ? (trackedList ? [...trackedList] : trackedFiles(tree)) : changed;
     if (!read) throw new Error('git ls-files failed');
     for (const files of ['pwa-cut', read.filter((file) => existsSync(join(tree, file)))] as const) {
-      const result = await exportImportCheck(files, tree);
+      const result = await exportImportCheck(files, tree, trackedList);
       if (!result.measured) throw new Error(result.detail ?? 'not measured');
       for (const hit of result.hits) seen.set(`${hit.file} → ${hit.target}`, 'static');
     }
-    // a file the base cannot parse either says nothing of this change (ONE-BROKEN-FILE-STOPS-NO-CHECK) · one that is not there is not measured
-    for (const hit of await publishedRuntimeImports(tree, (file) => tree !== root || (!changed.includes(file) && existsSync(join(root, file))))) if (!seen.has(`${hit.file} → ${hit.target}`)) seen.set(`${hit.file} → ${hit.target}`, hit.kind);
+    // A failed read or parse of what this change brings cannot prove that no import was added. A file it left as the base has it says nothing of this
+    // change (ONE-BROKEN-FILE-STOPS-NO-CHECK): one broken file on main must not stop the check of every PR.
+    for (const hit of await publishedRuntimeImports(tree, trackedList, (file) => tree !== root || !touched.has(file))) if (!seen.has(`${hit.file} → ${hit.target}`)) seen.set(`${hit.file} → ${hit.target}`, hit.kind);
     return seen;
   };
   const now = await measure(root);
   if (!now.size) return [];
   const tmp = mkdtempSync(join(tmpdir(), 'public-imports-')), tree = join(tmp, 'base');
+  let usedWorktree = false;
   try {
-    git('worktree', 'add', '--detach', tree, base);
-    const before = await measure(tree);
+    let baseTracked: string[] | undefined;
+    try {
+      git('worktree', 'add', '--detach', tree, base);
+      usedWorktree = true;
+    } catch (worktreeError) {
+      // Read-only common .git dirs (e.g. sandboxed worktrees) cannot register a new worktree; archive base into tmp instead.
+      const listedBase = runGitCommand(root, ['ls-tree', '-r', '-z', '--name-only', base], { encoding: 'utf-8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+      if (listedBase.status !== 0) throw worktreeError;
+      baseTracked = String(listedBase.stdout).split('\0').filter(Boolean);
+      mkdirSync(tree, { recursive: true });
+      const tarPath = join(tmp, 'base.tar');
+      git('archive', '--format=tar', `--output=${tarPath}`, base);
+      const untar = spawnSync('tar', ['-xf', tarPath, '-C', tree], { encoding: 'utf8', timeout: 120_000 });
+      if (untar.status !== 0) throw new Error(`tar extract failed: ${String(untar.stderr).trim().slice(-200)}`);
+    }
+    const before = await measure(tree, baseTracked);
     return [...now].filter(([pair, kind]) => !before.has(pair) || (kind === 'static' && before.get(pair) === 'dynamic')).map(([pair, kind]) => `${kind} ${pair}`).sort();
   } finally {
-    runGitCommand(root, ['worktree', 'remove', '--force', tree], { encoding: 'utf-8', timeout: 60_000 });
+    if (usedWorktree) runGitCommand(root, ['worktree', 'remove', '--force', tree], { encoding: 'utf-8', timeout: 60_000 });
     rmSync(tmp, { recursive: true, force: true });
   }
 }

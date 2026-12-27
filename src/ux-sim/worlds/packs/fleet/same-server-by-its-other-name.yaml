@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SAME-SERVER-BY-ITS-OTHER-NAME
+    module: src/ux-sim/sim-world/fleet/same-server-by-its-other-name.ts

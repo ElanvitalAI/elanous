@@ -32,7 +32,7 @@ test('release graph uses the same-run emergency gate to publish after normal gat
   let publishRuns = 0;
 
   const runBash: NonNullable<NonNullable<GraphRunOptions['deps']>['runBash']> = async (_command, options) => {
-    const env = options.env ?? {};
+    const env: NodeJS.ProcessEnv = options.env ?? { NODE_ENV: 'test' };
     const location = env.ELANOUS_GRAPH_CONTEXT!;
     const text = location.trimStart().startsWith('{') ? location : readFileSync(location, 'utf8');
     const context = JSON.parse(text) as GraphContext;

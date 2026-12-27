@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-49587": {
+      "expect": "green",
+      "reason": "Tool output rejects cards with no process link or no blocked recovery.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -61,6 +61,12 @@ export interface StageCapPolicy {
    *  stage knob) · null = the literal `ceiling` above. The live side reads it through the op-phase overlay (fail-open: the literal). */
   readonly ceilingKnob?: { readonly actor: string; readonly name: string } | null;
 }
+export interface CeilingAutoPolicy {
+  readonly ttlMin: number;
+  readonly evalWindowMin: number;
+  readonly maxTimeoutShare: number;
+  readonly ghMinShareLeft: number;
+}
 export interface StageSlotsPolicy {
   readonly outsideFailureClasses?: readonly string[];
   /** A wired stage's numbers · null = «미배선» (not connected yet). */
@@ -68,6 +74,7 @@ export interface StageSlotsPolicy {
   readonly snapshotMaxAgeMin: number;
   readonly kpiWindowMin: number;
   readonly signalsKeepRows: number;
+  readonly ceilingAuto?: CeilingAutoPolicy;
 }
 
 /** Parse graphs/policies/stage-slots.yaml. Missing / invalid values of a wired stage throw — no invented numbers. */
@@ -167,5 +174,16 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
     outsideFailureClasses: Array.isArray(v.outside_failure_classes) ? v.outside_failure_classes.filter((c): c is string => typeof c === 'string' && !!c) : [],
     kpiWindowMin: num(v, 'kpi_window_min', 'kpi_window_min', 1),
     signalsKeepRows: num(v, 'signals_keep_rows', 'signals_keep_rows', 1),
+    ...(v.ceiling_auto === undefined ? {} : {
+      ceilingAuto: (() => {
+        const ca = v.ceiling_auto as Record<string, unknown>;
+        return {
+          ttlMin: num(ca, 'ttl_min', 'ceiling_auto.ttl_min', 1),
+          evalWindowMin: num(ca, 'eval_window_min', 'ceiling_auto.eval_window_min', 1),
+          maxTimeoutShare: num(ca, 'max_timeout_share', 'ceiling_auto.max_timeout_share', 0, 1),
+          ghMinShareLeft: num(ca, 'gh_min_share_left', 'ceiling_auto.gh_min_share_left', 0, 1),
+        };
+      })(),
+    }),
   };
 }

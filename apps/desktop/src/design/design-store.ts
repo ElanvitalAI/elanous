@@ -15,7 +15,7 @@ import { writeFileSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import policy from '../../../../graphs/policies/desktop-design-element-menu.yaml';
 import { createDesignStore } from '../../../../src/design/design-store.js';
-import { layerLayout, layerPaint } from '../../../../src/design/layer-style-edit.js';
+import { framePaint, layerLayout, layerPaint } from '../../../../src/design/layer-style-edit.js';
 import { projectArtifactDirectory } from './project-components.js';
 import type { DesignBoard, DesignFrame, DesignLayer } from './design-model.js';
 import { debug } from '../../../../src/debug/log.js';
@@ -79,7 +79,7 @@ function drawLayer(board: DesignBoard, layer: DesignLayer, x: number, y: number,
     height = box.height ?? padY * 2;
   }
   const radius = v.radius ?? (layer.kind === 'input' ? 6 : 0);
-  const stroke = layer.kind === 'input' ? ' stroke="#d4d4d4" stroke-width="1"' : '';
+  const stroke = layer.kind === 'input' ? ` stroke="${escapeXml(board.themeTokens[layer.tokenRefs.border ?? ''] ?? '#d4d4d4')}" stroke-width="1"` : '';
   const rect = v.fill || stroke
     ? `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="${radius}" fill="${escapeXml(v.fill ?? 'none')}"${stroke}/>`
     : '';
@@ -95,7 +95,7 @@ function renderDesignFrameSvg(board: DesignBoard, frame: DesignFrame): string {
     cursor += drawn.height;
     return drawn.svg;
   }).join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${frame.width}" height="${frame.height}" viewBox="0 0 ${frame.width} ${frame.height}"><rect width="${frame.width}" height="${frame.height}" fill="#ffffff"/>${layers}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${frame.width}" height="${frame.height}" viewBox="0 0 ${frame.width} ${frame.height}"><rect width="${frame.width}" height="${frame.height}" fill="${escapeXml(framePaint(board).background)}"/>${layers}</svg>`;
 }
 
 /**

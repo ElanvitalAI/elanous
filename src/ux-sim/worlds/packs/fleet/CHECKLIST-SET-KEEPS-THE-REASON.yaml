@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CHECKLIST-SET-KEEPS-THE-REASON
+    module: src/ux-sim/sim-world/fleet/CHECKLIST-SET-KEEPS-THE-REASON.ts

@@ -64,6 +64,8 @@ export interface CapsuleDoorOutcome {
   readonly ok: boolean;
   readonly exitCode: number;
   readonly summary: string;
+  /** Bounded door output retained for rejected mission assignments. */
+  readonly diagnostic?: string;
   readonly receiptPath?: string;
   readonly receiptSha256?: string;
   readonly verdict?: string;
@@ -249,30 +251,10 @@ export function buildCapsuleDoorInvocation(
     };
   }
 
-  // generic / long work -> existing `eln mission run` hand door. `mission run` has no host / goal option (CAPSULE-DOOR-ARGV
-  // sweep 12-02: `--host <h> --goal <g>` was an unknown option — no generic producer is live yet, so it never ran): the goal is
-  // the prompt and the mission places its own agent; the lease host stays the accounting host.
-  const missionArgs = [
-    'mission',
-    'run',
-    '--prompt',
-    `${item.cell}@${item.head.slice(0, 12)}`,
-    '--output-format',
-    'json',
-    ...supply.cliArgs,
-  ];
-  return {
-    ok: true,
-    invocation: {
-      door: 'mission-hand',
-      host,
-      workKind: item.kind,
-      command: elanousBin,
-      args: missionArgs,
-      ...(supply.lane ? { lane: supply.lane } : {}),
-      env,
-    },
-  };
+  // A generic cell lease contains only an identifier and head, not its goal contract.
+  // The local mission door also cannot place it on the leased host. Refuse rather
+  // than start incomplete work at headquarters and record it as finished.
+  return { ok: false, reason: 'generic cell dispatch requires a contracted fleet goal' };
 }
 
 export interface ExecuteCapsuleOpts {
@@ -624,6 +606,7 @@ export function createLiveCapsuleDoorRunner(opts: { readonly timeoutMs?: number;
             ...(outcomeClass ? { outcomeClass } : {}),
             exitCode,
             summary: tail.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 300) || `exit ${exitCode}`,
+            ...(!ok && invocation.door === 'mission-hand' && tail ? { diagnostic: tail } : {}),
             ...(receiptMatch?.[1] ? { receiptPath: receiptMatch[1] } : {}),
             ...(shaMatch?.[1] ? { receiptSha256: shaMatch[1] } : {}),
             ...(verdictMatch?.[1] ? { verdict: verdictMatch[1] } : {}),

@@ -1,6 +1,18 @@
 import { expect, test } from 'bun:test';
 import { isPublicRoute, PUBLIC_ROUTES } from './public-routes.js';
 
+test('email sign-in exposes only its exact self-verified routes', () => {
+  const context = { setupMode: false };
+  for (const [method, path] of [
+    ['GET', '/v1/members/email-code/status'], ['POST', '/v1/members/email-code/request'],
+    ['POST', '/v1/members/email-code/verify'], ['OPTIONS', '/v1/members/email-code/request'],
+  ] as const) expect(isPublicRoute(method, path, context)).toBe(true);
+  for (const [method, path] of [
+    ['POST', '/v1/members/email-code/status'], ['GET', '/v1/members/email-code/request'],
+    ['GET', '/v1/members/email-code/verify'], ['POST', '/v1/members/email-code/request/extra'],
+  ] as const) expect(isPublicRoute(method, path, context)).toBe(false);
+});
+
 test('deployment grants reach only their self-verified handlers', () => {
   const context = { setupMode: false };
   const base = '/v1/members/deployment-grants';

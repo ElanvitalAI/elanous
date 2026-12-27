@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-SHOWS-NEIGHBOR-FILES": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "REVIEW-SHOWS-NEIGHBOR-FILES: self review --json and results screen report opened neighbor file count/names and mark passing reviews below policy min as shallow review."
+    }
+  }
+}

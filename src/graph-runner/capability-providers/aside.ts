@@ -38,7 +38,7 @@ function parseResult(raw: string): AsideExecResult | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const item = value as Record<string, unknown>;
   if (typeof item.sessionId !== 'string' || !item.sessionId.trim() || item.sessionId.length > 256) return undefined;
-  if (item.outcome !== 'success' || typeof item.answer !== 'string' || item.answer.length > MAX_OUTPUT_BYTES) return undefined;
+  if (item.outcome !== 'success' || typeof item.answer !== 'string' || !item.answer.trim() || item.answer.length > MAX_OUTPUT_BYTES) return undefined;
   if (!Array.isArray(item.links) || item.links.length > 100 || item.links.some((link) => typeof link !== 'string' || !/^https?:\/\//.test(link) || link.length > 2_048)) return undefined;
   return { sessionId: item.sessionId, outcome: item.outcome, answer: item.answer, links: item.links as string[] };
 }

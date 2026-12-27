@@ -1,0 +1,27 @@
+id: claude-sonnet-5-6
+provider: anthropic
+displayName: Claude Sonnet 5.6
+family: claude
+# Official docs (platform.claude.com/내부 문서 `overview`, read 2026-12-25):
+#   Released 2026-12-21 · Context window: 1M tokens · Max output: 128K tokens · $2 in / $10 out · cache write $2.50 / cache read $0.10
+#   Adaptive thinking always on · text and images in.
+# Short alias `sonnet` stays on claude-sonnet-5 (moving it is a separate decision).
+contextSize: 1000000
+outputMaxTokens: 128000
+vision: images
+audio: { input: false, output: false }
+reasoning: adaptive
+toolCalling: native-anthropic
+streamingProtocol: sse
+releaseDate: 2026-12-21
+pricing:
+  inputPerMTok: 2.00
+  outputPerMTok: 10.00
+  cachedInputPerMTok: 0.10
+deprecated: null
+kind: chat
+discoveryMeta:
+  source: manual
+  lastSeen: 2026-12-25
+  autoFilled: false
+  confidence: high

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-TRAIN-WAKES-NOBODY-2612251848-REST-REMAINING": {
+      "expect": "green",
+      "cell": "HEAL-FIX-TRAIN-WAKES-NOBODY-2612251848-REST-REMAINING",
+      "reason": "The held train wakes itself while the rest of the line lands without manual unblocking.",
+      "greenSince": "2026-12-26 HEAL-FIX-TRAIN-WAKES-NOBODY-2612251848-REST-REMAINING"
+    }
+  }
+}

@@ -19,6 +19,7 @@ import { isRecord } from '../../primitives/guards.js';
 import type { GoalContract } from '../goal-contract/index.js';
 import { policiesDir } from '../ops-values/reader.js';
 import { markerIn } from './sim-evidence-policy.js';
+import { parseProvenanceEvidenceLine, provenanceEvidenceLine, runtimeUniverse } from '../../provenance/provenance.js';
 
 export interface LiveProofPolicy {
   readonly kinds: readonly string[]; readonly doubtMarkers: readonly string[];
@@ -105,7 +106,7 @@ export function writeDeviceReceipt(input: { cell: string; kind: string; device: 
   writeFileSync(`${base}.log`, bytes, { flag: 'wx' });
   const receipt: DeviceReceipt = { schema: DEVICE_RECEIPT, cell: input.cell, kind: input.kind, device: input.device, build: input.build, result: input.passed ? 'pass' : 'fail', at, log: `${base}.log`, logSha256: sha256(bytes) };
   writeFileSync(`${base}.json`, `${JSON.stringify(receipt)}\n`, { flag: 'wx' });
-  return `실제 증명 ${input.kind} — file:${base}.json · 칸 ${input.cell} · rc ${input.passed ? 0 : 1}`;
+  return `실제 증명 ${input.kind} — file:${base}.json · 칸 ${input.cell} · rc ${input.passed ? 0 : 1}\n${provenanceEvidenceLine({ universe: runtimeUniverse(), source: 'real' })}`;
 }
 
 /**
@@ -185,4 +186,59 @@ export function liveProofState(
   return open.length
     ? { state: 'wait', wait: 'live-proof', kinds: [...new Set(open.map(p => p.kind))], why: `합성 통과 · 실제 증명 대기 — ${open.map(p => `${p.kind}: ${p.what}${need(p) > 1 ? ` (연속 ${runs.get(p.kind)?.size ?? 0}/${need(p)})` : ''}`).join(' · ')}${missing.length ? ` · 적힌 런이나 파일을 쓸 수 없음 ${missing.join(', ')}` : ''}` }
     : { state: 'met' };
+}
+
+/** A failed run remains a failure until a later verified passing run of the same kind.
+ * Reattaching an older device receipt cannot erase a newer failure. */
+export function hasFailedLiveProof(cell: Pick<LiveCell, 'id' | 'evidence' | 'contract'>, policy: LiveProofPolicy = loadLiveProofPolicy()): boolean {
+  const declared = cell.contract?.live_proof;
+  if (!Array.isArray(declared)) return false;
+  const kinds = new Set(declared.map(p => p.kind));
+  const failures = new Map<string, number | null>();
+  const seen = new Map<string, Set<string>>(), invalidated = new Map<string, Set<string>>();
+  const lines = (cell.evidence ?? '').split(/\r?\n/u);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const m = /^실제 증명 (\S+) — (\S+) .*?· 칸 (\S+) · rc (\d+)(?:\s|$)/u.exec(line);
+    if (!m || !kinds.has(m[1]!) || m[3]!.toUpperCase() !== cell.id.toUpperCase()) continue;
+    const kind = m[1]!, rc = Number(m[4]);
+    const receipt = policy.receiptKinds.includes(kind) ? readDeviceRun(m[2]!, cell.id, kind) : null;
+    const at = receipt && !('unusable' in receipt) ? receipt.at : null;
+    if (rc !== 0 || (receipt && !('unusable' in receipt) && !receipt.passed)) {
+      const prior = failures.get(kind);
+      if (!failures.has(kind) || prior === null || at === null || at > prior!) failures.set(kind, at);
+      const failedRun = receipt && !('unusable' in receipt) ? receipt.run : m[2]!;
+      invalidated.set(kind, new Set([...(invalidated.get(kind) ?? []), ...(seen.get(kind) ?? []), failedRun]));
+    } else if ((liveProofRuns(cell.id, line, policy).runs.get(kind)?.size ?? 0) > 0) {
+      const ref = receipt && !('unusable' in receipt) ? receipt.run : m[2]!, failedAt = failures.get(kind), olderRef = invalidated.get(kind)?.has(ref) ?? false;
+      const runs = seen.get(kind) ?? new Set<string>(); runs.add(ref); seen.set(kind, runs);
+      const provenance = parseProvenanceEvidenceLine(lines[i + 1] ?? '');
+      const real = provenance?.source === 'real' && provenance.universe !== 'sim' && provenance.clock !== 'sim';
+      if (real && !olderRef && (failedAt === undefined || failedAt === null || at === null || at > failedAt)) failures.delete(kind);
+    }
+  }
+  return failures.size > 0;
+}
+
+/** Validate each referenced run before the pure grade calculation sees it. A failure
+ * invalidates older passes of its boundary; reattaching one cannot promote the grade. */
+export function verifiedLiveProofLines(cell: Pick<LiveCell, 'id' | 'evidence'>, policy: LiveProofPolicy = loadLiveProofPolicy()): Set<string> {
+  const byKind = new Map<string, Set<string>>(), seen = new Map<string, Set<string>>(), invalidated = new Map<string, Set<string>>();
+  for (const line of (cell.evidence ?? '').split(/\r?\n/u)) {
+    const match = /^실제 증명 (\S+) — (\S+) .*?· 칸 (\S+) · rc (\d+)(?:\s|$)/u.exec(line);
+    if (!match || match[3]!.toUpperCase() !== cell.id.toUpperCase()) continue;
+    const kind = match[1]!, receipt = policy.receiptKinds.includes(kind) ? readDeviceRun(match[2]!, cell.id, kind) : null;
+    if (Number(match[4]) !== 0 || (receipt && !('unusable' in receipt) && !receipt.passed)) {
+      const failedRun = receipt && !('unusable' in receipt) ? receipt.run : match[2]!;
+      invalidated.set(kind, new Set([...(invalidated.get(kind) ?? []), ...(seen.get(kind) ?? []), failedRun]));
+      byKind.delete(kind); continue;
+    }
+    if ((liveProofRuns(cell.id, line, policy).runs.get(kind)?.size ?? 0) > 0) {
+      const run = receipt && !('unusable' in receipt) ? receipt.run : match[2]!;
+      if (invalidated.get(kind)?.has(run)) continue;
+      const runs = seen.get(kind) ?? new Set<string>(); runs.add(run); seen.set(kind, runs);
+      const lines = byKind.get(kind) ?? new Set<string>(); lines.add(line); byKind.set(kind, lines);
+    }
+  }
+  return new Set([...byKind.values()].flatMap(lines => [...lines]));
 }

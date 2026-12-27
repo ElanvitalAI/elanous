@@ -22,7 +22,7 @@ function machine(o: { login?: Record<string, LoginState>; env?: Record<string, s
   const vault = [...(o.vault ?? [])];
   return {
     platform: 'win32', env: o.env ?? {}, home: HOME, exists: (p) => (o.files ?? []).includes(p),
-    loginState: async (p: AiConnectProvider) => o.login?.[p.id] ?? 'not-installed',
+    loginState: async (p: AiConnectProvider) => o.login?.[p.id] ?? 'not-installed', chatgptLoginState: async () => 'out',
     vaultIds: async () => vault, totalMemoryGb: () => o.memGb ?? 8,
   };
 }
@@ -44,10 +44,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const pc = machine({ login: { codex: 'signed-in', claude: 'out', agy: 'not-installed' } });
       const r = await json(pc);
-      assert.deepEqual(r.connected, ['codex']);
+      assert.deepEqual(r.connected, ['codex-cli'], 'signed in only through the Codex CLI');
       assert.equal(r.plan.found, 1); assert.equal(r.plan.ready, true); assert.equal(r.plan.questions, 0); assert.equal(r.plan.continueTo, 'ready');
-      assert.deepEqual(r.providers.map((p) => p.id), ['codex', 'claude', 'agy', 'grok', 'glm', 'openrouter'], 'one row per policy entry, in order');
-      for (const p of r.providers.filter((x) => !x.connected)) assert.ok(p.actions.includes('key'), `${p.id} offers [Enter key]`);
+      assert.deepEqual(r.providers.map((p) => p.id), ['chatgpt-elanous', 'codex-cli', 'codex', 'claude', 'agy', 'grok', 'glm', 'openrouter'], 'the two ChatGPT sign-ins, then one row per policy entry, in order');
+      assert.deepEqual(r.providers.find((p) => p.id === 'chatgpt-elanous')!.actions, ['sign-in'], 'a sign-in row offers [Sign in]');
+      for (const p of r.providers.filter((x) => !x.connected && x.id !== 'chatgpt-elanous')) assert.ok(p.actions.includes('key'), `${p.id} offers [Enter key]`);
       assert.deepEqual(r.providers.find((p) => p.id === 'glm')!.actions, ['key'], 'key-only rows offer no sign-in');
       const human = (await connect([], () => pc)).lines;
       assert.ok(!human.some((l) => /✗|not connected|missing/i.test(l)), 'rows nobody pressed are choices, not problems');
@@ -82,7 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(after.plan.found, 1); assert.equal(after.plan.ready, true);
       assert.ok(after.providers.find((p) => p.id === 'codex')?.sources.some((s) => s.kind === 'key' && /vault/.test(s.where)));
       // a second key of the same provider is kept beside the first, never over it
-      await connect(['key'], pc, keyDeps);
+      await connect(['key', '--second', 'beside'], pc, keyDeps);
       assert.deepEqual(stored, ['OPENAI_API_KEY', 'OPENAI_API_KEY_2']);
       // the GLM row: a key with no prefix, entered from its row → no check call, kept where the GLM path reads it
       const glmDeps = (): KeyConnectDeps => ({ ...keyDeps(), promptSecret: async () => { asked++; return 'f00dfeed.SIMULATED'; }, validate: async () => { throw new Error('GLM is not probed'); } });
@@ -101,10 +102,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         env: { OPENROUTER_API_KEY: 'x', GOOGLE_API_KEY: 'x' }, vault: ['OPENAI_API_KEY_WORK'],
       });
       const r = await json(pc);
-      assert.deepEqual(r.connected.sort(), ['claude', 'codex', 'openrouter']);
-      assert.equal(r.plan.found, 3); assert.equal(r.plan.ready, true); assert.equal(r.plan.questions, 0);
-      const codex = r.providers.find((p) => p.id === 'codex')!;
-      assert.equal(codex.sources.length, 2, 'signed in ⊕ a second (work) key — both shown');
+      assert.deepEqual(r.connected.sort(), ['claude', 'codex', 'codex-cli', 'openrouter']);
+      assert.equal(r.plan.found, 4); assert.equal(r.plan.ready, true); assert.equal(r.plan.questions, 0);
+      const sources = (id: string) => r.providers.find((p) => p.id === id)!.sources.map((x) => x.kind);
+      assert.deepEqual([sources('codex-cli'), sources('codex')], [['subscription'], ['key']], 'the sign-in and the (work) key — both shown, each on its own row');
       const agy = r.providers.find((p) => p.id === 'agy')!;
       assert.equal(agy.connected, false, 'GOOGLE_API_KEY is not what Antigravity reads');
       assert.ok(agy.notes?.some((n) => /GEMINI_API_KEY/.test(n)), 'said, not counted');

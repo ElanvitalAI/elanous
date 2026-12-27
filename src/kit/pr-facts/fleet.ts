@@ -1,6 +1,5 @@
-import { mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { readMeta } from './meta-batch.js';
+import { batchMeta, writeMetaPr } from './meta-batch.js';
 import type { PrFactsEnvelope } from './envelope.js';
 import { createHash } from 'node:crypto';
 import { collectPrFacts, type CollectorDeps, type PrMeta } from '../../judge-butler/collector.js';
@@ -9,24 +8,51 @@ import { BUTLER_SEAT } from '../../judge-butler/memory.js';
 import type { PrFacts } from '../../judge-butler/done-when.js';
 import { submit, type DeskStore, type JobKinds } from '../gate-desk/index.js';
 import { prFactsJobParams } from './envelope.js';
-import { batchMeta } from './meta-batch.js';
 import { judgeMirror } from './judge-mirror.js';
 import { receiptDeltaVerdict } from './worker.js';
+import { loadPrFactsCachePolicy } from './sign-cache.js';
+import { withReceiptRound } from '../../land-graph/receipt-evidence.js';
 
 type Cache = NonNullable<CollectorDeps['signingCache']>;
 export function fleetFacts(d: { cache: Cache; sources: CollectorDeps; store: DeskStore; kinds: JobKinds;
   build: string | null; policyHash: string | null; main: string | null; version: string; eventCell?: string;
   /** `served` = a validated row was returned and only its refresh is due (the cell need not wait for it). */
-  pending(pr: number, served?: boolean): void }) {
-  return (prs: Iterable<number>, sweep = false, mode: 'submit' | 'cache-only' | 'enqueue' = 'submit'): Map<number, PrFacts> => d.store.withLock('facts-submit', () => {
+  pending(pr: number, served?: boolean): void;
+  priority?: ReadonlySet<number>; final?: boolean; deadline?: number; now?: () => number; observeSweep?: (row: { checked: number; deadlineLeft: number }) => void }) {
+  return (prs: Iterable<number>, sweep = false, mode: 'submit' | 'cache-only' | 'enqueue' = 'submit'): Map<number, PrFacts> => {
+    // Reading the saved rows takes no desk lock. The facts reader holds it while it asks git, longer than a judge waits, and the wait ended the whole
+    // round (12-26). A save merges the rows of both writers under its own lock, and the last read before a signature asks every answer again.
+    const locked = <T>(key: string, fn: () => T): T => (mode === 'cache-only' ? fn() : d.store.withLock(key, fn));
+    const collect = () => locked('facts-submit', () => {
     const jobs: Record<string, string>[] = [];
-    const result = d.store.withLock('sign-cache', () => {
+    const result = locked('sign-cache', () => {
       if (sweep) d.cache.beginPass();
       const out = new Map<number, PrFacts>();
-      for (const pr of new Set(prs)) {
+      const all = [...new Set(prs)];
+      const cursor = sweep && mode === 'cache-only' ? d.cache.sweepCursor() : undefined;
+      const start = cursor === undefined ? -1 : all.indexOf(cursor);
+      const rotated = start > 0 ? [...all.slice(start), ...all.slice(0, start)] : all;
+      const order = sweep && mode === 'cache-only' && d.priority ? [...rotated.filter(pr => d.priority!.has(pr)), ...rotated.filter(pr => !d.priority!.has(pr))] : rotated;
+      const sliced = sweep && mode === 'cache-only';
+      const policy = sliced ? loadPrFactsCachePolicy() : undefined, clock = d.now ?? Date.now;
+      let sliceRows = 0, sliceAt = sliced ? clock() : 0;
+      let firstLeft: number | undefined, checked = 0, deadlineLeft = 0;
+      for (let index = 0; index < order.length; index++) {
+        const pr = order[index]!;
+        if (policy && sliceRows && (sliceRows >= policy.sweepSliceRows || clock() - sliceAt >= policy.sweepSliceSec * 1000)) {
+          d.cache.setSweepCursor(firstLeft ?? pr);
+          d.cache.flushSlice();
+          sliceRows = 0; sliceAt = clock();
+        }
+        sliceRows++;
         if (mode !== 'enqueue') {
-          const tier = d.cache.tier(pr, d.sources);
-          const row = d.cache.cached(pr, d.sources, tier === 'reuse');
+          const expired = sweep && mode === 'cache-only' && d.deadline !== undefined && (d.now ?? Date.now)() >= d.deadline;
+          const tier = d.cache.tier(pr, d.sources, expired);
+          if (expired && tier !== 'reuse') {
+            firstLeft ??= pr; deadlineLeft++; d.pending(pr); continue;
+          }
+          if (tier !== 'reuse') checked++;
+          const row = d.final ? d.cache.lookup(pr, d.sources, true) : d.cache.cached(pr, d.sources, tier === 'reuse');
           if (row) out.set(pr, row);
           if (tier === 'reuse' && row) continue;
           d.pending(pr, !!row);
@@ -41,12 +67,17 @@ export function fleetFacts(d: { cache: Cache; sources: CollectorDeps; store: Des
           ...(d.eventCell ? { eventCell: d.eventCell } : {}),
         });
       }
-      if (sweep) d.cache.flush(true);
+      if (sweep) {
+        if (mode === 'cache-only') { d.cache.setSweepCursor(firstLeft); d.observeSweep?.({ checked, deadlineLeft }); }
+        d.cache.flush(true);
+      }
       return out;
     });
     for (const params of jobs) submit(d.store, d.kinds, { kind: 'pr-facts', by: BUTLER_SEAT, params }, Date.now());
     return joinSceneCovers(result, d.sources);
-  });
+    });
+    return sweep && !d.final ? withReceiptRound(collect) : collect();
+  };
 }
 
 /** The executor snapshots HQ-owned ledger inputs; the body derives facts and never signs. */
@@ -79,11 +110,8 @@ export function publishFleetFacts(cache: Cache, d: CollectorDeps, e: PrFactsEnve
   const row = e.result.signing;
   if (!row || !d.cacheDir || factsToken(cache, e.pr) !== e.factsToken || d.landedHead(e.pr) !== e.head ||
       row.facts.pr !== e.pr || row.facts.ledgerHead !== e.head || row.meta.head !== e.head || !row.facts.files || row.facts.diffReadFailed) return false;
-  const file = join(d.cacheDir, 'pr-meta.json');
-  mkdirSync(d.cacheDir, { recursive: true });
-  writeFileSync(file + '.tmp', JSON.stringify({ ...readMeta(file), [e.pr]: row.meta }));
-  renameSync(file + '.tmp', file);
-  if (cache.publishRules(row.rules, () => { cache.begin(e.pr)(row.facts, true); return true; }) !== true) return false;
+  writeMetaPr(join(d.cacheDir, 'pr-meta.json'), e.pr, row.meta);
+  if (cache.publishRules(row.rules, () => { cache.begin(e.pr, 'collect', () => e.main)(row.facts, true); return true; }) !== true) return false;
   cache.flush(true);
   return true;
 }

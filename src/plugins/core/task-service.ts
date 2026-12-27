@@ -2,6 +2,13 @@ import { join } from 'path';
 import type { ExecutionSurfaceHandle, ExecutionSurfaceSpec } from '../../display/index.js';
 import { ExecutionHistoryStore, type ExecutionHistoryRecord } from '../../execution-history.js';
 import type { PluginTaskContribution, PluginTaskRunOptions } from './task-types.js';
+import { prepareLocalModel } from './local-model-task.js';
+import type { LLMProvider } from '../../llm/types.js';
+
+type LocalTaskDeps = {
+  prepare?: typeof prepareLocalModel;
+  provider?: (baseUrl: string, model: string) => Promise<LLMProvider>;
+};
 
 export interface PluginTaskRuntime {
   pluginId: string;
@@ -18,8 +25,9 @@ export class PluginTaskService {
   private tasks = new Map<string, { task: PluginTaskContribution; runtime: PluginTaskRuntime }>();
   private activeRuns = new Map<string, ExecutionSurfaceHandle>();
   private runRecords = new Map<string, string>();
+  private localRuns = new Set<string>();
 
-  constructor(private readonly history = new ExecutionHistoryStore()) {}
+  constructor(private readonly history = new ExecutionHistoryStore(), private readonly localDeps: LocalTaskDeps = {}) {}
 
   registerPluginTasks(tasks: PluginTaskContribution[], runtime: PluginTaskRuntime): { dispose(): void } {
     const ids: string[] = [];
@@ -54,6 +62,7 @@ export class PluginTaskService {
   async run(id: string, opts: PluginTaskRunOptions = {}, pluginId?: string): Promise<ExecutionSurfaceHandle> {
     const entry = this.resolve(id, pluginId);
     if (!entry) throw new Error(`plugin task not found: ${id}`);
+    if (entry.task.local) return this.runLocal(entry.task, entry.runtime, opts);
     if (!entry.runtime.execution) throw new Error(`plugin task "${id}" requires execution service`);
 
     const key = scopedTaskId(entry.runtime.pluginId, entry.task.id);
@@ -73,6 +82,37 @@ export class PluginTaskService {
     this.runRecords.set(record.id, key);
     handle.start();
     return handle;
+  }
+
+  private async runLocal(task: PluginTaskContribution, runtime: PluginTaskRuntime, opts: PluginTaskRunOptions): Promise<ExecutionSurfaceHandle> {
+    const key = scopedTaskId(runtime.pluginId, task.id);
+    if (this.localRuns.has(key)) throw new Error(`plugin task "${task.id}" is already running`);
+    this.localRuns.add(key);
+    try {
+      const { model, baseUrl } = await (this.localDeps.prepare ?? prepareLocalModel)(task);
+      const provider = this.localDeps.provider ? await this.localDeps.provider(baseUrl, model.id) : (await import('../../llm.js')).makeOnDeviceProvider(baseUrl, model.id);
+      const spec: ExecutionSurfaceSpec = { id: `execution:${key}`, mode: 'batch', cwd: runtime.workspaceDir, title: task.label ?? task.id };
+      const record = this.history.start({ pluginId: runtime.pluginId, taskId: task.id, spec });
+      try {
+        let text = '';
+        const prompt = task.localModel!.prompt + (opts.input ? `\n\n${opts.input}` : '');
+        let finishReason: string | undefined;
+        if (!provider.streamChat) throw new Error('On-device model does not support streaming');
+        for await (const event of provider.streamChat([{ role: 'user', content: prompt }], { signal: AbortSignal.timeout(120_000), onFinishReason: reason => { finishReason = reason; } })) {
+          if (event.type === 'text') text += event.delta;
+          if (event.type === 'finish') finishReason = event.reason;
+        }
+        if (!text.trim()) throw new Error('On-device model returned an empty answer');
+        if (finishReason !== 'stop') throw new Error(`On-device model did not finish: ${finishReason ?? 'unknown'}`);
+        this.history.finish(record.id, 'done', { stdout: text });
+        return localResultHandle(spec.id!, runtime.pluginId, text);
+      } catch (error) {
+        this.history.finish(record.id, 'failed', { stderr: error instanceof Error ? error.message : String(error) });
+        throw error;
+      }
+    } finally {
+      this.localRuns.delete(key);
+    }
   }
 
   executionList(limit = 50): ExecutionHistoryRecord[] {
@@ -105,6 +145,13 @@ export class PluginTaskService {
     const matches = [...this.tasks.entries()].filter(([key, entry]) => key.endsWith(`:${id}`) || entry.task.id === id);
     return matches.length === 1 ? matches[0]![1] : undefined;
   }
+}
+
+function localResultHandle(id: string, pluginId: string, text: string): ExecutionSurfaceHandle {
+  const lines = text.split('\n');
+  const terminal = { start() {}, stop() {}, resize() {}, write() {}, render: () => text, isAlive: false };
+  const surface: ExecutionSurfaceHandle['surface'] = { id, kind: 'execution', owner: `plugin:${pluginId}`, focus: 'none', priority: 0, render: () => lines };
+  return { id, surface, terminal, start() {}, stop() {}, resize() {}, write() {}, render: () => lines, dispose() {} };
 }
 
 export function taskToExecutionSpec(

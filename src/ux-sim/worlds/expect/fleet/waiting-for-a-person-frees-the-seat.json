@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WAITING-FOR-A-PERSON-FREES-THE-SEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-26 WAITING-FOR-A-PERSON-FREES-THE-SEAT",
+      "reason": "A waiting job releases its fleet seat and paid server, answers once after a restart, and leaves a shared server available to another goal."
+    }
+  }
+}

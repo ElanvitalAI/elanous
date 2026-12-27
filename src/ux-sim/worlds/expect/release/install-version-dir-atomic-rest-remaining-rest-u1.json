@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/INSTALL-VERSION-DIR-ATOMIC-REST-REMAINING-REST-U1": {
+      "expect": "green",
+      "greenSince": "INSTALL-VERSION-DIR-ATOMIC-REST-REMAINING-REST-U1",
+      "reason": "Unsupported directory exchange fails without changing the live installation; real trigger ticks launch during a same-version reinstall with zero ENOENT in the simulated Linux environment. Actor ledger coverage and other OS paths remain unmeasured."
+    }
+  }
+}

@@ -1,6 +1,7 @@
 // CANVAS-EDIT-DIFF proof (universe ops-synthetic): C1 apply = new version ⊕ ledger row · E1 run pinned · U1 three applies → rollback to v2.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { debug, type DebugEvent } from '../../debug/log.js';
+import { OWNER_SAVE_CHECKS } from './owner-save-check.js';
 
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -64,6 +65,20 @@ describe('CANVAS-EDIT-DIFF — v2 diff', () => {
 });
 
 describe('CANVAS-EDIT-DIFF — apply ⊕ history ⊕ rollback', () => {
+  test('WEAVE-UNDO-SAYS: an owner cannot restore a stored version containing refused words', () => {
+    const root = freshRoot();
+    const safe = yamlOf({ id: 'guard', purpose: 'safe', nodes: ['a'], failTo: {} });
+    const unsafeDoc = docOf({ id: 'guard', purpose: 'old', nodes: ['a'], failTo: {} });
+    (unsafeDoc.nodes as Array<Record<string, unknown>>)[0]!.with = { command: 'whoami' };
+    const unsafe = stringifyYaml(unsafeDoc);
+    const saved = applyCanvasEdit({ baseYaml: unsafe, nextYaml: safe, by: 'operator', why: 'repair' }, { root, policy });
+    expect(saved.ok && saved.changed).toBe(true);
+    if (!saved.ok || !saved.changed) throw new Error('save failed');
+    const refused = rollbackCanvas('guard', { row: saved.row.seq }, { by: 'window', why: 'undo' }, { root, policy, checks: OWNER_SAVE_CHECKS });
+    expect(refused).toMatchObject({ ok: false, error: 'checks_failed' });
+    expect(pinActiveGraph('guard', { root, policy })?.hash).toBe(saved.hash);
+    expect(rollbackCanvas('other', { row: saved.row.seq }, { by: 'window', why: 'undo' }, { root, policy, checks: OWNER_SAVE_CHECKS })).toMatchObject({ ok: false, error: 'row_unknown' });
+  });
   test('C1: apply = one new version hash ⊕ one ledger row with who/what/why/rollback; the CLI store sees it', () => {
     const root = freshRoot();
     const v1 = yamlOf({ id: 'feed', purpose: 'digest', nodes: ['start'], failTo: {} });

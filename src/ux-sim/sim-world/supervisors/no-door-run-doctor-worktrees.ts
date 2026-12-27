@@ -2,12 +2,18 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readSeatWorktrees } from '../../../kit/op-decide/live.js';
+import { actOwner } from '../../../msg/order-doors.js';
+import { loadOrderRoutes } from '../../../msg/order-routes.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'NO-DOOR-RUN-DOCTOR-WORKTREES',
   title: 'Worktree cleanup refuses unreadable process facts',
   async run(ctx) {
+    const route = loadOrderRoutes().symptoms.worktrees;
+    if (!route?.act || route.cell !== undefined || !actOwner(route.act)) {
+      return simWorldFailure('order-routes.yaml must name an owned act for worktrees', JSON.stringify(route));
+    }
     const bin = join(ctx.universeRoot, 'bin');
     mkdirSync(bin, { recursive: true });
     mkdirSync(join(ctx.universeRoot, 'seats/OP/.claude/wt'), { recursive: true });

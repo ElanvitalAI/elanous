@@ -37,7 +37,7 @@ export interface SimGridEvent {
   readonly node: string;
   readonly device: string;
   readonly kind: 'vm' | 'pod' | 'spot';
-  readonly phase: 'leased' | 'warning' | 'reclaimed' | 'pod-death' | 'released';
+  readonly phase: 'leased' | 'warning' | 'reclaimed' | 'pod-death' | 'timeout' | 'released';
   readonly at: string;
   readonly evidence?: string;
 }
@@ -86,6 +86,18 @@ export interface PlayOverride {
 }
 
 export interface ChaosCard { readonly node: string; readonly monkey: string }
+
+/** Each comparison side selects a draft YAML or a published version ("active" selects the current version). */
+export type PlayComparisonSide = ({ readonly yaml: string; readonly version?: never } | { readonly version: string; readonly yaml?: never }) & {
+  readonly set: PlayAssumptionSet;
+  readonly recipes?: string;
+};
+export interface PlayComparisonRequest {
+  readonly a: PlayComparisonSide;
+  readonly b: PlayComparisonSide;
+  readonly seeds: readonly number[];
+  readonly edgeCount: number;
+}
 
 export interface PlayRequest {
   /** The kept screen draft whose recording is used for this Play. */
@@ -142,6 +154,8 @@ export interface PlayIntervention {
 }
 
 export interface PlayResult {
+  /** Advice for a real run; Play itself uses only simulated boundaries. */
+  readonly advice?: string;
   readonly chaos?: {
     readonly cards: readonly (ChaosCard & { readonly drill: string; readonly verdict: 'PASS' | 'FAIL'; readonly detectedBy: string | null; readonly healedBy: string | null; readonly mttrMin: number | null })[];
     readonly selfHealPct: number;
@@ -218,6 +232,7 @@ export type PlayResponse =
  *  PUT  /v1/graphs/<id>/play/assumptions     body PlayAssumptionsDoc → { ok: true } (validated · stored beside the graph)
  *  GET  /v1/graphs/<id>/play/<playId>        → PlayResponse (a past Play — replay / partial-play source) */
 export const WEAVE_PLAY_ROUTES = {
+  compare: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play/compare`,
   compareAb: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play/compare-ab`,
   compareAv: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play/compare-av`,
   play: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play`,

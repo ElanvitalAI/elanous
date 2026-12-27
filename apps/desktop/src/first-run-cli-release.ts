@@ -113,6 +113,10 @@ export interface CliReleaseDeps {
   readonly installedVersion: () => string | null;
   /** Write a verified feed package somewhere private; returns its path. */
   readonly savePackage: (tarball: Uint8Array) => string;
+  /** Snapshot the current CLI install before an in-place update so a failed restart can roll back. */
+  readonly snapshot?: () => void;
+  /** Restore the snapshotted CLI install when the updated daemon fails to answer. */
+  readonly rollback?: () => Promise<boolean> | boolean;
   /** Default: cliReleasePolicy() (the bundled policy packs). */
   readonly policy?: CliReleasePolicy;
 }

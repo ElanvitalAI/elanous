@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/START-REFUSAL-REACHES-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-26 START-REFUSAL-REACHES-HQ",
+      "reason": "A start that the door of a mission refused says why at headquarters, and harness ask stops such a goal before a server is asked."
+    }
+  }
+}

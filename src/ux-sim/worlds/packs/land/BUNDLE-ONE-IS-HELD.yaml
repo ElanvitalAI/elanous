@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: BUNDLE-ONE-IS-HELD, module: src/ux-sim/sim-world/land/BUNDLE-ONE-IS-HELD.ts }

@@ -15,6 +15,7 @@ for (const [name, simWorldScenarios] of [
       world: 'supervisors', universeRoot: root, scenarioId: simWorldScenarios[0]!.id, seed: 1, engine: 'legacy',
       random: () => 0, device: () => { throw new Error('unexpected device'); },
       recorder: { event() {} } as never,
+      readProduct: () => { throw new Error('Unexpected product read'); },
     });
     expect(result).toEqual({ ok: true });
   } finally { rmSync(root, { recursive: true, force: true }); }

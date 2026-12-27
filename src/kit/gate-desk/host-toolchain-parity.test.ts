@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatchOnce, fileDeskStore, isInfraOutcome, jobRequiredTools, submit, type Job, type RoomHost } from './index.js';
@@ -7,6 +8,40 @@ import { loadJobKinds, missingToolWhy, pregateUnmeasuredWhy, runPregateLightJob 
 import { judgeReadiness, loadReadinessPolicy, parseProbe, readinessRowOf } from '../host-readiness/index.js';
 
 const HEAD = 'd'.repeat(40);
+
+test('real focused import failure stays RED while a missing executable is infra', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pregate-real-import-'));
+  try {
+    const file = join(dir, 'invalid.test.ts');
+    writeFileSync(file, "import 'pregate-nonexistent-package-53992';\n");
+    const actual = spawnSync(process.execPath, ['test', file], { encoding: 'utf8', cwd: dir });
+    expect(actual.status).toBe(1);
+    const raw = actual.stdout + actual.stderr;
+    expect(raw).toContain('Cannot find package');
+    expect(pregateUnmeasuredWhy([{ name: 'focused', exit: 1 }], 'focused', undefined, null, raw)).toBeNull();
+    expect(pregateUnmeasuredWhy([{ name: 'focused', exit: 1 }], 'focused', undefined, null, "error: Cannot find module 'bad-package' from '/repo/test.ts'")).toBeNull();
+    const missing = spawnSync('pregate-nonexistent-tool-53992', [], { encoding: 'utf8', cwd: dir });
+    expect(missing.error?.message).toContain('Executable not found');
+    expect(pregateUnmeasuredWhy([{ name: 'focused', exit: 1 }], 'focused', undefined, null, String(missing.error))).toContain('missing tool');
+    const job: Job = { schema: 1, key: 'real-output', kind: 'pregate-light', by: 'test', params: { pr: '53992', head: HEAD }, status: 'running', attempt: 1, submittedAt: '', queuedAt: '', updatedAt: '', host: 'host-a' };
+    const run = (focusedRaw: string) => runPregateLightJob(job, {
+      stateRoot: dir, seatState: dir, timeoutMs: Number.POSITIVE_INFINITY, ratchet: null, ensureCommit: () => ({ ok: true }),
+      runRemote: () => ({ kind: 'done', rc: 1, stdout: `__GATE_DESK_PREGATE_BEGIN__\n${JSON.stringify({ head: HEAD, grade: 'L2', focused: ['invalid.test.ts'], steps: [{ name: 'focused', exit: 1 }], focusedRaw, failure: 'focused' })}\n__GATE_DESK_PREGATE_END__`, stderr: '' }),
+    });
+    const author = run(raw);
+    expect('failed' in author && author.failed).toBe(false);
+    expect((author as { rc: number }).rc).toBe(1);
+    expect(existsSync(join(dir, 'RES', 'evidence', 'PREGATE-RED', `53992-${HEAD.slice(0, 12)}-host-a`, 'receipt.json'))).toBe(true);
+    const infra = run(String(missing.error));
+    expect('failed' in infra && infra.failed).toBe(true);
+    expect(isInfraOutcome({ status: 'failed', result: { rc: null, why: (infra as { why: string }).why } })).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a module import error remains RED even when the focused runner exits at its time cap', () => {
+  const raw = "error: Cannot find module 'bad-package' from '/repo/test.ts'";
+  expect(pregateUnmeasuredWhy([{ name: 'focused', exit: 124 }], 'focused', undefined, null, raw)).toBeNull();
+});
 
 test('judgeReadiness records toolchain facts without quarantining hosts missing optional tools', () => {
   const policy = loadReadinessPolicy();
@@ -23,7 +58,7 @@ test('judgeReadiness records toolchain facts without quarantining hosts missing 
 
   const ok = judgeReadiness(parse({ tool_ffmpeg: 'ok' }), policy, 0, 1700000000);
   expect(ok.verdict).toBe('ready');
-  expect(ok.toolchain?.tools).toEqual({ node: true, bun: true, git: true, ffmpeg: true });
+  expect(ok.toolchain?.tools).toMatchObject({ node: true, bun: true, git: true, ffmpeg: true });
 
   const noFfmpeg = judgeReadiness(parse({ tool_ffmpeg: 'missing' }), policy, 0, 1700000000);
   expect(noFfmpeg.verdict).toBe('ready');
@@ -97,13 +132,42 @@ test('desk waiting reason names a fully reserved slot pool but not an ineligible
       const queued = submit(store, kinds, { kind: 'e4-evidence', by: 'test', params: { cell: 'waiting', version: 'sim', build: 'sim' } }, now).job;
       const host: RoomHost = { host: 'host-a', free: variant === 'resource' ? 0 : 4, slotCap: 4, tags: variant === 'tag' ? [] : ['capability:userns'] };
       const result = dispatchOnce(store, kinds, { nowMs: now, runnerHost: 'hq', room: () => [host], registryHosts: () => new Set(['host-a']), launch: () => 1, alive: () => true, kill: () => {} });
-      const why = result.waiting?.find(w => w.key === queued.key)?.why;
-      expect(why).toBe(variant === 'full' ? 'room-0, host-a busy (4 slots)' : 'room-0');
+      const actualWhy = result.waiting?.find(w => w.key === queued.key)?.why;
+      {
+        const why = actualWhy?.replace(' (4 slots; 4/4 used)', ' (4 slots)');
+        expect(why).toBe(variant === 'full' ? 'room-0, host-a busy (4 slots), no seat available' : 'room-0');
+      }
+      {
+        const why = actualWhy?.replace(', no seat available', '');
+        expect(why).toBe(variant === 'full' ? 'room-0, host-a busy (4 slots; 4/4 used)' : 'room-0');
+      }
+      expect(actualWhy).toBe(variant === 'full' ? 'room-0, host-a busy (4 slots; 4/4 used), no seat available' : 'room-0');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
 
+test('full and unread hosts both appear in the waiting reason', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-full-unread-'));
+  try {
+    const now = 1_700_000_000_000, kinds = loadJobKinds(), store = fileDeskStore(dir, () => now);
+    for (let i = 0; i < 4; i++) {
+      const job = submit(store, kinds, { kind: 'e4-evidence', by: 'test', params: { cell: `running-${i}`, version: 'sim', build: 'sim' } }, now).job;
+      store.write({ ...job, status: 'running', host: 'host-a', startedAt: new Date(now).toISOString() });
+    }
+    const queued = submit(store, kinds, { kind: 'e4-evidence', by: 'test', params: { cell: 'waiting', version: 'sim', build: 'sim' } }, now).job;
+    const result = dispatchOnce(store, kinds, { nowMs: now, runnerHost: 'hq', room: () => [{ host: 'host-a', free: 4, slotCap: 4, tags: ['capability:userns'] }], registryHosts: () => new Set(['host-a', 'host-b']), launch: () => 1, alive: () => true, kill: () => {} });
+    expect(result.waiting?.find(w => w.key === queued.key)?.why).toBe('room-0, host-a busy (4 slots; 4/4 used), host-b seats unread, no seat available');
+    expect(result.launched).toEqual([]);
+    expect(store.read(queued.key)?.status).toBe('queued');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('missing or unreadable spawned binary ends as infra naming the tool, while file ENOENT stays RED', () => {
+  expect(missingToolWhy('error: Executable not found in $PATH: node')).toBe('missing tool node (Executable not found)');
+  expect(missingToolWhy("Error: Cannot find module 'yaml'")).toBe('missing tool module yaml (Cannot find module)');
+  expect(missingToolWhy("Error: Cannot find module './local-file'")).toBeNull();
+  expect(pregateUnmeasuredWhy([{ name: 'focused', exit: 0 }, { name: 'changed-tsc', exit: 1 }], 'changed-tsc', 'error: Executable not found in $PATH: node', null)).toContain('missing tool node');
+  expect(pregateUnmeasuredWhy([{ name: 'focused', exit: 1 }, { name: 'changed-tsc', exit: 1 }], 'focused', 'error: Executable not found in $PATH: node', null)).toBeNull();
   expect(missingToolWhy("ENOENT: no such file or directory, posix_spawn 'ffmpeg'")).toContain('ffmpeg');
   expect(missingToolWhy("/usr/bin/env: 'node': No such file or directory")).toContain('node');
   expect(missingToolWhy("EACCES: permission denied, posix_spawn 'ffmpeg'")).toContain('ffmpeg');

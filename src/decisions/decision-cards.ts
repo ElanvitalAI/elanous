@@ -88,6 +88,15 @@ export const CARD_DETAIL_MARKER = '\n—— 자세히 ——\n';
 export const CARD_BATCH_REF_PREFIX = 'batch:';
 export const CARD_BATCH_YES_REF_PREFIX = 'batch-yes:';
 export const DECISION_BATCH_DATA_PREFIX = 'decb:';
+/** A question for the person who uses this computer, not for the headquarters: the title, two sentences and the choices. */
+export const CARD_PLAIN_REF = 'card:plain';
+const isPlain = (e: Pick<DecisionEntry, 'refs'>): boolean => !!e.refs?.includes(CARD_PLAIN_REF);
+/** The first line is the one every transport knows the card by. */
+const renderPlainCard = (e: DecisionEntry, data: (key: string) => string): CardView => {
+  const text = [`🗳 결정 요청 ${e.id}`, e.title, '', e.scqa.s, e.scqa.c].join('\n');
+  if (e.status !== 'open') return { text: `${text}\n\n${e.status === 'decided' ? `✅ ${e.options.find(o => o.key === e.choice)?.label ?? ''}` : '↩️'}`, buttons: [] };
+  return { text, buttons: [e.options.map(o => ({ label: o.label, data: data(o.key) }))] };
+};
 export const isCardV2 = (e: Pick<DecisionEntry, 'refs'>): boolean => !!e.refs?.includes(CARD_V2_REF);
 
 export interface DecisionCardUi { snoozeMin: number; reminderEveryMin: number; reminderMax: number; batchMin: number; nonceHex: number }
@@ -146,6 +155,7 @@ export function renderCard(e: DecisionEntry, extra: RenderExtra = {}): CardView 
   const v2 = isCardV2(e);
   const n = extra.nonce ? `:n${extra.nonce}` : '';
   const d = (tail: string) => `${DECISION_DATA_PREFIX}${e.id}:${tail}${n}`;
+  if (isPlain(e)) return renderPlainCard(e, d);
   const status = extra.status?.length ? `\n\n${extra.status.join('\n')}` : '';
   const text = (v2 ? renderCompactText(e, extra.note ? { note: extra.note } : {}) : renderCardText(e, extra)) + status;
   if (e.status === 'decided') {
@@ -380,12 +390,13 @@ export class DecisionCardService {
     } else debug.log('hitl.card-bridge', 'skipped', { reason: 'pending-unreadable' });
     // IMMUNE-DECISION-CARD-STALE-SWEEP: the bridge copies the question's expiry
     // into dueAt. Ordinary decision deadlines are reminders, not withdrawal authority.
+    // A plain question (the desktop browser's «open this site?») ends with its time too: its asker may have quit before taking it back.
     for (const [i, entry] of all.entries()) {
-      if (entry.status !== 'open' || !entry.resume || !entry.dueAt
+      if (entry.status !== 'open' || !(entry.resume || isPlain(entry)) || !entry.dueAt
         || !(Date.parse(entry.dueAt) <= this.now().getTime())) continue;
       try {
         all[i] = this.ledger.withdraw(entry.id, 'Expired pending question — stale decision card withdrawn.');
-        debug.log('hitl.card-bridge', 'stale-card-withdrawn', { platform, decisionId: entry.id, questionId: entry.resume.questionId, dueAt: entry.dueAt });
+        debug.log('hitl.card-bridge', 'stale-card-withdrawn', { platform, decisionId: entry.id, questionId: entry.resume?.questionId ?? null, dueAt: entry.dueAt });
       } catch (error) {
         debug.log('hitl.card-bridge', 'stale-card-sweep-failed', { platform, decisionId: entry.id,
           reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' });
@@ -452,7 +463,7 @@ export class DecisionCardService {
         debug.log('decisions.telegram', 'card-closed', { platform, id: e.id, status: e.status });
         continue;
       }
-      if (e.status === 'open' && card && e.dueAt && !card.remindedAt && this.now().getTime() >= Date.parse(e.dueAt) - REMIND_BEFORE_MS) {
+      if (e.status === 'open' && card && e.dueAt && !isPlain(e) && !card.remindedAt && this.now().getTime() >= Date.parse(e.dueAt) - REMIND_BEFORE_MS) {
         for (const chat of chats) await this.opts.transport.notify(chat, `⏰ 기한 2시간 전 — ${e.id} «${e.title}» (기한 ${kst(e.dueAt)}) · 카드에서 정하거나 /decisions`).catch(() => undefined);
         card.remindedAt = this.now().toISOString(); reminded++;
         debug.log('decisions.telegram', 'reminded', { platform, id: e.id });
@@ -667,7 +678,13 @@ export class DecisionCardService {
       let closedEntry = entry;
       try { closedEntry = this.ledger.withdraw(entry.id, '만료 — CLI 확인 시간이 지났다'); } catch { /* the tick retries */ }
       const view = this.viewOf(closedEntry, card);
-      if (card) { for (const r of card.refs) await this.opts.transport.edit(r, view).catch(() => undefined); card.closed = true; this.save(state); }
+      if (card && closedEntry.status !== 'open') {
+        const failed: CardRef[] = [];
+        for (const r of card.closePendingRefs ?? card.refs) await this.opts.transport.edit(r, view).catch(() => { failed.push(r); });
+        card.closePendingRefs = failed;
+        card.closed = failed.length === 0;
+        this.save(state);
+      }
       return { kind: 'closed', view, toast: '만료된 확인 카드입니다 — 터미널에서 다시 시작해 주세요' };
     }
     try {

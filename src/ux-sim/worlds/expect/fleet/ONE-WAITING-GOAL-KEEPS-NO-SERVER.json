@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ONE-WAITING-GOAL-KEEPS-NO-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-27 ONE-WAITING-GOAL-KEEPS-NO-SERVER",
+      "reason": "A held goal leaves this host open for the next one, and a new image may start its first proof."
+    }
+  }
+}

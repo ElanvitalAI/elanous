@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-NO-DOOR-JUDGE-REVIEW-LOOP": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "TC orders the guarded judge evidence door and verifies improved judge throughput."
+    }
+  }
+}

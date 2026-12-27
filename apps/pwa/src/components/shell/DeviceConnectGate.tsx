@@ -4,7 +4,7 @@
 // once, first. Until the answer the screens are not mounted, so a device without a token sends no other request; when
 // the answer is «not connected» (or a later call says the token expired) one connect screen takes their place.
 //   • the one-time connect link (`eln nexus pwa connect-link` → /live-run#t=els_…) and /setup pass straight through,
-//     because they are how a token arrives;
+//     because they are how a token arrives, and so does /hq (the company sign-in's one-time ticket);
 //   • an unreachable Nexus (offline, down) is not an auth answer: the screens mount and keep their own retry.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
@@ -13,6 +13,9 @@ import { probeDeviceAuth, type DeviceAuth } from '@/lib/device-auth';
 import { loadDaemonConfig } from '@/lib/daemon-config';
 import { clearAuthRequired, onAuthRequiredEvent } from '@/lib/auth-required';
 import { readSetupLinkToken } from '@/lib/setup-link';
+import { cameInByTicket } from '@/lib/hq-entry';
+import { markStarted } from '@/lib/boot-watch';
+import { HqEntry } from './HqEntry';
 
 type GateState = 'checking' | DeviceAuth;
 
@@ -23,7 +26,7 @@ const REPROBE_MIN_GAP_MS = 30_000;
 /** Routes and links that bring a token in — never held back by the gate. */
 export function passesGate(pathname: string | null, hash: string): boolean {
   if (readSetupLinkToken(hash)) return true;
-  return !!pathname && (pathname === '/setup' || pathname.startsWith('/setup/'));
+  return !!pathname && /^\/(setup|hq)(\/|$)/.test(pathname);
 }
 
 export function DeviceConnectGate({ children, probe = probeDeviceAuth, reprobeGapMs = REPROBE_MIN_GAP_MS }: {
@@ -37,6 +40,10 @@ export function DeviceConnectGate({ children, probe = probeDeviceAuth, reprobeGa
   // A pasted token that the Nexus still refuses: said on the screen instead of silently showing it again.
   const [pasted, setPasted] = useState(false);
 
+  // «Started» = something other than the empty «checking» page is on the screen. A screen whose file was lost on the way is never
+  // shown: React keeps the empty page and waits two minutes for that file, and only the page's own watch can open it again (12-25).
+  const shown = bypass || state !== 'checking';
+  useEffect(() => { if (shown) markStarted(); }, [shown]);
   useEffect(() => {
     setBypass(typeof window !== 'undefined' && passesGate(pathname, window.location.hash));
   }, [pathname]);
@@ -78,6 +85,8 @@ export function DeviceConnectGate({ children, probe = probeDeviceAuth, reprobeGa
 
   if (bypass || state === 'connected' || state === 'unreachable') return <>{children}</>;
   if (state === 'checking') return <div data-elanous-connect-gate="checking" className="min-h-screen bg-background" aria-busy="true" />;
+  // A device that came in with the company account goes back that way: it never had a link or a token to paste.
+  if (cameInByTicket()) return <HqEntry ended />;
   return <DeviceConnectScreen rejected={pasted} onToken={(token) => { setPasted(true); setConfig({ token }); retry(); }} onRetry={retry} />;
 }
 

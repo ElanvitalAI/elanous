@@ -114,6 +114,22 @@ export function verbBodyMatrixScenario(
         }
       }
       const result = await runMatrix(matrixRoot, ['graph', 'verb-matrix', '--by-body']);
+      if (row === 'U1') {
+        const proc = spawnElanousBun(['graph', 'verb-matrix', '--by-body'], {
+          stateDir: matrixRoot,
+          env: { ...process.env, ELANOUS_STATE_DIR: matrixRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit' },
+          stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+        });
+        const [text, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+        if (code !== 0) return { ok: false, diff: `Text matrix expected exit 0, observed ${code}: ${err}` };
+        const verb = catalog.verbs[0]!.verb;
+        const line = text.split('\n').find(s => s.startsWith(`${verb}\tmain-thread\t`));
+        const columns = line?.split('\t') ?? [];
+        const expectedCellTime = late;
+        const expectedBrains = [`second-provider/second-model (1, U1-0-0-old, ${early})`, `${brain.provider}/${brain.model} (1, U1-0-0-new, ${late})`];
+        if (columns[5] !== expectedCellTime || expectedBrains.some(b => !columns[6]?.includes(b)))
+          return { ok: false, diff: `Text ${verb}/main-thread expected cell time ${expectedCellTime} and brains ${JSON.stringify(expectedBrains)}, observed ${JSON.stringify(line ?? 'missing row')}.` };
+      }
       if (result.cells.length !== 35) return { ok: false, diff: `${row} expected 35 body cells, observed ${result.cells.length}.` };
       const seen = new Set<string>();
       for (const c of result.cells) {

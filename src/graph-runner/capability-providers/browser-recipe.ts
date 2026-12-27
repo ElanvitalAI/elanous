@@ -8,6 +8,9 @@ import { resolveBrowserWall } from './browser-human-stop.js';
 // The desktop binds an approved recipe and its controllers. Graph input cannot supply actions.
 export interface BrowserRecipeHost {
   recipe: Recipe;
+  readonly mode?: 'dry-run' | 'background' | 'drive' | 'guide';
+  /** Persist a change of controller before acting on the next surface. */
+  boundary?(from: 'dom' | 'screen', to: 'dom' | 'screen'): void;
   click(dataEl: string): Promise<'clicked' | 'missing' | 'paused'>;
   screen(target: string, reason: string, signal?: AbortSignal): Promise<'done' | 'vault' | 'blocked'>;
   selfHeal?(target: string, runId: string, step: number, signal?: AbortSignal): Promise<'done' | 'vault' | 'blocked'>;
@@ -21,8 +24,9 @@ export function createBrowserRecipeProvider(host: BrowserRecipeHost): GraphCapab
   const invoke = recipeProvider(host);
   return async context => {
     const { runId } = context;
+    const mode = host.mode ?? 'drive';
     if (activeRecipeRuns.has(runId)) {
-      const evidence = { runId, lines: [], layerCounts: { api: 0, dom: 0, a11y: 0, screen: 0 }, stopReason: 'controller busy' };
+      const evidence = { runId, mode, lines: [], layerCounts: { api: 0, dom: 0, a11y: 0, screen: 0 }, stopReason: 'controller busy' };
       return { ok: true, outcome: 'rejected', result: { outcome: 'rejected', ...evidence }, evidence };
     }
     activeRecipeRuns.add(runId);
@@ -31,6 +35,7 @@ export function createBrowserRecipeProvider(host: BrowserRecipeHost): GraphCapab
 }
 
 function recipeProvider(host: BrowserRecipeHost): GraphCapabilityProvider {
+  const mode = host.mode ?? 'drive';
   return async context => {
     const { runId, signal } = context;
     const lines: string[] = [];
@@ -48,7 +53,7 @@ function recipeProvider(host: BrowserRecipeHost): GraphCapabilityProvider {
         ? pickRoad({ signedApiForStep: 'unknown' }, { apiCheck: 'unknown', browser: 'open', screen: 'unknown' })
         : screenCompleted && !browserObserved
           ? pickRoad({ signedApiForStep: 'unknown' }, { apiCheck: 'unknown', browser: 'unknown', screen: 'available' }) : undefined;
-      const evidence = { runId, lines, steps, events, stopReason, layerCounts: { ...count }, card: `dom ${count.dom} · screen ${count.screen}`,
+      const evidence = { runId, mode, lines, steps, events, stopReason, layerCounts: { ...count }, card: `dom ${count.dom} · screen ${count.screen}`,
         ...(road && { road }), ...(handoff && { handoff }) };
       if (road?.road) noteGraphScreen(context.stateRoot ?? effectiveInstanceRoot(), runId,
         { status: outcome, part: context.nodeId, road: road.road, roadReason: road.reason });
@@ -71,6 +76,8 @@ function recipeProvider(host: BrowserRecipeHost): GraphCapabilityProvider {
               || (step.layer === 'screen' && steps.at(-1)?.layer !== 'screen')))
           return finish('needs-human', 'The card changed surfaces after a completed step; review the screen before continuing.');
         let actual = step;
+        const previousLayer = steps.at(-1)?.layer;
+        if (previousLayer && previousLayer !== step.layer) host.boundary?.(previousLayer, step.layer);
         if (step.layer === 'dom') {
           const click = await host.click(step.target['data-el']);
           if (click === 'clicked') browserObserved = true;

@@ -100,11 +100,17 @@ export interface HealthItem {
   status: StatusWord;
 }
 
-/** The health strip: Elanous itself · each subscription that reports a window · panels that could not load. */
-export function healthStrip(body: HomeBody | null, usage: UsageRow[] | null, lowPercent: number): HealthItem[] {
-  const items: HealthItem[] = [body
-    ? { id: 'daemon', label: 'Elanous is running', status: 'ok' }
-    : { id: 'daemon', label: 'Can\'t reach Elanous', status: 'need' }];
+export type HomeReach = 'loading' | 'answered' | 'refused';
+
+/** The health strip: Elanous itself · each subscription that reports a window · panels that could not load.
+ *  No answer yet is loading, not a failure. Only a refused connection is the red line. */
+export function healthStrip(body: HomeBody | null, usage: UsageRow[] | null, lowPercent: number, reach: HomeReach = 'answered'): HealthItem[] {
+  const daemon: HealthItem = reach === 'loading'
+    ? { id: 'daemon', label: 'Looking at what is going on…', status: 'idle' }
+    : reach === 'refused' || (reach === 'answered' && !body)
+      ? { id: 'daemon', label: 'Can\'t reach Elanous', status: 'need' }
+      : { id: 'daemon', label: 'Elanous is running', status: 'ok' };
+  const items: HealthItem[] = [daemon];
   for (const row of subscriptionRows(usage)) {
     items.push({ id: `sub-${row.name}`, label: `${row.name} ${row.percent}% left`, status: row.percent < lowPercent ? 'need' : 'ok' });
   }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-PC-CODE-COMES-BACK": {
+      "expect": "green",
+      "reason": "A PC that gave its code back gets the same seat again; its spend is never reset and a withdrawn seat stays withdrawn.",
+      "greenSince": "0.4.28"
+    }
+  }
+}

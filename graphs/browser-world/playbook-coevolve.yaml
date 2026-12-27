@@ -1,29 +1,34 @@
 # The graph ledger records replay verdicts and the policy threshold. Failures leave the current playbook in place.
-graph_id: playbook-coevolve
-version: 1
-entry_node: read-trajectory
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: playbook-coevolve
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: read-trajectory
+terminal: [ done, failed ]
 nodes:
-  - { node_id: read-trajectory, kind: observe, recipe: 'handler:playbook-read', max_visits: 1 }
-  - { node_id: distill, kind: prompt, recipe: 'prompt:playbook-distill', max_visits: 1 }
-  - { node_id: verify, kind: gate, recipe: 'handler:playbook-verify', max_visits: 2 }
-  - node_id: decide
-    kind: decision
-    recipe: none
+  - { id: read-trajectory, type: observe, recipe: 'handler:playbook-read', max_visits: 1 }
+  - { id: distill, type: prompt, recipe: 'prompt:playbook-distill', max_visits: 1 }
+  - { id: verify, type: gate, recipe: 'handler:playbook-verify', max_visits: 2 }
+  - id: decide
+    type: decision
     max_visits: 2
     decision:
       mode: rule
-      choices: [review, promote, reject]
+      choices: [ review, promote, reject ]
       rules:
         - { when: 'verify_eligible != true', choice: reject }
         - { when: 'verify_corrected == true', choice: promote }
         - { when: 'verify_eligible == true', choice: review }
       default_choice: reject
-  - { node_id: human, kind: hitl, recipe: 'handler:playbook-review', max_visits: 1 }
-  - { node_id: promote, kind: agent, recipe: 'handler:playbook-promote', max_visits: 1 }
-  - { node_id: autopsy, kind: subgraph, recipe: 'handler:playbook-autopsy', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: human, type: hitl, recipe: 'handler:playbook-review', max_visits: 1 }
+  - { id: promote, type: agent, recipe: 'handler:playbook-promote', max_visits: 1 }
+  - { id: autopsy, type: subgraph, recipe: 'handler:playbook-autopsy', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: read-trajectory, on: outcome, map: { ok: distill, fail: autopsy } }
   - { from: distill, on: outcome, map: { ok: verify, fail: autopsy } }

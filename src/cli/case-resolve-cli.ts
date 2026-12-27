@@ -2,8 +2,11 @@
 // `<stateRoot>/cases/incident.jsonl`. A resolved incident is not an open clock, so the next tick does not
 // climb it to a CROWN card (the 60-minute auto-escalation walks only detected · acting rows).
 import type { Command } from 'commander';
+import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { readKnownSeatIds } from './seat-close.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
-import { autoResolveSweep, loadIncidentPolicy, raise, resolve, tick, type AutoResolveFacts, type IncidentIo } from '../kit/incident/index.js';
+import { autoResolveSweep, changeOwner, loadIncidentPolicy, raise, resolve, tick, type AutoResolveFacts, type IncidentIo } from '../kit/incident/index.js';
 
 export interface CaseResolveDeps {
   readonly stateRoot: string;
@@ -75,6 +78,28 @@ export function resolveSyntheticIncident(deps: CaseResolveDeps & { readonly id: 
 
 export function registerCaseResolveCommand(program: Command, deps: Partial<CaseResolveDeps> = {}): void {
   const caseCmd = program.command('case').description('Case ledger verbs (incident resolve)');
+  caseCmd.command('change-owner')
+    .description('hand an open incident to a known seat with a new deadline')
+    .argument('<id>', 'incident id / key')
+    .requiredOption('--owner <seat>', 'new owner seat')
+    .requiredOption('--deadline <iso>', 'new deadline with timezone')
+    .requiredOption('--cause <line>', 'reason for handoff')
+    .action((id: string, opts: { owner: string; deadline: string; cause: string }) => {
+      const owner = opts.owner.trim().toUpperCase();
+      try {
+        const known = readKnownSeatIds(homedir(), fileURLToPath(new URL('../../', import.meta.url)));
+        if (!known.includes(owner)) throw new Error(`unknown seat ${owner}`);
+        const { policy, error } = loadIncidentPolicy();
+        if (!policy) throw new Error(`incident policy unreadable: ${error ?? 'unknown'}`);
+        const changed = changeOwner({ stateRoot: deps.stateRoot ?? elanousStateRoot(), policy }, id, { owner, deadlineAt: opts.deadline, why: opts.cause, by: deps.by ?? 'HAND-05' }, (deps.now ?? (() => new Date()))());
+        if (!changed) throw new Error('unknown or closed case, invalid deadline or empty cause, or ledger unavailable');
+        console.log(`changed ${id} owner=${changed.owner} deadline=${changed.meta.deadlineAt}`);
+        process.exitCode = 0;
+      } catch (error) {
+        console.error(`case change-owner refused: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+    });
   caseCmd.command('auto-resolve')
     .description('close open incidents whose cause is gone (policy auto_resolve: retired host · KPI back in range · later readback met)')
     .option('--dry-run', 'list what would close · write nothing')

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/PROMISE-KEPT-SUBAGENT-WRITES-STAY-IN-CAPSULE": {
+      "expect": "green",
+      "reason": "Exercises the capsule shell through the fleet driver.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -16,7 +16,7 @@ const result = runPublish((command, args) => {
   if (command === 'bun' && args[2] === 'publish' && args.includes('--notes-file')) {
     const body = readFileSync(args[args.indexOf('--notes-file') + 1]!, 'utf8');
     if (body !== notes.slice(notes.indexOf('\n') + 1)) throw new Error('Wrong release body');
-    return ok(JSON.stringify({ published: true, ok: process.argv[2] !== 'partial', tag: 'v' + version, assets: [] }));
+    return ok(JSON.stringify(process.argv[2] === 'unknown' ? { ok: false, error: 'publish response missing' } : { published: true, ok: process.argv[2] !== 'partial', tag: 'v' + version, assets: [] }));
   }
   throw new Error('Unexpected publish command');
 }, root, undefined, root);

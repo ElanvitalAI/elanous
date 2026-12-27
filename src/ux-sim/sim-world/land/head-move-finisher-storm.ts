@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { withOpsValues } from '../../../kit/ops-values/reader.js';
+import { GitWorld } from '../../../kit/smart-merge/fixture.js';
 import { TERMINAL, type Job } from '../../../kit/gate-desk/index.js';
 import { offloadOutPaths } from '../../../kit/gate-desk/live.js';
 import { finisherCandidates, finisherDesk } from '../../../land-graph/finisher-desk.js';
@@ -15,8 +16,10 @@ import type { SimWorldScenario } from '../types.js';
 
 export async function stormScene(scene: 'PROOF' | 'EDGE-SWAP' | 'EDGE-STALE') {
   const w = new TrainWorld(() => ({ end: 'die', mins: 1 }));
-  let main = 'a'.repeat(40), reads = 0;
-  const desk = finisherDesk(w.store, kinds, () => w.now, w.stateRoot, process.cwd());
+  // the solver runs from main itself, so the shared repository must hold each main the scene names
+  const git = new GitWorld(), mains = ['a', 'c', 'd'].map(x => git.onMain({ [x]: x })); git.l(['fetch', '-q', 'origin', 'main']);
+  let main = mains[0]!, reads = 0;
+  const desk = finisherDesk(w.store, kinds, () => w.now, w.stateRoot, git.land);
   const d = { ...w.deps(), finisherDesk: desk,
     incremental: { mainSha: () => main, mainChangedFiles: () => new Set<string>(), receiptFingerprint: () => '' },
     finisher: { alive: () => false, launchPregate: () => { throw Error('Unexpected pregate'); }, refresh: () => { throw Error('Unexpected refresh'); } } };
@@ -112,14 +115,14 @@ export async function stormScene(scene: 'PROOF' | 'EDGE-SWAP' | 'EDGE-STALE') {
       await tickLand(d);
       const count = jobs().length;
       const cooldown = loadSmartMergeGraphPolicy().headMoveCooldownMin * 60_000;
-      main = 'c'.repeat(40);
+      main = mains[1]!;
       await tickLand(d);
       assert.equal(jobs().length, count, 'new main alone cannot bypass backoff');
       w.now += cooldown;
       await tickLand(d);
       assert.equal(jobs().length, count + 1);
       await worker(jobs().find(j => !TERMINAL.has(j.status))!, 'veto');
-      main = 'd'.repeat(40); w.now += cooldown;
+      main = mains[2]!; w.now += cooldown;
       await tickLand(d);
       assert.equal(jobs().length, count + 1, 'second failure doubles terminal backoff');
       w.now += cooldown;
@@ -133,7 +136,7 @@ export async function stormScene(scene: 'PROOF' | 'EDGE-SWAP' | 'EDGE-STALE') {
     const submissions = rows().filter(r => r.event === 'submitted').map(r => `${r.pr}:${r.head}:${r.observed}`);
     assert.equal(new Set(submissions).size, submissions.length, 'no reservation is submitted twice');
     return { ok: true as const };
-  } finally { w.cleanup(); }
+  } finally { w.cleanup(); git.dispose(); }
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = (['PROOF', 'EDGE-SWAP', 'EDGE-STALE'] as const).map(scene => ({

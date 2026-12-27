@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LAND-REPAIR-56121-SEEN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "In-app commands like :help run immediately while disconnected, daemon commands show a localized error, and queued messages send once on reconnect."
+    }
+  }
+}

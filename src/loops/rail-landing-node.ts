@@ -9,14 +9,14 @@ import { loadRailPolicy, projectRail, readRailRows } from '../kit/stage-ledger/r
 import { withFileLockSync } from '../storage/file-lock.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js';
 import { liveRailInputs, railUnknownDueAt } from './trigger-facts.js';
-import { actor, askedNow, askedRange, decisions, greenRange, inspectLanding, landingFacts, newHeld, railWhy, receipts, riskSummary, rows, safePrefix, verdict, type Landing } from './rail-landing.js';
+import { actor, askedNow, askedRange, decisions, greenRange, inspectLanding, landingFacts, newHeld, railWhy, receipts, rejectedInstall, riskSummary, rows, safePrefix, verdict, type Landing } from './rail-landing.js';
 import type { Held } from './rail-held.js';
 import { landingPolicy } from './rail-landing-policy.js';
 import { approvalGap, unreadDefaults, withCouncilLock } from './rail-council.js';
 import { canaryReason, installedCanary } from '../worker/fleet-canary-ledger.js';
 import type { TriggerRunInput } from './trigger-registry.js';
 
-function council(root: string, l: Landing, now: Date, ledger: DecisionLedger, repo: string) {
+function council(root: string, l: Landing, now: Date, ledger: DecisionLedger, repo: string, retry?: string) {
   const p = landingPolicy(), c = p.council;
   // RAIL-WAITS-FOR-GREEN-CANARY: silence approves only on top of a build whose canary is green. Otherwise the question stays open for a seat.
   const base = l.pair.split('..')[0]!, canary = installedCanary(root, base, +now), unproven = ['running', 'not-green'].includes(canary);
@@ -25,7 +25,7 @@ function council(root: string, l: Landing, now: Date, ledger: DecisionLedger, re
   const previous = security ? ledger.list({ status: 'all' }).find(entry => entry.refs?.includes(ref)) : undefined;
   const invalid = previous?.status !== 'open' && previous?.choice === 'a' &&
     (previous.decidedBy?.kind === 'auto' && previous.decidedBy.agent === actor || !!approvalGap(previous, inspectLanding(repo, ...l.pair.split('..') as [string, string]).riskFiles ?? []));
-  const cardRef = invalid ? `${ref}:retry:${previous!.id}` : previous?.refs?.find(r => r.startsWith(`${ref}:retry:`)) ?? ref;
+  const cardRef = retry ? `${ref}:retry:${retry}` : invalid ? `${ref}:retry:${previous!.id}` : previous?.refs?.find(r => r.startsWith(`${ref}:retry:`)) ?? ref;
   const dueAt = new Date(+now + c.deadline_min * 60_000).toISOString();
   // RAIL-CARD-FITS: ten risky files made a 364-character line, the ledger refused the card, and no install could be asked for (12-22 15:07).
   const head = 'Risk classes ' + l.risks.join(', ') + ' · ', note = unreadNote(root, now), files = riskSummary(repo, l);
@@ -158,27 +158,35 @@ export function runLanding(input: TriggerRunInput, now = new Date(), info?: { co
     // OLDER-ASK-DOES-NOT-REPLACE: the ask that lost to an open one for a newer commit is closed with its reason, so it does not try again later.
     const replaced: { id: string; sha: string; by: string }[] = [];
     if (l) askedNow(root, l.pair.split('..')[0]!, +now, inputs.lastRailAt, replaced);
-    if (replaced.length) {
+    // An ask that waited while another run installed its commit on every server is answered. After a hold (`no_start`) it went first and cost the approved install a round (12-26 10:07).
+    const last = projectRail(readRailRows(root)).lastByKind.rail, base = l?.pair.split('..')[0];
+    const answered = !!base && last?.target === base && last.outcome === 'ok' && !last.failedHosts?.length && !last.namedHosts;
+    if (replaced.length || answered) {
       const { openTriggerRegistry } = require('./trigger-registry.js') as typeof import('./trigger-registry.js');
       const { closeNamedRetries } = require('./trigger-retry-aside.js') as typeof import('./trigger-retry-aside.js');
       const db = openTriggerRegistry(root);
-      try { for (const r of replaced) closeNamedRetries(db, 'rail', r.sha, `an open ask for the newer commit ${r.by} contains ${r.sha}; ask again with replace=yes to install the older one`, now); } finally { db.close(); }
+      try {
+        if (answered) closeNamedRetries(db, 'rail', base!, `${base} is installed on every server`, now);
+        for (const r of replaced) closeNamedRetries(db, 'rail', r.sha, `an open ask for the newer commit ${r.by} contains ${r.sha}; ask again with replace=yes to install the older one`, now);
+      } finally { db.close(); }
     }
     const asked = l && askedRange(root, l, undefined, +now);
+    if (asked && asked !== l) Object.assign(asked, (({ risks, riskFiles }) => ({ risks, riskFiles }))(inspectLanding(repo, ...asked.pair.split('..') as [string, string])));
     // A failed or unmeasured canary of the installed build is a risk of its own: the council is asked, nothing installs by itself.
     const unproven = !!l && installedCanary(root, l.pair.split('..')[0]!, +now) === 'not-green';
     // Approved or asked, a range ends at a GREEN commit: an unmeasured tip gets no approval that could wait on the shelf.
     const range = l && asked === l ? greenRange(root, repo, l, +now) : asked;
     const q = range && unproven ? { ...range, risks: [...range.risks, 'canary-not-green'] } : range;
     if (!l && !inputs.mainSha?.startsWith(inputs.installedSha || '?')) throw new Error('Cannot recheck landing');
-    const f = l && landingFacts(l, now, root, inputs.lastRailAt);
+    const f = l && landingFacts(l, now, root, inputs.lastRailAt, repo);
     const urgent = f?.['rail.urgent'] as string | undefined;
     const recovery = f?.['rail.recovery'];
     const node = f?.['rail.blocker'];
     const held = l && newHeld(root, l, +now, undefined, inputs.lastRailAt);
     if (held) tellHeld(root, held, inputs.landing!);
     const row = { ...(held ? { held: held.key } : {}), urgent, recovery, node, reason: urgent ? 'leverage' : undefined, dueWhy: f?.['rail.dueWhy'],
-      window: input.window, at: now.toISOString(), pair: (q ?? l)?.pair, batch: (q ?? l)?.batch, lag: !!f?.['rail.lagDue'] };
+      window: input.window, at: now.toISOString(), pair: (q ?? l)?.pair, batch: (q ?? l)?.batch, lag: !!f?.['rail.lagDue'],
+      ...(f?.['rail.approvalRetry'] ? { reason: 'approval-retry' } : {}) };
     let result: { decision?: string; card?: string } = {};
     if (l && f) {
       if (urgent && recovery) {
@@ -202,12 +210,15 @@ export function runLanding(input: TriggerRunInput, now = new Date(), info?: { co
         if (raised.outcome === 'refused') throw new Error(raised.error);
       }
       withCouncilLock(root, () => {
+        const rejection = q && rejectedInstall(root, q, +now, inputs.lastRailAt);
+        const held = rejection?.held;
         const prior = q ? verdict(root, q) : undefined;
+        const retry = rejection && !held && prior === 'reject' ? rejection.card + ':' + rejection.until : undefined;
         if (f['rail.docsOnly']) result = { decision: 'skipped-docs-only' };
-        if (q && f['rail.installPending'] && +now >= Date.parse(String(f['rail.opsDueAt']))) {
+        if (q && !held && f['rail.installPending'] && +now >= Date.parse(String(f['rail.opsDueAt']))) {
           try {
-            result = prior ? { decision: prior } : q.risks.length ? council(root, q, now, new DecisionLedger({ stateDir: root, now: () => now,
-              releaseRoot: join(root, 'release'), repoRoot: repo }), repo) : { decision: 'auto' };
+            result = prior && !retry ? { decision: prior } : q.risks.length ? council(root, q, now, new DecisionLedger({ stateDir: root, now: () => now,
+              releaseRoot: join(root, 'release'), repoRoot: repo }), repo, retry) : { decision: 'auto' };
           } catch (error) { cardFailed(root, row, error); throw error; }
         }
         // The end of the asked range goes first: its answer comes within minutes, and an install of a part of it right before made two installs
@@ -224,15 +235,30 @@ export function runLanding(input: TriggerRunInput, now = new Date(), info?: { co
           }
         }
         // Make the authorization durable before the event becomes visible to another tick.
-        if (result.decision && !prior) appendFileSync(decisions(root), JSON.stringify({ ...row, ...result }) + '\n');
-        if (recovery === 'retry' || (result.decision && f['rail.installPending'] && result.decision !== 'reject')) {
+        if (result.decision && (!prior || retry)) {
+          const pin = q?.pair.split('..')[1], history = rows(decisions(root));
+          if (q && result.decision !== 'reject' && askedNow(root, l.pair.split('..')[0]!, +now, inputs.lastRailAt)?.sha === pin) {
+            for (const r of history.filter(r => r.pair?.startsWith(l.pair.split('..')[0] + '..') && r.decision
+              && history.filter(x => x.batch === r.batch && x.decision).at(-1) === r
+              && ['auto', 'council-approve', 'council-timeout-default', 'release-decided'].includes(r.decision))) {
+              const sha = r.pair.split('..')[1]!;
+              if (l.shas.indexOf(pin!) >= 0 && l.shas.indexOf(sha) > l.shas.indexOf(pin!))
+                appendFileSync(decisions(root), JSON.stringify({ at: now.toISOString(), pair: r.pair, batch: r.batch, decision: 'superseded', reason: `newer approved commit ${pin}` }) + '\n');
+            }
+          }
+          appendFileSync(decisions(root), JSON.stringify({ ...row, ...result }) + '\n');
+        }
+        if (!held && (recovery === 'retry' || (result.decision && f['rail.installPending'] && result.decision !== 'reject'))) {
           // SAME-LEVERAGE-NEXT-INSTALL (12-25 00:36): an install that ended before the urgent commit leaves the same urgent commit for the next one.
           // An id of that commit alone took the approved next install for the one already asked for, so it names the installed build too.
           const base = l.pair.split('..')[0]!.slice(0, 12);
-          const path = triggerEventLedgerPath(root), id = urgent ? 'rail-' + urgent + '-from-' + base + (recovery ? '-retry' : '') : 'rail-' + (q ?? l).batch;
+          const path = triggerEventLedgerPath(root), id = (urgent ? 'rail-' + urgent + '-from-' + base + (recovery ? '-retry' : '') : 'rail-' + (q ?? l).batch)
+            + (f['rail.approvalRetry'] ? '-approval-retry' : '');
           if (!existsSync(path) || !readFileSync(path, 'utf8').includes(JSON.stringify(id))) {
             const why = urgent ? railWhy(urgent, !!recovery) : 'ops landing ' + (q ?? l).shas.slice(0, 40).map(s => s.slice(0, 12)).join(' ');
-            appendTriggerEvent(path, 'rail.now', { actor, why, ...(urgent ? { recovery_key: why } : {}) }, now, id);
+            const delivery = rows(receipts(root)).find(r => r.batch === (q ?? l).batch && r.delivered);
+            const named = askedNow(root, l.pair.split('..')[0]!, +now, inputs.lastRailAt)?.sha;
+            appendTriggerEvent(path, 'rail.now', { actor, why, ...(named && !recovery ? { approved_sha: (q ?? l).pair.split('..')[1], approved_at: delivery?.at ?? now.toISOString() } : {}), ...(urgent ? { recovery_key: why } : {}) }, now, id);
           }
         }
       });

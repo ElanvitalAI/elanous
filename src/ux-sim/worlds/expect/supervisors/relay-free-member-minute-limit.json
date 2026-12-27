@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-FREE-MEMBER-MINUTE-LIMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-25 RELAY-FREE-MEMBER-MINUTE-LIMIT partial",
+      "reason": "Persisted connection and shared member limits hold across a meter restart; an over-limit legacy connection waits and resumes. Tier selection and a person-visible minute notice are not covered."
+    }
+  }
+}

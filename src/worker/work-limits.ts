@@ -7,8 +7,8 @@ import { debug } from '../debug/log.js';
 
 const FILE = 'work-limits.yaml';
 export const WORK_LIMITS_ENV = 'ELANOUS_WORK_LIMITS';
-const KEYS = ['body_wall_min', 'command_default_sec', 'command_max_sec', 'command_silent_sec', 'batch_long_percent', 'batch_memory_floor_mb'] as const;
-export type WorkLimitKey = typeof KEYS[number];
+export const WORK_LIMIT_KEYS = ['body_wall_min', 'command_default_sec', 'command_max_sec', 'command_silent_sec', 'batch_long_percent', 'batch_memory_floor_mb'] as const;
+export type WorkLimitKey = typeof WORK_LIMIT_KEYS[number];
 export type WorkLimits = Readonly<Partial<Record<WorkLimitKey, number>>>;
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -19,7 +19,7 @@ function valid(raw: unknown): WorkLimits {
   const { reg, error } = loadOpsRegistry();
   if (!reg && error && !error.startsWith('ENOENT:')) throw new Error(`ops-values registry: ${error}`);
   const rules = reg?.keys ?? [];
-  return Object.fromEntries(KEYS.flatMap(key => {
+  return Object.fromEntries(WORK_LIMIT_KEYS.flatMap(key => {
     const value = doc[key], rule = rules.find(r => r.pattern === `${FILE}#${key}`);
     return rule && typeof value === 'number' && Number.isInteger(value) && value >= (rule.min ?? 1) && value <= (rule.max ?? Infinity) ? [[key, value]] : [];
   }));

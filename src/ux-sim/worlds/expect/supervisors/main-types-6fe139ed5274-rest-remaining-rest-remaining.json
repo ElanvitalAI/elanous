@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-6FE139ED5274-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-6FE139ED5274-REST-REMAINING-REST-REMAINING",
+      "reason": "The reported restart branch has no diagnostics, the original broken branch still reports TS2339, a failed source read stays visible, the delivered scene file stays in place, and the previous real restart scene passes; full-main diagnostics are not measured."
+    }
+  }
+}

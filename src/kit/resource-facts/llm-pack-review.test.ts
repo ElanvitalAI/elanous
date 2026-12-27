@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +16,7 @@ test('review policy is composed, reloaded on edit, and diagnosed when missing', 
     expect(uses.uses.review).toEqual({ policy_file: 'review.yaml' });
     expect(loadLlmPack(dir).raw?.uses.uses).toHaveProperty('review.blocked.failure_streak', { runs: 3, block_min: 60 });
 
-    const review = parse(readFileSync(reviewPath, 'utf8'));
+    const review = readGraphFile(reviewPath);
     review.review.blocked.failure_streak.block_min = 120;
     writeFileSync(reviewPath, stringify(review));
     expect(loadLlmPack(dir).raw?.uses.uses).toHaveProperty('review.blocked.failure_streak', { runs: 3, block_min: 120 });

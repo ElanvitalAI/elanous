@@ -23,7 +23,7 @@
 //   src/workflow-runtime/discovery.ts (getProjectWorkflowDir et al.)
 //   apps/pwa/src/nexus/hooks/use-workflows.ts (client subscriber)
 
-import { watch as fsWatch, type FSWatcher } from 'fs';
+import { liveWatch, type LiveWatcher } from '../../util/live-watch.js';
 import { existsSync } from 'fs';
 import { extname } from 'path';
 
@@ -109,7 +109,7 @@ export function handleWorkflowsEvents(
   }
   const dirs = resolveWorkflowDirs(opts);
   const encoder = new TextEncoder();
-  let watchers: FSWatcher[] = [];
+  let watchers: LiveWatcher[] = [];
   let heartbeat: ReturnType<typeof setInterval> | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
@@ -134,9 +134,9 @@ export function handleWorkflowsEvents(
 
       for (const { source, dir } of presentDirs) {
         try {
-          const w = fsWatch(dir, { persistent: false }, (eventType, filename) => {
-            const name = filename ? String(filename) : '';
-            if (!isWorkflowYamlEvent(name, eventType)) return;
+          const w = liveWatch(dir, { persistent: false }, (eventType, filename) => {
+            const name = filename ?? '';
+            if (filename !== null && !isWorkflowYamlEvent(name, eventType)) return; // no name = read the folder again
             send('change', {
               source,
               dir,

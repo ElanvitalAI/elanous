@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GREEN-COMMAND-G3
+    module: src/ux-sim/sim-world/green-grid/GREEN-COMMAND-G3.ts

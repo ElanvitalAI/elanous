@@ -1,16 +1,18 @@
 import type { PwaRole } from '@/lib/pwa-role';
 import { visibleForRole } from '@/lib/route-maturity';
 import type { NavVisibility, SidebarNavItem } from './sidebar-nav-menu';
+import { mayUseFeature } from '../../../../../src/members/feature-access-rules';
+import type { FeatureViewer } from '../../../../../src/members/feature-access-rules';
 
 /** Keep role filtering and Labs/Hidden for non-operations entries. Operations require an operator response, independently of both. */
 export function visibleNavGroups(
   items: readonly SidebarNavItem[],
   prefs: { showLabs: boolean; showHidden: boolean },
   role: PwaRole = 'owner',
-  opts?: { showBeta?: boolean },
+  opts?: { showBeta?: boolean; viewer?: FeatureViewer },
 ): { main: SidebarNavItem[]; labs: SidebarNavItem[]; hidden: SidebarNavItem[] } {
   const level = (item: SidebarNavItem): NavVisibility => item.visibility ?? 'public';
-  const allowed = items.filter((item) => visibleForRole(role, item.href, opts));
+  const allowed = items.filter((item) => visibleForRole(role, item.href, opts) && mayUseFeature(sidebarRoutePath(item.href).slice(1), opts?.viewer).allowed); // 출처: sidebar href is an absolute route.
   return {
     main: allowed.filter((item) => level(item) === 'public'),
     labs: prefs.showLabs ? allowed.filter((item) => level(item) === 'labs') : [],

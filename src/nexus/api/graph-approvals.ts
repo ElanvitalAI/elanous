@@ -1,12 +1,14 @@
 import { dangerKind } from '../../graph-runner/approval-grade.js';
 import { loadApprovalGradePolicy } from '../../graph-runner/approval-grade-policy.js';
-import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
-import { decideGraphApproval, lastJsonObject, type GraphRunState } from '../../graph-runner/runner.js';
+import { decideGraphApproval, type GraphRunState } from '../../graph-runner/runner.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
 import { jsonResponse } from './json-response.js';
+import { createApprovalScanner, type WaitingRun } from './graph-approvals-scan.js';
+import { knownApprovals, type KnownApprovals } from './graph-approvals-store.js';
 import { applyFeedEdit, feedFolderFor, isFeedPreviewMessage, mediaContentType, readFeedDraft, resolveFeedMedia, writeFeedDraft, type FeedDraft } from './graph-approvals-feed.js';
 
 export const GRAPH_APPROVALS_PATH = '/v1/graph-approvals';
@@ -81,6 +83,7 @@ interface GraphApprovalsDeps {
    * A decision needs a bearer token: same-origin alone is not trusted because behind
    * `tailscale serve` every tailnet peer (Pod included) arrives from loopback. */
   authReason?: (request: Request) => string | undefined;
+  /** A root named by the caller is walked for each question; the daemon's own is answered from what is known (graph-approvals-store.ts). */
   root?: string;
   /** Config dir whose `field/<slug>` folders may hold feed drafts (EV10d). */
   configDir?: string;
@@ -107,10 +110,15 @@ function readRun(root: string, graphId: string, runId: string): GraphRunState | 
 
 function undecided(state: GraphRunState, root: string): boolean {
   return state.status === 'awaiting-approval' && !!state.pending && !state.pending.decision
-    && Array.isArray(state.path) && !existsSync(join(root, 'graph-runs', state.graphId, `${state.runId}.json.${state.path.length}.decision.json`));
+    && Array.isArray(state.path) && !answered(state, root);
 }
 
-function feedFor(state: GraphRunState, configDir: string): Omit<FeedDraft, 'folder'> | undefined {
+/** The claim an answer leaves beside the run: it is there before the runner writes the run again. */
+function answered(state: Pick<GraphRunState, 'graphId' | 'runId' | 'path'>, root: string): boolean {
+  return existsSync(join(root, 'graph-runs', state.graphId, `${state.runId}.json.${state.path.length}.decision.json`));
+}
+
+function feedFor(state: Pick<GraphRunState, 'input' | 'pending'>, configDir: string): Omit<FeedDraft, 'folder'> | undefined {
   if (!isFeedPreviewMessage(state.pending?.message ?? '')) return undefined;
   const folder = feedFolderFor(state, configDir);
   const draft = folder ? readFeedDraft(folder) : null;
@@ -119,43 +127,19 @@ function feedFor(state: GraphRunState, configDir: string): Omit<FeedDraft, 'fold
   return rest;
 }
 
-function list(root: string, configDir: string): GraphApprovalItem[] {
-  const dir = join(root, 'graph-runs');
-  let graphs: Dirent[];
-  try { graphs = readdirSync(dir, { withFileTypes: true }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  }
-  const items: GraphApprovalItem[] = [];
-  const policy = loadApprovalGradePolicy();
-  for (const graph of graphs) {
-    if (!graph.isDirectory() || !validSegment(graph.name)) continue;
-    for (const file of readdirSync(join(dir, graph.name), { withFileTypes: true })) {
-      if (!file.isFile() || !file.name.endsWith('.json') || file.name.endsWith('.decision.json')) continue;
-      const runId = file.name.slice(0, -5);
-      const state = readRun(root, graph.name, runId);
-      if (!state || !undecided(state, root) || !Array.isArray(state.nodes)) continue;
-      const pending = state.pending!;
-      const feed = feedFor(state, configDir);
-      items.push({
-        graphId: state.graphId, runId: state.runId, nodeId: pending.nodeId, message: pending.message,
-        since: pending.since, path: state.path, irreversible: pending.irreversible !== false || !!dangerKind(policy, state.graphId, pending.nodeId, pending.message),
-        recent: state.nodes.slice(-5).map((node) => {
-          const output = lastJsonObject(node.output);
-          return {
-            nodeId: node.nodeId, ok: node.ok,
-            ...(typeof output?.outcome === 'string' ? { outcome: output.outcome } : {}),
-            ...(typeof output?.summary === 'string' ? { summary: output.summary } : {}),
-          };
-        }),
-        ...(pending.choices?.length ? { choices: pending.choices.map(option => ({ key: option.key, exit: option.exit,
-          ...(option.default === true ? { default: true as const } : {}) })) } : {}),
-        ...(feed ? { feed } : {}),
-      });
-    }
-  }
-  return items.sort((a, b) => b.since.localeCompare(a.since));
+function list(runs: readonly WaitingRun[], root: string, configDir: string): GraphApprovalItem[] {
+  const open = runs.filter((run) => !answered(run, root)), policy = open.length ? loadApprovalGradePolicy() : null;
+  return open.map((run): GraphApprovalItem => {
+    const { pending } = run, feed = feedFor(run, configDir);
+    return {
+      graphId: run.graphId, runId: run.runId, nodeId: pending.nodeId, message: pending.message,
+      since: pending.since, path: run.path, irreversible: pending.irreversible !== false || !!dangerKind(policy, run.graphId, pending.nodeId, pending.message),
+      recent: run.recent,
+      ...(pending.choices?.length ? { choices: pending.choices.map(option => ({ key: option.key, exit: option.exit,
+        ...(option.default === true ? { default: true as const } : {}) })) } : {}),
+      ...(feed ? { feed } : {}),
+    };
+  }).sort((a, b) => b.since.localeCompare(a.since));
 }
 
 export async function handleGraphApprovals(req: Request, deps: GraphApprovalsDeps = {}): Promise<Response> {
@@ -169,7 +153,11 @@ export async function handleGraphApprovals(req: Request, deps: GraphApprovalsDep
   if (pathname === GRAPH_APPROVALS_PATH) {
     if (req.method !== 'GET') return jsonResponse({ error: 'method-not-allowed' }, 405);
     // ⭐ `items` is unchanged; `decided` is additive (newest first) for other devices' cards.
-    return jsonResponse({ items: list(deps.root ?? effectiveInstanceRoot(), deps.configDir ?? getElanousConfigDir()), decided: (deps.decisions ?? defaultDecisionRing).list() });
+    // `counting` (no walk has ended yet, so an empty list says nothing) and `unreadable` are additive too.
+    const root = deps.root ?? effectiveInstanceRoot();
+    const known: KnownApprovals = deps.root === undefined ? knownApprovals(root) : { ...await createApprovalScanner(root, { keep: false }).scan(), counting: false };
+    return jsonResponse({ items: list(known.runs, root, deps.configDir ?? getElanousConfigDir()), decided: (deps.decisions ?? defaultDecisionRing).list(),
+      ...(known.counting ? { counting: true } : {}), ...(known.unreadable ? { unreadable: known.unreadable } : {}) });
   }
   if (req.method !== 'POST') return jsonResponse({ error: 'method-not-allowed' }, 405);
   const authReason = deps.authReason?.(req);

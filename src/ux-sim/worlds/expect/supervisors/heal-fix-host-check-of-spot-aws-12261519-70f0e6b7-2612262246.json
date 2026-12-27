@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-AWS-12261519-70F0E6B7-2612262246": {
+      "expect": "green",
+      "greenSince": "2026-12-27 bounded AWS host check replay",
+      "reason": "A ready host refusal and a hung retirement stay visible while another AWS host is processed and the check ends."
+    }
+  }
+}

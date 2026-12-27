@@ -20,6 +20,7 @@
 //   first-class owner · every rung = one receipt with its undo line.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { lastLines } from '../../storage/last-lines.js';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -193,6 +194,9 @@ export function collectEvents(spec: FireSpec, ports: Pick<FirePorts, 'stateRoot'
   const at = ports.now.toISOString(); const nowMs = ports.now.getTime(); const out: FireEvent[] = [];
   const unobservable = new Set<string>();
   const tpl = (p: string) => p.replace('{stateRoot}', ports.stateRoot);
+  // Several signals read one ledger: its end is read once per round.
+  const tails = new Map<string, string[]>();
+  const tail = (p: string): string[] => { let t = tails.get(p); if (!t) tails.set(p, t = lastLines(p, 2000)); return t; };
   const hit = (inp: FireInput, v: unknown): boolean => typeof v === 'number' && Number.isFinite(v) && ((inp.over !== undefined && v > inp.over) || (inp.below !== undefined && v < inp.below) || (inp.atLeast !== undefined && v >= inp.atLeast));
   for (const inp of spec.inputs) {
     try {
@@ -213,7 +217,7 @@ export function collectEvents(spec: FireSpec, ports: Pick<FirePorts, 'stateRoot'
         const history = new Map<string, { time: number; value: number; peak: number }>();
         const p = tpl(inp.jsonl!);
         let lines: string[] = [];
-        try { lines = readFileSync(p, 'utf8').split('\n').slice(-2000); }
+        try { lines = tail(p); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unobservable.add(inp.id); }
         for (const line of lines) {
           if (!line.trim()) continue;
@@ -275,7 +279,7 @@ export function collectEvents(spec: FireSpec, ports: Pick<FirePorts, 'stateRoot'
         const halfLife = spec.regions[inp.region]!.halfLifeMin;
         const since = Date.parse(st.cursor[inp.id] ?? new Date(nowMs - halfLife * 60_000).toISOString());
         let newest = since;
-        for (const line of readFileSync(p, 'utf8').split('\n').slice(-2000)) {
+        for (const line of tail(p)) {
           if (!line.trim()) continue;
           let o: unknown; try { o = JSON.parse(line); } catch { continue; }
           if (!isObj(o)) continue;

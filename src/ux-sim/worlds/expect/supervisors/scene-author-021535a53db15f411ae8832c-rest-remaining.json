@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-021535A53DB15F411AE8832C-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "FU-MAIN-B519BDB798B4D7DFA51D read-failure fix blocks repair on unread PR state and running batches while allowing repairs past open PRs per #51576."
+    }
+  }
+}

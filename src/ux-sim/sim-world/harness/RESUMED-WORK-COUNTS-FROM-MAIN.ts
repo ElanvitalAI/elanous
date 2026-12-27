@@ -20,7 +20,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'RESUMED-WO
     const tree = await seams.createWorktree({ branch: `body-${name}`, base, runId: name } as never); assert.equal(tree.resolvedBase, base);
     delete options.repoRoot;   // it only told where the repository is; at the gate it would mean «somebody else's project», which has another gate
     after(writer(tree.path));
-    const gate = await seams.gate(tree.path, { runId: name } as never), said = /\[changed-test-evidence\][^\n]*/u.exec(gate.log)?.[0] ?? gate.log.slice(-600);
+    const gate = await seams.gate(tree.path, { runId: name } as never);
+    assert.ok(typeof gate.log === 'string', 'gate must return its log');
+    const said = /\[changed-test-evidence\][^\n]*/u.exec(gate.log)?.[0] ?? gate.log.slice(-600);
     ctx.recorder.event('gate', { name, passed: gate.passed, said }); return { passed: gate.passed, said };
   };
   const FIX = 'export const add = (a, b) => a + b;\n', TEST = "import { expect, test } from 'bun:test'; import { add } from '../add.js'; test('adds', () => expect(add(1, 2)).toBe(3));\n";

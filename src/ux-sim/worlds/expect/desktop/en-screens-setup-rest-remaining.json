@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/EN-SCREENS-SETUP-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Signup and newsletter preference render Korean and English, including errors and language changes; connect token settings render English."
+    }
+  }
+}

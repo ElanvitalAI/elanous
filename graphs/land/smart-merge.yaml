@@ -18,102 +18,102 @@
 # revert-scan · side · failure · lesson · card) · LLM (llm · fixup) · supervisors (intent · ask-owner — req/v1) · gate (verify) · subgraph (autopsy@1) · hitl (needs-human).
 # Code = src/land-graph/smart-merge/ (plan.ts pure · body.ts handlers · live.ts ports) · numbers = graphs/policies/smart-merge-graph.yaml ·
 # patterns = src/kit/smart-merge/policy.yaml · CLI = `eln land smart-merge-graph <pr>`. Supervisor = TRAIN-MANAGER (A of landing).
-graph_id: smart-merge
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: smart-merge
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 push_to_pr: true
-version: 1
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [reroute, repair, hitl] }
-entry_node: intake
-terminal_nodes: [done, queued, skipped, aside, needs-human]
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ reroute, repair, hitl ] }
+entry: intake
+terminal: [ done, queued, skipped, aside, needs-human ]
 terminal_status: { done: done, queued: done, skipped: done, aside: done, needs-human: failed }
 nodes:
-  - { node_id: intake, kind: observe, recipe: 'handler:smart-merge-intake', max_visits: 1 }
-  - { node_id: adapt, kind: observe, recipe: 'handler:smart-merge-adapt', max_visits: 1 }
-  - node_id: hot
-    kind: decision
-    recipe: none
+  - { id: intake, type: observe, recipe: 'handler:smart-merge-intake', max_visits: 1 }
+  - { id: adapt, type: observe, recipe: 'handler:smart-merge-adapt', max_visits: 1 }
+  - id: hot
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [merge, queued]
+      choices: [ merge, queued ]
       rules:
         - { when: 'hot_busy == true', choice: queued, rationale: 'a hot file of this PR is being merged by another run — serialize (ARG hot-file-serialize)' }
       default_choice: merge
-  - { node_id: merge, kind: git, recipe: 'handler:smart-merge-merge', max_visits: 8 }
-  - node_id: route
-    kind: decision
-    recipe: none
+  - { id: merge, type: git, recipe: 'handler:smart-merge-merge', max_visits: 8 }
+  - id: route
+    type: decision
     max_visits: 8
     decision:
       mode: rule
-      choices: [known, intent, scan]
+      choices: [ known, intent, scan ]
       rules:
         - { when: 'state == conflict', choice: known, rationale: 'git stopped — known patterns by code first' }
         - { when: 'state == markers', choice: intent, rationale: 'the head itself carries conflict markers — learn both intents, then resolve them' }
       default_choice: scan
-  - { node_id: known, kind: agent, recipe: 'handler:smart-merge-known', max_visits: 8 }
-  - node_id: pick
-    kind: decision
-    recipe: none
+  - { id: known, type: agent, recipe: 'handler:smart-merge-known', max_visits: 8 }
+  - id: pick
+    type: decision
     max_visits: 8
     decision:
       mode: rule
-      choices: [scan, intent]
+      choices: [ scan, intent ]
       rules:
         - { when: 'left == 0', choice: scan, rationale: 'every conflict resolved by a known pattern' }
       default_choice: intent
   # intent context (대표 12-04 07:56): main commits' own bodies ⊕ the supervisors who know the work (DSP · run doctor · cell owners ·
   # TRAIN-MANAGER knowhow) through req/v1 — bounded wait (policy intent.wait_s) · silent = proceed without
-  - { node_id: intent, kind: agent, recipe: 'handler:smart-merge-intent', max_visits: 8 }
-  - { node_id: llm, kind: agent, recipe: 'handler:smart-merge-llm', max_visits: 8 }
+  - { id: intent, type: agent, recipe: 'handler:smart-merge-intent', max_visits: 8 }
+  - { id: llm, type: agent, recipe: 'handler:smart-merge-llm', max_visits: 8 }
   # the LLM still drops main lines → the owning supervisor says «main · pr · combine <how>» (policy owner.wait_s) before any 대표 card
-  - { node_id: ask-owner, kind: agent, recipe: 'handler:smart-merge-ask-owner', max_visits: 1 }
-  - node_id: owner
-    kind: decision
-    recipe: none
+  - { id: ask-owner, type: agent, recipe: 'handler:smart-merge-ask-owner', max_visits: 1 }
+  - id: owner
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [side, llm, card]
+      choices: [ side, llm, card ]
       rules:
         - { when: 'verdict == main', choice: side, rationale: "the owner: main's side wins the conflicting hunks" }
         - { when: 'verdict == pr', choice: side, rationale: "the owner: the PR's side wins the conflicting hunks" }
         - { when: 'verdict == combine', choice: llm, rationale: 'the owner says how to combine — the LLM runs again with it' }
       default_choice: card
-  - { node_id: side, kind: agent, recipe: 'handler:smart-merge-side', max_visits: 1 }
+  - { id: side, type: agent, recipe: 'handler:smart-merge-side', max_visits: 1 }
   # a red tsc / focused test on a clean resolution → ONE small follow-up edit (adapt one side to the other's API) → same verify
-  - { node_id: fixup, kind: agent, recipe: 'handler:smart-merge-fixup', max_visits: 1 }
-  - { node_id: revert-scan, kind: agent, recipe: 'handler:smart-merge-revert-scan', max_visits: 8 }
-  - { node_id: verify, kind: gate, recipe: 'handler:smart-merge-verify', max_visits: 8 }
-  - node_id: after-red
-    kind: decision
-    recipe: none
+  - { id: fixup, type: agent, recipe: 'handler:smart-merge-fixup', max_visits: 1 }
+  - { id: revert-scan, type: agent, recipe: 'handler:smart-merge-revert-scan', max_visits: 8 }
+  - { id: verify, type: gate, recipe: 'handler:smart-merge-verify', max_visits: 8 }
+  - id: after-red
+    type: decision
     max_visits: 8
     decision:
       mode: rule
-      choices: [fixup, retry, card]
+      choices: [ fixup, retry, card ]
       rules:
         - { when: 'fixup_ready == true', choice: fixup, rationale: 'tsc / focused tests red on a clean resolution — one follow-up edit first' }
         - { when: 'retry_llm == true', choice: retry, rationale: 'the LLM resolution failed verification — once more with the error' }
       default_choice: card
-  - { node_id: push, kind: git, recipe: 'handler:smart-merge-push', max_visits: 8 }
-  - { node_id: failure, kind: agent, recipe: 'handler:smart-merge-failure', max_visits: 1 }
-  - node_id: autopsy
-    kind: subgraph
-    recipe: none
+  - { id: push, type: git, recipe: 'handler:smart-merge-push', max_visits: 8 }
+  - { id: failure, type: agent, recipe: 'handler:smart-merge-failure', max_visits: 1 }
+  - id: autopsy
+    type: subgraph
     call: autopsy@1
     max_visits: 1
     budget: { inner_steps: 2 }
-    input: { ask: '$failure.result.ask', context: { death: '$failure.result.death' } }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - { node_id: lesson, kind: agent, recipe: 'handler:smart-merge-lesson', max_visits: 1 }
-  - { node_id: handoff, kind: agent, recipe: 'handler:smart-merge-handoff', max_visits: 1 }
-  - { node_id: aside, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: card, kind: agent, recipe: 'handler:smart-merge-card', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: queued, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: skipped, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1 }
+    with: { ask: '$failure.result.ask', context: { death: '$failure.result.death' } }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - { id: lesson, type: agent, recipe: 'handler:smart-merge-lesson', max_visits: 1 }
+  - { id: handoff, type: agent, recipe: 'handler:smart-merge-handoff', max_visits: 1 }
+  - { id: aside, type: gate, max_visits: 1 }
+  - { id: card, type: agent, recipe: 'handler:smart-merge-card', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: queued, type: gate, max_visits: 1 }
+  - { id: skipped, type: gate, max_visits: 1 }
+  - { id: needs-human, type: hitl, max_visits: 1 }
 edges:
   - { from: intake, on: outcome, map: { ok: adapt, gone: skipped, fail: failure } }
   - { from: adapt, on: outcome, map: { ok: hot, fail: failure } }

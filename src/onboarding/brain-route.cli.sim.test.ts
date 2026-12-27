@@ -10,6 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { simCli } from '../ux-sim/in-process-cli.js';
+import { createFakeBins, type FakeBins } from '../ux-sim/fake-bin.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { _resetKeyCacheForTests } from '../config.js';
 import { loadAiConnectPolicy } from './ai-connect.js';
@@ -22,10 +23,14 @@ const KEY = 'sk-or-v1-brainroutecli000000000000'; // a fake key — never sent a
 // every provider key name of the policy rows is cleared for the child (a fresh PC has none)
 const KEY_NAMES = [...new Set(loadAiConnectPolicy().providers.flatMap((p) => [p.keyEnv, ...p.ignoredEnv]))];
 
+const fakeBins: FakeBins[] = [];
 function box() {
+  // An unsigned-in PC: `gh auth status` fails locally, without consulting the host or GitHub.
+  const bins = createFakeBins({ gh: { exitCode: 1 } });
+  fakeBins.push(bins);
   const t = mkdtempSync(join(tmpdir(), 'brain-route-cli-'));
   for (const d of ['home', 'cfg', 'codex', 'cache', 'state']) mkdirSync(join(t, d));
-  const env: Record<string, string | undefined> = { HOME: join(t, 'home'), CODEX_HOME: join(t, 'codex'), ELANOUS_KEY_CACHE_DIR: join(t, 'cache'),
+  const env: Record<string, string | undefined> = { PATH: bins.path(), HOME: join(t, 'home'), CODEX_HOME: join(t, 'codex'), ELANOUS_KEY_CACHE_DIR: join(t, 'cache'),
     ...Object.fromEntries(KEY_NAMES.map((k) => [k, undefined])) };
   writeFileSync(join(t, 'cfg', 'config.json'), JSON.stringify({ llm: { provider: 'openai-codex', model: 'gpt-5.5-codex' } }));
   writeFileSync(join(t, 'key.txt'), `${KEY}\n`);
@@ -56,6 +61,7 @@ describe('DESKTOP-CODE-BRAIN-PROVIDER — real entry points', () => {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     resetElanousConfigDir();
     _resetKeyCacheForTests();
+    for (const bins of fakeBins.splice(0)) bins.cleanup();
   });
 
   test('the daemon boot step (loadBrainKeys → setup check): the same box leaves setup mode with no CLI judgment before it', async () => {

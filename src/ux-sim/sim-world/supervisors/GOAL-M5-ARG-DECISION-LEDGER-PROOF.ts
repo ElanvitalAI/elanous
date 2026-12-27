@@ -51,6 +51,7 @@ edges:
     const effect: ArgNodeAdjustment = { kind: 'clone-node', nodeId: `extra-worker-${seed}`, sourceNodeId: 'batch',
       from: 'dispatch', on: 'ok', previousTo: 'slow', rationale: 'Queued work can use the declared batch recipe' };
     const windowMs = argAdjustmentPolicy().verifyWindowMs;
+    assert.equal(windowMs, 20 * 60 * 1000); // E1's no-gain window is twenty minutes.
     // Synthetic queue completions in the SAME policy window, counted by executed handlers.
     let completed = 0, blocked = false;
     const deps = { root, inProcessHandlers: {
@@ -114,6 +115,22 @@ edges:
     assert.equal(restored.outcome, 'ok');
     assert.deepEqual(flatState.adaptiveNodeAdjustments, []);
     assert.deepEqual(JSON.parse(readFileSync(paused.statePath, 'utf8')).adaptiveNodeAdjustments, []);
+
+    // Cloning cycle rewires dispatch -> clone -> dispatch: the real supervisor must reject it.
+    const cycleState: ArgMutationState = { graphRevision: 1, effectiveCap: 2 };
+    const cycleEffect = { ...effect, sourceNodeId: 'cycle' };
+    const durableBeforeCycle = readFileSync(paused.statePath, 'utf8');
+    const graphBeforeCycle = readFileSync(target, 'utf8');
+    const cycle = await tick('cycle', cycleState, cycleEffect, false);
+    assert.equal(cycle.graphRun.path.at(-1), 'failed');
+    const rejected = ledger().find(row => row.gateEventId === 'cycle' && row.verb === 'apply');
+    assert.equal(rejected.outcome, 'fail');
+    assert.match(rejected.evidence, /ARG adjustment introduces a cycle/);
+    assert.deepEqual(rejected.adjustment, { effect: cycleEffect, basis, expected });
+    assert.equal(rejected.graphRevision, 1);
+    assert.deepEqual(cycleState, { graphRevision: 1, effectiveCap: 2 });
+    assert.equal(readFileSync(paused.statePath, 'utf8'), durableBeforeCycle);
+    assert.equal(readFileSync(target, 'utf8'), graphBeforeCycle);
     return { ok: true as const };
   } finally { rmSync(root, { recursive: true, force: true }); }
 }

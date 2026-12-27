@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: STANDBY-DRILL-ASKS-THE-ONE-WITH-THE-MIRROR
+    module: src/ux-sim/sim-world/graph/standby-drill-asks-the-one-with-the-mirror.ts

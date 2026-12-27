@@ -1,21 +1,26 @@
-graph_id: nightly-condense
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: nightly-condense
+  version: 1.0.0
+  layer: flow
+  purpose: Nightly context condensation
+cap: L3
 loop:
   title: Nightly context condensation
   root: 조율자
   description: Condense yesterday's context into project/seat memory and OP conflict-card candidates; never publish cards.
   trigger:
     cron: '0 1 * * *'
-entry_node: collect
-terminal_nodes: [done, failed]
+entry: collect
+terminal: [ done, failed ]
 nodes:
-  - { node_id: collect, kind: agent, recipe: 'cmd:collect', max_visits: 1 }
-  - { node_id: condense, kind: agent, recipe: 'cmd:condense', max_visits: 1 }
-  - { node_id: record, kind: agent, recipe: 'cmd:record', max_visits: 1 }
-  - { node_id: seat-retro, kind: agent, recipe: 'cmd:seat-retro', max_visits: 1 }
-  - { node_id: conflict-candidates, kind: agent, recipe: 'cmd:conflict-candidates', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: collect, type: agent, recipe: 'cmd:collect', max_visits: 1 }
+  - { id: condense, type: agent, recipe: 'cmd:condense', max_visits: 1 }
+  - { id: record, type: agent, recipe: 'cmd:record', max_visits: 1 }
+  - { id: seat-retro, type: agent, recipe: 'cmd:seat-retro', max_visits: 1 }
+  - { id: conflict-candidates, type: agent, recipe: 'cmd:conflict-candidates', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: collect, on: outcome, map: { ok: condense, fail: failed } }
   - { from: condense, on: outcome, map: { ok: record, fail: failed } }

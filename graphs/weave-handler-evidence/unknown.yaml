@@ -1,0 +1,10 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: weave-handler-unknown, version: 1.0.0, layer: flow, purpose: Check handler registration before execution }
+entry: first
+nodes:
+  - { id: first, type: agent, recipe: 'handler:first' }
+  - { id: second, type: agent, recipe: 'handler:not-registered' }
+edges:
+  - { from: first, on: done, to: second }
+  - { from: second, on: done, to: done }
+terminal: [done]

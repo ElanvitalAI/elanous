@@ -9,10 +9,11 @@
  */
 import { spawnSync } from 'node:child_process';
 import { readGraphFile } from '../graph-v2/graph-document.js';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { controlPlaneFencePath, fenceControlPlaneWrite } from '../hq/fence.js';
 import { hqFenceDecision, readHqLease, type HqDeps } from '../hq/hq.js';
 import { detectRateLimit, GOVERNOR_EXIT } from '../kit/gh-governor/index.js';
 import { readOpenPrSnapshotFile, type OpenPrRecord } from '../kit/gh-governor/open-pr-snapshot.js';
@@ -71,6 +72,7 @@ export interface GhFailureClassification {
   readonly isQuota: boolean;
   readonly code: 'gh-quota' | 'gh-error';
   readonly reason: string;
+  readonly retryAfterSec?: number;
 }
 
 /**
@@ -84,7 +86,15 @@ export function classifyGhQuotaFailure(status: number | null, stdout: string, st
     return { isQuota: true, code: 'gh-quota', reason: `gh 한도 (gh-governor rc=${GOVERNOR_EXIT}): ${combined.split('\n')[0]?.slice(0, 200) || 'budget/cooldown'}` };
   }
   if (limitHit) {
-    return { isQuota: true, code: 'gh-quota', reason: `gh 한도 (${limitHit.secondary ? 'secondary' : 'primary'} rate limit): ${limitHit.text}` };
+    const retrySuffix = limitHit.retryAfterSec !== undefined && !/retry[- ]after/i.test(limitHit.text)
+      ? ` (retry-after=${limitHit.retryAfterSec}s)`
+      : '';
+    return {
+      isQuota: true,
+      code: 'gh-quota',
+      reason: `gh 한도 (${limitHit.secondary ? 'secondary' : 'primary'} rate limit): ${limitHit.text}${retrySuffix}`,
+      ...(limitHit.retryAfterSec !== undefined ? { retryAfterSec: limitHit.retryAfterSec } : {}),
+    };
   }
   if (/gh-governor.*(?:REFUSED|SKIPPED)|GraphQL:.*(?:rate limit|quota|exceeded|RESOURCE_LIMITS_EXCEEDED)|HTTP\s*(?:400|403|409|429)\b.*(?:rate|limit|quota|graphql|abuse)/i.test(combined)) {
     const line = combined.split(/\r?\n/).find(l => l.trim().length > 0) ?? 'GraphQL/API limit';
@@ -297,6 +307,8 @@ export interface DirectLandGitFirstOpts extends ReadPrMetaViaGitOpts {
   readonly now?: () => Date;
   readonly onQuotaIncident?: (incident: DirectLandQuotaIncident) => void;
   readonly hqDeps?: HqDeps;
+  readonly generation?: number;
+  readonly fencePath?: string;
 }
 
 export interface DirectLandGitFirstOk {
@@ -311,6 +323,7 @@ export interface DirectLandGitFirstOk {
   readonly diffFiles: readonly string[];
   readonly ghCalls: number;
   readonly ghCommands: readonly string[];
+  readonly generation?: number;
 }
 
 export interface DirectLandGitFirstFail {
@@ -399,8 +412,9 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
     }
   }
 
-  const runGhWrite = (step: string, args: readonly string[]): { ok: true } | { ok: false; fail: DirectLandGitFirstFail } => {
+  const runGhWrite = (step: string, args: readonly string[]): { ok: true; generation?: number } | { ok: false; fail: DirectLandGitFirstFail } => {
     let reason: string | undefined;
+    let leaseGeneration: number | undefined;
     try {
       const before = readHqLease(opts.hqDeps);
       const valid = (view: ReturnType<typeof readHqLease>): boolean => Boolean(view.record && !view.expired
@@ -417,10 +431,28 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
           reason = 'Direct landing requires a valid headquarters lease.';
         } else if (!decision.run || after.record?.generation !== decision.generation || after.record?.holder !== decision.holder) {
           reason = `Direct landing must run on lease holder ${after.record!.holder}.`;
+        } else {
+          leaseGeneration = after.record!.generation;
         }
       }
     } catch {
       reason = 'Direct landing requires a valid headquarters lease.';
+    }
+    if (!reason) {
+      const writeGeneration = opts.generation !== undefined ? opts.generation : leaseGeneration;
+      if (opts.generation !== undefined && leaseGeneration !== undefined && opts.generation < leaseGeneration) {
+        reason = `control-plane merge write rejected: stale generation ${opts.generation} < latest ${leaseGeneration}`;
+      } else if (opts.generation !== undefined || opts.fencePath || (opts.stateRoot && existsSync(controlPlaneFencePath(opts.stateRoot)))) {
+        const fenced = fenceControlPlaneWrite({
+          kind: 'merge',
+          generation: writeGeneration,
+          stateRoot: opts.stateRoot,
+          fencePath: opts.fencePath,
+          hqDeps: opts.hqDeps,
+        });
+        if (!fenced.ok) reason = fenced.reason;
+        else leaseGeneration = fenced.generation;
+      }
     }
     if (reason) return { ok: false, fail: { ok: false, outcome: 'refused', pr: opts.pr, head: meta.head, reason, ghCalls: ghCommands.length, ghCommands } };
     if (ghCommands.length >= maxDirectLandGhCalls) {
@@ -435,7 +467,7 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
     }
     ghCommands.push(args.join(' '));
     const res = gh(opts.repo, args, timeoutMs);
-    if (res.ok) return { ok: true };
+    if (res.ok) return { ok: true, ...(leaseGeneration !== undefined ? { generation: leaseGeneration } : {}) };
     const cls = classifyGhQuotaFailure(res.status, res.stdout, res.stderr);
     if (cls.isQuota) {
       const incident: DirectLandQuotaIncident = {
@@ -508,6 +540,7 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
     diffFiles: meta.diffFiles,
     ghCalls: ghCommands.length,
     ghCommands,
+    ...(merge.generation !== undefined ? { generation: merge.generation } : {}),
   };
 }
 

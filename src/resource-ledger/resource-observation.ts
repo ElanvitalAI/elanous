@@ -19,6 +19,7 @@ import { parse } from 'yaml';
 export const RESOURCE_OBSERVATION_EVENT_TYPES = [
   'phase-declared', 'phase-policy', 'vm-state-observed', 'pool-gate-observed',
   'host-util-observed', 'subscription-observed', 'image-pin-observed', 'brain-observed',
+  'hq-memory-observed',
 ] as const;
 export type ResourceObservationEventType = typeof RESOURCE_OBSERVATION_EVENT_TYPES[number];
 
@@ -56,9 +57,31 @@ export interface BrainObservation extends ObservationBase {
   /** fact `work`: a finished piece of work of this kind (implement · write · judge) and whether it succeeded — it holds and clears nothing */ work?: string; done?: boolean; /** the brain itself gave no answer, and not the goal or the server failed */ fault?: boolean;
 }
 
+/** GUARDIAN-HQ-MEMORY-SWAP-ORGAN — one host's swap %, top RSS, and process version/age. `action` names a successful pressure action; `not-taken` preserves blocked execution and `none` means below threshold. */
+export interface HqMemoryProcessObservation {
+  readonly pid: number;
+  readonly rssKb: number;
+  readonly version: string;
+  readonly ageSec: number | null;
+  readonly command: string;
+}
+export interface HqMemoryObservation extends ObservationBase {
+  event: 'hq-memory-observed';
+  host: string;
+  swapUsedPercent: number;
+  swapThresholdPercent: number;
+  topRss: readonly HqMemoryProcessObservation[];
+  /** Long-lived processes whose version is older than the current board. */
+  staleProcesses: readonly HqMemoryProcessObservation[];
+  /** A successful action receipt, `none` below threshold, or `not-taken` for suppressed/unavailable/failed execution. */
+  action: 'reclaim' | 'reroute' | 'none' | 'not-taken';
+  actionRef?: string;
+}
+
 export type ResourceObservationEvent =
   | PhaseDeclaredObservation | PhasePolicyObservation | VmStateObservation | PoolGateObservation
-  | HostUtilObservation | SubscriptionObservation | ImagePinObservation | BrainObservation;
+  | HostUtilObservation | SubscriptionObservation | ImagePinObservation | BrainObservation
+  | HqMemoryObservation;
 
 const ts = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v));
 const text = (v: unknown) => typeof v === 'string' && v.trim().length > 0 && v.length <= 500;
@@ -92,7 +115,28 @@ export function validResourceObservationEvent(row: Record<string, unknown>): boo
         && (row.login === undefined || (typeof row.login === 'string' && /^[0-9a-f]{8}$/u.test(row.login)))
         && (row.error === undefined || (typeof row.error === 'string' && row.error.length <= 500))
         && (row.resetAt === undefined || row.resetAt === null || ts(row.resetAt));
+    case 'hq-memory-observed':
+      return host(row.host) && percent(row.swapUsedPercent) && percent(row.swapThresholdPercent)
+        && (row.action === 'reclaim' || row.action === 'reroute' || row.action === 'none' || row.action === 'not-taken')
+        && (row.action === 'reclaim' || row.action === 'reroute' ? text(row.actionRef) : row.actionRef === undefined)
+        && memoryProcs(row.topRss, 5) && memoryProcs(row.staleProcesses);
   }
+}
+
+function percent(v: unknown): boolean {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
+}
+function memoryProcs(v: unknown, cap = Number.MAX_SAFE_INTEGER): boolean {
+  if (!Array.isArray(v) || v.length > cap) return false;
+  return v.every(row => {
+    if (!row || typeof row !== 'object') return false;
+    const proc = row as { pid?: unknown; rssKb?: unknown; version?: unknown; ageSec?: unknown; command?: unknown };
+    return typeof proc.pid === 'number' && Number.isInteger(proc.pid) && proc.pid > 0
+      && typeof proc.rssKb === 'number' && Number.isFinite(proc.rssKb) && proc.rssKb >= 0
+      && typeof proc.version === 'string' && proc.version.length > 0 && proc.version.length <= 40
+      && (proc.ageSec === null || (typeof proc.ageSec === 'number' && Number.isFinite(proc.ageSec) && proc.ageSec >= 0))
+      && typeof proc.command === 'string' && proc.command.length > 0 && proc.command.length <= 500;
+  });
 }
 
 // ── policy (graphs/policies/resource-observation.yaml) ────────────────────────────────────────────────────────────

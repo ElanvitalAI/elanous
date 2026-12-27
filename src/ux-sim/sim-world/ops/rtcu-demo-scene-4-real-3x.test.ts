@@ -11,6 +11,6 @@ test('scene exercises consecutive runs, failover, vision and consent', async () 
   try {
     const recorder = createSimWorldRecorder({ dir: universeRoot, world: 'ops', scenario: scenario.id, engine: 'legacy', seed: 1 });
     expect(await scenario.run({ world: 'ops', scenarioId: scenario.id, engine: 'legacy', seed: 1,
-      universeRoot, recorder, random: () => 0, device: () => { throw Error('No device expected'); } })).toEqual({ ok: true });
+      universeRoot, recorder, random: () => 0, device: () => { throw Error('No device expected'); }, readProduct: () => { throw new Error('Unexpected product read'); } })).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 });

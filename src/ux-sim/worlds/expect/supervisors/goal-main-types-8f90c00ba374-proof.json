@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-8F90C00BA374-PROOF": {
+      "expect": "green",
+      "reason": "The goal-post test bundles through Bun.build using the supported typed outdir option and emits output.",
+      "greenSince": "2026-12-26 MAIN-TYPES-8F90C00BA374"
+    }
+  }
+}

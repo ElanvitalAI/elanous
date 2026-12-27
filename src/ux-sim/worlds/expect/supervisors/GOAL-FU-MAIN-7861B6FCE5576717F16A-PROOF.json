@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7861B6FCE5576717F16A-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-7861B6FCE5576717F16A",
+      "reason": "The recorded judge-main-red infra-error regression runs and passes on main; no repair mutation is claimed."
+    }
+  }
+}

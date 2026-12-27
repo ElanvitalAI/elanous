@@ -39,8 +39,7 @@ function walkIsoBoxes(bytes: Buffer, start: number, end: number, onBox: (box: Is
   return offset === end;
 }
 
-/** Validate an ISOBMFF MP4 container: well-formed boxes, a video track (`vide`), and non-empty `mdat`. */
-function isValidMp4(bytes: Buffer): boolean {
+function hasWellFormedVideoBoxes(bytes: Buffer): boolean {
   if (bytes.length < 16) return false;
   const first = readIsoBox(bytes, 0, bytes.length);
   if (!first || first.type !== 'ftyp' || first.end < 16) return false;
@@ -69,6 +68,78 @@ function isValidMp4(bytes: Buffer): boolean {
     }
   });
   return ok && hasVideoTrack && hasMediaData;
+}
+
+
+/** Validate a non-fragmented MP4 video track and its sample extents. */
+function isValidMp4(bytes: Buffer): boolean {
+  if (!hasWellFormedVideoBoxes(bytes)) return false;
+  const first = readIsoBox(bytes, 0, bytes.length);
+  if (!first || first.type !== 'ftyp' || first.end < 16) return false;
+  const children = (start: number, end: number): IsoBox[] | null => {
+    const boxes: IsoBox[] = [];
+    return walkIsoBoxes(bytes, start, end, b => { boxes.push(b); }) ? boxes : null;
+  };
+  const root = children(0, bytes.length);
+  if (!root) return false;
+  const mdats = root.filter(b => b.type === 'mdat' && b.end > b.dataStart);
+  const find = (boxes: IsoBox[] | null, type: string) => boxes?.find(b => b.type === type);
+  const inside = (box: IsoBox | undefined) => box ? children(box.dataStart, box.end) : null;
+  const u32 = (box: IsoBox, offset: number): number | null =>
+    box.dataStart + offset + 4 <= box.end ? bytes.readUInt32BE(box.dataStart + offset) : null;
+  const video = (trak: IsoBox): boolean => {
+    const track = inside(trak), tkhd = find(track, 'tkhd'), mdia = find(track, 'mdia');
+    const media = inside(mdia), mdhd = find(media, 'mdhd'), hdlr = find(media, 'hdlr');
+    if (!tkhd || tkhd.end - tkhd.dataStart < 80 || !mdhd || mdhd.end - mdhd.dataStart < 24 ||
+        !hdlr || hdlr.dataStart + 12 > hdlr.end || bytes.toString('ascii', hdlr.dataStart + 8, hdlr.dataStart + 12) !== 'vide') return false;
+    const minf = inside(find(media, 'minf'));
+    if (!find(minf, 'vmhd') || !find(minf, 'dinf')) return false;
+    const stbl = inside(find(minf, 'stbl'));
+    const stsd = find(stbl, 'stsd'), stts = find(stbl, 'stts'), stsc = find(stbl, 'stsc'), stsz = find(stbl, 'stsz');
+    const offsets = find(stbl, 'stco') ?? find(stbl, 'co64');
+    if (!stsd || !stts || !stsc || !stsz || !offsets) return false;
+    const descriptions = u32(stsd, 4);
+    const entry = readIsoBox(bytes, stsd.dataStart + 8, stsd.end);
+    if (!descriptions || !entry || entry.end - entry.dataStart < 78 ||
+        bytes.readUInt16BE(entry.dataStart + 24) === 0 || bytes.readUInt16BE(entry.dataStart + 26) === 0) return false;
+    const samples = u32(stsz, 8), fixed = u32(stsz, 4), chunks = u32(offsets, 4), mappings = u32(stsc, 4), timings = u32(stts, 4);
+    if (!samples || fixed === null || !chunks || !mappings || !timings ||
+        (!fixed && stsz.dataStart + 12 + samples * 4 > stsz.end) ||
+        offsets.dataStart + 8 + chunks * (offsets.type === 'co64' ? 8 : 4) > offsets.end ||
+        stsc.dataStart + 8 + mappings * 12 > stsc.end || stts.dataStart + 8 + timings * 8 > stts.end) return false;
+    let timed = 0;
+    for (let i = 0; i < timings; i++) {
+      const p = stts.dataStart + 8 + i * 8;
+      const count = bytes.readUInt32BE(p), delta = bytes.readUInt32BE(p + 4);
+      if (!count || !delta) return false;
+      timed += count;
+    }
+    if (timed !== samples) return false;
+    let sample = 0, map = 0, previous = 0;
+    for (let i = 0; i < mappings; i++) {
+      const p = stsc.dataStart + 8 + i * 12;
+      const firstChunk = bytes.readUInt32BE(p), perChunk = bytes.readUInt32BE(p + 4), desc = bytes.readUInt32BE(p + 8);
+      if (firstChunk <= previous || firstChunk > chunks || (!i && firstChunk !== 1) || !perChunk || !desc || desc > descriptions) return false;
+      previous = firstChunk;
+    }
+    for (let chunk = 1; chunk <= chunks; chunk++) {
+      while (map + 1 < mappings && bytes.readUInt32BE(stsc.dataStart + 8 + (map + 1) * 12) <= chunk) map++;
+      const count = bytes.readUInt32BE(stsc.dataStart + 12 + map * 12);
+      if (sample + count > samples) return false;
+      const p = offsets.dataStart + 8 + (chunk - 1) * (offsets.type === 'co64' ? 8 : 4);
+      const offset = offsets.type === 'co64' ? Number(bytes.readBigUInt64BE(p)) : bytes.readUInt32BE(p);
+      if (!Number.isSafeInteger(offset)) return false;
+      let length = 0;
+      for (let j = 0; j < count; j++, sample++) {
+        const size = fixed || bytes.readUInt32BE(stsz.dataStart + 12 + sample * 4);
+        if (!size) return false;
+        length += size;
+      }
+      if (!mdats.some(m => offset >= m.dataStart && offset + length <= m.end)) return false;
+    }
+    return sample === samples;
+  };
+  return root.some(box => box.type === 'moov' && (inside(box) ?? []).some(b => b.type === 'trak' && video(b)));
 }
 
 export type ImageInput = string | Blob;

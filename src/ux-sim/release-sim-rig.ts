@@ -1018,7 +1018,7 @@ async function runAppendReceiptCase(scenario: ReleaseSimRigScenario, item: Relea
     return { exitCode: 0, stdout: `${JSON.stringify({ outcome: 'ok', nodeId, commit: currentCommit })}\n`, stderr: '' };
   };
   const capture = (event: string, data: Record<string, unknown>) => ledgerEvents.push({ event, ...data });
-  const state = await runGraph(graphPath, { runId: graphId, input: { version: scenario.input.version, previousVersion: scenario.input.previousVersion },
+  const state = await runGraph(graphPath, { madeByUs: true, runId: graphId, input: { version: scenario.input.version, previousVersion: scenario.input.previousVersion },
     pinChildUniverse: true, quiet: true, eventBus, deps: { root, runBash, log: capture } });
   const path = state.path;
   const visited = new Set([...path, ...Object.values(state.fanOuts ?? {}).flatMap((fanout) => Object.keys(fanout.branches))]);
@@ -2030,7 +2030,7 @@ async function runOldGraphMeasuredWaiverCase(scenario: ReleaseSimRigScenario, it
   };
   const git = (args: string[]) => args[0] === 'ls-remote' ? `${cutTip()}\trefs/heads/release/${releaseVersion}`
     : args[0] === 'rev-parse' ? cutTip() : '';
-  const first = await runGraph(graphPath, { runId, input: { version: releaseVersion, branchCut: true, previousVersion: '0.2.44' },
+  const first = await runGraph(graphPath, { madeByUs: true, runId, input: { version: releaseVersion, branchCut: true, previousVersion: '0.2.44' },
     pinChildUniverse: true, quiet: true, eventBus, deps: { root, runBash } });
   const initialState = JSON.parse(readFileSync(first.statePath, 'utf8')) as GraphRunState;
   const snapshotGraph = readFileSync(`${first.statePath}.graph/graph.yaml`, 'utf8');
@@ -2170,7 +2170,7 @@ async function runAppendedTipReGateCase(scenario: ReleaseSimRigScenario, item: R
     graph: (path: string, options: GraphRunOptions = {}) => runGraphCore(path, { ...options,
       deps: { ...options.deps, log: (event, data) => { resumeEvents.push({ event, data }); } } }),
   };
-  const first = await runGraph(graphPath, { runId, input: { version: releaseVersion, branchCut: true, previousVersion: '0.2.44' },
+  const first = await runGraph(graphPath, { madeByUs: true, runId, input: { version: releaseVersion, branchCut: true, previousVersion: '0.2.44' },
     pinChildUniverse: true, quiet: true, eventBus, deps: { root, runBash } });
   const stateBefore = readFileSync(first.statePath, 'utf8');
   const invalidId = 'another.test.ts > not enough';

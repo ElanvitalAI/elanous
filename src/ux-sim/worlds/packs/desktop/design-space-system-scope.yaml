@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESIGN-SPACE-SYSTEM-SCOPE
-    module: src/ux-sim/sim-world/desktop/design-space-system-scope.ts

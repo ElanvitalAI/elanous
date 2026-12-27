@@ -13,17 +13,29 @@ const TEXT = {
   ko: '연결된 AI 가 없습니다. Elanous 앱의 메뉴 파일 › AI 구독 연결… (File › Connect AI Subscription…) 에서 AI 를 연결한 뒤 다시 보내 주세요. (터미널에서는 `eln ai`)',
 } as const;
 
-export function withNoAiNotice<T extends TurnLike>(run: (turn: T) => Promise<void>, opts: { usable?: () => boolean; machineLocale?: () => string | undefined } = {}): (turn: T) => Promise<void> {
-  const usable = opts.usable ?? (() => resolveUsableLlm().usable);
+const PROVIDER_NAMES: Readonly<Record<string, string>> = {
+  'openai-codex': 'ChatGPT', 'acp:claude': 'Claude', 'acp:agy': 'Antigravity',
+  openai: 'OpenAI', anthropic: 'Anthropic', grok: 'Grok', gemini: 'Gemini', openrouter: 'OpenRouter', local: 'local AI',
+};
+
+export function withNoAiNotice<T extends TurnLike>(run: (turn: T) => Promise<void>, opts: { usable?: () => boolean; route?: typeof resolveUsableLlm; machineLocale?: () => string | undefined } = {}): (turn: T) => Promise<void> {
+  const route = opts.route ?? resolveUsableLlm;
   const machineLocale = opts.machineLocale ?? (() => Intl.DateTimeFormat().resolvedOptions().locale);
   return async (turn: T): Promise<void> => {
     try { await run(turn); } catch (err) {
       if ((err as Error | undefined)?.name !== 'NoLlmProviderAvailableError') throw err; // by name, as llm/judge-layer.ts does
       let connected = true;
-      try { connected = usable(); } catch { /* not known: keep the real error */ }
+      let provider: string | undefined;
+      try {
+        if (opts.usable) connected = opts.usable();
+        else { const result = route(); connected = result.usable; provider = result.provider; }
+      } catch { /* not known: keep the real error */ }
       if (turn.isAborted() || connected) throw err;
       try { debug.log('acp.turn', 'no-ai-connected', { sessionId: turn.sessionId }); } catch { /* observation */ }
-      await turn.push(TEXT[classNoticeLocale(turn.userText, process.env, machineLocale())?.toLowerCase().startsWith('ko') ? 'ko' : 'en']);
+      const locale = classNoticeLocale(turn.userText, process.env, machineLocale())?.toLowerCase().startsWith('ko') ? 'ko' : 'en';
+      const name = provider && PROVIDER_NAMES[provider];
+      const prefix = name ? (locale === 'ko' ? `${name} 연결 또는 로그인이 필요합니다. ` : `${name} needs to be connected or signed in. `) : '';
+      await turn.push(prefix + TEXT[locale]);
     }
   };
 }

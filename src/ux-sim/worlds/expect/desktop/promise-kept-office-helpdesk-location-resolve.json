@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-OFFICE-HELPDESK-LOCATION-RESOLVE": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-OFFICE-HELPDESK-LOCATION-RESOLVE",
+      "reason": "Shipped desktop target entry resolves natural location phrases via scoped OFFICE-DEVICE-GROUP-LEDGER adapter; pick card on ambiguity/no-match, confirm card on policy-max."
+    }
+  }
+}

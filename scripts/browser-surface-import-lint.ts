@@ -24,3 +24,24 @@ export function browserSurfaceImportViolations(file: string, source: string, bro
   visit(parsed);
   return violations;
 }
+
+if (import.meta.main) {
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const browserRoot = resolve('apps/desktop/src/browser');
+  const surfaceRoot = resolve(browserRoot, 'surfaces');
+  let failed = false;
+  function scan(dir: string): void {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = resolve(dir, entry.name);
+      if (entry.isDirectory()) scan(path);
+      else if (entry.isFile() && /\.[cm]?[jt]sx?$/.test(entry.name)) {
+        for (const violation of browserSurfaceImportViolations(path, readFileSync(path, 'utf8'), browserRoot)) {
+          console.error(`${relative(process.cwd(), path)}: ${violation}`);
+          failed = true;
+        }
+      }
+    }
+  }
+  scan(surfaceRoot);
+  if (failed) process.exitCode = 1;
+}

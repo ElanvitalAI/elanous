@@ -29,7 +29,7 @@ nodes:
         at: "$context.nodeStartedAt"
   - id: source-draft
     type: make
-    call: verb-make@^1
+    call: absorb-make@^1
     skill: absorb/build
     uses: [llm-judge]
     with:

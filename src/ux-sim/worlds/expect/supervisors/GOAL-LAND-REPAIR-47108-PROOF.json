@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47108-PROOF": {
+      "expect": "green",
+      "reason": "The real checklist rename retains historical PR binding; stale, red and conflicting receipts are refused before a same-head green receipt lands once in simulation.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

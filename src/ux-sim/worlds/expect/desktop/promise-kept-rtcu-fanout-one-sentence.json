@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-RTCU-FANOUT-ONE-SENTENCE": {
+      "expect": "green",
+      "reason": "One composite instruction fans out in parallel to three hands across local, tailnet, and VM with partial-failure receipt card",
+      "greenSince": "2026-12-25 PROMISE-KEPT-RTCU-FANOUT-ONE-SENTENCE"
+    }
+  }
+}

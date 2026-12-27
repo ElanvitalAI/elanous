@@ -283,6 +283,42 @@ antigens:
     door: "guardian host candidate observations"
     first_aid: { action: owner-signal, undo: none, grade: signal-only }
     owner: GUARDIAN
+  - id: diagnosis.false-green-control-kpi
+    zone: audit
+    normal: "Control KPI ok never hides a primary KPI breach with zero actions"
+    door: "fleet-audit judgeFleet (AUD-FALSE-GREEN-CONTROL-KPI)"
+    first_aid: { action: flag-false-green, undo: clear-incident, grade: auto }
+    owner: FLEET-AUDIT
+  - id: diagnosis.green-inventory-flow-miss
+    zone: supply
+    normal: "Green stock never masks a flow rate miss or justifies no action"
+    door: "brd rights-turn refusal fallback (BRD-RATE-VS-STOCK)"
+    first_aid: { action: refuse-no-action-ask-dsp, undo: clear-fallback, grade: auto }
+    owner: BRD
+  - id: diagnosis.ledger-rotation-amnesia
+    zone: ledger
+    normal: "Incident clocks, flood counts, and resolved states survive ledger rotation"
+    door: "incident-ledger readIncidents and raise across rotation"
+    first_aid: { action: preserve-clock-across-rotation, undo: none, grade: auto }
+    owner: INCIDENT-LEDGER
+  - id: diagnosis.old-version-process
+    zone: host
+    normal: "A long-lived service running an older install identity detects the upgrade and drains"
+    door: "serve-upgrade-watch createUpgradeWatch"
+    first_aid: { action: upgrade-drain-restart, undo: cancel-pending, grade: auto }
+    owner: SERVE-UPGRADE-WATCH
+  - id: diagnosis.swap-pressure-self-mail
+    zone: host
+    normal: "Guardian wakes on high swap pressure, acks self-mail once, and raises one OP card"
+    door: "guardian pulse swap check (GUARDIAN-HQ-SWAP-94-SELF-MAIL-1213)"
+    first_aid: { action: ack-and-raise-op-card, undo: clear-card, grade: auto }
+    owner: GUARDIAN
+  - id: diagnosis.stale-cause-incomplete-tick
+    zone: loop
+    normal: "Stale causes from incomplete ticks never outrank live renewed causes"
+    door: "bottleneck-doctor observe and decide park_fresh_min filter"
+    first_aid: { action: drop-stale-cause, undo: none, grade: auto }
+    owner: BOTTLENECK-DOCTOR
 # Vaccines (ELAN-HEMATO-IMMUNE §4.5 ③) — a sim scene that replays the antigen passed on proof_sha. The guardian pulse folds
 # each row into T-memory as one success receipt (kit/immune/vaccine.ts) so the first live sighting is a second response.
 vaccines:

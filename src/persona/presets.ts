@@ -90,6 +90,7 @@ export function presetToProfileYaml(p: PersonaPreset, common: PresetCommon, opts
     displayName: opts.name?.trim() ? `${opts.name.trim()} · ${p.role}` : p.displayName,
     description: p.oneLine,
     systemPrompt: presetSystemPrompt(p, common, name),
+    bot: { memory: true, connections: [], automations: [], callableBy: 'me' },
     todo: `${opts.personaId}.todo.jsonl`,
     preset: { id: p.personaId, role: p.role, ...(title ? { title } : {}), tools: p.tools.map((t) => t.name), firstQuestions: p.firstQuestions },
   };
@@ -101,10 +102,15 @@ export interface PersonaWriteResult { personaId: string; displayName: string; pa
 
 // Only fields in the runtime persona schema may be edited; provenance (`preset`) is retained, not editable.
 const PROFILE_KEYS = new Set([
-  'personaId', 'displayName', 'description', 'systemPrompt', 'actionHosts', 'offsiteNavigation',
+  'bot', 'personaId', 'displayName', 'description', 'systemPrompt', 'actionHosts', 'offsiteNavigation',
   'brand', 'models', 'mentionPatterns', 'avatarUrl', 'brandColor', 'browserPort', 'residence', 'capabilities', 'todo',
 ]);
 const NESTED_KEYS: Record<string, readonly string[]> = {
+  bot: ['memory', 'connections', 'automations', 'callableBy', 'respond_to', 'workplace', 'watch', 'may_alone', 'goal', 'budget', 'team', 'hands_to', 'from'],
+  'bot.workplace': ['kind', 'tools', 'checks'],
+  'bot.watch': ['what', 'wakes', 'healthy'],
+  'bot.goal': ['text', 'measure', 'report'],
+  'bot.from': ['pack', 'version'],
   models: ['primary', 'fallback', 'providers'], 'models.providers': ['ollama', 'openai'],
   'models.providers.ollama': ['model'], 'models.providers.openai': ['model'],
   capabilities: ['core', 'extended', 'evidence'],
@@ -146,14 +152,6 @@ function storedProfiles(dir: string): Array<{ path: string; data: Record<string,
 }
 
 function normalizedName(name: string): string { return name.trim().toLocaleLowerCase(); }
-function assertUnusedName(name: string, dir: string, except?: string): void {
-  if (!name.trim()) throw new Error('persona name is required');
-  const all = [...storedProfiles(dir), ...(dir === resolveRepositoryPersonaDir() ? [] : storedProfiles(resolveRepositoryPersonaDir()))];
-  if (all.some(({ path, data }) => path !== except &&
-    (normalizedName(String(data.displayName)) === normalizedName(name) || normalizedName(String(data.personaId)) === normalizedName(name)))) {
-    throw new Error(`persona name already exists: ${name}`);
-  }
-}
 
 function checkedYaml(data: Record<string, unknown>, path: string): { yaml: string; personaId: string; displayName: string } {
   const yaml = stringify(data, { lineWidth: 0 });
@@ -180,24 +178,34 @@ export function editPersona(name: string, edits: Record<string, unknown>, opts: 
   if (!name.trim()) throw new Error('persona name is required');
   if (!mapping(edits)) throw new Error('persona edits must be a mapping');
   assertSchemaKeys(edits);
-  const matches = storedProfiles(dir).filter(({ data }) =>
-    normalizedName(String(data.personaId)) === normalizedName(name) || normalizedName(String(data.displayName)) === normalizedName(name));
+  const profiles = storedProfiles(dir);
+  const byId = profiles.filter(({ data }) => normalizedName(String(data.personaId)) === normalizedName(name));
+  const matches = byId.length ? byId : profiles.filter(({ data }) => normalizedName(String(data.displayName)) === normalizedName(name));
   if (matches.length !== 1) throw new Error(matches.length ? `ambiguous persona name: ${name}` : `persona not found: ${name}`);
   const { path, data } = matches[0]!;
   if (edits.personaId !== undefined && edits.personaId !== data.personaId) throw new Error('personaId cannot be changed');
   const updated = { ...data, ...edits };
   const result = checkedYaml(updated, path);
-  assertUnusedName(result.displayName, dir, path);
+
   if (!opts.dryRun) atomicPersonaWrite(path, result.yaml, false);
   return { ...result, path, dryRun: Boolean(opts.dryRun) };
 }
 
-/** Clone a shipped preset into the state persona store under a new, unique display name. */
-export function clonePreset(preset: PersonaPreset | string, name: string, opts: PersonaWriteOptions = {}): PersonaWriteResult {
+/** Remove only an exact, writable bot profile; never a repository persona or another person's name match. */
+export function removeStoredBot(id: string, opts: { dir?: string } = {}): void {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)) throw new Error('invalid bot id');
+  const dir = opts.dir ?? resolveStatePersonaDir();
+  const matches = storedProfiles(dir).filter(({ data }) => data.personaId === id && mapping(data.bot));
+  if (matches.length !== 1) throw new Error('stored bot not found');
+  unlinkSync(matches[0]!.path);
+}
+
+/** Clone a shipped preset into the state persona store under a new, unique id. */
+export function clonePreset(preset: PersonaPreset | string, name: string, opts: PersonaWriteOptions & { bot?: unknown } = {}): PersonaWriteResult {
   const source = typeof preset === 'string' ? findPreset(loadPresets(), preset) : preset;
   if (!source) throw new Error(`preset not found: ${preset}`);
   const dir = opts.dir ?? resolveStatePersonaDir();
-  assertUnusedName(name, dir);
+  if (!name.trim()) throw new Error('persona name is required');
   const taken = new Set([...storedProfiles(dir), ...storedProfiles(resolveRepositoryPersonaDir())]
     .map(({ data }) => String(data.personaId)));
   const personaId = choosePersonaId(source, name, taken);
@@ -206,13 +214,14 @@ export function clonePreset(preset: PersonaPreset | string, name: string, opts: 
   const generated = presetToProfileYaml(source, loadPresetIndex().common, { personaId, name });
   const raw: unknown = parse(generated);
   if (!mapping(raw)) throw new Error('invalid generated persona');
+  if (opts.bot !== undefined) raw.bot = opts.bot;
   const result = checkedYaml(raw, path);
-  assertUnusedName(result.displayName, dir);
+
   if (!opts.dryRun) {
     mkdirSync(dir, { recursive: true });
-    atomicPersonaWrite(path, generated, true);
+    atomicPersonaWrite(path, result.yaml, true);
   }
-  return { ...result, yaml: generated, path, dryRun: Boolean(opts.dryRun) };
+  return { ...result, path, dryRun: Boolean(opts.dryRun) };
 }
 
 /** Short block for `persona show` and `persona list`. */

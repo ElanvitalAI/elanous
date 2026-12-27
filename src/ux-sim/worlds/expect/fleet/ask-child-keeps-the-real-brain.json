@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ASK-CHILD-KEEPS-THE-REAL-BRAIN": {
+      "expect": "green",
+      "greenSince": "ASK-CHILD-KEEPS-THE-REAL-BRAIN",
+      "reason": "harness ask --real-llm plus a brain name leaves the implementing child on that brain; without it the child stays on the fake brain, and a real ask that would still be fake stops before a round."
+    }
+  }
+}

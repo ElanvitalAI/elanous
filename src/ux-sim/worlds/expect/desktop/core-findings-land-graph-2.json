@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CORE-FINDINGS-LAND-GRAPH-2": {
+      "expect": "green",
+      "greenSince": "CORE-FINDINGS-LAND-GRAPH-2",
+      "reason": "RetCode fails deployment without retry; a current core label blocks despite an earlier edge classification."
+    }
+  }
+}

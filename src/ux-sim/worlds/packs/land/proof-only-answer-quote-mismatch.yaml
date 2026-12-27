@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: PROOF-ONLY-ANSWER-QUOTE-MISMATCH
+    module: src/ux-sim/sim-world/land/proof-only-answer-quote-mismatch.ts

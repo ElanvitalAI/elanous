@@ -116,12 +116,15 @@ function runLightWorker(opts: { signal: 'inactive' | 'active' | 'invalid'; statu
   const remoteState = join(home, '.elanous');
   mkdirSync(bin);
   mkdirSync(remoteState, { recursive: true });
+  mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
   mkdirSync(join(home, 'login-directory'));
   const calls = join(dir, 'calls');
   const runs = join(dir, 'worker-runs');
   if (opts.statusFile !== false) writeFileSync(join(home, '.elanous/inspection-window'), `${opts.signal}\n`);
   if (opts.lockHeld) mkdirSync(join(home, '.elanous/inspection-window.lock'));
-  writeFileSync(join(bin, 'elanous'), '#!/bin/bash\nprintf "%s\n" "$*" >> "$WORKER_RUNS"\nprintf "usage-rollup-result\n"\n', { mode: 0o755 });
+  const fakeElanous = '#!/bin/bash\nprintf "%s\n" "$*" >> "$WORKER_RUNS"\nprintf "usage-rollup-result\n"\n';
+  writeFileSync(join(bin, 'elanous'), fakeElanous, { mode: 0o755 });
+  writeFileSync(join(home, '.bun', 'bin', 'elanous'), fakeElanous, { mode: 0o755 });
   writeFileSync(join(bin, 'ssh'), `#!/bin/bash
 set -eu
 cmd="\${@: -1}"

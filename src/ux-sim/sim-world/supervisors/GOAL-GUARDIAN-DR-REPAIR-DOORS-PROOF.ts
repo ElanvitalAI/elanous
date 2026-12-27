@@ -61,10 +61,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.match(first.ladder.join(' '), new RegExp(`${door.graph} queued`));
         assert.equal(registry(db => listTriggers(db).find(t => t.graphId === door.graph)?.stage), 'live');
         assert.equal(registry(db => listFires(db, door.graph).length), 1);
+        // A queued fire is not a successful repair: without a new receipt the
+        // durable attempt must remain pending and the board must keep waiting.
+        const waiting = tick(1, red);
+        assert.match(waiting?.ladder.join(' ') ?? '', /awaiting ledger/, `${door.id}: expected to wait for a receipt`);
+        assert.deepEqual(registry(db => db.query('SELECT status, baseline FROM guardian_dr_repairs WHERE graph = ?').get(door.graph)),
+          { status: 'pending', baseline: door.id === 'golden-image' ? red.at : red.receiptAt ?? null },
+          `${door.id}: expected a pending repair with its original receipt baseline`);
         const recovered: DrIn = door.id === 'golden-image'
           ? drFromTsv('ts_kst\tboot_test\n2026-12-15 09:00:00\tok\n2026-12-19 09:09:00\tok\n', golden)!
           : { ...red, ok: true, at: new Date(start + 17_000).toISOString(), receiptAt: tailReceipt('2026-12-19 09:00\ttail\t-\t-\t0\t0\tSAME\n') };
-        const next = tick(door.id === 'golden-image' ? 10 : 3, recovered);
+        const early = tick(door.id === 'golden-image' ? 10 : 3, recovered);
+        assert.match(early?.ladder.join(' ') ?? '', /awaiting ledger/);
+        assert.equal(registry(db => listFires(db, door.graph).length), 1);
+        const beforeDeadline = tick(door.id === 'golden-image' ? 74 : 19, recovered);
+        assert.match(beforeDeadline?.ladder.join(' ') ?? '', /awaiting ledger/);
+        const next = tick(door.id === 'golden-image' ? 75 : 20, recovered);
         assert.match(next?.ladder.join(' ') ?? '', /verified ledger/);
         assert.equal(registry(db => listFires(db, door.graph).length), 1);
         posts.assertNoOpMail();

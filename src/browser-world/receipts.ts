@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { stringify as toYaml } from 'yaml';
 import type { BrowserBrainReceipt } from '../nexus/worker-registry/browser-router-step.js';
+import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import type { PageContext, PromoteKind, StepKind, WorldPolicy } from './policy.js';
 
 export type StepSurface = 'desktop' | 'companion' | 'cli';
@@ -48,6 +49,7 @@ export interface StepReceipt {
   brainRouting?: BrowserBrainReceipt;
   card?: string;
   cursor?: CursorStatus;
+  resultOnPage?: boolean;
 }
 
 /** Only finite coordinates cross the receipt boundary; labels and page values never do. */
@@ -117,17 +119,23 @@ export class StepLedger {
   readonly dir: string;
   private readonly lastRun = new Map<StepSurface, { run: string; atMs: number }>();
 
-  constructor(configDir: string, private readonly policy: Pick<WorldPolicy, 'receipts' | 'consent' | 'promote'>, private readonly now: () => Date = () => new Date()) {
+  constructor(
+    configDir: string,
+    private readonly policy: Pick<WorldPolicy, 'receipts' | 'consent' | 'promote'>,
+    private readonly now: () => Date = () => new Date(),
+    private readonly watchStore?: { appendEvent(event: Parameters<WorkerRegistryStore['appendEvent']>[0]): unknown },
+  ) {
     this.dir = join(configDir, policy.receipts.dir);
   }
 
   private path(name: string): string { return join(this.dir, name); }
 
   /** The actor reports completion after its final step has settled. */
-  completeRun(run: string, actorId: string, url: string): StepReceipt {
+  completeRun(run: string, actorId: string, url: string, opts?: { resultOnPage?: boolean }): StepReceipt {
     return this.record({
       run, actorId, url, surface: 'cli', kind: 'act', action: BROWSER_RUN_COMPLETE,
       title: '', input: '', status: 'ok', result: 'Browser run completed.', ms: 0,
+      ...(opts?.resultOnPage !== undefined ? { resultOnPage: opts.resultOnPage } : {}),
     });
   }
 
@@ -176,6 +184,19 @@ export class StepLedger {
       points: point ? [point] : [],
     }));
     appendFileSync(this.path(r.ledger), `${JSON.stringify(receipt)}\n`);
+    this.watchStore?.appendEvent({
+      workerId: receipt.actorId ?? `browser:${receipt.surface}:${receipt.run}`,
+      type: receipt.action === BROWSER_RUN_COMPLETE ? 'result' : 'tool',
+      toState: receipt.action === BROWSER_RUN_COMPLETE
+        ? 'done'
+        : receipt.status === 'ok'
+          ? 'working'
+          : receipt.status === 'waiting'
+            ? 'needs-approval'
+            : 'failed',
+      eventId: receipt.id,
+      detail: JSON.stringify({ surface: receipt.surface, kind: receipt.kind, action: receipt.action, status: receipt.status, url: receipt.url }),
+    });
     return receipt;
   }
 

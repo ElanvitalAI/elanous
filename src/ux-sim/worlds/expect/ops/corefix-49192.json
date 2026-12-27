@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COREFIX-49192": {
+      "expect": "green",
+      "reason": "Approved spot-supply proposals reach the real author queue through the harness queue tick; invalid input is held.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

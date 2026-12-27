@@ -108,6 +108,53 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(store.read(retried.job!)?.status, 'queued');
     assert.equal(store.read(retried.job!)?.attempt, badJob.attempt + 1);
 
+    // Core promise: >= 40 same-head pairs from shadow re-measures, including RED hand verdicts, with unmeasured share reported
+    const bulkStore = fileDeskStore(join(root, 'bulk-desk'));
+    const bulkDesk = () => ({ store: bulkStore, kinds, submit });
+    const bulkRows: Record<string, unknown>[] = Array.from({ length: 44 }, (_, idx) => {
+      const pr = 1000 + idx;
+      const head = (idx + 1).toString(16).padStart(40, '0');
+      const main = (idx + 101).toString(16).padStart(40, 'a');
+      return {
+        at: ago(5 + idx),
+        event: 'train.hand-verdict',
+        pr,
+        head,
+        verdict: idx % 5 === 0 ? 'red' : 'green',
+        source: 'hand',
+        main,
+        sampled: false,
+        registered: false,
+      };
+    });
+    const bulkBatch = shadowRemeasure(bulkRows, { count: 44, hours: 6, now }, bulkDesk);
+    assert.equal(bulkBatch.picked, 44, `expected 44 picked shadow rows, got ${bulkBatch.picked}`);
+    assert.equal(bulkBatch.submitted, 44, `expected 44 submitted shadow rows, got ${bulkBatch.submitted}`);
+    assert.ok(bulkBatch.red >= 8, `expected RED hand verdicts included in shadow batch, got ${bulkBatch.red}`);
+    for (let idx = 0; idx < 44; idx++) {
+      const pr = 1000 + idx;
+      const row = bulkBatch.rows.find(r => r.pr === pr)!;
+      const job = bulkStore.read(row.job!)!;
+      if (idx < 42) {
+        const rp = join(root, `bulk-receipt-${pr}.json`);
+        const isRed = idx % 5 === 0;
+        writeFileSync(rp, JSON.stringify({ key: job.key, attempt: job.attempt, head: row.head, main: row.main, rc: isRed ? 1 : 0, verdict: isRed ? 'RED' : 'GREEN', failures: isRed ? ['check failed'] : [] }));
+        bulkStore.write({ ...job, status: 'done', endedAt: now.toISOString(), result: { rc: isRed ? 1 : 0, receiptPath: rp } });
+      } else {
+        bulkStore.write({ ...job, status: 'failed', endedAt: now.toISOString(), result: { rc: null, why: 'infra' } });
+      }
+    }
+    const bulkReport = compareHandSystem(
+      [...bulkRows, ...bulkBatch.rows.map(r => r as unknown as Record<string, unknown>)],
+      (pr, head, main) => headCompareVerdict(bulkStore, pr, head, main),
+    );
+    ctx.recorder.event('train.shadow-remeasure.bulk-compare', { ...bulkReport, landed });
+    assert.ok(bulkReport.pairs >= 40, `expected >= 40 same-head pairs, got ${bulkReport.pairs}`);
+    assert.equal(bulkReport.unmeasured, 2, `expected 2 unmeasured, got ${bulkReport.unmeasured}`);
+    assert.equal(bulkReport.unmeasuredPct, 4.5, `expected unmeasuredPct 4.5, got ${bulkReport.unmeasuredPct}`);
+    assert.ok(formatCompare(bulkReport).includes(`same-head pairs ${bulkReport.pairs} · unmeasured 2 (4.5%)`));
+    assert.deepEqual(landed, [], 'shadow re-measure never lands');
+
     return { ok: true };
   },
 }];

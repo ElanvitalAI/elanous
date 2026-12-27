@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-B678965D6D4B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The five desktop rtcu sim test fixtures provide readProduct without type escapes, SimWorldScenarioContext keeps required readProduct, and tsgo reports 0 diagnostics."
+    }
+  }
+}

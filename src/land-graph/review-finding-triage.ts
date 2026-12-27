@@ -87,6 +87,8 @@ export function parseReviewTriagePolicy(text: string): ReviewTriagePolicy {
   // REVIEW-TRIAGE-DEFAULT-NOT-EDGE ①: only an explicit non-blocking rule may delegate a finding — an unmatched one always blocks.
   const defaultClass = cls(p.default_class, 'default_class');
   if (!blocking.includes(defaultClass)) fail(`default_class must be a blocking class (an unmatched finding is never delegated · got ${defaultClass})`);
+  const unparsedClass = cls(p.unparsed_class, 'unparsed_class');
+  if (!blocking.includes(unparsedClass)) fail('unparsed_class must be a blocking class (an unreadable finding is never delegated)');
   if (rules.some(r => r.beatsContract && !blocking.includes(r.cls))) fail('beats_contract is only for a blocking class (a core family)');
   if (rules.some(r => r.yieldsToFamilies && blocking.includes(r.cls))) fail('yields_to_families is only for a non-blocking class');
   const personMayAnswer = Array.isArray(p.person_may_answer) ? (p.person_may_answer as unknown[]).map((k, i) => cls(k, `person_may_answer[${i}]`)) : fail('person_may_answer must be a list');
@@ -107,7 +109,7 @@ export function parseReviewTriagePolicy(text: string): ReviewTriagePolicy {
   return {
     enabled: p.enabled as boolean,
     strip: res(p.strip ?? [], 'strip').map(r => new RegExp(r.source, 'ius')),
-    unparsed: res(p.unparsed ?? [], 'unparsed'), unparsedClass: cls(p.unparsed_class, 'unparsed_class'),
+    unparsed: res(p.unparsed ?? [], 'unparsed'), unparsedClass,
     rules, defaultClass, contractClass: cls(p.contract_class, 'contract_class'), carryOver, blocking, personMayAnswer,
     split: { maxCore: nat(split, 'max_core', 'split.'), maxFiles: nat(split, 'max_files', 'split.'), maxLines: nat(split, 'max_lines', 'split.'), afterRounds: nat(split, 'after_rounds', 'split.') },
     contract: { coreId: res([contract.core_id], 'contract.core_id')[0]!, edgeId: res([contract.edge_id], 'contract.edge_id')[0]!,
@@ -210,8 +212,8 @@ export function coreLabelled(raw: string, policy: ReviewTriagePolicy): boolean {
 /*  REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED (OP 12-17 · #47468 r1 ⊕ neon): whether a must is core is read from the structured review
  *  fields first — the r1 evaluation's core list (`r1.isCore` · the saved review's r1Eval.core) — and the reviewer's text label
  *  (`[core …]` anywhere in the text) is the auxiliary, one-way fail-closed reading. `inheritedCore` = the caller found the same claim
- *  among an earlier FAIL head's must that was core (labelled) — a carried finding keeps the original's core-ness. The one lowering
- *  left is r1's own rejection of the claim as an edge (대표 «r1 에서 리젝한 엣지는 다시 막지 않음»). */
+ *  among an earlier FAIL head's must that was core (labelled) — a carried finding keeps the original's core-ness unless r1 rejected
+ *  it as an edge; a current core label always blocks even when r1 rejected the claim. */
 export function classifyFinding(raw: string, policy: ReviewTriagePolicy, contract?: TriageContract | null, carried = false, r1?: TriageR1 | null, inheritedCore = false): TriageFinding {
   let text = raw;
   for (const s of policy.strip) text = text.replace(s, '');
@@ -221,9 +223,8 @@ export function classifyFinding(raw: string, policy: ReviewTriagePolicy, contrac
   if (r1 && (carried || policy.carryOver.markers.some(m => m.test(raw)))) {
     if (r1.isCore(raw)) return { text: raw, cls: policy.carryOver.cls, rule: 'carry-r1-core' };
     const was = r1.edgeCls(raw);
-    // REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED (#47468 r1): a must the reviewer labels core again is lowered only when r1 really rejected
-    // that claim as an edge (`was`) — a core-labelled claim r1 never judged is core, never the carried default edge.
-    if (!was && (inheritedCore || coreLabelled(raw, policy))) return { text: raw, cls: policy.reviewerCoreLabel.cls, rule: inheritedCore ? 'carry-inherited-core' : 'reviewer-core-label' };
+    // A current core label blocks even when r1 rejected the claim; unlabelled inherited claims retain the r1 guard.
+    if (coreLabelled(raw, policy) || (!was && inheritedCore)) return { text: raw, cls: policy.reviewerCoreLabel.cls, rule: coreLabelled(raw, policy) ? 'reviewer-core-label' : 'carry-inherited-core' };
     return { text: raw, cls: was && !policy.blocking.includes(was) ? was : policy.carryOver.r1NonCoreClass, rule: 'carry-r1-edge' };
   }
   let hit: { cls: string; rule: string; first: TriageRule } | null = null;
@@ -284,12 +285,17 @@ export function triageFindings(i: TriageInput, policy: ReviewTriagePolicy): Tria
     const carriedFrom = prior ? prior.must.filter(p => prior.same(p, finding)) : [];
     // a carried claim inherits the core-ness of the earlier head's must it repeats (labelled there · OP 12-17 #47468 r1).
     const engine = classifyFinding(finding, policy, i.contract, carriedFrom.length > 0, i.r1, carriedFrom.some(p => coreLabelled(p, policy)));
+    // A saved r1 edge decision for this repeated claim outranks a later [core] label in the real triage tick.
+    const r1Edge = i.r1 && carriedFrom.length > 0 ? i.r1.edgeCls(finding) : null;
+    const classified = r1Edge && !policy.blocking.includes(r1Edge)
+      ? { text: finding, cls: r1Edge, rule: 'carry-r1-edge' }
+      : engine;
     // Reviewer line first, then the engine label. A reason lowers an engine core only. A security class stays on its own path.
     if (honored && line && reason && (REVIEWER_DELEGABLE as readonly string[]).includes(lowered)
-      && policy.blocking.includes(engine.cls) && !engine.cls.startsWith('security')) {
+      && classified.rule !== 'unparsed' && policy.blocking.includes(classified.cls) && !classified.cls.startsWith('security')) {
       return { text: finding, cls: lowered, rule: `reviewer-edge:${honored.head.slice(0, 12)}`, reviewerRow: honored.head.slice(0, 12) };
     }
-    return engine;
+    return classified;
   });
   const findings = first;
   const counts: Record<string, number> = {};
@@ -325,5 +331,5 @@ export function triageRepairReasons(t: Triage): string[] {
   const head = t.verdict === 'split'
     ? `Core defects (${t.blocking.length}: ${by}) — fix the core only in this PR · split the rest into new cells (no further review round on the whole goal)`
     : `Core defects (${t.blocking.length}: ${by}) block the landing`;
-  return [head, ...t.blocking.map(f => `${f.cls}: ${f.text.replace(/\s+/g, ' ').slice(0, 200)}`)];
+  return [head, ...t.blocking.map(f => `${f.cls}: ${f.text}`)];
 }

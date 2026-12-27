@@ -8,7 +8,8 @@ import { liveReviewIo } from '../../../kit/stage-ledger/review-live.js';
 import { projectReviewLedger, recordReviewResult } from '../../../kit/stage-ledger/review.js';
 import { readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { appendLedger } from '../../../land-graph/land-graph.js';
-import { clearNode, readPiece, readSuiteRun, type Piece } from '../../../land-graph/train/clear-sweep.js';
+import { checkResults, clearNode, confirmFailures, readPiece, readSuiteRun, type Piece } from '../../../land-graph/train/clear-sweep.js';
+import { SUITE_PROCESS_KILLED } from '../../../kit/gate-desk/failure-compare.js';
 import { setBoard } from '../../../release-loop/current-board.js';
 import { listChecklist } from '../../../release-loop/checklist.js';
 
@@ -138,6 +139,17 @@ test('only a run that reached its summary gives a verdict', () => {
   const junit = `<testsuites>${row('src/a.test.ts', 'saves the file')}${row('src/b.test.ts', 'opens')}</testsuites>\n`;
   expect(readSuiteRun({ log, junit })).toEqual({ ran: 3, failing: ['src/a.test.ts > saves the file', 'src/b.test.ts > opens'] });
   expect(readSuiteRun({ log, junit: null }).cut).toContain('before it wrote its result');
+  // 12-22: the big process of a piece was killed for memory, the small ones finished, and the piece was called «fail».
+  expect(readSuiteRun({ log: `${SUITE_PROCESS_KILLED} (exit 137): process 1 of 4\n${log}`, junit }).cut).toContain('exit 137');
+  // A cut piece saw a failure once: the check is unknown, not failing. A finished piece beside it still makes it fail.
+  const cut = { check: 'suite', index: 0, of: 2, state: 'unknown', failing: ['src/a.test.ts > saves the file'] };
+  const run = (second: object) => ({ main: 'm', pieces: [cut, { check: 'suite', index: 1, of: 2, ...second }] }) as unknown as Parameters<typeof checkResults>[0];
+  expect(checkResults(run({ state: 'ok' }), undefined).suite).toMatchObject({ outcome: 'unknown', failing: [] });
+  expect(checkResults(run({ state: 'fail', failing: ['src/b.test.ts > opens'] }), undefined).suite).toMatchObject({ outcome: 'fail', failing: ['src/b.test.ts > opens'] });
+  // The confirming run was killed: nothing was confirmed.
+  const first = { ran: 2, failing: ['x', 'y'] };
+  expect(confirmFailures(first, { ran: 0, failing: [], cut: 'exit 137' }).cut).toContain('exit 137');
+  expect(confirmFailures(first, { ran: 2, failing: ['y'] })).toEqual({ ran: 2, failing: ['y'] });
   const ran = (stdout: string) => readPiece({ kind: 'ran', rc: 0, stdout: Buffer.from(stdout), stderr: Buffer.from(''), commit: 'c', host: 'h', ms: 1 });
   expect(ran('bun: killed\n').state).toBe('unknown');
   expect(ran('__CLEAR_PIECE__={"ran":3,"failing":["x"]}\n').state).toBe('fail');

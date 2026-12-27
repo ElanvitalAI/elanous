@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-011774177ED3-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-011774177ED3: all 5 desktop sim test SimWorldScenarioContext fixtures provide an explicit readProduct (no TS2741, no any / as unknown as / @ts-ignore, strict tsconfig and required readProduct signature intact).",
+      "productFiles": [
+        "tsconfig.json"
+      ]
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: BUNDLE-HAND-LANDS-BETWEEN, module: src/ux-sim/sim-world/land/BUNDLE-HAND-LANDS-BETWEEN.ts }

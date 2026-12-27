@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8F4979A8706489DDDB72-PROOF": {
+      "expect": "green",
+      "reason": "The recorded stopped recovery owner scenario runs and passes",
+      "greenSince": "0.4.28"
+    }
+  }
+}

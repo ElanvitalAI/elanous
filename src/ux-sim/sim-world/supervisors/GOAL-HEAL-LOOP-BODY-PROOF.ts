@@ -1,9 +1,9 @@
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import assert from 'node:assert/strict';
 import type { SimWorldScenario } from '../types.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { healTick } from '../../../guardian/heal-loop.js';
 import { failures, recordFailure, submitFailure } from '../../../kit/failure-inbox/index.js';
 import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
@@ -37,7 +37,7 @@ async function tabAndMail() {
     } });
     assert.equal(opened.length, 1);
     assert(['GRD', 'HEAL', 'heal'].every(s => opened[0]!.includes(s)));
-    const graph = parse(readFileSync(join(repo, 'graphs/triggers/heal-agent.yaml'), 'utf8'));
+    const graph = readGraphFile(join(repo, 'graphs/triggers/heal-agent.yaml'));
     assert(['cmd:heal-tick', 'cmd:heal-servers'].every(s => graph.nodes.some((n: { recipe: string }) => n.recipe === s)));
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 }

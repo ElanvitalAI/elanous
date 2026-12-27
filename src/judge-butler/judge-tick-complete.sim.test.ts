@@ -47,7 +47,7 @@ function world(n: number) {
     expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
   };
   const view = (signDeadlineMs: number | null): ButlerView => ({ now: new Date(clock), version: '0.4.7', cells: [...cells.values()], prFacts: facts, holds: [], blocks: [], hands: [], signDeadlineMs });
-  return { cells, memory, ports, view, clock: () => clock, tick: (room: number | null) => runTick(view(room === null ? null : clock + room), ports) };
+  return { cells, memory, ports, view, clock: () => clock, tick: (room: number | null) => runTick(view(room === null ? null : clock + room), ports, { measureWaits: true }) };
 }
 
 describe('JUDGE-TICK-COMPLETE E4 scene — the sign pass ends at the deadline and the tick reports', () => {
@@ -56,6 +56,10 @@ describe('JUDGE-TICK-COMPLETE E4 scene — the sign pass ends at the deadline an
     const b = await before.tick(null);
     out('before', { signed: b.signed.length, usedMin: (before.clock() - T0) / 60_000, deferred: b.budget?.deferredSigns });
     expect(b.signed.length).toBe(8);
+    expect(b.waits?.criterion?.count).toBe(8);
+    expect(b.waits?.criterion?.seconds).toBeGreaterThanOrEqual(960); // concurrent waits overlap
+    expect(b.waits?.confirmation?.count).toBe(8);
+    expect(b.waits?.shards?.count).toBe(1);
     expect(before.clock() - T0).toBe(8 * SIGN_MS); // 16 min — past a 10-min room (live: past the 30-min cap)
 
     const after = world(8);

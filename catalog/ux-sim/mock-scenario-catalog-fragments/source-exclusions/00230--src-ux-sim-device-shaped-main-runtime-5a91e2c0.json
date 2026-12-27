@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/daily-regression/dr14-els-wheel.ts",
+  "reason": "Daily regression helper is composed by the daily-regression seat world; its registered scenario owns the fake PTY boundary."
+}

@@ -16,6 +16,7 @@ test('semantic guard SimKit scene routes the collision and refreshes after autho
     recorder: { ...recorder, event: (kind) => { events.push(kind); } },
     random: () => 0.5,
     device: () => { throw new Error('No device expected'); },
+    readProduct: () => { throw new Error('Unexpected product read'); },
   };
   expect(await scenario.run(ctx)).toEqual({ ok: true });
   expect(events).toEqual(['concurrent-definitions', 'author-rework', 'author-head-refreshed']);

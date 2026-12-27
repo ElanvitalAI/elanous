@@ -1,6 +1,7 @@
 // BRD-PR-TRIAGE-MISSION sim scenes (docs/goals/BRD-PR-TRIAGE-MISSION.contract.yaml C1–C3 · E1–E3 · U1): a synthetic open-PR
 // list runs through the mission's graph nodes in order (observe → classify → judge → act) against a synthetic world (no gh,
 // no mail store, no door) and the triage.jsonl / outbox rows are checked. The rules and numbers are the repo policy file.
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -222,7 +223,7 @@ describe('BRD PR triage mission (sim world)', () => {
 
   test('policy: the graph cron fires runs_per_day times · unknown flags are refused · the graph names loop:brd@1 and BRD supervises it', () => {
     const repo = resolve(import.meta.dir, '../../..');
-    const g = parse(readFileSync(join(repo, 'graphs/triggers/brd-pr-triage.yaml'), 'utf8')) as { loop: { trigger: { cron: string } }; supervisors: { ref: string }[] };
+    const g = readGraphFile(join(repo, 'graphs/triggers/brd-pr-triage.yaml')) as { loop: { trigger: { cron: string } }; supervisors: { ref: string }[] };
     const hours = g.loop.trigger.cron.split(' ')[1]!.split(',');
     expect(hours.length).toBe(pol.runsPerDay);
     expect(g.supervisors.map(s => s.ref)).toContain('loop:brd@1');

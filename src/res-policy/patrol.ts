@@ -69,6 +69,17 @@ export interface PatrolVm {
   readonly guardian?: boolean;
 }
 
+/** One process the HQ memory organ measured: RSS, the version token in its command, and its age. */
+export interface HqProcessMeasure {
+  readonly pid: number;
+  readonly rssKb: number;
+  readonly version: string;
+  readonly ageSec: number | null;
+  readonly command: string;
+  /** True when the version is older than the current board and the process has lived past the stale age. */
+  readonly stale: boolean;
+}
+
 export interface PatrolSnapshot {
   /** Fresh memory fact published by this host's Nexus, if available. */
   readonly nexusMemory?: import('../nexus/memory-fact.js').NexusMemoryFact;
@@ -153,6 +164,42 @@ const isTmpStateRoot = (path: string): boolean => {
   const sysTmp = tmpdir().replace(/\\/g, '/').replace(/\/+$/, '');
   return sysTmp.length > 1 && (normalized === sysTmp || normalized.startsWith(`${sysTmp}/`));
 };
+
+const VERSION_TOKEN = /(?:^|[\s/=])v?(\d+\.\d+\.\d+)\b/;
+
+/** Version token in a process command, or `unknown` when the line has none. `unknown` is not a version and is never stale. */
+export function processVersionToken(command: string): string {
+  const hit = VERSION_TOKEN.exec(command);
+  const version = hit?.[1];
+  return version && version.length <= 40 ? version : 'unknown';
+}
+
+function versionOlder(version: string, current: string): boolean {
+  const a = version.split('.').map(Number);
+  const b = current.split('.').map(Number);
+  if (a.length !== 3 || b.length !== 3 || a.some(n => !Number.isFinite(n)) || b.some(n => !Number.isFinite(n))) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i]! < b[i]!) return true;
+    if (a[i]! > b[i]!) return false;
+  }
+  return false;
+}
+
+/** Top RSS processes, each with its version and age. A process is stale only when its version is older than `currentVersion` and its age is past `staleAgeSec`. */
+export function measureHqProcesses(rows: readonly ProcRow[], currentVersion: string, staleAgeSec: number, top = 5): HqProcessMeasure[] {
+  return [...rows]
+    .filter(row => Number.isFinite(row.rssKb) && row.rssKb >= 0 && Number.isFinite(row.pid) && row.pid > 0)
+    .sort((a, b) => b.rssKb - a.rssKb || a.pid - b.pid)
+    .slice(0, Math.max(0, top))
+    .map(row => {
+      const version = processVersionToken(row.command);
+      const ageSec = row.elapsedSec !== undefined && Number.isFinite(row.elapsedSec) && row.elapsedSec >= 0 ? row.elapsedSec : null;
+      return {
+        pid: row.pid, rssKb: row.rssKb, version, ageSec, command: row.command.slice(0, 240),
+        stale: version !== 'unknown' && versionOlder(version, processVersionToken(currentVersion)) && ageSec !== null && ageSec >= staleAgeSec,
+      };
+    });
+}
 
 /** Exact-PID orphan test holders: ppid === 1, holder-main with --state-root under tmp, older than policy age. */
 export function findOrphanTestHolders(rows: readonly ProcRow[], minAgeSec: number): OrphanHolderReclaim[] {

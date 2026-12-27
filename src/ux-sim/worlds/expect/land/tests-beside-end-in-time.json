@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"land/TESTS-BESIDE-END-IN-TIME":{"expect":"green","greenSince":"TESTS-BESIDE-END-IN-TIME","reason":"The light check runs the tests that import a change, within their time, and names the rest."}}}

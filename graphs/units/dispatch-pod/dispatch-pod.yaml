@@ -1,52 +1,57 @@
-graph_id: dispatch-pod
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: dispatch-pod
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
 unit:
-  inputs: [ask, context, prior]
-  outputs: [result, evidence]
-  exits: [done, rework, needs-human, failed]
-entry_node: pool-admit
-terminal_nodes: [done, rework, needs-human, failed]
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence ]
+  exits: [ done, rework, needs-human, failed ]
+entry: pool-admit
+terminal: [ done, rework, needs-human, failed ]
 nodes:
-  - node_id: pool-admit
+  - id: pool-admit
     role: observer
     group: dispatch-pod
     journey_stage: dispatch
-    kind: gate
+    type: gate
     recipe: 'cmd:pod-pool-admission'
     max_visits: 4
     terminal_stages: []
     contract:
-      inputs: [substrate, memory_tier]
+      inputs: [ substrate, memory_tier ]
       tools: read-only
-      outputs: [pool_member, result, evidence]
-  - node_id: image-sync
+      outputs: [ pool_member, result, evidence ]
+  - id: image-sync
     role: observer
     group: dispatch-pod
     journey_stage: dispatch
-    kind: gate
+    type: gate
     recipe: 'cmd:pod-pool-image-sync'
     max_visits: 4
     terminal_stages: []
     contract:
-      inputs: [pool_member]
+      inputs: [ pool_member ]
       tools: read-only
-      outputs: [image_current, result, evidence]
-  - node_id: credential-refresh
+      outputs: [ image_current, result, evidence ]
+  - id: credential-refresh
     role: observer
     group: dispatch-pod
     journey_stage: dispatch
-    kind: observe
+    type: observe
     recipe: 'cmd:pod-credential-prerefresh'
     max_visits: 4
     terminal_stages: []
     contract:
-      inputs: [pool_member]
+      inputs: [ pool_member ]
       tools: read-only
-      outputs: [usable_accounts, result, evidence]
-  - { node_id: done, role: observer, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: rework, role: observer, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: needs-human, role: observer, kind: hitl, recipe: none, max_visits: 1 }
-  - { node_id: failed, role: observer, kind: observe, recipe: none, max_visits: 1 }
+      outputs: [ usable_accounts, result, evidence ]
+  - { id: done, role: observer, type: gate, max_visits: 1 }
+  - { id: rework, role: observer, type: gate, max_visits: 1 }
+  - { id: needs-human, role: observer, type: hitl, max_visits: 1 }
+  - { id: failed, role: observer, type: observe, max_visits: 1 }
 edges:
   - { from: pool-admit, on: outcome, map: { done: image-sync, rework: rework, needs-human: needs-human, failed: failed } }
   - { from: image-sync, on: outcome, map: { done: credential-refresh, rework: rework, needs-human: needs-human, failed: failed } }

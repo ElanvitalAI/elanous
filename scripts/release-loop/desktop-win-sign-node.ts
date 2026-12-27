@@ -11,6 +11,7 @@
 // - 수복과 인계: 호스트 없음 → Windows VM 임대·회수. 임대 거절·시간 초과 → 이름 붙은 실패(outcome fail · 재개 가능 · 무서명 산출물 0). 비밀 실패·서명/검증 실패 시 unverified 산출물 삭제 + 원격 정리 + skip_windows(발행 비차단) · 공개 업로드는 approve-win-signed-upload 승인 뒤만.
 import { leasePolicy, SigningLeaseError, withSigningLease, type LeaseWait } from './desktop-sign-lease.js';
 import { randomUUID } from 'node:crypto';
+import { loadavg } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -607,7 +608,8 @@ export function buildRemoteSignCommand(opts: {
   // Installing apps/desktop alone left «yaml» unresolved on the leased host (12-22 rehearsal).
   const installSteps = (check: string): string => `Push-Location (Join-Path ".." ".."); bun install --no-save --production --ignore-scripts; ${check}; Pop-Location; bun install --no-save; ${check}`;
   const install = installSteps(checkExit);
-  const innerBuild = `$env:ELANOUS_RELEASE_VERSION = ${ver}; ${install}; bun run dist:win:signed`;
+  const prepareModule = 'bun build/prepare-trusted-signing.cjs';
+  const innerBuild = `$env:ELANOUS_RELEASE_VERSION = ${ver}; ${install}; ${prepareModule}; ${checkExit}; bun run dist:win:signed`;
   // 12-22 the build ended signed, but its silent connection had been dropped on the way: HQ waited for an answer that could not
   // come. Output and exit code are written on the host first, so a new connection can read them (buildRemoteResumeCommand).
   const keepResult = (command: string): string[] => [
@@ -653,7 +655,7 @@ export function buildRemoteSignCommand(opts: {
     'Set-Location -LiteralPath $app',
     `$env:ELANOUS_RELEASE_VERSION = ${ver}`,
     // The install is inside: its failure is kept for a new connection like that of the build itself.
-    ...keepResult(`& { ${installSteps('if (-not $? -or $LASTEXITCODE) { if (-not $LASTEXITCODE) { throw "bun install did not run" }; return }')}; bun run dist:win:signed }`),
+    ...keepResult(`& { ${installSteps('if (-not $? -or $LASTEXITCODE) { if (-not $LASTEXITCODE) { throw "bun install did not run" }; return }')}; ${prepareModule}; if (-not $? -or $LASTEXITCODE) { if (-not $LASTEXITCODE) { throw "TrustedSigning preparation did not run" }; return }; bun run dist:win:signed }`),
   ].join('\n');
 }
 
@@ -954,7 +956,22 @@ async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCo
   try {
     // (b) Archive pinned tag/commit source & transfer to isolated remote folder
     const archivePath = join(localScratch, wsPolicy.archive_name);
-    const archRes = run('git', ['archive', '--format=tar.gz', '-o', archivePath, manifest.sourceCommit], deps.repoRoot, wsPolicy.command_timeout_ms, undefined, wsPolicy.child_max_output_bytes);
+    const archiveTimeoutMs = 300_000;
+    const durations: number[] = [];
+    const archive = () => {
+      const started = performance.now();
+      const result = run('git', ['archive', '--format=tar.gz', '-o', archivePath, manifest.sourceCommit], deps.repoRoot, archiveTimeoutMs, undefined, wsPolicy.child_max_output_bytes);
+      durations.push(Math.round(performance.now() - started));
+      return result;
+    };
+    let archRes = archive();
+    if (archRes.status !== 0 && isTimeoutCommandResult(archRes)) {
+      rmSync(archivePath, { force: true });
+      archRes = archive();
+      if (archRes.status !== 0 && isTimeoutCommandResult(archRes)) {
+        return fallback(host, 'source-archive-failed', `git archive timed out twice; durations ${durations.join('ms, ')}ms; machine load average ${loadavg().join(', ')}`);
+      }
+    }
     if (archRes.status !== 0 || !existsSync(archivePath)) {
       return fallback(host, 'source-archive-failed', `git archive exited ${archRes.status}`);
     }

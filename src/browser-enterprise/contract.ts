@@ -47,5 +47,8 @@ export interface BrowserAuditEvent {
   readonly memberId: string;
   readonly action: string;
   readonly origin: string | null;
+  /** Policy rule and target for desktop policy refusals, when available. */
+  readonly rule?: string;
+  readonly target?: string | null;
   readonly status: 'started' | 'allowed' | 'failed' | 'refused' | 'approval-required';
 }

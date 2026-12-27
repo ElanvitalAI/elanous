@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-LOOP-AGENT-V3": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "C1 checks the real BRD rights-turn with supply snapshots below and at the yellow-count floor and an LLM command; C2 checks real runTick rejudgment for a same-head receipt change and a changed sealed undo fingerprint, across seeds 1–3 and both engines."
+    }
+  }
+}

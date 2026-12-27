@@ -16,6 +16,7 @@ import { reportAuthRequired } from '../lib/auth-required';
 import { debugLog } from '../lib/debug';
 import type { ProviderCatalogResult } from '../../../../src/acp/provider-catalog-contract';
 import type { RunStep } from '../../../../src/self-implement/run-step-types';
+import type { SecretaryCard, SecretaryFirstRunStep1, SecretaryFirstRunStep2 } from '../../../../src/secretary/first-run-types';
 import type {
   NexusHealth,
   NexusSnapshot,
@@ -330,10 +331,20 @@ export interface NexusClient {
   setAnswerPriority(value: AnswerPriorityValue): Promise<{ value: AnswerPriorityValue }>;
   // ---- /settings PersonaCard (Phase 3 · 2026-05-19) ----
   /** §6.4 (existing) — list loaded personas + descriptions. */
+  getBotControl(): Promise<{ stopped: boolean }>;
+  setBotControl(action: 'stop' | 'start'): Promise<{ stopped: boolean }>;
+  getBotMemory(id: string): Promise<{ notes: BotMemoryNote[] }>;
+  editBotMemory(id: string, note: string, edit: { text?: string; roomOk?: boolean }): Promise<{ note: BotMemoryNote }>;
+  removeBotMemory(id: string, note?: string): Promise<{ removed: number }>;
   getPersonas(): Promise<PersonasListResponse>;
   getPersonaPresets(): Promise<PersonaPresetsResponse>;
   createPersona(body: CreatePersonaBody): Promise<PersonaPatchResponse>;
   patchPersona(id: string, edits: PersonaEdits): Promise<PersonaPatchResponse>;
+  deleteBot(id: string): Promise<{ ok: true }>;
+  startSecretaryFirstRun?(botId: string): Promise<{ sheet: SecretaryFirstRunStep1 }>;
+  submitSecretaryCalendar?(botId: string, body: { sheet: SecretaryFirstRunStep1; choice: 'address' | 'file' | 'later'; address?: string; fileContent?: string }): Promise<{ sheet: SecretaryFirstRunStep2 }>;
+  submitSecretaryMorning?(botId: string, body: { sheet: SecretaryFirstRunStep2; time: string | null; weekends: boolean; hasAiConnection?: boolean }): Promise<{ scheduleId: string | null; card: SecretaryCard }>;
+  getSecretaryCard?(botId: string): Promise<{ card: SecretaryCard | null }>;
   /** Phase 3 — update description for a single persona. Surgical yaml
    *  edit (comments/custom keys preserved). Empty string clears. */
   patchPersonaDescription(
@@ -830,7 +841,11 @@ export interface ObsidianSkillsState {
 // /settings PersonaCard (Phase 3 · 2026-05-19) — wire types for persona
 // list + description PATCH. Mirror of `src/nexus/api/personas.ts`
 // `PersonaWire` (subset of `PersonaProfile`).
+export interface BotMemoryNote { id: string; text: string; source: string; endsAt?: string; roomOk: boolean }
+
 export interface PersonaWireEntry {
+  bot?: { memory: boolean; connections: string[]; automations: string[]; callableBy: 'me' | 'room' };
+  botPreparation?: { status: 'in preparation'; fields: readonly string[] };
   personaId: string;
   displayName: string;
   description?: string;
@@ -1118,6 +1133,8 @@ export interface GraphRunFeedLedgerWire {
   roads?: Record<string, { road: 'api' | 'browser' | 'screen'; reason: string }>;
   organRefs: Record<string, { organ: string; gen: number }>;
   eventsUnreadable: boolean;
+  eventsMissing?: boolean;
+  stageLines?: Record<string, Array<Record<string, unknown>>>;
 }
 export interface HarnessRunTraversal {
   runId: string; graphId: string | null; title: string | null; status: string; stage: string | null;
@@ -1669,10 +1686,20 @@ export function createNexusClient(opts: NexusClientOpts): NexusClient {
     getAnswerPriority: () => request<AnswerPriorityResponse>('GET', '/v1/setup/answer-priority'),
     setAnswerPriority: (value) => request<{ value: AnswerPriorityValue }>('POST', '/v1/setup/answer-priority', { value }),
     // ---- /settings PersonaCard (Phase 3 · 2026-05-19) ----
+    getBotControl: () => request('GET', '/v1/bots/control'),
+    setBotControl: (action) => request('POST', '/v1/bots/control', { action }),
+    getBotMemory: (id) => request('GET', `/v1/bots/${encodeURIComponent(id)}/memory`),
+    editBotMemory: (id, note, edit) => request('PATCH', `/v1/bots/${encodeURIComponent(id)}/memory/${encodeURIComponent(note)}`, edit),
+    removeBotMemory: (id, note) => request('DELETE', `/v1/bots/${encodeURIComponent(id)}/memory${note ? `/${encodeURIComponent(note)}` : ''}`),
     getPersonas: () => request<PersonasListResponse>('GET', '/v1/personas'),
     getPersonaPresets: () => request<PersonaPresetsResponse>('GET', '/v1/persona-presets'),
     createPersona: (body) => request<PersonaPatchResponse>('POST', '/v1/personas', body),
     patchPersona: (id, edits) => request<PersonaPatchResponse>('PATCH', `/v1/personas/${encodeURIComponent(id)}`, edits),
+    deleteBot: (id) => request('DELETE', `/v1/personas/${encodeURIComponent(id)}`),
+    startSecretaryFirstRun: (botId) => request('POST', `/v1/secretary/${encodeURIComponent(botId)}`, { action: 'start', botId }),
+    submitSecretaryCalendar: (botId, body) => request('POST', `/v1/secretary/${encodeURIComponent(botId)}`, { action: 'calendar', botId, ...body }),
+    submitSecretaryMorning: (botId, body) => request('POST', `/v1/secretary/${encodeURIComponent(botId)}`, { action: 'morning', botId, ...body }),
+    getSecretaryCard: (botId) => request('GET', `/v1/secretary/${encodeURIComponent(botId)}/card`),
     patchPersonaDescription: (personaId, description) =>
       request<PersonaPatchResponse>(
         'PATCH',

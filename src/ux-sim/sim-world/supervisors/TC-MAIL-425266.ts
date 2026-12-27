@@ -2,7 +2,8 @@ import { writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { CommitmentLedger } from '../../../commitment/ledger.js';
-import { intakeOrganMail } from '../../../kit/elan-organ/coordinator-observe.js';
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { intakeOrganMail, prescriptionsPath } from '../../../kit/elan-organ/coordinator-observe.js';
 import { convenerOf, loadOrgans } from '../../../kit/elan-organ/spec.js';
 import { armWaker, evaluateWaker, measurePredicate } from '../../../msg/self-timer-watch.js';
 import type { SimWorldScenario } from '../types.js';
@@ -15,15 +16,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const mail = { id: 425266, from: 'OP', kind: 'request', at: '2026-12-18T00:30:00Z',
       body: 'w1787–1789 만료 알림은 file exists라고 했으나 OP 직접 Read는 파일 없음. 관측·감시 수리선에서 재현해 주세요.' };
     const goals: string[] = [];
+    let seen = false;
     const port = ctx.recorder.wrapSeams({
-      unread: () => [mail], ack: () => {}, reply: () => {},
+      unread: () => [mail], ack: (_address: string, id: number) => { seen ||= id === mail.id; }, reply: () => {},
       fileGoal: (id: string) => { goals.push(id); return id; },
     });
     let clock = new Date(mail.at);
     const tick = () => intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, clock, port);
     tick();
     tick();
-    if (goals.join() !== 'TC-MAIL-425266') return { ok: false, diff: 'expected one goal across mail replay' };
+    const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === 'tc:mail#425266');
+    if (goals.length || seen || row?.status !== 'open' || row.actor !== 'DSP' || row.door !== 'fleet-goal' || !row.why?.includes('cause not known') || row.symptom !== `mail #425266 from OP: ${mail.body.slice(0, 160)}`) return { ok: false, diff: 'expected unread mail and an open fleet row without a cell' };
 
     const now = () => clock;
     const emit = () => {};

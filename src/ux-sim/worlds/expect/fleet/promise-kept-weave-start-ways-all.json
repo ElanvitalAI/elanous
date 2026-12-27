@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-WEAVE-START-WAYS-ALL": {
+      "expect": "green",
+      "reason": "Existing checks, an isolated shipped Nexus webhook, and declared-event routing verify v2 graph.id starts; unknown routes start no run; cross-entry record parity remains unmeasured",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

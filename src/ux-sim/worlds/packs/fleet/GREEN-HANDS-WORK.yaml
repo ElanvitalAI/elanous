@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GREEN-HANDS-WORK
+    module: src/ux-sim/sim-world/green-grid/GREEN-HANDS-WORK.ts

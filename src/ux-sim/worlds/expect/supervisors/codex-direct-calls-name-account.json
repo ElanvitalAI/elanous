@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODEX-DIRECT-CALLS-NAME-ACCOUNT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial evidence: remote availability checks do not rotate accounts; direct launch guards remain."
+    }
+  }
+}

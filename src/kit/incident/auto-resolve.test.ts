@@ -60,6 +60,22 @@ describe('INCIDENT-CASE-RESOLVE-VERB auto-resolve', () => {
     expect(closed.history.at(-1)).toMatchObject({ by: 'incident:auto-resolve', why: 'auto-resolve kpi-recovered: run-doctor KPI back in range' });
   });
 
+  test('resident recovery requires every fresh, measured row', () => {
+    const w = world();
+    const home = join(w.stateRoot, 'loop-agents', 'sample'); mkdirSync(home, { recursive: true });
+    const path = join(home, 'elan-incident-readings.json');
+    const write = (rows: unknown, stamp = at(2).toISOString()) => writeFileSync(path, JSON.stringify({ at: stamp, maxAgeMin: 10, rows }));
+    const row = (value: number | null, stamp = at(2).toISOString()) => ({ dir: 'at_least', target: 2, reading: value === null ? null : { kind: 'value', value }, observedAt: stamp });
+    const live = liveAutoResolveFacts(w.stateRoot, { now: () => at(3) });
+    write([row(2), row(3)]); expect(live.kpiOk('sample', at(0).getTime())).toBe(true);
+    write([row(2), row(1)]); expect(live.kpiOk('sample', at(0).getTime())).toBe(false);
+    write([row(2), row(null)]); expect(live.kpiOk('sample', at(0).getTime())).toBeNull();
+    write([]); expect(live.kpiOk('sample', at(0).getTime())).toBeNull();
+    write([row(2, at(0).toISOString())]); expect(live.kpiOk('sample', at(0).getTime())).toBeNull();
+    write([row(2)], at(-20).toISOString()); expect(live.kpiOk('sample', at(0).getTime())).toBeNull();
+    writeFileSync(path, '{broken'); expect(live.kpiOk('sample', at(0).getTime())).toBeNull();
+  });
+
   test('a backlog sweeps BEFORE the tick climbs — the closed causes send no ladder mail', () => {
     const w = world(); seed(w); w.sent.length = 0;
     const t = tick(w, at(61)); // every P1 clock (60 min) expired

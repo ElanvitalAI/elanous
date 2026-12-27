@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DECIDED-FAILURE-REACHES-A-HAND
+    module: src/ux-sim/sim-world/supervisors/decided-failure-reaches-a-hand.ts

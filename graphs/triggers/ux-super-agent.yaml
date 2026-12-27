@@ -1,16 +1,22 @@
 # The agent package owns wake, failure, and scope. This shim runs one coordinator tick.
-graph_id: ux-super-agent
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: ux-super-agent
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
 loop:
   from_agent: ux-super-agent
-entry_node: tick
-terminal_nodes: [done, failed]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:ux-super-agent-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

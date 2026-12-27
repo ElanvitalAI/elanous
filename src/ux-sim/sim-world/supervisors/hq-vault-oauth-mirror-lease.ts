@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { parse } from 'yaml';
 import { registerSecretLeaseCommands } from '../../../cli/secret-lease-cli.js';
 import { registerSecretOauthLeaseCommands } from '../../../cli/secret-oauth-lease-cli.js';
 import { CODEX_LEASE_OWNER_REFRESH_BELOW_MS, CODEX_LEASE_REMOTE_DIR, type CodexLeaseDeps } from '../../../secret/codex-lease.js';
@@ -118,7 +119,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
         assert.ok(!value.includes(refreshToken), 'refresh canary escaped the owner store');
       }
 
-      const graph = parse(readFileSync(new URL('../../../../graphs/ops/codex-mirror-ops.yaml', import.meta.url), 'utf8'));
+      const graph = readGraphFile(fileURLToPath(new URL('../../../../graphs/ops/codex-mirror-ops.yaml', import.meta.url)));
       const commands = new Map<string, string>(graph.nodes.map(
         (node: { node_id: string; input?: { run?: string } }) => [node.node_id, node.input?.run ?? ''],
       ));

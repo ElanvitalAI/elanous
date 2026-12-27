@@ -11,19 +11,25 @@ test('empty queue has no chip row', async () => {
   await act(async () => { tree.unmount(); });
 });
 
-test('chips number and truncate text to 20 characters; individual and all removal callbacks', async () => {
-  const removed: number[] = [];
-  let cleared = 0;
+test('while an answer is written one row says so, counts what waits and stops it; the list opens over the conversation', async () => {
+  const did: unknown[] = [];
+  const queue = [{ id: 10, text: 'a long next message that is shown whole in the list' }, { id: 11, text: 'next' }];
   let tree!: ReactTestRenderer;
-  await act(async () => { tree = create(<ChatQueueChips queue={[{ id: 10, text: 'abcdefghijklmnopqrstuvwxyz' }, { id: 11, text: 'next' }]} onRemove={(id) => removed.push(id)} onClear={() => cleared++} />); });
-  const buttons = tree.root.findAllByType('button');
-  expect(tree.root.findAllByType('span').map((span) => span.props.title).filter(Boolean)).toEqual(['abcdefghijklmnopqrstuvwxyz', 'next']);
-  const label = tree.root.findAllByType('span').find((span) => span.props.title === 'abcdefghijklmnopqrstuvwxyz')!;
-  expect(label.props.children).toEqual([1, ' · ', 'abcdefghijklmnopqrst']);
-  buttons[1]!.props.onClick();
-  buttons[2]!.props.onClick();
-  expect(removed).toEqual([11]);
-  expect(cleared).toBe(1);
+  const show = (open: boolean) => <ChatQueueChips queue={queue} turn={{ onStop: () => did.push('stop') }} open={open} onToggle={() => did.push('list')}
+    onRemove={(id) => did.push(id)} onClear={() => did.push('all')} />;
+  await act(async () => { tree = create(show(false)); });
+  const press = (label: string) => tree.root.findAllByType('button').find((button) => button.children.join('') === label)!.props.onClick();
+  expect(tree.root.findAllByProps({ 'data-elanous-chat-row': '' })).toHaveLength(1);
+  expect(JSON.stringify(tree.toJSON())).toContain('Writing the answer');
+  expect(tree.root.findAllByType('li')).toEqual([]);
+  press('Up next 2'); press('Stop');
+  await act(async () => { tree.update(show(true)); });
+  expect(tree.root.findAllByType('li').map((row) => row.findByType('span').children.join(''))).toEqual(['1. a long next message that is shown whole in the list', '2. next']);
+  // The whole text, over as many lines as it needs.
+  expect(tree.root.findAllByType('li').some((row) => row.findByType('span').props.className.includes('truncate'))).toBe(false);
+  tree.root.findByProps({ 'aria-label': 'Remove 2' }).props.onClick();
+  press('Remove all');
+  expect(did).toEqual(['list', 'stop', 11, 'all']);
   await act(async () => { tree.unmount(); });
 });
 

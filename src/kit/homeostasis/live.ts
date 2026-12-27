@@ -1,3 +1,4 @@
+import { stateDirSourceForChild } from '../../agent/identity-env.js';
 import { recordFileWatcherMemory } from './file-watcher-alert.js';
 import { parseFileWatcherMemory } from './file-watcher-memory.js';
 import { HOME_DISK_DF, homeDisk } from '../host-disk.js';
@@ -9,7 +10,7 @@ import { ceoNotifyFloor, classifyCeoNotice, reconcileNotifyLiveness } from '../.
 // rows and lessons. Nothing here decides — judge.ts / inner.ts / outer.ts / playbook.ts do.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { liveInstallProbe } from '../serve-upgrade-watch/index.js';
@@ -41,25 +42,38 @@ export function currentElnBin(packageRoot: string = REPO): string {
 export const elnArgv = (argv: readonly string[]): string[] => [process.execPath, currentElnBin(REPO), ...argv];
 const fill = (s: string, id: string) => s.replaceAll('{id}', id);
 
+const PULSE_OWN_END_SEC = 10; // not-policy: TERM, the grace and one ledger line
 /** Spawn a product door detached (the watchdog never waits on a tick). */
 /** `capSec` (HOMEOSTASIS-RETICK-CAP · OP 12-09 20:2x KST): a run cap for a door that is one bounded run (a tick) — the same cap the
  *  trigger registry gives that agent's run. Past it the run gets SIGTERM (the CLI watchdog then stops its whole group). The inner
  *  re-tick had none: 12-09 a train-manager tick spawned here ran 89 min holding the tick lock. Omit for a long-lived door (the
  *  inner sidecar itself). */
-export function spawnDoor(argv: readonly string[], stateRoot: string, tag: string, capSec?: number): { ok: boolean; line: string } {
+export function spawnDoor(argv: readonly string[], stateRoot: string, tag: string, capSec?: number, command: typeof elnArgv = elnArgv): { ok: boolean; line: string } {
   try {
+    const guardianPulse = argv[0] === 'loop' && argv[1] === 'guardian' && argv[2] === 'pulse';
+    if (guardianPulse) {
+      const { pulseHome, pulseRunMaxSec } = require('../guardian-pulse/pulse-turn.js') as typeof import('../guardian-pulse/pulse-turn.js');
+      const { readHeldTick } = require('../tick-lock/locked-tick.js') as typeof import('../tick-lock/locked-tick.js');
+      capSec = pulseRunMaxSec(stateRoot);
+      const holder = readHeldTick(pulseHome(stateRoot), Date.now());
+      if (holder && Date.now() - Date.parse(holder.startedAt) < capSec * 1000) return { ok: true, line: `guardian pulse already running · pid ${holder.pid} · since ${holder.startedAt}` };
+    }
     const log = join(homeoRoot(stateRoot), 'doors', `${tag}.log`); mkdirSync(join(homeoRoot(stateRoot), 'doors'), { recursive: true });
     const fd = openSync(log, 'a');
-    const eln = elnArgv(argv);
-    const capped = capSec !== undefined && Number.isFinite(capSec) && capSec > 0;
+    const eln = command(argv);
+    const cap = capSec !== undefined && Number.isFinite(capSec) && capSec > 0 ? Math.ceil(capSec) : 0, capped = cap > 0;
+    // A pulse ends itself at its limit and writes down where it was: this timer comes a little later.
+    const after = guardianPulse ? cap + PULSE_OWN_END_SEC : cap;
     // sh: run · a sleeper that TERMs it at the cap · the run's own exit code
     const [cmd, ...args] = capped
-      ? ['/bin/sh', '-c', `"$@" & p=$!; ( sleep ${Math.ceil(capSec)}; kill -TERM "$p" 2>/dev/null ) & w=$!; wait "$p"; c=$?; kill "$w" 2>/dev/null; exit $c`, 'door', ...eln]
+      ? ['/bin/sh', '-c', `"$@" & p=$!; ( trap 'kill "$s" 2>/dev/null' TERM; sleep ${after} & s=$!; wait "$s" || exit; echo 'door timed out' >&2; kill -TERM "$p" 2>/dev/null ) & w=$!; wait "$p"; c=$?; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; if [ "$c" != 0 ]; then echo "door failed: exit $c" >&2; fi; exit $c`, 'door', ...eln]
       : eln;
     let c: ReturnType<typeof spawn>;
-    try { c = spawn(cmd!, args, { detached: true, stdio: ['ignore', fd, fd], env: process.env }); } finally { closeSync(fd); } // the child holds its own copy
+    try { c = spawn(cmd!, args, { detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, ELANOUS_STATE_DIR: stateRoot, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(stateRoot) } }); } finally { closeSync(fd); } // the child holds its own copy
+    c.on('error', e => { try { appendFileSync(log, `door failed: ${e.message}\n`); } catch { /* no writable log */ } });
+    c.on('exit', (code, signal) => { if (code !== 0) try { appendFileSync(log, `door failed: ${signal ?? `exit ${code}`}\n`); } catch { /* no writable log */ } });
     c.unref();
-    return { ok: true, line: `spawned pid ${c.pid} · eln ${argv.join(' ')}${capped ? ` · cap ${Math.ceil(capSec)}s` : ''}` };
+    return { ok: true, line: `spawned pid ${c.pid} · eln ${argv.join(' ')}${capped ? ` · cap ${cap}s` : ''}` };
   } catch (e) { return { ok: false, line: e instanceof Error ? e.message : String(e) }; }
 }
 
@@ -365,7 +379,10 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
     restart(agent) {
       const { spec } = loadAgentHomeostasis(agent);
       if (!spec) return { ok: false, line: `${agent}: no homeostasis contract (no sanctioned restart door)` };
-      return spawnDoor(spec.doors.restart.map(x => x.replaceAll('{id}', agent)), stateRoot, `${agent}-restart`);
+      const argv = spec.doors.restart.map(x => x.replaceAll('{id}', agent));
+      const cap = agent === 'guardian' && argv[0] === 'loop' && argv[1] === 'guardian' && argv[2] === 'pulse'
+        ? (require('../guardian-pulse/pulse-turn.js') as typeof import('../guardian-pulse/pulse-turn.js')).pulseRunMaxSec(stateRoot) : undefined;
+      return spawnDoor(argv, stateRoot, `${agent}-restart`, cap);
     },
     measure(agent) {
       const { spec } = loadAgentHomeostasis(agent);
@@ -445,7 +462,7 @@ export function runDutyPlaybook(agent: string, dutyId: string, by: string, degra
 }
 
 // ── outer ports ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-export function outerPorts(stateRoot = liveStateRoot(), policy: KitPolicy): OuterPorts {
+export function outerPorts(stateRoot = liveStateRoot(), policy: KitPolicy, doorSpawn: typeof spawnDoor = spawnDoor): OuterPorts {
   const ladderPath = join(homeoRoot(stateRoot), 'ladder.json');
   const dutyStatePath = join(homeoRoot(stateRoot), 'outer-duties.json');
   const specs = new Map<string, HomeostasisSpec | null>();
@@ -485,7 +502,9 @@ export function outerPorts(stateRoot = liveStateRoot(), policy: KitPolicy): Oute
         else inc.raise(io, { key: row.key, owner: row.owner, severity: 'P1', detail: row.detail, by: 'HOMEOSTASIS', ...(row.antigen ? { extra: { antigen: row.antigen } } : {}) }, new Date());
       } catch { /* incident ledger write is best-effort */ }
     },
-    door: argv => spawnDoor(argv, stateRoot, 'outer'),
+    door: argv => doorSpawn(argv, stateRoot, 'outer', argv[0] === 'loop' && argv[1] === 'guardian' && argv[2] === 'pulse'
+      ? (require('../guardian-pulse/pulse-turn.js') as typeof import('../guardian-pulse/pulse-turn.js')).pulseRunMaxSec(stateRoot)
+      : undefined),
     readLadder: () => readJson<Record<string, LadderState>>(ladderPath) ?? {},
     writeLadder: s => writeJsonAtomic(ladderPath, s),
     acquire: (key, holder, ttl) => acquireLease(leaseDir(stateRoot), key, holder, ttl, new Date()),

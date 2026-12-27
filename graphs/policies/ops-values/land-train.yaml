@@ -1,7 +1,12 @@
 keys:
-  land-train.yaml#urgent_first.on: { type: int, min: 0, max: 1, owner: LAND }
-  land-train.yaml#urgent_first.board_within_min: { type: int, min: 1, max: 1440, owner: LAND }
-  land-train.yaml#urgent_first.compare_min: { type: int, min: 1, max: 1440, owner: LAND }
-  land-train.yaml#system_lands.warn_left_pct: { type: int, min: 0, max: 100, owner: LAND }
-  land-train.yaml#intake.resolve.parts: { type: int, min: 1, max: 6, owner: LAND }
-  land-train.yaml#freshness.gained_wait_min: { type: int, min: 0, max: 60, owner: LAND }
+  land-train.yaml#freshness.big_green_lands: { type: int, min: 0, max: 1, owner: LAND, reach: headquarters }
+  land-train.yaml#proof_only.on: { type: int, min: 0, max: 1, owner: LAND, reach: headquarters }
+  land-train.yaml#merge_bundle: { type: int, min: 0, max: 10, owner: LAND, reach: headquarters }
+  land-train.yaml#merge_rides: { type: int, min: 1, max: 3, owner: LAND, reach: headquarters }
+  land-train.yaml#merge_spacing_sec: { type: int, min: 0, max: 3600, owner: LAND, reach: headquarters }
+  land-train.yaml#urgent_first.on: { type: int, min: 0, max: 1, owner: LAND, reach: headquarters }
+  land-train.yaml#urgent_first.board_within_min: { type: int, min: 1, max: 1440, owner: LAND, reach: headquarters }
+  land-train.yaml#urgent_first.compare_min: { type: int, min: 1, max: 1440, owner: LAND, reach: headquarters }
+  land-train.yaml#system_lands.warn_left_pct: { type: int, min: 0, max: 100, owner: LAND, reach: headquarters }
+  land-train.yaml#intake.resolve.parts: { type: int, min: 1, max: 6, owner: LAND, reach: headquarters }
+  land-train.yaml#freshness.gained_wait_min: { type: int, min: 0, max: 60, owner: LAND, reach: headquarters }

@@ -434,7 +434,7 @@ export function createSeatMailArrivalWatcher(
       const decision = isDecisionMail(mapped.message) || firstClassOfMail(mapped.message) !== null;
       if (!decision && ordinaryQueued >= room) { adapter.release('notice', [id]); continue; }
       parked.delete(id);
-      const item = producers.seatMessageArrived(mapped.message);
+      const item = producers.seatMessageArrived(mapped.message, { retry: true });
       if (item === null) continue; // the same msgId is already queued
       noticeMessages.set(item.id, mapped);
       queued += 1;

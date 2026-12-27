@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { readLedger } from '../../kit/fleet-conductor/graph-nodes.js';
 import { loadPipelineCheckPolicy } from '../../kit/pipeline-check/index.js';
-import { closeFailure, failures, submitFailure } from '../../kit/failure-inbox/index.js';
+import { closeMainBuildFixed, failures, submitFailure } from '../../kit/failure-inbox/index.js';
 
 /**
  * BROKEN-MAIN-GETS-A-GOAL — main itself is broken in a way that is not one red test: its web screen or its desktop program does not build.
@@ -10,7 +10,7 @@ import { closeFailure, failures, submitFailure } from '../../kit/failure-inbox/i
  * On 12-23 23:54 the web build broke and was reported 43 times in 45 minutes. Its record waited for the sweep of the inbox behind 1,877
  * others, so nobody was sent and a person found it by chance.
  */
-export type BrokenMain = 'web-build' | 'desktop-build';
+export type BrokenMain = 'web-build' | 'desktop-build' | 'start-build';
 export interface BrokenMainReport {
   what: BrokenMain;
   /** One sentence that stays the same from report to report. Times and counts belong in `evidence`. */ line: string;
@@ -31,5 +31,5 @@ export async function reportBrokenMain(root: string, r: BrokenMainReport, now: n
 
 /** Main is measured well again: the record closes, and a goal that has not started is taken back. */
 export async function brokenMainFixed(root: string, what: BrokenMain, receipt: string, now: number): Promise<void> {
-  for (const row of failures(root)) if (row.closed === undefined && row.ref === refOf(what)) await closeFailure(row.id, 'test green ' + receipt, root, now);
+  for (const row of failures(root)) if (row.closed === undefined && row.ref === refOf(what)) await closeMainBuildFixed(row.id, receipt, root, now);
 }

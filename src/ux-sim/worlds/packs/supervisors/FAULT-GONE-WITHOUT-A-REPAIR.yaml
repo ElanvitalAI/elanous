@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FAULT-GONE-WITHOUT-A-REPAIR, module: src/ux-sim/sim-world/supervisors/FAULT-GONE-WITHOUT-A-REPAIR.ts }

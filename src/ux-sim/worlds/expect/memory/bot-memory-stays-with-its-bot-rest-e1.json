@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/BOT-MEMORY-STAYS-WITH-ITS-BOT-REST-E1": {
+      "expect": "green",
+      "greenSince": "BOT-MEMORY-STAYS-WITH-ITS-BOT-REST-E1",
+      "reason": "Independent concurrent writers retain both bot notes once, without changing prior bot memory behavior. Two independent bot turns preserve both notes and the original bot memory contract."
+    }
+  }
+}

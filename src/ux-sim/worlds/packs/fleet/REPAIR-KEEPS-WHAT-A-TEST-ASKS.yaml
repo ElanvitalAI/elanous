@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REPAIR-KEEPS-WHAT-A-TEST-ASKS
+    module: src/ux-sim/sim-world/fleet/REPAIR-KEEPS-WHAT-A-TEST-ASKS.ts

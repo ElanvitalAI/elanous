@@ -1,5 +1,6 @@
 // DSP-RENAME (대표 12-01 10:5x «HAND-STEWARD 도 바로 처분») — the assigner's id is `dsp` everywhere: one package, one ticker, one state
 // home, and the old name only as a mail-door alias that old rows read through. Expected values are literals (rule 11).
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -44,7 +45,7 @@ describe('one package · one ticker', () => {
       .toEqual(['dsp', 'dsp|../../graphs/loop-agents/dsp/agent.yaml|../../graphs/triggers/dsp-agent.yaml']);
     // exactly one shim in the tree ticks this body
     const shims = readdirSync(join(REPO, 'graphs/triggers')).filter(f => f.endsWith('.yaml') && f !== 'recipes.yaml')
-      .filter(f => { const j = parse(readFileSync(join(REPO, 'graphs/triggers', f), 'utf8')) as { loop?: { from_agent?: string } } | null; return j?.loop?.from_agent === 'dsp' || j?.loop?.from_agent === 'hand-steward'; });
+      .filter(f => { const j = readGraphFile(join(REPO, 'graphs/triggers', f)) as { loop?: { from_agent?: string } } | null; return j?.loop?.from_agent === 'dsp' || j?.loop?.from_agent === 'hand-steward'; });
     expect(shims).toEqual(['dsp-agent.yaml']);
   });
 

@@ -9,3 +9,5 @@ scenarios:
     module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-STOP-ALL-LATCH-PROOF.ts
   - id: OFFICE-STOP-ALL-LATCH-REPAIR
     module: src/ux-sim/sim-world/desktop/OFFICE-STOP-ALL-LATCH-REPAIR.ts
+  - id: OFFICE-RUN-IS-KNOWN-TO-THE-STOP
+    module: src/ux-sim/sim-world/desktop/OFFICE-RUN-IS-KNOWN-TO-THE-STOP.ts

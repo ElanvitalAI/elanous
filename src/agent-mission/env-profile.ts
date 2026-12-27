@@ -17,6 +17,7 @@ export interface EnvProfileDeps {
   which?: (name: string) => boolean;
   exec?: (command: string, args: string[]) => { status: number | null; stdout: string };
   env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
 }
 
 const defaultExec: NonNullable<EnvProfileDeps['exec']> = (command, args) => {
@@ -24,12 +25,14 @@ const defaultExec: NonNullable<EnvProfileDeps['exec']> = (command, args) => {
   return { status: result.status, stdout: result.stdout ?? '' };
 };
 
-const defaultWhich: NonNullable<EnvProfileDeps['which']> = (name) =>
-  spawnSync('which', [name], { stdio: 'ignore', timeout: 3_000 }).status === 0;
+function systemWhich(name: string, platform: NodeJS.Platform): boolean {
+  return spawnSync(platform === 'win32' ? 'where.exe' : 'which', [name], { stdio: 'ignore', timeout: 3_000 }).status === 0;
+}
 
 /** Collects a bounded, non-secret snapshot; no credential value is read or returned. */
 export function collectEnvProfile(deps: EnvProfileDeps = {}): EnvProfile {
-  const which = deps.which ?? defaultWhich;
+  const platform = deps.platform ?? process.platform;
+  const which = deps.which ?? ((name: string) => systemWhich(name, platform));
   const exec = deps.exec ?? defaultExec;
   const env = deps.env ?? process.env;
   const available = (name: string): boolean => {
@@ -57,7 +60,7 @@ export function collectEnvProfile(deps: EnvProfileDeps = {}): EnvProfile {
     ? Number(diskFields[3]) : NaN;
 
   return {
-    os: process.platform,
+    os: platform,
     shell: env.SHELL ?? null,
     packageManagers,
     tools,

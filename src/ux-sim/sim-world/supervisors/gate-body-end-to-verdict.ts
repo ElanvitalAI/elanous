@@ -55,6 +55,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('verdict.edge', { infra: infra.kpi.body_end_to_verdict_min, unread: unread.kpi.body_end_to_verdict_min, held: unread.verdict.row.held });
       if (infra.kpi.body_end_to_verdict_min !== null || unread.kpi.body_end_to_verdict_min !== null || unread.verdict.row.held !== null || unread.verdict.results.length !== 0)
         return { ok: false, reason: 'infra or unread treated as measured', diff: JSON.stringify({ infra: infra.verdict, unread: unread.verdict }) };
+      const doneRoot = join(ctx.universeRoot, 'done');
+      const doneStore = liveDeskStore(doneRoot);
+      const { job: doneJob } = submit(doneStore, kinds, { kind: 'pregate-light', by: 'sim', params: { pr: '1000', head: 'c'.repeat(40) } }, start);
+      doneStore.write({ ...doneJob, status: 'done', endedAt: new Date(start + 5 * 60_000).toISOString(), result: { rc: 0 } });
+      const measured = (await tick({ stateRoot: doneRoot, nowMs: start + 5 * 60_000 })).summary as any;
+      ctx.recorder.event('verdict.measured', { bodyEndToVerdictMin: measured.kpi?.body_end_to_verdict_min, verdict: measured.verdict });
+      if (measured.kpi?.body_end_to_verdict_min !== 5 || measured.verdict?.results?.length !== 0)
+        return { ok: false, reason: `expected body_end_to_verdict_min to be 5 with 0 steps (observed ${measured.kpi?.body_end_to_verdict_min}, results ${measured.verdict?.results?.length})`, diff: JSON.stringify({ kpi: measured.kpi, verdict: measured.verdict }) };
       return { ok: true };
     } finally {
       if (oldState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = oldState;

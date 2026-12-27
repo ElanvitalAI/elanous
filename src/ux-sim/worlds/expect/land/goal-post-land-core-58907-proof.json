@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-58907-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The real catch tick dispatches the fleet canary recovery command and retains the recovery episode."
+    }
+  }
+}

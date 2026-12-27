@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-FAIL-RATE-CAPACITY": {
+      "expect": "green",
+      "greenSince": "2026-12-26 REVIEW-FAIL-RATE-CAPACITY",
+      "reason": "The real review ledger and stage-capacity fold measure terra's 60% one-hour failure mix, route the next review to another reviewer, keep four-sample rates unknown, and emit one review-stage council row while the liaison-map primary KPI remains actionable."
+    }
+  }
+}

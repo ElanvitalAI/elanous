@@ -21,7 +21,7 @@
 version: 1
 
 # The coordinator(s) this steward serves.
-recipients: [OP]
+recipients: [OP, TC]
 
 # BLOCK-AUTO-ANSWER ① — system senders (loop units · graph doors) are trusted at the seat-mail frame. The set is DERIVED from
 # their declarations (src/kit/mail-route/system-senders.ts) — these are the dirs to read, never names:

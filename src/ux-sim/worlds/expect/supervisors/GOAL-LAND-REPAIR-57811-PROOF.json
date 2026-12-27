@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57811-PROOF": {
+      "expect": "green",
+      "reason": "The repaired provenance scene refuses main conflicts and pregate red, then lands the repaired head exactly once on a green same-head receipt.",
+      "greenSince": "LAND-REPAIR-57811"
+    }
+  }
+}

@@ -8,7 +8,7 @@ import { studioMcpPolicy, type Gen3dQuality, type Gen3dRefusal, type SeatJobSpec
 const SEAT_ENDED_CODES = new Set(['unknown-seat', 'seat-revoked', 'grant-revoked', 'grant-expired', 'not-yet-open']);
 const RECOVER_REFUSALS = new Set([
   'no-credit', 'seat-ended', 'engine-unavailable', 'not-found',
-  'recover-pending', 'recover-expired', 'recover-exhausted', 'recover-unsupported', 'run-failed',
+  'recover-pending', 'recover-expired', 'recover-exhausted', 'recover-unsupported', 'recover-failed', 'run-failed',
 ]);
 
 export type SeatGen3dRunnerResult =
@@ -156,7 +156,7 @@ export function createSeatGen3dRunner(options: SeatGen3dRunnerOptions): SeatGen3
           ? 'recover-pending'
           : SEAT_ENDED_CODES.has(result.refusal)
             ? 'seat-ended'
-            : RECOVER_REFUSALS.has(result.refusal)
+            : RECOVER_REFUSALS.has(result.refusal) || /^recover-[a-z0-9-]+$/.test(result.refusal)
               ? result.refusal
               : 'engine-unavailable';
         if (refused !== 'not-found') break;
@@ -211,7 +211,8 @@ export function createSeatGen3dRunner(options: SeatGen3dRunnerOptions): SeatGen3
         const safeId = typeof result.requestId === 'string' && requestIdPattern.test(result.requestId)
           ? result.requestId
           : undefined;
-        refused = { refused: result.refusal, ...(safeId ? { request_id: safeId } : {}) };
+        // Keep trying pre-hold alternatives, but distinguish spent class credit from a missing seat.
+        refused = { refused: result.creditExhausted ? 'seat-ended' : result.refusal, ...(safeId ? { request_id: safeId } : {}) };
         if (!isPreHoldCreditRefusal(result)) return refused;
       }
       return refused;

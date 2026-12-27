@@ -164,6 +164,9 @@ const MODIFIER_CODES = new Set([16, 17, 18, 20, 21, 25, 91, 92, 93, 224]);
  *                       navigation keys there are real keys (Enter/arrow after 「한」 must not be lost).
  */
 export function imeKeyDisposition(e: ImeKeyInput, composing: boolean): 'ime' | 'commit-then-key' | 'key' {
+  // macOS 2-Set can report the first jamo as an ordinary keydown rather than 229.
+  // Even with Alt held, the IME owns Hangul text; Ctrl and Command remain shortcuts.
+  if (!e.ctrlKey && !e.metaKey && /^[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7ff]$/.test(e.key)) return 'ime';
   if (composing || e.isComposing) {
     if (e.keyCode === 229 || MODIFIER_CODES.has(e.keyCode) || MODIFIER_KEYS.has(e.key)) return 'ime';
     if (!composing) return 'ime';
@@ -172,6 +175,21 @@ export function imeKeyDisposition(e: ImeKeyInput, composing: boolean): 'ime' | '
   }
   if (e.keyCode === 229) return IME_PASS_KEYS.has(e.key) ? 'key' : 'ime';
   return 'key';
+}
+
+/**
+ * What the shell must receive when the typed field went from `before` to `after`: one DEL per character that went away,
+ * then the new ones. An iPad's on-screen Korean keyboard sends no composition events — it rewrites the letter before the
+ * cursor (ㅎ → 하 → 한), so only the difference says what was typed.
+ */
+export function typedDelta(before: string, after: string): string {
+  // macOS and iPadOS turn two spaces into «. » in any field that keeps its text. In a shell two spaces are two spaces.
+  if (before.endsWith(' ') && after === `${before.slice(0, -1)}. `) return ' ';
+  if (before.endsWith('  ') && after === `${before.slice(0, -2)}. `) return '';
+  const a = [...before], b = [...after];
+  let same = 0;
+  while (same < a.length && same < b.length && a[same] === b[same]) same += 1;
+  return '\x7f'.repeat(a.length - same) + b.slice(same).join('');
 }
 
 /** Terminal columns one character takes: 2 for Hangul (syllables and jamo), CJK, full-width forms and emoji. */
@@ -209,3 +227,14 @@ export function encodeMouse(kind: MouseReportKind, button: number, col: number, 
   const ch = (n: number) => String.fromCharCode(Math.min(n, 223) + 32);
   return `\x1b[M${ch(legacy)}${ch(x)}${ch(y)}`;
 }
+
+/** Keep the native field available for IME rewrites through a short typing pause. */
+export const IME_RETAIN_MS = 1000;
+
+/** iPadOS rewrites two spaces in two steps: «a » → «a.», then «a. ». The first step alone says nothing yet: wait for the
+ *  second, which `typedDelta` reads as the second space. */
+export const halfOfAStop = (inputType: string, before: string, after: string): boolean =>
+  inputType === 'insertReplacementText' && before.endsWith(' ') && after === `${before.slice(0, -1)}.`;
+
+/** Safari writes the second of two spaces as a no-break space (U+00A0). To a shell that is a letter, not a space. */
+export const plainSpaces = (typed: string): string => typed.replace(/\u00a0/g, ' ');

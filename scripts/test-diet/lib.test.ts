@@ -8,6 +8,8 @@ import { record } from './node.js';
 import { CardStore } from '../../src/task-cards/card-store.js';
 import { GATE_NIGHTLY_AUDITS } from '../release-loop/gate-nightly-audits.js';
 import { parse as parseYaml } from 'yaml';
+import { weaveFromOldForm } from '../../src/graph-v2/from-old-form.js';
+import { graphDocument, isWeave, oldFormText, readGraphFile } from '../../src/graph-v2/graph-document.js';
 import { runGraph } from '../../src/graph-runner/runner.js';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
@@ -204,15 +206,25 @@ describe('ledger and card draft', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
   test('nightly audit graph connects audit to record with the shared command recipes', () => {
-    const graph = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/test-diet/nightly-audit.yaml'), 'utf8')) as {
+    const nightlyPath = join(import.meta.dir, '../../graphs/test-diet/nightly-audit.yaml');
+    const source = readFileSync(nightlyPath, 'utf8');
+    const weaveSource = isWeave(parseYaml(source)) ? source : weaveFromOldForm(source).text;
+    const oldSource = oldFormText(source, nightlyPath);
+    const forms = [
+      readGraphFile(nightlyPath),
+      graphDocument(oldSource, nightlyPath, { justToShow: true }),
+      graphDocument(weaveSource, nightlyPath, { justToShow: true }),
+    ] as Array<{
       entry_node: string; nodes: Array<{ node_id: string; recipe?: string }>;
       edges: Array<{ from: string; map: Record<string, string> }>;
-    };
+    }>;
     const recipes = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/test-diet/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
-    expect(graph.entry_node).toBe('audit');
-    expect(graph.nodes.find((node) => node.node_id === 'audit')?.recipe).toBe('cmd:audit');
-    expect(graph.nodes.find((node) => node.node_id === 'record')?.recipe).toBe('cmd:record');
-    expect(graph.edges.find((edge) => edge.from === 'audit')?.map).toEqual({ ok: 'record', fail: 'record', error: 'record' });
+    for (const graph of forms) {
+      expect(graph.entry_node).toBe('audit');
+      expect(graph.nodes.find((node) => node.node_id === 'audit')?.recipe).toBe('cmd:audit');
+      expect(graph.nodes.find((node) => node.node_id === 'record')?.recipe).toBe('cmd:record');
+      expect(graph.edges.find((edge) => edge.from === 'audit')?.map).toEqual({ ok: 'record', fail: 'record', error: 'record' });
+    }
     expect(recipes.audit?.command).toBe('bun scripts/test-diet/node.ts audit');
     expect(recipes.record?.command).toBe('bun scripts/test-diet/node.ts record');
   });
@@ -272,7 +284,7 @@ describe('ledger and card draft', () => {
       writeFileSync(fixture, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$TEST_TIMED"\nif [ "$1" = "timeout" ]; then shift 3; fi\n"$@"\nrc=$?\necho '104857600 maximum resident set size' >&2\nexit "$rc"\n`);
       for (const path of [join(bin, 'ssh'), join(bin, 'git'), join(bin, 'bun'), fixture]) chmodSync(path, 0o700);
       const repo = join(import.meta.dir, '../..');
-      const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ELANOUS_GRAPH_CONTEXT: JSON.stringify({ input: {}, outputs: {} }),
+      const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ELANOUS_GRAPH_CONTEXT: JSON.stringify({ input: { remote: 'test-host' }, outputs: {} }),
         ELANOUS_STATE_DIR: root, TEST_CAPTURED: captured, TEST_TIME: fixture, TEST_EXECUTIONS: executions, TEST_TIMED: timed };
       const audit = spawnSync(process.execPath, [join(import.meta.dir, 'node.ts'), 'audit'], { cwd: repo, encoding: 'utf8', env });
       expect({ status: audit.status, stdout: audit.stdout, stderr: audit.stderr }).toMatchObject({ status: 0 });
@@ -337,7 +349,7 @@ describe('ledger and card draft', () => {
       writeFileSync(timed, '#!/bin/sh\nif [ "$1" = timeout ]; then shift 3; fi\n"$@"\nrc=$?\necho "104857600 maximum resident set size" >&2\nexit "$rc"\n');
       for (const path of [join(bin, 'ssh'), join(bin, 'git'), join(bin, 'bun'), timed]) chmodSync(path, 0o700);
       const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ELANOUS_STATE_DIR: root,
-        ELANOUS_GRAPH_CONTEXT: JSON.stringify({ input: {}, outputs: { pick: { files: ['test/sample.test.ts'] } } }), TEST_TIME: timed, TEST_EXECUTIONS: executions, TEST_SCRIPT: join(root, 'script'), TEST_BIN: bin };
+        ELANOUS_GRAPH_CONTEXT: JSON.stringify({ input: { remote: 'test-host' }, outputs: { pick: { files: ['test/sample.test.ts'] } } }), TEST_TIME: timed, TEST_EXECUTIONS: executions, TEST_SCRIPT: join(root, 'script'), TEST_BIN: bin };
       const run = (...args: string[]) => spawnSync(process.execPath, [join(import.meta.dir, 'node.ts'), 'measure', ...args], {
         cwd: join(import.meta.dir, '../..'), encoding: 'utf8', env,
       });
@@ -399,7 +411,7 @@ describe('ledger and card draft', () => {
       chmodSync(join(bin, 'ssh'), 0o700);
       const repo = join(import.meta.dir, '../..');
       const audit = spawnSync('bun', [join(import.meta.dir, 'node.ts'), 'audit'], {
-        cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ELANOUS_STATE_DIR: root, ELANOUS_GRAPH_CONTEXT: JSON.stringify({ input: {}, outputs: {} }) },
+        cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ELANOUS_STATE_DIR: root, ELANOUS_GRAPH_CONTEXT: JSON.stringify({ input: { remote: 'test-host' }, outputs: {} }) },
       });
       expect(audit.status).toBe(2);
       const output = JSON.parse(audit.stdout.trim()) as { outcome: string; summary: string; measurements: unknown[] };
@@ -426,7 +438,7 @@ describe('ledger and card draft', () => {
       chmodSync(join(bin, 'ssh'), 0o700);
       const repo = join(import.meta.dir, '../..');
       const audit = spawnSync('bun', [join(import.meta.dir, 'node.ts'), 'audit'], {
-        cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ELANOUS_GRAPH_CONTEXT: JSON.stringify({ input: {}, outputs: {} }) },
+        cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ELANOUS_GRAPH_CONTEXT: JSON.stringify({ input: { remote: 'test-host' }, outputs: {} }) },
       });
       expect(audit.status).toBe(2);
       const output = JSON.parse(audit.stdout.trim()) as { outcome: string; measurements: Array<{ file: string }>; remoteError: string };
@@ -470,7 +482,7 @@ describe('ledger and card draft', () => {
       chmodSync(join(bin, 'ssh'), 0o700);
       const repo = join(import.meta.dir, '../..');
       const audit = spawnSync('bun', [join(import.meta.dir, 'node.ts'), 'audit'], {
-        cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ELANOUS_GRAPH_CONTEXT: JSON.stringify({ input: {}, outputs: {} }) },
+        cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ELANOUS_GRAPH_CONTEXT: JSON.stringify({ input: { remote: 'test-host' }, outputs: {} }) },
       });
       expect(audit.status).toBe(2);
       const output = JSON.parse(audit.stdout.trim()) as { outcome: string; remoteError: string; measurements: unknown[] };

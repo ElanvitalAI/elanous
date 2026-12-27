@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COS-NOREPLY-ECHO-TO-SENDER-PROOF": {
+      "expect": "green",
+      "reason": "COS reassigns unanswered alerts to alternate owners when TC is observe-only or HAND-CC ack fails, without echoing to OP, and ORG-SENSOR intake rows get SLA inspection.",
+      "greenSince": "COS-NOREPLY-ECHO-TO-SENDER"
+    }
+  }
+}

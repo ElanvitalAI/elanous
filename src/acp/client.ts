@@ -449,6 +449,16 @@ export function hostRuntimeLaunch(
 ): { command: string; args: string[] } {
   if (!spec.runOnHostRuntime || !binPath.includes(`node_modules`)) return { command: binPath, args: [...spec.args] };
   let entry: string;
+  if (binPath.endsWith('.cmd')) {
+    try {
+      const shim = readFileSync(binPath, 'ascii');
+      const target = /"%~dp0\.\.\\([^"\r\n]+)" %\*/i.exec(shim)?.[1];
+      if (target && !/(^|\\)\.\.(\\|$)/.test(target)) {
+        const script = resolve(dirname(binPath), '..', ...target.split('\\'));
+        if (/\.(c|m)?js$/.test(script)) return { command: runtime, args: [script, ...spec.args] };
+      }
+    } catch { /* Fall back to the original command. */ }
+  }
   try { entry = realpathSync(binPath); } catch { return { command: binPath, args: [...spec.args] }; }
   return /\.(c|m)?js$/.test(entry) ? { command: runtime, args: [entry, ...spec.args] } : { command: binPath, args: [...spec.args] };
 }
@@ -474,6 +484,19 @@ function isUnsupportedSteerMethodError(error: unknown): boolean {
 function isPeerRefusal(error: unknown): boolean {
   const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
   return typeof code === 'number' && Number.isInteger(code) && code < 0;
+}
+
+/** RELAY-READS-ONCE (12-25, HQ): each of 40 workers ran the vendor's status command every 15 minutes. It took 21 s in the middle under
+ *  load, over the 15 s we wait, so the answer was «unknown» and the command ignored SIGTERM and stayed. Signed in or not is one fact
+ *  per login: one run at a time, its answer used by every worker until the recheck time. A failed prompt asks anew. */
+const authReads = new Map<string, { at: number; running: boolean; state: Promise<AcpAuthState> }>();
+export function sharedAuth(key: string, ms: number, probe: () => Promise<AcpAuthState>, now: () => number = Date.now): Promise<AcpAuthState> {
+  const last = authReads.get(key);
+  if (last && (last.running || now() - last.at < ms)) return last.state;
+  const mine = { at: now(), running: true, state: probe() };
+  authReads.set(key, mine);
+  void mine.state.then(state => { mine.running = false; if (state === 'unknown') mine.at = -Infinity; }, () => { mine.running = false; mine.at = -Infinity; });
+  return mine.state;
 }
 
 export class AcpAgent {
@@ -732,7 +755,7 @@ export class AcpAgent {
       // ACP-V1-PEER-V2-SHIM — what a v1 peer needs to look v2: its effort suffixes and its own sign-in check.
       shim: {
         ...(this.spec.effortSuffixes ? { effortSuffixes: this.spec.effortSuffixes } : {}),
-        ...(this.spec.authStatus ? { authProbe: () => this.probeVendorAuth() } : {}),
+        ...(this.spec.authStatus ? { authProbe: (fresh?: boolean) => sharedAuth(`${this.resolveBinPath().path} ${JSON.stringify(this.env)}`, fresh ? 0 : this.spec.authStatus?.recheckMs ?? 0, () => this.probeVendorAuth()) } : {}),
         ...(this.spec.authStatus?.recheckMs !== undefined ? { authRecheckMs: this.spec.authStatus.recheckMs } : {}),
       },
       backendId: this.spec.id,
@@ -858,7 +881,8 @@ export class AcpAgent {
       const done = (state: AcpAuthState): void => { if (!settled) { settled = true; resolveState(state); } };
       try {
         const child = spawn(bin, [...check.args], { cwd: this.cwd, env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
-        const timer = setTimeout(() => { child.kill('SIGTERM'); done('unknown'); }, 15_000);
+        // why: the vendor's status command ignored SIGTERM and has no end of its own; nobody waits for this answer
+        const timer = setTimeout(() => { child.kill('SIGKILL'); done('unknown'); }, check.probeMs);
         (timer as { unref?: () => void }).unref?.();
         child.stdout.on('data', (c: Buffer) => { out += c.toString('utf8'); });
         child.stderr.on('data', (c: Buffer) => { out += c.toString('utf8'); });
@@ -1047,12 +1071,28 @@ export class AcpAgent {
     const q = alias.trim().toLowerCase();
     // A full model id names a display option too: `claude-sonnet-5-5` ↔ «Sonnet 5.5» (claude-agent-acp lists aliases with display names).
     const slug = (s: string): string => s.toLowerCase().replace(/^claude-/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const versionOf = (s: string): string | null => {
+      const cleaned = s.toLowerCase().replace(/-\d{8}(?=$|[^0-9])/g, '');
+      const m = cleaned.match(/(?:^|[-.\s])(\d+(?:[.-]\d+)?)(?=$|[-.\s[])/);
+      return m ? m[1]!.replace(/\./g, '-') : null;
+    };
+    const qVer = versionOf(q);
+    const versionMatches = (m: ModelInfo): boolean => {
+      if (!qVer) return true;
+      const idVer = versionOf(m.modelId);
+      const nameVer = versionOf(m.name);
+      if (idVer !== null && idVer !== qVer) return false;
+      if (nameVer !== null && nameVer !== qVer) return false;
+      return idVer === qVer || nameVer === qVer;
+    };
     const pick = state.availableModels.find((m) => m.modelId.toLowerCase() === q)
       ?? state.availableModels.find((m) => slug(m.name) === slug(q) || slug(m.modelId) === slug(q))
       ?? state.availableModels.find((m) =>
-        m.modelId.toLowerCase().includes(q) ||
-        m.name.toLowerCase() === q ||
-        m.name.toLowerCase().includes(q),
+        versionMatches(m) && (
+          m.modelId.toLowerCase().includes(q) ||
+          m.name.toLowerCase() === q ||
+          m.name.toLowerCase().includes(q)
+        ),
       );
     if (!pick) return null;
     if (pick.modelId === state.currentModelId) return pick; // already active
@@ -1369,6 +1409,7 @@ export interface ResolveAcpBinPathOpts {
   /** Review launches must not silently use an adapter from the working checkout. */
   readonly excludeWorkspaceCandidates?: boolean;
   readonly homedir?: string;
+  readonly platform?: NodeJS.Platform;
   readonly checkExecutable?: (path: string) => 'executable' | 'not-executable' | 'missing';
 }
 
@@ -1507,10 +1548,12 @@ export function resolveAcpBinPath(
     ? []
     : collectNodeModulesBinCandidates(fallbackRoots, spec.command);
 
+  const windows = (opts.platform ?? process.platform) === 'win32';
+  const withWindowsSuffix = (candidates: string[]) => windows ? candidates.flatMap(c => [c + '.cmd', c]) : candidates;
   const candidateGroups = [
-    { candidates: packageCandidates, status: 'installed-node-modules' },
+    { candidates: withWindowsSuffix(packageCandidates), status: 'installed-node-modules' },
     { candidates: extraCandidates, status: 'extra-candidate' },
-    { candidates: fallbackCandidates, status: 'installed-node-modules' },
+    { candidates: withWindowsSuffix(fallbackCandidates), status: 'installed-node-modules' },
   ] as const;
   for (const { candidates, status } of candidateGroups) {
     for (const candidate of candidates) {

@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { proposeGraphTemplatePromotion, rollbackGraphTemplatePromotion } from './graph-template-promotion.js';
 
-const currentSource = readFileSync(new URL('../../graphs/research-loop.yaml', import.meta.url), 'utf8');
+const shipped = join(import.meta.dir, '../../graphs/research-loop.yaml');
+const currentSource = oldFormText(readFileSync(shipped, 'utf8'), shipped);
 const candidateSource = currentSource.replace('version: 5', 'version: 6');
 const proposal = () => proposeGraphTemplatePromotion({ currentSource, candidateSource, reason: 'reviewed adaptation', evidenceRunIds: ['run-1', 'run-2'] });
 

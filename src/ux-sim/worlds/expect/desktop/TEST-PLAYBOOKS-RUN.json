@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TEST-PLAYBOOKS-RUN": {
+      "expect": "green",
+      "greenSince": "0.4.30",
+      "reason": "A real YAML recipe enters the checker and runner, writes a run folder, replays its immutable copy, and reports a missing driver as not-measured."
+    }
+  }
+}

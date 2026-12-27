@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDING-50656": {
+      "expect": "green",
+      "greenSince": "CORE-FINDING-50656",
+      "reason": "runState preserves multiline error provenance across intervening lines so GitHub/internal rate limits stay failed while genuine provider overloads stay overload."
+    }
+  }
+}

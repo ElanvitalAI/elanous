@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-RESOURCE-LEDGER-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CORE-FINDINGS-RESOURCE-LEDGER-REST-U1",
+      "reason": "The graph command compacts a mixed world ledger within budget while preserving its state."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57614-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The repaired wait line is reasoned, main conflicts and pregate red stay pinned, and repeated land ticks admit the repaired head once on a same-head green receipt."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-TRAIN-WAKES-NOBODY-2612251848-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/heal-fix-train-wakes-nobody-2612251848-rest-remaining.ts

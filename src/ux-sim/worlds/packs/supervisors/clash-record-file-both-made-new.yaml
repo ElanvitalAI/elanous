@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLASH-RECORD-FILE-BOTH-MADE-NEW
+    module: src/ux-sim/sim-world/supervisors/clash-record-file-both-made-new.ts

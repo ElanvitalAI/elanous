@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: PROMISE-KEPT-LAND-GUARD-ARCHIVE-DEPS
+    module: src/ux-sim/sim-world/land/promise-kept-land-guard-archive-deps.ts

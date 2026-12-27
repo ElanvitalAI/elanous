@@ -200,6 +200,16 @@ describe('telegram owner gate', () => {
   });
 });
 
+test('Telegram /stop reports when no office run is known', async () => {
+  const { bot, calls, turns } = setup([10], [message(1, 10, 10, '/stop')]);
+  const captured: string[] = [];
+  bot.captureNextText(10, undefined, text => captured.push(text ?? ''));
+  await bot.start();
+  expect(api(calls, 'sendMessage').map(row => row.text)).toEqual(['Nothing is running.']);
+  expect(turns).toEqual([]);
+  expect(captured).toEqual([]);
+});
+
 test('Telegram /stop bypasses capture and stops only the verified owner’s office run', async () => {
   const start = (id: number) => openOfficeRun(`telegram:${id}`, [{
     handle: String(id), async stopInputs() { return true; }, async cancelJobs() { return true; },

@@ -171,8 +171,9 @@ test('#21699 final patch touch does not prove the requested recovery', () => {
 });
 
 test('landing graph = the repair lane (one acting node · trigger registry) ⊕ the observation half (REPAIR-LANE 12-01)', () => {
-  const yaml = readFileSync(join(root, 'graphs/landing/landing-heal.yaml'), 'utf8');
-  const parsed = parseGraphTemplateYaml(yaml, 'landing-heal.yaml');
+  const file = join(root, 'graphs/landing/landing-heal.yaml');
+  const yaml = readFileSync(file, 'utf8');
+  const parsed = parseGraphTemplateYaml(yaml, 'landing-heal.yaml', file);
   expect(parsed.errors).toEqual([]);
   expect(parsed.template?.nodes.map((node) => [node.nodeId, node.kind])).toEqual([
     ['repair', 'agent'], ['collect', 'observe'], ['must-fix-match', 'judge'], ['verify-needed', 'observe'], ['clean-checkout', 'observe'], ['report', 'observe'], ['done', 'gate'], ['failed', 'gate'],

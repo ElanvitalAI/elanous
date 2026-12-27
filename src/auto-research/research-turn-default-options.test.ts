@@ -15,6 +15,9 @@ const realRouteResearchOutput = outputRouterModule.routeResearchOutput;
 let preparationCalls = 0;
 let agentCalls: string[] = [];
 let searchCalls = 0;
+let finishFanoutSearches: () => void;
+const fanoutSearchesFinished = new Promise<void>((resolve) => { finishFanoutSearches = resolve; });
+let agentToolNames: string[][] = [];
 
 mock.module('../llm.js', () => ({
   streamLLM: async (messages: Array<{ content: string }>) => {
@@ -61,6 +64,9 @@ let axisCalls = 0;
 mock.module('../research-bridge/index.js', () => ({
   invokeResearchAxes: async (questions: readonly BloomResearchQuestion[]) => {
     axisCalls += 1;
+    // The real post-axes policy cuts unfinished fanout; allow these fake searches to finish first.
+    await fanoutSearchesFinished;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     return {
       plan: [],
         axes: questions.map((question) => ({ questionId: question.id, evidence: ['example.org', 'example.net'].map((host) => ({
@@ -82,7 +88,7 @@ mock.module('../skills/tools/agent.js', () => ({
   }) => {
     const prompt = String(args.prompt ?? '');
     agentCalls.push(prompt);
-    expect(opts.hostTools?.map(({ name }) => name)).toEqual(['OmniSearch']);
+    agentToolNames.push(opts.hostTools?.map(({ name }) => name) ?? []);
     const search = await opts.dispatchTool?.('OmniSearch', { query: prompt });
     if (prompt.includes('뉴스·공시')) {
       return { output: `Fabricated claim [unqueried](https://unqueried.example/fake)\n${String(search ?? '')}` };
@@ -101,6 +107,7 @@ mock.module('../skills/tools/omni-search.js', () => ({
     onSource?: (source: { url: string; title: string; snippet: string; engine: string }) => void;
   }) => {
     searchCalls += 1;
+    if (searchCalls === 3) finishFanoutSearches();
     const source = { url: `https://official.example/source-${searchCalls}`, title: `Official ${searchCalls}`, snippet: 'fixture', engine: 'exa' };
     opts?.onSource?.(source);
     return { output: `- [${source.title}](${source.url})`, metadata: { perEngine: {}, totalHits: 1, merge: 'interleave' } };
@@ -140,6 +147,14 @@ test('the production no-options call uses the default generator and native axis 
   expect(result.ladder.evidence).toHaveLength(12);
   expect(result.output).toContain('https://example.org/default-q1');
   expect(agentCalls).toHaveLength(3);
+  expect(agentToolNames).toHaveLength(3);
+  for (const names of agentToolNames) {
+    expect(names).toContain('OmniSearch');
+    expect(names).toContain('BrowserRead');
+    expect(names).toContain('desktop_browser_open');
+    expect(names).toContain('desktop_browser_state');
+    expect(names).toContain('desktop_browser_snapshot');
+  }
   expect(agentCalls.some((prompt) => prompt.includes('1차 데이터'))).toBe(true);
   expect(agentCalls.some((prompt) => prompt.includes('뉴스·공시'))).toBe(true);
   expect(agentCalls.some((prompt) => prompt.includes('반대 근거'))).toBe(true);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-SAME-BRAIN-READS-IN-NEW-TALK": {
+      "expect": "green",
+      "reason": "When the other free brain is away, the brain that solved a clash reads its answer in a new conversation, the head is solved and the row names the reader as the solver's; its no is a refusal, a living other brain reads first, and a guarded file is shown to no reader",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

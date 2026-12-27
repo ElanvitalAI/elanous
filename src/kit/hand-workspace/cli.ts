@@ -54,11 +54,22 @@ export function worldRowsFor(s: HandWorkspaceStatus, hostKey: string, at: string
   ];
 }
 
+const CLEAN_SWITCH_YES = /^host-room\.yaml#(?:clean=1|clean_host=[a-z0-9._-]+)$/i;
+
 /** `gc --worktrees` (HAND-WORKTREE-AGE-HYGIENE · kit reap/hand-wt-age): the host pass · `--last [--detach]` = the guardian's
  *  harvest (last receipt ⊕ free now) and the next pass started detached. One pass at a time (lock beside the receipt). */
-export async function handWorktreeAgeGc(o: { fleetBelowGb?: string; last?: boolean; detach?: boolean; hqRoot?: string; hqHost?: string; apply?: boolean; json?: boolean },
+export async function handWorktreeAgeGc(o: { fleetBelowGb?: string; last?: boolean; detach?: boolean; hqRoot?: string; hqHost?: string; apply?: boolean; json?: boolean; allowedBy?: string },
   /** another home folder, clock, processes and open PRs: a scene runs the whole command on its own folders */
   at: { home?: string; root?: string; host?: string; deps?: import('../reap/hand-wt-age.js').HandWtAgeDeps; source?: Parameters<typeof import('../reap/hygiene.js').runSourceWorktreePass>[1]; removedCwd?: Parameters<typeof import('../reap/hygiene.js').removedCwdProcesses>[1] } = {}): Promise<void> {
+  const allowedBy = o.allowedBy?.trim() ?? '';
+  if ((o.apply || o.detach) && !CLEAN_SWITCH_YES.test(allowedBy)) {
+    process.stderr.write(allowedBy
+      ? `hand workspace gc: removal refused — --allowed-by ${allowedBy} (requires host-room.yaml#clean=1 or host-room.yaml#clean_host=<host>)\n`
+      : 'hand workspace gc: removal refused — --allowed-by is missing (host-room.yaml#clean=unknown)\n');
+    o = { ...o, apply: false, detach: false, last: false };
+  } else if (allowedBy) {
+    o = { ...o, allowedBy };
+  }
   const k = await import('../reap/hand-wt-age.js');
   const { effectiveInstanceRoot, prodInstanceRoot } = await import('../../instance/resolve.js');
   const { handRoot } = await import('./index.js');
@@ -69,7 +80,7 @@ export async function handWorktreeAgeGc(o: { fleetBelowGb?: string; last?: boole
   const stateRoot = at.home ? prodInstanceRoot(at.home) : effectiveInstanceRoot(), deps = at.deps ?? k.liveHandWtAgeDeps;
   const receiptFile = k.handWtAgeReceiptPath(stateRoot);
   if (o.last) {
-    const argv = [process.execPath, process.argv[1]!, 'hand', 'workspace', 'gc', '--worktrees', '--apply', '--json', ...(o.hqRoot ? ['--hq-root', o.hqRoot] : []), ...(o.hqHost ? ['--hq-host', o.hqHost] : []), ...(below ? ['--fleet-below-gb', String(below)] : [])];
+    const argv = [process.execPath, process.argv[1]!, 'hand', 'workspace', 'gc', '--worktrees', '--apply', '--json', ...(o.allowedBy ? ['--allowed-by', o.allowedBy] : []), ...(o.hqRoot ? ['--hq-root', o.hqRoot] : []), ...(o.hqHost ? ['--hq-host', o.hqHost] : []), ...(below ? ['--fleet-below-gb', String(below)] : [])];
     const a = o.detach ? k.answerAndStart({ root, receiptFile, argv, policy })
       : { schema: 'hand-wt-age-answer/1' as const, root, freeMbNow: k.liveHandWtAgeDeps.freeMb(root), last: k.readHandWtAgeReceipt(receiptFile), running: k.handWtAgeRunning(receiptFile, policy), started: false };
     out(o.json, a, () => `${a.root}: free ${a.freeMbNow ?? '?'}MB · last pass ${a.last ? `${a.last.at} ${a.last.mode} removed ${a.last.removed.length} salvaged ${a.last.salvaged.length} freed ${Math.round(a.last.freedBytes / 2 ** 20)}MB` : 'none'}`
@@ -84,7 +95,11 @@ export async function handWorktreeAgeGc(o: { fleetBelowGb?: string; last?: boole
     const { deletionListPath, openDeletionList } = await import('../reap/listed-first.js');
     const list = openDeletionList(deletionListPath(stateRoot), deps.now(), policy.listedForMin);
     const wholeHost = stateRoot === prodInstanceRoot(at.home);
-    const r = k.runHandWtAge({ root, apply: !!o.apply, policy, list, ...(below ? { fleetBelowMb: below * 1024 } : {}), ...(wholeHost ? { stateRoot } : {}), ...(at.home ? { homeDir: at.home } : {}) }, deps);
+    const rawRecordsAtHq = process.env.ELANOUS_RECORDS_AT_HQ;
+    const recordsAtHq = rawRecordsAtHq !== undefined
+      ? new Set(rawRecordsAtHq.split(',').map(s => s.trim()).filter(s => /^fc-[a-zA-Z0-9_-]+$/.test(s)))
+      : undefined;
+    const r = k.runHandWtAge({ root, apply: !!o.apply, policy, list, ...(recordsAtHq ? { recordsAtHq } : {}), ...(below ? { fleetBelowMb: below * 1024 } : {}), ...(wholeHost ? { stateRoot } : {}), ...(at.home ? { homeDir: at.home } : {}) }, o.hqHost ? { ...deps, hqHost: () => o.hqHost! } : deps);
     const { declaredHqHost } = await import('../../hq/declaration.js');
     const { hqLocalHostName } = await import('../../hq/hq.js');
     const { homedir } = await import('node:os');
@@ -210,11 +225,12 @@ export function registerHandCommands(program: Command): void {
     .option('--test-folders', 'the host pass over folders finished tests left in /tmp and /var/tmp (macrophage-hygiene.yaml test_folders)')
     .option('--last', 'with --worktrees: print the last pass receipt and free space now (the guardian\'s harvest)')
     .option('--detach', 'with --worktrees --last: also start the next pass (--apply) detached when none runs')
+    .option('--allowed-by <text>', 'the host-room policy value authorizing worktree removal')
     .option('--hq-host <host>', 'HQ identity carried by the guardian host sweep')
     .option('--fleet-below-gb <n>', 'with --worktrees: finished fleet folders go too while less than this is free (HEAL gives the host\'s own line)')
     .option('--hq-root <dir>', 'HQ folder (default ~/elanous-hq)')
     .option('--apply').option('--json')
-    .action(async (o: { fleetBelowGb?: string; seat?: string; worktrees?: boolean; testFolders?: boolean; last?: boolean; detach?: boolean; hqRoot?: string; hqHost?: string; apply?: boolean; json?: boolean }) => {
+    .action(async (o: { fleetBelowGb?: string; seat?: string; worktrees?: boolean; testFolders?: boolean; last?: boolean; detach?: boolean; hqRoot?: string; hqHost?: string; apply?: boolean; json?: boolean; allowedBy?: string }) => {
       if (o.testFolders) { await (await import('../reap/test-folders.js')).testFoldersCommand(o); return; }
       if (o.worktrees) { await handWorktreeAgeGc(o); return; }
       if (!o.seat) { process.stderr.write('hand workspace gc: --seat <seat> (tmp pass) or --worktrees (hand tree age pass)\n'); process.exitCode = 1; return; }
@@ -286,6 +302,7 @@ export function registerHandCommands(program: Command): void {
         const cursorFile = o.cursorFile?.trim() || join(effectiveInstanceRoot(), 'loops', 'wt-hygiene-cursor.json');
         const receipt = scanAndCleanGitWorktreesPaged({
           repoPath,
+          stateRoot: effectiveInstanceRoot(),
           policy,
           cursorFile,
           ...(parsedCap !== undefined ? { scanCap: parsedCap } : {}),

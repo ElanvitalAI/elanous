@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-PR-51612": {
+      "expect": "green",
+      "reason": "On origin/main, nodeRetire records failureAt and failureWhy after the idle lifecycle returns when the no-first-work hold applies. This expectation documents existing product behavior; it changes no product code. The scenario checks the worker return, the 20-minute global hold and expiry, launches when work arrives or the hold expires, and a clean return without a failure hold.",
+      "greenSince": "2026-12-26 CORE-FINDINGS-PR-51612"
+    }
+  }
+}

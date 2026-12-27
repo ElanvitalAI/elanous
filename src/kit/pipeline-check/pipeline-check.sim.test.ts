@@ -1,6 +1,7 @@
 // PIPELINE-CHECK sim scenes — synthetic state roots (files ⊕ fake git/ssh ports) through the real graph (graphs/pipeline/check.yaml).
 // Scenes: all healthy · supply empty ⊕ idle host · rail stuck · review no-verdict spike · train 1-car only · ssh host down ·
 // ledger unreadable (fail-closed: «unknown», no action). Contract: the trigger cron = the policy cadence.
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -212,7 +213,7 @@ describe('pipeline check — pure parts', () => {
   test('contract: every stage owner is a liaison-map actor · the trigger cron is the policy cadence', () => {
     const lm = parseYaml(readFileSync(join(REPO_ROOT, 'graphs', 'policies', 'liaison-map.yaml'), 'utf8')) as { actors: Record<string, unknown> };
     for (const s of policy.stages) expect(Object.keys(lm.actors)).toContain(s.owner);
-    const trig = parseYaml(readFileSync(join(REPO_ROOT, 'graphs', 'triggers', 'pipeline-check.yaml'), 'utf8')) as { loop: { trigger: { cron: string } } };
+    const trig = readGraphFile(join(REPO_ROOT, 'graphs', 'triggers', 'pipeline-check.yaml')) as { loop: { trigger: { cron: string } } };
     expect(trig.loop.trigger.cron).toBe(cronOf(policy));
     expect(policy.run.cronMinutes.length * policy.run.everyMin).toBe(60);
     const recipes = parseYaml(readFileSync(join(REPO_ROOT, 'graphs', 'triggers', 'recipes.yaml'), 'utf8')) as Record<string, { timeout_ms: number }>;

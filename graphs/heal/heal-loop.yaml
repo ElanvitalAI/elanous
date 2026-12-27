@@ -16,119 +16,123 @@
 # ⭐ 해상도 사다리: triage 가 모호하면 observe-deeper(관측 해상도 +1) → 그래도 모호하거나 외부 동작 의존이면 ground-external(+2).
 #    triage 는 방문 수·반복 열쇠를 보고 스스로 `needs-deeper-observation` / `needs-grounding` / `exhausted` 를 고른다.
 # ⭐ 이 파일은 «표준»이다 — 런 슈퍼바이저는 이 파일을 고치지 않고, 카탈로그 원형(spawn: runtime)을 판 상태 패치로 얹는다(§3.4 G1·G2).
-graph_id: heal-loop
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: heal-loop
+  version: 1.0.0
+  layer: flow
+  purpose: 치유
+cap: L3
 supervisors:
-  - { ref: 'loop:heal-loop@1', role: primary, scope: run, authority: [repair, reroute, hitl] }
+  - { ref: 'loop:heal-loop@1', role: primary, scope: run, authority: [ repair, reroute, hitl ] }
 loop:
   title: 치유
   description: 실패를 관측하고 원인을 분류해 수복한다
   trigger:
-    events: [failure]
-version: 1
-entry_node: collect
-terminal_nodes: [done, failed]
+    events: [ failure ]
+entry: collect
+terminal: [ done, failed ]
 
 nodes:
-  - node_id: collect
-    kind: observe
-    recipe: observe-ledger          # 실패 서명: gate facts · 미검증 집합 · importer 미실행 · 반복 열쇠 · 원장 이력
+  - id: collect
+    type: observe
+    recipe: observe-ledger # 실패 서명: gate facts · 미검증 집합 · importer 미실행 · 반복 열쇠 · 원장 이력
     max_visits: 1
     contract:
-      inputs: [failure-signature]
-      outputs: [entries]
+      inputs: [ failure-signature ]
+      outputs: [ entries ]
 
-  - node_id: triage
-    kind: judge
-    recipe: triage                  # 결정론 먼저 · 모호할 때만 LLM
+  - id: triage
+    type: judge
+    recipe: triage # 결정론 먼저 · 모호할 때만 LLM
     max_visits: 5
     contract:
-      inputs: [failure-signature, entries, observations, citations]
-      outputs: [failure_kind, evidence]
+      inputs: [ failure-signature, entries, observations, citations ]
+      outputs: [ failure_kind, evidence ]
 
-  - node_id: verify-evidence
-    kind: judge
-    recipe: verify-classification-evidence  # 환경 분류(할당량·자격·기판)의 증거가 «있는데 찼다»인가 «아예 없다»인가 — 🅢 Pod 실물 2026-09-26: 3/3 오분류(계정 0 → «소진» · node 없음 127 → «소진»)
+  - id: verify-evidence
+    type: judge
+    recipe: verify-classification-evidence # 환경 분류(할당량·자격·기판)의 증거가 «있는데 찼다»인가 «아예 없다»인가 — 🅢 Pod 실물 2026-09-26: 3/3 오분류(계정 0 → «소진» · node 없음 127 → «소진»)
     max_visits: 2
     contract:
-      inputs: [failure_kind, evidence]
-      outputs: [confirmed, corrected-kind, next]
+      inputs: [ failure_kind, evidence ]
+      outputs: [ confirmed, corrected-kind, next ]
 
-  - node_id: heal-harness
-    kind: gate
-    recipe: verify                  # 하니스가 직접: importer 시험을 실행 집합에 넣어 재검 · 분류 교정
+  - id: heal-harness
+    type: gate
+    recipe: verify # 하니스가 직접: importer 시험을 실행 집합에 넣어 재검 · 분류 교정
     max_visits: 2
     contract:
-      inputs: [worktree, changed-files]
-      outputs: [passed, gate-log, unverified]
+      inputs: [ worktree, changed-files ]
+      outputs: [ passed, gate-log, unverified ]
 
-  - node_id: acknowledge
-    kind: judge
-    recipe: acknowledge-untestable  # 시험 불가 파일(문서·설정·데이터)을 근거와 함께 통과 기록 → review 로
+  - id: acknowledge
+    type: judge
+    recipe: acknowledge-untestable # 시험 불가 파일(문서·설정·데이터)을 근거와 함께 통과 기록 → review 로
     max_visits: 1
     contract:
-      inputs: [unverified, evidence]
-      outputs: [acknowledged, next]
+      inputs: [ unverified, evidence ]
+      outputs: [ acknowledged, next ]
 
-  - node_id: rework-note
-    kind: judge
-    recipe: rework-note             # 파일·심볼을 «이름으로 짚은» 재작업 노트 → implement 로
+  - id: rework-note
+    type: judge
+    recipe: rework-note # 파일·심볼을 «이름으로 짚은» 재작업 노트 → implement 로
     max_visits: 2
     contract:
-      inputs: [failure_kind, evidence]
-      outputs: [rework-note, next]
+      inputs: [ failure_kind, evidence ]
+      outputs: [ rework-note, next ]
 
-  - node_id: replan
-    kind: judge
-    recipe: revise-goal             # 골이 틀렸다 — 골 문서 개정 제안 → author/plan 재진입
+  - id: replan
+    type: judge
+    recipe: revise-goal # 골이 틀렸다 — 골 문서 개정 제안 → author/plan 재진입
     max_visits: 1
     contract:
-      inputs: [goal_path, evidence]
-      outputs: [revised-goal, next]
+      inputs: [ goal_path, evidence ]
+      outputs: [ revised-goal, next ]
 
-  - node_id: observe-deeper
-    kind: observe
-    recipe: observe-deeper          # 로그·원장·화면·실패 시험 verbose 재실행 (해상도 +1)
+  - id: observe-deeper
+    type: observe
+    recipe: observe-deeper # 로그·원장·화면·실패 시험 verbose 재실행 (해상도 +1)
     max_visits: 2
     contract:
-      inputs: [failure-signature]
-      outputs: [observations]
+      inputs: [ failure-signature ]
+      outputs: [ observations ]
 
   # The run doctor uses the shared autopsy classifier; unknown evidence closes failed, never as success.
-  - node_id: observe-deeper-doctor
-    kind: agent
+  - id: observe-deeper-doctor
+    type: agent
     recipe: 'handler:classify-failure'
-    input: { failureOutput: observe-deeper }
+    with: { failureOutput: observe-deeper }
     max_visits: 1
 
-  - node_id: observe-deeper-retry
-    kind: observe
+  - id: observe-deeper-retry
+    type: observe
     recipe: observe-deeper
     max_visits: 1
     contract:
-      inputs: [failure-signature]
-      outputs: [observations]
+      inputs: [ failure-signature ]
+      outputs: [ observations ]
 
-  - node_id: observe-deeper-human
-    kind: hitl
+  - id: observe-deeper-human
+    type: hitl
     recipe: approval:observe-deeper-failure
     max_visits: 1
 
-  - node_id: ground-external
-    kind: observe
-    recipe: ground-external         # omni-crawl · fc-dev · 공식 문서 — 근거를 인용으로 (해상도 +2)
+  - id: ground-external
+    type: observe
+    recipe: ground-external # omni-crawl · fc-dev · 공식 문서 — 근거를 인용으로 (해상도 +2)
     max_visits: 1
     contract:
-      inputs: [question]
-      outputs: [citations, summary]
+      inputs: [ question ]
+      outputs: [ citations, summary ]
 
-  - node_id: done
-    kind: gate
-    recipe: none                    # 종결 — ③ runner 는 recipe 없는 노드를 none 으로 읽는다
+  - id: done
+    type: gate
     max_visits: 1
 
-  - node_id: failed
-    kind: gate
-    recipe: none                    # 종결 — 사다리를 다 썼다(사람 · 마지막 칸)
+  - id: failed
+    type: gate
     max_visits: 1
 
 edges:
@@ -151,7 +155,7 @@ edges:
 
   - from: verify-evidence
     on: outcome
-    map: { confirmed: done, corrected: triage }   # 확인된 환경 원인 → done ⊕ next: defer(기다렸다 다시 · 감독 어휘 defer) — 사람 아님
+    map: { confirmed: done, corrected: triage } # 확인된 환경 원인 → done ⊕ next: defer(기다렸다 다시 · 감독 어휘 defer) — 사람 아님
 
   - from: heal-harness
     on: outcome
@@ -177,7 +181,7 @@ edges:
     on: outcome
     # Unknown is a failed run, not a request for a person to approve closing it.
     map: { recover: observe-deeper-retry, no-action: failed, re-author: observe-deeper-human, split: observe-deeper-human, land-repair: observe-deeper-human, needs-human: failed }
-    fallback: [{ node: failed, requires: [] }]
+    fallback: [ { node: failed, requires: [] } ]
 
   - from: observe-deeper-retry
     on: outcome
@@ -196,6 +200,6 @@ edges:
 heal_edges:
   - kind: escalate
     from: collect
-    on: [fail, error]
+    on: [ fail, error ]
     to: observe-deeper-human
-    evidence: [failure-signature]
+    evidence: [ failure-signature ]

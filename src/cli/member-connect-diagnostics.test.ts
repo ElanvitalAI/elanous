@@ -85,7 +85,7 @@ beforeAll(async () => {
       const persisted = files.includes('member-session.json');
       const envelopeValid = persisted && JSON.parse(readFileSync(tuiMemberSessionPath(root), 'utf8')).sessionToken === token;
       const visible = [...logs, ...errors].join('\n');
-      rows.push({ name, exits, calls, errors, successPrinted: visible.includes('회원 앱 세션을 연결했습니다.'),
+      rows.push({ name, exits, calls, errors, successPrinted: visible.includes('연결됐어요. 주소는 아직 준비되지 않았어요.'),
         secretPrinted: secrets.some(value => value && visible.includes(value)), persisted, envelopeValid,
         temporaryFiles: files.filter(file => file.startsWith('.member-connect-') || file.startsWith('.member-session-')) });
     } finally { rmSync(root, { recursive: true, force: true }); }

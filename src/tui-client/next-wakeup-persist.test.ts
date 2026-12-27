@@ -58,3 +58,34 @@ describe('next TUI wakeup persistence', () => {
   });
 
 });
+
+test('a door refusal after dequeue keeps the scheduled wake persisted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wake-door-refusal-'));
+  try {
+    const clock = fakeTimers();
+    const file = join(dir, 'wakeups.json');
+    const wake = createNextTuiWakeup({
+      isTurnRunning: () => false, getBufferText: () => '', getQueuedCount: () => 0,
+      requestYield: () => true, notify: () => {}, env: {}, now: clock.now, setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer, lastHumanKeyAt: () => 0, pendingKeyCount: () => 0, log: () => {},
+      persist: createFileWakeupPersistence(file),
+    });
+    wake.gate.noteHumanTurn();
+    await wake.tool!.handler({ action: 'schedule', delaySeconds: 60, reason: 'door refusal' }, {} as PluginContext);
+    clock.advance(60_000);
+    const request = wake.takePendingIfIdle(false);
+    expect(request).not.toBeNull();
+    expect(wake.scheduler.list()).toHaveLength(1);
+    wake.confirmPendingTurn(request!.turnId, false);
+    expect(wake.scheduler.list()).toHaveLength(1);
+    wake.dispose();
+    const restored = createNextTuiWakeup({
+      isTurnRunning: () => false, getBufferText: () => '', getQueuedCount: () => 0,
+      requestYield: () => true, notify: () => {}, env: {}, now: clock.now, setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer, lastHumanKeyAt: () => 0, pendingKeyCount: () => 0, log: () => {},
+      persist: createFileWakeupPersistence(file),
+    });
+    expect(restored.scheduler.list()).toHaveLength(1);
+    restored.dispose();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

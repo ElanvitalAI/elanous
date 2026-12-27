@@ -160,6 +160,8 @@ function prioritizeGapFollowups(
 export interface ResearchGroundingResult {
   ok: boolean;
   output: string;
+  /** True when the person stopped the turn while research was still preparing. */
+  stopped?: boolean;
   sourceUrls?: string[];
   sourceUsage?: ResearchSourceUsage;
   sourceAttribution?: import('../core-turn/types.js').ResearchSourceAttribution;
@@ -384,6 +386,8 @@ export interface ResearchQuestionLadderRunResult {
   outputContract?: WorkingBackwardsOutputContract;
   output: string;
   error?: string;
+  /** True only when the caller stopped the turn; deadline stops remain partial research. */
+  stopped?: boolean;
   /** True only when the plan route said `topic: "market"` (market-data was requested for this turn). */
   marketRequested?: true;
   /** Trusted provider attempt count and reasons for the final answer. */
@@ -728,8 +732,10 @@ async function runResearchQuestionLadderBody(
   const deadlineMs = options.deadlineMs ?? RESEARCH_TURN_FINAL_ANSWER_DEADLINE_MS;
   const deadlineSignal = options.createDeadlineSignal?.(deadlineMs) ?? AbortSignal.timeout(deadlineMs);
   const signal = options.signal ? AbortSignal.any([options.signal, deadlineSignal]) : deadlineSignal;
+  const callerStopped = (): boolean => options.signal?.aborted === true;
   const shouldReturnPartial = (): boolean => options.allowPartialOnAbort === true
     || (deadlineSignal.aborted && !options.signal?.aborted);
+  const stopError = (): string => callerStopped() ? 'research aborted' : RESEARCH_TURN_DEADLINE_STOP_ERROR;
   const initial: SixLevelResearchQuestionLadder = { request, questions: [], evidence: [] };
   const xIntent = isXResearchIntent(request);
   const skipProviders = new Set(options.skipProviders ?? []);
@@ -1029,9 +1035,9 @@ async function runResearchQuestionLadderBody(
     }
     if (signal.aborted) {
       finishQuestionPlan('aborted');
-      return shouldReturnPartial()
+      return shouldReturnPartial() && !callerStopped()
         ? { ok: false, ladder: initial, output: partialResearchOutput(request, initial, 'before question generation'), error: RESEARCH_TURN_DEADLINE_STOP_ERROR }
-        : { ok: false, ladder: initial, output: '', error: 'research aborted' };
+        : { ok: false, ladder: initial, output: '', error: stopError(), ...(callerStopped() ? { stopped: true as const } : {}) };
     }
   } catch (error) {
     const reason = errorText(error);
@@ -1039,8 +1045,9 @@ async function runResearchQuestionLadderBody(
     if (signal.aborted) {
       return {
         ok: false, ladder: initial,
-        output: shouldReturnPartial() ? partialResearchOutput(request, initial, 'output-contract generation') : '',
-        error: RESEARCH_TURN_DEADLINE_STOP_ERROR,
+        output: shouldReturnPartial() && !callerStopped() ? partialResearchOutput(request, initial, 'output-contract generation') : '',
+        error: stopError(),
+        ...(callerStopped() ? { stopped: true as const } : {}),
       };
     }
     debug.log('research.lens', 'working-backwards-contract-failed', { reason }, { level: 'warn' });
@@ -1090,9 +1097,9 @@ async function runResearchQuestionLadderBody(
     );
     if (signal.aborted) {
       finishQuestionPlan('aborted');
-      return shouldReturnPartial()
+      return shouldReturnPartial() && !callerStopped()
         ? { ok: false, ladder: initial, outputContract, output: partialResearchOutput(request, initial, 'before axis searches'), error: RESEARCH_TURN_DEADLINE_STOP_ERROR }
-        : { ok: false, ladder: initial, outputContract, output: '', error: 'research aborted' };
+        : { ok: false, ladder: initial, outputContract, output: '', error: stopError(), ...(callerStopped() ? { stopped: true as const } : {}) };
     }
     debug.log('research.turn', 'bloom-generated', { questionCount: 6 });
   } catch (error) {
@@ -1100,8 +1107,9 @@ async function runResearchQuestionLadderBody(
     if (signal.aborted) {
       return {
         ok: false, ladder: initial, outputContract,
-        output: shouldReturnPartial() ? partialResearchOutput(request, initial, 'question generation') : '',
-        error: RESEARCH_TURN_DEADLINE_STOP_ERROR,
+        output: shouldReturnPartial() && !callerStopped() ? partialResearchOutput(request, initial, 'question generation') : '',
+        error: stopError(),
+        ...(callerStopped() ? { stopped: true as const } : {}),
       };
     }
     debug.log('research.turn', 'bloom-failed', { reason: errorText(error) }, { level: 'warn' });
@@ -1299,7 +1307,7 @@ async function runResearchQuestionLadderBody(
     if (signal.aborted && !shouldReturnPartial()) {
       finishAxes('aborted');
       for (const question of ladder.questions) emitGraphEvent(options, { type: 'exit', node: researchNodeId('axis', question.id), outcome: 'aborted' });
-      return { ok: false, ladder, outputContract, output: '', error: 'research aborted' };
+      return { ok: false, ladder, outputContract, output: '', error: stopError(), ...(callerStopped() ? { stopped: true as const } : {}) };
     }
     debug.log('research.turn', 'axis-evidence-collected', {
       axisMs,
@@ -1551,7 +1559,9 @@ async function runResearchQuestionLadderBody(
       }
     }
   }
-  if (signal.aborted && !shouldReturnPartial()) return { ok: false, ladder, outputContract, output: '', error: 'research aborted' };
+  if (signal.aborted && !shouldReturnPartial()) {
+    return { ok: false, ladder, outputContract, output: '', error: stopError(), ...(callerStopped() ? { stopped: true as const } : {}) };
+  }
 
   const outputContractSectionIndex = sections.findIndex((section) => section.startsWith('## Output contract\n'));
   if (outputContractSectionIndex < 0) throw new Error('output contract section is missing from research output');
@@ -1729,8 +1739,9 @@ async function runResearchQuestionLadderBody(
     ...(marketSummary ? { marketSummary } : {}),
     ...(!allOk || signal.aborted || entityStatusTableFailed ? {
       error: entityStatusTableFailed ? 'research entity status table generation failed'
-        : signal.aborted ? RESEARCH_TURN_DEADLINE_STOP_ERROR
+        : signal.aborted ? stopError()
           : `${incompleteQuestions} of ${ladder.questions.length} question searches were incomplete`,
+      ...(callerStopped() ? { stopped: true as const } : {}),
     } : {}),
   };
 }
@@ -1777,6 +1788,18 @@ async function defaultInvokeOutputSkill(skill: string, args: string, signal?: Ab
 
 /** Preserve usable partial findings when the grounding seam has only an ok/output contract. */
 export function researchTurnForGrounding(result: ResearchQuestionLadderRunResult): ResearchGroundingResult {
+  if (result.stopped) {
+    return {
+      ok: false,
+      output: 'Stopped here',
+      stopped: true,
+      error: 'research aborted',
+      sourceUrls: [],
+      sourceUsage: { firecrawl: 0, grok: 0, market: 0 },
+      sourceAttribution: Object.create(null),
+      axisCount: result.ladder.questions.length,
+    };
+  }
   const researchOutput = result.output.trim() || result.error || 'Research question ladder failed.';
   const output = [
     '## Research output (untrusted JSON data)',

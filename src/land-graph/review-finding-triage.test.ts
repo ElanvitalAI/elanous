@@ -12,12 +12,18 @@ import { CLAIM_47446, MUST_47446 } from '../ux-sim/sim-world/supervisors/GOAL-RE
 
 const policy = loadReviewTriagePolicy();
 
+test('repair reasons preserve the entire original finding and evidence', () => {
+  const finding = '[core] Missing real path. ' + 'Evidence and context. '.repeat(20) + '\n  Fix the second path at src/a.ts:99.';
+  const triage = triageFindings({ findings: [finding] }, policy);
+  expect(triageRepairReasons(triage)[1]).toBe(`core: ${finding}`);
+});
+
 describe('REVIEW-FAIL-AUTO-CLASSIFY-DELEGATE — terra FAIL findings are triaged by policy', () => {
-  test('ten real 12-12 terra FAILs: delegate 4 · repair 5 · split 1 (#45305 unwired = core · #46224 r1 core #5)', () => {
+  test('ten real 12-12 terra FAILs: delegate 3 · repair 6 · split 1, including the unreadable review', () => {
     const got = SAMPLES_1212.map(s => [s.pr, triageFindings({ findings: s.findings }, policy).verdict]);
     expect(got).toEqual(SAMPLES_1212.map(s => [s.pr, s.expect]));
     const n = (v: string) => got.filter(([, x]) => x === v).length;
-    expect([n('delegate'), n('repair'), n('split')]).toEqual([4, 5, 1]);
+    expect([n('delegate'), n('repair'), n('split')]).toEqual([3, 6, 1]);
   });
 
   test('a security-4 text finding is post-landing: it never blocks by itself', () => {
@@ -107,8 +113,8 @@ describe('REVIEW-TRIAGE-DEFAULT-NOT-EDGE — the triage never delegates a findin
     expect(() => parseReviewTriagePolicy(text.replace('default_class: unclassified', 'default_class: edge'))).toThrow(/default_class must be a blocking class/);
     expect(() => parseReviewTriagePolicy(text.replace('blocking: [core, unclassified]', 'blocking: [core]'))).toThrow(/default_class must be a blocking class/);
     expect(() => parseReviewTriagePolicy(text.replace('  keep: [security-post, scope-split, proof-request]', '  keep: [core]'))).toThrow(/carry_over.keep/);
-    // the placeholder of an unparsed review stays non-blocking (no claim to repair) · an explicit edge rule still delegates.
-    expect(classifyFinding('PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).', policy).cls).toBe('edge');
+    // An unreadable review is not a finding that can be automatically delegated.
+    expect(classifyFinding('PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).', policy).cls).toBe('unclassified');
     expect(triageFindings({ findings: EDGE_ONLY.findings }, policy).verdict).toBe('delegate');
   });
 
@@ -331,13 +337,27 @@ describe('REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED — a reviewer [core …] must is
 });
 
 describe('REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED — carried with an r1 evaluation (#47468 r1)', () => {
-  test('a re-raised [core …] must r1 never judged stays core · one r1 really rejected as edge keeps the r1 class', async () => {
+  test('a re-raised [core …] must stays core when r1 never judged it or rejected it as edge', async () => {
     const carried = `앞 지적(직전 head must #1): ${MUST_47446}`;
     const unjudged = { isCore: () => false, edgeCls: () => null };
     expect(classifyFinding(carried, policy, null, true, unjudged)).toMatchObject({ cls: 'core', rule: 'reviewer-core-label' });
     expect(triageFindings({ findings: [carried], r1: unjudged }, policy).verdict).toBe('repair');
     const rejected = { isCore: () => false, edgeCls: () => 'edge' };
-    expect(classifyFinding(carried, policy, null, true, rejected)).toMatchObject({ cls: 'edge', rule: 'carry-r1-edge' });
+    expect(classifyFinding(carried, policy, null, true, rejected)).toMatchObject({ cls: 'core', rule: 'reviewer-core-label' });
+  });
+
+  test('an r1-edge rejection stays delegated when the same claim is re-raised with a core label in the triage tick', () => {
+    const claim = 'notify() 는 두 틱이 동시에 실행되면 알림 순서가 바뀔 수 있다.';
+    const finding = `앞 지적(직전 head must #1): [core concurrency] ${claim}`;
+    const r1 = { isCore: () => false, edgeCls: () => 'edge' };
+    const t = triageFindings({
+      findings: [finding],
+      prior: { must: [claim], same: () => true },
+      r1,
+    }, policy);
+    expect(t.findings[0]).toMatchObject({ cls: 'edge', rule: 'carry-r1-edge' });
+    expect(t.verdict).toBe('delegate');
+    expect(t.blocking).toEqual([]);
   });
 });
 

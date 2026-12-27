@@ -81,7 +81,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       for (const kind of ['fake-flag', 'test-universe'] as const) {
         const home = join(stateRoot, kind);
         mkdirSync(home, { recursive: true });
-        const env = { PATH: process.env.PATH, HOME: home, ELANOUS_STATE_DIR: join(home, '.elanous'),
+        const env = { PATH: process.env.PATH, NODE_ENV: 'production' as const, HOME: home, ELANOUS_STATE_DIR: join(home, '.elanous'),
           ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_LLM_MODEL: 'hq:agy',
           ELANOUS_BRAIN_RELAY_URL: 'http://127.0.0.1:1' };
         const args = kind === 'fake-flag' ? ['--fake-llm'] : [`--test=${join(home, 'test')}`];
@@ -101,7 +101,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const home = join(stateRoot, 'fake-flag-overrides-real');
         mkdirSync(home, { recursive: true });
         const stateDir = join(home, '.elanous');
-        const env = { PATH: process.env.PATH, HOME: home, ELANOUS_STATE_DIR: stateDir,
+        const env = { PATH: process.env.PATH, NODE_ENV: 'production' as const, HOME: home, ELANOUS_STATE_DIR: stateDir,
           ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_LLM_MODEL: 'hq:agy',
           ELANOUS_LLM_MODE: 'real', ELANOUS_BRAIN_RELAY_URL: 'http://127.0.0.1:1' };
         const cli = spawnElanousSync(['--fake-llm', 'llm', '--json', 'test provider'],

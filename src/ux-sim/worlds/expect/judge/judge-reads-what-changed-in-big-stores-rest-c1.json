@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-READS-WHAT-CHANGED-IN-BIG-STORES-REST-C1": {
+      "expect": "green",
+      "reason": "Incremental judge decision matches a fresh full read using at most one tenth of its bytes.",
+      "greenSince": "JUDGE-READS-WHAT-CHANGED-IN-BIG-STORES-REST-C1"
+    }
+  }
+}

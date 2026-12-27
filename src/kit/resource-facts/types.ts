@@ -158,6 +158,8 @@ export interface ResourceFacts {
   readonly retiredHosts?: readonly HostFact[];
   /** False when the world ledger could not be read; all caller-supplied hosts then fail closed. */
   readonly registryRead?: boolean;
+  /** Age in minutes when serving last-known-good ledger facts after an unreadable ledger read. */
+  readonly fallbackAgeMin?: number;
   /** Active policy reservations, including names awaiting registration. */
   readonly activeReservations?: readonly import('./availability.js').HostReservation[];
   readonly warmPoolQuotas: Readonly<Record<string, Readonly<Partial<Record<'lite' | 'standard', number>>>>>;

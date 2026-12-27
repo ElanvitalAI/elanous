@@ -11,6 +11,8 @@ import { debug } from '../debug/log.js';
 import { isRecord } from '../primitives/guards.js';
 import { validWorldLedgerEvent, WORLD_LEDGER_EVENT_TYPES, type WorldLedgerEvent } from './world-ledger-events.js';
 export type { WorldLedgerEvent };
+import { effectiveHeldRow, isMeasurementOnly, markHeldRow, maskHeldRow, readHeldRows, writeHeldRows } from './held-overlay.js';
+import { emptyWorldFold, foldWorldInto } from './world-registry.js';
 import { LLM_POLICY_EVENT_TYPES, OVERRIDE_RANK, validLlmPolicyEvent, type LlmPolicyLedgerEvent } from './llm-policy-events.js';
 import { ALLOC_LEDGER_EVENT_TYPES, validAllocLedgerEvent, type AllocLedgerEvent } from '../allocation/alloc-events.js';
 import { HAND_LEDGER_EVENT_TYPES, validHandLedgerEvent, type HandLedgerEvent } from '../kit/hand-ledger/events.js';
@@ -266,7 +268,13 @@ export interface UnknownResourceLedgerEventObservation { eventType: string; coun
 // re-reads whole. Opt-in (readResourceLedgerShared): the events are deep-frozen and shared — the hot readers only fold them.
 const tailCache = new Map<string, { dev: number; ino: number; size: number; tailSig: string; events: readonly ResourceLedgerEvent[] }>();
 const TAIL_SIG_BYTES = 256; // 출처: #43194 enough bytes of the head and the tail to tell an appended file from a rewritten one
-export function resetResourceLedgerCache(): void { tailCache.clear(); }
+const overlayCache = new Map<string, { base: readonly ResourceLedgerEvent[]; signature: string; events: readonly ResourceLedgerEvent[] }>();
+const overlayBases = new WeakMap<readonly ResourceLedgerEvent[], readonly ResourceLedgerEvent[]>();
+const readHeldRowsFromSnapshot = (events: readonly ResourceLedgerEvent[]): readonly ResourceLedgerEvent[] => {
+  const base = overlayBases.get(events);
+  return base ? events.slice(base.length) : [];
+};
+export function resetResourceLedgerCache(): void { tailCache.clear(); overlayCache.clear(); }
 
 function readSlice(fd: number, start: number, len: number): Buffer {
   const buf = Buffer.alloc(len);
@@ -277,7 +285,7 @@ function readSlice(fd: number, start: number, len: number): Buffer {
 
 export function readResourceLedger(path = resourceLedgerPath()): ResourceLedgerEvent[] {
   if (!existsSync(path)) return [];
-  return parseResourceLedgerEvents(readFileSync(path, 'utf8'));
+  return [...parseResourceLedgerEvents(readFileSync(path, 'utf8')), ...readHeldRows(path)];
 }
 
 function deepFreeze<T>(v: T): T {
@@ -300,7 +308,7 @@ export function isLedgerSnapshot(events: readonly unknown[]): boolean {
 
 /** The shared, read-only view for hot readers (#43194 review: the plain reader keeps fresh objects per call — 84 callers, some may
  *  mutate). Events are deep-frozen and shared across calls of this process; only appended whole lines are parsed. */
-export function readResourceLedgerShared(path = resourceLedgerPath()): readonly ResourceLedgerEvent[] {
+function readLedgerOwnShared(path: string): readonly ResourceLedgerEvent[] {
   if (!existsSync(path)) { tailCache.delete(path); return Object.freeze([]); }
   let fd: number;
   try { fd = openSync(path, 'r'); } catch { return Object.freeze(parseResourceLedgerEvents(readFileSync(path, 'utf8')).map(deepFreeze)); }
@@ -333,6 +341,22 @@ export function readResourceLedgerShared(path = resourceLedgerPath()): readonly 
     tailCache.set(path, { dev: st.dev, ino: st.ino, size: end, tailSig: sigOf(end), events });
     return events;
   } finally { closeSync(fd); }
+}
+
+/** Ledger rows plus the latest held host measurements; the tail cache contains ledger rows only. */
+export function readResourceLedgerShared(path = resourceLedgerPath()): readonly ResourceLedgerEvent[] {
+  const base = readLedgerOwnShared(path);
+  if (!existsSync(path)) return base;
+  const held = readHeldRows(path);
+  if (held.length === 0) return base;
+  const signature = JSON.stringify(held);
+  const cached = overlayCache.get(path);
+  if (cached && cached.base === base && cached.signature === signature) return cached.events;
+  const events = Object.freeze([...base, ...held.map(deepFreeze)]);
+  sharedSnapshots.add(events);
+  overlayBases.set(events, base);
+  overlayCache.set(path, { base, signature, events });
+  return events;
 }
 
 export function latestTrainWorkerPolicy(events: readonly ResourceLedgerEvent[]): TrainWorkerPolicy | undefined {
@@ -382,6 +406,7 @@ export function readResourceLedgerWithObservations(path = resourceLedgerPath()):
   if (!existsSync(path)) return { events: [], unknownEvents: [] };
   const parsed = parseResourceLedgerEventsWithObservations(readFileSync(path, 'utf8'));
   logUnknownResourceLedgerEvents(parsed.unknownEvents);
+  parsed.events.push(...readHeldRows(path));
   return parsed;
 }
 
@@ -862,6 +887,7 @@ type SlotCapacityIndex = Map<SlotLeaseKind, Map<string, SlotCapacityPolicyRow>>;
 // at the same length, so it is folded again on every lookup — one pass, never a stale cap.
 const slotCapacityIndexes = new WeakMap<readonly ResourceLedgerEvent[], SlotCapacityIndex>();
 export function slotCapacityPolicyIndex(events: readonly ResourceLedgerEvent[]): SlotCapacityIndex {
+  events = overlayBases.get(events) ?? events;
   // GATE-DESK-TICK-SUBTHREAD-TIMEOUT: the memo is read first (only immutable arrays are ever stored) — the immutability check runs on
   // a miss only. A grown shared snapshot already carries the index of the one it grew from plus its new rows (readResourceLedgerShared).
   const cached = slotCapacityIndexes.get(events);
@@ -1198,12 +1224,56 @@ export function recordCloudLifecycleEvent(event: Extract<ResourceLedgerEvent, { 
   withLedgerLock(path, () => appendEvent(event, path));
 }
 
+/** Appends world rows, or holds them back (`hold`) when they only carry new measurements. Under the ledger lock; `ledger` is read only when needed. */
+function appendWorldBatch(path: string, rows: readonly WorldLedgerEvent[], ledger: () => readonly ResourceLedgerEvent[], hold: boolean): WorldLedgerEvent[] {
+  let held = readHeldRows(path);
+  const heldBefore = held.length;
+  const ids = new Set(rows.flatMap(row => (row.event === 'world-actor' ? [row.actor.id] : [])));
+  if (!hold && !held.some(row => ids.has(row.actor.id))) {
+    appendFileSync(path, rows.map(row => `${JSON.stringify(row)}\n`).join(''), { encoding: 'utf8', flag: 'a' });
+    return [...rows];
+  }
+  // Only the actors of this batch are folded: their fields are all that is compared and removed below.
+  const ofBatch = (event: ResourceLedgerEvent): boolean => event.event.startsWith('world-') && (event.event !== 'world-actor' || ids.has(event.actor.id));
+  const current = ledger();
+  const appended: WorldLedgerEvent[] = [];
+  let base: readonly ResourceLedgerEvent[] | null = null;
+  let view = emptyWorldFold();
+  foldWorldInto(view, current.filter(ofBatch));
+  for (const row of rows) {
+    if (row.event !== 'world-actor') { appended.push(row); foldWorldInto(view, [row]); continue; }
+    const previous = view.m.get(row.actor.id);
+    const canHold = hold && isMeasurementOnly(row, previous) && (!previous || Date.parse(row.at) >= Date.parse(previous.updatedAt));
+    if (canHold) {
+      const prior = held.find(item => item.actor.id === row.actor.id && item.by === row.by);
+      const effective = effectiveHeldRow(row, previous!);
+      held = held.filter(item => item !== prior).map(item => maskHeldRow(item, effective));
+      const merged = prior ? { ...effective, actor: { ...prior.actor, ...effective.actor, ...(prior.actor.mode === 'owner' && effective.actor.mode === 'discover' ? { mode: 'owner' as const, kind: prior.actor.kind } : {}), meta: { ...prior.actor.meta, ...effective.actor.meta } } } : effective;
+      held.push(markHeldRow(merged));
+    } else {
+      const effective = previous ? effectiveHeldRow(row, previous) : row;
+      held = held.map(item => maskHeldRow(item, effective));
+      appended.push(row);
+    }
+    if (previous && Date.parse(row.at) < Date.parse(previous.updatedAt)) {
+      view = emptyWorldFold();
+      base ??= (overlayBases.get(current) ?? current).filter(ofBatch);
+      foldWorldInto(view, [...base, ...appended, ...held.slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at))]);
+    } else {
+      foldWorldInto(view, [row]);
+    }
+  }
+  if (appended.length) appendFileSync(path, appended.map(row => `${JSON.stringify(row)}\n`).join(''), { encoding: 'utf8', flag: 'a' });
+  if (held.length || heldBefore) writeHeldRows(path, held);
+  return appended;
+}
+
 /** WORLD-REGISTRY — append world events (validated first) under one ledger lock. */
 export function recordWorldEvents(events: readonly WorldLedgerEvent[], path = resourceLedgerPath()): void {
   if (events.length === 0) return;
   const lines = events.map(event => JSON.stringify(event)).join('\n') + '\n';
   parseResourceLedgerEvents(lines);
-  withLedgerLock(path, () => appendFileSync(path, lines, { encoding: 'utf8', flag: 'a' }));
+  withLedgerLock(path, () => { appendWorldBatch(path, events, () => readResourceLedgerShared(path), false); });
 }
 
 /** RES-LEDGER-ONE-READ — append a batch of resource observations (all validated first, one ledger lock; none on a bad row). */
@@ -1225,11 +1295,12 @@ export function recordHandLedgerEvents(events: readonly HandLedgerEvent[], path 
 export function recordLlmPolicyEvent(event: LlmPolicyLedgerEvent, path = resourceLedgerPath()): void {
   const line = `${JSON.stringify(event)}\n`;
   parseResourceLedgerEvents(line);
-  // Only a clear looks at earlier rows; a set never reads the ledger.
-  (event.event === 'llm-override' && event.op === 'clear' ? withLedgerDecision : withLedgerLock)(path, () => {
+  withLedgerDecision(path, () => {
+    // Check the tail under the same lock as the append, including for sets and state facts.
+    const ledger = decisionLedger(path);
     // A clear names an existing override and ranks at or above its setter — checked on every append path.
     if (event.event === 'llm-override' && event.op === 'clear') {
-      const target = (existsSync(path) ? [...decisionLedger(path)] : []).reverse()
+      const target = [...ledger].reverse()
         .find((e): e is Extract<LlmPolicyLedgerEvent, { op: 'set' }> => e.event === 'llm-override' && (e as { op?: string }).op === 'set' && (e as { id?: string }).id === event.id);
       if (!target) throw new Error(`llm-override clear: no override ${event.id}`);
       if (OVERRIDE_RANK[event.by] < OVERRIDE_RANK[target.by]) throw new Error(`llm-override clear: ${event.by} cannot clear a ${target.by} override (${event.id})`);
@@ -1332,14 +1403,13 @@ export function recordWorldEventsWith<T = ResourceLedgerEvent[]>(path: string,
   let appended: WorldLedgerEvent[] = [];
   const append = (lines: readonly WorldLedgerEvent[]): void => {
     if (lines.length === 0) return;
-    const text = lines.map(event => JSON.stringify(event)).join('\n') + '\n';
-    parseResourceLedgerEvents(text);
-    appendFileSync(path, text, { encoding: 'utf8', flag: 'a' });
+    parseResourceLedgerEvents(lines.map(event => JSON.stringify(event)).join('\n') + '\n');
+    appendWorldBatch(path, lines, () => decisionLedger(path), true);
     appended = [...lines];
   };
   if (maybeBuild) {
     withLedgerTail(path, buildOrPrepare as (events: ResourceLedgerEvent[]) => T,
-      (prepared, tail) => append(maybeBuild(prepared, tail)));
+      (prepared, tail) => append(maybeBuild(prepared, [...tail, ...readHeldRows(path)])));
   } else {
     withLedgerDecision(path, () => append((buildOrPrepare as (events: readonly ResourceLedgerEvent[]) => readonly WorldLedgerEvent[])(decisionLedger(path))));
   }
@@ -1353,21 +1423,24 @@ export function recordWorldEventsWith<T = ResourceLedgerEvent[]>(path: string,
  *  run twice, and it decides from world rows only. Every other caller stays on `recordWorldEventsWith`, which runs it once, inside the lock.
  *  Returns how many rows were written: 0 when the lock was refused. */
 export function decideWorldEvents(path: string, build: (events: readonly ResourceLedgerEvent[]) => readonly WorldLedgerEvent[]): number {
-  let built = 0; let written = 0;
-  const textOf = (events: readonly ResourceLedgerEvent[]): string => {
+  let written = 0;
+  const buildValidated = (events: readonly ResourceLedgerEvent[]): readonly WorldLedgerEvent[] => {
     const rows = build(events), text = rows.map(event => `${JSON.stringify(event)}\n`).join('');
-    built = rows.length;
     if (text) parseResourceLedgerEvents(text);
-    return text;
+    return rows;
   };
-  let before: readonly ResourceLedgerEvent[] | null = null, early = '';
+  let before: readonly ResourceLedgerEvent[] | null = null, early: readonly WorldLedgerEvent[] = [];
   try { before = readResourceLedgerShared(path); } catch { /* the read inside the lock reports it */ }
-  if (before) early = textOf(before);
+  if (before) early = buildValidated(before);
   withLedgerLock(path, () => {
     const now = decisionLedger(path);
-    const grew = before !== null && now.length >= before.length && (before.length === 0 || (now[0] === before[0] && now[before.length - 1] === before[before.length - 1]));
-    const text = grew && !now.slice(before!.length).some(event => event.event.startsWith('world-')) ? early : textOf(now);
-    if (text) { appendFileSync(path, text, { encoding: 'utf8', flag: 'a' }); written = built; }
+    const beforeBase = before && (overlayBases.get(before) ?? before);
+    const nowBase = overlayBases.get(now) ?? now;
+    const heldUnchanged = before !== null && JSON.stringify(readHeldRowsFromSnapshot(before)) === JSON.stringify(readHeldRowsFromSnapshot(now));
+    const grew = beforeBase !== null && nowBase.length >= beforeBase.length && (beforeBase.length === 0 || (nowBase[0] === beforeBase[0] && nowBase[beforeBase.length - 1] === beforeBase[beforeBase.length - 1]));
+    const rows = heldUnchanged && grew && !nowBase.slice(beforeBase!.length).some(event => event.event.startsWith('world-')) ? early : buildValidated(now);
+    appendWorldBatch(path, rows, () => now, true);
+    written = rows.length;
   });
   return written;
 }

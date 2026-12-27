@@ -40,6 +40,7 @@ doctor_remedy:
   # Symptom codes → the part kind that repairs them (manifest entries carry symptom, kind, match, min_app_version).
   symptoms:
     FIRSTRUN_DEPS_MISSING: cli-deps-cache
+    FIRSTRUN_DEPS_TREE: cli-tree
     # 12-18 14:5x: the runtimes the first run fetched from github.com (bun) and nodejs.org (node) — now the same signed
     # parts, our Seoul-region CDN first (ASIA-NORTHEAST3), GitHub next, the official source only as the last fallback.
     BUN_RUNTIME_MISSING: bun-runtime

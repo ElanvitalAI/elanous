@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASS-REDEEM-ANSWER-LOST-REST-REMAINING": {
+      "expect": "green",
+      "reason": "A cut redeem answer retains the retry and the same device recovers its seat.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

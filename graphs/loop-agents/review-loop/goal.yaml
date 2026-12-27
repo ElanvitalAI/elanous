@@ -31,6 +31,7 @@ rights:
     - review-direction
     - fleet-scale
     - over-cap-note
+    - landed-repair
   never_auto:
     - GLM 리뷰어 (CEO 11-01 — 폴백도 아님)
     - 판정 기준 변경 · HOLD 생성/해제
@@ -51,6 +52,7 @@ voice:
 escalate_after_min: 60
 policies:
   overload_streak_max: 2
+  overload_trial_min: 10
   overload_cool_min: 30
   swap_no_start_min: 10
   no_result_min: 15
@@ -58,11 +60,13 @@ policies:
   retry_expire_min: 60
   same_head_run_max: 3
   stall_max_per_head: 3
+  landed_unverified_max_min: 60
   production_window_min: 30
+  reviewer_zero_results_min: 180
   tick_inbox_min_gap_min: 15
   review_waiting_max: 0
   train_request_max_age_min: 720
-  open_unreviewed_after_min: 30
+  open_unreviewed_after_min: 0
   open_unreviewed_max: 20
   identity_memo_ttl_min: 180
   identity_memo_miss_ttl_min: 10

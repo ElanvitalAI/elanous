@@ -29,8 +29,9 @@ export interface Observed {
   /** The els name of this host (els ls hosts[reach=local]). */
   readonly localHost: string;
   readonly services: Readonly<Record<string, { readonly up: boolean; readonly detail?: string }>>;
-  /** The crontab entry that ticks every trigger (`elanous-loop=graph-trigger-tick`) — no driver = every loop body is dead. */
+  /** The crontab entry that ticks every trigger (`elanous-loop=graph-trigger-tick` or any matching `loop trigger tick`) — no driver = every loop body is dead. */
   readonly tickDriver: boolean;
+  readonly tickDriverLine?: string;
   readonly loops: Readonly<Record<string, ObservedLoop>>;
   readonly workspaces: readonly { readonly id: string; readonly name: string; readonly host?: string }[];
   readonly panes: readonly ObservedPane[];
@@ -42,15 +43,21 @@ export interface UpPolicy {
   readonly lazyHands?: boolean;
   /** Hand seat IDs explicitly assigned work right now (opened eagerly even when `lazyHands` is true). */
   readonly eagerSeats?: readonly string[];
+  /** DR-FED-UP-PARTIAL-SCOPE (0.4.28): partial DR promotion active — do not open seats/loop views without OP full approval. */
+  readonly partialPromotion?: boolean;
+  /** OP approval marker present — allows full promotion (still refuses slots alive on formerPrimaryHost). */
+  readonly fullPromotionApproved?: boolean;
+  /** Former primary HQ host name — live seats/loop views on this host are refused from reopening. */
+  readonly formerPrimaryHost?: string;
 }
 
 export type UpStep =
   | { readonly kind: 'service'; readonly name: string; readonly action: 'ok' | 'down'; readonly detail?: string }
-  | { readonly kind: 'tick-driver'; readonly action: 'ok' | 'missing' }
+  | { readonly kind: 'tick-driver'; readonly action: 'ok' | 'missing'; readonly line?: string }
   | { readonly kind: 'loop-body'; readonly agent: string; readonly action: 'ok' | 'register' | 'stalled' | 'off' | 'unknown'; readonly detail?: string }
-  | { readonly kind: 'loop-view'; readonly agent: string; readonly space: string; readonly action: 'ok' | 'open' | 'move'; readonly tab?: string; readonly close: readonly string[] }
+  | { readonly kind: 'loop-view'; readonly agent: string; readonly space: string; readonly action: 'ok' | 'open' | 'move' | 'partial-skip' | 'refused'; readonly tab?: string; readonly close: readonly string[]; readonly reason?: string; readonly liveOnHost?: string }
   | { readonly kind: 'seat'; readonly seat: string; readonly space: string; readonly host: string; readonly runtime: string; readonly command: readonly string[]; readonly cwd: string;
-      readonly action: 'ok' | 'open' | 'reopen' | 'defer' | 'move' | 'remote-misplaced' | 'duplicate' | 'role-only' | 'dynamic'; readonly tab?: string; readonly close: readonly string[] }
+      readonly action: 'ok' | 'open' | 'reopen' | 'defer' | 'move' | 'remote-misplaced' | 'duplicate' | 'role-only' | 'dynamic' | 'partial-skip' | 'refused'; readonly tab?: string; readonly close: readonly string[]; readonly reason?: string; readonly liveOnHost?: string }
   | { readonly kind: 'dynamic-hands'; readonly owner: string; readonly source: string; readonly space?: string; readonly local: number; readonly remote: number; readonly exited: number }
   | { readonly kind: 'loop-shadow'; readonly seat: string; readonly agent: string; readonly close: readonly string[]; readonly live: readonly string[] }
   | { readonly kind: 'space'; readonly name: string; readonly id: string; readonly action: 'close-empty' };
@@ -98,13 +105,15 @@ export function isHandPoolSeat(config: WorkspaceConfig, seatId: string, space?: 
 
 export function planFederationUp(config: WorkspaceConfig, seen: Observed, policy: UpPolicy = { keepSpaces: [] }): UpStep[] {
   const steps: UpStep[] = [];
+  const partialActive = policy.partialPromotion === true && policy.fullPromotionApproved !== true;
+  const formerHost = policy.formerPrimaryHost?.trim() || undefined;
   // ① services
   for (const [name, svc] of Object.entries(config.services ?? {})) {
     const s = seen.services[name];
     steps.push({ kind: 'service', name, action: s?.up ? 'ok' : 'down', ...(s?.detail ? { detail: s.detail } : { detail: svc.launchd }) });
   }
   const loops = config.loops ?? {};
-  if (Object.keys(loops).length) steps.push({ kind: 'tick-driver', action: seen.tickDriver ? 'ok' : 'missing' });
+  if (Object.keys(loops).length) steps.push({ kind: 'tick-driver', action: seen.tickDriver ? 'ok' : 'missing', ...(seen.tickDriverLine ? { line: seen.tickDriverLine } : {}) });
   // ② loop bodies, then their view tabs
   const spaceOf = (p: ObservedPane) => p.workspace;
   const movedOut = new Set<string>(); const closing = new Set<string>(); const opening = new Set<string>();
@@ -116,10 +125,30 @@ export function planFederationUp(config: WorkspaceConfig, seen: Observed, policy
     const alive = views.filter(live);
     const keep = alive.find(p => spaceOf(p) === decl.space) ?? alive[0];
     const close = views.filter(p => p !== keep).map(p => p.pane);
-    close.forEach(p => closing.add(p));
-    if (!keep) { steps.push({ kind: 'loop-view', agent, space: decl.space, action: 'open', close }); opening.add(decl.space); }
-    else if (spaceOf(keep) !== decl.space) { steps.push({ kind: 'loop-view', agent, space: decl.space, action: 'move', tab: keep.tab, close }); movedOut.add(keep.pane); opening.add(decl.space); }
-    else steps.push({ kind: 'loop-view', agent, space: decl.space, action: 'ok', tab: keep.tab, close });
+    const formerView = seen.panes.find(p => live(p) && viewAgentOf(p.command) === agent && (formerHost ? p.host === formerHost : (partialActive && p.host !== seen.localHost)));
+    if (!keep) {
+      if (formerView) {
+        steps.push({ kind: 'loop-view', agent, space: decl.space, action: 'refused', liveOnHost: formerView.host, reason: `alive on former primary ${formerView.host}`, close: [] });
+      } else if (partialActive) {
+        steps.push({ kind: 'loop-view', agent, space: decl.space, action: 'partial-skip', reason: 'partial promotion scope (OP approval required)', close: [] });
+      } else {
+        close.forEach(p => closing.add(p));
+        steps.push({ kind: 'loop-view', agent, space: decl.space, action: 'open', close });
+        opening.add(decl.space);
+      }
+    } else if (spaceOf(keep) !== decl.space) {
+      if (partialActive) {
+        steps.push({ kind: 'loop-view', agent, space: decl.space, action: 'partial-skip', tab: keep.tab, reason: 'partial promotion scope (OP approval required)', close: [] });
+      } else {
+        close.forEach(p => closing.add(p));
+        steps.push({ kind: 'loop-view', agent, space: decl.space, action: 'move', tab: keep.tab, close });
+        movedOut.add(keep.pane);
+        opening.add(decl.space);
+      }
+    } else {
+      close.forEach(p => closing.add(p));
+      steps.push({ kind: 'loop-view', agent, space: decl.space, action: 'ok', tab: keep.tab, close });
+    }
   }
   // ③ seat tabs — a seat named like a loop is that loop (loop wins)
   const loopByName = new Map<string, string>();
@@ -156,6 +185,15 @@ export function planFederationUp(config: WorkspaceConfig, seen: Observed, policy
     exited.forEach(p => closing.add(p));
     const one = alive[0];
     if (!one) {
+      const liveElsewhere = rows.find(p => live(p) && p.host !== host && (formerHost ? p.host === formerHost : partialActive));
+      if (liveElsewhere) {
+        steps.push({ ...base, action: 'refused', liveOnHost: liveElsewhere.host, reason: `alive on former primary ${liveElsewhere.host}`, close: [] });
+        continue;
+      }
+      if (partialActive) {
+        steps.push({ ...base, action: 'partial-skip', reason: 'partial promotion scope (OP approval required)', close: [] });
+        continue;
+      }
       const eagerSet = new Set((policy.eagerSeats ?? []).map(up));
       const deferHand = policy.lazyHands === true && isHandPoolSeat(config, id, space) && !eagerSet.has(up(id));
       if (deferHand) {
@@ -192,10 +230,16 @@ export function stepLine(s: UpStep): string {
   const closes = (c: readonly string[]) => (c.length ? ` · close ${c.length} exited` : '');
   switch (s.kind) {
     case 'service': return s.action === 'ok' ? `= service ${s.name} up` : `! service ${s.name} down (${s.detail ?? ''}) — launchctl kickstart -k gui/$UID/${s.detail ?? s.name}`;
-    case 'tick-driver': return s.action === 'ok' ? '= loop tick driver (crontab graph-trigger-tick) present' : '! loop tick driver missing — every loop body is dead · eln loop trigger install --yes';
+    case 'tick-driver': return s.action === 'ok'
+      ? (s.line ? `= loop tick driver (${s.line}) present` : '= loop tick driver (crontab graph-trigger-tick) present')
+      : '! loop tick driver missing — every loop body is dead · eln loop trigger install --yes';
     case 'loop-body': return s.action === 'register' ? `↻ register loop ${s.agent} (${s.detail ?? 'dead body'})`
       : s.action === 'ok' ? `= loop ${s.agent} ${s.detail ?? ''}` : `! loop ${s.agent} ${s.action} (${s.detail ?? ''})`;
-    case 'loop-view': return s.action === 'open' ? `+ open loop view ${s.agent} in ${s.space}${closes(s.close)}` : s.action === 'move' ? `~ move loop view ${s.agent} → ${s.space}${closes(s.close)}` : `= loop view ${s.agent} in ${s.space}${closes(s.close)}`;
+    case 'loop-view': return s.action === 'open' ? `+ open loop view ${s.agent} in ${s.space}${closes(s.close)}`
+      : s.action === 'move' ? `~ move loop view ${s.agent} → ${s.space}${closes(s.close)}`
+      : s.action === 'refused' ? `! refused loop view ${s.agent} in ${s.space} — ${s.reason ?? `alive on former primary ${s.liveOnHost ?? 'unknown'}`}`
+      : s.action === 'partial-skip' ? `· skip loop view ${s.agent} in ${s.space} — ${s.reason ?? 'partial promotion scope (OP approval required)'}`
+      : `= loop view ${s.agent} in ${s.space}${closes(s.close)}`;
     case 'loop-shadow': return `- ${s.seat} is loop ${s.agent} — no seat tab${closes(s.close)}${s.live.length ? ` · ! ${s.live.length} live old tab(s) left (close by hand)` : ''}`;
     case 'seat': {
       const what = `${s.seat} (${s.runtime} · ${s.host})`;
@@ -207,6 +251,8 @@ export function stepLine(s: UpStep): string {
       if (s.action === 'role-only') return `= ${s.seat} role only (tab: false) — no tab opened or closed`;
       if (s.action === 'dynamic') return `· ${s.seat} skipped — a hand is dynamic (dynamic.hands) · move it out of seats:`;
       if (s.action === 'duplicate') return `! ${s.seat} has more than one live tab — close one by hand`;
+      if (s.action === 'refused') return `! refused ${what} in ${s.space} — ${s.reason ?? `alive on former primary ${s.liveOnHost ?? 'unknown'}`}`;
+      if (s.action === 'partial-skip') return `· skip ${what} in ${s.space} — ${s.reason ?? 'partial promotion scope (OP approval required)'}`;
       return `! ${s.seat} on ${s.host} sits outside ${s.space} — remote tabs are not moved`;
     }
     case 'space': return `- close empty space ${s.name}`;
@@ -216,6 +262,6 @@ export function stepLine(s: UpStep): string {
 
 /** Steps that change something (the rest only report). */
 export const isChange = (s: UpStep): boolean =>
-  (s.kind === 'loop-body' && s.action === 'register') || (s.kind === 'loop-view' && (s.action !== 'ok' || s.close.length > 0))
+  (s.kind === 'loop-body' && s.action === 'register') || (s.kind === 'loop-view' && (['open', 'move'].includes(s.action) || s.close.length > 0))
   || (s.kind === 'seat' && (['open', 'reopen', 'move'].includes(s.action) || s.close.length > 0)) || (s.kind === 'loop-shadow' && s.close.length > 0) || s.kind === 'space';
 export const needsPerson = (s: UpStep): boolean => stepLine(s).startsWith('!') || (s.kind === 'loop-shadow' && s.live.length > 0);

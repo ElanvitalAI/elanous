@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: ENTERPRISE-FINAL-ANSWER-SUPPLEMENT-NOT-CUT-BY-LENGTH
+    module: src/ux-sim/sim-world/enterprise/final-answer-supplement-enterprise.ts

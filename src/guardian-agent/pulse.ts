@@ -77,6 +77,8 @@ export interface PulseDeps {
   /** GUARDIAN-LOAD-ACT-BODY: the host-load relief organ over this pulse's probes (kit/host-load-relief · drain ⊕ certain-orphan reap ⊕
    *  OP card ⊕ release) — `card` = the OP mail port · absent = not run (sims that do not drive it). */
   hostLoadRelief?(probes: readonly HostProbe[], card: (key: string, body: string) => number | string | null, lanes?: import('../kit/host-load-relief/live.js').ReliefLanes): import('../kit/host-load-relief/index.js').ReliefResult | null;
+  /** HQ-LOAD-WATCH-HEALS: the same organ on HQ itself, every pulse (kit/host-load-relief/hq) · null = this pulse does not run on HQ. */
+  hqLoadRelief?(card: (key: string, body: string) => number | string | null): import('../kit/host-load-relief/index.js').ReliefResult | null;
   /** GUARDIAN-OP-ANSWER-NOT-APPLIED: answer the host registry proposal queue (oldest first · policy consume_per_tick) — reply mail via post. */
   hostProposals?(post: (key: string, to: string, body: string) => number | null): number;
   /** GUARDIAN-DIRECTOR-PRIORITY: priority proposals unanswered past priority_alarm_min → one alarm each (any level · returns the count). */
@@ -118,8 +120,10 @@ export interface PulseDeps {
   queue?(): LocalQueue;
   supervisors(): SupervisorIn[];
   idleCapacity?(post: PulseDeps['post']): ReturnType<typeof import('../kit/res-organs/idle-capacity.js').runIdleCapacity>;
+  machineReview?(probes: readonly HostProbe[], post: PulseDeps['post']): void;
   /** Room by body on every host, written into the world ledger (GUARDIAN-BODY-ROOM-SELF-HEAL). */
   bodyRooms?(): number;
+  /** ROOM-WAIT-HAS-A-NAME: goals without a seat, and money for each landed PR */ roomFlow?(): { kpi: { goal_room_wait_min: number | null; vm_usd_per_land: number | null } };
   post(key: string, to: string, body: string): number | null;
   /** the heavy view (process lists per host · supply) — built only when a sub-agent needs it */
   heavy(): { view: GuardianView; ports: GuardianPorts; close(): void };
@@ -369,7 +373,8 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const state = mem.readState();
   const lastSpawn: Record<string, string> = {};
   for (const [k, v] of Object.entries(state.sent)) if (k.startsWith('spawn:')) lastSpawn[k.slice(6)] = v;
-  const tick = pulseBudget(join(d.stateRoot, 'loop-agents', GUARDIAN_ID, 'tick-progress.json'), at, t0, gp('pulse_budget_sec') * 1000, clock);
+  const tick = pulseBudget(join(d.stateRoot, 'loop-agents', GUARDIAN_ID, 'tick-progress.json'), at, t0, gp('pulse_budget_sec') * 1000, clock,
+    name => (require('../kit/guardian-pulse/pulse-turn.js') as typeof import('../kit/guardian-pulse/pulse-turn.js')).markPulseStep(d.stateRoot, name));
   const { deferred } = tick;
   for (const [id, stamp] of Object.entries(tick.done)) {
     if (!lastSpawn[id] || stamp > lastSpawn[id]!) lastSpawn[id] = stamp;
@@ -1300,6 +1305,8 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const route = (awayRoute ?? proposedRoute) as ReturnType<typeof pickHost> | null;
   if (route && !awayRoute && heavy) (heavy as { ports: GuardianPorts }).ports.writeRoute({ ...route, at });
   const fresh = mem.readState(); fresh.sent = { ...fresh.sent, ...mine, ...phaseMarks }; mem.writeState(fresh);
+  try { for (const h of d.hqLoadRelief?.((key, body) => d.post(key, 'OP', body))?.hosts ?? []) if (h.acted || h.status === 'sustained') debug.log('guardian.hq-load-relief', h.status, { ...h }); }
+  catch (e) { debug.log('guardian.hq-load-relief', 'failed', { error: String(e).slice(0, 300) }, { level: 'warn' }); }
   const hqLoadPolicy = d.hqLoadSample ? liveHqLoadPolicy() : null;
   const hqSample = (() => {
     try { return hqLoadPolicy ? d.hqLoadSample?.() : null; }
@@ -1337,7 +1344,12 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       kpi.push({ agent: name, name, kpi: name, value: String(value ?? 'unmeasured'), ok: idle.verdicts[name as keyof typeof idle.verdicts], lastSpawn: at, why: idle.actions.join(', ') });
     }
   } catch (e) { debug.log('guardian.idle-capacity', 'failed', { error: String(e) }); }
+  // GUARDIAN-REVIEWS-EVERY-MACHINE-2H: the acting pulse (level is L1 or live here) keeps the samples and reviews once per window
+  // The review callback handles the review implementations independently.
+  if (body) try { d.machineReview?.(observations, d.post); }
+  catch (e) { debug.log('guardian.machine-review', 'failed', { error: String(e) }); }
   try { d.bodyRooms?.(); } catch (e) { debug.log('guardian.body-room', 'failed', { error: String(e) }); }
+  try { d.roomFlow?.(); } catch (e) { debug.log('guardian.room-flow', 'failed', { error: String(e) }); }
   writePulseSnapshot(d.stateRoot, { at, world, kpi, ...(hqLoad ? { hqLoad } : {}), budget, jobs });
   // GUARDIAN-V3-SMART: reflect → learn → knowhow · KPI history · retro (sub actions are judged when they return)
   const cases = mergeLadder(ladders);
@@ -1385,7 +1397,34 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     const history = (() => { try { return d.worldLedger?.().acts?.(); } catch { return undefined; } })();
     const recentActs = history ?? [];
     const fuel = patrolAccounts(d, got.input, got.policy, history);
-    const remaining = res.choices.filter(c => c.action !== 'account-lease' || !fuel.handled.has(c.target));
+    const selfCheck = (require('../kit/resource-facts/llm-account-self-check.js') as typeof import('../kit/resource-facts/llm-account-self-check.js')).runGuardianSupplyAccountSelfCheck({
+      nowMs,
+      stateRoot: d.stateRoot,
+      accounts: got.input.accounts,
+      outcomeAfterMin: got.policy.outcomeAfterMin,
+      recentActs: () => d.worldLedger?.().acts?.(),
+      refreshUsage: () => {
+        d.refreshFuel();
+        const snap = d.fuelSnapshot();
+        if (snap) {
+          return {
+            ts: snap.ts,
+            accounts: snap.accounts.map(a => ({
+              provider: (a.provider === 'openai-codex' ? 'codex' : a.provider) as import('../statusline/sources/llm-usage.js').LlmUsageAccount['provider'],
+              account: a.account,
+              usedPercent: a.usedPercent,
+              ...(a.leftUsd !== undefined ? { leftUsd: a.leftUsd } : {}),
+              status: a.status,
+            })),
+          };
+        }
+        const { llmUsageCachePath, readLlmUsageSnapshot } = require('../statusline/sources/llm-usage.js') as typeof import('../statusline/sources/llm-usage.js');
+        return readLlmUsageSnapshot(llmUsageCachePath(d.stateRoot));
+      },
+      dispatchLease: d.worldAct ? (target, account, why) => d.worldAct!('account-lease', target, why, { account, detectedAt: at }) : undefined,
+      appendAct: row => { d.worldLedger?.().append(row); },
+    });
+    const remaining = res.choices.filter(c => c.action !== 'account-lease' || (!fuel.handled.has(c.target) && !selfCheck.handled.has(c.target)));
     const reflex = wr.reflexLadder(remaining, d.worldReflexes?.() ?? new Set<string>(), allOutcomes, got.policy.learn, new Set(hostRows.map(h => h.host)), new Set(hostRows.filter(h => h.spot).map(h => h.host)));
     const reflexed: string[] = [];
     // the ladder's end: a struck-out target is quarantined (retire_after → retired) at once · one incident line each (OP)
@@ -1406,7 +1445,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       try { d.worldLedger?.().append({ at, action: c.action, target: c.target, ok: r.ok, line: `[reflex] ${r.line}`.slice(0, 200), via: 'auto' }); } catch { /* observation */ }
       if (r.ok) actedNow[`${c.action}:${c.target}`] = at;
     }
-    const lines = [...fuel.lines, ...res.lines, ...(undone.length ? [`세계 표 · clamp 자동 되돌림 ${undone.join(' · ')}`] : []), ...(reflexed.length ? [`세계 표 · 반사(배운 행동) ${reflexed.join(' · ')}`] : []),
+    const lines = [...fuel.lines, ...selfCheck.lines, ...res.lines, ...(undone.length ? [`세계 표 · clamp 자동 되돌림 ${undone.join(' · ')}`] : []), ...(reflexed.length ? [`세계 표 · 반사(배운 행동) ${reflexed.join(' · ')}`] : []),
       ...(outcomes.length ? [`세계 표 · 지난 행동 결과 ${outcomes.join(' · ').slice(0, 160)}${learnedNow.length ? ` · 배움 ${learnedNow.join('·')}` : ''}`] : [])];
     if (reflex.demoted.length) lines.push(`세계 표 · 반사 강등(최근 ${got.policy.learn.demoteAfter}회 모두 실패) ${reflex.demoted.join('·')}`);
     return { ...res, choices: reflex.brain, incidents: [...res.incidents, ...fuel.incidents, ...stepIncidents], lines, undone, outcomes };
@@ -1574,6 +1613,9 @@ export function livePulseDeps(now: Date = new Date(), onlySub?: SubAgentId): Pul
       return (require('../kit/hq-cpu-budget/index.js') as typeof import('../kit/hq-cpu-budget/index.js')).sampleCpuBudget({ stateRoot, now, post });
     },
     probes: () => {
+      if (!probed && !onlySub) {
+        (require('../kit/nexus-pulse/index.js') as typeof import('../kit/nexus-pulse/index.js')).probeNexusPulse(stateRoot, now);
+      }
       // VM-ROLES 12-02: approved paid VMs include reserved fixed VMs for facts only (their load reaches the world rows → real lane room).
       // CLOUD-HQ-FORMAL: the probe set is the facts' capacity hosts — no office host list (facts unreadable → the code defaults).
       const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
@@ -1597,6 +1639,11 @@ export function livePulseDeps(now: Date = new Date(), onlySub?: SubAgentId): Pul
       const resRootDir = (() => { try { const { resRoot } = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js'); const { seatStateRoot } = require('../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../loop-agent/bodies/run-lifecycle-shared.js'); return resRoot(seatStateRoot()); } catch (e) { throw new Error(`RES root unreadable — ${String(e instanceof Error ? e.message : e).slice(0, 120)}`); } })();
       const me = (require('node:os') as typeof import('node:os')).hostname().split('.')[0]!.toLowerCase();
       return live.runHostLoadReliefLive({ stateRoot, resRoot: resRootDir, hosts: probes, nowMs: now.getTime(), localHost: me, self: new Map([[me, new Set([process.pid, process.ppid])]]), post: card, ...(lanes ? { lanes } : {}) });
+    },
+    hqLoadRelief: (card) => {
+      const hq = declaredHqHost();
+      if (onlySub || !hq || hq !== hqLocalHostName()) return null;
+      return (require('../kit/host-load-relief/hq.js') as typeof import('../kit/host-load-relief/hq.js')).runHqLoadReliefLive({ stateRoot, host: hq, nowMs: now.getTime(), post: card });
     },
     maintWindow: (probes) => (require('../kit/maint-window/live.js') as typeof import('../kit/maint-window/live.js')).tickMaintWindowLive(stateRoot, now, probes),
     hostFacts: (probes, card) => (require('../kit/resource-facts/availability-pulse.js') as typeof import('../kit/resource-facts/availability-pulse.js')).liveHostAvailabilityPulse(probes, now, stateRoot, card),
@@ -1794,6 +1841,28 @@ export function livePulseDeps(now: Date = new Date(), onlySub?: SubAgentId): Pul
     queue: () => fileQueue(stateRoot),
     // GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL — the required world rows ⊕ their doors (graphs/policies/guardian-world-rows.yaml)
     bodyRooms: () => (require('../kit/fleet-conductor/body-room.js') as typeof import('../kit/fleet-conductor/body-room.js')).recordBodyRooms(stateRoot, now),
+    roomFlow: () => {
+      const r = require('../kit/fleet-conductor/room-limits.js') as typeof import('../kit/fleet-conductor/room-limits.js');
+      const min = (key: string) => gp(key) * 60_000;   // not-policy: minutes to milliseconds
+      return r.guardianRoomTick(stateRoot, now, { lateMs: min('room_late_min'), settleMs: min('room_settle_min'), restMs: min('room_rest_min'), freshMs: min('room_fresh_min'), moneyMs: min('land_cost_every_min'), idsMax: 1, repairsMax: gp('room_repairs_max') }, {   // not-policy: a repair names no goals
+        money: () => r.liveUsdPerLand(now),
+        repair: (code, evidence, doctor) => {   // another key for RUN-DOCTOR: the repair that did not help is not opened a third time
+          const key = `${code}${doctor ? ':after-repairs' : ''}`;
+          (require('../kit/failure-inbox/index.js') as typeof import('../kit/failure-inbox/index.js')).recordFailure(doctor ? `The repairs did not open the seats that «${code}» keeps shut` : `Goals wait for a seat that «${code}» keeps shut`,
+            { kind: 'loop', by: doctor ? 'RUN-DOCTOR' : 'GUARDIAN', ref: `fleet-room:${key}`, signature: key, evidence }, stateRoot, +now);
+        },
+      });
+    },
+    machineReview: (probes, post) => {
+      try {
+        const { runMachineReview } = require('../kit/res-organs/idle-capacity.js') as typeof import('../kit/res-organs/idle-capacity.js');
+        runMachineReview(stateRoot, now, probes, post);
+      } catch (e) {
+        debug.log('guardian.machine-review', 'idle-capacity failed', { error: String(e) });
+      }
+      const { runMachineReview } = require('../guardian/machine-review.js') as typeof import('../guardian/machine-review.js');
+      runMachineReview(stateRoot, now, probes, { post });
+    },
     idleCapacity: post => {
       const { runIdleCapacity } = require('../kit/res-organs/idle-capacity.js') as typeof import('../kit/res-organs/idle-capacity.js');
       return runIdleCapacity(stateRoot, now, { post, clearReady: h => {

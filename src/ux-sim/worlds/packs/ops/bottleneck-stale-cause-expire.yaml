@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: BOTTLENECK-OBSERVATION-FAILURE-UNKNOWN
+    module: src/ux-sim/sim-world/ops/bottleneck-stale-cause-expire.ts

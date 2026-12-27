@@ -37,7 +37,7 @@ test('desktop policy menu, rail, chrome and chat labels are English', () => {
     DESKTOP_MENU_TREE.chats.operational.label,
   ];
   expect(labels).toEqual([
-    'Home', 'Overview', 'Work', 'Copilot', 'Search', 'Chat', 'Project', 'Runs', 'Board', 'Terminal', 'Browser', 'Design', 'Check',
+    'Home', 'Overview', 'Work', 'Copilot', 'Search', 'Chat', 'Bots', 'Project', 'Runs', 'Board', 'Terminal', 'Browser', 'Design', 'Check',
     'Rooms', 'Graph', 'Apps', 'Agents', 'Utilities', 'Automations', 'Notes', 'Voice notes', 'Credentials', 'Settings', 'Space',
     'Overview', 'Chat', 'Space', 'Terminal', 'Agents', 'Project', 'Copilot',
     'Live sessions', 'Share capture', 'Voice', 'Pending approvals',
@@ -48,4 +48,9 @@ test('desktop policy menu, rail, chrome and chat labels are English', () => {
 test('every sidebar route has a desktop rail entry (a new screen is a decision, not a silent drop)', () => {
   const listed = new Set(DESKTOP_MENU_TREE.rail.map((entry) => entry.route));
   expect(SIDEBAR_NAV_ITEMS.map((item) => item.href.split('?', 1)[0]).filter((href) => !listed.has(href as `/${string}`))).toEqual([]);
+});
+
+
+test('Bots is visible under Chat with its robot icon', () => {
+  expect(DESKTOP_MENU_TREE.rail.find(entry => entry.id === 'bots')).toMatchObject({ route: '/bots', inside: 'chats', emoji: '🤖', visible: true });
 });

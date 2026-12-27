@@ -23,8 +23,8 @@
 //                                   class · held (fetch rc 3 → HOLD 75 and merge 75 are the two intended differences, listed).
 // Seeds vary PR numbers, heads and which file main moves on. Expectations are literals.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { runGraph } from '../../../graph-runner/runner.js';
 import { fileLeaseStore } from '../../../hq/lease.js';
 import type { HqDeps } from '../../../hq/hq.js';
@@ -50,10 +50,10 @@ const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const GUARDS = ['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message'];
 const CUSTOMER = 'Zentrovia';
 // PLUGIN-ONLY: the first per-PR preflight = where the batch-receipt node's «no receipt» (partial) edge goes — read from the YAML.
-const PREFLIGHT_NODE = ((parse(readFileSync(GRAPH, 'utf8')) as { edges: Array<{ from: string; map: Record<string, string> }> }).edges
+const PREFLIGHT_NODE = ((readGraphFile(GRAPH) as { edges: Array<{ from: string; map: Record<string, string> }> }).edges
   .find(e => e.map.partial && e.map.ok && e.map.partial !== 'fetch-main'))!.map.partial!;
 // PLUGIN-ONLY: the merge node is named by its YAML attribute (the irreversible node of ops.rights.nodes) — never a literal id.
-const MERGE_NODE = Object.keys((((parse(readFileSync(GRAPH, 'utf8')) as Record<string, Record<string, Record<string, unknown>>>).ops!.rights!.nodes) as Record<string, unknown>))[0]!;
+const MERGE_NODE = Object.keys((((readGraphFile(GRAPH) as Record<string, Record<string, Record<string, unknown>>>).ops!.rights!.nodes) as Record<string, unknown>))[0]!;
 
 /** A fake origin: main sha ⊕ files each main commit touched ⊕ PR heads ⊕ PR files · every gh write recorded. */
 interface Origin { main: string; history: Array<{ sha: string; files: string[] }>; heads: Map<number, string>; prFiles: Map<number, string[]>; writes: string[]; postFetchFails?: boolean; /** files main wrote to the PR's own content (gone from origin/main...head) */ sameContent?: Set<string> }

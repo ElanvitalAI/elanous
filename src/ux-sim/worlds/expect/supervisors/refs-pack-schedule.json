@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REFS-PACK-SCHEDULE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 REFS-PACK-SCHEDULE",
+      "reason": "Scheduled pack-refs packs loose refs above threshold for gc.auto=0 repos without enabling gc, prune, or repack, preserving every ref name and commit."
+    }
+  }
+}

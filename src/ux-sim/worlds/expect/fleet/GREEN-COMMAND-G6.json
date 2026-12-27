@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-COMMAND-G6": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The synthetic green command scene satisfies its assertions."
+    }
+  }
+}

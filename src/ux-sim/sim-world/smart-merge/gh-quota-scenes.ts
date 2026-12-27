@@ -63,7 +63,7 @@ export const ghQuotaScenarios: readonly SimWorldScenario[] = [
         let now = T0 + (ctx.seed % 5) * 1000;
         let coreRemaining = 0; let fetches = 0;
         const counter = () => { fetches++; return JSON.stringify({ resources: { core: { limit: 5000, remaining: coreRemaining, reset: RESET_SEC }, graphql: { limit: 5000, remaining: 4542, reset: RESET_SEC + 1800 } } }); };
-        const gov: GovernorDeps = { stateRoot: state, now: () => now, seat: 'HAND-7', policy, rateWindow: () => currentRateWindow(state, now, policy.rateWindow!, counter) };
+        const gov: GovernorDeps = { stateRoot: state, now: () => now, seat: 'HAND-7', policy, rateWindow: () => currentRateWindow(state, now, policy.rateWindow!, counter), refreshRateWindow: () => currentRateWindow(state, now, policy.rateWindow!, counter, true) };
         const github: string[] = [];
         const exec = (args: string[]) => (): RawGhRun => { github.push(args.slice(0, 2).join(' ')); return { status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) }; };
 
@@ -125,7 +125,7 @@ export const ghQuotaScenarios: readonly SimWorldScenario[] = [
         const policy = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(REPO), 'utf8'));
         const reset = Math.floor(now / 1000) + 1800;
         const counter = () => JSON.stringify({ resources: { core: { limit: 5000, remaining: 4219, reset }, graphql: { limit: 5000, remaining: 3759, reset } } });
-        const gov: GovernorDeps = { stateRoot: state, now: () => now, seat: 'OP', policy, rateWindow: () => currentRateWindow(state, now, policy.rateWindow!, counter) };
+        const gov: GovernorDeps = { stateRoot: state, now: () => now, seat: 'OP', policy, rateWindow: () => currentRateWindow(state, now, policy.rateWindow!, counter), refreshRateWindow: () => currentRateWindow(state, now, policy.rateWindow!, counter, true) };
         // GitHub's words of 12-23 09:13, with a made-up user.
         const refusal = 'GraphQL: API rate limit already exceeded for user ID 101.';
         let graphql = refusal; const github: string[] = [];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-8C0DF0A1EFC7-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-8C0DF0A1EFC7: all 5 desktop .sim.test.ts fixtures provide an explicit throwing readProduct required by SimWorldScenarioContext without type escapes or compiler/type weakening."
+    }
+  }
+}

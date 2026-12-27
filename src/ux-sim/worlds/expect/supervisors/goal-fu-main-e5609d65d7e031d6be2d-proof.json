@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-E5609D65D7E031D6BE2D-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-E5609D65D7E031D6BE2D",
+      "reason": "The actual scene typechecks with strict settings and reverting the trusted return type reproduces the reported error.",
+      "productFiles": ["tsconfig.json"]
+    }
+  }
+}

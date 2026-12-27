@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-UNMEASURED-CALLS-IN-FIVE-MINUTES
+    module: src/ux-sim/sim-world/supervisors/main-unmeasured-calls-in-five-minutes.ts

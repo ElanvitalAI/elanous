@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: A-NAMED-BOUNDARY-IS-NEVER-EMPTIED, module: src/ux-sim/sim-world/supervisors/A-NAMED-BOUNDARY-IS-NEVER-EMPTIED.ts }

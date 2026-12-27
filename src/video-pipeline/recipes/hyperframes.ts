@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { basename, extname, relative, resolve } from 'node:path';
 import { type RunResult } from './ffmpeg.js';
+import { validColorAdjustment, type ColorAdjustment } from '../../kit/atelier-storyboard/shotlist.js';
 import { UNOBSERVED, type Recipe, type RecipeCtx, type RecipeResult } from './types.js';
 
 /**
@@ -33,7 +34,13 @@ interface HyperframesDeps {
 }
 
 export interface StoryboardEdl {
-  readonly shots: readonly { readonly kind: 'capture' | 'terminal' | 'generated' | 'still'; readonly file: string; readonly duration: number; readonly caption: string }[];
+  readonly shots: readonly {
+    readonly kind: 'capture' | 'terminal' | 'generated' | 'still';
+    readonly file: string;
+    readonly duration: number;
+    readonly caption: string;
+    readonly color?: ColorAdjustment;
+  }[];
   readonly outputDir: string;
   readonly width: number;
   readonly height: number;
@@ -76,7 +83,8 @@ export async function renderStoryboard(project: HyperframesProject): Promise<Ren
     return blocked('Invalid storyboard dimensions or duration');
   for (const shot of project.timeline) {
     if (!['capture', 'terminal', 'generated', 'still'].includes(shot.kind) || !Number.isFinite(shot.duration) || shot.duration <= 0 ||
-        typeof shot.caption !== 'string' || typeof shot.file !== 'string' || !shot.file)
+        typeof shot.caption !== 'string' || typeof shot.file !== 'string' || !shot.file ||
+        (shot.color !== undefined && !validColorAdjustment(shot.color)))
       return blocked('Invalid storyboard shot');
     try { if (!statSync(shot.file).isFile()) return blocked(`Missing shot: ${shot.file}`); }
     catch { return blocked(`Missing shot: ${shot.file}`); }
@@ -95,7 +103,8 @@ export async function renderStoryboard(project: HyperframesProject): Promise<Ren
       if (shot.kind === 'still' && !['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extension)) throw new Error('Invalid still image');
       const name = `clip-${i}${extension}`;
       cpSync(shot.file, join(staging!, name));
-      const attrs = `id="clip-${i}" class="clip" src="${htmlEscape(name)}" data-source-kind="${shot.kind}" data-start="${shot.start}" data-duration="${shot.duration}" data-track-index="1" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain"`;
+      const color = shot.color ? `;filter:brightness(${shot.color.brightness}) contrast(${shot.color.contrast}) saturate(${shot.color.saturation})` : '';
+      const attrs = `id="clip-${i}" class="clip" src="${htmlEscape(name)}" data-source-kind="${shot.kind}" data-start="${shot.start}" data-duration="${shot.duration}" data-track-index="1" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain${color}"`;
       return shot.kind === 'still' ? `<img ${attrs}>` : `<video ${attrs} playsinline></video>`;
     });
     const html = `<!doctype html><html><body style="margin:0"><div data-composition-id="root" data-width="${project.width}" data-height="${project.height}" data-duration="${project.duration}">${clips.join('')}</div></body></html>`;

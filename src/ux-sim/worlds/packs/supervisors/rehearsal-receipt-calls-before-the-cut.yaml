@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REHEARSAL-RECEIPT-CALLS-BEFORE-THE-CUT
+    module: src/ux-sim/sim-world/supervisors/rehearsal-receipt-calls-before-the-cut.ts

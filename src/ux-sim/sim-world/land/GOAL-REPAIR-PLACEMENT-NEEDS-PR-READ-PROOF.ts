@@ -45,7 +45,7 @@ const T0 = Date.parse('2026-12-16T00:00:00Z');
 const at = (min: number) => new Date(T0 + min * 60_000);
 
 const prInfo = (number: number, headRef: string, cell: string, head = String(number).padEnd(40, 'a')): PrInfo => ({
-  number, head, base: 'main', draft: false, state: 'OPEN', title: `fix(sim): repair placement (${cell})`, author: 'sim-author',
+  number, head, base: 'main', draft: false, state: 'OPEN', mergeableNow: true, title: `fix(sim): repair placement (${cell})`, author: 'sim-author',
   files: [`src/sim/${cell.toLowerCase()}.ts`, `src/sim/${cell.toLowerCase()}.test.ts`], headRef });
 
 export const PRS = {
@@ -229,13 +229,13 @@ export async function ownerScene(root: string) {
     writeFileSync(join(dir, 'batch.log'), `${JSON.stringify({ plan: { placement: { mode: 'placed', host: 'spot-x' } }, envelopes: [{ id: `LAND-REPAIR-${PRS.c.number}`, state: 'refused',
       summary: `spot-x: child-harness spawn: repair target #${PRS.c.number}: the PR could not be read` }] }, null, 2)}\n`);
   }
-  // D's earlier launches of this head: max_refusals − 1 refusals on record
-  for (let i = 0; i < opolicy.relaunch.maxRefusals - 1; i++) {
+  // D's earlier launches of this head: max_refusals refusals on record, none of them for lack of room (those are not counted)
+  for (let i = 0; i < opolicy.relaunch.maxRefusals; i++) {
     const dir = join(root, opolicy.launch.dir, `rro-${PRS.d.number}-${PRS.d.head.slice(0, 8)}-2026121516${String(i).padStart(2, '0')}00`);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'goals.json'), '[]\n');
-    writeFileSync(join(dir, 'batch.log'), `${JSON.stringify({ plan: { placement: { mode: 'refused', reason: 'waiting for room: hq-studio is the HQ host' } }, envelopes: [{ id: `LAND-REPAIR-${PRS.d.number}`,
-      state: 'refused', summary: 'waiting for room: hq-studio is the HQ host · hand-gh: quarantined (scene maintenance)' }] }, null, 2)}\n`);
+    writeFileSync(join(dir, 'batch.log'), `${JSON.stringify({ plan: { placement: { mode: 'placed', host: 'hand-gh' } }, envelopes: [{ id: `LAND-REPAIR-${PRS.d.number}`,
+      state: 'refused', summary: 'hand-gh: child-harness spawn: repair branch lease is held' }] }, null, 2)}\n`);
   }
   const launches: { pr: number; goal: string }[] = [];
   const notices: { to: string; text: string }[] = [];
@@ -308,7 +308,7 @@ export async function ownerScene(root: string) {
   const t1 = await tick(5);
   const tick1 = { owners: kinds(t1), launches: abc(), cards: per(card), waitingRows: per(x => rows(x, 'waiting').length),
     d: { owner: kindOf(t1, n.d), launches: dLaunches(), card: card(n.d), handedRows: rows(n.d, 'handed').length,
-      notices: noticesOf(n.d).map(m => ({ to: m.to, refused: m.text.includes(`${opolicy.relaunch.maxRefusals} repair launches were refused`), why: m.text.includes('waiting for room') })) },
+      notices: noticesOf(n.d).map(m => ({ to: m.to, refused: m.text.includes(`${opolicy.relaunch.maxRefusals} repair launches were refused`), why: m.text.includes('repair branch lease is held') })) },
     waitingRef: String(rows(n.a, 'waiting')[0]?.ref ?? '').includes('waiting for room') };
   await tick(10);
   const tick2 = { launches: abc(), waitingRows: per(x => rows(x, 'waiting').length) };
@@ -340,18 +340,18 @@ export async function ownerScene(root: string) {
     expected: {
       tick0: { status: 'done', owners: { a: 'assign', b: 'assign', c: 'assign' }, launches: 3, runs: 0,
         wait: per(() => ({ refused: true, spot: true, quarantined: true })), cards: per(() => 'launched'), cRoundsOnCard: opolicy.maxRounds,
-        d: { owner: 'assign', launches: 1, card: 'relaunched' } },
+        d: { owner: 'handoff', launches: 0, card: 'handed' } },
       tick1: { owners: { a: 'waiting', b: 'waiting', c: 'waiting' }, launches: 3, cards: per(() => 'waiting'), waitingRows: per(() => 1), waitingRef: true,
-        d: { owner: 'handoff', launches: 1, card: 'handed', handedRows: 1, notices: [{ to: 'OP', refused: true, why: true }] } },
+        d: { owner: 'assigned', launches: 0, card: 'handed', handedRows: 1, notices: [{ to: 'OP', refused: true, why: true }] } },
       tick2: { launches: 3, waitingRows: per(() => 1) },
-      tick3: { d: { owner: 'assigned', launches: 1 }, owners: { a: 'assign', b: 'assign', c: 'assign' }, launches: 6, runs: ['hand-gh2#47101', 'hand-gh2#47102', 'hand-gh2#47103'], cards: per(() => 'relaunched'),
+      tick3: { d: { owner: 'assigned', launches: 0 }, owners: { a: 'assign', b: 'assign', c: 'assign' }, launches: 6, runs: ['hand-gh2#47101', 'hand-gh2#47102', 'hand-gh2#47103'], cards: per(() => 'relaunched'),
         lines: [n.a, n.b, n.c] },
       tick4: { owners: { a: 'assigned', b: 'assign', c: 'assigned' }, launches: 7, runs: ['hand-gh2#47102'], unpinnedTop: 'hand-gh', cherry: [{ host: 'hand-gh2', found: true }],
         cards: { a: 'relaunched', b: 'stranded', c: 'relaunched' },
         strandedRows: 1, strandedRef: 'hand-gh2:self-impl/this-capsule-repairs-open-pr-47102-r1@<commit> · gate gate-failed', retryNamesCommit: true },
       tick5: { owners: { a: 'assigned', b: 'handoff', c: 'assigned' }, launches: 7, runs: 0, cards: { a: 'relaunched', b: 'handed', c: 'relaunched' }, handedRows: 1,
         notices: [{ to: 'OP', pr: true, commit: true, gate: true }] },
-      tick6: { launches: 8, notices: 2, handedRows: 1, strandedRows: 1, dHandedRows: 1 },
+      tick6: { launches: 7, notices: 2, handedRows: 1, strandedRows: 1, dHandedRows: 1 },
     },
   };
 }

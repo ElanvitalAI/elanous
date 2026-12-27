@@ -10,6 +10,8 @@
 // Callers (CLI `elanous wf daemon`, NEXUS server, tests) instantiate +
 // invoke `start()` / `stop()` explicitly.
 
+import { readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
 import { findWorkflow } from './discovery.js';
 import { cardAsk, checkCronFirstFire, scheduleCronOf, type AskCronFirstFire } from '../loops/cron-first-fire-gate.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -299,10 +301,23 @@ export function createWorkflowRuntimeDaemon(
           triggerId: `schedule:${fire.nodeId}`,
           dedupeKey: `${fire.nodeId}@${scheduledAt}`,
           input: { schedule: { nodeId: fire.nodeId, scheduledAt } },
+          deps: { startedBy: 'trigger' },
         });
       });
-      // TRIGGER-WEBHOOK-ONE-DOOR: plugin graph webhooks no longer mount on workflow-runtime webhookSource;
-      // they route exclusively through els HOOK-IN (POST /els/v1/hook/<name> -> hook.in).
+      // Graph webhook declarations use the shipped HTTP source and the same graphTick
+      // ingress as command and schedule starts.
+      for (const file of opts.graphFiles ?? []) webhookSource.subscribeGraph(file, async request => {
+        const { graphTick } = await import('../graph-runner/graph-tick.js');
+        const deliveryId = request.deliveryId ?? request.body;
+        const result = await graphTick(file, {
+          startIfIdle: true,
+          triggerId: `webhook:${request.path}`,
+          dedupeKey: `${request.path}@${deliveryId}`,
+          input: { webhook: { method: request.method, path: request.path, body: request.body } },
+          deps: { startedBy: 'trigger' },
+        });
+        return result.runId ? { ok: true, runId: result.runId } : { ok: false, error: `no run (${result.action})` };
+      });
       for (const entry of entries) {
         scheduleSource.subscribe(entry, emit);
         webhookSource.subscribe(entry, emit);

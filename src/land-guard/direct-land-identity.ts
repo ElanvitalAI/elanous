@@ -95,7 +95,7 @@ export function runCli(argv: readonly string[], deps?: IdentityDeps): number {
       const policy = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/land-train.yaml'), 'utf8'));
       if (!root || !run || !res.ok || train.by !== 'land-train' || train.prs?.[pr] !== head ||
           !SHA40.test(train.commit) || realpathSync(a) !== join(realpathSync(root), 'land-graph', 'train-receipts', train.commit.slice(0, 12) + '.json') ||
-          paths.status !== 0 || heavyReason(paths.stdout.split('\0').filter(Boolean), policy, inCut(root, new Date())) || !covered()) {
+          paths.status !== 0 || heavyReason(paths.stdout.split('\0').filter(Boolean), policy, inCut(root, new Date(), policy)) || !covered()) {
         process.stdout.write('HOLD fast receipt invalid or stale. Reboard on current main.\n');
         return 75;
       }

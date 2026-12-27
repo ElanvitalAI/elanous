@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-F12C9441AAF9-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-F12C9441AAF9",
+      "reason": "The six reported sources typecheck and required product reads fail visibly.",
+      "productFiles": ["tsconfig.json"]
+    }
+  }
+}

@@ -23,7 +23,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const paths: LivePaths = { stateRoot, seatState: stateRoot, repo: stateRoot, tools: stateRoot,
       ledgerFile: join(stateRoot, 'train.jsonl'), landLock: join(stateRoot, 'land.lock'),
       predictorFile: join(stateRoot, 'predictor.json'), knowhowFile: join(stateRoot, 'knowhow.md') };
-    const env = { NODE_ENV: 'test', ELANOUS_STATE_DIR: stateRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit',
+    const env = { NODE_ENV: 'test' as const, ELANOUS_STATE_DIR: stateRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit',
       ELANOUS_PREGATE_GREEN_DIR: join(stateRoot, 'green'), LAND_TRAIN_QUEUE: join(stateRoot, 'lane.queue'),
       ELANOUS_TRAFFIC_SIGNAL: join(stateRoot, 'traffic.json') };
     const head = 'a'.repeat(40);

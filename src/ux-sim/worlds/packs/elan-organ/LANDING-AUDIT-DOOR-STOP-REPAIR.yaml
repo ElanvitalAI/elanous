@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: LANDING-AUDIT-DOOR-STOP-REPAIR
+    module: src/ux-sim/sim-world/elan-organ/LANDING-AUDIT-DOOR-STOP-REPAIR.ts

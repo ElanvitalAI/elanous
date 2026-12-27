@@ -67,7 +67,7 @@ export function jobPlist(label: string, command: readonly string[], cwd: string,
 <key>StandardOutPath</key>${text(out)}
 <key>StandardErrorPath</key>${text(out)}
 <key>ProcessType</key><string>Interactive</string>
-<key>RunAtLoad</key><true/>
+<key>RunAtLoad</key><false/>
 </dict></plist>
 `;
 }
@@ -77,6 +77,8 @@ export function jobEnded(print: LaunchctlResult): boolean {
   return print.status === 0 && !/^\s*pid = \d+/mu.test(print.stdout) && /^\s*last (?:exit code = -?\d+|terminating signal = )/mu.test(print.stdout);
 }
 const notLoaded = (print: LaunchctlResult) => print.status !== null && print.status !== 0;
+const bootstrapAlreadyExists = (result: LaunchctlResult): boolean =>
+  /\b(?:already\s+(?:exists|loaded|bootstrapped|running)|(?:service|job)\s+.+\s+already\s+(?:exists|loaded|running)|duplicate\s+(?:service|job))\b/iu.test(`${result.stdout}\n${result.stderr}`);
 
 /**
  * Returns null when the caller is already where it must be (the login session, or not a Mac) and goes on itself.
@@ -112,10 +114,15 @@ export async function runInLoginSession(job: LoginSessionJob, deps: LoginSession
     const left = launchctl(['print', target]);
     if (jobEnded(left)) launchctl(['bootout', target]); // the ended job of a caller that was killed
     else if (!notLoaded(left)) throw new LoginJobBusy(refuse(`${label} is already running`).message);
-    job.beforeStart?.();
     const boot = launchctl(['bootstrap', domain, plist]);
-    if (boot.status !== 0) throw refuse(`launchd did not start ${label} (exit ${boot.status}): ${boot.stderr.trim().slice(0, 200)}`);
+    if (boot.status !== 0) {
+      if (bootstrapAlreadyExists(boot)) throw new LoginJobBusy(refuse(`${label} is already running`).message);
+      throw refuse(`launchd did not start ${label} (exit ${boot.status}): ${boot.stderr.trim().slice(0, 200)}`);
+    }
     loaded = true;
+    job.beforeStart?.();
+    const start = launchctl(['kickstart', target]);
+    if (start.status !== 0) throw refuse(`launchd did not start ${label} (exit ${start.status}): ${start.stderr.trim().slice(0, 200)}`);
     write(`[login-session] started ${label} from «${session}»\n`);
     const deadline = Date.now() + job.timeoutMs;
     for (let over = 0; !existsSync(rc);) {

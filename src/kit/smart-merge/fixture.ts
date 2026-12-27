@@ -10,14 +10,19 @@ import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
 const ID = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main'];
 
 export class GitWorld {
-  readonly root = mkdtempSync(join(tmpdir(), 'git-smart-world-'));
-  readonly origin = join(this.root, 'origin.git');
-  readonly land = join(this.root, 'land');
-  readonly author = join(this.root, 'author');
-  readonly lockDir = join(this.root, 'locks');
+  readonly root: string;
+  readonly origin: string;
+  readonly land: string;
+  readonly author: string;
+  readonly lockDir: string;
   private landGit: GitRun; private authorGit: GitRun;
 
-  constructor(files: Record<string, string> = { 'README.md': 'hello\n' }) {
+  constructor(files: Record<string, string> = { 'README.md': 'hello\n' }, parent = tmpdir()) {
+    this.root = mkdtempSync(join(parent, 'git-smart-world-'));
+    this.origin = join(this.root, 'origin.git');
+    this.land = join(this.root, 'land');
+    this.author = join(this.root, 'author');
+    this.lockDir = join(this.root, 'locks');
     mkdirSync(this.origin);
     this.must(gitAt(this.origin), [...ID, 'init', '-q', '--bare', '-b', 'main']);
     this.must(gitAt(this.root), [...ID, 'clone', '-q', this.origin, this.author]);

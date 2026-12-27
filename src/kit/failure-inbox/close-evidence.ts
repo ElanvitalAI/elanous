@@ -10,8 +10,10 @@ import { resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 import { ledgerReadState, loadFleetConductorPolicy, readLedger } from '../fleet-conductor/graph-nodes.js';
 import { coverLine } from './detail.js';
 import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
+import { seatStateRoot } from '../../seat/seat-identity.js';
+import type { TestReading } from '../../release-loop/fault-gone.js';
 
-export const cleanupEvidence = /^(pr-closed|superseded-by|merged-into|subject-gone|test-gone|obsolete-backfill)(?:\s|$)/i;
+export const cleanupEvidence = /^(pr-closed|superseded-by|merged-into|subject-gone|test-gone|test green|obsolete-backfill)(?:\s|$)/i;
 /** The test file a test failure names (`file > suite > case`) · null = not a test failure. */
 export const failingFile = (row: Pick<Failure, 'kind' | 'ref'>): string | null =>
   ['test', 'main-red'].includes(row.kind) ? /^(\S+\.test\.[cm]?[jt]sx?) > /.exec(row.ref ?? '')?.[1] ?? null : null;
@@ -34,7 +36,15 @@ export function closePolicy() {
   const n = (key: string) => { if (!Number.isFinite(p?.[key])) throw Error('Invalid failure close policy'); return Math.floor(Math.max(1, Math.min(Number.MAX_SAFE_INTEGER / 86_400_000, p[key]))); };
   return { ageMs: n('backfill_age_days') * 86_400_000, bulkMax: n('bulk_max') };
 }
-export type CloseDeps = { pr?: (n: number) => { number: number; state: string; mergedAt: string | null; body: string }; /** The repository main is read from (default: the one this command runs in) */ git?: GitRun };
+export type CloseDeps = { pr?: (n: number) => { number: number; state: string; mergedAt: string | null; body: string }; /** Override the conductor repository git runner. */ git?: GitRun };
+export class CloseEvidenceUnknown extends Error {}
+const mainGit = () => gitAt(loadFleetConductorPolicy().ship.cwd.replace('{seatState}', process.env.ELANOUS_SEAT_STATE ?? seatStateRoot()));
+function ancestor(git: GitRun, a: string, b: string): boolean {
+  const result = git(['merge-base', '--is-ancestor', a, b]);
+  if (result.status === 0) return true;
+  if (result.status === 1) return false;
+  throw new CloseEvidenceUnknown(`Cannot verify ${a.slice(0, 12)} on ${b}: git exit ${result.status ?? 'unknown'}${result.stderr ? `: ${result.stderr.trim()}` : ''}`);
+}
 export function verifyCleanup(row: Failure, proof: string, rows: Failure[], root: string, now: number, deps: CloseDeps = {}): void {
   const deny = () => { throw Error('Unverified closure evidence: ' + proof); };
   const ledger = () => {
@@ -90,12 +100,13 @@ export function verifyCleanup(row: Failure, proof: string, rows: Failure[], root
   // TEST-GONE: a failing test whose file main does not have can never be measured green. The named commit of main and main as it is now must both be without it.
   const gone = /^test-gone ([0-9a-f]{40})$/.exec(proof);
   if (gone) {
-    const file = failingFile(row), git = deps.git ?? gitAt(process.cwd());
+    const file = failingFile(row), git = deps.git ?? mainGit();
     if (!file) deny();
-    if (git(['merge-base', '--is-ancestor', gone[1]!, 'origin/main']).status !== 0) deny();
+    if (!ancestor(git, gone[1]!, 'origin/main')) deny();
     for (const at of [gone[1]!, 'origin/main']) {
       const has = git(['ls-tree', '-r', '--name-only', at, '--', file!]);
-      if (has.status !== 0 || has.stdout.trim()) deny();
+      if (has.status !== 0) throw new CloseEvidenceUnknown(`Cannot read ${at}: ${has.stderr.trim() || `git exit ${has.status}`}`);
+      if (has.stdout.trim()) deny();
     }
     return;
   }
@@ -119,7 +130,125 @@ export function verifyCleanup(row: Failure, proof: string, rows: Failure[], root
         !Number.isFinite(at) || at >= row.submitted || now - at <= closePolicy().ageMs) deny();
     return;
   }
+  if (/^test green(?:\s|$)/i.test(proof)) {
+    if (row.kind === 'loop') verifyLoopGreen(row, proof, now);
+    else verifyTestGreen(row, proof, deps);
+    return;
+  }
   deny();
+}
+
+/** A loop receipt is the graph runner's persisted run state, not a test-file reading. */
+function verifyLoopGreen(row: Failure, proof: string, now: number): void {
+  const receiptPath = /^test green(?:\s+(.*))?$/is.exec(proof.trim())?.[1]?.trim() ?? '';
+  if (!receiptPath) throw Error('Unreadable test receipt: missing receipt path');
+  let receipt: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('expected an object');
+    receipt = parsed as Record<string, unknown>;
+  } catch (error) {
+    throw Error(`Unreadable test receipt (${receiptPath}): ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!row.ref || receipt.graphId !== row.ref) throw Error(`Loop receipt does not name failure loop ${row.ref ?? '(missing)'}`);
+  if (receipt.status !== 'done' || receipt.dryRun !== false || typeof receipt.runId !== 'string' || !receipt.runId.trim())
+    throw Error('Loop receipt is not a completed live run');
+  const started = typeof receipt.startedAt === 'string' ? Date.parse(receipt.startedAt) : NaN;
+  const finished = typeof receipt.finishedAt === 'string' ? Date.parse(receipt.finishedAt) : NaN;
+  if (!Number.isFinite(started) || started <= (row.lastSeen ?? row.submitted)) throw Error('Loop receipt predates the last failure or has no valid start time');
+  if (!Number.isFinite(finished) || finished < started || finished > now) throw Error('Loop receipt has an invalid finish time');
+}
+
+function parseTestReadings(raw: string, receiptPath: string): TestReading[] {
+  const trimmed = raw.trim();
+  if (!trimmed) throw Error(`Unreadable test receipt (${receiptPath}): empty receipt`);
+  const validate = (item: unknown, index: number): TestReading => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw Error(`Unreadable test receipt (${receiptPath}): entry ${index + 1} is not an object`);
+    }
+    const r = item as Partial<TestReading>;
+    if (typeof r.file !== 'string' || !r.file.trim() ||
+        typeof r.host !== 'string' || !r.host.trim() ||
+        typeof r.main !== 'string' || !/^[0-9a-f]{40}$/i.test(r.main) ||
+        !r.cases || typeof r.cases !== 'object' || Array.isArray(r.cases)) {
+      throw Error(`Unreadable test receipt (${receiptPath}): entry ${index + 1} requires file, host, 40-char main commit, and cases`);
+    }
+    return r as TestReading;
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    const lines = trimmed.split(/\r?\n/).filter(l => l.trim());
+    return lines.map((line, i) => {
+      try {
+        return validate(JSON.parse(line), i);
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('Unreadable test receipt')) throw err;
+        throw Error(`Unreadable test receipt (${receiptPath}): invalid JSON at line ${i + 1}`);
+      }
+    });
+  }
+  if (Array.isArray(parsed)) {
+    if (!parsed.length) throw Error(`Unreadable test receipt (${receiptPath}): empty receipt`);
+    return parsed.map((item, i) => validate(item, i));
+  }
+  return [validate(parsed, 0)];
+}
+
+/** Verify a `test green <receipt>` proof against the test reading file, test name, main commit, and server. */
+export function verifyTestGreen(row: Pick<Failure, 'id' | 'kind' | 'ref' | 'head'>, proof: string, deps: CloseDeps = {}): void {
+  const receiptPath = /^test green(?:\s+(.*))?$/is.exec(proof.trim())?.[1]?.trim() ?? '';
+  if (!receiptPath) throw Error('Unreadable test receipt: missing receipt path');
+  let raw: string;
+  try {
+    raw = readFileSync(receiptPath, 'utf8');
+  } catch (err) {
+    throw Error(`Unreadable test receipt (${receiptPath}): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const readings = parseTestReadings(raw, receiptPath);
+  const file = failingFile(row);
+  const testName = file && row.ref ? row.ref.slice(file.length + 3).trim() : '';
+  if (!file || !row.ref || !testName) {
+    throw Error(`Missing test name on failure ${row.id}`);
+  }
+  const fileReadings = readings.filter(r => r.file === file);
+  if (!fileReadings.length) {
+    throw Error(`Receipt has no test reading for file ${file}`);
+  }
+  const matches = fileReadings.flatMap(r => {
+    if (Object.hasOwn(r.cases, row.ref!)) return [{ reading: r, status: r.cases[row.ref!] }];
+    if (Object.hasOwn(r.cases, testName)) return [{ reading: r, status: r.cases[testName] }];
+    return [];
+  });
+  if (!matches.length) {
+    throw Error(`Missing test name in receipt: ${row.ref}`);
+  }
+  const git = deps.git ?? mainGit();
+  const checkedCommits = new Set<string>();
+  for (const { reading, status } of matches) {
+    if (status === 'fail') {
+      throw Error(`Test failed on ${reading.host} at ${reading.main.slice(0, 12)}: ${row.ref}`);
+    }
+    if (status === 'skip') {
+      throw Error(`Test skipped on ${reading.host} at ${reading.main.slice(0, 12)}: ${row.ref}`);
+    }
+    if (status !== 'pass') {
+      throw Error(`Test did not pass (${String(status)}) on ${reading.host} at ${reading.main.slice(0, 12)}: ${row.ref}`);
+    }
+    const commit = reading.main.toLowerCase();
+    if (!checkedCommits.has(commit)) {
+      if (!ancestor(git, commit, 'origin/main')) {
+        throw Error(`Commit ${commit.slice(0, 12)} is not on origin/main`);
+      }
+      if (row.head && /^[0-9a-f]{40}$/i.test(row.head) &&
+          ancestor(git, row.head, 'origin/main') &&
+          !ancestor(git, row.head, commit)) {
+        throw Error(`Receipt commit ${commit.slice(0, 12)} predates failure ${row.head.slice(0, 12)}`);
+      }
+      checkedCommits.add(commit);
+    }
+  }
 }
 
 export function verifyHostReady(row: Failure, proof: string, root: string, now: number) {

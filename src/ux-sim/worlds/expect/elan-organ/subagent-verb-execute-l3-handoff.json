@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/SUBAGENT-VERB-EXECUTE-L3-HANDOFF": {
+      "expect": "green",
+      "reason": "The shipped execute member path hands off with handoff@1 to L3, verifies at L1, queues unavailable L3 without fallback, and performs one repair handoff.",
+      "greenSince": "2026-12-25 SUBAGENT-VERB-EXECUTE-L3-HANDOFF"
+    }
+  }
+}

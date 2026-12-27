@@ -36,7 +36,8 @@ export function loadGitHygienePolicy(): GitHygienePolicy {
     || ![policy.forge_branches.ended_days, policy.forge_branches.first_run, policy.forge_branches.max_per_run, policy.forge_branches.batch, policy.forge_branches.min_quota, policy.forge_branches.min_branches, policy.forge_branches.judge_per_run].every(positive)
     || !Object.values(policy.repos).every(spec => positive(spec.ref_budget) && typeof spec.open_prs === 'boolean'
       && (!spec.forge_repo || /^[\w.-]+\/[\w.-]+$/u.test(spec.forge_repo))
-      && spec.paths.every(path => path.length > 0 && !path.startsWith('/') && !path.split('/').some(segment => segment === '..' || segment === '.')))) {
+      && spec.paths.every(path => path.length > 0 && !path.startsWith('/') && !path.split('/').some(segment => segment === '..' || segment === '.')))
+    || !policy.pack_refs || !positive(policy.pack_refs.loose_threshold)) {
     throw new Error('Invalid Git ref hygiene policy');
   }
   return policy;

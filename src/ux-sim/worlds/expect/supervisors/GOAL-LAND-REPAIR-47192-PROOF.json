@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47192-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 LAND-REPAIR-47192",
+      "reason": "The repaired CLI keeps independent host and replay leaves, the land tick refuses a main merge conflict, and it lands the repaired head once with a green same-head receipt."
+    }
+  }
+}

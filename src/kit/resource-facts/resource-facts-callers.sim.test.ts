@@ -6,7 +6,7 @@
 // Seeds: ① msb1 unhealthy → gone everywhere → healthy → back · ② minim5 declared off → gone everywhere ·
 // ③ a new host registered with roles joins every caller without code change.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { recordWorldEvents } from '../../resource-ledger/resource-ledger.js';
@@ -20,17 +20,24 @@ import { resetResourceFactsCache } from './facts.js';
 import { liveHostSpreadPolicy } from './host-spread.js';
 
 let dir = '';
-const saved = { ledger: process.env.RESOURCE_FACTS_LEDGER, policy: process.env.RESOURCE_FACTS_POLICY };
+const saved = { path: process.env.PATH, ledger: process.env.RESOURCE_FACTS_LEDGER, policy: process.env.RESOURCE_FACTS_POLICY };
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'resource-facts-callers-'));
   process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');
   process.env.RESOURCE_FACTS_POLICY = join(dir, 'policy.json');
+  // #42848 added live disk probes. Supply measurements at the SSH boundary; never contact real hosts.
+  const ssh = join(dir, 'ssh');
+  const diskKb = liveHostSpreadPolicy().minDiskFreeMb * 1024; // MiB to KiB for the guardian probe protocol.
+  writeFileSync(ssh, `#!/bin/sh\n[ "$1" = '-G' ] && exit 0\nprintf '%s\\n' 8 1 1048576 ${diskKb}\n`);
+  chmodSync(ssh, 0o755);
+  process.env.PATH = `${dir}:${saved.path ?? ''}`;
   // Start with measured workers. The fallback census alone cannot admit work.
   for (const host of ['minim5', 'msb1', 'mbp']) {
     write(host, { meta: { health: 'healthy', diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb } });
   }
 });
 afterEach(() => {
+  if (saved.path === undefined) delete process.env.PATH; else process.env.PATH = saved.path;
   if (saved.ledger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = saved.ledger;
   if (saved.policy === undefined) delete process.env.RESOURCE_FACTS_POLICY; else process.env.RESOURCE_FACTS_POLICY = saved.policy;
   rmSync(dir, { recursive: true, force: true });

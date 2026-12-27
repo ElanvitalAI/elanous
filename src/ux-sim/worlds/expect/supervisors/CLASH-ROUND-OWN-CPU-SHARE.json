@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-ROUND-OWN-CPU-SHARE": {
+      "expect": "green",
+      "reason": "CLASH-ROUND-OWN-CPU-SHARE: shipped tickLoadPolicy gives ownCpuGroup=true to head-moves, spawnTick bootstraps it in its own launchd job and falls back cleanly on refusal.",
+      "greenSince": "CLASH-ROUND-OWN-CPU-SHARE"
+    }
+  }
+}

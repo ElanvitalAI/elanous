@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-ACCOUNT-STEP-GOES-BACK
+    module: src/ux-sim/sim-world/desktop/DESKTOP-ACCOUNT-STEP-GOES-BACK.ts

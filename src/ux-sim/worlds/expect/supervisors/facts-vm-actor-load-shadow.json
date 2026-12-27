@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FACTS-VM-ACTOR-LOAD-SHADOW": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-FACTS-VM-ACTOR-LOAD-SHADOW",
+      "reason": "Spot vm and host actors keep the freshest heartbeat load for liveLaneHosts, spot room 1, and placement across 32 null vm rows and older vm:<h> metadata."
+    }
+  }
+}

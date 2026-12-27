@@ -1,0 +1,6 @@
+# C1: drives causes.ts' real recovery entry point and observes two subsequent CEO ticks.
+schema: 1
+world: supervisors
+scenarios:
+  - id: OPEN-FINDINGS-CLOSED-STAGE-RED-CAUSE-HANDS
+    module: src/ux-sim/sim-world/supervisors/OPEN-FINDINGS-CLOSED-STAGE-RED-CAUSE-HANDS.ts

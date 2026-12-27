@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RECEIPTS-LISTED-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-25 SCENE-WRITE-RECEIPTS-LISTED-ONCE",
+      "reason": "Exercises gateDeskScaleWith over 390 queued items: unchanged folder reads once, last-tick.json is written before dispatch and survives interruption, mid-batch folder changes reread and recognize new passing receipts immediately without reusing previous-head receipts, and completion updates last-tick.json."
+    }
+  }
+}

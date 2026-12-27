@@ -471,9 +471,6 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveRecord
       renderSettlingWait,
       renderSettlingConfig,
     } = options;
-    const chrome = findChrome();
-    if (!chrome) throw new Error('Chrome 을 못 찾았다');
-
     const slug = cloneSlug(url);
     const out = join(outRoot, slug);
     mkdirSync(join(out, 'origin'), { recursive: true });
@@ -512,6 +509,8 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveRecord
     let canvasCount: number | null = null;
     try {
       if (options.skipBrowserCapture) throw new Error('테스트 seam: CDP 캡처 생략');
+      const chrome = findChrome();
+      if (!chrome) throw new Error('Chrome 을 못 찾았다');
       browser = await launchCdpClient({
         headless: true, port, binary: chrome, url: 'about:blank',
         extraFlags: ['--hide-scrollbars', '--force-prefers-reduced-motion', '--window-size=1280,900'],

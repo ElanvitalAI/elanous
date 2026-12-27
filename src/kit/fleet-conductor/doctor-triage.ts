@@ -5,7 +5,28 @@
 // and splits); what it gave up is RUN-DOCTOR's: the cause the harvest named has one of the six ways (`way` in fleet-failure-causes.yaml).
 // 세 얼굴: 관측 = fleetFailures (failed · came back · open, with cause and way) / 판단 근거 = the cause's row /
 //          수복과 인계 = one write into the conductor's goal queue · the same cause twice on one goal = one repair goal for that cause.
+import { recordFailure } from '../failure-inbox/index.js';
 import { givesNoPr } from './no-pr-goals.js';
+
+/** The conductor already records missing envelopes as lost per goal. Count those confirmed
+ * endings in the shared inbox, once per batch and goal even across restarts or concurrent walks. */
+export function recordLostOutcomes(batches: Readonly<Record<string, BatchRow>>, root: string, now: number): number {
+  let lost = 0;
+  for (const [batchId, batch] of Object.entries(batches)) {
+    if (batch.state === 'placed' || !Array.isArray(batch.outcomes)) continue;
+    for (const row of batch.outcomes) {
+      if (row.class !== 'lost' || !row.goal || !batch.goals.includes(row.goal)) continue;
+      const source = `watch-diff:lost:${encodeURIComponent(batchId)}:${encodeURIComponent(row.goal)}`;
+      const reason = row.reason?.trim() ?? '';
+      const ref = `watch-diff:lost-reason:${encodeURIComponent(reason)}`;
+      recordFailure('Ended work has no report', { kind: 'loop', by: 'RUN-DOCTOR', ref, source,
+        signature: 'watch-diff:lost', evidence: `${batchId}/${row.goal} on ${batch.host}: ${reason || '(no reason)'}` }, root, now, 'once');
+      lost++;
+    }
+  }
+  return lost;
+}
+
 import { FINE, loadCausePolicy, UNNAMED, type Way } from './failure-causes.js';
 import type { BatchRow, GoalRow } from './graph-nodes.js';
 

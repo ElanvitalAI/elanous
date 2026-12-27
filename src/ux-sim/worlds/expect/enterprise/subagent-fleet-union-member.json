@@ -3,7 +3,7 @@
   "entries": {
     "enterprise/SUBAGENT-FLEET-UNION-MEMBER": {
       "expect": "green",
-      "reason": "One mixed union completes with two successful subagents, a replacement and an isolation promotion.",
+      "reason": "The mixed-union fixture checks two subagents, a replacement and an isolation promotion; the default shipped wiring and individual mutations are not yet proven.",
       "greenSince": "2026-12-22"
     }
   }

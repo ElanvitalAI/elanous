@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/GOAL-FU-MAIN-34CA769B32FCED76261B-PROOF": {"expect":"green","greenSince":"FU-MAIN-34CA769B32FCED76261B","reason":"JB-SIM-GREEN passes across 5 seeds and both engines with simSourceAt, and fails with no-source-reader when simSourceAt is removed."},
     "supervisors/GOAL-FU-MAIN-6E6CAAA9E048695F9E27-PROOF": {"expect":"green","greenSince":"FU-MAIN-6E6CAAA9E048695F9E27","reason":"Two real land ticks exhaust their decide budgets and each writes a not-seen row for the same head; restoring deduplication makes the proof fail."},
     "supervisors/LAND-REPAIR-54427-REST-REMAINING": {"expect":"green","greenSince":"LAND-REPAIR-54427-REST-REMAINING","reason":"Synthetic GitWorld merge and land tick require a same-head green receipt; missing and stale receipts do not land."},
     "supervisors/GOAL-M5-ARG-DECISION-LEDGER-PROOF": {"expect": "green", "greenSince": "M5-ARG-DECISION-LEDGER", "reason": "Real ARG tick records basis and expected gain before verification, retains measured gain/no-gain and the restored revision; removing adjustment fields makes this scene fail. Process lifecycle edges: n/a, in-process handlers."},
@@ -865,9 +866,10 @@
       "reason": "shipped work-pull.yaml ⊕ land-steward writer rule: an open PR signed by the hand (or its old name) → work next exit 4 «your open PR #N», no claim · a verdict-waiting PR frees the hand · control: another signer → claim · a hand holding another active cell blocks with kind question/decision/approval → exit 2 «eln work release», no write · own PR cell → exit 2 · cap-1 unanswered blocks stand, cap refused (released and other hands not counted) · re-blocked cell answered → ready for all (no re-offer, no grace) and another hand claims it · control: first block → reoffer/reserved · OP-front block climbs to the second rung, TC-owned to OP · alias hand counted once under its current name (5 seeds)"
     },
     "supervisors/SUP-BLOCK-AUTO-ANSWER": {
-      "expect": "green",
-      "greenSince": "2026-11-29 BLOCK-AUTO-ANSWER (this PR)",
-      "reason": "shipped steward-mail.yaml live: blocks on OP answered by the table — A other WIP → release (block closed · pool) · A own PR → proceed · B receipt → proceed (door re-offers to the hand) · C live writer → release · C stale → proceed · D launch-path → proceed · crown (money) → no row, one OP decision mail that wakes · no rule / block on TC → waits · one hand mail per block (idempotent) · OP cell-touch persisted as an answer row and still answered after the hand changes the cell · system senders derived from declarations trusted, unknown / human-origin / off-ledger untrusted · 12 notices + 2 climbs → one 15-min digest (literal head) · urgent first: P0 alert on the case, decision / P0-priority / ✋ / crown about an answered cell wake, its plain news is a record · 209 mails/h → ≤ 20 OP turns while crown/question/✋ wake, old router > 100 (5 seeds)"
+      "expect": "red",
+      "redSince": "2026-12-25 BLOCK-AUTO-ANSWER total-turn KPI repair",
+      "redReason": "the real 209-mail baseline produces 6 wake-now + 6 digest turns = 12 total OP turns while shipped cos-capacity allows 6; floodScene correctly returns flood-wakes instead of hiding the violation behind a fixed 20-turn ceiling",
+      "reason": "shipped steward-mail.yaml resolves cos-capacity op_wakes_per_hour_max=6; the real 209-mail baseline produces 6 wake-now + 6 digest turns = 12 total OP turns, so floodScene must return flood-wakes rather than hide the policy violation behind a fixed 20-turn ceiling. The isolated unit baseline uses explicit KPI 12 and remains green; KPI 6 entry-point proof remains red by design."
     },
     "supervisors/SUP-STEWARDS-LIVE": {
       "expect": "green",

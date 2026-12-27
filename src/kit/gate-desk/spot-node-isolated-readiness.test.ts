@@ -1,7 +1,13 @@
 import { expect, test } from 'bun:test';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
-import { spotNodeProof } from '../../ux-sim/sim-world/supervisors/GOAL-SPOT-IMAGE-NO-NODE-PROOF.js';
+import { hasPinnedPackages, spotNodeProof } from '../../ux-sim/sim-world/supervisors/GOAL-SPOT-IMAGE-NO-NODE-PROOF.js';
+
+test('spot Node proof accepts exact name=version package pins only', () => {
+  expect(hasPinnedPackages(['nodejs'], ['nodejs=20.1.0'])).toBe(true);
+  expect(hasPinnedPackages(['nodejs'], ['nodejs-dev=20.1.0'])).toBe(false);
+  expect(hasPinnedPackages(['nodejs'], ['nodejs=latest'])).toBe(false);
+});
 
 test('spot Node proof does not depend on host readiness policy overrides', () => {
   const previous = process.env.ELANOUS_HOST_READINESS_POLICY;

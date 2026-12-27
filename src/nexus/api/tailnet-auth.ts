@@ -4,13 +4,15 @@ import { parse } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { jsonResponse } from './json-response.js';
 import { OPS_BOARD_PATH } from './ops-board-route.js';
-import type { TailnetAccessPolicy } from './tailnet-auth-contract.js';
+import { handleHqOperatorSession, isHqOperatorPath, type HqOperatorPorts } from './hq-operator-session.js';
+import { HQ_OPERATOR_SESSION_PATH, type TailnetAccessPolicy } from './tailnet-auth-contract.js';
 
 const protectedRoutes = new Map<string, readonly string[]>([
   ['/hq/q', ['GET']],
   ['/hq/q/stats', ['GET']],
   ['/hq/mail/stream', ['GET']],
   ['/hq/mail/stream/stats', ['GET']],
+  [HQ_OPERATOR_SESSION_PATH, ['POST', 'DELETE']],
   [OPS_BOARD_PATH, ['GET', 'POST']],
   ['/v1/nexus/admin/mcp-reload', ['POST']],
   ['/v1/nexus/admin/pwa-dev-proxy', ['GET', 'POST', 'DELETE']],
@@ -92,6 +94,7 @@ function tailnetFetch(
   policy: TailnetAccessPolicy,
   dispatch: GateDispatch,
   passThrough?: (req: Request, server: GateServer) => Promise<Response | undefined>,
+  operatorPorts?: HqOperatorPorts,
 ) {
   // undefined only from passThrough after a WebSocket upgrade — Bun takes the upgraded socket as the answer.
   return async (req: Request, server: GateServer): Promise<Response | undefined> => {
@@ -108,6 +111,8 @@ function tailnetFetch(
     });
     if (!allowed) return jsonResponse({ error: 'forbidden' }, 403);
     if (path === '/hq/mail/stream') server.timeout(req, 0);
+    // Answered here and nowhere else: only the gate knows the granted login and the policy's devices.
+    if (isHqOperatorPath(path)) return handleHqOperatorSession(req, login!, policy, operatorPorts);
     verifiedRequests.add(req);
     return (await dispatch(req, server)) ?? jsonResponse({ error: 'not-found' }, 404);
   };
@@ -135,6 +140,7 @@ export function startTailnetAccess(
   policy: TailnetAccessPolicy,
   dispatch: GateDispatch,
   frontDoor?: TailnetGateFrontDoor,
+  operatorPorts?: HqOperatorPorts,
 ): TailnetAccessListener {
   if (policy.socket) {
     const parent = lstatSync(dirname(policy.socket));
@@ -151,11 +157,11 @@ export function startTailnetAccess(
   }
   const servers: Array<ReturnType<typeof Bun.serve>> = [];
   try {
-    const gateOnly = tailnetFetch(policy, dispatch) as (req: Request, server: GateServer) => Promise<Response>;
+    const gateOnly = tailnetFetch(policy, dispatch, undefined, operatorPorts) as (req: Request, server: GateServer) => Promise<Response>;
     if (policy.socket) servers.push(Bun.serve({ unix: policy.socket, fetch: gateOnly }));
     if (policy.listen?.passThrough && frontDoor) {
       // Front door: unlisted routes (and WebSocket upgrades) take the ordinary handler; undefined = upgraded.
-      const fetch = tailnetFetch(policy, dispatch, (req, server) => frontDoor.fetch(req, server));
+      const fetch = tailnetFetch(policy, dispatch, (req, server) => frontDoor.fetch(req, server), operatorPorts);
       servers.push(Bun.serve({
         hostname: policy.listen.host, port: policy.listen.port, fetch,
         ...(frontDoor.idleTimeout !== undefined ? { idleTimeout: frontDoor.idleTimeout } : {}),

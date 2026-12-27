@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/PROMISE-KEPT-SUBAGENT-FLEET-HARVEST-PATCH-TO-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Snapshot-backed L2a and L2b subagent commits use the shared ship/salvage/draft PR/handoff@1 harvest envelope with identical outcome rows; no-commit yields no-change and draft PR refusal preserves the salvage patch and completes harvest without throwing prematurely."
+    }
+  }
+}

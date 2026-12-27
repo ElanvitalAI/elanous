@@ -1,0 +1,2 @@
+# Approximate retained parse-cache size; unreadable policy disables caching.
+parsed_cache_max_bytes: 33554432

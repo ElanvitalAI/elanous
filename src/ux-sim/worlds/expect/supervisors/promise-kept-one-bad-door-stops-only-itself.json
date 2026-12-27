@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-ONE-BAD-DOOR-STOPS-ONLY-ITSELF": {
+      "expect": "green",
+      "reason": "Each unreadable act door is omitted with its ID and reason together in the saved observation while valid doors still run.",
+      "greenSince": "2026-12-25 PROMISE-KEPT-ONE-BAD-DOOR-STOPS-ONLY-ITSELF"
+    }
+  }
+}

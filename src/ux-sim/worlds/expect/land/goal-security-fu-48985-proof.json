@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-48985-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Reviewed PR #48985 credential-recipe secret-class changes and proved recipe validation, bridge pinning, origin/receipt checks, and secret isolation with synthetic replay."
+    }
+  }
+}

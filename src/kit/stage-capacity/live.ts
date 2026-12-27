@@ -176,6 +176,34 @@ export function reviewReadings(stateRoot: string, nowMs: number, p: StageCapacit
     pending: t.covers ? pending : null, queued: t.covers ? queued : null, requested: t.covers ? requested : null };
 }
 
+export const isSystemLandEvent = (r: Record<string, unknown>): boolean =>
+  !r.synthetic && (r.event === 'train.landed' || (r.event === 'individual.landed' && r.lane === 'individual'));
+
+/** Distinct system-landed PRs per hour in [nowMs - windowMin * MIN, nowMs] from train ledger rows · null when unmeasured. */
+export function systemLandsPerHourFromRows(
+  rows: readonly Record<string, unknown>[],
+  nowMs: number,
+  windowMin = 60,
+  covers = true,
+): number | null {
+  if (!Number.isFinite(windowMin) || windowMin <= 0) return null;
+  const fromMs = nowMs - windowMin * MIN;
+  let firstAt: number | undefined;
+  let coversWindow = covers;
+  const prs = new Set<string>();
+  for (const r of rows) {
+    const at = atOf(r);
+    if (!Number.isFinite(at)) continue;
+    firstAt ??= at;
+    if (at <= fromMs) coversWindow = true;
+    if (at >= fromMs && at <= nowMs && isSystemLandEvent(r) && (typeof r.pr === 'number' || (typeof r.pr === 'string' && r.pr.trim() !== ''))) {
+      prs.add(String(r.pr));
+    }
+  }
+  if (firstAt === undefined || !coversWindow) return null;
+  return Math.round(prs.size * 60 / windowMin);
+}
+
 export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy, output?: OutputIo) {
   const merges = new Map<number, string>();
   const main = () => output ? mainLands(output, nowMs - HOUR, nowMs, p.sources.outputTimeoutMs, merges) : null;
@@ -187,7 +215,7 @@ export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacity
   const waits: number[] = []; // observed green intake to take, for cars loaded in the last hour
   const active = new Set<number>();
   const intake = new Map<number, number>();
-  const takeH = new Set<number>(), takeW = new Set<number>(), landH = new Set<number>(), landW = new Set<number>();
+  const takeH = new Set<number>(), takeW = new Set<number>(), landW = new Set<number>();
   // REVIEW-THROUGHPUT-KPI (대표 12-18 13:5x «리뷰 요청 안 하는 것 자체가 오류»): the train's review asks (review-ask-ahead queued · asked) by pr@head
   const asks = new Map<string, number>();
   for (const r of t.rows) {
@@ -209,7 +237,7 @@ export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacity
     }
     if (r.event === 'train.serve-done' && Array.isArray(r.cars)) for (const car of r.cars) active.delete(Number(car));
     if (landed && typeof r.pr === 'number') active.delete(r.pr);
-    if (landed && typeof r.pr === 'number' && !r.synthetic) { landW.add(r.pr); if (hour) landH.add(r.pr); }
+    if (landed && typeof r.pr === 'number' && !r.synthetic) { landW.add(r.pr); }
     if (r.event === 'train.review-ask-ahead' && typeof r.pr === 'number' && typeof r.head === 'string' && (r.state === 'queued' || r.state === 'asked')) {
       const k = `${r.pr}@${r.head}`; if (!asks.has(k)) asks.set(k, at);
     }
@@ -218,7 +246,7 @@ export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacity
   // A car the train took counts as landed whichever door merged it.
   const landedPrs = output ? mainLandedPrs(output, nowMs - p.rates.windowH * HOUR, nowMs, p.sources.outputTimeoutMs) : null;
   for (const pr of landedPrs ?? []) if (takeW.has(pr)) landW.add(pr);
-  return { landedPrs, main: main(), checks: hourOk ? checks : null, running: t.covers ? active.size : null, waits, takenPerHour: hourOk ? takeH.size : null, landedPerHour: hourOk ? landH.size : null, taken: t.covers ? takeW.size : null, landed: t.covers && (!output || landedPrs) ? landW.size : null,
+  return { landedPrs, main: main(), checks: hourOk ? checks : null, running: t.covers ? active.size : null, waits, takenPerHour: hourOk ? takeH.size : null, landedPerHour: systemLandsPerHourFromRows(t.rows, nowMs, 60, t.covers), taken: t.covers ? takeW.size : null, landed: t.covers && (!output || landedPrs) ? landW.size : null,
     asks: t.covers ? asks : null };
 }
 
@@ -285,8 +313,10 @@ export function handReadings(stateRoot: string, nowMs: number, p: StageCapacityP
   const idleWithWork = eligible === null || claimable === null ? null : Math.min(eligible, claimable);
   const idleWaits = fresh(fed?.at) && Array.isArray(fed?.seats) ? fed.seats.flatMap((seat: { hand?: { state: string }; since: string }) =>
     seat?.hand?.state === 'idle' ? [(nowMs - Date.parse(seat.since)) / MIN] : []) : [];
+  const idleSeats = fresh(fed?.at) && Array.isArray(fed?.seats) ? fed.seats.flatMap((seat: { seat?: string; hand?: { state: string } }) =>
+    seat?.hand?.state === 'idle' && typeof seat.seat === 'string' && seat.seat ? [seat.seat] : []) : [];
   const supplyRate = fresh(sit?.at) && Number.isFinite(sit?.readyToClaimPerH) ? sit?.readyToClaimPerH : null;
-  return { idleWaits, supplyRate, claimable, handsWorking, handsLive, idleWithWork, handsSeen: seen };
+  return { idleWaits, idleSeats, supplyRate, claimable, handsWorking, handsLive, idleWithWork, handsSeen: seen };
 }
 
 /** Mean working hands over the window from this ledger's own rows ⊕ now (null = nothing measured). */
@@ -417,7 +447,9 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
       train: land, land, 'rail-install': rail,
     },
     claimable: hands.claimable, handsWorking: hands.handsWorking, handsLive: hands.handsLive, handsSeen: hands.handsSeen,
-    idleWithWork: base.idleWithWork ?? hands.idleWithWork, ...(base.idleWithWorkSeats ? { idleWithWorkSeats: base.idleWithWorkSeats } : {}),
+    idleWithWork: base.idleWithWork ?? hands.idleWithWork,
+    ...((base.idleWithWorkSeats?.length ? base.idleWithWorkSeats : (hands.idleSeats.length ? hands.idleSeats : undefined))
+      ? { idleWithWorkSeats: base.idleWithWorkSeats?.length ? base.idleWithWorkSeats : hands.idleSeats } : {}),
     checks: tr.checks,
     submitsPerHour: base.output ? createdPrs(base.output, nowMs - HOUR, nowMs, p.sources.outputTimeoutMs) : desk.submitsPerHour,
     pregateGreensPerHour: part ? null : desk.greensPerHour, pregateRedsPerHour: part ? null : desk.redsPerHour,

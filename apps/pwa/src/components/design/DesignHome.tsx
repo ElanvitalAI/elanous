@@ -31,10 +31,12 @@ import {
 } from '@/lib/design/design-boards-client';
 import { canvasHref } from '@/lib/design/board-flow-view';
 import { DesignThemeStart } from './DesignThemeStart';
+import { StyleGuideReview, type StyleGuideRef } from './StyleGuideReview';
 import { ComparisonGrid } from './DesignComparison';
 import { nextState, type OneLineState } from '@/lib/design/one-line-flow';
 import { runOneLine, type OneLineClient } from '@/lib/design/one-line-client';
 import { designRunCall, designRunEvent } from '@/lib/design/design-run-client';
+import { STYLE_KIT_USES, type StyleKitUse } from '../../../../../src/design/style-kit-by-use';
 
 export type DesignHomeLang = 'ko' | 'en';
 
@@ -164,7 +166,7 @@ export interface DesignHomeViewProps {
   readonly offline?: boolean;
   readonly create?: DesignHomeCreate;
   /** Start in words → a new board titled by the line. */
-  readonly onStart?: (prompt: string) => void;
+  readonly onStart?: (prompt: string, use?: StyleKitUse) => void;
   readonly oneLine?: OneLineState;
   readonly onMakeTwoVersions?: (prompt: string) => void;
   readonly onChooseVersion?: (id: string) => void;
@@ -190,11 +192,16 @@ export function needsProjectFolder(reason: DesignBoardsListReason): boolean {
 export function DesignHomeView({ lang = 'ko', boards, components = [], assets = [], onAsset, reason, defaultSystemId, accessError, loading = false, offline = false, create = { state: 'idle' }, onStart, oneLine = { at: 'idle' }, onMakeTwoVersions, onChooseVersion, onCard, onCopy, themes, siteImport, onOpenFolder, openingFolder = false, openFolderError = null }: DesignHomeViewProps) {
   const w = DESIGN_HOME_WORDS[lang];
   const [prompt, setPrompt] = useState('');
-  // No project folder yet: starting would fail (there is nowhere to save) — the «폴더 열기» line below is the way in.
-  const busy = create.state === 'busy' || offline || needsProjectFolder(reason);
+  const [use, setUse] = useState<StyleKitUse | ''>('');
+  const [askFolder, setAskFolder] = useState(false);
+  const busy = create.state === 'busy' || offline || openingFolder;
+  const start = (action: () => void) => {
+    if (needsProjectFolder(reason)) { setAskFolder(true); return; }
+    action();
+  };
   const submit = () => {
     if (!prompt.trim() || busy) return;
-    onStart?.(prompt);
+    start(() => onStart?.(prompt, use || undefined));
   };
   return (
     <div data-el="design.home" className="mx-auto max-w-5xl space-y-8 px-6 py-8">
@@ -216,6 +223,10 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
             placeholder={w.placeholder}
             className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none placeholder:text-muted-foreground"
           />
+          <select aria-label="Use" value={use} disabled={offline} onChange={(event) => setUse(event.target.value as StyleKitUse | '')}>
+            <option value="">Choose a use</option>
+            {STYLE_KIT_USES.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
           <button
             type="submit"
             data-el="design.home.prompt.send"
@@ -253,7 +264,7 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
                 data-ready={card.ready ? 'true' : 'false'}
                 aria-disabled={card.ready ? undefined : 'true'}
                 disabled={!card.ready || busy}
-                onClick={() => { if (card.ready) onCard?.(card.id); }}
+                onClick={() => { if (card.ready) start(() => onCard?.(card.id)); }}
                 className="flex h-20 w-full items-start justify-between gap-2 rounded-xl border border-border bg-muted/40 p-3 text-left text-sm font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <span>{card.emoji} {card[lang]}</span>
@@ -266,6 +277,13 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
             </li>
           ))}
         </ul>
+        {askFolder && needsProjectFolder(reason) && (
+          <div data-el="design.home.folder-question" role="status" className="space-y-2 rounded-xl border border-border bg-card p-4 text-sm">
+            <p>Choose or create a project folder to start.</p>
+            {onOpenFolder ? <button type="button" disabled={openingFolder} onClick={onOpenFolder} className="rounded-full bg-foreground px-4 py-2 text-background disabled:opacity-40">{openingFolder ? w.openingFolder : w.openFolder}</button> : <p>{w.openFolderInApp}</p>}
+            {openFolderError && <p role="alert">{w.openFolderFailed}: {openFolderError}</p>}
+          </div>
+        )}
         {siteImport}
         {create.state === 'done' && (
           <p data-el="design.home.created" className="text-sm">
@@ -452,6 +470,7 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
     void runDesign('', oneLine.runId, id);
   };
   const [showSiteImport, setShowSiteImport] = useState(false);
+  const [styleGuide, setStyleGuide] = useState<StyleGuideRef | null>(null);
   const w = DESIGN_HOME_WORDS[lang];
 
   const copy = async (boardId: string) => {
@@ -477,10 +496,10 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
     }
   };
 
-  const startPrompt = async (prompt: string) => {
+  const startPrompt = async (prompt: string, selectedUse?: StyleKitUse) => {
     if (!client) return;
     setCreate({ state: 'busy' });
-    const result = await createDesignBoardFromPrompt(client, prompt);
+    const result = await createDesignBoardFromPrompt(client, prompt, 'web', selectedUse, styleGuide);
     if (!result.ok && result.reason === 'no-llm') {
       await make(boardTitleFromPrompt(prompt), false, true);
       return;
@@ -552,7 +571,7 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
       loading={list.loading}
       offline={!client}
       create={create}
-      onStart={(prompt) => void startPrompt(prompt)}
+      onStart={(prompt, selectedUse) => void startPrompt(prompt, selectedUse)}
       oneLine={oneLine}
       onMakeTwoVersions={client && twoVersions ? (prompt) => void runDesign(prompt) : undefined}
       onChooseVersion={chooseVersion}
@@ -567,7 +586,7 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
         if (id === 'board') void make(lang === 'ko' ? '새 보드' : 'New board');
         if (id === 'canvas') void make(lang === 'ko' ? '새 캔버스' : 'New canvas', true);
       }}
-      siteImport={showSiteImport && (
+      siteImport={<>{client && <StyleGuideReview client={client} onSelect={setStyleGuide} />}{showSiteImport && (
         <form
           data-el="design.home.site-import"
           className="space-y-3 rounded-xl border border-border p-4 text-sm"
@@ -589,7 +608,7 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
             </div>
           </fieldset>
         </form>
-      )}
+      )}</>}
       onCopy={(id) => void copy(id)}
       themes={<DesignThemeStart />}
       {...(desktop && client ? { onOpenFolder: () => void openFolder() } : {})}

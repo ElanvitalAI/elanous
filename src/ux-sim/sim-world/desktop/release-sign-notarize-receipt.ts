@@ -101,7 +101,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       let now = new Date('2026-12-09T02:00:00.000Z');
       createRun(passFx.stateRoot, { version, quick: true, clock, notesFile: passFx.notesFile, prepDir: passFx.out }, now, pregateOpts);
-      for (const step of ['notes', 'roster', 'cut', 'prepare', 'go', 'notes-public']) {
+      for (const step of ['notes', 'roster', 'cut', 'cut-push', 'prepare', 'go', 'notes-public']) {
         markDone(passFx.stateRoot, version, step, 'OP', `ok-${step}`, now, pregateOpts);
       }
       const passCalls: string[] = [];
@@ -176,7 +176,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const failFx = stageReleaseFixture(failRoot, version, 'Elanous-0.4.7-arm64.dmg');
       let failNow = new Date('2026-12-09T02:00:00.000Z');
       createRun(failFx.stateRoot, { version, quick: true, clock, notesFile: failFx.notesFile, prepDir: failFx.out }, failNow, pregateOpts);
-      for (const step of ['notes', 'roster', 'cut', 'prepare', 'go', 'notes-public']) {
+      for (const step of ['notes', 'roster', 'cut', 'cut-push', 'prepare', 'go', 'notes-public']) {
         markDone(failFx.stateRoot, version, step, 'OP', `ok-${step}`, failNow, pregateOpts);
       }
       const failCalls: string[] = [];

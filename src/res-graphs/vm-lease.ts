@@ -126,11 +126,22 @@ export type VmState = 'requested' | 'provisioning' | 'active' | 'evicted' | 'sto
 export interface VmResources {
   groupId?: string; vm?: string; vmId?: string; nic?: string; publicIp?: string; ip?: string; nsg?: string; disk?: string; vnet?: string; rules?: string[];
 }
+export interface VmLeaseExtension {
+  at: string;
+  previousExpiresAt: string;
+  expiresAt: string;
+  reason?: string;
+  requester?: string;
+  clamped?: boolean;
+  clampedBy?: 'budget' | 'max-ttl';
+  requestedUntil?: string;
+}
 export interface VmLease {
   id: string; kind: 'vm'; provider: string; os: VmOs; image: string; size: string; priority: 'spot' | 'regular'; evictionPolicy: 'Delete' | 'Deallocate' | null;
   subscription: string; location: string; resourceGroup: string; adminUser: string; adminSecret: string; adminSources: string[]; adminPorts: number[];
   ttlMin: number; budgetUsd: number; ratePerHourUsd: number; reason: string; requester: string; state: VmState;
   requestedAt: string; startedAt?: string; expiresAt?: string; stopRequestedAt?: string; stopReason?: string; stoppedAt?: string;
+  extendReason?: string; extensions?: VmLeaseExtension[];
   /** the first billable resource (the VM) was asked for — spend counts from here even when the row never reached active */
   billingFrom?: string; hours?: number; costUsd?: number;
   resources: VmResources; quotaFallbacks?: Array<{ from: string; to: string; reason: string }>; step?: string; attempts: number; evictions: number; failReason?: string; adopted?: boolean; cardRaisedAt?: string;
@@ -151,8 +162,13 @@ export function loadVmLeases(root: string): VmLease[] {
 function saveVmLeases(root: string, rows: readonly VmLease[]): void {
   mkdirSync(root, { recursive: true });
   const p = vmLeasesPath(root); const tmp = `${p}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(rows, null, 1)}\n`, { mode: 0o600 });
-  renameSync(tmp, p);
+  try {
+    writeFileSync(tmp, `${JSON.stringify(rows, null, 1)}\n`, { mode: 0o600 });
+    renameSync(tmp, p);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch { /* ignore cleanup failure */ }
+    throw err;
+  }
 }
 function mutate<T>(root: string, fn: (rows: VmLease[]) => T): T {
   return withLeaseLock(root, 'vm-lease', () => { const rows = loadVmLeases(root); const out = fn(rows); saveVmLeases(root, rows); return out; });
@@ -247,16 +263,48 @@ export function requestVmStop(root: string, idOrGroup: string, now: Date, why = 
   });
 }
 
-type VmExtendOutcome =
-  | { ok: true; lease: VmLease }
+export interface ExtendVmLeaseOptions {
+  /** Clamp --until to the lower of maxTtlMin and budget caps instead of refusing when over cap. */
+  clamp?: boolean;
+  /** Supplied reason for the extension request; recorded on the lease row and receipt. */
+  reason?: string;
+  /** Actor requesting the extension (e.g. 'guardian' or 'OP'). Guardian requests default to clamp=true and require a reason. */
+  requester?: string;
+}
+
+export type VmExtendOptions = ExtendVmLeaseOptions;
+
+export interface GuardianVmLeaseExtendRequest {
+  id: string;
+  until: string;
+  reason: string;
+  requester?: string;
+  clamp?: boolean;
+}
+
+export type VmExtendOutcome =
+  | { ok: true; lease: VmLease; clamped?: boolean; clampedBy?: 'budget' | 'max-ttl' }
   | { ok: false; code: string; message: string };
 
 /** Share the tick's reconcile lock so cleanup cannot act on a stale expiration. */
-export function extendVmLease(root: string, policy: VmPolicy, id: string, until: string, now: Date): VmExtendOutcome {
+export function extendVmLease(root: string, policy: VmPolicy, id: string, until: string, now: Date, opts: ExtendVmLeaseOptions = {}): VmExtendOutcome {
   const refuse = (code: string, message: string): VmExtendOutcome => ({ ok: false, code, message });
   const end = Date.parse(until);
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(until) || !Number.isFinite(end)) {
     return refuse('invalid-until', '--until must be an ISO timestamp with a timezone');
+  }
+  const requester = opts.requester?.trim();
+  if (opts.requester !== undefined && !requester) {
+    return refuse('invalid-requester', 'extension requester must not be empty');
+  }
+  const isGuardian = requester !== undefined && /^(?:loop:)?guardian(?:[-:]|$)/i.test(requester);
+  const clamp = Boolean(opts.clamp || isGuardian);
+  const reason = opts.reason?.trim();
+  if (opts.reason !== undefined && !reason) {
+    return refuse('invalid-reason', 'extension reason must not be empty');
+  }
+  if (isGuardian && !reason) {
+    return refuse('invalid-reason', 'guardian lease extension requires a non-empty reason');
   }
 
   return lockRun(root, policy.caps.reconcileLockStaleMin, () => withLeaseLock(root, 'vm-lease', () => {
@@ -282,17 +330,81 @@ export function extendVmLease(root: string, policy: VmPolicy, id: string, until:
     const ttlEnd = requested + policy.caps.maxTtlMin * 60_000;
     const budgetEnd = rate === 0 ? Infinity : billableFrom + budget * 3_600_000 / rate;
     const maxEnd = Math.floor(Math.min(ttlEnd, budgetEnd));
+    const limit: 'budget' | 'max-ttl' = budgetEnd < ttlEnd ? 'budget' : 'max-ttl';
+    let targetEnd = end;
+    let clamped = false;
+    let clampedBy: 'budget' | 'max-ttl' | undefined;
     if (end > maxEnd) {
-      const limit = budgetEnd < ttlEnd ? 'budget' : 'max-ttl';
-      return refuse(limit, `VM lease ${id} exceeds the ${limit} limit. Maximum allowed --until is ${new Date(maxEnd).toISOString()}`);
+      if (!clamp) {
+        return refuse(limit, `VM lease ${id} exceeds the ${limit} limit. Maximum allowed --until is ${new Date(maxEnd).toISOString()}`);
+      }
+      if (maxEnd <= previousEnd) {
+        return refuse(limit, `VM lease ${id} is already at the ${limit} limit (${new Date(maxEnd).toISOString()})`);
+      }
+      targetEnd = maxEnd;
+      clamped = true;
+      clampedBy = limit;
     }
 
-    lease.expiresAt = new Date(end).toISOString();
-    lease.ttlMin = (end - requested) / 60_000;
+    const previousTtlMin = lease.ttlMin;
+    const previousExtendReason = lease.extendReason;
+    const previousExtensions = lease.extensions ? [...lease.extensions] : undefined;
+    const nextExpiresAt = new Date(targetEnd).toISOString();
+    lease.expiresAt = nextExpiresAt;
+    lease.ttlMin = (targetEnd - requested) / 60_000;
+    if (reason) lease.extendReason = reason;
+    if (reason || requester || clamped) {
+      const entry: VmLeaseExtension = {
+        at: now.toISOString(),
+        previousExpiresAt: previousExpiresAt!,
+        expiresAt: nextExpiresAt,
+        ...(reason ? { reason } : {}),
+        ...(requester ? { requester } : {}),
+        ...(clamped ? { clamped: true, clampedBy, requestedUntil: new Date(end).toISOString() } : {}),
+      };
+      lease.extensions = [...(lease.extensions ?? []), entry];
+    }
     saveVmLeases(root, rows);
-    receipt(root, { kind: 'vm', event: 'extended', id: lease.id, previousExpiresAt, expiresAt: lease.expiresAt }, now);
-    return { ok: true, lease } as const;
+    try {
+      receipt(root, {
+        kind: 'vm',
+        event: 'extended',
+        id: lease.id,
+        previousExpiresAt,
+        expiresAt: lease.expiresAt,
+        ...(reason ? { reason } : {}),
+        ...(requester ? { requester } : {}),
+        ...(clamped ? { clamped: true, clampedBy, requestedUntil: new Date(end).toISOString() } : {}),
+      }, now);
+    } catch (err) {
+      lease.expiresAt = previousExpiresAt;
+      lease.ttlMin = previousTtlMin;
+      if (previousExtendReason === undefined) delete lease.extendReason;
+      else lease.extendReason = previousExtendReason;
+      if (previousExtensions === undefined) delete lease.extensions;
+      else lease.extensions = previousExtensions;
+      try { saveVmLeases(root, rows); } catch { /* preserve original receipt error */ }
+      throw err;
+    }
+    return { ok: true, lease, ...(clamped ? { clamped: true, clampedBy } : {}) } as const;
   })) ?? refuse('busy', 'A VM reconcile is running. Retry the extension after it finishes');
+}
+
+/** Handle a guardian-originated VM lease extension request: requires a reason and clamps to TTL/budget caps by default. */
+export function handleGuardianVmLeaseExtend(
+  root: string,
+  policy: VmPolicy,
+  req: GuardianVmLeaseExtendRequest,
+  now: Date,
+): VmExtendOutcome {
+  if (!req.reason || !req.reason.trim()) {
+    return { ok: false, code: 'invalid-reason', message: 'guardian lease extension requires a non-empty reason' };
+  }
+  return extendVmLease(root, policy, req.id, req.until, now, {
+    clamp: req.clamp ?? true,
+    reason: req.reason,
+    requester: req.requester?.trim() || 'guardian',
+  });
 }
 
 /** retry/start: an evicted or failed row goes back to requested (a fresh attempt budget) · an active row is left alone. */

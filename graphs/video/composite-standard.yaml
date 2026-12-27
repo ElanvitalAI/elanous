@@ -9,13 +9,19 @@
 # 🔑 왜 복합이 필요한가: 「구현이 끝났다」와 「그것이 실제로 도는 것을 봤다」는 다른 값이다.
 #   구현만 재면 ***착지한 파이프라인이 첫 회차에 죽어도 「성공」***으로 남는다.
 #   이 그래프는 그 둘을 «한 종단»으로 묶는다.
-graph_id: composite-standard
-version: 1
-entry_node: plan
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: composite-standard
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: plan
 
 # ⛔⭐ 종단이 «넷»이다 — 「구현은 됐는데 못 돌렸다」를 「성공」이나 「실패」로 접지 않는다.
 #   그 칸이 없으면 「파이프라인을 만들었지만 한 번도 안 돌려 봤다」가 보이지 않는다.
-terminal_nodes: [delivered, landed-unrun, blocked, unobserved]
+terminal: [ delivered, landed-unrun, blocked, unobserved ]
 
 # 🆕⭐ 주기를 «그래프가 선언한다» — 지금 elanous 의 스케줄러는 「명령」을 등록하지 걷는 「그래프」를 모른다.
 #   ⛔ 이 필드는 «아직 아무도 안 읽는다»(2026-09-10 실측). 선언을 «먼저» 두고 소비자는 뒤에 온다 —
@@ -28,83 +34,83 @@ schedule:
 
 nodes:
   # ── 구현 절반 ────────────────────────────────────────────────────────────
-  - node_id: plan
-    kind: agent
+  - id: plan
+    type: agent
     recipe: plan-change
     max_visits: 2
-    contract: { inputs: [request], tools: read-only, outputs: [plan] }
-  - node_id: build
-    kind: agent
+    contract: { inputs: [ request ], tools: read-only, outputs: [ plan ] }
+  - id: build
+    type: agent
     recipe: implement-change
     max_visits: 6
-    contract: { inputs: [plan], tools: workspace-write, outputs: [diff] }
-  - node_id: verify
-    kind: gate
+    contract: { inputs: [ plan ], tools: workspace-write, outputs: [ diff ] }
+  - id: verify
+    type: gate
     recipe: project-gate
     max_visits: 8
-    contract: { inputs: [diff], tools: read-and-run, outputs: [passed, log] }
-  - node_id: review
-    kind: judge
+    contract: { inputs: [ diff ], tools: read-and-run, outputs: [ passed, log ] }
+  - id: review
+    type: judge
     recipe: change-review
     max_visits: 6
-    contract: { inputs: [diff, plan], tools: read-only, outputs: [verdict, must_fix] }
-  - node_id: rework
-    kind: agent
+    contract: { inputs: [ diff, plan ], tools: read-only, outputs: [ verdict, must_fix ] }
+  - id: rework
+    type: agent
     recipe: implement-change
     max_visits: 6
-    contract: { inputs: [must_fix, diff], tools: workspace-write, outputs: [diff] }
-  - node_id: land
-    kind: git
+    contract: { inputs: [ must_fix, diff ], tools: workspace-write, outputs: [ diff ] }
+  - id: land
+    type: git
     recipe: land-change
     max_visits: 2
-    contract: { inputs: [diff], tools: git-write, outputs: [ref] }
+    contract: { inputs: [ diff ], tools: git-write, outputs: [ ref ] }
 
   # ── ⭐ 이음매 — 이 그래프의 «존재 이유»가 이 노드다 ────────────────────────
-  - node_id: handoff
-    kind: judge
+  - id: handoff
+    type: judge
     recipe: handoff-to-execution
     max_visits: 2
     # ⛔ 「착지했으니 돈다」를 «가정하지 않는다» — 실행이 받을 수 있는지 «묻는다».
     #   못 받으면 landed-unrun 으로 간다. 그것이 「성공」도 「실패」도 아닌 세 번째 값이다.
-    contract: { inputs: [ref], tools: read-only, outputs: [runnable, reason] }
+    contract: { inputs: [ ref ], tools: read-only, outputs: [ runnable, reason ] }
 
   # ── 실행 절반 ────────────────────────────────────────────────────────────
-  - node_id: run
-    kind: agent
+  - id: run
+    type: agent
     recipe: run-pipeline
     max_visits: 3
     # ⛔ 이 노드가 «실물 부작용»을 낸다 — 계약이 그것을 말한다(network-write).
-    contract: { inputs: [ref], tools: network-write, outputs: [artifacts, run_log] }
-  - node_id: observe
-    kind: gate
+    contract: { inputs: [ ref ], tools: network-write, outputs: [ artifacts, run_log ] }
+  - id: observe
+    type: gate
     recipe: artifact-gate
     max_visits: 3
     # ⛔⭐ 「만들었다고 말한 값」이 아니라 «산출의 바이트»를 본다.
-    contract: { inputs: [artifacts], tools: read-only, outputs: [healthy, bytes] }
+    contract: { inputs: [ artifacts ], tools: read-only, outputs: [ healthy, bytes ] }
 
   # ── 종단 넷 ──────────────────────────────────────────────────────────────
-  - node_id: delivered
-    kind: judge
+  - id: delivered
+    type: judge
     recipe: terminal-delivered
     max_visits: 1
-    contract: { inputs: [artifacts], tools: read-only, outputs: [summary] }
-  - node_id: landed-unrun
-    kind: judge
+    contract: { inputs: [ artifacts ], tools: read-only, outputs: [ summary ] }
+  - id: landed-unrun
+    type: judge
     recipe: terminal-landed-unrun
     max_visits: 1
     # ⛔ 이것은 «부분 성공»이 아니다 — 「구현은 main 에 있고 한 번도 안 돌았다」는 «독립한 상태»다.
-    contract: { inputs: [ref, reason], tools: read-only, outputs: [summary] }
-  - node_id: blocked
-    kind: judge
+    contract: { inputs: [ ref, reason ], tools: read-only, outputs: [ summary ] }
+  - id: blocked
+    type: judge
     recipe: terminal-blocked
     max_visits: 1
-    contract: { inputs: [reason], tools: read-only, outputs: [summary] }
-  - node_id: unobserved
-    kind: judge
+    contract: { inputs: [ reason ], tools: read-only, outputs: [ summary ] }
+  - id: unobserved
+    type: judge
     recipe: terminal-unobserved
     max_visits: 1
     # ⛔ 「못 쟀다」 — 실패가 «아니다». 이 칸을 지우면 가장 못 도는 순간에 가장 관대해진다.
-    contract: { inputs: [], tools: read-only, outputs: [summary] }
+    contract: { inputs: [], tools: read-only, outputs: [ summary ] }
 
 edges:
   - { from: plan, to: build }

@@ -109,7 +109,7 @@ test('sw.js loads the tested strategies and routes static/navigation requests wi
     return response;
   }
   expect((await dispatch('/app/_next/static/x.js'))?.status).toBe(504);
-  expect((await dispatch('/app/fonts/x.woff2'))?.status).toBe(504);
+  expect(await dispatch('/app/fonts/x.woff2')).toBeUndefined(); // no hash in the name: the browser's own cache asks whether it changed
   expect((await dispatch('/app/term', 'GET', 'navigate'))?.body).toBe('offline-shell');
   expect((await dispatch('/app/term', 'GET', 'no-cors', 'text/html'))?.body).toBe('offline-shell');
   expect(await dispatch('/v1/data')).toBeUndefined();
@@ -119,6 +119,13 @@ test('sw.js loads the tested strategies and routes static/navigation requests wi
 });
 
 describe('cacheFirst', () => {
+  test('keeps nothing of an answer from behind a sign-in', async () => {
+    const cache = makeStubCache();
+    const answer = { ...makeResponse('hq'), headers: { get: () => 'private, no-store' } };
+    expect((await cacheFirst('/app/_next/static/x.js', cacheStorage(cache), async () => answer, runtime)).body).toBe('hq');
+    expect(await cache.match('/app/_next/static/x.js')).toBeUndefined();
+  });
+
   test('returns cached entry without calling fetch', async () => {
     const cache = makeStubCache({ '/app/_next/static/x.js': makeResponse('cached') });
     let fetchCalls = 0;
@@ -203,5 +210,58 @@ describe('networkFirstWithOfflineFallback', () => {
     );
     const cached = await cache.match('/app/term');
     expect(cached).toBeUndefined();
+  });
+});
+
+describe('a page is shown although the storage refuses (PAGE-SHOWN-WITHOUT-STORAGE)', () => {
+  /** The real sw.js with this storage; `online` = what the server answers. */
+  function worker(storage: { get(): unknown }, online = true) {
+    const handlers = new Map<string, (event: any) => void>();
+    const self = {
+      location: { origin: 'https://example.test' }, skipWaiting: async () => undefined, told: [] as Array<{ type: string; trouble: { times: number } }>,
+      clients: { claimed: false, async claim() { this.claimed = true; }, matchAll: async () => [{ postMessage: (value: { type: string; trouble: { times: number } }) => { self.told.push(value); } }] },
+      addEventListener: (name: string, handler: (event: any) => void) => handlers.set(name, handler),
+    };
+    Object.defineProperty(self, 'caches', storage);
+    const context = createContext({
+      Response, URL, self,
+      fetch: async (req: { url: string }) => { if (!online) throw new Error('offline'); return makeResponse(`live ${new URL(req.url).pathname}`); },
+      importScripts: (name: string) => { runInContext(readFileSync(new URL(`../../public/${name}`, import.meta.url), 'utf8'), context); },
+    });
+    runInContext(readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf8'), context);
+    const get = async (path: string, mode = 'no-cors') => {
+      let answer: Promise<StubResponse> | undefined;
+      handlers.get('fetch')!({ request: { url: `https://example.test${path}`, method: 'GET', mode, headers: { get: () => '' } }, respondWith: (value: Promise<StubResponse>) => { answer = value; } });
+      return answer!;
+    };
+    const life = async (name: string) => { let done: Promise<unknown> | undefined; handlers.get(name)!({ waitUntil: (work: Promise<unknown>) => { done = work; } }); await done; };
+    const trouble = () => { let said: unknown = 'nothing'; handlers.get('message')!({ data: 'elanous-storage-trouble', ports: [{ postMessage: (value: unknown) => { said = value; } }] }); return said as { reason: string; times: number } | null; };
+    return { get, life, trouble, self };
+  }
+  const refusals: Record<string, { get(): unknown }> = {
+    'it does not open (Windows, 12-26)': { get: () => ({ open: async () => { throw new Error('Unexpected internal error.'); }, keys: async () => { throw new Error('Unexpected internal error.'); } }) },
+    'a private tab forbids it': { get: () => { throw new Error('The operation is insecure.'); } },
+    'the browser has none': { get: () => undefined },
+    'it opens but cannot be read': { get: () => ({ keys: async () => [], open: async () => ({ match: async () => { throw new Error('broken'); }, put: async () => { throw new Error('broken'); } }) }) },
+  };
+  for (const [name, storage] of Object.entries(refusals)) {
+    test(`${name}: the page and its files still arrive`, async () => {
+      const sw = worker(storage);
+      await sw.life('install'); await sw.life('activate');
+      expect(sw.self.clients.claimed).toBe(true);
+      expect((await sw.get('/app/chat', 'navigate')).body).toBe('live /app/chat');
+      expect((await sw.get('/app/_next/static/a.js')).body).toBe('live /app/_next/static/a.js');
+      expect(sw.trouble()?.times).toBeGreaterThan(0);
+      expect(sw.trouble()?.reason).toBeTruthy();
+      expect(sw.self.told.map((one) => [one.type, one.trouble.times])).toEqual([['elanous-storage-trouble', 1]]); // an open page hears once
+      expect((await worker(storage, false).get('/app/chat', 'navigate')).status).toBe(503);
+    });
+  }
+
+  test('a storage that works is not reported', async () => {
+    const cache = makeStubCache();
+    const sw = worker({ get: () => ({ open: async () => cache, keys: async () => [] }) });
+    await sw.get('/app/chat', 'navigate');
+    expect(sw.trouble()).toBeNull();
   });
 });

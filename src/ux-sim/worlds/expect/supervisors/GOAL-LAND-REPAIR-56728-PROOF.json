@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56728-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 LAND-REPAIR-56728",
+      "reason": "PR #56728 includes a real product fix in src/land-graph/land-checks-remote.ts so proofOnly passes, rejected probes fall through and recover without cache poisoning, and FU-EDGE-TRAIN-INDIVIDUAL-HOST-SLOT-RESERVE passes."
+    }
+  }
+}

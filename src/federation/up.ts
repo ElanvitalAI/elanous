@@ -12,6 +12,7 @@ import {
 } from '../els/core.js';
 import type { WorkspaceConfig } from '../els/workspace-config.js';
 import { isChange, isHandPoolSeat, needsPerson, planFederationUp, stepLine, type Observed, type UpPolicy, type UpStep } from './up-plan.js';
+import { readPartialPromotionScope } from './up-partial-scope.js';
 
 export interface UpPorts {
   readonly observe: () => Promise<Observed>;
@@ -60,10 +61,23 @@ export async function federationUp(
     lazyStatePath?: string;
     recordRestart?: boolean;
     sessionKey?: string;
+    stateRoot?: string;
   } = {},
 ): Promise<UpResult> {
   const seen = await ports.observe();
-  const steps = planFederationUp(config, seen, opts.policy);
+  const diskScope = opts.stateRoot ? readPartialPromotionScope(opts.stateRoot) : undefined;
+  const effectivePolicy: UpPolicy = {
+    keepSpaces: opts.policy?.keepSpaces ?? [],
+    ...opts.policy,
+    ...(diskScope ? {
+      partialPromotion: opts.policy?.partialPromotion ?? diskScope.partialPromotion,
+      fullPromotionApproved: opts.policy?.fullPromotionApproved ?? diskScope.fullPromotionApproved,
+      ...(opts.policy?.formerPrimaryHost ?? diskScope.formerPrimaryHost
+        ? { formerPrimaryHost: opts.policy?.formerPrimaryHost ?? diskScope.formerPrimaryHost }
+        : {}),
+    } : {}),
+  };
+  const steps = planFederationUp(config, seen, effectivePolicy);
   const nowDate = ports.now?.() ?? new Date();
   const at = nowDate.toISOString();
   const run = `up-${at}`;

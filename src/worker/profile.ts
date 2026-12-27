@@ -28,7 +28,12 @@ const PACINGS: readonly WorkerPacing[] = ['own-window', 'active-pool'];
 export interface BrainRule { readonly match: string; readonly family: string; readonly billing: WorkerBilling; readonly pacedBy: WorkerPacing }
 
 /** A body that can take a cell when it idles · `familyPrefix` = only workers whose brain family starts with it (null = any brain). */
-export interface AssignableRule { readonly body: WorkerBody; readonly familyPrefix: string | null }
+/** WORKER-ASSIGNABLE-ALL-BODIES — one body the door offers cells to. maxActive = how many workers of this body may hold a cell at
+ *  once (null = no cap · `1` on subagent = the one main thread) · kinds = the cell dispatch kinds it fits (null = any). */
+export interface AssignableRule {
+  readonly body: WorkerBody; readonly familyPrefix: string | null;
+  readonly maxActive?: number | null; readonly kinds?: readonly string[] | null;
+}
 
 export interface WorkerProfilePolicy {
   readonly brains: readonly BrainRule[];
@@ -73,7 +78,13 @@ export function parseWorkerProfilePolicy(text: string): { policy: WorkerProfileP
     if (!BODIES.includes(r.body as WorkerBody)) errors.push(`profile.assignable[${i}].body: one of ${BODIES.join('|')}`);
     const prefix = r.family_prefix;
     if (prefix !== undefined && (typeof prefix !== 'string' || !prefix.trim())) errors.push(`profile.assignable[${i}].family_prefix: a non-empty string when given`);
-    assignable.push({ body: r.body as WorkerBody, familyPrefix: typeof prefix === 'string' && prefix.trim() ? prefix.trim() : null });
+    const max = r.max_active;
+    if (max !== undefined && (typeof max !== 'number' || !Number.isInteger(max) || max < 1)) errors.push(`profile.assignable[${i}].max_active: a positive integer when given`);
+    const kinds = r.kinds;
+    if (kinds !== undefined && (!Array.isArray(kinds) || kinds.length === 0 || kinds.some((k) => typeof k !== 'string' || !k.trim())))
+      errors.push(`profile.assignable[${i}].kinds: a non-empty list of dispatch kinds when given`);
+    assignable.push({ body: r.body as WorkerBody, familyPrefix: typeof prefix === 'string' && prefix.trim() ? prefix.trim() : null,
+      maxActive: typeof max === 'number' ? max : null, kinds: Array.isArray(kinds) ? kinds.filter((k): k is string => typeof k === 'string').map((k) => k.trim()) : null });
   });
   if (assignable.length === 0) errors.push('profile.assignable: a non-empty list is required');
   return errors.length ? { policy: null, errors } : {
@@ -258,7 +269,11 @@ export function workerProfiles(input: { readonly hands: readonly HandFacts[]; re
     const rows = input.registry.filter(r => ELS_PANE_ROW.test(r.id) && r.owner && up(r.owner) === profile.id);
     if (rows.length !== 1) return profile;
     const row = rows[0]!;
+    // Older hand-pool readers did not carry the origin stall bit. In that case the
+    // pane row is the only explicit signal; do not let the deduplication hide it.
+    const stalled = profile.stalled || (profile.state !== 'no-pane' && row.actualState === 'stalled');
     return { ...profile, kind: row.kind, registryId: row.id, reportedState: row.actualState,
+      ...(stalled ? { state: 'stalled' as const, stalled } : {}),
       stateSince: row.stateSince && Number.isFinite(Date.parse(row.stateSince)) ? Date.parse(row.stateSince) : null, parent: row.parent };
   });
   const handSeats = new Set(hands.map((h) => h.id));
@@ -298,6 +313,25 @@ export function isIdleWorker(p: WorkerProfile, policy: Pick<WorkerProfilePolicy,
 export function isAssignableBody(p: WorkerProfile, policy: Pick<WorkerProfilePolicy, 'assignable'> | null): boolean {
   return (policy?.assignable ?? HANDS_ONLY).some((r) => r.body === p.body
     && (r.familyPrefix === null || (p.brain?.family ?? '').startsWith(r.familyPrefix)));
+}
+
+/** The profile.assignable rule a worker falls under (the first that names its body and brain) · null = not assignable. */
+export function assignableRuleOf(p: Pick<WorkerProfile, 'body' | 'brain'>, policy: Pick<WorkerProfilePolicy, 'assignable'> | null): AssignableRule | null {
+  return (policy?.assignable ?? HANDS_ONLY).find((r) => r.body === p.body
+    && (r.familyPrefix === null || (p.brain?.family ?? '').startsWith(r.familyPrefix))) ?? null;
+}
+
+/**
+ * WORKER-ASSIGNABLE-ALL-BODIES — may this idle worker take a cell of this dispatch kind now? Its rule's kinds fit the cell
+ * (no kinds = any · a cell with no kind fits any rule) and fewer than maxActive workers of its body hold a cell (`activeByBody`
+ * = the door's count of busy workers per body). Every body the policy names is offered the same way — no body is special.
+ */
+export function bodyTakes(p: Pick<WorkerProfile, 'body' | 'brain'>, cellKind: string | undefined, activeByBody: ReadonlyMap<WorkerBody, number>,
+  policy: Pick<WorkerProfilePolicy, 'assignable'> | null): boolean {
+  const rule = assignableRuleOf(p, policy);
+  if (!rule) return false;
+  if (rule.kinds && cellKind && !rule.kinds.includes(cellKind)) return false;
+  return rule.maxActive == null || (activeByBody.get(p.body) ?? 0) < rule.maxActive;
 }
 
 /** The ONE idle set (see isIdleWorker). */

@@ -2501,7 +2501,7 @@ export class DisplayCoordinator {
     // Keep the debug.log at entry so the routing boundary stays
     // observable regardless of path.
     if (debug.enabled) {
-      debug.log('window.setFocus', `${(this.focusManager.active()?.id ?? null) ?? '—'} → ${target}`, {
+      debug.log('window.setFocus', `${this.focusManager.active()?.id ?? '—'} → ${target}`, {
         prev: (this.focusManager.active()?.id ?? null),
         next: target,
         reason,

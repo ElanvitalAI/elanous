@@ -61,7 +61,10 @@ const target = () => join(root, 'universes', 'u1');
 const leaseFile = () => join(target(), 'auth.json');
 const readLease = () => JSON.parse(readFileSync(leaseFile(), 'utf8')) as { providers: Record<string, any> };
 
+// The spot check reads this machine's own seat state. A test host may have half of one, so the tests run with none.
+const seatState = process.env.ELANOUS_SEAT_STATE;
 beforeEach(() => {
+  process.env.ELANOUS_SEAT_STATE = '/nonexistent/seat-state';
   // Mission TMPDIR can be inside the protected owner tree, which rejects lease targets.
   root = mkdtempSync(join('/tmp', 'vault-v2-lease-'));
   ownerStore = join(root, 'owner', 'auth.json');
@@ -71,6 +74,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (seatState === undefined) delete process.env.ELANOUS_SEAT_STATE; else process.env.ELANOUS_SEAT_STATE = seatState;
   _setCodexLeaseObserverForTesting(null);
   rmSync(root, { recursive: true, force: true });
 });

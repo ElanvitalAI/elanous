@@ -179,3 +179,14 @@ test('release archive materializes the active symlink without changing the build
   expect(readFileSync(join(unpack, 'package/apps/pwa/out/_next/app.js'), 'utf8')).toBe('active asset');
   expect(existsSync(join(unpack, 'package/apps/pwa/.pwa-generations'))).toBe(false);
 });
+
+test('a file of the closed folder stops the package and leaves none behind; without the folder its line in «files» changes nothing', () => {
+  const { root, out } = fixture();
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'elanous', version: '0.0.1', files: ['scripts/', 'proprietary/'] }));
+  expect(buildRelease({ root, out }).version).toBe('0.0.1');
+  rmSync(out, { recursive: true });
+  mkdirSync(join(root, 'proprietary'));
+  writeFileSync(join(root, 'proprietary/paid.ts'), 'export {};\n');
+  expect(() => buildRelease({ root, out })).toThrow('proprietary/ never ships, but the package holds 1 of its files: package/proprietary/paid.ts');
+  expect(existsSync(out)).toBe(false);
+});

@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BUSY-HEADQUARTERS-STILL-BUYS-MISSING-SPOTS
+    module: src/ux-sim/sim-world/supervisors/BUSY-HEADQUARTERS-STILL-BUYS-MISSING-SPOTS.ts
+    packages: [src/res-graphs]

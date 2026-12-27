@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CONNECT-AI-MENU-STAYS-OPEN": {
+      "expect": "green",
+      "greenSince": "CONNECT-AI-MENU-STAYS-OPEN",
+      "reason": "Desktop setup main and HTML show the subscription choice and cancellation opens the app with fake Windows host and CLI."
+    }
+  }
+}

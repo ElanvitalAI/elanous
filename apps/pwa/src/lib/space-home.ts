@@ -38,6 +38,7 @@ export interface SpaceEntry {
 export interface SpaceHomeSnapshot {
   readonly spaces: readonly SpaceEntry[];
   readonly defaultSpaceId?: string;
+  readonly companySignInRequired?: boolean;
 }
 
 export interface StorageMeter {
@@ -259,5 +260,6 @@ export function normalizeSpaceHomeSnapshot(raw: unknown): SpaceHomeSnapshot | nu
   return {
     spaces,
     ...(typeof record.defaultSpaceId === 'string' ? { defaultSpaceId: record.defaultSpaceId } : {}),
+    ...(record.companySignInRequired === true ? { companySignInRequired: true } : {}),
   };
 }

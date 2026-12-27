@@ -150,3 +150,10 @@ rate_window:
     - '^branches/'
     - '^actions/'
     - '^collaborators$'
+
+# GH-BYPASS-GAP-WATCH: every 30 min compare GitHub's spent count against the governor ledger;
+# when the gap exceeds gap_threshold, raise one incident per unresolved cause with direct-gh caller parents & counts (or 이름 모름).
+bypass_gap_watch:
+  interval_min: 30
+  gap_threshold: 200
+  owner: OP

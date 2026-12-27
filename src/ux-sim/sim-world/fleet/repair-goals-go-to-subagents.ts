@@ -3,21 +3,21 @@
 // and result check, the hand-over branch and the push of HQ, all between four git repositories. Synthetic: the model's reply, the list of pull
 // requests and the ssh hop.
 import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AgentRegistry } from '../../../agent/registry.js';
 import { buildCliAgentTools } from '../../../cli/agent-cli.js';
 import { landHoldOf, liveRepairFacts, repairFactsReader, liveRepairWhy, liveSeedRepair } from '../../../kit/fleet-conductor/light-repair.js';
 import { liveShipToHq, loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, runConductorNode, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
-import { writeGoal } from '../../../kit/fleet-conductor/index.js';
+import { writeGoal, type BoardItem } from '../../../kit/fleet-conductor/index.js';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
 import { loadRepairCellPolicy, repairCellPass, type RepairCellDeps } from '../../../land-graph/repair-cell.js';
 import { getTestStateRoot, setTestStateRoot } from '../../../nexus/paths.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { createWorkerFleet } from '../../../worker/fleet.js';
 import { loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch.js';
-import { realChildHarnessHost, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
+import { createChildHarnessFleetDriver, realChildHarnessHost, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import { createSubagentCapsuleFleetDriver } from '../../../worker/fleet-subagent-capsule.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
 import { currentElanWorkdirFacts, loadElanWorkdirPolicy, resolveElanWorkdirContract } from '../../../worker/workdir-contract.js';
@@ -36,6 +36,10 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
   const seed = at('seed');
   for (const f of ['src/part.py', 'src/shared.py', 'src/both.test.ts', 'src/auth/session.py', 'src/billing/charge.py']) writeFileSync(join(seed, f), f.endsWith('.test.ts') ? "test('old', () => { expect(old).toBe(0); });\n" : 'one\n');
   writeFileSync(join(seed, 'graphs/policies/security4-paths.yaml'), 'version: 1\n');
+  for (const d of ['scripts/ratchets', 'test']) mkdirSync(join(seed, d), { recursive: true });
+  writeFileSync(join(seed, 'scripts/ci-typecheck-changed.ts'), `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(at('typecheck-asked'))}, 'x'); process.exit(1);`);
+  writeFileSync(join(seed, 'scripts/ci-isolation-hardcode-gate.ts'), 'process.exit(0);');
+  for (const f of ['scripts/ratchets/always-ratchets.test.ts', 'test/rules-contract.test.ts']) writeFileSync(join(seed, f), "import { test } from 'bun:test'; test('ok', () => {});\n");
   git(seed, ['init', '-q', '-b', 'main']); git(seed, ['add', '.']); git(seed, ['commit', '-qm', 'base']);
   git(root, ['init', '-q', '--bare', '-b', 'main', origin]); git(seed, ['remote', 'add', 'origin', origin]); git(seed, ['push', '-q', 'origin', 'main']);
   const push = (branch: string, file: string, text: string) => {
@@ -49,6 +53,7 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
   if (behind) push('main', 'src/shared.py', 'main went on\n'), Object.values(prs).forEach(p => { git(seed, ['checkout', '-q', '--detach', 'origin/main']); writeFileSync(join(seed, 'src/part.py'), 'newer\n'); git(seed, ['commit', '-qam', 'on new main']); git(seed, ['push', '-qf', 'origin', `HEAD:refs/heads/${p.branch}`]); });
   for (const d of [hq, host]) git(root, ['clone', '-q', '-b', 'main', origin, d]);
   if (behind) for (const args of [['checkout', '-q', '-B', 'main', 'HEAD~1'], ['for-each-ref', '--format=delete %(refname)', 'refs/remotes']]) { const out = git(host, args); if (out) execFileSync('git', ['-C', host, 'update-ref', '--stdin'], { input: out.split('\n').filter(l => !l.endsWith('/HEAD')).join('\n') }); }
+  writeFileSync(join(host, '.git/info/exclude'), '.elanous/\n');   // the real repository ignores the folder a body's tools write their log into
   // The host has no login: its own way to the remote is shut after the clone.
   git(host, ['remote', 'set-url', '--push', 'origin', at('no-login')]);
   const hop = at('hop'); writeFileSync(hop, '#!/bin/sh\nfor cmd do :; done\nexec sh -c "$cmd"\n', { mode: 0o700 });
@@ -60,7 +65,7 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
   const goal = (id: string): GoalRow => ({ id, version: 'sim', kind: 'land-repair', world: 'ops', priority: 'P0', title: id, done: 'the check is green', route: 'goal', why: '', status: 'verified', attempts: 0,
     at: new Date(START).toISOString(), triedHosts: [], goal: writeGoal({ id, version: 'sim', priority: 'P0', title: id, done: 'the check is green', kind: 'land-repair', world: 'ops' }, 'src/part.py is red', policy) });
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries(ids.map(id => [id, goal(id)])), batches: {}, pregates: {} }));
-  const cells: Record<string, unknown>[] = [];
+  const cells: (BoardItem & { version: string })[] = [];
   const launches: { batch: string; kind: string; goals: readonly BatchGoalRow[]; env: Record<string, string> }[] = [], answers: Record<string, string> = {};
   const tip = (branch: string) => git(origin, ['rev-parse', branch]).trim();
   const ports = {
@@ -71,19 +76,20 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
     readBatch: (_h: string, batch: string) => answers[batch] ?? null, pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: () => null, prReady: () => true,
     prView: (n: number) => { const p = prs[n]!; return { state: p.state ?? 'OPEN', isDraft: !p.ready, head: tip(p.branch), branch: p.branch, base: 'main', title: p.title ?? 'fleet: a part', body: '', labels: p.labels ?? [], isCrossRepository: false }; },
     hqLaneText: () => '', landHold: (n: number) => landHoldOf(state, n),
-    repairWhy: liveRepairWhy(() => [...ids.map(id => ({ id, body: 'src/part.py is red' })), ...cells as { id: string }[]]), repairFacts: repairFactsReader(policy, hq), seedRepair: (h: string, t: Parameters<NonNullable<ConductorPorts['seedRepair']>>[1]) => liveSeedRepair(h, t, policy, hq), shipToHq: (input: Parameters<NonNullable<ConductorPorts['shipToHq']>>[0]) => liveShipToHq(input, policy, hq),
+    repairWhy: liveRepairWhy(() => [...ids.map(id => ({ id, body: 'src/part.py is red' })), ...cells]), repairFacts: repairFactsReader(policy, hq), seedRepair: (h: string, t: Parameters<NonNullable<ConductorPorts['seedRepair']>>[1]) => liveSeedRepair(h, t, policy, hq), shipToHq: (input: Parameters<NonNullable<ConductorPorts['shipToHq']>>[0]) => liveShipToHq(input, policy, hq),
   } as unknown as Partial<ConductorPorts> as ConductorPorts;
   let minute = 0;
   const d = (): ConductorDeps => ({ now: new Date(START + ++minute * 60_000), dir, runId: 'sim', policy, ports });
   const placed = () => { const before = launches.length; nodePlace(d()); return launches.slice(before); };
-  /** The body of one launch: the shipped batch and driver on the host, where the model types one command. */
-  const body = async (x: (typeof launches)[number] | undefined, command: string, during?: () => void) => {
+  /** The body of one launch: the shipped batch and driver on the host, where the model types one command each time it is asked. */
+  const body = async (x: (typeof launches)[number] | undefined, command: string | readonly string[], during?: () => void, heard: string[] = []) => {
     if (!x) return { state: 'not placed', summary: readFileSync(join(dir, 'events.jsonl'), 'utf8').slice(-900) };
-    const store = new WorkerRegistryStore(':memory:'), checkpoint = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(join(import.meta.dir, '../../../..'))); let typed = false;
+    const store = new WorkerRegistryStore(':memory:'), checkpoint = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(join(import.meta.dir, '../../../..'))); const commands = [command].flat(); let typed = 0;
     try {
       const driver = createSubagentCapsuleFleetDriver(new AgentRegistry(), b => ({ definition: { name: 'repair', tools: [], systemPrompt: 'Repair.', omitInheritedContext: true }, tools: [],
         provider: { ...testFakeLlmProvider, async *streamChat(...args: Parameters<NonNullable<typeof testFakeLlmProvider.streamChat>>) {
-          if (!typed) { typed = true; during?.(); await buildCliAgentTools(undefined, undefined, b.cwd).dispatch('Bash', { command }); }
+          heard.push(JSON.stringify(args[0]));
+          if (typed < commands.length) { if (!typed) during?.(); await buildCliAgentTools(undefined, undefined, b.cwd).dispatch('Bash', { command: commands[typed++]! }); }
           yield* testFakeLlmProvider.streamChat!(...args);
         } } }), { ...realChildHarnessHost, git, prHead: () => { throw Error('the body asked GitHub'); }, openDraftPr: () => { throw Error('the body opened a pull request'); } },
       { rulesGatePolicy: null, afterDone: null, spotCheckpointPolicy: { ...checkpoint, capsule: { ...checkpoint.capsule, everyMin: 60 } }, interruptionPoll: async () => null, env: { ...process.env, ...x.env } }, { read: () => undefined });
@@ -93,6 +99,28 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
       answers[x.batch] = `batch\n${JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: r.envelopes })}`;
       return r.envelopes[0]!;
     } finally { store.close(); }
+  };
+  /** Run the real child-harness and retain its actual batch envelope for harvest. Only the model process is synthetic. */
+  const capsuleBody = async (x: (typeof launches)[number]) => {
+    const store = new WorkerRegistryStore(':memory:');
+    let cwd = '';
+    const saved = Object.fromEntries(Object.keys(x.env).map(key => [key, process.env[key]]));
+    Object.assign(process.env, x.env);
+    try {
+      // This world's repositories have their own history, not the caller's pinned universe HEAD.
+      const { ELANOUS_UNIVERSE_HEAD_SHA: _outerHead, ...isolatedEnv } = { ...process.env, ...x.env };
+      const driver = createChildHarnessFleetDriver({ ...realChildHarnessHost, git,
+        start: (_args, dir) => { cwd = dir; return spawn(process.execPath, ['-e', `await Bun.write('src/part.py', await Bun.file('src/part.py').text() + 'repaired\\n'); console.log(JSON.stringify({ stage: 'worktree-completed', ok: true, runId: 'sim', engine: 'graph' }));`], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); },
+        openDraftPr: () => { throw Error('capsule must not open a PR'); },
+      }, { env: isolatedEnv, afterDone: null, interruptionPoll: async () => null });
+      const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: x.batch, repo: host }), universe: 'sim', stateRoot: state, configDir: at('config'), prodRoot: at('prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
+      const r = await ownBrain(() => runFleetBatch({ goals: x.goals.map(({ id, goal, pr, isolationTags }) => ({ id, goal, pr, isolationTags })), kind: 'child-harness', params: { repo: host, workdir }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }), host: { hostname: HOST, totalRamMb: 16384, freeRamMb: 16384, cpus: 8 }, policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(1) }));
+      answers[x.batch] = `batch\n${JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: r.envelopes })}`;
+      return { envelope: r.envelopes[0]!, cwd, worktrees: git(host, ['worktree', 'list', '--porcelain']) };
+    } finally {
+      for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      store.close();
+    }
   };
   /** The review of a pull request failed: the landing makes the repair cell, and the conductor makes the goal from it. */
   const reviewFails = async (n: number) => {
@@ -128,7 +156,7 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
   /** The read of a round, on a build installed at `installedAt`; `gone` = the host does not answer. */
   const reread = async (installedAt: string, lane = '', gone = false) => { const x = d(); await runConductorNode('read', { ...x, ports: { ...ports, comebackInstallAt: () => installedAt, hqLaneText: () => lane } }); if (gone) renameSync(host, at('host-gone')); await nodeShipRound(d()); };
   return { deps: d, d, policy, at, reread, launches, asks, race, answer, sent, reviewFails, placed, body, harvest: async () => { nodeHarvest(d()); await nodeShipRound(d()); }, autopsy: () => runConductorNode('autopsy', d()), row: (id = ids[0]!) => readLedger(d()).goals[id]!, batches: () => Object.values(readLedger(d()).batches),
-    push, tip,
+    push, tip, capsuleBody,
     show: (branch: string, file: string) => git(origin, ['show', `${branch}:${file}`]), grew: (from: string, branch: string) => { try { git(origin, ['merge-base', '--is-ancestor', from, branch]); return from !== tip(branch); } catch { return false; } },
     heads: () => git(origin, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']).trim().split('\n').sort(), log: () => readFileSync(join(dir, 'events.jsonl'), 'utf8'), state };
 }
@@ -173,7 +201,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const stays: unknown[] = [];
       for (const [name, pr] of kinds) {
         const w = await world(join(root, `stays-${name.replace(' ', '-')}`), { 7: pr });
-        if (name === 'landing hold') writeFileSync(join(w.state, 'land-graph/holds.json'), JSON.stringify({ 7: { by: 'OP', reason: 'wait' } }));
+        if (name === 'landing hold') writeFileSync(join(w.state, 'land-graph/holds.json'), JSON.stringify({ 7: { by: 'OP', reason: 'money: the owner reads it first' } }));
         const out = w.placed();
         stays.push([name, out.some(x => x.kind === 'subagent'), w.row().isolationLevel, /"repair-stays-heavy".*"why":"([a-z]+)/.exec(w.log())?.[1]]);
       }

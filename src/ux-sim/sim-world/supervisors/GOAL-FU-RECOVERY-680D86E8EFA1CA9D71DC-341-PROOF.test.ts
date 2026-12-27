@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './GOAL-FU-RECOVERY-680D86E8EFA1CA9D71DC-341-PROOF.js';
 
-for (const seed of [1, 2]) {
+for (const seed of [1, 2, 3]) {
   test(`FU-RECOVERY-680D86E8EFA1CA9D71DC-341 remeasures the host RED, seed ${seed}`, async () => {
     const universeRoot = mkdtempSync(join(tmpdir(), 'sim-fu-recovery-680d-'));
     try {

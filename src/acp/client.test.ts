@@ -277,6 +277,39 @@ describe('Claude ACP subscription authentication', () => {
     }
   });
 
+  test('selectSessionModel never matches a different version when the asked name has a version, while bare aliases keep today behavior', async () => {
+    const agent = new AcpAgent({ backendId: 'claude', cwd: process.cwd(), log: () => {} });
+    const calls: Array<{ method: string; params: unknown }> = [];
+    Object.assign(agent, { connection: {
+      newSession: async () => ({ sessionId: 'claude-ver-session', models: {
+        currentModelId: 'opus',
+        availableModels: [
+          { modelId: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
+          { modelId: 'claude-sonnet-5', name: 'Sonnet 5' },
+          { modelId: 'opus', name: 'Opus' },
+        ],
+      }, configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'opus', options: [
+        { value: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
+        { value: 'claude-sonnet-5', name: 'Sonnet 5' },
+        { value: 'opus', name: 'Opus' },
+      ] }] }),
+      setConfigOption: async (_sid: string, configId: string, value: string) => {
+        calls.push({ method: 'session/set_config_option', params: { configId, value } });
+        return { configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: value, options: [
+          { value: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
+          { value: 'claude-sonnet-5', name: 'Sonnet 5' },
+          { value: 'opus', name: 'Opus' },
+        ] }] };
+      },
+    } });
+    const sessionId = await agent.newSession();
+    expect(await agent.selectSessionModel(sessionId, 'claude-sonnet-5-6')).toBeNull();
+    expect(await agent.selectSessionModel(sessionId, 'claude-sonnet-5')).toEqual({ modelId: 'claude-sonnet-5', name: 'Sonnet 5' });
+    expect(await agent.selectSessionModel(sessionId, 'sonnet')).toEqual({ modelId: 'claude-sonnet-5-5', name: 'Sonnet 5.5' });
+    expect(await agent.selectSessionModel(sessionId, 'opus')).toEqual({ modelId: 'opus', name: 'Opus' });
+    expect(calls.length).toBeGreaterThan(0); // 출처: #56623 · sample values
+  });
+
   test('non-Claude peers retain the legacy model selection extension', async () => {
     const agent = new AcpAgent({ backendId: 'grok', cwd: process.cwd(), log: () => {} });
     const calls: Array<{ method: string; params: unknown }> = [];

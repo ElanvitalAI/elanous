@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REGION-HOLD-NARROW": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "REGION-HOLD-NARROW: 2 pools keep Seoul open, 4 pools hold 20m, ledger changes re-evaluate both boundaries."
+    }
+  }
+}

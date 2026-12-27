@@ -8,7 +8,7 @@ import type { SimWorldScenario } from '../types.js';
 
 // Real guardian duty -> shipped playbook -> live renewal port -> renewal graph -> fake browser boundary.
 // No processes are spawned: setsid/double-fork/sync-busy/reaper/windows/inherited-fd are not applicable.
-export async function guardianRenewalProof(root: string, mutation = false) {
+export async function guardianRenewalProof(root: string, mutation = false, denyApproval = false) {
   const now = new Date('2026-12-21T12:00:00Z');
   const expiresAt = new Date(now.getTime() + 7 * 24 * 3600_000).toISOString();
   const vaultDir = join(root, 'vault');
@@ -30,7 +30,7 @@ export async function guardianRenewalProof(root: string, mutation = false) {
       const action = path.split('/').at(-1)!;
       calls.push(action);
       const args = JSON.parse(String(init.body));
-      if (action === 'state') return Response.json({ ok: true, approved: args.secretRef === id });
+      if (action === 'state') return Response.json({ ok: true, approved: !denyApproval && args.secretRef === id });
       if (action === 'open') return Response.json({ ok: true, url: new URL(url).origin });
       if (action === 'capture' && args.secretRef === id) {
         await vault.putValue(id, 'synthetic-renewed-value');
@@ -59,7 +59,7 @@ export async function guardianRenewalProof(root: string, mutation = false) {
       handoffs: cards.filter(c => c.includes('site:manual.example:key')).length,
       leaked: JSON.stringify({ rows, cards }).includes('synthetic-renewed-value') };
     const want = { calls: ['state', 'open', 'capture'], outcomes: [
-      'site:manual.example:key:handoff', 'site:oauth.example:key:skipped', 'site:renew.example:API_KEY:stored',
+      'site:manual.example:key:repair', 'site:oauth.example:key:skipped', 'site:renew.example:API_KEY:stored',
     ], renewed: true, handoffs: 1, leaked: false };
     return { seen, want, ok: JSON.stringify(seen) === JSON.stringify(want) };
   } finally { await flushCards(); setDesktopBrowserDeps(null); }

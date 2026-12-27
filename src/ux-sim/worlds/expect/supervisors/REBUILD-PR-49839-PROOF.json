@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-49839-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 REBUILD-PR-49839",
+      "reason": "Transport failures and recovery reconcile while headquarters, standby, and maintenance exclusions remain effective."
+    }
+  }
+}

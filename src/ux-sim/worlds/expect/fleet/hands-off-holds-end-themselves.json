@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HANDS-OFF-HOLDS-END-THEMSELVES": {
+      "expect": "green",
+      "greenSince": "2026-12-23 HANDS-OFF-HOLDS-END-THEMSELVES",
+      "reason": "Real landing ticks release a satisfied hold, request and list a missing condition, and retain time-only sensitive holds."
+    }
+  }
+}

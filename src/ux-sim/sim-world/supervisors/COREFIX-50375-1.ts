@@ -51,7 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const want = {
       relayOnly: { forecast: 30, servable: 5, reason: 'Relay capacity' },
       boundedDirect: { forecast: 30, servable: 11, reason: 'Relay capacity' },
-      overloadedDirect: { forecast: 30, servable: 6, reason: 'HQ overloaded' },
+      overloadedDirect: { forecast: 30, servable: 11, reason: 'Relay capacity' },
     };
     ctx.recorder.event('corefix-50375-1', got);
     return JSON.stringify(got) === JSON.stringify(want)

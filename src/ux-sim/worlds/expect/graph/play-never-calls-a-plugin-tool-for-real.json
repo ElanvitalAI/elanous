@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/PLAY-NEVER-CALLS-A-PLUGIN-TOOL-FOR-REAL": {
+      "expect": "green",
+      "reason": "Plugin tools use stand-ins in Play and devices in real runs.",
+      "greenSince": "PLAY-NEVER-CALLS-A-PLUGIN-TOOL-FOR-REAL"
+    }
+  }
+}

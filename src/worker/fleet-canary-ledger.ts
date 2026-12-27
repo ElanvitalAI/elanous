@@ -148,7 +148,7 @@ function held(db: Database, root: string, landing = false) {
   if (!latest) return !!db.query('SELECT 1 FROM installs').get();
   // Running owners always block. A failed install is superseded only by a later
   // verified 3/3 canary, never by a timeout, manual open, or an older success.
-  const capsules = db.query(`SELECT subagent_canaries.row FROM subagent_canaries JOIN events USING (request)
+  const capsules = landing ? [] : db.query(`SELECT subagent_canaries.row FROM subagent_canaries JOIN events USING (request)
     ORDER BY events.at DESC, events.rowid DESC`).values();
   let newerOpen = false;
   for (const [value] of capsules) {

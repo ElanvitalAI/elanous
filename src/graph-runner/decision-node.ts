@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { evaluateOverlayCondition, parseOverlayCondition } from '../self-implement/graph-overlay-condition.js';
+import { evaluateOverlayCondition, parseOverlayCondition } from '../self-implement/graph-condition-eval.js';
 
 export interface GraphDecisionNodePolicy {
   readonly version: number;

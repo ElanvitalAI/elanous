@@ -26,8 +26,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const result = await check('commit-1', 'main', [], false);
     if (result.verdict !== 'green' || calls.join(',') !== 'busy,spare') return simWorldFailure(`Capacity retry failed: expected green and busy,spare, observed ${result.verdict} and ${calls.join(',')}.`, JSON.stringify({ result, calls }));
 
-    // E1 (verdict only): both eligible hosts really refuse this shard; never use the combined check.
-    // The missing capacity reason in the returned detail is a product gap, not a green assertion.
+    // E1: both eligible hosts really refuse this shard; never use the combined check.
     const heldCalls: string[] = [];
     const held = createTrainCheck({ now: () => 0, ledger: row => ctx.recorder.event('train-held', row), check: async () => { throw Error('combined check'); },
       shards: { pool: async () => [busy, spare], ratchetPool: () => [busy, spare], run: async (_, host) => {
@@ -36,6 +35,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       } } }, policy);
     const heldResult = await held('commit-held', 'main', [], false);
     if (heldCalls.join(',') !== 'busy,spare' || heldResult.verdict !== 'unmeasured') return simWorldFailure(`All hosts refused: expected unmeasured and busy,spare, observed ${heldResult.verdict} and ${heldCalls.join(',')}.`, JSON.stringify({ result: heldResult, calls: heldCalls }));
+    if (!heldResult.detail.includes('ratchet: queued for guardian capacity')) return simWorldFailure(`capacity reason missing: expected ratchet: queued for guardian capacity; observed ${heldResult.detail}`);
+
+    for (const sample of [
+      { detail: 'test runner did not report a result', infra: false },
+      { detail: 'worker disconnected during check', infra: true },
+    ]) {
+      const one = createTrainCheck({ now: () => 0, ledger: () => {}, check: async () => { throw Error('combined check'); },
+        shards: { pool: async () => [busy], ratchetPool: () => [busy], run: async () => ({ verdict: 'unmeasured', ...sample }) } }, policy);
+      const observed = await one(`commit-${sample.infra}`, 'main', [], false);
+      if (observed.verdict !== 'unmeasured' || !observed.detail.includes(sample.detail))
+        return simWorldFailure(`unmeasured check lost its reason: expected unmeasured with ${sample.detail}; observed ${observed.verdict} with ${observed.detail}`);
+    }
 
     // E1: absence of a pool and absence of an eligible host are distinct unmeasured causes.
     for (const scenario of [

@@ -35,8 +35,9 @@ async function drive(root: string, event: Event): Promise<Observation> {
   setDesktopBrowserDeps({ platform: 'win32', home: () => root, paneId: () => undefined,
     readDir: () => missing ? [] : ['browser-bridge.json'],
     readText: () => JSON.stringify({ port: 45123, token: 'synthetic-token' }),
-    fetchImpl: async (url, init) => { executed++; return Response.json({ ok: true, action: new URL(url).pathname,
-      received: JSON.parse(String(init.body)), output: 'Completed', nested: { tab: 1 } }); },
+    // The words of a typed command are proof for the app on this computer only; they are not sent to another one.
+    fetchImpl: async (url, init) => { executed++; const { __personText: _words, ...received } = JSON.parse(String(init.body)); return Response.json({ ok: true, action: new URL(url).pathname,
+      received, output: 'Completed', nested: { tab: 1 } }); },
   });
   try {
     const device = { pool: 'owned', kind: 'device-ed25519', capabilities: await browserCapabilities('win32', ['os:windows']) };

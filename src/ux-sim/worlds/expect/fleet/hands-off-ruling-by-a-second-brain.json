@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HANDS-OFF-RULING-BY-A-SECOND-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Partial evidence: unreadable failed reviews cannot be waived."
+    }
+  }
+}

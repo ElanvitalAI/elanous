@@ -27,6 +27,7 @@ import { toast } from 'sonner';
 import { debugLog } from '@/lib/debug';
 import { useWakeLock } from '@/lib/use-wake-lock';
 import { cn } from '@/lib/utils';
+import { useWords } from '@/lib/screen-words';
 // 2026-05-07 — Workspace tab strip 을 TopBar 안 inline 으로 mount.
 // useWorkspaceOptional 은 provider 미mount 환경 (예: pre-AppShell 테스트)
 // 에서 null 반환 → 안전한 graceful no-op.
@@ -74,6 +75,7 @@ interface Props {
 export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, sheetMode = false, wakeControl }: Props) {
   const { sessionId, config } = useDaemon();
   const { theme, setTheme } = useTheme();
+  const t = useWords();
   // DESKTOP-MENU-TREE-V1 — in the desktop window the live-session strip, camera and microphone follow the policy
   // (hidden until verified · Settings → Advanced brings them back). A browser tab keeps them.
   const shell = useDesktopShell();
@@ -122,13 +124,13 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
       {!sheetMode && <button
         type="button"
         onClick={onToggleSidebar}
-        aria-label={sidebarOpen ? 'close menu' : 'open menu'}
-        title={sidebarOpen ? 'close menu' : 'open menu'}
+        aria-label={t(sidebarOpen ? 'close menu' : 'open menu')}
+        title={t(sidebarOpen ? 'close menu' : 'open menu')}
         className="flex shrink-0 items-center gap-1.5 rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground"
       >
         {sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
         <span className="hidden text-[11px] font-medium leading-none sm:inline">
-          {sidebarOpen ? 'Close' : 'Menu'}
+          {t(sidebarOpen ? 'Close' : 'Menu')}
         </span>
       </button>}
 

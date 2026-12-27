@@ -1,3 +1,32 @@
+import { decide, type Facts } from '../../../land-graph/land-graph.js';
+import { simWorldScenarios as ladder } from '../ops/dr-ladder-control-sync.js';
+
+const runLadderAdmission: SimWorldScenario['run'] = async (ctx) => {
+    const result = await ladder[0].run(ctx);
+    if (!result.ok) return result;
+
+    const head = 'b'.repeat(40);
+    const oldHead = '3d8cb82e696e7caeb795afdf1a61c89bfa153889';
+    const receipt = { head, dir: ctx.universeRoot, rawDir: ctx.universeRoot, host: 'fixture',
+      focused: ['src/hq/dr-ladder-control-sync.test.ts'] };
+    const facts: Facts = {
+      pr: { number: 46911, head, title: 'DR ladder control sync', base: 'main', state: 'OPEN',
+        draft: false, author: 'fixture', files: ['src/hq/dr-ladder.ts', 'src/hq/dr-ladder.cron'] },
+      receipt, olderReceiptHead: null, focused: { pass: 1, fail: 0 }, hold: null, security: [], landedBefore: false,
+    };
+    const outcomes = {
+      green: decide(facts).action,
+      empty: decide({ ...facts, receipt: { ...receipt, focused: [] }, focused: null }).cls,
+      stale: decide({ ...facts, receipt: { ...receipt, head: oldHead }, olderReceiptHead: oldHead }).cls,
+      conflict: decide({ ...facts, receipt: { ...receipt, red: { failed: [{ name: 'merge-main', exit: 1 }] } } }).cls,
+      red: decide({ ...facts, focused: { pass: 0, fail: 1 } }).cls,
+    };
+    ctx.recorder.event('land.repair.admission', outcomes);
+    return outcomes.green === 'land' && outcomes.empty === 'no-focused-stage' && outcomes.stale === 'stale-head'
+      && outcomes.conflict === 'merge-conflict' && outcomes.red === 'baseline-failing-focused'
+      ? { ok: true } : { ok: false, diff: JSON.stringify(outcomes) };
+};
+
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { decideSet } from '../../../kit/op-phase/index.js';
@@ -10,6 +39,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-LAND-REPAIR-46911-PROOF',
   title: 'LAND-REPAIR-46911: TC-SUBTARGET-PHASE-JUDGE-BUTLER carries diff on failure and tickLand gates/lands repaired head',
   async run(ctx) {
+    const ladderResult = await runLadderAdmission(ctx);
+    if (!ladderResult.ok) return ladderResult;
     // C1: Happy path of the repaired TC-SUBTARGET-PHASE-JUDGE-BUTLER scene is green.
     const happyRoot = join(ctx.universeRoot, 'c1-happy');
     mkdirSync(happyRoot, { recursive: true });

@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: DISK-REPLACE-TRIES-AGAIN
+    module: src/ux-sim/sim-world/guardian/disk-replace-tries-again.ts

@@ -176,7 +176,10 @@ export function gen3dRecoveryFixture(opts: {
   const pollBlocked = new Promise<void>(resolve => { pollEntered = resolve; });
   const pollGate = new Promise<void>(resolve => { releasePoll = resolve; });
   let firstPoll = true;
-  const adapter = meshyAdapter({
+  let queueEntered!: () => void;
+  const queued = new Promise<void>(resolve => { queueEntered = resolve; });
+  let runs = 0;
+  const innerAdapter = meshyAdapter({
     maxConcurrent: opts.queueProbe ? 1 : undefined,
     fetch: async (url, init) => {
       if (opts.queueProbe && firstPoll && (init?.method ?? 'GET') === 'GET') {
@@ -191,6 +194,14 @@ export function gen3dRecoveryFixture(opts: {
     pollMs,
     apiBase: 'https://api.meshy.test',
   });
+  const adapter: typeof innerAdapter = {
+    ...innerAdapter,
+    run(job, ctx) {
+      const result = innerAdapter.run(job, ctx);
+      if (opts.queueProbe && ++runs === 2) queueEntered();
+      return result;
+    },
+  };
   let copies = 0;
   const files = new GrantFiles(store.db, root, () => policy.files, {
     now: () => time,
@@ -241,7 +252,7 @@ export function gen3dRecoveryFixture(opts: {
     advance: (ms: number) => { time += ms; },
     now: () => time,
     run: (seat = owner, signal?: AbortSignal) => post('run', { job, input }, seat, signal),
-    pollBlocked, releasePoll,
+    pollBlocked, releasePoll, queued,
     recover: (seat = owner, request_id = '0193a1b2-task-0001') => post('recover', { request_id }, seat),
     ledger: () => store.db.query('SELECT entry_id,kind,delta_micros FROM compute_grant_ledger ORDER BY rowid').all(),
     cost: () => store.committed(grant.id),
@@ -298,7 +309,22 @@ async function recoveryEdges(): Promise<string[]> {
       } finally { s.close(); }
     }, expect: ['0193a1b2-task-0001', 1, 200, 'glb', 'kept', true, 1, 1,
       [{ method: 'GET', path: '/openapi/v1/image-to-3d/0193a1b2-task-0001' }], 0, true] },
-    // E1.7 queued stop is a product gap: expected [0,0,0], observed [0,1,600000].
+    { part: 'E1.7 queued relay stop before billing', event: async () => {
+      const q = gen3dRecoveryFixture({ queueProbe: true, finish: 'FAILED' });
+      try {
+        const first = q.run();
+        await q.pollBlocked;
+        const stop = new AbortController();
+        const second = q.run(q.other, stop.signal);
+        await q.queued;
+        stop.abort();
+        q.releasePoll();
+        await Promise.all([first, second]);
+        const records = q.store.db.query('SELECT request_id FROM compute_grant_ledger WHERE seat_id=? AND request_id IS NOT NULL').all(q.other.seat).length;
+        const settled = q.store.db.query("SELECT COALESCE(SUM(-delta_micros),0) AS n FROM compute_grant_ledger WHERE seat_id=? AND kind='settle'").get(q.other.seat) as { n: number };
+        return [q.spec.serverless ?? false, q.meshy.calls.creates - 1, settled.n, records];
+      } finally { q.releasePoll(); q.close(); }
+    }, expect: [false, 0, 0, 0] },
     { part: 'E1.7 refused create leaves no recovery', event: async () => {
       const c = gen3dRecoveryFixture({ create: 'refuse', stopOnRefusal: true });
       try {

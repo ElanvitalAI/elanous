@@ -1,0 +1,5 @@
+keys:
+  main-red.yaml#start_servers_max: { type: int, min: 2, max: 20, owner: TRAIN-MANAGER, reach: headquarters }
+  main-red.yaml#start_step_sec: { type: int, min: 5, max: 120, owner: TRAIN-MANAGER, reach: headquarters }
+  main-red.yaml#start_install_sec: { type: int, min: 10, max: 300, owner: TRAIN-MANAGER, reach: headquarters }
+  main-red.yaml#start_silent_min: { type: int, min: 10, max: 1440, owner: TRAIN-MANAGER, reach: headquarters }

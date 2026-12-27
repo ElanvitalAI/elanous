@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REHEARSAL-RECEIPT-CALLS-BEFORE-THE-CUT": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A blocking rehearsal receipt calls the release owner and the official command remeasures the failed step and clears its hold on success."
+    }
+  }
+}

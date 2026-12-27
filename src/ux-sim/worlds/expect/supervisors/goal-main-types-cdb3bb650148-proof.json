@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-CDB3BB650148-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The real landing audit passes and its declarations emit with the named repair wake entry type."
+    }
+  }
+}

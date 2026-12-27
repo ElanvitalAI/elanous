@@ -134,6 +134,8 @@ describe('seat assign with the pool', () => {
       wake: async () => ({ result: 'injected' }),
       pool: () => ({ hosts: ['minim5'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: 'code-default' }),
       handPool: () => buildHandPool(input({ panes: new Map([...SEATS].map(seat => [seat, { state: 'IDLE', since: NOW - 12 * H }])) })),
+      heldCells: () => [],
+      wip1Policy: () => ({ activeWindowMs: 10_800_000, priorityOrder: ['P0', 'P1', 'P2'], unrankedAs: 'P2', activeRecentMs: 1_800_000, activePanes: ['WORKING', 'WAITING_APPROVAL', 'WAITING_REPLY'] }),
       hq: 'OP',
       log: (event, data) => { calls.logs.push([event, data]); },
     };

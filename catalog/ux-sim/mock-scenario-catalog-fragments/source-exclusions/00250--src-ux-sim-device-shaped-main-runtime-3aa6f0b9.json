@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/supervisors/probe-shell-worker-seat.ts",
+  "reason": "Supervisor probe helper is invoked by its focused worker-seat proof and does not define a catalog device."
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROMISE-KEPT-M5-HETERO-M3-PR-LAND": {
+      "expect": "green",
+      "reason": "M3 completion requires a verified landed PR even with land_pr:false or non-owner acceptance; shipped liveUnionImplementation rejects unlanded PRs and passes on verified landings.",
+      "greenSince": "2026-12-25 PROMISE-KEPT-M5-HETERO-M3-PR-LAND"
+    }
+  }
+}

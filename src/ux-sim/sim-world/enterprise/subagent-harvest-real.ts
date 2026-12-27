@@ -1,5 +1,5 @@
 // The batch envelope comes from the in-process agent/capsule driver, not a handwritten result.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { capsuleScene } from '../fleet/subagent-capsule-path.js';
 import { ledgerPath, loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -28,6 +28,16 @@ export async function realSubagentHarvest(ctx: SimWorldScenarioContext) {
   const request = actual.requests[0];
   if (actual.requests.length !== 1 || request?.isDraft !== true || !request.head || request.head === actual.originalBase)
     return { ok: false as const, diff: `Real ${level} batch expected one draft for a new commit, observed ${JSON.stringify({ requests: actual.requests, base: actual.originalBase })}.` };
+  }
+  const refused = await capsuleScene(join(ctx.universeRoot, 'real-L2a-refused'), false, undefined, true, undefined, 'https://github.com/sim/repo', 'L2a', true);
+  const refusedEnv = refused.result.envelopes[0];
+  const outcomesPath = join(ctx.universeRoot, 'real-L2a-refused', 'state', 'capsule-workspace-outcomes.jsonl');
+  const refusedOutcome = existsSync(outcomesPath)
+    ? JSON.parse(readFileSync(outcomesPath, 'utf8').trim().split('\n').at(-1)!) as { outcome?: string; patchBytes?: number }
+    : null;
+  if (refusedEnv?.state !== 'failed' || !refusedEnv.summary.includes('draft PR failed: Synthetic PR door refusal')
+    || refusedOutcome?.outcome !== 'committed' || !(refusedOutcome?.patchBytes && refusedOutcome.patchBytes > 0)) {
+    return { ok: false as const, diff: `Real L2a PR refusal expected committed outcome and preserved patch, observed ${JSON.stringify({ refusedEnv, refusedOutcome })}.` };
   }
   return { ok: true as const };
 }

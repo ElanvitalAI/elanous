@@ -51,6 +51,41 @@ test('absence delegation rejects empty and reversed windows', () => {
   }
 });
 
+describe('KEY-CODE-READ-BEFORE-LANDING', () => {
+  const policy = loadReviewHoldPolicy(), now = Date.parse(policy.absenceDelegation!.grantedAt) + 3_600_000;
+  const pass = { head: H1, verdict: 'pass', reviewer: 'terra', at: '2026-12-26T00:41:52.000Z', security: 0, must: 0 };
+  const ask = (files: string[], over: Partial<ReviewHoldFacts> = {}) => reviewAdmission(base({ files, postLand: true, reviews: [pass], now, ...over }), policy);
+  const WIRING = ['src/onboarding/provider-tool-wiring.ts'];
+
+  test('a clear and a waiver are no reading · DIRECTOR reading this head lets it land', () => {
+    expect(ask(WIRING)).toMatchObject({ admit: false, cls: 'held', why: expect.stringContaining('REVIEW-42831-EDGE') });
+    expect(ask(WIRING, { waivers: [{ pr: 42831, head: H1, by: 'OP', reason: 'ok', at: pass.at }] })).toMatchObject({ admit: false, cls: 'held' });
+    expect(ask(WIRING, { directorRead: () => false })).toMatchObject({ admit: false, cls: 'held' });
+    expect(ask(WIRING, { directorRead: () => true })).toMatchObject({ admit: true });
+  });
+
+  test('narrow: tests, scenes and other key files are not asked for it', () => {
+    for (const f of ['src/onboarding/provider-tool-wiring.test.ts', 'src/ux-sim/sim-world/desktop/ai-connect-key-to-tools.ts', 'src/onboarding/key-setup.ts', 'src/nexus/api/vault-api.ts'])
+      expect(ask([f])).toMatchObject({ admit: true });
+    for (const f of ['src/cli/ai-connect-cli.ts', 'src/cli/secret-cli.ts', 'src/codex-config/migrate.ts', 'src/kit/studio-mcp/claude-desktop.ts'])
+      expect(ask(['docs/x.md', f])).toMatchObject({ admit: false, cls: 'held' });
+  });
+
+  test('the live gate asks for exactly this head, and its cache key turns when the reading comes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'read-first-'));
+    try {
+      const read = new Set<string>();
+      const live = createLiveReviewHold({ configRoot: root, stateRoot: root, accept: () => true, carries: NONE, policy: () => policy, postLand: () => true, directorRead: (pr, head) => read.has(`${pr}@${head}`) });
+      const pr = { number: 7, head: H1, title: 't', files: WIRING };
+      expect(live.admission(pr, null, null)).toMatchObject({ admit: false, cls: 'held' });
+      const before = live.fp(pr);
+      read.add(`7@${H0}`); expect(live.fp(pr)).toBe(before);
+      read.add(`7@${H1}`); expect(live.fp(pr)).not.toBe(before);
+      expect(live.admission(pr, null, null)).not.toMatchObject({ cls: 'held' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
 describe('review admission (12-05 incident scenes)', () => {
   // SEC4-REVIEW-PATH-ONLY (대표 12-07 21:5x): 12-07 21:5x #43881 «review pass … — blocks» · #43845 «review warn … — blocks» —
   // a classified (#43779) PASS/WARN with an unsettled core proof counted as FAIL. Knob off = it clears (proof → FU) · a FAIL stays.

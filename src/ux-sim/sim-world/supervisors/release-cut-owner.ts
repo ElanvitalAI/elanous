@@ -103,6 +103,7 @@ async function night(ctx: SimWorldScenarioContext, seed: number, hand: boolean):
     planOptions: { seatState: root, repo: join(root, 'repo'), instanceRoot: root, cli: 'elanous' },
     readNextNotes: () => '## What you get\nsim\n',
     handCut: defaultHandCut({ worktree: () => wt, verify: () => null, head: (w) => { try { return readFileSync(join(w, 'HEAD.sim'), 'utf8').trim(); } catch { return null; } } }),
+    cutCommit: () => ({ sha: SHA(seed), tip: SHA(seed), behind: 0 }),
     preAuthGo: async () => ({ ok: false, reason: 'sim' }),
     start: (step, _cmd, logPath, rcPath) => {
       started.push(step.id);

@@ -26,6 +26,8 @@ export interface StuckSignal {
   readonly sinceMs?: number;
   /** Short why (block reason · screen line). */
   readonly why?: string;
+  /** False when a block/hand signal is already closed; omitted defaults to open. */
+  readonly open?: boolean;
 }
 
 /** A hand pane as the tally reads it: observed (screen read or a status code) and whether it is working right now. */
@@ -62,6 +64,7 @@ export function tallyStuckHands(input: { readonly signals: readonly StuckSignal[
   }
   const bySeat = new Map<string, StuckSignal[]>();
   for (const s of input.signals) {
+    if (s.open === false) continue;
     const seat = up(s.seat);
     if (!seat || (input.hands && !input.hands.has(seat))) continue;
     const pane = paneOf.get(seat);
@@ -101,7 +104,7 @@ export function blockedHandsIncidents(t: StuckHandsTally, afterMin: number): { k
   for (const h of late) byOwner.set(h.owner === '?' ? 'OP' : h.owner, [...(byOwner.get(h.owner === '?' ? 'OP' : h.owner) ?? []), h]);
   return [...byOwner.entries()].map(([owner, list]) => ({
     key: `blocked-hands:${owner}`, owner,
-    detail: `막힌 손 ${list.length} 이 ${owner} 를 ${afterMin}분 넘게 기다림 — ${list.slice(0, 6).map(h => `${h.seat} ${minutes(h.ageMs)}분${h.why ? ` (${h.why.slice(0, 60)})` : ''}`).join(' · ')}${list.length > 6 ? ' …' : ''} · 답: eln msg hand <id> resolve|reject "<답>" 또는 결정 카드`,
+    detail: `막힌 손 ${list.length} 이 ${owner} 를 ${afterMin}분 넘게 기다림 — ${list.map(h => `${h.seat} ${minutes(h.ageMs)}분${h.why ? ` (${h.why.slice(0, 60)})` : ''}`).join(' · ')} · 답: eln msg hand <id> resolve|reject "<답>" 또는 결정 카드`,
   }));
 }
 

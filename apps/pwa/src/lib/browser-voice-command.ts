@@ -13,7 +13,7 @@ export function createBrowserVoiceRouter(send: (line: string) => void) {
   let result: BrowserVoiceResult;
   const handler = createVoiceTranscriptHandler({
     submit(text) {
-      if (desktop && /^(?:(?:please\s+)?open (?:the )?browser|브라우저(?:를)?\s*열어(?:줘|주세요)?)[.!]?$/i.test(text)) {
+      if (desktop && /^(?:(?:please\s+)?open (?:the )?browser(?:\s+please)?|브라우저(?:를)?\s*열어(?:줘|주세요)?)[.!]?$/i.test(text)) {
         send(browserWidgetLine('expand'));
         result = { kind: 'browser' };
       } else result = { kind: 'command', text };

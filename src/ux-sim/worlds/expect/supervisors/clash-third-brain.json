@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-THIRD-BRAIN-IS-ASKED": {
+      "expect": "green",
+      "reason": "Three brain names and two relay backends do not load; the paid backend answers only inside a batch the relay opened with a dollar limit and its pass goes back; a batch the relay refuses is named and codex answers in its place; a guarded file stays on the guarded list",
+      "greenSince": "2026-12-26"
+    },
+    "supervisors/CLASH-BRANCH-RED-IS-NOT-A-CLASH": {
+      "expect": "green",
+      "reason": "A test red at the branch's own head and green on main ends the solve before any brain is asked, and the branch's repair gets the red text; red on main too or a run without an end lets the merge go on",
+      "greenSince": "2026-12-26"
+    },
+    "supervisors/CLASH-SECOND-TRY-NAMES-THE-LINES": {
+      "expect": "green",
+      "reason": "After an answer lost twelve long lines the next try is given each of them whole, and after an answer brought back a line main took out the next try is told that line must not be there",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

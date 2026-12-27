@@ -41,7 +41,7 @@ import { createHash, createPublicKey, timingSafeEqual, verify, type KeyObject } 
 import { basename, extname, join } from 'node:path';
 import type { Command } from 'commander';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
-import { HANDLE_PATTERN } from '../nexus/members/member-handle-suggest.js';
+import { HANDLE_PATTERN } from '../members/handle-shape.js';
 import { createObjectStore, readRawConfig, resolveStorageConfig, type ObjectStore, type StorageConfig } from '../storage/object-store.js';
 
 export const MEMBER_FILE_MAX_BYTES = 104_857_600; // 100 MiB

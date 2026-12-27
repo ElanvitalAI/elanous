@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OFFICE-DESKTOP-SIM-PACK-FIVE-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic office devices exercise production dispatch and receipt checks."
+    }
+  }
+}

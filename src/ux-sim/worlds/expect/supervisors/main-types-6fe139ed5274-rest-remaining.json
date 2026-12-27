@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-6FE139ED5274-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-6FE139ED5274-REST-REMAINING",
+      "reason": "The shipped restart supervisor has no reported branch diagnostics, source-read failures remain visible, and existing restart behavior stays green."
+    }
+  }
+}

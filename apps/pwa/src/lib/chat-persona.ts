@@ -1,8 +1,17 @@
 import type { DaemonClient } from './daemon-client';
 
-export interface ChatPersona { personaId: string; displayName: string }
+export interface ChatPersona {
+  personaId: string;
+  displayName: string;
+  avatarUrl?: string;
+  brandColor?: string;
+}
 
 const key = (sessionId: string): string => `elanous:chat:persona:${sessionId}`;
+
+export function selectChatPersona(sessionId: string, personaId: string, storage: Pick<Storage, 'setItem'>): void {
+  storage.setItem(key(sessionId), personaId);
+}
 
 export function selectedChatPersona(sessionId: string, storage: Pick<Storage, 'getItem'>): string | undefined {
   return storage.getItem(key(sessionId)) || undefined;
@@ -27,7 +36,7 @@ export async function handleChatPersona(
     const name = args.join(' ');
     const resolved = await client.fetchJson<{ persona: ChatPersona }>(`/v1/personas/${encodeURIComponent(name)}`);
     if (!resolved.persona?.personaId) return `그런 페르소나가 없습니다: ${name}`;
-    storage.setItem(key(sessionId), resolved.persona.personaId);
+    selectChatPersona(sessionId, resolved.persona.personaId, storage);
     return `${resolved.persona.displayName} 페르소나를 이 대화에 골랐습니다`;
   } catch (error) {
     if (args.length > 0 && error instanceof Error && error.message.includes('404')) {

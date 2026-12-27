@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-TC-MAIL-424011": {
+      "expect": "green",
+      "greenSince": "0.4.28 PROMISE-KEPT-TC-MAIL-424011",
+      "reason": "TC-MAIL-424011 processes PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE supply-hole mail, enforces 30m TC->OP clock, and resolves after verified normalization."
+    }
+  }
+}

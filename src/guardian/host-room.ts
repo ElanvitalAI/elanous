@@ -34,12 +34,19 @@ interface Seen { stage: RoomStage; since: string; asked?: boolean; reading?: Roo
   /** when its list was last asked for, with or without an answer: whose turn it is. `pass.at` is the time of the result it stands with. */ turn?: string;
   /** the finished-folder pass on that host: what it would remove (clean 0) or its last finished run (clean 1) */
   pass?: { at: string; /** when the run the numbers come from ran: a server answers with its previous one while the new one starts */ ranAt?: string;
-    removed?: string[]; freedGb?: number; error?: string } }
+    removed?: string[]; freedGb?: number; error?: string; decision?: string } }
 const MIN = 60_000; // not-policy: a minute in ms
 
 /** Pure: under this much free disk a host is short. */
 export const actGb = (h: Classed, totalGb: number, p: RoomPolicy): number => Math.min(p.classes[roomClass(h)].act_gb, totalGb * p.small_disk_share);
-const cleansOn = (p: RoomPolicy, host: string): 0 | 1 => p.clean || (p.clean_host !== '' && p.clean_host === host) ? 1 : 0;
+/** The value authorizing this host, or the value that denied it. An unreadable policy is never permission. */
+export function cleanDecision(p: RoomPolicy | null, host: string): { allowed: boolean; value: string } {
+  if (!p) return { allowed: false, value: 'host-room.yaml#clean=unknown' };
+  if (p.clean === 1) return { allowed: true, value: 'host-room.yaml#clean=1' };
+  if (p.clean_host.split(',').some(h => h.trim() !== '' && h.trim() === host)) return { allowed: true, value: `host-room.yaml#clean_host=${host.replace(/[^a-z0-9.-]/giu, '_')}` };
+  return { allowed: false, value: 'host-room.yaml#clean=0' };
+}
+const cleansOn = (p: RoomPolicy, host: string): 0 | 1 => cleanDecision(p, host).allowed ? 1 : 0;
 
 /** Pure: how short of room a host is. A small disk moves only the act line: a job needs the same room on a small disk as on a large one. A stage it is already in ends only `release_ratio` past its line. */
 export function roomStage(r: RoomReading, h: Classed, p: RoomPolicy, was: RoomStage = 'ok'): { stage: RoomStage; why: string } {
@@ -78,8 +85,8 @@ export function parseRoom(out: string): RoomReading | null {
 }
 
 /** The door every hand-folder pass goes through. `--last --detach` starts the pass there and answers with its last receipt; bare = a dry run. */
-const passDoor = (clean: 0 | 1, hqHost: string | null, belowGb: number | null): string =>
-  `bash -lc "eln hand workspace gc --worktrees --json${clean ? ' --last --detach' : ''}${hqHost && /^[a-z0-9][a-z0-9.-]*$/iu.test(hqHost) ? ` --hq-host ${hqHost}` : ''}${belowGb ? ` --fleet-below-gb ${belowGb}` : ''}"`;
+const passDoor = (clean: 0 | 1, hqHost: string | null, belowGb: number | null, value: string): string =>
+  `bash -lc "eln hand workspace gc --worktrees --json${clean ? ` --last --detach --allowed-by ${value}` : ''}${hqHost && /^[a-z0-9][a-z0-9.-]*$/iu.test(hqHost) ? ` --hq-host ${hqHost}` : ''}${belowGb ? ` --fleet-below-gb ${belowGb}` : ''}"`;
 function passOf(out: string, status: number | null, at: string): NonNullable<Seen['pass']> {
   try {
     const a = JSON.parse(out.trim().split('\n').pop() ?? ''), r = a.schema === 'hand-wt-age-answer/1' ? a.last : a;
@@ -101,8 +108,9 @@ const askPass = async (d: RoomDeps, host: string, at: Date, reading: RoomReading
   // Until a host is back above its line, so the pass ends no earlier than the hold does. The list is asked as before: a server whose install
   // does not know the argument yet still answers it.
   const below = clean && h && reading ? Math.ceil(actGb(h, reading.totalGb, d.policy) * d.policy.release_ratio) : null;
-  const r = await d.ssh(host, passDoor(clean, d.hqHost ?? null, below), clean ? d.policy.probe_ms : d.policy.list_ms).catch(() => ({ status: null, stdout: '' }));
-  return passOf(r.stdout, r.status, at.toISOString());
+  const r = await d.ssh(host, passDoor(clean, d.hqHost ?? null, below, cleanDecision(d.policy, host).value), clean ? d.policy.probe_ms : d.policy.list_ms).catch(() => ({ status: null, stdout: '', stderr: '' }));
+  const pass = passOf(r.stdout, r.status, at.toISOString());
+  return { ...pass, ...(r.status !== 0 && /unknown option/i.test(r.stderr) ? { error: 'unknown option --allowed-by (older server)' } : {}), decision: cleanDecision(d.policy, host).value };
 };
 
 type Room = { at?: string; hosts: Record<string, Seen>; unmeasured: string[]; tests?: Record<string, TestFolderTurn> };

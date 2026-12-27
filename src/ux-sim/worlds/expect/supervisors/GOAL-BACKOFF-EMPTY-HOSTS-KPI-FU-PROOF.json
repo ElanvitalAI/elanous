@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BACKOFF-EMPTY-HOSTS-KPI-FU-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BACKOFF-EMPTY-HOSTS-KPI-FU",
+      "reason": "A real failure still inside backoff with an empty host list reports no-host plus queued and oldestAgeMin from runOnce. The win-receipt queue command reads only the external open-PR snapshot: a head change, a close, and a receipt each drop the KPI to empty."
+    }
+  }
+}

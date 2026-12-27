@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REHEARSAL-REFUSAL-IS-NOT-A-PRODUCT-FAILURE": {
+      "expect": "green",
+      "reason": "The release graph distinguishes an unmeasured refusal from a measured failure.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

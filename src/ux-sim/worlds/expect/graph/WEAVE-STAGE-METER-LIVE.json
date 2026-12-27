@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-STAGE-METER-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 WEAVE-STAGE-METER-LIVE",
+      "reason": "The converted stage meter fires on its clock, preserves its run and failure behavior, and refuses an untrusted copy."
+    }
+  }
+}

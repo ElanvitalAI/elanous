@@ -10,6 +10,8 @@ export const panelGenerate = defineAppCommand({
       panel: { type: 'string', enum: appPolicy.panels },
       text: { type: 'string', maxLength: appPolicy.max_text_length },
       brand_kit: { type: 'string' },
+      background: { type: 'string', enum: ['gradient'] },
+      style_kit_use: { type: 'string', enum: ['newsletter', 'thumbnail'] },
     },
   },
   output: {

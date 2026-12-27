@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-488530": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The refusal incident remains open until both affected goals verify."
+    }
+  }
+}

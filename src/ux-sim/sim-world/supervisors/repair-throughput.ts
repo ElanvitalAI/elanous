@@ -13,9 +13,9 @@
 //   D   repaired heads waiting for a land slot over cap × land_wait_alarm_per_cap → landAlarm · under → no alarm
 // Literal expectations (rule 11 — counted from how the world is built) · LLM 0 · no ssh · no git · no mail.
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { loadRepairPolicy, readRepairRows, readRepairWake, remoteFocused, hostOrderFor, type RepairOutcome, type RepairPolicy, type Target, type TargetClass } from '../../../kit/smart-merge/repair-lane.js';
 import { appendLedger, type PrInfo } from '../../../land-graph/land-graph.js';
 import { nextRuns } from '../../../domains/next-runs.js';
@@ -82,7 +82,7 @@ export function cronMinutes(cron: string): number | null {
 async function run(_ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const policy = loadRepairPolicy();
   if (!policy) return fail('policy', 'repair_lane unreadable');
-  const cron = (parse(readFileSync(join(repo, 'graphs/landing/landing-heal.yaml'), 'utf8')) as { loop: { trigger: { cron: string } } }).loop.trigger.cron;
+  const cron = (readGraphFile(join(repo, 'graphs/landing/landing-heal.yaml')) as { loop: { trigger: { cron: string } } }).loop.trigger.cron;
   const every = cronMinutes(cron);
   if (every === null || policy.perTickMax < 12 || policy.parallel < 2) return fail('shipped', { cron, every, perTickMax: policy.perTickMax, parallel: policy.parallel });
   const cleanup: string[] = [];

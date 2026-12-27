@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FU-CHAT-DRAWS-SECOND-ROAD": {
+      "expect": "green",
+      "reason": "FU-CHAT-DRAWS-SECOND-ROAD: repeated SSE drawing turns preserve the page guide and picked-page tool boundary.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

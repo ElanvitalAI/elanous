@@ -145,6 +145,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           if (boundary.tick !== 'ok' || boundary.door !== 'subagent' || boundary.queued.length !== 1 || boundary.launches.length !== 1 || boundary.launches[0]?.host !== 'sim-host' || boundary.launches[0]?.door !== 'mission' || boundary.launches[0]?.agent !== loadElanImplementPolicy().brainDoors[0] || boundary.launches[0]?.cells.join(',') !== `${loadElanImplementPolicy().cellPrefix}1307`) {
             failures.push(`${row.part} tick to remote placement: expected one subagent launch on sim-host for repair 1307, observed ${JSON.stringify(boundary)}`);
           }
+          const closed = await subagentConductorBoundary(join(ctx.universeRoot, 'subagent-conductor-closed'), true);
+          if (closed.door || closed.launches.length || !closed.lines.some(line => line.includes('subagent:') && line.includes('refused: busy:') && line.includes('does not cover head'))) {
+            failures.push(`E1 conductor door closed: expected a busy refusal and no launch, observed ${JSON.stringify(closed)}`);
+          }
           const result = await existing[0]!.run(ctx);
           if (!result.ok) {
             const facts = result.diff ? JSON.parse(result.diff) as { opened: unknown[]; rows: unknown[]; receipts: unknown[] } : null;

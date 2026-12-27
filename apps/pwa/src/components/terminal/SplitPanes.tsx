@@ -60,6 +60,8 @@ export interface PaneSplitControl {
   /** Folder a freshly split shell starts in (undefined = the daemon's default: the session's project folder). */
   cwdFor(pane: string): string | undefined;
   setTree(tab: string, tree: SplitTree | undefined, persist?: boolean): void;
+  canSplit(tab: string, pane: string, side: 'right' | 'down', area: { w: number; h: number }): boolean;
+  splitPane(tab: string, pane: string, side: 'right' | 'down', area: { w: number; h: number }): void;
   /** Right-click on `pane` of tab `tab` inside an area of w × h px. */
   onPaneContextMenu(tab: string, pane: string, event: React.MouseEvent, area: { w: number; h: number }): void;
 }
@@ -136,6 +138,14 @@ export function usePaneSplits({ destroyShell, workdirOf }: {
     treeFor: (tab) => trees[tab],
     cwdFor: (pane) => cwdsRef.current.get(pane),
     setTree,
+    canSplit: (tab, pane, side, area) => {
+      const context = paneMenuContextFor(treesRef.current[tab], tab, pane, area.w, area.h, policy);
+      return side === 'right' ? context.canSplitRight : context.canSplitDown;
+    },
+    splitPane: (tab, pane, side, area) => {
+      const context = paneMenuContextFor(treesRef.current[tab], tab, pane, area.w, area.h, policy);
+      runPick(tab, pane, side === 'right' ? 'split-right' : 'split-down', context);
+    },
     onPaneContextMenu: (tab, pane, event, area) => {
       // This handler is mounted only in the unobscured tab view; size limits are in pixels below,
       // not els terminal columns. Mouse ownership comes from the live terminal, not a copied rule.
@@ -162,7 +172,7 @@ export function usePaneSplits({ destroyShell, workdirOf }: {
       event.preventDefault();
       setMenu({ tab, pane, context, x: event.clientX, y: event.clientY });
     },
-  } : null, [policy, modes, setTree, trees]);
+  } : null, [policy, modes, setTree, trees, runPick]);
 
   const menuElement = menu ? (
     <div

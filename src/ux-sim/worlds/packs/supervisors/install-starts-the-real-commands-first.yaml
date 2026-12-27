@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: INSTALL-STARTS-THE-REAL-COMMANDS-FIRST
+    module: src/ux-sim/sim-world/supervisors/INSTALL-STARTS-THE-REAL-COMMANDS-FIRST.ts

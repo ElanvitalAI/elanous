@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { shots } from '../kit/atelier-storyboard/shotlist.js';
@@ -8,6 +8,10 @@ import { fixtureProductLimit } from './scheduled-product-limit.fixture.js';
 import { connection } from '../../apps/desktop/src/atelier-storyboard/storyboard-engines.js';
 import { memoryKeyStore } from '../kit/provider-pick/key-store.js';
 import { loadProviderPickPolicy } from '../kit/provider-pick/model.js';
+import { oldFormText } from '../graph-v2/graph-document.js';
+
+const photoFile = join(import.meta.dir, '../../graphs/atelier-storyboard/scheduled-photo.yaml');
+const photoGraph = oldFormText(readFileSync(photoFile, 'utf8'), photoFile);   // a copy in a test's own root is not ours
 
 test('exhausted photos wait unregistered and resume next day in content order', async () => {
   const root = mkdtempSync(join(tmpdir(), 'scheduled-wait-'));
@@ -17,7 +21,7 @@ test('exhausted photos wait unregistered and resume next day in content order', 
     mkdirSync(join(root, 'graphs/atelier-storyboard'), { recursive: true });
     const state = join(root, 'state'); mkdirSync(state, { mode: 0o700 });
     writeFileSync(join(root, 'graphs/policies/atelier-storyboard.yaml'), `product_photo_folder: ${folder}\nscheduled_budget_usd: 2\nscheduled_daily_budget_usd: 2\n`);
-    cpSync(join(import.meta.dir, '../../graphs/atelier-storyboard/scheduled-photo.yaml'), join(root, 'graphs/atelier-storyboard/scheduled-photo.yaml'));
+    writeFileSync(join(root, 'graphs/atelier-storyboard/scheduled-photo.yaml'), photoGraph);
     writeFileSync(join(root, 'graphs/atelier-storyboard/recipes.yaml'), '{}\n');
     writeFileSync(join(folder, 'a.png'), 'first'); writeFileSync(join(folder, 'b.png'), 'second');
     writeFileSync(join(folder, 'c.png'), 'second');
@@ -59,7 +63,7 @@ test('one worker holds the state folder while rendering and the lock releases af
     mkdirSync(join(root, 'graphs/policies'), { recursive: true });
     mkdirSync(join(root, 'graphs/atelier-storyboard'), { recursive: true });
     writeFileSync(join(root, 'graphs/policies/atelier-storyboard.yaml'), `product_photo_folder: ${folder}\nscheduled_budget_usd: null\n`);
-    cpSync(join(import.meta.dir, '../../graphs/atelier-storyboard/scheduled-photo.yaml'), join(root, 'graphs/atelier-storyboard/scheduled-photo.yaml'));
+    writeFileSync(join(root, 'graphs/atelier-storyboard/scheduled-photo.yaml'), photoGraph);
     writeFileSync(join(root, 'graphs/atelier-storyboard/recipes.yaml'), '{}\n');
     writeFileSync(join(folder, 'photo.png'), 'photo');
     const devices: ProductStoryboardDevices = {
@@ -82,7 +86,7 @@ for (const limit of [null, 2]) test(`photo tick starts one private storyboard wi
     mkdirSync(join(root, 'graphs/policies'), { recursive: true });
     mkdirSync(join(root, 'graphs/atelier-storyboard'), { recursive: true });
     writeFileSync(join(root, 'graphs/policies/atelier-storyboard.yaml'), `product_photo_folder: ${folder}\nscheduled_budget_usd: ${limit}\nscheduled_daily_budget_usd: ${limit}\n`);
-    cpSync(join(import.meta.dir, '../../graphs/atelier-storyboard/scheduled-photo.yaml'), join(root, 'graphs/atelier-storyboard/scheduled-photo.yaml'));
+    writeFileSync(join(root, 'graphs/atelier-storyboard/scheduled-photo.yaml'), photoGraph);
     writeFileSync(join(root, 'graphs/atelier-storyboard/recipes.yaml'), '{}\n');
     writeFileSync(join(folder, 'photo.png'), 'fake photo');
     if (limit !== null) {

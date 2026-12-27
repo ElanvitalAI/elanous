@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-SHELL-P3": { "expect": "green", "reason": "Storyboard export and pending surfaces.", "greenSince": "2026-12-24" }
+  }
+}

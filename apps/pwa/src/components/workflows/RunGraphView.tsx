@@ -10,10 +10,10 @@ import { useGraphHistory } from './use-graph-history';
 import { NexusApiError, type GraphKindEntry, type HarnessGraphEventWire, type RunGraphDetail } from '@/nexus/client';
 import { applyRunGraphEvents, RUN_NODE_WIDTH, runGraphToFlow, type RunGraphNodeData } from '@/lib/run-graph-flow';
 import { ElanStage } from '@/components/chat/ElanStage';
-import { overlayLedgerFromFeed } from './run-feed';
+import { overlayLedgerFromFeed, runRecordNotice } from './run-feed';
 import type { StagePolicy } from '../../../../../src/work-canvas/elan-stage';
 import {
-  nodeBadgeText, organBadgeText, organStageTarget, pickRunGraph, replayStops, runOverlay,
+  nodeBadgeText, organBadgeText, organStageTarget, pickRunGraph, replayStops, runOverlay, stoppedReason,
   type NodeBadge, type RunOverlayLedger,
 } from './run-overlay';
 import { TIDY_EDGE_TYPES } from './TidyEdge';
@@ -70,7 +70,10 @@ function RunNode({ data }: NodeProps) {
           {node.outcomes.join(' · ')}
         </div>
       )}
-      {run && <div className="max-w-[170px] truncate text-[10px] font-semibold text-text-primary" data-testid={`run-badge-${node.label}`}>{nodeBadgeText(run)}</div>}
+      {run && <div className="max-w-[170px] whitespace-normal break-words text-[10px] font-semibold text-text-primary" data-testid={`run-badge-${node.label}`}>{nodeBadgeText(run)}</div>}
+      {run && stoppedReason(run) && <div className="max-w-[170px] break-words text-[10px] text-text-secondary" data-testid={`run-stop-reason-${node.label}`}>
+        {stoppedReason(run)}
+      </div>}
       {run?.road && <div className="max-w-[170px] break-words text-[10px] text-text-secondary" data-testid={`run-road-${node.label}`}>
         {run.road.road === 'api' ? 'API' : run.road.road === 'browser' ? 'Browser' : 'Screen'} · {run.road.reason}
       </div>}
@@ -189,18 +192,19 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
     queryKey: ['run-feed', selected, feedRunId],
     enabled: feedOn && feedRunId !== null,
     retry: false,
+    refetchInterval: query => query.state.data?.status === 'running' ? query.state.data.policy?.feed.retryMs ?? false : false,
     queryFn: async () => {
       const { ledger: wire } = await client.getGraphRunFeedRun!(selected!, feedRunId!);
       const refs = Object.entries(wire.organRefs);
       let policy: StagePolicy | null = null;
       const lines: Record<string, Record<string, unknown>[]> = {};
-      if (refs.length && client.getOrganEvents && client.getStagePolicy) {
+      if ((refs.length || Object.keys(wire.stageLines ?? {}).length) && client.getStagePolicy) {
         try { policy = (await client.getStagePolicy()).policy as StagePolicy; } catch { policy = null; }
         for (const [node, ref] of refs) {
-          try { lines[node] = (await client.getOrganEvents(ref.organ)).events; } catch { /* no badge for that organ */ }
+          try { if (client.getOrganEvents) lines[node] = (await client.getOrganEvents(ref.organ)).events; } catch { /* no badge for that organ */ }
         }
       }
-      return { ...overlayLedgerFromFeed(wire, lines, policy), policy };
+      return { ...overlayLedgerFromFeed(wire, lines, policy), policy, recordNotice: runRecordNotice(wire) };
     },
   });
   const runChoices: ReadonlyArray<{ runId: string; startedAt?: string | null }> | null = runs ?? feedList.data?.runs ?? null;
@@ -444,7 +448,10 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
                 {runChoices.map((run, index) => <option key={run.runId} value={index}>{run.runId}{run.startedAt ? ` · ${run.startedAt}` : ''}</option>)}
               </select>
             </label>
-            {feedLedger.isError && <span role="alert" className="text-error">이 런의 원장을 읽지 못했다 — 다른 런을 고르세요</span>}
+            {ledger?.eventsUnreadable && <span role="alert">This run's recorded steps could not be read.</span>}
+            {ledger && !ledger.eventsUnreadable && ledger.steps.length === 0 && <span role="status">This run has no recorded steps.</span>}
+            {feedLedger.isError && <span role="alert" className="text-error">{feedLedger.error instanceof NexusApiError && feedLedger.error.status === 404 ? 'No record is available for this run.' : 'Could not load the record for this run. Choose another run.'}</span>}
+            {feedLedger.data?.recordNotice && <span role="status" data-testid="run-record-notice" className="text-warning">{feedLedger.data.recordNotice}</span>}
             {feedLedger.isLoading && <span role="status" className="text-text-tertiary">원장 읽는 중…</span>}
             {overlay && stops.length > 1 && (
               <label className="text-[10px] text-text-tertiary">걸음

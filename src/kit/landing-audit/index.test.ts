@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { heldBack, settleActs } from './doors.js';
 import { landRepairPlan } from '../elan-organ/rx-levers-bodies.js';
 import { readRepairWake } from '../smart-merge/repair-lane.js';
 import { actResultOf, auditLanding, consecutiveDoorFailures, loadAuditPolicy, refusalRows } from './index.js';
@@ -283,4 +284,25 @@ test('consecutiveDoorFailures escalates fail-fail-fail-success in one runAudit a
     if ('reason' in a2) throw new Error(a2.reason);
     expect(a2.notices?.some(n => n.why.includes('pregate-head'))).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a stopped saturated door is not resolved merely because no one tried it for twelve hours', () => {
+  const p = loadAuditPolicy().door_stop;
+  const door = { act: 'author-notice', cause: 'receiver-saturated RUN-DOCTOR', times: 2, tried_at: new Date(NOW).toISOString(), all: false, prs: ['50854@19e1b9a97600'] };
+  expect(settleActs([door], [], NOW + 12 * 3_600_000, p)).toEqual([door]);
+});
+
+test('a stopped saturated door scopes hold-back and recovery to that receiver across PRs', () => {
+  const p = loadAuditPolicy().door_stop;
+  const door = { act: 'author-notice', cause: 'receiver-saturated RUN-DOCTOR', times: 2, tried_at: new Date(NOW).toISOString(), all: false, prs: ['50854@19e1b9a97600'] };
+  const otherPrSameOwner = { class: 'merge-conflict', act: 'author-notice', pr: 49187, head: 'de2f36368ddc', host: null, owner: 'RUN-DOCTOR', argv: ['msg', 'post'] };
+  const otherOwner = { class: 'merge-conflict', act: 'author-notice', pr: 99999, head: 'aaaaaaaaaaaa', host: null, owner: 'GATE-DESK', argv: ['msg', 'post'] };
+  const held = heldBack([door], [otherPrSameOwner, otherOwner], NOW + 60_000, p);
+  expect(held.has(otherPrSameOwner)).toBe(true);
+  expect(held.has(otherOwner)).toBe(false);
+  expect(settleActs([door], [{ ...otherOwner, rc: 0, out: 'posted' }], NOW + 12 * 3_600_000, p)).toEqual([door]);
+  expect(settleActs([door], [{ ...otherPrSameOwner, rc: 0, out: 'posted' }], NOW + 12 * 3_600_000, p)).toEqual([]);
+  const doorAll = { ...door, all: true };
+  expect(heldBack([doorAll], [otherOwner], NOW + 60_000, p).has(otherOwner)).toBe(false);
+  expect(settleActs([doorAll], [{ ...otherOwner, rc: 0, out: 'posted' }], NOW + 12 * 3_600_000, p)).toEqual([doorAll]);
 });

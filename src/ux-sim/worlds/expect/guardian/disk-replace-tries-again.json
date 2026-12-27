@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/DISK-REPLACE-TRIES-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Retry replacement of a disk-full machine when first start fails while disk growth persists, including when a newer ready report is still below diskPlan proactive threshold."
+    }
+  }
+}

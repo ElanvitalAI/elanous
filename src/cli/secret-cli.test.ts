@@ -53,7 +53,8 @@ test('the production prompt returns input without echoing it', async () => {
   const output = new PassThrough();
   const rendered: Buffer[] = [];
   output.on('data', (chunk) => rendered.push(Buffer.from(chunk)));
-  const answer = createSecretPrompt(input, output)('Secret value: ');
+  const answer = createSecretPrompt(input, output, { confirm: async () => true })('Secret value: ');
+  await new Promise(resolve => setImmediate(resolve));
   input.write('hidden-prompt-marker\n');
   expect(await answer).toBe('hidden-prompt-marker');
   expect(Buffer.concat(rendered).toString('utf8')).not.toContain('hidden-prompt-marker');
@@ -111,6 +112,209 @@ test('list prints names and backend metadata only', async () => {
   expect(f.output).toEqual(['id\tstorage\tlast-test', 'exa\tmock-empty\tunknown']);
   expect(f.output.join('\n')).not.toContain('mock-secret-value');
   expect(f.exitCodes).toEqual([0]);
+});
+
+test('list JSON masks long values and never reveals short or app-scoped values', async () => {
+  const reads: string[] = [];
+  const f = makeProgram((fixture) => {
+    fixture.deps.listVaultMetadata = () => [{ id: 'CUSTOM_KEY', expiresAt: '2027-01-01T00:00:00.000Z' }];
+    fixture.deps.getSecret = async (id: string) => { reads.push(id); return fixture.values.get(id); };
+  });
+  f.values.set('OPENAI_API_KEY', 'mock-secret-value');
+  f.values.set('CUSTOM_KEY', 'xyz');
+  f.values.set('app/example/TOKEN', 'app-private-value');
+  f.values.set('site:example.org:password', 'site-private-value');
+  await parse(f, 'secret', 'list', '--json');
+  const result = JSON.parse(f.output[0]!) as { entries: Array<{ name: string; service: string | null; last4: string | null; storage: string; scope: string; expiresAt?: string }> };
+  expect(result.entries).toContainEqual({ name: 'OPENAI_API_KEY', service: 'openai-api', last4: 'alue', storage: 'mock-empty', scope: 'personal' });
+  expect(result.entries).toContainEqual({ name: 'CUSTOM_KEY', service: null, last4: null, storage: 'mock-empty', scope: 'personal', expiresAt: '2027-01-01T00:00:00.000Z' });
+  expect(result.entries).toContainEqual({ name: 'app/example/TOKEN', service: null, last4: null, storage: 'mock-empty', scope: 'internal' });
+  expect(result.entries).toContainEqual({ name: 'site:example.org:password', service: null, last4: null, storage: 'mock-empty', scope: 'internal' });
+  expect(reads).not.toContain('site:example.org:password');
+  expect(reads).not.toContain('app/example/TOKEN');
+  expect(f.output.join('').includes('mock-secret-value')).toBe(false);
+  expect(f.output.join('').includes('app-private-value')).toBe(false);
+  expect(f.output.join('').includes('xyz')).toBe(false);
+});
+
+test('secret test resolves stored names and extra accounts without exposing values', async () => {
+  const f = makeProgram();
+  f.values.set('OPENAI_API_KEY_WORK', 'mock-private-canary');
+  await parse(f, 'secret', 'test', 'OPENAI_API_KEY_WORK', '--json');
+  expect(JSON.parse(f.output[0]!)).toEqual({ id: 'OPENAI_API_KEY_WORK', service: 'openai-api', status: 'verified', httpStatus: 200 });
+  expect(f.verified).toEqual(['openai-api']);
+  expect(JSON.stringify([f.output, f.errors, f.parserErrors])).not.toContain('mock-private-canary');
+});
+
+test('secret test returns a structured unsupported result without reading a secret', async () => {
+  const f = makeProgram((fixture) => { fixture.deps.getSecret = async () => { throw new Error('must not read'); }; });
+  await parse(f, 'secret', 'test', 'UNRECOGNIZED_KEY', '--json');
+  expect(JSON.parse(f.output[0]!)).toEqual({ id: 'UNRECOGNIZED_KEY', status: 'unsupported' });
+  expect(f.exitCodes).toEqual([2]);
+});
+
+test('secret test reports verifier failures as JSON without exposing diagnostics', async () => {
+  const f = makeProgram((fixture) => { fixture.deps.verifySecret = async () => { throw new Error('mock-private-canary'); }; });
+  f.values.set('OPENAI_API_KEY', 'mock-private-canary');
+  await parse(f, 'secret', 'test', 'OPENAI_API_KEY', '--json');
+  expect(JSON.parse(f.output[0]!)).toEqual({ id: 'OPENAI_API_KEY', status: 'error' });
+  expect(JSON.stringify([f.output, f.errors, f.parserErrors])).not.toContain('mock-private-canary');
+  expect(f.exitCodes).toEqual([1]);
+});
+
+test('encrypted bundle supports piped passphrases and collision preview before replacement', async () => {
+  const passphrase = 'mock-passphrase-long';
+  const value = 'mock-bundle-secret-canary';
+  let bundle = '';
+  const exporter = makeProgram((fixture) => {
+    fixture.deps.isInteractive = () => false;
+    fixture.deps.isTerminalFd = () => false;
+    fixture.deps.readValueFd = async () => JSON.stringify({ passphrase, confirmation: passphrase });
+    fixture.deps.writeBundleFile = async (_path, contents) => { bundle = contents; };
+  });
+  exporter.values.set('OPENAI_API_KEY', value);
+  exporter.values.set('OPENAI_API_KEY_2', 'mock-second-private-canary');
+  await parse(exporter, 'secret', 'export', '--to', 'backup.enc', '--passphrase-stdin', '--json');
+  expect(JSON.parse(exporter.output[0]!)).toEqual({ status: 'exported', count: 2, excluded: 0 });
+  expect(bundle.includes(value)).toBe(false);
+  expect(bundle.includes(passphrase)).toBe(false);
+
+  let input: { passphrase: string; confirmedConflicts?: string[]; expectedBundleHash?: string } = { passphrase };
+  const importer = makeProgram((fixture) => {
+    fixture.deps.isInteractive = () => false;
+    fixture.deps.isTerminalFd = () => false;
+    fixture.deps.readValueFd = async () => JSON.stringify(input);
+    fixture.deps.readBundleFile = async () => bundle;
+  });
+  importer.values.set('OPENAI_API_KEY', 'old-key');
+  await parse(importer, 'secret', 'import', 'backup.enc', '--passphrase-stdin', '--preview', '--json');
+  const preview = JSON.parse(importer.output[0]!) as { status: string; count: number; conflicts: string[]; bundleHash: string };
+  expect(preview).toMatchObject({ status: 'preview', count: 2, conflicts: ['OPENAI_API_KEY'] });
+  expect(preview.bundleHash).toMatch(/^[0-9a-f]+$/);
+  expect(importer.values.get('OPENAI_API_KEY')).toBe('old-key');
+  await parse(importer, 'secret', 'import', 'backup.enc', '--passphrase-stdin', '--overwrite', '--json');
+  expect(importer.values.get('OPENAI_API_KEY')).toBe('old-key');
+  input = { passphrase, confirmedConflicts: ['OPENAI_API_KEY'], expectedBundleHash: preview.bundleHash };
+  const originalBundle = bundle;
+  bundle += ' ';
+  await parse(importer, 'secret', 'import', 'backup.enc', '--passphrase-stdin', '--overwrite', '--json');
+  expect(JSON.parse(importer.output.at(-1)!)).toEqual({ status: 'changed' });
+  expect(importer.values.get('OPENAI_API_KEY')).toBe('old-key');
+  bundle = originalBundle;
+  await parse(importer, 'secret', 'import', 'backup.enc', '--passphrase-stdin', '--overwrite', '--json');
+  expect(importer.values.get('OPENAI_API_KEY') === value).toBe(true);
+  expect(importer.values.get('OPENAI_API_KEY_2') === 'mock-second-private-canary').toBe(true);
+  expect(JSON.stringify([exporter.output, exporter.errors, importer.output, importer.errors]).includes(value)).toBe(false);
+  expect(JSON.stringify([exporter.output, exporter.errors, importer.output, importer.errors]).includes(passphrase)).toBe(false);
+});
+
+test('piped key is recognised and verified before saving or replacing', async () => {
+  const key = 'sk-ant-mock-private-canary';
+  let verification: 'verified' | 'invalid' | 'unavailable' = 'verified';
+  let input: { value: string; service?: string; replace?: string } = { value: key };
+  const f = makeProgram((fixture) => {
+    fixture.deps.isTerminalFd = () => false;
+    fixture.deps.readValueFd = async () => JSON.stringify(input);
+    fixture.deps.verifySecret = async () => ({ result: verification });
+  });
+  await parse(f, 'secret', 'check-and-save', '--stdin');
+  expect(JSON.parse(f.output.at(-1)!)).toEqual({ status: 'saved', service: 'anthropic-api', name: 'ANTHROPIC_API_KEY' });
+  expect(f.values.get('ANTHROPIC_API_KEY') === key).toBe(true);
+  input = { value: 'sk-ant-bad-replacement', replace: 'ANTHROPIC_API_KEY' };
+  verification = 'invalid';
+  await parse(f, 'secret', 'check-and-save', '--stdin');
+  expect(JSON.parse(f.output.at(-1)!)).toEqual({ status: 'invalid', service: 'anthropic-api' });
+  expect(f.values.get('ANTHROPIC_API_KEY') === key).toBe(true);
+  verification = 'unavailable';
+  await parse(f, 'secret', 'check-and-save', '--stdin');
+  expect(JSON.parse(f.output.at(-1)!)).toEqual({ status: 'unavailable', service: 'anthropic-api' });
+  expect(f.values.get('ANTHROPIC_API_KEY') === key).toBe(true);
+  input = { value: 'unrecognised-private-canary' };
+  await parse(f, 'secret', 'check-and-save', '--stdin');
+  expect(JSON.parse(f.output.at(-1)!)).toEqual({ status: 'choose-provider' });
+  expect(JSON.stringify([f.output, f.errors, f.parserErrors]).includes(key)).toBe(false);
+  expect(JSON.stringify([f.output, f.errors, f.parserErrors]).includes('unrecognised-private-canary')).toBe(false);
+});
+
+test('piped service keys use shared catalog prefixes and refuse a terminal', async () => {
+  const f = makeProgram((fixture) => {
+    fixture.deps.isTerminalFd = () => false;
+    fixture.deps.readValueFd = async () => JSON.stringify({ value: 'fc-synthetic-canary' });
+  });
+  await parse(f, 'secret', 'check-and-save', '--stdin');
+  expect(f.verified).toEqual(['firecrawl']);
+  expect(f.values.get('FIRECRAWL_API_KEY') === 'fc-synthetic-canary').toBe(true);
+  expect(JSON.stringify([f.output, f.errors, f.parserErrors]).includes('fc-synthetic-canary')).toBe(false);
+  const terminal = makeProgram((fixture) => {
+    fixture.deps.isTerminalFd = () => true;
+    fixture.deps.readValueFd = async () => { throw new Error('must not read'); };
+  });
+  await parse(terminal, 'secret', 'check-and-save', '--stdin');
+  expect(terminal.values.size).toBe(0);
+  expect(JSON.parse(terminal.output[0]!)).toEqual({ status: 'error' });
+});
+
+test('a checked key can replace an unknown user name but never an internal entry', async () => {
+  let name = 'CUSTOM_KEY';
+  const value = 'sk-ant-replacement-private-canary';
+  const f = makeProgram((fixture) => {
+    fixture.deps.isTerminalFd = () => false;
+    fixture.deps.readValueFd = async () => JSON.stringify({ value, replace: name });
+  });
+  f.values.set('CUSTOM_KEY', 'old-custom');
+  f.values.set('site:example.org:password', 'old-site');
+  await parse(f, 'secret', 'check-and-save', '--stdin');
+  expect(f.values.get('CUSTOM_KEY') === value).toBe(true);
+  name = 'site:example.org:password';
+  await parse(f, 'secret', 'check-and-save', '--stdin');
+  expect(f.values.get(name)).toBe('old-site');
+  expect(f.verified).toEqual(['anthropic-api']);
+  expect(JSON.stringify([f.output, f.errors, f.parserErrors]).includes(value)).toBe(false);
+});
+
+test('desktop JSON test status returns unsupported without a process failure', async () => {
+  const f = makeProgram();
+  await parse(f, 'secret', 'test', 'CUSTOM_KEY', '--json', '--report-status');
+  expect(JSON.parse(f.output[0]!)).toEqual({ id: 'CUSTOM_KEY', status: 'unsupported' });
+  expect(f.exitCodes).toEqual([0]);
+});
+
+test('desktop offline confirmation saves after one unavailable verification', async () => {
+  const key = 'sk-ant-offline-verification-canary';
+  let checks = 0;
+  let input: { value: string; service?: string; saveWithoutChecking?: boolean; priorUnavailable?: boolean } = { value: key };
+  const f = makeProgram((fixture) => {
+    fixture.deps.isTerminalFd = () => false;
+    fixture.deps.readValueFd = async () => JSON.stringify(input);
+    fixture.deps.verifySecret = async () => { checks++; return { result: 'unavailable' }; };
+  });
+  await parse(f, 'secret', 'check-and-save', '--stdin');
+  expect(JSON.parse(f.output.at(-1)!)).toEqual({ status: 'unavailable', service: 'anthropic-api' });
+  expect(f.values.size).toBe(0);
+  input = { value: key, service: 'anthropic-api', saveWithoutChecking: true, priorUnavailable: true };
+  await parse(f, 'secret', 'check-and-save', '--stdin');
+  expect(checks).toBe(1);
+  expect(f.values.get('ANTHROPIC_API_KEY') === key).toBe(true);
+  expect(JSON.stringify([f.output, f.errors, f.parserErrors]).includes(key)).toBe(false);
+});
+
+test('a service without a check keeps the key on request; a key its service refuses is never kept', async () => {
+  let result: 'unsupported' | 'invalid' = 'unsupported';
+  let input: Record<string, unknown> = { value: 'made-up-eleven', service: 'elevenlabs' };
+  const f = makeProgram((fixture) => {
+    fixture.deps.isTerminalFd = () => false;
+    fixture.deps.readValueFd = async () => JSON.stringify(input);
+    fixture.deps.verifySecret = async () => ({ result });
+  });
+  const run = async (): Promise<unknown> => { await parse(f, 'secret', 'check-and-save', '--stdin'); return JSON.parse(f.output.at(-1)!); };
+  expect(await run()).toEqual({ status: 'unsupported', service: 'elevenlabs' });
+  expect(f.values.size).toBe(0);
+  input = { ...input, saveWithoutChecking: true };
+  expect(await run()).toEqual({ status: 'saved', service: 'elevenlabs', name: 'ELEVENLABS_API_KEY', unchecked: true });
+  result = 'invalid';
+  input = { value: 'made-up-exa', service: 'exa', saveWithoutChecking: true };
+  expect(await run()).toEqual({ status: 'invalid', service: 'exa' });
+  expect(f.values.has('EXA_API_KEY')).toBe(false);
 });
 
 test('rm removes by id and does not render the value', async () => {
@@ -518,7 +722,7 @@ test('secret move seals static typed slots and imports them into an empty isolat
 
 
 test('site save accepts only bounded piped JSON and never exposes input in errors', async () => {
-  async function run(text: string, options: { tty?: boolean; check?: boolean; fail?: boolean } = {}) {
+  async function run(text: string, options: { tty?: boolean; check?: boolean; fail?: boolean; saved?: string } = {}) {
     const program = new Command().exitOverride();
     const lines: string[] = [], errors: string[] = [];
     const entries: Record<string, string>[] = [];
@@ -526,7 +730,7 @@ test('site save accepts only bounded piped JSON and never exposes input in error
     registerSecretSiteCommand(program.command('secret'), {
       initializeBackend: () => {}, isStdinTTY: () => !!options.tty,
       readInput: async () => text,
-      getSecret: async () => 'existing-synthetic-user',
+      getSecret: async () => options.saved,
       importSecrets: async values => {
         if (options.fail) throw new Error(text);
         entries.push(values);
@@ -539,9 +743,10 @@ test('site save accepts only bounded piped JSON and never exposes input in error
     return { lines, errors, entries, code };
   }
   const payload = JSON.stringify({ username: 'synthetic-user', password: 'synthetic-password' });
-  const valid = await run(payload);
+  const valid = await run(payload, { saved: 'existing-synthetic-user' });
   expect(valid.lines).toEqual(['{"saved":true}']);
-  expect(valid.entries).toEqual([{ 'site:sample.invalid:username': 'synthetic-user', 'site:sample.invalid:password': 'synthetic-password' }]);
+  // A new sign-in is kept under the site and its account, so a second account of the site never replaces the first.
+  expect(valid.entries).toEqual([{ 'site:sample.invalid:username-359251bbcd7f38bd': 'synthetic-user', 'site:sample.invalid:password-359251bbcd7f38bd': 'synthetic-password' }]);
   expect(valid.code).toBe(0);
   const emptyUsername = await run(JSON.stringify({ username: '', password: 'synthetic-password' }));
   expect(emptyUsername.lines).toEqual(['{"saved":true}']);
@@ -549,7 +754,8 @@ test('site save accepts only bounded piped JSON and never exposes input in error
   const passwordOnly = await run(JSON.stringify({ password: 'synthetic-password' }));
   expect(passwordOnly.lines).toEqual(['{"saved":true}']);
   expect(passwordOnly.entries).toEqual([{ 'site:sample.invalid:password': 'synthetic-password' }]);
-  for (const [input, opts] of [[payload, { tty: true }], [payload, { check: true }], [payload, { fail: true }],
+  // Without a name nobody can tell whose password it is: it never replaces what the site already has.
+  for (const [input, opts] of [[JSON.stringify({ password: 'synthetic-password' }), { saved: 'existing-synthetic-user' }], [payload, { tty: true }], [payload, { check: true }], [payload, { fail: true }],
     [JSON.stringify({ password: '' }), {}], [JSON.stringify({ password: 'x', extra: 'x' }), {}],
     [JSON.stringify({ username: 1, password: 'x' }), {}], [JSON.stringify(['x']), {}],
     [JSON.stringify({ password: 'x'.repeat(65536) }), {}], ['not-json', {}]] as const) {

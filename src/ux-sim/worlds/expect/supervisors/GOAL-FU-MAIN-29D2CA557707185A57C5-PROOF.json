@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-29D2CA557707185A57C5-PROOF": {
+      "expect": "green",
+      "reason": "Run all three named recovery tests, then simulate re-placement after failure and harvest of an open repair PR.",
+      "greenSince": "FU-MAIN-29D2CA557707185A57C5"
+    }
+  }
+}

@@ -42,11 +42,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(onTime.missing.includes(ref), false);
     assert.equal(onTime.active.includes(key), false);
     assert.equal(episode(), undefined);
-    const overdue = watch(183);
+    // two periods of 150 min (failure.goal_deadline_min of the council) after its heartbeat at 60
+    const overdue = watch(363);
     assert.ok(overdue.active.includes(key));
     assert.deepEqual(
       { line: episode()?.line, ref: episode()?.ref, status: episode()?.status, evidence: episode()?.evidence },
-      { line: 'Organ tick stale', ref, status: 'unhealable', evidence: 'last=2026-12-21T10:00:00.000Z' },
+      { line: 'Organ tick stale', ref, status: 'open', evidence: 'last=2026-12-21T10:00:00.000Z' },
     );
     ctx.recorder.event('council-heartbeat', { episode: episode() });
     return { ok: true };

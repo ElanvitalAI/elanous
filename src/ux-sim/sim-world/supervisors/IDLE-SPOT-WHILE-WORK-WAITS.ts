@@ -4,6 +4,7 @@ import { emptyFleet, failureHolds, loadFleet, saveFleet, type StageSlots } from 
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 import type { SimWorldScenario } from '../types.js';
 import { simWorldScenarios as proof } from './GOAL-SPOT-FIRST-WORK-PROOF.js';
+import { simWorldScenarios as lifecycleProof } from './SPOT-BACKOFF-THROUGH-THE-LIFECYCLE.js';
 
 // Events enter through the shipped guardian graph. Only cloud, clock and external facts are simulated.
 async function observe(root: string, quiet: boolean, arrives = false) {
@@ -89,6 +90,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // separators preserve each part's own line in that summary as well.
       throw new AssertionError({ message: failures.join('\u2028') });
     }
+    // Also exercise the real machine trigger and lifecycle, including return,
+    // global backoff immediately before expiry, and expiry itself.
+    const lifecycle = await lifecycleProof[0]!.run(ctx);
+    if (!lifecycle.ok) return lifecycle;
     return proof[0]!.run(ctx);
   },
 }];

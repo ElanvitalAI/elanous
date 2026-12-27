@@ -1,5 +1,8 @@
 // NEXUS-PORT-POLICY — the production universe sits on the table's port; test universes and other roots are not judged.
 import { expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { checkNexusPort, loadNexusPortPolicy, parseNexusPortPolicy } from './universe-ports.js';
 
 const home = '/home/op';
@@ -42,4 +45,23 @@ test('an invalid policy fails closed', () => {
   expect(() => parseNexusPortPolicy(prod + BANDS.replace('fallback_start: 31420', 'fallback_start: 31415'))).toThrow();
   expect(() => parseNexusPortPolicy(prod.replace('tailnet_gate: 31414', 'tailnet_gate: 31415') + BANDS)).toThrow();
   expect(() => parseNexusPortPolicy(prod.replace('retired: [31416]', 'retired: [31415]') + BANDS)).toThrow();
+});
+
+test('symlinked production state root matches policy roots for both 31415 and retired 31416', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nexus-port-symlink-'));
+  try {
+    const fakeHome = join(dir, 'home');
+    const target = join(dir, 'real-hqstate');
+    mkdirSync(fakeHome, { recursive: true });
+    mkdirSync(target, { recursive: true });
+    symlinkSync(target, join(fakeHome, '.elanous'));
+    expect(checkNexusPort({ stateDir: target, port: 31415, isTest: false }, policy, fakeHome))
+      .toEqual({ kind: 'ok', port: 31415 });
+    expect(checkNexusPort({ stateDir: target, port: 31416, isTest: false }, policy, fakeHome))
+      .toEqual({ kind: 'mismatch', port: 31416, expected: 31415, retired: true, action: 'warn' });
+    expect(checkNexusPort({ stateDir: target, port: 31416, isTest: true }, policy, fakeHome))
+      .toEqual({ kind: 'not-production' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

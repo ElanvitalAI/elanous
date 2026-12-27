@@ -27,9 +27,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (n === 0) {
         if (overload?.search !== 'cause-search:hq-overload' || overload.held !== 'first-sight' || !overload.argv.join(' ').includes(expected[0]!) || cells.length > 0)
           return { ok: false, diff: `tick 0: expected first-sight cause-search with ${expected[0]}, got ${JSON.stringify({ overload, cells })}` };
+        if (overload.orders?.length)
+          return { ok: false, diff: `tick 0: expected no orders on first-sight hold, got ${JSON.stringify(overload.orders)}` };
       } else {
         if (overload?.search !== 'cause-search:hq-overload' || overload.held || !cells.includes('HQ-OVERLOAD-CAUSE-UNKNOWN') || !bodies.includes(expected[1]!) || bodies.includes(expected[0]!))
           return { ok: false, diff: `tick 1: expected HQ-OVERLOAD-CAUSE-UNKNOWN cell with ${expected[1]} (not ${expected[0]}), got ${JSON.stringify({ overload, cells, bodies })}` };
+        const orders = overload.orders ?? [];
+        if (!orders.length || orders.some(o => o.cause === 'unobserved') || !orders.some(o => o.cause === 'measured-cpu') || orders.some(o => o.held || o.failed)
+          || !orders.some(o => o.argv.join(' ').includes(expected[1]!) && !o.argv.join(' ').includes(expected[0]!)))
+          return { ok: false, diff: `tick 1: expected measured-cpu order with ${expected[1]} and zero unobserved causes, got ${JSON.stringify(orders)}` };
       }
     }
     return { ok: true };

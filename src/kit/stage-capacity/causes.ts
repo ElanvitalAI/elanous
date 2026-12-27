@@ -16,8 +16,10 @@ import { readReviewVerdictLive } from '../stage-ledger/review-live.js';
 import { readSavedRounds } from '../review-loop/inter-round.js';
 import { runGitCommand } from '../../git-fs/runner.js';
 import { snapshotTargetOf } from '../work-pull/autopark-live.js';
+import { LAUNCHER_WINDOW_MIN, launcherFacts } from '../pipeline-council/launcher.js';
 import type { CauseCount, CauseCounts, StageCapacityPolicy } from './index.js';
 import { outputRepo } from './output.js';
+import { recoverStoppedHands } from '../../loop-agent/v3/stopped-hands-recovery.js';
 
 type Row = Record<string, unknown>;
 export interface Placement { readonly chosen: boolean; readonly skipped: readonly string[] }
@@ -104,6 +106,51 @@ function count(ids: readonly string[], servers: readonly Placement[] = []): Caus
   return tally(ids).map(([id, n]) => ({ id, n, ...(id === 'no-server' && detail ? { detail } : {}) }));
 }
 
+/** Real recovery entry point paired with the hands-stalled cause. It delegates to the shipped hand-tab-health ladder. */
+export async function recoverHandsForCause(root: string, nowMs: number, refused: string | null = null, input?: { available: boolean; reason: string }) {
+  return recoverStoppedHands(root, nowMs, { refused, ...(input ? { input } : {}) });
+}
+
+function handCauses(root: string, nowMs: number, p: StageCapacityPolicy): { counts: CauseCount[]; gap?: string } {
+  const maxAgeMs = p.sources.maxSnapshotAgeMin * 60_000;
+  const fresh = (at: unknown) => typeof at === 'string' && Number.isFinite(Date.parse(at)) && nowMs - Date.parse(at) <= maxAgeMs && Date.parse(at) <= nowMs + 60_000;
+  const readJson = (path: string): Record<string, any> | null => { try { return JSON.parse(readFileSync(path, 'utf8')) as Record<string, any>; } catch { return null; } };
+  const nn = (v: unknown): number | null => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
+
+  const dsp = readJson(join(agentHome(root, 'dsp'), 'working-hands.json'));
+  const fed = readJson(join(root, 'fed-state', 'snapshots', 'latest.json'));
+  const sit = readJson(join(root, 'fed-state', 'snapshots', 'situation.json'));
+  const scan = dsp && fresh(dsp.at) ? dsp : null;
+  const facet = scan?.facet as Record<string, unknown> | undefined;
+  const fedHands = fed && fresh(fed.at) ? (fed.totals as Record<string, unknown> | undefined)?.hands as Record<string, unknown> | undefined : undefined;
+  const scanned = nn(facet?.working) !== null;
+  const countsSource = scanned ? facet : fedHands;
+  const stalled = nn(countsSource?.stalled ?? countsSource?.holding);
+  const idle = nn(countsSource?.idle);
+  const noPane = nn(fedHands?.noPane);
+  const claimable = scan && 'rosterReady' in scan ? nn(scan.rosterReady) : nn(facet?.ready) ?? (sit && fresh(sit.at) ? nn(sit.readyCells) : null);
+
+  const counts: CauseCount[] = [];
+  if (stalled !== null && stalled > 0) counts.push({ id: 'hands-stalled', n: stalled });
+  if (idle !== null && idle > 0 && (claimable === null || claimable > 0)) counts.push({ id: 'hands-idle', n: claimable !== null ? Math.min(idle, claimable) : idle });
+  if (noPane !== null && noPane > 0) counts.push({ id: 'hands-no-pane', n: noPane });
+
+  const pool = readJson(join(agentHome(root, 'guardian'), 'hand-pool.json'));
+  if (pool && fresh(pool.at) && typeof pool.plan?.blocked === 'string' && pool.plan.blocked) {
+    counts.push({ id: 'hands-pool-blocked', n: 1, detail: pool.plan.blocked });
+  }
+  const idleHands = readJson(join(agentHome(root, 'dsp'), 'idle-hands.json'));
+  if (idleHands && fresh(idleHands.at) && idleHands['dsp-silent'] === true) {
+    counts.push({ id: 'dsp-silent', n: 1, ...(typeof idleHands.cause === 'string' && idleHands.cause && idleHands.cause !== 'unknown' ? { detail: idleHands.cause } : {}) });
+  }
+  const lf = launcherFacts(root, nowMs);
+  if (lf && lf.busyMin >= 20 && lf.left > lf.placed && lf.placed < 10) {
+    counts.push({ id: 'launcher-jam', n: 1, detail: `${lf.placed}/${LAUNCHER_WINDOW_MIN}m · wait ${lf.left}` });
+  }
+  counts.sort((a, b) => b.n - a.n);
+  return { counts };
+}
+
 export function gatherCauses(root: string, nowMs: number, p: StageCapacityPolicy, seen: { pregate: readonly string[]; pregateWhole: boolean; landed: Iterable<number> | null; tailSince: (path: string, bytes: number, since: number, keep?: (line: string) => boolean) => { rows: Row[]; covers: boolean } | null }): CauseCounts {
   const since = nowMs - p.rates.windowH * 3_600_000; // not-policy: unit conversion
   const inside = (r: Row) => { const at = Date.parse(String(r.at ?? '')); return at >= since && at <= nowMs; };
@@ -152,5 +199,5 @@ export function gatherCauses(root: string, nowMs: number, p: StageCapacityPolicy
   const gaps = [...(train && !train.covers ? ['열차 원장 일부만 읽음'] : []), ...(mayHoldEnded(waits, seen.landed, open) ? ['끝난 PR 이 섞였을 수 있음'] : [])];
   const land = { counts: parked, ...(gaps.length ? { gap: gaps.join(', ') } : {}) };
   const judge = [...readRefusalCache(agentHome(root, 'judge-butler')).values()].filter(r => inside({ at: r.at })).map(r => judgeCause(r.why, io));
-  return { pregate: { counts: count(seen.pregate.map(k => checkCause(k, io)), refused), ...(seen.pregateWhole ? {} : { gap: '검사 원장 일부만 읽음' }) }, judge: { counts: count(judge) }, train: land, land };
+  return { hands: handCauses(root, nowMs, p), pregate: { counts: count(seen.pregate.map(k => checkCause(k, io)), refused), ...(seen.pregateWhole ? {} : { gap: '검사 원장 일부만 읽음' }) }, judge: { counts: count(judge) }, train: land, land };
 }

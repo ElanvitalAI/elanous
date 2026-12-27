@@ -1,0 +1,2 @@
+app/setup/layout.tsx
+app/setup/SetupHeader.tsx

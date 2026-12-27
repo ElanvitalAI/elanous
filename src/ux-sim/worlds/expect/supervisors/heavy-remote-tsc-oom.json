@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAVY-REMOTE-TSC-OOM": {
+      "expect": "green",
+      "greenSince": "SCENE-WRITE-HEAVY-REMOTE-TSC-OOM",
+      "reason": "Heavy-remote main-delta tsc OOM on a gate host is classified as infra-unmeasured (tsc-main-delta-oom) and retried on another gate host."
+    }
+  }
+}

@@ -33,6 +33,9 @@ test('model ids: alias · bare claude · wire passthrough · canonical', () => {
   expect(resolveBedrockModelId('bedrock/claude-sonnet-5-5')).toBe('global.anthropic.claude-sonnet-5-5');
   expect(resolveBedrockModelId('claude-haiku-5-5')).toBe('global.anthropic.claude-haiku-5-5');
   expect(resolveBedrockModelId('anthropic.claude-opus-5-5')).toBe('global.anthropic.claude-opus-5-5');
+  expect(resolveBedrockModelId('claude-sonnet-5-6')).toBe('global.anthropic.claude-sonnet-5-6');
+  expect(resolveBedrockModelId('bedrock/claude-opus-5-6')).toBe('global.anthropic.claude-opus-5-6');
+  expect(resolveBedrockModelId('anthropic.claude-sonnet-5-6')).toBe('global.anthropic.claude-sonnet-5-6');
   expect(resolveBedrockModelId('claude-sonnet-5')).toBe('anthropic.claude-sonnet-5');
   expect(resolveBedrockModelId('us.anthropic.claude-sonnet-5-5')).toBe('us.anthropic.claude-sonnet-5-5');
   expect(resolveBedrockModelId(undefined)).toBe(BEDROCK_DEFAULT_MODEL);

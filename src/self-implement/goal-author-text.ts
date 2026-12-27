@@ -161,7 +161,7 @@ export function tracedPathReferences(document: string): TracedPathReference[] {
 export interface VerbatimOriginalAsk { ask: string; range?: { start: number; end: number } }
 function escapeRegularExpression(value: string): string { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 export function extractVerbatimOriginalAsk(document: string): VerbatimOriginalAsk | null {
-  const lines = [...document.matchAll(/([^\r\n]*)(\r\n|\r|\n|$)/g)]
+  const lines = [...document.matchAll(/([^\r\n\u2028\u2029]*)(\r\n|\r|\n|\u2028|\u2029|$)/g)]
     .filter((match) => match[0] !== '')
     .map((match) => ({ text: match[1], start: match.index!, end: match.index! + match[0].length, contentEnd: match.index! + match[1].length }));
   // 원문 문자열을 다시 쓰지 않고 단일 마커 상수에서 파생한다.

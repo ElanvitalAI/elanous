@@ -41,6 +41,8 @@ export interface GraphCapabilityProviderDeclaration {
   readonly id: string;
   readonly provides: readonly GraphContractId[];
   readonly tier: 'free' | 'byok' | 'paid';
+  /** This provider spends a person's money: the runner says these words and waits for a yes before each order. */
+  readonly askBeforeOrder?: string;
   /** Optional until a provider has a measured latency sample. */
   readonly latency?: number;
   /** Alternative credential variables; any one enables a provider. */
@@ -569,6 +571,12 @@ async function awaitDispatchBoundary<T>(work: Promise<T>, deadlineAtMs?: number,
     if (timer) clearTimeout(timer);
     if (abort) signal?.removeEventListener('abort', abort);
   }
+}
+
+/** The words a person reads before this contract is ordered; undefined = no provider of it spends money. */
+export function askBeforeOrder(contractId: string | undefined, registry: unknown): string | undefined {
+  if (contractId === undefined || !registry || typeof registry !== 'object' || !('providers' in registry)) return undefined;
+  return (registry as GraphCapabilityRegistry).providers.find(provider => provider.askBeforeOrder && provider.provides.some(id => id === contractId))?.askBeforeOrder;
 }
 
 /** Match by contract, then tier and declared latency; absent matches fail closed. */

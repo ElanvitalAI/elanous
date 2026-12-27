@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AcpConnection } from '@/lib/daemon-client';
 import { debugLog } from '@/lib/debug';
+import { ELANOUS_APPROVAL_ENDED_METHOD } from '@/lib/elanous-ask-extensions';
 import { BROWSER_CHAT_APPROVAL_TIMEOUT_MS } from '@/lib/screen-words';
 
 export type ApprovalChoice = 'allow_once' | 'allow_always' | 'reject_once';
 export interface ToolApprovalRequest {
   sessionId: string;
-  timeoutMs?: number;
+  timeoutMs?: number | null;
   toolCall: { toolCallId: string; title: string; rawInput?: unknown };
   options: { optionId: string; kind: ApprovalChoice | 'reject_always' }[];
 }
@@ -49,7 +50,7 @@ function parseRequest(value: unknown): ToolApprovalRequest | null {
       sessionId: request.sessionId,
       timeoutMs: (() => {
         const ms = (request._meta as { elanousApprovalTimeoutMs?: unknown } | undefined)?.elanousApprovalTimeoutMs;
-        return typeof ms === 'number' && Number.isSafeInteger(ms) && ms > 0 && ms <= 2_147_483_647 ? ms : BROWSER_CHAT_APPROVAL_TIMEOUT_MS;
+        return ms === null ? null : typeof ms === 'number' && Number.isSafeInteger(ms) && ms > 0 && ms <= 2_147_483_647 ? ms : BROWSER_CHAT_APPROVAL_TIMEOUT_MS;
       })(),
       toolCall: {
         toolCallId: tool.toolCallId as string,
@@ -67,11 +68,13 @@ interface Pending {
   request: ToolApprovalRequest;
   receivedAt: number;
   resolve: (result: ToolApprovalResponse) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 export function useToolApproval({ acp, sessionId }: { acp: AcpConnection | null; sessionId: string | null }) {
   const [pending, setPending] = useState<Pending | null>(null);
+  const [interruptedRequest, setInterruptedRequest] = useState<ToolApprovalRequest | null>(null);
+  const interruptedRef = useRef<ToolApprovalRequest | null>(null);
   const pendingRef = useRef<Pending | null>(null);
   const activeSession = useRef(sessionId);
   activeSession.current = sessionId;
@@ -80,10 +83,34 @@ export function useToolApproval({ acp, sessionId }: { acp: AcpConnection | null;
     const current = pendingRef.current;
     if (!current || (displayed && current.request !== displayed)) return;
     pendingRef.current = null;
-    clearTimeout(current.timer);
+    if (current.timer !== null) clearTimeout(current.timer);
     setPending(null);
     debugLog(`pwa.tool-approval.${choice === 'cancelled' ? 'cancelled' : 'decided'}`, { tool: telemetryTool, choice });
     current.resolve(result);
+  }, []);
+
+  const interrupt = useCallback((request: ToolApprovalRequest) => {
+    if (pendingRef.current?.request !== request) return;
+    interruptedRef.current = request;
+    setInterruptedRequest(request);
+    finish(cancelled, 'cancelled', request);
+  }, [finish]);
+  // The person went on without this question («Continue»): when its work is still waiting at the reconnect, it is not asked again,
+  // or one press would run the old work beside the new.
+  const passedOver = useRef(new Set<string>());
+  const goOnWithout = useCallback(() => {
+    const left = interruptedRef.current;
+    if (!left) return false;
+    passedOver.current.add(left.toolCall.toolCallId);
+    interruptedRef.current = null;
+    setInterruptedRequest(null);
+    return true;
+  }, []);
+  const dismissInterrupted = useCallback(() => {
+    const existed = interruptedRef.current !== null;
+    interruptedRef.current = null;
+    setInterruptedRequest(null);
+    return existed;
   }, []);
 
   useEffect(() => {
@@ -94,13 +121,15 @@ export function useToolApproval({ acp, sessionId }: { acp: AcpConnection | null;
         debugLog('pwa.tool-approval.cancelled', { tool: telemetryTool, choice: 'cancelled' });
         return cancelled;
       }
+      if (passedOver.current.delete(request.toolCall.toolCallId)) return cancelled;
       debugLog('pwa.tool-approval.requested', { tool: telemetryTool, choice: null });
+      dismissInterrupted();
       finish(cancelled, 'cancelled');
       return new Promise<ToolApprovalResponse>((resolve) => {
         const next: Pending = {
           request, receivedAt: Date.now(), resolve,
-          // A card nobody answers must end: the assistant is waiting for it.
-          timer: setTimeout(() => {
+          // Expire unanswered bounded approvals so the waiting assistant can continue; null means no deadline.
+          timer: request.timeoutMs === null ? null : setTimeout(() => {
             if (pendingRef.current === next) finish(timedOut, 'cancelled');
           }, request.timeoutMs ?? BROWSER_CHAT_APPROVAL_TIMEOUT_MS),
         };
@@ -109,18 +138,30 @@ export function useToolApproval({ acp, sessionId }: { acp: AcpConnection | null;
       });
     });
     const offState = typeof acp.onState === 'function' ? acp.onState((state) => {
-      if (state === 'CLOSED' || state === 'FAILED') finish(cancelled, 'cancelled');
+      if (state === 'CLOSED' || state === 'FAILED') {
+        const current = pendingRef.current?.request;
+        if (current?.timeoutMs === null) interrupt(current);
+        else finish(cancelled, 'cancelled');
+      }
+    }) : () => {};
+    const offEnded = typeof acp.onAny === 'function' ? acp.onAny((frame) => {
+      if (frame.method !== ELANOUS_APPROVAL_ENDED_METHOD || frame.id !== undefined) return;
+      const ended = frame.params as { sessionId?: unknown; toolCallId?: unknown } | null;
+      const same = (request?: ToolApprovalRequest | null) => !!request && request.sessionId === ended?.sessionId && request.toolCall.toolCallId === ended?.toolCallId;
+      if (same(pendingRef.current?.request)) finish(cancelled, 'cancelled');
     }) : () => {};
     return () => {
       offRequest();
+      offEnded();
       offState();
       finish(cancelled, 'cancelled');
     };
-  }, [acp, finish]);
+  }, [acp, finish, interrupt, dismissInterrupted]);
 
   useEffect(() => {
     if (pendingRef.current && pendingRef.current.request.sessionId !== sessionId) finish(cancelled, 'cancelled');
-  }, [sessionId, finish]);
+    if (interruptedRef.current?.sessionId !== sessionId) dismissInterrupted();
+  }, [sessionId, finish, dismissInterrupted]);
 
   const choose = useCallback((request: ToolApprovalRequest, choice: ApprovalChoice) => {
     if (pendingRef.current?.request !== request) return;
@@ -129,5 +170,5 @@ export function useToolApproval({ acp, sessionId }: { acp: AcpConnection | null;
     finish({ outcome: { outcome: 'selected', optionId: option.optionId } }, choice, request);
   }, [finish]);
   const cancel = useCallback((request: ToolApprovalRequest) => finish(cancelled, 'cancelled', request), [finish]);
-  return { pendingRequest: pending?.request ?? null, receivedAt: pending?.receivedAt ?? 0, choose, cancel };
+  return { pendingRequest: pending?.request ?? null, interruptedRequest: interruptedRequest?.sessionId === sessionId ? interruptedRequest : null, receivedAt: pending?.receivedAt ?? 0, choose, cancel, interrupt, goOnWithout, dismissInterrupted };
 }

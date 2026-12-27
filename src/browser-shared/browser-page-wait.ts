@@ -1,7 +1,8 @@
 import policy from '../../graphs/policies/desktop-browser-policy.js';
 import { BrowserActionError } from './browser-agent-actions.js';
 export interface PageWaitPolicy { maxMs: number; defaultMs: number; pollMs: number; stableMs: number; leaseMs: number; maxActive: number }
-export interface PageWaitProgress { reason: string; startedAt: number; deadline: number; elapsedMs: number; percent?: number; endedReason?: string; reasonTemplate?: string; reasonTarget?: string }
+import type { PageWaitProgress } from './page-wait-progress.js';
+export type { PageWaitProgress } from './page-wait-progress.js';
 export function pageWaitPolicy(): PageWaitPolicy {
   const raw = (policy as unknown as { page_wait: Record<string, number> }).page_wait;
   const read = (key: string) => { const value = raw?.[key]; if (!Number.isFinite(value) || value <= 0) throw new Error(`desktop-browser policy: page_wait.${key} missing`); return value; };

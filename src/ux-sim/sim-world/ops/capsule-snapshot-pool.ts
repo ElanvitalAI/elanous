@@ -99,6 +99,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const base = join(ctx.universeRoot, 'snapshot-pool');
       mkdirSync(base, { recursive: true });
 
+      // E4: after main moves, each remaining lease must keep the old tree pinned.
+      const statePartial = join(base, 'state-moving-partial');
+      mkdirSync(statePartial, { recursive: true });
+      const partialPool = createSnapshotPool(fakeSource(statePartial), 'sim-partial-head', statePartial);
+      const partialLeases = await Promise.all(Array.from({ length: 3 }, () => partialPool.acquireSnapshot(SHA_A)));
+      await partialPool.reconcile(SHA_A, SHA_CUT, []);
+      await partialPool.reconcile(SHA_HEAD, SHA_CUT, []);
+      for (let i = 0; i < partialLeases.length; i++) {
+        await partialLeases[i]!.release();
+        const old = snapshotInventory(statePartial, SHA_HEAD, SHA_CUT).snapshots.find(s => s.sha === SHA_A);
+        const expected = 2 - i;
+        assertTrue(old?.refs === expected && old.evictable === (expected === 0),
+          `E4: old head expected ${expected} references and evictable=${expected === 0}, observed references=${old?.refs ?? 'missing'} and evictable=${old?.evictable ?? 'missing'}`);
+        if (expected > 0) await partialPool.reconcile(SHA_HEAD, SHA_CUT, []);
+      }
+
       // 1. Concurrent 8 requests + repeat reuse + shared deps per lockfile hash (Done-when 1)
       ctx.recorder.step('concurrent-and-reuse');
       const state1 = join(base, 'state-concurrent');
@@ -141,11 +157,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await baselineSource.installDependencies(checkout);
         checkoutBytes += snapshotFs.bytes(checkout);
       }
-      assertTrue(sharedSnapshotBytes < freshSnapshotBytes && snapshotFs.bytes(poolRoot) < freshBytes && snapshotFs.bytes(poolRoot) < checkoutBytes, 'E1: shared snapshot and pool must consume less disk than eight fresh per-capsule builds and checkouts');
+      assertTrue(sharedSnapshotBytes < freshSnapshotBytes && snapshotFs.bytes(poolRoot) < freshBytes && snapshotFs.bytes(poolRoot) < checkoutBytes, `E1: expected shared snapshot bytes < ${freshSnapshotBytes} and pool bytes < ${freshBytes} and ${checkoutBytes}, observed snapshot bytes=${sharedSnapshotBytes} and pool bytes=${snapshotFs.bytes(poolRoot)}`);
       await Promise.all(freshLeases.map(lease => lease.release()));
-      assertTrue(lineCount(join(state1, 'builds.log')) === 1, 'concurrent 8 requests must build SHA_A exactly once');
+      assertTrue(lineCount(join(state1, 'builds.log')) === 1, `C1: expected 1 build for eight requests, observed ${lineCount(join(state1, 'builds.log'))}`);
       const invAfter8 = snapshotInventory(state1, SHA_HEAD, SHA_CUT);
-      assertTrue(invAfter8.rows.filter(r => r.snapshot_sha === SHA_A && r.state === 'active').length === 8 && invAfter8.snapshots.find(s => s.sha === SHA_A)?.refs === 8, 'E2: eight concurrent requests must create exactly eight active references before reuse');
+      assertTrue(invAfter8.rows.filter(r => r.snapshot_sha === SHA_A && r.state === 'active').length === 8 && invAfter8.snapshots.find(s => s.sha === SHA_A)?.refs === 8, `E2: expected 8 active rows and 8 references, observed ${invAfter8.rows.filter(r => r.snapshot_sha === SHA_A && r.state === 'active').length} rows and ${invAfter8.snapshots.find(s => s.sha === SHA_A)?.refs ?? 'missing'} references`);
       assertTrue(lineCount(join(state1, 'installs.log')) === 1, 'concurrent 8 requests must install deps once');
       assertTrue(new Set(concurrent.map(r => r.dir)).size === 1, 'all 8 leases must point to one shared tree dir');
       assertTrue((statSync(join(concurrent[0]!.dir, 'source.txt')).mode & 0o222) === 0, 'snapshot file must be read-only');
@@ -173,7 +189,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ...invAfter8.rows.map(row => `rows/${row.id}.json`),
       ]);
       const unexpected = paths(poolRoot).filter(path => !allowed.has(path));
-      assertTrue(unexpected.length === 0, `C2: unexpected pool entries may be side counters: ${unexpected.join(',')}`);
+      assertTrue(unexpected.length === 0, `C2: expected 0 unexpected pool entries, observed ${unexpected.length}: ${unexpected.join(',')}`);
 
       // Repeat acquire reuses existing snapshot
       const repeat = await pool1().acquireSnapshot(SHA_A);
@@ -251,7 +267,51 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       setOpsValue(stateBudget, 'warm_count', 1);
       const budgetRows = await createSnapshotPool(fakeSource(stateBudget), 'sim-budget', stateBudget).reconcile(SHA_HEAD, SHA_CUT, [SHA_Q1]);
       assertTrue(budgetRows.length === 3 && budgetRows.every(r => r.state === 'skipped' && r.reason === 'disk-budget'), 'over-budget pre-warm must record skipped/disk-budget rows');
-      assertTrue(!existsSync(join(stateBudget, 'builds.log')), 'disk budget gate must prevent building when budget is 0');
+      assertTrue(!existsSync(join(stateBudget, 'builds.log')), `E5: expected 0 builds at zero budget, observed ${lineCount(join(stateBudget, 'builds.log'))}`);
+
+      // C1/E1/U1: drive the shipped pool's reconcile, not a shadow budget implementation.
+      ctx.recorder.step('prewarm-finished-build-over-budget');
+      const stateOversize = join(base, 'state-oversize');
+      mkdirSync(stateOversize, { recursive: true });
+      const poolDir = join(stateOversize, 'capsule-ws');
+      const baseSource = fakeSource(stateOversize);
+      let bytesDuringBuild = 0;
+      const oversizePool = createSnapshotPool({
+        ...baseSource,
+        async exportPinned(sha, tree) {
+          await baseSource.exportPinned(sha, tree);
+          if (sha === SHA_CUT) {
+            writeFileSync(join(tree, 'large.bin'), Buffer.alloc(1024 * 1024, 1));
+            bytesDuringBuild = snapshotFs.bytes(poolDir);
+          }
+        },
+      }, 'sim-oversize', stateOversize);
+      const held = await oversizePool.acquireSnapshot(SHA_A);
+      const ready = await oversizePool.acquireSnapshot(SHA_HEAD);
+      await ready.release();
+      setOpsValue(stateOversize, 'warm_count', 0);
+      setOpsValue(stateOversize, 'build_reserve_bytes', 0);
+      const usedBefore = snapshotFs.bytes(poolDir);
+      const budget = usedBefore + 65536;
+      setOpsValue(stateOversize, 'disk_budget_bytes', budget);
+      assertTrue(usedBefore <= budget, `C1: expected used ${usedBefore} plus reserve 0 within budget ${budget}, observed ${usedBefore}`);
+      const oversizedRows = await oversizePool.reconcile(SHA_HEAD, SHA_CUT, []);
+      assertTrue(bytesDuringBuild > budget, `C1: expected finished export above budget ${budget}, observed ${bytesDuringBuild}`);
+      const heldPath = join(poolDir, 'snap', SHA_A);
+      const heldReady = existsSync(join(heldPath, 'READY'));
+      const heldRefsAfter = snapshotInventory(stateOversize).snapshots.find(s => s.sha === SHA_A)?.refs ?? 0;
+      assertTrue(heldReady && heldRefsAfter === 1 && existsSync(join(held.dir, 'source.txt')), `E1: expected held snapshot READY with 1 reference and readable tree, observed READY=${heldReady}, references=${heldRefsAfter}, tree=${existsSync(join(held.dir, 'source.txt'))}`);
+      const readyPresent = existsSync(join(poolDir, 'snap', SHA_HEAD, 'READY'));
+      assertTrue(readyPresent, `E1: expected previously ready head to remain READY, observed READY=${readyPresent}`);
+      const oversizePresent = existsSync(join(poolDir, 'snap', SHA_CUT));
+      assertTrue(!oversizePresent, `C1: expected oversized snapshot folder absent, observed present=${oversizePresent}`);
+      const oversizedRow = oversizedRows.find(r => r.snapshot_sha === SHA_CUT);
+      assertTrue(oversizedRow?.state === 'skipped' && oversizedRow.reason === 'disk-budget', `C1: expected oversized prewarm skipped/disk-budget, observed ${oversizedRow?.state ?? 'missing'}/${oversizedRow?.reason ?? 'none'}`);
+      const persisted = capsuleWorkspaceRows(stateOversize).find(r => r.id === oversizedRow.id);
+      assertTrue(persisted?.state === 'skipped' && persisted.reason === 'disk-budget', `U1: expected shipped reconcile ledger skipped/disk-budget, observed ${persisted?.state ?? 'missing'}/${persisted?.reason ?? 'none'}`);
+      const headRow = oversizedRows.find(r => r.snapshot_sha === SHA_HEAD);
+      assertTrue(headRow?.state === 'released' && headRow.reason === undefined, `E1: expected existing ready head released without skip, observed ${headRow?.state ?? 'missing'}/${headRow?.reason ?? 'none'}`);
+      await held.release();
 
       // 3. Crash mid-build leaves no READY and next build replaces leftover directory (Done-when 3)
       ctx.recorder.step('crash-recovery-and-atomic-ready');
@@ -272,7 +332,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       writeFileSync(join(partialDepsDir, 'crashed-dep'), 'half-built-deps');
       const poolCrash = createSnapshotPool(fakeSource(stateCrash), 'sim-recovery', stateCrash);
       const recovered = await poolCrash.acquireSnapshot(SHA_A);
-      assertTrue(!existsSync(join(recovered.dir, 'crashed-leftover')), 'next build must replace leftover directory from crashed build');
+      assertTrue(!existsSync(join(recovered.dir, 'crashed-leftover')), `E3: expected crash leftover=false after rebuild, observed ${existsSync(join(recovered.dir, 'crashed-leftover'))}`);
       assertTrue(!existsSync(join(partialDepsDir, 'crashed-dep')), 'next build must replace leftover deps dir lacking READY');
       assertTrue(existsSync(join(partialDepsDir, 'READY')), 'recovered deps dir must publish READY');
       assertTrue(existsSync(join(stateCrash, 'capsule-ws', 'snap', SHA_A, 'READY')), 'recovered build must publish READY atomically last');
@@ -292,9 +352,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           process.execPath, import.meta.path, tracedState, SHA_B, 'build'], { stdout: 'pipe', stderr: 'pipe' });
         assertTrue(await traced.exited !== 0, `C3: writer must be interrupted at ${point}`);
         const interruptedDir = join(tracedState, 'capsule-ws', 'snap', SHA_B);
-        assertTrue(existsSync(join(interruptedDir, 'tree', 'source.txt')) && !existsSync(join(interruptedDir, 'READY')) && !capsuleWorkspaceRows(tracedState).some(r => r.snapshot_sha === SHA_B && r.state === 'active'), `C3: ${point} interruption must not publish or lease a partial tree`);
+        assertTrue(existsSync(join(interruptedDir, 'tree', 'source.txt')) && !existsSync(join(interruptedDir, 'READY')) && !capsuleWorkspaceRows(tracedState).some(r => r.snapshot_sha === SHA_B && r.state === 'active'), `C3: ${point} interruption expected source=true READY=false active=false, observed source=${existsSync(join(interruptedDir, 'tree', 'source.txt'))} READY=${existsSync(join(interruptedDir, 'READY'))} active=${capsuleWorkspaceRows(tracedState).some(r => r.snapshot_sha === SHA_B && r.state === 'active')}`);
         if (point === 'rename') {
-          assertTrue((statSync(join(interruptedDir, 'tree', 'source.txt')).mode & 0o222) === 0 && readdirSync(interruptedDir).some(name => /^READY\.\d+\.tmp$/.test(name)), 'C3: READY publication must rename a temporary marker only after sealing the tree');
+          assertTrue((statSync(join(interruptedDir, 'tree', 'source.txt')).mode & 0o222) === 0 && readdirSync(interruptedDir).some(name => /^READY\.\d+\.tmp$/.test(name)), `C3: expected sealed=true and temporary marker=true at READY rename, observed sealed=${(statSync(join(interruptedDir, 'tree', 'source.txt')).mode & 0o222) === 0} and temporary marker=${readdirSync(interruptedDir).some(name => /^READY\.\d+\.tmp$/.test(name))}`);
         }
         const repaired = await tracedPool.acquireSnapshot(SHA_B);
         assertTrue(readFileSync(join(repaired.dir, 'source.txt'), 'utf8') === SHA_B && lineCount(join(tracedState, 'builds.log')) === 3, `C3: ${point} interrupted tree must be rebuilt`);
@@ -321,7 +381,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       writeFileSync(join(repoDir, 'source.txt'), 'dirty-uncommitted-checkout');
 
       const liveLease = await acquireLiveSnapshot(repoDir, 'HEAD', 'sim-live-capsule', stateLive, git);
-      assertTrue(readFileSync(join(liveLease.root, 'source.txt'), 'utf8') === 'committed-tree', 'live port must export pinned commit, not dirty checkout');
+      assertTrue(readFileSync(join(liveLease.root, 'source.txt'), 'utf8') === 'committed-tree', `U1: expected live pinned content=committed-tree, observed ${readFileSync(join(liveLease.root, 'source.txt'), 'utf8')}`);
       assertTrue((statSync(join(liveLease.root, 'source.txt')).mode & 0o222) === 0, 'live snapshot tree must be read-only');
       assertTrue(existsSync(join(liveLease.root, 'node_modules', 'local-sim-pkg', 'package.json')), 'live port must link frozen dependencies');
       assertTrue(snapshotInventory(stateLive).snapshots.find(s => s.sha === headSha)?.refs === 1, 'live lease must register 1 active ledger row');
@@ -333,7 +393,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const liveEight = await Promise.all(Array.from({ length: 8 }, (_, i) =>
         acquireLiveSnapshot(repoDir, headSha, `live-eight-${i}`, stateLiveEight)));
       const liveRows = capsuleWorkspaceRows(stateLiveEight).filter(r => r.verb === 'acquire' && r.state === 'active');
-      assertTrue(liveRows.length === 8 && liveRows.filter(r => r.snapshotHit === false).length === 1 && liveRows.filter(r => r.snapshotHit === true).length === 7 && new Set(liveEight.map(lease => lease.root)).size === 1 && liveEight.every(lease => readFileSync(join(lease.root, 'source.txt'), 'utf8') === 'committed-tree'), 'U1: eight live entry requests must share one actual build and eight ledger leases, not a shadow path');
+      assertTrue(liveRows.length === 8 && liveRows.filter(r => r.snapshotHit === false).length === 1 && liveRows.filter(r => r.snapshotHit === true).length === 7 && new Set(liveEight.map(lease => lease.root)).size === 1 && liveEight.every(lease => readFileSync(join(lease.root, 'source.txt'), 'utf8') === 'committed-tree'), `U1: expected 8 live rows, 1 build, 7 hits, 1 tree and committed content=true, observed rows=${liveRows.length} builds=${liveRows.filter(r => r.snapshotHit === false).length} hits=${liveRows.filter(r => r.snapshotHit === true).length} trees=${new Set(liveEight.map(lease => lease.root)).size} committed=${liveEight.every(lease => readFileSync(join(lease.root, 'source.txt'), 'utf8') === 'committed-tree')}`);
       await Promise.all(liveEight.map(lease => lease.release()));
 
       // Kill the actual live writer from its external tar process after export, before install/seal.
@@ -349,7 +409,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assertTrue(await liveChild.exited !== 0, 'U1: live writer must be preempted during build');
       assertTrue(existsSync(join(stateLiveCrash, 'capsule-ws', 'snap', headSha, 'tree', 'source.txt')) && !existsSync(join(stateLiveCrash, 'capsule-ws', 'snap', headSha, 'READY')) && capsuleWorkspaceRows(stateLiveCrash).every(r => r.state !== 'active'), 'U1: preempted live build must leave no READY or active lease');
       const liveRecovered = await acquireLiveSnapshot(repoDir, headSha, 'live-recovery', stateLiveCrash);
-      assertTrue(readFileSync(join(liveRecovered.root, 'source.txt'), 'utf8') === 'committed-tree' && capsuleWorkspaceRows(stateLiveCrash).some(r => r.owner === 'live-recovery' && r.snapshotHit === false && r.state === 'active'), 'U1: live entry must rebuild the interrupted tree, not serve a shadow result');
+      assertTrue(readFileSync(join(liveRecovered.root, 'source.txt'), 'utf8') === 'committed-tree' && capsuleWorkspaceRows(stateLiveCrash).some(r => r.owner === 'live-recovery' && r.snapshotHit === false && r.state === 'active'), `U1: expected recovered content=committed-tree and active rebuild=true, observed content=${readFileSync(join(liveRecovered.root, 'source.txt'), 'utf8')} active rebuild=${capsuleWorkspaceRows(stateLiveCrash).some(r => r.owner === 'live-recovery' && r.snapshotHit === false && r.state === 'active')}`);
       await liveRecovered.release();
 
       ctx.recorder.event('simkit.metric', {

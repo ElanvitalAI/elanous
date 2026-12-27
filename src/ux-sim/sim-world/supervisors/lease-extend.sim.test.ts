@@ -16,6 +16,7 @@ test('LEASE-EXTEND enforces limits and expires the VM at its extended deadline',
       world: 'ops', scenarioId: scene.id, engine: 'graph', seed: 1, universeRoot, recorder,
       random: () => 0.5,
       device: (id) => { throw new Error(`Unexpected device: ${id}`); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
     })).toEqual({ ok: true });
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });

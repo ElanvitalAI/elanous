@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-D52C0999DDAD6AF350C1-801-PROOF": {
+      "expect": "green",
+      "reason": "HEAL repairs the fixed host, remeasures each granted bundle and keeps unresolved disk gaps open.",
+      "greenSince": "2026-12-27 FAIL-STRUCT-D52C0999DDAD6AF350C1-801"
+    }
+  }
+}

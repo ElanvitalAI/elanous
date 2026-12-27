@@ -147,16 +147,11 @@ test('buildCapsuleDoorInvocation routes each ScaleWorkKind to its existing remot
     ]);
   }
 
-  // 4. generic (long work) -> `eln mission run --prompt <cell@head>` hand (mission run has no host option)
+  // A generic lease is not yet a contracted fleet goal: never launch it locally.
   const genericInv = buildCapsuleDoorInvocation(
     baseLease(makeItem({ id: 'G-1', kind: 'generic', cell: 'CELL-G1', pr: undefined })),
   );
-  expect(genericInv.ok).toBe(true);
-  if (genericInv.ok) {
-    expect(genericInv.invocation.door).toBe('mission-hand');
-    expect(genericInv.invocation.command).toBe('eln');
-    expect(genericInv.invocation.args).toEqual(['mission', 'run', '--prompt', 'CELL-G1@abcdef012345', '--output-format', 'json']);
-  }
+  expect(genericInv).toEqual({ ok: false, reason: 'generic cell dispatch requires a contracted fleet goal' });
 });
 
 test('guardian LLM supply plan refuses GLM/unhealthy lanes and invalid hosts fail-closed', () => {
@@ -334,7 +329,7 @@ test('E4 burst proof (doneCriterion): >= 2 concurrent remote capsules execute & 
       makeItem({ id: 'B-3', kind: 'e4-run', cell: 'CELL-B3', pr: 42503 }),
       makeItem({ id: 'B-4', kind: 'security-review', cell: 'CELL-B4', pr: 42504, lane: 'reviewer-half-a' }),
       makeItem({ id: 'B-5', kind: 'security-review', cell: 'CELL-B5', pr: 42505, lane: 'reviewer-half-b' }),
-      makeItem({ id: 'B-6', kind: 'generic', cell: 'CELL-B6', pr: undefined }),
+      makeItem({ id: 'B-6', kind: 'judge-candidate', cell: 'CELL-B6', pr: 42506 }),
     ];
 
     const invocations: CapsuleDoorInvocation[] = [];
@@ -418,7 +413,7 @@ test('E4 burst proof (doneCriterion): >= 2 concurrent remote capsules execute & 
     // Every shard signed exactly once (0 double-signs) and spread across both remote hosts.
     expect([...signedShards.values()]).toEqual([1, 1, 1, 1, 1, 1]);
     expect(new Set(invocations.map((i) => i.host))).toEqual(new Set(['sim-host-a', 'sim-host-b']));
-    expect(new Set(invocations.map((i) => i.door))).toEqual(new Set(['land-graph-pregate', 'self-review-remote', 'mission-hand']));
+    expect(new Set(invocations.map((i) => i.door))).toEqual(new Set(['land-graph-pregate', 'self-review-remote']));
 
     // Durable receipts and signed-capsules ledger written on disk.
     const receipts = readCapsuleReceipts(ledgerPath);

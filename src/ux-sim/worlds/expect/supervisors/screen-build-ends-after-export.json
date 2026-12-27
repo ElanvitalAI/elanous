@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCREEN-BUILD-ENDS-AFTER-EXPORT": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A hung post-export build is bounded to two minutes and retried once; partial exports are discarded, installed commit provenance is preserved, and a second timeout leaves the old screens installed with an owner-visible reason."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-OPS-VALUES-MONEY-KEYS": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial evidence: existing money ledger checks and YAML money move rejection even with an exception. Remote snapshot consumption is not verified."
+    }
+  }
+}

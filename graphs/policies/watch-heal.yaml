@@ -18,7 +18,8 @@ lead: OP
 fallback_owner: RUN-DOCTOR
 heal_tick: loop-agents/heal/last-tick.json
 recipes:
-  Organ tick stale: { owner: GUARDIAN, actions: [restart-tick, hand-duty-to-deputy] }
+  # `wake-writer` = the loop that writes the late file. On 12-23 this was 14 of 44 stops and WATCH had no step of its own for any of them.
+  Organ tick stale: { owner: GUARDIAN, actions: [wake-writer, owner-repair] }
   PR triage does not finish: { owner: RECOVERY, actions: ['wake:pr-triage', owner-repair] }
   Loop windows folded: { owner: GUARDIAN, actions: ['value:tick-spawn.yaml#max_children:8:2h', owner-repair] }
   Main RED: { owner: RUN-DOCTOR, actions: ['wake:train-manager-agent', owner-repair] }
@@ -36,7 +37,7 @@ recipes:
   Fleet placement below target: { owner: HEAL, actions: ['wake:fleet-refill', recovery] }
   Fleet wave paused: { owner: RUN-DOCTOR, actions: ['wake:fleet-conductor', owner-repair] }
   Main log unreadable: { owner: RUN-DOCTOR, actions: ['wake:fleet-conductor', owner-repair] }
-  Fleet canary below target: { owner: RUN-DOCTOR, actions: ['wake:run-doctor-agent', owner-repair] }
+  Fleet canary below target: { owner: RUN-DOCTOR, actions: [recovery, owner-repair] }
   Landing freeze unreadable: { owner: RUN-DOCTOR, actions: ['wake:train-manager-agent', owner-repair] }
   Batch requeue: { owner: TRAIN-MANAGER, actions: ['wake:train-manager-agent', owner-repair] }
   Receipt regate spike: { owner: GATE-DESK, actions: ['wake:pregate-receipt-collect', owner-repair] }

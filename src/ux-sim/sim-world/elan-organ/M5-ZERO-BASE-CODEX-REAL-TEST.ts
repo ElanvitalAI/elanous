@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { loadCanaryPolicy, readDailyCanary, runDailyCanary } from '../../../kit/elan-canary/daily.js';
@@ -43,6 +43,9 @@ function verifyRealRunReceipt(ctx: SimWorldScenarioContext) {
   });
   const valid = { source: 'real', runs: [makeRun('mac', 'fixture-mac'), makeRun('windows', policy.windowsMachine)] };
   assert.deepEqual(validateRealRunReceipt(valid, target), []);
+  const recordingPaths = valid.runs.map(run => join(REPO_ROOT, run.recording));
+  assert.deepEqual(recordingPaths.map(path => existsSync(path)), [false, false],
+    `validator fixture must not masquerade as checked-in machine recordings: ${recordingPaths.join(', ')}`);
 
   const synthetic = { ...valid, source: 'synthetic' };
   assert.ok(validateRealRunReceipt(synthetic, target).length > 0);
@@ -59,7 +62,15 @@ function verifyRealRunReceipt(ctx: SimWorldScenarioContext) {
   unresolvedBlocker.runs[1]!.defects[0]!.blocking = true;
   assert.ok(validateRealRunReceipt(unresolvedBlocker, target).length > 0);
 
-  ctx.recorder.event('m5.zero-base.receipt', { ok: true, stages: policy.stages.length });
+  // This scene validates the receipt contract only. The fixture is deliberately not evidence of a
+  // real-machine run: a real receipt must be supplied by the required machines and recordings.
+  const evidencePath = join(REPO_ROOT, 'evidence/zero-base-codex-real-test.json');
+  assert.equal(existsSync(evidencePath), false, `real-machine evidence must not be checked in: ${evidencePath}`);
+  ctx.recorder.event('m5.zero-base.receipt', {
+    ok: true,
+    stages: policy.stages.length,
+    contract: 'synthetic receipt validator; real-machine evidence required outside the scene',
+  });
 }
 
 async function verifyHintFreeCanary(ctx: SimWorldScenarioContext) {
@@ -69,6 +80,12 @@ async function verifyHintFreeCanary(ctx: SimWorldScenarioContext) {
   if (!compiled) throw new Error('Mission template did not compile');
   const policy = loadCanaryPolicy();
   const root = join(ctx.universeRoot, 'canary');
+  const repo = join(ctx.universeRoot, 'canary-repo');
+  mkdirSync(repo, { recursive: true });
+  for (const args of [['init', '-q'], ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture']]) {
+    const r = Bun.spawnSync(['git', '-C', repo, ...args], { stdout: 'pipe', stderr: 'pipe' });
+    if (r.exitCode !== 0) throw new Error(new TextDecoder().decode(r.stderr));
+  }
   let day = 1;
   const open: typeof openTemplateElan = async (template, req) => {
     if (template !== policy.template || Object.keys(req).sort().join(',') !== 'doneWhen,goal,owner') {
@@ -128,14 +145,15 @@ async function verifyHintFreeCanary(ctx: SimWorldScenarioContext) {
     return { handle, close: () => store.close() };
   };
   const now = () => new Date(`2026-12-${String(day).padStart(2, '0')}T23:59:59Z`);
-  const clean = await runDailyCanary({ stateRoot: root, open, now });
+  const clean = await runDailyCanary({ stateRoot: root, open, now, repo: () => repo });
   assert.equal(clean.status, 'done');
+  assert.equal(clean.mode, 'live', 'expected live canary mode, observed shadow or missing mode');
   assert.equal(clean.completionRate, 1);
   assert.equal(clean.hints, 0);
   assert.equal(clean.hintFreeCompletionRate, 1);
 
   day = 2;
-  const hinted = await runDailyCanary({ stateRoot: root, open, now });
+  const hinted = await runDailyCanary({ stateRoot: root, open, now, repo: () => repo });
   assert.equal(hinted.status, 'done');
   assert.equal(hinted.completionRate, 1);
   assert.ok((hinted.hints ?? 0) > 0);
@@ -145,6 +163,7 @@ async function verifyHintFreeCanary(ctx: SimWorldScenarioContext) {
   const missingHints = await runDailyCanary({
     stateRoot: root,
     now,
+    repo: () => repo,
     open: async (...args) => {
       const opened = await open(...args);
       if ('refused' in opened) return opened;

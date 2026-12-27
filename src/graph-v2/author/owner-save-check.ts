@@ -2,6 +2,7 @@
 // An allow list (graphs/policies/weave-owner-save.yaml), so a word nobody thought of is refused, not stored.
 import { parse as parseYaml } from 'yaml';
 import policy from '../../../graphs/policies/weave-owner-save.yaml';
+import { openPart } from '../../graph-runner/open-part-list.js';
 import { DEFAULT_APPLY_CHECKS, type ApplyCheck, type ApplyIssue } from './apply-history.js';
 
 const CHECK = 'owner-words';
@@ -34,7 +35,7 @@ export function ownerSaveIssues(yaml: string): readonly ApplyIssue[] {
     const { type, call, requires, uses } = node;
     if (type === undefined && call === undefined) refuse(`${path}.type`, 'The step has no type.');
     if (type !== undefined && (typeof type !== 'string' || !policy.node_types.includes(type))) refuse(`${path}.type`, `The step type «${String(type)}» cannot be saved from this window.`);
-    if (call !== undefined && (typeof call !== 'string' || !policy.call_verbs.includes(/^verb-([a-z]+)@[\^~]?\d[\d.]*$/.exec(call)?.[1] ?? ''))) refuse(`${path}.call`, `The call «${String(call)}» cannot be saved from this window.`);
+    if (call !== undefined && (typeof call !== 'string' || !openPart(/^([a-z][a-z-]*)@[\^~]?\d[\d.]*$/.exec(call)?.[1] ?? '', true))) refuse(`${path}.call`, `The call «${String(call)}» cannot be saved from this window.`);
     if (requires !== undefined && (typeof requires !== 'string' || !policy.requires.includes(requires))) refuse(`${path}.requires`, `The handler «${String(requires)}» cannot be saved from this window.`);
     if (uses !== undefined && (!Array.isArray(uses) || uses.some(item => !policy.uses.includes(String(item))))) refuse(`${path}.uses`, 'This tool cannot be saved from this window.');
   }

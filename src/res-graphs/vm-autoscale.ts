@@ -356,6 +356,7 @@ export function kitJevAsk(site: string, deps: JevDecideDeps = {}): JevAsk {
 // ── graph nodes ─────────────────────────────────────────────────────────────────────────────────────────────────────
 type ActResult = { status: number | null; stdout: string; stderr: string };
 export interface AutoscaleDeps {
+  restartBridge?(host: string): { allowed: boolean; bridge?: import('./supply-value.js').Bridge; why?: string };
   now: Date;
   root: string;
   seatState: string;
@@ -494,6 +495,13 @@ export function nodeAct(d: AutoscaleDeps): Out {
   if (d.policy.protect.includes(dec.host)) return { outcome: 'fail', why: `${dec.host} protected (refused at act too)` };
   if (dec.choice === 'start' && costOrder(d.stateRoot,d.now)?.usable?.pregate.length)
     return { outcome:'fail', why:'Idle paid gate capacity' };
+  const bridgeCheck = dec.choice === 'start' ? d.restartBridge?.(dec.host) : undefined;
+  if (dec.choice === 'start' && bridgeCheck && !bridgeCheck.allowed) {
+    const why = bridgeCheck.why ?? 'Missing active HEAL bridge';
+    event(d, { kind: 'supply', tier: 'hold', host: dec.host, why });
+    return { outcome: 'fail', why };
+  }
+  const bridge = bridgeCheck?.bridge;
   if (dec.choice === 'start') {
     // A decision can outlive its local queue, evidence or remaining budget while Jev runs.
     if (nodeFacts(d).outcome !== 'ok') return { outcome: 'fail', why: 'Start observations expired' };
@@ -509,7 +517,7 @@ export function nodeAct(d: AutoscaleDeps): Out {
     if (!check?.candidates.some(c => c.action === 'start' && c.host === dec.host && c.allowed))
       return { outcome: 'fail', why: 'Fixed start no longer eligible' };
   }
-  const would = { action: dec.choice, host: dec.host, confidence: dec.confidence, decidedBy: dec.decidedBy, why: dec.why };
+  const would = { bridge, action: dec.choice, host: dec.host, confidence: dec.confidence, decidedBy: dec.decidedBy, why: dec.why };
   // Live by default (대표 11-25 · 12-04 01:30 «그림자 모드 만들지 말라»): safety = the guards ⊕ the budget ⊕ cloud-vm.sh's own refusals
   // ⊕ a one-line revert PR — not a mode switch.
   const r = d.actuate(dec.choice, dec.host, `vm-autoscale ${dec.decidedBy} ${dec.confidence ?? '-'}`);
@@ -562,6 +570,22 @@ export function liveDeps(ctx: NodeContext): AutoscaleDeps {
   const timeouts: Record<string, number> = { start: 900_000, stop: 900_000, state: 120_000, map: 10_000, 'stop-guard': 30_000 }; // 출처: cloud-vm.sh waits ≤ 600–900 s per start/stop
   return {
     now: new Date(), root, seatState, stateRoot, policy,
+    restartBridge(host) {
+      const spot = require('./spot-workers.js') as typeof import('./spot-workers.js');
+      const d = spot.liveDeps(ctx);
+      const fleet = spot.loadFleet(root);
+      const b = fleet.workers.find(w => w.host === host && !w.endedAt)?.bridge;
+      if (!b) return { allowed: true };
+      const { supply, refuseFixed, recordSupply } = require('./supply-value.js') as typeof import('./supply-value.js');
+      const others = { ...fleet, workers: fleet.workers.filter(w => w.host !== host) };
+      const decision = supply(d, others, b.role ?? 'gate', true, host);
+      const allowed = Date.parse(b.expiry) > +d.now && !decision.deny && decision.bridge?.host === b.host && decision.bridge.eta === b.eta;
+      recordSupply(d, { ...decision, bridge: b }, { restart: host }, allowed ? 'fixed' : 'hold',
+        allowed ? 'Resume active bridge' : decision.deny || 'Missing current bridge', host);
+      if (allowed) return { allowed: true, bridge: b };
+      refuseFixed(d, 'Restart requires a current HEAL bridge for ' + host);
+      return { allowed: false, why: 'Missing active HEAL bridge' };
+    },
     actuate: (step, host, tag) => {
       const act = process.env.ELANOUS_RES_ACTUATOR || DEFAULT_ACTUATOR;
       const r = spawnSync(act, [step, host, tag], { encoding: 'utf8', timeout: timeouts[step] ?? 600_000 });
@@ -572,7 +596,7 @@ export function liveDeps(ctx: NodeContext): AutoscaleDeps {
       const evidence = fixedEvidence(stateRoot, new Date());
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { resourceFacts } = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
-      return resourceFacts().hosts.map(h => ({ host: h.host, justification: evidence.get(h.host), ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, hq: h.hq,
+      return resourceFacts({ allowFallback: false }).hosts.map(h => ({ host: h.host, justification: evidence.get(h.host), ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, hq: h.hq,
         healthy: h.health === 'healthy', gate: (h.roles as readonly string[]).includes('gate'), preemptible: h.preemptible,
         startable: (h.roles as readonly string[]).includes(policy.startRole) && h.paid && h.paidApproved && !h.preemptible && !h.hq }));
     },

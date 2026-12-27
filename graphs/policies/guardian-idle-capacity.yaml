@@ -11,3 +11,17 @@ overloaded_ratio: 1
 placement_penalty: 10
 owners: { test-run: GATE, cheap-check: GATE, pregate: GATE, review: REVIEW-LOOP }
 purposes: { test-run: test-run, cheap-check: cheap-check, pregate: pregate, review: review }
+# Whole-fleet role review; no single observation can establish a two-hour idle window.
+# GUARDIAN-REVIEWS-EVERY-MACHINE-2H (src/guardian/machine-review.ts) — the guardian reviews the role of every machine.
+# Source: CEO 12-27 01:37 «about every two hours».
+review_every_min: 120
+# Source: the pulse writes one sample per machine every 5 to 10 min (12-23 measured 8.5 to 10); a longer hole means the window is unmeasured.
+review_sample_gap_max_min: 15
+# Source: gate desk 12-26, a check launched within about 2 min of its submit on a free host; 5 min more than before the role was added = «checks slower».
+review_check_wait_rise_max_min: 5
+# Source: three review windows — an undone role is not tried again the same working shift.
+hold_after_undo_min: 360
+# Source: 12-27 the gate desk wrote about 0.2 MB of events a minute (24 MB in a window); the review reads this much of each event file's end, never the whole file (835 MB).
+review_events_tail_mb: 48
+# Source: one working day — an idle machine a person has not decided on is carded once a day, not every window.
+review_card_every_min: 1440

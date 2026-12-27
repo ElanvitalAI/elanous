@@ -5,8 +5,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, readLedger, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { oldBodyUnconfirmed } from '../../../kit/fleet-conductor/body-lease.js';
+import { refillLoop } from '../../../kit/fleet-conductor/refill.js';
 import { leaseJudge } from '../../../worker/body-lease.js';
-import type { SimWorldScenario } from '../types.js';
+import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 type Edge = 'hq-out-35' | 'wakes-at-40' | 'hq-back' | 'old-build' | 'machine-gone' | 'renewed' | 'left-but-working';
 const MIN = 60_000, HQ_T0 = Date.parse('2026-12-22T00:00:00.000Z'), BODY_T0 = HQ_T0 + 7 * 60 * MIN;
@@ -55,8 +57,35 @@ const CASES: Record<Edge, { title: string; want: ReturnType<typeof leaseScene> }
   'old-build': { title: 'A body whose build does not read the mark: its goal waits 180 minutes', want: { stoppedAt: null, movedAt: 190, bothAlive: false, attempts: 0, waited: true, state: 'verified' } },
   'machine-gone': { title: 'The cloud says the machine is going away: the goal moves without the wait', want: { stoppedAt: null, movedAt: 20, bothAlive: false, attempts: 0, waited: false, state: 'verified' } },
 };
-export const simWorldScenarios: readonly SimWorldScenario[] = (Object.keys(CASES) as Edge[]).map(edge => ({ id: `BODY-LEASE-${edge.toUpperCase()}`, title: CASES[edge].title,
-  async run(ctx) {
+/** 12-23 18:40: the last full round renewed the marks 35 minutes ago and holds the turn, so nobody else may write the ledger. */
+export async function slowRoundScene(root: string) {
+  const dir = join(root, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
+  const loaded = loadFleetConductorPolicy(), t0 = Date.now(), at = new Date(t0 - 70 * MIN).toISOString(), last = new Date(t0 - 35 * MIN).toISOString();
+  const row = (id: string, host: string) => ({ id, host, goals: [], at, state: 'placed', account: null, executionPath: 'subagent', lease: { at: last, obeys: true } });
+  const ledger = JSON.stringify({ pregates: {}, goals: {}, batches: { b: row('b', 'answers'), c: row('c', 'silent') } });
+  writeFileSync(join(dir, 'ledger.json'), ledger);
+  const marks: Record<string, number> = { answers: t0 - 29 * MIN, silent: t0 - 29 * MIN };
+  const ports = { hosts: () => [], endedBatches: async () => [],
+    renewLeasesAhead: async (host: string, ids: readonly string[], text: string) => { if (host === 'silent') return null; if (Number(text.split(' ')[0]) === loaded.placement.bodyLease.stopMin) marks[host] = Date.now(); return new Map(ids.map(id => [id, true])); } } as unknown as ConductorPorts;
+  const d = (min = 0) => ({ dir, runId: 'refill', now: new Date(t0 + min * MIN), policy: loaded, ports });
+  let passes = 0;
+  const loop = await refillLoop(() => d(), { ...loaded.refill, loopSec: 0.3, everySec: 0.05, roomSec: 0 }, async () => { passes++; return { outcome: 'busy' }; });
+  const lost = (host: string, min: number) => leaseJudge(() => ({ text: String(loaded.placement.bodyLease.stopMin), writtenAt: marks[host]! }), () => t0 + min * MIN)().lost;
+  const batches = readLedger({ dir }).batches, waits = (id: string, min: number) => oldBodyUnconfirmed(d(min), batches[id]!) !== null;
+  return { renewed: loop.renewed, busy: passes > 0, ledgerKept: readFileSync(join(dir, 'ledger.json'), 'utf8') === ledger,
+    // five minutes on: the renewed body works, the silent one has stopped by itself
+    working: !lost('answers', 5), silentStopped: lost('silent', 5),
+    // eleven minutes on, 46 after the round's renewal: a second body may start only for the silent host
+    secondBody: { answers: !waits('b', 11), silent: !waits('c', 11) }, afterSilence: !waits('b', 46) };
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [...(Object.keys(CASES) as Edge[]).map(edge => ({ id: `BODY-LEASE-${edge.toUpperCase()}`, title: CASES[edge].title,
+  async run(ctx: SimWorldScenarioContext) {
     const r = leaseScene(ctx.universeRoot, edge), want = CASES[edge].want;
     return JSON.stringify(r) === JSON.stringify(want) ? { ok: true as const } : { ok: false as const, reason: 'two bodies could hold one goal', diff: JSON.stringify({ r, want }) };
-  } }));
+  } })), {
+  id: 'BODY-LEASE-SLOW-ROUND', title: 'A full round holds the turn past 30 minutes: the refill loop renews the bodies, the ledger is not touched, and only a silent host loses its goal',
+  async run(ctx) {
+    const r = await slowRoundScene(ctx.universeRoot), want: typeof r = { renewed: 1, busy: true, ledgerKept: true, working: true, silentStopped: true, secondBody: { answers: false, silent: true }, afterSilence: true };
+    return JSON.stringify(r) === JSON.stringify(want) ? { ok: true as const } : { ok: false as const, reason: 'a healthy body stops, or two bodies could hold one goal', diff: JSON.stringify({ r, want }) };
+  } }];

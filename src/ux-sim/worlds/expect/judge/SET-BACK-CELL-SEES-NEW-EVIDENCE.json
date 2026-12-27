@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SET-BACK-CELL-SEES-NEW-EVIDENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A cell that was set back is judged again when its pull request head or receipt changes, and stays back while nothing changed"
+    }
+  }
+}

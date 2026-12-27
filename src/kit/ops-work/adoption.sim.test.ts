@@ -21,7 +21,10 @@ const full = {
 };
 const cell = (over: Record<string, unknown> = {}) => ({ id: 'DIRECT-LAND-ADOPT', title: '직권 착지 스크립트 → 그래프', status: 'yellow', doneCriterion: '호출처 전환', evidence: 'pr:1\neffect-after: STOP 이름 비율 100%', contract: full, ...over });
 const obs = (over: Partial<AdoptionObserved> = {}): AdoptionObserved => ({ at: '2026-12-10T20:00:00Z', graphId: 'direct-land', file: 'graphs/ops/direct-land.yaml', owner: 'TRAIN-MANAGER',
-  windowH: 24, runs: 12, okRuns: 11, ledgerRuns: 12, ledgerRows: 12, legacyCalls: 0, legacySources: [], registered: false, lastRunAt: '2026-12-10T19:00:00Z', ...over });
+  windowH: 24, runs: 12, okRuns: 11, ledgerRuns: 12, ledgerRows: 12, legacyCalls: 0, legacySources: [], registered: true, lastRunAt: '2026-12-10T19:00:00Z', ...over });
+
+const directCell = cell;
+const directObs = obs;
 
 describe('c) conversion-cell door (judge before baseline)', () => {
   test('scene: a conversion cell with a «graph exists» contract only is refused — the four stages are named', () => {
@@ -69,6 +72,16 @@ describe('c) conversion-cell door (judge before baseline)', () => {
     expect(adoptionCellGate(cell(), () => obs({ legacyCalls: 3, legacySources: ['process:op-direct-land-v2.sh'] }), policy, NOW).need).toBe('missing');
     expect(adoptionCellGate(cell(), () => obs({ at: '2026-12-08T00:00:00Z' }), policy, NOW).need).toBe('missing');
     expect(adoptionCellGate(cell(), () => null, policy, NOW).need).toBe('missing');
+  });
+  test('a directly invoked graph with valid evidence does not require trigger registration', () => {
+    expect(adoptionCellGate(cell(), () => obs({ registered: false }), policy, NOW).need).toBe('met');
+  });
+  test('an unregistered graph cannot complete adoption', () => {
+    const cell = () => directCell({ contract: { ...full, adoption: { ...full.adoption, graph: 'graphs/ops/res-patrol.yaml' } } });
+    const obs = (over: Partial<AdoptionObserved>) => directObs({ ...over, graphId: 'res-patrol', file: 'graphs/ops/res-patrol.yaml' });
+    expect(adoptionCellGate(cell(), () => obs({ registered: false }), policy, NOW).need).toBe('missing');
+    expect(adoptionCellGate(cell(), () => obs({ registered: true }), policy, NOW).need).toBe('met');
+    expect(adoptionCellGate(cell(), () => obs({ registered: undefined }), policy, NOW).need).toBe('missing');
   });
   test('no effect-after line → refused · all present → met with the numbers', () => {
     expect(adoptionCellGate(cell({ evidence: 'pr:1' }), () => obs(), policy, NOW).need).toBe('missing');

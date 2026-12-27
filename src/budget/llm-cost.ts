@@ -5,7 +5,8 @@ import { asRecord } from '../primitives/guards.js';
 // dollars, or says it cannot — it does not invent a number, and it does
 // not treat "unknown" as 0.
 
-import { findClaudeModel } from '../anthropic/models.js';
+import { CLAUDE_MODELS, findClaudeModel } from '../anthropic/models.js';
+import { BEDROCK_MODELS } from '../llm/bedrock.js';
 import { findCodexModel } from '../codex/models.js';
 import { findGeminiModel } from '../gemini/models.js';
 import { findGrokModel } from '../grok/models.js';
@@ -30,6 +31,8 @@ export interface LlmPricingUsd {
  *  ⛔ BEDROCK-COST-LEDGER(0.2.38) — mantle-openai 비-Anthropic id 는 «다른 표»
  *  (`BEDROCK_NON_ANTHROPIC_PRICING_USD`)로 분리했다. 이 객체는 Claude 5.5 착지분 그대로다(보존 계약). */
 export const BEDROCK_PRICING_USD: Readonly<Record<string, LlmPricingUsd>> = {
+  // A newer Claude model on the global profile costs what the maker asks: its row is in graphs/policies/llm/catalog.yaml.
+  ...Object.fromEntries(CLAUDE_MODELS.flatMap((m) => m.pricingUsd && BEDROCK_MODELS.some((b) => b.canonical === m.id && b.route === 'runtime') ? [[m.id, m.pricingUsd]] : [])),
   'claude-haiku-5-5': { inputPerM: 0.1, outputPerM: 0.5, cacheWritePerM: 0.125, cacheReadPerM: 0.01 },
   'claude-sonnet-5-5': { inputPerM: 2, outputPerM: 10, cacheWritePerM: 2.5, cacheReadPerM: 0.1 },
   'claude-opus-5-5': { inputPerM: 4, outputPerM: 20, cacheWritePerM: 5, cacheReadPerM: 0.2 },

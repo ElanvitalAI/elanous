@@ -15,6 +15,7 @@ import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import { createWorkerFleet, loadWorkerFleetPolicy } from './fleet.js';
 import { elanWorkdirFactsFromWorld, resolveElanWorkdirContract, validateElanWorkdirContract } from './workdir-contract.js';
 import { facts, POLICY, tmp, TREE } from './workdir-contract.sim.fixtures.js';
+import { oldFormText } from '../graph-v2/graph-document.js';
 
 test('W7 the task Elan validates the contract at wake, hands it to every organ, records it in the envelope', async () => {
   const lint = lintAgentDir(join(TREE, 'graphs', 'loop-agents', '_templates', 'land-repair-task'), { triggersDir: join(TREE, 'graphs', 'triggers') });
@@ -66,7 +67,7 @@ test('W7c plain user folder (no repo anywhere): a document Elan with work organs
   for (const f of ['agent.yaml', 'pack.yaml', 'workflow.yaml', 'soul.md', 'knowhow.md']) {
     if (!existsSync(join(src, f))) continue;
     const text = readFileSync(join(src, f), 'utf8');
-    writeFileSync(join(docDir, f), f === 'pack.yaml' ? text.replace(/^needs: \[repo\]\n/m, '') : text);
+    writeFileSync(join(docDir, f), f === 'pack.yaml' ? text.replace(/^needs: \[repo\]\n/m, '') : f === 'workflow.yaml' ? oldFormText(text, join(src, f)) : text);
   }
   const doc = lintAgentDir(docDir, { triggersDir: join(TREE, 'graphs', 'triggers') });
   expect(doc.ok).toBe(true);

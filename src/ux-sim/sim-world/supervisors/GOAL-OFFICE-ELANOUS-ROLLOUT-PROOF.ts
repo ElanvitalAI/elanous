@@ -1,32 +1,28 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, realpathSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { runOfficeRollout, rolloutPolicy, type RolloutPorts } from '../../../platform/office-rollout.js';
 import type { SimWorldScenario } from '../types.js';
 
-/** Scene storage must sit outside any checkout (the rollout refuses a `.git` above it), so skip a temp base that has one. */
-function outsideGitTmp(): string {
-  for (const base of [tmpdir(), '/var/tmp', homedir()]) {
-    let inGit = false;
-    for (let d = realpathSync(base); ; d = dirname(d)) { if (existsSync(join(d, '.git'))) { inGit = true; break; } if (dirname(d) === d) break; }
-    if (!inGit) return base;
-  }
-  return tmpdir();
-}
-
-export const cases = ['mixed', 'screen-mismatch', 'concurrent', 'receipt-empty', 'shipped-ports'] as const;
-export async function exerciseOfficeRollout(mode: typeof cases[number]) {
-  const root = mkdtempSync(join(outsideGitTmp(), 'office-rollout-scene-'));
+export function rolloutFixture(count: number) {
+  const root = mkdtempSync(join(tmpdir(), 'office-rollout-scene-'));
   const dir = join(root, 'office-rollout');
   mkdirSync(dir);
-  const targets = Array.from({ length: 4 }, (_, i) => ({ id: `synthetic-${i}`, host: `synthetic-${i}.invalid` }));
-  const plan = { version: '1.2.3', publisher: 'Synthetic publisher', configurationName: 'SyntheticEndpoint', targets: mode === 'receipt-empty' ? [] : targets };
+  const targets = Array.from({ length: count }, (_, i) => ({ id: `synthetic-${i}`, host: `synthetic-${i}.invalid` }));
+  const plan = { version: '1.2.3', publisher: 'Synthetic publisher', configurationName: 'SyntheticEndpoint', targets };
   writeFileSync(join(dir, 'targets.json'), JSON.stringify(plan));
+  const artifact: RolloutPorts['artifact'] = async version => ({ url: 'https://feed.invalid/setup.exe', sha512: 'synthetic', version });
+  return { root, dir, targets, plan, artifact };
+}
+
+export const cases = ['mixed', 'screen-mismatch', 'concurrent', 'empty-targets', 'rerun-preserves-receipt', 'save-failure-drains-workers', 'shipped-ports'] as const;
+export async function exerciseOfficeRollout(mode: typeof cases[number]) {
+  const { root, dir, targets, plan, artifact } = rolloutFixture(mode === 'empty-targets' ? 0 : mode === 'save-failure-drains-workers' ? 2 : 4);
   let active = 0, peak = 0, healed = false;
   const calls: string[] = [];
   const ports: RolloutPorts = {
-    artifact: async version => ({ url: 'https://feed.invalid/setup.exe', sha512: 'synthetic', version }),
+    artifact,
     install: async target => {
       calls.push(target.id); active++; peak = Math.max(peak, active);
       await Promise.resolve(); active--;
@@ -63,7 +59,7 @@ export async function exerciseOfficeRollout(mode: typeof cases[number]) {
       assert.ok(sent.every(s => s.artifact.sha512 === sha512 && s.artifact.url === from && s.publisher === plan.publisher));
       return;
     }
-    if (mode === 'receipt-empty') {
+    if (mode === 'empty-targets') {
       await assert.rejects(runOfficeRollout({ root, ports }), /Invalid rollout input/);
       assert.equal(calls.length, 0);
       assert.equal(existsSync(join(dir, 'active')), false);
@@ -80,6 +76,48 @@ export async function exerciseOfficeRollout(mode: typeof cases[number]) {
       try { await assert.rejects(runOfficeRollout({ root, ports }), /Rollout active/); }
       finally { release(); await first; }
       assert.equal(calls.length, targets.length);
+      return;
+    }
+    if (mode === 'rerun-preserves-receipt') {
+      await runOfficeRollout({ root, ports });
+      const savedBefore = readFileSync(join(dir, 'receipt.json'), 'utf8');
+      calls.length = 0;
+      await assert.rejects(runOfficeRollout({ root, ports }), /Existing rollout receipt found/);
+      assert.equal(readFileSync(join(dir, 'receipt.json'), 'utf8'), savedBefore);
+      assert.equal(calls.length, 0);
+      assert.equal(existsSync(join(dir, 'active')), false);
+      return;
+    }
+    if (mode === 'save-failure-drains-workers') {
+      let releasePeer!: () => void, peerEntered!: () => void;
+      const peerGate = new Promise<void>(r => { releasePeer = r; });
+      const peerReady = new Promise<void>(r => { peerEntered = r; });
+      const failPorts: RolloutPorts = {
+        artifact,
+        install: async target => {
+          calls.push(target.id);
+          if (target.id === targets[0]!.id) {
+            await peerReady;
+            mkdirSync(join(dir, 'receipt.json.tmp'), { recursive: true });
+            return { status: 'installed', reason: 'installed' };
+          }
+          peerEntered();
+          await peerGate;
+          return { status: 'installed', reason: 'installed' };
+        },
+        screen: async () => ({ opened: true, version: plan.version }),
+      };
+      const first = runOfficeRollout({ root, ports: failPorts });
+      await peerReady;
+      await new Promise(r => setTimeout(r, 20));
+      try {
+        await assert.rejects(runOfficeRollout({ root, ports }), /Rollout active/);
+      } finally {
+        releasePeer();
+        await assert.rejects(first);
+      }
+      assert.equal(existsSync(join(dir, 'active')), false);
+      assert.deepEqual(calls.sort(), targets.map(t => t.id).sort());
       return;
     }
     const receipt = await runOfficeRollout({ root, ports });

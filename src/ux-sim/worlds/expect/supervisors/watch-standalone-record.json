@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WATCH-STANDALONE-RECORD": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "WATCH-STANDALONE-RECORD: standalone 60-minute Watch recording, queued iPhone handoff, low-battery/storage clean stop, and synthetic voice STT handoff."
+    }
+  }
+}

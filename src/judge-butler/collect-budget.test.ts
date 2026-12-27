@@ -66,10 +66,19 @@ describe('JUDGE-COLLECT-BUDGET', () => {
     const r1: number[] = [];
     const f1 = collectPrFacts(PRS, deps(dir, clock, r1, { hardBudgetMs: 100_000 }));
     expect(r1).toEqual([101, 102]);
+    expect(f1.has(102)).toBe(false); // the deadline interrupted this PR before its facts were complete
     expect(f1.has(103)).toBe(false);
     const r2: number[] = [];
-    collectPrFacts(PRS, deps(dir, clock, r2, { hardBudgetMs: 100_000 }));
-    expect(r2).toEqual([103, 104]); // never-read first
+    const f2 = collectPrFacts(PRS, deps(dir, clock, r2, { hardBudgetMs: 100_000 }));
+    expect(r2).toEqual([102, 103]); // incomplete and never-read PRs precede completed facts
+    expect(f2.has(102)).toBe(true);
+    expect(f2.has(103)).toBe(false);
+    expect(f2.has(104)).toBe(false);
+    const r3: number[] = [];
+    const f3 = collectPrFacts(PRS, deps(dir, clock, r3, { hardBudgetMs: 100_000 }));
+    expect(r3).toEqual([103, 104]);
+    expect(f3.has(103)).toBe(true);
+    expect(f3.has(104)).toBe(false);
   }, 60_000);
 
   test('no budget = every PR read (the fresh read before a sign)', () => {

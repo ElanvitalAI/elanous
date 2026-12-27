@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: PLAY-SHOWS-A-MESSAGE-WITHOUT-SENDING
+    module: src/ux-sim/sim-world/graph/play-shows-a-message-without-sending.ts

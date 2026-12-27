@@ -11,7 +11,9 @@ import {
   type FleetEffects, type FleetFacts, type FleetPr, type JudgeItem,
 } from './fleet-triage.js';
 import { cleanupOf } from './cleanup.js';
+import { elapsedBudget, TriageAnswers, TriageUnanswered } from './triage-answers.js';
 import { runTriageShards } from './triage-run.js';
+import { standingJobs } from '../pr-triage/node.js';
 import { livePrTriagePolicy, type TriagePr, prAgingPolicyPath } from './index.js';
 
 import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/pr-triage-fleet-organ.js';
@@ -40,6 +42,16 @@ describe('policy', () => {
     expect(fleetDue(t - (POL.burstCooldownHours + 0.1) * 3_600_000, POL.openPrsOver + 1, POL, t).due).toBe(true);
     expect(fleetDue(t - POL.everyHours * 3_600_000, 0, POL, t).due).toBe(true);
   });
+});
+
+test('malformed git fact fields stay unknown instead of becoming zero or false', () => {
+  const head = 'a'.repeat(40), base = 'b'.repeat(40);
+  const line = (count: string, patch: string, inMain: string) => `F\t1\t${head}\t${base}\t${count}\t-\t${patch}\t${inMain}\t0`;
+  expect(parseFleetFacts(line('0', '0', '0')).get(1)?.nfiles).toBe(0);
+  expect(parseFleetFacts(line('unknown', '0', '0')).has(1)).toBe(false);
+  expect(parseFleetFacts(line('', '0', '0')).has(1)).toBe(false);
+  expect(parseFleetFacts(line('1', 'unknown', '0')).has(1)).toBe(false);
+  expect(parseFleetFacts(line('1', '0', 'unknown')).has(1)).toBe(false);
 });
 
 describe('git facts on a real repository', () => {
@@ -83,6 +95,17 @@ describe('git facts on a real repository', () => {
       expect(f.get(5)?.landed).toBe('scene fleet/UNIQUE-SCENE');
       expect(f.has(9)).toBe(false); // no such ref → no facts → never closed by facts
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('remote fact validation', () => {
+  test('malformed fact fields never become an in-main answer', () => {
+    const good = ['F', '7', 'a'.repeat(40), 'b'.repeat(40), '2', 'c'.repeat(40), '0', '1', '0'];
+    expect(parseFleetFacts(good.join('\t')).get(7)?.inMain).toBe(true);
+    for (const [column, bad] of [[4, 'unknown'], [4, '-1'], [5, 'bad'], [6, 'unknown'], [7, 'unknown'], [8, 'unknown'], [8, '1']] as const) {
+      const broken = [...good]; broken[column] = bad;
+      expect(parseFleetFacts(broken.join('\t')).has(7)).toBe(false);
+    }
   });
 });
 
@@ -166,6 +189,79 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 30000);
 
+test('landed cell siblings are classified before cleanup or action doors', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'triage-landed-unassessed-'));
+  const cell = { id: 'TEST-CELL', status: 'green', movedHours: 0 };
+  const fleet = [mk({ pr: 101, cell }), mk({ pr: 102, cell })];
+  const inputs: TriagePr[] = fleet.map(f => ({ ...f, green: null, held: f.pr === 102,
+    headAt: { at: +NOW - 100 * 3600000, source: 'commit' }, olderReceipt: false, redSteps: [], landRefusals: [], reviewFail: false }));
+  const facts = new Map([[101, fact(101, { landed: 'cell TEST-CELL', landedBy: ['src/product.ts: Ship (#99)'], inMain: true })], [102, fact(102, { landed: 'cell TEST-CELL', landedBy: ['src/product.ts: Ship (#99)'], inMain: true })]]);
+  const calls: string[] = [];
+  try {
+    const out = await runTriageShards({ inputs, fleet, facts, policy: livePrTriagePolicy()!, fleetPolicy: POL, now: NOW, home,
+      cleanup: new Map([[101, { action: 'close', why: 'old cleanup' }], [102, { action: 'recover', why: 'old cleanup' }]]),
+      recover: async () => { calls.push('recover'); return { fresh: true }; },
+      effects: { ready: () => { calls.push('ready'); return { ok: true }; }, close: () => { calls.push('close'); return { ok: true }; },
+        launchPregate: () => { calls.push('pregate'); return { ok: true }; }, alive: () => false, incidents: rows => { if (rows.length) calls.push('incident'); return null; } },
+      jobs: {}, expired: () => false });
+    expect(out.ledger.map(r => [r.pr, r.cls, r.state, r.why])).toEqual([
+      [101, 'already-done', 'kept', 'Already done on main; landed #99 · src/product.ts'],
+      [102, 'record-only', 'kept', 'Landed cell sibling recorded only: held PR; landed #99'],
+    ]);
+    expect(calls).toEqual([]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('landed PR references protect sensitive siblings even when their own git facts are unavailable', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'triage-landed-protected-'));
+  const cell = { id: 'TEST-CELL', status: 'green', movedHours: 0 };
+  const fleet = [mk({ pr: 101, cell }), mk({ pr: 102, cell, title: 'permission change' })];
+  const inputs: TriagePr[] = fleet.map(f => ({ ...f, green: null, held: false,
+    headAt: null, olderReceipt: false, redSteps: [], landRefusals: [], reviewFail: false }));
+  const facts = new Map([[101, fact(101, { landed: 'cell TEST-CELL', landedBy: ['src/product.ts: Ship (#99)'] })]]);
+  const calls: string[] = [];
+  try {
+    const out = await runTriageShards({ inputs, fleet, facts, policy: livePrTriagePolicy()!, fleetPolicy: POL, now: NOW, home,
+      cleanup: new Map([[102, { action: 'close', why: 'old cleanup' }]]),
+      effects: { ready: () => { calls.push('ready'); return { ok: true }; }, close: () => { calls.push('close'); return { ok: true }; },
+        launchPregate: () => { calls.push('pregate'); return { ok: true }; }, alive: () => false, incidents: rows => { if (rows.length) calls.push('incident'); return null; } },
+      jobs: {}, expired: () => false });
+    expect(out.ledger.find(r => r.pr === 102)).toMatchObject({ cls: 'record-only', state: 'kept', why: 'Landed cell sibling recorded only: protected PR; landed #99' });
+    expect(calls).toEqual([]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('stale sibling facts cannot attribute landed evidence to another PR', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'triage-stale-landed-'));
+  const cell = { id: 'TEST-CELL', status: 'green', movedHours: 0 };
+  const fleet = [mk({ pr: 101, cell }), mk({ pr: 102, cell, title: 'permission change' })];
+  const inputs: TriagePr[] = fleet.map(f => ({ ...f, green: null, held: false,
+    headAt: null, olderReceipt: false, redSteps: [], landRefusals: [], reviewFail: false }));
+  const facts = new Map([[101, fact(101, { head: 'stale-head', landed: 'cell TEST-CELL', landedBy: ['src/product.ts: Ship (#99)'] })]]);
+  try {
+    const out = await runTriageShards({ inputs, fleet, facts, policy: livePrTriagePolicy()!, fleetPolicy: POL, now: NOW, home,
+      effects: { ready: () => ({ ok: true }), close: () => ({ ok: true }), launchPregate: () => ({ ok: true }),
+        alive: () => false, incidents: () => null }, jobs: {}, expired: () => false });
+    expect(out.ledger.find(r => r.pr === 102)?.why).not.toContain('landed #99');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a held PR remains recorded only when git facts are unavailable and cleanup is stale', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'triage-held-unreadable-'));
+  const f = mk({ pr: 7 });
+  const p: TriagePr = { ...f, green: null, held: true, headAt: null, redSteps: [], olderReceipt: false, landRefusals: [] };
+  const calls: string[] = [];
+  try {
+    const out = await runTriageShards({ inputs: [p], fleet: [f], facts: new Map(), policy: livePrTriagePolicy()!, fleetPolicy: POL, now: NOW, home,
+      cleanup: new Map([[7, { action: 'close', why: 'stale plan' }]]),
+      effects: { ready: () => { calls.push('ready'); return { ok: true }; }, close: () => { calls.push('close'); return { ok: true }; },
+        launchPregate: () => { calls.push('pregate'); return { ok: true }; }, alive: () => false, incidents: rows => { if (rows.length) calls.push('incident'); return null; } },
+      jobs: {}, expired: () => false });
+    expect(out.ledger.map(r => [r.pr, r.cls, r.state, r.why])).toEqual([[7, 'keep', 'kept', 'Keep label / hold']]);
+    expect(calls).toEqual([]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('a protected row cannot leak into the recovery door through an old cleanup plan', async () => {
   const home = mkdtempSync(join(tmpdir(), 'triage-recover-'));
   const f = mk({ pr: 1, personOnly: true });
@@ -177,6 +273,25 @@ test('a protected row cannot leak into the recovery door through an old cleanup 
       effects: { ready: () => ({ ok: false }), close: () => ({ ok: false }), launchPregate: () => ({ ok: false }), alive: () => false, incidents: () => null }, jobs: {}, expired: () => false });
     expect(called).toBe(0);
     expect(out.ledger[0]?.why).toBe('Person review required');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a held PR cannot enter conflict repair through a stale lead verdict', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'triage-held-'));
+  const f = mk({ pr: 1, author: POL.agentAuthors[0]!, headRef: POL.agentBranchPrefixes[0] + 'held' });
+  const p: TriagePr = { ...f, cell: { id: 'TEST-CELL', status: 'yellow' }, green: null, held: true,
+    reviewFail: false, headAt: { at: +NOW - 10 * 3_600_000, source: 'commit' },
+    redSteps: ['merge-main'], olderReceipt: false, landRefusals: [] };
+  let calls = 0;
+  try {
+    const doors = standingJobs(home, NOW, { door: () => { calls++; return { ok: false, stdout: '' }; } });
+    const lead = new Map([[1, { verdict: { pr: 1, head: p.head, action: 'rebase-merge' as const, reason: 'stale verdict' } }]]);
+    const out = await runTriageShards({ inputs: [p], fleet: [f], facts: new Map(), policy: livePrTriagePolicy()!, fleetPolicy: POL, now: NOW, home,
+      lead, doors, effects: { ready: () => { calls++; return { ok: true }; }, close: () => { calls++; return { ok: true }; },
+        launchPregate: () => { calls++; return { ok: true }; }, alive: () => false, incidents: () => null }, jobs: {}, expired: () => false });
+    expect(calls).toBe(0);
+    expect(out.ledger[0]?.cls).toBe('keep');
+    expect(out.ledger[0]?.why).toBe('Land hold');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -216,4 +331,88 @@ test('cleanup respects a human keep on a fleet-labelled draft', () => {
   const landed = fact(1, { landed: 'cell TEST-CELL', patchIdInMain: true });
   expect(cleanupOf({ ...p, labels: ['elanous:fleet'] }, fleet, landed, policy, POL, +NOW, 24)?.action).toBe('close');
   expect(cleanupOf({ ...p, labels: ['elanous:fleet', 'elanous:keep'] }, fleet, landed, policy, POL, +NOW, 24)).toBeUndefined();
+});
+
+test('runTriageShards bounds stalled recovery dispatches with jobTimeoutMs and records failed', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'triage-timeout-'));
+  const f = mk({ pr: 1, author: POL.agentAuthors[0]!, headRef: POL.agentBranchPrefixes[0] + 'timeout' });
+  const p: TriagePr = { ...f, green: null, held: false, headAt: null, redSteps: [], olderReceipt: false, landRefusals: [] };
+  try {
+    const out = await runTriageShards({
+      inputs: [p], fleet: [f], facts: new Map(), policy: livePrTriagePolicy()!, fleetPolicy: POL, now: NOW, home,
+      jobTimeoutMs: 25,
+      cleanup: new Map([[1, { action: 'recover', why: 'stalled recovery' }]]),
+      recover: () => new Promise(() => {}),
+      effects: { ready: () => ({ ok: false }), close: () => ({ ok: false }), launchPregate: () => ({ ok: false }), alive: () => false, incidents: () => null },
+      jobs: {}, expired: () => false,
+    });
+    expect(out.ledger[0]?.state).toBe('failed');
+    expect(out.ledger[0]?.why).toContain('Recovery #1 timed out (limit 25ms)');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a completed lead mission does not reserve a judge slot or mark its head pending', () => {
+  const pr = 9;
+  const rows = fleetTriageRows([mk({ pr, triageCls: 'candidate' })], new Map(), POL, CLOSE);
+  const batch = [{ pr, head: h(pr), cause: 'conflict' }];
+  const job = { missionId: 'lead', out: '/x', at: NOW.toISOString(), prs: batch, triage: batch,
+    leadVerdicts: [{ pr, head: h(pr), action: 'repair' as const, reason: 'checked' }] };
+  const prompts: string[] = [];
+  const effects: FleetEffects = { close: () => ({ ok: true }), dispatch: prompt => { prompts.push(prompt); return { ok: true, missionId: 'judge' }; }, readOut: () => null };
+  const r = applyFleet(rows, new Map([[pr, { pr, head: h(pr), title: '', branch: '', draft: true, idleHours: 100, cell: '', cellStatus: '', conflict: false, why: '' }]]), POL, effects, { jobs: { lead: job }, judged: {} }, NOW, k => k);
+  expect(prompts).toHaveLength(1);
+  expect(r.acts[0]?.state).toBe('dispatched');
+});
+
+test('input budget is measured from this read, even when the process has been alive longer', () => {
+  const root = mkdtempSync(join(tmpdir(), 'triage-budget-'));
+  try {
+    let clock = 900_000;
+    const spent = elapsedBudget(100, () => clock);
+    const answers = new TriageAnswers(join(root, 'answers.json'), { rules: 'test', now: 1, maxAgeHours: 1, spent, acts: true });
+    expect(answers.of(1, 'review', 'head', () => 'one')).toBe('one');
+    clock += 99;
+    expect(answers.of(2, 'review', 'head', () => 'two')).toBe('two');
+    clock += 2;
+    expect(() => answers.of(3, 'review', 'head', () => 'three')).toThrow(TriageUnanswered);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('runTriageShards bounds stalled repair dispatches with jobTimeoutMs and records failed', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'triage-repair-timeout-'));
+  const head = '1'.repeat(40);
+  const f = mk({ pr: 1, head, author: POL.agentAuthors[0]!, headRef: POL.agentBranchPrefixes[0] + 'repair-timeout' });
+  try {
+    const doors = standingJobs(home, NOW, {
+      door: () => new Promise(() => {}),
+    });
+    const p: TriagePr = {
+      ...f,
+      cell: { id: 'TEST-CELL', status: 'in_progress' },
+      green: null,
+      held: false,
+      headAt: { at: +NOW - 10 * 3_600_000, source: 'commit' },
+      reviewFail: false,
+      sameHeadRed: true,
+      redSteps: [doors.policy.signals.repairRedSteps[0]!],
+      olderReceipt: false,
+      landRefusals: [],
+    };
+    const out = await runTriageShards({
+      inputs: [p],
+      fleet: [f],
+      facts: new Map(),
+      policy: livePrTriagePolicy()!,
+      fleetPolicy: POL,
+      now: NOW,
+      home,
+      jobTimeoutMs: 25,
+      doors,
+      effects: { ready: () => ({ ok: false }), close: () => ({ ok: false }), launchPregate: () => ({ ok: false }), alive: () => false, incidents: () => null },
+      jobs: {},
+      expired: () => false,
+    });
+    expect(out.ledger[0]?.state).toBe('failed');
+    expect(out.ledger[0]?.why).toContain('Repair #1 timed out (limit 25ms)');
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

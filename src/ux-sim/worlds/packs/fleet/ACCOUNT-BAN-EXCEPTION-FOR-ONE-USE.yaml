@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ACCOUNT-BAN-EXCEPTION-FOR-ONE-USE
+    module: src/ux-sim/sim-world/fleet/ACCOUNT-BAN-EXCEPTION-FOR-ONE-USE.ts

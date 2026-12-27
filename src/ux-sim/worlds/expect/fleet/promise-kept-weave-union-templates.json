@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-WEAVE-UNION-TEMPLATES": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-WEAVE-UNION-TEMPLATES",
+      "reason": "All five UNION-SPEC patterns (map-reduce, race, vote, teammates, pipeline) run through runUnionWeave as weave units with their own exits."
+    }
+  }
+}

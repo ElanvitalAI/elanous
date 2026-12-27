@@ -35,6 +35,34 @@ export interface ProbePorts {
   full?(provider: string): Promise<boolean>;
 }
 
+export async function pingAndRecord(
+  door: BrainDoor,
+  policy: BrainDoorPolicy | null,
+  host: string,
+  provider: string,
+  model: string,
+  ping: ProbePorts['ping'],
+  opts: { nowMs: number; doubted?: boolean; login?: string; timeoutSec?: number },
+): Promise<{ ok: boolean; err: string | null; loginFault: boolean }> {
+  const timeoutSec = opts.timeoutSec ?? policy?.pingTimeoutSec ?? 60;
+  const err = await ping(model, timeoutSec).catch((e: unknown) => String(e));
+  // The turn decides, whatever the CLI's own status said: a login failure belongs to this host, not to the account's quota.
+  const loginFault = err !== null && (
+    /\bSilent sign-in failed\b/iu.test(err)
+    || (policy !== null && LOGIN_FAULTS.has(classifyBrainError(err, policy, new Date(opts.nowMs)).class))
+  );
+  if (loginFault || (opts.doubted && err === null)) {
+    door.signin(host, provider, !loginFault, 'brain-door.probe', undefined, opts.login);
+  }
+  door.report({
+    host,
+    candidate: { id: `probe:${provider}`, provider },
+    result: err === null ? { ok: true } : { ok: false, error: err },
+    consumer: 'brain-door.probe',
+  });
+  return { ok: err === null, err, loginFault };
+}
+
 export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: string, ports: ProbePorts, opts: { ping: boolean; nowMs: number }): Promise<ProbeRow[]> {
   const rows: ProbeRow[] = [];
   let detected: Awaited<ReturnType<ProbePorts['detect']>> = [];
@@ -87,14 +115,8 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
       if (due && await ports.full?.(provider).catch(() => false)) detail = 'window full — no turn sent (it could be paid extra usage)';
       else if (loginBan(provider, login, opts.nowMs)) detail = 'account banned — no turn sent';
       else if (due) {
-        const err = await ports.ping(model, policy.pingTimeoutSec).catch((e: unknown) => String(e));
-        // The turn decides, whatever the CLI's own status said: a login failure belongs to this host, not to the account's quota.
-        const loginFault = err !== null && (/\bSilent sign-in failed\b/iu.test(err) || LOGIN_FAULTS.has(classifyBrainError(err, policy, new Date(opts.nowMs)).class));
-        if (loginFault || (doubted && err === null)) {
-          signedIn = !loginFault;
-          door.signin(host, provider, signedIn, 'brain-door.probe', undefined, row);
-        }
-        door.report({ host, candidate: { id: `probe:${provider}`, provider }, result: err === null ? { ok: true } : { ok: false, error: err }, consumer: 'brain-door.probe' });
+        const { err, loginFault } = await pingAndRecord(door, policy, host, provider, model, ports.ping, { nowMs: opts.nowMs, doubted, login: row });
+        if (loginFault || (doubted && err === null)) signedIn = !loginFault;
         ping = err === null ? 'ok' : 'fail'; detail = err ? err.slice(0, 160) : null;
       }
     }

@@ -7,6 +7,7 @@ export interface CodeDeliverable {
 }
 export type CodeGit = (args: readonly string[]) => string;
 export const CODE_RECEIPT = 'code-deliverable.json';
+const PACKS = 'src/ux-sim/worlds/packs/';
 export const CODE_INSTRUCTION = `Return CODE, not a member PR. Commit your work on the branch you are on (a new branch when HEAD is detached). Do not push it: the push check can take longer than one command may, so the fleet pushes your commit after you end your turn. Write ${CODE_RECEIPT} in ELANOUS_ELAN_ARTIFACTS as JSON: {kind:"CODE",branch,base,head,files,tests:{head,command,exitCode:0,receipt}}. base/head are full commit SHAs; files are the exact changed paths; tests record the command and output at head. Never rewrite a remote branch. When the base commit already does everything the goal asks: change and commit nothing, write no ${CODE_RECEIPT}, and give the line \`already-on-main: <path>:<line>\` for the code that does it.`;
 
 /** What the body says is there already: `already-on-main: <path>:<line>`, each place read from the unchanged folder. null = it does not say so, or a
@@ -63,6 +64,45 @@ export function keepCodeDeliverable(raw: unknown, base: string, git: CodeGit): C
 export function pushCodeDeliverable(dir: string, base: string, git: CodeGit): void {
   const d = checkSlice(JSON.parse(readFileSync(join(dir, CODE_RECEIPT), 'utf8')), base, git);
   if (git(['ls-remote', '--heads', pushedTo(git), `refs/heads/${d.branch}`]).trim().split(/\s+/)[0] !== d.head) git(['push', 'origin', `${d.head}:refs/heads/${d.branch}`]);
+}
+
+/** FLEET-FINISHES-COMMIT: a body that committed its work and ended without the receipt. The fleet runs the scenes that commit added and
+ *  writes the receipt from what it saw. It never commits for the body, and a commit without a new scene or with a red one stays the
+ *  body's to finish: the error says which. */
+export async function completeCodeReceipt(
+  dir: string,
+  base: string,
+  git: CodeGit,
+  runScene: (argv: readonly string[]) => Promise<{ status: number | null; output: string }> | { status: number | null; output: string },
+  signal?: AbortSignal,
+): Promise<void> {
+  const head = git(['rev-parse', 'HEAD']).trim();
+  if (head === base || git(['status', '--porcelain']).trim()) return;
+  const file = join(dir, CODE_RECEIPT);
+  try { if ((JSON.parse(readFileSync(file, 'utf8')) as Partial<CodeDeliverable>).head === head) return; } catch { /* no readable receipt */ }
+  const sceneIds = (text: string) => [...text.matchAll(/^\s*- id: *([A-Z][A-Z0-9-]*)\s*$/gm)].map(m => m[1]!);
+  const scenes = git(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=AM', base, head, '--', PACKS])
+    .split('\0').filter(p => /\.ya?ml$/.test(p)).flatMap(path => {
+      const baseIds = new Set(git(['ls-tree', base, '--', path]).trim() ? sceneIds(git(['show', `${base}:${path}`])) : []);
+      const world = path.slice(PACKS.length).split('/')[0];
+      return sceneIds(git(['show', `${head}:${path}`])).filter(id => !baseIds.has(id)).map(id => `${world}/${id}`);
+    });
+  if (!scenes.length) throw new Error(`Your commit ${head.slice(0, 12)} has no receipt and adds no scene the fleet could run. Write ${CODE_RECEIPT}`);
+  const lines: string[] = [];
+  for (const ref of scenes) {
+    if (signal?.aborted) throw new Error(`stopped while running ${ref}`);
+    const ran = await runScene(['bun', 'bin/elanous.mjs', 'sim', 'run', ref]);
+    if (signal?.aborted) throw new Error(`stopped while running ${ref}`);
+    const line = ran.output.split('\n').find(l => l.startsWith(`GREEN ${ref} `) || l.startsWith(`GREEN ${ref.split('/')[0]}:${ref} `));
+    if (ran.status !== 0 || !line) throw new Error(`The fleet ran ${ref} on your commit ${head.slice(0, 12)} and it is not green: ${ran.output.trim().slice(-600)}`);
+    lines.push(line);
+  }
+  if (git(['rev-parse', 'HEAD']).trim() !== head || git(['status', '--porcelain']).trim()) throw new Error('The checkout changed while the fleet ran the scenes; rerun the tests on the committed head');
+  const branch = git(['branch', '--show-current']).trim();
+  const receipt: CodeDeliverable = { kind: 'CODE', branch: branch && branch !== 'main' ? branch : `fleet/commit-${head.slice(0, 12)}`, base, head,
+    files: git(['diff', '--name-only', '-z', base, head]).split('\0').filter(Boolean),
+    tests: { head, command: `bun bin/elanous.mjs sim run ${scenes.join(' · ')}`, exitCode: 0, receipt: `run by the fleet: ${lines.join(' | ')}` } };
+  writeFileSync(file, JSON.stringify(receipt));
 }
 
 export function fileCodeDeliverable(dir: string, base: string, git: CodeGit, check = validateCodeDeliverable): CodeDeliverable {

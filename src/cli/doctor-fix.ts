@@ -942,7 +942,7 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
           items.push({ ...item, result: verified ? 'fixed' : 'failed', reason: verified ? text.pty_ok : text.pty_reinstall });
           continue;
         }
-        //    그리고 빌드는 심(node=bun · node-gyp=최신)으로 — apt node 가 있는 기계에서 빌드가 bun 과 안 맞았다.
+        //    그리고 빌드는 심(node=bun · node-gyp 고정판)으로 — apt node 가 있는 기계에서 빌드가 bun 과 안 맞았다.
         const shim = (deps.shimDir ?? (() => nativeBuildShimDir()))();
         const ran = runCommand('bun', ['add', plan.spec], { cwd: plan.versionDir, env: nativeBuildEnv({ ...fs.env, ...plan.env }, shim) });
         const verified = ran.status === 0 && (deps.verifyNodePty ?? defaultVerifyNodePty)(plan.packageDir);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-TAKES-A-PASTED-PICTURE": {
+      "expect": "green",
+      "greenSince": "TERMINAL-TAKES-A-PASTED-PICTURE",
+      "reason": "A pasted or picked picture reaches the terminal host and its quoted path is typed; text and read-only callers remain unchanged and upload errors are shown."
+    }
+  }
+}

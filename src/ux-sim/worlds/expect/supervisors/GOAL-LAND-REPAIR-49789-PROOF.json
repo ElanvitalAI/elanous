@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49789-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The credential proof and launcher ratchet pass; simulated landing rejects stale, red and conflicting evidence and admits a same-head green receipt once."
+    }
+  }
+}

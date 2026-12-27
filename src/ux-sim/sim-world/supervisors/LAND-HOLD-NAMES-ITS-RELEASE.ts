@@ -13,7 +13,7 @@ const fail = (reason: string, diff: string) => ({ ok: false as const, reason, di
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'LAND-HOLD-NAMES-ITS-RELEASE',
-  title: 'A land hold names its release conditions; the land tick ends it only when all are met and keeps unreadable/DIRECTOR holds',
+  title: 'A land hold names its release conditions; the land tick ends it only when all are met and keeps unreadable or unconditional holds',
   async run(ctx) {
     const w = new LandWorld(ctx.seed);
     try {
@@ -72,6 +72,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       for (const number of [105, 106, 107, 108, 111]) w.add({ number });
       w.add({ number: 112, state: 'CLOSED' });
       w.add({ number: 109 }); // old record without conditions
+      for (const number of [114, 115]) w.add({ number });
+      await runHoldCli(['114', '--reason', 'security review pending', '--by', 'OP', '--until', untilIso]);
+      await runHoldCli(['115', '--reason', 'money approval pending', '--by', 'OP', '--until', untilIso]);
 
       // 1. #102 held after #101 via CLI
       await runHoldCli(['102', '--reason', 'after #101 lands', '--by', 'OP', '--after', '101']);
@@ -82,8 +85,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // a value that is not a commit id is refused, so it can never read as «the head moved»
       await runHoldCli(['101', '--reason', 'typo', '--by', 'OP', '--until-new-head', 'not-a-sha']);
       if (readHolds(w.stateRoot)['101']) return fail('a hold with a wrong commit id was written', JSON.stringify(readHolds(w.stateRoot)['101']));
-      // 4. #105 held by DIRECTOR (even with --after 101, DIRECTOR hold is never auto-released)
-      await runHoldCli(['105', '--reason', 'director freeze', '--by', 'DIRECTOR', '--after', '101']);
+      // 4. An unconditional DIRECTOR hold remains until DIRECTOR manually clears it.
+      await runHoldCli(['105', '--reason', 'director freeze', '--by', 'DIRECTOR']);
       // 5. #106 held with NO conditions
       await runHoldCli(['106', '--reason', 'manual pause', '--by', 'OP']);
       // 6. #107 held after #999 (unreadable PR)
@@ -140,6 +143,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       w.clock = T0 + 10 * 60_000;
       const t3 = await tick();
       if (!w.merges.has(103) || !w.merges.has(104)) return fail('#103 or #104 did not land when all conditions became met', JSON.stringify({ merges: [...w.merges.keys()], checks: t3.holdChecks }));
+      if (!readHolds(w.stateRoot)['114'] || !readHolds(w.stateRoot)['115']) return fail('security or money hold released by time alone', JSON.stringify(t3.holdChecks));
 
       // DIRECTOR hold (#105), unconditional hold (#106), unreadable holds (#107, #108), and legacy hold (#109) MUST still be held!
       for (const n of [105, 106, 107, 108, 109]) {

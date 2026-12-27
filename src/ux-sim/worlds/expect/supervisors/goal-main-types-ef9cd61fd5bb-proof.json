@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-EF9CD61FD5BB-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Five scenario fixtures typecheck and real product reads reject missing files.",
+      "productFiles": [
+        "src/kit/undo-records/seal.ts"
+      ]
+    }
+  }
+}

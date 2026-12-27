@@ -1,3 +1,4 @@
+import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -161,7 +162,7 @@ test('daily registered graph uses policy schedule and the non-shadow product rec
   } finally { rmSync(temp, { recursive: true, force: true }); }
   const guardian = parse(readFileSync(join(root, 'graphs/loop-agents/guardian/agent.yaml'), 'utf8'));
   expect(guardian.supervises).toContainEqual({ graph: 'receipt-ledger-rollup', kpis: [] });
-  const graph = parse(readFileSync(join(root, 'graphs/triggers/receipt-ledger-rollup.yaml'), 'utf8'));
+  const graph = readGraphFile(join(root, 'graphs/triggers/receipt-ledger-rollup.yaml'));
   expect(graph.nodes[0]).toMatchObject({ kind: 'kit:receipt', input: { action: 'rollup' } });
 });
 

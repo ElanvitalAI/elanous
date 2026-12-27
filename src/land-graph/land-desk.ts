@@ -13,7 +13,7 @@
 //   판단 근거 = the land command's rc ⊕ text (receipt.json) classified by classifyLandExit — the same classes as before /
 //   수복과 인계 = lost · failed → the PR state decides (merged = landed · else a transient land-error, re-decided next tick).
 import { readFileSync } from 'node:fs';
-import { collect, launchKey, submit, TERMINAL, type DeskStore, type Job, type JobKinds } from '../kit/gate-desk/index.js';
+import { collect, GATE_DESK_ACTOR, launchKey, submit, TERMINAL, type DeskStore, type Job, type JobKinds } from '../kit/gate-desk/index.js';
 import type { LandDesk, LandDeskJob } from './land-graph.js';
 import type { RegateState } from '../kit/receipt-carry/index.js';
 import { REHOME_BY, REHOME_KIND, type ReceiptRehome, type RehomeJob, type Stranded } from './receipt-rehome.js';
@@ -102,7 +102,11 @@ export function rehomeDesk(store: DeskStore, kinds: JobKinds, perTickMax: number
   if (!kind) throw new Error(`job kind ${REHOME_KIND} is not declared in graphs/policies/job-kinds.yaml`);
   const toJob = (j: Job): RehomeJob => ({ key: j.key, pr: Number(j.params.pr), head: j.params.head ?? '', status: j.status,
     rc: typeof j.result?.rc === 'number' ? j.result.rc : null, ...(j.host ? { host: j.host } : {}), ...(j.result?.why ? { why: j.result.why } : {}) });
-  const cancelSkip = (job: Job) => job.status === 'cancelled' && job.cancellation?.by !== REHOME_BY
+  // DESK-CANCEL-WAS-MISTAKEN (12-24 21:56: an open-PR list without #49834 made the desk end its check as «not open»; its re-gate was refused 232 times the
+  // next day, on an open PR with the same head). Who asks here has just read the PR and found it open at this head, so the desk's own «it closed» or «its
+  // head moved» no longer holds and the check is asked again. Whatever a person or another organ cancelled stays cancelled.
+  const mistaken = (job: Job) => job.cancellation?.by === GATE_DESK_ACTOR && /^(?:pr-closed|stale-head): /u.test(job.cancellation.why ?? '');
+  const cancelSkip = (job: Job) => job.status === 'cancelled' && job.cancellation?.by !== REHOME_BY && !mistaken(job)
     ? `rehome-skip:cancelled-by-${job.cancellation?.by ?? 'unknown'}` : undefined;
   return {
     perTickMax,

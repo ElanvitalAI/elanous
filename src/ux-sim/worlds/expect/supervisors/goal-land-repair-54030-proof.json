@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54030-PROOF": {
+      "expect": "green",
+      "reason": "The version regression proof passes and landing refuses stale, red and conflicting evidence before accepting the repaired head.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

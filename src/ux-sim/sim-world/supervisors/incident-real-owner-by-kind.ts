@@ -11,6 +11,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (let i = 0; i < 12; i++) {
       if (raise(io, { key: `rail:${i}`, owner: 'TC', by: 'GUARDIAN', detail: 'fault' }, at).outcome !== 'opened')
         return simWorldFailure('the first twelve incidents must open');
+      if (raise(io, { key: `rail:${i}`, owner: 'TC', by: 'GUARDIAN', detail: 'fault' }, at).outcome !== 'merged')
+        return simWorldFailure('the first twelve incidents must merge on reobservation');
     }
     const result = raise(io, { key: 'rail:12', owner: 'TC', by: 'GUARDIAN', detail: 'fault' }, at);
     const flood = readIncidents(io).find(i => i.key === 'flood:GUARDIAN');

@@ -51,7 +51,7 @@ function scene(failure: string, restartPending: boolean, hasPwsh: boolean) {
     return child;
   }) as unknown as Spawn;
   const native = createNativeHost({
-    policy: firstRunPolicy(), localAppData: local, home, spawnImpl, sleep: tick, isAlive: (pid) => daemon.up && pid === 777,
+    policy: firstRunPolicy(), localAppData: local, home, env: { NODE_ENV: 'test', SystemRoot: 'C:\\Windows', LOCALAPPDATA: local }, spawnImpl, sleep: tick, isAlive: (pid) => daemon.up && pid === 777,
     which: name => hasPwsh && name === shells[0] ? pwsh : null,
     shellExists: path => hasPwsh && path === pwsh,
     installerText: () => "$bunVersion = '1.4.2'\n",
@@ -168,7 +168,8 @@ async function launch(lang: string, failure: string, restartPending = false, tas
       assert.equal(action?.action, 'continue-native');
       await setup.continueNative();
     }
-    assert.deepEqual(s.installers, [hasPwsh ? 'C:\\Tools\\PwSh.EXE' : 'powershell.exe']);
+    // The shared Windows PowerShell resolver now records the legacy fallback as its absolute executable.
+    assert.deepEqual(s.installers, [hasPwsh ? 'C:\\Tools\\PwSh.EXE' : 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe']);
     return { guide, labels, calls: s.calls, opened, mode: s.host.mode(), steps: setup.snapshot().steps };
   } finally { setup.dispose(); window.close(); s.done(); }
 }

@@ -258,11 +258,13 @@ export function createChildNoticeProducers(queue: ChildNoticeQueue, options: Chi
      * SEAT-INBOX B1-C — 메시지 단위 생산자. 같은 msgId 가 아직 대기 중이면 다시 넣지 않는다(불변식 2).
      * 돌려준 항목이 곧 영수증 `delivered` 의 구조 근거다(호출자가 기록).
      */
-    seatMessageArrived(message: SeatMessageNoticeInput): NextTuiQueueItem | null {
+    seatMessageArrived(message: SeatMessageNoticeInput, options?: { readonly retry?: boolean }): NextTuiQueueItem | null {
       // INBOX-1D — mail:<msgId> is ONE claim per session: the bus bridge (INBOX-1E-A) and this row share the judge,
       // so the same ledger mail can never surface twice. A still-queued row claims too — the later bus echo drops.
+      // An authorized retry from `seat-mail-arrival` (`options.retry`) re-enqueues a failed/cancelled turn's mail while
+      // keeping the dedupe claim intact so no other surface echoes it.
       const mailIdKey = mailKey(message.id);
-      if (dedupe.seen(mailIdKey)) return null;
+      if (!options?.retry && dedupe.seen(mailIdKey)) return null;
       const queuedRow = (queue.logicalItems ?? queue.items).find((item) => item.kind === 'notice' && item.source === 'seat-mail' && item.msgId === message.id);
       if (queuedRow !== undefined) { dedupe.claim(mailIdKey, queuedRow.id); return null; }
       const occurredAt = message.createdAt === undefined ? undefined : Date.parse(message.createdAt);

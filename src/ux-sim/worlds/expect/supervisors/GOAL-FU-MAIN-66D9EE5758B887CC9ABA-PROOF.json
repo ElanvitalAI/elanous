@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-66D9EE5758B887CC9ABA-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-66D9EE5758B887CC9ABA",
+      "reason": "The canary resolves and runs; removing its registration in an isolated copy reproduces the recorded setup failure."
+    }
+  }
+}

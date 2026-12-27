@@ -185,7 +185,8 @@ async function runCase(root: string, c: Case) {
     parked = await told.finally(() => copier?.kill('SIGKILL'));
     if (c.parks === 'again') { const next = await go(); if (next.outcome !== 'parked' || next.bodies.length) throw Error(`the second time: ${JSON.stringify(next)}`); }
     if (existsSync(watchOf(first).noticeFile)) throw Error('the word stayed on the server');
-    if (spotDrain(root, A)?.signal !== 'park') throw Error(`the server is open to new work: ${JSON.stringify(spotDrain(root, A))}`);
+    const expectedSignal = parked.outcome === 'parked' ? 'park' : 'interrupt';
+    if (spotDrain(root, A)?.signal !== expectedSignal) throw Error(`the server has the wrong drain state: ${JSON.stringify(spotDrain(root, A))}`);
   } else { await cloudSays(first, c.cloud ?? 'drill'); if (c.refuses) { // the other pass over the ledger hears it too, before its time is over
     deps().ports.noteNotice!(A, { noticeAt: new Date().toISOString(), goneBy: new Date(Date.now() + 2000).toISOString() });
     await deps().ports.stopAndSave!(A, []); nodeCheckpoint(deps(), A, true);
@@ -242,7 +243,7 @@ async function runCase(root: string, c: Case) {
   const events = readFileSync(join(r.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x) as { kind: string; step?: string; sec?: number; reason?: string });
   const steps = events.flatMap(e => e.kind === 'spot-move' && e.step !== 'done' ? [e.step!] : e.kind === 'checkpoint-notice' && e.reason?.startsWith(STOPPED) ? ['stopped'] : e.kind === 'reclaimed-goes-on' ? ['started'] : []);
   return { to: mine.map(x => x.host), files: base.startsWith('park/') ? git(servers[last!.host]!.repo, ['ls-tree', '--name-only', base]).split('\n').filter(f => f.startsWith('minute')) : [],
-    doubles, stopped, steps: [...new Set(steps)], ...(parked ? { parked: { outcome: parked.outcome, placed: parked.placed, waiting: parked.waiting, stay: parked.stay }, attempts: readLedger(deps()).goals[CELL]!.attempts } : {}), moved: (({ step, moves }) => ({ step, of: moves.length }))(c.parks ? { step: 0, moves: [] } : JSON.parse(readFileSync(join(r.dir, MOVE_FILE), 'utf8')) as { step: number; moves: unknown[] }), quick: events.filter(e => e.kind === 'reclaimed-goes-on').every(e => (e.sec ?? 999) <= 120), saveSec: shipped.saveSec };
+    doubles, stopped, steps: [...new Set(steps)], ...(parked ? { parked: { outcome: parked.outcome, ...(parked.why ? { why: parked.why } : {}), placed: parked.placed, waiting: parked.waiting, stay: parked.stay }, attempts: readLedger(deps()).goals[CELL]!.attempts } : {}), moved: (({ step, moves }) => ({ step, of: moves.length }))(c.parks ? { step: 0, moves: [] } : JSON.parse(readFileSync(join(r.dir, MOVE_FILE), 'utf8')) as { step: number; moves: unknown[] }), quick: events.filter(e => e.kind === 'reclaimed-goes-on').every(e => (e.sec ?? 999) <= 120), saveSec: shipped.saveSec };
 }
 
 const all = ['minute-1', 'minute-2'], base = { to: [B], files: all, doubles: 0, stopped: 1, steps: ['heard', 'stopped', 'handed', 'started'], moved: { step: 1, of: 1 }, quick: true, saveSec: 60 };

@@ -12,7 +12,7 @@ const otherSpeaker = /^(?:여보세요|네[, ]|응[, ]|안녕|[가-힣]+\s*(?:�
 const reported = /(?:라고|다고|자고|냐고|달라고|라던데|랬어|했대|했어|했어요|하자|할게|할까요|인가요|맞죠|입니다|네요)[.!?]*$|[“”"「」]|\b(?:said|told|asked|says)\b/i;
 const multipleStatements = /[\r\n]|[.!?]\s+/;
 const politeRequest = /(?:주시면 감사하겠습니다|부탁드립니다)[.!?]*$/;
-const koreanRequest = /(?:줘|주세요|줄래요?|해라|하라|열어|닫아|보여|만들어|옮겨|지워|부탁해요?|(?:실행|요약|정리|검색|시작|중지|추가|삭제|이동|확인)(?:해)?)[.!?]*$/;
+const koreanRequest = /(?:줘|주세요|줄래요?|해라|하라|열어|닫아|꺼|보여|만들어|옮겨|지워|부탁해요?|(?:실행|요약|정리|검색|시작|중지|추가|삭제|이동|확인)(?:해)?)[.!?]*$/;
 const speechControl = /^(?:(?:please\s+)?(?:stop|cancel|continue|keep going)(?:\s+(?:speaking|talking))?|(?:멈춰|멈춰줘|그만|취소|계속|계속해|계속해줘))[.!?]*$/i;
 const englishRequest = /^(?:please\s+)?(?:open|close|show|summarize|run|search|create|start|stop|change|revise)\b/i;
 
@@ -36,9 +36,13 @@ export function createAddresseeGate(source: 'mic' | 'popup') {
     if (prefix && /^주변 대화 보여줘[.!?]*$/.test(body)) {
       return { kind: 'recall', text: [previous, latest].filter(Boolean).join(' · ') || '주변 대화 없음' };
     }
+    // A playback control joined to another request is ambiguous, not a revision.
+    if (/^(?:(?:please\s+)?(?:stop|cancel|continue|keep going)(?:\s+(?:speaking|talking))?\s+and\b|(?:멈추고|멈춰서|(?:멈춰(?:줘)?|그만|취소|계속(?:해(?:줘)?)?)\s*(?:그리고|하고|또)))/i.test(body)) return { kind: 'unknown' };
     // An app-qualified instruction keeps its target, but tests the task verb.
     const request = body.replace(/^[^:]{1,60}:\s+/, '');
-    if (prefix && (speechControl.test(body) || koreanRequest.test(request) || englishRequest.test(request) || politeRequest.test(request))) {
+    // Possessive pronouns and 의-marked owners before 꺼 denote ownership, not a shutdown request.
+    const possession = /(?:^|\s)(?:(?:내|네|니|제|저의|나의|너의|우리|저희|누구의?|자기|그의|그녀의)|\S+의)\s*꺼[.!?]*$/.test(request);
+    if (prefix && !possession && (speechControl.test(body) || koreanRequest.test(request) || englishRequest.test(request) || politeRequest.test(request))) {
       return { kind: 'command', text: body };
     }
     if (!prefix && source === 'popup' && popupOperation.test(text)) return { kind: 'command', text };
@@ -74,18 +78,22 @@ export function createVoiceTranscriptHandler(sinks: {
     const text = event.text.trim().replace(/[.!?]+$/, '');
     const prefix = addressed.exec(text);
     if (prefix && !text.slice(prefix[0].length).trim()) {
+      // A bare wake word is itself an ambiguous utterance in a transcript
+      // stream: it must ask once rather than silently changing the route.
+      sinks.notify(askAddressee);
       transition('listening');
       return;
     }
     const decision = gate.decide(event.text);
+    const control = decision.kind === 'command' && speechControl.test(decision.text);
     if (sinks.bargeIn?.speaking()) {
-      const control = decision.kind === 'command' && speechControl.test(decision.text);
       const keepGoing = control && /^(?:please\s+)?(?:continue|keep going|계속)/i.test(decision.text);
       const branch = decision.kind !== 'command' || keepGoing ? 'continue' : control ? 'stop' : 'revise';
       sinks.bargeIn.observe(branch, decision.kind === 'command' ? 'addressed command' : decision.kind);
       if (branch !== 'continue') sinks.bargeIn.interrupt();
-      if (control) return; // A speech control must never become a new task.
+      if (control) { transition('standby'); return; } // A speech control must never become a new task.
     }
+    if (control) { transition('standby'); return; }
     switch (decision.kind) {
       case 'context': sinks.context?.(decision.text); break;
       case 'recall': sinks.notify(decision.text); break;

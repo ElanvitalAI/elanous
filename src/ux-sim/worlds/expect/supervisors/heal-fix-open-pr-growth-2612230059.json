@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-OPEN-PR-GROWTH-2612230059": {
+      "expect": "green",
+      "greenSince": "2026-12-26 HEAL-FIX-OPEN-PR-GROWTH-2612230059",
+      "reason": "Open PR growth remains visible at 1000 → 1033; only the failing PR is held, its timed hold expires automatically, WATCH wakes landing-repair, and unrelated PRs land without manual release."
+    },
+    "supervisors/GOAL-LAND-REPAIR-57423-PROOF": {
+      "expect": "green",
+      "reason": "PR #57423 merges origin/main, hardens readRepairWake in src/kit/smart-merge/repair-lane.ts, keeps HEAL-FIX-OPEN-PR-GROWTH-2612230059 green, clears proofOnly, and lands once on a same-head green receipt.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

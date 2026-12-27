@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHAT-APPROVAL-WAITS-FOR-THE-PERSON": {
+      "expect": "green",
+      "reason": "ACP chat waits five minutes for approval; unattended work times out without writing.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

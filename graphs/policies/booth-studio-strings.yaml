@@ -24,3 +24,4 @@ shards:
   - storyboard
   - tour
   - ui
+  - weave-run

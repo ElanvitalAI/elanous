@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-18DB1C041690ECEB1285-PROOF": {
+      "expect": "green",
+      "reason": "The repaired version test passes and removing its repair reproduces the named failure.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

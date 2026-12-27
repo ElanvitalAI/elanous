@@ -25,7 +25,7 @@ export async function spotBrain(request: Request, deps: GrantRelayDeps,
   const searching = new URL(request.url).pathname === '/v1/spot/search';
   const job = searching ? 'search' : 'brain';
   const error = (code: string, status: number) => {
-    try { deps.record({ event: 'spot', job, outcome: 'refused', code }); } catch { /* best effort */ }
+    try { deps.record?.({ event: 'spot', job, outcome: 'refused', code }); } catch { /* best effort */ }
     return Response.json({ error: { code } }, { status });
   };
   if (request.method !== 'POST') return error('method-not-allowed', 405);
@@ -74,7 +74,7 @@ export async function spotBrain(request: Request, deps: GrantRelayDeps,
   const finish = (ok: boolean, used?: number) => {
     if (used !== undefined) db.run('UPDATE spot_brain_holds SET tokens=? WHERE rowid=? AND at=?', [used, admission, start]);
     db.run('UPDATE spot_brain_holds SET active_until=0 WHERE rowid=? AND at=?', [admission, start]);
-    try { deps.record({ event: 'spot', job, seat: id, outcome: ok ? 'ok' : 'error', ms: now() - start }); } catch { /* audit is best effort */ }
+    try { deps.record?.({ event: 'spot', job, seat: id, outcome: ok ? 'ok' : 'error', ms: now() - start }); } catch { /* audit is best effort */ }
   };
   try {
     if (searching) {

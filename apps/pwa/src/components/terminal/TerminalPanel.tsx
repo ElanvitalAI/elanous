@@ -174,7 +174,7 @@ export function TerminalPaneLayout({
               ? (event) => split.onPaneContextMenu(activeId, terminalId, event, area)
               : undefined}
             className={rect ? 'min-h-0 overflow-hidden' : shown
-              ? `${runStartIds.has(terminalId) ? 'col-start-1 ' : ''}${slot?.position === 'split'
+              ? `relative ${runStartIds.has(terminalId) ? 'col-start-1 ' : ''}${slot?.position === 'split'
                 ? 'min-h-0 border border-emerald-600'
                 : slot?.position === 'tab'
                   ? 'min-h-0 border border-zinc-700'
@@ -184,6 +184,17 @@ export function TerminalPaneLayout({
             data-terminal-id={terminalId}
           >
             {slot && <p className="sr-only">{slot.position === 'split' ? '분할 터미널' : '탭 터미널'}: {terminalId}</p>}
+            {split && activeId && shown && slots.length === 0 && (
+              <div className="absolute right-1 top-1 z-20 flex gap-1 rounded bg-zinc-900/90 text-xs text-white">
+                {(['right', 'down'] as const).map((side) => (
+                  <button key={side} type="button" aria-label={side === 'right' ? 'Split right' : 'Split down'}
+                    title={side === 'right' ? 'Split right' : 'Split down'}
+                    disabled={!split.canSplit(activeId, terminalId, side, area)}
+                    className="rounded px-2 py-1 hover:bg-zinc-700 disabled:opacity-40"
+                    onClick={() => split.splitPane(activeId, terminalId, side, area)}>{side === 'right' ? '↔' : '↕'}</button>
+                ))}
+              </div>
+            )}
             <XtermView
               key={terminalId}
               sessionId={sessionId}

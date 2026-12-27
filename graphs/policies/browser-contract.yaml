@@ -35,6 +35,9 @@ bodies:
       screenshot: desktop_browser_screenshot
       click: desktop_browser_click
       type: desktop_browser_type
+      upload: desktop_browser_upload
+      downloads: desktop_browser_downloads
+      recipe: desktop_browser_recipe
       handoff: desktop_browser_handoff
       takeover: desktop_browser_takeover
       import_session: desktop_browser_import_session
@@ -82,7 +85,7 @@ needs:
 default_need: any
 
 # Actions that read or act on «the page» stay on the body that opened it (sticky) until this much quiet.
-page_actions: [snapshot, screenshot, click, type, handoff, takeover, back, forward, reload]
+page_actions: [snapshot, screenshot, click, type, upload, downloads, recipe, handoff, takeover, back, forward, reload]
 sticky_idle_ms: 1800000
 
 # A body that failed this many times inside the window goes to the end of every order until the window passes.

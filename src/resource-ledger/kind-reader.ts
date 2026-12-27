@@ -3,13 +3,14 @@
 // S: a chat child asks for the LLM policy rows (a handful) and got them by parsing and keeping the whole ledger (540k rows: ≈ 330 MB
 //    of heap per process for life, and a much higher peak on the first turn; msb1 hands went 169 → 2,506 → 835 MB, 12-23).
 // A: the file is read in blocks; only lines that hold a wanted kind as a JSON string are decoded, parsed and kept. The next read
-//    starts where the last one ended (same file, grown, its head and tail unchanged), otherwise the file is read again from its head.
+//    starts where the last one ended only when the complete previous prefix is unchanged; otherwise it is read again from its head.
 // 판단 근거 = the same row validation as the full reader (a bad row of a wanted kind throws). A bad row of another kind is not judged here.
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { parseResourceLedgerEvents, type ResourceLedgerEvent } from './resource-ledger.js';
+import { readHeldRows } from './held-overlay.js';
 
 const BLOCK_BYTES = 4 * 1024 * 1024; // 출처: LEDGER-KIND-READER bounds the bytes held at once; a longer row grows the block
-const SIG_BYTES = 256; // 출처: #43194 the head and the tail that tell an appended file from a rewritten one
 const NEWLINE = 0x0a;
 // A kind may be written with escapes (`llm\u002doverride`), which the full reader reads. `JSON.stringify` writes them for control
 // characters only, so looking at every line that has one costs little.
@@ -25,8 +26,16 @@ function slice(fd: number, start: number, length: number, bytes = Buffer.allocUn
   return bytes.subarray(0, off);
 }
 const sigOf = (fd: number, end: number): string => {
-  const size = Math.min(SIG_BYTES, end);
-  return `${slice(fd, 0, size).toString('base64')}:${slice(fd, end - size, size).toString('base64')}`;
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(Math.min(BLOCK_BYTES, end));
+  for (let pos = 0; pos < end;) {
+    const length = Math.min(buffer.length, end - pos);
+    const part = slice(fd, pos, length, buffer);
+    if (part.length !== length) throw new Error('resource ledger shrank while it was read');
+    hash.update(part);
+    pos += length;
+  }
+  return hash.digest('hex');
 };
 
 /** The whole lines of `block` that hold one of `needles`, in file order. */
@@ -48,7 +57,29 @@ function linesWith(block: Buffer, needles: readonly Buffer[]): string[] {
 /** Is this line a row of a wanted kind? Rows of other kinds are not judged, whatever they quote and however broken they are. */
 function isWanted(line: string, wanted: ReadonlySet<string>): boolean {
   try { return wanted.has((JSON.parse(line) as { event?: string } | null)?.event ?? ''); }
-  catch { return wanted.has(/"event"\s*:\s*"([^"]*)"/.exec(line)?.[1] ?? ''); } // broken JSON that names a wanted kind is that kind's bad row
+  catch {
+    // Scan string tokens at the root object only. A broken row may still name its
+    // event before the syntax error; nested keys and quoted text are not its kind.
+    let depth = 0;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '{' || ch === '[') { depth++; continue; }
+      if (ch === '}' || ch === ']') { depth--; continue; }
+      if (ch !== '"') continue;
+      const start = i++;
+      while (i < line.length && line[i] !== '"') { if (line[i] === '\\') i++; i++; }
+      if (i >= line.length) break;
+      if (depth !== 1) continue;
+      let key: unknown;
+      try { key = JSON.parse(line.slice(start, i + 1)); } catch { continue; }
+      if (key !== 'event') continue;
+      const rest = line.slice(i + 1);
+      const match = /^\s*:\s*("(?:\\.|[^"\\])*")/.exec(rest);
+      if (!match) continue;
+      try { if (wanted.has(JSON.parse(match[1]!))) return true; } catch { /* invalid string */ }
+    }
+    return false;
+  }
 }
 
 /** Only the last row of each key is wanted: the others are let go block by block. `key` answers null for a row nobody needs. */
@@ -97,6 +128,7 @@ export function readResourceLedgerKinds<K extends ResourceLedgerEvent['event']>(
     const all = grew ? (found.length ? [...prev.rows, ...found] : prev.rows) : found;
     const rows = keep && all !== prev?.rows ? lastOfEach(all, keep) : all;
     kept.set(key, { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, end, sig: sigOf(fd, end), rows });
-    return rows as readonly Extract<ResourceLedgerEvent, { event: K }>[];
+    const combined = wanted.has('world-actor') ? [...rows, ...readHeldRows(path)] : rows;
+    return (keep && combined !== rows ? lastOfEach(combined, keep) : combined) as readonly Extract<ResourceLedgerEvent, { event: K }>[];
   } finally { closeSync(fd); }
 }

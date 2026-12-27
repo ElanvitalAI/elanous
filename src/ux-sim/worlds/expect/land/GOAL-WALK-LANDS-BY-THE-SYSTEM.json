@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-WALK-LANDS-BY-THE-SYSTEM": {
+      "expect": "green",
+      "greenSince": "GOAL-WALK-LANDS-BY-THE-SYSTEM",
+      "reason": "A head that a goal walk took through every gate is the system's to land; protected paths, a share of 0 and a new head are as before."
+    }
+  }
+}

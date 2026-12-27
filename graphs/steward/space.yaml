@@ -3,13 +3,20 @@
 # federation.yaml, never a literal list). Input `{scope?, seat?}` from `graph run --input` or the event payload;
 # no scope = every scope (sub-coordinators first, HQ last). Mode per scope = config `loops.stewardSpace` (off by default).
 # All nodes are deterministic `cmd:` recipes (src/steward/space/tick.ts) — no LLM, no new landing path (r4 = hand-off).
-graph_id: steward-space
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: steward-space
+  version: 1.0.0
+  layer: flow
+  purpose: 행정관 (교통정리 위성)
+cap: L3
 # Owner supervisors (D18 · KPI-OWNERS · OP 11-29 21:2x «행정관은 루프 에이전트가 아니라 그래프(LLM 0) · 주인 감독 아래»):
 # primary = dsp (idle_hands_with_ready_cells — the maker pairs: R1 scope ⊕ steward:hq through the SAME claim-for door
 # dsp calls, src/kit/work-pull/claim-for.ts). One owner per graph (KPI-OWN lint «supervised-twice»): the judge side
 # (steward:JUD R3·R4) stays in this graph under the same owner — judge-butler owns judging itself, not this graph.
 supervisors:
-  - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: 행정관 (교통정리 위성)
   # Registration root — `eln loop start steward-space --yes` installs the */10 cron (one `loop cron` line · guarded log).
@@ -20,56 +27,55 @@ loop:
   voice: ORCHESTRATOR
   trigger:
     cron: '*/10 * * * *'
-    events: [pr-opened, pr-updated, pregate-done, landed, seat-idle, cell-changed, handraise-timeout]
-version: 1
-entry_node: snapshot
-terminal_nodes: [done, failed]
+    events: [ pr-opened, pr-updated, pregate-done, landed, seat-idle, cell-changed, handraise-timeout ]
+entry: snapshot
+terminal: [ done, failed ]
 nodes:
   # R0 — one snapshot (els panes · checklist · open PRs · receipts · verdicts · UTIL · ladder · open ✋) + degrade check.
-  - node_id: snapshot
-    kind: agent
+  - id: snapshot
+    type: agent
     recipe: cmd:steward-space-r0
     max_visits: 1
   # R1 — idle hand × unowned / 2h-stalled yellow P0·P1 in scope; HQ lends idle hands across scopes.
-  - node_id: match
-    kind: agent
+  - id: match
+    type: agent
     recipe: cmd:steward-space-r1
     max_visits: 1
   # R2 — non-draft PR without a same-head receipt → pregate --light on a pre-approved host slot under the load cap.
-  - node_id: receipt
-    kind: agent
+  - id: receipt
+    type: agent
     recipe: cmd:steward-space-r2
     max_visits: 1
   # R3 — GREEN receipt, no verdict 30 min+ → an idle judge hand of the scope.
-  - node_id: judge
-    kind: agent
+  - id: judge
+    type: agent
     recipe: cmd:steward-space-r3
     max_visits: 1
   # R4 — PASS on the current head → the existing poller/train (rows only).
-  - node_id: land
-    kind: agent
+  - id: land
+    type: agent
     recipe: cmd:steward-space-r4
     max_visits: 1
   # R5 — watch promises: assignment picked up · receipt arrived/stuck · REL cut readiness · RES VM pressure.
-  - node_id: watch
-    kind: agent
+  - id: watch
+    type: agent
     recipe: cmd:steward-space-r5
     max_visits: 1
   # R6 — 30-minute numbers to the scope's coordinator; HQ adds the one-line rollup of every scope.
-  - node_id: digest
-    kind: agent
+  - id: digest
+    type: agent
     recipe: cmd:steward-space-r6
     max_visits: 1
   # X — one batched exception card per scope to its coordinator; unresolved/cross-scope rows climb via HQ only.
-  - node_id: exceptions
-    kind: agent
+  - id: exceptions
+    type: agent
     recipe: cmd:steward-space-x
     max_visits: 1
-  - node_id: done
-    kind: gate
+  - id: done
+    type: gate
     max_visits: 1
-  - node_id: failed
-    kind: gate
+  - id: failed
+    type: gate
     max_visits: 1
 edges:
   - from: snapshot

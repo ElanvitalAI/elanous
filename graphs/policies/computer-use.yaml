@@ -119,9 +119,23 @@ native_input:
 screen_run_scope:
   ttl_ms: 1800000
 
+# SKYDIVE-TRY-IT-ON-THIS-COMPUTER — the harmless, one-minute proof run.
+skydive_trial:
+  duration_ms: 60000
+  # Bounded discovery window for the process and titled window created by this run.
+  launch_wait_ms: 10000
+  process_poll_ms: 50
+  line: Elanous Skydive trial
+  darwin_app: TextEdit
+  windows_app: Notepad
+
 # Generic UIA window signals; no vendor, host or account identifiers.
 windows_security_module:
   window_terms: [keyboard security, keyboard protection, secure keypad, security keypad, 보안 키패드, 키보드 보안]
   title_key: computerUse.securityModule.handoff
   title: Security input needs your attention
   reason: Complete the protected input yourself, or dismiss this detection if it is incorrect.
+
+# A person is at the Mac when the last key or mouse input is younger than this.
+person_at_mac:
+  idle_ms: 5000

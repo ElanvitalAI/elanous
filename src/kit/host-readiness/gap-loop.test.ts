@@ -9,6 +9,7 @@ import { failures, promoteRepeatFailures, recordHealResult } from '../failure-in
 import { liveWriteRows } from './live.js';
 import { resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 import { healMeasurements } from './capability.js';
+import { opsNumber } from '../ops-values/reader.js';
 import type { HostFact } from '../resource-facts/types.js';
 
 let root: string;
@@ -172,4 +173,29 @@ test('FAIL-STRUCT-8F287FD90EDE0F9EC3F5-1814: spot gate host triggers spot-kit wh
   expect(repairs(spotGate, sweep(false, true))).toEqual([]);
   expect(repairs(spotGate, sweep(true, false))).toEqual([]);
   expect(repairs(spotGate, { ...sweep(false, false), checks: [sweep(false, false).checks[0]!] })).toEqual(['spot-kit']);
+});
+
+test('recipe-less capability gap records occurrences and promotes one structural recovery across matching hosts', async () => {
+  const min = opsNumber('failure-inbox.yaml#repeat_structural_min', root);
+  const gapFor = (host: string): CapabilityGap => ({
+    host,
+    tier: 'fixed',
+    bundle: 'B-PREGATE',
+    grants: ['gate'],
+    missing: ['unmapped_probe'],
+    recipes: [],
+    unassigned: ['unmapped_probe'],
+  });
+  for (let i = 0; i < min; i++) {
+    await handoffGaps(root, 'fixed-a', [gapFor('fixed-a')], [], now + i * 60_000);
+    await handoffGaps(root, 'fixed-b', [gapFor('fixed-b')], [], now + i * 60_000);
+  }
+  const open = failures(root).filter(r => r.closed === undefined && r.by === 'HEAL' && r.ref === 'fleet-capacity');
+  expect(open).toHaveLength(2);
+  expect(open.map(r => r.count)).toEqual([min, min]);
+  const promoted: string[] = [];
+  promoteRepeatFailures(root, now + min * 60_000, (_, cell) => { promoted.push(cell.id); });
+  expect(promoted).toHaveLength(1);
+  const after = failures(root).filter(r => r.closed === undefined && r.by === 'HEAL' && r.ref === 'fleet-capacity');
+  expect(after.every(r => r.structCell === promoted[0] && r.verdict === 'STRUCTURAL')).toBe(true);
 });

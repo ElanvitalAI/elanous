@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CEO-ORDER-RC-NULL-IS-FAILURE, module: src/ux-sim/sim-world/supervisors/CEO-ORDER-RC-NULL-IS-FAILURE.ts }

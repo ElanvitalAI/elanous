@@ -393,26 +393,34 @@ export function rosterReport(d: RosterDeps): Out {
   writeFileSync(join(dir(d), 'TODAY.txt'), `${text}\n`);
   let capIncident = 'none';
   const near = `vm-roster-cap-near:${day}`;
-  // The last report remembers the notice it left open, so a graph that was down for days still closes it.
-  let notice = rj<{ capNotice?: string | null } | null>(join(dir(d), 'last-report.json'), null)?.capNotice ?? null;
-  if (d.live && notice && notice !== near && d.incident?.resolve) {
-    d.incident.resolve(notice, 'that day is over', d.now);
-    notice = null;
+  // Keep every unresolved day, including reports written before capNotices existed.
+  const previous = rj<{ capNotice?: string | null; capNotices?: string[] } | null>(join(dir(d), 'last-report.json'), null);
+  let notices = [...new Set(previous?.capNotices ?? (previous?.capNotice ? [previous.capNotice] : []))];
+  // Keep the legacy single-notice projection for existing report readers.
+  let notice = previous?.capNotice ?? null;
+  if (d.live && notice && notice !== near && d.incident?.resolve) notice = null;
+  if (d.live && d.incident?.resolve) {
+    for (const notice of notices) {
+      if (notice !== near) d.incident.resolve(notice, 'that day is over', d.now);
+    }
+    notices = notices.filter(notice => notice === near);
   }
   if (total >= cap * d.policy.cost.warnAtRatio && total <= cap && d.live) {
     const raised = d.incident?.raise({ key: near, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator, severity: d.policy.cost.warnSeverity,
       detail: `Cloud cost is near the approved daily cap · ${text}`, by: 'graph:vm-roster', refs: ['graphs/policies/vm-roster.yaml'] }, d.now);
     capIncident = raised ?? 'no-incident-door';
-    if (raised !== undefined) notice = near;
+    if (raised !== undefined && !notices.includes(near)) notices.push(near);
+    if (raised !== undefined && !notice) notice = near;
   }
   if (total > cap && d.live) {
     if (d.incident?.resolve) {
       d.incident.resolve(near, 'the cap itself is passed: its own incident is open', d.now);
+      notices = notices.filter(notice => notice !== near);
       if (notice === near) notice = null;
     }
     capIncident = d.incident?.raise({ key: `vm-roster-cap:${day}`, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator,
       severity: d.policy.incident.severity, detail: `[CLOUD-VM-ROSTER 사건] 일 한도 초과 · ${text}`, by: 'graph:vm-roster', refs: ['graphs/policies/vm-roster.yaml'] }, d.now) ?? 'no-incident-door';
   }
-  wj(join(dir(d), 'last-report.json'), { ts: d.now.toISOString(), line: text, capIncident, capNotice: notice });
+  wj(join(dir(d), 'last-report.json'), { ts: d.now.toISOString(), line: text, capIncident, capNotice: notice, capNotices: notices });
   return { outcome: 'ok', line: text, capIncident };
 }

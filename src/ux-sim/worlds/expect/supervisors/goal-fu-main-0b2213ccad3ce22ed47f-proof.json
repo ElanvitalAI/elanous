@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0B2213CCAD3CE22ED47F-PROOF": {
+      "expect": "green",
+      "reason": "The named subagent-harvest regression passes and unreadable commit counts are rejected rather than becoming no-change receipts.",
+      "greenSince": "FU-MAIN-0B2213CCAD3CE22ED47F"
+    }
+  }
+}

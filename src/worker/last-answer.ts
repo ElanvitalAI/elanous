@@ -15,6 +15,19 @@ export function failureHead(reason: string): string {
   return verdict === undefined ? head : [...lines.filter(l => l !== verdict && /\bneeds-decompose\b|^\W*blocked\b/i.test(l)), verdict].join('\n');
 }
 
+const KEPT_END = 600; // not-policy: characters of each end the ledger row keeps
+
+/**
+ * A summary short enough for a ledger row, with both ends. The front names the cause and the end shows the last step: with only the end kept, 27 goals
+ * that had «gave up with work left» in front waited six hours each for a cause (12-27). A cut that swallows the mark of the last answer
+ * puts it back, so the brain's words are never read as the cause.
+ */
+export function keepBothEnds(summary: string): string {
+  if (summary.length <= KEPT_END * 2) return summary;
+  const at = summary.indexOf(MARK), hidden = at > KEPT_END - MARK.length && at < summary.length - KEPT_END;
+  return `${summary.slice(0, hidden ? Math.min(at, KEPT_END) : KEPT_END)}${hidden ? MARK : '\n…\n'}${summary.slice(-KEPT_END)}`;
+}
+
 export interface LastAnswerPolicy { readonly maxChars: number; readonly prerequisite: readonly RegExp[]; readonly split: readonly RegExp[] }
 
 export function parseLastAnswerPolicy(raw: unknown): LastAnswerPolicy {

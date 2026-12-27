@@ -3,6 +3,8 @@ import type { GoalRow, Ledger } from './graph-nodes.js';
 import type { FleetConductorPolicy } from './index.js';
 import { repairKey } from './spot-proof.js';
 
+export const reclaimedWork = (g: Pick<GoalRow, 'takenBack'>): boolean => !!g.takenBack;
+
 // The conductor lock covers selection and launch. Rebuild occupancy from its
 // durable batches, including live goals replaced by a new head in the queue.
 export function repairStage(l: Ledger, policy: FleetConductorPolicy, now: number, root: string) {
@@ -41,6 +43,7 @@ export function repairStage(l: Ledger, policy: FleetConductorPolicy, now: number
   function admit(pool: GoalRow[]) {
     const seen = new Set<string>();
     return pool.filter(g => {
+      if (reclaimedWork(g)) return true;
       const pr = key(g);
       if (!pr) return true;
       if (active.has(pr) || seen.has(pr) || seen.size + row.leased >= requested + (lent ? lendMax : 0)) return false;
@@ -51,6 +54,7 @@ export function repairStage(l: Ledger, policy: FleetConductorPolicy, now: number
   function reserve(goals: GoalRow[]) {
     for (const g of goals) {
       const pr = key(g);
+      if (pr && reclaimedWork(g)) { active.add(pr); continue; }
       if (pr) { active.add(pr); row.leased++; if (row.leased > requested) row.lent = (row.lent ?? 0) + 1; }
     }
   }

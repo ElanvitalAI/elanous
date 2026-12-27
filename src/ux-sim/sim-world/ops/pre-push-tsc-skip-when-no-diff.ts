@@ -33,6 +33,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       git('commit', '-qm', 'change');
     };
     commit('const x: number = 1;');
+    const slice = git('rev-parse', 'HEAD');
     commit('const x: number = 2;');
     git('push', '-q', 'origin', 'main');
     installCapsulePush(cwd);
@@ -51,13 +52,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const equal = push('equal');
     git('checkout', '-q', '--detach', 'HEAD~1');
     const behind = push('behind');
+    writeFileSync(join(git('config', 'core.hooksPath'), 'code-deliverable'), slice);
+    const sliceBehind = push('slice-behind');
+    git('checkout', '-q', 'main');
+    const sliceEqual = push('slice-equal');
     commit('const x: number = "broken";');
     const changed = push('changed');
-    const actual = JSON.stringify([equal, behind, changed]);
+    const actual = JSON.stringify([equal, behind, sliceBehind, sliceEqual, changed]);
     const expected = JSON.stringify([
       { status: 0, calls: '', diagnostic: false, refs: 'equal\nmain' },
       { status: 0, calls: '', diagnostic: false, refs: 'behind\nequal\nmain' },
-      { status: 1, calls: 'called', diagnostic: true, refs: 'behind\nequal\nmain' },
+      { status: 0, calls: '', diagnostic: false, refs: 'behind\nequal\nmain\nslice-behind' },
+      { status: 0, calls: '', diagnostic: false, refs: 'behind\nequal\nmain\nslice-behind\nslice-equal' },
+      { status: 1, calls: 'called', diagnostic: true, refs: 'behind\nequal\nmain\nslice-behind\nslice-equal' },
     ]);
     if (actual !== expected) return { ok: false, reason: 'Unexpected capsule push results', diff: actual };
     return { ok: true };

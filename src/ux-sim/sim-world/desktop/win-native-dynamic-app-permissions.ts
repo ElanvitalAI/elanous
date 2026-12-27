@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { readRelayMemberKeyFile } from '../../../relay/member-token-provider.js';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { chmodSync, statSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -39,6 +44,14 @@ function fixture(base: string) {
     root: directory, platform: 'win32', dpapi, warn: line => warnings.push(line),
   });
   return { root, path, warnings, boot };
+}
+
+function assertNoSecretOutput(label: string, output: Buffer, key: Buffer, envelope: Buffer) {
+  for (const [name, secret] of [['key', key], ['envelope', envelope], ['DPAPI blob', envelope.subarray('NEXUS-DPAPI-v1'.length)]] as const) {
+    for (const representation of [secret, Buffer.from(secret.toString('hex')), Buffer.from(secret.toString('base64'))]) {
+      assert.ok(!output.includes(representation), `${label}: expected no ${name} bytes in stdout/stderr; observed ${name} disclosure`);
+    }
+  }
 }
 
 const session = { nexusUrl: 'https://api.elanous.ai', appSlug: 'sample', sessionToken: 'aps_fixture' };
@@ -102,6 +115,52 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'Reject foreign, redirected and substituted keys and migrate a legacy key once',
     run: withFixtures((ctx, base) => {
       const { root, path, boot, warnings } = fixture(base);
+      // Exercise both production readers using real files on either side of the roots.
+      const credentials = mkdtempSync(join(base, 'credentials-'));
+      const outsideCredentials = mkdtempSync(join(base, 'foreign-'));
+      const keyInside = join(credentials, 'member.key');
+      const keyOutside = join(outsideCredentials, 'member.key');
+      const sessionInside = join(credentials, 'member-session.json');
+      const sessionOutside = join(outsideCredentials, 'member-session.json');
+      const validSession = JSON.stringify({ nexusUrl: 'https://api.elanous.ai', sessionToken: 'aps_fixture', expiresAt: '2099-01-01T00:00:00Z' });
+      for (const file of [keyInside, keyOutside]) writeFileSync(file, 'emk_fixture', { mode: 0o600 });
+      for (const file of [sessionInside, sessionOutside]) writeFileSync(file, validSession, { mode: 0o600 });
+      const roots = { platform: 'win32' as const, profile: credentials, configDir: credentials };
+      assert.equal(readRelayMemberKeyFile(keyInside, roots), 'emk_fixture', 'expected inside relay key accepted; observed refusal');
+      assert.equal(readTuiMemberSession(sessionInside, 0, roots)?.sessionToken, 'aps_fixture', 'expected inside session accepted; observed refusal');
+      assert.throws(() => readRelayMemberKeyFile(keyOutside, roots), /relay member key unavailable/, 'expected outside relay key refused; observed acceptance');
+      assert.equal(readTuiMemberSession(sessionOutside, 0, roots), undefined, 'expected outside session refused; observed acceptance');
+      const configRoots = { ...roots, configDir: outsideCredentials };
+      assert.equal(readRelayMemberKeyFile(keyOutside, configRoots), 'emk_fixture', 'expected configDir relay key accepted; observed refusal');
+      assert.equal(readTuiMemberSession(sessionOutside, 0, configRoots)?.sessionToken, 'aps_fixture', 'expected configDir session accepted; observed refusal');
+      // Model the Windows canonical names while keeping the actual file operations real.
+      for (const [label, canonical, accepted] of [
+        ['case-insensitive profile', 'c:\\users\\ALICE\\member', true],
+        ['public', 'C:\\Users\\Public\\member', false],
+        ['program data', 'C:\\ProgramData\\member', false],
+        ['profile traversal', 'C:\\Users\\Alice\\..\\Public\\member', false],
+      ] as const) {
+        const mapped = { ...roots, realpath: (file: string) => file === credentials ? 'C:\\Users\\Alice' : canonical };
+        if (accepted) {
+          assert.equal(readRelayMemberKeyFile(keyInside, mapped), 'emk_fixture', `${label}: expected relay accepted; observed refusal`);
+          assert.equal(readTuiMemberSession(sessionInside, 0, mapped)?.sessionToken, 'aps_fixture', `${label}: expected session accepted; observed refusal`);
+        } else {
+          assert.throws(() => readRelayMemberKeyFile(keyInside, mapped), /relay member key unavailable/, `${label}: expected relay refused; observed acceptance`);
+          assert.equal(readTuiMemberSession(sessionInside, 0, mapped), undefined, `${label}: expected session refused; observed acceptance`);
+        }
+      }
+      const oversizedRoot = mkdtempSync(join(base, 'oversized-'));
+      const oversizedPath = join(oversizedRoot, filename);
+      writeFileSync(oversizedPath, Buffer.alloc(16 * 1024 + 1));
+      let reads = 0;
+      const originalRead = fs.readSync;
+      try {
+        fs.readSync = ((...args: Parameters<typeof fs.readSync>) => { reads++; return originalRead(...args); }) as typeof fs.readSync;
+        syncBuiltinESMExports();
+        assert.equal(boot(oversizedPath, oversizedRoot), undefined, 'expected oversized issuer envelope refused; observed key');
+        assert.equal(reads, 0, `expected oversized issuer envelope rejected before reading; observed ${reads} reads`);
+      } finally { fs.readSync = originalRead; syncBuiltinESMExports(); }
+      assert.equal(warnings.pop(), '[nexus] build run authority disabled: unsafe key file', 'expected oversized file warning; observed different warning');
       const envelope = join(root, 'session.json');
       const envelopeData = JSON.stringify({ nexusUrl: 'http://127.0.0.1', sessionToken: 'aps_fixture',
         expiresAt: '2099-01-01T00:00:00Z' });
@@ -139,6 +198,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (exposed) assert.throws(() => posix.issue(grant, session), /BUILD_RUN_AUTHORITY_REFUSED/);
       else posix.issue(grant, session);
       assert.equal(existsSync(join(runs, 'run-1.json')), !exposed);
+      // Isolate real stdout/stderr, including native writes, from the simulation runner.
+      const child = spawnSync(process.execPath, [fileURLToPath(new URL('./win-native-dynamic-app-permissions-output.ts', import.meta.url)), base], { encoding: 'buffer' });
+      assert.equal(child.status, 0, `output cases: expected child exit 0; observed ${child.status} (${child.error?.message ?? child.signal ?? 'exit'})`);
+      const outputKey = readFileSync(join(base, 'output-key'));
+      const outputEnvelope = readFileSync(join(base, 'output-envelope'));
+      assertNoSecretOutput('edge cases stdout', child.stdout, outputKey, outputEnvelope);
+      assertNoSecretOutput('edge cases stderr', child.stderr, outputKey, outputEnvelope);
       const legacy = randomBytes(32);
       writeFileSync(path, legacy);
       assert.ok(boot() === legacy.toString('hex'));

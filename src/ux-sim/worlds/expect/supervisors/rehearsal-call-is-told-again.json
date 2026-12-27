@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REHEARSAL-CALL-IS-TOLD-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A failed rehearsal call refused once by the mail store reaches the owner on a later tick with the error line from the failed step's log."
+    }
+  }
+}

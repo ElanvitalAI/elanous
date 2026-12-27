@@ -8,6 +8,13 @@ import type { GraphRunFeedLedgerWire } from '../../nexus/client';
 import { foldStage, type StageLine, type StagePolicy, type StageState } from '../../../../../src/work-canvas/elan-stage';
 import type { RunOverlayLedger } from './run-overlay';
 
+/** Distinguish an absent event record from one that could not be read. */
+export function runRecordNotice(feed: Pick<GraphRunFeedLedgerWire, 'eventsMissing' | 'eventsUnreadable'>): string | null {
+  if (feed.eventsUnreadable) return 'Could not read the event record for this run.';
+  if (feed.eventsMissing) return 'No event record is available for this run.';
+  return null;
+}
+
 /** Pure: the organ lines of one generation, in their own order. */
 export function organGenLines(lines: readonly Record<string, unknown>[], gen: number): StageLine[] {
   return (lines as StageLine[]).filter((l) => l.gen === gen).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
@@ -23,6 +30,11 @@ export function overlayLedgerFromFeed(
   const organs: Record<string, StageState> = {};
   const genLines: Record<string, StageLine[]> = {};
   if (policy) {
+    for (const [node, lines] of Object.entries(feed.stageLines ?? {})) {
+      if (!lines.length) continue;
+      genLines[node] = lines as StageLine[];
+      organs[node] = foldStage(genLines[node], policy);
+    }
     for (const [node, ref] of Object.entries(feed.organRefs)) {
       const lines = organLines[node];
       if (!lines) continue;
@@ -39,7 +51,7 @@ export function overlayLedgerFromFeed(
   };
   return {
     runId: feed.runId, graphId: feed.graphId, graphVersion: feed.graphVersion, status: feed.status, startedAt: feed.startedAt,
-    steps: feed.steps, maps: feed.maps, roads: feed.roads, organs,
+    steps: feed.steps, maps: feed.maps, roads: feed.roads, organs, eventsUnreadable: feed.eventsUnreadable,
     ...(feed.graphWarnings?.length ? { graphWarnings: feed.graphWarnings } : {}),
     organAt: (node, upto) => {
       const lines = genLines[node];

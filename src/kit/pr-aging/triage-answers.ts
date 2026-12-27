@@ -88,6 +88,13 @@ export class TriageAnswers {
   /** Whose turn it is to be asked: the PR never answered first, then the oldest answer. */
   askedAt(pr: number): number { return this.rows[`${pr}:review`]?.at ?? 0; }
 
+  /** Mark one PR unread after a per-PR read failure so healthy unread PRs go first on the next run. */
+  markUnread(pr: number, name = 'review'): void {
+    const id = `${pr}:${name}`;
+    this.used.add(id);
+    this.rows[id] = { key: '', at: this.o.now, said: {}, unread: true };
+  }
+
   /** True once the time is used up. The first new answer is always given, so every run gets further. */
   get spent(): boolean { return this.asked > 0 && (this.o.spent?.() ?? false); }
 
@@ -112,4 +119,10 @@ export function keptReview<P extends { readonly number: number; readonly head: s
     return answers.of(p.number, 'review', rests, ask, a => a.fail !== null);
   };
   return { reviewMust: p => both(p).must, reviewFail: p => both(p).fail };
+}
+
+/** Budget starts when this read begins, not when the process started. */
+export function elapsedBudget(limitMs: number, clock: () => number = () => performance.now()): () => boolean {
+  const started = clock();
+  return () => clock() - started > limitMs;
 }

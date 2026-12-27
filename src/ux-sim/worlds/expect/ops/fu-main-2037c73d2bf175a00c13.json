@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-2037C73D2BF175A00C13": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The recovered CLI registration test passes with preflight included in its literal command list."
+    }
+  }
+}

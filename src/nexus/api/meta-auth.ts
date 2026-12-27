@@ -1,5 +1,6 @@
 // CHAIN-CUT-META-API — the NEXUS request auth gate (same-origin · bearer · temp/setup tokens · relay-host member),
 // moved verbatim out of meta-api.ts so sibling handlers import the gate without the router. meta-api.ts re-exports it.
+import type { Later } from '../../members/later.js';
 import { matchTempToken } from '../../auth/temp-tokens.js';
 import { matchSetupBearer } from '../../auth/setup-link-tokens.js';
 import { isSameOriginRequest, isTrustedSameOriginPeer } from '../../boot/check-same-origin.js';
@@ -12,7 +13,7 @@ export interface MetaAuthOpts {
   bearerToken?: string;
   noAuth?: boolean;
   relayHostChannelMember?: (req: Request) => { memberId: string } | null;
-  resolveVerifiedOwner?: (req: Request) => { id: string } | undefined;
+  resolveVerifiedOwner?: (req: Request) => Later<{ id: string } | undefined>;
 }
 
 type AuthReason =
@@ -117,8 +118,10 @@ export function relayHostSessionReadRouteAllowed(req: Request): boolean {
 
 /** Member-scoped management is confined to one stored conversation. */
 export function relayHostSessionWriteRouteAllowed(req: Request): boolean {
+  const path = new URL(req.url).pathname;
+  if (req.method === 'POST') return /^\/v1\/sessions\/store\/[^/]+\/messages$/.test(path);
   if (req.method !== 'PATCH' && req.method !== 'DELETE') return false;
-  return /^\/v1\/sessions\/store\/[^/]+$/.test(new URL(req.url).pathname);
+  return /^\/v1\/sessions\/store\/[^/]+$/.test(path);
 }
 
 /**
@@ -265,7 +268,7 @@ export function relayHostChannelRequest(req: Request): { memberId: string; webCh
   return relayHostChannelRequests.get(req);
 }
 
-export function promptVerifiedOwner(req: Request, opts: MetaAuthOpts): { id: string } | undefined {
-  const owner = opts.resolveVerifiedOwner?.(req);
+export async function promptVerifiedOwner(req: Request, opts: MetaAuthOpts): Promise<{ id: string } | undefined> {
+  const owner = await opts.resolveVerifiedOwner?.(req);
   return typeof owner?.id === 'string' && owner.id.trim() ? { id: owner.id.trim() } : undefined;
 }

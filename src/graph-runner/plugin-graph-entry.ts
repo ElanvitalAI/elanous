@@ -24,6 +24,12 @@ const API_REQUEST_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
 const validGraphId = (value: unknown): value is string =>
   typeof value === 'string' && GRAPH_ID.test(value) && !['.', '..'].includes(value);
 
+function documentGraphId(graph: Record<string, unknown>): unknown {
+  const head = graph.apiVersion === 'elanous.dev/graph/v2' && graph.graph && typeof graph.graph === 'object' && !Array.isArray(graph.graph)
+    ? graph.graph as Record<string, unknown> : undefined;
+  return head ? head.id : graph.graph_id;
+}
+
 /** Only installed graph plugins can acquire a daemon or API entry. */
 export function installedGraphFiles(root = elanousStateRoot()): string[] {
   const files: string[] = [];
@@ -64,7 +70,8 @@ export function graphApiTrigger(document: unknown): { graphId: string; inputSche
   if (!triggers || typeof triggers !== 'object' || Array.isArray(triggers)) throw new Error('graph triggers must be an object');
   const api = (triggers as Record<string, unknown>).api;
   if (api === undefined) return undefined;
-  if (!validGraphId(graph.graph_id))
+  const graphId = documentGraphId(graph);
+  if (!validGraphId(graphId))
     throw new Error('graph API trigger requires a valid graph_id');
   if (!api || typeof api !== 'object' || Array.isArray(api)) throw new Error('graph triggers.api must be an object');
   const declaration = api as Record<string, unknown>;
@@ -72,7 +79,7 @@ export function graphApiTrigger(document: unknown): { graphId: string; inputSche
     declaration.auth !== 'operator' || declaration.run_scope !== 'instance' ||
     !validSchema(declaration.input_schema) || declaration.input_schema.type !== 'object')
     throw new Error('graph triggers.api requires auth: operator, run_scope: instance and an object input_schema');
-  return { graphId: graph.graph_id, inputSchema: declaration.input_schema };
+  return { graphId, inputSchema: declaration.input_schema };
 }
 
 export interface PluginGraphApiDeps {
@@ -95,7 +102,7 @@ export async function handlePluginGraphApiRun(request: Request, rawId: string, d
       continue;
     }
     if (document && typeof document === 'object' && !Array.isArray(document) &&
-      (document as Record<string, unknown>).graph_id === graphId) matches.push({ file, document });
+      documentGraphId(document as Record<string, unknown>) === graphId) matches.push({ file, document });
   }
   if (matches.length === 0) return jsonResponse({ error: 'not-found' }, 404);
   if (matches.length !== 1) return jsonResponse({ error: 'ambiguous-graph-id' }, 409);
@@ -176,8 +183,8 @@ export function graphHookInTriggers(document: unknown): PluginGraphHookInSpec[] 
   if (rawHookIn !== undefined) combined.push(...(Array.isArray(rawHookIn) ? rawHookIn : [rawHookIn]));
   if (rawWebhook !== undefined) combined.push(...(Array.isArray(rawWebhook) ? rawWebhook : [rawWebhook]));
   if (combined.length === 0) return [];
-  if (!validGraphId(graph.graph_id)) throw new Error('graph hook_in trigger requires a valid graph_id');
-  const graphId = graph.graph_id;
+  const graphId = documentGraphId(graph);
+  if (!validGraphId(graphId)) throw new Error('graph hook_in trigger requires a valid graph_id');
   const seen = new Set<string>();
   const specs: PluginGraphHookInSpec[] = [];
   for (const [index, entry] of combined.entries()) {

@@ -7,7 +7,7 @@
 // lines are harmless console output and the editor says the browser is not connected. Never throws into the editor.
 import type { BrowserElementRef, DesignBrowserBridge } from '../../../../../src/design/browser-split';
 import {
-  DESIGN_BROWSER_EVENT, designPageLine, parseDesignMainDetail, type DesignPageToMain,
+  DESIGN_BROWSER_EVENT, designPageLine, isDesignComputedProperty, isSafeSelector, parseDesignMainDetail, type DesignPageToMain,
 } from '../../../../../src/design/browser-link';
 import { browserOpenConsoleLines } from '../../../../../src/maturity/desktop-browser-rail';
 
@@ -153,7 +153,7 @@ export function createDesktopBrowserBridge(
     },
     refreshComputed(selector, property, url) {
       settleRefresh(null);
-      if (!connected || !slot || !selector || !url || property !== 'border-radius') return Promise.resolve(null);
+      if (!connected || !slot || !selector || !url || !isDesignComputedProperty(property)) return Promise.resolve(null);
       return new Promise(resolve => {
         const id = ++refreshId;
         pendingRefresh = resolve;
@@ -164,7 +164,7 @@ export function createDesktopBrowserBridge(
     preview(selector, properties, url) {
       settlePreview(false);
       if (!connected || !slot || !stylePreview) return Promise.resolve(false);
-      if (selector === null ? Object.keys(properties).length !== 0 : (!selector || !url)) return Promise.resolve(false);
+      if (selector === null ? Object.keys(properties).length !== 0 : (!isSafeSelector(selector) || !url)) return Promise.resolve(false);
       return new Promise(resolve => {
         const id = ++previewId;
         pendingPreview = resolve;

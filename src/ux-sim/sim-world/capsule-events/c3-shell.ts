@@ -36,7 +36,7 @@ const c3Shell: SimWorldScenario = {
         executable: process.execPath,
         args: [join(import.meta.dir, '../../../../bin/elanous.mjs'), '--test={root}', '--config-dir', '{root}', '--test-state-dir', '{root}', '--tui', 'next'],
         root, rows: 40, cols: 100,
-        env: { ELANOUS_SESSION_ROOT: join(root, 'sessions'), ELANOUS_CONFIG_DIR: root,
+        env: { ELANOUS_SESSION_ROOT: join(root, 'sessions'),
           ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1',
           ELANOUS_TEST_FAKE_LLM_RESPONSE: 'C3_REPLY', ELANOUS_TEST_FAKE_LLM_CAPTURE: capture,
           ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'c3-parent', name: 'Bash', args: { command, timeout: 120_000 } }) },

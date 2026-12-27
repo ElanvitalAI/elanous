@@ -23,7 +23,7 @@ export interface SignupDigestPolicy {
   readonly notifyKind: string;
   readonly maxRows: number;
   readonly source: { readonly mode: 'iap' | 'local'; readonly instance: string; readonly project: string; readonly zone: string;
-    readonly dbPath: string; readonly timeoutSec: number };
+    readonly dbPath: string; readonly dbCommand: string; readonly timeoutSec: number };
 }
 
 export function parseSignupDigestPolicy(text: string): SignupDigestPolicy {
@@ -41,7 +41,7 @@ export function parseSignupDigestPolicy(text: string): SignupDigestPolicy {
     notifyKind: str(raw?.notify?.kind, 'notify.kind'),
     maxRows: num(raw?.notify?.max_rows, 'notify.max_rows'),
     source: { mode, instance: str(raw.source.instance, 'source.instance'), project: str(raw.source.project, 'source.project'),
-      zone: str(raw.source.zone, 'source.zone'), dbPath: str(raw.source.db_path, 'source.db_path'),
+      zone: str(raw.source.zone, 'source.zone'), dbPath: str(raw.source.db_path, 'source.db_path'), dbCommand: str(raw.source.db_command, 'source.db_command'),
       timeoutSec: num(raw.source.timeout_sec, 'source.timeout_sec') },
   };
 }
@@ -96,10 +96,16 @@ function writeCursor(stateDir: string, cursor: Cursor): void {
   renameSync(`${path}.tmp`, path);
 }
 
+/** What the member host runs. Its database answers when the members are there (3 = not yet); else the collector on stdin reads the old file. */
+export function remoteCollect(source: SignupDigestPolicy['source'], since: string, until: string): string {
+  return `PATH="$HOME/.bun/bin:$PATH"; if [ -x ${source.dbCommand} ]; then ${source.dbCommand} signups ${since} ${until} </dev/null; r=$?; [ $r -eq 3 ] || exit $r; fi; `
+    + `bun run - collect --since ${since} --until ${until} --db ${source.dbPath}`;
+}
+
 /** IAP source: pipe the self-contained collector into `bun run -` on the member host. Only minimized rows come back. */
 function collectOverIap(policy: SignupDigestPolicy, since: string, until: string): SignupDigestRow[] {
   const s = policy.source;
-  const remote = `PATH="$HOME/.bun/bin:$PATH" bun run - collect --since ${since} --until ${until} --db ${s.dbPath}`;
+  const remote = remoteCollect(s, since, until);
   const r = spawnSync('gcloud', ['compute', 'ssh', s.instance, '--project', s.project, '--zone', s.zone, '--tunnel-through-iap',
     '--quiet', '--command', remote], { input: readFileSync(COLLECTOR_PATH), timeout: s.timeoutSec * 1000, encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`collect over IAP failed (rc=${r.status ?? r.signal}): ${String(r.stderr ?? '').split('\n').filter((l) => /ERROR|error/.test(l)).slice(0, 2).join(' | ')}`);

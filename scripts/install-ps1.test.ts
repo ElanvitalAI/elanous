@@ -279,34 +279,35 @@ exit 0
       expect(result.stdout).toContain('registry road');
       return calls[0]!.split('|CACHE=')[1]!.split('|')[0]!;
     };
-    // no network: the packages already on this computer still install it; without them the registry's own failure is what is reported
-    const runNoNetworkScene = (cache: string) => {
-      writeFileSync(traceLog, '');
-      const go = (extra: Record<string, string>) => spawnSync(shell!, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapper], { cwd: repoRoot, encoding: 'utf8', env: { ...sceneEnv, ELANOUS_TEST_NO_NETWORK: '1', ...extra } });
-      const here = go({});
-      expect(here.status, here.stderr).toBe(0);
-      const calls = readFileSync(traceLog, 'utf8').trim().split('\n');
-      expect(calls.map(call => call.includes('--offline'))).toEqual([false, true]);
-      expect(calls[1]).toContain(cache);
-      // the last line a person reads says what to do, in their language
+    // A missing, mismatched, legacy, or unreadable cache must not trigger a
+    // second bun add even when the registry fails. Preserve the registry error.
+    const runNoNetworkScene = () => {
       for (const [lang, words] of [['en', 'Connect to the internet, then try again.'], ['ko', '인터넷에 연결한 뒤 다시 눌러 주세요.']] as const) {
-        const none = go({ ELANOUS_TEST_FAIL_OFFLINE: '1', ELANOUS_INSTALL_LANG: lang, ELANOUS_TEST_CODEPAGE: '28591' }); // a console that is not UTF-8
-        expect(none.status).toBe(7);
-        expect(none.stdout.trim().split(/\r?\n/u).at(-1)).toContain(words);
-        expect(none.stderr.trim().split(/\r?\n/u).at(-1)).toContain(words); // what `eln update` shows
+        writeFileSync(traceLog, '');
+        const result = spawnSync(shell!, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapper], {
+          cwd: repoRoot, encoding: 'utf8', env: { ...sceneEnv, ELANOUS_TEST_NO_NETWORK: '1', ELANOUS_INSTALL_LANG: lang, ELANOUS_TEST_CODEPAGE: '28591' },
+        });
+        expect(result.status).toBe(7);
+        const calls = readFileSync(traceLog, 'utf8').trim().split('\n');
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).not.toContain('--offline');
+        expect(result.stdout.trim().split(/\r?\n/u).at(-1)).toContain(words);
+        expect(result.stderr.trim().split(/\r?\n/u).at(-1)).toContain(words);
       }
     };
     rmSync(depsCache);
     expect(runRegistryScene()).toBe(ownCache);
-    runNoNetworkScene(ownCache);
+    runNoNetworkScene();
     writeFileSync(join(cacheStaging, 'elanous-package.sha256'), '0'.repeat(64));
     expect(spawnSync('tar', ['-czf', depsCache, '-C', cacheStaging, 'cached-marker.txt', 'elanous-package.sha256']).status).toBe(0);
     expect(runRegistryScene()).toContain('bun-cache');
+    runNoNetworkScene();
     // a cache published before the fingerprint existed
     expect(spawnSync('tar', ['-czf', depsCache, '-C', cacheStaging, 'cached-marker.txt']).status).toBe(0);
-    runNoNetworkScene('bun-cache');
+    runNoNetworkScene();
     writeFileSync(depsCache, 'not a tar archive');
     expect(runRegistryScene()).toBe(ownCache);
+    runNoNetworkScene();
     writeFileSync(join(cacheStaging, 'elanous-package.sha256'), createHash('sha256').update(readFileSync(source)).digest('hex'));
     expect(spawnSync('tar', ['-czf', depsCache, '-C', cacheStaging, 'cached-marker.txt', 'elanous-package.sha256']).status).toBe(0);
     writeFileSync(traceLog, '');

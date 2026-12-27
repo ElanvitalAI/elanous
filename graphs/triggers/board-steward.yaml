@@ -1,24 +1,22 @@
-graph_id: board-steward
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: board-steward
+  version: 1.0.0
+  layer: flow
+  purpose: Board Steward (steward:BOARD)
+cap: L3
 # KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 쉬는 손 + 준비 칸 → 배정 (idle_hands_with_ready_cells).
 # Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
 supervisors:
-  - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Board Steward (steward:BOARD)
   root: 조율자
   managed_by: trigger-registry
   description: >-
-    BOARD-STEWARD (CEO 11-25 23:1x · OP-direct · no LLM). Owns ONE federation board across spaces (space = tag).
-    (1) op-pulse phase → federation-wide priority-order (the ledger `eln work next` reads) · leader writes are flagged
-    and overwritten. (2) pre-cut/release-window → cut list <root>/steward/board/cut-list-<v>.json for the release graph
-    L-0 (green ship · yellow waive/defer · critical hold) · L-8 publish → next board (carry-over ⊕ new) ⊕ pulse phase
-    reset. (3) health: ready vs idle hands per space (≥2×) · blocked · WIP-1 returns. (4) one digest row per tick ·
-    OP card only on breach (≤3/10 min).
-    Absorbed op-idle-triage (LOOP-AUDIT-APPLY 11-26 · 0 fires in 24 h): health (3) already measures ready vs idle hands
-    per space and cards OP on a breach, so the separate idle-with-yellow-cell wake is retired.
+    BOARD-STEWARD (CEO 11-25 23:1x · OP-direct · no LLM). Owns ONE federation board across spaces (space = tag). (1) op-pulse phase → federation-wide priority-order (the ledger `eln work next` reads) · leader writes are flagged and overwritten. (2) pre-cut/release-window → cut list <root>/steward/board/cut-list-<v>.json for the release graph L-0 (green ship · yellow waive/defer · critical hold) · L-8 publish → next board (carry-over ⊕ new) ⊕ pulse phase reset. (3) health: ready vs idle hands per space (≥2×) · blocked · WIP-1 returns. (4) one digest row per tick · OP card only on breach (≤3/10 min). Absorbed op-idle-triage (LOOP-AUDIT-APPLY 11-26 · 0 fires in 24 h): health (3) already measures ready vs idle hands per space and cards OP on a breach, so the separate idle-with-yellow-cell wake is retired.
   owner: OP
-  absorbs: [op-idle-triage]
+  absorbs: [ op-idle-triage ]
   trigger:
     cron: '2-59/10 * * * *'
   goal:
@@ -28,15 +26,15 @@ loop:
   failure:
     goal_deadline_min: 8
     max_attempts: 2
-    backoff_sec: [60]
+    backoff_sec: [ 60 ]
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/board-steward'
-entry_node: tick
-terminal_nodes: [done, failed]
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - { node_id: tick, kind: agent, recipe: 'cmd:board-steward-tick', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: tick, type: agent, recipe: 'cmd:board-steward-tick', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

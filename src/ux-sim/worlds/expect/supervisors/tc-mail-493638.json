@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-493638": {
+      "expect": "green",
+      "reason": "The repair read is bounded, and a timeout incident holds, escalates and resolves on a successful probe.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-59707-REST-REMAINING": {
+      "expect": "green",
+      "reason": "liveReadinessIo and liveDrillIo honor all standby candidates including userConfigStandby, route drill ssh through the injected ssh port, and fail closed when peer is null.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

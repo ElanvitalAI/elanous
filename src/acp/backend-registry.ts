@@ -63,7 +63,7 @@ export interface AcpBackendSpec {
   effortSuffixes?: readonly string[];
   /** ACP-V1-PEER-V2-SHIM — the vendor CLI's own sign-in check (same bin): exit 0 = signed in;
    *  output matching `signedOutPattern` (case-insensitive) = signed out; anything else = unknown. */
-  authStatus?: { args: readonly string[]; signedOutPattern: string; recheckMs?: number };
+  authStatus?: { args: readonly string[]; signedOutPattern: string; recheckMs?: number; /** How long the command may run before it is stopped. */ probeMs: number };
 }
 
 export const ACP_BACKENDS: Record<string, AcpBackendSpec> = {

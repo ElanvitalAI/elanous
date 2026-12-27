@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-32465429BFDC-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-32465429BFDC",
+      "reason": "Runs the real case-twin ratchet against the current index and the historical conflicting tree in an isolated repository."
+    }
+  }
+}

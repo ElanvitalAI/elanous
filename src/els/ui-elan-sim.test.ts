@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runElanSimFile } from '../ux-sim/elan-sim/run.js';
+import { sceneFolder } from '../ux-sim/elan-sim/scene.js';
 import type { RightViewDeps } from './right-panel.js';
 import { RIGHT_VIEWS } from './right-views/index.js';
 import { createSimView } from './right-views/sim.js';
@@ -31,7 +32,7 @@ function inProcessExec(calls: Array<{ argv: readonly string[]; env: Readonly<Rec
 
 const pick = (view: ReturnType<typeof createSimView>, agent: string, scene: string): void => {
   expect(view.door.target(agent)).toBe(true);
-  const scenes = readdirSync(join(REPO, 'src/ux-sim/elan-sim/scenes', agent)).filter(f => f.endsWith('.yaml')).sort().map(f => f.replace(/\.yaml$/, ''));
+  const scenes = readdirSync(join(REPO, 'src/ux-sim/elan-sim/scenes', sceneFolder(agent))).filter(f => f.endsWith('.yaml')).sort().map(f => f.replace(/\.yaml$/, ''));
   const i = scenes.indexOf(scene);
   expect(scenes).toContain(scene);
   view.door.run('sim.select', { list: 'scenes', index: i });
@@ -69,6 +70,19 @@ describe('ELAN-SIM-ELS-SURFACE — sim side tab', () => {
     // the receipt is kept: the «last result» column of the scene list reads it
     view.door.run('sim.select', { list: 'scenes', index: 0 });
     expect(view.render({ w: 60, h: 40 }, true).join('\n')).toMatch(/BRD-TRIGGER-STAR.*PASS/);
+  });
+
+  test('an organ (`organ:…`) keeps its name and its receipt lies in a folder Windows can make', async () => {
+    const root = work(), view = createSimView(DEPS, { workRoot: root, exec: inProcessExec([]) });
+    pick(view, 'organ:event-prep', 'ELAN-SIM-BIND-ORGAN');
+    expect(view.render({ w: 60, h: 60 }, true).join('\n')).toContain('대기 · organ:event-prep/ELAN-SIM-BIND-ORGAN');
+    expect(view.key('r')).toBe('consumed');
+    await view.door.settled();
+    const screen = view.render({ w: 60, h: 60 }, true).join('\n');
+    expect(screen).toContain('완료 · PASS');
+    expect(readdirSync(root, { recursive: true }).map(String).filter(p => p.endsWith('ELAN-SIM-BIND-ORGAN.json'))).toEqual([join('receipts', 'organ~event-prep', 'ELAN-SIM-BIND-ORGAN.json')]);
+    view.door.run('sim.select', { list: 'scenes', index: 0 });
+    expect(view.render({ w: 60, h: 60 }, true).join('\n')).toMatch(/ELAN-SIM-BIND.*PASS/); // the list reads the same receipt back
   });
 
   test('C2: the engine runs only in the TEST universe — --test=<work>/state · --config-dir <work>/config · operating env stripped', () => {

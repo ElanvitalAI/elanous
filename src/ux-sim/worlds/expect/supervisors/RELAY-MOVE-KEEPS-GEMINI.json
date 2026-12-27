@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-MOVE-KEEPS-GEMINI": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Twenty Gemini processes that start at once on a busy HQ all answer within the relay's own start time; one that never answers is given up in one sentence."
+    }
+  }
+}

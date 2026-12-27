@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 // cron/launchd 최소 PATH 에서도 내부 gh/git subprocess 를 찾도록 PATH 를 먼저 보강(무음실패 근본·2026-07-25).
+import './cli/source-entry-guard.js';
 import './ensure-bin-path.js';
 import './instance/resolve.js';
 import { taskAgentPodRepoOptions } from './task-orchestrator/surfaces/ta-repo-url.js';
@@ -14,6 +15,7 @@ import { registerTurnDiagCommands } from './cli/turn-diag-cli.js';
 import { readPipedStdin } from './cli/piped-stdin.js';
 import { writeStdoutJson } from './cli/stdout-json.js';
 import { writeStdoutFully } from './cli/stdout-flush.js';
+import { profileOwner } from './browser-contract/profiles.js';
 // ⛔ 도움말이 접두를 «다시 리터럴로» 복제하면 상수와 갈린다(무인 리뷰 should-fix) ⇒ 상수에서 만든다.
 import { WORKTREE_BRANCH_PREFIX as WORKTREE_BRANCH_PREFIX_HELP } from './harness/worktree-branch-prefix.js';
 import { ensureRunIdentity, getHarnessSpace, normalizeSpaceId } from './harness/harness-space.js';
@@ -168,6 +170,9 @@ const registerPublishCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'publish
 const registerRoleCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'role'
   ? (() => undefined)
   : (require('./cli/role-cli.js') as typeof import('./cli/role-cli.js')).registerRoleCommands) as typeof import('./cli/role-cli.js').registerRoleCommands;
+const registerPlaybookCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'playbook'
+  ? () => undefined
+  : (require('./cli/playbook-cli.js') as typeof import('./cli/playbook-cli.js')).registerPlaybookCommands) as typeof import('./cli/playbook-cli.js').registerPlaybookCommands;
 const registerMachineCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'machine'
   ? (() => undefined)
   : (require('./cli/machine-cli.js') as typeof import('./cli/machine-cli.js')).registerMachineCommands) as typeof import('./cli/machine-cli.js').registerMachineCommands;
@@ -468,6 +473,9 @@ export { cliVersion, setInstallMetadataRootForTesting };
 
 export const program = new Command();
 program.enablePositionalOptions();
+import { registerFeatureCli } from './cli/feature-cli.js';
+import { FEATURE_ACCESS_RESTRICTED } from './members/feature-access-index.js';
+registerFeatureCli(program);
 
 program.command('preview <target>')
   .description('Isolated PR/branch-head TUI + PWA preview; publish the TUI-COMFORT friction table to a PR')
@@ -1294,6 +1302,7 @@ program.parseAsync = (...args: Parameters<typeof program.parseAsync>) => {
 registerRepoCommands(program);
 registerRoleCommands(program);
 registerMachineCommands(program);
+registerPlaybookCommands(program);
 registerImageCommands(program);
 registerAgentEnvCommands(program);
 // CLI entry: where action → resolveCurrentInstance → resolveInstance (instance universe).
@@ -1311,7 +1320,7 @@ registerLeaderCommands(program);
 registerPodCommands(program);
 registerRunsTreeCommands(program);
 // 🎨 봇이 모는 브라우저 페이지 «안»에 그린다 — `src/browser-annotate/` 원장의 «문»(42차).
-registerBrowserAnnotateCommand(program);
+registerBrowserAnnotateCommand(program, { openLog: async () => (await import('./domains/standalone-log-sink.js')).registerStandaloneLogSink('cli') });
 registerPendingQuestionsCommand(program);
 registerUsageCommand(program);
 registerUsageDailyCommand(program);
@@ -1878,6 +1887,7 @@ program.command('readiness').description('Resource readiness policy').command('c
   });
 // OPS-VALUES-LEDGER-DOORS — `eln ops-value set|unset|show|history|sync|export|import` (operating values in the ledger · never a PR).
 (await import('./cli/ops-value-cli.js')).registerOpsValueCommands(program);
+(await import('./cli/green-cli.js')).registerGreenCommands(program); // `eln green status|width|stop`: see and steer the green command
 const capsuleWs = program.command('capsule').description('Capsule workspace lifecycle').command('ws');
 for (const action of ['ls', 'sweep']) capsuleWs.command(action).option('--json')
   .option('--root <dir>', 'Mission workspace root to scan', (v: string, a: string[]) => [...a, v], [] as string[])
@@ -3027,6 +3037,19 @@ harnessCmd
       process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
       process.exitCode = error instanceof AmbiguousHarnessStopRunIdError ? 1 : 2;
     }
+  });
+harnessCmd
+  .command('urgent <goal>')
+  .description('fleet: mark a waiting goal urgent for DSP (a goal id of the fleet ledger, or the run id of `harness ask`). A mark is a request: DSP puts the goal in front when its policy lets this seat mark, and every hold still counts')
+  .requiredOption('--seat <seat>', 'the seat that marks')
+  .requiredOption('--reason <words>', 'why it is urgent')
+  .action(async (goal: string, opts: { seat: string; reason: string }) => {
+    const { markUrgent, urgentGoalId } = await import('./kit/dispatch/fleet-line.js');
+    const { effectiveInstanceRoot } = await import('./instance/resolve.js');
+    const { join } = await import('node:path');
+    const id = urgentGoalId(goal);
+    markUrgent(join(effectiveInstanceRoot(), 'loop-agents', 'dsp'), { id, by: opts.seat, why: opts.reason, at: new Date().toISOString() });
+    process.stdout.write(`[fleet] ${id} is marked urgent by ${opts.seat.toUpperCase()}: DSP names it at its next tick if the policy lets this seat mark\n`);
   });
 harnessCmd
   .command('clean')
@@ -5978,6 +6001,10 @@ const selfOrchestrateCmd = selfCmd
             planCandidates = ownerCodexMirrorCandidate(planCandidates, ownerMirrorAccount, parsedUsed !== undefined && Number.isFinite(parsedUsed) ? parsedUsed : undefined);
             if (planCandidates.length === 0) { ui.error(`pod: HQ Codex 미러 계정 ${ownerMirrorAccount} 이 원격 auth-store 후보에 없다`); process.exit(2); }
           }
+          if (namedChildDecision.provider === 'grok' && (await import('./kit/resource-facts/llm-mix.js')).livePayerCurve('grok') <= 0) {
+            ui.error('pod: Grok is unavailable under the current usage curve');
+            process.exit(2);
+          }
           const plan: import('./task-orchestrator/surfaces/pod-account-broker.js').PodProviderPlan | null = namedChildDecision.provider === 'openrouter' || namedChildDecision.provider === 'opengateway' || namedChildDecision.provider === 'anthropic' || namedChildDecision.provider === 'bedrock' || namedChildDecision.provider === 'glm' ? null : namedChildDecision.provider === 'grok'
             ? { provider: 'grok', excluded: [], grokSubscriptionEligible: credential?.kind === 'subscription' }
             : planPodProvider({
@@ -6895,7 +6922,8 @@ selfCmd
           if (!made) {
             const { makeLazyAcpReviewLLM } = await import('./agent-substrate/acp-reviewer.js');
             made = makeLazyAcpReviewLLM({ cwd: o.cwd ?? process.cwd(), backend: o.backend, model: o.model, timeoutMs: o.timeoutMs,
-              ...(o.account ? { account: o.account } : {}), ...(o.onResolved ? { onResolved: o.onResolved } : {}) });
+              ...(o.account ? { account: o.account } : {}), ...(o.onResolved ? { onResolved: o.onResolved } : {}),
+              ...(o.onOpenedFiles ? { onOpenedFiles: o.onOpenedFiles } : {}) });
           }
           return made(prompt, images);
         };
@@ -6912,7 +6940,8 @@ selfCmd
         return {
           backend: 'claude',
           llm: makeRoleAcpReviewLLM({ cwd: o.cwd ?? process.cwd(), backend: 'claude', backendSpec: spawn.backendSpec, env: spawn.env, timeoutMs: o.timeoutMs,
-            ...(o.onResolved ? { onResolved: o.onResolved } : {}) }),
+            ...(o.onResolved ? { onResolved: o.onResolved } : {}),
+            ...(o.onOpenedFiles ? { onOpenedFiles: o.onOpenedFiles } : {}) }),
         };
       },
       // SUBSCRIPTION-EXHAUST-REROUTE — role reviewer unavailable ⇒ GLM on OpenRouter (the review policy's first
@@ -7713,6 +7742,52 @@ browserProfileCmd.command('status').description('Show only profile directory exi
     const { browserProfileStatus } = await import('./agent-mission/browser-login.js');
     await writeStdoutJson(JSON.stringify(browserProfileStatus()) + '\n');
   });
+const browserBoxCmd = program.commands.find(command => command.name() === 'browser')!.command('box').description('Elanous browser account boxes');
+const boxBook = async () => {
+  const { fileProfileStore, parseProfilesPolicy, ProfileBook } = await import('./browser-contract/profiles.js');
+  const policy = parseProfilesPolicy();
+  return new ProfileBook(policy, fileProfileStore((await import('./elanous-config-dir.js')).getElanousConfigDir(), policy));
+};
+const browserBoxOwner = async (): Promise<string> => {
+  return profileOwner(undefined);
+};
+const boxWords = async (result: Record<string, unknown>, json: boolean | undefined): Promise<void> => {
+  if (json) await writeStdoutJson(JSON.stringify(result) + '\n');
+  else console.log(result.ok === true ? String(result.output ?? 'Done.') : String(result.output ?? result.error ?? 'Browser box action failed.'));
+};
+browserBoxCmd.command('list').option('--json').action(async (opts: { json?: boolean }) => {
+  const owner = await browserBoxOwner();
+  const boxes = (await boxBook()).list().filter(p => p.owner === owner).map(p => ({ name: p.name, owner: p.owner }));
+  await boxWords({ ok: true, output: boxes.length ? boxes.map(p => p.name).join('\n') : 'No browser boxes.', boxes }, opts.json);
+});
+browserBoxCmd.command('add <name>').option('--json').action(async (name: string, opts: { json?: boolean }) => {
+  const result = (await boxBook()).ensure({ name, owner: await browserBoxOwner() });
+  await boxWords(result.ok ? { ok: true, output: `Browser box “${result.profile.name}” added.`, box: result.profile.name } : { ok: false, output: result.detail, code: result.code }, opts.json);
+  if (!result.ok) process.exitCode = 1;
+});
+browserBoxCmd.command('rename <oldName> <newName>').option('--json').action(async (oldName: string, newName: string, opts: { json?: boolean }) => {
+  const owner = await browserBoxOwner();
+  const live = await import('./tool-runtime/desktop-browser-runtimes.js').then(m => m.callDesktopBrowserBoxAction('box-rename', { profile: oldName, newName, owner }));
+  const renamed = live.code === 'desktop-not-running' ? (await boxBook()).rename(oldName, newName, owner) : live;
+  const result = renamed.ok === true
+    ? { ok: true, output: `Browser box “${oldName}” renamed to “${newName}”.`, box: newName }
+    : (() => { const failed = renamed as { detail?: unknown; output?: unknown; error?: unknown; code?: unknown }; return { ok: false, output: String(failed.detail ?? failed.output ?? failed.error ?? 'Could not rename that browser box.'), code: failed.code }; })();
+  await boxWords(result, opts.json);
+
+  if (result.ok !== true) process.exitCode = 1;
+});
+browserBoxCmd.command('sign-out <name>').option('--json').action(async (name: string, opts: { json?: boolean }) => {
+  const owner = await browserBoxOwner();
+  const live = await import('./tool-runtime/desktop-browser-runtimes.js').then(m => m.callDesktopBrowserBoxAction('box-sign-out', { profile: name, owner }));
+  let result: Record<string, unknown>;
+  if (live.code === 'desktop-not-running') {
+    const book = await boxBook();
+    const marked = book.markSignOutPending(name, owner);
+    result = marked ? { ok: true, output: `Browser box “${name}” will be signed out when Elanous starts.` } : { ok: false, output: `Browser box “${name}” does not belong to this person.` };
+  } else result = live.ok === true ? { ok: true, output: `Browser box “${name}” signed out.` } : { ok: false, output: String(live.output ?? live.error ?? 'Browser box sign-out failed.'), code: live.code };
+  await boxWords(result, opts.json);
+  if (result.ok !== true) process.exitCode = 1;
+});
 
 agentCmd.command('plan <mission>')
   .description('환경을 감지해 도구 사다리 시작 칸 표시 (설치·미션 실행 없음)')
@@ -12617,10 +12692,11 @@ tokenCmd
   .command('revoke [id]')
   .description('Revoke a short-lived owner token (or --all)')
   .option('--all', 'Revoke every short-lived token')
-  .action(async (id: string | undefined, opts: { all?: boolean }) => {
-    if (!id && !opts.all) throw new Error('give a token id or --all');
+  .option('--label <label>', 'Revoke every token with this label (hq-desktop = every «Headquarters» view of the desktop app)')
+  .action(async (id: string | undefined, opts: { all?: boolean; label?: string }) => {
+    if (!id && !opts.all && !opts.label) throw new Error('give a token id, --label or --all');
     const { revokeTempTokens } = await import('./auth/temp-tokens.js');
-    const n = revokeTempTokens(opts.all ? { all: true } : { id });
+    const n = revokeTempTokens(opts.all ? { all: true } : opts.label ? { label: opts.label } : { id });
     console.log(`revoked ${n}`);
     if (n === 0 && id) process.exitCode = 1;
   });
@@ -13425,6 +13501,22 @@ async function main(): Promise<void> {
     // 런타임 관측(거부 없음) — 수복은 하지 않는다(위 감사가 CI 에서 막는다).
     try { observeTestFlagOwnership(program as never); } catch { /* fail-open */ }
     const firstCommand = args[0];
+    const requestedCommand = firstCommand === 'help' ? args[1] : firstCommand;
+    const rootCommand = program.commands.find(command => command.name() === requestedCommand || command.aliases().includes(requestedCommand ?? ''));
+    const featureHelp = FEATURE_ACCESS_RESTRICTED.length > 0 && (firstCommand === 'help' || firstCommand === '--help' || firstCommand === '--help-all' || firstCommand === '-h'); // 출처: any restricted row may need filtering in root help.
+    let featureViewer: import('./members/feature-access.js').FeatureViewer | undefined;
+    if (featureHelp || (rootCommand && FEATURE_ACCESS_RESTRICTED.includes(rootCommand.name()))) {
+      const { localFeatureViewerSource } = await import('./members/feature-viewer-server.js');
+      featureViewer = await localFeatureViewerSource().refresh();
+    }
+    if (rootCommand && FEATURE_ACCESS_RESTRICTED.includes(rootCommand.name())) {
+      const { mayUseFeature } = await import('./members/feature-access.js');
+      if (!mayUseFeature(rootCommand.name(), featureViewer).allowed) {
+        console.error('기능을 사용할 수 없습니다. / Feature unavailable.');
+        process.exitCode = 1; // 출처: CLI convention for unsuccessful command dispatch.
+        return;
+      }
+    }
     if (
       firstCommand !== undefined
       && !firstCommand.startsWith('-')
@@ -13445,7 +13537,7 @@ async function main(): Promise<void> {
     // object before filtering so replacing the placeholder cannot reveal it.
     if (prSelectedForParse(['node', 'elanous', ...args])) ensurePrRegistered();
     const role = entryConfig.cli?.helpRole ?? 'owner';
-    const { shown, hidden } = filterCliRootHelp(program.commands, role, showAll);
+    const { shown, hidden } = filterCliRootHelp(program.commands, role, showAll, false, featureViewer);
     debug.log('cli.maturity', 'help-filtered', { role, shown, hidden });
     await program.parseAsync(['node', 'elanous', ...(showAll ? ['--help'] : args)]);
     return;
@@ -13524,6 +13616,11 @@ async function main(): Promise<void> {
   // answer their first prompt. Printed above the dashboard altscreen
   // so it stays visible on quit (scrolls back into the terminal).
   console.log(`[elanous] ${oneLineProvider()}`);
+  try {
+    const { legacyToolProviders } = await import('./onboarding/provider-tool-wiring.js');
+    for (const provider of legacyToolProviders()) console.log(`[elanous] An older ${provider} tool connection remains; undo it with eln ai tool ${provider} off.`);
+  } catch { console.log('[elanous] Old tool connection state could not be read; nothing was changed.'); }
+
   const noticeConfig = getUserConfig();
   // Only a run that will draw the dashboard (stdin TTY) counts as a person having seen the notice;
   // a piped/CI run that stops at the TTY gate must not mark it shown.

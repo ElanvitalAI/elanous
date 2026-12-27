@@ -57,7 +57,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
 
     // Once closed, a new live tick with waiting deviceTopics opens a fresh incident.
-    await closeFailure(opened[0]!.id, 'test green real-device-run', root, t0 + 180_000);
+    const receipt = join(root, 'device-browser-run.json');
+    writeFileSync(receipt, JSON.stringify({
+      graphId: opened[0]!.ref, runId: 'simulated-device-browser-run', status: 'done', dryRun: false,
+      startedAt: new Date(t0 + 150_000).toISOString(), finishedAt: new Date(t0 + 170_000).toISOString(),
+    }));
+    await closeFailure(opened[0]!.id, `test green ${receipt}`, root, t0 + 180_000);
     writeTick(root, t0 + 240_000, topics, 'live');
     const third = reviewFleet(root, t0 + 240_000, null, 0, () => ({ review: [], judge: [] }));
     if (!third) return simWorldFailure('no-third-act', 'Third live tick did not invoke reviewFleet');

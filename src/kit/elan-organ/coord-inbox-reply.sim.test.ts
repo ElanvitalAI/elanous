@@ -28,7 +28,8 @@ function world(start: Date) {
   let failNextReply = false; let crashAfterReply = false;
   const filed: string[] = [];
   const port: OrganMailPort = {
-    unread: (address, max) => store.listByRecipient(address, 0, max).map(organMailOf),
+    // the intake asks for the whole box · the store refuses a page over 1,000 and the live port reads page after page (this box holds a few letters)
+    unread: (address, max) => store.listByRecipient(address, 0, Math.min(max, 1000)).map(organMailOf),
     reply: (to, from, body, replyTo) => {
       if (failNextReply) { failNextReply = false; throw new Error('injected reply write failure'); }
       // the live port's write (liveOrganMail.reply): one answer per (organ, mail) under its provenance key
@@ -36,6 +37,8 @@ function world(start: Date) {
       if (crashAfterReply) { crashAfterReply = false; throw new Error('injected crash after the answer was stored'); }
     },
     ack: (address, id) => { store.recordReceipt({ messageId: id, recipient: address, state: 'seen', source: 'loop-agent' }); store.ackMessage(address, id, 'acked'); },
+    // as the live port: one letter per key (mail nobody knows the cause of is marked read only after its owner was told)
+    notify: (to, from, body, key) => appendOnce(store, key, () => ({ from, to, body, intent: 'request', refs: [key] } as MessageEnvelope)).fresh,
     fileGoal: (cell) => { filed.push(cell); return cell; },
   };
   const ask = (from: string, to: string, body: string) => store.post({ from, to, kind: 'request', intent: 'request', needsAck: true,
@@ -94,7 +97,7 @@ describe('COORD-INBOX-REPLY — every OP ask to a coordinator organ is answered 
   test('TC-TICK-FILES-A-CELL-ONCE: with the filing time spent the mail stays unread without a row or an answer, and the next tick files it', () => {
     const start = new Date('2026-12-19T03:00:00.000Z');
     const w = world(start);
-    const id = w.ask('OP', 'TC', '[OP · 오더] 느린 등록 뒤에 온 요청').id; let room = false;
+    const id = w.ask('OP', 'TC', '[사건 landing-audit-door:pregate-head:review-must-open · P1] 느린 등록 뒤에 온 요청').id; let room = false;
     const run = (min: number) => intakeOrganMail(tc(), 'tc-super-agent', w.root, new Date(start.getTime() + min * MIN), { ...w.port, fileRoom: () => room });
     const spent = run(0);
     expect([spent.read, spent.rows, w.filed, w.replies(id)]).toEqual([0, [], [], []]);
@@ -185,7 +188,8 @@ describe('COORD-INBOX-REPLY — every OP ask to a coordinator organ is answered 
     intakeOrganMail(tc(), 'tc-super-agent', w.root, start, w.port, mailPolicy(), undefined, () => null);
     const answeredNow = ids.filter(id => w.replies(id).length === 1).length;
     expect(answeredNow).toBe(mailPolicy().route.receiptPerPeer.max);
-    expect(w.store.listByRecipient('TC', 0, 10).length).toBe(ids.length - answeredNow);
+    // MAIL-CELL-BY-CAUSE: a letter whose cause is not known makes no cell and stays unread for its owner, answered or not
+    expect(w.store.listByRecipient('TC', 0, 10).map(m => m.id)).toEqual(ids);
     intakeOrganMail(tc(), 'tc-super-agent', w.root, new Date(start.getTime() + 10 * MIN), w.port);
     for (const id of ids) expect(w.replies(id).length).toBe(1);
   });

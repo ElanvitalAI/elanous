@@ -24,6 +24,7 @@ import {
 } from './fleet-decompose.js';
 import { waitHostClaim } from './fleet-decompose-host-claim.js';
 import { readOutcomeRows, recordInfraRetry } from './fleet-decompose-ledger.js';
+import { readLargeJson } from '../kit/large-json.js';
 
 export { appendOutcomeRows, readOutcomeRows } from './fleet-decompose-ledger.js';
 export { waitHostClaim };
@@ -122,7 +123,7 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
     const path = 'loop-agents/fleet-conductor/ledger.json';
     if (!holder) {
       const file = join(effectiveStateRoot(), path);
-      return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).goals?.[id] : undefined;
+      return existsSync(file) ? readLargeJson(file).goals?.[id] : undefined;
     }
     // Select on HQ so a poll never transfers the fleet's goals or credentials.
     const { shellQuote } = await import('../kit/fleet-conductor/index.js');

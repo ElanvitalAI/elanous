@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CORE-FINDINGS-WORKER-4": {
+      "expect": "green",
+      "greenSince": "0.4.30",
+      "reason": "Fleet worker passes final commit pregate result to salvagePush before PR creation, opening ready on GREEN and draft with reason otherwise.",
+      "productFiles": [
+        "src/worker/fleet-child-harness.ts"
+      ]
+    }
+  }
+}

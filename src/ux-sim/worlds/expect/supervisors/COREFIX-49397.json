@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-49397": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A later same-purpose refusal retains failed supply handoff; unmeasured land observations request restoration."
+    }
+  }
+}

@@ -1,7 +1,12 @@
-graph_id: knowhow-harvest
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: knowhow-harvest
+  version: 1.0.0
+  layer: flow
+  purpose: Preserve learned operating knowledge
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair ] }
 loop:
   title: Preserve learned operating knowledge
   root: Guardian
@@ -18,11 +23,11 @@ loop:
   failure:
     goal_deadline_min: 20
     max_attempts: 1
-entry_node: harvest
-terminal_nodes: [done, failed]
+entry: harvest
+terminal: [ done, failed ]
 nodes:
-  - { node_id: harvest, kind: agent, recipe: 'cmd:knowhow-harvest', max_visits: 1 }
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: harvest, type: agent, recipe: 'cmd:knowhow-harvest', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: harvest, on: outcome, map: { ok: done, fail: failed, error: failed } }

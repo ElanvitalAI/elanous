@@ -75,6 +75,13 @@ test('video result saves playable MP4 and rejects fake or truncated media withou
     expect(await run()).toEqual({ ok: false, reason: 'invalid-result' });
     media = Buffer.from('000000106674797069736f6d00000000', 'hex');
     expect(await run()).toEqual({ ok: false, reason: 'invalid-result' });
+    const box = (type: string, payload: Buffer) => { const header = Buffer.alloc(8); header.writeUInt32BE(payload.length + 8); header.write(type, 4); return Buffer.concat([header, payload]); };
+    const handler = Buffer.alloc(12); handler.write('vide', 8);
+    media = Buffer.concat([fixture.subarray(0, 28), box('moov', box('trak', box('mdia', box('hdlr', handler)))), box('mdat', Buffer.from([1]))]);
+    expect(await run()).toEqual({ ok: false, reason: 'invalid-result' });
+    media = Buffer.from(fixture); // Real metadata, but no video samples in the media data.
+    media.writeUInt32BE(0, 739);
+    expect(await run()).toEqual({ ok: false, reason: 'invalid-result' });
     expect(readdirSync(dir)).toHaveLength(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

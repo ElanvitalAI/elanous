@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-10944AEA1662-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 MAIN-TYPES-10944AEA1662",
+      "reason": "The recipe provider receives a complete host and the existing anchor scene replays the signed recipe through the shipped entry."
+    }
+  }
+}

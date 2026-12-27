@@ -68,8 +68,8 @@ export async function childHarness(root: string, goal: string, print: { out?: st
 }
 /** What a real child harness hands to HQ after it failed with several lines to say. */
 export const FOUND = 'FIRST: the reader opens the wrong file\nSECOND: src/a.ts line 12 is the cause\nthe test is still red';
-export const failedChild = async (root: string, graph: boolean, detail = FOUND, reply = `${FOUND}\nCHILD_HARNESS_END blocked a person decides`): Promise<BatchEnvelope> => (await childHarness(root, 'Repair it.',
-  { out: JSON.stringify(graph ? { runId: 'r', stage: 'gate-failed', ok: false, detail } : { sessionId: 's', reply }) }, graph ? { deliverable: 'code' } : { runtime: 'eln' })).envelope;
+export const failedChild = async (root: string, graph: boolean, detail = FOUND, reply = `${FOUND}\nCHILD_HARNESS_END blocked a person decides`, stage = 'parked'): Promise<BatchEnvelope> => (await childHarness(root, 'Repair it.',
+  { out: JSON.stringify(graph ? { runId: 'r', stage, ok: false, detail } : { sessionId: 's', reply }) }, graph ? { deliverable: 'code' } : { runtime: 'eln' })).envelope;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CHILD-GETS-THE-WHOLE-CONTEXT',

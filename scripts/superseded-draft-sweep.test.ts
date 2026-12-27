@@ -251,6 +251,13 @@ describe('superseded draft git applicability', () => {
 });
 
 describe('superseded draft thin orchestration', () => {
+  test('rejects truncated or malformed inventories instead of skipping rows', () => {
+    for (const value of [Array.from({ length: 3000 }, (_, i) => ({ number: i + 1 })), [{ number: 1 }, {}], {}]) {
+      const observed = JSON.parse(runPython('sweep', { existing: [], responses: [ok(JSON.stringify(value))] }).stdout);
+      expect(observed.result).toBeNull();
+      expect(observed.calls).toHaveLength(1);
+    }
+  });
   test('calls gh diff and exactly git apply --check before the injected pure lookup', () => {
     const payload = {
       existing: ['Alpha', 'Beta'],
@@ -266,7 +273,7 @@ describe('superseded draft thin orchestration', () => {
       testVerdict: '판정 불가', testNames: 0, testNamesPresent: 0,
     }]);
     expect(observed.calls).toEqual([
-      { args: ['gh', 'pr', 'list', '--state', 'open', '--draft', '--limit', '1000', '--json', 'number,title'], input: null },
+      { args: ['gh', 'pr', 'list', '--state', 'open', '--draft', '--limit', '3000', '--json', 'number,title'], input: null },
       { args: ['gh', 'pr', 'diff', '71', '--patch'], input: null },
       { args: ['git', 'apply', '--check'], input: productionDiff },
     ]);

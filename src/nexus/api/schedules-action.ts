@@ -19,6 +19,11 @@ interface ScheduleActionBody {
   category?: string;
   note?: string;
   confirm?: boolean;
+  bot?: string;
+  list?: string[];
+  tools?: string[];
+  sessionId?: string;
+  timezone?: string;
 }
 
 export async function handleSchedulesActionPost(
@@ -39,6 +44,25 @@ export async function handleSchedulesActionPost(
       plan: `${id || '(id 미지정)'}: ${action} 적용 예정 — confirm:true 로 확인 후 실행.` });
   }
 
+  if (action === 'create-watch') {
+    if (typeof body.bot !== 'string' || typeof body.cron !== 'string' || !Array.isArray(body.list) || (body.tools !== undefined && (!Array.isArray(body.tools) || !body.tools.every(t => typeof t === 'string'))) || typeof body.sessionId !== 'string' || !body.sessionId.trim()) return jsonResponse({ error: 'A bot, schedule, list and conversation are required.' }, 400);
+    try {
+      const [{ createWatch }, { effectiveStateRoot }] = await Promise.all([import('../../bot-watch/run.js'), import('../../instance/resolve.js')]);
+      return jsonResponse(await createWatch({ bot: body.bot, cron: body.cron, list: body.list, tools: body.tools, sessionId: body.sessionId, timezone: body.timezone }, { root: effectiveStateRoot() }));
+    } catch (error) { return jsonResponse({ error: error instanceof Error ? error.message : String(error) }, 400); }
+  }
+  if (action === 'create-secretary-morning') {
+    if (typeof body.bot !== 'string' || !body.bot.trim()) return jsonResponse({ error: 'A bot is required.' }, 400);
+    try {
+      const [{ resumeSecretaryFromConnections }, { effectiveStateRoot }] = await Promise.all([import('../../secretary/first-run.js'), import('../../instance/resolve.js')]);
+      return jsonResponse(await resumeSecretaryFromConnections(body.bot.trim(), {
+        root: effectiveStateRoot(),
+        time: typeof body.cron === 'string' && /^\d{2}:\d{2}$/.test(body.cron) ? body.cron : undefined,
+        sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+        hasAiConnection: false,
+      }));
+    } catch (error) { return jsonResponse({ error: error instanceof Error ? error.message : String(error) }, 400); }
+  }
   const run = dispatch ?? (await import('../../domains/schedule-manage-tool.js')).dispatchScheduleManage;
   const result = await run({
     action,

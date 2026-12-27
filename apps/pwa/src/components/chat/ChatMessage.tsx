@@ -7,7 +7,7 @@ import { OrganRunCard } from './OrganRunCard';
 import { OutputCardView } from './blocks/OutputCardView';
 import { chatCardKind, chatCardLabel, validateChatCard, type PrStatusData } from '../../../../../src/domains/chat-card';
 import { CanvasAgentWidget } from '@/components/workflows/CanvasAgentCatalog';
-import { useState, type ReactNode } from 'react';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { MARKDOWN_REMARK_PLUGINS } from '@/lib/markdown-render';
 import { extractElanousCards } from '@/lib/elanous-card';
@@ -44,7 +44,11 @@ import { chatLinkHref, parseDecisionBlock, projectFileSrc, pdfHref, sheetSourceO
 import { isDesktopUserAgent } from '@/lib/desktop-menu-tree';
 import { InlineDecisionCard } from './blocks/InlineDecisionCard';
 import { PdfCard } from './blocks/PdfCard';
-import { AnswerPage, wholePage } from './blocks/ChatPageCard';
+import { AnswerPage, pageSoFar, wholePage } from './blocks/ChatPageCard';
+import { ChatChoices } from './blocks/ChatChoices';
+import { WorkPageCard } from './blocks/WorkPageCard';
+import { AnswerArriving, AnswerElapsed, AnswerStopped, ChatDiagram } from './blocks/ChatDiagram';
+import { ChatChart } from './blocks/ChatChart';
 import { HtmlArtifactCard } from './blocks/HtmlArtifactCard';
 import { paragraphHtmlHref } from '@/lib/html-artifact';
 import { browserWidget, durationWords, workedForMs } from '@/lib/browser-activity';
@@ -90,6 +94,7 @@ function ChatCardFence({ children }: { children?: ReactNode }) {
 
 /** DESKTOP-CHAT-RICH-WIDGETS — a ```csv / ```tsv block in an answer is a sheet, not code. */
 function RichPre({ children }: { children?: ReactNode }) {
+  const stopped = useContext(AnswerStopped);
   const language = extractLanguage(children);
   if (language === 'chat-card') return <ChatCardFence>{children}</ChatCardFence>;
   if (language === 'decision') {
@@ -99,9 +104,20 @@ function RichPre({ children }: { children?: ReactNode }) {
   }
   const source = sheetSourceOfLanguage(language);
   if (source) return <SheetWidget text={extractText(children)} source={source} />;
+  if (language === 'choices') return <ChatChoices text={extractText(children)} code={<CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>} />;
+  if (language === 'elanous-work') {
+    const workId = extractText(children).trim();
+    if (/^w-[a-z0-9]{12}$/.test(workId)) return <WorkPageCard id={workId} />;
+  }
+  if (language === 'mermaid') return <ChatDiagram source={extractText(children)} code={<CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>} />;
+  if (language === 'chart') return <ChatChart text={extractText(children)} code={<CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>} />;
   const page = wholePage(language, extractText(children));
   if (page) return <AnswerPage html={page} drawn={language === 'html-page'} code={<CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>} />;
-  if (language === 'html-page') return <PageBeingWritten>{children}</PageBeingWritten>;
+  if (language === 'html-page') {
+    const soFar = pageSoFar(extractText(children));
+    if (soFar) return <AnswerPage html={soFar} drawn growing={!stopped} stopped={stopped} code={<CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>} />;
+    return <PageBeingWritten>{children}</PageBeingWritten>;
+  }
   return <CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>;
 }
 /** A page still arriving (or cut off): never half a page, only its code. */
@@ -147,7 +163,7 @@ const MARKDOWN_COMPONENTS = { pre: RichPre, a: MarkdownLink, img: MarkdownImage,
 // User-supplied card fences are source, not trusted assistant card output.
 function UserPre({ children }: { children?: ReactNode }) {
   const language = extractLanguage(children);
-  return language === 'chat-card' || language === 'html-page' || wholePage(language, extractText(children)) ? <pre>{children}</pre> : <RichPre>{children}</RichPre>;
+  return language === 'chat-card' || language === 'html-page' || language === 'elanous-work' || language === 'mermaid' || language === 'chart' || language === 'choices' || wholePage(language, extractText(children)) ? <pre>{children}</pre> : <RichPre>{children}</RichPre>;
 }
 const USER_MARKDOWN_COMPONENTS = { ...MARKDOWN_COMPONENTS, pre: UserPre };
 function CanvasWidgetPre({ children }: { children?: ReactNode }) {
@@ -175,8 +191,9 @@ interface Props {
 }
 
 function SourcesUsedLine({ usage }: { usage: SourceUsage }) {
+  const t = useWords();
   return <p data-elanous-sources-used className="mt-2 border-t border-border/60 pt-1.5 text-xs text-muted-foreground">
-    쓴 출처: firecrawl {usage.firecrawl} · grok(X·레딧) {usage.grok} · 시세 {usage.market}
+    {t('Sources used: firecrawl {web} · grok (X, Reddit) {social} · prices {market}', { web: usage.firecrawl, social: usage.grok, market: usage.market })}
   </p>;
 }
 
@@ -200,7 +217,10 @@ function chatUrlTransform(url: string): string {
 
 function MarkdownBody({ text, canvasWidgets = false, userMessage = false }: { text: string; canvasWidgets?: boolean; userMessage?: boolean }) {
   return (
-    <div className="prose prose-sm max-w-none break-words [&_pre]:bg-muted [&_pre]:p-2 [&_pre]:rounded [&_code]:font-mono [&_code]:text-xs [&_p]:my-1 [&_table]:text-xs">
+    <div
+      {...(!userMessage ? { 'data-chat-answer': '' } : {})}
+      className="prose prose-sm max-w-none break-words [&_pre]:bg-muted [&_pre]:p-2 [&_pre]:rounded [&_code]:font-mono [&_code]:text-xs [&_p]:my-1 [&_table]:text-xs"
+    >
       <ReactMarkdown
         remarkPlugins={MARKDOWN_REMARK_PLUGINS}
         components={userMessage ? USER_MARKDOWN_COMPONENTS : canvasWidgets ? WIDGET_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
@@ -370,7 +390,7 @@ function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = fal
     const run: GalleryImage[] = [];
     for (let j = i; j < blocks.length && blocks[j]!.kind === 'image'; j++) {
       const b = blocks[j] as Extract<ChatBlock, { kind: 'image' }>;
-      run.push({ src: b.src, mediaType: b.mediaType, ...(b.alt ? { alt: b.alt } : {}) });
+      run.push({ src: b.src, mediaType: b.mediaType, ...(b.alt ? { alt: b.alt } : {}), ...(b.attachment ? { attachment: true } : {}) });
       inGallery.add(j);
     }
     galleryAt.set(i, run);
@@ -517,9 +537,11 @@ function MinimalAssistantBody({ message, mobileSimple, onWeaveDraft }: { message
   // Only when the runtime says where the current segment starts (the ACP path, from the first delta): the SSE fallback
   // does not know whether text is narration before a tool call, so it keeps its streaming text folded as before.
   const liveKnown = !!message.streaming && message.finalTextStart !== undefined;
+  // A page (or drafts) being written is the answer itself: it stays on the screen as each part closes, not folded until the turn ends.
+  const livePage = liveKnown && /```(?:html-page|choices)\b/u.test(message.text.slice(message.finalTextStart ?? 0));
   // The answer ended while it was being read (the person stopped it, or the connection was cut): what was written stays on the screen.
   const stoppedKnown = !!message.incomplete && message.finalTextStart !== undefined;
-  const split = completed || liveKnown || stoppedKnown;
+  const split = completed || (liveKnown && !livePage) || stoppedKnown;
   // DESKTOP-DIRECTOR-CHAT quiet chat — a reloaded answer carries its tool calls as `🔧 <name>` lines: fold them like a live turn.
   const persisted = completed && message.finalTextStart === undefined && !blocks.some((block) => block.kind === 'tool_use')
     ? foldPersistedToolMarkers(message.text) : null;
@@ -579,6 +601,7 @@ function MinimalAssistantBody({ message, mobileSimple, onWeaveDraft }: { message
       {browser && <BrowserWidget data={browser} streaming={!!message.streaming} />}
       {terminal && <TerminalRunWidget key={terminal.sessionId} data={terminal} />}
       {finalText.trim() && <CardTextBody text={finalText} showCards />}
+      {message.finalAnswerCheckText && <details data-final-answer-checks><summary>{t('Checks')}</summary><pre className="whitespace-pre-wrap break-words">{message.finalAnswerCheckText}</pre></details>}
       {cutOff && <span role="status" className="text-xs text-muted-foreground">{t('The answer was cut off')}</span>}
       {why && <p data-answer-failure={message.meta?.failure ?? 'unknown'} className="text-sm">{why}</p>}
       {visible.length > 0 && <BlocksBody blocks={visible} showCards mobileSimple={mobileSimple} previewDiff onWeaveDraft={onWeaveDraft} />}
@@ -625,8 +648,25 @@ function HowItEnded({ message }: { message: ChatMessageT }) {
   </div>;
 }
 
+function PersonaIdentity({ persona }: { persona: NonNullable<ChatMessageT['persona']> }) {
+  return <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground" data-elanous-persona={persona.personaId}>
+    {persona.avatarUrl
+      ? <img src={persona.avatarUrl} alt="" className="h-6 w-6 rounded-full object-cover" />
+      : <span aria-hidden="true" className="flex h-6 w-6 items-center justify-center rounded-full bg-muted text-[11px]">{persona.displayName.slice(0, 1)}</span>}
+    <span className="font-medium" style={persona.brandColor ? { color: persona.brandColor } : undefined}>{persona.displayName}</span>
+  </div>;
+}
+
 export function ChatMessageView({ message, mobileSimple = false, minimal = false, onWeaveDraft, onContinue }: Props) {
   const t = useWords();
+  // While an answer arrives, the card is drawn again each second, so a quiet brain still changes what the person reads.
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (!message.streaming) return;
+    const id = setInterval(() => setClock(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [message.streaming]);
+  const elapsed = message.streaming ? Math.max(0, clock - message.timestamp) : 0;
   const isUser = message.role === 'user';
   const isMeta = message.role === 'meta';
   const isSystem = message.role === 'system';
@@ -697,16 +737,17 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
     const hasContent = message.text.trim().length > 0 || useBlocks || message.incomplete;
     if (!hasContent) return null;
     // `data-elanous-message` / `-streaming`: stable hooks for the one-session web chat E2E (WEB-CHAT-ONE-SESSION-STABLE).
-    return <div className="flex justify-start px-4 py-3" data-elanous-message={message.role} data-elanous-streaming={message.streaming ? 'true' : 'false'} data-elanous-incomplete={message.incomplete ? 'true' : 'false'}>
+    return <AnswerArriving.Provider value={!!message.streaming}><AnswerElapsed.Provider value={elapsed || 0}><AnswerStopped.Provider value={!!message.incomplete && (message.meta?.stopReason === 'aborted' || message.meta?.stopReason === 'cancelled')}><div className="flex justify-start px-4 py-3" data-elanous-message={message.role} data-elanous-streaming={message.streaming ? 'true' : 'false'} data-elanous-incomplete={message.incomplete ? 'true' : 'false'}>
       {/* Assistant text sits on the page, unboxed (DESKTOP-THEME-BRAND-POLISH). */}
       {/* DESKTOP-HTML-WIDGET-INLINE-RENDER W2 — a message carrying an HTML report spans the chat (globals.css · data-elanous-message-body). */}
       <div data-elanous-message-body="" className="w-full max-w-3xl text-sm text-foreground">
+        {message.persona && <PersonaIdentity persona={message.persona} />}
         {message.halfAnswer && <span role="status">{t('Stopped here')}</span>}
         <MinimalAssistantBody message={message.halfAnswer && message.text === 'Try again' ? { ...message, text: t('Try again') } : message} mobileSimple={mobileSimple} onWeaveDraft={onWeaveDraft} />
         {message.halfAnswer && onContinue && <button type="button" onClick={onContinue} className="rounded border px-2 py-1">{t('Go on')}</button>}
         {message.sourceUsage && !message.streaming && !message.incomplete && <SourcesUsedLine usage={message.sourceUsage} />}
       </div>
-    </div>;
+    </div></AnswerStopped.Provider></AnswerElapsed.Provider></AnswerArriving.Provider>;
   }
 
   const browser = !isUser ? browserWidget(message.blocks ?? [], !!message.streaming, Date.now(), t) : null;
@@ -722,11 +763,13 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
             : 'w-full max-w-3xl text-foreground',
         )}
       >
+        {message.persona && <PersonaIdentity persona={message.persona} />}
         {terminal && <TerminalRunWidget key={terminal.sessionId} data={terminal} />}
         {browser && <BrowserWidget data={browser} streaming={!!message.streaming} />}
-        {useBlocks
+        <AnswerArriving.Provider value={!!message.streaming}><AnswerElapsed.Provider value={elapsed || 0}><AnswerStopped.Provider value={!isUser && !!message.incomplete && (message.meta?.stopReason === 'aborted' || message.meta?.stopReason === 'cancelled')}>{useBlocks
           ? <BlocksBody blocks={withoutBrowserCalls(message.blocks!, browser)} showCards={!isUser} mobileSimple={mobileSimple} onWeaveDraft={onWeaveDraft} />
-          : <CardTextBody text={message.text} showCards={!isUser} />}
+          : <CardTextBody text={message.text} showCards={!isUser} />}</AnswerStopped.Provider></AnswerElapsed.Provider></AnswerArriving.Provider>
+        {!isUser && message.finalAnswerCheckText && <details data-final-answer-checks><summary>{t('Checks')}</summary><pre className="whitespace-pre-wrap break-words">{message.finalAnswerCheckText}</pre></details>}
         {!isUser && message.incomplete && <HowItEnded message={message} />}
         {!isUser && message.sourceUsage && !message.streaming && !message.incomplete && <SourcesUsedLine usage={message.sourceUsage} />}
         <div className="mt-1 flex items-center gap-2 text-[10px] text-muted-foreground/80">
@@ -735,14 +778,14 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
               탭을 바꿔도 이 배지는 «그 메시지가 나눈 상대»를 계속 말한다. */}
           {message.terminalId && (
             <span
-              title="이 메시지가 나눈 터미널"
+              title={t('The terminal this message was about')}
               className="rounded border border-border/60 bg-muted/60 px-1 font-mono text-[9px] leading-4"
             >
               {message.terminalId}
             </span>
           )}
           {message.meta?.provider && (
-            <span title="답한 LLM">
+            <span title={t('The model that answered')}>
               · {message.meta.provider}
               {message.meta.model ? ` · ${message.meta.model}` : ''}
             </span>

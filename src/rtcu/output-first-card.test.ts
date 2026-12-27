@@ -90,3 +90,12 @@ test('unresolved instructions never invoke the provider and return one human act
   }
   expect(calls).toBe(0);
 });
+
+test('non-dry-run provider mode is preserved on the card and not labeled as preview', async () => {
+  const card = await runOutputFirstCard({ say: 'Save file', app: 'Notes' }, ref,
+    { provider: reply('done', { mode: 'drive' }), focus: still });
+  expect(card.evidence.mode).toBe('drive');
+  expect(card.result).toBe('Completed 2 steps in Notes (drive).');
+  expect(renderOutputCard(card)).toContain(' · drive');
+  expect(renderOutputCard(card)).not.toContain(' · dry-run');
+});

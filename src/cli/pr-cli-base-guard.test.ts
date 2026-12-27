@@ -248,7 +248,11 @@ test('real land path runs the real remote Git worker with fork head and upstream
     expect(git(['ls-remote', '--heads', baseBare, 'refs/heads/main']).split(/\s+/u)[0]).toBe(main);
     expect(git(['ls-remote', '--heads', sourceBare, 'refs/heads/feat/guard']).split(/\s+/u)[0]).toBe(head);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
-});
+  // ⏱ RECOVERY FF6604AA6A37E9AE3C9B-463 — 이 시험은 실제 원격 Git 워커가 포크/업스트림 베어 저장소를
+  //   새로 만들고 ls-remote·푸시까지 실제로 돌린다(scratch 3개 저장소 + spawnSync git 다수).
+  //   기본 5s 예산은 호스트 부하에 따라 초과된다(실측: 단독 결정적 timeout 2회 연속 ~9s, 파일 전체 5.5~7.3s).
+  //   논리 단정은 그대로 두고 시간 예산만 형제 RECOVERY 수리 선례(#59193, 30_000)에 맞춘다.
+}, 30_000);
 
 test('failed heavy remote gate refuses production landing before merge', async () => {
   const result = await land('main', { heavyRemote: true, pr: '26022', base: 'main', expectedHead: 'a'.repeat(40) }, [], [], failingHeavyRemote);

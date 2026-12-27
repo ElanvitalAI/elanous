@@ -90,23 +90,32 @@ export function startTriggerPulse(o: {
   spawn(command: string): Promise<{ code: number; error?: string }>;
   log?: (line: string) => void;
   policy?: TriggerPulsePolicy;
+  /** The listener that signs a cell on its record, and where it says that it is off. */
+  judge?: { enabled(root: string): boolean; startWorker(root: string, role: 'listen'): import('node:worker_threads').Worker; say(state: 'on' | 'off', why: string): void };
 }): { stop(): void; beat(): Promise<PulseDecision> } {
   const policy = o.policy ?? loadTriggerPulsePolicy();
   let listener: import('node:worker_threads').Worker | undefined;
+  const endListener = () => { const ending = listener; listener = undefined; void ending?.terminate(); };
+  let sayJudge: ((state: 'on' | 'off', why: string) => void) | undefined;
   let inFlight = false;
+  // JUDGE-LISTENER-KNOWS-ITS-CLOCK — the listener follows the command of the clock line; the beat below still follows its mark.
+  const judgeListener = async (mark: string): Promise<void> => {
+    const { sayChanges, ticksRegistryOf } = await import('../kit/judge-queue/presence.js');
+    const say = sayJudge ??= sayChanges(o.judge?.say ?? (await import('../debug/log.js').then(({ debug }) => (state: 'on' | 'off', why: string) => debug.log('judge-flow', state, { why }))));
+    const root = o.stateRoot();
+    const off = (why: string) => { endListener(); say('off', why); };
+    if (!o.schedules().some(row => ticksRegistryOf(row, root, mark))) return off('no enabled schedule line ticks the triggers of this instance');
+    const { enabled, startWorker } = o.judge ?? await import('../kit/judge-queue/resident.js');
+    if (!enabled(root)) return off('the judge is not live on this instance');
+    if (listener) return;
+    const started = listener = startWorker(root, 'listen');
+    started.once('exit', () => { if (listener === started) { listener = undefined; sayJudge?.('off', 'the listener ended; the next beat starts it again'); } });
+    say('on', 'the listener runs and asks for the headquarters lease');
+  };
   const beat = async (): Promise<PulseDecision> => {
     const { TRIGGER_TICK_MARKER } = await import('./trigger-cli.js');
     const entry = o.schedules().find(j => !!j.enabled && `${j.command ?? ''} ${j.raw ?? ''}`.includes(TRIGGER_TICK_MARKER)) ?? null;
-    if (entry && !listener) {
-      try {
-        const { enabled, startWorker } = await import('../kit/judge-queue/resident.js');
-        if (!listener && enabled(o.stateRoot())) {
-          listener = startWorker(o.stateRoot(), 'listen');
-          listener.once('exit', () => { listener = undefined; });
-        }
-      } catch (e) { o.log?.('[judge-flow] ' + String(e)); }
-    }
-    if (!entry && listener) void listener.terminate();
+    try { await judgeListener(TRIGGER_TICK_MARKER); } catch (e) { sayJudge?.('off', `the start failed: ${String(e).slice(0, 160)}`); o.log?.('[judge-flow] ' + String(e)); }
     const decision = pulseDecision({ installed: entry !== null, inFlight, lastBeatAt: lastTriggerTickBeat(o.stateRoot()), now: new Date(), minGapSec: policy.minGapSec });
     if (decision !== 'run') return decision;
     const raw = (entry!.command ?? '').includes(TRIGGER_TICK_MARKER) ? entry!.command! : (entry!.raw ?? '').replace(/^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+/u, '');
@@ -119,5 +128,5 @@ export function startTriggerPulse(o: {
   };
   const timer = setInterval(() => { void beat().catch(() => { /* fail-open: the crontab safety net ticks */ }); }, policy.everySec * 1000);
   if (typeof (timer as { unref?: () => void }).unref === 'function') (timer as { unref: () => void }).unref();
-  return { stop: () => { clearInterval(timer); void listener?.terminate(); }, beat };
+  return { stop: () => { clearInterval(timer); endListener(); }, beat };
 }

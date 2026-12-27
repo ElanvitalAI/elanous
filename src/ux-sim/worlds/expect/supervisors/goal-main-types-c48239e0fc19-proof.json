@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-C48239E0FC19-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The five scenario call sites explicitly reject unexpected product reads."
+    }
+  }
+}

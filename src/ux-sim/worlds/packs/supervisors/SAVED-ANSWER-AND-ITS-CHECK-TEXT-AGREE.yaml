@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SAVED-ANSWER-AND-ITS-CHECK-TEXT-AGREE
+    module: src/ux-sim/sim-world/supervisors/SAVED-ANSWER-AND-ITS-CHECK-TEXT-AGREE.ts

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Command } from 'commander';
+import { registerBrowserAnnotateCommand } from '../../../cli/browser-annotate-cli.js';
 import { runScenario } from '../../../land-graph/win-scenario-runner.js';
 import { winPolicy, winStore } from '../../../land-graph/win-real-machine.js';
 import { authorizeTailnetRequest } from '../../../remote-helper/tailnet-helper.js';
@@ -85,6 +87,45 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(connections, consent ? 1 : 0);
     }
     assert.deepEqual(audit, ['deny', 'allow']);
+
+    // The shipped remote-support CLI must send no viewer request without consent.
+    const viewerRequests: string[] = [];
+    const cliAudit: string[] = [];
+    const runSupportCli = async (consent?: () => boolean) => {
+      const program = new Command();
+      const output: string[] = [];
+      const exits: number[] = [];
+      registerBrowserAnnotateCommand(program, {
+        out: { log: text => output.push(text) },
+        exit: code => exits.push(code),
+        support: {
+          probe: {
+            sshHostname: async () => `100.64.0.${20 + (ctx.seed % 200)}`,
+            peers: async () => [{ dnsName: `${hosts[1]!.host}.tailnet.invalid`, ips: [`100.64.0.${20 + (ctx.seed % 200)}`] }],
+          },
+          fetch: Object.assign(async (input: string | URL | Request) => {
+            viewerRequests.push(String(input));
+            return new Response(null, { status: 200 });
+          }, { preconnect: fetch.preconnect }) as typeof fetch,
+          record: code => cliAudit.push(code),
+          ...(consent ? { consent } : {}),
+        },
+      });
+      await program.parseAsync(['browser', 'remote-support', '--host', hosts[1]!.host], { from: 'user' });
+      return { body: JSON.parse(output[0]!) as Record<string, unknown>, exits };
+    };
+    const deniedCli = await runSupportCli(() => false);
+    assert.equal(deniedCli.body.ok, false);
+    assert.equal(deniedCli.body.code, 'consent-denied');
+    assert.deepEqual(deniedCli.exits, [1]);
+    assert.equal(viewerRequests.length, 0);
+    const allowedCli = await runSupportCli(() => true);
+    assert.equal(allowedCli.body.ok, true);
+    assert.equal(allowedCli.body.code, 'viewer-reachable');
+    assert.deepEqual(allowedCli.exits, []);
+    assert.equal(viewerRequests.length, 1);
+    assert.deepEqual(cliAudit, ['consent-denied', 'viewer-reachable']);
+
     ctx.recorder.event('rtcu.demo.scene4.consent', { deniedConnections: 0, approvedConnections: connections });
     return { ok: true };
   },

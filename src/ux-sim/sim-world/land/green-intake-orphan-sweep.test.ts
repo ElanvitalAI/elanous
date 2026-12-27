@@ -41,7 +41,7 @@ test('scene exercises the actual CLI and five cars over three seeds', async () =
     try {
       const recorder = createSimWorldRecorder({ dir: join(root, 'rec'), world: 'land', scenario: scenario.id, seed, engine: 'graph' });
       const result = await scenario.run({ world: 'land', scenarioId: scenario.id, seed, engine: 'graph', universeRoot: root,
-        recorder, random: () => 0.5, device: () => { throw new Error('no devices'); } });
+        recorder, random: () => 0.5, device: () => { throw new Error('no devices'); }, readProduct: () => { throw new Error('Unexpected product read'); } });
       expect(result).toEqual({ ok: true });
     } finally { rmSync(root, { recursive: true, force: true }); }
   }

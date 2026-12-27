@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { parseGraphTemplateYaml } from '../../src/self-implement/graph-yaml.js';
 
 test('integrated ticketing storyboard is a valid six-scene graph source for the generated demo diagram', () => {
-  const parsed = parseGraphTemplateYaml(readFileSync(new URL('./integrated-ticketing.yaml', import.meta.url), 'utf8'), 'integrated-ticketing.yaml');
+  const parsed = parseGraphTemplateYaml(readFileSync(new URL('./integrated-ticketing.yaml', import.meta.url), 'utf8'), 'integrated-ticketing.yaml', fileURLToPath(new URL('./integrated-ticketing.yaml', import.meta.url)));
   expect(parsed.errors).toEqual([]);
   expect(parsed.template?.graphId).toBe('integrated-ticketing-demo');
   const ids = parsed.template?.nodes.map(node => node.nodeId) ?? [];

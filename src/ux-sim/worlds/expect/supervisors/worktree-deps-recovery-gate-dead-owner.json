@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORKTREE-DEPS-RECOVERY-GATE-DEAD-OWNER": {
+      "expect": "green",
+      "greenSince": "2026-12-25 WORKTREE-DEPS-RECOVERY-GATE-DEAD-OWNER",
+      "reason": "Dead-owner <store>.lock.recovery gate is automatically reaped without manual recovery, live owners are preserved, and concurrent waiters serialize."
+    }
+  }
+}

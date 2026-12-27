@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REFUSAL-NAMES-THE-REAL-WALL
+    module: src/ux-sim/sim-world/fleet/refusal-names-the-real-wall.ts

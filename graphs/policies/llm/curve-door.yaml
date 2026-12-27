@@ -8,7 +8,9 @@
 # 세 얼굴: 관측 = `bun scripts/ratchets/llm-curve-door.ts` (site · door found / BYPASS) · 판단 근거 = this list ⊕ the function body ·
 #          수복과 인계 = a BYPASS line names file · function · the door to call.
 version: 1
-door: '\b(?:curveFactorFor|curveAllows|livePayerCurve|curveOf|payerCurve|grokCurve|curvePolicy|splitByPace|liveMixWeights|livePacing)\b'
+# Match calls (including optional callbacks), or the pod broker's precomputed factor.
+# splitByPace's own declaration and unused parameter types are not evidence.
+door: '(?:\b(?:curveFactorFor|curveAllows|livePayerCurve|curveOf|payerCurve|liveMixWeights|livePacing)\s*(?:\?\.)?\s*\(|\.grokCurve\b)'
 sites:
   - { file: src/kit/brain-supply/index.ts, fn: issueBrainReceipt, chooses: named Grok capsule and fallback rungs }
   - { file: src/graph-runner/body-handler.ts, fn: graphSubagentDoor, chooses: graph subagent Grok override }

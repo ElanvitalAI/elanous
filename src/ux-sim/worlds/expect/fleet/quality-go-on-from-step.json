@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-GO-ON-FROM-STEP": {
+      "expect": "green",
+      "reason": "A check that lost its server resumes from the first unfinished step, reusing finished steps only when their inputs are unchanged",
+      "greenSince": "2026-12-26"
+    },
+    "fleet/QUALITY-GO-ON-AFTER-SLOT-REFUSAL": {
+      "expect": "green",
+      "reason": "A slot refusal is not a compiler result; another host executes the unfinished step",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

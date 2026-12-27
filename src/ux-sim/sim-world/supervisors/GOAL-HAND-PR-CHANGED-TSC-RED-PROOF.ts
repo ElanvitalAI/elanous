@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { missionLaunchScript } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { pushFeedback } from '../../../worker/capsule-pre-push.js';
@@ -50,11 +50,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       git('add', '.');
       git('commit', '-qm', 'base');
       const base = git('rev-parse', 'HEAD');
-      git('push', '-q', 'origin', 'main', 'HEAD:refs/heads/repair');
+      git('commit', '--allow-empty', '-qm', 'advance main');
+      const mainTip = git('rev-parse', 'HEAD');
+      git('push', '-q', 'origin', 'main', `${base}:refs/heads/repair`);
+      git('reset', '--hard', base);
       const refs = () => git('--git-dir', remote, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads');
-      const unchanged = 'main ' + base + '\nrepair ' + base;
-      const checkedAt = (cwd: string) => readFileSync(trace, 'utf8').trim().split('\n')
-        .includes(JSON.stringify([cwd, ['--local'], base]));
+      const unchanged = 'main ' + mainTip + '\nrepair ' + base;
+      const checkedAt = (cwd: string) => {
+        const lines = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line) as [string, string[], string]);
+        return lines.some(([at, args, ref]) => realpathSync(at) === realpathSync(cwd) && JSON.stringify(args) === JSON.stringify(['--local']) && ref === base)
+          && lines.every(([, , ref]) => ref !== mainTip);
+      };
 
       // The agent reports done with broken edits. The parent must return the compiler error before opening a PR.
       const prompts: string[] = [];
@@ -69,10 +75,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           }
           prompts.push(argv.join(' '));
           writeFileSync(join(cwd, change), broken);
-          return realChildHarnessHost.start(['sh', '-c', 'echo "CHILD_HARNESS_END done staged"'], cwd, env);
+          // A done line alone never invokes the push hook. Commit and attempt the actual PR update.
+          return realChildHarnessHost.start(['sh', '-c', 'git add src/change.ts && (git diff --cached --quiet || git commit -qm broken) && git push origin HEAD:refs/heads/repair; echo "CHILD_HARNESS_END done staged"'], cwd, env);
         },
         openDraftPr() { opened = true; return 'https://example.invalid/pull/1'; },
-      }, { afterDone: null, rulesGatePolicy: null });
+      }, { afterDone: null, rulesGatePolicy: null, salvagePushPolicy: null });
       const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
       const input = {
         goal: 'repair', owner: 'sim', budget: JSON.stringify({ turns: 2 }),
@@ -80,9 +87,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       };
       const child = await driver.spawn(input, policy, () => {});
       await driver.cleanup!(child.ref, policy);
-      const state = driver.end(child.ref)?.state;
-      const returned = prompts[1]?.includes('TS2322');
-      ctx.recorder.event('child.push', { state, opened, returned, refs: refs() });
+      const end = driver.end(child.ref);
+      const state = end?.state;
+      const returned = end?.reason.includes('TS2322') === true || prompts[1]?.includes('TS2322') === true;
+      ctx.recorder.event('child.push', { state, reason: end?.reason, opened, returned, refs: refs() });
       if (opened || refs() !== unchanged || state !== 'blocked' || !returned || !checkedAt(checkout)) {
         return simWorldFailure('Child RED must return TS2322 from its worktree and leave all PR heads untouched.');
       }
@@ -100,7 +108,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const feedback = pushFeedback(hooks);
       ctx.recorder.event('hand.push', { status: red.status, feedback: feedback?.message, refs: refs() });
       if (red.status === 0 || !red.stderr.includes('TS2322') || refs() !== unchanged || !checkedAt(repo)
-        || feedback?.checkout !== repo || !feedback.retry || !feedback.message.includes('TS2322')) {
+        || (!feedback || realpathSync(feedback.checkout) !== realpathSync(repo)) || !feedback.retry || !feedback.message.includes('TS2322')) {
         return simWorldFailure('Hand RED must refuse the update and return TS2322 to the pushing checkout.');
       }
       const fixed = push('const count: number = 2;');

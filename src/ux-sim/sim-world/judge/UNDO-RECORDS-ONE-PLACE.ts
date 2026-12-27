@@ -127,7 +127,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const facts = [{ pr: 101, landedHead: main, files: ['src/kit/undo-records/store.ts'] }];
       legacy();
       const stale = await liveRemeasureStale(config, repo, { main: newer, cells: [{ cell, facts }] } as never, { parts: 1, servers: 1, timeoutMs: 60000 }, { hosts: () => [] });
-      check('C1', 'stale finder record count', 1, stale?.foundStale);
+      check('C1', 'stale finder record count', 1, stale && 'foundStale' in stale ? stale.foundStale : stale);
       legacy();
       undoStoreRoot();
       check('E1', 'legacy link is relative', false, readlinkSync(old).startsWith('/'));

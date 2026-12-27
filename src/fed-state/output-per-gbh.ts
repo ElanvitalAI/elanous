@@ -92,10 +92,14 @@ function rate(output: number, gbH: number): number {
   return round6(output / gbH);
 }
 
-/** Fold capsule rows that overlap [since, until] into per-(level, body) GB·h and one output numerator. */
+export interface AcceptedOutputFact {
+  readonly capsuleId: string | null;
+}
+
+/** Fold capsule rows that overlap [since, until] and attribute accepted outputs to each (level, body) bucket. */
 export function computeOutputPerGbh(
   lines: readonly string[],
-  outputCount: number,
+  outputs: readonly AcceptedOutputFact[],
   sinceMs: number,
   untilMs: number,
   policy: OutputPerGbhPolicy = DEFAULT_POLICY,
@@ -106,7 +110,8 @@ export function computeOutputPerGbh(
       excluded: 0, note: 'output per GB·h switched off', byLevelBody: [],
     };
   }
-  const buckets = new Map<string, { level: IsolationLevel; body: CapsuleBody; memoryGbH: number; diskGbH: number }>();
+  const buckets = new Map<string, { level: IsolationLevel; body: CapsuleBody; output: number; memoryGbH: number; diskGbH: number }>();
+  const capsuleBucketById = new Map<string, string>();
   let excluded = 0;
   let counted = 0;
   for (const line of lines) {
@@ -119,35 +124,50 @@ export function computeOutputPerGbh(
     if (end <= start) continue;
     const hours = (end - start) / HOUR_MS;
     const key = `${row.level}|${row.body}`;
-    const cur = buckets.get(key) ?? { level: row.level, body: row.body, memoryGbH: 0, diskGbH: 0 };
+    const cur = buckets.get(key) ?? { level: row.level, body: row.body, output: 0, memoryGbH: 0, diskGbH: 0 };
     cur.memoryGbH += row.memoryGb * hours;
     cur.diskGbH += row.diskGb * hours;
     buckets.set(key, cur);
+    capsuleBucketById.set(row.id, key);
     counted += 1;
   }
-  const output = Math.max(0, Math.floor(outputCount));
+  let matchedOutputs = 0;
+  for (const fact of outputs) {
+    const bucketKey = fact.capsuleId ? capsuleBucketById.get(fact.capsuleId) : undefined;
+    if (!bucketKey) {
+      excluded += 1;
+      continue;
+    }
+    const bucket = buckets.get(bucketKey);
+    if (!bucket) {
+      excluded += 1;
+      continue;
+    }
+    bucket.output += 1;
+    matchedOutputs += 1;
+  }
   const byLevelBody = [...buckets.values()]
     .sort((a, b) => a.level.localeCompare(b.level) || a.body.localeCompare(b.body))
     .map((b): OutputPerGbhBucket => ({
       level: b.level,
       body: b.body,
-      output,
+      output: b.output,
       memoryGbH: round6(b.memoryGbH),
       diskGbH: round6(b.diskGbH),
-      outputPerMemoryGbH: rate(output, b.memoryGbH),
-      outputPerDiskGbH: rate(output, b.diskGbH),
+      outputPerMemoryGbH: rate(b.output, b.memoryGbH),
+      outputPerDiskGbH: rate(b.output, b.diskGbH),
     }));
   const memoryGbH = byLevelBody.reduce((s, b) => s + b.memoryGbH, 0);
   const diskGbH = byLevelBody.reduce((s, b) => s + b.diskGbH, 0);
-  const note = counted === 0
-    ? (excluded > 0 ? 'no capsule rows in window' : 'no output in window')
-    : (output === 0 ? 'no output in window' : null);
+  const note = outputs.length === 0
+    ? (counted === 0 && excluded > 0 ? 'no capsule rows in window' : 'no output in window')
+    : (matchedOutputs === 0 ? 'missing capsule evidence' : null);
   return {
-    output,
+    output: matchedOutputs,
     memoryGbH: round6(memoryGbH),
     diskGbH: round6(diskGbH),
-    outputPerMemoryGbH: rate(output, memoryGbH),
-    outputPerDiskGbH: rate(output, diskGbH),
+    outputPerMemoryGbH: rate(matchedOutputs, memoryGbH),
+    outputPerDiskGbH: rate(matchedOutputs, diskGbH),
     excluded,
     note,
     byLevelBody,
@@ -162,12 +182,24 @@ export function formatOutputPerGbh(kpi: OutputPerGbhKpi): string {
   return [head, ...rows, ...(tail ? [tail] : [])].join(' · ');
 }
 
-function countAcceptedOutput(root: string, sinceMs: number, untilMs: number): number {
+function capsuleIdOf(v: Record<string, unknown>): string | null {
+  if ('capsuleId' in v) return typeof v.capsuleId === 'string' && v.capsuleId.trim() ? v.capsuleId.trim() : null;
+  if ('capsule_id' in v) return typeof v.capsule_id === 'string' && v.capsule_id.trim() ? v.capsule_id.trim() : null;
+  if (typeof v.capsule === 'string' && v.capsule.trim()) return v.capsule.trim();
+  if (v.capsule && typeof v.capsule === 'object') {
+    const c = v.capsule as Record<string, unknown>;
+    if (typeof c.id === 'string' && c.id.trim()) return c.id.trim();
+    if (typeof c.capsuleId === 'string' && c.capsuleId.trim()) return c.capsuleId.trim();
+  }
+  return typeof v.ref === 'string' && v.ref.trim() ? v.ref.trim() : null;
+}
+
+function readAcceptedOutputs(root: string, sinceMs: number, untilMs: number): AcceptedOutputFact[] {
   const facts = join(root, 'fed-state', 'facts.jsonl');
-  if (!existsSync(facts)) return 0;
-  let n = 0;
+  if (!existsSync(facts)) return [];
+  const out: AcceptedOutputFact[] = [];
   let text = '';
-  try { text = readFileSync(facts, 'utf8'); } catch { return 0; }
+  try { text = readFileSync(facts, 'utf8'); } catch { return []; }
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let v: Record<string, unknown>;
@@ -176,9 +208,9 @@ function countAcceptedOutput(root: string, sinceMs: number, untilMs: number): nu
     if (!Number.isFinite(ts) || ts < sinceMs || ts > untilMs) continue;
     const accepted = v.type === 'land' || v.type === 'decision' || v.type === 'memory'
       || (v.type === 'receipt' && v.state === 'green');
-    if (accepted) n += 1;
+    if (accepted) out.push({ capsuleId: capsuleIdOf(v) });
   }
-  return n;
+  return out;
 }
 
 /** Read the capsule workspace ledger under the instance root and fold the window. Missing file = no rows. */
@@ -193,7 +225,7 @@ export function outputPerGbhFromRoot(
   if (existsSync(path)) {
     try { lines = readFileSync(path, 'utf8').split('\n'); } catch { lines = []; }
   }
-  return computeOutputPerGbh(lines, countAcceptedOutput(root, sinceMs, untilMs), sinceMs, untilMs, policy);
+  return computeOutputPerGbh(lines, readAcceptedOutputs(root, sinceMs, untilMs), sinceMs, untilMs, policy);
 }
 
 export function loadOutputPerGbhPolicy(raw: unknown): OutputPerGbhPolicy {

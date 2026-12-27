@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-READS-WHAT-CHANGED-IN-BIG-STORES-REST-U1": {
+      "expect": "green",
+      "reason": "Deciding one cell after adding a row for its PR to 40 MB stores reads only what changed",
+      "greenSince": "JUDGE-READS-WHAT-CHANGED-IN-BIG-STORES-REST-U1"
+    }
+  }
+}

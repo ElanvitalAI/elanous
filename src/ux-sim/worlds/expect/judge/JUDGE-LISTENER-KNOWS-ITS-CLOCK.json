@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-LISTENER-KNOWS-ITS-CLOCK": {
+      "expect": "green",
+      "greenSince": "JUDGE-LISTENER-KNOWS-ITS-CLOCK",
+      "reason": "The listener starts for a clock line with any mark, says that it is off without one, and never runs on two headquarters."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CEO-TICK-WORST-GAP-ALWAYS-ORDERED": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "OP tick issues revival and orders both below-target KPIs with owner and deadline, and holds duplicates during reissue cooldown."
+    }
+  }
+}

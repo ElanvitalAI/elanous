@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-HOST-CHECK-OF-SPOT-AWS-12260459-3889FA38-2612262257-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/heal-fix-host-check-of-spot-aws-12260459-3889fa38-2612262257-rest-remaining.ts

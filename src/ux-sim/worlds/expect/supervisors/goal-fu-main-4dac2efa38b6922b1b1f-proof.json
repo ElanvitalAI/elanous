@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-4DAC2EFA38B6922B1B1F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The recorded main casing proof runs green; no counterfactual repair is asserted."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-SUITE-7BA922FA2DE8-PROOF": {
+      "expect": "red",
+      "reason": "The two focused repairs are exercised, but the remaining suite findings are not yet measured.",
+      "redReason": "Remaining reported suite failures have not been reproduced and verified."
+    }
+  }
+}

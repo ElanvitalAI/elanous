@@ -3,30 +3,37 @@
 # 주인 근거: guardian 우체국(post) 서브가 우편 배달과 SLA 를 함께 진다(relate: guardian/post absorbs silence-watch).
 # 남은 것 = 결정적 몸(silence-watch.observe · src/loop-agent/bodies/silence-watch.ts) ⊕ 그 숫자(body:) — 공용 문 `eln loop body silence-watch-agent tick` (src/loop-agent/v3/graph-body.ts).
 # graph_id 는 옛 등록 행·목표 파일·주인 kpi_rollup 과 이어지도록 그대로 둔다(옛 shim 과 같은 id).
-graph_id: silence-watch-agent
-version: 1
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: silence-watch-agent
+  version: 1.0.0
+  layer: flow
+  purpose: 침묵 감시 (silence-watch) — 강등 그래프 · 주인 guardian
+cap: L3
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: "침묵 감시 (silence-watch) — 강등 그래프 · 주인 guardian"
   managed_by: trigger-registry
-  lane: reflex   # TWO-TIER-CLOCK-REFLEX-THINK — deterministic sense tick (LLM 0): own lane, never against hq_max (trigger-registry.yaml reflex_lane)
+  lane: reflex # TWO-TIER-CLOCK-REFLEX-THINK — deterministic sense tick (LLM 0): own lane, never against hq_max (trigger-registry.yaml reflex_lane)
   description: "SLA 넘은 미결 요청 0 (받는 이가 결정했거나 · 보낸 이가 읽는 몸 없음을 안다)"
-  owner: OP   # exception cards (no tick · goal missed) and KPI breach cards
-  trigger: {"condition":{"predicate":{"kind":"state-changed","parts":[{"file":"{stateRoot}/msg/messages.db"}]},"cooldown_min":2,"max_wait_min":5,"on_max_wait":"fire"}}
+  owner: OP # exception cards (no tick · goal missed) and KPI breach cards
+  trigger: { "condition": { "predicate": { "kind": "state-changed", "parts": [ { "file": "{stateRoot}/msg/messages.db" } ] }, "cooldown_min": 2, "max_wait_min": 5, "on_max_wait": "fire" } }
   goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/silence-watch/last-tick.json' }
-  failure: {"goal_deadline_min":5,"max_attempts":2,"backoff_sec":[60]}
-body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
-  id: silence-watch   # state home <stateRoot>/loop-agents/silence-watch/ (kept: goal file · cases · the owner's kpi_rollup)
+  failure: { "goal_deadline_min": 5, "max_attempts": 2, "backoff_sec": [ 60 ] }
+body:
+  # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: silence-watch # state home <stateRoot>/loop-agents/silence-watch/ (kept: goal file · cases · the owner's kpi_rollup)
   kind: silence-watch.observe
-  address: SILENCE-WATCH   # mail «from» of the body's posts (seats.ts)
+  address: SILENCE-WATCH # mail «from» of the body's posts (seats.ts)
   subject: "4개 관측 소스(우편 미결 요청 · 자리/감독자 침묵 · 발행 국면 무진행 · main 빨강 방치) — graphs/policies/silence-watch-sources.yaml"
   goal: "SLA 넘은 미결 요청 0 (받는 이가 결정했거나 · 보낸 이가 읽는 몸 없음을 안다)"
-  kpi: {"name":"unanswered_mail_past_sla","at_most":0,"unit":"mail"}   # kept by loop:guardian (its agent.yaml supervises:)
-  done_when: ["unanswered_mail_past_sla == 0 한 틱","읽는 몸 없는 주소로 간 요청은 보낸 이가 알림을 받음"]
+  kpi: { "name": "unanswered_mail_past_sla", "at_most": 0, "unit": "mail" } # kept by loop:guardian (its agent.yaml supervises:)
+  done_when: [ "unanswered_mail_past_sla == 0 한 틱", "읽는 몸 없는 주소로 간 요청은 보낸 이가 알림을 받음" ]
   rights:
-    actions: ["main-verify","succession-cards","redeliver","bounce","reroute","settle","close-notice","reopen-notice"]
-    never_auto: ["남의 요청 우편 ack·만료 처리 · 칸 원장이 답을 증명하지 않는 요청의 done (예외 = notice-policy.yaml 이 알림으로 정한 우편 닫기 · 되돌림 가능 · 사람 주소 keepOpenFor 는 그것도 안 함)","받는 자리 대신 답하기·결정하기","같은 우편 두 번 재배달","사람 탭에 키 입력·주입 (사람 탭 주입 0)","감독자 재기동 (watchers-check 몫)"]
+    actions: [ "main-verify", "succession-cards", "redeliver", "bounce", "reroute", "settle", "close-notice", "reopen-notice" ]
+    never_auto: [ "남의 요청 우편 ack·만료 처리 · 칸 원장이 답을 증명하지 않는 요청의 done (예외 = notice-policy.yaml 이 알림으로 정한 우편 닫기 · 되돌림 가능 · 사람 주소 keepOpenFor 는 그것도 안 함)", "받는 자리 대신 답하기·결정하기", "같은 우편 두 번 재배달", "사람 탭에 키 입력·주입 (사람 탭 주입 0)", "감독자 재기동 (watchers-check 몫)" ]
     max_per_tick: 8
     cooldown_min: 60
   heartbeat_every_min: 5
@@ -43,20 +50,20 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
     lookback_h: 24
     page_rows: 500
     pages_max: 20
-    succession_cards_max: 20  # per stage per tick, bounded by page_rows
+    succession_cards_max: 20 # per stage per tick, bounded by page_rows
     notice_close_max: 100
     release_phase_silence_min: 30
     main_red_silence_min: 20
-    bus_reader_window_h: 24   # kit/bus-post: the L0 acked a bus digest within this window = it reads the bus (else mail)
-  bus: { notices: [info] }   # kit/bus-post (CONTEXT-BUS-FEDERATION ③) — info notices → the L0's bus space as status · requests stay mail
-entry_node: tick
-terminal_nodes: [done, failed]
+    bus_reader_window_h: 24 # kit/bus-post: the L0 acked a bus digest within this window = it reads the bus (else mail)
+  bus: { notices: [ info ] } # kit/bus-post (CONTEXT-BUS-FEDERATION ③) — info notices → the L0's bus space as status · requests stay mail
+entry: tick
+terminal: [ done, failed ]
 nodes:
-  - node_id: tick
-    kind: agent
+  - id: tick
+    type: agent
     recipe: 'cmd:silence-watch-graph-tick'
     max_visits: 1
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

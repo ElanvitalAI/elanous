@@ -3458,7 +3458,11 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     : null;
   // …and the plain `worker:` stop door of this process (person · run doctor · CLI) reaches the same live handles.
   const heldWorkers = options.workerLedger ? holdWorkersInProcess(registryHolder(workerRegistry), options.workerLedger) : null;
-  const reapTimer = setInterval(() => { core.reapExited(); sweepSideShells(core); reconcileWorkerLedger(false); }, options.reapIntervalMs ?? 60_000);
+  const beatElsPlane = () => {
+    (require('../kit/watchdog-plane/index.js') as typeof import('../kit/watchdog-plane/index.js'))
+      .recordCoreLoopBeatSafe('els', { stateRoot, ...(options.now ? { at: new Date(options.now()) } : {}) });
+  };
+  const reapTimer = setInterval(() => { core.reapExited(); sweepSideShells(core); reconcileWorkerLedger(false); beatElsPlane(); }, options.reapIntervalMs ?? 60_000);
   const sideSweep = core.onChange(() => scheduleSideSweep(core));   // ELN-INPUT-API §4: a closed tab's side shell goes with it
   foregroundTimer.unref();
   drainTimer.unref();
@@ -3693,6 +3697,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     if (httpServer) await new Promise<void>((resolve) => httpServer!.close(() => resolve()));
     return { exitCode: 1, message: lostReason };
   }
+  beatElsPlane();
   markReady(core);
   return { server, core, close, lost, workerRegistry, openCliWorker, capsules, ...(shellWorkerSession ? { shellWorkerSession } : {}), ...(httpV1Server ? { httpV1: httpV1Server } : {}) };
 }

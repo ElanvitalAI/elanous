@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/REBUILD-PR-51953-PROOF":{"expect":"green","greenSince":"2026-12-26","reason":"Completion and per-goal harvest outcomes remain accurate, including interruptions and triage."}}}

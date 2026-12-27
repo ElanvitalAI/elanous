@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -65,6 +65,67 @@ test('packPwaOutput repacks without AppleDouble members even when PWA files carr
     expect(entries).toContain('package/apps/pwa/out/assets/app.js');
     expect(entries.filter((entry) => entry.split('/').some((part) => part.startsWith('._')))).toEqual([]);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test('streams package entries without extracting them and replaces old screens deterministically', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pack-pwa-stream-'));
+  const oldPath = process.env.PATH;
+  try {
+    const out = join(root, 'apps/pwa/out');
+    const pkg = join(root, 'input/package');
+    mkdirSync(join(pkg, 'apps/pwa/out'), { recursive: true });
+    mkdirSync(join(pkg, 'apps/pwa/.pwa-generations/old'), { recursive: true });
+    mkdirSync(join(pkg, 'other'), { recursive: true });
+    mkdirSync(join(out, 'x'.repeat(90)), { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), '{"name":"test-pwa","version":"1.0.0"}');
+    writeFileSync(join(pkg, 'other/keep'), 'preserved');
+    writeFileSync(join(pkg, 'apps/pwa/out/old'), 'old');
+    writeFileSync(join(pkg, 'apps/pwa/.pwa-generations/old/file'), 'old');
+    writeFileSync(join(out, 'index.html'), '<html>new</html>');
+    writeFileSync(join(out, 'x'.repeat(90), 'long.txt'), 'long path');
+    const first = join(root, 'one.tgz');
+    const second = join(root, 'two.tgz');
+    expect(spawnSync('tar', ['-czf', first, '-C', join(root, 'input'), 'package']).status).toBe(0);
+    copyFileSync(first, second);
+    // The former implementation calls tar -xzf to unpack the entire package.
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'tar'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+    process.env.PATH = bin + ':' + oldPath;
+    packPwaOutput(root, first);
+    packPwaOutput(root, second);
+    process.env.PATH = oldPath;
+    expect(readFileSync(first)).toEqual(readFileSync(second));
+    const listing = spawnSync('tar', ['-tzf', first], { encoding: 'utf8' });
+    expect(listing.status).toBe(0);
+    expect(listing.stdout).toContain('package/apps/pwa/out/index.html');
+    expect(listing.stdout).not.toContain('.pwa-generations');
+    expect(listing.stdout).not.toContain('/out/old');
+    const unpack = join(root, 'unpack');
+    mkdirSync(unpack);
+    expect(spawnSync('tar', ['-xzf', first, '-C', unpack]).status).toBe(0);
+    expect(readFileSync(join(unpack, 'package/other/keep'), 'utf8')).toBe('preserved');
+    const project = join(root, 'project');
+    mkdirSync(project);
+    writeFileSync(join(project, 'package.json'), '{"name":"consumer","version":"1.0.0"}');
+    const install = spawnSync(process.execPath, ['add', first, '--ignore-scripts'], { cwd: project, encoding: 'utf8', env: { ...process.env, HOME: root, BUN_INSTALL_CACHE_DIR: join(root, 'cache') } });
+    expect(install.status).toBe(0);
+    expect(readFileSync(join(project, 'node_modules/test-pwa/other/keep'), 'utf8')).toBe('preserved');
+    expect(readFileSync(join(unpack, 'package/apps/pwa/out', 'x'.repeat(90), 'long.txt'), 'utf8')).toBe('long path');
+    const original = readFileSync(first);
+    symlinkSync('index.html', join(out, 'link'));
+    expect(() => packPwaOutput(root, first)).toThrow('non-regular');
+    expect(readFileSync(first)).toEqual(original);
+    rmSync(join(out, 'link'));
+    writeFileSync(first, original.subarray(0, Math.floor(original.length / 2)));
+    const broken = readFileSync(first);
+    expect(() => packPwaOutput(root, first)).toThrow('PWA archive operation failed');
+    expect(readFileSync(first)).toEqual(broken);
+  } finally {
+    process.env.PATH = oldPath;
     rmSync(root, { recursive: true, force: true });
   }
 });

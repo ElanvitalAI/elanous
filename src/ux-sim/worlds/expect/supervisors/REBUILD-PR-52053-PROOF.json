@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-52053-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A launch checks proofs against the immutable body base and keeps failures retryable."
+    }
+  }
+}

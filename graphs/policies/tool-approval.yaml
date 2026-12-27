@@ -1,0 +1,6 @@
+# Default ACP permission deadline for unattended and existing clients, in milliseconds.
+# Explicit per-call and user-config overrides retain precedence.
+version: 1
+timeout_ms: 60000
+# An open person's chat waits until an answer, stop, or disconnect.
+attended_chat_timeout_ms: null

@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import type { Command } from 'commander';
 import { liveBrainDoor, statusCanThink, thisHost, type StatusRow } from './live.js';
-import { liveProbePorts, probeHere } from './probe.js';
+import { liveProbePorts, pingAndRecord, probeHere } from './probe.js';
 
 const pct = (n: number | null) => (n === null ? '?' : `${Math.round(n)}%`);
 const t = (s: string | null) => (s ? s.slice(5, 16).replace('T', ' ') : '-');
@@ -78,13 +78,30 @@ export function registerBrainCommands(program: Command): void {
         const { hasLiveCapsuleBrain } = await import('../../worker/fleet-capsule-brain.js');
         const { parseAcpModelRef } = await import('../../llm/acp-llm/backends.js');
         const ref = parseAcpModelRef(process.env.ELANOUS_LLM_MODEL);
-        const row = ref && (await (await import('../../llm/provider-detect.js')).detectProviders()).find(r => r.agent?.cli === ref.backend);
-        const { vendorSignedIn } = await import('./capsule-ready.js');
-        const signedIn = !ref || vendorSignedIn(ref.backend, row?.agent?.loggedIn, script => {
-          const r = spawnSync('sh', ['-c', script], { encoding: 'utf8' });
-          return r.status === 0 ? r.stdout : null;
-        });
-        console.log(JSON.stringify({ ready: signedIn && hasLiveCapsuleBrain(process.env) }));
+        let ready = hasLiveCapsuleBrain(process.env);
+        if (ready && ref) {
+          const row = (await (await import('../../llm/provider-detect.js')).detectProviders()).find(r => r.agent?.cli === ref.backend);
+          const loggedIn = row?.agent?.loggedIn ?? null;
+          if (typeof loggedIn === 'boolean') {
+            ready = loggedIn;
+          } else if (o.ping) {
+            const door = liveBrainDoor();
+            const { policy } = door.policy();
+            try {
+              const res = await pingAndRecord(door, policy, thisHost(), ref.backend, process.env.ELANOUS_LLM_MODEL!, liveProbePorts().ping, { nowMs: Date.now() });
+              ready = res.ok;
+            } finally {
+              (await import('../../llm/acp-llm/pool.js')).reapAcpLlmPoolsSync();
+            }
+          } else {
+            const { vendorSignedIn } = await import('./capsule-ready.js');
+            ready = vendorSignedIn(ref.backend, loggedIn, script => {
+              const r = spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout: 90_000 });
+              return r.status === 0 ? r.stdout : null;
+            });
+          }
+        }
+        console.log(JSON.stringify({ ready }));
         return;
       }
       const door = liveBrainDoor();

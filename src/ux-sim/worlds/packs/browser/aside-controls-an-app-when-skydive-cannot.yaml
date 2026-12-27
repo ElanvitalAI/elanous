@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: ASIDE-CONTROLS-AN-APP-WHEN-SKYDIVE-CANNOT
+    module: src/ux-sim/sim-world/browser/aside-controls-an-app-when-skydive-cannot.ts

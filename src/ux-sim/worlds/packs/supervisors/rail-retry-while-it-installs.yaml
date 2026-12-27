@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-RETRY-WHILE-IT-INSTALLS
+    module: src/ux-sim/sim-world/supervisors/rail-retry-while-it-installs.ts

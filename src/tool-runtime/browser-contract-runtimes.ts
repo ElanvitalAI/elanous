@@ -15,6 +15,9 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { BROWSER_CONTRACT_TOOL_NAMES, type BrowserContractToolName } from './browser-contract-catalog.js';
 import { COMPANION_BROWSER_RUNTIMES, companionHubPresent } from './companion-browser-runtimes.js';
 import { DESKTOP_BROWSER_RUNTIMES, desktopBrowserBridgePresent } from './desktop-browser-runtimes.js';
+import { browserChatApproval } from '../browser-shared/browser-chat-approval.js';
+import { randomUUID } from 'node:crypto';
+import { detectLocale } from '../expression/locale.js';
 import type { ToolRunResult, ToolRuntime } from './types.js';
 
 export { BROWSER_CONTRACT_TOOL_NAMES, BROWSER_CONTRACT_MCP_CATALOG_ENTRIES } from './browser-contract-catalog.js';
@@ -24,20 +27,46 @@ const RUNTIMES = new Map<string, ToolRuntime>([...DESKTOP_BROWSER_RUNTIMES, ...C
 const visitDrivers = new Map<string, Promise<Record<string, VisitDriverPort>>>();
 let profileBook: ProfileBook | null | undefined;
 
+export function liveBrowserProfileBook(): ProfileBook | null {
+  if (profileBook === undefined) {
+    try {
+      const policy = parseProfilesPolicy();
+      profileBook = new ProfileBook(policy, fileProfileStore(getElanousConfigDir(), policy));
+    } catch { profileBook = null; }
+  }
+  return profileBook;
+}
+
+export function resetLiveBrowserProfileBook(): void { profileBook = undefined; }
+
+export async function askLiveAsideConsent(profile: string, owner: string): Promise<boolean> {
+  const chat = browserChatApproval.getStore();
+  if (!chat || chat.interactive === false || chat.signal.aborted || chat.stopped()) return false;
+  const locale = detectLocale();
+  const ko = locale === 'ko';
+  const answer = await chat.request({ toolCallId: `browser-box-${randomUUID()}`, toolName: 'browser_box_consent', toolArgs: {
+    profile, owner, locale,
+    prompt: ko ? `“${profile}” 상자에 Elanous를 쓸 수 없을 때 브라우저 Aside를 사용할까요?` : `Use the browser Aside for the “${profile}” box when Elanous cannot run?`,
+    yes: ko ? 'Aside 사용' : 'Use Aside', no: ko ? '지금은 안 함' : 'Not now',
+  }, timeoutMs: 120000 });
+  return answer === 'allow-once';
+}
+
 export function liveContractPorts(): ContractPorts {
   return {
-    async runTool(tool, args) {
+    async runTool(tool, args, context) {
       const rt = RUNTIMES.get(tool);
       if (!rt) return { ok: false, code: 'missing-feature', output: `no tool ${tool}` };
       try {
-        return await rt.run(args, { surface: 'mcp' } as never) as Record<string, unknown>;
+        const verified = context?.verifiedMember;
+        return await rt.run({ ...args, ...(verified ? { spaceMember: verified } : {}) }, { surface: 'mcp', ...(verified ? { verifiedOwner: { id: verified } } : {}) } as never) as Record<string, unknown>;
       } catch (err) {
         return { ok: false, code: 'failed', output: err instanceof Error ? err.message : String(err) };
       }
     },
     present: (body) => body === 'desktop' ? desktopBrowserBridgePresent() : body === 'companion' ? companionHubPresent() : false,
     async visitDriver(provider, box) {
-      // A named profile drives its own Aside sub-profile (ELANOUS-BROWSER-PROFILES); no box = the env-chosen profile.
+      // A named browser box drives its own Aside sub-profile (ELANOUS-BROWSER-PROFILES); an unnamed call has no Aside fallback.
       const key = box ? `${box.profile}\u0000${box.account ?? ''}` : '';
       let drivers = visitDrivers.get(key);
       if (!drivers) {
@@ -47,15 +76,10 @@ export function liveContractPorts(): ContractPorts {
       return (await drivers)[provider] ?? null;
     },
     profiles() {
-      if (profileBook === undefined) {
-        try {
-          const policy = parseProfilesPolicy();
-          profileBook = new ProfileBook(policy, fileProfileStore(getElanousConfigDir(), policy));
-        } catch {
-          profileBook = null;
-        }
-      }
-      return profileBook;
+      return liveBrowserProfileBook();
+    },
+    async askAsideConsent(profile, owner, boxes) {
+      return askLiveAsideConsent(profile, owner);
     },
     shotPath: (body) => defaultShotPath(body, Date.now()),
     configDir: () => { try { return getElanousConfigDir(); } catch { return null; } },
@@ -78,7 +102,7 @@ export function anyBrowserBodyPresent(): boolean {
   return Boolean(which && (which('ego-browser') || which('aside')));
 }
 
-const PAGE_ARGS = ['url', 'selector', 'text', 'submit', 'clear', 'tabId', 'consentCardId', 'reason', 'prompt', 'goal', 'instance', 'runId', 'actorId', 'asideProfile', 'asideAccount'] as const;
+const PAGE_ARGS = ['url', 'selector', 'text', 'submit', 'clear', 'path', 'recipe', 'tabId', 'consentCardId', 'reason', 'prompt', 'goal', 'instance', 'runId', 'actorId', 'asideProfile', 'asideAccount'] as const;
 
 async function run(name: BrowserContractToolName, req: Record<string, unknown>): Promise<ToolRunResult> {
   const c = live();
@@ -148,6 +172,7 @@ export async function runBrowserAction(
     body: typeof req.body === 'string' ? req.body : undefined,
     args,
     ...(typeof req.profile === 'string' ? { profile: req.profile, owner: typeof req.owner === 'string' ? req.owner : undefined } : {}),
+    ...(typeof req.verifiedOwner === 'string' ? { verifiedOwner: req.verifiedOwner } : {}),
   };
   if (!BROWSER_MODEL_STEPS.includes(step)) return checkedAct({ action: requested as ContractAction, ...target });
   if (!goal) return { ok: false, code: 'bad-request', output: 'Describe what this browser step should accomplish.' };
@@ -224,7 +249,7 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
         goal: { type: 'string', description: 'What to read, evaluate, or draft from the current page' },
         actorId: { type: 'string', description: 'Browser session correlation ID for receipts and playbook facts' },
         runId: { type: 'string', description: 'Task run ID shared by browser actions on the same actor' },
-        profile: { type: 'string', description: 'Work in this named browser profile — one box per account (lower-case name). Created on first use, reused after. Runs in its own Aside sub-profile (the Elanous agent tab gets per-profile boxes in a later stage).' },
+        profile: { type: 'string', description: 'Work in this named browser box — one box per account (lower-case name). Created on first use, reused after, with its own Elanous partition; Aside is a consented fallback.' },
         owner: { type: 'string', description: 'The Elan that owns the profile when no signed-in member is known (a verified member always owns their own; another owner\'s profile is refused).' },
         asideProfile: { type: 'string', description: 'When creating a profile: the existing Aside sub-profile it maps to (default elanous-<profile>).' },
         asideAccount: { type: 'string', description: 'When creating a profile: the Aside account id.' },
@@ -246,6 +271,7 @@ export const BROWSER_CONTRACT_RUNTIMES: ToolRuntime[] = BROWSER_CONTRACT_TOOL_NA
   // ELANOUS-BROWSER-PROFILES: a verified caller (member · app owner) owns the profile — the model cannot name another owner.
   run: (req: Record<string, unknown>, context) => {
     const verified = context?.appDeploymentOwner?.memberId ?? context?.verifiedOwner?.id;
-    return run(name, verified ? { ...(req ?? {}), owner: verified } : (req ?? {}));
+    const { owner: _untrustedOwner, verifiedOwner: _untrustedVerifiedOwner, spaceMember: _untrustedSpaceMember, ...withoutOwner } = req ?? {};
+    return run(name, verified ? { ...withoutOwner, owner: verified, verifiedOwner: verified, spaceMember: verified } : withoutOwner);
   },
 }));

@@ -20,8 +20,11 @@
 
 import type { AcpAgent, AcpUpdateCallback, AcpPromptResult } from '../acp/client.js';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { contractDocumentBlock, contractFromDocument, parseGoalContract, type GoalContract } from '../kit/goal-contract/index.js';
+import { withDefaultGoalContract } from '../self-implement/goal-contract-fields.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { gitAt, type GitRun } from '../git-fs/smart-run.js';
 import type { ContentBlock, SessionId } from '@agentclientprotocol/sdk';
@@ -76,6 +79,22 @@ export interface PrRebuildPolicy {
   seat: string;
   /** Most PR-own paths the say names (policy.yaml repair_lane.rebuild.max_target_paths) · absent = every path. */
   maxTargetPaths?: number;
+  minutes?: number;
+  substrate?: 'fleet';
+}
+
+function rebuildContract(pr: { number: number; title?: string; body?: string | null; contract?: unknown; files?: readonly string[] }): GoalContract {
+  const source = pr.contract === undefined ? contractFromDocument(pr.body ?? '') : parseGoalContract(pr.contract);
+  if ('value' in source) return source.value;
+  const scenes = (pr.files ?? []).filter(f => /^src\/ux-sim\/sim-world\/[^/]+\/[^/]+\.ts$/u.test(f));
+  const ref = `supervisors/REBUILD-PR-${pr.number}-PROOF`;
+  const proof = { kind: 'sim' as const, ref, status: 'new' as const };
+  const claim = pr.title?.trim() || `Rebuild the behavior of PR #${pr.number}`;
+  return { contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+    core: [{ id: 'C1', claim, security4: 'unknown', proof }],
+    edges: [{ id: 'E1', case: `The original behavior still holds at its boundaries${scenes.length ? `; inspect ${scenes.join(', ')}` : ''}`, expect: 'pinned', proof }],
+    universe: [{ id: 'U1', universe: 'test', event: `Exercise ${claim} in a synthetic scene`,
+      proof: { kind: 'synthetic', ref: `eln sim run ${ref}`, status: 'new' } }] };
 }
 
 /**
@@ -115,7 +134,7 @@ export function prRebuildSay(
  * policy.yaml `repair_lane.rebuild` knobs: max_target_paths · retry_max_attempts (positive integers) · retry_backoff_minutes
  * (positive). Missing or malformed → throw — never a silently uncapped say or a silently disabled retry.
  */
-export function rebuildRetryPolicy(raw: Record<string, unknown> | undefined): { maxTargetPaths: number; retry: { maxAttempts: number; backoffMinutes: number } } {
+export function rebuildRetryPolicy(raw: Record<string, unknown> | undefined): { maxTargetPaths: number; minutes: number; substrate: 'fleet'; retry: { maxAttempts: number; backoffMinutes: number } } {
   const int = (key: string) => {
     const v = raw?.[key];
     if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) throw new Error(`repair_lane.rebuild.${key} must be a positive integer (got ${JSON.stringify(v)})`);
@@ -125,7 +144,8 @@ export function rebuildRetryPolicy(raw: Record<string, unknown> | undefined): { 
   if (typeof backoff !== 'number' || !Number.isFinite(backoff) || backoff <= 0) {
     throw new Error(`repair_lane.rebuild.retry_backoff_minutes must be a positive number (got ${JSON.stringify(backoff)})`);
   }
-  return { maxTargetPaths: int('max_target_paths'), retry: { maxAttempts: int('retry_max_attempts'), backoffMinutes: backoff } };
+  if (raw?.substrate !== 'fleet') throw new Error('repair_lane.rebuild.substrate must be fleet');
+  return { maxTargetPaths: int('max_target_paths'), minutes: int('minutes'), substrate: 'fleet', retry: { maxAttempts: int('retry_max_attempts'), backoffMinutes: backoff } };
 }
 
 /**
@@ -166,6 +186,42 @@ export function refreshPrRebuildBase(git: GitRun, base: string): string {
   return commit;
 }
 
+type FleetRebuildRow = { correlation?: string; goal?: string; status?: string; pr?: number | null; why?: string };
+
+export function fleetRebuildRows(root: string): FleetRebuildRow[] {
+  const dir = join(root, 'loop-agents', 'fleet-conductor');
+  const ledger = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')) as { goals: Record<string, FleetRebuildRow> };
+  const { queuedGoalWrites } = require('../kit/fleet-conductor/goal-queue.js') as typeof import('../kit/fleet-conductor/goal-queue.js');
+  return [...Object.values(ledger.goals), ...queuedGoalWrites(dir).flatMap(w => w.op === 'launch' ? [w.row] : [])];
+}
+
+export function rebuildQueueOutcome(id: string, root: string): 'pending' | 'succeeded' | 'retryable' | 'removed' | 'unknown' {
+  const { harnessQueueOutcome, listHarnessQueue } = require('../harness/harness-queue.js') as typeof import('../harness/harness-queue.js');
+  const outcome = harnessQueueOutcome(id, { root });
+  if (outcome !== 'succeeded') return outcome;
+  const row = listHarnessQueue({ root }).find(r => r.id === id);
+  const path = row?.launchArgs?.[2];
+  if (!row?.idempotencyKey || !path) return 'unknown';
+  try {
+    const goal = readFileSync(path, 'utf8');
+    const fleet = fleetRebuildRows(root).find(r => r.correlation === row.idempotencyKey && r.goal === goal);
+    if (!fleet) return 'unknown';
+    return fleet.status === 'failed' || fleet.status === 'carded' ? 'retryable' : fleet.status === 'done' ? 'succeeded' : 'pending';
+  } catch { return 'unknown'; }
+}
+
+export function rebuildFailureReason(id: string, root: string): string {
+  const { listHarnessQueue } = require('../harness/harness-queue.js') as typeof import('../harness/harness-queue.js');
+  const row = listHarnessQueue({ root }).find(r => r.id === id);
+  try {
+    const goal = row?.launchArgs?.[2] && readFileSync(row.launchArgs[2], 'utf8');
+    const fleet = fleetRebuildRows(root).find(r => r.correlation === row?.idempotencyKey && r.goal === goal);
+    if (fleet?.why) return redactSecretText(fleet.why).slice(0, 600);
+  } catch { /* Read the launch log. */ }
+  try { return redactSecretText(readFileSync(join(root, 'harness', `${id}.log`), 'utf8').trim().split('\n').at(-1) || 'fleet submission failed').slice(0, 600); }
+  catch { return 'fleet submission failed; launch log unavailable'; }
+}
+
 function prRebuildWorktree(repo: string, stateRoot: string, commit: string): string {
   if (!commitId.test(commit)) throw new Error('rebuild worktree refresh failed: base commit unavailable');
   const git = gitAt(repo);
@@ -192,30 +248,44 @@ function prRebuildWorktree(repo: string, stateRoot: string, commit: string): str
 }
 
 /**
- * Submit through the harness queue. A retained item counts even after the run finishes — unless its launch failed
+ * Submit through the harness queue. A retained item with the same goal counts even after the run finishes — unless its launch failed
  * (outcome `retryable`): then a fresh row is queued under the same key (the repair run owns the backoff and the cap).
  */
 export async function queuePrRebuild(
-  pr: { number: number; head: string; files?: readonly string[]; mustFix?: readonly string[] },
+  pr: { number: number; head: string; files?: readonly string[]; mustFix?: readonly string[]; title?: string; body?: string | null; contract?: unknown },
   target: { repo: string; cwd: string },
   policy: PrRebuildPolicy,
   stateRoot: string,
   opts: { baseCommit: string } | { onBase: (paths: readonly string[]) => readonly string[] },
 ): Promise<{ id: string; existing: boolean }> {
-  const { addHarnessQueue, harnessQueueOutcome, listHarnessQueue } = await import('../harness/harness-queue.js');
-  const idempotencyKey = `pr-rebuild:${target.repo}#${pr.number}`;
-  const existing = listHarnessQueue({ root: stateRoot })
-    .find(row => row.idempotencyKey === idempotencyKey && harnessQueueOutcome(row.id, { root: stateRoot }) !== 'retryable');
-  if (existing) return { id: existing.id, existing: true };
+  const { addHarnessQueue, listHarnessQueue } = await import('../harness/harness-queue.js');
   const baseCommit = 'baseCommit' in opts ? opts.baseCommit : undefined;
   const onBase = 'baseCommit' in opts
     ? (paths: readonly string[]) => prFilesOnBase(gitAt(target.cwd), opts.baseCommit, paths)
     : opts.onBase;
   const say = prRebuildSay(pr, policy, onBase);
+  const idempotencyKey = `pr-rebuild:${target.repo}#${pr.number}`;
+  const rows = listHarnessQueue({ root: stateRoot });
+  const sameSay = (input: string) => input.replace(/\nRebuild attempt: \d+$/u, '') === say;
+  const existing = rows.find(row => row.idempotencyKey === idempotencyKey && row.seat === policy.seat
+    && (sameSay(row.input) || (row.status !== 'queued' && row.input.includes(`Rebuild the intent of PR #${pr.number} at head ${pr.head} on a new branch`)))
+    && rebuildQueueOutcome(row.id, stateRoot) !== 'retryable');
+  if (existing) return { id: existing.id, existing: true };
   const launchCwd = baseCommit === undefined ? target.cwd : prRebuildWorktree(target.cwd, stateRoot, baseCommit);
+  const knobs = policy.minutes === undefined || policy.substrate === undefined
+    ? rebuildRetryPolicy(parse(readFileSync(resolve(import.meta.dir, '../kit/smart-merge/policy.yaml'), 'utf8'))?.repair_lane?.rebuild) : policy;
+  const attempt = rows.filter(row => row.idempotencyKey === idempotencyKey && sameSay(row.input) && rebuildQueueOutcome(row.id, stateRoot) === 'retryable').length + 1;
+  const dir = join(stateRoot, 'harness', 'rebuild-goals');
+  mkdirSync(dir, { recursive: true });
+  const contract = rebuildContract(pr);
+  // `harness ask` refuses a goal without both contract sections.
+  const goal = `${withDefaultGoalContract(`${say}\nRebuild attempt: ${attempt}`, contract.core[0]!.claim)}\n${contractDocumentBlock(contract)}\n`;
+  const file = join(dir, `${createHash('sha256').update(`${idempotencyKey}\n${goal}`).digest('hex')}.md`);
+  try { writeFileSync(file, goal, { flag: 'wx', mode: 0o600 }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || readFileSync(file, 'utf8') !== goal) throw error; }
   const item = await addHarnessQueue({
-    seat: policy.seat, say, idempotencyKey, launchCwd,
-    launchArgs: ['harness', 'say', say, '--base', policy.base, '--seat', policy.seat, '--correlation', idempotencyKey, '--no-auto-merge'],
+    seat: policy.seat, say: `${say}\nRebuild attempt: ${attempt}`, idempotencyKey, launchCwd, reconcileQueued: true,
+    launchArgs: ['harness', 'ask', file, '--substrate', knobs.substrate!, '--seat', policy.seat, '--json', '--whole', '--minutes', String(knobs.minutes), '--base', policy.base, '--correlation', idempotencyKey],
   }, { root: stateRoot });
   return { id: item.id, existing: false };
 }

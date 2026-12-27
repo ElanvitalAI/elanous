@@ -135,6 +135,8 @@ describe('BOARD-SEAT-OWNER (BRD) — E4 sim-world & failure paths', () => {
     const kinds = parseTopBlockerPolicy(readFileSync(join(repoRoot, 'graphs', 'policies', 'op-world.yaml'), 'utf8')).kinds;
     const rows = leverOwnerRows(LEVERS, Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, v.owner])));
     // BRD remains the seat address; the owner table displays its canonical lead name.
+    expect(kinds['ready-drought']?.owner).toBe('BRD');
+    expect(LEVERS['ready-drought'].owner).toBe('BRD');
     expect(rows).toContain('lever\tready-drought\tL-SUPPLY\tSUPPLY\tSUPPLY');
 
     // 3. Sim world injection of ready-drought -> BRD observed as top blocker owner

@@ -17,24 +17,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const port = ctx.recorder.wrapSeams({
       unread: () => [mail, other],
       reply: (_to: string, _from: string, _body: string, id: number) => { replies.push(id); },
-      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'TC' && id === mail.id && options?.seenRequired === true; },
+      ack: (address: string, id: number, options?: { seenRequired?: boolean }) => { seen ||= address === 'TC' && id === mail.id; },
       fileGoal: (id: string, _title: string, owner: string, source: number, goalBody: string, claim: string) => { goals.push({ id, owner, source, body: goalBody, claim }); return id; },
     });
     const now = new Date('2026-12-17T20:44:00Z');
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    const goal = goals[0];
-    const row = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).find(r => r.id === 'tc:mail#424077');
-    if (!seen || replies.filter(id => id === mail.id).length !== 1 || goals.length !== 2 || goal?.id !== 'TC-MAIL-424077' || goal.owner !== 'TC' || goal.source !== mail.id || goal.claim !== `[OP mail#424077] ${body}` || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'verified') return { ok: false, diff: 'mail not delegated exactly once' };
-    if (goals[1]?.body !== other.body) return { ok: false, diff: 'guidance leaked to unrelated request' };
-    const guidance = goal.body.slice(body.length);
+    const rows = readRx(prescriptionsPath(ctx.universeRoot, organ.id));
+    const row = rows.find(r => r.id === 'tc:mail#424077');
+    if (seen || replies.includes(mail.id) || goals.length || row?.actor !== 'DSP' || row.door !== 'fleet-goal' || row.status !== 'open' || row.symptom !== `mail #424077 from OP: ${body.slice(0, 160)}` || !row.why?.includes('cause not known')) return { ok: false, diff: 'expected unread mail and an open fleet row without a cell or receipt' };
+    const otherRow = rows.find(r => r.id === 'tc:mail#424078');
+    if (otherRow?.status !== 'open' || otherRow.door !== 'fleet-goal' || otherRow.symptom !== `mail #424078 from OP: ${other.body}` || otherRow.why !== 'cause not known') return { ok: false, diff: 'guidance leaked to unrelated request' };
+    const guidance = row.why ?? '';
     const required = [
       'msg:424077', '#423916', '#424075', 'DSP delegation ledger', 'acting seat and its owner',
       'original health receipt', 'safe handoff', 'evidence and timestamps',
       'seat-state/OP/evidence/baton-restart-421965.md', 'specific blocker, owner, 20:45Z deadline and next check',
       'Do not restart OP until both health and handoff are verified', 'Never infer either from an acknowledgment',
     ];
-    if (!goal.body.startsWith(body + '\n\n') || !required.every(s => guidance.includes(s)) || guidance.includes('/Users/')) {
+    if (!required.every(s => guidance.includes(s)) || guidance.includes('/Users/')) {
       return { ok: false, diff: 'missing safety guidance or machine-specific evidence path' };
     }
     return { ok: true };

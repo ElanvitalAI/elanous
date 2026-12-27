@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { assessDeltaReview, deltaReviewIntent, sameHeadLoweringOf, sameHeadStoredFails, type SavedReviewForDelta } from './self-review-cli.js';
 import { parseRouteReviewFile } from '../land-graph/review-hold.js';
 import { routeCopyKeepsFail } from '../llm-route/route-cli.js';
+import { REVIEW_UNPARSED_FAIL_PLACEHOLDER } from '../kit/review-loop/unparsed-placeholder.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -37,6 +38,22 @@ test('C1 · stored FAILs = head file ⊕ every route file of the head (other hea
   expect(sameHeadStoredFails(dir, '46780', HEAD).map(s => s.file)).toEqual([HEAD_FILE, ROUTE_FILE]);
 });
 
+test('C1 · unknown-count FAILs are stored FAILs even without classified findings', () => {
+  const dir = world();
+  const unknown = { pr: '46780', reviewed: true, headCommit: HEAD, verdict: 'fail', findingsUnparsed: true,
+    mustFix: [REVIEW_UNPARSED_FAIL_PLACEHOLDER], securityFindings: [] };
+  put(dir, HEAD_FILE, unknown);
+  put(dir, ROUTE_FILE, { ...unknown, reviewerRoute: 'terra-third' });
+  expect(sameHeadStoredFails(dir, '46780', HEAD).map(s => s.file)).toEqual([HEAD_FILE, ROUTE_FILE]);
+  expect(sameHeadLoweringOf(join(dir, HEAD_FILE), '46780', HEAD, assessed())).toMatchObject({ lowering: true,
+    unclosed: [{ file: HEAD_FILE, open: [] }, { file: ROUTE_FILE, open: [] }] });
+  const whole = { pr: '46780', reviewed: true, headCommit: HEAD, verdict: 'warn', mustFix: [], findings: [], securityFindings: [] };
+  expect(sameHeadLoweringOf(join(dir, HEAD_FILE), '46780', HEAD, whole).lowering).toBe(true);
+  expect(routeCopyKeepsFail(join(dir, ROUTE_FILE), '46780', HEAD, whole)).toContain('same-head lowering');
+  expect(sameHeadLoweringOf(join(dir, HEAD_FILE), '46780', HEAD, { ...whole, deltaOutcome: 'reviewed', basedOn: 'f'.repeat(40) }).lowering).toBe(true);
+  expect(sameHeadLoweringOf(join(dir, HEAD_FILE), '46780', HEAD, { ...unknown, verdict: 'fail' }).lowering).toBe(true);
+});
+
 test('C1 · any same-head lowering goes beside — bare FIXED · made-up evidence · sameHeadFresh · an older --since-review base', () => {
   const dir = world();
   put(dir, HEAD_FILE, fail([M3]));
@@ -54,10 +71,12 @@ test('C1 · any same-head lowering goes beside — bare FIXED · made-up evidenc
   expect(sameHeadLoweringOf(at, '46780', HEAD, assessed()).unclosed.map(u => u.file)).toEqual([ROUTE_FILE]);
 });
 
-test('E1 · a result that still blocks may replace · no stored FAIL = write · another file name (a --save prefix) is not judged', () => {
+test('E1 · a result that still blocks and names every stored finding may replace · no stored FAIL = write · another file name (a --save prefix) is not judged', () => {
   const dir = world();
   put(dir, HEAD_FILE, fail([M3]));
-  expect(sameHeadLoweringOf(join(dir, HEAD_FILE), '46780', HEAD, fail(['another open core'])).lowering).toBe(false);
+  expect(sameHeadLoweringOf(join(dir, HEAD_FILE), '46780', HEAD, fail([M3, 'another open core'])).lowering).toBe(false);
+  // a new FAIL that drops an open finding of the stored one still lowers it (#55095)
+  expect(sameHeadLoweringOf(join(dir, HEAD_FILE), '46780', HEAD, fail(['another open core'])).lowering).toBe(true);
   expect(sameHeadLoweringOf(join(dir, 'terra-46780-d29c9bb930fd.json'), '46780', HEAD, assessed()).lowering).toBe(false);
   expect(sameHeadLoweringOf(join(world(), HEAD_FILE), '46780', HEAD, assessed())).toEqual({ lowering: false, unclosed: [] });
 });
@@ -70,6 +89,16 @@ test('router copy: kept on a same-head lowering · a declared scoped review is n
   expect(routeCopyKeepsFail(join(dir, ROUTE_FILE), '46780', HEAD, assessed('src/x.ts:1 `y`'))).toContain('same-head lowering');
   expect(routeCopyKeepsFail(join(world(), ROUTE_FILE), '46780', HEAD, { ...assessed(), reviewScope: 'merge-resolution' })).toContain('scoped review');
   expect(routeCopyKeepsFail(join(world(), ROUTE_FILE), '46780', HEAD, assessed())).toBeNull();
+  expect(readFileSync(join(dir, ROUTE_FILE), 'utf8')).toBe(before);
+});
+
+test('router copy: a failed same-head judgement keeps a route FAIL even when the new verdict is FAIL', () => {
+  const dir = world();
+  put(dir, ROUTE_FILE, fail([M3]));
+  const before = readFileSync(join(dir, ROUTE_FILE), 'utf8');
+  const brokenHead = { slice: () => { throw new Error('judgement unavailable'); } } as unknown as string;
+  const kept = routeCopyKeepsFail(join(dir, ROUTE_FILE), '46780', brokenHead, { verdict: 'fail', reviewed: true });
+  expect(kept).toContain('judgement unavailable');
   expect(readFileSync(join(dir, ROUTE_FILE), 'utf8')).toBe(before);
 });
 

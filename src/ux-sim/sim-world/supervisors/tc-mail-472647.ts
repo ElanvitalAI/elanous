@@ -1,3 +1,5 @@
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-observe.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { intakeOrganMail } from '../../../kit/elan-organ/coordinator-observe.js';
@@ -14,17 +16,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!organ) return { ok: false, diff: 'TC organ missing' };
     const mail = { id: 472647, from: 'COS', kind: 'request', body };
     const goals: Array<{ id: string; owner: string; source: number; claim: string }> = [];
-    const port = ctx.recorder.wrapSeams({ unread: () => [mail], reply: () => {}, ack: () => {},
+    let acked = false; let replies = 0;
+    const port = ctx.recorder.wrapSeams({ unread: () => acked ? [] : [mail], reply: () => { replies++; }, ack: () => { acked = true; },
       fileGoal: (id: string, _title: string, owner: string, source: number, _body: string, claim: string) => {
         goals.push({ id, owner, source, claim }); return id;
       } });
     const now = new Date('2026-12-24T03:00:00Z');
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
     intakeOrganMail(organ, convenerOf(organ).agent!, ctx.universeRoot, now, port);
-    if (goals.length !== 1 || goals[0]?.id !== 'TC-MAIL-472647' || goals[0].source !== 472647 || goals[0].owner !== 'TC')
-      return { ok: false, diff: 'Synthetic mail must file one TC goal on replay' };
-    if (!goals[0].claim.includes('선언 작성자와 등록 거절 원인') || !goals[0].claim.includes('권한 밖 변경은 OP 판단'))
-      return { ok: false, diff: 'Investigation and OP decision boundary must survive intake' };
+    const mailRows = readRx(prescriptionsPath(ctx.universeRoot, organ.id)).filter(r => r.id === 'tc:mail#472647');
+    if (acked || replies || goals.length || mailRows.length !== 1 || mailRows[0]?.status !== 'open' || !mailRows[0]?.why?.includes('cause not known'))
+      return { ok: false, diff: 'Expected unread mail and one open row without a cell or reply' };
 
     const root = join(ctx.universeRoot, 'fixture');
     mkdirSync(join(root, 'graphs', 'triggers'), { recursive: true });

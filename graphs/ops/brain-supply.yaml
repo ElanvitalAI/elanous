@@ -1,4 +1,10 @@
-graph_id: brain-supply
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: brain-supply
+  version: 1.0.0
+  layer: flow
+  purpose: Brain supply probe (15 min)
+cap: L3
 # GUARDIAN-BRAIN-ROUTER ② (대표 12-04 06:48 «LLM 공급자 분산·정상 동작 체크 = 수호자 몫 · 구독 잔량 확인 및 로테이션»): the guardian's brain
 # probes as a graph — no shell step. Every 15 minutes: sign-in of every brain on the guardian's host ⊕ one tiny turn for a signed-in
 # ACP brain with no fresh fact → the same on every world host (host-exec · that host's own `eln brain probe`) → a survey of the brain
@@ -7,19 +13,17 @@ graph_id: brain-supply
 # Faces: observe = `eln brain status` ⊕ this run's survey result · judge = graphs/policies/brain-door.yaml · heal = the door routes
 # around a held brain at once; a (host, role) with no brain left → one incident to GUARDIAN (the door's all-out card says which).
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: Brain supply probe (15 min)
   root: 수호자
   owner: GUARDIAN
   description: >-
-    probe-local (sign-in ⊕ stale ping on this host) → probe-hosts (each world host the guardian probes, over host-exec) → survey (the
-    brain door per host × brain-door.yaml role). A role with no brain on some host raises one GUARDIAN incident; an unreachable host
-    is the pulse's to judge (host-availability), never this graph's failure.
+    probe-local (sign-in ⊕ stale ping on this host) → probe-hosts (each world host the guardian probes, over host-exec) → survey (the brain door per host × brain-door.yaml role). A role with no brain on some host raises one GUARDIAN incident; an unreachable host is the pulse's to judge (host-availability), never this graph's failure.
   managed_by: trigger-registry
   trigger:
     cron: '3,18,33,48 * * * *'
-    events: [manual]
+    events: [ manual ]
   # BODY-SIGNIN-PROBE: the register door refuses a trigger without a checkable done-when — the survey writes this file every run
   goal:
     kind: file-mtime
@@ -27,27 +31,25 @@ loop:
   failure:
     goal_deadline_min: 30
     max_attempts: 1
-    backoff_sec: [60]
-version: 1
-entry_node: probe-local
-terminal_nodes: [done, failed]
+    backoff_sec: [ 60 ]
+entry: probe-local
+terminal: [ done, failed ]
 nodes:
-  - { node_id: probe-local, kind: 'kit:brain-supply', recipe: none, max_visits: 1, input: { action: probe-local, ping: true } }
-  - { node_id: probe-hosts, kind: 'kit:brain-supply', recipe: none, max_visits: 1, input: { action: probe-hosts, ping: true } }
-  - { node_id: survey, kind: 'kit:brain-supply', recipe: none, max_visits: 1, input: { action: survey } }
-  - node_id: route
-    kind: decision
-    recipe: none
+  - { id: probe-local, type: 'kit:brain-supply', max_visits: 1, with: { action: probe-local, ping: true } }
+  - { id: probe-hosts, type: 'kit:brain-supply', max_visits: 1, with: { action: probe-hosts, ping: true } }
+  - { id: survey, type: 'kit:brain-supply', max_visits: 1, with: { action: survey } }
+  - id: route
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [all-served, some-out]
+      choices: [ all-served, some-out ]
       rules:
         - { when: 'unserved >= 1', choice: some-out, rationale: 'a host × role has no brain that can think now' }
       default_choice: all-served
-  - { node_id: all-out, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: brain-door-all-out, owner: GUARDIAN, severity: P1, detail: 'some host × role has no brain that can think now (eln brain status · the survey result of this run)' } }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: all-out, type: agent, recipe: 'cmd:ops-step', max_visits: 1, with: { builtin: incident, key: brain-door-all-out, owner: GUARDIAN, severity: P1, detail: 'some host × role has no brain that can think now (eln brain status · the survey result of this run)' } }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: probe-local, on: outcome, map: { ok: probe-hosts, partial: probe-hosts, fail: probe-hosts, error: probe-hosts } }
   - { from: probe-hosts, on: outcome, map: { ok: survey, partial: survey, fail: survey, error: survey } }

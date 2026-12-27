@@ -574,10 +574,10 @@ function notFound(payload: Record<string, unknown> = {}): Response {
  * has one (app_build fills its slot from it — app-build-autofill.ts). No owner → nothing; no slot → the id alone, so
  * app_build still answers «needs_connection». A failing store read is logged and treated as «no slot».
  */
-export function ownerWithAppSlot(owner: { id: string } | undefined, opts: Pick<MetaApiOpts, 'memberAppSlot'>): { id: string; appSlug?: string } | undefined {
+export async function ownerWithAppSlot(owner: { id: string } | undefined, opts: Pick<MetaApiOpts, 'memberAppSlot'>): Promise<{ id: string; appSlug?: string } | undefined> {
   if (!owner) return undefined;
   let slot: string | undefined;
-  try { slot = opts.memberAppSlot?.(owner.id); }
+  try { slot = await opts.memberAppSlot?.(owner.id); }
   catch (error) {
     try { debug.log('nexus.prompt', 'member-app-slot-read-failed', { error: error instanceof Error ? error.message : String(error) }); }
     catch { /* observability is fail-open */ }
@@ -585,8 +585,8 @@ export function ownerWithAppSlot(owner: { id: string } | undefined, opts: Pick<M
   return typeof slot === 'string' && slot.trim() ? { id: owner.id, appSlug: slot.trim() } : { id: owner.id };
 }
 
-export function promptVerifiedAppDeploymentOwner(req: Request, opts: MetaApiOpts): (VerifiedAppOwner & { appSlug: string }) | undefined {
-  const owner = opts.resolveVerifiedOwner?.(req, 'lecture-scrap');
+export async function promptVerifiedAppDeploymentOwner(req: Request, opts: MetaApiOpts): Promise<(VerifiedAppOwner & { appSlug: string }) | undefined> {
+  const owner = await opts.resolveVerifiedOwner?.(req, 'lecture-scrap');
   if (!owner || owner.appSlug !== 'lecture-scrap' || typeof owner.memberId !== 'string' || !owner.memberId.trim()
     || typeof owner.userSlug !== 'string' || !owner.userSlug.trim() || typeof owner.plan !== 'string' || !owner.plan.trim()
     || !owner.entitlements || typeof owner.entitlements !== 'object' || Array.isArray(owner.entitlements)) return undefined;
@@ -652,10 +652,10 @@ export async function handlePromptPost(
         surface: surfaceResolution.surface,
         surfaceResolutionReason: surfaceResolution.reason,
         ...(parsed.value.userContent ? { promptBlocks: parsed.value.userContent } : {}),
-        ...((owner) => owner ? { verifiedOwner: owner } : {})(ownerWithAppSlot(promptVerifiedOwner(req, opts), opts)),
-        ...((owner) => owner ? { verifiedOwner: ownerWithAppSlot({ id: owner.memberId }, opts)!, appDeploymentSession: 'nexus-owner' as const, appDeploymentOwner: owner } : {})(promptVerifiedAppDeploymentOwner(req, opts)),
+        ...((owner) => owner ? { verifiedOwner: owner } : {})(await ownerWithAppSlot(await promptVerifiedOwner(req, opts), opts)),
+        ...(await (async (owner) => owner ? { verifiedOwner: (await ownerWithAppSlot({ id: owner.memberId }, opts))!, appDeploymentSession: 'nexus-owner' as const, appDeploymentOwner: owner } : {})(await promptVerifiedAppDeploymentOwner(req, opts))),
         ...(opts.resolveDynamicAppOwner
-          ? ((owner) => owner ? { verifiedOwner: ownerWithAppSlot({ id: owner.memberId }, opts)!, dynamicAppDeployHook: opts.dynamicAppDeployHook?.(req) } : {})(await opts.resolveDynamicAppOwner(req))
+          ? await (async (owner) => owner ? { verifiedOwner: (await ownerWithAppSlot({ id: owner.memberId }, opts))!, dynamicAppDeployHook: opts.dynamicAppDeployHook?.(req) } : {})(await opts.resolveDynamicAppOwner(req))
           : {}),
         ...(opts.appDeployPublishHook ? { appDeployPublishHook: opts.appDeployPublishHook } : {}),
         ...(resolvePromptHitlChannels(typeof body.sessionId === 'string' ? body.sessionId : '', opts) ?? {}),
@@ -776,7 +776,13 @@ export async function handlePromptStreamPost(
   // 이 회원 소유로 새기고, 남의 세션·소유자 없는 옛 세션은 이어 가지 않는다(문맥 유출 차단).
   if (webChatMember !== undefined) {
     const sid = parsed.value.sessionId;
-    if (typeof sid !== 'string' || !claimSessionForMember(sid, webChatMember)) {
+    // A side question keeps nothing, so it makes no session. A session that is there already must be this member's.
+    const mine = (id: string): boolean => {
+      if (!parsed.value.ephemeral) return claimSessionForMember(id, webChatMember);
+      const there = findSessionMeta(id);
+      return isMemberSessionId(id) && (!there || sessionOwnedByMember(there, webChatMember));
+    };
+    if (typeof sid !== 'string' || !mine(sid)) {
       return jsonResponse({ ok: false, error: 'session-not-owned' }, 403);
     }
   }
@@ -938,7 +944,7 @@ export async function handlePromptStreamPost(
             });
             // H-1 — requested is not enough: only an operator credential opens it (member/unknown = OFF).
             if (debugTapEnabled) {
-              const audience = requestDebugAudience(req, opts);
+              const audience = await requestDebugAudience(req, opts);
               const allowed = debugEnvelopeAllowed(audience, true);
               debug.log('feedback.debug-gate', allowed ? 'opened' : 'refused', { sessionId: turnSessionId, audience },
                 { level: allowed ? 'info' : 'warn' });
@@ -1054,16 +1060,22 @@ export async function handlePromptStreamPost(
               const effectiveSurface = withProjectRelations(pdfSurface ?? baseSurface,
                 webChatMember === undefined ? sessionProjectId(parsed.value.sessionId, requestedProject) : undefined);
               const surfaceResolution = resolveSurfaceKindFromInputSource(parsed.value.source);
+              const turnHistory: Parameters<typeof runDaemonPromptTurn>[0]['history'] = parsed.value.ephemeral
+                ? (() => {
+                  const m = new Map<string, ReturnType<NonNullable<typeof opts.history>['get']>>();
+                  return { get: (id) => m.get(id) ?? [], append: (id, msgs) => { m.set(id, [...(m.get(id) ?? []), ...msgs]); } };
+                })()
+                : opts.history!;
               return await conveneTurn.run({ project: requestedProject, member: !!relay }, async () => runDaemonPromptTurn({
-                history: opts.history!,
+                history: turnHistory,
                 request: parsed.value,
                 surface: surfaceResolution.surface,
                 surfaceResolutionReason: surfaceResolution.reason,
                 ...(parsed.value.userContent ? { promptBlocks: parsed.value.userContent } : {}),
-                ...((owner) => owner ? { verifiedOwner: owner } : {})(ownerWithAppSlot(promptVerifiedOwner(req, opts), opts)),
-                ...((owner) => owner ? { verifiedOwner: ownerWithAppSlot({ id: owner.memberId }, opts)!, appDeploymentSession: 'nexus-owner' as const, appDeploymentOwner: owner } : {})(promptVerifiedAppDeploymentOwner(req, opts)),
+                ...((owner) => owner ? { verifiedOwner: owner } : {})(await ownerWithAppSlot(await promptVerifiedOwner(req, opts), opts)),
+                ...(await (async (owner) => owner ? { verifiedOwner: (await ownerWithAppSlot({ id: owner.memberId }, opts))!, appDeploymentSession: 'nexus-owner' as const, appDeploymentOwner: owner } : {})(await promptVerifiedAppDeploymentOwner(req, opts))),
                 ...(opts.resolveDynamicAppOwner
-                  ? ((owner) => owner ? { verifiedOwner: ownerWithAppSlot({ id: owner.memberId }, opts)!, dynamicAppDeployHook: opts.dynamicAppDeployHook?.(req) } : {})(await opts.resolveDynamicAppOwner(req))
+                  ? await (async (owner) => owner ? { verifiedOwner: (await ownerWithAppSlot({ id: owner.memberId }, opts))!, dynamicAppDeployHook: opts.dynamicAppDeployHook?.(req) } : {})(await opts.resolveDynamicAppOwner(req))
                   : {}),
                 ...(opts.appDeployPublishHook ? { appDeployPublishHook: opts.appDeployPublishHook } : {}),
                 ...(resolvePromptHitlChannels(typeof body.sessionId === 'string' ? body.sessionId : '', opts) ?? {}),

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ASKED-PR-NAMES-ITS-CELLS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The pull request of an asked goal is bound to the cells it was asked for, and a commit with scenes only says so."
+    }
+  }
+}

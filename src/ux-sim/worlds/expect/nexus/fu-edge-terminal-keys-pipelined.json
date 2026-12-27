@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/FU-EDGE-TERMINAL-KEYS-PIPELINED": {
+      "expect": "green",
+      "reason": "Shipped terminal input reaches the remote shell; a single 60-key batch also meets order and timing.",
+      "greenSince": "2026-12-27 FU-EDGE-TERMINAL-KEYS-PIPELINED"
+    }
+  }
+}

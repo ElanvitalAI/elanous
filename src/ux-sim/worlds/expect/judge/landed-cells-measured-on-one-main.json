@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LANDED-CELLS-MEASURED-ON-ONE-MAIN": {
+      "expect": "green",
+      "greenSince": "LANDED-CELLS-MEASURED-ON-ONE-MAIN",
+      "reason": "A shared main trip and the judge's landed receipt checks are measured together."
+    }
+  }
+}

@@ -57,7 +57,7 @@ function exerciseSnapshotFailClosed(root: string): {
   }
 }
 
-function exerciseMoneyYamlRatchet(cwd: string): string[] {
+export function exerciseMoneyYamlRatchet(cwd: string): string[] {
   const policies = join(cwd, 'graphs/policies');
   mkdirSync(policies, { recursive: true });
   copyFileSync(opsRegistryPath(), join(policies, 'ops-values.yaml'));
@@ -90,6 +90,7 @@ function exerciseMoneyYamlRatchet(cwd: string): string[] {
   writeFileSync(vmBudget, 'monthly_cap_krw: 2800000\n');
   git('commit', '-qam', 'move money key in yaml');
   assert.equal(gate('HEAD^'), 1);
+  assert.equal(runOpsValuesGate({ cwd, base: 'HEAD^', prBody: 'ops-default-change: new baseline for every install', log: line => log.push(line) }), 1);
   assert.ok(log.some(line => line.includes('vm-budget.yaml#monthly_cap_krw')));
   return log;
 }

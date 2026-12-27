@@ -38,10 +38,15 @@ const flat = (text: string): string => text.replace(/\s+/gu, ' ').trim().slice(0
 /** An assertion that stands on three lines is the same one when it is named on one: only spaces and line ends may differ. */
 const oneLine = (text: string): string => text.replace(/\s+/gu, ' ').trim();
 export const contractOf = (goal: string): GoalContract | null => { const c = contractFromGoal({ goal }); return 'value' in c ? c.value : null; };
+/** The actual matched words, not a second copy of the guard: useful when explaining why a goal is human-only. */
+export function guardedWords(goal: string): string[] {
+  const text = goal.split(/\n## CONTRACT|\nRules \(read AGENTS\.md/u)[0]!;
+  return [...new Set(Array.from(text.matchAll(/\b(?:secrets?|credentials?|tokens?|passwords?|payments?|billing|invoices?|customers?|delet(?:e|es|ion)|purge)\b|비밀|결제|돈|삭제|고객|권한/giu), m => m[0].toLowerCase()))];
+}
 /** Secrets, money, deletion, customers: what counts as done there is changed by a person only. The rules every goal of the fleet carries
  *  (fleet-conductor.yaml) name secrets and deletion too; they say nothing about this goal. */
 export const guarded = (goal: string): boolean => !!contractOf(goal)?.core.some(c => !['none', 'unknown'].includes(c.security4))
-  || /\b(?:secrets?|credentials?|tokens?|passwords?|payments?|billing|invoices?|customers?|delet(?:e|es|ion)|purge)\b|비밀|결제|돈|삭제|고객|권한/iu.test(goal.split(/\n## CONTRACT|\nRules \(read AGENTS\.md/u)[0]!);
+  || guardedWords(goal).length > 0;
 
 /** The lines a goal brings: the rows of its contract, else the list under its «done» heading. */
 export function linesOf(goal: string): DoneLine[] {

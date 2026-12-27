@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GRID-EXECUTES-WITH-UNDO
+    module: src/ux-sim/sim-world/fleet/grid-executes-with-undo.ts
+  - id: GRID-STEP-UNDO-HAS-A-CALLER
+    module: src/ux-sim/sim-world/fleet/grid-executes-with-undo.ts

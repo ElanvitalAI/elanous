@@ -21,7 +21,7 @@ async function prepare(cloud: { state: string; reason?: string } | 'unread', che
   try {
     w.setPressure(true);
     const base = w.deps();
-    const sourceTree = (host: string) => sanitizeSourceTree(host, 'linux', undefined, () => { if (cloud !== 'unread') w.cloud[host] = cloud; return cut; });
+    const sourceTree = (host: string) => sanitizeSourceTree(host, 'linux', undefined, () => { if (cloud !== 'unread') w.cloud[host] = cloud; return cut; }, 'a'.repeat(40));
     const spot: typeof base.spot = (step, host, arg) => step === 'cloud' && cloud === 'unread' ? { status: 1, stdout: '', stderr: 'probe failed' } : base.spot(step, host, arg);
     await w.walk('guardian-spot-workers', { ...base, spot, onboardSafety: { ...base.onboardSafety, sourceTree } });
     await check(w);
@@ -74,7 +74,7 @@ test('a retried preparation that is then reclaimed drops the wait of its earlier
     w.setPressure(true);
     const base = w.deps();
     const cutWhile = (cloud: { state: string; reason?: string }) => ({ ...base, onboardSafety: { ...base.onboardSafety,
-      sourceTree: (host: string) => sanitizeSourceTree(host, 'linux', undefined, () => { w.cloud[host] = cloud; return cut; }) } });
+      sourceTree: (host: string) => sanitizeSourceTree(host, 'linux', undefined, () => { w.cloud[host] = cloud; return cut; }, 'a'.repeat(40)) } });
     const d = cutWhile({ state: 'running' });
     await nodeFacts(d); await nodeLaunch(d); await nodeJoin(d); await nodeOnboard(d);
     expect([row(w).state, typeof row(w).failureAt]).toEqual(['failed', 'string']);

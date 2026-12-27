@@ -3,7 +3,7 @@
 // (judge-butler.pr-facts hit 9 / miss 90). The cache now outlives the process: an unchanged head ⊕ land/review generation is a
 // hit in the next tick, a moved head costs exactly one read, and an inactive PR is refreshed once per N passes (policy).
 import { describe, expect, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { collectPrFacts, type CollectorDeps } from '../../judge-butler/collector.js';
@@ -11,13 +11,21 @@ import { indexLandLedger } from '../../land-graph/ledger-index.js';
 import { simSceneIndex } from '../requirement-judge/sim-evidence-scenes.js';
 import { stageLedgerPath } from '../stage-ledger/index.js';
 import { createFreshFacts } from './port.js';
-import { loadPrFactsCachePolicy, signingCache } from './sign-cache.js';
+import { loadPrFactsCachePolicy, sceneIndexStamp, signingCache } from './sign-cache.js';
 import { currentRuleReads, policyDocuments, readPolicy, readsMatch, withRuleReads } from './rule-reads.js';
+
+test('scene index stamp changes when a registered scene moves world', () => {
+  const before = new Map([['SCENE', 'supervisors'], ['OTHER', 'ops']]);
+  const reordered = new Map([['OTHER', 'ops'], ['SCENE', 'supervisors']]);
+  const moved = new Map([['SCENE', 'ops'], ['OTHER', 'ops']]);
+  expect(sceneIndexStamp(before)).toBe(sceneIndexStamp(reordered));
+  expect(sceneIndexStamp(before)).not.toBe(sceneIndexStamp(moved));
+});
 
 const PRS = [101, 102, 103, 104];
 const H = (n: number) => String(n).padStart(40, 'a');
 
-function world(refreshTicks = 6, shape: { scenes?: () => ReadonlyMap<string, string>; epoch?: () => string | null; body?: (pr: number) => string | null; files?: (pr: number) => string[]; ruling?: (pr: number) => string; exit?: (pr: number) => number | null } = {}) {
+function world(refreshTicks = 6, shape: { scenes?: () => ReadonlyMap<string, string>; epoch?: () => string | null; body?: (pr: number) => string | null; files?: (pr: number) => string[]; ruling?: (pr: number) => string; exit?: (pr: number) => number | null; migrationLimit?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'jb-sign-cache-'));
   const land = join(root, 'land.jsonl');
   const review = stageLedgerPath(root, 'review');
@@ -32,7 +40,7 @@ function world(refreshTicks = 6, shape: { scenes?: () => ReadonlyMap<string, str
   /** One tick process: a fresh cache instance over the same butler home. */
   const tick = () => {
     const cache = signingCache(root, pr => indexLandLedger(land).generation(pr), row => outcomes.push(`${row.phase}:${row.outcome}:${row.pr}`),
-      { file: join(root, 'sign-cache.json'), epoch: shape.epoch ?? (() => 'rules-1'), inactiveRefreshTicks: refreshTicks, ruling: shape.ruling ?? (() => ''), ...(shape.scenes ? { scenes: shape.scenes } : {}) });
+      { file: join(root, 'sign-cache.json'), epoch: shape.epoch ?? (() => 'rules-1'), inactiveRefreshTicks: refreshTicks, sceneMigrationsPerRound: shape.migrationLimit, ruling: shape.ruling ?? (() => ''), ...(shape.scenes ? { scenes: shape.scenes } : {}) });
     const deps: CollectorDeps = {
       signingCache: cache, merged: new Map(PRS.map(pr => [pr, 'm'.repeat(40)])), cacheDir: root,
       landedHead: pr => indexLandLedger(land).landedHead(pr),
@@ -227,4 +235,88 @@ describe('JUDGE-CACHE-MISS-UNCHANGED-HEAD', () => {
     expect(loadPrFactsCachePolicy(join(dir, 'j.yaml')).inactiveRefreshTicks).toBe(4);
     expect(loadPrFactsCachePolicy(join(dir, 'missing.yaml')).inactiveRefreshTicks).toBe(1);
   });
+});
+
+
+describe('scene list digest rows', () => {
+  test('shares a list, fences old readers and rejects a missing or corrupt list', () => {
+    const index = new Map([['SCENE-A', 'supervisors'], ['SCENE-B', 'judge']]);
+    const w = world(100, { scenes: () => index, body: pr => pr === 101 ? 'SCENE-A' : null });
+    collectPrFacts(PRS, w.tick().deps);
+    const dir = join(w.root, 'sign-cache.json.d');
+    const listDir = join(w.root, 'sign-cache.json.scenes');
+    const row = JSON.parse(readFileSync(join(dir, '101.json'), 'utf8'));
+    expect(row.scenes).toBeNull();
+    expect(row.scenesDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(readdirSync(listDir)).toEqual([`${row.scenesDigest}.json`]);
+    for (const pr of PRS) expect(JSON.parse(readFileSync(join(dir, `${pr}.json`), 'utf8')).scenesDigest).toBe(row.scenesDigest);
+    const m = w.outcomes.length;
+    collectPrFacts(PRS, w.tick().deps);
+    expect(freshReads(w.outcomes, m)).toEqual([]);
+    rmSync(join(listDir, `${row.scenesDigest}.json`));
+    const m2 = w.outcomes.length;
+    collectPrFacts(PRS, w.tick().deps);
+    expect(freshReads(w.outcomes, m2).sort()).toEqual(PRS);
+    writeFileSync(join(listDir, `${row.scenesDigest}.json`), '[]');
+    const m3 = w.outcomes.length;
+    collectPrFacts(PRS, w.tick().deps);
+    expect(freshReads(w.outcomes, m3).sort()).toEqual(PRS);
+  });
+
+  test('changed scene refuses only the rows that name it', () => {
+    const index = new Map([['SCENE-A', 'supervisors'], ['SCENE-B', 'judge']]);
+    const w = world(100, { scenes: () => index, body: pr => pr === 101 ? 'SCENE-A' : null });
+    collectPrFacts(PRS, w.tick().deps);
+    index.set('SCENE-A', 'judge');
+    const m = w.outcomes.length;
+    collectPrFacts(PRS, w.tick().deps);
+    expect(freshReads(w.outcomes, m)).toEqual([101]);
+  });
+});
+
+
+test('bounded inline migration preserves checks, marks and original row content', () => {
+  const index = new Map([['SCENE-A', 'judge']]);
+  const w = world(100, { scenes: () => index, migrationLimit: 2 });
+  collectPrFacts(PRS, w.tick().deps);
+  const file = join(w.root, 'sign-cache.json'), dir = `${file}.d`, lists = `${file}.scenes`;
+  const head = JSON.parse(readFileSync(file, 'utf8'));
+  head.checks['101'] = { pass: head.pass, rowPass: 1, land: 'dummy', review: 'dummy' };
+  head.receiptMarks['101'] = { mark: 'saved', head: 'a', rowPass: 1, land: 'dummy', review: 'dummy' };
+  writeFileSync(file, JSON.stringify(head));
+  const old: Record<string, unknown>[] = [];
+  for (const pr of PRS) {
+    const path = join(dir, `${pr}.json`), row = JSON.parse(readFileSync(path, 'utf8'));
+    row.scenes = [...index]; delete row.scenesDigest; old.push(row); writeFileSync(path, JSON.stringify(row));
+  }
+  // Checks matching a real row are preserved, not invalidated by the conversion.
+  const r = old[0] as any;
+  head.checks['101'] = { pass: head.pass, rowPass: r.pass, land: r.land, review: r.review };
+  head.receiptMarks['101'] = { mark: 'saved', head: r.facts.landedHead, rowPass: r.pass, land: r.land, review: r.review };
+  writeFileSync(file, JSON.stringify(head));
+  const tick = w.tick();
+  for (const pr of PRS) tick.cache.tier(pr, tick.deps, true);
+  tick.cache.flush(true);
+  const rows = PRS.map(pr => JSON.parse(readFileSync(join(dir, `${pr}.json`), 'utf8')));
+  expect(rows.filter(r => r.scenesDigest).length).toBe(2);
+  for (let i = 0; i < 2; i++) {
+    const { scenes: _scenes, scenesDigest: _digest, ...rest } = rows[i];
+    const { scenes: _oldScenes, ...original } = old[i] as any;
+    expect(rest).toEqual(original);
+  }
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  expect(saved.checks['101']).toEqual(head.checks['101']);
+  expect(saved.receiptMarks['101']).toEqual(head.receiptMarks['101']);
+  expect(readdirSync(lists)).toHaveLength(1);
+});
+
+test('flush removes an unreferenced list but retains a named list', () => {
+  const index = new Map([['A', 'judge']]);
+  const w = world(100, { scenes: () => index });
+  collectPrFacts(PRS, w.tick().deps);
+  const dir = join(w.root, 'sign-cache.json.scenes');
+  const live = readdirSync(dir)[0]!;
+  const unused = `${'f'.repeat(64)}.json`; writeFileSync(join(dir, unused), '[]');
+  const t = w.tick(); t.cache.beginPass(); t.cache.flush(true);
+  expect(readdirSync(dir)).toEqual([live]);
 });

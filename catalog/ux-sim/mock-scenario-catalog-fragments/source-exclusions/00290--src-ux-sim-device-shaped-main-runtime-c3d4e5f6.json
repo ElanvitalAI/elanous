@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/supervisors/GOAL-GOAL-CLEAR-AND-CROWN-GOAL-SWITCH-PROOF.ts",
+  "reason": "Registered supervisor proof scene, not a reusable device; its PTY and fake brain are test-universe inputs."
+}

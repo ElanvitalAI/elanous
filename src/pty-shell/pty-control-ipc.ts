@@ -638,24 +638,49 @@ export function processPtyControlRequests(getHandle: (id: string) => PtyControlT
   return inFlight;
 }
 
+export interface WatchPtyControlOptions {
+  /** Fallback poll interval (ms) when file notifications are missed or the watcher disconnects. */
+  readonly fallbackPollMs?: number;
+  /** Optional fs.watch override for deterministic testing. */
+  readonly watch?: typeof watch;
+  /** Optional hook invoked after each drain pass (for cadence/CPU verification). */
+  readonly onDrain?: () => void;
+}
+
 /**
  * Detached holders receive the existing per-owner wake file after the requester
  * commits its row. Keep the file in place and watch its inode so unrelated writes
  * to the shared manifest do not wake every holder.
- * At rest only the watcher remains. Outstanding takeover loans get a deadline.
+ * At rest only the watcher and a low-frequency fallback timer (default 1.5s) remain,
+ * so missed notifications or a disconnected watcher still pick up pending requests
+ * without raising idle-tab CPU. Outstanding takeover loans get an earlier deadline.
  */
 export function watchPtyControlRequests(
   getHandle: (id: string) => PtyControlTarget | undefined,
   takeover: (id: string, actor: 'human') => boolean,
+  options: WatchPtyControlOptions = {},
 ): () => void {
   const dbPath = ptyManifestDbPath();
   const own = wakeSignalPath(dbPath, process.pid);
+  const watchFile = options.watch ?? watch;
+  const fallbackPollMs = positiveInteger(options.fallbackPollMs)
+    ?? resolveCadenceMs('ELANOUS_PTY_CONTROL_DEEP_IDLE_POLL_MS', PTY_CONTROL_DEEP_IDLE_POLL_MS);
   let watcher: FSWatcher | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let running = false;
   let pending = false;
+
+  const scheduleFallback = (delayMs: number): void => {
+    if (stopped) return;
+    if (deadline) clearTimeout(deadline);
+    deadline = setTimeout(() => {
+      deadline = undefined;
+      void drain();
+    }, Math.max(0, Math.min(2_147_483_647, delayMs)));
+    deadline.unref?.();
+  };
 
   const drain = async (): Promise<void> => {
     pending = true;
@@ -672,6 +697,7 @@ export function watchPtyControlRequests(
         if (stopped) return;
         const expiryCheckedAt = Date.now();
         await processPtyControlRequests(getHandle, takeover, { eventDriven: true, expiryCheckedAt });
+        options.onDrain?.();
         if (stopped) return;
         const now = Date.now();
         const ttl = resolveTakeoverTtlMs({});
@@ -679,13 +705,12 @@ export function watchPtyControlRequests(
           'SELECT pty_id, taken_over_at FROM pty_takeover_previous_modes WHERE taken_over_at > ? ORDER BY taken_over_at',
         ).all(Math.max(0, expiryCheckedAt - ttl)) as Array<{ pty_id: string; taken_over_at: number }>;
         const next = loans.find(loan => getHandle(loan.pty_id)?.isAlive());
-        if (next) {
-          deadline = setTimeout(() => { void drain(); }, Math.max(0, Math.min(2_147_483_647, next.taken_over_at + ttl - now)));
-          deadline.unref?.();
-        }
+        const nextLoanMs = next ? Math.max(0, next.taken_over_at + ttl - now) : fallbackPollMs;
+        scheduleFallback(Math.min(fallbackPollMs, nextLoanMs));
       }
     } catch (error) {
       debug.log('pty.control', 'wake-drain-error', { error: String(error) });
+      scheduleFallback(fallbackPollMs);
       recover();
     } finally {
       running = false;
@@ -711,7 +736,7 @@ export function watchPtyControlRequests(
         watcher = undefined;
         recover();
       };
-      watcher = watch(own, { persistent: false }, event => {
+      watcher = watchFile(own, { persistent: false }, event => {
         if (event === 'rename') reconnect();
         else void drain();
       });
@@ -725,6 +750,7 @@ export function watchPtyControlRequests(
     } catch (error) {
       debug.log('pty.control', 'wake-watch-error', { error: String(error) });
       recover();
+      void drain();
     }
   };
 

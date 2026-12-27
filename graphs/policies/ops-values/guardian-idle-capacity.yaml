@@ -1,0 +1,7 @@
+keys:
+  guardian-idle-capacity.yaml#review_every_min: { type: number, min: 30, max: 1440, owner: GUARDIAN, reach: headquarters }
+  guardian-idle-capacity.yaml#review_sample_gap_max_min: { type: number, min: 5, max: 120, owner: GUARDIAN, reach: headquarters }
+  guardian-idle-capacity.yaml#review_check_wait_rise_max_min: { type: number, min: 0, max: 120, owner: GUARDIAN, reach: headquarters }
+  guardian-idle-capacity.yaml#hold_after_undo_min: { type: number, min: 0, max: 10080, owner: GUARDIAN, reach: headquarters }
+  guardian-idle-capacity.yaml#review_events_tail_mb: { type: number, min: 1, max: 256, owner: GUARDIAN, reach: headquarters }
+  guardian-idle-capacity.yaml#review_card_every_min: { type: number, min: 0, max: 10080, owner: GUARDIAN, reach: headquarters }

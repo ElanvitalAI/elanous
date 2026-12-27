@@ -85,8 +85,98 @@ export async function authorGraph(input: AuthorInput | (GraphWizardRequest & { l
   return result;
 }
 
+const FORMATION_WORD = /\b(solo|relay|coalition|voting|captain-led|fleet)\b/i;
+const REASON_WORD = /\b(because|since|for|to|so|fits|needs|handles|single|one|sequential|handoff|collaborat\w*|complementary|independent|delegat\w*|coordinat\w*)\b|때문|위해|단독|순차|협업|독립|위임|조율/i;
+
+function lintFormationForPurpose(
+  request: string,
+  raw: { graph?: Record<string, unknown>; nodes: Array<Record<string, unknown>>; edges: unknown[] },
+): string[] {
+  const elans = raw.nodes.filter(n => n.type === 'agent');
+  if (elans.length === 0) return [];
+  const purpose = typeof raw.graph?.purpose === 'string' ? raw.graph.purpose.trim() : '';
+  const req = request.trim();
+  const asksCaptainFleet = /\b(captain|fleet|delegat\w*|coordinat\w*|swarm)\b|함대|캡틴|위임|조율/i.test(req);
+  const asksVoting = /\b(vot(?:e|ing)|consensus|quorum|independent\s+(?:review\w*|decision\w*|judge\w*))\b|투표|합의|다수결|독립\s*판단/i.test(req);
+  const asksCoalition = /\b(coalition|collaborat\w*|complementary|specialists?)\b|협업|연합|전문가|보완/i.test(req);
+  const asksRelay = /\b(relay|sequential\w*|hand\s*off|handoff|pipeline|stage\s*by\s*stage)\b|릴레이|순차|인계|단계별/i.test(req);
+  const asksMultipleElans = /\b(two|three|four|multiple|\d+)\s+(?:elans?|agents?)\b|두\s*엘란|여러\s*엘란/i.test(req);
+
+  const hasCaptainSignal = /\b(captain-led|captain|fleet)\b|함대|캡틴/i.test(purpose)
+    || elans.some(n => /\b(captain|lead|coordinator|supervisor)\b/i.test(`${String(n.id)} ${String(n.title ?? '')} ${String(n.role ?? '')}`));
+  const hasVotingSignal = /\b(voting|vote|quorum)\b|투표/i.test(purpose)
+    || raw.nodes.some(n => n.type === 'judge' || /\b(vote|quorum|judge)\b/i.test(String(n.id)));
+  const hasCoalitionSignal = /\b(coalition|collaborat\w*|complementary)\b|협업|연합/i.test(purpose);
+  const hasRelaySignal = /\b(relay|sequential|handoff)\b|릴레이|순차|인계/i.test(purpose);
+  const isFleet = elans.length >= 3 || hasCaptainSignal;
+
+  const issues: string[] = [];
+  // Check the declared formation as well as its shape: a persuasive explanation
+  // alone must not turn a solo graph into a relay (or vice versa).
+  const expected = asksCaptainFleet ? 'captain-led' : asksVoting ? 'voting'
+    : asksCoalition ? 'coalition' : asksRelay ? 'relay' : 'solo';
+  const names: Record<string, RegExp> = {
+    solo: /\bsolo\b/i, relay: /\brelay\b/i, coalition: /\bcoalition\b/i,
+    voting: /\bvoting\b/i, 'captain-led': /\bcaptain-led\b/i,
+  };
+  if (!names[expected].test(purpose)) {
+    issues.push(`formation: graph.purpose must name ${expected} and explain why it fits the request`);
+  }
+  if (expected === 'solo' && elans.length !== 1) {
+    issues.push('formation: solo requires exactly one Elan');
+  }
+  if (expected === 'relay') {
+    const ids = new Set(elans.map(n => String(n.id)));
+    const handoff = raw.edges.some(edge => {
+      if (!edge || typeof edge !== 'object') return false;
+      const e = edge as { from?: unknown; map?: unknown };
+      return ids.has(String(e.from)) && !!e.map && typeof e.map === 'object'
+        && Object.values(e.map).some(target => ids.has(String(target)) && target !== e.from);
+    });
+    if (elans.length < 2 || !handoff || hasCaptainSignal || hasVotingSignal || hasCoalitionSignal) {
+      issues.push('formation: relay requires a handoff between multiple Elans without a heavier formation');
+    }
+  }
+  if (expected === 'coalition' && (elans.length < 2 || hasCaptainSignal || hasVotingSignal || hasRelaySignal)) {
+    issues.push('formation: coalition requires multiple collaborators without a different formation');
+  }
+  if (expected === 'voting' && (elans.length < 2 || !hasVotingSignal || hasCaptainSignal || hasCoalitionSignal || hasRelaySignal)) {
+    issues.push('formation: voting requires multiple independent voters without a different formation');
+  }
+  if (expected === 'captain-led' && (elans.length < 2 || !hasCaptainSignal || hasVotingSignal || hasCoalitionSignal || hasRelaySignal)) {
+    issues.push('formation: captain-led fleet requires a captain and multiple Elans without a different formation');
+  }
+  if (!asksCaptainFleet && !asksVoting && !asksCoalition && !asksRelay) {
+    if (isFleet || hasVotingSignal || hasCoalitionSignal || hasRelaySignal) {
+      issues.push('formation: one-Elan purpose must use solo formation, not a fleet');
+    } else if (!asksMultipleElans && elans.length > 1) {
+      const distinctSteps = new Set(elans.map(n => String(n.id).replace(/[-_\d]+$/, '').toLowerCase())).size;
+      if (distinctSteps < elans.length) {
+        issues.push('formation: one-Elan purpose must use solo formation, not a fleet');
+      }
+    }
+  } else if (asksRelay && !asksCaptainFleet && (hasCaptainSignal || hasVotingSignal)) {
+    issues.push('formation: sequential handoff purpose should use relay, not a heavier fleet');
+  } else if (asksCoalition && !asksCaptainFleet && hasCaptainSignal) {
+    issues.push('formation: collaborative purpose should use coalition, not a captain-led fleet');
+  } else if (asksVoting && !asksCaptainFleet && (hasCaptainSignal || elans.length < 2)) {
+    issues.push('formation: voting purpose requires independent voting Elans without a captain-led fleet');
+  } else if (asksCaptainFleet && elans.length < 2) {
+    issues.push('formation: coordinated delegation purpose requires a captain-led fleet with multiple Elans');
+  }
+
+  const requiresExplanation = elans.length === 1
+    || isFleet
+    || FORMATION_WORD.test(purpose)
+    || asksCaptainFleet || asksVoting || asksCoalition || asksRelay;
+  if (requiresExplanation && (!FORMATION_WORD.test(purpose) || !REASON_WORD.test(purpose))) {
+    issues.push('formation: graph.purpose must name the chosen formation and explain why it fits the purpose');
+  }
+  return issues;
+}
+
 /** Run the authoring checks against a draft from an LLM or a packaged template. */
-export async function validateAuthorDraft(yaml: string, input: Pick<AuthorInput, 'currentYaml' | 'scope'> = {}, engineError = ''): Promise<AuthorResult> {
+export async function validateAuthorDraft(yaml: string, input: Pick<AuthorInput, 'currentYaml' | 'scope'> & { request?: string } = {}, engineError = ''): Promise<AuthorResult> {
   const schema = validateGraphV2AgainstSchema(yaml);
   const checks: Checks = {
     schema: schema.ok && !engineError ? { pass: true } : fail(engineError || schema.issues.map(i => `${i.path}: ${i.message}`).join('; ')),
@@ -100,17 +190,18 @@ export async function validateAuthorDraft(yaml: string, input: Pick<AuthorInput,
   if (schema.ok && checks.schema.pass) {
     const lowered = lowerGraphV2(yaml);
     try {
-      const raw = parse(yaml) as { nodes: Array<Record<string, unknown>>; edges: unknown[]; terminal?: string[] };
+      const raw = parse(yaml) as { graph?: Record<string, unknown>; nodes: Array<Record<string, unknown>>; edges: unknown[]; terminal?: string[] };
       const legacy = lowered.template
         ? { nodes: lowered.template.nodes.map(n => ({ ...raw.nodes.find(source => source.id === n.nodeId), ...n, node_id: n.nodeId })), edges: lowered.template.edges, terminal_nodes: lowered.template.terminalNodes }
         : { nodes: raw.nodes.map(n => ({ ...n, node_id: n.id, kind: n.type })), edges: raw.edges, terminal_nodes: raw.terminal };
       const shape = loadGraphShapePolicy();
       const failure = loadFailureReasonPolicy();
       const humanDoorIssues = lintWeaveHumanDoors(yaml);
+      const formationIssues = !input.currentYaml && input.request ? lintFormationForPurpose(input.request, raw) : [];
       if (!shape.policy || !failure.policy) checks.lint = fail([...shape.errors, ...failure.errors].join('; '));
       else {
         const warnings = lintGraphShape(stringify(legacy), shape.policy).warnings;
-        const findings = [...lintFailureReasons(legacy, failure.policy), ...humanDoorIssues];
+        const findings = [...lintFailureReasons(legacy, failure.policy), ...humanDoorIssues, ...formationIssues.map(message => ({ message }))];
         checks.lint = findings.length ? fail(findings.map(f => f.message).join('; ')) :
           warnings.length ? { pass: true, reason: warnings.map(w => w.message).join('; ') } : { pass: true };
       }

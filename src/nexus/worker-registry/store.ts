@@ -9,12 +9,15 @@ import { mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isTailnetOrLoopback } from '../../els/hosts.js';
 import { opsNumber } from '../../kit/ops-values/reader.js';
+import { recordWorldEvents } from '../../resource-ledger/resource-ledger.js';
+import type { WorldView } from '../../resource-ledger/world-registry.js';
 import { migrateWorkerRegistry } from './schema.js';
 import {
   BINDING_KINDS, isWorkerKind, isWorkerRole, isWorkerState,
   type BindingKind, type HostRow, type WorkerKind, type WorkerRole, type WorkerRow,
   type WorkerRegistrySnapshot, type WorkerState, type WorkerWatchEvent,
 } from './types.js';
+import { foldWorkerWatch, workerWatchToWorldEvents, type WorkerWatchActorMeta } from './world-fold.js';
 
 /** r2 ② TTL 허용 범위 — 1초 이상 24시간 이하. */
 export const HEARTBEAT_TTL_MIN_MS = 1_000;
@@ -115,6 +118,10 @@ export class WorkerRegistryStore {
     let result: T;
     try { result = this.db.transaction(fn).immediate(); }
     finally { this.pending = null; }
+    if (this.worldLedgerPath && pending.length) {
+      const worldEvents = workerWatchToWorldEvents(pending, this.workerMetaMap(pending));
+      if (worldEvents.length) recordWorldEvents(worldEvents, this.worldLedgerPath);
+    }
     this.delivery.push(...pending);
     if (!this.delivering) {
       this.delivering = true;
@@ -125,10 +132,12 @@ export class WorkerRegistryStore {
   }
   private readonly dbPath: string;
   private readonly fileIdentity: string;
+  private readonly worldLedgerPath?: string;
 
-  constructor(dbPath: string, private readonly now: () => Date = () => new Date()) {
+  constructor(dbPath: string, private readonly now: () => Date = () => new Date(), opts?: { readonly worldLedgerPath?: string }) {
     mkdirSync(dirname(dbPath), { recursive: true });
     this.dbPath = dbPath;
+    this.worldLedgerPath = opts?.worldLedgerPath;
     this.db = new Database(dbPath);
     migrateWorkerRegistry(this.db);
     this.fileIdentity = this.watchFileIdentity();
@@ -676,6 +685,30 @@ export class WorkerRegistryStore {
   eventsSince(seq: number): WorkerWatchEvent[] {
     return (this.db.query('SELECT * FROM worker_watch_history WHERE seq > ? ORDER BY seq').all(seq) as Record<string, unknown>[])
       .map((row) => this.toWatchEvent(row));
+  }
+
+  private workerMetaMap(events: readonly WorkerWatchEvent[]): Map<string, WorkerWatchActorMeta> {
+    const map = new Map<string, WorkerWatchActorMeta>();
+    for (const event of events) {
+      if (map.has(event.workerId)) continue;
+      const worker = this.getWorker(event.workerId);
+      if (worker) map.set(event.workerId, worker);
+    }
+    return map;
+  }
+
+  /** Fold the canonical worker_watch log into world-ledger actor rows. */
+  foldWorldView(now: Date = this.now()): WorldView {
+    const events = this.eventsSince(0);
+    return foldWorkerWatch(events, now, this.workerMetaMap(events));
+  }
+
+  /** Project worker_watch events after `sinceSeq` to the world ledger JSONL. */
+  syncWorldLedger(ledgerPath: string, sinceSeq = 0): number {
+    const events = this.eventsSince(sinceSeq);
+    const worldEvents = workerWatchToWorldEvents(events, this.workerMetaMap(events));
+    if (worldEvents.length) recordWorldEvents(worldEvents, ledgerPath);
+    return worldEvents.length;
   }
 
   subscribe(listener: WatchListener): () => void {

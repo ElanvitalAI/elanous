@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51215-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "PR #51215 keeps the Home loading line neutral until its first answer, pins main conflicts and red receipts, and lands once only after a same-head green receipt."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/EVERY-ASIDE-ABILITY-HAS-OURS-REST-E1-REST-E1": {
+      "expect": "green",
+      "reason": "The aside ability ledger (browser/repl/selection) preserves all delivered EVERY-ASIDE-ABILITY-HAS-OURS behavior under E1 edge inputs, repeated reads, forged-yes checks, and synthetic test-universe inputs.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

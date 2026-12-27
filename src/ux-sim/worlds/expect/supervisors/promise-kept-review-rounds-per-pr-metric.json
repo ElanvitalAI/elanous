@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-REVIEW-ROUNDS-PER-PR-METRIC": {
+      "expect": "green",
+      "greenSince": "2026-12-26 PROMISE-KEPT-REVIEW-ROUNDS-PER-PR-METRIC",
+      "reason": "Replays REVIEW-ROUNDS-PER-PR-METRIC, measures literal p50/p90/max from review.jsonl, records prove/split/delegate rows in the same tick for every PR above three rounds, and proves same-tick retries dedupe."
+    }
+  }
+}

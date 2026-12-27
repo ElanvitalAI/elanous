@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-52672-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The existing PR book proof passes and synthetic landing decisions require a green receipt for the current head; this does not measure HQ pregate.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

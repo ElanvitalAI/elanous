@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-CLI-UPDATE-SAYS-USE-THE-APP": {
+      "expect": "green",
+      "greenSince": "2026-12-25 APP-CLI-UPDATE-SAYS-USE-THE-APP",
+      "reason": "eln update on a desktop-app-installed CLI answers in plain English ('Update from the app') or Korean, including with --version, while terminal installs still update from the terminal."
+    },
+    "supervisors/SELF-UPDATE-NAMES-THE-APP-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-26 SELF-UPDATE-NAMES-THE-APP-DOOR",
+      "reason": "self-update routes app installs before the rail actor check with one localized app-menu line in terminal and non-terminal runs, while release and checkout installs retain their installer routes."
+    }
+  }
+}

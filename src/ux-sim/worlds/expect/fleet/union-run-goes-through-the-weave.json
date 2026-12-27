@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/UNION-RUN-GOES-THROUGH-THE-WEAVE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "A union started with the shipped entry leaves one weave run record, and the stage draws every member of it with its real end."
+    }
+  }
+}

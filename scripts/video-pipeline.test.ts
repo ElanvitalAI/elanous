@@ -11,6 +11,8 @@ import { gateByHost, hostLabel, isDefinitelyDown, type HostState } from '../src/
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { parse, stringify } from 'yaml';
+import { oldFormText } from '../src/graph-v2/graph-document.js';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,6 +34,13 @@ const FIXTURE_ENV = { ...process.env, HOME: FIXTURE_HOME, ELANOUS_VIDEO_TOOLS: '
 afterAll(() => rmSync(FIXTURE_HOME, { recursive: true, force: true }));
 
 // 선언 하나만 갈아 끼운 «가짜 저장소»를 만든다. ⛔ 전부 mkdtemp 안이라 작업트리를 안 건드린다.
+const declText = (): string => oldFormText(readFileSync(join(REPO, DECL_REL), 'utf8'), join(REPO, DECL_REL));
+interface DeclNode { node_id: string; kind: string; recipe?: string; max_visits: number; contract?: { inputs?: string[]; tools?: string; outputs?: string[] } }
+function declEdit(change: (nodes: DeclNode[]) => void): string {
+  const doc = parse(declText()) as { nodes: DeclNode[] };
+  change(doc.nodes);
+  return stringify(doc);
+}
 function declDir(contents: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'vp-decl-'));
   mkdirSync(join(dir, 'graphs/video'), { recursive: true });
@@ -200,13 +209,12 @@ describe('drift — 선언 ↔ 뼈대', () => {
   //   ⭐ 개명은 «선언 전체»에 일관되게 한다 — 노드만 바꾸면 간선이 깨져 파서가 거부하고(exit 2)
   //      「뼈대와 갈렸다(1)」가 아니라 「못 쟀다(2)」를 재게 된다. 두 실패는 다른 값이다.
   it('뼈대 노드가 선언에서 사라지면 exit 1 이다(종전엔 ⚠️ 만 찍고 통과했다)', () => {
-    const dir = declDir(readFileSync(join(REPO, DECL_REL), 'utf8').replace(/\bcompose\b/g, 'composeX'));
+    const dir = declDir(declText().replace(/\bcompose\b/g, 'composeX'));
     expect(run(CLI, ['drift'], dir)).toBe(1);
   });
 
   it('노드의 입력이 갈리면 exit 1 이다', () => {
-    const dir = declDir(readFileSync(join(REPO, DECL_REL), 'utf8')
-      .replace('inputs: [timeline, asset_files]', 'inputs: [timeline]'));
+    const dir = declDir(declEdit(nodes => { nodes.find(n => n.contract?.inputs?.join() === 'timeline,asset_files')!.contract!.inputs = ['timeline']; }));
     expect(run(CLI, ['drift'], dir)).toBe(1);
   });
 
@@ -214,16 +222,12 @@ describe('drift — 선언 ↔ 뼈대', () => {
   //   「드리프트 없음」 exit 0 으로 통과시켰다. 자는 소비자가 읽는 방식으로 읽어야 한다.
   // ⛔ 13차 리뷰 ③ — 여기까지는 «뼈대 → 선언» 한 방향만 봤다. 집합 대조는 «양방향»이다.
   it('선언에만 있는 비종단 노드도 exit 1 이다', () => {
-    const raw = readFileSync(join(REPO, DECL_REL), 'utf8');
-    const doctored = raw.replace('  - node_id: compose',
-      '  - { node_id: newnode, kind: agent, recipe: r, max_visits: 1,'
-      + ' contract: { inputs: [x], tools: none, outputs: [y] } }\n  - node_id: compose');
-    expect(doctored).not.toBe(raw);
+    const doctored = declEdit(nodes => { nodes.unshift({ node_id: 'newnode', kind: 'agent', recipe: 'r', max_visits: 1, contract: { inputs: ['x'], tools: 'none', outputs: ['y'] } }); });
     expect(run(CLI, ['drift'], declDir(doctored))).toBe(1);
   });
 
   it('로더가 거부하는 선언은 exit 2 다 — 「없다」가 아니라 「못 쟀다」', () => {
-    const dir = declDir(readFileSync(join(REPO, DECL_REL), 'utf8').replace(/^entry_node:.*$/m, ''));
+    const dir = declDir(declText().replace(/^entry_node:.*$/m, ''));
     expect(run(CLI, ['drift'], dir)).toBe(2);
   });
 

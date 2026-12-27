@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOST-HOLD-NOTICE-STAYS-WITH-COS
+    module: src/ux-sim/sim-world/supervisors/host-hold-notice-stays-with-cos.ts

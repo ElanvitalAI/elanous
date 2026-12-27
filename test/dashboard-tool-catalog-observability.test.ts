@@ -137,14 +137,15 @@ describe('dashboard tool catalog observability', () => {
 
     // TUI-DIET-D1-TAIL — the legacy coding/turn catalog is gone; this pins the essential catalog the TUI assembles.
     expect(names).toEqual([
-      'Glob', 'Grep', 'Read', 'ListDir', 'Edit', 'Write',
-      'Agent', 'AgentOutput', 'AgentReply', 'AgentStop', 'AgentList', 'SelfImplement',
+      'Read', 'Grep', 'Glob', 'ListDir', 'Edit', 'Write',
+      'Agent', 'AgentOutput', 'AgentReply', 'AgentStop', 'AgentSend', 'AgentList', 'SelfImplement',
       'Bash', 'RunShell',
       'MsgList', 'MsgPost', 'MsgAsk', 'MsgAck',
       'ChecklistList', 'ChecklistAdd', 'ChecklistSet', 'ChecklistEdit', 'ChecklistMove',
+      'CommitmentClose', 'HandRaise', 'SeatAssign',
       'PtyShellStart', 'PtyShellPoll', 'PtyShellSend',
       'PtyShellKill', 'PtyShellList', 'run_tests', 'elanous_skills_list', 'skill_exec',
-      'PersistentGrounding', 'ToolSearch',
+      'PersistentGrounding', 'ToolSearch', 'capability_search',
       'GetDashboardState', // always on — shell.allowDashboardState removed (CONFIG-ALWAYS-TRUE-OUT)
     ]);
     expect(new Set(names).size).toBe(names.length);
